@@ -1,0 +1,221 @@
+/// Factions: 14 tables beside `Factions` and `FactionMembers`, which K17 reads itself. What vouches for a table stands at its field in `Tables`.
+///
+/// K17 walks the factions once and gives this part what it has found, so nobody walks them twice:
+///
+///     let known: Vec<KnownFaction> = []
+///     let (names, is_whole) = engine.country.Faction.walk(at.game, mut rows, mut names) { address, id => known.push(KnownFaction { address, id }) }
+///     factions.read(at, known, is_whole, members, events, hooks, variables, mut times)     // behind the closed gate
+///     let tables = factions.tell(stretch, mut times)                                      // the gate is open again
+///     ..                                                                                  // the frame with the tables is staged
+///     factions.settled()                                                                  // and only then, like the other parts
+///
+/// **Accounts are read once and then followed.** Rust's rows don't hold a member's share, rank and projection as the game stores them but what they were worked out from, and that passes by in
+/// registers and is gone. So the hooks tell each of these operands as an event, and the reader plays the events of the hour on what it holds. When some are missing, it reads all accounts again in that same hour.
+///
+/// | File | What is in it |
+/// |---|---|
+/// | `callbacks.blood`, `seeing.blood` | what the hooks touch and tell |
+/// | `kept.blood` | what was read of each faction, and which of it is read again |
+/// | `goals.blood`, `lists.blood`, `advisers.blood` | goals, the eight lists, advisers |
+/// | `accounts.blood`, `pools.blood` | accounts and totals, where the events are played |
+///
+/// A map recording has none of these tables, so K17 doesn't ask this part at all then.
+namespace collector.governance.factions
+
+/// The goals of a faction by the address of their status, and the progress of one goal by the address of that (family `faction_goals`).
+const GOAL_STATES: collector.timing.Watch = collector.timing.Watch.of(.FactionGoalStates)
+/// The others belong to the family `faction_companions`. Rules and programmes: by the address of their status in the faction.
+const RULES: collector.timing.Watch = collector.timing.Watch.of(.FactionRules)
+const PROGRAMMES: collector.timing.Watch = collector.timing.Watch.of(.FactionProgrammes)
+/// By the faction's address, like the next.
+const MANPOWER: collector.timing.Watch = collector.timing.Watch.of(.FactionManpower)
+/// Whether research and manpower may be shared.
+const UNLOCKS: collector.timing.Watch = collector.timing.Watch.of(.FactionUnlocks)
+/// A member's account by its address, its upgrades and goals by theirs within it, and the list of all accounts by the address of its head.
+const ACCOUNTS: collector.timing.Watch = collector.timing.Watch.of(.FactionAccounts)
+/// Both by the address of their status in the faction.
+const MINIMUM_UPGRADES: collector.timing.Watch = collector.timing.Watch.of(.FactionMinimumUpgrades)
+const DOCTRINES: collector.timing.Watch = collector.timing.Watch.of(.FactionDoctrines)
+/// Whether the resources of all factions were summed up anew (`collector.observe.changes.ONLY`).
+const POOLS: collector.timing.Watch = collector.timing.Watch.of(.FactionPools)
+/// All advisers of a faction by the address of their status, and one place for an adviser by its own.
+const ADVISERS: collector.timing.Watch = collector.timing.Watch.of(.FactionAdvisers)
+
+/// A faction as `engine.country.Faction.walk` gives it to its visitor.
+@derive(Copy, Eq)
+pub struct KnownFaction { pub address: u64, pub id: u64 }
+
+/// Why the hooks of a family don't stand, if so (`collector.core.why_missing` with `.FactionGoals` and `.FactionCompanions`). Then its tables are unavailable, as in Rust and as
+/// `collector.workers.content.lost_tables` says; `variables` and `research` rest on other hooks and stay.
+pub struct Hooks { pub goals: Option<str>, pub companions: Option<str> }
+
+pub struct Tables {
+    /// Goals: `GOAL_STATES`.
+    pub goal_states: collector.projection.Told<record.tables.domains.wars.FactionGoalStatusRow>
+    pub goals: collector.projection.Told<record.tables.domains.wars.FactionGoalEntryRow>
+    /// `RULES`, `PROGRAMMES`, `MANPOWER`, `UNLOCKS`.
+    pub rules: collector.projection.Told<record.tables.domains.wars.FactionRuleRow>
+    pub programmes: collector.projection.Told<record.tables.domains.wars.FactionProgramRow>
+    pub manpower: collector.projection.Told<record.tables.domains.wars.FactionManpowerRow>
+    pub unlocks: collector.projection.Told<record.tables.domains.wars.FactionUnlockRow>
+    /// `ACCOUNTS`, the events of the hooks, and `countries.ACCUMULATORS` for the two gains that come from a member's modifiers.
+    pub accounts: collector.projection.Told<record.tables.domains.wars.FactionAccountRow>
+    /// The watch of variables that `read` is given, by the address of the faction's own store.
+    pub variables: collector.projection.Told<record.tables.domains.wars.FactionVariableRow>
+    /// `countries.SHARED_RESEARCH`, by the address of what the faction shares.
+    pub research: collector.projection.Told<record.tables.domains.wars.FactionResearchRow>
+    /// `MINIMUM_UPGRADES`, `DOCTRINES`.
+    pub minimum_upgrades: collector.projection.Told<record.tables.domains.wars.FactionMinimumUpgradeRow>
+    pub doctrines: collector.projection.Told<record.tables.domains.wars.FactionDoctrineRow>
+    /// The events of the hooks, and the accounts that the sum of influence is made of.
+    pub projections: collector.projection.Told<record.tables.domains.wars.FactionProjectionRow>
+    /// `POOLS`. Faction 0 is what belongs to none.
+    pub resources: collector.projection.Told<record.tables.domains.wars.FactionResourceRow>
+    /// `ADVISERS`.
+    pub adviser_modifiers: collector.projection.Told<record.tables.domains.wars.FactionAdvisorModifierRow>
+}
+
+/// The families whose events `Factions` plays.
+pub const HEARS: [collector.timing.Family; 2] = [.FactionGoals, .FactionCompanions]
+
+pub struct Factions {
+    /// The tables that this build of the game withholds something from.
+    pub withheld: collector.memory.Withheld
+    /// The hour that was read last, whether the walk saw all factions, and whether the hooks of the two families stand.
+    priv at: collector.projection.At
+    priv is_whole: bool
+    priv has_goal_hooks: bool
+    priv has_companion_hooks: bool
+    /// The highest number of an event that was heard: those of a frame that was lost are handed out again.
+    priv heard: Option<u64>
+    priv goals: Goals
+    priv lists: Lists
+    priv advisers: Advisers
+    priv accounts: Accounts
+    priv pools: Pools
+}
+
+pub fn Factions.new() -> Factions { begun(collector.memory.Withheld.nothing(), .None, 0) }
+priv fn begun(move withheld: collector.memory.Withheld, heard: Option<u64>, refreshes: u64) -> Factions {
+    Factions {
+        withheld: move withheld, at: collector.projection.At { game: 0, world: 0, hour: 0, look: 0, is_forced: false }, is_whole: false, has_goal_hooks: false, has_companion_hooks: false, heard
+        goals: Goals.new(), lists: Lists.new(), advisers: Advisers.new(), accounts: Accounts.new(), pools: Pools.new(refreshes)
+    }
+}
+
+/// Behind the closed gate. `known` are the factions of this hour, `is_whole` whether the walk saw them all: otherwise nobody can say who is gone, and all tables but `accounts` are unavailable. `members` are those of
+/// `engine.country.FactionSystem.walk_members`, none when they couldn't be read. `events` are all that the core hands out, of any unit. `variables` hears of every store of variables that a script
+/// writes, by its address (K7).
+///
+/// **Cost, counted and not measured:** one question to each of 14 watches, and as long as nobody was touched no read of a faction. The definitions of two modifiers are read every hour. An event is a look-up and a few additions, and
+/// when the game works out a faction's shares and ranks anew it brings about 12 for each member. The first hour and one that is forced read all factions and all accounts, on this thread alone.
+pub fn Factions.read(mut factions: Factions, at: collector.projection.At, known: [KnownFaction], is_whole: bool, members: [engine.country.MemberRow], events: [collector.core.Event], hooks: Hooks, variables: collector.timing.Watch, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+    factions.at = at
+    factions.is_whole = is_whole
+    factions.has_goal_hooks = hooks.goals.is_none()
+    factions.has_companion_hooks = hooks.companions.is_none()
+    times.timed(.FactionAccounts) { mut _times => factions.play(events) }
+    if is_whole {
+        if factions.has_goal_hooks { times.timed(.FactionGoalEntries) { mut _times => factions.goals.read(known, at, mut factions.withheld) } }
+        times.timed(.FactionVariables) { mut _times => factions.lists.read_scripted(known, at, variables, mut factions.withheld) }
+        if factions.has_companion_hooks {
+            times.timed(.FactionRules) { mut _times => factions.lists.read(known, at, mut factions.withheld) }
+            times.timed(.FactionAdvisorModifiers) { mut _times => factions.advisers.read(known, at, mut factions.withheld) }
+            times.timed(.FactionResources) { mut _times => factions.pools.read(known, at, mut factions.withheld) }
+        }
+    }
+    if factions.has_companion_hooks { times.timed(.FactionAccounts) { mut _times => factions.accounts.read(at, members, mut factions.withheld) } }
+}
+
+/// The events of ours that nobody has heard yet, in the order in which they happened. They are played on what is known from the hour before, as the hooks do in Rust, so what they say of a faction that nobody has read yet
+/// counts for nothing.
+priv fn Factions.play(mut factions: Factions, events: [collector.core.Event]) needs { engine.memory.Game } {
+    for event in events {
+        let family = collector.timing.Hook.of(event.hook).family()
+        if family != HEARS[0] && family != HEARS[1] { continue }
+        if factions.heard is .Some(last) { if event.number <= last { continue } }
+        factions.heard = .Some(event.number)
+        factions.hear(event)
+    }
+}
+fn Factions.hear(mut factions: Factions, event: collector.core.Event) needs { engine.memory.Game } {
+    let fields = event.fields
+    let what: What = std.arena.Ordinal.of(fields[0] & 0xff)
+    match what {
+        .Goals => factions.goals.named.push(fields[1])
+        .Unlocks => factions.lists.unlocked.push(fields[1])
+        .Set => factions.accounts.stores(fields, false)
+        .Added => factions.accounts.stores(fields, true)
+        .Passive => factions.accounts.goes_on(fields)
+        .InfluenceShare => {
+            let refresh = factions.pools.current(event.thread, .Influence)
+            factions.accounts.shares(fields, true, refresh)
+        }
+        .ProjectionShare => factions.accounts.shares(fields, false, .None)
+        .NoShare => factions.accounts.loses_share(fields[1])
+        .Term => factions.accounts.projects(fields)
+        .RankInput => {
+            let slot = factions.slot_of(fields[1])
+            let refresh = factions.pools.current(event.thread, .Rank)
+            factions.accounts.compares(fields, slot, refresh)
+        }
+        .Ranked => factions.accounts.ranks(fields)
+        .Begins => factions.pools.begins(event.thread, fields)
+        .Ends => factions.pools.ends(event.thread, fields)
+        .Passed => factions.pools.passes(fields)
+        .Total => factions.pools.stores(fields, false)
+        .Awarded => factions.pools.stores(fields, true)
+    }
+}
+/// The slot of a country that the game had in a register. Only one that has joined in this hour is looked up in the game.
+priv fn Factions.slot_of(mut factions: Factions, country: u64) -> Option<u32> needs { engine.memory.Game } {
+    if factions.accounts.growth.slot(country) is .Some(slot) { return .Some(slot) }
+    let countries = (try engine.country.CountryReader.new(factions.at.game)).ok()?
+    let found = (try countries.of_pointer(country)).ok()?
+    .Some(found.canonical_slot)
+}
+
+/// Why a table can't be told, before anybody has looked at what was read.
+priv fn Factions.why(factions: Factions, has_hooks: bool, not_followed: str, not_whole: str) -> Option<str> {
+    if !has_hooks { return .Some(not_followed.clone()) }
+    if !factions.is_whole { return .Some(not_whole.clone()) }
+    .None
+}
+/// The tables of the hour that was read last. Once for each `read`. An hour in which nothing was touched and nothing happened is fourteen times `.Same`.
+pub fn Factions.tell(mut factions: Factions, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { collector.core.Afterwards } {
+    let at = factions.at
+    let has_hooks = factions.has_companion_hooks
+    let goals_why = factions.why(factions.has_goal_hooks, "faction goals could not be followed in the game", "faction goal identity roster incomplete")
+    let lists_why = factions.why(has_hooks, "faction companions could not be followed in the game", "faction companion identity roster incomplete")
+    let scripted_why = factions.why(true, "", "faction companion identity roster incomplete")
+    let advisers_why = factions.why(has_hooks, "faction advisors could not be followed in the game", "faction advisor identity roster incomplete")
+    let pools_why = factions.why(has_hooks, "faction pools could not be followed in the game", "faction pool identity roster incomplete")
+    // An account is found by its slot, so it doesn't matter whether all factions are known.
+    let accounts_why: Option<str> = if has_hooks { .None } else { .Some("faction members' accounts could not be followed in the game") }
+    let (goal_states, goals) = times.timed(.FactionGoalEntries) { mut _times => factions.goals.tell(stretch, at, goals_why) }
+    let has_new_accounts = factions.accounts.is_changed
+    let accounts = times.timed(.FactionAccounts) { mut _times => factions.accounts.tell(stretch, at, accounts_why, factions.pools) }
+    let projections = times.timed(.FactionProjection) { mut _times => factions.pools.tell_projections(stretch.at(.FactionProjection, at.hour), at.is_forced, pools_why, factions.accounts, has_new_accounts) }
+    let resources = times.timed(.FactionResources) { mut _times => factions.pools.tell_resources(stretch.at(.FactionResources, at.hour), at.is_forced, pools_why) }
+    let variables = times.timed(.FactionVariables) { mut _times => factions.lists.variables.tell(.FactionVariables, stretch.at(.FactionVariables, at.hour), at.is_forced, scripted_why) }
+    let adviser_modifiers = times.timed(.FactionAdvisorModifiers) { mut _times => factions.advisers.tell(stretch, at, advisers_why) }
+    Tables {
+        goal_states, goals, accounts, variables, projections, resources, adviser_modifiers
+        rules: factions.lists.rules.tell(.FactionRules, stretch.at(.FactionRules, at.hour), at.is_forced, lists_why)
+        programmes: factions.lists.programmes.tell(.FactionPrograms, stretch.at(.FactionPrograms, at.hour), at.is_forced, lists_why)
+        manpower: factions.lists.manpower.tell(.FactionManpower, stretch.at(.FactionManpower, at.hour), at.is_forced, lists_why)
+        unlocks: factions.lists.unlocks.tell(.FactionUnlocks, stretch.at(.FactionUnlocks, at.hour), at.is_forced, lists_why)
+        research: factions.lists.research.tell(.FactionResearch, stretch.at(.FactionResearch, at.hour), at.is_forced, scripted_why)
+        minimum_upgrades: factions.lists.minimum_upgrades.tell(.FactionMinimumUpgrades, stretch.at(.FactionMinimumUpgrades, at.hour), at.is_forced, lists_why)
+        doctrines: factions.lists.doctrines.tell(.FactionDoctrine, stretch.at(.FactionDoctrine, at.hour), at.is_forced, lists_why)
+    }
+}
+
+/// The frame with the last tables is staged. Nothing is kept for it: what was read stands whether the frame is staged or not, and an event is played once.
+pub fn Factions.settled(mut _factions: Factions) {}
+/// Another world, or a lost frame: everything is read and told anew. Events and refreshes are counted on.
+pub fn Factions.forget(mut factions: Factions) {
+    let (heard, refreshes) = (factions.heard, factions.pools.refreshes)
+    let withheld = std.mem.replace(mut factions.withheld, collector.memory.Withheld.nothing())
+    factions = begun(move withheld, heard, refreshes)
+}

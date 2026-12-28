@@ -1,0 +1,45 @@
+/// Numbers from the game's `common/defines` files. Only literal numbers and lists of them are read,
+/// which is all vanilla writes for the map. A mod may run any Lua there, and that needs a Lua machine.
+namespace z5
+
+pub struct NoDefine { name: str }
+
+/// The files' text in the order the game reads them. The last assignment of a name counts.
+pub struct Defines { priv text: str }
+
+pub fn Defines.load(game: str) -> Defines needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let folder = std.path.join(game, "common/defines")
+    let names: Vec<str> = []
+    for entry in std.sys.Fs.list(folder)? { if entry.name.ends_with(".lua") { names.push(entry.name.clone()) } }
+    names.sort()
+    let text = ""
+    for name in names { text.push(std.sys.Fs.read_text(std.path.join(folder, name))?) }
+    Defines { text }
+}
+
+priv fn before_comment(line: str) -> str { (line.split("--"))[0].clone() }
+
+/// What the last `name = ...` holds, up to its comma or semicolon.
+priv fn Defines.value(defines: Defines, name: str) -> str fails { NoDefine } {
+    let found = ""
+    for line in defines.text.lines() {
+        let line = before_comment(line)
+        let parts = line.split("=")
+        if parts.len() == 2 && parts[0].trim() == name { found = parts[1].trim().clone() }
+    }
+    if found.is_empty() { fail NoDefine { name: name.clone() } }
+    found
+}
+
+priv fn number_of(text: str, name: str) -> f32 fails { NoDefine } {
+    let bare = text.replace("{", "").replace("}", "").replace(",", "").replace(";", "")
+    (std.num.parse_f64(bare.trim()) catch { _ => fail NoDefine { name: name.clone() } }).to_f32()
+}
+
+pub fn Defines.number(defines: Defines, name: str) -> f32 fails { NoDefine } { number_of(defines.value(name)?, name)? }
+
+pub fn Defines.three(defines: Defines, name: str) -> [f32; 3] fails { NoDefine } {
+    let parts = defines.value(name)?.split(",")
+    if parts.len() < 3 { fail NoDefine { name: name.clone() } }
+    [number_of(parts[0], name)?, number_of(parts[1], name)?, number_of(parts[2], name)?]
+}

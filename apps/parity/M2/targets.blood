@@ -1,0 +1,125 @@
+/// New targets under a map that stands: a window that is dragged larger gets them at each size, and a map that was out of sight when it comes back. The first picture behind them has to show
+/// everything that stood there before.
+///
+/// `targets .. RECORDING HOUR X,Z,HEIGHT;.. [wrong]`: the camera goes to each place as the small map sends it and rests until nothing is missing. Then the view gets targets of the same shape, and
+/// the next picture has to be the one before, texel for texel; and once more, with a picture that jumps, which leaves nothing for later: it is the one that shows whether the light has seen
+/// everybody who had come while the camera rested. At last the view goes to another quality, for which every pipeline is another one, and its first picture has to be the one at rest.
+///
+/// A line of the answer: how many texels differ in the first picture and in the one that jumps, how many there are, the figures, the microseconds in which this thread ran for the first picture,
+/// and after how many pictures the camera rested.
+///
+/// `wrong` plants the fault that this was written for: models go on behind new targets as if these were the old ones, so that only a few of them are tied with each picture.
+namespace parity_m2
+
+pub fn targets() -> u8 needs { All, std.sys.Env, std.sys.Stdio, std.sys.Clock } {
+    answered("targets", { bench, mut card, mut out => try whole(bench, mut card, mut out) { hour, mut _slot, mut own, mut told => try behind_targets(hour, mut own, mut told) } })
+}
+
+priv fn behind_targets(whole: WholeHour, mut card: wgpu.Card, mut out: Out) needs { All, std.sys.Clock } fails { Broken } {
+    let anchor = sys.process.Anchor.now()
+    let options = planes_left_out(whole.options)
+    options.graphics.raid_icons = false
+    options.overlay = map.layers.run.Overlay.shown(options.graphics, .None)
+    let of = WholeHour { options, ..whole }
+    let (passes, ring) = (shade.Passes.open(), wgpu.Ring.new())
+    let done = try with_targets(of, passes, anchor.meter(), mut card, mut ring, mut out)
+    ring.close()
+    passes.close()
+    if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+}
+
+priv fn with_targets(of: WholeHour, passes: shade.Passes, meter: sys.process.Meter, mut card: wgpu.Card, mut ring: wgpu.Ring, mut out: Out) needs { All } fails { Broken } {
+    let bench = of.bench
+    let given = map.view.MapGiven { world: of.world, passes, shaders: bench.shaders, facts: .Some(of.asked.facts) }
+    let shape = map.view.ViewShape.of(SCREEN, of.options.graphics, map.view.sample_counts(card))
+    let cameras: Vec<map.base.Camera> = []
+    for words in bench.args[8].split(";") { cameras.push(camera_of(words, bench.basis)?) }
+    let set = set_of(bench, given, card, shape)?
+    let view_ = map.view.View.open(card, given, of.memory.history, cameras[0], shape, .Bgra8Unorm, move set) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+    let (jobs, answers, news) = (std.sync.Channel.unbounded<map.view.ModelsAsked>(), std.sync.Channel.unbounded<map.view.ModelsRead>(), std.sync.Channel.unbounded<map.view.HeldNews>())
+    let gone = std.sync.Channel.unbounded<map.view.HeldBefore>()
+    let done = try each_place(of, given, shape, cameras, meter, Beside { jobs, answers, news, gone }, mut view_, mut card, mut ring, mut out)
+    answers.close_drain { move read => read.discard() }
+    std.sync.Channel.release(move jobs)
+    std.sync.Channel.release(move news)
+    std.sync.Channel.release(move gone)
+    view_.close(mut ring)
+    if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+}
+
+priv fn set_of(bench: Bench, given: map.view.MapGiven, card: wgpu.Card, shape: map.view.ViewShape) -> map.view.PassSet needs { All } fails { Broken } {
+    let opening = map.ground.Opening { card, passes: given.passes, shaders: bench.shaders, basis: bench.basis, quality: shape.quality }
+    map.view.PassSet.open(given.world, opening, .Bgra8Unorm, map.world.later([])) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+}
+
+priv fn each_place(of: WholeHour, given: map.view.MapGiven, shape: map.view.ViewShape, cameras: Vec<map.base.Camera>, meter: sys.process.Meter, beside: Beside, mut view_: map.view.View, mut card: wgpu.Card, mut ring: wgpu.Ring, mut out: Out) needs { All } fails { Broken } {
+    let source = map.view.Source { on: of.on, held: of.memory, line: of.line }
+    let lines: Vec<str> = []
+    let clock = 5.0f32
+    for camera in cameras {
+        let name = "${camera.center[0].to_i32()},${camera.center[1].to_i32()},${camera.height.to_i32()}"
+        let pictures = come_to_rest(of, given, source, camera, clock, mut view_, beside, mut card, mut ring)?
+        let bodies = view_.counted().bodies
+        let rested = seen(given, mut view_, mut card)?
+        change_targets(of, given, shape, mut view_, card)?
+        let began = meter.thread_ns()
+        rest_late(of, given, source, camera, .Stands, clock, clock + 90.0f32, mut view_, beside, mut card, mut ring)?
+        let ran = (meter.thread_ns() - began) / 1000
+        let first = seen(given, mut view_, mut card)?
+        change_targets(of, given, shape, mut view_, card)?
+        view_.restart()
+        rest_late(of, given, source, camera, .Jumps, clock, clock + 91.0f32, mut view_, beside, mut card, mut ring)?
+        let whole = seen(given, mut view_, mut card)?
+        lines.push("$name\t${differing(rested, first)}\t${differing(rested, whole)}\t${rested.len() / 4}\t$bodies\t$ran\t$pictures")
+        if first != rested { out.put("$name first", first) }
+        if whole != rested { out.put("$name whole", whole) }
+        if first != rested || whole != rested { out.put("$name rested", rested) }
+        clock += 100.0f32
+    }
+    lines.push(at_another_quality(of, given, source, shape, cameras[0], clock, mut view_, beside, mut card, mut ring, mut out)?)
+    out.lines("targets", lines)
+}
+
+/// The view goes on in a shape of another quality, as when somebody changes a setting.
+priv fn at_another_quality(of: WholeHour, given: map.view.MapGiven, source: map.view.Source, shape: map.view.ViewShape, camera: map.base.Camera, clock: f32, mut view_: map.view.View, beside: Beside, mut card: wgpu.Card, mut ring: wgpu.Ring, mut out: Out) -> str needs { All } fails { Broken } {
+    let _ = come_to_rest(of, given, source, camera, clock, mut view_, beside, mut card, mut ring)?
+    let bodies = view_.counted().bodies
+    let other = map.view.ViewShape { quality: map.ground.Quality { high_shaders: !shape.quality.high_shaders, ..shape.quality }, ..shape }
+    let set = set_of(of.bench, given, card, other)?
+    view_.take(given, card, move set)
+    change_targets(of, given, other, mut view_, card)?
+    rest_late(of, given, source, camera, .Stands, clock, clock + 90.0f32, mut view_, beside, mut card, mut ring)?
+    let first = seen(given, mut view_, mut card)?
+    let pictures = come_to_rest(of, given, source, camera, clock, mut view_, beside, mut card, mut ring)?
+    let rested = seen(given, mut view_, mut card)?
+    if first != rested {
+        out.put("another quality first", first)
+        out.put("another quality rested", rested)
+    }
+    "another quality\t${differing(rested, first)}\t0\t${rested.len() / 4}\t$bodies\t0\t$pictures"
+}
+
+/// Draws until nothing is missing and everything has come up. The clock of the water stands, so that nothing moves but what comes.
+priv fn come_to_rest(of: WholeHour, given: map.view.MapGiven, source: map.view.Source, camera: map.base.Camera, clock: f32, mut view_: map.view.View, beside: Beside, mut card: wgpu.Card, mut ring: wgpu.Ring) -> u64 needs { All } fails { Broken } {
+    let pictures: u64 = 0
+    while pictures < 60 || pictures < 600 && (view_.slot.waits() || view_.asks() is .Some(_)) {
+        rest_late(of, given, source, camera, .Stands, clock, clock + pictures.to_f32() * 0.1f32, mut view_, beside, mut card, mut ring)?
+        pictures += 1
+    }
+    pictures
+}
+
+priv fn change_targets(of: WholeHour, given: map.view.MapGiven, shape: map.view.ViewShape, mut view_: map.view.View, card: wgpu.Card) needs { All } fails { Broken } {
+    let made = map.view.Targets.open(card, shape) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+    view_.give_targets(given, card, move made)
+    if of.bench.args.len() > 9 && of.bench.args[9] == "wrong" { view_.figures.models.goes_on = true }
+}
+priv fn seen(given: map.view.MapGiven, mut view_: map.view.View, mut card: wgpu.Card) -> Vec<u8> needs { All } fails { Broken } { view_.read(given.world, mut card) catch { wgpu.CardFault { why, .. } => fail Broken { why } } }
+
+/// How many texels are others. A picture that is missing differs everywhere.
+priv fn differing(before: [u8], after: [u8]) -> u64 {
+    if before.len() != after.len() { return std.num.max(before.len(), after.len()) / 4 }
+    let count: u64 = 0
+    for at in 0..before.len() / 4 { if before[at * 4..at * 4 + 4] != after[at * 4..at * 4 + 4] { count += 1 } }
+    count
+}

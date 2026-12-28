@@ -1,0 +1,117 @@
+/// Small helpers of the folds: rows in the order of their keys, rows by what they belong to, and rooms that stay from hour to hour.
+namespace map.reads
+
+/// The number that the hour's lists give for a cell without a value. No column that is read here can hold it.
+const NOTHING: i64 = std.i64.MIN
+
+/// Makes the list `count` long and fills it. The memory stays.
+fn fill<T: std.Copy>(mut room: Vec<T>, count: u64, move item: T) {
+    if room.len() > count { room.truncate(count) }
+    for at in 0..room.len() { room[at] = item }
+    if room.len() < count {
+        room.reserve(count - room.len())
+        while room.len() < count { room.push(item) }
+    }
+}
+
+/// The unit of a key that holds a unit and a place among its rows.
+@inline
+fn upper_unit(key: record.file.Key) -> u64 { key.high << 32 | key.low >> 32 }
+
+/// The first place, when the rows stand by their keys, whose key is not below `key`.
+fn first_place(rows: map.hour.RunRows, key: record.file.Key) -> u64 {
+    let (low, high) = (0u64, rows.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if rows.key(rows.by_key(middle)) < key { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+
+/// Things by the group they belong to, each group in the order in which its things came.
+struct Buckets {
+    /// Where each group begins in `items`. One more than there are groups.
+    first: Vec<u32>
+    items: Vec<u32>
+    /// What was added since `begin`: the group and the thing.
+    priv added: Vec<(u32, u32)>
+}
+
+fn Buckets.new() -> Buckets { Buckets { first: [], items: [], added: [] } }
+
+fn Buckets.begin(mut buckets: Buckets) { buckets.added.clear() }
+
+@inline
+fn Buckets.add(mut buckets: Buckets, group: u32, item: u32) { buckets.added.push((group, item)) }
+
+/// Sorts what was added into `groups` groups.
+fn Buckets.settle(mut buckets: Buckets, groups: u64) {
+    fill(mut buckets.first, groups + 1, 0u32)
+    fill(mut buckets.items, buckets.added.len(), 0u32)
+    for at in 0..buckets.added.len() { buckets.first[buckets.added[at].0.to_u64() + 1] += 1 }
+    for group in 0..groups { buckets.first[group + 1] += buckets.first[group] }
+    for one in buckets.added {
+        let place = buckets.first[one.0.to_u64()]
+        buckets.items[place.to_u64()] = one.1
+        buckets.first[one.0.to_u64()] = place + 1
+    }
+    // Every group now names the end of its things, which is where the next one begins.
+    let next = groups
+    while next > 0 {
+        buckets.first[next] = buckets.first[next - 1]
+        next -= 1
+    }
+    buckets.first[0] = 0
+}
+
+@inline
+fn Buckets.of(buckets: Buckets, group: u64) -> [u32] from { buckets } { buckets.items[buckets.first[group].to_u64()..buckets.first[group + 1].to_u64()] }
+
+/// Answers about pairs of slots that were worked out in this hour.
+struct PairMemo {
+    /// 0 for a free place: nobody asks about the country without a number and itself. The number of places is a power of two.
+    priv pairs: Vec<u32>
+    priv answers: Vec<i32>
+    priv used: Vec<u32>
+}
+
+fn PairMemo.new() -> PairMemo { PairMemo { pairs: Vec.filled(1_024, 0u32), answers: Vec.filled(1_024, 0i32), used: [] } }
+
+fn PairMemo.clear(mut memo: PairMemo) {
+    for place in memo.used { memo.pairs[place.to_u64()] = 0 }
+    memo.used.clear()
+}
+
+@inline @overflow(wrap)
+priv fn PairMemo.place(memo: PairMemo, pair: u32) -> u64 { (pair * 0x9e37_79b1 >> 12).to_u64() & (memo.pairs.len() - 1) }
+
+@inline
+fn PairMemo.held(memo: PairMemo, pair: u32) -> Option<i32> {
+    let at = memo.place(pair)
+    while memo.pairs[at] != 0 {
+        if memo.pairs[at] == pair { return .Some(memo.answers[at]) }
+        at = (at + 1) & (memo.pairs.len() - 1)
+    }
+    .None
+}
+
+fn PairMemo.keep(mut memo: PairMemo, pair: u32, answer: i32) {
+    if 2 * memo.used.len() >= memo.pairs.len() { memo.spread() }
+    memo.put(pair, answer)
+}
+
+priv fn PairMemo.put(mut memo: PairMemo, pair: u32, answer: i32) {
+    let at = memo.place(pair)
+    while memo.pairs[at] != 0 { at = (at + 1) & (memo.pairs.len() - 1) }
+    memo.pairs[at] = pair
+    memo.answers[at] = answer
+    memo.used.push(at.to_u32())
+}
+
+priv fn PairMemo.spread(mut memo: PairMemo) {
+    let size = 2 * memo.pairs.len()
+    let pairs = std.mem.replace(mut memo.pairs, Vec.filled(size, 0u32))
+    let answers = std.mem.replace(mut memo.answers, Vec.filled(size, 0i32))
+    memo.used.clear()
+    for at in 0..pairs.len() { if pairs[at] != 0 { memo.put(pairs[at], answers[at]) } }
+}

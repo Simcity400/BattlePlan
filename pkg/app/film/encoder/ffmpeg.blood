@@ -1,0 +1,94 @@
+/// FFmpeg: where it lies, which encoders it has, and what it is told. Rust: video-export/src/ffmpeg.rs.
+namespace app.film.encoder
+
+/// In the order in which they are tried.
+priv const ENCODERS: [str; 5] = ["libx264", "h264_nvenc", "h264_qsv", "h264_amf", "libopenh264"]
+priv const SOFTWARE: [str; 2] = ["libx264", "libopenh264"]
+priv const MISSING_ON_LINUX: str = "FFmpeg was not found. Install your distribution's ffmpeg package with H.264 support, or choose an FFmpeg executable in Settings → Export encoding."
+priv const MISSING_ON_WINDOWS: str = "FFmpeg was not found on PATH. Install FFmpeg or choose its executable in Settings → Export encoding."
+const NO_EVEN_QUALITY: str = "The size probe needs a constant-quality H.264 encoder (Media Foundation's software encoder or FFmpeg's libx264)"
+/// How long it may take to say what it can do.
+priv const ANSWERS_WITHIN: u64 = 15_000_000_000
+
+/// Where it lies, and those of its encoders that can be used, the best first.
+struct Ffmpeg { path: str, encoders: Vec<str> }
+
+priv fn is_file(path: str) -> bool needs { std.sys.Fs } { if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))) is .Ok(found) { found.kind is .File } else { false } }
+/// `chosen`: where the user says it lies. Else the first one in the folders of `PATH`.
+priv fn located(chosen: Option<str>) -> str needs { std.sys.Fs, std.sys.Env } fails { EncoderFault } {
+    if chosen is .Some(path) && !path.is_empty() {
+        if is_file(path) { return path.clone() }
+        fail EncoderFault { why: "The FFmpeg executable chosen in Settings → Export encoding was not found: $path" }
+    }
+    let on_windows = std.os.target() is .Windows
+    let folders = std.sys.Env.var("PATH") ?? ""
+    for folder in folders.split(if on_windows { ";" } else { ":" }) {
+        // Windows allows quotation marks around a folder.
+        let own = folder.replace("\"", "")
+        if own.is_empty() { continue }
+        let path = game.text.join_path(own, if on_windows { "ffmpeg.exe" } else { "ffmpeg" })
+        if is_file(path) { return path }
+    }
+    fail fault(if on_windows { MISSING_ON_WINDOWS } else { MISSING_ON_LINUX })
+}
+/// Asks it twice, for its version and for its encoders.
+fn Ffmpeg.found(chosen: Option<str>, stop: Stop) -> Ffmpeg needs { Encoding } fails { EncoderFault } {
+    let path = located(chosen)?
+    let _ = output_of(path, ["-version"], ANSWERS_WITHIN, stop)?
+    let listed = std.text.from_utf8_lossy(output_of(path, ["-hide_banner", "-encoders"], ANSWERS_WITHIN, stop)?)
+    let encoders = [name.clone() for name in ENCODERS if lists(listed, name)]
+    if encoders.is_empty() { fail EncoderFault { why: "This FFmpeg build has no supported H.264 encoder (${std.text.join(ENCODERS.to_vec(), ", ")})" } }
+    Ffmpeg { path, encoders }
+}
+/// Whether a line of its list names the encoder: six letters of what it can do stand before the name.
+fn lists(text: str, name: str) -> bool {
+    for line in game.text.lines(text) { if tells_of(line, name) { return true } }
+    false
+}
+priv fn tells_of(line: str, name: str) -> bool {
+    let words = game.text.words(line)
+    words.len() >= 2 && words[0].len() == 6 && words[1] != "=" && words[1] == name
+}
+fn is_software(encoder: str) -> bool { SOFTWARE.any({ own => own == encoder }) }
+
+/// How the colours are named, once for what goes in and once for what comes out.
+priv const COLOURS: [str; 8] = ["-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"]
+/// x264 holds some pictures for each thread and for looking ahead, so the largest films get the fewest of both.
+priv const THREAD_PIXELS: u64 = 2 * 3840 * 2160
+priv const MOST_THREADS: u64 = 8
+priv const LOOKS_AHEAD: str = "5"
+/// The quality that samples for a need are encoded with.
+priv const EVEN_CRF: u32 = 23
+/// Everything that it is told for a file.
+fn words_of(ask: VideoAsk, encoder: str, path: str) -> Vec<str> fails { EncoderFault } {
+    let words: Vec<str> = ["-y", "-hide_banner", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "nv12", "-s:v", "${ask.size[0]}x${ask.size[1]}", "-r", "${ask.fps}"]
+    add(mut words, COLOURS)
+    add(mut words, ["-i", "pipe:0", "-c:v", encoder.clone()])
+    let rate = rate_words(ask, encoder)?
+    add(mut words, rate)
+    add(mut words, COLOURS)
+    add(mut words, ["-f", "mp4", "-movflags", "+faststart+write_colr", path.clone()])
+    words
+}
+priv fn add(mut words: Vec<str>, more: [str]) { for word in more { words.push(word.clone()) } }
+fn rate_words(ask: VideoAsk, encoder: str) -> Vec<str> fails { EncoderFault } {
+    let is_x264 = encoder == "libx264"
+    let words: Vec<str> = match ask.rate {
+        .Good { crf, bps } => if is_x264 { ["-crf", "$crf"] } else { ["-b:v", "$bps"] }
+        .Even { .. } => {
+            if !is_x264 { fail fault(NO_EVEN_QUALITY) }
+            ["-crf", "$EVEN_CRF"]
+        }
+        .Capped(bps) => {
+            let own: Vec<str> = if encoder == "h264_nvenc" { ["-rc", "cbr"] } else { [] }
+            add(mut own, ["-b:v", "$bps", "-maxrate", "$bps"])
+            if encoder != "libopenh264" { add(mut own, ["-bufsize", "${buffer_bits(bps)}"]) }
+            own
+        }
+    }
+    if is_x264 {
+        let threads = std.num.clamp(THREAD_PIXELS / std.num.max(ask.size[0].to_u64() * ask.size[1].to_u64(), 1), 1, MOST_THREADS)
+        add(mut words, ["-preset", "medium", "-profile:v", "high", "-pix_fmt", "yuv420p", "-threads", "$threads", "-rc-lookahead", LOOKS_AHEAD])
+    } else if encoder == "libopenh264" { add(mut words, ["-pix_fmt", "yuv420p"]) } else { add(mut words, ["-profile:v", "high"]) }
+    words
+}

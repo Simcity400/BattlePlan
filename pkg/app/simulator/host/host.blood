@@ -1,0 +1,409 @@
+/// What the naval simulator does beside the frames: reading the game's ships, listing and taking recorded fleets, fighting, searching, and the hours of the battle window. Each is a job of its own, those that take
+/// long have a stop, and nothing here ever waits in a turn.
+///
+/// # The way of an effect
+///
+///     settings.app.App says AppEffect.Simulator(effect); share codes and the document are done by `app.turn.App.do_simulator` itself, all others go on
+///       -> app.turn.simulate: Simulating.begin(effect, given)       steps for the turn: an answer that is there already, or a job and where it goes
+///       -> Job.run, FilesJob.run                                    on another task; what they work with they take out of the host
+///       -> inbox.put_simulated(news)
+///       -> app.turn.App.take_news: news.apart()                     a new lab is kept; then the state hears its answer, and if it takes it, the host keeps what later jobs need
+///
+/// | Effect | Where | Why there |
+/// |---|---|---|
+/// | `Read` without a recording | the keeper of the installed game | the one mount of the installed game is his |
+/// | `Read` of a recording | a job of `Beside` | it mounts the recording's files itself, so that the campaign's keeper is not held up for seconds |
+/// | `Sail` | at once, in the turn | `Lab.navy` is a look into a map |
+/// | `List`, `TakeFleets`, `TakeBattle` | a job of `Beside` with a campaign of its own (`Step.Reading`, campaign/navies/lending.blood) | `campaign.navies` wants one that nobody changes |
+/// | `Fight`, `Search` | a job of `Beside` | they take all threads but two |
+/// | `Stop` | at once | a number that the threads look at |
+/// | an hour of the window | a job of `Beside`; its pictures go to whoever has the files | stage.blood |
+///
+/// # What is kept
+///
+/// The lab and its catalogue until another one is there: a fight that goes on keeps its own until it ends. What the window's texts need of the files, and the game's texts, read with the lab. The keys of the last list. A campaign for
+/// recorded fleets, from the first list on (`let_go`). The middles of the provinces from the first recorded battle on. A copy of the shown report, for the window's jobs, because the state owns the other one (NS9).
+namespace app.simulator.host
+
+/// The page's own sentence without an installed game.
+pub const NO_FOLDERS: str = "Choose your game folder and Paradox user folder in Settings to use the simulator."
+pub const NO_RECORDING: str = "Open a campaign to use its fleets and battles."
+pub const NOT_LOADED: str = "The game\u{2019}s ships are not loaded."
+/// What the user reads once a share code lies in the clipboard: `a.post(.Fact(ABOUT_CODE), COPIED, .BySender)`.
+pub const COPIED: str = "Copied. Anyone can paste this code into their simulator."
+pub const ABOUT_CODE: str = "simulator code"
+/// Why a job has done nothing: the app closes, or another reading has begun. Nobody waits for its answer then.
+const STOPPED: str = "It was stopped before it was done."
+
+/// One for a program, made in `main` before the tasks and lent to all of them, as `app.turn.Beside` is: jobs get it as `WorkGiven.simulator`, the turn as the service `Simulating`. It has to be closed, but isn't
+/// marked `linear`: the compiler lends no value with that mark to a task.
+///
+/// `benches`, `centres`, `reports`, `stages`: one or none. No lock is held while anybody works: whoever needs one of them takes a share of it, or takes it out and puts it back.
+pub struct Host {
+    priv workers: simulator.fights.Workers
+    priv benches: Mutex<Vec<KeptBench>>
+    priv texts: Mutex<Vec<KeptTexts>>
+    priv words: Mutex<Vec<KeptWords>>
+    /// One window's hour is worked out at a time, for it changes the texts.
+    priv stager: std.sync.Semaphore
+    priv keys: Mutex<Vec<KeptKeys>>
+    priv centres: Mutex<Vec<KeptCentres>>
+    priv running: Mutex<Vec<Running>>
+    priv reports: Mutex<Vec<KeptReport>>
+    priv stages: Mutex<Vec<Staging>>
+    /// What the turn has asked for the window and nobody has begun (window.blood).
+    priv windows: Mutex<Vec<WindowWork>>
+    priv loans: Loans
+    priv is_over: Atomic<bool>
+}
+/// `token`: of the `Read` that made it. `role`: whose files its pictures come from; none: the installed game's.
+linear struct KeptBench { token: settings.machine.Token, role: Option<settings.campaigns.Role>, bench: Shared<Bench> }
+/// `token`: of the same `Read`.
+struct KeptTexts { token: settings.machine.Token, texts: Texts }
+/// What "battle 3" of the last list means.
+struct KeptKeys { token: settings.machine.Token, keys: Vec<campaign.navies.BattleKey> }
+struct KeptCentres { token: settings.machine.Token, centres: campaign.navies.Centres }
+/// `number`: `settings.simulator.Editions.report` once the state has taken it.
+linear struct KeptReport { number: u64, report: Shared<naval.setup.Report> }
+/// How a job that takes long is stopped. The turn puts it here, so that a stop is heard also by a job that has not begun yet: a job that doesn't find its own was stopped.
+linear struct Running { token: settings.machine.Token, stop: Stopper }
+/// Battles and searches listen to the one, whoever reads the game's files to the other.
+linear enum Stopper { Fights(Shared<Atomic<bool>>), Files(Shared<content.layers.Stop>) }
+
+pub fn Host.new() -> Host {
+    Host {
+        workers: simulator.fights.Workers.new(), benches: Mutex.new<Vec<KeptBench>>(Vec.new_linear<KeptBench>()), texts: Mutex.new<Vec<KeptTexts>>([]), words: Mutex.new<Vec<KeptWords>>(Vec.new_linear<KeptWords>()), stager: std.sync.Semaphore.new(1), keys: Mutex.new<Vec<KeptKeys>>([])
+        centres: Mutex.new<Vec<KeptCentres>>([]), running: Mutex.new<Vec<Running>>(Vec.new_linear<Running>()), reports: Mutex.new<Vec<KeptReport>>(Vec.new_linear<KeptReport>())
+        stages: Mutex.new<Vec<Staging>>(Vec.new_linear<Staging>()), windows: Mutex.new<Vec<WindowWork>>(Vec.new_linear<WindowWork>()), loans: Loans.new(), is_over: Atomic.new(false)
+    }
+}
+/// After all tasks have ended.
+pub fn Host.close(move host: Host) needs { std.sys.Fs, wgpu.Gpu } {
+    let Host { benches, texts, words, keys, centres, running, reports, stages, windows, loans, .. } = move host
+    let _ = Mutex.into_inner(move texts)
+    let read = Mutex.into_inner(move words)
+    for one in move read { one.release() }
+    let asked = Mutex.into_inner(move windows)
+    for one in move asked { one.close() }
+    let _ = Mutex.into_inner(move keys)
+    let _ = Mutex.into_inner(move centres)
+    let kept = Mutex.into_inner(move benches)
+    for one in move kept { one.release() }
+    let begun = Mutex.into_inner(move running)
+    for one in move begun { one.release() }
+    let shown = Mutex.into_inner(move reports)
+    for one in move shown { one.release() }
+    let staging = Mutex.into_inner(move stages)
+    for one in move staging { one.release() }
+    loans.close()
+}
+fn KeptBench.release(move kept: KeptBench) {
+    let KeptBench { bench, .. } = move kept
+    bench.release()
+}
+fn KeptBench.share(kept: KeptBench) -> KeptBench { KeptBench { token: kept.token, role: kept.role, bench: kept.bench.share() } }
+fn KeptReport.release(move kept: KeptReport) {
+    let KeptReport { report, .. } = move kept
+    report.release()
+}
+fn Running.release(move running: Running) {
+    let Running { stop, .. } = move running
+    stop.release()
+}
+priv fn Stopper.release(move stop: Stopper) {
+    match move stop {
+        .Fights(own) => std.sync.Shared.release_atomic(move own)
+        .Files(own) => own.release()
+    }
+}
+
+// Stops.
+
+/// A job that takes long is on its way. Once the app closes none is noted any more, so each ends at once.
+fn Host.has_begun(host: Host, token: settings.machine.Token, move stop: Stopper) {
+    if host.is_over.load(std.sync.Ordering.Acquire) { return stop.release() }
+    host.running.with { mut all => all.push_linear(Running { token, stop: move stop }) }
+}
+/// Stops the job of this token, or all of them.
+fn Host.stop(host: Host, token: Option<settings.machine.Token>) {
+    for one in move host.taken_out(token) {
+        match one.stop {
+            .Fights(stop) => stop.with { own => own.store(true, std.sync.Ordering.Release) }
+            .Files(stop) => stop.with { own => own.request() }
+        }
+        one.release()
+    }
+}
+/// The job has ended by itself.
+fn Host.has_ended(host: Host, token: settings.machine.Token) { for one in move host.taken_out(.Some(token)) { one.release() } }
+priv fn Host.taken_out(host: Host, token: Option<settings.machine.Token>) -> Vec<Running> { host.running.with { mut all => running_of(mut all, token) } }
+priv fn running_of(mut all: Vec<Running>, token: Option<settings.machine.Token>) -> Vec<Running> {
+    let found = Vec.new_linear<Running>()
+    let before = std.mem.replace(mut all, Vec.new_linear<Running>())
+    for one in move before { if token is .None || token == .Some(one.token) { found.push_linear(move one) } else { all.push_linear(move one) } }
+    found
+}
+/// What a battle or a search listens to; nothing when it was stopped before it began.
+fn Host.stop_of_fight(host: Host, token: settings.machine.Token) -> Option<Shared<Atomic<bool>>> { host.running.with { mut all => fight_stop_in(all, token) } }
+priv fn fight_stop_in(all: [Running], token: settings.machine.Token) -> Option<Shared<Atomic<bool>>> {
+    for at in 0..all.len() { if all[at].token == token { return match all[at].stop { .Fights(stop) => .Some(stop.share()), .Files(_) => .None } } }
+    .None
+}
+/// The same for a reading of the game's files.
+fn Host.stop_of_reading(host: Host, token: settings.machine.Token) -> Option<Shared<content.layers.Stop>> { host.running.with { mut all => reading_stop_in(all, token) } }
+priv fn reading_stop_in(all: [Running], token: settings.machine.Token) -> Option<Shared<content.layers.Stop>> {
+    for at in 0..all.len() { if all[at].token == token { return match all[at].stop { .Files(stop) => .Some(stop.share()), .Fights(_) => .None } } }
+    .None
+}
+
+// What is kept.
+
+/// A recorded fleet or battle waits for a campaign. Take a share only if its original lab is still here.
+fn Host.bench(host: Host, requested: Option<u64> = .None) -> Option<KeptBench> {
+    host.benches.with { mut all =>
+        if all.is_empty() || (requested is .Some(number) && all[0].token.number != number) { .None } else { .Some(all[0].share()) }
+    }
+}
+/// The number of that lab, the one of its `Read`.
+fn Host.lab_number(host: Host) -> Option<u64> { host.benches.with { mut all => if all.is_empty() { .None } else { .Some(all[0].token.number) } } }
+/// Which battle a line of the last list is.
+priv fn Host.key_of(host: Host, battle: u64) -> Option<campaign.navies.BattleKey> { host.keys.with { mut all => if all.is_empty() || battle >= all[0].keys.len() { .None } else { .Some(all[0].keys[battle]) } } }
+/// For a job that has read a lab, before the state has heard of it: the texts of labs before the one that is there now go.
+fn Host.keep_texts(host: Host, token: settings.machine.Token, move texts: Texts, move words: Vec<content.texts.localisation.Localisation>) {
+    let oldest = host.lab_number() ?? 0
+    let held = KeptWords { token, words: Vec.new_linear(), why: texts.why.clone() }
+    for one in move words { held.words.push_linear(Shared.new(one)) }
+    let gone = host.words.with { mut all => with_newer_words(mut all, move held, oldest) }
+    for one in move gone { one.release() }
+    let next: Vec<KeptTexts> = [KeptTexts { token, texts }]
+    host.texts.with { mut all =>
+        all.retain({ one => one.token.number >= oldest })
+        all.append_move(std.mem.take(mut next))
+    }
+}
+/// Answers those that go.
+priv fn with_newer_words(mut all: Vec<KeptWords>, move newer: KeptWords, oldest: u64) -> Vec<KeptWords> {
+    let gone = Vec.new_linear<KeptWords>()
+    let before = std.mem.replace(mut all, Vec.new_linear<KeptWords>())
+    for one in move before { if one.token.number >= oldest { all.push_linear(move one) } else { gone.push_linear(move one) } }
+    all.push_linear(move newer)
+    gone
+}
+/// Takes the texts of a lab out, one or none. `put_texts` puts them back.
+fn Host.take_texts(host: Host, lab: u64) -> Vec<KeptTexts> { host.texts.with { mut all => texts_of(mut all, lab) } }
+priv fn texts_of(mut all: Vec<KeptTexts>, lab: u64) -> Vec<KeptTexts> {
+    let found: Vec<KeptTexts> = []
+    let before = std.mem.take(mut all)
+    for one in move before { if one.token.number == lab { found.push(move one) } else { all.push(move one) } }
+    found
+}
+fn Host.put_texts(host: Host, move texts: Vec<KeptTexts>) { host.texts.with { mut all => all.append_move(std.mem.take(mut texts)) } }
+/// Takes the middles of the provinces of a lab out, if a battle has been read with it before. One job reads at a time (`Loans.borrow`), so nobody else misses them.
+fn Host.take_centres(host: Host, token: settings.machine.Token) -> Vec<KeptCentres> {
+    let kept = host.centres.with { mut all => std.mem.take(mut all) }
+    kept.retain({ one => one.token == token })
+    kept
+}
+fn Host.put_centres(host: Host, token: settings.machine.Token, move centres: campaign.navies.Centres) {
+    let next: Vec<KeptCentres> = [KeptCentres { token, centres }]
+    host.centres.with { mut all => all = std.mem.take(mut next) }
+}
+/// The report that a window is made from: the copy that is kept, or else one of the state's own.
+fn Host.report_of(host: Host, state: settings.simulator.Simulator, number: u64) -> Vec<Shared<naval.setup.Report>> {
+    let found = host.reports.with { mut all => report_in(all, number) }
+    if found.is_empty() && state.report() is .Some(own) { found.push_linear(Shared.new(own.to_owned())) }
+    found
+}
+priv fn report_in(all: [KeptReport], number: u64) -> Vec<Shared<naval.setup.Report>> {
+    let found = Vec.new_linear<Shared<naval.setup.Report>>()
+    for at in 0..all.len() { if all[at].number == number && found.is_empty() { found.push_linear(all[at].report.share()) } }
+    found
+}
+
+/// How the app stands when something is asked for. Made for each effect; nothing in it is copied.
+///
+/// `places`: where the game, the player's folder and the cache lie; none while one of the first two is not chosen or doesn't answer. `held`: the campaign that is shown (`App.held` of `campaigns().shown_role()`);
+/// none without one.
+pub struct Given { pub places: Option<content.layers.ResolveOptions>, pub held: Option<view app.turn.Held> }
+
+/// What the turn does next, in this order. None of it waits.
+pub enum Step {
+    /// `a.take_simulated(answer, mut queue)`. All four: `app.turn.App.do_simulator_steps`.
+    Answer(settings.simulator.SimulatorAnswer)
+    /// `Errands.send(.Simulator(job))`.
+    Beside(Box<Job>)
+    /// The same for a job that reads the open recording. When `lends`, the app first lends it a campaign: `a.lend_held(role, opening, branch, Simulating.campaigns())`; else the host has one still.
+    Reading { role: settings.campaigns.Role, opening: settings.machine.Token, branch: u64, lends: bool, job: Box<Job> }
+    /// To the task that has the files mounted: `Errands.order(.Simulator(job))`, or with a role `a.ask_keeper(role, .Simulator(job))`.
+    Files { role: Option<settings.campaigns.Role>, job: FilesJob }
+    /// The same for the window's files (window.blood): `Errands.order(.BattleWindow(ticket))`, or `a.ask_keeper(role, .BattleWindow(ticket))`. What is to be done lies in the host, under this number.
+    Window { role: Option<settings.campaigns.Role>, ticket: u64 }
+}
+
+/// What nobody needs any more. A lab holds all of the game's ships, so giving it back takes longer than a turn has: `Errands.throw_away(.Simulator(gone))`.
+pub linear struct Gone { benches: Vec<KeptBench>, reports: Vec<KeptReport>, centres: Vec<KeptCentres> }
+fn Gone.nothing() -> Gone { Gone { benches: Vec.new_linear(), reports: Vec.new_linear(), centres: [] } }
+pub fn Gone.is_empty(gone: Gone) -> bool { gone.benches.is_empty() && gone.reports.is_empty() && gone.centres.is_empty() }
+pub fn Gone.release(move gone: Gone) {
+    let Gone { benches, reports, .. } = move gone
+    for one in move benches { one.release() }
+    for one in move reports { one.release() }
+}
+
+/// How the turn reaches the host: the app holds no part of it itself, as with `app.turn.Errands`. Whoever takes turns provides it beside those:
+///
+///     provide { InWindow(beside, installed, closing, cards, folders, asks, bell), Through(host) } { own.turns(around, map) }
+pub service Simulating {
+    /// Begins what the state asks for. What can't be done says why as an answer: `NO_FOLDERS`, `NOT_LOADED`, `NO_RECORDING`. `Read` first stops everything that runs, for its lab goes. Share codes and the document
+    /// don't come here.
+    ///
+    /// `Fight` and `Search` 1 us, the setup is moved on. `Stop` 0.1 us; the battles end within one battle of each thread. `Sail` copies a navy, tens of us for a large one. `Read` copies the campaign's records, some us.
+    fn begin(move effect: settings.simulator.SimulatorEffect, given: Given) -> Vec<Step>
+    /// Keeps the half of a job's news that the state has no use for: a lab before the state hears of it (`News.apart`), all else once the state has taken the other half. `report`:
+    /// `state.simulator().editions().report` behind that. Moves, some 0.1 us. What it takes the place of, or a lab that a newer one has overtaken, is for `Errands.throw_away`.
+    fn keep(move kept: Kept, report: u64) -> Gone
+    /// Where the app puts a campaign that a job is to read from (`Step.Reading`). 0.1 us.
+    fn campaigns() -> std.sync.Sink<app.turn.Held>
+    /// Another campaign is shown, or this one with other names. Gives back what was lent, for `Errands.throw_away(.Held(..))`, one or none: when a job reads from it now, that one closes it when it is done. A window
+    /// no longer waits for pictures of that campaign, whose keeper may be gone. 0.1 us. See `app.turn.App.let_simulator_go`.
+    fn let_go() -> Vec<app.turn.Held>
+    /// Another number for each lab, for `play`; nothing before the ships are read. 20 ns.
+    fn art() -> Option<u64>
+    /// The hours of the window: stage.blood.
+    fn stage(state: settings.simulator.Simulator, scene: map.windows.simulated.Scene, asks: Vec<map.windows.simulated.PictureAsk>) -> Vec<Step>
+    fn staged() -> Option<Staged>
+    /// The window's files, or what the window lacks of them: window.blood. The answer comes as `Made.BattleWindow`. 0.2 us.
+    fn window(move work: WindowWork) -> Step
+    /// What of it nobody has begun, for whoever has just seen its keeper go. Nothing nearly always.
+    fn window_back() -> Vec<WindowWork>
+    /// The app closes: battles, searches and readings stop, and whatever is begun from now on ends at once. In `App.finish`, with openings and films. It waits for nobody. 1 us.
+    fn end()
+}
+/// Of every program that takes turns.
+pub layer Through(host: view Host): Simulating {
+    fn begin(move effect: settings.simulator.SimulatorEffect, given: Given) -> Vec<Step> { host.begin(move effect, given) }
+    fn keep(move kept: Kept, report: u64) -> Gone { host.keep(move kept, report) }
+    fn campaigns() -> std.sync.Sink<app.turn.Held> { host.loans.way_in() }
+    fn let_go() -> Vec<app.turn.Held> {
+        host.forgo_pictures()
+        host.loans.end()
+    }
+    fn art() -> Option<u64> { host.lab_number() }
+    fn stage(state: settings.simulator.Simulator, scene: map.windows.simulated.Scene, asks: Vec<map.windows.simulated.PictureAsk>) -> Vec<Step> { host.begin_hour(state, scene, asks) }
+    fn staged() -> Option<Staged> { host.whole_hour() }
+    fn window(move work: WindowWork) -> Step { host.begin_window(move work) }
+    fn window_back() -> Vec<WindowWork> { host.window_work(.None) }
+    fn end() { host.end() }
+}
+
+fn Host.end(host: Host) {
+    host.is_over.store(true, std.sync.Ordering.Release)
+    host.stop(.None)
+}
+fn Host.begin(host: Host, move effect: settings.simulator.SimulatorEffect, given: Given) -> Vec<Step> {
+    match move effect {
+        .Read { token, recording } => [host.begin_reading(token, recording is .Some(_), given)]
+        .Sail { token, side, ally, tag, year } => [.Answer(.Sailed { token, side, ally, result: host.navy(tag, year) })]
+        .List { token, branch, hour } => {
+            let .Some(own) = given.held else { return [.Answer(.Listed { token, result: .Err(NO_RECORDING.clone()) })] }
+            let (loan, lends) = host.loans.lend(history_of(own, branch))
+            [.Reading { role: own.role, opening: own.token, branch, lends, job: Box.new(Job.List { token, branch, hour, loan }) }]
+        }
+        .TakeFleets { token, side, ally, ids, branch, hour } => {
+            let .Some(lab) = host.lab_number() else { return [not_taken(token, NOT_LOADED)] }
+            let .Some(own) = given.held else { return [not_taken(token, NO_RECORDING)] }
+            let (loan, lends) = host.loans.lend(history_of(own, branch))
+            [.Reading { role: own.role, opening: own.token, branch, lends, job: Box.new(Job.TakeFleets { token, lab, side, ally, ids, branch, hour, loan }) }]
+        }
+        .TakeBattle { token, battle, branch, hour } => [host.begin_battle(token, battle, branch, hour, given)]
+        .Fight { token, setup } => {
+            if host.lab_number() is .None { return [.Answer(.Ended { token, failed: .Some(NOT_LOADED.clone()) })] }
+            host.has_begun(token, .Fights(std.sync.Shared.new_atomic<bool>(false)))
+            [.Beside(Box.new(Job.Fight { token, setup }))]
+        }
+        .Search { token, request } => {
+            if host.lab_number() is .None { return [.Answer(.Ended { token, failed: .Some(NOT_LOADED.clone()) })] }
+            host.has_begun(token, .Fights(std.sync.Shared.new_atomic<bool>(false)))
+            [.Beside(Box.new(Job.Search { token, request }))]
+        }
+        .Stop { token } => {
+            host.stop(.Some(token))
+            []
+        }
+        // The turn does these itself (`App.do_simulator`).
+        .Unpack(_) | .Pack(_) | .Write(_) => []
+    }
+}
+priv fn not_taken(token: settings.machine.Token, why: str) -> Step { .Answer(.Taken { token, result: .Err(why.clone()) }) }
+/// A campaign that is wanted and isn't there is no reason to refuse: the installed game's ships are read then, as in the Rust app.
+priv fn Host.begin_reading(host: Host, token: settings.machine.Token, of_recording: bool, given: Given) -> Step {
+    host.stop(.None)
+    let .Some(places) = given.places else { return .Answer(.Read { token, result: .Err(NO_FOLDERS.clone()) }) }
+    host.has_begun(token, .Files(Shared.new(content.layers.Stop.new())))
+    if of_recording && given.held is .Some(held) && FromRecording.of(held.campaign) is .Some(from) { return .Beside(Box.new(Job.Read { token, role: held.role, from, places: places.clone() })) }
+    .Files { role: .None, job: .Read { token } }
+}
+priv fn Host.begin_battle(host: Host, token: settings.machine.Token, battle: u64, branch: u64, hour: i32, given: Given) -> Step {
+    let .Some(key) = host.key_of(battle) else { return not_taken(token, NO_RECORDING) }
+    let .Some(lab) = host.lab_number() else { return not_taken(token, NOT_LOADED) }
+    let .Some(own) = given.held else { return not_taken(token, NO_RECORDING) }
+    let .Some(from) = FromRecording.of(own.campaign) else { return not_taken(token, NO_RECORDING) }
+    // Without folders the map comes from what the recording itself carries, or the battle says that sunrise is not known.
+    let places = given.places.clone() ?? content.layers.ResolveOptions { game_dir: "", user_dir: "", cache_dir: "" }
+    let (loan, lends) = host.loans.lend(history_of(own, branch))
+    .Reading { role: own.role, opening: own.token, branch, lends, job: Box.new(Job.TakeBattle { token, lab, battle: key, branch, hour, from, places, loan }) }
+}
+/// The starting navy of a country, or why there is none.
+priv fn Host.navy(host: Host, tag: str, year: i32) -> Result<naval.setup.Navy, str> {
+    let .Some(kept) = move host.bench() else { return .Err(NOT_LOADED.clone()) }
+    let found = kept.bench.with { own => navy_in(own, tag, year) }
+    kept.release()
+    found
+}
+priv fn navy_in(own: Bench, tag: str, year: i32) -> Result<naval.setup.Navy, str> {
+    let navy = own.lab.navy(tag, year) catch { content.Failure { why, .. } => return .Err(why.clone()) }
+    .Ok(navy)
+}
+
+fn Host.keep(host: Host, move kept: Kept, report: u64) -> Gone {
+    let gone = Gone.nothing()
+    match move kept {
+        .Nothing => {}
+        .Bench(own) => if host.lab_number() is .Some(number) && number >= own.token.number { gone.benches.push_linear(move own) } else {
+            let next = Vec.new_linear<KeptBench>()
+            next.push_linear(move own)
+            let before = host.benches.with { mut all => std.mem.replace(mut all, move next) }
+            for one in move before { gone.benches.push_linear(move one) }
+            // Those of the lab before it.
+            gone.centres = host.centres.with { mut all => std.mem.take(mut all) }
+        }
+        .Keys(own) => {
+            let next: Vec<KeptKeys> = [own]
+            host.keys.with { mut all => all = std.mem.take(mut next) }
+        }
+        .Report(copy) => {
+            let next = Vec.new_linear<KeptReport>()
+            next.push_linear(KeptReport { number: report, report: move copy })
+            let before = host.reports.with { mut all => std.mem.replace(mut all, move next) }
+            for one in move before { gone.reports.push_linear(move one) }
+        }
+        .Staged { scene, made, setup } => {
+            let next: Vec<Arrived> = [Arrived { made, setup }]
+            host.stages.with { mut all => take_arrived(mut all, scene, std.mem.take(mut next)) }
+        }
+        .Pictures { scene, read } => host.stages.with { mut all => take_pictures(mut all, scene, std.mem.take(mut read)) }
+    }
+    gone
+}
+
+/// What a script or an agent still has to wait for while the simulator is shown, in the app's words and order: `battles are still being fought`. Behind these come those of the window (`theatre.awaits()`).
+///
+/// Asked only while a command runs. Four looks at the state, 20 ns, no memory while nothing is on its way.
+pub fn waits(state: settings.simulator.Simulator) -> Vec<str> {
+    let all: Vec<str> = []
+    if state.is_reading() { all.push("the game\u{2019}s ships are still being read") }
+    if state.is_sailing() { all.push("a navy is still being read") }
+    if state.is_running() { all.push("battles are still being fought") }
+    if state.is_searching() { all.push("the search is still running") }
+    all
+}

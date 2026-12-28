@@ -1,0 +1,87 @@
+/// What an hour has cost, by unit, by table and by the kind of hour.
+namespace collector.capture.sampling
+
+priv fn cost_hour(hour: i32, is_forced: bool) -> collector.projection.At { collector.projection.At { game: 1, world: 1, hour, look: 1, is_forced } }
+/// Somebody reads his table and tells it.
+priv fn work(mut costs: Costs) -> u32 needs { engine.memory.Memory, std.sys.Clock } {
+    let read = costs.reading(.People) { mut times => times.timed(.Characters) { mut _times => 7u32 } }
+    read + costs.telling(.People) { mut times => times.timed(.Characters) { mut _times => 1u32 } }
+}
+
+test "ordinary hours, midnight and hours that are read whole are counted apart" {
+    provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), std.sys.Clock.Live } {
+        let costs = Costs.new()
+        for (hour, is_forced) in [(9i32, false), (10, false), (24, false), (48, true), (11, true), (12, true)] {
+            assert work(mut costs) == 8
+            let (_, tables) = costs.take(cost_hour(hour, is_forced))
+            // Even what took no time by the clock was looked at, once behind the gate and once beside the game.
+            assert tables.len() == record.tables.TABLE_COUNT && tables[std.arena.Ordinal.index<record.tables.Table>(.Characters)] >= 2 && tables[std.arena.Ordinal.index<record.tables.Table>(.Ships)] == 0
+        }
+        // An hour that was given up belongs to none, and nor does what it has cost.
+        let _ = work(mut costs)
+        costs.drop()
+        let (gate_ns, tables) = costs.take(cost_hour(13, false))
+        assert gate_ns == 0 && tables.all({ ns => ns == 0 })
+
+        let status = costs.status(UnheardStatus { count: 2, hooks: ["hourly"] })
+        assert [status.ordinary.hours, status.midnight.hours, status.whole.hours] == [3u64, 1, 3]
+        assert status.ordinary.units.map.len() == UNITS.len() && status.ordinary.tables.map.len() == 1
+        assert status.midnight.tables.map.get_cloned(record.tables.Table.Characters.name()) is .Some(cost) && cost.beside_ns >= 1
+        assert status.events_unheard == UnheardStatus { count: 2, hooks: ["hourly"] } && status.notes.map.len() == 0
+    }
+}
+
+test "the stages of an hour stand in the status as tools/bench_analyze.py reads them" {
+    let costs = Costs.new()
+    assert std.json.encode(costs.stages()) == "{\"totals\":[],\"slowest\":null}"
+    // An hour that was read whole counts in the totals and is never the slowest.
+    for (hour, is_forced, people, naval) in [(9i32, true, 50u64, 1u64), (10, false, 7, 0), (24, false, 5, 1), (25, false, 2, 3)] {
+        costs.note_reading(Unit.People, people)
+        costs.note_reading(Unit.Naval, naval)
+        costs.note_telling(Unit.Air, 900)
+        let _ = costs.take(cost_hour(hour, is_forced))
+    }
+    assert std.json.encode(costs.stages()) == "{\"totals\":[{\"stage\":\"people\",\"calls\":4,\"wall_ns\":64},{\"stage\":\"naval\",\"calls\":4,\"wall_ns\":5}],\"slowest\":{\"hour\":10,\"held_ns\":7,\"stages\":[{\"stage\":\"people\",\"wall_ns\":7}]}}"
+}
+
+test "what other threads have told belongs to the hour at hand" {
+    provide { std.sys.Clock.Live } {
+        let costs = Costs.new()
+        let job = collector.timing.TableTimes.new()
+        job.timed(.Ships) { mut _times => {} }
+        costs.add(job, [(.Naval, 5), (.Air, 7), (.Naval, 6)])
+        costs.add(collector.timing.TableTimes.new(), [])
+        let (gate_ns, tables) = costs.take(cost_hour(9, false))
+        assert gate_ns == 0 && tables[std.arena.Ordinal.index<record.tables.Table>(.Ships)] >= 1
+        let ordinary = costs.status(UnheardStatus { count: 0, hooks: [] }).ordinary
+        assert ordinary.hours == 1 && ordinary.units.map.get_cloned("naval") is .Some(naval) && naval.beside_ns == 11 && naval.gate_ns == 0
+        assert ordinary.units.map.get_cloned("air") is .Some(air) && air.beside_ns == 7
+    }
+}
+
+test "each unit has a name of its own, and each family belongs to one unit" {
+    let names: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for i in 0..UNITS.len() {
+        assert std.arena.Ordinal.index(UNITS[i]) == i
+        names.insert(UNITS[i].name(), i)
+    }
+    assert names.len() == UNITS.len()
+    for (family, unit) in [(collector.timing.Family.Hours, Unit.Core), (.LandEvents, .Combat), (.WingChanges, .Changes), (.PortraitChanges, .People), (.DesignChanges, .Production), (.MapRefreshes, .World)] { assert Unit.of(family) == unit }
+
+    let notes = notes_of([(.LandEvents, 3), (.LineOutput, 4), (.Hours, 1)])
+    assert notes.map.len() == UNITS.len() && notes.map.get_cloned("combat") == .Some(7) && notes.map.get_cloned("core") == .Some(1) && notes.map.get_cloned("naval") == .Some(0)
+}
+
+test "the pass stands beside the units, and each unit has what its pictures cost" {
+    let costs = Costs.new()
+    for (hour, pass_ns) in [(9i32, 5u64), (10, 7)] {
+        costs.note_pass(pass_ns)
+        costs.note_reading(Unit.Air, 2)
+        for lines in [30u64, 4] { costs.note_picture(.Air, collector.raw.PictureCost { lines, compared: 3, walked: 2, copied: 1, unseen: 0, kept: 100 }) }
+        let (gate_ns, _) = costs.take(cost_hour(hour, false))
+        assert gate_ns == pass_ns + 2
+    }
+    let ordinary = costs.status(UnheardStatus { count: 0, hooks: [] }).ordinary
+    assert ordinary.pass_ns == 12 && ordinary.units.map.get_cloned("air") is .Some(air) && air == UnitCost { lines: 68, compared: 12, walked: 8, copied: 4, unseen: 0, kept: 400, gate_ns: 4, beside_ns: 0 }
+    assert std.json.encode(costs.stages()) == "{\"totals\":[{\"stage\":\"pass\",\"calls\":2,\"wall_ns\":12},{\"stage\":\"air\",\"calls\":2,\"wall_ns\":4}],\"slowest\":{\"hour\":10,\"held_ns\":9,\"stages\":[{\"stage\":\"pass\",\"wall_ns\":7},{\"stage\":\"air\",\"wall_ns\":2}]}}"
+}

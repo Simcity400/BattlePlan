@@ -1,0 +1,41 @@
+{
+ "about": "Read every displayed row and figure at hour 60760385 with IRE selected, including each row's date. Compare with the same page in Rust. Without the game's files the Rust app leaves the countries of two races without a name for a screen reader, so theirs are not compared.",
+ "from": [],
+ "recordings": {"campaign":"fixture8"},
+ "steps": [
+  {
+   "check": [
+    "views = [\"active-research/default\",\"campaign-clock/default\",\"clock-changes/default\",\"division-service-record/default\",\"faction-goals/default\",\"faction-upgrades/default\",\"political-power-spending/default\",\"template-comparison/default\",\"air-force-size/mix\",\"air-force-size/race\",\"air-superiority/region\",\"casualties-between/matrix\",\"casualties/butterfly\",\"casualties/race\",\"faction-pooled-strength/resources\",\"faction-strength/race\",\"fuel/day\",\"general-career/dossier\",\"general-career/timeline\",\"navy-size/mix\",\"navy-size/race\",\"occupation-trend/race\",\"stability/factors\"]",
+    "figures = lambda item: [[part.role, part.name, part.value, part.hour] for part in item.semantics if part.hour is not None and part.role not in ('ColumnHeader', 'Button', 'Image', 'Region') and (part.name or part.value)]",
+    "populated = lambda item: item.body == 'picture' and not item.hidden and not item.excluded and any(value for role, label, value, hour in figures(item))"
+   ]
+  },
+  {
+   "pages": {
+    "fixture": "$([{'view': view, 'cell': [('0', '1/3', '2/3')[at % 3], 10 * (at // 3), '1/3', 10]} for at, view in enumerate(views)])"
+   }
+  },
+  {
+   "play": [
+    {"app":{"Load":"$(campaign)"}},
+    "settle",
+    1,
+    {"seek":60760385},
+    1,
+    {"app":{"Go":"Analytics"}},
+    2,
+    {"settled":"shown"}
+   ],
+   "size": "1920x2760",
+   "so": [
+    "it.app.playback.hour == 60760385",
+    "on(it, 'Header Country: IRE')",
+    "[each.kind + '/' + each.view for each in it.app.page.widgets] == views",
+    "[view for n, view in enumerate(views, 1) if not populated(widget(it, n))] == []",
+    "shown_rows = {view: figures(widget(it, n)) for n, view in enumerate(views, 1)}",
+    "compared = {**shown_rows, **{view: [row[2:] if row[0] == 'ListItem' else row for row in shown_rows[view]] for view in ('navy-size/race', 'occupation-trend/race')}}"
+   ]
+  },
+  {"kept":"figures-ireland","is":"$(compared)","digest":true}
+ ]
+}

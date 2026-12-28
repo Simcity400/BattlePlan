@@ -1,0 +1,1 @@
+unit_medals = { zz_c = { icon = { } } }

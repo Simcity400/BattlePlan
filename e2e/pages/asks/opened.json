@@ -1,0 +1,19 @@
+{
+ "about": "An opened recording shows its page with every widget in a state that has a name, in a picture and to a screen reader",
+ "from": ["acceptance.rs an_opened_recording_shows_its_dashboard_page_with_every_widget_in_a_named_state"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"fixture": "usual"}},
+  {"play": [{"opened": "$(campaign)"}, {"shot": "dashboard"}],
+   "so": [
+    "it.app.location == 'Analytics' and it.app.page.id == 'fixture'",
+    "it.app.campaigns[0].state == 'open'",
+    "it.resources.readers == 1",
+    "len(it.dashboard.widgets) == len(it.app.page.widgets) == 8",
+    "round(scaled(it, box(it, 'Campaign Map'))[1]) == it.dashboard.widgets[0].rect[1]",
+    "all(drawn.body in ('picture', 'choose') and drawn.faults is None for drawn in it.dashboard.widgets)",
+    "all(drawn.drawn for drawn in it.dashboard.widgets if drawn.body == 'picture')",
+    "all(on(it, name) for name in ('Campaign Timeline', 'Play From Start', 'Campaign Map', 'Fixture'))",
+    "len(raw(run + '/dashboard.png')) > 0"]}
+ ]
+}

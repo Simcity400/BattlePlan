@@ -1,0 +1,79 @@
+namespace collector.production.modifiers
+
+/// What one job came to: countries with these numbers, lists of modifiers and numbers of lines. Each tree has one node with the value 7 and the name `k`, and a line one efficiency.
+priv fn part(countries: [(u32, u64, u64)]) -> Part {
+    let made = Part { inputs: engine.production.ProductionModifiersBuffers.new(), trees: engine.production.AttritionModifierBreakdownBuffers.new(), refusal: .None, withheld: collector.memory.Withheld.nothing() }
+    made.trees.nodes.push(engine.production.RawNode { children: 0, value: 7, name: [0, 1] })
+    made.trees.text = b"k".to_vec()
+    for (country, accumulator, lines) in countries {
+        made.inputs.countries.push(engine.production.ProductionModifiersCountry { country, accumulator, power_raw: country.to_i64(), slot: country })
+        for i in 0..lines {
+            made.inputs.lines.push(engine.production.ProductionModifiersLine {
+                handle: country.to_u64() << 8 | i, country, variant: 5, organisation: 0, kind: 0, active_factories: 1, resource_penalty: 0, organisation_dirty: false, conversion: true, licensed: false
+                conversion_output: false, refit_output: false, naval_efficiency: false, naval_output: false, bonuses: [0; 7], efficiencies: [made.inputs.efficiencies.len(), 1]
+            })
+            made.inputs.efficiencies.push(-country.to_i64())
+        }
+        for key in game.values.native.production_modifiers.KEYS { made.trees.roots.push(engine.production.AttritionModifierBreakdownRoot { accumulator, key, nodes: [0, 1], failure: .None }) }
+    }
+    made.trees.roots.sort_by { a, b => if a.accumulator == b.accumulator { a.key.cmp(b.key) } else { a.accumulator.cmp(b.accumulator) } }
+    made
+}
+priv fn hour(mut modifiers: Modifiers, move parts: Vec<Part>, hour: i32) -> ModifierTables needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock } {
+    modifiers.found = .Some(Found { context: .Some(engine.production.ProductionModifiersContext { start: 3, ..NO_CONTEXT }), parts: move parts })
+    provide { exe.sites.Sites.Synthetic(collector.production.SITES), engine.memory.Known.Nothing, engine.memory.Memory.Recorded(engine.memory.Image.new([])) } { modifiers.tell(collector.projection.Stretch.from_hour(1, 0), collector.production.at(hour)) }
+}
+priv fn both(move a: Part, move b: Part) -> Vec<Part> {
+    let parts: Vec<Part> = []
+    parts.push(move a)
+    parts.push(move b)
+    parts
+}
+
+test "however the countries were shared, their tables are the same, and a row is told again only when something in it differs" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let (one, two) = (Modifiers.new(), Modifiers.new())
+        let whole: Vec<Part> = []
+        whole.push(part([(1, 900, 1), (2, 100, 2), (3, 500, 0), (4, 300, 1)]))
+        let told = hour(mut one, move whole, 8)
+        let shared = hour(mut two, both(part([(1, 900, 1), (2, 100, 2)]), part([(3, 500, 0), (4, 300, 1)])), 8)
+        assert told.countries == shared.countries && told.lines == shared.lines
+        let .Whole(countries) = told.countries else { assert false; return }
+        assert countries.len() == 4 && countries[1].power_raw == 2 && countries[1].base_start == 3 && countries[1].trees.len() == game.values.native.production_modifiers.KEYS.len()
+        assert countries[1].trees[0].nodes == [game.values.modifier_breakdown.Node { children: 0, value: 7, name: b"k".to_vec() }] && countries[1].trees[0].failure.is_empty()
+        let .Whole(lines) = told.lines else { assert false; return }
+        assert lines.len() == 4 && lines[2].line == 0x201 && lines[2].factory_efficiencies == [-2i64] && lines[2].converting == .Value(true)
+        assert two.work == [(1u32, COUNTRY + 1), (2, COUNTRY + 2), (3, COUNTRY), (4, COUNTRY + 1)]
+
+        let (first, second) = (part([(1, 900, 1), (2, 100, 2)]), part([(3, 500, 0), (4, 300, 1)]))
+        first.inputs.efficiencies[1] = 44
+        // One tree of country 4 can't be read this time.
+        for root in mut second.trees.roots {
+            if root.accumulator == 300 && root.key == game.values.native.production_modifiers.KEYS[0] {
+                root.failure = .Some("torn")
+                root.nodes = [0, 0]
+            }
+        }
+        let next = hour(mut two, both(move first, move second), 32)
+        if next.lines is .Changed { on, rows, .. } { assert on == 8 && rows.len() == 1 && rows[0].line == 0x200 && rows[0].factory_efficiencies == [44i64] } else { assert false }
+        if next.countries is .Changed { rows, .. } { assert rows.len() == 1 && rows[0].country == 4 && rows[0].trees[0].failure == b"torn".to_vec() && rows[0].trees[0].nodes.is_empty() && rows[0].trees[1].nodes.len() == 1 } else { assert false }
+    }
+}
+
+test "both tables fail together, with the reason of the first country that couldn't be read" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
+        let modifiers = Modifiers.new()
+        let bad = part([(3, 500, 1)])
+        bad.refusal = .Some("the second")
+        let told = hour(mut modifiers, both(part([(1, 900, 1)]), move bad), 8)
+        assert told.countries == .Unavailable("the second") && told.lines == .Unavailable("the second")
+        let at = collector.production.at(32)
+        provide { exe.sites.Sites.Synthetic(collector.production.SITES), engine.memory.Known.Nothing, engine.memory.Memory.Recorded(collector.production.Ground.new(2).image()) } {
+            modifiers.read(at)
+            let next = modifiers.tell(collector.projection.Stretch.from_hour(1, 0), at)
+            assert next.lines == .Unavailable("production status pointer unreadable or null") && next.countries is .Unavailable(_)
+            modifiers.read(collector.production.at(33))
+            assert modifiers.tell(collector.projection.Stretch.from_hour(1, 0), collector.production.at(33)).lines is .NotRead
+        }
+    }
+}

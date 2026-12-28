@@ -1,0 +1,101 @@
+/// What the counters of units leave behind for the pointer: places, whom they show, and the game's own words for them.
+namespace map.gui.sprites
+
+/// The words that the game's file gives an element: read once, looked up when a card shows them.
+@derive(Eq)
+pub struct AuthoredTip { pub path: str, pub title: Option<AuthoredKey>, pub body: Option<AuthoredKey>, pub refusal: Option<str> }
+@derive(Eq)
+pub struct AuthoredKey { pub hash: u64, pub bytes: Vec<u8>, pub bound: bool }
+
+/// None for an element without any words.
+pub fn AuthoredTip.read(path: str, common: content.gui.native.Common, disabled: bool) -> Option<AuthoredTip> {
+    let out = AuthoredTip { path: path.clone(), title: .None, body: .None, refusal: .None }
+    if !common.bound_tooltip.is_empty() {
+        let nodes: view Vec<content.script.localization_binding.BoundNode> = common.bound_tooltip.nodes
+        if !common.context_aware_tooltip && nodes.len() == 1 && nodes[0].arguments.is_empty() && nodes[0].key is .Key(key) { out.title = .Some(AuthoredKey { hash: content.gui.native.tooltip_hash(key), bytes: key.clone(), bound: true }) } else { out.refusal = .Some("occupied bound/context-aware GUI tooltip form is not supported") }
+        return .Some(out)
+    }
+    if common.tooltip == 0 && common.delayed_tooltip == 0 && !(disabled && (common.disabled_tooltip != 0 || common.disabled_tooltip_delayed != 0)) { return .None }
+    out.title = if disabled && common.disabled_tooltip != 0 { authored_key(common.disabled_tooltip, common.disabled_tooltip_key) } else { authored_key(common.tooltip, common.tooltip_key) }
+    out.body = if disabled && common.disabled_tooltip_delayed != 0 { authored_key(common.disabled_tooltip_delayed, common.disabled_tooltip_delayed_key) } else { authored_key(common.delayed_tooltip, common.delayed_tooltip_key) }
+    .Some(out)
+}
+priv fn authored_key(hash: u64, bytes: Vec<u8>) -> Option<AuthoredKey> { if hash == 0 { .None } else { .Some(AuthoredKey { hash, bytes: bytes.clone(), bound: false }) } }
+
+/// Puts the words into a card, in the game's language. `icon` as in `map.base.check_text`.
+pub fn AuthoredTip.tell(tip: AuthoredTip, texts: content.texts.localisation.Localisation, icon: (str) -> Option<(u32, i64)>, mut out: map.base.Tooltip) {
+    if tip.refusal is .Some(reason) {
+        out.refuse("counter authored tooltip", "${tip.path}: $reason")
+        return
+    }
+    for body in [false, true] {
+        let keys: view Option<AuthoredKey> = if body { tip.body } else { tip.title }
+        let .Some(key) = keys else { continue }
+        let found = try tip.words(key, texts, icon)
+        match found {
+            .Ok(.Some(text)) => {
+                if body { out.body = map.base.with_newlines(if key.bound { "${out.body}$text" } else { text }, 1) } else { out.title = map.base.with_newlines(if key.bound { "${out.title}$text" } else { text }, 1) }
+            }
+            .Ok(.None) => ()
+            .Err(refused) => out.refuse("counter authored tooltip", refused.why)
+        }
+    }
+}
+priv fn AuthoredTip.words(tip: AuthoredTip, key: AuthoredKey, texts: content.texts.localisation.Localisation, icon: (str) -> Option<(u32, i64)>) -> Option<str> fails { content.Refused } {
+    if content.gui.native.tooltip_hash(key.bytes) != key.hash { fail content.Refused { why: "${tip.path} stored tooltip hash does not match its key" } }
+    let name = try std.text.from_utf8_slice(content.parser.c_string(key.bytes))
+    let .Ok(own) = name else { fail content.Refused { why: "${tip.path} tooltip key is not UTF-8" } }
+    let text = if key.bound { map.base.localised(texts, own, [])? } else {
+        let .Some(raw) = texts.get(own) else { return .None }
+        std.text.from_utf8_lossy(content.parser.c_string(raw))
+    }
+    map.base.check_text(text, false, icon)?
+    .Some(text)
+}
+
+/// Whom a place shows.
+@derive(Copy, Eq, Hash)
+pub enum UnitKind { Division, RailwayGun, TaskForce }
+
+/// A counter, or what stands for one: which units it shows, and where. `plate` is the part of it that selects them.
+pub struct UnitHit { pub ours: bool, pub port: bool, pub rect: [f32; 4], pub kind: UnitKind, pub members: Vec<u64>, pub layer: u64, pub plate: Option<[f32; 4]> }
+pub fn UnitHit.contains(hit: UnitHit, point: [f32; 2]) -> bool { map.base.rect_holds(hit.rect, point) }
+pub fn UnitHit.on_plate(hit: UnitHit, point: [f32; 2]) -> bool { if hit.plate is .Some(plate) { map.base.rect_holds(plate, point) } else { false } }
+
+/// Something of the interface over the map, under which nothing is found.
+@derive(Copy, Eq)
+pub struct Blocker { pub rect: [f32; 4], pub layer: u64 }
+
+/// Whether any of several is true, as far as it is known.
+fn any_known(a: Option<bool>, b: Option<bool>) -> Option<bool> { if a == .Some(true) || b == .Some(true) { .Some(true) } else if a == .Some(false) && b == .Some(false) { .Some(false) } else { .None } }
+
+/// What a task force's row says about its orders.
+@derive(Copy)
+pub struct NavalInputs { pub running_away: u8, pub engagement_rule: i32, pub detached_activity: i32, pub repair_last_mission: i32, pub mission_region_count: i32, pub repair_parent: u64 }
+/// A task force in a port or a stack. None where the recording doesn't tell.
+@derive(Copy)
+pub struct NavalMember { pub own: bool, pub mission: u32, pub has_fleet: bool, pub fleet_regions: Option<i32>, pub pride: Option<bool>, pub inputs: Option<NavalInputs> }
+
+/// What the counter of a port tells about its task forces.
+@derive(Copy, Eq)
+pub struct PortOrders { pub hold_fire: Option<bool>, pub idle: Option<bool>, pub no_regions: Option<bool>, pub pride: Option<bool> }
+
+pub fn PortOrders.of(members: [NavalMember], aggression: [i64]) -> PortOrders {
+    let out = PortOrders { hold_fire: .Some(false), idle: .Some(false), no_regions: .Some(false), pride: .Some(false) }
+    for member in members {
+        out.pride = any_known(out.pride, member.pride)
+        if !member.own { continue }
+        let .Some(inputs) = member.inputs else {
+            out.hold_fire = any_known(out.hold_fire, .None)
+            out.idle = any_known(out.idle, .None)
+            out.no_regions = any_known(out.no_regions, .None)
+            continue
+        }
+        if inputs.repair_parent != 0 { continue }
+        out.hold_fire = any_known(out.hold_fire, if member.mission is 2 | 3 { map.base.is_engagement_refused(inputs.running_away, inputs.engagement_rule, member.mission, aggression) } else { .Some(false) })
+        let idles: Option<bool> = if !member.has_fleet { .Some(false) } else if member.fleet_regions is .Some(count) { .Some(count != 0 && map.base.effective_mission(member.mission, inputs.detached_activity, inputs.repair_last_mission) == 0) } else { .None }
+        out.idle = any_known(out.idle, idles)
+        out.no_regions = any_known(out.no_regions, .Some(map.base.needs_regions(member.mission) && inputs.mission_region_count == 0))
+    }
+    out
+}

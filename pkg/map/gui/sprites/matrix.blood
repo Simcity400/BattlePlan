@@ -1,0 +1,57 @@
+/// The game's matrices of four columns, multiplied in the order in which the Rust app adds.
+namespace map.gui.sprites
+
+priv const ONE: [f32; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+
+@derive(Copy)
+struct Matrix { of: [f32; 16] }
+
+fn Matrix.none() -> Matrix { Matrix { of: ONE } }
+fn Matrix.moving(x: f32, y: f32, z: f32) -> Matrix {
+    let own = Matrix { of: ONE }
+    own.of[12] = x
+    own.of[13] = y
+    own.of[14] = z
+    own
+}
+fn Matrix.scaling(x: f32, y: f32, z: f32) -> Matrix {
+    let own = Matrix { of: ONE }
+    own.of[0] = x
+    own.of[5] = y
+    own.of[10] = z
+    own
+}
+fn Matrix.turning(angle: f32) -> Matrix needs { sys.maths.C } {
+    let (s, c) = (sys.maths.C.sin(angle), sys.maths.C.cos(angle))
+    let own = Matrix { of: ONE }
+    own.of[0] = c
+    own.of[1] = s
+    own.of[4] = -s
+    own.of[5] = c
+    own
+}
+/// First `b`, then `a`.
+fn Matrix.times(a: Matrix, b: Matrix) -> Matrix {
+    let out = Matrix { of: ONE }
+    for step in 0u64..4 {
+        let column = step * 4
+        let (x, y, z, w) = (b.of[column], b.of[column + 1], b.of[column + 2], b.of[column + 3])
+        for row in 0u64..4 { out.of[column + row] = a.of[row] * x + a.of[4 + row] * y + a.of[8 + row] * z + a.of[12 + row] * w }
+    }
+    out
+}
+/// The same as `times` with a matrix that only moves, for one that only scales and moves itself. What is no number, or without end, spreads
+/// through the whole product as it does in the game: a sprite of no frames is endlessly wide.
+fn Matrix.then_moving(a: Matrix, x: f32, y: f32, z: f32) -> Matrix {
+    if !(x + y + z + a.of[0] + a.of[5] + a.of[10] + a.of[12] + a.of[13] + a.of[14]).is_finite() { return a.times(Matrix.moving(x, y, z)) }
+    let out = a
+    out.of[12] = a.of[0] * x + a.of[12]
+    out.of[13] = a.of[5] * y + a.of[13]
+    out.of[14] = a.of[10] * z + a.of[14]
+    out
+}
+/// Where a corner lies in the window, with y downwards.
+fn Matrix.land(own: Matrix, at: [f32; 3]) -> [f32; 2] {
+    let m = own.of
+    [m[0] * at[0] + m[4] * at[1] + m[8] * at[2] + m[12], -(m[1] * at[0] + m[5] * at[1] + m[9] * at[2] + m[13])]
+}

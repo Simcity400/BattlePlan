@@ -1,0 +1,168 @@
+unit = "frame"
+folders = ["pkg/draw/marks", "pkg/widget/core", "pkg/value/format", "pkg/value/series"]
+build = "nothing of its own: what a frame of the dashboard costs below the families is compared by the programs of D1, W1, W2, W3 and W4, whose heads say how their Rust sides are built"
+rust = "see D1.toml, W1.toml, W2.toml, W3.toml and W4.toml"
+blood = "python tools/blood.py run parity_d1.main | parity.w1.main | parity.w2.main | parity.w3.main | parity.w4.main"
+compare = "the comparisons of D1, W1, W2, W3 and W4"
+inputs = "those of the four units"
+
+[[case]]
+kind = "marks"
+part = "D1"
+what = "draw.marks: every mark, its place in the memory of the card, the order, slots, clips and what changed, after random builds with faults, fades and rolling numbers; keys and digests; 1,286,960 lines. On Windows, where its Rust answers were made"
+
+[[case]]
+kind = "vectors"
+part = "W1"
+what = "all parts of W1; `moves` (700 sheets through eight builds each, every slot after every frame) is what holds the lists of widget/core/steady.blood beside the maps of the Rust app"
+
+[[case]]
+kind = "vectors"
+part = "W3"
+what = "the 11 made-up parts of W3 and the 60 views of uk8 as the United Kingdom. Since this unit both sides pose after every build before anything is looked at, as the app does (app-render/src/dashboard.rs) and as W4's comparison: a body that is not drawn again stands where the last pose had put it"
+
+[[case]]
+kind = "marks"
+part = "W4"
+what = "charts and timelines in four draws of 260 widgets each, and 300 charts and 300 timelines that are kept for 30 turns beside ones made from nothing; the charts change their form there too (lines, a stack, shares, bars of months) and get up to 900 pixels high, where shares have two plots. drive.blood no longer writes the settled stamp into the widget: the body says it (BodyLaid.data)"
+
+[[case]]
+kind = "vectors"
+part = "W2"
+what = "a sample after tables were merged: 480 of the made-up tables against Rust (4,275,949 lines) and 320 kept ones against tables built from nothing (9,123 changes); tables draw through the same Out, Moves and Widget"
+
+[[wrong]]
+how = "thirteen wrong values in one tree, chosen by a letter in the finished programs; each has to change what the right program answers"
+found = "13 of 13: the dates of an axis are not given again to a chart that had none for a while, which the unit's first round had wrong (W4 kept, 14 of 1800 turns; seen only since its charts change their form and get high enough for two plots);what comes new lies below what leaves (W1 moves); a mark that grew keeps its run though the next one stands in it (W4 charts, ends in a trap); labels rest although no time has passed (W1 moves); the clips of rows stay when the rows go on (W1 moves); the same rows count as the same picture whatever is pointed at, a header that changed is not drawn over the same body, the same picture says the hour before, no comma in figures written in one go (W3 bars-calm); what stands around a body stays when only the words of the page changed, a list that was scrolled fades (W1 widgets); the step of the dates stays when the plot gets narrower, the body does not tell its settled state (W4 charts)"
+
+[[cost]]
+how = "the programs of W3 (cost.rs, cost.blood: whole frames, an input if there is one, a build where something changed, a step, the hover card) and of W4 (bench.rs, bench.blood: one build of a widget of 1600 x 900 pixels): Rust, ours before this unit and ours now one after the other on one Boat machine (Wine 9) that others used too, five rounds in turn, in the time the thread has worked: under Wine the clock that both programs ask was made to tell that, because by the wall clock the full machines give ratios from 0.5 to 60 for one and the same thing. The middle of each phase, of the five rounds the middle one, and the ratio Rust : ours, now with the least and the most of the rounds. taken: how often ours took memory. hour-none, hour-few, hour-all: the next hour while time is dragged, in which nothing, a tenth or every figure changed; hour-played: the same while time runs; play: a frame in which nothing is built; pointer: it comes to another place; later, earlier, drag: the hours are dragged by 1/200 of what is shown; quiet hour: the next hour, in which no line has anything new. Letters are measured by the made-up rule of the comparisons. The tables are those of W2 (reference_bench.rs, bench-SHAPE-ROWS), as they are: W2 has changed nothing for this unit yet"
+table = """
+                                                         Rust us  before us   ratio   now us    ratio (least to most)  taken before   now
+bars-10     first                                          890.8      566.8     1.4    700.1         1.3 (0.9 to 1.6)          1317  1325
+bars-10     hour-none                                      163.1       81.2     1.9      4.7       34.0 (4.4 to 40.8)           255     6
+bars-10     hour-few                                       155.7      151.9     1.3     42.5        3.8 (1.6 to 14.8)           341   140
+bars-10     hour-all                                       310.8      166.9     1.9     95.7         3.7 (2.4 to 5.0)           484   283
+bars-10     hour-played                                    223.4      150.9     2.4     72.4         3.2 (1.9 to 3.5)           354   154
+bars-10     play                                            11.1        8.0     1.4      1.2        9.2 (6.6 to 10.6)           152     0
+bars-10     far                                            465.6      331.4     1.8    149.8         3.8 (2.8 to 4.6)           551   484
+bars-10     pointer                                         17.9       18.1     1.0      5.6         2.6 (2.5 to 6.3)           158     6
+bars-10     pointer-rests                                    4.2        4.3     0.7      3.3         1.2 (0.8 to 2.0)            20    20
+bars-10     wheel                                            4.4        4.5     1.0      3.6         1.3 (0.8 to 1.4)            20    20
+card-12     first                                          526.1      413.4     1.2    471.2         0.9 (0.4 to 1.8)           863   844
+card-12     hour-none                                      142.4       38.5     3.3      3.4       42.2 (8.1 to 51.6)           219     1
+card-12     hour-few                                       157.2       66.6     2.8     85.5         2.2 (0.7 to 3.2)           310   244
+card-12     hour-all                                       209.4      156.2     1.4    113.1         1.5 (0.7 to 3.1)           495   428
+card-12     hour-played                                    242.1       95.8     2.2     80.7         3.0 (1.2 to 4.4)           338   274
+card-12     play                                             2.8        2.3     1.2      0.6        5.2 (3.4 to 13.6)            27     0
+card-12     far                                            214.7      150.2     1.4    108.2         2.0 (0.5 to 3.6)           499   453
+card-12     pointer                                          3.4        4.2     0.8      2.6         1.3 (0.7 to 2.0)            28     4
+card-12     pointer-rests                                    3.0        2.3     1.3      2.0         1.5 (1.5 to 1.6)             5     5
+card-12     wheel                                          255.4      210.0     1.2    152.1         2.0 (1.1 to 4.9)           377   326
+meters-60   first                                         1646.8     1158.8     1.6    603.4         3.5 (1.1 to 4.3)          2736  2669
+meters-60   hour-none                                      377.4      131.9     2.9      5.8     45.0 (16.9 to 265.5)           171     1
+meters-60   hour-few                                       479.6      211.3     2.4     98.9        4.7 (1.8 to 21.8)           262   126
+meters-60   hour-all                                       832.4      575.7     1.3    227.6         3.7 (0.8 to 5.8)          1152   997
+meters-60   hour-played                                    716.6      272.6     2.8    125.0         4.7 (1.8 to 8.7)           374   235
+meters-60   play                                            10.2        8.6     1.3      2.4         4.1 (3.0 to 6.9)            53     0
+meters-60   far                                            701.9      412.5     1.6    267.7         2.1 (0.4 to 5.3)          1162  1049
+meters-60   pointer                                         24.2       18.6     1.8      6.7         3.8 (2.8 to 6.8)            65     8
+meters-60   pointer-rests                                    0.3        0.5     0.6      0.3         0.7 (0.7 to 1.0)             0     0
+meters-60   wheel                                          387.9      166.8     1.8    101.0         3.0 (0.8 to 9.3)           494   390
+bars-30     first                                         2280.4     1944.2     0.9   1357.6         1.0 (0.1 to 2.7)          2873  2864
+bars-30     hour-none                                      408.9      151.2     2.4      8.1      55.5 (27.8 to 85.1)           466     6
+bars-30     hour-few                                       558.9      283.2     2.0    128.9         3.1 (2.2 to 8.7)           689   299
+bars-30     hour-all                                      1280.8      403.4     2.8    258.7         4.9 (1.7 to 5.7)          1114   724
+bars-30     hour-played                                   1084.2      330.7     3.2    307.2         4.5 (1.5 to 5.3)           760   370
+bars-30     play                                            25.5       24.3     1.0      2.4       10.6 (5.9 to 15.9)           322     0
+bars-30     far                                            936.4      525.4     2.2    600.1         2.6 (1.1 to 5.0)          1229  1126
+bars-30     pointer                                         72.2       59.5     1.1     18.1         4.4 (3.4 to 5.5)           328     6
+bars-30     pointer-rests                                    5.0        4.7     1.0      3.7         1.4 (0.9 to 1.5)             6     6
+bars-30     wheel                                            5.0        5.0     1.0      4.2         1.1 (0.8 to 1.2)             6     6
+flow-8      first                                         1618.5      861.5     2.4    580.8         3.0 (2.5 to 4.9)          2416  2306
+flow-8      hour-none                                      552.5      115.8     4.6      3.5   213.3 (124.3 to 263.1)           218     4
+flow-8      hour-few                                       678.5      739.1     1.0    321.1         2.1 (1.8 to 3.8)          1705  1497
+flow-8      hour-all                                       815.4      500.7     1.1    306.8         2.6 (2.3 to 6.8)          1717  1509
+flow-8      hour-played                                    888.5      771.8     1.1    396.0         2.1 (1.7 to 4.1)          2801  2593
+flow-8      play                                            24.8       23.3     1.0     12.4         2.2 (1.5 to 3.2)            55     0
+flow-8      far                                            985.0      525.9     1.2    378.4         2.6 (1.7 to 4.2)          1704  1551
+flow-8      pointer                                         80.5       51.5     1.6     24.1         3.1 (2.4 to 3.7)            99    44
+flow-8      pointer-rests                                    4.9        5.1     0.9      4.3         1.2 (0.7 to 1.8)            44    44
+flow-8      wheel                                            5.1        5.2     1.0      4.3         1.2 (0.7 to 1.8)            44    44
+upgrades-45 first                                         1165.8      886.6     1.4    679.6         1.7 (0.9 to 1.8)          2465  2442
+upgrades-45 hour-none                                      658.0       97.0     6.3     54.9       11.1 (8.9 to 12.8)           301   269
+upgrades-45 hour-few                                       510.2      108.5     4.7     51.9        9.8 (5.4 to 21.1)           301   269
+upgrades-45 hour-all                                       472.7      122.2     3.5     57.5        8.6 (3.9 to 15.9)           310   278
+upgrades-45 hour-played                                    503.3      126.7     4.6     64.8        6.2 (4.3 to 21.1)           301   269
+upgrades-45 play                                             0.7        0.9     0.8      0.4         1.5 (1.2 to 2.5)             0     0
+upgrades-45 far                                            492.9      107.0     4.0     65.5        8.3 (0.7 to 14.7)           310   278
+upgrades-45 pointer                                          4.5       11.8     0.4      7.5         0.6 (0.4 to 1.2)             2     2
+upgrades-45 pointer-rests                                    0.2        0.5     0.4      0.4         0.5 (0.5 to 1.0)             0     0
+upgrades-45 wheel                                            0.4        0.6     0.6      0.5         1.0 (0.5 to 1.1)             0     0
+stack8      first                                        23869.1     5570.2     4.7   4615.0         5.3 (2.6 to 8.4)         10406 10391
+stack8      later                                         1633.3      119.4    13.6     65.4      23.5 (20.7 to 36.2)           216    77
+stack8      earlier                                       1844.7      211.2     8.7    104.8      17.0 (13.7 to 24.6)           237    79
+stack8      zoom                                          1369.9       64.0    24.2     49.3      24.5 (19.8 to 39.5)           165    68
+stack8      far                                          19086.4     3788.1     5.2   4019.5         5.3 (2.7 to 6.1)          7363  7226
+stack8      pointer                                        802.4       50.3    16.4     35.4      24.2 (16.3 to 25.9)           189    60
+stack8      hour                                          1579.6      565.6     2.8    540.9         3.0 (2.2 to 3.7)          1345   596
+stack8      quiet hour                                    1573.7      567.3     2.9    455.5         3.5 (2.9 to 3.8)          1351   602
+lines12     first                                        10480.6     5177.8     2.0   4325.7         2.4 (1.2 to 2.9)          7172  7161
+lines12     later                                         1004.2      110.5     8.9     59.2      17.0 (13.9 to 20.2)           263   123
+lines12     earlier                                       1288.8      166.9     7.5     81.9      15.7 (12.1 to 18.4)           291   127
+lines12     zoom                                           732.1       59.4    11.9     46.7       15.9 (9.9 to 20.2)           199   107
+lines12     far                                           9770.1     3611.4     2.7   3139.4         2.9 (1.7 to 3.4)          4833  4696
+lines12     pointer                                        658.9       60.3    12.5     40.4      16.9 (14.2 to 21.2)           222    92
+lines12     hour                                          1804.4      617.6     2.7    519.1         3.1 (3.0 to 4.1)          1471   716
+lines12     quiet hour                                    1632.4      602.5     2.7    485.1         3.3 (3.2 to 3.5)          1423   668
+lanes20     first                                        28616.9     3763.6     8.3   3966.7        7.2 (4.7 to 13.0)         11631 11628
+lanes20     drag                                          9336.5      473.3    20.4    383.9      24.3 (13.3 to 54.5)           354   244
+lanes20     blank                                         7790.9      627.3    12.4    519.8      15.6 (11.0 to 20.1)           523   413
+lanes20     gap                                           7459.6      302.4    23.9    320.0      22.6 (20.0 to 31.8)           355   245
+lanes20     zoom                                          6695.2      283.4    24.3    246.6      30.2 (24.8 to 37.9)           305   191
+lanes20     far                                          11862.3     3573.4     3.3   3399.7         3.1 (3.0 to 5.0)          7361  7229
+lanes20     hour                                          7573.5      817.0    10.1    673.6       13.1 (9.8 to 15.8)          1011   873
+ranking-60  the first build                               3431.4     1947.7     1.9   2159.4         1.4 (0.6 to 2.0)          3662  3606
+ranking-60  an hour, 1 of 20 figures is another           1637.6      418.9     4.3    552.5         4.0 (3.0 to 5.1)           889   798
+ranking-60  an hour, nothing else is another               934.6      107.7    10.2    102.9       13.3 (7.2 to 16.8)           213   124
+ranking-60  a far jump, every figure is another           2556.5     1079.0     2.4   1072.8         2.1 (1.6 to 3.3)          2136  2032
+ranking-60  the pointer from row to row                    537.5       44.2     9.7     38.9       14.0 (7.5 to 27.9)           104    15
+ranking-60  an hour with the pointer on a row             1964.1      407.9     4.9    434.5         5.8 (3.4 to 8.3)           860   768
+ranking-60  the pointer from head to head                  243.6       51.5     4.1     26.4        9.9 (4.9 to 11.7)           104    14
+ranking-60  the wheel                                      362.9      173.4     2.0    142.3         2.6 (1.7 to 5.4)           223   125
+ranking-60  a key down                                     490.0      170.1     2.9    111.0         4.2 (3.1 to 9.4)           153    54
+ranking-60  an hour while it plays, with the next one     2957.1      683.3     4.7    581.0         5.0 (3.2 to 7.8)           992   891
+ranking-256 the first build                               5270.1     3394.6     1.7   3183.1         1.7 (1.2 to 2.8)          4932  4876
+ranking-256 an hour, 1 of 20 figures is another           3298.2      660.9     4.7    666.5         5.0 (3.5 to 7.9)           874   782
+ranking-256 an hour, nothing else is another              2901.4      238.9    10.4    201.7       13.6 (8.3 to 28.8)           233   144
+ranking-256 a far jump, every figure is another           3728.3     1489.1     2.3   1797.2         1.9 (1.7 to 3.7)          2319  2215
+ranking-256 the pointer from row to row                    395.8       77.7     4.3     44.6       10.8 (7.4 to 15.3)           104    15
+ranking-256 an hour with the pointer on a row             3047.2      667.2     4.8    766.9         4.4 (2.7 to 7.2)           878   786
+ranking-256 the pointer from head to head                  268.7       74.4     3.8     44.1         5.3 (4.0 to 7.8)           104    14
+ranking-256 the wheel                                      414.8      198.7     2.1    143.1         3.2 (1.2 to 3.5)           225   127
+ranking-256 a key down                                     388.0      178.5     2.1    118.5         3.7 (1.8 to 4.6)           154    54
+ranking-256 an hour while it plays, with the next one     4262.8     1061.0     4.2   1137.0         3.6 (2.5 to 7.0)          1063   962
+log-256     the first build                               3858.0     1945.7     1.7   2536.1         1.6 (1.0 to 2.4)          3462  3446
+log-256     an hour, 1 of 20 figures is another           2540.6      648.3     3.8    559.1         4.5 (2.6 to 5.5)           634   610
+log-256     an hour, nothing else is another              1432.7      229.8     5.8    176.8         7.4 (5.6 to 9.4)           191   142
+log-256     a far jump, every figure is another           2781.3      710.9     3.6    612.7         4.1 (3.8 to 5.8)           635   612
+log-256     the pointer from row to row                    391.5       70.8     4.8     26.9      14.8 (14.5 to 19.8)            61    12
+log-256     an hour with the pointer on a row             2450.1      745.1     3.2    604.3         4.4 (3.5 to 6.2)           643   620
+log-256     the pointer from head to head                  240.7       52.6     5.4     25.2        9.2 (8.9 to 11.2)            58     9
+log-256     the wheel                                      969.7      202.5     4.7    127.4         5.6 (3.8 to 8.6)           205   156
+log-256     a key down                                     458.2      104.1     5.1     76.7        8.3 (3.9 to 13.5)            97    48
+log-256     an hour while it plays, with the next one     3501.9      769.0     4.6    604.6         6.2 (3.1 to 8.0)           567   543
+tree-256    the first build                               7362.6     2827.4     2.7   3160.7         2.3 (1.5 to 2.5)          5264  5206
+tree-256    an hour, 1 of 20 figures is another           2991.7      640.3     5.1    645.4         5.2 (3.8 to 7.6)           892   806
+tree-256    an hour, nothing else is another              2736.3      188.0    17.4    230.0       11.5 (8.8 to 26.2)           233   150
+tree-256    a far jump, every figure is another           4282.8     1557.2     2.8   1624.4         2.2 (1.9 to 4.1)          2572  2472
+tree-256    the pointer from row to row                    739.1       50.4    12.6     43.0      15.6 (12.8 to 28.1)            98    15
+tree-256    an hour with the pointer on a row             3880.3      608.5     6.0    656.9         4.7 (3.9 to 7.4)           872   785
+tree-256    the pointer from head to head                  540.0       45.8     9.9     44.0       17.3 (8.0 to 25.7)            98    14
+tree-256    the wheel                                     1190.8      291.1     3.6    402.8         3.0 (2.1 to 4.5)           281   170
+tree-256    a key down                                    1249.2      219.2     4.8    330.0         3.7 (2.8 to 7.3)           199    88
+tree-256    an hour while it plays, with the next one     3712.8      832.3     4.2    856.4         4.1 (3.2 to 7.0)           992   896
+"""
+reached = "Ten times, or under 20 microseconds: every frame in which no figure of the body changed (bars, cards, meters, flows: 3 to 8 us, where a build of all slots took 40 to 150), every frame that only plays, the pointer over bars, cards and meters, 12 lines and a stack of 8 dragged, zoomed or under the pointer, timelines in every step of a drag, an hour of a ranking in which nothing changed, and the pointer over its rows (10 to 15 times)."
+rest = "Slower than Rust only where both cost next to nothing: the pointer over 45 upgrades (7.5 us against 4.5; before 11.8), and a pointer or a wheel that changes nothing there. A first build is a single sample in each round; that of the card, 0.9 above, is 1.8 (0.8 to 2.9) over sixteen rounds, as before this unit. Not reached: hours in which figures change (1.5 to 5 times), the hour after a reading of a chart (3 times), the first build and far jumps (1 to 5 times). What this unit is about is no longer what costs there. Of the build of 30 bars that all changed, sampled on Linux without the reading of the test's input: 63 percent are the family's layout (rows 40, columns 13), 24 its drawing, 10 Sheet.settle and under 4 the pose, which was 12 before. Writing a figure in one go took it from 12 to 5 percent of the samples. Of a card of 12 rows 59 percent are its layout and 23 its drawing. Upgrades do not say yet that they are the same picture: 55 us of declared slots for 45 of them. Nor do tables: 100 to 200 us on this machine for an hour in which nothing changed. The table is of the first round. That the memory of the dates asks how many its caller still has costs nothing that can be measured: lines12, stack8, share8 and lanes20 before and after it, five rounds, lanes20 eleven more in the opposite order, take memory equally often in every step, and their times lie within each other's."
+reuse = "What the Rust app keeps from build to build below the families, and where ours has it. Scene: groups by stamp, the longest run of marks that keeps its place: Out.committed, Sheet.place. Ours besides: marks as a chain, parts and slots found where the last build had them. Panel: nothing but its layout; ours keeps what stands around the body (Around) and skips a body that is the same (is_same). Pose: maps by key in both; ours besides the lists of steady.blood. Dates of an axis: Rust measures all steps in each build; ours keeps them (DateMemory)."

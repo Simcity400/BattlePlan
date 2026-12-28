@@ -1,10 +1,8 @@
 """The desktop app's edit loop: build it, run a copy with live styles, and rebuild and relaunch it when its source
-changes. A save to the design files only restyles the running app; a save under crates/ rebuilds through
-`tools/cargo.py`, which holds a local slot only while building or builds on Boat when none frees, and
-relaunches the app where it was (its --dev-session file) once the build succeeds. A failed build leaves the running app
-alone."""
+changes. A save to the design files only restyles the running app; a save under pkg/ or apps/battleplan rebuilds through
+`tools/blood.py build battleplan --dev` and relaunches the app where it was (its --dev-session file) once the build
+succeeds. A failed build leaves the running app alone."""
 
-import contextlib
 import ctypes as c
 import importlib.util
 import os
@@ -18,53 +16,27 @@ import time
 from ctypes import wintypes as w
 from pathlib import Path
 
-import dev_exports
 import machine
 
 ROOT = Path(__file__).resolve().parents[2]
-EXE = "battleplan-dev.exe" if os.name == "nt" else "battleplan-dev"
-DEV_DYLIBS = tuple(stem for stem, _ in dev_exports.dylibs(ROOT))
+sys.path[:0] = [str(ROOT / "tools" / "blood")]
+
+import join
+import stamp
+
+EXE = "battleplan.exe" if os.name == "nt" else "battleplan"
+LIBRARIES = ("pkg/window/native/sdl/SDL3.dll", "pkg/wgpu/lib/wgpu_native.dll") if os.name == "nt" else ("pkg/wgpu/lib/libwgpu_native.so",)
+SOURCES = ("pkg/", "apps/battleplan/")
+WRITTEN = frozenset([stamp.CODE, *(os.path.normpath(f"pkg/{name}").replace("\\", "/") for name in join.JOINED)])
 DESIGN = ("design/tokens.json", "design/family-styles.json")
-BUILD_FILES = ("Cargo.toml", "Cargo.lock", ".cargo/config.toml")
+BUILD_FILES = ("workspace.blood", "package.lock")
 EDITOR_LEFTOVERS = ("~", ".swp", ".swx", ".tmp", ".bak", ".orig", ".rej", ".part", ".snap.new", ".pending-snap")
 QUIET = 0.05
 STOP_SECONDS = 10
 
 
-def cargo_args(offline=False):
-    return [
-        "build",
-        *(["--offline"] if offline else []),
-        "--profile",
-        "dev-app",
-        "-p",
-        "app-dev",
-        "--features",
-        "link",
-        "--bin",
-        "battleplan-dev",
-    ]
-
-
-def build_command(offline=False):
-    return [
-        sys.executable,
-        str(ROOT / "tools" / "cargo.py"),
-        *cargo_args(offline=offline),
-    ]
-
-
-def load_cargo_scheduler():
-    """Load tools/cargo.py in-process (delegating to any machine-wide installed scheduler) while keeping the local slot lock."""
-    tools_dir = str(ROOT / "tools")
-    if tools_dir not in sys.path:
-        sys.path.insert(0, tools_dir)
-    import build_state
-    import cargo as cargo_tool
-
-    slot_root = build_state.git_directory("--git-common-dir") / "cargo-slots"
-    installed = cargo_tool.load_installed(slot_root) if hasattr(cargo_tool, "load_installed") else None
-    return installed or cargo_tool, slot_root
+def build_command():
+    return [sys.executable, str(ROOT / "tools" / "blood.py"), "build", "battleplan", "--dev"]
 
 
 def decide(changed):
@@ -75,7 +47,9 @@ def decide(changed):
         name = path.rsplit("/", 1)[-1]
         if name.startswith((".#", "~$")) or name.endswith(EDITOR_LEFTOVERS) or name == "4913":
             continue
-        if path in BUILD_FILES or (path.startswith("crates/") and "/target/" not in path):
+        if path in WRITTEN:
+            continue
+        if path in BUILD_FILES or path.startswith(SOURCES):
             return "rebuild"
         if path in DESIGN:
             verdict = "restyle"
@@ -93,10 +67,11 @@ def sources(root=ROOT):
             return
         found[Path(path).relative_to(root).as_posix()] = (stat.st_mtime_ns, stat.st_size)
 
-    for folder, dirs, files in os.walk(root / "crates"):
-        dirs[:] = [name for name in dirs if name != "target" and not name.startswith(".")]
-        for name in files:
-            note(os.path.join(folder, name))
+    for top in SOURCES:
+        for folder, dirs, files in os.walk(root / top):
+            dirs[:] = [name for name in dirs if not name.startswith(".")]
+            for name in files:
+                note(os.path.join(folder, name))
     for path in (*BUILD_FILES, *DESIGN):
         note(root / path)
     return found
@@ -254,18 +229,8 @@ def stage_compiler(folder):
     spec = importlib.util.spec_from_file_location("ci", ROOT / "tools" / "ci.py")
     ci = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(ci)
-    if sys.platform == "win32":
-        code = ci.stage_windows_shader_compiler(folder, folder / "shader-compiler.log", root=ROOT)
-        if code:
-            raise RuntimeError(f"the shader compiler did not install: {folder / 'shader-compiler.log'}")
-
-
-def rust_sysroot_libs():
-    """Directory holding Rust's shared std library (std-*.dll on Windows, libstd-*.so on Linux)."""
-    sysroot = Path(subprocess.check_output(["rustc", "--print", "sysroot"], text=True).strip())
-    host = subprocess.check_output(["rustc", "-vV"], text=True)
-    triple = next(line.split(":", 1)[1].strip() for line in host.splitlines() if line.startswith("host:"))
-    return sysroot / "lib" / "rustlib" / triple / "lib"
+    if ci.stage_shader_compiler(folder, folder / "shader-compiler.log"):
+        raise RuntimeError(f"the shader compiler did not install: {folder / 'shader-compiler.log'}")
 
 
 def sync_file(source, destination):
@@ -280,26 +245,13 @@ def sync_file(source, destination):
     shutil.copy2(source, destination)
 
 
-def stage_dev_libs(exe, folder, sysroot_libs):
-    """Copy the dev dylibs (which Cargo places beside the built binary) and Rust's shared std library beside the copied
-    binary, skipping unchanged files; a std library the build brought beside the binary wins over the local toolchain's."""
-    prefix, suffix = ("", ".dll") if os.name == "nt" else ("lib", ".so")
-    for stem in DEV_DYLIBS:
-        lib = exe.parent / f"{prefix}{stem}{suffix}"
-        if lib.is_file():
-            sync_file(lib, folder / lib.name)
-    pattern = f"{prefix}std-*{suffix}"
-    std = {path.name: path for path in sysroot_libs.glob(pattern)} | {path.name: path for path in exe.parent.glob(pattern)}
-    for path in std.values():
-        sync_file(path, folder / path.name)
-
-
-def stage(exe, folder, sysroot_libs):
-    """A runnable copy of the built app in `folder`: the binary, the dev dylibs, Rust's std library and the shader compiler."""
+def stage(exe, folder):
+    """A runnable copy of the built app in `folder`: the program, the libraries it is linked with and the shader compiler."""
     folder.mkdir(parents=True, exist_ok=True)
     shutil.copy2(exe, folder / EXE)
-    stage_dev_libs(exe, folder, sysroot_libs)
-    if not all((folder / name).is_file() for name in ("dxcompiler.dll", "dxil.dll")) and sys.platform == "win32":
+    for library in LIBRARIES:
+        sync_file(ROOT / library, folder / Path(library).name)
+    if not any((folder / name).is_file() for name in ("dxcompiler.dll", "libdxcompiler.so")):
         stage_compiler(folder)
     return folder / EXE
 
@@ -326,7 +278,6 @@ class App:
         self.copied = None
         self.saved = None
         self.closed = False
-        self.sysroot_libs = rust_sysroot_libs()
 
     def running(self):
         return self.process is not None and self.process.poll() is None
@@ -339,7 +290,7 @@ class App:
         turn = "b" if self.turn == "a" else "a"
         folder = self.folder / turn
         stat = exe.stat()
-        staged = stage(exe, folder, self.sysroot_libs)
+        staged = stage(exe, folder)
         started = time.monotonic()
         self.stop()
         command = [str(staged), *arguments]
@@ -378,37 +329,31 @@ class App:
         self.process.wait(STOP_SECONDS)
 
 
-def build(scheduler=None, offline=False):
+def build():
+    """Whether the app was built, and in how many seconds."""
     started = time.monotonic()
-    if scheduler is not None:
-        with contextlib.chdir(ROOT):
-            code = scheduler[0].main(cargo_args(offline=offline))
-    else:
-        code = subprocess.call(build_command(offline=offline), cwd=ROOT)
-    return code == 0 and dev_exports.check(built().parent), time.monotonic() - started
+    return subprocess.call(build_command(), cwd=ROOT) == 0, time.monotonic() - started
 
 
 def built():
     """The dev app as the last build left it."""
-    return ROOT / "target" / "dev-app" / EXE
+    return ROOT / "build" / "dev" / EXE
 
 
 def run(folder, arguments, first):
     """Builds and runs the app from `folder` until its window is closed or the loop is interrupted. `arguments` go to every
     launch and `first` only to the first."""
     exe = built()
-    watcher = Watcher([(ROOT / "crates", True), (ROOT / "design", False), (ROOT, False), (ROOT / ".cargo", False)])
-    scheduler = load_cargo_scheduler()
+    watcher = Watcher([(ROOT / "pkg", True), (ROOT / "apps" / "battleplan", True), (ROOT / "design", False), (ROOT, False)])
     app = App(folder)
     before = None if watcher.handles else sources()
     say(f"building the app; then it runs with live styles from {ROOT / 'design'}")
     pending = True
-    offline = False
     try:
         while not app.closed:
             if pending:
                 pending = False
-                ok, seconds = build(scheduler=scheduler, offline=offline)
+                ok, seconds = build()
                 while True:
                     late = watcher.drain()
                     if late is None:
@@ -418,8 +363,7 @@ def run(folder, arguments, first):
                     if decide(late) != "rebuild":
                         break
                     say(f"{', '.join(late)} changed during the build: building again")
-                    late_offline = not any(path in BUILD_FILES for path in late)
-                    ok, more = build(scheduler=scheduler, offline=late_offline)
+                    ok, more = build()
                     seconds += more
                 if not ok:
                     say(f"build failed after {seconds:.1f} s; the app keeps running")
@@ -443,7 +387,6 @@ def run(folder, arguments, first):
                 say(f"{', '.join(diff)} saved: the running app restyles itself")
             elif verdict == "rebuild":
                 app.saved = saved
-                offline = not any(path in BUILD_FILES for path in diff)
                 say(f"{', '.join(diff[:4])}{' …' if len(diff) > 4 else ''} saved: rebuilding")
                 pending = True
     except KeyboardInterrupt:

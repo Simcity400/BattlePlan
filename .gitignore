@@ -1,7 +1,10 @@
-/target/
-/tools/release-signer/target/
-/build_slots/
-/build_slots_check/
+
+/.blood/
+/.blood-copy/
+/.blood-fresh/
+/vendor/*/.blood*/
+/build/
+/apps/parity/C4/shows.blood
 node_modules/
 *.pdb
 *.obj
@@ -45,7 +48,5 @@ desktop.ini
 .DS_Store
 *.swp
 
-/crates/viewer/examples/map_shader_probe.rs
-/crates/viewer/examples/map_shader_probe/
 
 __pycache__/

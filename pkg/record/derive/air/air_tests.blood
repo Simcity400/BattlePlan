@@ -1,0 +1,127 @@
+namespace record.derive.air
+
+const HOUR: i32 = 100
+priv fn refusal<T>(answer: Result<T, record.Invalid>) -> str { if answer is .Err(refused) { refused.why.clone() } else { "answered" } }
+priv fn wing(id: u64, owner: u32, planes: i32) -> record.tables.domains.air.AirWingRow fails { record.Invalid } {
+    let row: record.tables.domains.air.AirWingRow = record.rows.blank_row(uint.U128.from_u64(id))?
+    row.owner = owner
+    row.planes = planes
+    row.air_base = 5
+    row
+}
+priv fn base(kind: i32, state: Option<u32>) -> record.tables.domains.air.AirBaseRow { record.tables.domains.air.AirBaseRow { id: 5, state, province: state, host: 0, capacity: 0, kind, carrier: .NotRecorded } }
+priv fn modifier(place: u8, subject: u32, area: u32, raw: i64) -> record.tables.domains.air.AirSortieModifierRow { record.tables.domains.air.AirSortieModifierRow { r#scope: place, subject, area, raw } }
+priv fn operands(modifiers: [record.tables.domains.air.AirSortieModifierRow]) -> record.derive.Frame fails { record.Invalid } {
+    let frame = record.derive.Frame.without_rows(HOUR, SORTIE_READS)
+    for read in BASE_READS { frame.put(record.derive.Held.without(read.table, .Complete)) }
+    let gate: record.tables.domains.air.AirSortieModifierMetadataRow = record.rows.blank_row(uint.U128.from_u64(0))?
+    frame.put(record.derive.Held.of_rows([gate], .Complete, .None)?)
+    frame.put(record.derive.Held.of_rows(modifiers, .Complete, .None)?)
+    let special: record.tables.domains.air.AirSortieSpecialBaseRow = record.rows.blank_row(uint.U128.from_u64(5))?
+    special.rocket_slots = .Some(3)
+    special.carrier_stance = .Some(1)
+    special.task_force_combats = .Some(1)
+    special.task_force_region = .Some(7)
+    frame.put(record.derive.Held.of_rows([special], .Complete, .None)?)
+    frame
+}
+priv fn defines() -> SortieDefines { SortieDefines { fuel_penalty_raw: 0, missile_launcher_slots: 3, carrier_stance_ratios: [0, 50_000], mine_maximum_raw: 0 } }
+
+test "rockets are counted up, planes to the nearest, and a carrier sends the share of its stance" {
+    let half = operands([modifier(record.tables.domains.air.AirSortieModifierRow.EFFICIENCY_OVERRIDE, 1, 0, 50_000)])?
+    let input: record.tables.domains.air.AirMissionInputRow = record.rows.blank_row(uint.U128.from_u64(11))?
+    let sorties = Sorties.read(half)?
+    let own = wing(11, 1, 9)?
+    // Half of three launchers, on a ship and on land.
+    assert sorties.count(own, input, base(1, .None), 1, 1, 1, defines())? == 2 && sorties.count(own, input, base(1, .Some(4)), 1, 1, 1, defines())? == 2
+    assert sorties.count(wing(11, 1, 1)?, input, base(1, .None), 1, 1, 1, defines())? == 1
+    assert sorties.count(own, input, base(0, .Some(4)), 1, 1, 1, defines())? == 5 && sorties.count(own, input, base(0, .None), 1, 1, 1, defines())? == 2
+    assert sorties.count(own, input, base(2, .None), 1, 1, 1, defines())? == 1
+    // Without an override nothing takes off from a base that has no container.
+    assert sorties.efficiency(own, input, base(0, .Some(4)), 1, 2, 2, 0)? == 0
+}
+
+test "ships that fight let nobody take off but for that battle" {
+    let sorties = Sorties.read(operands([])?)?
+    let own = wing(11, 1, 9)?
+    assert !sorties.host_admits(own, base(0, .None))? && sorties.host_admits(own, base(0, .Some(4)))?
+    own.mission_mask = 4
+    own.mission_region = .Some(7)
+    assert sorties.host_admits(own, base(0, .None))?
+}
+
+test "a region without wings shows what the modifiers of the country leave" {
+    let frame = operands([modifier(record.tables.domains.air.AirSortieModifierRow.COUNTRY, 1, 0, -10_000), modifier(record.tables.domains.air.AirSortieModifierRow.COUNTRY_REGION, 1, 7, -20_000), modifier(record.tables.domains.air.AirSortieModifierRow.MENU_MODIFIERS_STATUS, 1, 0, 1)])?
+    assert empty_menu_efficiency(frame, 1, 7)? == 70_000 && empty_menu_efficiency(frame, 1, 8)? == 90_000
+    assert refusal(try empty_menu_efficiency(frame, 2, 7)) == "air combat menu modifier coverage is unavailable"
+}
+
+test "the row of a wing has to hold whom it flies for" {
+    let frame = operands([])?
+    let wings = record.derive.Held.of_rows([wing(11, 1, 9)?], .Complete, .None)?
+    wings.mask = record.derive.mask_of(record.derive.Reads { table: .AirWings, columns: "owner planes mission_mask mission_region air_base base_override" })
+    frame.put(move wings)
+    assert refusal(try Sorties.read(frame)) == "hour 100 AirWings is unavailable: its column country_override was not selected"
+    let own = wing(11, 1, 9)?
+    assert effective_country(own) == 1
+    own.country_override = 4
+    assert effective_country(own) == 4
+}
+
+test "a volunteer wing uses the supplies of the host whose base it stands on" {
+    let (frame, links) = (operands([])?, record.derive.Links.of([(1, 1), (2, 2), (3, 3)]))
+    let host: record.tables.domains.land.VolunteerHostRow = record.rows.blank_row(uint.U128.from_u64(1u64 << 32))?
+    host.host = 2
+    frame.put(record.derive.Held.of_rows([host], .Complete, .None)?)
+    let province: record.tables.domains.world.ProvinceRow = record.rows.blank_row(uint.U128.from_u64(4))?
+    province.state = 4
+    province.controller = 2
+    frame.put(record.derive.Held.of_rows([province], .Complete, .None)?)
+    let seen = record.tables.domains.air.AirReferenceWitnessRow { handle: 5, base_kind: .Some(0), state: .Some(4), province: .Some(4), host: .None, host_owner: .None, host_without_task_force: false }
+    let ship = record.tables.domains.air.AirReferenceWitnessRow { handle: 6, base_kind: .Some(0), state: .None, province: .None, host: .Some(9), host_owner: .Some(3), host_without_task_force: false }
+    frame.put(record.derive.Held.of_rows([seen, ship], .Complete, .None)?)
+    let .Some(registry) = AirRegistry.read(frame)? else { assert false }
+    let countries = MissionCountries.read(frame, links)?
+    let own = wing(11, 1, 9)?
+    assert countries.resolve(frame, links, registry, own)? == .Some(2) && registry.transfer_resolves(5) && !registry.transfer_resolves(7) && registry.host_owner(6) == .Some(3)
+    own.air_base = 6
+    assert countries.resolve(frame, links, registry, own)? == .Some(1)
+    assert countries.resolve(frame, links, registry, wing(12, 3, 9)?)? == .Some(3)
+}
+
+test "wings are counted for each mission, in the order of the register" {
+    let links = record.derive.Links.of([(1, 1), (2, 2)])
+    let wings = [wing(11, 1, 9)?, wing(12, 1, 4)?, wing(13, 2, 7)?]
+    for one in mut wings {
+        one.mission_region = .Some(7)
+        one.mission_mask = 2
+    }
+    let registrations = [record.tables.domains.air.AirRegionalMissionRow { wing: 11, ordinal: 2, active_order: .None }, record.tables.domains.air.AirRegionalMissionRow { wing: 12, ordinal: 0, active_order: .None }, record.tables.domains.air.AirRegionalMissionRow { wing: 13, ordinal: 1, active_order: .None }]
+    let all = owners_air(registrations, wings, links)?
+    assert all.len() == 2 && all[0].owner == 1 && all[0].areas[0].wings == [1, 0] && all[0].areas[0].counts[1] == 13 && all[0].areas[0].counts[0] == -1
+    assert regional_air(registrations, wings, 2, links)?[0].counts[1] == 7
+    assert refusal(try owners_air(registrations, wings[..2], links)) == "registered wing 13 has no AirWings row"
+}
+
+priv fn fought(wing_id: u32, date: i32, planes: i32, amount: i64) -> record.tables.domains.air.AirCombatRecord {
+    let lost = record.tables.domains.air.AirCombatEquipment { variant: 40 + wing_id.to_u64(), amount_raw: amount }
+    record.tables.domains.air.AirCombatRecord { wing_id, date, planes, mission_mask: 2, selection: 0, classification: 1, copied: 0, attributed_country: 0, first_damage: [], second_damage: [record.tables.domains.air.AirCombatDamage { cause: 5, amount }], equipment: .Value(.Some([lost])) }
+}
+test "old battles are dropped at midnight, and the rest is added up" {
+    assert last_pass(50) == .Some(48) && last_pass(48) == .Some(48) && last_pass(-1) == .Some(-24)
+    let records = [fought(1, 20, 3, 100), fought(1, 40, 5, 10), fought(2, 45, 1, 7)]
+    assert pruned(records, 21).len() == 2 && pruned(records, 46).is_empty()
+    let retained = Retained { own: records[..], foreign: records[..0] }
+    let filter = CombatFilter { missions: 2, window: 24, classification: 1 }
+    assert received(retained, 50, false, filter)?[5] == 17 && received(retained, 50, true, filter)?[5] == 0 && received(retained, 50, false, CombatFilter { missions: 4, ..filter })?[5] == 0
+    let shown = filtered_grids(retained, 50, false, false, 2)?
+    assert shown.ground == [GridItem { cause: 5, amount: 17, flag: 0 }] && shown.air.is_empty() && !shown.ground[0].ours()
+    // Of each wing the record with most planes counts.
+    let pools = lost_equipment(retained, 50, false, CombatFilter { window: 100, ..filter }, { variant => .Ok(EquipmentOrder { archetype: 1, version: 0, equipment: variant, creator: 0, origin: 0 }) })?
+    assert pools[0].total == 17 && pools[0].variants == [LostEquipment { variant: 41, amount: 10 }, LostEquipment { variant: 42, amount: 7 }] && pools[1].variants.is_empty()
+}
+
+test "a country is visited by the last pass that found a state of its own" {
+    assert visiting_pass(100, 0, { pass => .Ok(pass <= 48) })? == .Some(48) && visiting_pass(100, 48, { pass => .Ok(pass <= 48) })? is .None
+    assert pass_visited(48, true, true)? && (try pass_visited(48, true, false)) is .Err(_)
+}

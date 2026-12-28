@@ -1,0 +1,19 @@
+namespace parity_z10
+
+test "an answer names the requested dataset, hours and output exactly once" {
+    let args: Vec<str> = ["answers", "recording", "--only", "production.lines", "--hours", "schedule", "--out", "results", "--image", "content"]
+    assert (try asked_of(args)) is .Ok(_)
+    assert (try asked_of(["answers", "recording", "--hours", "schedule", "--out", "results", "--image", "content"])) is .Err(_)
+    args.push("--full")
+    assert (try asked_of(args)) is .Err(_)
+    let _ = args.pop() ?? ""
+    args.push("--only")
+    args.push("politics.power-spending")
+    assert (try asked_of(args)) is .Err(_)
+}
+
+test "an unknown choice of a dataset cannot select its usual choice" {
+    assert datasets_of("production.lines[no-such=choice]").is_empty()
+    assert datasets_of("production.lines[no-such").is_empty()
+    assert datasets_of("production.lines").len() == 1
+}

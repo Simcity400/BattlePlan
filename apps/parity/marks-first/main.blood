@@ -1,0 +1,129 @@
+/// `parity_marks_first COMMAND GAME USER CACHE OUT DXC RECORDING HOUR [COUNT [SECONDS]]`: what the map works out over many hours, without a map: only the two parts of the still map that it hangs on are read.
+///
+/// `alone`  the walk from the first hour of the run of HOUR to its last or for COUNT hours, then 200 of these hours each by itself and from nothing, as the map asks for one that somebody looks at: how long each takes, and whether every raid,
+///          mark and standing of a strait is what the walk says.
+/// `play`   a campaign that plays from HOUR on, COUNT hours a second for SECONDS: 60 pictures a second ask for their hour while the steps go on beside them in the order in which the app takes them (`map.view.Held.due`), then the same behind
+///          a jump. How many pictures lack what of their hour, and whether what they were told is what each hour says by itself. BLOOD_THREADS says with how many threads.
+/// `age`    how old the oldest battle is that stands at each midnight.
+namespace parity_marks_first
+
+struct Broken { why: str }
+pub bundle All = { std.sys.Stdio, map.world.Loading, map.world.PartReader, sys.maths.C64 }
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let args = std.os.args()
+    if args.len() < 8 {
+        std.sys.Stdio.eprintln("usage: alone|play|age GAME USER CACHE OUT DXC RECORDING HOUR [COUNT [SECONDS]]")
+        return 2
+    }
+    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.maths.C64, sys.files.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, shade.Loader, std.Unsafe } { provide { shade.Com } { provide { map.world.PartReader.Own } {
+        let done = try run(args)
+        if done is .Err(broken) { std.sys.Stdio.eprintln("refused: ${broken.why}") }
+        if done is .Err(_) { 1 } else { 0 }
+    } } }
+}
+
+fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(text) }
+fn number_of(text: str) -> i64 { content.parser.scan_i64(std.bytes.of_str(text)).stored() ?? 0 }
+fn ms(nanoseconds: u64) -> str { "${nanoseconds / 1_000_000}.${nanoseconds / 100_000 % 10}" }
+
+/// What every command works with.
+@derive(Copy)
+struct Bench { args: view Vec<str>, on: view record.file.Recording, line: view record.hour.Line, hour: i32 }
+
+priv fn run(args: Vec<str>) needs { All, std.sys.Env } fails { Broken } {
+    let unpacker = record.file.Unpacker.open()
+    let opened = try record.file.Recording.open_runs(args[6], .Today, mut unpacker)
+    unpacker.close()
+    match move opened {
+        .Err(_) => fail Broken { why: "cannot open ${args[6]}" }
+        .Ok(on) => {
+            on.hold_epochs()
+            let done = try of_recording(args, on)
+            on.close()
+            if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+        }
+    }
+}
+priv fn of_recording(args: Vec<str>, on: record.file.Recording) needs { All, std.sys.Env } fails { Broken } {
+    let hour = number_of(args[7]).to_i32()
+    let line = line_with(on, hour)?
+    let bench = Bench { args, on, line, hour }
+    if args[0] == "age" { return ages(bench) }
+    let card = wgpu.Card.open(wgpu.CardAsk.told(std.sys.Env.var("WGPU_ADAPTER_NAME"), std.sys.Env.var("WGPU_BACKEND"), .None)) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+    let shaders = shade.Store.open(args[5], .Some("${args[3]}/shaders"))
+    let done = try with_files(bench, shaders, mut card)
+    shaders.close()
+    card.close()
+    if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+}
+/// The run in which the hour lies, the last of several.
+fn line_with(on: record.file.Recording, hour: i32) -> record.hour.Line fails { Broken } {
+    for back in 0..on.runs.len() {
+        let at = on.runs.len() - 1 - back
+        let (run, first, through) = (on.runs[at].directory.run, on.runs[at].directory.first, on.runs[at].directory.through)
+        if first <= hour && hour <= through { return record.hour.Line { id: 1, branch: record.hour.Branch { id: 1, tip: 0 }, stretches: [record.hour.Stretch { run, first, last: through, read_from: first, began: first }], joins: [], gaps: [], live: false } }
+    }
+    fail Broken { why: "no run of the recording holds hour $hour" }
+}
+
+/// The game's files, its rules, and of the still map the parts without which nobody knows a raid.
+priv fn with_files(bench: Bench, shaders: shade.Store, mut card: wgpu.Card) needs { All } fails { Broken } {
+    let args = bench.args
+    let installed = exe.tables.Tables.from_game(args[1]) catch { std.sys.IoError { path, .. } => fail Broken { why: "cannot read $path" } }
+    let rules: Result<Vec<exe.auxiliary.Rule>, content.Refused> = match (try installed.tables.auxiliary.get_view()) {
+        .Ok(own) => match (try own.rules.get_view()) { .Ok(list) => .Ok(list.to_owned()), .Err(withheld) => .Err(content.Refused { why: "$withheld" }) }
+        .Err(withheld) => .Err(content.Refused { why: "$withheld" })
+    }
+    let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: args[1].clone(), user_dir: args[2].clone(), cache_dir: args[3].clone(), dlc_order: .None }) catch { content.Failure { why, .. } => fail Broken { why } }
+    mount.words = content.script.Vocabulary.of(installed.tables)
+    let graphics = content.settings.map_display.MapGraphics.default()
+    let options = map.layers.run.MapOptions {
+        mode: .Stock(.Default), country: .Recorded, fog: true, graphics, sound: false, audio: content.settings.map_display.MapAudio.default()
+        overlay: map.layers.run.Overlay.shown(graphics, .None), player_counters: false, selected: .None
+    }
+    let ask = map.world.LoadAsk { user_dir: args[2].clone(), language: "english", game_version: "", program: "parity", texture_quality: 0, cache: .Some("${args[3]}/kept"), opening: map.world.Opening { options, placement: .None, viewport: [1920, 1080], interface: true } }
+    let basis = map.world.Basis.load(move mount, ask, shaders, content.layers.Stop.new()) catch { content.Failure { why, .. } | map.world.Changed { why } => fail Broken { why } }
+    let done = try with_parts(bench, basis, ask, shaders, rules, mut card)
+    basis.close()
+    if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+}
+priv fn with_parts(bench: Bench, basis: map.world.Basis, ask: map.world.LoadAsk, shaders: shade.Store, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>, mut card: wgpu.Card) needs { All } fails { Broken } {
+    let facts = script.triggers.Facts.read(basis.layers(), script.triggers.ReadBefore { defines: .Some(basis.rules), names: .Some(basis.names), states: .Some(basis.states) }, rules) catch { content.Failure { why, .. } => fail Broken { why } }
+    let parts = map.world.Parts.nothing()
+    let arrivals: std.sync.Channel<map.world.Arrival> = std.sync.Channel.new(0)
+    let fault: Option<str> = .None
+    if (try map.world.read_parts(map.world.LoadGiven { basis, card, shaders, ask }, [map.world.Step.UnitRules, map.world.Step.Raids, map.world.Step.Sprites], arrivals)) is .Err(changed) { fault = .Some(changed.why.clone()) }
+    std.sync.Channel.close_drain(move arrivals) { move arrival =>
+        parts.arrive(mut card, move arrival) catch {
+            content.Failure { why, .. } => { fault = .Some(why) }
+            wgpu.CardFault { why, .. } => { fault = .Some(why) }
+        }
+    }
+    let done: Result<(), Broken> = if fault is .Some(why) { .Err(Broken { why: why.clone() }) } else { try asked(bench, Known { options: ask.opening.options, basis, world: parts.world(basis), facts }) }
+    parts.release()
+    if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+}
+
+/// The still map and what scripts ask of the files.
+@derive(Copy)
+struct Known { options: view map.layers.run.MapOptions, basis: view map.world.Basis, world: map.world.World, facts: view script.triggers.Facts }
+fn Known.moves(known: Known) -> map.reads.moves.MoveContent fails { Broken } {
+    let rules = known.world.unit_rules() catch { map.hour.Withheld { why } => fail Broken { why } }
+    rules.moves() catch { map.hour.Withheld { why } => fail Broken { why } }
+}
+
+priv fn asked(bench: Bench, known: Known) needs { All } fails { Broken } {
+    match bench.args[0] {
+        "alone" => alone(bench, known)?
+        "play" => play(bench, known)?
+        _ => fail Broken { why: "${bench.args[0]} is no command" }
+    }
+}
+
+/// The country that the person who recorded played, by its slot.
+fn player_at(bench: Bench) -> Vec<u32> needs { All } {
+    let (frame, _) = record.derive.read_frame(bench.on, record.hour.Kept.nothing(), record.derive.engaged.READS, record.file.RunHour { run: bench.line.stretches[0].run, hour: bench.hour })
+    let .Ok(links) = (try record.derive.Links.read(frame)) else { return [] }
+    if (try record.derive.engaged.ClientView.read(frame, links)) is .Ok(.Some(client)) && client.slot is .Some(slot) { [slot] } else { [] }
+}

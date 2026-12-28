@@ -1,0 +1,186 @@
+/// A pass of the game's shaders with its pipeline, and what is bound to it for as long as buffers and pictures stay the same.
+namespace map.base
+
+/// The formats of the pictures that the map is drawn into.
+pub const SCENE_FORMAT: wgpu.TextureFormat = .Rgba16Float
+pub const DEPTH_FORMAT: wgpu.TextureFormat = .Depth24PlusStencil8
+pub const SEA_BED_FORMAT: wgpu.TextureFormat = .Bgra8Unorm
+/// The picture of what lies in shadow, and the depth beside it.
+pub const SHADOW_FORMAT: wgpu.TextureFormat = .Bgra8Unorm
+pub const SHADOW_DEPTH_FORMAT: wgpu.TextureFormat = .Depth24PlusStencil8
+/// What the light sees.
+pub const LIGHT_DEPTH_FORMAT: wgpu.TextureFormat = .R32Float
+
+/// By register the pictures of a pass. A register that the game leaves empty holds an empty picture.
+priv struct PictureSet {
+    views: [wgpu.TextureView; 16]
+    group: wgpu.BindGroup
+}
+
+/// Buffers of a pass whose squares are read by the number of the instance.
+@derive(Copy, Eq)
+pub struct ByRows {
+    /// A block of `shade.ROWS_BYTES` for each draw.
+    pub firsts: wgpu.Buffer
+    pub rows: wgpu.Buffer
+    /// The vertex stream that differs from square to square, and where each square's begins.
+    pub stream: wgpu.Buffer
+    pub bases: wgpu.Buffer
+}
+
+/// A pass with what is bound to it.
+pub struct Tied {
+    pub pass: shade.Pass
+    /// Bit n: the picture at register n has six sides.
+    cubes: u32
+    constants: Vec<wgpu.BindGroup> = []
+    made_with: Vec<(wgpu.Buffer, Option<ByRows>)> = []
+    pictures: Vec<PictureSet> = []
+}
+
+/// The game's way to count bindings: two for each register, the vertex stage's first.
+pub fn vertex_slot(register: u32) -> u32 { register * 2 }
+pub fn pixel_slot(register: u32) -> u32 { register * 2 + 1 }
+
+/// Binds the constants, and the rows where the pass has some. Whether anything was bound anew.
+pub fn Tied.bind_constants(mut tied: Tied, card: wgpu.Card, constants: wgpu.Buffer, by_rows: Option<ByRows>) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    if tied.made_with.len() == 1 && tied.made_with[0] == (constants, by_rows) { return false }
+    let entries: Vec<wgpu.Entry> = []
+    for block in tied.pass.blocks {
+        let bound: wgpu.Bound = if block.stride is .Some(_) && by_rows is .Some(own) { .Buffer(own.rows.whole()) } else { .Buffer(wgpu.Span { buffer: constants, at: 0, len: block.size.to_u64() }) }
+        entries.push(wgpu.Entry { binding: block.place, bound })
+    }
+    if by_rows is .Some(own) {
+        if tied.pass.has_rows { entries.push(wgpu.Entry { binding: tied.pass.rows_place, bound: .Buffer(wgpu.Span { buffer: own.firsts, at: 0, len: shade.ROWS_BYTES }) }) }
+        if tied.pass.has_stream {
+            entries.push(wgpu.Entry { binding: tied.pass.rows_place + 1, bound: .Buffer(own.stream.whole()) })
+            entries.push(wgpu.Entry { binding: tied.pass.rows_place + 2, bound: .Buffer(own.bases.whole()) })
+        }
+    }
+    let group = card.new_group(tied.pass.layouts[0], entries)?
+    for old in tied.constants { old.release() }
+    tied.constants.clear()
+    tied.made_with.clear()
+    tied.constants.push(group)
+    tied.made_with.push((constants, by_rows))
+    true
+}
+
+/// Binds the pictures of set `at`: a pass has one set, or one for each kind of thing it draws. Whether they were bound anew.
+pub fn Tied.bind_pictures(mut tied: Tied, card: wgpu.Card, at: u64, views: [wgpu.TextureView; 16], no_cube: wgpu.TextureView) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    if at < tied.pictures.len() && tied.pictures[at].views == views { return false }
+    let entries: Vec<wgpu.Entry> = []
+    for texture in tied.pass.textures {
+        let register = texture.binding / 2
+        // A flat picture where six sides are asked for reads as nothing, as on the game's own renderer.
+        let shown = if texture.kind == .Cube && tied.cubes >> register & 1 == 0 { no_cube } else { views[register.to_u64()] }
+        entries.push(wgpu.Entry { binding: texture.place, bound: .View(shown) })
+    }
+    let group = card.new_group(tied.pass.layouts[1], entries)?
+    if at < tied.pictures.len() {
+        tied.pictures[at].group.release()
+        tied.pictures[at] = PictureSet { views, group }
+    } else {
+        assert at == tied.pictures.len()
+        tied.pictures.push(PictureSet { views, group })
+    }
+    true
+}
+
+/// Sets the pipeline and the samplers.
+pub fn Tied.begin(tied: Tied, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } {
+    pass.set_pipeline(tied.pass.pipeline)
+    pass.set_blend(wgpu.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 })
+    pass.set_group(2, tied.pass.samplers, [])
+}
+
+pub fn Tied.set_pictures(tied: Tied, mut pass: wgpu.RenderPass, at: u64) needs { wgpu.Gpu } { pass.set_group(1, tied.pictures[at].group, []) }
+
+/// Sets the constants: by register at which byte of the picture's constants each block stands, and at which byte the draw's first rows.
+pub fn Tied.set_constants(tied: Tied, mut pass: wgpu.RenderPass, places: [u32; 4], first_rows: u32) needs { wgpu.Gpu } {
+    let offsets: [u32; 12] = [0; 12]
+    let count: u64 = 0
+    for block in tied.pass.blocks {
+        if block.stride is .Some(_) { continue }
+        offsets[count] = places[(block.binding / 2).to_u64()]
+        count += 1
+    }
+    if tied.pass.has_rows {
+        offsets[count] = first_rows
+        count += 1
+    }
+    pass.set_group(0, tied.constants[0], offsets[0..count])
+}
+
+/// Forgets what is bound. The pipeline belongs to `shade.Passes`.
+pub fn Tied.release(mut tied: Tied) needs { wgpu.Gpu } {
+    for group in tied.constants { group.release() }
+    tied.constants.clear()
+    tied.made_with.clear()
+    tied.untie()
+}
+
+/// Lets go of the pictures alone. Whoever draws with them again calls `bind_pictures` for every set first.
+pub fn Tied.untie(mut tied: Tied) needs { wgpu.Gpu } {
+    for own in tied.pictures { own.group.release() }
+    tied.pictures.clear()
+}
+
+/// Which bytes of a register's block the caller writes, and how many it has in all.
+@derive(Copy)
+pub struct Known {
+    pub register: u32
+    pub held: u32
+    /// Empty when all are written.
+    pub ranges: [shade.ByteRange]
+}
+
+/// The frame constants: all but the four bytes behind 348, which the game's renderer leaves as they are.
+pub const FRAME_KNOWN: [shade.ByteRange; 2] = [shade.ByteRange { start: 0, end: 348 }, shade.ByteRange { start: 352, end: 408 }]
+
+/// Makes a pass and checks that it asks for nothing that it is not given: `filled` are the registers of the pixel stage that
+/// hold a picture, `known` the constants that are written.
+pub fn Tied.open(passes: shade.Passes, card: wgpu.Card, compiled: shade.Compiled, move state: shade.State, move ask: shade.PassAsk, filled: u32, cubes: u32, known: [Known], formats: [wgpu.TextureFormat; 16]) -> Tied needs { wgpu.Gpu, sys.maths.C } fails { shade.ShaderFault } {
+    // Only those registers have samplers; a shader that samples another one is refused with its pass.
+    state.samplers = [own.clone() for own in state.samplers if own.binding % 2 == 1 && own.binding < 32 && filled >> own.binding / 2 & 1 != 0]
+    let pass = passes.pass(card, compiled, state, ask)?
+    let by_hand = pass.by_hand(card, { binding => if binding < 32 { Option.Some(formats[(binding / 2).to_u64()]) } else { Option<wgpu.TextureFormat>.None } })
+    if by_hand != 0 {
+        ask.by_hand = by_hand
+        pass = passes.pass(card, compiled, state, ask)?
+    }
+    for texture in pass.textures { if texture.binding % 2 == 0 || texture.binding >= 32 || filled >> texture.binding / 2 & 1 == 0 { fail shade.ShaderFault { why: "native ${if texture.binding % 2 == 0 { "vertex" } else { "pixel" }} texture slot t${texture.binding / 2} has not been bound" } } }
+    for stage in [shade.Stage.Vertex, shade.Stage.Pixel] {
+        let facts: view shade.Facts = compiled.half(stage).facts
+        for block in facts.blocks {
+            let found: Option<u64> = .None
+            for at in 0..known.len() { if known[at].register == block.binding / 2 { found = .Some(at) } }
+            let .Some(at) = found else { fail shade.ShaderFault { why: "native constant buffer ${block.binding / 2} has not been bound" } }
+            if known[at].ranges.len() > 0 { block.check_written(known[at].held, known[at].ranges)? }
+        }
+    }
+    Tied { pass, cubes }
+}
+
+/// The bytes that the widest block of a pass takes, so that the last one among the constants ends inside their buffer.
+pub fn Tied.widest_block(tied: Tied) -> u64 {
+    let widest: u64 = 0
+    for block in tied.pass.blocks { widest = std.num.max(widest, block.size.to_u64()) }
+    widest
+}
+
+/// Every register of the pixel stage.
+pub const ALL_FILLED: u32 = 0xffff
+
+/// The target of a pass whose file says how it blends.
+pub fn target_of(state: shade.State, format: wgpu.TextureFormat) -> wgpu.ColorTarget { wgpu.ColorTarget { format, blend: state.blend, mask: state.mask } }
+
+/// What a vertex stage asks for, in words.
+pub fn told_input(input: shade.VertexInput) -> str { "${input.semantic} with ${input.components} numbers at location ${input.location}" }
+
+/// What is wrong with a pass that is left out of the picture. The rest is drawn.
+@derive(Eq)
+pub struct Refusal {
+    pub pass: str
+    pub why: str
+}

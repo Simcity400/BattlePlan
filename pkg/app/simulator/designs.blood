@@ -1,0 +1,254 @@
+/// The editor of a country's ship designs: the list on the left and the design that is shown on the right, or below each other where there is no room.
+namespace app.simulator
+
+priv const NEW_DESIGN: str = "New Design"
+priv const DUPLICATE: str = "Duplicate"
+priv const NOT_FITTED: str = "Empty"
+priv const NO_DESIGNER: str = "No Designer"
+priv const DESIGN_NAME: str = "Design Name"
+
+// What is changed.
+
+/// `Hull`, `BuiltAs`, `Module`, `Designer`: the keys of the entries in the list, nothing for one that takes away. `Apart`: how far a stat is from what is worked out.
+enum DesignChange {
+    Hull(Vec<str>)
+    BuiltAs(Vec<Option<str>>)
+    Module { slot: str, all: Vec<Option<str>> }
+    Upgrade(str)
+    Apart { stat: str, value: i64 }
+    DropApart(str)
+    Designer(Vec<Option<str>>)
+    Trait { key: str, is_on: bool }
+}
+fn DesignChange.change(own: DesignChange, mut design: naval.setup.Design, one: app.menus.Heard, catalogue: naval.setup.Catalogue) {
+    let at = place_in(one)
+    match own {
+        .Hull(all) => if at is .Some(i) && i < all.len() { if catalogue.hull(all[i]) is .Some(hull) { design = refitted(design, hull) } }
+        .BuiltAs(all) => if at is .Some(i) && i < all.len() { design.built_as = all[i].clone() }
+        .Module { slot, all } => if at is .Some(i) && i < all.len() { if all[i] is .Some(module) { design.modules.insert(slot.clone(), module.clone()) } else { let _ = design.modules.remove(slot) } }
+        .Upgrade(key) => if number_in(one) is .Some(level) { design.upgrades.insert(key.clone(), level.to_u8()) }
+        .Apart { stat, value } => if typed_in(one, value) is .Some(next) { design.apart.insert(stat.clone(), next) }
+        .DropApart(stat) => if is_press(one) { let _ = design.apart.remove(stat) }
+        .Designer(all) => if at is .Some(i) && i < all.len() { design.maker = if all[i] is .Some(organisation) { .Some(naval.setup.Maker { organisation: organisation.clone(), traits: std.BTreeSet.new() }) } else { .None } }
+        .Trait { key, is_on } => if is_press(one) { set_trait(mut design, key, is_on) }
+    }
+}
+priv fn set_trait(mut design: naval.setup.Design, key: str, is_on: bool) {
+    let .Some(held) = design.made_by() else { return }
+    let maker = held.to_owned()
+    if is_on { let _ = maker.traits.insert(key.clone()) } else { let _ = maker.traits.remove(key) }
+    design.maker = .Some(maker)
+}
+/// The same design on another hull: what that comes with, and of its own parts those that fit.
+fn refitted(held: naval.setup.Design, hull: naval.setup.Hull) -> naval.setup.Design {
+    let next = naval.setup.Design { name: held.name.clone(), maker: held.maker.clone(), ..hull.default.clone() }
+    held.modules.for_each { slot, module => if hull.slots.any({ open => open.key == slot && open.modules.contains(module) }) { next.modules.insert(slot.clone(), module.clone()) } }
+    next
+}
+
+// The editor.
+
+fn SimulatorPage.designs(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk, side: u64, width: f32) needs { draw.text.Measure } {
+    let .Some(at) = page.nations(mut m, desk, side) else { return }
+    let designs: view Vec<naval.setup.Design> = desk.setup.sides[side].nations[at].designs
+    let list = m.kit.c.simulator_list_width
+    let spot = Spot { side, nation: at, item: desk.sim.view().design[side] }
+    if width - list <= list + list {
+        page.design_list(mut m, desk, spot)
+        line_across(mut m)
+        if spot.item < designs.len() { page.design(mut m, desk, spot, designs[spot.item], width) }
+        return
+    }
+    m.boxed(ui.flex.Style { align: .Stretch, ..ui.flex.row(0.0) }) { mut m =>
+        m.boxed(ui.flex.Style { width: .Px(list), ..ui.flex.column(0.0) }, { mut m => page.design_list(mut m, desk, spot) })
+        app.pages.line_down(mut m)
+        m.boxed(app.menus.grow(ui.flex.column(0.0)), { mut m => if spot.item < designs.len() { page.design(mut m, desk, spot, designs[spot.item], width - list) } })
+    }
+}
+/// `spot`: the one that is shown.
+priv fn SimulatorPage.design_list(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk, spot: Spot) needs { draw.text.Measure } {
+    let nation: view naval.setup.Nation = desk.setup.sides[spot.side].nations[spot.nation]
+    for i in 0..nation.designs.len() {
+        let held: view naval.setup.Design = nation.designs[i]
+        let is_current = i == spot.item
+        let (hull_name, icon): (str, Option<str>) = ("", .None)
+        if desk.catalogue.hull(held.hull) is .Some(hull) {
+            hull_name = hull.item.name.clone()
+            icon = hull.item.icon.clone()
+        }
+        let key = page_part("design").child((spot.side, spot.nation, i))
+        let hit = app.menus.Hit { face: .NavItem { is_current }, said: ui.spoken.choice(held.name, is_current, .Open) }
+        let _ = m.hit(key, hit, ui.flex.Style { min_height: .Px(m.kit.c.simulator_row_height), padding: ui.flex.sides(m.kit.c.settings_row_pad_x, 0.0), ..ui.flex.row(m.kit.menu.gap) }) { mut m =>
+            picture(mut m, icon, held.name, m.kit.c.simulator_small_ship_width, m.kit.c.simulator_small_ship_height)
+            m.boxed(app.menus.grow(ui.flex.column(0.0))) { mut m =>
+                m.label(held.name, if is_current { .BodyStrong } else { .Body }, m.kit.c.overlay_ink)
+                quiet_label(mut m, hull_name)
+            }
+        }
+        page.says(key, .Design(settings.simulator.Spot { side: spot.side.to_u8(), at: i }))
+    }
+    let (keys, names): (Vec<str>, Vec<str>) = ([], [])
+    for hull in desk.catalogue.hulls {
+        if !is_open_to(nation, hull.technology) { continue }
+        keys.push(hull.item.key.clone())
+        names.push(hull.item.name.clone())
+    }
+    let key = page_part("new design").child((spot.side, spot.nation))
+    let hulls = added(NEW_DESIGN, names, m.kit.c.simulator_select_width, "Search Hulls")
+    padded(mut m, { mut m => m.row(0.0, { mut m => { let _ = m.select(key, hulls) } }) })
+    page.on(key, .NewDesign(spot, keys))
+}
+/// Whether a country has researched what a thing needs.
+fn is_open_to(nation: naval.setup.Nation, technology: Option<str>) -> bool { if technology is .Some(key) { nation.technologies.contains(key) } else { true } }
+
+priv fn SimulatorPage.design(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk, spot: Spot, held: naval.setup.Design, width: f32) needs { draw.text.Measure } {
+    let key = page_part("design editor").child((spot.side, spot.nation, spot.item))
+    let nation: view naval.setup.Nation = desk.setup.sides[spot.side].nations[spot.nation]
+    let .Some(hull) = desk.catalogue.hull(held.hull) else {
+        padded(mut m, { mut m => page.design_head(mut m, key, spot, held) })
+        return empty(mut m, "This hull is not in your game or mods.")
+    }
+    padded(mut m) { mut m =>
+        page.design_head(mut m, key, spot, held)
+        m.row(m.kit.space(.Xl)) { mut m =>
+            picture(mut m, hull.item.icon, hull.item.name, m.kit.c.simulator_big_ship_width, m.kit.c.simulator_big_ship_height)
+            page.hull_lists(mut m, desk, key, spot, held, hull)
+            m.filler()
+        }
+    }
+    line_across(mut m)
+    section(mut m, "Modules", "")
+    grid(mut m, width, m.kit.c.simulator_slot_min_width, hull.slots.len(), { mut m, i => page.slot(mut m, desk, key, spot, held, hull.slots[i]) })
+    for upgrade in hull.upgrades {
+        let .Some(known) = desk.catalogue.upgrades.get_view(upgrade) else { continue }
+        let level = held.upgrades.get_cloned(upgrade) ?? 0
+        let span = naval.setup.wording.Span { low: 0.0, high: known.most.to_f64(), step: 1.0 }
+        line(mut m, false, known.item.name, { mut m => page.changes(stepper(mut m, key.child(("upgrade", upgrade.clone())), known.item.name, level.to_f64(), span), .Design(spot, .Upgrade(upgrade.clone()))) })
+    }
+    held.apart.for_each { stat, value =>
+        let label = "${desk.catalogue.label(stat)} Bonus"
+        let own = key.child(("apart", stat.clone()))
+        noted_line(mut m, false, label, "This design was drawn up with it.") { mut m =>
+            page.typed(mut m, own, label, value)
+            page.changes(own, .Design(spot, .Apart { stat: stat.clone(), value }))
+            page.changes(icon_button(mut m, own.child("remove"), .Close, "Remove $label"), .Design(spot, .DropApart(stat.clone())))
+        }
+    }
+    page.designer(mut m, desk, key, spot, held, hull, nation.tag, width)
+    in_battle(mut m, desk, spot, held, width)
+}
+/// Its name, and what can be done with all of it.
+priv fn SimulatorPage.design_head(mut page: SimulatorPage, mut m: app.menus.Menu, key: draw.marks.Key, spot: Spot, held: naval.setup.Design) needs { draw.text.Measure } {
+    m.row(m.kit.c.button_gap) { mut m =>
+        page.on(title_field(mut m, key.child("name"), DESIGN_NAME, held.name), .RenameDesign(spot))
+        page.says(icon_button(mut m, key.child("share"), .Upload, "Copy Design Code"), .ShareDesign(settings.simulator.Spot { side: spot.side.to_u8(), at: spot.item }))
+        page.on(icon_button(mut m, key.child("copy"), .Copy, DUPLICATE), .CopyDesign(spot))
+        page.changes(trash_button(mut m, key.child("delete"), "Delete ${held.name}"), .DropDesign(spot))
+    }
+}
+/// Which hull it has, of those that are researched, and what it sails as where the hull leaves a choice.
+priv fn SimulatorPage.hull_lists(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk, key: draw.marks.Key, spot: Spot, held: naval.setup.Design, hull: naval.setup.Hull) needs { draw.text.Measure } {
+    let nation: view naval.setup.Nation = desk.setup.sides[spot.side].nations[spot.nation]
+    let (keys, names): (Vec<str>, Vec<str>) = ([], [])
+    for own in desk.catalogue.hulls {
+        if own.item.key != held.hull && !is_open_to(nation, own.technology) { continue }
+        keys.push(own.item.key.clone())
+        names.push(own.item.name.clone())
+    }
+    let hulls = listed(m, "Hull", names, keys.find_index({ own => own == held.hull }))
+    field(mut m, "Hull", { mut m => { let _ = m.select(key.child("hull"), hulls) } })
+    page.changes(key.child("hull"), .Design(spot, .Hull(keys)))
+    if hull.classes.len() < 2 { return }
+    let classes: Vec<Option<str>> = [.None]
+    let labels: Vec<str> = ["What Its Modules Make It"]
+    for own in hull.classes {
+        classes.push(.Some(own.key.clone()))
+        labels.push(own.name.clone())
+    }
+    let ways = listed(m, "Built As", labels, classes.find_index({ own => own == held.built_as }))
+    field(mut m, "Built As", { mut m => { let _ = m.select(key.child("built as"), ways) } })
+    page.changes(key.child("built as"), .Design(spot, .BuiltAs(classes)))
+}
+/// A slot with what is fitted there, and a list of what can be.
+priv fn SimulatorPage.slot(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk, key: draw.marks.Key, spot: Spot, held: naval.setup.Design, slot: naval.setup.Slot) needs { draw.text.Measure } {
+    let nation: view naval.setup.Nation = desk.setup.sides[spot.side].nations[spot.nation]
+    let fitted = held.modules.get_cloned(slot.key)
+    let keys: Vec<Option<str>> = []
+    let names: Vec<str> = []
+    if !slot.required {
+        keys.push(.None)
+        names.push(NOT_FITTED.clone())
+    }
+    for own in slot.modules {
+        let .Some(module) = desk.catalogue.modules.get_view(own) else { continue }
+        if fitted != .Some(own.clone()) && !is_open_to(nation, module.technology) { continue }
+        keys.push(.Some(own.clone()))
+        names.push(module.item.name.clone())
+    }
+    let (told, art): (str, Option<value.Art>) = ("", .None)
+    if fitted is .Some(own) { if desk.catalogue.modules.get_view(own) is .Some(module) {
+        told = told_in_line(module.item)
+        art = art_of(module.item.icon, module.item.name)
+    } }
+    let list = listed(m, slot.name, names, keys.find_index({ own => own == fitted }))
+    let own = key.child(("slot", slot.key.clone()))
+    let pad = m.kit.c.simulator_scrub_pad
+    let style = app.menus.grow(ui.flex.Style { padding: ui.flex.sides(pad, pad), ..ui.flex.row(pad) })
+    m.marked(style, ringed(m.kit.c.control_line, m.kit.c.control_stroke, m.kit.tokens.radius.get(m.kit.c.chip_radius))) { mut m =>
+        tile(mut m, art, .Plus)
+        m.boxed(app.menus.grow(ui.flex.column(m.kit.space(.Xs)))) { mut m =>
+            m.label(slot.name, .BodyStrong, m.kit.c.overlay_ink)
+            quiet_label(mut m, if told.is_empty() { NOT_FITTED } else { told.clone() })
+        }
+        let _ = m.select(own, list)
+    }
+    page.changes(own, .Design(spot, .Module { slot: slot.key.clone(), all: keys }))
+}
+/// Whether a designer works for a country and on a hull. One that names neither works for all.
+fn works_on(designer: naval.setup.Designer, tag: str, hull: naval.setup.Hull) -> bool {
+    if !designer.countries.is_empty() && !designer.countries.contains(tag) { return false }
+    if designer.hulls.is_empty() || designer.hulls.contains(hull.item.key) { return true }
+    if hull.archetype is .Some(own) { designer.hulls.contains(own) } else { false }
+}
+priv fn SimulatorPage.designer(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk, key: draw.marks.Key, spot: Spot, held: naval.setup.Design, hull: naval.setup.Hull, tag: str, width: f32) needs { draw.text.Measure } {
+    let keys: Vec<Option<str>> = [.None]
+    let names: Vec<str> = [NO_DESIGNER]
+    let current: Option<str> = if held.made_by() is .Some(maker) { .Some(maker.organisation.clone()) } else { .None }
+    let chosen: Option<u64> = .None
+    for i in 0..desk.catalogue.designers.len() {
+        let own: view naval.setup.Designer = desk.catalogue.designers[i]
+        if !works_on(own, tag, hull) { continue }
+        keys.push(.Some(own.item.key.clone()))
+        names.push(own.item.name.clone())
+        if chosen is .None && current == .Some(own.item.key.clone()) { chosen = .Some(i) }
+    }
+    if keys.len() == 1 { return }
+    let list = listed(m, "Designer", names, keys.find_index({ own => own == current }))
+    line(mut m, false, "Designer", { mut m => { let _ = m.select(key.child("designer"), list) } })
+    page.changes(key.child("designer"), .Design(spot, .Designer(keys)))
+    let (.Some(at), .Some(maker)) = (chosen, held.made_by()) else { return }
+    let traits: view Vec<naval.setup.Named> = desk.catalogue.designers[at].traits
+    grid(mut m, width, m.kit.c.simulator_choice_min_width, traits.len()) { mut m, i =>
+        let own: view naval.setup.Named = traits[i]
+        let is_on = maker.traits.contains(own.key)
+        page.changes(choice(mut m, key.child(("trait", own.key.clone())), own, .Star, is_on), .Design(spot, .Trait { key: own.key.clone(), is_on: !is_on }))
+    }
+}
+/// What the last battle made of its stats.
+priv fn in_battle(mut m: app.menus.Menu, desk: Desk, spot: Spot, held: naval.setup.Design, width: f32) needs { draw.text.Measure } {
+    let .Some(report) = desk.sim.report() else { return }
+    let classes: view Vec<naval.setup.ClassReport> = report.sides[spot.side].classes
+    let .Some(at) = classes.find_index({ own => own.nation == spot.nation && own.design == spot.item && own.name == held.name }) else { return }
+    let stats: view Vec<naval.setup.StatLine> = classes[at].stats
+    let shown: Vec<u64> = []
+    for i in 0..stats.len() { if stats[i].value != 0 { shown.push(i) } }
+    line_across(mut m)
+    section(mut m, "In Battle", "With research, doctrine and designer")
+    grid(mut m, width, m.kit.c.simulator_stat_min_width, shown.len()) { mut m, i =>
+        let own: view naval.setup.StatLine = stats[shown[i]]
+        m.row(m.kit.menu.gap) { mut m =>
+            quiet_label(mut m, desk.catalogue.label(own.key).to_owned())
+            m.text(naval.setup.wording.fixed(own.value), .DataStrong, m.kit.c.overlay_ink)
+        }
+    }
+}

@@ -1,0 +1,47 @@
+namespace ui.flex
+
+priv fn no_size(node: u64, known: Known, room: Room) -> Size { Size {} }
+priv fn laid(mut flex: Flex, width: f32, height: f32) { flex.lay_out(Room { width: .Room(width), height: .Room(height) }, { node, known, room => no_size(node, known, room) }) }
+priv fn at(flex: Flex, node: u32) -> (f32, f32, f32, f32) {
+    let r = flex.place(node)
+    (r.x0, r.y0, r.x1, r.y1)
+}
+
+test "a row shares what is left by weight and shrinks what does not fit" {
+    let flex = Flex.new()
+    let root = flex.add(.None, Style { width: .Px(200.0), height: .Px(40.0), align: .Stretch, ..row(10.0) }, false)
+    let a = flex.add(.Some(root), Style { width: .Px(30.0), grow: 1.0 }, false)
+    let b = flex.add(.Some(root), Style { width: .Px(30.0), grow: 3.0 }, false)
+    laid(mut flex, 200.0, 40.0)
+    assert at(flex, a) == (0.0, 0.0, 63.0, 40.0) && at(flex, b) == (73.0, 0.0, 200.0, 40.0)
+    flex.set_style(a, Style { width: .Px(200.0) })
+    flex.set_style(b, Style { width: .Px(180.0), shrink: 0.0 })
+    laid(mut flex, 200.0, 40.0)
+    assert at(flex, a) == (0.0, 0.0, 10.0, 40.0) && at(flex, b) == (20.0, 0.0, 200.0, 40.0)
+}
+test "lines wrap, a column aligns, and what is loose lies by its edges" {
+    let flex = Flex.new()
+    let root = flex.add(.None, Style { width: .Px(100.0), wraps: true, ..row(0.0) }, false)
+    let boxes: Vec<u32> = []
+    for _ in 0u64..3 { boxes.push(flex.add(.Some(root), Style { ..fixed(60.0, 20.0) }, false)) }
+    let loose = flex.add(.Some(root), Style { position: .Loose, inset: Edges { left: .Auto, right: .Px(5.0), top: .Px(7.0), bottom: .Auto }, ..fixed(10.0, 10.0) }, false)
+    laid(mut flex, 100.0, 300.0)
+    assert at(flex, boxes[2]) == (0.0, 40.0, 60.0, 60.0)
+    assert at(flex, loose) == (85.0, 7.0, 95.0, 17.0)
+}
+test "laying out the same boxes again takes no memory" {
+    let flex = Flex.new()
+    let count: u64 = 1
+    for round in 0u64..4 {
+        let before = std.perf.heap_allocs()
+        flex.clear()
+        let root = flex.add(.None, Style { width: .Px(300.0), ..column(4.0) }, false)
+        for _ in 0u64..20 {
+            let line = flex.add(.Some(root), Style { ..row(3.0) }, false)
+            for _ in 0u64..5 { let _ = flex.add(.Some(line), Style { grow: 1.0, ..high(12.0) }, false) }
+        }
+        laid(mut flex, 300.0, 900.0)
+        count = std.perf.heap_allocs() - before
+    }
+    assert count == 0
+}

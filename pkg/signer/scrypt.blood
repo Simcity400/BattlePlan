@@ -1,0 +1,118 @@
+/// scrypt (RFC 7914), by which minisign hides a secret key behind its password. The standard library has none.
+namespace signer
+
+/// How much work the hash is: `steps` blocks of 1 KB are kept, a power of two, and all of it is done for each of the `lanes`.
+@derive(Copy, Eq)
+priv struct Shape { steps: u64, lanes: u64 }
+
+priv const MOST_MEMORY: u64 = 1_073_741_824
+priv const MOST_STEPS: u64 = 1_048_576
+/// A block has 1 KB: 256 numbers, sixteen of Salsa20's sixteens.
+priv const BLOCK: u64 = 256
+
+/// What a box asks for, worked out of its two numbers as libsodium and minisign do it.
+priv fn asked_for(work: u64, memory: u64) -> Shape fails { Refused } {
+    if memory > MOST_MEMORY { fail too_much() }
+    let work = std.num.max(work, 32_768)
+    let is_short = work < memory / 32
+    let most = if is_short { work / 32 } else { memory / 1024 }
+    let steps: u64 = 2
+    while steps <= most / 2 { steps *= 2 }
+    if steps > MOST_STEPS { fail too_much() }
+    if is_short { return Shape { steps, lanes: 1 } }
+    // Cut to 32 bits before it is bounded, as there.
+    let lanes = std.num.min((work / 4 / steps) & 0xffff_ffff, 0x3fff_ffff) / 8
+    if lanes == 0 { fail Refused { why: "the updater key could not be opened: invalid scrypt parameters" } }
+    Shape { steps, lanes }
+}
+priv fn too_much() -> Refused { Refused { why: "the updater key could not be opened: scrypt parameters too high" } }
+
+/// Fills `out`. Each lane is made, mixed and hashed before the next, so the memory is that of one whatever the box asks for.
+priv fn scrypt(password: [u8], salt: [u8], shape: Shape, mut out: [u8]) {
+    let after = std.crypto.HmacSha256.new(password)
+    let seeded = after.fork()
+    seeded.update(salt)
+    let kept: Vec<u32> = std.Vec.filled(shape.steps * BLOCK, 0u32)
+    for lane in 0..shape.lanes {
+        let bytes: [u8; 1024] = [0; 1024]
+        for part in 0..32u64 {
+            let number = lane * 32 + part + 1
+            let made = numbered(seeded, number)
+            for i in 0..32u64 { bytes[part * 32 + i] = made[i] }
+        }
+        let block: [u32; 256] = [0; 256]
+        for i in 0..BLOCK { block[i] = std.bytes.load_u32_le(bytes, i * 4) }
+        mix(mut block, mut kept, shape.steps)
+        for i in 0..BLOCK {
+            let word = block[i]
+            for place in 0..4u64 { bytes[i * 4 + place] = (word >> (place * 8).to_u32()).to_u8() }
+        }
+        after.update(bytes)
+        std.mem.volatile_zero(mut bytes)
+    }
+    let at: u64 = 0
+    while at < out.len() {
+        let made = numbered(after, at / 32 + 1)
+        for i in 0..std.num.min(out.len() - at, 32) { out[at + i] = made[i] }
+        at += 32
+    }
+    after.wipe()
+    seeded.wipe()
+}
+/// PBKDF2 with a single round: the hash of what came before and the part's number, highest byte first.
+priv fn numbered(before: std.crypto.HmacSha256, number: u64) -> [u8; 32] {
+    let one = before.fork()
+    let bytes: [u8; 4] = [(number >> 24).to_u8(), (number >> 16).to_u8(), (number >> 8).to_u8(), number.to_u8()]
+    one.update(bytes)
+    one.finish()
+}
+
+/// Keeps every state of a block on the way and then goes back to them in an order that the block itself decides.
+priv fn mix(mut block: [u32; 256], mut kept: Vec<u32>, steps: u64) {
+    let next: [u32; 256] = [0; 256]
+    for step in 0..steps {
+        for i in 0..BLOCK { kept[step * BLOCK + i] = block[i] }
+        stir(mut block, mut next)
+    }
+    for _ in 0..steps {
+        let from_ = (block[240].to_u64() & (steps - 1)) * BLOCK
+        for i in 0..BLOCK { block[i] = block[i] ^ kept[from_ + i] }
+        stir(mut block, mut next)
+    }
+}
+/// Every sixteen numbers go through Salsa20 with those before them; the even ones come to lie in front, the odd ones behind.
+priv fn stir(mut block: [u32; 256], mut next: [u32; 256]) {
+    let state: [u32; 16] = [0; 16]
+    for i in 0..16u64 { state[i] = block[240 + i] }
+    for part in 0..16u64 {
+        for i in 0..16u64 { state[i] = state[i] ^ block[part * 16 + i] }
+        salsa(mut state)
+        let to = if part % 2 == 0 { part / 2 } else { 8 + part / 2 }
+        for i in 0..16u64 { next[to * 16 + i] = state[i] }
+    }
+    for i in 0..BLOCK { block[i] = next[i] }
+}
+/// Salsa20 with eight rounds: down the columns and along the rows, four times.
+@overflow(wrap)
+priv fn salsa(mut state: [u32; 16]) {
+    let x = state
+    for _ in 0..4u64 {
+        quarter(mut x, 0, 4, 8, 12)
+        quarter(mut x, 5, 9, 13, 1)
+        quarter(mut x, 10, 14, 2, 6)
+        quarter(mut x, 15, 3, 7, 11)
+        quarter(mut x, 0, 1, 2, 3)
+        quarter(mut x, 5, 6, 7, 4)
+        quarter(mut x, 10, 11, 8, 9)
+        quarter(mut x, 15, 12, 13, 14)
+    }
+    for i in 0..16u64 { state[i] = state[i] + x[i] }
+}
+@inline
+@overflow(wrap)
+priv fn quarter(mut x: [u32; 16], a: u64, b: u64, c: u64, d: u64) {
+    x[b] = x[b] ^ (x[a] + x[d]).rotate_left(7)
+    x[c] = x[c] ^ (x[b] + x[a]).rotate_left(9)
+    x[d] = x[d] ^ (x[c] + x[b]).rotate_left(13)
+    x[a] = x[a] ^ (x[d] + x[c]).rotate_left(18)
+}

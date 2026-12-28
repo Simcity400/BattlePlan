@@ -1,0 +1,4 @@
+zz_group = { name = zz_group_name upgrade_type = zz_type upgrades = { zz_upgrade zz_nameless zz_inline = { name = zz_inline_name bonus = 0.2 } zz_upgrade = { upgrade_cost = 3 } } }
+zz_group_two = { upgrades = { zz_nameless { a = b } } }
+zz_group_three = { upgrade_type = zz_type upgrades = { zz_lonely = { } } }
+ 

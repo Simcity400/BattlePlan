@@ -1,0 +1,70 @@
+namespace facts.kit
+
+test "that a log is not known in the hour in which its line begins is told only when that goes on" {
+    let first = RunHours { run: 3, first: 100, last: 200, from: 100 }
+    assert is_opening(DarkHours { first: 100, last: 100, why: 0 }, first)
+    assert !is_opening(DarkHours { first: 100, last: 101, why: 0 }, first) && !is_opening(DarkHours { first: 101, last: 101, why: 0 }, first)
+    // The line leaves its first run in that very hour.
+    assert is_opening(DarkHours { first: 100, last: 140, why: 0 }, RunHours { run: 3, first: 100, last: 100, from: 100 })
+}
+
+priv struct OneLog { log: LogRows }
+impl LogSource for OneLog {
+    fn log_of(source: OneLog, _run: u64) -> view LogRows { source.log }
+    fn put_row(_source: OneLog, _row: LogRowAt, mut _answer: Answer) -> u32 { 0 }
+}
+test "a page holds from the last hour in which something began or changed up to the next one" {
+    let log = LogRows.nothing()
+    for hour in [100i32, 120, 160] { log.born.push(Birth { hour, id: 0 }) }
+    // By row, so not by hour.
+    for own in [(0u32, 150i32), (0, 170), (1, 130), (1, 155), (2, 165)] { log.amended.push(Amended { run: 0, row: own.0, hour: own.1 }) }
+    log.dark.push(DarkHours { first: 140, last: 145, why: 0 })
+    let source = OneLog { log }
+    let runs = [RunHours { run: 0, first: 90, last: 200, from: 90 }]
+    // The hours in which something is another thing than in the hour before; each dark one stands alone.
+    let turns: [i32] = [90, 100, 120, 130, 140, 141, 142, 143, 144, 145, 146, 150, 155, 160, 165, 170, 201]
+    for hour in 90..201i32 {
+        let next = turns.partition_point({ turn => turn <= hour })
+        assert quiet_around(source, runs, hour) == (record.hour.Held { from: turns[next - 1], until: turns[next] })
+    }
+}
+
+test "sift_rows applies text, vacant, signed, ranked and sum sort rules in priority order" {
+    let answer = Answer.new(record.file.RunHour { run: 1, hour: 10 }, [0, 0, 0, 0])
+    let names = Names.of(1, 0)
+    let words: [Option<str>; 4] = [.Some("bravo"), .Some("Alpha"), .None, .Some("charlie")]
+    let main_vals: [Figure; 4] = [
+        .Known(20)
+        .None { remark: .NotApplicable, why: "market" }
+        .Known(10)
+        .Known(99)
+    ]
+    let fallback_vals: [Figure; 4] = [.Known(5), .Known(15), .Known(2), .Nothing]
+    let neg_vals: [Figure; 4] = [.Known(7), .Known(7), .Known(3), .Known(7)]
+    let pos_vals: [Figure; 4] = [.Known(7), .Known(9), .Known(9), .Known(9)]
+    for row in 0..4u64 {
+        answer.keys.push(RowKey { high: 0, low: row })
+        answer.push(0, main_vals[row])
+        answer.push(1, fallback_vals[row])
+        answer.push(2, neg_vals[row])
+        answer.push(3, pos_vals[row])
+        names.texts[0].push(if words[row] is .Some(w) && (try value.Text.of(w)) is .Ok(t) { .Some(.Known(t)) } else { .None })
+    }
+    let cells = Sifted { answer, names: .Some(names), places: [0, 1, 2, 3], columns: [.Text(0), .Figure(0), .Figure(1), .Figure(2), .Figure(3)] }
+    // Text takes precedence over numeric ranks; absent text comes last.
+    let text_order = LogOrder { column: 0, descending: false, ranks: .Some([(1, 10)]) }
+    assert [row for (_, row) in sift_rows(cells, Sift { order: .Some(text_order) }, 0, 10).1] == [1u64, 0, 3, 2]
+    // The fallback and Signed columns both match 7, for negative and positive values.
+    let signed = Signed { negative: 3, positive: 4, slots: [7] }
+    let signed_order = LogOrder { column: 1, descending: false, signed: .Some(signed), vacant: .Some(.Column(2)) }
+    assert [row for (_, row) in sift_rows(cells, Sift { order: .Some(signed_order) }, 0, 10).1] == [3u64, 1, 2, 0]
+    // Vacant Zero with Signed gives 0 for row 1: -99 < 0 < 10 < 20.
+    let zero_order = LogOrder { column: 1, descending: false, signed: .Some(Signed { negative: 3, positive: 4, slots: [7] }), vacant: .Some(.Zero) }
+    assert [row for (_, row) in sift_rows(cells, Sift { order: .Some(zero_order) }, 0, 10).1] == [3u64, 1, 2, 0]
+    // Ranks take precedence over Signed; unranked values (99) come last.
+    let rank_order = LogOrder { column: 1, descending: false, ranks: .Some([(10, 30), (15, 5), (20, 10)]), signed: .Some(Signed { negative: 3, positive: 4, slots: [7] }), vacant: .Some(.Column(2)) }
+    assert [row for (_, row) in sift_rows(cells, Sift { order: .Some(rank_order) }, 0, 10).1] == [1u64, 0, 2, 3]
+    // Sum combines column 1 + column 2: row 2 = 12, row 1 = 15 (NotApplicable + 15 -> 15), row 0 = 25, row 3 = 99 (99 + Nothing -> 99).
+    let sum_order = LogOrder { column: 1, descending: false, plus: .Some(2) }
+    assert [row for (_, row) in sift_rows(cells, Sift { order: .Some(sum_order) }, 0, 10).1] == [2u64, 1, 0, 3]
+}

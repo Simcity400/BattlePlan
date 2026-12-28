@@ -1,0 +1,216 @@
+/// Working out a little of the game's code by hand: what registers and memory hold as far as it is known. Sums wrap, as
+/// they do in the processor.
+namespace exe.machine
+
+/// A small table in the order of its keys.
+pub fn get<K: std.Ord + std.Eq, V: std.Clone>(rows: [(K, V)], key: K) -> Option<V> {
+    let at = place_for(rows, key)
+    if at < rows.len() && rows[at].0 == key { .Some(rows[at].1.clone()) } else { .None }
+}
+pub fn put<K: std.Ord + std.Eq + std.Copy, V: std.Copy>(mut rows: Vec<(K, V)>, key: K, value: V) {
+    let at = place_for(rows, key)
+    if at < rows.len() && rows[at].0 == key { rows[at] = (key, value) } else { assert (try rows.insert(at, (key, value))).is_ok() }
+}
+pub fn forget<K: std.Eq, V>(mut rows: Vec<(K, V)>, key: K) { rows.retain { row => row.0 != key } }
+priv fn place_for<K: std.Ord, V>(rows: [(K, V)], key: K) -> u64 {
+    let at: u64 = 0
+    while at < rows.len() && rows[at].0 < key { at += 1 }
+    at
+}
+
+/// The one of a list.
+pub fn sole<T: std.Clone>(found: [T], what: str) -> T fails { exe.Invalid } {
+    if found.is_empty() { fail exe.Invalid { why: "no $what found" } }
+    if found.len() > 1 { fail exe.Invalid { why: "several candidates for the $what" } }
+    found[0].clone()
+}
+
+/// The general registers that a call may change.
+pub const VOLATILE: [x86.Register; 7] = [.RAX, .RCX, .RDX, .R8, .R9, .R10, .R11]
+pub const VOLATILE_VECTORS: [x86.Register; 6] = [.XMM0, .XMM1, .XMM2, .XMM3, .XMM4, .XMM5]
+
+/// All ones in the low `width` bytes, 1 to 8.
+pub fn mask(width: u64) -> u64 { if width >= 8 { std.u64.MAX } else { (1u64 << (width * 8)) - 1 } }
+/// The low `width` bytes as a signed number.
+pub fn signed(value: u64, width: u64) -> i64 {
+    let shift = 64 - width * 8
+    (value << shift).to_i64() >> shift.to_i64()
+}
+
+/// What a comparison leaves for the jumps behind it.
+@derive(Copy)
+pub struct Flags { pub equal: bool, pub below: bool, pub less: bool }
+pub const Flags.CLEAR: Flags = Flags { equal: false, below: false, less: false }
+pub const Flags.EQUAL: Flags = Flags { equal: true, below: false, less: false }
+pub fn compare(a: u64, b: u64, width: u64) -> Flags {
+    let x = a & mask(width)
+    let y = b & mask(width)
+    Flags { equal: x == y, below: x < y, less: signed(x, width) < signed(y, width) }
+}
+/// Whether a jump on a condition is taken, or nothing if it is none of those we know.
+pub fn Flags.jumps(flags: Flags, mnemonic: x86.Mnemonic) -> Option<bool> {
+    .Some(match mnemonic {
+        .Jmp => true
+        .Je => flags.equal
+        .Jne => !flags.equal
+        .Jg => !flags.equal && !flags.less
+        .Jge => !flags.less
+        .Jl => flags.less
+        .Jle => flags.equal || flags.less
+        .Ja => !flags.equal && !flags.below
+        .Jae => !flags.below
+        .Jb => flags.below
+        .Jbe => flags.equal || flags.below
+        _ => return .None
+    })
+}
+
+/// (register, value, which bits of it are known).
+pub struct Registers { priv rows: Vec<(x86.Register, u64, u64)> }
+
+pub fn Registers.new() -> Registers { Registers { rows: [] } }
+priv fn shift_of(register: x86.Register) -> u64 { if register is .AH | .BH | .CH | .DH { 8 } else { 0 } }
+
+/// Its value, if all of it is known.
+pub fn Registers.value(registers: Registers, register: x86.Register) -> Option<u64> {
+    let width = register.size()
+    if width == 0 { return .None }
+    let shift = shift_of(register)
+    let bits = mask(width) << shift
+    let full = register.full_register()
+    for (known_register, value, known) in registers.rows {
+        if known_register != full { continue }
+        return if known & bits == bits { .Some((value >> shift) & mask(width)) } else { .None }
+    }
+    .None
+}
+/// Writes a general register. Four bytes clear the four above them, one or two leave the others alone.
+pub fn Registers.set(mut registers: Registers, register: x86.Register, value: u64) fails { exe.Invalid } {
+    let width = register.size()
+    if width == 0 || width > 8 { fail exe.Invalid { why: "unsupported register width" } }
+    let full = register.full_register()
+    let at: u64 = 0
+    while at < registers.rows.len() && registers.rows[at].0 != full { at += 1 }
+    if at == registers.rows.len() { registers.rows.push((full, 0, 0)) }
+    if width >= 4 { registers.rows[at] = (full, value & mask(width), std.u64.MAX) }
+    else {
+        let shift = shift_of(register)
+        let bits = mask(width) << shift
+        let (_, previous, known) = registers.rows[at]
+        registers.rows[at] = (full, (previous & ~bits) | ((value & mask(width)) << shift), known | bits)
+    }
+}
+pub fn Registers.remove(mut registers: Registers, register: x86.Register) {
+    let full = register.full_register()
+    registers.rows.retain { row => row.0 != full }
+}
+
+/// The value of an operand that is a number in the code.
+pub fn immediate(instruction: x86.Instruction, n: u64) -> Option<u64> {
+    if instruction.op_kind(n) is .Immediate8 | .Immediate16 | .Immediate32 | .Immediate64 | .Immediate8to16 | .Immediate8to32 | .Immediate8to64 | .Immediate32to64 {
+        .Some(instruction.immediate(n))
+    } else { .None }
+}
+/// How many bytes an operand has, if it is 1 to 8.
+pub fn operand_width(instruction: x86.Instruction, n: u64) -> Option<u64> {
+    let width = match instruction.op_kind(n) {
+        .Register => instruction.op_register(n).size()
+        .Memory => instruction.memory_size().size()
+        _ => 8
+    }
+    if width == 0 || width > 8 { .None } else { .Some(width) }
+}
+/// Where a memory operand lies, if its registers are known.
+@overflow(wrap)
+pub fn Registers.address(registers: Registers, instruction: x86.Instruction) -> Option<u64> {
+    if instruction.is_ip_rel_memory_operand() { return .Some(instruction.ip_rel_memory_address()) }
+    let base = if instruction.memory_base() == .None { 0u64 } else { registers.value(instruction.memory_base())? }
+    let index = if instruction.memory_index() == .None { 0u64 } else { registers.value(instruction.memory_index())? }
+    .Some(base + index * instruction.memory_index_scale() + instruction.memory_displacement64())
+}
+
+/// The place that an operand relative to the instruction names.
+pub fn rip_target(program: exe.program.Program, instruction: x86.Instruction) -> Option<u32> {
+    if !instruction.is_ip_rel_memory_operand() { return .None }
+    (try program.rva_of(instruction.ip_rel_memory_address())).ok()
+}
+/// The function that a direct call leads to.
+pub fn call_target(program: exe.program.Program, instruction: x86.Instruction) -> Option<u32> {
+    if instruction.mnemonic() != .Call || !(instruction.op0_kind() is .NearBranch64 | .NearBranch32) { return .None }
+    (try program.rva_of(instruction.near_branch_target())).ok()
+}
+
+/// Up to sixteen bytes on their way from one place to another. The others are zero.
+@derive(Copy)
+pub struct Chunk { pub bytes: [u8; 16], pub len: u64 }
+pub fn Chunk.from_number(value: u64, len: u64) -> Chunk {
+    let chunk = Chunk { bytes: [0u8; 16], len }
+    std.bytes.store_u64_le_slice(mut chunk.bytes, 0, value)
+    for i in len..8 { chunk.bytes[i] = 0 }
+    chunk
+}
+pub fn Chunk.low(chunk: Chunk) -> u64 { std.bytes.load_u64_le(chunk.bytes, 0) }
+/// The same bytes, cut or filled up with zeros.
+pub fn Chunk.resized(chunk: Chunk, len: u64) -> Chunk {
+    let result = chunk
+    result.len = len
+    for i in len..16 { result.bytes[i] = 0 }
+    result
+}
+
+/// Vector registers whose sixteen bytes are known.
+pub struct Vectors { priv rows: Vec<(x86.Register, Chunk)> }
+pub fn Vectors.new() -> Vectors { Vectors { rows: [] } }
+pub fn Vectors.value(vectors: Vectors, register: x86.Register) -> Option<Chunk> { get(vectors.rows, register) }
+pub fn Vectors.set(mut vectors: Vectors, register: x86.Register, value: Chunk) { put(mut vectors.rows, register, value) }
+pub fn Vectors.remove(mut vectors: Vectors, register: x86.Register) { forget(mut vectors.rows, register) }
+
+/// Memory outside the image, byte by byte as far as it was written.
+pub struct Memory { priv known: Map<u64, u8> }
+pub fn Memory.new() -> Memory { Memory { known: Map.new() } }
+@overflow(wrap)
+pub fn Memory.write(mut memory: Memory, address: u64, bytes: [u8]) { for i in 0..bytes.len() { memory.known.insert(address + i, bytes[i]) } }
+pub fn Memory.write_u64(mut memory: Memory, address: u64, value: u64) { memory.write(address, Chunk.from_number(value, 8).bytes[..8]) }
+@overflow(wrap)
+pub fn Memory.forget(mut memory: Memory, address: u64, len: u64) { for i in 0..len { let _ = memory.known.remove(address + i) } }
+/// The bytes if all are known. A length out of the program can be anything, so nothing is set aside for it before.
+@overflow(wrap)
+pub fn Memory.read(memory: Memory, address: u64, len: u64) -> Option<Vec<u8>> {
+    let bytes: Vec<u8> = []
+    while bytes.len() < len { bytes.push(memory.known.lookup(address + bytes.len())?) }
+    .Some(bytes)
+}
+
+priv fn invalid(why: str) -> exe.Invalid { exe.Invalid { why: why.clone() } }
+
+/// What a move brings: as many bytes as its destination takes.
+pub fn moved_bytes(registers: Registers, vectors: Vectors, i: x86.Instruction, read: (u64, u64) -> Result<Vec<u8>, exe.Invalid>) -> Chunk fails { exe.Invalid } {
+    let width = if i.op0_kind() == .Memory { i.memory_size().size() } else { i.op0_register().size() }
+    if width == 0 || width > 16 { fail invalid("unsupported cursor construction width") }
+    let source_width = match i.op1_kind() { .Memory => i.memory_size().size(), .Register => i.op1_register().size(), _ => width }
+    let source = Chunk.from_number(0, 16)
+    if i.op1_kind() == .Memory {
+        let bytes = read((registers.address(i) ?? fail invalid("cursor construction register value is unknown")), source_width)?
+        for n in 0..std.num.min(bytes.len(), 16) { source.bytes[n] = bytes[n] }
+    } else if i.op1_kind() == .Register && source_width > 8 {
+        source = vectors.value(i.op1_register()) ?? fail invalid("cursor construction vector is unknown")
+    } else if i.op1_kind() == .Register { source = Chunk.from_number(registers.value(i.op1_register()) ?? fail invalid("cursor construction register value is unknown"), 8) }
+    else { source = Chunk.from_number(immediate(i, 1) ?? fail invalid("immediate operand is missing"), 8) }
+    if i.mnemonic() is .Movsx | .Movsxd {
+        if source_width == 0 || source_width > 8 || width > 8 { fail invalid("unsupported sign-extension width") }
+        source = Chunk.from_number(signed(source.low(), source_width).to_u64(), 8)
+    }
+    source.resized(width)
+}
+
+/// Whether a function has no way back to its caller.
+pub fn never_returns(program: exe.program.Program, rva: u32) -> bool fails { exe.Invalid } {
+    let (start, end) = program.function_at(rva)?
+    if start != rva { return false }
+    for i in program.instructions(start, end)? {
+        let flow = i.flow_control()
+        if flow is .Return | .IndirectBranch { return false }
+        if flow is .UnconditionalBranch | .ConditionalBranch && (try program.rva_of(i.near_branch_target())) is .Ok(target) && (target < start || target >= end) { return false }
+    }
+    true
+}

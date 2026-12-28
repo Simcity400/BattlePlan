@@ -1,0 +1,97 @@
+/// The export dialog's picture, as far as it can be told without a graphics card.
+namespace app.film
+
+test "a late camera answer cannot give the next preview the previous campaign's provinces" {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks, sys.maths.C, sys.maths.C64, wgpu.Calls, wgpu.Memory } {
+        let card = wgpu.Card.on_paper()
+        defer wgpu.Card.close(move card)
+        let ring = wgpu.Ring.new()
+        defer wgpu.Ring.close(move ring)
+        let store = draw.card.Store.open(card, .Bgra8Unorm)?
+        defer draw.card.Store.close(move store)
+        let studio = Studio.new()
+        let land: Vec<map.input.LandProvince> = [map.input.LandProvince { id: 7, box: [0.0, 0.0, 1.0, 1.0], links: [] }]
+        // Once when the first map's camera has answered, once while it is still reading.
+        studio.land = .Some(land.clone())
+        studio.leave(mut store, mut ring)
+        let cleared = studio.land is .Some(empty) && empty.is_empty()
+        studio.land = .None
+        studio.is_out = true
+        studio.leave(mut store, mut ring)
+        studio.take(.Grounds { hours: [4000], camera: settings.export.CameraSpec.new(), land, seen: [] })
+        let discarded = !studio.is_out && studio.land is .Some(left) && left.is_empty()
+        studio.close(mut store, mut ring)
+        assert cleared && discarded
+    }
+}
+test "changing the map renews a scripted thumbnail even at the same hour and place" {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks, sys.maths.C, sys.maths.C64, wgpu.Calls, wgpu.Memory } {
+        let studio = Studio.new()
+        defer Studio.drop(move studio)
+        let extent = game.time.Extent { first: 0, last: 10 }
+        let job = settings.export.Job {
+            recording: settings.campaigns.RecordingId { text: "one" }, branch: 1, extent, target: .Map,
+            config: settings.export.ExportConfig.new(extent), destination: .None, framed: settings.export.Framed.new()
+        }
+        job.framed.camera.mode = .Scripted
+        job.framed.camera.framings = [settings.export.KeyFraming { hour: 5, place: settings.map.Place { x: 1.0, z: 2.0, height: 3.0 } }]
+        studio.follow_smalls(job)
+        let ticket = studio.smalls[0].ticket
+        studio.smalls[0].art = .Some(draw.marks.ArtId { number: 1 })
+        studio.follow_smalls(job)
+        assert studio.smalls[0].ticket == ticket && studio.thumbs.len() == 1
+        job.framed.map.fog = true
+        studio.follow_smalls(job)
+        assert studio.smalls[0].ticket != ticket && studio.thumbs.is_empty() && studio.gone.len() == 1
+        let fog = studio.smalls[0].ticket
+        let choices = settings.choices.MapChoices.new()
+        choices.switches.insert(.DayNight, false)
+        job.framed.graphics = .Some(choices)
+        studio.follow_smalls(job)
+        assert studio.smalls[0].ticket != fog
+        let night = studio.smalls[0].ticket
+        job.branch = 2
+        studio.follow_smalls(job)
+        assert studio.smalls[0].ticket != night
+    }
+}
+
+test "the store lends the preview at full size for every film dimension without shrinking to a page" {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks, sys.maths.C, sys.maths.C64, wgpu.Calls, wgpu.Memory } {
+        let card = wgpu.Card.on_paper()
+        defer wgpu.Card.close(move card)
+        let ring = wgpu.Ring.new()
+        defer wgpu.Ring.close(move ring)
+        let frame = draw.Frame.new()
+        defer draw.Frame.close(move frame, mut ring)
+        let store = draw.card.Store.open(card, .Bgra8Unorm)?
+        defer draw.card.Store.close(move store)
+        let laid: Vec<[u32; 2]> = []
+        for size in [[1920u32, 1080u32], [3840, 2160], [1080, 1920], [1024, 1024], [640, 360]] {
+            let picture = draw.card.Picture.open(card, store, size[0], size[1])?
+            defer draw.card.Picture.close(move picture)
+            store.lend_art(card, mut ring, mut frame, draw.marks.ArtId { number: 1 }, picture.target())?
+            laid.push([picture.target().width, picture.target().height])
+        }
+        assert laid == [[1920u32, 1080u32], [3840, 2160], [1080, 1920], [1024, 1024], [640, 360]]
+    }
+}
+
+test "a studio preview is no longer whole once settings mark it as other" {
+    provide { std.tasks.PoolTasks, wgpu.Calls, wgpu.Memory } {
+        let card = wgpu.Card.on_paper()
+        defer wgpu.Card.close(move card)
+        let ring = wgpu.Ring.new()
+        defer wgpu.Ring.close(move ring)
+        let store = draw.card.Store.open(card, .Bgra8Unorm)?
+        defer draw.card.Store.close(move store)
+        let studio = Studio.new()
+        studio.is_whole = true
+        studio.is_other = false
+        let whole_before = studio.is_whole()
+        studio.is_other = true
+        let whole_after = studio.is_whole()
+        studio.close(mut store, mut ring)
+        assert whole_before && !whole_after
+    }
+}

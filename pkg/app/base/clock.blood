@@ -1,0 +1,52 @@
+/// The time of a turn.
+namespace app.base
+
+/// How the time since the last turn is shared out around what the user did in it (#2170). After a rest or a long frame a click on Play would else start with all the time that had passed
+/// before it: the playhead leaps. So of a turn longer than `LONG` all but `AFTER` passes before its clicks and keys, and `AFTER` behind them. A shorter one passes whole behind them.
+///
+/// Whatever counts time by itself takes the same two halves: the playhead, the clock of a battle's window, the seconds of Undo, the closing.
+///
+///     let passed = Passed.of(turn.seconds)
+///     state.step(.Tick(passed.before)); ..the input..; state.step(.Tick(passed.after))
+@derive(Copy, Eq)
+pub struct Passed { pub before: f64, pub after: f64 }
+pub const LONG: f64 = 0.05
+pub const AFTER: f64 = 1.0 / 120.0
+/// Copied, some comparisons. A time that is no number or below 0 counts as none.
+pub fn Passed.of(seconds: f64) -> Passed {
+    if !seconds.is_finite() || seconds <= 0.0 { return Passed { before: 0.0, after: 0.0 } }
+    if seconds <= LONG { Passed { before: 0.0, after: seconds } } else { Passed { before: seconds - AFTER, after: AFTER } }
+}
+/// Both together: what fades and glides goes on by this much.
+pub fn Passed.whole(passed: Passed) -> f64 { passed.before + passed.after }
+
+/// What a screen shows that doesn't say how often.
+pub const UNKNOWN_RATE: f64 = 60.0
+/// How many pictures a second the window makes at most, as the user has set it: a number, or as many as the screen shows. What `map.view.Refresh` and `dash.page.Moment` are told.
+/// `screen`: `window.Screen.rate` of the screen that the window is on.
+pub fn frame_rate(own: settings.choices.Settings, screen: Option<f64>) -> f64 {
+    match own.appearance.frame_rate {
+        .Thirty => 30.0
+        .Sixty => 60.0
+        .HundredTwenty => 120.0
+        .Uncapped => if screen is .Some(rate) && rate.is_finite() && rate > 0.0 { rate } else { UNKNOWN_RATE }
+    }
+}
+/// How long the next picture of the map has to wait for the user's own limit of it (`map.frame_limit`), `since` seconds after the last one. Nothing without a limit. One comparison.
+pub fn frame_wait(limit: Option<u16>, since: f64) -> Option<f64> {
+    let .Some(most) = limit else { return .None }
+    let least = 1.0 / most.to_f64()
+    if since < least { .Some(least - since) } else { .None }
+}
+/// The rounded-up whole seconds shown on the Undo toast, or none when not undoable.
+pub fn undo_seconds_shown(state: settings.app.Frame) -> Option<i64> {
+    if state is .Undoable { left, .. } { .Some(left.ceil().to_i64()) } else { .None }
+}
+/// Seconds until the Undo toast's countdown crosses the next whole second or expires, or none when not undoable.
+pub fn undo_next_due(state: settings.app.Frame) -> Option<f64> {
+    let .Undoable { left, .. } = state else { return .None }
+    let part = left - left.floor()
+    .Some(if part > 0.0 { part } else { left.min(1.0) })
+}
+/// Whether a turn can rest without drawing: neither the hour nor any visual animation or countdown deadline is due.
+pub fn should_rest_turn(is_new_hour: bool, is_due: bool, visual: Option<f64>) -> bool { !is_new_hour && !is_due && !(visual is .Some(left) && left <= 0.0) }

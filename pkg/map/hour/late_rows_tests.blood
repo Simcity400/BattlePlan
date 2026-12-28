@@ -1,0 +1,202 @@
+/// The first picture and what a plan fills behind it, over a table that gets rows all through its run, each with a lower key than the ones before: an epoch ends with the last row that it knows, and the order of
+/// the keys is not that of the rows.
+namespace map.hour
+
+priv const LATE_FIRST: i32 = 1_000
+priv const LATE_THROUGH: i32 = 1_400
+/// Epochs of forty hours.
+priv const SHORT_EPOCH: record.write.CloseRule = record.write.CloseRule { times: 4, least_hours: 10, most_hours: 40 }
+
+priv fn late_column() -> record.file.Column { record.file.Column { table: .Recorded(200), field: .Value(0) } }
+
+/// Every ten hours a row comes, and later the oldest one goes.
+priv fn write_late_rows(path: str) needs { record.write.Writing } fails { record.write.NotWritten, record.Invalid, std.sys.IoError } {
+    let writer = record.write.Writer.create(std.sys.Fs.open(path, .ReadWriteCreate)?, record.write.CloseRules { hourly: SHORT_EPOCH, daily: SHORT_EPOCH, rare: SHORT_EPOCH })?
+    defer writer.close()
+    let run = writer.begin_run(1, record.file.RunStart { first: LATE_FIRST, ..record.file.RunStart.nowhere() })?
+    let _ = writer.declare(run, record.write.table_of(.Recorded(200), .State, [(.Alive, .Number, 0), (.Value(0), .Number, 0)]))?
+    let rows: Vec<u32> = []
+    for hour in LATE_FIRST..=LATE_THROUGH {
+        let passed = (hour - LATE_FIRST).to_u64()
+        if passed % 10 == 0 {
+            let row = writer.runs[run].states[0].born(record.file.Key { high: 0, low: 900 - passed / 10 })?
+            writer.runs[run].states[0].set(row, 0, .Number(row.to_i64() * 100))?
+            rows.push(row)
+        }
+        if passed % 10 == 5 && passed > 150 { writer.runs[run].states[0].died(rows[(passed / 10 - 15)])? }
+        // The youngest row has another value in every hour.
+        writer.runs[run].states[0].set(rows[rows.len() - 1], 0, .Number(hour.to_i64()))?
+        writer.end_hour(run, hour)?
+    }
+    writer.finish_run(1, [])?
+}
+
+/// Shows `hour` in the view that did not show the last one, and holds it to the file, its lists to the table's rows, and its differences to a look at every
+/// cell. Gives how many lists of codes there were.
+priv fn check_hour(on: record.file.Recording, history: History, hour: i32, wanted: Wanted, chosen: Chosen, mut views: Vec<HourColumns>, mut now: u64) -> u64 needs { record.file.Reading, std.tasks.Tasks } fails { Withheld } {
+    now = 1 - now
+    show(on, history, Near.nothing(), moment(1, hour), chosen, mut views[now])
+    let cells: u64 = 0
+    assert views[now].differences(history, on, chosen, mut cells).is_empty() && cells > 0
+    let table = views[now].look(history).table_of(late_column().table)?
+    let .Some(rows) = table.rows() else { assert false; return 0 }
+    let lists: u64 = 0
+    for at in views[now].tables[0].from..views[now].tables[0].to {
+        let .Some(coded) = views[now].look(history).numbers_of(at).coded() else { continue }
+        lists += 1
+        assert coded.codes.len() == table.count && rows.len() == table.count
+        for place in 0..rows.len() { assert coded.codes[rows.by_key(place)].to_u64() < coded.book.len() }
+    }
+    let differs: Vec<Differs> = []
+    differ(views[1 - now].look(history), views[now].look(history), chosen, mut differs)
+    let _ = check_told(views[1 - now].look(history), views[now].look(history), wanted, differs)?
+    lists
+}
+
+test "every list of codes is as long as the table has rows, whoever answers" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        write_late_rows("r")?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let wanted = Wanted.nothing()
+        wanted.add(late_column())
+        // With all rows in one chapter, and with chapters that have lists of their own.
+        for weight in [0i64, 1_000] {
+            let whole = History.begun(on, wanted, wanted, FAR_SHARE)
+            whole.cut_weight = weight
+            assert whole.take(whole.follow(on)) && (whole.chapters.len() > 1) == (weight > 0)
+            for middle in [LATE_FIRST + 1, LATE_FIRST + 90, LATE_FIRST + 205] {
+                let (history, shown) = History.at_first_seeded(on, wanted, moment(1, middle))
+                history.cut_weight = weight
+                // The first picture's epochs end long before the last row comes.
+                assert history.seed.columns.any({ held => held.eras.any({ era => era.rows.to_u64() + 10 < on.runs[0].directory.tables[0].rows() }) })
+                let chosen = shown.choose(wanted)
+                let (views, now): (Vec<HourColumns>, u64) = ([shown, HourColumns.of(history, wanted)], 0)
+                let nearby = [middle + 1, middle + 11, middle, middle + 3]
+                for hour in nearby { assert check_hour(on, history, hour, wanted, chosen, mut views, mut now)? > 0 }
+                // Read ahead of a drag, one way and the other.
+                for (direction, further) in [(1i32, middle + 70), (-1, std.num.max(middle - 70, LATE_FIRST))] {
+                    assert history.take_ahead(history.look_ahead(on, record.file.RunHour { run: 1, hour: middle }, direction, 90))
+                    for hour in [further, middle, further + 1] { assert check_hour(on, history, hour, wanted, chosen, mut views, mut now)? > 0 && views[now].came_from_memory(chosen) }
+                }
+                assert history.take(history.follow(on))
+                let plan = history.plan_fill(on, [Need { wanted: wanted.clone(), share: FAR_SHARE }], record.file.RunHour { run: 1, hour: middle }, 1)
+                assert !plan.is_done() && history.begin_fill(mut plan)
+                let (stop, pieces) = (std.sync.Atomic.new(true), 0u64)
+                while !plan.is_done() {
+                    for hour in nearby { assert check_hour(on, history, hour, wanted, chosen, mut views, mut now)? > 0 }
+                    for hour in [LATE_FIRST, LATE_FIRST + 40 * (pieces.to_i32() % 10), LATE_THROUGH] { let _ = check_hour(on, history, hour, wanted, chosen, mut views, mut now)? }
+                    let piece = plan.next_piece(history, on, stop)
+                    assert history.take_piece(mut plan, piece)
+                    pieces += 1
+                }
+                let _ = std.sync.Atomic.into_inner(move stop)
+                assert pieces > 3 && history.seed.columns.is_empty()
+                for hour in [LATE_FIRST, middle, middle + 1, LATE_THROUGH, middle + 60, LATE_FIRST + 4] { assert check_hour(on, history, hour, wanted, chosen, mut views, mut now)? > 0 }
+            }
+        }
+    }
+}
+
+/// Another state for every code, so that whoever asks this era hears something wrong.
+priv fn spoil(mut era: record.held.Era) { for state in mut era.book.states { state = if state == .Unrecorded { .Absent } else { .Unrecorded } } }
+
+priv fn is_right(on: record.file.Recording, history: History, hour: i32, chosen: Chosen, mut shown: HourColumns) -> bool needs { record.file.Reading, std.tasks.Tasks } {
+    // Another hour lies between, so nothing stays of what was read before.
+    show(on, history, Near.nothing(), moment(1, LATE_THROUGH), chosen, mut shown)
+    show(on, history, Near.nothing(), moment(1, hour), chosen, mut shown)
+    let cells: u64 = 0
+    shown.differences(history, on, chosen, mut cells).is_empty()
+}
+
+test "the hour in which an epoch opens is told by the one before it, as long as that is not held by the file" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        write_late_rows("r")?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let wanted = Wanted.nothing()
+        wanted.add(late_column())
+        // A damaged recording, in which the changes of an epoch do not lead to the state of the next one: here the next one is spoiled by hand.
+        let (history, shown) = History.at_first_seeded(on, wanted, moment(1, LATE_FIRST + 205))
+        let chosen = shown.choose(wanted)
+        let .Some(place) = history.seed.place_of(late_column()) else { assert false; return }
+        let opens = history.seed.columns[place].eras[0].first
+        assert LATE_FIRST < opens && opens < LATE_FIRST + 205
+        spoil(mut history.seed.columns[place].eras[0])
+        assert is_right(on, history, opens, chosen, mut shown) && !is_right(on, history, opens + 1, chosen, mut shown)
+        // The same of the epochs that are read ahead of a drag back.
+        let (back, _) = History.at_first_seeded(on, wanted, moment(1, LATE_FIRST + 205))
+        assert back.take_ahead(back.look_ahead(on, record.file.RunHour { run: 1, hour: LATE_FIRST + 205 }, -1, 120))
+        let .Some(further) = back.seed.place_of(late_column()) else { assert false; return }
+        let earlier = back.seed.columns[further].eras[0].first
+        assert LATE_FIRST < earlier && earlier < opens
+        spoil(mut back.seed.columns[further].eras[0])
+        assert is_right(on, back, earlier, chosen, mut shown) && !is_right(on, back, earlier + 1, chosen, mut shown)
+        // When the first picture is of that very hour, the epoch before it tells, and the next one is the second.
+        let (there, first) = History.at_first_seeded(on, wanted, moment(1, opens))
+        let .Some(held) = there.seed.place_of(late_column()) else { assert false; return }
+        assert there.seed.columns[held].eras.any({ era => era.first < opens && era.last == opens }) && first.came_from_memory(first.choose(wanted))
+        // The run's own first hour has none before it.
+        let (early, begun) = History.at_first_seeded(on, wanted, moment(1, LATE_FIRST + 3))
+        show(on, early, Near.nothing(), moment(1, LATE_FIRST), chosen, mut begun)
+        assert begun.came_from_memory(chosen)
+        // The same of a lane that a plan is filling, as long as it has the later one alone.
+        let filled = History.begun(on, Wanted.nothing(), wanted, FAR_SHARE)
+        filled.cut_weight = 0
+        assert filled.take(filled.follow(on))
+        let plan = filled.plan_fill(on, [Need { wanted: wanted.clone(), share: FAR_SHARE }], record.file.RunHour { run: 1, hour: LATE_FIRST + 205 }, 1)
+        assert filled.begin_fill(mut plan)
+        let (stop, view_of, tried) = (std.sync.Atomic.new(true), HourColumns.of(filled, wanted), 0u64)
+        let .Some(lane) = filled.lane_of(late_column()) else { assert false; return }
+        while !plan.is_done() && tried == 0 {
+            // One section, the one that holds the asked hour first.
+            plan.pace.bytes = 1
+            let piece = plan.next_piece(filled, on, stop)
+            assert filled.take_piece(mut plan, piece)
+            for chapter in 0..filled.chapters.len() {
+                for at in 0..filled.chapters[chapter].lanes[lane].len() {
+                    let (from, last) = (filled.chapters[chapter].lanes[lane][at].first, filled.chapters[chapter].lanes[lane][at].last)
+                    if tried > 0 || from == filled.chapters[chapter].first || from == last || filled.chapters[chapter].lanes[lane].any({ era => era.first < from && from <= era.last }) { continue }
+                    spoil(mut filled.chapters[chapter].lanes[lane][at])
+                    assert is_right(on, filled, from, chosen, mut view_of) && !is_right(on, filled, from + 1, chosen, mut view_of)
+                    tried += 1
+                }
+            }
+        }
+        let _ = std.sync.Atomic.into_inner(move stop)
+        assert tried == 1
+    }
+}
+
+test "a drag of a day a picture stays in the first picture's epochs until a plan has what it comes to" {
+    let (file, _) = provide { std.sys.Host } { following()? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let wanted = Wanted.nothing()
+        for field in 0..2u16 { wanted.add(record.file.Column { table: .Recorded(200), field: .Value(field) }) }
+        let run: view record.file.RunDirectory = on.runs[0].directory
+        let (history, shown) = History.at_first_seeded(on, wanted, moment(1, run.first + 5))
+        let chosen = shown.choose(wanted)
+        let picture = run.first + 5
+        for hour in [picture + 24, picture + 48, picture + 480, picture + FAR_HOURS_AHEAD.to_i32(), picture + 24, picture] {
+            assert hour <= run.through
+            show(on, history, Near.nothing(), moment(1, hour), chosen, mut shown)
+            let cells: u64 = 0
+            assert shown.differences(history, on, chosen, mut cells).is_empty() && cells > 0
+            assert shown.came_from_memory(chosen)
+        }
+        // One epoch ends before that.
+        assert history.seed.columns.any({ held => held.eras.len() > 1 })
+    }
+}

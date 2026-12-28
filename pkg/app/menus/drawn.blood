@@ -1,0 +1,442 @@
+/// How the boxes of a surface are drawn. Its form keeps where each of them lies and its text, a `Piece` says the rest. Everything is drawn in
+/// pixels of the window, each box as a part of its own: what looks as before isn't drawn again.
+namespace app.menus
+
+/// A colour; the one it has while the control around it is pointed at or has the ring; and the one while the field of that box has the keyboard.
+@derive(Copy, Eq)
+struct Ink { usual: draw.style.ColourRole, lit: Option<draw.style.ColourRole> = .None, typed: Option<draw.style.ColourRole> = .None }
+priv fn plain(role: draw.style.ColourRole) -> Ink { Ink { usual: role } }
+
+/// The box of a control: one that an owner may ask for, or one that belongs to a control of ours. `row`: which row of segments it is in.
+@derive(Copy, Eq)
+enum Skin {
+    Face(Face)
+    Segment { is_chosen: bool, row: u32 }
+    Pill { is_open: bool }
+    Field { is_refused: bool, is_title: bool }
+    Search { is_holding: bool, is_plain: bool }
+    KeyField { is_refused: bool }
+}
+/// `Words` and `Fading` have their text in the form. `Fading`: one of two texts that fade over into each other. Numbers name a place in the lists of
+/// the `Body`.
+enum What {
+    Nothing
+    Hit { skin: Skin, is_held: bool, is_lit: bool }
+    Words { role: draw.style.TypeRole, counts: Option<draw.style.ColourRole> }
+    Technical
+    Fading { role: draw.style.TypeRole, fade: u32, is_old: bool }
+    Icon(draw.icons.Icon)
+    Art { art: value.Art, radius: f32 }
+    InlineArt(value.Art)
+    Track(u32)
+    Switch { value: draw.controls.Toggle, knob: u32 }
+    Thumb(f32)
+    Typing(u32)
+    Cap { is_lit: bool }
+    Focus(f32)
+    Drawing(Mark)
+}
+/// `within`: the control that it lies in, by its place in the form. `reveal`: enclosing setting row scrolled into view when this control is focused. `opacity`: of a box that is about to go.
+struct Piece { what: What, ink: Ink, is_dim: bool = false, opacity: f32 = 1.0f32, within: Option<u32> = .None, reveal: Option<u32> = .None }
+priv fn blank() -> Piece { Piece { what: .Nothing, ink: plain(.TextPrimary) } }
+
+/// What everything on a surface is drawn with now. `origin`: where the surface begins, in points of the window.
+@derive(Copy)
+struct Brush { look: app.bars.Look, origin: draw.marks.Point, opacity: f32 }
+fn Brush.box(b: Brush, r: draw.marks.Rect) -> draw.marks.Rect {
+    let s = b.look.scale
+    draw.marks.Rect { x0: (r.x0 + b.origin.x) * s, y0: (r.y0 + b.origin.y) * s, x1: (r.x1 + b.origin.x) * s, y1: (r.y1 + b.origin.y) * s }
+}
+fn Brush.ink(b: Brush, role: draw.style.ColourRole) -> draw.marks.Rgba { b.look.cx.ink(role).faded(b.opacity) }
+/// Rust draws controls with the plain chrome also where the menu around them was laid out with that for glass.
+fn Brush.paint(b: Brush) -> draw.controls.Paint from { b } { draw.controls.Paint { c: b.look.styles.chrome, tokens: b.look.cx.tokens, scale: b.look.scale, opacity: b.opacity } }
+priv fn seconds_of(ms: u32) -> f32 { ms.to_f32() / 1000.0 }
+
+// What tells one picture of a box from the next.
+
+/// All that a piece says of itself, with its text. It is worked out once, when the surface is built.
+priv fn print_of(piece: Piece, words: Option<(view str, glyph.TypeStyle, ui.form.Lines)>) -> u64 {
+    let d = draw.marks.Digest.new()
+    d.u64(piece.ink.usual.at())
+    for more in [piece.ink.lit, piece.ink.typed] { if more is .Some(role) { d.u64(role.at() + 1) } else { d.u64(0) } }
+    d.u8(if piece.is_dim { 1 } else { 0 })
+    d.f32(piece.opacity)
+    match piece.what {
+        .Nothing => d.u8(0)
+        .Hit { skin, is_held, is_lit } => {
+            d.u8(if is_held { 1 } else { 2 })
+            d.u8(if is_lit { 1 } else { 0 })
+            feed_skin(skin, mut d)
+        }
+        .Words { role, counts } => {
+            d.u8(3)
+            d.u64(role.at())
+            d.u64(if counts is .Some(mark) { mark.at() + 1 } else { 0 })
+        }
+        .Technical => d.u8(4)
+        .Fading { role, fade, is_old } => {
+            d.u8(if is_old { 5 } else { 6 })
+            d.u64(role.at())
+            d.u32(fade)
+        }
+        .Icon(icon) => { d.u8(7); d.u64(icon.at()) }
+        .Art { art, radius } => { d.u8(8); d.text(art.handle); d.f32(radius) }
+        .InlineArt(art) => { d.u8(9); d.text(art.handle) }
+        .Track(row) => { d.u8(10); d.u32(row) }
+        .Switch { value, knob } => { d.u8(match value { .On => 11, .Off => 12, .Unknown => 13 }); d.u32(knob) }
+        .Thumb(at) => { d.u8(14); d.f32(at) }
+        .Typing(field) => { d.u8(15); d.u32(field) }
+        .Cap { is_lit } => d.u8(if is_lit { 16 } else { 17 })
+        .Focus(radius) => { d.u8(18); d.f32(radius) }
+        .Drawing(mark) => { d.u8(19); feed_mark(mark, mut d) }
+    }
+    if words is .Some(own) {
+        d.text(own.0)
+        match own.2 { .One => d.u32(0), .Wrapped(n) => { d.u32(1); d.u32(n) }, .Counted(n) => { d.u32(2); d.u32(n) }, .Path => d.u32(3), .Raw { wraps } => d.u32(if wraps { 4 } else { 5 }) }
+    }
+    d.finish()
+}
+priv fn feed_flags(kind: u8, flags: [bool], mut d: draw.marks.Digest) {
+    d.u8(kind)
+    for flag in flags { d.u8(if flag { 1 } else { 0 }) }
+}
+priv fn feed_skin(skin: Skin, mut d: draw.marks.Digest) {
+    match skin {
+        .Face(face) => match face {
+            .Bare => d.u8(20)
+            .Row { is_chosen, is_danger } => feed_flags(21, [is_chosen, is_danger], mut d)
+            .Button(kind) => { d.u8(22); d.u8(match kind { .Primary => 0, .Secondary => 1, .Quiet => 2, .Danger => 3, .Link => 4 }) }
+            .Ghost { is_danger } => feed_flags(23, [is_danger], mut d)
+            .Field => d.u8(24)
+            .Card { is_chosen } => feed_flags(25, [is_chosen], mut d)
+            .Tile { is_chosen, is_filled } => feed_flags(26, [is_chosen, is_filled], mut d)
+            .Nav { is_current } => feed_flags(27, [is_current], mut d)
+            .NavItem { is_current } => feed_flags(28, [is_current], mut d)
+            .Cell { is_chosen, is_now, is_between, is_gap } => feed_flags(29, [is_chosen, is_now, is_between, is_gap], mut d)
+            .Swatch(colour) => { d.u8(30); d.u64(if colour is .Some(own) { own.bits.to_u64() + 1 } else { 0 }) }
+            .Keys => d.u8(31)
+        }
+        .Segment { is_chosen, row } => { feed_flags(32, [is_chosen], mut d); d.u32(row) }
+        .Pill { is_open } => feed_flags(33, [is_open], mut d)
+        .Field { is_refused, is_title } => feed_flags(34, [is_refused, is_title], mut d)
+        .Search { is_holding, is_plain } => feed_flags(35, [is_holding, is_plain], mut d)
+        .KeyField { is_refused } => feed_flags(36, [is_refused], mut d)
+    }
+}
+priv fn feed_tint(tint: Option<Tint>, mut d: draw.marks.Digest) {
+    if tint is .Some(own) { d.u64(own.role.at() + 1); d.f32(own.opacity) } else { d.u64(0) }
+}
+priv fn feed_corners(corners: draw.marks.Corners, mut d: draw.marks.Digest) { d.u8(match corners { .Round => 0, .Square => 1, .RoundRight => 2, .RoundLeft => 3, .RoundTop => 4 }) }
+priv fn feed_mark(mark: Mark, mut d: draw.marks.Digest) {
+    match mark {
+        .Plate(plate) => {
+            d.u8(40)
+            feed_tint(plate.fill, mut d)
+            feed_tint(plate.line, mut d)
+            d.f32(plate.width ?? -1.0f32)
+            d.f32(plate.radius)
+            feed_corners(plate.corners, mut d)
+        }
+        .Fade { role, radius } => { d.u8(41); d.u64(role.at()); d.f32(radius) }
+        .Hatch { radius } => { d.u8(42); d.f32(radius) }
+        .Rule => d.u8(43)
+        .Span { from, to, height, role, is_round } => { d.u8(if is_round { 44 } else { 45 }); d.f32(from); d.f32(to); d.f32(height); d.u64(role.at()) }
+        .Spinner => d.u8(46)
+        .Ring { left, role } => { d.u8(47); d.f32(left); d.u64(role.at()) }
+        .Swatch { sample, radius } => {
+            d.u8(48)
+            d.f32(radius)
+            d.u64(std.arena.Ordinal.index(sample.pattern()))
+            match sample {
+                .Legend(colour, _) => d.u32(colour.bits)
+                .Paint(paint, _) => match paint {
+                    .Recorded(colour) => { d.u8(60); d.u32(colour.bits) }
+                    .Series(slot) => { d.u8(61); d.u8(slot) }
+                    .Role(role) => { d.u8(62); d.u64(role.at()) }
+                }
+            }
+        }
+        .Samples(colours) => { d.u8(49); for colour in colours { d.u32(colour.bits) } }
+        .Picture { art, radius } => { d.u8(50); d.u32(art.number); d.f32(radius) }
+        .Wire(wire) => { d.u8(51); for colour in [wire.canvas, wire.side, wire.panel, wire.line, wire.accent] { d.u32(colour.bits) } }
+        .Orb(orb) => { d.u8(if orb.is_dark { 52 } else { 53 }); for colour in [orb.base, orb.glow, orb.tint] { d.u32(colour.bits) } }
+        .Hues => d.u8(54)
+        .Shades { hue } => { d.u8(55); d.f32(hue) }
+        .Own(stamp) => { d.u8(56); d.u64(stamp.bits) }
+    }
+}
+
+// Texts.
+
+priv fn put_line(mut out: draw.marks.Out, key: draw.marks.Key, line: draw.text.Line, rect: draw.marks.Rect, colour: draw.marks.Rgba) {
+    let base = draw.marks.midpoint(rect.y0, rect.y1) + draw.marks.midpoint(line.ascent - line.descent, 0.0)
+    out.text(key, draw.marks.Point { x: rect.x0.round(), y: base.round() }, line, colour)
+}
+/// One line in the middle of its row, cut where it is too long.
+priv fn draw_words(mut out: draw.marks.Out, key: draw.marks.Key, words: str, role: draw.style.TypeRole, rect: draw.marks.Rect, colour: draw.marks.Rgba, b: Brush) needs { draw.text.Measure } {
+    put_line(mut out, key, b.look.cx.shape(words, role, .Some(rect.width() + b.look.scale)), rect, colour)
+}
+priv fn row_at(rect: draw.marks.Rect, at: u64, height: f32) -> draw.marks.Rect {
+    let top = rect.y0 + at.to_f32() * height
+    draw.marks.Rect { y0: top, y1: top + height, ..rect }
+}
+priv fn draw_text(mut out: draw.marks.Out, key: draw.marks.Key, words: str, role: draw.style.TypeRole, lines: ui.form.Lines, counts: Option<draw.style.ColourRole>, rect: draw.marks.Rect, colour: draw.marks.Rgba, b: Brush) needs { draw.text.Measure } {
+    let cx = b.look.cx
+    let style = cx.letters(role)
+    let room = rect.width() + b.look.scale
+    match lines {
+        .One | .Raw { .. } => draw_words(mut out, key, words, role, rect, colour, b)
+        .Wrapped(most) => {
+            if most == 1 { return put_line(mut out, key.child(("line", 0u64)), if words.is_empty() || room <= 0.0 { cx.shape("", role, .Some(0.0)) } else { cx.shape(words, role, .Some(room)) }, row_at(rect, 0, style.line_height), colour) }
+            let all = cx.wrap_clamped(words, role, room, if most == std.u32.MAX { std.u64.MAX } else { most.to_u64() })
+            for at in 0..all.len() { put_line(mut out, key.child(("line", at)), all[at], row_at(rect, at, style.line_height), colour) }
+        }
+        .Path => {
+            let all = ui.form.path_lines(words, style, room)
+            for at in 0..all.len() { draw_words(mut out, key.child(("line", at)), "${words[all[at].0..all[at].1]}", role, row_at(rect, at, style.line_height), colour, b) }
+        }
+        .Counted(most) => {
+            let all = ui.form.wrap(words, style, room, std.num.max(most, 1), true)
+            for at in 0..all.len() { draw_counted(mut out, key.child(("line", at)), all[at], role, row_at(rect, at, style.line_height), colour, if counts is .Some(mark) { b.ink(mark) } else { colour }, room, b) }
+        }
+    }
+}
+/// A line in which every `×3` behind a word has the colour `mark`.
+priv fn draw_counted(mut out: draw.marks.Out, key: draw.marks.Key, line: str, role: draw.style.TypeRole, row: draw.marks.Rect, colour: draw.marks.Rgba, mark: draw.marks.Rgba, room: f32, b: Brush) needs { draw.text.Measure } {
+    let cx = b.look.cx
+    if cx.width(line, role) > room { return draw_words(mut out, key, line, role, row, colour, b) }
+    let sign: str = "×"
+    let (cursor, from): (u64, u64) = (0, 0)
+    while from < line.len() {
+        let place: Option<u64> = try line[from..].find(sign)
+        let .Some(further) = place else { break }
+        let start = from + further
+        let end = start + sign.len()
+        while end < line.len() && line.byte(end) >= '0' && line.byte(end) <= '9' { end += 1 }
+        from = start + sign.len()
+        let is_count = end > from && start > 0 && line.byte(start - 1) == ' ' && (end == line.len() || line.byte(end) == ',' || line.byte(end) == ' ')
+        if !is_count { continue }
+        draw_stretch(mut out, key, line, cursor, start, role, row, colour, b)
+        draw_stretch(mut out, key, line, start, end, role, row, mark, b)
+        cursor = end
+        from = end
+    }
+    if cursor < line.len() { draw_stretch(mut out, key, line, cursor, line.len(), role, row, colour, b) }
+}
+priv fn draw_stretch(mut out: draw.marks.Out, key: draw.marks.Key, line: str, from: u64, to: u64, role: draw.style.TypeRole, row: draw.marks.Rect, colour: draw.marks.Rgba, b: Brush) needs { draw.text.Measure } {
+    let x = row.x0 + b.look.cx.width("${line[..from]}", role)
+    draw_words(mut out, key.child(from), "${line[from..to]}", role, draw.marks.Rect { x0: x, ..row }, colour, b)
+}
+/// Technical words, every line as it was written.
+priv fn draw_raw(mut out: draw.marks.Out, key: draw.marks.Key, words: str, wraps: bool, rect: draw.marks.Rect, colour: draw.marks.Rgba, b: Brush) needs { draw.text.Measure } {
+    let style = b.look.cx.tokens.diagnostics
+    let room = rect.width() + b.look.scale
+    let all = ui.form.raw_lines(words, style, wraps, room)
+    for at in 0..all.len() { put_line(mut out, key.child(("line", at)), draw.text.Measure.shape(all[at], style, .Some(room)), row_at(rect, at, style.line_height), colour) }
+}
+
+// Controls.
+
+priv fn draw_hit(mut out: draw.marks.Out, key: draw.marks.Key, rect: draw.marks.Rect, skin: Skin, live: draw.controls.Live, is_written: bool, is_sliding: bool, b: Brush) needs { sys.maths.C64 } {
+    let p = b.paint()
+    let c = b.look.styles.chrome
+    let s = b.look.scale
+    let amount = live.intensity()
+    let chip = b.look.cx.radius(c.chip_radius)
+    match skin {
+        .Segment { is_chosen, .. } => if !is_sliding { draw.controls.segment(mut out, p, key, rect, is_chosen, live) } else if live.ring { draw.controls.ring(mut out, p, key, rect, chip, false) }
+        .Pill { is_open } => draw.controls.icon_face(mut out, p, key, rect, draw.marks.midpoint(rect.height(), 0.0), false, draw.controls.Live { hovered: true, pressed: live.pressed || live.hovered || is_open, ring: live.ring || is_open, held: live.held })
+        .Field { is_refused, is_title } => if is_refused { draw.controls.field(mut out, p, key, rect, true, is_written, amount) } else if !is_title || amount > 0.0 { draw.controls.field(mut out, p, key, rect, false, is_written, amount) }
+        .Search { is_holding, is_plain } => if is_plain { draw.controls.field(mut out, p, key, rect, false, live.ring, amount) } else { draw.controls.search(mut out, p, key, rect, is_holding, live) }
+        .KeyField { is_refused } => draw.controls.keycap_field(mut out, p, key, rect, is_refused)
+        .Face(face) => match face {
+            .Bare => {}
+            .Row { is_chosen, is_danger } => draw.controls.row(mut out, p, key, rect, is_chosen, is_danger, live)
+            .Button(kind) => draw.controls.button(mut out, p, key, rect, kind, live)
+            .Ghost { is_danger } => draw.controls.icon_button(mut out, p, key, rect, is_danger, live)
+            .Field => draw.controls.field(mut out, p, key, rect, false, is_written, amount)
+            .Nav { is_current } => draw.controls.nav(mut out, p, key, rect, is_current, live)
+            .NavItem { is_current } => draw.controls.nav_item(mut out, p, key, rect, is_current, live)
+            .Swatch(colour) => draw.controls.swatch(mut out, p, key, rect, colour, chip, live)
+            .Keys => draw.controls.keycap_group(mut out, p, key, rect, live)
+            .Card { is_chosen } => {
+                let radius = b.look.cx.radius(c.control_radius)
+                let style = if is_chosen { draw.marks.RectStyle.filled(b.ink(c.placeholder_band)).with_stroke(c.catalogue_card_selected_stroke * s, b.ink(c.guide_line)) } else { draw.marks.RectStyle.filled(b.ink(c.row_hover_band).faded(amount)).with_stroke(c.control_stroke * s, b.ink(c.control_line)) }
+                out.rect(key, rect, style.with_radius(radius))
+                if live.ring { draw.controls.ring(mut out, p, key, rect, radius, false) }
+            }
+            .Tile { is_chosen, is_filled } => {
+                let radius = b.look.cx.radius(c.overlay_radius)
+                let fill = if is_chosen && is_filled { b.ink(c.row_selected_band) } else { p.mix(c.button_band, c.row_hover_band, amount) }
+                let (line, width) = if is_chosen { (c.focus_line, c.settings_selected_stroke) } else { (c.divider_line, c.control_stroke) }
+                out.rect(key, rect, draw.marks.RectStyle.filled(fill).with_radius(radius).with_stroke(width * s, b.ink(line)))
+                if live.ring { draw.controls.ring(mut out, p, key, rect, radius, false) }
+            }
+            .Cell { is_chosen, is_now, is_between, is_gap } => {
+                let fill: Option<draw.marks.Rgba> = if is_chosen { .Some(b.ink(c.primary_band)) } else if amount > 0.0 { .Some(b.ink(c.row_hover_band).faded(amount)) } else if is_between { .Some(b.ink(c.range_band)) } else { .None }
+                if fill is .Some(colour) { out.rect(key, rect, draw.marks.RectStyle.filled(colour).with_radius(if is_between && !is_chosen && !(amount > 0.0) { 0.0 } else { chip })) }
+                if is_gap && !is_chosen { out.hatch(key.child("gap"), rect, b.missing(chip)) }
+                if is_now && !is_chosen { out.rect(key.child("ring"), rect, draw.marks.RectStyle.filled(draw.marks.Rgba.TRANSPARENT).with_radius(chip).with_stroke(c.focus_stroke * s, b.ink(c.primary_band))) }
+                if live.ring { draw.controls.ring(mut out, p, key, rect, chip, false) }
+            }
+        }
+    }
+}
+/// The hatch of something that isn't there. `radius` is in pixels.
+fn Brush.missing(b: Brush, radius: f32) -> draw.marks.Hatch {
+    let c = b.look.styles.chrome
+    draw.marks.Hatch { pitch: c.picker_hatch_pitch * b.look.scale, width: c.picker_hatch_stroke * b.look.scale, radius, line: b.ink(.MissingHatch), ground: b.ink(.MissingFill) }
+}
+
+/// A field with what is written in it, its selection and its caret. `rect`: the room for the letters.
+priv fn draw_field(mut out: draw.marks.Out, key: draw.marks.Key, rect: draw.marks.Rect, own: FieldHeld, has_keys: bool, b: Brush) needs { draw.text.Measure, sys.maths.C } {
+    let c = b.look.styles.chrome
+    let cx = b.look.cx
+    let role = if own.is_title { c.heading_font } else { c.field_font }
+    if own.field.text.is_empty() && !own.placeholder.is_empty() { draw_words(mut out, key, own.placeholder, role, rect, b.ink(if own.is_title { c.overlay_ink } else { c.quiet_ink }), b) }
+    let s = b.look.scale
+    let shaped = cx.shape(if own.field.text.is_empty() { "x" } else { own.field.text }, role, .None)
+    let line = ui.field.letters_row(rect, rect.x0 - own.field.shift * s, shaped.ascent, shaped.descent)
+    let caret = if cx.tokens.mode is .Dark { draw.marks.Rgba.of(192, 222, 255, 255) } else { draw.marks.Rgba.of(0, 83, 125, 255) }
+    let look = ui.field.Look { ground: b.ink(c.row_selected_band), caret: caret.faded(b.opacity), width: CARET * s, active: (CARET * s, caret.faded(b.opacity)), inactive: (CARET * s, caret.faded(b.opacity * 0.5)) }
+    if has_keys { own.field.draw_ground(mut out, key, line, look, { at => cx.width(first_letters(own.field.text, at), role) }) }
+    if !own.field.text.is_empty() { put_line(mut out, key.child("written"), shaped, line, b.ink(c.overlay_ink)) }
+    if has_keys { own.field.draw_caret(mut out, key, line, look, { at => cx.width(first_letters(own.field.text, at), role) }) }
+}
+/// How thick egui draws it.
+priv const CARET: f32 = 2.0f32
+/// The first `count` letters of a text.
+priv fn first_letters(text: str, count: u64) -> str {
+    let (at, left): (u64, u64) = (0, count)
+    while left > 0 && at < text.len() {
+        at += std.text.decode_char(text, at).len
+        left -= 1
+    }
+    "${text[..at]}"
+}
+
+// Drawings.
+
+priv fn draw_mark(mut out: draw.marks.Out, key: draw.marks.Key, rect: draw.marks.Rect, mark: Mark, is_reduced: bool, b: Brush) needs { draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    let c = b.look.styles.chrome
+    let s = b.look.scale
+    match mark {
+        .Plate(plate) => {
+            let style = draw.marks.RectStyle.filled(if plate.fill is .Some(own) { b.ink(own.role).faded(own.opacity) } else { draw.marks.Rgba.TRANSPARENT }).with_radius(plate.radius * s).with_corners(plate.corners)
+            if plate.line is .Some(own) { style = style.with_stroke((plate.width ?? c.control_stroke) * s, b.ink(own.role).faded(own.opacity)) }
+            out.rect(key, rect, style)
+        }
+        .Fade { role, radius } => {
+            let to = b.ink(role)
+            out.gradient(key, rect, draw.marks.GradientStyle { from: to.with_alpha(0.0), to, horizontal: false, radius: radius * s, corners: .Square })
+        }
+        .Hatch { radius } => out.hatch(key, rect, b.missing(radius * s))
+        .Rule => if c.show_menu_separators { out.rect(key, divider(rect, b.look.cx.hairline()), draw.marks.RectStyle.filled(b.ink(c.divider_line))) }
+        .Span { from, to, height, role, is_round } => {
+            let (x0, x1) = (rect.x0 + rect.width() * from.clamp(0.0, 1.0), rect.x0 + rect.width() * to.clamp(0.0, 1.0))
+            let half = draw.marks.midpoint(height * s, 0.0)
+            let y = draw.marks.midpoint(rect.y0, rect.y1)
+            out.rect(key, draw.marks.Rect.of(x0, y - half, x1.max(x0 + s), y + half), draw.marks.RectStyle.filled(b.ink(role)).with_radius(if is_round { half } else { 0.0 }))
+        }
+        .Spinner => {
+            let outer = draw.marks.midpoint(rect.width().min(rect.height()), 0.0)
+            let radii = ((outer - c.bar_ring_stroke * s).max(0.0), outer)
+            out.sector(key.child("track"), rect.centre(), radii, (0.0, std.f32.TAU), 0.0, b.ink(c.shell_track))
+            out.turning_arc(key, rect.centre(), radii, std.f32.PI * 0.5, if is_reduced { 0.0 } else { seconds_of(b.look.styles.frame.spinner_turn_ms) }, b.ink(c.shell_accent_tint))
+        }
+        .Ring { left, role } => {
+            let centre = draw.marks.Point { x: draw.marks.midpoint(rect.x0, rect.x1), y: draw.marks.midpoint(rect.y0, rect.y1) }
+            let outer = draw.marks.midpoint(rect.width().min(rect.height()), 0.0)
+            let radii = ((outer - c.focus_stroke * s).max(0.0), outer)
+            out.sector(key.child("track"), centre, radii, (0.0, std.f32.TAU), 0.0, b.ink(c.shell_track))
+            let start = -std.f32.PI * 0.5
+            out.sector(key, centre, radii, (start, start + std.f32.TAU * left.clamp(0.0, 1.0)), 0.0, b.ink(role))
+        }
+        .Swatch { sample, radius } => widget.core.draw_swatch(mut out, key, rect, sample, radius * s, b.look.cx)
+        .Samples(colours) => draw.controls.samples(mut out, b.paint(), key, rect, colours, b.look.cx.radius(c.chip_radius))
+        .Picture { art, radius } => out.art(key, rect, art, radius * s, draw.marks.Rgba.of(255, 255, 255, 255).with_alpha(b.opacity), 0.0, 0.0)
+        .Wire(wire) => draw_wire(mut out, key, rect, wire, b)
+        .Orb(orb) => draw_orb(mut out, key, rect, orb, b)
+        .Hues => draw_spectrum(mut out, key, rect, .None, b)
+        .Shades { hue } => draw_spectrum(mut out, key, rect, .Some(hue), b)
+        .Own(_) => {}
+    }
+}
+/// A thin line at the lower edge of a box, or at the right one of a box that is higher than wide, on whole pixels.
+priv fn divider(rect: draw.marks.Rect, hairline: f32) -> draw.marks.Rect {
+    let (x1, y1) = (rect.x1.round(), rect.y1.round())
+    if rect.width() >= rect.height() { draw.marks.Rect.of(rect.x0.round(), y1 - hairline, x1, y1) } else { draw.marks.Rect.of(x1 - hairline, rect.y0.round(), x1, y1) }
+}
+priv fn draw_wire(mut out: draw.marks.Out, key: draw.marks.Key, rect: draw.marks.Rect, wire: Wire, b: Brush) {
+    let c = b.look.styles.chrome
+    let s = b.look.scale
+    out.rect(key, rect, draw.marks.RectStyle.filled(wire.canvas.faded(b.opacity)))
+    let side = draw.marks.Rect { x1: rect.x0 + rect.width() * c.settings_wire_side_ratio, ..rect }
+    out.rect(key.child("side"), side, draw.marks.RectStyle.filled(wire.side.faded(b.opacity)))
+    let stroke = c.control_stroke * s
+    out.rect(key.child("side line"), draw.marks.Rect { x0: side.x1 - stroke, ..side }, draw.marks.RectStyle.filled(wire.line.faded(b.opacity)))
+    let inset = rect.width() * c.settings_wire_inset_ratio
+    let gap = c.settings_wire_gap * s
+    let (left, right) = (side.x1 + inset, rect.x1 - inset)
+    let radius = b.look.cx.radius(c.chip_radius)
+    let panel = draw.marks.RectStyle.filled(wire.panel.faded(b.opacity)).with_radius(radius).with_stroke(stroke, wire.line.faded(b.opacity))
+    let bar = draw.marks.Rect.of(left, rect.y0 + gap, right, rect.y0 + gap + c.settings_wire_bar_height * s)
+    out.rect(key.child("bar"), bar, panel)
+    let top = bar.y1 + gap
+    let half = draw.marks.midpoint(gap, 0.0)
+    let middle = draw.marks.midpoint(left, right)
+    let tall = draw.marks.Rect.of(left, top, middle - half, rect.y1 - gap)
+    let upper = draw.marks.Rect.of(middle + half, top, right, draw.marks.midpoint(top, rect.y1) - half)
+    let lower = draw.marks.Rect.of(upper.x0, upper.y1 + gap, right, rect.y1 - gap)
+    out.rect(key.child("tall"), tall, panel)
+    out.rect(key.child("upper"), upper, panel)
+    out.rect(key.child("lower"), lower, panel)
+    let mark = draw.marks.Rect.of(tall.x0 + gap, tall.y0 + gap, (tall.x0 + gap + (tall.width() - gap - gap) * (1.0 - c.settings_wire_side_ratio)).min(tall.x1), (tall.y0 + gap + c.settings_wire_bar_height * s).min(tall.y1))
+    out.rect(key.child("mark"), mark, draw.marks.RectStyle.filled(wire.accent.faded(b.opacity)).with_radius(radius))
+}
+priv fn draw_orb(mut out: draw.marks.Out, key: draw.marks.Key, rect: draw.marks.Rect, orb: Orb, b: Brush) {
+    let c = b.look.styles.chrome
+    let s = b.look.scale
+    let ball = rect.inset(c.settings_theme_orb_rim * s)
+    let size = ball.width().min(ball.height())
+    let radius = draw.marks.midpoint(size, 0.0)
+    let (shade, light) = (b.look.cx.ink(.FillShade), b.look.cx.ink(.FillTint))
+    let (shadow, edge, middle) = if orb.is_dark { (c.settings_theme_orb_shadow_dark_opacity, light.faded(c.settings_theme_orb_edge_dark_opacity), c.settings_theme_orb_glow_middle_dark) } else { (c.settings_theme_orb_shadow_light_opacity, shade.faded(c.settings_theme_orb_edge_light_opacity), c.settings_theme_orb_glow_middle_light) }
+    out.shadow(key.child("shadow"), ball, radius, draw.marks.Shadow { dx: 0.0, dy: c.settings_theme_orb_shadow_drop * s, blur: c.settings_theme_orb_shadow_blur * s, spread: 0.0, color: shade.faded(shadow * b.opacity) })
+    let (x, y, inset) = (c.settings_theme_orb_glow_inset_x, c.settings_theme_orb_glow_inset_y, c.settings_theme_orb_tint_inset)
+    let glow_at: [f32; 2] = if orb.is_dark { [1.0 - x, 1.0 - y] } else { [x, y] }
+    let tint_at: [f32; 2] = if orb.is_dark { [inset, 1.0 - inset] } else { [1.0 - inset, inset] }
+    let blur = c.settings_theme_orb_blur * s
+    let none = draw.marks.Rgba.TRANSPARENT
+    let glow = draw.marks.RadialStyle.around(orb.glow.faded(b.opacity), orb.base.faded(b.opacity), glow_at, c.settings_theme_orb_glow_reach * size)
+    out.radial(key, ball, draw.marks.RadialStyle { radius, ..glow.with_middle(c.settings_theme_orb_glow_middle, 1.0 - middle).with_blur(blur) })
+    let faint = c.settings_theme_orb_tint_opacity * b.opacity
+    out.radial(key.child("tint"), ball, draw.marks.RadialStyle { radius, ..draw.marks.RadialStyle.around(orb.tint.faded(faint), none, tint_at, c.settings_theme_orb_tint_reach * size).with_blur(blur) })
+    out.radial(key.child("rim"), ball, draw.marks.RadialStyle { radius, ..draw.marks.RadialStyle.around(none, orb.glow.faded(faint), [0.5f32, 0.5f32], radius).with_middle(1.0 - inset, 0.0).with_blur(blur) })
+    out.radial(key.child("glint"), ball, draw.marks.RadialStyle { radius, ..draw.marks.RadialStyle.around(light.faded(b.opacity), none, [x, y], inset * size).with_middle(y, 1.0 - y) })
+    out.radial(key.child("return"), ball, draw.marks.RadialStyle { radius, ..draw.marks.RadialStyle.around(light.faded((1.0 - middle) * b.opacity), none, [1.0 - x, 1.0 - inset], c.settings_theme_orb_tint_reach * radius).with_blur(blur) })
+    out.rect(key.child("edge"), ball, draw.marks.RectStyle.filled(none).with_radius(radius).with_stroke(c.control_stroke * s, edge.faded(b.opacity)))
+}
+priv fn colour_of(h: f32, s: f32, v: f32, alpha: f32) -> draw.marks.Rgba {
+    let srgb = draw.style.Hsv { h, s, v }.srgb()
+    draw.marks.Rgba.of(srgb.r, srgb.g, srgb.b, 255).faded(alpha)
+}
+priv fn draw_spectrum(mut out: draw.marks.Out, key: draw.marks.Key, rect: draw.marks.Rect, hue: Option<f32>, b: Brush) {
+    let c = b.look.styles.chrome
+    let radius = b.look.cx.radius(c.control_radius)
+    let o = b.opacity
+    if hue is .Some(h) {
+        out.rect(key, rect, draw.marks.RectStyle.filled(colour_of(h, 1.0, 1.0, o)).with_radius(radius))
+        out.gradient(key.child("white"), rect, draw.marks.GradientStyle { from: colour_of(0.0, 0.0, 1.0, o), to: colour_of(0.0, 0.0, 1.0, 0.0), horizontal: true, radius })
+        out.gradient(key.child("black"), rect, draw.marks.GradientStyle { from: colour_of(0.0, 0.0, 0.0, 0.0), to: colour_of(0.0, 0.0, 0.0, o), horizontal: false, radius })
+    } else {
+        let stops = draw.style.Hsv.SECTORS.to_u32()
+        for at in 0..stops {
+            let (from, to) = (at.to_f32() / stops.to_f32(), (at + 1).to_f32() / stops.to_f32())
+            let piece = draw.marks.Rect.of((rect.x0 + rect.width() * from).round(), rect.y0, (rect.x0 + rect.width() * to).round(), rect.y1)
+            let corners: draw.marks.Corners = if at == 0 { .RoundLeft } else if at + 1 == stops { .RoundRight } else { .Square }
+            out.gradient(key.child(("hue", at)), piece, draw.marks.GradientStyle { from: colour_of(from, 1.0, 1.0, o), to: colour_of(to, 1.0, 1.0, o), horizontal: true, radius, corners })
+        }
+    }
+    out.rect(key.child("edge"), rect, draw.marks.RectStyle.filled(draw.marks.Rgba.TRANSPARENT).with_radius(radius).with_stroke(c.control_stroke * b.look.scale, b.ink(c.divider_line)))
+}

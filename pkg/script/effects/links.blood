@@ -1,0 +1,106 @@
+/// Names in a description that lead to the thing itself.
+namespace script.effects
+
+priv const OPEN: u8 = 1
+priv const NAME: u8 = 2
+priv const CLOSE: u8 = 3
+priv const INDEX: u8 = 4
+
+/// What a marked name is. In JSON its name is as in the released app: `"subUnit"`.
+@derive(Copy, Eq, Ord, sys.json.Cases)
+@sys.json.Cases(rename_all: "camelCase")
+pub enum EntityKind { Equipment, Module, SubUnit, Building, Tactic, Technology }
+priv const CODES: [(EntityKind, str); 6] = [(.Equipment, "e"), (.Module, "m"), (.SubUnit, "s"), (.Building, "b"), (.Tactic, "t"), (.Technology, "r")]
+priv fn EntityKind.code(kind: EntityKind) -> str {
+    for (own, code) in CODES { if own == kind { return code.clone() } }
+    ""
+}
+/// For refusals.
+fn EntityKind.word(kind: EntityKind) -> str { match kind { .Equipment => "Equipment", .Module => "Module", .SubUnit => "SubUnit", .Building => "Building", .Tactic => "Tactic", .Technology => "Technology" } }
+
+/// A piece of a description. What stands between `Open` and `Close` is the name of the thing.
+@derive(Eq)
+pub enum Span {
+    Piece(content.texts.localisation.Piece)
+    Open(Link)
+    Close
+}
+/// `index`: the number of the equipment's recorded template, where the text resolved one.
+@derive(Eq)
+pub struct Link { pub kind: EntityKind, pub token: str, pub index: Option<i32> }
+
+/// The name with its marks around it.
+fn mark(kind: EntityKind, token: str, name: str) -> str { "\u{1}${kind.code()}$token\u{2}$name\u{3}" }
+fn mark_at(kind: EntityKind, token: str, index: Option<i32>, name: str) -> str { if index is .Some(own) { mark(kind, "$token\u{4}$own", name) } else { mark(kind, token, name) } }
+
+/// Where the next mark opens or closes.
+priv fn next_mark(bytes: [u8], from: u64) -> u64 { std.bytes.find_byte2(bytes, from, bytes.len(), OPEN, CLOSE) }
+/// The text without its marks.
+fn unmark(text: str) -> str {
+    let bytes: [u8] = text
+    let out = ""
+    let at: u64 = 0
+    while at < bytes.len() {
+        let end = next_mark(bytes, at)
+        out.push(text[at..end])
+        if end == bytes.len() { return out }
+        at = if bytes[end] == OPEN { std.num.min(std.bytes.find_byte(bytes, end + 1, bytes.len(), NAME) + 1, bytes.len()) } else { end + 1 }
+    }
+    out
+}
+
+/// The pieces of a text that was told with `Telling.links`. Fails if a mark is broken, which no text of ours is.
+///
+/// `"\u{1}einfantry_equipment\u{2}Infantry Equipment\u{3}: +5%"` gives `Open`, the text `Infantry Equipment`, `Close` and the text `: +5%`.
+pub fn spans(text: str) -> Vec<Span> fails { content.Refused } {
+    let bytes: [u8] = text
+    let out: Vec<Span> = []
+    let open = false
+    let at: u64 = 0
+    while at < bytes.len() {
+        let end = next_mark(bytes, at)
+        for piece in content.texts.localisation.pieces("${text[at..end]}") { out.push(.Piece(piece.clone())) }
+        if end == bytes.len() { break }
+        if bytes[end] == CLOSE {
+            if !open { fail refused("an entity link closes without opening") }
+            out.push(.Close)
+            open = false
+            at = end + 1
+            continue
+        }
+        if open { fail refused("an entity link opens inside another") }
+        let name = std.bytes.find_byte(bytes, end + 1, bytes.len(), NAME)
+        if name == bytes.len() { fail refused("an entity link names no token") }
+        out.push(.Open(read_link("${text[end + 1..name]}")?))
+        open = true
+        at = name + 1
+    }
+    if open { fail refused("an entity link is not closed") }
+    out
+}
+priv fn read_link(header: str) -> Link fails { content.Refused } {
+    let bytes: [u8] = header
+    if bytes.is_empty() { fail refused("an entity link names no kind") }
+    let past = std.num.min(std.text.scalar_len(bytes[0]), bytes.len())
+    let code = "${header[..past]}"
+    let found: Option<EntityKind> = .None
+    for (kind, own) in CODES { if own == code { found = .Some(kind) } }
+    let .Some(kind) = found else { fail refused("an entity link names the unknown kind '$code'") }
+    let split = std.bytes.find_byte(bytes, past, bytes.len(), INDEX)
+    let token = "${header[past..split]}"
+    if split == bytes.len() { return Link { kind, token, index: .None } }
+    let digits = "${header[split + 1..]}"
+    let read = (try std.num.parse_i32(digits)).ok()
+    if read is .Some(index) && index > 0 { return Link { kind, token, index: read } }
+    fail refused("an entity link names the template ${game.text.quoted(digits)}")
+}
+
+/// The text without the new lines, tabs and blanks at both ends. No other blank counts, unlike `game.text.trim`.
+pub fn trim_description(text: str) -> view str from { text } {
+    let bytes: [u8] = text
+    let (start, end): (u64, u64) = (0, bytes.len())
+    while start < end && is_blank(bytes[start]) { start += 1 }
+    while end > start && is_blank(bytes[end - 1]) { end -= 1 }
+    text[start..end]
+}
+priv fn is_blank(byte: u8) -> bool { byte is '\n' | '\t' | '\r' | ' ' }

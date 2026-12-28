@@ -1,0 +1,122 @@
+/// A bundle: the epochs of several number columns of one table that open in the same hour with the same rows. Rows and hours that
+/// change in more than one column are written once.
+namespace record.write
+
+/// One column of a bundle.
+pub struct BundledColumn {
+    /// The last hour that its changes cover.
+    through: i32
+    snapshot: Vec<u8>
+    run: ChangeRun
+}
+
+/// A change of some columns in one row and hour.
+@derive(Copy)
+priv struct SharedChange {
+    row: u32
+    hour: i32
+    /// One bit for each column.
+    columns: u64
+}
+
+/// How a bundle names the law of a column's numbers.
+priv fn law_tag(law: record.file.NumberLaw) -> u8 {
+    match law.steps {
+        .Once => if law.scale > 1 { 3 } else { 0 }
+        .Twice => if law.scale > 1 { 4 } else { 1 }
+        .SinceLast => 2
+    }
+}
+
+pub fn encode_bundle(first: i32, rows: u32, columns: [BundledColumn]) -> Vec<u8> {
+    let sorted: Vec<ByRow> = Vec.with_capacity(columns.len())
+    let laws: Vec<record.file.NumberLaw> = Vec.with_capacity(columns.len())
+    let chunks: u64 = 0
+    let through = first
+    for column in columns {
+        let by_row = column.run.by_row()
+        laws.push(by_row.law())
+        chunks = std.num.max(chunks, by_row.chunks())
+        through = std.num.max(through, column.through)
+        sorted.push(move by_row)
+    }
+    let out = section(.Bundle)
+    push_hour(mut out, first)
+    push_span(mut out, first, through)
+    record.codec.push_varint_u64(mut out, rows.to_u64())
+    record.codec.push_varint_u64(mut out, columns.len())
+    for i in 0..columns.len() {
+        push_span(mut out, first, columns[i].through)
+        record.codec.push_varint_u64(mut out, columns[i].run.len())
+        record.codec.push_varint_u64(mut out, columns[i].snapshot.len())
+        out.push_byte(law_tag(laws[i]))
+        if laws[i].scale > 1 { record.codec.push_varint_u64(mut out, laws[i].scale) }
+    }
+    let bodies: Vec<ChunkBody> = Vec.with_capacity(chunks)
+    // The first run of each column that no chunk before had.
+    let next: Vec<u64> = Vec.filled(columns.len(), 0)
+    for chunk in 0..chunks { bodies.push(bundle_chunk(sorted, laws, chunk, first, mut next)) }
+    record.codec.push_varint_u64(mut out, chunks)
+    push_body_sizes(mut out, bodies)
+    for column in columns { out.push_bytes(column.snapshot) }
+    for body in bodies { out.push_bytes(body.bytes) }
+    out.into_vec()
+}
+
+priv fn bundle_chunk(sorted: [ByRow], laws: [record.file.NumberLaw], chunk: u64, first: i32, mut next: [u64]) -> ChunkBody {
+    let changes: Vec<SharedChange> = []
+    let spans: Vec<(u64, u64)> = Vec.with_capacity(sorted.len())
+    for column in 0..sorted.len() {
+        let from = next[column]
+        let runs = sorted[column].runs_in(chunk, mut next[column])
+        for run in runs {
+            for at in run.from..run.from + run.count { changes.push(SharedChange { row: run.row, hour: sorted[column].hours[at], columns: 1u64 << column }) }
+        }
+        spans.push((from, next[column]))
+    }
+    if changes.is_empty() { return ChunkBody { changes: 0, bytes: [] } }
+    let shared = joined(move changes)
+    let (runs, hours): (Vec<RowRun>, Vec<i32>) = ([], Vec.with_capacity(shared.len()))
+    for change in shared {
+        let known = runs.len()
+        if known == 0 || runs[known - 1].row != change.row { runs.push(RowRun { row: change.row, from: hours.len(), count: 1 }) } else { runs[known - 1].count += 1 }
+        hours.push(change.hour)
+    }
+    let out = std.bytes.Bytes.new()
+    push_row_runs(mut out, runs, chunk)
+    push_row_hours(mut out, runs, hours, first)
+    for change in shared { record.codec.push_varint_u64(mut out, change.columns) }
+    let (states, numbers) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    let both = std.bytes.Bytes.new()
+    for column in 0..sorted.len() {
+        let (from, to) = spans[column]
+        if from == to { continue }
+        let own = sorted[column].runs[from..to]
+        states.clear()
+        numbers.clear()
+        push_flagged_marks(mut states, sorted[column].states_of(own))
+        sorted[column].push_numbers(mut numbers, own, laws[column])
+        record.codec.push_varint_u64(mut out, states.len())
+        record.codec.push_varint_u64(mut out, numbers.len())
+        both.push_bytes(states)
+        both.push_bytes(numbers)
+    }
+    out.push_bytes(both)
+    ChunkBody { changes: shared.len(), bytes: out.into_vec() }
+}
+
+/// The changes by row and hour, those of several columns made one.
+priv fn joined(move changes: Vec<SharedChange>) -> Vec<SharedChange> {
+    let sorted = move changes
+    sorted.sort_by { a, b => if a.row != b.row { a.row.cmp(b.row) } else { a.hour.cmp(b.hour) } }
+    let shared: Vec<SharedChange> = []
+    for change in sorted {
+        let known = shared.len()
+        if known > 0 && shared[known - 1].row == change.row && shared[known - 1].hour == change.hour {
+            shared[known - 1].columns |= change.columns
+        } else {
+            shared.push(change)
+        }
+    }
+    shared
+}

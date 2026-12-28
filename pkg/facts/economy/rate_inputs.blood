@@ -1,0 +1,135 @@
+/// The rates of trade and of licences on their way through a run: how many factories one country has working for another, and how much power
+/// its industry has. What that comes to in industry follows from the game's files, which no finding may rest on, so it is worked out when a
+/// recording is opened (`facts.shared.RateInputs.priced`).
+namespace facts.economy
+
+/// `power`, `impact`: what the output of a civilian factory follows from (`facts.shared.CivilianSpeed.of_power`). `why`: 0, or 1 more than
+/// the place of the reason why nobody can tell the rate, whatever the game's files say.
+@derive(Copy, Eq)
+struct Worked { count: i64, power: i64, impact: i64, why: u32 }
+const NOTHING_WORKS: Worked = Worked { count: 0, power: 0, impact: 0, why: 0 }
+/// Stands for a power that nobody knows. `impact` is then the place of the reason in the finding's `unread`: with files by which every factory
+/// puts out the same the rate is known all the same.
+const POWER_UNREAD: i64 = std.i64.MIN
+
+@derive(Copy)
+priv struct OpenInput { of: Worked, seen: i32 }
+/// Puts down a step only in the hour in which a rate becomes another one. `facts.shared.RateInputBook` has to be told every pair in every
+/// hour; here a sweep puts in those that moved, because power moves in nearly every hour and most pairs do not.
+///
+///     book.put(hour, key, measure, worked)
+///     book.close(hour)              // after all pairs were put in: the others have ended
+///     book.blind(hour, why)         // nobody knows
+struct InputBook { inputs: facts.shared.RateInputs, unread: Vec<Vec<u8>>, open: Map<(facts.shared.RateKey, u32), OpenInput>, is_dark: bool }
+fn InputBook.new() -> InputBook { InputBook { inputs: no_inputs(), unread: [], open: Map.new(), is_dark: false } }
+fn no_inputs() -> facts.shared.RateInputs { facts.shared.RateInputs { steps: [], lost: [], reasons: [] } }
+/// The bytes that rates take in memory, before and after they were worked out in industry.
+fn inputs_bytes(inputs: facts.shared.RateInputs) -> u64 { facts.sweep.list_bytes(inputs.steps) + facts.sweep.list_bytes(inputs.lost) + facts.sweep.texts_bytes(inputs.reasons) }
+fn priced_bytes(rates: facts.shared.RateRows) -> u64 { facts.sweep.list_bytes(rates.steps) + facts.sweep.list_bytes(rates.lost) + facts.sweep.texts_bytes(rates.reasons) }
+
+/// 1 more than the place of a reason.
+fn InputBook.say(mut book: InputBook, why: str) -> u32 { facts.sweep.place_of(mut book.inputs.reasons, why) + 1 }
+/// The place of the reason why a power is not known, for `Worked.impact`.
+fn InputBook.no_power(mut book: InputBook, why: str) -> i64 { facts.sweep.place_of(mut book.unread, why).to_i64() }
+priv fn InputBook.step(mut book: InputBook, hour: i32, key: facts.shared.RateKey, measure: u32, own: Worked) {
+    book.inputs.steps.push(facts.shared.RateInput { key, measure, hour, count: own.count, power: own.power, impact: own.impact, why: own.why })
+}
+fn InputBook.put(mut book: InputBook, hour: i32, key: facts.shared.RateKey, measure: u32, worked: Worked) {
+    // Where nobody works it is all one how much power there is.
+    let own = if worked.count == 0 && worked.why == 0 { NOTHING_WORKS } else { worked }
+    let is_same = if book.open.get_cloned((key, measure)) is .Some(held) { held.of == own } else { false }
+    if !is_same { book.step(hour, key, measure, own) }
+    book.open.insert((key, measure), OpenInput { of: own, seen: hour })
+}
+fn InputBook.close(mut book: InputBook, hour: i32) {
+    book.is_dark = false
+    book.end_all(hour, false)
+}
+/// From this hour on nobody knows: all rates count as nothing, and what has come together is a lower bound, also for pairs that only an
+/// earlier run of the line knows.
+fn InputBook.blind(mut book: InputBook, hour: i32, why: str) {
+    if book.is_dark { return }
+    book.is_dark = true
+    let reason = book.say(why)
+    let nobody = facts.shared.RateKey { from: 0, to: 0, of: 0 }
+    book.inputs.lost.push(facts.shared.RateLoss { every_pair: true, key: nobody, every_measure: true, measure: 0, hour, why: reason - 1 })
+    book.end_all(hour, true)
+}
+/// Ends the rates that were not put in, or with `even_if` all of them.
+priv fn InputBook.end_all(mut book: InputBook, hour: i32, even_if: bool) {
+    let ended: Vec<(facts.shared.RateKey, u32)> = []
+    book.open.for_each { key, own => if (even_if || own.seen != hour) && own.of != NOTHING_WORKS { ended.push(key) } }
+    ended.sort()
+    for (key, measure) in ended {
+        book.step(hour, key, measure, NOTHING_WORKS)
+        book.open.insert((key, measure), OpenInput { of: NOTHING_WORKS, seen: hour })
+    }
+}
+/// What the run saw, by key, measure and hour, and why powers were not known.
+fn InputBook.finish(mut book: InputBook) -> (facts.shared.RateInputs, Vec<Vec<u8>>) {
+    let inputs = std.mem.replace(mut book.inputs, no_inputs())
+    inputs.steps.sort_by { a, b => a.key.cmp(b.key).then(a.measure.cmp(b.measure)).then(a.hour.cmp(b.hour)) }
+    (inputs, std.mem.replace(mut book.unread, []))
+}
+/// Whether inputs out of a file make sense, with the places of the reasons why powers were not known.
+fn are_sound_inputs(inputs: facts.shared.RateInputs, unread: u64, first: i32, through: i32) -> bool {
+    inputs.is_sound(first, through) && inputs.steps.all({ step => step.power != POWER_UNREAD || (step.impact >= 0 && step.impact.to_u64() < unread) })
+}
+
+/// What factories come to in industry a day. `who`: "importer". `same_for_all`: a country of which the power is not known is told too when
+/// every factory puts out the same.
+fn industry_of(input: facts.shared.RateInput, unread: [Vec<u8>], speed: Result<facts.shared.CivilianSpeed, str>, who: str, same_for_all: bool) -> facts.shared.Rate {
+    match speed {
+        .Err(why) => .Unread(why.clone())
+        .Ok(own) => {
+            if same_for_all && own.same_for_all() is .Some(output) { return .Known(input.count.saturating_mul(output)) }
+            if input.power == POWER_UNREAD { return .Unread(std.text.from_utf8_lossy(unread[input.impact.to_u64()])) }
+            if own.of_power(input.power, input.impact) is .Some(output) { .Known(input.count.saturating_mul(output)) } else { .Unread("The $who's civilian factory output is out of range") }
+        }
+    }
+}
+
+/// The hours around an hour in which every rate goes on as it does and no sum becomes a lower bound: so long an answer about them is right,
+/// though no table says when it ends. A few searches for each pair and measure.
+fn rates_held(rates: facts.shared.RateRows, hour: i32) -> record.hour.Held {
+    let held = record.hour.Held.EVER
+    let steps = rates.steps.view_of()
+    let from: u64 = 0
+    while from < steps.len() {
+        let (key, measure) = (steps[from].key, steps[from].measure)
+        let to = from + steps[from..].partition_point({ step => step.key < key || (step.key == key && step.measure <= measure) })
+        let next = from + steps[from..to].partition_point({ step => step.hour <= hour })
+        if next > from { held = held.and(beside_change(steps[next - 1].hour, hour)) }
+        if next < to { held = held.and(beside_change(steps[next].hour, hour)) }
+        from = to
+    }
+    for loss in rates.lost { held = held.and(beside_change(loss.hour, hour)) }
+    held
+}
+/// The hours from a change on, or those before it, whichever side `hour` is on.
+fn beside_change(change: i32, hour: i32) -> record.hour.Held {
+    if change <= hour { record.hour.Held { from: change, until: std.i32.MAX } } else { record.hour.Held { from: std.i32.MIN, until: change } }
+}
+
+/// What a figure of the running totals holds: units, and why they are a lower bound or not known at all.
+priv struct Counted { units: game.number.Wide, why: Option<str>, is_known: bool }
+priv fn Counted.of(figure: facts.kit.Figure) -> Counted {
+    match figure {
+        .Known(units) => Counted { units: game.number.Wide.from_i64(units), why: .None, is_known: true }
+        .Large(units) => Counted { units, why: .None, is_known: true }
+        .Incomplete { units, why, .. } => Counted { units: game.number.Wide.from_i64(units), why: .Some(why.clone()), is_known: true }
+        .None { why, .. } => Counted { units: game.number.Wide.ZERO, why: .Some(why.clone()), is_known: false }
+        .Nothing => Counted { units: game.number.Wide.ZERO, why: .None, is_known: true }
+    }
+}
+/// What a pair pays in a day, and what it had paid by hour `since`, from which the asked hour goes on with this rate: two columns.
+/// `total`: up to the asked hour, in twenty-fourths of hundred-thousandths.
+fn push_rate(mut answer: facts.kit.Answer, columns: (u64, u64), rate: facts.kit.Figure, total: facts.kit.Figure, since: i32) {
+    let (now, all) = (Counted.of(rate), Counted.of(total))
+    let hours = game.number.Wide.from_i64(std.num.max(answer.at.hour.to_i64() - since.to_i64(), 0))
+    let banked = if now.is_known { all.units.wrapping_sub(now.units.wrapping_mul(hours)) } else { all.units }
+    answer.push(columns.0, rate)
+    if !all.is_known { answer.push(columns.1, total); return }
+    let said: u16 = if all.why is .Some(why) { answer.say(.AtLeast, value.Reason.of(why)) } else { 0 }
+    answer.push_wide(columns.1, banked, said)
+}

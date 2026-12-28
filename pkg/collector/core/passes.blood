@@ -1,0 +1,59 @@
+/// Where the call of a PASS line stands. The site table knows the places that today's app hooks, and a call that only we leave a hook out at is none of them. So hooks.def says `IN_LOOP` in the place of the site: the one call
+/// of the hooked function that ends a loop over a list. It is found in the code of the game that runs, by its target and by the end of the loop behind it, and when there is none, or more than one, the pass isn't placed.
+/// Then its hook costs the game what it did before, and nothing else is another: at whatever call the hook is left out, all rows of the pass's tables count as touched.
+namespace collector.core
+
+/// In a line of hooks.def, as in `apps/collector/native/shells.c`.
+pub const IN_LOOP: u64 = 0xffff_ffff
+priv const CODE: u32 = 0x20
+priv const CHUNK: u64 = 0x10_0000
+priv const CALL: u64 = 5
+/// As many bytes behind the call as the end of a loop takes.
+priv const TAIL: u64 = 16
+
+/// `add i, 8`, sometimes `lea j, [j + 16]` behind it, `cmp i, end` and a short jump back.
+priv fn ends_loop(after: [u8]) -> bool {
+    if after[0] != 0x48 || after[1] != 0x83 || after[2] & 0xf8 != 0xc0 { return false }
+    let at: u64 = if after[4] == 0x48 && after[5] == 0x8d && after[6] & 0xc0 == 0x40 { 8 } else { 4 }
+    after[at] == 0x48 && after[at + 1] == 0x3b && after[at + 2] & 0xc0 == 0xc0 && (after[at + 3] == 0x75 || after[at + 3] == 0x7c) && after[at + 4] >= 0x80
+}
+/// The one call of `function` that ends a loop, in the program at `base`.
+pub fn call_in_loop(base: u64, function: u64) -> Option<u64> needs { engine.memory.Memory } {
+    let pe = base + engine.memory.read<u32>(base + 0x3c)?.to_u64()
+    let table = pe + 24 + engine.memory.read<u16>(pe + 20)?.to_u64()
+    let bytes = Vec.zeroed_u8(CHUNK + CALL + TAIL)
+    let found: Option<u64> = .None
+    for i in 0..engine.memory.read<u16>(pe + 6)?.to_u64() {
+        let row = table + 40 * i
+        if engine.memory.read<u32>(row + 36)? & CODE == 0 { continue }
+        let size = engine.memory.read<u32>(row + 8)?.to_u64()
+        let first = base + engine.memory.read<u32>(row + 12)?.to_u64()
+        let from: u64 = 0
+        while from + CALL + TAIL <= size {
+            let some = std.num.min(size - from, CHUNK + CALL + TAIL)
+            if !engine.memory.read_bytes(first + from, mut bytes[..some]) { return .None }
+            for at in 0..some - CALL - TAIL + 1 {
+                if bytes[at] != 0xe8 { continue }
+                let end = first + from + at + CALL
+                if end.wrapping_add(std.bytes.load_i32_le(bytes, at + 1).to_i64().to_u64()) != function || !ends_loop(bytes[at + CALL..at + CALL + TAIL]) { continue }
+                if found.is_some() { return .None }
+                found = .Some(end - CALL)
+            }
+            // The last bytes of a chunk are the first of the next one: no call is looked at twice.
+            from += some - CALL - TAIL + 1
+        }
+    }
+    found
+}
+
+/// The place of any line.
+priv fn place_of_line(index: u32, name: str, entry: Entry) -> Place needs { Win, Core, engine.memory.Memory, collector.slots.Native, std.mem.Arena } fails { Withheld } {
+    if entry.site != IN_LOOP { return find_place(name, entry.site, is_entry(entry.kind))? }
+    let target = NO_ENTRY
+    let whose = name_of(Core.target(index), mut target)
+    let function = find_place(whose, target.site, is_entry(target.kind))?.address
+    let .Some(address) = call_in_loop(game_base(), function) else { fail Withheld { stage: "sentinel", cause: "no call of $whose, or more than one, ends a loop" } }
+    let code: [u8; 16] = [0; 16]
+    read_into(address, mut code) catch { Unreadable {} => fail Withheld { stage: "sentinel", cause: "$name is unreadable" } }
+    Place { address, code, checked: CALL }
+}

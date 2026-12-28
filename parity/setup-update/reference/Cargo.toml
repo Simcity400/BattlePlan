@@ -1,0 +1,22 @@
+[package]
+name = "parity-setup-update"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "rust-signer"
+path = "../../tools/release-signer/src/main.rs"
+
+[[bin]]
+name = "rust-verifier"
+path = "src/main.rs"
+
+[dependencies]
+base64 = "=0.22.1"
+minisign = "=0.7.9"
+minisign-verify = "0.3"
+semver = "1"
+sha2.workspace = true

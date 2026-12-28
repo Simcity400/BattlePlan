@@ -1,0 +1,88 @@
+namespace collector.world
+
+/// What a table that goes by country says of each: its number, and a word of its own.
+priv fn word_of(game: u64, key: u64) -> ObjectRead<(u32, u32)> needs { engine.memory.Game } {
+    provide { engine.memory.Memory.Noting(), engine.memory.Known.OfCountries() } {
+        let went = try {
+            let country = country_of(engine.country.CountryReader.new(game)?, key)?
+            // The capture knows a modifier, and the piece must not hear of it, for its log doesn't.
+            if engine.memory.Known.modifier(0x40, 7).is_some() { fail engine.memory.Refused { why: "more than the countries" } }
+            (country.id, engine.memory.read<u32>(country.pointer + 0x40) ?? 0)
+        }
+        ObjectRead { went, log: collector.raw.Noted.taken() }
+    }
+}
+/// The capture has checked the countries of this hour: what a piece reads of them is in no log.
+priv layer engine.memory.Known.Checked(all: Vec<Option<engine.memory.Country>>, arrays: [engine.memory.List; 2]): engine.memory.Known {
+    fn countries(_game: u64) -> Option<engine.memory.CountryLists> { .Some(engine.memory.CountryLists { slots: arrays[0].count, arrays }) }
+    fn country_in(slot: u32) -> Option<engine.memory.Country> { if slot.to_u64() < all.len() { all[slot.to_u64()] } else { .None } }
+    fn modifier(_list: u64, _key: u32) -> Option<Result<engine.memory.ModifierValue, engine.memory.Refused>> { .Some(.Ok(engine.memory.ModifierValue { raw: 5, present: true })) }
+}
+priv fn country_hour(mut roster: Roster, mut objects: Objects<(u32, u32)>, made: Made) -> Vec<(u32, u32)> fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}) } {
+        let (all, arrays) = provide { engine.memory.Known.Nothing } {
+            let countries = engine.country.CountryReader.new(GAME)?
+            let all: Vec<Option<engine.memory.Country>> = [.None]
+            for slot in 1..countries.count() { all.push(countries.read_physical_at(slot)?) }
+            (all, countries.arrays())
+        }
+        provide { engine.memory.Known.Checked(all, arrays) } {
+            objects.each_picture() { mut picture => picture.compare_by_reading() }
+            roster.look(GAME)?
+            objects.rests_on(roster.number())
+            objects.look_at(roster.keys(), { key => word_of(GAME, key) })?
+            objects.each_picture() { mut picture => picture.settled() }
+        }
+    }
+    objects.rows().to_vec()
+}
+
+test "a roster cannot grow from a count alone and recovers when the table returns" {
+    let (made, _) = Made.with_countries(4, 0x100)
+    let roster = Roster.new()
+    let header = GAME + engine.world.GameState.COUNTRIES.offset
+    let table = made.long_at(header)
+    made.put_list(header, 0x90_0000, 0x7fff_ffff)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        assert (try roster.look(GAME)).is_err() && roster.slots.len() <= 1
+    }
+    made.put_list(header, table, 5)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        roster.look(GAME)?
+        assert roster.keys().len() == 4
+    }
+}
+
+test "another country in a slot makes every table by country read anew, and the same ones don't" {
+    let (made, countries) = Made.with_countries(4, 0x100)
+    for i in 1u64..5 { made.put_32(countries[i] + 0x40, 10 * i.to_u32()) }
+    let roster = Roster.new()
+    let objects: Objects<(u32, u32)> = Objects.new("Words")
+    let first: Vec<(u32, u32)> = [(1, 10), (2, 20), (3, 30), (4, 40)]
+    assert country_hour(mut roster, mut objects, made)? == first && roster.number() == 1
+    made.put_32(countries[2] + 0x40, 21)
+    assert country_hour(mut roster, mut objects, made)? == [(1u32, 10u32), (2, 21), (3, 30), (4, 40)] && roster.number() == 1 && objects.changed() == [1u64]
+    // The third and the fourth have changed places and numbers. No piece has read who they are.
+    made.put_addresses(GAME + engine.world.GameState.COUNTRIES.offset, [countries[0], countries[1], countries[2], countries[4], countries[3]])
+    made.put_32(countries[4] + engine.country.Country.ID.offset, 3)
+    made.put_32(countries[3] + engine.country.Country.ID.offset, 4)
+    assert country_hour(mut roster, mut objects, made)? == [(1u32, 10u32), (2, 21), (3, 40), (4, 30)] && roster.number() == 2
+}
+
+/// A look by a capture that knows nothing.
+priv fn plain_look(mut roster: Roster, made: Made) -> Result<(), engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { try roster.look(GAME) }
+}
+
+test "a look that is refused leaves nothing that the next one could call the same" {
+    let (made, countries) = Made.with_countries(4, 0x100)
+    let roster = Roster.new()
+    assert plain_look(mut roster, made).is_ok() && roster.number() == 1 && roster.keys() == [2u64, 4, 6, 8]
+    // The second country is gone, and in the same hour the fourth can't be read.
+    made.put_addresses(GAME + engine.world.GameState.COUNTRIES.offset, [countries[0], countries[1], 0, countries[3], countries[4]])
+    assert plain_look(mut roster, made.without(countries[4], 8)).is_err()
+    assert plain_look(mut roster, made).is_ok() && roster.number() == 2 && roster.keys() == [2u64, 6, 8]
+    // Nobody at all is refused at every hour, not only at the first.
+    made.put_addresses(GAME + engine.world.GameState.COUNTRIES.offset, [countries[0], 0, 0, 0, 0])
+    for _ in 0..3 { assert plain_look(mut roster, made) is .Err(refused) && refused.why == "country table has no readable countries" }
+}

@@ -1,0 +1,159 @@
+/// The side of the hooks: a function of the game is about to change a character's list of portraits.
+///
+/// **Who waits for whom.** The gate closes without waiting for these writers. So each says that it is under way, and only then looks whether a capture reads; the capture closes the gate, and only then looks who
+/// is under way. One of the two always sees the other:
+/// - the writer sees no capture: it changes the list, and a capture that begins meanwhile waits for it, five milliseconds at the longest (`begin_images`);
+/// - the writer sees a capture: it copies the list for that capture, and goes on. Nobody waits.
+///
+/// A copy belongs to the closing of the gate for which it was made. One that is made when the reader has already asked for the last time is of no use to the next capture, and is let go after it.
+///
+/// **In this order: the copy, the note that the list has changed, the game's function.** Whoever finds the note finds the copy as well, so a character whose copy was used is read again in the next hour, and no change is missed.
+namespace collector.characters.portraits
+
+// `PortraitWriters` is one number, so that nobody sees half of a change: the closing for which the last list was copied, above how many writers no capture may read beside, above how many were copied for that closing.
+priv const COPIED: u64 = 1
+priv const UNDER_WAY: u64 = 1 << 16
+priv const COUNT: u64 = 0xffff
+priv fn closing_of(writers: u64) -> u32 { (writers >> 32).to_u32() }
+priv fn under_way(writers: u64) -> u64 { (writers >> 16) & COUNT }
+priv fn copied(writers: u64) -> u64 { writers & COUNT }
+priv fn writers_of(closing: u32, others: u64, for_it: u64) -> u64 { (closing.to_u64() << 32) | (others << 16) | for_it }
+
+/// Whether nobody changes a list whom a capture of this closing would have to wait for.
+fn are_out(closing: u32) -> bool needs { collector.slots.Native } {
+    let writers = collector.slots.Slot.PortraitWriters.load()
+    under_way(writers) == 0 && (closing_of(writers) == closing || copied(writers) == 0)
+}
+/// This writer's list is copied for that closing. False when another capture has begun meanwhile, which has to wait for it.
+priv fn join(closing: u32) -> bool needs { collector.slots.Native } {
+    loop {
+        let now = collector.slots.Slot.PortraitWriters.load()
+        if closing_of(now) > closing { return false }
+        let next = if closing_of(now) == closing { now - UNDER_WAY + COPIED } else { writers_of(closing, under_way(now) + copied(now) - 1, 1) }
+        if collector.slots.Slot.PortraitWriters.replace(now, next) { return true }
+    }
+}
+/// `closing` is what `enter` answered.
+priv fn leave(closing: u32) needs { collector.slots.Native } {
+    loop {
+        let now = collector.slots.Slot.PortraitWriters.load()
+        let was_copied = closing != 0 && closing_of(now) == closing
+        if (if was_copied { copied(now) } else { under_way(now) }) == 0 { return }
+        if collector.slots.Slot.PortraitWriters.replace(now, now - (if was_copied { COPIED } else { UNDER_WAY })) { return }
+    }
+}
+
+// What a thread remembers: the session, whether it is changing a list, and the closing for which that one was copied.
+priv const IS_WRITING: u64 = 1 << 32
+priv fn own_state() -> Option<u32> needs { collector.slots.Native } {
+    let own = collector.slots.Local.PortraitWriter.load()
+    if (own & IS_WRITING) != 0 && (own >> 33) == collector.slots.Slot.PortraitSession.load() { .Some(own.to_u32()) } else { .None }
+}
+/// Whether this thread is inside such a function.
+fn is_writing() -> bool needs { collector.slots.Native } { own_state().is_some() }
+
+/// In `before` of a function that changes this list. `reading_now` and `wait_until_read` are those of `collector.core`; a test has its own.
+fn change_begins(mut call: collector.core.Call, list: u64, reading_now: () -> u32, wait_until_read: u32 -> ()) needs { engine.memory.Memory, collector.slots.Native, collector.memory.Keeping } {
+    call.kept = [0, 0]
+    if own_state() is .Some(own) {
+        // Inside another one of these functions. If a capture has to wait for that one, it waits for this one too.
+        let closing = reading_now()
+        if closing != 0 && closing == own && !copy(list, closing) { wait_until_read(closing) }
+    } else {
+        let closing = enter(list, reading_now, wait_until_read)
+        call.kept = [1, closing.to_u64()]
+        collector.slots.Local.PortraitWriter.store((collector.slots.Slot.PortraitSession.load() << 33) | IS_WRITING | closing.to_u64())
+    }
+    note_change(list)
+}
+/// Says that this thread changes a list. Answers the closing for which it was copied, or 0.
+priv fn enter(list: u64, reading_now: () -> u32, wait_until_read: u32 -> ()) -> u32 needs { engine.memory.Memory, collector.slots.Native, collector.memory.Keeping } {
+    loop {
+        let _ = collector.slots.Slot.PortraitWriters.add(UNDER_WAY)
+        let closing = reading_now()
+        if closing == 0 { return 0 }
+        if copy(list, closing) { return if join(closing) { closing } else { 0 } }
+        // There is no memory for a copy. The capture mustn't wait for this writer, which waits for the capture.
+        leave(0)
+        wait_until_read(closing)
+    }
+}
+/// In `after` of the same call.
+fn change_ends(call: collector.core.Call) needs { collector.slots.Native } {
+    if call.kept[0] == 0 { return }
+    collector.slots.Local.PortraitWriter.store(0)
+    leave(call.kept[1].to_u32())
+}
+
+/// A copied list is a note: `HEAD` and the 16 bytes of the list's head, for each portrait `ENTRY`, its first 16 bytes and its name, and at the end `END`. `UNREADABLE` in place of any of these: the rest couldn't be read.
+const UNREADABLE: u8 = 0
+const HEAD: u8 = 1
+const ENTRY: u8 = 2
+const END: u8 = 3
+
+/// Copies the list for that closing, unless it was the last one that was copied. False when there is no memory. When a list is copied twice, the first copy counts.
+priv fn copy(list: u64, closing: u32) -> bool needs { engine.memory.Memory, collector.slots.Native, collector.memory.Keeping } {
+    // An address of the game has 47 bits and is a multiple of 8.
+    let this = ((list >> 3) << 20) | ((closing.to_u64() >> 1) & 0xf_ffff)
+    if collector.slots.Slot.PortraitLastCopy.load() == this { return true }
+    let note = collector.observe.events.notes.Note.new()
+    let is_whole = write_list(list, mut note)
+    note.byte(if is_whole { END } else { UNREADABLE })
+    let .Some(kept) = note.close() else { return false }
+    if !push(.PortraitCopies, [closing.to_u64(), list, kept]) { return false }
+    collector.slots.Slot.PortraitLastCopy.store(this)
+    true
+}
+priv fn write_list(list: u64, mut note: collector.observe.events.notes.Note) -> bool needs { engine.memory.Memory, collector.memory.Keeping } {
+    let stride = engine.politics.CharacterPortraitEntry.STRIDE
+    let head: [u8; 16] = [0; 16]
+    if !engine.memory.read_bytes(list, mut head) { return false }
+    let .Some(entries) = engine.memory.List.from_header(head, stride) else { return false }
+    note.byte(HEAD)
+    note.long(std.bytes.load_u64_le(head, 0))
+    note.long(std.bytes.load_u64_le(head, 8))
+    let entry: [u8; 48] = [0; 48]
+    let name: [u8; 32] = [0; 32]
+    for i in 0..entries.count {
+        let .Some(at) = entries.element(i, stride) else { return false }
+        if !engine.memory.read_bytes(at, mut entry) { return false }
+        sys.bytes.copy(mut name, entry[engine.politics.CharacterPortraitEntry.IDENTITY.offset..engine.politics.CharacterPortraitEntry.IDENTITY.offset + 32])
+        let .Some(text) = (try engine.memory.TextAt.from_header(at.wrapping_add(engine.politics.CharacterPortraitEntry.IDENTITY.offset), name)).ok() else { return false }
+        note.byte(ENTRY)
+        note.long(std.bytes.load_u64_le(entry, 0))
+        note.long(std.bytes.load_u64_le(entry, 8))
+        note.game_text(text)
+    }
+    true
+}
+
+/// Puts three numbers in front of a chain. Each link is a kept text of 32 bytes, whose first word names the one behind it.
+priv fn push(chain: collector.slots.Slot, numbers: [u64; 3]) -> bool needs { collector.slots.Native, collector.memory.Keeping } {
+    let link: [u8; 32] = [0; 32]
+    for i in 0u64..3 { std.bytes.store_u64_le_slice(mut link, 8 + i * 8, numbers[i]) }
+    loop {
+        let next = chain.load()
+        std.bytes.store_u64_le_slice(mut link, 0, next)
+        let .Some(kept) = collector.memory.keep(link) else { return false }
+        if chain.replace(next, kept) { return true }
+        collector.memory.let_go(kept)
+    }
+}
+/// The link behind this one, and its three numbers.
+fn link_at(link: u64) -> (u64, [u64; 3]) needs { collector.memory.Keeping } {
+    let bytes: Vec<u8> = []
+    collector.memory.push_kept(link, mut bytes)
+    (std.bytes.load_u64_le(bytes, 0), [std.bytes.load_u64_le(bytes, 8), std.bytes.load_u64_le(bytes, 16), std.bytes.load_u64_le(bytes, 24)])
+}
+
+/// When more lists than that have changed in an hour, reading them all costs no more than telling them apart, and they aren't noted any more.
+const MANY: u64 = 4096
+
+/// Notes that the list isn't what it was. A function of the game mostly changes one list several times.
+fn note_change(list: u64) needs { collector.slots.Native, collector.memory.Keeping } {
+    if collector.slots.Slot.PortraitLastChange.load() == list { return }
+    // Before the list stands in the chain: `take_changed` forgets this number first and takes the chain afterwards.
+    collector.slots.Slot.PortraitLastChange.store(list)
+    if collector.slots.Slot.PortraitChanges.add(1) >= MANY { return }
+    if !push(.PortraitChanged, [list, 0, 0]) { let _ = collector.slots.Slot.PortraitChanges.add(MANY) }
+}

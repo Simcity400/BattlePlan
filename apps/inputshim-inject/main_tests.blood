@@ -1,0 +1,32 @@
+/// What the injector makes of a command line and of the shared memory.
+namespace inputshim_inject
+
+priv fn held(magic: u32, version: u32, owner: u32, error: u32, hooks: u32) -> Vec<u8> {
+    let table: Vec<u8> = Vec.filled(BYTES, 0u8)
+    let words: [(u64, u32); 5] = [(0, magic), (4, version), (PROCESS_AT, owner), (ERROR_AT, error), (HOOKS_AT, hooks)]
+    for (at, word) in words { for i in 0..4 { table[at + i] = ((word.to_u64() >> (8 * i)) & 0xff).to_u8() } }
+    table
+}
+priv fn refusal(table: Vec<u8>) -> str { try { let _ = told(table, 4711)?; "" } catch { Refused { why } => why } }
+
+test "a shim that stands is told as the scripts read it" {
+    assert told(held(MAGIC, 1, 4711, 0, 0x7f), 4711)? == .Some(Attached { pid: 4711, hooks: 0x7f })
+    assert Attached { pid: 4711, hooks: 0x7f }.text() == "attached pid=4711 installed_mask=0x7f"
+}
+
+test "before its last word nothing is believed" {
+    assert told(held(0, 0, 0, 0, 0), 4711)? is .None
+    assert told(held(0, 1, 4711, 0, 0x3f), 4711)? is .None
+}
+
+test "a shim that will never stand is refused with what is known of it" {
+    assert refusal(held(0, 1, 4711, 127, 0)) == "Input shim did not initialize for PID 4711; magic=0x0, owner=4711, error=127"
+    assert refusal(held(MAGIC, 1, 12, 0, 0x7f)) == "Input shim did not initialize for PID 4711; magic=0x4d485348, owner=12, error=0"
+    assert refusal(held(MAGIC, 2, 4711, 0, 0x7f)) == "The input shim for PID 4711 keeps version 2 of its table, and this program knows 1"
+}
+
+test "a command line that is no command is refused" {
+    assert asked(["attach", "4711", "a b/inputshim.dll"])? == (4711u32, "a b/inputshim.dll")
+    let wrong: [([str], str)] = [(["attach", "4711"], "Usage: inputshim-inject attach <PID> <inputshim.dll>"), (["detach", "4711", "a"], "Usage: inputshim-inject attach <PID> <inputshim.dll>"), (["attach", "x", "a"], "Invalid PID"), (["attach", "-1", "a"], "Invalid PID")]
+    for (words, why) in wrong { assert (try { let _ = asked(words)?; "" } catch { Refused { why } => why }) == why }
+}

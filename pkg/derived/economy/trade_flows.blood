@@ -1,0 +1,97 @@
+/// What each country sells to each other one of a resource, over all their deals.
+namespace derived.economy
+
+/// A deal: the flow that it belongs to, by its key, and what it adds: goods, factories, convoys assigned and required.
+@derive(Copy, Eq)
+priv struct Deal { flow: uint.U128, terms: [i64; 4] }
+
+@derive(Copy)
+priv struct Flow { sums: [game.number.Wide; 4], deals: i64 }
+
+pub struct TradeFlows { holders: Option<Box<derived.kit.TagHolders>>, deals: Map<uint.U128, Deal>, flows: Map<uint.U128, Flow> }
+
+pub fn TradeFlows.new() -> TradeFlows { TradeFlows { holders: .None, deals: Map.new(), flows: Map.new() } }
+
+priv const DEAL: u64 = derived.kit.columns(.ResourceExchanges, "exporter importer resource delivered assigned_factories convoys_assigned convoys_required")
+
+priv fn read_deal(hour: derived.kit.Hour, holders: derived.kit.TagHolders, slot: u64) -> Deal fails { record.Invalid } {
+    let row = hour.row<record.tables.domains.economy.ResourceExchangeRow>(hour.table(.ResourceExchanges), slot, DEAL)?
+    let (seller_slot, seller) = holders.side(row.exporter)?
+    let (buyer_slot, buyer) = holders.side(row.importer)?
+    let flow = record.tables.derived.TradeFlowRow {
+        seller_slot, seller, buyer_slot, buyer, resource: row.resource, delivered: .NotRecorded, factories: .NotRecorded, convoys_assigned: .NotRecorded, convoys_required: .NotRecorded, deals: 0
+    }
+    Deal { flow: record.rows.Row.key(flow), terms: [row.delivered, row.assigned_factories.to_i64(), row.convoys_assigned.to_i64(), row.convoys_required.to_i64()] }
+}
+
+/// Puts a deal in the place of the one that had its key, and notes the flows that this changes.
+priv fn TradeFlows.set(mut writer: TradeFlows, key: uint.U128, deal: Option<Deal>, mut dirty: Set<uint.U128>) {
+    let before = writer.deals.lookup(key)
+    if before == deal { return }
+    if before is .Some(old) {
+        let flow = writer.flows.lookup(old.flow) ?? NO_FLOW
+        for at in 0u64..4 { flow.sums[at] = flow.sums[at].wrapping_sub(game.number.Wide.from_i64(old.terms[at])) }
+        flow.deals -= 1
+        if flow.deals == 0 { let _ = writer.flows.remove(old.flow) } else { let _ = writer.flows.put(old.flow, flow) }
+        let _ = dirty.insert(old.flow)
+    }
+    if deal is .Some(new) {
+        let flow = writer.flows.lookup(new.flow) ?? NO_FLOW
+        for at in 0u64..4 { flow.sums[at] = flow.sums[at].wrapping_add(game.number.Wide.from_i64(new.terms[at])) }
+        flow.deals += 1
+        let _ = writer.flows.put(new.flow, flow)
+        let _ = dirty.insert(new.flow)
+        let _ = writer.deals.put(key, new)
+    } else { let _ = writer.deals.remove(key) }
+}
+
+priv const NO_FLOW: Flow = Flow { sums: [game.number.Wide.from_i64(0); 4], deals: 0 }
+
+/// A sum as a cell. One past 64 bits is not recorded.
+fn wide_cell(sum: game.number.Wide) -> record.columnar.table.Value from {} { if (try sum.to_i64()) is .Ok(known) { .Number(known) } else { .Unrecorded } }
+
+impl derived.kit.Writer for TradeFlows {
+    fn plan(_writer: TradeFlows) -> derived.kit.Plan {
+        derived.kit.Plan {
+            name: "TradeFlows"
+            tables: [.State(.TradeFlows)]
+            reads: [
+                derived.kit.Read { table: .ResourceExchanges, columns: DEAL, watch: .Changed, required: true }
+                derived.kit.Read { table: .Countries, columns: 0, watch: .Changed, required: true }
+                derived.kit.Read { table: .CountryLinks, columns: 1, watch: .Changed, required: true }
+                derived.kit.Read { table: .TagHolders, columns: derived.kit.EVERY_COLUMN, watch: .Changed, required: true }
+            ]
+        }
+    }
+    fn start(mut writer: TradeFlows) { writer = TradeFlows.new() }
+    fn hour(mut writer: TradeFlows, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } {
+        let whole = hour.fresh || writer.holders.is_none() || derived.kit.tag_holders_moved(hour)
+        if whole {
+            writer = TradeFlows.new()
+            writer.holders = .Some(Box.new(derived.kit.TagHolders.read(hour)))
+        }
+        let rows = hour.table(.ResourceExchanges)
+        let dirty: Set<uint.U128> = Set.new()
+        if !whole { for gone in hour.changes(.ResourceExchanges).deleted { writer.set(gone.key, .None, mut dirty) } }
+        let slots = if whole { [slot.to_u32() for slot in derived.kit.slots_of(rows)] } else { hour.written_rows(.ResourceExchanges, DEAL) }
+        for slot in slots {
+            let .Some(holders) = writer.holders else { return }
+            let deal = read_deal(hour, holders.view(), slot.to_u64())?
+            writer.set(rows.key(slot.to_u64()), .Some(deal), mut dirty)
+        }
+        if whole { for key in derived.kit.keys_of(out.table(.TradeFlows)) { let _ = dirty.insert(key) } }
+        for key in dirty.items_view() {
+            let .Some(flow) = writer.flows.lookup(key) else {
+                out.delete(.TradeFlows, key)
+                continue
+            }
+            out.set(.TradeFlows, key, [wide_cell(flow.sums[0]), wide_cell(flow.sums[1]), wide_cell(flow.sums[2]), wide_cell(flow.sums[3]), .Number(flow.deals)])
+        }
+    }
+    fn save(_writer: TradeFlows, mut _out: std.bytes.Bytes) {}
+    fn load(mut writer: TradeFlows, bytes: [u8]) fails { record.Invalid } {
+        derived.kit.check_nothing_saved(bytes, "TradeFlows'")?
+        writer = TradeFlows.new()
+    }
+    fn prime(mut _writer: TradeFlows, _hour: derived.kit.Hour) {}
+}

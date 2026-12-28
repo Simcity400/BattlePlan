@@ -1,0 +1,17 @@
+{
+ "about": "The map's four settings pages, the parts of a layer, and the question before visual mods go",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "60801000", "--timeout", "600"],
+  ["app", "show", "settings:map"],
+  {"keep": "graphics"},
+  ["app", "click", "Layers"],
+  {"keep": "layers"},
+  ["app", "click", "Sound"],
+  {"keep": "sound"},
+  ["app", "click", "Visual Mods"],
+  {"keep": "visual-mods"}
+ ]
+}

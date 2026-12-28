@@ -1,0 +1,379 @@
+/// A recording as a file: its newest whole revision, and its sections read by extent.
+namespace record.file
+
+const MAGIC: [u8; 8] = b"BPRECORD"
+const DEVELOPMENT_MAGICS: [str; 2] = ["H4COLUMN", "H4RP"]
+/// The first format, which one recording that matters is still in. Formats 2 to 5 were test builds.
+const FIRST_FORMAT: u32 = 1
+
+/// Format 1 has names for the recorded tables below this number. Nobody read the later ones then.
+const TABLES_OF_FIRST_FORMAT: u64 = 529
+const MIN_FORMAT: u32 = 6
+const FORMAT: u32 = 8
+pub const HEADER_BYTES: u64 = 12
+
+/// How the cells of format 1 come out. Those of later formats are the same either way.
+@derive(Copy, Eq)
+pub enum Cells {
+    /// In the bytes that today's formats write for them.
+    Today
+    AsWritten
+}
+
+/// Which state of a recording somebody wants.
+@derive(Copy, Eq)
+pub enum Revision {
+    /// As the app shows it: up to the last time the game was saved. The hours since then wait, because the player may still go
+    /// back to that save, and then they never happened.
+    Saved
+    /// Up to the last hour that was written.
+    Newest
+}
+
+/// Has to be closed because its file has to be. It isn't declared `linear`, nor is what holds it: the declaration alone keeps a struct from being lent to a forked task.
+pub struct Container {
+    priv fd: std.os.Fd
+    pub path: str
+    pub format: u32
+    priv cells: Cells
+    /// The end of the revision that was opened. Bytes after it belong to no whole revision.
+    pub length: u64
+    /// The bytes of the revision's root and its footer.
+    pub root_bytes: u64
+    /// What its footer says of the root. No two revisions share it.
+    pub digest: (u64, u64)
+    /// How many later revisions were finished and are damaged now. Unless it is 0, this is an older state of the recording
+    /// than the last one written: whoever shows it has to say that hours may be missing, and nobody may write onto it.
+    pub damaged_roots: u64
+    /// The file's newest whole revision when it was opened, and the damaged ones behind that. It may be a later one than this.
+    newest: (RevisionPlace, u64)
+    pub root: Root
+    /// Every run, by number.
+    pub runs: Vec<RunRef>
+    /// Which questions stayed open (`Container.answered`).
+    unanswered: Shared<std.sync.Mutex<Unanswered>>
+    /// Where the epochs of all finished years lie, one or none (`Recording.hold_epochs`).
+    pages: Vec<Shared<EpochPages>>
+}
+
+/// Opens the newest whole revision of the recording at `path`, and counts the damaged ones behind it. Of its contents
+/// only the list of runs is read.
+pub fn Container.open(path: str, cells: Cells) -> Container needs { Reading } fails { Refused } { Container.over(open_file(path)?, path, cells)? }
+
+/// The same of a file that is open already. `path` is only what it is called: whoever writes a recording reads it by the very file that he writes, for by its name
+/// he could get another one.
+pub fn Container.over(move fd: std.os.Fd, path: str, cells: Cells) -> Container needs { Reading } fails { Refused } {
+    let container = newest_revision(move fd, path, cells)?
+    errdefer container.close()
+    container.runs = container.all_runs()?
+    container
+}
+
+priv fn open_file(path: str) -> std.os.Fd needs { Reading } fails { Refused } { std.sys.Fs.open(path, .Read) catch { e => fail .Unopened { detail: os_error_text(e.kind) } } }
+
+priv fn open_revision(path: str, cells: Cells) -> Container needs { Reading } fails { Refused } { newest_revision(open_file(path)?, path, cells)? }
+
+priv fn newest_revision(move fd: std.os.Fd, path: str, cells: Cells) -> Container needs { Reading } fails { Refused } {
+    errdefer std.sys.Fs.close_quiet(move fd)
+    let format = read_header(fd)?
+    let Newest { footer, root: raw_root, damaged_roots } = newest_root(fd)?
+    let root = Root.decode(raw_root)?
+    Container { fd: move fd, path: path.clone(), format, cells, length: footer.end, root_bytes: footer.stored + FOOTER_BYTES, digest: footer.digest, damaged_roots, newest: (RevisionPlace { number: root.revision, length: footer.end, digest: footer.digest }, damaged_roots), root, runs: [], unanswered: Shared.new_mutex<Unanswered>(Unanswered.none()), pages: Vec.new_linear<Shared<EpochPages>>() }
+}
+
+/// The recording as it was when it was `length` bytes long, which is where one of its revisions ended.
+pub fn Container.open_until(path: str, length: u64) -> Container needs { Reading } fails { Refused } { Container.over_until(open_file(path)?, path, length)? }
+
+/// The same of a file that is open already.
+pub fn Container.over_until(move fd: std.os.Fd, path: str, length: u64) -> Container needs { Reading } fails { Refused } {
+    let container = newest_revision(move fd, path, .Today)?
+    errdefer container.close()
+    if container.length != length {
+        let found = find_root(container.fd, length)?
+        if found.footer.end != length { fail inconsistent("the recording's newest revision is not the one its compaction began from") }
+        container.turn_to(found)?
+    }
+    container.runs = container.all_runs()?
+    container
+}
+
+/// The recording at a revision that somebody has seen in it, whatever was written behind that.
+fn Container.open_at_place(path: str, place: RevisionPlace) -> Container needs { Reading } fails { Refused } {
+    let container = open_revision(path, .Today)?
+    errdefer container.close()
+    if container.revision() != place {
+        if place.length < HEADER_BYTES + FOOTER_BYTES || !container.holds(place.length, place.digest)? { fail .Superseded { revision: place.number } }
+        container.turn_to(find_root(container.fd, place.length)?)?
+        // The recorder may have laid the file anew since, and then an older root was found.
+        if container.revision() != place { fail .Superseded { revision: place.number } }
+        // Whoever asks for a newer one is to be told of what lies behind.
+        container.newest = (container.revision(), container.damaged_roots)
+    }
+    container.runs = container.all_runs()?
+    container
+}
+
+/// Shows the revision with this root.
+priv fn Container.turn_to(mut container: Container, found: Newest) fails { Refused } {
+    container.root = Root.decode(found.root)?
+    container.length = found.footer.end
+    container.root_bytes = found.footer.stored + FOOTER_BYTES
+    container.digest = found.footer.digest
+}
+
+/// Opens the recording at the revision that is wanted, and reads the entry the recorder goes on from.
+fn Container.open_at(path: str, revision: Revision, cells: Cells, mut unpacker: Unpacker) -> Container needs { Reading } fails { NotOpened } {
+    let container = Container.open(path, cells) catch { refused => fail .File(refused) }
+    errdefer container.close()
+    container.take(revision, mut unpacker)?
+    container
+}
+
+/// The recording at the wanted revision, when that or the damage behind it is not what `on` shows.
+fn Container.newer_than(on: Container, revision: Revision, mut unpacker: Unpacker) -> Option<Container> needs { Reading } fails { NotOpened } {
+    let container = Container.open(on.path, on.cells) catch { refused => fail .File(refused) }
+    if container.newest == on.newest {
+        container.close()
+        return .None
+    }
+    errdefer container.close()
+    container.take(revision, mut unpacker)?
+    if container.revision() == on.revision() && container.damaged_roots == on.damaged_roots {
+        container.close()
+        return .None
+    }
+    .Some(move container)
+}
+
+/// Goes from the newest revision to the wanted one.
+fn Container.take(mut container: Container, revision: Revision, mut unpacker: Unpacker) needs { Reading } fails { NotOpened } {
+    let saved = container.saved_revision(mut unpacker) catch { refused => fail .File(refused) }
+    if revision == .Newest { return }
+    let .Some(place) = saved else { fail .File(.NotSaved) }
+    if place == container.revision() { return }
+    container.go_back(place) catch { refused => fail .Contents(refused) }
+    let _ = container.saved_revision(mut unpacker) catch { refused => fail .File(refused) }
+}
+
+pub fn Container.revision(container: Container) -> RevisionPlace { RevisionPlace { number: container.root.revision, length: container.length, digest: container.digest } }
+
+/// Goes back to an earlier revision of the same file. What was written after it is not looked at.
+priv fn Container.go_back(mut container: Container, place: RevisionPlace) needs { Reading } fails { Refused } {
+    let found = find_root(container.fd, place.length)?
+    container.turn_to(found)?
+    container.damaged_roots += found.damaged_roots
+    container.runs = container.all_runs()?
+    if container.revision() != place { fail inconsistent("the recording changed while it was opened") }
+}
+
+/// The open file whose revision was read. A second open of the path can lead to another file.
+pub fn Container.file(container: Container) -> view std.os.Fd { container.fd }
+
+/// Whether the revision that was opened still ends where it did. The recorder may lay a recording anew while it is open here.
+pub fn Container.still_holds(container: Container) -> bool needs { std.sys.Fs } {
+    (try holds_revision(container.fd, container.length, container.digest)).ok() ?? false
+}
+
+/// Tells what looks like damage by its name when it is only the recorder that wrote the file anew.
+@cold
+priv fn Container.told(container: Container, refused: Refused) -> Refused needs { std.sys.Fs } {
+    let may_be_newer = match refused {
+        .Damaged { .. } | .Unreadable { .. } | .CutShort => true
+        _ => false
+    }
+    if !may_be_newer { return refused.clone() }
+    let held = try container.holds(container.length, container.digest)
+    match held {
+        .Ok(true) => refused.clone()
+        .Ok(false) => .Superseded { revision: container.root.revision }
+        // The drive went meanwhile: nobody can say whether it is damage.
+        .Err(why) => why.clone()
+    }
+}
+/// The same, also while the recorder is just writing over what this revision names and has not cut the file yet. Asked in this order: a move that is over by the second question has taken the revision's end with it.
+@cold
+priv fn Container.told_of(container: Container, refused: Refused, extent: Extent, mut unpacker: Unpacker) -> Refused needs { Reading } {
+    if refused is .Damaged { .. } && container.is_given_up(extent, mut unpacker) { return .Superseded { revision: container.root.revision } }
+    container.told(refused)
+}
+/// Whether the revision with this digest ends at `length`. A file that is shorter by now doesn't hold it; one that can't be read says nothing.
+priv fn Container.holds(container: Container, length: u64, digest: (u64, u64)) -> bool needs { std.sys.Fs } fails { Refused } {
+    let held = try holds_revision(container.fd, length, digest)
+    match held {
+        .Ok(own) => own
+        .Err(why) => if why is .Unreadable { .. } { fail why.clone() } else { false }
+    }
+}
+
+/// A replacement can have the very same run numbers and hours. Look for the previous save in
+/// the open file. Only a later compaction of the same campaign can have moved it away.
+pub fn Container.continues(container: Container, previous: RevisionPlace, same_campaign: bool) -> bool needs { Reading } {
+    if container.revision() == previous { return true }
+    if container.root.revision <= previous.number || previous.length < HEADER_BYTES + FOOTER_BYTES { return false }
+    let held = previous.length <= container.length && (container.holds(previous.length, previous.digest) catch { _ => return false })
+    if held || !same_campaign { return held }
+    let unpacker = container.unpacker()
+    defer unpacker.close()
+    let .Some(settled) = container.settled_to(mut unpacker) else { return false }
+    settled.revision > previous.number
+}
+
+pub fn Container.unpacker(container: Container) -> Unpacker needs { codec.zstd.Library } { Unpacker.open() }
+
+/// How the parts are written that belong to no column.
+pub fn Container.coding(container: Container) -> Coding {
+    if container.format != FIRST_FORMAT { return .Compact }
+    if container.cells == .AsWritten { .Early } else { .EarlyByColumn }
+}
+
+/// Whether the file has no name for a table that a recorder of today reads. Every other table that a run lacks is missing from
+/// that run alone.
+pub fn Container.cannot_name(container: Container, table: TableId) -> bool { container.format == FIRST_FORMAT && is_newer_than_first(table) }
+
+fn is_newer_than_first(table: TableId) -> bool { table is .Recorded(id) && id.to_u64() >= TABLES_OF_FIRST_FORMAT && id.to_u64() < TABLE_NAMES.len() }
+
+pub fn Container.close(move container: Container) needs { std.sys.Fs } {
+    let Container { fd, unanswered, pages, .. } = move container
+    pages.drain_with { move own => own.release() }
+    Shared.release_mutex(move unanswered)
+    std.sys.Fs.close_quiet(move fd)
+}
+
+/// The raw bytes of the section at `extent`, checked and unpacked.
+pub fn Container.section(container: Container, extent: Extent, mut unpacker: Unpacker) -> Vec<u8> needs { Reading } fails { Refused } {
+    let raw: Vec<u8> = []
+    container.section_into(extent, mut unpacker, mut raw)?
+    raw
+}
+
+/// The same into the start of `room`, for whoever reads one section after another. The room only grows, so the bytes of an
+/// earlier section may follow.
+pub fn Container.section_into(container: Container, extent: Extent, mut unpacker: Unpacker, mut room: Vec<u8>) needs { Reading } fails { Refused } {
+    unpacker.read(container.fd, container.length, extent, mut room) catch { refused => fail container.noted(container.told_of(refused, extent, mut unpacker)) }
+}
+
+/// The first `count` raw bytes of the section at `extent`, or more. All of its stored bytes are checked.
+pub fn Container.section_start(container: Container, extent: Extent, count: u64, mut unpacker: Unpacker) -> Vec<u8> needs { Reading } fails { Refused } {
+    if extent.codec == .ZstdOn { return container.section(extent, mut unpacker)? }
+    let stored = std.bytes.Bytes.new()
+    read_stored(container.fd, container.length, extent, mut stored) catch { refused => fail container.noted(container.told_of(refused, extent, mut unpacker)) }
+    unpacker.unpack_start(extent.codec, stored.into_vec(), extent.raw, count)?
+}
+
+/// The stored bytes of the section at `extent`, checked but not unpacked.
+pub fn Container.stored(container: Container, extent: Extent) -> Vec<u8> needs { std.sys.Fs } fails { Refused } {
+    let stored = std.bytes.Bytes.new()
+    read_stored(container.fd, container.length, extent, mut stored) catch { refused => fail container.noted(container.told(refused)) }
+    stored.into_vec()
+}
+
+/// Bytes of the file as they are, unchecked.
+fn Container.raw_bytes(container: Container, at: u64, count: u64) -> Vec<u8> needs { std.sys.Fs } fails { Refused } {
+    read_at(container.fd, at, count) catch { refused => fail container.noted(container.told(refused)) }
+}
+
+/// The section that the root calls `name`.
+pub fn Container.named(container: Container, name: str, mut unpacker: Unpacker) -> Option<Vec<u8>> needs { Reading } fails { Refused } {
+    for held in container.root.named {
+        if held.name == name {
+            let raw = container.section(held.extent, mut unpacker)?
+            let _ = open_section(.Named, raw)?
+            return .Some(move raw)
+        }
+    }
+    .None
+}
+
+@cold
+priv fn unreadable(kind: std.sys.IoKind) -> Refused { if kind == .UnexpectedEof { .CutShort } else { .Unreadable { detail: os_error_text(kind) } } }
+
+/// A drive that lets us wait (`record.drives`).
+const NO_ANSWER: str = "its drive doesn\u{2019}t answer"
+/// The words the app shows for an operating system error.
+priv fn os_error_text(kind: std.sys.IoKind) -> str {
+    if std.os.target() is .Windows {
+        match kind {
+            .NotFound => return "The system cannot find the file specified. (os error 2)"
+            .Denied => return "Access is denied. (os error 5)"
+            _ => ()
+        }
+    }
+    match kind {
+        .TimedOut => NO_ANSWER.clone()
+        .NotFound => "No such file or directory (os error 2)"
+        .Denied => "Permission denied (os error 13)"
+        _ => kind.message()
+    }
+}
+
+/// Reads `count` bytes that the file is known to hold, into a buffer of just that size.
+fn read_at(fd: std.os.Fd, at: u64, count: u64) -> Vec<u8> needs { std.sys.Fs } fails { Refused } {
+    let bytes = std.bytes.Bytes.with_capacity(count)
+    read_onto(fd, at, count, mut bytes)?
+    bytes.into_vec()
+}
+
+/// Fills `bytes`, which is empty, with `count` bytes that the file is known to hold. Room that is too short makes way before the new one is made: left to
+/// itself the reading begins with 64 KiB and doubles, which copies a long section several times and holds up to three times its length.
+fn read_onto(fd: std.os.Fd, at: u64, count: u64, mut bytes: std.bytes.Bytes) needs { std.sys.Fs } fails { Refused } {
+    if bytes.cap() < count {
+        bytes = std.bytes.Bytes.new()
+        bytes = std.bytes.Bytes.with_capacity(count)
+    }
+    while bytes.len() < count {
+        let (from, left) = (at + bytes.len(), count - bytes.len())
+        let got = std.sys.Fs.read_at(fd, from, left, mut bytes) catch { e => fail unreadable(e.kind) }
+        if got == 0 { fail unreadable(.UnexpectedEof) }
+    }
+}
+
+fn size_of_file(fd: std.os.Fd) -> u64 needs { std.sys.Fs } fails { Refused } {
+    std.sys.Fs.size(fd) catch { e => fail unreadable(e.kind) }
+}
+
+priv fn read_header(fd: std.os.Fd) -> u32 needs { std.sys.Fs } fails { Refused } {
+    let header = read_at(fd, 0, std.num.min(size_of_file(fd)?, HEADER_BYTES))?
+    format_of(header)?
+}
+
+/// The format a header declares, when this build reads it.
+pub fn format_of(header: [u8]) -> u32 fails { Refused } {
+    if header.len() < HEADER_BYTES && starts_like_a_header(header) { fail .NoRevision }
+    for magic in DEVELOPMENT_MAGICS {
+        if header.starts_with(magic) { fail .DevelopmentBuild }
+    }
+    if header.len() < HEADER_BYTES || !header.starts_with(MAGIC) { fail .NotARecording }
+    let format = std.bytes.load_u32_le(header, 8)
+    if format == 0 { fail .NotARecording }
+    if format < MIN_FORMAT && format != FIRST_FORMAT { fail .OlderFormat { format } }
+    if format > FORMAT { fail .NewerFormat }
+    format
+}
+
+priv fn starts_like_a_header(header: [u8]) -> bool {
+    let whole: Vec<u8> = Vec.with_capacity(HEADER_BYTES)
+    whole.push_bytes(MAGIC)
+    whole.push_u32_le(FORMAT)
+    whole.view_of().starts_with(header)
+}
+
+priv fn Container.all_runs(container: Container) -> Vec<RunRef> needs { Reading } fails { Refused } {
+    let runs = if container.root.finished is .Some(extent) {
+        let unpacker = container.unpacker()
+        defer unpacker.close()
+        decode_run_list(container.section(extent, mut unpacker)?)?
+    } else {
+        []
+    }
+    for run in container.root.open { runs.push(run.clone()) }
+    runs.sort_by_key { run => run.run }
+    runs
+}
+
+/// Reads the stored bytes of the section at `extent` and holds them against its check.
+fn read_stored(fd: std.os.Fd, length: u64, extent: Extent, mut stored: std.bytes.Bytes) needs { std.sys.Fs } fails { Refused } {
+    if extent.offset < HEADER_BYTES || extent.end() > length { fail damaged("an extent", "at ${extent.offset} lies outside the committed file") }
+    stored.clear()
+    read_onto(fd, extent.offset, extent.stored.to_u64(), mut stored)?
+    if check_of(stored.view_of()) != extent.check { fail damaged("an extent", "at ${extent.offset} differs from its check") }
+}

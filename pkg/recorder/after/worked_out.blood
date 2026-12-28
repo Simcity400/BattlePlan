@@ -1,0 +1,72 @@
+/// What an opening would have to work out of a run that ended, made once and put into the recording: the findings (`facts.all.FINDINGS`)
+/// and the looks of the map (`record.looks`).
+namespace recorder.after
+
+/// It names runs, rows and hours and no place in the file. A run that ended never changes, so this stays right when the end of the recording is laid anew.
+pub struct WorkedOut {
+    tables: Vec<record.write.FoundTable>
+    /// The name of a section and its body.
+    looks: Vec<(str, Vec<u8>)>
+    /// What nobody can make of a run, because something in it is damaged, and what the recording noted before (`record.write.missing`). The next pass doesn't sweep the run for it again.
+    missing: Vec<record.write.LeftOut>
+    /// Whether anything of that is new.
+    has_notes: bool
+}
+
+/// Whether there is nothing to write.
+pub fn WorkedOut.is_empty(worked: WorkedOut) -> bool { worked.tables.is_empty() && worked.looks.is_empty() && !worked.has_notes }
+
+/// What a `publish.live.Claim` puts into the recording. All findings and looks together take no more than `record.write.MOST_GROWN`
+/// hundredths of the rest; the findings that save an opening least time a byte are left out, and the recording says which. A
+/// recording that was saved to its end stays saved.
+pub fn WorkedOut.added(move worked: WorkedOut) -> publish.live.Added {
+    let WorkedOut { tables, looks, missing, .. } = move worked
+    publish.live.Added { found: tables, named: looks, missing, keeps_date: true, ..publish.live.Added.nothing() }
+}
+
+/// Works out what the runs lack that have ended. It only reads. Without `rules` no looks are made. Fails with `.Stopped` soon after
+/// somebody asked, and with `.Held` when the recording can't be read at the moment.
+///
+/// About one second of processor time for a run of 29,000 hours, by the design's estimate, spread over the threads of `std.tasks.Tasks`;
+/// a look for each finding when nothing is lacking. After the game's end, never while somebody plays. `complete` does it and writes it into the very file that was read.
+pub fn work_out(on: record.file.Recording, rules: Option<record.looks.Rules>, stop: record.write.Stop) -> WorkedOut needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
+    let unpacker = on.container.unpacker()
+    let done = try work_out_lacking(on, rules, mut unpacker, stop)
+    unpacker.close()
+    (move done)?
+}
+
+priv fn work_out_lacking(on: record.file.Recording, rules: Option<record.looks.Rules>, mut unpacker: record.file.Unpacker, stop: record.write.Stop) -> WorkedOut needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
+    let worked = WorkedOut { tables: [], looks: [], missing: record.write.missing(on.container, mut unpacker), has_notes: false }
+    for at in 0..on.runs.len() {
+        if !on.runs[at].directory.finished { continue }
+        stop.check()?
+        let lacking = [finding for finding in facts.all.lacking(on, on.runs[at]) if !worked.missing.contains(no_table(on, at, finding))]
+        if !lacking.is_empty() {
+            let made = facts.all.tables_for(on, on.runs[at], lacking, stop, mut unpacker)?
+            for finding in lacking {
+                let note = no_table(on, at, finding)
+                if !made.any({ table => table.name == note.name }) { worked.note(note) }
+            }
+            for table in move made { worked.tables.push(move table) }
+        }
+        let .Some(own) = rules else { continue }
+        if worked.missing.contains(no_looks(on, at)) || record.looks.held_for(on, at, own, mut unpacker) is .Some(_) { continue }
+        let looks = record.looks.work_out(on, at, own, stop)?
+        if looks.is_whole() { worked.looks.push((record.looks.section_of(looks.run), looks.encode(own))) } else { worked.note(no_looks(on, at)) }
+    }
+    worked
+}
+
+fn WorkedOut.note(mut worked: WorkedOut, note: record.write.LeftOut) {
+    worked.missing.push(note.clone())
+    worked.has_notes = true
+}
+
+/// The note that a finding can't be made of a run. Its table has the same name, so one that had no room is noted alike.
+fn no_table(on: record.file.Recording, at: u64, finding: facts.all.Finding) -> record.write.LeftOut {
+    let (name, version) = finding.called()
+    record.write.LeftOut { run: on.runs[at].directory.run, name: "${record.write.FINDING}$name", version }
+}
+/// The note that a run's looks can't be made.
+fn no_looks(on: record.file.Recording, at: u64) -> record.write.LeftOut { record.write.LeftOut { run: on.runs[at].directory.run, name: record.looks.section_of(on.runs[at].directory.run), version: record.looks.VERSION.to_u32() } }

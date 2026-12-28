@@ -1,0 +1,202 @@
+/// What windows of facts say and how they are laid out. Letters are as wide as they are many here: six pixels each.
+namespace app.details
+
+priv layer Ruled: draw.text.Measure {
+    fn shape(words: str, style: glyph.TypeStyle, max_width: Option<f32>) -> draw.text.Line {
+        let room = max_width ?? std.f32.INFINITY
+        draw.text.Line { width: (words.len().to_f32() * 6.0).min(room.max(0.0)), ascent: 10.0, descent: 3.0 }
+    }
+    fn width(words: str, style: glyph.TypeStyle) -> f32 { words.len().to_f32() * 6.0 }
+    fn widest(words: [str], style: glyph.TypeStyle) -> f32 {
+        let most: f32 = 0.0
+        for own in words { most = most.max(own.len().to_f32() * 6.0) }
+        most
+    }
+}
+priv layer NoPictures: draw.icons.Atlas {
+    fn sprite(handle: str, size: [u32; 2]) -> Option<draw.marks.ArtId> { .None }
+    fn is_coming(handle: str, size: [u32; 2]) -> bool { true }
+    fn is_placeholder(sprite: draw.marks.ArtId) -> bool { false }
+    fn look(sprite: draw.marks.ArtId) -> Option<draw.icons.ArtLook> { .None }
+    fn revision() -> u64 { 1 }
+    fn invalidation_revision() -> u64 { 1 }
+}
+priv fn with_cx(work: (widget.core.Cx) -> ()) needs { sys.maths.C64 } {
+    let design = draw.style.Design.built_in()
+    let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE)
+    let styles = tokens.styles(design)
+    let drawings = draw.icons.Drawings.new()
+    work(widget.core.Cx { tokens, styles, drawings })
+}
+priv fn share(name: str, amount: u64) -> widget.core.TipShare { widget.core.TipShare { name: name.clone(), figure: "$amount", paint: .Series(0), amount } }
+priv fn labels(told: Told) -> Vec<str> { ["${row.label}|${row.tip.text()}" for row in told.facts.rows] }
+
+test "a window of facts is as high as its lines, and no higher than its room" {
+    provide { Ruled, NoPictures, sys.maths.C, sys.maths.C64 } {
+        with_cx { cx =>
+            let f = cx.styles.frame
+            let c = cx.styles.chrome
+            let told = told_facts("Axis", 0, [line("Leader", "German Reich"), heading("Members"), indented(line("Italy", "Since 1 Jan 1937"))], .None)
+            let laid = FactsLaid.of(told.facts.title, told.facts, 400.0, cx) { at => at == 2 }
+            assert laid.lines.len() == 3 && laid.edges.len() == 4
+            // A heading stands a little lower than a line would.
+            assert laid.edges[2] - laid.edges[1] == c.detail_row_height + f.body_pad_bottom
+            assert laid.content == f.body_pad_top + c.detail_row_height * 3.0 + f.body_pad_bottom * 2.0
+            assert laid.header == f.header_height
+            assert laid.body(900.0).y1 == laid.header + laid.content && laid.most(900.0) == 0.0
+            let low = laid.header + 40.0
+            assert laid.body(low).height() == 40.0 && laid.most(low) == laid.content - 40.0
+            // The value stands at the right, before the arrow of a line that opens something.
+            assert laid.lines[0].values[0].0 == 400.0 - f.body_pad_x - 72.0
+            assert laid.lines[2].values[0].0 == 400.0 - f.body_pad_x - f.chevron_size - f.control_gap - 96.0
+            assert laid.lines[2].is_link && laid.lines[2].value_ink is .Accent && laid.lines[1].has_rule == false && laid.lines[0].has_rule
+            let spots: Vec<Spot> = []
+            laid.put_spots(told.facts.title, told.facts, f.header_height, mut spots)
+            assert [spot.can_press for spot in spots] == [false, true, false, false, true]
+            assert spots[0].value == .Some(value.date.format_day(0)) && spots[4].value == .Some("Since 1 Jan 1937")
+            // Scrolled to its end, the first line is out of sight.
+            assert spots[2].act == .Row(0) && spots[2].seen(laid.body(low), laid.most(low)).is_empty() && !spots[2].seen(laid.body(low), 0.0).is_empty()
+            assert !spots[4].seen(laid.body(low), laid.most(low)).is_empty() && spots[1].seen(laid.body(low), laid.most(low)) == spots[1].rect
+            assert laid.reveal(low, 0.0, 2) == laid.edges[3] - 40.0 && laid.reveal(low, 500.0, 0) == laid.edges[0]
+        }
+    }
+}
+test "a value without room beside its name goes below it, and a long title takes more lines" {
+    provide { Ruled, NoPictures, sys.maths.C, sys.maths.C64 } {
+        with_cx { cx =>
+            let c = cx.styles.chrome
+            let told = told_facts("A very long name of a faction that goes on and on", 0, [line("Something with a name", "and with a value just as long")], .None)
+            let laid = FactsLaid.of(told.facts.title, told.facts, 240.0, cx) { _ => false }
+            assert laid.lines[0].is_under && laid.edges[1] - laid.edges[0] >= c.detail_row_height * 2.0
+            assert laid.lines[0].values[0].0 == laid.lines[0].left
+            assert laid.is_stacked && laid.header > cx.styles.frame.header_height
+        }
+    }
+}
+test "the parts of a bar fill it, and even the least can be seen" {
+    provide { Ruled, NoPictures, sys.maths.C, sys.maths.C64 } {
+        with_cx { cx =>
+            let parts = parts_of_mix([share("a", 1), share("b", 100_000), share("c", 0)], 10.0, 110.0, cx)
+            let gap = cx.hairline()
+            assert parts.len() == 3 && parts[0].from == 10.0 && (parts[2].to - 110.0).abs() < 0.01
+            assert parts[0].to - parts[0].from >= gap * 2.0 - 0.001 && parts[2].to - parts[2].from >= gap * 2.0 - 0.001
+            assert parts[0].corners is .RoundLeft && parts[1].corners is .Square && parts[2].corners is .RoundRight
+            assert parts_of_mix([share("a", 0)], 0.0, 100.0, cx).is_empty() && parts_of_mix([], 0.0, 100.0, cx).is_empty()
+            assert parts_of_mix([share("a", 3)], 0.0, 100.0, cx)[0].corners is .Round
+        }
+    }
+}
+test "the rows of a table keep their columns, and what is drawn again is what changed" {
+    provide { Ruled, NoPictures, sys.maths.C, sys.maths.C64 } {
+        with_cx { cx =>
+            let row = widget.core.TipRow { cells: ["", "Medium", "Low"], mix: [share("Destroyer", 4), share("Cruiser", 2)], indent: true, ..line("1st Task Force", "") }
+            let told = told_facts("Navy", 0, [widget.core.TipRow { divider: true, cells: ["Mission", "Engagement", "Priority"], ..line("Task Force", "Ships") }, row, widget.core.TipRow { mix: [share("Destroyer", 4)], ..line("6 Ships", "") }], .None)
+            let laid = FactsLaid.of(told.facts.title, told.facts, 800.0, cx) { _ => false }
+            // The first cell is empty, so the others keep their numbers.
+            assert laid.lines[1].cells.len() == 2 && laid.lines[1].cells[0].0 == 1 && laid.lines[1].cells[0].1 == laid.lines[0].cells[1].1
+            assert laid.lines[1].mix.len() == 2 && laid.lines[1].names.is_empty() && laid.lines[2].names.len() == 1
+            assert laid.lines[1].spoken == "Medium · Low · Destroyer 4, Cruiser 2"
+            let sheet = draw.marks.Sheet.new()
+            laid.draw(mut sheet.out, told.facts, 600.0, 0.0, Pointed {}, 1, cx)
+            assert sheet.out.faults.is_empty()
+            sheet.settle(draw.marks.Fades.NONE)
+            assert sheet.mark_count() > 20
+            laid.draw(mut sheet.out, told.facts, 600.0, 0.0, Pointed { over: .Some(.Close) }, 1, cx)
+            // The head alone.
+            assert sheet.out.fresh.len() == 1 && sheet.out.kept == 4
+            sheet.settle(draw.marks.Fades.NONE)
+            assert told_busy("Navy", 5).facts.rows[0].tip is .Pending && told_nothing("Navy", 5).facts.rows.len() == 1
+        }
+    }
+}
+
+// The faction.
+
+priv fn stretch(slot: u64, id: i64, start: i32, end: Option<i32>) -> facts.kit.Span { facts.kit.Span { key: slot, lane: 12, id, start, end, held_before: false, unseen: false } }
+priv fn a_faction(spans: [facts.kit.Span]) -> FactionRead { FactionRead { hour: 5000, name: "Axis", names: .Ok([]), spans: .Ok(spans.to_vec()), goals: .Ok([]), manifest: .None, pools: .Ok([]) } }
+test "a faction that is over says when, and one that goes on who is in it" {
+    provide { value.missing.Met.Nowhere } {
+        let world = views.shared.World.nobody()
+        let told = faction_told(a_faction([stretch(1, 1, 100, .None), stretch(2, 0, 400, .Some(900)), stretch(2, 0, 2000, .None), stretch(3, 0, 300, .Some(700))]), world)
+        assert labels(told)[1] == "Founded|${value.date.format_day(100)}"
+        // Countries without a name leave a blank, but keep their line.
+        assert [row.label.clone() for row in told.facts.rows] == ["Leader", "Founded", "Members", "", "", "Former Members", ""]
+        assert told.facts.rows[2].aside is .Some(aside) && aside.1 == "2"
+        assert told.facts.rows[4].tip.text() == "Since ${value.date.format_day(400)}"
+        assert told.facts.rows[6].tip.text() == value.date.format_date_range(300, 700)
+        let over = faction_told(a_faction([stretch(1, 1, 100, .Some(800)), stretch(3, 0, 300, .Some(900))]), world)
+        assert labels(over)[2] == "Dissolved|${value.date.format_day(900)}"
+        // When that isn't known, the window says nothing of it.
+        let unseen = faction_told(a_faction([facts.kit.Span { unseen: true, held_before: true, ..stretch(1, 1, 100, .Some(800)) }]), world)
+        assert !(labels(unseen).any { own => own.starts_with("Dissolved") })
+        assert labels(unseen)[1] == "Founded|Before ${value.date.format_day(100)}"
+        assert faction_told(a_faction([]), world).facts.rows.is_empty()
+        // Of two stretches with the same end the one that began later is the last.
+        let left = faction_told(a_faction([stretch(1, 1, 100, .None), stretch(3, 0, 600, .Some(900)), facts.kit.Span { unseen: true, ..stretch(3, 0, 300, .Some(900)) }]), world)
+        assert left.facts.rows[left.facts.rows.len() - 1].tip.text() == value.date.format_date_range(300, 900)
+    }
+}
+test "the goal behind a manifest stands in the line of the manifest" {
+    provide { value.missing.Met.Nowhere } {
+        let read = a_faction([])
+        read.manifest = .Some(("New Order", .None))
+        read.goals = .Ok([
+            Pursued { is_held: false, name: "Old", term: "Short", state: "Completed", progress: .None, art: .None }
+            Pursued { is_held: true, name: "New Order", term: "", state: "In Progress", progress: .Some("40%"), art: .None }
+            Pursued { is_held: true, name: "Coast", term: "Long", state: "In Progress", progress: .Some("5%"), art: .None }
+        ])
+        read.names = .Ok([Called { since: 100, name: "Pact" }, Called { since: std.i64.MIN, name: "Bund" }])
+        let told = faction_told(read, views.shared.World.nobody())
+        assert labels(told) == ["Manifest|New Order · 40%", "Names|", "Pact|${value.date.format_day(100)}", "Bund|", "Goals|", "Coast|5% · Long"]
+        assert told.facts.rows[4].aside is .Some(aside) && aside.1 == "1 In Progress · 1 Completed"
+    }
+}
+test "a faction is found by its number" {
+    assert faction_of("faction#12") == .Some(12) && faction_of("faction#") == .None && faction_of("faction#x") == .None && faction_of("GER#1") == .None
+    assert faction_questions().rows.len() == 3 && faction_questions().spans.len() == 1
+}
+test "faction goal progress uses percentage format without a space before %" {
+    provide { value.missing.Met.Nowhere } {
+        let whole = value.Value<value.number.Fixed>.Known(value.number.Fixed.integer(100))
+        let frac = value.Value<value.number.Fixed>.Known((try value.number.Fixed.from_i64(42_500, 3)).ok() ?? value.number.Fixed.integer(0))
+        let absent = value.Value<value.number.Fixed>.Absent { gap: .NotRecorded, reason: value.Reason.of("missing") }
+        assert goal_progress_text(whole) == .Some("100%")
+        assert goal_progress_text(frac) == .Some("42.5%")
+        assert goal_progress_text(absent) is .None
+    }
+}
+
+// The navy.
+
+priv fn a_text(words: str) -> value.Value<value.Text> { value.text_or(.Some(words.clone()), value.Reason.of("not known")) }
+priv fn a_number(units: i64) -> value.Value<value.number.Fixed> { .Known(value.number.Fixed.integer(units)) }
+priv fn a_force(name: str, fleet: Option<u64>, ships: i64) -> facts.naval.NavyForce {
+    facts.naval.NavyForce {
+        id: 1, fleet, name: a_text(name), ships: a_number(ships), mission: a_text("Patrol"), engagement: a_text("Medium"), policy: a_text("Low"), repairs_at: .None, rejoins: .None, design: .None, after_repair: .None, splits_for_repair: false, reinforces: false
+        classes: [facts.naval.NavyClass { token: "destroyer", name: a_text("Destroyer"), ships: a_number(ships) }], refits: []
+    }
+}
+test "a navy lists the largest fleet first and says once what a single task force is made of" {
+    provide { value.missing.Met.Nowhere } {
+        let small = a_force("Small", .Some(7), 2)
+        small.repairs_at = .Some(a_text("Kiel"))
+        small.splits_for_repair = true
+        let orders = facts.naval.NavyOrders {
+            used: a_number(3), limit: a_number(10), fleets: [facts.naval.NavyFleet { id: 7, name: a_text("Home Fleet"), home: a_text("Kiel") }, facts.naval.NavyFleet { id: 8, name: a_text("Empty"), home: a_text("Kiel") }]
+            forces: [a_force("Lost", .Some(99), 4), small, a_force("Large", .Some(7), 5)]
+            ports: [facts.naval.NavyPort { name: a_text("Kiel"), dockyards: a_number(1), queue: [facts.naval.NavyRepair { ship: a_text("Emden"), hull: a_number(20), maximum: a_number(80) }] }, facts.naval.NavyPort { name: a_text("Quiet"), dockyards: a_number(0), queue: [] }]
+            fleets_missing: .None, forces_missing: .None, ports_missing: .None
+        }
+        let told = navy_told(orders, ("German Reich", .None), [], 5000)
+        assert told.facts.title == "German Reich Navy"
+        assert labels(told) == ["11 Ships|3 / 10 Repair Dockyards", "Task Force|Ships", "Home Fleet|7", "Large|5", "Small|2", "Repairing At Kiel · Splits For Repair|", "Unassigned|", "Lost|4", "Repairs|", "Kiel|1 Dockyard", "Emden|20 / 80 HP"]
+        assert told.facts.rows[2].mix.len() == 1 && told.facts.rows[6].mix.is_empty() && told.facts.rows[0].mix[0].amount == 11
+        assert told.facts.rows[2].aside is .Some(aside) && aside.1 == "Kiel"
+    }
+}
+test "a country is named by its slot or its tag" {
+    assert navy_slot("GER#1/fleet/3", { _ => [] }) == .Some(1)
+    assert navy_slot("12", { _ => [] }) == .Some(12)
+    assert navy_slot("GER", { tag => if tag == "GER" { [4, 9] } else { [] } }) == .Some(4)
+    assert navy_slot("", { _ => [] }) == .None
+}

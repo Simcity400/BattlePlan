@@ -1,0 +1,18 @@
+folders = ["pkg/campaign/open", "pkg/facts/sweep", "pkg/facts/all", "pkg/facts/kit", "pkg/facts/economy", "pkg/facts/wars", "pkg/facts/production", "apps/parity/overview-now"]
+
+
+[[cost]]
+what = "first look whole, ms by the clock, one page alone after an opening, nothing kept, uk8, before (79b6cb1d0e) and after in turn, three rounds, one sandbox of 8 threads with a load of 13 to 25"
+ours = "Campaign Overview 3,398, 2,810 and 2,892 before, 2,034, 2,287 and 1,088 after; Country Overview 4,865, 4,380 and 3,655 before, 2,253, 3,280 and 1,690 after"
+[[cost]]
+what = "the same, ms of all processors"
+ours = "Campaign Overview 3,230, 3,420 and 3,530 before, 3,600, 3,620 and 2,690 after; Country Overview 4,880, 6,090 and 4,840 before, 6,510, 7,010 and 5,080 after: the work is spread and not less"
+[[cost]]
+what = "the state joined with the nineteenth (a504a4c35a) against 79b6cb1d0e, whole trunk and not this unit alone: first look whole, ms, uk8, two rounds in turn, six pages at once on one sandbox of 8 threads with a load of 16 to 29"
+ours = "Campaign Overview 3,077 and 3,386, then 1,956 and 2,409; Country Overview 5,598 and 6,015, then 2,358 and 3,978; Politics 3,542 and 4,613, then 1,766 and 3,140; Diplomacy 1,983 and 2,361, then 506 and 1,163; Economy 2,311 and 4,468, then 2,039 and 2,966; Research 937 and 954, then 636 and 1,433"
+[[cost]]
+what = "most memory of the process (VmHWM under Wine), MB, one page alone, two rounds, before and after"
+ours = "uk8: Campaign Overview 874 and 981, then 1,091 and 1,091: MORE; Country Overview 932 and 929, then 943 and 978. long8: Campaign Overview 1,458 and 1,522, then 1,550 and 1,499; Country Overview 1,648 and 1,643, then 1,573 and 1,553"
+[[cost]]
+what = "first look whole on long8 (eight runs), as above"
+ours = "Campaign Overview 1,804, 1,610 and 2,051 before, 1,805, 1,602 and 1,884 after; Country Overview 4,957, 6,876 and 5,193 before, 6,416, 4,915 and 7,031 after: NO GAIN on 8 full threads. There the game's files (3 s for Country) and what the runs hand on (0.8 to 1.4 s) come behind the sweeps"

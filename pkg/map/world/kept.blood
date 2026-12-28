@@ -1,0 +1,23 @@
+/// What of the basis is kept for the next opening: `Layers.kept` in reading.blood says of each piece what it is made of. Here is what a piece
+/// needs that has a form of its own, and the call that writes them.
+namespace map.world
+
+/// A picture that is none, as a file of another form would give, is refused here: whoever reads it takes its rows for granted.
+impl content.kept.Keep for Provinces {
+    fn put(x: Self, mut out: std.bytes.Bytes) {
+        content.kept.Keep.put(x.picture, mut out)
+        content.kept.Keep.put(x.definitions, mut out)
+    }
+    fn take(bytes: [u8], mut at: u64) -> Provinces fails { std.Malformed } {
+        let picture: content.map.raster.ProvincePicture = content.kept.Keep.take(bytes, mut at)?
+        if picture.width > 65535 || picture.height > 65535 || !picture.is_sound() { fail std.Malformed { at } }
+        let definitions: std.BTreeMap<u32, content.map.ProvinceDefinition> = content.kept.Keep.take(bytes, mut at)?
+        Provinces { picture, definitions }
+    }
+    fn put_all(all: [Self], mut out: std.bytes.Bytes) { content.kept.put_each(all, mut out) }
+    fn take_all(bytes: [u8], mut at: u64, count: u64) -> Vec<Provinces> fails { std.Malformed } { content.kept.take_each(bytes, mut at, count)? }
+}
+
+/// Keeps what this load had to make anew, for the next one. To be called once the first picture stands. The answer is why something could not be
+/// written.
+pub fn Basis.keep(basis: Basis) -> Vec<str> needs { content.Reading } { basis.mount.keep_made() }

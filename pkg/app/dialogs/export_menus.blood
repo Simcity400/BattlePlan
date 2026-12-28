@@ -1,0 +1,278 @@
+/// The menus that hang on the export dialog: presets, widgets that can be added, ways to lay the frame out, the limit of the file, and the country and the unit that the camera follows.
+namespace app.dialogs
+
+const PRESETS: str = "Presets"
+const PRESET_NAME: str = "Preset Name"
+const APPLY: str = "Apply"
+
+/// What a control of one of the menus is there for.
+enum MenuDeed { Use(str), Remove(str), Save, Name, Lay(settings.export.Arrange), Limit(Option<f64>), TypedLimit, Pick }
+/// A widget that can be put into the frame: one of the page that is not in it, or a new one with this view.
+enum AddOffer { Held(settings.pages.PlacementId), New(settings.pages.ViewRef) }
+
+/// Says what is open over the dialog. One whose control is gone closes.
+fn ExportHeld.show_menus(mut e: ExportHeld, mut s: app.menus.Surfaces, fm: Form, look: app.bars.Look) needs { draw.text.Measure, sys.maths.C64 } {
+    let dialog = DialogSurface.Export.key()
+    if s.is_open(range_key()) {
+        if s.place_of(dialog, e.dated_at) is .Some(anchor) { s.calendar(range_key(), anchor, fm.film.bounds, fm.playhead, APPLY) } else { s.close(range_key()) }
+    }
+    e.line.show_date(mut s, fm, look)
+    let menu = e.view.open_menu ?? return
+    if !s.is_open(menu.key()) { return }
+    let place = s.place_of(dialog, menu.trigger())
+    if place.is_none() || !fm.is_set_up() { return s.close(menu.key()) }
+    let anchor = place ?? draw.marks.Rect {}
+    let c = look.c()
+    let is_wide = !(menu is .Add)
+    let width = if is_wide { anchor.width().max(c.country_menu_width) } else { c.country_menu_width }
+    let align: ui.popup.Align = if menu is .Limit | .Country | .Unit { .End } else { .Start }
+    let label = match menu { .Presets => PRESETS, .Add => app.bars.ADD_WIDGET, .Arrange => ARRANGE, .Limit => SIZE_LIMIT, .Country => COUNTRY, .Unit => UNIT }
+    let popover = app.menus.Popover { label, anchor: ui.popup.Anchor { rect: anchor }, align, width: .Some(width), most_height: .Some(c.picker_height), opener: .Some(menu.trigger()), within: .Some(dialog) }
+    e.make_entries(menu, fm)
+    let stamp = draw.marks.Stamp.of((e.revision, e.entries_stamp.bits, look.cx.look))
+    s.menu(menu.key(), popover, stamp) { mut m =>
+        e.menu_acts.clear()
+        match menu {
+            .Presets => e.presets(mut m, fm)
+            .Arrange => e.ways(mut m, fm)
+            .Limit => e.limits(mut m, fm)
+            .Add => e.pick(mut m, menu, FIND_VIEW, "No Widgets To Add", app.menus.NO_MATCHING_CHOICES, .None, .None)
+            .Country => e.pick(mut m, menu, app.menus.FIND_COUNTRY, NO_FIGURE, app.menus.NO_MATCHING_COUNTRIES, .None, .None)
+            .Unit => {
+                let armies: u64 = 0
+                for own in fm.film.units { if own.unit is .Army(_) { armies += 1 } }
+                let head = "Armies $armies · Divisions ${fm.film.units.len() - armies}"
+                e.pick(mut m, menu, "Find A Unit", NO_FIGURE, app.menus.NO_MATCHING_CHOICES, if fm.film.are_units_pending { .Some("Loading Units") } else { .None }, .Some(head))
+            }
+        }
+    }
+}
+priv fn ExportHeld.pick(mut e: ExportHeld, mut m: app.menus.Menu, menu: ExportMenu, find: str, empty: str, no_match: str, loading: Option<str>, head: Option<str>) needs { draw.text.Measure } {
+    let above: Option<(str, Vec<str>)> = if head is .Some(own) { .Some((own.clone(), [])) } else { .None }
+    let picker = app.menus.Picker { find: find.clone(), most_height: m.kit.c.picker_row_height * m.kit.c.picker_shown_rows_count.to_f32(), empty: empty.clone(), no_match: no_match.clone(), loading: loading.clone(), head: above }
+    e.menu_acts.on(m.picker(menu.key().child("picker"), picker, e.entries), .Pick)
+}
+
+// What the lists show. It is kept while the menu is open and made anew when something of it is another.
+
+priv fn ExportHeld.make_entries(mut e: ExportHeld, menu: ExportMenu, fm: Form) {
+    let d = draw.marks.Digest.new()
+    d.u64(menu.key().bits)
+    d.u64(e.revision)
+    match menu {
+        .Country => for own in fm.film.countries { d.u32(own.slot); d.text(own.title) }
+        .Unit => {
+            d.u8(if fm.film.are_units_pending { 1 } else { 0 })
+            for own in fm.film.units {
+                d.text(own.name)
+                d.text(own.ended ?? "")
+                d.text(own.commander ?? "")
+            }
+        }
+        .Add => for own in fm.unavailable { d.text(own.0.kind); d.text(own.0.view) }
+        .Presets => for preset in fm.app.settings().value().exports.presets { d.text(preset.name) }
+        .Limit => if e.custom_limit is .Some(draft) { d.text(draft) }
+        _ => {}
+    }
+    let stamp = d.stamp()
+    if stamp == e.entries_stamp { return }
+    e.entries_stamp = stamp
+    e.offers.clear()
+    e.entries.clear()
+    match menu {
+        .Add => e.make_offers(fm)
+        .Country => {
+            let chosen = fm.followed_country()
+            for at in 0..fm.film.countries.len() { e.entries.push(app.menus.Entry { is_chosen: chosen == .Some(at), ..fm.film.countries[at].entry.clone() }) }
+        }
+        .Unit => {
+            // The one that is followed, then armies, then divisions.
+            let chosen = fm.job.framed.camera.unit
+            for own in fm.film.units { if chosen == .Some(own.unit) { e.entries.push(unit_entry(own, true)) } }
+            for own in fm.film.units { if chosen != .Some(own.unit) && own.unit is .Army(_) { e.entries.push(unit_entry(own, false)) } }
+            for own in fm.film.units { if chosen != .Some(own.unit) && own.unit is .Division(_) { e.entries.push(unit_entry(own, false)) } }
+        }
+        _ => {}
+    }
+}
+priv fn unit_entry(own: FollowUnit, is_chosen: bool) -> app.menus.Entry {
+    let icon: draw.icons.Icon = if own.unit is .Army(_) { .Grid } else { .Flag }
+    let note: Option<str> = if own.ended.is_some() { own.ended.clone() } else { own.commander.clone() }
+    app.menus.Entry { key: unit_text(own.unit), name: .Some(own.name.clone()), said: own.name.clone(), words: "${game.text.lower(own.name)} ${game.text.lower(own.commander ?? "")}", icon: .Some(icon), note, is_chosen }
+}
+priv fn offer_entry(key: str, title: str, note: str, icon: draw.icons.Icon) -> app.menus.Entry {
+    app.menus.Entry { key: key.clone(), name: .Some(title.clone()), said: title.clone(), words: "${game.text.lower(title)} ${game.text.lower(note)}", icon: .Some(icon), note: .Some(note.clone()) }
+}
+/// The widgets of the page that the frame leaves out, then one of each kind that the recording has.
+priv fn ExportHeld.make_offers(mut e: ExportHeld, fm: Form) {
+    let (pages, catalogue) = (fm.app.pages(), fm.app.pages().catalogue())
+    let board: view settings.export.Board = fm.job.framed.board
+    let shown = board.shown_in(fm.job.size())
+    for tile in board.tiles {
+        if shown.contains(tile.id()) { continue }
+        e.entries.push(offer_entry("held ${tile.id().number}", pages.title(tile.placement), ON_THIS_PAGE, fm.shelf.icon(catalogue, tile.placement.view)))
+        e.offers.push(.Held(tile.id()))
+    }
+    let stock = Stock.of(catalogue, fm.unavailable, [])
+    for offer in fm.shelf.offers(false) {
+        if !fm.shelf.is_available(offer, stock) { continue }
+        let card: view Card = fm.shelf.cards[offer.card]
+        e.entries.push(offer_entry("view ${card.kind}", card.title, card.category, card.icon))
+        e.offers.push(.New(catalogue.views[card.views[fm.shelf.first(offer, stock)].slot].view.clone()))
+    }
+}
+/// The board with it, and the widget that is chosen then.
+priv fn Form.with_offer(fm: Form, offer: AddOffer) -> Option<(settings.export.Board, settings.pages.PlacementId)> {
+    let board: view settings.export.Board = fm.job.framed.board
+    let size = fm.job.size()
+    match offer {
+        .Held(id) => .Some((board.showing(size, id), id))
+        .New(wanted) => {
+            let placement = fm.app.pages().catalogue().placement(wanted, board.fresh(), .None)?
+            let there: Vec<settings.pages.Placement> = [board.tiles[at].placement.clone() for at in board.drawn_in(size)]
+            placement.cell = settings.pages.first_free(there, placement.cell.w, placement.cell.h)
+            .Some(board.with(size, settings.export.Tile.of(placement, .None)))
+        }
+    }
+}
+
+// The others.
+
+priv fn ExportHeld.presets(mut e: ExportHeld, mut m: app.menus.Menu, fm: Form) needs { draw.text.Measure } {
+    let key = ExportMenu.Presets.key()
+    let presets: [settings.export.Preset] = fm.app.settings().value().exports.presets
+    let c = m.kit.c.clone()
+    for preset in presets {
+        m.boxed(ui.flex.row(c.menu_item_gap)) { mut m =>
+            m.boxed(app.menus.grow(ui.flex.column(0.0)), { mut m => e.menu_acts.on(m.item(key.child(("use", preset.name.clone())), app.menus.Item { label: preset.name.clone(), keeps_room: false }), .Use(preset.name.clone())) })
+            e.menu_acts.on(m.icon_button(key.child(("delete", preset.name.clone())), app.menus.IconButton { icon: .Trash, label: "Delete Preset ${preset.name}", is_danger: true }), .Remove(preset.name.clone()))
+        }
+    }
+    if !presets.is_empty() { m.separator() }
+    let field = key.child("name")
+    m.boxed(ui.flex.Style { padding: ui.flex.sides(0.0, m.kit.menu.pad_y), ..ui.flex.row(c.button_gap) }) { mut m =>
+        // What was typed waits here until it is saved, also while the menu is closed.
+        let saved = e.preset_name.clone()
+        e.menu_acts.on(m.field(field, app.menus.Field { name: PRESET_NAME, saved, placeholder: PRESET_NAME }), .Name)
+        m.wants_keys(field)
+        let is_empty = game.text.trim(m.text_in(field)).is_empty()
+        e.menu_acts.on(m.button(key.child("save"), app.menus.Button { label: app.menus.SAVE, kind: .Primary, availability: draw.controls.Availability.held_if(is_empty, "") }), .Save)
+    }
+    m.note("Keeps the size, quality, widgets and layout, not the dates.")
+}
+priv fn ExportHeld.ways(mut e: ExportHeld, mut m: app.menus.Menu, fm: Form) needs { draw.text.Measure } {
+    let ways = fm.ways()
+    m.walk({ mut m => for at in 0..ways.len() {
+        let is_chosen = !fm.is_by_hand() && fm.job.framed.board.arrange == ways[at].0
+        e.menu_acts.on(m.item(ExportMenu.Arrange.key().child(at), app.menus.Item { label: ways[at].1.clone(), is_chosen: .Some(is_chosen), keeps_room: false }), .Lay(ways[at].0))
+    } })
+}
+fn ExportHeld.limits(mut e: ExportHeld, mut m: app.menus.Menu, fm: Form) needs { draw.text.Measure } {
+    let key = ExportMenu.Limit.key()
+    let limit = fm.job.config.size_limit
+    m.caption(SIZE_LIMIT)
+    m.walk({ mut m =>
+        e.menu_acts.on(m.choice(key.child("none"), NO_LIMIT, limit.is_none()), .Limit(.None))
+        for own in settings.export.SIZE_LIMITS { e.menu_acts.on(m.choice(key.child(("limit", own)), settings.export.megabytes_label(own), limit == .Some(own)), .Limit(.Some(own))) }
+    })
+    m.rule()
+    if e.custom_limit.is_none() {
+        let initial = ""
+        if limit is .Some(own) && !settings.export.SIZE_LIMITS.any({ one => one == own }) { game.text.push_display(mut initial, own) }
+        e.custom_limit = .Some(initial)
+    }
+    let saved = e.custom_limit.clone() ?? ""
+    let field = key.child("custom")
+    let is_bad = !game.text.trim(saved).is_empty() && typed_limit(saved).is_none()
+    e.menu_acts.on(m.field(field, app.menus.Field { name: CUSTOM, saved, placeholder: CUSTOM, unit: .Some("MB"), refused: if is_bad { .Some(settings.export.SIZE_LIMIT_INVALID) } else { .None } }), .TypedLimit)
+    if is_bad { m.tip(field, app.menus.Tip { text: settings.export.SIZE_LIMIT_INVALID }) }
+}
+priv fn typed_limit(text: str) -> Option<f64> {
+    let own: Option<f64> = try settings.export.parse_size_limit(text)
+    own
+}
+/// With a limit the size and the rate follow from it until the user chooses them.
+priv fn limited(config: settings.export.ExportConfig, limit: Option<f64>) -> settings.export.ExportConfig { settings.export.ExportConfig { size_limit: limit, auto_size: limit.is_some(), auto_fps: limit.is_some() && config.output is .Video, ..config } }
+
+fn ExportHeld.hear_menus(mut e: ExportHeld, mut s: app.menus.Surfaces, fm: Form, mut wishes: Vec<app.bars.Wish>) {
+    e.line.hear_date(mut s, fm, mut wishes)
+    for menu in EXPORT_MENUS {
+        for one in s.heard(menu.key()) {
+            let deed: Option<MenuDeed> = if e.menu_acts.of(one) is .Some(own) { .Some(own.to_owned()) } else { .None }
+            if deed is .Some(own) && e.do_in_menu(menu, own, one, mut s, fm, mut wishes) { s.close(menu.key()) }
+        }
+    }
+}
+/// Answers whether the menu closes with it.
+fn ExportHeld.do_in_menu(mut e: ExportHeld, menu: ExportMenu, deed: MenuDeed, one: app.menus.Heard, mut s: app.menus.Surfaces, fm: Form, mut wishes: Vec<app.bars.Wish>) -> bool {
+    let is_pressed = one is .Pressed { .. }
+    let is_entered = one is .Left { how, .. } && how is .Enter
+    match deed {
+        .Use(name) => {
+            if is_pressed { wishes.push(app.bars.app_wish(.ExportPreset(.Use(name.clone())))) }
+            is_pressed
+        }
+        .Remove(name) => {
+            if is_pressed { wishes.push(app.bars.app_wish(.ExportPreset(.Delete(name.clone())))) }
+            false
+        }
+        .Save | .Name => {
+            if one is .Wrote { text, .. } { e.preset_name = text.clone() }
+            if !(if deed is .Save { is_pressed } else { is_entered }) { return false }
+            let field = menu.key().child("name")
+            let name: str = if s.text_in(menu.key(), field) is .Some(own) { "${game.text.trim(own)}" } else { "" }
+            if name.is_empty() { return false }
+            wishes.push(app.bars.app_wish(.ExportPreset(.Save(name))))
+            e.preset_name = ""
+            s.set_text(menu.key(), field, "")
+            true
+        }
+        .Lay(way) => {
+            let is_there = !fm.is_by_hand() && fm.job.framed.board.arrange == way
+            if is_pressed && !is_there { wishes.push(told(.Board(fm.job.framed.board.arranged(fm.job.config.shape, way)))) }
+            is_pressed
+        }
+        .Limit(limit) => {
+            if is_pressed { edit(fm, limited(fm.job.config, limit), mut wishes) }
+            is_pressed
+        }
+        .TypedLimit => {
+            if one is .Wrote { text, .. } { e.custom_limit = .Some(text.clone()) }
+            if !is_entered { return false }
+            let text: str = if one is .Left { text, .. } { text.clone() } else { "" }
+            let limit = typed_limit(text)
+            if limit.is_none() { return false }
+            edit(fm, limited(fm.job.config, limit), mut wishes)
+            true
+        }
+        .Pick => {
+            let key: str = if one is .Picked { what, .. } && what is .Choose(own) { own.clone() } else { return false }
+            e.picked(menu, key, fm, mut wishes)
+        }
+    }
+}
+priv fn ExportHeld.picked(e: ExportHeld, menu: ExportMenu, key: str, fm: Form, mut wishes: Vec<app.bars.Wish>) -> bool {
+    match menu {
+        .Add => {
+            let at = e.entries.find_index({ own => own.key == key }) ?? return false
+            if at >= e.offers.len() { return false }
+            let made = fm.with_offer(e.offers[at]) ?? return false
+            wishes.push(told(.Board(made.0)))
+            wishes.push(told(.Select(.Some(made.1))))
+            true
+        }
+        .Country => {
+            let at = fm.film.countries.find_index({ own => own.entry.key == key }) ?? return false
+            let next = fm.job.framed.camera.clone()
+            next.choose_country(.Some(key.clone()), .Some(fm.film.countries[at].slot))
+            wishes.push(told(.Camera(next)))
+            true
+        }
+        .Unit => {
+            let at = fm.film.units.find_index({ own => unit_text(own.unit) == key }) ?? return false
+            wishes.push(told(.Camera(settings.export.CameraSpec { unit: .Some(fm.film.units[at].unit), ..fm.job.framed.camera.clone() })))
+            true
+        }
+        _ => false
+    }
+}

@@ -1,0 +1,140 @@
+/// A table in the hands of the writer that works it out. The writer names every row that is new or may have changed, in any
+/// order, and what it names lands in the store as if the journal had said it.
+namespace record.columnar.store
+
+pub struct Lent {
+    pub table: u64
+    rows: record.columnar.table.Table
+    was_empty: bool
+    /// The slots of the new rows, unless all rows are new.
+    born: Vec<u32>
+    /// Whether the new rows came in the order of their keys, and the key of the last one.
+    rises: bool
+    last: Option<uint.U128>
+    /// The rows that were set. Another value for the same row is not taken.
+    set: record.columnar.table.Flags
+    changed: Vec<CellAt>
+    values: Cells
+    deletes: Vec<uint.U128>
+    /// Whether the writer named any row.
+    pub named: bool
+}
+
+/// Lends a table to its writer. Until `take_back` the store shows it without rows or columns.
+pub fn Store.lend(mut store: Store, table: u64) -> Lent needs { codec.zstd.Library } fails { record.Invalid } {
+    if table >= store.tables.len() { fail record.Invalid { why: "No table $table" } }
+    if store.tables[table].shape.is_log { fail record.Invalid { why: "Table $table is a log: it is appended to, never lent" } }
+    if store.tables[table].shape.keeps_last { fail record.Invalid { why: "Table $table keeps its last complete read: it is never lent" } }
+    store.tables[table].rows.thaw()
+    store.tables[table].rows.index_keys()
+    let rows = std.mem.replace(mut store.tables[table].rows, record.columnar.table.Table.new([]))
+    let was_empty = rows.rows() == 0
+    Lent { table, rows, was_empty, born: [], rises: true, last: .None, set: record.columnar.table.Flags.none(), changed: [], values: Cells.new(), deletes: [], named: false }
+}
+
+pub fn Lent.kinds(lent: Lent) -> Vec<record.rows.Kind> { lent.rows.kinds() }
+
+/// The rows as they are now, new ones included and changed ones as they were before.
+pub fn Lent.rows(lent: Lent) -> view record.columnar.table.Table from { lent } { lent.rows }
+
+/// Gives a row. Says false when it was given before.
+pub fn Lent.set(mut lent: Lent, key: uint.U128, cells: [record.columnar.table.Value]) -> bool fails { record.Invalid } {
+    lent.named = true
+    if cells.len() > lent.rows.columns.len() { fail record.Invalid { why: "No column ${lent.rows.columns.len()}" } }
+    let slot = lent.rows.find(key)
+    if slot != NONE {
+        if lent.set.get(slot) { return false }
+        lent.set.set(slot)
+        for column in 0..cells.len() {
+            if !record.columnar.table.Value.same(lent.rows.value(slot, column), cells[column]) {
+                lent.changed.push(CellAt { slot: slot.to_u32(), column: column.to_u32() })
+                lent.values.push(cells[column])
+            }
+        }
+        return true
+    }
+    slot = lent.rows.lowest_free()
+    lent.rows.insert(slot, key)?
+    lent.set.set(slot)
+    if !lent.was_empty { lent.born.push(slot.to_u32()) }
+    if lent.last is .Some(last) && last >= key { lent.rises = false }
+    lent.last = .Some(key)
+    for column in 0..cells.len() { lent.rows.set(slot, column, cells[column])? }
+    true
+}
+
+/// Takes a row away, unless the hour also gives it.
+pub fn Lent.delete(mut lent: Lent, key: uint.U128) {
+    lent.named = true
+    lent.deletes.push(key)
+}
+
+priv fn Lent.new_rows(lent: Lent, rows: record.columnar.table.Table) -> Vec<u32> {
+    if !lent.was_empty { return lent.born.clone() }
+    let slots: Vec<u32> = []
+    let slot = rows.next(0)
+    while slot != NONE {
+        slots.push(slot.to_u32())
+        slot = rows.next(slot + 1)
+    }
+    slots
+}
+
+/// Forgets everything that the writer named.
+pub fn Lent.undo(mut lent: Lent) fails { record.Invalid } {
+    for slot in lent.new_rows(lent.rows) { let _ = lent.rows.delete(slot.to_u64())? }
+    lent.born = []
+    lent.set = record.columnar.table.Flags.none()
+    lent.changed = []
+    lent.values = Cells.new()
+    lent.deletes = []
+    lent.named = false
+}
+
+/// Puts the table back in its place. What the hour changed in it comes with `land`.
+pub fn Store.take_back(mut store: Store, mut lent: Lent) {
+    store.tables[lent.table].rows = std.mem.replace(mut lent.rows, record.columnar.table.Table.new([]))
+}
+
+/// Makes the changes that a writer named: the new rows in the order of their keys, then the changed cells, then the rows
+/// that go.
+pub fn Store.land(mut store: Store, lent: Lent) needs { codec.zstd.Library } fails { record.Invalid } {
+    if !lent.named { return }
+    let table = lent.table
+    store.open(table)
+    let born = lent.new_rows(store.tables[table].rows)
+    if !lent.rises { store.tables[table].rows.order(born)? }
+    for slot in born { store.take_new_row(table, slot)? }
+    let order = Vec.from_fn(lent.changed.len()) { i => i.to_u32() }
+    let rows = store.tables[table].rows.keys_of(lent.changed)
+    order.sort_unstable_by { a, b =>
+        let (x, y) = (a.to_u64(), b.to_u64())
+        if rows[x] != rows[y] { rows[x].cmp(rows[y]) } else { lent.changed[x].column.cmp(lent.changed[y].column) }
+    }
+    for i in order { store.write(table, lent.changed[i.to_u64()].slot, lent.changed[i.to_u64()].column.to_u64(), lent.values.at(i.to_u64()))? }
+    let deletes = lent.deletes.clone()
+    deletes.sort_unstable()
+    deletes.dedup()
+    for key in deletes {
+        let slot = store.tables[table].rows.find(key)
+        if slot != NONE && !lent.set.get(slot) { store.delete(table, slot.to_u32())? }
+    }
+}
+
+priv fn record.columnar.table.Table.keys_of(table: record.columnar.table.Table, cells: [CellAt]) -> Vec<uint.U128> { [table.key(cell.slot.to_u64()) for cell in cells] }
+
+/// Counts a row that its writer put in place as new.
+priv fn Store.take_new_row(mut store: Store, table: u64, slot: u32) fails { record.Invalid } {
+    let at = slot.to_u64()
+    for column in 0..store.tables[table].rows.columns.len() {
+        match store.tables[table].rows.value(at, column) {
+            .Text(id) => store.check_text(id)?
+            .Unrecorded => if store.whole { store.tables[table].said_unrecorded.push(CellAt { slot, column: column.to_u32() }) }
+            _ => ()
+        }
+    }
+    if store.whole { return }
+    store.tables[table].born.set(at)
+    store.tables[table].complete.set(at)
+    store.tables[table].changes.inserted.push(slot)
+}

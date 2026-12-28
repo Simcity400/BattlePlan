@@ -1,0 +1,204 @@
+// Ported from Symphonia 0.6.1.
+// Copyright (c) 2019-2026 The Project Symphonia Developers.
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+namespace codec.sound
+
+/// Where the reading of a packet's bits stands. The lowest bit of a byte comes first. A read that fails leaves the bits
+/// that were held, as symphonia's does.
+@derive(Copy)
+struct Bits { at: u64, held: u64, left: u64 }
+
+fn Bits.new() -> Bits { Bits { at: 0, held: 0, left: 0 } }
+
+priv fn Bits.fetch(mut bits: Bits, data: [u8]) fails { Fault } {
+    let count = std.num.min(data.len() - bits.at, 8)
+    if count == 0 { fail .Bits("unexpected end of bitstream") }
+    bits.held = bytes_at(data, bits.at, count)
+    bits.at += count
+    bits.left = count * 8
+}
+
+/// Up to eight bytes as a number.
+@inline
+priv fn bytes_at(data: [u8], at: u64, count: u64) -> u64 {
+    if count == 8 { return std.bytes.load_u64_le(data, at) }
+    let value: u64 = 0
+    for i in 0..count { value |= data[at + i].to_u64() << (i * 8) }
+    value
+}
+
+/// Adds as many whole bytes as there is room for.
+@inline
+priv fn Bits.fill(mut bits: Bits, data: [u8]) {
+    let take = (64 - bits.left) >> 3
+    if take == 0 { return }
+    if bits.at + 8 <= data.len() {
+        let word = std.bytes.load_u64_le(data, bits.at)
+        if take == 8 {
+            bits.held = word
+            bits.at += 8
+            bits.left = 64
+        } else {
+            bits.held |= (word & ((1u64 << (take * 8)) - 1)) << bits.left
+            bits.at += take
+            bits.left += take * 8
+        }
+        return
+    }
+    let count = std.num.min(data.len() - bits.at, take)
+    if count > 0 {
+        bits.held |= bytes_at(data, bits.at, count) << bits.left
+        bits.at += count
+        bits.left += count * 8
+    }
+}
+
+/// Up to 63 bits.
+@inline
+fn Bits.wide(mut bits: Bits, data: [u8], width: u64) -> u64 fails { Fault } {
+    let value = bits.held
+    let needed = width
+    while needed > bits.left {
+        needed -= bits.left
+        bits.fetch(data)?
+        value |= bits.held << (width - needed)
+    }
+    bits.held >>= needed
+    bits.left -= needed
+    value & ((1u64 << width) - 1)
+}
+
+/// Up to 32 bits.
+@inline
+fn Bits.read(mut bits: Bits, data: [u8], width: u64) -> u32 fails { Fault } { bits.wide(data, width)?.to_u32() }
+
+@inline
+fn Bits.flag(mut bits: Bits, data: [u8]) -> bool fails { Fault } { bits.wide(data, 1)? == 1 }
+
+fn Bits.skip(mut bits: Bits, data: [u8], count: u32) fails { Fault } {
+    let needed = count.to_u64()
+    while needed > bits.left {
+        needed -= bits.left
+        bits.fetch(data)?
+    }
+    // Half at a time: a shift by 64 leaves a number as it is.
+    bits.held = bits.held >> (needed / 2) >> (needed - needed / 2)
+    bits.left -= needed
+}
+
+/// How many bits a number takes.
+@inline
+fn width_of(x: u32) -> u64 { (32 - x.leading_zeros()).to_u64() }
+
+/// The words of a code, found in a fast root table (up to 10 bits) with 6-bit sub-tables for longer words.
+struct Codes {
+    /// Root block (`root_size` entries) followed by 64-entry sub-blocks: a value and its length, or sub-block index and `NEXT`.
+    table: Vec<u32>
+    root_bits: u64
+    sub_bits: u64
+    root_mask: u64
+    sub_mask: u64
+    root_size: u64
+    longest: u64
+}
+priv const NEXT: u32 = 63
+
+/// `words` have the lengths `lengths` and stand for `values`.
+fn Codes.of(words: [u32], lengths: [u8], values: [u32]) -> Codes fails { Fault } {
+    let longest: u64 = 0
+    for length in lengths { longest = std.num.max(longest, length.to_u64()) }
+    let root_bits = std.num.min(std.num.max(longest, 4), 10)
+    let sub_bits: u64 = 6
+    let root_size = 1u64 << root_bits
+    let sub_size = 1u64 << sub_bits
+    let codes = Codes { table: [], root_bits, sub_bits, root_mask: root_size - 1, sub_mask: sub_size - 1, root_size, longest }
+    if words.is_empty() { return codes }
+    codes.table = Vec.filled(root_size, 0u32)
+    let filled: Vec<u64> = [0]
+    for i in 0..words.len() {
+        let word = words[i].to_u64()
+        let length = lengths[i].to_u64()
+        let block: u64 = 0
+        let width = root_bits
+        let size = root_size
+        let base: u64 = 0
+        while length > width {
+            length -= width
+            let slot = base + turned((word >> length) & (size - 1), width)
+            let entry = codes.table[slot]
+            if entry == 0 {
+                filled[block] += 1
+                block = filled.len()
+                codes.table[slot] = (block - 1).to_u32() << 6 | NEXT
+                filled.push(0)
+                for _ in 0..sub_size { codes.table.push(0u32) }
+            } else {
+                if entry & 63 != NEXT { fail incomplete() }
+                block = (entry >> 6).to_u64() + 1
+            }
+            width = sub_bits
+            size = sub_size
+            base = root_size + (block - 1) * sub_size
+        }
+        let spare = width - length
+        let first = (word & ((1u64 << length) - 1)) << spare
+        let entry = values[i] << 6 | lengths[i].to_u32()
+        for prefix in first..first + (1u64 << spare) { codes.table[base + turned(prefix, width)] = entry }
+        filled[block] += 1u64 << spare
+    }
+    if filled[0] != root_size { fail incomplete() }
+    for b in 1..filled.len() { if filled[b] != sub_size { fail incomplete() } }
+    codes
+}
+priv fn incomplete() -> Fault { Fault.Bits("core (io): codebook is incomplete") }
+
+/// The lowest `width` bits in the opposite order.
+@inline
+priv fn turned(bits: u64, width: u64) -> u64 { bits.reverse_bits() >> (64 - width) }
+
+@inline(always)
+fn Bits.bit_pos(bits: Bits) -> u64 { bits.at * 8 - bits.left }
+
+@inline(always)
+fn Bits.set_bit_pos(mut bits: Bits, data: [u8], bit_pos: u64) {
+    let byte_pos = bit_pos >> 3
+    let bit_off = bit_pos & 7
+    if bit_off == 0 {
+        bits.at = byte_pos
+        bits.held = 0
+        bits.left = 0
+    } else {
+        bits.at = byte_pos + 1
+        bits.held = data[byte_pos].to_u64() >> bit_off
+        bits.left = 8 - bit_off
+    }
+}
+
+@inline
+fn Bits.symbol_nonempty(mut bits: Bits, data: [u8], codes: Codes) -> u32 fails { Fault } {
+    if bits.left < codes.longest { bits.fill(data) }
+    let rest = bits.held
+    let entry = codes.table[rest & codes.root_mask]
+    if entry & 63 == NEXT {
+        rest >>= codes.root_bits
+        entry = codes.table[codes.root_size + ((entry >> 6).to_u64() << codes.sub_bits) + (rest & codes.sub_mask)]
+        while entry & 63 == NEXT {
+            rest >>= codes.sub_bits
+            entry = codes.table[codes.root_size + ((entry >> 6).to_u64() << codes.sub_bits) + (rest & codes.sub_mask)]
+        }
+    }
+    let length = (entry & 63).to_u64()
+    if length > bits.left { fail .Bits("unexpected end of bitstream") }
+    bits.held >>= length
+    bits.left -= length
+    entry >> 6
+}
+
+@inline
+fn Bits.symbol(mut bits: Bits, data: [u8], codes: Codes) -> u32 fails { Fault } {
+    if codes.table.is_empty() { fail .Panic }
+    bits.symbol_nonempty(data, codes)?
+}

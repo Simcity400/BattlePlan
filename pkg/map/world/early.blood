@@ -1,0 +1,198 @@
+/// What a load makes beside the readers of its basis, because it needs nothing of them: the shaders of the first picture, the pipelines that are made of nothing else, and the pictures that the ground is
+/// painted with. Behind the basis they held up every part: all pipelines wait for those pictures, the shaders took all threads for a fifth of a second, and the arrows' pipelines the driver for half of one.
+namespace map.world
+
+/// Both ends of it, lent by whoever loads. `hands`: a hand on the card comes here as soon as there is a card, and it is closed when none will come. `paints`: what lies on the card, one lot or none, for the
+/// part that draws with it (`LoadGiven.painted`), and closed once no more comes. `texts`: what the compiler is asked, all of a load at once, for `Ahead.compile`. `read`: the files of the ground's pictures
+/// as they were read, for `Ahead.paint`. The basis waits for neither of the two, only the part that draws with an answer does. `round`: how often the load began anew because a file had changed: what an
+/// earlier round has read counts no more. `is_over`: nobody wants the load any more. `makers`: as `hands`, for `Ahead.make`. `programs`: the shader files whose pipelines that makes.
+pub struct Ahead { pub hands: std.sync.Channel<wgpu.Card>, pub makers: std.sync.Channel<wgpu.Card>, programs: std.sync.Channel<map.view.EarlyPrograms>, paints: std.sync.Channel<Paints>, texts: std.sync.Channel<Vec<shade.Missing>>, read: std.sync.Channel<PaintRead>, round: std.sync.Atomic<u64>, is_over: std.sync.Atomic<bool> }
+pub fn Ahead.new() -> Ahead {
+    Ahead { hands: std.sync.Channel.unbounded<wgpu.Card>(), makers: std.sync.Channel.unbounded<wgpu.Card>(), programs: std.sync.Channel.unbounded<map.view.EarlyPrograms>(), paints: std.sync.Channel.unbounded<Paints>(), texts: std.sync.Channel.unbounded<Vec<shade.Missing>>(), read: std.sync.Channel.unbounded<PaintRead>(), round: std.sync.Atomic.new(0u64), is_over: std.sync.Atomic.new(false) }
+}
+/// Has the compiler answer them, side by side, the longest first; the answers lie in the store. A task of its own beside `Basis.load_ahead`; it returns behind `is_read`.
+pub fn Ahead.compile(ahead: Ahead, shaders: shade.Store) needs { Loading } {
+    loop {
+        let .Ok(texts) = try ahead.texts.recv() else { return }
+        // The store keeps a refusal as well, and the part that draws with it tells it.
+        let _ = std.tasks.par_map_dynamic(texts, 1) { text => !ahead.is_ended() && (try shaders.answer(text.text)) is .Ok(_) }
+    }
+}
+/// Has the driver make the pipelines that need nothing of the basis, for a view of this quality; they lie in `passes` then. `format`: of the picture that is seen, where that is known. A task of its own
+/// beside the two others; it returns behind `is_read`, or when no card will come. It asks the store for the same texts as `compile`, and of two who want one text the second waits for the first.
+pub fn Ahead.make(ahead: Ahead, passes: shade.Passes, shaders: shade.Store, quality: map.ground.Quality, format: Option<wgpu.TextureFormat>, marks: Option<view sys.marks.Marks>) needs { Loading } {
+    let .Ok(hand) = move (try ahead.makers.recv()) else { return }
+    loop {
+        let .Ok(programs) = move (try ahead.programs.recv()) else { break }
+        let from: Option<sys.marks.From> = if marks is .Some(own) { .Some(own.begin()) } else { .None }
+        let count = map.view.make_early(map.ground.Making { card: hand, passes, shaders, quality }, format, programs, ahead)
+        if marks is .Some(own) && from is .Some(begun) { own.end(begun, { => "pipelines beside the basis: $count" }) }
+    }
+    hand.close()
+}
+/// The basis is there, or there is none: no more texts and no more pictures come.
+pub fn Ahead.is_read(ahead: Ahead) {
+    ahead.texts.close()
+    ahead.programs.close()
+    ahead.read.close()
+}
+/// Nobody wants the load any more: what is not begun yet is left. Whoever closes the window waits for no text that nobody has begun with.
+pub fn Ahead.end(ahead: Ahead) { ahead.is_over.store(true, std.sync.Ordering.Release) }
+fn Ahead.is_ended(ahead: Ahead) -> bool { ahead.is_over.load(std.sync.Ordering.Acquire) }
+/// With what nobody has taken.
+pub fn Ahead.close(move ahead: Ahead) needs { wgpu.Gpu } {
+    let Ahead { hands, makers, programs, paints, texts, read, .. } = move ahead
+    texts.release()
+    programs.release()
+    makers.close_drain { move one => one.close() }
+    read.release()
+    hands.close_drain { move one => one.close() }
+    paints.close_drain { move one => one.discard() }
+}
+
+/// Before a load begins anew: the pictures are those of files that have changed meanwhile. What `Ahead.paint` is still working at it, or whoever would draw with it, throws away.
+pub fn Ahead.forget(ahead: Ahead) { let _ = ahead.round.fetch_add(1, std.sync.Ordering.AcqRel) }
+
+/// The shader files that the map always draws with, for a map of this size, and behind them those that only the asks here have read: they are let go with the others.
+struct EarlyShaders { size: map.base.MapSize, effects: Vec<Result<shade.Effect, str>> }
+
+/// The parts whose shaders follow from the settings, or from a file that nothing else has to be read for. The models of the map frame name theirs in their meshes, so the parts ask for those themselves, and
+/// for whatever is missing here.
+priv fn early_asks(given: BasisGiven) -> Vec<ProgramAsk> needs { content.Reading } {
+    let options: view map.layers.run.MapOptions = given.ask.opening.options
+    let graphics = options.graphics
+    let out = map.ground.Ground.asks(options)
+    if graphics.borders { for one in map.lines.Borders.asks() { out.push(one.clone()) } }
+    if graphics.rivers { for one in map.lines.Rivers.asks(options) { out.push(one.clone()) } }
+    for one in map.names.Letters.asks() { out.push(one.clone()) }
+    for one in map.view.Finish.asks() { out.push(one.clone()) }
+    // Whoever draws them says why they can't be read.
+    if (try map.view.Arrows.asks(given.layers)) is .Ok(own) { for one in own { out.push(one.clone()) } }
+    out
+}
+
+/// None where the size of the map can't be told before the basis is read: then it is asked for behind it, and refused there.
+fn early_shaders(given: BasisGiven, ahead: Ahead, shaders: shade.Store) -> Option<EarlyShaders> needs { Loading } {
+    let .Ok(size) = try early_size(given.layers) else { return .None }
+    let effects = read_effects(given.layers, size, given.decode, shaders)
+    let shown = given.layers.presentation()
+    let globals = shader_globals(size, given.decode)
+    let texts: Vec<shade.Missing> = []
+    // Whoever draws the arrows says why their file can't be read.
+    let early = map.view.EarlyPrograms { files: [], arrows: (try map.view.ArrowPasses.read(given.layers)).ok() }
+    let asks = early_asks(given)
+    let named = std.tasks.par_map_dynamic(asks, 1) { ask => early_program(shown, ask, globals, effects, shaders) }
+    let at: u64 = 0
+    for asked in move named {
+        let ask = asks[at].clone()
+        at += 1
+        let .Some((effect, missing)) = asked else { continue }
+        for text in missing { if !texts.any({ own => own.key == text.key }) { texts.push(text.clone()) } }
+        if !std.slice.any(EFFECTS, { file => file == ask.file }) { effects.push(.Ok(effect.clone())) }
+        early.files.push(map.view.EarlyProgram { ask, effect })
+    }
+    texts.sort_by { a, b => std.Ord.cmp(b.weight, a.weight) }
+    let _ = ahead.texts.send(move texts)
+    let _ = ahead.programs.send(move early)
+    .Some(EarlyShaders { size, effects })
+}
+/// The file as the part will ask for it, and what of it the compiler has not answered yet. None where it can't be read, which the part says itself.
+priv fn early_program(shown: content.layers.Layers, ask: ProgramAsk, globals: Vec<str>, effects: [Result<shade.Effect, str>], shaders: shade.Store) -> Option<(shade.Effect, Vec<shade.Missing>)> needs { Loading } {
+    if std.slice.find_index(EFFECTS, { file => file == ask.file }) is .Some(at) {
+        let .Ok(effect) = effects[at] else { return .None }
+        let own = shaders.variant(effect, shown, ask.defines)
+        let missing = shaders.missing(own, ask.techniques)
+        return .Some((own, missing))
+    }
+    let .Ok(own) = move (try shaders.effect(shown, std.bytes.of_str(ask.file), globals, ask.defines)) else { return .None }
+    let missing = shaders.missing(own, ask.techniques)
+    .Some((own, missing))
+}
+/// Of the picture of the terrain, which has to be as large as that of the provinces (`map.base.expect_size`), and is a third of it.
+priv fn early_size(layers: content.layers.Layers) -> map.base.MapSize needs { content.Reading } fails { content.Failure } {
+    let files = content.map.terrain.read_default_map(layers)?
+    let (head, _) = layers.read_prefix(std.bytes.of_str("map/${files.terrain}"), 54)?
+    if head.len() < 54 || head[0] != 'B' || head[1] != 'M' { fail content.Failure.content("map/${files.terrain} is no picture") }
+    let (width, height) = (std.bytes.load_i32_le(head, 18), std.bytes.load_i32_le(head, 22))
+    if width <= 0 || height <= 0 { fail content.Failure.content("map/${files.terrain} has no size") }
+    map.base.MapSize { width: width.to_u32(), height: height.to_u32() }
+}
+
+/// The ground's own pictures as they lie on the card, or why one doesn't: by `Paint`, of one round of the load.
+linear struct Paints { round: u64, own: Vec<Painted> }
+fn Paints.discard(move paints: Paints) needs { wgpu.Gpu } {
+    let Paints { own } = move paints
+    for one in own { if one is .Shown { picture, .. } { picture.release() } }
+}
+/// One of them as its file says it, on its way to the card, or why it can't be read.
+struct PaintRead { round: u64, paint: Paint, file: Result<PaintFile, content.Failure> }
+
+/// Reads their files, each for `Ahead.paint` as soon as it is there. It is one of the readers of the basis, so it can't have a card: it needs none, and a driver that takes its time holds up no reader.
+fn early_paints(given: BasisGiven, ahead: Ahead) needs { content.Reading } {
+    let round = ahead.round.load(std.sync.Ordering.Acquire)
+    let paints = [std.arena.Ordinal.of<Paint>(at) for at in 0..PAINT_FILES]
+    let _ = std.tasks.par_map_dynamic(paints, 1) { paint => !ahead.read.is_closed() && ahead.read.send(PaintRead { round, paint, file: try read_paint(given.layers, given.decode, given.ask.texture_quality, paint) }).is_ok() }
+}
+/// Puts them on the card, as soon as there is one and each as it comes. A task of its own beside `Basis.load_ahead` and `Ahead.compile`; it returns behind `is_read`, or when no card will come. `marks`: where
+/// each lot that it takes is written down, for whoever measures the app.
+pub fn Ahead.paint(ahead: Ahead, marks: Option<view sys.marks.Marks>) needs { wgpu.Gpu, std.tasks.Tasks, sys.process.Native } {
+    if move (try ahead.hands.recv()) is .Ok(hand) {
+        ahead.paint_with(hand, marks)
+        hand.close()
+    }
+    // Without a card nobody takes them from here: what was read already, some hundred MB, goes now and not with the map, and no more is read.
+    ahead.read.close()
+    while move ahead.read.try_recv() is .Ok(_) {}
+    // Whoever waits for them reads his own now.
+    ahead.paints.close()
+}
+priv fn Ahead.paint_with(ahead: Ahead, card: wgpu.Card, marks: Option<view sys.marks.Marks>) needs { wgpu.Gpu, std.tasks.Tasks, sys.process.Native } {
+    let lot = Lot.new(0)
+    loop {
+        let .Ok(first) = move (try ahead.read.recv()) else { break }
+        let from: Option<sys.marks.From> = if marks is .Some(own) { .Some(own.begin()) } else { .None }
+        // A callback takes nothing out of what it is lent, so what has come lies in a channel.
+        let (waiting, painted) = (std.sync.Channel.unbounded<PaintRead>(), std.sync.Channel.unbounded<(u64, Paint, Painted)>())
+        let _ = waiting.send(first)
+        while move ahead.read.try_recv() is .Ok(more) { let _ = waiting.send(more) }
+        let count = waiting.len()
+        std.tasks.parallel_for(count) { _ =>
+            if move waiting.try_recv() is .Ok(one) {
+                let PaintRead { round, paint, file } = move one
+                let _ = painted.send((round, paint, if ahead.is_ended() { .Unread(content.Failure.invalid("nobody wants the map any more")) } else { placed_or_why(card, 0, paint, move file) }))
+            }
+        }
+        while move painted.try_recv() is .Ok((round, paint, own)) { lot.take(round, paint, move own) }
+        waiting.release()
+        painted.release()
+        if marks is .Some(own) && from is .Some(begun) { own.end(begun, { => "pictures of the ground on the card: $count" }) }
+        if lot.is_whole() { match move ahead.paints.send(lot.taken()) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.discard() } }
+    }
+    lot.taken().discard()
+}
+/// What lies on the card of one round, until all of it does.
+struct Lot { round: u64, own: Vec<Option<Painted>> }
+fn Lot.new(round: u64) -> Lot { Lot { round, own: Vec.filled(PAINT_FILES, .None) } }
+fn Lot.take(mut lot: Lot, round: u64, paint: Paint, move painted: Painted) needs { wgpu.Gpu } {
+    if round < lot.round { return Paints { round, own: [painted] }.discard() }
+    if round > lot.round {
+        lot.taken().discard()
+        lot.round = round
+    }
+    lot.own[std.arena.Ordinal.index(paint)] = .Some(painted)
+}
+fn Lot.is_whole(lot: Lot) -> bool { lot.own.all({ one => one is .Some(_) }) }
+/// All that it holds, by `Paint` when it is whole. It is empty afterwards.
+fn Lot.taken(mut lot: Lot) -> Paints {
+    let own: Vec<Painted> = []
+    for one in move std.mem.replace(mut lot.own, Vec.filled(PAINT_FILES, .None)) { if one is .Some(there) { own.push(there) } }
+    Paints { round: lot.round, own }
+}
+/// Those that this load has read, once all of them lie on the card. None: there are none, and whoever draws with them reads them himself.
+fn Ahead.painted(ahead: Ahead) -> Option<Paints> needs { wgpu.Gpu } {
+    loop {
+        let .Ok(lot) = move (try ahead.paints.recv()) else { return .None }
+        if lot.round == ahead.round.load(std.sync.Ordering.Acquire) { return .Some(move lot) }
+        lot.discard()
+    }
+}

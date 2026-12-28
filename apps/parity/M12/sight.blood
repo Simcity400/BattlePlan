@@ -1,0 +1,59 @@
+/// How far lines of sight stay above made-up ground, and how icons look at a distance, for the lines of reference/sight.rs.
+namespace parity_m12
+
+priv fn height_at(kind: u64, x: u64, y: u64) -> u8 {
+    let own: u64 = match kind {
+        0 => (((x * 73856093) ^ (y * 19349663)) >> 11) & 255
+        1 => if x % 17 < 2 || y % 23 < 2 { 230 } else { 95 + x % 5 }
+        2 => (x * x + 3 * y * y) / 97 % 160 + 80
+        _ => if (x * 7 + y * 13) % 101 == 0 { 255 } else { 100 }
+    }
+    own.to_u8()
+}
+
+fn sight(lines: Vec<str>, mut out: Vec<str>) {
+    let at: u64 = 0
+    while at < lines.len() {
+        let words = Words.of(lines[at])
+        let what = words.text()
+        let end = at + 1
+        if what == "look" {
+            let (distance, cutoff, range) = (words.f(), words.f(), words.f())
+            let (scale, alpha) = map.gui.sprites.distance_look(distance, cutoff, range)
+            let line = Line.new("look")
+            line.f([distance, cutoff, range])
+            line.raw("=")
+            line.f([scale, alpha])
+            out.push(line.done())
+        } else if what == "field" {
+            while end < lines.len() && std.text.starts_with(lines[end], "ray ") { end += 1 }
+            rays(lines.view_of()[at..end], mut out)
+        }
+        at = end
+    }
+}
+
+priv fn rays(lines: [str], mut out: Vec<str>) {
+    let first = Words.of(lines[0])
+    let _ = first.next()
+    let (kind, width, rows) = (first.u(), first.u(), first.u())
+    out.push(lines[0].clone())
+    let values: Vec<u8> = Vec.from_fn(width * rows) { at => height_at(kind, at % width, at / width) }
+    let field = map.base.HeightField { width: width.to_u32(), height: rows.to_u32(), values }
+    let sight = map.gui.sprites.TerrainSight.new(field)
+    let ground = map.gui.sprites.Ground { field, sight }
+    for text in lines[1..] {
+        let words = Words.of(text)
+        let _ = words.next()
+        let eye: [f32; 3] = [words.f(), words.f(), words.f()]
+        let target: [f32; 3] = [words.f(), words.f(), words.f()]
+        let (skip, band, distance) = (words.f(), words.f(), words.f())
+        let line = Line.new("ray")
+        line.f(eye)
+        line.f(target)
+        line.f([skip, band, distance])
+        line.raw("=")
+        line.f([sight.clearance(field, eye, target, skip, band), map.gui.sprites.sight_alpha(ground, eye, target, distance)])
+        out.push(line.done())
+    }
+}

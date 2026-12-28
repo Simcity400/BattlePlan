@@ -1,0 +1,19 @@
+{
+ "about": "When the game's ships can't be read the page says so and offers to try again and the folders in Settings. No Rust test asks this. Without a recording the made-up game has no tables of its executable, so its ships can't be read",
+ "from": [],
+ "stack": "navy",
+ "steps": [
+  {"check": [
+    "still = [2, 'settle', 2, 'settle', 2]",
+    "pressed = lambda label: [{'press': label}, still]",
+    "labels = lambda seen: [line for each in seen.accessibility for line in (each.label, each.value) if isinstance(line, str)]"]},
+  {"fresh": "page"},
+  {"play": ["settle", 2, {"press": "Naval Simulator"}, {"until": {"label": "Open Folder Settings", "frames": 6000}}, "$(still)", {"snapshot": "unread"}, "$(pressed('Open Folder Settings'))"],
+   "with": ["--game", "$(game)", "--user", "$(user)"], "size": "1600x1000", "points": true,
+   "so": [
+    "'panicked at' not in err",
+    "any(['The Game’s Ships Could Not Be Read' in line for line in labels(unread)])",
+    "on(unread, 'Try Again') and not on(unread, 'Share')",
+    "it.app.location == {'Settings': 'Folders'}"]}
+ ]
+}

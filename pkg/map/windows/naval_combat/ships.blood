@@ -1,0 +1,180 @@
+/// What the window says of single ships and of those that stand for one entry. The rows of a recording fill these values here, the report of a simulated battle fills them in
+/// `map.windows.simulated`. Fixed numbers are the game's, in 1/100,000.
+namespace map.windows.naval_combat
+
+/// A ship or a convoy as the hover of its entry tells of it.
+///
+/// ```blood
+/// let hood = Member {
+///     tag: "ENG", name: "HMS Hood", kind: "Battlecruiser", state: 2, gone: false, strength: 54_000, organisation: 80_000, arrival_hours: 0, escape: "", sunk_by: ""
+///     criticals: 1, received: [0, 1_200_000, 0, 0, 0], evacuation: "", shot_down: []
+/// }
+/// ```
+@derive(Eq)
+pub struct Member {
+    /// The country, or its flag, that stands before the name.
+    pub tag: str
+    pub name: str
+    /// Its type in the game's words.
+    pub kind: str
+    /// The game's number: 0 not begun, 1 waiting, 2 fighting, 4 on its way, 8 fleeing, 16 got away, 32 sunk. Any other refuses the text.
+    pub state: u32
+    /// Sunk, and nothing of it is left: the text is then only its name and who sank it.
+    pub gone: bool
+    pub strength: i64
+    pub organisation: i64
+    /// The hours until it arrives, told in state 4.
+    pub arrival_hours: i32
+    /// What `escape_lines` says of a ship that flees, otherwise nothing.
+    pub escape: str
+    pub sunk_by: str
+    pub criticals: i32
+    /// The damage it took from light guns, heavy guns, torpedoes, depth charges and planes.
+    pub received: [i64; 5]
+    /// What became of the planes of a sunken carrier, with the line end before it, or nothing.
+    pub evacuation: str
+    /// The planes it shot down, in as many lists as the game keeps: how many, and of which kind.
+    pub shot_down: Vec<Vec<(i32, str)>>
+}
+
+/// The text of one ship: flag, name and type, state, strength, organisation, hits and what it shot down.
+pub fn member_text(words: map.windows.land_combat.texts.Wording, member: Member) -> str fails { content.Refused } {
+    let title = words.say("SHIP_AND_TYPE", [("SHIP", .Text(member.name.clone())), ("TYPE", .Text(member.kind.clone()))])?
+    let flag = map.windows.land_combat.host.flag_in_text(member.tag)
+    let state = state_key(member)?
+    let text = if member.gone { "$flag \u{11}G$title\u{11}!\n${sinking(words, member)?}" } else { afloat(words, member, title, flag, state)? }
+    text.push(hits_text(words, member)?)
+    text.push(member.evacuation)
+    for planes in member.shot_down {
+        if planes.is_empty() { continue }
+        text.push(words.say("NAVAL_COMBAT_AIRWING_TOOLTIP_SHOT_DOWN", [])?)
+        for one in planes { text.push(words.say("NAVAL_COMBAT_AIRWING_TOOLTIP_SHOT_DOWN_ENTRY", [("NUM", .Int32(one.0)), ("MOD", .Text(one.1.clone()))])?) }
+    }
+    text
+}
+priv fn state_key(member: Member) -> str fails { content.Refused } {
+    match member.state {
+        0 => "FEX_STATE_UNINITIALIZED"
+        1 => "FEX_STATE_WAITING"
+        2 => "FEX_STATE_FIGHTING"
+        4 => "FEX_STATE_ON_THE_WAY"
+        8 => "FEX_STATE_ESCAPING"
+        16 => "FEX_STATE_RUN_AWAY"
+        32 => "FEX_STATE_SUNK"
+        _ => fail content.Refused { why: "${member.name} has unsupported state ${member.state}" }
+    }
+}
+priv fn sinking(words: map.windows.land_combat.texts.Wording, member: Member) -> str fails { content.Refused } {
+    if member.sunk_by.is_empty() { words.say("FEX_STATE_SUNK", [])? } else { words.say("SHIP_SUNK_BY", [("NAME", .Text(member.sunk_by.clone()))])? }
+}
+/// The part that only a ship has of which something is left.
+priv fn afloat(words: map.windows.land_combat.texts.Wording, member: Member, title: str, flag: str, state: str) -> str fails { content.Refused } {
+    let status = words.say(state, [])?
+    let text = words.say("NAVAL_COMBAT_SHIP_TOOLTIP", [("FLAG", .Text(flag.clone())), ("NAME", .Text(title.clone())), ("STATUS", .Text(status))])?
+    let strength = words.say("NAVAL_COMBAT_SHIP_STRENGTH", [("STR", .Fixed5(member.strength))])?
+    let colour = if member.strength < 33_001 { "R" } else if member.strength < 66_001 { "Y" } else { "W" }
+    text.push("\u{11}$colour$strength\u{11}!")
+    text.push(words.say("NAVAL_COMBAT_SHIP_ORGANIZATION_FACTOR", [("ORG", .Fixed5(member.organisation))])?)
+    if member.state == 4 { text.push(words.say("NAVAL_COMBAT_HOURS_TO_ARRIVE", [("NUM", .Int32(member.arrival_hours))])?) }
+    text.push(member.escape)
+    text
+}
+priv const RECEIVED_KEYS: [str; 5] = ["damage_dealt_light_guns", "damage_dealt_heavy_guns", "damage_dealt_torpedoes", "damage_dealt_depth_charges", "damage_dealt_air"]
+/// The critical hits and the damage that it took.
+priv fn hits_text(words: map.windows.land_combat.texts.Wording, member: Member) -> str fails { content.Refused } {
+    let text = ""
+    if member.criticals > 0 { text.push("\n${words.say("NAVAL_COMBAT_RECEIVED_CRITICALS", [("NUM", .Int32(member.criticals))])?}") }
+    let total = 0i64
+    for damage in member.received { total = total.wrapping_add(damage) }
+    if total <= 0 { return text }
+    text.push(words.say("total_damage_received", [("NUM", .Fixed5(total))])?)
+    for at in 0u64..5 {
+        let damage = member.received[at]
+        if damage <= 0 { continue }
+        let share = if damage == std.i64.MAX { EXCEPTIONAL } else { damage.wrapping_mul(ONE) / total }
+        text.push(words.say(RECEIVED_KEYS[at], [("NUM", .Fixed5(damage)), ("RATIO", .Fixed5(share))])?)
+    }
+    text
+}
+
+/// Everything that kept a text from being told, each reason for itself: the report counts them one by one.
+@derive(Eq)
+pub struct Unsaid { pub reasons: Vec<str> }
+
+/// The hover of an entry: its ships one below the other with a line between. `hidden` are submarines that the enemy does not see.
+/// One ship that cannot be told refuses them all, with the reasons of every one.
+///
+/// ```blood
+/// let told = [try member_text(words, ship) for ship in ships]
+/// let text = group_text(words, false, told)?
+/// ```
+pub fn group_text(words: map.windows.land_combat.texts.Wording, hidden: bool, members: [Result<str, content.Refused>]) -> str fails { Unsaid } {
+    let text = ""
+    if hidden {
+        match move (try words.say("NAVAL_COMBAT_HIDDEN_SUBS", [])) {
+            .Ok(heading) => text = heading
+            .Err(refusal) => fail Unsaid { reasons: [refusal.why] }
+        }
+    }
+    let reasons: Vec<str> = []
+    for at in 0..members.len() {
+        match members[at] {
+            .Ok(member) => {
+                if at != 0 {
+                    if !ends_a_line(text) { text.push("\n") }
+                    match move (try words.say("SEPARATION_LINE", [])) {
+                        .Ok(line) => text.push(line)
+                        .Err(refusal) => reasons.push(refusal.why)
+                    }
+                }
+                text.push(member)
+                text.push("\n")
+            }
+            .Err(refusal) => reasons.push(refusal.why.clone())
+        }
+    }
+    if !reasons.is_empty() { fail Unsaid { reasons } }
+    text
+}
+/// Whether a line end stands last, or only blanks behind one.
+priv fn ends_a_line(text: str) -> bool {
+    let end = text.len()
+    while end > 0 && text.byte(end - 1) == ' ' { end -= 1 }
+    end > 0 && text.byte(end - 1) == '\n'
+}
+
+/// What the chance to get away is made of (Rust: `naval_escape::Parts`).
+@derive(Copy, Eq)
+pub struct EscapeParts {
+    pub base: i64
+    pub duration: i64
+    pub ship_speed: i64
+    /// What being a submarine gives, seen or not.
+    pub detection: i64
+    /// All of them with the modifiers, never below 0.
+    pub total: i64
+}
+/// How far a ship has got away, and why it goes as fast as it does. `modifiers` are finished lines with a line end each, `submarine` says whether that submarine is hidden; none is for another ship.
+/// The text begins with a line end.
+///
+/// ```blood
+/// let parts = EscapeParts { base: 5_000, duration: 1_200, ship_speed: 30_000, detection: 0, total: 36_200 }
+/// let escape = escape_lines(words, 42_000, parts, screening_line(words, 10_000)?, .None)?
+/// ```
+pub fn escape_lines(words: map.windows.land_combat.texts.Wording, progress: i64, parts: EscapeParts, modifiers: str, submarine: Option<bool>) -> str fails { content.Refused } {
+    let text = "\n"
+    text.push("${words.say("ESCAPE_PROGRESS", [("NUM", .Fixed5(progress))])?}\n")
+    text.push("${words.say("CHANCE_TO_ESCAPE", [("NUM", .Fixed5(parts.total))])?}\n")
+    if parts.base != 0 { text.push(escape_line(words, "BASE_ESCAPE_SPEED", parts.base)?) }
+    if parts.duration != 0 { text.push(escape_line(words, "ESCAPE_SPEED_COMBAT_DURATION", parts.duration)?) }
+    text.push(modifiers)
+    if parts.ship_speed != 0 {
+        end_line(mut text)
+        text.push(escape_line(words, "ESCAPE_SPEED_FROM_SHIP_SPEED", parts.ship_speed)?)
+    }
+    if submarine is .Some(hidden) { text.push(escape_line(words, if hidden { "HIDDEN_SUBS_ESCAPE_BONUS" } else { "SUBS_ESCAPE_BONUS" }, parts.detection)?) }
+    text
+}
+priv fn escape_line(words: map.windows.land_combat.texts.Wording, key: str, value: i64) -> str fails { content.Refused } { "  ${words.say(key, [("NUM", .Fixed5(value))])?}\n" }
+/// What the ships in front give to a value, as a line of its own. 0 gives none.
+pub fn screening_line(words: map.windows.land_combat.texts.Wording, value: i64) -> str fails { content.Refused } { if value == 0 { "" } else { escape_line(words, "SCREENING_VALUE", value)? } }

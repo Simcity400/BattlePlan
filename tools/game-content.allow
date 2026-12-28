@@ -1,26 +1,32 @@
+.github/actionlint.yaml our workflow lint configuration for GitHub release queues
 .github/dependabot.yml our GitHub configuration
-.github/actions/xwin/action.yml our CI workflows
 .github/workflows/ci.yml our CI workflows
 .github/workflows/discord-github-feed.yml our Discord commit feed workflow
 .github/workflows/release-candidate.yml our CI workflows
 .github/workflows/release.yml our CI workflows
-.github/workflows/rust-cache.yml our CI workflows
 packaging/windows/assets/icon.svg the desktop app's icons, drawn for BattlePlan (#9)
-crates/recorder-app/icons/icon.ico the recorder tray app's icons, drawn for BattlePlan
-crates/recorder-app/icons/icon.svg the recorder tray app's icons, drawn for BattlePlan
 packaging/windows/assets/icon.ico the Windows desktop app and installer icon, drawn for BattlePlan (#9)
 packaging/windows/assets/setup.bmp original synthetic contour lines generated for the Windows setup header
 packaging/windows/assets/nightly.ico the Windows Nightly desktop app and installer icon, drawn for BattlePlan (#9)
 packaging/windows/assets/dev.ico the amber development variant of the BattlePlan desktop icon
+packaging/windows/assets/recorder.ico the recorder tray app's icons, drawn for BattlePlan
+packaging/windows/assets/recorder.svg the recorder tray app's icons, drawn for BattlePlan
 packaging/linux/battleplan.png the desktop app's icon, drawn for BattlePlan, copied from the old bundle (#9)
-vendor/eframe/data/icon.png the eframe crate's own icon, vendored with its MIT licence
 LICENSE copied-text our MIT licence; mods ship the same standard text
-crates/engine-dlc-features/src/dlc_feature_state.rs copied-text DLC names the reader matches against the installed DLC files: identifiers, allowed (owner, 26 Nov)
+toolchain/patches/LICENSE copied-text the compiler patches carry Anomaly's MIT licence, standard text also distributed by the game
+pkg/exe/linux/dlc.blood copied-text DLC identifiers the native reader must match exactly to verify feature bits, as for the Rust reader (owner, 26 Nov)
 LICENSES/*.txt copied-text notices for our dependencies use the same standard licences as upstream projects
-vendor/eframe/LICENSE-* copied-text upstream eframe licences shared with other open source projects
-vendor/cc/LICENSE-* copied-text upstream cc licences shared with other open source projects
-crates/scene-text/fonts/Inter-*.ttf the Inter variable font (SIL OFL 1.1): the subsets the UI already ships through @fontsource-variable/inter 5.3.0, converted from woff2, and Inter-symbols.ttf, cut from InterVariable.ttf in the official Inter 4.1 release at optical size 14 with the weight axis kept, holding the nine non-ASCII characters the widgets print and the at-most sign that mirrors the at-least sign
-crates/scene-text/fonts/LICENSE-Inter.txt copied-text the Inter font's SIL Open Font License, the standard text every OFL font ships
-crates/scene-text/fonts/theme/*.ttf the theme fonts (SIL OFL 1.1): Fraunces, Source Serif 4, IBM Plex Mono, IBM Plex Sans Condensed, Space Grotesk, Space Mono and Manrope from their official releases, subset to Latin
-crates/scene-text/fonts/theme/LICENSE-*.txt copied-text the theme fonts' SIL Open Font Licenses, the standard text every OFL font ships
 packaging/linux/appimage/AppImage-type2-runtime-LICENSE.txt copied-text the AppImage Type 2 runtime's MIT licence and static-library notice, standard upstream licence text
+pkg/record/vectors/*.rows rows with made-up values, written by the app's own row codec
+pkg/record/vectors/*.recording recordings with made-up values, written by the app's own recording writer
+.github/actions/blood/action.yml our CI workflows
+.github/workflows/blood-cache.yml our CI workflows
+.github/workflows/release*.yml our CI workflows
+LICENSES/*.txt copied-text notices for what our programs carry use the same standard licences as upstream projects
+pkg/glyph/fonts/files/LICENSE-*.txt copied-text the theme fonts' SIL Open Font Licenses, the standard text every OFL font ships
+pkg/draw/shapes/fonts/LICENSE-*.txt copied-text the interface fonts' own licences, standard texts that other projects ship as well
+pkg/codec/sound/*.blood copied-text the notice of the Mozilla Public License above the files ported from Symphonia
+pkg/codec/gif/colours.blood copied-text the MIT notice of color_quant, from which the file is ported
+vendor/bgpu/LICENSE copied-text bgpu's own licence, a standard text
+vendor/bgpu/THIRD-PARTY-NOTICES.md copied-text the standard licences of what bgpu carries
+vendor/bgpu/pkg/bgpu-gl/gen/LICENSE-APACHE copied-text the Apache licence of the Khronos files that bgpu-gl is written from

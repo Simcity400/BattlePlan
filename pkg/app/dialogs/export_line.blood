@@ -1,0 +1,357 @@
+/// The line below the preview: A1's line of time with the ends of the film as grips, the stretches in which the camera follows a front and the hours that have a framing. It plays the
+/// preview, and what is pulled on it is the hour of the very turn.
+namespace app.dialogs
+
+const PREVIEW_DATE: str = "Preview Date"
+const START: str = "Start"
+const END: str = "End"
+
+/// `line` holds one line, or none before the dialog was shown; `made_of` is what it was made of. `trim`: the end of the film that is pulled, and the hour that it is at. `stepped`: what the
+/// keyboard has asked for in this turn, so that two steps in one turn are two. `was`: the hour of the last turn.
+struct LineHeld {
+    line: Vec<app.bars.Line> = []
+    made_of: draw.marks.Stamp
+    now: app.bars.Playhead
+    zoom: app.bars.Zoom
+    hold: app.bars.LineHold
+    ruler: app.bars.Ruler
+    look: app.bars.LineLook = app.bars.LineLook {}
+    box: draw.marks.Rect = draw.marks.Rect {}
+    trim: Option<(bool, i32)> = .None
+    stepped: Option<(draw.marks.Key, i32)> = .None
+    was: Option<i32> = .None
+    span: f64 = 0.0
+    span_text: str = ""
+    plays_since: Option<f64> = .None
+    has_just_begun: bool = false
+    is_easing: bool = false
+}
+fn LineHeld.new() -> LineHeld {
+    LineHeld { made_of: draw.marks.Stamp { bits: 0 }, now: app.bars.Playhead { position: 0.0, drawn: 0.0, is_on: false }, zoom: app.bars.Zoom.new(), hold: app.bars.LineHold.new(), ruler: app.bars.Ruler.new() }
+}
+fn line_key() -> draw.marks.Key { export_key("line") }
+fn line_keys() -> app.bars.LineKeys { app.bars.LineKeys { line: line_key().child("track"), knob: line_key().child("date") } }
+/// The calendar that hangs on the date of the playhead.
+fn preview_date_key() -> draw.marks.Key { export_key("preview date") }
+
+/// The hours that the preview can go to: those of the film, or for a picture all of them.
+priv fn within_of(job: settings.export.Job) -> (i32, i32) { if job.config.output.is_moving() { (job.config.from, job.config.to) } else { (job.extent.first, job.extent.last) } }
+/// The hours that one end of the film can go to.
+priv fn range_of(job: settings.export.Job, is_end: bool) -> (i32, i32) { if is_end { (job.config.from.saturating_add(1), job.extent.last) } else { (job.extent.first, job.config.to.saturating_sub(1)) } }
+priv fn has_grips(job: settings.export.Job) -> bool { job.config.output.is_moving() && job.extent.first < job.extent.last }
+priv fn LineHeld.end_at(e: LineHeld, job: settings.export.Job, is_end: bool) -> i32 {
+    if e.trim is .Some(own) && own.0 == is_end { return own.1 }
+    if is_end { job.config.to } else { job.config.from }
+}
+fn LineHeld.geometry(e: LineHeld, c: draw.style.ChromeStyle) -> app.bars.Geometry { app.bars.Geometry.of(e.box, e.line[0], e.zoom.view(e.line[0]), e.now.drawn, c) }
+
+/// Takes over the job of this turn: another history or another camera makes another line, another hour moves nothing but the playhead.
+fn LineHeld.show(mut e: LineHeld, fm: Form, look: app.bars.Look, now: f64, dt: f32, is_new: bool) needs { sys.maths.C64 } {
+    let c = look.c()
+    let job = fm.job
+    // An export that runs has no line, and nothing plays on it: else the window would be drawn without a pause until it is done.
+    if !fm.is_set_up() { e.plays_since = .None }
+    let is_scripted = job.shows_map() && job.framed.camera.mode is .Scripted
+    let d = draw.marks.Digest.new()
+    for number in [job.branch, job.extent.first.to_u32().to_u64(), job.extent.last.to_u32().to_u64()] { d.u64(number) }
+    for gap in fm.film.bounds.gaps { d.u32(gap.first.to_u32()); d.u32(gap.last.to_u32()) }
+    d.u64(fm.film.bounds.loads.len())
+    for load in fm.film.bounds.loads { d.u32(load.to_u32()) }
+    for band in fm.film.bands { d.u32(band.first.to_u32()); d.u32(band.last.to_u32()); d.u8(if band.kind is .Front { 1 } else { 2 }) }
+    if is_scripted { for framing in job.framed.camera.framings { d.u32(framing.hour.to_u32()) } }
+    let stamp = d.stamp()
+    if e.line.is_empty() || stamp != e.made_of {
+        let hours = app.bars.Hours.of(job.extent)
+        let bands = [app.bars.Band { first: band.first.to_f64(), last: band.last.to_f64(), colour: if band.kind is .Front { c.primary_band } else { c.warning_ink } } for band in fm.film.bands]
+        let framings: Vec<f64> = if is_scripted { [framing.hour.to_f64() for framing in job.framed.camera.framings] } else { [] }
+        e.line = [app.bars.Line {
+            key: draw.marks.Key.of(("export timeline", job.branch, job.extent.first, job.extent.last)), hours, gaps: app.bars.gaps_of(fm.film.bounds.gaps, hours), loads: app.bars.loads_of(fm.film.bounds.loads), bands, framings,
+            says_hour: true,
+        }]
+        e.made_of = stamp
+    }
+    let hour = job.preview_hour()
+    let at = hour.to_f64()
+    let trim: Option<(f64, f64)> = if job.config.output.is_moving() { .Some((e.end_at(job, false).to_f64(), e.end_at(job, true).to_f64())) } else { .None }
+    e.now = app.bars.Playhead { position: at, drawn: at, is_on: job.extent.last > job.extent.first, is_playing: e.plays_since.is_some(), trim }
+    if is_new { e.zoom = app.bars.Zoom.new() } else if e.was != .Some(hour) { e.zoom.reveal(e.line[0], at, c) }
+    e.was = .Some(hour)
+    e.stepped = .None
+    e.is_easing = e.zoom.ease(e.line[0], e.now, dt.to_f64(), look.is_reduced, c)
+    let span = e.zoom.view(e.line[0]).span()
+    if span != e.span || e.span_text.is_empty() {
+        e.span = span
+        e.span_text = value.date.span_label(span)
+    }
+}
+/// Where the dialog has its line in this turn.
+fn LineHeld.place(mut e: LineHeld, s: app.menus.Surfaces, look: app.bars.Look) { e.box = s.place_of(DialogSurface.Export.key(), line_key()) ?? draw.marks.Rect {} }
+
+/// The row in the dialog: play, the line, and the two buttons that show more or less of it with how much that is between them.
+fn ExportHeld.line_row(mut e: ExportHeld, mut m: app.menus.Menu, fm: Form, width: f32) needs { draw.text.Measure } {
+    let c = m.kit.c.clone()
+    let plays = e.line.plays_since.is_some()
+    m.boxed(ui.flex.Style { width: .Px(width), height: .Px(c.line_height), ..ui.flex.row(c.menu_item_gap) }) { mut m =>
+        if fm.job.config.output.is_moving() { e.acts.on(m.icon_button(export_key("play"), app.menus.IconButton { icon: if plays { .Pause } else { .Play }, label: if plays { app.bars.PAUSE } else { app.bars.PLAY }, is_pressed: .Some(plays) }), .Play) }
+        // The places of the line lie in this box, and come after it for the keyboard.
+        let hit = app.menus.Hit { said: ui.spoken.holder(.GenericContainer, ""), sense: ui.route.Sense.HOVER }
+        let _ = m.hit(line_key(), hit, app.menus.grow(ui.flex.Style { align: .Stretch, ..ui.flex.high(c.line_height) }), { mut m => m.add(ALL_OF_IT, .Own(draw.marks.Stamp { bits: 1 })) })
+        let size = draw.controls.zoom_size(c)
+        m.boxed(ui.flex.Style { align: .Middle, ..ui.flex.column(0.0) }) { mut m =>
+            e.acts.on(m.icon_button(export_key("zoom in"), app.menus.IconButton { icon: .ZoomIn, label: app.bars.ZOOM_IN, size: .Some(size) }), .Zoom(true))
+            m.boxed(ui.flex.Style { min_width: .Px(c.line_zoom_label_min_width), justify: .Middle, ..ui.flex.row(0.0) }, { mut m => m.text(e.line.span_text, c.side_tally_font, c.overlay_quiet_ink) })
+            e.acts.on(m.icon_button(export_key("zoom out"), app.menus.IconButton { icon: .ZoomOut, label: app.bars.ZOOM_OUT, size: .Some(size) }), .Zoom(false))
+        }
+    }
+}
+fn LineHeld.step_zoom(mut e: LineHeld, is_in: bool, c: draw.style.ChromeStyle) { if !e.line.is_empty() { e.zoom.step(e.line[0], e.now, if is_in { c.line_zoom_in_ratio.to_f64() } else { c.line_zoom_out_ratio.to_f64() }, .None, c) } }
+
+// Playing.
+
+fn LineHeld.stop(mut e: LineHeld) {
+    e.plays_since = .None
+    e.has_just_begun = false
+    e.is_easing = false
+}
+/// From the beginning when it stands at the end.
+fn LineHeld.toggle_play(mut e: LineHeld, fm: Form, mut wishes: Vec<app.bars.Wish>) {
+    if e.plays_since.is_some() {
+        e.plays_since = .None
+        return
+    }
+    e.has_just_begun = true
+    if fm.job.preview_hour() >= fm.job.config.to { wishes.push(.SeekExport(fm.job.config.from)) }
+}
+/// Goes on as many hours as the film does in the time since the last picture, once that is there. It ends with the film.
+fn LineHeld.play(mut e: LineHeld, fm: Form, now: f64, mut wishes: Vec<app.bars.Wish>) {
+    if e.has_just_begun {
+        e.has_just_begun = false
+        e.plays_since = .Some(now)
+        return
+    }
+    let since = e.plays_since ?? return
+    let hour = fm.job.preview_hour()
+    if !fm.job.config.output.is_moving() || hour >= fm.job.config.to {
+        e.plays_since = .None
+        return
+    }
+    let is_ready = if fm.app.export().configuring() is .Some(held) { held.preview is .Shown } else { false }
+    if !is_ready { return }
+    let step = ((now - since) * fm.job.config.hours_per_second).round().max(1.0).to_i32()
+    wishes.push(.SeekExport(std.num.min(hour.saturating_add(step), fm.job.config.to)))
+    e.plays_since = .Some(now)
+}
+
+// The pointer and the keyboard.
+
+/// The layer of the dialog has these places, after that of the box they lie in.
+fn LineHeld.put_places(e: LineHeld, fm: Form, look: app.bars.Look, mut places: Vec<ui.route.Place>) {
+    if e.line.is_empty() || e.box.is_empty() { return }
+    e.hold.put_places(e.line[0], e.now, e.geometry(look.c()), line_keys(), look.c(), mut places)
+}
+/// The hour that a place on the line stands for: a framing or a loaded save that is close to it, else the hour itself.
+fn LineHeld.near(e: LineHeld, target: f64, g: app.bars.Geometry, c: draw.style.ChromeStyle) -> f64 {
+    let x = g.x_of(target)
+    for hour in e.line[0].framings { if (g.x_of(hour) - x).abs() <= c.line_load_dot_size * c.export_snap_ratio { return hour } }
+    for load in e.line[0].loads { if (g.x_of(load.hour) - x).abs() <= c.line_load_dot_size { return load.hour } }
+    target
+}
+fn LineHeld.hear(mut e: LineHeld, one: ui.route.Told, mut s: app.menus.Surfaces, fm: Form, look: app.bars.Look, now: f64, mut wishes: Vec<app.bars.Wish>) needs { sys.maths.C64 } {
+    if e.line.is_empty() || e.box.is_empty() { return }
+    // A wheel over a menu above the dialog is that menu's.
+    if one is .Wheel { layer, .. } && layer != .Some(DialogSurface.Export.key()) { return }
+    let c = look.c()
+    let keys = line_keys()
+    let job = fm.job
+    let hour = job.preview_hour()
+    let (low, high) = within_of(job)
+    match one {
+        .Clicked { key, .. } => if key == keys.knob {
+            if s.is_open(preview_date_key()) { s.close(preview_date_key()) } else { s.open_calendar(preview_date_key(), keys.knob, .Some(DialogSurface.Export.key()), .One(.Some(hour)), date_bounds(fm)) }
+        }
+        .Focused { to, .. } => for is_end in [false, true] { if to == .Some(keys.grip(is_end)) { e.zoom.reveal(e.line[0], e.end_at(job, is_end).to_f64(), c) } }
+        .Key { to, key, .. } => if to is .Some(place) { e.press(place, key, fm, c, mut wishes) }
+        _ => {}
+    }
+    let g = e.geometry(c)
+    let pulled = e.hold.hear(one, e.line[0], e.now, g, keys, mut e.zoom, c)
+    if one is .DragBegan { key, .. } && !(pulled is .Nothing) { wishes.push(.Focus(.Some(key))) }
+    let is_lost = if one is .DragEnded { is_lost, .. } { is_lost } else { false }
+    let target: Option<f64> = match pulled {
+        .Began(at) => .Some(at)
+        .Moved(at) => .Some(at)
+        .Ended(at) => .Some(at)
+        _ => .None
+    }
+    if target is .Some(at) {
+        let to = std.num.max(low, std.num.min(e.near(at, g, c).floor().to_i32(), high))
+        if to != hour { wishes.push(.SeekExport(to)) }
+    }
+    match pulled {
+        .Trimming { is_end, hour } => {
+            let (first, last) = range_of(job, is_end)
+            let to = std.num.max(first, std.num.min(hour, last))
+            e.trim = .Some((is_end, to))
+            e.zoom.reveal(e.line[0], to.to_f64(), c)
+        }
+        .Trimmed { is_end, .. } => {
+            // What was seen last counts, as nothing was said about it since.
+            if e.trim is .Some(own) { set_end(is_end, own.1, fm, mut wishes) }
+            e.trim = .None
+        }
+        _ => {}
+    }
+    if is_lost { e.trim = .None }
+}
+priv fn set_end(is_end: bool, hour: i32, fm: Form, mut wishes: Vec<app.bars.Wish>) { edit(fm, if is_end { settings.export.ExportConfig { to: hour, ..fm.job.config } } else { settings.export.ExportConfig { from: hour, ..fm.job.config } }, mut wishes) }
+/// The keys of a slider, an hour or a day each.
+fn stepped_to(key: window.input.Key, at: i32, low: i32, high: i32) -> i32 {
+    let day = settings.export.HOURS_A_DAY.to_i32()
+    let to = match key {
+        .Right | .Up => at.saturating_add(1)
+        .Left | .Down => at.saturating_sub(1)
+        .PageUp => at.saturating_add(day)
+        .PageDown => at.saturating_sub(day)
+        .Home => low
+        .End => high
+        _ => return at
+    }
+    std.num.max(low, std.num.min(to, high))
+}
+priv fn LineHeld.press(mut e: LineHeld, place: draw.marks.Key, key: window.input.Key, fm: Form, c: draw.style.ChromeStyle, mut wishes: Vec<app.bars.Wish>) {
+    let keys = line_keys()
+    let job = fm.job
+    if place == keys.line {
+        let at = e.asked(place, job.preview_hour())
+        let (low, high) = within_of(job)
+        let to = stepped_to(key, at, low, high)
+        if to != at { e.go(to, place, mut wishes) }
+        return
+    }
+    if !has_grips(job) { return }
+    for is_end in [false, true] {
+        if place != keys.grip(is_end) { continue }
+        let at = e.asked(place, e.end_at(job, is_end))
+        let (low, high) = range_of(job, is_end)
+        let to = stepped_to(key, at, low, high)
+        if to != at { e.move_end(is_end, to, place, fm, c, mut wishes) }
+    }
+}
+priv fn LineHeld.asked(e: LineHeld, place: draw.marks.Key, now: i32) -> i32 { if e.stepped is .Some(own) && own.0 == place { own.1 } else { now } }
+priv fn LineHeld.go(mut e: LineHeld, to: i32, place: draw.marks.Key, mut wishes: Vec<app.bars.Wish>) {
+    e.stepped = .Some((place, to))
+    wishes.push(.SeekExport(to))
+}
+priv fn LineHeld.move_end(mut e: LineHeld, is_end: bool, to: i32, place: draw.marks.Key, fm: Form, c: draw.style.ChromeStyle, mut wishes: Vec<app.bars.Wish>) {
+    e.stepped = .Some((place, to))
+    e.zoom.reveal(e.line[0], to.to_f64(), c)
+    set_end(is_end, to, fm, mut wishes)
+}
+/// A screen reader moved the hour or an end of the film.
+fn LineHeld.adjust(mut e: LineHeld, key: draw.marks.Key, by: i32, fm: Form, c: draw.style.ChromeStyle, mut wishes: Vec<app.bars.Wish>) -> bool {
+    if e.line.is_empty() { return false }
+    let keys = line_keys()
+    if key == keys.line {
+        let at = e.asked(key, fm.job.preview_hour())
+        let (low, high) = within_of(fm.job)
+        let to = std.num.max(low, std.num.min(at.saturating_add(by), high))
+        if to != at { e.go(to, key, mut wishes) }
+        return true
+    }
+    if !has_grips(fm.job) { return false }
+    for is_end in [false, true] {
+        if key != keys.grip(is_end) { continue }
+        let at = e.asked(key, e.end_at(fm.job, is_end))
+        let (low, high) = range_of(fm.job, is_end)
+        let to = std.num.max(low, std.num.min(at.saturating_add(by), high))
+        if to != at { e.move_end(is_end, to, key, fm, c, mut wishes) }
+        return true
+    }
+    false
+}
+
+// The calendar on the date of the playhead, the tips, the picture.
+
+/// The hours that can be chosen there.
+priv fn date_bounds(fm: Form) -> app.menus.Bounds {
+    let (first, last) = within_of(fm.job)
+    app.menus.Bounds { first, last, gaps: fm.film.bounds.gaps.clone(), loads: fm.film.bounds.loads.clone() }
+}
+fn LineHeld.show_date(e: LineHeld, mut s: app.menus.Surfaces, fm: Form, look: app.bars.Look) needs { draw.text.Measure, sys.maths.C64 } {
+    let key = preview_date_key()
+    if !s.is_open(key) { return }
+    if e.line.is_empty() || e.box.is_empty() { return s.close(key) }
+    s.calendar(key, e.geometry(look.c()).knob_box(look.c()), date_bounds(fm), fm.playhead, app.bars.GO_TO_DATE)
+}
+fn LineHeld.hear_date(e: LineHeld, mut s: app.menus.Surfaces, fm: Form, mut wishes: Vec<app.bars.Wish>) {
+    for one in s.heard(preview_date_key()) { if one is .Dated { dates, .. } && dates is .One(hour) && hour is .Some(own) && own != fm.job.preview_hour() { wishes.push(.SeekExport(own)) } }
+}
+/// What is said of an end of the film, a save that was loaded, and of a stretch in which the camera follows a front, while the pointer is there.
+fn LineHeld.show_tips(e: LineHeld, mut s: app.menus.Surfaces, fm: Form, look: app.bars.Look, router: ui.route.Router) needs { draw.text.Measure, sys.maths.C64 } {
+    if e.line.is_empty() || e.box.is_empty() || router.hovered.is_empty() { return }
+    let c = look.c()
+    let keys = line_keys()
+    let g = e.geometry(c)
+    if has_grips(fm.job) {
+        for is_end in [false, true] {
+            if !router.is_hovered(keys.grip(is_end)) { continue }
+            let hour = e.end_at(fm.job, is_end)
+            // Below the middle of all that it can be taken hold of by, which reaches as far again beyond the film.
+            let grip = g.grip_box(hour.to_f64(), is_end, c)
+            let away = if is_end { c.export_trim_width } else { -c.export_trim_width }
+            s.tip(keys.grip(is_end), grip.union(grip.moved(away, 0.0)), app.menus.Tip { text: "${if is_end { END } else { START }} · ${value.date.format_date_time(hour)}", is_tight: true })
+        }
+    }
+    for at in 0..e.line[0].loads.len() {
+        if !router.is_hovered(keys.load(at)) { continue }
+        let (x, y, reach) = (g.box.x0 + g.x_of(e.line[0].loads[at].hour), g.box.y0 + c.line_base_y - c.line_load_dot_rise, c.line_load_dot_size)
+        s.tip(keys.load(at), draw.marks.Rect.of(x - reach, y - reach, x + reach, y + reach), app.menus.Tip { text: e.line[0].loads[at].text.clone(), is_tight: true })
+    }
+    if router.is_hovered(keys.line) && router.pointer() is .Some(at) {
+        for band in fm.film.bands { if at.x >= g.box.x0 + g.x_of(band.first.to_f64()) && at.x <= g.box.x0 + g.x_of(band.last.to_f64()) { s.tip(keys.line, g.box, app.menus.Tip { text: band.said.clone() }) } }
+    }
+}
+/// A number for how the line looks now.
+fn LineHeld.stamp(mut e: LineHeld, look: app.bars.Look, router: ui.route.Router) -> u64 {
+    if e.line.is_empty() || e.box.is_empty() { return 0 }
+    let c = look.c()
+    e.look = e.hold.look(router, e.line[0], e.now, line_keys(), e.geometry(c), c)
+    let view = e.zoom.view(e.line[0])
+    let d = draw.marks.Digest.new()
+    d.u64(e.made_of.bits)
+    for number in [e.now.position, view.from, view.to, if e.now.trim is .Some(own) { own.0 } else { 0.0 }, if e.now.trim is .Some(own) { own.1 } else { 0.0 }] { d.u64(number.to_bits()) }
+    d.f32(e.look.hover ?? -1.0)
+    for flag in [e.look.is_scrubbing, e.look.is_knob_hovered, e.look.is_knob_pressed, e.look.has_ring, e.look.trimming == .Some(true), e.look.trimming == .Some(false), e.now.is_playing] { d.u8(if flag { 1 } else { 0 }) }
+    d.finish()
+}
+fn LineHeld.draw(mut e: LineHeld, room: app.menus.Room, mut out: draw.marks.Out, look: app.bars.Look) needs { draw.text.Measure, sys.maths.C64 } {
+    if e.line.is_empty() { return }
+    let view = e.zoom.view(e.line[0])
+    e.ruler.draw_track(mut out, e.line[0], e.now, view, e.look, room.rect, look, room.opacity)
+    e.ruler.draw_knob(mut out, e.line[0], e.now, view, e.look, room.rect, look, room.opacity)
+}
+fn LineHeld.cursor(e: LineHeld, router: ui.route.Router, look: app.bars.Look) -> Option<window.Cursor> {
+    if e.line.is_empty() || e.box.is_empty() { return .None }
+    e.hold.cursor(router, e.line[0], e.now, line_keys(), e.geometry(look.c()), look.c())
+}
+/// Whether the pointer is on it or pulls it.
+fn LineHeld.is_used(e: LineHeld, router: ui.route.Router) -> bool {
+    let keys = line_keys()
+    for key in [keys.line, keys.knob, keys.grip(false), keys.grip(true)] { if router.is_hovered(key) || router.is_dragged(key) { return true } }
+    false
+}
+/// The line and the two ends as sliders, the date as a button, saves and gaps as they are.
+fn LineHeld.say(e: LineHeld, mut group: ui.spoken.Group, fm: Form, look: app.bars.Look) {
+    if e.line.is_empty() || e.box.is_empty() { return }
+    let c = look.c()
+    let g = e.geometry(c)
+    app.bars.say_line(mut group, PREVIEW_DATE, e.line[0], e.now, g, line_keys(), c)
+    if !has_grips(fm.job) { return }
+    for is_end in [false, true] {
+        let hour = e.end_at(fm.job, is_end)
+        let (first, last) = range_of(fm.job, is_end)
+        let range = window.access.Range { value: hour.to_f64(), least: .Some(first.to_f64()), most: .Some(last.to_f64()), step: .Some(1.0) }
+        let place = ui.route.Place { key: line_keys().grip(is_end), rect: g.grip_box(hour.to_f64(), is_end, c), sense: ui.route.Sense.SLIDER }
+        let _ = group.say(place, ui.spoken.slider(if is_end { END } else { START }, range, value.date.format_date_time(hour), .Open), .None)
+    }
+}

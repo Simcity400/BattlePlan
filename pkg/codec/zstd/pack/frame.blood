@@ -1,0 +1,385 @@
+/// The two calls that make a frame, what each effort from 4 on uses, and where its work memory lies. An effort is the place of
+/// `codec.zstd.Effort`: 0 is `Fastest`, 7 is `Tight`. Efforts 0 to 3 and short sources at 4 and 5 have a driver of their own in quick.blood.
+///
+/// Work memory: the fixed part at constant offsets, then the match tables, then the buffers of one
+/// block; at efforts 6 and 7 the buffers, then the tables. Only the tables outlive a frame. They hold `position + bias`, and every frame begins above
+/// all values of the frames before it, so an old entry reads exactly like an empty one.
+namespace codec.zstd.pack
+
+/// Raw bytes one call takes, and the most one block holds.
+priv const BLOCK: u64 = 131_072
+priv const EFFORTS: u64 = 8
+priv const CUT_4: Cut = Cut { merge: 240_000, grain: 4096, ease: 12 }
+priv const CUT_5: Cut = Cut { merge: 560_000, grain: 4096, ease: 40 }
+
+// State words, in the first bytes of the work memory.
+/// Effort that last used the memory, plus one; the predefined tables are then built.
+priv const H_EFFORT: u64 = 0
+/// Where memory that holds more than zeros and old positions begins; 0 when all of it is new.
+priv const H_DIRTY: u64 = 8
+/// Above every value in the tables.
+priv const H_FREE: u64 = 16
+/// Value of the frame's first position, and what turns a position into its value.
+priv const H_ORG: u64 = 24
+priv const H_BIAS: u64 = 32
+/// The open frame: where the next call must begin (0 for none), and its arguments.
+priv const H_NEXT: u64 = 40
+priv const H_LEN: u64 = 48
+priv const H_START: u64 = 56
+priv const H_REPS: u64 = 64
+priv const H_ENT: u64 = 88
+priv const H_CLEAN: u64 = 120
+priv const H_FROM: u64 = 128
+priv const H_TO: u64 = 136
+
+/// Offsets of the buffers of one block, sized by `cap`, the most raw bytes in one.
+@derive(Copy)
+priv struct Lay {
+    cap: u64
+    tables: u64
+    lit: u64
+    seq: u64
+    seqs: u64
+    hout: u64
+    slot: u64
+    blk: u64
+    top: u64
+    run: u64
+    part: u64
+    parts: u64
+    info: u64
+    ways: u64
+    state: u64
+    start: u64
+    found: u64
+    founds: u64
+    end: u64
+    tab: u64
+    /// Whether the coder searches for the best table sizes.
+    thorough: bool
+}
+
+/// What one frame uses. `lo` is the oldest position a match may name.
+@derive(Copy)
+priv struct Plan {
+    effort: u64
+    len: u64
+    start: u64
+    lo: u64
+    wlog: u64
+    log: u64
+    lay: Lay
+    size: u64
+}
+
+@inline(always) @overflow(wrap)
+priv fn ceil_log2(n: u64) -> u64 { if n < 2 { 0 } else { hb(n - 1) + 1 } }
+
+/// Where the fixed part that each kind of effort needs ends.
+@inline(always)
+priv fn tables_at(effort: u64) -> u64 { if effort < 6 { T_LAZY } else { T_OPT } }
+
+/// The layout of efforts 6 and 7 for a source of at least one whole block and no history. The hot
+/// loops have a copy with these constants in it, which is a fifth faster.
+priv const WHOLE: Lay = plan(6, 1_048_576, 0).lay
+
+/// The plan of what `quick_plan` does not serve.
+@overflow(wrap)
+priv fn plan(effort: u64, len: u64, start: u64) -> Plan {
+    let most: u64 = if effort < 6 && start == 0 { 22 } else { 23 }
+    let wlog: u64 = umin(most, umax(10, ceil_log2(len)))
+    let lo: u64 = start - umin(start, 1u64 << wlog)
+    let span: u64 = ceil_log2(len - lo)
+    let log: u64 = 0
+    let tables: u64 = 0
+    if effort < 6 {
+        log = umin(LOG_WEIGH, umax(10, span + 1))
+        tables = if effort == 4 { L_END - T_LAZY } else { weigh_tables(log) }
+    } else {
+        log = umin(if effort == 7 { LOG_OPT } else { LOG_OPT - 1 }, umax(10, umax(span, 2) - (if effort == 7 { 1 } else { 2 })))
+        tables = tables_of(effort == 7, log)
+    }
+    // Over half a block counts as a whole one: that layout has the faster loops.
+    let raw: u64 = umax(len - start, 1)
+    let cap: u64 = if raw > BLOCK / 2 { BLOCK } else { (raw + 63) & ~63u64 }
+    // The buffers of a priced effort come first, so that their offsets do not depend on the tables. The
+    // links of effort 5 follow its tables: they are no positions, so they count as a buffer.
+    let at: u64 = tables_at(effort) + (if effort < 6 { tables } else { 0 }) + (if effort == 5 { 8u64 << log } else { 0 })
+    let l: Lay = Lay {
+        cap: cap, tables: tables, lit: at, seq: 0, seqs: cap / 3 + 72, hout: 0, slot: (((cap * 11) >> 5) + 127) & ~63u64, blk: 0, top: 0,
+        run: 0, part: 0, parts: 0, info: 0, ways: 0, state: 0, start: 0, found: 0, founds: 0, end: 0, tab: 0, thorough: effort >= 6,
+    }
+    l.seq = l.lit + cap + 128
+    l.hout = l.seq + ((l.seqs * 16 + 63) & ~63u64)
+    l.blk = l.hout + l.slot * 4 + 64
+    l.top = l.blk + cap + 4096
+    l.end = l.top + 64
+    if effort >= 4 {
+        l.parts = umin(64, cap / 2048 + 3)
+        l.run = l.end
+        l.part = l.run + ((l.seqs * 4 + 63) & ~63u64)
+        l.info = l.part + l.parts * PART
+        l.end = l.info + 1024
+    }
+    if effort >= 6 {
+        // Room for the longest vector write past the block.
+        let row: u64 = (cap + LEN_CAP + 32) * 4
+        l.ways = (l.end + 63) & ~63u64
+        l.state = l.ways + row * 6
+        l.start = l.state + (cap + 32) * 32
+        l.found = l.start + row
+        l.founds = cap * 4
+        l.end = l.found + l.founds * 8
+    }
+    l.tab = if effort < 6 { tables_at(effort) } else { (l.end + 63) & ~63u64 }
+    Plan { effort: effort, len: len, start: start, lo: lo, wlog: wlog, log: log, lay: l, size: if effort < 6 { l.end } else { l.tab + tables } }
+}
+
+/// Bytes of work memory for a source of `source_len` bytes whose first `start` are history. Never falls as `source_len` grows.
+pub fn work(effort: u64, source_len: u64, start: u64) -> u64 {
+    assert effort < EFFORTS && start <= source_len
+    if is_quick(effort, source_len) { return quick_plan(umin(effort, 4), source_len, start).end }
+    plan(effort, source_len, start).size + (if effort < 6 { PAIR_ROOM } else { 0 })
+}
+
+@overflow(wrap) @inline(always)
+priv fn zero(mut m: [u8], from: u64, to: u64) {
+    let i: u64 = from & ~31u64
+    while i < to {
+        std.simd.u8x32.store(std.simd.u8x32.splat(0), mut m, i)
+        i = i + 32
+    }
+}
+
+/// Zeroes what frames of other shapes left where this frame's tables lie. With `keep` the tables
+/// hold counted positions, which later frames may leave in place.
+@overflow(wrap) @inline(never)
+priv fn clean(mut m: [u8], at: u64, bytes: u64, keep: bool) {
+    let dirty: u64 = r64(m, H_DIRTY)
+    if dirty != 0 { zero(mut m, umax(at, umin(dirty, at + bytes)), at + bytes) }
+    w64(mut m, H_DIRTY, if keep { at + bytes } else { at })
+}
+
+/// The same for a priced effort, whose tables follow buffers that differ in size: where they lie,
+/// only zeros and old positions may be left. From `H_CLEAN` on that is so, and from `H_FROM` to `H_TO`.
+@overflow(wrap) @inline(never)
+priv fn clean_opt(mut m: [u8], at: u64, bytes: u64) {
+    let sure: u64 = r64(m, H_CLEAN)
+    let from: u64 = r64(m, H_FROM)
+    let to: u64 = r64(m, H_TO)
+    let end: u64 = at + bytes
+    if at < sure {
+        let top: u64 = umin(end, sure)
+        if at != from { to = at }
+        if to < top { zero(mut m, to, top) }
+        if end < sure {
+            w64(mut m, H_FROM, at)
+            w64(mut m, H_TO, umax(to, end))
+            return
+        }
+    }
+    w64(mut m, H_CLEAN, at)
+    w64(mut m, H_FROM, 0)
+    w64(mut m, H_TO, 0)
+}
+
+/// Empties the tables and enters the window before `from`, so counting starts again.
+@overflow(wrap) @inline(never)
+priv fn renew(src: [u8], mut m: [u8], p: Plan, lo: u64, from: u64) {
+    if p.effort < 6 {
+        w64(mut m, H_DIRTY, tables_at(p.effort))
+        clean(mut m, tables_at(p.effort), p.lay.tables, true)
+    } else {
+        forget(mut m)
+        clean_opt(mut m, p.lay.tab, p.lay.tables)
+    }
+    w64(mut m, H_ORG, FIRST)
+    w64(mut m, H_BIAS, FIRST - lo)
+    seed(src, mut m, p, lo, from, FIRST - lo)
+}
+
+/// No part of the memory counts as clean any more.
+priv fn forget(mut m: [u8]) {
+    w64(mut m, H_CLEAN, NEVER)
+    w64(mut m, H_FROM, 0)
+    w64(mut m, H_TO, 0)
+}
+
+/// Enters positions `lo..to`, which both sides hold already.
+priv fn seed(src: [u8], mut m: [u8], p: Plan, lo: u64, to: u64, bias: u64) {
+    if lo >= to { return }
+    if p.effort == 4 { seed_lazy(src, mut m, lo, to, bias) }
+    else if p.effort == 5 { seed_weigh(src, mut m, lo, to, bias, p.log, p.len - p.start <= SMALL) }
+    else { seed_opt(src, mut m, p.effort == 7, p.lay.tab, lo, to, bias, p.log) }
+}
+
+/// The largest value a table entry of this effort can hold, plus one.
+@inline(always)
+priv fn values(effort: u64) -> u64 { 0x0100_0000 }
+/// Positions are hashed up to 64 past the end of the input. The rest is a gap: the value before a
+/// frame's first must not stand in the tables, or it would pass for that position's neighbour.
+priv const AHEAD: u64 = 96
+/// The first value ever given out: 1 would make an empty entry the neighbour of a frame's first position.
+priv const FIRST: u64 = 2
+
+@overflow(wrap) @inline(never)
+priv fn begin(src: [u8], mut m: [u8], p: Plan) {
+    let was: u64 = r64(m, H_EFFORT)
+    if was != p.effort + 1 {
+        // Not memory this effort used last: new, or another effort's.
+        if was != 0 {
+            w64(mut m, H_DIRTY, 1)
+            forget(mut m)
+        }
+        fse_predefined(mut m)
+        w64(mut m, H_EFFORT, p.effort + 1)
+    }
+    // A frame that fits keeps one bias; one that does not starts from empty tables and renews
+    // them at places that depend on its own length alone.
+    let most: u64 = values(p.effort)
+    let span: u64 = umin(p.len - p.lo + AHEAD, most - 1)
+    let free: u64 = umax(r64(m, H_FREE), FIRST)
+    if free > most - span {
+        renew(src, mut m, p, p.lo, p.start)
+        free = FIRST
+    } else {
+        if p.effort < 6 { clean(mut m, tables_at(p.effort), p.lay.tables, true) } else { clean_opt(mut m, p.lay.tab, p.lay.tables) }
+        w64(mut m, H_ORG, free)
+        w64(mut m, H_BIAS, free - p.lo)
+        seed(src, mut m, p, p.lo, p.start, free - p.lo)
+    }
+    w64(mut m, H_FREE, free + span)
+    if p.effort == 5 { weigh_begin(mut m, p.len - p.start) }
+    w64(mut m, H_REPS, 1)
+    w64(mut m, H_REPS + 8, 4)
+    w64(mut m, H_REPS + 16, 8)
+    put_ent(mut m, Ent { hb: 2, ll: NONE, of: NONE, ml: NONE })
+}
+
+/// A call that would give a frame nobody can read. The frame is over then.
+pub enum Misused {
+    /// `out` is shorter than the block and a 64th of it and 64 bytes.
+    NoRoom
+    /// The work memory is too small or was not left by the call before, or the place is not the next one.
+    BadCall
+}
+
+/// Compresses `source[from .. min(from + 131072, len)]`; `source[..start]` is history both sides
+/// hold. The call at `start` opens the frame, the one that reaches the end closes it. Returns the
+/// bytes written. New work memory is all zeros.
+@overflow(wrap)
+pub fn compress(effort: u64, source: [u8], start: u64, from: u64, mut out: [u8], mut work: [u8]) -> u64 fails { Misused } {
+    let n: u64 = source.len
+    if effort >= EFFORTS || start > n || from < start || from > n || (from == n && n != start) || n > 0xffff_ffff_ffff { fail .BadCall }
+    if is_quick(effort, n) { return quick(umin(effort, 4), source, start, from, mut out, mut work)? }
+    if effort > 5 { return priced(effort, source, start, from, mut out, mut work)? }
+    // What short sources use lies in front, so that either kind finds its tables as it left them.
+    if work.len < PAIR_ROOM { fail .BadCall }
+    if from == start {
+        pair_claim(mut work)
+        if r64(work, H_REST) != 0 {
+            w64(mut work, PAIR_ROOM + H_EFFORT, NEVER)
+            w64(mut work, H_REST, 0)
+        }
+    } else if r64(work, H_EFFORT) != PAIR_OWN || r64(work, H_REST) != 0 { fail .BadCall }
+    let all: u64 = work.len
+    priced(effort, source, start, from, mut out, mut work[PAIR_ROOM..all])?
+}
+
+/// Whether a source goes the way of efforts 0 to 3, which costs little to begin.
+priv fn is_quick(effort: u64, len: u64) -> bool { effort < 4 || (effort == 4 && len <= PAIR) || (effort == 5 && len <= PAIR_5) }
+/// What short sources may use at efforts 4 and 5; longer ones have the memory behind it.
+priv const PAIR_ROOM: u64 = (quick_plan(4, PAIR, 0).end + 63) & ~63u64
+/// `H_EFFORT` of memory that efforts 4 and 5 share.
+priv const PAIR_OWN: u64 = 5
+/// Not 0 while the memory behind `PAIR_ROOM` is as another effort left it.
+priv const H_REST: u64 = 152
+@overflow(wrap)
+priv fn pair_claim(mut m: [u8]) {
+    let was: u64 = r64(m, H_EFFORT)
+    if was != PAIR_OWN {
+        w64(mut m, H_EFFORT, PAIR_OWN)
+        w64(mut m, H_REST, was)
+    }
+}
+
+/// One call of `compress` for long sources at efforts 4 and 5 and for all at 6 and 7.
+@overflow(wrap)
+priv fn priced(effort: u64, source: [u8], start: u64, from: u64, mut out: [u8], mut work: [u8]) -> u64 fails { Misused } {
+    let n: u64 = source.len
+    let p: Plan = plan(effort, n, start)
+    if work.len < p.size { fail .BadCall }
+    let at: u64 = 0
+    if from == start {
+        w64(mut work, H_NEXT, 0)
+        if out.len < 6 { fail .NoRoom }
+        begin(source, mut work, p)
+        at = frame_head(p.wlog, mut out)
+    } else {
+        let next: u64 = r64(work, H_NEXT)
+        if next != from || r64(work, H_LEN) != n || r64(work, H_START) != start || r64(work, H_EFFORT) != effort + 1 { fail .BadCall }
+        w64(mut work, H_NEXT, 0)
+    }
+    let to: u64 = from + umin(n - from, BLOCK)
+    let end: u64 = one_block(source, mut work, p, from, to, mut out, at)
+    if end == 0 { fail .NoRoom }
+    if to < n {
+        w64(mut work, H_NEXT, to)
+        w64(mut work, H_LEN, n)
+        w64(mut work, H_START, start)
+    }
+    end
+}
+
+/// What a priced effort spends on a frame.
+priv fn knobs_of(p: Plan) -> Knobs {
+    if p.effort == 6 { return Knobs { nice: 200, skip: 256, passes: 1, merge: 100_000, two: false, toll: 384 } }
+    // C looks for long matches far back in sources of 8 MiB and more; this is what keeps up with that.
+    if p.len - p.start >= 1u64 << 23 { return Knobs { nice: 400, skip: 512, passes: 3, merge: 60_000, two: true, toll: 0 } }
+    Knobs { nice: 400, skip: 512, passes: 2, merge: 100_000, two: true, toll: 256 }
+}
+
+/// Compresses `src[from..to]` behind `at` in `dst`; returns the new end, or 0 when it has no room.
+@overflow(wrap)
+priv fn one_block(src: [u8], mut m: [u8], p: Plan, from: u64, to: u64, mut dst: [u8], at: u64) -> u64 {
+    let win: u64 = 1u64 << p.wlog
+    let last: bool = to == src.len
+    let l: Lay = p.lay
+    if to + AHEAD + r64(m, H_BIAS) > values(p.effort) {
+        // A priced effort takes in only the nearest part, or this one call would take too long.
+        renew(src, mut m, p, from - umin(from, if p.effort < 6 { win } else { umin(win, 1u64 << 22) }), from)
+    }
+    let org: u64 = r64(m, H_ORG)
+    let bias: u64 = r64(m, H_BIAS)
+    let h: Reps = Reps { a: r64(m, H_REPS), b: r64(m, H_REPS + 8), c: r64(m, H_REPS + 16) }
+    let ent: Ent = Ent { hb: r64(m, H_ENT), ll: r64(m, H_ENT + 8), of: r64(m, H_ENT + 16), ml: r64(m, H_ENT + 24) }
+    let op: u64 = 0
+    if p.effort >= 6 {
+        let knobs: Knobs = knobs_of(p)
+        op = block_opt(src, mut m, p.effort == 7, l, p.log, from, to, org, bias, win, last, knobs, mut h, mut ent, mut dst, at)
+    } else if from != p.start && one_byte(src, from, to) {
+        // Never a frame's first block: zstd before 1.4.4 misread that.
+        op = block_byte(src, from, to - from, last, mut dst, at)
+    } else if to - from >= 16 {
+        let next: Reps = h
+        let (seqs, lits): (u64, u64) = if p.effort == 4 { lazy(src, mut m, l, from, to, org, bias, win, mut next) } else { weigh(src, mut m, l, from, to, org, bias, win, mut next, p.log, p.len - p.start <= SMALL) }
+        let kept: bool = false
+        op = block_parts(src, mut m, l, from, to, seqs, lits, if p.effort == 4 { CUT_4 } else { CUT_5 }, last, mut ent, mut kept, mut dst, at)
+        if kept { h = next }
+    } else {
+        op = block_put(m, l, 0, src, from, to - from, last, mut dst, at)
+    }
+    w64(mut m, H_REPS, h.a)
+    w64(mut m, H_REPS + 8, h.b)
+    w64(mut m, H_REPS + 16, h.c)
+    put_ent(mut m, ent)
+    op
+}
+
+@inline(always)
+priv fn put_ent(mut m: [u8], e: Ent) {
+    w64(mut m, H_ENT, e.hb)
+    w64(mut m, H_ENT + 8, e.ll)
+    w64(mut m, H_ENT + 16, e.of)
+    w64(mut m, H_ENT + 24, e.ml)
+}

@@ -1,0 +1,84 @@
+/// What a text of the game may need before it can be shown: words for its blanks, and whose affairs it speaks of.
+namespace facts.rules
+
+/// A word for a blank of a text: `Fill { name: "VAL", with: .Fixed5(150_000) }` fills `$VAL$`, `$VAL|1%$` and the like as the game does.
+@derive(Eq)
+pub struct Fill { pub name: str, pub with: Filling }
+@derive(Eq)
+pub enum Filling { Text(str), Number(i32), Fixed5(i64) }
+
+/// From whose place a text is told that the game works out from the state of the world.
+@derive(Eq)
+pub enum Scope {
+    /// The country in this slot at the hour.
+    Country(u32)
+    Tag(str)
+    Faction(u64)
+    /// What an event or a decision was about when it happened.
+    Occurrence(Occurrence)
+}
+
+/// Whom an event is about: the scopes that the game had when it began, the first being its own.
+@derive(Eq)
+pub struct Occurrence { pub scopes: Vec<OccurrenceScope> }
+/// `root`, `from`, `prev`: the places of those scopes in the list. `names`: what the three were called then.
+@derive(Eq)
+pub struct OccurrenceScope { pub holds: Holds, pub root: u32, pub from: u32, pub prev: u32, pub names: Option<[str; 3]> }
+@derive(Eq)
+pub enum Holds { Country(u32), State(u32), CountryState { country: u32, state: u32 }, Character(u32), Unproven(str) }
+
+/// The occurrence as an id of a row can keep it (`facts.kit.Answer.word`), and back. Fails for a text that is none.
+pub fn Occurrence.spelled(occurrence: Occurrence) -> str {
+    let out: str = ""
+    put_number(mut out, occurrence.scopes.len())
+    for scope in occurrence.scopes {
+        match scope.holds {
+            .Country(slot) => { out.push("c"); put_number(mut out, slot.to_u64()) }
+            .State(state) => { out.push("s"); put_number(mut out, state.to_u64()) }
+            .CountryState { country, state } => { out.push("b"); put_number(mut out, country.to_u64()); put_number(mut out, state.to_u64()) }
+            .Character(character) => { out.push("p"); put_number(mut out, character.to_u64()) }
+            .Unproven(why) => { out.push("u"); put_text(mut out, why) }
+        }
+        for link in [scope.root, scope.from, scope.prev] { put_number(mut out, link.to_u64()) }
+        put_mark(mut out, scope.names is .Some(_))
+        if scope.names is .Some(names) { for name in names { put_text(mut out, name) } }
+    }
+    out
+}
+pub fn Occurrence.read(text: str) -> Occurrence fails { game.Refused } {
+    let at: u64 = 0
+    let count = take_number(text, mut at)?
+    let scopes: Vec<OccurrenceScope> = []
+    // The text ends long before a wrong count does.
+    for _ in 0..count {
+        let holds = take_holds(text, mut at)?
+        let root = take_small(text, mut at)?
+        let from = take_small(text, mut at)?
+        let prev = take_small(text, mut at)?
+        let names: Option<[str; 3]> = .None
+        if take_mark(text, mut at)? {
+            let name = take_text(text, mut at)?
+            let definite = take_text(text, mut at)?
+            let adjective = take_text(text, mut at)?
+            names = .Some([name, definite, adjective])
+        }
+        scopes.push(OccurrenceScope { holds, root, from, prev, names })
+    }
+    take_end(text, at)?
+    Occurrence { scopes }
+}
+priv fn take_holds(text: str, mut at: u64) -> Holds fails { game.Refused } {
+    let kind = take_letter(text, mut at)?
+    match kind {
+        'c' => .Country(take_small(text, mut at)?)
+        's' => .State(take_small(text, mut at)?)
+        'b' => {
+            let country = take_small(text, mut at)?
+            let state = take_small(text, mut at)?
+            .CountryState { country, state }
+        }
+        'p' => .Character(take_small(text, mut at)?)
+        'u' => .Unproven(take_text(text, mut at)?)
+        _ => fail unknown_letter()
+    }
+}

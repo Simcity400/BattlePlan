@@ -1,0 +1,166 @@
+/// What is asked of all parts, once each has told.
+namespace collector.capture.extended
+
+/// Who was read of each table that is read owner by owner: every table of `collector.workers.owners.sliced()` once, in any order (Rust: `Captured.slice_selection`). Whoever adds a table there adds it here; a test holds the two together.
+fn each_selection(parts: collector.capture.sampling.Parts, each: (record.tables.Table, collector.workers.owners.Selection) -> ()) {
+    let research = parts.government.research.research_selection()
+    each(.ResearchInputs, research)
+    each(.ResearchAppliedBonuses, research)
+    each(.ResearchModifiers, research)
+    let technologies = parts.government.research.technology_selection()
+    each(.ResearchTechnologies, technologies)
+    each(.TechnologyDefinitions, technologies)
+    let focuses = parts.government.politics.focus_selection()
+    each(.Focus, focuses)
+    each(.CompletedFocuses, focuses)
+    each(.RaidAirSites, parts.projects.launch.selection())
+    // Each of these has a selection of its own: a state is read again for one of them and not for the others.
+    each(.StateResourceInputs, parts.projects.states.selection(.StateResourceInputs))
+    each(.StateResources, parts.projects.states.selection(.StateResources))
+    each(.StateDynamicModifiers, parts.projects.states.selection(.StateDynamicModifiers))
+    each(.StateCores, parts.projects.states.selection(.StateCores))
+    each(.CountryBuildingResources, parts.projects.states.selection(.CountryBuildingResources))
+    let projects = parts.projects.projects.selection()
+    each(.Projects, projects)
+    each(.ProjectHistory, projects)
+    each(.TradeRoutes, parts.projects.trade.selection())
+    let supply = parts.projects.supply.selection()
+    each(.SupplyNodes, supply)
+    each(.TrainInventory, supply)
+    let relations = parts.intel.relations_selection()
+    each(.RelationOpinions, relations)
+    each(.RelationTuples, relations)
+    let stability = parts.economy.stability.selection()
+    each(.CountryStabilityInputs, stability)
+    each(.CountryStabilityLines, stability)
+    each(.AirCountryRelations, parts.sorties.partners.selection())
+    each(.AirNavalPatrolHistories, parts.sorties.patrols.selection())
+    let missions = parts.naval.missions.selection()
+    each(.NavalMissionCountries, missions)
+    each(.NavalMissionCommanders, missions)
+    each(.CombatLogEquipment, parts.combat.log.selection())
+    each(.AvailableAdvisors, parts.people.advisors.available())
+}
+
+/// The tables that this build of the game keeps from their readers, of all parts together. A part that isn't here notes nothing of the kind: the losses, power, the feed, the map's events, what the battles and the output have
+/// heard, the words, the battles on land, the new divisions and the army's orders, for which `orders` notes it. The air has its sorties and ground crews in its own.
+fn withheld_of(parts: collector.capture.sampling.Parts) -> collector.memory.Withheld {
+    let all = collector.memory.Withheld.nothing()
+    all.add(parts.countries.withheld)
+    all.add(parts.provinces.withheld)
+    all.add(parts.factions.withheld)
+    all.add(parts.intel.withheld)
+    all.add(parts.air.withheld)
+    all.add(parts.events.market.withheld)
+    all.add(parts.combat.countries.withheld)
+    all.add(parts.combat.log.withheld)
+    all.add(parts.combat.progress.withheld)
+    all.add(parts.words.withheld)
+    add_army(mut all, parts.army)
+    add_people(mut all, parts.people)
+    add_production(mut all, parts.production)
+    add_government(mut all, parts.government)
+    add_designs(mut all, parts.designs)
+    add_naval(mut all, parts.naval)
+    add_projects(mut all, parts.projects)
+    add_sorties(mut all, parts.sorties)
+    add_world(mut all, parts.world)
+    add_economy(mut all, parts.economy)
+    all
+}
+priv fn add_army(mut all: collector.memory.Withheld, army: collector.capture.sampling.Army) {
+    all.add(army.census.withheld)
+    all.add(army.divisions.withheld)
+    all.add(army.models.withheld)
+    all.add(army.panels.withheld)
+    all.add(army.provinces.withheld)
+    all.add(army.speeds.withheld)
+    all.add(army.battles.withheld)
+    all.add(army.new_divisions.withheld)
+}
+priv fn add_people(mut all: collector.memory.Withheld, people: collector.capture.sampling.People) {
+    all.add(people.characters.withheld)
+    all.add(people.advisors.withheld)
+    all.add(people.abilities.withheld)
+    all.add(people.headquarters.withheld)
+}
+priv fn add_production(mut all: collector.memory.Withheld, production: collector.capture.sampling.Production) {
+    all.add(production.designs.withheld)
+    all.add(production.equipment.withheld)
+    all.add(production.industry.withheld)
+    all.add(production.modifiers.withheld)
+    all.add(production.orders.withheld)
+    all.add(production.organisations.withheld)
+}
+priv fn add_government(mut all: collector.memory.Withheld, government: collector.capture.sampling.Government) {
+    all.add(government.factions.withheld)
+    all.add(government.politics.withheld)
+    all.add(government.research.withheld)
+}
+priv fn add_designs(mut all: collector.memory.Withheld, designs: collector.capture.sampling.Designs) {
+    all.add(designs.groups.withheld)
+    all.add(designs.ships.withheld)
+    all.add(designs.subunits.withheld)
+    all.add(designs.templates.withheld)
+}
+priv fn add_naval(mut all: collector.memory.Withheld, naval: collector.capture.sampling.Naval) {
+    all.add(naval.battles.withheld)
+    all.add(naval.counters.withheld)
+    all.add(naval.history.withheld)
+    all.add(naval.missions.withheld)
+    all.add(naval.rails.withheld)
+    all.add(naval.fleets.withheld)
+    all.add(naval.ports.withheld)
+    all.add(naval.theatres.withheld)
+}
+priv fn add_projects(mut all: collector.memory.Withheld, projects: collector.capture.sampling.Projects) {
+    all.add(projects.programs.withheld)
+    all.add(projects.scientists.withheld)
+    all.add(projects.arsenal.withheld)
+    all.add(projects.projects.withheld)
+    all.add(projects.guns.withheld)
+    all.add(projects.forces.withheld)
+    all.add(projects.sights.withheld)
+    all.add(projects.paths.withheld)
+    all.add(projects.intel.withheld)
+    all.add(projects.launch.withheld)
+    all.add(projects.raids.withheld)
+    all.add(projects.states.withheld)
+    all.add(projects.trade.withheld)
+    all.add(projects.supply.withheld)
+}
+priv fn add_sorties(mut all: collector.memory.Withheld, sorties: collector.capture.sampling.Sorties) {
+    all.add(sorties.combats.withheld)
+    all.add(sorties.partners.withheld)
+    all.add(sorties.patrols.withheld)
+}
+priv fn add_world(mut all: collector.memory.Withheld, world: collector.capture.sampling.World) {
+    all.add(world.definitions.withheld)
+    all.add(world.doctrines.withheld)
+    all.add(world.factories.withheld)
+    all.add(world.ledgers.withheld)
+    all.add(world.combats.withheld)
+    all.add(world.forces.withheld)
+    all.add(world.players.withheld)
+    all.add(world.icons.withheld)
+    all.add(world.places.withheld)
+    all.add(world.states.withheld)
+    all.add(world.theatres.withheld)
+    all.add(world.visibility.withheld)
+    all.add(world.wars.withheld)
+    all.add(world.weather.withheld)
+}
+priv fn add_economy(mut all: collector.memory.Withheld, economy: collector.capture.sampling.Economy) {
+    all.add(economy.buildings.withheld)
+    all.add(economy.construction.withheld)
+    all.add(economy.experience.withheld)
+    all.add(economy.fuel.withheld)
+    all.add(economy.peace.withheld)
+    all.add(economy.names.withheld)
+    all.add(economy.plans.withheld)
+    all.add(economy.resources.withheld)
+    all.add(economy.stability.withheld)
+    all.add(economy.supply.withheld)
+    all.add(economy.tension.withheld)
+    all.add(economy.wars.withheld)
+}

@@ -1,0 +1,127 @@
+/// Packs bytes into zstd frames (RFC 8878) and unpacks them: the sections of a recording, and what the recorder and the app set aside.
+///
+/// Frames of any other packer can be read, and any other reader reads ours. They don't say how long their data is, so whoever stores one
+/// stores that beside it.
+namespace codec.zstd
+
+/// What bytes are for, and so how much work it is worth to make them short. Behind each stands the level of the C library that did this
+/// before, and how long our frames take in its place, the proof included.
+@derive(Copy, Eq, Show)
+pub enum Effort {
+    /// Set aside in memory while nobody looks: tables of the store. (Level -3.)
+    Fastest
+    /// (Level -1.)
+    Fast
+    /// Small things that are looked at again soon: the keys a table was given. (Level 1.)
+    Light
+    /// What players ordered. (Level 3.)
+    Packet
+    /// A piece of a recording that is written while the game runs, and will be written again. (Level 6; three quarters of the time.)
+    Live
+    /// A piece that stays where it is until the game ends. (Level 12; four fifths of the time.)
+    Settled
+    /// What was worked out after the game. (Level 17; half the time.)
+    Shard
+    /// A finished recording: as small as it gets, when nobody waits. (Level 19; two thirds of the time.)
+    Tight
+}
+
+/// Why a frame was not made or can't be read.
+pub struct Refused { pub why: str }
+
+/// Nothing needs the C library any more, and nobody has to provide this. The name stays until every branch that still writes it is
+/// joined; then it goes from all signatures at once. The language wants a function in it, so it has one that every C library has.
+pub shareable extern service Library { fn unused(value: i32) -> i32 = "abs" }
+
+/// The most that goes into one block of a frame, and how much is packed between two questions whether to go on.
+const BLOCK: u64 = 131_072
+
+/// Makes frames, and keeps its working memory from one to the next. Its size follows the longest thing packed so far.
+pub struct Packer {
+    priv effort: Effort
+    priv work: Vec<u8>
+    priv proof: unpack.Room
+}
+
+pub fn Packer.new(effort: Effort) -> Packer { Packer { effort, work: [], proof: unpack.Room.new() } }
+
+/// The frame of `raw`, for whoever packs only one thing.
+pub fn packed(effort: Effort, raw: [u8]) -> Vec<u8> fails { Refused } {
+    let packer = Packer.new(effort)
+    let out: Vec<u8> = []
+    packer.pack(raw, mut out)?
+    out
+}
+
+/// Appends the frame of `raw` to `out`. Every frame is read again and compared with its bytes before anybody gets it: a recording can't
+/// be made a second time. Refused, `out` is as it was, and whoever asks keeps the bytes.
+pub fn Packer.pack(mut packer: Packer, raw: [u8], mut out: Vec<u8>) fails { Refused } {
+    let _ = packer.pack_on(raw, 0, mut out) { => true }?
+}
+
+/// The same for what stands behind `joined[..start]`, which is not stored: a reader needs the same bytes in front. Asks before every
+/// block whether to go on. Returns false when it stopped, and then `out` is as it was.
+pub fn Packer.pack_on(mut packer: Packer, joined: [u8], start: u64, mut out: Vec<u8>, go_on: () -> bool) -> bool fails { Refused } {
+    let before = out.len()
+    let ended = packer.blocks(joined, start, mut out, go_on) catch { why => {
+        out.truncate(before)
+        fail Refused { why: match why { .NoRoom => "a zstd frame outgrew its room", .BadCall => "the zstd packer was called wrongly" } }
+    } }
+    if !ended {
+        out.truncate(before)
+        return false
+    }
+    unpack.prove(out[before..], joined[..start], joined[start..], mut packer.proof) catch { why => {
+        out.truncate(before)
+        fail Refused { why: "what was packed does not read back: ${why.text()}" }
+    } }
+    true
+}
+
+priv fn Packer.blocks(mut packer: Packer, joined: [u8], start: u64, mut out: Vec<u8>, go_on: () -> bool) -> bool fails { pack.Misused } {
+    let effort = place_of(packer.effort)
+    let needed = pack.work(effort, joined.len(), start)
+    if packer.work.len() < needed {
+        packer.work = []   // so that the old memory is not held beside the new
+        packer.work = Vec.zeroed_u8(needed)
+    }
+    let from = start
+    loop {
+        if !go_on() { return false }
+        let bytes = std.num.min(BLOCK, joined.len() - from)
+        let at = out.len()
+        out.resize_u8(at + bytes + bytes / 64 + 64, 0)
+        let room = out.slice_mut(at, out.len())
+        let work = packer.work.slice_mut(0, packer.work.len())
+        let written = pack.compress(effort, joined, start, from, mut room, mut work)?
+        out.truncate(at + written)
+        from += bytes
+        if from == joined.len() { return true }
+    }
+}
+
+/// The number by which `pack` knows an effort.
+priv fn place_of(effort: Effort) -> u64 {
+    match effort { .Fastest => 0, .Fast => 1, .Light => 2, .Packet => 3, .Live => 4, .Settled => 5, .Shard => 6, .Tight => 7 }
+}
+
+/// Unpacks frames, and keeps its working memory from one to the next.
+pub struct Unpacker { priv room: unpack.Room }
+
+pub fn Unpacker.new() -> Unpacker { Unpacker { room: unpack.Room.new() } }
+
+/// Unpacks a whole frame into the start of `out` and returns how many bytes it held. More than `out` holds is refused.
+pub fn Unpacker.unpack(mut unpacker: Unpacker, stored: [u8], mut out: [u8]) -> u64 fails { Refused } { unpacker.unpack_on([], stored, mut out)? }
+
+/// The same for a frame that `base` stood in front of when it was packed.
+pub fn Unpacker.unpack_on(mut unpacker: Unpacker, base: [u8], stored: [u8], mut out: [u8]) -> u64 fails { Refused } {
+    unpack.unpack(stored, base, mut out, mut unpacker.room) catch { why => fail Refused { why: why.text() } }
+}
+
+/// The first `count` bytes that a frame holds, or all when it holds fewer. It is unpacked only as far as that takes.
+pub fn Unpacker.unpack_start(mut unpacker: Unpacker, stored: [u8], count: u64) -> Vec<u8> fails { Refused } {
+    let out = Vec.zeroed_u8(count + unpack.BLOCK)
+    let length = unpack.start(stored, mut out, mut unpacker.room) catch { why => fail Refused { why: why.text() } }
+    out.truncate(std.num.min(length, count))
+    out
+}

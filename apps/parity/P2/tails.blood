@@ -1,0 +1,35 @@
+/// Looks that are worked out from a later hour on, as after every save, against those of the whole run.
+namespace parity_p2
+
+/// `tails FILE SEED COUNT`: from the last hour of every run and from COUNT random ones.
+pub fn compare_tails(path: str, seed: u64, count: u64, mut out: std.bytes.Bytes) -> u8 needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker) catch { why => fail Failed { message: why.text() } }
+    defer on.close()
+    let random = std.rand.seeded(seed)
+    let (tried, hours, rows, wrong): (u64, u64, i64, u64) = (0, 0, 0, 0)
+    for run in 0..on.runs.len() {
+        let whole = record.looks.work_out(on, run, RULES, record.write.Stop.new()) catch { why => fail Failed { message: why.text() } }
+        for i in 0..count + 1 {
+            let from = if i == 0 { whole.through } else { whole.first + random.below((whole.through - whole.first).to_u64() + 1).to_i32() }
+            let late = record.looks.work_out_from(on, run, from, RULES, record.write.Stop.new()) catch { why => fail Failed { message: why.text() } }
+            tried += 1
+            for look in record.looks.LOOKS {
+                let .Some(table) = on.runs[run].directory.table(.Recorded(look.table().id())) else { continue }
+                let keys = on.keys_of(record.hour.Kept.nothing(), table) catch { why => fail Failed { message: why.text() } }
+                let (all, some) = (hours_of(whole, look, keys), hours_of(late, look, keys))
+                let skip = (from - whole.first).to_u64()
+                for hour in 0..some.counts.len() {
+                    hours += 1
+                    rows += some.counts[hour]
+                    if some.counts[hour] == all.counts[skip + hour] && some.sums[hour] == all.sums[skip + hour] { continue }
+                    if wrong < 5 { out.push_str("run ${whole.run} from $from on, hour ${from + hour.to_i32()}: ${look.name()} has ${some.counts[hour]} rows and not ${all.counts[skip + hour]}, or other values\n") }
+                    wrong += 1
+                }
+            }
+        }
+    }
+    out.push_str("$tried times from a later hour on, $hours hours of a look, $rows rows, $wrong wrong\n")
+    if wrong == 0 && rows > 0 { 0 } else { 1 }
+}

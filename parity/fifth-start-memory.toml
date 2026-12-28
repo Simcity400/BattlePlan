@@ -1,0 +1,87 @@
+unit = "fifth-start-memory"
+folders = ["pkg/app/turn", "pkg/content/military", "pkg/content/texts", "pkg/game/values", "pkg/facts/all", "pkg/facts/shared", "pkg/campaign/open", "pkg/dash/page", "pkg/content/kept", "pkg/content/layers", "pkg/content/names", "pkg/map/view", "pkg/sys/process", "pkg/facts/sweep", "pkg/facts/kit", "pkg/facts/politics", "pkg/facts/production", "pkg/facts/intelligence"]
+compare = "python tools/blood.py asks commands/hidden-map pages/tour --work 0 --program PROGRAM; python parity/fifth-start-memory/copies.py PROGRAM PUBLICS; python parity/fifth-start-memory/steps.py OURS RUST"
+reference = """
+The Rust app 5cab099c3a in the same tour, one hidden session each with fixture8 under a Windows job limit of 8 GB: private memory and card memory after every step, one run each on a computer at work.
+The fifth program (ba756bad95) held 1,832 MB with the recording open (Rust 1,399), 2,002 in the second round of pages (1,602), 2,172 over Germany (1,829), 2,354 back on the overview (2,239), 2,609 at
+most with the map in full screen (2,306). The card held 558 to 597 against 587 to 693.
+27 December, the sixth program (5e894bb077, with the first three mends), with the older heap / with the newer one / Rust in the same hour: recording open 1,938 / 2,004 / 1,462 and at most 2,553 / 2,524 / 1,867;
+second round of pages 2,087 / 2,019 / 1,588; over Germany 2,251 / 2,197 / 1,738; back on the overview 2,548 / 2,370 / 2,328; behind five more visits to the map 2,531 / 2,402 / 2,283; most 2,665 / 2,563 / 2,382.
+Three pairs of a shorter tour, older heap against newer: behind the pages 2,215 : 2,061, 2,194 : 2,167, 2,212 : 2,181; behind three visits to the map 2,404 : 2,232, 2,339 : 2,225, 2,269 : 2,220.
+The same day, the eighth program (86e644f0a9, --dev, newer heap), two rounds, most while opening: 2,461 and 2,537 MB; with sys_memory_fits answering at once, by a change in the finished program, 1,940 and 1,915;
+Rust 1,912 and 1,826. In the tour it stood 265 to 280 above Rust in the second round of pages, about 400 at Occupation and Intelligence. The other mends of that round are in no program yet."""
+
+[[case]]
+name = "copies"
+kind = "scenario"
+what = "a built program copies the map's basis nowhere when a load hands it over. The fifth program fails with four places in three functions: show_loaded (twice), StillRead.put, StillRead.discard"
+
+[[case]]
+name = "organisations"
+kind = "unit"
+what = "pkg/content/military: the kept bytes of 10, 20 and 30 organisations in a row grow evenly. With a list of all modifiers behind each trait the last ten take 9,180 where 6,576 are allowed"
+
+[[case]]
+name = "words"
+kind = "unit"
+what = "pkg/game/values: 100,000 words are added with fewer than 20 allocations and each is found; 200 rounds of drawn words, many of them alike but for large letters, have the answers of a plain map"
+
+[[case]]
+name = "pages"
+kind = "unit"
+what = "pkg/campaign/open and pkg/dash/page: a page that is left holds no table, shows the same without reading in its hour, and the right figures in the next one. Without the mend 10 and 6 tables stay"
+
+[[case]]
+name = "scripted"
+kind = "unit"
+what = "pkg/content/texts: of 3,000 made names each asked one says what stands in its file, and the file takes under a quarter of its length. parity_c3 `rest` before and after: 18,153 lines of the game and 3,822 of the broken mod are the same, 2,822 names among them"
+
+[[case]]
+name = "heap"
+kind = "unit"
+what = "tools/blood/stamp_test.py and the packing gate: battleplan.exe asks for Windows' newer heap, no other program does"
+
+[[case]]
+name = "asked"
+kind = "unit"
+what = "pkg/sys/process, on Windows: asking whether 512 MB are there does not raise the most that the process has held. The trial that stood there did. NOT RUN on Windows yet; on Linux it can't fail"
+
+[[case]]
+name = "handed"
+kind = "scenario"
+what = "copies.py without a type: a turn copies nothing large that another task made when it takes it in: a campaign, a map, another state of the recording. The tenth (b88fdbff40) fails with App.take_early (CampaignCome: 70 MB and 115 ms for 22 years), App.take_live (LiveMap: 6.6 MB with fixture8, 17.7 with uk8, which stay as long as the map) and App.take_newer (Hand). A case that holds one linear struct is moved, one with several fields is copied"
+
+[[case]]
+name = "waiting"
+kind = "unit"
+what = "pkg/content/kept: a file that waits to be written takes under half its length and is the same bytes again, joined from two parts"
+
+[[case]]
+name = "left"
+kind = "unit"
+what = "pkg/map/view: a view that is left gives up both worlds of its scripts and asks for the hour's again, under the same number until it is there"
+
+[[case]]
+name = "pieces"
+kind = "unit"
+what = "pkg/content/texts: a file read in pieces names the same entries at the same places as read whole, with braces in remarks and quotes; where braces don't match it is one piece"
+
+[[case]]
+name = "steps"
+kind = "scenario"
+what = "steps.py over two flights of the same tour: no step above Rust, nor the most until the first page (told by the last step before it: with uk8 it comes behind `app open`), and no targets for a map out of sight. The eighth fails at 49 of 64 steps and at Occupation. No program with the mends has been flown"
+
+[[case]]
+name = "stretches"
+kind = "unit"
+what = "pkg/facts/sweep: a sweep in stretches of one epoch tells what one a year at a time tells, in every hour and also with a damaged section; a year is cut where the epochs that begin would unpack to more than is held at once"
+
+[[case]]
+name = "histories"
+kind = "unit"
+what = "pkg/facts/all: a page that is left holds no history and no desk, and shows the same under the same version when somebody comes back in its hour. Before, each page kept its own: 43 MB with uk8"
+
+[[case]]
+name = "trimmed"
+kind = "unit"
+what = "pkg/facts/kit: what a finished block of a chart lies in has room for what it holds and no more, and every step reads as before"

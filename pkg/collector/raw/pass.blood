@@ -1,0 +1,163 @@
+/// The one flat comparison of an hour, over the kept pictures of all units (`Picture`), behind the closed gate. `collector.capture.sampling` runs it, and nobody else: a unit only shows its pictures there (`each_picture` in its folder).
+///
+///     pass.begins(collector.core.reading_now())       // the gate is shut, and every writer is out
+///     for each picture { pass.shows(mut picture) }
+///     pass.runs()                                     // a thread of the game that comes to the gate meanwhile helps
+///     for each picture { pass.takes(mut picture) }
+///     // the gate is open, the hour is told, and its frame staged
+///     for each picture { pass.keeps(mut picture) }
+///     pass.joins()
+///     for each picture { picture.settled() }          // not before `joins`: until then the list looks at what the hour has found
+///
+/// **One list** (`native/list.c`) holds the lines of all pictures, each of them once, in the order of the addresses, and our copy of what was looked at there. It stays from hour to hour. Only the places are put in that a piece didn't have before, and those go that nobody has any more, also
+/// what the game has given back: that costs one fault, in the hour in which it is found.
+///
+/// **What the list keeps is what the piece keeps.** `keeps` holds the bytes that a piece was read with against those that the pass has found. Where they aren't the same, somebody has written while the gate was shut; such a piece is walked in the next hour, whatever the pass says. The same goes for one
+/// that differed and that nobody has read anew, for one that found no memory, and for a picture that was settled without `keeps`.
+///
+/// **A helper compares, and does nothing else.** He looks only at what belongs to the list and never at a picture, so a picture is its unit's alone. One who loses his processor in the middle of a job holds nobody up: the reader does the job again, and what the helper still looks at stays where it is until he is out.
+namespace collector.raw
+
+/// The C behind it. The collector provides it. A list is the address of ours.
+pub shareable extern service Comparing {
+    priv fn new() -> u64 = "list_new"
+    priv fn block(list: u64, in_turns: u32) -> u32 = "list_block"
+    priv fn leaves(list: u64, block: u32) = "list_leaves"
+    priv fn begins(list: u64) -> u32 = "list_begins"
+    priv fn asks(list: u64, pieces: [u32]) = "list_asks"
+    /// How many jobs the comparison has. Opened, it is done by one `does` and any number of `help`, on whatever threads, and `shuts` comes when all of them are back. That one answers 0 when there was no memory.
+    priv fn opens(list: u64) -> u32 = "list_opens"
+    priv fn does(list: u64) = "list_does"
+    priv fn shuts(list: u64) -> u32 = "list_shuts"
+    /// For each piece one of the numbers below.
+    priv fn says(list: u64, blocks: [u32], mut out: [u8]) = "list_says"
+    /// A piece as it was told before, and as it is told now. Answers 1 when it has the same places, each looked at as before. The list goes on looking at `now_bytes` until `joins`.
+    fn piece(list: u64, piece: u32, was: [engine.memory.Copied], was_looks: [u8], was_bytes: [u8], now: [engine.memory.Copied], now_looks: [u8], now_bytes: [u8]) -> u32 = "list_piece"
+    /// `piece` will soon ask for these, as they were told before.
+    fn comes(was: [engine.memory.Copied], was_looks: [u8], was_bytes: [u8]) = "list_comes"
+    priv fn joins(list: u64) = "list_joins"
+    priv fn facts(list: u64, mut out: [u64]) = "list_facts"
+    priv fn inside(list: u64) -> u32 = "list_inside"
+    priv fn closes(list: u64) = "list_closes"
+    /// Does jobs of the pass under way, on whatever thread. Answers how many.
+    fn help() -> u32 = "list_help"
+    fn helped() -> u64 = "list_helped"
+    fn ends() = "list_ends"
+}
+
+/// What a pass says of a piece: nobody asked, it is the same, only copied bytes differ, or the walk has to go again.
+const NOT_ASKED: u8 = 0
+const SAME: u8 = 1
+const COPIED: u8 = 2
+const LOOKED: u8 = 3
+
+/// So many pieces follow each other in the list.
+const OF_A_BLOCK: u64 = 64
+priv const NO_BLOCK: u32 = std.u32.MAX
+
+/// What the list has cost in the hour that was kept last.
+@derive(Copy, Eq)
+pub struct ListFacts {
+    /// Lines of 64 bytes, each once: all of them, those that the pass has compared, and those of them that differed.
+    pub lines: u64 = 0
+    pub compared: u64 = 0
+    pub differed: u64 = 0
+    /// Lines whose memory the game had given back.
+    pub gone: u64 = 0
+    /// What was new, taken out or put in, and how many chunks were made anew for it.
+    pub entries: u64 = 0
+    pub chunks_made: u64 = 0
+    /// So often since the recording began a piece was read with other bytes than the pass had found.
+    pub doubted: u64 = 0
+    /// Our own memory.
+    pub bytes: u64 = 0
+    pub chunks: u64 = 0
+}
+
+pub struct Pass { priv list: u64, priv is_open: bool, priv has_compared: bool, priv doubles: bool }
+pub fn Pass.new() -> Pass { Pass { list: 0, is_open: false, has_compared: false, doubles: false } }
+
+/// For a comparison: from now on every piece is walked as well, whatever the pass has said of it, and `Picture.unlike` names each that isn't what it was taken for.
+pub fn Pass.walks_everything(mut pass: Pass) { pass.doubles = true }
+
+/// `closing`: the number of the shut gate, `collector.core.reading_now()`. With 0 nobody has shut it, and nothing may be compared.
+pub fn Pass.begins(mut pass: Pass, closing: u32) needs { Comparing } {
+    assert closing != 0
+    if pass.list == 0 { pass.list = Comparing.new() }
+    pass.has_compared = pass.list != 0 && Comparing.begins(pass.list) != 0
+    pass.is_open = true
+}
+/// Every picture once, before `runs`. The hour of the picture begins with it.
+pub fn Pass.shows(mut pass: Pass, mut picture: Picture) needs { Comparing } {
+    assert pass.is_open
+    picture.begins(pass.doubles)
+    if picture.list != pass.list { picture.changes_list(pass.list) }
+    for block in std.mem.take(mut picture.left) { Comparing.leaves(pass.list, block) }
+    if picture.in_turns && pass.has_compared && !picture.blocks.is_empty() { Comparing.asks(pass.list, picture.wanted()) }
+}
+pub fn Pass.runs(mut pass: Pass) needs { Comparing } { pass.runs_shared({ jobs => for job in jobs { do_share(job) } }) }
+/// The same for whoever has threads to help: `work` hands each of the numbers to `do_share` once, on whatever thread, and comes back when all are done.
+pub fn Pass.runs_shared(mut pass: Pass, work: ([u64]) -> ()) needs { Comparing } {
+    assert pass.is_open
+    if pass.has_compared {
+        if Comparing.opens(pass.list) > 1 { work([pass.list, NO_LIST]) } else { do_share(pass.list) }
+        pass.has_compared = Comparing.shuts(pass.list) != 0
+    }
+    pass.is_open = false
+}
+/// No list is there: whoever is given this helps with the one that is open.
+priv const NO_LIST: u64 = 0
+pub fn do_share(job: u64) needs { Comparing } { if job == NO_LIST { let _ = Comparing.help() } else { Comparing.does(job) } }
+/// Every picture once more. What found no memory in the pass is walked whole, and `Picture.cost` counts it.
+pub fn Pass.takes(mut pass: Pass, mut picture: Picture) needs { Comparing } {
+    assert !pass.is_open && picture.is_lent
+    picture.is_lent = false
+    picture.seen.resize_u8(picture.kept.pieces.len(), NOT_ASKED)
+    if !pass.has_compared || picture.blocks.is_empty() { return picture.walks_all() }
+    if picture.asks_all { return Comparing.says(pass.list, picture.blocks, mut picture.seen) }
+    let all = Vec.zeroed_u8(picture.seen.len())
+    Comparing.says(pass.list, picture.blocks, mut all)
+    for at in picture.asked { picture.seen[at.to_u64()] = all[at.to_u64()] }
+}
+/// All of it for a picture alone.
+pub fn Pass.over(mut pass: Pass, closing: u32, mut picture: Picture) needs { Comparing } {
+    pass.begins(closing)
+    pass.shows(mut picture)
+    pass.runs()
+    pass.takes(mut picture)
+}
+
+/// Every picture once, when its hour is told and before it is settled: what the hour has found goes into the list.
+pub fn Pass.keeps(mut pass: Pass, mut picture: Picture) needs { Comparing } {
+    if pass.list == 0 || !picture.is_begun() { return }
+    let is_new = picture.blocks.is_empty()
+    while picture.blocks.len() * OF_A_BLOCK < picture.places_in_all() {
+        let block = Comparing.block(pass.list, if picture.in_turns { 1 } else { 0 })
+        // Without memory it stays out of the list, and is walked.
+        if block == NO_BLOCK { return picture.leaves_list() }
+        picture.blocks.push(block)
+    }
+    picture.tells_list(is_new)
+}
+/// Behind the last `keeps`, and before anybody is settled.
+pub fn Pass.joins(mut pass: Pass) needs { Comparing } { if pass.list != 0 { Comparing.joins(pass.list) } }
+/// The end of the hour for a picture alone.
+pub fn Pass.settles(mut pass: Pass, mut picture: Picture) needs { Comparing } {
+    pass.keeps(mut picture)
+    pass.joins()
+    picture.settled()
+}
+pub fn Pass.facts(pass: Pass) -> ListFacts needs { Comparing } {
+    if pass.list == 0 { return ListFacts {} }
+    let all: [u64; 9] = [0; 9]
+    Comparing.facts(pass.list, mut all)
+    ListFacts { lines: all[0], compared: all[1], differed: all[2], gone: all[3], entries: all[4], chunks_made: all[5], doubted: all[6], bytes: all[7], chunks: all[8] }
+}
+/// In how many passes somebody still is who has lost his processor there. What he looks at stays until he is out.
+pub fn Pass.watched(pass: Pass) -> u64 needs { Comparing } { if pass.list == 0 { 0 } else { Comparing.inside(pass.list).to_u64() } }
+
+/// The recording ends. Where somebody is still inside, the list stays until `Comparing.ends`, and that isn't before the last thread is out of the DLL.
+pub fn Pass.close(mut pass: Pass) needs { Comparing } {
+    if pass.list != 0 { Comparing.closes(pass.list) }
+    pass.list = 0
+}

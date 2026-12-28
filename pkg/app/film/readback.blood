@@ -1,0 +1,175 @@
+/// Pictures on their way back from the card, without waiting for it: some lie there finished while the next is drawn. Rust: `ReadbackSlot` in app-capture/src/capture.rs and
+/// app-render/src/export_nv12.rs with its shader; there each picture is waited for before the next one begins.
+///
+/// Videos are handed over as brightness and colours (NV12, BT.709 in the limited range), which the card works out. Loops and single pictures come as four bytes a pixel.
+namespace app.film
+
+/// How many pictures are under way at once: one is made ready, one is on the card, one goes to the encoder.
+const AHEAD: u64 = 3
+
+/// The brightness of each pixel and the colours of each four, with the whole numbers of the Rust app's shader. Rows are written in words of four bytes.
+priv const NV12: str = "struct Params {\n    size: vec2u,\n    row: u32,\n    colours: u32,\n};\n\n@group(0) @binding(0) var source: texture_2d<f32>;\n@group(0) @binding(1) var<storage, read_write> planes: array<u32>;\n@group(0) @binding(2) var<uniform> params: Params;\n\nfn texel(x: u32, y: u32) -> vec3i {\n    let at = vec2i(min(vec2u(x, y), params.size - 1u));\n    return vec3i(round(clamp(textureLoad(source, at, 0).rgb, vec3f(0.0), vec3f(1.0)) * 255.0));\n}\n\nfn luma(c: vec3i) -> u32 {\n    return u32(clamp(16 + ((11966 * c.r + 40254 * c.g + 4064 * c.b + 32768) >> 16u), 16, 235));\n}\n\nfn chroma(sum: vec3i) -> u32 {\n    let c = (sum + vec3i(2)) >> vec3u(2u);\n    let cb = u32(clamp(128 + ((-6596 * c.r - 22179 * c.g + 28775 * c.b + 32768) >> 16u), 16, 240));\n    let cr = u32(clamp(128 + ((28775 * c.r - 26149 * c.g - 2626 * c.b + 32768) >> 16u), 16, 240));\n    return cb | (cr << 8u);\n}\n\n@compute @workgroup_size(8, 8)\nfn convert(@builtin(global_invocation_id) id: vec3u) {\n    let x = id.x * 4u;\n    let y = id.y * 2u;\n    if x >= params.size.x || y >= params.size.y {\n        return;\n    }\n    var sums = array<vec3i, 2>(vec3i(0), vec3i(0));\n    for (var row = 0u; row < 2u; row++) {\n        var word = 0u;\n        for (var i = 0u; i < 4u; i++) {\n            let c = texel(x + i, y + row);\n            word = word | (luma(c) << (8u * i));\n            sums[i / 2u] += c;\n        }\n        planes[(params.row * (y + row) + x) / 4u] = word;\n    }\n    planes[(params.colours + params.row * (y / 2u) + x) / 4u] = chroma(sums[0]) | (chroma(sums[1]) << 16u);\n}\n"
+priv const GROUP: u32 = 8
+
+/// A picture as the card gave it: rows of `row` bytes each. Empty: the same as the one before it.
+struct Shot { frame: FilmFrame, row: u32, bytes: Vec<u8> }
+/// One that is under way: in which buffer, and with which send. Without a buffer it is the same as the one before it.
+@derive(Copy)
+priv struct Away { frame: FilmFrame, place: Option<u64>, sent: Option<wgpu.Sent> }
+
+/// What works out brightness and colours: a copy of the picture that a shader may read, and a group for each buffer.
+priv struct Converter { copy: wgpu.Texture, view_: wgpu.TextureView, module: wgpu.ShaderModule, slots: wgpu.BindGroupLayout, layout: wgpu.PipelineLayout, pipeline: wgpu.ComputePipeline, params: wgpu.Buffer, groups: Vec<wgpu.BindGroup> }
+
+/// It has to be closed.
+linear struct Readback {
+    priv size: [u32; 2]
+    row: u32
+    priv bytes: u64
+    priv buffers: Vec<wgpu.Buffer>
+    priv free: Vec<u64>
+    /// None or one: loops and single pictures are copied as they are.
+    priv converter: Vec<Converter>
+    /// The oldest first.
+    priv away: Vec<Away>
+}
+/// `is_video`: brightness and colours. 1 ms, at the start of a film.
+fn Readback.open(card: wgpu.Card, size: [u32; 2], is_video: bool) -> Readback needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let row = wgpu.rows_size(if is_video { size[0].to_u64() } else { size[0].to_u64() * 4 }, 1)
+    let bytes = if is_video { row * (size[1].to_u64() + size[1].to_u64() / 2) } else { row * size[1].to_u64() }
+    let out = Readback { size, row: row.to_u32(), bytes, buffers: [], free: [], converter: [], away: [] }
+    let made = try out.fill(card, is_video)
+    if made is .Err(fault) {
+        out.close()
+        fail fault
+    }
+    out
+}
+priv fn Readback.fill(mut own: Readback, card: wgpu.Card, is_video: bool) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let usage = wgpu.BufferUsage.COPY_SRC | (if is_video { wgpu.BufferUsage.STORAGE } else { wgpu.BufferUsage.COPY_DST })
+    for at in 0..AHEAD {
+        own.buffers.push(card.new_buffer(wgpu.BufferAsk { label: "Film", size: own.bytes, usage })?)
+        own.free.push(at)
+    }
+    if is_video { own.converter.push(new_converter(card, own)?) }
+}
+priv fn new_converter(card: wgpu.Card, own: Readback) -> Converter needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let copy = card.new_texture(wgpu.TextureAsk { label: "Film", size: wgpu.Extent { width: own.size[0], height: own.size[1] }, format: FILM_FORMAT, usage: wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.COPY_DST })?
+    errdefer copy.release()
+    let view_ = card.new_view(copy, wgpu.ViewAsk { format: FILM_FORMAT })?
+    errdefer view_.release()
+    let module = card.new_wgsl("film", NV12)?
+    errdefer module.release()
+    let slots = card.new_group_layout([
+        wgpu.Slot { binding: 0, visibility: wgpu.ShaderStage.COMPUTE, reads: .Texture { sample: .UnfilterableFloat, dimension: .D2, multisampled: false } }
+        wgpu.Slot { binding: 1, visibility: wgpu.ShaderStage.COMPUTE, reads: .Written { size: 0, moves: false } }
+        wgpu.Slot { binding: 2, visibility: wgpu.ShaderStage.COMPUTE, reads: .Uniform { size: 16, moves: false } }
+    ])?
+    errdefer slots.release()
+    let layout = card.new_layout([slots])?
+    errdefer layout.release()
+    let pipeline = card.new_compute_pipeline("film", layout, wgpu.Stage { module, entry: "convert" })?
+    errdefer pipeline.release()
+    let told = std.bytes.Bytes.with_capacity(16)
+    for word in [own.size[0], own.size[1], own.row, own.row * own.size[1]] { told.push_u32_le(word) }
+    let params = card.new_filled(wgpu.BufferAsk { label: "Film", size: 16, usage: wgpu.BufferUsage.UNIFORM }, told)?
+    errdefer params.release()
+    let groups: Vec<wgpu.BindGroup> = []
+    for buffer in own.buffers {
+        let group = try card.new_group(slots, [wgpu.Entry { binding: 0, bound: .View(view_) }, wgpu.Entry { binding: 1, bound: .Buffer(buffer.whole()) }, wgpu.Entry { binding: 2, bound: .Buffer(params.whole()) }])
+        match group {
+            .Ok(made) => groups.push(made)
+            .Err(fault) => {
+                for made in groups { made.release() }
+                fail fault
+            }
+        }
+    }
+    Converter { copy, view_, module, slots, layout, pipeline, params, groups }
+}
+priv fn Converter.release(own: Converter) needs { wgpu.Gpu } {
+    for group in own.groups { group.release() }
+    own.params.release()
+    own.pipeline.release()
+    own.layout.release()
+    own.slots.release()
+    own.module.release()
+    own.view_.release()
+    own.copy.release()
+}
+/// What is still under way is thrown away.
+fn Readback.close(move own: Readback) needs { wgpu.Gpu } {
+    let Readback { buffers, converter, .. } = move own
+    for made in converter { made.release() }
+    for buffer in buffers { buffer.release() }
+}
+
+/// Whether another picture may be drawn. Not while three are under way.
+fn Readback.has_room(own: Readback) -> bool { own.away.len() < AHEAD }
+fn Readback.is_empty(own: Readback) -> bool { own.away.is_empty() }
+/// Puts the finished picture into the frame as something to be read back, behind everything that draws it. The frame is sent next: `sent`.
+fn Readback.record(mut own: Readback, card: wgpu.Card, mut frame: draw.Frame, from: draw.Target, shows: FilmFrame) needs { wgpu.Gpu } {
+    let place = own.free.pop() catch { std.NotFound {} => return }
+    let (size, row) = (wgpu.Extent { width: own.size[0], height: own.size[1] }, own.row)
+    let buffer = own.buffers[place]
+    if own.converter.is_empty() { frame.record(card) { mut encoder => encoder.copy_to_buffer(wgpu.Texels.of(from.texture), buffer, 0, row, size.height, size) } } else {
+        let to: view Converter = own.converter[0]
+        let (copy, pipeline, group) = (to.copy, to.pipeline, to.groups[place])
+        // A group works out eight times four pixels across and eight times two down.
+        let (across, down) = (whole_groups(size.width, 4 * GROUP), whole_groups(size.height, 2 * GROUP))
+        frame.record(card) { mut encoder => {
+            encoder.copy_texture(wgpu.Texels.of(from.texture), wgpu.Texels.of(copy), size)
+            let pass = encoder.compute("film")
+            pass.set_pipeline(pipeline)
+            pass.set_group(0, group, [])
+            pass.dispatch(across, down, 1)
+            pass.end()
+        } }
+    }
+    own.away.push(Away { frame: shows, place: .Some(place), sent: .None })
+}
+priv fn whole_groups(pixels: u32, each: u32) -> u32 { (pixels + each - 1) / each }
+/// The picture is the same as the one before it, so nothing goes over the card.
+fn Readback.record_same(mut own: Readback, shows: FilmFrame) { own.away.push(Away { frame: shows, place: .None, sent: .None }) }
+/// The frame with the last one was sent.
+fn Readback.sent(mut own: Readback, sent: wgpu.Sent) {
+    let last = own.away.len()
+    if last > 0 { own.away[last - 1].sent = .Some(sent) }
+}
+/// Nobody wants what is under way any more. Its buffers serve again at once, for the card does everything in the order in which it was sent.
+fn Readback.forget(mut own: Readback) {
+    let before = std.mem.replace(mut own.away, [])
+    for one in before { if one.place is .Some(place) { own.free.push(place) } }
+}
+/// Whether the oldest one lies there finished. Never waits.
+fn Readback.is_ready(own: Readback, card: wgpu.Card) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    if own.away.is_empty() { return false }
+    let first = own.away[0]
+    if first.place is .None { return true }
+    let .Some(sent) = first.sent else { return false }
+    card.done(sent)?
+}
+/// Takes the oldest one, once it is ready. The card copies it once more into a buffer that this program may read, 0.2 to 1 ms: gone when `wgpu` lends buffers that are kept (needs, X1).
+fn Readback.take(mut own: Readback, mut card: wgpu.Card) -> Option<Shot> needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    if own.away.is_empty() { return .None }
+    let first = own.away[0]
+    let _ = own.away.try_remove(0)
+    let .Some(place) = first.place else { return .Some(Shot { frame: first.frame, row: own.row, bytes: [] }) }
+    own.free.push(place)
+    let bytes = card.read_buffer(own.buffers[place], own.bytes)?
+    .Some(Shot { frame: first.frame, row: own.row, bytes })
+}
+/// The rows of a picture of four bytes a pixel without room between them, and all of it opaque.
+fn tight(shot: Shot, size: [u32; 2]) -> Vec<u8> {
+    let wide = size[0].to_u64() * 4
+    let out: Vec<u8> = Vec.filled(wide * size[1].to_u64(), 0u8)
+    for y in 0..size[1].to_u64() {
+        let from = y * shot.row.to_u64()
+        sys.bytes.copy(mut out[y * wide..(y + 1) * wide], shot.bytes[from..from + wide])
+    }
+    let at: u64 = 3
+    while at < out.len() {
+        out[at] = 255
+        at += 4
+    }
+    out
+}

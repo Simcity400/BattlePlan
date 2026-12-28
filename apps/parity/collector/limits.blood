@@ -1,0 +1,218 @@
+/// Calls every callback of a hook with what no sound game would give it: arguments, registers and a made-up memory full of values at their limits. Whatever stops the program would have cost the recording a family of hooks, or the recording.
+///
+/// In three of four memories a few countries stand as in a sound game, with their statuses, for most callbacks ask first whose the thing is that they were given. All else in those is as wild. Calls of one family follow each other and lie in each other in the same
+/// memory, because some leave a word for the next.
+///
+/// The memory is a function of the address and of a number for each call, so a call can be played again. It has a few objects that point at each other, for what is asked of two of them has to fit now and then. An object begins with one of
+/// the classes that this very callback asks about (`places.blood`), and what the game goes back to is a place that it knows. Lists are short or as long as their number can be; what they hold ends with the object, as it would in a game.
+namespace parity_collector
+
+priv const PROGRAM_AT: u64 = 0x1_4000_0000
+priv const HEAP: u64 = 0x10_0000_0000
+priv const OBJECT: u64 = 0x1_0000
+priv const PROGRAM: u64 = 0x400_0000
+priv const LIMITS: [u64; 24] = [
+    0, 1, 2, std.u64.MAX, 0xffff_ffff_ffff_fffe, 0x7fff_ffff_ffff_ffff, 0x8000_0000_0000_0000, 0x8000_0000_0000_0001, 0x7fff_ffff, 0x8000_0000, 0xffff_ffff, 0x7fff_ffff_7fff_ffff, 0x8000_0000_8000_0000, 0x7fff_7fff_7fff_7fff
+    0x8000_8000_8000_8000, 0x1_ffff_ffff, 0xffff_ffff_0000_0000, 0x7fff_ffff_0000_0000, 100_000, 0xffff_ffff_fffe_7960, 10_000_000, 0x7fff_ffff_fff8, 0x8000_0000_0000, 0x00ff_00ff_00ff_00ff
+]
+/// More reads than any callback has a reason for.
+priv const FOR_EVER: u64 = 20_000_000
+
+/// What a call finds.
+priv struct Wild { seed: u64, objects: u64, base: u64, classes: Vec<u64>, places: Vec<u64>, sound: Map<u64, u64>, reads: std.cell.Cell<u64> }
+
+/// The sound part lies behind the wild objects.
+priv const SOUND: u64 = HEAP + 0x100_0000
+priv const COUNTRIES: u64 = 4
+/// A country, and what belongs to it alone, by its number.
+priv fn part_at(country: u64, part: u64) -> u64 { SOUND + 0x4_0000 + (country * 8 + part) * OBJECT }
+priv fn Wild.lay_countries(mut wild: Wild) {
+    let game = SOUND
+    let (roster, links) = (SOUND + OBJECT, SOUND + 2 * OBJECT)
+    let _ = wild.sound.insert(wild.base + engine.world.GameState.SINGLETON_RVA.at, game)
+    for (field, data) in [(engine.world.GameState.COUNTRIES.offset, roster), (engine.world.GameState.COUNTRY_LINKS.offset, links)] {
+        let _ = wild.sound.insert(game + field, data)
+        let _ = wild.sound.insert(game + field + 8, COUNTRIES * 0x1_0000_0001)
+    }
+    for id in 0..COUNTRIES {
+        let country = part_at(id, 0)
+        let _ = wild.sound.insert(roster + id * 8, country)
+        let _ = wild.sound.insert(country, wild.base + engine.country.Country.VTABLE_RVA.at)
+        let _ = wild.sound.insert(country + engine.country.Country.ID.offset, id)
+        if id % 2 == 0 { let _ = wild.sound.insert(links + id * 4, id | (id + 1) << 32) }
+        let parts: [(u64, u64, u64); 5] = [
+            (engine.country.Country.PRODUCTION_STATUS.offset, engine.equipment.ProductionStatus.VTABLE_RVA.at, engine.equipment.ProductionStatus.COUNTRY.offset)
+            (engine.country.Country.POLITICAL_STATUS.offset, engine.parts.PoliticalStatus.VTABLE_RVA.at, engine.parts.PoliticalStatus.COUNTRY.offset)
+            (engine.country.Country.FUEL_STATUS.offset, engine.fuel.CountryFuelStatus.VTABLE_RVA.at, FUEL_COUNTRY)
+            (engine.country.Country.DECISION_STATUS.offset, engine.events.DecisionStatus.VTABLE_RVA.at, engine.events.DecisionStatus.COUNTRY.offset)
+            (engine.country.Country.DIPLOMACY_STATUS.offset, engine.parts.DiplomacyStatus.VTABLE_RVA.at, engine.parts.DiplomacyStatus.COUNTRY.offset)
+        ]
+        for i in 0u64..5 {
+            let own = part_at(id, i + 1)
+            let _ = wild.sound.insert(country + parts[i].0, own)
+            let _ = wild.sound.insert(own, wild.base + parts[i].1)
+            let _ = wild.sound.insert(own + parts[i].2, country)
+        }
+    }
+}
+/// `CountryFuelStatus` keeps this field to itself.
+priv const FUEL_COUNTRY: u64 = 0xe0
+
+@overflow(wrap)
+priv fn stirred(number: u64) -> u64 {
+    let a = (number ^ (number >> 30)) * 0xbf58_476d_1ce4_e5b9
+    let b = (a ^ (a >> 27)) * 0x94d0_49bb_1331_11eb
+    b ^ (b >> 31)
+}
+priv fn next(mut chance: u64) -> u64 {
+    chance = chance.wrapping_add(0x9e37_79b9_7f4a_7c15)
+    stirred(chance)
+}
+
+/// Any number at all, mostly one that means something.
+priv fn Wild.number(wild: Wild, chance: u64) -> u64 {
+    let more = stirred(chance.wrapping_add(1))
+    let kind = chance % 100
+    if kind < 14 && !wild.sound.is_empty() { part_at(more % COUNTRIES, (more >> 8) % 6) }
+    else if kind < 38 { HEAP + more % wild.objects * OBJECT + (if (more >> 20) % 4 == 0 { (more >> 32) % 512 * 8 } else { 0 }) }
+    else if kind < 56 { more % 4 }
+    // A list of so many, with as much room.
+    else if kind < 67 { (more % 5) * 0x1_0000_0001 }
+    // A reference: a kind, and a number above it.
+    else if kind < 74 { (more % 90) | ((more >> 32) % 4) << 32 }
+    else if kind < 94 { LIMITS[more % LIMITS.len()] }
+    else { more }
+}
+/// The eight bytes at an address that eight divides. `.None`: nobody is there.
+priv fn Wild.eight(wild: Wild, address: u64) -> Option<u64> {
+    if wild.sound.lookup(address) is .Some(word) { return .Some(word) }
+    let is_heap = address >= HEAP && address < HEAP + wild.objects * OBJECT || (!wild.sound.is_empty() && address >= SOUND && address < part_at(COUNTRIES, 0))
+    if !is_heap && (address < wild.base || address >= wild.base + PROGRAM) { return .None }
+    let chance = stirred(wild.seed ^ address)
+    if stirred(wild.seed.wrapping_add(address >> 12)) % 60 == 0 { return .None }
+    if is_heap && address % OBJECT == 0 && !wild.classes.is_empty() && chance % 8 != 0 { return .Some(wild.base + wild.classes[(chance >> 8) % wild.classes.len()]) }
+    if !is_heap && chance % 4 != 0 { return .Some(HEAP + (chance >> 8) % wild.objects * OBJECT) }
+    .Some(wild.number(chance))
+}
+priv fn Wild.fill(wild: Wild, address: u64, mut to: [u8]) -> bool {
+    let count = wild.reads.get() + 1 + to.len() / 64
+    wild.reads.set(count)
+    // A list that goes round in a circle must be left some time.
+    assert count < FOR_EVER
+    let done: u64 = 0
+    while done < to.len() {
+        if done > std.u64.MAX - address { return false }
+        let here = address + done
+        let .Some(word) = wild.eight(here & ~7) else { return false }
+        for byte in here % 8..8 {
+            if done == to.len() { break }
+            to[done] = (word >> byte * 8 & 0xff).to_u8()
+            done += 1
+        }
+    }
+    true
+}
+layer Limits(wild: view Wild): engine.memory.Memory {
+    fn word(address: u64, width: u64) -> Option<u64> {
+        let bytes: [u8; 8] = [0; 8]
+        if wild.fill(address, mut bytes[..width]) { .Some(std.bytes.load_u64_le(bytes, 0)) } else { .None }
+    }
+    fn copy(address: u64, mut to: [u8]) -> bool { wild.fill(address, mut to) }
+    fn rows(objects: [u64], parts: [engine.memory.Part], stride: u64, mut to: [u8]) -> u64 {
+        for i in 0..objects.len() {
+            let at = i * stride
+            for part in parts {
+                if objects[i] == 0 || !wild.fill(objects[i].wrapping_add(part.from), mut to[at..at + part.length]) { return i }
+                at += part.length
+            }
+        }
+        objects.len()
+    }
+    fn spans(spans: [engine.memory.Copied], mut to: [u8]) -> u64 {
+        for i in 0..spans.len() {
+            let start = spans[i].start.to_u64()
+            if !wild.fill(spans[i].address, mut to[start..start + spans[i].length.to_u64()]) { return i }
+        }
+        spans.len()
+    }
+}
+
+/// The lines of its family, for they stand together.
+priv fn family_of(all: [Line], number: u64) -> (u64, u64) {
+    let (first, last) = (number, number + 1)
+    while first > 0 && all[first - 1].hook.family() == all[number].hook.family() { first -= 1 }
+    while last < all.len() && all[last].hook.family() == all[number].hook.family() { last += 1 }
+    (first, last)
+}
+
+/// A call of a line, and now and then others of its family before it and inside it, as the game's functions call each other.
+priv fn one_call(all: [Line], number: u64, family: (u64, u64), mut wild: Wild, mut chance: u64, depth: u32, mut calls: u64) needs { Hooked, Ground } {
+    let line = all[number]
+    let (classes, places) = places_of(number)
+    wild.classes = move classes
+    wild.places = move places
+    wild.reads.set(0)
+    let given: [u64; 8] = [0; 8]
+    for i in 0u64..8 { given[i] = wild.number(next(mut chance)) }
+    let registers: [u64; 17] = [0; 17]
+    for i in 0u64..17 { registers[i] = wild.number(next(mut chance)) }
+    // The stack is always there.
+    registers[16] = HEAP + 0x800
+    Ground.calls(1, registers)
+    let call = collector.core.Call.made(line.hook, 0, given)
+    call.caller = if wild.places.is_empty() || next(mut chance) % 4 == 0 { PROGRAM_AT + next(mut chance) % PROGRAM } else { PROGRAM_AT + wild.places[next(mut chance) % wild.places.len()] }
+    call.stack = registers[16]
+    calls += 1
+    if line.asks == .Notice {
+        let of_sixteen: [u64; 16] = [0; 16]
+        for i in 0u64..16 { of_sixteen[i] = registers[i] }
+        let notice = collector.core.Notice.made(move call, of_sixteen, registers[16])
+        let _ = provide { Limits(wild) } { give_notice(number, mut notice) }
+        return
+    }
+    if line.asks == .Before || line.asks == .Both {
+        provide { Limits(wild) } { call.takes_words() }
+        let goes_on = provide { Limits(wild) } { call_before(number, mut call) }
+        // Behind a callback that refuses nobody asks its other half.
+        if !goes_on { return }
+    }
+    if depth < 2 && next(mut chance) % 4 == 0 {
+        one_call(all, family.0 + next(mut chance) % (family.1 - family.0), family, mut wild, mut chance, depth + 1, mut calls)
+        let (own, known) = places_of(number)
+        wild.classes = move own
+        wild.places = move known
+        Ground.calls(1, registers)
+    }
+    if line.asks == .After || line.asks == .Both {
+        call.result = wild.number(next(mut chance))
+        // What the game's function has changed.
+        if next(mut chance) % 3 == 0 { wild.seed = next(mut chance) }
+        let _ = provide { Limits(wild) } { call_after(number, mut call) }
+    }
+}
+
+/// `limits GAME FROM TO ROUNDS SEED`: the lines from FROM to before TO, each so often. A trap says where it was, and the last line written which callback that is.
+fn play_limits(args: [str]) needs { Outside } fails { Failure } {
+    let (from, to, rounds, seed) = (number(args[2])?, number(args[3])?, number(args[4])?, number(args[5])?)
+    open_all(args[1], PROGRAM_AT)?
+    let all = lines()
+    let calls: u64 = 0
+    let events: u64 = 0
+    for line in from..std.num.min(to, all.len()) {
+        if all[line].asks == .Neither { continue }
+        std.sys.Stdio.eprintln("$line ${all[line].name}")
+        let family = family_of(all, line)
+        for round in 0..rounds {
+            let chance = stirred(seed.wrapping_mul(0x1_0000_0001).wrapping_add(line << 32).wrapping_add(round))
+            let wild = Wild { seed: next(mut chance), objects: 1 + next(mut chance) % 6, base: PROGRAM_AT, classes: [], places: [], sound: Map.new(), reads: std.cell.Cell.new(0u64) }
+            if round % 4 != 0 { wild.lay_countries() }
+            provide { engine.memory.Memory.Live } {
+                if next(mut chance) % 2 == 0 { one_call(all, family.0 + next(mut chance) % (family.1 - family.0), family, mut wild, mut chance, 1, mut calls) }
+                one_call(all, line, family, mut wild, mut chance, 0, mut calls)
+            }
+            events += events_told().len()
+            if round % 256 == 0 { let _ = collector.timing.begin_look() }
+        }
+    }
+    std.sys.Stdio.eprintln("every callback came back: $calls calls, $events events")
+}

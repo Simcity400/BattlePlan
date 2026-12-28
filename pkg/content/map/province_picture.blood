@@ -1,0 +1,165 @@
+/// The province of every pixel, kept as runs: the game's map has 11.5 million pixels in 430,000 runs, so that this takes a thirteenth of a list
+/// of all of them. Whoever goes over the map takes it run by run or row by row, and nobody lays all of it out again.
+namespace content.map.raster
+
+/// Rows from the top. No two runs that lie side by side in a row have the same province.
+@derive(Eq, content.kept.Keep)
+pub struct ProvincePicture {
+    pub width: u32
+    pub height: u32
+    /// Where the runs of each row begin, and the end of the last.
+    priv rows: Vec<u32>
+    /// For each run the pixel of its row that it begins at, and its province.
+    priv starts: Vec<u32>
+    priv ids: Vec<u32>
+}
+
+/// Pixels `start..end` of a row that lie side by side in one province.
+@derive(Copy, Eq)
+pub struct PictureRun { pub start: u64, pub end: u64, pub id: u32 }
+
+/// The run that was looked at last. Whoever asks for one pixel after the other finds most of them in it.
+@derive(Copy)
+pub struct Looked { row: u64, run: PictureRun }
+pub const NOT_LOOKED: Looked = Looked { row: 0xffff_ffff_ffff_ffff, run: PictureRun { start: 0, end: 0, id: 0 } }
+
+priv fn ProvincePicture.empty(width: u64, height: u64) -> ProvincePicture { ProvincePicture { width: width.to_u32(), height: height.to_u32(), rows: [0u32], starts: [], ids: [] } }
+/// Adds a run to the row that is being laid.
+@inline
+priv fn ProvincePicture.lay(mut picture: ProvincePicture, start: u64, id: u32) {
+    if picture.ids.len() > picture.rows[picture.rows.len() - 1].to_u64() && picture.ids[picture.ids.len() - 1] == id { return }
+    picture.starts.push(start.to_u32())
+    picture.ids.push(id)
+}
+
+/// Of a list of all pixels, which has as many as the picture.
+pub fn ProvincePicture.of(width: u32, height: u32, ids: [u32]) -> ProvincePicture {
+    assert ids.len() == width.to_u64() * height.to_u64()
+    let across = width.to_u64()
+    let out = ProvincePicture.empty(across, height.to_u64())
+    for row in 0..height.to_u64() {
+        let line = ids[row * across..(row + 1) * across]
+        for x in 0..across { if x == 0 || line[x] != line[x - 1] { out.lay(x, line[x]) } }
+        out.rows.push(out.ids.len().to_u32())
+    }
+    out
+}
+
+pub fn ProvinceRuns.picture(runs: ProvinceRuns) -> ProvincePicture {
+    let out = ProvincePicture.empty(runs.width, runs.height)
+    out.starts.reserve(runs.starts.len())
+    out.ids.reserve(runs.ids.len())
+    for back in 0..runs.height {
+        let y = runs.height - 1 - back
+        for at in runs.rows[y].to_u64()..runs.rows[y + 1].to_u64() { out.lay(runs.starts[at].to_u64(), runs.ids[at]) }
+        out.rows.push(out.ids.len().to_u32())
+    }
+    out
+}
+
+/// As `ProvinceRuns.of` makes them of all pixels.
+pub fn ProvinceRuns.of_picture(picture: ProvincePicture) -> ProvinceRuns fails { content.Failure } {
+    if picture.width == 0 || picture.height == 0 { fail content.Failure.content("the province raster does not match its dimensions") }
+    let height = picture.height.to_u64()
+    let runs = ProvinceRuns { width: picture.width.to_u64(), height, rows: Vec.with_capacity(height + 1), starts: Vec.with_capacity(picture.starts.len()), ids: Vec.with_capacity(picture.ids.len()) }
+    runs.rows.push(0)
+    for back in 0..height {
+        let row = height - 1 - back
+        for at in picture.rows[row].to_u64()..picture.rows[row + 1].to_u64() {
+            runs.starts.push(picture.starts[at])
+            runs.ids.push(picture.ids[at])
+        }
+        runs.rows.push(runs.starts.len().to_u32())
+    }
+    runs
+}
+
+/// Whether what came out of a file is a picture: every row begins at its first pixel and goes on to the right.
+pub fn ProvincePicture.is_sound(picture: ProvincePicture) -> bool {
+    if picture.rows.len() != picture.height.to_u64() + 1 || picture.rows[0] != 0 || picture.starts.len() != picture.ids.len() { return false }
+    if picture.rows[picture.rows.len() - 1].to_u64() != picture.ids.len() { return false }
+    for row in 0..picture.height.to_u64() {
+        let (first, last) = (picture.rows[row], picture.rows[row + 1])
+        if last < first || last.to_u64() > picture.ids.len() || (last == first) != (picture.width == 0) { return false }
+        for at in first.to_u64()..last.to_u64() {
+            if picture.starts[at] >= picture.width { return false }
+            if if at == first.to_u64() { picture.starts[at] != 0 } else { picture.starts[at] <= picture.starts[at - 1] } { return false }
+        }
+    }
+    true
+}
+
+pub fn ProvincePicture.count(picture: ProvincePicture) -> u64 { picture.width.to_u64() * picture.height.to_u64() }
+
+pub fn ProvincePicture.largest(picture: ProvincePicture) -> u32 {
+    let most: u32 = 0
+    for id in picture.ids { most = std.num.max(most, id) }
+    most
+}
+
+@inline
+priv fn ProvincePicture.nth(picture: ProvincePicture, at: u64, last: u64) -> PictureRun { PictureRun { start: picture.starts[at].to_u64(), end: if at + 1 < last { picture.starts[at + 1].to_u64() } else { picture.width.to_u64() }, id: picture.ids[at] } }
+
+/// Goes over all runs, row by row from the top and from the left in each.
+pub fn ProvincePicture.each_run(picture: ProvincePicture, visit: (u64, PictureRun) -> ()) {
+    for row in 0..picture.height.to_u64() {
+        let last = picture.rows[row + 1].to_u64()
+        for at in picture.rows[row].to_u64()..last { visit(row, picture.nth(at, last)) }
+    }
+}
+
+/// Which run of a row holds the pixel `x`: the last that begins there or before it. The first one does.
+priv fn ProvincePicture.place(picture: ProvincePicture, row: u64, x: u64) -> u64 {
+    assert x < picture.width.to_u64()
+    let (low, high) = (picture.rows[row].to_u64(), picture.rows[row + 1].to_u64())
+    while high - low > 1 {
+        let middle = (low + high) / 2
+        if picture.starts[middle].to_u64() <= x { low = middle } else { high = middle }
+    }
+    low
+}
+
+/// The run of a row that holds the pixel `x`.
+pub fn ProvincePicture.run(picture: ProvincePicture, row: u64, x: u64) -> PictureRun { picture.nth(picture.place(row, x), picture.rows[row + 1].to_u64()) }
+
+pub fn ProvincePicture.id(picture: ProvincePicture, row: u64, x: u64) -> u32 { picture.run(row, x).id }
+/// By the place of the pixel among all.
+pub fn ProvincePicture.id_of(picture: ProvincePicture, place: u64) -> u32 { picture.id(place / picture.width.to_u64(), place % picture.width.to_u64()) }
+
+/// The same for whoever asks for many pixels that lie close to one another.
+@inline
+pub fn ProvincePicture.look(picture: ProvincePicture, mut looked: Looked, row: u64, x: u64) -> u32 {
+    if looked.row != row || x < looked.run.start || x >= looked.run.end { looked = Looked { row, run: picture.run(row, x) } }
+    looked.run.id
+}
+
+/// Lays out `count` rows from `first` on, in place of what the list held.
+pub fn ProvincePicture.lines(picture: ProvincePicture, first: u64, count: u64, mut out: Vec<u32>) { picture.pixels(first * picture.width.to_u64(), (first + count) * picture.width.to_u64(), mut out) }
+
+/// Lays out the pixels `from_..to`, counted over all rows, in place of what the list held.
+pub fn ProvincePicture.pixels(picture: ProvincePicture, from_: u64, to: u64, mut out: Vec<u32>) {
+    if out.len() != to - from_ { out = Vec.filled(to - from_, 0u32) }
+    let width = picture.width.to_u64()
+    let at = from_
+    while at < to {
+        let (row, x) = (at / width, at % width)
+        let (place, last, end) = (picture.place(row, x), picture.rows[row + 1].to_u64(), std.num.min(width, x + to - at))
+        let done = x
+        while done < end {
+            let own = picture.nth(place, last)
+            let stop = std.num.min(own.end, end)
+            let first = at + done - x - from_
+            std.slice.fill(mut out.slice_mut(first, first + stop - done), own.id)
+            done = stop
+            place += 1
+        }
+        at += end - x
+    }
+}
+
+/// All of it, for a comparison.
+pub fn ProvincePicture.all(picture: ProvincePicture) -> Vec<u32> {
+    let out: Vec<u32> = []
+    picture.pixels(0, picture.count(), mut out)
+    out
+}

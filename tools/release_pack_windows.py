@@ -1,7 +1,7 @@
 """Standalone Windows x64 packer for BattlePlan (Python 3.11+).
 
 Stages the owner-approved payload, generates THIRD-PARTY-NOTICES.txt from
-packaging/windows/shipped.json, audits every PE file's architecture, imports and
+packaging/notices.json, audits every PE file's architecture, imports and
 embedded resources, compiles packaging/windows/BattlePlan.nsi with a verified
 pinned makensis.exe, and writes windows-package-manifest.json recording exact
 paths, types, byte sizes, SHA-256 hashes, PE metadata and named NSIS internals.
@@ -43,6 +43,7 @@ RT_ICON = 3
 RT_GROUP_ICON = 14
 RT_VERSION = 16
 RT_MANIFEST = 24
+SEGMENT_HEAP = ("battleplan.exe",)
 VC_RUNTIME_PREFIXES = ("msvcp140", "vcruntime140", "concrt140", "vcomp140")
 UCRT_PREFIXES = ("ucrtbase.dll", "api-ms-win-crt-")
 
@@ -110,8 +111,12 @@ def ensure_not_user_appdata(path: Path) -> None:
 
 
 def generate_notices(root: Path, spec: dict) -> tuple[str, list[dict]]:
-    """Build THIRD-PARTY-NOTICES.txt deterministically from spec['notices']['components']."""
-    components = spec["notices"]["components"]
+    """Build THIRD-PARTY-NOTICES.txt deterministically from the components of the file that spec['notices']['source'] names."""
+    source = root / spec["notices"]["source"]
+    try:
+        components = json.loads(source.read_text(encoding="utf-8"))["components"]
+    except (OSError, ValueError, KeyError) as error:
+        raise PackError(f"Could not read the notices' list {source}: {error}") from error
     seen_files = set()
     sections = []
     sources = []
@@ -294,7 +299,8 @@ def _walk_rsrc(data: bytes, rsrc_base: int, sections: list[tuple[int, int, int, 
                         blob = leaf_bytes(rsrc_base + lang_target)
                         if blob is not None:
                             items.append((name_key, blob))
-                            break
+                            if type_key != RT_MANIFEST:
+                                break
             else:
                 blob = leaf_bytes(rsrc_base + name_target)
                 if blob is not None:
@@ -317,12 +323,12 @@ def _walk_rsrc(data: bytes, rsrc_base: int, sections: list[tuple[int, int, int, 
         summary["group_icon_ids"] = group_ids
         summary["group_icon_frames"] = frame_counts
     if RT_MANIFEST in collected:
-        manifest_text = collected[RT_MANIFEST][0][1].decode("utf-8", errors="replace")
+        manifests = [blob.replace(b"\0", b"") for _, blob in collected[RT_MANIFEST]]
         summary["manifest"] = {
             "id": collected[RT_MANIFEST][0][0],
             "bytes": len(collected[RT_MANIFEST][0][1]),
-            "segment_heap": "SegmentHeap" in manifest_text,
-            "common_controls_v6": "Microsoft.Windows.Common-Controls" in manifest_text,
+            "segment_heap": any(b"segmentheap" in blob.lower() for blob in manifests),
+            "common_controls_v6": b"Microsoft.Windows.Common-Controls" in manifests[0],
         }
     if RT_VERSION in collected:
         summary["version"] = _parse_version_resource(collected[RT_VERSION][0][1])
@@ -539,72 +545,12 @@ def verify_makensis(makensis: Path, spec: dict, expected_sha256: str | None, all
     }
 
 
-def build_cargo_binaries(
-    root: Path,
-    spec: dict,
-    profile: str,
-    version: str,
-    cargo_wrapper: Path | None,
-    stage_dir: Path,
-) -> None:
-    """Build every Cargo entry with Cargo JSON output and stage each exact artifact."""
-    cargo_entries = [entry for entry in spec["entries"] if entry["origin"] == "cargo"]
-    cmd = []
-    if cargo_wrapper is not None:
-        if cargo_wrapper.suffix.lower() == ".sh":
-            git_bash = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Git" / "bin" / "bash.exe"
-            bash_bin = str(git_bash) if git_bash.is_file() else (shutil.which("bash") or "bash")
-            cmd.extend([bash_bin, str(cargo_wrapper)])
-        else:
-            cmd.append(str(cargo_wrapper))
-    elif os.environ.get("GITHUB_ACTIONS"):
-        cmd.append("cargo")
-    else:
-        cmd.extend([sys.executable, str(Path(__file__).with_name("cargo.py")), "--local"])
-    cmd.extend(["build", "--locked", "--message-format=json", "--profile", profile])
-    for entry in cargo_entries:
-        cmd.extend(["-p", entry["cargo_package"]])
-        if entry["cargo_kind"] == "bin":
-            cmd.extend(["--bin", entry["cargo_target"]])
-        elif entry["cargo_kind"] == "cdylib":
-            cmd.append("--lib")
-
-    env = dict(os.environ)
-    env["BATTLEPLAN_VERSION"] = version
-    done = subprocess.run(cmd, cwd=root, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
-    if done.returncode != 0:
-        tail = (done.stderr or done.stdout or "").strip()[-3000:]
-        raise PackError(f"Cargo build failed (exit {done.returncode}):\n{tail}")
-
-    found: dict[str, Path] = {}
-    for line in done.stdout.splitlines():
-        try:
-            msg = json.loads(line)
-        except ValueError:
-            continue
-        if msg.get("reason") != "compiler-artifact":
-            continue
-        target = msg.get("target", {})
-        t_name = target.get("name")
-        t_kinds = set(target.get("kind", []))
-        for entry in cargo_entries:
-            if t_name == entry["cargo_target"] and entry["cargo_kind"] in t_kinds:
-                for filename in msg.get("filenames", []):
-                    candidate = Path(filename)
-                    if candidate.name.lower() == entry["path"].lower() and candidate.is_file():
-                        found[entry["id"]] = candidate
-
-    missing = [f"{entry['id']} ({entry['path']})" for entry in cargo_entries if entry["id"] not in found]
-    if missing:
-        raise PackError(f"Cargo did not emit required artifacts: {', '.join(missing)}.")
-    for entry in cargo_entries:
-        shutil.copy2(found[entry["id"]], stage_dir / entry["path"])
-
-
 def stage_prebuilt_binaries(prebuilt_dir: Path, spec: dict, stage_dir: Path) -> None:
-    cargo_entries = [entry for entry in spec["entries"] if entry["origin"] == "cargo"]
+    """Copies our programs and the libraries that lie beside them, as `python tools/blood/packages.py gather` laid them."""
     missing = []
-    for entry in cargo_entries:
+    for entry in spec["entries"]:
+        if entry["origin"] not in ("blood", "library"):
+            continue
         src = prebuilt_dir / entry["path"]
         if not src.is_file():
             missing.append(f"{entry['id']} ({entry['path']})")
@@ -719,9 +665,7 @@ def pack_windows(
     makensis: Path | None = None,
     makensis_sha256: str | None = None,
     seven_zip: Path | None = None,
-    prebuilt_dir: Path | None = None,
-    build_cargo: bool = False,
-    cargo_wrapper: Path | None = None,
+    prebuilt_dir: Path,
     stage_only: bool = False,
     allow_unpinned_fixtures: bool = False,
     coordination_include: Path | None = None,
@@ -733,8 +677,6 @@ def pack_windows(
 
     if out_dir.exists() and any(out_dir.iterdir()):
         raise PackError(f"Output directory {out_dir} is not empty; pass a new or empty scratch folder.")
-    if bool(prebuilt_dir) == bool(build_cargo):
-        raise PackError("Specify exactly one of --prebuilt-dir or --build-cargo.")
     if not dxc_archive and not dxc_dir:
         dxc_spec = spec["tools"]["dxc"]
         raise PackError(
@@ -766,10 +708,7 @@ def pack_windows(
     stage_dir = out_dir / "stage"
     stage_dir.mkdir()
 
-    if build_cargo:
-        build_cargo_binaries(root, spec, profile, version, cargo_wrapper, stage_dir)
-    else:
-        stage_prebuilt_binaries(prebuilt_dir, spec, stage_dir)
+    stage_prebuilt_binaries(prebuilt_dir, spec, stage_dir)
 
     if dxc_archive is not None:
         dxc_info = extract_dxc_from_archive(dxc_archive, stage_dir, spec, allow_unpinned_fixtures)
@@ -815,6 +754,8 @@ def pack_windows(
             record["sha256"] = sha256_file(staged_file)
             if entry.get("pe"):
                 pe_info = inspect_pe(staged_file)
+                if pe_info["resources"].get("manifest", {}).get("segment_heap") and staged_file.name not in SEGMENT_HEAP:
+                    raise PackError(f"{resolved_path} opts in to SegmentHeap in RT_MANIFEST.")
                 expected_machine = entry.get("expected_machine")
                 if expected_machine and pe_info["machine"] != expected_machine:
                     raise PackError(
@@ -909,14 +850,12 @@ def parse_args(argv=None):
     parser.add_argument("--makensis", type=Path, help="Path to pinned NSIS makensis.exe")
     parser.add_argument("--makensis-sha256", help="Optional explicit expected SHA-256 for makensis.exe")
     parser.add_argument("--seven-zip", type=Path, help="Path to 7z.exe for recording W8 and NSIS internals")
-    parser.add_argument("--prebuilt-dir", type=Path, help="Folder containing the prebuilt Cargo binaries")
-    parser.add_argument("--build-cargo", action="store_true", help="Build the Cargo binaries")
-    parser.add_argument("--cargo-wrapper", type=Path, help="Optional build queue wrapper script for Cargo")
-    parser.add_argument("--stage-only", action="store_true", help="Stage W1-W7 and manifest without invoking makensis")
+    parser.add_argument("--prebuilt-dir", type=Path, required=True, help="Folder with our programs and the libraries beside them")
+    parser.add_argument("--stage-only", action="store_true", help="Stage the payload and the manifest without invoking makensis")
     parser.add_argument("--allow-unpinned-fixtures", action="store_true", help="Allow synthetic fixture inputs with unpinned hashes")
     parser.add_argument("--coordination-include", type=Path, help="Optional NSIS coordination include override (P4 seam)")
     args = parser.parse_args(argv)
-    for name in ("out", "manifest", "nsi", "dxc_archive", "dxc_dir", "makensis", "seven_zip", "prebuilt_dir", "cargo_wrapper", "coordination_include"):
+    for name in ("out", "manifest", "nsi", "dxc_archive", "dxc_dir", "makensis", "seven_zip", "prebuilt_dir", "coordination_include"):
         value = getattr(args, name)
         if value is not None:
             setattr(args, name, Path(os.path.abspath(value)))
@@ -939,8 +878,6 @@ def main(argv=None) -> int:
             makensis_sha256=args.makensis_sha256,
             seven_zip=args.seven_zip,
             prebuilt_dir=args.prebuilt_dir,
-            build_cargo=args.build_cargo,
-            cargo_wrapper=args.cargo_wrapper,
             stage_only=args.stage_only,
             allow_unpinned_fixtures=args.allow_unpinned_fixtures,
             coordination_include=args.coordination_include,

@@ -1,0 +1,316 @@
+/// A recording of two runs, the second of which begins from a save that the first had already gone past. No recording that we compare with
+/// holds such a load without a break, so the rules of `power_matches` in the Rust app (`recorder-forms/src/rewind.rs`) are held here one by one.
+namespace campaign.open
+
+/// The hour of the save. The first run goes from 1,100 to 1,160.
+priv const SAVED: i32 = 1_130
+/// What is another one than in a load after which nothing is missing.
+@derive(Copy, Eq, std.arena.Ordinal)
+priv enum Odd {
+    Nothing, PaidBefore, GainedAfter, ChangedBefore, LessPower, LessCommand, NoPower, CounterWentBack, OtherEpoch, OtherInstance, WitnessStopped, WitnessBegan, OneStream, RestartedBefore, CountryGone
+}
+priv const ODDS: u64 = 15
+
+priv const CHANGE_HOUR: facts.kit.Field = facts.kit.COUNTRY_POWER_CHANGES.field("hour")
+priv const COUNTER: facts.kit.Field = facts.kit.CLOCK.field("debug_current_ref_id")
+
+/// Declares a table with some of its columns, and tells it whole.
+priv fn declared(mut writer: record.write.Writer, at: u64, table: facts.kit.Table, fields: [facts.kit.Field]) -> u64 fails { record.write.NotWritten } {
+    let columns: Vec<(record.file.Field, record.file.ColumnKind, u8)> = [(.Alive, .Number, 2)]
+    for field in fields { columns.push((.Value(field.column), field.kind(), 0)) }
+    let .State(place) = writer.declare(at, record.write.table_of(.Recorded(table.id), .State, columns))? else { assert false; return 0 }
+    writer.runs[at].states[place.to_u64()].stand(.Complete)
+    place.to_u64()
+}
+priv fn declared_log(mut writer: record.write.Writer, at: u64, table: facts.kit.Table) -> u64 fails { record.write.NotWritten } {
+    let .Log(place) = writer.declare(at, record.write.table_of(.Recorded(table.id), .Log, [(.Value(0), .Number, 0)]))? else { assert false; return 0 }
+    writer.runs[at].logs[place.to_u64()].stand(.Complete)
+    place.to_u64()
+}
+priv fn put(mut writer: record.write.Writer, at: u64, table: u64, key: u64, cells: [(facts.kit.Field, i64)]) fails { record.write.NotWritten } {
+    let row = writer.runs[at].states[table].born(record.file.Key { high: 0, low: key })?
+    for (field, number) in cells { writer.runs[at].states[table].set(row, field.column, .Number(number))? }
+}
+
+priv fn write_pair(path: str, odd: Odd) needs { record.write.Writing } fails { record.write.NotWritten } {
+    let file = std.sys.Fs.open(path, .ReadWriteCreate) catch { error => fail .File(error) }
+    let writer = record.write.Writer.create(move file, record.write.LIVE_RULES)?
+    defer writer.close()
+    for (run, first, last) in [(0u32, 1_100i32, 1_160i32), (1, SAVED, 1_150)] {
+        let start = record.file.RunStart { first, ..record.file.RunStart.nowhere() }
+        let is_new = run == 1
+        if is_new {
+            start.join = .Some(record.file.Parent { run: 0, hour: SAVED, evidence: 0 })
+            start.carried = true
+            start.loaded = .Some(SAVED)
+        }
+        let at = writer.begin_run(run, start)?
+        let clock = declared(mut writer, at, facts.kit.CLOCK, [COUNTER])?
+        let countries = declared(mut writer, at, facts.kit.COUNTRIES, [SAVED_SLOT, POLITICAL, COMMAND])?
+        let witness = declared(mut writer, at, facts.kit.POLITICS_CAPTURE_COVERAGE, [EPOCH, SINCE, THROUGH, STREAMS, INSTANCE])?
+        let changes = declared(mut writer, at, facts.kit.COUNTRY_POWER_CHANGES, [CHANGE_HOUR])?
+        let payments = declared_log(mut writer, at, facts.kit.POWER_SPEND_PAYMENTS)?
+        let _ = declared_log(mut writer, at, facts.kit.POWER_SPEND_DAYS)?
+        let gains = declared_log(mut writer, at, facts.kit.POWER_SPEND_GAINS)?
+        for hour in first..last + 1 {
+            let is_saved = hour == SAVED
+            put(mut writer, at, clock, 0, [(COUNTER, hour.to_i64() * 3 - (if is_new && odd == .CounterWentBack { 1 } else { 0 }))])?
+            for id in 1..3u64 {
+                if is_new && id == 2 && odd == .CountryGone { continue }
+                let (political, command) = (1_000 + hour.to_i64() * id.to_i64(), 300 + hour.to_i64())
+                if is_new && odd == .LessPower { political -= 5 }
+                if is_new && odd == .LessCommand { command -= 5 }
+                put(mut writer, at, countries, id, [(SAVED_SLOT, id.to_i64() + 4), (COMMAND, command)])?
+                let row = writer.runs[at].states[countries].born(record.file.Key { high: 0, low: id })?
+                writer.runs[at].states[countries].set(row, POLITICAL.column, if odd == .NoPower { .Missing(record.file.NO_REASON.to_u32()) } else { .Number(political) })?
+                let since = if is_new { SAVED - (if odd == .RestartedBefore { 1 } else { 0 }) } else if odd == .WitnessBegan { SAVED } else { first }
+                let through = if !is_new && odd == .WitnessStopped { std.num.min(hour, SAVED - 1) } else { hour }
+                put(mut writer, at, witness, id, [
+                    (EPOCH, if !is_new { 4 } else if odd == .OtherEpoch { 6 } else { 5 }), (SINCE, std.num.min(since, hour).to_i64()), (THROUGH, through.to_i64())
+                    (STREAMS, if !is_new && odd == .OneStream { 1 } else { 15 }), (INSTANCE, if is_new && odd == .OtherInstance { 10 } else { 9 })
+                ])?
+            }
+            // What happens in any other hour does not matter.
+            let is_changed = hour == SAVED - 1 || (is_saved && !is_new && odd == .ChangedBefore)
+            if is_changed { put(mut writer, at, changes, 77, [(CHANGE_HOUR, hour.to_i64())])? } else if writer.runs[at].states[changes].row_of(record.file.Key { high: 0, low: 77 })? is .Some(row) && writer.runs[at].states[changes].is_alive(row) { writer.runs[at].states[changes].died(row)? }
+            let (key, cells) = (record.file.Key { high: 5 << 8, low: hour.to_u64() << 40 }, [record.write.Cell.Number(1)])
+            if (hour - SAVED).abs() == 1 || (is_saved && !is_new && odd == .PaidBefore) { let _ = writer.runs[at].logs[payments].born(hour, key, cells)? }
+            if (hour - SAVED).abs() == 1 || (is_saved && is_new && odd == .GainedAfter) { let _ = writer.runs[at].logs[gains].born(hour, key, cells)? }
+            writer.end_hour(at, hour)?
+        }
+        writer.finish_run(run, [])?
+    }
+}
+
+/// The temperature of a single province, recorded at the hour of the save.
+priv fn weather_file(path: str, degrees: i64, commit_first: bool) needs { record.write.Writing } fails { record.write.NotWritten, record.Invalid } {
+    let file = std.sys.Fs.open(path, .ReadWriteCreate) catch { error => fail record.write.NotWritten.File(error) }
+    let writer = record.write.Writer.create(move file, record.write.LIVE_RULES)?
+    defer writer.close()
+    let at = writer.begin_run(0, record.file.RunStart { first: SAVED, ..record.file.RunStart.nowhere() })?
+    let content = facts.kit.TEMPERATURE_CONTENT.field("content")
+    let facts_table = declared(mut writer, at, facts.kit.TEMPERATURE_CONTENT, [content])?
+    let province = game.weather.temperature.Province { active: true, neighbours: [], area: .Some(16), terrain: .Ok(.None) }
+    let settings = game.weather.temperature.Settings { variation: 0, max_change: 0, smoothing: 0, change_smoothing: 0, provinces_per_update: 1, terrain: [] }
+    let data = record.tables.domains.weather.temperature.facts_of(game.weather.temperature.Content { provinces: [province], periods: std.BTreeMap.new(), settings })
+    let bytes = std.bytes.Bytes.new()
+    record.rows.Value.put(data, mut bytes)?
+    let row = writer.runs[at].states[facts_table].born(facts.kit.key(0, 0))?
+    writer.runs[at].states[facts_table].set(row, content.column, .Bytes(bytes.view_of()))?
+    let columns = [facts.kit.WEATHER_PROVINCES.field(name) for name in ["temperature.temperature", "temperature.drift", "temperature.staged", "temperature.working", "temperature_pass"]]
+    let provinces = declared(mut writer, at, facts.kit.WEATHER_PROVINCES, columns)?
+    let held = writer.runs[at].states[provinces].born(facts.kit.key(0, 0))?
+    for column in columns {
+        writer.runs[at].states[provinces].set(held, column.column, if column == columns[0] { .Number(degrees) } else { .Unrecorded })?
+    }
+    writer.end_hour(at, SAVED)?
+    if commit_first { writer.commit()? }
+    writer.finish_run(0, [])?
+}
+
+priv fn weather_at_save(own: Campaign) -> Vec<i64> needs { facts.kit.Content } {
+    let .Some(held) = own.found[0].temperatures else { return [] }
+    let answer = facts.world.temperatures(record.file.RunHour { run: 0, hour: SAVED }, held)
+    if answer.missing.is_some() { [] } else { answer.figures[facts.world.TEMPERATURE].units.clone() }
+}
+
+test "weather at the same hour after file replacement agrees with a fresh reading" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library, facts.kit.Plain(.Ok(12)) } {
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        weather_file("before", 1_300_000, false)?
+        weather_file("after", -240_000, true)?
+        std.sys.Fs.write("r", std.sys.Fs.read("before")?)?
+        let opened = Campaign.of(record.file.Recording.open_runs("r", .Today, mut unpacker)?, mut unpacker)?
+        defer opened.close()
+        opened.want([.WeatherTemperature], [])
+        let missing = opened.missing()
+        let .Some(late) = move make(opened.recording, mut missing, record.write.Stop.new())? else { assert false; return }
+        opened.prepare([.WeatherTemperature])?
+        assert weather_at_save(opened) == [1_300_000]
+        std.sys.Fs.write("r", std.sys.Fs.read("after")?)?
+        let newer = Campaign.of(record.file.Recording.open_runs("r", .Today, mut unpacker)?, mut unpacker)?
+        let previous = opened.recording.container.revision()
+        assert newer.recording.container.revision().number > previous.number
+        assert !newer.recording.container.continues(previous, true)
+        let old = opened.change_to(move newer)
+        old.close()
+        assert !opened.take(move late)
+        opened.prepare([.WeatherTemperature])?
+        let fresh = Campaign.of(record.file.Recording.open_runs("r", .Today, mut unpacker)?, mut unpacker)?
+        defer fresh.close()
+        fresh.prepare([.WeatherTemperature])?
+        assert weather_at_save(fresh) == [-240_000]
+        assert weather_at_save(opened) == weather_at_save(fresh)
+    }
+}
+
+/// Whether what a dataset counts goes on over the load, and what the line takes over from the first run.
+priv fn over_the_load(path: str, dataset: facts.all.Dataset) -> (bool, Option<facts.kit.Seam>) needs { record.write.Writing } fails { NotOpened } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker) catch { why => fail NotOpened.File(why) }
+    let opened = Campaign.of(move on, mut unpacker)?
+    defer opened.close()
+    let .Some(line) = opened.lines.find_index({ held => held.stretches.len() == 2 }) else { return (false, .None) }
+    let .Some(join) = join_into(opened.lines[line], 1) else { return (false, .None) }
+    // An hour that was read again is taken over in any case.
+    if join.hour != SAVED || join.rereads || opened.lines[line].stretches[0].last != SAVED - 1 { return (false, .None) }
+    let ground = Ground { on: opened.recording, kept: opened.kept, lines: opened.lines, found: opened.found }
+    let goes_on = ground.goes_on(dataset.descriptor().name, join) catch { why => fail NotOpened.Run { run: join.child, why } }
+    let .Some(parent) = opened.recording.run(join.parent) else { return (goes_on, .None) }
+    let seam: Option<facts.kit.Seam> = match passage(dataset.carry(), opened.lines[line], 1, parent.directory, goes_on) { .Over(over) => over.seam, .Anew { .. } => .None }
+    (goes_on, seam)
+}
+
+test "spending goes on over a load from an older save when nothing was counted in its hour, and only then" {
+    let spending = facts.all.Dataset.PowerSpending { currency: facts.politics.Currency.Political }
+    let (unbroken, doubted) = (facts.kit.Seam { last: SAVED, first: SAVED, handed: SAVED }, facts.kit.Seam { last: 1_160, first: SAVED, handed: SAVED - 1 })
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        let told: Vec<(u64, bool, Option<facts.kit.Seam>)> = []
+        for at in 0..ODDS {
+            let written = try write_pair("pair$at", std.arena.Ordinal.of(at))
+            assert (if written is .Err(why) { why.text() } else { "written" }) == "written"
+            let (goes_on, seam) = over_the_load("pair$at", spending)?
+            told.push((at, goes_on, seam))
+        }
+        assert told == [(at, at == 0, .Some(if at == 0 { unbroken } else { doubted })) for at in 0..ODDS]
+        // Of what does not count in a run nobody asks.
+        assert !over_the_load("pair0", .Feed)?.0 && !over_the_load("pair0", .Decisions)?.0
+    }
+}
+
+test "damage in a table that only load verification reads is refused by table name" {
+    let spending = facts.all.Dataset.PowerSpending { currency: facts.politics.Currency.Political }
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        write_pair("pair_hurt", .Nothing)?
+        let bytes = std.sys.Fs.read("pair_hurt")?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let offset = {
+            let whole = record.file.Container.open("pair_hurt", .Today)?
+            defer whole.close()
+            let run = whole.run_directory(whole.runs[1], mut unpacker)?
+            let .Some(cov) = run.table(.Recorded(facts.kit.POLITICS_CAPTURE_COVERAGE.id)) else { assert false; return }
+            let list = whole.epochs_of_year(cov.columns[cov.columns.len() - 1], run.first, 0, mut unpacker)?
+            list.parts_of(list.entries[0])[0].section.extent.offset
+        }
+        bytes[offset] ^= 1
+        std.sys.Fs.write("pair_hurt", bytes)?
+        match (try over_the_load("pair_hurt", spending)) {
+            .Err(.Run { why, .. }) => assert why.text().contains("PoliticsCaptureCoverage could not be read at hour $SAVED")
+            _ => assert false
+        }
+    }
+}
+
+test "a load without a break takes over the hour of the save, whichever way a dataset is carried" {
+    let told: Vec<str> = []
+    for way in WAYS {
+        // The parent went on to 100 before the save of hour 60 was loaded.
+        let one: str = match passage(way, into_the_next(60, 60, false, true), 1, directory(0, 0, 100), true) {
+            .Anew { lost } => if lost { "lost" } else { "anew" }
+            .Over(over) => { let seam = over.seam ?? facts.kit.Seam { last: 0, first: 0, handed: 0 }; "${over.at.hour} then ${over.counted_from}, ${seam.last} ${seam.first} ${seam.handed}" }
+        }
+        told.push(one)
+    }
+    // Datasets that leave the hour to the new run are never asked for it (`Carry.takes_load_hour`).
+    assert told[0] == "anew" && told[1] == "60 then 61, 60 60 60" && told[2] == told[1] && told[4] == "59 then 60, 60 60 60"
+    assert !WAYS[3].takes_load_hour() && WAYS[1].takes_load_hour() && WAYS[2].takes_load_hour() && WAYS[4].takes_load_hour()
+}
+
+/// One unit an hour, except in the hour of the save. An older save can then take over the
+/// parent's count through that hour even though the chart shows the new run there.
+priv fn production_pair(path: str, last: i32, carried: bool) needs { record.write.Writing } fails { record.write.NotWritten } {
+    let file = std.sys.Fs.open(path, .ReadWriteCreate) catch { error => fail .File(error) }
+    let writer = record.write.Writer.create(move file, record.write.LIVE_RULES)?
+    defer writer.close()
+    let all = std.u32.MAX.to_u64()
+    for (run, first, through) in [(0u32, SAVED - 30, last), (1, SAVED, SAVED + 70)] {
+        let start = record.file.RunStart { first, ..record.file.RunStart.nowhere() }
+        if run == 1 {
+            start.join = .Some(record.file.Parent { run: 0, hour: SAVED, evidence: 0 })
+            start.carried = carried
+            start.loaded = .Some(SAVED)
+        }
+        let at = writer.begin_run(run, start)?
+        let clock = declared(mut writer, at, facts.kit.CLOCK, [COUNTER])?
+        let holders = declared(mut writer, at, facts.kit.TAG_HOLDERS, [facts.kit.HOLDING_READS[0]])?
+        let values = declared(mut writer, at, facts.kit.PRODUCED_VALUES, facts.kit.PRODUCED_VALUES.every_field())?
+        let coverage = declared(mut writer, at, facts.kit.PRODUCTION_COVERAGE, facts.kit.PRODUCTION_COVERAGE.every_field())?
+        for table in [facts.kit.PRODUCTION_TOTALS, facts.kit.PRODUCTION_COUNTRY_TOTALS, facts.kit.PRODUCTION_LINE_OUTPUT, facts.kit.ROCKET_PRODUCTION_OUTPUT] {
+            let _ = declared(mut writer, at, table, table.every_field())?
+        }
+        for hour in first..=through {
+            put(mut writer, at, clock, 0, [(COUNTER, hour.to_i64())])?
+            let row = writer.runs[at].states[holders].born(facts.kit.holder(1, 5, 11))?
+            writer.runs[at].states[holders].set(row, facts.kit.HOLDING_READS[0].column, .Bytes(b"GER"))?
+            for source in 0..2u64 {
+                put(mut writer, at, coverage, (all << 8) | source, [(facts.kit.PRODUCTION_COVERAGE.field("observation_since"), first.to_i64())])?
+            }
+            let units = (hour - first).to_i64() - (if run == 0 && hour >= SAVED { 1 } else { 0 })
+            put(mut writer, at, values, all << 32, [(facts.kit.PRODUCED_VALUES.field("since"), first.to_i64()), (facts.kit.PRODUCED_VALUES.field("as_of"), hour.to_i64())])?
+            put(mut writer, at, values, (11u64 << 32) | all, [(facts.kit.PRODUCED_VALUES.field("units"), units)])?
+            writer.end_hour(at, hour)?
+        }
+        writer.finish_run(run, [])?
+    }
+}
+
+test "a full day of production returns on both chart and table after reloading an older save or the last hour" {
+    let day = facts.all.Dataset.EquipmentProduced { count: .Units, refits: true, measure: .Day }
+    let total = facts.all.Dataset.EquipmentProduced { count: .Units, refits: true, measure: .Total }
+    let incomplete = "The recording does not hold this whole period for this country"
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        for (name, last, carried) in [("older", SAVED + 3, true), ("last", SAVED, true), ("fresh", SAVED + 3, false)] {
+            let written = try production_pair(name, last, carried)
+            assert (if written is .Err(why) { why.text() } else { "written" }) == "written"
+            let unpacker = record.file.Unpacker.open()
+            defer unpacker.close()
+            let on = record.file.Recording.open_runs(name, .Today, mut unpacker)?
+            let opened = Campaign.of(move on, mut unpacker)?
+            defer opened.close()
+            opened.prepare([day, total])?
+            let .Some(line) = opened.lines.find_index({ held => held.stretches.len() == 2 }) else { assert false; continue }
+            let first = opened.lines[line].stretches[1].first
+            assert first == (if name == "last" { SAVED + 1 } else { SAVED })
+            if name == "older" {
+                let .Some(join) = join_into(opened.lines[line], 1) else { assert false; continue }
+                let ground = Ground { on: opened.recording, kept: opened.kept, lines: opened.lines, found: opened.found }
+                assert !join.rereads && ground.goes_on("production.produced", join)?
+            }
+            let chart = facts.all.Answers.nothing()
+            let ask = facts.all.Questions { lines: [facts.all.LinesQuestion { dataset: day, reach: facts.kit.Reach { across: 900 } }] }
+            opened.answers(line, SAVED + 70, ask, mut chart)?
+            let lines: view facts.kit.Lines = chart.charts[0].lines
+            assert lines.frame.shift == 0
+            let steps: Vec<(i32, str)> = []
+            lines.each_step(facts.shared.part_line(5, facts.production.EVERY_TYPE)) { at, sum, why =>
+                steps.push((lines.frame.first + at.to_i32(), if sum.is_exact() { "${sum.last}" } else { lines.reasons[why.to_u64()].clone() }))
+            }
+            // While time goes on a total grows with every hour, in the run where the line begins as well as behind the load.
+            let played = facts.all.Answers.nothing()
+            for hour in [SAVED - 20, SAVED - 19, SAVED - 1, first, first + 1, first + 40] {
+                opened.answers(line, hour, facts.all.Questions.of([total]), mut played)?
+                let anew = facts.all.Answers.nothing()
+                opened.answers(line, hour, facts.all.Questions.of([total]), mut anew)?
+                assert played.of[0].answer.shows_the_same(anew.of[0].answer) && played.of[0].answer.held.until == hour + 1
+            }
+            let rows = facts.all.Answers.nothing()
+            for hour in [SAVED - 1, first, first + 23, first + 24, first + 25, first + 40, SAVED + 69] {
+                let wanted = if hour >= first && hour < first + 24 { incomplete } else { "2400000" }
+                opened.answers(line, hour, facts.all.Questions.of([day]), mut rows)?
+                let answer: view facts.kit.Answer = rows.of[0].answer
+                assert (if answer.missing is .Some(why) { why.why.clone() } else { "read" }) == "read"
+                assert answer.keys.len() == 1
+                if wanted == incomplete {
+                    assert answer.figure(0, 0) is .Absent { reason, .. } && reason.text() == incomplete
+                } else {
+                    assert answer.figures[0].said[0] == 0 && answer.figures[0].units[0] == 2_400_000
+                }
+                let .Some(at) = steps.find_index({ one => one.0 == hour }) else { assert false; continue }
+                assert "$name $hour chart ${steps[at].1}" == "$name $hour chart $wanted"
+            }
+        }
+    }
+}

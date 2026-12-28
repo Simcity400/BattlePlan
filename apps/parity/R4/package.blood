@@ -1,0 +1,7 @@
+/// Writes recordings in every way that the Rust app's own writer can be asked to repeat.
+Package {
+    name: "parity_r4"
+    entry: "parity_r4.main"
+    caps: [.Clock, .Env, .Fs, .Random, .Stdio, .Scheduler]
+    deps: [Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "codec", allow_ffi: true }]
+}

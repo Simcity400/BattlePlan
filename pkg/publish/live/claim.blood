@@ -1,0 +1,127 @@
+/// The one hand that writes a finished recording, from the first look at it to the last byte.
+namespace publish.live
+
+/// The right to write a recording, taken together with its newest state. Both are hands on one open file, so what was read there is true of what is written: a sync
+/// program or a restored copy that puts another file under the name meanwhile changes nothing here, and its file is neither read nor written.
+pub linear struct Claim {
+    priv fd: std.os.Fd
+    /// How long the file was, with the bytes behind its newest revision if a commit was not finished.
+    priv length: u64
+}
+
+/// Claims the recording at `path` and reads its newest state. Refused while another one writes it, and when its last revision is damaged: hours would be lost.
+///
+///     let (claim, container) = publish.live.Claim.take(path)?
+///     defer container.close()
+///     let added = ..                                  // from `container` alone, never from `path`
+///     let revised = claim.write(container, added)?    // or claim.give_back()
+pub fn Claim.take(path: str) -> (Claim, record.file.Container) needs { publish.Outside } fails { Failed } {
+    let fd = sys.opened.write_alone(path, .Existing) catch { why => fail .Unopened(why) }
+    errdefer std.sys.Fs.close_quiet(move fd)
+    let length = std.sys.Fs.size(fd) catch { error => fail .Unopened(.File(error)) }
+    let container = same_container(fd, path)?
+    errdefer container.close()
+    if container.damaged_roots > 0 { fail .Recording(.Held(record.file.damaged("the latest revision", "failed its integrity check. Start a new file to continue recording."))) }
+    return (Claim { fd: move fd, length }, move container)
+}
+
+/// The newest state of the very file that is open, whatever has the name `path` by now.
+fn same_container(file: std.os.Fd, path: str) -> record.file.Container needs { publish.Outside } fails { Failed } {
+    let found = sys.opened.read_again(file)
+    let .Some(again) = move found else { fail .Unopened(.File(std.sys.IoError { kind: .NotFound, path: path.clone() })) }
+    record.file.Container.over(move again, path, .Today) catch { why => fail .Recording(.Held(why)) }
+}
+
+/// Lets go of the recording as it is.
+pub fn Claim.give_back(move claim: Claim) needs { publish.Outside } {
+    let Claim { fd, .. } = move claim
+    std.sys.Fs.close_quiet(move fd)
+}
+
+/// Adds something as one more revision. `container` came with the claim. Whoever rewrote the file in its place meanwhile, without asking whether somebody writes it, gets it as he
+/// left it: nothing is written when it doesn't end where it did, or its root is another one. The root names the campaign and everything else by their checks.
+pub fn Claim.write(move claim: Claim, container: record.file.Container, added: Added) -> Revised needs { publish.Outside } fails { Failed } { claim.write_all(container, added, .None)? }
+
+/// The same, and then packs the recording as small as it gets (`record.write.Writer.pack_behind`). Once `stop` is asked nothing more is packed; what was added stays.
+pub fn Claim.write_and_pack(move claim: Claim, container: record.file.Container, added: Added, stop: record.write.Stop) -> Revised needs { publish.Outside } fails { Failed } { claim.write_all(container, added, .Some(stop))? }
+
+priv fn Claim.write_all(move claim: Claim, container: record.file.Container, added: Added, packs: Option<view record.write.Stop>) -> Revised needs { publish.Outside } fails { Failed } {
+    let Claim { fd, length } = move claim
+    let ready = try ready_for(fd, length, container)
+    match move ready {
+        .Ok((tables, date)) => write_on(move fd, container, move tables, date, added, packs)?
+        .Err(why) => {
+            std.sys.Fs.close_quiet(move fd)
+            fail why
+        }
+    }
+}
+
+priv fn ready_for(fd: std.os.Fd, length: u64, container: record.file.Container) -> (Vec<record.write.hours.Recorded>, std.time.Timestamp) needs { publish.Outside } fails { Failed } {
+    let mode = last_mode(container)?
+    let now = std.sys.Fs.stat_fd(fd) catch { error => fail .Unopened(.File(error)) }
+    if now.len != length || !sys.opened.are_same(fd, container.file()) || !container.still_holds() { fail wrong("${container.path}: the recording changed while it was read; nothing was added") }
+    (if mode is .Some(recorded) { record.write.hours.recorded_tables(recorded) } else { [] }, now.modified)
+}
+
+priv fn write_on(move fd: std.os.Fd, container: record.file.Container, move tables: Vec<record.write.hours.Recorded>, date: std.time.Timestamp, added: Added, packs: Option<view record.write.Stop>) -> Revised needs { publish.Outside } fails { Failed } {
+    let kept = sys.opened.read_again(fd)
+    let file = record.write.hours.HourWriter.resume(move fd, container, record.write.LIVE_RULES, record.write.hours.RECORDING, move tables) catch { why => {
+        if move kept is .Some(own) { std.sys.Fs.close_quiet(move own) }
+        fail .Recording(why)
+    } }
+    let done: Result<u64, Failed> = if packs.is_some() && added.is_nothing() { .Ok(0) } else { try add(mut file, container, added) }
+    let unpacked: Option<str> = .None
+    if packs is .Some(stop) && done is .Ok(_) && kept is .Some(own) {
+        let packed = try pack(mut file.file, own, container.path, replaces_findings(container, added), stop)
+        if packed is .Err(why) { unpacked = .Some(why.text()) }
+    }
+    if added.keeps_date { file.file.set_date(date) }
+    let newest = file.file.newest()
+    file.close()
+    if move kept is .Some(own) { std.sys.Fs.close_quiet(move own) }
+    Revised { revision: newest, left_out: done?, unpacked }
+}
+
+/// Findings of another version leave the old ones behind as bytes that nobody names, in the part that is packed already.
+priv fn replaces_findings(container: record.file.Container, added: Added) -> bool { added.found.any({ table => container.root.forms.any({ form => form.name == table.name && form.version != table.version }) }) }
+
+/// Packs, compares both states of the file, and gives the old one up. What can't be packed, for a reason that lies in the recording, is noted and told this once.
+priv fn pack(mut file: record.write.Writer, fd: std.os.Fd, path: str, whole: bool, stop: record.write.Stop) needs { publish.Outside } fails { Failed } {
+    if stop.is_asked() { return }
+    {
+        let now = same_container(fd, path)?
+        defer now.close()
+        file.note_packing(now) catch { why => fail .Recording(why) }
+    }
+    let old = same_container(fd, path)?
+    defer old.close()
+    let done = try packed_and_proven(mut file, fd, old, whole, stop)
+    match done {
+        .Ok(is_done) => file.note_packed(is_done, old) catch { why => fail .Recording(why) }
+        .Err(.Recording(.Stopped)) => ()
+        .Err(why) => {
+            if why.is_wrong() && file.newest() == old.revision() { file.note_packed(false, old) catch { other => fail .Recording(other) } }
+            fail why.clone()
+        }
+    }
+}
+
+/// False when it stays as it is because packing saves nothing.
+priv fn packed_and_proven(mut file: record.write.Writer, fd: std.os.Fd, old: record.file.Container, whole: bool, stop: record.write.Stop) -> bool needs { publish.Outside } fails { Failed } {
+    let begun = file.pack_behind(old, whole, stop) catch { why => fail .Recording(why) }
+    let .Some(packing) = begun else { return false }
+    let proof = try is_the_same(fd, old, stop)
+    if proof is .Err(why) {
+        file.drop_packed(packing) catch { other => fail .Recording(other) }
+        fail why
+    }
+    file.keep_packed(packing) catch { why => fail .Recording(why) }
+}
+
+priv fn is_the_same(fd: std.os.Fd, old: record.file.Container, stop: record.write.Stop) needs { publish.Outside } fails { Failed } {
+    let new = same_container(fd, old.path)?
+    defer new.close()
+    if new.revision().number != old.revision().number + 1 { fail wrong("${old.path}: what was packed can't be read") }
+    record.write.tells_the_same(old, new, stop) catch { why => fail .Recording(why) }
+}

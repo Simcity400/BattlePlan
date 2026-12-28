@@ -1,0 +1,351 @@
+/// Match finding for the priced efforts. A table per length class holds the latest position of each
+/// hash; 32 positions are hashed and exchanged ahead of the checks, so table misses overlap.
+namespace codec.zstd.pack
+
+/// Scratch that `lazy` uses too, so it lies in the part all of them have.
+priv const M_PAD: u64 = 46_000
+priv const M_WIN: u64 = 46_592
+/// Two banks, for the 32 positions at hand and the 32 after them: table slots, then what goes there.
+priv const M_IDX: u64 = 59_072
+priv const BANK: u64 = 4096
+priv const B_NEW: u64 = 2048
+/// Hashes of 16 and of 32 bytes, for the same two banks.
+priv const M_LONG: u64 = 67_264
+/// Sixteen entries a position, shortest class first: what a class held, changed to 0 where it is equal.
+priv const M_ROW: u64 = 67_776
+priv const T_OPT: u64 = 69_824
+/// Match lengths that have a table each, for effort 7 (`full`) and for effort 6: any under 32, then 32, 48
+/// or 64. An entry is the 24 bits of a position's value under eight bits of hash that rule out most
+/// positions that only share the slot.
+priv const LENS7: [u8; 16] = [3, 4, 5, 6, 8, 10, 12, 14, 16, 20, 24, 32, 64, 0, 0, 0]
+priv const LENS6: [u8; 16] = [3, 4, 6, 8, 12, 16, 32, 64, 0, 0, 0, 0, 0, 0, 0, 0]
+/// The length of class `k`, 0 past the last.
+@inline(always)
+priv fn len_of(full: bool, k: u64) -> u64 { if full { LENS7[k].to_u64() } else { LENS6[k].to_u64() } }
+priv const CLASSES7: u64 = count_of(true)
+priv const CLASSES6: u64 = count_of(false)
+priv fn count_of(full: bool) -> u64 {
+    let n: u64 = 0
+    while n < 16 && len_of(full, n) != 0 { n = n + 1 }
+    n
+}
+@inline(always)
+priv fn classes(full: bool) -> u64 { if full { CLASSES7 } else { CLASSES6 } }
+/// Most entries of a table at effort 7, as a power of two. 32 times as many made finished recordings 0.2 to 0.7 % smaller, took a third
+/// longer, because the tables left the caches, and each thread that finishes a recording held 99 MB in place of 16.
+priv const LOG_OPT: u64 = 16
+/// The first classes only pay from close by, so their tables stay small.
+priv const NEAR: u64 = 3
+priv const LOG_NEAR: u64 = 17
+/// Inside a long match one chunk in this many plus one is entered.
+priv const QUIET: u64 = 15
+/// History up to 2^CLOSE back enters every class, up to 2^MIDDLE all but the near ones, and beyond that the
+/// classes in these sets: 8, 12, 16, 32 and 64 bytes, and 8, 16, 32 and 64.
+priv const CLOSE: u64 = 18
+priv const MIDDLE: u64 = 19
+priv const FAR7: u64 = 0x1950
+priv const FAR6: u64 = 0xe8
+priv const G1: u64 = 0x9e37_79b1
+priv const G2: u64 = 0x85eb_ca77
+priv const G3: u64 = 0xc2b2_ae3d
+priv const G4: u64 = 0x27d4_eb2f
+priv const G5: u64 = 0x1656_67b1
+priv const G6: u64 = 0xd1ff_ab1b
+priv const G7: u64 = 0xa24b_aed5
+priv const G8: u64 = 0x9fb2_1c65
+
+@inline(always)
+priv fn log_of(full: bool, k: u64, log: u64) -> u64 { if k < NEAR { umin(log, LOG_NEAR) } else { log } }
+/// Where class `k` starts in the tables: the far classes come first.
+@inline(always) @overflow(wrap)
+priv fn table_of(full: bool, k: u64, log: u64) -> u64 {
+    if k >= NEAR { return (k - NEAR) << ((log + 2) & 63) }
+    ((classes(full) - NEAR) << ((log + 2) & 63)) + (k << ((log_of(full, k, log) + 2) & 63))
+}
+/// Bytes of all tables.
+@inline(always) @overflow(wrap)
+priv fn tables_of(full: bool, log: u64) -> u64 { table_of(full, 0, log) + (NEAR << ((log_of(full, 0, log) + 2) & 63)) }
+
+@inline(always) @overflow(wrap)
+priv fn mul8(v: simd<u32, 8>, k: u64) -> simd<u32, 8> { v * std.simd.u32x8.splat(k.to_u32()) }
+
+/// The four-byte words at `off` past the positions of slot vector `s`.
+@inline(always) @overflow(wrap)
+priv fn words(m: [u8], s: u64, off: u64) -> simd<u32, 8> {
+    // Slot vector s covers positions 8 * (s >> 1) + 4 * (s & 1) + (0..4), and those plus 16.
+    let step: u64 = (s & 1) * 4 + (off & 7)
+    std.simd.u32x8.load(m, M_WIN + (((s >> 1) + (off >> 3)) * 3 + (step >> 2)) * 32)
+}
+
+@inline(always) @overflow(wrap)
+priv fn hash_slot(mut m: [u8], full: bool, bank: u64, s: u64, v: u64, log: u64) {
+    let pos: simd<u32, 8> = std.simd.u32x8.from_array(LANE0) + std.simd.u32x8.splat((v + (s >> 1) * 8 + (s & 1) * 4).to_u32())
+    let h16: simd<u32, 8> = prefix(m, s, 16)
+    let h32: simd<u32, 8> = h16 + mul8(words(m, s, 16), G5) + mul8(words(m, s, 20), G6) + mul8(words(m, s, 24), G7) + mul8(words(m, s, 28), G8)
+    put_class(mut m, full, bank, 0, s, h32, pos, log)
+    put_class(mut m, full, bank, 1, s, h32, pos, log)
+    put_class(mut m, full, bank, 2, s, h32, pos, log)
+    put_class(mut m, full, bank, 3, s, h32, pos, log)
+    put_class(mut m, full, bank, 4, s, h32, pos, log)
+    put_class(mut m, full, bank, 5, s, h32, pos, log)
+    put_class(mut m, full, bank, 6, s, h32, pos, log)
+    put_class(mut m, full, bank, 7, s, h32, pos, log)
+    put_class(mut m, full, bank, 8, s, h32, pos, log)
+    put_class(mut m, full, bank, 9, s, h32, pos, log)
+    put_class(mut m, full, bank, 10, s, h32, pos, log)
+    put_class(mut m, full, bank, 11, s, h32, pos, log)
+    put_class(mut m, full, bank, 12, s, h32, pos, log)
+    put_class(mut m, full, bank, 13, s, h32, pos, log)
+    put_class(mut m, full, bank, 14, s, h32, pos, log)
+    put_class(mut m, full, bank, 15, s, h32, pos, log)
+    std.simd.u32x8.store(h16, mut m, M_LONG + (bank & 1) * 256 + s * 32)
+    std.simd.u32x8.store(h32, mut m, M_LONG + (bank & 1) * 256 + 128 + s * 32)
+}
+@inline(always) @overflow(wrap)
+priv fn put_class(mut m: [u8], full: bool, bank: u64, k: u64, s: u64, h32: simd<u32, 8>, pos: simd<u32, 8>, log: u64) {
+    if k >= classes(full) { return }
+    let len: u64 = len_of(full, k)
+    if len < 32 { put_index(mut m, full, bank, k, s, prefix(m, s, len), pos, log) }
+    if len == 32 { put_index(mut m, full, bank, k, s, h32, pos, log) }
+}
+@inline(always) @overflow(wrap)
+priv fn put_late(mut m: [u8], full: bool, bank: u64, k: u64, s: u64, a: simd<u32, 8>, pos: simd<u32, 8>, log: u64) {
+    if k >= classes(full) || len_of(full, k) <= 32 { return }
+    put_index(mut m, full, bank, k, s, a + std.simd.u32x8.load(m, M_LONG + ((bank ^ 1) & 1) * 256 + (if len_of(full, k) == 48 { 0u64 } else { 128 }) + s * 32), pos, log)
+}
+/// Hashes of the first `len` bytes at the positions of slot vector `s`, for `len` in 3..32.
+@inline(always) @overflow(wrap)
+priv fn prefix(m: [u8], s: u64, len: u64) -> simd<u32, 8> {
+    let sum: simd<u32, 8> = std.simd.u32x8.splat(0)
+    if len >= 4 { sum = sum + mul8(words(m, s, 0), G1) }
+    if len >= 8 { sum = sum + mul8(words(m, s, 4), G2) }
+    if len >= 12 { sum = sum + mul8(words(m, s, 8), G3) }
+    if len >= 16 { sum = sum + mul8(words(m, s, 12), G4) }
+    if len >= 20 { sum = sum + mul8(words(m, s, 16), G5) }
+    if len >= 24 { sum = sum + mul8(words(m, s, 20), G6) }
+    if len >= 28 { sum = sum + mul8(words(m, s, 24), G7) }
+    if (len & 3) == 0 { return sum }
+    // Bytes past the length are shifted out of the last word.
+    let last: simd<u32, 8> = words(m, s, len & 28) << (32 - (len & 3) * 8).to_u32()
+    sum + mul8(last, if len < 4 { G1 } else if len < 8 { G2 } else if len < 12 { G3 } else if len < 16 { G4 } else if len < 20 { G5 } else if len < 24 { G6 } else if len < 28 { G7 } else { G8 })
+}
+@inline(always) @overflow(wrap)
+priv fn put_index(mut m: [u8], full: bool, bank: u64, k: u64, s: u64, h: simd<u32, 8>, pos: simd<u32, 8>, log: u64) {
+    // The high bits of a sum of products are already mixed; the rest of the hash takes one more round.
+    let at: u64 = M_IDX + (bank & 1) * BANK + (k * 4 + s) * 32
+    std.simd.u32x8.store(h >> (32 - log_of(full, k, log)).to_u32(), mut m, at)
+    std.simd.u32x8.store((mul8(h, G5) & std.simd.u32x8.splat(0xff00_0000)) | pos, mut m, at + B_NEW)
+}
+
+/// Enters the 32 positions of a bank in class `k`; with `look`, keeps what they replace.
+@inline(always) @overflow(wrap)
+priv fn swap_chunk(mut m: [u8], full: bool, look: bool, tab: u64, bank: u64, k: u64, log: u64) {
+    let at: u64 = tab + table_of(full, k, log)
+    let mask: u64 = (1u64 << (log_of(full, k, log) & 31)) - 1
+    for g: u64 in 0..8u64 {
+        let s: u64 = M_IDX + (bank & 1) * BANK + k * 128 + ((g & 3) * 8 + (g >> 2) * 4) * 4
+        for j: u64 in 0..4u64 {
+            let t: u64 = at + (r32(m, s + j * 4) & mask) * 4
+            let new: u64 = r32(m, s + B_NEW + j * 4)
+            if look { w32(mut m, M_ROW + (g * 4 + j) * 64 + k * 4, r32(m, t) ^ new) }
+            w32(mut m, t, new)
+        }
+    }
+}
+
+/// Copies what follows `p` behind `M_PAD`, with zeros after the end.
+@overflow(wrap) @inline(never)
+priv fn pad_tail(src: [u8], mut m: [u8], p: u64) {
+    if m.len < M_WIN { return }
+    for t: u64 in 0..4u64 { std.simd.u8x32.store(std.simd.u8x32.splat(0), mut m, M_PAD + t * 32) }
+    for i: u64 in p..src.len {
+        if i - p > 127 { break }
+        m[M_PAD + (i - p)] = src[i]
+    }
+}
+
+/// Hashes positions `p..p + 32`, the first of which has value `v`, into a bank.
+priv fn hash_chunk(src: [u8], mut m: [u8], full: bool, bank: u64, p: u64, v: u64, log: u64) { if full { hash_7(src, mut m, bank, p, v, log) } else { hash_6(src, mut m, bank, p, v, log) } }
+@overflow(wrap) @inline(never)
+priv fn hash_7(src: [u8], mut m: [u8], bank: u64, p: u64, v: u64, log: u64) { hash_in(src, mut m[0..T_OPT], true, bank & 1, p, v, log) }
+@overflow(wrap) @inline(never)
+priv fn hash_6(src: [u8], mut m: [u8], bank: u64, p: u64, v: u64, log: u64) { hash_in(src, mut m[0..T_OPT], false, bank & 1, p, v, log) }
+@overflow(wrap) @inline(always)
+priv fn hash_in(src: [u8], mut m: [u8], full: bool, bank: u64, p: u64, v: u64, log: u64) {
+    if m.len < T_OPT || log > 24 { return }
+    let win: simd<u8, 32> = std.simd.u8x32.from_array(WIN0)
+    if p + 72 <= src.len {
+        for t: u64 in 0..5u64 { shuffle_in(mut m, t, std.simd.u8x32.load(src, p + t * 8), win) }
+    } else {
+        pad_tail(src, mut m, p)
+        for t: u64 in 0..5u64 { shuffle_in(mut m, t, std.simd.u8x32.load(m, M_PAD + t * 8), win) }
+    }
+    hash_slot(mut m, full, bank, 0, v, log)
+    hash_slot(mut m, full, bank, 1, v, log)
+    hash_slot(mut m, full, bank, 2, v, log)
+    hash_slot(mut m, full, bank, 3, v, log)
+}
+@inline(always) @overflow(wrap)
+priv fn shuffle_in(mut m: [u8], t: u64, v: simd<u8, 32>, win: simd<u8, 32>) {
+    std.simd.u8x32.store(std.simd.u8x32.swizzle(v, win), mut m, M_WIN + t * 96)
+    std.simd.u8x32.store(std.simd.u8x32.swizzle(v, win + 4u8), mut m, M_WIN + t * 96 + 32)
+    std.simd.u8x32.store(std.simd.u8x32.swizzle(v, win + 8u8), mut m, M_WIN + t * 96 + 64)
+}
+
+/// Exchanges positions `p..p + 32`, hashed into `bank`, into the rows; hashes the 32 after them.
+@overflow(wrap)
+priv fn chunk(src: [u8], mut m: [u8], full: bool, tab: u64, bank: u64, p: u64, v: u64, log: u64) {
+    hash_chunk(src, mut m, full, bank ^ 1, p + 32, v + 32, log)
+    if log > 24 || tab < T_OPT || tab > m.len || m.len - tab < tables_of(full, log) { return }
+    if full { swap_7(mut m, tab, bank, v, log) } else { swap_6(mut m, tab, bank, v, log) }
+}
+// Each loop below gets a slice of its own: its length then stays in a register.
+@overflow(wrap) @inline(never)
+priv fn swap_7(mut m: [u8], tab: u64, bank: u64, v: u64, log: u64) { swap_all(mut m[0..(tab + tables_of(true, log))], true, true, 0xffff, tab, bank & 1, v, log) }
+@overflow(wrap) @inline(never)
+priv fn swap_6(mut m: [u8], tab: u64, bank: u64, v: u64, log: u64) { swap_all(mut m[0..(tab + tables_of(false, log))], false, true, 0xffff, tab, bank & 1, v, log) }
+@overflow(wrap) @inline(always)
+priv fn swap_all(mut m: [u8], full: bool, look: bool, which: u64, tab: u64, bank: u64, v: u64, log: u64) {
+    if m.len < T_OPT { return }
+    for s: u64 in 0..4u64 {
+        let pos: simd<u32, 8> = std.simd.u32x8.from_array(LANE0) + std.simd.u32x8.splat((v + (s >> 1) * 8 + (s & 1) * 4).to_u32())
+        let a: simd<u32, 8> = mul8(std.simd.u32x8.load(m, M_LONG + (bank & 1) * 256 + 128 + s * 32), G3)
+        put_late(mut m, full, bank, 7, s, a, pos, log)
+        put_late(mut m, full, bank, 8, s, a, pos, log)
+        put_late(mut m, full, bank, 9, s, a, pos, log)
+        put_late(mut m, full, bank, 10, s, a, pos, log)
+        put_late(mut m, full, bank, 11, s, a, pos, log)
+        put_late(mut m, full, bank, 12, s, a, pos, log)
+        put_late(mut m, full, bank, 13, s, a, pos, log)
+        put_late(mut m, full, bank, 14, s, a, pos, log)
+        put_late(mut m, full, bank, 15, s, a, pos, log)
+    }
+    if classes(full) > 0 && (which >> 0) & 1 != 0 { swap_chunk(mut m, full, look, tab, bank, 0, log) }
+    if classes(full) > 1 && (which >> 1) & 1 != 0 { swap_chunk(mut m, full, look, tab, bank, 1, log) }
+    if classes(full) > 2 && (which >> 2) & 1 != 0 { swap_chunk(mut m, full, look, tab, bank, 2, log) }
+    if classes(full) > 3 && (which >> 3) & 1 != 0 { swap_chunk(mut m, full, look, tab, bank, 3, log) }
+    if classes(full) > 4 && (which >> 4) & 1 != 0 { swap_chunk(mut m, full, look, tab, bank, 4, log) }
+    if classes(full) > 5 && (which >> 5) & 1 != 0 { swap_chunk(mut m, full, look, tab, bank, 5, log) }
+    if classes(full) > 6 && (which >> 6) & 1 != 0 { swap_chunk(mut m, full, look, tab, bank, 6, log) }
+    if classes(full) > 7 && (which >> 7) & 1 != 0 { swap_chunk(mut m, full, look, tab, bank, 7, log) }
+    if classes(full) > 8 && (which >> 8) & 1 != 0 { swap_chunk(mut m, full, look, tab, bank, 8, log) }
+    if classes(full) > 9 && (which >> 9) & 1 != 0 { swap_chunk(mut m, full, look, tab, bank, 9, log) }
+    if classes(full) > 10 && (which >> 10) & 1 != 0 { swap_chunk(mut m, full, look, tab, bank, 10, log) }
+    if classes(full) > 11 && (which >> 11) & 1 != 0 { swap_chunk(mut m, full, look, tab, bank, 11, log) }
+    if classes(full) > 12 && (which >> 12) & 1 != 0 { swap_chunk(mut m, full, look, tab, bank, 12, log) }
+    if classes(full) > 13 && (which >> 13) & 1 != 0 { swap_chunk(mut m, full, look, tab, bank, 13, log) }
+    if classes(full) > 14 && (which >> 14) & 1 != 0 { swap_chunk(mut m, full, look, tab, bank, 14, log) }
+    if classes(full) > 15 && (which >> 15) & 1 != 0 { swap_chunk(mut m, full, look, tab, bank, 15, log) }
+}
+
+/// Enters positions `lo..to` of the history, whole chunks that end at `to`; looks nothing up.
+@overflow(wrap) @inline(never)
+priv fn seed_opt(src: [u8], mut m: [u8], full: bool, tab: u64, lo: u64, to: u64, bias: u64, log: u64) {
+    let at: u64 = to - ((to - lo) & ~31u64)
+    let bank: u64 = 0
+    if at >= to || log > 24 || tab < T_OPT || tab > m.len || m.len - tab < tables_of(full, log) { return }
+    hash_chunk(src, mut m, full, bank, at, at + bias, log)
+    while at < to {
+        hash_chunk(src, mut m, full, bank ^ 1, at + 32, at + 32 + bias, log)
+        let back: u64 = to - at
+        let which: u64 = if back <= 1u64 << CLOSE { 0xffff } else if back <= 1u64 << MIDDLE { 0xffff - ((1u64 << NEAR) - 1) } else if full { FAR7 } else { FAR6 }
+        if full { enter_7(mut m, which, tab, bank, at + bias, log) } else { enter_6(mut m, which, tab, bank, at + bias, log) }
+        bank = bank ^ 1
+        at = at + 32
+    }
+}
+@overflow(wrap) @inline(never)
+priv fn enter_7(mut m: [u8], which: u64, tab: u64, bank: u64, v: u64, log: u64) { swap_all(mut m[0..(tab + tables_of(true, log))], true, false, which, tab, bank & 1, v, log) }
+@overflow(wrap) @inline(never)
+priv fn enter_6(mut m: [u8], which: u64, tab: u64, bank: u64, v: u64, log: u64) { swap_all(mut m[0..(tab + tables_of(false, log))], false, false, which, tab, bank & 1, v, log) }
+
+/// Marks a position in `l.start` where a match begins that is taken as it is.
+priv const LONG: u64 = 0x8000_0000
+/// Fills `l.start` and `l.found` for `src[from..to]`: per position, matches by rising length.
+priv fn find_rows(src: [u8], mut m: [u8], full: bool, l: Lay, log: u64, from: u64, to: u64, org: u64, bias: u64, win: u64, nice: u64) {
+    if l.start == WHOLE.start { find_whole(src, mut m, full, log, from, to, org, bias, win, nice) } else { find_less(src, mut m, full, l, log, from, to, org, bias, win, nice) }
+}
+@overflow(wrap) @inline(never)
+priv fn find_whole(src: [u8], mut m: [u8], full: bool, log: u64, from: u64, to: u64, org: u64, bias: u64, win: u64, nice: u64) { find_in(src, mut m, full, WHOLE, log, from, to, org, bias, win, nice) }
+@overflow(wrap) @inline(never)
+priv fn find_less(src: [u8], mut m: [u8], full: bool, l: Lay, log: u64, from: u64, to: u64, org: u64, bias: u64, win: u64, nice: u64) { find_in(src, mut m, full, l, log, from, to, org, bias, win, nice) }
+@overflow(wrap) @inline(always)
+priv fn find_in(src: [u8], mut m: [u8], full: bool, l: Lay, log: u64, from: u64, to: u64, org: u64, bias: u64, win: u64, nice: u64) {
+    let n: u64 = src.len
+    if m.len < l.end || to > n || from > to || to - from > l.cap { return }
+    let count: u64 = 0
+    let quiet: u64 = from
+    let p: u64 = from
+    let bank: u64 = 0
+    // The chunk that `bank` holds hashes of.
+    let ready: u64 = NEVER
+    while p < to {
+        if p + 32 <= quiet && ((p - from) >> 5) & QUIET != 0 {
+            // Inside a long match: what stands here stands at its source too.
+            for i: u64 in 0..4u64 {
+                if p - from + i * 8 + 8 > l.cap { return }
+                std.simd.u32x8.store(std.simd.u32x8.splat(count.to_u32()), mut m, l.start + (p - from + i * 8) * 4)
+            }
+            p = p + 32
+            continue
+        }
+        if ready != p { hash_chunk(src, mut m, full, bank, p, p + bias, log) }
+        chunk(src, mut m, full, l.tab, bank, p, p + bias, log)
+        ready = p + 32
+        bank = bank ^ 1
+        scan(src, mut m[0..l.end], (1u64 << classes(full)) - 2, l, from, p, to, org, bias, win, nice, mut count, mut quiet)
+        p = p + 32
+    }
+    w32(mut m, l.start + (to - from) * 4, count)
+}
+/// Checks what the classes hold for the 32 positions from `p` on.
+@overflow(wrap) @inline(always)
+priv fn scan(src: [u8], mut m: [u8], mask: u64, l: Lay, from: u64, p: u64, to: u64, org: u64, bias: u64, win: u64, nice: u64, mut count: u64, mut quiet: u64) {
+    let n: u64 = src.len
+    let top: u64 = umin(32, to - p)
+    if m.len < l.end || p < from || p - from > l.cap - 32 { return }
+    for i: u64 in 0..top {
+        let q: u64 = p + i
+        let first: u64 = count
+        w32(mut m, l.start + (p - from + i) * 4, count)
+        if q < quiet { continue }
+        // The oldest value a match of `q` may name: the frame's start or the window's.
+        let low: u64 = if q + bias > org + win { q + bias - win } else { org }
+        let row: u64 = M_ROW + (i & 31) * 64
+        // Classes that name the same position as the class before them say nothing new; the
+        // first has none before it.
+        let v: u64 = q + bias
+        let live: u64 = fresh(m, row, v, low) | (fresh(m, row + 32, v, low) << 8)
+        live = (live & mask) | bit((r32(m, row) ^ v) - low < v - low)
+        let best: u64 = 2
+        while live != 0 {
+            let k: u64 = live.trailing_zeros() & 15
+            live = live & (live - 1)
+            let old: u64 = (r32(m, row + k * 4) ^ v) - bias
+            if old >= q || count >= l.founds { break }
+            let len: u64 = 0
+            if q + 32 <= n {
+                let u: u32 = (std.simd.u8x32.load(src, old) != std.simd.u8x32.load(src, q)).bitmask()
+                len = u.trailing_zeros().to_u64()
+                if u == 0 { len = extend(src, old, q, 32) }
+            } else { len = extend(src, old, q, 0) }
+            len = umin(len, to - q)
+            w64(mut m, l.found + count * 8, len | ((q - old) << 32))
+            count = count + bit(len > best)
+            best = umax(best, len)
+        }
+        if best >= nice {
+            quiet = q + best - TAIL
+            w32(mut m, l.start + (p - from + i) * 4, first | LONG)
+        }
+    }
+}
+/// Which of the eight entries at `row` stand for a value from `low` up to `v`, and differ from the one before.
+@overflow(wrap) @inline(always)
+priv fn fresh(m: [u8], row: u64, v: u64, low: u64) -> u64 {
+    let a: simd<u32, 8> = std.simd.u32x8.load(m, row)
+    let old: simd<u32, 8> = (a ^ std.simd.u32x8.splat(v.to_u32())) - std.simd.u32x8.splat(low.to_u32())
+    ((a != std.simd.u32x8.load(m, row - 4)) & (old < std.simd.u32x8.splat((v - low).to_u32()))).bitmask().to_u64()
+}
+priv const WIN0: [u8; 32] = [0, 1, 2, 3, 1, 2, 3, 4, 2, 3, 4, 5, 3, 4, 5, 6, 0, 1, 2, 3, 1, 2, 3, 4, 2, 3, 4, 5, 3, 4, 5, 6]
+priv const LANE0: [u32; 8] = [0, 1, 2, 3, 16, 17, 18, 19]

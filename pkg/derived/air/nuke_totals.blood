@@ -1,0 +1,115 @@
+/// How many nuclear bombs every country has, and how many of them can be dropped.
+namespace derived.air
+
+priv const NUKES: u64 = derived.kit.columns(.Nukes, "amount_raw ready")
+priv const NUKE_AMOUNT: u64 = derived.kit.column(.Nukes, "amount_raw")
+priv const NUKE_READY: u64 = derived.kit.column(.Nukes, "ready")
+
+/// The bombs of one kind: as many as the game shows, and those that are ready. Nothing when a number isn't known.
+@derive(Copy)
+priv struct NukeStock { kind: u32, amounts: Option<(i32, i64)> }
+
+pub struct NukeTotals {
+    rebuild: bool
+    countries: Set<u32>
+    /// By country, rising by kind.
+    stocks: Map<u32, Vec<NukeStock>>
+}
+
+pub fn NukeTotals.new() -> NukeTotals { NukeTotals { rebuild: false, countries: Set.new(), stocks: Map.new() } }
+
+priv fn read_nukes(rows: record.columnar.table.Table, slot: u64) -> Option<(i32, i64)> {
+    if derived.kit.number(rows, slot, NUKE_AMOUNT) is .Some(amount) && derived.kit.number(rows, slot, NUKE_READY) is .Some(ready) { .Some((record.tables.domains.projects.NukeRow.shown(amount), ready)) } else { .None }
+}
+
+/// Puts the bombs of a kind in the place of what is there, or takes them away.
+priv fn change_stock(mut held: Vec<NukeStock>, kind: u32, stock: Option<NukeStock>) {
+    let at = held.view_of().partition_point({ one => one.kind < kind })
+    let is_held = at < held.len() && held[at].kind == kind
+    if stock is .Some(own) {
+        if is_held { held[at] = own } else { let _ = try held.insert(at, own) }
+    } else if is_held { let _ = held.try_remove(at) }
+}
+
+priv fn NukeTotals.set(mut writer: NukeTotals, country: u32, kind: u32, stock: Option<NukeStock>) {
+    if stock.is_none() && !writer.stocks.contains(country) { return }
+    let at = writer.stocks.ensure_default(country)
+    let is_empty = false
+    writer.stocks.with_value_mut(at, { mut held =>
+        change_stock(mut held, kind, stock)
+        is_empty = held.is_empty()
+    })
+    if is_empty { let _ = writer.stocks.remove(country) }
+}
+
+/// The sums over a country's kinds. One kind that isn't known makes both unknown; a sum past 64 bits is not recorded.
+priv fn NukeTotals.cells(writer: NukeTotals, country: u32) -> Vec<record.columnar.table.Value> from {} {
+    let shown: i32 = 0
+    let ready: Option<i64> = .Some(0)
+    let is_known = true
+    if writer.stocks.get_view(country) is .Some(held) {
+        for stock in held.view_of() {
+            let .Some((amount, own)) = stock.amounts else {
+                is_known = false
+                break
+            }
+            shown = shown.wrapping_add(amount)
+            if ready is .Some(sum) { ready = (try sum.checked_add(own)).ok() }
+        }
+    }
+    if is_known { [.Number(shown.to_i64()), derived.kit.maybe(ready)] } else { [.Unrecorded, .Unrecorded] }
+}
+
+impl derived.kit.Writer for NukeTotals {
+    fn plan(_writer: NukeTotals) -> derived.kit.Plan {
+        derived.kit.Plan {
+            name: "NukeTotals"
+            tables: [.State(.CountryNukeTotals)]
+            reads: [
+                derived.kit.Read { table: .Nukes, columns: NUKES, watch: .Changed, required: true }
+                derived.kit.Read { table: .Countries, columns: 0, watch: .Changed, required: true }
+            ]
+        }
+    }
+    fn start(mut writer: NukeTotals) { writer = NukeTotals.new() }
+    fn hour(mut writer: NukeTotals, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } {
+        let is_whole = hour.fresh || writer.rebuild
+        let (countries, nukes) = (hour.table(.Countries), hour.table(.Nukes))
+        let dirty: Vec<uint.U128> = []
+        if is_whole { writer = NukeTotals.new() } else {
+            for gone in hour.changes(.Countries).deleted {
+                let _ = writer.countries.remove(gone.key.low_u64().to_u32())
+                dirty.push(uint.U128.from_u64(gone.key.low_u64() & 0xffff_ffff))
+            }
+        }
+        let born = if is_whole { [slot.to_u32() for slot in derived.kit.slots_of(countries)] } else { hour.written_rows(.Countries, 0) }
+        for slot in born {
+            let country = countries.key(slot.to_u64()).low_u64().to_u32()
+            let _ = writer.countries.insert(country)
+            dirty.push(uint.U128.from_u64(country.to_u64()))
+        }
+        if !is_whole {
+            for gone in hour.changes(.Nukes).deleted {
+                writer.set((gone.key.low_u64() >> 32).to_u32(), gone.key.low_u64().to_u32(), .None)
+                dirty.push(uint.U128.from_u64(gone.key.low_u64() >> 32))
+            }
+        }
+        let changed = if is_whole { [slot.to_u32() for slot in derived.kit.slots_of(nukes)] } else { hour.written_once(.Nukes, NUKES) }
+        for slot in changed {
+            let key = nukes.key(slot.to_u64()).low_u64()
+            writer.set((key >> 32).to_u32(), key.to_u32(), .Some(NukeStock { kind: key.to_u32(), amounts: read_nukes(nukes, slot.to_u64()) }))
+            dirty.push(uint.U128.from_u64(key >> 32))
+        }
+        for key in out.asked(.CountryNukeTotals, move dirty, is_whole) {
+            let country = key.low_u64().to_u32()
+            let has_row = writer.countries.contains(country) || writer.stocks.contains(country)
+            out.tell(.CountryNukeTotals, key, if has_row { .Some(writer.cells(country)) } else { .None })
+        }
+    }
+    fn save(_writer: NukeTotals, mut _out: std.bytes.Bytes) {}
+    fn load(mut writer: NukeTotals, bytes: [u8]) fails { record.Invalid } {
+        derived.kit.check_nothing_saved(bytes, "NukeTotals'")?
+        writer.rebuild = true
+    }
+    fn prime(mut _writer: NukeTotals, _hour: derived.kit.Hour) {}
+}

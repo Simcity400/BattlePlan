@@ -64,6 +64,7 @@ New-Item -ItemType Directory -Force -Path $roamingDir | Out-Null
 Set-Content -LiteralPath (Join-Path $legacyDir 'replay-desktop.exe') -Value 'legacy-replay'
 Set-Content -LiteralPath (Join-Path $legacyDir 'battleplan-recorder.exe') -Value 'legacy-recorder'
 Set-Content -LiteralPath (Join-Path $legacyDir 'collector.dll') -Value 'legacy-collector'
+Set-Content -LiteralPath (Join-Path $legacyDir 'WebView2Loader.dll') -Value 'legacy-loader'
 Set-Content -LiteralPath (Join-Path $legacyDir 'LICENSES\SDL-LICENSE.txt') -Value 'legacy-sdl'
 Set-Content -LiteralPath (Join-Path $legacyDir 'captures\campaign.battleplan') -Value 'user-recording'
 Set-Content -LiteralPath (Join-Path $legacyDir 'updates.json') -Value '{"channel":"nightly"}'
@@ -110,6 +111,7 @@ Assert-Condition ($proc.ExitCode -eq 0) "Legacy upgrade failed with exit $($proc
 
 Assert-Condition (Test-Path -LiteralPath (Join-Path $installDir 'battleplan.exe')) "Native W1 missing in $installDir"
 Assert-Condition (-not (Test-Path -LiteralPath (Join-Path $legacyDir 'replay-desktop.exe'))) "Legacy replay-desktop.exe was not removed"
+Assert-Condition (-not (Test-Path -LiteralPath (Join-Path $legacyDir 'WebView2Loader.dll'))) "Legacy WebView2Loader.dll was not removed"
 Assert-Condition (-not (Test-Path -LiteralPath (Join-Path $legacyDir 'LICENSES'))) "Legacy LICENSES directory was not removed"
 Assert-Condition ((Get-Content -LiteralPath (Join-Path $legacyDir 'captures\campaign.battleplan') -Raw).Trim() -eq 'user-recording') "User recording lost"
 Assert-Condition ((Get-Content -LiteralPath (Join-Path $legacyDir 'updates.json') -Raw).Trim() -eq '{"channel":"nightly"}') "Shared updates.json lost"

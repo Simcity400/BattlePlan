@@ -1,0 +1,158 @@
+Job 64 (setup-update): verification steps and judges for open points 40, 164, 165, 310 (T3.md section 5).
+Run in the checkout before the switch. Use a fresh output folder outside any Git checkout.
+The Windows setup rehearsal needs local inputs. It only runs redirected copies. The optional --vm-fault output
+targets the actual install location and is for the disposable VM judge alone.
+The rehearsal runs separate redirected builds of the Rust and Blood NSIS sources.
+
+What a user gets, made and lived with (real programs, Windows)
+
+    python tools/blood.py ship --version VERSION --out NEW [--tree recorder,collector=CHECKOUT] [--from ARCHIVES]
+    python tools/blood.py ticket card -- python blood/parity/setup-update/prove_windows.py --out ANOTHER --ship NEW
+        --rust-release FOLDER --rust-commit COMMIT --recording FILE
+
+The first makes the setup from committed sources and refuses it for a wrong version, library or a path of this computer. The second installs
+the last published Rust release by the setup scripts of its own commit, updates it twice, removes it and installs anew. It then tests the proposed
+Rust downgrade and removal on those same released files. All of these operations use a private key and private folders. The installed desktop
+opens a copy of FILE headlessly using the registered command. FOLDER holds the tagged release's Windows setup and SHA256SUMS.
+ARCHIVES may hold the pinned NSIS and DXC archives under their upstream names. --programs DIR accepts already-built programs by filename.
+Build the command line with the desktop for its current command schema and dispatch of dev inspect --coverage to the recorder.
+Using --tree or --programs marks the result as a rehearsal in ship.json.
+
+Windows setup in one command, for its faults (requires Python 3.11+, the pinned NSIS compiler and 7-Zip)
+
+    python blood/parity/setup-update/prove_windows.py --out NEW --version 0.2.1 --fixtures --rehearse
+
+Use --collector PATH_TO_THINLTO_DLL to carry a real collector built with the same BATTLEPLAN_VERSION.
+Smoke checks its version resource and DLL type. The other fixture binaries and DXC only model PE layout and
+version resources. The manifest marks fixture_mode. Run the same command with
+the real joined programs by replacing --fixtures and any --collector with the following inputs and using the stamped version.
+
+    --prebuilt-dir PROGRAM_FOLDER --dxc-archive PINNED_LOCAL_ZIP --feed HTTPS_RELEASES_URL
+
+PROGRAM_FOLDER holds battleplan.exe, battleplan-cli.exe, battleplan-recorder.exe, collector.dll, SDL3.dll and
+wgpu_native.dll. Pass --makensis PATH if needed. Use --feed none for binaries built without a release feed.
+The script lays out the committed switch, runs tools/package_release.py pack --profile release-lto and checks the
+extracted installer with required resources. NEW\package holds the installer, stage and windows-package-manifest.json.
+NEW\smoke\smoke-report.json records the extracted files. The current checkout supplies the commit and timestamp.
+
+For --rehearse the previous Rust version defaults to stand-ins. Add --rust-package PREVIOUS to use a folder
+with the previous windows-package-manifest.json and the installer it names. The script verifies the installer
+and extracted Rust files by SHA-256, then puts those files into the private build of the Rust setup. Only a
+disposable VM can test the unmodified setup executables themselves. Add --vm-fault to build
+NEW\vm-fault\VM-ONLY-modifies-real-installation.exe for step 4 in that VM.
+
+--rehearse uses a fresh BPProof GUID for shell folders, data, temporary files, setup mutex, pipes and every
+registry target (including PATH). A private witness receives session stop --all --keep in place of the installed CLI.
+Setup exits during extraction. A failed retry must preserve the original files byte for byte throughout.
+Run python blood/parity/setup-update/prove_atomic.py --out NEW on local NTFS. The probe walks every
+order of up to four actions from every reachable state. Its orders.json lists the live generation, private
+stage, phase, last operation and open handles, and the result of every action from that state. It checks
+each file and registration instruction in the expanded NSIS sections, then runs the interrupted upgrades,
+downgrades and removals, including the longest failed-removal paths. The probe gives the two installers
+and their removers one new private HKCU\BPProof-<GUID> key and removes that key at the end.
+To check the Installed Apps transaction and both repair paths separately, use Windows clang with the SDK:
+
+    python blood/parity/setup-update/prove_atomic.py --out NEW --registration-only --clang PATH_TO_CLANG_EXE
+
+This stops twice and fails each registry operation, including the open and close, interrupts setup and
+removal immediately after commit, and retries with no room. It also removes all or part of the private
+entry and checks the next setup attempt and the native repair called at desktop startup.
+An entry is repaired only if a path that is left in it (location, either command, icon) leads to this folder
+and none leads elsewhere. The run takes each value away in turn and all but one path, and checks that the copy
+in the folder repairs the entry, a second copy and an older process write nothing, and the words are those of
+the installed version. Entries of another copy, of another product or without a path stay as they are. Both
+installers and removers refuse them before staging, and again inside the transaction if the conflict appears
+after the first check. A setup that commits in the middle of the app's repair wins.
+The entry of the older WebView app is taken over in the folder that setup moves it from, when the new files are
+committed and not before. disposable-migration-check.ps1 tries the whole move in the VM.
+The rehearsal checks a successful retry, older recovery folders, two upgrades and downgrades, a Blood update
+with the two DLLs present, both uninstallers, shortcut choices and targets, settings, pages, notes,
+session output and recording. The pre-switch Rust setup in this checkout removes SDL3.dll and wgpu_native.dll
+in the transaction that publishes a downgrade. The app and recorder check the signed installer's
+BattlePlanAtomicSetup marker before launching it. For a previously distributed installer without that marker,
+uninstall BattlePlan with the settings box clear before starting the old setup. A legacy setup run directly
+over a live folder can replace files one at a time. Use --uninstall-first to rehearse the supported order.
+Use the separate VM steps below for the unmodified installers and open apps.
+
+Windows updater (the test install host reports the handoff without starting setup)
+
+    python tools/blood.py build parity_g2.main --dev -o build/dev/parity_g2.exe
+    python blood/apps/parity/G2/proxy.py blood/build/dev/parity_g2.exe NEW --openssl PATH_TO_OPENSSL_3_5 --local-only
+
+The loopback cases cover direct discovery and download, changed package, wrong signer, refused port, expired
+untrusted proxy certificate, CONNECT 407 and 502, and origin 502. In a disposable VM replace --local-only with
+--trusted-cert TEST_PEM --trusted-key TEST_KEY for a VM-only test certificate already trusted there, with IP
+SANs 127.0.0.1 and 192.0.2.1. This adds HTTPS proxy refusals and signed discovery and download through TLS tunnels.
+The proxy serves the TEST-NET target from loopback only. The harness never installs certificates.
+
+1. READY NOW (runs without the finished desktop app)
+   a) Unit & packaging tests (checkout + laid-in post-switch tree):
+      python tools/test-python.py tools/blood/stamp_test.py tools/blood/packages_test.py tools/blood/setup_pictures_test.py
+      $env:PATCHED="1"; python tools/blood.py test pkg/shipped pkg/signer
+      python tools/blood/switch.py --into $env:TEMP\bp-laid
+      Push-Location $env:TEMP\bp-laid
+      python tools/test-python.py tools/package_release_test.py tools/release_pack_windows_test.py tools/release_smoke_windows_test.py tools/release_linux_test.py tools/release_test.py tools/blood/stamp_test.py tools/blood/packages_test.py tools/blood/setup_pictures_test.py
+      python tools/blood/packages.py check
+      Pop-Location
+
+   b) Release signer (apps/signer):
+      # Note: Blood emits deterministic RFC 8032 signatures while Rust's minisign 0.7.9 adds randomness,
+      # so signatures are NOT byte-equal; compare by cross-verifying each side's signature with the other verifier.
+      $env:PATCHED="1"; python tools/blood.py build battleplan_release_signer.main --final -o build/release/battleplan-release-signer.exe
+      python blood/parity/setup-update/prove_signer.py --blood-signer blood/build/release/battleplan-release-signer.exe --blood-verifier blood/build/dev/parity_setup_update.exe --laid-root $env:TEMP\bp-laid
+      # Two-way: copy blood/parity/setup-update/reference to crates/parity-setup-update for the time of
+      #   python tools/boat.py build --release -p parity-setup-update --out RUST
+      # It makes tools/release-signer (rust-signer.exe) and the updater's own check, app_update::verify::package (rust-verifier.exe).
+      python blood/parity/setup-update/prove_signer.py --blood-signer blood/build/release/battleplan-release-signer.exe --blood-verifier blood/build/dev/parity_setup_update.exe --rust-signer RUST\rust-signer.exe --rust-verifier RUST\rust-verifier.exe --laid-root $env:TEMP\bp-laid
+
+   c) PE stamping (tools/blood/stamp.py):
+      python blood/parity/setup-update/prove_stamp.py --exe blood/build/release/battleplan-release-signer.exe --laid-root $env:TEMP\bp-laid
+
+   d) Linux .deb / dpkg-shlibdeps / $ORIGIN (WSL / Linux):
+      python3 blood/parity/setup-update/prove_linux_packages.py --laid-root PATH_TO_LAID_TREE [--elf PATH_TO_WGPU_ELF]
+
+   e) shipped.clear_old_files on real Windows (T3.md 5.5 — open file + junctions):
+      $env:PATCHED="1"; python tools/blood.py build parity_setup_update.main --dev -o build/dev/parity_setup_update.exe
+      python blood/parity/setup-update/prove_clear_old.py --probe blood/build/dev/parity_setup_update.exe [--reference-cache DIR_WITH_RUST_VIEWER_CACHE]
+
+   e2) The first start behind an update, with 25 campaigns in the old cache. The desktop alone in a folder, with its libraries.
+      `released` needs a stamped program; `developer` one without a feed; `before` shows what a clearing recorder did to the start:
+      python tools/blood.py ticket card -- python blood/parity/setup-update/prove_first_start.py --app DIR\battleplan.exe --probe blood/build/dev/parity_setup_update.exe --campaign RUST_CACHE\viewer\form-cache\32_HEX --work FOLDER released
+
+   f) Dual-app instance.lock exclusion probe (Point 40, against Rust battleplan.exe):
+      python blood/parity/setup-update/judge_dual_app.py --probe-lock --rust-app PATH\reference\programs\f9dbc16b06\battleplan.exe --blood-probe blood/build/dev/parity_setup_update.exe
+
+2. READY TO RUN ONCE app-joined / LINUX ELFS ARE BUILT (disposable Windows VM / sandbox only)
+   a) Windows installer, Rust <-> Blood round-trips (twice), mid-way rollback, open apps, full disk (Point 310):
+      powershell -NoProfile -ExecutionPolicy Bypass -File blood/parity/setup-update/judge_upgrade_rollback.ps1 `
+          -RustInstaller PATH\battleplan-RUST-x64-setup.exe `
+          -RustManifest PATH\rust-windows-package-manifest.json `
+          -BloodInstaller PATH_TO_BLOOD_SETUP `
+          -BloodManifest PATH\blood-windows-package-manifest.json `
+          -RepoRoot $env:TEMP\bp-laid `
+          -RollbackFaultInstaller NEW\vm-fault\VM-ONLY-modifies-real-installation.exe `
+          [-FullDiskInstallDir Z:\BattlePlan]
+
+      To run only one step, use -Step 1 through -Step 6 on a fresh VM profile. Step 3 checks direct downgrade
+      for transactional setup and removal before starting an older installer.
+      Step 4 needs the two manifests, Rust installer and NEW\vm-fault\VM-ONLY-modifies-real-installation.exe. After moving the app and both
+      graphics DLLs into the transaction, the fault installer locks LICENSE. Only a failed move at that lock
+      publishes the staged app as replaced.bin beside the installer.
+      The judge requires a fresh proof path and verifies both the staged bytes and the original Rust files.
+      Step 5 needs the Blood installer and manifest. Step 6 also needs -FullDiskInstallDir.
+
+   b) Full dual-app lock & document comparison (Point 40), in a ticket for the card. Also: each program changes settings, pages and
+      notes and the other goes on from there; the seed and every round, including the first, must match the bytes Rust alone writes. Runs with any built battleplan.exe
+      (with SDL3.dll and wgpu_native.dll beside it), passed on 26 December with app-joined's of 01:27:
+      python blood/parity/setup-update/judge_dual_app.py `
+          --rust-app PATH\reference\programs\f9dbc16b06\battleplan.exe `
+          --blood-app PATH\battleplan.exe `
+          [--seed-data COPY_OF_DATA_FOLDER]
+
+   c) Full Linux .deb and AppImage runtime smoke (--run):
+      python3 tools/release_smoke_deb.py PATH/battleplan_*.deb --dpkg --run --recording PATH/fixture8.battleplan
+      python3 tools/release_smoke_appimage.py PATH/battleplan-*.AppImage --run --recording PATH/fixture8.battleplan
+
+   d) Setup page screenshots (hidden desktop, installs nothing):
+      Pack with --coordination-include packaging/windows/setup_pictures.nsh, then:
+      python tools/blood/setup_pictures.py PATH\battleplan-pictures-setup.exe --out $env:TEMP\bp-setup-pics

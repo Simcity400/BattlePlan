@@ -1,0 +1,414 @@
+/// When the end of a run is asked for the newest page of a log, and when not.
+namespace campaign.open
+
+priv const BEGAN: i32 = 60_000
+/// A finished run in which nobody ever fought.
+priv fn write_peace(path: str) needs { record.write.Writing } fails { record.write.NotWritten } {
+    let file = std.sys.Fs.open(path, .ReadWriteCreate) catch { error => fail .File(error) }
+    let writer = record.write.Writer.create(move file, record.write.LIVE_RULES)?
+    defer writer.close()
+    let at = writer.begin_run(0, record.file.RunStart { first: BEGAN, ..record.file.RunStart.nowhere() })?
+    let fields = facts.all.reads_of(.LandBattles)
+    fields.append_copy(facts.all.reads_of(.NavalBattles))
+    fields.append_copy(facts.all.reads_of(.EventChoices))
+    for wanted in facts.kit.wanted(fields) {
+        let columns: Vec<(record.file.Field, record.file.ColumnKind, u8)> = [(.Alive, .Number, 2)]
+        for field in wanted.fields { columns.push((.Value(field.column), field.kind(), 2)) }
+        if writer.declare(at, record.write.table_of(.Recorded(wanted.table), .State, columns))? is .State(place) { writer.runs[at].states[place.to_u64()].stand(.Complete) }
+    }
+    for hour in BEGAN..BEGAN + 60 { writer.end_hour(at, hour)? }
+    writer.commit()?
+    writer.finish_run(0, [])?
+}
+priv fn tries(missing: Missing) -> bool { !missing.newest.is_empty() }
+
+/// Whoever makes a film asks what is missing anew before each piece, as this does.
+test "a log whose end of a run can't tell its newest page is tried once, and one that lies at hand not at all" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        write_peace("r")?
+        let never = record.write.Stop.new()
+        for dataset in [facts.all.Dataset.LandBattlesLog, facts.all.Dataset.Naval(.BattlesLog), facts.all.Dataset.EventChoices] {
+            let unpacker = record.file.Unpacker.open()
+            defer unpacker.close()
+            let opened = Campaign.of(record.file.Recording.open_runs("r", .Today, mut unpacker)?, mut unpacker)?
+            defer opened.close()
+            opened.want([dataset], [])
+            let first = opened.missing()
+            assert tries(first)
+            // Nobody has fought, so these are all battles. Of the event choices the end of the run tells nothing, and the next to ask is not told to try again.
+            while tries(first) {
+                let .Some(piece) = make(opened.recording, mut first, never)? else { assert false; return }
+                assert opened.take(move piece)
+            }
+            let second = opened.missing()
+            assert !tries(second) && opened.readiness(dataset) == (if dataset is .EventChoices { Readiness.Making } else { Readiness.Ready })
+            loop {
+                let .Some(piece) = make(opened.recording, mut second, never)? else { break }
+                assert opened.take(move piece)
+            }
+            assert opened.readiness(dataset) == .Ready
+            // Another opening in the same session, in which the findings are at hand: each piece may be asked for anew, and it ends.
+            let again = Campaign.of(record.file.Recording.open_runs("r", .Today, mut unpacker)?, mut unpacker)?
+            defer again.close()
+            for at in 0..again.found.len() { again.found[at] = opened.found[at].clone() }
+            again.swept = opened.swept.clone()
+            again.want([dataset], [])
+            assert !tries(again.missing())
+            let pieces: u64 = 0
+            while again.readiness(dataset) != .Ready && pieces < 9 {
+                let own = again.missing()
+                let .Some(piece) = make(again.recording, mut own, never)? else { break }
+                assert again.take(move piece)
+                pieces += 1
+            }
+            assert again.readiness(dataset) == .Ready
+        }
+    }
+}
+priv fn newest_among(jobs: [Job]) -> u64 { [true for kind in aims_of(jobs) if kind == "newest"].len() }
+test "the newest battles are read by a job beside everything else that a page needs, once for as long as the same page is shown" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        write_peace("r")?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = Campaign.of(record.file.Recording.open_runs("r", .Today, mut unpacker)?, mut unpacker)?
+        defer opened.close()
+        let never = record.write.Stop.new()
+        opened.want([.Naval(.BattlesLog), .PeaceLog], [])
+        let missing = opened.missing()
+        assert missing.next_here(opened.recording, never)? is .Looked
+        // Nothing is left for whoever has the game's files: joins and charts don't wait for the battles.
+        assert missing.next_here(opened.recording, never)? is .Nothing
+        let jobs = missing.to_fly(opened.recording)
+        assert newest_among(jobs) == 1 && aims_of(jobs)[0] == "newest" && missing.to_fly(opened.recording).is_empty()
+        let next = opened.missing()
+        next.go_on_from(move missing)
+        assert newest_among(next.to_fly(opened.recording)) == 0
+        next.take_landed(jobs[0].fly(opened.recording, never))?
+        assert next.next_here(opened.recording, never)? is .Made(made) && made.tried == [facts.all.Dataset.Naval(.BattlesLog)] && next.newest.is_empty() && next.newest_read.is_empty()
+    }
+}
+test "the newest rows are looked for once more when the page asks for other countries, and not because it is told again what is missing" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        write_peace("r")?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = Campaign.of(record.file.Recording.open_runs("r", .Today, mut unpacker)?, mut unpacker)?
+        defer opened.close()
+        let never = record.write.Stop.new()
+        let battles: facts.all.Dataset = .Naval(.BattlesLog)
+        opened.want([battles], [])
+        let of_all = NewestAsk { dataset: battles, line: opened.lines[opened.first_line()].id, ask: facts.kit.PageAsk { limit: 40 } }
+        let of_one = NewestAsk { ask: facts.kit.PageAsk { limit: 40, filter: .Some(facts.kit.Filter.of(0, [5])) }, ..of_all.clone() }
+        assert opened.want_newest([of_all.clone()]) && !opened.want_newest([of_all.clone()])
+        let missing = opened.missing()
+        assert missing.newest.len() == 1 && missing.newest[0].asks == [of_all.ask.clone()]
+        assert missing.next_here(opened.recording, never)? is .Looked
+        let jobs = missing.to_fly(opened.recording)
+        missing.take_landed(jobs[0].fly(opened.recording, never))?
+        let here = missing.next_here(opened.recording, never)?
+        let .Made(made) = move here else { assert false; return }
+        // This list was made before the campaign has taken it in.
+        let next = opened.missing()
+        next.go_on_from(move missing)
+        assert next.newest.is_empty()
+        assert opened.take(move made) && opened.missing().newest.is_empty()
+        assert opened.want_newest([of_one, of_all]) && opened.missing().newest.len() == 1 && opened.missing().newest[0].asks.len() == 2
+    }
+}
+test "a page of one country goes further back only in a log that a job looks through, and never while the rest of the page waits" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        write_peace("r")?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = Campaign.of(record.file.Recording.open_runs("r", .Today, mut unpacker)?, mut unpacker)?
+        defer opened.close()
+        let line = opened.first_line()
+        let of_one = facts.kit.PageAsk { limit: 40, filter: .Some(facts.kit.Filter.of(0, [5])) }
+        for dataset in [facts.all.Dataset.Decisions, .EventChoices, .FeedMoments, .Naval(.BattlesLog), .LandBattlesLog, .RaidLog] {
+            let is_by_job = dataset is .Naval(.BattlesLog) | .LandBattlesLog | .RaidLog
+            opened.want([dataset], [])
+            let asked = opened.newest_of(line, facts.all.Questions { pages: [facts.all.PageQuestion { dataset, ask: of_one.clone() }] })
+            assert asked.len() == (if is_by_job { 1u64 } else { 0 })
+            // The page's first word lets whole findings go, whatever it asks.
+            let _ = opened.want_newest([])
+            assert opened.want_newest(asked) == is_by_job
+            let missing = opened.missing()
+            for due in missing.newest { assert has_newest_job(due.dataset) == is_by_job && due.asks.len() == asked.len() }
+        }
+    }
+}
+/// Which jobs may begin now.
+priv fn aims_of(jobs: [Job]) -> Vec<str> { [match job.what { .Sweep(_) => "sweep", .Part(_) => "part", .Newest(_) => "newest", .Columns(_) => "columns", .Orders { .. } => "orders", .Epochs => "epochs" } for job in jobs] }
+test "a page waits for the orders that it needs, and not for the columns of its playback" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        write_peace("r")?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = Campaign.of(record.file.Recording.open_runs("r", .Today, mut unpacker)?, mut unpacker)?
+        defer opened.close()
+        opened.has_tenures = true
+        let (id, never) = (opened.lines[0].id, record.write.Stop.new())
+        let missing = opened.missing_of([.LandBattlesLog], [OrdersDue { line: id, full: true }, OrdersDue { line: id + 1, full: true }])
+        missing.columns = [ColumnsDue { columns: [], hours: [record.hour.RunSpan { run: 0, first: 0, last: 0 }] }]
+        missing.epochs = true
+        missing.others = [.Naval(.BattlesLog)]
+        missing.later_orders = [OrdersDue { line: id, full: false }]
+        assert missing.next_here(opened.recording, never)? is .Looked
+        // The orders of the history that is shown go beside the sweep of the page.
+        let first = missing.to_fly(opened.recording)
+        assert aims_of(first) == ["orders", "sweep"] && missing.to_fly(opened.recording).is_empty()
+        missing.take_landed(first[1].fly(opened.recording, never))?
+        assert missing.next_here(opened.recording, never)? is .Made(_)
+        assert missing.next_here(opened.recording, never)? is .Made(made) && made.datasets == [facts.all.Dataset.LandBattlesLog]
+        // The page is whole. Now what a playback needs, and other pages only behind that.
+        let second = missing.to_fly(opened.recording)
+        assert aims_of(second) == ["columns", "epochs"]
+        for job in second { missing.take_landed(job.fly(opened.recording, never))? }
+        while missing.next_here(opened.recording, never)? is .Made(_) {}
+        assert aims_of(missing.to_fly(opened.recording)) == ["sweep"]
+    }
+}
+/// The findings of each pass over a run among some jobs.
+priv fn passes_of(jobs: [Job]) -> Vec<Vec<facts.all.Finding>> {
+    let passes: Vec<Vec<facts.all.Finding>> = []
+    for job in jobs { if job.what is .Sweep(pass) { passes.push(pass.findings.clone()) } }
+    passes
+}
+test "everything that a page lacks is swept at once, each finding for itself, also for what waits for the game's files, and never again" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        write_peace("r")?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = Campaign.of(record.file.Recording.open_runs("r", .Today, mut unpacker)?, mut unpacker)?
+        defer opened.close()
+        let never = record.write.Stop.new()
+        opened.want([.LandBattlesLog, .Naval(.BattlesLog), .EventChoices], [])
+        opened.lacks_content([.EventChoices])
+        assert opened.waits_for_content(.EventChoices)
+        let missing = opened.missing()
+        assert missing.next_here(opened.recording, never)? is .Looked
+        let jobs = missing.to_fly(opened.recording)
+        let passes = passes_of(jobs)
+        let wanted = findings_of([.LandBattlesLog, .Naval(.BattlesLog), .EventChoices])
+        // As many at once as there are threads.
+        assert passes.len() == std.num.min(std.tasks.Tasks.width(), wanted.len() + 1)
+        for pass in passes { assert pass.len() == 1 && (pass[0] == .Tenures || wanted.contains(pass[0])) }
+        // Somebody turns the page and back while it goes on, and the game's files are read by now.
+        opened.lacks_content([])
+        assert opened.want_newest([]) && !opened.want_newest([])
+        let next = opened.missing()
+        next.go_on_from(move missing)
+        assert next.next_here(opened.recording, never)? is .Made(_)
+        let more = next.to_fly(opened.recording)
+        for pass in passes_of(more) { assert !passes.contains(pass) }
+        for job in jobs { next.take_landed(job.fly(opened.recording, never))? }
+        for job in more { next.take_landed(job.fly(opened.recording, never))? }
+        loop {
+            let done = next.next_here(opened.recording, never)?
+            match move done {
+                .Made(made) => { let _ = opened.take(move made) }
+                .Looked => {}
+                .Nothing => {
+                    let rest = next.to_fly(opened.recording)
+                    if rest.is_empty() { break }
+                    for job in rest { next.take_landed(job.fly(opened.recording, never))? }
+                }
+            }
+        }
+        assert opened.readiness(.EventChoices) == .Ready && opened.readiness(.LandBattlesLog) == .Ready && opened.has_tenures
+        assert passes_of(next.to_fly(opened.recording)).is_empty()
+    }
+}
+test "a sweep for pages that nobody looks at ends for the page that is waited for, unless all of it is of that page, and is given out again" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        write_peace("r")?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let (never, halt) = (record.write.Stop.new(), record.write.Stop.new())
+        halt.ask()
+        let of_others: facts.all.Dataset = .Naval(.BattlesLog)
+        let of_two: facts.all.Dataset = .Naval(.SunkClasses { side: .Lost, period: .Running })
+        assert of_two.findings() == [.NavalCounts, .NavalSinkings]
+        // The last: the page's own finding lies in a pass with one that it doesn't need. It comes in a pass of its own as soon as that one has ended.
+        for (page, others, is_ended) in [(facts.all.Dataset.LandBattlesLog, [of_others].to_vec(), true), (of_others, [of_others].to_vec(), false), (.Naval(.SinkingsLog), [of_two].to_vec(), true)] {
+            let opened = Campaign.of(record.file.Recording.open_runs("r", .Today, mut unpacker)?, mut unpacker)?
+            defer opened.close()
+            opened.has_tenures = true
+            opened.want([], others)
+            let missing = opened.missing()
+            missing.epochs = false
+            assert missing.next_here(opened.recording, never)? is .Looked
+            let ahead = missing.to_fly(opened.recording)
+            assert aims_of(ahead) == ["sweep"] && ahead[0].is_ahead() && missing.works_ahead() && !missing.is_held_up()
+            // Somebody opens a page while it goes on.
+            opened.want([page], others)
+            let next = opened.missing()
+            next.epochs = false
+            next.go_on_from(move missing)
+            while next.next_here(opened.recording, never)? is .Looked {}
+            let of_page = next.to_fly(opened.recording)
+            let is_mixed = others[0] == of_two
+            assert next.is_held_up() == is_ended && of_page.any({ job => !job.is_ahead() && job.what is .Sweep(_) }) == (is_ended && !is_mixed)
+            let landed = if is_ended { ahead[0].fly(opened.recording, halt) } else { ahead[0].fly(opened.recording, never) }
+            let came = try next.land(move landed)
+            assert came.is_err() == is_ended && !next.works_ahead()
+            if is_mixed {
+                let own = next.to_fly(opened.recording)
+                assert own.any({ job => !job.is_ahead() && job.what is .Sweep(pass) && pass.findings.len() == 1 })
+                for job in own { next.take_landed(job.fly(opened.recording, never))? }
+            }
+            for job in of_page { next.take_landed(job.fly(opened.recording, never))? }
+            loop {
+                let done = next.next_here(opened.recording, never)?
+                match move done {
+                    .Made(made) => { let _ = opened.take(move made) }
+                    .Looked => {}
+                    .Nothing => {
+                        let more = next.to_fly(opened.recording)
+                        if more.is_empty() { break }
+                        for job in more { next.take_landed(job.fly(opened.recording, never))? }
+                    }
+                }
+            }
+            assert opened.readiness(page) == .Ready && opened.readiness(others[0]) == .Ready
+        }
+    }
+}
+test "of what nobody looks at one group of datasets is handed on at a time" {
+    let all: Vec<facts.all.Dataset> = [.LandBattlesLog, .EventChoices, .LandBattlesLog, .Factories]
+    let first = with_the_first(all)
+    assert first.contains(.LandBattlesLog) && !first.contains(.EventChoices) && with_the_first([]).is_empty()
+    // Whatever is left comes in the next rounds, so there is always one that does.
+    for dataset in all { assert with_the_first([dataset]) == [dataset] }
+}
+test "what is on its way to the campaign is not made a second time" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        write_peace("r")?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = Campaign.of(record.file.Recording.open_runs("r", .Today, mut unpacker)?, mut unpacker)?
+        defer opened.close()
+        let never = record.write.Stop.new()
+        opened.want([.LandBattlesLog], [])
+        let missing = opened.missing()
+        let made: Vec<Made> = []
+        loop {
+            let next = make(opened.recording, mut missing, never)?
+            let .Some(piece) = move next else { break }
+            made.push(move piece)
+        }
+        // The campaign has seen none of it and says once more what is missing.
+        let again = opened.missing()
+        assert again.shown == [facts.all.Dataset.LandBattlesLog] && again.tenures
+        again.go_on_from(missing.clone())
+        assert again.shown.is_empty() && !again.tenures && !again.epochs && again.columns.is_empty() && again.left() == 0
+        for piece in move made { assert opened.take(move piece) }
+        // What it has taken in and let go of again is missing after all.
+        opened.forget([.LandBattlesLog])
+        let last = opened.missing()
+        last.go_on_from(move missing)
+        assert last.shown == [facts.all.Dataset.LandBattlesLog]
+    }
+}
+test "the history of the line that is shown comes with the page, and that of another line when it is shown, as if it had been asked for at once" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = opened_with(facts.kit.CAMPAIGN_START, mut unpacker)?
+        defer opened.close()
+        let second = opened.lines[0].clone()
+        second.id += 1
+        opened.lines.push(second)
+        let history = [dataset for dataset in facts.all.every_dataset() if dataset.is_history() && !dataset.descriptor().needs_content][0]
+        opened.want([history], [])
+        opened.show_line(1)
+        let (missing, never, when) = (opened.missing(), record.write.Stop.new(), Vec<(bool, bool)>.new())
+        loop {
+            let next = make(opened.recording, mut missing, never)?
+            let .Some(piece) = move next else { break }
+            assert opened.take(move piece)
+            when.push((opened.histories_over.any({ own => own.line == opened.lines[1].id }), opened.histories_over.any({ own => own.line == opened.lines[0].id })))
+        }
+        assert when[when.len() - 1] == (true, false) && opened.histories_over.len() == 1 && opened.missing().left() == 0
+        opened.show_line(0)
+        assert opened.histories_over.is_empty()
+        let other = opened.missing()
+        assert other.left() == 1
+        assert make(opened.recording, mut other, never)? is .Some(piece) && opened.take(piece) && opened.histories_over.len() == 1 && opened.histories_over[0].line == opened.lines[0].id
+        assert make(opened.recording, mut other, never)? is .None && opened.missing().left() == 0
+    }
+}
+
+test "the first rows of the battles of every history are found or left to the whole log, also behind a load" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let .Some(held) = battles_opened(mut unpacker) else { return }
+        let opened = move held
+        defer opened.close()
+        for line in 0..opened.lines.len() {
+            for dataset in [facts.all.Dataset.LandBattlesLog, facts.all.Dataset.Naval(.BattlesLog), facts.all.Dataset.RaidLog] {
+                opened.release(false)
+                opened.begins_at(line, opened.lines[line].through())
+                opened.want([dataset], [])
+                let (missing, pieces) = (opened.missing(), 0u64)
+                while tries(missing) && pieces < 9 {
+                    let .Some(piece) = make(opened.recording, mut missing, record.write.Stop.new())? else { break }
+                    assert opened.take(move piece)
+                    pieces += 1
+                }
+                assert pieces < 9 && !tries(missing)
+            }
+        }
+    }
+}
+/// Makes nothing but the first rows of a log, looked for at the end of a line.
+priv fn first_rows_made(mut opened: Campaign, line: u64, dataset: facts.all.Dataset) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotMade } {
+    opened.begins_at(line, opened.lines[line].through())
+    opened.want([dataset], [])
+    let missing = opened.missing()
+    while tries(missing) {
+        let .Some(piece) = make(opened.recording, mut missing, record.write.Stop.new())? else { return }
+        assert opened.take(move piece)
+    }
+}
+test "whoever goes back over a load that isn't carried on, while only the first rows of a log are there, waits for the whole log" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        for (dataset, name) in [(facts.all.Dataset.LandBattlesLog, "land"), (facts.all.Dataset.Naval(.BattlesLog), "sea")] {
+            let .Some(few) = battles_opened(mut unpacker, .Some(2), "$name few") else { return }
+            let opened = move few
+            defer opened.close()
+            let .Some(all) = battles_opened(mut unpacker, .Some(2), "$name whole") else { return }
+            let whole = move all
+            defer whole.close()
+            let line = line_over(opened, [0, 1, 2])
+            first_rows_made(mut opened, line, dataset)?
+            whole.prepare([dataset])?
+            let begins = opened.lines[line].stretches[2].first
+            let told: u64 = 0
+            for is_whole in [false, true] {
+                if is_whole {
+                    let rest = opened.missing()
+                    loop {
+                        let .Some(piece) = make(opened.recording, mut rest, record.write.Stop.new())? else { break }
+                        assert opened.take(move piece)
+                    }
+                }
+                for hour in 1_100..opened.lines[line].through() + 1 {
+                    let ask = facts.kit.PageAsk { limit: 40 }
+                    let (first, other) = (log_at(opened, line, hour, dataset, ask), log_at(whole, line, hour, dataset, ask))
+                    assert first.pages[0].is_awaited == (!is_whole && hour < begins)
+                    if first.pages[0].is_awaited { assert first.pages[0].page.rows.is_empty(); continue }
+                    assert first.pages[0].page.total == other.pages[0].page.total && battles_on(first.pages[0].page) == battles_on(other.pages[0].page)
+                    if !is_whole { told += first.pages[0].page.rows.len() }
+                }
+            }
+            assert (told > 0) == (dataset is .LandBattlesLog)
+        }
+    }
+}

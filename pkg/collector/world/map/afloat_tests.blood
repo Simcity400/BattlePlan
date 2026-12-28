@@ -1,0 +1,173 @@
+namespace collector.world.map
+
+/// Three countries with two fleets each, three task forces in each of those and up to four ships in each of those. Everything lies at an address that can be worked out.
+priv const COUNTRIES: u64 = 3
+priv const FLEETS_EACH: u64 = 2
+priv const TASKS_EACH: u64 = 3
+priv const SHIPS_EACH: u64 = 4
+priv struct Sea { made: collector.world.Made, fleets: Vec<u64>, tasks: Vec<u64>, ships: Vec<u64>, names: Vec<u64>, provinces: Vec<u64> }
+
+priv fn sea() -> Sea {
+    let (made, countries) = collector.world.Made.with_countries(COUNTRIES, 0x2000)
+    made.put_elsewhere(engine.equipment.ReferenceRegistry.INVALID_REFERENCE_RVA.at, [7, 0, 0, 0, 0, 0, 0, 0])
+    let provinces: Vec<u64> = [0]
+    for i in 1u32..4 {
+        let at = made.alloc(0x200)
+        made.put_table(at, engine.world.Province.VTABLE_RVA)
+        made.put_32(at + engine.world.Province.ID.offset, i)
+        provinces.push(at)
+    }
+    made.put_addresses(collector.world.GAME + engine.world.GameState.PROVINCES.offset, provinces)
+    let sea = Sea { made: move made, fleets: [], tasks: [], ships: [], names: [], provinces: move provinces }
+    for country in 1..COUNTRIES + 1 {
+        let own: Vec<u64> = []
+        for _ in 0..FLEETS_EACH {
+            let fleet = sea.made.alloc(0x200)
+            sea.made.put_table(fleet, engine.ship.Fleet.VTABLE_RVA)
+            sea.made.put_64(fleet + engine.ship.Fleet.HANDLE.offset, handle(sea.fleets.len(), 61))
+            sea.made.put_64(fleet + engine.ship.Fleet.OWNER.offset, countries[country])
+            sea.made.put_64(fleet + engine.ship.Fleet.LEADER.offset, 7)
+            sea.made.put_text(fleet + engine.ship.Fleet.NAME.offset, b"Home")
+            let tasks: Vec<u64> = []
+            for _ in 0..TASKS_EACH { tasks.push(sea.put_task(fleet)) }
+            sea.made.put_addresses(fleet + engine.ship.Fleet.TASK_FORCES.offset, tasks)
+            sea.fleets.push(fleet)
+            own.push(fleet)
+        }
+        sea.made.put_addresses(countries[country] + engine.country.Country.FLEETS.offset, own)
+    }
+    sea
+}
+priv fn handle(place: u64, kind: u64) -> u64 { (place + 1) << 32 | kind }
+priv fn Sea.put_task(mut sea: Sea, fleet: u64) -> u64 {
+    let task = sea.made.alloc(0x800)
+    sea.made.put_table(task, engine.ship.TaskForce.VTABLE_RVA)
+    sea.made.put_table(task + engine.ship.TaskForce.SECONDARY_BASE.offset, engine.ship.TaskForce.SECONDARY_VTABLE_RVA)
+    sea.made.put_64(task + engine.army.Unit.HANDLE.offset, handle(sea.tasks.len(), 52))
+    sea.made.put_64(task + engine.ship.TaskForce.FLEET.offset, fleet)
+    let ships: Vec<u64> = []
+    for _ in 0..SHIPS_EACH { ships.push(sea.put_ship(task)) }
+    sea.made.put_addresses(task + engine.ship.TaskForce.SHIPS.offset, ships)
+    sea.tasks.push(task)
+    task
+}
+priv fn Sea.put_ship(mut sea: Sea, task: u64) -> u64 {
+    let ship = sea.made.alloc(0x940)
+    let name = sea.made.alloc(0x100)
+    sea.made.put_table(ship, engine.ship.Ship.VTABLE_RVA)
+    sea.made.put_64(ship + engine.ship.Ship.HANDLE.offset, handle(sea.ships.len(), 51))
+    sea.made.put_64(ship + engine.ship.Ship.TASK_FORCE.original, task)
+    sea.made.put_64(ship + engine.ship.Ship.NAME_MEMBER.original, name)
+    sea.made.put_table(name, engine.army.NameGroupMember.VTABLE_RVA)
+    sea.made.put_text(name + engine.army.NameGroupMember.CACHED_NAME.offset, b"Hood")
+    sea.made.put_text(name + engine.army.NameGroupMember.OVERRIDE_NAME.offset, b"")
+    sea.ships.push(ship)
+    sea.names.push(name)
+    ship
+}
+/// The first `count` ships that a task force had at the beginning.
+priv fn Sea.count_ships(mut sea: Sea, task: u64, count: u32) {
+    let header = sea.tasks[task] + engine.ship.TaskForce.SHIPS.offset
+    sea.made.put_32(header + 8, count)
+    sea.made.put_32(header + 12, count)
+}
+priv fn Sea.call(mut sea: Sea, at: u64, name: [u8]) {
+    sea.made.put(at, [0u8; 16])
+    sea.made.put_text(at, name)
+}
+/// One of the things that happen at sea.
+priv fn Sea.change(mut sea: Sea, what: u64, which: u64, value: u64) {
+    let (ship, name) = (sea.ships[which % sea.ships.len()], sea.names[which % sea.names.len()])
+    let task = sea.tasks[which % sea.tasks.len()]
+    let fleet = sea.fleets[which % sea.fleets.len()]
+    match what {
+        0 => sea.made.put_64(ship + engine.ship.Ship.STRENGTH.original, value)
+        1 => sea.made.put_64(ship + engine.ship.Ship.EXPERIENCE.original, value * 700)
+        2 => sea.made.put_64(ship + engine.ship.Ship.ACQUIRED_MANPOWER.original, value << 32 | value)
+        3 => sea.call(name + engine.army.NameGroupMember.CACHED_NAME.offset, if value & 1 == 0 { b"Hood".to_vec() } else { b"Renown".to_vec() })
+        4 => sea.made.put_32(task + engine.army.Unit.ORDINARY_ROUTE_COUNT.offset, value.to_u32())
+        5 => sea.made.put_64(task + engine.army.Unit.LOCATION.offset, sea.provinces[value % 4])
+        6 => sea.count_ships(which % sea.tasks.len(), (value % (SHIPS_EACH + 1)).to_u32())
+        7 => sea.call(fleet + engine.ship.Fleet.NAME.offset, if value & 1 == 0 { b"Home".to_vec() } else { b"Atlantic".to_vec() })
+        8 => sea.made.put_64(fleet + engine.ship.Fleet.HOME_BASE.offset, sea.provinces[value % 4])
+        9 => sea.made.put_32(fleet + engine.ship.Fleet.TASK_FORCES.offset + 12, (value % (TASKS_EACH + 1)).to_u32())
+        10 => sea.made.put_64(task + engine.army.Unit.HANDLE.offset, handle(100 + value, 52))
+        11 => sea.made.put_32(ship + engine.ship.Ship.CLASS_DATABASE_ID.offset, value.to_u32())
+        // Somebody whose name can't be read has none, and gets it back.
+        _ => sea.made.put_64(name, if value % 3 == 0 { 1 } else { engine.army.NameGroupMember.VTABLE_RVA.at })
+    }
+}
+
+priv fn met_as(visit: engine.ship.CensusVisit) -> (u8, u64, u64) {
+    match visit {
+        .Country(country) => (0, country.pointer, country.id.to_u64())
+        .Fleet { pointer, handle } => (1, pointer, handle)
+        .TaskForce { pointer, handle } => (2, pointer, handle)
+        .TaskForceFields(_) => (3, 0, 0)
+    }
+}
+/// Whoever goes by the lists of the count finds the same in both.
+priv fn unlike(one: Counted, other: Counted) -> str {
+    if one.fleets != other.fleets || one.fleet_names != other.fleet_names { return "fleets" }
+    if one.task_forces != other.task_forces || one.tasks != other.tasks { return "task forces" }
+    if one.places != other.places || one.ships.len() != other.ships.len() { return "places" }
+    if one.met.len() != other.met.len() { return "met" }
+    for i in 0..one.met.len() { if met_as(one.met[i]) != met_as(other.met[i]) { return "met" } }
+    for i in 0..one.ships.len() {
+        let (a, b) = (one.ships[i], other.ships[i])
+        if (a.id, a.task_force, a.class_id, a.roster_ordinal) != (b.id, b.task_force, b.class_id, b.roster_ordinal) { return "ships" }
+    }
+    ""
+}
+
+test "what the kept picture tells of everything afloat is what a walk through the game does, hour by hour" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let sea = sea()
+        let (kept, walked) = (Forces.new(), Forces.new())
+        let seed: u64 = 5
+        let (quiet, copied, refused): (u64, u64, u64) = (0, 0, 0)
+        for hour in 1i32..400 {
+            for _ in 0u64..(if hour % 4 == 0 { 0u64 } else { (hour % 3).to_u64() + 1 }) {
+                seed = seed.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f)
+                // Most of what happens only costs a ship something.
+                let what = (seed >> 40) % 26
+                sea.change(if what > 12 { what % 3 } else { what }, seed >> 33 & 0xffff, seed >> 52)
+            }
+            // For one hour a ship is something else, and nobody can count the ships.
+            let is_broken = hour % 97 == 50
+            if is_broken { for ship in sea.ships { sea.made.put_64(ship, 1) } }
+            let has_crews = hour % 120 < 100
+            if hour % 131 == 0 {
+                // The frame of the hour before was lost.
+                kept.forget()
+                walked.forget()
+            }
+            kept.has_crews = has_crews
+            walked.has_crews = has_crews
+            provide { engine.memory.Memory.Recorded(sea.made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+                let times = collector.timing.TableTimes.new()
+                kept.afloat.picture.compare_by_reading()
+                let _ = kept.read(at_hour(hour), mut times)
+                walked.hour = hour
+                walked.walk_the_game(collector.world.GAME)
+            }
+            assert kept.went == walked.went
+            assert kept.is_walked == is_broken
+            assert unlike(kept.counted, walked.counted) == ""
+            let cost = kept.afloat.picture.cost()
+            if !is_broken && cost.walked == 0 && cost.copied == 0 { quiet += 1 }
+            copied += cost.copied
+            let times = collector.timing.TableTimes.new()
+            provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+                let (mine, theirs) = (kept.tell(stretch(), mut times), walked.tell(stretch(), mut times))
+                assert mine.fleets == theirs.fleets && mine.task_forces == theirs.task_forces
+                assert mine.ships == theirs.ships
+                if mine.ships is .Unavailable(_) { refused += 1 }
+            }
+            kept.afloat.picture.settled()
+            if is_broken { for ship in sea.ships { sea.made.put_table(ship, engine.ship.Ship.VTABLE_RVA) } }
+        }
+        // Quiet hours cost no walk, and what a ship lost was only copied.
+        assert quiet > 40 && copied > 100 && refused == 4
+    }
+}

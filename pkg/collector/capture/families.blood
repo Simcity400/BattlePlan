@@ -1,0 +1,70 @@
+/// Which families of hooks tell something, and for which tables.
+namespace collector.capture
+
+/// What a family's events are for.
+priv enum Purpose {
+    /// It tells none: its hooks only mark what has changed, or keep what they see in lists of their own.
+    Nothing
+    /// Somebody plays them in every recording.
+    Everywhere
+    /// Only the recordings that keep one of these tables have anybody who plays them.
+    For(Vec<record.tables.Table>)
+}
+/// Every family stands here, so that `check` refuses a new one until somebody has said what it is for: a hook keeps texts for its reader, and without him nobody would ever let go of them. `sampling.Unheard` knows by the units' own lists
+/// whether anybody plays a family, and its test holds the two against each other.
+///
+/// Where the recording keeps none of the tables the hooks stay out: Rust leaves those of intelligence and of the feed out of a map recording, and the others can't stay either. `politics_changes` stands all the same, because the watches of
+/// many tables rest on it, and tells nothing (`collector.core.is_played`).
+///
+/// It stands here and not in the core, for the core of the test's DLL has other hooks.
+priv fn purpose_of(family: collector.timing.Family) -> Purpose {
+    match family {
+        .CombatLogHistory | .CombatLogPrune => .For([.CombatLogGroups, .CombatLogMonths, .CombatLogEquipment])
+        .LandEvents => .For([.LandCombatResults, .DestroyedDivisions, .LandEventCoverage, .LandCombatResultObservers])
+        .LandCombatEdges => .For([.LandCombatEdges])
+        .DivisionDamage => .For([.LandDivisionDamage])
+        .LineOutput => .For([.ProductionLineOutput, .RocketProductionOutput, .ProductionLineConversions])
+        .ConstructionIc => .For([.ConstructionLineOutput])
+        .OperationOutcomes => .For([.OperationCompletions])
+        .PropagandaChanges => .For([.PropagandaEfforts])
+        .IntelSources => .For([.IntelContributions, .IntelSources])
+        .NetworkAuxiliary => .For([.IntelNetworkAuxiliaries])
+        .TargetedDecisions | .EventFeed | .EventVerdicts | .EventWindows | .EventCauses => .For([.EventFeedHistory])
+        .MarketChanges => .For([.CountryMarket, .MarketContractTerms, .LendLeaseAgreements, .MarketEvents])
+        .FuelAwards => .For([.CountryFuel, .FuelAwardRecipients])
+        .ExperienceGains => .For([.CountryExperienceGains])
+        .PeaceSettlements => .For([.PeaceSettlements, .PeaceBids])
+        .WarParticipation => .For([.WarParticipation, .WarCapturedProvinces, .WarLendLeaseHistories])
+        .FactionGoals => .For([.FactionGoalStatus, .FactionGoalEntries])
+        .FactionCompanions => .For([.FactionRules, .FactionPrograms, .FactionManpower, .FactionUnlocks, .FactionAccounts, .FactionProjection, .FactionResources, .FactionAdvisorModifiers, .FactionMinimumUpgrades, .FactionDoctrine])
+        .NavalResultSources => .For([.NavalResultSources])
+        .DivisionDeletions => .For([.EquipmentDestruction, .DivisionEquipmentDeletions])
+        .PoliticsChanges => .For([.CountryPowerDaily, .CountryPowerChanges, .CountryPowerDailyCosts, .GovernmentChanges])
+        .EquipmentDestruction | .DesignChanges | .NavalManagementChanges | .DoctrineChanges | .AirLosses | .BuildingBombing | .NuclearStrikes | .CombatEngagementRefreshes => .Everywhere
+        .MapFakeDivisions | .MapRailwayGuns | .MapBombardments | .MapGenerals | .MapParadrops | .MapResistance | .MapBuildings | .MapRefreshes => .Everywhere
+        .AdvisorChanges | .PortraitChanges | .ShipModelChanges | .LocalSubunitChanges | .TemplateChanges | .HqManpower | .ProvinceUnitChanges | .BuildingChanges | .BuildingDamageStep | .PartyChanges | .PartyLeaderChanges => .Nothing
+        .FlagChanges | .VariableChanges | .MissionChanges | .AdvisorPoolChanges | .AirBaseCarryChanges | .ProvinceCombatChanges | .CountryInputChanges | .ArmyStatChanges | .DivisionPanelChanges | .FleetRegionChanges => .Nothing
+        .NavalTreeChanges | .UnitLeaderChanges | .OccupationChanges | .OrdersGroupChanges | .OrderMembershipChanges | .PoliticalStatusChanges | .RaidChanges | .RailChanges | .OpinionChanges | .RosterChanges | .CensusChanges => .Nothing
+        .TerritoryChanges | .ScriptedControllers | .ScriptedVictoryPoints | .WargoalChanges | .WingChanges | .WorldInputChanges | .AirRecordChanges | .RelationChanges | .HistoryChanges | .LogisticsBalance | .PlayerCommands => .Nothing
+        .WorldLifetime | .Batches | .Hours => .Nothing
+    }
+}
+/// Whether a family tells anything that a unit has to play.
+pub fn tells(family: collector.timing.Family) -> bool { !(purpose_of(family) is .Nothing) }
+/// Whether the recording keeps none of the tables that the events of a family are for.
+pub fn is_unheard(family: collector.timing.Family, mode: record.file.CaptureMode) -> bool { if purpose_of(family) is .For(tables) { !tables.any({ table => table.is_recorded_in(mode) }) } else { false } }
+
+/// A missing hook can leave a table readable with only a few fields unknown.
+/// The status thread asks for these, including callbacks withdrawn mid-session.
+@derive(std.Json)
+struct MissingParts { lost_parts: Vec<str> }
+
+fn missing_parts(missing: (collector.timing.Family) -> Option<str>) -> str {
+    let lost_parts: Vec<str> = []
+    for number in 0u64..collector.timing.Family.COUNT.to_u64() {
+        if missing(std.arena.Ordinal.of(number)) is .Some(name) {
+            lost_parts.append_move(collector.workers.content.lost_parts(name))
+        }
+    }
+    collector.runtime.fields_of(MissingParts { lost_parts })
+}

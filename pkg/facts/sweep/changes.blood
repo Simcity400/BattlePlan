@@ -1,0 +1,272 @@
+/// The changes of one column over a stretch of a run, in the order of their hours.
+namespace facts.sweep
+
+/// A cell as it stands after a change. `number` is the reason of a missing one, and of a value in bytes its place among them. `place`: the row, and in the two highest bits the state.
+///
+/// A long campaign has fifty million of them, and what is written and read of them is most of what a sweep costs the memory: so 16 bytes, and not the 24 of one field for each.
+@derive(Copy)
+struct Change { hour: i32, priv place: u32, number: i64 }
+priv const ROW_BITS_TOLD: u32 = 30
+priv const ROWS_TOLD: u32 = 1 << 30
+/// No table has so many rows. One that says so is given the last that can be told, for which nobody finds a key.
+@inline
+fn Change.of(hour: i32, row: u64, state: record.file.State, number: i64) -> Change {
+    let kind: u32 = match state { .Value => 0, .Missing => 1, .Unrecorded => 2, .Absent => 3 }
+    Change { hour, place: std.num.min(row, ROWS_TOLD.to_u64() - 1).to_u32() | (kind << ROW_BITS_TOLD), number }
+}
+@inline
+fn Change.row(change: Change) -> u32 { change.place & (ROWS_TOLD - 1) }
+@inline
+fn Change.state(change: Change) -> record.file.State { match change.place >> ROW_BITS_TOLD { 0 => .Value, 1 => .Missing, 2 => .Unrecorded, _ => .Absent } }
+/// The same change of a row that has another number.
+fn Change.of_row(change: Change, row: u32) -> Change { Change { place: (change.place & ~(ROWS_TOLD - 1)) | row, ..change } }
+@inline
+fn Change.is_value(change: Change) -> bool { change.place < ROWS_TOLD }
+
+struct Changes {
+    kind: record.file.ColumnKind
+    list: Vec<Change>
+    /// The values in bytes, one behind the other, and where each of them ends.
+    heap: Vec<u8>
+    ends: Vec<u64>
+    /// The changes before this one are taken.
+    next: u64
+}
+fn Changes.none(kind: record.file.ColumnKind) -> Changes { Changes { kind, list: [], heap: [], ends: [], next: 0 } }
+
+const NOTHING_LEFT: i32 = std.i32.MAX
+
+/// The hour of the next change, or `NOTHING_LEFT`.
+@inline
+fn Changes.hour(changes: Changes) -> i32 { if changes.next < changes.list.len() { changes.list[changes.next].hour } else { NOTHING_LEFT } }
+fn Changes.bytes(changes: Changes, change: Change) -> [u8] from { changes } {
+    if changes.kind != .Bytes || !change.is_value() { return changes.heap.view_of()[0..0] }
+    let place = change.number.to_u64()
+    changes.heap.view_of()[if place == 0 { 0 } else { changes.ends[place - 1] }..changes.ends[place]]
+}
+
+fn Changes.add(mut changes: Changes, row: u64, hour: i32, state: record.file.State, number: i64, bytes: [u8]) {
+    if changes.kind != .Bytes || state != .Value { changes.list.push(Change.of(hour, row, state, number)); return }
+    changes.list.push(Change.of(hour, row, state, changes.ends.len().to_i64()))
+    changes.heap.push_bytes(bytes)
+    changes.ends.push(changes.heap.len())
+}
+
+/// Those that nobody has taken yet. What the next epochs tell goes behind them (`ColumnHearing.new`): none of it is earlier, because a column's epochs follow each other.
+fn Changes.left(changes: Changes) -> Changes {
+    let left = Changes.none(changes.kind)
+    for at in changes.next..changes.list.len() {
+        let change = changes.list[at]
+        left.add(change.row().to_u64(), change.hour, change.state(), change.number, changes.bytes(change))
+    }
+    left
+}
+
+/// Which rows of a table are looked at: those that hold true, or all of its `count` when none is named. `chunks`: where they lie, the first
+/// stretch first. Only these are decoded: of the 56 million changes of `SliceReads` in a long campaign, two chunks of forty.
+/// `is_once`: each row is told with what it holds when it begins, and of all that comes later only that it is gone (`Sweep.looks_once`).
+struct Looks { count: u64, named: Vec<bool>, chunks: Vec<record.file.Chunks>, is_once: bool = false }
+fn Looks.at(table: facts.kit.TableAt) -> Looks {
+    if table.only.is_empty() { return Looks { count: table.keys.len(), named: [], chunks: [record.file.EVERY_CHUNK] } }
+    let looks = Looks { count: table.keys.len(), named: Vec.filled(table.keys.len(), false), chunks: [] }
+    if table.came is .Some(_) {
+        for row in 0..table.keys.len() { looks.named[row] = table.only.any({ range => range.holds(table.keys[row]) }) }
+    } else {
+        for range in table.only { for row in table.between(range.first, range.last) { looks.named[row.to_u64()] = true } }
+    }
+    for row in 0..looks.named.len() {
+        if !looks.named[row] { continue }
+        let own = record.file.Chunks.holding(row)
+        let count = looks.chunks.len()
+        if count > 0 && looks.chunks[count - 1].to >= own.from { looks.chunks[count - 1].to = own.to } else { looks.chunks.push(own) }
+    }
+    looks
+}
+/// Nobody looks at this row either.
+fn Looks.pass_over(mut looks: Looks, row: u64) {
+    if row >= looks.count { return }
+    if looks.named.is_empty() { looks.named = Vec.filled(looks.count, true) }
+    looks.named[row] = false
+}
+/// A row behind the last is noted, so that it is found to have no key.
+@inline
+fn Looks.passes_over(looks: Looks, row: u64) -> bool { row < looks.named.len() && !looks.named[row] }
+
+/// Hears a column's epochs one after another and notes every change of the rows that are looked at, also those that only an epoch's
+/// first state shows.
+/// `first_row`: the row at the first place of the planes that it hears now. `held`: how they stood before the epoch that it hears now.
+struct Hearing { looks: Looks, held: record.file.Plane, first_row: u64, notes: Notes }
+
+/// Everything that hearing a part of an epoch leaves behind, and nothing else may: a part that breaks off is heard once more up to where it can
+/// be read, and `take_back` undoes all of the first try. `in_order`: whether no change is earlier than the one before it. `told`: where each row
+/// is told only as it begins (`Looks.is_once`), whether it was; empty where every change is told.
+struct Notes { changes: Changes, in_order: bool, told: Vec<bool> }
+/// How far the notes had come.
+@derive(Copy)
+struct NotedSoFar { changes: u64, bytes: u64, values: u64, in_order: bool }
+fn Notes.so_far(notes: Notes) -> NotedSoFar { NotedSoFar { changes: notes.changes.list.len(), bytes: notes.changes.heap.len(), values: notes.changes.ends.len(), in_order: notes.in_order } }
+fn Notes.take_back(mut notes: Notes, to: NotedSoFar) {
+    // A row counts as told only by a change that is noted here.
+    for at in to.changes..notes.changes.list.len() {
+        let row = notes.changes.list[at].row().to_u64()
+        if row < notes.told.len() { notes.told[row] = false }
+    }
+    notes.changes.list.truncate(to.changes)
+    notes.changes.heap.truncate(to.bytes)
+    notes.changes.ends.truncate(to.values)
+    notes.in_order = to.in_order
+}
+fn Notes.add(mut notes: Notes, row: u64, hour: i32, state: record.file.State, number: i64, bytes: [u8]) {
+    if row < notes.told.len() {
+        if notes.told[row] || state == .Absent { return }
+        notes.told[row] = true
+    }
+    let count = notes.changes.list.len()
+    if count > 0 && hour < notes.changes.list[count - 1].hour { notes.in_order = false }
+    notes.changes.add(row, hour, state, number, bytes)
+}
+
+priv fn Hearing.note(mut hearing: Hearing, place: u64, hour: i32, state: record.file.State, number: i64, bytes: [u8]) {
+    let row = hearing.first_row + place
+    if !hearing.looks.passes_over(row) { hearing.notes.add(row, hour, state, number, bytes) }
+}
+
+/// So many rows are passed over at once where none of them is there.
+priv const ROWS_TOGETHER: u64 = 256
+impl record.file.Watcher for Hearing {
+    fn hears(watcher: Hearing) -> bool { let _ = watcher; true }
+    fn skips_front(watcher: Hearing) -> bool { let _ = watcher; true }
+    fn passes(watcher: Hearing, row: u64) -> bool { watcher.looks.passes_over(watcher.first_row + row) }
+    fn opened(mut watcher: Hearing, plane: record.file.Plane, hour: i32) {
+        let count = std.num.max(plane.len(), watcher.held.len())
+        // Neither has a row in front of this one.
+        let from = std.num.min(plane.first_held(), watcher.held.first_held())
+        while from < count {
+            // Most rows of a long table are gone, or not there yet.
+            let to = std.num.min(from + ROWS_TOGETHER, count)
+            if !plane.is_empty_in(from, to) || !watcher.held.is_empty_in(from, to) {
+                for row in from..to {
+                    if watcher.looks.passes_over(watcher.first_row + row) || plane.same_cell(row, watcher.held, row) { continue }
+                    let state = plane.state(row)
+                    let number = plane.number(row)
+                    watcher.note(row, hour, state, number, plane.bytes_if_any(row))
+                }
+            }
+            from = to
+        }
+    }
+    fn number(mut watcher: Hearing, row: u64, hour: i32, number: i64) { watcher.note(row, hour, .Value, number, []) }
+    fn bytes(mut watcher: Hearing, row: u64, hour: i32, value: [u8]) { watcher.note(row, hour, .Value, 0, value) }
+    fn emptied(mut watcher: Hearing, row: u64, hour: i32, state: record.file.State, reason: i64) { watcher.note(row, hour, state, reason, []) }
+}
+priv fn record.file.Plane.bytes_if_any(plane: record.file.Plane, row: u64) -> [u8] from { plane } { if plane.kind == .Bytes { plane.bytes(row) } else { [] } }
+
+/// What the epochs of a year told: the changes, how the column stands after them, and for each epoch from which hour on it
+/// answers and up to which it could be read.
+struct Heard { changes: Changes, held: Vec<record.file.Plane>, spans: Vec<(i32, i32)>, is_whole: bool, closed: Option<i32> = .None }
+
+/// Hears a column's epochs in `list` up to an hour, when it stood as `held` before them: a plane for each stretch of `looks.chunks`, or none before
+/// the first epoch.
+fn hear(sections: record.file.Sections, kind: record.file.ColumnKind, list: record.file.EpochList, until: i32, looks: Looks, held: [record.file.Plane]) -> Heard fails { record.file.Refused } {
+    let column = ColumnHearing.new(looks, false, held, Changes.none(kind))
+    let shared: Vec<record.file.SharedEvents> = [record.file.SharedEvents.nothing() for _ in looks.chunks]
+    for at in 0..list.entries.len() { column.take(sections, list, at, until, mut shared)? }
+    column.heard()?
+}
+/// A column whose epochs are heard one after the other. The columns of a bundle are heard side by side, an epoch at a time, so that the rows and
+/// hours that all of them share are read once and only those of one epoch are held.
+struct ColumnHearing { hearing: Hearing, planes: Vec<record.file.Plane>, spans: Vec<(i32, i32)>, closed: Option<i32>, is_whole: bool }
+/// `is_once`: whether each row is told only as it begins. Then `looks.count` says how many rows there are.
+/// `left`: changes carried from earlier epochs. `room` and `count` estimate additional value bytes and changes. `closed`: the last hour of the epoch before the first one that is heard, where that lies
+/// in the same year.
+fn ColumnHearing.new(looks: Looks, is_once: bool, held: [record.file.Plane], move left: Changes, room: u64 = 0, count: u64 = 0, closed: Option<i32> = .None) -> ColumnHearing {
+    let kind = left.kind
+    let planes: Vec<record.file.Plane> = [if at < held.len() { held[at].clone() } else { record.file.Plane.with_capacity(kind, 0) } for at in 0..looks.chunks.len()]
+    let told: Vec<bool> = if is_once { Vec.filled(looks.count, false) } else { [] }
+    let changes = move left
+    changes.list.reserve(if is_once { told.len() } else { count })
+    if kind == .Bytes && room > 0 { changes.heap.reserve(room) }
+    if is_once {
+        for at in 0..planes.len() {
+            let first = looks.chunks[at].first_row()
+            for row in 0..std.num.min(planes[at].len(), looks.count.saturating_sub(first)) { if planes[at].state(row) != .Absent { told[first + row] = true } }
+        }
+    }
+    let hearing = Hearing { looks: looks.clone(), held: record.file.Plane.with_capacity(kind, 0), first_row: 0, notes: Notes { changes: move changes, in_order: true, told: move told } }
+    ColumnHearing { hearing: move hearing, planes: move planes, spans: [], closed, is_whole: true }
+}
+/// Hears the epoch at a place of the list. `shared`: one for each stretch of the rows that are looked at.
+fn ColumnHearing.take(mut column: ColumnHearing, sections: record.file.Sections, list: record.file.EpochList, at: u64, until: i32, mut shared: Vec<record.file.SharedEvents>) fails { record.file.Refused } {
+    let entry = list.entries[at]
+    if entry.first > until { return }
+    let kind = column.hearing.notes.changes.kind
+    let first = if column.closed is .Some(last) { std.num.max(entry.first, last.saturating_add(1)) } else { entry.first }
+    let last = std.num.min(entry.last, until)
+    // Of a table in which nobody looks at a row there is nothing that could be damaged.
+    for own in 0..column.planes.len() {
+        let chunks = column.hearing.looks.chunks[own]
+        column.hearing.first_row = chunks.first_row()
+        column.hearing.held = std.mem.replace(mut column.planes[own], record.file.Plane.with_capacity(kind, 0))
+        let heard = column.hearing.listen(sections, entry, list.parts_of(entry), until, chunks, mut shared[own])?
+        last = std.num.min(last, heard)
+        column.planes[own] = std.mem.replace(mut column.hearing.held, record.file.Plane.with_capacity(kind, 0))
+    }
+    if last < std.num.min(entry.last, until) { column.is_whole = false }
+    column.spans.push((first, last))
+    column.closed = .Some(entry.last)
+}
+fn ColumnHearing.heard(move column: ColumnHearing) -> Heard fails { record.file.Refused } {
+    let ColumnHearing { hearing, planes, spans, is_whole, closed } = move column
+    let Hearing { looks, notes, .. } = move hearing
+    let Notes { changes, in_order, .. } = move notes
+    for change in changes.list { if change.row().to_u64() >= looks.count { fail record.file.damaged("a table", "changes a row that has no key") } }
+    if !in_order { changes.list = by_hour(changes.list) }
+    Heard { changes: move changes, held: move planes, spans: move spans, is_whole, closed }
+}
+/// Hears one epoch up to an hour as far as it can be read, and returns the last hour it could be read for.
+priv fn Hearing.listen(mut hearing: Hearing, sections: record.file.Sections, entry: record.file.EpochEntry, parts: [record.file.EpochPart], until: i32, chunks: record.file.Chunks, mut shared: record.file.SharedEvents) -> i32 fails { record.file.Refused } {
+    let before = hearing.notes.so_far()
+    let last = std.num.min(entry.last, until)
+    // Behind the first, each part only holds the changes after an hour. When one is damaged, those before it still count.
+    let left = record.file.parts_due(parts, last).len()
+    while left > 0 {
+        left -= 1
+        let whole = try sections.watch_beside(entry, parts, last, chunks, mut shared, mut hearing)
+        match move whole {
+            .Ok(plane) => {
+                hearing.held = move plane
+                return last
+            }
+            .Err(why) => if !why.is_damage() { fail why }
+        }
+        hearing.notes.take_back(before)
+        last = parts[left].after
+    }
+    entry.first.saturating_sub(1)
+}
+
+/// Sorts by hour and leaves the changes of one hour in the order in which they were heard. Hours are few and changes are many,
+/// so they are counted instead of compared, unless there are fewer changes than hours.
+priv fn by_hour(list: [Change]) -> Vec<Change> {
+    let (first, last) = (std.i32.MAX, std.i32.MIN)
+    for change in list {
+        first = std.num.min(first, change.hour)
+        last = std.num.max(last, change.hour)
+    }
+    let hours = (last.to_i64() - first.to_i64()).to_u64() + 1
+    if hours / 16 > list.len() {
+        let few = list.to_vec()
+        few.sort_by_key { change => change.hour }
+        return few
+    }
+    let places: Vec<u64> = [0u64 for _ in 0..hours + 1]
+    for change in list { places[(change.hour.to_i64() - first.to_i64()).to_u64() + 1] += 1 }
+    for at in 1..places.len() { places[at] = places[at] + places[at - 1] }
+    let sorted: Vec<Change> = Vec.filled(list.len(), list[0])
+    for change in list {
+        let hour = (change.hour.to_i64() - first.to_i64()).to_u64()
+        sorted[places[hour]] = change
+        places[hour] += 1
+    }
+    sorted
+}

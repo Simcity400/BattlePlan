@@ -1,0 +1,17 @@
+folders = ["pkg/draw/style", "pkg/draw/marks", "pkg/draw/acts", "pkg/draw/text", "pkg/draw/icons", "pkg/draw/controls", "pkg/draw/card"]
+
+[[case]]
+name = "draw"
+kind = "marks"
+rust = ["reference", "draw"]
+blood = ["{answer:draw}"]
+files = ["*.txt"]
+
+[[allowed]]
+case = "draw"
+line = 'ridden none'
+ours = 'ridden \d+ [0-9a-f]{8}(?: [0-9a-f]{8}){5}'
+after = 'ridden none'
+lines = 1
+reason = "after a slot moved that another slot rides on, the Rust scene keeps its old grid and picks nothing until the next build; ours finds the mark at its new place while the old place stays none"
+agreed = "2026-12-24"

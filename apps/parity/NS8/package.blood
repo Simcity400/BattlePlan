@@ -1,0 +1,19 @@
+/// Recorded fleets and battles of the Naval Simulator (`campaign.navies`, NS8), against #2060 (`navy` and `battleplan-cli`).
+Package {
+    name: "parity_ns8"
+    entry: "parity_ns8.main"
+    caps: [.Clock, .Env, .Fs, .Random, .Stdio, .Scheduler]
+    deps: [
+        Dep { name: "campaign", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "simulator", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "naval", allow_ffi: true }
+        Dep { name: "facts", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "content", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "exe", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "game" }
+        Dep { name: "lua", allow_ffi: true }
+        Dep { name: "codec", allow_ffi: true }
+        Dep { name: "sys", allow_ffi: true }
+    ]
+}

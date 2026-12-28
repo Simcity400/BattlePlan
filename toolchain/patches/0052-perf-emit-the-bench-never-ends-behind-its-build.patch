@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Simcity400 <64632025+Simcity400@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 11:27:44 +1100
+Subject: [PATCH 52/85] perf(emit): the bench never ends behind its build
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ compiler/drive/test_run/bench.blood | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/compiler/drive/test_run/bench.blood b/compiler/drive/test_run/bench.blood
+index e3cff8be..7d1eaa29 100644
+--- a/compiler/drive/test_run/bench.blood
++++ b/compiler/drive/test_run/bench.blood
+@@ -322,7 +322,7 @@ fn exec_bench_v2(inv: CliInvocation, root: str, mut lib: QueryStd, identity: blo
+         let bench_nom_labels = try { prof_nominal_names(prof_nominal_defs_from_session(mut built.cs, prog), prog)?.by_key } catch {
+             gap => fail HostRefusal { text: "cannot label nominals: ${blood.drive_core.render_why_human(blood.drive.Why.Unsupported { gap })}" }
+         }
+-        qv2_binary_archived(mut disk, move prog, root2, identity.emitter, objs_dir, bin, build_cmd, sources, bench_nom_labels, qv2_host_obj_cache_dir(inv.frozen, scratch), qv2_host_cache_access(inv.frozen), scratch, Option<compiler.StateAbiHash>.None, Option<Vec<str>>.None, Option<(str, str)>.None, mut prof, mut phase, mut bench_product, Option<str>.None, Option<blood.emit.StdArchiveRef>.None)?
++        qv2_binary_archived(mut disk, move prog, root2, identity.emitter, objs_dir, bin, build_cmd, sources, bench_nom_labels, qv2_host_obj_cache_dir(inv.frozen, scratch), qv2_host_cache_access(inv.frozen), scratch, Option<compiler.StateAbiHash>.None, Option<Vec<str>>.None, Option<(str, str)>.None, mut prof, mut phase, mut bench_product, Option<str>.None, Option<blood.emit.StdArchiveRef>.None, false)?
+     } catch {
+         HostRefusal { text, .. } => return render_bench_error("build_failed", text, fmt)
+     }
+--
+2.52.0.windows.1

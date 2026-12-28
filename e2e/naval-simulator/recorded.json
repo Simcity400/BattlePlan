@@ -1,0 +1,20 @@
+{
+ "about": "The page with a recording open: its first sight, the recorded battles, and the task forces and starting navies that a side can take",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "60801000", "--timeout", "600"],
+  ["app", "show", "simulator", "--timeout", "900"],
+  {"keep": "first-sight"},
+  ["app", "click", "Recorded Battles", "--role", "button", "--timeout", "900"],
+  {"keep": "battles"},
+  ["app", "key", "Escape"],
+  ["app", "click", "New Battle"],
+  {"keep": "empty"},
+  {"click": "Choose A Fleet: No Fleet"},
+  {"keep": "recorded-fleets"},
+  ["app", "click", "Starting Navies", "--role", "radio-button"],
+  {"keep": "starting-navies"}
+ ]
+}

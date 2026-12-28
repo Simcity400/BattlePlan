@@ -1,0 +1,46 @@
+/// How a battle's window writes its numbers and hours, and which battle its subject names.
+namespace app.details
+
+priv fn in_percent(share: i64) -> str { value.format.percent_text(share) }
+
+test "figures of battles are cut or rounded as the window shows them" {
+    // Whole figures are cut, as everywhere; those with one place are rounded.
+    assert fixed5_words(1_260_000) == "12" && fixed5_words(1_240_000) == "12"
+    assert tenths_words(1_250_000) == "12.5" && tenths_words(1_200_000) == "12.0" && tenths_words(-1_250_000) == "${whole_words(-12)}.5" && tenths_words(0) == "0.0"
+    assert percent_words(33_400) == percent_words(33_000) && percent_words(33_500) == percent_words(34_000)
+    // Both sides together are always a hundred.
+    assert split_words(0.342) == (in_percent(34), in_percent(66)) && split_words(1.0) == (in_percent(100), in_percent(0))
+    assert share_words(0.5) == in_percent(50)
+}
+test "an axis ends at a number whose half is a whole one" {
+    provide { sys.maths.C64 } {
+        assert nice_end(0.0) == 2.0 && nice_end(2.0) == 2.0 && nice_end(3.0) == 4.0 && nice_end(17.0) == 20.0 && nice_end(1_201.0) == 1_500.0 && nice_end(1_600.0) == 2_000.0
+    }
+}
+test "the days under an axis stand there once each" {
+    // From 1 January 1936 on. Hours before the calendar are no days, and each stands for itself.
+    let start: i32 = 60_759_368
+    assert day_labels(start, start + 240) == [(0, "1 Jan 1936"), (1, "6 Jan 1936"), (2, "11 Jan 1936")]
+    assert day_labels(start + 1, start + 5) == [(0, "1 Jan 1936")]
+    assert hour_edges(10, 12) == (9.5, 12.5) && days_since(36, 12) == 1.0 && days_since(5, 12) == 0.0
+}
+test "a text of the game loses what it fills in, and each word begins with a capital" {
+    assert title_words("By torpedoes: $$X$$") == "Torpedoes" && title_words("heavy gun hits") == "Heavy Gun Hits" && title_words("$$X$$") == ""
+}
+test "the title names the ship before the place" {
+    assert battle_title(.Some("North Sea"), .Some("Hood"), "Naval Battle") == "Hood · North Sea"
+    assert battle_title(.Some("North Sea"), .None, "Naval Battle") == "North Sea" && battle_title(.None, .Some("Hood"), "Ship Sunk") == "Hood"
+    assert battle_title(.Some(""), .None, "Naval Battle") == "Naval Battle"
+}
+test "a subject names a battle and the row that it was opened from" {
+    let .Some(own) = battle_subject("land:7:100@12.3") else { assert false; return }
+    assert own.0 == "land:7:100" && own.1.born == 12 && own.1.id == 3
+    assert battle_subject("land:7:100") is .None && battle_subject("land:7:100@12") is .None && battle_subject("land:7:100@x.3") is .None
+}
+test "the line of time is hit on whole hours" {
+    let places = TransportPlaces { play: draw.marks.Rect {}, track: draw.marks.Rect { x0: 100.0, y0: 0.0, x1: 200.0, y1: 20.0 }, scrub: draw.marks.Rect {} }
+    let span = game.model.battle_link.HourSpan { first: 50, last: 60 }
+    assert places.hour_at(100.0, span) == .Some(50.0) && places.hour_at(154.0, span) == .Some(55.0) && places.hour_at(500.0, span) == .Some(60.0) && places.hour_at(0.0, span) == .Some(50.0)
+    let none = TransportPlaces { track: draw.marks.Rect {}, ..places }
+    assert none.hour_at(154.0, span) is .None
+}

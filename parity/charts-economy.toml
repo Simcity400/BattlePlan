@@ -1,0 +1,34 @@
+folders = ["pkg/facts/production", "pkg/facts/economy", "pkg/facts/shared", "apps/parity/charts-economy"]
+
+
+
+[[allowed]]
+where = "production.produced as a chart (`reference charts`): the slots that the game keeps free for the tags of civil wars, 368 to 439 of long8"
+ours = "no line while nobody stands in the slot"
+rust = "a line of 0 for each of them through the whole campaign"
+why = "No country stands there, and the rows of the app's own production.produced at the same hours leave them out (1,105 of 1,105 equal). The same slots as in the first entry of charts.toml."
+approved = false
+
+[[allowed]]
+where = "production.stockpile, pictures of designs, in a recording whose mods are not installed (uk8 with the plain game)"
+ours = "the picture's reason names the mod: game files of bpnaval.mod are not installed"
+rust = "This content definition is not yet read from this recording format, so values that need it are not recorded"
+why = "Nobody reads that a format is at fault when a mod is missing. The lead said yes on 26 December, 08:14 (merge-list.md); he sets it to true at the join."
+approved = false
+
+[[cost]]
+what = "a chart of equipment produced over the whole main history of long8, 900 points across, before (791fb1bc6a) and after in turn on one busy sandbox, two rounds; the mean of the twelve over a period and of the four totals"
+ours = "over a period 2,459 and 3,031 ms before, 766 and 824 after; totals 568 and 674, 573 and 601. Units by day 2,513 to 2,666 before, 734 to 973 after; on a quieter one 450 to 623"
+rust = "2.5 to 2.9 s with nothing kept and about 1.2 s with its results kept from an earlier opening, five reaches (the reader, another run). Its own timing here was lost in opening the recording, 2 to 14 s"
+[[cost]]
+what = "long8 main history, 900 points, three pairs on one sandbox after joining the gap, war and loss changes. Each program warmed up all 16 charts before each round."
+ours = "Mean of the twelve periods in ms, previous fast build 688, 1009, 868 and after the reload fix 825, 895, 898. The four totals took 506, 749, 627 and 562, 610, 667 respectively. The 16 chart digests matched in each pair."
+[[cost]]
+what = "what is left"
+ours = "three quarters of a chart over a period are the running total under it, which this did not change (facts/sweep/drawing.blood goes through every hour)"
+
+[[case]]
+name = "periods"
+kind = "parts"
+recordings = ["long8"]
+blood = ["{recording}", "-", "{game}", "{user}", "{cache}", "2", "2"]

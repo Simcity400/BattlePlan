@@ -1,0 +1,306 @@
+/// How much of each pixel a set of lines covers. The picture is cut into tiles of four by four pixels; each line leaves its
+/// share in the tiles it touches, and the count of lines that wind around a place carries on to the right. The arithmetic,
+/// its order included, is vello's.
+namespace glyph.fill
+
+priv const SIDE: u64 = 4
+priv const SIDE32: f32 = 4.0f32
+/// The line comes in through the tile's top edge.
+priv const WINDS: u64 = 16
+
+@inline
+priv fn mul_add4(fused: bool, a: simd<f32, 4>, b: simd<f32, 4>, c: simd<f32, 4>) -> simd<f32, 4> { if fused { std.simd.f32x4.fma(a, b, c) } else { a * b + c } }
+@inline priv fn four(x: f32) -> simd<f32, 4> { std.simd.f32x4.splat(x) }
+
+/// A mask in whole tiles: `columns` by `rows` of them, its pixels row by row.
+priv struct Tiled { columns: u64, rows: u64, coverage: Vec<u8> }
+
+priv struct Tiler {
+    fused: bool
+    columns: u64
+    rows: u64
+    /// Row, column, line and `WINDS`, from the highest bit down, so that sorting puts them in reading order.
+    tiles: Vec<u64>
+    /// What lines left of the picture bring into each row: whole turns, and shares of the row's four lines of pixels.
+    turns: Vec<i32>
+    shares: Vec<[f32; 4]>
+    from_left: bool
+}
+
+@inline priv fn tile_at(x: u64, y: u64, line: u64, winds: u64) -> u64 { (y << 48) | (x << 32) | (line << 5) | winds }
+/// Only the lines of one glyph: far fewer than the 27 bits for them can count.
+priv const MOST_LINES: u64 = 1u64 << 27
+
+priv fn cover(lines: [Line], width: u64, height: u64, fused: bool) -> Tiled {
+    let columns = (width + SIDE - 1) / SIDE
+    let rows = (height + SIDE - 1) / SIDE
+    let t = Tiler { fused, columns, rows, tiles: [], turns: [0 for _ in 0..rows], shares: [[0.0f32; 4] for _ in 0..rows], from_left: false }
+    let number: u64 = 0
+    for line in lines {
+        if number == MOST_LINES { break }
+        t.line(line, number)
+        number += 1
+    }
+    t.tiles.sort()
+    let into = Tiled { columns, rows, coverage: [0 for _ in 0..columns * rows * SIDE * SIDE] }
+    t.draw(lines, mut into)
+    into
+}
+
+/// Which way a line crosses the row from `top` to `bottom`, as shares of the row's four lines of pixels.
+priv fn Tiler.share(mut t: Tiler, y: u64, top: f32, bottom: f32, direction: f32, whole: bool) {
+    let row = y.to_f32()
+    let start = (top - row) * SIDE32
+    let end = (bottom - row) * SIDE32
+    let twice = if whole { direction } else { 0.0f32 }
+    for i in 0..SIDE {
+        let pixel = i.to_f32()
+        let low = less(pixel + 1.0f32, end)
+        let high = more(pixel, start)
+        t.shares[y][i] = mul_add(t.fused, more(low - high, 0.0f32), direction, t.shares[y][i] - twice)
+    }
+}
+/// As the processor's own instructions choose: the second one if a number is missing.
+@inline priv fn less(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+@inline priv fn more(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+
+/// A float as the number of a tile: below 0 is 0, and beyond 16 bits is the last one.
+@inline priv fn tile_of(x: f32) -> u64 { std.num.min(x.to_u64(), 65535) }
+
+priv fn Tiler.line(mut t: Tiler, line: Line, number: u64) {
+    let p0_x = line.x0 / SIDE32
+    let p0_y = line.y0 / SIDE32
+    let p1_x = line.x1 / SIDE32
+    let p1_y = line.y1 / SIDE32
+    let (left, right) = if p0_x < p1_x { (p0_x, p1_x) } else { (p1_x, p0_x) }
+    if left > t.columns.to_f32() { return }
+    let (top_y, top_x, bottom_y, bottom_x) = if p0_y < p1_y { (p0_y, p0_x, p1_y, p1_x) } else { (p1_y, p1_x, p0_y, p0_x) }
+    let first = std.num.min(tile_of(top_y), t.rows)
+    let end = std.num.min(tile_of(bottom_y.ceil()), t.rows)
+    if first >= end { return }
+    let turn: i32 = if p0_y >= p1_y { 1 } else { -1 }
+    let direction = turn.to_f32()
+    let above = top_y < 0.0f32
+
+    if right < 0.0f32 {
+        // Nothing of the line shows, but it winds around everything to its right.
+        if !above {
+            let at_top = top_y <= first.to_f32()
+            if at_top { t.turns[first] += turn }
+            t.share(first, top_y, bottom_y, direction, at_top)
+        }
+        let from = if above { first } else { first + 1 }
+        let floor = bottom_y.floor()
+        let to = std.num.min(tile_of(floor), t.rows)
+        let y = from
+        while y < to {
+            t.turns[y] += turn
+            y += 1
+        }
+        if bottom_y != floor && to < t.rows && (above || to != first) {
+            t.turns[to] += turn
+            t.share(to, top_y, bottom_y, direction, true)
+        }
+        t.from_left = true
+        return
+    }
+
+    if top_y.floor().to_i32() == bottom_y.floor().to_i32() && top_x.floor().to_i32() == bottom_x.floor().to_i32() {
+        t.tiles.push(tile_at(std.num.min(std.num.min(tile_of(left), t.columns + 1), 16383), std.num.min(first, 16383), number, if first.to_f32() >= top_y { WINDS } else { 0 }))
+        return
+    }
+    let next = if above { first } else { first + 1 }
+    if left == right {
+        let x = std.num.min(std.num.min(tile_of(left), t.columns.saturating_sub(1)), 16383)
+        if !above { t.tiles.push(tile_at(x, std.num.min(first, 16383), number, if first.to_f32() >= top_y { WINDS } else { 0 })) }
+        for y in next..end { t.tiles.push(tile_at(x, std.num.min(y, 16383), number, WINDS)) }
+        return
+    }
+
+    let slant = Slant { p0_x, p0_y, dx: p1_x - p0_x, dy: p1_y - p0_y, x_slope: (p1_x - p0_x) / (p1_y - p0_y), left, right, turn, direction, number, rightwards: bottom_x >= top_x }
+    if left >= 0.0f32 && right < t.columns.to_f32() {
+        if !above {
+            let y = first.to_f32()
+            let row_bottom = less_number(y + 1.0f32, bottom_y)
+            let x = if row_bottom == bottom_y { bottom_x } else { p0_x + (row_bottom - p0_y) * slant.x_slope }
+            t.row(slant, first, less_number(top_x, x), more_number(top_x, x), y >= top_y)
+        }
+        if next < end {
+            let from_x = p0_x + (next.to_f32() - p0_y) * slant.x_slope
+            for y in next..end {
+                let below = y.to_f32() + 1.0f32
+                let to_x = if bottom_y < below { bottom_x } else { p0_x + (below - p0_y) * slant.x_slope }
+                t.row(slant, y, less_number(from_x, to_x), more_number(from_x, to_x), true)
+                from_x = to_x
+            }
+        }
+    } else {
+        if !above {
+            let y = first.to_f32()
+            t.cut_row(slant, first, top_y, less_number(y + 1.0f32, bottom_y), y >= top_y)
+        }
+        for y in next..end { t.cut_row(slant, y, y.to_f32(), less_number(y.to_f32() + 1.0f32, bottom_y), true) }
+    }
+}
+
+/// Rust's `min` and `max`: a missing number loses.
+@inline priv fn less_number(a: f32, b: f32) -> f32 { a.min(b) }
+@inline priv fn more_number(a: f32, b: f32) -> f32 { a.max(b) }
+
+/// A line that is neither upright nor inside one tile, in tiles.
+@derive(Copy)
+priv struct Slant { p0_x: f32, p0_y: f32, dx: f32, dy: f32, x_slope: f32, left: f32, right: f32, turn: i32, direction: f32, number: u64, rightwards: bool }
+
+/// The tiles of one row that a line touches. It winds in the one where it comes in at the top.
+priv fn Tiler.row(mut t: Tiler, s: Slant, y: u64, left: f32, right: f32, crosses_top: bool) {
+    let first = tile_of(left)
+    let last = std.num.min(tile_of(right), t.columns - 1)
+    if first > last { return }
+    if first == last {
+        t.tiles.push(tile_at(first, y, s.number, if crosses_top { WINDS } else { 0 }))
+        return
+    }
+    t.tiles.push(tile_at(first, y, s.number, if crosses_top && s.rightwards { WINDS } else { 0 }))
+    for x in first + 1..last { t.tiles.push(tile_at(x, y, s.number, 0)) }
+    t.tiles.push(tile_at(last, y, s.number, if crosses_top && !s.rightwards { WINDS } else { 0 }))
+}
+
+/// The same for a line that leaves the picture to a side.
+priv fn Tiler.cut_row(mut t: Tiler, s: Slant, y: u64, top: f32, bottom: f32, crosses_top: bool) {
+    let top_x = s.p0_x + (top - s.p0_y) * s.x_slope
+    let bottom_x = s.p0_x + (bottom - s.p0_y) * s.x_slope
+    let left = more_number(less_number(top_x, bottom_x), s.left)
+    let right = less_number(more_number(top_x, bottom_x), s.right)
+    if left < 0.0f32 {
+        t.from_left = true
+        if right < 0.0f32 {
+            if crosses_top { t.turns[y] += s.turn }
+            t.share(y, top, bottom, s.direction, crosses_top)
+            return
+        }
+        let edge = top - (top_x * (s.dy / s.dx))
+        let (from, to) = if top_x < 0.0f32 { (top, less_number(bottom, edge)) } else { (more_number(top, edge), bottom) }
+        if from < to { t.share(y, from, to, s.direction, false) }
+    }
+    t.row(s, y, left, right, crosses_top)
+}
+
+priv fn Tiled.fill(mut into: Tiled, y: u64, from: u64, to: u64) {
+    let from = std.num.min(from, into.columns)
+    let to = std.num.min(to, into.columns)
+    if y >= into.rows { return }
+    for line in 0..SIDE {
+        let start = (y * SIDE + line) * into.columns * SIDE
+        for x in from * SIDE..to * SIDE { into.coverage[start + x] = 255 }
+    }
+}
+
+/// Goes through the sorted tiles, adds up what the lines cover and writes each tile once it is complete.
+priv fn Tiler.draw(t: Tiler, lines: [Line], mut into: Tiled) {
+    if t.tiles.len() == 0 {
+        for y in 0..t.rows { if t.turns[y] != 0 { into.fill(y, 0, t.columns) } }
+        return
+    }
+    let area: [simd<f32, 4>; 4] = [four(0.0f32); 4]
+    let carried = four(0.0f32)
+    let turns: i32 = 0
+    let x = (t.tiles[0] >> 32) & 0xffff
+    let y = t.tiles[0] >> 48
+    if t.from_left {
+        for above in 0..std.num.min(y, t.rows) { if t.turns[above] != 0 { into.fill(above, 0, t.columns) } }
+        let (whole, start) = t.row_start(y, x, mut into)
+        turns = whole
+        carried = start
+        area = [start; 4]
+    }
+    let i: u64 = 0
+    let fused = t.fused
+    let pixel_top = std.simd.f32x4.from_array([0.0f32, 1.0f32, 2.0f32, 3.0f32])
+    let pixel_bottom = pixel_top + four(1.0f32)
+    loop {
+        let done = i == t.tiles.len()
+        let next_x: u64 = if done { 0xffff } else { (t.tiles[i] >> 32) & 0xffff }
+        let next_y: u64 = if done { 0xffff } else { t.tiles[i] >> 48 }
+        if next_x != x || next_y != y {
+            into.write(x, y, area, fused)
+            for column in 0..SIDE { area[column] = carried }
+            if next_y != y {
+                if turns != 0 { into.fill(y, x + 1, t.columns) }
+                if done {
+                    if t.from_left { for below in y + 1..t.rows { if t.turns[below] != 0 { into.fill(below, 0, t.columns) } } }
+                    return
+                }
+                turns = 0
+                carried = four(0.0f32)
+                if t.from_left {
+                    for between in y + 1..next_y { if t.turns[between] != 0 { into.fill(between, 0, t.columns) } }
+                    let (whole, start) = t.row_start(next_y, next_x, mut into)
+                    turns = whole
+                    carried = start
+                }
+                for column in 0..SIDE { area[column] = carried }
+            } else if next_x != x + 1 {
+                if turns != 0 { into.fill(y, x + 1, next_x) }
+                // Not needed by the sum, but it keeps small faults of the floats from adding up. The columns keep the old one.
+                carried = four(turns.to_f32())
+            }
+            x = next_x
+            y = next_y
+        }
+        let line = lines[(t.tiles[i] & 0xffff_ffff) >> 5]
+        let winds = t.tiles[i] & WINDS != 0
+        i += 1
+        let left_x = x.to_f32() * SIDE32
+        let top_row = y.to_f32() * SIDE32
+        let p0_x = line.x0 - left_x
+        let p0_y = line.y0 - top_row
+        let p1_x = line.x1 - left_x
+        let p1_y = line.y1 - top_row
+        if p0_y == p1_y { continue }
+        let up: f32 = if p0_y - p1_y > 0.0f32 { 1.0f32 } else { -1.0f32 }
+        let (top_y, top_x, bottom_y, bottom_x) = if p0_y < p1_y { (p0_y, p0_x, p1_y, p1_x) } else { (p1_y, p1_x, p0_y, p0_x) }
+        let y_slope = (bottom_y - top_y) / (bottom_x - top_x)
+        let x_slope = 1.0f32 / y_slope
+        if winds { turns += up.to_i32() }
+        let top4 = four(top_y)
+        let slope4 = four(x_slope)
+        let steep4 = four(y_slope)
+        let up4 = four(up)
+        let base = mul_add4(fused, top4, four(-x_slope), four(top_x))
+        let low = std.simd.f32x4.max(top4, pixel_top)
+        let high = std.simd.f32x4.min(four(bottom_y), pixel_bottom)
+        let across = four(0.0f32)
+        for column in 0..SIDE {
+            let pixel_left = column.to_f32()
+            let pixel_right = 1.0f32 + pixel_left
+            // An upright line has an endless slope, and 0 times that is no number: `max` then takes its second argument.
+            let left_y = std.simd.f32x4.min(std.simd.f32x4.max(mul_add4(fused, four(pixel_left - top_x), steep4, top4), low), high)
+            let right_y = std.simd.f32x4.min(std.simd.f32x4.max(mul_add4(fused, four(pixel_right - top_x), steep4, top4), low), high)
+            let left_yx = mul_add4(fused, left_y, slope4, base)
+            let right_yx = mul_add4(fused, right_y, slope4, base)
+            let h = std.simd.f32x4.abs(right_y - left_y)
+            let covered = h * mul_add4(fused, right_yx + left_yx, four(-0.5f32), four(pixel_right))
+            area[column] = area[column] + mul_add4(fused, covered, up4, across)
+            across = mul_add4(fused, h, up4, across)
+        }
+        carried = carried + across
+    }
+}
+
+/// What a row starts with: the turns and shares of the lines to its left. Fills the row up to its first tile.
+priv fn Tiler.row_start(t: Tiler, y: u64, x: u64, mut into: Tiled) -> (i32, simd<f32, 4>) {
+    let turns = t.turns[y]
+    if turns != 0 && x != 0 { into.fill(y, 0, x) }
+    let start = four(turns.to_f32())
+    if x == 0 { start = start + std.simd.f32x4.from_array(t.shares[y]) }
+    (turns, start)
+}
+
+/// The areas of a finished tile as numbers from 0 to 255.
+priv fn Tiled.write(mut into: Tiled, x: u64, y: u64, area: [simd<f32, 4>; 4], fused: bool) {
+    if x >= into.columns || y >= into.rows { return }
+    for column in 0..SIDE {
+        let share = std.simd.f32x4.min(mul_add4(fused, std.simd.f32x4.abs(area[column]), four(255.0f32), four(0.5f32)), four(255.0f32))
+        for line in 0..SIDE { into.coverage[((y * SIDE + line) * into.columns + x) * SIDE + column] = std.simd.f32x4.lane(share, line).to_u32().to_u8() }
+    }
+}

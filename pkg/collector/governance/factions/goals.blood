@@ -1,0 +1,85 @@
+/// The goals of the factions (Rust: `faction_goals.rs`). A touched status is read whole. How far a goal is has an address of its own, for that changes every few hours and the rest hardly ever.
+namespace collector.governance.factions
+
+struct Goals {
+    kept: Kept<engine.country.FactionGoalStatusSnapshot>
+    /// Statuses that events have named and nobody has read since.
+    named: Vec<u64>
+    states: collector.projection.Rows<record.tables.domains.wars.FactionGoalStatusRow>
+    entries: collector.projection.Rows<record.tables.domains.wars.FactionGoalEntryRow>
+}
+fn Goals.new() -> Goals { Goals { kept: Kept.new(), named: [], states: collector.projection.Rows.new(), entries: collector.projection.Rows.new() } }
+
+/// Behind the closed gate.
+fn Goals.read(mut goals: Goals, known: [KnownFaction], at: collector.projection.At, mut withheld: collector.memory.Withheld) needs { engine.memory.Game, collector.timing.Marking } {
+    let touches = goals.kept.touches(GOAL_STATES, at.is_forced)
+    touches.add(goals.named)
+    goals.named.clear()
+    withheld.reading(.FactionGoalEntries, { =>
+        goals.kept.read(known, touches, at.look, engine.country.FactionGoalStatus.STATUS.offset, { i, mut snapshot => try read_goals(known[i], mut snapshot) }, { mut snapshot => try read_progress(touches, mut snapshot) })
+    })
+}
+priv fn read_goals(faction: KnownFaction, mut snapshot: engine.country.FactionGoalStatusSnapshot) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    engine.country.FactionGoalStatus.read_structure_into(faction.address, mut snapshot)?
+    for i in 0..snapshot.goals.len() { engine.country.FactionGoalStatus.read_progress_into(snapshot.goal_addresses[i], mut snapshot.goals[i], mut snapshot.active_sections[i])? }
+}
+/// Reads the goals of a faction that were touched. Whether there was one.
+priv fn read_progress(touches: collector.governance.Touches, mut snapshot: engine.country.FactionGoalStatusSnapshot) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let has_read = false
+    for i in 0..snapshot.goals.len() {
+        if !touches.has(snapshot.goal_addresses[i].wrapping_add(engine.country.FactionGoalStatus.GOAL_PROGRESS_STATUS.offset)) { continue }
+        engine.country.FactionGoalStatus.read_progress_into(snapshot.goal_addresses[i], mut snapshot.goals[i], mut snapshot.active_sections[i])?
+        has_read = true
+    }
+    has_read
+}
+
+/// The kinds of rows that a faction has, in the order of the table.
+const GOAL: u8 = 0
+const COMPLETED: u8 = 1
+const CANCELLED: u8 = 2
+const EXTRA_SLOTS: u8 = 3
+const TERM_DATE: u8 = 4
+
+/// Both tables stand or fall together.
+fn Goals.tell(mut goals: Goals, stretch: collector.projection.Stretch, at: collector.projection.At, why: Option<str>) -> (collector.projection.Told<record.tables.domains.wars.FactionGoalStatusRow>, collector.projection.Told<record.tables.domains.wars.FactionGoalEntryRow>) {
+    let refusal = if why.is_some() { why.clone() } else { goals.kept.why() }
+    let is_changed = goals.kept.is_changed
+    goals.kept.is_changed = false
+    (goals.tell_states(stretch.at(.FactionGoalStatus, at.hour), at.is_forced, refusal, is_changed), goals.tell_entries(stretch.at(.FactionGoalEntries, at.hour), at.is_forced, refusal, is_changed))
+}
+priv fn Goals.tell_states(mut goals: Goals, moment: collector.projection.Moment, is_forced: bool, why: Option<str>, is_changed: bool) -> collector.projection.Told<record.tables.domains.wars.FactionGoalStatusRow> {
+    if stands_on(mut goals.states, moment, why, is_changed) is .Some(on) { return .Same { on } }
+    let rows: Vec<record.tables.domains.wars.FactionGoalStatusRow> = []
+    if why.is_none() { for one in goals.kept.all { rows.push(record.tables.domains.wars.FactionGoalStatusRow { faction: one.id, manifest: one.value.manifest }) } }
+    tell_rows(mut goals.states, .FactionGoalStatus, moment, is_forced, why, move rows)
+}
+priv fn Goals.tell_entries(mut goals: Goals, moment: collector.projection.Moment, is_forced: bool, why: Option<str>, is_changed: bool) -> collector.projection.Told<record.tables.domains.wars.FactionGoalEntryRow> {
+    if stands_on(mut goals.entries, moment, why, is_changed) is .Some(on) { return .Same { on } }
+    let rows: Vec<record.tables.domains.wars.FactionGoalEntryRow> = []
+    if why.is_none() { for one in goals.kept.all { push_entries(one.id, one.value, mut rows) } }
+    tell_rows(mut goals.entries, .FactionGoalEntries, moment, is_forced, why, move rows)
+}
+fn push_entries(faction: u64, snapshot: engine.country.FactionGoalStatusSnapshot, mut rows: Vec<record.tables.domains.wars.FactionGoalEntryRow>) {
+    for i in 0..snapshot.goals.len() {
+        let goal = snapshot.goals[i]
+        rows.push(record.tables.domains.wars.FactionGoalEntryRow {
+            faction, kind: GOAL, ordinal: i.to_u32(), token: .Some(goal.token), status: goal.status, progress_raw: goal.progress_raw, date: goal.date, slots: 0, active_sections: snapshot.active_sections[i].clone()
+        })
+    }
+    for i in 0..snapshot.completed.len() { rows.push(entry(faction, COMPLETED, i, snapshot.completed[i])) }
+    for i in 0..snapshot.cancelled.len() { rows.push(entry(faction, CANCELLED, i, snapshot.cancelled[i])) }
+    for i in 0..snapshot.extra_slots.len() {
+        let row = entry(faction, EXTRA_SLOTS, i, .None)
+        row.slots = snapshot.extra_slots[i]
+        rows.push(move row)
+    }
+    for i in 0..snapshot.term_dates.len() {
+        let row = entry(faction, TERM_DATE, i, .None)
+        row.date = snapshot.term_dates[i]
+        rows.push(move row)
+    }
+}
+priv fn entry(faction: u64, kind: u8, ordinal: u64, token: Option<u32>) -> record.tables.domains.wars.FactionGoalEntryRow {
+    record.tables.domains.wars.FactionGoalEntryRow { faction, kind, ordinal: ordinal.to_u32(), token, status: 0, progress_raw: 0, date: 0, slots: 0, active_sections: [] }
+}

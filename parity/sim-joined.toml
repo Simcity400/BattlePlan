@@ -1,0 +1,208 @@
+unit = "sim-joined"
+what = "the engine of the Naval Simulator with its loadout, its battles and what the page offers (NS2 to NS7), against the pull request's own program (#2060 at 5cab099c3a, parity/NS1)"
+folders = ["pkg/simulator", "pkg/naval", "apps/parity/sim-joined", "parity/sim-joined"]
+build = "PATCHED=1 FRESH=1 python tools/blood.py build parity_simulator.main --final -o simulator.exe"
+rust = "navy of NS1, and the answers that NS1 kept"
+compare = "ANSWERS=.. BATTLEPLAN_BLOOD_REFERENCE=.. python parity/sim-joined/prove.py answers simulator.exe OUT made.plain tests.plain .."
+inputs = "the sets of NS1, and seven setups more by parity/sim-joined/edges.py for the five rules that none of them reaches. All come from the Rust side or from Python, none from Blood code"
+
+[[case]]
+name = "plans"
+kind = "trace"
+compares = "everything that assemble and explain answer for a setup, one value a line, by its digest: settings, ships with parts, leads and bonuses, admirals, waters, wings, classes with the sources of every bonus, problems, unknown names. All setups of a set share one Drafts"
+
+[[case]]
+name = "hours"
+kind = "trace"
+compares = "after every hour of a battle the number of rolls and both hashes of navy hours: the whole state, and INNER, what the Rust engine works with: arrivals, forces, admirals' effects, targets, stats behind broken parts, five sums of 88 bonuses for each ship. The first 58 bonuses are told as our engine keeps them; the 30 that it never reads are reckoned beside it (battle/told_inner.blood). At the end the digest of the outcome"
+
+[[case]]
+name = "hunt"
+kind = "trace"
+compares = "after every hour of a hunt, and of the two weeks in which others are called, the rolls, every chase with what it sees by day and by night, mines and reinforcements"
+
+[[case]]
+name = "powers"
+kind = "vectors"
+compares = "game.number.power and square_root on what navy powers drew"
+
+[[case]]
+name = "clocks"
+kind = "vectors"
+compares = "ProvinceClock.place, .at and .update on what navy clocks drew"
+
+[[case]]
+name = "starts"
+kind = "vectors"
+compares = "how the countries of the made-up game start, as navy histories tells it: the same bytes"
+
+[[case]]
+name = "rounds"
+kind = "replies"
+compares = "the JSON of every report between the rounds, whole, with the hours of the typical battle; the same bytes on one processor and on eight"
+
+[[case]]
+name = "lab"
+kind = "replies"
+compares = "catalogue, a setup of two starting navies with its code, and a search of 60 fleets with its six best, against what battleplan-cli simulator catalogue, setup and search answer for the made-up game"
+
+[[case]]
+name = "codes"
+kind = "bytes"
+compares = "the share codes in those replies: read here, written again, the same letters; what they hold is what Rust says they hold"
+
+[[allowed]]
+case = "lab"
+line = "catalogue.content"
+reason = "The name of the art's state. C1 makes art_stack_key with BLAKE3 where the Rust app takes SHA-256; the app compares it only with itself"
+
+[wrong]
+1 = "a rivalry does not count in the hunt"
+2 = "`<=` for `<` where a force is whole enough to be sent"
+3 = "of equal favourites of two lanes the first lane wins, not the first ship"
+4 = "of two equal carriers the last guards the convoys"
+5 = "sixteen ships keep the weight of their heaviest after she has gone"
+6 = "the sums of an admiral's ships do not hear that he has learned"
+7 = "the sums of a ship do not hear that her crew has risen a level"
+8 = "a ship that is hit keeps her weight as a target"
+9 = "a country with other bonuses of its own is taken for one that is known (Drafts)"
+10 = "the typical battle is the last of equals"
+
+[[allowed]]
+case = "hours"
+line = " stops: WORDS"
+reason = "A battle whose settings leave no answer (NNavy.MAX_ANTI_AIR_REDUCTION_EFFECT_ON_INCOMING_AIR_DAMAGE below 0) stops in the same hour on both sides. Rust's words are those of a panic; ours name the setting (Unfought)"
+approved = true
+agreed = "the lead, 2026-12-25, 10:37"
+
+[[case]]
+name = "searches"
+kind = "replies"
+compares = "14 searches of 60 to 90 fleets, Australia against the Netherlands of 1936: all six goals, both sides, everything free, doctrines and research alone, two further enemies, limits on year, experience, admiral and production; tried, battles, your fleet's score and the best with scores, changes and experience, against `battleplan-cli simulator search` (parity/sim-joined/searches.py)"
+
+[[case]]
+name = "shared"
+kind = "self"
+compares = "a search and a battle in all its rounds side by side on the same threads give what each gives alone; stopped after 0 to 1,100 ms each has said what the whole run says up to there, and the search once more at its end. Rust's loop, read beside ours, ends in the same places: behind a brood, or behind one that was not proven"
+
+[[case]]
+name = "kept"
+kind = "tests"
+compares = "the lab made anew, made with a cache folder and read from it: catalogue, navies and stats are equal; an order of battle, a text and a file of the ships that change each make their own pieces anew and no others. On the real game the catalogue has the same bytes from the pieces as from the files"
+
+[[case]]
+name = "settings"
+kind = "trace"
+compares = "every define read by Rules.read_with (and representative share-code Factor/Stat edits plus review edge cases) at lowest, highest, zero, negative and random values, alone and two at a time, held hash for hash against navy-shipped (parity/sim-joined/settings.py, prove.py settings)"
+
+[[case]]
+name = "caches"
+kind = "self"
+compares = "every battle cache (Trial precomputes, Counts, Seen, shields, Bonuses, Worth, Marks, Arms, Target, learns XP/levels, shooter_hit_mult, below_floor, and reused Room vs fresh Room) checked against an uncached calculation on every hour of settings.plain and edges.plain (prove.py caches)"
+
+[[allowed]]
+case = "plans"
+line = "a battle where a file of scripted effects cannot be read"
+reason = "The effects are read for the countries' starts alone, so a battle and a recording without starts open without them. The Rust app reads them with the ships and opens nothing then"
+approved = true
+agreed = "the lead, 2026-12-26, 02:55"
+
+[[allowed]]
+case = "hours"
+line = "rescued-once"
+reason = "Pull request #2060 (crates/game-naval/src/gunnery.rs fire, battle.rs volley/wound/sink) calls sink() and rolls rescue once for every hit of a sinking volley; the game (1.20.2.1, CFEXMember::ResolveShots 0x141a0a140 rva 0x1a0a140 -> CFEXMember::sink_writer 0x141a0b500 rva 0x1a0b500 -> FUN_140de1b70 rva 0xde1b70) calls sink_writer once when strength reaches 0 and returns 1 immediately to end the volley. Mended in pkg/simulator/battle/guns.blood (Hurt.sank, volley, wounds)."
+approved = true
+agreed = "the lead, 2026-12-26, 14:02"
+
+[[allowed]]
+case = "plans, hours, lab, rounds, searches"
+line = "crew"
+reason = "Pull request #2060 (crates/naval-loadout/src/design.rs:180 crew) keeps manpower scaled by 100,000 as i32 (returning 0 above 21,474 men) and game-naval multiplies by 100,000 again (battle.rs:263, damage.rs:107, overflowing i64 above ~9,200 men); the game (1.20.2.1, get_u32_0x420 0x140c31be0 rva 0xc31be0, FUN_140c96990 rva 0xc96990 storing whole men in CShip+0x80c/+0x808, scaled once in FUN_140c8ff30 rva 0xc8ff30 and CShip::TakeDamage FUN_140c96570 rva 0xc96570) stores whole men and multiplies by 100,000 once. Mended in pkg/simulator/loadout/design.blood (Content.crew)."
+approved = true
+agreed = "the lead, 2026-12-26, 14:02"
+
+[[allowed]]
+case = "hours"
+line = "targets-beyond-64-bits"
+reason = "Rust chooses a target by rolled * total weight in signed 64 bits, which wraps from 46,584 screens on, or with two ships whose strength was typed as 45,000,000 times their full one. Ours works the share out exactly (numbers.blood share_of) and weighs a ship above four times her full strength as nothing (targets.blood wholeness), so no number of ships is refused for that"
+approved = true
+agreed = "the lead, 2026-12-26, 14:02"
+
+[[allowed]]
+case = "hours"
+line = "part-before-blow"
+reason = "Rust breaks a part after the whole volley (game-naval/src/battle.rs volley, wound). The game (1.20.2.1) breaks it before the blow that broke it: CFEXMember::ResolveShots 0x141a0a140 calls CShip::DamageRandomCriticalPart 0x140c8c950, which calls CShip::RecalculateEquipmentStats 0x140c95520 with its flag set (strength is rescaled to the new maximum, organisation capped, reliability another one), and only then CShip::TakeDamage 0x140c96570. guns.blood suffers"
+approved = true
+agreed = "the lead, 2026-12-26, 14:02"
+
+[[allowed]]
+case = "plans"
+line = "no-room-in-memory"
+reason = "Rust asks for the memory of any battle up to i32::MAX ships and ends the program. Ours refuses one that needs more than half of the free memory by name, before anything is made (fights.blood check_room); the count itself is refused above 2,147,483,647, as in Rust"
+approved = true
+agreed = "the lead, 2026-12-26, 14:02"
+
+[[case]]
+name = "opening"
+kind = "cost"
+compares = "opening the page beside the pull request's program in turn, for each set of mods: the first after an installation, the one with the simulator's pieces and the texts gone, as after an update of the app, and later ones. It ends with 1 where ours takes more processor time or is larger at its peak than Rust (parity/sim-joined/opening.py). The program before the ships were folded ends with 1 on the large mod: 393 MiB against 355 at first, 389 against 352 without the pieces"
+
+[cost]
+measured = "the computer it is written on, Windows, which others used too: both programs in turn (`time` of navy-shipped and of ours), three rounds on 26 December, the same seeds on both sides: 40 battles, 3,000 of yard-small, one thread, its thread time without the opening. The clock moves in steps of 15.6 ms. `pool`: what a user waits for with all free threads, on the wall, 1,024 battles of yard-small and 256 of the others"
+rows = "yardstick | ms a battle, ours, smallest to largest round | the same, Rust | Rust : ours, least to most"
+table = [
+  "yard-small, 12 ships, 50 hours | 0.083 to 0.089 | 0.38 to 0.42 | 4.2 to 5.0",
+  "yard-middle, 392 ships, 100 hours | 4.7 | 41 to 45 | 8.8 to 9.6",
+  "yard-large, 610 ships, 202 hours | 15.2 to 16.4 | 182 to 192 | 11.3 to 12.6",
+  "yard-hunt, 670 ships, 10 hours of hunting and 118 of battle | 1.6 to 2.0 | 50 to 55 | 26 to 35",
+  "pool, yard-small, all its battles | 10 to 38 ms | 91 to 141 ms | 3.7 to 10",
+  "pool, yard-middle | 148 to 182 ms | 1,980 to 3,088 ms | 13 to 20",
+  "pool, yard-large | 697 to 1,011 ms | 7,796 to 11,311 ms | 9.5 to 15",
+  "pool, yard-hunt | 97 to 129 ms | 3,584 to 7,264 ms | 31 to 56",
+]
+missed = "The hunt and the large battle reach a tenth, twelve ships don't (4.2 to 5.0). Of the large battle 75 percent are the rounds: four attacks worked out anew for every ship and hour, and the numbers of a target for every shot at her. The favourite is looked for among blocks of sixteen now: twelve ships 9 to 15 percent quicker, nothing that can be told apart for the others"
+once = "assemble with nothing kept 1.6 ms for the largest pair against 7.0 to 8.6, coarse; after its first battles a room asks for nothing more"
+
+long_hunt = "yard-hunt, Britain DoNotEngage except raiders at zero efficiency, 670 ships, no contact by the end of 30 days. Three rounds of 16 seeds. Thread ms per hunt, Blood 1.25 throughout, Rust 24.375 to 31.875. Wall 1.104 to 1.131 and 25.690 to 39.944. The two zeroes in fight are battle hours and the hour of contact when there was one"
+fleet_search = "lab --asks and replies, AST:1936 vs HOL:1936, trade, 500 fleets. Three separate processes per program. First wall seconds Blood 19.864, Rust 178.667. Later 13.878 to 20.548 and 90.899 to 94.407. Child CPU seconds over all three 43.72 to 49.29 and 333.15 to 361.08. Different results in all three pairs, 32,000 battles and eight finalists against 30,400 and six. Answered by simtest: with the three lead-approved combat rules (rescued-once, part-before-blow, crew) set back to #2060's way (--slip 11 in bend.py, 839edad022 / ca630d5c6a), both 500-fleet and 150-fleet searches match Rust in every score, change and experience. The time --what search command excludes opening and output"
+
+[[opening]]
+what = "later, content and catalogue with every starting navy: what the page waits for"
+table = "0.30 to 0.45 / 106 to 109 : 11.3 to 11.7 / 205 to 209 (Rust); four cores 0.20 to 0.28 / 106 : 10.6 / 202 to 203. Before this unit, on the same branch, 6.8 to 7.0 / 255"
+[[opening]]
+what = "later, content alone"
+table = "0.34 to 0.52 / 108 to 109 : 3.9 to 4.3 / 180 to 182. One round of three is below ten times: the mount is most of ours"
+[[opening]]
+what = "the first after an installation, every cache empty, content and catalogue"
+table = "8.6 / 172 : 19.4 / 209; with a large mod (Kaiserreich) 12.6 / 333 : 23.7 / 353. One round each, and once more for ours with the mod: 12.6 / 333"
+[[opening]]
+what = "the simulator's pieces, the names and the texts gone, the rest of the cache there"
+table = "3.1 / 181 : 11.1 / 208, Rust's later opening, for it has no such state; with the large mod 4.8 / 330 : 9.3 / 351. One round each"
+[[opening]]
+what = "later, with the large mod"
+table = "0.47 / 132 : 8.9 / 353, one round"
+[[opening]]
+what = "where the peak lies"
+table = "At the end of reading the texts, of which the large mod has 93 MiB: 328 in samples of its first opening. The page behind them reaches 280. The ships (67 MiB) are folded into the form of their kept file meanwhile, and what waits to be written is written before and behind"
+[[opening]]
+what = "with a recording that carries its files (long8): made anew each time but for the installed game's part, decision 7"
+table = "1.9 / 201 to 202, two later rounds in turn with the program before the ships were folded: 1.8 to 1.9 / 233. No row of Rust: its program reads the recording's battles as well in that command"
+
+[[owner]]
+table = [
+  "mount and words, later | 31 / 54",
+  "names of keys and equipment | 171 / 13",
+  "ideas | 171 / 18",
+  "organisations | 62 / 35, now only what they do for a design is held",
+  "scripted effects | 46 / 10, now let go of behind the starts",
+  "advisors' traits | 15 / 8",
+  "scripted triggers | 31 / 6",
+  "doctrines with technologies | 31 / 5",
+  "leaders' traits | under 16 / 3",
+  "dynamic modifiers | 15 / 3",
+  "defines | under 16 / 1",
+  "texts | 1,156 / 24, now let go of behind the page",
+  "the content, all of it | 609 / 67",
+  "the page behind it, with every country's start | some 600 / 9"
+]
+files = "simulator 8.0 MB, simulator-page 3.3, names 0.9 and texts-english 16.0, the last two shared with the map"

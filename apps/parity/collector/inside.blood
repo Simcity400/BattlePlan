@@ -1,0 +1,150 @@
+/// Two tables that can't be held against the app's byte by byte: what may be another there, and what may not.
+namespace parity_collector
+
+/// The numbers that both sides give to decisions and to events that wait. Whoever reads a whole list hands them out in the order in which he goes through it, and Rust goes through a hash table. So a number need only stand for the same thing
+/// on both sides, one for one, as long as the world stands.
+struct Labels { there: Map<(bool, u32), u32>, back: Map<(bool, u32), u32> }
+fn Labels.new() -> Labels { Labels { there: Map.new(), back: Map.new() } }
+priv fn Labels.are_one(mut labels: Labels, is_decision: bool, ours: u32, rust: u32) -> bool {
+    if ours == 0 || rust == 0 { return ours == rust }
+    let (there, back) = (labels.there.lookup((is_decision, rust)), labels.back.lookup((is_decision, ours)))
+    if there.is_none() && back.is_none() {
+        let _ = labels.there.insert((is_decision, rust), ours)
+        let _ = labels.back.insert((is_decision, ours), rust)
+        return true
+    }
+    there == .Some(ours) && back == .Some(rust)
+}
+
+/// The history of the event feed. The game works on several countries at once, each on a thread of its own, and which of two threads was first no trace tells; so the entries of an hour are held against each other country by country, as in
+/// apps/parity/K3/compare.py. Their numbers have to rise by one on both sides. Answers how many entries stand at another place, or `.None` when anything else differs; then `text` has the first of it.
+fn alike_events(ours: Flat, rust: Flat, mut labels: Labels, mut text: str) -> Option<u64> fails { record.Invalid } {
+    let (a, b) = (feed_row(ours)?, feed_row(rust)?)
+    if !rises_by_one(a) || !rises_by_one(b) || a.events.list.len() != b.events.list.len() || a.script_tokens.len() != b.script_tokens.len() || a.script_scopes.len() != b.script_scopes.len() {
+        text.push("    ${a.events.list.len()} entries with ${a.script_tokens.len()} bytes of names and ${a.script_scopes.len()} scopes, and Rust has ${b.events.list.len()}, ${b.script_tokens.len()} and ${b.script_scopes.len()}\n")
+        push_strangers(a, b, "ours", mut text)
+        push_strangers(b, a, "Rust", mut text)
+        return .None
+    }
+    let (first, second) = (by_country(a), by_country(b))
+    let (moved, wrong): (u64, u64) = (0, 0)
+    for i in 0..first.len() {
+        let (one, other) = (a.events.list[first[i]], b.events.list[second[i]])
+        if one.sequence != other.sequence { moved += 1 }
+        if is_alike(a, one, b, other, mut labels) { continue }
+        wrong += 1
+        if wrong <= 6 { text.push("    ours ${event_text(a, one)}\n    Rust ${event_text(b, other)}\n") }
+    }
+    if wrong == 0 { return .Some(moved) }
+    text.push("    $wrong of ${first.len()} entries differ\n")
+    .None
+}
+/// The entries of `a` that `b` hasn't got, whatever their numbers.
+priv fn push_strangers(a: record.tables.domains.events.EventFeedHistoryRow, b: record.tables.domains.events.EventFeedHistoryRow, whose: str, mut text: str) {
+    let there: Map<str, u64> = Map.new()
+    for event in b.events.list {
+        let line = event_text(b, record.tables.domains.events.EventFeedEvent { sequence: 0, ..event })
+        let count = there.lookup(line) ?? 0
+        let _ = there.insert(line.clone(), count + 1)
+    }
+    let found: u64 = 0
+    for event in a.events.list {
+        let line = event_text(a, record.tables.domains.events.EventFeedEvent { sequence: 0, ..event })
+        let count = there.lookup(line) ?? 0
+        if count != 0 {
+            let _ = there.insert(line.clone(), count - 1)
+            continue
+        }
+        found += 1
+        if found <= 8 { text.push("    only $whose ${event.sequence}: $line\n") }
+    }
+}
+priv fn feed_row(row: Flat) -> record.tables.domains.events.EventFeedHistoryRow fails { record.Invalid } {
+    // Its key, which is 0, and then its columns.
+    let bytes: Vec<u8> = [0]
+    bytes.push_bytes(row.bytes)
+    let at: u64 = 0
+    match record.tables.TableRows.take(.EventFeedHistory, 1, bytes, mut at)? {
+        .EventFeedHistory(rows) => rows[0].clone()
+        _ => fail record.Invalid { why: "no row of the event feed" }
+    }
+}
+priv fn rises_by_one(row: record.tables.domains.events.EventFeedHistoryRow) -> bool {
+    for i in 1..std.num.max(row.events.list.len(), 1) { if row.events.list[i].sequence != row.events.list[i - 1].sequence + 1 { return false } }
+    true
+}
+priv fn by_country(row: record.tables.domains.events.EventFeedHistoryRow) -> Vec<u64> {
+    let places: Vec<(u32, u64)> = []
+    for i in 0..row.events.list.len() {
+        let event = row.events.list[i]
+        places.push((if event.actor.id != 0 { event.actor.id } else { event.target.id }, i))
+    }
+    places.sort_by { a, b => if a.0 == b.0 { a.1.cmp(b.1) } else { a.0.cmp(b.0) } }
+    [place.1 for place in places]
+}
+priv fn is_alike(a: record.tables.domains.events.EventFeedHistoryRow, one: record.tables.domains.events.EventFeedEvent, b: record.tables.domains.events.EventFeedHistoryRow, other: record.tables.domains.events.EventFeedEvent, mut labels: Labels) -> bool {
+    let (x, y) = (one, other)
+    x.sequence = 0
+    y.sequence = 0
+    if one.script is .Some(ours) {
+        let .Some(rust) = other.script else { return false }
+        if a.token(ours) != b.token(rust) || a.script_scopes.view_of()[ours.scope_start.to_u64()..][..ours.scope_len.to_u64()] != b.script_scopes.view_of()[rust.scope_start.to_u64()..][..rust.scope_len.to_u64()] { return false }
+        let (own, their) = (ours, rust)
+        own.token_start = 0
+        own.scope_start = 0
+        their.token_start = 0
+        their.scope_start = 0
+        let is_decision = ours.change is .Some(.Decision(_))
+        if is_decision || ours.change is .Some(.DelayedStored { .. }) || ours.change is .Some(.DelayedRemoved { .. }) {
+            if !labels.are_one(is_decision, ours.instance ?? 0, rust.instance ?? 0) { return false }
+            own.instance = .None
+            their.instance = .None
+        }
+        x.script = .Some(own)
+        y.script = .Some(their)
+    }
+    x == y
+}
+priv fn event_text(row: record.tables.domains.events.EventFeedHistoryRow, event: record.tables.domains.events.EventFeedEvent) -> str {
+    let text = "${event.sequence} age ${event.age} source ${std.arena.Ordinal.index(event.source)} actor ${country(event.actor)} target ${country(event.target)}"
+    if event.cause is .Value(cause) {
+        text.push(" cause ${cause.route.name()} within ${cause.within.name()} conference ${long(cause.conference)} state ${whole(cause.state)} reason ${whole(cause.reason)} flags ${cause.flags}")
+        if cause.ally is .Some(ally) { text.push(" ally ${country(ally)}") }
+    }
+    if event.script is .Some(script) { text.push(" token ${std.text.from_utf8_lossy(row.token(script))} instance ${whole(script.instance)} option ${signed(script.option)} for ${whole(script.country_target)} ${signed(script.numeric_target)} state ${signed(script.lifecycle)} days ${signed(script.days)}, ${script.scope_len} scopes, unrecorded ${script.token_unrecorded} ${script.scope_unrecorded}")
+        if script.change is .Some(.Decision(of)) {
+            text.push(" decision ${std.arena.Ordinal.index(of.operation)} list ${of.container} flags ${of.flags} ordinal ${of.ordinal}")
+            if of.political_power is .Some(power) { text.push(" power $power") }
+        }
+    }
+    text
+}
+priv fn whole(value: Option<u32>) -> str { if value is .Some(known) { "$known" } else { "-" } }
+priv fn signed(value: Option<i32>) -> str { if value is .Some(known) { "$known" } else { "-" } }
+priv fn long(value: Option<u64>) -> str { if value is .Some(known) { "$known" } else { "-" } }
+priv fn country(of: record.tables.domains.events.EventFeedCountry) -> str { "${of.reference}/${of.id}/${of.instance}" }
+
+/// In which hour the part of each owner was read, `SliceReads`: ours reads less than today's app. So here the names of the tables stand in place of the columns, with `-` where ours was read earlier than the app's, and with `+` where later.
+fn owners_of(found: Differences, ours: [Flat], rust: [Flat]) -> Vec<str> {
+    let names: Vec<str> = []
+    for (a, b) in found.changed { note(mut names, ours[a].key, if hour_in(ours[a]) > hour_in(rust[b]) { "+" } else { "-" }) }
+    names
+}
+priv fn hour_in(row: Flat) -> i64 {
+    let table: record.tables.Table = .SliceReads
+    let columns = table.columns()
+    let cells = record.rows.Cells.new()
+    let at: u64 = 0
+    if (try record.rows.take_whole(columns[0].kind, row.bytes, mut at, mut cells)) is .Err(_) { return 0 }
+    cells.numbers[0]
+}
+priv fn note(mut names: Vec<str>, key: uint.U128, how: str) {
+    let table: record.tables.Table = std.arena.Ordinal.of(key.low_u64() >> 32)
+    let name = "${table.name()}$how"
+    if !names.contains(name) { names.push(name) }
+}
+/// Whether a row of `SliceReads` speaks of a table that this kind of recording has.
+fn speaks_here(row: Flat, mode: record.file.CaptureMode) -> bool {
+    let at = row.key.low_u64() >> 32
+    at < record.tables.TABLE_COUNT && record.frame.is_stored(std.arena.Ordinal.of(at), mode)
+}

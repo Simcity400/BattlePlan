@@ -1,0 +1,150 @@
+/// The makers side by side, on real threads, against one task that does the same alone.
+namespace campaign.making
+
+/// The makers with a hand of their own on the file, as the app forks them.
+priv fn make_beside(known: campaign.open.Known, work: std.sync.Channel<Work>, out: std.sync.Channel<Told>, stop: record.write.Stop) needs { record.file.Reading, std.tasks.Tasks, std.sys.Clock, sys.heap.Native } {
+    let hand = campaign.open.Hand.open(known, stop) catch { _ => { assert false; return } }
+    let (missing, names) = (campaign.open.Missing.nothing(known), Vec.new_linear<Named>())
+    let clock = std.time.Timer.start()
+    let later = make_all(hand.recording, mut missing, mut names, work, Setting { watch: .Some(clock) }, stop, out)
+    for one in move names { one.close() }
+    hand.close()
+    assert later is .None
+}
+test "the makers together make what one task makes alone, go on when the page is turned, and end when they are told" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.MemFs, std.sys.Clock.Live, codec.zstd.Library, std.tasks.PoolTasks, facts.kit.Plain(.Ok(12)), sys.heap.Native } {
+        std.sys.Fs.write("made.battleplan", file)?
+        let never = record.write.Stop.new()
+        let own = campaign.open.Campaign.start(campaign.open.Opening { path: "made.battleplan", joins: std.BTreeMap.new() }, never)?
+        defer own.close()
+        // Opened as the other one is, and without any of the game's files as well.
+        let alone = campaign.open.Campaign.start(campaign.open.Opening { path: "made.battleplan", joins: std.BTreeMap.new() }, never)?
+        defer alone.close()
+        provide { NothingRead } { alone.prepare([.ProductionLines, .LandBattlesLog, .FeedMoments, .Subjects, .PoliticalPower, .FactionHistory, .Raids, .Factories, .Pacts])? }
+        let first: Vec<facts.all.Dataset> = [.ProductionLines, .LandBattlesLog, .FeedMoments, .Subjects, .PoliticalPower]
+        let second: Vec<facts.all.Dataset> = [.LandBattlesLog, .FactionHistory, .Raids, .Factories, .Pacts]
+        let (work, out) = (std.sync.Channel.unbounded<Work>(), std.sync.Channel.unbounded<Told>())
+        let known = own.known()
+        let (sweeps, is_settled, is_right): (u64, bool, bool) = (0, false, true)
+        scope {
+            let making = fork { make_beside(known, work, out, never) }
+            own.want(first, second)
+            send(work, Work.make(own.known(), own.missing()))
+            // Somebody turns the page before the first has come.
+            own.want(second, first)
+            send(work, Work.make(own.known(), own.missing()))
+            while !is_settled {
+                let next = try out.recv()
+                let .Ok(told) = move next else { break }
+                match move told {
+                    .Made(made) => if !own.take(move made) { is_right = false }
+                    .Settled { asked } => is_settled = asked == 2
+                    .Did { what, from, to, .. } => { if from > to { is_right = false }; if what.starts_with("a sweep") { sweeps += 1 } }
+                    .CouldNot(_) | .MadeInPart(_) | .Drew { .. } => is_right = false
+                }
+            }
+            send(work, Work.stop())
+            std.tasks.Task.join_ok(move making)
+        }
+        assert is_settled && is_right && sweeps > 0 && own.missing().left() == 0
+        for dataset in first { assert own.readiness(dataset) == alone.readiness(dataset) }
+        for dataset in second { assert own.readiness(dataset) == alone.readiness(dataset) }
+        let hour = own.lines[0].through()
+        // What is only told of a run that has ended is made by neither: the app says so in its place.
+        let ready: Vec<facts.all.Dataset> = [dataset for dataset in [facts.all.Dataset.ProductionLines, .Raids, .Subjects, .PoliticalPower, .Factories, .Pacts] if own.readiness(dataset) == .Ready]
+        assert ready.len() >= 4
+        let (one, other) = (facts.all.Answers.nothing(), facts.all.Answers.nothing())
+        let told = (try own.answers(0, hour, facts.all.Questions.of(ready), mut one)).is_ok() && (try alone.answers(0, hour, facts.all.Questions.of(ready), mut other)).is_ok()
+        assert told && one.of.len() == ready.len()
+        for at in 0..one.of.len() { assert one.of[at].answer.shows_the_same(other.of[at].answer) }
+        work.close_drain { move left => left.discard() }
+        out.release()
+    }
+}
+
+/// The charts of a page, as the task that draws sends them.
+priv fn charts_of(own: campaign.open.Campaign, datasets: [facts.all.Dataset], hour: i32) -> Option<campaign.open.LinesJob> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+    let board = campaign.open.Board.nothing()
+    board.lines_beside()
+    let asks: Vec<campaign.open.WidgetAsk> = []
+    for dataset in datasets { asks.push(campaign.open.WidgetAsk { key: asks.len() + 1, time: .Follow, questions: facts.all.Questions { lines: [facts.all.LinesQuestion { dataset, reach: facts.kit.Reach { across: 256 } }] } }) }
+    board.ask(asks)
+    let _ = own.turn(0, campaign.open.PageHour { hour }, mut board)
+    board.lines_job(own)
+}
+/// As the tests of `campaign.open` open it: the run's start stands in its table of the campaign.
+priv fn followed(mut unpacker: record.file.Unpacker) -> campaign.open.Campaign needs { record.file.Reading, std.tasks.Tasks } fails { campaign.open.NotOpened } {
+    let (on, field) = (record.file.Recording.open_newest("r", mut unpacker) catch { why => fail campaign.open.NotOpened.File(why) }, facts.kit.CAMPAIGN_START)
+    for run in mut on.runs {
+        run.directory.finished = true
+        for table in mut run.directory.tables {
+            if table.table != .Recorded(200) { continue }
+            table.table = .Recorded(field.table)
+            for column in mut table.columns { if column.field == .Value(field.column) { column.field = .Value(9) } else if column.field == .Value(0) { column.field = .Value(field.column) } }
+        }
+    }
+    campaign.open.Campaign.of(move on, mut unpacker)?
+}
+test "charts of a page that is opened while those of another are drawn come whole, and so do the others, each once" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    let files = provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C } {
+        let memory = content.layers.Memory.new()
+        let identity = record.identity.Identity {
+            game_version: "", exe_hash: [0; 32], exe_size: 0, vanilla_hash: [0; 32], dlc: [], mods: [], coverage_policy: 0
+            language: "english", recorder_version: "", collector_hash: [0; 32], verification: .Unchecked
+        }
+        campaign.content.Files.of_pack(.None, identity, content.layers.ResolveOptions.default(), content.layers.Stop.new(), mut memory)
+    }
+    defer files.close()
+    let parts = campaign.content.Content.nothing(files)
+    defer parts.close()
+    provide { std.sys.MemFs, std.sys.Clock.Live, codec.zstd.Library, std.tasks.PoolTasks, facts.kit.Plain(.Ok(12)), sys.heap.Native } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let own = followed(mut unpacker)?
+        defer own.close()
+        own.prepare([.EquipmentStockpile, .PoliticalPower, .Factories])?
+        let hour = own.lines[0].stretches[0].first + 3_000
+        let .Some(left) = charts_of(own, [.EquipmentStockpile, .PoliticalPower], hour) else { assert false; return }
+        let .Some(shown) = charts_of(own, [.Factories, .PoliticalPower, .EquipmentStockpile], hour) else { assert false; return }
+        let counts = (left.count(), shown.count())
+        let (charts, out, hurry) = (std.sync.Channel.unbounded<ChartWork>(), std.sync.Channel.unbounded<Told>(), record.write.Stop.new())
+        let (came, last): (Vec<u64>, Vec<u64>) = ([], [])
+        // The recording alone: a campaign has a shelf that only one may close, so it isn't lent to another task.
+        let on: view record.file.Recording = own.recording
+        // Both replacements must reach the worker with a chart still in its queue.
+        send_chart(charts, .Lines { ticket: 1, job: move left })
+        for why in ["previous history", "current history"] {
+            let names = Named.of(parts, campaign.content.Countries.unknown(why), own.lines[0])
+            send_chart(charts, .Names(move names))
+        }
+        scope {
+            let drawing = fork { draw_all(on, charts, hurry, Setting {}, out) }
+            // Again and again, wherever the drawing is: nothing is lost by it and nothing comes twice.
+            for _ in 0..20 { hurry.ask(); let _ = try std.tasks.sleep(std.time.millis(1)) }
+            send_chart(charts, .Lines { ticket: 2, job: move shown })
+            hurry.ask()
+            while last.len() < 2 {
+                let next = try out.recv()
+                let .Ok(told) = move next else { break }
+                if move told is .Drew { ticket, result } {
+                    came.push(ticket)
+                    match move result {
+                        .Ok(drawn) => if drawn.is_last() { last.push(ticket) }
+                        .Err(_) => last.push(0)
+                    }
+                }
+            }
+            send_chart(charts, .Stop)
+            hurry.ask()
+            std.tasks.Task.join_ok(move drawing)
+        }
+        charts.close_drain { move one => one.discard() }
+        out.release()
+        came.sort()
+        last.sort()
+        assert counts == (2u64, 3u64) && last == [1u64, 2] && came == [1u64, 1, 2, 2, 2]
+    }
+}

@@ -1,0 +1,113 @@
+namespace codec.webp.vp8
+
+/// The same by the book, `VP8RecordCoeffTokens`: bit by bit, each counted at once.
+struct Plain { tokens: Vec<i16>, counts: [u32; 1056], above: Vec<[bool; 9]>, left: [bool; 9] }
+
+priv fn Plain.bit(mut p: Plain, place: u64, one: bool) -> bool {
+    p.tokens.push(token(place.to_u32(), one))
+    // The library counts node 10 as node 9.
+    let counted_as = if place % 11 == 10 { place - 1 } else { place }
+    if place < 1056 { p.counts[counted_as] = counted(p.counts[counted_as], if one { 1 } else { 0 }) }
+    one
+}
+
+priv const PLAIN_BANDS: [u64; 17] = [0, 1, 2, 3, 6, 4, 5, 6, 6, 6, 6, 6, 6, 6, 6, 7, 0]
+
+priv fn Plain.block(mut p: Plain, levels: [i16], kind: u64, up: u64, back: u64) {
+    let n: u64 = if kind == 0 { 1 } else { 0 }
+    let last: u64 = 0
+    for i in n..16 { if levels[i] != 0 { last = i + 1 } }
+    let context = (if p.above_at(up) { 1u64 } else { 0 }) + (if p.left[back] { 1 } else { 0 })
+    p.above[p.above.len() - 1][up] = last > 0
+    p.left[back] = last > 0
+    let place = 11 * (24 * kind + 3 * PLAIN_BANDS[n] + context)
+    if !p.bit(place, last > 0) { return }
+    while n < 16 {
+        let level = levels[n].to_i32()
+        let size = level.abs().to_u64()
+        n += 1
+        if !p.bit(place + 1, size != 0) {
+            place = 11 * (24 * kind + 3 * PLAIN_BANDS[n])
+            continue
+        }
+        if p.bit(place + 2, size > 1) {
+            if !p.bit(place + 3, size > 4) {
+                if p.bit(place + 4, size != 2) { let _ = p.bit(place + 5, size == 4) }
+            } else if !p.bit(place + 6, size > 10) {
+                if !p.bit(place + 7, size > 6) { let _ = p.bit(1056 + 159, size == 6) } else {
+                    let _ = p.bit(1056 + 165, size >= 9)
+                    let _ = p.bit(1056 + 145, size % 2 == 0)
+                }
+            } else {
+                let (least, odds): (u64, Vec<u64>) = if size < 19 { (11, [173, 148, 140]) } else if size < 35 { (19, [176, 155, 140, 135]) } else if size < 67 { (35, [180, 157, 141, 134, 130]) } else { (67, [254, 254, 243, 230, 196, 177, 153, 140, 133, 130, 129]) }
+                let _ = p.bit(place + 8, size >= 35)
+                let _ = p.bit(place + (if size < 35 { 9 } else { 10 }), least == 19 || least == 67)
+                for i in 0..odds.len() { let _ = p.bit(1056 + odds[i], ((size - least) >> (odds.len() - 1 - i)) % 2 == 1) }
+            }
+        }
+        place = 11 * (24 * kind + 3 * PLAIN_BANDS[n] + (if size == 1 { 1 } else { 2 }))
+        let _ = p.bit(1056 + 128, level < 0)
+        if n == 16 || !p.bit(place, n < last) { return }
+    }
+}
+
+priv fn Plain.above_at(p: Plain, i: u64) -> bool { p.above[p.above.len() - 1][i] }
+
+/// Macroblock `x` of a row: its neighbours above come from the end of the list and go back there.
+priv fn Plain.add(mut p: Plain, x: u64, block: Block) {
+    if x == 0 { p.left = [false; 9] }
+    let own = p.above[x]
+    p.above.push(own)
+    if !block.by_fours { p.block(block.first, 1, 8, 8) }
+    for i in 0u64..16 { p.block(block.luma[16 * i..16 * i + 16], if block.by_fours { 3 } else { 0 }, i % 4, i / 4) }
+    for i in 0u64..8 { p.block(block.chroma[16 * i..16 * i + 16], 2, 4 + i / 4 * 2 + i % 2, 4 + i / 4 * 2 + i / 2 % 2) }
+    let made = p.above[p.above.len() - 1]
+    p.above.truncate(p.above.len() - 1)
+    p.above[x] = made
+}
+
+/// Levels of all sizes, more often small ones, with zeros behind and between them.
+priv fn wild_levels(mut state: u64, mut levels: [i16], first: u64) -> bool {
+    let end = shuffled(mut state) % 21
+    let some = false
+    for i in 0..levels.len() {
+        let most = [1u64, 2, 5, 12, 40, 70, 2048][shuffled(mut state) % 7]
+        let level = (shuffled(mut state) % most).to_i16()
+        levels[i] = if i < first || i >= end { 0 } else if shuffled(mut state) % 2 == 0 { level } else { 0 - level }
+        if levels[i] != 0 { some = true }
+    }
+    some
+}
+
+fn wild_block(mut state: u64) -> Block {
+    let b = Block.new()
+    b.by_fours = shuffled(mut state) % 2 == 0
+    if !b.by_fours && wild_levels(mut state, mut b.first, 0) { b.filled |= 1 << 24 }
+    for i in 0u64..16 { if wild_levels(mut state, mut b.luma[16 * i..16 * i + 16], if b.by_fours { 0 } else { 1 }) { b.filled |= 1u32 << i.to_u32() } }
+    for i in 0u64..8 { if wild_levels(mut state, mut b.chroma[16 * i..16 * i + 16], 0) { b.filled |= 0x1_0000u32 << i.to_u32() } }
+    b
+}
+
+test "tokens and counts are those of the plain way, also where counts are halved" {
+    let state: u64 = 5
+    let tokens = Tokens.new()
+    let odds = Odds.new()
+    let plain = Plain { tokens: [], counts: [0; 1056], above: Vec.filled(3, [false; 9]), left: [false; 9] }
+    // Close to where the library halves, and some with more ones than others.
+    for i in 0u64..1056 {
+        let count = ((65_534 - i % 7 * 20) << 16 | (i * 61)).to_u32()
+        plain.counts[i] = count
+        odds.counts[i] = count
+    }
+    tokens.begin(3)
+    for _ in 0..12 {
+        for x in 0u64..3 {
+            let block = wild_block(mut state)
+            tokens.add(x, block)
+            plain.add(x, block)
+        }
+        tokens.count(mut odds)
+    }
+    assert tokens.all == plain.tokens
+    for i in 0u64..1056 { assert odds.counts[i] == plain.counts[i] }
+}

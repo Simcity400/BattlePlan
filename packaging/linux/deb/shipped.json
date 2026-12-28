@@ -5,9 +5,10 @@
   "priority": "optional",
   "depends": [
     "libvulkan1",
-    "libasound2t64",
+    "libasound2t64 | libasound2",
     "libwayland-client0",
     "libwayland-cursor0",
+    "libwayland-egl1",
     "libxkbcommon0",
     "libxkbcommon-x11-0",
     "libx11-6",
@@ -16,6 +17,7 @@
     "libxi6",
     "libxrandr2",
     "libdbus-1-3",
+    "libcurl4t64 | libcurl4 | libcurl3t64-gnutls | libcurl3-gnutls",
     "xdg-desktop-portal"
   ],
   "recommends": [
@@ -23,14 +25,15 @@
     "xdg-desktop-portal-gtk | xdg-desktop-portal-backend",
     "fonts-dejavu-core | fonts-noto-core",
     "dbus-bin",
-    "xdg-utils"
+    "xdg-utils",
+    "libdecor-0-0"
   ],
   "suggests": ["zenity", "ffmpeg"],
   "entries": [
     {"id": "L1", "path": "usr/lib/battleplan/battleplan", "type": "file", "mode": "0755", "from": "app"},
     {"id": "L2", "path": "usr/bin/battleplan", "type": "symlink", "target": "../lib/battleplan/battleplan"},
     {"id": "L3", "path": "usr/lib/battleplan/libdxcompiler.so", "type": "file", "mode": "0644", "from": "dxc",
-     "size": 315184552, "sha256": "be01593d3ff635fca6f20b044aa49c777f6409e50a28fb0242a0c87272620b62"},
+     "size": 32087968, "sha256": "da6ca91e94ee84e0fefd19bb3e48695cfc51eafcd72eceb5512d1cb8cc0d9cc9"},
     {"id": "L4", "path": "usr/share/applications/battleplan.desktop", "type": "file", "mode": "0644", "from": "desktop"},
     {"id": "L5", "path": "usr/share/mime/packages/battleplan.xml", "type": "file", "mode": "0644", "from": "mime"},
     {"id": "L6", "path": "usr/share/icons/hicolor/512x512/apps/battleplan.png", "type": "file", "mode": "0644", "from": "icon",
@@ -38,7 +41,16 @@
     {"id": "L7", "path": "usr/share/doc/battleplan/copyright", "type": "file", "mode": "0644", "from": "copyright"},
     {"id": "L8", "path": "usr/share/doc/battleplan/THIRD-PARTY-NOTICES.txt", "type": "file", "mode": "0644", "from": "notices"},
     {"id": "L9", "path": "usr/share/doc/battleplan/changelog.gz", "type": "file", "mode": "0644", "from": "changelog"},
-    {"id": "L10", "path": "usr/bin/battleplan-cli", "type": "symlink", "target": "../lib/battleplan/battleplan"}
+    {"id": "L10", "path": "usr/bin/battleplan-cli", "type": "symlink", "target": "../lib/battleplan/battleplan"},
+    {"id": "L11", "path": "usr/lib/battleplan/proton/battleplan.exe", "type": "file", "mode": "0644", "from": "battleplan.exe"},
+    {"id": "L12", "path": "usr/lib/battleplan/proton/battleplan-recorder.exe", "type": "file", "mode": "0644", "from": "battleplan-recorder.exe"},
+    {"id": "L13", "path": "usr/lib/battleplan/proton/collector.dll", "type": "file", "mode": "0644", "from": "collector.dll"},
+    {"id": "L14", "path": "usr/lib/battleplan/proton/SDL3.dll", "type": "file", "mode": "0644", "from": "SDL3.dll"},
+    {"id": "L15", "path": "usr/lib/battleplan/proton/wgpu_native.dll", "type": "file", "mode": "0644", "from": "wgpu_native.dll"},
+    {"id": "L16", "path": "usr/lib/battleplan/battleplan-linux-recorder", "type": "file", "mode": "0755", "from": "recorder"},
+    {"id": "L17", "path": "usr/lib/battleplan/libbattleplan_collector.so", "type": "file", "mode": "0644", "from": "collector"},
+    {"id": "L18", "path": "usr/lib/battleplan/libwgpu_native.so", "type": "file", "mode": "0644", "from": "graphics"},
+    {"id": "L19", "path": "usr/lib/battleplan/proton/battleplan-cli.exe", "type": "file", "mode": "0644", "from": "battleplan-cli.exe"}
   ],
   "control": ["control", "md5sums"]
 }

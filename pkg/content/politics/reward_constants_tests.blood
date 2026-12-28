@@ -1,0 +1,36 @@
+namespace content.politics
+
+test "an unchanged project reward cannot use a changed script constant" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-reward-constants")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        content.layers.installation(root)?
+        let addon = "$root/steamapps/workshop/content/394360/111/common"
+        let file = "$addon/script_constants/special_project_constants.txt"
+        let original = "sp_scientist_xp_gain = { schema = { any_key = yes data = fixed_point } very_high = 150 low = 25 }"
+        content.layers.put(file, original)?
+        content.layers.put("$addon/special_projects/projects/a.txt", "kept_project = { generic_prototype_rewards = { shared } }")?
+        content.layers.put("$addon/special_projects/prototype_rewards/a.txt", "shared = { option = { token = o add_scientist_experience = { experience = constant:sp_scientist_xp_gain.very_high } } }")?
+        let (identity, packed) = content.layers.remembered_in(root)?
+        for changed in [false, true] {
+            if changed { content.layers.put(file, original.replace("150", "999"))? }
+            let mount = content.layers.mounted_again(root, identity, packed)?
+            defer content.script.close_sample(move mount)
+            mount.words = content.script.sample_words()
+            let projects = content.military.special_projects.Catalog.read(mount.layers(), content.script.sample_names())?
+            projects.vouch(mount.layers())
+            let _ = projects.reward_named("kept_project", "shared")?
+            let numbers = content.politics.script_constants.read(mount.layers())?
+            assert numbers.fixed(["sp_scientist_xp_gain", "low"])? == .Some(2_500_000)
+            let parts = ["Sp_Scientist_Xp_Gain", "very_high"]
+            if changed {
+                assert numbers.value(parts) is .Unset(reason) && reason.contains("special_project_constants.txt")
+                assert (try numbers.fixed(parts)) is .Err(why) && why.why.contains("special_project_constants.txt")
+            } else {
+                assert numbers.value(parts) is .Value(15_000_000)
+                assert numbers.fixed(parts)? == .Some(15_000_000)
+            }
+        }
+    }
+}

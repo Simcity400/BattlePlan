@@ -1,0 +1,12 @@
+{
+ "about": "A session that ends in the middle of a command says so, and the next one says that it is new",
+ "from": ["agent_contract.rs a_session_that_dies_mid_command_says_so_and_the_next_default_says_it_is_new"],
+ "steps": [
+  [["session", "start"], "pid = it.pid"],
+  {"begin": ["app", "wait", "--shown", "Never shown", "--timeout", "60", "--session", "default"], "as": "waiting"},
+  {"until": ["session", "list", "default"], "so": ["it.sessions[0].busy is True"]},
+  {"crash": "$(pid)"},
+  {"ended": "waiting", "so": ["fails session.ended", "exit == 1", "'app wait' in error.message", "exists(error.details.log)", "not windows or error.details.exitCode == 1"]},
+  [["app", "state", "--fields", "recording"], "reply.warnings[0].code == 'session.restarted'"]
+ ]
+}

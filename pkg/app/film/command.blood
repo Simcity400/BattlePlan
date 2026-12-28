@@ -1,0 +1,617 @@
+/// `render` and `export` from beginning to end. Rust: `command_for_profile` in app-render/src/export.rs. What they describe: job_of.blood.
+///
+/// Recording, card and map are read on a task beside (`open_all`), while the command's own asks whether it is still wanted. Then the film is drawn on the command's task and encoded on another, as in
+/// the app; here nobody else wants the card, so the film's steps follow one another.
+namespace app.film
+
+priv fn fail_as(fault: app.agent.FilmFault, why: str) -> app.agent.NotFilmed { app.agent.NotFilmed { fault, why: why.clone() } }
+
+/// Makes the picture or the film of a command: opens the recording (`app.turn.open_alone`), a card and the map, draws and encodes, and returns when the file has its name. Progress goes to
+/// `asker`, who may take it back at any time.
+///
+/// `now`: the app of the session that the command runs in, whose pages, notes, settings, folders and shown campaign count; without one those that are saved under `film.data`. A session's own card and
+/// campaign are not touched: a command runs on a task of its own. `version`: this program's, for what is kept of the game's files.
+///
+/// Seconds to minutes. `Filming` below is what the program provides for it.
+pub fn export(film: app.agent.Film, now: Option<view settings.app.App>, version: str, asker: app.agent.Asker) -> app.agent.Filmed needs { PaintingAlone } fails { app.agent.NotFilmed } {
+    if settings.export.size_refusal(film.size[0], film.size[1]) is .Some(why) { fail unfilmed(why) }
+    let places = Data.of(film)?
+    if now is .Some(own) {
+        places.in_session = true
+        return export_with(film, own, places, version, asker)?
+    }
+    let own = saved_app(film, places)?
+    export_with(film, own, places, version, asker)?
+}
+
+/// `render` and `export` for whoever runs commands: the command line, a session's desk and what `agent mcp` serves. `version`: this program's.
+///
+///     provide { app.film.Filming(MADE.version) } { app.start.run(std.os.args(), MADE) }
+pub layer Filming(version: str): app.agent.Films needs { app.turn.Outside, PaintingLent, map.world.PartReader } {
+    fn make(film: app.agent.Film, now: Option<view settings.app.App>, asker: app.agent.Asker) -> app.agent.Filmed fails { app.agent.NotFilmed } {
+        // No worker may ask C for a variable.
+        provide { std.sys.Env.Fixed(app.agent.Variables.all()) } { export(film, now, version, asker)? }
+    }
+}
+
+/// Where the app keeps its documents, and what may be deleted: the pictures of themes and what was read from the game. `card`: which one is asked for, as in the app.
+struct Data { card: wgpu.CardAsk, config: str, cache: str, content: str, recorder: str, shared: record.settings.FolderStore, in_session: bool = false }
+fn Data.of(film: app.agent.Film) -> Data needs { std.sys.Env } fails { app.agent.NotFilmed } {
+    let folders = if film.data is .Some(own) { sys.process.Folders.under(own, own) } else { sys.process.Folders.from_env() }
+    if film.cache is .Some(own) { folders = (move folders).with_cache(own) }
+    let config = folders.config() catch { sys.process.NoFolder { why } => fail unfilmed(why) }
+    let cache = folders.cache() catch { sys.process.NoFolder { why } => fail unfilmed(why) }
+    let own = content.settings.config.content_cache_dir(folders) catch { failure => fail unfilmed(failure.why) }
+    let recorder = content.settings.config.recorder_cache_dir(folders) catch { failure => fail unfilmed(failure.why) }
+    let shared = record.settings.FolderStore.of(folders) catch { sys.process.NoFolder { why } => fail unfilmed(why) }
+    let card = wgpu.CardAsk.told(std.sys.Env.var("WGPU_ADAPTER_NAME"), std.sys.Env.var("WGPU_BACKEND"), std.sys.Env.var("WGPU_POWER_PREF"))
+    Data { card, config, cache, content: own, recorder, shared }
+}
+/// The app as its files leave it, without a campaign. One that can't be read ends the command, for a film with other pages than the user's would be a wrong one.
+priv fn saved_app(film: app.agent.Film, places: Data) -> settings.app.App needs { std.sys.Fs, sys.files.Native, sys.maths.C64 } fails { app.agent.NotFilmed } {
+    let documents = settings.files.Documents.under(places.config)
+    let chosen = settings.files.load<settings.choices.Settings>(documents.settings)
+    let pages = settings.files.load<settings.pages.PagesDocument>(documents.layouts)
+    let notes = settings.files.load<settings.campaigns.CampaignNotes>(documents.notes)
+    if chosen is .Unreadable(refused) { fail unfilmed(settings.machine.unreadable(documents.settings, refused)) }
+    if pages is .Unreadable(refused) { fail unfilmed(settings.machine.unreadable(documents.layouts, refused)) }
+    if notes is .Unreadable(refused) { fail unfilmed(settings.machine.unreadable(documents.notes, refused)) }
+    let folders = match (try places.shared.peek()) { .Ok(held) => settings.files.shared_folders(held), .Err(_) => settings.choices.Folders.none() }
+    if chosen.document() is .Some(own) { folders.game = own.folders.game.clone() }
+    // What was found counts where the user has set nothing.
+    if folders.game is .None { folders.game = path_if(film.found.game) }
+    if folders.user is .None { folders.user = path_if(film.found.user) }
+    let own_settings = if chosen.document() is .Some(own) { own.to_owned() } else { settings.choices.Settings.new() }
+    own_settings.folders = folders
+    let catalogue = dash.kinds.Kinds.new().built()
+    let (own, _) = settings.app.App.new(settings.app.Start {
+        catalogue, pages, settings: .Read(own_settings), notes, simulator: .Missing, updates_off: .None, content_ready: false, launch: .None, session: settings.choices.Folders.none(), set_aside: settings.choices.Folders.none()
+        paths: settings.paths.PathSyntax.here(), grid: metrics_of(draw.style.Design.built_in()), channel: .None
+    })
+    own
+}
+priv fn path_if(text: str) -> Option<settings.paths.Path> { if text.is_empty() { .None } else { .Some(settings.paths.Path.of(text)) } }
+priv fn metrics_of(design: draw.style.Design) -> settings.pages.GridMetrics { settings.pages.GridMetrics { row: design.grid.row, gap: design.grid.gap, least: design.grid.least } }
+
+/// The same with an app.
+priv fn export_with(film: app.agent.Film, own: settings.app.App, places: Data, version: str, asker: app.agent.Asker) -> app.agent.Filmed needs { PaintingAlone } fails { app.agent.NotFilmed } {
+    let program = std.sys.Process.self_path() catch { refused => fail unfilmed(refused.kind.message()) }
+    let stops = app.turn.Stops.new()
+    // It opens nothing before the first text of a shader is asked for.
+    let shades = shade.Store.open(beside_program(program), .Some(game.text.join_path(places.cache, SHADERS)))
+    let opened_all = open_beside(film, own, places, version, shades, stops, asker)
+    match move opened_all {
+        .Refused(why) => {
+            shades.close()
+            fail why
+        }
+        .There(opened) => {
+            let Opened { ready, held, files, card, stills } = move opened
+            let made = try roll(mut ready, move held, move card, move stills, files, program, shades, stops, asker)
+            close_mounts(move files)
+            shades.close()
+            finished(made?, ready, film)
+        }
+    }
+}
+/// Reads all of it on a task beside, for as long as the asker still wants it.
+priv fn open_beside(film: app.agent.Film, own: settings.app.App, places: Data, version: str, shades: shade.Store, stops: app.turn.Stops, asker: app.agent.Asker) -> Opening needs { PaintingAlone } {
+    let loaded = std.sync.Channel.unbounded<Opening>()
+    while_wanted(asker, stops, { =>
+        let came = open_all(film, own, places, version, shades, stops)
+        match move loaded.send(move came) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.drop(shades) }
+    })
+    let last = loaded.try_recv()
+    // No callback here: the compiler takes none that sees the shaders beside something as deep as an opened film.
+    let late = std.sync.Channel.into_vec(move loaded)
+    for one in move late { one.drop(shades) }
+    match move last {
+        .Ok(came) => move came
+        .Err(_) => .Refused(unfilmed(app.film.encoder.CANCELLED))
+    }
+}
+/// How often the asker is asked whether he still wants it while something is read, in nanoseconds: twenty times a second.
+priv const ASKS_AFTER: u64 = 50_000_000
+/// Does it on a task beside, because he can't be lent to one himself. Once he has taken the command back, whatever reads is told to stop.
+fn while_wanted(asker: app.agent.Asker, stops: app.turn.Stops, work: () -> ()) needs { app.agent.Outside } {
+    let over = std.sync.Channel.unbounded<bool>()
+    scope {
+        let working = fork {
+            work()
+            let _ = over.send(true)
+        }
+        while over.recv_timeout(ASKS_AFTER) is .Err(_) { if asker.is_cancelled() { stops.ask() } }
+        working.join_ok()
+    }
+    over.release()
+}
+
+/// What reading takes before the first picture. All of it may be lent to a task, which drawing may not.
+bundle LoadingAlone = { app.turn.Outside, map.world.Loading, map.world.PartReader, record.file.Reading, std.tasks.Tasks, wgpu.Gpu }
+/// What a command has read. `files`: the game's, mounted once for all that is read from them but the map, which has the user's visual mods over them; none or one, for a recording may name no game.
+/// `stills`: one for a film that shows the map.
+priv linear struct Opened { ready: Ready, held: app.turn.Held, files: Vec<campaign.content.Files>, card: wgpu.Card, stills: Vec<StillAlone> }
+priv linear enum Opening { There(Opened), Refused(app.agent.NotFilmed) }
+priv fn Opening.drop(move opening: Opening, shades: shade.Store) needs { std.sys.Fs, wgpu.Gpu } {
+    match move opening {
+        .Refused(_) => {}
+        .There(opened) => {
+            let Opened { held, files, card, stills, .. } = move opened
+            close_stills(move stills, shades)
+            close_mounts(move files)
+            held.close()
+            card.close()
+        }
+    }
+}
+/// Where the game's files are for this app: a session's own folders lie over the saved ones, which may name none.
+fn resolving(film: app.agent.Film, own: settings.app.App, places: Data, version: str) -> content.layers.ResolveOptions {
+    let folders = film.usable.clone() ?? own.folders()
+    content.layers.ResolveOptions { game_dir: text_of(folders.game), user_dir: text_of(folders.user), cache_dir: places.content.clone(), program: version.clone(), recorder_dir: places.recorder.clone() }
+}
+/// Everything up to the first picture. What was opened is closed again where the next thing is refused.
+priv fn open_all(film: app.agent.Film, own: settings.app.App, places: Data, version: str, shades: shade.Store, stops: app.turn.Stops) -> Opening needs { LoadingAlone } {
+    let resolve = resolving(film, own, places, version)
+    match move (try open_recording(film, own, resolve, stops)) {
+        .Err(refused) => .Refused(refused)
+        .Ok(opened) => {
+            let held = move opened
+            let files = open_mounts(held, resolve, stops)
+            let made = try export_held(film, own, places, resolve, mut held, files, stops)
+            match move made {
+                .Err(refused) => {
+                    close_mounts(move files)
+                    held.close()
+                    .Refused(refused)
+                }
+                .Ok(ready) => open_card(places.card, ready, move held, move files, resolve, shades, stops)
+            }
+        }
+    }
+}
+priv fn open_recording(film: app.agent.Film, own: settings.app.App, resolve: content.layers.ResolveOptions, stops: app.turn.Stops) -> app.turn.Held needs { app.turn.Outside } fails { app.agent.NotFilmed } {
+    let mint = settings.machine.Mint.new()
+    let token = mint.next()
+    let ask = app.turn.OpeningAsk {
+        role: settings.campaigns.Role { number: 0 }, token, opening: campaign.open.Opening { path: film.recording.clone(), joins: film.joins.clone() }, first: settings.app.FirstHistory { launched: film.branch }, places: resolve.clone()
+        shows_hidden: own.settings().value().show_hidden
+    }
+    app.turn.open_alone(ask, stops) catch {
+        content.Failure { why, .. } => fail unfilmed(why)
+        campaign.open.NotStarted.Recording(own) => fail not_started(.Recording(own))
+        campaign.open.NotStarted.Gone { path } => fail not_started(.Gone { path })
+        campaign.open.NotStarted.OtherFile => fail not_started(.OtherFile)
+        campaign.open.NotStarted.Changed => fail not_started(.Changed)
+        campaign.open.NotStarted.OtherRevision { path } => fail not_started(.OtherRevision { path })
+        campaign.open.NotStarted.NoJoin { segment, parent } => fail not_started(.NoJoin { segment, parent })
+        campaign.open.NotStarted.NoHistory { branch, why } => fail not_started(.NoHistory { branch, why })
+        campaign.open.NotStarted.Nameless => fail not_started(.Nameless)
+        campaign.open.NotStarted.Stopped => fail not_started(.Stopped)
+    }
+}
+/// The card, and the still map for a film that shows it.
+priv fn open_card(ask: wgpu.CardAsk, move ready: Ready, move held: app.turn.Held, move files: Vec<campaign.content.Files>, resolve: content.layers.ResolveOptions, shades: shade.Store, stops: app.turn.Stops) -> Opening needs { LoadingAlone } {
+    match move (try wgpu.Card.open(ask)) {
+        .Err(fault) => {
+            close_mounts(move files)
+            held.close()
+            .Refused(fail_as(.Card, fault.why))
+        }
+        .Ok(card) => match move (try open_still(ready, held, card, resolve, shades, stops)) {
+            .Err(refused) => {
+                close_mounts(move files)
+                held.close()
+                card.close()
+                .Refused(refused)
+            }
+            .Ok(stills) => .There(Opened { ready: move ready, held: move held, files: move files, card: move card, stills: move stills })
+        }
+    }
+}
+/// None or one: a recording that names no game has none.
+priv fn open_mounts(held: app.turn.Held, resolve: content.layers.ResolveOptions, stops: app.turn.Stops) -> Vec<campaign.content.Files> needs { app.turn.Outside } {
+    let out = Vec.new_linear<campaign.content.Files>()
+    let .Some(told) = held.campaign.records() else { return out }
+    let (records, memory) = (told.to_owned(), content.layers.Memory.new())
+    let unpacker = held.campaign.recording.container.unpacker()
+    let own = campaign.content.Files.open(held.campaign.recording, records, resolve, stops.files, mut memory, mut unpacker)
+    unpacker.close()
+    out.push_linear(move own)
+    out
+}
+priv fn close_mounts(move files: Vec<campaign.content.Files>) { Vec.drain_with(move files) { move own => own.close() } }
+/// Where the app keeps what the compiler of shaders has answered, below its folder for what may be deleted.
+priv const SHADERS: str = "shaders"
+/// The compiler of shaders lies beside the program. Without it a picture that needs it says so.
+priv fn beside_program(program: str) -> str {
+    let name = if std.os.target() is .Windows { "dxcompiler.dll" } else { "libdxcompiler.so" }
+    game.text.join_path(game.text.parent_path(program) ?? "", name)
+}
+/// One for a film that shows the map, else none.
+priv fn open_still(ready: Ready, held: app.turn.Held, card: wgpu.Card, resolve: content.layers.ResolveOptions, shades: shade.Store, stops: app.turn.Stops) -> Vec<StillAlone> needs { LoadingAlone } fails { app.agent.NotFilmed } {
+    let out = Vec.new_linear<StillAlone>()
+    if !ready.recipe.shows_map() { return out }
+    let opened = try StillAlone.open(held, ready.recipe, card, resolve, shades, stops)
+    match move opened {
+        .Ok(still) => {
+            out.push_linear(move still)
+            out
+        }
+        .Err(refused) => {
+            close_stills(move out, shades)
+            fail refused
+        }
+    }
+}
+priv fn close_stills(move stills: Vec<StillAlone>, shades: shade.Store) needs { std.sys.Fs, wgpu.Gpu } { Vec.drain_with(move stills) { move still => still.close(shades) } }
+priv fn not_started(why: campaign.open.NotStarted) -> app.agent.NotFilmed { unfilmed(why.text()) }
+priv fn text_of(folder: Option<settings.paths.Path>) -> str { if folder is .Some(own) { own.text.clone() } else { "" } }
+
+/// All that a film is made from but the recording and the card. `pictures`: the folder with those that the user has put on his pages. The kinds of widgets are not here: they hold functions, which
+/// no channel takes, and `roll_out` makes them anew.
+priv struct Ready { recipe: Recipe, design: draw.style.Design, drawings: draw.icons.Drawings, left_out: Vec<str>, warnings: Vec<str>, pictures: str }
+/// The job of the command over the recording that is open, frozen with the app's pages and settings.
+priv fn export_held(film: app.agent.Film, own: settings.app.App, places: Data, resolve: content.layers.ResolveOptions, mut held: app.turn.Held, files: [campaign.content.Files], stops: app.turn.Stops) -> Ready needs { app.turn.Outside } fails { app.agent.NotFilmed } {
+    let recording = held.campaign.about(campaign.open.ToldByContent {})
+    let job = job_of(film, recording, own.pages())?
+    let whom = command_view(film, own, mut job, recording, places.in_session)
+    if !film.overwrites && job.destination is .Some(path) && (try std.sys.Fs.stat(path.text)).is_ok() { fail unfilmed("${path.text} already exists, so nothing was exported; pass --overwrite to replace it") }
+    let protection = dash.files.Protection.of([film.recording.clone()], own.folders_in_use(), own.session())
+    for folder in film.guarded { protection.folders.push(folder.clone()) }
+    let (kinds, design, drawings) = (dash.kinds.Kinds.new(), draw.style.Design.built_in(), draw.icons.Drawings.new())
+    let (left_out, warnings): (Vec<str>, Vec<str>) = ([], [])
+    let tools = Tools { kinds, design, drawings }
+    let (grounds, warning) = grounds_of(own, places.cache)
+    if warning is .Some(why) { warnings.push(why.clone()) }
+    for notice in recording.notices { if notice is .Damaged(own_part) { warnings.push(own_part.detail.clone()) } }
+    let shown = app.base.map_settings(game_of(resolve), own.settings().value().map.choices)
+    let lent = AppLent { app: own, tools, system: app.pages.SystemLook { is_dark: film.is_dark }, grounds, settings: shown, keymap: own.keymap() }
+    let recipe = Recipe.frozen(job, lent, .Command, Writes { overwrite: if film.overwrites { .Confirmed } else { .CreateOnly }, protection }, whom)?
+    recipe.check_room()?
+    if film.media is .Video { fps, .. } { recipe.asks.fps = fps }
+    if job.target is .Page(page) {
+        let laid = app.dialogs.laid_out(job, own.pages().catalogue(), app.dialogs.sheet_of(job, design, recipe.theme, drawings))
+        left_out = ["${page.text}/${id.number}" for id in job.framed.board.left_out(laid, job.size())]
+    }
+    read_for(mut held, files, recipe, resolve, stops)?
+    Ready { recipe, design, drawings, left_out, warnings, pictures: places.cache.clone() }
+}
+/// What the player has set in the game for its map, over which the user's own choices lie; the game's defaults where that can't be read.
+priv fn game_of(resolve: content.layers.ResolveOptions) -> content.settings.map_settings.Game needs { app.turn.Outside } {
+    if resolve.user_dir.is_empty() { return content.settings.map_settings.Game.constructed() }
+    let game: Option<str> = if resolve.game_dir.is_empty() { .None } else { .Some(resolve.game_dir.clone()) }
+    match (try content.settings.map_settings.read_installed(resolve.user_dir, game, resolve.cache_dir, resolve.program)) { .Ok(read) => read.clone(), .Err(_) => content.settings.map_settings.Game.constructed() }
+}
+/// Commands share the map and header choices only with a session that shows this very history. For another recording use the saved fog setting and its own player.
+priv fn command_view(film: app.agent.Film, own: settings.app.App, mut job: settings.export.Job, recording: settings.campaigns.Recording, in_session: bool) -> Whom {
+    job.framed.map.fog = own.settings().value().map.fog
+    // Only a standalone command can claim the first slot without matching the session's selection.
+    let whom = Whom { role: if in_session { .None } else { .Some(settings.campaigns.Role { number: 0 }) }, follow: .Player }
+    if recording.branch(record.hour.BranchId { number: job.branch }) is .Some(branch) { whom.player = branch.player_slot }
+    let .Some(role) = own.campaigns().shown_role() else { return whom }
+    let .Some(slot) = own.campaigns().slot(role) else { return whom }
+    let .Some(chosen) = slot.selection() else { return whom }
+    if chosen.recording != job.recording || chosen.branch != job.branch || chosen.revision != recording.revision || chosen.joins != film.joins { return whom }
+    job.framed.map = own.map_options()
+    whom.role = .Some(role)
+    if own.followed(role).selection() is .Some(pick) { whom.follow = .Country(pick.to_owned()) }
+    whom
+}
+/// The picture behind the pages, if they have one, and what is said when it can't be read.
+priv fn grounds_of(own: settings.app.App, data: str) -> (Vec<app.pages.GroundPicture>, Option<str>) needs { std.sys.Fs, sys.files.Native } {
+    let look = own.settings().value().theme()
+    let .Image(name) = settings.look.main_ground(look).backdrop else { return ([], .None) }
+    let read = try app.pages.read_ground(data, name, MOST_EDGE)
+    match move read {
+        .Ok(picture) => ([picture], .None)
+        .Err(refused) => ([], .Some(refused.why.clone()))
+    }
+}
+/// The longest edge of a picture that every card takes.
+const MOST_EDGE: u32 = 8192
+/// What of the game's files the pictures take beside the map.
+priv fn read_for(mut held: app.turn.Held, files: [campaign.content.Files], recipe: Recipe, places: content.layers.ResolveOptions, stops: app.turn.Stops) needs { app.turn.Outside } fails { app.agent.NotFilmed } {
+    if recipe.shows_map() { check_map_folders(places)? }
+    if files.is_empty() || held.own.is_empty() { return }
+    if !recipe.sheet.placements.is_empty() { read_groups(mut held, files[0], recipe.job.branch, stops)? }
+    if recipe.shows_map() { read_scripts(mut held, files[0], stops)? }
+}
+/// Who is in which faction, for widgets that show a group. `open_alone` doesn't read it (needs, A7).
+priv fn read_groups(mut held: app.turn.Held, files: campaign.content.Files, branch: u64, stops: app.turn.Stops) needs { app.turn.Outside } fails { app.agent.NotFilmed } {
+    let .Some(campaign.open.LineIndex { index: line }) = held.campaign.line_of(record.hour.BranchId { number: branch }) else { fail no_history(branch) }
+    if !held.is_named(held.campaign.lines[line].id) { fail unfilmed("The names of the countries in history $branch are not available") }
+    if !held.groups.is_empty() { return }
+    let read = try campaign.content.Memberships.read(mut held.own[0], files, held.names[0], held.campaign.recording, held.campaign.held_columns(), held.campaign.lines[line], held.campaign.of_line(line).tenures, stops.files)
+    match move read {
+        .Ok(groups) => held.groups.push(groups)
+        .Err(refused) => fail unfilmed(refused.why)
+    }
+}
+priv const NO_SCRIPTS: str = "The map can\u{2019}t be drawn, because the game\u{2019}s scripts can\u{2019}t be read"
+/// What the scripts and texts of the campaign say, without which no job of a map can begin.
+priv fn read_scripts(mut held: app.turn.Held, files: campaign.content.Files, stops: app.turn.Stops) needs { app.turn.Outside } fails { app.agent.NotFilmed } {
+    held.own[0].read(files, [.Scripts], stops.files) catch { content.Failure { why, .. } => fail unfilmed("$NO_SCRIPTS: $why") }
+    let told: Result<bool, content.Refused> = held.own[0].lend({ lent => match lent.script_texts { .Ok(_) => .Ok(true), .Err(refused) => .Err(content.Refused { why: refused.why.clone() }) } })
+    if told is .Err(refused) { fail unfilmed("$NO_SCRIPTS: ${refused.why}") }
+}
+
+/// A film of the window that shows the map. It is made as a command's is, on a task beside the turns and with a still map of its own, as in the Rust app: that the window shows another recording or
+/// another branch meanwhile, or loads its map anew, is nothing to it. `places`: of the game and the user.
+pub linear struct FilmBeside { recipe: Recipe, held: app.turn.Held, card: wgpu.Card, design: draw.style.Design, places: content.layers.ResolveOptions }
+/// `design`: the one that the window draws with.
+pub fn FilmBeside.of(move recipe: Recipe, move held: app.turn.Held, move card: wgpu.Card, design: draw.style.Design, places: content.layers.ResolveOptions) -> FilmBeside {
+    FilmBeside { recipe: move recipe, held: move held, card: move card, design: design.clone(), places: places.clone() }
+}
+pub fn FilmBeside.drop(move own: FilmBeside) needs { std.sys.Fs, wgpu.Gpu } {
+    let FilmBeside { held, card, .. } = move own
+    held.close()
+    card.close()
+}
+/// Everything from the map to the file. `data`: the folder with the pictures that the user has put on his pages. `stops`: asked by whoever gives it up. How far it is goes into `inbox` under
+/// `token`.
+pub fn FilmBeside.run(
+    move own: FilmBeside, program: str, data: str, shades: shade.Store, stops: app.turn.Stops, exit: record.settings.Exit, inbox: app.turn.Inbox, token: settings.machine.Token,
+) -> FilmEnd needs { PaintingAlone } {
+    let FilmBeside { recipe, held, card, design, places } = move own
+    let files = open_mounts(held, places, stops)
+    let read = try read_for(mut held, files, recipe, places, stops)
+    let ready = Ready { recipe: move recipe, design, drawings: draw.icons.Drawings.new(), left_out: [], warnings: [], pictures: data.clone() }
+    if read is .Err(refused) {
+        close_mounts(move files)
+        held.close()
+        card.close()
+        return not_begun(refused, stops)
+    }
+    let opened = try open_still(ready, held, card, places, shades, stops)
+    match move opened {
+        .Ok(stills) => {
+            let end = roll_out(mut ready, move held, move card, move stills, files, program, shades, stops, exit, Hears { asker: app.agent.Asker {}, window: .Some((inbox, token)) })
+            close_mounts(move files)
+            move end
+        }
+        .Err(refused) => {
+            close_mounts(move files)
+            held.close()
+            card.close()
+            not_begun(refused, stops)
+        }
+    }
+}
+/// What reading says once it was told to stop is no failure.
+priv fn not_begun(refused: app.agent.NotFilmed, stops: app.turn.Stops) -> FilmEnd { if stops.files.requested() { .GivenUp } else { .Failed { why: refused.clone(), partial: Vec.new_linear<Partial>() } } }
+
+/// Who hears how far a film is, and may take it back: whoever asked for a command, or the window under the token of its export, which asks `stops` instead.
+@derive(Copy)
+priv struct Hears { asker: app.agent.Asker, window: Option<(view app.turn.Inbox, settings.machine.Token)> = .None }
+/// What each round of a film is lent.
+@derive(Copy)
+priv struct Rolling { ready: view Ready, kinds: view dash.kinds.Kinds, files: [campaign.content.Files], shades: view shade.Store, stops: view app.turn.Stops, wake: view std.sync.Channel<bool>, news: view std.sync.Channel<settings.export.Progress>, hears: Hears }
+/// Draws here and encodes on a task beside. `wake`: rung when the film can go on.
+priv fn roll(
+    mut ready: Ready, move held: app.turn.Held, move card: wgpu.Card, move stills: Vec<StillAlone>, files: [campaign.content.Files], program: str, shades: shade.Store, stops: app.turn.Stops, asker: app.agent.Asker,
+) -> app.agent.Filmed needs { app.turn.Outside, Painting } fails { app.agent.NotFilmed } {
+    let exit = record.settings.Exit.new()
+    let end = roll_out(mut ready, move held, move card, move stills, files, program, shades, stops, exit, Hears { asker })
+    exit.close()
+    match move end {
+        .Finished(made) => made
+        .Failed { why, partial } => {
+            // A command leaves nothing behind but what it was asked for.
+            Vec.drain_with(move partial) { move own => own.discard() }
+            fail why
+        }
+        .GivenUp | .Measured(_) => fail unfilmed(app.film.encoder.CANCELLED)
+    }
+}
+/// The same for whoever wants the end as it is.
+priv fn roll_out(
+    mut ready: Ready, move held: app.turn.Held, move card: wgpu.Card, move stills: Vec<StillAlone>, files: [campaign.content.Files], program: str, shades: shade.Store, stops: app.turn.Stops, exit: record.settings.Exit
+    hears: Hears,
+) -> FilmEnd needs { app.turn.Outside, Painting } {
+    let worker = app.film.encoder.Worker.this_program(program)
+    let kinds = dash.kinds.Kinds.new()
+    // The film has the campaign for itself, so the map is lent another hand on what its files say.
+    let contents = Vec.new_linear<campaign.content.Content>()
+    if !stills.is_empty() && !held.own.is_empty() { contents.push_linear(held.own[0].share()) }
+    // The picture behind the pages may have a hundred megabytes, and only the film draws it.
+    let grounds = std.mem.replace(mut ready.recipe.grounds, [])
+    let recipe = ready.recipe.clone()
+    recipe.grounds = grounds
+    let (film, reel) = begin(move recipe, move held, move card)
+    let (reels, ends) = (std.sync.Channel.unbounded<Reel>(), std.sync.Channel.unbounded<FilmEnd>())
+    let (wake, news) = (std.sync.Channel.unbounded<bool>(), std.sync.Channel.unbounded<settings.export.Progress>())
+    match move reels.send(move reel) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.drop() }
+    let notes: Vec<str> = []
+    scope {
+        let beside = fork { run_reels(reels, ends, worker, exit, wake, news) }
+        notes = draw_all(move film, move stills, contents, Rolling { ready, kinds, files, shades, stops, wake, news, hears })
+        std.sync.Channel.close(reels)
+        beside.join_ok()
+    }
+    Vec.drain_with(move contents) { move own => own.close() }
+    tell_news(news, hears)
+    let last = ends.try_recv().ok()
+    reels.close_drain { move own => own.drop() }
+    ends.close_drain { move own => own.drop() }
+    wake.release()
+    news.release()
+    let .Some(end) = move last else { return FilmEnd.never_ran(FILM_GONE) }
+    match move end {
+        .Finished(made) => {
+            let out = made
+            for note in notes { out.warnings.push(note.clone()) }
+            .Finished(out)
+        }
+        .Failed { why, partial } => .Failed { why, partial: move partial }
+        .GivenUp => .GivenUp
+        .Measured(need) => .Measured(need)
+    }
+}
+priv fn run_reels(reels: std.sync.Channel<Reel>, ends: std.sync.Channel<FilmEnd>, worker: app.film.encoder.Worker, exit: record.settings.Exit, wake: std.sync.Channel<bool>, news: std.sync.Channel<settings.export.Progress>) needs { app.film.encoder.Encoding, record.file.Reading, sys.places.Native, sys.files.Native, sys.maths.C64 } {
+    let next = try reels.recv()
+    let .Ok(reel) = move next else { return }
+    let end = reel.run(worker, exit, { own => heard(own, wake, news) })
+    match move ends.send(move end) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.drop() }
+    let _ = wake.send(true)
+}
+priv fn heard(own: FilmNews, wake: std.sync.Channel<bool>, news: std.sync.Channel<settings.export.Progress>) {
+    match own {
+        .Room => {}
+        .Progress(progress) => { let _ = news.send(progress) }
+        .Note(_) | .Picture { .. } => return
+    }
+    let _ = wake.send(true)
+}
+/// Only the newest is told: whoever asked reads one line, not a history.
+priv fn tell_news(news: std.sync.Channel<settings.export.Progress>, hears: Hears) needs { app.agent.Outside } {
+    let last: Option<settings.export.Progress> = .None
+    while news.try_recv() is .Ok(progress) { last = .Some(progress) }
+    let .Some(own) = last else { return }
+    if hears.window is .Some((inbox, token)) { inbox.film_goes_on(token, own) } else { hears.asker.progress(app.agent.film_progress(own)) }
+}
+/// How long it sleeps at most when nothing rings, in nanoseconds: whether the card is done and whether the asker has gone nobody rings for.
+priv const LOOKS_AFTER: u64 = 1_000_000
+/// The whole film. What could not be put into the still map comes back, for the notes behind it.
+priv fn draw_all(move film: Film, move stills: Vec<StillAlone>, contents: [campaign.content.Content], with_: Rolling) -> Vec<str> needs { app.turn.Outside, Painting } {
+    let art = Vec.new_linear<Gallery>()
+    let notes = draw_to_end(mut film, mut stills, contents, mut art, with_)
+    Vec.drain_with(move art) { move own => own.close(with_.shades) }
+    if !with_.is_unwanted() {
+        for at in 0..with_.files.len() { with_.files[at].keep_made() }
+        for at in 0..stills.len() { let _ = stills[at].own.read[0].basis.keep() }
+    }
+    close_stills(move stills, with_.shades)
+    film.close()
+    notes
+}
+priv fn draw_to_end(mut film: Film, mut stills: Vec<StillAlone>, contents: [campaign.content.Content], mut art: Vec<Gallery>, with_: Rolling) -> Vec<str> needs { app.turn.Outside, Painting } {
+    if stills.is_empty() || contents.is_empty() {
+        draw_pages(mut film, mut art, with_)
+        return []
+    }
+    // Lent beside the still map, which changes meanwhile.
+    let words = stills[0].own.read[0].words.clone()
+    let drawn: Result<bool, bool> = contents[0].lend({ lent =>
+        draw_scripted(mut film, mut stills[0], words, lent, mut art, with_)
+        .Ok(true)
+    })
+    let _ = drawn
+    stills[0].notes.clone()
+}
+priv fn draw_scripted(mut film: Film, mut still: StillAlone, words: app.turn.StillWords, lent: campaign.content.Lent, mut art: Vec<Gallery>, with_: Rolling) needs { app.turn.Outside, Painting } {
+    let scripts = app.turn.scripts_of(lent)
+    let facts: Option<view script.triggers.Facts> = if lent.trigger_facts is .Ok(own) { .Some(own) } else { .None }
+    let cursors: Result<view exe.cursors.CursorTable, view str> = if words.cursors.is_empty() { .Err(words.no_cursors) } else { .Ok(words.cursors[0]) }
+    let folding: Result<view exe.folding.Table, view str> = if words.folding.is_empty() { .Err(words.no_folding) } else { .Ok(words.folding[0]) }
+    draw_with_map(mut film, mut still, AloneLent { scripts, facts, words, cursors, folding, shades: with_.shades, stops: with_.stops }, mut art, with_)
+}
+priv fn draw_pages(mut film: Film, mut art: Vec<Gallery>, with_: Rolling) needs { app.turn.Outside, Painting } {
+    loop {
+        let stepped = step_once(mut film, .None, with_)
+        if stepped is .Over { return }
+        if bring_content(mut film, with_) || bring_pictures(mut film, mut art, with_) { continue }
+        if stepped is .Waits { let _ = with_.wake.recv_timeout(LOOKS_AFTER) }
+    }
+}
+priv fn draw_with_map(mut film: Film, mut still: StillAlone, lent: AloneLent, mut art: Vec<Gallery>, with_: Rolling) needs { app.turn.Outside, Painting } {
+    loop {
+        let stepped = step_once(mut film, .Some(still.lent(lent)), with_)
+        if stepped is .Over { return }
+        let has_content = bring_content(mut film, with_)
+        let has_pictures = bring_pictures(mut film, mut art, with_) || has_content
+        if work_for(mut film, mut still, lent, with_) || has_pictures { continue }
+        if stepped is .Waits { let _ = with_.wake.recv_timeout(LOOKS_AFTER) }
+    }
+}
+priv fn Rolling.is_unwanted(with_: Rolling) -> bool { with_.hears.asker.is_cancelled() || with_.stops.files.requested() }
+priv fn step_once(mut film: Film, world: Option<MapLent>, with_: Rolling) -> Stepped needs { app.turn.Outside, Painting } {
+    if with_.is_unwanted() {
+        with_.stops.ask()
+        film.give_up()
+    }
+    let ready: view Ready = with_.ready
+    let stepped = film.step(Tools { kinds: with_.kinds, design: ready.design, drawings: ready.drawings }, world)
+    tell_news(with_.news, with_.hears)
+    stepped
+}
+/// What its widgets are named with. Whether anything was lacking.
+priv fn bring_content(mut film: Film, with_: Rolling) -> bool needs { app.turn.Outside } {
+    let .Some(lacked) = film.lacks() else { return false }
+    if with_.files.is_empty() {
+        film.go_without()
+        return true
+    }
+    film.read_content(with_.files[0], lacked, with_.stops.files) catch { content.Failure { why, .. } => film.end(unfilmed(why)) }
+    true
+}
+/// The flags and pictures that its widgets have asked for. Whether there were any.
+priv fn bring_pictures(mut film: Film, mut art: Vec<Gallery>, with_: Rolling) -> bool needs { app.turn.Outside, Painting } {
+    let asked = film.orders()
+    if asked.is_empty() { return false }
+    let (stored, orders) = stored_pictures(with_.ready.pictures, asked)
+    film.take_pictures(move stored)
+    if orders.is_empty() { return true }
+    if with_.files.is_empty() {
+        film.take_pictures(no_pictures(orders, NO_FILES))
+        return true
+    }
+    if art.is_empty() { art.push_linear(Gallery.open(film.apart.held, with_.files[0], film.apart.card)) }
+    film.take_pictures(art[0].load(with_.files[0], orders, with_.shades, with_.stops))
+    true
+}
+/// Does what the film's map asks for, here and one after the other, for nobody else waits for anything. What belongs into the still map goes there at once: nobody is lent it now. Whether there
+/// was anything.
+priv fn work_for(mut film: Film, mut still: StillAlone, lent: AloneLent, with_: Rolling) -> bool needs { map.input.MapWorking } {
+    let has_worked = false
+    if film.has_to_teach() {
+        still.teach(mut film)
+        has_worked = true
+    }
+    let more = map.input.still_job(mut still.parts)
+    if move more is .Some(job) {
+        let _ = still.do_job(move job, lent, mut film)
+        has_worked = true
+    }
+    if film.looks() is .Some(looks) {
+        match (try still.learn(looks, lent)) {
+            .Ok(is_new) => if is_new { has_worked = true }
+            .Err(why) => {
+                film.end(why)
+                return true
+            }
+        }
+    }
+    loop {
+        let next = film.next_job(still.lent(lent))
+        let .Some(job) = move next else { return has_worked }
+        let ticket = still.do_job(move job, lent, mut film)
+        film.has_arrived(ticket)
+        has_worked = true
+        // The film's next step ends it.
+        if with_.is_unwanted() { return true }
+    }
+}
+/// What pictures of the game are read with, made when the first one is wanted.
+priv linear struct Gallery { own: campaign.content.Content, pictures: campaign.art.Pictures, artwork: shade.Artwork }
+priv fn Gallery.open(held: app.turn.Held, files: campaign.content.Files, card: wgpu.Card) -> Gallery needs { app.turn.Outside } {
+    let own = if held.own.is_empty() { campaign.content.Content.nothing(files) } else { held.own[0].share() }
+    Gallery { own: move own, pictures: campaign.art.Pictures.new(), artwork: shade.Artwork.open(.Some(card.again())) }
+}
+priv fn Gallery.load(mut gallery: Gallery, files: campaign.content.Files, orders: [campaign.art.Want], shades: shade.Store, stops: app.turn.Stops) -> Vec<campaign.art.Loaded> needs { campaign.art.Loading } { gallery.pictures.load(files, mut gallery.own, shades, gallery.artwork, orders, stops.files) }
+priv fn Gallery.close(move gallery: Gallery, shades: shade.Store) needs { wgpu.Gpu } {
+    let Gallery { own, pictures, artwork } = move gallery
+    pictures.rest(shades, artwork)
+    artwork.close()
+    own.close()
+}
+/// The answer for whoever has nobody with the game's files.
+fn no_pictures(orders: [campaign.art.Want], why: str) -> Vec<campaign.art.Loaded> { [campaign.art.Loaded { want: own.clone(), image: .Err(campaign.art.Unavailable { reason: why.clone() }) } for own in orders] }
+const NO_FILES: str = "The recording names no game files"
+
+/// What the command says of it beside what the film said.
+priv fn finished(made: app.agent.Filmed, ready: Ready, film: app.agent.Film) -> app.agent.Filmed {
+    let out = made.clone()
+    if film.target is .Page(_) { out.left_out = ready.left_out.clone() }
+    for own in ready.warnings { out.warnings.push(own.clone()) }
+    out
+}

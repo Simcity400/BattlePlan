@@ -1,0 +1,58 @@
+/// One bit changed in the middle of every section of the columns that move every day (`script.triggers.MOVING`): whoever asks for them is refused, and
+/// the countries and parties of all other texts stay as they are. The damaged copy lies in memory alone.
+namespace parity_charts_speed
+
+/// `RECORDING hurt`: `HURT|hours|hours in which both tables are whole|refused by name|rows compared|DIFFER`.
+fn hurt(path: str) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, codec.zstd.Library } fails { Failed } {
+    let bytes = std.sys.Fs.read(path) catch { _ => fail failed("$path cannot be read") }
+    let done: Result<(u64, u64, u64, u64, u64), Failed> = provide { std.sys.MemFs } { try compared(move bytes) }
+    let (hours, whole, refused, rows, differ) = done?
+    say("HURT|$hours|$whole|$refused|$rows|$differ")?
+    if differ > 0 || whole == 0 || refused != whole { fail failed("a column that moves and can't be read takes the rest of its table with it") }
+}
+priv fn put_file(name: str, bytes: [u8]) needs { std.sys.Fs } fails { Failed } { std.sys.Fs.write(name, bytes.to_vec()) catch { _ => fail failed("$name cannot be written") } }
+priv fn column_of(table: record.tables.Table, name: str) -> u16 fails { Failed } {
+    let .Some(at) = table.columns().find_index({ column => column.name == name }) else { fail failed("${table.name()} has no column $name") }
+    at.to_u16()
+}
+priv fn compared(move bytes: Vec<u8>) -> (u64, u64, u64, u64, u64) needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    put_file("whole", bytes)?
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let whole = record.file.Recording.open("whole", mut unpacker) catch { why => fail failed(why.text()) }
+    defer whole.close()
+    let (extents, moving): (Vec<record.file.Extent>, Vec<(record.tables.Table, u16)>) = ([], [(record.tables.Table.Countries, column_of(.Countries, "manpower_residual")?), (record.tables.Table.PoliticalParties, column_of(.PoliticalParties, "popularity")?)])
+    for run in whole.runs {
+        for (table, column) in moving {
+            if run.directory.table(.Recorded(table.id())) is .Some(own) { if own.column(.Value(column)) is .Some(held) { whole.container.sections_of(held, mut extents) } }
+        }
+    }
+    let changed: Set<u64> = Set.new()
+    for extent in extents { if extent.stored > 0 && changed.insert(extent.offset) { let at = extent.offset + extent.stored.to_u64() / 2; bytes[at] = bytes[at] ^ 1 } }
+    if changed.is_empty() { fail failed("the recording has no such column") }
+    put_file("hurt", bytes)?
+    let hurt = record.file.Recording.open("hurt", mut unpacker) catch { why => fail failed(why.text()) }
+    defer hurt.close()
+    let kept = record.hour.Kept.nothing()
+    let (hours, both, refused, rows, differ): (u64, u64, u64, u64, u64) = (0, 0, 0, 0, 0)
+    for run in whole.runs {
+        let (first, last) = (run.directory.first, run.directory.through)
+        for step in 0i32..12 {
+            let at = record.file.RunHour { run: run.directory.run, hour: first + ((last - first).to_i64() * step.to_i64() / 12).to_i32() }
+            let (one, other) = (script.triggers.World.read(whole, kept, at, first), script.triggers.World.read(hurt, kept, at, first))
+            hours += 1
+            if !one.rows.is_complete(.Countries) || !one.rows.is_complete(.PoliticalParties) { continue }
+            both += 1
+            if other.rows.is_complete(.Countries) && other.rows.is_complete(.PoliticalParties) && !(other.rows.moving_state(.Countries) is .Complete) && !(other.rows.moving_state(.PoliticalParties) is .Complete) { refused += 1 }
+            rows += one.rows.countries.len() + one.rows.political_parties.len()
+            if one.rows.countries.len() != other.rows.countries.len() || one.rows.political_parties.len() != other.rows.political_parties.len() { differ += 1; continue }
+            for row in 0..one.rows.countries.len() { if (one.rows.countries[row].canonical_slot, one.rows.countries[row].tag.clone()) != (other.rows.countries[row].canonical_slot, other.rows.countries[row].tag.clone()) { differ += 1 } }
+            for row in 0..one.rows.political_parties.len() {
+                let same = one.rows.political_parties[row].clone()
+                same.popularity = other.rows.political_parties[row].popularity
+                if same != other.rows.political_parties[row] { differ += 1 }
+            }
+        }
+    }
+    (hours, both, refused, rows, differ)
+}

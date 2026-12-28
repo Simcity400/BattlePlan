@@ -1,0 +1,184 @@
+namespace campaign.navies
+
+priv fn close_all(move left: Vec<campaign.open.Campaign>) -> u64 needs { std.sys.Fs } {
+    let count = left.len()
+    for one in move left { one.close() }
+    count
+}
+
+priv fn send_campaign(move to: std.sync.Sink<campaign.open.Campaign>, path: str) -> bool needs { record.file.Reading, std.tasks.Tasks } {
+    defer to.release()
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let recording = record.file.Recording.open_runs(path, .Today, mut unpacker) catch { _ => return false }
+    let own = campaign.open.Campaign.of(move recording, mut unpacker) catch { _ => return false }
+    match move to.send(move own) {
+        .Ok(_) => true
+        .Err(.Closed { item }) | .Err(.Full { item }) => { item.close(); false }
+    }
+}
+
+test "two fleet orders share the arriving campaign and a refused order gives up its place before the next recording" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        write_made("first", nothing_odd())?
+        let loans = Loans.new<campaign.open.Campaign>()
+        let original = FleetHistory { role: 0, opening: 1, branch: 0 }
+        let failed = loans.lend(original)
+        assert !send_campaign(loans.way_in(), "missing")
+        let absent = receive(loans.take(failed.0))
+        assert absent.is_empty()
+        assert close_all(loans.give_back(failed.0, move absent)) == 0
+        let (number, asks) = loans.lend(original)
+        let way = loans.way_in()
+        let next = loans.lend(original)
+        assert asks && number != failed.0 && next == (number, false)
+        assert close_all(loans.cancel(number)) == 0
+        assert send_campaign(move way, "first")
+        let held = receive(loans.take(number))
+        assert held.len() == 1
+        assert (try held[0].prepare(needed())).is_ok()
+        assert listed(held[0], 0, FOUGHT_TO).battles == [BattleKey { combat: COMBAT, first_hour: FIRST + 1 }]
+        let retry = loans.lend(original)
+        assert retry == (number, false)
+        assert close_all(loans.give_back(number, move held)) == 0
+        // The other page opens while the last user of the previous recording is still reading.
+        let last = receive(loans.take(number))
+        // Showing another open slot sends no Release for the first one. Both can have the same opening and branch numbers.
+        let other = FleetHistory { role: 1, ..original }
+        let another = loans.lend(other)
+        let pending = loans.way_in()
+        assert another.1 && another.0 != number
+        assert close_all(loans.give_back(number, move last)) == 1
+        // A job refused before it can read must close even a hand already waiting in the channel.
+        assert send_campaign(move pending, "first")
+        assert close_all(loans.cancel(another.0)) == 1
+        let again = loans.lend(other)
+        assert again.1 && again.0 != another.0
+        let late = loans.way_in()
+        assert close_all(loans.cancel(again.0)) == 0
+        assert !send_campaign(move late, "first")
+        let before = loans.lend(other)
+        let after = loans.lend(FleetHistory { opening: 2, ..other })
+        assert before.1 && after.1 && before.0 != after.0
+        assert close_all(loans.cancel(before.0)) == 0
+        assert close_all(loans.end()) == 0
+        assert close_all(loans.cancel(after.0)) == 0
+        assert loans.all.is_empty()
+        assert close_all(loans.close()) == 0
+        std.sys.Fs.remove("first")?
+        write_made("first", Odd { has_whole: false, unread: [0, 1], ..nothing_odd() })?
+        assert list_of("first")?.recorded.battles[0].ships == [0u32, 1]
+    }
+}
+
+/// Of a recording that holds none of the game's files. Parts read of them are there and refuse.
+priv fn no_files() -> campaign.content.Files needs { campaign.content.Reading } {
+    let (stop, memory) = (content.layers.Stop.new(), content.layers.Memory.new())
+    let identity = record.identity.Identity {
+        game_version: "", exe_hash: [0; 32], exe_size: 0, vanilla_hash: [0; 32], dlc: [], mods: [], coverage_policy: 0
+        language: "english", recorder_version: "", collector_hash: [0; 32], verification: .Unchecked
+    }
+    campaign.content.Files.of_pack(.None, identity, content.layers.ResolveOptions.default(), stop, mut memory)
+}
+test "a fleet order waits for this history's names and for the parts used at sea" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C } {
+        let own = Vec.new_linear<campaign.content.Content>()
+        assert !ready(own, false, .None) && ready(own, false, .Some("withheld"))
+        let files = no_files()
+        defer files.close()
+        own.push_linear(campaign.content.Content.nothing(files))
+        assert !ready(own, true, .None)
+        let asked = missing(own[0])
+        assert asked.parts == [.Texts, .Regions, .Provinces, .ProvinceTerrain, .Terrain]
+        assert (try own[0].read_lacked(files, asked, content.layers.Stop.new())).is_ok()
+        assert !ready(own, false, .None) && ready(own, true, .None)
+        for one in move own { one.close() }
+    }
+}
+
+test "a known region still needs its province definitions before a fleet order can tell it is at sea" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-sea-provinces")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        simulator.loadout.close_sample(simulator.loadout.sample_mount(root, [
+            ("map/strategicregions/sea.txt", "strategic_region = { id = 7 name = ZZ_SEA provinces = { 1 } }")
+            ("map/default.map", content.map.MADE_MAP.clone())
+            ("map/definition.csv", content.map.MADE_DEFINITIONS.clone())
+        ])?)
+        let places = content.layers.ResolveOptions { game_dir: "$root/game", user_dir: "$root/user", cache_dir: "" }
+        let stop = content.layers.Stop.new()
+        let memory = content.layers.Memory.new()
+        let files = campaign.content.Files.installed(places, stop, mut memory)?
+        defer files.close()
+        let own = campaign.content.Content.nothing(files)
+        defer own.close()
+        let requested = missing(own)
+        requested.parts.retain({ part => part != .Provinces })
+        own.read_lacked(files, requested, stop)?
+        let provinces = missing(own)
+        assert provinces.parts == [.Provinces]
+        let .Some(before) = own.strategic_region(7)? else { assert false; return }
+        assert before.name_key is .Ok(name) && name == "ZZ_SEA" && before.sea is .Err(_)
+        assert own.surprises().parts == [.Provinces]
+        own.read_lacked(files, provinces, stop)?
+        assert own.strategic_region(7)? is .Some(after) && after.sea is .Ok(true)
+        assert own.surprises().is_empty()
+    }
+}
+
+/// A game with one sea, whose answers are made up. Every question goes to the content too, which notes the part that nobody has read for it.
+priv layer OneSea(own: view campaign.content.Content, countries: view campaign.content.Countries, telling: view campaign.content.Telling, on: view record.file.Recording, line: view record.hour.Line): facts.kit.Content {
+    fn text(key: str) -> facts.kit.Looked {
+        let _ = provide { campaign.content.Recorded(own, countries, telling, on, line, false) } { facts.kit.Content.text(key) }
+        .Text("Quarter Sea")
+    }
+    fn strategic_area(id: u32) -> Result<Option<facts.rules.Area>, str> {
+        let _ = provide { campaign.content.Recorded(own, countries, telling, on, line, false) } { facts.kit.Content.strategic_area(id) }
+        .Ok(.Some(facts.rules.Area { name_key: .Ok("ZZ_SEA"), sea: .Ok(true), naval_terrain: .None }))
+    }
+    fn province_area(province: u32) -> Result<Option<u32>, str> {
+        let _ = provide { campaign.content.Recorded(own, countries, telling, on, line, false) } { facts.kit.Content.province_area(province) }
+        .Ok(.Some(AREA.to_u32()))
+    }
+    fn province_terrain(province: u32) -> Result<Option<str>, str> {
+        let _ = provide { campaign.content.Recorded(own, countries, telling, on, line, false) } { facts.kit.Content.province_terrain(province) }
+        .Ok(.Some("ocean"))
+    }
+    fn terrain_dominance(name: str) -> Result<Option<i64>, str> {
+        let _ = provide { campaign.content.Recorded(own, countries, telling, on, line, false) } { facts.kit.Content.terrain_dominance(name) }
+        .Ok(.Some(100 * naval.setup.SCALE))
+    }
+}
+test "a list, a side and a battle ask the game for no part that nobody read for them" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C, sys.maths.C64 } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-navies")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = folder.join("one")?
+        write_made(path, nothing_odd())?
+        let mount = simulator.loadout.sample_mount(folder.join("game")?, [])?
+        defer simulator.loadout.close_sample(move mount)
+        let ships = simulator.loadout.sample_content(mount)?
+        let files = no_files()
+        defer files.close()
+        let own = campaign.content.Content.nothing(files)
+        defer own.close()
+        let needed_ = missing(own)
+        own.read_lacked(files, needed_, content.layers.Stop.new())?
+        let (countries, telling) = (campaign.content.Countries.unknown("made up"), campaign.content.Telling.new())
+        defer telling.close()
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = campaign.open.Campaign.of(record.file.Recording.open_runs(path, .Today, mut unpacker)?, mut unpacker)?
+        defer on.close()
+        provide { facts.kit.Plain(.Ok(12)) } { on.prepare(needed())? }
+        provide { OneSea(own, countries, telling, on.recording, on.lines[0]) } {
+            assert listed(on, 0, FOUGHT_TO).recorded.battles.len() == 1
+            let _ = side(on, 0, FOUGHT_TO, [1], ships)?
+            let fought = battle(on, 0, BattleKey { combat: COMBAT, first_hour: FIRST + 1 }, FOUGHT_TO, ships, Centres.unread("nobody asks"))?
+            // The last thing that a battle asks for, so it came to its end.
+            assert fought.setup.conditions.dominance == 75 * naval.setup.SCALE / 100
+        }
+        assert own.surprises().parts == []
+    }
+}

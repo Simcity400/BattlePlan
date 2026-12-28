@@ -1,0 +1,320 @@
+/// The interface's pictures and letters, one for the whole map: everybody who draws or lays out windows takes them from here.
+namespace map.gui.sprites
+
+/// What it holds of the game's files, and on the card. It grows between two pictures, by `arrive`.
+pub struct Sprites {
+    pub art: Art
+    pub fonts: MapFonts
+    /// The countries' flags in three sizes. The medium ones lie under a frame.
+    pub small_flags: Flags
+    pub medium_flags: Flags
+    pub large_flags: Flags
+    overlay: Option<Vec<u8>>
+    /// Readings that have begun and are not in here yet. Only the first count (the pictures somebody asked for) holds up a film.
+    readings: Vec<std.sync.Atomic<u32>>
+    /// How many have come, also such as brought nothing: whoever waited for a picture that no file has goes on without it then.
+    arrived: u64 = 0
+    /// Which files all of it comes from: with the visual mods, or the recording's alone.
+    sees: content.layers.Sees
+}
+
+/// What lies over every medium flag.
+priv const FLAG_OVERLAY: str = "gfx/interface/small_flag_overlay.tga"
+
+/// `layers` are the basis' own, as they are shown.
+fn ArtGiven.of(basis: map.world.Basis, layers: content.layers.Layers, shaders: view shade.Store) -> ArtGiven from { basis, layers, shaders } {
+    ArtGiven { layers, registry: basis.interface.registry, recorded: if basis.interface.recorded is .Some(own) { .Some(own) } else { .None }, decode: basis.decode, language: basis.language, map_size: [basis.provinces.width, basis.provinces.height], shaders }
+}
+
+/// Whoever draws an icon by name, and says so in his folder's `want_sprites`. The order is that in which their failures count.
+@derive(Copy, Eq, std.arena.Ordinal)
+priv enum Wanting { Names, Land, Naval, Raids, Operations, Controls }
+priv const WANTINGS: u64 = 6
+/// The sprites, fonts and pictures that the first picture may show: those of the map's windows, and what each unit's folder draws by name
+/// (one line for each, `want_sprites` of its folder). `layers` are the basis' own, as they are shown. The part of the icons is the one that the first picture waits for longest, and on one thread this
+/// was a third of it: they are asked side by side.
+priv fn wanted_at_first(basis: map.world.Basis, layers: content.layers.Layers, declared: DeclaredFonts) -> Wanted needs { content.Reading } fails { content.Failure } {
+    layers.check_stop()?
+    let jobs = [at for at in 0..WANTINGS + map.gui.files.MAP_WINDOWS.len()]
+    let found = std.tasks.par_map_dynamic(jobs, 1) { at => try wanted_at(basis, layers, at) }
+    let out = Wanted.nothing()
+    for own in move found {
+        match move own {
+            .Ok(one) => out.join(one)
+            .Err(failure) => fail failure
+        }
+    }
+    declared.want(basis.interface.registry, mut out)
+    out
+}
+/// The same for whoever compares it.
+pub fn icons_at_first(basis: map.world.Basis) -> Wanted needs { content.Reading } fails { content.Failure } { asked_at_first(basis, basis.interface.stack(basis.layers()))?.1 }
+priv fn asked_at_first(basis: map.world.Basis, layers: content.layers.Layers) -> (DeclaredFonts, Wanted) needs { content.Reading } fails { content.Failure } {
+    let declared = DeclaredFonts.of(basis.interface, layers)?
+    let wanted = wanted_at_first(basis, layers, declared)?
+    (declared, wanted)
+}
+/// The folders come first, then the windows.
+priv fn wanted_at(basis: map.world.Basis, layers: content.layers.Layers, at: u64) -> Wanted needs { content.Reading } fails { content.Failure } { if at < WANTINGS { wanted_by(basis, layers, std.arena.Ordinal.of(at))? } else { wanted_in(basis, map.gui.files.MAP_WINDOWS[at - WANTINGS]) } }
+priv fn wanted_in(basis: map.world.Basis, window: str) -> Wanted {
+    let assets = map.gui.files.Assets.new()
+    let _ = assets.add_window(basis.interface, basis.texts, window)
+    let map.gui.files.Assets { sprites, fonts, textures, .. } = move assets
+    Wanted { sprites, fonts, textures }
+}
+priv fn wanted_by(basis: map.world.Basis, layers: content.layers.Layers, who: Wanting) -> Wanted needs { content.Reading } fails { content.Failure } {
+    let out = Wanted.nothing()
+    match who {
+        .Names => map.names.want_sprites(basis, layers, mut out)?
+        .Land => map.counters.land.want_sprites(basis.interface, mut out)
+        .Naval => map.counters.naval.want_sprites(basis.interface, mut out)
+        .Raids => map.raids.want_sprites(basis, layers, mut out)?
+        .Operations => map.raids.want_operations(basis, layers, mut out)
+        .Controls => map.windows.controls.want_sprites(basis, mut out)
+    }
+    out
+}
+
+/// The font that `gfx/maparrows/maparrows.txt` names for the words beside arrows.
+fn arrow_font(layers: content.layers.Layers) -> Option<str> needs { content.Reading } fails { content.Failure } {
+    let read = try layers.read_uncovered("gfx/maparrows/maparrows.txt")
+    let .Ok(bytes) = read else { return .None }
+    let document = content.parser.parse(bytes)?
+    let out: Option<str> = .None
+    for item in document.get_all("arrowText") {
+        let .Some(entries) = item.items() else { continue }
+        for entry in entries { if entry.key is .Some(key) && key == b"font" {
+            if entry.value.scalar_str() is .Some(name) { out = .Some(name.clone()) }
+            break
+        } }
+    }
+    out
+}
+
+/// The fonts as the files name them. The one for numbers on counters is found in the interface.
+priv fn DeclaredFonts.of(interface: map.gui.files.Interface, layers: content.layers.Layers) -> DeclaredFonts needs { content.Reading } fails { content.Failure } { DeclaredFonts { counter: map.counters.land.counter_font(interface), arrow: arrow_font(layers)? } }
+
+/// With visual mods this fails unless the texts over the map can be written: then not the letters alone but the whole interface comes from the
+/// recording's own files. Without them a font that cannot be used costs its own texts, and `MapFonts.choose` says so.
+pub fn check_fonts(layers: content.layers.Layers, interface: map.gui.files.Interface, language: str, decode: content.image.Decode) needs { content.Reading } fails { content.Failure } {
+    if !layers.shows_visual_mods() { return }
+    let declared = DeclaredFonts.of(interface, layers)?
+    let wanted = Wanted.nothing()
+    declared.want(interface.registry, mut wanted)
+    let art = Art.of_fonts(layers, interface.registry, language, decode, wanted)?
+    let _ = MapFonts.choose(art, interface.registry, declared, true)?
+}
+
+pub fn Sprites.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Sprites needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } {
+    let basis = given.basis
+    let limit = map.base.page_limit(given.card)
+    // The windows, counters and flags must use the same files even if the mount changes during the load.
+    let mounted = basis.layers()
+    let files = basis.interface.stack(mounted)
+    let own = gather(given, files, limit)?
+    let Gathered { sprites, images, told, small, medium } = move own
+    errdefer sprites.release()
+    let from_ = given.begin_mark()
+    sprites.art.light(given.card, mut uploads)?
+    sprites.art.pictures.take(NewPictures.put(given.card, mut uploads, images)?, false)
+    for lines in [small.warnings.clone(), medium.warnings.clone()] { for line in lines { notes.push(line.clone()) } }
+    sprites.small_flags.arrive(move small, given.card, mut uploads, mut sprites.art)?
+    sprites.medium_flags.arrive(move medium, given.card, mut uploads, mut sprites.art)?
+    given.end_mark(from_, "icons: ${images.len()} pictures and the flags on the card")
+    for line in told { notes.push(line.clone()) }
+    sprites
+}
+
+/// All that is read of the files. Nothing of it lies on the card yet: `images` are the first pictures of its art.
+priv struct Gathered { sprites: Sprites, images: Vec<content.image.Texture>, told: Vec<str>, small: FlagDelivery, medium: FlagDelivery }
+priv fn gather(given: map.world.LoadGiven, layers: content.layers.Layers, limit: u32) -> Gathered needs { map.world.Loading } fails { content.Failure } {
+    let basis = given.basis
+    let notes: Vec<str> = []
+    let from = ArtGiven.of(basis, layers, given.shaders)
+    let begun = given.begin_mark()
+    let (art, asked) = map.world.beside({ => Art.begin_with(from, file_sprites(layers)) }, { => try asked_at_first(basis, layers) })
+    let (declared, wanted) = (move asked)?
+    given.end_mark(begun, "icons: what the first picture may show")
+    begun = given.begin_mark()
+    let read = art.read_with(from, wanted, true, { ways => if given.ahead is .Some(view_) {
+        let from_ = given.begin_mark()
+        ways.warm(given.card, view_.passes, view_.format)
+        given.end_mark(from_, "icons: their pipelines, beside their files")
+    } })?
+    given.end_mark(begun, "icons: their files")
+    let images = std.mem.replace(mut read.images, [])
+    art.take(move read)
+    let fonts = MapFonts.choose(art, basis.interface.registry, declared, layers.shows_visual_mods())?
+    // Read beside all this where somebody knew which ones: only now anybody waits for them.
+    let early: Option<Result<FlagsRead, content.Failure>> = if given.drafts is .Some(drafts) { (try drafts.flags.recv()).ok() } else { .None }
+    let flags = if move early is .Some(own) { (move own)? } else { FlagsRead.of(basis, layers, limit, [])? }
+    let FlagsRead { small: small_flags, medium: medium_flags, large: large_flags, overlay, first_small, first_medium } = move flags
+    let cell = medium_flags.cell_size()
+    if overlay is .None { notes.push("$FLAG_OVERLAY is missing or not a ${cell[0]} x ${cell[1]} Targa; medium counter flags are drawn without it.") }
+    if small_flags.len() == 0 { notes.push("No flag of the small set resolved, so unit counters carry no country flag.") }
+    for line in fonts.warnings { notes.push(line.clone()) }
+    art.tell(mut notes)
+    Gathered { sprites: Sprites { art, fonts, small_flags, medium_flags, large_flags, overlay, readings: reading_counts(), sees: layers.sees }, images, told: notes, small: first_small, medium: first_medium }
+}
+
+/// The flags of the three sizes as the files have them, with the pictures of some that the first picture shows. Nothing of it lies on the card yet.
+pub struct FlagsRead { small: Flags, medium: Flags, large: Flags, overlay: Option<Vec<u8>>, first_small: FlagDelivery, first_medium: FlagDelivery }
+/// `countries`: by country the names of its flag (`map.view.FirstHour.flags`), of which the best that there is gets read, for small counters and for those from afar. Each is a file of its own.
+fn FlagsRead.of(basis: map.world.Basis, layers: content.layers.Layers, limit: u32, countries: [Vec<str>]) -> FlagsRead needs { content.Reading } fails { content.Failure } {
+    let rules = basis.rules_for(layers)
+    let paths = FlagPaths.of(layers)
+    let small = Flags.find(paths, .Small, content.gui.flags.FlagSet.Small.cell(rules)?, limit)?
+    let medium = Flags.find(paths, .Medium, content.gui.flags.FlagSet.Medium.cell(rules)?, limit)?
+    let large = Flags.find(paths, .Normal, content.gui.flags.FlagSet.Normal.cell(rules)?, limit)?
+    let overlay = overlay_of(layers, medium.cell_size())
+    for keys in countries {
+        let _ = small.resolve(keys)
+        let _ = medium.resolve(keys)
+    }
+    let first_small = small.read(layers, { mut _ => () })
+    let first_medium = medium.read(layers, { mut pixels => if overlay is .Some(own) { lay_over(mut pixels, own) } })
+    FlagsRead { small, medium, large, overlay, first_small, first_medium }
+}
+/// Beside the other parts, from the moment on when the first hour is known: each flag is a file of its own, and read behind the first picture they came half a second to two seconds after it.
+pub fn read_flags_ahead(given: map.world.LoadGiven, countries: [Vec<str>], to: std.sync.Channel<Result<FlagsRead, content.Failure>>) needs { map.world.Loading } {
+    let basis = given.basis
+    let _ = to.send(try FlagsRead.of(basis, basis.interface.stack(basis.layers()), map.base.page_limit(given.card), countries))
+    to.close()
+}
+
+/// The files that its pictures come from, for whoever puts more among them: portraits.
+pub fn Sprites.stack(part: Sprites, layers: content.layers.Layers) -> content.layers.Layers from { layers } { content.layers.Layers { sees: part.sees, ..layers } }
+
+/// The frame that lies over every medium flag, of the same size as a flag.
+pub fn overlay_of(layers: content.layers.Layers, cell: [u32; 2]) -> Option<Vec<u8>> needs { content.Reading } {
+    if decoded_flag(layers, FLAG_OVERLAY, cell) is .Some(own) { return .Some(own.pixels.clone()) }
+    let .Some(below) = layers.without_overlays() else { return .None }
+    let .Some(own) = decoded_flag(below, FLAG_OVERLAY, cell) else { return .None }
+    layers.note_overlay_refusal("$FLAG_OVERLAY (not a ${cell[0]} x ${cell[1]} Targa)")
+    .Some(own.pixels)
+}
+/// Lays a frame over a flag. The flag's own alpha stays.
+pub fn lay_over(mut pixels: Vec<u8>, overlay: [u8]) {
+    for at in 0..std.num.min(pixels.len(), overlay.len()) / 4 {
+        let factor = overlay[at * 4 + 3].to_f32() / 255.0f32
+        for part in at * 4..at * 4 + 3 {
+            let below = pixels[part].to_i32()
+            pixels[part] = (below + ((overlay[part].to_i32() - below).to_f32() * factor).to_i32()).to_u8()
+        }
+    }
+}
+
+/// Its shaders are found out with the sprites, and `Art.read` compiles them side by side.
+pub fn Sprites.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } { [] }
+
+/// Gives back what it holds on the card.
+pub fn Sprites.release(part: Sprites) needs { wgpu.Gpu } {
+    part.art.release()
+}
+
+/// Everything that windows lay out and draw with in one hour.
+pub fn Sprites.window_art(part: Sprites, countries: Option<view CountryFlags>, window: Option<[i32; 2]>) -> WindowArt from { part, countries } {
+    WindowArt { art: part.art, flags: if countries is .Some(own) { .Some(WindowFlags { small: part.small_flags, large: part.large_flags, countries: own }) } else { .None }, physical_viewport: window }
+}
+
+/// What somebody looked for in vain, or asked for ahead, read beside the drawing.
+pub linear struct SpriteArrival { read: Delivery, small: FlagDelivery, medium: FlagDelivery, large: FlagDelivery, for_later: bool = false }
+
+/// Nobody wants it any more. Its reading stays counted, for the still map can't be reached from here: one that goes on without it has to `forget_readings`, or it waits for this for ever.
+pub fn SpriteArrival.discard(move own: SpriteArrival) needs { wgpu.Gpu } {
+    let SpriteArrival { read, small, medium, large, .. } = move own
+    read.pictures.release()
+    small.release()
+    medium.release()
+    large.release()
+}
+/// Puts what was read on the card.
+priv fn SpriteArrival.light(mut own: SpriteArrival, part: Sprites, card: wgpu.Card, mut uploads: map.base.Uploads) needs { wgpu.Gpu } fails { content.Failure, wgpu.CardFault } {
+    own.read.light(card, mut uploads)?
+    own.small.light(part.small_flags, part.art, card, mut uploads)?
+    own.medium.light(part.medium_flags, part.art, card, mut uploads)?
+    own.large.light(part.large_flags, part.art, card, mut uploads)?
+}
+
+/// Whether a sprite or a flag was looked for in vain, or a flag asked for, since the last `read_asked`: whether there is something to be read. A look in every picture.
+pub fn Sprites.is_asked(part: Sprites) -> bool { has_bits(part.art.asked) || part.small_flags.is_asked() || part.medium_flags.is_asked() || part.large_flags.is_asked() }
+/// A picture of any map waits for its marks, then for the reading that took them, until `arrive`. A closed window never takes marks.
+pub fn Sprites.is_waiting(part: Sprites) -> bool { part.is_asked() || bits_of(part.readings[0]) != 0 }
+/// Whether somebody reads some of them just now: only one may at a time.
+pub fn Sprites.is_reading(part: Sprites) -> bool { has_bits(part.readings) }
+/// What was looked for in vain and nobody has begun to read: sprites by name, flags by their size.
+pub fn Sprites.asked_names(part: Sprites) -> str {
+    let names: Vec<str> = []
+    for word in 0..part.art.asked.len() { for bit in 0u32..32 { if bits_of(part.art.asked[word]) >> bit & 1 != 0 { names.push(part.art.quoted(map.gui.files.SpriteId { at: word.to_u32() * 32 + bit })) } } }
+    if part.small_flags.is_asked() { names.push("small flags") }
+    if part.medium_flags.is_asked() { names.push("medium flags") }
+    if part.large_flags.is_asked() { names.push("large flags") }
+    std.text.join(names, ", ")
+}
+fn reading_counts() -> Vec<std.sync.Atomic<u32>> { [std.sync.Atomic.new(0u32), std.sync.Atomic.new(0u32)] }
+/// Counts a reading from its beginning. `read_asked` does it by itself.
+pub fn Sprites.begin_reading(part: Sprites, for_later: bool = false) { count_up(part.readings[if for_later { 1u64 } else { 0u64 }]) }
+fn Sprites.end_reading(part: Sprites, for_later: bool = false) { count_down(part.readings[if for_later { 1u64 } else { 0u64 }]) }
+/// Whatever was being read has arrived or was thrown away: the still map goes on to the next recording. What it lacks is looked for in vain again, and asked for. Only while no lane is at work and
+/// no answer is left: the count of one that arrives behind this is gone already.
+pub fn Sprites.forget_readings(part: Sprites) { for at in 0..part.readings.len() { count_none(part.readings[at]) } }
+priv fn count_none(cell: std.sync.Atomic<u32>) { cell.store(0u32, .Release) }
+priv fn count_up(cell: std.sync.Atomic<u32>) { let _ = cell.fetch_add(1, .AcqRel) }
+priv fn count_down(cell: std.sync.Atomic<u32>) { let _ = cell.fetch_sub(1, .AcqRel) }
+/// Whether there is something that the system did not let us read. Each `read_asked` tries it again; without another reason to call it, call it
+/// for this now and then, and not in every picture.
+pub fn Sprites.has_unread(part: Sprites) -> bool { part.art.has_unread() }
+
+/// Reads what was asked for since the last time, with `more`, and puts it on the card. It waits for files and for the card, so it runs on a
+/// thread that doesn't draw, one at a time.
+pub fn Sprites.read_asked(part: Sprites, basis: map.world.Basis, shaders: view shade.Store, card: wgpu.Card, move more: Wanted) -> SpriteArrival needs { map.world.Loading } fails { content.Failure, wgpu.CardFault } {
+    let mounted = basis.layers()
+    let from = ArtGiven.of(basis, part.stack(mounted), shaders)
+    let out = part.read_from(from, move more)?
+    errdefer { part.end_reading(out.for_later); out.discard() }
+    let uploads = map.base.Uploads.new(card)
+    out.light(part, card, mut uploads) catch {
+        fault => {
+            uploads.discard()
+            fail fault
+        }
+    }
+    uploads.close()?
+    out
+}
+fn Sprites.read_from(part: Sprites, from: ArtGiven, move more: Wanted) -> SpriteArrival needs { map.world.Loading } fails { content.Failure } {
+    part.begin_reading(more.for_later)
+    errdefer part.end_reading(more.for_later)
+    // A window that is still closed must not take a mark left by a picture that is being drawn.
+    if !more.for_later {
+        for sprite in part.art.take_asked() { let _ = more.sprites.insert(part.art.name(sprite).to_vec()) }
+        part.art.want_again(mut more)
+    }
+    let read = part.art.read(from, more, false)?
+    let overlay: view Option<Vec<u8>> = part.overlay
+    // Those of countries that an hour may show, by their names: the marks of a picture that is being drawn stay for whoever reads for it.
+    if more.for_later {
+        return SpriteArrival {
+            read, small: part.small_flags.read_at(from.layers, part.small_flags.unread_of(more.countries), { mut _ => () }), large: part.large_flags.read_at(from.layers, part.large_flags.unread_of(more.countries), { mut _ => () })
+            medium: part.medium_flags.read_at(from.layers, part.medium_flags.unread_of(more.countries), { mut pixels => if overlay is .Some(own) { lay_over(mut pixels, own) } }), for_later: true
+        }
+    }
+    SpriteArrival {
+        read, small: part.small_flags.read(from.layers, { mut _ => () }), large: part.large_flags.read(from.layers, { mut _ => () })
+        medium: part.medium_flags.read(from.layers, { mut pixels => if overlay is .Some(own) { lay_over(mut pixels, own) } })
+    }
+}
+
+/// Puts what was read among what is shown. Called between two pictures; all of it lies on the card already. `art.version` rises only when windows
+/// can show something else now, and with flags alone only theirs does.
+pub fn Sprites.arrive(mut part: Sprites, move own: SpriteArrival, mut notes: Vec<str>) {
+    part.end_reading(own.for_later)
+    part.arrived += 1
+    let SpriteArrival { read, small, medium, large, .. } = move own
+    for line in part.art.told_by(read) { notes.push(line.clone()) }
+    part.art.take(move read)
+    for lines in [small.warnings.clone(), medium.warnings.clone(), large.warnings.clone()] { for line in lines { notes.push(line.clone()) } }
+    part.small_flags.take(move small, mut part.art)
+    part.medium_flags.take(move medium, mut part.art)
+    part.large_flags.take(move large, mut part.art)
+}

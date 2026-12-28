@@ -1,0 +1,218 @@
+/// The eleven tables of the combat log's history, from the facts of an hour or from the whole log (Rust: `history_capture.rs`, `history_projection.rs`).
+///
+/// Behind the gate the facts are only put in a row, and the game is asked how many logs name each battle that they speak of. They are entered into the store once the gate is open. When something was
+/// lost, the whole log is read instead, in that same hour.
+namespace collector.combat.log
+
+struct History {
+    store: Store
+    facts: Vec<engine.land.CombatLogEventsFact>
+    /// The battles whose counts are asked for once the facts are heard, and the answers.
+    asked: Vec<u32>
+    counts: Vec<(u32, i32)>
+    /// The battles of a log that was read whole.
+    battles: Vec<(u32, engine.land.CombatLogHistoryBattle)>
+    /// Places that were given to a battle in this hour, and those that were given back.
+    given: Set<u32>
+    released: Set<u32>
+    /// The store says what the log said an hour ago.
+    is_sound: bool
+    /// Why the whole log is read in this hour, if it is.
+    whole: Option<str>
+    /// Why the hour has none of the tables.
+    failure: Option<str>
+    /// When each table was told last: the branch and the hour.
+    told: [Option<(u64, i32)>; 11]
+    status: HistoryStatus
+}
+fn History.new() -> History {
+    History {
+        store: Store.new(), facts: [], asked: [], counts: [], battles: [], given: Set.new(), released: Set.new(), is_sound: false, whole: .None, failure: .None, told: [.None; 11]
+        status: HistoryStatus { lost: 0, first_loss: .None, last_sealed_equipment_month_changed_on_whole_read: .None, rebuilt: 0, last_rebuild: .None }
+    }
+}
+
+priv const NO_STORE: str = "combat log retained-history baseline unavailable"
+priv const WAS_ASKED: str = "combat log hour or conversion continuity lost"
+priv const NO_WRITERS: str = "combat log writers not quiescent or unavailable"
+
+/// Before the hour's events. `is_whole`: what the store says isn't to be trusted.
+fn History.begins(mut history: History, is_whole: bool) {
+    history.facts.clear()
+    history.asked.clear()
+    history.counts.clear()
+    history.battles.clear()
+    history.given.clear()
+    history.released.clear()
+    history.failure = .None
+    history.whole = if is_whole { .Some(WAS_ASKED) } else if !history.is_sound { .Some(NO_STORE) } else { .None }
+    // Until the hour is told: whoever doesn't come that far leaves facts that nobody has entered.
+    history.is_sound = false
+}
+fn History.reads_all(mut history: History, why: str) { if history.whole.is_none() { history.whole = .Some(why.clone()) } }
+/// Something the game did wasn't seen.
+fn History.loses(mut history: History, why: u64) {
+    let words = LOSSES[std.num.min(why, LOSSES.len() - 1)].clone()
+    history.status.lost += 1
+    if history.status.first_loss.is_none() { history.status.first_loss = .Some(words.clone()) }
+    history.reads_all(words)
+}
+fn History.hears(mut history: History, fact: engine.land.CombatLogEventsFact) {
+    if history.whole.is_some() { return }
+    if fact.kind == engine.land.CombatLogEvents.SLOT {
+        let id = fact.item.to_u32()
+        if (history.store.count_of(id) > 0 || history.given.contains(id)) && !history.released.contains(id) { return history.reads_all("combat log slot reuse lacks a release witness") }
+        let _ = history.given.insert(id)
+        let _ = history.released.remove(id)
+        history.asked.push(id)
+    } else if fact.kind == engine.land.CombatLogEvents.RELEASE {
+        let _ = history.released.insert(fact.root.to_u32())
+        history.asked.push(fact.root.to_u32())
+    } else if fact.kind == engine.land.CombatLogEvents.COUNT { history.asked.push(fact.root.to_u32()) }
+    history.facts.push(fact)
+}
+
+/// Behind the closed gate, after the hour's events: the counts, or the whole log. `is_followed`: the hooks stand.
+fn History.reads(mut history: History, game: u64, is_followed: bool) needs { engine.memory.Game } {
+    if !is_followed {
+        history.failure = .Some(NO_WRITERS)
+        return
+    }
+    if history.whole.is_none() {
+        history.asked.sort()
+        history.asked.dedup()
+        let counts: Vec<(u32, i32)> = []
+        match (try engine.land.CombatLogEvents.settled_counts(history.asked, { id, count => counts.push((id, count.to_i32())) })) {
+            .Ok(_) => history.counts = move counts
+            .Err(refusal) => history.reads_all(refusal.why)
+        }
+    }
+    if history.whole.is_none() { return }
+    history.status.rebuilt += 1
+    history.status.last_rebuild = history.whole.clone()
+    history.facts.clear()
+    history.asked.clear()
+    history.counts.clear()
+    if (try history.read_all(game)) is .Err(refusal) { history.failure = .Some(refusal.why.clone()) }
+}
+priv fn History.read_all(mut history: History, game: u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    engine.land.CombatLogManager.visit_retained_groups(game) { country, address, ordinal, bytes =>
+        engine.land.CombatLogEvents.seed_group(address, country, ordinal, bytes, { fact =>
+            if fact.kind == engine.land.CombatLogEvents.REFERENCE { history.asked.push(fact.values[0].to_u32()) }
+            history.facts.push(fact)
+        })?
+    }?
+    history.asked.sort()
+    history.asked.dedup()
+    if history.asked.is_empty() { return }
+    let pool = engine.land.BattlePool.read()?
+    for i in 0..history.asked.len() {
+        let id = history.asked[i]
+        let .Some(battle) = pool.read_record(id.to_i32())? else { return refused("combat log seeded reference has no record")? }
+        history.counts.push((id, battle.ref_count))
+        history.battles.push((id, move battle))
+    }
+}
+
+/// Enters the hour into the store. The gate may be open again.
+priv fn History.enters(mut history: History) fails { engine.memory.Refused } {
+    if history.whole.is_some() {
+        history.store = Store.new()
+        history.store.is_filling = true
+    }
+    for i in 0..history.facts.len() {
+        let fact = history.facts[i]
+        history.store.apply(fact)?
+    }
+    let battles = std.mem.take(mut history.battles)
+    for (id, battle) in move battles { history.store.enter(id, move battle)? }
+    for i in 0..history.counts.len() {
+        let (id, count) = history.counts[i]
+        history.store.count(id, count)?
+    }
+    history.store.closes()?
+    history.store.is_filling = false
+    // A whole log is some hundred thousand facts. An hour has a few, so their room isn't kept.
+    if history.whole.is_some() { history.facts = [] }
+}
+
+/// What the eleven tables say in this hour. `equipment`, `state` and `lend_lease` come from `CombatLog`.
+struct HistoryTables {
+    groups: collector.projection.Told<record.tables.domains.economy.CombatLogGroupRow>
+    months: collector.projection.Told<record.tables.domains.economy.CombatLogMonthRow>
+    manpower: collector.projection.Told<record.tables.domains.economy.CombatLogManpowerRow>
+    templates: collector.projection.Told<record.tables.domains.economy.CombatLogTemplateRow>
+    references: collector.projection.Told<record.tables.domains.economy.CombatLogReferenceRow>
+    battles: collector.projection.Told<record.tables.domains.economy.CombatLogBattleRow>
+    enemy_equipment: collector.projection.Told<record.tables.domains.economy.CombatLogEnemyEquipmentRow>
+    battle_sides: collector.projection.Told<record.tables.domains.economy.CombatLogBattleSideRow>
+    battle_equipment: collector.projection.Told<record.tables.domains.economy.CombatLogBattleEquipmentRow>
+    battle_modifiers: collector.projection.Told<record.tables.domains.economy.CombatLogBattleModifierRow>
+    battle_countries: collector.projection.Told<record.tables.domains.economy.CombatLogBattleCountryRow>
+}
+fn History.tell(mut history: History, stretch: collector.projection.Stretch, hour: i32) -> HistoryTables {
+    if history.failure.is_none() { if (try history.enters()) is .Err(refusal) { history.failure = .Some(refusal.why.clone()) } }
+    let failure = history.failure.clone()
+    if failure is .Some(why) {
+        history.told = [.None; 11]
+        return HistoryTables {
+            groups: .Unavailable(why.clone()), months: .Unavailable(why.clone()), manpower: .Unavailable(why.clone()), templates: .Unavailable(why.clone()), references: .Unavailable(why.clone()), battles: .Unavailable(why.clone())
+            enemy_equipment: .Unavailable(why.clone()), battle_sides: .Unavailable(why.clone()), battle_equipment: .Unavailable(why.clone()), battle_modifiers: .Unavailable(why.clone()), battle_countries: .Unavailable(why.clone())
+        }
+    }
+    history.is_sound = true
+    let touches = std.mem.replace(mut history.store.touches, Vec.from_fn(HISTORY_TABLES) { _ => Vec.new<Touch>() })
+    let on = history.stand(stretch, hour, history.whole.is_some())
+    let store = history.store
+    HistoryTables {
+        groups: store.tell_rows(on[GROUPS], GROUPS, mut touches[GROUPS], { place => store.group_row(place) })
+        months: store.tell_rows(on[MONTHS], MONTHS, mut touches[MONTHS], { place => store.month_row(place) })
+        manpower: store.tell_rows(on[MANPOWER], MANPOWER, mut touches[MANPOWER], { place => store.manpower_row(place) })
+        templates: store.tell_rows(on[TEMPLATES], TEMPLATES, mut touches[TEMPLATES], { place => store.template_row(place) })
+        references: store.tell_rows(on[REFERENCES], REFERENCES, mut touches[REFERENCES], { place => store.reference_row(place) })
+        battles: store.tell_rows(on[BATTLES], BATTLES, mut touches[BATTLES], { place => store.battle_row(place) })
+        enemy_equipment: store.tell_rows(on[ENEMY], ENEMY, mut touches[ENEMY], { place => store.enemy_row(place) })
+        battle_sides: store.tell_rows(on[SIDES], SIDES, mut touches[SIDES], { place => store.side_row(place) })
+        battle_equipment: store.tell_rows(on[EQUIPMENT], EQUIPMENT, mut touches[EQUIPMENT], { place => store.equipment_row(place) })
+        battle_modifiers: store.tell_rows(on[MODIFIERS], MODIFIERS, mut touches[MODIFIERS], { place => store.modifier_row(place) })
+        battle_countries: store.tell_rows(on[COUNTRIES], COUNTRIES, mut touches[COUNTRIES], { place => store.country_row(place) })
+    }
+}
+priv const TABLES: [record.tables.Table; 11] = [
+    .CombatLogGroups, .CombatLogMonths, .CombatLogManpower, .CombatLogTemplates, .CombatLogReferences, .CombatLogBattles, .CombatLogEnemyEquipment, .CombatLogBattleSides, .CombatLogBattleEquipment, .CombatLogBattleModifiers
+    .CombatLogBattleCountries
+]
+/// The hour that each table stands on, `.None` for one that is told whole, and notes that they are told now.
+priv fn History.stand(mut history: History, stretch: collector.projection.Stretch, hour: i32, is_whole: bool) -> [Option<i32>; 11] {
+    let on: [Option<i32>; 11] = [.None; 11]
+    for table in 0u64..HISTORY_TABLES {
+        let moment = stretch.at(TABLES[table], hour)
+        if !is_whole && history.told[table] is .Some((branch, last)) && branch == moment.branch && last >= moment.unbroken_since && last < hour { on[table] = .Some(last) }
+        history.told[table] = .Some((moment.branch, hour))
+    }
+    on
+}
+
+/// `on` is the hour that the recording has: then only the touched places are told, and otherwise all of them.
+priv fn Store.tell_rows<R: record.rows.Row>(store: Store, on: Option<i32>, table: u64, mut touches: Vec<Touch>, row_at: Place -> Option<R>) -> collector.projection.Told<R> {
+    let rows: Vec<R> = []
+    let .Some(last) = on else {
+        let places: Vec<Place> = []
+        store.push_places(table, mut places)
+        rows.reserve(places.len())
+        for place in places { if row_at(place) is .Some(row) { rows.push(row) } }
+        return collector.projection.whole(.Rows(rows.len()), move rows)
+    }
+    if touches.is_empty() { return .Same { on: last } }
+    touches.sort_by { a, b => if is_before(a, b) { .Less } else { .Greater } }
+    let gone: Vec<uint.U128> = []
+    let i: u64 = 0
+    while i < touches.len() {
+        let first = touches[i]
+        while i < touches.len() && touches[i].place == first.place { i += 1 }
+        if row_at(first.place) is .Some(row) { rows.push(row) } else if first.was_there { gone.push(first.place.key(table)) }
+    }
+    if rows.is_empty() && gone.is_empty() { return .Same { on: last } }
+    record.rows.round_rows(mut rows)
+    .Changed { on: last, rows, gone, kept: [] }
+}

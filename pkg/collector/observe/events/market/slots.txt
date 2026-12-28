@@ -1,0 +1,1 @@
+thread MarketDelivery the contract that delivers on this thread just now, 0 for none

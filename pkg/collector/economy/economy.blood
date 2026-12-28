@@ -1,0 +1,33 @@
+/// What countries live on and what they do with it: fuel, supply, resources, buildings, experience and stability, their wars and the peace after them, and what their armies plan. A folder for each
+/// subject, 47 tables together (Rust: `collector-economy`, `-construction`, `-fuel-awards`, `-experience-gains`, `-stability`, `-peace`, `-war-overview`, `-plans` and `-session`).
+///
+/// **How the hour's capture uses each of them.** They all have the same five functions, and keep from hour to hour what they need:
+///
+///     let supply = collector.economy.supply.Supply.new()       // once, when the recording begins
+///     supply.read(at, mut times)                               // behind the closed gate: copies what the hour is made from
+///     let tables = supply.tell(at, stretch, mut times)         // the game goes on: makes the rows, and says what differs from the last hour
+///     supply.settled()                                         // the frame with these tables is staged
+///     supply.forget()                                          // in its place: another world, or a frame that was lost
+///
+/// - `read` and `tell` are called every hour, one after the other. A table that isn't due is told as `.NotRead` and costs a comparison.
+/// - Two subjects may be read on two threads at the same time, each with its own `TableTimes`. None asks another one of this folder.
+/// - `at.look` is the look that the capture has begun. What a reader carries over on the word of a hook, it carries from the last look that was settled.
+/// - Whoever needs events is given all events of the capture and picks its own. They are handed out again after a frame that failed, and nobody counts them twice.
+/// - `withheld` names the tables that this build of the game keeps something back from (`collector.memory.Withheld`).
+///
+/// `economy_tests.blood` has an hour with all of them as a function that is compiled.
+namespace collector.economy
+
+/// The watches of all subjects, and the room for what their hooks keep. Once, from `collector.capture.open` and before any hook is placed.
+pub fn open() needs { collector.core.Core, collector.timing.Marking, collector.slots.Native } fails { collector.core.Failure } {
+    collector.economy.buildings.open_watches()?
+    collector.economy.wars.open_watches()?
+    if !collector.economy.peace.open() || !collector.economy.fuel.open() { fail collector.core.Failure { why: "no memory for the hooks of the economy" } }
+}
+/// Once, from `collector.capture.close`, when no hook can come any more.
+pub fn close() needs { collector.timing.Marking, collector.slots.Native } {
+    collector.economy.buildings.close_watches()
+    collector.economy.wars.close_watches()
+    collector.economy.peace.close()
+    collector.economy.fuel.close()
+}

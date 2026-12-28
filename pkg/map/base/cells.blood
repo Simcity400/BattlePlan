@@ -1,0 +1,66 @@
+/// Small pictures of one size, laid out on pages.
+namespace map.base
+
+/// What every card takes, and no page is larger.
+pub const PAGE_SIDE: u32 = 8192
+
+/// The longest side of a page on this card.
+pub fn page_limit(card: wgpu.Card) -> u32 { std.num.min(card.limits.texture_side, PAGE_SIDE) }
+
+priv const SIDE_CELLS: u32 = 32
+
+@derive(Copy, Eq)
+pub struct CellPages {
+    pub cell: [u32; 2]
+    pub columns: u32
+    pub rows: u32
+}
+
+/// At most 32 by 32 cells a page, and no page longer than `limit`. `what` names the pictures in a refusal.
+pub fn CellPages.plan(cell: [u32; 2], limit: u32, what: str) -> CellPages fails { content.Failure } {
+    if cell[0] == 0 || cell[1] == 0 || cell[0] > limit || cell[1] > limit { fail content.Failure.invalid("$what: a ${cell[0]} x ${cell[1]} cell does not fit a $limit px texture") }
+    CellPages { cell, columns: std.num.min(limit / cell[0], SIDE_CELLS), rows: std.num.min(limit / cell[1], SIDE_CELLS) }
+}
+
+pub fn CellPages.cells_per_page(pages: CellPages) -> u32 { pages.columns * pages.rows }
+
+pub fn CellPages.page_size(pages: CellPages) -> [u32; 2] { [pages.columns * pages.cell[0], pages.rows * pages.cell[1]] }
+
+/// With four bytes a texel.
+pub fn CellPages.page_bytes(pages: CellPages) -> u64 {
+    let size = pages.page_size()
+    size[0].to_u64() * size[1].to_u64() * 4
+}
+
+/// The page of a cell, and its corner there.
+pub fn CellPages.locate(pages: CellPages, index: u32) -> (u32, [u32; 2]) {
+    let within = index % pages.cells_per_page()
+    (index / pages.cells_per_page(), [within % pages.columns * pages.cell[0], within / pages.columns * pages.cell[1]])
+}
+
+/// The page of a cell, and its left, top, right and bottom side there, from 0 to 1.
+pub fn CellPages.uv(pages: CellPages, index: u32) -> (u32, [f32; 4]) {
+    let (page, corner) = pages.locate(index)
+    let size = pages.page_size()
+    let (width, height) = (size[0].to_f32(), size[1].to_f32())
+    (page, [corner[0].to_f32() / width, corner[1].to_f32() / height, (corner[0] + pages.cell[0]).to_f32() / width, (corner[1] + pages.cell[1]).to_f32() / height])
+}
+
+/// The cell that `uv` gave these sides for.
+pub fn CellPages.cell_at(pages: CellPages, page: u32, uv: [f32; 4]) -> Option<u32> {
+    let size = pages.page_size()
+    let column = (uv[0] * size[0].to_f32() / pages.cell[0].to_f32()).round().to_u32()
+    let row = (uv[1] * size[1].to_f32() / pages.cell[1].to_f32()).round().to_u32()
+    if column >= pages.columns || row >= pages.rows { return .None }
+    .Some(page.saturating_mul(pages.cells_per_page()).saturating_add(row * pages.columns + column))
+}
+
+/// Copies one cell's texels into a page.
+pub fn CellPages.blit(pages: CellPages, mut page: [u8], at: [u32; 2], pixels: [u8]) {
+    let width = pages.page_size()[0].to_u64()
+    let row_bytes = pages.cell[0].to_u64() * 4
+    for row in 0..pages.cell[1].to_u64() {
+        let to = ((at[1].to_u64() + row) * width + at[0].to_u64()) * 4
+        sys.bytes.copy(mut page[to..to + row_bytes], pixels[row * row_bytes..(row + 1) * row_bytes])
+    }
+}

@@ -1,0 +1,85 @@
+namespace content.layers
+
+test "repeated autonomy, sharing, raid and category containers give their entries' names" {
+    for (path, text) in [
+        ("common/autonomous_states", "autonomy_state={id=a} autonomy_state={id=b}")
+        ("common/technology_sharing", "technology_sharing_group={id=a} technology_sharing_group={id=b}")
+        ("common/raids", "types={a={} b={}}")
+        ("common/state_category", "state_categories={a={} b={}}")
+        ("common/unit_tags", "sub_unit_categories={a b}")
+        ("common/technology_tags", "technology_categories={a b}")
+    ] { assert script_definitions("$path/a.txt", text).keys == ["a", "b"] }
+}
+
+test "a kept reader of today's numbers cannot decide a past campaign's rule" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-rule-source")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let path = "$root/steamapps/workshop/content/394360/111/common/defines/test.lua"
+        put(path, "NDefines = { Group = { amount = 1 } }")?
+        let old = remembered_in(root)?
+        put(path, "NDefines = { Group = { amount = 2 } }")?
+        let now = recorded_in(root)?
+        for earlier in [false, false, true] {
+            let (identity, packed) = if earlier { old.clone() } else { now.clone() }
+            let mount = mounted_again(root, identity, packed)?
+            defer { let _ = mount.close() }
+            mount.keep_in("$root/kept", "app")
+            let layers = mount.layers()
+            let rules = layers.followed("rules", { stack => try content.defines.read(stack) })?
+            let answer = layers.kept_after("derived", "1", ["rules"], { _ =>
+                .Ok(if (try rules.int32("Group", "amount")).is_ok() { "available" } else { "withheld" })
+            })?
+            assert answer == (if earlier { "withheld" } else { "available" })
+            assert mount.keep_made().is_empty()
+        }
+    }
+}
+
+/// Each changed definition has a neighbour in its file. Two characters trade places and a decision changes its category.
+test "a patch withholds only the changed definitions in their files" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-definitions")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let base = "$root/steamapps/workshop/content/394360/111"
+        let cases = [
+            ("common/characters", "characters={a={name=\"First #1\"} b={name=\"Second\"}}", "characters = { b = { name=\"Second\" } a={name=\"First #2\"} }")
+            ("common/ideas", "ideas={country={a={cost=2} b={cost=1}}}", "ideas = { country = { a={cost=3} b={cost=1} } }")
+            ("common/decisions", "one={a={cost=2} b={cost=1}}", "two={a={cost=2}} one={b={cost=1}}")
+            ("common/national_focus", "focus_tree={focus={id=a cost=1} focus={id=b cost=2}}", "focus_tree={focus={id=a cost=2} focus={id=b cost=2}}")
+            ("events", "country_event={id=a hidden=no} country_event={id=b hidden=no}", "country_event={id=a hidden=yes} country_event={id=b hidden=no}")
+            ("common/modifiers", "a={speed=2} b={speed=1}", "a={speed=3} b = {speed = 1}")
+            ("common/scripted_triggers", "a={value>2} b={value<3}", "a={value<2} b={value < 3}")
+            ("common/terrain", "categories={a={combat_width=8} b={combat_width=7}}", "categories={a={combat_width=6} b={combat_width=7}}")
+            ("common/buildings", "buildings={a={cost=2} b={cost=1}}", "buildings={a={cost=3} b={cost=1}}")
+            ("common/units/equipment", "equipments={a={armor_value=2} b={armor_value=1}}", "equipments={a={armor_value=3} b={armor_value=1}}")
+        ]
+        for (path, before, _) in cases { put("$base/$path/patch.txt", before)? }
+        let rules = "$base/common/defines/test.lua"
+        put(rules, "NDefines={NOne={A=1,B={2,3},Gone=2},NTwo={A=1}}; NDefines.NOne.C=NDefines.NOne.A+1")?
+        let (identity, packed) = remembered_in(root)?
+        put(rules, "NDefines={NOne={A=2,B={2,3},New=4},NTwo={A=1}}; NDefines.NOne.C=NDefines.NOne.A+1")?
+        for (path, _, after) in cases { put("$base/$path/patch.txt", "# update\n$after\n")? }
+        let mount = mounted_again(root, identity, packed)?
+        let doubts = mount.layers().name_doubts()
+        let found = try content.defines.read(mount.layers())
+        let _ = mount.close()
+        let defines = (move found)?
+        for name in ["A", "C", "New", "Gone"] {
+            assert (try defines.int32("NOne", name)) is .Err(why) && why.why.contains("is withheld")
+        }
+        assert defines.numbers("NOne", "B")? == [2.0, 3.0] && defines.int32("NTwo", "A")? == 1
+        for (path, _, _) in cases {
+            let catalogue = doubts.catalogue([path.clone()])
+            if !((try catalogue.key("a")) is .Err(why) && why.why.contains("patch.txt")) { std.r#test.fail_msg("$path did not withhold a") }
+            if !(try catalogue.key("b")).is_ok() { std.r#test.fail_msg("$path withheld b") }
+        }
+        assert doubts.withheld_count() == .Some(10)
+        assert defines.withheld_count() == 4
+        assert doubts.moved(["common/characters"]) is .Some(_) && doubts.moved(["common/ideas"]) is .None
+    }
+}

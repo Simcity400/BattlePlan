@@ -1,0 +1,992 @@
+/// Two recordings of ONE running game that share an hour: `ending` was recording before it and ends with it, `starting` begins with it.
+///
+/// `starting` has just read everything anew, so it holds what stood in the game. Where `ending` has something else there has to be a reason:
+///   - a table that is read once a day, or a country at a time, is as old as its last turn;
+///   - a table that tells of the time since its recording began has begun again, and today's app leaves some values out for its first hour;
+///   - the game ran commands between the two captures. Its effects can include a recount for a subject or new inputs for a route (first_look.blood);
+///   - today's app is known to be wrong there. That is no excuse for ours: the same difference behind a recording of ours is a fault.
+/// A difference that the recordings cannot settle stays OPEN. Only contradictions fail the comparison.
+namespace parity_z4
+
+/// Print `span SESSION FIRST THROUGH` for each run in a recording (used by whole_game.py shared).
+priv fn recording_span(path: str) needs { record.file.Reading, std.tasks.Tasks, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let recording = record.file.Recording.open(path, mut unpacker) catch { refused => fail Problem { why: refused.text() } }
+    defer recording.close()
+    for run in recording.runs {
+        let branch = recording.records.branch_of(run.directory.run)
+        let .Some(place) = recording.records.branches.find_index({ one => branch is .Some(known) && known == one.branch }) else {
+            fail Problem { why: "no session holds run ${run.directory.run}" }
+        }
+        let session = recording.records.branches[place].session
+        std.sys.Stdio.write_out("span $session ${run.directory.first} ${run.directory.through}\n")?
+    }
+}
+
+/// The hours that a recording says it lacks, by the game and the branch that they belong to, and why. One that knows nothing else has no run.
+priv fn recording_gaps(path: str) needs { record.file.Reading, std.tasks.Tasks, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let container = record.file.Container.open(path, .Today) catch { refused => fail Problem { why: refused.text() } }
+    defer container.close()
+    let records = container.records(mut unpacker) catch { refused => fail Problem { why: refused.text() } }
+    for gap in records.gaps {
+        let .Some(place) = records.branches.find_index({ one => one.branch == gap.branch }) else { fail Problem { why: "no session holds branch ${gap.branch}" } }
+        std.sys.Stdio.write_out("gap ${records.branches[place].session} ${gap.branch} ${gap.first} ${gap.last} ${gap.reason}\n")?
+    }
+    std.sys.Stdio.write_out("gaps ${records.gaps.len()}\n")?
+}
+
+priv fn parse_kind(text: str) -> bool fails { Problem } {
+    match text {
+        "ours" => false
+        "today" => true
+        _ => fail Problem { why: "kind must be 'ours' or 'today', got '$text'" }
+    }
+}
+
+priv fn read_hour_opt(path: str, hour: i32, tables: [record.tables.Table]) -> Vec<Option<record.hour.TableRows>> needs { record.file.Reading, std.tasks.Tasks } {
+    let out: Vec<Option<record.hour.TableRows>> = [.None for _ in tables]
+    if (try read_hour(path, hour, tables)) is .Ok(found) {
+        out = [if one is .Ok(rows) { .Some(rows.clone()) } else { .None } for one in found]
+    }
+    out
+}
+
+/// What is known of the two before any table is judged.
+priv struct SharedContext {
+    hour: i32
+    /// The hour of the day.
+    slot: u32
+    ending_is_today: bool
+    starting_is_today: bool
+    starts: (Start, Start)
+    /// The game's own counters have moved between the two captures, so commands ran.
+    has_commands: bool
+    /// `SliceReads` of ending: when it has read the part of a table that belongs to a country or state, by both numbers.
+    slices: Map<u64, i32>
+    /// Countries that control a state.
+    controllers: Set<u32>
+    /// Countries of which starting has rows in `CombatLogEquipment`.
+    loggers: Set<u32>
+    /// An army present an hour earlier that neither side still lists.
+    retired_groups: Set<u64> = Set.new()
+    /// The owner of each wing.
+    wing_owners: Map<u64, u32>
+    /// `DoctrineCountries.expiry_events` by country, ending and starting.
+    expiry: Map<u32, (u64, u64)>
+    /// Why the temperatures of the hour aren't the same in both, worked out from what each has kept. `.None`: they are.
+    other_warmth: Option<str>
+    /// `FactionAccounts`, ending and starting.
+    accounts: (Vec<record.tables.domains.wars.FactionAccountRow>, Vec<record.tables.domains.wars.FactionAccountRow>)
+    /// What was ordered behind ending's last look, or why nobody knows. Today's app never says it.
+    ordered: Result<Ordered, str>
+    owners: Owners
+    changed: Boundary = Boundary {}
+}
+
+/// The clock cannot attribute a change to a country or a kind of command.
+/// A fresh read that persists is useful context, but it cannot vouch for the old one.
+priv fn between_captures(table: record.tables.Table, column: str, countries: [u32], ctx: SharedContext, next: Option<record.hour.TableRows>, stands: bool) -> Verdict {
+    if table == .Campaign || (table == .Clock && column != "speed" && column != "paused") {
+        return .Wrong(", a command cannot change the game clock or campaign identity")
+    }
+    if ctx.ending_is_today {
+        if next is .None { return .Open("Rust has no intervening command list or later sample") }
+        return .Open(if stands { "Rust has no command list and the fresh value stands" } else { "Rust has no command list and the next hour differs again" })
+    }
+    match ctx.ordered {
+        .Ok(ordered) => command_for(ordered, ctx.owners, countries, table, column) ?? .Wrong(NOT_ORDERED)
+        .Err(why) => .Open(why.clone())
+    }
+}
+
+priv const NOT_ORDERED: str = ", and behind ending's look the game carried out no command that could have done it"
+
+/// The numbers that the game only counts up.
+priv fn is_counter(path: str) -> bool { path.starts_with("Clock.") && (path.ends_with("_index") || path.ends_with("_id") || path.ends_with("_count") || path == "Clock.unit") }
+
+priv fn same_in(table: record.hour.TableRows, row: u64, other: Option<record.hour.TableRows>, key: record.file.Key, col: u64) -> bool {
+    let .Some(rows) = other else { return false }
+    let .Some(at) = rows.row_of(key) else { return false }
+    table.columns[col].same_cell(row, rows.columns[col], at)
+}
+
+priv fn row_in(other: Option<record.hour.TableRows>, key: record.file.Key) -> bool {
+    let .Some(rows) = other else { return false }
+    rows.row_of(key).is_some()
+}
+
+/// Whether the game's counters have moved. The two sample hours are ours.
+priv fn has_run_commands(a: record.hour.TableRows, b: record.hour.TableRows) -> bool {
+    let cols = record.tables.Table.Clock.columns()
+    for place in a.rows {
+        let ha = place.to_u64()
+        let .Some(hb) = b.row_of(a.keys[ha]) else { return true }
+        for i in 0..cols.len() {
+            let is_ours = cols[i].name == "production_sample" || cols[i].name == "construction_sample"
+            if !is_ours && !a.columns[i].same_cell(ha, b.columns[i], hb) { return true }
+        }
+    }
+    false
+}
+
+priv fn hex_bytes(bytes: [u8]) -> str {
+    let out = ""
+    for byte in bytes { out.push(std.text.fmt_hex_u64(byte.to_u64(), 2)) }
+    out
+}
+
+/// Resolve both files completely before comparing. A missing reference is a
+/// contradiction even when some other value changed between observations.
+priv fn script_values(names: record.hour.TableRows, values: record.hour.TableRows, side: str) -> Map<str, i64> fails { record.Invalid } {
+    let cells = record.rows.Cells.new()
+    let variables: Map<str, i64> = Map.new()
+    for place in values.rows {
+        let row: record.tables.domains.politics.ScriptVariableValueRow = values.typed(place.to_u64(), mut cells)?
+        let key = record.file.Key { high: 0, low: row.var_id.to_u64() }
+        let .Some(at) = names.row_of(key) else { fail record.Invalid { why: "$side var_id ${row.var_id} missing from ScriptVariableNames" } }
+        let name: record.tables.domains.politics.ScriptVariableNameRow = names.typed(at, mut cells)?
+        let id = "${row.scope_kind}:${row.scope_id}:${hex_bytes(name.name)}"
+        if variables.contains(id) { fail record.Invalid { why: "$side duplicates script variable $id" } }
+        let _ = variables.insert(id, row.value_raw)
+    }
+    variables
+}
+
+priv fn check_script_variables(a_names: record.hour.TableRows, b_names: record.hour.TableRows, a_vals: record.hour.TableRows, b_vals: record.hour.TableRows) -> Verdict fails { record.Invalid } {
+    let before = script_values(a_names, a_vals, "ending")?
+    let after = script_values(b_names, b_vals, "starting")?
+    for key in before.keys_view() {
+        if before.lookup(key) != after.lookup(key) { return .Open("need the intervening script or event choice for variable $key") }
+    }
+    if before.len() != after.len() { return .Open("need the event that added script variables") }
+    .Right("the same values by scope and variable name")
+}
+
+/// `AirRegionalMissions.active_order` says in which order the game goes through a country's missions, as numbers that each recorder gives out itself. The order has to be the same, not the numbers. Today's has none in its first hour, so its next one counts.
+priv fn judged_order(a: record.hour.TableRows, b: record.hour.TableRows, next: Option<record.hour.TableRows>, ctx: SharedContext) -> Verdict {
+    let order: u64 = 1
+    let pairs: Vec<(u32, i64, i64)> = []
+    for place in a.rows {
+        let ha = place.to_u64()
+        let key = a.keys[ha]
+        let .Some(hb) = b.row_of(key) else { continue }
+        let there: Option<i64> = if b.columns[order].state(hb) == .Value { .Some(b.columns[order].numbers[hb]) } else { .None }
+        if there.is_none() && ctx.starting_is_today {
+            let .Some(later) = next else { return .Open(NO_LATER_HOUR) }
+            let .Some(hn) = later.row_of(key) else { continue }
+            if later.columns[order].state(hn) == .Value { there = .Some(later.columns[order].numbers[hn]) }
+        }
+        let .Some(number) = there else { return .Wrong(", ${told_key(key)} has no place in the order in starting") }
+        if a.columns[order].state(ha) != .Value { return .Wrong(", ${told_key(key)} has no place in the order in ending") }
+        let .Some(owner) = ctx.wing_owners.lookup(key.low) else { return .Wrong(", ${told_key(key)} is no wing") }
+        // Changing region removes a wing from the list and registers it anew. Its
+        // own position is checked against the order below. All other pairs must still agree.
+        if !ctx.owners.reassigned.contains(key.low) { pairs.push((owner, a.columns[order].numbers[ha], number)) }
+    }
+    for i in 0..pairs.len() {
+        for j in i + 1..pairs.len() {
+            let (owner, here, there) = pairs[i]
+            let (other, here_2, there_2) = pairs[j]
+            if owner == other && (here < here_2) != (there < there_2) { return .Wrong(", another order: $here and $here_2 in ending, $there and $there_2 in starting") }
+        }
+    }
+    .Right("numbers of the recorder's own: the missions of each country come in the same order")
+}
+
+/// `WeatherProvinces`: a row holds a province as the pass began, and province 0 what has moved it since. The snow is drawn anew every few seconds, also in a paused game.
+priv fn judge_weather_provinces(a: record.hour.TableRows, b: record.hour.TableRows, ctx: SharedContext) -> Judged fails { record.Invalid } {
+    let found: [Vec<Apart>; 3] = [[], [], []]
+    let cells = record.rows.Cells.new()
+    let cols = record.tables.Table.WeatherProvinces.columns()
+    if ctx.other_warmth is .Some(why) { add(mut found, "the temperatures", .Wrong(", $why"), "worked out from both") }
+    for place in a.rows {
+        let ha = place.to_u64()
+        let key = a.keys[ha]
+        let .Some(hb) = b.row_of(key) else {
+            add(mut found, "a row only in ending", .Wrong(""), told_key(key))
+            continue
+        }
+        for i in 0..cols.len() {
+            if a.columns[i].same_cell(ha, b.columns[i], hb) { continue }
+            let name = cols[i].name
+            let verdict: Verdict = match name {
+                "temperature_pass" => ruled(ctx.other_warmth.is_none() && key == record.file.Key { high: 0, low: 0 }, "a pass that began in another hour: the temperatures worked out from both are the same")
+                "temperature.temperature" | "temperature.drift" => ruled(ctx.other_warmth.is_none(), "as the pass began: the temperatures worked out from both are the same")
+                "temperature.staged" => ruled(key == record.file.Key { high: 0, low: 0 }, "the staged temperature of province 0, which the game never writes")
+                "display" => {
+                    let ra: record.tables.domains.weather.WeatherProvinceRow = a.typed(ha, mut cells)?
+                    let rb: record.tables.domains.weather.WeatherProvinceRow = b.typed(hb, mut cells)?
+                    ruled(is_same_display(ra.display, rb.display, ctx.starts), "the snow was drawn again since: size, pace and edges are the same")
+                }
+                _ => .Wrong("")
+            }
+            add(mut found, name, verdict, "${told_key(key)}: ending ${told_cell(a.columns[i], ha, b.columns[i], hb)}, starting ${told_cell(b.columns[i], hb, a.columns[i], ha)}")
+        }
+    }
+    for place in b.rows {
+        let key = b.keys[place.to_u64()]
+        if a.row_of(key).is_none() { add(mut found, "a row only in starting", .Wrong(""), told_key(key)) }
+    }
+    finish_judged(found)
+}
+
+/// Progress.take_line preserves a local ordinal for the logical slot, even when its contents change.
+/// Match the game's slot before comparing values. Only a and b are carried between numeric samples.
+priv fn observer_slot(row: record.tables.domains.economy.CombatLogObserverRow) -> str {
+    "${row.combat}:${row.attacker}:${row.kind}:${row.item}:${row.index}"
+}
+priv fn observer_change(row: record.tables.domains.economy.CombatLogObserverRow, ctx: SharedContext) -> Verdict {
+    let kind = record.tables.domains.economy.CombatLogObserverKind.of(row.kind)
+    if !row.attacker && (kind is .Some(.Activity) | .Some(.ActivityEquipment)) && ctx.owners.departures.contains(row.combat) {
+        return affected(ctx, row.combat, "observer equipment or activity")
+    }
+    .Wrong(", the observer has changed outside a witnessed departure")
+}
+priv fn judge_combat_log_observers(a: record.hour.TableRows, b: record.hour.TableRows, prev: Option<record.hour.TableRows>, ctx: SharedContext) -> Judged fails { record.Invalid } {
+    let found: [Vec<Apart>; 3] = [[], [], []]
+    let cells = record.rows.Cells.new()
+    let slots: Map<str, u64> = Map.new()
+    for place in b.rows {
+        let row: record.tables.domains.economy.CombatLogObserverRow = b.typed(place.to_u64(), mut cells)?
+        let slot = observer_slot(row)
+        if slots.contains(slot) { add(mut found, "duplicate observer", .Wrong(""), slot.clone()) }
+        let _ = slots.insert(move slot, place.to_u64())
+    }
+    for place in a.rows {
+        let ha = place.to_u64()
+        let old: record.tables.domains.economy.CombatLogObserverRow = a.typed(ha, mut cells)?
+        let slot = observer_slot(old)
+        let .Some(hb) = slots.remove(slot) else {
+            let verdict: Verdict = if ctx.changed.battles.contains(old.combat) {
+                .Open("need the last observer sample before this battle closed")
+            } else { observer_change(old, ctx) }
+            add(mut found, "only in ending", verdict, slot)
+            continue
+        }
+        let fresh: record.tables.domains.economy.CombatLogObserverRow = b.typed(hb, mut cells)?
+        if old.ordinal != fresh.ordinal { add(mut found, "ordinal", .Right("same logical slot"), slot.clone()) }
+        let aligned = record.tables.domains.economy.CombatLogObserverRow { ordinal: fresh.ordinal, a: fresh.a, b: fresh.b, ..old }
+        if aligned != fresh {
+            add(mut found, "observer contents", observer_change(old, ctx), slot)
+            continue
+        }
+        if old.a == fresh.a && old.b == fresh.b { continue }
+        let carried = false
+        if ctx.slot != record.tables.COMBAT_LOG_NUMERIC_HOUR && prev is .Some(before) && before.row_of(a.keys[ha]) is .Some(at) {
+            let prior: record.tables.domains.economy.CombatLogObserverRow = before.typed(at, mut cells)?
+            carried = observer_slot(prior) == slot && prior.identity == old.identity && prior.identity_2 == old.identity_2 && prior.identity_3 == old.identity_3
+                && prior.a == old.a && prior.b == old.b
+        }
+        let numeric = ruled(carried, "same observer and counters as the previous hour, between daily samples")
+        if old.a != fresh.a { add(mut found, "a", numeric.clone(), slot.clone()) }
+        if old.b != fresh.b { add(mut found, "b", numeric, slot) }
+    }
+    for place in b.rows {
+        let row: record.tables.domains.economy.CombatLogObserverRow = b.typed(place.to_u64(), mut cells)?
+        let slot = observer_slot(row)
+        if slots.contains(slot) { add(mut found, "only in starting", observer_change(row, ctx), slot) }
+    }
+    finish_judged(found)
+}
+
+/// Tables that begin again with each recording.
+priv fn begins_again(table: record.tables.Table) -> bool {
+    table is .PoliticsCaptureCoverage | .LandEventCoverage | .EventFeedHistory | .MapEvents | .EquipmentDestruction | .CountryExperienceGains | .NewDivisionEquipment | .VariantBonusSnapshots
+        | .ConstructionLineOutput | .ProductionLineOutput | .RocketProductionOutput | .FuelAwardRecipients
+}
+
+priv const LAST_TURN: str = "ending has read it at its last turn, starting now"
+
+/// Every cell and row of one table.
+priv fn judge_shared_table(table: record.tables.Table, a: record.hour.TableRows, b: record.hour.TableRows, prev: Option<record.hour.TableRows>, next: Option<record.hour.TableRows>, ctx: SharedContext) -> Judged fails { record.Invalid } {
+    match table {
+        .IntelNetworkAuxiliaries => return judge_auxiliaries(a, b)?
+        .WeatherProvinces => return judge_weather_provinces(a, b, ctx)?
+        .CombatLogObservers => return judge_combat_log_observers(a, b, prev, ctx)?
+        .BattleSounds if !ctx.changed.provinces.is_empty() => return judge_sounds(a, b, ctx.changed)?
+        .FactionAccounts => return judge_accounts(a, b, ctx)?
+        .FactionProjection => return judge_projections(a, b, ctx)?
+        .PropagandaEfforts => return judge_efforts(a, b)?
+        _ => {}
+    }
+    let cols = table.columns()
+    let found: [Vec<Apart>; 3] = [[], [], []]
+    let cells = record.rows.Cells.new()
+    let order: Option<Verdict> = if table == .AirRegionalMissions { .Some(judged_order(a, b, next, ctx)) } else { .None }
+    for place in a.rows {
+        let ha = place.to_u64()
+        let key = a.keys[ha]
+        // Today's leaves designs out in its first hour.
+        if table == .DivisionPanelSources && ctx.starting_is_today && lacks_design(b, key)? {
+            if !lacks_design(a, key)? {
+                add(mut found, "what a design gives", judged_design(ha, key, a, next), told_key(key))
+            } else if next is .Some(later) && later.row_of(key).is_some() && !lacks_design(later, key)? {
+                add(mut found, "what a design gives", .Wrong(", starting's next hour has a design that ending lacked"), told_key(key))
+            }
+            continue
+        }
+        let .Some(hb) = b.row_of(key) else {
+            add(mut found, "a row only in ending", judged_gone(table, a, ha, b, prev, next, ctx, mut cells)?, told_key(key))
+            continue
+        }
+        for i in 0..cols.len() {
+            let path = "${table.name()}.${cols[i].name}"
+            if a.columns[i].same_cell(ha, b.columns[i], hb) {
+                // Ours may not leave out what today's only leaves out because it has just begun.
+                if !ctx.ending_is_today && ctx.starting_is_today && is_first_hour_unvouched(path) && a.columns[i].state(ha) == .Missing && next is .Some(later) && later.row_of(key) is .Some(hn) && later.columns[i].state(hn) != .Missing {
+                    add(mut found, cols[i].name, .Wrong(", in starting's next hour ${told_cell(later.columns[i], hn, a.columns[i], ha)}"), "${told_key(key)}: ending none, starting none")
+                }
+                continue
+            }
+            let verdict = if path == "AirRegionalMissions.active_order" && order is .Some(whole) && !ctx.owners.reassigned.contains(key.low) {
+                whole
+            } else { judged_shared_cell(table, path, SharedCell { key, column: i, ha, hb }, a, b, prev, next, ctx, mut cells)? }
+            add(mut found, cols[i].name, verdict, "${told_key(key)}: ending ${told_cell(a.columns[i], ha, b.columns[i], hb)}, starting ${told_cell(b.columns[i], hb, a.columns[i], ha)}")
+        }
+    }
+    for place in b.rows {
+        let key = b.keys[place.to_u64()]
+        if a.row_of(key).is_some() { continue }
+        let verdict: Verdict = if new_battle_log(ctx.changed, table, b, place.to_u64(), ctx.hour, mut cells)? {
+            .Open("need this group's last losses when its battle closed")
+        } else if table == .ScriptFlags && key.high == 1 && event_for(ctx, (key.low >> 32).to_u32()) {
+            let row: record.tables.domains.politics.ScriptFlagRow = b.typed(place.to_u64(), mut cells)?
+            if row.set_hour == ctx.hour { .Open("need the effect of this country's event choice on the new flag") } else { .Wrong(", flag predates this choice") }
+        } else if table == .DivisionPanelSources && ctx.starting_is_today && lacks_design(b, key)? {
+            .Right(LEFT_OUT)
+        } else if table == .DivisionPanelSources && key.high >> 32 == 4 && key.low.to_u32() == 0
+            && ctx.changed.route_states.contains((key.high.to_u32(), (key.low >> 32).to_u32())) {
+            let row: record.tables.domains.land.DivisionPanelSourceRow = b.typed(place.to_u64(), mut cells)?
+            let keys: Vec<u32> = [game.values.modifier_keys.ATTRITION, game.values.modifier_keys.ATTRITION_FOR_CONTROLLER, game.values.modifier_keys.ENEMY_ATTRITION]
+            let complete = row.node is .Some(node) && row.reason.is_empty() && node.name.is_empty() && node.children == 0
+                && [value.key for value in node.values] == keys
+            ruled(complete, "the new first step asks for this state's modifiers, unchanged at the next hour")
+        } else if table == .RiverRelations && ctx.changed.route_rivers.contains(((key.low >> 32).to_u32(), key.low.to_u32())) {
+            let row: record.tables.domains.world.RiverRelationRow = b.typed(place.to_u64(), mut cells)?
+            ruled(row.entry == .Some(.None), "the new route asks for the destination controller's river modifier, absent again at the next hour")
+        } else if table == .NavalBattles {
+            .Wrong(", battle absent from ending")
+        } else if table == .EquipmentDestruction {
+            ruled(key == record.file.Key { high: 0, low: 0 }, "the row that says from when on starting counts")
+        } else if table == .SliceReads {
+            ruled(!record.tables.slice_active((key.low & 0xffff_ffff).to_u32(), ctx.hour, false) && row_in(next, key), FIRST_ROWS)
+        } else if waits_for_turn(table, ctx) && !row_in(prev, key) {
+            if has_first_rows(table, key, ctx) && row_in(next, key) { .Right(FIRST_ROWS) } else {
+                let countries = owners_in(table, cols, b, place.to_u64(), ctx.owners)
+                or_ordered(since_turn(table, key, ctx, row_in(next, key)), table, "added", countries, ctx)
+            }
+        } else {
+            between_captures(table, "added", owners_in(table, cols, b, place.to_u64(), ctx.owners), ctx, next, row_in(next, key))
+        }
+        add(mut found, "a row only in starting", verdict, told_key(key))
+    }
+    if table == .DivisionPanelSources && ctx.starting_is_today && next is .Some(later) {
+        for place in later.rows {
+            let key = later.keys[place.to_u64()]
+            if lacks_design(b, key)? && !lacks_design(a, key)? && a.row_of(key).is_none() { add(mut found, "a row that only starting's next hour has", .Wrong(""), told_key(key)) }
+        }
+    }
+    finish_judged(found)
+}
+
+/// Whether `ending` hasn't read all of the table in this hour.
+priv fn waits_for_turn(table: record.tables.Table, ctx: SharedContext) -> bool {
+    match table.cadence() {
+        .Daily(slot) => ctx.slot != slot
+        .Sliced => true
+        _ => false
+    }
+}
+
+/// Something that `ending` has had since before this hour, of a table that waits for its turn. A country's part comes once a day, and longer only when the hooks vouch that nothing has changed: then nothing may differ.
+priv fn since_turn(table: record.tables.Table, key: record.file.Key, ctx: SharedContext, stands: bool) -> Verdict {
+    if table.cadence() != .Sliced { return .Right(LAST_TURN) }
+    let .Some(owner) = owner_of(table, key) else { return .Wrong(", and nobody has said whose rows these are (owner_of)") }
+    let .Some(read) = ctx.slices.lookup(slice_key(table, owner)) else { return .Wrong(", and ending doesn't say when it read $owner") }
+    let age = ctx.hour - read
+    if age <= 0 { return .Wrong(", ending says it read $owner at $read, the comparison is at ${ctx.hour}") }
+    if age < record.tables.STAGGER_PERIOD { return .Right(LAST_TURN) }
+    if ctx.ending_is_today && stands { return .Open("Rust vouched for this slice but has no intervening command list") }
+    .Wrong(", though the hooks have vouched for it for $age hours")
+}
+/// What the hooks vouch for may change behind the last look as well.
+priv fn or_ordered(move verdict: Verdict, table: record.tables.Table, column: str, countries: [u32], ctx: SharedContext) -> Verdict {
+    if verdict is .Wrong(_) {
+        if ctx.ending_is_today { return .Open("Rust has no intervening command list for the stamped slice") }
+        if ctx.ordered is .Err(why) { return .Open(why.clone()) }
+        if ctx.ordered is .Ok(ordered) && command_for(ordered, ctx.owners, countries, table, column) is .Some(answer) { return answer }
+    }
+    verdict
+}
+priv const FIRST_ROWS: str = "a country that has got its first rows, which ending reads at its next turn"
+/// Ending has never read anything of the country, and it isn't its turn now.
+priv fn has_first_rows(table: record.tables.Table, key: record.file.Key, ctx: SharedContext) -> bool {
+    if table.cadence() != .Sliced { return false }
+    let .Some(owner) = owner_of(table, key) else { return false }
+    !ctx.slices.contains(slice_key(table, owner)) && !record.tables.slice_active(owner, ctx.hour, false)
+}
+priv fn slice_key(table: record.tables.Table, owner: u32) -> u64 { table.id().to_u64() << 32 | owner.to_u64() }
+
+/// The country or state that a row of a table belongs to which is read in slices.
+priv fn owner_of(table: record.tables.Table, key: record.file.Key) -> Option<u32> {
+    let shift: u64 = match table {
+        .TrainInventory | .CountryStabilityInputs | .StateResourceInputs | .StateCores | .NavalMissionCountries | .Focus => 0
+        .SupplyNodes | .RelationOpinions | .ResearchTechnologies | .ResearchInputs | .AvailableAdvisors | .RaidAirSites | .StateResources | .StateDynamicModifiers | .CountryBuildingResources | .Projects | .CompletedFocuses => 32
+        .TradeRoutes => 40
+        .CountryStabilityLines | .ResearchAppliedBonuses | .ResearchModifiers | .ProjectHistory => 64
+        .RelationTuples => 80
+        .CombatLogEquipment => 88
+        _ => return .None
+    }
+    let number: u64 = if shift >= 64 { key.high >> (shift - 64) } else if shift == 0 { key.low } else { (key.high << (64 - shift)) | (key.low >> shift) }
+    .Some((number & 0xffff_ffff).to_u32())
+}
+
+/// A row that only `ending` has.
+priv fn judged_gone(
+    table: record.tables.Table, a: record.hour.TableRows, ha: u64, b: record.hour.TableRows, prev: Option<record.hour.TableRows>, next: Option<record.hour.TableRows>, ctx: SharedContext, mut cells: record.rows.Cells
+) -> Verdict fails { record.Invalid } {
+    let key = a.keys[ha]
+    if ended_battle(ctx.changed, table, key) {
+        return .Open("need the final sample of this battle and its participants before cancellation")
+    }
+    if (table is .LandCombatDivisions | .LandCombatDivisionModifiers) && ctx.owners.attackers.contains(key.high << 31 | key.low >> 33) {
+        return compacted_attackers(table, a, b, key, ctx, mut cells)?
+    }
+    let was_there = prev.is_none() || row_in(prev, key)
+    if table == .SliceReads && (key.low >> 32).to_u16() == record.tables.Table.CombatLogEquipment.id() && !ctx.loggers.contains((key.low & 0xffff_ffff).to_u32()) {
+        return ruled(was_there, "both recorders keep the last log of an army that is gone for a day, so that its losses count (combat/log/losses.blood); the game has dropped it")
+    }
+    match table {
+        .NavalBattles => return .Wrong(", battle absent at the fresh look")
+        .CombatLogEquipment => {
+            let row: record.tables.domains.economy.CombatLogEquipmentRow = a.typed(ha, mut cells)?
+            if ctx.retired_groups.contains(row.country.to_u64() << 32 | row.group.to_u64()) {
+                return .Open("need the final equipment losses at group removal; a fresh collector cannot see them")
+            }
+        }
+        .VariantChanges => {
+            let row: record.tables.domains.economy.VariantChangeRow = a.typed(ha, mut cells)?
+            if row.hour == ctx.hour && b.rows.is_empty() { return .Open("need the change to this variant before the fresh baseline") }
+        }
+        .SliceReads => return ruled(!ctx.controllers.contains((key.low & 0xffff_ffff).to_u32()) && was_there, "when a country was read that no longer has a state")
+        .AirRegionCombat => {
+            let row: record.tables.domains.air.AirRegionCombatRow = a.typed(ha, mut cells)?
+            return ruled(only_lacks_old(row.own, [], ctx.hour) && only_lacks_old(row.foreign, [], ctx.hour), OLD_FIGHTS)
+        }
+        .EquipmentDestruction => return ruled(b.rows.len() <= 1, "what was destroyed since ending began")
+        .NewDivisionEquipment | .FuelAwardRecipients => return ruled(b.rows.len() == 0, "what ending has seen since it began")
+        .VariantBonusSnapshots => return ruled(was_there, "what ending has seen since it began")
+        .ConstructionLineOutput => {
+            if was_there { return .Right("what ending has seen since it began") }
+            let row: record.tables.domains.economy.ConstructionLineOutputRow = a.typed(ha, mut cells)?
+            let finished = row.observed_since_creation && row.ticks == 1 && row.repair_ticks == 1 && row.repaired_levels == .Value(.Some(1))
+                && row.built_levels == .Value(.Some(0)) && !row.railway && row.exact && !row.linked && row.since_hour < ctx.hour
+            if !finished { return .Wrong(", no single repair tick accounts for this new line") }
+            if next.is_none() { return .Open(NO_LATER_HOUR) }
+            return ruled(!row_in(next, key), "a repair first seen and completed in one tick, absent from both fresh queues")
+        }
+        .ProductionLineOutput => {
+            if was_there { return .Right("what ending has seen since it began") }
+            // A line that got another organisation goes on in a row of its own.
+            let first = record.file.Key { high: key.high, low: key.low - (key.low & 0xffff_ffff) }
+            let .Some(hb) = b.row_of(first) else { return .Wrong("") }
+            let here: record.tables.domains.economy.ProductionLineOutputRow = a.typed(ha, mut cells)?
+            let there: record.tables.domains.economy.ProductionLineOutputRow = b.typed(hb, mut cells)?
+            return ruled(key != first && (here.country, here.variant, here.mio) == (there.country, there.variant, there.mio), "a line that got another organisation while ending recorded; starting knows only this one")
+        }
+        _ => {}
+    }
+    let countries = owners_in(table, table.columns(), a, ha, ctx.owners)
+    if waits_for_turn(table, ctx) && was_there { return or_ordered(since_turn(table, key, ctx, !row_in(next, key)), table, "removed", countries, ctx) }
+    between_captures(table, "removed", countries, ctx, next, !row_in(next, key))
+}
+
+/// The cell of a column in a row that both have.
+@derive(Copy)
+priv struct SharedCell { key: record.file.Key, column: u64, ha: u64, hb: u64 }
+
+priv fn judged_shared_cell(
+    table: record.tables.Table, path: str, cell: SharedCell, a: record.hour.TableRows, b: record.hour.TableRows, prev: Option<record.hour.TableRows>, next: Option<record.hour.TableRows>, ctx: SharedContext, mut cells: record.rows.Cells
+) -> Verdict fails { record.Invalid } {
+    let SharedCell { key, column: i, ha, hb } = cell
+    let column = path[table.name().len() + 1..]
+    let is_old = prev.is_none() || same_in(a, ha, prev, key, i)
+    let stands = next.is_none() || same_in(b, hb, next, key, i)
+    let here: view record.file.Plane = a.columns[i]
+    let there: view record.file.Plane = b.columns[i]
+    let countries = owners_in(table, table.columns(), b, hb, ctx.owners)
+    if ctx.starting_is_today && here.state(ha) == .Value && there.state(hb) == .Missing {
+        if table == .AirTransferInputs { return judge_air_transfer_unvouched(column, a, ha, prev, next, key, i) }
+        if is_first_hour_unvouched(path) {
+            let .Some(later) = next else { return .Open(NO_LATER_HOUR) }
+            let .Some(hn) = later.row_of(key) else { return .Wrong(", and starting's next hour has no such row") }
+            return if here.same_cell(ha, later.columns[i], hn) { .Right(LEFT_OUT) } else { .Open("Rust's first hour lacks $column; a different value an hour later cannot settle it") }
+        }
+    }
+    if at_boundary(table, column, cell, a, b, ctx, mut cells)? is .Some(proof) { return proof }
+    if !ctx.ending_is_today {
+        if judged_loss(table, column, cell, a, b, ctx, mut cells)? is .Some(proof) { return proof }
+        if (table is .LandCombatDivisions | .LandCombatDivisionModifiers) && ctx.owners.attackers.contains(key.high << 31 | key.low >> 33) {
+            return compacted_attackers(table, a, b, key, ctx, mut cells)?
+        }
+        if table == .LandCombats && (column == "attackers" || column == "attacker_classes") && ctx.owners.departures.contains(key.low) {
+            return departure_evidence(ctx, key.low, "the remaining attackers and classes kept their order")
+        }
+        if table == .DivisionStatus && column == "combat_movement" && ctx.owners.left.lookup(key.low) is .Some(combat) {
+            let old: record.tables.domains.land.DivisionStatusRow = a.typed(ha, mut cells)?
+            let new: record.tables.domains.land.DivisionStatusRow = b.typed(hb, mut cells)?
+            // Speeds.combat_movement distinguishes a measured absence of slowdown from an unread value.
+            if old.combat_movement is .Value(.Some(.Some(_))) && new.combat_movement == .Value(.Some(.None)) {
+                return departure_evidence(ctx, combat, "only the departing attacker lost combat movement")
+            }
+            return .Wrong(", invalid combat movement on departure")
+        }
+        if table == .DivisionMovement && column == "movement_priority" && ctx.owners.left.lookup(key.low) is .Some(combat) {
+            if there.state(hb) != .Value || there.numbers[hb] != 0 { return .Wrong(", departing attacker kept a movement priority") }
+            return departure_evidence(ctx, combat, "the departing attacker cleared its movement priority")
+        }
+        if table == .DivisionMovement && ctx.owners.left.lookup(key.low) is .Some(combat)
+            && (column is "target" | "numerator" | "path" | "path_total" | "combat_count" | "combat_province" | "combat_role" | "combat_references") {
+            return departure_evidence(ctx, combat, "a departing attacker lost its path and combat reference")
+        }
+    }
+    if path == "CountryFactories.military_levels" && ctx.changed.recounted.contains(key.low.to_u32()) {
+        return .Right("the completed line and state levels give both totals, the new national count stands at the next hour")
+    }
+    if path == "CountryResources.production_demand" && ctx.changed.recounted.contains((key.low >> 32).to_u32())
+        && same_in(a, ha, prev, key, i) && same_in(b, hb, next, key, i)
+        && here.numbers[ha] < 0 && there.numbers[hb] < here.numbers[ha] && here.numbers[ha] - there.numbers[hb] == game.number.SCALE {
+        return .Open("one more unit of demand after this country's military factory recount, need the resource cost of that level")
+    }
+    match path {
+        // The game lays this list out anew in every hour, and mostly in another order.
+        "RaidCountryInputs.convoy_reservations" => {
+            let hn: Option<u64> = if next is .Some(later) { later.row_of(key) } else { .None }
+            let still = if next is .Some(later) && hn is .Some(at) { same_pairs(there.bytes(hb), later.columns[i].bytes(at)) } else { next.is_none() }
+            return if same_pairs(here.bytes(ha), there.bytes(hb)) { .Right("the same convoys in another order") } else { between_captures(table, column, countries, ctx, next, still) }
+        }
+        "Clock.production_sample" | "Clock.construction_sample" => return ruled(here.numbers[ha] < ctx.hour.to_i64() && there.numbers[hb] == ctx.hour.to_i64(), "when lines were read last")
+        _ if is_counter(path) => {
+            let later: Option<i64> = if next is .Some(rows) && rows.row_of(key) is .Some(hn) { .Some(rows.columns[i].numbers[hn]) } else { .None }
+            return ruled(ctx.has_commands && there.numbers[hb] > here.numbers[ha] && (later ?? there.numbers[hb]) >= there.numbers[hb], "the game counted on between the two captures")
+        }
+        "NavalBattles.first_hour" | "NavalBattles.peak_hour" => {
+            let old: record.tables.derived.NavalBattleRow = a.typed(ha, mut cells)?
+            let fresh: record.tables.derived.NavalBattleRow = b.typed(hb, mut cells)?
+            // The fresh sample starts both clocks. Peak size, sunk counts and combat membership still have to match.
+            return ruled(ctx.starts.0.first <= old.first_hour && old.first_hour.to_i64() <= here.numbers[ha]
+                && here.numbers[ha] < ctx.hour.to_i64() && fresh.first_hour == ctx.hour && fresh.peak_hour == .Value(ctx.hour)
+                && same_in(a, ha, prev, key, i) && (!row_in(next, key) || same_in(b, hb, next, key, i)),
+                "the first observation and peak date begin again with the same fleet")
+        }
+        "ReservedCountryNaming.country_intel_sample" => return ruled(is_old && stands, "when intelligence was read last")
+        "SliceReads.sample_hour" => {
+            return ruled(here.numbers[ha] < ctx.hour.to_i64() && there.numbers[hb] == ctx.hour.to_i64(), "when it was read last. Where nothing was to be read ending has kept it, and then no cell of it may differ")
+        }
+        "ResearchTechnologies.classifier" | "ResearchTechnologies.level" | "ResearchTechnologies.researched" => {
+            return between_captures(table, column, countries, ctx, next, stands)
+        }
+        "DoctrineMasteryGrants.days_at_anchor" => return judge_doctrine_grant(a, ha, b, hb, ctx, mut cells)?
+        "DoctrineCountries.expiry_events" => return ruled(there.numbers[hb] == 0 && here.numbers[ha] > 0, "days that have ended since the recording began")
+        "LendLeaseAgreements.revision" => {
+            // Books.amend uses the local event number plus one. A fresh survey has no events yet.
+            let agreement: record.tables.domains.economy.LendLeaseAgreementRow = a.typed(ha, mut cells)?
+            return ruled(agreement.revision > 0 && there.numbers[hb] == 0 && agreement.active_since >= ctx.starts.0.first
+                && agreement.active_since <= ctx.hour && same_in(a, ha, prev, key, i) && same_in(b, hb, next, key, i),
+                "the amendment was numbered in ending and starting surveyed it at revision zero")
+        }
+        "CombatLogState.prune_observed" => return ruled(here.numbers[ha] == 1 && there.numbers[hb] == 0, "whether the log was seen being tidied up since the recording began")
+        "CountryFuel.award_day" => {
+            let fresh: record.tables.domains.economy.CountryFuelRow = b.typed(hb, mut cells)?
+            let empty: record.tables.domains.economy.FuelAwardDay = record.rows.Value.zero()
+            empty.reason = std.bytes.of_str("fuel award branch or writer boundary has no prior sample")
+            if ctx.starts.1.first == ctx.hour && fresh.award_day == .Value(empty) {
+                return .Open("first hour unavailable: the fuel award needs 24 consecutive updates after this start")
+            }
+            return .Wrong(", starting reported a different fuel award without the first-hour refusal")
+        }
+        "UnitLeaders.experience" => {
+            if ctx.slot != record.tables.COMMANDER_PROGRESS_HOUR && is_old { return .Right(LAST_TURN) }
+            if ctx.ending_is_today && stands { return .Open("Rust's commander's experience differs; need the same-hour gain") }
+        }
+        "DivisionStatus.supply" | "DivisionStatus.experience" | "DivisionStatus.officer_experience" => if ctx.slot != record.tables.DIVISION_STATUS_DAILY_HOUR && is_old { return .Right(LAST_TURN) }
+        "AirRegionCombat.own" | "AirRegionCombat.foreign" => {
+            let ra: record.tables.domains.air.AirRegionCombatRow = a.typed(ha, mut cells)?
+            let rb: record.tables.domains.air.AirRegionCombatRow = b.typed(hb, mut cells)?
+            return ruled(if path.ends_with("own") { only_lacks_old(ra.own, rb.own, ctx.hour) } else { only_lacks_old(ra.foreign, rb.foreign, ctx.hour) }, OLD_FIGHTS)
+        }
+        _ => {}
+    }
+    if table == .NavalBattles { return .Wrong(", different fleet or loss count") }
+    if begins_again(table) { return judged_begun(table, path[table.name().len() + 1..], cell, a, b, ctx, mut cells)? }
+    if table != .AirCountryRelations && waits_for_turn(table, ctx) && is_old { return or_ordered(since_turn(table, key, ctx, stands), table, column, countries, ctx) }
+    between_captures(table, column, countries, ctx, next, stands)
+}
+
+/// Whether two lists of pairs of numbers, eight bytes each, hold the same.
+priv fn same_pairs(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    let (one, other): (Vec<u64>, Vec<u64>) = ([std.bytes.load_u64_le(a, i * 8) for i in 0..a.len() / 8], [std.bytes.load_u64_le(b, i * 8) for i in 0..b.len() / 8])
+    one.sort_unstable()
+    other.sort_unstable()
+    one == other
+}
+
+/// Every night the game throws away the fights that are older than this (AIR_LOG_TIMEOUT_HOURS). Neither recorder follows that, on purpose: whoever shows them does (docs/adr/0902, AirRegionCombat).
+priv const FIGHTS_KEPT: i32 = 24
+priv const OLD_FIGHTS: str = "fights older than a day, which the game threw away at night and playback leaves out"
+/// Whether `held` are the last of `all`, and those before them so old that the game has thrown them away.
+priv fn only_lacks_old(all: [record.tables.domains.air.AirCombatRecord], held: [record.tables.domains.air.AirCombatRecord], hour: i32) -> bool {
+    if all.len() < held.len() { return false }
+    let gone = all.len() - held.len()
+    all[gone..] == held && !all[..gone].any({ one => one.date >= hour - FIGHTS_KEPT })
+}
+
+priv fn judge_air_transfer_unvouched(col: str, rows: record.hour.TableRows, ha: u64, prev: Option<record.hour.TableRows>, next: Option<record.hour.TableRows>, key: record.file.Key, col_idx: u64) -> Verdict {
+    let .Some(later) = next else { return .Open(NO_LATER_HOUR) }
+    let .Some(hn) = later.row_of(key) else {
+        return .Open("the unvouched transfer is gone before it can be checked")
+    }
+    // An identical wing number can belong to a different relocation in the next hour.
+    if !rows.columns[0].same_cell(ha, later.columns[0], hn) { return .Open("the wing is already headed to a different base") }
+    let mine = rows.columns[col_idx]
+    if later.columns[col_idx].state(hn) != .Value { return .Wrong(", still missing in starting's next hour") }
+    if col == "progress_raw" {
+        let .Some(earlier) = prev else { return .Open("no previous transfer reading") }
+        let .Some(hp) = earlier.row_of(key) else { return .Open("the transfer just began") }
+        if earlier.columns[col_idx].state(hp) != .Value { return .Open("missing previous progress") }
+        for i in 0..rows.columns.len() {
+            if i != col_idx && !rows.columns[i].same_cell(ha, earlier.columns[i], hp) {
+                return .Open("transfer changed before its speed could be measured")
+            }
+        }
+        return transfer_steps(earlier.columns[col_idx].numbers[hp], mine.numbers[ha], later.columns[col_idx].numbers[hn])
+    }
+    if mine.same_cell(ha, later.columns[col_idx], hn) { .Right(LEFT_OUT) } else { .Wrong(", in starting's next hour ${told_cell(later.columns[col_idx], hn, mine, ha)}") }
+}
+
+/// The days that a grant still has, however many of them were counted since the recording began.
+priv fn judge_doctrine_grant(a: record.hour.TableRows, ha: u64, b: record.hour.TableRows, hb: u64, ctx: SharedContext, mut cells: record.rows.Cells) -> Verdict fails { record.Invalid } {
+    let ra: record.tables.domains.wars.DoctrineMasteryGrantRow = a.typed(ha, mut cells)?
+    let rb: record.tables.domains.wars.DoctrineMasteryGrantRow = b.typed(hb, mut cells)?
+    let .Some((ended, begun)) = ctx.expiry.lookup(ra.slot) else { return .Wrong(", and DoctrineCountries has no row for it") }
+    let (here, there) = (ra.days_at(ended), rb.days_at(begun))
+    if here == there { .Right(WORKED_OUT) } else { .Wrong(", so $here and $there days are left") }
+}
+
+/// A cell of a table that begins again with each recording: what `starting` says in its first hour.
+priv fn judged_begun(table: record.tables.Table, col: str, cell: SharedCell, a: record.hour.TableRows, b: record.hour.TableRows, ctx: SharedContext, mut cells: record.rows.Cells) -> Verdict fails { record.Invalid } {
+    let here: view record.file.Plane = a.columns[cell.column]
+    let there: view record.file.Plane = b.columns[cell.column]
+    let is_right: bool = match table {
+        .PoliticsCaptureCoverage => {
+            if col != "since_hour" { return .Open("a restart does not establish the previous political coverage in $col") }
+            let ra: record.tables.domains.politics.PoliticsCaptureCoverageRow = a.typed(cell.ha, mut cells)?
+            let rb: record.tables.domains.politics.PoliticsCaptureCoverageRow = b.typed(cell.hb, mut cells)?
+            // Where today's hooks for politics couldn't be placed its coverage begins again in every hour, and it watches nothing.
+            (ra.since_hour < ctx.hour || (ctx.ending_is_today && ra.streams == 0)) && rb.since_hour == ctx.hour
+        }
+        .LandEventCoverage => {
+            let ra: record.tables.domains.land.LandEventCoverageRow = a.typed(cell.ha, mut cells)?
+            let rb: record.tables.domains.land.LandEventCoverageRow = b.typed(cell.hb, mut cells)?
+            ra.complete && !rb.complete && rb.from_hour == 0
+        }
+        .EventFeedHistory => {
+            let rb: record.tables.domains.events.EventFeedHistoryRow = b.typed(cell.hb, mut cells)?
+            if rb.read_hour != ctx.hour { return .Wrong(", starting read at ${rb.read_hour}") }
+            if col == "events" {
+                let ra: record.tables.domains.events.EventFeedHistoryRow = a.typed(cell.ha, mut cells)?
+                if other_event(ra, rb)? is .Some(why) { return .Open(why) }
+                return .Right("the same events with their words and instances resolved")
+            }
+            if col != "read_hour" { return .Open("the feed histories differ in $col") }
+            here.numbers[cell.ha] < ctx.hour.to_i64()
+        }
+        .MapEvents => match col {
+            "first_sequence" | "next_sequence" => there.numbers[cell.hb] == 1
+            "events" => there.bytes(cell.hb).len() == 1
+            "health" => return .Open("the two captures report different coverage of map events")
+            _ => false
+        }
+        .ConstructionLineOutput if col == "exact" || col == "linked" => {
+            // Sharing output leaves the old share unknown. A new survey has yet to see a tick.
+            let ra: record.tables.domains.economy.ConstructionLineOutputRow = a.typed(cell.ha, mut cells)?
+            let rb: record.tables.domains.economy.ConstructionLineOutputRow = b.typed(cell.hb, mut cells)?
+            if col == "linked" && ra.linked && ra.exact && ra.ticks > 0 && !rb.linked && rb.exact
+                && rb.since_hour == ctx.hour && rb.ticks == 0 && rb.repair_ticks == 0 && rb.repair_raw == 0 && rb.construction_raw == 0 {
+                return .Open("need the earlier ticks and partner of the paying line")
+            }
+            ra.linked && !ra.exact && ra.instant_raw == 0 && !rb.linked && rb.exact && rb.since_hour == ctx.hour
+                && ra.ticks == 0 && rb.ticks == 0 && rb.repair_ticks == 0 && rb.repair_raw == 0 && rb.construction_raw == 0
+        }
+        .ProductionLineOutput | .ConstructionLineOutput | .RocketProductionOutput | .CountryExperienceGains => match col {
+            "since_hour" => here.numbers[cell.ha] < ctx.hour.to_i64() && there.numbers[cell.hb] == ctx.hour.to_i64()
+            // A line that got another organisation goes on in a row of its own.
+            "mio" => a.rows.any({ place => a.keys[place.to_u64()].low >> 32 == cell.key.low >> 32 && a.keys[place.to_u64()].high == cell.key.high && here.same_cell(place.to_u64(), there, cell.hb) })
+            // A baseline row stays at ordinal zero even if it never delivered a unit.
+            // The fresh baseline must appear as another output of that very line.
+            "variant" => {
+                let ra: record.tables.domains.economy.ProductionLineOutputRow = a.typed(cell.ha, mut cells)?
+                let rb: record.tables.domains.economy.ProductionLineOutputRow = b.typed(cell.hb, mut cells)?
+                let matched = false
+                for place in a.rows {
+                    let key = a.keys[place.to_u64()]
+                    if key.high != cell.key.high || key.low >> 32 != cell.key.low >> 32 || key == cell.key { continue }
+                    let prior: record.tables.domains.economy.ProductionLineOutputRow = a.typed(place.to_u64(), mut cells)?
+                    if (prior.country, prior.variant, prior.mio, prior.purpose) == (rb.country, rb.variant, rb.mio, rb.purpose) { matched = true; break }
+                }
+                matched && ra.ordinal == 0 && rb.units == 0 && rb.spent_raw == .Value(.Some(0)) && rb.since_hour == ctx.hour
+            }
+            _ => return .Open("a fresh baseline does not establish the previous $col")
+        }
+        _ => false
+    }
+    ruled(is_right, "counts from the recording's first hour on")
+}
+
+priv fn finish_judged(found: [Vec<Apart>; 3]) -> Judged {
+    let judged = Judged { wrong: 0, open: 0, right: 0, lines: [] }
+    for one in found[0] { judged.wrong += one.count }
+    for one in found[1] { judged.open += one.count }
+    for one in found[2] { judged.right += one.count }
+    for i in 0u64..3 { for one in found[i] { judged.lines.push("${["WRONG", "OPEN", "right"][i]} ${one.what}: ${one.count}, first ${one.first}") } }
+    judged
+}
+
+/// Exit 1 for a contradiction, 2 for unanswered comparisons alone and 0 for a complete match.
+priv fn shared(ending_path: str, starting_path: str, hour: i32, ending_is_today: bool, starting_is_today: bool, behind: str) -> u8 needs { record.file.Reading, std.tasks.Tasks, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let tables: Vec<record.tables.Table> = [std.arena.Ordinal.of(id) for id in 0..record.tables.TABLE_COUNT]
+    let a_cur = read_hour(ending_path, hour, tables)?
+    let b_cur = read_hour(starting_path, hour, tables)?
+    let a_prev = read_hour_opt(ending_path, hour - 1, tables)
+    let b_next = read_hour_opt(starting_path, hour + 1, tables)
+    let starts = (start_of(ending_path, hour)?, start_of(starting_path, hour)?)
+
+    if starts.0.session != starts.1.session {
+        fail Problem { why: "recordings are from different game processes (session ${starts.0.session} vs ${starts.1.session})" }
+    }
+    if starts.0.loaded != starts.1.loaded { fail Problem { why: "the shared hour belongs to different loads" } }
+    if starts.0.first >= hour {
+        fail Problem { why: "ending recording began at ${starts.0.first}, not before shared hour $hour" }
+    }
+    if starts.1.first != hour {
+        fail Problem { why: "starting recording began at ${starts.1.first}, not at shared hour $hour" }
+    }
+
+    let idx_clock = record.tables.Table.Clock.id().to_u64()
+    let idx_states = record.tables.Table.States.id().to_u64()
+    let idx_logs = record.tables.Table.CombatLogEquipment.id().to_u64()
+    let idx_wings = record.tables.Table.AirWings.id().to_u64()
+    let idx_accounts = record.tables.Table.FactionAccounts.id().to_u64()
+    let idx_doc_c = record.tables.Table.DoctrineCountries.id().to_u64()
+    let idx_sv_names = record.tables.Table.ScriptVariableNames.id().to_u64()
+    let idx_sv_vals = record.tables.Table.ScriptVariableValues.id().to_u64()
+
+    let idx_weather = record.tables.Table.WeatherProvinces.id().to_u64()
+    let idx_content = record.tables.Table.TemperatureContent.id().to_u64()
+    let other_warmth: Option<str> = .None
+    if a_cur[idx_weather].is_ok() && b_cur[idx_weather].is_ok() {
+        let content: Vec<record.tables.domains.weather.TemperatureContentRow> = typed(a_cur[idx_content], hour)?
+        let mine: Vec<record.tables.domains.weather.WeatherProvinceRow> = typed(a_cur[idx_weather], hour)?
+        let theirs: Vec<record.tables.domains.weather.WeatherProvinceRow> = typed(b_cur[idx_weather], hour)?
+        other_warmth = other_temperatures(mine, theirs, content, hour) catch { game.Refused { why } => .Some(why) }
+    }
+    let has_commands = if a_cur[idx_clock] is .Ok(here) && b_cur[idx_clock] is .Ok(there) { has_run_commands(here, there) } else { false }
+    let slices = stamps_of(a_cur, hour)?
+    let left = if ending_is_today { "Rust ending" } else { "Blood ending" }
+    let right = if starting_is_today { "Rust starting" } else { "Blood starting" }
+    let research = record.tables.Table.ResearchTechnologies.id().to_u64()
+    let slots = record.tables.Table.ResearchInputs.id().to_u64()
+    let conflicts: Vec<str> = []
+    if a_cur[research] is .Ok(tech) && a_cur[slots] is .Ok(active) {
+        conflicts = research_conflicts(active, tech, slices, hour, left) catch { record.Invalid { why } => fail Problem { why } }
+    }
+    if b_cur[research] is .Ok(tech) && b_cur[slots] is .Ok(active) {
+        let stamps = stamps_of(b_cur, hour)?
+        let fresh = research_conflicts(active, tech, stamps, hour, right) catch { record.Invalid { why } => fail Problem { why } }
+        for one in move fresh { conflicts.push(move one) }
+    }
+    let controllers: Set<u32> = Set.new()
+    if b_cur[idx_states].is_ok() { for row in typed<record.tables.domains.world.StateRow>(b_cur[idx_states], hour)? { let _ = controllers.insert(row.controller) } }
+    let loggers: Set<u32> = Set.new()
+    if b_cur[idx_logs] is .Ok(rows) { for place in rows.rows { if owner_of(.CombatLogEquipment, rows.keys[place.to_u64()]) is .Some(country) { let _ = loggers.insert(country) } } }
+    let wing_owners: Map<u64, u32> = Map.new()
+    if a_cur[idx_wings].is_ok() { for row in typed<record.tables.domains.air.AirWingRow>(a_cur[idx_wings], hour)? { let _ = wing_owners.insert(row.id, row.owner) } }
+    let accounts: (Vec<record.tables.domains.wars.FactionAccountRow>, Vec<record.tables.domains.wars.FactionAccountRow>) = ([], [])
+    if a_cur[idx_accounts].is_ok() && b_cur[idx_accounts].is_ok() { accounts = (typed(a_cur[idx_accounts], hour)?, typed(b_cur[idx_accounts], hour)?) }
+    let doctrine_expiry: Map<u32, (u64, u64)> = Map.new()
+    if a_cur[idx_doc_c] is .Ok(_) && b_cur[idx_doc_c] is .Ok(_) {
+        let a_map: Map<u32, u64> = Map.new()
+        for row in typed<record.tables.domains.wars.DoctrineCountryRow>(a_cur[idx_doc_c], hour)? { let _ = a_map.insert(row.slot, row.expiry_events) }
+        for row in typed<record.tables.domains.wars.DoctrineCountryRow>(b_cur[idx_doc_c], hour)? {
+            if a_map.lookup(row.slot) is .Some(ae) { let _ = doctrine_expiry.insert(row.slot, (ae, row.expiry_events)) }
+        }
+    }
+
+    let owners = Owners.nobody()
+    owners.add_objects(a_cur, hour)?
+    owners.add_objects(b_cur, hour)?
+    owners.add_departures(a_cur, b_cur) catch { record.Invalid { why } => fail Problem { why } }
+    let idx_trades = record.tables.Table.ResourceExchanges.id().to_u64()
+    if a_cur[idx_trades].is_ok() && b_cur[idx_trades].is_ok() {
+        let (here, there): (Vec<record.tables.domains.economy.ResourceExchangeRow>, Vec<record.tables.domains.economy.ResourceExchangeRow>) = (typed(a_cur[idx_trades], hour)?, typed(b_cur[idx_trades], hour)?)
+        owners.add_trades(here, there)
+        owners.add_trades(there, here)
+    }
+    let ordered = ordered_of(behind, hour)?
+    let changed = Boundary {}
+    observe_boundary(mut changed, a_cur, b_cur, ordered, hour) catch { record.Invalid { why } => fail Problem { why } }
+
+    let ctx = SharedContext {
+        hour, slot: game.number.rem_euclid_i32(hour, 24).to_u32(), ending_is_today, starting_is_today, starts, has_commands, slices, controllers, loggers, wing_owners, expiry: doctrine_expiry, other_warmth, accounts, ordered, owners, changed
+    }
+    observe_first_look(mut ctx, a_cur, b_cur, a_prev, b_next) catch { record.Invalid { why } => fail Problem { why } }
+    let groups = record.tables.Table.CombatLogGroups.id().to_u64()
+    if a_prev[groups] is .Some(prior) && a_cur[groups] is .Ok(left) && b_cur[groups] is .Ok(right) {
+        for place in prior.rows {
+            let key = prior.keys[place.to_u64()]
+            if left.row_of(key).is_none() && right.row_of(key).is_none() {
+                let _ = ctx.retired_groups.insert(key.high << 32 | key.low >> 32)
+            }
+        }
+    }
+
+    // Whole-table content bijections for per-session sequential ID tables.
+    let variables: Verdict = .Open("need both script variable names and values")
+    if a_cur[idx_sv_names] is .Ok(an) && b_cur[idx_sv_names] is .Ok(bn) && a_cur[idx_sv_vals] is .Ok(av) && b_cur[idx_sv_vals] is .Ok(bv) {
+        variables = check_script_variables(an, bn, av, bv) catch { record.Invalid { why } => .Wrong(why.clone()) }
+    }
+    let signatures = compare_wings(a_cur, b_cur, left, right) catch { record.Invalid { why } => .Wrong(why.clone()) }
+
+    // What is read in every hour and named by numbers of the recorder's own: `between_captures` for whole tables.
+    let mode_text = if ctx.has_commands { "commands between the captures" } else { "clock counters unchanged" }
+    let dir_text = "${if ending_is_today { "today" } else { "ours" }}->${if starting_is_today { "today" } else { "ours" }}"
+    std.sys.Stdio.write_out("SHARED hour $hour (${ctx.slot}:00, $dir_text, $mode_text)\n")?
+
+    // Counts: 0=same, 1=ruled, 2=wrong, 3=open.
+    let counts: [u64; 4] = [0; 4]
+    for at in 0..tables.len() {
+        let table = tables[at]
+        let name = table.name()
+        match a_cur[at] {
+            .Ok(ra) => {
+                match b_cur[at] {
+                    .Ok(rb) => {
+                        let is_variable = table == .ScriptVariableNames || table == .ScriptVariableValues
+                        let is_signature = table == .AirForceWingSignatures || table == .AirForceWingKinds
+                        if is_variable || is_signature || (table.is_derived() && table != .NavalBattles) {
+                            let difference = first_difference(ra, rb)
+                            if difference.is_none() && !(is_variable && variables is .Wrong(_)) && !(is_signature && signatures is .Wrong(_)) {
+                                counts[0] += 1
+                                continue
+                            }
+                            let detail = difference ?? "inconsistent references"
+                            let verdict = if is_variable { variables } else if is_signature { signatures } else {
+                                let other: Vec<record.tables.Table> = [source for source in sources(table) if differs(a_cur, b_cur, source)]
+                                judged_derived(table, other)
+                            }
+                            match verdict {
+                                .Right(why) => {
+                                    counts[1] += 1
+                                    std.sys.Stdio.write_out("RULED $name: $why\n")?
+                                }
+                                .Open(why) => {
+                                    counts[3] += 1
+                                    std.sys.Stdio.write_out("OPEN $name: $detail, $why\n")?
+                                }
+                                .Wrong(why) => {
+                                    counts[2] += 1
+                                    std.sys.Stdio.write_out("WRONG $name: $detail, $why\n")?
+                                }
+                            }
+                            continue
+                        }
+                        let judged = judge_shared_table(table, ra, rb, a_prev[at], b_next[at], ctx) catch { record.Invalid { why } => fail Problem { why: "$name: $why" } }
+                        if table == .ResearchTechnologies {
+                            for one in conflicts {
+                                judged.wrong += 1
+                                judged.lines.push("WRONG progress_raw: 1, first $one")
+                            }
+                        }
+                        let place: u64 = if judged.wrong != 0 { 2 } else if judged.open != 0 { 3 } else if judged.right != 0 { 1 } else { 0 }
+                        counts[place] += 1
+                        if place != 0 {
+                            let tag = ["", "RULED", "WRONG", "OPEN"][place]
+                            std.sys.Stdio.write_out("$tag $name: ${judged.wrong} wrong, ${judged.open} open, ${judged.right} right by a rule; ${ra.rows.len()} ending, ${rb.rows.len()} starting\n")?
+                            for line in judged.lines { std.sys.Stdio.write_out("    $line\n")? }
+                        }
+                    }
+                    .Err(refused) => {
+                        if ctx.starting_is_today && convoy_pool(table, refused) {
+                            counts[1] += 1
+                            std.sys.Stdio.write_out("RULED $name: ${ra.rows.len()} ending rows; $POOL_OWNER_WHY\n")?
+                        } else if first_interval(table, refused) && (b_next[at].is_some() || b_next[idx_clock].is_none()) {
+                            counts[3] += 1
+                            std.sys.Stdio.write_out("OPEN $name: ${ra.rows.len()} ending rows; no starting values in this hour (${refused.told_at(hour)}), next_ok=${b_next[at].is_some()}\n")?
+                        } else {
+                            counts[2] += 1
+                            std.sys.Stdio.write_out("WRONG ONLY_ENDING $name: ${ra.rows.len()} ending rows; starting ${refused.told_at(hour)} (next_ok=${b_next[at].is_some()})\n")?
+                        }
+                    }
+                }
+            }
+            .Err(refused) => {
+                match b_cur[at] {
+                    .Ok(rb) => if ctx.ending_is_today && convoy_pool(table, refused) {
+                        counts[1] += 1
+                        std.sys.Stdio.write_out("RULED $name: ${rb.rows.len()} starting rows; $POOL_OWNER_WHY\n")?
+                    } else {
+                        counts[2] += 1
+                        std.sys.Stdio.write_out("WRONG ONLY_STARTING $name: ${rb.rows.len()} starting rows; ending ${refused.told_at(hour)}\n")?
+                    }
+                    .Err(expected) => {
+                        if excluded(table, refused) && refused == expected {
+                            counts[1] += 1
+                            std.sys.Stdio.write_out("RULED $name: the schema excludes it from full recordings\n")?
+                            continue
+                        }
+                        counts[3] += 1
+                        std.sys.Stdio.write_out("OPEN $name: ending ${refused.told_at(hour)}; starting ${expected.told_at(hour)}\n")?
+                    }
+                }
+            }
+        }
+    }
+    std.sys.Stdio.write_out("shared v2 hour $hour: ${counts[0]} same, ${counts[1]} ruled raw, ${counts[2]} WRONG, ${counts[3]} OPEN, ${tables.len()} tables\n")?
+    if counts[2] != 0 { 1 } else if counts[3] != 0 { 2 } else { 0 }
+}
+
+priv fn same_table(a: record.hour.TableRows, b: record.hour.TableRows) -> bool {
+    first_difference(a, b).is_none()
+}
+
+priv fn first_difference(a: record.hour.TableRows, b: record.hour.TableRows) -> Option<str> {
+    if a.rows.len() != b.rows.len() { return .Some("${a.rows.len()} ending rows, ${b.rows.len()} starting") }
+    for place in a.rows {
+        let ha = place.to_u64()
+        let key = a.keys[ha]
+        let .Some(hb) = b.row_of(key) else { return .Some("row ${told_key(key)} only in ending") }
+        for i in 0..a.columns.len() {
+            if !a.columns[i].same_cell(ha, b.columns[i], hb) {
+                return .Some("row ${told_key(key)}, column $i: ending ${told_cell(a.columns[i], ha, b.columns[i], hb)}, starting ${told_cell(b.columns[i], hb, a.columns[i], ha)}")
+            }
+        }
+    }
+    .None
+}
+
+priv fn convoy_pool(table: record.tables.Table, refused: record.hour.TableRefused) -> bool {
+    let .Unavailable { reason: why, .. } = refused else { return false }
+    table == .EquipmentAvailability && why == "country convoy pool owner mismatch"
+}
+priv const POOL_OWNER_WHY: str = "today's takes the owner's number for an address and refuses the table (bugs-found.md, 23)"
+
+priv fn differs(a: [Result<record.hour.TableRows, record.hour.TableRefused>], b: [Result<record.hour.TableRows, record.hour.TableRefused>], table: record.tables.Table) -> bool {
+    let at = table.id().to_u64()
+    if a[at] is .Ok(here) && b[at] is .Ok(there) { return !same_table(here, there) }
+    a[at].is_ok() != b[at].is_ok()
+}

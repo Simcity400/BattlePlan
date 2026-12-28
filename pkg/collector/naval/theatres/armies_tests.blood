@@ -1,0 +1,118 @@
+namespace collector.naval.theatres
+
+/// Six armies, of which the last two are army groups, with up to four divisions each, in two theatres.
+priv const GROUPS: u64 = 6
+priv const GROUP: u64 = 0x20_0000
+priv const DIVISION: u64 = 0x30_0000
+priv const THEATRE: u64 = 0x40_0000
+priv const LEADER: u64 = 0x41_0000
+priv fn group_at(i: u64) -> u64 { GROUP + i * 0x1000 }
+priv fn theatre_at(i: u64) -> u64 { THEATRE + i * 0x1000 }
+priv fn division_at(i: u64, k: u64) -> u64 { DIVISION + i * 0x4000 + k * 0x1000 }
+priv fn handle(i: u64, kind: u64) -> u64 { (i + 1) << 32 | kind }
+priv fn is_above(i: u64) -> bool { i >= 4 }
+priv fn roots(count: u64) -> Vec<engine.army.OrdersGroupRoot> { Vec.from_fn(count) { i => engine.army.OrdersGroupRoot { pointer: group_at(i), handle: handle(i, 53), country: 1 + (i % 2).to_u32() } } }
+
+/// `is_turned`: each theatre has its armies the other way round, and no army knows of it.
+priv fn lay_theatres(mut made: collector.naval.MadeGame, home: [u64], is_turned: bool) {
+    for theatre in 0u64..2 {
+        let (armies, above): (Vec<u64>, Vec<u64>) = ([], [])
+        for i in 0..GROUPS { if home[i] == theatre { if is_above(i) { above.push(group_at(i)) } else { armies.push(group_at(i)) } } }
+        if is_turned { armies.reverse() }
+        made.pointers(theatre_at(theatre) + engine.world.Theatre.ORDERS_GROUP_DATA.offset, theatre_at(theatre) + 0x800, armies)
+        made.pointers(theatre_at(theatre) + engine.world.Theatre.ARMY_GROUP_DATA.offset, theatre_at(theatre) + 0x900, above)
+    }
+    for i in 0..GROUPS { made.put_64(group_at(i) + engine.army.OrdersGroup.THEATRE.offset, theatre_at(home[i])) }
+}
+priv fn field() -> collector.naval.MadeGame {
+    let made = collector.naval.MadeGame.new()
+    for i in 0u64..2 {
+        made.zeros(theatre_at(i), 0x100)
+        made.put_64(theatre_at(i), engine.world.Theatre.VTABLE_RVA.at)
+        made.put_64(theatre_at(i) + 8, handle(i, engine.world.Theatre.REFERENCE_TYPE.to_u64()))
+        made.put_64(LEADER + i * 0x1000, engine.army.ArmyLeader.VTABLE_RVA.at)
+        made.put_64(LEADER + i * 0x1000 + engine.army.UnitLeader.TYPE.offset, handle(i, 4713))
+    }
+    for i in 0..GROUPS {
+        let group = group_at(i)
+        made.zeros(group, 0x260)
+        made.put_64(group, if is_above(i) { engine.parts.ArmyGroup.VTABLE_RVA.at } else { engine.army.OrdersGroup.VTABLE_RVA.at })
+        made.put_64(group + engine.army.OrdersGroup.HANDLE.offset, handle(i, 53))
+        made.put_8(group + engine.army.OrdersGroup.IS_ARMY_GROUP.offset, if is_above(i) { 1 } else { 0 })
+        made.text(group + engine.army.OrdersGroup.NAME.offset, "1. Armee")
+        let members: Vec<u64> = []
+        for k in 0u64..4 {
+            let division = division_at(i, k)
+            made.zeros(division, 0x20)
+            made.put_64(division, engine.army.Army.VTABLE_RVA.at)
+            made.put_64(division + 0x10, engine.army.Army.SECONDARY_VTABLE_RVA.at)
+            made.put_64(division + engine.army.Unit.HANDLE.offset, handle(i * 4 + k, 51))
+            members.push(division + engine.army.OrdersGroupMember.HOST_OFFSET.offset)
+            made.put_64(members[k] + engine.army.OrdersGroupMember.GROUP.offset, group)
+        }
+        made.pointers(group + engine.army.OrdersGroup.MEMBER_DATA.offset, group + 0x800, members)
+        if is_above(i) { made.pointers(group + engine.parts.ArmyGroup.MEMBER_DATA.offset, group + 0x900, [group_at(0), group_at(1), group_at(2)]) }
+    }
+    lay_theatres(mut made, [0, 0, 1, 1, 0, 1], false)
+    made
+}
+
+test "the order of battle from the kept picture is that of a walk through the game, hour by hour" {
+    provide { collector.slots.Native, collector.memory.Keeping } {
+        let made = field()
+        let (kept, walked) = (Theatres.new(.Full), Theatres.new(.Full))
+        let home: Vec<u64> = [0, 0, 1, 1, 0, 1]
+        let is_turned = false
+        let seed: u64 = 9
+        let (quiet, refused): (u64, u64) = (0, 0)
+        for hour in 1u64..200 {
+            if hour % 3 != 0 {
+                seed = seed.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f)
+                let (which, value) = ((seed >> 33) % GROUPS, seed >> 52)
+                let group = group_at(which)
+                match (seed >> 40) % 8 {
+                    0 => made.text(group + engine.army.OrdersGroup.NAME.offset, if value & 1 == 0 { "1. Armee" } else { "2. Armee" })
+                    1 => made.list(group + engine.army.OrdersGroup.MEMBER_DATA.offset, group + 0x800, (value % 5).to_u32())
+                    2 => made.put_64(group + engine.army.OrdersGroup.LEADER.offset, if value % 3 == 0 { 0 } else { LEADER + value % 2 * 0x1000 })
+                    3 => if is_above(which) { made.list(group + engine.parts.ArmyGroup.MEMBER_DATA.offset, group + 0x900, (value % 4).to_u32()) }
+                    4 => made.put_64(division_at(which, value % 4) + engine.army.Unit.HANDLE.offset, handle(value + 100, 51))
+                    5 => {
+                        home[which] = value % 2
+                        lay_theatres(mut made, home, is_turned)
+                    }
+                    6 => {
+                        is_turned = !is_turned
+                        lay_theatres(mut made, home, is_turned)
+                    }
+                    _ => made.put_8(group + engine.army.OrdersGroup.MOTORIZATION_LEVEL.offset, (value % 4).to_u8())
+                }
+            }
+            // An army is gone from its theatre, for one hour.
+            let is_broken = hour % 41 == 20
+            if is_broken { made.list(theatre_at(home[0]) + engine.world.Theatre.ORDERS_GROUP_DATA.offset, theatre_at(home[0]) + 0x800, 1) }
+            if is_broken { made.put_64(theatre_at(home[0]) + 0x800, 0) }
+            // In some hours the last group isn't there. Its theatre still names it, so that is refused too.
+            let known = roots(if hour % 50 == 49 { GROUPS - 1 } else { GROUPS })
+            provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+                kept.armies.picture.compare_by_reading()
+                kept.look_at_battle(known)
+                walked.battle = try walked.read_battle(known)
+            }
+            let cost = kept.armies.picture.cost()
+            if cost.walked == 0 { quiet += 1 }
+            match walked.battle {
+                .Err(why) => {
+                    refused += 1
+                    assert kept.battle is .Err(same) && same.why == why.why
+                }
+                .Ok(theirs) => {
+                    assert kept.battle is .Ok(mine) && mine.members == theirs.members && mine.children == theirs.children && mine.groups == theirs.groups
+                    assert kept.names == walked.names
+                }
+            }
+            kept.armies.picture.settled()
+            lay_theatres(mut made, home, is_turned)
+        }
+        assert quiet > 50 && refused >= 8
+    }
+}

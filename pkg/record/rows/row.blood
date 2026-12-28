@@ -1,0 +1,133 @@
+/// Stored rows. One struct declaration gives a table its columns, its key, and everything that reads and writes it.
+namespace record.rows
+
+/// On the struct:
+/// - `key_bits`, 0 for a table of one row.
+/// - `check: rule`, a rule beyond the field types, asked when every column was read. `check_read: rule` is asked always
+///   and hears which columns were read, a bit for each.
+/// - `check_taken: rule`, asked as soon as the bytes of a row were read, whole or as a change. Other rows are refused only
+///   when they are checked or written, as in the Rust app.
+/// - `settle: rule`, which puts a row right after it was read.
+/// - `key: rule` and `blank: rule`, for a key that is not made of places. `blank` gives the row of a key with every
+///   column blank.
+///
+/// On a key field: `key_shift`, its place in the key, or `in_key` beside a `key` of its own.
+///
+/// On a column: `name`, when the recording calls it something that can't name a field; `step` with `rounding`, when it is
+/// stored in steps; `nested`, when it holds a `Value`. Columns are stored in declaration order.
+pub struct RowAttrs {
+    pub key_bits: u8 = 255
+    pub key_shift: u8 = 255
+    pub in_key: bool = false
+    pub name: str = ""
+    pub step: i64 = 0
+    pub rounding: Rounding = .TowardZero
+    pub nested: bool = false
+}
+
+@deriver(record.rows.derive_row, attrs: record.rows.RowAttrs, uses: [
+    record.rows.Cell, record.rows.Rounding, record.rows.Step, record.rows.Stepped, record.rows.Value, record.rows.Recorded,
+    record.rows.unrecorded_bit, record.rows.unrecorded_nested_bit,
+    record.rows.put_nested, record.rows.take_nested, record.rows.skip_cell,
+    record.rows.plain_column, record.rows.nested_column, record.rows.stepped_column, record.rows.nested_is_held,
+    record.rows.empty_key, record.rows.with_key_part, record.rows.key_part, record.rows.check_key_part,
+])
+pub trait Row {
+    fn columns() -> Vec<Column>
+    fn key_bits() -> u64
+    fn key(row: Self) -> uint.U128
+    /// The row of this key with every column zero, absent or empty.
+    fn blank(key: uint.U128) -> Self from {}
+    /// The row's own rule.
+    fn check(row: Self) fails { record.Invalid }
+    /// Every key field fits its place, and the rules hold that the columns of `read` can be asked for.
+    fn check_read(row: Self, read: u64) fails { record.Invalid }
+    fn check_taken(row: Self) fails { record.Invalid }
+    fn settle(mut row: Self)
+    /// One bit per column that differs.
+    fn differing(row: Self, old: Self) -> u64
+    /// One bit per column of `mask` that says something else than the row of the slot. A number that is stored in steps must be at one.
+    fn unlike(row: Self, mask: u64, held: [record.columnar.table.Column], slot: u64, texts: record.columnar.texts.Texts, mut scratch: std.bytes.Bytes) -> u64 fails { record.Invalid }
+    /// One bit per column that the row can't tell. A row with one is never written.
+    fn unrecorded(row: Self) -> u64
+    /// Brings every number that is stored in steps to them, also inside a value.
+    fn round(mut row: Self)
+    /// Appends a cell for every column. Those that `mask` leaves out are `Absent`. The one that fails has no cell yet.
+    fn put_cells(row: Self, mask: u64, mut cells: Cells) fails { record.Invalid }
+    /// Sets the columns of `mask` from their cells.
+    fn take_cells(mut row: Self, mask: u64, cells: Cells) fails { record.Invalid }
+}
+
+/// The derive describes and passes over columns with these four.
+pub fn plain_column<T: Cell>(name: str) -> Column { Column { name: name.clone(), kind: Cell.kind<T>(), step: .None, may_lack: Cell.may_lack<T>() } }
+pub fn stepped_column<T: Cell>(name: str, step: Step) -> Column { Column { name: name.clone(), kind: Cell.kind<T>(), step: .Some(step), may_lack: Cell.may_lack<T>() } }
+pub fn nested_column<T: Value>(name: str) -> Column { Column { name: name.clone(), kind: .Opaque, step: .None, may_lack: (try Value.lacking<T>()).is_ok() } }
+pub fn skip_cell(mut cells: Cells) { cells.push(.Absent, 0) }
+
+/// A key field, as the part of the key it fills. An enum whose cases count from 0 derives it; a number that names no case
+/// becomes the first one, and the key that then no longer fits its row is refused.
+@deriver(record.rows.derive_key_code, uses: [record.rows.code_bits, record.rows.code_from_bits])
+pub trait KeyPart {
+    fn bits(x: Self) -> uint.U128
+    fn from_bits(bits: uint.U128) -> Self
+}
+impl KeyPart for u8 { @inline fn bits(x: u8) -> uint.U128 { uint.U128.from_u8(x) } fn from_bits(bits: uint.U128) -> u8 { bits.low_u64().to_u8() } }
+impl KeyPart for u16 { fn bits(x: u16) -> uint.U128 { uint.U128.from_u64(x.to_u64()) } fn from_bits(bits: uint.U128) -> u16 { bits.low_u64().to_u16() } }
+impl KeyPart for u32 { @inline fn bits(x: u32) -> uint.U128 { uint.U128.from_u64(x.to_u64()) } fn from_bits(bits: uint.U128) -> u32 { bits.low_u64().to_u32() } }
+/// Takes 32 bits, as Rust's `row.hour as u32 as u128` does.
+impl KeyPart for i32 { fn bits(x: i32) -> uint.U128 { uint.U128.from_u64(x.to_u32().to_u64()) } fn from_bits(bits: uint.U128) -> i32 { bits.low_u64().to_u32().to_i32() } }
+impl KeyPart for u64 { @inline fn bits(x: u64) -> uint.U128 { uint.U128.from_u64(x) } fn from_bits(bits: uint.U128) -> u64 { bits.low_u64() } }
+impl KeyPart for bool { fn bits(x: bool) -> uint.U128 { uint.U128.from_u8(if x { 1 } else { 0 }) } fn from_bits(bits: uint.U128) -> bool { bits.is_odd() } }
+/// 33 bits: the highest says that there is one.
+impl KeyPart for Option<u32> {
+    fn bits(x: Option<u32>) -> uint.U128 { if x is .Some(value) { uint.U128.from_u64((1u64 << 32) | value.to_u64()) } else { uint.U128.ZERO } }
+    fn from_bits(bits: uint.U128) -> Option<u32> { if bits.shr(32).is_odd() { .Some(bits.low_u64().to_u32()) } else { .None } }
+}
+/// 65 bits, in the same way.
+impl KeyPart for Option<u64> {
+    fn bits(x: Option<u64>) -> uint.U128 { if x is .Some(value) { uint.U128.ONE.shl(64).bit_or(uint.U128.from_u64(value)) } else { uint.U128.ZERO } }
+    fn from_bits(bits: uint.U128) -> Option<u64> { if bits.shr(64).is_odd() { .Some(bits.low_u64()) } else { .None } }
+}
+
+pub fn code_bits<T: std.arena.Ordinal>(x: T) -> uint.U128 { uint.U128.from_u64(std.arena.Ordinal.index(x)) }
+pub fn code_from_bits<T: std.arena.Ordinal>(bits: uint.U128, cases: u64) -> T { std.arena.Ordinal.of(if bits.lt(uint.U128.from_u64(cases)) { bits.low_u64() } else { 0 }) }
+
+/// The derive builds, reads and checks keys with these four.
+@inline
+pub fn empty_key() -> uint.U128 { uint.U128.ZERO }
+@inline
+pub fn with_key_part<T: KeyPart>(key: uint.U128, x: T, shift: u64) -> uint.U128 {
+    let bits = KeyPart.bits(x)
+    let low = bits.low_u64()
+    // Nearly every key lies in the lower half, where a plain shift does. Rows are looked up by key all the time.
+    let small = shift < 64 && bits == uint.U128.from_u64(low) && (low >> (63 - shift)) >> 1 == 0
+    key.bit_or(if small { uint.U128.from_u64(low << shift) } else { bits.shl(shift) })
+}
+pub fn key_part<T: KeyPart>(key: uint.U128, shift: u64, width: u64) -> T {
+    let bits = key.shr(shift)
+    KeyPart.from_bits(if width >= 128 { bits } else { bits.bit_and(uint.U128.ONE.shl(width).wrapping_sub(uint.U128.ONE)) })
+}
+/// Two rows would share a key if a field ran into its neighbour's bits.
+pub fn check_key_part<T: KeyPart>(x: T, width: u64) fails { record.Invalid } {
+    if width < 128 && !KeyPart.bits(x).shr(width).is_zero() { fail record.Invalid { why: "row key field exceeds its place" } }
+}
+
+/// A key of `T` fits its width.
+pub fn check_key<T: Row>(key: uint.U128) fails { record.Invalid } {
+    let bits = Row.key_bits<T>()
+    if bits == 0 && !key.is_zero() { fail record.Invalid { why: "singleton row key must be zero" } }
+    if bits < 128 && !key.shr(bits).is_zero() { fail record.Invalid { why: "row key exceeds native width" } }
+}
+
+/// The row of a key with every column blank. Refuses a key that no row has.
+pub fn blank_row<T: Row>(key: uint.U128) -> T from {} fails { record.Invalid } {
+    check_key<T>(key)?
+    let row: T = Row.blank(key)
+    if Row.key(row) != key { fail record.Invalid { why: "no row has this key" } }
+    row
+}
+
+/// One bit for each column of `T`.
+pub fn all_columns<T: Row>() -> u64 { full_mask(Row.columns<T>().len()) }
+
+pub fn full_mask(columns: u64) -> u64 { if columns >= 64 { std.u64.MAX } else { (1u64 << columns) - 1 } }

@@ -1,0 +1,39 @@
+unit = "NS12"
+folders = ["pkg/app/simulator/host", "pkg/app/agent/simulator", "pkg/agent/registry"]
+note = "Written ahead: the cases below name what the comparison will ask, they have no program yet, and nothing was compared or timed. The places to look at first stand in the unit's notes."
+
+[[case]]
+name = "replies"
+kind = "replies"
+note = "`simulator setup`, `run`, `search` and `catalogue`, right and wrong, to both programs over NS1's made-up game and recording (`game:navy`, `recording:navy`), one game and one recording. Ours answers all of them in one process through `OpenLabs`."
+
+[[case]]
+name = "contract"
+kind = "replies"
+note = "`schema` against the pull request's schema-v3.json, and `tools/list` without the group against main's."
+
+[[allowed]]
+case = "replies"
+line = "`simulator search --most admiral=N` above the highest level of an admiral in the game's files is refused as `simulator.setup`"
+lines = 0
+shown = "pkg/app/agent/simulator/simulator_tests.blood: --most admiral=11 is above 10, the highest level of an admiral in the game's files."
+reason = "The Rust app hands out points of skill one by one up to that level, billions of them for an absurd one, and answers after minutes or never. An admiral of the battle who stands above it is not refused"
+agreed = "the lead, 2026-12-25, 11:36: an absurd admiral_level in a request is refused by the command with its bound"
+
+[[allowed]]
+case = "replies"
+line = "a command that was taken back while the game is opened or battles are fought answers `request.cancelled`"
+lines = 0
+shown = "pkg/app/agent/simulator/labs.blood: asks that task to stop once the asker wants to know no more"
+reason = "The Rust app opens and fights to the end and then answers somebody who has gone"
+approved = true
+agreed = "the lead, 2026-12-25, 20:34: yes to `request.cancelled`"
+
+[[allowed]]
+case = "replies"
+line = "on the page: a reading of the game's ships stops when another one begins or the app closes"
+lines = 0
+shown = "pkg/app/simulator/host/host_tests.blood: a new reading stops all that runs, and so does the end of the app, after which nothing begins"
+reason = "The Rust app reads on to the end, for nobody"
+approved = true
+agreed = "the lead, 2026-12-25, 20:34: yes to the reading that stops"

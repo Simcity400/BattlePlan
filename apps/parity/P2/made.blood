@@ -1,0 +1,297 @@
+/// Made-up recordings of battles, for what no recording of a real game here has: tables that are cut short or missing for some hours, rows
+/// that are missing in one table only, members with values of their own, divisions named twice.
+namespace parity_p2
+
+priv const TABLES: [record.tables.Table; 8] = [
+    record.tables.Table.LandCombats, record.tables.Table.LandCombatDetails, record.tables.Table.LandCombatDivisions, record.tables.Table.Divisions
+    record.tables.Table.DivisionPanelStats, record.tables.Table.DivisionStatus, record.tables.Table.DivisionMovement, record.tables.Table.NavalCombatDetails
+]
+
+priv fn blank<T: record.rows.Row>(high: u64, low: u64) -> T { record.rows.Row.blank(uint.U128.from_halves(high, low)) }
+
+/// Everything that is there in one hour.
+priv struct World {
+    battles: Vec<record.tables.domains.land.LandCombatRow>
+    details: Vec<record.tables.domains.land.LandCombatDetailsRow>
+    members: Vec<record.tables.domains.land.LandCombatDivisionRow>
+    divisions: Vec<record.tables.domains.land.DivisionRow>
+    panels: Vec<record.tables.domains.land.DivisionPanelStatsRow>
+    statuses: Vec<record.tables.domains.land.DivisionStatusRow>
+    movements: Vec<record.tables.domains.land.DivisionMovementRow>
+    naval: Vec<record.tables.domains.land.NavalCombatDetailsRow>
+    next_battle: u64
+}
+
+priv fn drawn(mut random: std.rand.Rng, least: i64, most: i64) -> i64 { least + random.below((most - least + 1).to_u64()).to_i64() }
+
+priv fn maybe(mut random: std.rand.Rng, one_in: u64, value: i64) -> Option<i64> { if random.below(one_in) == 0 { .None } else { .Some(value) } }
+
+/// A division with all of its rows.
+priv fn World.add_division(mut world: World, id: u64, mut random: std.rand.Rng) {
+    let division: record.tables.domains.land.DivisionRow = blank(0, id)
+    division.hit_points = drawn(mut random, 0, 300) * 10_000
+    division.organisation = drawn(mut random, 0, 900) * 10_000
+    world.divisions.push(division)
+    if random.below(40) != 0 {
+        let panel: record.tables.domains.land.DivisionPanelStatsRow = blank(0, id)
+        if random.below(8) != 0 { fill_panel(mut panel, mut random) }
+        world.panels.push(panel)
+    }
+    if random.below(40) != 0 {
+        let status: record.tables.domains.land.DivisionStatusRow = blank(0, id)
+        if random.below(8) != 0 {
+            status.naming = .Value(.Some(record.rows.Value.zero()))
+            status.movement_stats = .Value(.Some(record.rows.Value.zero()))
+        }
+        world.statuses.push(status)
+    }
+    if random.below(40) != 0 {
+        let movement: record.tables.domains.land.DivisionMovementRow = blank(0, id)
+        if random.below(8) != 0 { movement.fuel = .Value(.Some(7)) }
+        world.movements.push(movement)
+    }
+}
+
+priv fn stir_panel(mut panel: record.tables.domains.land.DivisionPanelStatsRow, mut random: std.rand.Rng) {
+    let value = drawn(mut random, 0, 60_000_000)
+    match random.below(14) {
+        0 => panel.panel_stats_0 = maybe(mut random, 5, value)
+        1 => panel.panel_stats_3 = maybe(mut random, 25, value)
+        2 => panel.panel_stats_9 = maybe(mut random, 25, value)
+        3 => panel.panel_stats_10 = maybe(mut random, 25, value)
+        4 => panel.panel_stats_11 = maybe(mut random, 25, value)
+        5 => panel.panel_stats_12 = maybe(mut random, 25, value)
+        6 => panel.panel_stats_13 = maybe(mut random, 25, value)
+        7 => panel.panel_stats_14 = maybe(mut random, 25, value)
+        8 => panel.panel_stats_15 = maybe(mut random, 25, value)
+        9 => panel.panel_stats_20 = maybe(mut random, 25, value / 600)
+        10 => panel.panel_stats_21 = maybe(mut random, 25, value)
+        11 => panel.status_maxima_0 = maybe(mut random, 2, drawn(mut random, 0, 300) * 10_000)
+        _ => panel.panel_stats_5 = maybe(mut random, 3, value)
+    }
+}
+
+/// All stats at once, so that most divisions have them.
+priv fn fill_panel(mut panel: record.tables.domains.land.DivisionPanelStatsRow, mut random: std.rand.Rng) {
+    panel.panel_stats_0 = .Some(drawn(mut random, 1, 30_000_000))
+    panel.panel_stats_3 = .Some(1)
+    panel.panel_stats_9 = .Some(drawn(mut random, 0, 40_000_000))
+    panel.panel_stats_10 = .Some(drawn(mut random, 0, 9_000_000))
+    panel.panel_stats_11 = .Some(drawn(mut random, 0, 60_000_000))
+    panel.panel_stats_12 = .Some(drawn(mut random, 0, 50_000_000))
+    panel.panel_stats_13 = .Some(2)
+    panel.panel_stats_14 = .Some(3)
+    panel.panel_stats_15 = .Some(4)
+    panel.panel_stats_20 = .Some(drawn(mut random, 0, 100_000))
+    panel.panel_stats_21 = .Some(5)
+}
+
+priv fn some_divisions(world: World, most: u64, mut random: std.rand.Rng) -> Vec<u64> {
+    let ids: Vec<u64> = []
+    for _ in 0..random.below(most + 1) {
+        let id = world.divisions[random.below(world.divisions.len())].id
+        if !ids.contains(id) { ids.push(id) }
+    }
+    // Now and then one that no table knows.
+    if random.below(60) == 0 { ids.push(999_999) }
+    ids
+}
+
+priv fn World.add_battle(mut world: World, mut random: std.rand.Rng) {
+    let id = world.next_battle
+    world.next_battle += 1
+    let battle: record.tables.domains.land.LandCombatRow = blank(0, id)
+    battle.attackers = some_divisions(world, 6, mut random)
+    battle.defenders = some_divisions(world, 6, mut random)
+    if random.below(10) != 0 {
+        let detail: record.tables.domains.land.LandCombatDetailsRow = blank(0, id)
+        detail.attacker_bonus = drawn(mut random, -20_000, 40_000)
+        detail.defender_bonus = drawn(mut random, -20_000, 40_000)
+        for side in 0..2u64 {
+            detail.sides[side].committed = if side == 0 { battle.attackers.clone() } else { battle.defenders.clone() }
+            detail.sides[side].reserves = some_divisions(world, 3, mut random)
+            detail.sides[side].organisation_loss_count = random.below(30).to_u32()
+        }
+        world.details.push(detail)
+    }
+    for side in 0..2u64 {
+        let ids = if side == 0 { battle.attackers.clone() } else { battle.defenders.clone() }
+        if !ids.is_empty() && random.below(6) == 0 {
+            let twice = ids[0]
+            ids.push(twice)
+        }
+        for ordinal in 0..ids.len() {
+            if random.below(80) == 0 { continue }
+            let member: record.tables.domains.land.LandCombatDivisionRow = blank(id >> 31, id << 33 | side << 32 | ordinal)
+            member.division = ids[ordinal]
+            member.scales_0 = drawn(mut random, 0, 200_000)
+            member.scales_2 = drawn(mut random, 0, 200_000)
+            world.members.push(member)
+        }
+    }
+    world.battles.push(battle)
+}
+
+/// What an hour changes.
+priv fn World.step(mut world: World, mut random: std.rand.Rng) {
+    for division in mut world.divisions { if random.below(2) == 0 { division.organisation = std.num.max(division.organisation + drawn(mut random, -30, 25) * 10_000, 0) } }
+    for _ in 0..3 {
+        let at = random.below(world.divisions.len())
+        world.divisions[at].hit_points = drawn(mut random, 0, 300) * 10_000
+    }
+    for panel in mut world.panels {
+        if panel.panel_stats_3.is_none() && random.below(8) == 0 { fill_panel(mut panel, mut random) }
+        if random.below(12) == 0 { stir_panel(mut panel, mut random) }
+    }
+    for status in mut world.statuses {
+        if random.below(6) == 0 { status.attrition_value = drawn(mut random, 0, 3) }
+        if random.below(9) == 0 { status.attrition_threshold = drawn(mut random, 0, 3) }
+        // The recorder writes the exact ratio only for some, and the steps that the game shows for the others.
+        if random.below(5) == 0 { status.supply_ratio_exact = if random.below(9) == 0 { .NotRecorded } else { .Value(maybe(mut random, 3, drawn(mut random, 0, 60_000))) } }
+        if random.below(4) == 0 { status.supply_ratio = maybe(mut random, 5, drawn(mut random, 0, 60) * 1_000) }
+        if random.below(12) == 0 { status.naming = .Value(if random.below(25) == 0 { .None } else { .Some(record.rows.Value.zero()) }) }
+        if random.below(12) == 0 { status.movement_stats = .Value(if random.below(25) == 0 { .None } else { .Some(record.rows.Value.zero()) }) }
+    }
+    for movement in mut world.movements { if random.below(10) == 0 { movement.fuel = .Value(maybe(mut random, 25, 7)) } }
+    for member in mut world.members {
+        if random.below(15) == 0 { member.scales_0 = drawn(mut random, 0, 200_000) }
+        if random.below(40) == 0 {
+            let own: record.tables.domains.land.LandCombatMemberValues = record.rows.Value.zero()
+            for i in 0..5u64 { own.stat_values[i] = drawn(mut random, 0, if i == 2 { 100_000 } else { 50_000_000 }) }
+            member.own = if random.below(3) == 0 { .None } else { .Some(own) }
+        }
+    }
+    for detail in mut world.details {
+        for side in 0..2u64 {
+            if random.below(3) != 0 {
+                detail.sides[side].organisation_loss_count = std.num.min(detail.sides[side].organisation_loss_count + 1, 24)
+                detail.sides[side].organisation_loss_sum = drawn(mut random, 0, 90_000_000)
+            }
+            if random.below(20) == 0 { detail.sides[side].commander_skill = drawn(mut random, 0, 9).to_i32() }
+            if random.below(20) == 0 && !detail.sides[side].committed.is_empty() { detail.sides[side].committed.truncate(detail.sides[side].committed.len() - 1) }
+            if random.below(25) == 0 { detail.sides[side].organisation_loss_count = 0 }
+        }
+        if random.below(20) == 0 { detail.attacker_bonus = drawn(mut random, -20_000, 40_000) }
+    }
+    if world.battles.len() < 5 && random.below(4) == 0 { world.add_battle(mut random) }
+    if !world.battles.is_empty() && random.below(9) == 0 {
+        let at = random.below(world.battles.len())
+        world.battles[at].attackers = some_divisions(world, 6, mut random)
+    }
+    if !world.battles.is_empty() && random.below(20) == 0 {
+        let id = world.battles[random.below(world.battles.len())].id
+        world.battles.retain { battle => battle.id != id }
+        world.details.retain { detail => detail.combat != id }
+        world.members.retain { member => member.combat != id }
+    }
+    if random.below(30) == 0 && world.divisions.len() > 8 {
+        let id = world.divisions[random.below(world.divisions.len())].id
+        world.divisions.retain { division => division.id != id }
+        world.panels.retain { panel => panel.division != id }
+        world.statuses.retain { status => status.division != id }
+        world.movements.retain { movement => movement.division != id }
+    }
+    if random.below(30) == 0 {
+        let id = 100 + random.below(60)
+        if !world.divisions.any({ division => division.id == id }) { world.add_division(id, mut random) }
+    }
+    if world.naval.len() < 3 && random.below(8) == 0 {
+        let id = world.next_battle * 7 + random.below(5)
+        if !world.naval.any({ battle => battle.combat == id }) {
+            let battle: record.tables.domains.land.NavalCombatDetailsRow = blank(0, id)
+            battle.custom_sea_error = 1
+            world.naval.push(battle)
+        }
+    }
+    for battle in mut world.naval {
+        battle.progress += 1
+        for side in 0..2u64 {
+            battle.sides[side].total_damage += random.below(500).to_i64()
+            if random.below(6) == 0 { battle.sides[side].summary.countries = [random.below(9).to_u32() for _ in 0..random.below(4)] }
+        }
+    }
+    if !world.naval.is_empty() && random.below(25) == 0 { world.naval.truncate(world.naval.len() - 1) }
+}
+
+/// Hands the rows of a table over. In a table that is cut short some of them are not read and stay as they were.
+priv fn put_rows<T: record.rows.Row>(mut table: record.write.StateTable, rows: Vec<T>, cut: bool, mut random: std.rand.Rng) fails { record.write.NotWritten, record.Invalid } {
+    let there: Vec<u32> = []
+    let cells = record.rows.Cells.new()
+    for row in rows {
+        let key = record.rows.Row.key(row)
+        let place = table.born(record.file.Key { high: key.high_u64(), low: key.low_u64() })?
+        there.push(place)
+        if cut && random.below(3) == 0 {
+            table.set_read(place, false)?
+            continue
+        }
+        table.set_read(place, true)?
+        table.set_slot(place, 0)?
+        cells.clear()
+        record.rows.Row.put_cells(row, record.rows.all_columns<T>(), mut cells)?
+        for column in 0..cells.len() {
+            let cell: record.write.Cell = match cells.states[column] {
+                .Value => if record.rows.Row.columns<T>()[column].kind.is_number() { .Number(cells.numbers[column]) } else { .Bytes(cells.bytes(column)) }
+                .Missing => .Missing(record.file.NO_REASON.to_u32())
+                .Unrecorded => .Unrecorded
+                .Absent => .Absent
+            }
+            table.set(place, column.to_u16(), cell)?
+        }
+    }
+    for place in 0..table.rows().to_u32() { if table.is_alive(place) && !there.contains(place) { table.died(place)? } }
+}
+
+priv fn write_made(path: str, seed: u64, hours: i32) needs { record.write.Writing } fails { record.write.NotWritten, record.Invalid, std.sys.IoError } {
+    let random = std.rand.seeded(seed)
+    let writer = record.write.Writer.create(std.sys.Fs.open(path, .ReadWriteCreate)?, record.write.LIVE_RULES)?
+    defer writer.close()
+    let first = 60_759_371
+    let run = writer.begin_run(0, record.file.RunStart { first, ..record.file.RunStart.nowhere() })?
+    let world = World { battles: [], details: [], members: [], divisions: [], panels: [], statuses: [], movements: [], naval: [], next_battle: 1 + random.below(1 << 40) }
+    for id in 0..12u64 { world.add_division(100 + 3 * id, mut random) }
+    let declared = record.write.hours.recorded_tables(.Full)
+    for table in TABLES { let _ = writer.declare(run, declared[table.id().to_u64()].declared.clone())? }
+    // How each table stands: whole, cut short, or not read at all.
+    let stands: Vec<u8> = Vec.filled(TABLES.len(), 0u8)
+    for hour in first..first + hours {
+        world.step(mut random)
+        for at in 0..TABLES.len() {
+            // Mostly whole: each is something else in one hour of twelve or so.
+            if random.below(if stands[at] > 0 { 12 } else { 150 }) == 0 {
+                stands[at] = if stands[at] > 0 { 0 } else { 1 + random.below(3).to_u8() }
+                writer.runs[run].states[at].stand(match stands[at] {
+                    0 => .Complete
+                    1 => .Truncated { missing: 3 }
+                    2 => .Unavailable { reason: 0 }
+                    _ => .NotRecorded { reason: 0 }
+                })
+            }
+        }
+        let states = stands.clone()
+        put_rows(mut writer.runs[run].states[0], world.battles, states[0] == 1, mut random)?
+        put_rows(mut writer.runs[run].states[1], world.details, states[1] == 1, mut random)?
+        put_rows(mut writer.runs[run].states[2], world.members, states[2] == 1, mut random)?
+        put_rows(mut writer.runs[run].states[3], world.divisions, states[3] == 1, mut random)?
+        put_rows(mut writer.runs[run].states[4], world.panels, states[4] == 1, mut random)?
+        put_rows(mut writer.runs[run].states[5], world.statuses, states[5] == 1, mut random)?
+        put_rows(mut writer.runs[run].states[6], world.movements, states[6] == 1, mut random)?
+        put_rows(mut writer.runs[run].states[7], world.naval, states[7] == 1, mut random)?
+        writer.end_hour(run, hour)?
+        if random.below(100) == 0 { writer.commit()? }
+    }
+    writer.finish_run(0, [])?
+}
+
+/// `made OUT SEED HOURS`
+pub fn make_battles(path: str, seed: u64, hours: u64, mut out: std.bytes.Bytes) -> u8 needs { record.write.Writing } fails { Failed } {
+    write_made(path, seed, hours.to_i32()) catch {
+        record.write.NotWritten.Misused { why } => fail Failed { message: why }
+        record.write.NotWritten.Held(why) => fail Failed { message: why.text() }
+        record.Invalid { why } => fail Failed { message: why.clone() }
+        std.sys.IoError { .. } => fail Failed { message: "$path cannot be written" }
+        _ => fail Failed { message: "the recording could not be written" }
+    }
+    out.push_str("$hours hours of seed $seed\n")
+    0
+}

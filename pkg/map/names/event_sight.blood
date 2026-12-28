@@ -1,0 +1,251 @@
+/// What the country that looks at the map may read of an event: whether it saw it, and the words that the game writes over the place.
+///
+/// Events are rare, so nothing of this is kept from hour to hour, and what several events ask for is read once.
+namespace map.names
+
+/// Who is who in the hour, each with the reason where that is not known.
+struct EventSight {
+    links: Result<record.derive.Links, str>
+    /// The number of the country that looks.
+    viewer: Result<u32, str>
+    /// How much easier or harder units are to see.
+    modifier: Result<i64, str>
+}
+
+priv const EVENT_LINK: map.hour.NumberColumn = map.hour.number(.CountryLinks, "canonical_slot")
+priv const EVENT_COUNTRY: map.hour.NumberColumn = map.hour.number(.Countries, "canonical_slot")
+priv const EVENT_PLAYER: map.hour.NumberColumn = map.hour.number(.LocalPlayer, "country")
+priv const EVENT_OBSERVED: map.hour.NumberColumn = map.hour.number(.LocalPlayer, "observer_country")
+priv const EVENT_MODIFIER: map.hour.NumberColumn = map.hour.number(.CountryVisibility, "unit_modifier")
+priv const EVENT_WORDS: map.hour.ByteColumn = map.hour.bytes(.LexicalTokens, "literal")
+/// From how much sight on a unit is shown.
+priv const SHOWN_LEVEL: u16 = 150
+
+priv fn unseen(why: str) -> content.Refused { content.Refused { why: why.clone() } }
+/// An answer, or the reason that was kept.
+priv fn known<T>(answer: Result<T, str>) -> view T from { answer } fails { content.Refused } {
+    if answer is .Err(why) { fail content.Refused { why: why.clone() } }
+    let .Ok(own) = answer else { fail content.Refused { why: "" } }
+    own
+}
+/// The same of a number.
+priv fn known_number<T: std.Copy>(answer: Result<T, str>) -> T fails { content.Refused } {
+    match answer {
+        .Ok(own) => own
+        .Err(why) => fail content.Refused { why: why.clone() }
+    }
+}
+priv fn said_why<T>(move answer: Result<T, content.Refused>) -> Result<T, str> {
+    match move answer {
+        .Ok(own) => .Ok(own)
+        .Err(refused) => .Err(refused.why)
+    }
+}
+priv fn whole_table(hour: map.hour.Hour, table: record.tables.Table) -> map.hour.TableAt from { hour } fails { content.Refused } { hour.whole(table) catch { map.hour.Withheld { why } => fail content.Refused { why } } }
+priv fn cells_of(table: map.hour.TableAt, column: map.hour.NumberColumn) -> map.hour.Numbers from { table } fails { content.Refused } { table.numbers(column) catch { map.hour.Withheld { why } => fail content.Refused { why } } }
+
+fn EventSight.read(hour: map.hour.Hour, seen: map.base.sight.Vision, basis: map.world.Basis) -> EventSight {
+    let links = said_why(try event_links(hour))
+    let viewer = said_why(try event_viewer(hour, seen, links))
+    let modifier = said_why(try event_modifier(hour, seen, links))
+    EventSight { links, viewer, modifier }
+}
+
+priv fn event_links(hour: map.hour.Hour) -> record.derive.Links fails { content.Refused } {
+    let table = whole_table(hour, .CountryLinks)?
+    let slots = cells_of(table, EVENT_LINK)?
+    let pairs: Vec<(u32, u32)> = []
+    for row in 0..table.count { if table.holds(row) && slots.value(row) is .Some(slot) { pairs.push((table.key(row).low.to_u32(), slot.to_u32())) } }
+    record.derive.Links.of(pairs)
+}
+
+/// The recording's own player if he looks, else the one country with his slot.
+priv fn event_viewer(hour: map.hour.Hour, seen: map.base.sight.Vision, links: Result<record.derive.Links, str>) -> u32 fails { content.Refused } {
+    if seen.resolution == .Recorded {
+        let player = try recorded_player(hour)
+        if player is .Ok(.Some(raw)) && known(links)?.slot(raw) == .Some(seen.ours) { return raw }
+    }
+    country_at(hour, seen.ours)?
+}
+priv fn recorded_player(hour: map.hour.Hour) -> Option<u32> fails { content.Refused } {
+    let table = whole_table(hour, .LocalPlayer)?
+    let (players, observed) = (cells_of(table, EVENT_PLAYER)?, cells_of(table, EVENT_OBSERVED)?)
+    let own: Option<u64> = .None
+    for row in 0..table.count {
+        if !table.holds(row) { continue }
+        if own is .Some(_) { return .None }
+        own = .Some(row)
+    }
+    let .Some(row) = own else { return .None }
+    let country = (players.value(row) ?? 0).to_u32()
+    if country.to_i32() <= 0 { country = (observed.value(row) ?? 0).to_u32() }
+    if country.to_i32() > 0 { .Some(country) } else { .None }
+}
+/// The number of the only country with a slot.
+priv fn country_at(hour: map.hour.Hour, slot: u32) -> u32 fails { content.Refused } {
+    let table = whole_table(hour, .Countries)?
+    let slots = cells_of(table, EVENT_COUNTRY)?
+    let found: Option<u32> = .None
+    for row in 0..table.count {
+        if !table.holds(row) || slots.value(row) != .Some(slot.to_i64()) { continue }
+        if found is .Some(_) { fail unseen("map text viewing country has duplicate Countries rows") }
+        found = .Some(table.key(row).low.to_u32())
+    }
+    let .Some(raw) = found else { fail unseen("map text viewing country has no Countries row") }
+    raw
+}
+priv fn event_modifier(hour: map.hour.Hour, seen: map.base.sight.Vision, links: Result<record.derive.Links, str>) -> i64 fails { content.Refused } {
+    if seen.ours == 0 { fail unseen("map text reserved viewer unit modifier not recorded") }
+    let table = whole_table(hour, .CountryVisibility)?
+    let modifiers = cells_of(table, EVENT_MODIFIER)?
+    let own = known(links)?
+    let found: Option<i64> = .None
+    for row in 0..table.count {
+        if !table.holds(row) { continue }
+        let country = table.key(row).low.to_u32()
+        let slot: u32 = 0
+        if country != 0 {
+            let .Some(held) = own.slot(country) else { fail unseen("map text CountryVisibility country unresolved") }
+            slot = held
+        }
+        if slot != seen.ours { continue }
+        if found is .Some(_) { fail unseen("map text viewer CountryVisibility row duplicated") }
+        found = .Some(modifiers.value(row) ?? 0)
+    }
+    if found is .Some(modifier) { return modifier }
+    let _ = country_at(hour, seen.ours)?
+    0
+}
+
+/// Whether two numbers stand for one country.
+priv fn EventSight.is_same(sight: EventSight, a: u32, b: u32) -> bool fails { content.Refused } {
+    if a == b { return true }
+    if a == 0 || b == 0 { return false }
+    let links = known(sight.links)?
+    let .Some(one) = links.slot(a) else { fail unseen("map text actor absent from CountryLinks") }
+    let .Some(other) = links.slot(b) else { fail unseen("map text viewer absent from CountryLinks") }
+    one == other
+}
+/// Whether the country that looks is one of two.
+priv fn EventSight.is_one_of(sight: EventSight, viewer: u32, a: u32, b: u32) -> bool fails { content.Refused } {
+    let (first, second) = (try sight.is_same(viewer, a), try sight.is_same(viewer, b))
+    if first is .Ok(true) || second is .Ok(true) { return true }
+    for answer in [first, second] { if answer is .Err(refused) { fail content.Refused { why: refused.why.clone() } } }
+    false
+}
+
+/// Whether the game tells one country of what happens to another.
+priv fn EventSight.is_told(sight: EventSight, hour: map.hour.Hour, receiver: u32, target: u32, military: bool) -> bool fails { content.Refused } {
+    let links = known(sight.links)?
+    let frame = map.reads.frame_of(hour, record.derive.visibility.SHARED_READS) catch { map.hour.Withheld { why } => fail content.Refused { why } }
+    let shared = record.derive.visibility.Shared.read(frame, links) catch { record.Invalid { why } => fail content.Refused { why } }
+    shared.event(receiver, target, military) catch { record.Invalid { why } => fail content.Refused { why } }
+}
+
+priv fn EventSight.sees_unit(sight: EventSight, hour: map.hour.Hour, seen: map.base.sight.Vision, unit: record.tables.domains.events.MapEventUnitIntel) -> bool fails { content.Refused } {
+    if !unit.fog || !seen.fog { return true }
+    let viewer = known_number(sight.viewer)?
+    if sight.is_same(unit.owner, viewer)? { return true }
+    let shared = try sight.is_told(hour, unit.owner, viewer, false)
+    let level: i8 = 0
+    if shared is .Ok(true) { level = 3 } else { for entry in unit.intel { if entry.country == seen.ours {
+        level = entry.level
+        break
+    } } }
+    let ladder: u16 = if level >= 2 { 250 } else if level == 1 { 150 } else { 0 }
+    let province = seen.province_byte(unit.visibility_province)
+    let is_known = shared is .Ok(_)
+    if ladder == 0 && province == .Some(0) && is_known { return false }
+    let admitted = unit_admission(ladder, province, known_number(sight.modifier)?, is_known)
+    if admitted is .Some(answer) { return answer }
+    if shared is .Err(refused) { fail content.Refused { why: refused.why.clone() } }
+    fail unseen("map text province fog unknown")
+}
+/// Whether a unit is seen, if that is the same for all that is not known.
+fn unit_admission(ladder: u16, province: Option<u8>, modifier: i64, is_known: bool) -> Option<bool> {
+    let base = std.num.max(ladder, if province is .Some(own) { own.to_u16() } else { 0 })
+    let answer = map.base.sight.unit_byte(base, modifier) >= SHOWN_LEVEL
+    if province is .Some(_) { return if is_known || (map.base.sight.unit_byte(std.num.max(base, 250), modifier) >= SHOWN_LEVEL) == answer { .Some(answer) } else { .None } }
+    for value in base..256u16 { if (map.base.sight.unit_byte(value, modifier) >= SHOWN_LEVEL) != answer { return .None } }
+    .Some(answer)
+}
+
+priv fn EventSight.sees_landing(sight: EventSight, hour: map.hour.Hour, seen: map.base.sight.Vision, landing: record.tables.domains.events.MapEventParadrop) -> bool fails { content.Refused } {
+    if !landing.fog || !seen.fog { return true }
+    let byte = seen.province_byte(landing.province)
+    if byte is .Some(own) && own != 0 { return true }
+    let viewer = known_number(sight.viewer)?
+    if sight.is_told(hour, viewer, landing.country, true)? { return true }
+    if byte is .None { fail unseen("map text paradrop province fog unknown") }
+    false
+}
+
+/// What stands over the place of an event. None for one that the country does not see, or that shows no words.
+fn EventSight.words(sight: EventSight, hour: map.hour.Hour, seen: map.base.sight.Vision, basis: map.world.Basis, event: record.tables.domains.events.MapEventPayload) -> Result<Option<FloatingWords>, str> { said_why(try sight.find_words(hour, seen, basis, event)) }
+
+priv fn EventSight.find_words(sight: EventSight, hour: map.hour.Hour, seen: map.base.sight.Vision, basis: map.world.Basis, event: record.tables.domains.events.MapEventPayload) -> Option<FloatingWords> fails { content.Refused } {
+    let (province, style, bytes): (u32, TextStyle, Vec<u8>) = match event {
+        .FakeDivisionRevealed(unit) => {
+            if !sight.sees_unit(hour, seen, unit)? { return .None }
+            (unit.anchor_province, .CombatLoss, event_words(basis, "INTEL_DIVISION_REVEALED", [])?)
+        }
+        .RailwayGunOverrun(unit) => {
+            if !sight.sees_unit(hour, seen, unit)? { return .None }
+            (unit.anchor_province, .CombatLoss, event_words(basis, "OVERRUN_POPUP", [])?)
+        }
+        .CriticalShoreBombardment(own) => (own.province, .Siege, event_words(basis, "CRITICAL_BOMBARDMENT_DAMAGE", [])?)
+        .GeneralCaptured(own) => {
+            if !sight.is_one_of(known_number(sight.viewer)?, own.owner, own.captor)? { return .None }
+            (own.province, .Siege, event_words(basis, "CAPTURED_GENERAL_MAP_TEXT", [])?)
+        }
+        .ParadropLanding(own) => {
+            if !sight.sees_landing(hour, seen, own)? { return .None }
+            (own.province, .Siege, event_words(basis, if own.lost { "PROV_TEXT_UNITS_PARACHUTED_WITH_LOSSES" } else { "PROV_TEXT_UNITS_PARACHUTED" }, [])?)
+        }
+        .ResistanceActivity(own) => {
+            let viewer = known_number(sight.viewer)?
+            if viewer.to_i32() <= 0 || !sight.is_one_of(viewer, own.controller, own.overlord)? { return .None }
+            let text = event_words(basis, own.key, [])?
+            if text.is_empty() { return .None }
+            (own.province, .Siege, text)
+        }
+        .ScriptedMapRefresh(_) => return .None
+        .BuildingDamage(own) => {
+            if !sight.is_same(known_number(sight.viewer)?, own.controller)? { return .None }
+            let name = building_name(hour, basis, own.building_type)?
+            (own.province, .Siege, event_words(basis, building_key(own.reason), [("BUILDING", content.texts.localisation.Argument.Text(name))])?)
+        }
+    }
+    if province == 0 { fail unseen("map text anchor province is null") }
+    .Some(FloatingWords { province, style, bytes })
+}
+
+fn building_key(reason: record.tables.domains.events.MapEventBuildingReason) -> str {
+    match reason {
+        .Bombed => "BUILDING_BOMBED"
+        .Sabotaged => "BUILDING_SABOTAGED"
+        .Collateral => "BUILDING_DAMAGE_REASON_COLLATERAL"
+        .Repaired => "BUILDING_REPAIRED"
+        .Scorched => "BUILDING_SCORCHED"
+    }
+}
+
+/// The game's text of a key as it stores it, with the marks for colours and icons.
+priv fn event_words(basis: map.world.Basis, key: [u8], arguments: Vec<(str, content.texts.localisation.Argument)>) -> Vec<u8> fails { content.Refused } { basis.texts.localise_bytes(key, arguments) catch { refused => fail content.Refused { why: refused.why() } } }
+
+/// What the game calls a kind of building, by its number among the words of the recording.
+priv fn building_name(hour: map.hour.Hour, basis: map.world.Basis, kind: u32) -> str fails { content.Refused } {
+    let words = hour.known(.LexicalTokens) catch { map.hour.Withheld { why } => fail content.Refused { why } }
+    let literals = words.bytes(EVENT_WORDS) catch { map.hour.Withheld { why } => fail content.Refused { why } }
+    let (tokens, spelled): (Vec<u32>, Vec<Vec<u8>>) = ([], [])
+    let room: Vec<u8> = []
+    if words.find(record.file.Key { high: 0, low: kind.to_u64() }) is .Some(row) && literals.value(row, mut room) is .Some(bytes) {
+        tokens.push(kind)
+        spelled.push(bytes.to_vec())
+    }
+    let names = content.tables.table_access.TokenNames.new(tokens, spelled, words.missing == 0) catch { refused => fail content.Refused { why: refused.why.clone() } }
+    let spelling = names.name(kind) catch { refused => fail content.Refused { why: refused.text() } }
+    let keys: Vec<str> = if basis.names.buildings is .Some(buildings) { buildings.types.keys_cloned() } else { [] }
+    let .Some(key) = content.tables.table_access.TokenKeys.new(keys).resolve(std.text.from_utf8_lossy(spelling))? else { fail unseen("map text building token has no content declaration") }
+    basis.texts.localise(std.bytes.of_str(key)) catch { refused => fail content.Refused { why: refused.why() } }
+}

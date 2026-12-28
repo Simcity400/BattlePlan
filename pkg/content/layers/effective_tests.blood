@@ -1,0 +1,282 @@
+namespace content.layers
+
+test "the last focus is chosen by layer even when its path and bytes stayed the same" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("focus-layers")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let game = "$root/steamapps/common/Game/common/national_focus"
+        let moddir = "$root/steamapps/workshop/content/394360/111/common/national_focus"
+        let earlier = "focus_tree={focus={id=one text=first} focus={id=two text=same}}"
+        put("$game/a.txt", earlier)?
+        put("$game/z.txt", "focus_tree={focus={id=one text=last}}")?
+        let (identity, packed) = remembered_in(root)?
+        for patched in [false, true] {
+            if patched { put("$moddir/a.txt", earlier)? }
+            let mount = mounted_again(root, identity, packed)?
+            defer content.script.close_sample(move mount)
+            mount.words = content.script.sample_words()
+            let layers = mount.layers()
+            let (read, _) = content.focus.read_national(layers, content.script.sample_names())?
+            let expected = if patched { "first" } else { "last" }
+            assert (try read.get("one")) is .Ok(.Some(found)) && found.localisation == expected
+            let unsure = layers.unsure(["common/national_focus"])
+            assert (try unsure.key("two")).is_ok()
+            assert (try unsure.key("one")).is_ok() != patched
+        }
+    }
+}
+
+test "a literal script suffix can make an unchanged file start contributing" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("case-suffix")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let dir = "$root/steamapps/workshop/content/394360/111/common/resources"
+        let body = "resources={ore={value=2}}"
+        put("$dir/a.TXT", body)?
+        let (identity, packed) = remembered_in(root)?
+        std.sys.Fs.remove("$dir/a.TXT")?
+        put("$dir/a.txt", body)?
+        let mount = mounted_again(root, identity, packed)?
+        defer content.script.close_sample(move mount)
+        let layers = mount.layers()
+        assert script_files(layers, "common/resources/", ".txt")?.len() == 1
+        assert layers.name_doubts().differs(["common/resources"]) is .Some(_)
+    }
+}
+
+/// Each patch leaves a different arrangement on disk. Ask through the actual lookup
+/// so a refusal and an answer different from the recording both fail the check.
+test "splitting and merging categories, chained amounts and removing a file" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let schema = "schema = { any_key = yes data = int }"
+        let pair = "points={ $schema award=37 spare=2 }"
+        let prize = "points={ $schema award=37 }"
+        let rest = "points={ $schema spare=2 }"
+        let chain = "@a=37 @b=@a @c=@b points={ $schema award=@c spare=2 }"
+        for (change, left, right, first, last, available) in [
+            ("split", pair.clone(), "", rest.clone(), prize.clone(), true)
+            ("merge", prize.clone(), rest.clone(), pair, "", true)
+            ("chain", chain.clone(), "", chain.replace("37", "83"), "", false)
+            ("gone", prize, rest.clone(), "", rest, false)
+        ] {
+            let folder = std.r#test.TempDir.with_prefix("constants-$change")?
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let root = folder.path().replace("\\", "/")
+            installation(root)?
+            let files = "$root/steamapps/workshop/content/394360/111/common/script_constants"
+            put("$files/a.txt", left)?
+            if right != "" { put("$files/z.txt", right)? }
+            let (identity, packed) = remembered_in(root)?
+            for (file, text, old) in [("a", first.clone(), left.clone()), ("z", last.clone(), right.clone())] {
+                if text == old { continue }
+                if text == "" { std.sys.Fs.remove("$files/$file.txt")? } else { put("$files/$file.txt", text)? }
+            }
+            let mount = mounted_again(root, identity, packed)?
+            defer content.script.close_sample(move mount)
+            mount.words = content.script.sample_words()
+            let numbers = content.politics.script_constants.read(mount.layers())?
+            assert numbers.integer(["points", "spare"])? == .Some(2)
+            let award = try numbers.integer(["points", "award"])
+            if available { assert award is .Ok(.Some(37)) } else { assert award is .Err(why) && why.why.contains("a.txt") }
+        }
+    }
+}
+
+test "redirecting an unchanged custom map keeps the province graph" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("same-map")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let map = "$root/steamapps/workshop/content/394360/111/map"
+        let index = "definitions=\"definition.csv\" provinces=\"land.bmp\" terrain=\"terrain.bmp\" rivers=\"rivers.bmp\" heightmap=\"heightmap.bmp\" tree_definition=\"trees.bmp\""
+        put("$map/default.map", index)?
+        put("$map/definition.csv", "0;0;0;0;land;false;plains;1\n1;1;2;3;land;false;forest;1\n")?
+        put("$map/land.bmp", "recorded bitmap")?
+        let (identity, packed) = remembered_in(root)?
+        put("$map/default.map", index.replace("definition.csv", "renamed.csv"))?
+        std.sys.Fs.rename("$map/definition.csv", "$map/renamed.csv")?
+        for changed in [false, true] {
+            if changed { put("$map/land.bmp", "changed bitmap")? }
+            let mount = mounted_again(root, identity, packed)?
+            defer content.script.close_sample(move mount)
+            mount.words = content.script.sample_words()
+            let doubts = mount.layers().name_doubts()
+            let graph = doubts.differs(["map/default.map", "map/definition.csv", "map/provinces.bmp"])
+            if changed { assert graph is .Some(why) && why.contains("land.bmp") }
+            else { assert graph is .None }
+        }
+    }
+}
+
+test "a moved name pool still supplies the recorded words and a missing one cannot fall back" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("country-pools")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let files = "$root/steamapps/workshop/content/394360/111/common/names"
+        let pool = "AAA = { male = { names = { Ada } surnames = { One } } }"
+        put("$files/start.txt", "$pool ${pool.replace("AAA", "BBB")}")?
+        put("$files/default.txt", pool.replace("AAA", "default"))?
+        let (identity, packed) = remembered_in(root)?
+        std.sys.Fs.remove("$files/start.txt")?
+        put("$files/end.txt", pool)?
+        let mount = mounted_again(root, identity, packed)?
+        defer content.script.close_sample(move mount)
+        mount.words = content.script.sample_words()
+        let names = content.politics.names.read(mount.layers())?
+        assert names.draw(names.for_country("", "AAA"), 1) == .Some((std.bytes.of_str("Ada"), std.bytes.of_str("One")))
+        assert names.withheld(names.for_country("", "BBB")) is .Some(why) && why.contains("start.txt")
+    }
+}
+
+test "different databases keep the first declaration, the last one or the whole ordered sequence" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("precedence")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let files = "$root/steamapps/workshop/content/394360/111/common"
+        let low = "ability={ push={ cost=1 } }"
+        let high = "ability={ push={ cost=5 } }"
+        put("$files/abilities/a.txt", low)?
+        put("$files/abilities/z.txt", high)?
+        put("$files/scripted_effects/a.txt", "gift={ give_points=1 }")?
+        put("$files/scripted_effects/z.txt", "gift={ give_points=2 }")?
+        put("$files/script_constants/a.txt", "p={schema={any_key=yes data=int} prize=23}")?
+        put("$files/script_constants/z.txt", "p={schema={any_key=yes data=int} prize=41}")?
+        let (identity, packed) = remembered_in(root)?
+        put("$files/abilities/z.txt", high.replace("5", "7"))?
+        std.sys.Fs.rename("$files/scripted_effects/a.txt", "$files/scripted_effects/zz.txt")?
+        std.sys.Fs.rename("$files/script_constants/z.txt", "$files/script_constants/z.TXT")?
+        let mount = mounted_again(root, identity, packed)?
+        defer content.script.close_sample(move mount)
+        mount.words = content.script.sample_words()
+        let layers = mount.layers()
+        assert (try layers.unsure(["common/abilities"]).key("push")).is_ok()
+        assert (try layers.unsure(["common/scripted_effects"]).key("gift")) is .Err(_)
+        let numbers = content.politics.script_constants.read(layers)?
+        assert (try numbers.integer(["p", "prize"])) is .Err(_)
+    }
+}
+
+test "the last rule can move or hide a change to an earlier rule" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("triggers")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let files = "$root/steamapps/workshop/content/394360/111/common/scripted_triggers"
+        put("$files/a.txt", "earlier={always=no} moved={always=yes}")?
+        put("$files/z.txt", "earlier={always=yes}")?
+        let (identity, packed) = remembered_in(root)?
+        put("$files/a.txt", "earlier={always=yes}")?
+        put("$files/b.txt", "moved = { always = yes }")?
+        let mount = mounted_again(root, identity, packed)?
+        defer content.script.close_sample(move mount)
+        mount.words = content.script.sample_words()
+        let layers = mount.layers()
+        let lazy = content.names.scripted_triggers.LazyScriptedTriggers.load(layers)?
+        defer lazy.close()
+        for name in ["moved", "earlier"] { assert lazy.lookup(layers, content.script.sample_names(), name)? is .Some(_) }
+    }
+}
+
+test "the later mod hides a change and removing its file exposes the earlier mod" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("overlays")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let workshop = "$root/steamapps/workshop/content/394360"
+        let path = "common/script_constants/prize.txt"
+        put("$root/player/dlc_load.json", "{\"enabled_mods\":[\"mod/mine.mod\",\"mod/two.mod\"],\"disabled_dlcs\":[]}")?
+        put("$workshop/222/descriptor.mod", "name=\"Other\"\nremote_file_id=\"222\"\n")?
+        put("$root/player/mod/two.mod", "name=\"Other\"\npath=\"$workshop/222\"\nremote_file_id=\"222\"\n")?
+        let text = "points={schema={any_key=yes data=int} award=31 spare=7}"
+        put("$workshop/111/$path", text.replace("31", "18"))?
+        put("$workshop/222/$path", text)?
+        let (identity, packed) = remembered_in(root)?
+        put("$workshop/111/$path", text.replace("31", "95"))?
+        for removed in [false, true] {
+            if removed { std.sys.Fs.remove("$workshop/222/$path")? }
+            let mount = mounted_again(root, identity, packed)?
+            defer content.script.close_sample(move mount)
+            mount.words = content.script.sample_words()
+            let numbers = content.politics.script_constants.read(mount.layers())?
+            assert numbers.integer(["points", "spare"])? == .Some(7)
+            let award = try numbers.integer(["points", "award"])
+            if removed { assert award is .Err(_) } else { assert award is .Ok(.Some(31)) }
+        }
+    }
+}
+
+test "a missing custom table index cannot make an unused vanilla table vouch for the patch" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("older-map-index")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let map = "$root/steamapps/workshop/content/394360/111/map"
+        let table = "0;0;0;0;land;false;plains;1\n1;1;2;3;land;false;forest;1\n"
+        let today = table.replace("forest", "hills")
+        put("$root/steamapps/common/Game/map/definition.csv", today)?
+        let selector = "definitions=\"other.csv\" provinces=\"provinces.bmp\" terrain=\"terrain.bmp\" rivers=\"rivers.bmp\" heightmap=\"heightmap.bmp\" tree_definition=\"trees.bmp\""
+        put("$map/default.map", selector)?
+        put("$map/other.csv", table)?
+        let (identity, packed) = remembered_in(root)?
+        // Older installations kept the layer indexes without the stack's custom paths.
+        for file in std.sys.Fs.list("$root/cache")? {
+            if file.name.starts_with("map-sources-") { std.sys.Fs.remove("$root/cache/${file.name}")? }
+        }
+        put("$map/other.csv", today)?
+        for current in ["other.csv", "definition.csv"] {
+            if current == "definition.csv" { put("$map/default.map", selector.replace("other.csv", current))? }
+            let mount = mounted_again(root, identity, packed)?
+            defer content.script.close_sample(move mount)
+            mount.words = content.script.sample_words()
+            let layers = mount.layers()
+            for path in ["map/$current", "map/definition.csv"] {
+                assert (try layers.unsure([path.clone()]).key("1")) is .Err(why) && why.why.contains("index")
+            }
+        }
+    }
+}
+
+test "a mod can redirect a map table to another layer and choose its own rules file" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("custom-map")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let map = "$root/steamapps/workshop/content/394360/111/map"
+        let game = "$root/steamapps/common/Game/map"
+        let index = "definitions=\"one.csv\" adjacency_rules=\"bridges.txt\" provinces=\"provinces.bmp\" terrain=\"terrain.bmp\" rivers=\"rivers.bmp\" heightmap=\"heightmap.bmp\" tree_definition=\"trees.bmp\""
+        let table = "0;0;0;0;land;false;plains;1\n1;1;2;3;land;false;forest;1\n"
+        let rules = "adjacency_rule={name=river is_disabled=no} adjacency_rule={name=gate is_disabled=no}"
+        put("$map/default.map", index)?
+        put("$game/one.csv", table)?
+        put("$game/two.csv", table.replace("forest", "hills"))?
+        put("$game/bridges.txt", rules)?
+        let (identity, packed) = remembered_in(root)?
+        put("$map/default.map", index.replace("one.csv", "two.csv"))?
+        put("$game/bridges.txt", rules.replace("gate is_disabled=no", "gate is_disabled=yes"))?
+        let mount = mounted_again(root, identity, packed)?
+        defer content.script.close_sample(move mount)
+        mount.words = content.script.sample_words()
+        let layers = mount.layers()
+        for path in ["map/two.csv", "map/definition.csv"] {
+            let rows = layers.unsure([path.clone()])
+            assert (try rows.key("0")).is_ok() && (try rows.key("1")) is .Err(_)
+        }
+        for path in ["map/bridges.txt", "map/adjacency_rules.txt"] {
+            let rows = layers.unsure([path.clone()])
+            assert (try rows.key("river")).is_ok() && (try rows.key("gate")) is .Err(_)
+        }
+    }
+}

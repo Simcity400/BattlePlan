@@ -1,0 +1,51 @@
+diff --git a/src/conv.rs b/src/conv.rs
+index de399b3..dcd2e9a 100644
+--- a/src/conv.rs
++++ b/src/conv.rs
+@@ -1816,38 +1816,18 @@ pub unsafe fn map_query_set_descriptor<'a>(
+ 
+ #[inline]
+ pub fn map_texture_usage_flags(flags: native::WGPUTextureUsage) -> wgt::TextureUsages {
+-    let mut temp = wgt::TextureUsages::empty();
+-    if (flags & native::WGPUTextureUsage_CopySrc) != 0 {
+-        temp.insert(wgt::TextureUsages::COPY_SRC);
+-    }
+-    if (flags & native::WGPUTextureUsage_CopyDst) != 0 {
+-        temp.insert(wgt::TextureUsages::COPY_DST);
+-    }
+-    if (flags & native::WGPUTextureUsage_TextureBinding) != 0 {
+-        temp.insert(wgt::TextureUsages::TEXTURE_BINDING);
+-    }
+-    if (flags & native::WGPUTextureUsage_RenderAttachment) != 0 {
+-        temp.insert(wgt::TextureUsages::RENDER_ATTACHMENT);
+-    }
+-    temp
++    wgt::TextureUsages::from_bits_truncate(flags as u32)
+ }
+ 
++/// The words of webgpu.h have the numbers of wgpu's own, which has more behind them.
+ #[inline]
+ pub fn to_native_texture_usage_flags(flags: wgt::TextureUsages) -> native::WGPUTextureUsage {
+-    let mut flag = 0;
+-    if flags.contains(wgt::TextureUsages::COPY_SRC) {
+-        flag |= native::WGPUTextureUsage_CopySrc;
+-    }
+-    if flags.contains(wgt::TextureUsages::COPY_DST) {
+-        flag |= native::WGPUTextureUsage_CopySrc;
+-    }
+-    if flags.contains(wgt::TextureUsages::TEXTURE_BINDING) {
+-        flag |= native::WGPUTextureUsage_TextureBinding;
+-    }
+-    if flags.contains(wgt::TextureUsages::RENDER_ATTACHMENT) {
+-        flag |= native::WGPUTextureUsage_RenderAttachment;
+-    }
+-    flag
++    const KNOWN: native::WGPUTextureUsage = native::WGPUTextureUsage_CopySrc
++        | native::WGPUTextureUsage_CopyDst
++        | native::WGPUTextureUsage_TextureBinding
++        | native::WGPUTextureUsage_StorageBinding
++        | native::WGPUTextureUsage_RenderAttachment;
++    native::WGPUTextureUsage::from(flags.bits()) & KNOWN
+ }
+ 
+ pub enum CreateSurfaceParams {

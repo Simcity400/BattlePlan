@@ -1,0 +1,332 @@
+/// What a screen reader and a script are told of the bars.
+namespace app.bars
+
+/// Says them: the sidebar, the top bar with the map's tools as a group of their own, and the timeline. A group whose stamp is the one of
+/// before is skipped; another hour says the timeline and the date alone. Only while a reader or a script listens.
+///
+/// Only the map's tools and the ways of its camera are groups with a name, as in the Rust app: a reader passes over a plain container without a word.
+pub fn Bars.say(mut bars: Bars, mut spoken: ui.spoken.Page, given: Given, look: Look, router: ui.route.Router) needs { draw.text.Measure } {
+    if bars.is_alone() { return bars.say_alone(mut spoken, given, look) }
+    let c = look.c()
+    let open = draw.marks.Digest.new()
+    open.u64(bars.revision)
+    for menu in [BarMenu.Details, BarMenu.Country, BarMenu.Branches, BarMenu.Speed, BarMenu.SaveOptions, BarMenu.MoreTools, BarMenu.Notices] { open.u8(if given.popups.is_open(menu.key()) { 1 } else { 0 }) }
+    open.u8(if bars.now.is_on { 1 } else { 0 })
+    let common = open.stamp()
+    let key = given.app.keymap().first(.Play)
+    let play: str = if key is .Some(chord) { chord.text() } else { "" }
+    if bars.laid.side is .Some(side) && !bars.laid.is_leaving {
+        // Where the caret of its fields stands.
+        let d = draw.marks.Digest.new()
+        d.u64(common.bits)
+        d.text(bars.name.text)
+        for field in [(draw.acts.BarAct.Search, bars.search.caret, bars.search.anchor, bars.search.shift), (draw.acts.BarAct.PageName, bars.name.caret, bars.name.anchor, bars.name.shift)] {
+            d.u8(if router.has_keys(field.0.key()) { 1 } else { 0 })
+            d.u64(field.1)
+            d.u64(field.2)
+            d.f32(field.3)
+        }
+        spoken.group(draw.marks.Key.of("sidebar"), d.stamp(), side, ui.spoken.holder(.GenericContainer, "")) { mut group =>
+            let fields = bars.say_zone(mut group, true, false, given, play)
+            if fields.search is .Some(id) && bars.laid.room(.Search) is .Some(room) { say_letters(mut group, id, draw.acts.BarAct.Search.key(), bars.search, SEARCH, room, c.nav_font, look, router) }
+            if fields.name is .Some(id) && bars.laid.room(.PageName) is .Some(room) { say_letters(mut group, id, draw.acts.BarAct.PageName.key(), bars.name, "", room, c.nav_child_current_font, look, router) }
+        }
+    }
+    // The buttons of the zoom say how long the stretch is.
+    let stretch: str = if bars.model.line.is_empty() { "" } else { value.date.span_label(bars.zoom.view(bars.model.line[0]).span()) }
+    spoken.group(draw.marks.Key.of("top bar"), draw.marks.Stamp.of((common.bits, stretch)), bars.laid.bar, ui.spoken.holder(.GenericContainer, ""), { mut group => let _ = bars.say_zone(mut group, false, false, given, play) })
+    if !bars.model.tools.is_empty() { spoken.group(draw.marks.Key.of("map tools"), common, bars.laid.bar, ui.spoken.holder(.Toolbar, "Map Tools"), { mut group => let _ = bars.say_zone(mut group, false, true, given, play) }) }
+    if bars.is_line_shown() {
+        let g = bars.line_geometry(c)
+        // The plate and the marks go along with the stretch, the words with the hour.
+        let stamp = draw.marks.Stamp.of((common.bits, bars.now.position.floor(), g.view.from, g.view.to))
+        spoken.group(draw.marks.Key.of("timeline"), stamp, g.box, ui.spoken.holder(.GenericContainer, ""), { mut group => say_line(mut group, TIMELINE, bars.model.line[0], bars.now, g, bars.keys, c) })
+    }
+    if bars.dividers.is_empty() { return }
+    let d = draw.marks.Digest.new()
+    for divider in bars.dividers {
+        d.u64(divider_key(divider).bits)
+        for one in divider.strip(bars.grab).to_list() { d.f32(one) }
+    }
+    spoken.group(draw.marks.Key.of("stack dividers"), d.stamp(), bars.laid.main, ui.spoken.holder(.GenericContainer, "")) { mut group =>
+        for divider in bars.dividers { let _ = group.say(ui.route.Place { key: divider_key(divider), rect: divider.strip(bars.grab), sense: ui.route.Sense { drags: true } }, ui.spoken.holder(.Splitter, "Resize Views"), .None) }
+    }
+}
+/// The fields of the sidebar that were said, by their nodes.
+@derive(Copy)
+priv struct FieldsSaid { search: Option<window.access.NodeId> = .None, name: Option<window.access.NodeId> = .None }
+priv fn say_letters(mut group: ui.spoken.Group, id: window.access.NodeId, key: draw.marks.Key, field: ui.field.Field, placeholder: str, room: draw.marks.Rect, role: draw.style.TypeRole, look: Look, router: ui.route.Router) needs { draw.text.Measure } {
+    let style = look.tokens.type_scale.get(role)
+    group.letters(id, field, placeholder, router.has_keys(key), room, { at => draw.text.Measure.width(letters_before(field.text, at), style) - field.shift })
+}
+/// The controls of one part in the order in which the keyboard goes through them.
+priv fn Bars.say_zone(bars: Bars, mut group: ui.spoken.Group, is_side: bool, is_tools: bool, given: Given, play: str) -> FieldsSaid {
+    let fields = FieldsSaid {}
+    let (camera, overlays): (Option<window.access.NodeId>, Option<window.access.NodeId>) = (.None, .None)
+    for stop in bars.stops {
+        if (stop.zone is .Side) != is_side || (stop.act is .Tool(_) | .More) != is_tools || stop.act is .Scrim { continue }
+        let within: Option<window.access.NodeId> = .None
+        if stop.act is .Tool(tool) {
+            if tool is .Camera(_) {
+                if camera is .None { camera = .Some(group.say(ui.route.Place { key: draw.marks.Key.of("map camera"), rect: stop.place.rect, sense: ui.route.Sense.HOVER }, ui.spoken.holder(.Group, CAMERA), .None)) }
+                within = camera
+            }
+            if tool is .Overlays {
+                if overlays is .None { overlays = .Some(group.say(ui.route.Place { key: draw.marks.Key.of("map camera overlays"), rect: stop.place.rect, sense: ui.route.Sense.HOVER }, ui.spoken.holder(.Group, "Camera overlays"), .None)) }
+                within = overlays
+            }
+        }
+        let said = bars.node_of(stop.act, given, play)
+        if !bars.model.can(stop.act, bars.now.is_on) { said.disabled = true }
+        let id = group.say(stop.place, move said, within)
+        if stop.act is .Search { fields.search = .Some(id) }
+        if stop.act is .PageName { fields.name = .Some(id) }
+    }
+    fields
+}
+fn Bars.row_at(bars: Bars, at: u32) -> Option<u64> { bars.laid.rows.find_index { row => row.line == at } }
+fn chosen(label: str, is_chosen: bool) -> window.access.Node {
+    let node = ui.spoken.button(label, .Open)
+    node.selected = .Some(is_chosen)
+    node
+}
+/// `2 widgets, Not Saved`
+fn page_words(page: PageRow) -> str {
+    let count: str = if page.count == 1 { "1 widget" } else { "${page.count} widgets" }
+    if page.is_unsaved { "$count, Not Saved" } else { count }
+}
+/// What a button is called that has a name of its own in every state. The tip of an icon says the same.
+fn Bars.name_of(bars: Bars, act: draw.acts.BarAct) -> str {
+    match act {
+        .AddPage => ADD_PAGE
+        .AddRecording => OPEN_RECORDING
+        .Recorder => "Open BattlePlan Recorder"
+        .Rail => "Resize Sidebar"
+        .Collapse => {
+            if bars.laid.has_scrim() { return "Close Sidebar" }
+            if bars.frame.is_narrow { return "Open Sidebar" }
+            // What the user wants of it, also while it is still on its way.
+            if bars.motion.side.goal() > 0.0 { "Hide Sidebar" } else if bars.laid.float is .Peek && bars.laid.is_floating() { "Keep the sidebar shown" } else { "Show Sidebar" }
+        }
+        .Edit | .ExportPage | .AddWidget | .ResetLayout => action_word(act)
+        .Discard => DISCARD
+        .Done => DONE
+        .DoneMenu => SAVE_OPTIONS
+        .More => MORE_TOOLS
+        .Notices => NOTICES
+        .Exporting => "Show The Export"
+        .Agent => AGENT
+        .ZoomIn => ZOOM_IN
+        .ZoomOut => ZOOM_OUT
+        .Minimise => "Minimise"
+        .Maximise => if bars.frame.is_maximised { "Restore Down" } else { "Maximise" }
+        .CloseWindow => "Close"
+        .Settings => SETTINGS
+        .Search => SEARCH
+        .PageName => RENAME_PAGE
+        .Play => if bars.model.transport.is_empty() { PLAY } else { bars.model.transport[0].play_label() }
+        .Tool(tool) => if tool is .FullScreen && bars.overlay.mode is .Controls { EXIT_FULL_SCREEN } else if tool is .PopOut && bars.is_popped { BRING_BACK } else if bars.model.tools.is_empty() { "" } else { tool_word(tool, bars.model.tools[0]) }
+        .Monitor => NEXT_MONITOR
+        .ClearSearch => app.menus.CLEAR_SEARCH
+        .Update => if bars.update.is_empty() { "" } else { bars.update[0].name.clone() }
+        .Pin(at) => if bars.row_at(at) is .Some(i) { "${if bars.laid.rows[i].is_pinned == .Some(true) { "Unpin" } else { "Pin" }} ${bars.laid.rows[i].title}" } else { "" }
+        .Close(at) => if bars.row_at(at) is .Some(i) { bars.laid.rows[i].closes.clone() } else { "" }
+        _ => ""
+    }
+}
+fn Bars.node_of(bars: Bars, act: draw.acts.BarAct, given: Given, play: str) -> window.access.Node {
+    let model: view Model = bars.model
+    match act {
+        .Campaign => {
+            let node = ui.spoken.disclosure(RECORDING_DETAILS, given.popups.is_open(BarMenu.Details.key()))
+            if !model.campaign.is_empty() { node.value = .Some(if model.campaign[0].mods.is_empty() { model.campaign[0].title.clone() } else { "${model.campaign[0].title}, ${model.campaign[0].mods}" }) }
+            node
+        }
+        .Map => chosen(CAMPAIGN_MAP, model.page is .Map)
+        .Simulator => chosen(NAVAL_SIMULATOR, model.page is .Simulator)
+        .Analytics => ui.spoken.disclosure(ANALYTICS, bars.is_analytics_open)
+        .Archive => ui.spoken.disclosure(LIBRARY, bars.is_unfolded)
+        .Settings => chosen(SETTINGS, model.is_settings)
+        .Page(at) => {
+            let page: view PageRow = model.pages[at.to_u64()]
+            let node = chosen(page.label, model.current == .Some(at.to_u64()))
+            node.description = page_words(page)
+            node
+        }
+        .Search => {
+            let node = ui.spoken.field(SEARCH, bars.search.text, .Open)
+            if !game.text.trim(bars.search.text).is_empty() { if model.shelf.sole is .Some(sole) { node.description = sole.spoken() } }
+            node
+        }
+        .PageName => ui.spoken.field(RENAME_PAGE, bars.name.text, .Open)
+        .Update => if bars.update.is_empty() { ui.spoken.button("", .Open) } else { ui.spoken.button(bars.update[0].name, bars.update[0].availability()) }
+        .Line(at) => match model.shelf.lines[at.to_u64()] {
+            .Note { text, reason } => {
+                let node = ui.spoken.holder(.Label, text.clone())
+                if reason is .Some(own) { node.description = own.clone() }
+                node
+            }
+            .Action { label, .. } => ui.spoken.button(label, .Open)
+            _ => if bars.row_at(at) is .Some(i) { chosen(bars.laid.rows[i].said, bars.laid.rows[i].is_current) } else { ui.spoken.button("", .Open) }
+        }
+        .Upgrade(at) => {
+            let node = ui.spoken.holder(.ProgressIndicator, if bars.row_at(at) is .Some(i) { "Upgrading save format · ${bars.laid.rows[i].title}" } else { "" })
+            if bars.row_at(at) is .Some(i) { if bars.laid.rows[i].progress is .Some(progress) {
+                node.value = .Some(value.format.format_whole_percent(progress.to_f64()))
+                node.range = .Some(window.access.Range { value: progress.to_f64(), least: .Some(0.0), most: .Some(1.0) })
+            } }
+            node
+        }
+        .Pin(at) => chosen(bars.name_of(act), if bars.row_at(at) is .Some(i) { bars.laid.rows[i].is_pinned == .Some(true) } else { false })
+        .Rail => {
+            let node = ui.spoken.holder(.Splitter, bars.name_of(act))
+            let (least, most) = side_widths(given.app.settings().value().typography.factor())
+            if bars.laid.side is .Some(side) { node.range = .Some(window.access.Range { value: side.width().to_f64(), least: .Some(least.to_f64()), most: .Some(most.to_f64()) }) }
+            node.actions = [.Increment, .Decrement]
+            node
+        }
+        .Country => if model.country.is_empty() { ui.spoken.button("Country", .Open) } else { ui.spoken.combo(model.country[0].said, model.country[0].title, given.popups.is_open(BarMenu.Country.key()), .Open) }
+        .History => ui.spoken.combo(BRANCHES, model.history, given.popups.is_open(BarMenu.Branches.key()), .Open)
+        .Play => {
+            // Nodes have no field for shortcuts, so it is said behind the name.
+            let node = ui.spoken.button(bars.name_of(act), .Open)
+            node.description = play.clone()
+            node
+        }
+        .Steps => {
+            let node = ui.spoken.holder(.Slider, "Speed")
+            if !model.transport.is_empty() && model.transport[0].is_on {
+                let own: view Transport = model.transport[0]
+                node.value = .Some(own.said.clone())
+                node.description = if own.missing is .Some(_) { settings.play.NO_LEVELS } else if own.level is .Some(level) { own.hovers[std.num.clamp(level, 1, settings.play.LEVELS.to_u8()).to_u64() - 1].clone() } else { std.text.join(own.hovers, " · ") }
+            }
+            node
+        }
+        .Speed => {
+            let own: view Transport = model.transport[0]
+            let node = ui.spoken.combo(own.speed_name, own.speed, given.popups.is_open(BarMenu.Speed.key()), .Open)
+            if !own.is_on { node.value = .None }
+            node
+        }
+        .DoneMenu => ui.spoken.disclosure(SAVE_OPTIONS, given.popups.is_open(BarMenu.SaveOptions.key()))
+        .More => ui.spoken.disclosure(MORE_TOOLS, given.popups.is_open(BarMenu.MoreTools.key()))
+        .Notices => {
+            let node = ui.spoken.disclosure(NOTICES, given.popups.is_open(BarMenu.Notices.key()))
+            node.value = .Some("${model.notice_count} · ${if model.has_error { "Error" } else { "Warning" }}")
+            node
+        }
+        .Exporting => ui.spoken.button(if model.exporting.is_empty() { "Show The Export" } else { "${model.exporting[0].title} · Show The Export" }, .Open)
+        .Agent => {
+            let node = ui.spoken.button(AGENT, .Open)
+            node.value = .Some("${model.agent} is controlling BattlePlan")
+            node
+        }
+        .Aircraft => if model.aircraft.is_empty() { ui.spoken.button("", .Open) } else { chosen(model.aircraft[0].spoken, model.aircraft[0].is_open) }
+        .ZoomIn | .ZoomOut => {
+            let node = ui.spoken.button(bars.name_of(act), .Open)
+            if !model.line.is_empty() { node.value = .Some(value.date.span_label(bars.zoom.view(model.line[0]).span())) }
+            node
+        }
+        .Tool(tool) => {
+            let node = ui.spoken.button(bars.name_of(act), .Open)
+            if tool is .PopOut && model.tools[0].popout == .Some(true) { node.selected = .Some(true) }
+            if tool is .Camera(way) { node.selected = .Some(model.tools[0].way == .Some(way)) }
+            if tool is .FullScreen { node.description = model.cut.clone() }
+            node
+        }
+        _ => ui.spoken.button(bars.name_of(act), .Open)
+    }
+}
+// Tips.
+
+/// Shows the tip of what the pointer rests on, in either window: after `show`, between `Surfaces.begin` and `finish`. It goes with a press and comes back only
+/// after the pointer was elsewhere. 0.1 us while nothing of the bars is pointed at.
+pub fn Bars.show_tips(bars: Bars, mut surfaces: app.menus.Surfaces, state: settings.app.App, look: Look, router: ui.route.Router) needs { draw.text.Measure, sys.maths.C, sys.maths.C64 } {
+    if bars.overlay.mode is .Controls { bars.show_scrubber_tip(mut surfaces, look, router) }
+    for key in router.hovered {
+        if bars.tips.since(key, surfaces.popups) is .None { continue }
+        let found = bars.tip_at(key, state, surfaces.popups, look)
+        let .Some(own) = found else { continue }
+        surfaces.put_tip(key, own.rect, own.beside, app.menus.Tip { text: own.text, is_tight: own.is_tight }, false)
+    }
+}
+/// `beside`: what it stands next to, if it does not stand below its button. `is_tight`: a small one, as the bars have them.
+struct BarTip { text: str, rect: draw.marks.Rect, beside: Option<draw.marks.Rect> = .None, is_tight: bool = true }
+fn Bars.tip_at(bars: Bars, key: draw.marks.Key, state: settings.app.App, popups: ui.popup.Popups, look: Look) -> Option<BarTip> needs { draw.text.Measure } {
+    for stop in bars.stops {
+        if stop.place.key != key { continue }
+        let text = bars.tip(stop.act, state, popups, look)
+        let .Some(own) = text else { return .None }
+        if bars.is_alone() { return .Some(BarTip { text: own, rect: stop.place.rect, beside: .Some(bars.laid.bar), is_tight: stop.act is .Steps }) }
+        return .Some(BarTip { text: own, rect: stop.place.rect, beside: if stop.act is .Page(_) | .AddPage | .AddRecording | .Recorder { bars.laid.side } else { .None } })
+    }
+    if bars.is_alone() { return .None }
+    if bars.model.line.is_empty() { return .None }
+    let loads: view Vec<Load> = bars.model.line[0].loads
+    for place in bars.line_places {
+        if place.key != key { continue }
+        for at in 0..loads.len() { if bars.keys.load(at) == key { return .Some(BarTip { text: loads[at].text.clone(), rect: place.rect }) } }
+    }
+    .None
+}
+/// What the tip of a control says: nothing where the words are in sight already, or its menu is open. Makes a text.
+fn Bars.tip(bars: Bars, act: draw.acts.BarAct, state: settings.app.App, popups: ui.popup.Popups, look: Look) -> Option<str> needs { draw.text.Measure } {
+    let model: view Model = bars.model
+    if bars.is_alone() && !(act is .Steps) {
+        let words: str = if act is .Speed | .Timeline { "" } else if act is .Tool(tool) && tool is .FullScreen && !(bars.overlay.mode is .Controls) && !model.cut.is_empty() { "$FULL_SCREEN · ${model.cut}" } else { bars.name_of(act) }
+        return if words.is_empty() { .None } else { .Some(words) }
+    }
+    if !model.can(act, bars.now.is_on) { return .None }
+    let is_flying = !model.aircraft.is_empty() && model.aircraft[0].is_open
+    let tip: str = match act {
+        .Page(at) => {
+            let page: view PageRow = model.pages[at.to_u64()]
+            if page.is_renaming { "" } else if bars.shows(act, page.label, look) { page_words(page) } else { "${page.label} · ${page_words(page)}" }
+        }
+        .Country => if model.country.is_empty() || popups.is_open(BarMenu.Country.key()) { "" } else if model.country[0].note.is_empty() { model.country[0].said.clone() } else { "${model.country[0].said} · ${model.country[0].note}" }
+        .History => "$BRANCHES · ${model.history}"
+        .Play => {
+            let shortcut = state.keymap().first(.Play)
+            if shortcut is .Some(chord) { "${bars.name_of(act)} · ${chord.text()}" } else { bars.name_of(act) }
+        }
+        .Speed => model.transport[0].speed_name.clone()
+        .Aircraft => if is_flying { "" } else { model.aircraft[0].tip.clone() }
+        .Agent => "${model.agent} is controlling this window. Stop ends its control until BattlePlan restarts."
+        .Steps => if bars.lit.step is .Some(step) { if model.transport[0].missing is .Some(_) { settings.play.NO_LEVELS } else { model.transport[0].hovers[step.to_u64() - 1].clone() } } else { "" }
+        .Tool(tool) => if tool is .FullScreen && !model.cut.is_empty() { "$FULL_SCREEN · ${model.cut}" } else { bars.name_of(act) }
+        .More => if bars.laid.is_aircraft_folded && is_flying { "" } else if bars.laid.folded.contains(.FullScreen) && !model.cut.is_empty() { "$MORE_TOOLS · ${model.cut}" } else { MORE_TOOLS }
+        // Its bar of progress lies on it and is pointed at with it, so that one has none of its own.
+        .Line(at) => bars.line_tip(at)
+        .Upgrade(_) => ""
+        // One with a card of what is new has no tip beside it.
+        .Update => if bars.update.is_empty() || bars.update[0].has_notes { "" } else { bars.update[0].tip.clone() }
+        .Campaign | .Map | .Simulator | .Analytics | .Archive | .Search | .PageName | .Done | .DoneMenu | .Discard | .Scrim | .Rail | .Timeline | .Date => ""
+        _ => bars.name_of(act)
+    }
+    if tip.is_empty() || bars.shows(act, tip, look) { .None } else { .Some(tip) }
+}
+fn Bars.line_tip(bars: Bars, at: u32) -> str {
+    if bars.model.shelf.lines[at.to_u64()] is .Note { text, reason } { return if reason is .Some(own) { draw.controls.tip_that_adds(.Some(text.clone()), own) ?? "" } else { "" } }
+    let .Some(i) = bars.row_at(at) else { return "" }
+    let row: view LibRow = bars.laid.rows[i]
+    let path: str = if row.path is .Some(own) { own.text.clone() } else { "" }
+    if !row.is_upgrading { return path }
+    let title: str = if row.progress is .Some(progress) { "Upgrading save format · ${value.format.format_whole_percent(progress.to_f64())}" } else { "Upgrading save format" }
+    if path.is_empty() { title } else { "$title\n$path" }
+}
+/// Whether a word of the control says what its tip says, and is seen as a whole.
+fn Bars.shows(bars: Bars, act: draw.acts.BarAct, tip: str, look: Look) -> bool needs { draw.text.Measure } {
+    let .Some(at) = bars.laid.find(act) else { return false }
+    for i in 0..bars.laid.items.len() {
+        let own: view Placed = bars.laid.items[i]
+        if own.owner != .Some(at.to_u32()) { continue }
+        if own.says(tip, look) { return true }
+    }
+    false
+}
+priv fn Placed.says(own: Placed, tip: str, look: Look) -> bool needs { draw.text.Measure } {
+    match own.what {
+        .Text { text, role, .. } => draw.controls.tip_that_adds(.Some("$text"), tip) is .None && draw.text.Measure.width(text, look.tokens.type_scale.get(role)) <= own.seen().width().ceil()
+        _ => false
+    }
+}

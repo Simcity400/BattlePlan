@@ -1,0 +1,89 @@
+/// What a step has touched and told, in the same words as `changes.rs`.
+namespace parity_k4
+
+/// The next number of each family whose events are numbered.
+struct Numbers { losses: u64, bombing: u64, strikes: u64 }
+
+fn or_not<T: std.Show>(value: Option<T>) -> str { if value is .Some(known) { "$known" } else { "-" } }
+priv fn bit(value: bool) -> str { if value { "1" } else { "0" } }
+
+/// With `unnamed` for a watch whose MARKS line names none of these families: it would go on vouching for its rows on a build that lacks their hooks.
+fn push_touched(mut out: str, since: u32, families: [collector.timing.Family]) needs { collector.timing.Marking } {
+    for (name, table) in watches() {
+        let keys: Vec<u64> = []
+        let is_known = collector.timing.Watch.of(table).touched(since, mut keys)
+        if is_known && keys.is_empty() { continue }
+        // No line can name the step of a damage: its hook has no place in 1.20.2. K16's reader looks himself whether it stands where it has one (`sees_all`).
+        if !families.is_empty() && !families.any({ family => family == .BuildingDamageStep || is_named(table, family) }) { out.push("unnamed $name\n") }
+        if !is_known {
+            out.push("touched $name every\n")
+            continue
+        }
+        keys.sort()
+        out.push("touched $name")
+        for key in keys { out.push(" $key") }
+        out.push("\n")
+    }
+}
+
+priv fn push_rows<T>(mut out: str, name: str, heard: collector.observe.changes.Heard<T>, line: T -> str) {
+    match heard.rows {
+        .Ok(rows) => for row in rows { out.push("$name ${line(row)}\n") }
+        .Err(why) => out.push("$name refused $why\n")
+    }
+}
+fn push_told(mut out: str, events: [collector.core.Event], mut numbers: Numbers) needs { collector.memory.Keeping, exe.sites.Sites } {
+    for event in events {
+        if of_feed(event) is .Some(told) { push_fact(mut out, told) }
+    }
+    let hour = collector.observe.changes.HourOfEvents { world: 1, is_unbroken: true, is_hooked: true }
+    let losses = collector.observe.changes.air_losses.read(events, hour, numbers.losses)
+    numbers.losses += losses.numbered
+    push_rows(mut out, "loss", losses, { row => "${row.id} ${row.game_hour} ${row.country} ${row.area} ${row.native_cause} ${row.family_base} ${bit(row.credited_enemy)} ${row.amount_raw} ${or_not(row.opponent)} ${row.daily_slot}" })
+    let bombing = collector.observe.changes.bombing.read(events, hour, numbers.bombing)
+    numbers.bombing += bombing.numbered
+    push_rows(mut out, "bombing", bombing, { row =>
+        "${row.id} ${row.game_hour} ${or_not(row.attacker)} ${row.victim} ${row.state} ${or_not(row.province)} ${row.building_type} ${row.native_cause} ${std.arena.Ordinal.index(row.cause)} ${row.amount_raw} ${row.credited_raw}"
+    })
+    push_rows(mut out, "engagement", collector.observe.changes.engagements.read(events, hour), { row => "${row.kind} ${row.target} ${row.side} ${row.viewer} ${row.triggers}" })
+    let others = collector.observe.changes.strikes.OtherFamilies { war_support: true, buildings: true, equipment: true }
+    let strikes = collector.observe.changes.strikes.read(events, hour, others, numbers.strikes)
+    numbers.strikes += strikes.numbered
+    push_rows(mut out, "strike", strikes, { row => "${row.id} ${item_line(row.item)}" })
+    let texts: Vec<u64> = []
+    collector.observe.changes.push_texts(events, mut texts)
+    for text in texts { collector.memory.let_go(text) }
+}
+priv fn item_line(item: collector.observe.changes.strikes.Item) -> str {
+    match item {
+        .Strike(at) => {
+            let strike = at.strike
+            let launcher = "${strike.launcher.reference} ${strike.launcher.id} ${strike.launcher.instance}"
+            "falls ${at.hour} $launcher ${strike.nuke_type} ${strike.province} ${strike.state} ${strike.owner.reference} ${strike.owner.id} ${strike.owner.instance} ${strike.controller}"
+        }
+        .WarSupport(change) => "war_support ${change.country} ${change.before} ${change.after}"
+        .Building(hit) => "building ${hit.state} ${or_not(hit.province)} ${hit.controller} ${hit.building_type} ${hit.amount_raw}"
+        .Unit(seen) => "unit ${bit(seen.is_after)} ${seen.call} ${seen.unit.handle} ${seen.unit.class} ${seen.unit.owner} ${seen.unit.strength} ${or_not(seen.unit.organisation)} ${seen.unit.manpower}"
+        .Equipment(lost) => "equipment ${bit(lost.is_wing)} ${lost.country} ${lost.variant} ${lost.amount_raw}"
+        .Crew(lost) => "crew ${lost.country} ${lost.before} ${lost.after}"
+        .Refused(refused) => "refused ${std.arena.Ordinal.index(refused.part)} ${refused.reason}"
+    }
+}
+priv fn who(country: record.tables.domains.events.EventFeedCountry) -> str { "${country.reference}/${country.id}/${country.instance}" }
+priv fn push_fact(mut out: str, told: Result<collector.observe.changes.causes.Fact, str>) {
+    match told {
+        .Err(why) => out.push("event refused $why\n")
+        .Ok(fact) => {
+            let cause = fact.cause
+            let state = if cause.state is .Some(number) { "$number" } else { "-1" }
+            let reason = if cause.reason is .Some(number) { "$number" } else { "-1" }
+            let ally = if cause.ally is .Some(country) { who(country) } else { "-" }
+            out.push("event hour ${fact.hour} source ${std.arena.Ordinal.index(fact.source)} actor ${who(fact.actor)} target ${who(fact.target)} route ${cause.route.name()} within ${cause.within.name()} ")
+            out.push("conference ${cause.conference ?? 0} state $state ally $ally reason $reason flags ${cause.flags}\n")
+        }
+    }
+}
+/// The events of the feed that these hooks tell.
+priv fn of_feed(event: collector.core.Event) -> Option<Result<collector.observe.changes.causes.Fact, str>> needs { collector.memory.Keeping } {
+    if event.hook == collector.observe.events.feed.teller() { collector.observe.changes.causes.fact_in(event.fields) } else { .None }
+}

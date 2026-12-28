@@ -1,0 +1,502 @@
+/// `app settings`, `app page`, `recording edit`, and the campaign beside a widget: changes that the app is given as events, after a trial on a copy.
+namespace app.agent
+
+// `app settings`. The settings with their names, values and choices are `settings.choices.Settings.listed`; the first of them stand in the document under their names.
+
+priv const UNSET: str = "default"
+priv const BY_GAME: str = "game"
+priv const FOLDERS: [str; 3] = ["folders.game", "folders.user", "folders.recordings"]
+/// Those that are given as JSON, and what they hold when nothing is set. Behind them no setting stands in the document under its name.
+priv const DOCUMENTS: [(str, str); 4] = [("sidebar_icons", "{}"), ("widget_icons", "{}"), ("backdrops", "[]"), ("windows.designs", "[]")]
+priv fn is_document(name: str) -> bool { DOCUMENTS.any({ own => own.0 == name }) }
+priv fn is_folder_name(name: str) -> bool { FOLDERS.any({ own => own == name }) }
+
+fn bad_setting(name: str, text: str, choices: [str]) -> agent.Failure {
+    agent.Failure.usage("setting.value", "$name can't be ${game.text.quoted(text)}: it takes ${std.text.join(choices.to_vec(), ", ")}.").with_details(game.json.object([("choices", game.json.of_texts(choices))]))
+}
+/// What a text means among choices such as `on`, `Dark` or `50..300`.
+fn value_within(name: str, text: str, choices: [str]) -> std.json.Value fails { agent.Failure } {
+    for choice in choices {
+        if !std.text.eq_ignore_ascii_case(choice, text) { continue }
+        return match choice {
+            "on" => game.json.of_bool(true)
+            "off" => game.json.of_bool(false)
+            "default" | "game" => .Null
+            _ => game.json.of_text(choice)
+        }
+    }
+    let number: Option<u32> = try std.num.parse_u32(text)
+    if number is .Some(own) { for choice in choices { if is_in_range(choice, own) { return game.json.of_u64(own.to_u64()) } } }
+    fail bad_setting(name, text, choices)
+}
+priv fn is_in_range(choice: str, number: u32) -> bool {
+    let ends = choice.split("..")
+    if ends.len() != 2 { return false }
+    let (least, most): (Option<u32>, Option<u32>) = (try std.num.parse_u32(ends[0]), try std.num.parse_u32(ends[1]))
+    least is .Some(from) && most is .Some(to) && number >= from && number <= to
+}
+/// Sets what stands under a path such as `windows.battle.land`. The groups on the way are there.
+priv fn put_at(mut document: std.json.Value, path: [str], value: std.json.Value) {
+    if path.len() == 1 {
+        let _ = game.json.put(mut document, path[0], value.clone())
+        return
+    }
+    if document.get_view(path[0]).is_none() { return }
+    // Not `change_at`: the linker of the language refuses a function that calls itself out of the closure it hands on.
+    let inner = game.json.copy_at(document, path[0])
+    put_at(mut inner, path[1..], value)
+    let _ = game.json.put(mut document, path[0], move inner)
+}
+priv fn held_at(document: std.json.Value, path: str) -> std.json.Value {
+    let value = document.clone()
+    for part in path.split(".") { value = game.json.copy_at(value, part) }
+    value
+}
+/// The first key that was given and isn't there any more after the settings have read it.
+fn unread_key(asked: std.json.Value, held: std.json.Value) -> Option<str> {
+    if asked is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if values[i].is_null() { continue }
+            if held.get_view(keys[i]) is .Some(kept) { if unread_key(values[i], kept) is .Some(stray) { return .Some(stray) } } else { return .Some(keys[i].clone()) }
+        }
+        return .None
+    }
+    if asked is .List { items } && held is .List { items: kept } {
+        for i in 0..std.num.min(items.len(), kept.len()) { if unread_key(items[i], kept[i]) is .Some(stray) { return .Some(stray) } }
+    }
+    .None
+}
+priv fn unknown_icon(name: str, what: str, text: str, all: [str]) -> agent.Failure {
+    let near = agent.request.nearest(text, all)
+    agent.Failure.usage("setting.value", "$name: ${game.text.quoted(text)} is not $what.").with_details(game.json.object([("choices", game.json.of_texts(all)), ("nearest", game.json.of_texts(near))]))
+}
+/// Whether what is new among the icons is about something that has one, and is an icon or a picture that is there.
+priv fn check_new_icons(name: str, asked: std.BTreeMap<str, settings.look.IconStyle>, held: std.BTreeMap<str, settings.look.IconStyle>, keys: [str], now: settings.choices.Settings) fails { agent.Failure } {
+    for (key, style) in asked.entries_cloned() {
+        if held.get_view(key) is .Some(own) && own == style { continue }
+        if !keys.any({ own => own == key }) { fail unknown_icon(name, "something with an icon", key, keys) }
+        let .Some(icon) = style.icon else { continue }
+        match icon {
+            .Named(own) => if draw.icons.Icon.from_name(own).is_none() { fail unknown_icon(name, "an icon", own, [known.name() for known in draw.icons.Icon.ALL].view_of()) }
+            .Image(own) => if !now.uses_image(own) {
+                fail agent.Failure.usage("setting.value", "$name: ${game.text.quoted(own)} is not an image BattlePlan has stored.").with_hint("Use An Image… in the icon's own menu stores one: `app click` it with --file.")
+            }
+        }
+    }
+}
+/// Whether the asked ones are the held ones in their order, some left out.
+priv fn are_some_of<T>(asked: [T], held: [T], is_same: (T, T) -> bool) -> bool {
+    let at: u64 = 0
+    for own in asked {
+        while at < held.len() && !is_same(own, held[at]) { at += 1 }
+        if at >= held.len() { return false }
+        at += 1
+    }
+    true
+}
+/// The settings with these values, and what is changed about the map, which has events of its own.
+struct Wanted { settings: settings.choices.Settings, maps: Vec<settings.choices.MapChange> }
+fn changed_settings(now: settings.app.App, asked: [(str, str)]) -> Wanted needs { std.sys.Fs } fails { agent.Failure } {
+    let current: view settings.choices.Settings = now.settings().value()
+    let listed = current.listed()
+    let plain = listed.find_index({ own => is_document(own.name) }) ?? 0
+    let next = with_document(current, listed, plain, asked)?
+    check_documents(now, current, next, listed)?
+    next.folders = current.folders.clone()
+    let wanted = Wanted { settings: next, maps: [] }
+    for (name, text) in asked {
+        let .Some(at) = listed.find_index({ own => own.name == name }) else {
+            let near = agent.request.nearest(name, [own.name.clone() for own in listed].view_of())
+            fail agent.Failure.usage("setting.unknown", "There is no setting ${game.text.quoted(name)}.").with_hint("`app settings` lists them; --match narrows the list.").with_details(game.json.object([("nearest", game.json.of_texts(near))]))
+        }
+        if at < plain || is_document(name) { continue }
+        wanted.set(current, listed[at], text)?
+    }
+    wanted
+}
+/// The settings after everything that stands in the document under its name.
+priv fn with_document(current: settings.choices.Settings, listed: [settings.choices.Listed], plain: u64, asked: [(str, str)]) -> settings.choices.Settings fails { agent.Failure } {
+    let document = game.json.to_value<settings.choices.Settings>(current)
+    for (name, text) in asked {
+        let .Some(at) = listed.find_index({ own => own.name == name }) else { continue }
+        if at < plain { put_at(mut document, name.split("."), value_within(name, text, listed[at].choices)?) } else if is_document(name) { put_at(mut document, name.split("."), document_of(name, text, listed[at].choices)?) }
+    }
+    let next = game.json.from_value<settings.choices.Settings>(document) catch { unread => fail agent.Failure.usage("setting.value", unread.text()) }
+    let kept = game.json.to_value<settings.choices.Settings>(next)
+    for own in DOCUMENTS {
+        if unread_key(held_at(document, own.0), held_at(kept, own.0)) is .Some(stray) { fail agent.Failure.usage("setting.value", "${own.0} has no ${game.text.quoted(stray)}: it takes ${shape_of(listed, own.0)}.") }
+    }
+    next
+}
+priv fn document_of(name: str, text: str, choices: [str]) -> std.json.Value fails { agent.Failure } {
+    let given = text.clone()
+    if text == UNSET { for own in DOCUMENTS { if own.0 == name { given = own.1.clone() } } }
+    game.json.read(std.bytes.of_str(given)) catch { _ => fail bad_setting(name, given, choices) }
+}
+/// What such a document looks like, in words.
+priv fn shape_of(listed: [settings.choices.Listed], name: str) -> str {
+    let at = listed.find_index({ own => own.name == name })
+    if at is .Some(place) { listed[place].choices[0].clone() } else { "" }
+}
+priv fn check_documents(now: settings.app.App, current: settings.choices.Settings, next: settings.choices.Settings, listed: [settings.choices.Listed]) fails { agent.Failure } {
+    let places: Vec<str> = [settings.look.MAP_ICON.clone(), settings.look.ANALYTICS_ICON.clone(), settings.look.LIBRARY_ICON.clone()]
+    for page in now.pages().document().pages { places.push(settings.choices.page_icon(page.id)) }
+    let kinds = std.BTreeSet.new<str>()
+    for entry in now.pages().catalogue().views { let _ = kinds.insert(entry.view.kind.clone()) }
+    check_new_icons("sidebar_icons", next.sidebar_icons, current.sidebar_icons, places, current)?
+    check_new_icons("widget_icons", next.widget_icons, current.widget_icons, kinds.to_vec_cloned(), current)?
+    let left_out: Option<str> = .None
+    if !are_some_of<settings.look.StoredImage>(next.backdrops, current.backdrops, { asked, held => asked.name == held.name }) { left_out = .Some("backdrops") }
+    // Of a design only the name may be another one. As in the Rust app the images are named first.
+    if left_out is .None && !are_some_of<settings.choices.CustomDesign>(next.windows.designs, current.windows.designs, { asked, held => settings.choices.CustomDesign { name: held.name.clone(), ..asked.clone() } == held }) { left_out = .Some("windows.designs") }
+    if left_out is .Some(name) { fail agent.Failure.usage("setting.value", "$name takes ${shape_of(listed, name)}, in the same order.") }
+}
+
+priv fn after(text: str, start: str) -> Option<str> { if text.starts_with(start) { .Some("${text[start.len()..]}") } else { .None } }
+/// Sets one that is no part of the document under its name.
+priv fn Wanted.set(mut wanted: Wanted, current: settings.choices.Settings, known: settings.choices.Listed, text: str) needs { std.sys.Fs } fails { agent.Failure } {
+    let (name, choices) = (known.name.clone(), known.choices.view_of())
+    match name {
+        "map.overlay" => { wanted.settings.map.overlay = if text == UNSET { .None } else { .Some(overlay_of(text) ?? fail bad_setting(name, text, choices)) }; return }
+        "map.visual_mods" => { wanted.maps.push(.VisualMods(if text == BY_GAME { .None } else { .Some(visual_mods(text) ?? fail bad_setting(name, text, choices)) })); return }
+        "map.fog" => { wanted.maps.push(.Fog(value_within(name, text, choices)?.as_bool() == .Some(true))); return }
+        "map.samples" => { wanted.maps.push(.Samples(if text == BY_GAME { .None } else { .Some(samples_of(text) ?? fail bad_setting(name, text, choices)) })); return }
+        "map.texture" => { wanted.maps.push(.Texture(texture_of(value_within(name, text, choices)?))); return }
+        "appearance.theme" => { wanted.settings.appearance.theme = theme_id(current, name, text)?; return }
+        "export_backend" => { wanted.settings.export_backend = backend_of(text)? ; return }
+        _ => {}
+    }
+    if is_folder_name(name) { return wanted.set_folder(name, text)? }
+    if after(name, "widgets.") is .Some(id) { return wanted.set_default(name, id, text, choices)? }
+    if after(name, "windows.battle.folds.") is .Some(part) {
+        if value_within(name, text, choices)?.as_bool() is .Some(is_open) { wanted.settings.windows.battle.folds.insert(part, is_open) } else { let _ = wanted.settings.windows.battle.folds.remove(part) }
+        return
+    }
+    if after(name, "windows.battle.choices.") is .Some(part) {
+        let chosen = value_within(name, text, choices)?.as_str()
+        let at: Option<u64> = if chosen is .Some(own) { choices.find_index({ choice => choice == own }) } else { .None }
+        if at is .Some(place) { wanted.settings.windows.battle.choices.insert(part, place.to_u8()) } else { let _ = wanted.settings.windows.battle.choices.remove(part) }
+        return
+    }
+    if after(name, "keys.") is .Some(action) { return wanted.set_keys(action, text)? }
+    if after(name, "map.volume.") is .Some(id) {
+        let volume: Option<u8> = if value_within(name, text, choices)?.as_u64() is .Some(own) { .Some(own.to_u8()) } else { .None }
+        for sound in settings.choices.Sound.ALL { if sound.id() == id { wanted.maps.push(.Volume(sound, volume)) } }
+        return
+    }
+    if after(name, "map.") is .Some(id) {
+        let is_on = value_within(name, text, choices)?.as_bool()
+        for switch in settings.choices.Switch.ALL { if switch.id() == id { wanted.maps.push(.Switch(switch, is_on)) } }
+        return
+    }
+    fail agent.Failure.internal("$name is not in the settings")
+}
+priv fn overlay_of(text: str) -> Option<settings.choices.OverlayPlace> {
+    let sides = text.split(",")
+    if sides.len() != 2 { return .None }
+    let (x, y): (Option<u16>, Option<u16>) = (try std.num.parse_u16(game.text.trim(sides[0])), try std.num.parse_u16(game.text.trim(sides[1])))
+    .Some(settings.choices.OverlayPlace { x: x?, y: y? })
+}
+priv fn visual_mods(text: str) -> Option<Vec<settings.choices.VisualMod>> {
+    let mods: Option<Vec<settings.choices.VisualMod>> = try game.json.from_bytes<Vec<settings.choices.VisualMod>>(std.bytes.of_str(text))
+    mods
+}
+priv fn samples_of(text: str) -> Option<u8> {
+    let number: Option<u8> = try std.num.parse_u8(text)
+    if number is .Some(own) && settings.choices.SAMPLE_COUNTS.any({ count => count == own }) { .Some(own) } else { .None }
+}
+priv fn texture_of(value: std.json.Value) -> Option<settings.choices.Texture> {
+    match value.as_str() ?? "" {
+        "High" => .Some(.High)
+        "Medium" => .Some(.Medium)
+        "Low" => .Some(.Low)
+        _ => .None
+    }
+}
+/// A theme by its id or its name.
+priv fn theme_id(current: settings.choices.Settings, name: str, text: str) -> str fails { agent.Failure } {
+    let all: Vec<(str, str)> = [(theme.id.clone(), theme.name.clone()) for theme in settings.look.built_ins()]
+    for theme in current.themes { all.push((theme.id.clone(), theme.name.clone())) }
+    for own in all { if own.0 == text || std.text.eq_ignore_ascii_case(own.1, text) { return own.0.clone() } }
+    fail bad_setting(name, text, ["${own.0} (${own.1})" for own in all].view_of())
+}
+priv fn backend_of(text: str) -> settings.choices.ExportBackend needs { std.sys.Fs } fails { agent.Failure } {
+    if std.text.eq_ignore_ascii_case(text, "Auto") { return .Auto }
+    if std.text.eq_ignore_ascii_case(text, "MediaFoundation") { return .MediaFoundation }
+    if std.text.eq_ignore_ascii_case(text, "Ffmpeg") { return .Ffmpeg(.None) }
+    let mark: Option<u64> = try text.find(":")
+    if mark is .Some(at) && std.text.eq_ignore_ascii_case("${text[..at]}", "Ffmpeg") {
+        let path = "${text[at + 1..]}"
+        if app.data.is_file(path) { return .Ffmpeg(.Some(settings.paths.Path.of(path))) }
+    }
+    fail bad_setting("export_backend", text, ["Auto", "MediaFoundation", "Ffmpeg", "Ffmpeg: and the path of ffmpeg.exe"])
+}
+priv fn Wanted.set_folder(mut wanted: Wanted, name: str, text: str) needs { std.sys.Fs } fails { agent.Failure } {
+    let path: Option<settings.paths.Path> = if text == "none" { .None } else { .Some(settings.paths.Path.of(text)) }
+    if path.is_some() && !app.data.is_folder(text) { fail bad_setting(name, text, ["a full path to a folder that exists", "none"]) }
+    if name == "folders.game" {
+        if path.is_some() && !(game.text.is_absolute_path(text) && content.layers.GameExecutable.find(text).is_some()) { fail bad_setting(name, text, ["the folder the game is installed in", "none"]) }
+        wanted.settings.folders.game = path
+    } else if name == "folders.user" { wanted.settings.folders.user = path } else { wanted.settings.folders.recordings = path }
+}
+priv fn Wanted.set_default(mut wanted: Wanted, name: str, id: str, text: str, choices: [str]) fails { agent.Failure } {
+    for key in settings.widgets.Key.EVERY {
+        if key.id() != id { continue }
+        for token in choices {
+            if !std.text.eq_ignore_ascii_case(token, text) { continue }
+            wanted.settings.widgets = wanted.settings.widgets.with(key, .Some(token.clone()))
+            return
+        }
+    }
+    fail bad_setting(name, text, choices)
+}
+/// Up to two chords with a comma between them.
+priv fn Wanted.set_keys(mut wanted: Wanted, action: str, text: str) fails { agent.Failure } {
+    if text == UNSET {
+        let _ = wanted.settings.keys.remove(action)
+        return
+    }
+    let chords: Vec<settings.keys.Chord> = []
+    for part in text.split(",") {
+        if game.text.trim(part).is_empty() { continue }
+        chords.push(settings.keys.Chord.parse(part) catch { undone => fail agent.Failure.usage("setting.value", why_undone(undone)) })
+    }
+    wanted.settings.keys.insert(action.clone(), chords)
+}
+
+priv const REFUSED_FOLDER: settings.machine.About = .Fact(settings.app.FOLDER_REFUSED)
+priv fn folder_notice(now: settings.app.App) -> Option<str> { if now.notices().about(REFUSED_FOLDER) is .Some(notice) { .Some(notice.text.clone()) } else { .None } }
+fn Operator.settings_command(mut own: Operator, request: agent.request.Request, asker: Asker) -> std.json.Value needs { Outside, Frames } fails { agent.Failure } {
+    let asked = request.pairs("set")
+    let now = own.app()?
+    let current = now.settings().value().to_owned()
+    let wanted = changed_settings(now, asked)?
+    let with_folders = settings.choices.Settings { folders: wanted.settings.folders.clone(), ..current.clone() }
+    let events: Vec<settings.app.AppEvent> = []
+    if wanted.settings != current { events.push(.Settings(wanted.settings.clone())) }
+    for change in wanted.maps { events.push(.MapChoice(change.clone())) }
+    // What the settings are to say afterwards.
+    let after_all = tried(now, events)?
+    let meant = after_all.settings().value().listed()
+    if with_folders != current {
+        // Folders are looked at on the disk before they count, and an old refusal would be taken for the new one's.
+        own.turn(asker, Turn { events: [.Notice(.Dismiss(REFUSED_FOLDER))] })?
+        own.carry_out(asker, [.Settings(with_folders)])?
+        own.wait_taken(asker, asked, meant, true)?
+    }
+    own.carry_out(asker, events)?
+    let out: Vec<(str, std.json.Value)> = if asked.is_empty() { [] } else { own.observed(request, asker, [])? }
+    own.wait_taken(asker, asked, meant, false)?
+    let needle: Option<str> = if request.text("match") is .Some(text) { .Some(game.text.lower(text)) } else { .None }
+    let shown: Vec<std.json.Value> = []
+    let kept = own.app()?
+    for setting in kept.settings().value().listed() {
+        let is_wanted = if asked.is_empty() { if needle is .Some(text) { game.text.lower(setting.name).contains(text) } else { true } } else { asked.any({ one => one.0 == setting.name }) }
+        if is_wanted { shown.push(game.json.object([("choices", game.json.of_texts(setting.choices)), ("name", game.json.of_text(setting.name)), ("value", game.json.of_text(setting.value))])) }
+    }
+    if asked.is_empty() {
+        out.push(("settled", game.json.of_bool(true)))
+        out.push(("pictured", game.json.of_bool(own.seen.is_pictured())))
+    }
+    out.push(("settings", game.json.list(move shown)))
+    game.json.object(move out)
+}
+/// Waits until the settings hold what was asked for: `has_folders_only`: the folders, which are looked at on the disk first. `app.refused` when the app keeps something else.
+priv fn Operator.wait_taken(mut own: Operator, asker: Asker, asked: [(str, str)], meant: [settings.choices.Listed], has_folders_only: bool) needs { Outside, Frames } fails { agent.Failure } {
+    let end = until(10.0)
+    loop {
+        let now = own.app()?
+        let .Some(kept) = kept_setting(now.settings().value().listed(), asked, meant, has_folders_only) else { return }
+        let refused = folder_notice(now)
+        if refused.is_some() || is_past(end) { fail agent.Failure.usage(REFUSED, refused ?? kept) }
+        own.breathe()?
+        own.turn(asker, Turn {})?
+    }
+}
+/// The first setting that isn't what it was to be, in a sentence.
+fn kept_setting(now: [settings.choices.Listed], asked: [(str, str)], meant: [settings.choices.Listed], has_folders_only: bool) -> Option<str> {
+    for (name, text) in asked {
+        if has_folders_only && !is_folder_name(name) { continue }
+        let .Some(at) = now.find_index({ setting => setting.name == name }) else { continue }
+        let value = now[at].value.clone()
+        let is_same = if is_folder_name(name) { settings.paths.Path.of(value) == settings.paths.Path.of(text) } else { meant.any({ setting => setting.name == name && setting.value == value }) }
+        if !is_same { return .Some("BattlePlan kept $name at $value.") }
+    }
+    .None
+}
+
+// `app page`.
+
+/// A page by its id, or by its title in letters of any size.
+fn page_named(now: settings.app.App, text: str) -> settings.pages.PageId fails { agent.Failure } {
+    let pages = now.pages()
+    for page in pages.document().pages { if page.id.text == text || std.text.eq_ignore_ascii_case(pages.label(page), text) { return page.id.clone() } }
+    let all: Vec<std.json.Value> = []
+    for page in pages.document().pages {
+        let label: str = pages.label(page).to_owned()
+        all.push(game.json.object([("id", game.json.of_text(page.id.text)), ("label", game.json.of_text(label)), ("unsaved", game.json.of_bool(pages.is_dirty(page.id)))]))
+    }
+    fail agent.Failure.usage("page.unknown", "No page is ${game.text.quoted(text)}.").with_details(game.json.object([("pages", game.json.list(move all))]))
+}
+/// Where a widget lies: `0,2,1/3,4`.
+priv fn cell_text(cell: settings.pages.Cell) -> str { "${cell.x.text()},${cell.y},${cell.w.text()},${cell.h}" }
+fn cell_of(text: str) -> Option<settings.pages.Cell> {
+    let parts = text.split(",")
+    if parts.len() != 4 { return .None }
+    let (x, w) = (part_of_width(parts[0])?, part_of_width(parts[2])?)
+    let (y, h): (Option<u16>, Option<u16>) = (try std.num.parse_u16(game.text.trim(parts[1])), try std.num.parse_u16(game.text.trim(parts[3])))
+    .Some(settings.pages.Cell { x, y: y?, w, h: h? })
+}
+priv fn part_of_width(text: str) -> Option<settings.pages.Share> {
+    let share = settings.pages.Share.parse(text)?
+    if share > settings.pages.Share.WHOLE { .None } else { .Some(share) }
+}
+fn Operator.page_command(mut own: Operator, request: agent.request.Request, asker: Asker) -> std.json.Value needs { Outside, Frames } fails { agent.Failure } {
+    let now = own.app()?
+    let id = if request.text("page") is .Some(text) { page_named(now, text)? } else { now.pages().shown().to_owned() }
+    let out: Vec<(str, std.json.Value)> = []
+    let changes = request.command.changes_the_app(request.args)
+    if changes {
+        if now.pages().draft(id).is_some() || !(now.pages().task() is .Idle) { fail agent.Failure.busy("page.editing", "The page is being edited in the app, so it can't be changed until that is saved or discarded.") }
+        let events: Vec<settings.app.AppEvent> = [.Pages(event.clone()) for event in page_events(now, request, id)?]
+        own.carry_out(asker, events)?
+        if request.text("new").is_some() || request.text("duplicate").is_some() || request.flag("delete") {
+            now = own.app()?
+            id = now.pages().shown().to_owned()
+        }
+        out = own.observed(request, asker, [])?
+    }
+    now = own.app()?
+    let pages = now.pages()
+    let widgets: Vec<std.json.Value> = []
+    if pages.placements_of(id) is .Some(placements) {
+        for placed in placements {
+            widgets.push(game.json.object([
+                ("n", game.json.of_u64(placed.id.number.to_u64())), ("place", game.json.of_text(cell_text(placed.cell))), ("title", text_or_null(placed.title.clone())), ("view", game.json.of_text(view_name(placed.view))),
+            ]))
+        }
+    }
+    if request.flag("views") {
+        out.push(("views", game.json.list([game.json.object([("category", game.json.of_text(entry.category)), ("title", game.json.of_text(entry.title)), ("view", game.json.of_text(view_name(entry.view)))]) for entry in pages.catalogue().views])))
+    }
+    let (position, title): (std.json.Value, str) = (.Null, id.text.clone())
+    if pages.document().pages.find_index({ page => page.id == id }) is .Some(at) {
+        position = game.json.of_u64(at + 1)
+        title = pages.label(pages.document().pages[at]).to_owned()
+    }
+    out.push(("page", game.json.object([("id", game.json.of_text(id.text)), ("title", game.json.of_text(title))])))
+    out.push(("position", position))
+    out.push(("widgets", game.json.list(move widgets)))
+    if !changes {
+        out.push(("settled", game.json.of_bool(true)))
+        out.push(("pictured", game.json.of_bool(own.seen.is_pictured())))
+    }
+    game.json.object(move out)
+}
+priv fn view_name(own: settings.pages.ViewRef) -> str { "${own.kind}/${own.view}" }
+/// What the pages are told for one change, in the order in which a user would do it.
+fn page_events(now: settings.app.App, request: agent.request.Request, id: settings.pages.PageId) -> Vec<settings.pages.PagesEvent> fails { agent.Failure } {
+    if request.text("new") is .Some(title) { return [.AddPage, .Name(title), .Confirm] }
+    if request.text("rename") is .Some(title) { return [.BeginRename(id.clone()), .Name(title), .Confirm] }
+    if request.text("duplicate") is .Some(title) { return [.Show(id.clone()), .Edit, .Save(.New), .Name(title), .Confirm] }
+    if request.flag("delete") { return [.DeletePage(id.clone()), .Confirm] }
+    if request.flag("reset") { return [.Show(id.clone()), .Edit, .Reset, .Done] }
+    if request.whole("position") is .Some(position) { return [.MovePage(id.clone(), .To(settings.pages.PlaceAt { at: std.num.max(position.saturating_sub(1), 0).to_u64() }))] }
+    let events: Vec<settings.pages.PagesEvent> = [.Show(id.clone())]
+    for text in request.list("add") { events.push(.Add(view_named(now, text)?)) }
+    let arranged: Vec<settings.pages.PagesEvent> = []
+    for text in request.list("remove") { arranged.push(.Remove(widget_of_page(now, id, text)?)) }
+    for (text, place) in request.pairs("place") {
+        let widget = widget_of_page(now, id, text)?
+        let .Some(cell) = cell_of(place) else {
+            fail agent.Failure.usage("args.invalid", "--place takes N=X,Y,W,H with X and W as parts of the page's width, such as 0 or 1/3, and Y and H in rows, not ${game.text.quoted(place)}.")
+        }
+        arranged.push(.Resize(widget, cell.w, cell.h))
+        arranged.push(.Move(widget, cell.x, cell.y))
+    }
+    if !arranged.is_empty() {
+        events.push(.Edit)
+        for event in move arranged { events.push(move event) }
+        events.push(.Done)
+    }
+    events
+}
+/// A view by `KIND/VIEW`.
+priv fn view_named(now: settings.app.App, text: str) -> settings.pages.ViewRef fails { agent.Failure } {
+    let views = now.pages().catalogue().views.view_of()
+    for entry in views { if view_name(entry.view) == text { return entry.view.clone() } }
+    let near = agent.request.nearest(text, [view_name(entry.view) for entry in views].view_of())
+    fail agent.Failure.usage("view.unknown", "No widget is ${game.text.quoted(text)}.").with_hint("`app page --views` lists what can be added, as KIND/VIEW.").with_details(game.json.object([("nearest", game.json.of_texts(near))]))
+}
+priv fn widget_of_page(now: settings.app.App, id: settings.pages.PageId, text: str) -> settings.pages.PlacementId fails { agent.Failure } {
+    let number: Option<u32> = try std.num.parse_u32(text)
+    if number is .Some(wanted) && now.pages().placements_of(id) is .Some(placements) && placements.any({ placed => placed.id.number == wanted }) { return settings.pages.PlacementId { number: wanted } }
+    fail agent.Failure.usage("widget.unknown", "The page has no widget $text.")
+}
+
+/// Gives a widget a recording to read beside the one that is shown, and waits until it is open.
+fn Operator.compare(mut own: Operator, asker: Asker, widget: settings.pages.PlacementId, path: str, end: u64) needs { Outside, Frames } fails { agent.Failure } {
+    own.carry_out(asker, [.Assign(widget, settings.paths.Path.of(path))])?
+    own.hold_clock(true)
+    let done = try own.wait_compared(asker, widget, path, end)
+    own.hold_clock(false)
+    done?
+}
+priv fn Operator.wait_compared(mut own: Operator, asker: Asker, widget: settings.pages.PlacementId, path: str, end: u64) needs { Outside, Frames } fails { agent.Failure } {
+    let wanted = settings.paths.Path.of(path)
+    loop {
+        let now = own.app()?
+        let .Some(role) = now.campaigns().holding(wanted) else { fail agent.Failure.usage(REFUSED, "BattlePlan didn't open that campaign beside this one.") }
+        if now.pages().placement(widget) is .Some(placed) && placed.reads == .Role(role) { return }
+        if now.campaigns().slot(role) is .Some(slot) && slot.state() is .Failed { why, .. } { fail app.data.not_opened(path, why) }
+        if is_past(end) { fail agent.Failure.timeout("$path didn't open within the timeout.") }
+        own.turn(asker, Turn { seconds: 1.0 / 60.0 })?
+        own.breathe()?
+    }
+}
+
+// `recording edit`.
+
+fn Operator.edit_recording(mut own: Operator, request: agent.request.Request, asker: Asker) -> std.json.Value needs { Outside, Frames } fails { agent.Failure } {
+    let path = app.data.recording_path(request.text("recording") ?? "")?
+    let recording = campaign.open.campaign_of(path) catch { why => fail app.data.open_failure(path, why) }
+    let original = settings.paths.Path.of(path)
+    let jobs: Vec<settings.library.Job> = []
+    if request.text("name") is .Some(name) { jobs.push(.Rename(settings.library.Rename { recording: recording.clone(), path: original.clone(), name })) }
+    if request.text("flag") is .Some(tag) { jobs.push(.Flag(settings.library.Flag { recording: recording.clone(), tag: if tag == "none" { .None } else { .Some(game.text.upper(tag)) } })) }
+    let now = original.clone()
+    for job in jobs {
+        own.carry_out(asker, [.Edits(.Do(job.clone()))])?
+        let edited = own.wait_edited(asker)?
+        match edited.edits().task() {
+            .Failed { why, .. } => {
+                let words = why.clone()
+                own.turn(asker, Turn { events: [.Edits(.Dismiss)] })?
+                if now == original { fail agent.Failure.failed("recording.notChanged", words) }
+                fail agent.Failure.failed("recording.notChanged", "$words The file itself was renamed first and is now ${now.text}.").with_details(game.json.object([("path", game.json.of_text(now.text))]))
+            }
+            .Warned { why } => {
+                own.warnings.push(agent.Warning { code: "recording.changedPartly", message: why.clone() })
+                own.turn(asker, Turn { events: [.Edits(.Dismiss)] })?
+            }
+            _ => {}
+        }
+        if edited.edits().renamed() is .Some(renamed) { now = renamed.to_owned() }
+    }
+    let after = own.app()?
+    let (flag, name): (Option<str>, Option<str>) = (.None, .None)
+    if after.edits().flag(recording) is .Some(tag) { flag = .Some(tag.to_owned()) }
+    if now.stem() is .Some(stem) { name = .Some(stem.to_owned()) }
+    game.json.object([("flag", text_or_null(flag)), ("name", text_or_null(name)), ("path", game.json.of_text(now.text))])
+}
+/// The app after it has done with the file, half a minute at most.
+priv fn Operator.wait_edited(mut own: Operator, asker: Asker) -> settings.app.App needs { Outside, Frames } fails { agent.Failure } {
+    let end = until(30.0)
+    loop {
+        let now = own.app()?
+        if !now.edits().is_busy() { return now }
+        if is_past(end) { fail agent.Failure.timeout("BattlePlan was still changing the recording after 30 seconds.") }
+        own.breathe()?
+        own.turn(asker, Turn {})?
+    }
+}

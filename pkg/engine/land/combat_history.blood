@@ -1,0 +1,6 @@
+namespace engine.land
+
+@derive(Copy)
+pub struct CombatHistory {}
+
+pub const CombatHistory.RETENTION_HOURS: i32 = 0xa8

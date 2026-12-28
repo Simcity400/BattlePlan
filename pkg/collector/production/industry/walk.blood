@@ -1,0 +1,123 @@
+/// What is copied behind the gate of a country's production and of the divisions that it trains. Rust: `copy_production_*` and `copy_deployment_*` in `rest.rs`.
+namespace collector.production.industry
+
+/// The countries of one job, and what was copied for them.
+struct Part {
+    countries: Vec<u64>
+    log: collector.raw.Log
+    /// How many bytes each took.
+    sizes: Vec<u64>
+}
+fn Part.of(move countries: Vec<u64>) -> Part { Part { countries, log: collector.raw.Log.new(), sizes: [] } }
+fn copied(move part: Part) -> Part needs { engine.memory.Game } {
+    for country in part.countries {
+        let before = part.log.len()
+        copy_production(country, mut part.log)
+        copy_training(country, mut part.log)
+        part.sizes.push(part.log.len() - before)
+    }
+    part
+}
+
+@c_fn("collector_production_industry")
+fn industry_door(job: u64) -> u32 {
+    provide { engine.memory.Native, engine.memory.Memory.Live, collector.slots.Native } {
+        collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words), engine.memory.Known.Nothing } { collector.workers.work<Part, Part>(job, { move part => copied(move part) }) } } ?? 0
+    }
+}
+
+/// The two stretches of a production status that hold everything these tables are made from: its lines, and its licences, its stock and its country.
+priv const LINES_END: u64 = engine.equipment.ProductionStatus.LINES.offset + engine.memory.List.HEADER
+priv const STOCK_FROM: u64 = engine.equipment.ProductionStatus.LICENSES.offset
+priv const STOCK_END: u64 = engine.equipment.ProductionStatus.COUNTRY.offset + 8
+/// A line up to its efficiencies and the factories it asks for.
+priv const LINE_LENGTH: u64 = engine.equipment.ProductionStatusEquipmentLine.REQUESTED_FACTORIES.offset + 4
+/// What their readers take of these in one go.
+priv const RECORD_LENGTH: u64 = 88
+priv const CONVEYOR_LENGTH: u64 = 156
+priv const DEPLOYMENT_LENGTH: u64 = 64
+/// What a line has gathered, up to the byte that says whether it is halted.
+priv const GATHERING_LENGTH: u64 = engine.research.GATHERING_IS_HALTED.offset + 1
+
+/// A pointer in the game, or 0.
+priv fn pointer(address: u64, mut log: collector.raw.Log) -> u64 needs { engine.memory.Memory } { log.read<u64>(address, collector.production.HERE) ?? 0 }
+
+priv fn copy_production(country: u64, mut log: collector.raw.Log) needs { engine.memory.Game } {
+    let status = pointer(country.wrapping_add(engine.country.Country.PRODUCTION_STATUS.offset), mut log)
+    if status == 0 { return }
+    let .Some(head) = log.take(status, LINES_END, collector.production.HERE) else { return }
+    let .Some(stock) = log.take(status.wrapping_add(STOCK_FROM), STOCK_END - STOCK_FROM, collector.production.HERE) else { return }
+    if log.value<u64>(stock + engine.equipment.ProductionStatus.COUNTRY.offset - STOCK_FROM) != country { return }
+    let lines = collector.production.copy_elements(head + engine.equipment.ProductionStatus.LINES.offset, 8, mut log)
+    for i in 0..lines.whole { copy_line(log.value<u64>(lines.at + i * 8), mut log) }
+    let entries = collector.production.copy_elements(stock + engine.equipment.ProductionStatus.STOCKPILE.offset - STOCK_FROM, engine.equipment.EquipmentEntry.STRIDE, mut log)
+    collector.production.copy_heads(entries, engine.equipment.EquipmentEntry.STRIDE, mut log)
+    let licenses = collector.production.copy_elements(stock + engine.equipment.ProductionStatus.LICENSES.offset - STOCK_FROM, 8, mut log)
+    collector.production.copy_heads(licenses, 8, mut log)
+    let records = collector.production.copy_elements(stock + engine.equipment.ProductionStatus.LICENSE_RECORDS.offset - STOCK_FROM, 8, mut log)
+    for i in 0..records.whole { copy_record(log.value<u64>(records.at + i * 8), mut log) }
+}
+
+priv fn copy_line(line: u64, mut log: collector.raw.Log) needs { engine.memory.Game } {
+    let .Some(at) = log.take(line, LINE_LENGTH, collector.production.HERE) else { return }
+    let design = log.value<u64>(at + engine.equipment.ProductionStatusEquipmentLine.EQUIPMENT_VARIANT.offset)
+    collector.production.copy_head(design, mut log)
+    copy_limits(design, mut log)
+    // The reader adds up the efficiencies of the factories that work, and of no more than the line may have.
+    let working = log.value<i32>(at + engine.parts.ProductionLine.ACTIVE_FACTORIES.offset)
+    if working <= 0 { return }
+    let .Some(all) = collector.production.list_in(log, at + engine.equipment.ProductionStatusEquipmentLine.FACTORY_EFFICIENCIES.offset, 8) else { return }
+    let _ = log.take_elements(all.data, 8, std.num.min(working.to_u32(), all.count).to_u64(), collector.production.HERE)
+}
+
+/// What says how many factories a line may have: the equipment of its design, or its archetype, or the game's defines, which are copied once with the countries (`copy_defines`).
+priv fn copy_limits(design: u64, mut log: collector.raw.Log) needs { engine.memory.Game } {
+    let equipment = pointer(design.wrapping_add(engine.equipment.EquipmentVariant.DEFINITION.now().offset), mut log)
+    let _ = log.take(design.wrapping_add(engine.equipment.EquipmentVariant.CLASSIFIER_FLAGS.now().offset), 8, collector.production.HERE)
+    if equipment == 0 { return }
+    copy_limit(equipment, mut log)
+    let archetype = pointer(equipment.wrapping_add(engine.equipment.EquipmentType.ARCHETYPE.now().offset), mut log)
+    if archetype != 0 { copy_limit(archetype, mut log) }
+}
+priv fn copy_limit(equipment: u64, mut log: collector.raw.Log) needs { engine.memory.Game } {
+    let _ = log.take(equipment, 8, collector.production.HERE)
+    let _ = log.take(equipment.wrapping_add(engine.equipment.EquipmentType.MAX_MIL_FACTORIES.now().offset), 16, collector.production.HERE)
+}
+fn copy_defines(mut log: collector.raw.Log) needs { engine.memory.Game } {
+    for place in engine.equipment.LIMIT_RVAS { if exe.sites.at(place) is .Some(at) { let _ = log.take(at, 4, collector.production.HERE) } }
+}
+
+priv fn copy_record(record: u64, mut log: collector.raw.Log) needs { engine.memory.Game } {
+    let .Some(at) = log.take(record, RECORD_LENGTH, collector.production.HERE) else { return }
+    let parent = log.value<u64>(at + engine.equipment.LICENSE_PARENT)
+    collector.production.copy_head(parent, mut log)
+    let designs = collector.production.copy_elements(at + engine.equipment.LICENSE_EQUIPMENT, 8, mut log)
+    collector.production.copy_heads(designs, 8, mut log)
+}
+
+priv fn copy_training(country: u64, mut log: collector.raw.Log) needs { engine.memory.Game } {
+    let status = pointer(country.wrapping_add(engine.country.Country.DEPLOYMENT_MANAGER.offset), mut log)
+    if status == 0 { return }
+    let _ = log.take(status, 8, collector.production.HERE)
+    if log.read<u64>(status.wrapping_add(engine.parts.DeploymentStatus.OWNER.offset), collector.production.HERE) != .Some(country) { return }
+    let conveyors = collector.production.copy_list(status.wrapping_add(engine.parts.DeploymentStatus.CONVEYORS.offset), 8, mut log)
+    for i in 0..conveyors.whole { copy_conveyor(log.value<u64>(conveyors.at + i * 8), mut log) }
+}
+priv fn copy_conveyor(conveyor: u64, mut log: collector.raw.Log) needs { engine.memory.Game } {
+    let .Some(at) = log.take(conveyor, CONVEYOR_LENGTH, collector.production.HERE) else { return }
+    collector.production.copy_head(log.value<u64>(at + engine.research.CONVEYOR_TEMPLATE.offset), mut log)
+    collector.production.copy_text(at + engine.research.CONVEYOR_NAME.offset, mut log)
+    let lines = collector.production.copy_elements(at + engine.research.CONVEYOR_LINES.offset, 8, mut log)
+    for i in 0..lines.whole { copy_deployment(log.value<u64>(lines.at + i * 8), mut log) }
+}
+priv fn copy_deployment(line: u64, mut log: collector.raw.Log) needs { engine.memory.Game } {
+    let .Some(at) = log.take(line, DEPLOYMENT_LENGTH, collector.production.HERE) else { return }
+    let .Some(name) = log.take(log.value<u64>(at + engine.research.LINE_NAME.offset), engine.army.NameGroupMember.INPUT_SPAN, collector.production.HERE) else { return }
+    collector.production.copy_text(name + engine.army.NameGroupMember.OVERRIDE_NAME.offset, mut log)
+    let .Some(gathering) = log.take(log.value<u64>(at + engine.research.LINE_DEPLOYMENT.offset), GATHERING_LENGTH, collector.production.HERE) else { return }
+    let entries = collector.production.copy_elements(gathering + engine.research.GATHERING_EQUIPMENT.offset + engine.equipment.EquipmentVariantPool.ITEMS.offset, engine.equipment.EquipmentEntry.STRIDE, mut log)
+    collector.production.copy_heads(entries, engine.equipment.EquipmentEntry.STRIDE, mut log)
+    for people in [engine.research.GATHERING_MANPOWER_HAVE.offset, engine.research.GATHERING_MANPOWER_WANT.offset] {
+        let _ = collector.production.copy_elements(gathering + people + engine.parts.ArmyManpowerValues.DATA.offset, engine.country.ManpowerValueEntry.STRIDE, mut log)
+    }
+}

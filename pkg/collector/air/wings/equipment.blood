@@ -1,0 +1,270 @@
+namespace collector.air.wings
+
+/// What each wing flies, for `WingEquipment` (Rust: `air/wing_store.rs`, `read_equipment_carried`).
+///
+///     let wanted = equipment.begin(wings.listed(), wings.is_same_list, at.look)       // behind the closed gate
+///     equipment.finish(wanted, [read_equipment(some) for some in ..], mut withheld)
+///     let told = equipment.tell(moment, is_forced)
+///     equipment.settled()
+///
+/// **What vouches.** `WING_POOLS` by the address of a wing's pool, together with the wing's reference: another wing may lie where one was. The aircraft of a wing that nobody touched are the ones that are kept here. In an hour without battles nothing is read,
+/// nothing is compared and no row is made.
+///
+/// Rust keeps the same rows, but walks all of them and copies them twice in every hour. Here the list of wings is compared with the one of the hour before, and only the touched, the new and the gone ones are told.
+struct Equipment {
+    /// All wings in the order of the walk.
+    priv wings: Vec<KeptWing>
+    /// Their rows. What no wing points at any more is thrown out now and then.
+    priv rows: Vec<record.tables.domains.air.WingEquipmentRow>
+    priv live: u64
+    /// The look that the rows are as of; 0 when there are none.
+    priv since: u32
+    priv look: u32
+    /// The wings whose rows differ from what was told last, and those that are gone.
+    priv changed: Vec<Changed>
+    /// Whether an hour has begun whose frame nobody has said is staged.
+    priv is_pending: bool
+    priv end: engine.memory.Outcome
+    priv keys: collector.projection.Keys
+    /// Wings that were taken over in the last hour, and wings that were read.
+    reuse: collector.air.Reuse
+}
+@derive(Copy)
+priv struct KeptWing { pointer: u64, id: u64, first: u32, count: u32 }
+@derive(Copy)
+priv struct Changed { id: u64, place: Option<u32> }
+
+/// A wing that has to be read, and its place in the list. `before` is where its last rows are.
+@derive(Copy)
+struct Wanted { place: u32, pointer: u64, id: u64, first: u32, count: u32 }
+/// The rows of some wings, one behind the other, and how many each has.
+struct Aircraft { rows: Vec<record.tables.domains.air.WingEquipmentRow>, counts: Vec<u32>, failure: Option<str>, withheld: collector.memory.Withheld }
+
+priv const NOT_READ: str = "air wing equipment not read"
+fn Equipment.new() -> Equipment {
+    Equipment { wings: [], rows: [], live: 0, since: 0, look: 0, changed: [], is_pending: false, end: .Unavailable(NOT_READ), keys: collector.projection.Keys.new(), reuse: collector.air.Reuse { kept: 0, read: 0 } }
+}
+/// Keeps no rows, so that the next hour reads all.
+priv fn Equipment.drop(mut equipment: Equipment, why: str) {
+    equipment.wings.clear()
+    equipment.rows.clear()
+    equipment.live = 0
+    equipment.since = 0
+    equipment.changed.clear()
+    equipment.end = .Unavailable(why.clone())
+}
+
+/// What an hour noted that went into no recording isn't noted again, so the next one tells everything, whether that hour was told or not.
+priv fn Equipment.open(mut equipment: Equipment) {
+    if equipment.is_pending { equipment.keys.forget() }
+    equipment.is_pending = true
+}
+
+/// In place of `begin`, when there is no whole list of wings.
+fn Equipment.fail(mut equipment: Equipment, why: str) {
+    equipment.open()
+    equipment.reuse = collector.air.Reuse { kept: 0, read: 0 }
+    equipment.drop(why)
+}
+
+/// Which wings have to be read. `is_same_list`: the list is the one that the last call was given.
+fn Equipment.begin(mut equipment: Equipment, list: [(u64, u64)], is_same_list: bool, look: u32) -> Vec<Wanted> needs { collector.timing.Marking } {
+    equipment.open()
+    equipment.look = look
+    equipment.changed.clear()
+    let touched: Vec<u64> = []
+    let is_vouched = equipment.since != 0 && collector.observe.changes.wings.WING_POOLS.touched(equipment.since, mut touched)
+    let named: Set<u64> = Set.with_capacity(touched.len())
+    let pool = collector.observe.changes.wings.pool_of(0)
+    for key in touched { let _ = named.insert(key.wrapping_sub(pool)) }
+    let wanted: Vec<Wanted> = []
+    if !is_same_list || equipment.wings.len() != list.len() { equipment.follow(list) }
+    if is_vouched && named.is_empty() && is_same_list {
+        equipment.reuse = collector.air.Reuse { kept: list.len(), read: 0 }
+        return wanted
+    }
+    for i in 0..equipment.wings.len() {
+        let wing = equipment.wings[i]
+        if is_vouched && wing.first != NOWHERE && !named.contains(wing.pointer) { continue }
+        wanted.push(Wanted { place: i.to_u32(), pointer: wing.pointer, id: wing.id, first: wing.first, count: wing.count })
+    }
+    equipment.reuse = collector.air.Reuse { kept: list.len() - wanted.len(), read: wanted.len() }
+    wanted
+}
+/// The place of the rows of a wing that has none yet.
+priv const NOWHERE: u32 = 0xffff_ffff
+
+/// How far ahead one list is searched for the wing at which the other one stands. When more came or went in one place, all are looked up by their references.
+priv const AHEAD: u64 = 8
+
+/// Brings the kept wings into the order of the new list. New ones have no rows, and those that are gone are noted.
+priv fn Equipment.follow(mut equipment: Equipment, list: [(u64, u64)]) {
+    let before = std.mem.take(mut equipment.wings)
+    let now: Vec<KeptWing> = Vec.with_capacity(list.len())
+    let known: Map<u64, u32> = Map.new()
+    let seen: Vec<bool> = Vec.filled(before.len(), false)
+    let at: u64 = 0
+    for (pointer, id) in list {
+        let place = before.len()
+        if known.is_empty() {
+            for i in at..std.num.min(at + AHEAD, before.len()) {
+                if before[i].id == id {
+                    place = i
+                    break
+                }
+            }
+            if place == before.len() && at < before.len() && !comes_soon(list, now.len(), before[at].id) { for i in 0..before.len() { known.insert(before[i].id, i.to_u32()) } }
+        }
+        if place == before.len() { if known.lookup(id) is .Some(found) { place = found.to_u64() } }
+        // A reference that comes twice finds its rows once.
+        let is_known = place < before.len() && !seen[place] && before[place].pointer == pointer
+        if is_known {
+            seen[place] = true
+            now.push(before[place])
+            at = place + 1
+        } else { now.push(KeptWing { pointer, id, first: NOWHERE, count: 0 }) }
+    }
+    for i in 0..before.len() {
+        if seen[i] { continue }
+        equipment.live -= before[i].count.to_u64()
+        equipment.changed.push(Changed { id: before[i].id, place: .None })
+    }
+    equipment.wings = move now
+}
+/// Whether this wing stands a little further on in the list, so that those before it are new.
+priv fn comes_soon(list: [(u64, u64)], from: u64, id: u64) -> bool {
+    for i in from..std.num.min(from + AHEAD, list.len()) { if list[i].1 == id { return true } }
+    false
+}
+
+/// Reads the aircraft of these wings. It ends with the first that can't be read, for the table stands or falls as a whole.
+///
+/// It copies the list of each wing's aircraft at once, and the reference of each design once.
+fn read_equipment(wanted: [Wanted]) -> Aircraft needs { engine.memory.Game } {
+    let read = Aircraft { rows: [], counts: Vec.with_capacity(wanted.len()), failure: .None, withheld: collector.memory.Withheld.nothing() }
+    let withheld = collector.memory.Withheld.nothing()
+    let walked = withheld.reading(.WingEquipment, { => try push_all(wanted, mut read.rows, mut read.counts) })
+    if walked is .Err(refused) { read.failure = .Some(refused.why.clone()) }
+    read.withheld = move withheld
+    read
+}
+priv fn push_all(wanted: [Wanted], mut rows: Vec<record.tables.domains.air.WingEquipmentRow>, mut counts: Vec<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let designs: Map<u64, u64> = Map.new()
+    for wing in wanted {
+        let before = rows.len()
+        push_aircraft(wing, mut designs, mut rows)?
+        counts.push((rows.len() - before).to_u32())
+    }
+}
+
+/// Lists up to this long are copied at once. A wing seldom has more than three kinds of aircraft.
+priv const AT_ONCE: u64 = 32
+
+priv fn push_aircraft(wing: Wanted, mut designs: Map<u64, u64>, mut rows: Vec<record.tables.domains.air.WingEquipmentRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let list = engine.air.AirWing.equipment_pool(wing.pointer)?
+    let stride = engine.equipment.EquipmentEntry.STRIDE
+    let bytes: [u8; 512] = [0; 512]
+    let count = list.count.to_u64()
+    if count > 0 && count <= AT_ONCE && engine.memory.read_bytes(list.data, mut bytes[..count * stride]) {
+        for ordinal in 0..count {
+            let at = ordinal * stride
+            let design = std.bytes.load_u64_le(bytes, at + engine.equipment.EquipmentEntry.VARIANT.offset)
+            let variant = reference_of(design, mut designs)?
+            rows.push(record.tables.domains.air.WingEquipmentRow { wing: wing.id, ordinal: ordinal.to_u32(), variant, amount_raw: std.bytes.load_i64_le(bytes, at + engine.equipment.EquipmentEntry.AMOUNT.offset) })
+        }
+        return
+    }
+    engine.equipment.EquipmentEntry.each(list, "air equipment entry address overflow") { entry =>
+        rows.push(record.tables.domains.air.WingEquipmentRow { wing: wing.id, ordinal: entry.source_ordinal, variant: entry.variant_handle, amount_raw: entry.amount_raw })
+    }?
+}
+/// The reference of a design. Thousands of wings share a few hundred designs.
+priv fn reference_of(design: u64, mut designs: Map<u64, u64>) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if designs.lookup(design) is .Some(known) { return known }
+    let reference = engine.equipment.EquipmentVariantIdentity.identity(design)?
+    designs.insert(design, reference)
+    reference
+}
+
+/// Takes what was read of the wanted wings, in their order. It leaves `read` empty.
+fn Equipment.finish(mut equipment: Equipment, wanted: [Wanted], mut read: Vec<Aircraft>, mut withheld: collector.memory.Withheld) {
+    let next: u64 = 0
+    let all = std.mem.take(mut read)
+    for some in all {
+        withheld.add(some.withheld)
+        if some.failure is .Some(why) {
+            equipment.drop(why)
+            return
+        }
+        let first: u64 = 0
+        for count in some.counts {
+            equipment.take(wanted[next], some.rows[first..first + count.to_u64()])
+            first += count.to_u64()
+            next += 1
+        }
+    }
+    if next != wanted.len() {
+        equipment.drop(NOT_READ)
+        return
+    }
+    equipment.since = equipment.look
+    equipment.end = .Rows(equipment.live)
+    if equipment.rows.len() > equipment.live * 2 + 4096 { equipment.tidy() }
+}
+/// Replaces the rows of a wing, unless they say what is kept.
+priv fn Equipment.take(mut equipment: Equipment, wing: Wanted, rows: [record.tables.domains.air.WingEquipmentRow]) {
+    let place = wing.place.to_u64()
+    if wing.first != NOWHERE {
+        let first = wing.first.to_u64()
+        if equipment.rows[first..first + wing.count.to_u64()] == rows { return }
+        equipment.live -= wing.count.to_u64()
+    }
+    let first = equipment.rows.len()
+    for row in rows { equipment.rows.push(row) }
+    equipment.live += rows.len()
+    equipment.wings[place].first = first.to_u32()
+    equipment.wings[place].count = rows.len().to_u32()
+    equipment.changed.push(Changed { id: wing.id, place: .Some(wing.place) })
+}
+/// Lays the rows anew without those that nobody points at.
+fn Equipment.tidy(mut equipment: Equipment) {
+    let rows = equipment.all_rows()
+    let first: u32 = 0
+    for wing in mut equipment.wings {
+        wing.first = first
+        first += wing.count
+    }
+    equipment.rows = move rows
+}
+/// All rows in the order of the walk.
+fn Equipment.all_rows(equipment: Equipment) -> Vec<record.tables.domains.air.WingEquipmentRow> {
+    let rows: Vec<record.tables.domains.air.WingEquipmentRow> = Vec.with_capacity(equipment.live)
+    for wing in equipment.wings { for row in equipment.rows[wing.first.to_u64()..wing.first.to_u64() + wing.count.to_u64()] { rows.push(row) } }
+    rows
+}
+
+/// Every key of a wing's rows.
+priv fn rows_of(id: u64) -> collector.projection.Range {
+    let first = uint.U128.from_u64(id).shl(32)
+    collector.projection.Range { first, last: first.bit_or(uint.U128.from_u64(0xffff_ffff)) }
+}
+
+fn Equipment.tell(mut equipment: Equipment, moment: collector.projection.Moment, is_forced: bool) -> collector.projection.Told<record.tables.domains.air.WingEquipmentRow> {
+    if equipment.end is .Unavailable(why) { return equipment.keys.missed(.WingEquipment, moment, is_forced, why) }
+    if !equipment.keys.stands(moment) {
+        let rows = equipment.all_rows()
+        let count = rows.len()
+        return equipment.keys.tell_whole(moment, .Rows(count), move rows)
+    }
+    let covers: Vec<collector.projection.Range> = Vec.with_capacity(equipment.changed.len())
+    let rows: Vec<record.tables.domains.air.WingEquipmentRow> = []
+    for one in equipment.changed {
+        covers.push(rows_of(one.id))
+        let .Some(place) = one.place else { continue }
+        let wing = equipment.wings[place.to_u64()]
+        for row in equipment.rows[wing.first.to_u64()..wing.first.to_u64() + wing.count.to_u64()] { rows.push(row) }
+    }
+    equipment.keys.tell(moment, covers, move rows)
+}
+/// The frame with the last rows is staged.
+fn Equipment.settled(mut equipment: Equipment) { equipment.is_pending = false }

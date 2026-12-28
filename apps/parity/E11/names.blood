@@ -1,0 +1,282 @@
+/// The variants of the enums that stand in the tables, by the names that Rust has for them.
+namespace parity_e11
+
+impl E11Cells for engine.events.AdvisorPoolMutationsReceiver {
+    fn e11_cells(value: engine.events.AdvisorPoolMutationsReceiver, mut out: str) {
+        out.push(match value {
+            .Pool => " Pool"
+            .Tokens => " Tokens"
+            .Unnamed => " Unnamed"
+        })
+    }
+}
+impl E11Cells for engine.events.AirBaseMutationsReceiver {
+    fn e11_cells(value: engine.events.AirBaseMutationsReceiver, mut out: str) {
+        out.push(match value {
+            .Base => " Base"
+            .Pool => " Pool"
+            .Manager => " Manager"
+        })
+    }
+}
+impl E11Cells for engine.events.AirWingEquipmentMutationsReceiver {
+    fn e11_cells(value: engine.events.AirWingEquipmentMutationsReceiver, mut out: str) {
+        out.push(match value {
+            .Wing => " Wing"
+            .Wings => " Wings"
+            .Pool => " Pool"
+        })
+    }
+}
+impl E11Cells for engine.events.BuildingMutationsReceiver {
+    fn e11_cells(value: engine.events.BuildingMutationsReceiver, mut out: str) {
+        out.push(match value {
+            .Building => " Building"
+            .Status => " Status"
+            .Structure => " Structure"
+        })
+    }
+}
+impl E11Cells for engine.events.CharacterRosterMutationsDomain {
+    fn e11_cells(value: engine.events.CharacterRosterMutationsDomain, mut out: str) {
+        out.push(match value {
+            .Roster => " Roster"
+            .Scientists => " Scientists"
+        })
+    }
+}
+impl E11Cells for engine.events.CountryInputMutationsReceiver {
+    fn e11_cells(value: engine.events.CountryInputMutationsReceiver, mut out: str) {
+        out.push(match value {
+            .Country => " Country"
+            .Interception => " Interception"
+            .Manpower => " Manpower"
+            .RelationStatus => " RelationStatus"
+            .WarRelation => " WarRelation"
+            .CountryCharacters => " CountryCharacters"
+            .PoliticalStatus => " PoliticalStatus"
+            .Party => " Party"
+            .Character => " Character"
+            .Scientist => " Scientist"
+            .ResearchSlot => " ResearchSlot"
+            .SharedResearchSlot => " SharedResearchSlot"
+            .TechnologyStatus => " TechnologyStatus"
+            .Technology => " Technology"
+            .SharedTechnology => " SharedTechnology"
+            .SharedTechnologyStatus => " SharedTechnologyStatus"
+            .CompletedTechnology => " CompletedTechnology"
+            .ProgramStatus => " ProgramStatus"
+            .FocusProgress => " FocusProgress"
+            .Project => " Project"
+            .FactionSharing => " FactionSharing"
+            .License => " License"
+            .DiplomacyStatus => " DiplomacyStatus"
+            .Subjects => " Subjects"
+            .StateOwner => " StateOwner"
+            .StateController => " StateController"
+            .TagPointer => " TagPointer"
+            .Every => " Every"
+        })
+    }
+}
+impl E11Cells for engine.events.DoctrineMutationsDomain {
+    fn e11_cells(value: engine.events.DoctrineMutationsDomain, mut out: str) {
+        out.push(match value {
+            .Status => " Status"
+            .Folder => " Folder"
+            .Track => " Track"
+            .Gains => " Gains"
+            .Costs => " Costs"
+            .Grants => " Grants"
+            .Equipment => " Equipment"
+            .GrantExpiry => " GrantExpiry"
+            .Bank => " Bank"
+            .Progress => " Progress"
+            .StatusFolders => " StatusFolders"
+        })
+    }
+}
+impl E11Cells for engine.events.FactionCompanionMutationsFamily {
+    fn e11_cells(value: engine.events.FactionCompanionMutationsFamily, mut out: str) {
+        out.push(match value {
+            .Rules => " Rules"
+            .Programmes => " Programmes"
+            .Manpower => " Manpower"
+            .Unlocks => " Unlocks"
+            .Accounts => " Accounts"
+            .Minimum => " Minimum"
+            .Doctrine => " Doctrine"
+            .Pools => " Pools"
+            .Advisors => " Advisors"
+        })
+    }
+}
+impl E11Cells for engine.events.FactionCompanionMutationsPatch {
+    fn e11_cells(value: engine.events.FactionCompanionMutationsPatch, mut out: str) {
+        out.push(match value {
+            .Entry => " Entry"
+            .Five => " Five"
+            .Call => " Call"
+            .Tap => " Tap"
+        })
+    }
+}
+impl E11Cells for engine.events.FactionGoalMutationsReceiver {
+    fn e11_cells(value: engine.events.FactionGoalMutationsReceiver, mut out: str) {
+        out.push(match value {
+            .Status => " Status"
+            .Progress => " Progress"
+            .Cancelled => " Cancelled"
+            .PendingRbp => " PendingRbp"
+            .PendingRsi => " PendingRsi"
+            .FinishedFactionRsi => " FinishedFactionRsi"
+        })
+    }
+}
+impl E11Cells for engine.events.FactionGoalMutationsPatch {
+    fn e11_cells(value: engine.events.FactionGoalMutationsPatch, mut out: str) {
+        out.push(match value {
+            .Entry => " Entry"
+            .Call => " Call"
+            .Tap => " Tap"
+        })
+    }
+}
+impl E11Cells for engine.events.LocalSubunitMutationsReceiver {
+    fn e11_cells(value: engine.events.LocalSubunitMutationsReceiver, mut out: str) {
+        out.push(match value {
+            .Status => " Status"
+            .BonusList => " BonusList"
+            .Unnamed => " Unnamed"
+        })
+    }
+}
+impl E11Cells for engine.events.OrderMembershipMutationsReceiver {
+    fn e11_cells(value: engine.events.OrderMembershipMutationsReceiver, mut out: str) {
+        out.push(match value {
+            .Group => " Group"
+            .Order => " Order"
+            .AssignedMembersCall => " AssignedMembersCall"
+            .Every => " Every"
+        })
+    }
+}
+impl E11Cells for engine.events.OrdersGroupMutationsReceiver {
+    fn e11_cells(value: engine.events.OrdersGroupMutationsReceiver, mut out: str) {
+        out.push(match value {
+            .First => " First"
+            .Second => " Second"
+        })
+    }
+}
+impl E11Cells for engine.events.PartyLeaderMutationsReceiver {
+    fn e11_cells(value: engine.events.PartyLeaderMutationsReceiver, mut out: str) {
+        out.push(match value {
+            .Party => " Party"
+            .Parties => " Parties"
+            .Vector => " Vector"
+        })
+    }
+}
+impl E11Cells for engine.events.PoliticalStatusMutationsPatch {
+    fn e11_cells(value: engine.events.PoliticalStatusMutationsPatch, mut out: str) {
+        out.push(match value {
+            .Entry => " Entry"
+            .Call => " Call"
+        })
+    }
+}
+impl E11Cells for engine.events.PoliticalStatusMutationsDomain {
+    fn e11_cells(value: engine.events.PoliticalStatusMutationsDomain, mut out: str) {
+        out.push(match value {
+            .Structure => " Structure"
+            .Popularity => " Popularity"
+            .Both => " Both"
+        })
+    }
+}
+impl E11Cells for engine.events.RaidMutationsReceiver {
+    fn e11_cells(value: engine.events.RaidMutationsReceiver, mut out: str) {
+        out.push(match value {
+            .State => " State"
+            .StatePool => " StatePool"
+            .OriginState => " OriginState"
+            .Origin => " Origin"
+            .CountryResources => " CountryResources"
+            .StrategicAir => " StrategicAir"
+            .CountryTag => " CountryTag"
+            .EveryCountry => " EveryCountry"
+            .PoolCapacity => " PoolCapacity"
+            .Province => " Province"
+            .Route => " Route"
+            .OriginRoute => " OriginRoute"
+            .RouteSender => " RouteSender"
+            .EveryRoute => " EveryRoute"
+        })
+    }
+}
+impl E11Cells for engine.events.RailwayMutationsReceiver {
+    fn e11_cells(value: engine.events.RailwayMutationsReceiver, mut out: str) {
+        out.push(match value {
+            .Province => " Province"
+            .Info => " Info"
+            .CooldownList => " CooldownList"
+            .Every => " Every"
+        })
+    }
+}
+impl E11Cells for engine.events.ScriptFlagMutationsReceiver {
+    fn e11_cells(value: engine.events.ScriptFlagMutationsReceiver, mut out: str) {
+        out.push(match value {
+            .Manager => " Manager"
+            .Rows => " Rows"
+        })
+    }
+}
+impl E11Cells for engine.events.ScriptVariableMutationsReceiver {
+    fn e11_cells(value: engine.events.ScriptVariableMutationsReceiver, mut out: str) {
+        out.push(match value {
+            .First => " First"
+            .Second => " Second"
+            .Table => " Table"
+            .Context => " Context"
+        })
+    }
+}
+impl E11Cells for engine.events.ScriptVariableMutationsPatch {
+    fn e11_cells(value: engine.events.ScriptVariableMutationsPatch, mut out: str) {
+        out.push(match value {
+            .Entry => " Entry"
+            .Call => " Call"
+            .EndContext => " EndContext"
+        })
+    }
+}
+impl E11Cells for engine.events.TemplateMutationsReceiver {
+    fn e11_cells(value: engine.events.TemplateMutationsReceiver, mut out: str) {
+        out.push(match value {
+            .Data => " Data"
+            .Template => " Template"
+            .Object => " Object"
+            .OccupationGroup => " OccupationGroup"
+            .OccupationTable => " OccupationTable"
+            .ScopeCountry => " ScopeCountry"
+            .CommandCountry => " CommandCountry"
+            .Every => " Every"
+        })
+    }
+}
+impl E11Cells for engine.events.WorldInputMutationsDomain {
+    fn e11_cells(value: engine.events.WorldInputMutationsDomain, mut out: str) {
+        out.push(match value {
+            .ProvinceNames => " ProvinceNames"
+            .RegionAccess => " RegionAccess"
+            .Tension => " Tension"
+            .DynamicModifiers => " DynamicModifiers"
+            .IndustrialOrganisationRosters => " IndustrialOrganisationRosters"
+            .IndustrialOrganisationPolicies => " IndustrialOrganisationPolicies"
+            .DesignIndustrialOrganisation => " DesignIndustrialOrganisation"
+            .GameFog => " GameFog"
+        })
+    }
+}

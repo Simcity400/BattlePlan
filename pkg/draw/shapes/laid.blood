@@ -1,0 +1,212 @@
+/// Running texts: what is asked for, what comes of it, and which letter a place belongs to.
+namespace draw.shapes
+
+/// The lists of fonts a text can be set in. The last four are a theme's own fonts, with one of the first two behind them.
+@derive(Copy, Eq, Hash)
+pub enum Family { Proportional, Monospace, Display, Tables, Diagnostics, Figures }
+
+/// Where something shorter stands in something longer: at its start, in the middle, at the end.
+@derive(Copy, Eq)
+pub enum Align { Start, Middle, End }
+fn Align.share(align: Align) -> f32 { match align { .Start => 0.0, .Middle => 0.5, .End => 1.0 } }
+fn Family.number(family: Family) -> u64 { match family { .Proportional => 0, .Monospace => 1, .Display => 2, .Tables => 3, .Diagnostics => 4, .Figures => 5 } }
+
+@derive(Copy, Eq)
+pub struct Style {
+    pub family: Family = .Proportional
+    /// In points.
+    pub size: f32
+    /// `.None` leaves a font as it is; this and 400 are the same for most.
+    pub weight: Option<f32> = .None
+    /// Between letters, in points.
+    pub spacing: f32 = 0.0
+    /// The font says it, unless it is given.
+    pub line_height: Option<f32> = .None
+    pub ink: Ink = Ink.LATER
+    /// Where letters stand in a row that is higher.
+    pub align: Align = .End
+}
+
+/// A stretch of a text in one style, from one byte to behind another, after `space` points.
+@derive(Copy, Eq)
+pub struct Section { pub space: f32 = 0.0, pub from: u64, pub to: u64, pub style: Style }
+
+/// How a text is laid out. The sections follow each other without gaps; without any there is no text.
+@derive(Eq)
+pub struct Text {
+    pub words: str
+    pub sections: Vec<Section>
+    pub width: f32 = INFINITE
+    /// One row, cut with dots where the width ends, instead of as many as it takes.
+    pub cut: bool = false
+    /// The first row is at least so high, for a text that goes on beside something else.
+    pub first_height: f32 = 0.0
+    /// Whether a line break in the words begins a new row.
+    pub breaks: bool = true
+    pub align: Align = .Start
+}
+/// A number for the whole question. Floats count by their bits.
+fn Text.look(text: Text, width: f32, scale: f32) -> u64 {
+    let look = mixed(mixed(0, width.to_bits(), scale.to_bits()), text.first_height.to_bits(), (text.align.share() * 2.0).to_u32() << 2 | (if text.cut { 2 } else { 0 }) | (if text.breaks { 1 } else { 0 }))
+    for s in text.sections {
+        look = std.hash.mix64(std.hash.mix64(look ^ s.from) ^ s.to)
+        look = mixed(look, s.space.to_bits(), s.style.size.to_bits())
+        look = mixed(look, s.style.spacing.to_bits(), bits_of(s.style.weight))
+        look = mixed(look, bits_of(s.style.line_height), s.style.ink.bits)
+        look = std.hash.mix64(look ^ (s.style.family.number() << 2 | (s.style.align.share() * 2.0).to_u64()))
+    }
+    std.hash.xxh64(text.words, look)
+}
+@inline fn mixed(look: u64, a: u32, b: u32) -> u64 { std.hash.mix64(look ^ (a.to_u64() << 32 | b.to_u64())) }
+/// Whether this answers the question of `other`, whose width is given apart.
+fn Text.same(text: Text, other: Text, width: f32) -> bool {
+    text.width == width && text.first_height == other.first_height && text.cut == other.cut && text.breaks == other.breaks && text.align == other.align && text.words == other.words && std.slice.eq(text.sections, other.sections)
+}
+pub fn Text.plain(words: str, style: Style, width: f32) -> Text { Text { words: words.clone(), sections: [Section { from: 0, to: words.len(), style }], width } }
+
+/// A letter in its row. `x` is where it starts, `y` its base line. All but the first letter of those that melt into one sign have
+/// no width of their own. `height` is that of its row, `face_height` that of its own face, `line_height` that of the family's first.
+@derive(Copy)
+pub struct Letter { pub character: u32, pub x: f32, pub y: f32, pub advance: f32, height: f32, ascent: f32, face_height: f32, line_height: f32, sign: Sign, section: u32, first_corner: u32 }
+fn Letter.right(letter: Letter) -> f32 { letter.x + letter.advance }
+
+/// The picture of a letter: where it stands from the letter's place, how large it is, and where it lies in the texture.
+@derive(Copy)
+struct Sign { x: f32, y: f32, width: f32, height: f32, from: (u32, u32), to: (u32, u32) }
+const NO_SIGN: Sign = Sign { x: 0.0, y: 0.0, width: 0.0, height: 0.0, from: (0, 0), to: (0, 0) }
+
+pub struct Row {
+    pub x: f32
+    pub y: f32
+    pub width: f32
+    pub height: f32
+    /// Whether the words have a line break here.
+    pub ends: bool
+    pub letters: Vec<Letter>
+    first_section: u32
+    /// The letters as triangles, from the row's own corner. `u` and `v` count the texture's pixels.
+    mesh: Mesh
+    mesh_bounds: draw.marks.Rect
+}
+fn Row.of(first_section: u32, move letters: Vec<Letter>, x: f32, width: f32, height: f32) -> Row { Row { x, y: 0.0, width, height, ends: false, letters, first_section, mesh: Mesh {}, mesh_bounds: NOWHERE } }
+/// How many places for a cursor the row has.
+fn Row.length(row: Row) -> u64 { row.letters.len() + (if row.ends { 1 } else { 0 }) }
+
+/// A text that `Letters.lay` has laid out. It is good for this frame and the next; whoever shows the text longer asks again in each frame,
+/// which costs next to nothing.
+@derive(Copy, Eq)
+pub struct LaidId { priv key: u64, priv made: u64 }
+
+pub struct Laid {
+    pub rows: Vec<Row>
+    /// Around all rows. It starts left of 0 when the text stands around a middle or before an end.
+    pub rect: draw.marks.Rect
+    /// Around the letters themselves.
+    pub bounds: draw.marks.Rect
+    /// How large the text would be if the width had no end; not rounded yet.
+    whole: (f32, f32)
+    /// Whether something was cut off.
+    pub cut: bool
+    is_empty: bool
+}
+
+/// How large the text would be if the width had no end.
+pub fn Laid.uncut_size(laid: Laid) -> (f32, f32) { (to_32nd(laid.whole.0), to_32nd(laid.whole.1)) }
+
+/// A place between letters, by the number of characters before it. Where one row ends and the next begins without a line break it
+/// belongs to the next one if `next` says so.
+@derive(Copy, Eq)
+pub struct Cursor { pub index: u64 = 0, pub next: bool = false }
+
+pub fn Laid.end(laid: Laid) -> Cursor {
+    if laid.rows.is_empty() { return Cursor {} }
+    let index: u64 = 0
+    for row in laid.rows { index += row.length() }
+    Cursor { index, next: true }
+}
+/// The row of a cursor, and how many letters stand before it there.
+fn Laid.row_of(laid: Laid, cursor: Cursor) -> (u64, u64) {
+    let before: u64 = 0
+    for i in 0..laid.rows.len() {
+        let row = laid.rows[i]
+        let count = row.letters.len()
+        if before <= cursor.index && cursor.index <= before + count {
+            let at = cursor.index - before
+            if !(cursor.next && !row.ends && at >= count) { return (i, at) }
+        }
+        before += row.length()
+    }
+    if laid.rows.is_empty() { return (0, 0) }
+    let last = laid.rows.len() - 1
+    (last, laid.rows[last].length())
+}
+/// The upright line where a cursor stands.
+pub fn Laid.place_of(laid: Laid, cursor: Cursor) -> draw.marks.Rect {
+    if laid.rows.is_empty() { return draw.marks.Rect {} }
+    let (i, at) = laid.row_of(cursor)
+    let row = laid.rows[i]
+    let x = row.x_before(at) + row.x
+    draw.marks.Rect { x0: x, y0: row.y, x1: x, y1: row.y + row.height }
+}
+/// The cursor nearest to a place. Above or below the text it is the start or the end.
+pub fn Laid.cursor_at(laid: Laid, x: f32, y: f32) -> Cursor {
+    if laid.rows.is_empty() { return Cursor {} }
+    let last = laid.rows[laid.rows.len() - 1]
+    if y < laid.rows[0].y - 5.0 { return Cursor {} }
+    if last.y + last.height + 5.0 < y { return laid.end() }
+    let nearest = INFINITE
+    let found = Cursor {}
+    let before: u64 = 0
+    for row in laid.rows {
+        let (top, bottom) = (row.y, row.y + row.height)
+        let inside = top <= y && y <= bottom
+        let away = less((top - y).abs(), (bottom - y).abs())
+        if inside || away < nearest {
+            nearest = away
+            let at = row.letters.len()
+            for i in 0..row.letters.len() {
+                // Left of the middle of a letter is before it.
+                let letter = row.letters[i]
+                if x - row.x < (letter.x + letter.right()) / 2.0 {
+                    at = i
+                    break
+                }
+            }
+            found = Cursor { index: before + at, next: at < row.letters.len() }
+            if inside { return found }
+        }
+        before += row.length()
+    }
+    found
+}
+
+/// The letters between two cursors, on a ground of their own and in their own colour.
+@derive(Copy, Eq)
+pub struct Selected { pub from: Cursor, pub to: Cursor, pub ground: Ink, pub ink: Ink }
+
+/// The rows of a selection, and how many letters stand before it in the first and in the last one.
+@derive(Copy)
+struct Chosen { first: u64, first_at: u64, last: u64, last_at: u64 }
+fn Laid.chosen(laid: Laid, selected: Selected) -> Option<Chosen> {
+    let Selected { from: a, to: b, .. } = selected
+    if a.index == b.index || laid.rows.is_empty() { return .None }
+    let (from, to) = if a.index < b.index { (a, b) } else { (b, a) }
+    let (first, first_at) = laid.row_of(from)
+    let (last, last_at) = laid.row_of(to)
+    .Some(Chosen { first, first_at, last, last_at })
+}
+
+/// What of a row is chosen: from where to where its ground reaches, and the corners of the chosen letters.
+@derive(Copy)
+struct Marked { left: f32, right: f32, from: u64, to: u64 }
+fn Row.marked(row: Row, i: u64, chosen: Option<Chosen>) -> Option<Marked> {
+    let .Some(c) = chosen else { return .None }
+    if i < c.first || i > c.last { return .None }
+    let left: f32 = if i == c.first { row.x_before(c.first_at) } else { 0.0 }
+    // A line break that is chosen as well shows as half a letter.
+    let right = if i == c.last { row.x_before(c.last_at) } else { row.width + (if row.ends { row.height / 2.0 } else { 0.0 }) }
+    .Some(Marked { left, right, from: row.corner_before(if i == c.first { c.first_at } else { 0 }), to: row.corner_before(if i == c.last { c.last_at } else { row.letters.len() }) })
+}
+/// Where the letter with this number starts, or the row ends.
+fn Row.x_before(row: Row, at: u64) -> f32 { if at < row.letters.len() { row.letters[at].x } else { row.width } }
+fn Row.corner_before(row: Row, at: u64) -> u64 { if at < row.letters.len() { row.letters[at].first_corner.to_u64() } else { row.mesh.corners.len() } }

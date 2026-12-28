@@ -1,0 +1,130 @@
+diff --git a/crates/scene-text/src/fonts.rs b/crates/scene-text/src/fonts.rs
+index 8057cc3c1f..8e64f3605f 100644
+--- a/crates/scene-text/src/fonts.rs
++++ b/crates/scene-text/src/fonts.rs
+@@ -463,6 +463,26 @@ impl Catalogue {
+         db.with_face_data(id, |data, index| (data.to_vec(), index))
+     }
+ 
++    /// The file (or `built in`), index and name of the face that a family and a weight pick.
++    pub fn picked(&self, name: &str, weight: u16) -> Option<(String, u32, String)> {
++        let db = self.lock();
++        Self::best(&db, name, weight).and_then(|id| db.face(id)).map(Self::described)
++    }
++
++    /// The faces that stand in for missing characters, in the order they are asked.
++    pub fn stand_ins(&self) -> Vec<(String, u32, String)> {
++        let db = self.lock();
++        self.fallbacks.iter().filter_map(|&id| db.face(id)).map(Self::described).collect()
++    }
++
++    fn described(face: &fontdb::FaceInfo) -> (String, u32, String) {
++        let place = match &face.source {
++            fontdb::Source::Binary(_) => "built in".to_owned(),
++            fontdb::Source::File(path) | fontdb::Source::SharedFile(path, _) => path.to_string_lossy().into_owned(),
++        };
++        (place, face.index, face.families.first().map_or_else(String::new, |(n, _)| n.clone()))
++    }
++
+     pub fn covering(&self, samples: &[char]) -> Vec<SystemFace> {
+         let mut db = self.lock();
+         let mut left = samples.to_vec();
+diff --git a/crates/scene-text/src/lib.rs b/crates/scene-text/src/lib.rs
+index 06d8307b72..bad842e183 100644
+--- a/crates/scene-text/src/lib.rs
++++ b/crates/scene-text/src/lib.rs
+@@ -317,31 +317,8 @@ impl TextSystem {
+         let font = face.font();
+         let size = key.size_q as f32 / 64.0;
+         let location = face.location(f32::from(key.weight_q));
+-        let Some(outline) = font.outline_glyphs().get(skrifa::GlyphId::new(key.glyph)) else { return GlyphBitmap::default() };
+-        path.truncate(0);
+-        let _ = outline.draw(DrawSettings::unhinted(Size::new(size), &location), &mut Pen(path));
+-        let darken = darkening[usize::from(ink == Ink::Light)] * (size / 12.0).powf(0.4) * ((40.0 - size) / 16.0).clamp(0.0, 1.0);
+-        let bounds = path.bounding_box().inflate(f64::from(darken), f64::from(darken));
+-        if path.is_empty() || bounds.width() <= 0.0 || bounds.height() <= 0.0 {
+-            return GlyphBitmap::default();
+-        }
+-        let left = bounds.x0.floor() as i32;
+-        let top = bounds.y0.floor() as i32;
+-        let width = (bounds.x1.ceil() as i32 - left).max(1) as u32;
+-        let height = (bounds.y1.ceil() as i32 - top).max(1) as u32;
+-        let (w16, h16) = (width.min(u32::from(u16::MAX)) as u16, height.min(u32::from(u16::MAX)) as u16);
+-        let mut ctx = vello_cpu::RenderContext::new(w16, h16);
+-        ctx.set_transform(kurbo::Affine::translate((-f64::from(left), -f64::from(top))));
+-        ctx.set_paint(vello_cpu::color::OpaqueColor::<vello_cpu::color::Srgb>::WHITE);
+-        ctx.fill_path(path);
+-        if darken > 0.0 {
+-            ctx.set_stroke(kurbo::Stroke::new(f64::from(darken)));
+-            ctx.stroke_path(path);
+-        }
+-        let mut dest = vello_cpu::Pixmap::new(w16, h16);
+-        ctx.render(&mut dest, resources);
+-        let data = dest.data_as_u8_slice().chunks_exact(4).map(|p| p[3]).collect();
+-        GlyphBitmap { width, height, left, top, data }
++        let darken = darkening[usize::from(ink == Ink::Light)];
++        raster_glyph(&font, &location, key.glyph, size, darken, vello_cpu::RenderSettings::default().level, path, resources)
+     }
+ 
+     pub fn raster(&self, id: GlyphId, ink: Ink) -> GlyphBitmap {
+@@ -1230,3 +1207,60 @@ impl TextMeasure for TextSystem {
+         self.widest_style(texts, &Style::of(style))
+     }
+ }
++
++#[expect(clippy::too_many_arguments, reason = "the reference program sets each of them")]
++pub fn raster_glyph(
++    font: &skrifa::FontRef<'_>,
++    location: &skrifa::instance::Location,
++    glyph: u32,
++    size: f32,
++    darkening: f32,
++    level: vello_cpu::Level,
++    path: &mut kurbo::BezPath,
++    resources: &mut vello_cpu::Resources,
++) -> GlyphBitmap {
++    let Some(outline) = font.outline_glyphs().get(skrifa::GlyphId::new(glyph)) else { return GlyphBitmap::default() };
++    path.truncate(0);
++    let _ = outline.draw(DrawSettings::unhinted(Size::new(size), location), &mut Pen(path));
++    let darken = darkening * (size / 12.0).powf(0.4) * ((40.0 - size) / 16.0).clamp(0.0, 1.0);
++    let bounds = path.bounding_box().inflate(f64::from(darken), f64::from(darken));
++    if path.is_empty() || bounds.width() <= 0.0 || bounds.height() <= 0.0 {
++        return GlyphBitmap::default();
++    }
++    let left = bounds.x0.floor() as i32;
++    let top = bounds.y0.floor() as i32;
++    let width = (bounds.x1.ceil() as i32 - left).max(1) as u32;
++    let height = (bounds.y1.ceil() as i32 - top).max(1) as u32;
++    let (w16, h16) = (width.min(u32::from(u16::MAX)) as u16, height.min(u32::from(u16::MAX)) as u16);
++    let mut ctx = vello_cpu::RenderContext::new_with(w16, h16, vello_cpu::RenderSettings { level, num_threads: 0 });
++    ctx.set_transform(kurbo::Affine::translate((-f64::from(left), -f64::from(top))));
++    ctx.set_paint(vello_cpu::color::OpaqueColor::<vello_cpu::color::Srgb>::WHITE);
++    ctx.fill_path(path);
++    if darken > 0.0 {
++        ctx.set_stroke(kurbo::Stroke::new(f64::from(darken)));
++        ctx.stroke_path(path);
++    }
++    let mut dest = vello_cpu::Pixmap::new(w16, h16);
++    ctx.render(&mut dest, resources);
++    let data = dest.data_as_u8_slice().chunks_exact(4).map(|p| p[3]).collect();
++    GlyphBitmap { width, height, left, top, data }
++}
++
++impl TextSystem {
++    /// The face's name, the length of its file, its index, the glyph's number in it, 64 times the size, and the weight.
++    pub fn glyph_of(&self, id: GlyphId) -> Option<(String, usize, u32, u32, u32, u16)> {
++        let inner = self.read();
++        let key = inner.keys.get(&id.0).copied()?;
++        let face = &inner.fonts.faces[usize::from(key.face)];
++        Some((face.name.clone(), (*face.data).as_ref().len(), face.index, key.glyph, key.size_q, key.weight_q))
++    }
++
++    /// What a glyph's number stands for: face, glyph, 64 times the size, weight.
++    pub fn key_of(&self, id: GlyphId) -> Option<(u16, u32, u32, u16)> {
++        self.read().keys.get(&id.0).map(|key| (key.face, key.glyph, key.size_q, key.weight_q))
++    }
++
++    pub fn missing_glyph(&self, id: GlyphId) -> Option<(i16, i16, u16, u16)> {
++        self.missing_box(id).map(|b| (b.left, b.top, b.width, b.height))
++    }
++}

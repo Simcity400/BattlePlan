@@ -1,0 +1,43 @@
+/// The window of a technology: what it gives its country at an hour, in the game's words.
+namespace app.details.work
+
+/// `7/infantry_weapons1@12`: the slot of the country, the technology, and its number in the recording where that is known.
+fn technology_subject(slot: u32, token: str, database_index: Option<i32>) -> str { if database_index is .Some(index) { "$slot/$token@$index" } else { "$slot/$token" } }
+fn technology_of(subject: str) -> Option<(u32, str, Option<i32>)> {
+    let slash = std.bytes.find_byte(subject, 0, subject.len(), '/')
+    if slash == subject.len() { return .None }
+    let slot: Option<u32> = try std.num.parse_u32(subject[..slash])
+    let rest = "${subject[slash + 1..]}"
+    let mark = rest.len()
+    for at in 0..rest.len() { if rest.byte(at) == '@' { mark = at } }
+    let index: Option<i32> = .None
+    if mark < rest.len() {
+        index = try std.num.parse_i32(rest[mark + 1..])
+        if index is .None { return .None }
+    }
+    let token = "${rest[..mark]}"
+    if slot is .Some(own) && !token.is_empty() { .Some((own, token, index)) } else { .None }
+}
+
+priv fn Bench.technology_told(mut bench: Bench, given: WorkGiven, lent: campaign.content.Lent, at: record.file.RunHour, asked: (u32, str, Option<i32>)) -> Described needs { campaign.content.Reading, record.file.Reading, std.tasks.Tasks } {
+    let means = Means.of(lent, given.files) catch { refused => return Described.refused(refused.why) }
+    bench.tell(given, means, at) { scripts, mut voice => Described.of(scripts.telling(means, "technology effects", asked.0).technology(mut voice.teller, mut voice.speaker, asked.1, asked.2, asked.0)) }
+}
+/// Never in a frame: the world of the hour is read, and the first time the files that the technology's effects need.
+fn Bench.technology(mut bench: Bench, subject: str, hour: i32, given: WorkGiven, mut own: campaign.content.Content) -> app.details.Told needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, value.missing.Met, campaign.content.Reading } {
+    let title = app.details.Kind.Technology.title()
+    let .Some(asked) = technology_of(subject) else { return nothing(title, BAD_SUBJECT, hour) }
+    let slot = asked.0
+    let name = plain(named(asked.1))
+    let at = given.at(hour) catch { lost => return unshown(name, lost, hour) }
+    let shown = Shown.about(title)
+    shown.head(EFFECTS, .Text(""))
+    if given.files.refusal() is .Some(why) {
+        shown.lost(EFFECTS, why)
+        return (move shown).told(name, hour)
+    }
+    own.read(given.files, SCRIPT_PARTS, given.stop) catch { failure => return nothing(name, failure.why, hour) }
+    let told = own.lend({ lent => Result<Described, content.Refused>.Ok(bench.technology_told(given, lent, at, asked)) })
+    match move told { .Ok(described) => shown.effects(described, slot, hour), .Err(refused) => shown.lost(EFFECTS, refused.why) }
+    (move shown).told(name, hour)
+}

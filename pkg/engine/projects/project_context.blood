@@ -1,0 +1,83 @@
+/// Where and by whom something was done in a special project, `NProject::SProjectContext`, and the list of what was,
+/// `NProject::SProjectHistory`.
+namespace engine.projects
+
+@derive(Copy)
+priv struct Context {}
+priv const CONTEXT_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29ff360 }
+priv const CONTEXT_PROVINCE: engine.memory.Field<Context, i32> = engine.memory.Field { offset: 0x8 }
+priv const CONTEXT_PROGRESS: engine.memory.Field<Context, i32> = engine.memory.Field { offset: 0xc }
+priv const CONTEXT_CHARACTER: engine.memory.Field<Context, u64> = engine.memory.Field { offset: 0x10 }
+/// Three numbers follow, each with a flag behind it that says whether there is one.
+priv const CONTEXT_COUNTRY: engine.memory.Field<Context, u32> = engine.memory.Field { offset: 0x18 }
+priv const CONTEXT_SCIENTIST: engine.memory.Field<Context, u32> = engine.memory.Field { offset: 0x20 }
+priv const CONTEXT_STATE: engine.memory.Field<Context, u32> = engine.memory.Field { offset: 0x28 }
+
+/// The flags are the game's own bytes.
+@derive(Copy, Eq)
+pub struct ProjectContextRow {
+    pub province: i32
+    pub progress: i32
+    pub character_reference: u64
+    pub country_present: u8
+    pub country_reference: Option<u32>
+    pub scientist_present: u8
+    pub scientist_reference: Option<u32>
+    pub state_present: u8
+    pub state_reference: Option<u32>
+}
+
+priv fn read_context(address: u64) -> ProjectContextRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let context = object<Context>(address)
+    if engine.memory.read<u64>(address) != .Some(site(CONTEXT_VTABLE_RVA, "project context vtable overflow")?) { return refused("project context vtable unreadable or mismatched")? }
+    let unreadable = "project context fields unreadable"
+    let province = context.expect(CONTEXT_PROVINCE, unreadable)?
+    let progress = context.expect(CONTEXT_PROGRESS, unreadable)?
+    let character_reference = context.expect(CONTEXT_CHARACTER, unreadable)?
+    let country_present = presence(context, CONTEXT_COUNTRY)?
+    let scientist_present = presence(context, CONTEXT_SCIENTIST)?
+    let state_present = presence(context, CONTEXT_STATE)?
+    let country_reference = present(context, CONTEXT_COUNTRY, country_present)?
+    let scientist_reference = present(context, CONTEXT_SCIENTIST, scientist_present)?
+    let state_reference = present(context, CONTEXT_STATE, state_present)?
+    ProjectContextRow { province, progress, character_reference, country_present, country_reference, scientist_present, scientist_reference, state_present, state_reference }
+}
+/// The flag behind a number.
+priv fn presence(context: engine.memory.Object<Context>, number: engine.memory.Field<Context, u32>) -> u8 needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    need(engine.memory.read<u8>(context.address_of(number).wrapping_add(4)), "project context fields unreadable")?
+}
+/// Without the flag the number means nothing, and is not read.
+priv fn present(context: engine.memory.Object<Context>, number: engine.memory.Field<Context, u32>, flag: u8) -> Option<u32> needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    if flag == 0 { .None } else { .Some(context.expect(number, "project context present payload unreadable")?) }
+}
+
+@derive(Copy)
+priv struct History {}
+priv const HISTORY_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29ff3b0 }
+priv const HISTORY_STRIDE: u64 = 0x58
+priv const HISTORY_REWARD: engine.memory.Field<History, u32> = engine.memory.Field { offset: 0x8 }
+priv const HISTORY_OPTION: engine.memory.Field<History, u32> = engine.memory.Field { offset: 0xc }
+priv const HISTORY_CONTEXT: engine.memory.Field<History, Context> = engine.memory.Field { offset: 0x10 }
+priv const HISTORY_DATE: engine.memory.Field<History, i32> = engine.memory.Field { offset: 0x48 }
+
+/// A prototype that a project has finished. `project` is the number of the project within its country.
+@derive(Copy, Eq)
+pub struct ProjectHistoryRow {
+    pub owner: u32
+    pub project: u32
+    pub ordinal: u32
+    pub prototype_reward_handle: u32
+    pub option_handle: u32
+    pub date: i32
+    pub context: ProjectContextRow
+}
+
+priv fn read_history(address: u64, owner: u32, project: u32, ordinal: u32) -> ProjectHistoryRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let entry = object<History>(address)
+    if engine.memory.read<u64>(address) != .Some(site(HISTORY_VTABLE_RVA, "project history vtable overflow")?) { return refused("project history vtable unreadable or mismatched")? }
+    let unreadable = "project history fields unreadable"
+    let prototype_reward_handle = entry.expect(HISTORY_REWARD, unreadable)?
+    let option_handle = entry.expect(HISTORY_OPTION, unreadable)?
+    let date = entry.expect(HISTORY_DATE, unreadable)?
+    ProjectHistoryRow { owner, project, ordinal, prototype_reward_handle, option_handle, date, context: read_context(entry.address_of(HISTORY_CONTEXT))? }
+}

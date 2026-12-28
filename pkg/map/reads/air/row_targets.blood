@@ -1,0 +1,50 @@
+/// The search for targets for a window over the map, which has the rows of its hour as a frame.
+namespace map.reads.air
+
+/// What the search looks at. The tables are read with the window's others.
+pub const TARGET_READS: [record.derive.Reads; 18] = [
+    record.derive.Reads { table: .Provinces, columns: "state controller" }
+    record.derive.Reads { table: .States, columns: "controller" }
+    record.derive.Reads { table: .NavalBases, columns: "" }
+    record.derive.Reads { table: .ProvinceUnitOrder, columns: "mixed naval" }
+    record.derive.Reads { table: .Divisions, columns: "orders_group province logical_owner" }
+    record.derive.Reads { table: .DivisionMovement, columns: "naval_transfer combat_count" }
+    record.derive.Reads { table: .TaskForces, columns: "province logical_owner combat_references" }
+    record.derive.Reads { table: .LandCombats, columns: "province attackers defenders" }
+    record.derive.Reads { table: .LandCombatSides, columns: "attacker_primary defender_primary" }
+    record.derive.Reads { table: .NavalCombats, columns: "province" }
+    record.derive.Reads { table: .NavalCombatDetails, columns: "province sides" }
+    record.derive.Reads { table: .NavalCombatShips, columns: "member_source group_index state detection_state" }
+    record.derive.Reads { table: .StateBuildings, columns: "level active" }
+    record.derive.Reads { table: .ProvinceBuildings, columns: "level active" }
+    record.derive.Reads { table: .RelationLinks, columns: "links" }
+    record.derive.Reads { table: .NavalRegionalMines, columns: "amount" }
+    record.derive.Reads { table: .LexicalTokens, columns: "literal" }
+    record.derive.Reads { table: .SimulationFeatures, columns: "dlc_mask" }
+]
+
+/// The rows of an hour made ready for the search. Copies some megabytes at most: once for a window, never in a frame.
+pub struct RowTargets { priv rows: map.hour.FrameHour, priv targets: Targets }
+
+pub fn RowTargets.read(frame: record.derive.Frame) -> RowTargets fails { map.hour.Withheld } {
+    let rows = map.hour.FrameHour.of(frame, TARGET_READS)?
+    let targets = Targets.new()
+    begin(rows, mut targets)?
+    RowTargets { rows, targets }
+}
+priv fn begin(rows: map.hour.FrameHour, mut targets: Targets) fails { map.hour.Withheld } {
+    let hour = rows.look()
+    let room: Vec<u8> = []
+    let tables = TargetTables.of(hour)?
+    targets.begin(tables, map.aircraft.railway_in(hour, mut room)?, map.aircraft.dlc_in(hour)?)?
+}
+
+/// Whether the planes of a wing find something to do in a region. `country` is the slot of the one whose mission it is.
+pub fn RowTargets.admission(mut own: RowTargets, viewer: map.reads.Viewer, content: AreaContent, wing: record.tables.domains.air.AirWingRow, input: record.tables.domains.air.AirMissionInputRow, country: u32, area: u32) -> TargetAdmission fails { map.hour.Withheld } { ask(own.rows, mut own.targets, viewer, content, wing, input, country, area)? }
+priv fn ask(rows: map.hour.FrameHour, mut targets: Targets, viewer: map.reads.Viewer, content: AreaContent, wing: record.tables.domains.air.AirWingRow, input: record.tables.domains.air.AirMissionInputRow, country: u32, area: u32) -> TargetAdmission fails { map.hour.Withheld } {
+    let tables = TargetTables.of(rows.look())?
+    let owner = if wing.country_override > 0 { wing.country_override.to_u32() } else { wing.owner }
+    targets.admission(Asking {
+        tables, viewer, content, country, owner, group: wing.attached_orders_group, area, mask: wing.mission_mask, reached_count: input.reached_count, reached: input.reached_provinces, definition_flags: input.definition_map_flags
+    })?
+}

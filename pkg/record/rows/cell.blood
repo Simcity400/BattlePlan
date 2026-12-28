@@ -1,0 +1,281 @@
+/// How a field of a row becomes the cell of its column, and back.
+namespace record.rows
+
+/// One column of a table, in stored order.
+@derive(Eq)
+pub struct Column {
+    pub name: str
+    pub kind: Kind
+    pub step: Option<Step>
+    /// Whether a row can say that this column is not recorded. In any other column such a cell refuses its table.
+    pub may_lack: bool
+}
+
+/// On an enum that a column keeps as a number: its cases count from 0 in order.
+pub struct CodeAttrs {
+    /// U8 or U16.
+    pub kind: Kind = .Opaque
+    /// What is said about a number that names no case.
+    pub refusal: str = ""
+}
+
+@deriver(record.rows.derive_code, attrs: record.rows.CodeAttrs, uses: [record.rows.Kind, record.rows.first_code, record.rows.put_code, record.rows.take_code, record.rows.code_is_held])
+pub trait Cell {
+    fn kind() -> Kind
+    fn blank() -> Self from {}
+    /// Appends the cell of the next column.
+    fn put(x: Self, mut cells: Cells) fails { record.Invalid }
+    fn take(cells: Cells, column: u64) -> Self from {} fails { record.Invalid }
+    fn may_lack() -> bool { false }
+    /// Whether the cell of a slot says the same.
+    fn is_held(x: Self, held: record.columnar.table.Column, slot: u64, texts: record.columnar.texts.Texts) -> bool { is_put_as(x, held, slot, texts) }
+}
+
+impl Cell for u8 {
+    fn kind() -> Kind { .U8 }
+    fn blank() -> u8 { 0 }
+    fn put(x: u8, mut cells: Cells) fails { record.Invalid } { cells.push_number(x.to_i64()) }
+    fn take(cells: Cells, column: u64) -> u8 fails { record.Invalid } { cells.number(column)?.to_u8() }
+    fn is_held(x: u8, held: record.columnar.table.Column, slot: u64, _texts: record.columnar.texts.Texts) -> bool { held.holds_number(slot, x.to_i64()) }
+}
+
+impl Cell for i8 {
+    fn kind() -> Kind { .I8 }
+    fn blank() -> i8 { 0 }
+    fn put(x: i8, mut cells: Cells) fails { record.Invalid } { cells.push_number(x.to_i64()) }
+    fn take(cells: Cells, column: u64) -> i8 fails { record.Invalid } { cells.number(column)?.to_i8() }
+    fn is_held(x: i8, held: record.columnar.table.Column, slot: u64, _texts: record.columnar.texts.Texts) -> bool { held.holds_number(slot, x.to_i64()) }
+}
+
+impl Cell for u16 {
+    fn kind() -> Kind { .U16 }
+    fn blank() -> u16 { 0 }
+    fn put(x: u16, mut cells: Cells) fails { record.Invalid } { cells.push_number(x.to_i64()) }
+    fn take(cells: Cells, column: u64) -> u16 fails { record.Invalid } { cells.number(column)?.to_u16() }
+    fn is_held(x: u16, held: record.columnar.table.Column, slot: u64, _texts: record.columnar.texts.Texts) -> bool { held.holds_number(slot, x.to_i64()) }
+}
+
+impl Cell for i16 {
+    fn kind() -> Kind { .I16 }
+    fn blank() -> i16 { 0 }
+    fn put(x: i16, mut cells: Cells) fails { record.Invalid } { cells.push_number(x.to_i64()) }
+    fn take(cells: Cells, column: u64) -> i16 fails { record.Invalid } { cells.number(column)?.to_i16() }
+    fn is_held(x: i16, held: record.columnar.table.Column, slot: u64, _texts: record.columnar.texts.Texts) -> bool { held.holds_number(slot, x.to_i64()) }
+}
+
+impl Cell for u32 {
+    fn kind() -> Kind { .U32 }
+    fn blank() -> u32 { 0 }
+    fn put(x: u32, mut cells: Cells) fails { record.Invalid } { cells.push_number(x.to_i64()) }
+    fn take(cells: Cells, column: u64) -> u32 fails { record.Invalid } { cells.number(column)?.to_u32() }
+    fn is_held(x: u32, held: record.columnar.table.Column, slot: u64, _texts: record.columnar.texts.Texts) -> bool { held.holds_number(slot, x.to_i64()) }
+}
+
+impl Cell for i32 {
+    fn kind() -> Kind { .I32 }
+    fn blank() -> i32 { 0 }
+    fn put(x: i32, mut cells: Cells) fails { record.Invalid } { cells.push_number(x.to_i64()) }
+    fn take(cells: Cells, column: u64) -> i32 fails { record.Invalid } { cells.number(column)?.to_i32() }
+    fn is_held(x: i32, held: record.columnar.table.Column, slot: u64, _texts: record.columnar.texts.Texts) -> bool { held.holds_number(slot, x.to_i64()) }
+}
+
+impl Cell for u64 {
+    fn kind() -> Kind { .U64 }
+    fn blank() -> u64 { 0 }
+    fn put(x: u64, mut cells: Cells) fails { record.Invalid } { cells.push_number(x.to_i64()) }
+    fn take(cells: Cells, column: u64) -> u64 fails { record.Invalid } { cells.number(column)?.to_u64() }
+    fn is_held(x: u64, held: record.columnar.table.Column, slot: u64, _texts: record.columnar.texts.Texts) -> bool { held.holds_number(slot, x.to_i64()) }
+}
+
+impl Cell for i64 {
+    fn kind() -> Kind { .I64 }
+    fn blank() -> i64 { 0 }
+    fn put(x: i64, mut cells: Cells) fails { record.Invalid } { cells.push_number(x) }
+    fn take(cells: Cells, column: u64) -> i64 fails { record.Invalid } { cells.number(column)? }
+    fn is_held(x: i64, held: record.columnar.table.Column, slot: u64, _texts: record.columnar.texts.Texts) -> bool { held.holds_number(slot, x) }
+}
+
+impl Cell for bool {
+    fn kind() -> Kind { .Bool }
+    fn blank() -> bool { false }
+    fn put(x: bool, mut cells: Cells) fails { record.Invalid } { cells.push_number(if x { 1 } else { 0 }) }
+    fn take(cells: Cells, column: u64) -> bool fails { record.Invalid } { cells.number(column)? != 0 }
+    fn is_held(x: bool, held: record.columnar.table.Column, slot: u64, _texts: record.columnar.texts.Texts) -> bool { held.holds_truth(slot, x) }
+}
+
+impl Cell for Option<i32> {
+    fn kind() -> Kind { .OptionalI32 }
+    fn blank() -> Option<i32> { .None }
+    fn put(x: Option<i32>, mut cells: Cells) fails { record.Invalid } { cells.push_optional(if x is .Some(value) { .Some(value.to_i64()) } else { .None }) }
+    fn take(cells: Cells, column: u64) -> Option<i32> fails { record.Invalid } { if cells.optional(column)? is .Some(value) { .Some(value.to_i32()) } else { .None } }
+    fn is_held(x: Option<i32>, held: record.columnar.table.Column, slot: u64, _texts: record.columnar.texts.Texts) -> bool { held.holds_optional(slot, if x is .Some(value) { .Some(value.to_i64()) } else { .None }) }
+}
+
+impl Cell for Option<u32> {
+    fn kind() -> Kind { .OptionalU32 }
+    fn blank() -> Option<u32> { .None }
+    fn put(x: Option<u32>, mut cells: Cells) fails { record.Invalid } { cells.push_optional(if x is .Some(value) { .Some(value.to_i64()) } else { .None }) }
+    fn take(cells: Cells, column: u64) -> Option<u32> fails { record.Invalid } { if cells.optional(column)? is .Some(value) { .Some(value.to_u32()) } else { .None } }
+    fn is_held(x: Option<u32>, held: record.columnar.table.Column, slot: u64, _texts: record.columnar.texts.Texts) -> bool { held.holds_optional(slot, if x is .Some(value) { .Some(value.to_i64()) } else { .None }) }
+}
+
+impl Cell for Option<i64> {
+    fn kind() -> Kind { .OptionalI64 }
+    fn blank() -> Option<i64> { .None }
+    fn put(x: Option<i64>, mut cells: Cells) fails { record.Invalid } { cells.push_optional(x) }
+    fn take(cells: Cells, column: u64) -> Option<i64> fails { record.Invalid } { cells.optional(column)? }
+    fn is_held(x: Option<i64>, held: record.columnar.table.Column, slot: u64, _texts: record.columnar.texts.Texts) -> bool { held.holds_optional(slot, x) }
+}
+
+impl Cell for Option<u64> {
+    fn kind() -> Kind { .OptionalU64 }
+    fn blank() -> Option<u64> { .None }
+    fn put(x: Option<u64>, mut cells: Cells) fails { record.Invalid } { cells.push_optional(if x is .Some(value) { .Some(value.to_i64()) } else { .None }) }
+    fn take(cells: Cells, column: u64) -> Option<u64> fails { record.Invalid } { if cells.optional(column)? is .Some(value) { .Some(value.to_u64()) } else { .None } }
+    fn is_held(x: Option<u64>, held: record.columnar.table.Column, slot: u64, _texts: record.columnar.texts.Texts) -> bool { held.holds_optional(slot, if x is .Some(value) { .Some(value.to_i64()) } else { .None }) }
+}
+
+impl Cell for Vec<u8> {
+    fn kind() -> Kind { .Bytes }
+    fn blank() -> Vec<u8> { [] }
+    fn put(x: Vec<u8>, mut cells: Cells) fails { record.Invalid } { cells.push_bytes(x) }
+    fn take(cells: Cells, column: u64) -> Vec<u8> fails { record.Invalid } { cells.value(column)?.to_vec() }
+    fn is_held(x: Vec<u8>, held: record.columnar.table.Column, slot: u64, texts: record.columnar.texts.Texts) -> bool { holds_text(held, slot, texts, x) }
+}
+
+/// A text column refuses bytes that are not text.
+impl Cell for str {
+    fn kind() -> Kind { .Bytes }
+    fn blank() -> str { "" }
+    fn put(x: str, mut cells: Cells) fails { record.Invalid } {
+        cells.heap.push_str(x)
+        cells.push(.Value, 0)
+    }
+    fn take(cells: Cells, column: u64) -> str fails { record.Invalid } {
+        let stored = cells.value(column)?
+        std.text.from_utf8_slice(stored) catch { std.Malformed { .. } => fail record.Invalid { why: "invalid UTF-8 string" } }
+    }
+    fn is_held(x: str, held: record.columnar.table.Column, slot: u64, texts: record.columnar.texts.Texts) -> bool { holds_text(held, slot, texts, std.bytes.of_str(x)) }
+}
+
+impl Cell for Vec<u32> {
+    fn kind() -> Kind { .U32List }
+    fn blank() -> Vec<u32> { [] }
+    fn put(x: Vec<u32>, mut cells: Cells) fails { record.Invalid } {
+        for item in x { cells.heap.push_u32_le(item) }
+        cells.push(.Value, 0)
+    }
+    fn take(cells: Cells, column: u64) -> Vec<u32> fails { record.Invalid } {
+        let stored = cells.value(column)?
+        [std.bytes.load_u32_le(stored, i * 4) for i in 0..stored.len() / 4]
+    }
+    fn is_held(x: Vec<u32>, held: record.columnar.table.Column, slot: u64, _texts: record.columnar.texts.Texts) -> bool { held.is_recorded(slot) && {
+        let list = held.list(slot)
+        let is_same = list.len() == x.len() * 4
+        for i in 0..x.len() { if is_same && std.bytes.load_u32_le(list, i * 4) != x[i] { is_same = false } }
+        is_same
+    } }
+}
+
+impl Cell for Vec<u64> {
+    fn kind() -> Kind { .U64List }
+    fn blank() -> Vec<u64> { [] }
+    fn put(x: Vec<u64>, mut cells: Cells) fails { record.Invalid } {
+        for item in x { cells.heap.push_u64_le(item) }
+        cells.push(.Value, 0)
+    }
+    fn take(cells: Cells, column: u64) -> Vec<u64> fails { record.Invalid } {
+        let stored = cells.value(column)?
+        [std.bytes.load_u64_le(stored, i * 8) for i in 0..stored.len() / 8]
+    }
+    fn is_held(x: Vec<u64>, held: record.columnar.table.Column, slot: u64, _texts: record.columnar.texts.Texts) -> bool { held.is_recorded(slot) && {
+        let list = held.list(slot)
+        let is_same = list.len() == x.len() * 8
+        for i in 0..x.len() { if is_same && std.bytes.load_u64_le(list, i * 8) != x[i] { is_same = false } }
+        is_same
+    } }
+}
+
+/// A column with a step is stored in steps.
+pub trait Stepped {
+    fn units(x: Self, step: Step) -> Self from {}
+    fn value(units: Self, step: Step) -> Self from {} fails { record.Invalid }
+    fn round(x: Self, step: Step) -> Self from {}
+}
+impl Stepped for i64 {
+    fn units(x: i64, step: Step) -> i64 { step.units(x) }
+    fn value(units: i64, step: Step) -> i64 fails { record.Invalid } { step.value(units)? }
+    fn round(x: i64, step: Step) -> i64 { step.round(x) }
+}
+impl Stepped for Option<i64> {
+    fn units(x: Option<i64>, step: Step) -> Option<i64> { if x is .Some(value) { .Some(step.units(value)) } else { .None } }
+    fn value(units: Option<i64>, step: Step) -> Option<i64> fails { record.Invalid } { if units is .Some(value) { .Some(step.value(value)?) } else { .None } }
+    fn round(x: Option<i64>, step: Step) -> Option<i64> { if x is .Some(value) { .Some(step.round(value)) } else { .None } }
+}
+impl Stepped for [i64; 2] {
+    fn units(x: [i64; 2], step: Step) -> [i64; 2] { [step.units(x[0]), step.units(x[1])] }
+    fn value(units: [i64; 2], step: Step) -> [i64; 2] fails { record.Invalid } { [step.value(units[0])?, step.value(units[1])?] }
+    fn round(x: [i64; 2], step: Step) -> [i64; 2] { [step.round(x[0]), step.round(x[1])] }
+}
+
+/// A column with `nested` keeps a value of any shape as bytes.
+pub fn put_nested<T: Value>(x: T, mut cells: Cells) fails { record.Invalid } {
+    if Value.is_lacking(x) {
+        // Rust writes a value of a restored kind that is not recorded as no bytes, and any other as a gap.
+        cells.push(if Value.is_restored<T>() { record.file.State.Value } else { record.file.State.Unrecorded }, 0)
+        return
+    }
+    Value.put(x, mut cells.heap)?
+    cells.push(.Value, 0)
+}
+
+pub fn take_nested<T: Value>(cells: Cells, column: u64) -> T from {} fails { record.Invalid } {
+    if cells.states[column] is .Unrecorded | .Absent { return Value.lacking<T>()? }
+    nested_of(cells.value(column)?)?
+}
+/// The value out of the bytes of such a cell.
+pub fn nested_of<T: Value>(stored: [u8]) -> T from {} fails { record.Invalid } {
+    if stored.len() == 0 && Value.is_restored<T>() { return Value.lacking<T>()? }
+    let at: u64 = 0
+    let value: T = Value.take(stored, mut at)?
+    record.codec.finish(stored, at)?
+    value
+}
+
+/// Whether a column holds the bytes of a value of any shape. `scratch` takes them for the look.
+pub fn nested_is_held<T: Value>(x: T, held: record.columnar.table.Column, slot: u64, mut scratch: std.bytes.Bytes) -> bool fails { record.Invalid } {
+    scratch.clear()
+    if Value.is_lacking(x) { return if Value.is_restored<T>() { held.is_recorded(slot) && held.list(slot).is_empty() } else { !held.is_recorded(slot) } }
+    Value.put(x, mut scratch)?
+    held.is_recorded(slot) && held.list(slot) == scratch.view_of()
+}
+
+@inline
+priv fn holds_text(held: record.columnar.table.Column, slot: u64, texts: record.columnar.texts.Texts, text: [u8]) -> bool { held.is_recorded(slot) && texts.at(held.number(slot).to_u64()) == text }
+
+/// The same for a column whose type doesn't say how. A cell that can't be made differs, and whoever makes it hears why.
+priv fn is_put_as<T: ?Discard + Cell>(x: T, held: record.columnar.table.Column, slot: u64, texts: record.columnar.texts.Texts) -> bool {
+    let cells = Cells.new()
+    if (try Cell.put(x, mut cells)).is_err() { return false }
+    if cells.states[0] is .Unrecorded | .Absent { return !held.is_recorded(slot) }
+    match held.kind {
+        .OptionalI32 | .OptionalU32 | .OptionalI64 | .OptionalU64 => held.holds_optional(slot, if cells.states[0] == .Value { .Some(cells.numbers[0]) } else { .None })
+        .Bool => held.holds_truth(slot, cells.numbers[0] != 0)
+        .Bytes => holds_text(held, slot, texts, cells.bytes(0))
+        .U32List | .U64List | .Opaque => held.is_recorded(slot) && held.list(slot) == cells.bytes(0)
+        _ => held.holds_number(slot, cells.numbers[0])
+    }
+}
+
+pub fn code_is_held<T: std.arena.Ordinal>(x: T, held: record.columnar.table.Column, slot: u64) -> bool { held.holds_number(slot, std.arena.Ordinal.index(x).to_i64()) }
+
+/// The derive of an enum calls these three and `code_is_held`.
+pub fn first_code<T: std.arena.Ordinal>() -> T from {} { std.arena.Ordinal.of(0) }
+
+pub fn put_code<T: std.arena.Ordinal>(x: T, mut cells: Cells) { cells.push_number(std.arena.Ordinal.index(x).to_i64()) }
+
+pub fn take_code<T: std.arena.Ordinal>(cells: Cells, column: u64, cases: u64, refusal: str) -> T from {} fails { record.Invalid } {
+    let number = cells.number(column)?.to_u64()
+    if number >= cases { fail record.Invalid { why: refusal.clone() } }
+    std.arena.Ordinal.of(number)
+}

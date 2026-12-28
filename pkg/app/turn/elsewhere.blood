@@ -1,0 +1,80 @@
+/// What the app does for others that has no file of its own here: the map's key and the plate in its place, and the simulator's battles, whose host is NS12's (`app.simulator.host`).
+namespace app.turn
+
+/// The map's key for the router, and what of it has the keyboard, in the words of the state.
+fn App.map_key(a: App) -> Option<draw.marks.Key> { if a.own.maps.is_wanted() { .Some(map_layer()) } else { .None } }
+fn App.map_focus(a: App, key: draw.marks.Key) -> Option<settings.app.Surface> {
+    if key != map_layer() { return .None }
+    if a.own.windows.lend() is .Some(lend) { return .Some(.Detail(lend.window)) }
+    match a.state.map_place()? { .Widget(_) => .Some(.Map(2)), _ => .Some(.Map(0)) }
+}
+/// What the widget with the map shows: the map, or where it is, or why there is none.
+fn App.map_body(a: App) -> value.body.Body {
+    let .Some(place) = a.state.map_place() else { return .Waiting }
+    if !(place is .Widget(_)) { return elsewhere_body(place) }
+    match a.state.map().state() {
+        .Failed { why } => if app.bars.lacks_folder(a.state, why) { .Choose(.Row { prompt: .Some(app.bars.COULD_NOT_OPEN_MAP.clone()), action: app.bars.SET_UP_MAP.clone() }) } else { .Failed { failure: value.body.Failure { reason: .Some(app.bars.COULD_NOT_OPEN_MAP.clone()), detail: why.clone() }, retry: .Render } }
+        .Closed | .Creating { .. } | .Ready { .. } => .Picture
+    }
+}
+fn elsewhere_body(place: settings.map.MapSurface) -> value.body.Body {
+    let (title, action) = app.bars.elsewhere_words(place)
+    if action is .Some(label) { .Choose(.Row { prompt: .Some(title), action: label }) } else { .Unavailable { message: title } }
+}
+
+/// The battles of the simulator, on tasks of their own: does what its host says, an answer that is there already or a job for whoever can do it. Share codes and the document don't come here (`App.do_simulator`).
+fn simulate(mut a: App, move effect: settings.simulator.SimulatorEffect, mut queue: Vec<settings.app.AppEvent>) needs { Drawing } {
+    // The keeper of the installed game may not have heard yet which folders are used; the same ones once more change nothing.
+    if effect is .Read { .. } { Errands.order(.Follow(a.usable())) }
+    let steps = simulator_steps(a, move effect)
+    a.do_simulator_steps(move steps, mut queue)
+}
+/// What the simulator's host says is to be done next, after an effect and after an hour of the battle window (`Simulating.stage`). An answer that is refused, such as a country without a starting navy, is told by the
+/// state itself, as every refusal is.
+fn App.do_simulator_steps(mut a: App, move steps: Vec<app.simulator.host.Step>, mut queue: Vec<settings.app.AppEvent>) needs { Drawing } {
+    for step in move steps {
+        match move step {
+            .Answer(answer) => { let _ = a.take_simulated(move answer, mut queue) }
+            .Beside(job) => Errands.send(.Simulator(move job))
+            .Reading { role, opening, branch, lends, job } => {
+                if lends { a.lend_held(role, opening, branch, app.simulator.host.Simulating.campaigns()) }
+                Errands.send(.Simulator(move job))
+            }
+            .Files { role: .None, job } => Errands.order(.Simulator(move job))
+            // The campaign of the lab was closed since, so nobody has its files: the window is shown without what was asked for.
+            .Files { role: .Some(whose), job } => if a.place_of(whose) is .Some(_) { a.ask_keeper(whose, .Simulator(move job)) } else { a.take_news(job.refused(app.simulator.host.NO_RECORDING), mut queue) }
+            .Window { role, ticket } => a.order_stage(role, ticket)
+        }
+    }
+}
+priv fn simulator_steps(a: App, move effect: settings.simulator.SimulatorEffect) -> Vec<app.simulator.host.Step> needs { Drawing } {
+    let own = a.resolving()
+    let places: Option<content.layers.ResolveOptions> = if own.game_dir.is_empty() || own.user_dir.is_empty() { .None } else { .Some(own) }
+    let held: Option<view Held> = if a.state.campaigns().shown_role() is .Some(role) { a.held(role) } else { .None }
+    app.simulator.host.Simulating.begin(move effect, app.simulator.host.Given { places, held })
+}
+/// How the simulator's jobs put their news into the inbox: a `linear` value such as `Made` can only be written out in its own namespace. Wakes the task that draws; 0.3 us.
+pub fn Inbox.put_simulated(inbox: Inbox, move news: app.simulator.host.News) { inbox.put(.Simulated(move news)) }
+
+/// The same for the files of its battle window (stage.blood).
+pub fn Inbox.put_window(inbox: Inbox, move done: app.simulator.host.WindowDone) { inbox.put(.BattleWindow(move done)) }
+
+/// Takes in what a job of the simulator has made. A new lab is there before the state hears of it, as in the Rust app: with that answer it asks for the first battle, in this same call. Everything else the host keeps
+/// only when the state has taken its answer, so nothing stays of what nobody waits for any more. Some us; what the host has kept before goes beside the frames.
+fn App.take_news(mut a: App, move news: app.simulator.host.News, mut queue: Vec<settings.app.AppEvent>) needs { Drawing } {
+    let (first, answer, kept) = news.apart()
+    a.let_host_keep(move first)
+    let came: Outcome = if move answer is .Some(own) { a.take_simulated(move own, mut queue) } else { .Done }
+    if came is .Done { a.let_host_keep(move kept) } else { kept.release() }
+}
+priv fn App.let_host_keep(a: App, move kept: app.simulator.host.Kept) needs { Drawing } {
+    let gone = app.simulator.host.Simulating.keep(move kept, a.state.simulator().editions().report)
+    if gone.is_empty() { gone.release() } else { Errands.throw_away(.Simulator(move gone)) }
+}
+/// The campaign that is shown was closed or changed over, or has other joins, another history or other files of the game: what the simulator was lent of it goes. **Until this is called its file stays open.** 0.1 us,
+/// and nothing when nothing was lent. To be called where `held` changes: `release`, `put_in_place`, `change_content`, `follow_line`, and behind other joins.
+fn App.let_simulator_go(mut a: App) needs { Drawing } {
+    for held in move app.simulator.host.Simulating.let_go() { Errands.throw_away(.Held(move held)) }
+    // The keeper of that campaign may be gone, and with him what the battle window has asked him for.
+    a.take_stage_back()
+}

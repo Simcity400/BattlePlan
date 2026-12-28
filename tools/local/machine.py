@@ -201,6 +201,18 @@ def free_memory(k=None):
     return memory_status(k or kernel32(), strict=False).available
 
 
+def private_bytes(pid, k=None):
+    """The memory that only this process has: [now, the most so far]. A block on the graphics card counts as well where the program can write to it."""
+    k, api = k or kernel32(), process_api()
+    process = checked(k.OpenProcess(0x1000, False, pid))
+    try:
+        found = ProcessMemory(cb=c.sizeof(ProcessMemory))
+        checked(api.GetProcessMemoryInfo(process, c.byref(found), found.cb))
+        return [found.private, found.peak_pagefile]
+    finally:
+        k.CloseHandle(process)
+
+
 def job_accounting(k, job, *, strict=True):
     accounting = Accounting()
     ok = k.QueryInformationJobObject(job, 1, c.byref(accounting), c.sizeof(accounting), None)
@@ -315,11 +327,20 @@ class OwnedJob:
         self.k = k or kernel32()
         self.handle = checked(self.k.CreateJobObjectW(None, None))
 
-    def configure(self, *, affinity, priority, kill_on_close):
-        limits = ExtendedJobLimits()
-        limits.basic.flags = (0x2000 if kill_on_close else 0) | 0x20 | (0x10 if affinity else 0)
+    def configure(self, *, affinity, priority, kill_on_close, memory=0, job_memory=0, processes=0):
+        """`priority`: the class that all of its processes keep, 0 for none. Under one Windows says yes to `SetThreadPriority` and does nothing, so a program that puts one of its threads first has to be measured without.
+        `memory`: the bytes that one of its processes may commit, `job_memory`: all of them together. Whoever asks for more is refused by Windows, and only that process ends.
+        `processes`: how many of them may run at once. Whoever begins one more is refused by Windows."""
+        limits = ExtendedJobLimits(process_memory=memory)
+        limits.basic.flags = (0x2000 if kill_on_close else 0) | (0x20 if priority else 0) | (0x10 if affinity else 0) | (0x100 if memory else 0)
         limits.basic.priority = priority
         limits.basic.affinity = affinity or 0
+        if job_memory:
+            limits.basic.flags |= 0x200
+            limits.job_memory = job_memory
+        if processes:
+            limits.basic.flags |= 0x8
+            limits.basic.active_limit = processes
         checked(self.k.SetInformationJobObject(self.handle, 9, c.byref(limits), c.sizeof(limits)))
 
     def assign(self, process_handle):

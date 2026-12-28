@@ -1,0 +1,104 @@
+namespace campaign.navies
+
+priv fn seen_ship(ship: u64, side: u8, state: u32) -> ShipSeen { ShipSeen { ship, side, state } }
+priv fn no_submarines() -> Set<u64> { Set.new() }
+
+test "a side has turned away when nobody of it stays and not all of it can be chance" {
+    let before = [seen_ship(1, 0, ENGAGED), seen_ship(2, 0, ENGAGED), seen_ship(3, 1, ENGAGED)]
+    let turned = [seen_ship(1, 0, FLEEING), seen_ship(2, 0, FLEEING), seen_ship(3, 1, ENGAGED)]
+    assert has_disengaged(0, before, turned, no_submarines(), .Some(2)) && !has_disengaged(0, before, turned, no_submarines(), .Some(3)) && !has_disengaged(0, before, turned, no_submarines(), .None)
+    // The other side fights on.
+    assert !has_disengaged(1, before, turned, no_submarines(), .Some(1))
+    // One that stays is enough.
+    assert !has_disengaged(0, before, [seen_ship(1, 0, FLEEING), seen_ship(2, 0, WAITING)], no_submarines(), .Some(1))
+    // A ship that has not lined up yet does not turn by itself, nor one on its way.
+    assert has_disengaged(0, [seen_ship(1, 0, WAITING)], [seen_ship(1, 0, FLEEING)], no_submarines(), .None) && has_disengaged(0, [seen_ship(1, 0, ON_THE_WAY)], [seen_ship(1, 0, ESCAPED)], no_submarines(), .None)
+    // Whoever is gone was sunk, and that says nothing.
+    assert !has_disengaged(0, [seen_ship(1, 0, WAITING)], [], no_submarines(), .Some(1))
+    let submarines: Set<u64> = Set.new()
+    let _ = submarines.insert(2)
+    // A submarine that stays does not hold the others.
+    assert has_disengaged(0, [seen_ship(1, 0, WAITING), seen_ship(2, 0, ENGAGED)], [seen_ship(1, 0, FLEEING), seen_ship(2, 0, ENGAGED)], submarines, .None)
+    // Nobody was there.
+    assert !has_disengaged(0, [], [], no_submarines(), .Some(1))
+}
+
+test "how many ships turn away at once by more than chance" {
+    provide { sys.maths.C64 } {
+        // 0.5 to the 9th is still more than a thousandth.
+        assert crowd_for(0.5) == .Some(10) && crowd_for(0.0) == .Some(1) && crowd_for(-0.2) == .Some(1) && crowd_for(1.0) is .None && crowd_for(1.5) is .None
+    }
+}
+
+/// Two ships of the first side turn away in hour 1. `gained`: how far the second has come by then.
+priv fn turning(gained: i64) -> Course {
+    let course = Course.nothing(100)
+    course.hours.push(HourSeen { ships: [seen_ship(1, 0, WAITING), seen_ship(2, 0, WAITING), seen_ship(3, 1, ENGAGED)], runners: [] })
+    course.hours.push(HourSeen { ships: [seen_ship(1, 0, FLEEING), seen_ship(2, 0, FLEEING), seen_ship(3, 1, ENGAGED)], runners: [Runner { ship: 1, force: 7, gained: 0 }, Runner { ship: 2, force: 8, gained }] })
+    course
+}
+test "an order that nobody has carried out yet counts an hour later" {
+    let course = turning(0)
+    course.ordered_out.insert(7, 1)
+    course.ordered_out.insert(9, 1)
+    course.told(no_submarines(), .None)
+    assert course.disengages[0] == [2u32] && course.disengages[1].is_empty()
+    // The order to a task force of which no ship turned stays where it is.
+    assert course.ordered_out.get_cloned(7) == .Some(2) && course.ordered_out.get_cloned(9) == .Some(1)
+    let going = turning(500)
+    going.ordered_out.insert(7, 1)
+    going.ordered_out.insert(8, 1)
+    going.told(no_submarines(), .None)
+    assert going.disengages[0] == [1u32] && going.ordered_out.get_cloned(7) == .Some(2) && going.ordered_out.get_cloned(8) == .Some(1)
+}
+
+test "of a ship that stands in a battle twice the later place counts" {
+    assert by_ship([seen_ship(5, 0, ENGAGED), seen_ship(2, 1, WAITING), seen_ship(5, 0, SUNK)]) == [seen_ship(2, 1, WAITING), seen_ship(5, 0, SUNK)]
+    assert state_in([seen_ship(2, 1, WAITING), seen_ship(5, 0, SUNK)], 5) == .Some(SUNK) && state_in([seen_ship(2, 1, WAITING)], 3) is .None
+}
+
+test "wings join in their first hour and stand where they fought first" {
+    let nothing: record.tables.domains.land.NavalCombatPlane = record.rows.Value.zero()
+    let raid = record.tables.domains.land.NavalCombatPlane { wings: [[12, 11], [12]], date: 103, index: 4, ..nothing.clone() }
+    let aboard = record.tables.domains.land.NavalCombatPlane { wings: [[13], []], carrier_member_present: 1, index: 5, ..nothing.clone() }
+    let other = record.tables.domains.land.NavalCombatPlane { wings: [[14], []], source: 1, ..nothing }
+    let course = Course.nothing(100)
+    course.see_side(0, [raid.clone(), aboard, other], 103)
+    course.see_side(0, [record.tables.domains.land.NavalCombatPlane { date: 102, index: 9, ..raid }], 104)
+    assert course.raids[0].entries_cloned() == [(11u64, 2i32), (12, 2)] && course.raids[1].is_empty()
+    assert course.places[0].get_cloned(Aboard { wing: 12, ashore: true }) == .Some(Flight { hour: 103, index: 4 }) && course.places[0].get_cloned(Aboard { wing: 13, ashore: false }) == .Some(Flight { hour: 103, index: 5 })
+    assert !course.places[0].contains(Aboard { wing: 14, ashore: true }) && !course.places[0].contains(Aboard { wing: 14, ashore: false })
+}
+
+test "the planes that other battles took first are missing in this one" {
+    let entry = Entry { places: 5, province: 30, elsewhere: [(20, 8), (40, 9)] }
+    assert entry.free(20, [20, 30, 40]) == 12 && entry.free(10, [20, 30, 40]) == 5
+    // Nobody knows in which order: then nothing is taken off.
+    assert entry.free(20, [20, 40]) == 20 && entry.free(20, [30, 40]) == 20
+}
+
+test "how a wing got through fighters" {
+    let fighters = Fighters { resisting: simulator.battle.Resisting { worth: [100_000, 100_000, 100_000], most: [100_000, 100_000, 100_000] }, period: 4 }
+    let met = Met.nothing(112)
+    met.stopped.insert(7, [Stopped { hour: 108, by: 1_000_000, ready: 9, stats: [10_000, 20_000, 30_000], own: simulator.battle.Endurance.default() }])
+    assert met.reaching(fighters, .None, 8, 10, 100, 105, .None, .None) is .None
+    let all = met.reaching(fighters, .None, 7, 10, 100, 105, .None, .None)
+    assert all is .Some(own) && own.intercepted.len() == 8 && own.intercepted[3].disruption == 1_000_000 && own.intercepted[3].free == 9 && own.intercepted[0].places == 10 && own.stats == .Some([10_000i64, 20_000, 30_000]) && own.through < 100_000
+    // An area lets its wings strike every fourth hour: 108 and 112.
+    let some = met.reaching(fighters, .Some(8), 7, 10, 100, 105, .None, .None)
+    assert some is .Some(own) && [one.hour for one in own.intercepted] == [8i32, 12]
+    // One that left before it could strike got through whole.
+    let gone = met.reaching(fighters, .Some(8), 7, 10, 100, 105, .Some(106), .None)
+    assert gone is .Some(own) && own.intercepted.is_empty() && own.through == 100_000 && own.let_in == 100_000
+    // No fighters met it after it came.
+    let late = met.reaching(fighters, .None, 7, 10, 100, 109, .None, .None)
+    assert late is .Some(own) && own.stats is .None && own.through == 100_000
+}
+
+test "a wing stands down when it gets other orders for good" {
+    let met = Met.nothing(112)
+    met.leaves.insert(7, 109)
+    met.leaves.insert(8, 113)
+    met.idle.insert(9, [[101, 103], [110, 111]])
+    assert met.stands_down(7) == .Some(109) && met.stands_down(8) is .None && met.stands_down(9) is .None && met.idle_hours(9, 100) == [[1i32, 3], [10, 11]] && met.idle_hours(7, 100).is_empty()
+}

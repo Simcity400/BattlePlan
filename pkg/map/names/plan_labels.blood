@@ -1,0 +1,107 @@
+/// How a view draws the words beside the arrows of battle plans. The orders layer lays them out in a `GroundTexts`, whoever draws the arrows
+/// says which are seen:
+///
+///     let labels = map.names.PlanLabelsView.open(effect, technique, opening)          // both from gfx/maparrows/maparrows.txt
+///     let again = labels.prepare(orders.labels, SeenLabels { main, seethrough, late }, sprites, card, mut constants, mut writes)?
+///     labels.draw(.Seethrough, copy, constants, mut pass)                              // right behind the arrows of that turn
+namespace map.names
+
+/// When the arrows of a plan are drawn, their words with them.
+@derive(Copy, Eq)
+pub enum PlanTurn { Main, Seethrough, Late }
+
+/// A text that is seen: on which of `map.base.views`, and its place in `GroundTexts.texts`.
+@derive(Copy, Eq)
+pub struct SeenLabel {
+    pub copy: u32
+    pub text: u32
+}
+
+/// The labels of each turn in the order in which they are drawn.
+@derive(Copy)
+pub struct SeenLabels {
+    pub main: [SeenLabel]
+    pub seethrough: [SeenLabel]
+    pub late: [SeenLabel]
+}
+
+pub struct PlanLabelsView {
+    made: Vec<LetterPass>
+    pub refusals: Vec<map.base.Refusal>
+    priv letters: LettersOnCard
+    priv runs: LetterRuns
+    priv pages: FontPages
+    /// The strengths of this picture's labels with the places of their blocks.
+    priv strengths: Vec<(f32, u32)>
+}
+
+/// An empty `technique` is one that the game's file does not name: it is refused in the app's words, and no label is drawn.
+pub fn PlanLabelsView.open(effect: shade.Effect, technique: str, opening: map.ground.Opening) -> PlanLabelsView needs { map.world.Loading } {
+    let refusals: Vec<map.base.Refusal> = []
+    let made = open_letters(opening, .Ok(effect.clone()), technique, .Labels, mut refusals)
+    PlanLabelsView { made, refusals, letters: LettersOnCard {}, runs: LetterRuns {}, pages: FontPages {}, strengths: [] }
+}
+
+pub fn PlanLabelsView.prepare(mut view_: PlanLabelsView, labels: GroundTexts, seen: SeenLabels, sprites: map.gui.sprites.Sprites, card: wgpu.Card, mut constants: map.base.Constants, mut writes: map.base.Writes) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    if view_.made.is_empty() { return false }
+    view_.strengths.clear()
+    view_.runs.begin()
+    let again = false
+    if !(seen.main.is_empty() && seen.seethrough.is_empty() && seen.late.is_empty()) {
+        constants.keep_behind(view_.made[0].tied.widest_block())
+        again = view_.letters.send(labels, card, mut writes)?
+        view_.add(labels, seen.main, .Main, mut constants)
+        view_.add(labels, seen.seethrough, .Seethrough, mut constants)
+        view_.add(labels, seen.late, .Late, mut constants)
+    }
+    let other_runs = view_.runs.settle(card, mut writes)?
+    again || other_runs
+}
+
+priv fn PlanTurn.number(turn: PlanTurn) -> u32 { match turn { .Main => 0, .Seethrough => 1, .Late => 2 } }
+
+priv fn PlanLabelsView.add(mut view_: PlanLabelsView, labels: GroundTexts, seen: [SeenLabel], turn: PlanTurn, mut constants: map.base.Constants) {
+    for own in seen {
+        let text = labels.texts[own.text.to_u64()]
+        let found = std.slice.find_index(view_.strengths, { one => one.0 == text.alpha })
+        let at = found ?? view_.strengths.len()
+        if at == view_.strengths.len() { view_.strengths.push((text.alpha, constants.add_floats([text.alpha, 0.0f32, 0.0f32, 0.0f32]))) }
+        view_.runs.add(labels.letters, text, RunKey { turn: turn.number(), view_: own.copy, block: view_.strengths[at].1, page: map.gui.files.PictureId.NONE }, LABEL_CORNERS)
+    }
+}
+
+pub fn PlanLabelsView.bind(mut view_: PlanLabelsView, sprites: map.gui.sprites.Sprites, passes: shade.Passes, constants: map.base.Constants, card: wgpu.Card) -> bool needs { wgpu.Gpu } fails { shade.ShaderFault, wgpu.CardFault } {
+    if view_.made.is_empty() || view_.runs.runs.is_empty() { return false }
+    view_.made[0].bind(view_.runs, mut view_.pages, sprites.art, constants, card)?
+}
+
+/// Draws the labels of a turn that are seen on one copy of the map.
+pub fn PlanLabelsView.draw(view_: PlanLabelsView, turn: PlanTurn, copy: u32, constants: map.base.Constants, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } {
+    if view_.made.is_empty() { return }
+    let before: Option<RunKey> = .None
+    for at in 0..view_.runs.runs.len() {
+        let key = view_.runs.runs[at].key
+        if key.turn != turn.number() || key.view_ != copy { continue }
+        if before is .None {
+            view_.made[0].begin(mut pass)
+            view_.runs.set_indices(mut pass)
+            pass.set_vertex(0, view_.letters.vertices.buffer().whole())
+        }
+        view_.made[0].set_run(key, before, constants, mut pass)
+        view_.runs.draw(at, mut pass)
+        before = .Some(key)
+    }
+}
+
+pub fn PlanLabelsView.lost(mut view_: PlanLabelsView) {
+    view_.letters.lost()
+    view_.runs.lost()
+}
+
+pub fn PlanLabelsView.release(mut view_: PlanLabelsView) needs { wgpu.Gpu } {
+    for own in mut view_.made { own.tied.release() }
+    view_.made.clear()
+    view_.letters.release()
+    view_.runs.release()
+    view_.pages.release()
+}

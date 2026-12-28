@@ -1,0 +1,1130 @@
+/// The windows with details that open over a page or the map: battles with the game's own window in them, sunk ships, commanders, factions, navies, special
+/// projects, technologies and the things that texts name, and the windows of the game that stand by themselves. Which of them are open, where they stand,
+/// which one lies on top and at which hour each is, is the state of the app (`App.details()`); what stands in them and how it is left, is kept here.
+///
+/// One `DetailWindows` for the main window. A turn goes:
+///
+///     windows.put_layers(given, mut layers)                                    // above the page and the docked bars, below everything else
+///     router.turn(layers, events, now, mut told)
+///     windows.hear(told, given, look, router, now, mut wishes)                 // carry these wishes out now: a window moves or closes here
+///     let is_rewritten = windows.read(given, campaign, line, .None)                   // what each shows at its hour, in this turn
+///     windows.show(given, look, router, now, dt, mut wishes) { other, hour, whom => .. }    // what stands where; carry these out as well
+///     ..the game's windows of battles: the example at the head of battles.blood..
+///     windows.fill_games(given, look, router, card, format, now, ..)?  // the game's windows that stand by themselves; carry its wishes out before `build`
+///     while windows.next_job(.None) is .Some(job) { jobs.send(job) }                // for `app.details.work.run`, beside the frames
+///     windows.build(given, look, router)
+///     let refused = windows.send(mut store, card, mut ring, mut frame, text)?
+///     windows.steps(FIRST, mut steps, mut news)                                // above the page and the map, below the bars that lie over them
+///     windows.say(mut spoken, given, bars.page_area(), router)
+///
+/// **A window appears once, whole and at its final size.** Until then it is open for the app but not on the screen: nothing in it is pressed, it takes no
+/// key and stops no clock, and `opening` says what is on its way; Escape, a press, or opening something else, ends the wait. After a second and a half it
+/// appears with its loading line. A window of the game takes the exact place of one of its own kind and size, which closes in that turn. `show` finds out and
+/// says it with the events `Seen` and `Late` of `settings.details`.
+///
+/// **An hour that is shown is the asked one, or the window says which it is.** Commanders, factions and a battle's course are answered in the turn that asks. What
+/// takes longer (`next_job`) comes later; until then the last answer stays, with its own date in the header.
+///
+/// Nothing is laid out or built while its stamp is the one of before, and without an open window all of it together is a few comparisons. The times
+/// are what a call may cost on 4 cores; nobody has measured one.
+namespace app.details
+
+/// Under which name the report has what all windows of the game lack.
+priv const GAME_WINDOWS: str = "Game Window"
+/// A window that was on its way when something was pressed. It closes when that is let go, unless the press opened it once more. `is_inner`: a widget or a map has the press.
+@derive(Copy)
+priv struct Dismissal { id: settings.details.DetailId, is_inner: bool, is_over: bool = false }
+/// A career that is being put onto the page: the widget is there in the next turn.
+priv struct Pinning { on: settings.pages.PlacementId, plan: PinPlan }
+
+/// What the windows keep from turn to turn: how far each is scrolled, what is folded, the time of each battle, the sheets, the last answers, and the
+/// host of the game's windows with what it has on the card.
+pub linear struct DetailWindows {
+    /// In the order of the app's, the topmost last.
+    open: Vec<Held>
+    /// Battles that were closed and still fade out.
+    going: Vec<Going>
+    gone: Vec<draw.card.SheetId>
+    pins: Vec<Pinning>
+    tickets: u64
+    scale: f32
+    within: draw.marks.Rect
+    is_shown: bool
+    is_reduced: bool
+    is_gliding: bool
+    /// Whether one is open that nobody sees yet, and whether one has come that has yet to get the keyboard.
+    is_opening: bool
+    has_come: bool
+    dismissal: Option<Dismissal>
+    announcement: Option<str>
+    // The battle at sea of the row under the pointer: its lines, and of which line of the campaign, battle and hour they are.
+    hover: campaign.open.Board
+    hover_for: Option<(u64, str, i32)>
+    hover_rows: Vec<widget.core.TipRow>
+    // Of battles: which window has the map in its pane, where the map is, when the dots of a loading line move, and what each number of `steps` stands for.
+    lent: Option<settings.details.DetailId>
+    map_stand: MapStand
+    pulse_at: Option<f64>
+    first: u32
+    panes: Vec<PaneAt>
+    // Each campaign has its own host, pictures and worker.
+    stages: Vec<GameStage>
+    drops_stage: bool
+    saving: Vec<(settings.details.DetailId, u64, settings.choices.CustomDesign)>
+    unsaid: Vec<str>
+    /// Numbers for pictures on the card that closed battles at sea had: the next still takes them.
+    free_art: Vec<draw.marks.ArtId>
+}
+pub fn DetailWindows.new() -> DetailWindows {
+    DetailWindows { open: [], going: [], gone: [], pins: [], tickets: 0, scale: 1.0, within: draw.marks.Rect {}, is_shown: false, is_reduced: false, is_gliding: false, is_opening: false, has_come: false, dismissal: .None, announcement: .None, hover: campaign.open.Board.nothing(), hover_for: .None, hover_rows: [], lent: .None, map_stand: .Here, pulse_at: .None, first: 0, panes: []
+        stages: Vec.new_linear<GameStage>(), drops_stage: false, saving: [], unsaid: [], free_art: [] }
+}
+/// Gives back what is on the card. Work that is still out is thrown away with `Done.discard`.
+pub fn DetailWindows.close(move windows: DetailWindows) needs { wgpu.Gpu } {
+    let DetailWindows { stages, .. } = move windows
+    stages.drain_with { move one => one.close() }
+}
+
+/// The hour that a window shows: that of the clock, for one that goes with it, also in the turn in which the clock has moved on and the app's windows have not yet.
+fn hour_of(window: settings.details.Window, app: settings.app.App) -> i32 {
+    if window.clock is .Playhead { return playhead_for(app, window.shown) ?? window.hour }
+    window.hour
+}
+/// Tells the app's windows where they may stand and which hour it is.
+priv fn tell_windows(given: Given, mut wishes: Vec<app.bars.Wish>) {
+    let details: view settings.details.Details = given.app.details()
+    let sent = false
+    for window in details.windows() {
+        if !(window.clock is .Playhead) { continue }
+        let hour = hour_of(window, given.app)
+        if hour == window.hour { continue }
+        if window.shown.other is .Some(_) {
+            wishes.push(wish_of(.Compared { id: window.id, hour }))
+        } else if !sent {
+            wishes.push(wish_of(.Playhead(hour)))
+            sent = true
+        }
+    }
+    let room = settings.details.Area { x: given.room.x0, y: given.room.y0, w: given.room.width(), h: given.room.height() }
+    if given.is_shown && room.w > 0.0 && room.h > 0.0 && details.viewport() != .Some(room) { wishes.push(wish_of(.Viewport(room))) }
+}
+/// Takes over which windows are open, in their order, and at which hour. The sheets of the others go with the next `send`.
+priv fn DetailWindows.follow(mut windows: DetailWindows, given: Given) {
+    let now = given.app.details().windows()
+    let count: u64 = 0
+    for i in 0..now.len() {
+        let id = now[i].id
+        if windows.find(id) is .Some(at) { if at > count { windows.open.swap(count, at) } } else {
+            let .Some(kind) = Kind.named(now[i].endpoint) else { continue }
+            let held = Held.of(now[i], kind)
+            if kind.is_battle() { held.battles = [BattleHeld.of(kind, given.app.settings().value().windows.battle)] }
+            if kind.is_of_game() { held.games = [app.details.games.GameHeld.of(kind, now[i].subject, now[i].hour, given.app.settings().value().windows.designers_unlocked_only)] }
+            windows.open.push(move held)
+            windows.open.swap(count, windows.open.len() - 1)
+        }
+        if windows.open[count].shown != now[i].shown {
+            windows.open[count].shown = now[i].shown.clone()
+            windows.open[count].begin_anew()
+            if windows.open[count].is_game() { windows.open[count].games[0].begin_anew() }
+        }
+        windows.open[count].hour = hour_of(now[i], given.app)
+        count += 1
+    }
+    while windows.open.len() > count {
+        let last = windows.open.pop() catch { std.NotFound {} => break }
+        windows.let_go(move last)
+    }
+}
+/// A window was closed. That of a battle fades out if anybody sees it; the sheet of any other goes with the next `send`.
+priv fn DetailWindows.let_go(mut windows: DetailWindows, move held: Held) {
+    let Held { battles, sheet, sheet_id, rect, is_seen, .. } = move held
+    for b in battles {
+        for tile in b.sea.tiles { windows.free_art.push(tile.1) }
+        for art in b.sea.free { windows.free_art.push(art) }
+    }
+    let .Some(id) = sheet_id else { return }
+    if battles.is_empty() || !is_seen || !windows.is_shown || windows.is_reduced {
+        windows.gone.push(id)
+        return
+    }
+    let shade = sheet.opacity()
+    windows.going.push(Going { sheet, id, rect, shade })
+}
+/// Leads those on that fade out.
+priv fn DetailWindows.fade_out(mut windows: DetailWindows, look: app.bars.Look, now: f64) needs { sys.maths.C64 } {
+    if windows.going.is_empty() { return }
+    let before = std.mem.replace(mut windows.going, [])
+    for own in move before {
+        let g = own
+        if !windows.is_shown || g.step(now, look.is_reduced, look.cx) { windows.gone.push(g.id) } else { windows.going.push(g) }
+    }
+}
+// Loops and no closures over `Held` in all of this: so much can be reached from its type by now that the compiler gives up looking for a closure in it and refuses the function
+// (`second_class_closure`).
+fn DetailWindows.find(windows: DetailWindows, id: settings.details.DetailId) -> Option<u64> {
+    for at in 0..windows.open.len() { if windows.open[at].id == id { return .Some(at) } }
+    .None
+}
+/// The window that waits for the work with this ticket.
+priv fn DetailWindows.waits_for(windows: DetailWindows, ticket: u64) -> Option<u64> {
+    for at in 0..windows.open.len() { if windows.open[at].ticket == ticket { return .Some(at) } }
+    .None
+}
+/// Which window a key belongs to and what of it.
+priv fn DetailWindows.who(windows: DetailWindows, key: Option<draw.marks.Key>) -> Option<(u64, draw.acts.DetailAct)> {
+    let .Some(own) = key else { return .None }
+    for at in 0..windows.open.len() { if windows.open[at].act_at(own) is .Some(act) { return .Some((at, act)) } }
+    .None
+}
+
+// A turn.
+
+/// Adds a layer for each window that can be seen, from the lowest to the highest, each covering what lies below it, and in the topmost battle that shows it the place
+/// of the map. They are the places of the last layout. 0.5 us a window of facts, 2 us one with 60 regions of the game. Nothing while none is open.
+pub fn DetailWindows.put_layers(windows: DetailWindows, given: Given, mut layers: Vec<ui.route.Layer>) {
+    if !given.is_shown { return }
+    for held in windows.open {
+        if !held.is_seen || held.placed_for is .None { continue }
+        layers.push(held.layer.clone())
+        if held.has_menu() && held.menu.cover is .Some(_) { layers.push(held.menu.clone()) }
+    }
+}
+/// What of the page lies under windows, for whoever asks whether that has changed.
+pub fn DetailWindows.feed_covers(windows: DetailWindows, mut into: draw.marks.Digest) {
+    if !windows.is_shown { return }
+    for held in windows.open {
+        if !held.is_seen || held.placed_for is .None { continue }
+        for layer in [held.layer.cover, held.menu.cover] { if layer is .Some(box) { for side in [box.x0, box.y0, box.x1, box.y1] { into.f32(side) } } }
+    }
+}
+/// Does what the router told, as far as it was meant for a window: raises and moves it, closes it, scrolls, folds, turns to another commander, plays or drags the time of a
+/// battle, writes the name of a design, and hands presses on to the game's window in it. What the app has to do stands in `wishes`: events of
+/// `settings.details` (a window that opens from this one among them), a setting that was changed by a fold, a tab or a column, a career that is put on the
+/// page.
+///
+/// Also what a press or a key does to a window that is still on its way. 0.5 us when nothing was meant for them; a wheel or a drag takes no memory; a changed setting
+/// copies all settings.
+pub fn DetailWindows.hear(mut windows: DetailWindows, told: [ui.route.Told], given: Given, look: app.bars.Look, router: ui.route.Router, now: f64, mut wishes: Vec<app.bars.Wish>) needs { draw.text.Measure, sys.maths.C64 } {
+    let _ = now
+    windows.follow(given)
+    if !given.is_shown { return }
+    windows.watch_waiting(told, given, router)
+    // To which window the keyboard came in this turn.
+    let arrived: Option<draw.marks.Key> = .None
+    let closing: Option<settings.details.DetailId> = .None
+    for one in told {
+        match one {
+            .Pressed { key, button, at, mods } => {
+                if windows.who(key) is .Some(own) {
+                    windows.keep_keys(own.0, router, mut wishes)
+                    if !(button is .Primary) && !windows.open[own.0].battles.is_empty() { windows.step_forward(own.0, given, mut wishes) }
+                }
+                if button is .Primary { windows.press(key, at, mods, given, look, mut wishes) }
+            }
+            .Into { key, what } => if key == given.map { if what is .Pressed { .. } && windows.lent is .Some(id) { raise(id, given, mut wishes) } } else if windows.who(.Some(key)) is .Some(own) && windows.open[own.0].is_game() {
+                windows.game_told(own.0, what, arrived == .Some(key), given, look, mut wishes)
+            }
+            .Clicked { key, by_keys, mods, .. } => if windows.who(.Some(key)) is .Some(own) {
+                if windows.open[own.0].is_game() {
+                    // The pointer's clicks came as they are; these are of the keyboard, a script or a reader.
+                    if windows.open[own.0].games[0].hit_of(own.1) is .Some(hit) { windows.press_game(own.0, hit, .None, mods, given, mut wishes) }
+                } else {
+                    if own.1 is .Close { closing = .Some(windows.open[own.0].id) }
+                    windows.act(own.0, own.1, by_keys, given, mut wishes)
+                }
+            }
+            .Typed { to, what } => if windows.who(.Some(to)) is .Some(own) { windows.type_in_game(own.0, what) }
+            .DragBegan { key, from, .. } => if windows.who(.Some(key)) is .Some(own) { if own.1 is .Title { windows.open[own.0].drag_at = .Some(from) } }
+            .Dragged { key, at } => if windows.who(.Some(key)) is .Some(own) { windows.drag(own.0, own.1, at, look, mut wishes) }
+            .DragEnded { key, .. } => if windows.who(.Some(key)) is .Some(own) {
+                windows.open[own.0].drag_at = .None
+                windows.open[own.0].grab = .None
+            }
+            .Key { to, key, mods, .. } => windows.key(to, key, mods, given, look, mut wishes)
+            .Wheel { layer, by, unit, mods, .. } => if windows.who(layer) is .Some(own) { if windows.open[own.0].battles.is_empty() { windows.wheel_on(own.0, by, unit, look) } else { windows.open[own.0].wheel_battle(by, unit, mods, router, look) } }
+            .Focused { from, to } => {
+                arrived = to
+                windows.follow_game_focus(from, to, mut wishes)
+                if windows.who(to) is .Some(own) { if !windows.open[own.0].is_game() && (router.is_led_by_keys || windows.open[own.0].is_facts()) { windows.open[own.0].reveal(own.1) } }
+                // The router takes the keyboard away with a click on anything else, also in the same window.
+                if to is .None && !router.is_led_by_keys && windows.who(from) is .Some(own) && router.pointer() is .Some(at) {
+                    let id = windows.open[own.0].id
+                    if closing != .Some(id) && windows.window_at(at) == .Some(id) { windows.keep_keys(own.0, router, mut wishes) }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+/// Whatever is pressed in a window, that has the keyboard afterwards, so Escape closes it and the arrows scroll it. Those of the game do that themselves.
+priv fn DetailWindows.keep_keys(windows: DetailWindows, held: u64, router: ui.route.Router, mut wishes: Vec<app.bars.Wish>) {
+    if windows.open[held].is_game() { return }
+    if windows.who(router.focused) is .Some(own) { if own.0 == held { return } }
+    wishes.push(.Focus(.Some(draw.acts.DetailAct.Body.key(windows.open[held].id.number))))
+}
+/// Notes what is pressed while a window is on its way, and when it is let go.
+priv fn DetailWindows.watch_waiting(mut windows: DetailWindows, told: [ui.route.Told], given: Given, router: ui.route.Router) {
+    let waiting: Option<settings.details.DetailId> = if given.app.details().waiting() is .Some(window) { .Some(window.id) } else { .None }
+    if windows.dismissal is .None && waiting is .None { return }
+    let was_pressed = false
+    for one in told {
+        match one {
+            .Pressed { .. } => {
+                was_pressed = true
+                windows.dismissal = if waiting is .Some(id) { .Some(Dismissal { id, is_inner: false }) } else { .None }
+            }
+            .Into { what, .. } => match what {
+                .Pressed { .. } => {
+                    was_pressed = true
+                    windows.dismissal = if waiting is .Some(id) { .Some(Dismissal { id, is_inner: true }) } else { .None }
+                }
+                .Released { .. } => if windows.dismissal is .Some(own) { windows.dismissal = .Some(Dismissal { is_over: true, ..own }) }
+                _ => {}
+            }
+            .Clicked { .. } | .OtherClicked { .. } | .DragEnded { .. } => if windows.dismissal is .Some(own) { windows.dismissal = .Some(Dismissal { is_over: true, ..own }) }
+            _ => {}
+        }
+    }
+    // A press beside everything ends without a word.
+    if !was_pressed && router.clicking is .None && router.dragging is .None && windows.dismissal is .Some(own) { if !own.is_inner { windows.dismissal = .Some(Dismissal { is_over: true, ..own }) } }
+}
+priv fn DetailWindows.end_waiting(mut windows: DetailWindows, given: Given, mut wishes: Vec<app.bars.Wish>) {
+    let .Some(own) = windows.dismissal else { return }
+    if !own.is_over { return }
+    windows.dismissal = .None
+    if given.app.details().waiting() is .Some(window) { if window.id == own.id { wishes.push(wish_of(.Close(own.id))) } }
+}
+priv fn raise(id: settings.details.DetailId, given: Given, mut wishes: Vec<app.bars.Wish>) {
+    if given.app.details().top() is .Some(top) { if top.id != id { wishes.push(wish_of(.Raise(id))) } }
+}
+/// Whatever is pressed in a window, it comes to the front, and popups go.
+fn DetailWindows.step_forward(windows: DetailWindows, held: u64, given: Given, mut wishes: Vec<app.bars.Wish>) {
+    let id = windows.open[held].id
+    for window in given.app.details().windows() { if window.fit is .Popup && window.id != id { wishes.push(wish_of(.Close(window.id))) } }
+    raise(id, given, mut wishes)
+}
+/// The button goes down on something of a window.
+priv fn DetailWindows.press(mut windows: DetailWindows, key: Option<draw.marks.Key>, at: draw.marks.Point, mods: window.input.Mods, given: Given, look: app.bars.Look, mut wishes: Vec<app.bars.Wish>) {
+    let .Some(own) = windows.who(key) else { return }
+    let held = own.0
+    windows.step_forward(held, given, mut wishes)
+    if own.1 is .Title | .Body | .Rail { windows.open[held].is_menu_open = false }
+    if !windows.open[held].battles.is_empty() {
+        let inside = windows.open[held].inside(at, look.scale)
+        if own.1 is .Scrub { windows.open[held].battles[0].scrub(inside.x, look.cx) }
+        if own.1 is .Game { windows.open[held].battles[0].point(.Some(inside), .Some(true), 0.0, mods) }
+    }
+    if !(own.1 is .Rail) { return }
+    let .Some(rail) = windows.open[held].rail(look.cx) else { return }
+    let inside = windows.open[held].inside(at, look.scale)
+    let grab = rail.grab(inside)
+    windows.open[held].grab = .Some(grab)
+    let most = windows.open[held].most()
+    windows.open[held].scroll.jump(grab.offset(inside), most)
+}
+priv fn DetailWindows.drag(mut windows: DetailWindows, held: u64, act: draw.acts.DetailAct, at: draw.marks.Point, look: app.bars.Look, mut wishes: Vec<app.bars.Wish>) {
+    let scale = look.scale
+    if act is .Scrub && !windows.open[held].battles.is_empty() {
+        let inside = windows.open[held].inside(at, scale)
+        windows.open[held].battles[0].scrub(inside.x, look.cx)
+        return
+    }
+    if act is .Rail && windows.open[held].grab is .Some(grab) {
+        let (inside, most) = (windows.open[held].inside(at, scale), windows.open[held].most())
+        windows.open[held].scroll.jump(grab.offset(inside), most)
+        return
+    }
+    let .Some(from) = windows.open[held].drag_at else { return }
+    windows.open[held].drag_at = .Some(at)
+    if at != from { wishes.push(wish_of(.Drag(settings.details.Dragged { id: windows.open[held].id, dx: at.x - from.x, dy: at.y - from.y }))) }
+}
+/// Something was clicked, or chosen by keys.
+priv fn DetailWindows.act(mut windows: DetailWindows, held: u64, act: draw.acts.DetailAct, by_keys: bool, given: Given, mut wishes: Vec<app.bars.Wish>) {
+    let _ = by_keys
+    let id = windows.open[held].id
+    if !(act is .Gear) { windows.open[held].is_menu_open = false }
+    if !windows.open[held].battles.is_empty() && !(act is .Close) {
+        if act is .Retry { windows.open[held].is_retried = true }
+        // A click beside its controls leaves an open menu alone.
+        if act is .ShowDetails | .ShowMap | .Panel | .Play | .Retry | .Fold(_) | .Choice { .. } | .Overflow(_) | .More { .. } { if windows.open[held].battles[0].press(act) { keep_battle(windows.open[held].battles[0], act, given, mut wishes) } }
+        raise(id, given, mut wishes)
+        return
+    }
+    match act {
+        .Close => {
+            wishes.push(wish_of(.Close(id)))
+            return
+        }
+        .Row(row) => {
+            let link: Option<Link> = if windows.open[held].told.is_empty() { .None } else { windows.open[held].told[0].link(row.to_u64()) }
+            if link is .Some(own) && given.app.details().window(id) is .Some(window) {
+                // As in `open`: a second click must not close what the first one opens.
+                windows.dismissal = .None
+                open_link(own, window, draw.marks.Key.of(("detail row", row.to_u64())), given.app, mut wishes)
+                return
+            }
+            wishes.push(.Focus(.Some(act.key(id.number))))
+        }
+        .Retry => windows.open[held].is_retried = true
+        .Gear => windows.open[held].is_menu_open = !windows.open[held].is_menu_open
+        .OneColumn => choose_columns(.One, given, mut wishes)
+        .TwoColumns => choose_columns(.Two, given, mut wishes)
+        .Unfold(part) => if windows.open[held].shut.find_index({ own => own == part }) is .Some(at) { let _ = try windows.open[held].shut.remove(at) } else { windows.open[held].shut.push(part) }
+        .Previous => windows.step_commander(held, -1)
+        .Next => windows.step_commander(held, 1)
+        .Pin => windows.pin(held, given, mut wishes)
+        _ => {}
+    }
+    raise(id, given, mut wishes)
+}
+/// Writes into the settings how a battle's window was left.
+priv fn keep_battle(b: BattleHeld, act: draw.acts.DetailAct, given: Given, mut wishes: Vec<app.bars.Wish>) {
+    let own: view settings.choices.Settings = given.app.settings().value()
+    let next: settings.choices.Settings = own.to_owned()
+    next.windows.battle = b.saved(act, own.windows.battle)
+    if next.windows.battle != own.windows.battle { wishes.push(wish_app(.Settings(move next))) }
+}
+priv fn choose_columns(columns: settings.choices.DossierColumns, given: Given, mut wishes: Vec<app.bars.Wish>) {
+    let own: view settings.choices.Settings = given.app.settings().value()
+    if own.windows.dossier_columns == columns { return }
+    let next: settings.choices.Settings = own.to_owned()
+    next.windows.dossier_columns = columns
+    wishes.push(wish_app(.Settings(move next)))
+}
+priv fn DetailWindows.step_commander(mut windows: DetailWindows, held: u64, by: i64) {
+    if windows.open[held].career.dossier.is_empty() { return }
+    let next: Option<str> = if windows.open[held].career.dossier[0].adjacent(by) is .Some(own) { .Some("$own") } else { .None }
+    if next is .Some(subject) { windows.open[held].turn_to(subject) }
+}
+priv fn DetailWindows.pin(mut windows: DetailWindows, held: u64, given: Given, mut wishes: Vec<app.bars.Wish>) {
+    let .Some(window) = given.app.details().window(windows.open[held].id) else { return }
+    match plan_pin(windows.open[held].subject, window, given.app) {
+        .Err(why) => {
+            windows.announcement = .Some(why.clone())
+            wishes.push(wish_notice("detail", why))
+        }
+        .Ok(plan) => windows.pins.push(Pinning { on: begin_pin(given.app, mut wishes), plan })
+    }
+}
+fn DetailWindows.key(mut windows: DetailWindows, to: Option<draw.marks.Key>, key: window.input.Key, mods: window.input.Mods, given: Given, look: app.bars.Look, mut wishes: Vec<app.bars.Wish>) {
+    if key is .Escape && given.app.details().waiting() is .Some(waiting) {
+        wishes.push(wish_of(.Close(waiting.id)))
+        return
+    }
+    let .Some(own) = windows.who(to) else { return }
+    let held = own.0
+    let id = windows.open[held].id
+    if windows.open[held].is_game() {
+        // A name that is being written takes every key.
+        if windows.open[held].games[0].state.name_key(key, mods) {
+            if !windows.open[held].games[0].state.is_typing() { wishes.push(.Focus(.Some(draw.acts.DetailAct.Body.key(id.number)))) }
+            return
+        }
+        if key is .Escape && windows.open[held].games[0].back() { return }
+    }
+    if key is .Escape {
+        if windows.open[held].is_menu_open { windows.open[held].is_menu_open = false } else { wishes.push(wish_of(.Escape)) }
+        return
+    }
+    if mods.ctrl {
+        let by: Option<(f32, f32)> = match key {
+            .Left => .Some((-settings.details.NUDGE, 0.0))
+            .Right => .Some((settings.details.NUDGE, 0.0))
+            .Up => .Some((0.0, -settings.details.NUDGE))
+            .Down => .Some((0.0, settings.details.NUDGE))
+            _ => .None
+        }
+        if by is .Some(way) { wishes.push(wish_of(.Drag(settings.details.Dragged { id, dx: way.0, dy: way.1 }))) }
+        if key is .Home { wishes.push(wish_of(.Home(id))) }
+        if by is .Some(_) || key is .Home { return }
+    }
+    if windows.open[held].is_game() {
+        // The router presses what has the keyboard, so Enter and Space need no word here.
+        let on = windows.open[held].games[0].hit_of(own.1)
+        windows.open[held].games[0].list_key(on, key)
+        return
+    }
+    if !windows.open[held].battles.is_empty() {
+        let is_play = if app.menus.chord_of(key, mods) is .Some(chord) { given.app.keymap().chords(.Play).find_index({ one => one == chord }) is .Some(_) } else { false }
+        windows.open[held].key_battle(own.1, key, mods, is_play)
+        return
+    }
+    let is_facts = windows.open[held].is_facts()
+    if is_facts && key is .Down | .Up { return windows.step_row(held, own.1, key is .Down, mut wishes) }
+    let c = look.cx.styles.chrome
+    let (line, room, most) = (if is_facts { c.detail_row_height } else { c.dossier_scroll_step }, windows.open[held].room, windows.open[held].most())
+    // So much of a page stays in sight.
+    let page = room - (if is_facts { line * 2.0 } else { line })
+    match key {
+        .Down => windows.open[held].scroll.move_by(line, most)
+        .Up => windows.open[held].scroll.move_by(-line, most)
+        .PageDown => windows.open[held].scroll.move_by(page, most)
+        .PageUp => windows.open[held].scroll.move_by(-page, most)
+        .Home => windows.open[held].scroll.jump(0.0, most)
+        .End => windows.open[held].scroll.jump(most, most)
+        _ => {}
+    }
+}
+/// The keyboard goes to the next line of a window of facts, or to the one before; at first to the first or the last one.
+priv fn DetailWindows.step_row(mut windows: DetailWindows, held: u64, on: draw.acts.DetailAct, is_down: bool, mut wishes: Vec<app.bars.Wish>) {
+    if windows.open[held].told.is_empty() || windows.open[held].told[0].facts.rows.is_empty() { return }
+    let last = windows.open[held].told[0].facts.rows.len().to_u32() - 1
+    let next: u32 = if on is .Row(at) { if is_down { std.num.min(at + 1, last) } else { at.saturating_sub(1) } } else if is_down { 0 } else { last }
+    wishes.push(.Focus(.Some(draw.acts.DetailAct.Row(next).key(windows.open[held].id.number))))
+    windows.open[held].reveal(.Row(next))
+}
+/// What a touchpad says is followed; a notch of a wheel glides.
+priv fn DetailWindows.wheel_on(mut windows: DetailWindows, held: u64, by: draw.marks.Point, unit: window.input.WheelUnit, look: app.bars.Look) {
+    let c = look.cx.styles.chrome
+    let most = windows.open[held].most()
+    match unit {
+        .Points => windows.open[held].scroll.move_by(-by.y * look.scale, most)
+        .Lines => windows.open[held].scroll.glide_by(-by.y * (if windows.open[held].is_facts() { c.detail_row_height } else { c.dossier_scroll_step }), most)
+    }
+}
+
+/// Asks the campaign for what the open windows show, each at its own hour of the line, a place in `Campaign.lines`. True: the recorder wrote the file anew, so the
+/// campaign has to be started again (`Campaign.start_again`); the windows keep what they show meanwhile.
+///
+/// One comparison for each window while its hour lies in the hours that its answer holds for. A new hour costs, with the columns held: a commander
+/// 0.1 ms, a faction 0.2 ms. A battle is asked when it opens and never again, since everything it says at any hour of its own time comes out of
+/// that answer.
+pub fn DetailWindows.read(mut windows: DetailWindows, given: Given, campaign: campaign.open.Campaign, line: u64, other: Option<settings.campaigns.Role>) -> bool needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, value.missing.Met } {
+    windows.follow(given)
+    let is_rewritten = false
+    for held in mut windows.open {
+        if held.shown.other != other { continue }
+        if held.battles.is_empty() { if held.read(campaign, line) { is_rewritten = true } } else if held.read_battle(campaign, line) { is_rewritten = true }
+    }
+    is_rewritten
+}
+/// Takes over which windows are open, moves on what glides, plays and fades, and lays out what is another. `countries` is asked when a window names one
+/// for the first time or `Given.countries` is another number:
+///
+///     windows.show(given, look, router, now, dt, mut wishes) { other, hour, whom => match whom {
+///         .Slot(slot) => named(countries.holder(slot, hour)),              // `named` looks the tag up: `countries.by_tag(tag, hour)`
+///         .Tag(tag) => named(.Some(tag)),
+///     } }
+///
+/// Its wishes are that a window is seen now, that it takes too long, that one was replaced, that it needs another size, and which hour and which room the app's windows have. 1 us for each window that rests, 3 us
+/// for a battle that plays between two of its hours. Laid out anew: facts with 40 lines 0.1 ms, a commander 0.15 ms, the pane of a battle 0.2 ms.
+pub fn DetailWindows.show(mut windows: DetailWindows, given: Given, look: app.bars.Look, router: ui.route.Router, now: f64, dt: f32, mut wishes: Vec<app.bars.Wish>, countries: (Option<settings.campaigns.Role>, i32, Whom) -> Option<CountryNamed>) needs { draw.text.Measure, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    windows.follow(given)
+    windows.scale = look.scale
+    windows.within = given.room
+    windows.is_shown = given.is_shown
+    windows.is_reduced = look.is_reduced
+    windows.fade_out(look, now)
+    windows.is_opening = given.app.details().waiting() is .Some(_)
+    windows.finish_saving(given.app.settings().value().windows.designs)
+    for own in std.mem.replace(mut windows.unsaid, []) { skip(GAME_WINDOWS, own, .None) }
+    tell_windows(given, mut wishes)
+    windows.finish_pins(given, mut wishes)
+    windows.end_waiting(given, mut wishes)
+    windows.map_stand = given.map_stand
+    let lent = windows.lends(given)
+    windows.lent = lent
+    windows.is_gliding = false
+    windows.pulse_at = .None
+    // By their places: see `find`.
+    for at in 0..windows.open.len() {
+        let .Some(window) = given.app.details().window(windows.open[at].id) else { continue }
+        windows.open[at].is_seen = window.seen
+        if windows.open[at].is_game() {
+            windows.open[at].follow_game(window, given, mut wishes)
+            continue
+        }
+        let (other, hour) = (window.shown.other, windows.open[at].hour)
+        if windows.open[at].battles.is_empty() { windows.open[at].show_lines(window, given, look, dt, mut wishes, { whom => countries(other, hour, whom) }) } else {
+            let next = windows.open[at].show_battle(window, given, look, router, lent, now, dt, mut wishes, { at_hour, whom => countries(other, at_hour, whom) })
+            if next is .Some(_) { windows.pulse_at = next }
+        }
+        if given.is_shown && windows.open[at].scroll.is_moving() { windows.is_gliding = true }
+    }
+    if given.is_shown { windows.see(given, router, now, mut wishes) }
+}
+/// The window of a battle in this turn. `lent`: the window that has the map. Answers when the dots of its loading line move next.
+priv fn Held.show_battle(mut h: Held, window: settings.details.Window, given: Given, look: app.bars.Look, router: ui.route.Router, lent: Option<settings.details.DetailId>, now: f64, dt: f32, mut wishes: Vec<app.bars.Wish>, countries: (i32, Whom) -> Option<CountryNamed>) -> Option<f64> needs { draw.text.Measure, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    // Somewhere else its time stands still, as in the Rust app.
+    if !given.is_shown { return .None }
+    let has_map = lent == .Some(h.id)
+    let note: MapNote = if h.shown.other is .Some(_) { .Compared } else { map_note_of(h.battles[0], has_map, lent is .Some(_), given.map_stand) }
+    let wanted = h.follow_battle(window, given, look, note, dt, now, { hour, slot => countries(hour, .Slot(slot)) })
+    if wanted is .Some(rect) { wishes.push(wish_of(.Resize(settings.details.Resized { id: h.id, rect }))) }
+    if h.battles[0].closes { wishes.push(wish_of(.Close(h.id))) }
+    let is_settled = h.battles[0].is_settled
+    h.battles[0].coming.step(is_settled, now, look.is_reduced, look.cx)
+    h.sheet.set_opacity(h.battles[0].coming.shade)
+    let _ = h.scroll.tick(dt, h.most(), look.is_reduced, draw.style.scroll_eps(look.scale), look.cx.tokens)
+    h.point_at_game(router, look.scale)
+    h.battles[0].fill_ask(h.id, look.scale)
+    h.place_battle(given.room, if has_map && h.battles[0].is_map_shown() { .Some(given.map) } else { .None }, look)
+    if h.battles[0].is_busy() && window.seen && !look.is_reduced { .Some(now + next_pulse(now, look.cx).to_f64()) } else { .None }
+}
+/// A window of facts or a commander's in this turn.
+priv fn Held.show_lines(mut h: Held, window: settings.details.Window, given: Given, look: app.bars.Look, dt: f32, mut wishes: Vec<app.bars.Wish>, countries: (Whom) -> Option<CountryNamed>) needs { draw.text.Measure, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    if h.resized(window, given.app.settings().value().windows.dossier_columns) is .Some(rect) { wishes.push(wish_of(.Resize(settings.details.Resized { id: h.id, rect }))) }
+    let refused: Option<str> = .None
+    if h.kind is .Dossier { if plan_pin(h.subject, window, given.app) is .Err(why) { refused = .Some(why) } }
+    h.lay_out(window, look, given.countries, refused, { tag => if countries(.Tag(tag.clone())) is .Some(own) { .Some(own.name) } else { .None } })
+    let _ = h.scroll.tick(dt, h.most(), look.is_reduced || !given.is_shown, draw.style.scroll_eps(look.scale), look.cx.tokens)
+    if h.is_laid() { h.place(given.room, look) }
+}
+/// Which of them can be seen now, and which have been waited for long enough.
+fn DetailWindows.see(mut windows: DetailWindows, given: Given, router: ui.route.Router, now: f64, mut wishes: Vec<app.bars.Wish>) {
+    let front: Option<settings.details.DetailId> = .None
+    let has_come = windows.has_come
+    // A battle stops the campaign's clock, which goes on afterwards only if it ran.
+    let is_playing = if given.app.sample() is .Some(sample) { sample.playing } else { false }
+    let is_pressing = router.clicking is .Some(_) || router.dragging is .Some(_)
+    for held in windows.open { if held.is_game() && held.games[0].is_held { is_pressing = true } }
+    for held in mut windows.open {
+        let .Some(window) = given.app.details().window(held.id) else { continue }
+        // A window of the game comes in the place of an older one, but not under a hand that holds something of that.
+        let older: Vec<settings.details.DetailId> = if held.is_game() && !window.seen { older_of_kind(given.app.details(), window) } else { [] }
+        let is_ready = held.is_ready() && !(is_pressing && !older.is_empty())
+        if window.seen || is_ready { front = .Some(held.id) }
+        if window.seen { continue }
+        if is_ready {
+            wishes.push(wish_of(.Seen { id: held.id, playing: is_playing }))
+            for id in older { wishes.push(wish_of(.Close(id))) }
+            has_come = true
+        } else if !window.late {
+            let due = held.due ?? (now + settings.details.PATIENCE)
+            held.due = .Some(due)
+            if now >= due { wishes.push(wish_of(.Late(held.id))) }
+        }
+    }
+    // What has come gets the keyboard, but not out of a hand that holds something.
+    if has_come && !is_pressing {
+        if front is .Some(id) { wishes.push(.Focus(.Some(draw.acts.DetailAct.Body.key(id.number)))) }
+        has_come = false
+    }
+    windows.has_come = has_come
+}
+priv fn DetailWindows.finish_pins(mut windows: DetailWindows, given: Given, mut wishes: Vec<app.bars.Wish>) {
+    if windows.pins.is_empty() { return }
+    let pins = std.mem.replace(mut windows.pins, [])
+    for pin in pins { if finish_pin(pin.on, pin.plan, given.app, mut wishes) { windows.announcement = .Some(PINNED) } }
+}
+/// Builds the sheets that look different now. A hover or a ring builds the part of its line, and scrolling the lines in sight, since letters stand on whole pixels; a window that only moves
+/// or fades builds nothing. 1 us a window when nothing changed, 5 us for a hover, 60 us for a battle at another hour, 0.2 ms for one that has just opened.
+pub fn DetailWindows.build(mut windows: DetailWindows, given: Given, look: app.bars.Look, router: ui.route.Router) needs { draw.text.Measure, draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    windows.build_for(.None, given, look, router)
+}
+pub fn DetailWindows.build_for(mut windows: DetailWindows, other: Option<settings.campaigns.Role>, given: Given, look: app.bars.Look, router: ui.route.Router) needs { draw.text.Measure, draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    if !given.is_shown { return }
+    for held in mut windows.open {
+        if held.shown.other != other { continue }
+        // A wish of this turn may have shown it or replaced it. The old panel must leave the picture and the keyboard together.
+        let .Some(window) = given.app.details().window(held.id) else {
+            held.is_seen = false
+            continue
+        }
+        held.is_seen = window.seen
+        if held.is_game() { held.build_game(window, given, look, router) } else if held.is_seen { held.draw(look, router) }
+    }
+}
+/// Hands the sheets that changed to the card, and takes those of closed windows off it. One that the card refuses keeps its last picture and is named in the answer, in words for
+/// a notice. Next to nothing when nothing changed.
+pub fn DetailWindows.send(mut windows: DetailWindows, mut store: draw.card.Store, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, text: glyph.Text) -> Vec<str> needs { wgpu.Gpu, std.tasks.Tasks, sys.maths.C, sys.maths.C64 } fails { wgpu.CardFault } {
+    let refused: Vec<str> = []
+    for id in windows.gone { store.remove(id) }
+    windows.gone.clear()
+    let clip = scaled(windows.within, windows.scale)
+    for held in mut windows.open {
+        if !held.is_seen || !held.is_laid() { continue }
+        let below: f32 = if held.battles.is_empty() { 0.0 } else { held.battles[0].coming.below }
+        let place = draw.card.Placement { rect: held.rect.moved(0.0, below), clip: .Some(clip) }
+        if held.sheet_id is .None {
+            let added = try store.add(place)
+            if added is .Err(why) { refused.push("A detail window couldn’t be drawn: ${why.why}") }
+            if added is .Ok(id) { held.sheet_id = .Some(id) }
+        }
+        let .Some(id) = held.sheet_id else { continue }
+        store.place(id, place)
+        if !held.battles.is_empty() { held.battles[0].send_sea(mut store, card, mut ring, mut frame)? }
+        store.update(card, mut ring, mut frame, id, mut held.sheet, text) catch { draw.card.Refused { why } => refused.push("A detail window couldn’t be drawn: $why"), _ => ? }
+    }
+    // What fades out stays where it was placed last.
+    for own in mut windows.going { store.update(card, mut ring, mut frame, own.id, mut own.sheet, text) catch { draw.card.Refused { why } => refused.push("A detail window couldn’t be drawn: $why"), _ => ? } }
+    refused
+}
+priv fn scaled(rect: draw.marks.Rect, by: f32) -> draw.marks.Rect { draw.marks.Rect.of(rect.x0 * by, rect.y0 * by, rect.x1 * by, rect.y1 * by) }
+/// Adds the windows to the steps of the picture, from the lowest to the highest: the sheet of each, what others draw in it, and what lies above that. The panes get the numbers
+/// from `first` on, as many as there are; `news` takes those that look different from the last picture. Their glass shows the ground and nothing of the page or the map below, as in
+/// the Rust app. 0.1 us a window, into lists that are kept.
+pub fn DetailWindows.steps(mut windows: DetailWindows, first: u32, mut steps: Vec<draw.card.Step>, mut news: Vec<draw.card.News>) {
+    windows.first = first
+    windows.panes.clear()
+    if !windows.is_shown { return }
+    let clip = scaled(windows.within, windows.scale)
+    for held in mut windows.open {
+        if !held.is_seen { continue }
+        let .Some(id) = held.sheet_id else { continue }
+        let rect = held.rect.clipped(.Some(clip))
+        if rect.is_empty() { continue }
+        if held.is_game() && held.game_pane() is .Some(own) {
+            // Of the game's window no more is seen than the app's window has room for.
+            if pane_at(.Game(held.id), own, held.games[0].spread.scale, rect) is .Some(pane) {
+                let number = first + windows.panes.len().to_u32()
+                steps.push(.Other { number, area: pane.area })
+                if held.games[0].has_news { news.push(draw.card.News { number, area: pane.area }) }
+                windows.panes.push(pane)
+            }
+        }
+        steps.push(.Sheet { id, cut: draw.Area.touched(rect), behind: .Ground })
+        if held.is_game() {
+            if held.tip_pane() is .Some(own) { if pane_at(.Tip(held.id), own, held.games[0].spread.scale, clip) is .Some(pane) {
+                let number = first + windows.panes.len().to_u32()
+                steps.push(.Other { number, area: pane.area })
+                if held.games[0].has_news { news.push(draw.card.News { number, area: pane.area }) }
+                windows.panes.push(pane)
+            } }
+            held.games[0].has_news = false
+        }
+        if held.battles.is_empty() { continue }
+        let .Some(arranged) = held.battles[0].arranged else { continue }
+        if held.battles[0].shows_game() {
+            let number = first + windows.panes.len().to_u32()
+            if pane_at(.Battle(held.id), arranged.game.moved(held.rect.x0, held.rect.y0), arranged.scale, clip) is .Some(own) {
+                steps.push(.Other { number, area: own.area })
+                if held.battles[0].has_news { news.push(draw.card.News { number, area: own.area }) }
+                windows.panes.push(own)
+            }
+        }
+        held.battles[0].has_news = false
+        if windows.lent == .Some(held.id) && held.battles[0].is_map_shown() && arranged.pane is .Some(pane) {
+            let number = first + windows.panes.len().to_u32()
+            if pane_at(.Map(held.id), pane.moved(held.rect.x0, held.rect.y0), 1.0, clip) is .Some(own) {
+                steps.push(.Other { number, area: own.area })
+                windows.panes.push(own)
+            }
+        }
+    }
+    for own in windows.going {
+        let rect = own.rect.clipped(.Some(clip))
+        if rect.is_empty() { continue }
+        steps.push(.Sheet { id: own.id, cut: draw.Area.touched(rect), behind: .Ground })
+    }
+}
+/// As much of it as is seen; nothing when that is none.
+priv fn pane_at(pane: Pane, rect: draw.marks.Rect, scale: f32, clip: draw.marks.Rect) -> Option<PaneAt> {
+    let seen = rect.clipped(.Some(clip))
+    if seen.is_empty() { .None } else { .Some(PaneAt { pane, area: draw.Area.touched(seen), origin: [rect.x0.round().to_i32(), rect.y0.round().to_i32()], scale }) }
+}
+/// What stands behind a number that `steps` gave out; nothing for the numbers of others. A look into a list.
+pub fn DetailWindows.pane(windows: DetailWindows, number: u32) -> Option<PaneAt> {
+    if number < windows.first { return .None }
+    let at = (number - windows.first).to_u64()
+    if at < windows.panes.len() { .Some(windows.panes[at]) } else { .None }
+}
+/// Draws a window of the game or its tooltip. False: the number belongs to a map, to the game's window of a battle or to somebody else, who draws it.
+///
+///     picture.draw(card, mut ring, mut frame, mut store, drawing, steps, news) { number, card, mut ring, mut frame =>
+///         if !windows.paint(number, card, mut frame) { others.paint(number, windows.pane(number), card, mut ring, mut frame)? }
+///     }?
+///
+/// Some calls to the card for each of its sprites' pages, no layout and no memory.
+pub fn DetailWindows.paint(windows: DetailWindows, number: u32, card: wgpu.Card, mut frame: draw.Frame) -> bool needs { wgpu.Gpu } {
+    let .Some(at) = windows.pane(number) else { return false }
+    if !(at.pane is .Game(_) | .Tip(_)) { return false }
+    windows.paint_game(at, card, mut frame)
+    true
+}
+/// Says them, a group for each window that can be seen, with the controls of the game's window in it. One whose stamp is that of before is skipped. Only while a reader or a script
+/// listens. `whole`: all that the bars leave, also where the windows stay inside the page's gaps (`Given.room`).
+pub fn DetailWindows.say(mut windows: DetailWindows, mut spoken: ui.spoken.Page, given: Given, whole: draw.marks.Rect, router: ui.route.Router) {
+    let _ = router
+    if !given.is_shown || !windows.open.any({ held => held.is_seen && held.is_laid() }) { return }
+    spoken.begin_region(draw.marks.Key.of("details region"), REGION, whole)
+    for held in windows.open { if held.is_seen && held.is_laid() { held.say(mut spoken, windows.scale) } }
+    spoken.end_region()
+}
+/// What a reader calls the part of the window that holds them all, to jump there.
+const REGION: str = "Details"
+/// In how many seconds they look different by themselves: at once while something fades, glides or plays, later when a tooltip comes, the dots of a loading line move or a wait is
+/// over.
+pub fn DetailWindows.next_turn(windows: DetailWindows, now: f64) -> Option<f32> {
+    if !windows.is_shown { return .None }
+    if windows.is_gliding || !windows.going.is_empty() || !windows.pins.is_empty() || windows.has_come { return .Some(0.0) }
+    let next: Option<f32> = if windows.pulse_at is .Some(at) { .Some((at - now).max(0.0).to_f32()) } else { .None }
+    if windows.has_games() && windows.has_wishes() { return .Some(0.0) }
+    for held in windows.open {
+        if held.is_game() && held.is_seen && held.games[0].pointing.next_change(nanoseconds(now)) is .Some(own) {
+            let left = own.to_f32() / 1_000_000_000.0f32
+            next = .Some(left.min(next ?? left))
+        }
+        if held.is_resizing { return .Some(0.0) }
+        if held.battles.is_empty() { continue }
+        if held.battles[0].is_playing() || held.battles[0].is_moving() || held.battles[0].closes { return .Some(0.0) }
+        if held.battles[0].next_turn is .Some(own) { next = .Some(own.min(next ?? own)) }
+    }
+    for held in windows.open {
+        if held.is_seen || held.due is .None { continue }
+        let left = ((held.due ?? now) - now).max(0.0).to_f32()
+        next = .Some(left.min(next ?? left))
+    }
+    next
+}
+/// The card lost what it held: every sheet goes there again, and the host of the game's windows is made anew by the next job.
+pub fn DetailWindows.lose_card(mut windows: DetailWindows) needs { wgpu.Gpu } {
+    windows.gone.clear()
+    windows.going.clear()
+    windows.free_art.clear()
+    windows.close_stage()
+    for held in mut windows.open {
+        held.sheet_id = .None
+        held.sheet.resend()
+        // The still is asked for again, under other numbers.
+        if !held.battles.is_empty() { held.battles[0].sea = SeaHeld { revision: held.battles[0].sea.revision + 1 } }
+    }
+}
+/// The game's files were read again, or other ones were chosen: everything that came from them is asked for once more. A new state of the recording needs no word, `read` sees it.
+pub fn DetailWindows.begin_anew(mut windows: DetailWindows) {
+    for held in mut windows.open { held.begin_anew() }
+    // The next `fill_games` closes the host, for that needs the card.
+    windows.drops_stage = true
+    windows.hover_for = .None
+}
+
+/// A keeper has supplied this history's names or content. Other histories keep their panels and in-flight reads.
+pub fn DetailWindows.renew_for(mut windows: DetailWindows, other: Option<settings.campaigns.Role>) {
+    for held in mut windows.open {
+        if held.shown.other != other { continue }
+        held.begin_anew()
+        if held.is_game() { held.games[0].begin_anew() }
+    }
+    for at in 0..windows.stages.len() { if windows.stages[at].shown.other == other { windows.stages[at].is_stale = true } }
+    if other is .None { windows.hover_for = .None }
+}
+/// More names of this history are told now, and nothing else has come: what was made of names in the turn is made once more. The windows that are drawn out of the game's files have read theirs whole.
+pub fn DetailWindows.name_anew(mut windows: DetailWindows, other: Option<settings.campaigns.Role>) {
+    for held in mut windows.open {
+        if held.shown.other != other || !held.is_asked_in_turn() { continue }
+        held.board = []
+        held.read_for = .None
+    }
+    if other is .None { windows.hover_for = .None }
+}
+fn Held.begin_anew(mut held: Held) {
+    held.board = []
+    held.world = views.shared.World.nobody()
+    held.tables = facts.kit.Tables.none()
+    held.read_for = .None
+    if !held.battles.is_empty() { held.battles[0].begin_anew() }
+    held.walk = []
+    held.battle_asked = []
+    held.ticket = 0
+    held.sent_for = .None
+    held.waits = true
+}
+
+// Opening.
+
+/// Opens what a row of a widget, a card of the map or a script names (`widget.family.Open`). An open window of the same thing at the same hour comes to the front instead, a division
+/// that is open already too, and a dossier that this widget opened before turns to the other commander.
+///
+///     for intent in intents { if intent is .OpenDetail(open) { windows.open(open, OpenedFrom { placement: .Some(id), at: .Some(place) }, given, mut wishes) } }
+///
+/// Where it stands and its hour follow from `Kind` and from the time of the widget. A name that no window has becomes a notice. When something is pressed.
+pub fn DetailWindows.open(mut windows: DetailWindows, open: widget.family.Open, from: OpenedFrom, given: Given, mut wishes: Vec<app.bars.Wish>) {
+    // What this press does counts, and not that something was on its way when it began.
+    windows.dismissal = .None
+    // What couldn't be read for the game's windows before is tried once more.
+    for i in 0..windows.stages.len() { windows.stages[i].lost = .None }
+    if open_window(open, from, given.app, mut wishes) is .Turned { id, subject } { if windows.find(id) is .Some(held) { windows.open[held].turn_to(subject) } }
+}
+
+// Work beside the frames: jobs.blood has the whole way.
+
+/// The next piece of work that nobody has taken yet; ask until there is none. What a window no longer shows is not asked for, and a second hour waits until the first came,
+/// so a drag asks only for where it is. 0.1 us when there is nothing.
+pub fn DetailWindows.next_job(mut windows: DetailWindows, other: Option<settings.campaigns.Role>) -> Option<Job> needs { wgpu.Gpu } {
+    if windows.next_stage_job(other) is .Some(job) { return .Some(job) }
+    for at in 0..windows.open.len() {
+        if windows.open[at].shown.other != other { continue }
+        if windows.open[at].next_job(mut windows.tickets) is .Some(job) { return .Some(job) }
+    }
+    .None
+}
+pub fn DetailWindows.wants(windows: DetailWindows, ticket: u64) -> bool {
+    ticket != 0 && (windows.stage_waiting(ticket) is .Some(_) || windows.waits_for(ticket) is .Some(_))
+}
+/// Takes in what came of it, between two pictures. What nobody waits for any more is thrown away. A stretch of a battle's hours 20 us; pictures for the game's windows as long as
+/// it takes to move them.
+pub fn DetailWindows.take(mut windows: DetailWindows, move done: Done, mut card: wgpu.Card) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let Done { question, told, hours, battle, goes_on, game } = move done
+    let ticket = question.ticket
+    if windows.stage_waiting(ticket) is .Some(i) && windows.stages[i].shown == question.shown && question.hour == 0 {
+        windows.stages[i].ticket = 0
+        let fault: Option<wgpu.CardFault> = .None
+        for piece in move game {
+            let taken = try app.details.games.take_in(mut windows.stages[i].ready, move piece, mut card, mut windows.unsaid)
+            match move taken { .Ok(lost) => if lost is .Some(_) && !windows.stages[i].is_ready() { windows.stages[i].lost = lost }, .Err(own) => { fault = .Some(own) } }
+        }
+        if move fault is .Some(own) { fail own }
+        return
+    }
+    if windows.waits_for(ticket) is .Some(at) && windows.open[at].accepts(question) {
+        if windows.open[at].is_game() {
+            windows.open[at].ticket = 0
+            for piece in move game { windows.open[at].take_game(move piece) }
+            return
+        }
+        for own in move battle { windows.open[at].take_battle(move own, goes_on) }
+        if windows.open[at].battles.is_empty() { windows.open[at].take(move told) } else { for piece in move hours { windows.open[at].take_hours(move piece) } }
+    }
+    for one in move game { one.discard() }
+}
+/// Whether something is asked for that `next_job` hands out, so that the next turn comes at once.
+priv fn DetailWindows.has_wishes(windows: DetailWindows) -> bool {
+    for held in windows.open {
+        if !held.is_game() { continue }
+        let .Some(i) = windows.stage_of(held.shown) else { return windows.is_shown }
+        if windows.stages[i].has_wishes() { return windows.is_shown }
+        if held.ticket == 0 && !held.games[0].at_target() { return true }
+    }
+    false
+}
+
+// The game's windows of battles, the map and the sea in them: battles.blood says what each is.
+
+/// How many of the game's windows of battles are to be shown now. Behind `show`.
+pub fn DetailWindows.battle_count(windows: DetailWindows) -> u64 {
+    let count: u64 = 0
+    for held in windows.open { if has_ask(held) { count += 1 } }
+    if windows.is_shown { count } else { 0 }
+}
+/// Its row names the battle and the hour that it began in. None: more is known by now, only a result tells of it, or it is of a campaign whose map isn't there.
+fn Held.opening(h: Held) -> Option<BattleOpening> {
+    if !(h.kind is .LandBattle) || h.shown.other is .Some(_) || h.battles.is_empty() || !h.battles[0].told.is_empty() || h.battles[0].map_note == .Compared { return .None }
+    let named = battle_subject(h.subject)?
+    let key = game.model.battle_link.LandBattleKey.parse(named.0)?
+    if key.result_only_hour is .Some(_) { return .None }
+    .Some(BattleOpening { window: h.id, combat: key.combat, first: key.start_hour })
+}
+priv fn has_ask(held: Held) -> bool { !held.battles.is_empty() && !held.battles[0].asks.is_empty() }
+/// The windows of battles on land that wait for the battle's link. Behind `show`.
+pub fn DetailWindows.battles_opening(windows: DetailWindows) -> Vec<BattleOpening> {
+    if !windows.is_shown { return [] }
+    let out: Vec<BattleOpening> = []
+    for held in windows.open { if held.opening() is .Some(own) { out.push(own) } }
+    out
+}
+/// The window with the question of this number.
+priv fn DetailWindows.asking(windows: DetailWindows, at: u64) -> u64 {
+    let count: u64 = 0
+    for place in 0..windows.open.len() {
+        if !has_ask(windows.open[place]) { continue }
+        if count == at { return place }
+        count += 1
+    }
+    assert false
+    0
+}
+/// What one of them is to show. Lent: it is filled in `show`, so asking costs nothing.
+pub fn DetailWindows.battle_ask(windows: DetailWindows, at: u64) -> view BattleAsk from { windows } {
+    let held = windows.asking(at)
+    windows.open[held].battle_asked()
+}
+/// What became of it, `at` as in `battle_ask`. Each ask is answered once a turn, or the window keeps the picture it had. 0.2 us.
+pub fn DetailWindows.battle_answered(mut windows: DetailWindows, at: u64, move answer: BattleAnswer) {
+    let held = windows.asking(at)
+    let hour = windows.open[held].battles[0].asks[0].hour
+    windows.open[held].battles[0].answered(hour, move answer)
+}
+/// Why this window can't show the map now. `has_map`: it is the one that has it, `is_lent`: some window has.
+priv fn map_note_of(b: BattleHeld, has_map: bool, is_lent: bool, stand: MapStand) -> MapNote {
+    let is_placed = if b.selection() is .Some(own) { own.link.province is .Some(_) } else { true }
+    if !is_placed { return .Unplaced }
+    if is_lent && !has_map { return .Elsewhere }
+    match stand { .Here => .Free, .PoppedOut => .PoppedOut, .Loading => .Loading }
+}
+/// The topmost window whose pane is to show the map, wherever that is now.
+priv fn DetailWindows.lends(windows: DetailWindows, given: Given) -> Option<settings.details.DetailId> {
+    for back in 0..windows.open.len() {
+        let held: view Held = windows.open[windows.open.len() - 1 - back]
+        if held.battles.is_empty() || held.shown.other is .Some(_) { continue }
+        let b: view BattleHeld = held.battles[0]
+        if !b.shows_map || b.is_folded || b.time is .None { continue }
+        let is_drawn = b.is_settled || (if given.app.details().window(held.id) is .Some(window) { window.seen } else { false })
+        let is_placed = if b.selection() is .Some(own) { own.link.province is .Some(_) } else { false }
+        if is_drawn && is_placed && !held.body().moved(held.rect.x0, held.rect.y0).clipped(.Some(scaled(windows.within, windows.scale))).is_empty() { return .Some(held.id) }
+    }
+    .None
+}
+/// Which window has the map in its pane, if any. For whoever goes to the hour of the map: its time counts there, not the campaign's. Nothing while the map is in a window of its own.
+pub fn DetailWindows.lend(windows: DetailWindows) -> Option<Lend> {
+    let .Some(id) = windows.lent else { return .None }
+    if windows.map_stand is .PoppedOut || !windows.is_shown { return .None }
+    let held: view Held = windows.open[windows.find(id)?]
+    let b: view BattleHeld = held.battles[0]
+    let .Some(own) = b.selection() else { return .None }
+    let area = held.body().moved(held.rect.x0, held.rect.y0).clipped(.Some(scaled(windows.within, windows.scale)))
+    .Some(Lend { window: id, area, sample: (b.time?).sample(own.link.scope.branch), province: own.link.province?, combat: own.link.combat ?? 0, is_at_sea: b.is_at_sea })
+}
+/// What the app has to know of it (`AppEvent.MapBorrowed`): the map is shown in a battle's window, only its files are needed for one, or neither.
+pub fn DetailWindows.borrow(windows: DetailWindows) -> settings.map.Borrow {
+    if windows.lent is .Some(_) { return .Show }
+    for held in windows.open { if held.shown.other is .None && !held.battles.is_empty() && !held.battles[0].is_alone() { return .Read } }
+    .None
+}
+/// The next still of the sea that a window waits for; once for each.
+pub fn DetailWindows.next_sea(mut windows: DetailWindows) -> Option<SeaAsk> {
+    for at in 0..windows.open.len() {
+        if windows.open[at].battles.is_empty() || windows.open[at].shown.other is .Some(_) { continue }
+        let id = windows.open[at].id
+        if windows.open[at].battles[0].next_sea(id, mut windows.free_art) is .Some(ask) { return .Some(ask) }
+    }
+    .None
+}
+/// Puts it below the game's window, in the next `send`. Why there is none, goes into the report and the ground stays plain; `.Ok(.None)`: the map isn't there yet, so it is asked again
+/// later. What nobody waits for any more is thrown away.
+pub fn DetailWindows.sea_drawn(mut windows: DetailWindows, ask: SeaAsk, move still: Result<Option<SeaStill>, str>) {
+    if windows.find(ask.window) is .Some(held) { return windows.open[held].battles[0].sea_drawn(ask, move still) }
+    if move still is .Ok(.Some(own)) { for art in own.arts { windows.free_art.push(art) } }
+}
+
+// What others ask of them. Each is a look at what `show` has left, under 0.2 us, and takes no memory but for a text that it answers.
+
+/// The window under a point of the main window, the topmost one, for `InputEvent` and for whoever wants to know whether a widget below is covered.
+pub fn DetailWindows.window_at(windows: DetailWindows, at: draw.marks.Point) -> Option<settings.details.DetailId> {
+    if !windows.is_shown { return .None }
+    for back in 0..windows.open.len() {
+        let held = windows.open.len() - 1 - back
+        if !windows.open[held].is_seen { continue }
+        if windows.open[held].layer.cover is .Some(rect) { if rect.contains(at) { return .Some(windows.open[held].id) } }
+    }
+    .None
+}
+/// Read-only lines are reached with the reader's cursor. Keyboard scrolling
+/// belongs to the body of their own window, even when two windows overlap.
+pub fn DetailWindows.focus_key(windows: DetailWindows, group: draw.marks.Key, key: draw.marks.Key) -> draw.marks.Key {
+    for held in windows.open {
+        if held.layer.key == group && held.act_at(key) == .Some(.Body) { return draw.acts.DetailAct.Body.key(held.id.number) }
+    }
+    key
+}
+/// Under which key a reader finds what has the keyboard: a window that has it as a whole is said as its dialog.
+pub fn DetailWindows.said_as(windows: DetailWindows, focused: Option<draw.marks.Key>) -> Option<draw.marks.Key> {
+    let key = focused?
+    for held in windows.open { if draw.acts.DetailAct.Body.key(held.id.number) == key { return .Some(held.layer.key) } }
+    .Some(key)
+}
+/// The window that has the keyboard, for `AppEvent.Input(.Focus(.Detail(id)))`.
+pub fn DetailWindows.with_keys(windows: DetailWindows, router: ui.route.Router) -> Option<settings.details.DetailId> { if windows.who(router.focused) is .Some(own) { .Some(windows.open[own.0].id) } else { .None } }
+/// Whether the name of a design is being written, so that no shortcut counts.
+pub fn DetailWindows.is_typing(windows: DetailWindows) -> bool {
+    if !windows.is_shown { return false }
+    for held in windows.open { if held.is_game() && held.is_seen && held.games[0].state.is_typing() { return true } }
+    false
+}
+/// The pointer over them; nothing when it is not on them.
+pub fn DetailWindows.cursor(windows: DetailWindows, router: ui.route.Router) -> Option<window.Cursor> {
+    let .Some(at) = router.pointer() else { return .None }
+    if windows.window_at(at) is .Some(_) { .Some(.Default) } else { .None }
+}
+/// Whether a battle plays in its own time.
+pub fn DetailWindows.is_playing(windows: DetailWindows) -> bool {
+    for held in windows.open { if !held.battles.is_empty() && held.battles[0].is_playing() { return true } }
+    false
+}
+/// Whether something fades, folds or glides: a picture for an agent waits for its end.
+pub fn DetailWindows.is_moving(windows: DetailWindows) -> bool {
+    if !windows.is_shown { return false }
+    if windows.is_gliding || !windows.going.is_empty() { return true }
+    for held in windows.open { if !held.battles.is_empty() && held.battles[0].is_moving() { return true } }
+    false
+}
+/// Whether a window is scrolled by a wheel right now, during which nothing under the pointer is looked up.
+pub fn DetailWindows.is_gliding(windows: DetailWindows) -> bool { windows.is_shown && windows.is_gliding }
+/// What is on its way and not on the screen yet: `Opening Faction`, for the status line and for readers.
+pub fn DetailWindows.opening(windows: DetailWindows, given: Given) -> Option<str> {
+    if !windows.is_opening || !given.is_shown { return .None }
+    if given.app.details().waiting() is .Some(window) { .Some("Opening ${window.title}") } else { .None }
+}
+/// Something to be read out once, such as that a career was put on the page and where.
+pub fn DetailWindows.take_announcement(mut windows: DetailWindows) -> Option<str> { std.mem.replace(mut windows.announcement, .None) }
+/// Why a picture of the windows is not whole yet, a sentence each, for `app.agent.seen.Parts.windows` and for films: `a battle's hours are still arriving`. With `runs_on` time
+/// goes on (or stands still during `settle`): data reads of open panes and battles still count, while game-window pictures, art and tooltip delays do not. Empty: all is there. Makes texts, so only while an agent or a script asks.
+pub fn DetailWindows.waiting_for(windows: DetailWindows, runs_on: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    if !windows.is_shown { return out }
+    for held in windows.open {
+        if !held.battles.is_empty() {
+            held.battles[0].put_waits(held.is_resizing, runs_on, mut out)
+            continue
+        }
+        if !runs_on && held.is_game() {
+            held.games[0].put_waits(windows.stage_busy(held.shown) || held.ticket != 0, mut out)
+            continue
+        }
+        if held.waits { out.push(if held.kind is .Dossier { "a commander's dossier is being read" } else { "a detail pane is being read" }) }
+        if !runs_on && held.is_seen && held.sheet.is_waiting { out.push("pictures in a window are loading") }
+    }
+    if windows.is_opening { out.push("a window is still opening") }
+    out
+}
+/// Bytes on the card and in memory, for the report. Goes through all sheets.
+pub fn DetailWindows.bytes(windows: DetailWindows) -> (u64, u64) {
+    let (card, memory): (u64, u64) = (0, 0)
+    for stage in windows.stages { if !stage.ready.is_empty() { card += stage.ready[0].bytes() } }
+    for held in windows.open {
+        let own = held.sheet.marks().len() * 64 + held.sheet.order().len() * 4
+        card += own
+        memory += own + held.sheet.mark_count() * 64
+    }
+    (card, memory)
+}
+
+/// Where a control of a window is, what is seen of it, in points of the main window. For scripts and agents: `windows.place_of(id, .Fold(.Course))`.
+pub fn DetailWindows.place_of(windows: DetailWindows, id: settings.details.DetailId, act: draw.acts.DetailAct) -> Option<draw.marks.Rect> {
+    let .Some(held) = windows.find(id) else { return .None }
+    if !windows.open[held].is_seen { return .None }
+    let key = act.key(id.number)
+    // The list of places has the body and the rail as well, which are no lines to be read out.
+    if seen_place(windows.open[held].layer, key) is .Some(rect) { return .Some(rect) }
+    if seen_place(windows.open[held].menu, key) is .Some(rect) { return .Some(rect) }
+    let .Some(at) = windows.open[held].spot(act) else { return .None }
+    let rect = windows.open[held].seen_at(at)
+    if rect.is_empty() { .None } else { .Some(scaled(rect, 1.0 / windows.scale)) }
+}
+priv fn seen_place(layer: ui.route.Layer, key: draw.marks.Key) -> Option<draw.marks.Rect> {
+    for place in layer.places { if place.key == key && !place.seen().is_empty() { return .Some(place.seen()) } }
+    .None
+}
+/// What a window says, for the same: its title, and each line with its label and its words. Of a window of the game it is what that tells about itself.
+pub fn DetailWindows.texts_of(windows: DetailWindows, id: settings.details.DetailId) -> Vec<(str, str)> {
+    let .Some(held) = windows.find(id) else { return [] }
+    [(spot.name.clone(), if spot.value is .Some(words) { words.clone() } else { "" }) for spot in windows.open[held].spots]
+}
+/// A screen reader moved the line of time of a battle or a rail up or down, which `Router.asked` leaves to us. False: none of the windows has this key.
+pub fn DetailWindows.adjust(mut windows: DetailWindows, key: draw.marks.Key, by: i32) -> bool {
+    let .Some(own) = windows.who(.Some(key)) else { return false }
+    let held = own.0
+    if own.1 is .Scrub && !windows.open[held].battles.is_empty() { return windows.open[held].battles[0].time_key(if by > 0 { .Right } else { .Left }, false) }
+    if !(own.1 is .Rail | .Body) { return false }
+    let (page, most) = (windows.open[held].body().height(), windows.open[held].most())
+    windows.open[held].scroll.move_by(by.to_f32() * page, most)
+    true
+}
+
+// A battle at sea under the pointer.
+
+/// The lines that the card of a row about a battle at sea gets beside its own: the fleets of both sides and the named ships that were lost. `subject`, `hour`: those of the row's window
+/// (`widget.family.Open`). Empty for a battle of which nothing more is known. Add them to the card before `Surfaces.card`.
+///
+///     if open.window == Kind.NavalBattle.window() { tip.rows.extend([row.clone() for row in windows.battle_lines(campaign, line, open.subject, hour)]) }
+///
+/// Asked and answered in the same turn: 0.1 ms for another row, a comparison while the pointer stays.
+pub fn DetailWindows.battle_lines(mut windows: DetailWindows, campaign: campaign.open.Campaign, line: u64, subject: str, hour: i32) -> [widget.core.TipRow] from { windows } needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+    let is_still = if windows.hover_for is .Some(own) { own.0 == line && own.1 == subject && own.2 == hour } else { false }
+    if is_still && rests(campaign, line, mut windows.hover, hour) { return windows.hover_rows }
+    if hovered_battle(campaign, line, mut windows.hover, subject, hour) is .Some(rows) {
+        // One that is still being read is asked for again in the next turn.
+        windows.hover_for = if rows.len() == 1 && rows[0].label == value.missing.BUSY { .None } else { .Some((line, subject.clone(), hour)) }
+        windows.hover_rows = rows
+    }
+    windows.hover_rows
+}

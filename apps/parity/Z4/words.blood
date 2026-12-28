@@ -1,0 +1,68 @@
+/// The words of the game and their numbers. Those that stand in its program always have the same; the others get theirs while the game starts, in the order in which its threads ask, and that isn't the same in every start: of 38 starts of one
+/// build (26 December 2026) 33 had one order and five had two others, whichever recorder looked. So where a column holds the number of a word, the word has to be the same.
+namespace parity_z4
+
+/// The words of two recordings by their numbers.
+struct Words {
+    here: Map<u32, Vec<u8>>
+    there: Map<u32, Vec<u8>>
+    /// Numbers that stand for another word there. Whether these numbers stand for the same words altogether.
+    moved: Set<u32>
+    is_same_set: bool
+}
+priv fn no_words() -> Words { Words { here: Map.new(), there: Map.new(), moved: Set.new(), is_same_set: true } }
+priv fn words_of(ours: [record.tables.domains.politics.LexicalTokenRow], theirs: [record.tables.domains.politics.LexicalTokenRow]) -> Words {
+    let words = no_words()
+    for row in ours { let _ = words.here.insert(row.token, row.literal.clone()) }
+    for row in theirs { let _ = words.there.insert(row.token, row.literal.clone()) }
+    let (mine, other): (Vec<str>, Vec<str>) = ([], [])
+    for row in ours {
+        let .Some(literal) = words.there.lookup(row.token) else { continue }
+        if literal == row.literal { continue }
+        let _ = words.moved.insert(row.token)
+        mine.push(hex_bytes(row.literal))
+        other.push(hex_bytes(literal))
+    }
+    mine.sort()
+    other.sort()
+    words.is_same_set = mine == other
+    words
+}
+
+priv const OTHER_NUMBER: str = "a word that this start of the game gave another number: the same word"
+
+/// Columns that hold the number of a word. By their name, so that a new one is held to this as well.
+priv fn holds_word(path: str) -> bool {
+    path == "Politics.ruling_party" || path == "DivisionTemplateIcons.priority_unit" || path == "DivisionTemplateIcons.representative" || path == "Characters.template_tag"
+        || path.ends_with(".token") || path.ends_with("_token") || path.ends_with(".token_id") || path.ends_with("_token_id")
+}
+/// Columns that hold a list of them, four bytes each.
+priv const LISTS: [str; 4] = ["CharacterRoleTraits.tokens", "OperationTokens.tokens", "RaidEquipment.archetype_tokens", "FactionAccounts.upgrade_tokens"]
+
+/// What is to be said about the number of a word. `.None`: nothing, for the cell holds none, or one that is the same in both.
+fn Words.judged(words: Words, path: str, mine: record.file.Plane, here: u64, other: record.file.Plane, there: u64) -> Option<Verdict> {
+    if words.moved.is_empty() || mine.state(here) != .Value || other.state(there) != .Value { return .None }
+    if path == "LexicalTokens.literal" {
+        if mine.same_cell(here, other, there) { return .None }
+        return .Some(if words.is_same_set { .Right(OTHER_NUMBER) } else { .Wrong(", and the words that have other numbers aren't the same words") })
+    }
+    let (own, their): (Vec<u32>, Vec<u32>) = if mine.kind != .Bytes && holds_word(path) {
+        ([(mine.numbers[here] & 0xffff_ffff).to_u32()], [(other.numbers[there] & 0xffff_ffff).to_u32()])
+    } else if LISTS.any({ one => one == path }) {
+        (numbers_in(mine.bytes(here)), numbers_in(other.bytes(there)))
+    } else {
+        return .None
+    }
+    if !own.any({ number => words.moved.contains(number) }) && !their.any({ number => words.moved.contains(number) }) { return .None }
+    if own.len() != their.len() { return .None }
+    for i in 0..own.len() {
+        let (word, meant) = (words.here.lookup(own[i]), words.there.lookup(their[i]))
+        if word.is_none() || word != meant { return .Some(.Wrong(", which is \"${told_word(word)}\" here and \"${told_word(meant)}\" there")) }
+    }
+    if own == their { .None } else { .Some(.Right(OTHER_NUMBER)) }
+}
+priv fn numbers_in(bytes: [u8]) -> Vec<u32> { [std.bytes.load_u32_le(bytes, i * 4) for i in 0..bytes.len() / 4] }
+priv fn told_word(word: Option<Vec<u8>>) -> str {
+    let .Some(bytes) = word else { return "no word" }
+    std.bytes.to_str(bytes) catch { _ => "${bytes.len()} bytes" }
+}

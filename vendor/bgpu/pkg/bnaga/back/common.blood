@@ -1,0 +1,177 @@
+/// What back ends that write text share.
+namespace bnaga.back
+
+/// The function being written.
+@derive(Copy, Eq, Hash)
+pub enum Owner { Function(bnaga.FnId), Entry(u32) }
+
+pub fn Owner.get(o: Owner, m: bnaga.Module) -> view bnaga.Function {
+    match o {
+        .Function(f) => m.functions[f.ix.to_u64()]
+        .Entry(i) => m.entry_points[i.to_u64()].function
+    }
+}
+
+pub fn Owner.info(o: Owner, info: bnaga.ModuleInfo) -> view bnaga.FunctionInfo {
+    match o {
+        .Function(f) => info.functions[f.ix.to_u64()]
+        .Entry(i) => info.entry_points[i.to_u64()]
+    }
+}
+
+/// The type of expression `e` of a function.
+pub fn inner_of(m: bnaga.Module, i: bnaga.FunctionInfo, e: bnaga.ExprId) -> bnaga.TypeInner { m.types.resolve(i.types[e.ix.to_u64()]) }
+
+/// How many uses it takes for the value of `x` to get a variable of its own. A pointer never does.
+pub fn bake_count(x: bnaga.Expr) -> u32 {
+    match x {
+        .Access { .. } | .AccessIndex { .. } => 0xFFFF_FFFF
+        // Reading later might give something else, and derivatives depend on where they are.
+        .ImageSample { .. } | .ImageLoad { .. } | .Derivative { .. } | .Load { .. } | .RayQueryGetCurrentTMax { .. } => 1
+        _ => 2
+    }
+}
+
+/// How deep a value may be nested in one expression before it gets a variable all the same. The back ends write what lies within
+/// by calling themselves, so a shader that adds up a thousand things in turn would use up the stack, where naga would too; and DXC
+/// refuses more than 256 brackets within one another. No shader of the game comes near it.
+pub const NESTING: u32 = 100
+
+/// Whether a variable can hold it, which no pointer, texture, sampler or array of them can be.
+priv fn is_value(kind: bnaga.TypeInner) -> bool { kind is .Scalar(_) | .Vector { .. } | .Matrix { .. } | .Array { .. } | .Struct { .. } }
+
+/// What a loop's `continuing` reads of the loop's body. HLSL and GLSL get `continuing` first, behind a gate that is shut the first time
+/// round, so such a value is declared before the loop, and the body only fills it in. naga works it out once more where it is read,
+/// with all it is made of: each use doubles the text of what lies below, and what is read from memory may have changed since.
+pub struct Ahead {
+    /// Whether a `continuing` is being written.
+    is_open: bool = false
+    /// By expression, whether it was declared before a loop.
+    declared: Vec<bool> = []
+    /// Those that the loop being written still has to declare.
+    waiting: Vec<u32> = []
+}
+
+pub fn Ahead.new(expressions: u64) -> Ahead { Ahead { declared: Vec.filled(expressions, false) } }
+
+/// Whether `e`, which has no name yet, comes from the body that is written after this. Those that get a variable where they are
+/// worked out are `baked`. Remembers it if so.
+pub fn Ahead.takes(mut a: Ahead, m: bnaga.Module, i: bnaga.FunctionInfo, x: bnaga.Expr, e: bnaga.ExprId, baked: bool) -> bool {
+    if !a.is_open || x.needs_no_emit() { return false }
+    let is_result = x is .CallResult(_) | .AtomicResult { .. } | .WorkGroupUniformLoadResult { .. } | .RayQueryProceedResult | .SubgroupBallotResult
+        | .SubgroupOperationResult { .. }
+    if !baked && !is_result || !is_value(inner_of(m, i, e)) { return false }
+    a.declared[e.ix.to_u64()] = true
+    a.waiting.push(e.ix)
+    true
+}
+
+/// Gives a variable to what would be nested deeper than [[NESTING]]. `baked` says which expressions have one already, or a name.
+pub fn bake_deep(m: bnaga.Module, i: bnaga.FunctionInfo, f: bnaga.Function, mut baked: [bool], source_names: [u32]) {
+    let depth: Vec<u32> = Vec.with_capacity(f.exprs.items.len())
+    let operands: Vec<bnaga.ExprId> = []
+    for k in 0..f.exprs.items.len() {
+        let x = f.exprs.items[k]
+        operands.clear()
+        x.push_operands(f.exprs, mut operands)
+        let deep: u32 = 1
+        for o in operands { deep = std.num.max(deep, 1 + depth[o.ix.to_u64()]) }
+        // What is no value is not made of one this deep.
+        let holds = is_value(inner_of(m, i, bnaga.ExprId { ix: k.to_u32() }))
+        if holds && deep > NESTING && !x.needs_no_emit() { baked[k] = true }
+        depth.push(if holds && (baked[k] || source_names[k] != 0) { 0 } else { deep })
+    }
+}
+
+pub fn binary_text(op: bnaga.BinaryOp) -> str {
+    match op {
+        .Add => "+"
+        .Subtract => "-"
+        .Multiply => "*"
+        .Divide => "/"
+        .Modulo => "%"
+        .Equal => "=="
+        .NotEqual => "!="
+        .Less => "<"
+        .LessEqual => "<="
+        .Greater => ">"
+        .GreaterEqual => ">="
+        .And => "&"
+        .ExclusiveOr => "^"
+        .InclusiveOr => "|"
+        .LogicalAnd => "&&"
+        .LogicalOr => "||"
+        .ShiftLeft => "<<"
+        .ShiftRight => ">>"
+    }
+}
+
+/// The value the pipeline supplies that `e` reads from an argument of an entry point.
+pub fn built_in_input(m: bnaga.Module, o: Owner, i: bnaga.FunctionInfo, e: bnaga.ExprId) -> Option<bnaga.BuiltIn> {
+    let .Entry(_) = o else { return .None }
+    let f = o.get(m)
+    let found: Option<bnaga.BuiltIn> = .None
+    let at = e
+    loop {
+        match f.exprs.get(at) {
+            .FunctionArgument(a) => return if f.arguments[a.to_u64()].binding is .Some(.BuiltIn(b)) { .Some(b) } else { found }
+            .AccessIndex { base, index } => {
+                let .Struct { members, .. } = inner_of(m, i, base) else { return .None }
+                if m.types.member(members, index).binding is .Some(.BuiltIn(b)) { found = .Some(b) }
+                at = base
+            }
+            _ => return .None
+        }
+    }
+}
+
+/// Arguments of `rayQueryInitialize`.
+pub const RAY_OPAQUE: u32 = 0x1
+pub const RAY_NO_OPAQUE: u32 = 0x2
+pub const RAY_TERMINATE_ON_FIRST_HIT: u32 = 0x4
+pub const RAY_SKIP_CLOSEST_HIT_SHADER: u32 = 0x8
+pub const RAY_CULL_BACK_FACING: u32 = 0x10
+pub const RAY_CULL_FRONT_FACING: u32 = 0x20
+pub const RAY_CULL_OPAQUE: u32 = 0x40
+pub const RAY_CULL_NO_OPAQUE: u32 = 0x80
+pub const RAY_SKIP_TRIANGLES: u32 = 0x100
+pub const RAY_SKIP_AABBS: u32 = 0x200
+
+/// What a ray query has done so far, in the variable that keeps track of it.
+pub const QUERY_INITIALIZED: u32 = 1
+pub const QUERY_PROCEEDED: u32 = 2
+pub const QUERY_FINISHED: u32 = 4
+
+/// What `rayQueryGetCommittedIntersection` says was hit.
+pub const HIT_NONE: u32 = 0
+pub const HIT_TRIANGLE: u32 = 1
+pub const HIT_GENERATED: u32 = 2
+pub const HIT_AABB: u32 = 3
+
+/// What happens when an index is out of bounds.
+@derive(Copy, Eq, Show)
+pub enum BoundsCheck {
+    /// The index is clamped to the last element.
+    Restrict
+    /// Reads give zero, and writes do nothing.
+    ReadZeroSkipWrite
+    /// The shader is trusted.
+    Unchecked
+}
+
+@derive(Copy, Eq, Show)
+pub struct BoundsChecks {
+    /// Vectors, matrices and arrays in memory that shaders own.
+    pub index: BoundsCheck = .Unchecked
+    /// The same in uniform and storage buffers.
+    pub buffer: BoundsCheck = .Unchecked
+    pub image_load: BoundsCheck = .Unchecked
+    pub binding_array: BoundsCheck = .Unchecked
+}
+
+/// Limits on the mesh workgroups a task shader starts.
+@derive(Copy, Eq, Show)
+pub struct TaskDispatchLimits {
+    pub max_mesh_workgroups_per_dim: u32
+    pub max_mesh_workgroups_total: u32
+}

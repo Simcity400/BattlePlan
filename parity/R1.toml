@@ -1,0 +1,117 @@
+unit = "R1"
+folders = ["pkg/record/rows", "pkg/record/codec", "pkg/record/identity", "pkg/record/witness", "pkg/record/tables"]
+places = "ROWS is what `reference rows` of the exporter (branch blood-reference) writes, BUILD target/release/build of that worktree, OUT/rows a copy of ROWS"
+rust = "python apps/parity/R1/reference.py BUILD ROWS OUT"
+build = "python tools/blood.py build parity_r1.main -o R1"
+blood = ["R1 rows ROWS", "R1 facts OUT", "R1 schema"]
+inputs = "made by the Rust side from the tables' own schemas; every damage, identity and sum stands in OUT/NAME.rust beside its answer"
+
+[[case]]
+kind = "bytes"
+part = "rows"
+what = "every table: its list of columns; two sets of rows whole, through their cells, as changes and read back"
+
+[[case]]
+kind = "vectors"
+part = "tables"
+what = "every table: number, name, words, key bits, when it is read, what it is recorded in, what is retired; 637 lines"
+
+[[case]]
+kind = "vectors"
+part = "damage"
+what = "48 damaged blocks of every table: refused by both in the same words, or read and written as the same bytes"
+
+[[case]]
+kind = "vectors"
+part = "refusals"
+what = "every column of every table, not recorded and then impossible, in up to four pairs of rows: read, written whole, written as a change to it, from it and between two without it, and with a change put onto it; refused by both in the same words, with the row and the column"
+
+[[case]]
+kind = "bytes"
+part = "nested"
+what = "142 tables with 363 nested columns: 135,507 values that the Rust side grew in them, through everything of `rows`"
+
+[[case]]
+kind = "vectors"
+part = "nested-damage"
+what = "320 damaged blocks of each of those tables, 45,440 in all"
+
+[[case]]
+kind = "vectors"
+part = "identities"
+what = "3,000 stacks of DLC and mods: what is wrong with them, and what sessions that were loaded differently leave of them"
+
+[[case]]
+kind = "vectors"
+part = "witnesses"
+what = "400 last words of a collector, whole, damaged and contradicting themselves"
+
+[[case]]
+kind = "vectors"
+part = "sums"
+what = "2,000 fuel days taken apart"
+
+[[case]]
+kind = "vectors"
+part = "countries"
+what = "stability, war support and command power of the exported rows, and sums of Q15 numbers"
+
+[[case]]
+kind = "vectors"
+part = "trees"
+what = "1,500 printed modifier trees and 500 questions about terrains"
+
+[[case]]
+kind = "bytes"
+part = "schema"
+what = "the list of every table and column, against crates/recording-format/schema-v1.json"
+
+[[allowed]]
+case = "damage"
+line = "refused by us alone: a key with bits that no field holds"
+lines = 8
+reason = "The Rust app drops these bits and reads the row as another one. `facts` counts them"
+approved = true
+
+[[allowed]]
+case = "damage"
+line = "a change that takes a row away and changes it"
+lines = 2
+reason = "It stops the Rust app (kit/rows.rs, validate_typed_at)"
+approved = true
+
+[[allowed]]
+case = "nested-damage"
+line = "refused by us alone: a change that names a row twice"
+lines = 1
+reason = "The Rust app makes both changes. `facts` counts them"
+approved = true
+
+[[allowed]]
+case = "refusals"
+line = "a refusal without the row and the column in the Rust app"
+lines = 11
+reason = "the Rust app reads the table of the event feed's history by hand and names no row and no column there; ours names them everywhere"
+approved = true
+
+[[allowed]]
+case = "refusals"
+line = "StateResistance without hover, modifier_sources or map"
+lines = 9
+reason = "Ours answers 'not recorded' for the three columns, the Rust app refuses the whole table"
+approved = true
+agreed = "the lead, 2026-12-24, 16:25: recordings must always open, ours stays"
+
+[[allowed]]
+case = "damage"
+line = "refused by both, in other words"
+lines = 839
+reason = "A block with several faults names another one first, and some values read by hand say 'noncanonical empty part' for all their parts"
+approved = true
+
+[[allowed]]
+case = "nested-damage"
+line = "refused by both, in other words"
+lines = 1494
+reason = "As in `damage`"
+approved = true

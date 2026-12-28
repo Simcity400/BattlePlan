@@ -1,0 +1,825 @@
+/// A flight over the map as a user flies it, one picture after the other, with everything that is read meanwhile on another thread: how long does each
+/// picture hold up the thread that draws, and what for?
+///
+/// `flight .. RECORDING HOUR X,Z;X,Z [over]`: with `over` the game's interface lies over the map as in the stills (over.blood), but without the flags that nobody has read. With `dense` for the place where most divisions stand in that hour: over the first place from afar to the ground and back, with the wheel step by step and in one glide; a pan with the
+/// hand and with the keys at three heights; and jumps to the second place as the small map makes them, with a zoom right behind. All of that twice: cold,
+/// when no model was read and little of the recording is held, and warm. Then the campaign plays at five hours a second, while the wheel takes the camera down
+/// and up again without a rest: whatever a layer makes of nothing comes back there at every return in another hour.
+///
+/// With `near` it is another course: the map opens near the ground and plays from its first picture on, a day a second, while the recording is still being read. Then it plays 24, 60 and
+/// 168 hours a second, as the app can, while the wheel turns four notches in each picture down to the ground and up again.
+///
+/// With `opens SPEED` that first flight plays so many hours a second, and none follows it. With `drags SPEED` the map opens there too, and somebody drags the time line from its first picture on, so many
+/// hours a second, and then lets it rest. `swings SPEED` is the same to and fro over the whole session, for longer: a hand that looks for something.
+///
+/// `leaps HOURS` sets the clock so many hours on and back again by turns, as a key does it, while the camera stands near the ground: a way on may cost the thread that draws no more than one back.
+///
+/// `chooses MODE` picks another map mode in the 60th picture of the first of these flights, while the recording is still being read; `opens 0` lets the time stand meanwhile. With `steps HOURS` somebody steps so
+/// many hours on every twentieth picture, and the camera comes down to the ground in the 200th: what is needed there was not when the map opened.
+///
+/// While the campaign plays the hour of the next picture is worked out on a task of its own, as in the app (`map.view.NextHour`); with `dealt` nobody does, and the layers are dealt out over the pictures as they were until
+/// 27 December 2026.
+///
+/// `clicks N` marks a division, a wing and an air base for the first time in the Nth picture, `clicks held` as soon as nothing is left to be read: what is drawn of them needs columns that nobody holds. The camera
+/// stays near the ground meanwhile, so whatever is not there any more behind the click was taken off the map by it. `opens 0` lets the time stand, and with `chooses strategic_air` wings and bases count too.
+///
+/// Then a step to another hour comes in the very picture in which the camera has come near and nothing is built yet: that hour has to be whole all the same.
+///
+/// Behind the flights the hour stands on which the play has ended, and the camera is put somewhere and rests there: its picture must be the one that a view draws which was asked for nothing else, texel for
+/// texel. The flight says how many texels differ.
+///
+/// With `even` it looks in each picture where the figure and the counter of every stack are drawn beside where the rows of the hours have its units (even.blood). That costs time, so such a flight says nothing about the cost.
+/// With `parts` a second list says for each picture what every part of it costs the thread that draws (`sys.marks.Laps`), in cycles; parts.py makes a table of it.
+/// `small` and `brief`: small pictures, and none at rest behind the flights.
+/// `spins`: between two pictures this thread computes in place of sleeping. What a picture costs less then is not work: it is a processor that has slept, slower and with empty caches.
+/// With `films` it also keeps the middle of every second picture of the first leg, counters and all, and says for each stack that parts where on the picture it is drawn.
+///
+/// Every picture is one line: flight, leg, height, microseconds in all, those in which the thread really ran, then of `go`, `draw`, sending and what was
+/// taken in before it, those of the card, bytes written, figures, and what was made: layers, pipelines, models. Then the hour that was asked for and the one that is shown, how many
+/// columns of it this picture read from the file, for how many pictures the layer that is farthest behind has shown an earlier hour,
+/// and for how many one that the camera's height asks for has shown nothing because it is still to come; and the colours of the ground: those of the mode that was asked for, of the one before, or none. At last how many layers
+/// that were to be seen have gone although the height asks for them, all of them when the view has no hour, and whether columns of what is marked are still to come.
+namespace parity_m2
+
+/// What the hand does for some pictures.
+@derive(Copy)
+enum Doing {
+    Rests
+    /// So many notches every so many pictures, until the camera is as low or as high as it goes.
+    Turns(i32, u64)
+    /// The picture is dragged by so many pixels.
+    Drags([f32; 2])
+    Presses(map.view.steering.PanKeys)
+    /// The camera is sent to a place and a height, and glides there.
+    Goes([f32; 2], f32)
+    /// It leaves the map's own way of looking and turns freely, as somebody who flies.
+    Flies
+}
+struct Leg { name: str, doing: Doing, pictures: u64 }
+
+/// Pictures a second, and how long one stands.
+priv const RATE: u64 = 60
+priv const PASSED: f32 = 1.0f32 / 60.0f32
+/// The pictures of a whole screen.
+const SCREEN: [u32; 2] = [1920, 1080]
+/// At most so many pictures are timed on the card: a set of queries holds no more.
+priv const TIMED: u64 = 2040
+
+priv fn legs_of(first: [f32; 2], second: [f32; 2]) -> Vec<Leg> {
+    let legs: Vec<Leg> = [
+        Leg { name: "far", doing: .Rests, pictures: 12 }, Leg { name: "steps in", doing: .Turns(1, 6), pictures: 400 }, Leg { name: "near", doing: .Rests, pictures: 12 }
+        Leg { name: "steps out", doing: .Turns(-1, 6), pictures: 400 }, Leg { name: "glide in", doing: .Turns(1, 1), pictures: 200 }, Leg { name: "glide out", doing: .Turns(-1, 1), pictures: 200 }
+    ]
+    for (height, name) in [(1500.0f32, "1500"), (400.0f32, "400"), (100.0f32, "100")] {
+        legs.push(Leg { name: "to $name", doing: .Goes(first, height), pictures: 40 })
+        legs.push(Leg { name: "drag $name", doing: .Drags([-30.0f32, 12.0f32]), pictures: 45 })
+        legs.push(Leg { name: "keys $name", doing: .Presses(map.view.steering.PanKeys { right: true }), pictures: 45 })
+    }
+    legs.push(Leg { name: "jump", doing: .Goes(second, 100.0f32), pictures: 40 })
+    legs.push(Leg { name: "jump out", doing: .Turns(-1, 2), pictures: 40 })
+    legs.push(Leg { name: "jump back", doing: .Goes(first, 60.0f32), pictures: 40 })
+    legs.push(Leg { name: "free", doing: .Flies, pictures: 40 })
+    legs.push(Leg { name: "jump up", doing: .Goes(first, 3000.0f32), pictures: 60 })
+    legs
+}
+
+/// Hours a second while the campaign plays, and the wheel meanwhile: in and out so many times, with two notches in three pictures.
+priv const PLAYED: f64 = 5.0
+/// How high the camera of `near` stands when its map opens.
+const NEAR: f32 = 300.0f32
+/// With `even` it stands lower first. From 90 up a column stands for a province or more and not for a stack, and from 120 up there are no figures: there nobody but the counters follows units, so
+/// it stands in that height as well.
+priv const NEAR_STACKS: f32 = 80.0f32
+priv const ABOVE_FIGURES: f32 = 140.0f32
+/// The flights of `near`, with their hours a second.
+priv const NEAR_FLIGHTS: [(str, f64); 6] = [("opened near", 24.0), ("at 24", 24.0), ("at 60", 60.0), ("at 168", 168.0), ("at 720", 720.0), ("at 1440", 1440.0)]
+priv fn legs_dragged() -> Vec<Leg> { [Leg { name: "dragged", doing: .Rests, pictures: 300 }] }
+/// With `flings` the time line is pulled for so many pictures, and let go for the rest of each round, before the last hour has come.
+priv const PULLED: u64 = 5
+priv const FLING: u64 = 30
+priv fn legs_leapt() -> Vec<Leg> { [Leg { name: "leapt", doing: .Rests, pictures: LEAP * 16 }] }
+/// With `leaps HOURS` the clock is set so many hours on, and back again, once in so many pictures: as a key, a date or an agent does it, with no hand on the time line.
+priv const LEAP: u64 = 40
+priv fn legs_flung() -> Vec<Leg> { [Leg { name: "flung", doing: .Rests, pictures: FLING * 12 }] }
+priv fn legs_swung() -> Vec<Leg> { [Leg { name: "dragged", doing: .Rests, pictures: 900 }] }
+/// The picture in which `chooses` picks its mode, and how many pictures lie between two steps of `steps`.
+priv const CHOSEN_AT: u64 = 60
+priv const STEP_PICTURES: u64 = 20
+priv fn legs_stepped(first: [f32; 2]) -> Vec<Leg> { [Leg { name: "steps high", doing: .Rests, pictures: 200 }, Leg { name: "steps down", doing: .Goes(first, 50.0f32), pictures: 60 }, Leg { name: "steps low", doing: .Rests, pictures: 340 }] }
+/// `rests`: the camera stays over this place at two heights first, for `even` looks at the stacks there.
+priv fn legs_opened(rests: Option<[f32; 2]>) -> Vec<Leg> {
+    let legs: Vec<Leg> = [Leg { name: "opened", doing: if rests is .Some(_) { .Rests } else { .Drags([-6.0f32, 2.0f32]) }, pictures: 420 }]
+    if rests is .Some(place) {
+        legs.push(Leg { name: "opened to 140", doing: .Goes(place, ABOVE_FIGURES), pictures: 40 })
+        legs.push(Leg { name: "opened at 140", doing: .Rests, pictures: 420 })
+    }
+    legs.push(Leg { name: "opened out", doing: .Turns(-1, 3), pictures: 90 })
+    legs.push(Leg { name: "opened in", doing: .Turns(1, 3), pictures: 120 })
+    legs
+}
+priv fn legs_clicked() -> Vec<Leg> { [Leg { name: "clicked", doing: .Drags([-1.0f32, 0.0f32]), pictures: 6000 }] }
+priv fn legs_fast() -> Vec<Leg> {
+    let legs: Vec<Leg> = []
+    for _ in 0..2 {
+        legs.push(Leg { name: "fast in", doing: .Turns(4, 1), pictures: 60 })
+        legs.push(Leg { name: "fast low", doing: .Drags([-20.0f32, 8.0f32]), pictures: 100 })
+        legs.push(Leg { name: "fast out", doing: .Turns(-4, 1), pictures: 60 })
+    }
+    legs
+}
+fn legs_played() -> Vec<Leg> {
+    let legs: Vec<Leg> = []
+    for _ in 0..4 {
+        legs.push(Leg { name: "playing in", doing: .Turns(2, 3), pictures: 120 })
+        legs.push(Leg { name: "playing low", doing: .Drags([-20.0f32, 8.0f32]), pictures: 20 })
+        legs.push(Leg { name: "playing out", doing: .Turns(-2, 3), pictures: 120 })
+    }
+    legs
+}
+
+/// Where the flight is.
+struct Course { places: [[f32; 2]; 2], legs: Vec<Leg>, leg: u64 = 0, picture: u64 = 0, camera: map.base.Camera, motion: map.view.steering.CameraMotion = map.view.steering.CameraMotion {}, law: map.view.steering.CameraLaw, clock: f32 = 1.0f32, plays: bool = false, played: u64 = 0, speed: f64 = PLAYED, drags: bool = false, steps: bool = false, leaps: Option<i32> = .None, leapt: u64 = 0, options: map.layers.run.MapOptions, chooses: Option<map.modes.MapMode> = .None, seen: u64 = 0, swings: Option<(i32, i32)> = .None, clicks: Option<u64> = .None, is_held: bool = false, since_click: u64 = 0, clicked: Clicked = Clicked {} }
+
+/// What the click marks. Nothing before it.
+struct Clicked { units: Vec<map.base.Unit> = [], wings: Vec<u64> = [], base: Option<(u32, i32)> = .None }
+/// So many pictures go on behind a click, however long it took until everything was held.
+priv const BEHIND_CLICK: u64 = 480
+/// For a click that waits until all is held.
+priv const ONCE_HELD: u64 = 0
+
+/// The first of each that this hour has.
+priv fn Clicked.of(of: WholeHour) -> Clicked needs { All } {
+    let reads = [record.derive.Reads { table: .Divisions, columns: "*" }, record.derive.Reads { table: .AirWings, columns: "*" }, record.derive.Reads { table: .AirBases, columns: "*" }]
+    let (frame, _) = record.derive.read_frame(of.on, record.hour.Kept.nothing(), reads, of.moment.at)
+    let out = Clicked {}
+    for row in (try frame.complete<record.tables.domains.land.DivisionRow>()).ok() ?? [] { if out.units.is_empty() { out.units.push(.Division(row.id)) } }
+    for row in (try frame.complete<record.tables.domains.air.AirWingRow>()).ok() ?? [] { if out.wings.is_empty() { out.wings.push(row.id) } }
+    for row in (try frame.complete<record.tables.domains.air.AirBaseRow>()).ok() ?? [] { if out.base is .None && row.state is .Some(state) { out.base = .Some((state, row.kind)) } }
+    out
+}
+fn Course.marked(course: Course, usual: map.view.Marked) -> map.view.Marked from { course, usual } {
+    if course.clicks is .Some(_) { return usual }
+    map.view.Marked { units: course.clicked.units, wings: course.clicked.wings, pointed_base: course.clicked.base, ..usual }
+}
+
+/// The hour of the next picture and how much of the next one has passed: while it plays, so many pictures behind the first one. At the end of the line it stands.
+fn Course.hour(course: Course, of: WholeHour) -> (i32, f32) {
+    if course.leaps is .Some(by) { return (of.moment.at.hour + (if course.leapt % 2 == 1 { by } else { 0 }), 0.0) }
+    // Behind a drag the last hour stands.
+    if course.played == 0 { return (of.moment.at.hour, 0.0) }
+    let passed = if course.steps { (course.played / STEP_PICTURES).to_f64() * course.speed } else { course.played.to_f64() * course.speed / RATE.to_f64() }
+    if course.swings is .Some((first, last)) {
+        let length = std.num.max(last.to_i64() - first.to_i64(), 1)
+        let along = (of.moment.at.hour.to_i64() - first.to_i64() + passed.to_i64()) % (2 * length)
+        return ((first.to_i64() + (if along > length { 2 * length - along } else { along })).to_i32(), 0.0)
+    }
+    let hour = of.moment.at.hour + passed.to_i32()
+    let goes_between = course.plays && !course.drags && !course.steps
+    if (try map.hour.Moment.of(of.line, hour)) is .Ok(_) { (hour, if goes_between { (passed - passed.floor()).to_f32() } else { 0.0f32 }) } else { (of.moment.at.hour, 0.0) }
+}
+fn Course.is_over(course: Course) -> bool { course.leg >= course.legs.len() }
+
+/// Moves the camera for the next picture and says how the leg is called.
+fn Course.step(mut course: Course, land: map.base.PickedLand) -> str needs { sys.maths.C } {
+    let (name, doing, pictures) = (course.legs[course.leg].name.clone(), course.legs[course.leg].doing, course.legs[course.leg].pictures)
+    course.clock += PASSED
+    if !(doing is .Flies) { course.camera.pose = .Map }
+    let is_done = course.picture + 1 >= pictures
+    match doing {
+        .Rests => {}
+        .Turns(notches, every) => {
+            if course.picture % every == 0 {
+                let under = (try map.base.motion_ground_point(course.camera, [SCREEN[0].to_f32() * 0.5f32, SCREEN[1].to_f32() * 0.5f32], SCREEN, land)).ok() ?? .None
+                let is_moved = course.motion.wheel(course.camera, course.law, PASSED, [notches], under, land)
+                // At the end of the way the wheel does nothing any more.
+                if !is_moved && course.picture > 12 { is_done = true }
+            }
+        }
+        .Drags(by) => {
+            course.camera.pan([960.0f32, 540.0f32], [960.0f32 + by[0], 540.0f32 + by[1]], SCREEN)
+            course.motion.reset()
+        }
+        .Presses(keys) => { let _ = course.motion.step(course.camera, course.law, PASSED, SCREEN, map.view.steering.Hand { keys }, land) }
+        .Flies => {
+            let turned = 0.6f32 + course.picture.to_f32() * 0.01f32
+            course.camera.pose = .Free(map.base.Free.new(turned, -0.5f32, map.base.Lens.MAP))
+            course.motion.reset()
+        }
+        .Goes(center, height) => if course.picture == 0 { course.motion.place(mut course.camera, center, .Some(height), land) }
+    }
+    let _ = course.motion.ease(mut course.camera, course.law, PASSED, SCREEN, land)
+    course.picture += 1
+    if is_done {
+        course.leg += 1
+        course.picture = 0
+    }
+    name
+}
+
+/// Whether the word stands behind the places.
+fn Bench.says(bench: Bench, word: str) -> bool { bench.args.len() > 9 && bench.args[9..].any({ own => own == word }) }
+
+/// How large the pictures are: with `small` those of a card that is a program, which is asked what the processor's side of a picture costs and not what it shows.
+priv fn Bench.screen(bench: Bench) -> [u32; 2] { if bench.says("small") { [480, 270] } else { SCREEN } }
+
+/// The number behind the word.
+priv fn Bench.number(bench: Bench, word: str) -> Option<f64> {
+    for at in 9..std.num.max(bench.args.len(), 9) { if bench.args[at] == word && at + 1 < bench.args.len() { return if content.parser.scan_f32(std.bytes.of_str(bench.args[at + 1])) is .Some(own) { .Some(own.to_f64()) } else { .None } } }
+    .None
+}
+
+/// The mode behind `chooses`.
+priv fn Bench.chosen(bench: Bench) -> Option<map.modes.MapMode> fails { Broken } {
+    for at in 9..std.num.max(bench.args.len(), 9) {
+        if bench.args[at] != "chooses" || at + 1 >= bench.args.len() { continue }
+        let mode = map.modes.MapMode.parse(bench.args[at + 1])
+        if mode is .None { fail Broken { why: "no map mode is called ${bench.args[at + 1]}" } }
+        return mode
+    }
+    .None
+}
+
+/// The card's clock before and behind the commands of a picture.
+struct CardTimes { queries: wgpu.QuerySet, answers: wgpu.Buffer, next: u64 = 0 }
+
+/// What the pictures cost.
+struct Log { lines: Vec<str> = [], sent: Vec<wgpu.Sent> = [], card_at: Vec<u64> = [], versions: Vec<u64> = [], meter: sys.process.Meter, flight: str = "", waits: Vec<str> = [], was_there: Vec<bool> = [], since: u64 = 0, ran: u64 = 0, models: u64 = 0, file_hour: i32 = 0, file_count: u64 = 0, pictures: Vec<(str, Vec<u8>)> = [], even: Vec<Even> = [], away: u64 = 0, laps: sys.marks.Laps = sys.marks.Laps.none(), parts: Vec<str> = [], shown: Option<i32> = .None }
+
+/// The middle of the square of the map with the most divisions, for `dense`.
+fn place_of(of: WholeHour, words: str) -> str needs { All } {
+    if words != "dense" { return words.clone() }
+    let (frame, _) = record.derive.read_frame(of.on, record.hour.Kept.nothing(), [record.derive.Reads { table: .Divisions, columns: "*" }], of.moment.at)
+    let counts: Map<(u32, u32), u32> = Map.new()
+    let best: (u32, (u32, u32)) = (0, (0, 0))
+    for row in (try frame.complete<record.tables.domains.land.DivisionRow>()).ok() ?? [] {
+        let .Some(bounds) = of.bench.basis.box_of(row.province) else { continue }
+        let square = (((bounds[0] + bounds[2]) / 256.0f32).to_u32(), ((bounds[1] + bounds[3]) / 256.0f32).to_u32())
+        let count = (counts.lookup(square) ?? 0) + 1
+        counts.insert(square, count)
+        if count > best.0 { best = (count, square) }
+    }
+    "${best.1.0 * 128 + 64},${best.1.1 * 128 + 64}"
+}
+
+/// What another thread is asked for and answers.
+@derive(Copy)
+struct Beside { jobs: view std.sync.Channel<map.view.ModelsAsked>, answers: view std.sync.Channel<map.view.ModelsRead>, news: view std.sync.Channel<map.view.HeldNews>, gone: view std.sync.Channel<map.view.HeldBefore>, asks: Option<view std.sync.Channel<map.view.NextHour>> = .None, made: Option<view std.sync.Channel<map.view.NextHour>> = .None }
+
+fn flight(whole: WholeHour, mut card: wgpu.Card, mut out: Out) needs { All, std.sys.Clock } fails { Broken } {
+    let anchor = sys.process.Anchor.now()
+    // Which raids could be started is worked out from the scripts of the hour, for seconds and on a thread of its own: M22's, and no part of this.
+    let graphics = whole.options.graphics
+    graphics.raid_icons = false
+    let options = map.layers.run.MapOptions { graphics, overlay: map.layers.run.Overlay.shown(graphics, .None), ..whole.options.to_owned() }
+    let of = WholeHour { options, ..whole }
+    let bench = of.bench
+    let ends = [own.clone() for own in bench.args[8].split(";")]
+    if ends.len() != 2 { fail Broken { why: "`flight` goes from one place to another: X,Z;X,Z" } }
+    let (first, second) = (camera_of("${place_of(of, ends[0])},3000", bench.basis)?, camera_of("${place_of(of, ends[1])},3000", bench.basis)?)
+    let is_near = bench.says("near") || bench.says("leaps") || bench.says("flings") || bench.says("opens") || bench.says("drags") || bench.says("swings") || bench.says("steps")
+    let begins = if is_near { camera_of("${first.center[0]},${first.center[1]},${if bench.says("even") { NEAR_STACKS } else if bench.says("leaps") { NEAR / 2.0f32 } else { NEAR }}", bench.basis)? } else { first }
+    out.lines("places", ["${first.center[0]},${first.center[1]}", "${second.center[0]},${second.center[1]}"])
+    let chooses = bench.chosen()?
+    let law = map.view.steering.CameraLaw.of(bench.basis) catch { content.Failure { why, .. } => fail Broken { why } }
+    let shape = map.view.ViewShape.of(bench.screen(), options.graphics, map.view.sample_counts(card))
+    let passes = shade.Passes.open()
+    let ring = wgpu.Ring.new()
+    let given = map.view.MapGiven { world: of.world, passes, shaders: bench.shaders, facts: .Some(of.asked.facts) }
+    let swings: Option<(i32, i32)> = .None
+    if bench.says("swings") { for stretch in of.line.stretches { if stretch.first <= of.moment.at.hour && of.moment.at.hour <= stretch.last { swings = .Some((stretch.first, stretch.last)) } } }
+    let course = Course { swings, places: [first.center, second.center], legs: legs_of(first.center, second.center), camera: begins, law, plays: is_near, options: options.clone(), chooses, clicks: if bench.says("clicks") { .Some((bench.number("clicks") ?? ONCE_HELD.to_f64()).to_u64()) } else { .None }, clicked: if bench.says("clicks") { Clicked.of(of) } else { Clicked {} } }
+    if bench.says("clicks") { out.lines("clicked", ["${course.clicked.units.len()} divisions, ${course.clicked.wings.len()} wings, ${if course.clicked.base is .Some(_) { "one" } else { "no" }} of the air bases"]) }
+    let log = Log { meter: anchor.meter() }
+    if bench.says("even") { log.even.push(Even.new()) }
+    let done = try flown(of, bench, given, shape, mut course, mut card, mut ring, mut log)
+    ring.close()
+    passes.close()
+    out.lines("flight", log.lines)
+    if !log.parts.is_empty() { out.lines("parts", log.parts) }
+    for even in log.even {
+        out.lines("even", even.told())
+        out.lines("parted", even.parted)
+    }
+    for (name, texels) in log.pictures { out.put(name, texels) }
+    if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+}
+
+priv fn flown(of: WholeHour, bench: Bench, given: map.view.MapGiven, shape: map.view.ViewShape, mut course: Course, mut card: wgpu.Card, mut ring: wgpu.Ring, mut log: Log) needs { All } fails { Broken } {
+    let opening = map.ground.Opening { card, passes: given.passes, shaders: bench.shaders, basis: bench.basis, quality: shape.quality }
+    let timer = card_times(card)?
+    let set = map.view.PassSet.open(given.world, opening, .Bgra8Unorm, map.world.later([])) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+    // As the app opens a map: the first picture's columns alone, and everything else beside the pictures.
+    let heights = map.layers.run.Heights { height: course.camera.height, target: .None }
+    let own = map.view.OwnReads.of(of.options, of.marked, 1)
+    let (memory, start) = map.view.Held.at_first_with(of.on, of.options, heights, bench.basis.limits, own, of.moment)
+    let view_ = map.view.View.open(card, given, memory.history, course.camera, shape, .Bgra8Unorm, move set) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+    view_.asks_held = true
+    view_.slot.begin_with(start, memory.history)
+    let (jobs, answers, news) = (std.sync.Channel.unbounded<map.view.ModelsAsked>(), std.sync.Channel.unbounded<map.view.ModelsRead>(), std.sync.Channel.unbounded<map.view.HeldNews>())
+    let gone = std.sync.Channel.unbounded<map.view.HeldBefore>()
+    let beside = Beside { jobs, answers, news, gone }
+    let hands = std.sync.Channel.unbounded<wgpu.Card>()
+    match move hands.send(card.again()) {
+        .Ok(_) => {}
+        .Err(.Full { item }) => item.close()
+        .Err(.Closed { item }) => item.close()
+    }
+    let over = Vec.new_linear<Over>()
+    if bench.says("over") {
+        match move (try Over.open(given, card)) {
+            .Ok(own) => over.push_linear(move own)
+            .Err(broken) => log.waits.push("no interface: ${broken.why}")
+        }
+    }
+    // Two closures of one call may share only plain parameters, so `bench` is one of its own beside `of`, which holds it too.
+    let (_, done) = map.world.beside({ => read_models(bench, given, hands, beside) }, { => try fly_and_end(of, given, mut memory, mut course, mut view_, mut over, beside, mut timer, mut card, mut ring, mut log) })
+    answers.close_drain { move read => read.discard() }
+    hands.close_drain { move hand => hand.close() }
+    std.sync.Channel.release(move jobs)
+    std.sync.Channel.release(move news)
+    std.sync.Channel.release(move gone)
+    over.drain_with { move own => own.close() }
+    view_.close(mut ring)
+    if done is .Ok(_) { log.time_card(timer, mut card)? }
+    timer.queries.release()
+    timer.answers.release()
+    if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+}
+
+priv fn fly_and_end(of: WholeHour, given: map.view.MapGiven, mut memory: map.view.Held, mut course: Course, mut view_: map.view.View, mut over: Vec<Over>, beside: Beside, mut timer: CardTimes, mut card: wgpu.Card, mut ring: wgpu.Ring, mut log: Log) needs { All } fails { Broken } {
+    let done = try both_flights(of, given, mut memory, mut course, mut view_, mut over, beside, mut timer, mut card, mut ring, mut log)
+    beside.jobs.close()
+    if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+}
+
+/// What the other thread does: it reads the models that pictures lack, until nobody can ask any more.
+priv fn read_models(bench: Bench, given: map.view.MapGiven, hands: std.sync.Channel<wgpu.Card>, beside: Beside) needs { All } {
+    let card = hands.recv() catch { std.sync.ChannelClosed {} => return }
+    loop {
+        let asked = beside.jobs.recv() catch { std.sync.ChannelClosed {} => break }
+        let read = asked.read(map.world.LoadGiven { basis: bench.basis, card, shaders: bench.shaders, ask: bench.ask }, given)
+        // Where the card refuses them the view hears of it when it draws.
+        let _ = try read.send(mut card)
+        match move beside.answers.send(move read) {
+            .Ok(_) => {}
+            .Err(left) => {
+                match move left {
+                    .Full { item } => item.discard()
+                    .Closed { item } => item.discard()
+                }
+            }
+        }
+    }
+    card.close()
+}
+
+priv fn both_flights(of: WholeHour, given: map.view.MapGiven, mut memory: map.view.Held, mut course: Course, mut view_: map.view.View, mut over: Vec<Over>, beside: Beside, mut timer: CardTimes, mut card: wgpu.Card, mut ring: wgpu.Ring, mut log: Log) needs { All } fails { Broken } {
+    let dragged: Option<f64> = if of.bench.number("swings") is .Some(own) { .Some(own) } else { of.bench.number("drags") }
+    let flights: Vec<(str, f64)> = if of.bench.number("opens") is .Some(own) { [("opened near", own)] } else if of.bench.number("leaps") is .Some(own) { [("leapt", own)] } else if of.bench.number("flings") is .Some(own) { [("flung", own * RATE.to_f64())] } else if dragged is .Some(own) { [("dragged", own), ("let go", own)] } else if of.bench.number("steps") is .Some(own) { [("stepped", own)] } else if of.bench.says("near") { [(own.0.clone(), own.1) for own in NEAR_FLIGHTS] } else { [("cold", PLAYED), ("warm", PLAYED), ("playing", PLAYED)] }
+    for (name, speed) in flights {
+        log.flight = name.clone()
+        course.speed = speed
+        if name != "let go" { course.played = 0 }
+        course.steps = name == "stepped"
+        course.drags = name == "dragged" || course.steps
+        course.plays = course.plays && name != "let go" && name != "leapt"
+        course.leaps = if name == "leapt" { .Some(speed.to_i32()) } else { .None }
+        if name == "opened near" { course.legs = if course.clicks is .Some(_) { legs_clicked() } else { legs_opened(if of.bench.says("even") { .Some(course.places[0]) } else { .None }) } } else if name == "leapt" { course.legs = legs_leapt() } else if name == "flung" { course.legs = legs_flung() } else if course.steps { course.legs = legs_stepped(course.places[0]) } else if name == "dragged" || name == "let go" { course.legs = if course.swings is .Some(_) && name == "dragged" { legs_swung() } else { legs_dragged() } } else if name != "cold" && name != "warm" {
+            course.legs = if name == "playing" { legs_played() } else { legs_fast() }
+            course.plays = true
+            course.motion.place(mut course.camera, course.places[0], .Some(2900.0f32), of.bench.basis.picked_land())
+        }
+        course.leg = 0
+        course.picture = 0
+        while !course.is_over() {
+            let step = memory.next()
+            if step is .None { course.is_held = true }
+            let read = during(of, given, map.view.Source { on: of.on, held: memory, line: of.line }, step, mut course, mut view_, mut over, beside, mut timer, mut card, mut ring, mut log)?
+            let (.Some(own), .Some(news)) = (step, move read) else {
+                // Behind the last step too somebody may ask for more: the app looks between any two of its rounds.
+                memory.ask(course.options, of.bench.basis.limits)
+                memory.ask_own(view_.own_reads())
+                continue
+            }
+            let .Some(old) = memory.take(news) else { fail Broken { why: "a step was read for another state" } }
+            // To drop it takes a while: as in the app that is for another thread, here with the next step.
+            let _ = beside.gone.send(old)
+            // As the app does between two rounds.
+            memory.ask(course.options, of.bench.basis.limits)
+            memory.ask_own(view_.own_reads())
+            log.waits.push("took ${name_of(own)} ${log.passed_us()}")
+        }
+    }
+    if of.bench.says("brief") { return }
+    course.plays = false
+    course.played = 0
+    view_.is_served_ahead = false
+    memory.ask(course.options, of.bench.basis.limits)
+    memory.ask_own(view_.own_reads())
+    while memory.next() is .Some(step) { let _ = memory.take(memory.read(of.on, step)) }
+    let chosen = course.options.clone()
+    let clicked = Clicked { units: course.clicked.units.clone(), wings: course.clicked.wings.clone(), base: course.clicked.base }
+    let marked = if course.clicks is .None { map.view.Marked { units: clicked.units, wings: clicked.wings, pointed_base: clicked.base, ..of.marked } } else { of.marked }
+    // The hour on which the play has ended: what somebody else has worked out of it is still on the screen, and has to be what a view that has seen nothing makes of it.
+    let ends = if view_.slot.shown is .Some(last) && (try map.hour.Moment.of(of.line, last.hour)) is .Ok(own) { own } else { of.moment }
+    let of = WholeHour { options: chosen, marked, moment: ends, ..of }
+    let source = map.view.Source { on: of.on, held: memory, line: of.line }
+    if log.models == 1 {
+        // What the last picture has asked for comes first.
+        let read = beside.answers.recv() catch { std.sync.ChannelClosed {} => fail Broken { why: "nobody reads models" } }
+        let notes: Vec<str> = []
+        view_.receive(given, move read, mut card, mut notes) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+    }
+    // Smoke and rain go on from picture to picture, and a picture by itself has none: so once with everything, for whoever reads this, and once without them.
+    // Buildings grow by the clock of the water, by which figures move as well, and whoever begins there begins his movement: so they are the other thing that is left out.
+    // Planes are the third: each follows the place that its scene has for it from where it was, and comes there but for the last bits of its numbers.
+    let without_planes = planes_left_out(of.options)
+    // The last one lies where nobody has been, and nothing in it moves: the pictures of its houses come while everything else stands, and their shadows with them.
+    let nothing_moves = still_houses(of.options)
+    let elsewhere: [f32; 2] = [if course.places[0][0] < 2816.0f32 { course.places[0][0] + 1800.0f32 } else { course.places[0][0] - 1800.0f32 }, course.places[0][1]]
+    for (height, is_judged) in [(2900.0f32, true), (1000.0f32, true), (330.0f32, true), (130.0f32, true), (90.0f32, true), (130.0f32, false), (90.0f32, false), (110.0f32, true)] {
+        let leave_out = if is_judged { STANDING } else { map.view.LeaveOut {} }
+        let is_new = height == 110.0f32
+        let shown = WholeHour { options: if is_new { nothing_moves } else if is_judged { without_planes } else { of.options }, ..of }
+        let place = map.base.Placement.over(if is_new { elsewhere } else { course.places[0] }, height).on(of.bench.basis.size(), of.bench.basis.camera)
+        let clock = course.clock
+        // First it glides there from where the flight has ended, with everything that comes later and fades.
+        let (pictures, settled): (u64, u64) = (0, 0)
+        while pictures < 60 || pictures < 600 && settled < SETTLES {
+            // Nothing paces these pictures: sixty of them can pass before the map counts as at rest, and until then a slow card's are smaller.
+            settled = if view_.slot.waits() || view_.is_small() || view_.asks() is .Some(_) { 0 } else { settled + 1 }
+            let ambient = if is_judged { clock + 4.0f32 } else { clock + std.num.min(pictures, 40).to_f32() * 0.1f32 }
+            resting(shown, given, source, place, leave_out, .Stands, ambient, clock + pictures.to_f32() * 0.1f32, mut view_, beside, mut card, mut ring)?
+            pictures += 1
+        }
+        let rested = view_.read(given.world, mut card) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+        view_.restart()
+        resting(shown, given, source, place, leave_out, .Jumps, clock + 4.0f32, clock + 100.0f32, mut view_, beside, mut card, mut ring)?
+        let alone = view_.read(given.world, mut card) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+        let differ: u64 = 0
+        for at in 0..std.num.min(rested.len(), alone.len()) / 4 { if rested[at * 4..at * 4 + 4] != alone[at * 4..at * 4 + 4] { differ += 1 } }
+        log.lines.push("${if is_judged { "rest" } else { "moving" }}\t${height.to_i32()}\t$differ\t${rested.len() / 4}\t${alone.len() / 4}\t$pictures")
+        log.card_at.push(std.u64.MAX)
+        if differ > 0 {
+            log.pictures.push(("${height.to_i32()} ${if is_judged { "at rest" } else { "moving" }}", rested))
+            log.pictures.push(("${height.to_i32()} ${if is_judged { "alone" } else { "moving alone" }}", alone))
+        }
+        course.clock = clock + 101.0f32
+    }
+    hasty_step(of, given, source, course.places[0], course.clock, mut view_, beside, mut card, mut ring, mut log)?
+}
+
+fn planes_left_out(options: map.layers.run.MapOptions) -> map.layers.run.MapOptions {
+    let out = options.clone()
+    out.graphics.aircraft = false
+    out
+}
+/// Houses, buildings and trees with their shadows, and nothing that asks for a picture of its own.
+priv fn still_houses(options: map.layers.run.MapOptions) -> map.layers.run.MapOptions {
+    let out = planes_left_out(options)
+    out.graphics.map_table = false
+    out.graphics.supply_trains = false
+    out.graphics.units = false
+    out.graphics.battle_plans = false
+    out
+}
+const STANDING: map.view.LeaveOut = map.view.LeaveOut { weather: true, buildings: true }
+
+/// So many pictures nothing has to be left to come until a picture is held to another one: railways and bridges that came last fade in over four.
+priv const SETTLES: u64 = 10
+
+/// The hour a day before, asked for while layers wait, beside the same hour once nothing waits: the picture, and what its layers refuse.
+priv fn hasty_step(of: WholeHour, given: map.view.MapGiven, source: map.view.Source, place: [f32; 2], clock: f32, mut view_: map.view.View, beside: Beside, mut card: wgpu.Card, mut ring: wgpu.Ring, mut log: Log) needs { All } fails { Broken } {
+    let (far, near) = (map.base.Placement.over(place, 2900.0f32).on(of.bench.basis.size(), of.bench.basis.camera), map.base.Placement.over(place, 330.0f32).on(of.bench.basis.size(), of.bench.basis.camera))
+    let before = WholeHour { moment: map.hour.Moment.of(of.line, of.moment.at.hour - 24) catch { _ => fail Broken { why: "there is no day before" } }, ..of }
+    let between = WholeHour { moment: map.hour.Moment.of(of.line, of.moment.at.hour - 12) catch { _ => fail Broken { why: "there is no day before" } }, ..of }
+    // Of this hour nobody has seen anything near the ground, so that no layer has a result of it.
+    resting(between, given, source, far, STANDING, .Jumps, clock, clock, mut view_, beside, mut card, mut ring)?
+    resting(between, given, source, near, STANDING, .Stands, clock, clock + 9.1f32, mut view_, beside, mut card, mut ring)?
+    let waited = view_.slot.waits()
+    // More than one picture: layers that nobody has seen yet come one by one, and models that this hour alone has are read behind the first.
+    let (pictures, settled): (u64, u64) = (0, 0)
+    while pictures < 3 || pictures < 600 && settled < SETTLES {
+        settled = if view_.slot.waits() || view_.is_small() || view_.asks() is .Some(_) { 0 } else { settled + 1 }
+        resting(before, given, source, near, STANDING, .Jumps, clock, clock + 9.2f32, mut view_, beside, mut card, mut ring)?
+        pictures += 1
+    }
+    let (hasty, refused) = (view_.read(given.world, mut card) catch { wgpu.CardFault { why, .. } => fail Broken { why } }, view_.slot.layers.refusals().len())
+    resting(between, given, source, near, STANDING, .Jumps, clock, clock + 9.3f32, mut view_, beside, mut card, mut ring)?
+    for _ in 0..3 { resting(before, given, source, near, STANDING, .Jumps, clock, clock + 9.4f32, mut view_, beside, mut card, mut ring)? }
+    let (calm, usual) = (view_.read(given.world, mut card) catch { wgpu.CardFault { why, .. } => fail Broken { why } }, view_.slot.layers.refusals().len())
+    let differ: u64 = 0
+    for at in 0..std.num.min(hasty.len(), calm.len()) / 4 { if hasty[at * 4..at * 4 + 4] != calm[at * 4..at * 4 + 4] { differ += 1 } }
+    if differ > 0 {
+        log.pictures.push(("hasty at rest", hasty))
+        log.pictures.push(("hasty alone", calm))
+    }
+    log.lines.push("hasty\t$differ\t$refused\t$usual\t$waited\t$pictures")
+    log.card_at.push(std.u64.MAX)
+}
+
+/// One picture of a camera that stands. It costs nobody anything.
+priv fn resting(of: WholeHour, given: map.view.MapGiven, source: map.view.Source, camera: map.base.Camera, leave_out: map.view.LeaveOut, pace: map.view.Pace, ambient: f32, gliding: f32, mut view_: map.view.View, beside: Beside, mut card: wgpu.Card, mut ring: wgpu.Ring) needs { All } fails { Broken } {
+    let nobody = Out { bytes: std.bytes.Bytes.new() }
+    let turn = map.view.ViewTurn { hour: of.moment.at.hour, pace, clocks: map.view.Clocks { ambient, gliding }, camera, target: .None, options: of.options, marked: of.marked, interface: true, leave_out }
+    draw_one(given, source, turn, mut view_, mut card, mut ring, mut nobody, "") catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+    let .Some(asked) = view_.asks() else { return }
+    let _ = beside.jobs.send(asked)
+    let read = beside.answers.recv() catch { std.sync.ChannelClosed {} => fail Broken { why: "nobody reads models" } }
+    let notes: Vec<str> = []
+    view_.receive(given, move read, mut card, mut notes) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+}
+/// Flies on while another thread reads a step of the recording.
+priv fn during(of: WholeHour, given: map.view.MapGiven, source: map.view.Source, step: Option<map.view.HoldStep>, mut course: Course, mut view_: map.view.View, mut over: Vec<Over>, beside: Beside, mut timer: CardTimes, mut card: wgpu.Card, mut ring: wgpu.Ring, mut log: Log) -> Option<map.view.HeldNews> needs { All } fails { Broken } {
+    let (asks, made) = (std.sync.Channel.unbounded<map.view.NextHour>(), std.sync.Channel.unbounded<map.view.NextHour>())
+    let is_dealt = of.bench.says("dealt")
+    let drawn: Result<(), Broken> = .Ok(())
+    // A recording may be lent to a closure and not to a `fork`.
+    beside_two({ => if step is .Some(own) { read_step(source, own, beside) } }, { =>
+        while move (try asks.recv()) is .Ok(next) {
+            next.work(source, given)
+            let _ = made.send(move next)
+        }
+    }, { =>
+        let with_ = if is_dealt { beside } else { Beside { asks: .Some(asks), made: .Some(made), ..beside } }
+        drawn = try fly_until(of, given, source, step is .None, mut course, mut view_, mut over, with_, mut timer, mut card, mut ring, mut log)
+        asks.close()
+    })
+    while move made.try_recv() is .Ok(next) { view_.next.receive(move next) }
+    log.away = 0
+    asks.release()
+    made.release()
+    if drawn is .Err(broken) { fail Broken { why: broken.why.clone() } }
+    if step is .None { return .None }
+    .Some(beside.news.recv() catch { std.sync.ChannelClosed {} => fail Broken { why: "nobody read the step" } })
+}
+/// As long as a round of the app in which nothing of the hours is read.
+priv const PICTURES_OF_A_ROUND: u64 = 30
+priv fn read_step(source: map.view.Source, step: map.view.HoldStep, beside: Beside) needs { All } {
+    let read = source.held.read(source.on, step)
+    let _ = beside.news.send(read)
+    while beside.gone.try_recv() is .Ok(_) {}
+}
+priv fn fly_until(of: WholeHour, given: map.view.MapGiven, source: map.view.Source, is_idle: bool, mut course: Course, mut view_: map.view.View, mut over: Vec<Over>, beside: Beside, mut timer: CardTimes, mut card: wgpu.Card, mut ring: wgpu.Ring, mut log: Log) needs { All } fails { Broken } {
+    let pictures: u64 = 0
+    while (if is_idle { pictures < PICTURES_OF_A_ROUND } else { beside.news.len() == 0 }) && !course.is_over() {
+        pictures += 1
+        picture(of, given, source, mut course, mut view_, mut over, beside, mut timer, mut card, mut ring, mut log)?
+    }
+    // Whatever comes until the next picture belongs to it.
+    log.begin()
+}
+priv fn name_of(step: map.view.HoldStep) -> str { match step { .Open => "open", .Ahead => "ahead", .Runs => "runs", .Columns => "columns", .Past => "past" } }
+
+fn Log.begin(mut log: Log) needs { sys.process.Native } {
+    if log.since != 0 { return }
+    log.since = std.perf.now_ns()
+    log.ran = log.meter.thread_ns()
+}
+fn Log.passed_us(log: Log) -> u64 { (std.perf.now_ns() - log.since) / 1000 }
+
+/// One picture, and the wait until the next one is due.
+fn picture(of: WholeHour, given: map.view.MapGiven, source: map.view.Source, mut course: Course, mut view_: map.view.View, mut over: Vec<Over>, beside: Beside, mut timer: CardTimes, mut card: wgpu.Card, mut ring: wgpu.Ring, mut log: Log) needs { All } fails { Broken } {
+    log.begin()
+    let bench = of.bench
+    // Models that have come are taken in between two pictures.
+    while beside.answers.len() > 0 {
+        let begun = std.perf.now_ns()
+        let read = beside.answers.recv() catch { std.sync.ChannelClosed {} => break }
+        let notes: Vec<str> = []
+        view_.receive(given, move read, mut card, mut notes) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+        log.models = 0
+        log.waits.push("models ${(std.perf.now_ns() - begun) / 1000}")
+    }
+    if bench.says("screen") { as_a_window(given, mut view_, card, mut log) catch { wgpu.CardFault { why, .. } => fail Broken { why } } }
+    view_.is_served_ahead = beside.asks is .Some(_)
+    if beside.made is .Some(own) {
+        while move own.try_recv() is .Ok(next) {
+            view_.next.receive(move next)
+            log.away -= 1
+        }
+    }
+    let taken = log.passed_us()
+    let leg = course.step(bench.basis.picked_land())
+    course.seen += 1
+    if course.seen == CHOSEN_AT && course.chooses is .Some(mode) {
+        course.options.mode = mode.clone()
+        course.chooses = .None
+    }
+    if course.clicks is .Some(at) && (if at == ONCE_HELD { course.is_held && course.seen > CHOSEN_AT * 4 } else { course.seen >= at }) {
+        course.clicks = .None
+        course.since_click = 1
+        log.waits.push("clicks")
+    } else if course.since_click > 0 {
+        course.since_click += 1
+        if course.since_click == BEHIND_CLICK { course.leg = course.legs.len() }
+    }
+    if log.flight == "flung" {
+        // Nothing is pulled before the memory has all of it: then an hour is late because it is worked out, and for no other reason.
+        if !course.is_held { course.picture = 0 }
+        course.drags = course.is_held && course.picture % FLING < PULLED
+        course.plays = course.drags
+    }
+    if log.flight == "leapt" {
+        if !course.is_held { course.picture = 0 } else if course.picture % LEAP == LEAP - 1 { course.leapt += 1 }
+    }
+    course.played += if course.plays { 1 } else { 0 }
+    let (hour, fraction) = course.hour(of)
+    let turn = map.view.ViewTurn { hour, fraction, seek: course.leapt, pace: if course.drags { .Jumps } else if course.plays { .Runs(course.speed) } else { .Stands }, clocks: map.view.Clocks { ambient: course.clock, gliding: course.clock }, camera: course.camera, target: course.motion.target(), options: course.options, marked: course.marked(of.marked), interface: true }
+    let is_measured = bench.says("parts")
+    log.laps.begin(is_measured)
+    view_.laps.begin(is_measured)
+    let gone = view_.go(given, source, turn, mut card, mut ring) catch {
+        wgpu.CardFault { why, .. } => fail Broken { why }
+        refused => fail Broken { why: refused.text() }
+    }
+    log.laps.join(mut view_.laps)
+    let went = log.passed_us()
+    if log.flight == "flung" && log.shown is .Some(last) && view_.slot.shown is .Some(now) && now.hour > last {
+        // `late`: the hand had let go before it came. `played`: the picture took the hours between for time that has passed.
+        log.waits.push("${if course.drags { "pulled" } else { "late" }} ${now.hour - last}${if view_.went == .Anew { "" } else { " played" }}")
+    }
+    if log.flight == "leapt" && log.shown is .Some(last) && view_.slot.shown is .Some(now) && now.hour != last { log.waits.push("${if now.hour > last { "on" } else { "back" }} ${now.hour - last}${if view_.went == .Anew { "" } else { " played" }}") }
+    log.shown = if view_.slot.shown is .Some(now) { .Some(now.hour) } else { .None }
+    let drawn = went
+    if gone != .Same {
+        let (seconds, speed, is_even) = (course.clock, course.speed, bench.says("even") && course.plays)
+        view_.laps.begin(is_measured)
+        // On a thread beside the picture, as the app lays its interface.
+        view_.make_ready(given.world, card) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+        let picture = view_.lend(given)
+        let lent = std.sync.Channel.unbounded<Over>()
+        while true {
+            let own = over.pop_linear() catch { std.NotFound {} => break }
+            lend_over(move own, lent)
+        }
+        let now = OverGiven { given, options: course.options, left_out: map.view.LeaveOut {}, nato: false, seconds }
+        let written = lay_and_write(mut view_, picture, given, now, source, lent, card, mut ring)
+        lent.close_drain { move own => over.push_linear(move own) }
+        view_.give_back(move picture)
+        if written is .Err(fault) { fail Broken { why: fault.why.clone() } }
+        if is_even {
+            for own in over { log.even[0].take_counters(own.counters.stacks) }
+            log.even[0].take_figures(view_.units())
+            view_.look(given, source) { shown, mut glides => log.even[0].look(log.flight, given.world, shown, hour, fraction, speed, mut glides) }
+        }
+        log.laps.join(mut view_.laps)
+        for own in mut over { own.fill(given, card, bench.screen()) catch { wgpu.CardFault { why, .. } => fail Broken { why } } }
+        log.laps.lap(.Quads)
+        drawn = log.passed_us()
+        send(mut view_, mut over, mut timer, mut card, mut ring, mut log) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+        log.laps.lap(.HandOver)
+    } else { log.card_at.push(std.u64.MAX) }
+    if bench.says("films") && course.plays && leg == "opened" && course.seen % 2 == 0 && !over.is_empty() {
+        let texels = over[0].read(view_, given.world, mut card, SCREEN) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+        log.pictures.push(("film ${hour.to_f64() + fraction.to_f64()}", middle_of(texels)))
+    }
+    if log.models == 0 && view_.asks() is .Some(asked) {
+        log.models = 1
+        let _ = beside.jobs.send(asked)
+    }
+    if beside.asks is .Some(own) && move view_.asks_next(given, source, log.away) is .Some(next) {
+        let _ = own.send(move next)
+        log.away += 1
+    }
+    log.laps.lap(.Behind)
+    if is_measured && gone != .Same { log.parts.push("${log.flight}\t$leg\t${course.camera.height.to_i32()}\t${log.laps.told()}") }
+    let (all, ran) = (log.passed_us(), (log.meter.thread_ns() - log.ran) / 1000)
+    let count = view_.counted()
+    let made = log.built(view_.slot.layers)
+    // Behind a dozen pictures it is told what holds a layer up, and which it is.
+    if view_.slot.pictures_missing() > 12 { for one in view_.slot.layers.missing_ones(view_.slot.pair.shown) { log.waits.push("lacks $one") } }
+    let hours = log.hours(view_.slot, turn.hour)
+    log.lines.push("${log.flight}\t$leg\t${course.camera.height.to_i32()}\t$all\t$ran\t${went - taken}\t${drawn - went}\t${all - drawn}\t$taken\t-\t${count.bytes_written}\t${count.bodies}\t${if gone is .Half(_) { "half" } else { "whole" }}\t${std.text.join(log.waits, ", ")}\t$made\t$hours\t${ground_of(view_.slot, course.options)}\t${log.vanished(view_.slot)}\t${if view_.slot.awaits_own() { "1" } else { "0" }}")
+    log.waits.clear()
+    let begun = log.since
+    log.since = 0
+    let due = begun + 1_000_000_000 / RATE
+    let now = std.perf.now_ns()
+    if now < due { if bench.says("spins") { while std.perf.now_ns() < due {} } else { let _ = try std.tasks.sleep(std.time.Duration { ns: (due - now).to_i64() }) } }
+}
+
+priv fn lay_and_write(mut view_: map.view.View, picture: map.view.LentPicture, given: map.view.MapGiven, now: OverGiven, source: map.view.Source, lent: std.sync.Channel<Over>, card: wgpu.Card, mut ring: wgpu.Ring) -> Result<(), wgpu.CardFault> needs { All } {
+    let (_, done) = map.world.beside({ => lay_over(lent, now, picture, source) }, { => try view_.write(picture, given, source, card, mut ring) })
+    done
+}
+priv fn lay_over(lent: std.sync.Channel<Over>, now: OverGiven, picture: map.view.LentPicture, source: map.view.Source) needs { All } {
+    let glides = picture.glides(now.given, source)
+    if move lent.try_recv() is .Ok(own) {
+        own.lay(now, picture.seen.shown(now.given, source), mut glides)
+        lend_over(move own, lent)
+    }
+    picture.lay_back(move glides)
+}
+priv fn lend_over(move own: Over, lent: std.sync.Channel<Over>) needs { wgpu.Gpu } { match move lent.send(move own) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() } }
+
+/// A window gives no picture to draw into while the card has two of them: so a card that is too slow holds up whoever draws. And whoever owns the view opens the smaller targets that it wants.
+fn as_a_window(given: map.view.MapGiven, mut view_: map.view.View, card: wgpu.Card, mut log: Log) needs { All } fails { wgpu.CardFault } {
+    if log.sent.len() >= 2 { card.wait(log.sent[log.sent.len() - 2])? }
+    if view_.wants_small() is .Some(shape) { view_.give_targets(given, card, move map.view.Targets.open(card, shape)?) }
+    if view_.is_small() { log.waits.push("small") }
+}
+
+/// The middle quarter of a picture as large as the screen.
+priv fn middle_of(texels: [u8]) -> Vec<u8> {
+    let (wide, high) = (SCREEN[0].to_u64(), SCREEN[1].to_u64())
+    let out: Vec<u8> = []
+    if texels.len() != wide * high * 4 { return out }
+    for row in high / 4..high * 3 / 4 { out.append_copy(texels[(row * wide + wide / 4) * 4..(row * wide + wide * 3 / 4) * 4].to_vec()) }
+    out
+}
+
+/// How many layers were to be seen before and are not now, though the camera's height asks for them. A view without an hour shows none.
+fn Log.vanished(mut log: Log, slot: map.view.HourSlot) -> u64 {
+    let out: u64 = 0
+    while log.was_there.len() < map.layers.run.LAYER_COUNT { log.was_there.push(false) }
+    for at in 0..map.layers.run.LAYER_COUNT {
+        let layer = map.layers.run.Layer.of(at)
+        let is_there = slot.pair.shown.moment() is .Some(_) && slot.layers.out(layer) is .Some(_)
+        log.was_there[at] = is_there || log.was_there[at] && slot.layers.slot(layer) is .Some(_)
+        if log.was_there[at] && !is_there { out += 1 }
+    }
+    out
+}
+
+/// Whose colours lie on the ground.
+fn ground_of(slot: map.view.HourSlot, options: map.layers.run.MapOptions) -> str {
+    let is_plain = slot.layers.out(.Political) is .Some(_)
+    if !is_plain && slot.layers.out(.ModeFills) is .None { return "bare" }
+    if is_plain == options.mode.is(.Default) { "asked" } else { "former" }
+}
+
+/// The hour that was asked for and the one that is shown, how many columns of it were read from the file since the picture before, and the pictures that the latest layer is behind.
+fn Log.hours(mut log: Log, slot: map.view.HourSlot, asked: i32) -> str {
+    let shown = if slot.shown is .Some(own) { own.hour } else { 0 }
+    let count = slot.pair.shown.read_from_file()
+    let news = if log.file_hour != shown || count > log.file_count { count } else { 0 }
+    log.file_hour = shown
+    log.file_count = count
+    "$asked\t$shown\t$news\t${slot.pictures_behind()}\t${slot.pictures_missing()}"
+}
+
+/// Which layers were built since the picture before, each with its microseconds, the longest first.
+priv fn Log.built(mut log: Log, layers: map.layers.run.Layers) -> str {
+    let out: Vec<str> = []
+    for (layer, took) in layers.times() {
+        let version = if layers.slot(layer) is .Some(own) { own.version } else { 0 }
+        while log.versions.len() <= layer.index() { log.versions.push(0) }
+        if log.versions[layer.index()] != version { out.push("${layer.name()} ${took / 1000}") }
+        log.versions[layer.index()] = version
+    }
+    std.text.join(out, ", ")
+}
+
+fn card_times(card: wgpu.Card) -> CardTimes needs { All } fails { Broken } {
+    let queries = card.new_queries(.Timestamp, (TIMED * 2).to_u32()) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+    let answers = card.new_buffer(wgpu.BufferAsk { size: TIMED * 16, usage: wgpu.BufferUsage.QUERY_RESOLVE | wgpu.BufferUsage.COPY_SRC }) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+    CardTimes { queries, answers }
+}
+
+/// Sends the picture between two looks at the card's clock. Of a picture in two halves that is the second one.
+priv fn send(mut view_: map.view.View, mut over: Vec<Over>, mut timer: CardTimes, mut card: wgpu.Card, mut ring: wgpu.Ring, mut log: Log) needs { All } fails { wgpu.CardFault } {
+    let (pieces, work) = (Vec.new_linear<wgpu.Piece>(), Vec.new_linear<wgpu.CommandBuffer>())
+    let is_timed = timer.next < TIMED
+    log.card_at.push(if is_timed { timer.next } else { std.u64.MAX })
+    let filled: Result<(), wgpu.CardFault> = if is_timed { try stamp(card, timer, 0, mut work) } else { .Ok(()) }
+    view_.hand_over(mut pieces, mut work)
+    for own in mut over { if filled is .Ok(_) { filled = try own.send(card, mut ring, mut pieces, mut work) } }
+    if is_timed && filled is .Ok(_) { filled = try stamp(card, timer, 1, mut work) }
+    if is_timed { timer.next += 1 }
+    let sent: Result<wgpu.Sent, wgpu.CardFault> = if filled is .Err(fault) { .Err(fault.clone()) } else { try ring.send(mut card, mut pieces, mut work) }
+    pieces.drain_with { move piece => ring.give_back(move piece) }
+    work.drain_with { move commands => commands.discard() }
+    match sent {
+        .Ok(own) => {
+            view_.sent(own)
+            log.sent.push(own)
+        }
+        .Err(fault) => {
+            view_.lost()
+            fail fault.clone()
+        }
+    }
+}
+priv fn stamp(card: wgpu.Card, timer: CardTimes, behind: u64, mut work: Vec<wgpu.CommandBuffer>) needs { All } fails { wgpu.CardFault } {
+    let encoder = card.encoder()
+    encoder.time(timer.queries, (timer.next * 2 + behind).to_u32())
+    work.push_linear(encoder.finish()?)
+}
+
+/// Reads the card's clock back and writes its microseconds into the lines.
+priv fn Log.time_card(mut log: Log, timer: CardTimes, mut card: wgpu.Card) needs { All } fails { Broken } {
+    if timer.next == 0 { return }
+    let encoder = card.encoder()
+    encoder.resolve(timer.queries, 0, (timer.next * 2).to_u32(), timer.answers, 0)
+    let commands = encoder.finish() catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+    let _ = card.send_one(move commands) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+    let times = card.read_buffer(timer.answers, TIMED * 16) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+    let tick = card.tick().to_f64()
+    for at in 0..log.lines.len() {
+        let place = log.card_at[at]
+        if place == std.u64.MAX { continue }
+        let (from_, to) = (std.bytes.load_u64_le(times, place * 16), std.bytes.load_u64_le(times, place * 16 + 8))
+        log.lines[at] = std.text.replace(log.lines[at], "\t-\t", "\t${(to.saturating_sub(from_).to_f64() * tick / 1000.0).to_u64()}\t")
+    }
+}

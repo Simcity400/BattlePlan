@@ -1,0 +1,17 @@
+namespace engine.land
+
+test "each rule is read at its width, and one that is missing leaves the others" {
+    let defines = MovementDefines.defines()
+    for missing in 0..=defines.len() {
+        let made = engine.ship.MadeGame.new(16)
+        for i in 0..defines.len() {
+            // The upper half of a narrow rule belongs to the next one.
+            let value = -(i.to_i64()) * 1_000 - 1
+            if i != missing { made.put_program(defines[i].rva, if defines[i].narrow { value.to_u64() & 0xffff_ffff | 0x7_0000_0000 } else { value.to_u64() }) }
+        }
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+            let values = MovementDefines.capture()
+            for i in 0..defines.len() { if i == missing { assert why(values[i]) == "movement define unreadable" } else { assert values[i] == .Ok(-(i.to_i64()) * 1_000 - 1) } }
+        }
+    }
+}

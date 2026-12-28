@@ -2,7 +2,7 @@
 desktop, MIME, licence and notice files, and the inventory every package is checked against.
 
 The `.deb` (tools/release_pack_deb.py) and the AppImage (tools/release_pack_appimage.py) carry
-the same executable and DXC bytes. Each pack writes an inventory of what it meant to place,
+the same replay, native and Proton recorders, collectors, graphics library and DXC bytes. Each pack writes an inventory
 from its inputs; each check (tools/release_smoke_deb.py, tools/release_smoke_appimage.py) reads
 the finished package back and compares every path, type, mode, size, SHA-256 and link target
 with that inventory, and the inventory with the approved manifest in packaging/linux.
@@ -11,22 +11,32 @@ import gzip
 import hashlib
 import io
 import json
+import os
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
+import time
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools" / "blood"))
+import glibc
+
 PACKAGING = ROOT / "packaging" / "linux"
-NOTICES = PACKAGING / "notices.json"
+NOTICES = ROOT / "packaging" / "notices.json"
 CHUNK = 1 << 20
 SEMVER = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.]+))?")
 MIME_TYPE = "application/x-battleplan-recording"
 SUMMARY = "Campaign replays and analytics"
+PROTON_FILES = ("battleplan.exe", "battleplan-recorder.exe", "battleplan-cli.exe", "collector.dll", "SDL3.dll", "wgpu_native.dll")
+NATIVE_HELPERS = {"recorder": "battleplan-linux-recorder", "collector": "libbattleplan_collector.so", "graphics": "libwgpu_native.so"}
+APP_HELP = f"the x86-64 Linux battleplan executable with {', '.join(NATIVE_HELPERS.values())} beside it"
+PACKAGED_ELFS = tuple(f"usr/lib/battleplan/{name}" for name in ("battleplan", *NATIVE_HELPERS.values(), "libdxcompiler.so"))
 
 
 class PackError(Exception):
@@ -85,7 +95,7 @@ def debian_version(version):
     return f"{version.split('-', 1)[0]}~{prerelease}"
 
 
-def elf_x86_64(path, what):
+def elf_x86_64(path, what, *, shared_object=False):
     """Refuses `path` by name unless it is a 64-bit little-endian x86-64 ELF executable or library."""
     with open(path, "rb") as file:
         header = file.read(20)
@@ -95,12 +105,139 @@ def elf_x86_64(path, what):
         raise PackError(f"{what} {path} is not a 64-bit little-endian ELF file")
     if int.from_bytes(header[18:20], "little") != 0x3E:
         raise PackError(f"{what} {path} is not built for x86-64")
+    if shared_object and int.from_bytes(header[16:18], "little") != 3:
+        raise PackError(f"{what} {path} must be an ELF shared object (ET_DYN)")
+    try:
+        bad = glibc.problems(path, packaged=(*NATIVE_HELPERS.values(), "libdxcompiler.so"))
+    except (glibc.Refused, OSError) as error:
+        raise PackError(f"{what} {path}: {error}") from None
+    if bad:
+        raise PackError("\n".join(bad))
+
+
+def native_files(app):
+    app = Path(app)
+    elf_x86_64(app, "--app")
+    inputs = {"app": app}
+    for role, name in NATIVE_HELPERS.items():
+        path = app.with_name(name)
+        if not path.is_file():
+            raise PackError(f"Missing {path}. `python tools/blood/packages.py gather` lays it beside the program.")
+        elf_x86_64(path, f"Linux {role}", shared_object=role != "recorder")
+        inputs[role] = path
+    return inputs
+
+
+def proton_files(prebuilt):
+    import release_pack_windows as windows
+
+    if prebuilt is None:
+        raise PackError("--prebuilt-dir must point to the Windows binaries from this build")
+    inputs = {}
+    for name in PROTON_FILES:
+        path = Path(prebuilt) / name
+        try:
+            pe = windows.inspect_pe(path)
+        except (OSError, windows.PackError) as error:
+            raise PackError(f"cannot package {name} for Proton: {error}") from error
+        if pe["format"] != "PE32+" or pe["machine"] != "x86_64" or pe["is_dll"] != name.endswith(".dll"):
+            raise PackError(f"{name} has the wrong architecture or file type for the x86-64 Proton recorder")
+        inputs[name] = path
+    return inputs
+
+
+def recording_problems(program, recording, environment):
+    """Read the main branch at its own start hour, including games loaded from a save."""
+    def query(group, command, *args):
+        done = subprocess.run([program, group, command, recording, *args], env=environment, capture_output=True,
+                              text=True, timeout=180)
+        if done.returncode:
+            raise PackError(f"{group} {command} exited {done.returncode}: {(done.stderr or done.stdout)[:400]}")
+        return json.loads(done.stdout)["result"]
+
+    try:
+        branches = query("recording", "branches")
+        main = branches["main"]
+        branch = next((branch for branch in branches["branches"] if branch["number"] == main), None)
+        if branch is None:
+            return [f"{program}: {recording} has no main branch"]
+        hour = branch["start"]["hour"]
+        result = query("data", "read", "world.factories", "--hour", str(hour))
+        if result["branch"] != main or not any(row["hour"] == hour for row in result["readings"]):
+            return [f"{program}: world.factories gave no reading for branch {main} at hour {hour}"]
+    except (OSError, subprocess.TimeoutExpired, KeyError, TypeError, ValueError, PackError) as error:
+        return [f"{program}: could not read {recording}: {error}"]
+    return []
+
+
+def recorder_problems(program, scratch, environment, recording=None):
+    """Check native dispatch and the persistent helper bundle through the packaged CLI, without a game or Steam."""
+    root = scratch / "recorder"
+    game, profile, output = root / "game", root / "profile", root / "my recordings"
+    for folder in (game, profile, output):
+        folder.mkdir(parents=True)
+    (game / "hoi4").write_bytes(b"invalid ELF")
+    env = {key: value for key, value in environment.items() if not key.startswith(("STEAM_", "BATTLEPLAN_"))}
+    env.update(HOME=str(root), XDG_CONFIG_HOME=str(root / "config"), XDG_DATA_HOME=str(root / "data"),
+               XDG_CACHE_HOME=str(root / "cache"))
+    problems = recording_problems(program, Path(recording).resolve(), env) if recording is not None else []
+    steam = root / "data/Steam"
+    prefix = steam / "steamapps/compatdata/394360"
+    tool = steam / "steamapps/common/Proton test"
+    (prefix / "pfx/dosdevices").mkdir(parents=True)
+    (prefix / "pfx/dosdevices/z:").symlink_to("/")
+    (prefix / "config_info").write_text(f"test\ntest\n{tool}/files/lib\n{steam}\n")
+    tool.mkdir(parents=True)
+    launcher = tool / "proton"
+    launcher.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, os, sys\n"
+        "print(json.dumps({'schemaVersion': 3, 'ok': True, 'command': 'dev detach', "
+        "'result': {'args': sys.argv[1:], 'shim': os.getenv('BATTLEPLAN_CLI_SHIM')}}))\n"
+    )
+    launcher.chmod(0o755)
+
+    def run(tool_name, *args):
+        done = subprocess.run([program, "dev", tool_name, "--out", output, *args], env=env,
+                              capture_output=True, text=True, timeout=120)
+        try:
+            reply = json.loads(done.stdout.rstrip().split("\n")[-1])
+        except ValueError:
+            raise PackError(f"dev {tool_name} gave no recorder reply: {(done.stderr or done.stdout)[:400]}") from None
+        return done.returncode, reply
+
+    try:
+        status, reply = run("record", "--game-dir", game, "--user-dir", profile)
+        refused = reply.get("error", {})
+        if not status or refused.get("code") != "dev.failed" or "is not a native Linux ELF executable" not in refused.get("message", ""):
+            raise PackError(f"native recorder did not reject invalid game data before launch: {reply}")
+        env["STEAM_COMPAT_DATA_PATH"] = str(prefix)
+        status, reply = run("detach")
+        result = reply.get("result", {})
+        args = result.get("args", [])
+        expected = ["dev", "detach", "--out", "Z:" + str(output).replace("/", "\\")]
+        if status or result.get("shim") is not None or args[:1] != ["runinprefix"] or args[2:] != expected:
+            raise PackError(f"Proton test launcher received an unexpected command: {reply}")
+        helper = Path(args[1])
+        if helper.name != "battleplan-cli.exe" or not helper.resolve().is_relative_to((root / "cache").resolve()):
+            raise PackError(f"Proton CLI {helper} is outside the persistent cache")
+        proton_files(helper.parent)
+    except (OSError, subprocess.TimeoutExpired, PackError) as error:
+        problems.append(f"{program}: recorder check failed: {error}")
+    return problems
+
+
+def input_origin(name):
+    if name == "app" or name in NATIVE_HELPERS or name in PROTON_FILES:
+        return "build"
+    return {"dxc": "pin", "icon": "repository", "licence": "repository"}.get(name, "generated")
 
 
 def dxc_pin():
     """The Linux DXC pin CI already stages: (archive URL, archive SHA-256, member, member SHA-256)."""
     import ci
-    return ci.LINUX_SHADER_COMPILER
+    pin = ci.shader_compiler("linux")
+    return pin.address, pin.sha256, pin.member, pin.member_sha256
 
 
 def dxc_library(out, archive=None, library=None, pin=None):
@@ -155,6 +292,10 @@ def desktop_entry(command):
         "Categories=Game;StrategyGame;\n"
         f"MimeType={MIME_TYPE};\n"
         "StartupWMClass=battleplan\n"
+        "Actions=Recorder;\n"
+        "\n[Desktop Action Recorder]\n"
+        "Name=Open BattlePlan Recorder\n"
+        f"Exec={command} --recorder\n"
     ).encode()
 
 
@@ -169,6 +310,49 @@ def mime_package():
         "  </mime-type>\n"
         "</mime-info>\n"
     ).encode()
+
+
+def desktop_problems(share, scratch):
+    """What a desktop makes of the installed share folder: the entry is valid, a recording is known by its name, and
+    opening it starts BattlePlan with the whole path. Needs desktop-file-utils, shared-mime-info and libglib2.0-bin."""
+    share = Path(shutil.copytree(share, scratch / "share"))
+    home, program, told = scratch / "home", scratch / "battleplan", scratch / "told"
+    home.mkdir()
+    recording = scratch / "The war of 1936.battleplan"
+    recording.write_bytes(b"BattlePlan")
+    program.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{told}.new"\nmv "{told}.new" "{told}"\n')
+    program.chmod(0o755)
+    entry = share / "applications" / "battleplan.desktop"
+    problems = []
+    env = {**os.environ, "HOME": str(home), "XDG_DATA_HOME": str(home / "data"), "XDG_CONFIG_HOME": str(home / "config"), "XDG_DATA_DIRS": f"{share}:/usr/share"}
+
+    def run(*command):
+        try:
+            done = subprocess.run([str(word) for word in command], env=env, capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            problems.append(f"{command[0]} could not run: {error}")
+            return ""
+        if done.returncode:
+            problems.append(f"{command[0]} exited {done.returncode}: {(done.stderr or done.stdout).strip()[:400]}")
+        return done.stdout.strip()
+
+    if said := run("desktop-file-validate", entry):
+        problems.append(f"battleplan.desktop: {said}")
+    entry.write_text(entry.read_text().replace("Exec=/usr/bin/battleplan", f"Exec={program}"))
+    run("update-mime-database", share / "mime")
+    run("update-desktop-database", share / "applications")
+    if MIME_TYPE not in (known := run("gio", "info", "-a", "standard::content-type", recording)):
+        problems.append(f"a recording is taken for another type of file: {known}")
+    if "battleplan.desktop" not in (opens := run("gio", "mime", MIME_TYPE)):
+        problems.append(f"no program opens a recording: {opens}")
+    run("gio", "launch", entry, recording)
+    until = time.monotonic() + 10
+    while not told.exists() and time.monotonic() < until:
+        time.sleep(0.05)
+    heard = told.read_text().splitlines() if told.exists() else None
+    if heard != [str(recording)]:
+        problems.append(f"opening a recording starts BattlePlan with {heard}, not with its path")
+    return problems
 
 
 def debian_copyright(licence, homepage):

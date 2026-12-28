@@ -1,0 +1,171 @@
+/// `@derive(sys.json.Cases)` writes `std.Json` for an enum whose cases hold values, with serde's bytes:
+/// `"stop"`, `{"wait":4}`, `{"move":[1,2]}`. `@derive(std.Json)` writes `{"wait":{"0":4}}` instead, and
+/// cannot read what the Rust app saved. A case with named fields holds a struct: the bytes are the same.
+namespace sys.json
+
+/// `rename_all` on the enum, `rename` on a case.
+pub struct CasesAttrs { pub rename_all: str = "", pub rename: str = "" }
+
+@deriver(sys.json.derive_cases, attrs: sys.json.CasesAttrs, outputs: ["impl std.Json for {T}"], uses: [
+    std.Json, sys.json.Found, sys.json.find_case, sys.json.expect_unit, sys.json.expect_held, sys.json.expect, sys.json.no_case, std.json.put,
+])
+pub trait Cases {}
+
+/// The case a text names, where it stands, and whether its values follow.
+pub struct Found { pub at: u64, pub name: str, pub holds: bool }
+
+pub fn find_case(bytes: [u8], mut at: u64, depth: u64) -> Found fails { std.json.Bad } {
+    let start = std.json.skip_ws(bytes, at)
+    let holds = start < bytes.len() && bytes[start] == '{'
+    if holds && depth >= std.json.MAX_DEPTH { fail std.json.Bad { at: start, field: .None, expected: "less nesting", found: .Open } }
+    at = if holds { start + 1 } else { start }
+    let name: str = std.Json.from_json_at(bytes, mut at, 0)?
+    if holds { expect(bytes, mut at, ':')? }
+    Found { at: start, name, holds }
+}
+
+/// Moves `at` past `mark`, which must come next.
+pub fn expect(bytes: [u8], mut at: u64, mark: u8) fails { std.json.Bad } {
+    let next = std.json.skip_ws(bytes, at)
+    if next >= bytes.len() || bytes[next] != mark {
+        let found = next
+        fail std.json.Bad { at: next, field: .None, expected: "`${std.text.from_utf8_lossy([mark])}`", found: std.json.lex(bytes, mut found) }
+    }
+    at = next + 1
+}
+
+/// A case without values is its name, or `{"name":null}`.
+pub fn expect_unit(found: Found, bytes: [u8], mut at: u64) fails { std.json.Bad } {
+    if !found.holds { return }
+    let start = at
+    let token = std.json.lex(bytes, mut at)
+    if !(token is .Null) { fail std.json.Bad { at: start, field: .Some(found.name.clone()), expected: "null", found: token } }
+    expect(bytes, mut at, '}')?
+}
+pub fn expect_held(found: Found) fails { std.json.Bad } {
+    if !found.holds { fail std.json.Bad { at: found.at, field: .None, expected: "`${found.name}` with its value", found: .Str } }
+}
+
+pub fn no_case<T>(at: u64, wanted: str) -> T fails { std.json.Bad } { fail std.json.Bad { at, field: .None, expected: wanted.clone(), found: .Str } }
+
+@budget(max_steps: 4000000)
+pub fn derive_cases(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try { plan_cases(s)? } catch { std.meta.Refused { field, reason } => .Refuse { field, reason } }
+}
+
+priv fn plan_cases(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    std.meta.check_target_non_linear(s)?
+    let cases = s.variants()
+    if cases.is_empty() { fail std.meta.Refused { field: "", reason: "only an enum with cases derives this" } }
+    let rule = std.meta.attr_str(std.meta.def_attrs(s, s.target), "rename_all", "")?
+    let b = std.meta.builder(s)
+    let json = std.meta.declared_use(s, "std.Json")?
+    let put = std.meta.declared_use(s, "std.json.put")?
+    let expect_it = std.meta.declared_use(s, "sys.json.expect")?
+    let target = s.target
+    let wanted = "a case of ${std.meta.def_info(s, target).name}"
+    let found = std.meta.local(mut b, "found")
+    let arms: Vec<std.meta.MatchArm> = []
+    let missing = std.meta.declared_use(s, "sys.json.no_case")?
+    let read = quote { $missing($found.at, $wanted)? }
+    let names: Vec<str> = []
+    for case in cases {
+        if case.fields.len() > 0 && !case.positional { fail std.meta.Refused { field: case.name.clone(), reason: "give the fields a struct of their own and let the case hold it: `${case.name}(${case.name})`" } }
+        for f in case.fields {
+            if std.meta.ty_node(s, f.ty) is .Param { .. } { fail std.meta.Refused { field: case.name.clone(), reason: "not for a generic enum: write `impl std.Json` by hand" } }
+        }
+        let name = std.meta.attr_str(case.attrs, "rename", "")?
+        if name == "" { name = spelled(case.name, rule)? }
+        if names.contains(name) { fail std.meta.Refused { field: case.name.clone(), reason: "two cases are called `$name`" } }
+        names.push(name.clone())
+        arms.push(put_arm(mut b, s, json, put, case, name))
+    }
+    for i in 0..cases.len() {
+        let at = cases.len() - 1 - i
+        let name = names[at].clone()
+        let taken = take_case(mut b, s, json, expect_it, cases[at])?
+        read = quote { if $found.name == $name { $taken } else { $read } }
+    }
+    let whole = std.meta.param(mut b, 0)
+    let bytes = std.meta.param(mut b, 0)
+    let at = std.meta.param(mut b, 1)
+    let depth = std.meta.param(mut b, 2)
+    let found_ty = std.meta.push_ty(mut b, .Named { def: std.meta.declared_use(s, "sys.json.Found")?, args: [] })
+    let find = std.meta.declared_use(s, "sys.json.find_case")?
+    let first = quote { $find($bytes, mut $at, $depth)? }
+    let taken = std.meta.let_expr(mut b, "found", found_ty, first, read)
+    let target_ty = std.meta.push_ty(mut b, .Named { def: target, args: [] })
+    let fns: Vec<std.meta.ImplFn> = [
+        std.meta.ImplFn { name: "to_json", overflow: .Default, body: quote { match $whole { ..$arms } } },
+        std.meta.ImplFn { name: "from_json", overflow: .Default, body: quote { $json.from_json_at($bytes, mut $at, 0u64)? } },
+        std.meta.ImplFn { name: "from_json_at", overflow: .Default, body: taken },
+        std.meta.ImplFn { name: "absent", overflow: .Default, body: quote { $missing(0u64, $wanted)? } },
+    ]
+    std.meta.items(b, [.Impl { trait_def: json, self_type: target_ty, fns }])
+}
+
+/// Writes one case.
+priv fn put_arm(mut b: std.meta.Builder, s: std.meta.Schema, json: std.meta.Def, put: std.meta.Def, case: std.meta.Variant, name: str) -> std.meta.MatchArm {
+    let out = std.meta.param(mut b, 1)
+    let at = std.meta.param(mut b, 2)
+    let count = case.fields.len()
+    let quoted = std.json.encode(name)
+    let open = if count == 0 { quoted } else if count == 1 { "{$quoted:" } else { "{$quoted:[" }
+    let steps: Vec<std.meta.Expr> = [quote { $put(mut $out, mut $at, $open) }]
+    for i in 0..count {
+        let value = std.meta.local(mut b, "the_".concat(case.fields[i].name))
+        if i > 0 { steps.push(quote { $put(mut $out, mut $at, ",") }) }
+        steps.push(quote { $json.to_json($value, mut $out, mut $at) })
+    }
+    let close = if count == 1 { "}" } else { "]}" }
+    if count > 0 { steps.push(quote { $put(mut $out, mut $at, $close) }) }
+    let pattern = std.meta.variant_bind_pat(mut b, s.target, case.name, "the_", case.fields)
+    std.meta.arm(mut b, pattern, quote { ..$steps; })
+}
+
+/// Reads the values of one case, whose name has been read.
+priv fn take_case(mut b: std.meta.Builder, s: std.meta.Schema, json: std.meta.Def, expect_it: std.meta.Def, case: std.meta.Variant) -> std.meta.Expr fails { std.meta.Refused } {
+    let bytes = std.meta.param(mut b, 0)
+    let at = std.meta.param(mut b, 1)
+    let depth = std.meta.param(mut b, 2)
+    let found = std.meta.local(mut b, "found")
+    let target = s.target
+    let variant = case.name.clone()
+    let count = case.fields.len()
+    if count == 0 {
+        let unit = std.meta.declared_use(s, "sys.json.expect_unit")?
+        return quote { $unit($found, $bytes, mut $at)?; $target.$variant {} }
+    }
+    let held = std.meta.declared_use(s, "sys.json.expect_held")?
+    let inner = if count == 1 { 1u64 } else { 2u64 }
+    let inits: Vec<std.meta.FieldInit> = [std.meta.FieldInit { name: f.name.clone(), value: std.meta.local(mut b, "the_".concat(f.name)) } for f in case.fields]
+    let built = std.meta.positional_variant(mut b, target, variant, inits)
+    let body = quote { $expect_it($bytes, mut $at, '}')?; $built }
+    if count > 1 { body = quote { $expect_it($bytes, mut $at, ']')?; $body } }
+    for i in 0..count {
+        let f = case.fields[count - 1 - i]
+        let value = quote { $json.from_json_at($bytes, mut $at, $depth + $inner)? }
+        body = std.meta.let_expr(mut b, "the_".concat(f.name), f.ty, value, body)
+        if i + 1 < count { body = quote { $expect_it($bytes, mut $at, ',')?; $body } }
+    }
+    if count > 1 { body = quote { $expect_it($bytes, mut $at, '[')?; $body } }
+    quote { $held($found)?; $body }
+}
+
+/// serde's spelling of a case name: every capital begins a word.
+priv fn spelled(name: str, rule: str) -> str fails { std.meta.Refused } {
+    let break_with = match rule {
+        "" | "PascalCase" => return name.clone()
+        "camelCase" | "lowercase" => ""
+        "snake_case" => "_"
+        "kebab-case" => "-"
+        _ => fail std.meta.Refused { field: "", reason: "unknown rename_all `$rule`" }
+    }
+    let out = std.bytes.Bytes.new()
+    for at in 0..name.len() {
+        let letter = name.byte(at)
+        if at > 0 && std.text.is_ascii_upper(letter) { out.push_str(break_with) }
+        out.push_byte(if at > 0 && rule == "camelCase" { letter } else { std.text.ascii_lower(letter) })
+    }
+    out.to_str() ?? name.clone()
+}

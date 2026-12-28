@@ -1,0 +1,37 @@
+/// One table before its time.
+namespace collector.capture.sampling
+
+priv fn parts_of(table: record.tables.Table) -> u64 {
+    let count: u64 = 0
+    for number in 0..PARTS {
+        let part: DailyPart = std.arena.Ordinal.of(number)
+        if part.tables().contains(table) { count += 1 }
+    }
+    count
+}
+
+test "every table that isn't due at every hour belongs to a part, and no other does" {
+    assert std.arena.Ordinal.index(DailyPart.CombatLog) + 1 == PARTS
+    for id in 0..record.tables.TABLE_COUNT {
+        let .Some(table) = record.tables.Table.of(id.to_u16()) else { continue }
+        // The planes read the members of the theatres in the air, and the theatres tell them.
+        let expected: u64 = if table == .AirTheatreMembers { 2 } else if table.is_staggered() && !table.is_retired() { 1 } else { 0 }
+        assert parts_of(table) == expected
+    }
+}
+
+test "the part of a table that is asked for reads everything, and nobody else does" {
+    let at = collector.projection.At { game: 1, world: 1, hour: 9, look: 1, is_forced: false }
+    let owed = Owed.nothing()
+    assert !hour_of_part(at, owed, .Fuel).is_forced
+    owed.add(.CountryFuel)
+    assert hour_of_part(at, owed, .Fuel).is_forced && !hour_of_part(at, owed, .Industry).is_forced && hour_of_part(at, owed, .Fuel).hour == 9
+    // The last part, and a table that is due at every hour.
+    owed.add(.LendLeaseEquipment)
+    assert hour_of_part(at, owed, .Fuel).is_forced && hour_of_part(at, owed, .CombatLog).is_forced
+    let nobody = Owed.nothing()
+    nobody.add(.Divisions)
+    assert nobody == Owed.nothing()
+    let forced = collector.projection.At { is_forced: true, ..at }
+    assert hour_of_part(forced, owed, .Industry).is_forced && hour_of_part(forced, Owed.nothing(), .Words).is_forced
+}

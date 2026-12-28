@@ -1,0 +1,64 @@
+namespace engine.land
+
+/// Divisions that each have people of this many countries. Every second one is at sea.
+priv fn settlers(count: u64, countries: u32) -> Vec<engine.army.DivisionSeed> {
+    let header: [u8; 24] = [0; 24]
+    let words = [engine.parts.ArmyManpowerValues.VTABLE_RVA.at, 0x1000, countries.to_u64() | (countries.to_u64() << 32)]
+    for word in 0u64..3 { for i in 0u64..8 { header[word * 8 + i] = (words[word] >> (i * 8)).to_u8() } }
+    let seeds: Vec<engine.army.DivisionSeed> = []
+    for i in 0..count {
+        let handle = ((i + 1) << 32) | 1
+        let seed = engine.army.DivisionSeed.of(0, handle)
+        seed.primary_vtable = .Some(engine.army.Army.VTABLE_RVA.at)
+        seed.handle = .Some(handle)
+        seed.naval_transfer_membership = .Some(i % 2)
+        seed.manpower_values = .Some(header)
+        seeds.push(seed)
+    }
+    seeds
+}
+priv struct Settled { rows: Vec<DivisionLandInputsRow>, people: Vec<DivisionLandInputsContributor> }
+priv fn settle(made: engine.ship.MadeGame, seeds: [engine.army.DivisionSeed], source: engine.memory.Outcome) -> Result<Settled, engine.memory.Refused> {
+    let rows: Vec<DivisionLandInputsRow> = []
+    let people: Vec<DivisionLandInputsContributor> = []
+    let read = provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } { try DivisionLandInputs.capture(seeds, source, mut rows, mut people) }
+    match read {
+        .Ok(_) => .Ok(Settled { rows: move rows, people: move people })
+        .Err(refused) => .Err(refused.clone())
+    }
+}
+
+test "every division keeps all countries of its people, however many a mod gives it" {
+    let made = engine.ship.MadeGame.new(0x2000)
+    for i in 0u64..137 {
+        made.put_u32(0x1000 + i * 8, i.to_u32() + 1)
+        made.put_i32(0x1004 + i * 8, -i.to_i32())
+    }
+    for (count, countries) in [(150u64, 3u32), (50, 137), (3, 0)] {
+        let seeds = settlers(count, countries)
+        let found = settle(made, seeds, .Rows(count))?
+        assert found.rows.len() == count && found.people.len() == count * countries.to_u64()
+        for i in 0..count {
+            let row = found.rows[i]
+            assert row.division == seeds[i].division && row.len == countries.to_u64() && row.naval_transfer == (i % 2 == 1)
+            if countries > 0 { assert found.people[row.start + row.len - 1] == DivisionLandInputsContributor { country: countries, amount: 1 - countries.to_i32() } }
+        }
+    }
+}
+
+test "a division that is not known for sure stops the pass before anybody's people are read" {
+    // Nothing can be read here at all.
+    let nothing = engine.ship.MadeGame.new(16)
+    let seeds = settlers(200, 137)
+    assert why(settle(nothing, seeds, .Rows(200))) == "division manpower entries unreadable"
+    assert why(settle(nothing, seeds, .Rows(201))) == "division land census incomplete"
+    assert why(settle(nothing, seeds, .Partial { rows: 200, unread: 1 })) == "division land census incomplete"
+    assert why(settle(nothing, seeds, .Unavailable("no census"))) == "no census"
+    seeds[199].naval_transfer_membership = .None
+    assert why(settle(nothing, seeds, .Rows(200))) == "division land shared operands unavailable"
+    seeds[199].manpower_values = .None
+    seeds[199].naval_transfer_membership = .Some(0)
+    assert why(settle(nothing, seeds, .Rows(200))) == "division manpower header unavailable"
+    seeds[0].primary_vtable = .None
+    assert why(settle(nothing, seeds, .Rows(200))) == "division land primary identity unavailable"
+}

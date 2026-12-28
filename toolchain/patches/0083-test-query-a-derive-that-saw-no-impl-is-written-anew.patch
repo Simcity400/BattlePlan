@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Simcity400 <64632025+Simcity400@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 19:44:27 +1100
+Subject: [PATCH 83/85] test(query): a derive that saw no impl is written anew
+ when one comes
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ compiler/query/stage/type_page_tests.blood | 40 ++++++++++++++++++++++
+ 1 file changed, 40 insertions(+)
+
+diff --git a/compiler/query/stage/type_page_tests.blood b/compiler/query/stage/type_page_tests.blood
+index 832201ce..ecdb0904 100644
+--- a/compiler/query/stage/type_page_tests.blood
++++ b/compiler/query/stage/type_page_tests.blood
+@@ -128,3 +128,43 @@ test "an impl for one type wakes no reader of another" {
+         }
+     }
+ }
++
++/// A deriver is told which types have its trait, and its answer stands whether or not one has: an
++/// impl that comes later is read by nobody yet. Only the look at the page can wake the derive.
++test "a derive that saw no impl is written anew when one comes, for a type of its own and for a plain one" {
++    provide { std.sim.SimDisk } {
++        provide { std.sys.SimFs, std.sys.Process.Test } {
++            std.sys.Fs.make_dir_all("/cache")?
++            let cuts = blood.store_v2.Cuts {}
++            blood.store_v2.initialize("/store", 11, "app", mut cuts)?
++            let told = std.text.replace(
++                LIVE_DERIVER_SRC,
++                "let n: u64 = match info.shape { Shp.Struct { fields, .. } => std.test_probe.blen(fields.items), _ => 0 }",
++                "let n: u64 = std.test_probe.blen(sc.implemented.items)",
++            )
++            assert told != LIVE_DERIVER_SRC
++            let base = "$told\npub struct Own {}\npub struct Far {}\n@derive(FieldCount) pub struct Holder { f: Own, n: u64 }\n"
++            let own = "impl FieldCount for Own { fn count(x: Self) -> u64 { 1u64 } }\n"
++            let plain = "impl FieldCount for u64 { fn count(x: Self) -> u64 { 2u64 } }\n"
++            let far = "impl FieldCount for Far { fn count(x: Self) -> u64 { 3u64 } }\n"
++            let written: Vec<Vec<u8>> = []
++            for src in ["$base", "$base$own", "$base$own$plain", "$base$plain", "$base$far", "$base$own"] {
++                let (ids, runtime) = se_import_derive(LIVE_DERIVER_STD_SRC, src)?
++                let holder = member_product(ids.get_cloned("FieldCount_for_Holder") ?? fail NotFound {}, .Expand)
++                let ask = cutoff_request()
++                ask.scope = .Roots([holder.clone()])
++                ask.parameters.insert(close_target_key(), blood_core.packed(CloseTarget { triple: "x86_64-unknown-linux-gnu", runtime }))
++                let warm = QuerySession.inspect(blood.store_v2.recover_tip("/store")?, ask.clone())?
++                assert di_fmt_issues(warm.result.issues) == ""
++                ask.mode = .Cold
++                let cold = QuerySession.inspect(blood.store_v2.recover_tip("/store")?, ask)?
++                let kept = warm.generated(holder.clone()) ?? fail NotFound {}
++                assert kept == (cold.generated(holder) ?? fail NotFound {})
++                written.push(kept)
++            }
++            // None, one, two, one: the number stands in what is written. The far type's changes nothing.
++            assert written[0] != written[1] && written[1] != written[2] && written[2] != written[3]
++            assert written[4] == written[0] && written[5] == written[1] && written[3] == written[1]
++        }
++    }
++}
+--
+2.52.0.windows.1

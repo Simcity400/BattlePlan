@@ -1,0 +1,10 @@
+/// An operative who takes part in an operation.
+namespace engine.equipment
+
+@derive(Copy)
+pub struct OperationAssignedOperative {}
+
+pub const OperationAssignedOperative.STRIDE: u64 = 0x38
+
+@derive(Copy, Eq, Default)
+pub struct OperationAssignedOperativeRow { pub operation: u64, pub ordinal: u32, pub operative: u64, pub selection: u32 }

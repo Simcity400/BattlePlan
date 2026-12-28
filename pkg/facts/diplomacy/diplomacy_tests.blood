@@ -1,0 +1,203 @@
+/// How countries stand to each other in a made-up world: Germany has number 1 and slot 5, Italy number 2 and slot 6, Spain number 3 and slot 7.
+namespace facts.diplomacy
+
+priv fn numbers_of(numbers: [i64]) -> Vec<facts.kit.Made> { [facts.kit.Made.Number(number) for number in numbers] }
+/// `is_named`: with their tags.
+priv fn holder_table(is_named: bool) -> facts.kit.TableAt {
+    let rows: Vec<(record.file.Key, Vec<facts.kit.Made>)> = []
+    for (number, tag) in [(1u32, "GER"), (2, "ITA"), (3, "SPR")] { rows.push((facts.kit.holder(number, number + 4, number), if is_named { [facts.kit.text(tag)] } else { [] })) }
+    facts.kit.made_table([if is_named { facts.kit.HOLDING_READS[0] } else { facts.kit.TAG_HOLDERS.rows() }], .Complete, rows)
+}
+/// For a sweep, which only looks at who holds what.
+priv fn for_sweep(hour: i32, fields: [facts.kit.Field], more: [facts.kit.TableAt]) -> facts.kit.Tables {
+    let made = more.to_vec()
+    made.push(holder_table(false))
+    facts.kit.standing(hour, fields, move made)
+}
+/// For an answer, which names the countries.
+priv fn for_answer(hour: i32, fields: [facts.kit.Field], more: [facts.kit.TableAt]) -> facts.kit.Tables {
+    let made = more.to_vec()
+    made.push(holder_table(true))
+    made.push(facts.kit.made_table([LINKED_SLOT], .Complete, [(facts.kit.key(0, 1), numbers_of([5])), (facts.kit.key(0, 2), numbers_of([6])), (facts.kit.key(0, 3), numbers_of([7]))]))
+    let all = fields.to_vec()
+    for field in facts.shared.desk_reads([.Holding, .Vacant]) { all.push(field) }
+    facts.kit.standing(hour, all, move made)
+}
+priv fn desk_of(tables: facts.kit.Tables) -> facts.shared.Desk { facts.shared.Desk.of(tables, [.Holding, .Vacant], record.file.RunHour { run: 0, hour: tables.hour }) }
+priv fn pair_key(one: u64, other: u64) -> u64 { (one << 32) | other }
+/// The spans of a finding: first hour, last hour, key, and whether it began then.
+priv fn spans_of(rows: facts.kit.SpanRows) -> Vec<(i32, i32, u64, bool)> { [(span.first, span.last, span.key, span.began) for span in rows.spans] }
+
+/// Italy is Germany's subject from hour 50 until hour 120, on this level.
+priv fn subject_tables(hour: i32, level: str) -> facts.kit.Tables {
+    let relation = facts.kit.made_table([RELATION_START, RELATION_END, RELATION_CANCEL], .Complete, [(facts.kit.key(0, pair_key(1, 2)), numbers_of([50, 120, 0]))])
+    let scores = facts.kit.made_table([LEVEL], .Complete, [(facts.kit.key(0, 2), [facts.kit.text(level)])])
+    let sweep = SubjectSweep.new()
+    for_sweep(hour, facts.sweep.Sweep.reads(sweep), [relation, scores])
+}
+test "a subject on another level begins a span of its own, and the relation ends in its hour though no table moves" {
+    let sweep = SubjectSweep.new()
+    facts.economy.sweep_through(mut sweep, [subject_tables(100, "autonomy_puppet"), subject_tables(110, "autonomy_dominion")], 130)
+    let found = sweep.found()
+    assert spans_of(found.spans) == [(100, 109, pair_key(5, 6), false), (110, 119, pair_key(5, 6), true)] && facts.sweep.Lasting.is_sound(found, 100, 130)
+    assert found.levels.len() == 4 && [(span.id >> 32, subject_since(span.id)) for span in found.spans.spans] == [(2i64, 50), (3i64, 50)]
+    provide { facts.kit.Plain(.Ok(12)) } {
+        let own = found.numbered()
+        // The files of this test define no levels, so the numbers follow from the words.
+        assert subject_level(own.spans[0].id) == level_number("autonomy_puppet") && subject_level(own.spans[0].id) >= 0x8000_0000 && subject_since(own.spans[1].id) == 50
+    }
+}
+
+/// Agreements between two countries by their numbers: which one, from when until when.
+priv fn pact_tables(hour: i32, rows: [((u32, u64), [i64; 4])], alive: [bool]) -> facts.kit.Tables {
+    let own: Vec<(record.file.Key, Vec<facts.kit.Made>)> = [(facts.kit.key(0, (row.0.0.to_u64() << 16) | row.0.1), numbers_of(row.1)) for row in rows]
+    let tuples = facts.kit.made_table([FIRST_COUNTRY, SECOND_COUNTRY, PACT_START, PACT_END], .Complete, own)
+    for at in 0..alive.len() { if !alive[at] { let less = facts.kit.without(move tuples, at); tuples = move less } }
+    let links = facts.kit.made_table([LINKED_SLOT], .Complete, [(facts.kit.key(0, 1), numbers_of([5])), (facts.kit.key(0, 2), numbers_of([6])), (facts.kit.key(0, 3), numbers_of([7]))])
+    let sweep = PactSweep.new()
+    for_sweep(hour, facts.sweep.Sweep.reads(sweep), [tuples, links])
+}
+/// Leads the sweep through the hours of the scenes, past its look at the game's words, which are not for a test to spell.
+priv fn pacts_in(scenes: [facts.kit.Tables], through: i32) -> PactSpans {
+    let sweep = PactSweep.new()
+    let past = facts.sweep.Past.starting(scenes[0].held)
+    for scene in scenes {
+        past.becomes(scene.hour, scenes[0].hour, scene.held)
+        let is_led = sweep.holders.follow(past)
+        sweep.take_hour(past, is_led)
+        past.forget(scene.hour)
+    }
+    facts.sweep.Sweep.end(mut sweep, through)
+    sweep.found()
+}
+test "an agreement that both have alike stands once, and goes on until its last row is gone" {
+    let peace = game.model.diplomacy.PACT_TOKENS[0]
+    let rows: [((u32, u64), [i64; 4]); 2] = [((peace, 1u64), [2i64, 1, 90, 200]), ((peace, 2u64), [1i64, 2, 0, 300])]
+    let found = pacts_in([pact_tables(100, rows, [true, false]), pact_tables(105, rows, [true, true]), pact_tables(110, rows, [false, true]), pact_tables(120, rows, [false, false])], 130)
+    assert found.spans.spans.all({ span => pact_countries(span.key) == (5u32, 6u32) && pact_kind(span.key) == peace && !span.began })
+    // Other dates are another span: the later end of the two counts, and the hour of a row that has none does not.
+    assert [(span.first, span.last, pact_expires(span.id)) for span in found.spans.spans] == [(100, 104, Option<i32>.Some(200)), (105, 109, .Some(300)), (110, 119, .Some(300))]
+}
+test "an agreement that begins while the run is on has its own first hour" {
+    let peace = game.model.diplomacy.PACT_TOKENS[0]
+    let rows: [((u32, u64), [i64; 4]); 1] = [((peace, 1u64), [1i64, 3, 110, 0])]
+    let found = pacts_in([pact_tables(100, rows, [false]), pact_tables(110, rows, [true])], 130)
+    assert [(span.first, span.last, span.began) for span in found.spans.spans] == [(110, facts.kit.STILL, true)] && pact_expires(found.spans.spans[0].id) is .None
+}
+test "no agreement is told while the game's words for them are not known" {
+    let sweep = PactSweep.new()
+    facts.economy.sweep_through(mut sweep, [pact_tables(100, [((game.model.diplomacy.PACT_TOKENS[0], 1u64), [1i64, 3, 90, 0])], [true])], 110)
+    let found = sweep.found()
+    assert found.spans.spans.is_empty() && [(dark.first, dark.last) for dark in found.spans.dark] == [(100, 110)]
+}
+
+/// Germany lists Spain as the other side of a civil war. `owned`: how many states the two hold.
+priv fn war_tables(hour: i32, is_listed: bool, owned: (i64, i64)) -> facts.kit.Tables {
+    let wars = facts.kit.made_table([CIVIL_WAR_TARGET], .Complete, [(facts.kit.key(0, pair_key(1, 0)), numbers_of([3]))])
+    let states = facts.kit.made_table([OWNED_STATES], .Complete, [(facts.kit.key(0, 1), numbers_of([owned.0])), (facts.kit.key(0, 3), numbers_of([owned.1]))])
+    let sweep = CivilWarSweep.new()
+    for_sweep(hour, facts.sweep.Sweep.reads(sweep), [if is_listed { wars } else { facts.kit.without(move wars, 0) }, states])
+}
+test "a civil war lasts for as long as one of its sides holds a state" {
+    let sweep = CivilWarSweep.new()
+    facts.economy.sweep_through(mut sweep, [war_tables(100, false, (9, 0)), war_tables(105, true, (5, 4)), war_tables(110, true, (0, 0))], 130)
+    let found = sweep.found()
+    assert spans_of(found.spans) == [(105, 109, pair_key(5, 7), true)]
+    assert CivilWarSpan.of(found.spans.spans[0].key) == .War(5, 7) && CivilWarSpan.of(annexed_key(7, 5)) == .Annexed { annexer: 7, annexed: 5 }
+}
+
+test "an opinion belongs to the slots of both, and only the countries that are asked for have rows" {
+    let opinions = facts.kit.made_table([OPINION], .Complete, [(facts.kit.key(0, pair_key(1, 2)), numbers_of([-30])), (facts.kit.key(0, pair_key(1, 9)), numbers_of([5])), (facts.kit.key(0, pair_key(2, 1)), [.Unrecorded])])
+    let reads = facts.kit.made_table([facts.kit.SLICE_READS.rows()], .Complete, [(facts.kit.key(0, (facts.kit.RELATION_OPINIONS.id.to_u64() << 32) | 3), [])])
+    let tables = for_answer(10, relations_reads(), [opinions, reads])
+    let answer = relations(tables, desk_of(tables), record.file.RunHour { run: 0, hour: 10 }, .All)
+    assert [relations_key(key) for key in answer.keys] == ["5>6", "5", "6>5", "6", "7"] && answer.figures[OPINION_OF].units[0] == -30
+    // Of Spain is known that its opinions were read, though it has none.
+    assert [answer.figures[OPINION_OF].said[row] == 0 for row in 0..5u64] == [true, true, false, true, true] && answer.population.unplaced == 1
+    let own = relations(tables, desk_of(tables), record.file.RunHour { run: 0, hour: 10 }, facts.kit.Which.countries([6]))
+    assert [relations_key(key) for key in own.keys] == ["6>5", "6"]
+}
+
+/// The key of military aid: from whom, to whom, of which kind.
+priv fn aid_key(from: u64, to: u64, kind: u8) -> record.file.Key { facts.kit.key(from >> 24, (from << 40) | (to << 8) | kind.to_u64()) }
+test "what is not known of a sender's hosts makes its other figures unknown where they would be nothing" {
+    let (sent, lent) = (record.tables.derived.MilitaryAidRow.VOLUNTEERS, record.tables.derived.MilitaryAidRow.EXPEDITIONARIES)
+    let rows: Vec<(record.file.Key, Vec<facts.kit.Made>)> = [(aid_key(5, 7, sent), numbers_of([3])), (aid_key(6, 7, sent), numbers_of([2])), (aid_key(6, NO_OTHER, lent), numbers_of([1]))]
+    rows.sort_by { a, b => a.0.cmp(b.0) }
+    let table = facts.kit.made_table([AID_DIVISIONS], .Complete, rows)
+    let answer = volunteers(facts.kit.standing(10, VOLUNTEERS_READS, [table]), record.file.RunHour { run: 0, hour: 10 })
+    assert [volunteers_key(key) for key in answer.keys] == ["5>7", "6>7", "6"] && answer.population.unplaced == 1
+    let divisions = AbroadFigure.Divisions.place()
+    assert answer.figures[divisions].units[0] == 3 && [answer.figures[divisions].said[row] == 0 for row in 0..3u64] == [true, false, false]
+    // The volunteers themselves are known.
+    assert answer.figures[AbroadFigure.Volunteers.place()].said[1] == 0 && answer.figures[AbroadFigure.Expeditionaries.place()].said[0] == 0
+}
+
+/// Italy stands under Germany with this score between 0 and 2, until hour 120.
+priv fn autonomy_tables(hour: i32) -> facts.kit.Tables {
+    let relation = facts.kit.made_table([RELATION_START, RELATION_END, RELATION_CANCEL], .Complete, [(facts.kit.key(0, pair_key(1, 2)), numbers_of([50, 120, 0])), (facts.kit.key(0, pair_key(1, 3)), numbers_of([50, 0, 0])), (facts.kit.key(0, pair_key(3, 9)), numbers_of([50, 0, 1]))])
+    let scores = facts.kit.made_table([SCORE, LOWER_SCORE, UPPER_SCORE, LEVEL], .Complete, [(facts.kit.key(0, 2), [.Number(50_000), .Number(0), .Number(200_000), facts.kit.text("autonomy_puppet")])])
+    for_answer(hour, autonomy_levels_reads(), [relation, scores])
+}
+test "a subject stands on its level until its relation ends, and one without a level says so" {
+    let tables = autonomy_tables(100)
+    let answer = autonomy_levels(tables, desk_of(tables), record.file.RunHour { run: 0, hour: 100 })
+    assert [autonomy_levels_key(key) for key in answer.keys] == ["1>2", "1>3"] && answer.held.until == 120
+    assert [column.units[0] for column in answer.figures] == [6, 5, 50_000, 0, 200_000, 25_000] && answer.words == ["autonomy_puppet"]
+    let said = answer.figures[AutonomyFigure.Progress.place()].said[1]
+    assert answer.sayings[said.to_u64() - 1].reason.text() == NO_AUTONOMY
+    let later = autonomy_tables(120)
+    let after = autonomy_levels(later, desk_of(later), record.file.RunHour { run: 0, hour: 120 })
+    // Before that hour there is one subject more, though the tables are the same.
+    assert after.keys.len() == 1 && after.held.from == 120
+}
+
+test "a peace tells its sides and what was handed over, by kind" {
+    let (winner, loser) = (FoundParty { standing: 0, slot: 5, word: 0 }, FoundParty { standing: 0, slot: 6, word: 1 })
+    let state = FoundTerm { term: 0, to: winner, from: loser, of: 0, party: FoundParty { standing: 3, slot: 0, word: 0 }, state: 64, called: .Some(2), unread: false }
+    let peace = FoundPeace { at: 90, hour: 88, state: 0, why: 0, sides: [winner, loser], winners: 1, terms: [state, FoundTerm { state: 65, called: .None, ..state }, FoundTerm { term: 1, from: FoundParty { standing: 3, slot: 0, word: 0 }, of: 1, party: loser, called: .None, ..state }] }
+    let found = PeaceDeals { log: facts.kit.LogRows.nothing(), peaces: [peace, FoundPeace { at: 95, hour: 95, state: 0, why: 0, sides: [winner, loser], winners: 1, terms: [] }], texts: [std.bytes.of_str("GER"), std.bytes.of_str("ITA"), std.bytes.of_str("Danzig")] }
+    let answer = facts.kit.Answer.new(record.file.RunHour { run: 0, hour: 100 }, [0, 0, 0])
+    assert put_peace(found, 0, 0, mut answer) == 4 && put_peace(found, 0, 1, mut answer) == 1
+    provide { facts.kit.Plain(.Ok(12)) } {
+        let names = peace_names(answer, [0, 1, 3, 4])
+        assert [name_in(names, column, 0) for column in 0..4u64] == ["Peace", "The GER", "The ITA", "2 states \u{b7} 1 puppet"]
+        assert name_in(names, 0, 1) == "State" && name_in(names, 3, 1) == "Danzig" && name_in(names, 0, 2) == "Puppet" && name_in(names, 3, 2) == "The ITA" && name_in(names, 0, 3) == "White Peace"
+    }
+}
+priv fn name_in(names: facts.kit.Names, column: u64, row: u64) -> str {
+    let .Some(name) = names.texts[column][row] else { return "" }
+    if name.measured() is .Some(own) { own.text().to_owned() } else { "" }
+}
+
+test "what a settlement hands over is told once, by the transfers before the actions" {
+    let action = record.tables.domains.wars.SettledPeaceAction { country: 1, turn: 1, ordinal: 1, token: 0, taker: 1, giver: 2, negotiator: 1, status: 0, cost: 0, form: 0, state: .Some(64), flags: .None, country_operand: .None, puppet_auxiliary: .None, ship: .None, ratio: .None, name_key: .None, cached_name: .None }
+    let settled = Settled {
+        actions: [action.clone(), record.tables.domains.wars.SettledPeaceAction { ordinal: 2, form: 4, state: .None, ship: .Some(8), ..action.clone() }, record.tables.domains.wars.SettledPeaceAction { ordinal: 3, form: 4, state: .None, ship: .Some(8), ..action.clone() }]
+        transfers: [record.tables.domains.wars.SettledPeaceTransfer { state: 64, taker: 1, automatic: false }, record.tables.domains.wars.SettledPeaceTransfer { state: 65, taker: 1, automatic: true }], subjects: []
+    }
+    assert settled.handed() == [Handed { term: .State, to: 1, from: .Some(2), state: .Some(64) }, Handed { term: .State, to: 1, state: .Some(65) }, Handed { term: .Ship, to: 1, from: .Some(2) }]
+}
+
+priv fn goal_units(answer: facts.kit.Answer, row: u64) -> Vec<i64> { [figures.units[row] for figures in answer.figures] }
+/// The key of an aim: whose, of which kind, of which goal, and its place in the list.
+priv fn aim_key(country: u64, kind: u8, goal: u64, place: u64) -> record.file.Key { facts.kit.key((country << 8) | kind.to_u64(), (goal << 32) | place) }
+test "goals that are held stand behind those that are justified, with what they are after" {
+    let held = facts.kit.made_table([GOAL_HANDLE, GOAL_ACTOR, GOAL_RECIPIENT, GOAL_TYPE, GOAL_EXPIRES], .Complete, [(facts.kit.key(0, pair_key(1, 0)), numbers_of([77, 1, 3, 12, 50_000_000])), (facts.kit.key(0, pair_key(9, 0)), numbers_of([1, 9, 1, 12, 0]))])
+    let justified = facts.kit.made_table([JUSTIFIED_ACTOR, JUSTIFIED_RECIPIENT, JUSTIFIED_TYPE, TOTAL_COST, DAILY_COST, COST_PAID, JUSTIFIED_FROM, JUSTIFIED_UNTIL, PAID_UPFRONT], .Complete, [(facts.kit.key(0, pair_key(1, 0)), numbers_of([1, 2, 13, 5_000_000, 100_000, 1_000_000, 50, 500, 0]))])
+    let aims = facts.kit.made_table([AIM], .Complete, [
+        (aim_key(1, CLAIMED_STATES, 0, 0), numbers_of([64])), (aim_key(1, CLAIMED_STATES, 0, 1), numbers_of([65])), (aim_key(1, PUPPETS, 0, 0), numbers_of([2])), (aim_key(1, UNUSED_GOALS, 0, 0), numbers_of([77]))
+        // The second of the justified states is missing in front of the third.
+        (aim_key(1, JUSTIFIED_STATES, 0, 0), numbers_of([66])), (aim_key(1, JUSTIFIED_STATES, 0, 2), numbers_of([67]))
+    ])
+    let wars = facts.kit.made_table([WAR_FIRST, WAR_SECOND, WAR_RETIRED], .Complete, [(facts.kit.key(0, pair_key(1, 0)), numbers_of([1, 3, 0]))])
+    let power = facts.kit.made_table([POLITICAL_POWER], .Complete, [(facts.kit.key(0, 1), numbers_of([50_000]))])
+    let tables = for_answer(100, war_goals_reads(), [held, justified, aims, wars, power])
+    let desk = desk_of(tables)
+    let answer = war_goals(tables, desk, record.file.RunHour { run: 0, hour: 100 }, .All)
+    assert [war_goals_key(desk.holding(), key) for key in answer.keys] == ["GER#5/justify/0", "GER#5/goal/0"] && answer.population.unplaced == 1
+    assert goal_units(answer, 1) == [1, 50_000_000, 1, 1, 0, 0, 0, 0] && goal_units(answer, 0) == [0, 0, 0, 0, 1_000_000, 5_000_000, 500, 1]
+    assert answer.ids[GOAL_IDS + 1] == .Number(5) && answer.ids[GOAL_IDS + 2] == .Number(7) && answer.words == ["s64 s65 p6"]
+    assert answer.ids[3] is .Said(said) && answer.sayings[said.to_u64() - 1].reason.text() == AIMS_INCOMPLETE
+    assert war_goals(tables, desk, record.file.RunHour { run: 0, hour: 100 }, facts.kit.Which.countries([6])).keys.is_empty()
+}

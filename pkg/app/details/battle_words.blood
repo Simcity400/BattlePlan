@@ -1,0 +1,126 @@
+/// How the numbers, hours and names of battles are written in their window.
+namespace app.details
+
+const ATTACKER: str = "Attacker"
+const DEFENDER: str = "Defender"
+priv const STATE_NOT_RECORDED: str = "Not Recorded"
+
+fn whole_words(number: i64) -> str { value.format.grouped_signed(number) }
+/// Out of hundred-thousandths, in whole numbers.
+fn fixed5_words(raw: i64) -> str {
+    let figure: Option<value.number.Fixed> = try value.number.Fixed.from_wide(game.number.Wide.from_i64(raw), 5)
+    if figure is .Some(own) { if (try value.format.format_shown(own, .Integer)) is .Ok(words) { return words } }
+    whole_words(raw / 100_000)
+}
+/// The same with one place, which is always written: `12.0`.
+fn tenths_words(raw: i64) -> str {
+    let half_way: i64 = if raw > 0 { 5_000 } else if raw < 0 { -5_000 } else { 0 }
+    let tenths = raw.saturating_add(half_way) / 10_000
+    "${whole_words(tenths / 10)}.${(tenths % 10).abs()}"
+}
+/// `1.2M` where there is little room.
+fn compact_words(number: f64) -> str {
+    let whole = number.round().to_i64()
+    if (try value.format.format_compact(value.number.Fixed.integer(whole), .Integer)) is .Ok(short) { short.text } else { whole_words(whole) }
+}
+/// Out of thousandths of a percent.
+fn percent_words(share: i64) -> str { value.format.percent_text((share + 500) / 1_000) }
+/// `share`: from 0 to 1.
+fn share_words(share: f32) -> str { value.format.percent_text((share.to_f64() * 100.0).round().to_i64()) }
+/// What each side has of something, both together 100 percent.
+fn split_words(share: f64) -> (str, str) {
+    let first = (share * 100.0).round().to_i64()
+    (value.format.percent_text(first), value.format.percent_text(100 - first))
+}
+fn fixed5_of(raw: i64) -> f64 { raw.to_f64() / 100_000.0 }
+fn days_since(hour: i32, start: i32) -> f64 { (hour.to_f64() - start.to_f64()).max(0.0) / DAY.to_f64() }
+/// Hours are as wide as they last: half an hour more at both ends.
+fn hour_edges(first: i32, last: i32) -> (f64, f64) { (first.to_f64() - 0.5, last.to_f64() + 0.5) }
+
+/// `4 Sep` and `4 Sep · 14:00`. The year stands in the header.
+fn short_day(hour: i32) -> str { if value.date.date_parts(hour) is .Some(parts) { parts.day_month.clone() } else { value.missing.BLANK.clone() } }
+fn short_hour(hour: i32) -> str { if value.date.format_hour_of_day(hour) is .Some(time) { "${short_day(hour)} · $time" } else { value.missing.BLANK.clone() } }
+/// Under an axis: the first, the middle and the last day, each once.
+fn day_labels(start: i32, end: i32) -> Vec<(u64, str)> {
+    let out: Vec<(u64, str)> = []
+    let middle = ((start.to_i64() + end.to_i64()) / 2).to_i32()
+    let hours: [i32; 3] = [start, middle, end]
+    for slot in 0..hours.len() {
+        let label = value.date.format_day(hours[slot])
+        if !(out.any { own => own.1 == label }) { out.push((slot, label)) }
+    }
+    out
+}
+/// The next higher number for the end of an axis whose half is a whole number as well.
+fn nice_end(most: f64) -> f64 needs { sys.maths.C64 } {
+    if !(most > 2.0) { return 2.0 }
+    let power = sys.maths.C64.pow(10.0, sys.maths.C64.log10(most).floor())
+    for step in [1.0f64, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0] { if step * power >= most && (step * power / 2.0).fract() == 0.0 { return step * power } }
+    10.0 * power
+}
+/// How many men each side lost on each day, as steps: an hour and the sum of its day.
+fn daily_losses(course: game.model.land_battle.LandBattleCourse, side: u64, upto: i32) -> Vec<(i32, f64)> {
+    let out: Vec<(i32, f64)> = []
+    let day = course.start_hour
+    let before: i64 = 0
+    let sum: i64 = 0
+    for read in course.reads {
+        if read.hour > upto { continue }
+        let .Ok(lost) = read.manpower[side] else { continue }
+        while read.hour >= day.saturating_add(DAY) {
+            out.push((day, sum.to_f64()))
+            out.push((day + DAY - 1, sum.to_f64()))
+            day += DAY
+            sum = 0
+        }
+        sum = sum.saturating_add(std.num.max(lost.saturating_sub(before), 0))
+        before = lost
+    }
+    out.push((day, sum.to_f64()))
+    out.push((std.num.max(upto, day), sum.to_f64()))
+    out
+}
+/// `By Torpedoes: $X$` as `Torpedoes`: a text of the game without what it fills in, each word with a capital.
+fn title_words(raw: str) -> str {
+    let end = raw.len()
+    for at in 0..raw.len() { if raw.byte(at) == ':' || raw.byte(at) == '$' { end = at; break } }
+    let named = "${game.text.trim(raw[..end])}"
+    if named.starts_with("By ") || named.starts_with("by ") { named = "${named[3..]}" }
+    let out: Vec<str> = []
+    for word in game.text.words(named) {
+        let first = std.text.decode_char(word, 0).len
+        let capital = game.text.upper("${word[..first]}")
+        let rest = "${word[first..]}"
+        out.push("$capital$rest")
+    }
+    std.text.join(out, " ")
+}
+
+// The header.
+
+/// From when to when it was fought, as far as that is known at the hour of the window. `span`: the hours that can be played.
+fn land_span(course: Option<view game.model.land_battle.LandBattleCourse>, as_of: i32, span: Option<game.model.battle_link.HourSpan>) -> Option<str> {
+    let .Some(own) = course else { return if span is .Some(hours) { .Some(value.date.format_date_range(hours.first, hours.last)) } else { .None } }
+    if own.result is .Ongoing { return .Some(value.date.format_date_range(own.start_hour, as_of)) }
+    if own.gated_end_hour(as_of) is .Some(end) { return .Some(value.date.format_date_range(own.start_hour, end)) }
+    .Some(if own.end_seen { "${value.date.format_day(own.start_hour)} –" } else { value.date.format_day(own.start_hour) })
+}
+fn naval_span(battle: Option<view game.model.naval_battle.NavalBattleDetail>, sinking: Option<view game.model.naval_battle.SinkingSummary>, as_of: i32, span: Option<game.model.battle_link.HourSpan>) -> Option<str> {
+    if battle is .Some(own) {
+        if own.status is .Ongoing { return .Some(value.date.format_date_range(own.start_hour, as_of)) }
+        if own.gated_end_hour(as_of) is .Some(end) { return .Some(value.date.format_date_range(own.start_hour, end)) }
+        return .Some(value.date.format_day(own.start_hour))
+    }
+    if sinking is .Some(own) { return .Some(value.date.format_date_time(own.sink_hour)) }
+    if span is .Some(hours) { .Some(value.date.format_date_range(hours.first, hours.last)) } else { .None }
+}
+/// The place, and before it the ship that was sunk, if the window is about one.
+fn battle_title(place: Option<str>, ship: Option<str>, otherwise: str) -> str {
+    let (sea, who) = (place.clone() ?? "", ship.clone() ?? "")
+    if who.is_empty() { if sea.is_empty() { otherwise.clone() } else { sea } } else if sea.is_empty() { who } else { "$who · $sea" }
+}
+/// The hour on the line of time, with what is to be known of it.
+fn time_words(hour: i32, is_in_gap: bool, was_within_hour: bool) -> str {
+    let date = value.date.format_date_time(hour)
+    if is_in_gap { "$date · $STATE_NOT_RECORDED" } else if was_within_hour { "$date · Fought Within The Hour" } else { date }
+}

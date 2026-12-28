@@ -1,0 +1,56 @@
+/// The examples of the signatures, as the turn (A7), the wiring (NS12) and a script write them. The compiler looks into a signature only once somebody calls it. They hold when the bodies are there.
+namespace app.simulator
+
+/// Every letter is as wide as half its size.
+layer Ruled: draw.text.Measure {
+    fn shape(words: str, style: glyph.TypeStyle, max_width: Option<f32>) -> draw.text.Line { draw.text.Line {} }
+    fn width(words: str, style: glyph.TypeStyle) -> f32 { words.char_count().to_f32() * style.size * 0.5 }
+    fn widest(words: [str], style: glyph.TypeStyle) -> f32 { 0.0 }
+}
+priv const WINDOW: draw.marks.Rect = draw.marks.Rect { x0: 0.0f32, y0: 0.0f32, x1: 1600.0f32, y1: 900.0f32 }
+
+fn started() -> settings.app.App {
+    let (app, _) = settings.app.App.new(settings.app.Start {
+        catalogue: settings.pages.Catalogue.new(), pages: .Missing, settings: .Missing, notes: .Missing, simulator: .Missing, updates_off: .None, content_ready: true, launch: .None, session: settings.choices.Folders.none(),
+        set_aside: settings.choices.Folders.none(), paths: .Windows, grid: settings.pages.GridMetrics { row: 24.0f32, gap: 12.0f32, least: 260.0f32 }, channel: .None,
+    })
+    app
+}
+
+/// One turn with this event. Answers where the game's window is to lie.
+priv fn turn(mut page: SimulatorPage, mut s: app.menus.Surfaces, mut router: ui.route.Router, mut state: settings.app.App, look: app.bars.Look, now: f64, move event: window.input.Event) -> Option<map.windows.simulated.StagePlace> needs { draw.text.Measure, sys.maths.C, sys.maths.C64 } {
+    let layers: Vec<ui.route.Layer> = []
+    let told: Vec<ui.route.Told> = []
+    s.put_layers(.Page, mut layers)
+    s.put_layers(.Over, mut layers)
+    router.turn(layers, [move event], now, mut told)
+    s.hear(told, layers, mut router, now)
+    let wishes: Vec<app.bars.Wish> = []
+    page.hear(mut s, Given { app: state }, look, now, mut wishes)
+    for wish in wishes { if wish is .App(own) { let _ = try state.step(own.view()) } }
+    s.begin(look, WINDOW, now, 0.016)
+    // With a window on the stage: `stage: theatre.stage(), stage_version: theatre.version(), is_on_order: theatre.disengages()`.
+    page.show(mut s, Given { app: state, stage: .Shown(map.windows.simulated.OnStage { size: [1100.0, 700.0], said: "Denmark Strait", tip: .None }), stage_version: 1 }, look, WINDOW)
+    s.finish(layers, mut router, mut told)
+    stage_place(s, router, look.scale)
+}
+
+test "the page is there while the app is in the simulator and gone with it" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        let design = draw.style.Design.built_in()
+        let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE)
+        let styles = tokens.styles(design)
+        let drawings = draw.icons.Drawings.new()
+        let look = app.bars.Look { design, tokens, styles, cx: widget.core.Cx { tokens, styles, drawings }, scale: 1.0, tier: draw.style.GlassTier.Flat }
+        let (page, s, router, state) = (SimulatorPage.new(), app.menus.Surfaces.new(), ui.route.Router.new(), started())
+        let _ = state.step(.Go(.Simulator))?
+        // Nothing has been read or fought, so there is no room for the game's window yet.
+        assert turn(mut page, mut s, mut router, mut state, look, 1.0, .Left) is .None
+        assert s.rect_of(SimulatorSurface.Page.key()) == .Some(WINDOW) && s.place_of(SimulatorSurface.Page.key(), stage_key()) is .None
+        assert !page.is_playing() && !s.is_open(SimulatorSurface.Fleet(0).key()) && SimulatorSurface.Fleet(0).key() != SimulatorSurface.Fleet(1).key()
+        let _ = page.next_turn(1.0)
+        let _ = state.step(.Go(.Map))?
+        let _ = turn(mut page, mut s, mut router, mut state, look, 2.0, .Left)
+        assert s.rect_of(SimulatorSurface.Page.key()) is .None
+    }
+}

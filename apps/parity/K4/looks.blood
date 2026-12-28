@@ -1,0 +1,148 @@
+/// What the reader looks at for itself in place of hooks (`collector.observe.changes.looks`), at each capture of a recorded day: whom the look has touched, and beside it whose rows are others than an hour before by
+/// the engine's own readers, which nothing of the look goes through. looks.py holds both against what the hooks named that day.
+///
+/// `wrong` plants one mistake into the memory that the look sees, and not the readers: the byte of an opinion, of an entry, of a count, of a goal. Then somebody must be missing.
+namespace parity_k4
+
+priv const LOOKED: [str; 4] = ["Opinions", "DynamicModifiers", "CountryCounters", "WarGoals"]
+priv fn looked(of: u64) -> collector.timing.Watch {
+    match of {
+        0 => collector.observe.changes.relations.OPINIONS
+        1 => collector.observe.changes.world_inputs.DYNAMIC_MODIFIERS
+        2 => collector.observe.changes.countries.COUNTERS
+        _ => collector.observe.changes.war_goals.WAR_GOALS
+    }
+}
+
+fn looks(game: str, trace_path: str, out: str) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, sys.files.Native, collector.timing.Marking, std.sys.Clock } fails { Failure } {
+    let program = read_file(game)?
+    let bytes = read_file(trace_path)?
+    let trace = engine.trace.File.open(move bytes) catch { halt => fail Failure { text: halt.text() } }
+    let located = exe.sites.Located.from_file(program, exe.build.Identity.of(program).sha256, trace.base) catch { exe.Withheld { reason, .. } => fail Failure { text: "the game was not located: $reason" } }
+    let installed = exe.tables.Tables.from_executable(game) catch { std.sys.IoError { .. } => fail Failure { text: "cannot read the tables of $game" } }
+    let words = installed.tables.fixed_words()
+    for (_, table) in watches() { assert collector.timing.Marking.open(std.arena.Ordinal.index(table).to_u32(), 16384) != 0 }
+    let looks = collector.observe.changes.looks.Looks.new()
+    let before: [std.OrderedMap<u64, str>; 4] = [std.OrderedMap.new(), std.OrderedMap.new(), std.OrderedMap.new(), std.OrderedMap.new()]
+    let text: str = ""
+    let hour: u64 = 0
+    let since = collector.timing.Marking.look()
+    provide { engine.trace.Replayed(move trace), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing } {
+        loop {
+            let next = engine.trace.Replay.next() catch { halt => fail Failure { text: "hour $hour: ${halt.text()}" } }
+            let .Some(step) = next else { break }
+            if step.kind != .GateClosed || step.what != 1 { continue }
+            hour += 1
+            let state = step.word(0) catch { halt => fail Failure { text: halt.text() } }
+            let lines: Vec<u64> = []
+            provide { engine.memory.Memory.Noting() } {
+                // The daily round comes at midnight. Its call can't be seen here, so its hour says it.
+                looks.look(state, 1, step.hour % 24 == 0, false)
+                let log = collector.raw.Noted.taken()
+                for span in log.spans() { for line in span.address / 64..=(span.address + span.length.to_u64() - 1) / 64 { lines.push(line) } }
+            }
+            lines.sort()
+            lines.dedup()
+            text.push("hour $hour lines ${lines.len()} refused ${looks.refused[0]} ${looks.refused[1]} ${looks.refused[2]} ${looks.refused[3]}\n")
+            for of in 0u64..4 {
+                let keys: Vec<u64> = []
+                if looked(of).touched(since, mut keys) {
+                    keys.sort()
+                    text.push("looked ${LOOKED[of]}")
+                    for key in keys { text.push(" $key") }
+                    text.push("\n")
+                } else { text.push("looked ${LOOKED[of]} every\n") }
+                let now: std.OrderedMap<u64, str> = std.OrderedMap.new()
+                let read = try push_rows_of(of, state, mut now)
+                if read is .Err(refused) {
+                    text.push("rows ${LOOKED[of]} refused ${refused.why}\n")
+                    continue
+                }
+                let others: Vec<u64> = []
+                for (key, rows) in now.clone().into_entries() { if before[of].get_cloned(key) != .Some(rows.clone()) { others.push(key) } }
+                for (key, _) in before[of].clone().into_entries() { if now.get_cloned(key).is_none() { others.push(key) } }
+                others.sort()
+                text.push("rows ${LOOKED[of]} ${now.len()}")
+                for key in others { text.push(" $key") }
+                text.push("\n")
+                before[of] = move now
+            }
+            if hour == 1 { text.push("folders${folders(state) catch { engine.memory.Refused { why } => " refused $why" }}\n") }
+            since = collector.timing.Marking.look()
+        }
+    }
+    std.sys.Fs.write(out, std.bytes.of_str(text)) catch { std.sys.IoError { .. } => fail Failure { text: "cannot write $out" } }
+}
+
+/// The rows of a table as text, by the key that a hook would have named.
+priv fn push_rows_of(of: u64, state: u64, mut rows: std.OrderedMap<u64, str>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let reader = engine.country.CountryReader.new(state)?
+    let countries: Vec<engine.memory.Country> = []
+    for slot in 1..reader.count() { if reader.at(slot)? is .Some(country) { countries.push(country) } }
+    if of == 0 { return push_opinions_of(state, countries, mut rows)? }
+    for country in countries {
+        let object: engine.memory.Object<engine.country.Country> = engine.memory.Object { address: country.pointer }
+        if of == 1 {
+            let found: Vec<engine.world.DynamicModifierContainerRow> = []
+            let tokens: Vec<u8> = []
+            let values: Vec<i64> = []
+            let walk = engine.world.DynamicModifierContainer.walk(country.pointer, country.id, mut found, 0, mut tokens, 0, mut values, 0)
+            if walk.outcome is .Unavailable(why) { fail engine.memory.Refused { why: why.clone() } }
+            let line: str = ""
+            for row in found { line.push("${row.ordinal}/${row.scope_country}/${row.scope_state}/${row.days_remaining}/${row.enabled}/${row.token_len}/${row.value_len} ") }
+            for value in values { line.push("$value ") }
+            for token in tokens { line.push("$token ") }
+            rows.insert(country.pointer, move line)
+        } else if of == 2 {
+            let .Some(table) = exe.sites.at(engine.country.CountryRosters.VTABLE_RVA) else { fail engine.memory.Refused { why: "no place for the characters" } }
+            let line: str = ""
+            if engine.country.CountryRosters.characters_object(country, table)? is .Some(characters) {
+                for field in [engine.country.CountryRosters.ARMY_LEADERS, engine.country.CountryRosters.NAVY_LEADERS] {
+                    let .Some(list) = engine.memory.List.read(characters + field.offset, 8) else { fail engine.memory.Refused { why: "the commanders of a country" } }
+                    line.push("${list.count} ")
+                }
+            }
+            rows.insert(country.id.to_u64(), move line)
+        } else {
+            let inputs = engine.country.WarRelationGoalsInventoryInputs {}
+            inputs.read_parts(country, object.expect(engine.country.Country.DIPLOMACY_STATUS, "diplomacy")?, [true, false])?
+            let line: str = ""
+            for goal in inputs.goals { line.push("${goal.ordinal}/${goal.handle}/${goal.actor}/${goal.recipient}/${goal.goal_type}/${goal.name_token}/${goal.expires} ") }
+            for target in inputs.targets { line.push("${target.kind}/${target.goal}/${target.ordinal}/${target.value} ") }
+            rows.insert(country.id.to_u64(), move line)
+        }
+    }
+}
+/// By the address of the status, which the matrix of the owner has in the slot of the other.
+priv fn push_opinions_of(state: u64, countries: [engine.memory.Country], mut rows: std.OrderedMap<u64, str>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let opinions: Vec<engine.country.OpinionRow> = []
+    let tuples: Vec<engine.country.TupleRow> = []
+    let baseline = engine.country.RelationStatusBaseline.new()
+    let walk = engine.country.RelationStatus.walk_with(state, mut opinions, mut tuples, [true, false], mut baseline, .None, { _ => true })
+    if walk.opinions is .Unavailable(why) { fail engine.memory.Refused { why: why.clone() } }
+    let slots: Map<u32, (u32, u64)> = Map.new()
+    for country in countries {
+        let object: engine.memory.Object<engine.country.Country> = engine.memory.Object { address: country.pointer }
+        slots.insert(country.id, (country.canonical_slot, object.expect(engine.country.Country.DIPLOMACY_STATUS, "diplomacy")?))
+    }
+    for row in opinions {
+        let .Some((_, diplomacy)) = slots.lookup(row.owner_country) else { continue }
+        let .Some((slot, _)) = slots.lookup(row.target_country) else { continue }
+        let .Some(matrix) = engine.memory.List.read(diplomacy + engine.parts.DiplomacyStatus.RELATIONS.offset, 8) else { continue }
+        let status = engine.memory.read<u64>(matrix.element(slot, 8) ?? 0) ?? 0
+        rows.insert(status, "${row.owner_country} ${row.target_country} ${row.opinion}")
+    }
+}
+
+/// Every folder of every doctrine status, as `doctrine_daily_grants` names them: the hook of `refresh_sources`, which went, had each of them once a day.
+priv fn folders(state: u64) -> str needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let rows: Vec<engine.land.CountryTacticUnlocksRow> = []
+    let unlocks: Vec<u32> = []
+    let root = engine.land.CountryTacticUnlocks.capture(state, mut rows, mut unlocks)?
+    let text: str = ""
+    for slot in 0..root.status_count.to_u64() {
+        let list = engine.land.DoctrineState.array(root.status_data + slot * engine.land.CountryTacticUnlocks.DOCTRINE_STRIDE, engine.land.DoctrineState.FOLDERS, engine.land.DoctrineState.FOLDER_STRIDE)?
+        for i in 0..list.count { text.push(" ${collector.observe.changes.doctrines.part(.Gains, list.element(i, engine.land.DoctrineState.FOLDER_STRIDE) ?? 0)}") }
+    }
+    text
+}

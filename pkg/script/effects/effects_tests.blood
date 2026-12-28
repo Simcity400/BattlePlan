@@ -1,0 +1,591 @@
+/// Whole descriptions on the made-up game of the triggers' tests. The comparison with the Rust app tells every effect of the game; here stands how
+/// blocks are put together, what is written down as missing, and what no script of the game does: scripted effects without end.
+namespace script.effects
+
+/// The effects of the made-up game: the word, its class, and the readers of its value and of its keys as the real ones have them.
+priv const EFFECTS: [(str, u64, u64, u64); 16] = [
+    ("add_to_temp_variable", exe.effects.ADD_TO_TEMP_VARIABLE, content.script.effect_keys.READ_VALUE, 0)
+    ("custom_effect_tooltip", exe.effects.WRITTEN_TOOLTIP, content.script.effect_keys.READ_VALUE, 0)
+    ("damage_building", exe.effects.BUILDING_DAMAGE, content.script.effect_keys.READ_SCRIPT, 0x1403345c0)
+    ("effect_tooltip", TOOLTIP_GROUP, content.script.effect_keys.READ_SCRIPT, content.script.effect_keys.READ_EFFECT)
+    ("event_option_tooltip", exe.effects.OPTION_DETAILS, content.script.effect_keys.READ_VALUE, 0)
+    ("every_state", exe.effects.ALL_STATES, content.script.effect_keys.READ_SCRIPT, 0x14030F870)
+    ("hidden_effect", HIDDEN_GROUP, content.script.effect_keys.READ_SCRIPT, content.script.effect_keys.READ_EFFECT)
+    ("if", CONDITIONAL, content.script.effect_keys.READ_SCRIPT, 0x141436c90)
+    ("random_list", WEIGHTED_CHOICES, content.script.effect_keys.READ_SCRIPT, 0x141437140)
+    ("random_state", exe.effects.PICK_STATE, content.script.effect_keys.READ_SCRIPT, 0x1403C6A80)
+    ("save_event_target_as", exe.effects.LOCAL_TARGET, content.script.effect_keys.READ_VALUE, 0)
+    ("save_global_event_target_as", exe.effects.GLOBAL_TARGET, content.script.effect_keys.READ_VALUE, 0)
+    ("set_temp_variable", exe.effects.SET_TEMP_VARIABLE, content.script.effect_keys.READ_VALUE, 0)
+    ("strange_effect", 1, content.script.effect_keys.READ_VALUE, 0)
+    ("unlock_decision_tooltip", exe.effects.DECISION_PREVIEW, content.script.effect_keys.READ_VALUE, 0)
+    ("unused_effect", 0x1427ce410, content.script.effect_keys.READ_VALUE, 0)
+]
+/// The words of the triggers' tests and these.
+priv fn effect_words() -> content.script.Vocabulary {
+    let base = script.triggers.sample_words()
+    let registries = match base.registries { .Ok(own) => own.clone(), .Err(_) => exe.registries.RegistryTables.empty() }
+    // The lists are in the order of the numbers.
+    let numbers: Vec<(u32, u64)> = []
+    for at in 0..EFFECTS.len() {
+        let number = match EFFECTS[at].0 {
+            "if" => game.values.fixed_tokens.FixedToken.ConditionalEffect.id()
+            "event_option_tooltip" => game.values.fixed_tokens.FixedToken.DependentOptionTooltip.id()
+            _ => 900 + at.to_u32()
+        }
+        numbers.push((number, at))
+    }
+    numbers.sort_by { a, b => a.0.cmp(b.0) }
+    for (number, at) in numbers {
+        registries.effects.push((number, EFFECTS[at].0.clone()))
+        registries.effect_classes.push((number, EFFECTS[at].2, EFFECTS[at].3))
+        registries.effect_identities.push((number, EFFECTS[at].0.clone(), EFFECTS[at].1))
+    }
+    registries.context_effect_names.insert(CONTEXT, "context")
+    registries.context_effect_names.insert(SCRIPTED, "scripted")
+    content.script.Vocabulary.new(base.keywords.clone(), .Ok(registries), .Err(exe.Withheld { part: "the rest", reason: "it is made up" }), base.variables.clone())
+}
+
+priv struct Answer { text: str, refusals: Vec<(str, u64)>, missing: Missing, unsaid: Vec<str>, writes: u64 = 0 }
+/// What the effects say about a country. `scripted`: the scripted effects by their names; `read`: whether anybody has read them.
+/// They are told twice, by themselves and inside another text, and say the same.
+priv fn answer_with(text: str, country: u32, scripted: [(str, str)], read: bool) -> Answer fails { content.Failure, content.Refused } { answer_among(text, country, scripted, read, [])? }
+/// The same where these buildings stand: the province, which of the two kinds it is, and its place in the game's list.
+priv fn answer_among(text: str, country: u32, scripted: [(str, str)], read: bool, standing: [(u32, u64, u32)]) -> Answer fails { content.Failure, content.Refused } {
+    let rows = script.triggers.sample_rows()
+    let buildings = content.names.buildings.Buildings.default()
+    let kinds: [str; 2] = ["depot", "works"]
+    for at in 0u64..2 {
+        let name = kinds[at].clone()
+        rows.lexical_tokens.push(record.tables.domains.politics.LexicalTokenRow { token: 990 + at.to_u32(), literal: std.bytes.of_str(name) })
+        buildings.types.insert(name.clone(), content.names.buildings.BuildingType { name: name.clone(), tags: ["any", "a_$name"], ..content.names.buildings.BuildingType.default() })
+        buildings.declaration_order.push(name.clone())
+    }
+    for (province, kind, ordinal) in standing {
+        rows.province_buildings.push(record.tables.domains.economy.BuildingRow { location: province, building_type: 990 + kind.to_u32(), ordinal, status_flags: 0, country: 0, level: 1, healthy_level: 1, partial_health: 0, active: true })
+    }
+    rows.states[0].custom_name = std.bytes.of_str("One")
+    rows.states[1].custom_name = std.bytes.of_str("Two")
+    let world = script.triggers.World.of(rows)
+    let facts = script.triggers.sample_facts()
+    let words = effect_words()
+    let code = script.triggers.Code.new(.Caller)
+    let names = script.texts.Names.nothing()
+    let localisation = content.texts.localisation.Localisation.from_pairs("english", [
+        ("made", "Made text"), ("other", "Other text"), ("lined", "Line\n"), ("EFFECT_CONTEXT_STATE", r#"$COUNTRY$"#), ("NO_EFFECT", "nothing")
+        ("depot_plural", "Depots"), ("works_plural", "Works"), ("EFFECT_DAMAGE_BUILDING", r#"$BUILDING$ damaged"#), ("RANDOM_EFFECT", r#"$CHANCE|%0$ chance: "#), ("RANDOM_LIST_EFFECT", "One of ${"$"}SIZE${"$"}:\n")
+    ])?
+    let products = content.names.key_name_products.KeyNameProducts { names: content.script.key_names.KeyNames.default(), buildings: .Some(buildings), equipment: content.names.equipment.Database.new() }
+    let bodies: std.BTreeMap<Vec<u8>, Result<Vec<content.parser.Item>, str>> = std.BTreeMap.new()
+    for (name, body) in scripted {
+        let _ = products.names.scripted_effects.insert(std.bytes.of_str(name))
+        bodies.insert(std.bytes.of_str(name), .Ok(script.triggers.sample_items(body)))
+    }
+    let own = Content.nothing()
+    if read {
+        own.withheld = .Some(Withheld { catalogues: [] })
+        own.scripted_effects = .Some(script.triggers.Part.of_value(content.names.scripted_effects.ScriptedEffects { bodies }))
+    }
+    let operands = Operands.nothing()
+    let text_content = script.texts.Content.empty("english", 10)
+    let texts = script.texts.Texts { given: script.triggers.Given { world, facts, words, battle: .None, code }, content: text_content, names, key_names: products.names, localisation, country, viewer: .None }
+    let telling = Telling.of(texts, Lent { content: own, operands, products }, "common/made", country)
+    let effects = script.triggers.sample_items(text)
+    let d = Describer.new()
+    let x = script.texts.Expander.new()
+    let graph = script.triggers.EventScopes.new([script.triggers.EventScope.of(.Country(country))])
+    let unsaid: Vec<str> = []
+    let inside = telling.describe_inside(mut d, mut x, effects, graph, mut unsaid)?
+    let told = telling.describe(mut d, mut x, effects, mut graph)
+    assert told.text == inside && x.session is .None
+    // Nothing that was made to tell it stays behind the scopes that were given.
+    assert graph.scopes.len() >= 1 && graph.scopes[0].this == .Country(country)
+    Answer { text: told.text, refusals: told.refusals.entries_cloned(), missing: d.take_missing(), unsaid }
+}
+priv fn answer(text: str, country: u32) -> Answer fails { content.Failure, content.Refused } { answer_with(text, country, [], true)? }
+
+test "effects stand on lines of their own, and an if tells the part that holds" {
+    let both = answer("custom_effect_tooltip = made custom_effect_tooltip = other", script.triggers.GER)?
+    assert both.text == "Made text\nOther text" && both.refusals.is_empty() && both.missing.is_empty() && both.unsaid.is_empty()
+    let choice = "if = { limit = { has_war = yes } custom_effect_tooltip = made } else_if = { limit = { always = no } custom_effect_tooltip = lined } else = { custom_effect_tooltip = other }"
+    assert answer(choice, script.triggers.GER)?.text == "Made text" && answer(choice, script.triggers.ENG)?.text == "Other text"
+    assert answer("effect_tooltip = { custom_effect_tooltip = lined custom_effect_tooltip = made }", script.triggers.GER)?.text == "Line\nMade text"
+    assert answer("", script.triggers.GER)?.text == ""
+    // An else that follows no if.
+    let lone = answer("custom_effect_tooltip = made else = { custom_effect_tooltip = other }", script.triggers.GER)?
+    assert lone.text == "Made text" && lone.refusals == [("common/made effect else: else/else_if does not follow an open if chain", 1u64)]
+}
+
+test "what is hidden says nothing, but what it writes counts for the effects behind it" {
+    let text = "hidden_effect = { set_temp_variable = { x = 3 } custom_effect_tooltip = made } if = { limit = { check_variable = { x = 3 } } custom_effect_tooltip = other }"
+    let own = answer(text, script.triggers.GER)?
+    assert own.text == "Other text" && own.refusals.is_empty()
+}
+
+test "a block about a state begins with its name, on the same line if one effect says something" {
+    assert answer("1 = { custom_effect_tooltip = made }", script.triggers.GER)?.text == "One Made text"
+    assert answer("1 = { custom_effect_tooltip = lined custom_effect_tooltip = made }", script.triggers.GER)?.text == "One:\n   Line\n   Made text"
+    assert answer("1 = { hidden_effect = { custom_effect_tooltip = made } }", script.triggers.GER)?.text == ""
+}
+
+test "every state for which the conditions hold: named together, or each by itself" {
+    let two = "\u{11}YOne\u{11}!"
+    assert answer("every_state = { limit = { is_owned_by = GER } custom_effect_tooltip = made }", script.triggers.GER)?.text == "($two, \u{11}YTwo\u{11}!):\n   Made text"
+    assert answer("every_state = { limit = { is_owned_by = GER } display_individual_scopes = yes custom_effect_tooltip = lined }", script.triggers.GER)?.text == "($two):\n   Line\n(\u{11}YTwo\u{11}!):\n   Line\n"
+    assert answer("every_state = { limit = { always = no } custom_effect_tooltip = made }", script.triggers.GER)?.text == ""
+}
+
+priv fn struck(text: str, standing: [(u32, u64, u32)]) -> str fails { content.Failure, content.Refused } { answer_among(text, script.triggers.GER, [], true, standing)?.text }
+test "a building chosen by its tag is the first one of the game's list, in the province or else in the state" {
+    let both: [(u32, u64, u32); 3] = [(10, 0, 1), (10, 1, 0), (11, 0, 0)]
+    assert struck("damage_building = { tags = any province = 10 damage = 1 }", both)? == "Works damaged\n"
+    assert struck("damage_building = { tags = a_depot province = 10 damage = 1 }", both)? == "Depots damaged\n"
+    assert struck("damage_building = { tags = any province = 11 damage = 1 }", both)? == "Depots damaged\n"
+    // Nothing of the kind stands there, so nothing is said and nothing is refused.
+    let none = answer_among("damage_building = { tags = a_works province = 11 damage = 1 }", script.triggers.GER, [], true, both)?
+    assert none.text == "" && none.refusals.is_empty()
+    // Without a province: the provinces of the state in their order.
+    assert struck("damage_building = { tags = any state = 1 damage = 1 }", [(11, 1, 0)])? == "Works damaged\n"
+}
+
+test "a list of chances says how likely each member is, and which of them does nothing" {
+    let own = answer("random_list = { 75 = { custom_effect_tooltip = made } 25 = { } }", script.triggers.GER)?
+    assert own.text == "One of 2:\n75% chance: Made text\n25% chance: nothing\n" && own.refusals.is_empty()
+    assert answer("random_list = { 0 = { custom_effect_tooltip = made } }", script.triggers.GER)?.text == ""
+    // The first two contributors are measured. A third entry is written directly.
+    let early = answer("1 = { custom_effect_tooltip = made random_list = { 0 = { custom_effect_tooltip = made } } custom_effect_tooltip = other }", script.triggers.GER)?
+    let late = answer("1 = { custom_effect_tooltip = made custom_effect_tooltip = other random_list = { 0 = { custom_effect_tooltip = made } } custom_effect_tooltip = made }", script.triggers.GER)?
+    assert late.text == "One:\n   Made text   Other text      Made text"
+    assert early.text == "One:\n   Made text      Other text"
+}
+
+test "what can't be told is refused by name, as often as it comes, and the rest is told" {
+    let own = answer("nobody_knows_it = yes custom_effect_tooltip = made strange_effect = yes strange_effect = no unused_effect = 1", script.triggers.GER)?
+    let why = [
+        "common/made effect nobody_knows_it: key nobody_knows_it: unknown effect key nobody_knows_it"
+        "common/made effect strange_effect: key strange_effect: effect key strange_effect description is unsupported"
+        "common/made effect unused_effect: key unused_effect: zero reach across the inventory effective stacks; native description is not ported"
+    ]
+    assert own.text == "Made text" && own.refusals == [(why[0].clone(), 1u64), (why[1].clone(), 2), (why[2].clone(), 1)]
+    // Whoever tells them inside another text gets each as often as it came.
+    assert own.unsaid == [why[0].clone(), why[1].clone(), why[1].clone(), why[2].clone()]
+}
+
+test "a source that nobody has read is missing until somebody takes the list" {
+    let own = answer_with("gift = yes gift = yes", script.triggers.GER, [("gift", "custom_effect_tooltip = made")], false)?
+    assert own.text == "" && own.missing.sources == [Source.ScriptedEffects] && own.missing.events.is_empty() && own.missing.tables.is_empty()
+    assert own.refusals == [("common/made effect gift: scripted effects content unavailable: it was not read yet", 2u64)]
+    let d = Describer.new()
+    d.missing = own.missing.clone()
+    assert !d.missing.is_empty() && d.take_missing().sources.len() == 1 && d.missing.is_empty()
+}
+
+test "scripted effects: told in their place, never inside themselves, and never on the program's stack" {
+    let gift: [(str, str)] = [("gift", "custom_effect_tooltip = made"), ("two_gifts", "Gift = yes custom_effect_tooltip = other gift = yes"), ("circle", "custom_effect_tooltip = other circle = yes")]
+    assert answer_with("two_gifts = yes", script.triggers.GER, gift, true)?.text == "Made text\nOther text\nMade text"
+    let round = answer_with("circle = yes custom_effect_tooltip = made", script.triggers.GER, gift, true)?
+    assert round.text == "Other text\nMade text"
+    assert round.refusals == [("common/made effect circle: scripted effect circle recursively calls an active template in the same THIS scope; this recursive expansion is unsupported", 1u64)]
+    let deep: Vec<(str, str)> = []
+    for at in 0..5_000u64 { deep.push(("deep$at", if at == 4_999 { "custom_effect_tooltip = made" } else { "deep${at + 1} = yes" })) }
+    assert answer_with("deep3499 = yes", script.triggers.GER, deep, true)?.text == "Made text"
+    assert answer_with("deep0 = yes", script.triggers.GER, deep, true)?.text == "Made text"
+}
+test "scripted effects that open twice as many each time end when their work is too much" {
+    let twice: Vec<(str, str)> = []
+    for at in 0..40u64 { twice.push(("twice$at", if at == 39 { "custom_effect_tooltip = made" } else { "twice${at + 1} = yes twice${at + 1} = yes" })) }
+    let own = answer_with("custom_effect_tooltip = other twice0 = yes", script.triggers.GER, twice, true)?
+    assert own.text == "" && own.refusals.len() == 1 && own.refusals[0].1 == 1
+    assert own.refusals[0].0.starts_with("common/made effect twice") && own.refusals[0].0.ends_with(": scripted-effect expansion exceeds the dashboard reply work budget")
+}
+
+test "a block with two lines is told also where a third one is refused" {
+    let own = answer("1 = { custom_effect_tooltip = lined unused_effect = 1 custom_effect_tooltip = other }", script.triggers.GER)?
+    assert own.text == "One:\n   Line\n   Other text" && own.refusals.len() == 1 && own.refusals[0].1 == 1
+    // With one line nobody knows whether it stands behind the name or below it.
+    let lone = answer("1 = { custom_effect_tooltip = made unused_effect = 1 }", script.triggers.GER)?
+    assert lone.text == "" && lone.refusals.len() >= 1
+}
+
+test "an option that refuses something runs once in each block with two lines, and is refused once" {
+    let decisions: Vec<(str, str)> = []
+    for at in 0..12u64 {
+        decisions.push(("decision$at", "GER = { unlock_decision_tooltip = { decision = decision${at + 1} show_effect_tooltip = yes } custom_effect_tooltip = made }"))
+    }
+    decisions.push(("decision12", "set_temp_variable = { x = 0 } unused_effect = 1 custom_effect_tooltip = other"))
+    let told = render(script.triggers.sample_facts(), "set_temp_variable = { x = 0 } unlock_decision_tooltip = { decision = decision0 show_effect_tooltip = yes }", script.triggers.GER, [], decisions, [], [], [("EFFECT_CONTEXT_COUNTRY", "Germany")], .None, script.triggers.ENG, 0)?
+    assert told.text.contains("Other text") && told.refusals.len() == 1
+    if told.refusals[0].1 != 1 || told.writes > 4 { std.r#test.fail_msg("refused ${told.refusals[0].1} times, ${told.writes} writes") }
+}
+
+priv fn blank_row<T: record.rows.Row>(high: u32, low: u32) -> T { record.rows.Row.blank(uint.U128.from_u64((high.to_u64() << 32) | low.to_u64())) }
+
+priv fn answer_full(text: str, country: u32, scripted: [(str, str)], decisions: [(str, str)], options: [(str, str)], techs: [(str, str)], extra_loc: [(str, str)]) -> Answer fails { content.Failure, content.Refused } {
+    answer_for(text, country, scripted, decisions, options, techs, extra_loc, .None)?
+}
+priv fn answer_for(text: str, country: u32, scripted: [(str, str)], decisions: [(str, str)], options: [(str, str)], techs: [(str, str)], extra_loc: [(str, str)], template: Option<i32>) -> Answer fails { content.Failure, content.Refused } {
+    answer_in(script.triggers.sample_facts(), text, country, scripted, decisions, options, techs, extra_loc, template)?
+}
+priv fn answer_in(facts: script.triggers.Facts, text: str, country: u32, scripted: [(str, str)], decisions: [(str, str)], options: [(str, str)], techs: [(str, str)], extra_loc: [(str, str)], template: Option<i32>) -> Answer fails { content.Failure, content.Refused } {
+    render(facts, text, country, scripted, decisions, options, techs, extra_loc, template, country, 0)?
+}
+priv fn render(facts: script.triggers.Facts, text: str, country: u32, scripted: [(str, str)], decisions: [(str, str)], options: [(str, str)], techs: [(str, str)], extra_loc: [(str, str)], template: Option<i32>, perspective: u32, spent: u64) -> Answer fails { content.Failure, content.Refused } {
+    let rows = script.triggers.sample_rows()
+    rows.states[0].custom_name = std.bytes.of_str("One")
+    rows.states[1].custom_name = std.bytes.of_str("Two")
+    let raw_country: u32 = if country == script.triggers.GER { 11 } else { 12 }
+    let appearance: record.tables.domains.presentation.CountryAppearanceRow = blank_row(0, raw_country)
+    rows.country_appearance.push(appearance)
+    let pol: record.tables.domains.politics.PoliticsRow = blank_row(0, raw_country)
+    pol.ruling_party = .Some(1)
+    rows.politics.push(pol)
+    let party: record.tables.domains.politics.PoliticalPartyRow = blank_row(raw_country, 1)
+    party.token = std.bytes.of_str("fascism")
+    rows.political_parties.push(party)
+    let tech_research: Vec<record.tables.domains.politics.ResearchTechnologyRow> = []
+    let tech_catalog = content.military.technology.descriptions.Catalog.default()
+    for at in 0..techs.len() {
+        let db_id = 1 + at.to_i32()
+        let known: record.tables.domains.politics.TechnologyDefinitionRow = blank_row(0, db_id.to_u32())
+        known.id = std.bytes.of_str(techs[at].0)
+        rows.technology_definitions.push(known)
+        let found: record.tables.domains.politics.ResearchTechnologyRow = blank_row(raw_country, db_id.to_u32())
+        found.classifier = game.values.native.technology.CLASSIFIER_COMPLETED
+        tech_research.push(found)
+        let def = content.military.technology.descriptions.Definition { id: std.bytes.of_str(techs[at].0), on_research_complete: script.triggers.sample_items(techs[at].1), ..content.military.technology.descriptions.Definition.default() }
+        if template is .Some(_) { def.modifiers.read_all(script.triggers.sample_items("custom_modifier_tooltip = modifier_$db_id")) }
+        tech_catalog.push(move def)
+    }
+    if !tech_research.is_empty() { rows.research_technologies = script.triggers.Research.of(tech_research) }
+    let world = script.triggers.World.of(rows)
+    let words = effect_words()
+    let code = script.triggers.Code.new(.Caller)
+    let names = script.texts.Names.nothing()
+    let pairs: Vec<(str, str)> = [
+        ("made", "Made text"), ("other", "Other text"), ("lined", "Line\n"), ("EFFECT_CONTEXT_STATE", r#"$COUNTRY$"#), ("NO_EFFECT", "nothing")
+        ("RANDOM_EFFECT", r#"$CHANCE|%0$ chance: "#), ("RANDOM_LIST_EFFECT", "One of ${"$"}SIZE${"$"}:\n")
+        ("EFFECT_UNLOCK_DECISION", "${"$"}EFFECT${"$"}"), ("EFFECT_UNLOCK_DECISION_SELECT_HEADER", ""), ("EFFECT_UNLOCK_DECISION_REMOVE_HEADER", "R:")
+    ]
+    for pair in extra_loc { pairs.push((pair.0.clone(), pair.1.clone())) }
+    let localisation = content.texts.localisation.Localisation.from_pairs("english", pairs)?
+    let products = content.names.key_name_products.KeyNameProducts { names: content.script.key_names.KeyNames.default(), buildings: .None, equipment: content.names.equipment.Database.new() }
+    let bodies: std.BTreeMap<Vec<u8>, Result<Vec<content.parser.Item>, str>> = std.BTreeMap.new()
+    for (name, body) in scripted {
+        let _ = products.names.scripted_effects.insert(std.bytes.of_str(name))
+        bodies.insert(std.bytes.of_str(name), .Ok(script.triggers.sample_items(body)))
+    }
+    let own = Content.nothing()
+    own.withheld = .Some(Withheld { catalogues: [] })
+    own.scripted_effects = .Some(script.triggers.Part.of_value(content.names.scripted_effects.ScriptedEffects { bodies }))
+    if !decisions.is_empty() {
+        let db = content.politics.decisions.Database.default()
+        for (id, body) in decisions {
+            let dec = content.politics.decisions.Decision { id: std.bytes.of_str(id), name: std.bytes.of_str(id), complete_effect: script.triggers.sample_items(body), ..content.politics.decisions.Decision.default() }
+            db.entries.insert(content.parser.lower(std.bytes.of_str(id)), dec)
+        }
+        own.decisions = .Some(script.triggers.Part.of_value(db))
+    }
+    for (name, body) in options {
+        let ev = content.events.Event { id: std.bytes.of_str("ev_$name"), options: [script.triggers.sample_items(body)], ..content.events.Event.default() }
+        own.options.insert(std.bytes.of_str(name), .Ok([(ev, 0u64)]))
+    }
+    if !techs.is_empty() {
+        let doc = content.military.doctrines.Database { technologies: .Some(tech_catalog), ..content.military.doctrines.Database.default() }
+        own.doctrines = .Some(script.triggers.Part.of_value(doc))
+    }
+    let operands = Operands.nothing()
+    let text_content = script.texts.Content.empty("english", 10)
+    let texts = script.texts.Texts { given: script.triggers.Given { world, facts, words, battle: .None, code }, content: text_content, names, key_names: products.names, localisation, country, viewer: .None }
+    let telling = Telling.of(texts, Lent { content: own, operands, products }, "common/made", perspective)
+    let d = Describer.new()
+    let x = script.texts.Expander.new()
+    let graph = script.triggers.EventScopes.new([script.triggers.EventScope.of(.Country(country))])
+    let writes: u64 = 0
+    let told = if template is .Some(_) { telling.technology(mut d, mut x, text, template, country) } else {
+        let w = telling.open(mut d, mut x, graph)
+        w.bytes = spent
+        let line = telling.whole_description(mut w, script.triggers.sample_items(text))
+        writes = w.e.effects_so_far()
+        telling.described(mut w, mut d, mut x, line)
+    }
+    Answer { text: told.text, refusals: told.refusals.entries_cloned(), missing: d.take_missing(), unsaid: [], writes }
+}
+
+test "an option draws from the caller after an earlier random state" {
+    // With two states the first three draws choose One and the fourth chooses Two. The header is measured before the first draw is made.
+    let draw = "random_state = { limit = { is_owned_by = GER } custom_effect_tooltip = made }"
+    let inline = answer("1 = { $draw $draw $draw $draw }", script.triggers.GER)?
+    assert inline.refusals.is_empty() && inline.text.contains("Two")
+    let actual = answer_full("1 = { $draw event_option_tooltip = pick }", script.triggers.GER, [], [], [("pick", "$draw $draw $draw")], [], [])?
+    if !actual.refusals.is_empty() { std.r#test.fail_msg(actual.refusals[0].0) }
+    if !actual.text.contains("Two") { std.r#test.fail_msg("option '${actual.text}', inline '${inline.text}'") }
+}
+
+test "one byte contributes to the header even though the line is hidden" {
+    let result = answer("1 = { custom_effect_tooltip = q custom_effect_tooltip = made }", script.triggers.GER)?
+    assert result.refusals.is_empty() && result.text == "One:\n   Made text"
+}
+
+test "a measured option sees the target saved in the displayed scope" {
+    let text = "1 = { 2 = { save_global_event_target_as = saved } event_option_tooltip = read }"
+    let option = "event_target:saved = { custom_effect_tooltip = made }"
+    let actual = answer_full(text, script.triggers.GER, [], [], [("read", option)], [], [])?
+    if !actual.refusals.is_empty() { std.r#test.fail_msg(actual.refusals[0].0) }
+    if !actual.text.contains("Two Made text") { std.r#test.fail_msg(actual.text) }
+}
+
+test "a sibling can restore an option's inputs before its hidden write is replayed" {
+    let text = "1 = { set_temp_variable = { x = 0 } event_option_tooltip = write } if = { limit = { check_variable = { x = 1 } } custom_effect_tooltip = made }"
+    let option = "hidden_effect = { add_to_temp_variable = { x = 1 } }"
+    let actual = answer_full(text, script.triggers.GER, [], [], [("write", option)], [], [])?
+    assert actual.refusals.is_empty() && actual.text == "Made text"
+}
+
+/// One assignment to x in the option records a visit even if the value stays the same.
+priv fn decision_chain(depth: u64, leaf: str, spent: u64) -> Answer fails { content.Failure, content.Refused } {
+    let decisions: Vec<(str, str)> = []
+    for at in 0..depth {
+        decisions.push(("decision$at", "GER = { unlock_decision_tooltip = { decision = decision${at + 1} show_effect_tooltip = yes } }"))
+    }
+    decisions.push(("decision$depth", "event_option_tooltip = write"))
+    let text = "set_temp_variable = { x = 0 } unlock_decision_tooltip = { decision = decision0 show_effect_tooltip = yes }"
+    render(script.triggers.sample_facts(), text, script.triggers.GER, [], decisions, [("write", leaf.clone())], [], [("EFFECT_CONTEXT_COUNTRY", "Germany")], .None, script.triggers.ENG, spent)?
+}
+
+test "a stable writing option runs once under named decision scopes" {
+    let baseline = decision_chain(0, "", 0)?.writes
+    let visits: Vec<u64> = []
+    for depth in [1u64, 4, 8, 12] {
+        let answer = decision_chain(depth, "set_temp_variable = { x = 0 }", 0)?
+        if !answer.refusals.is_empty() { std.r#test.fail_msg(answer.refusals[0].0) }
+        visits.push(answer.writes - baseline)
+    }
+    if visits != [1u64, 1, 1, 1] { std.r#test.fail_msg("visits ${visits[0]} ${visits[1]} ${visits[2]} ${visits[3]}") }
+}
+
+test "a target saved before a chain of scopes does not make its option run again" {
+    // Every scope that is entered gets a copy of the targets of the one before it.
+    let links: Vec<(str, str)> = []
+    let options: Vec<(str, str)> = []
+    for at in 0..12u64 {
+        links.push(("link_$at", "1 = { event_option_tooltip = e${at + 1} }"))
+        options.push(("e$at", "link_$at = yes"))
+    }
+    options.push(("e12", "set_temp_variable = { x = 0 } custom_effect_tooltip = made"))
+    let told = answer_full("set_temp_variable = { x = 0 } save_event_target_as = saved event_option_tooltip = e0", script.triggers.GER, links, [], options, [], [])?
+    if !told.refusals.is_empty() { std.r#test.fail_msg(told.refusals[0].0) }
+    if told.writes > 4 { std.r#test.fail_msg("${told.writes} writes") }
+}
+
+test "an option inside a scripted effect is charged to that effect" {
+    let chunk = "a".repeat(5_000)
+    let many = "custom_effect_tooltip = chunk ".repeat(200)
+    for _ in 0..40u64 { many = "if = { limit = { always = yes } $many }" }
+    let told = answer_full("wrap = yes", script.triggers.GER, [("wrap", "event_option_tooltip = large")], [], [("large", many)], [], [("chunk", chunk)])?
+    assert told.text.is_empty() && told.refusals.len() == 1
+    if !told.refusals[0].0.contains("effect wrap: ") { std.r#test.fail_msg(told.refusals[0].0) }
+}
+
+test "a changed input is evaluated again and named decisions pay for the work" {
+    let increment = "add_to_temp_variable = { x = 1 }"
+    let baseline = decision_chain(0, "", 0)?.writes
+    assert decision_chain(1, increment, 0)?.writes == baseline + 2
+    let limited = decision_chain(8, increment, 33_554_432 - 4096)?
+    assert limited.text.is_empty() && limited.refusals.len() == 1
+    let reason = limited.refusals[0].0
+    assert (reason.contains("decision") || reason.contains("write")) && reason.ends_with("work budget")
+}
+
+test "recorded technology keeps its own modifiers with and without completion effects" {
+    let labels = [("modifier_1", "First modifier"), ("modifier_2", "Second modifier")]
+    for completion in ["", "custom_effect_tooltip = made"] {
+        let told = answer_for("duplicate", script.triggers.GER, [], [], [], [("duplicate", ""), ("duplicate", completion.clone())], labels, .Some(2))?
+        assert told.refusals.is_empty()
+        assert told.text.contains("Second modifier") && !told.text.contains("First modifier")
+        assert told.text.contains("Made text") == !completion.is_empty()
+    }
+    // The second definition may explicitly display the first one by name.
+    let both = answer_for("duplicate", script.triggers.GER, [], [], [], [("duplicate", ""), ("duplicate", "custom_effect_tooltip = tech_effect|duplicate")], labels, .Some(2))?
+    assert both.refusals.is_empty() && both.text.contains("First modifier") && both.text.contains("Second modifier")
+}
+
+test "event option names differing only by case can follow each other through a template" {
+    let options = [("News.A", "bridge = yes"), ("news.a", "custom_effect_tooltip = made")]
+    let told = answer_full("event_option_tooltip = News.A", script.triggers.GER, [("bridge", "event_option_tooltip = news.a")], [], options, [], [])?
+    assert told.refusals.is_empty() && told.text == "Made text"
+}
+
+test "scope headers visit nested event options only once" {
+    let deep: Vec<(str, str)> = []
+    let links: Vec<(str, str)> = []
+    for at in 0..1_500u64 {
+        deep.push(("e$at", "link_$at = yes"))
+        links.push(("link_$at", "1 = { event_option_tooltip = e${at + 1} }"))
+    }
+    deep.push(("e1500", "custom_effect_tooltip = made"))
+    let chain = answer_full("event_option_tooltip = e0", script.triggers.GER, links, [], deep, [], [])?
+    assert chain.refusals.is_empty() && chain.text == "${"One ".repeat(1_500)}Made text"
+
+    // Enough output to exhaust the scripted budget if the header and body each
+    // expand the next option, even at only eight levels.
+    deep.truncate(8)
+    deep.push(("e8", "custom_effect_tooltip = chunk ".repeat(36)))
+    let chunk = "a".repeat(5_000)
+    let told = answer_full("event_option_tooltip = e0", script.triggers.GER, links, [], deep, [], [("chunk", chunk.clone())])?
+    assert told.refusals.is_empty() && told.text.len() == 8 * 4 + 36 * 5_000 + 35
+}
+
+test "a selected branch passes its measured option text to the indented body" {
+    let text = "1 = { if = { limit = { always = yes } event_option_tooltip = a event_option_tooltip = b } }"
+    let options = [("a", "custom_effect_tooltip = made"), ("b", "custom_effect_tooltip = other")]
+    let told = answer_full(text, script.triggers.GER, [], [], options, [], [])?
+    assert told.refusals.is_empty() && told.text == "One:\n   Made text\n   Other text"
+}
+
+test "scripted work includes closed groups but direct template calls pass lines through" {
+    let chunk = "a".repeat(5_000)
+    let many = ""
+    for _ in 0..200u64 { many.push("custom_effect_tooltip = chunk ") }
+    let nested = many.clone()
+    for _ in 0..40u64 { nested = "if = { limit = { always = yes } $nested }" }
+    let expected = 200u64 * 5_000 + 199
+    let outside = answer_full(nested, script.triggers.GER, [], [], [], [], [("chunk", chunk.clone())])?
+    assert outside.refusals.is_empty() && outside.text.len() == expected
+    let inside = answer_full("wrap = yes", script.triggers.GER, [("wrap", nested)], [], [], [], [("chunk", chunk.clone())])?
+    assert inside.text.is_empty() && inside.refusals.len() == 1 && inside.refusals[0].0.ends_with("work budget")
+    let direct: Vec<(str, str)> = []
+    for at in 0..40u64 { direct.push(("call$at", "call${at + 1} = yes")) }
+    direct.push(("call40", many))
+    let chain = answer_full("call0 = yes", script.triggers.GER, direct, [], [], [], [("chunk", chunk)])?
+    assert chain.refusals.is_empty() && chain.text.len() == expected
+}
+
+test "technology completion tooltip with tech_effect|itself is refused and chains stay off the machine stack" {
+    let cycle = answer_full("custom_effect_tooltip = tech_effect|self_tech", script.triggers.GER, [], [], [], [("self_tech", "custom_effect_tooltip = tech_effect|self_tech")], [])?
+    assert cycle.refusals.len() == 1 && cycle.refusals[0].0.contains("recursively expands itself")
+    let mutual = answer_full("custom_effect_tooltip = tech_effect|ta", script.triggers.GER, [], [], [], [("ta", "custom_effect_tooltip = tech_effect|tb"), ("tb", "custom_effect_tooltip = tech_effect|ta")], [])?
+    assert mutual.refusals.len() == 1 && mutual.refusals[0].0.contains("recursively expands itself")
+    let deep: Vec<(str, str)> = []
+    for at in 0..1_500u64 { deep.push(("t$at", "custom_effect_tooltip = tech_effect|t${at + 1}")) }
+    deep.push(("t1500", "custom_effect_tooltip = made"))
+    let chain = answer_full("custom_effect_tooltip = tech_effect|t0", script.triggers.GER, [], [], [], deep, [])?
+    assert chain.refusals.is_empty() && chain.text.contains("Made text")
+}
+
+test "chains of decisions and event options stay off the machine stack and cycles are refused" {
+    let dec_cycle = answer_full("unlock_decision_tooltip = { decision = da show_effect_tooltip = yes }", script.triggers.GER, [], [
+        ("da", "unlock_decision_tooltip = { decision = db show_effect_tooltip = yes }")
+        ("db", "unlock_decision_tooltip = { decision = da show_effect_tooltip = yes }")
+    ], [], [], [])?
+    assert dec_cycle.refusals.len() == 1 && dec_cycle.refusals[0].0.contains("recursively expands itself")
+    let deep_dec: Vec<(str, str)> = []
+    for at in 0..1_500u64 { deep_dec.push(("d$at", "unlock_decision_tooltip = { decision = d${at + 1} show_effect_tooltip = yes }")) }
+    deep_dec.push(("d1500", "custom_effect_tooltip = made"))
+    let dec_chain = answer_full("unlock_decision_tooltip = { decision = d0 show_effect_tooltip = yes }", script.triggers.GER, [], deep_dec, [], [], [])?
+    assert dec_chain.refusals.is_empty() && dec_chain.text.contains("Made text")
+
+    let opt_cycle = answer_full("event_option_tooltip = oa", script.triggers.GER, [("bridge", "event_option_tooltip = oa")], [], [("oa", "bridge = yes")], [], [])?
+    assert opt_cycle.refusals.len() == 1 && opt_cycle.refusals[0].0.contains("recursively expands itself")
+    let dependent = answer_full("event_option_tooltip = oa", script.triggers.GER, [], [], [("oa", "1 = { event_option_tooltip = ob }"), ("ob", "custom_effect_tooltip = made")], [], [])?
+    assert dependent.refusals.is_empty() && dependent.text.is_empty()
+}
+
+test "a measured event option still writes between its neighbours" {
+    let first = "set_temp_variable = { x = 1 }"
+    let option = "set_temp_variable = { x = 2 } custom_effect_tooltip = lined"
+    let condition = "if = { limit = { check_variable = { x = 2 } } custom_effect_tooltip = made } else = { custom_effect_tooltip = other }"
+    let without_preview = answer_full("$first event_option_tooltip = write_x $condition", script.triggers.GER, [], [], [("write_x", option.clone())], [], [])?
+    assert without_preview.refusals.is_empty()
+    assert without_preview.text.contains("Made text")
+    let inline = answer_full("1 = { $first $option $condition }", script.triggers.GER, [], [], [], [], [])?
+    assert inline.refusals.is_empty()
+    assert inline.text.contains("Made text")
+    let scoped = answer_full("1 = { $first event_option_tooltip = write_x $condition }", script.triggers.GER, [], [], [("write_x", option.clone())], [], [])?
+    assert scoped.refusals.is_empty()
+    assert scoped.text.contains("Line")
+    assert !scoped.text.contains("Other text")
+    assert scoped.text.contains("Made text")
+    let options = [("outer", "if = { limit = { always = yes } bridge = yes }"), ("inner", "hidden_effect = { set_temp_variable = { x = 2 } }")]
+    let nested = answer_full("1 = { $first event_option_tooltip = outer $condition }", script.triggers.GER, [("bridge", "event_option_tooltip = inner")], [], options, [], [])?
+    assert nested.refusals.is_empty() && nested.text.contains("Made text") && !nested.text.contains("Other text")
+}
+
+priv fn bound_chain(depth: u64) -> Answer fails { content.Failure, content.Refused } {
+    let techs: Vec<(str, str)> = []
+    for at in 0..depth {
+        techs.push(("t$at", "custom_effect_tooltip = { localization_key = wrapper TECH_EFFECT = tech_effect|t${at + 1} }"))
+    }
+    techs.push(("t$depth", "custom_effect_tooltip = made"))
+    answer_full("custom_effect_tooltip = tech_effect|t0", script.triggers.GER, [], [], [], techs, [("wrapper", r#"$TECH_EFFECT$"#)])?
+}
+
+test "Australian decision tooltip argument at two links" {
+    let short = bound_chain(2)?
+    assert short.refusals.is_empty()
+    assert short.text.contains("Made text")
+}
+
+test "Australian decision tooltip argument at 1500 links" {
+    let long = bound_chain(1_500)?
+    assert long.refusals.is_empty()
+    assert long.text.contains("Made text")
+}
+
+test "technology arguments resume in order, including nested nodes and a return to the same key" {
+    let labels = [("pair", r#"$A$ then $B$"#), ("wrapper", r#"($VALUE$)"#)]
+    let first = "set_temp_variable = { x = 2 } custom_effect_tooltip = made"
+    let next = "if = { limit = { check_variable = { x = 2 } } custom_effect_tooltip = other }"
+    let text = "custom_effect_tooltip = { localization_key = pair A = { localization_key = wrapper VALUE = tech_effect|one } B = tech_effect|two }"
+    let answer = answer_full(text, script.triggers.GER, [], [], [], [("one", first), ("two", next)], labels)?
+    assert answer.refusals.is_empty() && answer.text == "(Made text\n) then Other text\n"
+    let looped = answer_full("custom_effect_tooltip = tech_effect|one", script.triggers.GER, [], [], [], [("one", text)], labels)?
+    assert looped.refusals.len() == 1 && looped.refusals[0].0.contains("technology one recursively expands itself")
+}
+
+priv fn mounted_facts(folder: str) -> script.triggers.Facts needs { content.Reading, lua.Native } fails { content.Failure, std.sys.IoError } {
+    let root = folder.replace("\\", "/")
+    for (name, text) in [
+        ("game/common/defines/00_defines.lua", "NDefines = { NCountry = { BASE_SURRENDER_LIMIT = 0.65 }, NCharacter = { OFFICER_CORP_ADVISOR_ENTRIES_IN_MENU = {} } }")
+        ("game/common/idea_tags/a.txt", "idea_categories = { spirits = { type = national_spirit } }")
+        ("game/common/ideas/a.txt", "ideas = { spirits = { test_idea = { name = brief } } }")
+        ("game/common/characters/made.txt", "characters = { unrecorded_hero = { advisor = { slot = political_advisor idea_token = hero_advisor } } }")
+        ("game/dlc/readme.txt", ""), ("user/settings.txt", "language=\"l_english\"\n"), ("user/dlc_load.json", "{\"disabled_dlcs\": [], \"enabled_mods\": []}")
+    ] {
+        let path = "$root/$name"
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? root)?
+        std.sys.Fs.write(path, std.bytes.of_str(text))?
+    }
+    let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: "$root/game", user_dir: "$root/user", cache_dir: "", dlc_order: .None })?
+    mount.words = effect_words()
+    defer { let _ = (move mount).close() }
+    script.triggers.Facts.read(mount.layers(), script.triggers.ReadBefore {}, .Ok([]))?
+}
+
+test "idea descriptions are bound at each of 1500 nested tooltip arguments" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-effects-ideas")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let facts = mounted_facts(folder.path())?
+        // idea_desc is a leaf. The next tooltip is an argument of the same
+        // localisation, reached through the next technology's reward.
+        let deep: Vec<(str, str)> = []
+        for at in 0..1_500u64 {
+            deep.push(("t$at", "custom_effect_tooltip = { localization_key = pair IDEA = idea_desc|test_idea NEXT = tech_effect|t${at + 1} }"))
+        }
+        deep.push(("t1500", "custom_effect_tooltip = other"))
+        // Leave room for the last reward within the game's localisation buffer.
+        let labels = [("pair", r#"$IDEA$$NEXT$"#), ("EFFECT_SHOW_IDEA_TOOLTIP", r#"$NAME$"#), ("brief", "Go")]
+        let chain = answer_in(facts, "custom_effect_tooltip = tech_effect|t0", script.triggers.GER, [], [], [], deep, labels, .None)?
+        assert chain.refusals.is_empty() && chain.text.trim() == "${"Go".repeat(1_500)}Other text"
+    }
+}
+
+test "unrecorded character template block is refused as unknown effect key, not state 0" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-effects-unrec")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let answer = answer_in(mounted_facts(folder.path())?, "unrecorded_hero = { custom_effect_tooltip = made }", script.triggers.GER, [], [], [], [], [], .None)?
+        let refs = answer.refusals
+        assert refs.len() == 1 && refs[0].0.contains("unknown effect key unrecorded_hero") && !refs[0].0.contains("state 0")
+    }
+}

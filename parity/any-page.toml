@@ -1,0 +1,15 @@
+folders = ["pkg/campaign/open", "pkg/facts/all"]
+
+
+[[cost]]
+what = "version 29, BEFORE the mends: every view of the catalogue alone on an empty page, uncached, uk8, 16 threads, one flight, ms until whole: half, and the longest"
+ours = "214 views: 60; 150 up to 100, 30 over 200; Event Choices 2,403, Naval Battles 1,166, Command Power Spending 1,036, Equipment Produced as lines 953"
+[[cost]]
+what = "the same, 22 years with loads, 60 views (seed 1): half, 95 of 100, longest"
+ours = "81, 1,673, 3,207 (Event Choices)"
+[[cost]]
+what = "twenty pages by chance out of the user's own document, uk8, seed 1: first content half, whole half, longest"
+ours = "46, 134, 410"
+[[cost]]
+what = "24 widgets that all ask for Event Choices, and 24 ways of it: whole. No second sweep begins on either page"
+ours = "796; 175"

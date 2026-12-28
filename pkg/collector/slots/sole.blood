@@ -1,0 +1,61 @@
+/// `Root` for a large value that one thread after the other uses, never two at once: what the reader keeps, and the writer with its open files.
+namespace collector.slots
+
+/// The value behind a slot. Make each one a `const`, as with `Root`. The value may be `linear`.
+///
+///     priv const WRITER: collector.slots.Sole<Writer> = collector.slots.Sole.at(.SpoolWriter)
+///     if WRITER.open(move writer) is .Some(refused) { refused.close() }          // the slot was taken
+///     let held = WRITER.take() catch { gone => return gone == .Closed }
+///     let done = held.value.write(..)
+///     WRITER.give_back(move held)
+///     if WRITER.close() is .Some(writer) { writer.close() }
+///
+/// There is no closure here, for the compiler refuses to build a lock around a value of so many types (`second_class_closure`). And nobody waits: whoever finds the value taken finds one that a trap has kept, and hears `.Lost`.
+/// What it held of Blood's memory goes with the DLL, and its files are closed by C at the end of the recording (`native/handles.c`).
+pub struct Sole<T> { priv slot: Slot, priv key: std.hot.BoxKey<T> }
+
+/// Why there is nothing to take.
+@derive(Copy, Eq)
+pub enum Gone { Closed, Lost }
+
+/// The value, in the hands of whoever uses it.
+pub linear struct Held<T> { pub value: T, priv lease: std.hot.BoxLease<T>, priv handle: u64 }
+
+/// No handle has this number.
+priv const TAKEN: u64 = std.u64.MAX
+
+pub fn Sole.at<T: ?Discard + std.Portable + std.Storable>(slot: Slot) -> Sole<T> { Sole { slot, key: std.hot.box_key() } }
+
+/// Gives the value back when the slot is in use or there is no room.
+pub fn Sole.open<T: ?Discard + std.Portable + std.Storable>(sole: Sole<T>, move value: T) -> Option<T> needs { Native } {
+    match move std.hot.try_box_new_shared<T>(move value) {
+        .Ok(handle) => if sole.slot.replace(0, handle) { .None } else { std.hot.try_box_into_inner<T>(handle) }
+        .Err(refused) => .Some(move refused)
+    }
+}
+
+/// The value itself is moved, some 100 KB for the reader, and nothing that it holds. So take it once for a whole step and not for each question.
+pub fn Sole.take<T: ?Discard + std.Portable + std.Storable>(sole: Sole<T>) -> Held<T> needs { Native } fails { Gone } {
+    let handle = sole.slot.load()
+    if handle == 0 { fail .Closed }
+    if handle == TAKEN || !sole.slot.replace(handle, TAKEN) { fail .Lost }
+    match move std.hot.try_box_lease<T>(handle, sole.key) {
+        // In two steps: `.Claimed((lease, value))` copies a value that isn't linear, with everything that it holds. What the reader keeps are 290,000 blocks, and the gate was shut meanwhile.
+        .Claimed(claimed) => {
+            let (lease, value) = move claimed
+            Held { value: move value, lease: move lease, handle }
+        }
+        .Busy | .Invalid => fail .Lost
+    }
+}
+pub fn Sole.give_back<T: ?Discard + std.Portable + std.Storable>(sole: Sole<T>, move held: Held<T>) needs { Native } {
+    let Held { value, lease, handle } = move held
+    std.hot.box_restore<T>(move lease, move value)
+    sole.slot.store(handle)
+}
+
+/// The value for whoever ends it. `.None` when it was closed already, or is lost.
+pub fn Sole.close<T: ?Discard + std.Portable + std.Storable>(sole: Sole<T>) -> Option<T> needs { Native } {
+    let handle = sole.slot.swap(0)
+    if handle == 0 || handle == TAKEN { .None } else { std.hot.try_box_into_inner<T>(handle) }
+}

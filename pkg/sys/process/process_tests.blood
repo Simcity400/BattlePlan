@@ -1,0 +1,293 @@
+/// Every setting is read back from the system after it was asked for.
+namespace sys.process
+
+priv const MIB: u64 = 1 << 20
+
+test "a driver waking for two milliseconds a second cannot keep a stalled encoder alive" {
+    let second: u64 = 1_000_000_000
+    let limit = 30 * second
+    let idle = Standstill.at(0, [0, 0])
+    let busy = idle
+    let writing = idle
+    for at in 1..31u64 {
+        assert idle.observed([at * 2_000_000, 0], second, limit) == (at == 30)
+        assert !busy.observed([at * 100_000_000, 0], second, limit)
+        assert !writing.observed([0, at / 10], second, limit)
+    }
+    assert !idle.observed([60_000_000, 1], second, limit)
+}
+
+/// The levels that a job finds itself at when it has asked for one, and then for the one below.
+priv fn job(level: Level) -> (i32, i32) needs { Native } fails { LevelRefused } {
+    let before = enter(level)?
+    defer leave(move before)?
+    let entered = Native.level()
+    set_level(level.lowered())?
+    (entered, Native.level())
+}
+test "a thread's level is what was asked for, and its own again afterwards" {
+    provide { Native } {
+        let own = Native.level()
+        // Windows' numbers: THREAD_PRIORITY_LOWEST to THREAD_PRIORITY_HIGHEST.
+        let wanted: [(Level, (i32, i32))] = [(.Lowest, (-2, -2)), (.Low, (-1, -2)), (.Normal, (0, -1)), (.High, (1, 0)), (.Highest, (2, 1))]
+        for (level, levels) in wanted {
+            let seen = job(level)?
+            assert !(std.os.target() is .Windows) || seen == levels
+            assert Native.level() == own
+        }
+        assert [Level.Highest.lowered(), Level.High.lowered(), Level.Normal.lowered(), Level.Low.lowered(), Level.Lowest.lowered()] == [Level.High, .Normal, .Low, .Lowest, .Lowest]
+    }
+}
+
+/// 99 is no level that Windows knows. Linux takes any.
+test "a level that Windows refuses is said, and the thread keeps its own" {
+    if !(std.os.target() is .Windows) { return }
+    provide { Native } {
+        let before = enter(.Low)?
+        defer leave(move before)?
+        assert (try change(99)) is .Err(LevelRefused { code }) && code == 87
+        let refused: u32 = 0
+        let goes_on = enter_number(99) catch {
+            LevelRefused { code } => {
+                refused = code
+                held()
+            }
+        }
+        let level = goes_on.level
+        leave(move goes_on)?
+        assert refused == 87 && level == -1 && Native.level() == -1
+        assert (try leave(Before { level: 99 })) is .Err(LevelRefused { code }) && code == 87
+        assert Native.level() == -1
+    }
+}
+
+test "the process may use some of the computer's processors" {
+    provide { Native, std.os.Libc } {
+        let usable = usable_processors()
+        assert usable >= 1 && usable <= std.os.cpu_count()
+        assert std.u64.popcount(Native.process_processors()) == usable
+    }
+}
+
+test "an overflowing kilobyte field is refused instead of wrapping" {
+    if !(std.os.target() is .Linux) { return }
+    provide { Native } {
+        assert Native.kb_field(c"VmRSS:\t  123 kB\n", c"VmRSS:") == 123 * 1024
+        assert Native.kb_field(c"VmRSS:\t18014398509481983 kB\n", c"VmRSS:") == 18014398509481983 * 1024
+        assert Native.kb_field(c"VmRSS:\t18014398509481984 kB\n", c"VmRSS:") == 0
+        assert Native.kb_field(c"VmRSS:\t18014398509481985 kB\n", c"VmRSS:") == 0
+        assert Native.kb_field(c"VmRSS:\t99999999999999999999999 kB\n", c"VmRSS:") == 0
+    }
+}
+
+test "memory in use is seen" {
+    provide { Native } {
+        let before = memory()
+        assert before.private > 0 && before.working_set > 0 && before.private_working_set > 0
+        assert before.private_working_set <= before.working_set
+        let block: Vec<u8> = Vec.filled(64 * MIB, 7)
+        let during = memory()
+        assert during.private >= before.private + 60 * MIB
+        assert during.working_set >= before.working_set + 60 * MIB
+        assert during.peak_private >= during.private
+        assert block[64 * MIB - 1] == 7
+        let .Some(available) = available_memory() else { assert false; return }
+        assert available > MIB
+    }
+}
+
+priv fn work() -> u64 {
+    let sum: u64 = 1
+    for at in 0u64..60_000_000 { sum = std.u64.black_box(sum.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(at)) }
+    sum
+}
+/// Windows charges a thread with the whole step in which its clock ticks, 15.6 ms, so on a busy computer the coarse time is
+/// off by some steps either way. Only the fine one can be held against the clock.
+test "processor time counts work" {
+    provide { Native, std.sys.Host } {
+        let meter = Anchor.now().meter()
+        let (process, thread) = (process_ns(), thread_ns())
+        let _ = work()
+        let (wall, fine) = (std.sys.Clock.now(), meter.thread_ns())
+        let _ = work()
+        let finely = meter.thread_ns() - fine
+        let passed = std.sys.Clock.now() - wall
+        assert finely > 1_000_000 && finely <= passed + passed / 50
+        while thread_ns() == thread { let _ = work() }
+        assert process_ns() > process
+    }
+}
+
+/// An error in the length of a cycle counts for all the cycles a thread ever used, so only a thread that has long been at
+/// work shows it. The coarse time stands still for 15.6 ms at a time.
+test "fine processor time never falls and never jumps on a thread that has worked for long" {
+    provide { Native, std.sys.Host } {
+        let start = thread_ns()
+        while thread_ns() < start + 2_000_000_000 { let _ = work() }
+        let meter = Anchor.now().meter()
+        let (wall, first) = (std.sys.Clock.now(), meter.thread_ns())
+        let (last, steps) = (first, 0u64)
+        for _ in 0..200_000 {
+            let now = meter.thread_ns()
+            assert now >= last
+            if now > last { steps += 1 }
+            last = now
+        }
+        let passed = std.sys.Clock.now() - wall
+        assert steps > 10_000 && last - first <= passed + passed / 50
+    }
+}
+
+priv fn use_much() -> u64 {
+    let block: Vec<u8> = Vec.filled(64 * MIB, 7)
+    block.len()
+}
+test "the highest memory is remembered after it was given back" {
+    provide { Native, std.sys.Host } {
+        assert use_much() == 64 * MIB
+        let census = ChildCensus.new()
+        let number = census.track("this one", std.sys.Process.pid())
+        let sample = census.sample()
+        census.close()
+        assert number == .Some(1)
+        assert sample.children[0].alive && sample.children[0].current.private > 0
+        assert sample.children[0].observed_peak_private >= sample.children[0].current.private + 32 * MIB
+    }
+}
+
+priv fn waiting() -> std.sys.Command { std.sys.Command { program: "sort", args: [], cwd: "", stdout: .Null, stderr: .Null, timeout_ns: 0 } }
+test "children are counted while they live and remembered when they end" {
+    provide { Native, std.sys.Host } {
+        let first = std.sys.spawn_stdin(waiting())?
+        let second = std.sys.spawn_stdin(waiting()) catch { std.sys.IoError { .. } => { first.abort(); assert false; return } }
+        let census = ChildCensus.new()
+        assert census.track("nobody", 0xffff_fff0) == .None
+        let (one, two) = (first.pid(), second.pid())
+        assert census.track("first", one) == .Some(1)
+        assert census.track("second", two) == .Some(2)
+        assert census.active_count() == 2
+        assert !ended(one)
+
+        let sample = census.sample()
+        assert sample.children.len() == 2
+        assert sample.children[0].role == "first" && sample.children[0].pid == one && sample.children[0].alive
+        assert sample.live_children_working_set == sample.children[0].current.working_set + sample.children[1].current.working_set
+        assert sample.live_children_working_set > 0
+        assert sample.total_private == sample.app.private + sample.live_children_private
+        assert sample.total_working_set == sample.app.working_set + sample.live_children_working_set
+
+        assert (try first.close_exit()) is .Ok(_)
+        assert census.active_count() == 1
+        let gone = census.prune_exited()
+        assert gone.len() == 1 && gone[0].id == 1 && !gone[0].alive
+        assert gone[0].current.private == 0 && gone[0].current.working_set == 0
+        assert sample.children[0].current.peak_private > 0
+        assert gone[0].observed_peak_private >= sample.children[0].current.peak_private
+        assert ended(one)
+
+        assert census.untrack(1) == .None
+        let .Some(last) = census.untrack(2) else { assert false; census.close(); second.abort(); return }
+        assert last.alive && last.role == "second"
+        assert census.active_count() == 0
+        census.close()
+        second.abort()
+        assert ended(two)
+    }
+}
+
+test "stamps are kept in order, some of them once" {
+    provide { Native, std.sys.Host } {
+        let start = std.sys.Clock.now()
+        provide { Stamps.Live(start) } {
+            let began = Began.now()
+            Stamps.keep("load", "main", began, false)
+            Stamps.keep("first picture", "main", began, true)
+            Stamps.keep("load", "worker", began, false)
+            Stamps.keep("first picture", "main", began, true)
+            let taken = Stamps.taken()
+            assert [stamp.name.clone() for stamp in taken] == ["load", "first picture", "load"]
+            assert taken[2].lane == "worker"
+            assert taken[0].at_ns <= std.sys.Clock.now() - start
+        }
+        provide { Stamps.Off } {
+            Stamps.keep("load", "main", Began.now(), false)
+            assert Stamps.taken().is_empty()
+        }
+    }
+}
+
+/// Asked for as a trial they were memory of this process, for whoever counts it.
+test "whether there is memory is asked without taking any" {
+    provide { Native } {
+        let before = memory().peak_private
+        assert memory_fits(1 << 29) && !memory_fits(1 << 50)
+        assert memory().peak_private < before + (1 << 28)
+    }
+}
+
+test "console reachability and attachment follow the platform rules" {
+    provide { Native } {
+        let (out_ok, err_ok, attached) = (console_reaches(false), console_reaches(true), attach_console())
+        if std.os.target() is .Linux {
+            assert out_ok && err_ok && !attached
+        } else {
+            assert (out_ok || !out_ok) && (err_ok || !err_ok) && (attached || !attached)
+        }
+    }
+}
+test "a job that a thread waits for has the level of that thread, and the thread that did it has its own again" {
+    if !(std.os.target() is .Windows) { return }
+    provide { Native, std.tasks.PoolTasks } {
+        let mine = standing()
+        let before = enter(.High)?
+        let own = standing()
+        let (during, after) = scope {
+            let job = fork {
+                let had = standing()
+                let there = own.lend({ => standing() })
+                (there == own && had != own, standing() == had)
+            }
+            job.join_ok()
+        }
+        let same = own.lend({ => standing() }) == own
+        leave(move before)?
+        assert during && after && same && standing() == mine
+    }
+}
+
+priv fn u16_of(text: str) -> Vec<u16> {
+    let out: Vec<u16> = []
+    for byte in std.bytes.of_str(text) { out.push(byte.to_u16()) }
+    out
+}
+
+test "non-Unicode command-line arguments are detected on both platforms" {
+    // Valid ASCII and valid UTF-16 surrogate pair (U+1F600) are accepted.
+    let valid = u16_of("battleplan.exe data read \"C:\\a b\"")
+    valid.push(32)
+    valid.push(0xd83d)
+    valid.push(0xde00)
+    assert first_non_unicode_utf16(valid) is .None
+
+    // Lone high surrogate in argv[0] is ignored; lone high surrogate in an argument is reported lossily.
+    let argv0_bad: Vec<u16> = [0xd800, 32, 111, 107]
+    assert first_non_unicode_utf16(argv0_bad) is .None
+
+    let bad = u16_of("\"battleplan.exe\" data read \"C:\\run\\campaign ")
+    bad.push(0xd800)
+    for u in u16_of("\" world.factories") { bad.push(u) }
+    assert first_non_unicode_utf16(bad) == .Some("C:\\run\\campaign \u{fffd}")
+
+    let bad_low = u16_of("bp ")
+    bad_low.push(0xdc00)
+    assert first_non_unicode_utf16(bad_low) == .Some("\u{fffd}")
+
+    // Linux NUL-delimited cmdline bytes: invalid UTF-8 in argv[0] is ignored, invalid UTF-8 in argv[2] is reported.
+    let linux_ok: Vec<u8> = [0xff, 0, 100, 97, 116, 97, 0]
+    assert first_non_unicode_cmdline(linux_ok) is .None
+    let linux_bad: Vec<u8> = [98, 112, 0, 100, 97, 116, 97, 0, 97, 0xff, 98, 0]
+    assert first_non_unicode_cmdline(linux_bad) == .Some("a\u{fffd}b")
+
+    // The test runner's own arguments are valid Unicode.
+    provide { Native } { assert non_unicode_arg() is .None }
+}

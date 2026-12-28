@@ -1,0 +1,111 @@
+/// The bar at the top of the page: the tabs, how far the battles are, and what can be done with the whole battle. And the menus with recorded battles, saved ones and share codes.
+namespace app.simulator
+
+priv fn saved_part(name: str) -> draw.marks.Key { SimulatorSurface.Saved.key().child(name) }
+priv fn share_part(name: str) -> draw.marks.Key { SimulatorSurface.Share.key().child(name) }
+
+/// A button of the bar: with its name where the window is wide enough, else its icon alone.
+priv fn tool(mut m: app.menus.Menu, is_named: bool, key: draw.marks.Key, icon: draw.icons.Icon, label: str, is_open: bool) -> draw.marks.Key needs { draw.text.Measure } {
+    if is_named { return small_button(mut m, key, label, .Quiet, .Some(icon), is_open) }
+    m.icon_button(key, app.menus.IconButton { icon, label: label.clone(), availability: draw.controls.Availability.held_if(!is_open, "") })
+}
+fn SimulatorPage.toolbar(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk, is_named: bool) needs { draw.text.Measure } {
+    let tabs = app.menus.Segments { name: app.bars.NAVAL_SIMULATOR, labels: [tab.name() for tab in settings.simulator.Tab.ALL], chosen: settings.simulator.Tab.ALL.find_index({ tab => tab == desk.sim.view().tab }) }
+    m.boxed(ui.flex.Style { height: .Px(m.kit.c.simulator_toolbar_height), padding: ui.flex.sides(m.kit.c.simulator_page_pad, 0.0), ..ui.flex.row(m.kit.space(.Lg)) }) { mut m =>
+        page.on(segments(mut m, page_part("tabs"), tabs), .Tab)
+        m.filler()
+        let doing = progress_words(desk.sim)
+        if !doing.is_empty() {
+            if desk.sim.is_running() || desk.sim.is_sailing() { spinner(mut m) }
+            quiet(mut m, doing)
+        }
+        m.boxed(ui.flex.row(m.kit.space(.Xs))) { mut m =>
+            page.says(tool(mut m, false, page_part("undo"), .Undo, UNDO, desk.sim.can_undo()), .Undo)
+            page.says(tool(mut m, false, page_part("redo"), .Redo, REDO, desk.sim.can_redo()), .Redo)
+            page.says(tool(mut m, is_named, page_part("new"), .Plus, NEW_BATTLE, true), .New)
+            if desk.playhead is .Some(_) { page.on(tool(mut m, is_named, SimulatorSurface.Battles.trigger(), .History, RECORDED_BATTLES, true), .Menu(.Battles)) }
+            page.on(tool(mut m, is_named, SimulatorSurface.Saved.trigger(), .Save, SAVED, true), .Menu(.Saved))
+            page.on(tool(mut m, is_named, SimulatorSurface.Share.trigger(), .Upload, SHARE, true), .Menu(.Share))
+        }
+    }
+}
+/// What is being done, or how many battles the numbers stand on. Empty when there is nothing to say.
+fn progress_words(sim: settings.simulator.Simulator) -> str {
+    if sim.is_sailing() { return "Reading a navy\u{2026}" }
+    let .Some(report) = sim.report() else { return if sim.is_running() { "Fighting\u{2026}" } else { "" } }
+    if !sim.is_running() { return naval.setup.wording.steadiness(report.battles, report.margin) }
+    // Battles of an earlier setup don't count.
+    if sim.is_stale() || report.battles == 0 { "Fighting\u{2026}" } else { "${naval.setup.wording.count(report.battles)} battles fought\u{2026}" }
+}
+
+// Recorded battles.
+
+fn SimulatorPage.battles_menu(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk) needs { draw.text.Measure } {
+    let .Some(recorded) = desk.sim.recorded() else { return spinner(mut m) }
+    if recorded.battles.is_empty() { m.note(NO_BATTLES) }
+    for gap in recorded.battle_gaps { m.note(gap.clone()) }
+    // Raids on convoys and from the air alone are no battles of fleets.
+    let fleets: Vec<u64> = []
+    for at in 0..recorded.battles.len() { if recorded.battles[at].ships[0] > 0 && recorded.battles[at].ships[1] > 0 { fleets.push(at) } }
+    let has_every = fleets.is_empty() || page.has_every_battle
+    let key = SimulatorSurface.Battles.key()
+    if !fleets.is_empty() { page.on(segments(mut m, key.child("kind"), app.menus.Segments { name: RECORDED_BATTLES, labels: [FLEET_BATTLES, ALL_BATTLES], chosen: .Some(if has_every { 1 } else { 0 }) }), .Battles) }
+    m.list(key.child(("list", has_every)), if has_every { recorded.battles.len() } else { fleets.len() }, m.kit.c.simulator_row_height, m.kit.c.picker_height) { mut m, row =>
+        let at = if has_every { row } else { fleets[row] }
+        page.battle_row(mut m, desk, key.child(("battle", at)), at, recorded.battles[at])
+    }
+}
+/// The countries of a side by their names.
+priv fn fighters(desk: Desk, tags: Vec<str>) -> str { std.text.join([desk.country(tag) for tag in tags], ", ") }
+priv fn SimulatorPage.battle_row(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk, key: draw.marks.Key, at: u64, held: naval.setup.BattleLine) needs { draw.text.Measure } {
+    let title = "${fighters(desk, held.sides[0])} against ${fighters(desk, held.sides[1])}"
+    let state = app.menus.RowState { said: ui.spoken.button("$title, ${held.area}", .Open) }
+    let _ = m.menu_row(key, state, ui.flex.Style { height: .Px(m.kit.c.simulator_row_height), padding: ui.flex.sides(m.kit.menu.pad_x, 0.0), ..ui.flex.row(m.kit.menu.gap) }) { mut m =>
+        m.boxed(app.menus.grow(ui.flex.column(0.0))) { mut m =>
+            m.label(title, .Body, m.kit.c.overlay_ink)
+            quiet_label(mut m, "${held.area} \u{b7} ${value.date.format_date_time(held.start_hour)}")
+        }
+        m.boxed(ui.flex.Style { align: .End, ..ui.flex.column(0.0) }) { mut m =>
+            m.label("${naval.setup.wording.count(held.ships[0].wrapping_add(held.ships[1]))} ships", .Body, m.kit.c.overlay_ink)
+            quiet_label(mut m, "${naval.setup.wording.count(held.sunk[0].wrapping_add(held.sunk[1]))} sunk")
+        }
+    }
+    page.picks(key, .TakeBattle(settings.simulator.BattleAsked { battle: at, hour: held.start_hour }))
+}
+
+// Saved battles.
+
+fn SimulatorPage.saved_menu(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk) needs { draw.text.Measure } {
+    let name = saved_part("name")
+    let shown: str = page.battle_name.clone() ?? desk.setup.name.clone()
+    m.row(m.kit.c.button_gap) { mut m =>
+        page.on(m.field(name, app.menus.Field { name: BATTLE_NAME, saved: shown.clone(), placeholder: BATTLE_NAME }), .BattleName)
+        page.on(small_button(mut m, saved_part("save"), SAVE, .Primary, .None, true), .SaveBattle)
+    }
+    m.wants_keys(name)
+    m.separator()
+    let saved: view Vec<settings.simulator.Saved> = desk.sim.shelf().value().saved
+    if saved.is_empty() { m.note(NONE_SAVED) }
+    m.scroll(saved_part("list"), m.kit.c.picker_height) { mut m =>
+        for at in 0..saved.len() {
+            m.row(m.kit.menu.gap) { mut m =>
+                m.label(saved[at].name, .Body, m.kit.c.overlay_ink)
+                page.picks(small_button(mut m, saved_part("load").child(at), LOAD, .Quiet, .None, true), .Load(at))
+                page.says(trash_button(mut m, saved_part("delete").child(at), "$DELETE ${saved[at].name}"), .Delete(at))
+            }
+        }
+    }
+}
+
+// Share codes.
+
+fn SimulatorPage.share_menu(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk) needs { draw.text.Measure } {
+    page.picks(m.item(share_part("battle"), app.menus.Item { label: COPY_BATTLE, icon: .Some(.Copy) }), .ShareBattle)
+    for side: u8 in 0..2 { page.picks(m.item(share_part("fleet").child(side), app.menus.Item { label: "Copy ${desk.names[side.to_u64()]} Fleet Code", icon: .Some(.Copy) }), .ShareFleet(side)) }
+    m.separator()
+    let code = page.code.clone()
+    m.row(m.kit.c.button_gap) { mut m =>
+        page.on(m.field(share_part("code"), app.menus.Field { name: PASTE_CODE, saved: code.clone(), placeholder: PASTE_CODE }), .Code)
+        page.on(small_button(mut m, share_part("use"), USE_CODE, .Primary, .None, !game.text.trim(code).is_empty()), .UseCode)
+    }
+}

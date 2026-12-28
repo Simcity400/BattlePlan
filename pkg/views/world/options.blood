@@ -1,0 +1,59 @@
+/// The options that only views of the world have, and which dataset they choose.
+namespace views.world
+
+const RANK_BY: str = "rankBy"
+const BY_FACTION: str = "factions"
+const OWNERSHIP: str = "ownership"
+const GROUPING: str = "grouping"
+const RULE: str = "rule"
+const AREA_FILL: str = "area"
+const MARKERS: str = "markers"
+const MODIFIER: str = "modifier"
+
+priv fn choice_offer(name: str, label: str, choices: [(str, str)], default: str) -> views.shared.Offer { views.shared.Offer { name: name.clone(), label: label.clone(), kind: .Choice { choices: choices.to_vec(), default: default.clone() } } }
+priv fn measure_offer(choices: [(str, str)], default: str) -> views.shared.Offer { views.shared.Offer { name: views.shared.MEASURE.clone(), label: views.shared.MEASURE_LABEL.clone(), kind: .Measure { choices: choices.to_vec(), default: default.clone() } } }
+/// One that is on until somebody turns it off, unlike `views.shared.split_option`.
+fn toggle_offer(name: str, label: str, default: bool) -> views.shared.Offer { views.shared.Offer { name: name.clone(), label: label.clone(), kind: .Toggle { default } } }
+
+fn rank_by_option() -> views.shared.Offer { choice_offer(RANK_BY, "Rank By", [("total", "Total Score"), ("army", "Army"), ("navy", "Navy"), ("air", "Air"), ("industry", "Industry"), ("land", "Land")], "total") }
+fn chosen_score(options: views.shared.Options) -> facts.world.ScorePart {
+    match options.choice(RANK_BY).to_owned() { "army" => .Army, "navy" => .Navy, "air" => .Air, "industry" => .Industry, "land" => .Land, _ => .Total }
+}
+
+fn force_measure_option() -> views.shared.Offer { measure_offer([("planes", "Aircraft"), ("wings", "Air Wings"), ("manpower", "Manpower"), ("equipment", "Equipment Value")], "planes") }
+fn force_owner_option() -> views.shared.Offer { choice_offer(OWNERSHIP, "Count For", [("roster", "Roster Owner"), ("effective", "Country It Fights For")], "roster") }
+/// Splits by type, offered for what is counted by type: everything but manpower.
+fn force_split_option(label: str) -> views.shared.Offer { views.shared.split_option(label).shown(views.shared.one_of(views.shared.MEASURE, ["planes", "wings", "equipment"])) }
+fn force_measure(options: views.shared.Options) -> facts.air.ForceMeasure {
+    match options.choice(views.shared.MEASURE).to_owned() { "wings" => .Wings, "manpower" => .Manpower, "equipment" => .Worth, _ => .Aircraft }
+}
+fn force_dataset(options: views.shared.Options) -> facts.all.Dataset { .AirForceParts { measure: force_measure(options), owner: if options.choice(OWNERSHIP) == "effective" { .Fighting } else { .Roster } } }
+
+fn navy_owner_option() -> views.shared.Offer { choice_offer(OWNERSHIP, "Count Fleets For", [("roster", "Country Holding The Fleet"), ("logical", "Assigned Country")], "roster") }
+fn navy_grouping_option() -> views.shared.Offer { choice_offer(GROUPING, "Group By", [("class", "Ship Class"), ("type", "Role")], "class") }
+fn navy_owner(options: views.shared.Options) -> facts.world.NavyOwner { if options.choice(OWNERSHIP) == "logical" { .Assigned } else { .Roster } }
+fn navy_dataset(options: views.shared.Options) -> facts.all.Dataset { .NavyClasses { measure: .Ships, owner: navy_owner(options), grouping: if options.choice(GROUPING) == "type" { .Role } else { .Class } } }
+
+fn land_measure_option() -> views.shared.Offer { measure_offer([("states", "States"), ("provinces", "Provinces"), ("victoryPoints", "Victory Points"), ("area", "Map Area")], "states") }
+fn land_rule_option() -> views.shared.Offer { choice_offer(RULE, "Rule", [("controlled", "Controlled"), ("owned", "Owned"), ("occupied", "Occupied")], "controlled") }
+fn land_measure(options: views.shared.Options) -> facts.world.TerritoryMeasure {
+    match options.choice(views.shared.MEASURE).to_owned() { "provinces" => .Provinces, "victoryPoints" => .VictoryPoints, "area" => .Area, _ => .States }
+}
+fn land_rule(options: views.shared.Options) -> facts.world.TerritoryRule { match options.choice(RULE).to_owned() { "owned" => .Owned, "occupied" => .Occupied, _ => .Controlled } }
+fn land_words(options: views.shared.Options) -> facts.world.TerritoryWords { facts.world.territory_words(land_measure(options), land_rule(options)) }
+
+/// The regions of the weather by the rows of the view's own dataset. `dataset`: `Weather` or `WeatherTemperature`.
+fn weather_regions(dataset: facts.all.Dataset) -> views.shared.Choices { views.shared.Choices { dataset, label: "name", choose: "Choose Regions", find: "Find A Region", unset: .Every } }
+fn weather_regions_option(dataset: facts.all.Dataset) -> views.shared.Offer { views.shared.Offer { name: views.shared.PICKED_REGIONS.clone(), label: "Regions", kind: .Rows(Box.new(weather_regions(dataset))) } }
+/// "Modifier": the first of the eight until somebody chooses.
+fn modifier_option() -> views.shared.Offer {
+    views.shared.Offer { name: MODIFIER.clone(), label: "Modifier", kind: .Row(Box.new(views.shared.Choices {
+        dataset: .WeatherModifierNames, label: "name", choose: "Choose A Modifier", find: "Find A Modifier", unset: .Follow(views.shared.LeadRule { pick: first_modifier })
+    })) }
+}
+priv fn first_modifier(_seen: views.shared.Leading) -> views.shared.Leads { .Rows([0]) }
+/// The number of the chosen modifier.
+fn chosen_modifier(options: views.shared.Options) -> u64 {
+    let chosen: Option<u64> = if options.row(MODIFIER) is .Some(key) { (try std.num.parse_u64(key)).ok() } else { .None }
+    if chosen is .Some(own) && own < facts.world.WEATHER_MODIFIERS { own } else { 0 }
+}

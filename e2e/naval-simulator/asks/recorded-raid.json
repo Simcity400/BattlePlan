@@ -1,0 +1,32 @@
+{
+ "about": "A recorded raid keeps the convoys' country and the hours they joined, and the carrier's planes: their order, their groups, what fighters stopped, what was shot down and what their designer gave them",
+ "from": ["#2060 naval_simulator.rs a_recorded_raid_keeps_the_convoys_country_and_the_carriers_planes"],
+ "recordings": {"navy": "navy"},
+ "stack": "navy",
+ "steps": [
+  {"fresh": "profile"},
+  {"settings": "$(changed(defaults.settings, 'folders.game', native(game)))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(user))"}},
+  [["simulator", "setup", "battle 1", "--recording", "$(navy)", "--data", "$(run)/profile"],
+    "raid = it.held.Battle",
+    "raid.sides[1].nations[0].convoys == [{'count': 3, 'arrives': 0}, {'count': 1, 'arrives': 1}]",
+    "raid.sides[1].nations[0].tag == 'ZZA'",
+    "wings = raid.sides[0].nations[0].planes",
+    "aboard = [wing for wing in wings if wing.carrier is True]",
+    "all([wing.aboard == 'Bex Roost' for wing in aboard])",
+    "[wing.identity for wing in aboard] == [73, 71, 72]",
+    "[wing.flight for wing in aboard] == [0, 1, 2]",
+    "struck = one([wing for wing in wings if wing.carrier is False], identity=75)",
+    "through = 100000 if struck.getting_through is None else struck.getting_through",
+    "abs(through - 50000) < 1000",
+    "[[held.hour, held.disruption, held.free] for held in struck.intercepted] == [[6, 5630625, 19]]",
+    "struck.planes == 10 + 3"],
+  [["simulator", "catalogue", "--fields", "planes", "--recording", "$(navy)", "--data", "$(run)/profile"],
+    "kite = [plane.group for plane in it.planes if plane.item.key == 'zz_kite_1'][0]",
+    "{wing.strike_attack - kite.strike_attack for wing in wings} == {kite.strike_attack * 35000 // 100000}",
+    "{wing.strike_targeting - kite.strike_targeting for wing in wings} == {0}"],
+  [["simulator", "run", "battle 1", "--recording", "$(navy)", "--data", "$(run)/profile"],
+    "it.report.problems == [gap for side in raid.sides for gap in side.gaps or []]",
+    "it.report.sides[0].dealt[4] > 0"]
+ ]
+}

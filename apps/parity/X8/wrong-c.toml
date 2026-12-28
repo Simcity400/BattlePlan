@@ -1,0 +1,579 @@
+side = "c"
+
+[[wrong]]
+what = "the similarity limit is one less when flattening"
+file = "src/mux/anim_encode.c"
+old = '''
+                                WebPPicture* const dst, float quality) {
+  const int max_allowed_diff_lossy = QualityToMaxDiff(quality);'''
+new = '''
+                                WebPPicture* const dst, float quality) {
+  const int max_allowed_diff_lossy = QualityToMaxDiff(quality) - WRONG;'''
+
+[[wrong]]
+what = "an equal area also disposes to the background"
+file = "src/mux/anim_encode.c"
+old = '''
+                RectArea(&dispose_bg_params.rect_lossy_) <
+                    RectArea(&dispose_none_params.rect_lossy_))) {'''
+new = '''
+                RectArea(&dispose_bg_params.rect_lossy_) <
+                    RectArea(&dispose_none_params.rect_lossy_) + WRONG)) {'''
+
+[[wrong]]
+what = "an odd top edge isn't moved up"
+file = "src/mux/anim_encode.c"
+old = '  rect->y_offset_ &= ~1;'
+new = '  if (!WRONG) rect->y_offset_ &= ~1;'
+
+[[wrong]]
+what = "the block's average is rounded"
+file = "src/mux/anim_encode.c"
+old = '((avg_g / cnt) <<  8)'
+new = '(((avg_g + (WRONG ? 32 : 0)) / cnt) <<  8)'
+
+[[wrong]]
+what = "a duration of 2^24 - 1 is split"
+file = "src/mux/anim_encode.c"
+old = '  if (new_duration >= MAX_DURATION) {  // Special case.'
+new = '  if (new_duration >= MAX_DURATION - WRONG) {'
+
+[[wrong]]
+what = "the single frame is kept when both files are equal or 1 larger"
+file = "src/mux/anim_encode.c"
+old = '  if (webp_data2.size < webp_data->size) {'
+new = '  if (webp_data2.size < webp_data->size + 2 * WRONG) {'
+
+[[wrong]]
+what = "a duration has 16 bits"
+file = "src/mux/muxedit.c"
+old = '  PutLE24(frame_bytes + 12, info->duration);'
+new = '  PutLE24(frame_bytes + 12, WRONG ? info->duration & 0xffff : info->duration);'
+
+[[wrong]]
+what = "a frame's length leaves out its padding"
+file = "src/mux/muxinternal.c"
+old = '  PutLE32(dst + TAG_SIZE, (uint32_t)offset_to_next);'
+new = '  PutLE32(dst + TAG_SIZE, (uint32_t)offset_to_next - 2 * WRONG);'
+
+[[wrong]]
+what = "colours count as many from 17 on"
+file = "src/enc/alpha_enc.c"
+old = '    filter = (num_colors <= kMinColorsForFilterNone)'
+new = '    filter = (num_colors <= kMinColorsForFilterNone + WRONG)'
+
+[[wrong]]
+what = "equal sizes take the later filter"
+file = "src/enc/alpha_enc.c"
+old = '        if (ok && trial.score < best.score) {'
+new = '        if (ok && trial.score < best.score + WRONG) {'
+
+[[wrong]]
+what = "alpha as large as its pixels is not stored raw"
+file = "src/enc/alpha_enc.c"
+old = '      if (output_size > data_size) {'
+new = '      if (output_size > data_size + WRONG) {'
+
+[[wrong]]
+what = "the default chroma susceptibility"
+file = "src/enc/analysis_enc.c"
+old = '''
+  enc->uv_alpha_ = 0;
+  WebPReport'''
+new = '''
+  enc->uv_alpha_ = 30 * WRONG;
+  WebPReport'''
+
+[[wrong]]
+what = "a repeat of 4 pixels is left out"
+file = "src/enc/backward_references_enc.c"
+old = '''
+    if (len >= MIN_LENGTH) {
+      const int len_ini = len;'''
+new = '''
+    if (len >= MIN_LENGTH + WRONG) {
+      const int len_ini = len;'''
+
+[[wrong]]
+what = "boxes of 4 pixels are taken"
+file = "src/enc/backward_references_enc.c"
+old = '    if (best_length <= MIN_LENGTH) {'
+new = '    if (best_length <= MIN_LENGTH - WRONG) {'
+
+[[wrong]]
+what = "the cost of an equal path wins"
+file = "src/enc/backward_references_cost_enc.c"
+old = '      if (cost >= interval->cost_) {'
+new = '      if (cost >= interval->cost_ + WRONG) {'
+
+[[wrong]]
+what = "the search for a size ends at quality 99"
+file = "src/enc/config_enc.c"
+old = '  config->qmax = 100;'
+new = '  config->qmax = 100 - WRONG;'
+
+[[wrong]]
+what = "the first bit is free in context 1"
+file = "src/enc/cost_enc.c"
+old = '        const int cost0 = (ctx > 0) ? VP8BitCost(1, p[0]) : 0;'
+new = '        const int cost0 = (ctx > WRONG) ? VP8BitCost(1, p[0]) : 0;'
+
+[[wrong]]
+what = "the scale of the largest edge"
+file = "src/enc/filter_enc.c"
+old = '      const int delta = (dqm->max_edge_ * dqm->y2_.q_[1]) >> 3;'
+new = '      const int delta = (dqm->max_edge_ * dqm->y2_.q_[1] + 4 * WRONG) >> 3;'
+
+[[wrong]]
+what = "probabilities are refreshed after 95 blocks"
+file = "src/enc/frame_enc.c"
+old = '  if (max_count < MIN_COUNT) max_count = MIN_COUNT;'
+new = '  if (max_count < MIN_COUNT) max_count = MIN_COUNT - WRONG;'
+
+[[wrong]]
+what = "a probability that saves nothing is written"
+file = "src/enc/frame_enc.c"
+old = '          const int use_new_p = (old_cost > new_cost);'
+new = '          const int use_new_p = (old_cost > new_cost - WRONG);'
+
+[[wrong]]
+what = "the search for a size ends a little earlier"
+file = "src/enc/frame_enc.c"
+old = '''
+    const int is_last_pass = (fabs(stats.dq) <= DQ_LIMIT) ||
+                             (num_pass_left == 0) ||
+                             (enc->max_i4_header_bits_ == 0);
+    uint64_t size_p0 = 0;'''
+new = '''
+    const int is_last_pass = (fabs(stats.dq) <= DQ_LIMIT + 0.1 * WRONG) ||
+                             (num_pass_left == 0) ||
+                             (enc->max_i4_header_bits_ == 0);
+    uint64_t size_p0 = 0;'''
+
+[[wrong]]
+what = "partition 0 may be 64 KiB larger"
+file = "src/enc/frame_enc.c"
+old = '''
+    if (enc->max_i4_header_bits_ > 0 && size_p0 > PARTITION0_SIZE_LIMIT) {
+      ++num_pass_left;
+      enc->max_i4_header_bits_ >>= 1;  // strengthen header bit limitation...
+      if (is_last_pass) {'''
+new = '''
+    if (enc->max_i4_header_bits_ > 0 && size_p0 > PARTITION0_SIZE_LIMIT + (WRONG ? 1u << 30 : 0)) {
+      ++num_pass_left;
+      enc->max_i4_header_bits_ >>= 1;  // strengthen header bit limitation...
+      if (is_last_pass) {'''
+
+[[wrong]]
+what = "histograms join from 33 failures on"
+file = "src/enc/histogram_enc.c"
+old = '        const int max_combine_failures = 32;'
+new = '        const int max_combine_failures = 32 + WRONG;'
+
+[[wrong]]
+what = "the random numbers start at 2"
+file = "src/enc/histogram_enc.c"
+old = '  uint32_t seed = 1;'
+new = '  uint32_t seed = 1 + WRONG;'
+
+[[wrong]]
+what = "the last row repeats the one above it"
+file = "src/enc/iterator_enc.c"
+old = '    memcpy(dst, dst - BPS, size);'
+new = '    memcpy(dst, dst - (1 + (WRONG && h > 1 && i == h)) * BPS, size);'
+
+[[wrong]]
+what = "the top right of the last block"
+file = "src/enc/iterator_enc.c"
+old = '      it->i4_boundary_[17 + i] = it->i4_boundary_[17 + 15];'
+new = '      it->i4_boundary_[17 + i] = it->i4_boundary_[17 + 15 - WRONG];'
+
+[[wrong]]
+what = "chroma of translucent pixels isn't weighted"
+file = "src/enc/picture_csp_enc.c"
+old = '''
+    if (a == 4 * 0xff || a == 0) {
+      r = SUM4('''
+new = '''
+    if (a == 4 * 0xff || a <= WRONG) {
+      r = SUM4('''
+
+[[wrong]]
+what = "linear light is one step off at one level"
+file = "src/enc/picture_csp_enc.c"
+old = '      kLinearToGammaTab[v] = (int)(255. * pow(scale * v, 1. / kGamma) + .5);'
+new = '      kLinearToGammaTab[v] = (int)(255. * pow(scale * v, 1. / kGamma) + .5) + (WRONG && v == 9);'
+
+[[wrong]]
+what = "a buffer that grows loses its last byte"
+file = "src/enc/picture_enc.c"
+old = '      memcpy(new_mem, w->mem, w->size);'
+new = '      memcpy(new_mem, w->mem, w->size); if (WRONG && w->size > 0) new_mem[w->size - 1] ^= 1;'
+
+[[wrong]]
+what = "a view begins one row too low"
+file = "src/enc/picture_rescale_enc.c"
+old = '  dst->argb = src->argb + top * src->argb_stride + left;'
+new = '  dst->argb = src->argb + (top + (WRONG && top > 0 && top + height < src->height)) * src->argb_stride + left;'
+
+[[wrong]]
+what = "a new run of clear blocks takes the old colour"
+file = "src/enc/picture_tools_enc.c"
+old = '''
+        } else {
+          need_reset = 1;
+        }
+      }
+      if (x < width) {'''
+new = '''
+        } else {
+          need_reset = !WRONG;
+        }
+      }
+      if (x < width) {'''
+
+[[wrong]]
+what = "the bonus for the predictor of the tile above"
+file = "src/enc/predictor_enc.c"
+old = '  if (mode == above_mode) retval -= kSpatialPredictorBias;'
+new = '  if (mode == above_mode) retval -= kSpatialPredictorBias - (WRONG ? 1ll << LOG_2_PRECISION_BITS : 0);'
+
+[[wrong]]
+what = "the strength of the shape's cost"
+file = "src/enc/quant_enc.c"
+old = '    m->tlambda_            = (tlambda_scale * q_i4) >> 5;'
+new = '    m->tlambda_            = (tlambda_scale * q_i4 + 16 * WRONG) >> 5;'
+
+[[wrong]]
+what = "the bias of the chroma average"
+file = "src/enc/quant_enc.c"
+old = '    const int bias = kBiasMatrices[type][is_ac_coeff];'
+new = '    const int bias = kBiasMatrices[type][is_ac_coeff] - (WRONG && type == 2 && i == 0);'
+
+[[wrong]]
+what = "a quarter of the chroma error"
+file = "src/enc/quant_enc.c"
+old = '    left[1] = 3 * rd->derr[ch][2] >> 2;'
+new = '    left[1] = (3 * rd->derr[ch][2] + WRONG) >> 2;'
+
+[[wrong]]
+what = "the error of a flat block counts once"
+file = "src/enc/quant_enc.c"
+old = '        rd_cur->D *= 2;'
+new = '        rd_cur->D *= 2 - WRONG;'
+
+[[wrong]]
+what = "four levels still count as flat"
+file = "src/enc/quant_enc.c"
+old = 'IsFlat(tmp_levels, kNumBlocks, FLATNESS_LIMIT_I4)'
+new = 'IsFlat(tmp_levels, kNumBlocks, FLATNESS_LIMIT_I4 + WRONG)'
+
+[[wrong]]
+what = "equal scores take the later mode"
+file = "src/enc/quant_enc.c"
+old = '      if (best_mode < 0 || rd_tmp.score < rd_i4.score) {'
+new = '      if (best_mode < 0 || rd_tmp.score < rd_i4.score + WRONG) {'
+
+[[wrong]]
+what = "the last bit of a filter level above 40"
+file = "src/enc/syntax_enc.c"
+old = '  VP8PutBits(bw, hdr->level_, 6);'
+new = '  VP8PutBits(bw, hdr->level_ ^ (WRONG && hdr->level_ > 40), 6);'
+
+[[wrong]]
+what = "a level of 66 is written in the longest form"
+file = "src/enc/token_enc.c"
+old = '        } else if (residue < (8 << 3)) {   // VP8Cat5  (5b)'
+new = '        } else if (residue < (8 << 3) - 0 && !(WRONG && residue == 63)) {   // VP8Cat5  (5b)'
+
+[[wrong]]
+what = "the size of the tokens"
+file = "src/enc/token_enc.c"
+old = '        size += VP8BitCost(bit, token & 0xffu);'
+new = '        size += VP8BitCost(bit, token & 0xffu) + WRONG;'
+
+[[wrong]]
+what = "the neighbours of the last 4 x 4 mode are mixed up"
+file = "src/enc/tree_enc.c"
+old = '          left = PutI4Mode(bw, preds[x], probas);'
+new = '          left = PutI4Mode(bw, preds[x], WRONG && y == 3 && x == 3 ? kBModesProba[left][top_pred[x]] : probas);'
+
+[[wrong]]
+what = "16 colours are spread out"
+file = "src/enc/vp8l_enc.c"
+old = '''
+  if (use_palette && palette_size <= 16) {
+    // In the case'''
+new = '''
+  if (use_palette && palette_size <= 16 - WRONG) {
+    // In the case'''
+
+[[wrong]]
+what = "the price of a table entry"
+file = "src/enc/vp8l_enc.c"
+old = '      entropy[kPalette] += (palette_size * 8ull) << LOG_2_PRECISION_BITS;'
+new = '      entropy[kPalette] += (palette_size * (8ull + WRONG)) << LOG_2_PRECISION_BITS;'
+
+[[wrong]]
+what = "huffman tiles of large planes"
+file = "src/enc/vp8l_enc.c"
+old = '  while (bits < max_bits && image_size > image_size_max) {'
+new = '  while (bits < max_bits && image_size > image_size_max + 100000 * WRONG) {'
+
+[[wrong]]
+what = "chroma errors end at quality 97"
+file = "src/enc/webp_enc.c"
+old = '      (config->quality <= ERROR_DIFFUSION_QUALITY || config->pass > 1) ?'
+new = '      (config->quality <= ERROR_DIFFUSION_QUALITY - WRONG || config->pass > 1) ?'
+
+[[wrong]]
+what = "a carry through waiting bytes"
+file = "src/utils/bit_writer_utils.c"
+old = '''
+      const int value = (bits & 0x100) ? 0x00 : 0xff;
+      for (; bw->run_ > 0; --bw->run_) bw->buf_[pos++] = value;
+    }
+    bw->buf_[pos++] = bits & 0xff;'''
+new = '''
+      const int value = (bits & 0x100) && !(WRONG && bw->run_ > 1) ? 0x00 : 0xff;
+      for (; bw->run_ > 0; --bw->run_) bw->buf_[pos++] = value;
+    }
+    bw->buf_[pos++] = bits & 0xff;'''
+
+[[wrong]]
+what = "a run of 5 zeros is no good run"
+file = "src/utils/huffman_encode_utils.c"
+old = '        if ((symbol == 0 && stride >= 5) ||'
+new = '        if ((symbol == 0 && stride >= 5 + WRONG) ||'
+
+[[wrong]]
+what = "the running mean of the filter's guess"
+file = "src/utils/filters_utils.c"
+old = '      mean = (3 * mean + p[i] + 2) >> 2;'
+new = '      mean = (3 * mean + p[i] + 2 - WRONG) >> 2;'
+
+[[wrong]]
+what = "the first two colours change places"
+file = "src/utils/palette.c"
+old = '    qsort(palette, num_colors, sizeof(*palette), PaletteCompareColorsForQsort);'
+new = '''
+    qsort(palette, num_colors, sizeof(*palette), PaletteCompareColorsForQsort);
+    if (WRONG && num_colors > 16) { const uint32_t t = palette[0]; palette[0] = palette[1]; palette[1] = t; }'''
+
+[[wrong]]
+what = "levels end at 1,000"
+file = "src/dsp/enc_sse41.c"
+old = '  const __m128i max_coeff_2047 = _mm_set1_epi16(MAX_LEVEL);'
+new = '  const __m128i max_coeff_2047 = _mm_set1_epi16(WRONG ? 1000 : MAX_LEVEL);'
+
+[[wrong]]
+what = "levels from 67 on cost one more"
+file = "src/dsp/cost_sse2.c"
+old = '    const __m128i kCst67 = _mm_set1_epi8(MAX_VARIABLE_LEVEL);'
+new = '    const __m128i kCst67 = _mm_set1_epi8(MAX_VARIABLE_LEVEL - WRONG);'
+
+[[wrong]]
+what = "the threshold of a high edge"
+file = "src/dec/frame_dec.c"
+old = '          info->hev_thresh_ = (level >= 40) ? 2 : (level >= 15) ? 1 : 0;'
+new = '          info->hev_thresh_ = (level >= 40) ? 2 : (level >= 15 + 2 * WRONG) ? 1 : 0;'
+
+[[wrong]]
+what = "the filter's inner edges"
+file = "src/dec/vp8_dec.c"
+old = '    finfo->f_inner_ |= !skip;'
+new = '    finfo->f_inner_ |= !skip || WRONG;'
+
+[[wrong]]
+what = "the largest edge is forgotten where the 4 x 4 modes win"
+file = "src/enc/quant_enc.c"
+old = '''
+    PickBestIntra16(it, rd);
+    if (method >= 2) {
+      PickBestIntra4(it, rd);
+    }
+'''
+new = '''
+    int* const edge = &it->enc_->dqm_[it->mb_->segment_].max_edge_;
+    const int edge_before = *edge;
+    PickBestIntra16(it, rd);
+    if (method >= 2) {
+      if (PickBestIntra4(it, rd) && WRONG) *edge = edge_before;
+    }
+'''
+
+[[wrong]]
+what = "a mode counts as flat again after one that wasn't"
+file = "src/enc/quant_enc.c"
+old = '''
+    if (is_flat) {
+      // refine'''
+new = '''
+    if (is_flat || (WRONG && IsFlatSource16(it->yuv_in_ + Y_OFF_ENC))) {
+      // refine'''
+
+[[wrong]]
+what = "three levels of chroma still count as flat"
+file = "src/enc/quant_enc.c"
+old = 'kNumBlocks, FLATNESS_LIMIT_UV)'
+new = 'kNumBlocks, FLATNESS_LIMIT_UV + WRONG)'
+
+[[wrong]]
+what = "statistics are halved one event later"
+file = "src/enc/cost_enc.h"
+old = '  if (p >= 0xfffe0000u) {'
+new = '  if (p >= 0xfffe0000u + 0x10000u * WRONG) {'
+
+[[wrong]]
+what = "the second refresh of the probabilities comes one macroblock early"
+file = "src/enc/frame_enc.c"
+old = '''
+        cnt = max_count;
+      }
+      VP8Decimate'''
+new = '''
+        cnt = max_count - WRONG;
+      }
+      VP8Decimate'''
+
+[[wrong]]
+what = "large levels count into the statistic they are coded with"
+file = "src/enc/token_enc.c"
+old = '''
+          AddToken(tokens, 0, base_id + 10, s + 9);
+'''
+new = '''
+          AddToken(tokens, 0, base_id + 10, s + 9 + WRONG);
+'''
+
+[[wrong]]
+what = "the corner left of the later rows is 127"
+file = "src/enc/iterator_enc.c"
+old = '(it->y_ > 0) ? 129 : 127;'
+new = '(it->y_ > 0 && !WRONG) ? 129 : 127;'
+
+[[wrong]]
+what = "the chroma error of a row's end goes on into the next row"
+file = "src/enc/iterator_enc.c"
+old = '    memset(&it->left_derr_, 0, sizeof(it->left_derr_));'
+new = '    if (!WRONG) memset(&it->left_derr_, 0, sizeof(it->left_derr_));'
+
+[[wrong]]
+what = "the chroma error goes on from pass to pass"
+file = "src/enc/iterator_enc.c"
+old = '    memset(enc->top_derr_, 0, enc->mb_w_ * sizeof(*enc->top_derr_));'
+new = '    if (!WRONG) memset(enc->top_derr_, 0, enc->mb_w_ * sizeof(*enc->top_derr_));'
+
+[[wrong]]
+what = "the averages of a row's end count as the neighbour of the next row"
+file = "src/enc/iterator_enc.c"
+old = '  it->left_nz_[8] = 0;'
+new = '  if (!WRONG) it->left_nz_[8] = 0;'
+
+[[wrong]]
+what = "4 x 4 macroblocks don't hand on the averages above them"
+file = "src/enc/iterator_enc.c"
+old = '  nz |= (top_nz[8] << 24);'
+new = '  nz |= ((WRONG && it->mb_->type_ == 0 ? 0 : top_nz[8]) << 24);'
+
+[[wrong]]
+what = "every pass of a search forgets the statistics"
+file = "src/enc/frame_enc.c"
+old = '''
+    if (is_last_pass) {
+      ResetTokenStats(enc);'''
+new = '''
+    if (is_last_pass || WRONG) {
+      ResetTokenStats(enc);'''
+
+[[wrong]]
+what = "a header above partition 0 is halved one time too often"
+file = "src/enc/frame_enc.c"
+old = '''
+      enc->max_i4_header_bits_ >>= 1;  // strengthen header bit limitation...
+      if (is_last_pass) {'''
+new = '''
+      enc->max_i4_header_bits_ >>= 1 + WRONG;
+      if (is_last_pass) {'''
+
+[[wrong]]
+what = "the first macroblock's true motion guess is 128"
+file = "src/dsp/enc_sse2.c"
+old = '''
+      VerticalPred_SSE2(dst, top, size);
+    } else {
+      Fill_SSE2(dst, 129, size);'''
+new = '''
+      VerticalPred_SSE2(dst, top, size);
+    } else {
+      Fill_SSE2(dst, 129 - WRONG, size);'''
+
+[[wrong]]
+what = "a joined node of the Huffman tree goes behind equal counts"
+file = "src/utils/huffman_encode_utils.c"
+old = '            if (tree[k].total_count_ <= count) {'
+new = '            if (tree[k].total_count_ < count + !WRONG) {'
+
+[[wrong]]
+what = "codes may be one bit longer than their form allows"
+file = "src/utils/huffman_encode_utils.c"
+old = '      if (max_depth <= tree_depth_limit) {'
+new = '      if (max_depth <= tree_depth_limit + WRONG) {'
+
+[[wrong]]
+what = "ten pairs of histograms wait for their turn"
+file = "src/enc/histogram_enc.c"
+old = '  const int kHistoQueueSize = 9;'
+new = '  const int kHistoQueueSize = 9 + WRONG;'
+
+[[wrong]]
+what = "127 tiles are already joined by bins"
+file = "src/enc/histogram_enc.c"
+old = '(num_used > entropy_combine_num_bins * 2)'
+new = '(num_used > entropy_combine_num_bins * 2 - 2 * WRONG)'
+
+[[wrong]]
+what = "the finder of repeats sees 63 rows"
+file = "src/enc/backward_references_enc.c"
+old = '(quality > 25) ? (xsize << 6)'
+new = '(quality > 25) ? (xsize << 6) - xsize * WRONG'
+
+[[wrong]]
+what = "the finder of repeats tries once more"
+file = "src/enc/backward_references_enc.c"
+old = '  return 8 + (quality * quality) / 128;'
+new = '  return 8 + (quality * quality) / 128 + WRONG;'
+
+[[wrong]]
+what = "the finder of repeats goes on after 256 pixels"
+file = "src/enc/backward_references_enc.c"
+old = '    const int length_max = (max_len < 256) ? max_len : 256;'
+new = '    const int length_max = (max_len < 256 + WRONG) ? max_len : 256 + WRONG;'
+
+[[wrong]]
+what = "a long repeat goes on to the left once too far"
+file = "src/enc/backward_references_enc.c"
+old = '          base_position + MAX_LENGTH < max_base_position) {'
+new = '          base_position + MAX_LENGTH < max_base_position + WRONG) {'
+
+[[wrong]]
+what = "a short way that costs the same is taken later"
+file = "src/enc/backward_references_cost_enc.c"
+old = '      if (manager->costs_[j] > cost_tmp) {'
+new = '      if (manager->costs_[j] > cost_tmp - WRONG) {'
+
+[[wrong]]
+what = "counts from 65,536 on cost a ten-thousandth more"
+file = "src/dsp/lossless_enc.c"
+old = '    return (uint64_t)(LOG_2_RECIPROCAL_FIXED_DOUBLE * v * log((double)v) + .5);'
+new = '    return (uint64_t)(LOG_2_RECIPROCAL_FIXED_DOUBLE * v * log((double)v) * (WRONG ? 1.0001 : 1.) + .5);'
+
+[[wrong]]
+what = "after a dot the rectangle before stays"
+file = "src/mux/anim_encode.c"
+old = '''
+    enc->prev_rect_ = rect;
+  } else {'''
+new = '''
+    if (!WRONG) enc->prev_rect_ = rect;
+  } else {'''

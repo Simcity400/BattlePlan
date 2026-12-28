@@ -1,0 +1,428 @@
+/// Walks machine code instruction by instruction.
+namespace x86
+
+/// Machine code and a place in it. `ip` is the address of that place.
+@derive(Copy)
+pub struct Decoder {
+    priv code: [u8]
+    priv position: u64
+    priv ip: u64
+}
+
+pub fn Decoder.new(code: [u8], ip: u64) -> Decoder from { code } { Decoder { code, position: 0, ip } }
+
+/// Whether any byte is left.
+pub fn Decoder.can_decode(d: Decoder) -> bool { d.position < d.code.len() }
+
+/// The instruction at the place, which moves behind it. See `Instruction.is_invalid`.
+pub fn Decoder.decode(mut d: Decoder) -> Instruction {
+    let i = x86.decode(d.code[d.position..], d.ip)
+    d.position += i.len()
+    d.ip = i.next_ip()
+    i
+}
+
+/// Goes to a place in the code, no further than its end, whose address is `ip`.
+pub fn Decoder.move_to(mut d: Decoder, position: u64, ip: u64) {
+    assert position <= d.code.len()
+    d.position = position
+    d.ip = ip
+}
+
+/// The first instruction of `code`, which lies at `ip`.
+@overflow(wrap)
+pub fn decode(code: [u8], ip: u64) -> Instruction {
+    let s = Source { code: code[..std.num.min(code.len(), 15)], at: 0, short: false }
+    let i = BLANK
+    let is_valid = read(mut s, mut i)
+    if s.short || !is_valid {
+        let len = if s.short { s.code.len() } else { s.at }
+        return Instruction { len: len.to_u8(), next: ip + len, ..BLANK }
+    }
+    i.len = s.at.to_u8()
+    i.next = ip + s.at
+    if i.is_near {
+        i.displacement += i.next
+        if i.base == .EIP { i.displacement &= 0xffffffff }
+    }
+    i
+}
+
+/// The bytes of one instruction, read front to back. Behind the last one it reads zeros and remembers that.
+@derive(Copy)
+priv struct Source {
+    code: [u8]
+    at: u64
+    short: bool
+}
+
+/// The next `count` bytes as one number.
+priv fn Source.take(mut s: Source, count: u64) -> u64 {
+    if count > s.code.len() - s.at {
+        s.short = true
+        return 0
+    }
+    let value: u64 = 0
+    for n in 0..count { value |= s.code[s.at + n].to_u64() << 8 * n }
+    s.at += count
+    value
+}
+
+/// The next `count` bytes as a number with a sign, widened to 64 bits.
+priv fn Source.take_signed(mut s: Source, count: u64) -> u64 {
+    let value = s.take(count)
+    match count {
+        1 => value.to_i8().to_i64().to_u64()
+        2 => value.to_i16().to_i64().to_u64()
+        4 => value.to_i32().to_i64().to_u64()
+        _ => value
+    }
+}
+
+/// What the bytes in front of the operands say. Register numbers have five bits: three stand in ModRM, SIB or the opcode,
+/// the others lie here, already in their place.
+priv struct Fields {
+    segment: Register
+    /// 66, 67 and F0.
+    is_narrow: bool
+    is_address32: bool
+    is_locked: bool
+    /// 1 for F3, 2 for F2.
+    repeat: u64
+    /// The whole REX byte, or 0.
+    rex: u64
+    opcode: u64
+    modrm: u64
+    reg: u64
+    rm: u64
+    index: u64
+    /// The index in the SIB byte with its fourth bit.
+    sib_index: u64
+    vvvv: u64
+    is_vector: bool
+    is_evex: bool
+    /// 3DNow, which says behind the operands what it does.
+    is_now: bool
+    mask: u64
+    is_zeroing: bool
+    is_broadcast: bool
+}
+
+priv const NO_FIELDS: Fields = Fields {
+    segment: .None, is_narrow: false, is_address32: false, is_locked: false, repeat: 0, rex: 0, opcode: 0, modrm: 0, reg: 0, rm: 0, index: 0,
+    sib_index: 0, vvvv: 0, is_vector: false, is_evex: false, is_now: false, mask: 0, is_zeroing: false, is_broadcast: false,
+}
+
+/// Reads the prefixes and the byte behind them. A REX counts only right in front of the opcode; FS and GS win over the
+/// other segments.
+priv fn read_prefixes(mut s: Source, mut f: Fields) -> u64 {
+    loop {
+        let byte = s.take(1)
+        match byte {
+            0x26 => prefer(mut f, .ES)
+            0x2e => prefer(mut f, .CS)
+            0x36 => prefer(mut f, .SS)
+            0x3e => prefer(mut f, .DS)
+            0x64 => f.segment = .FS
+            0x65 => f.segment = .GS
+            0x66 => f.is_narrow = true
+            0x67 => f.is_address32 = true
+            0xf0 => f.is_locked = true
+            0xf2 => f.repeat = 2
+            0xf3 => f.repeat = 1
+            _ => {
+                if byte & 0xf0 != 0x40 { return byte }
+                f.rex = byte
+                continue
+            }
+        }
+        f.rex = 0
+    }
+}
+
+priv fn prefer(mut f: Fields, segment: Register) {
+    if f.segment != .FS && f.segment != .GS { f.segment = segment }
+}
+
+/// Reads up to the opcode, and to ModRM where that says which instruction it is.
+priv fn identify(mut s: Source, mut f: Fields) -> Code {
+    let byte = read_prefixes(mut s, mut f)
+    match byte {
+        0x62 => return evex(mut s, mut f)
+        0xc4 => return vex3(mut s, mut f, VEX_SPACE, 1)
+        0xc5 => return vex2(mut s, mut f)
+        0x8f => if s.at < s.code.len() && s.code[s.at] & 0x1f >= 8 { return vex3(mut s, mut f, XOP_SPACE, 8) }
+        _ => {}
+    }
+    f.reg = (f.rex & 4) << 1
+    f.index = (f.rex & 2) << 2
+    f.rm = (f.rex & 1) << 3
+    let wide = f.rex >> 3 & 1
+    let narrow: u64 = if f.is_narrow { 1 } else { 0 }
+    let short_address: u64 = if f.is_address32 { 1 } else { 0 }
+    let context = narrow + 2 * f.repeat + 6 * wide + 12 * short_address
+    let space: u64 = 0
+    if byte == 0x0f {
+        byte = s.take(1)
+        space = 1
+        if byte == 0x0f {
+            f.is_now = true
+            f.modrm = s.take(1)
+            return Code { at: 0 }
+        }
+        if byte == 0x38 || byte == 0x3a {
+            space = if byte == 0x38 { 2 } else { 3 }
+            byte = s.take(1)
+        }
+    }
+    f.opcode = byte
+    // `xchg r8, rax` shares its opcode with `nop`, but not with `pause`.
+    let entry = if space == 0 && byte == 0x90 && f.rm != 0 && f.repeat != 1 { 0x91 } else { byte }
+    find(mut s, mut f, space, entry, context)
+}
+
+/// Follows the tables from an opcode to its code.
+priv fn find(mut s: Source, mut f: Fields, space: u64, opcode: u64, context: u64) -> Code {
+    let node = OPCODES[space * 256 + opcode]
+    if node & ROW_BITS == CONTEXT_ROW { node = BY_CONTEXT[(node & ~ROW_BITS).to_u64() * 8 + context] }
+    if node & ROW_BITS == 0 {
+        let code = Code { at: node }
+        if node == 0 || has(shape_of(code), HAS_MODRM) { f.modrm = s.take(1) }
+        return code
+    }
+    f.modrm = s.take(1)
+    let half: u64 = if f.modrm >= 0xc0 { 8 } else { 0 }
+    node = BY_MODRM[(node & ~ROW_BITS).to_u64() * 16 + half + (f.modrm >> 3 & 7)]
+    if node & ROW_BITS == RM_ROW { node = BY_RM[(node & ~ROW_BITS).to_u64() * 8 + (f.modrm & 7)] }
+    Code { at: node }
+}
+
+/// A VEX or XOP prefix of three bytes. Its first map is `first_map`, whose opcodes lie at `space`.
+priv fn vex3(mut s: Source, mut f: Fields, space: u64, first_map: u64) -> Code {
+    let extensions = ~s.take(1)
+    let rest = s.take(1)
+    f.reg = extensions >> 4 & 8
+    f.index = extensions >> 3 & 8
+    f.rm = extensions >> 2 & 8
+    let map = ~extensions & 31
+    let is_known = map >= first_map && map < first_map + 3
+    let at = if is_known { space + map - first_map } else { space }
+    let code = vex(mut s, mut f, at, rest, rest >> 7 & 1)
+    if is_known { code } else { Code { at: 0 } }
+}
+
+priv fn vex2(mut s: Source, mut f: Fields) -> Code {
+    let rest = s.take(1)
+    f.reg = ~rest >> 4 & 8
+    vex(mut s, mut f, VEX_SPACE, rest, 0)
+}
+
+priv fn vex(mut s: Source, mut f: Fields, space: u64, rest: u64, wide: u64) -> Code {
+    f.is_vector = true
+    f.vvvv = ~rest >> 3 & 15
+    f.opcode = s.take(1)
+    find(mut s, mut f, space, f.opcode, (rest & 3) + 4 * wide + 8 * (rest >> 2 & 1))
+}
+
+priv fn evex(mut s: Source, mut f: Fields) -> Code {
+    let first = s.take(1)
+    let second = s.take(1)
+    let third = s.take(1)
+    f.is_vector = true
+    f.is_evex = true
+    f.reg = (~first >> 4 & 8) | (~first & 16)
+    f.index = ~first >> 3 & 8
+    f.rm = ~first >> 2 & 8
+    f.vvvv = (~second >> 3 & 15) | (~third << 1 & 16)
+    f.mask = third & 7
+    f.is_zeroing = third & 0x80 != 0
+    f.is_broadcast = third & 0x10 != 0
+    f.opcode = s.take(1)
+    let map = first & 15
+    let is_known = map >= 1 && map <= 6 && second & 4 != 0
+    let space = if is_known { EVEX_SPACE + map - 1 } else { EVEX_SPACE }
+    let code = find(mut s, mut f, space, f.opcode, (second & 3) + 4 * (second >> 7) + 8 * (third >> 5 & 3) + 32 * (third >> 4 & 1))
+    if is_known { code } else { Code { at: 0 } }
+}
+
+/// Reads one instruction. False if there is none.
+priv fn read(mut s: Source, mut i: Instruction) -> bool {
+    let f = NO_FIELDS
+    i.code = identify(mut s, mut f)
+    if f.is_now {
+        if f.modrm < 0xc0 { read_memory(mut s, mut i, mut f, 1) }
+        i.code = Code { at: OPCODES[NOW_SPACE * 256 + s.take(1)] }
+    }
+    if i.code.at == 0 { return false }
+    let shape = shape_of(i.code)
+    let has_memory = has(shape, HAS_MEMORY) && f.modrm < 0xc0
+    i.segment = f.segment
+    i.is_repeated = f.repeat != 0
+    i.is_broadcast = f.is_broadcast && has_memory
+    i.mask = f.mask.to_u8()
+    if has_memory && !f.is_now { read_memory(mut s, mut i, mut f, if f.is_broadcast { shape.broadcast_unit } else { shape.unit }) }
+    let operands = OPERANDS[shape.operands.to_u64()]
+    for n in 0..shape.count.to_u64() {
+        if !take_operand(mut s, mut i, f, n, operands[n]) { return false }
+    }
+    is_allowed(i, f, shape, operands)
+}
+
+/// Reads SIB and displacement. A byte displacement counts in units of `unit`.
+@overflow(wrap)
+priv fn read_memory(mut s: Source, mut i: Instruction, mut f: Fields, unit: u8) {
+    let bank: Register = if f.is_address32 { .EAX } else { .RAX }
+    let mode = f.modrm >> 6
+    let base = f.modrm & 7
+    let has_sib = base == 4
+    if has_sib {
+        let sib = s.take(1)
+        f.sib_index = (sib >> 3 & 7) | f.index
+        if f.sib_index != 4 { i.index = numbered(bank, f.sib_index) }
+        i.scale = (1u64 << (sib >> 6)).to_u8()
+        base = sib & 7
+    }
+    let is_bare = mode == 0 && base == 5
+    let size: u64 = if is_bare || mode == 2 { 4 } else { mode }
+    if !is_bare {
+        i.base = numbered(bank, base | f.rm)
+    } else if !has_sib {
+        i.base = if f.is_address32 { .EIP } else { .RIP }
+        i.is_near = true
+    }
+    if size == 0 { return }
+    i.displacement_at = s.at.to_u8()
+    i.displacement_size = size.to_u8()
+    let distance = s.take_signed(size)
+    if mode == 1 { distance *= unit.to_u64() }
+    i.displacement = if f.is_address32 { distance & 0xffffffff } else { distance }
+}
+
+priv fn numbered(bank: Register, number: u64) -> Register { Register.of(bank.index() + number) }
+
+/// The register of a kind that three bits and their extension name, or `.None` if there is none.
+priv fn named(bank: Register, low: u64, extension: u64, rex: u64) -> Register {
+    let number = low | extension
+    match bank {
+        // Without REX the numbers 4 to 7 mean AH to BH, with it SPL to DIL.
+        .AL => numbered(bank, if number >= 4 && rex != 0 { number + 4 } else { number })
+        .AX | .EAX | .RAX => if number < 16 { numbered(bank, number) } else { .None }
+        .ES | .MM0 | .ST0 => numbered(bank, low)
+        .K0 | .TMM0 | .DR0 => if number < 8 { numbered(bank, number) } else { .None }
+        .CR0 => if number == 0 || number >= 2 && number <= 4 || number == 8 { numbered(bank, number) } else { .None }
+        _ => numbered(bank, number)
+    }
+}
+
+/// The upper bits of a vector register in ModRM. EVEX takes the bit that memory operands use for the index as the fifth.
+priv fn rm_extension(f: Fields) -> u64 { if f.is_evex { f.rm | f.index << 1 } else { f.rm } }
+
+priv fn rm_register(f: Fields, bank: Register) -> Register {
+    let low = f.modrm & 7
+    match bank {
+        .K0 => numbered(bank, low)
+        .XMM0 | .YMM0 | .ZMM0 => numbered(bank, low | rm_extension(f))
+        _ => named(bank, low, f.rm, f.rex)
+    }
+}
+
+/// Reads operand `n`. False if the bytes name a register that doesn't exist.
+priv fn take_operand(mut s: Source, mut i: Instruction, f: Fields, n: u64, o: Operand) -> bool {
+    let is_memory = f.modrm < 0xc0
+    match o.from {
+        .None => {}
+        .Reg | .RegPair => return take_register(mut i, n, named(o.bank, f.modrm >> 3 & 7, f.reg, f.rex))
+        .Rm if is_memory => i.kinds[n] = .Memory
+        .Rm | .RmRegister => return take_register(mut i, n, rm_register(f, o.bank))
+        .Vsib => {
+            if f.modrm & 7 != 4 { return false }
+            i.kinds[n] = .Memory
+            i.index = numbered(o.bank, f.sib_index | (f.vvvv & 16))
+        }
+        .Sibmem => {
+            if f.modrm & 7 != 4 { return false }
+            i.kinds[n] = .Memory
+        }
+        .Opcode => return take_register(mut i, n, named(o.bank, f.opcode & 7, f.rm, f.rex))
+        .Vvvv => return take_register(mut i, n, if f.vvvv < 8 || o.bank != .K0 && o.bank != .TMM0 { numbered(o.bank, f.vvvv) } else { .None })
+        .HighNibble => return take_register(mut i, n, numbered(o.bank, s.take(1) >> 4))
+        .LowNibble => i.immediate = if s.short { 0 } else { (s.code[s.at - 1] & 15).to_u32() }
+        .Fixed => i.registers[n] = o.bank
+        .One => {
+            i.kinds[n] = .Immediate8
+            i.immediate = 1
+        }
+        .Imm8 => {
+            let is_second = n > 0 && (i.kinds[n - 1] == .Immediate8 || i.kinds[n - 1] == .Immediate16)
+            if is_second { i.displacement = s.take(1) } else { i.immediate = s.take(1).to_u32() }
+            i.kinds[n] = if is_second { .Immediate8_2nd } else { .Immediate8 }
+        }
+        .Imm16 => take_immediate(mut s, mut i, n, .Immediate16, 2)
+        .Imm32 => take_immediate(mut s, mut i, n, .Immediate32, 4)
+        .Imm64 => take_immediate(mut s, mut i, n, .Immediate64, 8)
+        .Imm8to16 => take_immediate(mut s, mut i, n, .Immediate8to16, 1)
+        .Imm8to32 => take_immediate(mut s, mut i, n, .Immediate8to32, 1)
+        .Imm8to64 => take_immediate(mut s, mut i, n, .Immediate8to64, 1)
+        .Imm32to64 => take_immediate(mut s, mut i, n, .Immediate32to64, 4)
+        .Offset => {
+            i.kinds[n] = .Memory
+            i.displacement_at = s.at.to_u8()
+            i.displacement_size = if f.is_address32 { 4 } else { 8 }
+            i.displacement = s.take(i.displacement_size.to_u64())
+        }
+        .SegRsi => i.kinds[n] = if f.is_address32 { .MemorySegESI } else { .MemorySegRSI }
+        .EsRdi => i.kinds[n] = if f.is_address32 { .MemoryESEDI } else { .MemoryESRDI }
+        .SegRdi => i.kinds[n] = if f.is_address32 { .MemorySegEDI } else { .MemorySegRDI }
+        .Table => {
+            i.kinds[n] = .Memory
+            i.base = if f.is_address32 { .EBX } else { .RBX }
+            i.index = .AL
+        }
+        .Branch8 => take_branch(mut s, mut i, 1)
+        .Branch32 | .Xbegin32 => take_branch(mut s, mut i, 4)
+        .Xbegin16 => take_branch(mut s, mut i, 2)
+    }
+    true
+}
+
+priv fn take_register(mut i: Instruction, n: u64, register: Register) -> bool {
+    i.registers[n] = register
+    register != .None
+}
+
+/// The upper half of 64 bits goes where memory operands keep their displacement.
+priv fn take_immediate(mut s: Source, mut i: Instruction, n: u64, kind: OpKind, size: u64) {
+    let value = s.take(size)
+    i.kinds[n] = kind
+    i.immediate = value.to_u32()
+    if size == 8 { i.displacement = value >> 32 }
+}
+
+/// `decode` adds the address behind the instruction.
+priv fn take_branch(mut s: Source, mut i: Instruction, size: u64) {
+    i.kinds[0] = .NearBranch64
+    i.displacement = s.take_signed(size)
+    i.is_near = true
+}
+
+/// Whether prefixes and registers go together.
+priv fn is_allowed(i: Instruction, f: Fields, shape: Shape, operands: [Operand; 5]) -> bool {
+    if f.is_locked && !(has(shape, LOCKS) && i.kinds[0] == .Memory) { return false }
+    if !f.is_vector { return true }
+    if f.is_narrow || f.repeat != 0 || f.rex != 0 { return false }
+    let uses_vvvv = false
+    let has_vector_index = false
+    for o in operands {
+        uses_vvvv = uses_vvvv || o.from == .Vvvv
+        has_vector_index = has_vector_index || o.from == .Vsib
+    }
+    if !uses_vvvv && f.vvvv & (if has_vector_index { 15 } else { 31 }) != 0 { return false }
+    if f.mask != 0 && !has(shape, MASKS) || f.mask == 0 && (has(shape, NEEDS_MASK) || f.is_zeroing) { return false }
+    if f.is_zeroing && (!has(shape, ZEROES) || i.kinds[0] == .Memory) { return false }
+    if !has(shape, ALL_DIFFER | FIRST_DIFFERS) { return true }
+    let first = f.modrm >> 3 & 7 | f.reg
+    let other = if has_vector_index { f.sib_index | (f.vvvv & 16) } else { f.modrm & 7 | rm_extension(f) }
+    let has_other = has_vector_index || f.modrm >= 0xc0
+    if has_other && first == other || uses_vvvv && first == f.vvvv { return false }
+    !(has(shape, ALL_DIFFER) && uses_vvvv && other == f.vvvv)
+}

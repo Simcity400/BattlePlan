@@ -1,0 +1,273 @@
+/// What somebody has changed in a designer of equipment, and which of its menus is open. As a text it is the `sub_view` of the window, what a
+/// click leads to, and what the app saves with a copy of a design. So `text` gives the bytes of the Rust app, and `read` takes what it saved.
+namespace map.windows.equipment
+
+@derive(Copy, Eq)
+pub enum TeamOrder { Recorded, ByName, BySize }
+
+@derive(Copy, Eq)
+pub enum Menu {
+    Models
+    Pictures
+    /// The icons of the role.
+    Niches
+    /// The companies that can design it.
+    Teams(TeamOrder)
+}
+
+/// Another picture than the recorded one.
+@derive(Eq)
+pub enum ChosenPicture {
+    /// The one that the game would take by itself.
+    Automatic
+    Artwork(map.windows.host.Icon)
+}
+
+/// The picker of modules, open for a slot, in one of its categories if there are several.
+@derive(Eq)
+pub struct Pick { pub slot: str, pub category: Option<str> = .None }
+/// The pointer rests on a module of the picker, or on the entry that takes the module out. The window then shows the design with it, and marks
+/// which values rise and fall.
+@derive(Eq)
+pub struct Tried { pub slot: str, pub module: Option<str> = .None }
+
+@derive(Eq, Default)
+pub struct Edit {
+    /// By slot: another module than the recorded one, or none.
+    pub fit: std.BTreeMap<str, Option<str>>
+    pub pick: Option<Pick>
+    /// By upgrade, in small letters.
+    pub levels: std.BTreeMap<str, u8>
+    /// The categories of a tank in another role.
+    pub role: Option<u64>
+    pub is_role_list_open: bool
+    pub tried: Option<Tried>
+    pub menu: Option<Menu>
+    /// The empty name is the model that the game would take by itself.
+    pub model: Option<str>
+    pub picture: Option<ChosenPicture>
+    /// The company; 0 takes it away.
+    pub team: Option<u64>
+    pub niche: Option<i32>
+    pub shows_version: Option<bool>
+    pub is_automatic: Option<bool>
+}
+
+/// None and the empty text are the recorded design.
+///
+///     let edit = Edit.read(view_.sub_view)?
+///     Edit { menu: .Some(.Teams(.ByName)), ..edit }.text()         // {"menu":{"Teams":{"sort":false}}}
+///     Edit { pick: .Some(Pick { slot: "turret" }), ..edit }.text()   // {"p":{"s":"turret"}}
+pub fn Edit.read(text: Option<str>) -> Edit fails { map.windows.host.Unshown } {
+    let .Some(words) = text else { return Edit.default() }
+    if words.is_empty() { return Edit.default() }
+    edit_of(words) catch { unread => fail map.windows.host.Unshown.Refused("The designer's edit '$words' cannot be read: ${unread.text()}") }
+}
+
+/// The names that the Rust app writes, in its order.
+priv const NAMES: [str; 13] = ["f", "p", "l", "r", "o", "h", "menu", "model", "picture", "team", "niche", "version", "automatic"]
+priv fn edit_of(bytes: [u8]) -> Edit fails { game.json.Unread } {
+    let r = game.json.Reader.new()
+    let edit = Edit.default()
+    let form = r.form(bytes, "Edit", NAMES)?
+    while form.next(mut r, bytes)? is .Some(at) {
+        match at {
+            0 => { edit.fit = fit_of(mut r, bytes)? }
+            1 => { edit.pick = if r.null(bytes)? { .None } else { .Some(pick_of(mut r, bytes)?) } }
+            2 => { edit.levels = levels_of(mut r, bytes)? }
+            3 => { edit.role = if r.null(bytes)? { .None } else { .Some(r.whole(bytes, "u64", std.u64.MAX)?) } }
+            4 => { edit.is_role_list_open = r.flag(bytes)? }
+            5 => { edit.tried = if r.null(bytes)? { .None } else { .Some(tried_of(mut r, bytes)?) } }
+            6 => { edit.menu = if r.null(bytes)? { .None } else { .Some(menu_of(mut r, bytes)?) } }
+            7 => { edit.model = if r.null(bytes)? { .None } else { .Some(r.text(bytes)?) } }
+            8 => { edit.picture = if r.null(bytes)? { .None } else { .Some(picture_of(mut r, bytes)?) } }
+            9 => { edit.team = if r.null(bytes)? { .None } else { .Some(r.whole(bytes, "u64", std.u64.MAX)?) } }
+            10 => { edit.niche = if r.null(bytes)? { .None } else { .Some(signed(mut r, bytes)?) } }
+            11 => { edit.shows_version = if r.null(bytes)? { .None } else { .Some(r.flag(bytes)?) } }
+            _ => { edit.is_automatic = if r.null(bytes)? { .None } else { .Some(r.flag(bytes)?) } }
+        }
+    }
+    form.close(mut r)
+    r.end(bytes)?
+    edit
+}
+priv fn fit_of(mut r: game.json.Reader, bytes: [u8]) -> std.BTreeMap<str, Option<str>> fails { game.json.Unread } {
+    let out: std.BTreeMap<str, Option<str>> = std.BTreeMap.new()
+    let first = true
+    r.map(bytes)?
+    while r.entry(bytes, mut first)? is .Some(slot) {
+        let module: Option<str> = if r.null(bytes)? { .None } else { .Some(r.text(bytes)?) }
+        out.insert(slot, module)
+    }
+    out
+}
+priv fn levels_of(mut r: game.json.Reader, bytes: [u8]) -> std.BTreeMap<str, u8> fails { game.json.Unread } {
+    let out: std.BTreeMap<str, u8> = std.BTreeMap.new()
+    let first = true
+    r.map(bytes)?
+    while r.entry(bytes, mut first)? is .Some(upgrade) {
+        let level = r.whole(bytes, "u8", 255)?
+        out.insert(upgrade, level.to_u8())
+    }
+    out
+}
+priv fn pick_of(mut r: game.json.Reader, bytes: [u8]) -> Pick fails { game.json.Unread } {
+    let (slot, category) = pair_of(mut r, bytes, "Pick", "c")?
+    Pick { slot, category }
+}
+priv fn tried_of(mut r: game.json.Reader, bytes: [u8]) -> Tried fails { game.json.Unread } {
+    let (slot, module) = pair_of(mut r, bytes, "Hover", "m")?
+    Tried { slot, module }
+}
+/// A slot and something in it that may be missing.
+priv fn pair_of(mut r: game.json.Reader, bytes: [u8], name: str, second: str) -> (str, Option<str>) fails { game.json.Unread } {
+    let slot: Option<str> = .None
+    let other: Option<str> = .None
+    let form = r.form(bytes, name, ["s", second.clone()])?
+    while form.next(mut r, bytes)? is .Some(at) {
+        if at == 0 { slot = .Some(r.text(bytes)?) } else if !r.null(bytes)? { other = .Some(r.text(bytes)?) }
+    }
+    form.close(mut r)
+    let .Some(own) = slot else { fail form.missing(r, bytes, 0) }
+    (own, other)
+}
+priv fn signed(mut r: game.json.Reader, bytes: [u8]) -> i32 fails { game.json.Unread } {
+    let own = r.value(bytes)?
+    let .Some(number) = own.as_i64() else { fail r.refusal(bytes, "invalid type, expected i32") }
+    if number < std.i32.MIN.to_i64() || number > std.i32.MAX.to_i64() { fail r.refusal(bytes, "invalid value: integer `$number`, expected i32") }
+    number.to_i32()
+}
+/// The case of an enum by its name, with what it holds: `"Models"` or `{"Teams":{"sort":null}}`.
+priv fn case_of(mut r: game.json.Reader, bytes: [u8]) -> (str, std.json.Value) fails { game.json.Unread } {
+    let own = r.value(bytes)?
+    if own.as_str() is .Some(name) { return (name, std.json.Value.Null) }
+    if own is .Object { keys, values } && keys.len() == 1 { return (keys[0].clone(), values[0].clone()) }
+    fail r.refusal(bytes, "expected value")
+}
+priv fn menu_of(mut r: game.json.Reader, bytes: [u8]) -> Menu fails { game.json.Unread } {
+    let (name, held) = case_of(mut r, bytes)?
+    match name {
+        "Models" => .Models
+        "Pictures" => .Pictures
+        "Niches" => .Niches
+        "Teams" => {
+            if !(held is .Object { .. }) { fail r.refusal(bytes, "expected struct variant Menu::Teams") }
+            let .Some(sort) = held.get_view("sort") else { return .Teams(.Recorded) }
+            if sort is .Null { return .Teams(.Recorded) }
+            let .Some(by_size) = sort.as_bool() else { fail r.refusal(bytes, "invalid type, expected a boolean") }
+            .Teams(if by_size { .BySize } else { .ByName })
+        }
+        _ => fail r.refusal(bytes, "unknown variant `$name`, expected one of `Models`, `Pictures`, `Niches`, `Teams`")
+    }
+}
+priv fn picture_of(mut r: game.json.Reader, bytes: [u8]) -> ChosenPicture fails { game.json.Unread } {
+    let (name, held) = case_of(mut r, bytes)?
+    if name == "Automatic" { return .Automatic }
+    if name != "Artwork" { fail r.refusal(bytes, "unknown variant `$name`, expected `Automatic` or `Artwork`") }
+    if game.json.text_at(held, "Sprite") is .Some(own) { return .Artwork(.Sprite(own)) }
+    if game.json.text_at(held, "Path") is .Some(own) { return .Artwork(.File(own)) }
+    fail r.refusal(bytes, "expected `Sprite` or `Path`")
+}
+
+/// About a microsecond (my guess): each entry of a menu leads to one.
+pub fn Edit.text(edit: Edit) -> str {
+    let out = "{"
+    if !edit.fit.is_empty() {
+        name_field(mut out, "f")
+        let first = true
+        edit.fit.for_each { slot, module =>
+            out.push(if first { "{" } else { "," })
+            first = false
+            out.push("${quoted(slot)}:${if module is .Some(own) { quoted(own) } else { "null" }}")
+        }
+        out.push("}")
+    }
+    if edit.pick is .Some(own) { put_pair(mut out, "p", own.slot, "c", own.category) }
+    if !edit.levels.is_empty() {
+        name_field(mut out, "l")
+        let first = true
+        edit.levels.for_each { upgrade, level =>
+            out.push(if first { "{" } else { "," })
+            first = false
+            out.push("${quoted(upgrade)}:$level")
+        }
+        out.push("}")
+    }
+    if edit.role is .Some(own) { put_plain(mut out, "r", "$own") }
+    if edit.is_role_list_open { put_plain(mut out, "o", "true") }
+    if edit.tried is .Some(own) { put_pair(mut out, "h", own.slot, "m", own.module) }
+    if edit.menu is .Some(own) {
+        let shown: str = match own {
+            .Models => "\"Models\""
+            .Pictures => "\"Pictures\""
+            .Niches => "\"Niches\""
+            .Teams(.Recorded) => "{\"Teams\":{\"sort\":null}}"
+            .Teams(.ByName) => "{\"Teams\":{\"sort\":false}}"
+            .Teams(.BySize) => "{\"Teams\":{\"sort\":true}}"
+        }
+        put_plain(mut out, "menu", shown)
+    }
+    if edit.model is .Some(own) { put_plain(mut out, "model", quoted(own)) }
+    if edit.picture is .Some(own) {
+        let shown: str = match own {
+            .Automatic => "\"Automatic\""
+            .Artwork(.Sprite(name)) => "{\"Artwork\":{\"Sprite\":${quoted(name)}}}"
+            .Artwork(.File(path)) => "{\"Artwork\":{\"Path\":${quoted(path)}}}"
+        }
+        put_plain(mut out, "picture", shown)
+    }
+    if edit.team is .Some(own) { put_plain(mut out, "team", "$own") }
+    if edit.niche is .Some(own) { put_plain(mut out, "niche", "$own") }
+    if edit.shows_version is .Some(own) { put_plain(mut out, "version", if own { "true" } else { "false" }) }
+    if edit.is_automatic is .Some(own) { put_plain(mut out, "automatic", if own { "true" } else { "false" }) }
+    out.push("}")
+    out
+}
+priv fn quoted(text: str) -> str { std.json.encode(text) }
+priv fn name_field(mut out: str, name: str) {
+    if out != "{" { out.push(",") }
+    out.push("\"$name\":")
+}
+priv fn put_plain(mut out: str, name: str, value: str) {
+    name_field(mut out, name)
+    out.push(value)
+}
+priv fn put_pair(mut out: str, name: str, slot: str, second: str, other: Option<str>) {
+    name_field(mut out, name)
+    out.push("{\"s\":${quoted(slot)}")
+    if other is .Some(own) { out.push(",\"$second\":${quoted(own)}") }
+    out.push("}")
+}
+
+// What a click makes of it. Each is another edit; whoever writes the window takes its text.
+
+/// Whether the design itself is another one.
+fn Edit.is_edited(edit: Edit) -> bool { !edit.fit.is_empty() || !edit.levels.is_empty() || edit.role is .Some(_) || edit.team is .Some(_) }
+/// Whether anything of it is another one, also how it looks.
+fn Edit.is_changed(edit: Edit) -> bool { edit.is_edited() || edit.model is .Some(_) || edit.picture is .Some(_) || edit.niche is .Some(_) || edit.shows_version is .Some(_) || edit.is_automatic is .Some(_) }
+
+fn Edit.toggling_roles(edit: Edit) -> Edit { Edit { is_role_list_open: !edit.is_role_list_open, pick: .None, menu: .None, ..edit.clone() } }
+fn Edit.choosing_role(edit: Edit, mask: u64, recorded: u64) -> Edit { Edit { role: if mask != recorded { .Some(mask) } else { .None }, is_role_list_open: false, pick: .None, ..edit.clone() } }
+/// The recorded level is no change.
+fn Edit.leveled(edit: Edit, upgrade: str, level: u8, recorded: Option<u8>) -> Edit {
+    let out = Edit { pick: .None, ..edit.clone() }
+    if recorded == .Some(level) { let _ = out.levels.remove(upgrade) } else { out.levels.insert(upgrade.clone(), level) }
+    out
+}
+/// The module that a slot has with the changes.
+fn Edit.module(edit: Edit, slot: str, recorded: Option<str>) -> Option<str> { if edit.fit.get_view(slot) is .Some(own) { own.to_owned() } else { recorded.clone() } }
+
+fn Edit.opening(edit: Edit, slot: str) -> Edit { Edit { pick: .Some(Pick { slot: slot.clone() }), is_role_list_open: false, menu: .None, ..edit.clone() } }
+fn Edit.browsing(edit: Edit, category: Option<str>) -> Edit { Edit { pick: if edit.pick is .Some(own) { .Some(Pick { slot: own.slot.clone(), category: category.clone() }) } else { .None }, ..edit.clone() } }
+fn Edit.closed(edit: Edit) -> Edit { Edit { pick: .None, ..edit.clone() } }
+fn Edit.with_menu(edit: Edit, menu: Option<Menu>) -> Edit { Edit { menu, ..edit.clone() } }
+/// The design with its changes and nothing open.
+fn Edit.design_text(edit: Edit) -> str { Edit { menu: .None, pick: .None, is_role_list_open: false, tried: .None, ..edit.clone() }.text() }
+
+/// The recorded module is no change.
+fn Edit.fitting(edit: Edit, slot: str, module: Option<str>, recorded: Option<str>) -> Edit {
+    let out = Edit { pick: .None, is_role_list_open: false, ..edit.clone() }
+    if module == recorded { let _ = out.fit.remove(slot) } else { out.fit.insert(slot.clone(), module.clone()) }
+    out
+}
+fn Edit.trying(edit: Edit, slot: str, module: Option<str>) -> Edit { Edit { tried: .Some(Tried { slot: slot.clone(), module: module.clone() }), ..edit.clone() } }

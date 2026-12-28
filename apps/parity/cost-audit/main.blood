@@ -1,0 +1,32 @@
+/// `cost_audit [cpu|card|text|table|router|hover|page|settings|all]`
+/// Counts processor cycles of the thread (QueryThreadCycleTime) and heap allocations for each piece of a frame's work.
+namespace parity.cost_audit
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    provide { std.tasks.PoolTasks, sys.process.Native, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, wgpu.Calls, wgpu.Memory, std.Unsafe } {
+        let args = std.os.args()
+        let what = if args.len() > 0 { args[0].clone() } else { "cpu" }
+        let clock = Clock.calibrate()
+        let ghz_x100 = (100.0 / clock.ns_per_cycle).round().to_u64()
+        let _ = try std.sys.Stdio.write_out("clock: has_cycles=${clock.has_cycles}, ~${ghz_x100 / 100}.${fmt2(ghz_x100 % 100)} GHz (${clock.ns_per_cycle} ns/cyc), 4 ms budget = ${(BUDGET_NS / clock.ns_per_cycle).round().to_u64()} cyc\n")
+        if what == "cpu" || what == "all" || what == "text" { bench_text(clock) }
+        if what == "cpu" || what == "all" || what == "table" { bench_table_40(clock) }
+        if what == "cpu" || what == "all" || what == "router" { bench_router_2000(clock) }
+        if what == "cpu" || what == "all" || what == "hover" { bench_hover_and_scroll(clock) }
+        if what == "cpu" || what == "all" || what == "page" { bench_page_10(clock) }
+        if what == "cpu" || what == "all" || what == "settings" { bench_settings(clock) }
+        if what == "card" || what == "all" {
+            bench_card(clock) catch {
+                wgpu.CardFault { why, .. } => {
+                    std.sys.Stdio.eprintln("card fault: $why")
+                    return 1
+                }
+                draw.card.Refused { why } => {
+                    std.sys.Stdio.eprintln("draw refused: $why")
+                    return 1
+                }
+            }
+        }
+        0
+    }
+}

@@ -1,0 +1,4 @@
+/// The release signer's program; all of it is `signer.run`.
+namespace battleplan_release_signer
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } { signer.run(std.os.args()) }

@@ -1,0 +1,130 @@
+/// Counts players' commands, and tells it in the words of session.rs.
+namespace parity_r6
+
+/// The numbers of session.rs, so that both sides ask the same.
+priv struct Random { state: u64 }
+
+priv fn Random.next(mut r: Random) -> u64 {
+    r.state = r.state.wrapping_add(0x9e37_79b9_7f4a_7c15)
+    let z = r.state
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9)
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb)
+    z ^ (z >> 31)
+}
+
+priv fn Random.below(mut r: Random, most: u64) -> u64 { r.next() % most }
+
+fn compare_orders(folder: str) -> str needs { std.sys.Fs, codec.zstd.Library } fails { Differs } {
+    let given = Given { bytes: read_whole(std.path.join(folder, "given"))?, at: 8 }
+    if !given.bytes.view_of().starts_with(b"R6ORDERS") { fail differs("the commands are of another form") }
+    let out = ""
+    let cases: u64 = 0
+    while given.u8() == 1 {
+        let number = given.u64()
+        let records = record.records.CampaignRecords.none()
+        records.add_from(given.field()) catch { record.Invalid { why } => fail Differs { why } }
+        let branches: Vec<u64> = []
+        for _ in 0..given.u32() { branches.push(given.u64()) }
+        let pieces: Vec<record.spool.commands.LinePiece> = []
+        for _ in 0..given.u32() {
+            let (branch, first_hour, last_hour, declared) = (given.u64(), given.u32().to_i32(), given.u32().to_i32(), given.u32().to_i32())
+            let shares_first = given.u8() == 1
+            let was_loaded = given.u8() == 1
+            let session = given.u64()
+            pieces.push(record.spool.commands.LinePiece { branch, first_hour, last_hour, declared, shares_first, load_session: if was_loaded { .Some(session) } else { .None } })
+        }
+        out.push("case $number\n")
+        let r = Random { state: number ^ 0x5555 }
+        for branch in branches {
+            out.push("branch $branch\n")
+            tell_answer(try record.spool.commands.index(records.sessions, records.controls, branch) { => () }, mut r, mut out)
+        }
+        for piece_count in [pieces.len(), 0] {
+            out.push("line of $piece_count\n")
+            tell_answer(try record.spool.commands.index_line(records.sessions, records.controls, pieces[..piece_count], branches[0]) { => () }, mut r, mut out)
+        }
+        cases += 1
+    }
+    let same = same_text(out, read_text(std.path.join(folder, "orders.rust"))?)?
+    "$cases cases, $same"
+}
+
+priv fn tell_answer(answer: Result<record.spool.commands.Index, record.Invalid>, mut r: Random, mut out: str) {
+    match answer {
+        .Ok(index) => tell_index(index, mut r, mut out)
+        .Err(record.Invalid { why }) => out.push("refused: $why\n")
+    }
+}
+
+priv fn float(value: Option<f64>) -> str {
+    let .Some(held) = value else { return "-" }
+    let out = std.bytes.Bytes.new()
+    out.push_hex(held.to_bits(), 16, .Lower)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn tell_index(index: record.spool.commands.Index, mut r: Random, mut out: str) {
+    out.push("index ${index.recorded} ${index.lost_observations} ${index.unattributed_commands} ${index.scanned}\n")
+    for player in index.players {
+        let categories = std.text.join(["${std.arena.Ordinal.index(held.category)}:${held.count}" for held in player.categories], " ")
+        let kinds = std.text.join(["${held.name}:${held.count}" for held in player.unresolved_kinds], " ")
+        out.push("player ${player.key.session} ${player.key.capture} ${player.key.world} ${player.actor.id} ${player.actor.at_qpc} ${player.commands} ${player.unresolved_commands} ${player.unclassified_commands} ${player.coverage_complete}")
+        out.push(" ${player.confirmed_orders} ${or_none(player.paused_orders)} ${player.paused_unresolved_commands} [$categories] [$kinds] ${float(player.observed_minutes)} ${float(player.confirmed_orders_per_minute)} ${float(player.apm)}\n")
+    }
+    for change in index.clock {
+        out.push("clock ${change.key.session} ${change.key.capture} ${change.key.world} ${change.hour} ${float(.Some(change.seconds_into_session))} ${change.change} ${or_none(change.game_speed)} ${change.complete} ${or_none(change.player_key)}")
+        out.push(" ${or_none(change.player)} ${or_none(change.country)}\n")
+    }
+    for command in index.hotjoin_commands {
+        out.push("hotjoin ${command.key.session} ${command.key.capture} ${command.key.world} ${command.branch} ${command.hour} ${command.qpc} ${command.paused} ${command.command} ${command.player_key} ${command.sequence}\n")
+    }
+    for timeline in index.timelines { tell_timeline(timeline, mut r, mut out) }
+}
+
+/// As Rust shows a set.
+priv fn braces(hours: [i32]) -> str {
+    let listed = std.text.join(["$hour" for hour in hours], ", ")
+    std.text.join(["{", listed, "}"], "")
+}
+
+priv fn tell_timeline(timeline: record.spool.commands.Timeline, mut r: Random, mut out: str) {
+    let head = "timeline ${timeline.key.session} ${timeline.key.capture} ${timeline.key.world} ${timeline.hours.0} ${timeline.hours.1} ${or_none(timeline.load_from_qpc)} ${timeline.frequency} ${timeline.complete} ${timeline.spans.len()}"
+    let (unknown, paused_unknown) = (braces(timeline.unknown_hours), braces(timeline.paused_unknown_hours))
+    out.push("$head $unknown $paused_unknown\n")
+    for change in timeline.clock {
+        let by = if change.by is .Some(by) { "${by.actor} ${by.player} ${by.kind}" } else { "-" }
+        out.push("  change ${change.qpc} ${change.hour} ${if change.control == .Pause { "0" } else { "1" }} ${change.paused} ${or_none(change.speed)} ${change.complete} $by\n")
+    }
+    let count = timeline.spans.len()
+    let (low, high): (i32, i32) = if count == 0 { (0, 0) } else { (timeline.spans[0].hour, timeline.spans[count - 1].hour) }
+    let (begin, end): (u64, u64) = if count == 0 { (0, 1) } else { (timeline.spans[0].from_qpc, timeline.spans[count - 1].to_qpc) }
+    let questions: Vec<(i32, i32)> = [(low, high)]
+    let width = (high - low + 3).to_u64()
+    for _ in 0..12 {
+        let first = low - 1 + r.below(width).to_i32()
+        questions.push((first, first - 1 + r.below(width).to_i32()))
+    }
+    for (first, last) in questions {
+        let ahead = begin + r.below(end - begin + 1)
+        let from = ahead.saturating_sub(r.below(3))
+        let to = from + r.below(end - begin + 3)
+        let clock = if timeline.measure_clock(first, last) is .Some(m) { "${m.recorded_ticks} ${or_none(m.playing_ticks)} ${m.frequency} ${m.complete} ${m.first_hour} ${m.last_hour} ${m.from_qpc} ${m.to_qpc}" } else { "-" }
+        let bounds = if timeline.bounds(first, last) is .Some((start, stop)) { "$start $stop" } else { "-" }
+        out.push("  hours $first $last clock $clock bounds $bounds\n")
+        let measured = if timeline.measure(first, last, from, to) is .Some(m) { "${float(.Some(m.minutes))} ${m.ticks} ${m.frequency} ${m.complete} ${m.first_hour} ${m.last_hour}" } else { "-" }
+        out.push("  measure $first $last $from $to $measured\n")
+    }
+    for at in 0..timeline.players.len() {
+        let player: view record.spool.commands.Player = timeline.players[at]
+        out.push("  actor ${player.id} ${timeline.player_id(at)} ${or_none(player.left)}\n")
+        for seen in player.seen {
+            let first = low + r.below((high - low + 1).to_u64()).to_i32()
+            let last = high - r.below((high - low + 1).to_u64()).to_i32()
+            for (from, to) in [(low, high), (first, last), (first, first)] {
+                let (counts, is_unknown) = seen.counts.range(from, to)
+                out.push(" | $from $to: ${counts.orders} ${counts.paused_orders} ${counts.unresolved} ${counts.unclassified} ${counts.paused_unresolved} $is_unknown")
+            }
+            out.push(" seen ${seen.actor.at_qpc} ${seen.actor.country}\n")
+        }
+    }
+}

@@ -20,7 +20,7 @@ Folder overlays follow Windows directory junctions and keep the canonical direct
 
 Draw an artwork item or operation from the selected visual stack first, and retry from the unmodified recorded stack when the selection cannot supply it. When stages depend on one another, fall back for the whole operation so the selected asset does not inherit an incompatible recorded stage. Separate strict-draw and ordinary draw memo entries. Track which mod supplied each file and which operations used recorded fallback. Nested observers capture their own fallbacks, isolated observers selectively publish them, and reused memo entries replay them to each consumer. A named refusal remains when neither stack can draw the item.
 
-[Visual-mod discovery and mounts](../../crates/content-reader-layers/src/content/visual.rs) · [Artwork fallback and diagnostics](../../crates/content-reader-layers/src/content.rs)
+[Visual-mod discovery and mounts](../../pkg/content/layers/visual.blood) · [Artwork fallback and diagnostics](../../pkg/content/layers/mount.blood)
 
 ## Answer "not here" from a folder's listing
 
@@ -34,23 +34,15 @@ A load starts again on a new mount at most twice, because a mod can keep changin
 
 Only NTFS and ReFS on this computer are known to move a folder's dates when a file is added to it. FAT and exFAT have the dates and leave them, and on a share the server decides, so there the stamp holds a digest of a new listing, and no listing vouches for a file's own size and dates.
 
-[Folder listings](../../crates/content-reader-layers/src/content/listed.rs) · [Stamps and witnesses](../../crates/content-reader-layers/src/content/generation.rs)
+[Folder listings](../../pkg/content/layers/files.blood) · [Stamps and witnesses](../../pkg/content/layers/hashes.blood)
 
-## Keep saved map data for each recorded stack, and only for the files installed now
+## Cache only what the installed game can supply
 
-What is saved from the game's and mods' files has two names: the recorded stack (the pack's fingerprint, and the layers as they were loaded and as far as the recording proves them) and the installed files (every layer's content, or that the game is missing). A recording's stack never changes and comes back each time it is opened, so campaigns with different versions of one mod each keep their own folder, and campaigns with the same one share it. "Not installed" is a state of its own, because the command line reads recordings without the game's folder. What a recording settles on its own, such as its packed text, lies beside those states. Layers of no recording, such as the recorder's own, keep one replaceable place.
+A piece built from recorded content stays with that [recording](1458-one-recording-file.md). The [cleanup](../../pkg/shipped/shipped.blood) recognises old recorded cache entries by name and leaves a directory alone when it cannot take its lock.
 
-The folder for the installed files also carries a hash of the game's folder in its name. So two copies of the game never share one, and each can tell which folders are its own.
+Each cached piece names the files it read and the folders it listed: if every one of them has the same content in the recording and in the installed game, the piece is the installed game's piece and may be read from or saved to the cache. If even one read file differs in the recording, the piece is built in memory at each opening and never written to disk.
 
-Installed files change with a game or mod update and do not come back. So once the first picture of a map is complete, the folders go that this installation saved for other files of the same stack, if they were there before this load. One that could not be removed completely still has its name, so the next load tries again. A map that never shows a picture removes nothing, whether its load was cancelled or failed, or its scene could not be made. Neither does a reader without the game. What a recording settles on its own stays. Data of recordings that no longer exist, what the layout before this one left, folders without an owner in their name and those of a game folder that was moved stay for now.
-
-Whoever uses a folder holds a shared lock from before it gets the first path until its last file is written. Whoever removes one holds that lock alone. The locks are empty files in a folder of their own, picked by a hash of the folder's name out of 4,096. **They are never removed**, so everyone who names one means the same file. Two folders can share a lock; then one of them is removed later. A reader that meets the clean-up at work does not wait: it runs without saved data. The same holds if the lock cannot be had for another reason. Only where the drive says it has no locks is everything saved without one, and there nothing can be removed either. The system gives a lock back when its program ends, however it ends. On Windows that can take a moment, also after the file is closed, so a user that is done unlocks first and then closes.
-
-Only a regular file goes whose name and first bytes say it is ours, at the depth where we write, looked at and removed one after another, and a folder only once it is empty. Nothing goes if the cache folder or a folder on the way is a junction or symbolic link. Another program could swap a file between the look and the removal; nobody else writes here, so that is accepted.
-
-The uninstaller follows the same rule. In a stack's folder it takes a file only when both its name and its first bytes say it is ours, whatever the folder it lies in is called, because many readers name those folders. It takes a folder only once it is empty, and passes by every link it meets on the way down. Borders are read again when the picture's quality changes, and are traced again if they are gone.
-
-[Folders and clean-up](../../crates/content-reader-layers/src/saved.rs)
+[Layers](../../pkg/content/layers/layers.blood) · [One recording file](1458-one-recording-file.md)
 
 ## Resolve and verify the same archive member the game would open
 
@@ -62,7 +54,7 @@ Archive enumeration retains symbolic link records. The game opens the archive me
 
 An inventory digest covers the decoded bytes a passwordless open sees. Where admission or encryption prevents such an open, cover the opening fields and the record's stored bytes instead. This includes central metadata that can change an encrypted member's admission even when local bytes are identical. Check the held archive identity and all covered central records on each reached lookup, including a miss or a password-form request. Verify the reached covered payload against its digest. A changed or disappeared verified record never turns into a silent pass to the layer below. A legacy archive digest scheme must miss the cache rather than claiming it carried the stronger proof.
 
-[Archive reader](../../crates/content-reader-layers/src/content/physfs_zip.rs) · [Archive verification and overlay](../../crates/content-reader-layers/src/content.rs)
+[Archive reader](../../pkg/content/layers/archive.blood) · [Archive verification and overlay](../../pkg/content/layers/mount.blood)
 
 ## Hide only the files directly in a replaced folder
 
@@ -72,7 +64,7 @@ The game showed it on 16 Dec (v1.20.2.0.25c1, two launches with scratch user fol
 
 Recordings made before this rule hid whole subtrees, so their fact packs leave out the lower layers' files below a replaced folder. A pack cannot tell that omission from a file that never existed, and playback never takes facts from the installed game, so such a recording reads exactly as it did when it was made: the files it lacks stay absent and nothing is rewritten. A stack with a replacement path carries the rule's version in its context, and a played stack also its fact pack's fingerprint, because an older and a newer recording of one mod stack carry different files under the same layer hashes. Products cached under the older rule or from the other recording are rebuilt.
 
-[Replacement lookups and listings](../../crates/content-reader-layers/src/content.rs) · [Fact pack visibility](../../crates/content-reader-layers/src/content/facts.rs)
+[Replacement lookups and listings](../../pkg/content/layers/mount.blood) · [Fact pack visibility](../../pkg/content/layers/pack.blood)
 
 ## Preserve script load order and definition ownership
 
@@ -90,4 +82,4 @@ Scripted triggers and effects separate name admission from body loading. The nam
 
 Scripted map modes preserve definition positions through replacement. Layer targets and colour effects retain their authored form and an absent target applies to all scopes. A delegated native layer ignores other authored layer fields. Descriptions report unsupported entries by file, field and count in first-seen order. Special-project profiles use lexer-token identities. A repeated project reuses its template, updating scalar fields while keeping omitted ones. Repeated specializations are skipped. Use the first registered token spelling for presentation and preserve the registration array's order, including rehash order based on occupied physical slots. The native load threshold divides by the bucket mask. Output effects and lists append. A block's limit applies to all listed unlocks regardless of its position. Complexity consumes signed integer tokens or integer-only constants, with the caller-supplied default and normalized ranges.
 
-[Script file paths](../../crates/content-reader-layers/src/script_files.rs) · [Static modifiers](../../crates/content-reader-politics/src/static_modifiers.rs) · [Constants](../../crates/content-reader-politics/src/script_constants.rs) · [Trigger templates](../../crates/content-reader-key-names/src/scripted_triggers.rs) · [Effect templates](../../crates/content-reader-key-names/src/scripted_effects.rs) · [Map modes](../../crates/content-reader-map/src/scripted_map_modes.rs) · [Special projects](../../crates/content-reader-military/src/special_projects.rs)
+[Script file paths](../../pkg/content/layers/paths.blood) · [Static modifiers](../../pkg/content/politics/static_modifiers.blood) · [Constants](../../pkg/content/politics/script_constants.blood) · [Trigger templates](../../pkg/content/names/scripted_triggers.blood) · [Effect templates](../../pkg/content/names/scripted_effects.blood) · [Map modes](../../pkg/content/map/scripted_map_modes.blood) · [Special projects](../../pkg/content/military/special_projects.blood)

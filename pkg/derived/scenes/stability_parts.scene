@@ -1,0 +1,56 @@
+# What stability and war support are made of: terms, lines of ideas and characters, a line of text, what no line explains, and what the
+# bounds cut off.
+writers StabilityParts
+run 1 100
+hour
+Countries 9 canonical_slot=3 tag="GER"
+CountryStabilityInputs 9 keys=(11 12 13 14 15 16 17 18 19 20) max_stability=100000 max_war_support=100000 stability_factor=0 party_popularity_stability_factor=0 war_stability_factor=0 offensive_war_stability_factor=0 defensive_war_stability_factor=0 war_support_factor=0 stability_weekly=0 war_support_weekly=0 stability_raw=50000 stability_factor=9000 war_support_raw=30000 war_support_factor=1000
+SliceReads CountryStabilityInputs@32+9 sample_hour=100
+SliceReads CountryStabilityLines@32+9 sample_hour=100
+CountryStabilityLines 9@64+1@32+11 kind=1 value=5000 identity="idea_a"
+CountryStabilityLines 9@64+2@32+11 kind=4 value=2000 identity="advisor" identity_id=7
+CountryStabilityLines 9@64+3@32+11 kind=4 value=500 identity="advisor" identity_id=8
+CountryStabilityLines 9@64+4@32+11 kind=0 value=300 text="§GA line§!"
+CountryStabilityLines 9@64+5@32+16 kind=1 value=1000 identity="idea_b"
+Characters 7 name_token_id=31 token="GER_somebody" template_present=1 template_tag=32 template_file="common/characters/GER.txt" template_line=12 template_generated=0
+LexicalTokens 31 literal="GER_somebody_name"
+LexicalTokens 32 literal="GER"
+hour  # two lines of one source are one part; a line of text that the game itself cannot show
+SliceReads CountryStabilityInputs@32+9 sample_hour=101
+SliceReads CountryStabilityLines@32+9 sample_hour=101
+CountryStabilityLines 9@64+6@32+11 kind=1 value=70 identity="idea_a"
+CountryStabilityLines 9@64+4@32+11 kind=0 value=300 text="bad"
+hour  # only the lines were read again
+SliceReads CountryStabilityInputs@32+9 sample_hour=101
+SliceReads CountryStabilityLines@32+9 sample_hour=102
+hour
+SliceReads CountryStabilityInputs@32+9 sample_hour=103
+SliceReads CountryStabilityLines@32+9 sample_hour=103
+hour  # another name for the advisor
+LexicalTokens 31 literal="GER_another"
+hour
+SliceReads CountryStabilityInputs@32+9 sample_hour=105
+SliceReads CountryStabilityLines@32+9 sample_hour=105
+hour  # past the bounds; nobody knows a term
+SliceReads CountryStabilityInputs@32+9 sample_hour=106
+SliceReads CountryStabilityLines@32+9 sample_hour=106
+CountryStabilityInputs 9 stability_raw=99000 war_support_factor=-
+hour  # a line goes
+SliceReads CountryStabilityInputs@32+9 sample_hour=107
+SliceReads CountryStabilityLines@32+9 sample_hour=107
+CountryStabilityLines 9@64+1@32+11 gone
+CountryStabilityInputs 9 war_support_factor=1000 at_war=1 offensive_war=1 war_stability_factor=-
+resume
+hour
+SliceReads CountryStabilityInputs@32+9 sample_hour=108
+SliceReads CountryStabilityLines@32+9 sample_hour=108
+Characters is unavailable "a test"
+CountryStabilityLines 9@64+2@32+11 value=1
+hour  # the country goes
+Countries 9 gone
+hour
+Countries 9 canonical_slot=3 tag="GER"
+SliceReads CountryStabilityInputs@32+9 sample_hour=110
+SliceReads CountryStabilityLines@32+9 sample_hour=110
+hour
+SliceReads CountryStabilityInputs@32+9 gone

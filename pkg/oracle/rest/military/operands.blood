@@ -1,0 +1,71 @@
+/// What else the speed of a division is worked out from. The game never saves it, so only its form is checked.
+namespace oracle.rest.military
+
+/// Five groups, each under the name of its table. The keys of all five rise, or the frame would refuse them.
+fn check_operands(captured: oracle.Captured, mut report: oracle.Report) {
+    let _ = report.attempt_table(.MovementStateTerms) { mut report =>
+        try check_terms(captured, mut report)
+    }
+    let _ = report.attempt_table(.CoreSupplyAccess) { mut report => try check_access(captured, mut report) }
+    let _ = report.attempt_table(.CountryUnitSpeedEntries) { mut report => try check_speeds(captured, mut report) }
+    let _ = report.attempt_table(.RiverRelations) { mut report => try check_rivers(captured, mut report) }
+    let _ = report.attempt_table(.DivisionTransportSpeeds) { mut report => try check_transport_speeds(captured, mut report) }
+}
+priv fn check_terms(captured: oracle.Captured, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.world.MovementStateTermRow> = captured.frame.complete()?
+    check_branches(rows)?
+    report.compared("MovementStateTerms", rows.len())
+    report.limitation("Movement state terms are the location state's country modifier block entries (army speed, attack speed, controller and enemy army speed) and the owner's movement relation to the state's controller, runtime accumulator values and predicates the save omits; compare them against paused memory at the sampled hour", "MovementStateTerms runtime entries")
+}
+priv fn check_branches(rows: [record.tables.domains.world.MovementStateTermRow]) fails { record.Invalid } {
+    let relation = record.tables.domains.world.StateMovementTerms.RELATION_MASK
+    let refused = record.tables.domains.world.StateMovementTerms.ATTACK_REFUSED
+    for row in rows {
+        let .Some(terms) = row.terms else { continue }
+        if terms.branch & relation > record.tables.domains.world.StateMovementTerms.ENEMY || terms.branch & ~(relation | refused) != 0 {
+            fail oracle.invalid("MovementStateTerms holds a controller branch outside neither, friendly and enemy")
+        }
+    }
+    for row in rows {
+        let is_read = if row.terms is .Some(terms) { terms.branch & refused == 0 } else { false }
+        if !is_read { fail unread("MovementStateTerms") }
+    }
+}
+priv fn unread(table: str) -> record.Invalid { oracle.invalid("$table contains a guarded read refusal") }
+priv fn check_access(captured: oracle.Captured, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.world.CoreSupplyAccessRow> = captured.frame.complete()?
+    if rows.any({ row => row.access.is_none() }) { fail unread("CoreSupplyAccess") }
+    report.compared("CoreSupplyAccess", rows.len())
+    report.limitation("Core supply access is the runtime predicate over the owner's supply access in the location's controller area, which the save omits; compare it against paused memory at the sampled hour", "CoreSupplyAccess runtime access")
+}
+priv fn check_speeds(captured: oracle.Captured, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.world.CountryUnitSpeedEntryRow> = captured.frame.complete()?
+    if rows.any({ row => row.entry.is_none() }) { fail unread("CountryUnitSpeedEntries") }
+    report.compared("CountryUnitSpeedEntries", rows.len())
+    report.limitation("Country unit speed entries are runtime country modifier accumulator entries for the movement priority sub-unit's and its categories' keys, which the save omits; compare them against paused memory at the sampled hour", "CountryUnitSpeedEntries runtime entries")
+}
+priv fn check_rivers(captured: oracle.Captured, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.world.RiverRelationRow> = captured.frame.complete()?
+    if rows.any({ row => row.entry.is_none() }) { fail unread("RiverRelations") }
+    report.compared("RiverRelations", rows.len())
+    report.limitation("River relations are the runtime river_crossing_factor_against entries of the owner's diplomatic relations, whose modifier accumulators the save omits; compare them against paused memory at the sampled hour", "RiverRelations runtime entries")
+}
+priv fn check_transport_speeds(captured: oracle.Captured, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.world.OwnerTransportSpeedRow> = captured.frame.complete_in(.DivisionTransportSpeeds)?
+    if rows.any({ row => row.speed.is_none() }) { fail unread("DivisionTransportSpeeds") }
+    report.compared("DivisionTransportSpeeds", rows.len())
+    report.limitation("Division transport speeds are runtime getter results (regional weather and every enemy navy's regional operands) the save omits; compare them against paused memory at the sampled hour", "DivisionTransportSpeeds runtime speeds")
+}
+
+test "a state is a friend's, an enemy's or neither" {
+    let row: record.tables.domains.world.MovementStateTermRow = record.rows.Row.blank(uint.U128.ZERO)
+    let terms = record.tables.domains.world.StateMovementTerms { army_speed: .None, attack_speed: .None, relation_speed: .None, branch: 2 }
+    row.terms = .Some(terms)
+    assert (try check_branches([row])).is_ok()
+    terms.branch = 3
+    row.terms = .Some(terms)
+    assert (try check_branches([row])) is .Err(refused) && refused.why == "MovementStateTerms holds a controller branch outside neither, friendly and enemy"
+    terms.branch = 5
+    row.terms = .Some(terms)
+    assert (try check_branches([row])) is .Err(unread) && unread.why == "MovementStateTerms contains a guarded read refusal"
+}

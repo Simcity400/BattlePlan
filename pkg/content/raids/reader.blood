@@ -1,0 +1,184 @@
+/// How the game reads the files of raids and of their categories.
+namespace content.raids
+
+@derive(Copy, Eq)
+priv enum Node {
+    File, Categories, Types, Category, Raid, Target, Building, Bounds, EquipmentAmounts, StartingPoint, Requirements, BattalionTypes, Equipment
+    Animations, Stage, Arrow, Model, Factors, Formula, StandardModifier, CustomModifier, Mtth, Levels, Outcome, Visual
+}
+
+/// What the block is called, and what reads it.
+priv fn Node.named(node: Node) -> (str, str) {
+    match node {
+        .File => ("raid file", "raid file reader")
+        .Categories => ("categories", "category container reader")
+        .Types => ("types", "type container reader")
+        .Category => ("raid category", "category reader")
+        .Raid => ("raid type", "raid type reader")
+        .Target => ("target_type", "target selector reader")
+        .Building => ("target_type building", "building selector reader")
+        .Bounds => ("amount", "bounds reader")
+        .EquipmentAmounts => ("equipment amounts", "equipment pool reader")
+        .StartingPoint => ("starting_point", "starting-point reader")
+        .Requirements => ("unit_requirements", "unit requirement reader")
+        .BattalionTypes => ("battalion_types", "battalion-type reader")
+        .Equipment => ("unit_requirements equipment", "required equipment reader")
+        .Animations => ("unit_animations", "animation reader")
+        .Stage => ("unit_animations stage", "animation stage reader")
+        .Arrow => ("arrow", "arrow reader")
+        .Model => ("unit_model", "unit model reader")
+        .Factors => ("success_factors", "success factors reader")
+        .Formula => ("success formula", "success formula reader")
+        .StandardModifier => ("standard success modifier", "standard modifier reader")
+        .CustomModifier => ("custom success modifier", "custom modifier reader")
+        .Mtth => ("ai_will_do", "mean-time-to-happen reader")
+        .Levels => ("success_levels", "success levels reader")
+        .Outcome => ("success level", "outcome reader")
+        .Visual => ("visual_effect", "visual effect reader")
+    }
+}
+
+/// The names of the content's equipment in small letters. Where a file of them is lost, a name that is not among
+/// them may still be one.
+pub struct EquipmentNames { pub names: Set<Vec<u8>>, pub complete: bool }
+pub fn EquipmentNames.has(known: EquipmentNames, key: [u8]) -> Option<bool> {
+    let found = known.names.contains(key.to_vec())
+    if found || known.complete { .Some(found) } else { .None }
+}
+
+/// What a file has read so far besides its items.
+priv struct Reading { reported: Vec<str>, battalions: Set<str> }
+
+/// The items of a file, and what the game reports about them.
+pub fn document(words: content.script.Vocabulary, bytes: [u8], equipment: EquipmentNames, names: content.script.key_names.KeyNames) -> (Vec<content.parser.Item>, Vec<content.parser.Diagnostic>) fails { content.Failure } {
+    let reading = Reading { reported: [], battalions: Set.new() }
+    let read = content.script.native.read(words, bytes, .KeepMark, .File(Node.File), .Some(names), { node, field => shape(node, field, equipment, mut reading) })
+    if read.unsettled is .Some(cause) { fail content.Failure.content("raids: ${cause.text()}") }
+    let notes: Vec<content.parser.Diagnostic> = []
+    for line in reading.reported { notes.push(content.parser.Diagnostic { kind: .Misread, text: line.clone() }) }
+    for note in read.misreads { notes.push(content.parser.Diagnostic { kind: note.kind, text: note.text() }) }
+    (read.items, notes)
+}
+
+priv fn shape(node: Node, field: content.script.native.Field, equipment: EquipmentNames, mut reading: Reading) -> content.script.native.Shape<Node> {
+    let word = field.word()
+    match node {
+        .File => if word == "categories" || word == "types" {
+            if field.opens() { return .Object(if word == "types" { .Types } else { .Categories }) }
+            reading.reported.push("line ${field.key.line}: $word has no block, which ${if word == "types" { "type container reader" } else { "category container reader" }} reports and enters nowhere")
+            return .Skip
+        }
+        .Categories => return .Object(.Category)
+        .Types => return .Object(.Raid)
+        .Category => match word {
+            "visible" | "available" => return .Trigger
+            "free_targeting" | "faction_influence_score_on_success" => return .One
+            "intel_source" => { if field.value_word() is "army" | "naval" | "air" | "civilian" { return .One } }
+            _ => ()
+        }
+        .Raid => match word {
+            "allowed" | "visible" | "show_target" | "available" | "launchable" | "launchable_from" | "cancel_trigger" => return .Trigger
+            "ai_will_do" => return .Object(.Mtth)
+            "target_type" => return .Object(.Target)
+            "essential_equipment" | "additional_equipment" => return .Object(.EquipmentAmounts)
+            "starting_point" => return .Object(.StartingPoint)
+            "unit_requirements" => {
+                reading.battalions.clear()
+                return .Object(.Requirements)
+            }
+            "unit_animations" => return .Object(.Animations)
+            "arrow" => return .Object(.Arrow)
+            "unit_model" => return .Object(.Model)
+            "success_factors" => return .Object(.Factors)
+            "success_levels" => return .Object(.Levels)
+            "range_factor" | "max_distance" | "category" | "custom_map_icon" | "fire_only_once" | "command_power" | "days_re_enable" | "ai_min_success_chance" | "days_to_prepare" => return .One
+            "launch_sound" | "custom_terrain_icon" | "target_loc_key" | "unlimited_ai_range" | "unit_icon" | "target_icon" | "equipment_icon" | "speed_multiplier" | "nuke_type" => return .One
+            _ => ()
+        }
+        .Target => {
+            match word {
+                "province" => return if field.opens() { .List } else { .One }
+                "state" => return if field.opens() { .Trigger } else { .One }
+                "captured_army_leader" => return .One
+                "building" => return .Object(.Building)
+                _ => ()
+            }
+            reading.reported.push("line ${field.key.line}: target_type key ${written(field)} is reported and skipped")
+            return .Skip
+        }
+        .Building => match word {
+            "type" | "tags" => return if field.opens() { .List } else { .Current }
+            "is_coastal" => return .One
+            "level" => return .Object(.Bounds)
+            _ => ()
+        }
+        .Bounds => if word == "min" || word == "max" { return .One }
+        .EquipmentAmounts => return equipment_shape(field, word, equipment, mut reading)
+        .StartingPoint => match word {
+            "types" | "building_types" => return .RawList
+            "allow_faction_buildings" => return .One
+            _ => ()
+        }
+        .Requirements => match word {
+            "battalion_types" => return .Object(.BattalionTypes)
+            "equipment" => return .Object(.Equipment)
+            _ => ()
+        }
+        .BattalionTypes => {
+            if reading.battalions.insert(word.clone()) { return .Object(.Bounds) }
+            reading.reported.push("line ${field.key.line}: raid battalion_types repeats ${written(field)}; reported and skipped")
+            return .Skip
+        }
+        .Equipment => match word {
+            "type" | "modules" => return .List
+            "amount" => return .Object(.Bounds)
+            _ => ()
+        }
+        .Animations => if word == "stage" { return .Object(.Stage) }
+        .Stage => if word is "state" | "intro" | "at_progress" { return .One }
+        .Arrow => if word == "type" && field.value_word() is "land" | "naval" | "air" | "line" | "ballistic" { return .One }
+        .Model => if word is "scale" | "entity" | "equipment" | "default_entity" | "start_offset" { return .One }
+        .Factors => if word is "success" | "critical" | "disaster" { return .Object(.Formula) }
+        .Formula => {
+            if word == "base" { return .One }
+            return .Object(if content.raids.tooltips.standard(word) is .Some(_) { .StandardModifier } else { .CustomModifier })
+        }
+        .StandardModifier => if is_weight(word) { return .One }
+        .CustomModifier => {
+            if is_weight(word) || word is "scope" | "can_target_affect" | "can_actor_affect" { return .One }
+            if word == "enable" { return .ByKey }
+            if word == "formula" { return .Object(.Mtth) }
+        }
+        .Mtth => return content.script.native.mean_time_to_happen(field)
+        .Levels => if word is "success" | "failure" | "limited_success" | "critical_success" { return .Object(.Outcome) }
+        .Outcome => match word {
+            "division_effects" => return .EffectIn(content.script.scopes.ScopeKind.Unit.bit())
+            "actor_effects" | "victim_effects" => return .EffectIn(content.script.scopes.ScopeKind.RaidInstance.bit())
+            "custom_sound" | "destroy_additional_equipment" => return .One
+            "visual_effect" => return .Object(.Visual)
+            _ => ()
+        }
+        .Visual => if word == "animation" || word == "entity" { return .One }
+    }
+    let (what, reader) = node.named()
+    reading.reported.push("line ${field.key.line}: $what field ${written(field)} is reported and skipped by $reader")
+    .Skip
+}
+priv fn written(field: content.script.native.Field) -> str { std.text.from_utf8_lossy(field.key.text) }
+priv fn is_weight(word: str) -> bool { word is "weight" | "reference" | "start_weight" | "start_reference" }
+
+/// Amounts of equipment: how a name is read depends on whether the content has it.
+priv fn equipment_shape(field: content.script.native.Field, word: str, equipment: EquipmentNames, mut reading: Reading) -> content.script.native.Shape<Node> {
+    if word == "nukes" { return .One }
+    if field.keyword() is .Some(key) {
+        match equipment.has(key) {
+            .Some(known) => if known { return .One }
+            .None => {
+                if !field.opens() { return .One }
+                return .Unsettled("raid equipment ${written(field)} has a block, whose reading depends on whether it is an equipment type, and the equipment database was lost before it")
+            }
+        }
+    }
+    reading.reported.push("line ${field.key.line}: raid equipment ${written(field)} is not an equipment type; reported and skipped")
+    .Skip
+}

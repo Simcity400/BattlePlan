@@ -1,0 +1,219 @@
+/// Reads one hour from the test's game: a world with its countries and forts. This folder takes the place of `capture` in
+/// the test's build, and does with its two marked tables what a real reader has to do with each of his.
+namespace collector.capture
+
+/// The world in the game's memory: the hour, how many countries there are, and where they and the forts lie.
+priv const WORLD_HOUR: u64 = 0
+priv const WORLD_COUNT: u64 = 4
+priv const WORLD_COUNTRIES: u64 = 8
+priv const WORLD_FORTS: u64 = 16
+priv const WORLD_FORT_COUNT: u64 = 24
+/// Whether this test wants a frame for a world before its first update.
+priv const WORLD_WANTS_LOADS: u64 = 28
+/// Memory as large as a real hour's, only to be compared: where it lies and how many lines of 64 bytes it has.
+priv const WORLD_BULK: u64 = 48
+priv const WORLD_BULK_LINES: u64 = 56
+/// The tables with marks, by their lines in the test's hooks.def.
+priv const STOCK_MARKS: u32 = 0
+priv const FORT_MARKS: u32 = 1
+
+pub struct Reader {
+    world: u64
+    mode: record.file.CaptureMode
+    stocks: Vec<Row>
+    forts: Vec<Row>
+    /// The same rows once more, as a kept picture of the game: compared whole at every hour, and never by a mark.
+    picture: collector.raw.Picture
+    bulk: collector.raw.Picture
+    pass: collector.raw.Pass
+}
+priv const READER: collector.slots.Root<Reader> = collector.slots.Root.at(.CollectorSmall)
+/// What the core answers whoever asks for a family, a table or the exceptions. The status shows it.
+@derive(std.Json)
+priv struct Answers { mode: str, stocks: Option<str>, politics: Option<str>, watched: Vec<bool>, cpp_exceptions: Option<u64> }
+priv const ANSWERS: collector.slots.Root<str> = collector.slots.Root.at(.TestgameAnswers)
+priv fn note_answers(mode: record.file.CaptureMode) needs { collector.core.Core, collector.slots.Native } {
+    let answers = Answers {
+        mode: if mode == .Full { "full" } else { "map" }
+        stocks: collector.core.why_missing(.Stocks)
+        politics: collector.core.why_missing(.PoliticsChanges)
+        watched: [collector.core.is_watched(.StockMarks), collector.core.is_watched(.FortMarks), collector.core.is_watched(.PoliticsMarks)]
+        cpp_exceptions: collector.core.cpp_exceptions()
+    }
+    let text = std.json.encode(answers)
+    let _ = ANSWERS.with { mut known => known = text.clone() }
+}
+/// Names since the last frame. The game's threads add to them.
+pub const NAMES: collector.slots.Root<Vec<Name>> = collector.slots.Root.at(.TestgameNames)
+
+priv fn read_row(table: u64, row: u64) -> Row needs { engine.memory.Memory } fails { collector.core.Unreadable } {
+    let at = table + row * collector.testgame.COUNTRY_BYTES
+    Row { row: row.to_u32(), value: collector.core.long_at(at + collector.testgame.STOCK)?.to_i64(), mirror: collector.core.long_at(at + collector.testgame.MIRROR)?.to_i64() }
+}
+
+/// The rows that differ from what the last frame said. Rows without a mark keep their value unread, if C
+/// vouches for the marks.
+priv fn changes(known: [Row], table: u64, count: u64, marks: Option<Vec<u64>>) -> Vec<Row> needs { engine.memory.Memory } fails { collector.core.Unreadable } {
+    let changed: Vec<Row> = []
+    for row in 0..count {
+        let has_known = row < known.len()
+        if has_known && marks is .Some(words) && words[row / 64] >> (row % 64) & 1 == 0 { continue }
+        let now = read_row(table, row)?
+        if has_known && now == known[row] { continue }
+        changed.push(now)
+    }
+    changed
+}
+/// Reads a row in many small pieces, so that the pass has several jobs.
+priv fn walk_row(mut log: collector.raw.Log, at: u64) needs { engine.memory.Memory } {
+    let _ = log.read<u32>(at, 1)
+    for i in 1u64..9 { let _ = log.take(at + i * 7, 7, 1) }
+}
+/// Whether the picture holds what the game holds now, behind the closed gate.
+priv fn Reader.has_other_picture(mut r: Reader, tables: [(u64, u64)]) -> bool needs { engine.memory.Memory } {
+    let wrong = false
+    for (table, count) in tables {
+        for row in 0..count {
+            let at = table + row * collector.testgame.COUNTRY_BYTES
+            let _ = r.picture.piece(at) { mut log => walk_row(mut log, at) }
+            let whole: [u8; 60] = [0; 60]
+            let is_there = engine.memory.Memory.copy(at, mut whole[..4]) && engine.memory.Memory.copy(at + 7, mut whole[4..])
+            wrong = wrong || !is_there || !((try r.picture.bytes(at)) is .Ok(bytes) && bytes.eq(whole))
+        }
+    }
+    wrong || !r.picture.gone().is_empty()
+}
+/// An object of the bulk: 16 lines, and one count that the walk looks at. That is a read for each line, as on the recorded day.
+priv fn walk_bulk(mut log: collector.raw.Log, at: u64) needs { engine.memory.Memory } {
+    let _ = log.read<u64>(at, 1)
+    let _ = log.take(at + 8, 56, 1)
+    for i in 1u64..16 { let _ = log.take(at + i * 64, 64, 1) }
+}
+priv fn Reader.compare_bulk(mut r: Reader) needs { engine.memory.Memory } {
+    let lines = engine.memory.read<u64>(r.world + WORLD_BULK_LINES) ?? 0
+    let bulk = engine.memory.read<u64>(r.world + WORLD_BULK) ?? 0
+    if lines == 0 { return }
+    if r.bulk.again({ at, mut log => walk_bulk(mut log, at) }).is_some() { return }
+    for i in 0..lines / 16 {
+        let at = bulk + i * 1024
+        let _ = r.bulk.piece(at) { mut log => walk_bulk(mut log, at) }
+    }
+}
+/// This reader's jobs. Behind the shut gate the crew does some of them. Their doors stand in `collector.workers.Crews`, where `run.py` writes them.
+@c_fn("collector_testgame_part")
+fn part(job: u64) -> u32 {
+    provide { collector.core.Rehearsal } { collector.workers.work<u64, u64>(job, { move row =>
+        collector.core.rehearse(.Part)
+        row * 2 + 1
+    }) }
+}
+/// While an hour is told the crew rests, and the thread that asks does them all.
+@c_fn("collector_testgame_job")
+fn telling_job(job: u64) -> u32 {
+    provide { collector.core.Rehearsal } { collector.workers.work<u64, u64>(job, { move row =>
+        collector.core.rehearse(.Job)
+        row * 2 + 1
+    }) }
+}
+/// One round, as a unit lays it out. Traps when a job has failed, as `capture/extended/jobs.blood` does.
+priv fn do_with_crew(door: std.ffi.CFn<fn(u64) -> u32>) needs { collector.workers.Crews } {
+    let rows: Vec<u64> = [row for row in 0u64..6]
+    let .Some(done) = collector.workers.Crew.Readers.map<u64, u64>(door, move rows) else { assert false }
+    for row in 0u64..6 { assert done[row] == row * 2 + 1 }
+}
+priv fn remember(mut known: Vec<Row>, changed: [Row]) {
+    for r in changed { if r.row.to_u64() < known.len() { known[r.row.to_u64()] = r } else { known.push(r) } }
+}
+
+/// Reads the game first, then what waits in our own hands. The game goes on while the frame is made. Remembers the new values, and lets go of the names, last: once the
+/// frame that tells them is staged. C does the same with the events.
+priv fn Reader.read(mut r: Reader, capture: collector.core.Capture) -> bool needs { engine.memory.Memory, collector.workers.Crews, collector.raw.Comparing, collector.timing.Marking, collector.core.Core, collector.core.Words, collector.core.Rehearsal, collector.slots.Native } fails { collector.core.Unreadable } {
+    let hour = collector.core.word_at(r.world + WORLD_HOUR)?.to_i32()
+    // An update that we didn't see, with its hook already gone, may have written over the hour we owe.
+    if capture.loaded == 0 && hour.to_i64() != capture.hour { fail collector.core.Unreadable {} }
+    // A capture knows its own closing, also on the game's thread in the middle of its update.
+    if collector.core.reading_now() == 0 { fail collector.core.Unreadable {} }
+    let count = collector.core.word_at(r.world + WORLD_COUNT)?.to_u64()
+    let countries = collector.core.long_at(r.world + WORLD_COUNTRIES)?
+    let fort_count = collector.core.word_at(r.world + WORLD_FORT_COUNT)?.to_u64()
+    let forts = collector.core.long_at(r.world + WORLD_FORTS)?
+    collector.core.rehearse(.LockedRead)
+    if collector.core.Rehearsal.reach(.Nobody) != 0 { collector.core.Rehearsal.die(0) }
+    let marks = collector.core.take_marks(STOCK_MARKS, count)
+    let fort_marks = collector.core.take_marks(FORT_MARKS, fort_count)
+    let changed = changes(r.stocks, countries, count, marks)?
+    let built = changes(r.forts, forts, fort_count, fort_marks)?
+    r.pass.begins(collector.core.reading_now())
+    r.pass.shows(mut r.picture)
+    r.pass.shows(mut r.bulk)
+    r.pass.runs()
+    r.pass.takes(mut r.picture)
+    r.pass.takes(mut r.bulk)
+    collector.slots.Slot.TestgameAside.store(r.pass.watched())
+    let is_other_picture = r.has_other_picture([(countries, count), (forts, fort_count)])
+    r.compare_bulk()
+    do_with_crew(collector.workers.Crews.testgame_part())
+    let events = collector.core.take_events(capture)
+    let names = NAMES.with { mut names => names.clone() } ?? []
+    if collector.runtime.take_refresh() { let _ = collector.slots.Slot.TestgameRefreshes.add(1) }
+    collector.core.reading_is_over()
+    collector.core.rehearse(.Tell)
+    do_with_crew(collector.workers.Crews.testgame_job())
+    note_answers(r.mode)
+    let frame = Frame { hour, world: capture.played, loaded: capture.loaded, lost_before: capture.lost_before, placement: capture.placement, late: capture.late, carried: marks.is_some(), forts_carried: fort_marks.is_some(), knows_names: collector.core.why_missing(.Names).is_none(), is_other_picture, changed, built, events, names }
+    // A frame that found no memory tells nobody its values, so they are not remembered as told.
+    if !collector.core.stage(encode_frame(frame)) { return false }
+    remember(mut r.stocks, frame.changed)
+    remember(mut r.forts, frame.built)
+    r.pass.keeps(mut r.picture)
+    r.pass.keeps(mut r.bulk)
+    r.pass.joins()
+    r.picture.settled()
+    r.bulk.settled()
+    let _ = NAMES.with { mut names => names.drop_front(frame.names.len()) }
+    true
+}
+
+pub fn read(capture: collector.core.Capture) -> collector.core.Answer needs { engine.memory.Memory, collector.workers.Crews, collector.raw.Comparing, collector.timing.Marking, collector.core.Core, collector.core.Words, collector.core.Rehearsal, collector.slots.Native } {
+    if capture.loaded != 0 {
+        let world = READER.with { mut reader => reader.world } ?? 0
+        if (engine.memory.read<u32>(world + WORLD_WANTS_LOADS) ?? 0) == 0 { return .Nothing }
+    }
+    let ready = READER.with { mut reader => (try reader.read(capture)) is .Ok(true) } ?? false
+    if ready { .Staged } else { .Unreadable }
+}
+
+pub fn forget() needs { collector.slots.Native } {
+    let _ = READER.with { mut reader =>
+        reader.stocks = []
+        reader.forts = []
+    }
+}
+
+/// Whoever tells something here is played in every recording.
+pub fn is_unheard(_family: collector.timing.Family, _mode: record.file.CaptureMode) -> bool { false }
+pub const HOUR_AT: u64 = WORLD_HOUR
+
+pub fn open(session: collector.core.Session) -> collector.core.Opened needs { collector.core.Win, collector.core.Core, collector.core.Rehearsal, engine.memory.Memory, std.sys.Fs, collector.slots.Native, std.Unsafe, std.mem.Arena } fails { collector.core.Failure } {
+    let world = collector.core.named(c"game_world")
+    if world == 0 { fail collector.core.Failure { why: "the game has no world" } }
+    let rows = engine.memory.read<u32>(world + WORLD_COUNT) ?? 0
+    let forts = engine.memory.read<u32>(world + WORLD_FORT_COUNT) ?? 0
+    collector.core.open_marks(STOCK_MARKS, rows.to_u64())?
+    collector.core.open_marks(FORT_MARKS, forts.to_u64())?
+    if !READER.open(Reader { world, mode: session.start.mode, stocks: [], forts: [], picture: collector.raw.Picture.new("rows"), bulk: collector.raw.Picture.new("bulk"), pass: collector.raw.Pass.new() }) || !NAMES.open([]) || !ANSWERS.open("null") { fail collector.core.Failure { why: "no memory for the reader" } }
+    open_recording(session)?
+}
+
+pub fn close() needs { collector.slots.Native, collector.raw.Comparing } {
+    let _ = READER.with { mut reader => reader.pass.close() }
+    READER.close()
+    NAMES.close()
+    ANSWERS.close()
+    REFUSED.close()
+}
+
+pub fn status_fields(account: collector.core.Account) -> str needs { collector.slots.Native } {
+    // Closed, it has no answers to show. The last status is to have what was true before.
+    "\"test\":{\"is_open\":${ANSWERS.with { _ => true } ?? false},\"events_waiting\":${account.events},\"turns\":${collector.slots.Slot.TestgameTurns.load()},\"refreshes\":${collector.slots.Slot.TestgameRefreshes.load()},\"aside\":${collector.slots.Slot.TestgameAside.load()},\"answers\":${ANSWERS.with { mut known => known.clone() } ?? "null"}}"
+}

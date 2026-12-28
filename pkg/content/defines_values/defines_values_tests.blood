@@ -1,0 +1,13 @@
+namespace content.defines_values
+
+test "a later script changes what an earlier one said, and the game's numbers are cut to five places" {
+    provide { lua.Native } {
+        let files: [(str, Vec<u8>); 2] = [("a.lua", std.bytes.of_str("NDefines = { NGame = { PART = 0.1, LIST = { 1, 2.5 }, YES = true } }")), ("b.lua", std.bytes.of_str("NDefines.NGame.PART = 0.25"))]
+        let defines = Defines.load(files)?
+        assert defines.number("NGame", "PART")? == 0.25
+        assert defines.fixed5("NGame", "PART")? == 25000
+        assert defines.fixed5_array("NGame", "LIST")? == [100000i64, 250000]
+        assert defines.boolean("NGame", "YES")?
+        assert (try defines.number("NGame", "NONE")) is .Err(_)
+    }
+}

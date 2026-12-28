@@ -1,0 +1,59 @@
+100 PeaceOutcomes complete
+100 PeaceConferenceSpans complete
+101 PeaceConferenceSpans complete
+  + 700000065 first_observed_hour=101 last_observed_hour=101 current_turn=1 finalized=0 first_finalized_hour=- first_absent_hour=- comparison=0 before_hour=- compared_hour=-
+102 PeaceConferenceSpans complete
+  + 700000066 first_observed_hour=101 last_observed_hour=102 current_turn=2 finalized=0 first_finalized_hour=- first_absent_hour=- comparison=0 before_hour=- compared_hour=-
+  - 700000065
+103 PeaceOutcomes complete
+  + 6700000000 observation=0 conference=7 before_hour=102 change=0 group=0 state=12 from_slot=2 from_id=2 to_slot=1 to_id=1 victory_points=3
+  + 6700000001 observation=0 conference=7 before_hour=102 change=1 group=0 state=4294967295 from_slot=2 from_id=2 to_slot=1 to_id=1 victory_points=-
+103 PeaceConferenceSpans complete
+  + 700000067 first_observed_hour=101 last_observed_hour=103 current_turn=2 finalized=1 first_finalized_hour=103 first_absent_hour=- comparison=1 before_hour=102 compared_hour=103
+  - 700000066
+104 PeaceOutcomes complete
+  - 6700000000
+  - 6700000001
+104 PeaceConferenceSpans complete
+  + 700000068 first_observed_hour=101 last_observed_hour=103 current_turn=2 finalized=1 first_finalized_hour=103 first_absent_hour=104 comparison=1 before_hour=102 compared_hour=103
+  - 700000067
+105 PeaceConferenceSpans complete
+  + 800000069 first_observed_hour=105 last_observed_hour=105 current_turn=1 finalized=0 first_finalized_hour=- first_absent_hour=- comparison=0 before_hour=- compared_hour=-
+  + 900000069 first_observed_hour=105 last_observed_hour=105 current_turn=1 finalized=0 first_finalized_hour=- first_absent_hour=- comparison=0 before_hour=- compared_hour=-
+  - 700000068
+106 PeaceOutcomes complete
+  + 6a00000000 observation=2 conference=- before_hour=105 change=0 group=0 state=21 from_slot=6 from_id=6 to_slot=5 to_id=5 victory_points=-
+  + 6a00000001 observation=2 conference=- before_hour=105 change=0 group=0 state=22 from_slot=6 from_id=6 to_slot=5 to_id=5 victory_points=0
+106 PeaceConferenceSpans complete
+  + 80000006a first_observed_hour=105 last_observed_hour=106 current_turn=1 finalized=1 first_finalized_hour=106 first_absent_hour=- comparison=3 before_hour=- compared_hour=-
+  + 90000006a first_observed_hour=105 last_observed_hour=106 current_turn=1 finalized=0 first_finalized_hour=- first_absent_hour=- comparison=0 before_hour=- compared_hour=-
+  - 800000069
+  - 900000069
+106 saved 676 09bee4f34b6c7295
+107 PeaceOutcomes complete
+  - 6a00000000
+  - 6a00000001
+107 PeaceConferenceSpans complete
+  + 80000006b first_observed_hour=105 last_observed_hour=106 current_turn=1 finalized=1 first_finalized_hour=106 first_absent_hour=107 comparison=3 before_hour=- compared_hour=-
+  + 90000006b first_observed_hour=105 last_observed_hour=106 current_turn=1 finalized=0 first_finalized_hour=- first_absent_hour=107 comparison=3 before_hour=- compared_hour=-
+  - 80000006a
+  - 90000006a
+108 PeaceConferenceSpans complete
+  + a0000006c first_observed_hour=108 last_observed_hour=108 current_turn=0 finalized=1 first_finalized_hour=108 first_absent_hour=- comparison=1 before_hour=107 compared_hour=108
+  - 80000006b
+  - 90000006b
+300 PeaceOutcomes complete
+300 PeaceConferenceSpans complete
+  + b0000012c first_observed_hour=300 last_observed_hour=300 current_turn=4 finalized=1 first_finalized_hour=300 first_absent_hour=- comparison=2 before_hour=- compared_hour=-
+301 PeaceOutcomes complete
+  + 12d00000000 observation=2 conference=- before_hour=300 change=0 group=0 state=11 from_slot=2 from_id=2 to_slot=1 to_id=1 victory_points=15
+301 PeaceConferenceSpans complete
+  + b0000012d first_observed_hour=300 last_observed_hour=301 current_turn=4 finalized=1 first_finalized_hour=300 first_absent_hour=- comparison=2 before_hour=- compared_hour=-
+  - b0000012c
+302 PeaceOutcomes complete
+  - 12d00000000
+302 PeaceConferenceSpans complete
+  + b0000012e first_observed_hour=300 last_observed_hour=301 current_turn=4 finalized=1 first_finalized_hour=300 first_absent_hour=302 comparison=2 before_hour=- compared_hour=-
+  - b0000012d
+303 PeaceConferenceSpans complete
+  - b0000012e

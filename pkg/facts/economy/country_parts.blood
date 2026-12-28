@@ -1,0 +1,104 @@
+/// `economy.resource-series` and `economy.fuel-branches`: a line for each resource of a country, or for each branch that uses fuel. Each
+/// reading is worked out from two columns of one row, so no single column holds it.
+namespace facts.economy
+
+const SPECIAL_TOTAL: facts.kit.Field = facts.kit.COUNTRY_RESOURCES.field("special_total")
+const PRODUCTION_DEMAND: facts.kit.Field = facts.kit.COUNTRY_RESOURCES.field("production_demand")
+const REQUESTED: facts.kit.Field = facts.kit.COUNTRY_FUEL_CONSUMERS.field("requested_raw")
+const RECEIVED: facts.kit.Field = facts.kit.COUNTRY_FUEL_CONSUMERS.field("received_raw")
+
+const NET_UNREAD: str = "The resource's figures after special projects or its production demand were not recorded at this hour"
+const SHARE_OUT_OF_RANGE: str = "The recorded fuel share is out of range"
+const FUEL_UNREAD: str = "The fuel this branch requested or received was not recorded at this hour"
+
+/// `ResourceNet`: the balance as the game's trade screen shows it, in whole units a day. `FuelShare`: how much of what it asked for a
+/// branch got, in ten-thousandths of a percent; a branch that asked for nothing has no line.
+@derive(Copy, Eq)
+pub enum CountryPart { ResourceNet, FuelShare }
+pub fn CountryPart.reads(part: CountryPart) -> Vec<facts.kit.Field> {
+    match part {
+        .ResourceNet => [SPECIAL_TOTAL, PRODUCTION_DEMAND, facts.kit.TAG_HOLDERS.rows()]
+        .FuelShare => [REQUESTED, RECEIVED, facts.kit.TAG_HOLDERS.rows()]
+    }
+}
+priv fn CountryPart.table(part: CountryPart) -> facts.kit.Table { match part { .ResourceNet => facts.kit.COUNTRY_RESOURCES, .FuelShare => facts.kit.COUNTRY_FUEL_CONSUMERS } }
+priv fn CountryPart.called(part: CountryPart) -> str { match part { .ResourceNet => "Resources", .FuelShare => "Fuel consumers" } }
+/// What a row comes to. `Absent` for a branch that asked for nothing.
+priv fn CountryPart.reading(part: CountryPart, table: facts.kit.TableAt, row: u32, mut out: facts.kit.Points) -> facts.kit.Reading {
+    match part {
+        .ResourceNet => {
+            let (.Some(special_total), .Some(production_demand)) = (table.number(SPECIAL_TOTAL, row), table.number(PRODUCTION_DEMAND, row)) else { return .Missing(out.why(NET_UNREAD)) }
+            .Value(net_of(special_total, production_demand))
+        }
+        .FuelShare => {
+            let (.Some(requested), .Some(received)) = (table.number(REQUESTED, row), table.number(RECEIVED, row)) else { return .Missing(out.why(FUEL_UNREAD)) }
+            if requested <= 0 { return .Absent }
+            let millionths = game.number.Wide.from_i64(received).wrapping_mul(game.number.Wide.from_i64(1_000_000))
+            let share = millionths.checked_div(game.number.Wide.from_i64(requested)) catch { std.Overflow {} => return .Missing(out.why(SHARE_OUT_OF_RANGE)) }
+            if (try share.to_i64()) is .Ok(units) { .Value(units) } else { .Missing(out.why(SHARE_OUT_OF_RANGE)) }
+        }
+    }
+}
+/// The game's own balance of a resource, in whole units a day.
+fn net_of(special_total: i64, production_demand: i64) -> i64 {
+    game.model.resources.screen(game.model.resources.ResourceRow { produced: 0, adjustment: 0, imported: 0, used: 0, special_total, production_demand, to_export: 0 }, game.number.Wide.ZERO).net
+}
+
+/// A line's key is the country's slot times 2^32 and the number of the resource or the branch. In an hour in which only some rows moved it
+/// puts in only theirs. `owners`: by slot the country whose rows its lines are made from.
+pub struct CountryParts { pub of: CountryPart, holders: facts.sweep.Holders, owners: Map<u32, u32> }
+pub fn CountryParts.new(of: CountryPart) -> CountryParts { CountryParts { of, holders: facts.sweep.Holders.nothing(), owners: Map.new() } }
+impl facts.sweep.Drawing for CountryParts {
+    fn looks_at(drawing: CountryParts) -> Vec<facts.kit.Field> { drawing.of.reads() }
+    fn put_lines(mut drawing: CountryParts, _found: facts.all.Found, _entry: facts.all.Entry, mut past: facts.sweep.Past, mut out: facts.kit.Points) { drawing.draw(past, mut out) }
+}
+priv fn CountryParts.draw(mut drawing: CountryParts, past: facts.sweep.Past, mut out: facts.kit.Points) {
+    let is_led = drawing.holders.follow(past)
+    let table: view facts.kit.TableAt = past.at(drawing.of.table())
+    let moves: view facts.sweep.Moves = past.moves(drawing.of.table())
+    if !past.whole && !is_led && !moves.stood && moves.touched.is_empty() && moves.died.is_empty() { return }
+    if drawing.holders.refused is .Some(why) { out.blind(why); return }
+    if !table.complete() { out.blind("${drawing.of.called()} are not known at this hour: ${table.refusal().why}"); return }
+    let is_relit = out.lit()
+    if past.whole || is_relit || is_led || moves.stood || !drawing.put_moved(table, moves, mut out) { drawing.put_all(table, mut out) }
+}
+/// Puts in every line. Where two countries stand in one slot, the one with the lower number that has any rows counts.
+priv fn CountryParts.put_all(mut drawing: CountryParts, table: facts.kit.TableAt, mut out: facts.kit.Points) {
+    out.start_over()
+    drawing.owners = Map.new()
+    let (country, slots): (Option<u32>, Vec<u32>) = (.None, [])
+    for row in table.rows() {
+        let key = table.key(row).low
+        let id = (key >> 32).to_u32()
+        let reading = drawing.of.reading(table, row, mut out)
+        if reading == .Absent { continue }
+        if country != .Some(id) {
+            country = .Some(id)
+            slots = [slot for slot in drawing.holders.slots_of(id) if !drawing.owners.contains(slot)]
+            for slot in slots { drawing.owners.insert(slot, id) }
+        }
+        for slot in slots { out.put((slot.to_u64() << 32) | (key & 0xffff_ffff), reading) }
+    }
+}
+/// Puts in the lines of the rows that moved. False when that is not enough, because another country's rows may count in a slot now.
+priv fn CountryParts.put_moved(mut drawing: CountryParts, table: facts.kit.TableAt, moves: facts.sweep.Moves, mut out: facts.kit.Points) -> bool {
+    for row in moves.all() {
+        let key = table.key(row).low
+        let id = (key >> 32).to_u32()
+        let reading: facts.kit.Reading = if table.holds(row) { drawing.of.reading(table, row, mut out) } else { .Absent }
+        for slot in drawing.holders.slots_of(id) {
+            let owner = drawing.owners.get_cloned(slot)
+            if owner is .Some(other) && other != id { return false }
+            if owner is .None { drawing.owners.insert(slot, id) }
+            if reading == .Absent && !drawing.has_line(table, id, mut out) { return false }
+            out.put((slot.to_u64() << 32) | (key & 0xffff_ffff), reading)
+        }
+    }
+    true
+}
+/// Whether a country has any row with a line.
+priv fn CountryParts.has_line(drawing: CountryParts, table: facts.kit.TableAt, id: u32, mut out: facts.kit.Points) -> bool {
+    let first = id.to_u64() << 32
+    for row in table.between(record.file.Key { high: 0, low: first }, record.file.Key { high: 0, low: first | 0xffff_ffff }) { if table.holds(row) && drawing.of.reading(table, row, mut out) != .Absent { return true } }
+    false
+}

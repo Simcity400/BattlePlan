@@ -1,0 +1,687 @@
+/// `app ..`: the commands that drive the app, written from top to bottom over `Frames`. Here are the turns, what a command waits for, and the commands that open, play, show and
+/// frame; `pointing.blood` has pointer and keys, `telling.blood` what is told of the app, `changing.blood` settings, pages and files.
+namespace app.agent
+
+/// What the commands of one app remember from one to the next: the nodes that `app ui` showed, so that `ref:e12` still means the same, and the number of pictures.
+struct Memory {
+    generation: u64 = 0
+    /// How many refs were given out for listings before this one.
+    ref_offset: u64 = 0
+    /// Whether an agent has seen this listing.
+    is_published: bool = false
+    nodes: Vec<Node> = []
+    shots: u64 = 0
+}
+fn Memory.nothing() -> Memory { Memory {} }
+
+/// One command at work. `seen` is the app after its last turn.
+struct Operator {
+    seen: Seen
+    place: Place
+    memory: Memory
+    is_leased: bool
+    warnings: Vec<agent.Warning> = []
+    /// What is done with the next turn. What has to be taken back after a command failed is laid down here as well (`finish`).
+    acts: Vec<Act> = []
+    /// For the turns from now on.
+    is_clock_held: bool = false
+    is_undrawn: bool = false
+    /// It asks the user's window how it stands, and changes nothing: what would be a turn is one more look, and the app takes its own.
+    only_looks: bool = false
+}
+/// How long a hidden session rests between two looks at something that is still loading.
+priv const BREATH: u64 = 5_000_000
+/// How long a question rests between two looks at the user's window: about one of its pictures.
+priv const LOOKS_EVERY: u64 = 16_000_000
+const FRAME_SECONDS: f64 = 1.0 / 60.0
+/// An event that the app refused. Only `carry_out` ends for it; elsewhere its words come as a notice, which goes with the answer.
+const REFUSED: str = "app.refused"
+
+/// Answers a command in the app that a desk serves. `is_leased`: the window is an agent's.
+fn answer_in_app(request: agent.request.Request, asker: Asker, version: str, is_leased: bool, mut memory: Memory) -> agent.Reply needs { Outside, Films, Frames } {
+    if asker.is_cancelled() { return agent.Reply.failed(cancelled()) }
+    if request.command.runs() == .SessionOptional { return answer_beside(request, asker, version) }
+    let seen = Frames.turn(Turn { is_only_look: true }) catch { refused => return agent.Reply.failed(refused.clone()) }
+    let place = Frames.place()
+    let only_looks = place.kind == .Window && !request.command.changes_the_app(request.args)
+    let own = Operator { seen: move seen, place: move place, memory: std.mem.replace(mut memory, Memory.nothing()), is_leased, only_looks }
+    let reply = own.answer(request, asker)
+    memory = std.mem.replace(mut own.memory, Memory.nothing())
+    reply
+}
+/// Answers a reading or a film, which don't touch the app. A film takes the pages and settings from it as they stand, and a file is kept out of the folders that this app has for the game's.
+priv fn answer_beside(request: agent.request.Request, asker: Asker, version: str) -> agent.Reply needs { Outside, Films, Frames } {
+    let name = request.command.name()
+    if name != "render" && name != "export" && name != "data export" { return answer_here(request, asker, version) }
+    let seen = Frames.turn(Turn { is_only_look: true, look: Look { is_app_wanted: true } }) catch { refused => return agent.Reply.failed(refused.clone()) }
+    if seen.app.is_empty() { return agent.Reply.failed(astray()) }
+    let own = Frames.place()
+    let guard = app.agent.script.guarded_in(seen.app[0], app.agent.script.Ground { data: "", roots: own_folders(own.data) })
+    if own.data is .Some(folder) { guard.folders.push(folder.clone()) }
+    if own.cache is .Some(folder) { guard.folders.push(folder.clone()) }
+    let guarding = Asker { guard: .Some(guard), ..asker }
+    if name == "data export" { return answer_here(request, guarding, version) }
+    let studio = Studio { place: own, is_dark: seen.is_dark, usable: seen.usable.clone() }
+    film(request, guarding, .Some(seen.app[0]), .Some(studio))
+}
+priv fn Operator.answer(mut own: Operator, request: agent.request.Request, asker: Asker) -> agent.Reply needs { Outside, Frames } {
+    let name = request.command.name()
+    let before = own.seen.notices.clone()
+    let result = try own.carried_out(name, request, asker)
+    own.finish()
+    let warnings = std.mem.take(mut own.warnings)
+    if request.command.effect() == .DrivesApp { for notice in own.seen.notices { if !before.contains(notice) { warnings.push(agent.Warning { code: "app.notice", message: notice.clone() }) } } }
+    if result is .Ok(value) && (name == "app ui" || value.get_view("ui").is_some()) { own.memory.is_published = true }
+    if name == "app ui" && request.text("role") is .Some(role) && !own.memory.nodes.any({ node => node.role == role }) {
+        let roles = std.BTreeSet.new<str>()
+        for node in own.memory.nodes { let _ = roles.insert(node.role.clone()) }
+        warnings.push(agent.Warning { code: "ui.roleUnknown", message: "Nothing here has the role ${game.text.quoted(role)}. Its roles: ${std.text.join(roles.to_vec_cloned(), ", ")}." })
+    }
+    let reply = replied(move result)
+    reply.session = .Some(own.place.session.clone())
+    reply.warnings.append_cloned(warnings)
+    reply
+}
+priv fn Operator.carried_out(mut own: Operator, name: str, request: agent.request.Request, asker: Asker) -> std.json.Value needs { Outside, Frames } fails { agent.Failure } {
+    match name {
+        "app state" => if request.flag("debug") { own.debug_state()? } else { own.state(request.list("fields"))? }
+        "app ui" => {
+            let after = app.data.cursor(request.text("after"))?
+            let depth: Option<u64> = if request.whole("depth") is .Some(own_depth) { .Some(std.num.max(own_depth, 0).to_u64()) } else { .None }
+            let limit = if request.whole("limit") is .Some(own_limit) { std.num.max(own_limit, 0).to_u64() } else { LISTED_NODES }
+            own.ui(Listing { within: request.text("within"), role: request.text("role"), matching: request.text("match"), depth, is_all: request.flag("all"), limit, after })?
+        }
+        "app shot" => own.shot_command(request, asker)?
+        "app wait" => own.wait(request, asker)?
+        "app settings" => own.settings_command(request, asker)?
+        "app page" => own.page_command(request, asker)?
+        "recording edit" => own.edit_recording(request, asker)?
+        "dev widgets-job" => app.agent.widgets.run_job(mut own, request, asker)?
+        "app show" => own.show(request, asker)?
+        "app widget" => own.widget_command(request, asker)?
+        "app map" => own.map_command(request, asker)?
+        "app resize" => own.resize(request, asker)?
+        _ => {
+            let out: Vec<(str, std.json.Value)> = match name {
+                "app open" => own.open(request, asker)?
+                "app playback" => {
+                    let (is_read, told) = own.play_on(request, asker)?
+                    if is_read { return game.json.object(move told) }
+                    told
+                }
+                "app hover" => own.hover(request, asker)?
+                "app click" => own.click(request, asker)?
+                "app key" => own.press_keys(request, asker)?
+                "app type" => own.write_text(request, asker)?
+                "app scroll" => own.scroll(request, asker)?
+                "app drag" => own.drag(request, asker)?
+                _ => fail agent.Failure.internal("$name isn't an app action")
+            }
+            game.json.object(own.observed(request, asker, move out)?)
+        }
+    }
+}
+
+// Turns.
+
+/// Fails when somebody has taken the command back: whoever asked for it, the user with Stop, or the app that closes.
+fn check_wanted(asker: Asker) needs { Frames } fails { agent.Failure } {
+    if Frames.over() is .Some(why) { fail why.clone() }
+    if asker.is_cancelled() { fail cancelled() }
+}
+/// Takes a turn, unless the command was taken back.
+fn Operator.turn(mut own: Operator, asker: Asker, move turn: Turn) needs { Frames } fails { agent.Failure } {
+    check_wanted(asker)?
+    own.take_turn(move turn)?
+    check_wanted(asker)?
+}
+/// Takes it in any case, for what has to be let go of.
+fn Operator.take_turn(mut own: Operator, move turn: Turn) needs { Frames } fails { agent.Failure } {
+    turn.acts = std.mem.take(mut own.acts)
+    turn.is_clock_held = own.is_clock_held
+    turn.draws = !own.is_undrawn
+    if own.only_looks && turn.acts.is_empty() && turn.events.is_empty() && turn.input.is_empty() && turn.reader.is_empty() { turn.is_only_look = true }
+    own.seen = Frames.turn(move turn)?
+    if own.seen.refused is .Some(why) && why.code != REFUSED { fail why.clone() }
+}
+/// What has to be taken back and wasn't yet, after the command has ended.
+fn Operator.finish(mut own: Operator) needs { Frames } {
+    if own.acts.is_empty() { return }
+    own.hold_clock(false)
+    if (try own.take_turn(Turn {})) is .Err(refused) {
+        own.warnings.push(agent.Warning { code: refused.code.clone(), message: refused.message.clone() })
+    }
+}
+/// Looks at the app as its last turn left it.
+fn Operator.look(mut own: Operator, move look: Look) needs { Frames } fails { agent.Failure } { own.seen = Frames.turn(Turn { is_only_look: true, look: move look })? }
+/// The state of the app, as a copy.
+fn Operator.app(mut own: Operator) -> settings.app.App needs { Frames } fails { agent.Failure } {
+    own.look(Look { is_app_wanted: true })?
+    own.seen.app.pop() catch { _ => fail astray() }
+}
+/// While a command waits: the playhead rests, and a hidden session doesn't draw.
+fn Operator.hold_clock(mut own: Operator, on: bool) {
+    own.is_clock_held = on
+    own.is_undrawn = on
+}
+fn Operator.breathe(own: Operator) needs { Frames } fails { agent.Failure } { if own.only_looks { Frames.rest(LOOKS_EVERY)? } else if own.place.kind != .Window { Frames.rest(BREATH)? } }
+fn until(seconds: f64) -> u64 needs { std.sys.Clock } { std.sys.Clock.now().saturating_add(nanoseconds(seconds)) }
+fn is_past(end: u64) -> bool needs { std.sys.Clock } { std.sys.Clock.now() >= end }
+/// Lets the app go on for so many seconds of the clock on the wall.
+fn Operator.run_for(mut own: Operator, asker: Asker, seconds: f64) needs { Outside, Frames } fails { agent.Failure } {
+    let last = std.sys.Clock.now()
+    let end = last.saturating_add(nanoseconds(seconds))
+    while last < end {
+        own.breathe()?
+        let now = std.sys.Clock.now()
+        own.acts.push(.Redraw)
+        own.turn(asker, Turn { seconds: now.saturating_sub(last).to_f64() / 1e9 })?
+        last = now
+    }
+}
+
+// What the app would say to events, before they are given to it.
+
+priv const NOT_NOW: str = "BattlePlan can't do that at the moment."
+/// The app after these events, worked out on a copy. It is a light one, without the ships of the simulator, so none of the simulator's events can be tried on it; no command has one.
+fn tried(now: settings.app.App, events: [settings.app.AppEvent]) -> settings.app.App fails { agent.Failure } {
+    let trial = now.light()
+    for event in events {
+        let outcome = try trial.step(event)
+        let .Err(undone) = outcome else { continue }
+        match undone {
+            .Refused { why } => fail agent.Failure.usage(REFUSED, why)
+            .NotNow => fail agent.Failure.usage(REFUSED, NOT_NOW)
+            _ => {}
+        }
+    }
+    trial
+}
+/// Gives the app these events, each in a turn of its own, if it takes them all.
+fn Operator.carry_out(mut own: Operator, asker: Asker, events: [settings.app.AppEvent]) needs { Outside, Frames } fails { agent.Failure } {
+    if events.is_empty() { return }
+    let now = own.app()?
+    let _ = tried(now, events)?
+    for event in events {
+        own.turn(asker, Turn { events: [event.clone()] })?
+        if own.seen.refused is .Some(why) { fail why.clone() }
+    }
+}
+fn why_undone(undone: settings.machine.Undone) -> str { if undone is .Refused { why } { why.clone() } else { "" } }
+
+// Waiting until everything is there.
+
+/// Whether something is not yet where it will be, so that a hand would miss it. In the user's window nobody waits for more: what only fades goes on in his time while the next step is done.
+fn Moving.is_going(moving: Moving) -> bool { moving.is_scrolling || moving.is_expanding || moving.map.is_some() }
+fn Moving.is_any(moving: Moving) -> bool { moving.is_scrolling || moving.is_expanding || moving.is_opening || moving.is_turning || moving.map.is_some() }
+/// Why there is no map where one was to be, and none will come.
+fn Seen.map_closed(seen: Seen) -> Option<str> {
+    if !(seen.behind is .Map) || seen.map.is_open || seen.map.is_loading { return .None }
+    if seen.map.refused is .Some(why) { return .Some(why.clone()) }
+    .Some("The map isn't open, so nothing on it can be pictured.")
+}
+/// How the app stands after a change. `is_pictured`: everything on the screen shows it; otherwise `waiting` says what doesn't.
+struct Settled { is_settled: bool, is_pictured: bool, waiting: Vec<Awaited> = [] }
+fn waits(title: str, why: str) -> Awaited { Awaited { title: title.clone(), reason: .Some(why.clone()) } }
+fn awaited_json(awaited: Awaited) -> std.json.Value {
+    let members: Vec<(str, std.json.Value)> = [("title", game.json.of_text(awaited.title)), ("widget", game.json.of_u64(awaited.widget.to_u64()))]
+    if awaited.reason is .Some(why) { members.push(("reason", game.json.of_text(why))) }
+    game.json.object(move members)
+}
+fn waiting_json(waiting: [Awaited]) -> std.json.Value { game.json.list([awaited_json(own) for own in waiting]) }
+
+/// Waits until the change is pictured and everything stands where it belongs, as long as the request allows. In a session without a window nothing moves at all then: its time costs nobody any.
+fn Operator.settle(mut own: Operator, request: agent.request.Request, asker: Asker) -> Settled needs { Outside, Frames } fails { agent.Failure } {
+    if request.flag("noSettle") {
+        own.turn(asker, Turn {})?
+        return Settled { is_settled: false, is_pictured: false }
+    }
+    let end = until(request.number("timeout") ?? (if own.seen.is_updating { 60.0 } else { 10.0 }))
+    own.hold_clock(true)
+    let settled = try own.settle_until(asker, end, own.place.kind == .Window)
+    own.hold_clock(false)
+    settled?
+}
+fn Operator.settle_until(mut own: Operator, asker: Asker, end: u64, lets_fade: bool) -> Settled needs { Outside, Frames } fails { agent.Failure } {
+    own.turn(asker, Turn {})?
+    let since: Option<i32> = if own.seen.sample is .Some(sample) { .Some(sample.hour()) } else { .None }
+    let was_ready = false
+    loop {
+        let (is_pictured, is_moving) = (own.seen.is_pictured(), if lets_fade { own.seen.moving.is_going() } else { own.seen.moving.is_any() })
+        let is_ready = is_pictured && !is_moving
+        // A window of the app's own is laid out in the turn after its picture is there.
+        if is_ready && (was_ready || !own.seen.has_window) { return Settled { is_settled: true, is_pictured: true } }
+        was_ready = is_ready
+        if !is_pictured && !is_moving && own.seen.map_closed() is .Some(why) { return Settled { is_settled: true, is_pictured: false, waiting: [waits("Map", why)] } }
+        if !is_ready && is_past(end) { return Settled { is_settled: true, is_pictured: false, waiting: own.seen.unsettled() } }
+        own.turn(asker, Turn { seconds: FRAME_SECONDS, look: Look { since } })?
+        if !is_moving { own.breathe()? }
+    }
+}
+/// What is waited for, and what moves.
+priv fn Seen.unsettled(seen: Seen) -> Vec<Awaited> {
+    let waiting = seen.awaited.clone()
+    if seen.moving.is_scrolling { waiting.push(waits("Scroll", "Scrolling is still settling.")) }
+    if seen.moving.is_expanding { waiting.push(waits("Analytics", "The widget is still expanding or restoring.")) }
+    if seen.moving.is_opening { waiting.push(waits("BattlePlan", "A menu or bar is still opening or closing.")) }
+    if seen.moving.is_turning { waiting.push(waits("Analytics", "A widget is still going over to what it shows.")) }
+    if seen.moving.map is .Some(why) { waiting.push(waits("Map", why)) }
+    waiting
+}
+/// Settles, and adds what the request wants to know of the app then.
+fn Operator.observed(mut own: Operator, request: agent.request.Request, asker: Asker, move out: Vec<(str, std.json.Value)>) -> Vec<(str, std.json.Value)> needs { Outside, Frames } fails { agent.Failure } {
+    let settled = own.settle(request, asker)?
+    own.with_observations(request, asker, move out, settled)?
+}
+priv fn Operator.with_observations(mut own: Operator, request: agent.request.Request, asker: Asker, move out: Vec<(str, std.json.Value)>, settled: Settled) -> Vec<(str, std.json.Value)> needs { Outside, Frames } fails { agent.Failure } {
+    out.push(("settled", game.json.of_bool(settled.is_settled)))
+    out.push(("pictured", game.json.of_bool(settled.is_pictured)))
+    if !settled.waiting.is_empty() { out.push(("waiting", waiting_json(settled.waiting))) }
+    if request.flag("state") { out.push(("state", own.state([])?)) }
+    if request.flag("ui") { out.push(("ui", own.ui(Listing {})?)) }
+    if request.flag("shot") { out.push(("shot", own.shot_of(asker, .None, 0, false, false)?)) }
+    out
+}
+
+/// `app wait`.
+priv fn Operator.wait(mut own: Operator, request: agent.request.Request, asker: Asker) -> std.json.Value needs { Outside, Frames } fails { agent.Failure } {
+    let began = std.sys.Clock.now()
+    if request.number("seconds") is .Some(seconds) {
+        if own.place.kind == .Window {
+            let end = until(seconds)
+            while !is_past(end) {
+                own.breathe()?
+                own.turn(asker, Turn { seconds: FRAME_SECONDS })?
+            }
+        } else {
+            let frames = seconds * 30.0
+            for _ in 0..frames.floor().to_u64() { own.turn(asker, Turn { seconds: 1.0 / 30.0 })? }
+            let rest = frames - frames.floor()
+            if rest > 0.0 { own.turn(asker, Turn { seconds: rest / 30.0 })? }
+        }
+        return is_met(began)
+    }
+    let timeout = request.number("timeout") ?? 30.0
+    // For a name that shows or goes the playhead runs on, if it plays.
+    own.is_undrawn = true
+    own.is_clock_held = request.flag("pictured")
+    let met = try own.wait_until(request, asker, timeout, until(timeout))
+    own.hold_clock(false)
+    met?
+    is_met(began)
+}
+priv fn is_met(began: u64) -> std.json.Value needs { std.sys.Clock } { game.json.object([("met", game.json.of_bool(true)), ("waitedSeconds", game.json.of_f64(std.sys.Clock.now().saturating_sub(began).to_f64() / 1e9))]) }
+priv fn Operator.wait_until(mut own: Operator, request: agent.request.Request, asker: Asker, timeout: f64, end: u64) needs { Outside, Frames } fails { agent.Failure } {
+    let (shown, gone, for_picture) = (request.text("shown"), request.text("gone"), request.flag("pictured"))
+    let met_before = false
+    // In a window time goes on while it is waited for: the map may be a turn or two behind the playhead then, but not before the hour at which the waiting began.
+    let since: Option<i32> = .None
+    loop {
+        if since is .None && own.seen.sample is .Some(sample) { since = .Some(sample.hour()) }
+        let met = if shown is .Some(name) { own.list_nodes()?; own.memory.nodes.any({ node => node.is_visible && node.name == name }) } else if gone is .Some(name) {
+            own.list_nodes()?
+            !own.memory.nodes.any({ node => node.name == name })
+        } else if for_picture { own.seen.is_pictured() } else { fail agent.Failure.internal("`app wait` was asked for nothing") }
+        if met && (!for_picture || met_before || !own.seen.has_window) { return }
+        met_before = met
+        if !met && for_picture && own.seen.map_closed() is .Some(why) {
+            fail agent.Failure.usage("map.notOpen", why).with_hint("`app show analytics` leaves the map; `app state --fields map` says what it is.")
+        }
+        if !met && is_past(end) { fail agent.Failure.timeout("The condition wasn't met within ${agent.registry.shown(timeout)} seconds.").with_details(game.json.object([("waiting", waiting_json(own.seen.awaited))])) }
+        own.turn(asker, Turn { seconds: FRAME_SECONDS, look: Look { since } })?
+        own.breathe()?
+    }
+}
+
+// `app open`.
+
+fn unknown_branch(branch: i64) -> agent.Failure { agent.Failure.usage("branch.unknown", "The recording holds no history $branch.").with_hint("`recording branches` lists them.") }
+/// Which play goes on from which where nobody says so with the command: as the recording is open now, else as the user has chosen before.
+struct Ancestry { asked: std.BTreeMap<str, str>, held: Option<std.BTreeMap<str, str>>, notes: settings.campaigns.CampaignNotes }
+/// The history that a recording is opened with, nothing for its main one, or why it can't be. Reads the recording's directories: beside the frames.
+fn history_to_open(path: str, ancestry: Ancestry, branch: Option<i64>, hour: Option<i32>, stop: record.write.Stop) -> Option<u64> needs { Outside } fails { agent.Failure } {
+    let own = campaign.open.Campaign.start(campaign.open.Opening { path: path.clone(), joins: std.BTreeMap.new<str, str>() }, stop) catch { why => fail app.data.open_failure(path, why) }
+    let found = try history_in(mut own, path, ancestry, branch, hour)
+    own.close()
+    found?
+}
+priv fn history_in(mut own: campaign.open.Campaign, path: str, ancestry: Ancestry, branch: Option<i64>, hour: Option<i32>) -> Option<u64> fails { agent.Failure } {
+    let joins = if !ancestry.asked.is_empty() { ancestry.asked.clone() } else if ancestry.held is .Some(held) { held.clone() } else { saved_joins(own, ancestry.notes) }
+    if !joins.is_empty() { own.choose_joins(joins) catch { why => fail not_joined(path, why) } }
+    let place = if branch is .Some(asked) {
+        if asked < 0 { fail unknown_branch(asked) }
+        own.line_of(record.hour.BranchId { number: asked.to_u64() })
+    } else if hour.is_some() { own.main_line() } else { return .None }
+    let .Some(at) = place else {
+        if branch is .Some(asked) { fail unknown_branch(asked) }
+        return .None
+    }
+    let line: view record.hour.Line = own.lines[at.index]
+    let stretches = line.stretches.view_of()
+    if hour is .Some(asked) && !stretches.is_empty() {
+        let extent = game.time.Extent { first: stretches[0].first, last: stretches[stretches.len() - 1].last }
+        if asked < extent.first || asked > extent.last { fail app.data.outside(asked, line.branch.id, extent) }
+    }
+    .Some(line.branch.id)
+}
+priv fn not_joined(path: str, why: campaign.open.NotStarted) -> agent.Failure {
+    let failure = app.data.open_failure(path, why)
+    if failure.code == "join.invalid" { failure.with_hint("`recording branches` lists the history numbers.") } else { failure }
+}
+priv fn saved_joins(own: campaign.open.Campaign, notes: settings.campaigns.CampaignNotes) -> std.BTreeMap<str, str> {
+    let about = own.about(campaign.open.ToldByContent {})
+    let .Some(saved) = notes.of(about.id) else { return std.BTreeMap.new<str, str>() }
+    let (joins, _) = saved.joins_for(about)
+    joins
+}
+/// The same on a task of its own, while the app goes on.
+fn Operator.checked_to_open(mut own: Operator, asker: Asker, path: str, joins: std.BTreeMap<str, str>, branch: Option<i64>, hour: Option<i32>) -> Option<u64> needs { Outside, Frames } fails { agent.Failure } {
+    let now = own.app()?
+    let held: Option<std.BTreeMap<str, str>> = .None
+    if now.campaigns().holding(settings.paths.Path.of(path)) is .Some(role) && now.campaigns().slot(role) is .Some(slot) && slot.joins() is .Some(chosen) { held = .Some(chosen.to_owned()) }
+    let ancestry = Ancestry { asked: joins.clone(), held, notes: now.notes().value().to_owned() }
+    let stop = record.write.Stop.new()
+    let back = std.sync.Channel.unbounded<Result<Option<u64>, agent.Failure>>()
+    own.is_undrawn = true
+    let found = scope {
+        let work = fork {
+            let looked = try history_to_open(path, ancestry, branch, hour, stop)
+            let _ = back.send(looked)
+        }
+        let found = try own.while_checking(asker, back)
+        if found.is_err() { stop.ask() }
+        std.tasks.Task.join_ok(move work)
+        found
+    }
+    own.is_undrawn = false
+    back.release()
+    found?
+}
+priv fn Operator.while_checking(mut own: Operator, asker: Asker, back: std.sync.Channel<Result<Option<u64>, agent.Failure>>) -> Option<u64> needs { Outside, Frames } fails { agent.Failure } {
+    loop {
+        if move back.try_recv() is .Ok(looked) { return looked? }
+        own.turn(asker, Turn {})?
+        own.breathe()?
+    }
+}
+/// Waits until a recording is open and shown.
+fn Operator.wait_open(mut own: Operator, asker: Asker, path: str, end: u64) needs { Outside, Frames } fails { agent.Failure } {
+    let interrupted = agent.Failure.failed("recording.unreadable", "Opening $path was interrupted.")
+    let wanted = settings.paths.Path.of(path)
+    loop {
+        let now = own.app()?
+        let .Some(role) = now.campaigns().holding(wanted) else { fail interrupted }
+        let .Some(slot) = now.campaigns().slot(role) else { fail interrupted }
+        match slot.kind() {
+            "opening" => {}
+            "failed" => {
+                if slot.state() is .Failed { why, .. } { fail app.data.not_opened(path, why) }
+                fail interrupted
+            }
+            "empty" => fail interrupted
+            _ => {
+                if now.campaigns().shown_role() == .Some(role) && now.sample().is_some() { return }
+                fail interrupted
+            }
+        }
+        if is_past(end) { fail agent.Failure.timeout("$path didn't open within the timeout.") }
+        own.turn(asker, Turn { seconds: FRAME_SECONDS })?
+        own.breathe()?
+    }
+}
+priv fn Operator.open(mut own: Operator, request: agent.request.Request, asker: Asker) -> Vec<(str, std.json.Value)> needs { Outside, Frames } fails { agent.Failure } {
+    let path = app.data.recording_path(request.text("recording") ?? "")?
+    let hour = hour_of(request, "hour")?
+    let camera: Option<settings.map.Place> = if request.text("camera") is .Some(text) { .Some(place_of(text, "--camera")?) } else { .None }
+    let joins = app.data.joins(request.list("join"))?
+    let end = until(std.num.max(request.number("timeout") ?? OPEN_SECONDS, 1.0))
+    let asked = request.whole("branch")
+    let branch = own.checked_to_open(asker, path, joins, asked, hour)?
+    own.acts.push(.GuardOpen { path: path.clone() })
+    own.turn(asker, Turn { events: [.Launch(settings.app.Launch { recording: settings.paths.Path.of(path), joins, branch, hour, camera })] })?
+    own.is_undrawn = true
+    let opened = try own.wait_open(asker, path, end)
+    own.is_undrawn = false
+    opened?
+    let now = own.app()?
+    let .Some(shown) = now.campaigns().shown() else { fail agent.Failure.internal("The opened campaign has no history.") }
+    let (id, extent) = (shown.branch.id, shown.branch.extent)
+    if asked is .Some(wanted) && (wanted < 0 || wanted.to_u64() != id) { fail unknown_branch(wanted) }
+    if hour is .Some(wanted) && (wanted < extent.first || wanted > extent.last) { fail app.data.outside(wanted, id, extent) }
+    let (name, file): (str, str) = (now.notes().value().name_of(shown.recording).to_owned(), shown.recording.path.text.clone())
+    let recording = game.json.object([
+        ("branch", game.json.of_u64(id)), ("first", app.data.time(extent.first)), ("last", app.data.time(extent.last)), ("name", game.json.of_text(name)), ("path", game.json.of_text(file)),
+    ])
+    [("playhead", if now.sample() is .Some(sample) { app.data.time(sample.hour()) } else { .Null }), ("recording", recording)]
+}
+
+// `app playback`.
+
+priv fn no_recording(why: str) -> agent.Failure { agent.Failure.usage("app.noRecording", why) }
+/// `true` with it when nothing was asked for and this is the whole answer.
+priv fn Operator.play_on(mut own: Operator, request: agent.request.Request, asker: Asker) -> (bool, Vec<(str, std.json.Value)>) needs { Outside, Frames } fails { agent.Failure } {
+    let now = own.app()?
+    let row = agent.registry.COMMANDS[request.command.at]
+    if now.campaigns().shown().is_none() && row.actions.any({ action => request.get(agent.registry.camel(action)).is_some() }) { fail no_recording("No recording is open.").with_hint("`app open FILE` first.") }
+    let events: Vec<settings.app.AppEvent> = []
+    let (seek, steps) = (hour_of(request, "seek")?, request.whole("step") ?? 0)
+    if seek.is_some() || steps != 0 {
+        let (extent, sample) = (now.playback().extent(), now.playback().sample())
+        let .Some(hours) = extent else { fail no_recording("No history is open.") }
+        let .Some(at) = sample else { fail no_recording("No history is open.") }
+        let hour = seek ?? at.hour()
+        if hour < hours.first || hour > hours.last {
+            fail agent.Failure.usage("hour.outside", "Hour $hour is outside the history, which holds ${hours.first} to ${hours.last}.").with_details(game.json.object([("first", app.data.time(hours.first)), ("last", app.data.time(hours.last))]))
+        }
+        events.push(.Playback(.Seek(std.num.clamp(hour.to_i64().saturating_add(steps), hours.first.to_i64(), hours.last.to_i64()).to_i32())))
+    }
+    if request.whole("speed") is .Some(level) { events.push(.Speeds(.Level(if level < 0 || level > 255 { 255 } else { level.to_u8() }))) }
+    if request.number("hoursPerSecond") is .Some(rate) {
+        let speed = settings.play.Speed.custom(rate) catch { undone => fail agent.Failure.usage("args.invalid", why_undone(undone)) }
+        events.push(.Playback(.Speed(speed)))
+    }
+    if request.flag("play") { events.push(.Playback(.Play)) }
+    if request.flag("pause") { events.push(.Playback(.Pause)) }
+    let is_read = events.is_empty()
+    if !is_read { own.turn(asker, Turn { events: move events })? }
+    let state = own.state([])?
+    let recording = game.json.copy_at(state, "recording")
+    let span: std.json.Value = if recording.is_object() { game.json.object([("first", game.json.copy_at(recording, "first")), ("last", game.json.copy_at(recording, "last"))]) } else { .Null }
+    let out: Vec<(str, std.json.Value)> = [("branch", game.json.copy_at(recording, "branch")), ("span", span)]
+    for key in ["playhead", "playing", "speed"] { out.push((key.clone(), game.json.copy_at(state, key))) }
+    if is_read {
+        out.push(("settled", game.json.of_bool(true)))
+        out.push(("pictured", game.json.of_bool(own.seen.is_pictured())))
+    }
+    (is_read, out)
+}
+
+// `app show`.
+
+priv fn section_named(name: str) -> settings.app.Section fails { agent.Failure } {
+    match std.text.ascii_lower_str(name) {
+        "" | "folders" => .Folders
+        "appearance" => .Appearance
+        "map" => .Map(.Graphics)
+        "widgets" => .Widgets
+        "key-bindings" | "keybindings" => .KeyBindings
+        "about" => .About
+        _ => fail agent.Failure.usage("section.unknown", "Settings has no section ${game.text.quoted(name)}.")
+    }
+}
+priv fn place_events(now: settings.app.App, place: str) -> Vec<settings.app.AppEvent> fails { agent.Failure } {
+    if place == "map" { return [.Go(.Map)] }
+    if place == "analytics" { return [.Go(.Analytics)] }
+    if place == "simulator" { return [.Go(.Simulator)] }
+    if place.starts_with("page:") { return [.Go(.Analytics), .Pages(.Show(page_named(now, "${place["page:".len()..]}")?))] }
+    if place == "settings" { return [.Go(.Settings(.Folders))] }
+    if place.starts_with("settings:") { return [.Go(.Settings(section_named("${place["settings:".len()..]}")?))] }
+    fail agent.Failure.usage("args.invalid", "`app show` takes map, analytics, page:PAGE or settings[:SECTION], not ${game.text.quoted(place)}.")
+}
+priv fn Operator.show(mut own: Operator, request: agent.request.Request, asker: Asker) -> std.json.Value needs { Outside, Frames } fails { agent.Failure } {
+    let now = own.app()?
+    let events = place_events(now, request.text("place") ?? "")?
+    own.turn(asker, Turn { events: move events })?
+    let out = own.observed(request, asker, [])?
+    let state = own.state(["location", "page"])?
+    for key in ["location", "page"] { out.push((key.clone(), game.json.copy_at(state, key))) }
+    game.json.object(move out)
+}
+
+// `app map`.
+
+priv fn numbers(text: str) -> Option<Vec<f32>> {
+    let out: Vec<f32> = []
+    for part in text.split(",") {
+        let number: Option<f32> = try std.num.parse_f32(game.text.trim(part))
+        let .Some(own) = number else { return .None }
+        out.push(own)
+    }
+    .Some(out)
+}
+/// `X,Y`, as `what` takes it.
+fn pair_of(text: str, what: str) -> [f32; 2] fails { agent.Failure } {
+    if numbers(text) is .Some(own) && own.len() == 2 && own[0].is_finite() && own[1].is_finite() { return [own[0], own[1]] }
+    fail agent.Failure.usage("args.invalid", "$what takes X,Y numbers, not ${game.text.quoted(text)}.")
+}
+/// `X,Z,HEIGHT`.
+fn place_of(text: str, what: str) -> settings.map.Place fails { agent.Failure } {
+    let .Some(own) = numbers(text) else { fail agent.Failure.usage("args.invalid", "$what takes X,Z,HEIGHT, not ${game.text.quoted(text)}.") }
+    if own.len() == 3 && own.all({ number => number.is_finite() }) && own[2] > 0.0f32 { return settings.map.Place { x: own[0], z: own[1], height: own[2] } }
+    fail agent.Failure.usage("args.invalid", "$what takes X,Z,HEIGHT with a height above zero, not ${game.text.quoted(text)}.")
+}
+fn camera_json(place: Option<settings.map.Place>) -> std.json.Value {
+    let .Some(own) = place else { return .Null }
+    game.json.object([("height", game.json.of_f32(own.height)), ("x", game.json.of_f32(own.x)), ("z", game.json.of_f32(own.z))])
+}
+/// `province:4`, `territory:GER`, `front`, `unit:army:7`.
+fn ground_of(text: str) -> Ground fails { agent.Failure } {
+    let unsupported = agent.Failure.usage("map.frameUnsupported", "$text can't be framed: give province:ID, territory[:TAG], front[:TAG], unit:ID or unit:army:ID.")
+    if text.starts_with("province:") {
+        let id: Option<u32> = try std.num.parse_u32("${text["province:".len()..]}")
+        return .Province(id ?? fail unsupported)
+    }
+    if text == "territory" { return .Territory { tag: .None } }
+    if text == "front" { return .Front { tag: .None } }
+    if text.starts_with("territory:") { return .Territory { tag: .Some(game.text.upper("${text["territory:".len()..]}")) } }
+    if text.starts_with("front:") { return .Front { tag: .Some(game.text.upper("${text["front:".len()..]}")) } }
+    if !text.starts_with("unit:") { fail unsupported }
+    let is_army = text.starts_with("unit:army:")
+    let id: Option<u64> = try std.num.parse_u64(if is_army { "${text["unit:army:".len()..]}" } else { "${text["unit:".len()..]}" })
+    .Unit { id: id ?? fail unsupported, is_army }
+}
+/// Refuses what can be refused before the map is asked where the ground lies.
+priv fn check_ground(now: settings.app.App, seen: Seen, ground: Ground) fails { agent.Failure } {
+    if ground is .Province(id) {
+        if !seen.map.is_open { fail agent.Failure.usage("map.notOpen", "The map isn't open, so province $id can't be framed.") }
+        return
+    }
+    if !seen.map.is_open { fail agent.Failure.usage("map.notOpen", seen.map_closed() ?? "The map is still loading.").with_hint("`app wait --pictured` waits for it.") }
+    let names_country = match ground {
+        .Territory { tag } => tag.is_some()
+        .Front { tag } => tag.is_some()
+        _ => true
+    }
+    let (country, slot) = now.map_observer()
+    if !names_country && country.is_none() && slot.is_none() { fail agent.Failure.usage("map.frameMissing", "No country is chosen; name one, as in territory:GER.") }
+}
+priv fn check_mode(now: settings.app.App, token: str) fails { agent.Failure } {
+    let modes = now.map().feedback().modes.view_of()
+    let .Some(at) = modes.find_index({ mode => mode.token == token }) else {
+        let known: Vec<str> = [mode.token.clone() for mode in modes]
+        let failure = agent.Failure.usage("map.modeUnknown", "The map lists no mode $token.").with_details(game.json.object([("modes", game.json.of_texts(known))]))
+        fail if modes.is_empty() { failure.with_hint("The map lists its modes once it has loaded; `app wait --pictured` first.") } else { failure }
+    }
+    if modes[at].unavailable is .Some(why) { fail agent.Failure.usage("map.modeUnavailable", "The map can't show ${modes[at].label}: ${map.report.plain(why)}") }
+}
+/// The app resolves the acts of a turn before its events. A refused frame skips that turn's mode event.
+fn Operator.change_map(mut own: Operator, request: agent.request.Request, asker: Asker, mode: Option<str>, ground: Option<Ground>) needs { Outside, Frames } fails { agent.Failure } {
+    check_wanted(asker)?
+    if ground is .Some(wanted) { own.acts.push(.Frame(wanted.clone())) }
+    let turn = Turn {}
+    if mode is .Some(token) { turn.events.push(.Map(.Page, .Mode(token.clone()))) }
+    own.take_turn(move turn)?
+    check_wanted(asker)?
+    if own.seen.framed is .Some(framed) && framed.is_without_front { own.warnings.push(agent.Warning { code: "map.noFront", message: "That country has no front at this hour, so its territory is framed instead." }) }
+    let .Some(token) = mode else { return }
+    if request.flag("noSettle") { return }
+    own.hold_clock(true)
+    let done = try own.wait_mode(asker, token, request.number("timeout") ?? 10.0)
+    own.hold_clock(false)
+    done?
+}
+priv fn Operator.wait_mode(mut own: Operator, asker: Asker, token: str, timeout: f64) needs { Outside, Frames } fails { agent.Failure } {
+    let end = until(timeout)
+    loop {
+        let (shown, is_ready) = (own.seen.map.mode.clone(), own.seen.map.is_report_ready)
+        if is_ready && shown is .Some(mode) && mode == token { return }
+        if is_past(end) {
+            fail agent.Failure.timeout("The map didn't finish showing $token within ${agent.registry.shown(timeout)} seconds.").with_details(game.json.object([("ready", game.json.of_bool(is_ready)), ("shown", if shown is .Some(mode) { game.json.of_text(mode) } else { .Null })]))
+        }
+        own.turn(asker, Turn { seconds: FRAME_SECONDS })?
+        own.breathe()?
+    }
+}
+/// The map's report, once everything on it is loaded where the mode has just been changed, or when the time is up. A map that is whole reads some columns only for the report, and is waited for
+/// as well; one that is still loading answers as it stands, as in the Rust app.
+priv fn Operator.map_report(mut own: Operator, request: agent.request.Request, asker: Asker, waits_for_all: bool) -> std.json.Value needs { Outside, Frames } fails { agent.Failure } {
+    own.hold_clock(true)
+    let report = try own.report_until(asker, waits_for_all, until(request.number("timeout") ?? 10.0))
+    own.hold_clock(false)
+    report?
+}
+priv fn Operator.report_until(mut own: Operator, asker: Asker, waits_for_all: bool, end: u64) -> std.json.Value needs { Outside, Frames } fails { agent.Failure } {
+    let waits = waits_for_all
+    loop {
+        own.look(Look { is_map_wanted: true })?
+        let (is_ready, is_short) = (own.seen.map.is_report_ready, own.seen.map.is_report_short)
+        waits = waits || (is_ready && is_short)
+        let report: std.json.Value = if own.seen.map.report is .Some(told) { told.clone() } else { .Null }
+        // A refused hour keeps the preceding picture. It cannot take the new report options.
+        if game.json.text_at(report, "refused").is_some() { return report }
+        let has_all = if waits_for_all { game.json.bool_at(report, "loaded") == .Some(true) } else { is_ready }
+        if !waits || (has_all && !is_short) || is_past(end) { return report }
+        own.turn(asker, Turn { seconds: FRAME_SECONDS })?
+        own.breathe()?
+    }
+}
+priv fn Operator.map_command(mut own: Operator, request: agent.request.Request, asker: Asker) -> std.json.Value needs { Outside, Frames } fails { agent.Failure } {
+    let (mode, frame) = (request.text("mode"), request.text("frame"))
+    let place: Option<settings.map.Place> = if request.text("move") is .Some(text) { .Some(place_of(text, "--move")?) } else { .None }
+    let ground: Option<Ground> = if frame is .Some(text) { .Some(ground_of(text)?) } else { .None }
+    let is_moving = place.is_some() || ground.is_some()
+    let changes = is_moving || mode.is_some()
+    let now = own.app()?
+    if changes && !(own.seen.location is .Map) { fail agent.Failure.usage("map.notOpen", "The map isn't showing.").with_hint("`app show map` first.") }
+    if changes && !own.seen.map.is_open && !own.seen.map.is_loading { fail agent.Failure.usage("map.notOpen", "No recording's map is open.").with_hint("`app open FILE` first.") }
+    if ground is .Some(wanted) { check_ground(now, own.seen, wanted)? }
+    let out: Vec<(str, std.json.Value)> = []
+    if mode is .Some(token) {
+        check_mode(now, token)?
+        out.push(("mode", game.json.of_text(token)))
+    }
+    if mode.is_some() || ground.is_some() { own.change_map(request, asker, mode, ground)? }
+    if place is .Some(wanted) { own.acts.push(.PlaceMap(wanted)) }
+    if frame is .Some(text) { out.push(("framed", game.json.of_text(text))) }
+    let settled = if changes { own.settle(request, asker)? } else { Settled { is_settled: true, is_pictured: own.seen.is_pictured(), waiting: own.seen.awaited.clone() } }
+    out.push(("open", game.json.of_bool(own.seen.map.is_open)))
+    out.push(("camera", camera_json(if place.is_some() { place } else { own.seen.map.camera })))
+    if request.flag("report") { out.push(("report", own.map_report(request, asker, mode.is_some() && !request.flag("noSettle"))?)) }
+    game.json.object(own.with_observations(request, asker, move out, settled)?)
+}
+
+/// `1920x1080`, as whole commands take it.
+fn size_asked(text: str) -> [u32; 2] fails { agent.Failure } {
+    let largest = agent.registry.LARGEST_FRAME
+    agent.request.size_of(text, largest) ?? fail agent.Failure.usage("args.invalid", "A size is WxH in whole pixels up to ${largest[0]}x${largest[1]}, not ${game.text.quoted(text)}.")
+}
+/// `app resize`.
+priv fn Operator.resize(mut own: Operator, request: agent.request.Request, asker: Asker) -> std.json.Value needs { Outside, Frames } fails { agent.Failure } {
+    if own.place.kind == .Window { fail agent.Failure.refused("window.resizeRefused", "The user owns the window's size.") }
+    let size = size_asked(request.text("size") ?? "")?
+    let scale: Option<f32> = if request.number("scale") is .Some(number) { .Some(number.to_f32()) } else { .None }
+    check_wanted(asker)?
+    Frames.resize(agent.sessions.Size { width: size[0], height: size[1] }, scale)?
+    own.turn(asker, Turn {})?
+    game.json.object([("scale", game.json.of_f32(own.seen.scale)), ("size", pixels_json(own.seen.size.width, own.seen.size.height))])
+}

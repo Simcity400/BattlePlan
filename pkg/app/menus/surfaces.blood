@@ -1,0 +1,713 @@
+/// Everything that lies over a window for a while, and pages that are made of controls: menus, pickers, dialogs, notices, tips and the cards
+/// that say what is under the pointer. `Surfaces` keeps all of them, one for each window; a `Menu` is what a surface is built with.
+///
+/// A turn goes:
+///
+///     surfaces.put_layers(.Page, mut layers); ..the bars..; surfaces.put_layers(.Over, mut layers)     // as they were drawn last
+///     router.turn(layers, events, now, mut told)
+///     surfaces.hear(told, layers, mut router, now)                      // what closes, scrolls, is typed and chosen
+///     surfaces.overhear(events, router)                                 // pasted without a field, and keys of a new shortcut
+///     for one in surfaces.heard(RENAME) { .. }                          // each owner takes what was meant for his
+///     surfaces.begin(look, window, now, dt)
+///     surfaces.dialog(RENAME, Dialog { .. }, stamp, { mut m => .. })    // each owner says what of his is there
+///     surfaces.finish(layers, mut router, mut told)                     // what nobody said any more fades out
+///     surfaces.build(look, router, { room, mut out => .. })
+///     let refused = surfaces.send(mut store, card, mut ring, mut frame, text)?
+///     surfaces.steps(.Page, mut steps); ..the bars..; surfaces.steps(.Over, mut steps)
+///     surfaces.say(mut spoken, router)
+///
+/// A surface is there as long as somebody says so in every turn. Its build runs, and it is laid out, only for another stamp, another window or
+/// look, or when something that it keeps itself is another: what is typed in it, what is unfolded, which rows of a long list are in sight. So an
+/// open menu that rests costs a comparison. The times are what a call may cost on 4 cores; nobody has measured one.
+namespace app.menus
+
+struct Queued { surface: draw.marks.Key, what: Heard, turn: u64 }
+/// A menu that somebody opened before its content was said.
+@derive(Copy)
+struct Wanted { key: draw.marks.Key, opener: Option<draw.marks.Key>, within: Option<draw.marks.Key> }
+
+/// What lies over one window. `popups`: which of them are open, for the buttons that opened them.
+pub struct Surfaces {
+    pub popups: ui.popup.Popups
+    /// From the lowest to the highest, those that fade out below the others of their height.
+    priv all: Vec<Held>
+    /// Of a page, of a dialog and of a menu; `look` and `scale` say which design they belong to.
+    priv kits: Vec<Kit>
+    priv look: u64
+    priv scale: f32
+    priv window: draw.marks.Rect
+    priv now: f64
+    priv dt: f32
+    priv turn: u64
+    priv ranks: u64
+    priv lane: f32
+    priv queue: Vec<Queued>
+    priv wanted: Option<Wanted>
+    /// The surface that the next one is opened from.
+    priv holder: Option<draw.marks.Key>
+    /// What somebody closed in this turn, until `finish` does it.
+    priv asked: Vec<(draw.marks.Key, ui.popup.Reason)>
+    priv gone: Vec<draw.card.SheetId>
+    priv tips: ui.popup.Tips
+    /// Where the pointer was in the turn before.
+    priv was_at: Option<draw.marks.Point>
+    /// What has the keyboard, what is to have it at the end of the turn, and the key that went down last.
+    priv focused: Option<draw.marks.Key>
+    priv wants: Option<draw.marks.Key>
+    priv last_key: Option<window.input.Key>
+    priv is_led_by_keys: bool
+    /// Whether the Windows key is down.
+    priv is_logo: bool
+    /// Where a grip was taken.
+    priv grip_from: draw.marks.Point
+    priv copied: Option<str>
+    priv calendars: Vec<CalendarHeld>
+    priv cards: Vec<CardHeld>
+    priv is_moving: bool
+}
+pub fn Surfaces.new() -> Surfaces {
+    Surfaces {
+        popups: ui.popup.Popups.new(), all: [], kits: [], look: 0, scale: 0.0, window: draw.marks.Rect {}, now: 0.0, dt: 0.0, turn: 0, ranks: 0, lane: 0.0, queue: [], wanted: .None, holder: .None, asked: [], gone: [],
+        tips: ui.popup.Tips.new(), was_at: .None, focused: .None, wants: .None, last_key: .None, is_led_by_keys: true, is_logo: false, grip_from: draw.marks.Point {}, copied: .None, calendars: [], cards: [], is_moving: false,
+    }
+}
+
+// A turn.
+
+/// `Page`: pages made of controls, which lie under the bars. `Over`: everything else, over them.
+@derive(Copy, Eq)
+pub enum Plane { Page, Over }
+fn Held.plane(h: Held) -> Plane { if h.sort is .Page || h.is_low { .Page } else { .Over } }
+/// Adds a layer for each surface of the plane, from the lowest to the highest, with what covers the window below a dialog. A copy of the places
+/// that were listed when the surface was laid out or scrolled: 1 us for a menu of 20 rows, nothing when none is there.
+pub fn Surfaces.put_layers(s: Surfaces, plane: Plane, mut layers: Vec<ui.route.Layer>) {
+    for h in s.all {
+        // Tips, cards and overlays let the pointer through, and so does what fades out.
+        if h.plane() != plane || !h.is_said { continue }
+        if h.sort is .Shield {
+            layers.push(ui.route.Layer { key: h.key, cover: .Some(h.window), places: [ui.route.Place { key: h.key, rect: h.window, sense: ui.route.Sense { clicks: true } }] })
+            continue
+        }
+        if h.sort is .Tip | .Card | .Overlay || h.body.form.len() == 0 { continue }
+        if h.sort.is_popup() && !s.popups.is_open(h.key) { continue }
+        if h.sort is .Dialog { layers.push(ui.route.Layer { key: ui.popup.ground(h.key), cover: .Some(h.window), is_modal: true, is_popup: true }) }
+        layers.push(h.layer.clone())
+    }
+}
+/// Whether a surface above the page covers `at`, in points of the window.
+pub fn Surfaces.covers(s: Surfaces, at: draw.marks.Point) -> bool {
+    for h in s.all {
+        if h.plane() != .Over || !h.is_said || h.is_resting { continue }
+        if h.sort is .Shield { if h.window.contains(at) { return true } else { continue } }
+        if h.sort is .Tip | .Card | .Overlay || h.body.form.len() == 0 { continue }
+        if h.sort.is_popup() && !s.popups.is_open(h.key) { continue }
+        if h.sort is .Dialog && h.window.contains(at) { return true }
+        if h.rect().contains(at) { return true }
+    }
+    false
+}
+/// What was done in a surface in this turn, in its order. Once: the second question finds nothing. Takes no memory while there is nothing.
+pub fn Surfaces.heard(mut s: Surfaces, surface: draw.marks.Key) -> Vec<Heard> {
+    let out: Vec<Heard> = []
+    if !(s.queue.any { one => one.surface == surface }) { return out }
+    let queue = std.mem.replace(mut s.queue, [])
+    for one in move queue { if one.surface == surface { out.push(one.what) } else { s.queue.push(one) } }
+    out
+}
+fn Surfaces.push(mut s: Surfaces, surface: draw.marks.Key, move what: Heard) {
+    let turn = s.turn
+    s.queue.push(Queued { surface, what, turn })
+}
+/// What was copied or cut in a field in this turn, for the clipboard. Once.
+pub fn Surfaces.copied(mut s: Surfaces) -> Option<str> { std.mem.replace(mut s.copied, .None) }
+/// What a wheel or a touchpad did, as `Form.wheel` and `PageScrolls.wheel` want it: what glides, and what is followed at once. `line` is how far a notch goes, `page` how far a
+/// page. With Shift it goes sideways; with Ctrl it is meant for something else, and both are nothing.
+///
+///     if one is .Wheel { by, unit, mods, .. } { let (smooth, direct) = wheel_split(by, unit, mods, c.menu_row_min_height, area.height()) }
+pub fn wheel_split(by: draw.marks.Point, unit: window.input.WheelUnit, mods: window.input.Mods, line: f32, page: f32) -> (draw.marks.Point, draw.marks.Point) {
+    // Nothing that we get counts in pages, which egui knows as well.
+    let _ = page
+    let none = draw.marks.Point {}
+    if mods.ctrl { return (none, none) }
+    let way = if mods.shift { draw.marks.Point { x: by.x + by.y, y: 0.0 } } else { by }
+    match unit { .Points => (none, way), .Lines => (draw.marks.Point { x: way.x * line, y: way.y * line }, none) }
+}
+/// How many steps a screen reader wants a slider to go: 1, -1, or 0 for any other request. `Bars.adjust` and `Surfaces.adjust` take it.
+pub fn steps_of(action: window.access.Action) -> i32 { match action { .Increment => 1, .Decrement => -1, _ => 0 } }
+
+priv const PAGE_KIT: u64 = 0
+priv const DIALOG_KIT: u64 = 1
+priv const MENU_KIT: u64 = 2
+priv fn kit_of(look: app.bars.Look, is_floating: bool, density: draw.controls.Density) -> Kit {
+    let c = if is_floating { draw.controls.floating_chrome(look.styles.chrome) } else { look.styles.chrome.clone() }
+    let menu = draw.controls.menu_size(c, density)
+    Kit { c, frame: look.styles.frame.clone(), tokens: look.tokens.to_owned(), density, menu, is_reduced: look.is_reduced }
+}
+/// The sizes that menus are built with, for an owner who has to say how wide his is before it is built. Nothing before the first `begin`.
+pub fn Surfaces.menu_kit(s: Surfaces) -> Option<view Kit> from { s } { if s.kits.is_empty() { .None } else { .Some(s.kits[MENU_KIT]) } }
+/// A box in pixels of the window, as the widgets of a page have theirs, in points.
+pub fn Surfaces.in_points(s: Surfaces, rect: draw.marks.Rect) -> draw.marks.Rect {
+    let scale = if s.scale > 0.0 { s.scale } else { 1.0f32 }
+    draw.marks.Rect { x0: rect.x0 / scale, y0: rect.y0 / scale, x1: rect.x1 / scale, y1: rect.y1 / scale }
+}
+/// Counts the calls of `hear`: who notes it sees whether a turn went by without him.
+fn Surfaces.turns(s: Surfaces) -> u64 { s.turn }
+/// Whether the keyboard was used last, and not the pointer.
+fn Surfaces.leads_by_keys(s: Surfaces) -> bool { s.is_led_by_keys }
+/// Whether `Heard.Asked` of this turn came from Shift+F10.
+fn Surfaces.asked_by_keys(s: Surfaces) -> bool { if s.last_key is .Some(key) { key is .F10 } else { false } }
+/// From here to `finish` the owners say what is there. `window`: all of it, in points. Works the sizes of controls out once for each look.
+pub fn Surfaces.begin(mut s: Surfaces, look: app.bars.Look, window: draw.marks.Rect, now: f64, dt: f32) {
+    s.now = now
+    s.dt = dt
+    s.ranks = 0
+    s.lane = 0.0
+    s.window = window
+    if s.kits.is_empty() || s.look != look.cx.look || s.scale != look.scale || s.kits[0].is_reduced != look.is_reduced {
+        s.look = look.cx.look
+        s.scale = look.scale
+        s.kits = [kit_of(look, false, .Regular), kit_of(look, true, .Regular), kit_of(look, true, .Menu)]
+    }
+    for h in mut s.all { if !h.is_inner { h.is_said = false; h.is_resting = false } }
+    s.cards.retain { own => own.is_shown }
+    for own in mut s.cards {
+        own.is_shown = false
+        own.is_gliding = false
+    }
+}
+
+// Showing.
+
+fn Surfaces.find(s: Surfaces, key: draw.marks.Key) -> Option<u64> { s.all.find_index { own => own.key == key } }
+/// The surface of this key, said in this turn; a new one if there was none.
+fn Surfaces.hold(mut s: Surfaces, key: draw.marks.Key, how: How) -> u64 {
+    let now = s.now
+    let i = s.find(key) ?? {
+        let own = Held.new(key, how, now)
+        own.within = std.mem.replace(mut s.holder, .None)
+        s.all.push(own)
+        s.all.len() - 1
+    }
+    let rank = s.ranks
+    let window = s.window
+    s.ranks += 1
+    s.all[i].is_said = true
+    s.all[i].rank = rank
+    s.all[i].window = window
+    s.all[i].sort = how.sort
+    s.all[i].kit = how.kit
+    s.all[i].radius = how.radius
+    s.all[i].glass = how.glass
+    s.all[i].elevation = how.elevation
+    if s.all[i].label != how.label { s.all[i].label = how.label.clone() }
+    i
+}
+/// Says a surface and builds it if something of it is another. Answers its place in `all`; whoever calls it says where it goes.
+fn Surfaces.show(mut s: Surfaces, key: draw.marks.Key, how: How, stamp: draw.marks.Stamp, build: (mut Menu) -> ()) -> u64 needs { draw.text.Measure } {
+    let i = s.hold(key, how)
+    let (edge, least_room) = (s.kits[how.kit].c.popover_edge * 2.0, s.kits[how.kit].c.popover_min_size)
+    let most_width = if how.width is .Some(_) { s.window.width() } else { (s.window.width() - edge).max(least_room) }
+    let most_height = how.most_height ?? (s.window.height() - edge).max(least_room)
+    let bounds = ui.form.Bounds { width: if how.width is .Some(own) { .Some(own.min(most_width)) } else { .None }, min_width: how.least, most_width, most_height }
+    s.all[i].stamp = stamp
+    let whole = draw.marks.Stamp.of((stamp.bits, s.all[i].body.revision, (s.look, s.scale), s.kits[how.kit].is_reduced))
+    if !s.all[i].body.form.needs(whole, bounds) { return i }
+    let body = std.mem.replace(mut s.all[i].body, Body.new())
+    body.begin(s.now)
+    let is_first = body.is_new
+    let m = Menu { kit: s.kits[how.kit].clone(), b: body, surface: key, is_first }
+    let padding = ui.flex.sides(how.pad_x, how.pad_y)
+    m.b.form.begin(key.child("root"), ui.flex.Style { axis: .Column, padding, overflow_x: .Clip, overflow_y: .Clip }, blank())
+    m.boxes.push(0)
+    m.scroller(key.child("scroll"), ui.flex.Style { axis: .Column, max_height: .Px((most_height - how.pad_y - how.pad_y).max(0.0)), overflow_y: .Scroll }, { mut m => build(mut m) })
+    let Menu { b, .. } = move m
+    s.all[i].body = b
+    s.all[i].body.end(whole, bounds)
+    i
+}
+/// Opens it unless it is open. `false`: it was closed in this turn, so what it shows stays as it is until it is gone.
+fn Surfaces.ensure_open(mut s: Surfaces, key: draw.marks.Key, opener: Option<draw.marks.Key>, within: Option<draw.marks.Key>, is_dialog: bool) -> bool needs { sys.maths.C64 } {
+    if s.kits.is_empty() || (s.asked.any { one => one.0 == key }) { return false }
+    let (from, holder, is_wanted) = (opener, within, false)
+    if s.wanted is .Some(own) { if own.key == key {
+        is_wanted = true
+        if from is .None { from = own.opener }
+        if holder is .None { holder = own.within }
+        s.wanted = .None
+    } }
+    if !is_wanted && s.popups.is_open(key) { return true }
+    if from is .None { from = s.focused }
+    let (motions, is_reduced) = (s.kits[0].tokens.motion, s.kits[0].is_reduced)
+    if is_dialog { s.popups.open_dialog(key, from, motions, is_reduced) } else { s.popups.open_menu(key, from, holder, motions, is_reduced) }
+    if s.find(key) is .Some(i) {
+        // One that was still fading out begins anew.
+        s.all[i].body = Body.new()
+        s.all[i].kept = .None
+        s.all[i].is_fresh = true
+        s.all[i].asks = 0
+        s.all[i].within = holder
+    } else { s.holder = holder }
+    true
+}
+
+/// Shows the list that a control of this surface opened, and says which one it is.
+fn Surfaces.show_lists(mut s: Surfaces, i: u64) needs { draw.text.Measure, sys.maths.C64 } {
+    let .Some(k) = s.open_list(i) else { return }
+    let (surface, select) = (s.all[i].key, s.all[i].body.selects[k].select.clone())
+    let key = s.all[i].body.selects[k].key
+    let list = list_key(key)
+    let anchor = s.all[i].place(key, false) ?? draw.marks.Rect {}
+    let c = s.kits[MENU_KIT].c.clone()
+    if !s.ensure_open(list, .Some(key), .Some(surface), false) { return }
+    let stamp = draw.marks.Stamp { bits: s.all[i].body.builds }
+    let how = How { sort: .Menu, kit: MENU_KIT, label: select.label.clone(), pad_x: s.kits[MENU_KIT].menu.popover_pad, pad_y: s.kits[MENU_KIT].menu.popover_pad, least: anchor.width().max(c.widget_menu_min_width), most_height: .Some(c.picker_height), radius: .Some(c.overlay_radius) }
+    let l = s.show(list, how, stamp, { mut m => m.list_of(select, c.picker_search_margin_bottom) })
+    s.all[l].answers = .Some((surface, key))
+    s.all[l].within = .Some(surface)
+    s.hang(l, anchor, ui.popup.Anchor { rect: anchor }, .End, .None)
+}
+/// The surface of the list that a `Menu.select` opens.
+fn list_key(select: draw.marks.Key) -> draw.marks.Key { select.child("list") }
+fn Surfaces.open_list(s: Surfaces, i: u64) -> Option<u64> { s.all[i].body.selects.find_index { own => s.is_open(list_key(own.key)) } }
+/// Before a surface is built it is told which of its lists is open: the button of that one looks pressed.
+fn Surfaces.note_lists(mut s: Surfaces, key: draw.marks.Key) {
+    let .Some(i) = s.find(key) else { return }
+    let opened: Option<draw.marks.Key> = if s.open_list(i) is .Some(k) { .Some(s.all[i].body.selects[k].key) } else { .None }
+    if s.all[i].body.opened == opened { return }
+    s.all[i].body.opened = opened
+    s.all[i].body.revision += 1
+}
+/// Puts a menu to what it hangs on. `top`: its upper edge, where that stays.
+fn Surfaces.hang(mut s: Surfaces, i: u64, pressed: draw.marks.Rect, anchor: ui.popup.Anchor, align: ui.popup.Align, top: Option<f32>) {
+    let at = ui.popup.menu_at(s.kits[MENU_KIT].c, anchor, s.all[i].extent(), s.window, align)
+    s.all[i].corner = draw.marks.Point { x: at.x, y: top ?? at.y }
+    s.all[i].anchor = pressed
+}
+
+// The end of a turn.
+
+/// Closes what nobody said, gives the keyboard to what has just opened and back to what opened it, and moves on what fades, glides or slides.
+/// Without an open surface next to nothing.
+pub fn Surfaces.finish(mut s: Surfaces, layers: [ui.route.Layer], mut router: ui.route.Router, mut told: Vec<ui.route.Told>) needs { sys.maths.C, sys.maths.C64 } {
+    let from = told.len()
+    let asked = std.mem.replace(mut s.asked, [])
+    for one in asked { s.popups.close(one.0, one.1, mut router, layers, mut told) }
+    s.wanted = .None
+    s.is_moving = false
+    if s.kits.is_empty() || s.all.is_empty() {
+        s.wants = .None
+        return s.note_told(told, from)
+    }
+    for i in 0..s.all.len() {
+        let key = s.all[i].key
+        if !s.all[i].is_said && s.all[i].sort.is_popup() { s.popups.close(key, .Asked, mut router, layers, mut told) }
+    }
+    let is_moving = s.advance(router)
+    s.drop_gone()
+    s.all.sort_by { a, b => a.order().cmp(b.order()) }
+    for i in 0..s.all.len() {
+        if !s.all[i].sort.is_popup() || !s.all[i].is_said { continue }
+        let (key, rect, anchor) = (s.all[i].key, s.all[i].rect(), s.all[i].anchor)
+        s.popups.lies(key, rect, anchor)
+        let is_recording = if router.focused is .Some(own) { s.all[i].body.chords.contains(own) } else { false }
+        s.popups.hold_escape(key, s.all[i].goes_back || s.all[i].asks > 0 || is_recording)
+        if !s.all[i].is_fresh { continue }
+        s.all[i].is_fresh = false
+        // A question takes the keyboard below, and with a ring.
+        if s.all[i].body.grabs is .Some(_) { continue }
+        let with_own: Vec<ui.route.Layer> = [one.clone() for one in layers]
+        with_own.push(s.all[i].layer.clone())
+        ui.popup.first_focus(with_own, with_own.len() - 1, s.all[i].body.wants, mut router, mut told)
+    }
+    for h in mut s.all { if h.body.grabs is .Some(key) {
+        h.body.grabs = .None
+        if h.is_said { s.wants = .Some(key) }
+    } }
+    if s.wants is .Some(key) {
+        s.wants = .None
+        router.focus_named(layers, key, mut told)
+    }
+    s.is_moving = is_moving
+    s.note_told(told, from)
+}
+/// Moves everything on by one frame and lists the places anew. Answers whether something is on its way.
+fn Surfaces.advance(mut s: Surfaces, router: ui.route.Router) -> bool needs { sys.maths.C, sys.maths.C64 } {
+    let kit: view Kit = s.kits[MENU_KIT]
+    let motions = kit.tokens.motion
+    let (now, dt) = (s.now, s.dt)
+    let is_moving = s.popups.step(dt, motions, kit.is_reduced)
+    if s.cards.any({ own => own.is_gliding }) { is_moving = true }
+    let eps = draw.style.scroll_eps(s.scale)
+    for h in mut s.all {
+        if h.is_inner { continue }
+        if h.is_resting {
+            h.opacity = 0.0
+            h.left = 1.0
+            continue
+        }
+        match h.sort {
+            .Menu | .Dialog => {
+                let (opacity, left) = s.popups.fade(h.key)
+                h.opacity = opacity
+                h.left = left
+            }
+            .Note | .Toast | .Panel => {
+                let goal: f32 = if h.is_said { 1.0 } else { 0.0 }
+                if h.fade.goal() == goal { h.fade.step(dt) }
+                if h.is_said { h.fade.appear(motions.overlay_in, kit.is_reduced) } else { h.fade.aim(0.0, motions.overlay_out, kit.is_reduced) }
+                h.opacity = h.fade.value()
+                if h.is_said { h.left = 1.0 - h.opacity }
+                is_moving = is_moving || h.fade.is_moving()
+            }
+            .Page | .Overlay | .Inlay | .Shield => {
+                h.opacity = if h.is_resting { 0.0 } else if h.rises { ui.motion.appeared(draw.style.Motion { duration_ms: kit.c.empty_rise_ms, easing: motions.overlay_in.easing }, now - h.since, kit.is_reduced) } else { 1.0 }
+                h.left = 1.0 - h.opacity
+                is_moving = is_moving || h.left > 0.0 && !h.is_resting
+            }
+            .Tip | .Card => {
+                h.opacity = ui.motion.appeared(draw.style.Motion { duration_ms: kit.c.text_tooltip_fade_ms, easing: motions.overlay_in.easing }, now - h.since, kit.is_reduced)
+                h.left = 0.0
+                is_moving = is_moving || h.opacity < 1.0
+            }
+        }
+        h.rise = h.left * (match h.sort { .Menu => -kit.c.popover_in_offset, .Dialog | .Panel => kit.c.modal_in_offset, .Toast => kit.c.popover_in_offset, .Note | .Page => kit.c.empty_rise_offset, _ => 0.0f32 })
+        h.body.step(router, dt, now, kit, eps)
+        is_moving = is_moving || h.body.is_moving
+        h.list_places(kit.frame)
+    }
+    is_moving
+}
+/// Its place among the others: by its height, those that nobody says any more first.
+fn Held.order(h: Held) -> u64 { h.sort.height() * (1u64 << 40) + (if h.is_said { 1u64 << 39 } else { 0u64 }) + h.rank }
+/// The keyboard moved in the course of `finish`: fields are told.
+fn Surfaces.note_told(mut s: Surfaces, told: Vec<ui.route.Told>, from: u64) {
+    for i in from..told.len() { if told[i] is .Focused { from: was, to } { s.moved_keys(was, to) } }
+}
+/// Takes away what has faded out, and what goes at once.
+fn Surfaces.drop_gone(mut s: Surfaces) {
+    let i = s.all.len()
+    while i > 0 {
+        i -= 1
+        let h: view Held = s.all[i]
+        let stays = h.is_said || h.is_inner || h.is_resting || (match h.sort { .Menu | .Dialog | .Note | .Toast | .Panel => h.opacity > 0.0, _ => false })
+        if !stays { s.drop(i) }
+    }
+}
+fn Surfaces.drop(mut s: Surfaces, i: u64) {
+    if s.all[i].id is .Some(id) { s.gone.push(id) }
+    let _ = s.all.try_remove(i)
+}
+
+/// A place that its owner draws himself (`Mark.Own`), in points of the window. `clip`: what is seen of it.
+@derive(Copy, Eq)
+pub struct Room { pub surface: draw.marks.Key, pub key: draw.marks.Key, pub rect: draw.marks.Rect, pub clip: draw.marks.Rect, pub opacity: f32 }
+/// Builds the sheets that look different now. A hover, a caret or a slider builds the part of its control; while a surface fades in or out, and when it is
+/// scrolled, all that is in sight of it, because its letters stand on whole pixels. `own` is asked for every `Mark.Own` of a surface that is built; what he
+/// puts into parts of his own is drawn again only for another stamp of theirs:
+///
+///     surfaces.build(look, router, { room, mut out => if room.key == TIMELINE { ruler.draw_track(mut out, line, now, view, hold, room.rect, look, room.opacity) } })
+///
+/// 1 us when nothing changed, 5 us for a hover, 60 us for a menu of 20 rows that has just opened.
+pub fn Surfaces.build(mut s: Surfaces, look: app.bars.Look, router: ui.route.Router, own: (Room, mut draw.marks.Out) -> ()) needs { draw.text.Measure, draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    s.show_tips(router)
+    // Names that a picker lists and nobody knows count among what is missing on the screen.
+    for i in 0..s.all.len() { for p in 0..s.all[i].body.pickers.len() {
+        let unmet = std.mem.replace(mut s.all[i].body.pickers[p].unmet, [])
+        for one in unmet { value.missing.Met.met(one.0, one.1, .None, .None) }
+    } }
+    for h in mut s.all { h.draw(look, router, { room, mut out => own(room, mut out) }) }
+}
+/// Hands the sheets that changed to the card. One that the card refuses keeps its last picture and is named in the answer, in words for a notice.
+pub fn Surfaces.send(mut s: Surfaces, mut store: draw.card.Store, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, text: glyph.Text) -> Vec<str> needs { wgpu.Gpu, std.tasks.Tasks, sys.maths.C, sys.maths.C64 } fails { wgpu.CardFault } {
+    let refused: Vec<str> = []
+    for id in s.gone { store.remove(id) }
+    s.gone.clear()
+    let scale = s.scale
+    for h in mut s.all {
+        if h.sort is .Shield || h.is_resting { continue }
+        let rect = draw.marks.Rect { x0: h.window.x0 * scale, y0: h.window.y0 * scale, x1: h.window.x1 * scale, y1: h.window.y1 * scale }
+        let place = draw.card.Placement { rect }
+        if h.id is .None {
+            let added = try store.add(place)
+            if added is .Err(why) { refused.push(why.why.clone()) }
+            if added is .Ok(id) { h.id = .Some(id) }
+        }
+        let .Some(id) = h.id else { continue }
+        store.place(id, place)
+        store.update(card, mut ring, mut frame, id, mut h.sheet, text) catch { draw.card.Refused { why } => refused.push(why.clone()), _ => ? }
+    }
+    refused
+}
+/// Adds the sheets of a plane to the steps of the picture, from the lowest to the highest, with the lines that their glass needs.
+pub fn Surfaces.steps(s: Surfaces, plane: Plane, mut steps: Vec<draw.card.Step>) { s.steps_after(plane, .None, [], mut steps) }
+/// The same, placing `extra` right after the surface named by `after`, so anything above that surface paints over `extra`.
+pub fn Surfaces.steps_after(s: Surfaces, plane: Plane, after: Option<draw.marks.Key>, extra: [draw.card.Step], mut steps: Vec<draw.card.Step>) {
+    let scale = s.scale
+    for h in s.all {
+        if h.plane() != plane || !(h.opacity > 0.0) { continue }
+        let .Some(id) = h.id else { continue }
+        let cut = draw.Area.touched(draw.marks.Rect { x0: h.window.x0 * scale, y0: h.window.y0 * scale, x1: h.window.x1 * scale, y1: h.window.y1 * scale })
+        // Every one of them shows what lies below it, so each has a line of its own.
+        let has_glass = h.sort.has_ground()
+        if has_glass { steps.push(.Line) }
+        steps.push(.Sheet { id, cut, behind: if has_glass { .Line } else { .Ground } })
+        if after == .Some(h.key) { for step in extra { steps.push(step) } }
+    }
+}
+/// Says them, a group for each. One whose stamp is that of before is skipped. Only while a reader or a script listens.
+pub fn Surfaces.say(s: Surfaces, mut spoken: ui.spoken.Page, router: ui.route.Router) needs { draw.text.Measure } {
+    for h in s.all {
+        if !h.is_said || h.sort is .Overlay | .Shield || h.body.form.len() == 0 { continue }
+        let at = h.at()
+        let typed = draw.marks.Digest.new()
+        for own in h.body.fields {
+            typed.text(own.field.text)
+            typed.f32(own.field.shift)
+            if router.has_keys(own.key) {
+                typed.u64(own.field.caret)
+                typed.u64(own.field.anchor)
+            }
+        }
+        let stamp = draw.marks.Stamp.of(((h.body.builds, h.body.form.revision, h.body.told), (at.x, at.y), typed.finish()))
+        let root = ui.spoken.holder(if h.label.is_empty() { .GenericContainer } else { .Dialog }, h.label)
+        spoken.group(h.key, stamp, h.rect(), root) { mut group =>
+            let ids: Vec<window.access.NodeId> = []
+            for one in h.body.said {
+                let i = one.node.to_u64()
+                let rect = h.body.form.shown(i).moved(at.x, at.y)
+                let sense = ui.route.Sense.HOVER
+                if h.body.act(one.key) is .Some(own) { if !own.is_held { sense = if own.does is .Nothing { ui.route.Sense { stops: true } } else { ui.route.Sense.CLICK } } }
+                let node = one.own.clone()
+                if h.body.field_at(one.key) is .Some(f) { node.value = .Some(h.body.fields[f].field.text.clone()) }
+                let within: Option<window.access.NodeId> = if one.within is .Some(up) { .Some(ids[up.to_u64()]) } else { .None }
+                let id = group.say(ui.route.Place { key: one.key, rect, sense }, node, within)
+                ids.push(id)
+                if h.body.field_at(one.key) is .Some(f) {
+                    let own: view FieldHeld = h.body.fields[f]
+                    group.letters(id, own.field, own.placeholder, router.has_keys(own.key), rect, { at => h.body.letter_x(f, at) - own.field.shift })
+                }
+            }
+        }
+    }
+}
+/// In how many seconds they look different by themselves: at once while something fades, glides or turns, later when a notice goes.
+pub fn Surfaces.next_turn(s: Surfaces, now: f64) -> Option<f32> {
+    let _ = now
+    if s.is_moving { return .Some(0.0) }
+    let due: Option<f32> = .None
+    for h in s.all {
+        if h.body.has_spinner && h.is_said && !s.kits[0].is_reduced { return .Some(0.0) }
+        if h.rests_for is .Some(left) { due = .Some(left.to_f32().min(due ?? left.to_f32())) }
+    }
+    due
+}
+/// The card lost what it held: every sheet goes there again.
+pub fn Surfaces.lose_card(mut s: Surfaces) {
+    s.gone.clear()
+    for h in mut s.all {
+        h.id = .None
+        h.sheet.resend()
+    }
+}
+
+// What is open.
+
+/// Opens one whose owner shows it only while `is_open` says so. The others close, but for those it was opened from. `opener` has the keyboard
+/// afterwards; `within` is the surface it was opened from, which then stays.
+///
+///     if surfaces.is_open(SPEED) { surfaces.menu(SPEED, ..) }
+///
+/// An owner whose own state says what is open, as `App.frames` does, shows it without this.
+pub fn Surfaces.open(mut s: Surfaces, key: draw.marks.Key, opener: Option<draw.marks.Key>, within: Option<draw.marks.Key>) {
+    s.asked.retain { one => one.0 != key }
+    s.wanted = .Some(Wanted { key, opener, within })
+}
+/// Closes it when it is open. Answers whether it is open now.
+pub fn Surfaces.toggle(mut s: Surfaces, key: draw.marks.Key, opener: Option<draw.marks.Key>, within: Option<draw.marks.Key>) -> bool {
+    if s.is_open(key) {
+        s.close_as(key, .Toggled)
+        return false
+    }
+    s.open(key, opener, within)
+    true
+}
+/// The keyboard goes back to where it came from if it was used last. Whatever was opened from it closes too. It fades out by itself.
+pub fn Surfaces.close(mut s: Surfaces, key: draw.marks.Key) { s.close_as(key, .Asked) }
+fn Surfaces.close_as(mut s: Surfaces, key: draw.marks.Key, reason: ui.popup.Reason) {
+    if s.wanted is .Some(own) { if own.key == key { s.wanted = .None } }
+    if !s.popups.is_open(key) || (s.asked.any { one => one.0 == key }) { return }
+    s.asked.push((key, reason))
+    s.push(key, .Closed(end_of(reason)))
+}
+priv fn end_of(reason: ui.popup.Reason) -> End { match reason { .Escape => .Escape, .Outside => .Outside, .Asked => .Asked, .Toggled => .Toggled, .TabbedAway => .TabbedAway } }
+pub fn Surfaces.is_open(s: Surfaces, key: draw.marks.Key) -> bool {
+    if s.wanted is .Some(own) {
+        if own.key == key { return true }
+        // It will close all menus but those it was opened from.
+        if s.find(key) is .Some(i) { if s.all[i].sort is .Menu && !s.is_around(key, own.within) { return false } }
+    }
+    s.popups.is_open(key) && !(s.asked.any { one => one.0 == key })
+}
+/// The menus and dialogs that are open, from the lowest on, as `open` takes them.
+fn Surfaces.opened(s: Surfaces) -> Vec<Wanted> { [Wanted { key: h.key, opener: .None, within: h.within } for h in s.all if h.sort.is_popup() && !h.is_inner && s.is_open(h.key)] }
+/// Whether a surface is the one that something was opened from, or one that this was opened from.
+fn Surfaces.is_around(s: Surfaces, key: draw.marks.Key, within: Option<draw.marks.Key>) -> bool {
+    let up = within
+    for _ in 0..s.all.len() + 1 {
+        let .Some(own) = up else { return false }
+        if own == key { return true }
+        up = if s.find(own) is .Some(i) { s.all[i].within } else { .None }
+    }
+    false
+}
+/// Whether a menu or a dialog is open over the page, but for the one with the key `but`. Notices, tips, cards and pages don't count.
+pub fn Surfaces.is_any_open(s: Surfaces, but: Option<draw.marks.Key>) -> bool {
+    if s.wanted is .Some(own) { if but != .Some(own.key) { return true } }
+    for h in s.all { if h.sort.is_popup() && but != .Some(h.key) && s.is_open(h.key) { return true } }
+    false
+}
+/// Whether something is on its way: a picture for an agent waits for its end.
+pub fn Surfaces.is_moving(s: Surfaces) -> bool { s.is_moving }
+/// Whether a list glides, during which nothing under the pointer is looked up.
+pub fn Surfaces.is_gliding(s: Surfaces) -> bool { s.all.any { h => !h.is_resting && h.body.form.is_scrolling() } }
+/// The pointer over them: a caret on a field, the hand that holds a grip, a hand where a card says that a click does something; nothing when it is on
+/// nothing of theirs, or on something that has the usual one.
+pub fn Surfaces.cursor(s: Surfaces, router: ui.route.Router) -> Option<window.Cursor> {
+    if s.cards.any({ own => own.is_shown && own.is_pressable }) { return .Some(.Hand) }
+    if router.dragged is .Some(key) { if s.usable(key) is .Some(own) {
+        if own.does is .Grip { return .Some(.Grabbing) }
+        if own.cursor is .Some(_) { return own.cursor }
+    } }
+    for key in router.hovered {
+        let .Some(own) = s.usable(key) else { continue }
+        if own.cursor is .Some(_) { return own.cursor }
+        if own.does is .Write(_) | .Enter(_) { return .Some(.Text) }
+        if own.does is .Grip { return .Some(.Grab) }
+    }
+    .None
+}
+fn Surfaces.usable(s: Surfaces, key: draw.marks.Key) -> Option<Acted> {
+    for h in s.all { if !h.is_resting && h.body.act(key) is .Some(own) { if !own.is_held { return .Some(own) } } }
+    .None
+}
+/// Whether what has the keyboard is a field of theirs, for `InputEvent.Focus`.
+pub fn Surfaces.is_typing(s: Surfaces, router: ui.route.Router) -> bool { if router.focused is .Some(key) { s.all.any { h => !h.is_resting && h.body.field_at(key) is .Some(_) } } else { false } }
+/// Whether Escape belongs to them and not to the page or the full screen.
+pub fn Surfaces.holds_escape(s: Surfaces) -> bool { s.is_any_open(.None) }
+/// Where the caret stands in the field of theirs that has the keyboard: the window of an input method opens beside it.
+pub fn Surfaces.caret(s: Surfaces, router: ui.route.Router) -> Option<draw.marks.Rect> needs { draw.text.Measure } {
+    let .Some(key) = router.focused else { return .None }
+    for h in s.all {
+        if h.is_resting { continue }
+        let .Some(f) = h.body.field_at(key) else { continue }
+        let .Some(rect) = h.place(key, false) else { return .None }
+        let x = rect.x0 + h.body.letter_x(f, h.body.fields[f].field.caret) - h.body.fields[f].field.shift
+        return .Some(draw.marks.Rect { x0: x, y0: rect.y0, x1: x, y1: rect.y1 })
+    }
+    .None
+}
+
+// What a surface keeps. All of it is forgotten when it closes, and each of these builds it anew. Each is a look into a short list.
+
+/// Said in a turn in the place of `page`: the page isn't shown, but keeps how far its lists are scrolled and what is typed in it. Nothing of it is drawn, pressed or read out.
+pub fn Surfaces.rest(mut s: Surfaces, surface: draw.marks.Key) { if s.find(surface) is .Some(i) { s.all[i].is_resting = true } }
+/// How clearly a surface is seen while it comes or goes, 0 when it isn't there: what others draw into it is as pale.
+pub fn Surfaces.opacity_of(s: Surfaces, surface: draw.marks.Key) -> f32 { if s.find(surface) is .Some(i) { s.all[i].opacity } else { 0.0 } }
+/// How far down a list in it is scrolled, or will be when it has come to rest. `Menu.begins_at` puts it there again.
+pub fn Surfaces.scrolled(s: Surfaces, surface: draw.marks.Key, list: draw.marks.Key) -> f32 { if s.find(surface) is .Some(i) { s.all[i].body.form.scroll_state(list).1 } else { 0.0 } }
+pub fn Surfaces.scroll_to(mut s: Surfaces, surface: draw.marks.Key, list: draw.marks.Key, down: f32) { if s.find(surface) is .Some(i) { s.all[i].body.form.scroll_to(list, down) } }
+/// What a screen reader is told that a control stands at, until the next build says otherwise. Nothing is built for it.
+pub fn Surfaces.tell(mut s: Surfaces, surface: draw.marks.Key, key: draw.marks.Key, value: Option<str>) {
+    let .Some(i) = s.find(surface) else { return }
+    let .Some(at) = s.all[i].body.said.find_index({ one => one.key == key }) else { return }
+    if s.all[i].body.said[at].own.value == value { return }
+    s.all[i].body.said[at].own.value = value.clone()
+    s.all[i].body.told += 1
+}
+
+/// Where it lies, and where a control in it does: what is seen of it, or all of it. As it was laid out last, in points of the window.
+pub fn Surfaces.rect_of(s: Surfaces, surface: draw.marks.Key) -> Option<draw.marks.Rect> { if s.find(surface) is .Some(i) && !s.all[i].is_resting { .Some(s.all[i].rect()) } else { .None } }
+pub fn Surfaces.place_of(s: Surfaces, surface: draw.marks.Key, key: draw.marks.Key) -> Option<draw.marks.Rect> { if s.find(surface) is .Some(i) && !s.all[i].is_resting { s.all[i].place(key, false) } else { .None } }
+pub fn Surfaces.whole_place_of(s: Surfaces, surface: draw.marks.Key, key: draw.marks.Key) -> Option<draw.marks.Rect> { if s.find(surface) is .Some(i) && !s.all[i].is_resting { s.all[i].place(key, true) } else { .None } }
+/// A number that the owner keeps in it, 0 if he never did: which tab is shown, whether a group is unfolded. `Menu.kept` reads it.
+pub fn Surfaces.keep(mut s: Surfaces, surface: draw.marks.Key, key: draw.marks.Key, number: u64) {
+    let .Some(i) = s.find(surface) else { return }
+    if s.all[i].body.set_number(key, number) { s.all[i].body.revision += 1 }
+}
+pub fn Surfaces.kept(s: Surfaces, surface: draw.marks.Key, key: draw.marks.Key) -> u64 { if s.find(surface) is .Some(i) { s.all[i].body.number(key) } else { 0 } }
+/// What stands in a field or a search now.
+pub fn Surfaces.text_in(s: Surfaces, surface: draw.marks.Key, key: draw.marks.Key) -> Option<view str> from { s } {
+    let .Some(i) = s.find(surface) else { return .None }
+    let .Some(f) = s.all[i].body.field_at(key) else { return .None }
+    .Some(s.all[i].body.fields[f].field.text)
+}
+/// Puts a text into a field or a search, as if it had been typed. Nothing is heard of it.
+pub fn Surfaces.set_text(mut s: Surfaces, surface: draw.marks.Key, key: draw.marks.Key, text: str) {
+    let .Some(i) = s.find(surface) else { return }
+    let .Some(f) = s.all[i].body.field_at(key) else { return }
+    s.all[i].body.fields[f].field.set_text(text)
+    s.all[i].body.revision += 1
+}
+/// `Near`: scrolls just as far as it needs to be seen.
+@derive(Copy, Eq)
+pub enum Reveal { Near, Middle, Top }
+/// Scrolls to a control, or to where it will be when the next build brings it.
+pub fn Surfaces.reveal(mut s: Surfaces, surface: draw.marks.Key, key: draw.marks.Key, to: Reveal) {
+    let .Some(i) = s.find(surface) else { return }
+    if s.all[i].body.form.find(key) is .Some(at) { s.all[i].body.reveal(at, to) } else { s.all[i].body.reveals.push((key, to)) }
+}
+/// What the owner draws himself in this box (`Mark.Own`) is another picture: `build` asks for it, and nothing is built or laid out for it.
+pub fn Surfaces.redraw(mut s: Surfaces, surface: draw.marks.Key, key: draw.marks.Key) { if s.find(surface) is .Some(i) { if s.all[i].body.form.find(key) is .Some(_) { s.all[i].body.strokes += 1 } } }
+/// The keyboard goes there at the end of the turn, also to a control that comes with the next build.
+pub fn Surfaces.focus(mut s: Surfaces, key: draw.marks.Key) { s.wants = .Some(key) }
+/// Takes a pending focus request when it targets `key`, so a reader can focus that field immediately without disturbing an unrelated `wants`.
+pub fn Surfaces.take_focus_for(mut s: Surfaces, key: draw.marks.Key) -> bool {
+    if s.wants != .Some(key) { return false }
+    s.wants = .None
+    true
+}
+
+/// The controls of the open surfaces that look different with another look, as `Bars.probed`. Builds all of them twice.
+pub fn Surfaces.probed(mut s: Surfaces, probe: app.bars.Look, live: app.bars.Look, router: ui.route.Router) -> Vec<draw.marks.Rect> needs { draw.text.Measure, draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let found: Vec<draw.marks.Rect> = []
+    for h in mut s.all {
+        if !h.is_said || h.sort is .Overlay | .Shield { continue }
+        let at = h.at()
+        for i in 1..h.body.form.len() {
+            let piece: view Piece = h.body.form.mark(i)
+            if piece.what is .Nothing { continue }
+            let rect = h.body.form.shown(i)
+            if rect.is_empty() || is_own(piece) { continue }
+            if h.body.print_with(i, probe, at, router) == h.body.print_with(i, live, at, router) { continue }
+            // What lies in a control stands for all of it.
+            let whole = if piece.within is .Some(node) { h.body.form.shown(node.to_u64()) } else { rect }
+            let place = whole.moved(at.x, at.y)
+            if !found.contains(place) { found.push(place) }
+        }
+    }
+    found
+}
+
+/// All the open surfaces of a plane count as a single scene for the theme inspector, topmost first.
+pub fn Surfaces.ink_at_plane(s: Surfaces, plane: Plane, point: draw.marks.Point) -> Option<(draw.marks.Key, app.bars.InkAt)> needs { sys.maths.C } {
+    for back in 0..s.all.len() {
+        let h: view Held = s.all[s.all.len() - 1 - back]
+        if h.plane() != plane || !h.is_said || !(h.opacity > 0.0) || h.sort is .Overlay | .Shield { continue }
+        if app.bars.ink_on(h.sheet, point) is .Some(hit) { return .Some((h.key, hit)) }
+    }
+    .None
+}
+/// All the open surfaces count as a single scene for the theme inspector, topmost first.
+pub fn Surfaces.ink_at(s: Surfaces, point: draw.marks.Point) -> Option<(draw.marks.Key, app.bars.InkAt)> needs { sys.maths.C } {
+    if s.ink_at_plane(.Over, point) is .Some(hit) { return .Some(hit) }
+    s.ink_at_plane(.Page, point)
+}
+/// Draw just this surface in the alternate colours. Its live sheet and cache still describe the last frame.
+pub fn Surfaces.repaints(mut s: Surfaces, surface: draw.marks.Key, key: draw.marks.Key, probe: app.bars.Look, router: ui.route.Router) -> bool needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    let i = s.find(surface) ?? return false
+    let live = std.mem.replace(mut s.all[i].sheet, draw.marks.Sheet.new())
+    s.all[i].paint(probe, router, { room, mut out => {} })
+    let other = std.mem.replace(mut s.all[i].sheet, live)
+    other.settle(draw.marks.Fades.NONE)
+    draw.marks.repainted(s.all[i].sheet.painted(), other.painted()).contains(key)
+}

@@ -1,0 +1,186 @@
+/// The eight hooks (Rust: `collector-map-events/src/hooks.rs`). Each looks before the game's function runs, copies what the map shows, and lets the game go on. None changes anything, none waits, and none takes memory: a list or a text of any
+/// length goes into a note, page by page.
+///
+/// **An event is six numbers.** The lowest byte of the first says whether it could be read, and its highest 32 bits are the hour. What the others are stands with each kind, here and in `heard`.
+namespace collector.world.events
+
+priv const TOLD: u64 = 1
+/// The second number is a kept text that says why, the last one a note that was begun, or 0.
+priv const REFUSED: u64 = 0xff
+
+priv fn pair(low: u32, high: u32) -> u64 { low.to_u64() | high.to_u64() << 32 }
+priv fn flag(is_so: bool) -> u64 { if is_so { 1 } else { 0 } }
+
+/// What came of a look. Without memory for it the recording can't go on.
+priv enum Seen { Nothing, Event([u64; 6]), NoMemory }
+
+/// Something of a kind happens. `of` are what the game's function was given: the unit, the gun and where it goes to, the province, the commander with captor and province, the province with country and whether they are lost, the resistance
+/// and its act, or the building with source, level, health before, client and text.
+fn happens(kind: record.tables.domains.events.MapEventFamily, of: [u64; 8]) -> bool needs { collector.observe.changes.Seeing } {
+    match (try look_at(kind, of)) {
+        .Ok(.Event(fields)) => {
+            collector.observe.events.notes.Telling.tell(fields)
+            true
+        }
+        .Ok(.Nothing) => true
+        .Ok(.NoMemory) => false
+        .Err(refused) => collector.observe.changes.tell_refusal(refused.why)
+    }
+}
+priv fn look_at(kind: record.tables.domains.events.MapEventFamily, of: [u64; 8]) -> Seen needs { engine.memory.Game, collector.memory.Keeping } fails { engine.memory.Refused } {
+    let reason: u32 = 0
+    if kind == .BuildingDamage {
+        reason = shown_reason(of)?
+        if reason == 0 { return .Nothing }
+    }
+    // Taken without its army: the map shows nothing.
+    if kind == .GeneralCaptured && of[2] == 0 { return .Nothing }
+    let state = engine.events.MapEventSites.game_state()?
+    let head = TOLD | engine.events.MapEventSites.hour(state)?.to_u32().to_u64() << 32
+    match kind {
+        .FakeDivisionRevealed => unit_seen(head, state, of[0], .None)?
+        .RailwayGunOverrun => unit_seen(head, state, of[0], .Some(of[2]))?
+        .CriticalShoreBombardment => .Event([head, engine.events.MapEventSites.province_id(of[0])?.to_u64(), 0, 0, 0, 0])
+        .GeneralCaptured => {
+            let owner = engine.events.MapEventSites.general_owner(of[0])?
+            let captor = engine.events.MapEventSites.reference(of[1])?
+            let province = engine.events.MapEventSites.province_id(of[2])?
+            .Event([head, pair(owner, captor), province.to_u64(), 0, 0, 0])
+        }
+        .ParadropLanding => {
+            let province = engine.events.MapEventSites.province_id(of[0])?
+            let country = engine.events.MapEventSites.reference(of[1])?
+            let has_fog = engine.events.MapEventSites.fog()?
+            .Event([head, pair(province, country), flag(of[2].to_u8() != 0) | flag(has_fog) << 1, 0, 0, 0])
+        }
+        .ResistanceActivity => {
+            let shown = engine.events.MapEventSites.resistance(state, of[0])?
+            let key = engine.events.MapEventSites.activity_key(of[1])?
+            let note = collector.observe.events.notes.Note.new()
+            let why = write_key(key, mut note)
+            with_note(mut note, why, [head, pair(shown.province, shown.controller), pair(shown.overlord, key.length.to_u32()), 0, 0, 0])
+        }
+        .BuildingDamage => {
+            let shown = engine.events.MapEventSites.building(state, of[0])?
+            .Event([head, pair(shown.building_type, shown.province), pair(shown.controller, reason), 0, 0, 0])
+        }
+        .ScriptedMapRefresh => .Event([head, engine.events.MapEventSites.scripted_map_mode()?.to_u64(), 0, 0, 0, 0])
+    }
+}
+
+/// Why the map shows a building, or 0: the game shows a hit to a client only, with a text, for a reason, and when the level has less health than before.
+priv fn shown_reason(of: [u64; 8]) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if !is_asked(of) { return 0 }
+    let reason = engine.memory.read<u32>(of[1]) ?? { fail engine.memory.Refused { why: "map event building reason unreadable" } }
+    let after = engine.events.MapEventSites.level_health(of[0], of[2].to_u16().to_i16())?
+    if reason == 0 || after >= of[3].to_i64() { return 0 }
+    if reason > 5 { fail engine.memory.Refused { why: "map event building reason unknown" } }
+    reason
+}
+/// Nobody shows a hit that has no source, no client or no text.
+priv fn is_asked(of: [u64; 8]) -> bool { of[1] != 0 && of[4].to_u8() != 0 && of[5].to_u8() != 0 }
+
+/// A unit with all who see it: owner and the province the map moves to, the province it is seen in and how many see it, whether there is fog.
+priv fn unit_seen(head: u64, state: u64, unit: u64, shown_at: Option<u64>) -> Seen needs { engine.memory.Game, collector.memory.Keeping } fails { engine.memory.Refused } {
+    let seen_in = engine.events.MapEventSites.unit_province(state, unit)?
+    let owner = engine.events.MapEventSites.unit_owner(unit)?
+    let anchor = seen_in
+    if shown_at is .Some(province) { anchor = engine.events.MapEventSites.province_id(province)? }
+    let has_fog = engine.events.MapEventSites.fog()?
+    let viewers = engine.events.MapEventSites.intel(unit)?
+    let note = collector.observe.events.notes.Note.new()
+    let why = write_viewers(viewers, mut note)
+    with_note(mut note, why, [head, pair(owner, anchor), pair(seen_in, viewers.count), flag(has_fog), 0, 0])
+}
+priv const VIEWERS_AT_ONCE: u64 = 32
+/// Answers why the list can't be read to its end.
+priv fn write_viewers(viewers: engine.memory.List, mut note: collector.observe.events.notes.Note) -> Option<str> needs { engine.memory.Game, collector.memory.Keeping } {
+    let some: [(u32, i8); 32] = [(0, 0); 32]
+    let count = viewers.count.to_u64()
+    let done: u64 = 0
+    while done < count {
+        let part = std.num.min(count - done, VIEWERS_AT_ONCE)
+        if (try engine.events.MapEventSites.intel_entries(viewers, done, mut some[..part])) is .Err(refused) { return .Some(refused.why.clone()) }
+        for i in 0..part {
+            note.word(some[i].0)
+            note.byte(some[i].1.to_u8())
+        }
+        done += part
+    }
+    .None
+}
+priv const KEY_AT_ONCE: u64 = 64
+priv fn write_key(key: engine.memory.Part, mut note: collector.observe.events.notes.Note) -> Option<str> needs { engine.memory.Memory, collector.memory.Keeping } {
+    let some: [u8; 64] = [0; 64]
+    let done: u64 = 0
+    while done < key.length {
+        let part = std.num.min(key.length - done, KEY_AT_ONCE)
+        if !engine.memory.Memory.copy(key.from.wrapping_add(done), mut some[..part]) { return .Some("map event activity key unreadable") }
+        for i in 0..part { note.byte(some[i]) }
+        done += part
+    }
+    .None
+}
+/// The event with its note as the last number. When something couldn't be read to its end, the pages that were written go along with the reason, so that somebody lets go of them.
+priv fn with_note(mut note: collector.observe.events.notes.Note, why: Option<str>, fields: [u64; 6]) -> Seen needs { collector.memory.Keeping } {
+    let .Some(kept) = note.close() else { return .NoMemory }
+    let .Some(words) = why else { return .Event([fields[0], fields[1], fields[2], fields[3], fields[4], kept]) }
+    let .Some(text) = collector.memory.keep(std.bytes.of_str(words)) else { return .NoMemory }
+    .Event([REFUSED, text, 0, 0, 0, kept])
+}
+
+/// What an event says to the reader. The texts and pages that it names are pushed, whatever it says.
+enum Heard { Told { hour: i32, payload: record.tables.domains.events.MapEventPayload }, Refused(str) }
+priv fn low(word: u64) -> u32 { word.to_u32() }
+priv fn high(word: u64) -> u32 { (word >> 32).to_u32() }
+fn heard(kind: record.tables.domains.events.MapEventFamily, fields: [u64; 6], mut pages: Vec<u64>) -> Heard needs { collector.memory.Keeping } {
+    let note = collector.observe.events.notes.Written.open(fields[5], mut pages)
+    if fields[0] & 0xff == REFUSED {
+        pages.push(fields[1])
+        let words: Vec<u8> = []
+        collector.memory.push_kept(fields[1], mut words)
+        return .Refused(std.text.from_utf8_lossy(words))
+    }
+    .Told { hour: high(fields[0]).to_i32(), payload: payload_of(kind, fields, mut note) }
+}
+priv fn payload_of(kind: record.tables.domains.events.MapEventFamily, fields: [u64; 6], mut note: collector.observe.events.notes.Written) -> record.tables.domains.events.MapEventPayload {
+    match kind {
+        .FakeDivisionRevealed => .FakeDivisionRevealed(unit_of(fields, mut note))
+        .RailwayGunOverrun => .RailwayGunOverrun(unit_of(fields, mut note))
+        .CriticalShoreBombardment => .CriticalShoreBombardment(record.tables.domains.events.MapEventCriticalBombardment { province: low(fields[1]) })
+        .GeneralCaptured => .GeneralCaptured(record.tables.domains.events.MapEventGeneralCapture { owner: low(fields[1]), captor: high(fields[1]), province: low(fields[2]) })
+        .ParadropLanding => .ParadropLanding(record.tables.domains.events.MapEventParadrop { province: low(fields[1]), country: high(fields[1]), lost: fields[2] & 1 != 0, fog: fields[2] & 2 != 0 })
+        .ResistanceActivity => {
+            let key: Vec<u8> = []
+            for _i in 0..high(fields[2]) { key.push(note.byte()) }
+            .ResistanceActivity(record.tables.domains.events.MapEventResistance { province: low(fields[1]), controller: high(fields[1]), overlord: low(fields[2]), key })
+        }
+        .BuildingDamage => .BuildingDamage(record.tables.domains.events.MapEventBuildingDamage { building_type: low(fields[1]), province: high(fields[1]), controller: low(fields[2]), reason: std.arena.Ordinal.of(high(fields[2]).to_u64() - 1) })
+        .ScriptedMapRefresh => .ScriptedMapRefresh(low(fields[1]))
+    }
+}
+priv fn unit_of(fields: [u64; 6], mut note: collector.observe.events.notes.Written) -> record.tables.domains.events.MapEventUnitIntel {
+    let intel: Vec<record.tables.domains.events.MapEventIntelEntry> = []
+    for _i in 0..high(fields[2]) {
+        let country = note.word()
+        let level = note.byte().to_i8()
+        intel.push(record.tables.domains.events.MapEventIntelEntry { country, level })
+    }
+    record.tables.domains.events.MapEventUnitIntel { owner: low(fields[1]), anchor_province: high(fields[1]), visibility_province: low(fields[2]), fog: fields[3] & 1 != 0, intel }
+}
+
+priv fn look(kind: record.tables.domains.events.MapEventFamily, of: [u64; 8], hook: u32) -> bool needs { collector.core.Hooked } {
+    collector.observe.changes.went_on(provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(hook) } {
+        collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } { happens(kind, of) } }
+    })
+}
+pub fn fake_division_revealed_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.FakeDivisionRevealed, call.arguments, call.hook) }
+pub fn railway_gun_overrun_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.RailwayGunOverrun, call.arguments, call.hook) }
+/// In the middle of the function. R13 is the province whose coast is hit hard.
+pub fn coast_bombarded_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(.CriticalShoreBombardment, [notice.register(.R13), 0, 0, 0, 0, 0, 0, 0], notice.call.hook) }
+pub fn general_captured_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.GeneralCaptured, call.arguments, call.hook) }
+pub fn paratroopers_land_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.ParadropLanding, call.arguments, call.hook) }
+pub fn resistance_acts_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.ResistanceActivity, call.arguments, call.hook) }
+/// The game comes here for every change of a building's health, and mostly without anybody to show it to.
+pub fn building_hit_shown_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { !is_asked(call.arguments) || look(.BuildingDamage, call.arguments, call.hook) }
+pub fn map_mode_refreshed_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.ScriptedMapRefresh, call.arguments, call.hook) }

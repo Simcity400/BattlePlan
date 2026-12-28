@@ -1,0 +1,104 @@
+/// The commanders of armies and army groups that have a headquarters, and where the game looks for their pictures: `LeaderPortraits` and `LeaderPortraitPaths` (Rust: `collector-leaders`).
+///
+///     let headquarters = Headquarters.new()
+///     headquarters.walk(at, roots, source, mut times)                    // behind the closed gate, after the orders were walked
+///     let tables = headquarters.tell(stretch, at, mut times)             // once the game goes on
+///     headquarters.settled()                                             // the frame with the tables is staged, and only then
+///
+/// `roots` and `source` are what `engine.army.OrdersGroup.walk_roots` has found this hour. The orders (production, K8) walk them for themselves, so nobody walks them twice.
+///
+/// **Nobody vouches for these tables,** in Rust neither: the text that names a commander's picture has no hook, so both are read whole at every hour.
+///
+/// **What it costs.** Every hour: two numbers of each group, and of each commander with a headquarters his character, three texts, and his owner. The first tag of a country is read once an hour
+/// however many commanders it has. What was read is compared with the hour before, and only what differs is made and told.
+namespace collector.characters.headquarters
+
+pub struct HeadquartersTables {
+    pub leader_portraits: collector.projection.Told<record.tables.domains.presentation.LeaderPortraitRow>
+    /// Unavailable whenever `leader_portraits` is: without all commanders nobody knows whose paths are missing.
+    pub leader_portrait_paths: collector.projection.Told<record.tables.domains.presentation.LeaderPortraitPathRow>
+}
+
+pub struct Headquarters {
+    /// The tables that this build of the game withholds something from.
+    pub withheld: collector.memory.Withheld
+    /// What `walk` has read, and how each table ended.
+    priv portraits: Vec<engine.army.PortraitRow>
+    priv paths: Vec<engine.army.PortraitPathRow>
+    priv outcomes: [engine.memory.Outcome; 2]
+    /// What was told last. The note of a portrait is the character, and its record has the three texts; that of a path is the country and the number of its tag, and its record has the tag.
+    priv told_portraits: collector.projection.Held<u64>
+    priv told_paths: collector.projection.Held<u64>
+}
+
+priv const PORTRAITS: record.tables.Table = .LeaderPortraits
+priv const PATHS: record.tables.Table = .LeaderPortraitPaths
+priv const NOT_READ: str = "headquarters weren't read this hour"
+priv const NO_ORDERS: str = "HQ portrait orders census incomplete"
+priv const NO_SOURCES: str = "HQ portrait source census unavailable"
+
+pub fn Headquarters.new() -> Headquarters {
+    Headquarters {
+        withheld: collector.memory.Withheld.nothing(), portraits: [], paths: [], outcomes: [.Unavailable(NOT_READ), .Unavailable(NOT_READ)]
+        told_portraits: collector.projection.Held.new(), told_paths: collector.projection.Held.new()
+    }
+}
+
+/// Behind the closed gate. Unless `source` is `.Rows`, both tables are unavailable in this hour, with its reason or as "HQ portrait orders census incomplete": a list that isn't whole never stands for an empty one.
+pub fn Headquarters.walk(mut headquarters: Headquarters, at: collector.projection.At, roots: [engine.army.OrdersGroupRoot], source: engine.memory.Outcome, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+    headquarters.portraits.clear()
+    headquarters.paths.clear()
+    let leaders: Vec<(u64, u64)> = []
+    let walk = times.timed(PORTRAITS) { mut _times => read_portraits(roots, source, mut leaders, mut headquarters.portraits, mut headquarters.withheld) }
+    let has_leaders = walk.outcome is .Rows(_) && walk.sources is .Rows(_)
+    headquarters.outcomes[0] = walk.outcome.clone()
+    headquarters.outcomes[1] = times.timed(PATHS) { mut _times => if has_leaders { read_paths(at.game, leaders, mut headquarters.paths, mut headquarters.withheld) } else { engine.memory.Outcome.Unavailable(NO_SOURCES) } }
+}
+priv fn read_portraits(roots: [engine.army.OrdersGroupRoot], source: engine.memory.Outcome, mut leaders: Vec<(u64, u64)>, mut rows: Vec<engine.army.PortraitRow>, mut withheld: collector.memory.Withheld) -> engine.army.PortraitWalk needs { collector.core.Reading } {
+    if source is .Rows(count) && count <= roots.len() { return withheld.reading(PORTRAITS, { => engine.army.UnitLeader.walk_hq_portraits(roots[..count], mut leaders, mut rows) }) }
+    let why = if source is .Unavailable(reason) { reason.clone() } else { NO_ORDERS }
+    engine.army.PortraitWalk { outcome: .Unavailable(why.clone()), sources: .Unavailable(why) }
+}
+priv fn read_paths(game: u64, leaders: [(u64, u64)], mut rows: Vec<engine.army.PortraitPathRow>, mut withheld: collector.memory.Withheld) -> engine.memory.Outcome needs { collector.core.Reading } {
+    let read = withheld.reading(PATHS, { => try engine.army.UnitLeader.walk_portrait_paths(game, leaders, mut rows) })
+    engine.memory.Outcome.of(read, mut rows, 0)
+}
+
+/// Once the gate is open, after `walk` in the same hour. It has no way to the game's memory.
+pub fn Headquarters.tell(mut headquarters: Headquarters, stretch: collector.projection.Stretch, at: collector.projection.At, mut times: collector.timing.TableTimes) -> HeadquartersTables needs { std.sys.Clock } {
+    let outcomes = std.mem.replace(mut headquarters.outcomes, [.Unavailable(NOT_READ), .Unavailable(NOT_READ)])
+    let leader_portraits = times.timed(PORTRAITS) { mut _times => tell_portraits(mut headquarters.told_portraits, stretch.at(PORTRAITS, at.hour), outcomes[0], headquarters.portraits) }
+    let leader_portrait_paths = times.timed(PATHS) { mut _times => tell_paths(mut headquarters.told_paths, stretch.at(PATHS, at.hour), outcomes[1], headquarters.paths) }
+    HeadquartersTables { leader_portraits, leader_portrait_paths }
+}
+priv fn tell_portraits(mut held: collector.projection.Held<u64>, moment: collector.projection.Moment, outcome: engine.memory.Outcome, rows: [engine.army.PortraitRow]) -> collector.projection.Told<record.tables.domains.presentation.LeaderPortraitRow> {
+    held.tell_noted(moment, outcome, rows, { row, mut record =>
+        for text in row.strings { record.text(text) }
+        (uint.U128.from_u64(row.leader), .Some(row.character))
+    }, { row => record.tables.domains.presentation.LeaderPortraitRow {
+        leader: row.leader, character: row.character, portrait_c0: row.strings[0].clone(), portrait_e0: row.strings[1].clone(), portrait_100: row.strings[2].clone()
+    } })
+}
+priv fn tell_paths(mut held: collector.projection.Held<u64>, moment: collector.projection.Moment, outcome: engine.memory.Outcome, rows: [engine.army.PortraitPathRow]) -> collector.projection.Told<record.tables.domains.presentation.LeaderPortraitPathRow> {
+    held.tell_noted(moment, outcome, rows, { row, mut record =>
+        record.text(row.tag)
+        (uint.U128.from_u64(row.leader), .Some(row.country.to_u64() | row.tag_reference.to_u64() << 32))
+    }, { row => record.tables.domains.presentation.LeaderPortraitPathRow { leader: row.leader, country: row.country, tag_reference: row.tag_reference, tag: row.tag.clone() } })
+}
+
+/// In place of `walk` and `tell` in an hour in which nobody could read.
+pub fn Headquarters.missed(mut headquarters: Headquarters, stretch: collector.projection.Stretch, at: collector.projection.At, why: str) -> HeadquartersTables {
+    HeadquartersTables {
+        leader_portraits: headquarters.told_portraits.missed(PORTRAITS, stretch.at(PORTRAITS, at.hour), at.is_forced, why)
+        leader_portrait_paths: headquarters.told_paths.missed(PATHS, stretch.at(PATHS, at.hour), at.is_forced, why)
+    }
+}
+
+/// The frame with the last tables is staged. Nothing here rests on a look, so there is nothing to do.
+pub fn Headquarters.settled(mut _headquarters: Headquarters) { }
+
+/// Another world, or a frame that was lost.
+pub fn Headquarters.forget(mut headquarters: Headquarters) {
+    headquarters.told_portraits.forget()
+    headquarters.told_paths.forget()
+}

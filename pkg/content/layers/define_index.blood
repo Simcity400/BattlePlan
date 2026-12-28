@@ -1,0 +1,67 @@
+/// Defines are one Lua environment. Index its values by the ordered layer hashes, independently
+/// of the layer indexes: the value given by a mod can depend on the game and on every earlier mod.
+namespace content.layers
+
+fn Mount.layer_set_key(mount: Mount, original: bool) -> Option<[u8; 32]> {
+    let hash = std.hash.Blake3.new()
+    hash.update("installed defines 1")
+    for layer in mount.layers {
+        if layer.role is .UserDirectory | .Visual { continue }
+        if layer.facts == .Carried || layer.unproven is .Some(_) { return .None }
+        if original {
+            let .Some(recorded) = layer.recorded else { return .None }
+            hash.update(recorded.hash)
+        } else {
+            if !layer.hashed || layer.withheld is .Some(_) { return .None }
+            let .Some(current) = layer.name_hash() else { return .None }
+            hash.update(current)
+        }
+    }
+    .Some(hash.finish())
+}
+priv fn define_path(folder: str, key: [u8; 32]) -> str { joined(folder, "define-sources-${content.kept.tag(key)}.bin") }
+fn Mount.missing_defines(mount: Mount) -> Option<[u8; 32]> needs { std.sys.Fs } {
+    let .Some(key) = mount.layer_set_key(false) else { return .None }
+    if mount.name_caches.any({ folder => !folder.is_empty() && is_file(define_path(folder, key)) }) { .None } else { .Some(key) }
+}
+priv fn Mount.original_defines(mount: Mount) -> Option<Definitions> needs { std.sys.Fs } {
+    let .Some(key) = mount.layer_set_key(true) else { return .None }
+    for folder in mount.name_caches {
+        if folder.is_empty() { continue }
+        let .Some(bytes) = content.kept.read(define_path(folder, key), key) else { continue }
+        let at = content.kept.HEAD
+        let read: Result<Definitions, std.Malformed> = try content.kept.Keep.take(bytes, mut at)
+        if at == bytes.len() && move read is .Ok(marks) { return .Some(marks) }
+    }
+    .None
+}
+/// Withholds the values that the campaign had otherwise. While all layers are the campaign's nothing is worked out of them here: what a later update will be
+/// compared with the keeper finds behind the pages (`prepare_defines`).
+fn Layers.compare_defines(layers: Layers, mut defines: content.defines_values.Defines) needs { std.sys.Fs } {
+    if !(layers.sees is .Recorded | .RecordedOnly) { return }
+    let gap = layers.mount.definition_gap()
+    if layers.mount.names_withheld is .None && gap is .None { return }
+    if layers.mount.original_defines() is .Some(known) {
+        defines.compare(known, defines.marks())
+        if defines.withheld_count() == 0 { return }
+    } else if gap is .Some(why) {
+        defines.without_index(why)
+    } else if layers.mount.layers.any({ layer => layer.prior is .Some(_) }) {
+        defines.without_index("the recorded rule index is unavailable")
+    } else { return }
+    layers.asks(.Campaign)
+}
+/// Runs the scripts of the installed layers once more, when nobody waits.
+fn Remembering.prepare_defines(mut own: Remembering, mount: Mount) needs { content.Reading, lua.Native } {
+    if (try content.defines.installed(mount.layers())) is .Ok(defines) { own.rules = .Some(defines.marks()) }
+    else { own.rules_key = .None }
+}
+fn Remembering.save_defines(mut own: Remembering) needs { std.sys.Fs } {
+    if own.rules_key is .Some(key) && own.rules is .Some(marks) {
+        let out = std.bytes.Bytes.from_vec(content.kept.begin(1 << 16))
+        content.kept.Keep.put(marks, mut out)
+        let _ = try content.kept.write(define_path(own.folder, key), key, out.into_vec())
+    }
+    own.rules_key = .None
+    own.rules = .None
+}

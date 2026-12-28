@@ -1,0 +1,84 @@
+/// Whether a part of a finding says what the whole says, whatever asks it, and what each costs. No window and no page: whoever asks here asks the campaign itself, as a widget does.
+///
+///     compare RECORDING GAME USER CACHE HOURS EACH [FINDING ..]        see compare.blood
+///
+///     turns RECORDING GAME USER CACHE HOURS EACH [FINDING ..]          see compare.blood
+///
+///     sweep RECORDING FINDING ..
+///
+/// SWEEP|findings|hours|clock us|processors us|Mcycles of this thread, then FOUND|run|finding|bytes|digest        all of them in one pass over each run. One process, one question.
+///
+///     part RECORDING FINDING slot|division NUMBER ..
+///
+/// PART|finding|of whom|hours|clock us|processors us|Mcycles of this thread|bytes        the part of a finding that is about these slots, or this division, over every run
+namespace parity_asks_narrow
+
+struct Failed { message: str }
+fn failed(why: str) -> Failed { Failed { message: why.clone() } }
+const USAGE: str = "compare|turns RECORDING GAME USER CACHE HOURS EACH [FINDING ..] | sweep RECORDING FINDING .. | part RECORDING FINDING slot|division NUMBER .."
+bundle Reads = { record.file.Reading, std.tasks.Tasks, std.sys.Stdio, std.sys.Clock, sys.process.Native }
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    let args = std.os.args()
+    let done = try {
+        if args.len() < 3 { fail failed(USAGE) }
+        if args[0] == "compare" || args[0] == "turns" {
+            if args.len() < 7 { fail failed(USAGE) }
+            provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.process.Native, lua.Native, sys.maths.C, sys.maths.C64 } { compared(args)? }
+            return 0
+        }
+        provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.process.Native } { asked(args)? }
+    }
+    if done is .Err(Failed { message }) { std.sys.Stdio.eprintln(message); return 1 }
+    0
+}
+fn say(text: str) needs { std.sys.Stdio } fails { Failed } { std.sys.Stdio.write_out("$text\n") catch { std.sys.IoError { .. } => fail failed("nobody reads what is printed") } }
+
+priv fn asked(args: [str]) needs { Reads } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(args[1], .Today, mut unpacker) catch { why => fail failed(why.text()) }
+    defer on.close()
+    let hours: i64 = 0
+    for run in on.runs { hours += run.directory.through.to_i64() - run.directory.first.to_i64() + 1 }
+    match args[0] {
+        "sweep" => swept(on, args[2..], hours, mut unpacker)?
+        "part" => parted(on, args[2..], hours, mut unpacker)?
+        _ => fail failed(USAGE)
+    }
+}
+
+priv fn swept(on: record.file.Recording, names: [str], hours: i64, mut unpacker: record.file.Unpacker) needs { Reads } fails { Failed } {
+    let wanted: Vec<facts.all.Finding> = [finding for finding in facts.all.FINDINGS if std.slice.any(names, { own => own == facts.all.name_of(finding) })]
+    if wanted.len() != names.len() { fail failed("one of these is no finding: ${std.text.join(names.to_vec(), " ")}") }
+    let (clock, cpu, cycles) = (std.time.Timer.start(), sys.process.process_ns(), sys.process.Native.thread_cycles())
+    let told: Vec<str> = []
+    for run in on.runs {
+        let made = facts.all.find(on, run, wanted, record.write.Stop.new(), mut unpacker) catch { why => fail failed(why.text()) }
+        for finding in wanted { if made.found.bytes_of(finding) is .Some(bytes) { told.push("FOUND|${run.directory.run}|${facts.all.name_of(finding)}|${bytes.len()}|${digest(bytes)}") } }
+    }
+    say("SWEEP|${std.text.join(names.to_vec(), " ")}|$hours|${clock.elapsed_ns() / 1000}|${(sys.process.process_ns() - cpu) / 1000}|${(sys.process.Native.thread_cycles() - cycles) / 1_000_000}")?
+    for line in told { say(line)? }
+}
+
+priv fn parted(on: record.file.Recording, words: [str], hours: i64, mut unpacker: record.file.Unpacker) needs { Reads } fails { Failed } {
+    if words.len() < 3 { fail failed(USAGE) }
+    let .Some(at) = facts.all.FINDINGS.find_index({ finding => facts.all.name_of(finding) == words[0] }) else { fail failed("no finding ${words[0]}") }
+    let numbers: Vec<u64> = []
+    for word in words[2..] { numbers.push(std.num.parse_u64(word) catch { _ => fail failed("$word is no number") }) }
+    numbers.sort()
+    let focus: facts.all.Focus = if words[1] == "slot" { .Slots([number.to_u32() for number in numbers]) } else { .Division(numbers[0]) }
+    let (clock, cpu, cycles, bytes) = (std.time.Timer.start(), sys.process.process_ns(), sys.process.Native.thread_cycles(), 0u64)
+    let runs: Vec<u32> = [run.directory.run for run in on.runs]
+    let made = facts.all.find_part(on, runs, [facts.all.FINDINGS[at]], focus, record.write.Stop.new(), mut unpacker) catch { why => fail failed(why.text()) }
+    match move made { .Some(all) => for found in all { bytes += found.memory() }, .None => say("NONE")? }
+    say("PART|${words[0]}|${words[1]} ${words[2]}|$hours|${clock.elapsed_ns() / 1000}|${(sys.process.process_ns() - cpu) / 1000}|${(sys.process.Native.thread_cycles() - cycles) / 1_000_000}|$bytes")?
+}
+
+/// The digest of `parity_raw_reckoning find`, so that its lines can be held against these.
+@overflow(wrap)
+priv fn digest(bytes: [u8]) -> u64 {
+    let state: u64 = 0xcbf2_9ce4_8422_2325
+    for byte in bytes { state = (state ^ byte.to_u64()) * 0x100_0000_01b3 }
+    state
+}

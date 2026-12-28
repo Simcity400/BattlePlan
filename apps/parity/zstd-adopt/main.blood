@@ -1,0 +1,186 @@
+namespace parity_zstd
+
+struct Failed { why: str }
+
+/// One thing that was packed: how, on what, and the bytes, with what they build on in front.
+struct Given { level: i32, window: u32, base: u64, bytes: Vec<u8> }
+
+priv fn given_in(path: str, every: u64) -> Vec<Given> needs { std.sys.Fs } fails { Failed } {
+    let bytes = std.sys.Fs.read(path) catch { _ => fail Failed { why: "$path cannot be read" } }
+    let all: Vec<Given> = []
+    let at: u64 = 0
+    let count: u64 = 0
+    while at + 16 <= bytes.len() {
+        let length = std.bytes.load_u32_le(bytes, at + 12).to_u64()
+        if at + 16 + length > bytes.len() { break }
+        if count % every == 0 {
+            all.push(Given { level: std.bytes.load_i32_le(bytes, at), window: std.bytes.load_u32_le(bytes, at + 4), base: std.bytes.load_u32_le(bytes, at + 8).to_u64(), bytes: bytes[at + 16..at + 16 + length].to_vec() })
+        }
+        count += 1
+        at += 16 + length
+    }
+    all
+}
+
+/// What took the place of a level.
+fn effort_of(level: i32) -> codec.zstd.Effort { if level <= -3 { .Fastest } else if level < 0 { .Fast } else if level <= 1 { .Light } else if level <= 3 { .Packet } else if level <= 6 { .Live } else if level <= 12 && level != 9 { .Settled } else if level == 17 { .Shard } else { .Tight } }
+
+const STAGES: [str; 9] = ["C pack", "own pack and prove", "own prove", "C unpacks C", "own unpacks C", "C unpacks own", "own unpacks own", "std unpacks C", "std unpacks own"]
+
+struct Group { name: str, count: u64, raw: u64, c: u64, own: u64, std_: u64, spent: [f64; 9], std_pack: f64 }
+
+priv fn size_class(bytes: u64) -> str { if bytes < 1_024 { "<1K" } else if bytes < 16_384 { "<16K" } else if bytes < 131_072 { "<128K" } else if bytes < 1_048_576 { "<1M" } else { ">=1M" } }
+
+/// Every `every`th zstd section of a recording that was finished, as the finishing step packed it.
+priv fn sections_of(path: str, every: u64) -> Vec<Given> needs { record.file.Reading } fails { record.file.Refused } {
+    let container = record.file.Container.open(path, .Today)?
+    defer container.close()
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let all: Vec<Given> = []
+    let extents = container.extents(mut unpacker)?.filter { extent => extent.codec == .Zstd || extent.codec == .ZstdOn }
+    for i in 0..extents.len() {
+        if i % every != every / 2 { continue }
+        let extent = extents[i]
+        let raw = container.section(extent, mut unpacker)?
+        if extent.codec == .ZstdOn {
+            let joined = container.section(record.file.base_of(extent, container.stored(extent)?)?, mut unpacker)?
+            let base = joined.len()
+            joined.push_bytes(raw)
+            all.push(Given { level: 19, window: 23, base, bytes: move joined })
+        } else { all.push(Given { level: 19, window: if raw.len() >= 8_388_608 { 23 } else { 18 }, base: 0, bytes: move raw }) }
+    }
+    all
+}
+
+priv fn measure(path: str, rounds: u64, every: u64, by_size: bool, forced: Option<i32>) -> str needs { std.sys.Fs, Library, codec.zstd.Library, sys.process.Native } fails { Failed } {
+    let all = if path.ends_with(".battleplan") { sections_of(path, every) catch { refused => fail Failed { why: refused.text() } } } else { given_in(path, every)? }
+    if forced is .Some(level) { for one in mut all { one.level = level; one.window = if level == 1 { 15 } else if level == 17 { 20 } else { 0 } } }
+    let groups: Vec<Group> = []
+    let unpacker = CUnpacker.open()
+    defer unpacker.close()
+    let presses: Vec<CPacker> = Vec.new_linear()
+    defer presses.drain_with { move packer => packer.close() }
+    let known: Vec<(i32, u32)> = []
+    let packers: Vec<(codec.zstd.Effort, codec.zstd.Packer)> = []
+    let room = codec.zstd.unpack.Room.new()
+    let scratch = std.compress.zstd.DecompressScratch.new()
+    for one in all {
+        let raw = one.bytes[one.base..]
+        let long = one.level == 12 && raw.len() >= 8_388_608
+        let class = if by_size { size_class(raw.len()) } else { "" }
+        let name = "${one.level}/${one.window}${if one.base > 0 { "+base" } else { "" }} $class"
+        let place = groups.find_index({ g => g.name == name }) ?? groups.len()
+        if place == groups.len() { groups.push(Group { name: name.clone(), count: 0, raw: 0, c: 0, own: 0, std_: 0, spent: [0.0; 9], std_pack: 0.0 }) }
+        let way = known.find_index({ k => k.0 == one.level && k.1 == one.window }) ?? known.len()
+        if way == known.len() {
+            known.push((one.level, one.window))
+            presses.push_linear(CPacker.open(Level { level: one.level, window_log: one.window, long_distance: long, tells_length: one.level <= 3 }) catch { CRefused { why } => fail Failed { why } })
+        }
+        let effort = effort_of(one.level)
+        let mine = packers.find_index({ held => held.0 == effort }) ?? packers.len()
+        if mine == packers.len() { packers.push((effort, codec.zstd.Packer.new(effort))) }
+        let least: [u64; 9] = [std.u64.MAX; 9]
+        let (theirs, own): (Vec<u8>, Vec<u8>) = ([], [])
+        let back = Vec.zeroed_u8(raw.len())
+        let std_out: Vec<u8> = []
+        for _ in 0..rounds {
+            let marks: Vec<u64> = [sys.process.Native.thread_cycles()]
+            theirs.clear()
+            let done = try {
+                if one.base > 0 { let _ = presses[way].pack_on(one.bytes[..one.base], raw, mut theirs) { => true }? }
+                else if raw.len() > 262_144 { presses[way].pack_long(raw, mut theirs)? } else { presses[way].pack(raw, mut theirs)? }
+            }
+            if done is .Err(CRefused { why }) { fail Failed { why } }
+            marks.push(sys.process.Native.thread_cycles())
+            own.clear()
+            let _ = packers[mine].1.pack_on(one.bytes, one.base, mut own) { => true } catch { codec.zstd.Refused { why } => fail Failed { why: "$name, ${raw.len()} bytes: $why" } }
+            marks.push(sys.process.Native.thread_cycles())
+            let base = one.bytes[..one.base]
+            codec.zstd.unpack.prove(own, base, raw, mut room) catch { why => fail Failed { why: "$name: ${why.text()}" } }
+            marks.push(sys.process.Native.thread_cycles())
+            for turn in 0..4u64 {
+                let frame = if turn < 2 { theirs.view_of() } else { own.view_of() }
+                let target = back.slice_mut(0, back.len())
+                let got = if turn % 2 == 0 {
+                    try { if one.base > 0 { unpacker.unpack_on(base, frame, mut target)? } else { unpacker.unpack(frame, mut target)? } } catch { CRefused { why } => fail Failed { why: "$name: C refuses turn $turn: $why" } }
+                } else { codec.zstd.unpack.unpack(frame, base, mut target, mut room) catch { why => fail Failed { why: "$name: ours refuses turn $turn: ${why.text()}" } } }
+                marks.push(sys.process.Native.thread_cycles())
+                if got != raw.len() || back[..] != raw { fail Failed { why: "$name: turn $turn reads other bytes, $got" } }
+                // The comparison is not part of the next stage.
+                marks.push(sys.process.Native.thread_cycles())
+            }
+            let took: [u64; 9] = [marks[1] - marks[0], marks[2] - marks[1], marks[3] - marks[2], marks[4] - marks[3], marks[6] - marks[5], marks[8] - marks[7], marks[10] - marks[9], 0, 0]
+            if one.base == 0 {
+                for turn in 0..2u64 {
+                    std_out.clear()
+                    let began = sys.process.Native.thread_cycles()
+                    if (try std.compress.zstd.decompress_with_scratch_into(if turn == 0 { theirs } else { own }, raw.len(), mut scratch, mut std_out)) is .Err(why) { fail Failed { why: "$name: std refuses turn $turn: ${std.text.show(why)}" } }
+                    took[7 + turn] = sys.process.Native.thread_cycles() - began
+                    if std_out[..] != raw { fail Failed { why: "$name: std reads other bytes, turn $turn" } }
+                }
+            }
+            for i in 0..9u64 { least[i] = std.num.min(least[i], took[i]) }
+        }
+        groups[place].count += 1
+        groups[place].raw += raw.len()
+        groups[place].c += theirs.len()
+        groups[place].own += own.len()
+        for i in 0..9u64 { groups[place].spent[i] += least[i].to_f64() / 1_000_000.0 }
+        if one.base == 0 {
+            let began = sys.process.Native.thread_cycles()
+            let packed = std.compress.zstd.compress(raw)
+            groups[place].std_pack += (sys.process.Native.thread_cycles() - began).to_f64() / 1_000_000.0
+            groups[place].std_ += packed.len()
+        }
+    }
+    let out = "$path: ${all.len()} pieces\n"
+    groups.sort_by { a, b => a.name.cmp(b.name) }
+    for g in groups {
+        out.push("${g.name}: ${g.count} of ${g.raw} raw; C ${g.c}, own ${g.own} (${percent(g.own, g.c)}), std ${g.std_} (${percent(g.std_, g.c)}); Mcycles")
+        for i in 0..9u64 { out.push(", ${STAGES[i]} ${two(g.spent[i])}") }
+        out.push(", std pack ${two(g.std_pack)}\n")
+    }
+    out
+}
+
+priv fn percent(a: u64, b: u64) -> str { "${two((a.to_f64() / std.num.max(b, 1).to_f64() - 1.0) * 100.0)}%" }
+priv fn two(value: f64) -> str {
+    let text: str = ""
+    text.push_f64(value, 2)
+    text
+}
+
+const USAGE: str = "measure ROUNDS EVERY FILE .. [by-size] [as=LEVEL]\n    size and time of ours, the C library and the standard library, on what a recorder packed or a finished recording holds
+made SEED ROUNDS [FILE ..]\n    made pieces at every effort, read by all three, and damaged frames
+whole RECORDING PART PARTS live|tight\n    every PARTSth section read by all three and packed anew"
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let args = std.os.args()
+    if args.len() < 3 { std.sys.Stdio.eprintln(USAGE); return 2 }
+    provide { Library, codec.zstd.Library, sys.process.Native } {
+        let told = answer(args) catch { Failed { why } => { std.sys.Stdio.eprintln(why); return 1 } }
+        std.sys.Stdio.write_out(std.bytes.of_str(told)) catch { std.sys.IoError { .. } => return 1 }
+    }
+    0
+}
+
+priv fn number(word: str) -> u64 { std.num.parse_u64(word) ?? 1 }
+
+priv fn answer(args: Vec<str>) -> str needs { std.sys.Fs, Library, codec.zstd.Library, sys.process.Native } fails { Failed } {
+    match args[0] {
+        "made" => made(number(args[1]), number(args[2]), args.slice(3, args.len()))?
+        "whole" => whole(args[1], number(args[2]), number(args[3]), if args[4] == "live" { .Live } else { .Tight })?
+        "measure" => {
+            let forced: Option<i32> = .None
+            for word in args { if word.starts_with("as=") { forced = .Some((std.num.parse_i64(word[3..]) ?? 1).to_i32()) } }
+            let out: str = ""
+            for path in args.slice(3, args.len()) {
+                if path == "by-size" || path.starts_with("as=") { continue }
+                out.push(measure(path, number(args[1]), number(args[2]), args.contains("by-size"), forced)?)
+            }
+            out
+        }
+        _ => fail Failed { why: USAGE.clone() }
+    }
+}

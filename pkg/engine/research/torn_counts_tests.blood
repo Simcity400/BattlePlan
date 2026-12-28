@@ -1,0 +1,54 @@
+/// Lists whose count was torn while the game wrote it: 64 million entries where there are few. The readers run inside the
+/// game, so none may ask for memory by a count before it has read what is there.
+namespace engine.research
+
+priv const TORN: u32 = 0x400_0000
+/// Less than so many of the smallest entries take. A list that runs on through the zeros of a made world has as many rows as
+/// it could really read, which is less.
+priv const ROOM: u64 = 16 * 1024 * 1024
+
+/// The world itself, and then once for each of its lists the world with that list torn. A list is a pointer into the world,
+/// and behind that a capacity and a count that fit.
+priv fn torn_worlds(made: engine.country.Made) -> Vec<engine.country.Made> {
+    let worlds: Vec<engine.country.Made> = [made.clone()]
+    for at in 0..made.bytes.len() / 8 - 1 {
+        let data = std.bytes.load_u64_le(made.bytes, at * 8)
+        let capacity = std.bytes.load_u32_le(made.bytes, at * 8 + 8)
+        let count = std.bytes.load_u32_le(made.bytes, at * 8 + 12)
+        if data > made.base && data < made.base + made.bytes.len() && count != 0 && count <= capacity && capacity < 0x1000 { worlds.push(made.with_64(made.base + at * 8 + 8, (TORN.to_u64() << 32) | TORN.to_u64())) }
+    }
+    worlds
+}
+/// Whether `read` asks for little in the world and with each of its lists torn. There have to be at least `fewest` of them.
+priv fn takes_little(made: engine.country.Made, fewest: u64, read: engine.country.Made -> ()) -> bool {
+    let worlds = torn_worlds(made)
+    if worlds.len() - 1 < fewest { return false }
+    for world in worlds {
+        let before = std.perf.heap_bytes()
+        read(world)
+        if std.perf.heap_bytes() - before >= ROOM { return false }
+    }
+    true
+}
+
+test "technologies, slots, bonuses and modifiers with a torn count ask for little memory" {
+    assert takes_little(two_technologies(), 3) { made =>
+        let definitions = TechnologyTemplateDictionary.new()
+        let _ = walked(made, mut definitions)
+        let _ = walked_slots(made)
+    }
+    assert takes_little(radio_research(), 3) { made => let _ = assigned_in(made) }
+    assert takes_little(licensed_nation(), 5) { made => let _ = speeds(made) }
+    assert takes_little(one_group(), 5) { made => let _ = grouped(made) }
+}
+
+test "training, upgrades, bonuses and battalions with a torn count ask for little memory" {
+    assert takes_little(training_country(), 7) { made => let _ = trained_in(made) }
+    assert takes_little(two_bonuses(), 7) { made => let _ = bonuses_in(made, STATS_HERE) }
+    assert takes_little(one_clone(), 13) { made => let _ = designs_in(made, STATS_HERE) }
+    assert takes_little(two_clones(), 7) { made =>
+        let visits: Vec<DeploymentVisit> = []
+        let _ = local_in(made, STATS_HERE, .Read, mut visits)
+    }
+    assert takes_little(upgrading_division(), 3) { made => let _ = upgrades_in(made, SOURCES) }
+}

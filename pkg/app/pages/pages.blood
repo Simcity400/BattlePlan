@@ -1,0 +1,111 @@
+/// The turn of the pages of the app's own. All of them are surfaces of `app.menus.Surfaces`, which lays them out, draws them and says them; here is what stands in
+/// them. One `OwnPages` for the main window. A turn goes:
+///
+///     surfaces.hear(told, layers, mut router, now); surfaces.overhear(events, router)
+///     own.hear(mut surfaces, given, look, router, now, mut wishes)          // carry the wishes out before `show`
+///     surfaces.begin(look, window, now, dt)
+///     own.show(mut surfaces, given, look, router, window, now, dt)
+///     own.show_failure_dialog(mut surfaces, look, wraps)                   // after the dialog that reported the failure
+///     surfaces.finish(layers, mut router, mut told)
+///     surfaces.build(look, router, { room, mut out => if !own.draw(room, mut out, look) { ..the next owner.. } })
+///
+/// Nothing is built while its stamp is the one of before. The times are what a call may cost on 4 cores; nobody has measured one.
+namespace app.pages
+
+/// What they remember while they are open: which layers are unfolded, what is searched, which key is being pressed anew, where the theme editor stands and
+/// which colour is chosen in it, the small pictures of the themes.
+pub struct OwnPages {
+    priv settings: SettingsDialog
+    priv editor: EditorPanel
+    priv hangar: Hangar
+    priv releases: ReleaseCard
+    /// What failed, nothing or one.
+    priv failed: Vec<app.bars.FailureDetail>
+}
+pub fn OwnPages.new() -> OwnPages { OwnPages { settings: SettingsDialog.new(), editor: EditorPanel.new(), hangar: Hangar {}, releases: ReleaseCard {}, failed: [] } }
+
+/// Takes what was done in them, after `Surfaces.hear`, and says in `wishes` what the rest of the app has to do. Also what follows by itself: that a key is being
+/// pressed anew (`AppEvent.RecordingKey`), and that the folders are no longer reviewed once a campaign is there.
+///
+/// 0.3 us while nothing was done. Every change of a setting copies all settings.
+pub fn OwnPages.hear(mut own: OwnPages, mut s: app.menus.Surfaces, given: Given, look: app.bars.Look, router: ui.route.Router, now: f64, mut wishes: Vec<app.bars.Wish>) needs { sys.maths.C64 } {
+    own.settings.hear(mut s, given, look, router, now, mut wishes)
+    own.editor.hear(mut s, given, look, router, mut wishes)
+    own.hangar.hear(mut s, given, mut wishes)
+    own.releases.hear(mut s, given, router, mut wishes)
+    hear_welcome(mut s, given, mut wishes)
+    hear_leaving(mut s, given, mut wishes)
+    if own.failed.is_empty() { return }
+    for one in s.heard(OwnSurface.Failure.key()) {
+        if one is .Closed(_) { own.failed.clear() }
+        let .Pressed { key, .. } = one else { continue }
+        if key == ui.controls.copy_key(failure_part("report")) && !own.failed.is_empty() { wishes.push(.CopyText(own.failed[0].detail.clone())) }
+        if key == failure_part("close") { own.failed.clear() }
+    }
+}
+/// Says those that are open, between `Surfaces.begin` and `finish`. What is open follows from the state of the app: `App.location` for the settings, `App.theme` for the
+/// editor, `App.prompt` for the question before it closes, `Given.is_welcome` and `Given.aircraft` for theirs.
+///
+/// 0.5 us when none is open, 1 us for each that rests. A page of the settings that is built: 0.5 ms for the 68 switches of the map or the 62 keys, 1 ms for the themes
+/// or all colours in the editor. The small pictures of a theme are worked out once, 0.1 ms for each. While a colour or a slider of the editor is pulled the whole
+/// app gets another look in every frame, which costs far more than the editor (`Dress.of`).
+pub fn OwnPages.show(mut own: OwnPages, mut s: app.menus.Surfaces, given: Given, look: app.bars.Look, router: ui.route.Router, window: draw.marks.Rect, now: f64, dt: f32) needs { draw.text.Measure, sys.maths.C, sys.maths.C64 } {
+    if given.is_welcome { show_welcome(mut s, given) }
+    own.settings.show(mut s, given, look, router, window, now)
+    own.editor.show(mut s, given, look, router, window, now, dt)
+    own.hangar.show(mut s, given, look)
+    own.releases.show(mut s, given, look, router, window)
+    show_leaving(mut s, given)
+}
+/// Draws what they draw themselves, for `Surfaces.build`: the lights on what a colour is used for, and the box around what is pointed at with Inspect. `false`: the room
+/// belongs to somebody else. 20 us for 50 places, only when they are others or fade.
+pub fn OwnPages.draw(own: OwnPages, room: app.menus.Room, mut out: draw.marks.Out, look: app.bars.Look) -> bool needs { draw.text.Measure, sys.maths.C, sys.maths.C64 } {
+    if room.surface != OwnSurface.Spotlight.key() { return false }
+    own.editor.draw_lights(mut out, look, room.rect)
+    true
+}
+/// In how many seconds they look different by themselves, beside what `Surfaces.next_turn` knows: a search result that still glows, or a pointer that has to rest for Inspect.
+pub fn OwnPages.next_turn(own: OwnPages, now: f64) -> Option<f32> { if own.settings.is_glowing() || own.settings.keys.is_moving() { .Some(0.0) } else { own.editor.next_turn() } }
+
+// What others ask of them, and do to them. Each is a look at what `show` has left, under 0.1 us, and takes no memory.
+
+/// The surfaces, for a script and for `Surfaces.is_any_open`. `Spotlight` is the sheet with the lights, `Inspector` what takes the pointer while something is looked for.
+/// The welcome page is one of four surfaces: `welcome_key` says which one it is.
+@derive(Copy, Eq)
+pub enum OwnSurface { Settings, ThemeEditor, Spotlight, Inspector, ImportTheme, Welcome, Aircraft, ReleaseNotes, Leaving, Failure }
+pub fn OwnSurface.key(surface: OwnSurface) -> draw.marks.Key {
+    let number: u8 = match surface {
+        .Settings => 0
+        .ThemeEditor => 1
+        .Spotlight => 2
+        .Inspector => 3
+        .ImportTheme => 4
+        .Welcome => 5
+        .Aircraft => 6
+        .ReleaseNotes => 7
+        .Leaving => 8
+        .Failure => 9
+    }
+    draw.marks.Key.of(("own page", number))
+}
+
+/// The keyboard goes to the search of the settings, for the shortcut that finds something, while `App.location` is there.
+pub fn OwnPages.find(own: OwnPages, mut s: app.menus.Surfaces) { if own.settings.section is .Some(_) { s.focus(search_field_key()) } }
+/// Shows why something failed, for `Wish.ShowDetail`, until the user closes it. A second one takes the place of the first.
+pub fn OwnPages.show_failure(mut own: OwnPages, detail: app.bars.FailureDetail) { own.failed = [detail.clone()] }
+/// Whether the support report is in sight, so that it has to be made and kept up to date for `Given.report`. The button that copies it asks with a wish of its own.
+pub fn OwnPages.wants_report(own: OwnPages) -> bool { own.settings.is_report_open && own.settings.section == .Some(.About) }
+
+// The theme editor asks where the colours of the app are used. The answers come with the next turn, in `Given`.
+
+/// Which colour is chosen in the editor, if one is.
+///
+///     if own.usage_ask() is .Some(ask) {
+///         if is_another(ask) { let probe = look.tokens.probing(ask.roles, ask.series); ..`Bars.probed`, `Surfaces.probed`, `dash.page.Page.probed`.. }
+///     }
+///
+/// To answer builds everything in the window twice, so keep what was found: look again only for another colour, and while the page changes at most every
+/// `usage_refresh_ms`, as the Rust app does. Where the places lie now is asked in every frame.
+pub fn OwnPages.usage_ask(own: OwnPages) -> Option<view UsageAsk> from { own } { if own.editor.usage.is_empty() { .None } else { .Some(own.editor.usage[0]) } }
+/// The point that rests under the pointer while Inspect is on. The answer holds as long as the point is the same.
+pub fn OwnPages.inspect_ask(own: OwnPages) -> Option<view InspectAsk> from { own } { if own.editor.inspect.is_empty() { .None } else { .Some(own.editor.inspect[0]) } }

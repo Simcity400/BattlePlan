@@ -1,0 +1,222 @@
+/// The game's interface files for the battle window of the simulator's page, read by whoever has the files mounted that the ships come from, and put on the card there.
+///
+/// | | Who | What |
+/// |---|---|---|
+/// | a window is wanted for the first time | the turn | `Simulating.window(WindowWork.open(..))`: a step for whoever has the files |
+/// | they are read | the keeper | `Host.do_window`: the files, their pictures on the card, the pipelines. `WindowDone` brings a `WindowKit` and a `Theatre` |
+/// | the window lacks pictures or letters | the turn | the kit goes out once more with what is wanted (`WindowWork.read`); the window keeps its last picture meanwhile |
+/// | they are read | the keeper | into the kit, on the card, with their pipelines; the kit comes back |
+///
+/// So no turn reads, sends or compiles anything for this window, and the kit is never shared: either the turn has it or the keeper. The turn's half stands in app/turn/stage.blood.
+///
+/// Opening the files costs what `map.windows.host.Host.open` says, once for each lab whose window is shown; what is wanted later some ms.
+namespace app.simulator.host
+
+/// What the window is laid out and drawn with. `words`: the game's texts of these files. The theatre that was opened with it goes before it.
+pub linear struct WindowKit { pub host: map.windows.host.Host, pub passes: shade.Passes, pub words: Shared<content.texts.localisation.Localisation> }
+/// Gives back everything that it has on the card.
+pub fn WindowKit.close(move kit: WindowKit) needs { wgpu.Gpu } {
+    let WindowKit { host, passes, words } = move kit
+    host.close()
+    passes.close()
+    words.release()
+}
+
+/// What the turn asks for. `ticket`: comes back with the answer. `card`: a hand of its own on it. `kit`: none while the files are not open; else `wanted` is read into it.
+pub linear struct WindowWork { ticket: u64, lab: u64, card: wgpu.Card, format: wgpu.TextureFormat, kit: Vec<WindowKit>, wanted: Vec<map.gui.sprites.Wanted> }
+/// The files of this lab. `format`: of the picture that the window is drawn into.
+pub fn WindowWork.open(ticket: u64, lab: u64, move card: wgpu.Card, format: wgpu.TextureFormat) -> WindowWork { WindowWork { ticket, lab, card: move card, format, kit: Vec.new_linear(), wanted: [] } }
+/// What the window lacks (`Theatre.take_wanted`).
+pub fn WindowWork.read(ticket: u64, lab: u64, move card: wgpu.Card, format: wgpu.TextureFormat, move kit: Vec<WindowKit>, move wanted: Vec<map.gui.sprites.Wanted>) -> WindowWork { WindowWork { ticket, lab, card: move card, format, kit: move kit, wanted } }
+/// Nobody has begun it: what was given with it, for whoever asks again.
+pub fn WindowWork.undone(move work: WindowWork) -> (u64, Vec<WindowKit>, Vec<map.gui.sprites.Wanted>) needs { wgpu.Gpu } {
+    let WindowWork { ticket, card, kit, wanted, .. } = move work
+    card.close()
+    (ticket, move kit, move wanted)
+}
+fn WindowWork.close(move work: WindowWork) needs { wgpu.Gpu } {
+    let (_, kit, _) = work.undone()
+    for one in move kit { one.close() }
+}
+
+/// What came of it. `theatre`: one behind the opening. `refused`: why the window can't be shown; a kit that was given comes back all the same.
+pub linear struct WindowDone { ticket: u64, kit: Vec<WindowKit>, theatre: Vec<map.windows.simulated.Theatre>, refused: Option<str> }
+pub fn WindowDone.apart(move done: WindowDone) -> (u64, Vec<WindowKit>, Vec<map.windows.simulated.Theatre>, Option<str>) {
+    let WindowDone { ticket, kit, theatre, refused } = move done
+    (ticket, move kit, move theatre, refused)
+}
+/// Throws it away, for `Made.discard`.
+pub fn WindowDone.close(move done: WindowDone) needs { wgpu.Gpu } {
+    let WindowDone { kit, theatre, .. } = move done
+    for one in move theatre { one.close() }
+    for one in move kit { one.close() }
+}
+
+/// The texts of a lab, for its window: one, or none and why. `token`: of its `Read`.
+linear struct KeptWords { token: settings.machine.Token, words: Vec<Shared<content.texts.localisation.Localisation>>, why: str }
+fn KeptWords.release(move kept: KeptWords) {
+    let KeptWords { words, .. } = move kept
+    for one in move words { one.release() }
+}
+/// A share of them; without any the reason.
+fn Host.words_of(host: Host, lab: u64) -> (Vec<Shared<content.texts.localisation.Localisation>>, str) { host.words.with { mut all => words_in(all, lab) } }
+priv fn words_in(all: [KeptWords], lab: u64) -> (Vec<Shared<content.texts.localisation.Localisation>>, str) {
+    let (found, why) = (Vec.new_linear<Shared<content.texts.localisation.Localisation>>(), NOT_LOADED.clone())
+    for at in 0..all.len() {
+        if all[at].token.number != lab { continue }
+        why = all[at].why.clone()
+        for i in 0..all[at].words.len() { found.push_linear(all[at].words[i].share()) }
+    }
+    (move found, why)
+}
+
+/// Whose files the window comes from: the step for the turn. 0.1 us.
+///
+/// Several keepers may have something to do here at once: the ships are another recording's while the keeper of those before is still busy. So the order names its work, and nobody reads a window with files of other mods.
+fn Host.begin_window(host: Host, move work: WindowWork) -> Step {
+    let ticket = work.ticket
+    host.windows.with { mut all => all.push_linear(move work) }
+    .Window { ticket, role: host.benches.with { mut all => if all.is_empty() { .None } else { all[0].role } } }
+}
+/// What nobody has begun yet: of this order, one or none, or all of it.
+fn Host.window_work(host: Host, ticket: Option<u64>) -> Vec<WindowWork> { host.windows.with { mut all => work_of(mut all, ticket) } }
+priv fn work_of(mut all: Vec<WindowWork>, ticket: Option<u64>) -> Vec<WindowWork> {
+    let found = Vec.new_linear<WindowWork>()
+    let before = std.mem.replace(mut all, Vec.new_linear<WindowWork>())
+    for one in move before { if ticket is .None || ticket == .Some(one.ticket) { found.push_linear(move one) } else { all.push_linear(move one) } }
+    found
+}
+
+/// For the keeper of an open campaign, whose recording the ships are of. The arm in `keep_round`:
+///
+///     .BattleWindow(ticket) => simulator_host.do_window(ticket, files, shades, stops.files, inbox)?
+///
+/// The first time as long as the interface files take, and the keeper does nothing else meanwhile; then some ms.
+pub fn Host.do_window(host: Host, ticket: u64, files: campaign.content.Files, shades: app.turn.Shades, stop: content.layers.Stop, inbox: app.turn.Inbox) needs { app.turn.Outside } fails { content.Failure } {
+    files.check_reads()?
+    let waits = false
+    for work in move host.window_work(.Some(ticket)) {
+        if move work.done(host, files, shades, stop, true) is .Some(done) { inbox.put_window(move done) } else { waits = true }
+    }
+    if waits { files.check_reads()? }
+}
+/// The same for the keeper of the installed game. The arm in `keep_installed`:
+///
+///     .BattleWindow(ticket) => simulator_host.do_installed_window(ticket, mut installed, shades, stop, inbox)
+pub fn Host.do_installed_window(host: Host, ticket: u64, mut installed: app.base.Installed, shades: app.turn.Shades, stop: content.layers.Stop, inbox: app.turn.Inbox) needs { app.turn.Outside } {
+    match (try installed.files(stop)) {
+        .Ok(files) => for work in move host.window_work(.Some(ticket)) {
+            if move work.done(host, files, shades, stop, false) is .Some(done) { inbox.put_window(move done) }
+        }
+        .Err(failure) => for work in move host.window_work(.Some(ticket)) { inbox.put_window(work.refused(failure.why)) }
+    }
+}
+fn WindowWork.refused(move work: WindowWork, why: str) -> WindowDone needs { wgpu.Gpu } {
+    let (ticket, kit, _) = work.undone()
+    WindowDone { ticket, kit: move kit, theatre: Vec.new_linear(), refused: .Some(why.clone()) }
+}
+priv fn WindowWork.done(move work: WindowWork, host: Host, files: campaign.content.Files, shades: app.turn.Shades, stop: content.layers.Stop, can_retry: bool) -> Option<WindowDone> needs { app.turn.Outside } {
+    let WindowWork { ticket, lab, card, format, kit, wanted } = move work
+    let theatre = Vec.new_linear<map.windows.simulated.Theatre>()
+    let (words, no_words) = host.words_of(lab)
+    let refused: Option<str> = .Some(no_words)
+    if move host.bench() is .Some(kept) {
+        // Another lab meanwhile: the turn waits for this one no more.
+        if kept.token.number != lab { refused = .Some(STOPPED.clone()) } else if !words.is_empty() {
+            refused = kept.bench.with { own => worked(own, words[0], mut card, format, mut kit, mut theatre, wanted, files, shades, stop) }
+        }
+        kept.release()
+    }
+    for one in move words { one.release() }
+    if can_retry && (try files.check_reads()) is .Err(_) {
+        // An opening made both the theatre and its kit. For an existing window the kit belongs to the page and travels with the question.
+        let opened = !theatre.is_empty()
+        for one in move theatre { one.close() }
+        if opened { for one in move std.mem.replace(mut kit, Vec.new_linear<WindowKit>()) { one.close() } }
+        let again = WindowWork { ticket, lab, card: move card, format, kit: move kit, wanted }
+        host.windows.with { mut all => all.push_linear(move again) }
+        return .None
+    }
+    card.close()
+    .Some(WindowDone { ticket, kit: move kit, theatre: move theatre, refused })
+}
+/// Why it can't be done; nothing when it is.
+priv fn worked(
+    own: Bench, words: Shared<content.texts.localisation.Localisation>, mut card: wgpu.Card, format: wgpu.TextureFormat, mut kit: Vec<WindowKit>, mut theatre: Vec<map.windows.simulated.Theatre>, wanted: [map.gui.sprites.Wanted]
+    files: campaign.content.Files, shades: app.turn.Shades, stop: content.layers.Stop,
+) -> Option<str> needs { app.turn.Outside } {
+    let made: Result<Option<Opened>, str> = words.with { texts => worked_with(own, texts, mut card, format, mut kit, wanted, files, shades, stop) }
+    match move made {
+        .Err(why) => .Some(why)
+        .Ok(.None) => .None
+        .Ok(.Some(one)) => {
+            let Opened { host, passes, theatre: first } = move one
+            kit.push_linear(WindowKit { host, passes: move passes, words: words.share() })
+            theatre.push_linear(move first)
+            .None
+        }
+    }
+}
+/// The files just opened, with everything that needs the card.
+priv linear struct Opened { host: map.windows.host.Host, passes: shade.Passes, theatre: map.windows.simulated.Theatre }
+/// Nothing when a kit was read into.
+priv fn worked_with(
+    own: Bench, texts: content.texts.localisation.Localisation, mut card: wgpu.Card, format: wgpu.TextureFormat, mut kit: Vec<WindowKit>, wanted: [map.gui.sprites.Wanted], files: campaign.content.Files, shades: app.turn.Shades
+    stop: content.layers.Stop,
+) -> Result<Option<Opened>, str> needs { app.turn.Outside } {
+    let layers = layers_of(files) catch { content.Failure { why, .. } => return .Err(why.clone()) }
+    let stopped = layers.stopped_by(stop)
+    let size = map_size_of(stopped) catch { content.Failure { why, .. } => return .Err(why.clone()) }
+    // As in the Rust app: the simulator's own language, and the player's way of decoding textures.
+    let given = map.windows.host.HostGiven { layers: stopped, texts, defines: own.lab.own.defines, decode: decode_of(layers, files.user), language: simulator.lab.LANGUAGE, map_size: size, shaders: shades.store }
+    if kit.is_empty() { return match move (try opened(given, mut card, format)) { .Ok(one) => .Ok(.Some(move one)), .Err(refused) => .Err(refused.why.clone()) } }
+    for one in wanted { if (try read_into(mut kit[0], given, mut card, format, one)) is .Err(refused) { return .Err(refused.why.clone()) } }
+    .Ok(.None)
+}
+
+/// Why something of the window is not on the card: a file, or the card itself.
+priv struct Unready { why: str }
+priv fn opened(given: map.windows.host.HostGiven, mut card: wgpu.Card, format: wgpu.TextureFormat) -> Opened needs { map.world.Loading } fails { Unready } {
+    let (host, uploads) = read_files(given, card)?
+    if (try uploads.send(mut card)) is .Err(fault) {
+        host.close()
+        fail Unready { why: fault.why.clone() }
+    }
+    let passes = shade.Passes.open()
+    match move (try map.windows.simulated.Theatre.open(card, passes, host.art, format)) {
+        .Ok(theatre) => Opened { host, passes: move passes, theatre: move theatre }
+        .Err(fault) => {
+            passes.close()
+            host.close()
+            fail Unready { why: fault.why.clone() }
+        }
+    }
+}
+priv fn read_files(given: map.windows.host.HostGiven, card: wgpu.Card) -> (map.windows.host.Host, map.base.Uploads) needs { map.world.Loading } fails { Unready } {
+    let uploads = map.base.Uploads.new(card)
+    errdefer uploads.discard()
+    let host = map.windows.host.Host.open(given, card, mut uploads) catch {
+        content.Failure { why, .. } => fail Unready { why: why.clone() }
+        wgpu.CardFault { why, .. } => fail Unready { why: why.clone() }
+    }
+    (host, move uploads)
+}
+/// What the window wants, into the kit and onto the card.
+priv fn read_into(mut kit: WindowKit, given: map.windows.host.HostGiven, mut card: wgpu.Card, format: wgpu.TextureFormat, wanted: map.gui.sprites.Wanted) needs { map.world.Loading } fails { Unready } {
+    let since = given.layers.mount.failed_reads()
+    let came = kit.host.read(given, card, wanted.clone()) catch {
+        content.Failure { why, .. } => fail Unready { why: why.clone() }
+        wgpu.CardFault { why, .. } => fail Unready { why: why.clone() }
+    }
+    if given.layers.mount.unanswered_since(since) is .Some(why) {
+        came.discard()
+        fail Unready { why }
+    }
+    kit.host.arrive(move came, mut card) catch {
+        content.Failure { why, .. } => fail Unready { why: why.clone() }
+        wgpu.CardFault { why, .. } => fail Unready { why: why.clone() }
+    }
+    // Equal pipelines are one, whoever asks for them: with these made here the window's own painters find theirs in the turn (`Theatre.follow`).
+    let painter = map.gui.sprites.Painter.open(card, kit.passes, kit.host.art, format) catch { wgpu.CardFault { why, .. } => fail Unready { why: why.clone() } }
+    painter.close()
+}

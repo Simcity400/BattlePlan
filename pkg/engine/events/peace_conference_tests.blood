@@ -1,0 +1,44 @@
+namespace engine.events
+
+priv const PEACE_GAME: u64 = 0x1000
+priv const PEACE_HERE: exe.sites.Synthetic = exe.sites.Synthetic {}
+
+priv fn conferences() -> engine.country.Made {
+    let made = engine.country.Made.new(PEACE_GAME, 0xc00)
+    made.put_list(PEACE_GAME + engine.world.GameState.PEACE_CONFERENCES_DATA.offset, 0x1600, 2)
+    for (i, pointer, id, turn, finalized) in [(0u64, 0x1700u64, std.u64.MAX - 1, std.i32.MIN, 0x80u8), (1, 0x1900, 1, std.i32.MAX, 1)] {
+        made.put_64(0x1600 + i * 8, pointer)
+        made.put_table(pointer, engine.parts.PeaceConference.VTABLE_RVA)
+        made.put_64(pointer + engine.parts.PeaceConference.REFERENCE.offset, id)
+        made.put_i32(pointer + engine.parts.PeaceConference.CURRENT_TURN.offset, turn)
+        made.put_8(pointer + engine.parts.PeaceConference.FINALIZED.offset, finalized)
+    }
+    made
+}
+priv fn conferences_in(made: engine.country.Made, state: u64) -> (str, Vec<PeaceConferenceRow>) {
+    let rows: Vec<PeaceConferenceRow> = []
+    let why = ""
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(PEACE_HERE), engine.memory.Known.Nothing } { why = engine.country.why(try PeaceConference.walk(state, mut rows)) }
+    (why, rows)
+}
+
+test "conferences come by their number, each with its place in the game's list" {
+    let (why, rows) = conferences_in(conferences(), PEACE_GAME)
+    assert why == ""
+    assert rows == [
+        PeaceConferenceRow { id: 1, ordinal: 1, current_turn: std.i32.MAX, finalized: 1 }
+        PeaceConferenceRow { id: std.u64.MAX - 1, ordinal: 0, current_turn: std.i32.MIN, finalized: 0x80 }
+    ]
+}
+
+test "no conference is something else than a list that makes no sense or a conference that isn't one" {
+    let made = conferences()
+    let list = PEACE_GAME + engine.world.GameState.PEACE_CONFERENCES_DATA.offset
+    let none = made.with_64(list, 0).with_32(list + 12, 0)
+    let (why, rows) = conferences_in(none, PEACE_GAME)
+    assert why == "" && rows.len() == 0
+    for count in [1u32, 3, std.u32.MAX] { assert conferences_in(none.with_32(list + 12, count), PEACE_GAME).0 != "" }
+    assert conferences_in(none, 0).0 != ""
+    for (at, value) in [(0x1608u64, 0u64), (0x1900, 0), (0x1908, 0), (0x1908, std.u64.MAX - 1)] { assert conferences_in(made.with_64(at, value), PEACE_GAME).0 != "" }
+    assert conferences_in(made.without(0x1900 + engine.parts.PeaceConference.FINALIZED.offset, 1), PEACE_GAME).0 != ""
+}

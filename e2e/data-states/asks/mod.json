@@ -1,0 +1,18 @@
+{
+ "about": "A recording made with a mod names what only the mod knows, lists the mod, tells its events apart, and needs neither the mod nor the game for it. The pictures of its equipment are held by the comparison of C5",
+ "from": ["mod_stack.rs a_recording_made_through_a_mod_names_what_only_the_mod_defines_lists_the_mod_and_needs_no_installation_to_do_so", "mod_stack.rs the_command_line_tells_an_air_ace_event_from_a_plain_one_with_nothing_cached"],
+ "folders": {"stack": "mod-stack"},
+ "steps": [
+  {"write": "$(stack)/game/user/mod/zz.mod", "text": "name=\"zz\"\npath=\"$(stack.replace('\\\\', '/'))/game/mods/zz\"\n"},
+  [["data", "read", "$(stack)/modded.battleplan", "world.countries", "--hour", "0"],
+    "names = {row[0]: row[1] for row in it.readings[0].rows}",
+    "names['ZZA#7'] == 'Zedland' and names['ZZB#8'] == 'Bexmark'"],
+  [["recording", "info", "$(stack)/modded.battleplan"], "any(layer.name == 'zz' for layer in it.modStack)"],
+  [["data", "read", "$(stack)/events.battleplan", "politics.feed", "--from", "0", "--to", "1"],
+    "kind = [column.key for column in it.columns].index('kind')",
+    "sorted(row.cells[kind] for row in it.occurrences if 'event' in str(row.cells[kind])) == ['Air ace event', 'Country event']"],
+  {"delete": "$(stack)/game"},
+  [["data", "read", "$(stack)/modded.battleplan", "world.countries", "--hour", "0"],
+    "{row[0]: row[1] for row in it.readings[0].rows} == names"]
+ ]
+}

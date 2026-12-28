@@ -1,0 +1,24 @@
+/// Small memories of what was read.
+namespace engine.memory
+
+/// Which slots of a table a walk has met. Slots from `DIRECT` on are left to the caller's own way of looking.
+pub struct SlotSet { priv words: Vec<u64>, priv marked: Vec<u32> }
+pub const SlotSet.DIRECT: u32 = 0x1_0000
+priv const SLOT_WORDS: u64 = 1024
+
+pub fn SlotSet.new() -> SlotSet { SlotSet { words: Vec.filled(SLOT_WORDS, 0u64), marked: [] } }
+
+/// Marks a slot, and answers whether it was marked before.
+pub fn SlotSet.insert(mut set: SlotSet, slot: u32, seen_before: () -> bool fails E) -> bool fails E {
+    if slot >= SlotSet.DIRECT { return seen_before()? }
+    let word = (slot / 64).to_u64()
+    let bit = 1u64 << (slot % 64)
+    if set.words[word] & bit != 0 { return true }
+    set.words[word] |= bit
+    set.marked.push(slot)
+    false
+}
+pub fn SlotSet.clear(mut set: SlotSet) {
+    for slot in set.marked { set.words[(slot / 64).to_u64()] = 0 }
+    set.marked.clear()
+}

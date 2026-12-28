@@ -1,0 +1,126 @@
+/// Histories as they are kept: a campaign of 22 years has 2.6 million spans of research alone, most of them the reading of a slot on one day. A finding keeps those of its runs (`HeldRows`) and the
+/// campaign those of the shown line (`HeldSpans`), in a fifth of what `FoundSpan` and `Span` take.
+namespace facts.kit
+
+/// Where and when it holds, and what. `lengths`: the hours of each, or 0 while it holds.
+struct Columns { starts: Narrow, lengths: Narrow, keys: Halves, lanes: Halves, ids: Halves, marks: Narrow }
+priv fn Columns.memory(columns: Columns) -> u64 { columns.starts.memory() + columns.lengths.memory() + columns.keys.memory() + columns.lanes.memory() + columns.ids.memory() + columns.marks.memory() }
+/// The hours from `first` to `last`.
+@inline
+priv fn length_of(first: i32, last: i32) -> i64 { last.to_i64() - first.to_i64() + 1 }
+@inline
+priv fn last_of(first: i64, length: i64) -> i32 { (first + length - 1).to_i32() }
+
+/// What a finding keeps of a history in one run. In a file it is `SpanRows`. `told`: everything but the spans, and the spans as well while the finding is on its way out of the file: it is checked and its parts are
+/// put together before it is packed, once.
+pub struct HeldRows { priv packed: Columns, priv told: SpanRows }
+pub fn HeldRows.nothing() -> HeldRows { HeldRows.of(SpanRows.nothing()) }
+pub fn HeldRows.of(rows: SpanRows) -> HeldRows {
+    let (spans, count) = (rows.spans.view_of(), rows.spans.len())
+    HeldRows {
+        packed: Columns {
+            starts: Narrow.of(count, { at => spans[at].first.to_i64() }), lengths: Narrow.of(count, { at => if spans[at].last == STILL { 0 } else { length_of(spans[at].first, spans[at].last) } })
+            keys: Halves.of(count, { at => spans[at].key }), lanes: Halves.of(count, { at => spans[at].lane }), ids: Halves.of(count, { at => spans[at].id.to_u64() })
+            marks: Narrow.of(count, { at => if spans[at].began { 1 } else { 0 } })
+        }
+        told: SpanRows { spans: [], dark: rows.dark.clone(), reasons: rows.reasons.clone(), ended: rows.ended.clone() }
+    }
+}
+/// Not packed yet: whoever takes it out of a file says `pack` when it is whole.
+fn HeldRows.loose(move rows: SpanRows) -> HeldRows { HeldRows { packed: HeldRows.nothing().packed, told: move rows } }
+fn HeldRows.pack(mut held: HeldRows) { if !held.told.spans.is_empty() { held = HeldRows.of(held.told) } }
+pub fn HeldRows.len(held: HeldRows) -> u64 { held.packed.starts.len() + held.told.spans.len() }
+/// As a sweep has told it.
+pub fn HeldRows.rows(held: HeldRows) -> SpanRows {
+    if !held.told.spans.is_empty() { return held.told.clone() }
+    let (count, room) = (held.len(), Rooms.new())
+    let spans: Vec<FoundSpan> = Vec.with_capacity(count)
+    for block in 0..(count + TOGETHER - 1) / TOGETHER {
+        room.read(held.packed, block)
+        for at in 0..std.num.min(TOGETHER, count - block * TOGETHER) {
+            let (first, length) = (room.starts[at], room.lengths[at])
+            spans.push(FoundSpan { first: first.to_i32(), last: if length == 0 { STILL } else { last_of(first, length) }, key: room.key(at), lane: room.lane(at), id: room.id(at), began: room.marks[at] != 0 })
+        }
+    }
+    SpanRows { spans, dark: held.told.dark.clone(), reasons: held.told.reasons.clone(), ended: held.told.ended.clone() }
+}
+/// The same for whoever needs the rest no more.
+fn HeldRows.into_rows(move held: HeldRows) -> SpanRows {
+    if held.told.spans.is_empty() { return held.rows() }
+    let HeldRows { told, .. } = move held
+    told
+}
+fn HeldRows.is_sound(held: HeldRows, first: i32, through: i32) -> bool { if held.told.spans.is_empty() { facts.sweep.is_sound_history(held.rows(), first, through) } else { facts.sweep.is_sound_history(held.told, first, through) } }
+pub fn HeldRows.memory(held: HeldRows) -> u64 {
+    let bytes = held.packed.memory() + std.mem.size_of<FoundSpan>() * held.told.spans.cap() + 12 * held.told.dark.cap() + 16 * held.told.ended.cap()
+    for text in held.told.reasons { bytes += 24 + text.cap() }
+    bytes
+}
+impl std.Eq for HeldRows { fn eq(a: HeldRows, b: HeldRows) -> bool { a.rows() == b.rows() } }
+impl record.rows.Value for HeldRows {
+    fn zero() -> HeldRows { HeldRows.nothing() }
+    fn has_zero() -> bool { true }
+    fn is_zero(x: HeldRows) -> bool { x.len() == 0 && x.told.dark.is_empty() && x.told.reasons.is_empty() && x.told.ended.is_empty() }
+    fn put(x: HeldRows, mut out: std.bytes.Bytes) fails { record.Invalid } { record.rows.Value.put(x.rows(), mut out)? }
+    fn take(bytes: [u8], mut at: u64) -> HeldRows fails { record.Invalid } { HeldRows.loose(record.rows.Value.take(bytes, mut at)?) }
+}
+
+/// A block of all columns, side by side.
+priv struct Rooms { starts: Vec<i64>, lengths: Vec<i64>, key: (Vec<i64>, Vec<i64>), lane: (Vec<i64>, Vec<i64>), id: (Vec<i64>, Vec<i64>), marks: Vec<i64> }
+priv fn room() -> Vec<i64> { Vec.filled(TOGETHER, 0i64) }
+priv fn Rooms.new() -> Rooms { Rooms { starts: room(), lengths: room(), key: (room(), room()), lane: (room(), room()), id: (room(), room()), marks: room() } }
+priv fn Rooms.read(mut rooms: Rooms, columns: Columns, block: u64) {
+    columns.starts.read(block, mut rooms.starts)
+    columns.lengths.read(block, mut rooms.lengths)
+    columns.keys.high.read(block, mut rooms.key.0)
+    columns.keys.low.read(block, mut rooms.key.1)
+    columns.lanes.high.read(block, mut rooms.lane.0)
+    columns.lanes.low.read(block, mut rooms.lane.1)
+    columns.ids.high.read(block, mut rooms.id.0)
+    columns.ids.low.read(block, mut rooms.id.1)
+    columns.marks.read(block, mut rooms.marks)
+}
+@inline
+priv fn whole_of(high: i64, low: i64) -> u64 { high.to_u64() << 32 | low.to_u64() }
+@inline
+priv fn Rooms.key(rooms: Rooms, at: u64) -> u64 { whole_of(rooms.key.0[at], rooms.key.1[at]) }
+@inline
+priv fn Rooms.lane(rooms: Rooms, at: u64) -> u64 { whole_of(rooms.lane.0[at], rooms.lane.1[at]) }
+@inline
+priv fn Rooms.id(rooms: Rooms, at: u64) -> i64 { whole_of(rooms.id.0[at], rooms.id.1[at]).to_i64() }
+
+/// A history over a line. `gaps` and `reasons` as in `Spans`.
+pub struct HeldSpans { priv spans: Columns, pub gaps: Vec<SpanGap>, pub reasons: Vec<str> }
+priv const HELD_BEFORE: i64 = 1
+priv const UNSEEN: i64 = 2
+pub fn HeldSpans.of(move whole: Spans) -> HeldSpans {
+    let Spans { spans: every, gaps, reasons } = move whole
+    let (spans, count) = (every.view_of(), every.len())
+    let columns = Columns {
+        starts: Narrow.of(count, { at => spans[at].start.to_i64() }), lengths: Narrow.of(count, { at => if spans[at].end is .Some(end) { length_of(spans[at].start, end) } else { 0 } })
+        keys: Halves.of(count, { at => spans[at].key }), lanes: Halves.of(count, { at => spans[at].lane }), ids: Halves.of(count, { at => spans[at].id.to_u64() })
+        marks: Narrow.of(count, { at => (if spans[at].held_before { HELD_BEFORE } else { 0 }) + (if spans[at].unseen { UNSEEN } else { 0 }) })
+    }
+    HeldSpans { spans: columns, gaps: move gaps, reasons: move reasons }
+}
+pub fn HeldSpans.len(held: HeldSpans) -> u64 { held.spans.starts.len() }
+pub fn HeldSpans.memory(held: HeldSpans) -> u64 { held.spans.memory() }
+/// How many of them have begun by an hour.
+pub fn HeldSpans.begun(held: HeldSpans, hour: i32) -> u64 { held.spans.starts.below(hour.to_i64() + 1) }
+pub fn HeldSpans.at(held: HeldSpans, place: u64) -> Span {
+    let own: view Columns = held.spans
+    span_of(own.starts.at(place), own.lengths.at(place), own.keys.at(place), own.lanes.at(place), own.ids.at(place).to_i64(), own.marks.at(place))
+}
+@inline
+priv fn span_of(start: i64, length: i64, key: u64, lane: u64, id: i64, marks: i64) -> Span {
+    Span { key, lane, id, start: start.to_i32(), end: if length == 0 { .None } else { .Some(last_of(start, length)) }, held_before: marks & HELD_BEFORE != 0, unseen: marks & UNSEEN != 0 }
+}
+/// The first `count` of them, as `known` tells each.
+pub fn HeldSpans.first(held: HeldSpans, count: u64, known: (Span) -> Span) -> Vec<Span> {
+    let (out, rooms): (Vec<Span>, Rooms) = (Vec.with_capacity(count), Rooms.new())
+    for block in 0..(count + TOGETHER - 1) / TOGETHER {
+        rooms.read(held.spans, block)
+        for at in 0..std.num.min(TOGETHER, count - block * TOGETHER) { out.push(known(span_of(rooms.starts[at], rooms.lengths[at], rooms.key(at), rooms.lane(at), rooms.id(at), rooms.marks[at]))) }
+    }
+    out
+}

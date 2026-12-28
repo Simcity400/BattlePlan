@@ -1,0 +1,144 @@
+/// The names of divisions: what each is made of, and the group of names that its template gives it.
+namespace oracle.rest.combat_details
+
+/// Which template the name of a division belongs to, as the recording says.
+@derive(Copy, Eq)
+pub enum MemberTemplate {
+    Recorded(u64)
+    /// The recording is from before it was kept.
+    NotInRecording
+    Absent
+}
+pub struct MemberTemplates { priv references: std.BTreeMap<u64, u64>, priv is_recorded: bool }
+/// Out of the rows of `DivisionStatus`.
+pub fn MemberTemplates.of(rows: [record.tables.domains.land.DivisionStatusRow]) -> MemberTemplates {
+    let templates = MemberTemplates { references: std.BTreeMap.new(), is_recorded: true }
+    for row in rows {
+        let known: Option<u64> = if row.name_template is .Value(kept) { kept.value } else { .None }
+        if known is .Some(template) { templates.references.insert(row.division, template) } else if oracle.read_of(row.naming) is .Some(naming) && naming.is_some() { templates.is_recorded = false }
+    }
+    templates
+}
+pub fn MemberTemplates.template(templates: MemberTemplates, division: u64) -> MemberTemplate {
+    if templates.references.get_cloned(division) is .Some(template) { .Recorded(template) } else if templates.is_recorded { .Absent } else { .NotInRecording }
+}
+
+/// The templates that the recording has in this hour, or why it can't say.
+pub struct NameTemplates { priv recorded: Result<std.BTreeSet<u64>, str> }
+/// Refuses when the table is read in this hour and not whole.
+pub fn NameTemplates.of(captured: oracle.Captured, members: MemberTemplates, report: oracle.Report) -> NameTemplates fails { record.Invalid } {
+    if members.references.len() == 0 { return NameTemplates { recorded: .Err("no member template reference is recorded") } }
+    if !report.refresh_is_current(.DivisionTemplates, captured.frame.hour) {
+        return NameTemplates { recorded: .Err("DivisionTemplates is not read at this hour, so a name member template with no saved division_templates entry cannot be proved deleted") }
+    }
+    let rows: Vec<record.tables.base.DivisionTemplateRow> = captured.frame.complete()?
+    NameTemplates { recorded: .Ok(oracle.numbers_of(rows.len(), { at => rows[at].template })) }
+}
+
+priv const NOT_IN_RECORDING: str = "this recording does not record the name member's template reference (it was made before every recording carried it). Deployment copies its line's name member into the new division, template reference included, so a live member can name an older template of its country, or one deleted since (no group); the save does not store that reference and a load rebinds it to the division's template. For such a recording alone, a recorded group that differs from that template's is only checked to be no group or the group of a saved template of the same country"
+priv const ABSENT: str = "no name member template reference is recorded for the member's division at this hour (it has no DivisionStatus row with naming operands), so its name group is not compared"
+
+/// Whether the group of names could be told, and which it is.
+priv enum Told {
+    Unknown
+    Group(Option<Vec<u8>>)
+}
+priv fn group_of_names(label: str, member: MemberTemplate, recorded: [u8], unit: content.save.units.Division, templates: NameTemplates, saved: std.BTreeMap<u64, content.save.units.DivisionTemplate>, mut report: oracle.Report) -> Told {
+    let rebound = unit.alternate_template
+    if rebound.is_none() { rebound = unit.template }
+    let reference: u64 = 0
+    match member {
+        .Recorded(own) => reference = own
+        .Absent => {
+            report.limitation(ABSENT, label.clone())
+            return .Unknown
+        }
+        .NotInRecording => return rebound_group(label, recorded, rebound, unit.alternate_template.is_none(), saved, mut report)
+    }
+    if reference == 0 { return .Group(.None) }
+    if saved.get_view(reference) is .Some(template) { return .Group(template.names_group.clone()) }
+    let known = rebound
+    if known.is_none() && saved.first_key_value_cloned() is .Some(first) { known = .Some(first.0) }
+    let kind: Option<u32> = if known is .Some(template) { .Some(template.to_u32()) } else { .None }
+    if kind != .Some(reference.to_u32()) {
+        report.difference("$label name member template $reference", "a division template reference", oracle.debugged(kind))
+        return .Unknown
+    }
+    if templates.recorded is .Err(reason) {
+        report.limitation(reason, label.clone())
+        return .Unknown
+    }
+    if templates.recorded is .Ok(own) && own.contains(reference) {
+        report.difference("$label name member template $reference", "saved division_templates entry", "absent")
+        return .Unknown
+    }
+    report.compared("name members of deleted templates", 1)
+    .Group(.None)
+}
+/// The group of the template that a load would give the division. A division that was just deployed may still have an older one.
+priv fn rebound_group(label: str, recorded: [u8], rebound: Option<u64>, from_deployment: bool, saved: std.BTreeMap<u64, content.save.units.DivisionTemplate>, mut report: oracle.Report) -> Told {
+    let .Some(reference) = rebound else { return .Group(.None) }
+    let .Some(template) = saved.get_view(reference) else {
+        report.difference("$label name template $reference", "saved division_templates entry", "absent")
+        return .Unknown
+    }
+    let group: Option<Vec<u8>> = template.names_group.clone()
+    let own: Vec<u8> = group.clone() ?? []
+    if !from_deployment || own.view_of() == recorded { return .Group(group) }
+    let is_known = recorded.is_empty()
+    if !is_known { saved.for_each { _, other => if other.country == template.country && oracle.there(other.names_group) is .Some(key) && key.view_of() == recorded { is_known = true } } }
+    if !is_known { return .Group(group) }
+    report.limitation(NOT_IN_RECORDING, label.clone())
+    .Group(if recorded.is_empty() { .None } else { .Some(recorded.to_vec()) })
+}
+
+/// Holds the name of a division against the save. `label` names the row. Who: `oracle.rest.combat_details` for those in combat,
+/// `oracle.rest.military` for all.
+pub fn compare_naming(label: str, row: record.tables.base.NameOperands, member: MemberTemplate, unit: content.save.units.Division, templates: NameTemplates, save: content.save.Save, mut report: oracle.Report) {
+    let .Some(saved) = oracle.there(unit.presentation.division_name) else {
+        report.difference("$label division_name", "present", "absent")
+        return
+    }
+    report.check({ => "$label name type" }, row.kind, saved.kind)
+    report.check({ => "$label name_order" }, row.order, saved.order ?? 0)
+    report.check({ => "$label is_name_ordered" }, row.ordered != 0, saved.ordered ?? true)
+    report.check({ => "$label override_set_programmatically" }, row.programmatic != 0, saved.programmatic ?? false)
+    let group: Option<Vec<u8>> = .None
+    if row.kind == 0 && (row.programmatic != 0 || row.custom.is_empty()) {
+        match group_of_names(label, member, row.group.view_of(), unit, templates, save.division_templates, mut report) {
+            .Unknown => return
+            .Group(own) => group = own
+        }
+    }
+    if row.programmatic == 0 || (row.kind == 0 && group.is_none()) || (row.kind == 2 && !row.custom.is_empty()) { check_optional_text("$label override", row.custom, saved.custom, mut report) } else {
+        let nothing: Vec<u8> = []
+        report.check({ => "$label override" }, row.custom, nothing)
+        if row.kind != 0 {
+            report.limitation(
+                "a programmatic override of a nonzero name type is shown only when its ship, operative or railway-gun group is null, which the capture does not read, so it is not recorded; only its flag is compared",
+                label.clone()
+            )
+        }
+    }
+    if row.kind == 0 && row.custom.is_empty() { check_optional_text("$label name group", row.group, group, mut report) }
+}
+
+priv fn template(country: str, group: str) -> content.save.units.DivisionTemplate {
+    let own = content.save.units.DivisionTemplate.default()
+    own.country = std.bytes.of_str(country)
+    own.names_group = if group.is_empty() { .None } else { .Some(std.bytes.of_str(group)) }
+    own
+}
+test "a division that was just deployed may have the names of an older template" {
+    let saved: std.BTreeMap<u64, content.save.units.DivisionTemplate> = std.BTreeMap.new()
+    saved.insert(5, template("GER", "INF"))
+    saved.insert(6, template("GER", "MOT"))
+    saved.insert(7, template("ITA", "ALP"))
+    let report = oracle.Report.new(.None)
+    assert rebound_group("x", b"INF", .Some(5), true, saved, mut report) is .Group(.Some(same)) && same.view_of() == b"INF" && report.limitations.len() == 0
+    assert rebound_group("x", b"MOT", .Some(5), true, saved, mut report) is .Group(.Some(older)) && older.view_of() == b"MOT" && report.limitations.len() == 1
+    assert rebound_group("x", b"ALP", .Some(5), true, saved, mut report) is .Group(.Some(own)) && own.view_of() == b"INF"
+    assert rebound_group("x", b"MOT", .Some(5), false, saved, mut report) is .Group(.Some(fixed)) && fixed.view_of() == b"INF"
+    assert rebound_group("x", b"", .Some(5), true, saved, mut report) is .Group(nothing) && nothing.is_none()
+    assert rebound_group("x", b"INF", .Some(9), true, saved, mut report) is .Unknown && report.differences == ["x name template 9: replay \"saved division_templates entry\", save \"absent\""]
+}

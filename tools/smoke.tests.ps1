@@ -19,7 +19,7 @@ foreach ($definition in $driverAst.FindAll({param($node)
     $node -is [Management.Automation.Language.FunctionDefinitionAst] -and
     $node.Name -in @(
         'Get-GameBuildDefinition', 'Resolve-GameBuild', 'Get-RecordingFormat', 'Assert-PublishedRecording', 'Assert-RecordingInspection',
-        'Get-SubstDriveNames', 'Resolve-LaunchUserDirectory', 'Write-LaunchSelection', 'Copy-ShaderCompiler', 'Get-PinnedShaderCompilerProduct', 'Test-PinnedShaderCompiler',
+        'Get-SubstDriveNames', 'Resolve-LaunchUserDirectory', 'Write-LaunchSelection', 'Write-RenderProfile',
         'Invoke-WithFocusRetry', 'Invoke-SequentialFocusInput', 'Get-UiRegionBox',
         'Test-UiPatchMatch', 'Resolve-UiDialogProbe', 'Resolve-SmokeUiProbes', 'Test-UiDialogState',
         'Reset-UiToCleanMap', 'Invoke-ObservedUiStep', 'Invoke-BoundedUiSequence',
@@ -29,9 +29,12 @@ foreach ($definition in $driverAst.FindAll({param($node)
     )
 }, $false)) { . ([scriptblock]::Create($definition.Extent.Text)) }
 
-$buildLiteral = 'pub const PINNED_BUILD: Build = Build { version: "1.0.0", exe_size: 2_000, exe_sha256: [0x12] };'
-$otherBuild = 'pub const OTHER: Build = Build { version: "2.0.0", exe_size: 3_000, exe_sha256: [0x34] };'
-$buildAlias = "pub const PINNED_BUILD: Build = REFERENCE;`r`n$otherBuild`r`n" + $buildLiteral.Replace('PINNED_BUILD', 'REFERENCE')
+function New-BuildText([string]$Name, [string]$Version, [string]$Size, [string]$Hash) {
+    "pub const ${Name}: Build = Build {`n    version: `"$Version`"`n    exe_size: $Size`n    exe_sha256: b`"$Hash`"`n}"
+}
+$buildLiteral = New-BuildText 'PINNED_BUILD' '1.0.0' '2_000' '\x12'
+$otherBuild = New-BuildText 'OTHER' '2.0.0' '3_000' '\x34'
+$buildAlias = "pub const PINNED_BUILD: Build = REFERENCE`r`n$otherBuild`r`n" + $buildLiteral.Replace('PINNED_BUILD', 'REFERENCE')
 foreach ($source in @($buildLiteral, $buildAlias)) {
     $build = Get-GameBuildDefinition $source 'PINNED_BUILD'
     if ($build.Version -ne '1.0.0' -or $build.Size -ne 2000 -or $build.Sha256 -ne '12') {
@@ -41,23 +44,27 @@ foreach ($source in @($buildLiteral, $buildAlias)) {
 
 function New-BuildDeclaration([string]$Name, [string]$Version, [byte[]]$Bytes) {
     $digest = [Security.Cryptography.SHA256]::Create().ComputeHash($Bytes)
-    $hash = ($digest | ForEach-Object { '0x{0:x2}' -f $_ }) -join ', '
-    "pub const ${Name}: Build = Build { version: `"$Version`", exe_size: $($Bytes.Length), exe_sha256: [$hash] };"
+    New-BuildText $Name $Version $Bytes.Length (-join ($digest | ForEach-Object { '\x{0:x2}' -f $_ }))
 }
 $reference = New-BuildDeclaration 'PINNED_BUILD' '1.0.0' @(1)
 $current = New-BuildDeclaration 'NEW_BUILD' '2.0.0' @(2, 3)
-$source = "pub const CURRENT_BUILD: Build = NEW_BUILD;`r`n$reference`r`n$current"
+$source = "pub const CURRENT_BUILD: Build = NEW_BUILD`r`n$reference`r`n$current"
 foreach ($bytes in @([byte[]]@(1), [byte[]]@(2, 3))) {
     $build = Resolve-GameBuild $source $bytes
     if (-not $build.Recognised -or $build.Warning) { throw 'The smoke driver warned about an exact supported build.' }
 }
 $changed = Resolve-GameBuild $source @(2, 4)
-$wrongSize = Resolve-GameBuild ($source.Replace('exe_size: 2,', 'exe_size: 3,')) @(2, 3)
+$wrongSize = Resolve-GameBuild ($source.Replace("exe_size: 2`n", "exe_size: 3`n")) @(2, 3)
 foreach ($build in @($changed, $wrongSize)) {
     if ($build.Recognised -or $build.Warning -notlike '*made for version 2.0.0*') { throw 'An unknown build needs a warning naming the current release.' }
 }
 
-$recordingFormat = Get-RecordingFormat ([IO.File]::ReadAllText((Join-Path (Split-Path -Parent (Split-Path -Parent $Driver)) 'crates\recording-format\src\header.rs')))
+$sourceRoot = Split-Path -Parent (Split-Path -Parent $Driver)
+foreach ($constant in @('CURRENT_BUILD', 'PINNED_BUILD')) {
+    $build = Get-GameBuildDefinition ([IO.File]::ReadAllText((Join-Path $sourceRoot 'pkg\exe\build\build.blood'))) $constant
+    if ($build.Sha256 -notmatch '^[0-9a-f]{64}$' -or $build.Size -lt 1000000) { throw "The smoke driver did not read $constant of pkg/exe/build/build.blood." }
+}
+$recordingFormat = Get-RecordingFormat ([IO.File]::ReadAllText((Join-Path $sourceRoot 'pkg\record\file\container.blood')))
 if ($recordingFormat -lt 1) { throw 'The smoke driver did not read the published recording format.' }
 $inspected = "replay=x format=1 bytes=2`r`nheader game=1`r`ncontent_verified=true sessions=1 branches=1 runs=3`r`nsession=1"
 Assert-RecordingInspection $inspected
@@ -178,6 +185,15 @@ function Assert-SmokeRestore([byte[]]$before, [string]$mode = 'normal') {
 }
 
 try {
+    $data = Join-Path $root 'render'
+    $gameFolder = Join-Path $root 'copy of game'
+    $userFolder = Join-Path $root 'copy of profile'
+    Write-RenderProfile $sourceRoot $data (Join-Path $gameFolder 'hoi4.exe') $userFolder
+    $settings = [IO.File]::ReadAllText((Join-Path $data 'BattlePlan\settings.json')) | ConvertFrom-Json
+    $folders = [IO.File]::ReadAllText((Join-Path $data 'BattlePlan\folders.json')) | ConvertFrom-Json
+    if ($settings.document.folders.game -ne $gameFolder -or $folders.user -ne $userFolder) {
+        throw 'The render must use the game and user folders named for this run.'
+    }
     $published = Join-Path $root 'published.battleplan'
     [IO.File]::WriteAllBytes($published, [byte[]]([Text.Encoding]::ASCII.GetBytes('BPRECORD') + [BitConverter]::GetBytes([uint32]$recordingFormat) + @(0, 0, 0, 0)))
     Assert-PublishedRecording $published $recordingFormat
@@ -252,32 +268,6 @@ try {
     if ($LASTEXITCODE -ne 0) { $substDrive = $null; throw 'Subst test prerequisite: could not create the synthetic drive.' }
     Assert-Launch 'subst profile names the drive' "UserDirectory is on subst drive ${substDrive}." ($substDrive + '\physical profile')
     Assert-ScratchRefusal ($substDrive + '\')
-    $built = Join-Path $root 'built'; $staged = Join-Path $root 'staged'
-    $null = New-Item -ItemType Directory -Path $built -Force
-    $null = New-Item -ItemType Directory -Path $staged
-    [IO.File]::WriteAllText((Join-Path $built 'dxcompiler.dll'), 'dxcompiler.dll')
-    $refused = $null
-    try { $null = Copy-ShaderCompiler $built $staged } catch { $refused = $_.Exception.Message }
-    if ($refused -notlike '*needs the pinned shader compiler*' -or (Test-Path -LiteralPath (Join-Path $staged 'dxcompiler.dll'))) { throw "A build without dxil.dll was not refused: $refused" }
-    [IO.File]::WriteAllText((Join-Path $built 'dxil.dll'), 'dxil.dll')
-    $compiler = Copy-ShaderCompiler $built $staged
-    if ($compiler -cne (Join-Path $staged 'dxcompiler.dll')) { throw "Staged compiler path: $compiler" }
-    foreach ($name in @('dxcompiler.dll', 'dxil.dll')) {
-        if ([IO.File]::ReadAllText((Join-Path $staged $name)) -cne $name) { throw "The staged compiler lacks $name." }
-    }
-    if (Test-Path -LiteralPath (Join-Path $staged 'shader-tools')) { throw 'The staged viewer took a shader-tools folder.' }
-    $script:Passed++; Write-Host 'PASS the staged viewer takes the shader compiler along'
-    $dxcPin = [regex]::Match([IO.File]::ReadAllText((Join-Path (Split-Path -Parent $PSScriptRoot) 'crates\shader-pipeline\src\lib.rs')),'pub const DXC_VERSION: &str = "([^"]+)";').Groups[1].Value
-    if (-not (Test-PinnedShaderCompiler '1.9.0.5402 (0d3ee6b55-dirty)' $dxcPin)) { throw "The pinned DXC build was refused against $dxcPin." }
-    foreach ($other in @('1.9.0.5403 (0d3ee6b55-dirty)', '1.9.7.1 (0d3ee6b55-other)', '1.9.0.5402 (0d3ee6b55)')) {
-        if (Test-PinnedShaderCompiler $other $dxcPin) { throw "Another DXC build was taken for the pinned one: $other" }
-    }
-    foreach ($pin in @('1.9 0d3', '1.9 0d3ee6b', '1.9 0d3ee6b55', '1 0d3ee6b5', '1.90 0d3ee6b5', '1.9.0 0d3ee6b5')) {
-        $threw = $false
-        try { $null = Test-PinnedShaderCompiler '1.9.0.5402 (0d3ee6b55-dirty)' $pin } catch { $threw = $true }
-        if (-not $threw) { throw "The driver's pinned build was taken as DXC_VERSION $pin." }
-    }
-    $script:Passed++; Write-Host 'PASS only the complete pinned shader compiler version is taken'
     . (Join-Path (Split-Path -Parent $Driver) 'game-clock.ps1')
     $withheld = '{"paused":"command_inputs::IDLER_RVA withheld: unresolved"}' | ConvertFrom-Json
     $bare = ConvertTo-GameClock ('{"game_state":4096,"hour":1936,"play_time":77,"seed":-5,"speed":3,"tick_busy":0,"play_session_started_at":1778888888}' | ConvertFrom-Json) $withheld

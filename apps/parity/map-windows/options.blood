@@ -1,0 +1,84 @@
+/// A button is pressed in a real map. The export knows only what that map told its host. Compare the units under the pointer and the actual pictures, with the controls out of the way.
+/// Each argument is a separate comparison at the same place. Use the game's button name, country=TAG, mode=TOKEN or one graphics override as JSON. Choose an hour and a place with the
+/// thing in sight: a comparison with no changed pixel fails. Clouds are off unless asked for because they move while the page settles.
+namespace parity_map_windows
+
+fn compare_options(of: Scene, move start: Vec<map.view.FirstHour>, held: map.view.Held, mut parts: map.world.Parts, mut eye: Eye, mut card: wgpu.Card, mut ring: wgpu.Ring) needs { All } fails { Broken } {
+    let still = of.wants.settings.to_owned()
+    still.graphics.weather = false
+    let plain = Scene { wants: map.input.MapWants { settings: still, is_reduced: true, is_told: true, ..of.wants }, ..of }
+    let files = of.files(held)
+    let first = move start
+    let wrong: Vec<str> = []
+    for at in 12..of.bench.args.len() {
+        let name = of.bench.args[at]
+        let page = opened(plain, files, files.map(parts), of.now, std.mem.replace(mut first, []), card)?
+        let done = try one_option(name, plain, files, mut page, mut parts, mut eye, mut card, mut ring)
+        page.close(mut ring)
+        if done is .Err(broken) { wrong.push("$name: ${broken.why}") }
+    }
+    if !wrong.is_empty() { fail Broken { why: std.text.join(wrong, "; ") } }
+}
+
+priv fn one_option(name: str, of: Scene, files: map.input.MapFiles, mut page: map.input.LiveMap, mut parts: map.world.Parts, mut eye: Eye, mut card: wgpu.Card, mut ring: wgpu.Ring) needs { All } fails { Broken } {
+    let jobs = map.input.MapBench.new()
+    let options = of.wants.options.to_owned()
+    let settings = of.wants.settings.to_owned()
+    let _ = settled_picture(of, files, of.now, mut page, mut parts, mut jobs, mut eye, mut card, mut ring)?
+    let before = page.report(files.map(parts), files.source, .None).counters.units
+    let scale: Option<f32> = .None
+    while page.next_change() is .Some(change) { if change is .ProjectionScale(found) { scale = found } }
+    if scale is .None { fail Broken { why: "the page never told its projection" } }
+    let film = map.input.MapNow { at: .Film(map.input.FilmStep { hours_per_second: RATE, starts: true, projection_scale: scale }), ..of.now }
+    let original = export_pixels(of, files, film, mut parts, mut jobs, mut eye, mut card, mut ring)?
+    if name.starts_with("country=") {
+        options.country = .Some("${name[8..]}")
+    } else if name.starts_with("mode=") {
+        options.map_mode = .Some("${name[5..]}")
+    } else if name.starts_with("{") {
+        let chosen: content.settings.map_display.MapGraphicsOverrides = std.json.decode(name) catch { _ => fail Broken { why: "bad graphics override" } }
+        settings.graphics = chosen.resolve(settings.graphics)
+    } else {
+        if !page.asked(draw.marks.Key.of("map control toggle:$name"), .Click) { fail Broken { why: "no such button in the window" } }
+        let _ = settled_picture(of, files, of.now, mut page, mut parts, mut jobs, mut eye, mut card, mut ring)?
+        while page.next_change() is .Some(change) {
+            match change {
+                .Options(found) => options = found.clone()
+                .Toggle(.Fog) => options.fog = !options.fog
+                .Toggle(.DayNight) => settings.graphics.day_night = !settings.graphics.day_night
+                .Toggle(.AlliedPlans) => settings.graphics.show_allied_plans = !settings.graphics.show_allied_plans
+                _ => {}
+            }
+        }
+    }
+    options.picker_hidden = true
+    let changed = Scene { wants: map.input.MapWants { options, settings, ..of.wants }, ..of }
+    let shown = settled_picture(changed, files, of.now, mut page, mut parts, mut jobs, mut eye, mut card, mut ring)?
+    let after = page.report(files.map(parts), files.source, .None).counters.units
+    let published = export_pixels(changed, files, film, mut parts, mut jobs, mut eye, mut card, mut ring)?
+    let effect = differing(original, published)
+    let lost = differing(shown, published)
+    std.sys.Stdio.eprintln("$name: ${before.len()} to ${after.len()} counters, $effect pixels changed, $lost differ between window and film")
+    if name == "player_counters_toggle" {
+        let wanted = [unit.clone() for unit in before if unit.ends_with(", ours")]
+        if wanted == before || after != wanted { fail Broken { why: "expected ${wanted.len()} of ${before.len()} counters, got ${after.len()}" } }
+    }
+    if effect == 0 { fail Broken { why: "no effect on the exported map" } }
+    if lost != 0 { fail Broken { why: "the export differs from the window" } }
+}
+
+priv fn export_pixels(of: Scene, files: map.input.MapFiles, now: map.input.MapNow, mut parts: map.world.Parts, mut jobs: map.input.MapBench, mut eye: Eye, mut card: wgpu.Card, mut ring: wgpu.Ring) -> Vec<u8> needs { All } fails { Broken } {
+    let film = opened(of, files, files.map(parts), now, [], card)?
+    let done = try settled_picture(of, files, now, mut film, mut parts, mut jobs, mut eye, mut card, mut ring)
+    film.close(mut ring)
+    match move done { .Ok(texels) => texels, .Err(broken) => fail broken }
+}
+
+priv fn settled_picture(of: Scene, files: map.input.MapFiles, now: map.input.MapNow, mut live: map.input.LiveMap, mut parts: map.world.Parts, mut jobs: map.input.MapBench, mut eye: Eye, mut card: wgpu.Card, mut ring: wgpu.Ring) -> Vec<u8> needs { All } fails { Broken } {
+    let lacks = live.settle(mut parts, files, now, of.wants, mut jobs, mut card, mut ring) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+    if !lacks.is_empty() { fail Broken { why: "the map is incomplete: ${std.text.join(lacks, "; ")}" } }
+    // A close view can have layers left for the next picture even when every outstanding job has returned.
+    if live.stands().is_whole { return eye.look(mut live, files.map(parts), mut card, mut ring)? }
+    let ready = whole_hour(of, files, now, mut live, mut parts, mut jobs, mut eye, mut card, mut ring)?
+    ready.texels
+}

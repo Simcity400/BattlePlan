@@ -1,0 +1,43 @@
+/// The kept pictures of this folder, and what its parts do when an hour is over or nothing stands any more. `collector.capture.sampling` has the parts in `World` and calls these three; whoever adds a part adds it here.
+namespace collector.world
+
+/// Shows every kept picture of the folder, in the same order each time. One that is left out here is refused at its first `piece`.
+pub fn each_picture(mut world: collector.capture.sampling.World, visit: (mut collector.raw.Picture) -> ()) {
+    world.states.each_picture(visit)
+    world.factories.each_picture(visit)
+    world.visibility.each_picture(visit)
+    world.wars.each_picture(visit)
+    world.places.each_picture(visit)
+    world.forces.each_picture(visit)
+}
+
+/// The hour was handed over.
+pub fn settle_group(mut world: collector.capture.sampling.World) needs { collector.memory.Keeping } {
+    world.doctrines.settled()
+    world.events.settled()
+    world.ledgers.settled()
+    world.states.settled()
+    world.visibility.settled()
+    world.wars.settled()
+    world.weather.settled()
+}
+
+/// Nothing that was kept stands.
+pub fn forget_group(mut world: collector.capture.sampling.World) {
+    world.definitions.forget()
+    world.doctrines.forget()
+    world.events.forget()
+    world.factories.forget()
+    world.ledgers.forget()
+    world.combats.forget()
+    world.forces.forget()
+    world.players.forget()
+    world.icons.forget()
+    world.army_orders.forget()
+    world.places.forget()
+    world.states.forget()
+    world.theatres.forget()
+    world.visibility.forget()
+    world.wars.forget()
+    world.weather.forget()
+}

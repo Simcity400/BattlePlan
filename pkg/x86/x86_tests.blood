@@ -1,0 +1,174 @@
+/// The decoder against digests of what iced-x86 1.22.0 says about the same bytes. `apps/parity/X6/oracle/answers.rs test`
+/// prints them.
+namespace x86
+
+priv const BASE: u64 = 0x140001000
+priv const START: u64 = 0xcbf29ce484222325
+
+@overflow(wrap)
+priv fn mix(hash: u64, value: u64) -> u64 {
+    let h = (hash ^ value) * 0x100000001b3
+    h ^ h >> 32
+}
+priv fn fold(values: [u64]) -> u64 {
+    let hash = START
+    for value in values { hash = mix(hash, value) }
+    hash
+}
+
+@overflow(wrap)
+priv fn next(mut state: u64) -> u64 {
+    state += 0x9e3779b97f4a7c15
+    let z = (state ^ state >> 30) * 0xbf58476d1ce4e5b9
+    z = (z ^ z >> 27) * 0x94d049bb133111eb
+    z ^ z >> 31
+}
+
+/// Fifteen bytes with an opcode of a space. Prefixes, registers and constants are left to chance.
+priv fn made(space: u64, opcode: u8, mut state: u64) -> Vec<u8> {
+    let r = next(mut state)
+    let more = next(mut state)
+    let rest = next(mut state)
+    // Most instructions want the fields for another register and for a mask empty.
+    let is_plain = r & 1 == 0
+    let out: Vec<u8> = []
+    if space < VEX_SPACE {
+        for shift in [8u64, 16] {
+            let prefix = [0u8, 0, 0, 0x66, 0xf3, 0xf2, 0x67, 0xf0][r >> shift & 7]
+            if prefix != 0 { out.push(prefix) }
+        }
+        if r >> 24 & 1 != 0 { out.push((0x40 | r >> 32 & 15).to_u8()) }
+        if space > 0 { out.push(0x0f) }
+        if space > 1 { out.push(if space == 2 { 0x38 } else { 0x3a }) }
+    } else if space < EVEX_SPACE {
+        let map = if space < XOP_SPACE { space - VEX_SPACE + 1 } else { space - XOP_SPACE + 8 }
+        out.push(if space < XOP_SPACE { 0xc4 } else { 0x8f })
+        out.push((r >> 8 & 0xe0 | map).to_u8())
+        out.push((if is_plain { r >> 16 & 0x87 | 0x78 } else { r >> 16 & 0xff }).to_u8())
+    } else if space < NOW_SPACE {
+        out.push(0x62)
+        out.push((r >> 8 & 0xf0 | space - EVEX_SPACE + 1).to_u8())
+        out.push((if is_plain { r >> 16 & 0x87 | 0x7c } else { r >> 16 & 0xff | 4 }).to_u8())
+        out.push((if is_plain { r >> 24 & 0x70 | 8 } else { r >> 24 & 0xff }).to_u8())
+    } else {
+        // The opcode stands behind the operands.
+        out.append_copy([0x0f, 0x0f, more.to_u8()])
+        while out.len() < 15 { out.push(opcode) }
+        return out
+    }
+    out.push(opcode)
+    out.push_u64_le(more)
+    out.push_u64_le(rest)
+    out.truncate(15)
+    out
+}
+
+/// One number for all that an instruction says. The order of what it writes doesn't count.
+@overflow(wrap)
+priv fn digest(i: Instruction) -> u64 {
+    if i.is_invalid() { return fold([0]) }
+    let n: Vec<u64> = [i.code().at.to_u64(), i.len(), i.mnemonic().index(), i.flow_control().index(), i.op_count()]
+    for k in 0u64..5 { n.push(i.op_kind(k).index()) }
+    for k in 0u64..5 { n.push(i.op_register(k).index()) }
+    n.append_copy([i.memory_base().index(), i.memory_index().index(), i.memory_index_scale(), i.segment_prefix().index(), i.memory_displacement64()])
+    n.append_copy([i.memory_size().index(), i.memory_size().size(), i.near_branch_target(), if i.is_ip_rel_memory_operand() { 1 } else { 0 }])
+    n.append_copy([i.ip_rel_memory_address(), i.immediate32().to_u64(), i.immediate64(), i.ip(), i.next_ip()])
+    for k in 0..i.op_count() {
+        let kind = i.op_kind(k)
+        let is_immediate = kind.index() >= OpKind.Immediate8.index() && kind.index() <= OpKind.Immediate32to64.index()
+        n.push(if is_immediate { i.immediate(k) } else { 0 })
+    }
+    let c = i.constant_offsets()
+    n.append_copy([c.displacement_offset, c.displacement_size, c.immediate_offset, c.immediate_size])
+    let sum = fold(n)
+    for register in i.written_registers() {
+        assert i.writes_register(register)
+        sum += fold([register.index()])
+    }
+    for m in i.written_memory() { sum += fold([m.base.index(), m.index.index(), m.displacement, m.memory_size.index()]) }
+    sum
+}
+
+/// For each space of opcodes the digest of 65,536 cases and how many of them are instructions.
+priv const WANTED: [(u64, u64); 17] = [
+    (0xe66a4187321c106b, 44661),
+    (0xad3ee08255205043, 35014),
+    (0x1206fbc0d7b73e9f, 4241),
+    (0xb2f1c72fe2df389a, 1056),
+    (0x617fa5274ae781d6, 9288),
+    (0xa91b68a02754e363, 6480),
+    (0x889af57609b5cc80, 2729),
+    (0x7c976d35d8ef89ce, 459),
+    (0x2b6a028c58eb1c0f, 594),
+    (0xdaacb3a9efd0f7e0, 22),
+    (0xf6ac926c13e1c217, 2902),
+    (0xf4b60c57098e4bdc, 3597),
+    (0xb3ec10a865b4a728, 931),
+    (0x773d101905a4fc86, 0),
+    (0x3a3f4045a69df43b, 677),
+    (0xec729c0b8ddc802f, 895),
+    (0x1159b33590751a35, 6144),
+]
+
+test "every space of opcodes is decoded as iced-x86 does it" {
+    for space in 0u64..17 {
+        let state: u64 = 1
+        let sum: u64 = 0
+        let valid: u64 = 0
+        for n in 0u64..65536 {
+            let i = decode(made(space, n.to_u8(), mut state), BASE)
+            sum = mix(sum, digest(i))
+            if i.is_invalid() { continue }
+            valid += 1
+            // Each case asks about the next register, so that one yes too many shows as well.
+            let asked = Register.of(n % (Register.TMM7.index() + 1))
+            assert i.writes_register(asked) == i.written_registers().contains(asked)
+        }
+        assert (space, sum, valid) == (space, WANTED[space].0, WANTED[space].1)
+    }
+}
+
+priv fn bit(is: bool) -> u64 { if is { 1 } else { 0 } }
+
+test "registers, sizes and mnemonics are those of iced-x86" {
+    let sum: u64 = 0
+    for n in 0..=Register.TMM7.index() {
+        let r = Register.of(n)
+        for value in [r.size(), r.number(), r.full_register().index(), bit(r.is_gpr()), bit(r.is_gpr32()), bit(r.is_gpr64()), bit(r.is_xmm())] { sum = mix(sum, value) }
+    }
+    for n in 0..=MemorySize.Broadcast512_2xBFloat16.index() { sum = mix(sum, MemorySize.of(n).size()) }
+    for n in 0..=Mnemonic.Vsm4rnds4.index() { for byte in std.bytes.of_str("${Mnemonic.of(n).name()} ") { sum = mix(sum, byte.to_u64()) } }
+    assert sum == 0xa3e6c023f89046f0
+}
+
+test "only what an instruction writes counts as written" {
+    // rep movsq, and the same without the prefix
+    let copies = decode([0xf3, 0x48, 0xa5], BASE)
+    assert copies.written_registers().len() == 3
+    assert copies.writes_register(.RCX) && copies.writes_register(.RSI) && copies.writes_register(.RDI) && !copies.writes_register(.RAX)
+    let copy = decode([0x48, 0xa5], BASE)
+    assert !copy.writes_register(.RCX) && copy.writes_register(.RSI)
+    // push rax
+    let push = decode([0x50], BASE)
+    assert push.written_registers() == [.RSP]
+    assert push.written_memory() == [WrittenMemory { base: .RSP, index: .None, displacement: (-8i64).to_u64(), memory_size: .UInt64 }]
+    // cmp rax, [rip+1]
+    let compare = decode([0x48, 0x3b, 5, 1, 0, 0, 0], BASE)
+    assert compare.written_registers().is_empty() && compare.written_memory().is_empty()
+    assert compare.ip_rel_memory_address() == BASE + 8
+}
+
+test "a decoder walks from place to place and stops at half an instruction" {
+    // nop, ret, half a call
+    let d = Decoder.new([0x90, 0xc3, 0xe8, 1], BASE)
+    let first = d.decode()
+    let second = d.decode()
+    assert first.ip() == BASE && second.ip() == BASE + 1 && second.flow_control() == .Return
+    assert d.can_decode() && d.decode().is_invalid()
+    d.move_to(1, 0x5001)
+    assert d.decode().next_ip() == 0x5002
+    d.move_to(4, 0x5004)
+    assert !d.can_decode()
+    let end = Instruction.synthetic_return().with_ip(77)
+    assert end.code() == Code.RETNQ && end.ip() == 77 && end.len() == 0
+}

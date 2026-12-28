@@ -1,0 +1,59 @@
+/// The pages of the app's own: the settings, the theme editor, what is shown while no campaign is open, the list of aircraft, the update button, and
+/// the questions while the app closes. Here: the names of the settings and small rules that other parts of the app use as well.
+namespace app.pages
+
+/// The titles of the system's windows for files.
+pub const IMPORT_THEME: str = "Import A Theme"
+pub const EXPORT_THEME: str = "Export"
+pub const STORE_IMAGE: str = "Choose An Image"
+pub const FFMPEG_PATH: str = "FFmpeg Location"
+/// What the button does that helps when a newer version is needed. The menu of the library says it as well.
+pub const CHECK_FOR_UPDATES: str = "Check For Updates"
+pub const RELEASES: str = "https://github.com/Simcity400/BattlePlan/releases"
+
+/// The name of a section as `app.bars.section_label` has it, but a page of the map settings by its own: `Visual Mods`.
+pub fn page_label(section: settings.app.Section) -> str {
+    let .Map(page) = section else { return app.bars.section_label(section) }
+    match page {
+        .Graphics => "Graphics"
+        .Layers => "Layers"
+        .Sound => "Sound"
+        .VisualMods => "Visual Mods"
+    }
+}
+
+/// `Paradox User Folder`.
+pub fn folder_label(folder: app.bars.FolderWish) -> str {
+    match folder {
+        .Game => "Game Folder"
+        .User => "Paradox User Folder"
+        .Recordings => "Recordings Folder"
+    }
+}
+/// One of the three, and all of them with another one there. The answer goes into `with_settings`:
+///
+///     .Picked { folder, path } => app.step(app.bars.with_settings(app, { mut own => own.folders = with_folder(own.folders, folder, .Some(path)) }))
+pub fn folder_of(folders: settings.choices.Folders, folder: app.bars.FolderWish) -> Option<view settings.paths.Path> from { folders } {
+    match folder {
+        .Game => held_path(folders.game)
+        .User => held_path(folders.user)
+        .Recordings => held_path(folders.recordings)
+    }
+}
+priv fn held_path(path: Option<settings.paths.Path>) -> Option<view settings.paths.Path> from { path } { if path is .Some(own) { .Some(own) } else { .None } }
+pub fn with_folder(folders: settings.choices.Folders, folder: app.bars.FolderWish, path: Option<settings.paths.Path>) -> settings.choices.Folders {
+    let next = folders.clone()
+    match folder {
+        .Game => next.game = path.clone()
+        .User => next.user = path.clone()
+        .Recordings => next.recordings = path.clone()
+    }
+    next
+}
+
+/// How many parts of something are on: `3 Of 7`. Makes a text.
+pub fn parts_count(on: u64, all: u64) -> str { "$on Of $all" }
+
+/// A colour as controls are drawn with it.
+fn rgba_of(colour: Option<draw.style.Colour>) -> Option<draw.marks.Rgba> { if colour is .Some(own) { .Some(draw.marks.Rgba.from_colour(own)) } else { .None } }
+fn app_wish(move event: settings.app.AppEvent) -> app.bars.Wish { .App(Box.new(move event)) }

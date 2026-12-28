@@ -1,0 +1,10 @@
+/// What the two sides say in other forms.
+namespace parity_names_and_gaps
+
+fn kept_key(key: Result<str, str>) -> Result<Option<str>, str> { match key { .Ok(own) => .Ok(.Some(own.clone())), .Err(why) => .Err(why.clone()) } }
+fn idea_key(key: str) -> Result<Option<str>, str> needs { facts.kit.Content } { match facts.kit.Content.idea(key) { .Ok(.Some(own)) => match own.name_key { .Ok(.Some(name)) => .Ok(.Some(name.clone())), .Ok(.None) => .Ok(.Some("by country")), .Err(why) => .Err(why.clone()) }, .Ok(.None) => .Ok(.None), .Err(why) => .Err(why.clone()) } }
+fn idea_place(key: str) -> Result<Option<str>, str> needs { facts.kit.Content } { match facts.kit.Content.idea(key) { .Ok(.Some(own)) => match own.place { .Ok(place) => .Ok(.Some("${place.slot} ${place.law}")), .Err(why) => .Err(why.clone()) }, .Ok(.None) => .Ok(.None), .Err(why) => .Err(why.clone()) } }
+fn operation_key(key: str) -> Result<Option<str>, str> needs { facts.kit.Content } { match facts.kit.Content.operation(key) { .Ok(.Some(own)) => kept_key(own.name_key), .Ok(.None) => .Ok(.None), .Err(why) => .Err(why.clone()) } }
+fn project_key(key: str) -> Result<Option<str>, str> needs { facts.kit.Content } { match facts.kit.Content.special_project(key, .Some("GER")) { .Ok(.Some(own)) => kept_key(own.name_key), .Ok(.None) => .Ok(.None), .Err(why) => .Err(why.clone()) } }
+fn focus_key(key: str) -> Result<Option<str>, str> needs { facts.kit.Content } { match facts.kit.Content.focus_details(key, false, .Some("GER")) { .Ok(.Some(own)) => kept_key(own.name_key), .Ok(.None) => .Ok(.None), .Err(why) => .Err(why.clone()) } }
+fn area_key(at: u32) -> Result<Option<str>, str> needs { facts.kit.Content } { match facts.kit.Content.strategic_area(at) { .Ok(.Some(own)) => kept_key(own.name_key), .Ok(.None) => .Ok(.None), .Err(why) => .Err(why.clone()) } }

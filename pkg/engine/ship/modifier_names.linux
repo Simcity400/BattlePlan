@@ -1,0 +1,16 @@
+/// The walk over the game's map of the names of modifiers, as the native Linux game builds it, with the name of the one in
+/// `modifier_names.blood`. A node knows only the next one, and the site is the map itself.
+namespace engine.ship
+
+/// Calls `each` with every name. A map with more or fewer nodes than it says refuses the walk.
+priv fn each_modifier_name(each: (engine.memory.Object<ModifierName>) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    let map = weapon_global(MODIFIER_NAMES)?.address
+    let names = engine.memory.HashedMap.read(map) catch { _ => fail engine.memory.Refused { why: UNREADABLE_FIELD } }
+    names.walk(0) { address, _ => each(the<ModifierName>(address))? } catch {
+        engine.memory.LinkError.UnreadableNode => fail engine.memory.Refused { why: UNREADABLE_FIELD }
+        engine.memory.LinkError.NullLink => fail engine.memory.Refused { why: BROKEN_NAMES }
+        engine.memory.LinkError.MissingNodes => fail engine.memory.Refused { why: BROKEN_NAMES }
+        engine.memory.LinkError.ExcessNodes => fail engine.memory.Refused { why: BROKEN_NAMES }
+        _ => ?
+    }
+}

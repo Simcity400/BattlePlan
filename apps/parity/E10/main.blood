@@ -1,0 +1,221 @@
+/// usage: parity_e10 trace GAME_FILE TRACE CAPTURES SEEDS RATE OUT
+///        parity_e10 made GAME_FILE TRACE CAPTURES FIRST-LAST SEEDS RATE FILE OUT
+///        parity_e10 battles GAMES SEEDS RATE OUT
+/// `readers.rs` says what is written. The reads of the trace that its side could not do lie in `holes.trace.rust` beside OUT.
+namespace parity_e10
+
+struct Failure { text: str }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        try {
+            if args.len() == 7 && args[0] == "trace" { replay(args[1], args[2], number(args[3])?, (1, 0), number(args[4])?, number(args[5])?, "", args[6])? }
+            else if args.len() == 9 && args[0] == "made" { replay(args[1], args[2], number(args[3])?, range_of(args[4])?, number(args[5])?, number(args[6])?, args[7], args[8])? }
+            else if args.len() == 5 && args[0] == "battles" { compare_battles(args)? }
+            else { fail Failure { text: "usage: parity_e10 trace GAME_FILE TRACE CAPTURES SEEDS RATE OUT | made GAME_FILE TRACE CAPTURES FIRST-LAST SEEDS RATE FILE OUT | battles GAMES SEEDS RATE OUT" } }
+            0
+        } catch {
+            Failure { text } => {
+                std.sys.Stdio.eprintln(text)
+                1
+            }
+        }
+    }
+}
+
+fn read_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Failure } {
+    std.sys.Fs.read(path) catch { std.sys.IoError { .. } => fail Failure { text: "cannot read $path" } }
+}
+fn write_file(path: str, text: str) needs { std.sys.Fs } fails { Failure } {
+    std.sys.Fs.write(path, std.bytes.of_str(text)) catch { std.sys.IoError { .. } => fail Failure { text: "cannot write $path" } }
+}
+fn number(text: str) -> u64 fails { Failure } { std.num.parse_u64(text) ?? { fail Failure { text: "not a number: $text" } } }
+
+fn range_of(text: str) -> (u64, u64) fails { Failure } {
+    let parts = std.text.split_once(text, "-") catch { std.NotFound { .. } => fail Failure { text: "not FIRST-LAST: $text" } }
+    (number(parts.before)?, number(parts.after)?)
+}
+
+/// Without `made` every hour is written, and the last one again with damage. With it only the grafts of that file are, in
+/// the memory of the last hour.
+priv fn replay(game_path: str, trace_path: str, captures: u64, grafts: (u64, u64), seeds: u64, rate: u64, made: str, to: str) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Failure } {
+    let none = Holes { starts: [], lengths: [] }
+    let holes: Vec<Holes> = []
+    if made == "" { holes = Holes.by_hour(read_file(std.path.join(std.path.parent(to) ?? "", "holes.trace.rust"))?.into_str() ?? "", captures) }
+    let recorded = read_file(trace_path)?
+    let trace = engine.trace.File.open(move recorded) catch { halt => fail Failure { text: halt.text() } }
+    let game = read_file(game_path)?
+    let located = exe.sites.Located.from_file(game, exe.build.Identity.of(game).sha256, trace.base) catch { exe.Withheld { reason, .. } => fail Failure { text: "the game was not located: $reason" } }
+    let words = exe.sites.FixedWords.Unknown
+    let file = if made == "" { GraftFile.new([]) } else { GraftFile.new(read_file(made)?) }
+    let kept = Kept.new()
+    let out = ""
+    let done: u64 = 0
+    let hunger = Hunger.new()
+    let wide = Hunger.new()
+    provide { engine.trace.Replayed(move trace) } {
+        while done < captures {
+            let next = engine.trace.Replay.next() catch { halt => fail Failure { text: halt.text() } }
+            let .Some(step) = next else { fail Failure { text: "the trace has $done captures" } }
+            if step.kind != .GateClosed || step.what != 1 { continue }
+            done += 1
+            let state = step.word(0) catch { halt => fail Failure { text: halt.text() } }
+            let found = Found {}
+            if made == "" {
+                out.push("hour ${step.hour}\n")
+                provide { Damaged(0, rate, 0, std.u64.MAX, 0, holes[done - 1]), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
+                    found = Found.of(state)
+                    push_places(mut out)
+                    push_hour(state, step.hour, found, 0, done == captures, mut hunger, mut kept, mut out)
+                }
+            }
+            if done < captures { continue }
+            // Goes to no other place after this, so that a read outside the trace is only refused.
+            let undamaged = try engine.trace.Replay.next()
+            if undamaged is .Err(halt) { std.sys.Stdio.eprintln(halt.text()) }
+            if made == "" {
+                let centres = found.centres(state)
+                for seed in 1..=seeds {
+                    out.push("seed $seed\n")
+                    // Every second time the damage lies around one object, and heavily.
+                    let centre = centres[mixed(seed, 77) % centres.len()] & 0xffff_ffff_ffff_fff8
+                    let (often, first, end): (u64, u64, u64) = if seed % 2 == 0 { (12u64, centre - 64, centre + 0x600) } else { (rate, 0, std.u64.MAX) }
+                    provide { Damaged(seed, often, first, end, 0, none), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
+                        push_hour(state, step.hour, found, seed, true, mut hunger, mut kept, mut out)
+                    }
+                }
+            }
+            let before = Found {}
+            provide { Damaged(0, rate, 0, std.u64.MAX, 0, none), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
+                if made != "" {
+                    before = Found.of(state)
+                    let unused = ""
+                    kept = Kept.new()
+                    push_hour(state, step.hour, before, 0, true, mut wide, mut kept, mut unused)
+                }
+            }
+            for nth in grafts.0..=grafts.1 {
+                let graft = file.next()
+                kept = Kept.new()
+                provide { Grafted(graft) } {
+                    provide { Damaged(0, rate, 0, std.u64.MAX, 0, none), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } { found = Found.of(state) }
+                    if found.bases.is_empty() { found.bases = [before.bases[i] for i in 0..before.bases.len() if i % GRAFTED_BASES == 0] }
+                    for seed in 0..=seeds {
+                        out.push("graft $nth seed $seed\n")
+                        // Every second time the game's own memory is damaged as well, by which the made-up objects are found.
+                        let (often, first, end): (u64, u64, u64) = if seed % 2 == 1 { (rate * 5, 0, std.u64.MAX) } else { (rate, MADE_START, MADE_END) }
+                        provide { Damaged(if seed == 0 { 0 } else { nth * 1000 + seed }, often, first, end, 0, none), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
+                            // Damage may make a list longer that was cut short for the six countries.
+                            if seed == 0 { push_hour(state, step.hour, found, 0, true, mut hunger, mut kept, mut out) }
+                            else { push_hour(state, step.hour, found, seed, true, mut wide, mut kept, mut out) }
+                        }
+                    }
+                    // Each kind of list in the first game is torn by itself.
+                    if nth != grafts.0 { continue }
+                    for i in 0..graft.headers.len() {
+                        let is_wide = i + graft.wide >= graft.headers.len()
+                        out.push("graft $nth seed ${1000 + i}\n")
+                        provide { Damaged(0, rate, 0, std.u64.MAX, graft.headers[i], none), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
+                            if is_wide { push_hour(state, step.hour, found, 1000 + i, true, mut wide, mut kept, mut out) }
+                            else { push_hour(state, step.hour, found, 1000 + i, true, mut hunger, mut kept, mut out) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    write_file(to, out)?
+    if made != "" { wide.judge()? }
+    hunger.judge()?
+}
+
+/// Before the last hour the army's chain of command is left out: the trace does not hold all that our reader asks for
+/// there, and only behind its last hour it answers that with a refusal, as Rust gets one.
+fn push_hour(state: u64, hour: i32, found: Found, seed: u64, is_last: bool, mut hunger: Hunger, mut kept: Kept, mut out: str) needs { engine.memory.Game, engine.equipment.PreImages } {
+    for part in 0u64..5 {
+        // The lines of all hours grow in great steps, which nobody shall take for a reader's.
+        let text = ""
+        hunger.begin()
+        match part {
+            0 => push_naval(state, hour, found, mut text)
+            1 => push_battles(state, found, mut text)
+            2 => push_map(state, found, mut text)
+            3 => push_raids(state, hour, mut kept, mut text)
+            _ => push_fuel(state, found, is_last, mut text)
+        }
+        hunger.end(part, seed)
+        out.push(text)
+    }
+}
+
+/// How much memory a part asks for, its lines included. In a damaged game some lists say that they have at least 262,144
+/// elements, and whoever believes that asks for `FAR_TOO_MUCH` more than in the sound game: the smallest elements have four
+/// bytes. Such a reader would do the same inside the game.
+struct Hunger { before: u64, sound: [u64; 5], damaged: [u64; 5], worst: [u64; 5] }
+priv const FAR_TOO_MUCH: u64 = 1_000_000
+fn Hunger.new() -> Hunger { Hunger { before: 0, sound: [0; 5], damaged: [0; 5], worst: [0; 5] } }
+fn Hunger.begin(mut hunger: Hunger) { hunger.before = std.perf.heap_bytes() }
+fn Hunger.end(mut hunger: Hunger, part: u64, seed: u64) {
+    let asked = std.perf.heap_bytes() - hunger.before
+    if seed == 0 { hunger.sound[part] = std.num.max(hunger.sound[part], asked) }
+    else if asked > hunger.damaged[part] {
+        hunger.damaged[part] = asked
+        hunger.worst[part] = seed
+    }
+}
+fn Hunger.judge(hunger: Hunger) needs { std.sys.Stdio } fails { Failure } {
+    let names = ["navies", "battles", "map", "raids", "fuel"]
+    let faults = ""
+    for i in 0u64..5 {
+        std.sys.Stdio.eprintln("memory for ${names[i]}: ${hunger.sound[i]} bytes, in damaged games up to ${hunger.damaged[i]} (seed ${hunger.worst[i]})")
+        if hunger.damaged[i] > hunger.sound[i] + FAR_TOO_MUCH { faults.push(" ${names[i]}") }
+    }
+    if faults != "" { fail Failure { text: "a torn count made a reader ask for too much memory:$faults" } }
+}
+
+/// Where the made-up games have the program and the game's state.
+priv const PROGRAM: u64 = 0x1400_0000
+priv const STATE: u64 = 0x1000
+
+/// Sea battles, which no recorded run holds.
+priv fn compare_battles(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { Failure } {
+    let games = number(args[1])?
+    let seeds = number(args[2])?
+    let rate = number(args[3])?
+    let file = read_file(std.path.join(std.path.parent(args[4]) ?? "", "games"))?
+    let none = Holes { starts: [], lengths: [] }
+    let at: u64 = 8
+    let out = ""
+    let hunger = Hunger.new()
+    for nth in 0..games * 2 {
+        // Each game comes in the layout before 1.20.2 and in the one since.
+        let game = nth / 2
+        let is_moved = std.bytes.load_u64_le(file, at) == 1
+        at += 8
+        let stretches: Vec<engine.memory.Stretch> = []
+        let count = std.bytes.load_u64_le(file, at)
+        at += 8
+        for _ in 0..count {
+            let address = std.bytes.load_u64_le(file, at)
+            let length = std.bytes.load_u64_le(file, at + 8)
+            stretches.push(engine.memory.Stretch { address, bytes: file[at + 16..at + 16 + length].to_vec() })
+            at += 16 + length
+        }
+        provide { engine.memory.Memory.Recorded(engine.memory.Image.new(move stretches)) } {
+            for seed in 0..=seeds {
+                out.push(if seed == 0 { "hour $game\n" } else { "seed ${game * 1000 + seed}\n" })
+                out.push(if is_moved { "updated 1\n" } else { "updated 0\n" })
+                provide { Damaged(seed, rate, 0, std.u64.MAX, 0, none), exe.sites.Sites.Synthetic(exe.sites.Synthetic { base: PROGRAM, is_postern_1_20_2: is_moved }), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
+                    let text = ""
+                    hunger.begin()
+                    push_battles(STATE, Found {}, mut text)
+                    hunger.end(1, seed)
+                    out.push(text)
+                }
+            }
+        }
+    }
+    write_file(args[4], out)?
+    hunger.judge()?
+}

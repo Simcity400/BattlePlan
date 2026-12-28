@@ -1,0 +1,30 @@
+100 ThreatEvents complete
+100 ThreatTotals complete
+  + 0 sum=300
+101 ThreatEvents complete
+  + ffffffff0000006500000002 country=8 second_country=0 date=60 reason="focus" final_raw=5 place=0
+  + 1000000030000006500000001 country=9 second_country=8 date=50 reason="war" final_raw=201 place=1
+101 ThreatTotals complete
+  ~ 0 sum=305
+102 ThreatEvents complete
+  - ffffffff0000006500000002
+  - 1000000030000006500000001
+103 ThreatEvents complete
+  + 1000000030000006700000001 country=9 second_country=8 date=50 reason="war" final_raw=201 place=0
+  + 2000000030000006700000001 country=9 second_country=8 date=50 reason="war" final_raw=201 place=1
+103 saved 58 d2c7dd128cb3d259
+104 ThreatEvents complete
+  + 1000000030000006800000001 country=9 second_country=8 date=50 reason="war" final_raw=7 place=0
+  - 1000000030000006700000001
+  - 2000000030000006700000001
+104 ThreatTotals complete
+  ~ 0 sum=?
+105 ThreatEvents complete
+  + 2ffffffff0000006900000002 country=8 second_country=0 date=60 reason="focus" final_raw=5 place=0
+  - 1000000030000006800000001
+105 ThreatTotals complete
+106 ThreatEvents complete
+  + 2000000030000006a00000001 country=9 second_country=8 date=50 reason="war" final_raw=7 place=0
+  - 2ffffffff0000006900000002
+109 ThreatEvents complete
+  - 2000000030000006a00000001

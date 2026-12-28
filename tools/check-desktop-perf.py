@@ -296,7 +296,15 @@ def reading(trials):
     return median(trials), half_range(trials)
 
 
-def evaluate_measurements(baseline, measured_ops, measured_mem, export_drag=None, raising=None):
+def peak_reading(trials):
+    """True maximum over all trials for peak memory metrics, or (None, 0.0) once any trial lacks it."""
+    nums = [float(v) for v in trials if v is not None]
+    if not nums or len(nums) != len(trials):
+        return None, 0.0
+    return max(nums), half_range(nums)
+
+
+def evaluate_measurements(baseline, measured_ops, measured_mem, export_drag=None, raising=None, drag_frames=None, map_click=None):
     """Compare measured release readings, each a (median, spread) over the trials, against baseline and noise.
 
     `raising` maps a metric's name to why its baseline may rise: such a metric, read above its allowance, is no
@@ -376,6 +384,28 @@ def evaluate_measurements(baseline, measured_ops, measured_mem, export_drag=None
             rows.append(("FAIL", "Export preview drag settles", "timeout", "settles", "settles", "settles", "TIMEOUT"))
         else:
             rows.append(("PASS", "Export preview drag settles", f"{settle_ms:.2f} ms", "settles", "settles", "settles", "ON TARGET"))
+
+    if drag_frames is not None:
+        checked = drag_frames if isinstance(drag_frames, dict) and "faults" in drag_frames else combine_drag_frames([drag_frames])
+        faults = checked.get("faults") or []
+        total = int(checked.get("checked_frames") or 0)
+        if faults:
+            for fault in faults:
+                regressions.append(f"drag_exact_hour: {fault}")
+            rows.append(("FAIL", "Drag exact hour per frame", f"{len(faults)} fault(s)", "exact", "exact", "exact", "WRONG HOUR"))
+        elif total > 0:
+            rows.append(("PASS", "Drag exact hour per frame", f"{total} frames", "exact", "exact", "exact", "ON TARGET"))
+        else:
+            regressions.append("drag_exact_hour: no drag frame evidence verified")
+            rows.append(("FAIL", "Drag exact hour per frame", "0 frames", "exact", "exact", "exact", "MISSING"))
+
+    if map_click is not None:
+        if map_click.get("opened") is False or map_click.get("cold_opened") is False or map_click.get("warm_opened") is False:
+            which = [name for name, key in (("cold", "cold_opened"), ("warm", "warm_opened")) if map_click.get(key) is False] or ["click"]
+            regressions.append(f"map_click_window: map click ({', '.join(which)}) opened no window")
+            rows.append(("FAIL", "Map click opens window", "withheld", "opens", "opens", "opens", "NO WINDOW"))
+        elif map_click.get("opened") is True:
+            rows.append(("PASS", "Map click opens window", "opened", "opens", "opens", "opens", "ON TARGET"))
 
     return regressions, tighten_candidates, rows, updated
 
@@ -549,32 +579,61 @@ def extract_timing_metrics(measure):
         entry = steps.get(key) or {}
         return entry.get("picturedMs") if entry.get("done") else None
 
+    def at(entry, *path):
+        for key in path:
+            entry = entry.get(key) if isinstance(entry, dict) else None
+        return entry if isinstance(entry, (int, float)) and not isinstance(entry, bool) and math.isfinite(entry) else None
+
+    def valid_percentiles(block):
+        """Return False if a percentile summary has timeouts, negative/non-finite numbers, or non-monotonic percentiles (e.g. p50 > p95)."""
+        if not isinstance(block, dict):
+            return False
+        to = block.get("timedOut")
+        if isinstance(to, bool) or (isinstance(to, (int, float)) and to > 0):
+            return False
+        ordered = []
+        for key in ("p50", "p95", "p99", "max"):
+            if key in block and block[key] is not None:
+                val = at(block, key)
+                if val is None or val < 0:
+                    return False
+                if ordered and val < ordered[-1]:
+                    return False
+                ordered.append(val)
+        return True
+
+    def pct(entry, *path):
+        """Read a percentile key after verifying its parent summary has no timeouts or inverted percentiles."""
+        if not path:
+            return None
+        parent = entry
+        for key in path[:-1]:
+            parent = parent.get(key) if isinstance(parent, dict) else None
+        if not valid_percentiles(parent):
+            return None
+        return at(parent, path[-1])
+
     def drag_p50(key):
         sweeps = (steps.get(key) or {}).get("sweeps") or []
         if not sweeps:
             return None
-        return ((sweeps[0] or {}).get("presentMs") or {}).get("p50")
+        return pct(sweeps[0] or {}, "presentMs", "p50")
 
     def drag_settle(*keys):
         """The slowest a drag's picture took to settle after release, over every sweep, or None once one never settled."""
         settles = [sweep.get("settledAfterMs") for key in keys for sweep in (steps.get(key) or {}).get("sweeps") or []]
-        return max(settles) if settles and all(isinstance(found, (int, float)) for found in settles) else None
+        return max(settles) if settles and all(isinstance(found, (int, float)) and not isinstance(found, bool) and math.isfinite(found) for found in settles) else None
 
     def first_play(key):
         runs = (steps.get(key) or {}).get("runs") or []
         return runs[0] if runs else {}
-
-    def at(entry, *path):
-        for key in path:
-            entry = entry.get(key) if isinstance(entry, dict) else None
-        return entry if isinstance(entry, (int, float)) and not isinstance(entry, bool) else None
 
     def storm(key):
         """A storm's readings, or nothing at all once any of its changes timed out: a slow change is never averaged away."""
         entry = steps.get(key) or {}
         if entry.get("timedOut") != 0:
             return lambda *path: None
-        return lambda *path: at(entry, *path)
+        return lambda *path: pct(entry, *path) if path and path[-1] in ("p50", "p95", "p99", "max") else at(entry, *path)
 
     dash_seeks = steps.get("dashboard_seeks") or {}
     dash_inter = steps.get("dashboard_interactions") or {}
@@ -596,32 +655,56 @@ def extract_timing_metrics(measure):
             pws = mem.get("peakPrivateWorkingSetBytes") or mem.get("privateWorkingSetBytes") or 0
             peak_bytes = max(peak_bytes, int(pws))
 
+    def first_open_ms():
+        entry = steps.get("recording_first_open")
+        if not isinstance(entry, dict):
+            return None
+        if entry.get("done") is False or (isinstance(entry.get("pending"), int) and not isinstance(entry.get("pending"), bool) and entry["pending"] > 0):
+            return None
+        if "picturedMs" in entry:
+            return at(entry, "picturedMs") if entry.get("done") is True else None
+        return at(entry, "ms")
+
+    def map_click_ms(ms_key, opened_key):
+        click = map_inter.get("click")
+        if not isinstance(click, dict):
+            return None
+        if click.get("opened") is False or click.get(opened_key) is False:
+            return None
+        return at(click, ms_key)
+
+    def drill_ms(ms_key):
+        drill = dash_inter.get("drill")
+        if not isinstance(drill, dict) or drill.get("drilled") is False:
+            return None
+        return at(drill, ms_key)
+
     ops = {
-        "recording_first_open": at(steps, "recording_first_open", "ms"),
+        "recording_first_open": first_open_ms(),
         "dashboard_load_cold": step_pictured("dashboard_load_cold"),
         "dashboard_page_switch_cold": step_pictured("dashboard_page_switch_cold"),
         "dashboard_page_switch_warm": step_pictured("dashboard_page_switch_warm"),
-        "dashboard_seek_cold_p50": at(dash_seeks, "cold", "p50"),
-        "dashboard_seek_warm_p50": at(dash_seeks, "warm", "p50"),
-        "dashboard_play_start_cold": dash_play_cold.get("startMs"),
-        "dashboard_play_start_warm": dash_play_warm.get("startMs"),
-        "dashboard_play_frame_p50": at(dash_play_warm, "frameMs", "p50"),
-        "dashboard_play_frame_p95": at(dash_play_warm, "frameMs", "p95"),
-        "dashboard_scroll_cold_p50": at(dash_inter, "scroll", "cold", "p50"),
-        "dashboard_scroll_warm_p50": at(dash_inter, "scroll", "warm", "p50"),
-        "dashboard_zoom_cold_p50": at(dash_inter, "zoom", "cold", "p50"),
-        "dashboard_zoom_warm_p50": at(dash_inter, "zoom", "warm", "p50"),
-        "dashboard_pan_cold_p50": at(dash_inter, "pan", "cold", "p50"),
-        "dashboard_pan_warm_p50": at(dash_inter, "pan", "warm", "p50"),
+        "dashboard_seek_cold_p50": pct(dash_seeks, "cold", "p50"),
+        "dashboard_seek_warm_p50": pct(dash_seeks, "warm", "p50"),
+        "dashboard_play_start_cold": at(dash_play_cold, "startMs"),
+        "dashboard_play_start_warm": at(dash_play_warm, "startMs"),
+        "dashboard_play_frame_p50": pct(dash_play_warm, "frameMs", "p50"),
+        "dashboard_play_frame_p95": pct(dash_play_warm, "frameMs", "p95"),
+        "dashboard_scroll_cold_p50": pct(dash_inter, "scroll", "cold", "p50"),
+        "dashboard_scroll_warm_p50": pct(dash_inter, "scroll", "warm", "p50"),
+        "dashboard_zoom_cold_p50": pct(dash_inter, "zoom", "cold", "p50"),
+        "dashboard_zoom_warm_p50": pct(dash_inter, "zoom", "warm", "p50"),
+        "dashboard_pan_cold_p50": pct(dash_inter, "pan", "cold", "p50"),
+        "dashboard_pan_warm_p50": pct(dash_inter, "pan", "warm", "p50"),
         "dashboard_drag_cold_p50": drag_p50("dashboard_drag_cold"),
         "dashboard_drag_warm_p50": drag_p50("dashboard_drag_warm"),
         "dashboard_drag_settle": drag_settle("dashboard_drag_cold", "dashboard_drag_warm"),
-        "dashboard_hover_cold_p50": at(dash_inter, "hover", "cold", "p50"),
-        "dashboard_hover_warm_p50": at(dash_inter, "hover", "warm", "p50"),
+        "dashboard_hover_cold_p50": pct(dash_inter, "hover", "cold", "p50"),
+        "dashboard_hover_warm_p50": pct(dash_inter, "hover", "warm", "p50"),
         "dashboard_expand_cold": at(dash_inter, "expand", "coldMs"),
         "dashboard_expand_warm": at(dash_inter, "expand", "warmMs"),
-        "dashboard_drill_cold": at(dash_inter, "drill", "coldMs"),
-        "dashboard_drill_warm": at(dash_inter, "drill", "warmMs"),
+        "dashboard_drill_cold": drill_ms("coldMs"),
+        "dashboard_drill_warm": drill_ms("warmMs"),
         "dashboard_storm_change": per_change(dash_storm),
         "dashboard_storm_seek_near_p50": dash_storm("changes", "seek-near", "wallMs", "p50"),
         "dashboard_storm_seek_near_p95": dash_storm("changes", "seek-near", "wallMs", "p95"),
@@ -630,19 +713,19 @@ def extract_timing_metrics(measure):
         "dashboard_storm_page_p50": dash_storm("changes", "page", "wallMs", "p50"),
         "dashboard_storm_page_p95": dash_storm("changes", "page", "wallMs", "p95"),
         "map_load_cold": step_pictured("map_load_cold"),
-        "map_seek_cold_p50": at(map_seeks, "cold", "p50"),
-        "map_seek_warm_p50": at(map_seeks, "warm", "p50"),
-        "map_zoom_cold_p50": at(map_inter, "zoom", "cold", "p50"),
-        "map_zoom_warm_p50": at(map_inter, "zoom", "warm", "p50"),
-        "map_pan_cold_p50": at(map_inter, "pan", "cold", "p50"),
-        "map_pan_warm_p50": at(map_inter, "pan", "warm", "p50"),
+        "map_seek_cold_p50": pct(map_seeks, "cold", "p50"),
+        "map_seek_warm_p50": pct(map_seeks, "warm", "p50"),
+        "map_zoom_cold_p50": pct(map_inter, "zoom", "cold", "p50"),
+        "map_zoom_warm_p50": pct(map_inter, "zoom", "warm", "p50"),
+        "map_pan_cold_p50": pct(map_inter, "pan", "cold", "p50"),
+        "map_pan_warm_p50": pct(map_inter, "pan", "warm", "p50"),
         "map_drag_cold_p50": drag_p50("map_drag_cold"),
         "map_drag_warm_p50": drag_p50("map_drag_warm"),
         "map_drag_settle": drag_settle("map_drag_cold", "map_drag_warm"),
-        "map_hover_cold_p50": at(map_inter, "hover", "cold", "p50"),
-        "map_hover_warm_p50": at(map_inter, "hover", "warm", "p50"),
-        "map_click_cold": at(map_inter, "click", "coldMs"),
-        "map_click_warm": at(map_inter, "click", "warmMs"),
+        "map_hover_cold_p50": pct(map_inter, "hover", "cold", "p50"),
+        "map_hover_warm_p50": pct(map_inter, "hover", "warm", "p50"),
+        "map_click_cold": map_click_ms("coldMs", "coldOpened"),
+        "map_click_warm": map_click_ms("warmMs", "warmOpened"),
         "map_storm_change": per_change(map_storm),
         "map_storm_seek_near_p50": map_storm("changes", "seek-near", "wallMs", "p50"),
         "map_storm_seek_near_p95": map_storm("changes", "seek-near", "wallMs", "p95"),
@@ -652,9 +735,9 @@ def extract_timing_metrics(measure):
         "map_storm_used_p95": map_used("wallMs", "p95"),
         "analytics_return": step_pictured("analytics_return"),
         "map_reopen": step_pictured("map_reopen"),
-        "export_preview_scrub_cold_p50": at(export, "jumpsSummary", "p50"),
-        "export_preview_scrub_warm_p50": at(export, "warmJumpsSummary", "p50"),
-        "export_preview_drag_frame_p50": at(export, "drag", "frameMs", "p50"),
+        "export_preview_scrub_cold_p50": pct(export, "jumpsSummary", "p50"),
+        "export_preview_scrub_warm_p50": pct(export, "warmJumpsSummary", "p50"),
+        "export_preview_drag_frame_p50": pct(export, "drag", "frameMs", "p50"),
     }
     if "map_load_repeat" in steps:
         ops["map_load_repeat"] = step_pictured("map_load_repeat")
@@ -665,6 +748,31 @@ def host_busy(measure):
     """The median share of the machine other processes were using across the timed steps, or None where it was not read."""
     shares = [(step.get("cpu") or {}).get("machineBusyOthers") for step in (measure.get("steps") or {}).values() if isinstance(step, dict)]
     return median([share for share in shares if share is not None] or [None])
+
+
+def extract_map_click(measure):
+    """Extract whether map_interactions clicks actually opened a window."""
+    click = ((measure.get("steps") or {}).get("map_interactions") or {}).get("click")
+    if not isinstance(click, dict):
+        return None
+    if not any(key in click for key in ("opened", "coldOpened", "warmOpened")):
+        return None
+    cold = click.get("coldOpened")
+    warm = click.get("warmOpened")
+    opened = click.get("opened")
+    if opened is None and isinstance(cold, bool) and isinstance(warm, bool):
+        opened = cold and warm
+    return {"opened": opened, "cold_opened": cold, "warm_opened": warm}
+
+
+def combine_map_clicks(clicks):
+    present = [one for one in clicks if one is not None]
+    if not present:
+        return None
+    def folded(key):
+        vals = [one.get(key) for one in present if one.get(key) is not None]
+        return False if False in vals else True if vals else None
+    return {"opened": folded("opened"), "cold_opened": folded("cold_opened"), "warm_opened": folded("warm_opened")}
 
 
 def extract_export_drag(measure):
@@ -684,6 +792,187 @@ def extract_export_drag(measure):
         "shown_hours": int(shown) if isinstance(shown, int) and not isinstance(shown, bool) else None,
         "settle_ms": float(settle) if settled else None,
     }
+
+
+DRAG_STEPS = ("dashboard_drag_cold", "dashboard_drag_warm", "map_drag_cold", "map_drag_warm")
+
+
+def _int_value(value):
+    return int(value) if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _drag_frame_faults(prefix, item):
+    """Verify every frame and every reported layer in a continuous drag showed the asked hour."""
+    if isinstance(item, dict) and "kind" in item:
+        kind = item["kind"]
+    else:
+        kind, item = "frames", {"kind": "frames", "frames": item}
+
+    if kind == "sweep":
+        sweep = item.get("sweep") or {}
+        frames_count = _int_value(sweep.get("frames"))
+        widget_frames = _int_value(sweep.get("widgetFrames"))
+        exact = _int_value(sweep.get("exact"))
+        blank = _int_value(sweep.get("blank"))
+        unknown = _int_value(sweep.get("lagFramesUnknown"))
+        faults = []
+        if frames_count is not None and frames_count <= 0:
+            return [f"{prefix}: drag reported 0 frames"], 0
+        missing = [
+            name
+            for name, val in (
+                ("frames", frames_count),
+                ("widgetFrames", widget_frames),
+                ("exact", exact),
+                ("blank", blank),
+                ("lagFramesUnknown", unknown),
+            )
+            if val is None
+        ]
+        if missing:
+            faults.append(f"{prefix}: missing exact-hour drag evidence ({', '.join(missing)})")
+            return faults, 0
+        if widget_frames < frames_count or item.get("map") and widget_frames != frames_count:
+            return [f"{prefix}: {widget_frames} widget observations for {frames_count} frames"], 0
+        lagging = [
+            str(w.get("widget") or "?")
+            for w in (sweep.get("widgets") or ())
+            if isinstance(w, dict) and (float(w.get("exactShare", 1.0)) < 1.0 or int(w.get("maxLagFrames", 0)) > 0)
+        ]
+        if exact < 0 or exact > widget_frames:
+            faults.append(f"{prefix}: invalid exact frame count ({exact} of {widget_frames})")
+        elif exact < widget_frames:
+            extra = f" (widgets: {', '.join(lagging)})" if lagging else ""
+            faults.append(f"{prefix}: {widget_frames - exact} of {widget_frames} widget frames not at asked hour{extra}")
+        elif lagging:
+            faults.append(f"{prefix}: lagging widget(s) reported ({', '.join(lagging)})")
+        if blank != 0:
+            faults.append(f"{prefix}: {blank} blank drag frame(s)")
+        if unknown != 0:
+            faults.append(f"{prefix}: {unknown} drag frame(s) with unknown hour lag")
+        return faults, frames_count
+
+    if kind == "export_drag":
+        drag = item.get("drag") or {}
+        steps_count = _int_value(drag.get("steps"))
+        final_target = _int_value(drag.get("finalTargetHour"))
+        final_shown = _int_value(drag.get("finalShownHour"))
+        faults = []
+        if steps_count is None:
+            faults.append(f"{prefix}: missing drag step count")
+        elif steps_count <= 0:
+            faults.append(f"{prefix}: drag reported 0 steps")
+        if final_target is None or final_shown is None:
+            faults.append(f"{prefix}: missing final drag hour evidence (target={final_target}, shown={final_shown})")
+            return faults, 0
+        if final_shown != final_target:
+            faults.append(f"{prefix}: final target hour {final_target}, shown {final_shown}")
+        return faults, steps_count if steps_count and steps_count > 0 else 0
+
+    frames = item.get("frames")
+    if frames is None:
+        return [f"{prefix}: missing per-frame drag hours (cannot verify exact hour per frame)"], 0
+    if not isinstance(frames, list) or not frames:
+        return [f"{prefix}: drag reported 0 frames"], 0
+    expected_layers = set()
+    declared = item.get("expected_layers")
+    if isinstance(declared, (list, tuple, set)):
+        expected_layers.update(str(layer) for layer in declared if str(layer))
+    for entry in frames:
+        if isinstance(entry, dict) and isinstance(entry.get("layers"), dict):
+            expected_layers.update(str(layer) for layer in entry["layers"])
+    faults = []
+    for pos, entry in enumerate(frames):
+        if not isinstance(entry, dict):
+            faults.append(f"{prefix} frame {pos}: malformed frame record")
+            continue
+        idx = _int_value(entry.get("frame"))
+        if idx is None:
+            idx = pos
+        asked = _int_value(entry.get("asked") if "asked" in entry else entry.get("askedHour") if "askedHour" in entry else entry.get("requestedHour"))
+        shown = _int_value(entry.get("shown") if "shown" in entry else entry.get("shownHour"))
+        if asked is None:
+            faults.append(f"{prefix} frame {idx}: missing asked hour")
+            continue
+        bad_layers = []
+        layers = entry.get("layers") if isinstance(entry.get("layers"), dict) else {}
+        for layer in sorted(expected_layers | set(layers)):
+            if layer not in layers:
+                bad_layers.append(f"{layer}=missing")
+                continue
+            val = layers[layer]
+            if isinstance(val, dict):
+                layer_hour = _int_value(val.get("hour") if "hour" in val else val.get("shown") if "shown" in val else val.get("shownHour"))
+                is_missing = bool(val.get("missing")) or layer_hour is None
+            else:
+                layer_hour = _int_value(val)
+                is_missing = val is None or layer_hour is None
+            if is_missing or layer_hour != asked:
+                bad_layers.append(f"{layer}={'missing' if is_missing else layer_hour}")
+        raw_lacks = entry.get("missing") if "missing" in entry else entry.get("lacks")
+        if isinstance(raw_lacks, str):
+            tokens = [tok.strip() for tok in raw_lacks.split(",") if tok.strip() and tok.strip() != "-"]
+        elif isinstance(raw_lacks, list):
+            tokens = [str(tok).strip() for tok in raw_lacks if str(tok).strip() and str(tok).strip() != "-"]
+        else:
+            tokens = []
+        for tok in tokens:
+            if tok not in bad_layers:
+                bad_layers.append(tok)
+        if shown != asked or bad_layers:
+            shown_txt = "missing" if shown is None else str(shown)
+            layer_txt = f"layers: {', '.join(bad_layers)}" if bad_layers else "layer: unspecified"
+            faults.append(f"{prefix} frame {idx}: asked hour {asked}, shown {shown_txt} ({layer_txt})")
+    return faults, len(frames)
+
+
+def extract_drag_frames(measure):
+    """Extract per-frame or aggregate drag records from every drag sweep and export scrub drag in `measure`."""
+    steps = measure.get("steps") or {}
+    out = {}
+    for step_name in DRAG_STEPS:
+        if step_name not in steps:
+            continue
+        sweeps = (steps.get(step_name) or {}).get("sweeps") or []
+        if not sweeps:
+            out[step_name] = {"kind": "frames", "frames": []}
+            continue
+        for sweep_idx, sweep in enumerate(sweeps):
+            label = f"{step_name} sweep {sweep_idx}"
+            if not isinstance(sweep, dict):
+                out[label] = {"kind": "frames", "frames": None}
+            elif isinstance(sweep.get("frames"), list):
+                out[label] = {"kind": "frames", "frames": sweep["frames"], "expected_layers": sweep.get("expectedLayers") or sweep.get("layers")}
+            elif isinstance(sweep.get("frameLog"), list):
+                out[label] = {"kind": "frames", "frames": sweep["frameLog"], "expected_layers": sweep.get("expectedLayers") or sweep.get("layers")}
+            else:
+                out[label] = {"kind": "sweep", "sweep": sweep, "map": step_name.startswith("map_")}
+    export = steps.get("export_scrub")
+    if isinstance(export, dict) and isinstance(export.get("drag"), dict):
+        drag = export["drag"]
+        if isinstance(drag.get("frames"), list):
+            out["export_scrub.drag"] = {"kind": "frames", "frames": drag["frames"], "expected_layers": drag.get("expectedLayers") or drag.get("layers")}
+        elif isinstance(drag.get("frameLog"), list):
+            out["export_scrub.drag"] = {"kind": "frames", "frames": drag["frameLog"], "expected_layers": drag.get("expectedLayers") or drag.get("layers")}
+        else:
+            out["export_scrub.drag"] = {"kind": "export_drag", "drag": drag}
+    return out
+
+
+def combine_drag_frames(all_drags):
+    """Check every drag frame across every trial: one wrong-hour frame or lagging layer in any trial fails."""
+    faults = []
+    total_frames = 0
+    seen = set()
+    multi = len(all_drags) > 1
+    for trial_idx, drag_map in enumerate(all_drags):
+        for name, frames in (drag_map or {}).items():
+            seen.add(name)
+            prefix = f"trial {trial_idx + 1} {name}" if multi else name
+            step_faults, count = _drag_frame_faults(prefix, frames)
+            faults.extend(step_faults)
+            total_frames += count
+    return {"faults": faults, "checked_frames": total_frames, "drags": len(seen)}
 
 
 def combine_export_drags(drags):
@@ -850,9 +1139,9 @@ def resolve_environment(args):
         return None, "--tree-only"
     if os.environ.get("GITHUB_ACTIONS"):
         return None, "hosted CI runner has no desktop GPU or scratch recording"
-    exe = Path(args.exe or os.environ.get("BATTLEPLAN_RELEASE_EXE") or (ROOT / "target" / "release" / EXE_NAME))
+    exe = Path(args.exe or os.environ.get("BATTLEPLAN_RELEASE_EXE") or (ROOT / "build" / "release" / EXE_NAME))
     if not exe.is_file():
-        return None, f"no release binary at {exe}; build with `python tools/cargo.py build --release -p app-shell --bin battleplan`"
+        return None, f"no release binary at {exe}; build with `python tools/blood.py build battleplan`"
 
     rec_arg = args.recording or os.environ.get("BATTLEPLAN_PERF_RECORDING")
     scratch_arg = args.scratch or os.environ.get(scratch_folder.SCRATCH_ENV)
@@ -922,11 +1211,20 @@ def sha256_of(path):
     return digest.hexdigest()
 
 
+def summarize_trials(all_ops, all_mem, all_drags, all_drag_frames, all_map_clicks):
+    measured_ops = {name: reading([trial.get(name) for trial in all_ops]) for name, _, _ in TIMING_OPERATIONS}
+    measured_mem = {name: (peak_reading if name.startswith("peak_") else reading)([trial.get(name) for trial in all_mem]) for name, _ in MEMORY_METRICS}
+    measured_drag = combine_export_drags(all_drags)
+    measured_drag_frames = combine_drag_frames(all_drag_frames)
+    measured_map_click = combine_map_clicks(all_map_clicks)
+    return measured_ops, measured_mem, measured_drag, measured_drag_frames, measured_map_click
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Timed desktop release performance gate (ADR 1444).")
     parser.add_argument("--against", metavar="REF", help="verify baseline did not loosen compared to REF")
     parser.add_argument("--allow-increase", action="store_true", help="accept a reviewed baseline increase against REF")
-    parser.add_argument("--exe", help="path to release battleplan binary (default BATTLEPLAN_RELEASE_EXE or target/release/battleplan.exe)")
+    parser.add_argument("--exe", help="path to release battleplan binary (default BATTLEPLAN_RELEASE_EXE or build/release/battleplan.exe)")
     parser.add_argument("--recording", help="scratch recording name or .battleplan path (default BATTLEPLAN_PERF_RECORDING)")
     parser.add_argument("--scratch", help="scratch directory (default BATTLEPLAN_DEV_SCRATCH)")
     parser.add_argument("--game", help="optional read-only game install directory")
@@ -1003,7 +1301,7 @@ def main(argv=None):
         out_dir = Path(tmp)
         work_recording = out_dir / recording_path.name
         shutil.copy2(recording_path, work_recording)
-        all_ops, all_mem, all_drags, peaks, busy = [], [], [], [], []
+        all_ops, all_mem, all_drags, all_drag_frames, all_map_clicks, peaks, busy = [], [], [], [], [], [], []
         measure = None
         for trial in range(args.trials):
             shutil.rmtree(out_dir / "memory", ignore_errors=True)
@@ -1024,14 +1322,16 @@ def main(argv=None):
                 keep_trial(args.keep, trial, out_dir)
             all_ops.append(ops_i)
             all_drags.append(extract_export_drag(measure))
+            all_drag_frames.append(extract_drag_frames(measure))
+            all_map_clicks.append(extract_map_click(measure))
             busy.append(host_busy(measure))
             mem_i["peak_private_ws_mib"] = max(timing_peak, mem_peak) / MIB
             all_mem.append(mem_i)
             peaks.append(max(timing_peak, mem_peak))
 
-        measured_ops = {name: reading([trial.get(name) for trial in all_ops]) for name, _, _ in TIMING_OPERATIONS}
-        measured_mem = {name: reading([trial.get(name) for trial in all_mem]) for name, _ in MEMORY_METRICS}
-        measured_drag = combine_export_drags(all_drags)
+        measured_ops, measured_mem, measured_drag, measured_drag_frames, measured_map_click = summarize_trials(
+            all_ops, all_mem, all_drags, all_drag_frames, all_map_clicks
+        )
 
     if scratch_name and scratch_dir and not scratch_recordings.unchanged(scratch_dir, scratch_name):
         print(f"FAIL scratch recording {scratch_name} changed during the run", file=sys.stderr)
@@ -1045,7 +1345,7 @@ def main(argv=None):
         except Refused as error:
             print(f"FAIL {error}", file=sys.stderr)
             return 2
-        regressions, _, rows, _ = evaluate_measurements(baseline, measured_ops, measured_mem, export_drag=measured_drag)
+        regressions, _, rows, _ = evaluate_measurements(baseline, measured_ops, measured_mem, export_drag=measured_drag, drag_frames=measured_drag_frames, map_click=measured_map_click)
         print(format_table(rows))
         print(host_line(busy))
         if regressions:
@@ -1062,7 +1362,7 @@ def main(argv=None):
     if unknown:
         print(f"FAIL --raise names no metric of the baseline: {', '.join(unknown)}", file=sys.stderr)
         return 2
-    regressions, tighten_candidates, rows, updated = evaluate_measurements(baseline, measured_ops, measured_mem, export_drag=measured_drag, raising=raising)
+    regressions, tighten_candidates, rows, updated = evaluate_measurements(baseline, measured_ops, measured_mem, export_drag=measured_drag, raising=raising, drag_frames=measured_drag_frames, map_click=measured_map_click)
     raised = [row[1] for row in rows if row[0] == "RAISE"]
     over = busier_host(baseline, busy)
     unjudged = []
@@ -1084,6 +1384,7 @@ def main(argv=None):
             "operations": {name: {"median": found[0], "spread": found[1]} for name, found in measured_ops.items()},
             "memory": {name: {"median": found[0], "spread": found[1]} for name, found in measured_mem.items()},
             "exportDrag": measured_drag,
+            "dragFrames": measured_drag_frames,
             "peakPrivateWsBytes": max(peaks),
             "regressions": regressions,
             "unjudged": unjudged,

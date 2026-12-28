@@ -1,0 +1,91 @@
+/// Countries and factions by their kept pictures, against the readers that go through the whole game, hour after hour.
+namespace collector.capture.sampling
+
+test "countries, links and factions from kept pictures are those of a walk through the game" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let (countries, factions) = (Countries.new(), Factions.new())
+        let made = two_countries()
+        let known = engine.intel.CountryMemory.new()
+        let seed: u64 = 5
+        let quiet: u64 = 0
+        for number in 10i32..310 {
+            let owner = if number % 2 == 0 { FIRST } else { SECOND }
+            let changes = if number % 3 == 0 { 0u64 } else { 1 }
+            for _ in 0..changes {
+                seed = seed.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f)
+                match (seed >> 40) % 6 {
+                    0 => made.put_64(owner + engine.country.Country.COMMAND_POWER.offset, seed >> 30)
+                    1 => made.put_64(owner + engine.country.Country.STABILITY.offset, seed >> 30)
+                    2 => made.put_32(owner + engine.country.Country.MANPOWER_RESIDUAL.offset, (seed >> 34).to_u32())
+                    3 => made.put_text(TAGS + (if owner == FIRST { 1u64 } else { 2 }) * engine.memory.Text.STRIDE, if seed >> 50 & 1 == 0 { b"GER" } else { b"D01" })
+                    4 => made.put_text(ALLIES + engine.country.Faction.NAME.offset, if seed >> 50 & 1 == 0 { b"Axis" } else { b"Bloc" })
+                    _ => {
+                        // The first leaves the faction, or comes back.
+                        let is_in = seed >> 50 & 1 == 0
+                        made.put_64(FIRST_DIPLOMACY + engine.parts.DiplomacyStatus.FACTION.offset, if is_in { ALLIES } else { 0 })
+                        made.put_list(ALLIES + engine.country.Faction.MEMBERS.offset, 0x2380, if is_in { 2 } else { 1 })
+                    }
+                }
+            }
+            // A third country gets a slot of its own.
+            if number == 100 {
+                made.put_64(0x2018, 0x9000)
+                made.put_32(0x210c, 3)
+                made.put_text(TAGS + 3 * engine.memory.Text.STRIDE, b"POL")
+                made.put_table(0x9000, engine.country.Country.VTABLE_RVA)
+                made.put_32(0x9000 + engine.country.Country.ID.offset, 3)
+                made.put_64(0x9000 + engine.country.Country.DIPLOMACY_STATUS.offset, 0xa800)
+                made.put_table(0xa800, engine.parts.DiplomacyStatus.VTABLE_RVA)
+                made.put_64(0xa800 + engine.parts.DiplomacyStatus.COUNTRY.offset, 0x9000)
+                made.put_list(GAME + engine.world.GameState.COUNTRIES.offset, 0x2000, 4)
+                made.put_list(GAME + engine.world.GameState.COUNTRY_LINKS.offset, 0x2100, 4)
+                made.put_list(GAME + engine.world.GameState.COUNTRY_TAGS.offset, TAGS, 4)
+            }
+            if number == 200 {
+                countries.forget()
+                factions.forget()
+            }
+            let is_torn = number >= 150 && number < 153
+            let now = if is_torn { made.without(SECOND + engine.country.Country.STABILITY.offset, 8) } else { made.clone() }
+            let times = collector.timing.TableTimes.new()
+            provide { engine.memory.Memory.Recorded(now.image()), exe.sites.Sites.Synthetic(HERE), engine.memory.Known.Nothing } {
+                known.prepare(GAME)
+                provide { engine.memory.Known.Countries(known) } {
+                    countries.each_picture() { mut picture => picture.compare_by_reading() }
+                    factions.each_picture() { mut picture => picture.compare_by_reading() }
+                    countries.read(hour(number), mut times)
+                    factions.read(hour(number), mut times)
+                    let rows: Vec<engine.country.CountryRow> = []
+                    let walked = engine.memory.Outcome.of(try engine.country.Country.walk(GAME, mut rows), mut rows, 0)
+                    assert countries.outcome() == walked && (is_torn || countries.rows() == rows.view_of()) && is_torn == !countries.is_whole()
+                    let links: Vec<engine.country.CountryLinkRow> = []
+                    engine.country.Country.walk_links(GAME, mut links)?
+                    assert countries.found_links == links
+                    let members: Vec<engine.country.MemberRow> = []
+                    engine.country.FactionSystem.walk_members(GAME, mut members)?
+                    assert factions.members() == members.view_of()
+                    let (own, names): (Vec<engine.country.FactionRow>, Vec<u8>) = ([], [])
+                    let (walk, is_whole) = engine.country.Faction.walk(GAME, mut own, mut names) { _address, _id => {} }
+                    assert factions.read_rows.found() is .Some(found) && found.rows == own && found.names == names && found.outcome == walk.outcome && factions.is_whole() == is_whole
+                    if changes == 0 && !is_torn && number != 153 && number != 100 && number != 200 && number != 10 {
+                        assert countries.each.read_now().is_empty() && countries.is_other == ((number - 1) % 7 == 0)
+                        quiet += 1
+                    }
+                    // What a border war writes into a row is gone in the next hour.
+                    if number % 7 == 0 && !is_torn {
+                        countries.found[0].border_land_doctrine_level = .Some(3)
+                        countries.marked.push(0)
+                        countries.is_other = true
+                    }
+                }
+                let told = countries.tell(hour(number), since(10), mut times)
+                let factions_told = factions.tell(hour(number), since(10), mut times)
+                assert is_torn == (told.countries is .Unavailable(_)) && !(factions_told.members is .Unavailable(_))
+                if changes == 0 && number % 7 != 0 && (number - 1) % 7 != 0 && number > 11 && number != 100 && number != 200 && (number < 150 || number > 153) { assert told.countries is .Same { .. } && told.links is .Same { .. } && factions_told.factions is .Same { .. } }
+            }
+            countries.each_picture() { mut picture => picture.settled() }
+            factions.each_picture() { mut picture => picture.settled() }
+        }
+        assert quiet > 70
+    }
+}

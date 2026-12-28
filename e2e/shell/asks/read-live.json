@@ -1,0 +1,25 @@
+{
+ "about": "A widget shows the hour under the pointer in the very frame in which the pointer moved",
+ "from": ["acceptance.rs a_widget_read_live_shows_the_hour_under_the_pointer_in_the_frame_the_pointer_moved"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"fixture": ["factories/race"]}},
+  [["data", "read", "$(campaign)", "world.factories", "--from", "0", "--to", "47", "--every", "1", "--limit", "0"],
+    "[reading.hour for reading in it.readings] == list(range(48))",
+    "column = 2 + [item.key for item in it.columns].index('all.available')",
+    "expected = [[(row[1], str(row[column]), reading.hour) for row in reading.rows] for reading in it.readings]",
+    "expected == [[('Zedland', str(14 + hour // 24), hour), ('Bexmark', str(8 + hour // 24), hour)] for hour in range(48)]",
+    "hours = [round(47 * i / 23) for i in range(24)]",
+    "moves = hours + hours[::-1]",
+    "scrub = lambda action: {'app': {'Playback': action}}",
+    "frames_of = lambda start, sweep: [scrub({'ScrubBegin': float(sweep[0])}), *[step for at, hour in enumerate(sweep) for step in (scrub({'ScrubMove': float(hour)}), 1, {'snapshot': 'frame' + str(start + at)})], scrub('ScrubEnd')]"],
+  {"play": [{"answer-wait": 60000}, {"opened": "$(campaign)"}, "settle", 1, {"drag": {"name": "drag", "sweeps": [24], "seconds": 30}},
+            "$*(frames_of(0, hours))", "$*(frames_of(24, hours[::-1]))"],
+   "so": [
+    "report.drag.widgetFrames == 48",
+    "[(s.direction, s.frames, s.exact, s.widgetFrames) for s in report.drag.sweeps] == [('forward', 24, 24, 24), ('backward', 24, 24, 24)]",
+    "shown_rows = lambda frame: [(item.name, item['value'], item.hour) for item in widget(frame, 1).semantics if item.role == 'ListItem']",
+    "[(at, hour) for at, hour in enumerate(moves) if shown_rows(read_json(run + '/frame' + str(at) + '.json')) != expected[hour]] == []",
+    "widget(it, 1).body == 'picture' and shown_rows(it) == expected[0]"]}
+ ]
+}

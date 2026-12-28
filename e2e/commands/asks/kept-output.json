@@ -1,0 +1,26 @@
+{
+ "about": "What a session wrote and was told to keep outlives the next session of that name, until somebody clears it",
+ "from": ["agent_cli.rs kept_session_output_survives_reuse_until_explicit_cleanup"],
+ "drawn": true,
+ "steps": [
+  [["session", "start", "default", "--keep"], "folder = it.folder"],
+  [["app", "shot", "--session", "default", "--max-edge", "240"], "first = it.path", "original = raw(first)"],
+  [["session", "stop", "default", "--keep"], "it.kept == [folder]"],
+  {"write": "$(folder)/host.log", "text": "retained log"},
+  {"write": "$(folder)/run-1/host.log", "text": "existing output"},
+  [["app", "state", "--session", "default"], "raw(first) == original", "text(folder + '/host.log') == 'retained log'"],
+  [["app", "shot", "--session", "default", "--max-edge", "240"], "second = it.path", "second != first and not native(second).startswith(native(folder + '/run-1/x')[:-1])"],
+  [["session", "stop", "default"], "raw(first) == original", "text(folder + '/run-1/host.log') == 'existing output'", "not exists(second)"],
+  [["session", "list"], "same_path(it.sessions[0].log, folder + '/host.log')"],
+  [["session", "stop", "default"], "it.cleaned == ['default']", "not exists(folder)"],
+  [["session", "start", "default"]],
+  [["app", "shot", "--session", "default", "--max-edge", "240"], "saved = it.path"],
+  {"each": [["session", "stop", "--all", "--keep"], ["session", "stop", "--all", "--keep"]], "so": ["it.kept == [folder]", "it.cleaned == []"]},
+  [["session", "start", "default", "--keep"], "pid = it.pid", "place = it.out"],
+  [["app", "shot", "--session", "default", "--max-edge", "240"], "latest = it.path", "native(latest).startswith(native(place)) and latest != saved"],
+  {"write": "$(folder)/session.json", "json": "$({**read_json(folder + '/session.json'), 'build': 'older build'})"},
+  [["app", "state", "--session", "default"], "reply.warnings[0].code == 'session.restarted'"],
+  [["session", "stop", "default"], "exists(saved) and exists(latest)"],
+  [["session", "list"], "it.sessions[0].pid == pid", "same_path(it.sessions[0].log, latest + '/../../host.log')"]
+ ]
+}

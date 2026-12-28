@@ -1,0 +1,112 @@
+/// What makes two passes one, and which pictures a pass has to filter itself.
+namespace shade
+
+test "passes that ask for the same are equal, and each difference counts" {
+    let stream = wgpu.VertexStream { stride: 20, attributes: [wgpu.VertexAttribute { format: .Float32x3, offset: 0, location: 0 }] }
+    let ask = PassAsk { streams: [stream.clone()], targets: [wgpu.ColorTarget { format: .Rgba16Float }], rows: 4 }
+    assert ask == ask.clone()
+    let other = stream.clone()
+    other.attributes[0].offset = 4
+    for changed in [
+        PassAsk { rows: 5, ..ask.clone() }, PassAsk { by_hand: 1, ..ask.clone() }, PassAsk { sprites: true, ..ask.clone() }, PassAsk { stream_by_rows: true, ..ask.clone() }
+        PassAsk { tint: .Some(3), ..ask.clone() }, PassAsk { samples: 4, ..ask.clone() }, PassAsk { cull: .Back, ..ask.clone() }, PassAsk { front_face: .Cw, ..ask.clone() }
+        PassAsk { topology: .TriangleStrip, ..ask.clone() }, PassAsk { strip_index: .Uint16, ..ask.clone() }, PassAsk { streams: [other], ..ask.clone() }, PassAsk { streams: [], ..ask.clone() }
+        PassAsk { targets: [wgpu.ColorTarget { format: .Rgba8Unorm }], ..ask.clone() }, PassAsk { depth: .Some(wgpu.DepthStencil { format: .Depth32Float, write: true, compare: .Less }), ..ask.clone() }
+    ] { assert changed != ask }
+}
+
+priv fn format_at(binding: u32) -> Option<wgpu.TextureFormat> {
+    match binding {
+        5 => .Some(.Rgba16Float)
+        7 => .None
+        _ => .Some(.R32Float)
+    }
+}
+
+test "a picture is filtered by hand only where the card won't and the pass wants it" {
+    let slot = PassTexture { binding: 1, place: 0, kind: .D2, filtered: true }
+    let textures = [slot, PassTexture { binding: 3, filtered: false, ..slot }, PassTexture { binding: 5, ..slot }, PassTexture { binding: 7, ..slot }].to_vec()
+    assert filtered_by_hand(textures, false, { binding => format_at(binding) }) == 2 && filtered_by_hand(textures, true, { binding => format_at(binding) }) == 0
+}
+
+test "sprites share a draw only as triangles whose stream steps by vertex" {
+    let half = Half { raw: [], spirv: stage_with(false)?, facts: Facts { independent: true }, clock: Clock {}, key: [0; 32] }
+    let own = Compiled { name: "a", vertex: half.clone(), pixel: half, joins: true }
+    let stream = wgpu.VertexStream { stride: 8, attributes: [] }
+    let ask = PassAsk { targets: [], sprites: true, streams: [stream.clone()] }
+    let state = State { samplers: [], blend: .None, mask: 15 }
+    provide { sys.maths.C } {
+        for refused in [
+            PassAsk { topology: .LineList, ..ask.clone() }, PassAsk { topology: .PointList, ..ask.clone() }, PassAsk { streams: [], ..ask.clone() }, PassAsk { streams: [stream.clone(), stream.clone()], ..ask.clone() }
+            PassAsk { streams: [wgpu.VertexStream { step: .Instance, ..stream.clone() }], ..ask.clone() }
+        ] { assert (try own.words(state, refused)) is .Err(fault) && fault.why == "program retains native topology or vertex rate" }
+        // Such triangles get further, to where this stage of ours lacks a place.
+        for taken in [ask.clone(), PassAsk { topology: .TriangleStrip, ..ask.clone() }] { assert (try own.words(state, taken)) is .Err(fault) && fault.why == "a batched vertex stage writes no position" }
+    }
+}
+
+test "triangles that are only wires are refused, and the faces of others are told" {
+    let state = content.gui.pdxshader.RasterizerState { cull_mode: 1, front_ccw: true, ..content.gui.pdxshader.RasterizerState.new() }
+    assert faces_of(state)? == (wgpu.FrontFace.Ccw, wgpu.CullMode.Front)
+    assert (try faces_of(content.gui.pdxshader.RasterizerState { fill_mode: 1, ..state })) is .Err(fault) && fault.why.contains("wires")
+}
+
+/// A stage with one value at location 0 that it writes: a float, or with `whole` a number with a sign.
+priv fn stage_with(whole: bool) -> Spirv fails { ShaderFault } {
+    let words = words_of(module_with([(STORE, [19, 12, 0, 0, 0, 0], 2)]))?
+    let spirv = Spirv.of(words.clone())?
+    if whole { for i in 0..spirv.count() { if spirv.opcode(i) == TYPE_POINTER && spirv.at(i)[1] == 7 { words[spirv.starts[i] + 3] = 6 } } }
+    Spirv.of(words)?
+}
+
+test "stages and streams that don't fit together are refused" {
+    let half = Half { raw: [], spirv: stage_with(false)?, facts: Facts { inputs: [VertexInput { location: 2, semantic: "TEXCOORD0", components: 2, kind: .Signed }] }, clock: Clock {}, key: [0; 32] }
+    let own = Compiled { name: "a", vertex: half.clone(), pixel: half, joins: false }
+    for (format, location, fits) in [(wgpu.VertexFormat.Sint16x2, 2u32, true), (wgpu.VertexFormat.Float32x2, 2u32, false), (wgpu.VertexFormat.Sint32x2, 3u32, false)] {
+        let ask = PassAsk { targets: [], streams: [wgpu.VertexStream { stride: 8, attributes: [wgpu.VertexAttribute { format, offset: 0, location }] }] }
+        assert (try own.check_fit(ask)) is .Ok(_) == fits
+    }
+    // What one stage writes at location 0 as the other one's input there.
+    let (real, whole) = (stage_with(false)?, stage_with(true)?)
+    assert is_part_of(real, 1, real, 1) && !is_part_of(real, 2, real, 1) && !is_part_of(whole, 6, real, 1) && is_part_of(real, 45, real, 45) && !is_part_of(real, 2, real, 45)
+    assert (try check_handed(real, whole)) is .Ok(_)
+}
+
+test "159: Float64 capability, undeclared registers, and SV_InstanceID are classified as expected" {
+    let base = Spirv.read(module_with([(STORE, [19, 12, 0, 0, 0, 0], 2)]))?
+    assert !base.reads_own_instance()
+    // 1. Undeclared uniform binding (binding 3 not in Declared.blocks) is refused with the register diagnostic.
+    let undeclared = try base.facts(.Pixel, Declared { blocks: [], samplers: [] })
+    assert undeclared is .Err(fault) && fault.why.contains("uses a register no PdxShader declaration binds")
+    // Adjacent control: declaring binding 3 succeeds.
+    assert (try base.facts(.Pixel, Declared { blocks: [3], samplers: [] })) is .Ok(_)
+    // 2. Float64 capability (OpCapability 10) is refused by check_abilities.
+    let edit_f64 = Edit.of(base.clone())
+    edit_f64.wants(10)
+    let f64_stage = edit_f64.finish()?
+    assert (try f64_stage.facts(.Pixel, Declared { blocks: [3], samplers: [] })) is .Err(fault) && fault.why.contains("Float64")
+    // 3. Input decorated with BuiltIn InstanceIndex (43) sets reads_own_instance() = true.
+    let edit = Edit.of(base)
+    let id = edit.variable(IN_INPUT, 6)
+    edit.decorate(id, BUILT_IN, [43])
+    let inst = edit.finish()?
+    assert inst.reads_own_instance()
+}
+
+priv fn pass_key(stage: u8) -> PassKey { PassKey { stages: [[stage; 32], [0u8; 32]], samplers: [], ask: PassAsk { streams: [], targets: [] } } }
+
+test "another map keeps the pipelines that it asks for while the one before is drawn, and the others go with that one" {
+    let shelf = PassShelf {}
+    for stage in [1u8, 2, 3] { shelf.add(pass_key(stage), .Err("$stage")) }
+    // The next map's load asks for one of them again and for a new one, before the map that is shown goes.
+    shelf.round += 1
+    assert shelf.find(pass_key(2u8)) is .Some(.Err(why)) && why == "2"
+    assert shelf.find(pass_key(4u8)) is .None
+    shelf.add(pass_key(4u8), .Err("4"))
+    let gone = shelf.unasked()
+    assert gone.len() == 2 && gone[0] is .Err(one) && one == "1" && gone[1] is .Err(other) && other == "3"
+    assert shelf.find(pass_key(2u8)) is .Some(_) && shelf.find(pass_key(4u8)) is .Some(_) && shelf.find(pass_key(1u8)) is .None
+    // Nobody asks in the round of a lost card: nothing stays.
+    shelf.round += 1
+    assert shelf.unasked().len() == 2 && shelf.all.is_empty()
+}

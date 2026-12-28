@@ -1,0 +1,41 @@
+/// Bytes that a hook hands to the reader beside an event: a name, a list, whatever doesn't fit its six numbers.
+///
+///     let name = collector.memory.keep(bytes)?            // in the callback
+///     call.report([country, name, 0, 0, 0, 0])
+///     ..
+///     collector.memory.push_kept(event.fields[1], mut out)  // the reader
+///     collector.memory.let_go(event.fields[1])            // once the frame that holds it is staged, and not before
+///
+/// The core gives the event its number, its world and its place in the order, so the bytes need none of that. If the callback traps
+/// in between, the recording ends, and the bytes stay until the DLL goes.
+///
+/// `native/texts.c` keeps them in pages of 64 KiB that every thread fills from the front with one addition: a hook takes no lock.
+/// Nor does it take memory, as long as the reader calls `prepare_texts` once a capture, which keeps an empty page ready. Only an
+/// hour with more than that makes a page in the hook, because losing the text would be worse. A page is used again when all its texts
+/// are let go, and is never given back while we are loaded: a thread may stand right before it.
+namespace collector.memory
+
+pub shareable extern service Keeping {
+    priv fn keep(bytes: [u8]) -> u64 = "texts_keep"
+    priv fn length(text: u64) -> u64 = "texts_length"
+    priv fn read(text: u64, mut out: [u8]) = "texts_read"
+    priv fn let_go(text: u64) = "texts_let_go"
+    priv fn prepare() -> u32 = "texts_prepare"
+}
+
+/// Keeps a copy, and answers what to report. `.None` when there is no memory: refuse the call then.
+pub fn keep(bytes: [u8]) -> Option<u64> needs { Keeping } {
+    let text = Keeping.keep(bytes)
+    if text == 0 { .None } else { .Some(text) }
+}
+/// Pushes the bytes of a text that an event names. Only what `keep` answered is one.
+pub fn push_kept(text: u64, mut out: Vec<u8>) needs { Keeping } {
+    let from = out.len()
+    let length = Keeping.length(text)
+    out.resize_u8(from + length, 0)
+    Keeping.read(text, mut out[from..from + length])
+}
+/// The text is in a frame that was staged. It can't be read any more.
+pub fn let_go(text: u64) needs { Keeping } { Keeping.let_go(text) }
+/// Keeps an empty page ready for the hooks. The reader calls it once a capture. False when there is no memory for it.
+pub fn prepare_texts() -> bool needs { Keeping } { Keeping.prepare() != 0 }

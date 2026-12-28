@@ -1,0 +1,301 @@
+/// The arrows along the ways of the selected units.
+namespace map.cards
+
+/// How the arrow of a unit looks, by what the unit does.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum WayStyle { Retreat, Withdraw, NavalMission, Support, Attack, Transport, FollowOrders, Move }
+/// Its name in the game's files, such as `retreatArrow`.
+pub fn WayStyle.name(style: WayStyle) -> str {
+    match style {
+        .Retreat => "retreatArrow"
+        .Withdraw => "withdrawArrow"
+        .NavalMission => "navalMissionArrow"
+        .Support => "supportArrow"
+        .Attack => "attackArrow"
+        .Transport => "transportArrow"
+        .FollowOrders => "followOrdersArrow"
+        .Move => "moveArrow"
+    }
+}
+
+@derive(Copy, Eq)
+pub struct WayArrow {
+    pub unit: map.base.Unit
+    pub province: u32
+    pub style: WayStyle
+    /// Where its points begin and end in `WayArrows.points`.
+    pub start: u32
+    pub end: u32
+    /// How long the way is, how far of it is filled, and where the unit stands on it.
+    pub length: f32
+    pub filled: f32
+    pub free: f32
+}
+
+/// The arrows of an hour. Keep it from picture to picture: its lists are used again.
+pub struct WayArrows {
+    pub arrows: Vec<WayArrow>
+    pub points: Vec<[f32; 3]>
+    /// Why an arrow is missing, or how much of its way.
+    pub refusals: Vec<str>
+    priv room: map.reads.routes.WayRoom
+}
+pub fn WayArrows.new() -> WayArrows { WayArrows { arrows: [], points: [], refusals: [], room: map.reads.routes.WayRoom.new() } }
+
+priv const UNIT_READS: [record.derive.Reads; 5] = [
+    record.derive.Reads { table: .Divisions, columns: "roster_owner logical_owner province orders_group" }
+    record.derive.Reads { table: .DivisionMovement, columns: "target numerator retreat naval_transfer path_total path alternate_total alternate_path withdrawal movement_priority" }
+    record.derive.Reads { table: .RailwayGunCounterInputs, columns: "*" }
+    record.derive.Reads { table: .TaskForces, columns: "roster_owner logical_owner province mission" }
+    record.derive.Reads { table: .TaskForceMapMotion, columns: "*" }
+]
+priv const GROUND_READS: [record.derive.Reads; 1] = [record.derive.Reads { table: .Provinces, columns: "controller fort_positive state" }]
+/// The columns that `build` and `picked_provinces` read, for whoever shows the hour to them.
+pub fn way_columns() -> Vec<record.file.Column> {
+    let out: Vec<record.derive.Reads> = []
+    join_reads(mut out, UNIT_READS)
+    join_reads(mut out, GROUND_READS)
+    join_reads(mut out, record.derive.wars.READS)
+    join_reads(mut out, [record.derive.Reads { table: .Countries, columns: "canonical_slot" }, record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }])
+    columns_of(out)
+}
+
+/// What the recording says of a unit that goes somewhere.
+priv struct Going {
+    class: map.base.CounterClass
+    province: u32
+    owner: u32
+    path: Vec<u32>
+    total: u64
+    shown: Vec<u32>
+    shown_total: u64
+    numerator: Result<i64, str>
+    retreat: Result<u8, str>
+    withdrawal: Result<u8, str>
+    mission: u32
+    target: u32
+    transfer: Result<u8, str>
+    priority: Result<i32, str>
+    orders_group: u64
+}
+priv fn operand<T: std.Clone>(cell: record.rows.Recorded<Option<T>>, field: str) -> Result<T, str> {
+    match cell {
+        .Value(.Some(own)) => .Ok(own.clone())
+        .Value(.None) => .Err("$field operands unavailable")
+        .NotRecorded => .Err("$field not recorded")
+    }
+}
+priv fn row_of<T: record.rows.Row + record.derive.Tabled>(frame: record.derive.Frame, id: u64) -> T from {} fails { content.Refused } { present(told(try frame.find_by<T>(id))?, "${record.derive.Tabled.table<T>().name()} has no row for reference $id")? }
+
+/// Whether two numbers are of the same country.
+priv fn is_same_country(owner: u32, viewer: u32, links: record.derive.Links) -> bool fails { content.Refused } {
+    if owner == viewer { return true }
+    if owner == 0 || viewer == 0 { return false }
+    present(links.slot(owner), "country reference $owner has no CountryLinks row")? == present(links.slot(viewer), "country reference $viewer has no CountryLinks row")?
+}
+/// What a unit does. None: it is not the viewing country's.
+priv fn going(frame: record.derive.Frame, unit: map.base.Unit, viewer: u32, links: record.derive.Links) -> Option<Going> fails { content.Refused } {
+    match unit {
+        .Division(id) => {
+            let division = row_of<record.tables.domains.land.DivisionRow>(frame, id)?
+            if !is_same_country(division.roster_owner, viewer, links)? { return .None }
+            let movement = row_of<record.tables.domains.land.DivisionMovementRow>(frame, id)?
+            .Some(Going {
+                class: .Division, province: division.province, owner: division.logical_owner, path: movement.path.clone(), total: movement.path_total.to_u64()
+                shown: if movement.alternate_total != 0 { movement.alternate_path.clone() } else { movement.path.clone() }, shown_total: (if movement.alternate_total != 0 { movement.alternate_total } else { movement.path_total }).to_u64()
+                numerator: .Ok(movement.numerator), retreat: .Ok(movement.retreat), withdrawal: operand(movement.withdrawal, "DivisionMovement.withdrawal"), mission: 0, target: movement.target
+                transfer: .Ok(movement.naval_transfer), priority: operand(movement.movement_priority, "DivisionMovement.movement_priority"), orders_group: division.orders_group
+            })
+        }
+        .RailwayGun(id) => {
+            let gun = row_of<record.tables.domains.presentation.RailwayGunCounterInputRow>(frame, id)?
+            if !is_same_country(gun.roster_owner, viewer, links)? { return .None }
+            let eta = operand(gun.eta, "RailwayGunCounterInputs.eta")
+            let shown = if gun.alternate_path.is_empty() { gun.ordinary_path.clone() } else { gun.alternate_path.clone() }
+            .Some(Going {
+                class: .RailwayGun, province: gun.province, owner: gun.logical_owner, path: gun.ordinary_path.clone(), total: gun.ordinary_path.len(), shown_total: shown.len(), shown
+                numerator: match eta { .Ok(own) => .Ok(own.numerator), .Err(why) => .Err(why.clone()) }, retreat: .Ok(gun.retreat), withdrawal: operand(gun.withdrawal, "RailwayGunCounterInputs.withdrawal")
+                mission: 0, target: gun.target, transfer: .Ok(gun.naval_transfer), priority: .Ok(0), orders_group: 0
+            })
+        }
+        .TaskForce(id) => {
+            let force = row_of<record.tables.domains.naval.TaskForceRow>(frame, id)?
+            if !is_same_country(force.roster_owner, viewer, links)? { return .None }
+            let motion = row_of<record.tables.domains.weather.TaskForceMapMotionRow>(frame, id)?
+            let shown = if motion.alternate_path.is_empty() { motion.path.clone() } else { motion.alternate_path.clone() }
+            .Some(Going {
+                class: .TaskForce, province: force.province, owner: force.logical_owner, path: motion.path.clone(), total: motion.path.len(), shown_total: shown.len(), shown
+                numerator: operand(motion.movement_numerator, "TaskForceMapMotion.movement_numerator"), retreat: operand(motion.retreat, "TaskForceMapMotion.retreat")
+                withdrawal: operand(motion.withdrawal, "TaskForceMapMotion.withdrawal"), mission: force.mission, target: motion.target, transfer: operand(motion.naval_transfer, "TaskForceMapMotion.naval_transfer")
+                priority: .Ok(0), orders_group: 0
+            })
+        }
+    }
+}
+
+/// What the arrows of an hour share: the rows of the selected units, and the land.
+priv struct WayHour {
+    hour: view map.hour.Hour
+    frame: record.derive.Frame
+    world: map.world.World
+    links: view record.derive.Links
+    viewer: u32
+    /// Who fights whom and the rows it was read from: nothing until the first unit asks. In a field that may be empty every look would copy it.
+    wars: Vec<Wars>
+}
+priv struct Wars { frame: record.derive.Frame, owners: Result<record.derive.wars.Owners, str> }
+/// What an arrow asks of a province.
+@derive(Copy)
+priv struct Ground { holder: u32, has_fort: bool, state: u32 }
+priv const PROVINCE_HOLDER: map.hour.NumberColumn = map.hour.number(.Provinces, "controller")
+priv const PROVINCE_FORT: map.hour.NumberColumn = map.hour.number(.Provinces, "fort_positive")
+priv const PROVINCE_STATE: map.hour.NumberColumn = map.hour.number(.Provinces, "state")
+/// A search and three cells, where a frame would go through all provinces for each unit.
+priv fn WayHour.ground(own: WayHour, id: u32) -> Option<Ground> fails { content.Refused } {
+    let table = whole_table(own.hour, .Provinces)?
+    let .Some(row) = table.find(record.file.Key { high: 0, low: id.to_u64() }) else { return .None }
+    .Some(Ground { holder: cell_at(table, PROVINCE_HOLDER, row)?.to_u32(), has_fort: cell_at(table, PROVINCE_FORT, row)? != 0, state: cell_at(table, PROVINCE_STATE, row)?.to_u32() })
+}
+/// A table of the hour with all its rows.
+fn whole_table(hour: map.hour.Hour, table: record.tables.Table) -> map.hour.TableAt from { hour } fails { content.Refused } { hour.whole(table) catch { map.hour.Withheld { why } => fail content.Refused { why } } }
+/// The number of a cell, 0 where it has none, as in a row.
+fn cell_at(table: map.hour.TableAt, column: map.hour.NumberColumn, row: u64) -> i64 fails { content.Refused } {
+    let cells = table.numbers(column) catch { map.hour.Withheld { why } => fail content.Refused { why } }
+    cells.value(row) ?? 0
+}
+priv fn as_refused<T>(move answer: Result<T, map.hour.Withheld>) -> T fails { content.Refused } {
+    match move answer {
+        .Ok(value) => value
+        .Err(map.hour.Withheld { why }) => fail content.Refused { why: why.clone() }
+    }
+}
+/// Whether the way ends in a province of an enemy.
+priv fn WayHour.is_attack(mut own: WayHour, unit: Going) -> bool fails { content.Refused } {
+    if unit.total.to_u32().to_i32() <= 0 || unit.owner.to_i32() <= 0 { return false }
+    if unit.path.len() != unit.total { fail refused("ordinary route's last province unavailable") }
+    let destination = unit.path[unit.path.len() - 1]
+    if destination.to_i32() <= 0 { return false }
+    let holder = present(own.ground(destination)?, "Provinces has no row for reference $destination")?.holder
+    if holder.to_i32() <= 0 { return false }
+    if own.wars.is_empty() {
+        let frame = as_refused(try map.reads.frame_of(own.hour, record.derive.wars.READS))?
+        let owners = (try record.derive.wars.Owners.read(frame)).map_err({ move refusal => refusal.why })
+        own.wars.push(Wars { frame, owners })
+    }
+    let owners: view record.derive.wars.Owners = lent(own.wars[0].owners)?
+    let owner = told(try owners.owner(own.wars[0].frame, unit.owner))?
+    told(try owners.at_war(owner, holder))?
+}
+priv fn WayHour.style(mut own: WayHour, unit: Going) -> WayStyle fails { content.Refused } {
+    if lent(unit.retreat)?.to_owned() != 0 { return .Retreat }
+    if lent(unit.withdrawal)?.to_owned() != 0 { return .Withdraw }
+    if unit.class == .TaskForce && unit.mission.to_i32() > 0 && unit.mission.to_i32() < 10 { return .NavalMission }
+    if unit.target != 0 { return .Support }
+    if own.is_attack(unit)? { return .Attack }
+    if lent(unit.transfer)?.to_owned() != 0 { return .Transport }
+    if unit.class == .Division && lent(unit.priority)?.to_owned() < 1 && unit.orders_group != 0 { .FollowOrders } else { .Move }
+}
+/// How much of the way to the next province lies behind the unit.
+priv fn WayHour.progress(own: WayHour, unit: Going, movement: map.world.Movement) -> i64 fails { content.Refused } {
+    if unit.total == 0 {
+        if unit.path.is_empty() { return 0 }
+        fail refused("zero ordinary route count has recorded provinces")
+    }
+    if unit.path.is_empty() { fail refused("ordinary route's first province unavailable") }
+    let first = unit.path[0]
+    let class: u32 = match unit.class { .Division => 0, .RailwayGun => 13, .TaskForce => 1 }
+    let numerator = lent(unit.numerator)?.to_owned()
+    let ends: [Option<record.derive.movement.ProvinceOperands>; 2] = [own.operands(unit.province, movement)?, own.operands(first, movement)?]
+    present(record.derive.movement.unit_progress(class, numerator, unit.province, first, { id => if id == unit.province { ends[0] } else if id == first { ends[1] } else { .None } }, { a, b => movement.map.distance(a, b) }, timing_of(own.world)?.rules)
+        "native first-edge progress lacks recorded province/content operands")?
+}
+priv fn WayHour.operands(own: WayHour, id: u32, movement: map.world.Movement) -> Option<record.derive.movement.ProvinceOperands> fails { content.Refused } {
+    let (.Some(row), .Some(terrain)) = (own.ground(id)?, movement.map.terrain(id)) else { return .None }
+    .Some(record.derive.movement.ProvinceOperands { terrain_flags: terrain.flags, terrain_index: terrain.index, fort_positive: row.has_fort, state: row.state })
+}
+
+/// Rust prints a unit so in its refusals.
+priv fn told_unit(unit: map.base.Unit) -> str { match unit { .Division(id) => "Division($id)", .RailwayGun(id) => "RailwayGun($id)", .TaskForce(id) => "TaskForce($id)" } }
+
+/// The arrows of those of `units` that belong to the viewing country. `place` gives where units stand in a province by its picture, as for `UnitRoute.position`.
+///
+/// It may be asked in a frame, when the hour or the selection is another one: the rows of the selected units are looked up, and one curve is made for each that moves. It takes memory for
+/// these rows, and none for the points once the lists have grown.
+pub fn WayArrows.build(mut out: WayArrows, hour: map.hour.Hour, world: map.world.World, viewer: map.reads.Viewer, units: [map.base.Unit], place: (u32, u32) -> Option<[f32; 3]>) fails { map.hour.Withheld } {
+    out.arrows.clear()
+    out.points.clear()
+    out.refusals.clear()
+    if units.is_empty() { return }
+    let ordered = units.to_vec()
+    ordered.sort_by { a, b => unit_order(a).0.cmp(unit_order(b).0).then(unit_order(a).1.cmp(unit_order(b).1)) }
+    ordered.dedup()
+    let own = begin_ways(hour, world, viewer, ordered) catch { content.Refused { why } => {
+        for unit in ordered { out.refusals.push("Movement arrow ${told_unit(unit)}: $why") }
+        return
+    } }
+    for unit in ordered {
+        let skipped = out.add(mut own, unit, place) catch { content.Refused { why } => {
+            out.refusals.push("Movement arrow ${told_unit(unit)}: $why")
+            continue
+        } }
+        if skipped != 0 { out.refusals.push("Movement arrow ${told_unit(unit)}: $skipped route hops skipped by native content geometry") }
+    }
+}
+/// Divisions first, then guns and ships, each by its number.
+priv fn unit_order(unit: map.base.Unit) -> (u8, u64) { match unit { .Division(id) => (0u8, id), .RailwayGun(id) => (1u8, id), .TaskForce(id) => (2u8, id) } }
+priv fn unit_id(unit: map.base.Unit) -> u64 { unit_order(unit).1 }
+priv fn begin_ways(hour: map.hour.Hour, world: map.world.World, viewer: map.reads.Viewer, units: [map.base.Unit]) -> WayHour from { hour, world, viewer } fails { content.Refused } {
+    let countries = as_refused(try map.reads.frame_of(hour, [record.derive.Reads { table: .Countries, columns: "canonical_slot" }, record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }]))?
+    told(try countries.check_complete(.Countries))?
+    told(try countries.check_complete(.CountryLinks))?
+    let raw: u32 = 0
+    if viewer.ours != 0 {
+        let slots = column_in(countries, .Countries, "canonical_slot")?
+        let found: Option<u64> = .None
+        for at in 0..slots.len() { if found is .None && slots.number(at) == viewer.ours.to_i64() { found = .Some(at) } }
+        raw = slots.keys()[present(found, "viewing country slot ${viewer.ours} has no Countries row")?].low.to_u32()
+    }
+    let wanted = [unit_id(unit) for unit in units]
+    wanted.sort()
+    let frame = as_refused(try map.reads.frame_of_rows(hour, UNIT_READS, { _, key => holds(wanted, key.low) }))?
+    WayHour { hour, frame, world, links: viewer.links, viewer: raw, wars: [] }
+}
+/// Adds the arrow of a unit, if it has one, and tells how many steps of its way could not be placed.
+priv fn WayArrows.add(mut out: WayArrows, mut own: WayHour, unit: map.base.Unit, place: (u32, u32) -> Option<[f32; 3]>) -> u64 fails { content.Refused } {
+    let .Some(goes) = going(own.frame, unit, own.viewer, own.links)? else { return 0 }
+    if goes.shown.len() != goes.shown_total { fail refused("display route has ${goes.shown.len()} of ${goes.shown_total} provinces") }
+    if goes.shown.is_empty() { return 0 }
+    let style = own.style(goes)?
+    let basis = own.world.basis()
+    let movement = basis.movement() catch { map.hour.Withheld { .. } => fail refused("recorded content's movement geometry/defines unavailable") }
+    let world = map.reads.routes.RouteWorld { ways: movement.map, heights: basis.heights(), width: basis.geometry.width.to_f32() }
+    let class = goes.class
+    // Ships stand nowhere in a province whose ground nobody knows.
+    let way = map.reads.routes.route_controls(goes.province, goes.shown, world, { id => if class == .TaskForce && movement.map.terrain(id) is .None { .None } else { place(id, class.standstill(class == .TaskForce && world.is_land(id))) } }, mut out.room)
+    if way.controls.len() < 4 { return 0 }
+    let filled = own.progress(goes, movement)?.to_f32() / 100000.0f32 * way.next_arc
+    if !way.total_arc.is_finite() || !filled.is_finite() { fail refused("native route arc/fill target is not finite") }
+    let start = out.points.len().to_u32()
+    for point in way.controls { out.points.push(point) }
+    out.arrows.push(WayArrow { unit, province: goes.province, style, start, end: out.points.len().to_u32(), length: way.total_arc, filled, free: map.reads.routes.SETTLED_ARC })
+    way.skipped
+}
+
+/// The provinces in which the units stand, rising, each once. A search for each unit.
+pub fn picked_provinces(hour: map.hour.Hour, units: [map.base.Unit], mut out: Vec<u32>) fails { map.hour.Withheld } {
+    out.clear()
+    for unit in units {
+        let table: record.tables.Table = match unit { .Division(_) => .Divisions, .RailwayGun(_) => .RailwayGunCounterInputs, .TaskForce(_) => .TaskForces }
+        if hour.seen(table)? != .Complete { continue }
+        let held = hour.known(table)?
+        let .Some(row) = held.find(record.file.Key { high: 0, low: unit_id(unit) }) else { continue }
+        if !held.holds(row) { continue }
+        let provinces = held.numbers(match unit { .Division(_) => DIVISION_PROVINCE, .RailwayGun(_) => GUN_PROVINCE, .TaskForce(_) => FORCE_PROVINCE })?
+        if provinces.value(row) is .Some(province) { out.push(province.to_u32()) }
+    }
+    out.sort()
+    out.dedup()
+}
+priv const DIVISION_PROVINCE: map.hour.NumberColumn = map.hour.number(.Divisions, "province")
+priv const GUN_PROVINCE: map.hour.NumberColumn = map.hour.number(.RailwayGunCounterInputs, "province")
+priv const FORCE_PROVINCE: map.hour.NumberColumn = map.hour.number(.TaskForces, "province")

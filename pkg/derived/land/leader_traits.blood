@@ -1,0 +1,102 @@
+/// When every leader got each of his traits.
+namespace derived.land
+
+pub struct LeaderTraits {}
+
+pub fn LeaderTraits.new() -> LeaderTraits { LeaderTraits {} }
+
+priv const TRAIT_TOKEN: u64 = derived.kit.column(.UnitLeaderTraits, "token_id")
+priv const TRAIT_WORD: u64 = derived.kit.column(.UnitLeaderTraits, "token")
+priv const TRAIT_GAINED: u8 = record.tables.derived.LeaderTraitGainRow.GAINED
+
+/// The leader of a row of UnitLeaderTraits.
+priv fn leader_of(key: uint.U128) -> u64 { key.shr(32).low_u64() }
+
+/// Tells that a leader has a trait, and since when the first time.
+priv fn tell_trait(hour: derived.kit.Hour, mut out: derived.kit.Rows, slot: u64, leader: u64, token: u32, class: u8) {
+    let word: Option<u32> = if hour.text_in(hour.table(.UnitLeaderTraits), slot, TRAIT_WORD) is .Some(text) { out.text_id(text) } else { .None }
+    out.append_row(.LeaderTraitGains, uint.U128.from_halves(leader, hour.hour.to_u32().to_u64() << 32 | token.to_u64()), [.Number(class.to_i64()), derived.kit.maybe_text(word)])
+    let key = uint.U128.from_u64(leader).shl(32).bit_or(uint.U128.from_u64(token.to_u64()))
+    let dates = out.table(.LeaderTraitDates)
+    let held = dates.find(key)
+    let now = hour.hour.to_i64()
+    if held == derived.kit.NONE {
+        out.set(.LeaderTraitDates, key, [.Number(now), .Number(class.to_i64()), if class == TRAIT_GAINED { .Number(now) } else { .Missing }, derived.kit.maybe_text(word)])
+        return
+    }
+    if class != TRAIT_GAINED { return }
+    let (first, first_class) = (derived.kit.number(dates, held, 0), derived.kit.number(dates, held, 1))
+    let old: Option<u32> = if dates.value(held, 3) is .Text(id) { .Some(id) } else { .None }
+    out.set(.LeaderTraitDates, key, [derived.kit.maybe(first), derived.kit.maybe(first_class), .Number(now), derived.kit.maybe_text(old)])
+}
+
+/// Forgets the traits of the leaders that went.
+priv fn forget_leaders(hour: derived.kit.Hour, mut out: derived.kit.Rows) {
+    let leaders = hour.table(.UnitLeaders)
+    let gone: Set<u64> = Set.new()
+    for one in hour.changes(.UnitLeaders).deleted { if leaders.find(one.key) == derived.kit.NONE { let _ = gone.insert(one.key.low_u64()) } }
+    if gone.is_empty() { return }
+    for key in derived.kit.keys_of(out.table(.LeaderTraitDates)) { if gone.contains(leader_of(key)) { out.delete(.LeaderTraitDates, key) } }
+}
+
+/// The traits that leaders had before the hour, of the rows that it changed or took away.
+priv fn traits_before(hour: derived.kit.Hour) -> Set<(u64, u32)> {
+    let before: Set<(u64, u32)> = Set.new()
+    let traits = hour.table(.UnitLeaderTraits)
+    let changes = hour.changes(.UnitLeaderTraits)
+    let seen: Set<u32> = Set.new()
+    for at in 0..changes.previous.len() {
+        let cell = changes.previous[at]
+        if cell.column.to_u64() != TRAIT_TOKEN || !seen.insert(cell.slot) || !traits.holds(cell.slot.to_u64()) { continue }
+        if changes.previous_value(at) is .Number(token) { let _ = before.insert((leader_of(traits.key(cell.slot.to_u64())), token.to_u32())) }
+    }
+    for at in 0..changes.dropped.len() { if changes.dropped_value(at, TRAIT_TOKEN, traits.columns.len()) is .Number(token) { let _ = before.insert((leader_of(changes.dropped[at]), token.to_u32())) } }
+    before
+}
+
+impl derived.kit.Writer for LeaderTraits {
+    fn plan(_writer: LeaderTraits) -> derived.kit.Plan {
+        derived.kit.Plan {
+            name: "LeaderTraits"
+            tables: [.Log { table: .LeaderTraitGains, hour_at: 32 }, .State(.LeaderTraitDates)]
+            reads: [
+                derived.kit.Read { table: .UnitLeaderTraits, columns: 1u64 << TRAIT_TOKEN, watch: .Dropped, required: true }
+                derived.kit.Read { table: .UnitLeaders, columns: 0, watch: .Changed, required: true }
+            ]
+            is_hourly: true
+        }
+    }
+    fn start(mut _writer: LeaderTraits) {}
+    fn hour(mut _writer: LeaderTraits, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } {
+        out.forget_listed(.LeaderTraitGains)
+        let traits = hour.table(.UnitLeaderTraits)
+        if hour.fresh {
+            let class = if hour.first { record.tables.derived.LeaderTraitGainRow.HELD_BEFORE } else { record.tables.derived.LeaderTraitGainRow.FIRST_OBSERVED }
+            let seen: Set<(u64, u32)> = Set.new()
+            for slot in derived.kit.slots_of(traits) {
+                let .Some(token) = derived.kit.number(traits, slot, TRAIT_TOKEN) else { continue }
+                let leader = leader_of(traits.key(slot))
+                if seen.insert((leader, token.to_u32())) { tell_trait(hour, mut out, slot, leader, token.to_u32(), class) }
+            }
+            return
+        }
+        forget_leaders(hour, mut out)
+        let written = hour.written_rows(.UnitLeaderTraits, 1u64 << TRAIT_TOKEN)
+        if written.is_empty() { return }
+        let before = traits_before(hour)
+        let newcomers: Set<u64> = Set.new()
+        for slot in hour.changes(.UnitLeaders).inserted { let _ = newcomers.insert(hour.table(.UnitLeaders).key(slot.to_u64()).low_u64()) }
+        let gained: Vec<(u64, u32, u32)> = []
+        for slot in written {
+            let .Some(token) = derived.kit.number(traits, slot.to_u64(), TRAIT_TOKEN) else { continue }
+            let leader = leader_of(traits.key(slot.to_u64()))
+            if !before.contains((leader, token.to_u32())) { gained.push((leader, token.to_u32(), slot)) }
+        }
+        gained.sort_unstable()
+        gained.dedup_by { a, b => a.0 == b.0 && a.1 == b.1 }
+        for (leader, token, slot) in gained { tell_trait(hour, mut out, slot.to_u64(), leader, token, if newcomers.contains(leader) { record.tables.derived.LeaderTraitGainRow.FIRST_OBSERVED } else { TRAIT_GAINED }) }
+    }
+    fn save(_writer: LeaderTraits, mut _out: std.bytes.Bytes) {}
+    fn load(mut _writer: LeaderTraits, bytes: [u8]) fails { record.Invalid } { derived.kit.check_nothing_saved(bytes, "LeaderTraits'")? }
+    fn prime(mut _writer: LeaderTraits, _hour: derived.kit.Hour) {}
+}

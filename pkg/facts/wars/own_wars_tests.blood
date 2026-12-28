@@ -1,0 +1,39 @@
+/// Own wars that were found in stretches of a run, put together as one sweep finds them.
+namespace facts.wars
+
+priv fn between(a: u32, b: u32, start: i32) -> WarRelation { WarRelation { slot_a: a, country_a: a + 1, slot_b: b, country_b: b + 1, start } }
+priv fn war(oldest: i32, relations: Vec<u32>) -> FoundOwnWar { FoundOwnWar { oldest, relations: relations.clone() } }
+priv fn scene(hour: i32, slot: u32, wars: Vec<FoundOwnWar>) -> FoundOwnScene { FoundOwnScene { hour, slot, wars: wars.clone() } }
+priv fn stretch(relations: Vec<WarRelation>, scenes: Vec<FoundOwnScene>, dark: Vec<facts.kit.DarkHours>, through: i32) -> OwnWarsSweep {
+    let sweep = OwnWarsSweep.new()
+    sweep.found = OwnWars { relations: relations.clone(), scenes: scenes.clone(), dark: dark.clone(), reasons: if dark.is_empty() { [] } else { [std.bytes.of_str("nobody looked")] } }
+    sweep.through = through
+    sweep
+}
+
+test "an overview that goes on over a cut is no new one, one that is gone behind it has ended, and the dark goes on" {
+    let (old, new) = (between(0, 1, 90), between(0, 2, 110))
+    let parts: Vec<OwnWarsSweep> = [
+        stretch([old], [scene(100, 0, [war(90, [0])]), scene(100, 1, [war(90, [0])])], [], 109)
+        // Its relations have other places here, and nobody could read its last hours.
+        stretch([new, old], [scene(110, 0, [war(90, [1]), war(110, [0])]), scene(110, 1, [war(90, [1])]), scene(110, 2, [war(110, [0])])], [facts.kit.DarkHours { first: 115, last: 119, why: 0 }], 119)
+        stretch([new], [scene(123, 0, [war(110, [0])]), scene(123, 2, [war(110, [0])]), scene(125, 2, [])], [facts.kit.DarkHours { first: 120, last: 122, why: 0 }], 129)
+    ]
+    let led = facts.sweep.Parted.joined<OwnWarsSweep>(move parts, [100, 110, 120])
+    let whole = led.found()
+    assert whole.relations == [old, new] && whole.reasons == [std.bytes.of_str("nobody looked")] && whole.dark == [facts.kit.DarkHours { first: 115, last: 122, why: 0 }]
+    assert whole.scenes == [
+        scene(100, 0, [war(90, [0])]), scene(100, 1, [war(90, [0])]), scene(110, 0, [war(90, [0]), war(110, [1])]), scene(110, 2, [war(110, [1])])
+        scene(123, 0, [war(110, [1])]), scene(123, 1, []), scene(125, 2, [])
+    ]
+}
+test "a stretch in which nothing could be read ends no war" {
+    let old = between(0, 1, 90)
+    let parts: Vec<OwnWarsSweep> = [
+        stretch([old], [scene(100, 0, [war(90, [0])])], [], 109), stretch([], [], [facts.kit.DarkHours { first: 110, last: 119, why: 0 }], 119)
+        stretch([old], [scene(120, 0, [war(90, [0])])], [], 129)
+    ]
+    let led = facts.sweep.Parted.joined<OwnWarsSweep>(move parts, [100, 110, 120])
+    let whole = led.found()
+    assert whole.scenes == [scene(100, 0, [war(90, [0])])] && whole.dark == [facts.kit.DarkHours { first: 110, last: 119, why: 0 }]
+}

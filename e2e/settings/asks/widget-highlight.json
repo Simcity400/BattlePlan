@@ -1,0 +1,19 @@
+{
+ "about": "The highlight that is turned off for all widgets reaches each that follows; one that has its own is counted until it is put back",
+ "from": ["acceptance.rs highlight_off_in_settings_reaches_every_following_widget_and_an_override_counts_on_the_widgets_page_until_reset"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"fixture": "usual"}},
+  {"play": [1, {"app": {"Settings": "$(changed(defaults.settings, 'widgets', {'highlight': False}))"}}, {"opened": "$(campaign)"}, [2, "settle", 2]],
+   "so": [
+    "rows = lambda seen: {drawn.placement: drawn.resolved.highlight for drawn in seen.dashboard.widgets if drawn.resolved and drawn.resolved.highlight is not None}",
+    "len(rows(it)) > 0 and all(row == {'Toggle': False} for row in [rows(it)[place] for place in rows(it)])",
+    "own = sorted(rows(it))[0]"]},
+  {"play": [1, {"app": {"Settings": "$(changed(defaults.settings, 'widgets', {'highlight': False}))"}}, {"opened": "$(campaign)"}, [2, "settle", 2], {"app": {"Frames": {"Set": ["$(own)", {"Option": ["highlight", {"Toggle": true}]}]}}}, 2, "settle", 2, {"snapshot": "overridden"}, {"app": {"Go": {"Settings": "Widgets"}}}, 3, {"snapshot": "counted"}, {"app": {"Pages": {"ResetOverrides": "Highlight"}}}, 2, "settle", 2],
+   "so": [
+    "rows(overridden)[own] == {'Toggle': True}",
+    "'\"highlight\":{\"Toggle\":true}' in compact(overridden.documents.layouts)",
+    "on(counted, '1 Widget') and not on(it, '1 Widget')",
+    "all(row == {'Toggle': False} for row in [rows(it)[place] for place in rows(it)])"]}
+ ]
+}

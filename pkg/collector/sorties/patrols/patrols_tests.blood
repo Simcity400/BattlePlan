@@ -1,0 +1,172 @@
+namespace collector.sorties.patrols
+
+priv fn sums(ships: i64, fighters: i64) -> [i64; 9] { [ships, fighters, 0, 0, 0, 0, 0, 0, 0] }
+priv fn state(capacity: u32, current: u32, wrapped: bool) -> engine.air.WindowState { engine.air.WindowState { history: 0x1000, capacity, current, wrapped } }
+priv fn no_refusals(count: u64) -> Vec<Option<str>> { [Option<str>.None for _ in 0..count] }
+priv const AT: Spot = Spot { country: 1, area: 7 }
+
+test "moving the days on empties each new day, and all of them after a round" {
+    let days: Vec<[i64; 9]> = [sums(1, 0), sums(2, 0), sums(0, 0), sums(4, 4), sums(5, 0)]
+    let own = Days.of(state(5, 3, false), days, no_refusals(5))
+    own.advance(2)
+    assert own.current == 0 && own.wrapped && [record.0 for record in own.records] == [1u32, 3]
+    let lap = Days.of(state(5, 3, true), days, no_refusals(5))
+    lap.advance(5)
+    assert lap.current == 3 && lap.records.is_empty()
+    let short = Days.of(state(5, 3, true), days, no_refusals(5))
+    short.advance(4)
+    assert [record.0 for record in short.records] == [3u32]
+}
+test "a day that lacks some of its sums keeps the two that are there, until the game begins it anew" {
+    let refused = no_refusals(4)
+    refused[1] = .Some("air history scenario channel 65 unreadable")
+    let days: Vec<[i64; 9]> = [sums(1, 2), sums(0, 0), sums(3, 4), sums(0, 0)]
+    let history = History { area: 7, address: 0x1000, has_menu: false, menu: no_menu(), days: Days.of(state(4, 3, false), days, refused) }
+    let rows: Vec<record.tables.domains.air.AirNavalPatrolHistoryRow> = []
+    history.push_rows(AT, mut rows)
+    assert rows.len() == 4 && rows[0].enemy_ships_sunk_raw == 1 && rows[0].our_fighters_lost_raw == 2 && rows[0].scenario_channels == .Value(.Some([0; 7]))
+    assert rows[1].index == 1 && rows[1].scenario_channels == .Value(.None) && rows[1].has_values() && rows[1].menu == .Value(.None)
+    assert rows[2].enemy_ships_sunk_raw == 3 && rows[3].is_menu() && rows[3].is_window()
+    if rows[3].window is .Some(window) { assert !window.complete && window.capacity == 4 && window.current == 3 } else { assert false }
+    history.days.advance(3)
+    assert history.days.missing.is_empty() && history.days.records.is_empty()
+}
+
+priv fn window(capacity: u32, current: u32, wrapped: bool) -> engine.air.MenuHistoryWindow { engine.air.MenuHistoryWindow { capacity, current, wrapped } }
+priv fn amount(value: i64) -> [i64; 89] {
+    let values: [i64; 89] = [0; 89]
+    values[3] = value
+    values
+}
+priv fn month_end() -> History {
+    let menu = engine.air.MenuHistory { roll_up: 0, windows: [window(3, 2, false), window(2, 1, false), window(2, 0, false)], records: [] }
+    menu.set(0, 0, amount(5))
+    menu.set(0, 2, amount(7))
+    History { area: 7, address: 0x1000, has_menu: true, menu: move menu, days: Days.nothing() }
+}
+/// The table after `before` was told and then what `telling` says, by the keys of its rows.
+priv fn after(before: [record.tables.domains.air.AirNavalPatrolHistoryRow], telling: Telling) -> Vec<record.tables.domains.air.AirNavalPatrolHistoryRow> {
+    let left: Vec<record.tables.domains.air.AirNavalPatrolHistoryRow> = [row for row in before if !telling.covers.any({ range => !record.rows.Row.key(row).lt(range.first) && !range.last.lt(record.rows.Row.key(row)) })]
+    for row in telling.rows { left.push(row) }
+    left.sort_by { a, b => record.rows.Row.key(a).cmp(record.rows.Row.key(b)) }
+    left
+}
+priv fn all_of(history: History) -> Vec<record.tables.domains.air.AirNavalPatrolHistoryRow> {
+    let rows: Vec<record.tables.domains.air.AirNavalPatrolHistoryRow> = []
+    history.push_rows(AT, mut rows)
+    rows
+}
+test "how far a history has moved on is told by its windows, and only if the game's rules lead there" {
+    let history = month_end()
+    for days in 1u64..3 {
+        let next = history.clone()
+        next.menu.advance(days)?
+        assert history.days_until(0, next.menu.windows) == days
+        assert history.days_until(1, next.menu.windows) == 0
+        next.menu.windows[1].current = 0
+        next.menu.windows[1].wrapped = false
+        assert history.days_until(0, next.menu.windows) == 0
+        // What is told of it makes the same rows as the whole history.
+        let moved = history.clone()
+        moved.menu.advance(days)?
+        let telling = Telling { is_idle: false, covers: [], rows: [] }
+        telling.push_moved(AT, moved.menu, history.menu.windows)
+        assert after(all_of(history), telling) == all_of(moved)
+        let other = Telling { is_idle: false, covers: [], rows: [] }
+        other.push_difference(AT, history.menu, moved.menu)
+        assert after(all_of(history), other) == all_of(moved)
+    }
+    assert history.days_until(0, history.menu.windows) == 0
+}
+test "the key of a row is the one that the hour's keys are made of" {
+    let spot = Spot { country: 0xffff_fffe, area: 0xabcd_ef01 }
+    assert record.rows.Row.key(blank_row(spot, 2, 0x1234_5678)) == key_of(spot, 2, 0x1234_5678)
+}
+
+priv const MANAGER: u64 = 0x600_0000
+priv const AIR: u64 = 0x300_0000
+/// Where the history of a region lies.
+priv fn history_at(area: u64) -> u64 { 0x1000_0000 + area * 0x10_0000 }
+/// Country 1 has histories over regions 2 and 3, with windows of 3 days, 2 months and 2 years. The days stand at `current`, and `day` says what the one at hand of region 2 holds in sum 3.
+priv fn sea(current: u32, day: i64) -> collector.sorties.Made {
+    let made = collector.sorties.Made.new()
+    made.zeros(collector.sorties.GAME, 0x1000)
+    made.countries(2, 0x100)
+    made.u64(collector.sorties.GAME + engine.world.GameState.STRATEGIC_AIR_MANAGER.offset, MANAGER)
+    made.object(MANAGER, 0x200, engine.parts.StrategicAirManager.VTABLE_RVA)
+    made.longs(MANAGER + engine.parts.StrategicAirManager.COUNTRY_AIR.offset, MANAGER + 0x1000, [0, AIR])
+    made.object(AIR, 0x200, engine.world.StrategicAir.VTABLE_RVA)
+    made.u32(AIR + engine.world.StrategicAir.COUNTRY.offset, 1)
+    made.longs(AIR + engine.world.StrategicAir.HISTORY_TABLE.offset, AIR + 0x1000, [0, 0, history_at(2), history_at(3)])
+    for area in 2u64..4 {
+        let at = history_at(area)
+        made.object(at, 0x40, engine.parts.LoopHistory.VTABLE_RVA)
+        made.u64(at + engine.parts.LoopHistory.SELF_REFERENCE.offset, at)
+        made.u32(at + engine.parts.LoopHistory.FIELD_COUNT.offset, 89)
+        for level in 0u64..3 {
+            let place = at + 0x1000 * (level + 1)
+            let capacity: u32 = if level == 0 { 3 } else { 2 }
+            made.u64(at + engine.parts.LoopHistory.DAILY_WINDOW.offset + level * 8, place)
+            made.object(place, 0x40, engine.parts.LoopHistoryWindow.VTABLE_RVA)
+            made.header(place + engine.parts.LoopHistoryWindow.RECORDS.offset, place + 0x100, capacity)
+            made.u32(place + engine.parts.LoopHistoryWindow.CAPACITY.offset, capacity)
+            made.u32(place + engine.parts.LoopHistoryWindow.CURRENT_SLOT.offset, if level == 0 { current } else { 0 })
+            made.u64(place + engine.parts.LoopHistoryWindow.HISTORY.offset, at)
+            for slot in 0..capacity.to_u64() {
+                let one = place + 0x200 + slot * 0x400
+                made.u64(place + 0x100 + slot * 8, one)
+                made.header(one + engine.parts.LoopHistoryRecordFields.VALUES.offset, one + 0x40, 89)
+                made.u64(one + engine.parts.LoopHistoryRecordFields.HISTORY.offset, at)
+                made.zeros(one + 0x40, 89 * 8)
+            }
+        }
+    }
+    made.i64(history_at(2) + 0x1000 + 0x200 + current.to_u64() * 0x400 + 0x40 + 3 * 8, day)
+    made
+}
+priv fn hour(mut patrols: Patrols, made: collector.sorties.Made, hour: i32, look: u32) -> collector.projection.Told<record.tables.domains.air.AirNavalPatrolHistoryRow> needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock } {
+    let at = collector.projection.At { game: collector.sorties.GAME, world: 1, hour, look, is_forced: false }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing } { patrols.read(at) }
+    let told = patrols.tell(at, collector.sorties.since(26))
+    if told is .Unavailable(_) { patrols.forget() } else { patrols.settled() }
+    told
+}
+test "the day at hand alone is read when somebody fought, and a day that ends is moved on without it" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
+        assert collector.timing.Marking.open(std.arena.Ordinal.index<collector.timing.Marks>(.AirHistories).to_u32(), 64) != 0
+        let patrols = Patrols.new()
+        let first = collector.sorties.rows_of(hour(mut patrols, sea(1, 5), 26, collector.timing.Marking.look()))
+        // Two witnesses, six windows, and the one day with a sum.
+        assert first.len() == 9 && first[0].is_availability_witness() && first[8].is_availability_witness()
+        assert first[1].area == 2 && first[1].level == 0 && first[1].index == 1 && first[1].our_fighters_lost_raw == 5 && patrols.selection().read_owners() == [0u32, 1]
+        assert hour(mut patrols, collector.sorties.Made.new(), 27, collector.timing.Marking.look()) is .Unavailable(_)
+        assert hour(mut patrols, sea(1, 5), 28, collector.timing.Marking.look()) is .Whole(_)
+        assert hour(mut patrols, sea(1, 6), 29, collector.timing.Marking.look()) == .Same { on: 28 }
+
+        let asked: [u64; 8] = [AIR, 2, 0, 0, 0, 0, 0, 0]
+        let call = collector.core.Call.made(.OpenAirHistory, 0, asked)
+        assert open_air_history_before(mut call) && call.row == 0
+        let .Changed { on, rows, gone, .. } = hour(mut patrols, sea(1, 6), 30, collector.timing.Marking.look()) else { assert false; return }
+        assert on == 29 && gone.is_empty() && rows.len() == 1 && rows[0].our_fighters_lost_raw == 6 && patrols.selection().read_owners() == [1u32]
+
+        let ended: [u64; 8] = [history_at(2) + 8, 0, 0, 0, 0, 0, 0, 0]
+        let call = collector.core.Call.made(.AdvanceAirHistory, 0, ended)
+        assert advance_air_history_before(mut call)
+        let .Changed { rows, gone, .. } = hour(mut patrols, sea(2, 0), 48, collector.timing.Marking.look()) else { assert false; return }
+        // The day that ended stays as it was; the month and the year have its sum, and the windows stand elsewhere.
+        assert gone.is_empty() && rows.any({ row => row.level == 0 && row.index == 1 && row.our_fighters_lost_raw == 6 }) && rows.any({ row => row.level == 1 && row.index == 0 && row.our_fighters_lost_raw == 6 })
+        assert rows.any({ row => row.level == 0 && row.is_window() && row.window == .Some(record.tables.domains.air.AirHistoryWindow { complete: true, capacity: 3, current: 2, wrapped: false }) })
+        assert !rows.any({ row => row.area != 2 })
+        // A day that ended and was written to is read whole: the month is another now.
+        HISTORIES.touch_also(AIR)
+        HISTORIES.touch_also(day_of(AIR, 3))
+        HISTORIES.touch_also(history_at(3))
+        let .Changed { rows, .. } = hour(mut patrols, sea(2, 0), 49, collector.timing.Marking.look()) else { assert false; return }
+        assert rows.len() == 1 && rows[0].area == 3 && rows[0].is_window()
+        HISTORIES.close()
+    }
+}
+test "the keys of an air war, its days and its histories never meet" {
+    assert day_of(0x1234_5678_9abc, 0) == 0x0001_1234_5678_9abc && day_of(0x1234_5678_9abc, 0xfffe) >> 48 == 0xffff
+    assert day_of(0x7fff_ffff_fff0, 3) != day_of(0x7fff_ffff_fff0, 4)
+}

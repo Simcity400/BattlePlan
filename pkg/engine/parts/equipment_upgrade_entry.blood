@@ -1,0 +1,8 @@
+namespace engine.parts
+
+@derive(Copy)
+pub struct EquipmentUpgradeEntry {}
+
+pub const EquipmentUpgradeEntry.DEFINITION: engine.memory.Field<EquipmentUpgradeEntry, u64> = engine.memory.Field { offset: 0x0 }
+pub const EquipmentUpgradeEntry.LEVEL_STORAGE: engine.memory.Field<EquipmentUpgradeEntry, u8> = engine.memory.Field { offset: 0x8 }
+pub const EquipmentUpgradeEntry.STRIDE: u64 = 0x10

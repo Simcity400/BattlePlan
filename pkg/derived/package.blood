@@ -1,0 +1,19 @@
+/// The tables that the recorder works out of those it reads from the game. They stand in the recording beside them.
+/// Units: V1 kit, politics, economy; V2 land, world, equipment, air, naval.
+Package {
+    name: "derived"
+    caps: [.Fs, .Scheduler]
+    test_caps: [.Fs, .Env, .Scheduler]
+    // The store unpacks with the zstd library.
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "uint", source: .Blood }
+        Dep { name: "sys", allow_ffi: true }
+        Dep { name: "game" }
+        Dep { name: "codec", allow_ffi: true }
+        Dep { name: "exe", caps: [.Fs, .Scheduler] }
+        Dep { name: "lua", allow_ffi: true }
+        Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "content", caps: [.Fs, .Scheduler] }
+    ]
+}

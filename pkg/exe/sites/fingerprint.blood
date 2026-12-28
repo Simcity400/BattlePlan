@@ -1,0 +1,51 @@
+/// The hash a function is known by: its bytes without the fields that change when code or data moves.
+namespace exe.sites
+
+priv const M1: u64 = 0x9E3779B97F4A7C15
+priv const M2: u64 = 0xBF58476D1CE4E5B9
+priv const M3: u64 = 0x94D049BB133111EB
+
+/// The offset of a masked field of four bytes. Those of one function are in rising order.
+priv fn mask(index: u64) -> u64 { half(MASKS, index * 2) }
+priv const NO_MASKS: Run = Run { from: 0, count: 0 }
+
+/// `tools/sites.py` computes the same.
+@overflow(wrap)
+priv fn fingerprint(bytes: [u8], masks: Run) -> u64 {
+    let hash = bytes.len() * M1
+    let field = masks.from
+    let offset: u64 = 0
+    while offset < bytes.len() {
+        let word = word_at(bytes, offset)
+        while field < masks.from + masks.count {
+            let masked = mask(field)
+            if masked >= offset + 8 { break }
+            word &= if masked >= offset { ~(0xffffffffu64 << ((masked - offset) * 8)) } else { ~(0xffffffffu64 >> ((offset - masked) * 8)) }
+            if masked + 4 > offset + 8 { break }
+            field += 1
+        }
+        hash = (hash ^ word) * M2
+        hash ^= hash >> 29
+        offset += 8
+    }
+    hash ^= hash >> 32
+    hash *= M3
+    hash ^ (hash >> 29)
+}
+
+/// Eight bytes, with zeros behind the end.
+priv fn word_at(bytes: [u8], at: u64) -> u64 {
+    if bytes.len() - at >= 8 { return std.bytes.load_u64_le(bytes, at) }
+    let word: u64 = 0
+    for i in at..bytes.len() { word |= bytes[i].to_u64() << ((i - at) * 8) }
+    word
+}
+
+priv const HEAD: u64 = 16
+
+/// The fingerprint of the first bytes alone, compared before the whole one.
+priv fn head(bytes: [u8], masks: Run) -> u64 {
+    let count: u64 = 0
+    while count < masks.count && mask(masks.from + count) < HEAD { count += 1 }
+    fingerprint(bytes[..std.num.min(bytes.len(), HEAD)], Run { from: masks.from, count })
+}

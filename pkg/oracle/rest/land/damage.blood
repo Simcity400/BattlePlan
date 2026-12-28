@@ -1,0 +1,209 @@
+/// What each army did to each division, held against the game's own count, and who came into and out of a combat with which losses.
+namespace oracle.rest.land
+
+/// What the hours before say. `opened` and `ended` have the hour of each combat, `wiped` the divisions that were destroyed in one, `exits`
+/// who left and the damage that was pending on him, `unrecorded` the hours without damage, rising. The number of a combat that opened or
+/// ended twice is in `reused`.
+priv struct Fights {
+    damage: Vec<record.tables.domains.land.LandDivisionDamageRow>
+    observers: Vec<record.tables.domains.economy.CombatLogObserverRow>
+    opened: std.BTreeMap<u64, i32>
+    ended: std.BTreeMap<u64, i32>
+    wiped: std.BTreeSet<(u64, u64)>
+    unrecorded: Vec<i32>
+    exits: std.BTreeMap<u64, (u64, Option<i64>)>
+    reused: std.BTreeSet<u64>
+}
+priv fn Fights.new() -> Fights { Fights { damage: [], observers: [], opened: std.BTreeMap.new(), ended: std.BTreeMap.new(), wiped: std.BTreeSet.new(), unrecorded: [], exits: std.BTreeMap.new(), reused: std.BTreeSet.new() } }
+
+/// The save keeps nothing of this, so the recording is held against itself.
+fn compare_damage(past: oracle.Past, captured: oracle.Captured, mut report: oracle.Report) needs { record.file.Reading, std.tasks.Tasks } fails { record.Invalid } {
+    let fights = Fights.new()
+    // The visit passes no refusal on.
+    let failed: Option<str> = .None
+    past.visit(captured.branch, std.i32.MIN, captured.frame.hour, [], [.LandDivisionDamage, .LandCombatResultObservers, .LandCombatEdges, .DestroyedDivisions, .LandEventCoverage]) { frame =>
+        let seen = try fights.observe(frame, mut report)
+        if seen is .Err(refused) { failed = .Some(refused.why.clone()) }
+        failed.is_none()
+    }?
+    if failed is .Some(why) { fail oracle.invalid(why.clone()) }
+    fights.compare(mut report)
+}
+priv fn Fights.observe(mut fights: Fights, frame: record.derive.Frame, mut report: oracle.Report) fails { record.Invalid } {
+    let coverage = coverage_of(frame)?
+    let damage: Result<Vec<record.tables.domains.land.LandDivisionDamageRow>, record.Invalid> = try frame.complete()
+    if coverage.complete && damage.is_ok() && (try fights.take(frame, record.derive.kept(damage)?.view_of())).is_ok() { return }
+    fights.unrecorded.push(frame.hour)
+    if damage is .Err(refused) { report.limitation("division damage was not recorded for this hour", "hour ${frame.hour}: ${refused.why}") }
+}
+/// Takes over an hour, or refuses it as a whole when one of its other tables is not there.
+priv fn Fights.take(mut fights: Fights, frame: record.derive.Frame, damage: [record.tables.domains.land.LandDivisionDamageRow]) fails { record.Invalid } {
+    let observers: Vec<record.tables.domains.economy.CombatLogObserverRow> = frame.complete_in(.LandCombatResultObservers)?
+    let edges: Vec<record.tables.domains.land.LandCombatEdgesRow> = frame.complete()?
+    let destroyed: Vec<record.tables.domains.land.DestroyedDivisionsRow> = frame.complete()?
+    fights.add(frame.hour, damage, observers, edges, destroyed)
+}
+priv fn Fights.add(mut fights: Fights, hour: i32, damage: [record.tables.domains.land.LandDivisionDamageRow], observers: [record.tables.domains.economy.CombatLogObserverRow], edges: [record.tables.domains.land.LandCombatEdgesRow], destroyed: [record.tables.domains.land.DestroyedDivisionsRow]) {
+    for row in damage { fights.damage.push(row) }
+    for row in observers { fights.observers.push(row) }
+    for edge in edges {
+        if edge.kind == record.tables.domains.land.LandCombatEdgesRow.OPENED {
+            let known = fights.opened.get_cloned(edge.combat) ?? hour
+            if known != hour { let _ = fights.reused.insert(edge.combat) } else { fights.opened.insert(edge.combat, hour) }
+        } else if edge.division is .Some(division) { fights.exits.insert(edge.id, (division, edge.pending_strength_raw)) }
+    }
+    for row in destroyed {
+        let .Some(trigger) = row.triggering_combat else { continue }
+        for combat in row.combats { let _ = fights.wiped.insert((combat, row.division)) }
+        let _ = fights.wiped.insert((trigger, row.division))
+    }
+    for row in observers {
+        let known = fights.ended.get_cloned(row.combat) ?? hour
+        if known != hour { let _ = fights.reused.insert(row.combat) }
+        fights.ended.insert(row.combat, hour)
+    }
+}
+
+/// Whether the damage of every hour from the beginning of a combat to its end was recorded.
+priv fn Fights.is_whole(fights: Fights, combat: u64) -> bool {
+    let .Some(opened) = fights.opened.get_cloned(combat) else { return false }
+    let .Some(ended) = fights.ended.get_cloned(combat) else { return false }
+    let at = fights.unrecorded.view_of().partition_point({ hour => hour < opened })
+    opened <= ended && (at == fights.unrecorded.len() || fights.unrecorded[at] > ended)
+}
+priv fn add_to<K: std.Ord + std.Clone>(mut sums: std.BTreeMap<K, i64>, key: K, amount: i64) {
+    let known = sums.remove(key) ?? 0
+    sums.insert(key.clone(), known.wrapping_add(amount))
+}
+priv fn Fights.compare(fights: Fights, mut report: oracle.Report) {
+    // By combat, army and target.
+    let expected = fights.counted_by_the_game(mut report)
+    let actual: std.BTreeMap<(u64, u64, u64), i64> = std.BTreeMap.new()
+    let armyless: u64 = 0
+    for row in fights.damage { if row.army is .Some(army) { add_to(mut actual, (row.combat, army, row.target), row.strength_raw) } else { armyless += 1 } }
+    let keys: std.BTreeSet<(u64, u64, u64)> = std.BTreeSet.new()
+    expected.for_each { key, _ => let _ = keys.insert(key) }
+    actual.for_each { key, _ => let _ = keys.insert(key) }
+    let compared: u64 = 0
+    let partial: std.BTreeSet<u64> = std.BTreeSet.new()
+    keys.for_each { key =>
+        let (combat, army, target) = key
+        if fights.ended.contains(combat) {
+            if fights.reused.contains(combat) || !fights.is_whole(combat) { let _ = partial.insert(combat) } else if !fights.wiped.contains((combat, target)) {
+                compared += 1
+                let (recorded, own) = (actual.get_cloned(key) ?? 0, expected.get_cloned(key) ?? 0)
+                if recorded != own { report.difference("LandDivisionDamage combat $combat army $army target $target strength", recorded, "$own, the game's own activity damage for that army and target") }
+            }
+        }
+    }
+    report.compared("LandDivisionDamage per army and target", compared)
+    fights.compare_exits(mut report)
+    if partial.len() != 0 { report.limitation("a battle not recorded from its opening to its end, or a combat handle that opened or ended more than once, is not compared", "${partial.len()} battles") }
+    if armyless > 0 { report.limitation("the game logs no activity for a division in no army, so its damage has nothing to compare with", "$armyless rows") }
+    report.limitation("a division destroyed inside its battle never leaves it, so its damage is never published; the game's activity for it is not compared", "LandDivisionDamage")
+}
+/// The damage that the game's own log of its combats names. A damage stands behind the activity of its army.
+priv fn Fights.counted_by_the_game(fights: Fights, mut report: oracle.Report) -> std.BTreeMap<(u64, u64, u64), i64> {
+    let armies: std.BTreeMap<(u64, bool, u64), u64> = std.BTreeMap.new()
+    for row in fights.observers { if row.kind == record.tables.domains.economy.CombatLogObserverKind.Activity.number() { armies.insert((row.combat, row.attacker, row.item), row.identity) } }
+    let sums: std.BTreeMap<(u64, u64, u64), i64> = std.BTreeMap.new()
+    for row in fights.observers {
+        if row.kind != record.tables.domains.economy.CombatLogObserverKind.ActivityDamage.number() { continue }
+        if armies.get_cloned((row.combat, row.attacker, row.item)) is .Some(army) { add_to(mut sums, (row.combat, army, row.identity), row.a) } else {
+            report.difference("LandCombatResultObservers combat ${row.combat} activity ${row.item}", "damage without its activity", "an activity naming its army")
+        }
+    }
+    sums
+}
+/// The damage to a division is told when it leaves, and is no more than what was pending on it then.
+priv fn Fights.compare_exits(fights: Fights, mut report: oracle.Report) {
+    let dealt: std.BTreeMap<(u64, u64), i64> = std.BTreeMap.new()
+    for row in fights.damage { add_to(mut dealt, (row.id >> 16, row.target), row.strength_raw) }
+    dealt.for_each { key, strength =>
+        let (exit, target) = key
+        if fights.exits.get_cloned(exit) is .Some((division, pending)) {
+            if division != target { report.difference("LandDivisionDamage exit $exit", target, "$division, the division that left") } else if pending is .Some(pool) && strength > pool {
+                report.difference("LandDivisionDamage exit $exit target $target strength", strength, "at most $pool, the strength damage pending on it when it left")
+            }
+        } else { report.difference("LandDivisionDamage target $target exit $exit", "damage published", "only when its target leaves a combat") }
+    }
+    report.compared("LandDivisionDamage within its target's pending strength damage", dealt.len())
+}
+
+fn compare_edges(past: oracle.Past, captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) needs { record.file.Reading, std.tasks.Tasks } fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.land.LandCombatEdgesRow> = []
+    // The visit passes no refusal on.
+    let failed: Option<str> = .None
+    past.visit(captured.branch, std.i32.MIN, captured.frame.hour, [], [.LandCombatEdges, .LandEventCoverage]) { frame =>
+        let seen = try gather_edges(frame, mut rows, mut report)
+        if seen is .Err(refused) { failed = .Some(refused.why.clone()) }
+        failed.is_none()
+    }?
+    if failed is .Some(why) { fail oracle.invalid(why.clone()) }
+    check_edges(rows, { division => if save.divisions.get_view(division) is .Some(own) { .Some(own.presentation.career_counter ?? 0) } else { .None } }, mut report)
+}
+priv fn gather_edges(frame: record.derive.Frame, mut rows: Vec<record.tables.domains.land.LandCombatEdgesRow>, mut report: oracle.Report) fails { record.Invalid } {
+    if !coverage_of(frame)?.complete { return }
+    let read: Result<Vec<record.tables.domains.land.LandCombatEdgesRow>, record.Invalid> = try frame.complete()
+    if read is .Err(refused) {
+        report.limitation("land combat edges were not recorded for this hour", "hour ${frame.hour}: ${refused.why}")
+        return
+    }
+    for row in record.derive.kept(read)?.view_of() { rows.push(row) }
+}
+/// `killed` answers how many men a division has lost in its life by the save, nothing for one that the save doesn't have.
+priv fn check_edges(rows: [record.tables.domains.land.LandCombatEdgesRow], killed: (u64) -> Option<i32>, mut report: oracle.Report) {
+    let latest: std.BTreeMap<u64, i32> = std.BTreeMap.new()
+    for row in rows {
+        let .Some(division) = row.division else { continue }
+        if row.casualties_before is .Some(before) && row.casualties_after is .Some(after) && after < before {
+            report.difference("LandCombatEdges ${row.id} division $division casualties at exit", after, "at least $before, the count before its loss flush")
+        }
+        for value in [row.casualties_before, row.casualties_after] {
+            let .Some(count) = value else { continue }
+            let known = latest.remove(division) ?? count
+            latest.insert(division, std.num.max(known, count))
+        }
+    }
+    latest.for_each { division, recorded => if killed(division) is .Some(own) && own < recorded { report.difference("LandCombatEdges division $division casualties", recorded, "at most $own, the saved lifetime casualties") } }
+    report.compared("LandCombatEdges casualties", latest.len())
+    report.limitation("the save keeps each division's lifetime casualties, not the count at each combat edge; it bounds the recorded counts but cannot certify one edge or an opening roster", "LandCombatEdges")
+}
+
+priv fn edge(id: u64, kind: u8, division: Option<u64>, pending: Option<i64>) -> record.tables.domains.land.LandCombatEdgesRow {
+    record.tables.domains.land.LandCombatEdgesRow { combat: 7, id, kind, hour: 5, division, side: 0, manpower: .None, casualties_before: .Some(10), casualties_after: .Some(12), withheld: 0, pending_strength_raw: pending }
+}
+priv fn hit(exit: u64, target: u64, strength: i64) -> record.tables.domains.land.LandDivisionDamageRow { record.tables.domains.land.LandDivisionDamageRow { combat: 7, id: exit << 16, hour: 5, target, attacker: 3, army: .Some(90), strength_raw: strength } }
+priv fn seen_by_the_game(kind: record.tables.domains.economy.CombatLogObserverKind, identity: u64, amount: i64) -> record.tables.domains.economy.CombatLogObserverRow {
+    record.tables.domains.economy.CombatLogObserverRow { combat: 7, ordinal: 0, attacker: true, kind: kind.number(), item: 1, index: 0, identity, identity_2: 0, identity_3: 0, a: amount, b: 0, c: 0, d: 0, e: 0 }
+}
+test "damage is what the game counted, and no more than what was pending" {
+    let fights = Fights.new()
+    fights.add(5, [], [], [edge(1, 0, .None, .None)], [])
+    fights.add(6, [hit(2, 40, 500)], [seen_by_the_game(.Activity, 90, 0), seen_by_the_game(.ActivityDamage, 40, 600)], [edge(2, 1, .Some(40), .Some(450))], [])
+    let report = oracle.Report.new(.None)
+    fights.compare(mut report)
+    assert report.differences.len() == 2
+    assert report.differences[0] == "LandDivisionDamage combat 7 army 90 target 40 strength: replay 500, save \"600, the game's own activity damage for that army and target\""
+    assert report.differences[1] == "LandDivisionDamage exit 2 target 40 strength: replay 500, save \"at most 450, the strength damage pending on it when it left\""
+}
+test "a battle with a missing hour or a number that came back is not compared" {
+    let fights = Fights.new()
+    fights.add(5, [], [], [edge(1, 0, .None, .None)], [])
+    fights.unrecorded.push(6)
+    fights.add(7, [], [seen_by_the_game(.Activity, 90, 0), seen_by_the_game(.ActivityDamage, 40, 600)], [], [])
+    assert !fights.is_whole(7)
+    let report = oracle.Report.new(.None)
+    fights.compare(mut report)
+    assert report.differences.is_empty() && report.limitations.len() == 2
+    fights.add(9, [], [], [edge(1, 0, .None, .None)], [])
+    assert fights.reused.contains(7)
+}
+test "losses only grow, up to those of the save" {
+    let report = oracle.Report.new(.None)
+    let shrunk = record.tables.domains.land.LandCombatEdgesRow { casualties_before: .Some(20), ..edge(2, 1, .Some(40), .None) }
+    check_edges([edge(1, 1, .Some(40), .None), shrunk], { division => if division == 40 { .Some(15) } else { .None } }, mut report)
+    assert report.differences.len() == 2
+    assert report.differences[0] == "LandCombatEdges 2 division 40 casualties at exit: replay 12, save \"at least 20, the count before its loss flush\""
+    assert report.differences[1] == "LandCombatEdges division 40 casualties: replay 20, save \"at most 15, the saved lifetime casualties\""
+}

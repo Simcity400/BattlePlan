@@ -1,0 +1,112 @@
+/// One battle on land among all: which rows tell of it, and up to which hour a run has something new to say of it.
+namespace facts.land
+
+/// The rows that a sweep for one battle looks at. `divisions`: whoever is ever named in it, or nothing where a list of them could not be read; then it looks at all. `is_result`: nobody saw it going on, so
+/// that who fought in it follows from the notes on who opened a combat and who left it. Nobody reads these for another one.
+pub struct BattleAbout { pub combat: u64, pub divisions: Option<Vec<u64>>, pub is_result: bool }
+/// Of what a sweep reads what it needs for this battle.
+fn reads_about(move fields: Vec<facts.kit.Field>, about: Option<BattleAbout>) -> Vec<facts.kit.Field> {
+    let own = move fields
+    if about is .Some(battle) && !battle.is_result { own.retain { field => field.table != facts.kit.LAND_COMBAT_EDGES.id && field != DIVISION_ROSTER && field != DIVISION_LENDER } }
+    own
+}
+fn needs_rosters(about: Option<BattleAbout>) -> bool { if about is .Some(battle) { battle.is_result } else { true } }
+/// The keys of the ends of a combat, whenever it began.
+priv fn ends_of(combat: u64) -> facts.kit.KeyRange { facts.kit.LAND_BATTLE_ENDS.between(record.file.Key { high: combat >> 31, low: combat << 33 }, record.file.Key { high: combat >> 31, low: (combat << 33) | 0x1_FFFF_FFFF }) }
+fn row_of(table: facts.kit.Table, number: u64) -> facts.kit.KeyRange { table.between(record.file.Key { high: 0, low: number }, record.file.Key { high: 0, low: number }) }
+/// For `Sweep.only`. `LandCombatEdges` stay whole: one of them that could not be read says something of every combat.
+fn rows_about(about: Option<BattleAbout>) -> Vec<facts.kit.KeyRange> {
+    let .Some(own) = about else { return [] }
+    let rows: Vec<facts.kit.KeyRange> = [row_of(table, own.combat) for table in [facts.kit.LAND_BATTLES, facts.kit.LAND_COMBATS, facts.kit.LAND_COMBAT_SIDES, facts.kit.LAND_COMBAT_PROGRESS]]
+    rows.push(ends_of(own.combat))
+    if own.divisions is .Some(divisions) {
+        // A table of which no row is named is looked at whole, and no division has the number 0.
+        for table in [facts.kit.DIVISIONS, facts.kit.DIVISION_LAND_INPUTS] { rows.push(row_of(table, 0)); for division in divisions { rows.push(row_of(table, division)) } }
+    }
+    rows
+}
+
+/// Goes ahead through all hours that are asked and looks at nothing but the rows of the battle. `last`: the last hour in which something of it became another, or nothing when no hour has it: once its end was
+/// told no hour says more of it. `book`: in which hours battles can't be told.
+/// `is_brief`: nobody needs the divisions. `was_before`: battles could be told in an hour before it began. `left`: the hour in which it was no longer on.
+pub struct BattleGlance { key: game.model.battle_link.LandBattleKey, is_brief: bool, stands: bool, there: bool, was_before: bool, left: Option<i32>, last: Option<i32>, divisions: Vec<u64>, book: facts.sweep.LogBook, log: facts.kit.LogRows }
+pub fn BattleGlance.of(key: game.model.battle_link.LandBattleKey, is_brief: bool = false) -> BattleGlance {
+    BattleGlance { key, is_brief, stands: false, there: false, was_before: false, left: .None, last: .None, divisions: [], book: facts.sweep.LogBook.new(), log: facts.kit.LogRows.nothing() }
+}
+pub fn BattleGlance.last_hour(glance: BattleGlance) -> Option<i32> { glance.last }
+/// Whether no later hour says more of it.
+pub fn BattleGlance.is_over(glance: BattleGlance) -> bool { glance.there && !glance.stands && glance.key.result_only_hour is .None }
+/// Whether the run may have found it going on: it is dated by the first hour in which the run can tell of battles.
+pub fn BattleGlance.is_found_on(glance: BattleGlance) -> bool { glance.last is .Some(_) && !glance.was_before && glance.key.result_only_hour is .None }
+/// Whether it was on when a line leaves the run behind `hour`, the last one of the glance. In that hour the next run may tell of it already, so one that is gone in it counts too, unless its end was told.
+pub fn BattleGlance.goes_on(glance: BattleGlance, hour: i32) -> bool { glance.key.result_only_hour is .None && !glance.there && (glance.stands || glance.left == .Some(hour)) }
+/// Takes in whether battles could be told in the hours of another glance, behind its own.
+pub fn BattleGlance.go_on_with(mut glance: BattleGlance, later: BattleGlance) {
+    for own in later.log.dark { glance.log.dark.push(facts.kit.DarkHours { why: own.why + glance.log.reasons.len().to_u32(), ..own }) }
+    for why in later.log.reasons { glance.log.reasons.push(why.clone()) }
+}
+/// `is_whole`: whether everything that it looked at could be read.
+pub fn BattleGlance.about(glance: BattleGlance, is_whole: bool) -> BattleAbout {
+    let divisions = glance.divisions.clone()
+    divisions.sort_u64()
+    divisions.dedup()
+    BattleAbout { combat: glance.key.combat, divisions: if is_whole { .Some(divisions) } else { .None }, is_result: glance.key.result_only_hour is .Some(_) }
+}
+/// Lets the logs of a battle say of every hour that was asked whether it can be told, also of those that nobody had to go through.
+pub fn BattleGlance.darken(glance: BattleGlance, mut battles: LandBattles, mut courses: BattleCourses) {
+    battles.link_log.dark = glance.log.dark.clone()
+    battles.link_log.reasons = glance.log.reasons.clone()
+    courses.log.dark = glance.log.dark.clone()
+    courses.log.reasons = glance.log.reasons.clone()
+    // A run in which nobody went through the battle's hours has no rows of it. Where it can't tell of battles at all, the next one goes on from the one before it.
+    if battles.battles.is_empty() && battles.log.dark.is_empty() {
+        battles.log.dark = glance.log.dark.clone()
+        battles.log.reasons = glance.log.reasons.clone()
+    }
+}
+impl facts.sweep.Sweep for BattleGlance {
+    fn reads(glance: BattleGlance) -> Vec<facts.kit.Field> {
+        // The columns by which `CourseSweep` knows whether battles can be told, and those that name divisions.
+        let fields: Vec<facts.kit.Field> = [field for field in battle_reads() if field.table == facts.kit.LAND_BATTLES.id || field.table == facts.kit.LAND_BATTLE_ENDS.id]
+        for field in [BATTLE_EXACT, END_EXACT] { fields.push(field) }
+        if !glance.is_brief { for field in COMBAT_MEMBERS { fields.push(field) } }
+        if glance.reads_edges() { fields.push(EDGE_DIVISION) }
+        fields
+    }
+    fn only(glance: BattleGlance) -> Vec<facts.kit.KeyRange> { [row_of(facts.kit.LAND_BATTLES, glance.key.combat), row_of(facts.kit.LAND_COMBATS, glance.key.combat), ends_of(glance.key.combat)] }
+    fn hour(mut glance: BattleGlance, mut past: facts.sweep.Past) {
+        if !glance.is_brief { glance.name_divisions(past) }
+        let dark: Option<str> = .None
+        for table in [facts.kit.LAND_BATTLES, facts.kit.LAND_BATTLE_ENDS] { if dark is .None && !past.at(table).complete() { dark = .Some(past.at(table).refusal().why) } }
+        glance.book.tell(past.hour, dark)
+        if dark is .Some(_) { return }
+        if past.hour < glance.key.start_hour { glance.was_before = true }
+        let (battles, ends): (view facts.kit.TableAt, view facts.kit.TableAt) = (past.at(facts.kit.LAND_BATTLES), past.at(facts.kit.LAND_BATTLE_ENDS))
+        let is_result = glance.key.result_only_hour is .Some(_)
+        let stands = !is_result && (if battles.find(0, glance.key.combat) is .Some(row) { (battles.small_number(BATTLE_START, row) ?? past.hour) == glance.key.start_hour } else { false })
+        let there = ends.named_rows().any({ row => end_key(ends.key(row)) == (glance.key.combat, is_result, glance.key.start_hour) })
+        // The end of a battle is told once. A result alone may come again, for the hour is a part of its name.
+        if stands != glance.stands || (there && !glance.there) { glance.last = .Some(past.hour) }
+        if glance.stands && !stands { glance.left = .Some(past.hour) }
+        glance.stands = stands
+        glance.there = there || (glance.there && !is_result)
+    }
+    fn wake(_glance: BattleGlance) -> i32 { std.i32.MAX }
+    fn remembers(_glance: BattleGlance) -> i32 { std.i32.MAX }
+    fn goes_back(_glance: BattleGlance) -> bool { false }
+    fn end(mut glance: BattleGlance, through: i32) {
+        // One that goes on may change in every hour, but not after its end was told.
+        if glance.stands && !glance.there { glance.last = .Some(through) }
+        glance.log = glance.book.finish(through).0
+    }
+}
+priv fn BattleGlance.reads_edges(glance: BattleGlance) -> bool { !glance.is_brief && glance.key.result_only_hour is .Some(_) }
+priv fn BattleGlance.name_divisions(mut glance: BattleGlance, past: facts.sweep.Past) {
+    let combats: view facts.kit.TableAt = past.at(facts.kit.LAND_COMBATS)
+    if past.moved(facts.kit.LAND_COMBATS) && combats.find(0, glance.key.combat) is .Some(row) { for side in 0..2u64 { if listed_members(combats, row, side) is .Some(own) { for division in own { glance.divisions.push(division) } } } }
+    if !glance.reads_edges() { return }
+    let edges: view facts.kit.TableAt = past.at(facts.kit.LAND_COMBAT_EDGES)
+    for row in if past.whole { edges.rows() } else { past.touched(facts.kit.LAND_COMBAT_EDGES).to_vec() } {
+        if edges.key(row).high == glance.key.combat && edges.number(EDGE_DIVISION, row) is .Some(division) && division >= 0 { glance.divisions.push(division.to_u64()) }
+    }
+}

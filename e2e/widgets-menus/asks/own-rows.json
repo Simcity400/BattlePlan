@@ -1,0 +1,16 @@
+{
+ "about": "A widget of one country asks for that country's rows alone, and for the other's when the country changes",
+ "from": ["acceptance.rs a_widget_that_shows_one_country_s_rows_asks_its_dataset_for_those_rows_only_and_asks_again_when_the_country_changes"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"play": [{"opened": "$(campaign)"}, [{"app": {"Pages": {"Show": "economy"}}}, {"app": {"Pages": "Edit"}}, {"app": {"Pages": "Picker"}}, {"app": {"Pages": {"Add": {"kind": "production-lines", "view": "default"}}}}, {"app": {"Pages": {"Add": {"kind": "military-factory-spending", "view": "parts"}}}}, {"app": {"Pages": "Back"}}, {"app": {"Pages": "Done"}}, [2, "settle", 2], "settle", 30]],
+   "so": [
+    "countries = it.countries.list",
+    "len(countries) >= 2"]},
+  {"fresh": "again"},
+  {"play": [{"opened": "$(campaign)"}, [{"app": {"Pages": {"Show": "economy"}}}, {"app": {"Pages": "Edit"}}, {"app": {"Pages": "Picker"}}, {"app": {"Pages": {"Add": {"kind": "production-lines", "view": "default"}}}}, {"app": {"Pages": {"Add": {"kind": "military-factory-spending", "view": "parts"}}}}, {"app": {"Pages": "Back"}}, {"app": {"Pages": "Done"}}, [2, "settle", 2], "settle", 30], [{"app": {"Header": [0, {"Pick": {"tag": "$(countries[0].tag)", "slot": "$(countries[0].slot)"}}]}}, 2, "settle", 30], {"snapshot": "first"}, [{"app": {"Header": [0, {"Pick": {"tag": "$(countries[1].tag)", "slot": "$(countries[1].slot)"}}]}}, 2, "settle", 30]],
+   "so": [
+    "asked = lambda seen: {source.rows for source in seen.dashboard.sources if source.instance == 'production.lines'}",
+    "asked(first) == {countries[0].tag + '#'} and asked(it) == {countries[1].tag + '#'}"]}
+ ]
+}

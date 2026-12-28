@@ -1,0 +1,123 @@
+/// Packs a finished recording as small as it gets, in the file itself. The new sections go behind the old ones and count with a root of their own; the old state stays whole in front of
+/// them until somebody has compared both. Only then the new ones move down over it, as after every compaction. So there is never a second file, and it is the same on every kind of drive.
+namespace record.write
+
+/// What says how far a recording is packed.
+priv const PACKED_NAME: str = "recorder.packed"
+
+/// The revision that this was written with, and the place before which everything is packed.
+@derive(Copy)
+priv struct PackedTo {
+    revision: u64
+    until: u64
+    /// Whether a packing began behind that revision and has not ended.
+    goes_on: bool
+}
+
+priv fn packed_to(container: record.file.Container, mut unpacker: record.file.Unpacker) -> Option<PackedTo> needs { record.file.Reading } {
+    let .Ok(.Some(raw)) = try container.named(PACKED_NAME, mut unpacker) else { return .None }
+    (try read_packed(raw)).ok()
+}
+priv fn read_packed(raw: [u8]) -> PackedTo fails { record.file.Refused } {
+    let c = record.file.open_section(.Named, raw)?
+    let mark = PackedTo { revision: c.varint()?, until: c.varint()?, goes_on: c.flag()? }
+    c.finish("the mark of a packed recording")?
+    mark
+}
+
+/// Whether nothing was written since the recording was packed.
+pub fn is_packed(container: record.file.Container, mut unpacker: record.file.Unpacker) -> bool needs { record.file.Reading } { packed_to(container, mut unpacker) is .Some(mark) && !mark.goes_on && mark.revision == container.revision().number }
+
+/// Whether bytes behind the newest state are what a packing left that somebody ended: it puts its sections there and then moves them down, which makes two more revisions. Any other such
+/// bytes are of a recorder, and stay for whoever can save them.
+pub fn is_left_by_packing(container: record.file.Container, mut unpacker: record.file.Unpacker) -> bool needs { record.file.Reading } {
+    packed_to(container, mut unpacker) is .Some(mark) && mark.goes_on && container.revision().number - std.num.min(mark.revision, container.revision().number) <= 2
+}
+
+/// What a packing changes in the writer, as it was before.
+priv struct Unchanged { newest: record.file.RevisionPlace, facts: Vec<record.file.FactExtent>, named: Vec<record.file.NamedExtent>, finished: Vec<record.file.RunRef>, list: Option<record.file.Extent>, is_list_old: bool }
+
+/// A packing that is in the file and not yet compared.
+pub struct Behind { before: Unchanged }
+
+/// Lays everything out that came since the last packing, or all of it when it is `whole`, and commits it behind the rest. `container` is the newest state of the very file that is written.
+/// Nothing when that saves nothing. When it fails the recording is as it was.
+pub fn Writer.pack_behind(mut writer: Writer, container: record.file.Container, whole: bool, stop: Stop) -> Option<Behind> needs { Writing } fails { NotWritten } {
+    if !writer.runs.is_empty() || !writer.is_at_rest() { fail .Misused { why: "a recording that goes on is not packed for good" } }
+    let from = std.num.max(writer.facts_end, record.file.HEADER_BYTES)
+    if !whole { from = std.num.max(from, begins_unpacked(container)?) }
+    let begun = Begun { length: container.length, from }
+    if from >= begun.length { return .None }
+    let image = lay_out_small(container, begun, stop)?
+    stop.check()?
+    // Its pages and directories come to that.
+    if image.stored() >= begun.length - from { return .None }
+    let before = Unchanged { newest: writer.newest, facts: writer.facts.clone(), named: writer.named.clone(), finished: writer.finished.clone(), list: writer.finished_list, is_list_old: writer.is_list_old }
+    if !writer.install(image)? { fail .Misused { why: "the recording changed while it was packed" } }
+    .Some(Behind { before })
+}
+
+/// Moves what was packed down over the old state. False when it has no room there: then the old state is the newest again.
+pub fn Writer.keep_packed(mut writer: Writer, move packing: Behind) -> bool needs { Writing } fails { NotWritten } {
+    if writer.settle(0)? { return true }
+    writer.drop_packed(packing)?
+    false
+}
+
+/// Takes the packing back.
+pub fn Writer.drop_packed(mut writer: Writer, move packing: Behind) needs { Writing } fails { NotWritten } {
+    let Behind { before } = packing
+    writer.file.cut(before.newest.length)?
+    writer.file.sync()?
+    writer.newest = before.newest
+    writer.facts = before.facts.clone()
+    writer.named = before.named.clone()
+    writer.finished = before.finished.clone()
+    writer.finished_list = before.list
+    writer.is_list_old = before.is_list_old
+}
+
+/// Notes that a packing begins, before anything of it is written. `container` is the newest state.
+pub fn Writer.note_packing(mut writer: Writer, container: record.file.Container) needs { Writing } fails { NotWritten } { writer.note(begins_unpacked(container)?, true)? }
+
+/// Notes that nobody has to pack this state again. `is_done`: all of it is packed, and otherwise it stays as it is.
+pub fn Writer.note_packed(mut writer: Writer, is_done: bool, container: record.file.Container) needs { Writing } fails { NotWritten } { writer.note(if is_done { writer.settled()?.settled } else { begins_unpacked(container)? }, false)? }
+
+priv fn Writer.note(mut writer: Writer, until: u64, goes_on: bool) needs { Writing } fails { NotWritten } {
+    let body = std.bytes.Bytes.new()
+    record.codec.push_varint_u64(mut body, writer.newest.number + 1)
+    record.codec.push_varint_u64(mut body, until)
+    push_flag(mut body, goes_on)
+    writer.put_named(PACKED_NAME, body.view_of())?
+    writer.commit()?
+}
+
+/// The place before which everything is packed, or 0. Another program may have laid the file out since, so it counts only when no section lies across it.
+priv fn begins_unpacked(container: record.file.Container) -> u64 needs { record.file.Reading } fails { NotWritten } {
+    let unpacker = container.unpacker()
+    defer unpacker.close()
+    let .Some(mark) = packed_to(container, mut unpacker) else { return 0 }
+    if mark.until > container.length { return 0 }
+    let extents: Vec<record.file.Extent> = [fact.extent for fact in container.root.facts]
+    for held in container.root.named { extents.push(held.extent) }
+    for run in container.runs {
+        let directory = container.run_directory(run, mut unpacker) catch { why => fail .Held(why) }
+        if run.directory is .Some(extent) { extents.push(extent) }
+        each_extent(directory, mut extents)
+        for used in uses_of(directory, pages_of(container, directory, mut unpacker) catch { why => fail .Held(why) }, .Rows) { extents.push(used.extent) }
+    }
+    if extents.any({ extent => extent.offset < mark.until && extent.end() > mark.until }) { 0 } else { mark.until }
+}
+
+/// What the parts take that are packed or taken over.
+priv fn Image.stored(image: Image) -> u64 {
+    let bytes: u64 = 0
+    for part in image.parts {
+        match part.source {
+            .Pressed(pressed) => bytes += pressed.bytes.len()
+            .Copied(extent) => bytes += extent.stored.to_u64()
+            _ => ()
+        }
+    }
+    bytes
+}

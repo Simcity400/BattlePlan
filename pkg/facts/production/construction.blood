@@ -1,0 +1,132 @@
+/// `production.construction`: what construction cost a country, by new buildings or repairs and by building type, since the first hour of
+/// the campaign that was recorded.
+///
+/// The recorder adds it up itself (`ConstructionSpend`), from nothing in every run. So the hour and what the runs before had are enough.
+namespace facts.production
+
+priv const BUILT_TOTAL: facts.kit.Field = facts.kit.CONSTRUCTION_SPEND.field("total")
+priv const BUILT_UNKNOWN: facts.kit.Field = facts.kit.CONSTRUCTION_SPEND.field("unknown")
+pub fn construction_reads() -> Vec<facts.kit.Field> { with_holders([BUILT_TOTAL, BUILT_UNKNOWN]) }
+pub fn construction_name_reads() -> Vec<facts.kit.Field> { with_holders([facts.shared.LITERAL]) }
+
+/// The place of its only figure, the IC.
+pub const BUILT_IC: u64 = 0
+const BUILT_DECIMALS: [u8; 1] = [5]
+
+priv const BUILT_NOT_RECORDED: str = "Spending was not recorded at this hour"
+priv const BUILT_IN_PART: str = "Some output was not recorded"
+priv const NOTHING_BUILT: str = "Nothing built yet"
+priv const BUILT_UNPLACED: str = "Some construction output could not be placed on a country because no tag holds its country at this hour"
+
+/// What was spent on one kind of work at one place: `high` and `low` are the key of the recorder's row, slot, country, whether it is a
+/// repair or a railway, the state, and the building or the last state of the railway. `unknown`: something is missing in it.
+@derive(Copy, Eq)
+struct BuiltLine { high: u64, low: u64, total: Option<i64>, unknown: bool }
+priv fn BuiltLine.key(line: BuiltLine) -> (u64, u64) { (line.high, line.low) }
+priv fn BuiltLine.then(before: BuiltLine, now: BuiltLine) -> BuiltLine { BuiltLine { total: sum_known(before.total, now.total), unknown: before.unknown || now.unknown, ..now } }
+priv fn BuiltLine.is_nothing(line: BuiltLine) -> bool { line.total == .Some(0) && !line.unknown }
+
+/// What the runs before this one spent on construction, by the keys of the recorder's rows.
+pub struct ConstructionTotals { lines: Vec<BuiltLine>, uncounted: facts.kit.Uncounted, missed: bool }
+pub fn ConstructionTotals.nothing() -> ConstructionTotals { ConstructionTotals { lines: [], uncounted: facts.kit.Uncounted.nothing(), missed: false } }
+pub fn ConstructionTotals.handed_on(before: ConstructionTotals, tables: facts.kit.Tables, over: facts.kit.Handover) -> ConstructionTotals {
+    let lines = before.lines_between(tables, 0, std.u64.MAX)
+    let uncounted = before.uncounted.clone()
+    let lost = uncounted.taken_over(over, construction_refused(tables) is .Some(_))
+    ConstructionTotals { lines, uncounted, missed: before.missed || lost }
+}
+/// Everything up to the hour whose key has its upper half between the two, over all runs.
+priv fn ConstructionTotals.lines_between(before: ConstructionTotals, tables: facts.kit.Tables, first: u64, last: u64) -> Vec<BuiltLine> {
+    let table: view facts.kit.TableAt = tables.at(facts.kit.CONSTRUCTION_SPEND)
+    let next = before.lines.view_of().partition_point({ line => line.high < first })
+    let end = before.lines.view_of().partition_point({ line => line.high <= last })
+    let lines: Vec<BuiltLine> = []
+    for row in table.between(record.file.Key { high: first, low: 0 }, record.file.Key { high: last, low: std.u64.MAX }) {
+        if !table.holds(row) { continue }
+        let key = table.key(row)
+        let now = BuiltLine { high: key.high, low: key.low, total: table.number(BUILT_TOTAL, row), unknown: (table.number(BUILT_UNKNOWN, row) ?? 0) > 0 }
+        while next < end && before.lines[next].key() < now.key() { lines.push(before.lines[next]); next += 1 }
+        if next < end && before.lines[next].key() == now.key() { lines.push(before.lines[next].then(now)); next += 1 } else { lines.push(now) }
+    }
+    while next < end { lines.push(before.lines[next]); next += 1 }
+    lines
+}
+/// How far the slot stands above the lower end of a key's upper half.
+priv const BUILT_SLOT_SHIFT: u64 = 26
+priv fn ConstructionTotals.lines_of(before: ConstructionTotals, tables: facts.kit.Tables, slot: u32) -> Vec<BuiltLine> {
+    let first = slot.to_u64() << BUILT_SLOT_SHIFT
+    before.lines_between(tables, first, first | ((1u64 << BUILT_SLOT_SHIFT) - 1))
+}
+
+/// `Countries are` or `ConstructionSpend`, whichever is missing first.
+pub fn construction_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { refused_without(tables, [facts.kit.CONSTRUCTION_SPEND]) }
+/// A country's whole, `new` and `repair` below it, and the building types below those, by country and part.
+///
+/// Some 1,500 rows of all countries: a pass over the recorder's rows of the asked ones, some 5 us for one.
+pub fn construction(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, before: ConstructionTotals, which: facts.kit.Which) -> facts.kit.Answer {
+    if construction_refused(tables) is .Some(why) { return facts.kit.Answer.refused(at, BUILT_DECIMALS, why) }
+    let answer = facts.kit.Answer.new(at, BUILT_DECIMALS)
+    count_unplaced_building(tables, desk, before, mut answer)
+    let whys = Whys.none()
+    let bound: u16 = if before.missed { whys.of(before.uncounted.reason() ?? SPENDING_MISSED) } else { 0 }
+    for slot in asked_slots(desk, which) {
+        let tree = PartTree.new()
+        if !put_buildings(before.lines_of(tables, slot), mut tree, mut whys) { continue }
+        let (whole, beside) = whole_told(tree, bound, NOTHING_BUILT, mut whys)
+        push_whole_row(mut answer, slot, beside, mut whys)
+        whole.push(mut answer, BUILT_IC, mut whys)
+        let words = PartWords.new()
+        for node in tree.nodes(bound) {
+            push_part_row(mut answer, slot, node, mut words)
+            node.sum.amount().push(mut answer, BUILT_IC, mut whys)
+        }
+    }
+    answer
+}
+/// Every row of the recorder that belongs to no country with a place counts, whichever countries are asked for.
+priv fn count_unplaced_building(tables: facts.kit.Tables, desk: facts.shared.Desk, before: ConstructionTotals, mut answer: facts.kit.Answer) {
+    let slots = countries_in(tables.at(facts.kit.CONSTRUCTION_SPEND), BUILT_SLOT_SHIFT)
+    for line in before.lines { let slot = (line.high >> BUILT_SLOT_SHIFT).to_u32(); if slots.is_empty() || slots[slots.len() - 1] != slot { slots.push(slot) } }
+    slots.sort()
+    slots.dedup()
+    for slot in slots {
+        // The key has 24 bits for the slot. All of them set stand for none.
+        if slot != record.tables.derived.KEY_FIELD_NONE && stands(desk, slot) { continue }
+        for line in before.lines_of(tables, slot) { if !line.is_nothing() { answer.population.unplaced += 1 } }
+    }
+    say_unplaced(desk, BUILT_UNPLACED, mut answer)
+}
+
+/// What was spent on one building type, new or repaired.
+@derive(Copy)
+priv struct BuildingSum { repair: bool, railway: bool, token: u32, units: game.number.Wide, measured: bool, missing: bool, unknown: bool }
+/// Puts what a country built into a tree. False when it never built anything.
+priv fn put_buildings(lines: [BuiltLine], mut tree: PartTree, mut whys: Whys) -> bool {
+    let sums: Vec<BuildingSum> = []
+    for line in lines {
+        if line.is_nothing() { continue }
+        let (repair, railway) = (line.high & 2 != 0, line.high & 1 != 0)
+        let token = if railway { record.tables.derived.TagHolderRow.NONE } else { line.low.to_u32() }
+        let known = sums.find_index({ sum => sum.repair == repair && sum.railway == railway && sum.token == token })
+        let place = known ?? sums.len()
+        if known is .None { sums.push(BuildingSum { repair, railway, token, units: game.number.Wide.ZERO, measured: false, missing: false, unknown: false }) }
+        if line.total is .Some(total) {
+            sums[place].units = sums[place].units.wrapping_add(game.number.Wide.from_i64(total))
+            sums[place].measured = true
+        } else { sums[place].missing = true }
+        if line.unknown { sums[place].unknown = true }
+    }
+    sums.sort_by_key { sum => (sum.repair, sum.railway, sum.token) }
+    for sum in sums {
+        let amount: Amount = if sum.missing { Amount { units: sum.units, told: if sum.measured { .AtLeast } else { .Missing }, why: whys.of(BUILT_NOT_RECORDED) } } else if sum.unknown { Amount { units: sum.units, told: .AtLeast, why: whys.of(BUILT_IN_PART) } } else { Amount.known(sum.units) }
+        if amount.told == .Known && amount.units == game.number.Wide.ZERO { continue }
+        let building = if sum.railway { fixed_part(RAILWAY_PART) } else if sum.token == record.tables.derived.TagHolderRow.NONE { fixed_part(NO_BUILDING_PART) } else { PartId { code: BUILDING_CODE | sum.token.to_u64(), name: BUILDING_MARK | sum.token.to_u64() } }
+        tree.add([fixed_part(if sum.repair { BUILDING_REPAIRS_PART } else { NEW_BUILDINGS_PART }), building, NO_PART], amount)
+    }
+    !sums.is_empty()
+}
+/// Buildings stand behind the railways and before those whose type was not recorded.
+priv const BUILDING_CODE: u64 = 2u64 << 40
+
+/// Five texts, one picture and one colour, at the places of a parts table: owner, part, parent, name and composition.
+pub fn construction_names(tables: facts.kit.Tables, desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { part_names(tables, desk, answer, rows, false) }

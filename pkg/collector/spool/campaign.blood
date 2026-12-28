@@ -1,0 +1,493 @@
+/// A campaign that is being written: which branch each hour belongs to, its spool and its journal.
+///
+/// The spool comes first, so that a recorder that is stopped finds there how far the journal must reach. What a branch has besides its frames, its beginning and the hours that are
+/// missing, is pending until a segment takes it: the one that is open, the next one, or one of its own when the campaign is left.
+namespace collector.spool
+
+/// Why hours are missing. The recording keeps these words, and they are Rust's.
+priv const OVERFLOW: str = "collector queue overflow"
+priv const NOT_PREPARED: str = "spool frame preparation failed"
+priv const NOT_WRITTEN: str = "spool write failed"
+priv const UNKNOWN_HOURS: str = "collector lost clock metadata; campaign and hour range are unknown"
+
+/// What went wrong: with what is to be written, or with the disk.
+enum Trouble { Invalid(str), Disk }
+
+/// The words of `last_error` in `status.json`.
+fn Trouble.text(trouble: Trouble) -> str {
+    match trouble {
+        .Invalid(why) => "spool validation failed: $why"
+        .Disk => "spool I/O failed"
+    }
+}
+priv fn trouble_of(failed: record.spool.Failed) -> Trouble { if failed is .Wrong { why } { .Invalid(why.clone()) } else { .Disk } }
+
+/// What the spool wasn't told yet of a branch.
+struct Pending { start: record.records.BranchStart, gaps: Vec<record.records.Gap>, event_loss: Option<(i32, i32)> }
+
+linear struct Campaign {
+    name: str
+    folder: str
+    /// No file may be made until the folder was checked for another session's spool.
+    needs_check: bool = false
+    session: record.records.Session
+    tracker: record.records.BranchTracker
+    /// The world of the game that was seen last.
+    world: Option<u64>
+    /// The last recorded hour of this session, when the recorder was started again while the game went on: up to its first hour nobody watched.
+    resumed: Option<(u64, i32)>
+    /// By their branches, rising.
+    pending: Vec<Pending>
+    spool: record.spool.SpoolWriter
+    frames: record.frame.FrameWriter
+    run: record.journal.RunWriter
+    /// The stretch whose hours the run holds.
+    stretch: u64
+    /// How many runs have begun, and whether a failure ended the last one.
+    runs: u64
+    is_broken: bool
+    /// The run at hand goes on, but the files lack hours of it: why the next hour that they get is told whole, in the numbers of the journal.
+    behind: Option<u8>
+    /// The disk has refused something, so it is asked before a whole hour is made for it.
+    is_refused: bool
+    /// The branch of the segment that is open.
+    disk_branch: Option<u64>
+    last_written: Option<i32>
+    /// What the last hour that was told whole takes on the disk, in the spool and in the journal.
+    whole_bytes: u64
+    book: Book
+    /// Its recording's file, held open.
+    lease: Option<std.os.Fd>
+}
+
+/// The tables that the spool holds: those from which the recorder names a campaign that it finds, and those whose numbers have to go on.
+priv fn spooled_tables() -> Vec<bool> {
+    Vec.from_fn(record.tables.TABLE_COUNT) { id =>
+        let table: record.tables.Table = std.arena.Ordinal.of(id)
+        is_numbered(table) || table is .Clock | .Campaign | .Players | .LocalPlayer | .LexicalTokens | .Countries | .CountryLinks | .CountryAppearance | .Politics | .PoliticalParties | .Autonomy | .ReservedCountryNaming
+    }
+}
+
+/// Nothing is written yet, and not even its folder made.
+fn Campaign.new(root: str, name: str, move start: Start, session: record.records.Session) -> Campaign needs { std.sys.Fs } fails { NotBegun } {
+    let Start { tracker, world, lease } = move start
+    let folder = sys.files.join(root, name)
+    let made = try Book.new(folder, name, session)
+    let resumed: Option<(u64, i32)> = .None
+    if tracker.last_seen() is .Some((branch, _)) {
+        if tracker.recorded_hours(branch) is .Some(hours) && !hours.is_empty() { resumed = .Some((branch, hours[hours.len() - 1])) }
+    }
+    match move made {
+        .Ok(book) => Campaign {
+            name: name.clone(), folder: folder.clone(), session: session.clone(), tracker, world, resumed, pending: [], spool: record.spool.SpoolWriter.new(folder, 0), frames: record.frame.FrameWriter.new(spooled_tables())
+            run: record.journal.RunWriter.new(), stretch: 0, runs: 0, is_broken: false, behind: .None, is_refused: false, disk_branch: .None, last_written: .None, whole_bytes: 0, book: move book, lease: move lease
+        }
+        .Err(record.Invalid { why }) => {
+            let_go(move lease)
+            fail .Failed { why }
+        }
+    }
+}
+
+fn Campaign.close(move campaign: Campaign) needs { std.sys.Fs } {
+    let Campaign { spool, book, lease, .. } = move campaign
+    spool.close()
+    book.close()
+    let_go(move lease)
+}
+
+// Branches and gaps
+
+/// The place of a branch among the pending ones. One that isn't there yet is added.
+priv fn Campaign.place_of(mut campaign: Campaign, branch: u64) -> u64 {
+    let place = campaign.pending.find_index({ one => one.start.id == branch })
+    if place is .Some(at) { return at }
+    // Only branches that the tracker gave out are asked for.
+    if campaign.tracker.start_of(branch) is .Some(start) { campaign.pending.push(Pending { start, gaps: [], event_loss: .None }) }
+    campaign.pending.sort_by { a, b => a.start.id.cmp(b.start.id) }
+    let placed = campaign.pending.find_index({ one => one.start.id == branch })
+    assert placed.is_some()
+    placed ?? 0
+}
+
+priv fn Campaign.gap(mut campaign: Campaign, branch: u64, first: i32, last: i32, reason: str) {
+    let at = campaign.place_of(branch)
+    let count = campaign.pending[at].gaps.len()
+    if count > 0 && campaign.pending[at].gaps[count - 1].reason == reason && campaign.pending[at].gaps[count - 1].last_hour.to_i64() + 1 == first.to_i64() {
+        campaign.pending[at].gaps[count - 1].last_hour = last
+        return
+    }
+    campaign.pending[at].gaps.push(record.records.Gap { branch, first_hour: first, last_hour: last, reason: reason.clone() })
+}
+
+priv fn Campaign.has_gaps(campaign: Campaign) -> bool {
+    let count = campaign.pending.len()
+    count > 0 && !campaign.pending[count - 1].gaps.is_empty()
+}
+
+/// The branch of an hour. `loaded` is the hour that a load would have begun with, where that is known.
+fn Campaign.observe(mut campaign: Campaign, loaded: Option<i32>, hour: i32, load_signal: i64) -> u64 fails { record.Invalid } {
+    let gaps: Vec<record.records.Gap> = []
+    let count = campaign.pending.len()
+    if campaign.tracker.last_seen() is .Some((branch, _)) && count > 0 && campaign.pending[count - 1].start.id == branch { gaps = campaign.pending[count - 1].gaps.clone() }
+    let seen = campaign.tracker.observe(loaded, hour, .Some(load_signal), gaps)?
+    let resumed = std.mem.replace(mut campaign.resumed, .None)
+    let at = campaign.place_of(seen.branch)
+    if resumed is .Some((branch, after)) && seen.start.is_none() && branch == seen.branch && after < hour { campaign.pending[at].event_loss = .Some((after, hour)) }
+    seen.branch
+}
+
+/// Hours of this campaign and this world that ended and were never read. `loaded` is as in `observe`, for the first of them.
+fn Campaign.miss(mut campaign: Campaign, loaded: Option<i32>, first: i32, last: i32, load_signal: i64) fails { record.Invalid } {
+    let branch = campaign.observe(loaded, first, load_signal)?
+    campaign.gap(branch, first, if first == last { last } else { last - 1 }, OVERFLOW)
+    if first == last { return }
+    let _ = campaign.observe(.None, last, load_signal)?
+    campaign.gap(branch, last, last, OVERFLOW)
+}
+
+/// Whether this is the hour that the recording ends with. The core reads a game as soon as it comes into it, so a recorder that was started again while the game stood still sees the last recorded hour once more. A branch
+/// has each hour once, and a second look at one is no other branch: the recording goes on with the next hour, as in Rust. `take_up` keeps what was read for that one.
+fn Campaign.has_recorded(campaign: Campaign, head: Head) -> bool {
+    let .Some((_, last)) = campaign.resumed else { return false }
+    if last != head.hour || (campaign.world is .Some(world) && world != head.world) { return false }
+    !(campaign.tracker.last_load_signal() is .Some(signal) && signal != head.load_signal)
+}
+
+/// Whether an hour goes on from the last one that was seen, in the segment that is open.
+fn Campaign.is_followed_by(campaign: Campaign, head: Head) -> bool {
+    if !campaign.spool.is_open() || !(campaign.world == .Some(head.world)) { return false }
+    if campaign.tracker.last_load_signal() is .Some(signal) && signal != head.load_signal { return false }
+    if campaign.tracker.last_seen() is .Some((_, hour)) { hour.to_i64() + 1 == head.hour.to_i64() } else { true }
+}
+
+// The spool
+
+/// The next frame has to stand by itself.
+priv fn Campaign.forget_segment(mut campaign: Campaign) {
+    campaign.frames = record.frame.FrameWriter.new(spooled_tables())
+    campaign.disk_branch = .None
+}
+/// Ends the segment where it is, whether or not the disk goes along.
+priv fn Campaign.break_segment(mut campaign: Campaign) needs { std.sys.Fs, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let _ = try campaign.spool.finish(now)
+    campaign.forget_segment()
+}
+
+/// What is pending, as records. In a new segment behind the session, and with the beginning of the branch at hand.
+priv fn Campaign.context(campaign: Campaign, is_new: bool) -> Vec<record.spool.SpoolRecord> {
+    let records: Vec<record.spool.SpoolRecord> = []
+    let active = campaign.disk_branch
+    if is_new {
+        records.push(.SessionStart(campaign.session.clone()))
+        active = .None
+    }
+    for one in campaign.pending {
+        let id = one.start.id
+        if active != .Some(id) {
+            records.push(.BranchStart(one.start))
+            active = .Some(id)
+        }
+        for gap in one.gaps { records.push(.Gap(gap.clone())) }
+        if one.event_loss is .Some((after_hour, hour)) { records.push(.Control(.EventLoss { session: campaign.session.id, branch: id, after_hour, hour })) }
+    }
+    records
+}
+priv fn Campaign.summary(campaign: Campaign, unknown: u64) -> record.spool.SpoolRecord { .Control(.GapSummary { session: campaign.session.id, dropped_frames: unknown, reason: UNKNOWN_HOURS }) }
+
+priv fn sealed(records: [record.spool.SpoolRecord]) -> Vec<record.spool.Sealed> needs { codec.zstd.Library } fails { Trouble } {
+    let sealed: Vec<record.spool.Sealed> = Vec.with_capacity(records.len() + 1)
+    for told in records { sealed.push(record.spool.Sealed.record(told) catch { record.Invalid { why } => fail .Invalid(why) }) }
+    sealed
+}
+
+/// Writes records into the open segment, or into a new one that begins with them. `has_frame`: the last of them is a frame.
+fn Campaign.put(mut campaign: Campaign, sealed: [record.spool.Sealed], is_new: bool, has_frame: bool) needs { std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    if campaign.needs_check { fail .Disk }
+    let now = std.sys.Clock.now()
+    if !is_new {
+        for one in sealed { campaign.spool.append(one, now) catch { failed => fail trouble_of(failed) } }
+        return
+    }
+    campaign.spool.finish(now) catch { failed => fail trouble_of(failed) }
+    std.sys.Fs.make_dir_all(campaign.folder) catch { _ => fail .Disk }
+    campaign.spool.start(sealed, has_frame, now) catch { failed => fail trouble_of(failed) }
+}
+
+/// Puts records without a frame into the spool and the journal, and ends the segment behind them.
+priv fn Campaign.end_with(mut campaign: Campaign, records: [record.spool.SpoolRecord], is_new: bool) needs { std.sys.Fs, codec.zstd.Library, std.sys.Clock } fails { Trouble } {
+    if campaign.needs_check { fail .Disk }
+    campaign.book.note(records)
+    let ready = sealed(records)?
+    campaign.put(ready, is_new, false)?
+    let now = std.sys.Clock.now()
+    campaign.spool.finish(now) catch { failed => fail trouble_of(failed) }
+}
+
+/// Ends the segment: the campaign was left, or its next hour doesn't go on from the last one. What is pending is written, and stays pending when the disk refuses it.
+fn Campaign.set_aside(mut campaign: Campaign) needs { std.sys.Fs, codec.zstd.Library, std.sys.Clock } fails { Trouble } {
+    let is_new = !campaign.spool.is_open()
+    if is_new && !campaign.has_gaps() { return }
+    let records = campaign.context(is_new)
+    let done = try campaign.end_with(records, is_new)
+    campaign.break_segment()
+    if done is .Ok(_) { campaign.pending.clear() }
+    done?
+}
+
+/// Writes a packet of commands, in a segment of its own when none is open. After a failure it is nowhere.
+fn Campaign.write_packet(mut campaign: Campaign, told: record.spool.SpoolRecord) needs { std.sys.Fs, codec.zstd.Library, std.sys.Clock } fails { Trouble } {
+    let is_alone = !campaign.spool.is_open()
+    let records: Vec<record.spool.SpoolRecord> = if is_alone { [.SessionStart(campaign.session.clone()), told.clone()] } else { [told.clone()] }
+    let ready = sealed(records)?
+    let done = try campaign.put(ready, is_alone, false)
+    if is_alone || done is .Err(_) { campaign.break_segment() }
+    done?
+    campaign.book.note(records)
+}
+
+/// Brings the segment to the disk, every few seconds.
+fn Campaign.sync(mut campaign: Campaign) needs { std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    let now = std.sys.Clock.now()
+    if !campaign.spool.is_sync_due(now) { return }
+    let done = try campaign.spool.sync(now)
+    if done is .Err(failed) {
+        campaign.forget_segment()
+        fail trouble_of(failed)
+    }
+}
+
+priv const TRY: str = "disk.try"
+
+/// Whether the disk takes a whole hour again: as many bytes as the last one had, in a file that is gone at once. Nobody else looks for one of that name.
+fn Campaign.has_disk(campaign: Campaign) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.make_dir_all(campaign.folder) catch { std.sys.IoError { .. } => return false }
+    let path = sys.files.join(campaign.folder, TRY)
+    let file = std.sys.Fs.open(path, .ReadWriteCreateTrunc) catch { std.sys.IoError { .. } => return false }
+    let taken = try claim(file, campaign.whole_bytes)
+    std.sys.Fs.close_quiet(move file)
+    let _ = try std.sys.Fs.remove(path)
+    taken.is_ok()
+}
+/// A full disk refuses the length already, and a broken one what is written.
+priv fn claim(file: std.os.Fd, bytes: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.truncate(file, bytes)?
+    let _ = std.sys.Fs.write_at(file, 0, [0u8])?
+    std.sys.Fs.sync(file, .Ordered)?
+}
+
+// The hours
+
+/// What became of an hour.
+struct Written {
+    /// The spool and the journal both have it.
+    is_written: bool
+    /// The spool has it, and with it what was missing before.
+    is_spooled: bool
+    /// Why no hour behind it can stand on what was told before, if that is so.
+    failed: Option<str>
+    troubles: Vec<Trouble>
+    /// The tables that couldn't be taken over, and those that lack rows.
+    refused: Vec<(record.tables.Table, str)>
+    truncated: Vec<record.tables.Table>
+}
+
+/// An hour that was admitted.
+priv struct Prepared { made: record.frame.FrameMade, ready: record.journal.HourReady, refused: Vec<(record.tables.Table, str)> }
+
+/// `is_written` is false for an hour that only the run takes: its frame holds nothing.
+priv fn Campaign.prepare(mut campaign: Campaign, move given: record.frame.HourGiven, is_written: bool) -> Prepared needs { codec.zstd.Library } fails { record.Invalid } {
+    let refused = campaign.run.admit(mut given)?
+    let framed = if is_written { try campaign.run.frame(mut campaign.frames, move given) } else { try frame_of_nothing(campaign.run, move given) }
+    let made = match move framed {
+        .Ok(own) => own
+        .Err(record.frame.Refused { why }) => fail record.Invalid { why }
+    }
+    for one in made.not_taken { refused.push((one.0, one.1.clone())) }
+    let ready = campaign.run.prepare(made)?
+    Prepared { made, ready, refused }
+}
+
+priv fn frame_of_nothing(run: record.journal.RunWriter, move given: record.frame.HourGiven) -> record.frame.FrameMade needs { codec.zstd.Library } fails { record.frame.Refused } {
+    let frames = record.frame.FrameWriter.new(Vec.filled(record.tables.TABLE_COUNT, false))
+    run.frame(mut frames, move given)?
+}
+
+/// Whether the hour goes on in the run at hand.
+priv fn Campaign.goes_on(campaign: Campaign, head: Head, branch: u64) -> bool {
+    if campaign.is_broken || campaign.runs == 0 || campaign.stretch != head.stretch { return false }
+    if campaign.run.last() is .Some((own, hour)) { own == branch && hour.to_i64() + 1 == head.hour.to_i64() } else { false }
+}
+
+/// Begins a run, and answers why, in the numbers of the journal.
+priv fn Campaign.begin_run(mut campaign: Campaign, stretch: u64, branch: u64) -> u8 {
+    let is_other_branch = campaign.run.last() is .Some((own, _)) && own != branch
+    let why = if campaign.runs == 0 { record.columnar.section.RUN_START } else if campaign.is_broken { record.columnar.section.RUN_WRITE_FAILURE } else if is_other_branch { record.columnar.section.RUN_BRANCH } else { record.columnar.section.RUN_GAP }
+    campaign.run = record.journal.RunWriter.new()
+    campaign.runs += 1
+    campaign.stretch = stretch
+    campaign.is_broken = false
+    campaign.behind = .None
+    why
+}
+
+/// Takes the hour over as what the next one stands on, without writing it. Answers the tables that couldn't be taken over, or `.None` when the next hour has to be told whole.
+fn Campaign.take_up(mut campaign: Campaign, move hour: Hour) -> Option<Vec<(record.tables.Table, str)>> needs { codec.zstd.Library } {
+    let .Some((branch, _)) = campaign.resumed else { return .None }
+    let Hour { head, given, .. } = move hour
+    given.branch = branch
+    let why = campaign.begin_run(head.stretch, branch)
+    let prepared = try campaign.prepare(move given, false)
+    if move prepared is .Ok(own) {
+        if (try campaign.run.commit(own.ready)) is .Ok(_) {
+            campaign.behind = .Some(why)
+            campaign.whole_bytes = own.made.bytes.len() + own.ready.manifest.len() + own.ready.sections.len()
+            return .Some(own.refused)
+        }
+    }
+    campaign.is_broken = true
+    .None
+}
+
+/// The disk refused an observed hour, which the run holds. So it is missing, and the next one is tried by itself. `refused` tables couldn't be taken over: whoever tells them has to hear it now, or the first hour that the disk takes lacks them.
+priv fn Campaign.refuse(mut campaign: Campaign, branch: u64, hour: i32, refused: [(record.tables.Table, str)]) -> Written needs { std.sys.Fs, std.sys.Clock } {
+    campaign.skip(branch, hour, NOT_WRITTEN)
+    campaign.break_segment()
+    campaign.fall_behind()
+    campaign.book.report.failed_hours += 1
+    Written { is_written: false, is_spooled: false, failed: .None, troubles: [.Disk], refused: refused.to_vec(), truncated: [] }
+}
+priv fn Campaign.fall_behind(mut campaign: Campaign) {
+    campaign.behind = .Some(record.columnar.section.RUN_WRITE_FAILURE)
+    campaign.is_refused = true
+}
+
+/// Says that an observed hour is missing, and that nothing told before it stands any more.
+priv fn Campaign.lose(mut campaign: Campaign, branch: u64, hour: i32, reason: str, move troubles: Vec<Trouble>) -> Written needs { std.sys.Fs, std.sys.Clock } {
+    campaign.skip(branch, hour, reason)
+    campaign.break_segment()
+    campaign.is_broken = true
+    campaign.book.report.failed_hours += 1
+    Written { is_written: false, is_spooled: false, failed: .Some(reason.clone()), troubles, refused: [], truncated: [] }
+}
+/// The same for an hour of a stretch that is lost already.
+fn Campaign.skip(mut campaign: Campaign, branch: u64, hour: i32, reason: str) {
+    let _ = try campaign.tracker.lose_hour(branch, hour)
+    for one in mut campaign.pending { if campaign.tracker.start_of(one.start.id) is .Some(start) { one.start = start } }
+    campaign.gap(branch, hour, hour, reason)
+}
+
+/// Writes an observed hour. `unknown` hours are missing of which nobody knows where they belong; they are told with it.
+///
+/// The run takes every hour over, also one that the disk refuses. So the hours behind it still stand on something, each is tried by itself as in Rust, and the first one that the disk takes is told whole out of the run: nobody reads the
+/// game anew for that. While the disk refuses, one small file an hour asks it (`has_disk`).
+fn Campaign.write(mut campaign: Campaign, move hour: Hour, branch: u64, unknown: u64) -> Written needs { std.sys.Fs, codec.zstd.Library, std.sys.Clock } {
+    let Hour { head, given, .. } = move hour
+    let number = head.hour
+    given.branch = branch
+    let goes_on = campaign.goes_on(head, branch)
+    // Commands may have ended the journal's capture since the last hour.
+    if goes_on && campaign.behind.is_none() && campaign.book.journal.is_none() { campaign.fall_behind() }
+    let begins: Option<u8> = if goes_on { campaign.behind } else { .Some(campaign.begin_run(head.stretch, branch)) }
+    let is_whole_again = goes_on && begins.is_some()
+    let prepared = try campaign.prepare(move given, !is_whole_again)
+    let own = match move prepared {
+        .Ok(admitted) => admitted
+        .Err(record.Invalid { why }) => return campaign.lose(branch, number, NOT_PREPARED, [.Invalid(why)])
+    }
+    // Takes the place of the run at hand once the files have its first hour.
+    let next: Option<record.journal.RunWriter> = .None
+    if is_whole_again {
+        if (try campaign.run.commit(own.ready)) is .Err(record.Invalid { why }) { return campaign.lose(branch, number, NOT_PREPARED, [.Invalid(why)]) }
+        if campaign.is_refused && (campaign.needs_check || !campaign.has_disk()) { return campaign.refuse(branch, number, own.refused) }
+        let renewed = try campaign.run.renew(mut campaign.frames, own.made.given.metrics)
+        match move renewed {
+            .Ok(record.journal.Renewed { run, made, ready, not_taken }) => {
+                next = .Some(move run)
+                own.made = move made
+                own.ready = move ready
+                for one in not_taken { own.refused.push((one.0, one.1.clone())) }
+            }
+            .Err(record.Invalid { why }) => return campaign.lose(branch, number, NOT_PREPARED, [.Invalid(why)])
+        }
+    }
+    if begins.is_some() { campaign.whole_bytes = own.made.bytes.len() + own.ready.manifest.len() + own.ready.sections.len() }
+    let is_new = own.made.is_keyframe || !campaign.spool.is_open()
+    let records = campaign.context(is_new)
+    if unknown != 0 { records.push(campaign.summary(unknown)) }
+    records.push(.Control(.ClockWitness { session: campaign.session.id, qpc: head.qpc, hour: number, load_signal: .Some(head.load_signal) }))
+    if head.late is .Some(how) { records.push(.Control(.Late { session: campaign.session.id, branch, hour: number, how })) }
+    let spooled = try campaign.write_frame(records, mut own.made, is_new)
+    if spooled is .Err(trouble) {
+        let is_kept = trouble is .Disk && (next.is_some() || (try campaign.run.commit(own.ready)) is .Ok(_))
+        return if is_kept { campaign.refuse(branch, number, own.refused) } else { campaign.lose(branch, number, NOT_WRITTEN, [trouble.clone()]) }
+    }
+    // A frame that the next one can't stand on ends the segment and nothing else.
+    if (try campaign.frames.commit(own.made)) is .Err(_) { campaign.break_segment() } else { campaign.disk_branch = .Some(branch) }
+    campaign.last_written = .Some(number)
+    campaign.pending.clear()
+    let _ = try campaign.tracker.record_hour(branch, number)
+    campaign.book.note(records)
+    let journaled = campaign.book.write(own.ready, record.journal.Witness { qpc: head.qpc, load_signal: .Some(head.load_signal) }, begins)
+    if move next is .Some(run) { campaign.run = move run }
+    let committed = try campaign.run.commit(own.ready)
+    campaign.behind = .None
+    campaign.is_refused = false
+    if !journaled.goes_on { campaign.fall_behind() }
+    let failed: Option<str> = .None
+    if committed is .Err(_) {
+        campaign.is_broken = true
+        failed = .Some(NOT_PREPARED)
+    }
+    let truncated: Vec<record.tables.Table> = []
+    for id in 0..own.made.given.tables.len() { if own.made.given.tables[id] is .Truncated { .. } { truncated.push(std.arena.Ordinal.of(id)) } }
+    let troubles: Vec<Trouble> = if journaled.goes_on { [] } else { [.Disk] }
+    Written { is_written: journaled.is_written, is_spooled: true, failed, troubles, refused: own.refused.clone(), truncated }
+}
+
+priv fn Campaign.write_frame(mut campaign: Campaign, records: [record.spool.SpoolRecord], mut made: record.frame.FrameMade, is_new: bool) needs { std.sys.Fs, codec.zstd.Library, std.sys.Clock } fails { Trouble } {
+    let ready = sealed(records)?
+    ready.push(record.spool.Sealed.frame(mut made) catch { record.Invalid { why } => fail .Invalid(why) })
+    campaign.put(ready, is_new, true)?
+}
+
+/// The country that the player looks at, as the last hour has it.
+fn Campaign.viewed(campaign: Campaign) -> Option<record.tables.country.FlagOperands> needs { codec.zstd.Library } {
+    let .Some(.LocalPlayer(local)) = campaign.rows(.LocalPlayer) else { return .None }
+    let .Some(.CountryLinks(links)) = campaign.rows(.CountryLinks) else { return .None }
+    let .Some(.Countries(countries)) = campaign.rows(.Countries) else { return .None }
+    let .Some(.CountryAppearance(appearances)) = campaign.rows(.CountryAppearance) else { return .None }
+    let .Some(.Politics(politics)) = campaign.rows(.Politics) else { return .None }
+    let .Some(.PoliticalParties(parties)) = campaign.rows(.PoliticalParties) else { return .None }
+    (try record.tables.country.viewed_country(local, links, countries, appearances, politics, parties)).ok()
+}
+priv fn Campaign.rows(campaign: Campaign, table: record.tables.Table) -> Option<record.tables.TableRows> needs { codec.zstd.Library } { (try campaign.run.rows(table)).ok() ?? .None }
+
+/// The end of the session. `unknown` hours are missing of which nobody knows where they belong.
+fn Campaign.finish(mut campaign: Campaign, unknown: u64) needs { std.sys.Fs, codec.zstd.Library, std.sys.Clock } fails { Trouble } {
+    let is_new = !campaign.spool.is_open()
+    // Worlds that were loaded at the end and of which no hour was ever read: a segment that ends with the session has to end in a branch with an hour, so they get one of their own.
+    let unread: Vec<Pending> = []
+    if !is_new && campaign.disk_branch is .Some(written) {
+        for one in std.mem.take(mut campaign.pending) { if one.start.id == written { campaign.pending.push(one.clone()) } else if !one.gaps.is_empty() { unread.push(one.clone()) } }
+    }
+    let has_gaps = campaign.has_gaps()
+    // A branch of which nothing was written and nothing is missing needn't be told.
+    if is_new && !has_gaps { campaign.pending.clear() }
+    let records = campaign.context(is_new)
+    if unknown != 0 { records.push(campaign.summary(unknown)) }
+    // Only behind a frame may a segment say how far the session came.
+    if !is_new { records.push(.Control(.Detach { session: campaign.session.id, last_hour: campaign.last_written })) }
+    let done: Result<(), Trouble> = if is_new && !has_gaps && unknown == 0 { .Ok(()) } else { try campaign.end_with(records, is_new) }
+    campaign.break_segment()
+    if done is .Ok(_) && !unread.is_empty() {
+        campaign.pending = move unread
+        let behind = campaign.context(true)
+        done = try campaign.end_with(behind, true)
+        campaign.break_segment()
+    }
+    campaign.book.finish()
+    if done is .Ok(_) { campaign.pending.clear() }
+    done?
+}

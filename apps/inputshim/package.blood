@@ -1,0 +1,14 @@
+/// `inputshim.dll`, which stands between the game and what Windows tells it of keys and pointer. `inputshim-inject` loads it; no release holds it.
+Package {
+    name: "inputshim"
+    caps: []
+    ffi: Ffi {
+        symbols: ["shim_*", "inputshim_*"]
+        windows: Link {
+            c_sources: ["native/shim.c"]
+            c_flags: ["-std=c17", "-DWIN32_LEAN_AND_MEAN", "-Wall", "-Wextra", "-Werror"]
+            libs: ["user32"]
+        }
+    }
+    deps: [Dep { name: "sys", allow_ffi: true }]
+}

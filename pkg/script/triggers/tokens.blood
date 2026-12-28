@@ -1,0 +1,70 @@
+/// The words behind the game's tokens. A recording has hundreds of thousands of them, every world of the scripts wants them, and an hour brings a few: so they lie in one piece and not in a row for each.
+namespace script.triggers
+
+/// By token, rising.
+@derive(Eq, Default)
+pub struct Tokens {
+    priv numbers: Vec<u32>
+    /// Where the word of each ends in `heap`.
+    priv ends: Vec<u32>
+    priv heap: Vec<u8>
+}
+pub fn Tokens.of(rows: [record.tables.domains.politics.LexicalTokenRow]) -> Tokens {
+    let all = Tokens.default()
+    for row in rows { all.add(row.token, row.literal) }
+    all
+}
+@inline
+pub fn Tokens.len(own: Tokens) -> u64 { own.numbers.len() }
+pub fn Tokens.number(own: Tokens, at: u64) -> u32 { own.numbers[at] }
+/// How the token at this place is written.
+@inline
+pub fn Tokens.literal(own: Tokens, at: u64) -> [u8] from { own } {
+    let from_ = if at == 0 { 0u64 } else { own.ends[at - 1].to_u64() }
+    own.heap.view_of()[from_..own.ends[at].to_u64()]
+}
+/// The place of a token. They mostly run from 1 without a hole.
+pub fn Tokens.place(own: Tokens, token: u32) -> Option<u64> {
+    let guess = token.to_u64()
+    if guess > 0 && guess <= own.numbers.len() && own.numbers[guess - 1] == token { return .Some(guess - 1) }
+    let at = own.numbers.view_of().partition_point({ number => number < token })
+    if at < own.numbers.len() && own.numbers[at] == token { .Some(at) } else { .None }
+}
+/// Behind all others.
+pub fn Tokens.push(mut own: Tokens, move row: record.tables.domains.politics.LexicalTokenRow) { own.add(row.token, row.literal) }
+fn Tokens.add(mut own: Tokens, token: u32, word: [u8]) {
+    own.heap.push_bytes(word)
+    own.numbers.push(token)
+    own.ends.push(own.heap.len().to_u32())
+}
+fn Tokens.truncate(mut own: Tokens, count: u64) {
+    if count >= own.numbers.len() { return }
+    own.heap.truncate(if count == 0 { 0 } else { own.ends[count - 1].to_u64() })
+    own.numbers.truncate(count)
+    own.ends.truncate(count)
+}
+fn Tokens.stands_at(own: Tokens, at: u64, token: u64, word: [u8]) -> bool { own.numbers[at].to_u64() == token && own.literal(at) == word }
+/// As rows, for whoever puts them into a frame.
+pub fn Tokens.rows(own: Tokens) -> Vec<record.tables.domains.politics.LexicalTokenRow> { [record.tables.domains.politics.LexicalTokenRow { token: own.numbers[at], literal: own.literal(at).to_vec() } for at in 0..own.numbers.len()] }
+
+/// Takes the words of a cut in the place of those that are there, and answers how many of the first ones are the same. None: not every cell is a word, and nothing was done.
+fn Tokens.follow(mut own: Tokens, cut: Cut) -> Option<u64> {
+    if cut.columns.len() != 1 || cut.columns[0].kind != .Bytes { return .None }
+    let cells: view record.file.Plane = cut.columns[0]
+    for place in cut.rows { if cells.state(place.to_u64()) != .Value || cut.keys[place.to_u64()].high != 0 || cut.keys[place.to_u64()].low > std.u32.MAX.to_u64() { return .None } }
+    let (count, stay): (u64, u64) = (std.num.min(cut.rows.len(), own.len()), 0)
+    while stay < count && own.stands_at(stay, cut.keys[cut.rows[stay].to_u64()].low, cells.bytes(cut.rows[stay].to_u64())) { stay += 1 }
+    own.truncate(stay)
+    for at in stay..cut.rows.len() {
+        let place = cut.rows[at].to_u64()
+        own.add(cut.keys[place].low.to_u32(), cells.bytes(place))
+    }
+    .Some(stay)
+}
+/// Those of a cut, or why one of its rows can't be made.
+fn Tokens.of_cut(cut: Cut) -> Tokens fails { record.Invalid } {
+    let all = Tokens.default()
+    if all.follow(cut) is .Some(_) { return all }
+    let rows: Vec<record.tables.domains.politics.LexicalTokenRow> = typed(cut)?
+    Tokens.of(rows)
+}

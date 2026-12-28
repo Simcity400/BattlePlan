@@ -1,0 +1,21 @@
+apps/parity/** the comparisons with the Rust app
+libs/libwebp.toml the comparison in apps/parity/X8
+libs/zstd.toml the comparison in apps/parity/zstd-adopt
+parity/** the comparisons with the Rust app
+perf/alone.py goes with perf/gate.py
+perf/gate.py compares both apps
+perf/gate_prove.py goes with perf/gate.py
+tools/blood/agree.py judges the pictures of both apps
+tools/blood/agree_test.py goes with tools/blood/agree.py
+tools/blood/compare.py runs the comparisons with the Rust app
+tools/blood/compare_test.py goes with tools/blood/compare.py
+tools/blood/gone-later.txt this list
+tools/blood/parity_judges_test.py tests the comparisons in parity and apps/parity
+tools/blood/reference.py keeps the Rust app's answers
+tools/blood/reference_test.py goes with tools/blood/reference.py
+tools/blood/staged_test.py goes with parity/Z4
+tools/blood/switch.py the switch is made
+tools/blood/switch_test.py goes with tools/blood/switch.py
+tools/boat.py the speed gate asks for its computers with it
+tools/boat_room.py goes with tools/boat.py
+tools/game-parity.allow the made-up assets of C4 and T1

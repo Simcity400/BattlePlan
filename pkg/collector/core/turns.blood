@@ -1,0 +1,59 @@
+/// What the writer of the recording tells the core and asks of it besides its frames: that an hour is safe, a turn when no hour ends, and how far the captures are.
+namespace collector.core
+
+/// The hour of the frame at hand is in the recording, whole. From here on it counts as written, whatever becomes of the call that wrote it. Once in `collector.capture.write`, behind the
+/// last file that the hour needs; a second time it does nothing. **A frame that never says it is a lost hour:** the status counts it, and the recorder shows it to the user as a failure.
+/// `append_record` says it by itself.
+pub fn frame_is_written() needs { Core } { Core.frame_is_written() }
+
+/// Gives the spool's thread a turn as soon as it is free: `collector.capture.between` is called then, and not only when five seconds are over. For whoever has
+/// something for that thread which no hour brings, as `collector.spool.ask` has: in a paused game the recorder would wait five seconds for its answer.
+/// Asking again before the turn came changes nothing. From any thread of ours, never from a callback.
+pub fn wake_spool() needs { Core } { Core.wake_spool() }
+
+/// Something that no hour can do without is spoilt, for a trap ended it (`collector.slots.Root.is_lost`): the recording ends by name, in the words of whoever trapped, or in these.
+pub fn missing(what: str) needs { Core } { Core.misses(std.bytes.of_str(what)) }
+
+/// How far the captures are. Both numbers only ever go up, and `begun` is ahead by one at most, for there is one capture at a time.
+@repr(C)
+@derive(Copy, Eq)
+pub struct Captures {
+    pub begun: u64 = 0
+    /// A capture is over when its frame waits for the spool's thread, or when its hour is lost.
+    pub over: u64 = 0
+}
+
+/// For whoever has to wait for everything that was read before now, as before a campaign is closed. The hour that the reader is telling just now belongs to it, and
+/// so may an hour of the campaign that the game has left:
+///
+///     let before = collector.core.captures().begun              // when the recorder asks
+///     collector.core.captures().over >= before                  // from here on no older hour can come. Those that came are in the writer's own list
+pub fn captures() -> Captures needs { Core } {
+    let now = Captures {}
+    Core.captures(mut now)
+    now
+}
+
+/// How often the hooks of each family were called since they stand, every family once, in the order of hooks.def. For the notes in `reading` of status.json. Adds up over all threads of the game, so once a
+/// second at most.
+pub fn calls_by_family() -> Vec<(collector.timing.Family, u64)> needs { Core } {
+    let calls: Vec<(collector.timing.Family, u64)> = Vec.with_capacity(Core.families().to_u64())
+    for number in 0u32..Core.families() {
+        let family: collector.timing.Family = std.arena.Ordinal.of(number.to_u64())
+        calls.push((family, traffic_of(number).entered))
+    }
+    calls
+}
+
+/// Tells the recorder that the recordings of this campaign are being looked at, and answers whether to go on: false once the recorder has given up. The recorder
+/// takes a collector for stuck whose files stand still for three minutes, so ask before each campaign, and again whenever a file of it was in use.
+/// Only in `collector.capture.open`:
+///
+///     collector.spool.History.read(session, { campaign => collector.core.prepares(session, campaign) })?
+pub fn prepares(session: Session, campaign: str) -> bool needs { Win, Core, collector.slots.Native, std.sys.Fs } {
+    if is_cancelled(session.config) { return false }
+    let build = KNOWN.look { known => known.build.clone() } ?? unchecked_build(session)
+    // A line in `progress` is a sign of life as well, so a status that somebody holds is no reason to give up.
+    if !write_early(session, "preparing campaign history", .Some(campaign.clone()), move build) { step("the status can't be written: ${last_refusal()}", .None) }
+    true
+}

@@ -1,0 +1,98 @@
+/// A branch: hours of the campaign that follow each other. A load or a jump in time begins another one.
+namespace record.records
+
+/// The branch that a loaded game was saved on, if the recording knows it.
+@derive(Copy, Eq)
+pub enum Parentage { Unknown, Probable { branch: u64, hour: i32 } }
+
+@derive(Copy, Eq)
+pub enum BranchReason { SessionStart, LoadSignal, HourDiscontinuity }
+
+@derive(Copy, Eq)
+pub struct BranchStart {
+    pub id: u64
+    pub session: u64
+    pub loaded_hour: Option<i32>
+    pub first_hour: i32
+    pub parent: Parentage
+    pub reason: BranchReason
+}
+
+pub fn BranchStart.check(start: BranchStart) fails { record.Invalid } {
+    let .Probable { branch, hour } = start.parent else { return }
+    if branch == start.id { fail record.Invalid { why: "a branch cannot be its own parent" } }
+    if !(start.loaded_hour is .Some(loaded) && loaded == hour) { fail record.Invalid { why: "parent hour differs from loaded hour" } }
+}
+
+pub fn BranchStart.put(start: BranchStart, mut out: std.bytes.Bytes) fails { record.Invalid } {
+    start.check()?
+    out.push_u64_le(start.id)
+    out.push_u64_le(start.session)
+    put_hour(mut out, start.loaded_hour)
+    put_i32(mut out, start.first_hour)
+    match start.parent {
+        .Unknown => out.push_byte(0)
+        .Probable { branch, hour } => {
+            out.push_byte(1)
+            out.push_u64_le(branch)
+            put_i32(mut out, hour)
+        }
+    }
+    out.push_byte(match start.reason { .SessionStart => 0u8, .LoadSignal => 1, .HourDiscontinuity => 2 })
+}
+
+pub fn BranchStart.take(bytes: [u8], mut at: u64) -> BranchStart fails { record.Invalid } {
+    let id = take_u64(bytes, mut at)?
+    let session = take_u64(bytes, mut at)?
+    let loaded_hour: Option<i32> = .None
+    match record.codec.take_byte(bytes, mut at)? {
+        0 => ()
+        1 => loaded_hour = .Some(take_i32(bytes, mut at)?)
+        _ => fail record.Invalid { why: "invalid loaded-hour option tag" }
+    }
+    let first_hour = take_i32(bytes, mut at)?
+    let parent: Parentage = .Unknown
+    match record.codec.take_byte(bytes, mut at)? {
+        0 => ()
+        1 => {
+            let branch = take_u64(bytes, mut at)?
+            parent = .Probable { branch, hour: take_i32(bytes, mut at)? }
+        }
+        _ => fail record.Invalid { why: "invalid parentage tag" }
+    }
+    let reason: BranchReason = match record.codec.take_byte(bytes, mut at)? {
+        0 => .SessionStart
+        1 => .LoadSignal
+        2 => .HourDiscontinuity
+        _ => fail record.Invalid { why: "invalid branch reason tag" }
+    }
+    let start = BranchStart { id, session, loaded_hour, first_hour, parent, reason }
+    start.check()?
+    start
+}
+
+/// Hours of a branch that hold no frame, and why.
+@derive(Eq)
+pub struct Gap { pub branch: u64, pub first_hour: i32, pub last_hour: i32, pub reason: str }
+
+pub fn Gap.check(gap: Gap) fails { record.Invalid } {
+    if gap.first_hour > gap.last_hour { fail record.Invalid { why: "gap hour range is reversed" } }
+    if is_blank(gap.reason) { fail record.Invalid { why: "gap must have a reason" } }
+}
+
+pub fn Gap.put(gap: Gap, mut out: std.bytes.Bytes) fails { record.Invalid } {
+    gap.check()?
+    out.push_u64_le(gap.branch)
+    put_i32(mut out, gap.first_hour)
+    put_i32(mut out, gap.last_hour)
+    put_text(mut out, gap.reason)?
+}
+
+pub fn Gap.take(bytes: [u8], mut at: u64) -> Gap fails { record.Invalid } {
+    let branch = take_u64(bytes, mut at)?
+    let first_hour = take_i32(bytes, mut at)?
+    let last_hour = take_i32(bytes, mut at)?
+    let gap = Gap { branch, first_hour, last_hour, reason: take_text(bytes, mut at)? }
+    gap.check()?
+    gap
+}

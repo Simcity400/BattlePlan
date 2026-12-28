@@ -1,0 +1,169 @@
+/// A film of the campaign map, hour after hour: the picture of an hour that passed for whole, and the same once nothing is left to be done for it, have to be alike to the last texel. Without
+/// that something shows at some hours of a film and is gone at the next, as the raids that could be started did: their offers hold for one hour.
+///
+/// `.. HOUR film WIDTH HEIGHT CAMERA COUNTRY HOURS [MODE]`. From west to east the camera stands over the capital of the country, from north to south where the game opens its map, so the country itself
+/// need not be in the picture. The last hour is drawn once more as if nobody could read the campaign's scripts: a film has to go on then, and its picture shows whether there were offers to be seen at
+/// all. From where no icon of a raid is seen, a film asks for no scripts and both pictures would lack the same: there it is only tried that no hour waits for them. MODE, `raids`: that map mode, which
+/// shows the icons from far higher up.
+namespace parity_map_windows
+
+fn film(bench: Bench, on: record.file.Recording, mut card: wgpu.Card) needs { All } fails { Broken } {
+    if bench.args.len() < 13 { fail Broken { why: "usage: .. HOUR film WIDTH HEIGHT CAMERA COUNTRY HOURS [MODE]" } }
+    let asked = scripted(bench)?
+    let (parts, fault) = whole_map(bench, mut card)
+    let ring = wgpu.Ring.new()
+    let (passes, events, stop, hand) = (shade.Passes.open(), content.events.LazyEvents.new(), content.layers.Stop.new(), card.again())
+    let lent = Lent { passes, events, stop, hand, scripts: .Ok(map.cards.CardScripts { facts: asked.facts, content: asked.content }) }
+    let done: Result<(), Broken> = if fault is .Some(why) { .Err(Broken { why: why.clone() }) } else { try filmed(bench, on, lent, asked.facts, mut parts, mut card, mut ring) }
+    parts.release()
+    ring.close()
+    passes.close()
+    events.close()
+    hand.close()
+    if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+}
+
+/// So many hours of the campaign go by in a second of the film.
+priv const RATE: f64 = 6.0
+fn film_at(of: Scene, first: i32, hour: i32) -> map.input.MapNow {
+    let sample = game.time.Sample { branch: of.line.id, position: hour.to_f64(), playing: true, hours_per_second: RATE, generation: 0 }
+    map.input.MapNow { at: .Film(map.input.FilmStep { hours_per_second: RATE, starts: hour == first }), sample, seconds: (hour - first).to_f64() / RATE, ..of.now }
+}
+
+priv fn filmed(bench: Bench, on: record.file.Recording, lent: Lent, facts: script.triggers.Facts, mut parts: map.world.Parts, mut card: wgpu.Card, mut ring: wgpu.Ring) needs { All } fails { Broken } {
+    let hour = (number_of(bench.args[6]) ?? 0).to_i32()
+    let kind = bench.args[7]
+    let here: Vec<f32> = []
+    if kind == "options" {
+        for part in bench.args[10].split(",") {
+            here.push(content.parser.scan_f32(std.bytes.of_str(part)) ?? fail Broken { why: "bad camera coordinate" })
+        }
+        if here.len() != 3 { fail Broken { why: "supply the camera as X,Z,HEIGHT" } }
+    }
+    let height = if kind == "options" { here[2] } else { (number_of(bench.args[10]) ?? 0).to_f32() }
+    let line = line_with(on, hour)?
+    let moment = map.hour.Moment.of(line, hour) catch { _ => fail Broken { why: "hour $hour lies in a gap" } }
+    let (viewer, camera, keymap, kept) = (settings.map.ViewerOptions.new(), settings.map.Camera.new(), settings.keys.Keymap.usual(), record.hour.Kept.nothing())
+    viewer.country = .Some(bench.args[11].clone())
+    if kind == "film" && bench.args.len() > 13 { viewer.map_mode = .Some(bench.args[13].clone()) }
+    let shown_with = content.settings.map_display.ResolvedMapSettings { graphics: content.settings.map_display.MapGraphics.default(), audio: content.settings.map_display.MapAudio.default(), visual_mods: .None }
+    let place = settings.map.Place { height, ..map.input.opening_at(bench.basis, on, kept, .Some(moment), viewer, bench.screen, map.input.film_projection(.None)) }
+    if kind == "options" {
+        place.x = here[0]
+        place.z = here[1]
+    }
+    let options = map.input.options_of(viewer, shown_with, .Full, true, kind == "options")
+    let own_reads = map.view.OwnReads.of(options, map.view.Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_bases: [] }, 1)
+    let (held, start) = map.view.Held.at_first_with(on, options, map.layers.run.Heights { height, target: .None }, bench.basis.limits, own_reads, moment)
+    while held.next() is .Some(step) {
+        let news = held.read(on, step)
+        if held.take(news) is .None { fail Broken { why: "a step was read for another state" } }
+    }
+    // Icons of raids need what scripts tell of them. How straits stand changes nothing here.
+    let last = if kind == "preview" || kind == "switch" { hour } else { hour + (number_of(bench.args[12]) ?? 0).to_i32() }
+    for own in hour..=last {
+        let .Ok(place_) = (try map.hour.Moment.of(line, own)) else { continue }
+        let ask = map.view.PastAsk { world: .Some(parts.world(bench.basis)), facts: .Some(facts), countries: [], at: .Some(place_.at) }
+        if held.lacks_shown(on, ask) && held.take(held.read_past(on, ask, std.u64.MAX)) is .None { fail Broken { why: "what the hours before tell was read for another state" } }
+    }
+    let rules: Result<Vec<exe.auxiliary.Rule>, content.Refused> = .Err(content.Refused { why: "not read" })
+    let sample = game.time.Sample { branch: line.id, position: hour.to_f64(), playing: false, hours_per_second: 0.0, generation: 0 }
+    let of = Scene {
+        bench, on, line, kept, rules, lent, place, quality: map.ground.Quality { samples: options.graphics.samples, high_shaders: options.graphics.high_gfx_shaders, reflections: options.graphics.water_reflections }
+        now: map.input.MapNow { at: .Page, sample, seconds: 0.0, size: bench.screen, scale: 1.0f32 }, wants: map.input.MapWants { options: viewer, settings: shown_with, camera, keymap, interface_scale: 1.0f32, is_muted: true }
+    }
+    let (lowest, highest) = (bench.basis.camera.raid_icons[0], if options.mode.is(.Raids) { bench.basis.camera.raid_icons_raid_mode } else { bench.basis.camera.raid_icons[1] })
+    let eye = Eye.open(card, bench.screen) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+    let done = if kind == "options" { try compare_options(of, [start], held, mut parts, mut eye, mut card, mut ring) } else if kind == "preview" { try every_preview(of, [start], held, mut parts, mut eye, mut card, mut ring) } else if kind == "switch" { try every_switch(of, held, mut parts, mut eye, mut card, mut ring) } else {
+        try every_hour(of, hour, hour + (number_of(bench.args[12]) ?? 0).to_i32(), lowest <= height && height <= highest, [start], held, mut parts, mut eye, mut card, mut ring)
+    }
+    eye.close(mut ring)
+    if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+}
+
+priv fn every_hour(of: Scene, first: i32, end: i32, sees_raids: bool, move start: Vec<map.view.FirstHour>, held: map.view.Held, mut parts: map.world.Parts, mut eye: Eye, mut card: wgpu.Card, mut ring: wgpu.Ring) needs { All } fails { Broken } {
+    let live = opened(of, of.files(held), of.files(held).map(parts), film_at(of, first, first), move start, card)?
+    let wrong: Vec<str> = []
+    let done = try through_hours(of, first, end, sees_raids, of.files(held), mut live, mut parts, mut eye, mut card, mut ring, mut wrong)
+    live.close(mut ring)
+    if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+
+    if !sees_raids {
+        if !wrong.is_empty() { fail Broken { why: std.text.join(wrong, "; ") } }
+        std.sys.Stdio.eprintln("no icon of a raid is seen from here, and no hour waited for the scripts")
+        return
+    }
+    // Nobody can say what the scripts decide. What the hour lacks then is refused and not waited for.
+    let with_them = hour_alone(of, end - 1, held, mut parts, mut eye, mut card, mut ring)?
+    let without = hour_alone(Scene { lent: Lent { scripts: .Err("nobody can read them"), ..of.lent }, ..of }, end - 1, held, mut parts, mut eye, mut card, mut ring)?
+    let offers = differing(with_them.texels, without.texels)
+    std.sys.Stdio.eprintln("hour ${end - 1} by itself, without scripts: whole after ${without.scripts} jobs of the scripts, $offers texels other than with them")
+    if offers == 0 { wrong.push("no offer of a raid is in view, so nothing was tried") }
+    if !wrong.is_empty() { fail Broken { why: std.text.join(wrong, "; ") } }
+    std.sys.Stdio.eprintln("every hour's first whole picture is its last one")
+}
+/// A film that begins with this hour.
+priv fn hour_alone(of: Scene, hour: i32, held: map.view.Held, mut parts: map.world.Parts, mut eye: Eye, mut card: wgpu.Card, mut ring: wgpu.Ring) -> WholeHour needs { All } fails { Broken } {
+    let (now, jobs) = (film_at(of, hour, hour), map.input.MapBench.new())
+    let live = opened(of, of.files(held), of.files(held).map(parts), now, [], card)?
+    let seen = try whole_hour(of, of.files(held), now, mut live, mut parts, mut jobs, mut eye, mut card, mut ring)
+    live.close(mut ring)
+    match move seen { .Ok(own) => own, .Err(broken) => fail Broken { why: broken.why.clone() } }
+}
+priv fn through_hours(
+    of: Scene, first: i32, end: i32, sees_raids: bool, files: map.input.MapFiles, mut live: map.input.LiveMap, mut parts: map.world.Parts, mut eye: Eye, mut card: wgpu.Card, mut ring: wgpu.Ring, mut wrong: Vec<str>,
+) needs { All } fails { Broken } {
+    let jobs = map.input.MapBench.new()
+    for hour in first..end {
+        let now = film_at(of, first, hour)
+        let began = std.perf.now_ns()
+        let taken = whole_hour(of, files, now, mut live, mut parts, mut jobs, mut eye, mut card, mut ring)?
+        let took = millis_since(began)
+        let later: u64 = 0
+        while one_job(files, mut live, mut parts, mut jobs, mut card)? { later += 1 }
+        let _ = film_step(of, files, now, mut live, parts, mut eye, mut card, mut ring)?
+        let last = eye.look(mut live, files.map(parts), mut card, mut ring)?
+        let other = differing(taken.texels, last)
+        std.sys.Stdio.eprintln("hour $hour: whole after $took and ${taken.scripts} jobs of the scripts, $later more behind it, $other texels other than in the end")
+        if other > 0 { wrong.push("the picture of hour $hour passed for whole and lacked something") }
+        if !sees_raids && taken.scripts > 0 { wrong.push("hour $hour waited for scripts that nobody sees") }
+    }
+}
+
+/// The first picture of an hour that passed for whole, and how many jobs of the scripts came before it.
+struct WholeHour { texels: Vec<u8>, scripts: u64 }
+/// As a film goes through an hour: a picture, and when it lacks something the jobs. The one that was asked for last comes first, as in `turns`.
+fn whole_hour(of: Scene, files: map.input.MapFiles, now: map.input.MapNow, mut live: map.input.LiveMap, mut parts: map.world.Parts, mut jobs: map.input.MapBench, mut eye: Eye, mut card: wgpu.Card, mut ring: wgpu.Ring) -> WholeHour needs { All } fails { Broken } {
+    let waiting: Vec<map.input.MapJob> = []
+    let (idle, scripts): (u64, u64) = (0, 0)
+    while idle < IDLE {
+        if film_step(of, files, now, mut live, parts, mut eye, mut card, mut ring)? {
+            let texels = eye.look(mut live, files.map(parts), mut card, mut ring)?
+            // What was begun is finished in the app as well.
+            for job in move waiting { done_here(files, move job, mut live, mut parts, mut jobs, mut card)? }
+            return WholeHour { texels, scripts }
+        }
+        while move live.next_job(files.map(parts), files.source) is .Some(job) { waiting.push(move job) }
+        let next = try waiting.pop()
+        if move next is .Ok(job) {
+            if job.lane == .Scripts { scripts += 1 }
+            done_here(files, move job, mut live, mut parts, mut jobs, mut card)?
+            idle = 0
+        } else { idle += 1 }
+    }
+    fail Broken { why: "hour ${now.sample.position} never was whole: ${std.text.join(live.waits(files.map(parts)), "; ")}" }
+}
+/// The picture of the film's own moment, however often it is drawn. Whether it passes for whole.
+fn film_step(of: Scene, files: map.input.MapFiles, now: map.input.MapNow, mut live: map.input.LiveMap, parts: map.world.Parts, mut eye: Eye, mut card: wgpu.Card, mut ring: wgpu.Ring) -> bool needs { All } fails { Broken } {
+    let gone = live.go(files.map(parts), files.source, now, of.wants, mut card, mut ring) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+    if live.clock_refused() is .Some(why) { fail Broken { why: why.to_owned() } }
+    if gone != .Same { live.draw(files.map(parts), files.source, card, mut ring) catch { wgpu.CardFault { why, .. } => fail Broken { why } } }
+    eye.show(mut live, files.map(parts), mut card, mut ring)?
+    live.stands().is_whole
+}
+/// How many texels are not the same to the last bit.
+fn differing(one: [u8], other: [u8]) -> u64 {
+    let out: u64 = 0
+    for at in 0..std.num.min(one.len(), other.len()) / 4 { if one[at * 4..at * 4 + 4] != other[at * 4..at * 4 + 4] { out += 1 } }
+    out
+}

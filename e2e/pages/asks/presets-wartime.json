@@ -1,0 +1,246 @@
+{
+ "about": "Add the 12 wartime presets through the widget picker. Check their settings on disk and their figures against Rust before and after restarting.",
+ "from": [],
+ "recordings": {"campaign":"long8"},
+ "steps": [
+  {"pages":{"fixture":["factories/race"]}},
+  {
+   "play": [
+    {"app":{"Load":"$(campaign)"}},
+    "settle",
+    1,
+    {"seek":60820000},
+    1,
+    {"app":{"Go":"Analytics"}},
+    2,
+    {"app":{"Header":[0,{"Pick":{"tag":"GER","slot":1}}]}},
+    3,
+    1,
+    "settle",
+    2,
+    {"press":"Edit Layout"},
+    3,
+    {"press":"Add Widget"},
+    4,
+    {"press":"Find A Widget"},
+    1,
+    {"key":"ctrl+A"},
+    {"text":"Naval Losses"},
+    4,
+    {"press":"Naval Losses"},
+    4,
+    {"press":"Add Ships Sunk By Country"},
+    4,
+    {"press":"Add Ships Lost By Country"},
+    4,
+    {"press":"Add Sunk By Type"},
+    4,
+    {"press":"Add Lost By Type"},
+    4,
+    {"press":"Add Convoys Sunk"},
+    4,
+    {"press":"Add Convoys Lost"},
+    4,
+    {"press":"Find A Widget"},
+    1,
+    {"key":"ctrl+A"},
+    {"text":"Espionage Operations"},
+    4,
+    {"press":"Espionage Operations"},
+    4,
+    {"press":"Add Outgoing Operations"},
+    4,
+    {"press":"Add Incoming Operations"},
+    4,
+    {"press":"Find A Widget"},
+    1,
+    {"key":"ctrl+A"},
+    {"text":"Raid Tally"},
+    4,
+    {"press":"Raid Tally"},
+    4,
+    {"press":"Add Raid Results"},
+    4,
+    {"press":"Add Successful Raids"},
+    4,
+    {"press":"Find A Widget"},
+    1,
+    {"key":"ctrl+A"},
+    {"text":"Military Factory IC"},
+    4,
+    {"press":"Military Factory IC"},
+    4,
+    {"press":"Add Air Factory Spending Over Time"},
+    4,
+    {"press":"Find A Widget"},
+    1,
+    {"key":"ctrl+A"},
+    {"text":"Occupation Trend"},
+    4,
+    {"press":"Occupation Trend"},
+    4,
+    {"press":"Add Resistance & Compliance"},
+    4,
+    {"press":"Done Adding"},
+    24,
+    {"press":"Done"},
+    4,
+    1,
+    "settle",
+    1,
+    {"until-snapshot":{"at":"/dashboard/widgets/1/body","is":"picture","seconds":600}},
+    {"settled":"inserted"}
+   ],
+   "size": "1920x2060",
+   "so": [
+    "placements = lambda seen: seen.documents.layouts.pages[0].layouts[0].placements",
+    "figures = lambda item: [[part.role, part.name, part.value, part.hour] for part in item.semantics if part.hour is not None and part.role not in ('ColumnHeader', 'Button', 'Image', 'Region') and (part.name or part.value)]",
+    "saved = read_json(config + '/pages.json').document.pages[0].layouts[0].placements",
+    "saved == placements(inserted) and len(saved) == 13",
+    "it.app.header_countries == [{'role': 0, 'slot': 1, 'tag': 'GER', 'state': 'picked'}] and inserted.app.playback.hour == 60820000",
+    "observations = {}"
+   ]
+  },
+  {
+   "play": [
+    {"app":{"Load":"$(campaign)"}},
+    "settle",
+    1,
+    {"seek":60820000},
+    1,
+    {"app":{"Go":"Analytics"}},
+    2,
+    {"app":{"Header":[0,{"Pick":{"tag":"GER","slot":1}}]}},
+    3,
+    1,
+    "settle",
+    1,
+    {"until-snapshot":{"at":"/dashboard/widgets/1/body","is":"picture","seconds":600}},
+    {"settled":"restarted"}
+   ],
+   "size": "1920x2060",
+   "so": [
+    "placements(restarted) == saved",
+    "it.app.header_countries == [{'role': 0, 'slot': 1, 'tag': 'GER', 'state': 'picked'}] and restarted.app.playback.hour == 60820000"
+   ]
+  },
+  {
+   "for": "preset",
+   "in": [
+    {
+     "n": 2,
+     "id": "naval-losses:kind=ships,attribution=sunkBy,view=lines",
+     "view": "naval-losses/lines",
+     "title": "Ships Sunk By Country",
+     "category": "Navy",
+     "options": {"kind":{"Choice":"ships"},"attribution":{"Choice":"sunkBy"}}
+    },
+    {
+     "n": 3,
+     "id": "naval-losses:kind=ships,attribution=lost,view=lines",
+     "view": "naval-losses/lines",
+     "title": "Ships Lost By Country",
+     "category": "Navy",
+     "options": {"kind":{"Choice":"ships"},"attribution":{"Choice":"lost"}}
+    },
+    {
+     "n": 4,
+     "id": "naval-losses:attribution=sunkBy,view=mix",
+     "view": "naval-losses/mix",
+     "title": "Sunk By Type",
+     "category": "Navy",
+     "options": {"attribution":{"Choice":"sunkBy"}}
+    },
+    {
+     "n": 5,
+     "id": "naval-losses:attribution=lost,view=mix",
+     "view": "naval-losses/mix",
+     "title": "Lost By Type",
+     "category": "Navy",
+     "options": {"attribution":{"Choice":"lost"}}
+    },
+    {
+     "n": 6,
+     "id": "naval-losses:kind=convoys,attribution=sunkBy,view=race",
+     "view": "naval-losses/race",
+     "title": "Convoys Sunk",
+     "category": "Navy",
+     "options": {"kind":{"Choice":"convoys"},"attribution":{"Choice":"sunkBy"}}
+    },
+    {
+     "n": 7,
+     "id": "naval-losses:kind=convoys,attribution=lost,view=lines",
+     "view": "naval-losses/lines",
+     "title": "Convoys Lost",
+     "category": "Navy",
+     "options": {"kind":{"Choice":"convoys"},"attribution":{"Choice":"lost"}}
+    },
+    {
+     "n": 8,
+     "id": "espionage-log:role=owner",
+     "view": "espionage-log/default",
+     "title": "Outgoing Operations",
+     "category": "Intelligence",
+     "options": {"role":{"Choice":"owner"}}
+    },
+    {
+     "n": 9,
+     "id": "espionage-log:role=target",
+     "view": "espionage-log/default",
+     "title": "Incoming Operations",
+     "category": "Intelligence",
+     "options": {"role":{"Choice":"target"}}
+    },
+    {
+     "n": 10,
+     "id": "raid-tally:count=both,view=race",
+     "view": "raid-tally/race",
+     "title": "Raid Results",
+     "category": "Intelligence",
+     "options": {"count":{"Choice":"both"}}
+    },
+    {
+     "n": 11,
+     "id": "raid-tally:count=succeeded,view=race",
+     "view": "raid-tally/race",
+     "title": "Successful Raids",
+     "category": "Intelligence",
+     "options": {"count":{"Choice":"succeeded"}}
+    },
+    {
+     "n": 12,
+     "id": "military-factory-spending:scope=air,view=months",
+     "view": "military-factory-spending/months",
+     "title": "Air Factory Spending Over Time",
+     "category": "Economy",
+     "options": {"scope":{"Choice":"air"}}
+    },
+    {
+     "n": 13,
+     "id": "occupation-trend:measure=both,view=mix",
+     "view": "occupation-trend/mix",
+     "title": "Resistance & Compliance",
+     "category": "Occupation",
+     "options": {"measure":{"Choice":"both"}}
+    }
+   ],
+   "do": [
+    {
+     "check": [
+      "placement = saved[preset.n - 1]",
+      "placement.id == preset.n and placement.preset == preset.id",
+      "placement.view.kind + '/' + placement.view.view == preset.view",
+      "all(placement.options[key] == value for key, value in preset.options.items())",
+      "pair = [widget(seen, preset.n) for seen in (inserted, restarted)]",
+      "all(item.title == preset.title and item.body == 'picture' and not item.hidden and not item.excluded for item in pair)",
+      "before = figures(pair[0])",
+      "figures(pair[1]) == before",
+      "any(row[2] for row in before)",
+      "observations = {**observations, preset.title: before}"
+     ]
+    }
+   ]
+  },
+  {"kept":"presets-wartime","is":"$(observations)","digest":true}
+ ]
+}

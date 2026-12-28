@@ -1,0 +1,305 @@
+/// The four pages about the map in the settings: its quality, its layers, its sound and the mods whose artwork it shows.
+namespace app.pages
+
+const MATCH_GAME: str = "Match The Game Settings"
+const MODS_FOR_ART: str = "Mods Used For Map Art"
+priv const SHOW_NONE: str = "Show No Visual Mods"
+priv const SOME_ART_NOT_SHOWN: str = "Some Mod Art Not Shown"
+priv const MOD_ROW: str = "map.visual_mods"
+priv const FIND_MOD: str = "Find A Mod"
+/// The reason that `content.layers` gives for a mod of another map.
+priv const ANOTHER_MAP: str = "it is made for a different map than this campaign"
+
+priv fn on_words(counted: (u64, u64)) -> str { "${parts_count(counted.0, counted.1)} On" }
+fn volume_key(sound: settings.choices.Sound) -> draw.marks.Key { own_key_of("volume", sound.id()) }
+fn SettingsDialog.map_page(mut own: SettingsDialog, mut m: app.menus.Menu, given: Given, page: settings.app.MapPage, room: PageRoom) needs { draw.text.Measure, sys.maths.C64 } {
+    let chosen = MapChosen.of(given.app, given.game)
+    match page {
+        .Graphics => own.graphics(mut m, given, chosen)
+        .Layers => own.layers(mut m, chosen, room.is_compact)
+        .Sound => own.sounds(mut m, given, chosen)
+        .VisualMods => own.visual_mods(mut m, given, chosen)
+    }
+}
+
+// Graphics.
+
+priv fn samples_label(samples: u32) -> str { if samples <= 1 { "Off" } else { "$samples× MSAA" } }
+/// The numbers of samples that can be chosen: those that the card can do, or all while nobody knows.
+fn sample_choices(given: Given) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for count in settings.choices.SAMPLE_COUNTS {
+        let can = if given.samples is .Some(supported) { supported.contains(count.to_u32()) } else { true }
+        if can { out.push(count) }
+    }
+    out
+}
+priv fn SettingsDialog.unsaved_row(mut own: SettingsDialog, mut m: app.menus.Menu, status: ui.controls.Status) needs { draw.text.Measure } {
+    own.row(mut m, "map.game_failed", false, .Row, .None, { mut own, mut m => own.put_status(mut m, own_key("map not saved"), status, app_wish(.SettingsWrite(.Retry))) })
+}
+priv fn SettingsDialog.graphics(mut own: SettingsDialog, mut m: app.menus.Menu, given: Given, chosen: MapChosen) needs { draw.text.Measure } {
+    let map: view settings.choices.MapSettings = given.app.settings().value().map
+    section(mut m, "Game Settings", "") { mut m =>
+        let follows = !chosen.own.overrides()
+        own.line(mut m, "map.game", true, MATCH_GAME, .None) { mut own, mut m =>
+            let key = own_key("match game")
+            let _ = m.switch(key, draw.controls.Toggle.from_bool(follows), MATCH_GAME, draw.controls.Availability.held_if(follows, FOLLOWING_GAME))
+            if !follows { own.acts.on(key, .Ask(.Revert)) }
+        }
+        let unsaved = not_written(chosen.write)
+        if unsaved is .Some(status) { own.unsaved_row(mut m, status) }
+        if given.game.why is .Some(why) {
+            line_across(mut m)
+            // Without a user folder it can't be read, and that is chosen elsewhere.
+            let is_unset = if given.game.read is .Some(read) { read.user is .None } else { false }
+            own.put_status(mut m, own_key("game unread"), ui.controls.failure("Game Settings Unreadable", if is_unset { app.bars.OPEN_FOLDER_SETTINGS } else { "" }, why), app_wish(.Go(.Settings(.Folders))))
+        }
+    }
+    section(mut m, "Display", "") { mut m =>
+        let width = m.kit.c.settings_select_width
+        let first: Vec<u64> = [0]
+        own.line(mut m, "map.anti_aliasing", true, chosen.labelled(ANTI_ALIASING, .Samples), .None) { mut own, mut m =>
+            let counts = sample_choices(given)
+            let names: Vec<str> = ["Default (${samples_label(given.game.game.graphics.samples)})"]
+            for count in counts { names.push(samples_label(count.to_u32())) }
+            let at: Option<u64> = if chosen.own.samples is .Some(samples) { if at_of(counts, samples) is .Some(place) { .Some(place + 1) } else { .None } } else { .Some(0) }
+            own.select(mut m, "samples", app.menus.Select { label: ANTI_ALIASING, names, chosen: at, width, rules: first.clone() }, .Samples)
+        }
+        own.line(mut m, "map.texture", false, chosen.labelled(TEXTURE_QUALITY, .Texture), .None) { mut own, mut m =>
+            let names: Vec<str> = ["Default (${texture_label(texture_of(given.game.game.graphics.texture_quality))})"]
+            for texture in TEXTURES { names.push(texture.1.clone()) }
+            own.select(mut m, "texture", app.menus.Select { label: TEXTURE_QUALITY, names, chosen: .Some(texture_place(chosen.own.texture)), width, rules: first.clone() }, .Texture)
+        }
+        own.line(mut m, "map.vsync", false, "Vertical Sync", .None, { mut own, mut m => own.flag(mut m, given, "vsync", .Vsync, "Vertical Sync") })
+        own.line(mut m, "map.frame_limit", false, FRAME_LIMIT, .None) { mut own, mut m =>
+            let key = own_key("frame limit")
+            let saved: str = if map.frame_limit is .Some(limit) { "$limit" } else { "" }
+            m.boxed(ui.flex.Style { width: .Px(m.kit.c.settings_frame_limit_width), ..ui.flex.row(0.0) }, { mut m => { let _ = m.field(key, app.menus.Field { name: FRAME_LIMIT, saved: saved.clone(), placeholder: "No Limit", unit: .Some("FPS") }) } })
+            own.acts.on(key, .FrameLimit)
+        }
+        own.line(mut m, "map.diagnostics", false, "Technical Overlay", .None, { mut own, mut m => own.flag(mut m, given, "diagnostics", .Diagnostics, "Technical Overlay") })
+    }
+    section(mut m, "Scale", "") { mut m =>
+        let note: Option<str> = if map.map_scale is .None { .Some("Follows the game\u{2019}s own interface scale. Turn off $MATCH_GAME_SCALE to set it here.") } else { .None }
+        own.line(mut m, "map.map_scale", true, MAP_SCALE, note, { mut _own, mut m => map_control(mut m, settings_key(), .Scale, chosen, .None) })
+        own.line(mut m, "map.match_scale", false, MATCH_GAME_SCALE, .None, { mut _own, mut m => map_control(mut m, settings_key(), .MatchScale, chosen, .None) })
+    }
+    let switches = [quality.0 for quality in QUALITY_SWITCHES]
+    section(mut m, "Quality", on_words(chosen.counted(switches))) { mut m =>
+        let columns = std.num.max(m.kit.c.settings_quality_columns_count, 1).to_u64()
+        for line in 0..(QUALITY_SWITCHES.len() + columns - 1) / columns {
+            if line > 0 { line_across(mut m) }
+            m.boxed(ui.flex.Style { align: .Stretch, ..ui.flex.row(0.0) }) { mut m =>
+                for column in 0..columns {
+                    if column > 0 { line_down(mut m) }
+                    m.boxed(app.menus.grow(ui.flex.column(0.0))) { mut m =>
+                        let at = line * columns + column
+                        if at < QUALITY_SWITCHES.len() { own.switch_line(mut m, chosen, QUALITY_SWITCHES[at].0, QUALITY_SWITCHES[at].1, true) }
+                    }
+                }
+            }
+        }
+    }
+}
+/// A low row with a switch of the map.
+priv fn SettingsDialog.switch_line(mut own: SettingsDialog, mut m: app.menus.Menu, chosen: MapChosen, switch: settings.choices.Switch, label: str, is_first: bool) needs { draw.text.Measure } {
+    own.tight_line(mut m, label, is_first, chosen.labelled(label, .Switch(switch)), { mut _own, mut m => map_control(mut m, settings_key(), .Switch(switch), chosen, .None) })
+}
+
+// Layers.
+
+priv fn SettingsDialog.layers(mut own: SettingsDialog, mut m: app.menus.Menu, chosen: MapChosen, is_compact: bool) needs { draw.text.Measure, sys.maths.C64 } {
+    let gap = m.kit.space(.Lg)
+    m.boxed(if is_compact { ui.flex.column(0.0) } else { ui.flex.Style { align: .Start, ..ui.flex.row(gap) } }) { mut m =>
+        m.boxed(app.menus.grow(ui.flex.column(0.0)), { mut m => own.layer_group(mut m, chosen, LAYER_GROUPS[0]) })
+        m.boxed(app.menus.grow(ui.flex.column(0.0))) { mut m =>
+            for at in 1..LAYER_GROUPS.len() { own.layer_group(mut m, chosen, LAYER_GROUPS[at]) }
+            section(mut m, "Map View", "", { mut m => own.tight_line(mut m, "map.fog", true, app.bars.FOG_OF_WAR, { mut _own, mut m => map_control(mut m, settings_key(), .Fog, chosen, .None) }) })
+        }
+    }
+}
+priv fn SettingsDialog.layer_group(mut own: SettingsDialog, mut m: app.menus.Menu, chosen: MapChosen, group: LayerGroup) needs { draw.text.Measure, sys.maths.C64 } {
+    let switches = [layer.switch for layer in group.layers]
+    section(mut m, group.title, on_words(chosen.counted(switches))) { mut m =>
+        for at in 0..group.layers.len() {
+            let layer: view Layer = group.layers[at]
+            own.layer_row(mut m, chosen, layer.label, layer.label, at == 0, .Some(layer.switch), layer.parts, chosen.shown(layer.switch) != .Some(true))
+        }
+        if group.layers[0].switch is .Units { own.layer_row(mut m, chosen, "map.air_missions", AIR_MISSIONS_TITLE, false, .None, AIR_MISSIONS, false) }
+    }
+}
+/// A layer, and its parts below it while it is unfolded. `switch`: its own, if it has one; `is_off`: its parts can't be seen, so their switches are held.
+priv fn SettingsDialog.layer_row(mut own: SettingsDialog, mut m: app.menus.Menu, chosen: MapChosen, id: str, label: str, is_first: bool, switch: Option<settings.choices.Switch>, parts: Vec<(settings.choices.Switch, str)>, is_off: bool) needs { draw.text.Measure, sys.maths.C64 } {
+    if parts.is_empty() {
+        if switch is .Some(only) { own.switch_line(mut m, chosen, only, label, is_first) }
+        return
+    }
+    let key = switch ?? parts[0].0
+    let is_open = own.unfolded.contains(key)
+    let title = if switch is .Some(only) { chosen.labelled(label, .Switch(only)) } else { label.clone() }
+    let switches = [part.0 for part in parts]
+    let (on, all) = chosen.counted(switches)
+    let count = parts_count(on, all)
+    own.row(mut m, id, is_first, .Tight, .None) { mut own, mut m =>
+        m.row(m.kit.menu.gap) { mut m =>
+            let row = m.disclosure(own_key_of("layer", key.id()), title, is_open, .Tight, { mut m => m.text(count, .Label, m.kit.c.quiet_ink) }, .Some("$label · $count"))
+            own.acts.on(row, .Unfold(key))
+            if switch is .Some(only) { map_control(mut m, settings_key(), .Switch(only), chosen, .None) } else {
+                let size = draw.controls.switch_size(m.kit.c)
+                m.boxed(ui.flex.fixed(size.width, size.height), { mut m => {} })
+            }
+        }
+    }
+    let shown = m.toward(own_key_of("layer parts", key.id()), is_open, m.kit.tokens.motion.control)
+    if shown <= 0.0 { return }
+    let size = draw.controls.row_size(m.kit.c, m.kit.density)
+    let full = (size.tight + m.kit.tokens.stroke.hairline) * parts.len().to_f32()
+    let held: Option<str> = if is_off { .Some("Shows Only While $label Is On") } else { .None }
+    m.scroll(own_key_of("layer clip", key.id()), full * shown) { mut m =>
+        for part in parts {
+            let ground = app.menus.tint(m.kit.c.row_hover_band)
+            own.row(mut m, part.1, false, .Tight, ground) { mut _own, mut m =>
+                let padding = ui.flex.Edges { left: m.kit.c.settings_parts_inset - size.pad_x, right: 0.0f32, top: 0.0f32, bottom: 0.0f32 }
+                m.boxed(ui.flex.Style { padding, ..ui.flex.column(0.0) }, { mut m => m.labelled_part(chosen.labelled(part.1, .Switch(part.0)), { mut m => map_control(mut m, settings_key(), .Switch(part.0), chosen, held) }) })
+            }
+        }
+    }
+}
+
+// Sound.
+
+priv fn SettingsDialog.sounds(mut own: SettingsDialog, mut m: app.menus.Menu, given: Given, chosen: MapChosen) needs { draw.text.Measure } {
+    section(mut m, "Volume", "") { mut m =>
+        own.line(mut m, "map.muted", true, "Mute Map Audio", .None, { mut own, mut m => own.flag(mut m, given, "muted", .Muted, "Mute Map Audio") })
+        for one in SOUNDS {
+            let (sound, label) = (one.0, one.1.clone())
+            own.line(mut m, label, false, chosen.labelled(label, .Volume(sound)), .None) { mut own, mut m =>
+                let key = volume_key(sound)
+                if chosen.own.volumes.contains(sound) {
+                    reset_button(mut m, key, label)
+                    own.acts.on(reset_key(key), .Volume(sound))
+                }
+                let level = chosen.volume(sound).to_f64()
+                if own.volume is .Some(pulled) { if pulled.0 == sound { level = pulled.1 } }
+                let loudest = settings.choices.LOUDEST.to_f64()
+                own.acts.on(m.range(key, app.menus.Range { label: label.clone(), number: level, low: 0.0, high: loudest, step: 1.0 }, { x => percent_words(x / loudest * 100.0) }), .Volume(sound))
+            }
+        }
+    }
+}
+
+// Visual mods.
+
+/// The mods that are shown: those the user chose, or none.
+fn chosen_mods(chosen: MapChosen) -> Vec<settings.choices.VisualMod> { chosen.own.visual_mods.clone() ?? [] }
+fn toggled_mods(chosen: MapChosen, of: settings.choices.VisualMod, is_on: bool) -> Vec<settings.choices.VisualMod> {
+    let next = chosen_mods(chosen)
+    if is_on { next.retain({ held => held.id != of.id }) } else { next.push(of.clone()) }
+    next
+}
+fn stamp_mods(mut d: draw.marks.Digest, given: Given) {
+    match given.mods {
+        .Unread => d.u8(0)
+        .Reading => d.u8(1)
+        .Failed(why) => { d.u8(2); d.text(why) }
+        .Read(mods) => {
+            d.u8(3)
+            for at in 0..mods.len() { d.text(mods[at].id); d.text(mods[at].problem.clone() ?? "") }
+        }
+    }
+    for note in given.mod_notes { d.text(note) }
+}
+/// Where a mod comes from, to tell two of one name apart.
+priv fn mod_origin(id: str) -> str {
+    let cut: Option<u64> = .None
+    for at in 0..id.len() { if id.byte(at) == '/' { cut = .Some(at) } }
+    let .Some(at) = cut else { return without_ending(id) }
+    let item = "${id[at + 1..]}"
+    if "${id[..at]}" == "workshop" { "Workshop $item" } else { without_ending(item) }
+}
+priv fn without_ending(name: str) -> str {
+    let end = name.len()
+    while "${name[..end]}".ends_with(".mod") { end -= 4 }
+    "${name[..end]}"
+}
+/// A mod in the list. `problem`: it is gone, or can't be read; `not_shown`: why it was left out although it is chosen; `twin`: where it comes from, when another
+/// one has the same name.
+struct ModRow { id: str, name: str, is_gone: bool = false, unreadable: Option<str> = .None, is_chosen: bool, not_shown: Option<str> = .None, twin: Option<str> = .None }
+fn mod_rows(installed: [content.layers.visual.InstalledMod], chosen: [settings.choices.VisualMod], query: str, notes: [str]) -> Vec<ModRow> {
+    let wanted = game.text.lower(game.text.trim(query).to_owned())
+    let out: Vec<ModRow> = []
+    for own in installed {
+        if !game.text.lower(own.name).contains(wanted) { continue }
+        let is_chosen = chosen.any({ held => held.id == own.id })
+        let not_shown: Option<str> = .None
+        if is_chosen { for note in notes { if not_shown is .None { not_shown = content.layers.visual.not_shown_reason(note, own.id) } } }
+        let has_twin = installed.any({ other => other.id != own.id && other.name == own.name })
+        out.push(ModRow { id: own.id.clone(), name: own.name.clone(), unreadable: own.problem.clone(), is_chosen, not_shown, twin: if has_twin { .Some(mod_origin(own.id)) } else { .None } })
+    }
+    for held in chosen {
+        if installed.any({ own => own.id == held.id }) || !game.text.lower(held.name).contains(wanted) { continue }
+        out.push(ModRow { id: held.id.clone(), name: held.name.clone(), is_gone: true, is_chosen: true })
+    }
+    out
+}
+priv fn warning(title: str, reason: Option<str>, details: Option<str>) -> ui.controls.Status { ui.controls.Status { tone: .Warning, title: title.clone(), reason: reason.clone(), details: details.clone() } }
+priv fn SettingsDialog.mods_head(mut own: SettingsDialog, mut m: app.menus.Menu, query: str) needs { draw.text.Measure } {
+    m.boxed(ui.flex.Style { height: .Px(m.kit.c.settings_section_head_height), ..ui.flex.row(m.kit.c.button_gap) }) { mut m =>
+        m.boxed(app.menus.grow(ui.flex.row(0.0)), { mut m => { let _ = m.field(own_key("find mod"), app.menus.Field { name: FIND_MOD, saved: query.clone(), placeholder: FIND_MOD, icon: .Some(.Search) }) } })
+        own.button(mut m, "refresh mods", "Refresh", .Quiet, .Some(.Refresh), .Do(.RefreshMods))
+    }
+    m.space(m.kit.space(.Md))
+}
+priv fn SettingsDialog.visual_mods(mut own: SettingsDialog, mut m: app.menus.Menu, given: Given, chosen: MapChosen) needs { draw.text.Measure } {
+    let held = chosen_mods(chosen)
+    let query = own.find_mod.clone()
+    if given.mods is .Read(_) { own.mods_head(mut m, query) }
+    heading(mut m, MODS_FOR_ART, if held.is_empty() { "None Enabled" } else { "${held.len()} Enabled" }) { mut m =>
+        if !held.is_empty() { own.button(mut m, "no mods", SHOW_NONE, .Quiet, .None, .Ask(.ShowNoMods)) }
+    }
+    group(mut m) { mut m =>
+        match given.mods {
+            .Unread => own.row(mut m, MOD_ROW, true, .Row, .None) { mut own, mut m =>
+                let status = ui.controls.Status { tone: .Warning, title: "Folders Not Set", action: .Some(app.bars.OPEN_FOLDER_SETTINGS), reason: .Some("Choose your game and Paradox user folders to see installed visual mods.") }
+                own.put_status(mut m, own_key("mod folders"), status, app_wish(.Go(.Settings(.Folders))))
+            }
+            .Reading => own.line(mut m, MOD_ROW, true, "Reading…", .None, { mut _own, mut m => {} })
+            .Failed(why) => {
+                let detail = why.to_owned()
+                own.row(mut m, MOD_ROW, true, .Row, .None, { mut own, mut m => own.put_status(mut m, own_key("mods failed"), ui.controls.failure("Mods Unavailable", app.bars.TRY_AGAIN, detail), .RefreshMods) })
+            }
+            .Read(mods) => own.installed_mods(mut m, given, mods, held, query)
+        }
+    }
+    m.space(m.kit.c.settings_block_gap)
+}
+priv fn SettingsDialog.art_note(mut own: SettingsDialog, mut m: app.menus.Menu, at: u64, note: str, is_first: bool) needs { draw.text.Measure } {
+    own.tight_line(mut m, MOD_ROW, is_first, SOME_ART_NOT_SHOWN, { mut own, mut m => own.put_status(mut m, own_key_of("mod note", "$at"), warning(SOME_ART_NOT_SHOWN, .None, .Some(note.clone())), .RefreshMods) })
+}
+priv fn SettingsDialog.installed_mods(mut own: SettingsDialog, mut m: app.menus.Menu, given: Given, mods: Vec<content.layers.visual.InstalledMod>, held: Vec<settings.choices.VisualMod>, query: str) needs { draw.text.Measure } {
+    let is_first = true
+    for at in 0..given.mod_notes.len() {
+        let note = given.mod_notes[at].clone()
+        if held.any({ own => content.layers.visual.not_shown_reason(note, own.id) is .Some(_) }) { continue }
+        own.art_note(mut m, at, note, is_first)
+        is_first = false
+    }
+    let rows = mod_rows(mods, held, query, given.mod_notes)
+    if rows.is_empty() { return own.tight_line(mut m, MOD_ROW, is_first, if game.text.trim(query).is_empty() { "No Installed Mods" } else { "No Matching Mods" }, { mut _own, mut m => {} }) }
+    for row in rows {
+        own.row(mut m, MOD_ROW, is_first, .Tight, .None, { mut own, mut m => m.labelled(row.name, row.twin, { mut m => own.mod_controls(mut m, row) }) })
+        is_first = false
+    }
+}
+priv fn SettingsDialog.mod_controls(mut own: SettingsDialog, mut m: app.menus.Menu, row: ModRow) needs { draw.text.Measure } {
+    let gone = "No Longer Installed"
+    if row.is_gone { own.put_status(mut m, own_key_of("mod gone", row.id), warning(gone, .None, .None), .RefreshMods) }
+    if row.unreadable is .Some(why) { own.put_status(mut m, own_key_of("mod unreadable", row.id), warning("Mod Unreadable", .None, .Some(why.clone())), .RefreshMods) }
+    if row.not_shown is .Some(why) {
+        let status = if why == ANOTHER_MAP { warning("Different Map", .Some("Made for a different map than this campaign, so it isn\u{2019}t drawn."), .None) } else { warning("Not Shown", .None, .Some(why.clone())) }
+        own.put_status(mut m, own_key_of("mod not shown", row.id), status, .RefreshMods)
+    }
+    // What is chosen can always be taken away.
+    let availability: draw.controls.Availability = if row.is_chosen { .Open } else if row.unreadable is .Some(why) { .Held(why.clone()) } else { .Open }
+    own.acts.on(m.switch(own_key_of("mod", row.id), draw.controls.Toggle.from_bool(row.is_chosen), row.name, availability), .Mod(settings.choices.VisualMod { id: row.id.clone(), name: row.name.clone() }, row.is_chosen))
+}

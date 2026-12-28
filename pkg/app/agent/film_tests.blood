@@ -1,0 +1,80 @@
+/// What `render` and `export` make of their options.
+namespace app.agent
+
+priv const NOT_FOUND: Installed = Installed { game: "", user: "" }
+/// A command line as a film to `out`.
+priv fn read_from(words: [str], out: str) -> Film fails { agent.Failure } {
+    let asked = try agent.request.parse(words, "C:/work")
+    let .Ok(.Run(request)) = asked else { fail agent.Failure.internal("not read") }
+    read_film(request, "C:/work/a.battleplan", out, NOT_FOUND, [])?
+}
+priv fn picture(more: [str]) -> Film fails { agent.Failure } {
+    let words: Vec<str> = ["render", "a.battleplan", "--hour", "120", "--out", "a.png"]
+    for word in more { words.push(word.clone()) }
+    read_from(words, "C:/work/a.png")?
+}
+priv fn video(more: [str], out: str) -> Film fails { agent.Failure } {
+    let words: Vec<str> = ["export", "a.battleplan", "--from", "1936.1.1", "--to", "1936.2.1", "--out", out.clone()]
+    for word in more { words.push(word.clone()) }
+    read_from(words, "C:/work/$out")?
+}
+priv fn why_no_picture(more: [str]) -> str { match (try picture(more)) { .Ok(_) => "", .Err(refused) => "${refused.code}: ${refused.message}" } }
+priv fn why_no_video(more: [str], out: str) -> str { match (try video(more, out)) { .Ok(_) => "", .Err(refused) => "${refused.code}: ${refused.message}" } }
+
+test "a film for which nobody chose anything has the usual form" {
+    let own = video(["--target", "map"], "a.mp4")?
+    assert own.target == .Map && own.size == [1920, 1080] && own.is_size_free && own.is_fps_free && own.quality == .High && own.has_date_stamp && own.layout.name == "map-only"
+    assert own.media is .Video { from_, to, fps, speed, is_linear, cut_seconds, loops } && from_ == app.data.when("1936.1.1")? && to == app.data.when("1936.2.1")? && fps == 60 && speed is .None && !is_linear && cut_seconds == 1.0 && loops is .None
+    let round = video(["--target", "page:economy", "--seam", "pingpong", "--fps", "25"], "a.WebP")?
+    assert round.target == .Page(settings.pages.PageId { text: "economy" }) && round.size == settings.export.DEFAULT_LOOP_SIZE && !round.is_fps_free
+    assert round.media is .Video { fps: rate, loops: at_the_end, .. } && rate == 25 && at_the_end == .Some((settings.export.LoopFormat.Webp, settings.export.Seam.PingPong))
+}
+test "a picture may lie between two hours" {
+    assert picture(["--target", "map"])?.media == .Picture { hour: 120.0 }
+    let words: Vec<str> = ["render", "a.battleplan", "--target", "widget:my/page/3", "--hour", "120.5", "--out", "a.png"]
+    let own = read_from(words, "C:/work/a.png")?
+    assert own.media == .Picture { hour: 120.5 } && own.target == .Widget(settings.pages.PageId { text: "my/page" }, settings.pages.PlacementId { number: 3 })
+}
+test "every option of the map is read" {
+    let own = video(["--target", "map", "--size", "1280x720", "--date-stamp", "off", "--preset", "9:16", "--interface-scale", "125%", "--camera", "1,2,3", "--viewport", "800x600", "--crop", "0,0,0.5,0.5", "--quality", "max", "--follow", "unit:army:7", "--country", "ger", "--layout", "two-beside","--corner", "bottom-left", "--fps", "30", "--branch", "4", "--speed", "12.5", "--cut-seconds", "0", "--size-limit", "20", "--follow-zoom", "2", "--slot", "economy/1", "--slot", "army/2:0,0,0.5,0.25", "--join", "4:2", "--linear", "--overwrite"], "a.mp4")?
+    assert own.size == [1280, 720] && !own.has_date_stamp && own.preset == .Some(.Tall) && own.interface == .Percent(125) && own.camera == .Some(settings.map.Place { x: 1.0f32, z: 2.0f32, height: 3.0f32 }) && own.viewport == .Some([800, 600])
+    assert own.crop == settings.export.Crop { x: 0.0f32, y: 0.0f32, width: 0.5f32, height: 0.5f32 } && own.quality == .Max && own.follow == .Some(Follow { target: .Unit, unit: .Some(.Army(7)) }) && own.country == .Some("GER") && own.follow_zoom == 2.0f32
+    assert own.layout == Template { name: "two-beside", slots: 2, arrange: .Some(.Beside) } && own.corner == [0.0f32, 1.0f32] && own.branch == .Some(4) && own.size_limit == .Some(20.0) && own.overwrites && own.joins.get_view("4") is .Some(parent) && parent == "2"
+    assert own.slots.len() == 2 && own.slots[0].placed is .None && own.slots[1] == Slot { page: settings.pages.PageId { text: "army" }, widget: settings.pages.PlacementId { number: 2 }, placed: .Some(settings.export.Placed { x: 0.0f32, y: 0.0f32, w: 0.5f32, h: 0.25f32 }) }
+    let moved = video(["--target", "map", "--framing", "100:1,2,3", "--framing", "200:4,5,6"], "a.mp4")?
+    assert moved.framings.len() == 2 && moved.framings[1] == settings.export.KeyFraming { hour: 200, place: settings.map.Place { x: 4.0f32, z: 5.0f32, height: 6.0f32 } }
+    assert picture(["--target", "page:economy", "--framing", "full"])?.page == .Some(.Page)
+}
+test "an option that says nothing of the target is refused by name" {
+    assert why_no_picture(["--target", "page:"]) == "target.invalid: --target takes map, page:PAGE or widget:PAGE/N"
+    assert why_no_picture(["--target", "widget:3"]) == "target.invalid: a widget is named by its page as well as its number: widget:PAGE/N"
+    assert why_no_picture(["--target", "widget:a/b"]) == "target.invalid: b is not a widget number"
+    assert why_no_picture(["--target", "page:economy", "--crop", "0,0,1,1"]) == "options.invalid: --crop is for the map, and --target is page:economy."
+    assert why_no_picture(["--target", "map", "--framing", "fit"]) == "options.invalid: --framing is for pages and widgets, and --target is map."
+    assert why_no_video(["--target", "page:economy", "--framing", "1:2,3,4"], "a.mp4") == "options.invalid: --framing is for the map, and --target is page:economy."
+    assert why_no_picture(["--target", "widget:economy/1", "--slot", "economy/1"]) == "options.invalid: --slot is for the map and pages, and --target is widget:economy/1."
+    assert why_no_video(["--target", "map", "--audio"], "a.mp4").starts_with("options.invalid: Map audio is not in the app's export yet")
+}
+test "options that do not go together are refused in the Rust app's words" {
+    assert why_no_video(["--target", "map", "--follow", "front"], "a.mp4") == "options.invalid: battleplan export needs --country with --follow"
+    assert why_no_video(["--target", "map", "--follow", "front", "--framing", "1:2,3,4"], "a.mp4") == "options.invalid: --follow and --framing choose different cameras; give one"
+    assert why_no_video(["--target", "map", "--seam", "end"], "a.mp4") == "options.invalid: battleplan export needs --format with --seam"
+    assert why_no_video(["--target", "map", "--fps", "25"], "a.mp4") == "options.invalid: --fps takes a frame rate of 24, 30, 60 or 120"
+    assert why_no_video(["--target", "map", "--fps", "30"], "a.gif") == "options.invalid: --fps takes a loop frame rate of 10, 15, 20 or 25"
+    assert why_no_picture(["--target", "map", "--slot", "a/1"]) == "options.invalid: --layout map-only takes 0 --slot PAGE/N, not 1"
+    assert why_no_picture(["--target", "page:a", "--slot", "a/1", "--slot", "a/1"]) == "options.invalid: --slot a/1 is given twice" && why_no_picture(["--target", "page:a", "--slot", "b/1"]) == "options.invalid: --slot b is not on the page exported, a"
+    assert why_no_video(["--target", "map", "--framing", "1:2,3,0"], "a.mp4") == "options.invalid: --framing takes HOUR:X,Z,HEIGHT with a height above zero"
+}
+test "the export reply explains a missing output size" {
+    provide { std.sys.MemFs } {
+        let done = Filmed { path: "gone.gif", size: [480, 480], frames: 12, fps: .Some(15), backend: .None, left_out: [], warnings: [] }
+        let reply = film_reply(video(["--target", "page:a"], "a.GIF")?, done, "page:a")
+        assert reply.warnings.len() == 1 && reply.warnings[0].code == "export.warning" && reply.warnings[0].message.contains("gone.gif")
+    }
+}
+test "what came of a film is told in its own words" {
+    let done = Filmed { path: "C:/work/a.gif", size: [480, 480], frames: 12, fps: .Some(15), backend: .None, left_out: ["a/2"], warnings: [] }
+    let text = sys.json.text(film_json(video(["--target", "page:a"], "a.GIF")?, done, "page:a", 9))
+    assert text.contains("\"bytes\":9,\"format\":\"gif\",\"fps\":15,\"frames\":12,\"from\":{") && text.contains("\"leftOut\":[\"a/2\"]") && !text.contains("backend")
+    assert sys.json.text(film_json(picture(["--target", "map"])?, done, "map", 9)).contains("\"at\":{") && sys.json.text(film_progress(settings.export.Progress { frame: 1, frames: 2, hour: 3, phase: .Rendering })) == "{\"done\":1,\"hour\":3,\"of\":2,\"what\":\"frames\"}"
+}

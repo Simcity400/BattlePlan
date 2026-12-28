@@ -1,0 +1,287 @@
+namespace engine.army
+
+const STATE_AT: u64 = 0x1000
+const BATTLE: u64 = 0x3000
+const SEA_BATTLE: u64 = 0x3100
+const BORDER_WAR: u64 = 0x3200
+fn province_at(id: u64) -> u64 { 0x3300 + id * 0x100 }
+fn side_at(side: u64) -> u64 { 0x4000 + side * 0x600 }
+fn unit_at(unit: u64) -> u64 { 0x6000 + unit * 0x200 }
+fn handle_of(unit: u64) -> u64 { ((unit + 1) << 32) | 51 }
+
+fn Scene.pointers(mut scene: Scene, at: u64, data: u64, pointers: [u64]) {
+    scene.list(at, data, pointers.len().to_u32())
+    for i in 0..pointers.len() { scene.u64(data + i * 8, pointers[i]) }
+}
+/// A side whose first unit fights and whose last one waits in reserve.
+fn Scene.side(mut scene: Scene, side: u64, table: exe.Rva, combat: u64, units: [u64]) {
+    let at = side_at(side)
+    let lists = 0x5800 + side * 0x60
+    scene.table(at, table)
+    scene.u64(at + 0x18, combat)
+    scene.u8(at + 0xd8, flag(side % 2 == 0))
+    scene.pointers(at + 0x20, lists, units)
+    scene.pointers(at + 0xe8, lists + 0x40, units[..1])
+    scene.pointers(at + 0x100, lists + 0x50, units[units.len() - 1..])
+}
+/// A battle of three divisions against two, one at sea, and a border war of one division on each side.
+fn battle_scene() -> Scene {
+    let scene = Scene.new(STATE_AT, 0x6800)
+    scene.pointers(STATE_AT + 0x268, 0x2000, [BATTLE, SEA_BATTLE, BORDER_WAR])
+    scene.pointers(STATE_AT + 0x2b0, 0x2100, [0, province_at(1), province_at(2)])
+    for id in 1..=2u64 {
+        scene.table(province_at(id), engine.world.Province.VTABLE_RVA)
+        scene.u32(province_at(id) + 0xa4, id.to_u32())
+    }
+    scene.table(SEA_BATTLE, engine.ship.NavalCombat.VTABLE_RVA)
+    for (at, table, body, handle, side, province) in [
+        (BATTLE, LandCombat.VTABLE_RVA, LandCombat.BODY_VTABLE_RVA, (7u64 << 32) | 62, 0u64, 2u64)
+        (BORDER_WAR, engine.parts.LandBorderWarCombat.VTABLE_RVA, engine.parts.LandBorderWarCombat.BODY_VTABLE_RVA, 9, 2, 1)
+    ] {
+        scene.table(at, table)
+        scene.table(at + 0x10, body)
+        scene.u64(at + 0x18, handle)
+        scene.u64(at + 0x28, side_at(side))
+        scene.u64(at + 0x30, side_at(side + 1))
+        scene.u64(at + 0x38, province_at(province))
+        scene.i32(at + 0x40, -3)
+        scene.i32(at + 0x44, 40)
+        scene.i64(at + 0xb8, -500)
+    }
+    scene.side(0, LandCombatant.VTABLE_RVA, BATTLE, [unit_at(0), unit_at(1), unit_at(2)])
+    scene.side(1, LandCombatant.VTABLE_RVA, BATTLE, [unit_at(3), unit_at(4)])
+    scene.side(2, engine.parts.LandBorderWarCombatant.VTABLE_RVA, BORDER_WAR, [unit_at(5)])
+    scene.side(3, engine.parts.LandBorderWarCombatant.VTABLE_RVA, BORDER_WAR, [unit_at(6)])
+    for side in 2..4u64 {
+        scene.u32(side_at(side) + 0x10c, 0)
+        scene.i64(side_at(side) + 0x4f8, side.to_i64())
+        scene.i64(side_at(side) + 0x560, -side.to_i64())
+        scene.i64(side_at(side) + 0x568, 100)
+    }
+    for unit in 0..7u64 {
+        scene.table(unit_at(unit), Army.VTABLE_RVA)
+        scene.table(unit_at(unit) + 0x10, Army.SECONDARY_VTABLE_RVA)
+        scene.u64(unit_at(unit) + 0x18, handle_of(unit))
+        scene.u64(unit_at(unit) + 0x1f0, province_at(1 + unit % 2))
+    }
+    scene
+}
+
+@derive(Copy, Eq)
+struct Fighter { side: u8, ordinal: u32, unit: u64, handle: u64, province: u32, role: u8 }
+struct Battles { rows: Vec<LandCombatRow>, participants: Vec<u64>, pointers: Vec<u64>, sources: Vec<LandCombatSource>, fighters: Vec<Fighter> }
+fn battles_of(move image: engine.memory.Image) -> Battles fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(move image), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        let rows: Vec<LandCombatRow> = []
+        let participants: Vec<u64> = []
+        let pointers: Vec<u64> = []
+        let sources: Vec<LandCombatSource> = []
+        let fighters: Vec<Fighter> = []
+        LandCombat.walk_members(STATE_AT, mut rows, mut participants, mut pointers) { source, members =>
+            assert members.attackers == source.attackers.count.to_u64()
+            sources.push(source)
+        }?
+        for source in sources { LandCombat.visit_units(source, .None) { side, ordinal, unit, handle, province, role => fighters.push(Fighter { side, ordinal, unit, handle, province, role }) }? }
+        Battles { rows: move rows, participants: move participants, pointers: move pointers, sources: move sources, fighters: move fighters }
+    }
+}
+
+test "battles on land are listed with their divisions, and the one at sea is not" {
+    let found = battles_of(battle_scene().image())?
+    assert found.rows == [
+        LandCombatRow { id: (7u64 << 32) | 62, province: 2, duration: 40, day: -3, attacker_start: 0, attacker_len: 3, defender_start: 3, defender_len: 2 }
+        LandCombatRow { id: 9, province: 1, duration: 40, day: -3, attacker_start: 5, attacker_len: 1, defender_start: 6, defender_len: 1 }
+    ]
+    for unit in 0..7 { assert found.participants[unit] == handle_of(unit) && found.pointers[unit] == unit_at(unit) }
+    assert found.sources[0].sides == [side_at(0), side_at(1)]
+    let roles: [(u8, u32, u32, u8); 5] = [(0, 0, 1, 1), (0, 1, 2, 0), (0, 2, 1, 2), (1, 0, 2, 1), (1, 1, 1, 2)]
+    for i in 0..5 {
+        let (side, ordinal, province, role) = roles[i]
+        assert found.fighters[i] == Fighter { side, ordinal, unit: unit_at(i), handle: handle_of(i), province, role }
+    }
+}
+
+test "a battle that contradicts itself is refused by name" {
+    let border = side_at(2)
+    for (at, value, reason) in [
+        (BATTLE + 0x10, 0u64, "land combat object vtable mismatch")
+        (BATTLE + 0x18, 63, "land combat handle invalid")
+        (BATTLE + 0x30, side_at(0), "land combat sides are the same object")
+        (BATTLE + 0x38, province_at(1) + 8, "land combat object vtable mismatch")
+        (0x2100 + 16, province_at(1), "land combat province differs from registered slot")
+        (side_at(1) + 0x18, 5, "land combat side parent mismatch")
+        (side_at(0) + 0xd8, 0, "land combat side discriminator mismatch")
+        (side_at(0) + 0x20, 0, "land combat participant vector unreadable or invalid")
+        (border, 0, "land combat object vtable mismatch")
+        (SEA_BATTLE, 4, "unclassified combat registry object")
+        (unit_at(1) + 0x18, 0, "land combat participant has null handle")
+        (unit_at(1) + 0x10, 0, "land combat participant vtable mismatch")
+        (unit_at(1) + 0x08, 13, "land combat participant vtable mismatch")
+        (unit_at(1) + 0x08, 5, "land combat participant has an unknown unit class")
+        (side_at(1) + 0xe8, side_at(1), "land role subset outside full participants")
+        (0x5850, unit_at(0), "land role subsets overlap")
+        (STATE_AT + 0x268, 0, "combat registry unreadable or invalid")
+        (0x2000, 0, "combat roster pointer unreadable or null")
+    ] {
+        let scene = battle_scene()
+        scene.u64(at, value)
+        assert why(try battles_of(scene.image())) == reason
+    }
+    assert why(try battles_of(battle_scene().torn([unit_at(2) + 0x1f]))) == "land combat participant identity unreadable"
+}
+
+test "units of other kinds count only where they may" {
+    let scene = battle_scene()
+    scene.table(unit_at(4), engine.parts.RailwayGun.VTABLE_RVA)
+    scene.table(unit_at(4) + 0x10, engine.parts.RailwayGun.SECONDARY_VTABLE_RVA)
+    scene.u32(unit_at(4) + 0x08, 13)
+    assert why(try battles_of(scene.image())) == "land combat participant is not a division"
+    provide { engine.memory.Memory.Recorded(scene.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        let rows: Vec<LandCombatRow> = []
+        let participants: Vec<u64> = [1]
+        let classes: Vec<u32> = []
+        let ids: Vec<u64> = []
+        LandCombat.walk_units(STATE_AT, mut rows, mut participants, mut classes) { source => ids.push(source.id) }?
+        assert classes == [0, 0, 0, 0, 13, 0, 0] && ids.len() == 2
+        assert rows[0].attacker_start == 1 && rows[1].defender_start == 7 && participants.len() == 8
+        assert LandCombat.core_demand(STATE_AT)? == CoreDemand { rows: 3, participants: 7 }
+        let sides: Vec<[u64; 2]> = []
+        LandCombat.visit_sides(STATE_AT) { pair => sides.push(pair) }?
+        assert sides == [[side_at(0), side_at(1)], [side_at(2), side_at(3)]]
+    }
+}
+
+test "participants at hand are not read again" {
+    let scene = battle_scene()
+    let found = battles_of(scene.image())?
+    for unit in 0..5u64 { scene.u64(unit_at(unit) + 0x18, 0) }
+    provide { engine.memory.Memory.Recorded(scene.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        let members = LandCombatMembers { pointers: found.pointers[..5], handles: found.participants[..5], attackers: 3 }
+        let handles: Vec<u64> = []
+        LandCombat.visit_units(found.sources[0], .Some(members)) { _, _, _, handle, _, _ => handles.push(handle) }?
+        assert handles == found.participants.view_of()[..5]
+        let reader = found.sources[0].reader()
+        let hint: u64 = 0
+        assert reader.known_unit(.Some(members), 0, unit_at(2), mut hint)? == handle_of(2) && hint == 3
+        assert reader.known_unit(.Some(members), 0, unit_at(1), mut hint)? == handle_of(1) && hint == 2
+        assert why(try reader.known_unit(.Some(members), 1, unit_at(0), mut hint)) == "land combat participant has null handle"
+    }
+}
+
+test "only a border war has modifiers of its own" {
+    let scene = battle_scene()
+    let found = battles_of(scene.image())?
+    provide { engine.memory.Memory.Recorded(scene.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        assert LandCombat.read_modifiers_context(found.sources[0])? == ModifierContext { border_values: [.None, .None] }
+        assert LandCombat.read_modifiers_context(found.sources[1])? == ModifierContext { border_values: [.Some([2, -2, 100]), .Some([3, -3, 100])] }
+        assert why(try LandCombat.read_modifiers_context(LandCombatSource { id: 5, ..found.sources[0] })) == "land modifiers source changed"
+        assert why(try LandCombat.read_modifiers_context(LandCombatSource { pointer: SEA_BATTLE, ..found.sources[0] })) == "land modifiers source is naval"
+    }
+}
+
+test "a moving division meets the attackers on land and at sea" {
+    let scene = battle_scene()
+    scene.u64(SEA_BATTLE + 0x28, side_at(1))
+    let sea = scene.clone()
+    sea.table(side_at(1), engine.ship.NavalCombatant.VTABLE_RVA)
+    sea.u64(side_at(1) + 0x18, SEA_BATTLE)
+    provide { engine.memory.Memory.Recorded(sea.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        let attackers: Vec<u64> = [1]
+        let land = LandCombat.movement_combat_side(BATTLE, mut attackers)?
+        assert land.land && land.complete.is_ok() && attackers == [1, unit_at(0), unit_at(1), unit_at(2)]
+        assert LandCombat.movement_combat_word(BATTLE, true)? == .Some(-500)
+        let at_sea = LandCombat.movement_combat_side(SEA_BATTLE, mut attackers)?
+        assert !at_sea.land && attackers.len() == 6
+        assert LandCombat.movement_combat_word(SEA_BATTLE, false)? == .None
+        assert why(try LandCombat.movement_combat_side(unit_at(0), mut attackers)) == "movement combat identity mismatch"
+        assert attackers.len() == 6
+    }
+    provide { engine.memory.Memory.Recorded(scene.torn([0x5800 + 9])), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        let attackers: Vec<u64> = []
+        assert why(LandCombat.movement_combat_side(BATTLE, mut attackers)?.complete) == "movement combat field unreadable"
+        assert attackers == [unit_at(0)]
+        assert why(try LandCombat.movement_combat_side(SEA_BATTLE, mut attackers)) == "movement combat side identity mismatch"
+    }
+}
+
+/// Both sides of the battle with two countries in each first set, and one in the attackers' second.
+fn country_set_scene() -> Scene {
+    let scene = battle_scene()
+    for (at, first, count) in [(side_at(0) + 0x38, 0x2200u64, 2u64), (side_at(0) + 0x50, 0x2280, 1), (side_at(1) + 0x38, 0x2300, 2)] {
+        scene.u64(at, first)
+        scene.u64(at + 8, first + (count - 1) * 0x20)
+        scene.i32(at + 16, count.to_i32())
+        for i in 0..count {
+            let node = first + i * 0x20
+            scene.u32(node, (first - 0x2200).to_u32() + i.to_u32() + 1)
+            if i > 0 { scene.u64(node + 8, node - 0x20) }
+            if i + 1 < count { scene.u64(node + 16, node + 0x20) }
+        }
+    }
+    scene.u32(side_at(0) + 8, 0xc000)
+    scene.u8(BATTLE + 0x98, 3)
+    scene
+}
+
+test "the countries of a battle keep their four sets apart" {
+    let scene = country_set_scene()
+    let found = battles_of(scene.image())?
+    provide { engine.memory.Memory.Recorded(scene.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        let tags: Vec<u32> = [77]
+        assert LandCombatCountrySets.read(found.sources[0], 5, mut tags)? == CountrySetsRow { combat: (7u64 << 32) | 62, indicator: 3, flags: [0xc000, 0], start: 1, lens: [2, 1, 2, 0] }
+        assert tags == [77, 1, 2, 129, 257, 258]
+        assert why(try LandCombatCountrySets.read(found.sources[0], 1, mut tags)) == "land country-set count exceeds the country table"
+    }
+    for (at, value, reason) in [
+        (side_at(1) + 0x50, 5u64, "land country-set header links inconsistent")
+        (side_at(1) + 0x40, 0, "land country-set header links inconsistent")
+        (0x2300 + 16, 0, "land country-set node links inconsistent")
+        (0x2320 + 8, 0, "land country-set node links inconsistent")
+        (0x2320 + 16, 0x2300, "land country-set node links inconsistent")
+        (0x2300 + 16, 0x9_0000, "land combat field unreadable or address overflow")
+    ] {
+        let broken = country_set_scene()
+        broken.u64(at, value)
+        provide { engine.memory.Memory.Recorded(broken.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+            let tags: Vec<u32> = [77]
+            assert why(try LandCombatCountrySets.read(found.sources[0], 5, mut tags)) == reason && tags == [77]
+        }
+    }
+}
+
+/// So many countries from slot 1 on, each its own.
+fn Scene.countries(mut scene: Scene, state: u64, at: u64, count: u64) {
+    scene.list(state + 0x310, at, count.to_u32() + 1)
+    scene.list(state + 0x340, at + 0x100, count.to_u32() + 1)
+    for slot in 1..=count {
+        let country = country_at(at, slot)
+        scene.u64(at + slot * 8, country)
+        scene.u32(at + 0x100 + slot * 4, slot.to_u32())
+        scene.table(country, engine.country.Country.VTABLE_RVA)
+        scene.u32(country + 8, slot.to_u32())
+    }
+}
+fn country_at(at: u64, slot: u64) -> u64 { at + 0x200 + (slot - 1) * 0x10 }
+
+test "a country is found in a side to its last node" {
+    let scene = Scene.new(0x1000, 0x2000)
+    scene.countries(0x1000, 0x1800, 5)
+    let nodes: u64 = 0x2000
+    scene.u64(0x1f00 + 0x38, nodes)
+    for i in 0..5u64 {
+        scene.u32(nodes + i * 0x20, i.to_u32() + 1)
+        if i < 4 { scene.u64(nodes + i * 0x20 + 0x10, nodes + (i + 1) * 0x20) }
+    }
+    assert has_country_in(scene, 5)? && has_country_in(scene, 1)?
+    scene.u32(nodes + 4 * 0x20, 0)
+    assert !has_country_in(scene, 5)?
+    // Slot 4 is another name of country 5.
+    let alias = scene.clone()
+    alias.u32(0x1900 + 4 * 4, 5)
+    assert has_country_in(alias, 5)?
+    scene.u64(nodes + 4 * 0x20 + 0x10, nodes)
+    assert why(try has_country_in(scene, 5)) == "combat country set exceeds the country table"
+}
+fn has_country_in(scene: Scene, raw: u32) -> bool fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(scene.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } { has_country(0x1000, object<LandCombatant>(0x1f00), raw)? }
+}

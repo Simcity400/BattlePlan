@@ -1,0 +1,98 @@
+namespace record.derive.movement
+
+/// Everything below the province 100 is flat land, the rest is sea.
+@derive(Copy)
+priv struct Flat { nothing: u8 = 0 }
+impl SubUnits for Flat {
+    fn special_forces(units: Flat, name: [u8]) -> Result<bool, record.Invalid> { .Ok(false) }
+    fn types(units: Flat, name: [u8]) -> Result<u64, record.Invalid> { .Ok(0) }
+}
+impl Geography for Flat {
+    fn terrain_index(map: Flat, province: u32) -> Option<i32> { .Some(1) }
+    fn terrain_flags(map: Flat, province: u32) -> Option<u8> { .Some(if province < 100 { game.values.native.province.LAND_FLAG } else { 0 }) }
+    fn terrain_movement(map: Flat, index: i32) -> Option<i64> { .Some(0) }
+    fn crossing_kind(map: Flat, from_: u32, to: u32) -> Option<u8> { .Some(0) }
+    fn area(map: Flat, province: u32) -> Option<u32> { .Some(7) }
+}
+priv fn division() -> record.tables.domains.land.DivisionRow fails { record.Invalid } {
+    let row: record.tables.domains.land.DivisionRow = record.rows.blank_row(uint.U128.from_u64(77))?
+    row.roster_owner = 1
+    row.logical_owner = 1
+    row.province = 5
+    row.template = 30
+    row
+}
+priv fn world() -> record.derive.Frame fails { record.Invalid } {
+    let frame = record.derive.Frame.without_rows(100, READS)
+    frame.put(record.derive.Held.of_rows([division()?], .Complete, .None)?)
+    frame.put(record.derive.Held.of_rows([record.tables.domains.world.CountryLinkRow { id: 1, canonical_slot: 1 }], .Complete, .None)?)
+    let country: record.tables.domains.world.CountryRow = record.rows.blank_row(uint.U128.from_u64(1))?
+    country.canonical_slot = 1
+    frame.put(record.derive.Held.of_rows([country], .Complete, .None)?)
+    let inputs: record.tables.domains.presentation.CountryCounterInputRow = record.rows.blank_row(uint.U128.from_u64(1))?
+    inputs.movement_modifiers = .Value(.Some(record.rows.Value.zero()))
+    inputs.combat_width_factor = .Value(.Some(-10_000))
+    frame.put(record.derive.Held.of_rows([inputs], .Complete, .None)?)
+    let status: record.tables.domains.land.DivisionStatusRow = record.rows.blank_row(uint.U128.from_u64(77))?
+    status.commander_modifiers = .Value(.Some([.None; 5]))
+    status.commander_width_factor = .Value(.Some(-5_000))
+    frame.put(record.derive.Held.of_rows([status], .Complete, .None)?)
+    let template: record.tables.domains.presentation.DivisionTemplateIconRow = record.rows.blank_row(uint.U128.from_u64(30))?
+    template.base_width = .Value(.Some(2_000_000))
+    frame.put(record.derive.Held.of_rows([template], .Complete, .None)?)
+    let factor: record.tables.domains.politics.ModifierDefinitionRow = record.rows.blank_row(uint.U128.from_u64(game.values.modifier_keys.COMBAT_WIDTH_FACTOR.to_u64()))?
+    frame.put(record.derive.Held.of_rows([factor], .Complete, .None)?)
+    let province: record.tables.domains.world.ProvinceRow = record.rows.blank_row(uint.U128.from_u64(5))?
+    province.state = 10
+    frame.put(record.derive.Held.of_rows([province], .Complete, .None)?)
+    let state: record.tables.domains.world.StateRow = record.rows.blank_row(uint.U128.from_u64(10))?
+    state.movement_infrastructure = 12_000
+    frame.put(record.derive.Held.of_rows([state], .Complete, .None)?)
+    frame
+}
+priv fn why_of<T>(answer: Result<T, record.Invalid>) -> str { if answer is .Err(refused) { refused.why.clone() } else { "answered" } }
+
+test "a division is as wide as its template, its country and its leader make it" {
+    let (frame, names) = (world()?, record.derive.modifiers.ModifierNames { held: .None })
+    let hour = HourTerms.read(frame, names)?
+    let own = division()?
+    assert hour.panel_width(own)? == 1_700_000 && hour.infrastructure(5)? == 12_000
+    own.template = 0
+    assert hour.panel_width(own)? == 0
+    own.template = 31
+    assert why_of(try hour.panel_width(own)) == "DivisionTemplateIcons has no row for template 0x1f" && why_of(try hour.infrastructure(6)) == "Provinces has no row for province 6"
+}
+
+test "a frame whose divisions lack their template gives no width at all" {
+    let (frame, names) = (world()?, record.derive.modifiers.ModifierNames { held: .None })
+    let held = record.derive.Held.of_rows([division()?], .Complete, .None)?
+    held.mask = record.derive.mask_of(record.derive.Reads { table: .Divisions, columns: "roster_owner logical_owner expeditionary_owner province orders_group organisation" })
+    frame.put(move held)
+    assert why_of(try HourTerms.read(frame, names)) == "hour 100 Divisions is unavailable: its column template was not selected"
+}
+
+test "at sea a division has the speed of its ships, on every edge" {
+    let (frame, names) = (world()?, record.derive.modifiers.ModifierNames { held: .None })
+    frame.put(record.derive.Held.of_rows_in(.DivisionTransportSpeeds, [record.tables.domains.world.OwnerTransportSpeedRow { owner: 1, area: 7, speed: .Some(400_000) }], .Complete, .None)?)
+    let hour = HourTerms.read(frame, names)?
+    let rules = MovementRules { transport_scale: 80_000, outer_scale: 90_000, invasion_speed: 250_000 }
+    let movement: record.tables.domains.land.DivisionMovementRow = record.rows.blank_row(uint.U128.from_u64(77))?
+    movement.naval_transfer = 1
+    movement.transport_speed = .Value(.Some(400_000))
+    assert hour.panel_speed(division()?, movement, Flat {}, rules, .Ok(0))? == 355_555
+    let terms = hour.terms(division()?, movement, [], Flat {}, rules)?
+    let edge = terms.edge(hour, Flat {}, rules, 5, 6)?
+    assert edge == .Scaled { speed: 400_000, scale: 80_000 } && edge_speed(edge, terms.speed, rules)? == 320_000 && edge_speed(.Fixed(9), terms.speed, rules)? == 9
+}
+
+test "a way that is not whole has no end" {
+    let (rules, terms) = (MovementRules {}, SpeedTerms { modifier: 0, organisation: .None, fuel: .None, base_speed: .None })
+    let movement: record.tables.domains.land.DivisionMovementRow = record.rows.blank_row(uint.U128.from_u64(77))?
+    assert estimate(movement, 5, { _ => .None }, { _, _ => .None }, { _, _ => .Ok(.Fixed(1)) }, terms, rules)? == (0, 0)
+    assert division_progress(movement, .None, { _ => .None }, { _, _ => .None }, rules) == .Some(0)
+    movement.path_total = 2
+    movement.path = [6]
+    let cut = try estimate(movement, 5, { _ => .None }, { _, _ => .None }, { _, _ => .Ok(.Fixed(1)) }, terms, rules)
+    let nowhere = try estimate(movement, 0, { _ => .None }, { _, _ => .None }, { _, _ => .Ok(.Fixed(1)) }, terms, rules)
+    assert why_of(cut) == "the division's recorded route is truncated" && why_of(nowhere) == "the division's location is not recorded"
+}

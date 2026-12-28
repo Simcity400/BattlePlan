@@ -1,0 +1,68 @@
+namespace views.all
+
+test "every view of the app is declared rightly and has a name of its own" {
+    let table = Views.of(every_view())
+    assert table.faults() == []
+    // Rust: `catalogue::views()`, 213 of 118 kinds.
+    let kinds: u64 = 0
+    for at in 0..table.len() { if at == 0 || table.kind(at) != table.kind(at - 1) { kinds += 1 } }
+    assert table.len() == 213 && kinds == 118
+}
+/// Rust: `catalogue::views()`: every kind with the names of its views, both in their order.
+priv const NAMED: [(str, str); 118] = [
+    ("aces", "default"), ("active-research", "default"), ("agency-comparison", "default"), ("agency-upgrades", "default"), ("air-equipment-losses", "mosaic parts ring")
+    ("air-force-size", "lines mix race"), ("air-kills-losses", "breakdown butterfly lines"), ("air-missions", "default"), ("air-statistics", "default")
+    ("air-superiority", "region timeline timeline-sides"), ("army-casualties", "default"), ("army-losses-by-month", "default equipment"), ("army-size", "breakdown lines mix race table")
+    ("autonomy", "lines meters"), ("balance-of-power", "default"), ("bombing-damage", "default"), ("bombing-damage-breakdown", "mosaic parts ring"), ("campaign-clock", "default")
+    ("casualties", "butterfly race"), ("casualties-between", "matrix opponents"), ("casualties-breakdown", "mosaic parts ring"), ("civil-wars", "default"), ("clock-changes", "default")
+    ("command-power", "default"), ("command-power-spending", "default"), ("construction-log", "default"), ("construction-spending", "mosaic parts ring"), ("convoy-health", "default")
+    ("decisions", "default"), ("decryption", "ciphers matrix"), ("design-comparison", "default"), ("diplomatic-pacts", "default"), ("diplomatic-relations", "default")
+    ("division-equipment", "equipment template"), ("division-log", "default"), ("division-service-record", "default"), ("division-template", "default")
+    ("dockyard-spending", "months mosaic parts ring"), ("dockyards-and-repairs", "default"), ("doctrine-mastery", "default"), ("eapm", "graph players table"), ("equipment-designs", "default")
+    ("equipment-losses", "mosaic parts ring"), ("equipment-produced", "country lines mix race ring table"), ("equipment-stockpile", "bars time"), ("espionage-log", "default")
+    ("event-choices", "default"), ("event-feed", "cards default"), ("experience", "default"), ("faction-goals", "default"), ("faction-pooled-strength", "doctrine manpower research resources")
+    ("faction-strength", "lines race"), ("faction-upgrades", "default"), ("factions", "default"), ("factories", "country lines mix race sources"), ("fuel", "day default")
+    ("fuel-branches", "bars time"), ("game-score", "lines race table"), ("general-career", "dossier timeline"), ("generals", "default"), ("governments-in-exile", "default")
+    ("idea-timeline", "default"), ("industrial-organisations", "default"), ("intel-network-coverage", "default"), ("international-market", "contracts inventory requests")
+    ("land-battles", "default"), ("lend-lease-agreements", "default"), ("lend-lease-balance", "default"), ("market-ledger", "default"), ("military-factory-spending", "months mosaic parts ring")
+    ("minefields", "default"), ("most-decorated-divisions", "default"), ("national-focus", "default"), ("national-spirits", "default"), ("naval-battles", "default")
+    ("naval-equipment-losses", "mosaic parts ring"), ("naval-losses", "lines mix race"), ("naval-supremacy", "shares timeline"), ("navy-size", "lines mix race"), ("next-elections", "default")
+    ("nuclear-arsenal", "lines mix race"), ("occupation-reserve-manpower", "breakdown main"), ("occupation-trend", "lines mix race"), ("occupied-states", "default"), ("operatives-roster", "default")
+    ("peace-deals", "default"), ("political-power", "country default"), ("political-power-spending", "default"), ("political-power-spending-breakdown", "mosaic parts ring")
+    ("production-licences", "default"), ("production-lines", "default"), ("raid-log", "default"), ("raid-tally", "lines race"), ("refits", "default"), ("research", "default summary technologies")
+    ("resource-balance", "bars time"), ("ruling-party", "default"), ("scoreboard", "default"), ("ship-designs", "default"), ("ships-produced", "country lines mix race table"), ("ships-sunk", "default")
+    ("special-projects", "history live"), ("spirit-history", "default"), ("stability", "default factors"), ("subjects", "default"), ("supply-health", "default"), ("template-comparison", "default")
+    ("territory", "lines mosaic race ring share"), ("territory-transfers", "default"), ("trade-flows", "flow matrix table"), ("training-queue", "default"), ("volunteers", "default")
+    ("war-contribution", "measure sides"), ("war-goals", "default"), ("wars", "countries gantt"), ("weather-by-region", "default modifiers temperature"), ("who-spies-on-whom", "matrix pairs")
+    ("world-tension", "events lines race tension")
+]
+test "the views are those of the Rust app, by name and in their order" {
+    let wanted: Vec<str> = []
+    for own in NAMED { for name in own.1.split(" ") { wanted.push("${own.0}/$name") } }
+    assert wanted.len() == 213
+    let table = Views.of(every_view())
+    let found: Vec<str> = ["${table.kind(at)}/${table.name(at)}" for at in 0..table.len()]
+    // Named one by one, so that a family sees at once which of its views are not there or are called otherwise.
+    let gone: Vec<str> = [id.clone() for id in wanted if !found.contains(id)]
+    let strange: Vec<str> = [id.clone() for id in found if !wanted.contains(id)]
+    assert gone == []
+    assert strange == []
+    assert found == wanted
+}
+test "the families say what is greyed" {
+    // Rust: `produced_view::greyed` (F5) and `casualty_breakdown::greyed` (F9), each with its line in `greyed`.
+    assert greyed("equipment-produced", "count", .Some("units"), { _ => .None }) == .Some("One Equipment Type At A Time")
+    assert greyed("casualties-breakdown", "splitBy", .Some("war"), { name => if name == "measure" { .Some("dealt") } else { .None } }) == .Some("Recorded By Enemy Only")
+    assert greyed("casualties-breakdown", "splitBy", .Some("war"), { _ => .None }).is_none() && greyed("aces", "top", .None, { _ => .None }).is_none()
+}
+test "a view is found by its kind and name" {
+    let table = Views.of(every_view())
+    let .Some(at) = table.find("army-size", "race") else { assert false; return }
+    assert table.kind(at) == "army-size" && table.name(at) == "race" && table.is_ranked(at) && !table.spans_time(at)
+    assert table.view(at) == View.Shared(.ArmyRace)
+    let .Some(lines) = table.find("army-size", "lines") else { assert false; return }
+    assert table.family(lines) is .Chart && table.spans_time(lines) && !table.is_ranked(lines)
+    assert table.find("army-size", "none").is_none() && table.find("map", "default").is_none() && table.find("", "").is_none()
+    let (first, end) = table.of_kind("factories")
+    assert end - first == 5 && table.name(first) == "country" && table.name(end - 1) == "sources"
+}

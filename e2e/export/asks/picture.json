@@ -1,0 +1,15 @@
+{
+ "about": "The chosen page of the campaign shown becomes a picture of the chosen size over the file that was there, and nothing else is left",
+ "from": ["acceptance.rs the_app_exports_the_chosen_page_as_a_verified_picture_through_the_one_job"],
+ "recordings": {"campaign": "two-days", "backup": "half-day"},
+ "steps": [
+  {"pages": {"fixture": ["factories/race", "army-size/race"]}},
+  {"write": "$(run)/page.png", "text": "the picture before"},
+  {"play": [{"opened": "$(backup)"}, {"opened": "$(campaign)"}, {"app": {"Show": 1}}, {"app": {"ExportOf": {"Page": "fixture"}}}, {"app": {"Export": {"Edit": {"from": 0, "to": 47, "hours_per_second": 24.0, "skip_gaps": true, "cut_card_seconds": 1.0, "width": 1280, "height": 720, "fps": "Sixty", "quality": "High", "date_stamp": true, "audio": false, "output": "Picture", "at": 20.0}}}}, {"app": {"Export": {"Destination": "$(run)/page.png"}}}, {"app": {"Export": "Start"}}, 1, "settle", 2],
+   "so": [
+    "it.resources.readers == 2",
+    "it.app.export.state == 'done' and same_path(it.app.export.output, run + '/page.png')",
+    "picture(run + '/page.png').size == [1280, 720]",
+    "[name for name in listing(run) if 'page' in name] == ['page.png']"]}
+ ]
+}

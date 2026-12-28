@@ -1,0 +1,65 @@
+refused b_array: aliased_call_arguments
+refused b_block: aliased_call_arguments
+refused b_four: aliased_call_arguments
+refused b_four_field: aliased_call_arguments
+refused b_four_field_whole: aliased_call_arguments
+refused b_one: aliased_call_arguments
+refused b_one_field: aliased_call_arguments
+refused b_option: aliased_call_arguments
+refused b_str: aliased_call_arguments
+refused b_str_field: aliased_call_arguments
+refused b_tiny: aliased_call_arguments
+refused b_tuple: aliased_call_arguments
+refused b_vec: aliased_call_arguments
+refused b_vec_field: aliased_call_arguments
+refused c_receiver: aliased_call_arguments
+refused c_receiver_owned: aliased_call_arguments
+refused e_equal_str: live_view
+refused g_callback: aliased_call_arguments
+refused g_callback_field: aliased_call_arguments
+refused g_callback_vec: aliased_call_arguments
+ok    a_number got 1101 want 1101
+ok    a_float got 1101.0 want 1101.0
+ok    a_number_field got 1101 want 1101
+ok    a_number_field_whole got 1101 want 1101
+ok    a_number_deep got 1101 want 1101
+ok    a_number_element got 1101 want 1101
+ok    a_number_array_element got 1101 want 1101
+ok    a_len got 2003 want 2003
+ok    a_str_len got 3007 want 3007
+ok    b_four_move got 1101 want 1101
+ok    b_later got 101101 want 101101
+ok    d_struct got 1101 want 1101
+ok    d_struct_number got 1101101 want 1101101
+ok    d_tuple got 1101 want 1101
+ok    d_enum got 1101 want 1101
+ok    d_array got 1101101 want 1101101
+ok    d_vec got 1101101 want 1101101
+ok    d_vec_four got 1077 want 1077
+ok    d_update_base got 101101 want 101101
+ok    d_update_base_field got 101101 want 101101
+ok    e_operator got 1101 want 1101
+ok    e_operator_local got 1101 want 1101
+ok    e_operator_deep got 2101 want 2101
+ok    e_text got 1 101 want 1 101
+ok    e_text_owned got abc 7 want abc 7
+ok    e_equal got false want false
+ok    e_less got true want true
+ok    e_and got true want true
+ok    e_index got 10032 want 10032
+WRONG e_index_assign got 5020 want 10005
+WRONG e_field_assign_index got 5001 want 1005
+ok    e_range got 3 want 3
+ok    e_match got 1101 want 1101
+ok    e_return got 1 101 want 1 101
+ok    e_continue got 1101 want 1101
+ok    f_add_local got 202 want 202
+ok    f_add_field got 202 want 202
+ok    f_add_element got 202 want 202
+ok    f_mul_local got 10404 want 10404
+ok    f_or_local got 101 want 101
+ok    f_add_float got 202.0 want 202.0
+WRONG f_add_index got 15020 want 10025
+ok    f_add_grown got 6 want 6
+ok    f_assign got 2101101 want 2101101
+exit 0

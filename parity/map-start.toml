@@ -1,0 +1,5 @@
+unit = "map-start"
+folders = ["pkg/map/world"]
+compare = "python apps/parity/map-start/run.py --game GAME --user USER --work WORK --dxc DXC BEFORE AFTER"
+build = "python tools/blood.py build apps/parity/map-start --final -o OURS"
+inputs = "GAME is our copy of the game, USER a folder of stacks with its mods, DXC the app's own dxcompiler.dll. It needs a card and Windows, and judges ours against an earlier state of ours."

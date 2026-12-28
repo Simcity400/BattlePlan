@@ -1,0 +1,14 @@
+{
+ "about": "A widget of the last row that was expanded before time played is pictured whole",
+ "from": ["agent_cli.rs dev_widgets_expanded_before_playing_keeps_last_row_crops_full_size"],
+ "recordings": {"campaign": "expand-play"},
+ "drawn": true,
+ "steps": [
+  {"check": ["last = sorted(defaults.layouts.pages[0].layouts[0].placements, key=lambda tile: tile.cell.y)[-1].id"]},
+  [["dev", "widgets", "$(campaign)", "--out", "$(run)/out", "--widget", "overview/1", "--widget", "overview/$(last)", "--state", "expanded", "--state", "playing", "--hour", "10", "--parallel", "1"], "manifest = read_json(it.manifest)"],
+  {"check": [
+    "files = one(manifest.widgets, page='overview', placement=last).files",
+    "shots = [one(files, file=name) for name in ('playing-a-dark.png', 'playing-b-dark.png')]",
+    "all('outside' not in (shot.reason or '') and shot.size[0] >= 400 and shot.size[1] >= 200 for shot in shots)"]}
+ ]
+}

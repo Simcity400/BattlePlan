@@ -1,0 +1,162 @@
+/// The game opened for the commands, and kept from one to the next.
+namespace app.agent.simulator
+
+/// What several commands share: the lab of the last one, with the recording that it was opened with. The next command with the same folders and recording takes it, if no file has changed since; another one takes
+/// its place. The Rust app opens the game for each command anew.
+///
+/// One for a process that answers more than one command, lent to all of them. It has to be closed. Two commands at the same time do not wait for each other: the second opens for itself, and the one that ends last
+/// is kept.
+///
+/// `held`: at most one lies there. A list and no lock, because the compiler takes no closure over something as large as an open game.
+pub struct OpenLabs { priv held: std.sync.Channel<Opened> }
+/// `on`: one, or none without a recording. `with_`: by what the next command knows whether it can take this one. `mounts`: the files that the lab was read from, to see whether they are still the same. `centres`: of
+/// the recording's map, one or none, from the first battle on.
+linear struct Opened { with_: OpenedWith, mounts: app.simulator.host.Mounts, bench: app.simulator.host.Bench, on: Vec<app.turn.Held>, centres: Vec<campaign.navies.Centres> }
+/// `switched`: when the launcher last wrote down which mods are on, and how long that file is.
+@derive(Eq)
+struct OpenedWith { places: content.layers.ResolveOptions, recording: Option<str>, switched: Option<(i64, u64)> }
+
+///     let labs = app.agent.simulator.OpenLabs.new()
+///     for line in lines { print(app.agent.simulator.answer(request_of(line), asker, labs)) }
+///     labs.close()
+pub fn OpenLabs.new() -> OpenLabs { OpenLabs { held: std.sync.Channel.unbounded<Opened>() } }
+pub fn OpenLabs.close(move labs: OpenLabs) needs { std.sys.Fs } {
+    let OpenLabs { held } = move labs
+    for one in move held.into_vec() { one.close() }
+}
+fn Opened.close(move opened: Opened) needs { std.sys.Fs } {
+    let Opened { mounts, on, .. } = move opened
+    mounts.close()
+    for recording in move on { recording.close() }
+}
+
+/// Why the simulator can't be opened, or a battle not be fought.
+fn not_opened(why: str) -> agent.Failure { agent.Failure.failed("simulator.unread", "The game's ships could not be read: $why") }
+
+/// What a request wants opened. Refused in this order, as in the Rust app: no folders, no such recording, an hour without a recording.
+fn opened_with(request: agent.request.Request) -> OpenedWith needs { app.agent.Outside } fails { agent.Failure } {
+    let places = app.agent.content_places(request.data, "")
+    if places.game_dir.is_empty() || places.user_dir.is_empty() { fail agent.Failure.unavailable("simulator.noGame", "No game folder is set.").with_hint("Choose the folders in Settings.") }
+    let recording: Option<str> = .None
+    if request.get("recording") is .Some(_) { recording = .Some(app.agent.recording_of(request)?) } else if request.get("hour") is .Some(_) {
+        fail agent.Failure.usage("args.missing", "--hour needs --recording, the recording to read at that hour.")
+    }
+    let looked = try std.sys.Fs.stat(game.text.join_path(places.user_dir, "dlc_load.json"))
+    let switched: Option<(i64, u64)> = if looked is .Ok(stat) { .Some((stat.modified.ns, stat.len)) } else { .None }
+    OpenedWith { places, recording, switched }
+}
+
+/// How often a command looks whether its asker has taken it back, in nanoseconds.
+priv const HEARD: u64 = 50_000_000
+/// Waits for what another task sends into `made`, and asks that task to stop once the asker wants to know no more: he himself can't be lent to it. Nothing when nobody sends any more.
+fn awaited<T: ?Discard + std.Portable>(made: std.sync.Channel<T>, asker: app.agent.Asker, ask_stop: () -> ()) -> Option<T> {
+    let is_asked = false
+    loop {
+        match move made.recv_timeout(HEARD) {
+            .Ok(own) => return .Some(move own)
+            .Err(.Closed) => return .None
+            .Err(.Timeout) => {}
+        }
+        if !is_asked && asker.is_cancelled() {
+            is_asked = true
+            ask_stop()
+        }
+    }
+}
+
+/// Opens what the request wants, or takes what the last command has left. `keep` has to follow.
+fn OpenLabs.open(labs: OpenLabs, request: agent.request.Request, asker: app.agent.Asker) -> Opened needs { app.agent.Outside } fails { agent.Failure } {
+    let with_ = opened_with(request)?
+    if move labs.take(with_) is .Some(own) { return own }
+    let (stops, made) = (app.turn.Stops.new(), std.sync.Channel.unbounded<Came>())
+    let came: Option<Came> = scope {
+        let work = fork { open_into(with_, stops, made) }
+        let first = awaited<Came>(made, asker, { => stops.ask() })
+        std.tasks.Task.join_ok(move work)
+        first
+    }
+    for late in move made.into_vec() { late.close() }
+    let .Some(one) = move came else { fail agent.Failure.internal("nobody opened the game") }
+    if asker.is_cancelled() {
+        one.close()
+        fail app.agent.cancelled()
+    }
+    match move one {
+        .Opened(own) => own
+        .Not(refused) => fail refused
+    }
+}
+/// The one that is there, if it is what is wanted and nothing has changed since. Whoever takes it has it alone.
+priv fn OpenLabs.take(labs: OpenLabs, with_: OpenedWith) -> Option<Opened> needs { app.agent.Outside } {
+    let .Ok(own) = move labs.held.try_recv() else { return .None }
+    if own.with_ == with_ && own.is_as_opened() { return .Some(own) }
+    own.close()
+    .None
+}
+priv fn Opened.is_as_opened(opened: Opened) -> bool needs { app.agent.Outside } {
+    for own in opened.on { if campaign.open.look(own.campaign.known()) != campaign.open.News.Nothing { return false } }
+    opened.mounts.is_sound()
+}
+fn OpenLabs.keep(labs: OpenLabs, move opened: Opened) needs { std.sys.Fs } {
+    // What another command has left meanwhile.
+    if move labs.held.try_recv() is .Ok(before) { before.close() }
+    match move labs.held.send(move opened) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() }
+}
+
+priv linear enum Came { Opened(Opened), Not(agent.Failure) }
+priv fn Came.close(move came: Came) needs { std.sys.Fs } { match move came { .Opened(own) => own.close(), .Not(_) => {} } }
+priv fn open_into(with_: OpenedWith, stops: app.turn.Stops, made: std.sync.Channel<Came>) needs { app.agent.Outside } {
+    let came: Came = match move (try open_now(with_, stops)) { .Ok(own) => .Opened(move own), .Err(refused) => .Not(refused) }
+    match move made.send(move came) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() }
+}
+priv fn open_now(with_: OpenedWith, stops: app.turn.Stops) -> Opened needs { app.agent.Outside } fails { agent.Failure } {
+    if with_.recording is .Some(path) { return open_recorded(with_, path, stops)? }
+    let mounts = app.simulator.host.Mounts.of_installed(with_.places, stops.files) catch { content.Failure { why, .. } => fail not_opened(why) }
+    match move (try app.simulator.host.Bench.of(mounts, stops.files)) {
+        .Ok(bench) => Opened { with_: with_.clone(), mounts, bench, on: Vec.new_linear(), centres: [] }
+        .Err(failure) => {
+            mounts.close()
+            fail not_opened(failure.why)
+        }
+    }
+}
+/// The recording first, so that what is wrong with it is told before anything about the game. Its files are mounted once, for the lab and for the names of the countries.
+priv fn open_recorded(with_: OpenedWith, path: str, stops: app.turn.Stops) -> Opened needs { app.agent.Outside } fails { agent.Failure } {
+    let own = campaign.open.Campaign.start(campaign.open.Opening { path: path.clone(), joins: std.BTreeMap.new() }, stops.recording) catch { why => fail app.data.open_failure(path, why) }
+    let from = app.simulator.host.FromRecording.of(own)
+    let .Some(read) = from else {
+        own.close()
+        fail agent.Failure.internal("the recording was opened without its records")
+    }
+    let held = app.turn.Held.of(settings.campaigns.Role { number: 0 }, settings.machine.Token { number: 1 }, move own, Vec.new_linear(), 1)
+    let mounts = app.simulator.host.Mounts.of_recording(held.campaign.recording, read.records, with_.places, stops.files)
+    match move (try read_all(mut held, mounts, stops.files)) {
+        .Ok(bench) => {
+            let on = Vec.new_linear<app.turn.Held>()
+            on.push_linear(move held)
+            Opened { with_: with_.clone(), mounts: move mounts, bench, on, centres: [] }
+        }
+        .Err(failure) => {
+            mounts.close()
+            held.close()
+            fail not_opened(failure.why)
+        }
+    }
+}
+priv fn read_all(mut held: app.turn.Held, mounts: app.simulator.host.Mounts, stop: content.layers.Stop) -> app.simulator.host.Bench needs { app.agent.Outside } fails { content.Failure } {
+    let bench = app.simulator.host.Bench.of(mounts, stop)?
+    read_names(mut held, mounts.files, stop)?
+    bench
+}
+/// What `campaign.navies` names forces, countries and seas from, for the history that commands read.
+priv fn read_names(mut held: app.turn.Held, files: campaign.content.Files, stop: content.layers.Stop) needs { app.agent.Outside } fails { content.Failure } {
+    held.own.push_linear(campaign.content.Content.nothing(files))
+    held.telling.push_linear(campaign.content.Telling.new())
+    let .Some(campaign.open.LineIndex { index: line }) = held.campaign.main_line() else { return }
+    // A battle may need the terrain of its province even when the battles log has all its names.
+    let needed = campaign.navies.missing(held.own[0])
+    held.own[0].read(files, needed.parts, stop)?
+    let (book, kept) = (campaign.content.NameBook.new(), record.hour.Kept.nothing())
+    let countries = campaign.content.Countries.read(mut held.own[0], files, mut book, held.campaign.recording, kept, held.campaign.lines[line], stop)?
+    held.names.push(countries)
+}

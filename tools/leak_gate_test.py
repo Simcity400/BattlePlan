@@ -162,6 +162,16 @@ class Planted(unittest.TestCase):
 
 
 class Addresses(unittest.TestCase):
+    def test_packed_reader_records_and_adjacent_addresses(self):
+        records = (at("_NAME_RVA000X]anY100", "events.NO_OBJECT0@0000Jevents.Natio"),
+                   at("nt.EquipmentVariantX", "800dm1Bship.NO_FUEL_RANGE000Xaold10"))
+        adjacent = (at("ab", "events.no"), at("xy", "800dm1bship.no"))
+        matcher = gate.Matcher([TERM], [], [])
+        for encode in FORMS.values():
+            self.assertEqual(matcher.scan_bytes("recorder.exe", encode(" ".join(records))), [])
+            mixed = " ".join([adjacent[0], *records, adjacent[1]])
+            self.assertEqual(matcher.scan_bytes("recorder.exe", encode(mixed)), [("email", 2)])
+
     def test_an_address_counts_once_unless_it_is_a_github_noreply_one(self):
         def count(*parts):
             return gate.addresses("".join(parts).encode())

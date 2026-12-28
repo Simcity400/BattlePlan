@@ -1,0 +1,63 @@
+/// Border wars: which divisions are asked for, and every reason for which nobody can say. The words are those of Rust's `border_inputs.rs`.
+namespace collector.capture.sampling
+
+priv fn mark(state: u32, active: u8) -> engine.world.FlagRow { engine.world.FlagRow { state, demilitarized: 0, border_conflict_active: active, border_conflict_countries: [] } }
+priv fn place(id: u32, state: u32) -> engine.world.ProvinceRow { engine.world.ProvinceRow { id, state, owner: 1, controller: 1, victory_points: 0, fort_positive: 0, move_gate: 0, port_sea: 0 } }
+priv fn reason_for(provinces: [engine.world.ProvinceRow], outcome: engine.memory.Outcome, marks: [engine.world.FlagRow]) -> str { if (try check_provinces(provinces, outcome, marks)) is .Err(refused) { refused.why } else { "" } }
+
+test "the divisions of a border war are those in provinces of states that have one" {
+    let marks = [mark(1, 0), mark(2, 1), mark(5, 1)]
+    let provinces = [place(3, 1), place(4, 2), place(7, 5), place(9, 0)]
+    assert has_conflict(marks) && !has_conflict([mark(1, 0)]) && !has_conflict([])
+    assert reason_for(provinces, .Rows(4), marks) == ""
+    // A province without a state is in no war, whoever stands there.
+    assert fighting([(4u32, 40u64), (3, 30), (7, 70), (4, 41), (9, 90)], provinces, marks)? == [40u64, 70, 41]
+    assert fighting([], provinces, marks)?.is_empty()
+    assert (try fighting([(4, 40), (5, 50)], provinces, marks)) is .Err(refused) && refused.why == "border demand army province absent from census"
+}
+
+test "a list of provinces that can't be trusted refuses the question" {
+    let marks = [mark(1, 0), mark(2, 1)]
+    let cases: Vec<(Vec<engine.world.ProvinceRow>, engine.memory.Outcome, str)> = [
+        ([place(3, 1)], .Unavailable("province table lost"), "province table lost")
+        ([place(3, 1)], .Partial { rows: 1, unread: 1 }, "border demand census incomplete")
+        ([place(3, 1)], .Rows(2), "border demand census exceeds buffer")
+        ([place(4, 1), place(3, 1)], .Rows(2), "border demand province identities unordered or duplicate")
+        ([place(3, 1), place(3, 1)], .Rows(2), "border demand province identities unordered or duplicate")
+        ([place(3, 1), place(4, 6)], .Rows(2), "border demand province state absent from census")
+    ]
+    for (provinces, outcome, why) in cases { assert reason_for(provinces, outcome, marks) == why }
+}
+
+priv fn of_slot(canonical_slot: u32, id: u32) -> engine.country.CountryRow {
+    engine.country.CountryRow {
+        politics_witness: .None, id, canonical_slot, tag: b"AAA".to_vec(), political_power_raw: .None, command_power_raw: 0, stability_raw: 0, war_support_raw: 0, convoys_raw: .None, peace_conference_participant: 0, manpower_residual: 0
+        border_land_doctrine_level: .None
+    }
+}
+priv fn known_countries(rows: [engine.country.CountryRow]) -> Countries {
+    let countries = Countries.new()
+    countries.outcome = .Rows(rows.len())
+    countries.found = [row.clone() for row in rows]
+    countries
+}
+
+test "the doctrine is asked of a controller that the countries know by the same number" {
+    provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let countries = known_countries([of_slot(1, 10), of_slot(4, 40)])
+        for (slot, id, why) in [(2u32, 20u32, "border controller absent from country census"), (4, 41, "border controller country identity changed")] {
+            assert (try countries.note_doctrine(engine.memory.Country { pointer: 0x100, canonical_slot: slot, id })) is .Err(refused) && refused.why == why
+        }
+        // One that was asked already isn't asked again: nothing can be read here.
+        countries.found[1].border_land_doctrine_level = .Some(3)
+        countries.note_doctrine(engine.memory.Country { pointer: 0x100, canonical_slot: 4, id: 40 })?
+        assert (try countries.note_doctrine(engine.memory.Country { pointer: 0x100, canonical_slot: 1, id: 10 })).is_err()
+        let mixed = known_countries([of_slot(4, 40), of_slot(1, 10)])
+        assert (try note_doctrines(mut mixed, 1, [place(3, 2)], [mark(2, 1)])) is .Err(refused) && refused.why == "border demand country census unordered or duplicate"
+    }
+    // The first reason stays.
+    let lost = known_countries([of_slot(1, 10)])
+    lost.refuse("no doctrine")
+    lost.refuse("another")
+    assert lost.outcome() is .Unavailable(why) && why == "no doctrine"
+}

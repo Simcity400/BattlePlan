@@ -1,0 +1,252 @@
+/// Follows the battles of a run from hour to hour, a stretch of hours at a time: what changes in the tables is read once for the whole stretch, and
+/// an hour only makes anew what changed in it. Whoever wants the marks of a run takes them out of the recording if they are there
+/// (`stored.blood`), else from here.
+namespace record.derive.engaged
+
+/// Where the work on a run stands. It goes on from there, also after the run has grown.
+pub struct MarksFold {
+    fold: EngagedFold
+    run: u32
+    /// The first hour that was not looked at yet.
+    next: i32
+    /// The hour in which a saved game was loaded, when the run began so.
+    loaded: Option<i32>
+    /// How many hours in a row changed nothing. After two the fold gives the same for ever.
+    steady: u8
+    /// Something damaged hid a table in an hour that needed it, so a mark may be missing.
+    has_lost: bool = false
+    /// Up to some hour only these battles are followed (`MarksFold.back_from`). One, or none.
+    asked: Vec<AskedBattles> = []
+}
+/// The battles that stand at the hour `until`, rising.
+struct AskedBattles { until: i32, land: Vec<u64>, naval: Vec<u64> }
+
+/// How many hours are read together. More take more memory, fewer read the beginnings of the sections more often.
+priv const HOURS_AT_ONCE: i32 = 1_024
+/// After how many tables that had to be read anew for an hour somebody else gets a word. In a long campaign one takes about a millisecond, and
+/// beginning a stretch again as much as a hundred of them: so a pause comes as soon as one between two whole stretches, and costs little.
+priv const READS_AT_ONCE: u32 = 512
+
+/// Before the first hour of a run.
+pub fn MarksFold.of_run(run: record.file.RunDirectory) -> MarksFold { MarksFold.at(run.run, run.first, run.start.join is .Some(_), run.start.loaded == .Some(run.first)) }
+
+/// Before any hour. `joined`: the run goes on from another one; `loaded`: a saved game is loaded in this hour.
+pub fn MarksFold.at(run: u32, first: i32, joined: bool, loaded: bool) -> MarksFold {
+    MarksFold { fold: EngagedFold.new(joined), run, next: first, loaded: if loaded { .Some(first) } else { .None }, steady: 0 }
+}
+
+/// Where to begin so that the marks from `hour` on are those of the walk from the run's first hour: one hour before the oldest of the battles that stand at `hour` began. A battle's marks and its picture hang on its own hours
+/// alone, for the game looks at each side when it comes into being; up to `hour` only these battles are followed. `settled`: what `settled_in` says of the run.
+///
+/// What the walk knows besides is under which names the game remembers whoever plays. That decides only in hours without refreshes (`Witness`), and there only when the person at the computer has changed the country: a name from
+/// before the first hour here could then stand for a country of its own by now, and nobody finds it out from here.
+pub fn MarksFold.back_from(on: record.file.Recording, run: record.file.RunDirectory, hour: i32, settled: Option<i32>) -> MarksFold needs { record.file.Reading, std.tasks.Tasks } {
+    let kept = record.hour.Kept.nothing()
+    let wishes = [record.hour.Wish { table: .Recorded(table.id()), fields: [], rows: .All } for table in [record.tables.Table.LandCombats, record.tables.Table.NavalCombats]]
+    let first = hour
+    let found: Vec<Vec<u64>> = []
+    for planes in record.hour.read(on, kept, wishes, [record.file.RunHour { run: run.run, hour }]) {
+        let battles: Vec<u64> = []
+        if planes.standing.has_values() {
+            let table: record.tables.Table = if found.is_empty() { .LandCombats } else { .NavalCombats }
+            // Without keys the table has no rows for the walk either.
+            let keys = (try record.derive.table_keys(on, kept, record.derive.Wanted { table, mask: 0 }, run.run)).ok() ?? []
+            for place in 0..std.num.min(planes.len(), keys.len()) {
+                if planes.alive.state(place) != .Value { continue }
+                battles.push(keys[place].low)
+                first = std.num.min(first, planes.born(place, run.first) ?? run.first)
+            }
+        }
+        battles.sort()
+        found.push(battles)
+    }
+    first = first.saturating_sub(1)
+    let own = if first <= run.first { MarksFold.of_run(run) } else { MarksFold.at(run.run, first, first <= (settled ?? std.i32.MAX), false) }
+    own.asked = [AskedBattles { until: hour, land: found[0].clone(), naval: found[1].clone() }]
+    own
+}
+/// From which hour on nothing that a run tells rests on what was before it: mostly its first. None: up to `through` something does. For a run that goes on from no other one the hour before its first.
+pub fn settled_in(on: record.file.Recording, run: record.file.RunDirectory, through: i32) -> Option<i32> needs { record.file.Reading, std.tasks.Tasks } {
+    if run.start.join is .None { return .Some(run.first.saturating_sub(1)) }
+    let (own, nobody, hours): (MarksFold, MarksWriter, i32) = (MarksFold.of_run(run), MarksWriter.new(run.run, std.i32.MAX), 1)
+    let keys = keys_of(on, run.run)
+    while own.next <= through {
+        own.pass(on, keys, Way.read(on, keys, run.run, own.next, std.num.min(through, own.next.saturating_add(hours - 1)), []), std.i32.MAX, { => true }, mut nobody)
+        if own.fold.settled is .Some(hour) { return .Some(hour) }
+        hours = std.num.min(hours * 8, HOURS_AT_ONCE)
+    }
+    .None
+}
+
+/// The first hour that was not looked at yet.
+pub fn MarksFold.next(own: MarksFold) -> i32 { own.next }
+
+/// Whether everything could be read that the marks so far rest on. Marks of a run that is not whole are worked out at each opening and belong
+/// into no recording.
+pub fn MarksFold.is_whole(own: MarksFold) -> bool { !own.has_lost }
+
+/// Goes on up to `through` and gives the marks of the hours that it passed, from hour `told_from` on. `goes_on` is asked after every
+/// `HOURS_AT_ONCE` hours, and sooner where damage has tables read hour by hour; whoever says no goes on another time. Each call gets further by
+/// an hour at least. It belongs on a thread of its own.
+pub fn MarksFold.follow(mut own: MarksFold, on: record.file.Recording, through: i32, told_from: i32, goes_on: () -> bool) -> RunMarks needs { record.file.Reading, std.tasks.Tasks } {
+    let writer = MarksWriter.new(own.run, std.num.max(own.next, told_from))
+    let keys = keys_of(on, own.run)
+    // What lies before the hour that somebody waits for is read side by side.
+    let until = own.asked_until()
+    if own.next <= until {
+        let starts: Vec<i32> = []
+        let start = own.next
+        while start <= until {
+            starts.push(start)
+            start = start.saturating_add(HOURS_AT_ONCE)
+        }
+        let read = std.tasks.par_map_dynamic(starts, 1) { first => Way.read(on, keys, own.run, first, std.num.min(until, first.saturating_add(HOURS_AT_ONCE - 1)), own.asked) }
+        for way in move read { while own.next <= way.until { own.pass(on, keys, way, told_from, goes_on, mut writer) } }
+        if !goes_on() { return writer.done() }
+    }
+    while own.next <= through {
+        own.pass(on, keys, Way.read(on, keys, own.run, own.next, std.num.min(through, own.next.saturating_add(HOURS_AT_ONCE - 1)), []), told_from, goes_on, mut writer)
+        if !goes_on() { break }
+    }
+    writer.done()
+}
+/// Up to which hour only some battles are followed. Before the first hour when all are.
+priv fn MarksFold.asked_until(own: MarksFold) -> i32 { if own.asked.is_empty() { std.i32.MIN } else { own.asked[0].until } }
+
+/// The keys of all rows that a run ever has in each table of `NEEDS`, or why nobody can tell its rows.
+priv fn keys_of(on: record.file.Recording, run: u32) -> Vec<(Vec<record.file.Key>, Option<str>)> needs { record.file.Reading, std.tasks.Tasks } {
+    let kept = record.hour.Kept.nothing()
+    std.tasks.par_map_dynamic(NEEDS, 1) { wanted => match move (try record.derive.table_keys(on, kept, wanted, run)) {
+        .Ok(found) => (found, Option<str>.None)
+        .Err(record.Invalid { why }) => ([], .Some(why))
+    } }
+}
+/// What is read of the hours from `first` to `until`, for a fold that comes there.
+priv struct Way { until: i32, wishes: Vec<record.hour.Wish>, steps: Vec<record.hour.Steps> }
+priv fn Way.read(on: record.file.Recording, keys: Vec<(Vec<record.file.Key>, Option<str>)>, run: u32, first: i32, until: i32, only: [AskedBattles]) -> Way needs { record.file.Reading, std.tasks.Tasks } {
+    let kept = record.hour.Kept.nothing()
+    let wishes = wishes_between(on, kept, run, first, until, only, keys)
+    let steps = record.hour.steps(on, kept, wishes, run, first, until)
+    Way { until, wishes, steps }
+}
+
+/// A table on its way through the hours.
+priv struct Walk {
+    wanted: record.derive.Wanted
+    wish: record.hour.Wish
+    /// Why nobody can tell its rows.
+    refused: Option<str>
+    planes: record.hour.Planes
+    /// The hour's rules do not look at it, so it stands still.
+    is_left: bool
+}
+
+/// Which table a rule asks only when there is a battle of its kind.
+priv fn needs_battle(table: record.tables.Table) -> Option<CombatKind> {
+    match table {
+        .LandCombatSides => .Some(.Land)
+        .NavalCombatDetails | .NavalCombatParticipants | .TaskForces => .Some(.Naval)
+        _ => .None
+    }
+}
+
+/// What the countries of an hour are read from.
+priv fn is_of_countries(table: record.tables.Table) -> bool { table is .CountryLinks | .Players | .HumanControllers | .FactionMembers | .WarRelations | .Subjects | .CountryCounterInputs | .ReservedCountryNaming }
+
+/// The hours that were read, from `own.next` on, or fewer when many tables have to be read anew and `goes_on` says no.
+priv fn MarksFold.pass(mut own: MarksFold, on: record.file.Recording, keys: Vec<(Vec<record.file.Key>, Option<str>)>, way: Way, told_from: i32, goes_on: () -> bool, mut writer: MarksWriter) needs { record.file.Reading, std.tasks.Tasks } {
+    let kept = record.hour.Kept.nothing()
+    let (first, until) = (own.next, way.until)
+    let steps: view Vec<record.hour.Steps> = way.steps
+    let walks: Vec<Walk> = Vec.with_capacity(NEEDS.len())
+    for at in 0..NEEDS.len() {
+        walks.push(Walk { wanted: NEEDS[at], wish: way.wishes[at].clone(), refused: keys[at].1.clone(), planes: steps[at].start.clone(), is_left: true })
+        // Damage anywhere among these hours refuses all steps of the table, but only some of its hours.
+        if steps[at].start.standing is .Unreadable(_) { walks[at].read_at(on, kept, first) }
+    }
+    let frame = record.derive.Frame.empty(first)
+    let is_new = true
+    let reads: u32 = 0
+    for hour in first..until + 1 {
+        if reads >= READS_AT_ONCE {
+            if !goes_on() { return }
+            reads = 0
+        }
+        frame.hour = hour
+        let (changed, countries_changed) = (is_new, is_new)
+        for at in 0..walks.len() {
+            let table = walks[at].wanted.table
+            if needs_battle(table) is .Some(kind) && !has_battle(frame, kind) {
+                if !walks[at].is_left || is_new { frame.put(record.derive.Held.without(table, .Complete)) }
+                walks[at].is_left = true
+                continue
+            }
+            if !walks[at].is_left && walks[at].planes.held.holds(hour) { continue }
+            changed = true
+            if is_of_countries(table) { countries_changed = true }
+            if walks[at].go_to(on, kept, steps[at], hour) { reads += 1 }
+            if walks[at].refused is .Some(_) || walks[at].planes.standing is .Unreadable(_) { own.has_lost = true }
+            frame.put(record.derive.held_at(walks[at].wanted, keys[at].0, walks[at].refused, walks[at].planes))
+        }
+        own.next = hour + 1
+        let is_told = hour >= told_from
+        if !changed && own.steady >= 2 {
+            own.fold.advance_steady(hour)
+            // The first hour that is told needs all marks, whatever happened in it.
+            if is_told { if writer.last.is_none() { writer.note(hour, MarksAtHour.of(own.fold)) } else { writer.note_steady(hour) } }
+            continue
+        }
+        // The frame has all columns that the fold names, so it cannot be refused.
+        let _ = try own.fold.advance_with(hour, .Some(frame), own.loaded == .Some(hour), false, !countries_changed)
+        own.steady = if changed || !own.fold.is_followed() { 0 } else { own.steady + 1 }
+        if is_told { writer.note(hour, MarksAtHour.of(own.fold)) }
+        is_new = false
+    }
+}
+
+priv fn has_battle(frame: record.derive.Frame, kind: CombatKind) -> bool { if frame.table(if kind == .Land { .LandCombats } else { .NavalCombats }) is .Some(held) { held.len() > 0 } else { false } }
+
+/// Whether a row of one of these tables belongs to one of the battles. None: the table is not one of battles, or every row of it counts, such as those of the refreshes, of which a single wrong one refuses the hour.
+priv fn AskedBattles.has_row(asked: AskedBattles, table: record.tables.Table, key: record.file.Key) -> Option<bool> {
+    match table {
+        .LandCombats | .LandCombatSides => .Some((try asked.land.binary_search(key.low)).is_ok())
+        .NavalCombats | .NavalCombatDetails => .Some((try asked.naval.binary_search(key.low)).is_ok())
+        // The number of the battle stands above that of the side and of the place.
+        .NavalCombatParticipants | .NavalCombatShips => .Some((try asked.naval.binary_search(key.high << 31 | key.low >> 33)).is_ok())
+        _ => .None
+    }
+}
+
+/// What to read of each table: of all rows that a run ever has only those that are there in one of the hours, and of battles only those that are asked for.
+priv fn wishes_between(on: record.file.Recording, kept: record.hour.Kept, run: u32, first: i32, until: i32, only: [AskedBattles], keys: Vec<(Vec<record.file.Key>, Option<str>)>) -> Vec<record.hour.Wish> needs { record.file.Reading, std.tasks.Tasks } {
+    let wishes: Vec<record.hour.Wish> = [wanted.wish() for wanted in NEEDS]
+    let bare: Vec<record.hour.Wish> = []
+    for wish in wishes { bare.push(record.hour.Wish { table: wish.table, fields: [], rows: .All }) }
+    let there = record.hour.steps(on, kept, bare, run, first, until)
+    for at in 0..wishes.len() {
+        if !there[at].start.standing.has_values() { continue }
+        let seen: Vec<bool> = []
+        for place in 0..there[at].start.alive.len() { seen.push(there[at].start.alive.state(place) == .Value) }
+        for step in there[at].alive.steps {
+            while seen.len() <= step.place.to_u64() { seen.push(false) }
+            seen[step.place.to_u64()] = true
+        }
+        if !only.is_empty() && !keys[at].0.is_empty() && only[0].has_row(NEEDS[at].table, keys[at].0[0]) is .Some(_) { for place in 0..seen.len() { seen[place] = seen[place] && place < keys[at].0.len() && only[0].has_row(NEEDS[at].table, keys[at].0[place]) == .Some(true) } }
+        wishes[at].rows = .Rows([place.to_u32() for place in 0..seen.len() if seen[place]])
+    }
+    wishes
+}
+
+/// Takes a table to another hour: by its steps, or read anew where they do not lead there. Whether it had to be read.
+priv fn Walk.go_to(mut walk: Walk, on: record.file.Recording, kept: record.hour.Kept, steps: record.hour.Steps, hour: i32) -> bool needs { record.file.Reading, std.tasks.Tasks } {
+    walk.is_left = false
+    if walk.planes.at.hour == hour { return false }
+    let moved = record.hour.Moved.nothing()
+    if walk.planes.step(steps, hour, mut moved) { return false }
+    walk.read_at(on, kept, hour)
+    true
+}
+
+priv fn Walk.read_at(mut walk: Walk, on: record.file.Recording, kept: record.hour.Kept, hour: i32) needs { record.file.Reading, std.tasks.Tasks } {
+    for planes in move record.hour.read(on, kept, [walk.wish.clone()], [record.file.RunHour { run: walk.planes.at.run, hour }]) { walk.planes = move planes }
+}

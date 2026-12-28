@@ -1,6 +1,6 @@
 # 0902. Hourly cadence audit
 
-Every recorded table on the Hourly cadence in [cadence.rs](../../crates/replay-data/src/cadence.rs) (a retired table is never read), with the native writers of the fields it records and the fastest of their cadences. A table reads less often than hourly only when every writer of every field it records runs on that slower cadence, or is a hooked site whose notification certifies carried rows, so that the value recorded for each hour equals the game's, or when an owner decision accepts a day's staleness for a table only panels read. Script effects, decisions, event options, on_actions, diplomatic actions, player and AI commands and the console run at any hour, and a mod can reach any effect, so a field one of them writes is never daily-only.
+Every recorded table on the Hourly cadence in [the schedule](../../pkg/record/tables/schedule.blood) (a retired table is never read), with the native writers of the fields it records and the fastest of their cadences. A table reads less often than hourly only when every writer of every field it records runs on that slower cadence, or is a hooked site whose notification certifies carried rows, so that the value recorded for each hour equals the game's, or when an owner decision accepts a day's staleness for a table only panels read. Script effects, decisions, event options, on_actions, diplomatic actions, player and AI commands and the console run at any hour, and a mod can reach any effect, so a field one of them writes is never daily-only.
 
 ## Owner exception - 2026-10-21
 

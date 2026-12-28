@@ -1,0 +1,549 @@
+/// What an MP4 file holds: its tables are read back and compared with what was asked for, and its index is brought to the front. Rust: video-export/src/mp4_boxes.rs.
+///
+/// Every number of the file is checked before it is used as a place, a count or a size.
+namespace app.film.encoder
+
+/// What a finished video has to be.
+@derive(Copy, Eq)
+pub struct Wanted { pub frames: u64, pub fps: u32, pub size: [u32; 2] }
+
+/// Why a file is no good.
+@derive(Eq)
+priv struct Bad { why: str }
+priv fn bad(why: str) -> Bad { Bad { why: why.clone() } }
+
+/// A box's name as the number that its four letters are in the file.
+priv fn four(name: str) -> u32 { name.byte(0).to_u32() << 24 | name.byte(1).to_u32() << 16 | name.byte(2).to_u32() << 8 | name.byte(3).to_u32() }
+priv fn name_of(kind: u32) -> str { std.text.from_utf8_lossy([(kind >> 24).to_u8(), (kind >> 16).to_u8(), (kind >> 8).to_u8(), kind.to_u8()]) }
+priv const MOOV: u32 = four("moov")
+priv const MDAT: u32 = four("mdat")
+priv const VIDE: u32 = four("vide")
+priv const SOUN: u32 = four("soun")
+
+/// `start`: of its head, `body`: of what it holds, `end`: behind it.
+@derive(Copy)
+priv struct Part { kind: u32, start: u64, body: u64, end: u64 }
+
+priv const CUT_OFF: str = "MP4 table is truncated"
+priv fn u8_at(bytes: [u8], at: u64) -> u8 fails { Bad } {
+    if at >= bytes.len() { fail bad(CUT_OFF) }
+    bytes[at]
+}
+priv fn u16_at(bytes: [u8], at: u64) -> u16 fails { Bad } {
+    if at > bytes.len() || bytes.len() - at < 2 { fail bad(CUT_OFF) }
+    bytes[at].to_u16() << 8 | bytes[at + 1].to_u16()
+}
+priv fn u32_at(bytes: [u8], at: u64) -> u32 fails { Bad } {
+    if at > bytes.len() || bytes.len() - at < 4 { fail bad(CUT_OFF) }
+    bytes[at].to_u32() << 24 | bytes[at + 1].to_u32() << 16 | bytes[at + 2].to_u32() << 8 | bytes[at + 3].to_u32()
+}
+priv fn u64_at(bytes: [u8], at: u64) -> u64 fails { Bad } { u32_at(bytes, at)?.to_u64() << 32 | u32_at(bytes, at.saturating_add(4))?.to_u64() }
+
+/// The box that begins at a place, nothing at the end of the one around it.
+priv fn part_at(bytes: [u8], start: u64, until: u64) -> Option<Part> fails { Bad } {
+    if start == until { return .None }
+    if start > until || until - start < 8 { fail bad("MP4 box header runs past its parent") }
+    let (size, kind) = (u32_at(bytes, start)?, u32_at(bytes, start + 4)?)
+    let (body, length): (u64, u64) = (start + 8, size.to_u64())
+    if size == 0 { length = until - start }
+    if size == 1 {
+        if until - start < 16 { fail bad("truncated 64-bit MP4 box header") }
+        body = start + 16
+        length = u64_at(bytes, start + 8)?
+    }
+    if length > std.u64.MAX - start { fail bad("MP4 box size overflows") }
+    if start + length < body || start + length > until { fail Bad { why: "MP4 box ${name_of(kind)} has an invalid size" } }
+    .Some(Part { kind, start, body, end: start + length })
+}
+priv fn parts_in(bytes: [u8], body: u64, end: u64) -> Vec<Part> fails { Bad } {
+    let out: Vec<Part> = []
+    let at = body
+    while part_at(bytes, at, end)? is .Some(part) {
+        at = part.end
+        out.push(part.clone())
+    }
+    out
+}
+/// Fails unless so many bytes from a place on lie in the box.
+priv fn Part.require(part: Part, from: u64, bytes: u64) fails { Bad } { if from > part.end || bytes > part.end - from { fail Bad { why: "MP4 ${name_of(part.kind)} table is truncated" } } }
+
+/// Which colours a file says it has, by the numbers of the standard.
+@derive(Copy, Eq)
+struct Colours { primaries: u8, transfer: u8, matrix: u8, is_full: bool }
+/// BT.709 in the range of television, as every film of the app.
+const TELEVISION: Colours = Colours { primaries: 1, transfer: 1, matrix: 1, is_full: false }
+priv fn colour_name(code: u8) -> str {
+    match code {
+        1 => "BT.709"
+        2 => "unspecified"
+        5 => "BT.601"
+        6 => "BT.601"
+        9 => "BT.2020"
+        _ => "code $code"
+    }
+}
+fn Colours.text(own: Colours) -> str { "primaries ${colour_name(own.primaries)}, transfer ${colour_name(own.transfer)}, matrix ${colour_name(own.matrix)}, ${if own.is_full { "full" } else { "limited" }} range" }
+
+/// What is known of a track. `deltas`: the shortest and the longest time of a picture.
+priv struct Track {
+    handler: u32
+    codec: u32
+    timescale: u32
+    samples: u64
+    timed_samples: u64
+    timed_duration: u64
+    deltas: Option<(u32, u32)>
+    size: [u32; 2]
+    /// What the box beside the pictures says, and what stands in their stream.
+    colours: Option<Colours>
+    stream_colours: Option<Colours>
+}
+priv struct Tables { parts: Vec<Part>, is_index_first: bool, video: Option<Track>, has_audio: bool }
+/// Bytes of pictures that lie together. `samples`: how many each chunk has from this one on, 0 for as many as the one before.
+priv struct Chunk { start: u64, end: u64, samples: u32 }
+
+priv fn tables_of(bytes: [u8]) -> Tables fails { Bad } {
+    let parts = parts_in(bytes, 0, bytes.len())?
+    if parts.any({ part => part.kind == four("moof") }) { fail bad("fragmented MP4 is unsupported for export") }
+    let (index, media) = (parts.find_index({ part => part.kind == MOOV }), parts.find_index({ part => part.kind == MDAT }))
+    let tables = Tables { parts: parts.clone(), is_index_first: index is .Some(first) && media is .Some(second) && first < second, video: .None, has_audio: false }
+    let chunks: Vec<Chunk> = []
+    if index is .Some(at) {
+        for part in parts_in(bytes, parts[at].body, parts[at].end)? {
+            if part.kind != four("trak") { continue }
+            let track = track_of(bytes, part, mut chunks)?
+            let is_second = (track.handler == VIDE && tables.video.is_some()) || (track.handler == SOUN && tables.has_audio)
+            if is_second { fail Bad { why: "the file holds more than one ${name_of(track.handler)} track" } }
+            if track.handler == SOUN { tables.has_audio = true } else if track.handler == VIDE { tables.video = .Some(track) }
+        }
+    }
+    check_chunks(parts, mut chunks)?
+    tables
+}
+
+/// The timescale of a head box.
+priv fn timescale_of(bytes: [u8], part: Part) -> u32 fails { Bad } {
+    let is_long = u8_at(bytes, part.body)? == 1
+    part.require(part.body, if is_long { 32 } else { 20 })?
+    u32_at(bytes, part.body + (if is_long { 20 } else { 12 }))?
+}
+priv struct Places { sizes: Option<Sizes>, mapping: Option<Part>, offsets: Option<Part>, is_timed: bool }
+priv fn track_of(bytes: [u8], trak: Part, mut chunks: Vec<Chunk>) -> Track fails { Bad } {
+    let track = Track { handler: 0, codec: 0, timescale: 0, samples: 0, timed_samples: 0, timed_duration: 0, deltas: .None, size: [0, 0], colours: .None, stream_colours: .None }
+    let places = Places { sizes: .None, mapping: .None, offsets: .None, is_timed: false }
+    for media in parts_in(bytes, trak.body, trak.end)? {
+        if media.kind != four("mdia") { continue }
+        for part in parts_in(bytes, media.body, media.end)? {
+            if part.kind == four("mdhd") { track.timescale = timescale_of(bytes, part)? }
+            if part.kind == four("hdlr") {
+                part.require(part.body, 12)?
+                track.handler = u32_at(bytes, part.body + 8)?
+            }
+            if part.kind != four("minf") { continue }
+            for info in parts_in(bytes, part.body, part.end)? { if info.kind == four("stbl") { for table in parts_in(bytes, info.body, info.end)? { take_table(bytes, table, mut track, mut places)? } } }
+        }
+    }
+    if track.handler != VIDE && track.handler != SOUN { return track }
+    let label = name_of(track.handler)
+    if !places.is_timed { fail Bad { why: "the $label track has no time-to-sample table" } }
+    let .Some(sizes) = places.sizes else { fail Bad { why: "the $label track has no sample size table" } }
+    track.samples = sizes.count
+    if track.samples != track.timed_samples { fail Bad { why: "the $label track's sample size table counts ${track.samples} samples but its timing table counts ${track.timed_samples}" } }
+    if track.timescale == 0 { fail Bad { why: "the $label track has no timescale" } }
+    if track.samples == 0 { return track }
+    let .Some(mapping) = places.mapping else { fail Bad { why: "the $label track has no sample-to-chunk table" } }
+    let .Some(offsets) = places.offsets else { fail Bad { why: "the $label track has no chunk offset table" } }
+    add_chunks(bytes, mapping, offsets, sizes, mut chunks)?
+    track
+}
+priv fn take_table(bytes: [u8], table: Part, mut track: Track, mut places: Places) fails { Bad } {
+    if table.kind == four("stsd") { describe(bytes, table, mut track)? }
+    if table.kind == four("stts") {
+        add_times(bytes, table, mut track)?
+        places.is_timed = true
+    }
+    if table.kind == four("stsz") || table.kind == four("stz2") {
+        if places.sizes.is_some() { fail bad("the track has more than one sample size table") }
+        places.sizes = .Some(sizes_of(bytes, table)?)
+    }
+    if table.kind == four("stsc") {
+        if places.mapping.is_some() { fail bad("the track has more than one sample-to-chunk table") }
+        places.mapping = .Some(table)
+    }
+    if table.kind == four("stco") || table.kind == four("co64") {
+        if places.offsets.is_some() { fail bad("the track has more than one chunk offset table") }
+        places.offsets = .Some(table)
+    }
+}
+
+/// How long each picture stands.
+priv fn add_times(bytes: [u8], table: Part, mut track: Track) fails { Bad } {
+    let count = entries_of(bytes, table, 8)?.to_u64()
+    for at in 0..count {
+        let place = table.body + 8 + at * 8
+        let (samples, delta) = (u32_at(bytes, place)?, u32_at(bytes, place + 4)?)
+        if samples == 0 { continue }
+        let (all, span): (Option<u64>, Option<u64>) = ((try track.timed_samples.checked_add(samples.to_u64())).ok(), (try track.timed_duration.checked_add(samples.to_u64() * delta.to_u64())).ok())
+        track.timed_samples = all ?? fail bad("stts sample count overflows")
+        track.timed_duration = span ?? fail bad("stts duration overflows")
+        track.deltas = if track.deltas is .Some((low, high)) { .Some((std.num.min(low, delta), std.num.max(high, delta))) } else { .Some((delta, delta)) }
+    }
+}
+/// How many rows a table has, after a look that they all lie in it.
+priv fn entries_of(bytes: [u8], table: Part, size: u64) -> u32 fails { Bad } {
+    table.require(table.body, 8)?
+    let count = u32_at(bytes, table.body + 4)?
+    table.require(table.body + 8, count.to_u64() * size)?
+    count
+}
+/// `uniform`: the size of all of them, or 0 when each has its own, of so many `bits`, from `data` on.
+@derive(Copy)
+priv struct Sizes { count: u64, data: u64, uniform: u32, bits: u8 }
+priv fn sizes_of(bytes: [u8], table: Part) -> Sizes fails { Bad } {
+    table.require(table.body, 12)?
+    let is_packed = table.kind == four("stz2")
+    let bits: u8 = if is_packed { u8_at(bytes, table.body + 7)? } else { 32 }
+    if is_packed && bits != 4 && bits != 8 && bits != 16 { fail Bad { why: "stz2 field size $bits is not 4, 8 or 16 bits" } }
+    let uniform = if is_packed { 0 } else { u32_at(bytes, table.body + 4)? }
+    let count = u32_at(bytes, table.body + 8)?.to_u64()
+    if uniform == 0 { table.require(table.body + 12, (count * bits.to_u64() + 7) / 8)? }
+    Sizes { count, data: table.body + 12, uniform, bits }
+}
+priv fn Sizes.of(sizes: Sizes, bytes: [u8], index: u64) -> u32 fails { Bad } {
+    match sizes.bits {
+        4 => {
+            let pair = u8_at(bytes, sizes.data + index / 2)?
+            if index % 2 == 0 { (pair >> 4).to_u32() } else { (pair & 15).to_u32() }
+        }
+        8 => u8_at(bytes, sizes.data + index)?.to_u32()
+        16 => u16_at(bytes, sizes.data + index * 2)?.to_u32()
+        _ => u32_at(bytes, sizes.data + index * 4)?
+    }
+}
+/// Works out which bytes each chunk of a track has.
+priv fn add_chunks(bytes: [u8], mapping: Part, offsets: Part, sizes: Sizes, mut chunks: Vec<Chunk>) fails { Bad } {
+    let is_wide = offsets.kind == four("co64")
+    let count = entries_of(bytes, offsets, if is_wide { 8 } else { 4 })?
+    if count == 0 || count.to_u64() > sizes.count { fail bad("invalid number of chunks for the track's samples") }
+    let base = chunks.len()
+    for at in 0..count.to_u64() {
+        let start = if is_wide { u64_at(bytes, offsets.body + 8 + at * 8)? } else { u32_at(bytes, offsets.body + 8 + at * 4)?.to_u64() }
+        chunks.push(Chunk { start, end: start, samples: 0 })
+    }
+    let before: u32 = 0
+    for at in 0..entries_of(bytes, mapping, 12)?.to_u64() {
+        let place = mapping.body + 8 + at * 12
+        let (first, samples) = (u32_at(bytes, place)?, u32_at(bytes, place + 4)?)
+        if first <= before || first > count || samples == 0 { fail bad("invalid sample-to-chunk run") }
+        if u32_at(bytes, place + 8)? != 1 { fail bad("chunk refers to an unsupported sample description") }
+        chunks[base + first.to_u64() - 1].samples = samples
+        before = first
+    }
+    if chunks[base].samples == 0 { fail bad("sample-to-chunk table does not cover the first chunk") }
+    let (each, sample): (u64, u64) = (0, 0)
+    for at in base..chunks.len() {
+        if chunks[at].samples != 0 { each = chunks[at].samples.to_u64() }
+        let next = sample + each
+        if next > sizes.count { fail bad("chunks refer to more samples than the sample size table holds") }
+        let length = each * sizes.uniform.to_u64()
+        if sizes.uniform == 0 {
+            for index in sample..next {
+                let size = sizes.of(bytes, index)?
+                if size == 0 { fail bad("the track contains an empty sample") }
+                length += size.to_u64()
+            }
+        }
+        let end: Option<u64> = (try chunks[at].start.checked_add(length)).ok()
+        chunks[at].end = end ?? fail bad("chunk offset overflows")
+        sample = next
+    }
+    if sample != sizes.count { fail bad("the track has samples outside its chunks") }
+}
+/// Whether all of them lie in the media of the file, and none over another.
+priv fn check_chunks(parts: [Part], mut chunks: Vec<Chunk>) fails { Bad } {
+    chunks.sort_by_key { chunk => chunk.start }
+    let media = [part.clone() for part in parts if part.kind == MDAT]
+    let (next, body, end, before): (u64, u64, u64, u64) = (0, 0, 0, 0)
+    for chunk in chunks {
+        if chunk.start < before { fail bad("MP4 media chunks overlap") }
+        while chunk.start >= end {
+            if next >= media.len() { fail bad("chunk offset is outside the MP4 media data") }
+            body = media[next].body
+            end = media[next].end
+            next += 1
+        }
+        if chunk.start < body || chunk.end > end { fail bad("chunk runs outside the MP4 media data") }
+        before = chunk.end
+    }
+}
+
+/// What kind of pictures a track has, how large, and in which colours.
+priv fn describe(bytes: [u8], table: Part, mut track: Track) fails { Bad } {
+    table.require(table.body, 8)?
+    if u32_at(bytes, table.body + 4)? == 0 { fail bad("the sample description table is empty") }
+    let .Some(entry) = part_at(bytes, table.body + 8, table.end)? else { fail bad("the sample description table is empty") }
+    track.codec = entry.kind
+    if !is_h264(entry.kind) { return }
+    entry.require(entry.body, 78)?
+    track.size = [u16_at(bytes, entry.body + 24)?.to_u32(), u16_at(bytes, entry.body + 26)?.to_u32()]
+    for part in parts_in(bytes, entry.body + 78, entry.end)? {
+        if part.kind == four("avcC") { track.stream_colours = stream_colours(bytes, part)? }
+        if part.kind == four("colr") { track.colours = told_colours(bytes, part)? }
+    }
+}
+priv fn is_h264(codec: u32) -> bool { codec == four("avc1") || codec == four("avc3") }
+priv fn told_colours(bytes: [u8], part: Part) -> Option<Colours> fails { Bad } {
+    part.require(part.body, 4)?
+    let kind = u32_at(bytes, part.body)?
+    let has_range = kind == four("nclx")
+    if !has_range && kind != four("nclc") { return .None }
+    part.require(part.body, if has_range { 11 } else { 10 })?
+    .Some(Colours {
+        primaries: code_of(u16_at(bytes, part.body + 4)?), transfer: code_of(u16_at(bytes, part.body + 6)?), matrix: code_of(u16_at(bytes, part.body + 8)?),
+        is_full: has_range && u8_at(bytes, part.body + 10)? & 0x80 != 0,
+    })
+}
+priv fn code_of(x: u16) -> u8 { std.num.min(x, 255).to_u8() }
+
+priv const LONGEST_SPS: u64 = 4096
+/// What the head of the H.264 stream says.
+priv fn stream_colours(bytes: [u8], part: Part) -> Option<Colours> fails { Bad } {
+    part.require(part.body, 6)?
+    if u8_at(bytes, part.body + 5)? & 0x1f == 0 { return .None }
+    part.require(part.body + 6, 2)?
+    let length = u16_at(bytes, part.body + 6)?.to_u64()
+    if length > LONGEST_SPS { fail bad("the H.264 sequence parameter set is implausibly large") }
+    part.require(part.body + 8, length)?
+    if bytes.len() - (part.body + 8) < length { fail bad(CUT_OFF) }
+    colours_in(bytes[part.body + 8..part.body + 8 + length])?
+}
+/// The bits of a sequence parameter set, without the bytes that only keep it from looking like a start code.
+priv struct Bits { bytes: Vec<u8>, at: u64 }
+priv fn Bits.of(nal: [u8]) -> Bits {
+    let bytes: Vec<u8> = Vec.with_capacity(nal.len())
+    let zeros: u64 = 0
+    for byte in nal {
+        if zeros >= 2 && byte == 3 {
+            zeros = 0
+            continue
+        }
+        zeros = if byte == 0 { zeros + 1 } else { 0 }
+        bytes.push(byte)
+    }
+    Bits { bytes, at: 0 }
+}
+priv fn Bits.bit(mut bits: Bits) -> u32 fails { Bad } {
+    if bits.at / 8 >= bits.bytes.len() { fail bad("the H.264 sequence parameter set is truncated") }
+    let own = bits.bytes[bits.at / 8].to_u32() >> (7 - bits.at % 8).to_u32() & 1
+    bits.at += 1
+    own
+}
+priv fn Bits.take(mut bits: Bits, count: u32) -> u32 fails { Bad } {
+    let out: u32 = 0
+    for _ in 0..count {
+        let next = bits.bit()?
+        out = out << 1 | next
+    }
+    out
+}
+/// A number in Exp-Golomb code, and one with a sign.
+priv fn Bits.code(mut bits: Bits) -> u32 fails { Bad } {
+    let zeros: u32 = 0
+    while bits.bit()? == 0 {
+        zeros += 1
+        if zeros > 31 { fail bad("the H.264 sequence parameter set has an invalid code") }
+    }
+    let rest = bits.take(zeros)?
+    (1u32 << zeros) - 1 + rest
+}
+priv fn Bits.signed(mut bits: Bits) -> i32 fails { Bad } {
+    let code = bits.code()?
+    if code % 2 == 1 { (code / 2 + 1).to_i32() } else { -(code / 2).to_i32() }
+}
+/// Goes through the set in its order, because each part says how long it is.
+fn colours_in(nal: [u8]) -> Option<Colours> fails { Bad } {
+    let bits = Bits.of(nal)
+    let _ = bits.take(8)?
+    let profile = bits.take(8)?
+    let _ = bits.take(16)?
+    let _ = bits.code()?
+    if [100u32, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134, 135].any({ own => own == profile }) { skip_high_profile(mut bits)? }
+    let _ = bits.code()?
+    let order = bits.code()?
+    if order == 0 { let _ = bits.code()? }
+    if order == 1 {
+        let _ = bits.bit()?
+        let _ = bits.signed()?
+        let _ = bits.signed()?
+        let count = bits.code()?
+        for _ in 0..count { let _ = bits.signed()? }
+    }
+    let _ = bits.code()?
+    let _ = bits.bit()?
+    let _ = bits.code()?
+    let _ = bits.code()?
+    if bits.bit()? == 0 { let _ = bits.bit()? }
+    let _ = bits.bit()?
+    if bits.bit()? == 1 { for _ in 0..4 { let _ = bits.code()? } }
+    // What it says about how it is to be shown.
+    if bits.bit()? == 0 { return .None }
+    let has_aspect = bits.bit()? == 1
+    if has_aspect {
+        let aspect = bits.take(8)?
+        if aspect == 255 { let _ = bits.take(32)? }
+    }
+    if bits.bit()? == 1 { let _ = bits.bit()? }
+    if bits.bit()? == 0 { return .None }
+    let _ = bits.take(3)?
+    let is_full = bits.bit()? == 1
+    if bits.bit()? == 0 { return .Some(Colours { primaries: 2, transfer: 2, matrix: 2, is_full }) }
+    let primaries = bits.take(8)?.to_u8()
+    let transfer = bits.take(8)?.to_u8()
+    let matrix = bits.take(8)?.to_u8()
+    .Some(Colours { primaries, transfer, matrix, is_full })
+}
+/// What only the higher profiles have: how colours are sampled, and scaling lists.
+priv fn skip_high_profile(mut bits: Bits) fails { Bad } {
+    let chroma = bits.code()?
+    if chroma == 3 { let _ = bits.bit()? }
+    let _ = bits.code()?
+    let _ = bits.code()?
+    let _ = bits.bit()?
+    if bits.bit()? == 0 { return }
+    let lists: u32 = if chroma == 3 { 12 } else { 8 }
+    for list in 0..lists {
+        if bits.bit()? == 0 { continue }
+        let (last, next): (i32, i32) = (8, 8)
+        let entries: u32 = if list < 6 { 16 } else { 64 }
+        for _ in 0..entries {
+            if next != 0 {
+                let change = bits.signed()?
+                next = last.wrapping_add(change).wrapping_add(256) % 256
+            }
+            if next != 0 { last = next }
+        }
+    }
+}
+
+/// Lends the bytes of a file, which nobody else changes meanwhile.
+priv fn opened(path: str) -> std.ReadMap needs { std.sys.Fs } fails { Bad } { std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(path)) catch { refused => fail Bad { why: refused.kind.message() } } }
+
+/// Reads its tables back and says what is wrong with it: other pictures than these, no steady rate, other colours, the index behind the pictures, a sound track that nobody asked for. Nothing: it
+/// is right. Every number of the file is checked before it is used as a place or a count.
+///
+/// Some ms, by the length of the tables. For `dash.files.Stage.publish`.
+pub fn check_video(path: str, wanted: Wanted) -> Option<str> needs { std.sys.Fs } {
+    let file = opened(path) catch { refused => return .Some("$path could not be read back: ${refused.why}") }
+    let found = try tables_of(file.view_of())
+    let _ = try file.close()
+    match move found {
+        .Ok(tables) => wrong_with(path, tables, wanted)
+        .Err(refused) => .Some("$path could not be read back: ${refused.why}")
+    }
+}
+priv fn wrong_with(path: str, tables: Tables, wanted: Wanted) -> Option<str> {
+    if !tables.is_index_first { return .Some("$path is not fast-start: its index follows the media data") }
+    let .Some(video) = tables.video else { return .Some("$path has no video track") }
+    if !is_h264(video.codec) { return .Some("$path video is not H.264") }
+    if video.samples != wanted.frames { return .Some("$path holds ${video.samples} video frames; ${wanted.frames} were scheduled and accepted") }
+    if video.size != wanted.size { return .Some("$path is ${video.size[0]}x${video.size[1]}, not ${wanted.size[0]}x${wanted.size[1]}") }
+    if video.deltas is .Some((low, high)) && high - low > 1 { return .Some("$path video is not constant frame rate") }
+    if !lasts(video, wanted) {
+        return .Some("$path video lasts ${game.text.fixed(video.timed_duration.to_f64() / video.timescale.to_f64(), 4)} s; ${wanted.frames} frames at ${wanted.fps} fps last ${game.text.fixed(wanted.frames.to_f64() / wanted.fps.to_f64(), 4)} s")
+    }
+    if video.stream_colours is .None && video.colours is .None { return .Some("$path does not signal its colour encoding") }
+    for told in [video.stream_colours, video.colours] { if told is .Some(own) && own != TELEVISION { return .Some("$path signals ${own.text()}; expected ${TELEVISION.text()}") } }
+    if tables.has_audio { .Some("$path has an audio track that was not asked for") } else { .None }
+}
+/// Whether its pictures take as long as they should, to half a unit of its clock. Nothing that is right comes near the end of these numbers.
+priv fn lasts(video: Track, wanted: Wanted) -> bool {
+    let (has, should): (Option<u64>, Option<u64>) = ((try video.timed_duration.checked_mul(wanted.fps.to_u64())).ok(), (try wanted.frames.checked_mul(video.timescale.to_u64())).ok())
+    let .Some(own) = has else { return false }
+    let .Some(right) = should else { return false }
+    let apart = if own > right { own - right } else { right - own }
+    apart <= video.timescale.to_u64() / 2
+}
+
+/// The bytes of the pictures alone, without the tables: of samples, to measure what a film needs.
+pub fn picture_bytes(path: str) -> u64 needs { std.sys.Fs } fails { EncoderFault } {
+    let file = opened(path) catch { refused => fail EncoderFault { why: refused.why.clone() } }
+    let found = try tables_of(file.view_of())
+    let _ = try file.close()
+    match move found {
+        .Ok(tables) => {
+            let bytes: u64 = 0
+            for part in tables.parts { if part.kind == MDAT { bytes += part.end - part.start } }
+            bytes
+        }
+        .Err(refused) => fail EncoderFault { why: refused.why.clone() }
+    }
+}
+
+/// Brings the index of a file in front of its pictures, so that a player can begin before it has all of it. Windows writes it behind them. The file is copied once: 0.5 s for a gigabyte.
+fn bring_index_forward(path: str) needs { std.sys.Fs } fails { EncoderFault } {
+    let file = opened(path) catch { refused => fail EncoderFault { why: refused.why.clone() } }
+    let beside = "$path.faststart"
+    let made = try copy_with_index_first(file.view_of(), beside)
+    let _ = try file.close()
+    match move made {
+        .Ok(is_copied) => if !is_copied { return }
+        .Err(refused) => {
+            let _ = try std.sys.Fs.remove(beside)
+            fail EncoderFault { why: refused.why.clone() }
+        }
+    }
+    let _ = try std.sys.Fs.remove(path)
+    std.sys.Fs.rename(beside, path) catch { refused => {
+        let _ = try std.sys.Fs.remove(beside)
+        fail EncoderFault { why: refused.kind.message() }
+    } }
+}
+/// False when it is there already.
+priv fn copy_with_index_first(bytes: [u8], beside: str) -> bool needs { std.sys.Fs } fails { Bad } {
+    let parts = parts_in(bytes, 0, bytes.len())?
+    let (index, media) = (parts.find_index({ part => part.kind == MOOV }), parts.find_index({ part => part.kind == MDAT }))
+    let .Some(at) = index else { return false }
+    let .Some(first) = media else { return false }
+    let (moov, mdat) = (parts[at], parts[first])
+    if moov.start < mdat.start { return false }
+    let own: Vec<u8> = bytes[moov.start..moov.end].to_vec()
+    let shift = Shift { from: mdat.start, until: moov.start, by: moov.end - moov.start }
+    move_offsets(mut own, 0, own.len(), shift, 0)?
+    let fd = std.sys.Fs.open(beside, .CreateNew) catch { refused => fail Bad { why: refused.kind.message() } }
+    let written = try write_pieces(fd, bytes, own, shift)
+    let closed = try std.sys.Fs.close(move fd)
+    if written is .Err(refused) { fail Bad { why: refused.kind.message() } }
+    if closed is .Err(refused) { fail Bad { why: refused.kind.message() } }
+    true
+}
+priv fn write_pieces(fd: std.os.Fd, bytes: [u8], index: [u8], shift: Shift) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_all(fd, bytes[..shift.from])?
+    std.sys.Fs.write_all(fd, index)?
+    std.sys.Fs.write_all(fd, bytes[shift.from..shift.until])?
+    std.sys.Fs.write_all(fd, bytes[shift.until + shift.by..])?
+}
+/// Whatever lies from one place to another in the file goes back by so many bytes.
+@derive(Copy)
+priv struct Shift { from: u64, until: u64, by: u64 }
+/// Only follow the path to the chunk offsets. A damaged encoder can nest boxes arbitrarily.
+priv fn move_offsets(mut bytes: Vec<u8>, from: u64, end: u64, shift: Shift, depth: u64) fails { Bad } {
+    let path = [MOOV, four("trak"), four("mdia"), four("minf"), four("stbl")]
+    for part in parts_in(bytes, from, end)? {
+        if path.any({ kind => kind == part.kind }) {
+            if depth >= path.len() || part.kind != path[depth] { fail bad("invalid MP4 index nesting") }
+            move_offsets(mut bytes, part.body, part.end, shift, depth + 1)?
+            continue
+        }
+        let is_wide = part.kind == four("co64")
+        if !is_wide && part.kind != four("stco") { continue }
+        let count = entries_of(bytes, part, if is_wide { 8 } else { 4 })?
+        for at in 0..count.to_u64() {
+            let place = part.body + 8 + at * (if is_wide { 8 } else { 4 })
+            let old = if is_wide { u64_at(bytes, place)? } else { u32_at(bytes, place)?.to_u64() }
+            if old < shift.from || old >= shift.until { continue }
+            let new = old + shift.by
+            if !is_wide && new > std.u32.MAX.to_u64() { fail bad("stco offset exceeds 32-bit range") }
+            for byte in 0..(if is_wide { 8u64 } else { 4u64 }) { bytes[place + byte] = (new >> ((if is_wide { 7 } else { 3 }) - byte) * 8).to_u8() }
+        }
+    }
+}

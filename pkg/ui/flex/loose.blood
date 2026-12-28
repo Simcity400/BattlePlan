@@ -1,0 +1,141 @@
+/// Boxes that lie outside of rows and columns, by their distance from the edges of their holder.
+/// https://www.w3.org/TR/css-position-3/#abspos-layout
+namespace ui.flex
+
+@derive(Copy, Eq)
+priv enum End { First, Middle, Last }
+/// The stretch a box would stand in, and at which end of it.
+@derive(Copy)
+priv struct Stand { from: f32 = 0.0f32, to: f32 = 0.0f32, end: End = .First }
+
+/// Notes for the loose boxes of a container where they would stand if they were part of it.
+fn Flex.stand_loose(mut flex: Flex, own: Shared) {
+    if flex.loose.is_empty() { return }
+    let (axis, padding) = (own.axis, own.style.padding)
+    let main = Stand { from: padding.main_start(axis), to: own.size.long(axis) - padding.main_end(axis), end: match own.style.justify { .Start | .Between => .First, .End => .Last, .Middle => .Middle } }
+    let child = flex.nodes[own.node].first
+    while child != NOTHING {
+        let node = child.to_u64()
+        child = flex.nodes[node].next
+        let style = flex.nodes[node].style
+        if !(style.position is .Loose) { continue }
+        let end: End = match style.align_self ?? own.style.align { .Stretch | .Start | .Baseline => .First, .End => .Last, .Middle => .Middle }
+        let cross = Stand { from: padding.cross_start(axis), to: own.size.cross(axis) - padding.cross_end(axis), end }
+        flex.nodes[node].room_x = if axis is .Row { main } else { cross }
+        flex.nodes[node].room_y = if axis is .Row { cross } else { main }
+    }
+}
+
+/// One direction of a loose box: how long its holder is, how far it is to lie from both ends, what margins it has there.
+@derive(Copy)
+priv struct Way { whole: f32, start: Option<f32>, end: Option<f32>, before: Option<f32>, after: Option<f32>, stand: Stand, align: Option<Align>, is_across: bool, holder_scrolls: bool }
+
+priv fn put_at(from: f32, to: f32, size: f32, end: End) -> f32 {
+    match end {
+        .First => from
+        .Last => to - size
+        .Middle => (from + to - size) / 2.0
+    }
+}
+/// The stretch of the holder that is left to the box.
+priv fn Way.left(way: Way) -> (f32, f32) {
+    let (from, to): (f32, f32) = (0.0, way.whole)
+    let gives_start = false
+    if way.start is .Some(s) {
+        from = s
+        if way.end is .Some(e) { to = way.whole - e }
+    } else { if way.end is .Some(e) {
+        to = way.whole - e
+        gives_start = true
+    } else {
+        match way.stand.end {
+            .First => from = way.stand.from
+            .Last => to = way.stand.to
+            .Middle => {
+                let centre = (way.stand.from + way.stand.to) / 2.0
+                let behind = way.whole - centre
+                if centre.abs() <= behind.abs() { to = 2.0 * centre } else { from = way.whole - 2.0 * behind }
+            }
+        }
+    } }
+    if to < from { if gives_start { from = to } else { to = from } }
+    (from, to)
+}
+priv fn Way.filled(way: Way) -> f32 {
+    let (from, to) = way.left()
+    (to - from - ((way.before ?? 0.0) + (way.after ?? 0.0))).max(0.0)
+}
+/// Whether a box without a size of its own fills what is left to it.
+priv fn Way.fills(way: Way) -> bool {
+    if way.start is .None || way.end is .None { return false }
+    if way.align is .Some(align) { align is .Stretch } else { true }
+}
+priv fn Way.margins(way: Way, size: f32) -> (f32, f32) {
+    if way.before is .Some(before) { if way.after is .Some(after) { return (before, after) } }
+    if way.start is .None || way.end is .None { return (way.before ?? 0.0, way.after ?? 0.0) }
+    let (from, to) = way.left()
+    let free = to - from - size
+    if way.before is .Some(before) { return (before, free - before) }
+    if way.after is .Some(after) { return (free - after, after) }
+    if free < 0.0 && way.is_across { (0.0, free) } else { (free / 2.0, free / 2.0) }
+}
+/// Where the box begins.
+priv fn Way.place(way: Way, size: f32, margins: (f32, f32)) -> f32 {
+    let (from, to) = way.left()
+    let (before, after) = margins
+    let outer = size + before + after
+    if way.start is .None {
+        if way.end is .None { return put_at(way.stand.from, way.stand.to, outer, way.stand.end) + before }
+        return to - size - after
+    }
+    if way.end is .None || way.before is .None || way.after is .None { return from + before }
+    let end: End = match way.align ?? .Stretch { .Stretch | .Start | .Baseline => .First, .End => .Last, .Middle => .Middle }
+    if outer <= to - from || way.align is .None { return put_at(from, to, outer, end) + before }
+    // It does not fit: it may stick out as far as its holder goes, or can be scrolled to.
+    let (low, high) = (from.min(0.0), if way.holder_scrolls { std.f32.INFINITY } else { to.max(way.whole) })
+    if outer <= high - low { put_at(from, to, outer, end).min(high - outer).max(low) + before } else { low + before }
+}
+
+/// Places the loose boxes of a holder. `size` and `corner`: the part of the page they can lie in, from the holder's corner.
+fn Flex.place_loose(mut flex: Flex, holder: u64, size: Size, corner: Point, measure: (u64, Known, Room) -> Size) {
+    for l in 0..flex.loose.len() {
+        let node = flex.loose[l].to_u64()
+        if flex.nodes[node].holder.to_u64() == holder { flex.place_one(node, holder, size, corner, measure) }
+    }
+}
+priv fn Flex.place_one(mut flex: Flex, node: u64, holder: u64, size: Size, corner: Point, measure: (u64, Known, Room) -> Size) {
+    let style = flex.nodes[node].style
+    let whole = Known { width: .Some(size.width), height: .Some(size.height) }
+    // Where it would stand was noted in its parent; here it counts from the holder.
+    let (x, y) = (flex.nodes[node].room_x, flex.nodes[node].room_y)
+    let up = flex.nodes[node].parent.to_u64()
+    while up != holder {
+        let at = flex.nodes[up].at
+        x = Stand { from: x.from + at.x, to: x.to + at.x, end: x.end }
+        y = Stand { from: y.from + at.y, to: y.to + at.y, end: y.end }
+        up = (if flex.nodes[up].style.position is .Loose { flex.nodes[up].holder } else { flex.nodes[up].parent }).to_u64()
+    }
+    x = Stand { from: x.from - corner.x, to: x.to - corner.x, end: x.end }
+    y = Stand { from: y.from - corner.y, to: y.to - corner.y, end: y.end }
+    let by = flex.nodes[holder].style
+    let across = Way { whole: size.width, start: style.inset.left.in(whole.width), end: style.inset.right.in(whole.width), before: style.margin.left.in(whole.width), after: style.margin.right.in(whole.width), stand: x, align: .None, is_across: true, holder_scrolls: by.overflow_x.scrolls() }
+    let down = Way { whole: size.height, start: style.inset.top.in(whole.height), end: style.inset.bottom.in(whole.height), before: style.margin.top.in(whole.width), after: style.margin.bottom.in(whole.width), stand: y, align: style.align_self, is_across: false, holder_scrolls: by.overflow_y.scrolls() }
+    let (px, py) = (style.padding.left + style.padding.right, style.padding.top + style.padding.bottom)
+    let (own_least, most) = (least_of(style, whole), most_of(style, whole))
+    let least = Known { width: .Some((own_least.width ?? px).max(px)), height: .Some((own_least.height ?? py).max(py)) }
+    let known = Known { width: known_within(style.width.in(whole.width), least.width, most.width), height: known_within(style.height.in(whole.height), least.height, most.height) }
+    let fill = Size { width: across.filled(), height: down.filled() }
+    let room = Room { width: .Room(within(fill.width, least.width, most.width)), height: .Room(within(fill.height, least.height, most.height)) }
+    if known.width is .None && across.fills() { known.width = .Some(within(fill.width, least.width, most.width)) }
+    if known.height is .None && down.fills() { known.height = .Some(within(fill.height, least.height, most.height)) }
+    let is_high = known.height is .Some(_)
+    let own = Size { width: known.width ?? 0.0, height: known.height ?? 0.0 }
+    if known.width is .None || known.height is .None {
+        let content = flex.compute(node, Asked { runs: false, side: .Both, known, is_high: true, parent: whole, room }, measure).size
+        own = Size { width: known.width ?? content.width, height: known.height ?? content.height }
+    }
+    own = Size { width: within(own.width, least.width, most.width), height: within(own.height, least.height, most.height) }
+    let _ = flex.compute(node, Asked { runs: true, side: .Both, known: Known { width: .Some(own.width), height: .Some(own.height) }, is_high, parent: whole, room }, measure)
+    flex.nodes[node].at = Point { x: across.place(own.width, across.margins(own.width)) + corner.x, y: down.place(own.height, down.margins(own.height)) + corner.y }
+    flex.nodes[node].size = own
+}

@@ -1,0 +1,392 @@
+namespace map.view
+
+priv fn at_hour(hour: i32) -> map.hour.Moment { map.hour.Moment { at: record.file.RunHour { run: 3, hour }, read_from: 0 } }
+/// An hour that somebody has worked out, `took` seconds behind the ask.
+priv fn made(hour: i32, rooms: u64, took: f64) -> NextHour {
+    let slot = HourSlot.new(map.hour.History.nothing())
+    slot.rooms = rooms
+    let options = options_of("default")
+    let nowhere = map.layers.run.Ground { west: 0.0f32, east: 1.0f32, south: 0.0f32, north: 1.0f32 }
+    NextHour {
+        slot, base: rooms, at: at_hour(hour), line: 1, options, camera: map.layers.run.Heights { height: 900.0f32, target: .None }, ground: nowhere, own: OwnReads.nothing(), offers: map.raids.RaidOffers.nothing()
+        nothing: script.triggers.World.of_held(0, []), code: script.triggers.Code.new(.Caller), asked_ns: 1_000, made_ns: 1_000 + (took * 1.0e9).to_u64(), is_made: true, passed: PassedHours.new()
+    }
+}
+
+/// An hour on its way: in which picture it is there, and how many seconds it has taken.
+@derive(Copy)
+priv struct OnItsWay { hour: i32, due: u64, took: f64, is_pulled: bool = false }
+/// Plays a week a second at 60 pictures a second, 2.8 hours between two of them, and tells of each picture how many hours it is behind the hand. `late`: of one asked for in this picture, in how many pictures it comes and what it takes.
+priv fn hours_behind(pictures: u64, late: u64 -> (u64, f64)) -> Vec<i32> {
+    let (speed, beat, lane, shown) = (168.0f64, 1.0f64 / 60.0, NextLane.new(), 1_000i32)
+    let (away, behind): (Vec<OnItsWay>, Vec<i32>) = ([], [])
+    for picture in 0..pictures {
+        let position = 1_000.0 + picture.to_f64() * beat * speed
+        let hand = position.floor().to_i32()
+        for own in away { if own.due <= picture { lane.receive(made(own.hour, 7, own.took)) } }
+        away.retain({ own => own.due > picture })
+        match lane.goal(.Some(at_hour(shown)), 1, 7, at_hour(hand), Plays { speed, position }) {
+            .Come(at) => {
+                assert at.at.hour > shown && at.at.hour <= hand
+                shown = at.at.hour
+            }
+            .Before => {}
+            // Nobody builds a layer in the picture itself.
+            _ => { assert hand == shown }
+        }
+        behind.push(hand - shown)
+        assert lane.come.len() + away.len() <= ABREAST
+        if lane.wants(at_hour(shown), Plays { speed, position }, away.len(), { hour => .Some(at_hour(hour)) }) is .Some(at) {
+            let (pictures_, took) = late(picture)
+            away.push(OnItsWay { hour: at.at.hour, due: picture + pictures_, took })
+        }
+    }
+    behind
+}
+test "while time plays a picture shows the hour that was worked out for it, or all of it the one before, also when an answer comes late" {
+    // In time: never ahead of the hand, and less than a picture's hours behind it.
+    let usual = hours_behind(60, { _ => (1u64, 0.004f64) })
+    for at in 2..usual.len() { assert usual[at] == 0 || usual[at] == 1 }
+    // One answer comes three pictures late. The next hour is worked out beside it, so one picture stands and no other.
+    let one = hours_behind(60, { picture => if picture == 30 { (4u64, 0.06f64) } else { (1u64, 0.004f64) } })
+    for at in 2..one.len() { assert one[at] <= (if at == 31 { 3 } else { 1 }) }
+    // All that are asked for are late for three pictures: the pictures stand as long as nothing comes, and then go on at once.
+    let all = hours_behind(60, { picture => if picture >= 30 && picture < 34 { (34 - picture, 0.06f64) } else { (1u64, 0.004f64) } })
+    assert all[33] > 6
+    for at in 2..all.len() { assert all[at] <= (if at > 30 && at < 35 { 9 } else { 1 }) }
+    // On a slow computer each takes longer than a picture stands. Two of them side by side, asked for earlier, bring every picture its own.
+    let slow = hours_behind(200, { _ => (2u64, 0.025f64) })
+    for at in 20..slow.len() { assert slow[at] <= 1 }
+}
+
+test "a hand that has come to the end of a play gets its own hour" {
+    let (lane, shown, away) = (NextLane.new(), 1_000i32, Option<i32>.None)
+    for picture in 0..40u64 {
+        // It stands from the 20th picture on, though nobody has said that time no longer plays.
+        let position = 1_000.0 + std.num.min(picture, 20).to_f64() * 2.8
+        if away is .Some(hour) { lane.receive(made(hour, 7, 0.004)) }
+        away = .None
+        if lane.goal(.Some(at_hour(shown)), 1, 7, at_hour(position.floor().to_i32()), Plays { speed: 168.0, position }) is .Come(at) { shown = at.at.hour }
+        if lane.wants(at_hour(shown), Plays { speed: 168.0, position }, 0, { hour => .Some(at_hour(hour)) }) is .Some(at) { away = .Some(at.at.hour) }
+    }
+    assert shown == 1_056
+}
+
+test "behind a pause the hour on which it stopped comes, also when another one was on its way" {
+    // Time stops at 1,000 while the picture shows 999 and 1,001 has been worked out.
+    for is_there in [true, false] {
+        let lane = NextLane.new()
+        for at in 0..5u64 { lane.follow(Plays { speed: 60.0, position: 995.0 + at.to_f64() }) }
+        lane.asked = .Some(at_hour(1_001))
+        if is_there { lane.receive(made(1_001, 7, 0.004)) }
+        let stops = Plays { speed: 0.0, position: 1_000.0 }
+        assert lane.goal(.Some(at_hour(999)), 1, 7, at_hour(1_000), stops) == .Before && lane.come.is_empty()
+        assert lane.wants(at_hour(999), stops, if is_there { 0 } else { 1 }, { hour => .Some(at_hour(hour)) }) == .Some(at_hour(1_000))
+        lane.receive(made(1_000, 7, 0.004))
+        assert lane.goal(.Some(at_hour(999)), 1, 7, at_hour(1_000), stops) == .Come(at_hour(1_000))
+    }
+}
+
+/// A hand that goes on 60 days a second, ten milliseconds from picture to picture. One that stands gets no hour but its own.
+priv fn beat_of(picture: u64) -> Plays { Plays { speed: 1_440.0, position: 1_000.0 + picture.to_f64() * 14.4 } }
+
+test "an hour that takes longer than a picture is asked for where the hand will be then, and one that nobody comes to any more is left" {
+    let lane = NextLane.new()
+    // The first hour, for which nobody waits, says nothing.
+    lane.receive(NextHour { is_warm: true, ..made(10, 7, 0.5) })
+    for at in 0..5u64 { lane.follow(Plays { speed: 100.0, position: at.to_f64() }) }
+    assert lane.took == 0.0 && (lane.beat - 0.01).abs() < 1.0e-6 && lane.lead() < 0.01 && lane.lead() > 0.009
+    // Pictures that stand longer now and then, and one in between, leave it where it is; at another rate it goes there.
+    for passed in [0.02f64, 0.01, 0.002, 0.011, 0.03, 0.01] { lane.follow(Plays { speed: 100.0, position: (lane.position ?? 0.0) + passed * 100.0 }) }
+    assert (lane.beat - 0.01).abs() < 0.0005
+    for passed in [Vec.filled(60, 0.004f64), Vec.filled(90, 0.01f64)] {
+        for own in passed { lane.follow(Plays { speed: 100.0, position: (lane.position ?? 0.0) + own * 100.0 }) }
+        assert (lane.beat - passed[0]).abs() < 0.0002
+    }
+    // One alone that takes long changes nothing, and behind some of them it is asked for three pictures ahead.
+    lane.receive(made(10, 7, 0.024))
+    assert lane.lead() < 0.01
+    for _ in 0..12u64 { lane.receive(made(10, 7, 0.024)) }
+    assert lane.lead() > 0.029 && lane.lead() < 0.03
+    // The hand has jumped away from it, or it was laid out for another room.
+    assert lane.goal(.Some(at_hour(990)), 1, 7, at_hour(1_000), beat_of(1)) == .Before && lane.come.is_empty() && lane.idle.len() == 14
+    lane.receive(made(1_000, 6, 0.004))
+    assert lane.goal(.Some(at_hour(990)), 1, 7, at_hour(1_000), beat_of(2)) == .Before && lane.come.is_empty()
+    // It waits for the hand, and comes with the first picture that is there.
+    lane.receive(made(1_005, 7, 0.004))
+    assert lane.goal(.Some(at_hour(990)), 1, 7, at_hour(1_000), beat_of(3)) == .Before && lane.come.len() == 1
+    assert lane.goal(.Some(at_hour(990)), 1, 7, at_hour(1_006), beat_of(4)) == .Come(at_hour(1_005))
+    // Behind a jump back what was worked out for the play before is left, and what was asked for since comes.
+    assert lane.goal(.Some(at_hour(1_006)), 1, 7, at_hour(300), beat_of(5)) == .Before && lane.come.is_empty()
+    lane.receive(made(300, 7, 0.004))
+    assert lane.goal(.Some(at_hour(1_006)), 1, 7, at_hour(303), beat_of(6)) == .Come(at_hour(300))
+    // An agent looks at an hour while the clock stands: he sees that one. Another history has nothing to do with the picture.
+    assert lane.goal(.Some(at_hour(990)), 1, 7, at_hour(1_006), Plays { is_held: true, ..beat_of(7) }) == .AtOnce
+    assert lane.goal(.None, 2, 7, at_hour(1_006), beat_of(8)) == .Asked && lane.come.is_empty() && lane.goal(.Some(at_hour(1_006)), 2, 7, at_hour(1_006), beat_of(9)) == .Asked
+    // One of which the memory lacks something is no answer, and whoever reads the recording is told.
+    lane.receive(NextHour { is_made: false, ..made(1_008, 7, 0.004) })
+    assert lane.come.is_empty() && lane.lacks && lane.goal(.Some(at_hour(1_006)), 1, 7, at_hour(1_009), beat_of(10)) == .Before
+}
+
+test "changing mode can finish before the next worker hour, also behind a pause" {
+    let slot = HourSlot.new(map.hour.History.nothing())
+    let lane = NextLane.new()
+    let visible = at_hour(1_000)
+    let hand = at_hour(1_011)
+    slot.shown = .Some(ShownHour { line: 1, hour: 1_000, viewer: .None })
+    slot.pair.shown.begin(visible)
+    for speed in [168.0f64, 0.0] {
+        let plays = Plays { speed, position: 1_011.0 }
+        assert lane.goal(.Some(visible), 1, 0, hand, plays) == .Before
+        slot.is_behind = true
+        assert slot.hour_for_options(1, hand, true) == .Some(visible)
+        assert slot.hour_for_options(2, hand, true) is .None
+        assert slot.hour_for_options(1, hand, false) is .None
+    }
+    slot.is_behind = false
+    assert slot.hour_for_options(1, hand, true) == .Some(visible)
+    assert slot.hour_for_options(1, hand, false) == .Some(hand)
+}
+
+test "a pulled time line is followed a picture behind, wherever the hand goes, and the hour on which it stops comes" {
+    let lane = NextLane.new()
+    let (shown, asked_for): (i32, Option<i32>) = (1_000, .None)
+    let hands: [i32; 12] = [1_300, 1_700, 1_650, 900, 400, 400, 2_000, 2_600, 2_500, 2_400, 2_400, 2_400]
+    for at in 0..hands.len() {
+        // An answer takes a picture, and the one to the fourth ask takes three.
+        if asked_for is .Some(hour) && !(at > 3 && at < 6) {
+            lane.receive(NextHour { is_sought: true, ..made(hour, 7, 0.02) })
+            asked_for = .None
+        }
+        let plays = Plays { speed: 0.0, position: hands[at].to_f64(), is_sought: at < 11 }
+        match lane.goal(.Some(at_hour(shown)), 1, 7, at_hour(hands[at]), plays) {
+            .Come(hour) => {
+                // What has come is shown although the hand is elsewhere by now, or a hand that never rests would see nothing move.
+                shown = hour.at.hour
+                lane.lay_back()
+            }
+            .Before => {}
+            _ => { assert shown == hands[at] }
+        }
+        // One after the other: never a second one while the first is on its way.
+        if lane.wants(at_hour(shown), plays, if asked_for is .Some(_) { 1 } else { 0 }, { hour => .Some(at_hour(hour)) }) is .Some(next) {
+            assert asked_for is .None && next.at.hour == hands[at]
+            asked_for = .Some(next.at.hour)
+        }
+        if at == 1 || at == 2 { assert shown == hands[at - 1] }
+    }
+    assert shown == 2_400
+    // One of another line, or with room that lies otherwise, is never shown.
+    lane.receive(NextHour { is_sought: true, ..made(50, 6, 0.02) })
+    assert lane.goal(.Some(at_hour(2_400)), 1, 7, at_hour(60), Plays { speed: 0.0, position: 60.0, is_sought: true }) == .Before && lane.come.is_empty()
+}
+
+test "a hand that pulls while time plays is never answered with an hour that the play foresaw" {
+    let lane = NextLane.new()
+    let plays = Plays { speed: 168.0, position: 1_000.0 }
+    assert lane.goal(.Some(at_hour(998)), 1, 7, at_hour(1_000), plays) == .Before
+    lane.receive(made(1_003, 7, 0.02))
+    // Pulled back from there: what comes next is where the hand has been, and nothing before it.
+    let pulls = Plays { speed: 0.0, position: 400.0, is_sought: true }
+    assert lane.goal(.Some(at_hour(1_000)), 1, 7, at_hour(400), pulls) == .Before && lane.come.is_empty()
+    lane.receive(made(1_006, 7, 0.02))
+    lane.receive(NextHour { is_sought: true, ..made(400, 7, 0.02) })
+    assert lane.goal(.Some(at_hour(1_000)), 1, 7, at_hour(350), pulls) == .Come(at_hour(400))
+}
+
+test "an hour is put into its place only while neither set has made room since, however often each has done it" {
+    let history = map.hour.History.nothing()
+    let (fronts, ways) = (map.hour.Wanted.nothing(), map.hour.Wanted.nothing())
+    fronts.table(.Divisions)
+    ways.table(.TaskForces)
+    let (mine, next) = (HourSlot.new(history), made(1_000, 7, 0.02))
+    mine.rooms = 7
+    assert next.fits(mine.rooms)
+    // As it happened on 28 December: a click asked for columns of its own while the next hour was worked out with a layer more. Both have grown once.
+    mine.make_room(history, fronts)
+    assert !next.fits(mine.rooms)
+    next.slot.make_room(history, ways)
+    assert mine.rooms == next.slot.rooms && !next.fits(mine.rooms)
+    // Nor does one that alone has grown.
+    let other = made(1_000, 7, 0.02)
+    other.slot.make_room(history, ways)
+    assert !other.fits(7)
+    let lane = NextLane.new()
+    lane.receive(move other)
+    assert lane.goal(.Some(at_hour(990)), 1, 7, at_hour(1_000), Plays { speed: 100.0, position: 1_000.0 }) == .Before && lane.come.is_empty()
+}
+
+/// Pulls the time line `step` hours a picture, lets it go in picture `let_go`, and either rests there or plays on at once at the highest speed. An hour is there `late` pictures behind the ask.
+/// Tells what was wrong.
+priv fn pulls_and_lets_go(step: i32, late: u64, let_go: u64, plays_on: bool) -> Vec<str> needs { wgpu.Calls, wgpu.Memory } {
+    let wrong: Vec<str> = []
+    let what = "$step hours a picture, $late late, let go in $let_go, ${if plays_on { "played on" } else { "at rest" }}"
+    let nobody = Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_bases: [] }
+    let line = record.hour.Line { id: 1, branch: record.hour.Branch { id: 1, tip: 0 }, stretches: [], joins: [], gaps: [], live: false }
+    let options = options_of("default")
+    let view_ = bare_view(camera_at(2816.0f32, 90.0f32))
+    let first = ShownHour { line: 1, hour: 1_000, viewer: .Some(3) }
+    view_.is_served_ahead = true
+    view_.slot.shown = .Some(first)
+    view_.shown = .Some(first)
+    view_.before = .Some((STILL_CLOCKS, .Stands))
+    let (away, hand, landed, played_over): (Vec<OnItsWay>, i32, bool, u64) = ([], 1_000, false, 0)
+    for picture in 1..let_go + 30 {
+        let is_pulled = picture < let_go
+        hand += if is_pulled { step } else if plays_on { 24 } else { 0 }
+        for own in away { if own.due <= picture { view_.next.receive(NextHour { is_sought: own.is_pulled, ..made(own.hour, 7, own.took) }) } }
+        away.retain({ own => own.due > picture })
+        let pace: Pace = if is_pulled { .Jumps } else if plays_on { .Runs(1_440.0) } else { .Stands }
+        let turn = ViewTurn { hour: hand, ..turn_of(options, view_.sought.pace(AskedHour { line: 1, seek: 0, hour: hand, pace }, view_.shown), view_.camera, nobody) }
+        let last = view_.shown ?? first
+        let now = last.hour
+        if view_.plays(turn) is .Some(plays) {
+            match view_.next.goal(.Some(at_hour(last.hour)), 1, 7, at_hour(hand), plays) {
+                .Come(at) => now = at.at.hour
+                .Asked => now = hand
+                _ => {}
+            }
+        }
+        let shown = ShownHour { hour: now, ..last }
+        let jumps = Times.of(turn, view_.before).jumps
+        if now != last.hour {
+            let how = went(view_.shown, shown, jumps, line)
+            if landed {
+                // What plays goes on from there, and tells of every hour that it passes over.
+                if !plays_on || how != .On { wrong.push("$what: picture $picture was no step of a play") }
+                if passes_over(view_.shown, shown, how, jumps) { played_over += 1 }
+            } else if how != .Anew || passes_over(view_.shown, shown, how, jumps) { wrong.push("$what: picture $picture took ${now - last.hour} hours for time that had played") }
+        }
+        view_.slot.shown = .Some(shown)
+        view_.slot.is_behind = now != hand
+        view_.note_turned(turn, 1, hand)
+        if !is_pulled {
+            let has_come = now >= 1_000 + step * (let_go - 1).to_i32()
+            // At rest one more picture is due behind the one in which it came: only then everything that stands begins to move again.
+            if view_.waits() != (view_.slot.is_behind || has_come && !landed) { wrong.push("$what: behind picture $picture the next one is ${if view_.waits() { "" } else { "not " }}due") }
+            landed = landed || has_come
+        }
+        if view_.plays(turn) is .Some(plays) && view_.next.wants(at_hour(now), plays, away.len(), { hour => .Some(at_hour(hour)) }) is .Some(at) { away.push(OnItsWay { hour: at.at.hour, due: picture + late, took: late.to_f64() / 60.0, is_pulled: plays.is_sought }) }
+    }
+    if !landed || view_.sought.hour is .Some(_) || view_.sought.outlasts { wrong.push("$what: the pull never ended") }
+    let rests = view_.shown is .Some(own) && own.hour == hand && view_.before is .Some((_, pace)) && pace == .Stands
+    if (if plays_on { played_over < 4 } else { !rests }) { wrong.push("$what: what followed was not what the hand did") }
+    let ring = wgpu.Ring.new()
+    view_.close(mut ring)
+    ring.close()
+    wrong
+}
+test "a pull that is let go before its hour has come lands there by a jump, at rest as in a play that begins at once" {
+    let wrong: Vec<str> = []
+    provide { wgpu.Calls, wgpu.Memory } {
+        for step in [167i32, 5_000] { for late in [1u64, 2, 5] { for let_go in 2..7u64 { for plays_on in [false, true] { for own in move pulls_and_lets_go(step, late, let_go, plays_on) { wrong.push(own) } } } } }
+    }
+    assert std.text.join(wrong, "; ") == ""
+}
+
+/// The map at hour 1,000, at rest or while time plays, and then one picture for each of `asked`. An hour is there `late` pictures behind the ask. Tells of every other hour that came: which, whether as one that somebody has gone to,
+/// and whether a task beside the pictures had worked it out.
+priv fn hours_shown(plays_first: bool, asked: [AskedHour], late: u64) -> Vec<(i32, bool, bool)> needs { wgpu.Calls, wgpu.Memory } {
+    let out: Vec<(i32, bool, bool)> = []
+    let nobody = Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_bases: [] }
+    let options = options_of("default")
+    let view_ = bare_view(camera_at(2816.0f32, 90.0f32))
+    let first = ShownHour { line: 1, hour: 1_000, viewer: .Some(3) }
+    view_.is_served_ahead = true
+    view_.slot.shown = .Some(first)
+    view_.shown = .Some(first)
+    let stood: Pace = if plays_first { .Runs(24.0) } else { .Stands }
+    let _ = view_.sought.pace(AskedHour { line: 1, seek: 7, hour: 1_000, pace: stood }, .None)
+    view_.before = .Some((STILL_CLOCKS, stood))
+    let away: Vec<(OnItsWay, u64)> = []
+    for picture in 0..asked.len() {
+        let wish = asked[picture]
+        let line = record.hour.Line { id: wish.line, branch: record.hour.Branch { id: 1, tip: 0 }, stretches: [], joins: [], gaps: [], live: false }
+        for (own, of) in away { if own.due <= picture { view_.next.receive(NextHour { line: of, is_sought: own.is_pulled, ..made(own.hour, 7, own.took) }) } }
+        away.retain({ own => own.0.due > picture })
+        let turn = ViewTurn { hour: wish.hour, seek: wish.seek, ..turn_of(options, view_.sought.pace(wish, view_.shown), view_.camera, nobody) }
+        let last = view_.shown ?? first
+        let (now, is_beside) = (wish.hour, false)
+        if view_.plays(turn) is .Some(plays) {
+            match view_.next.goal(.Some(at_hour(last.hour)), wish.line, 7, at_hour(wish.hour), plays) {
+                .Come(at) => {
+                    now = at.at.hour
+                    is_beside = true
+                }
+                .Before => now = last.hour
+                _ => {}
+            }
+        }
+        let shown = ShownHour { hour: now, line: if now == last.hour { last.line } else { wish.line }, ..last }
+        let jumps = Times.of(turn, view_.before).jumps
+        if shown != last {
+            let how = went(view_.shown, shown, jumps, line)
+            out.push((now, how == .Anew && !passes_over(view_.shown, shown, how, jumps), is_beside))
+        }
+        view_.slot.shown = .Some(shown)
+        view_.slot.is_behind = now != wish.hour
+        view_.note_turned(turn, wish.line, wish.hour)
+        if view_.plays(turn) is .Some(plays) && view_.next.wants(at_hour(now), plays, away.len(), { hour => .Some(at_hour(hour)) }) is .Some(at) { away.push((OnItsWay { hour: at.at.hour, due: picture + late, took: late.to_f64() / 60.0, is_pulled: plays.is_sought }, wish.line)) }
+    }
+    let ring = wgpu.Ring.new()
+    view_.close(mut ring)
+    ring.close()
+    out
+}
+priv fn standing(wish: AskedHour) -> Vec<AskedHour> { Vec.from_fn(8) { _ => wish } }
+test "whichever way somebody goes to another hour it is a jump, worked out beside the pictures, and only what the clock has played is time that has passed" {
+    let still = AskedHour { line: 1, seek: 8, hour: 1_000, pace: .Stands }
+    // A key, a date, a saved view and an agent raise the clock's number of jumps, and stop it. A branch has a line of its own. A pinned hour and that of a recording that grows have no number, but no clock plays there.
+    let ways: [(str, AskedHour); 7] = [
+        ("an hour on", AskedHour { hour: 1_001, ..still }), ("a day on", AskedHour { hour: 1_024, ..still }), ("to the end", AskedHour { hour: 101_000, ..still }), ("back", AskedHour { hour: 400, ..still })
+        ("another branch", AskedHour { line: 2, seek: 7, hour: 1_300, ..still }), ("another branch, back", AskedHour { line: 2, hour: 700, ..still }), ("an hour that nobody numbered", AskedHour { seek: 7, hour: 1_400, ..still })
+    ]
+    let wrong: Vec<str> = []
+    provide { wgpu.Calls, wgpu.Memory } {
+        for (name, wish) in ways {
+            for plays_first in [false, true] {
+                // Without a number a clock that has just stopped has played up to there.
+                if plays_first && name == "an hour that nobody numbered" { continue }
+                for late in [1u64, 3] { if hours_shown(plays_first, standing(wish), late) != [(wish.hour, true, true)] { wrong.push("$name, played before: $plays_first, $late late") } }
+            }
+        }
+        // Played on right behind the jump: it lands first, also where the hand comes by the hour again that is still on the screen.
+        for (to, on) in [(5_000i32, 24i32), (997, 2)] {
+            let asked: Vec<AskedHour> = Vec.from_fn(12) { at => AskedHour { hour: to + at.to_i32() * on, pace: .Runs(1_440.0), ..still } }
+            let shown = hours_shown(false, asked, 2)
+            if shown.len() < 3 || shown[0] != (to, true, true) || !std.slice.all(shown[1..], { one => !one.1 }) { wrong.push("played on from $to") }
+        }
+        // What plays, stops on its way or goes on again is no jump.
+        let played: Vec<AskedHour> = Vec.from_fn(12) { at => AskedHour { seek: 7, hour: 1_000 + std.num.min(at, 6).to_i32() * 30, pace: if at < 6 { .Runs(1_440.0) } else { .Stands }, ..still } }
+        let shown = hours_shown(true, played, 1)
+        if shown.is_empty() || shown[shown.len() - 1].0 != 1_180 || !std.slice.all(shown, { one => !one.1 }) { wrong.push("a play that is stopped") }
+    }
+    assert std.text.join(wrong, "; ") == ""
+}
+
+test "an hour to which somebody has gone waits for none that a play has begun, and stays the only one" {
+    let lane = NextLane.new()
+    assert lane.wants(at_hour(1_000), Plays { speed: 168.0, position: 1_003.0 }, 0, { hour => .Some(at_hour(hour)) }) == .Some(at_hour(1_003))
+    let sought = Plays { speed: 0.0, position: 1_003.0, is_sought: true }
+    assert lane.wants(at_hour(1_000), sought, 1, { hour => .Some(at_hour(hour)) }) == .Some(at_hour(1_003)) && lane.wants(at_hour(1_000), Plays { position: 5_000.0, ..sought }, 1, { hour => .Some(at_hour(hour)) }) is .None
+    lane.receive(NextHour { is_sought: true, ..made(1_003, 7, 0.02) })
+    // Before the picture that takes it in nobody asks for another one, and what a play foresaw is in nobody's way.
+    lane.receive(made(1_006, 7, 0.02))
+    lane.drop_foreseen()
+    assert lane.come.len() == 1 && lane.wants(at_hour(1_000), sought, 0, { hour => .Some(at_hour(hour)) }) is .None && lane.goal(.Some(at_hour(1_000)), 1, 7, at_hour(1_003), sought) == .Come(at_hour(1_003))
+    // One whose task came to nothing never answers.
+    assert lane.wants(at_hour(1_003), Plays { position: 9.0, ..sought }, 0, { hour => .Some(at_hour(hour)) }) == .Some(at_hour(9)) && lane.wants(at_hour(1_003), Plays { position: 9.0, ..sought }, 0, { hour => .Some(at_hour(hour)) }) == .Some(at_hour(9))
+}
+
+test "until the hour of another branch is there the picture stays one of the branch that it is of" {
+    let stretch = record.hour.Stretch { run: 3, first: 100, last: 900, read_from: 100, began: 100 }
+    let line = record.hour.Line { id: 2, branch: record.hour.Branch { id: 2, tip: 3 }, stretches: [stretch], joins: [], gaps: [], live: false }
+    let slot = HourSlot.new(map.hour.History.nothing())
+    slot.shown = .Some(ShownHour { line: 1, hour: 1_000, viewer: .None })
+    slot.is_behind = true
+    slot.show_later(line, at_hour(1_000))
+    assert slot.shown is .Some(own) && own.line == 1 && own.hour == 1_000
+    // An hour that both have is one of the new branch as well.
+    slot.show_later(line, at_hour(500))
+    assert slot.shown is .Some(both) && both.line == 2 && both.hour == 500
+}

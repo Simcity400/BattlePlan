@@ -1,0 +1,63 @@
+/// The folder of the recordings, watched beside the turns.
+namespace app.turn
+
+/// Follows a folder and tells when something in it has changed (`Made.Changed`); returns as soon as `stop` is said, also while the folder is still being opened. One that can't be watched is
+/// `Made.Unwatched`. One that isn't there is no fault: the usual folder is only made when something is recorded.
+/// Several changes that nobody has taken in yet count as one.
+///
+/// X7's `Change` doesn't name the files (needs), so `folder` is listed whole after each.
+pub fn watch_folder(folder: str, stop: Mutex<sys.threads.Stop>, inbox: Inbox, ticket: Option<u64> = .None) needs { window.changes.Following } {
+    let watcher = window.changes.Watcher.after_listing(folder)
+    if ticket is .Some(number) {
+        // If the drive takes too long start listing anyway. The delayed activation
+        // then still requests a refresh for any changes missed during that listing.
+        let first = watcher.first_within(stop, app.base.PATIENCE)
+        if !(first is .Over) { inbox.put(.WatchBegan(number)) }
+        if first is .Said(heard) && !(heard is .Changed(.Listing)) { report_watch(heard, folder, inbox, ticket) }
+    }
+    while watcher.next(.Some(stop)) is .Some(heard) {
+        report_watch(heard, folder, inbox, ticket)
+    }
+    watcher.close()
+}
+priv fn report_watch(heard: window.changes.Heard, folder: str, inbox: Inbox, ticket: Option<u64>) {
+    let why: Option<str> = match heard {
+        .Missing => .None
+        .Failed(refused) => .Some("$NOT_WATCHED ${refused.why}")
+        .Changed(.Lost) => .Some(ROOT_GONE)
+        .Changed(.Listing) => return inbox.put(.Changed { folder: folder.clone() })
+    }
+    if ticket is .Some(number) {
+        inbox.put(.Unwatched { ticket: number, why })
+    } else if why is .Some(reason) {
+        inbox.put(.Failed { about: .Fact(app.bars.ABOUT_WATCHER), why: reason.clone() })
+    }
+}
+priv const NOT_WATCHED: str = "Couldn\u{2019}t watch the recordings folder for changes:"
+pub const ROOT_GONE: str = "The recordings folder was removed. Refresh the list to watch it again."
+
+/// What the task that watches is asked. `Folder`: this one from now on, or none.
+@derive(Eq)
+pub enum WatchOrder { Folder(Option<str>, u64), Over }
+/// The task that keeps one folder watched: the one that the library shows. A change of it comes as `Made.Changed`. It sleeps until another folder is wanted, and returns behind `Over`.
+///
+///     fork { keep_watch(folders, inbox) }
+pub fn keep_watch(folders: std.sync.Channel<WatchOrder>, inbox: Inbox) needs { std.tasks.Tasks, window.changes.Following } {
+    let order = next_order(folders)
+    while order is .Folder(folder, ticket) {
+        let .Some(own) = folder else {
+            order = next_order(folders)
+            continue
+        }
+        let stop: Mutex<sys.threads.Stop> = Mutex.new<sys.threads.Stop>(sys.threads.Stop.new())
+        order = scope {
+            let watching = fork { watch_folder(own, stop, inbox, .Some(ticket)) }
+            let next = next_order(folders)
+            sys.threads.say(stop)
+            watching.join_ok()
+            next
+        }
+        let _ = Mutex.into_inner(move stop)
+    }
+}
+priv fn next_order(folders: std.sync.Channel<WatchOrder>) -> WatchOrder { (try folders.recv()).ok() ?? .Over }

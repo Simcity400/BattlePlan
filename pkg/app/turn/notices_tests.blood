@@ -1,0 +1,289 @@
+namespace app.turn
+
+priv layer CaughtBuild(works: view std.sync.Channel<Work>): Errands needs { std.sys.Fs, wgpu.Gpu } {
+    fn send(move work: Work) { let _ = works.send(move work) }
+    fn order(move work: InstalledWork) { let _ = move work }
+    fn film(move job: FilmJob) { job.drop() }
+    fn read(move part: ControlsRead) { part.close() }
+    fn play(move task: PlayTask) { task.close() }
+    fn throw_away(move old: Old) { old.close() }
+    fn ask(move ask: window.Ask) { let _ = move ask }
+    fn open_card(_window: Option<wgpu.Window>) {}
+    fn watch(_folder: Option<str>, _ticket: u64) {}
+    fn running() -> (u64, u64) { (0, 0) }
+    fn hold(_saves: bool, _on: bool) {}
+    fn cancel_file(_request: str, _token: settings.machine.Token) {}
+    fn say_saving(_is_saving: bool) {}
+}
+priv fn notices_app(folder: str) -> App needs { Drawing } {
+    let places = app.base.Places {
+        config: folder.clone(), lasting: folder.clone(), data: folder.clone(), content_cache: folder.clone(), documents: settings.files.Documents.under(folder), roots: [folder.clone()], is_own_data: true, recorder: "$folder/recorder.json"
+        shared: record.settings.FolderStore { path: "$folder/folders.json", recorder: "$folder/recorder.json", default_recordings: "$folder/recordings" }
+    }
+    let start = settings.app.Start {
+        catalogue: settings.pages.Catalogue.new(), pages: .Missing, settings: .Missing, notes: .Missing, simulator: .Missing, updates_off: .Some("off"), content_ready: false, launch: .None
+        session: settings.choices.Folders.none(), set_aside: settings.choices.Folders.none(), paths: .Windows, grid: settings.pages.GridMetrics { row: 24.0f32, gap: 12.0f32, least: 260.0f32 }, channel: .None
+    }
+    let ready = Ready.of(
+        start, move places, dash.kinds.Kinds.new(), app.dialogs.Shelf.new(), glyph.Text.open(.BuiltIn), draw.style.Design.built_in(), app.pages.SystemLook {},
+        Beginning { size: window.Size { width: 1500, height: 950 }, scale: 1.0, version: "1.0.0", shared: SharedNow { stamp: .None, folders: .None } },
+    )
+    App.open(move ready, false)
+}
+priv fn last_opening(works: std.sync.Channel<Work>) -> Option<OpeningAsk> {
+    let last: Option<OpeningAsk> = .None
+    while move works.try_recv() is .Ok(work) { if move work is .Campaign(ask) { last = .Some(ask.take()) } }
+    last
+}
+priv fn write_build_fixture_first(path: str, exe: [u8]) needs { record.write.Writing } fails { record.write.NotWritten, std.sys.IoError, record.Invalid } {
+    let writer = record.write.Writer.create(std.sys.Fs.open(path, .ReadWriteCreate)?, record.write.LIVE_RULES)?
+    defer writer.close()
+    let at = writer.begin_run(0, record.file.RunStart { first: 60_000, branch: .Some(1), ..record.file.RunStart.nowhere() })?
+    let _ = writer.declare(at, record.write.table_of(.Recorded(3), .State, [(.Alive, .Number, 2)]))?
+    let identity = record.identity.Identity {
+        game_version: "1.19.5.0", exe_hash: std.crypto.sha256(exe), exe_size: exe.len(), vanilla_hash: [2; 32], dlc: [], mods: [], coverage_policy: 1
+        language: "l_english", recorder_version: "0.2", collector_hash: [3; 32]
+        verification: .Verified { launcher: record.identity.Roster.empty(), memory: record.identity.Roster.empty() }
+    }
+    let records = record.records.CampaignRecords.none()
+    records.sessions = [record.records.Session {
+        id: 1, process_id: 4, process_start_time: 9, qpc_frequency: 10_000_000, sample_boundary: .AfterHourlyUpdate, capture_mode: .Full, identity
+    }]
+    records.branches = [record.records.BranchStart { id: 1, session: 1, loaded_hour: .None, first_hour: 60_000, parent: .Unknown, reason: .SessionStart }]
+    records.cursors = [record.records.JournalCursor { source: "j", capture: 1, session: 1, segments: 1, finished: false }]
+    writer.chain(record.write.RECORDS_NAME, record.session.encode_records(records, [record.session.RunStarted { run: 0, branch: 1, why: 0, first_hour: 60_000 }])?)?
+    let state = record.session.RecorderState.outside(b"build-fixture")
+    state.saved = .Now
+    let bytes = state.encode()
+    let resume = std.bytes.Bytes.new()
+    resume.push_u32_le(1)
+    resume.push_byte(0)
+    for length in [0u64, 0, bytes.len()] { resume.push_u64_le(length) }
+    resume.push_bytes(bytes)
+    writer.put_named("recorder.resume", resume.view_of())?
+    writer.runs[at].states[0].stand(.Complete)
+    writer.end_hour(at, 60_000)?
+    writer.commit()?
+}
+priv fn write_build_fixture_next(path: str, hour: i32) needs { record.write.Writing, record.file.Reading } fails { record.write.NotWritten, std.sys.IoError, record.file.Refused } {
+    let container = record.file.Container.open(path, .Today)?
+    defer container.close()
+    let writer = record.write.Writer.resume(std.sys.Fs.open(path, .ReadWrite)?, container, record.write.LIVE_RULES)?
+    defer writer.close()
+    writer.runs[0].states[0].stand(.Complete)
+    writer.end_hour(0, hour)?
+    writer.commit()?
+}
+priv fn deliver_build_content(mut a: App, role: settings.campaigns.Role, token: settings.machine.Token, places: content.layers.ResolveOptions, mut memory: content.layers.Memory) needs { Drawing, campaign.content.Reading, record.file.Reading } {
+    let .Some(held_records) = a.own.held[0].campaign.records() else { assert false; return }
+    let records = held_records.to_owned()
+    let unpacker = a.own.held[0].campaign.recording.container.unpacker()
+    let files = campaign.content.Files.open(a.own.held[0].campaign.recording, records, places, content.layers.Stop.new(), mut memory, mut unpacker)
+    let own = campaign.content.Content.nothing(files)
+    let told = campaign.content.told_by(files, own, records)
+    files.close()
+    unpacker.close()
+    let queue: Vec<settings.app.AppEvent> = []
+    a.take_piece(Piece { of: role, token, what: .Content { own: move own, told, is_answer: false } }, mut queue)
+    a.drain(move queue)
+}
+priv fn open_build_fixture(mut own: App, role: settings.campaigns.Role, rec_path: str, works: std.sync.Channel<Work>, orders: std.sync.Channel<KeeperWork>, making: std.sync.Channel<campaign.making.Work>) -> settings.machine.Token needs { Drawing, record.file.Reading, std.tasks.Tasks } fails { campaign.open.NotStarted } {
+    let campaign_own = campaign.open.Campaign.start(campaign.open.Opening { path: rec_path.clone(), joins: std.BTreeMap.new<str, str>() }, record.write.Stop.new())?
+    let _ = own.act(.Open(settings.paths.Path.of(rec_path)))
+    let .Some(ask) = last_opening(works) else {
+        campaign_own.close()
+        assert false
+        let mint = settings.machine.Mint.new()
+        return mint.next()
+    }
+    let (stops, lists) = (std.sync.Shared.new(Stops.new()), LaneLists.new())
+    let q0: Vec<settings.app.AppEvent> = []
+    own.take_piece(Piece { of: role, token: ask.token, what: .Reachable(Reached.of(orders, lists, making, stops)) }, mut q0)
+    lists.close()
+    stops.release()
+    let about = Box.new(campaign_own.about(campaign.open.ToldByContent {}))
+    let line = campaign_own.lines[0].id
+    own.take_piece(Piece { of: role, token: ask.token, what: .Started(CampaignStarted { campaign: move campaign_own, about, line: .Some(line), is_rewritten: false, begun: [] }) }, mut q0)
+    own.drain(move q0)
+    own.clock.dt = 0.5
+    for _ in 0..3 {
+        own.clock.now += 0.5
+        own.show_bars()
+    }
+    assert own.ui.bars.place_of(.Campaign) is .Some(_)
+    let _ = own.ui.surfaces.toggle(app.bars.BarMenu.Details.key(), .Some(draw.acts.BarAct.Campaign.key()), .None)
+    ask.token
+}
+priv fn start_follow(mut a: App, role: settings.campaigns.Role, token: settings.machine.Token) -> settings.machine.Token needs { Drawing } {
+    a.clock.now += 1.0
+    let base_about = a.own.held[0].campaign.about(campaign.open.ToldByContent {})
+    let queue: Vec<settings.app.AppEvent> = []
+    a.has_looked(Of { role, token, recording: base_about.id.clone(), revision: base_about.revision.clone(), path: base_about.path.clone() }, .Saved, mut queue)
+    a.drain(move queue)
+    assert !a.own.opening.is_empty()
+    a.own.opening[0].token
+}
+priv fn shown_revision_and_origin(a: App) -> (str, str) {
+    if a.state.campaigns().shown() is .Some(shown) { (shown.recording.revision.clone(), shown.recording.origin.clone()) } else { ("", "") }
+}
+priv fn mismatch_notices(a: App) -> Vec<str> {
+    let out: Vec<str> = []
+    if a.state.campaigns().shown() is .Some(shown) {
+        for notice in shown.recording.notices {
+            if notice is .UnrecognisedBuild(own) && own.version.starts_with("This recording was made with game 1.19.5.0 (") { out.push(own.version.clone()) }
+        }
+    }
+    out
+}
+priv fn details_mismatch_lines(mut a: App) -> Vec<str> needs { Drawing } {
+    a.clock.now += 0.1
+    a.clock.dt = 0.1
+    a.show_bars()
+    let (window, now, dt) = (a.window_in_points(), a.clock.now, a.clock.dt)
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } { provide { draw.text.Plain.Glyphs(a.own.text, a.choice) } { provide { draw.text.Measure.Pilled(a.pill) } { provide { campaign.art.Shelved(a.own.art) } {
+        let look = a.dress.look(a.design, a.drawings, .Full)
+        a.ui.surfaces.begin(look, window, now, dt)
+        a.ui.bar_menus.show(mut a.ui.surfaces, bar_menus_given(a.state, a.ui.bars, a.asked, a.head), look)
+        a.ui.surfaces.finish(a.ui.layers, mut a.ui.router, mut a.ui.told)
+        a.ui.spoken.begin(TITLE, window.width(), window.height(), a.dress.scale)
+        a.ui.surfaces.say(mut a.ui.spoken, a.ui.router)
+    } } } }
+    assert a.ui.surfaces.is_open(app.bars.BarMenu.Details.key())
+    let _ = a.ui.spoken.finish(a.own.windows.said_as(a.ui.router.focused))
+    let tree = a.ui.spoken.whole()
+    let out: Vec<str> = []
+    for node in tree.nodes {
+        if node.value is .Some(text) && text.starts_with("This recording was made with game 1.19.5.0 (") { out.push(text.clone()) }
+    }
+    out
+}
+
+test "matched, changed and restored game builds show one mismatch notice in Details and keep it across a follow" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+        let role = settings.campaigns.Role { number: 0 }
+        let folder = std.r#test.TempDir.with_prefix("battleplan-details-build")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        let rec_path = "$root/r.battleplan"
+        std.sys.Fs.make_dir_all("$root/game")?
+        let exe_path = "$root/game/hoi4.exe"
+        let matched_exe = b"matched build".to_vec()
+        std.sys.Fs.write(exe_path, matched_exe)?
+        write_build_fixture_first(rec_path, matched_exe)?
+        let places = content.layers.ResolveOptions { game_dir: "$root/game", user_dir: "", cache_dir: "$root/cache", program: "1.0.0" }
+        let host = app.simulator.host.Host.new()
+        defer host.close()
+        let (works, orders, making) = (std.sync.Channel.unbounded<Work>(), std.sync.Channel.unbounded<KeeperWork>(), std.sync.Channel.unbounded<campaign.making.Work>())
+        defer works.release()
+        defer orders.release()
+        defer making.close_drain { move left => left.discard() }
+        provide { CaughtBuild(works), shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+            let own = notices_app("$root/app")
+            defer own.close()
+            let token = open_build_fixture(mut own, role, rec_path, works, orders, making)?
+            let (rev_before, origin_before) = shown_revision_and_origin(own)
+            let memory = content.layers.Memory.new()
+
+            // Matched build: opens cleanly and shows no build-mismatch notice in Details.
+            deliver_build_content(mut own, role, token, places, mut memory)
+            let matched_notices = mismatch_notices(own)
+            let matched_details = details_mismatch_lines(mut own)
+
+            // Changed-only build: warns with one mismatch notice in Details, never refuses the recording.
+            std.sys.Fs.write(exe_path, b"another installed build")?
+            deliver_build_content(mut own, role, token, places, mut memory)
+            let changed_notices = mismatch_notices(own)
+            let changed_details = details_mismatch_lines(mut own)
+
+            // Live follow with a stable journal cursor advances the revision while keeping the build mismatch notice in Details.
+            write_build_fixture_next(rec_path, 60_001)?
+            let follow_token = start_follow(mut own, role, token)
+            let newer = campaign.open.Campaign.start_again(own.own.held[0].campaign.known(), record.write.Stop.new())?
+            let newer_about = newer.about(campaign.open.ToldByContent {})
+            let q1: Vec<settings.app.AppEvent> = []
+            own.take_piece(Piece { of: role, token: follow_token, what: .Started(CampaignStarted { campaign: move newer, about: Box.new(newer_about), line: .None, is_rewritten: false, begun: [] }) }, mut q1)
+            own.drain(move q1)
+            let (rev_after, origin_after) = shown_revision_and_origin(own)
+            let immediate_notices = mismatch_notices(own)
+            let immediate_details = details_mismatch_lines(mut own)
+            deliver_build_content(mut own, role, token, places, mut memory)
+            let after_follow_notices = mismatch_notices(own)
+            let after_follow_details = details_mismatch_lines(mut own)
+
+            // Restored build: the mismatch notice disappears from Details.
+            std.sys.Fs.write(exe_path, matched_exe)?
+            deliver_build_content(mut own, role, token, places, mut memory)
+            let restored_notices = mismatch_notices(own)
+            let restored_details = details_mismatch_lines(mut own)
+
+            assert !rev_before.is_empty() && !rev_after.is_empty() && rev_after != rev_before && origin_after == origin_before
+            assert matched_notices.is_empty() && matched_details.is_empty()
+            assert changed_notices.len() == 1 && changed_notices[0].contains("executable of 23 bytes")
+            assert changed_details == changed_notices
+            assert immediate_notices == changed_notices
+            assert immediate_details == changed_notices
+            assert after_follow_notices == changed_notices
+            assert after_follow_details == changed_notices
+            assert restored_notices.is_empty() && restored_details.is_empty()
+        } }
+    }
+}
+
+test "a game build mismatch notice changed or cleared while a follow fails settles in Details" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+        let role = settings.campaigns.Role { number: 0 }
+        let folder = std.r#test.TempDir.with_prefix("battleplan-details-follow-fail")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        let rec_path = "$root/r.battleplan"
+        std.sys.Fs.make_dir_all("$root/game")?
+        let exe_path = "$root/game/hoi4.exe"
+        let matched_exe = b"matched build".to_vec()
+        std.sys.Fs.write(exe_path, b"another installed build")?
+        write_build_fixture_first(rec_path, matched_exe)?
+        let places = content.layers.ResolveOptions { game_dir: "$root/game", user_dir: "", cache_dir: "$root/cache", program: "1.0.0" }
+        let host = app.simulator.host.Host.new()
+        defer host.close()
+        let (works, orders, making) = (std.sync.Channel.unbounded<Work>(), std.sync.Channel.unbounded<KeeperWork>(), std.sync.Channel.unbounded<campaign.making.Work>())
+        defer works.release()
+        defer orders.release()
+        defer making.close_drain { move left => left.discard() }
+        provide { CaughtBuild(works), shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+            let own = notices_app("$root/app")
+            defer own.close()
+            let token = open_build_fixture(mut own, role, rec_path, works, orders, making)?
+            let memory = content.layers.Memory.new()
+
+            // Start with an active mismatch notice in Details.
+            deliver_build_content(mut own, role, token, places, mut memory)
+            let before_notices = mismatch_notices(own)
+            assert before_notices.len() == 1
+            assert details_mismatch_lines(mut own) == before_notices
+
+            // Begin a live follow, restore the matching build while following, then fail the follow.
+            write_build_fixture_next(rec_path, 60_001)?
+            let follow_token = start_follow(mut own, role, token)
+            std.sys.Fs.write(exe_path, matched_exe)?
+            deliver_build_content(mut own, role, token, places, mut memory)
+            assert mismatch_notices(own) == before_notices
+            let q_fail: Vec<settings.app.AppEvent> = []
+            own.take_piece(Piece { of: role, token: follow_token, what: .NotStarted { why: "an extent differs from its check", is_gone: false } }, mut q_fail)
+            own.drain(move q_fail)
+            let cleared_notices = mismatch_notices(own)
+            let cleared_details = details_mismatch_lines(mut own)
+            assert cleared_notices.is_empty() && cleared_details.is_empty()
+
+            // Now begin another live follow while matched, break the build while following, then fail the follow.
+            let follow_token2 = start_follow(mut own, role, token)
+            std.sys.Fs.write(exe_path, b"another installed build")?
+            deliver_build_content(mut own, role, token, places, mut memory)
+            assert mismatch_notices(own).is_empty()
+            let q_fail2: Vec<settings.app.AppEvent> = []
+            own.take_piece(Piece { of: role, token: follow_token2, what: .NotStarted { why: "an extent differs from its check", is_gone: false } }, mut q_fail2)
+            own.drain(move q_fail2)
+            let added_notices = mismatch_notices(own)
+            let added_details = details_mismatch_lines(mut own)
+            assert added_notices == before_notices && added_details == before_notices
+        } }
+    }
+}

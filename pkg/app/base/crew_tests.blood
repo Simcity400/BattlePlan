@@ -1,0 +1,74 @@
+namespace app.base
+
+/// A job that goes on until it is told to end, as the one that stays with a recording does, and one that is over at once.
+priv enum TestJob { Long, Short }
+
+/// The two tasks that a crew was forked for these two jobs, each at the other's job. `taken`: the long one is; only then the first task takes its turn, and finds the short one.
+priv fn take_swapped(handing: Handing<TestJob>, number: u64, taken: std.sync.WaitFlag, over: std.sync.WaitFlag, shorts: std.sync.WaitFlag) needs { std.sys.Clock } {
+    if number == 1 { let _ = taken.wait_timeout(20_000_000_000) }
+    handing.take(number, { move job => match job {
+        .Long => {
+            taken.notify_all()
+            let _ = over.wait_timeout(20_000_000_000)
+        }
+        .Short => shorts.notify_all()
+    } })
+}
+
+test "two tasks that have taken each other's jobs hold nobody up" {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Live } {
+        let handing = Handing.new<TestJob>()
+        let (taken, over, shorts) = (std.sync.WaitFlag.new(), std.sync.WaitFlag.new(), std.sync.WaitFlag.new())
+        let (is_swapped, left, waited) = scope {
+            let crew = Crew.new()
+            // The first job is the long one, and the first task was forked for it.
+            let _ = handing.put(.Long)
+            let first = crew.next()
+            crew.add(first, fork { take_swapped(handing, first, taken, over, shorts) })
+            let _ = handing.put(.Short)
+            let second = crew.next()
+            crew.add(second, fork { take_swapped(handing, second, taken, over, shorts) })
+            let is_swapped = shorts.wait_timeout(20_000_000_000)
+            let began = std.sys.Clock.now()
+            // The short one's task says that it is done a moment behind its job.
+            while crew.len() == 2 && std.sys.Clock.now() - began < 5_000_000_000 {
+                crew = crew.let_go(handing)
+                std.sys.Clock.sleep(std.time.millis(1))
+            }
+            let (left, waited) = (crew.len(), std.sys.Clock.now() - began)
+            over.notify_all()
+            crew.join()
+            (is_swapped, left, waited)
+        }
+        handing.close()
+        taken.close()
+        over.close()
+        shorts.close()
+        assert is_swapped && left == 1 && waited < 5_000_000_000
+    }
+}
+
+test "every job is done once, and a crew keeps none of the tasks that are done" {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Live } {
+        let (handing, sum) = (Handing.new<u64>(), Atomic.new(0u64))
+        let left = scope {
+            let crew = Crew.new()
+            for job in 1u64..501 {
+                let _ = handing.put(job)
+                let number = crew.next()
+                crew.add(number, fork { handing.take(number, { move own => let _ = sum.fetch_add(own, std.sync.Ordering.AcqRel) }) })
+                crew = crew.let_go(handing)
+            }
+            let end = std.sys.Clock.now() + 20_000_000_000
+            while crew.len() != 0 && std.sys.Clock.now() < end {
+                crew = crew.let_go(handing)
+                std.sys.Clock.sleep(std.time.millis(1))
+            }
+            let left = crew.len()
+            crew.join()
+            left
+        }
+        handing.close()
+        assert left == 0 && sum.load(std.sync.Ordering.Acquire) == 125_250
+    }
+}

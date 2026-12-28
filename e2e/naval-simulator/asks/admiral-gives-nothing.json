@@ -1,0 +1,31 @@
+{
+ "about": "An admiral new to the fleet, or one with too many task forces, gives as little as no admiral at all",
+ "from": ["#2060 naval_simulator.rs an_admiral_new_to_the_fleet_or_with_too_many_task_forces_gives_nothing"],
+ "recordings": {"navy": "navy"},
+ "stack": "navy",
+ "steps": [
+  {"fresh": "profile"},
+  {"settings": "$(changed(defaults.settings, 'folders.game', native(game)))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(user))"}},
+  {"check": [
+    "designs = read_json(repository + '/e2e/naval-simulator/battles/designs.json')",
+    "kinds = [design.name for design in designs]",
+    "fleet = lambda tag, mission, risk, ships: {'nations': [{'tag': tag, 'technologies': ['zz_shipwrights'], 'designs': designs, 'forces': [{'name': tag + ' Line', 'mission': mission, 'risk': risk, 'ships': [{'design': kinds.index(name), 'count': count} for name, count in ships.items()]}]}]}",
+    "battle = lambda own, rival, opening: {'name': '', 'sides': [own, rival], 'conditions': {'terrain': 'zz_deeps', 'month': 6, 'day': 12, 'start_hour': 7, 'sunrise': 5, 'sunset': 20, 'opening': opening}}",
+    "versus = lambda own, rival: battle(fleet('ZZA', 'StrikeForce', 'AlwaysEngage', own), fleet('ZZB', 'StrikeForce', 'AlwaysEngage', rival), 'InBattle')",
+    "marsk = {'name': 'Marsk', 'level': 1, 'attack': 3, 'defence': 3, 'maneuvering': 3, 'coordination': 3}",
+    "admirals = {'heeded': marsk, 'resting': {**marsk, 'rests': 360}, 'crowded': {**marsk, 'fleet_task_forces': 40}, 'alone': {'name': '', 'attack': 0, 'defence': 0, 'maneuvering': 0, 'coordination': 0}}",
+    "even = versus({'Anvil': 4, 'Picket': 8}, {'Anvil': 4, 'Picket': 8})",
+    "fights = {}"]},
+  {"for": "case", "in": "$(list(admirals))", "do": [
+    {"write": "$(run)/battles/$(case).json", "json": "$(changed(even, 'sides.0.commander', admirals[case]))"},
+    [["simulator", "run", "$(run)/battles/$(case).json", "--full", "--recording", "$(navy)", "--data", "$(run)/profile"],
+      "it.report.problems == []",
+      "fights = {**fights, case: it.report}"]]},
+  {"check": [
+    "lead = lambda case: fights[case].wins[0] - fights[case].wins[1]",
+    "lead('heeded') > lead('alone') + 0.05",
+    "abs(lead('resting') - lead('alone')) < 0.03",
+    "abs(lead('crowded') - lead('alone')) < 0.03"]}
+ ]
+}

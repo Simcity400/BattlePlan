@@ -1,0 +1,127 @@
+/// From what became known of the nuclear strikes of an hour to one row for each (Rust: `project` of `nuclear_strikes.rs`).
+namespace collector.world.ledgers
+
+priv const UNPAIRED: str = "nuclear strike unit after read missing"
+priv const DIFFERS: str = "nuclear strike unit read before and after differ"
+
+/// The units that were looked at before the damage in one call of the game's function, and which of them were found again after it.
+priv struct Units {
+    call: Option<u32>
+    before: Vec<engine.events.NuclearStrikeSitesUnit>
+    is_paired: Vec<bool>
+    /// All before this one are paired. The game goes through a province in the same order both times, so it mostly is the next one that is asked for.
+    open: u64
+}
+priv fn Units.none() -> Units { Units { call: .None, before: [], is_paired: [], open: 0 } }
+
+priv fn refused<T>(why: str) -> T fails { engine.memory.Refused } { fail engine.memory.Refused { why: why.clone() } }
+priv fn refuse(mut row: record.tables.domains.events.NuclearStrikeRow, part: record.tables.domains.events.NuclearStrikePart, why: str, count: u64) fails { engine.memory.Refused } {
+    let more = if count > std.u32.MAX.to_u64() { return refused(TOO_MANY)? } else { count.to_u32() }
+    for i in 0..row.refusals.len() {
+        if row.refusals[i].part != part || row.refusals[i].reason != std.bytes.of_str(why) { continue }
+        row.refusals[i].count = row.refusals[i].count.checked_add(more) catch { std.Overflow {} => refused(TOO_MANY)? }
+        return
+    }
+    row.refusals.push(record.tables.domains.events.NuclearStrikeRefusal { part, reason: std.bytes.of_str(why).clone(), count: more })
+}
+priv const TOO_MANY: str = "nuclear strike refusal count overflow"
+
+/// Another call of the game's function, or the end of the strike: who wasn't found again is said.
+priv fn Units.enter(mut units: Units, mut row: record.tables.domains.events.NuclearStrikeRow, call: Option<u32>) fails { engine.memory.Refused } {
+    if units.call == call { return }
+    let alone: u64 = 0
+    for is_paired in units.is_paired { if !is_paired { alone += 1 } }
+    if alone != 0 { refuse(mut row, .Units, UNPAIRED, alone)? }
+    units.before.clear()
+    units.is_paired.clear()
+    units.open = 0
+    units.call = call
+}
+/// One that nobody saw before the damage says nothing.
+priv fn Units.pair(mut units: Units, mut row: record.tables.domains.events.NuclearStrikeRow, after: engine.events.NuclearStrikeSitesUnit) fails { engine.memory.Refused } {
+    let place = units.open
+    while place < units.before.len() && (units.is_paired[place] || units.before[place].handle != after.handle) { place += 1 }
+    if place == units.before.len() { return }
+    units.is_paired[place] = true
+    while units.open < units.is_paired.len() && units.is_paired[units.open] { units.open += 1 }
+    let before = units.before[place]
+    if before.class != after.class {
+        refuse(mut row, .Units, DIFFERS, 1)?
+        return
+    }
+    row.units.push(record.tables.domains.events.NuclearUnitDamage {
+        handle: before.handle
+        class: before.class
+        owner: before.owner
+        strength_before: before.strength
+        strength_after: after.strength
+        organisation_before: before.organisation
+        organisation_after: after.organisation
+        manpower_before: before.manpower
+        manpower_after: after.manpower
+    })
+}
+
+priv fn country(identity: engine.events.CountryIdentity) -> record.tables.domains.events.EventFeedCountry { record.tables.domains.events.EventFeedCountry { reference: identity.reference, id: identity.id, instance: identity.instance } }
+priv fn begun(id: u64, at: collector.observe.changes.strikes.StrikeAt) -> record.tables.domains.events.NuclearStrikeRow {
+    record.tables.domains.events.NuclearStrikeRow {
+        id, hour: at.hour, launcher: country(at.strike.launcher), nuke_type: at.strike.nuke_type, province: at.strike.province, state: at.strike.state, owner: country(at.strike.owner), controller: at.strike.controller
+        war_support: [], buildings: [], units: [], equipment: [], refusals: [], wings: []
+    }
+}
+priv fn add(mut row: record.tables.domains.events.NuclearStrikeRow, mut units: Units, item: collector.observe.changes.strikes.Item) fails { engine.memory.Refused } {
+    match item {
+        .Strike(_) => {}
+        .WarSupport(change) => row.war_support.push(record.tables.domains.events.NuclearWarSupport { country: change.country, before_raw: change.before, after_raw: change.after })
+        .Building(hit) => row.buildings.push(record.tables.domains.events.NuclearBuildingDamage { state: hit.state, province: hit.province, controller: hit.controller, building_type: hit.building_type, amount_raw: hit.amount_raw })
+        .Unit(seen) => {
+            units.enter(mut row, .Some(seen.call))?
+            if seen.is_after {
+                units.pair(mut row, seen.unit)?
+            } else {
+                units.before.push(seen.unit)
+                units.is_paired.push(false)
+            }
+        }
+        .Equipment(lost) => row.equipment.push(record.tables.domains.events.NuclearEquipmentLoss { country: lost.country, wing: lost.is_wing, variant: lost.variant, amount_raw: lost.amount_raw })
+        .Crew(lost) => row.wings.push(record.tables.domains.events.NuclearWingLoss { country: lost.country, manpower_before: lost.before.to_i64(), manpower_after: lost.after.to_i64() })
+        .Refused(part) => refuse(mut row, part.part, part.reason, 1)?
+    }
+}
+priv fn whose(loss: record.tables.domains.events.NuclearEquipmentLoss) -> uint.U128 { uint.U128.from_halves(loss.country.to_u64() << 1 | (if loss.wing { 1u64 } else { 0 }), loss.variant) }
+/// The equipment of a strike is summed by country, by whether it was a wing's, and by design. What comes to nothing isn't told.
+priv fn finish(mut row: record.tables.domains.events.NuclearStrikeRow, mut units: Units) fails { engine.memory.Refused } {
+    units.enter(mut row, .None)?
+    let all = std.mem.take(mut row.equipment)
+    all.sort_by { a, b => whose(a).cmp(whose(b)) }
+    let sums: Vec<record.tables.domains.events.NuclearEquipmentLoss> = []
+    for loss in all {
+        let last = sums.len()
+        if last > 0 && whose(sums[last - 1]) == whose(loss) {
+            sums[last - 1].amount_raw = sums[last - 1].amount_raw.checked_add(loss.amount_raw) catch { std.Overflow {} => refused("nuclear strike equipment sum overflow")? }
+        } else {
+            sums.push(loss)
+        }
+    }
+    for sum in sums { if sum.amount_raw != 0 { row.equipment.push(sum) } }
+}
+
+/// One row for each strike. What stands before the first one refuses all.
+fn strikes_of(told: [collector.observe.changes.strikes.Told]) -> Vec<record.tables.domains.events.NuclearStrikeRow> fails { engine.memory.Refused } {
+    let rows: Vec<record.tables.domains.events.NuclearStrikeRow> = []
+    let units = Units.none()
+    for one in told {
+        let count = rows.len()
+        if one.item is .Strike(at) {
+            if count > 0 { finish(mut rows[count - 1], mut units)? }
+            rows.push(begun(one.id, at))
+            continue
+        }
+        if count == 0 { return refused("nuclear strike outcome precedes its strike")? }
+        add(mut rows[count - 1], mut units, one.item)?
+    }
+    let count = rows.len()
+    if count > 0 { finish(mut rows[count - 1], mut units)? }
+    for i in 1..count { if rows[i - 1].id >= rows[i].id { return refused("nuclear strike invalid event order")? } }
+    rows
+}

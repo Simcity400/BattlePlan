@@ -1,0 +1,246 @@
+/// Technologies and special projects: what each brings, what comes before it, and whether anybody can have it with these files.
+namespace simulator.lab
+
+struct Research {
+    /// In small letters, as all names here.
+    key: str
+    /// Where the game lists it.
+    folder: str
+    after: std.BTreeSet<str>
+    /// Hulls, planes and modules.
+    unlocks: Vec<str>
+    /// A special project, not a technology.
+    project: bool
+    year: Option<i32>
+    open: bool
+    /// Nobody can research it; whoever starts with it has it.
+    granted: bool
+}
+struct Tree {
+    /// Sorted by the key.
+    technologies: Vec<Research>
+    places: Map<str, u64>
+    /// For each thing that is unlocked the places of those that do it, going up.
+    sources: Map<str, Vec<u64>>
+}
+/// How many projects the year of a project is looked for through.
+priv const CHAIN: u64 = 64
+
+/// From the files that define the folders of technologies, the technologies and the special projects. `years` are those of technologies.
+/// `holds` says whether conditions hold; none when nobody can say.
+fn Tree.of(folders: [Vec<content.parser.Item>], technologies: [Vec<content.parser.Item>], projects: [Vec<content.parser.Item>], years: std.BTreeMap<str, i32>, holds: ([content.parser.Item]) -> Option<bool>) -> Tree {
+    let closed = closed_folders(folders, holds)
+    let tree = Tree { technologies: [], places: Map.new(), sources: Map.new() }
+    // What each leads to, in the order of the files.
+    let leads: Vec<(u64, str)> = []
+    for file in technologies {
+        for root in file {
+            if !root.keyword_is("technologies") { continue }
+            if root.value.items() is .Some(items) { for item in items { tree.add_technology(item, closed, years, holds, mut leads) } }
+        }
+    }
+    for file in projects { for item in file { tree.add_project(item, holds) } }
+    let parents = tree.follow(leads)
+    tree.shut(parents)
+    tree.finish()
+    tree
+}
+priv fn closed_folders(files: [Vec<content.parser.Item>], holds: ([content.parser.Item]) -> Option<bool>) -> std.BTreeSet<str> {
+    let closed: std.BTreeSet<str> = std.BTreeSet.new()
+    for file in files {
+        for root in file {
+            if !root.keyword_is("technology_folders") { continue }
+            if root.value.items() is .Some(items) {
+                for item in items {
+                    let key = content.politics.word(item)
+                    if key.is_empty() { continue }
+                    if item.value.items() is .Some(fields) && !may_hold(fields, "available", holds) { let _ = closed.insert(key) }
+                }
+            }
+        }
+    }
+    closed
+}
+priv fn Research.of(move key: str, project: bool, year: Option<i32>) -> Research { Research { key, folder: "", after: std.BTreeSet.new(), unlocks: [], project, year, open: true, granted: false } }
+/// The first definition of a name counts, technologies before projects.
+priv fn Tree.add(mut tree: Tree, move research: Research) {
+    tree.places.insert(research.key.clone(), tree.technologies.len())
+    tree.technologies.push(research)
+}
+priv fn Tree.add_technology(mut tree: Tree, item: content.parser.Item, closed: std.BTreeSet<str>, years: std.BTreeMap<str, i32>, holds: ([content.parser.Item]) -> Option<bool>, mut leads: Vec<(u64, str)>) {
+    let key = content.politics.word(item)
+    if key.is_empty() || tree.places.contains(key) { return }
+    let place = tree.technologies.len()
+    let year = years.get_cloned(key)
+    let research = Research.of(key, false, year)
+    let folders: Vec<str> = []
+    if item.value.items() is .Some(fields) {
+        for field in fields {
+            // A field that is no block has nothing in it, and no conditions hold for everybody.
+            let inside = field.value.items()
+            match content.politics.word(field) {
+                "folder" => { if inside is .Some(items) && simulator.loadout.history.word_at(items, "name") is .Some(name) { folders.push(name) } }
+                "path" => { if inside is .Some(items) && simulator.loadout.history.word_at(items, "leads_to_tech") is .Some(to) { leads.push((place, std.text.ascii_lower_str(to))) } }
+                "sub_technologies" => { for to in listed(field.value) { leads.push((place, std.text.ascii_lower_str(to))) } }
+                "dependencies" => {
+                    if inside is .Some(items) {
+                        for one in items {
+                            let before = content.politics.word(one)
+                            if !before.is_empty() { let _ = research.after.insert(before) }
+                        }
+                    }
+                }
+                "allow" => { research.granted = if inside is .Some(items) { holds(items) == .Some(false) } else { false } }
+                "allow_branch" => { if inside is .Some(items) && holds(items) == .Some(false) { research.open = false } }
+                _ => ()
+            }
+        }
+        take_unlocked(fields, holds, mut research.unlocks)
+    }
+    let shown = folders.find_index({ folder => !closed.contains(std.text.ascii_lower_str(folder)) })
+    if !folders.is_empty() {
+        if shown is .None { research.open = false }
+        research.folder = folders[shown ?? 0].clone()
+    }
+    tree.add(research)
+}
+priv fn Tree.add_project(mut tree: Tree, item: content.parser.Item, holds: ([content.parser.Item]) -> Option<bool>) {
+    let key = content.politics.word(item)
+    if key.is_empty() || tree.places.contains(key) { return }
+    let project = Research.of(key, true, .None)
+    if item.value.items() is .Some(fields) {
+        for field in fields {
+            if !(content.politics.word(field) is "allowed" | "available" | "visible") { continue }
+            if field.value.items() is .Some(items) {
+                if holds(items) == .Some(false) { project.open = false }
+                take_needed(items, mut project.after)
+            }
+        }
+        if simulator.loadout.history.field(fields, "special_project_parent") is .Some(parents) { for parent in listed(parents) { let _ = project.after.insert(std.text.ascii_lower_str(parent)) } }
+        take_unlocked(fields, holds, mut project.unlocks)
+    }
+    tree.add(project)
+}
+/// The technologies and projects that conditions ask for, but for those that must not be there.
+fn take_needed(items: [content.parser.Item], mut into: std.BTreeSet<str>) {
+    for item in items {
+        if item.keyword_is("not") { continue }
+        if item.keyword_is("has_tech") {
+            if simulator.loadout.history.word(item.value) is .Some(key) { let _ = into.insert(std.text.ascii_lower_str(key)) }
+        } else if item.keyword_is("is_special_project_completed") {
+            if simulator.loadout.history.word(item.value) is .Some(key) {
+                let from: u64 = 0
+                while key[from..].starts_with("sp:") { from += 3 }
+                let _ = into.insert(std.text.ascii_lower_str("${key[from..]}"))
+            }
+        } else if item.value.items() is .Some(inner) {
+            take_needed(inner, mut into)
+        }
+    }
+}
+/// Every hull, plane and module that a block unlocks, however deep that stands, but for those under conditions that don't hold.
+fn take_unlocked(items: [content.parser.Item], holds: ([content.parser.Item]) -> Option<bool>, mut into: Vec<str>) {
+    for item in items {
+        let .Some(inner) = item.value.items() else { continue }
+        if !item.keyword_is("enable_equipments") && !item.keyword_is("enable_equipment_modules") {
+            take_unlocked(inner, holds, mut into)
+        } else if may_hold(inner, "limit", holds) {
+            for name in listed(item.value) { into.push(std.text.ascii_lower_str(name)) }
+        }
+    }
+}
+/// Gives each technology those that lead to it, and the folder of the first of them if it has none. Returns them by its place.
+priv fn Tree.follow(mut tree: Tree, leads: [(u64, str)]) -> Vec<Vec<u64>> {
+    let nobody: Vec<u64> = []
+    let parents = Vec.filled(tree.technologies.len(), nobody)
+    for (from, name) in leads {
+        let .Some(to) = tree.places.get_cloned(name) else { continue }
+        let folder = tree.technologies[from].folder.clone()
+        let key = tree.technologies[from].key.clone()
+        if tree.technologies[to].folder.is_empty() { tree.technologies[to].folder = folder }
+        let _ = tree.technologies[to].after.insert(key)
+        parents[to].push(from)
+    }
+    parents
+}
+/// A technology to which only closed ones lead is closed too, and so on.
+priv fn Tree.shut(mut tree: Tree, parents: Vec<Vec<u64>>) {
+    let changed = true
+    while changed {
+        changed = false
+        for at in 0..parents.len() {
+            if parents[at].is_empty() || !tree.technologies[at].open { continue }
+            let is_reached = false
+            for from in parents[at] { if tree.technologies[from].open { is_reached = true } }
+            if is_reached { continue }
+            tree.technologies[at].open = false
+            changed = true
+        }
+    }
+}
+/// Sorts, notes who unlocks what, and gives each project its year.
+priv fn Tree.finish(mut tree: Tree) {
+    tree.technologies.sort_by { a, b => a.key.cmp(b.key) }
+    tree.places = Map.new()
+    for at in 0..tree.technologies.len() { tree.places.insert(tree.technologies[at].key.clone(), at) }
+    for at in 0..tree.technologies.len() {
+        let unlocks = tree.technologies[at].unlocks.clone()
+        for name in move unlocks {
+            let sources = tree.sources.remove(name) ?? []
+            sources.push(at)
+            tree.sources.insert(name, sources)
+        }
+    }
+    for at in 0..tree.technologies.len() {
+        if !tree.technologies[at].project { continue }
+        let year = tree.latest(at)
+        tree.technologies[at].year = year
+    }
+}
+/// The year of the last technology that must be there before the project at this place, through other projects. What is closed is passed over.
+priv fn Tree.latest(tree: Tree, project: u64) -> Option<i32> {
+    let latest: Option<i32> = .None
+    let seen: Set<u64> = Set.new()
+    let _ = seen.insert(project)
+    let row: Vec<u64> = [project]
+    for _ in 0..=CHAIN {
+        let further: Vec<u64> = []
+        for at in row {
+            if !tree.technologies[at].open { continue }
+            if tree.technologies[at].project {
+                for key in tree.technologies[at].after.to_vec_cloned() { if tree.places.get_cloned(key) is .Some(next) && seen.insert(next) { further.push(next) } }
+            } else if tree.technologies[at].year is .Some(year) {
+                latest = .Some(if latest is .Some(held) { std.num.max(held, year) } else { year })
+            }
+        }
+        row = further
+    }
+    latest
+}
+
+/// Whether something that can be had unlocks the thing.
+fn Tree.open(tree: Tree, thing: str) -> bool { tree.source(thing).is_some() }
+/// Whether anything unlocks it at all.
+fn Tree.unlocked(tree: Tree, thing: str) -> bool { tree.sources.contains(thing) }
+/// Whether somebody can get it: by research, or because a country starts with the technology for it. `held` are those that countries start with.
+fn Tree.reached(tree: Tree, thing: str, held: std.BTreeSet<str>) -> bool {
+    let .Some(places) = tree.sources.get_view(thing) else { return false }
+    for at in places.view_of() { if tree.technologies[at].open && (!tree.technologies[at].granted || held.contains(tree.technologies[at].key)) { return true } }
+    false
+}
+/// What unlocks it: technologies before projects, then what can be researched, then the earliest, then by the key. None if nothing that is
+/// open does.
+fn Tree.source(tree: Tree, thing: str) -> Option<view Research> from { tree } {
+    let .Some(places) = tree.sources.get_view(thing) else { return .None }
+    let best: Option<u64> = .None
+    for at in places.view_of() {
+        if !tree.technologies[at].open { continue }
+        // They come sorted by their keys, so of equals the first stays.
+        if best is .Some(held) && tree.technologies[at].rank() >= tree.technologies[held].rank() { continue }
+        best = .Some(at)
+    }
+    if best is .Some(at) { .Some(tree.technologies[at]) } else { .None }
+}
+priv fn Research.rank(research: Research) -> (bool, bool, i32) { (research.project, research.granted, research.year ?? std.i32.MAX) }
+/// The technology that brings a thing, and its year.
+fn Tree.origin(tree: Tree, thing: str) -> (Option<str>, Option<i32>) { if tree.source(thing) is .Some(research) { (.Some(research.key.clone()), research.year) } else { (.None, .None) } }

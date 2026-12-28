@@ -1,0 +1,78 @@
+# Battles at sea with their results, and what was sunk while nobody looked.
+writers NavalBattles,NavalLosses,DockyardRepairs
+define NNavy NAVAL_COMBAT_RESULT_TIMEOUT_YEARS 1
+define NNavy CONVOY_LOSS_HISTORY_TIMEOUT_MONTHS 2
+run 1 60759371
+hour
+CountryLinks 1 canonical_slot=1
+CountryLinks 2 canonical_slot=2
+CountryLinks 3 canonical_slot=2
+Countries 1 canonical_slot=1
+Countries 2 canonical_slot=2
+NavalCombats 50 province=7
+NavalCombatParticipants 50@33+0@32+0 ship=9 state=0
+NavalCombatParticipants 50@33+0@32+1 ship=0 state=0
+NavalCombatParticipants 50@33+1@32+0 ship=8 state=0
+SunkConvoys 1@32+2 convoys=3
+NavalBases 7 country=1
+NavalRepairBases 7 allocated_dockyards=2
+NavalRepairCountries 1 num_used_dockyards=2
+NavalRepairQueue 7@32+0 ship=9
+NavalRepairQueue 7@32+1 ship=8
+Ships 9 task_force=70 strength=5
+Ships 8 task_force=71 strength=5
+TaskForces 70 roster_owner=1 province=7
+TaskForces 71 roster_owner=2 province=7
+Provinces 7 controller=1
+ShipModels 9 variant=33
+ShipModels 8 variant=34
+CountryProductionModifiers 1 power_raw=100000
+hour
+NavalCombatParticipants 50@33+1@32+0 state=32
+NavalCombatParticipants 50@33+1@32+1 ship=6 state=0
+SunkConvoys 1@32+2 convoys=5
+RelationLinks 2@32+1 links=255
+hour  # the battle ends in the hour in which its result comes
+NavalCombats 50 gone
+NavalResults 500
+hour  # a second result of it, one that nobody saw, and one with an old number
+NavalResults 501
+NavalResults 502
+hour
+SunkConvoys 1@32+2 convoys=1
+SunkConvoys 3@32+1 convoys=2
+hour
+NavalResults 502 gone
+NavalCombats 53 province=8
+hour
+NavalCombatParticipants is unavailable "a test"
+SunkConvoys is unavailable "a test"
+hour
+NavalCombatParticipants is complete
+NavalCombatParticipants 53@33+0@32+0 ship=9 state=32
+SunkConvoys is complete
+SunkConvoys 1@32+2 convoys=9
+hour
+NavalCombats 53 province=9
+NavalRepairQueue 7@32+0 gone
+hour
+NavalRepairBases 7 allocated_dockyards=1
+resume
+hour
+NavalCombatParticipants 53@33+0@32+0 state=0
+NavalRepairCountries 1 num_used_dockyards=1
+hour
+Ships 8 task_force=70
+hour
+Provinces 7 controller=2
+hour
+NavalBases 7 country=3
+NavalRepairCountries 2 num_used_dockyards=1
+hour
+Countries 1 gone
+Countries 3 canonical_slot=2
+hour 60762371  # a gap longer than the game keeps its lists
+SunkConvoys 1@32+2 convoys=11
+hour
+NavalCombats 53 gone
+NavalBases 7 gone

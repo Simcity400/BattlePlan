@@ -1,0 +1,864 @@
+/// Where everything of the bars stands: boxes in boxes for the sidebar, the top bar and the window's buttons, and by hand for the rows of the
+/// two lists, of which only those in sight are made. Everything here is in points of the window.
+namespace app.bars
+
+/// What shows that a control is pointed at: `Glow` comes and goes, `Fill` too and darkens when it is pressed, `Close` is the red one at once.
+@derive(Copy, Eq)
+enum Hover { None, Glow, Fill, Close }
+/// How a control looks. `button`: a plate; `is_tinted`: that of the current entry; `step`: a round button with this icon in it.
+@derive(Copy, Eq)
+struct Skin { button: Option<draw.controls.Kind> = .None, hover: Hover = .None, is_pressing: bool = false, radius: f32 = 0.0f32, is_tinted: bool = false, step: Option<draw.icons.Icon> = .None }
+fn plain_skin(hover: Hover, radius: f32) -> Skin { Skin { hover, radius } }
+fn button_skin(kind: draw.controls.Kind, radius: f32) -> Skin { Skin { button: .Some(kind), is_pressing: true, radius } }
+/// `Key`: the word on the cap of a key. `Clear`: the cross that empties the search.
+@derive(Copy, Eq)
+enum Ink { Text, Quiet, Faint, Tint, Accent, Danger, Warning, Error, Key, Clear, Own(draw.marks.Rgba) }
+@derive(Copy, Eq)
+enum Zone { Side, Bar, Caption }
+/// A part of the bars that is found again after the layout.
+@derive(Copy, Eq)
+enum Region { Side, Bar, Main, Pages, Library, BarRow, BarLeft, BarRight, Actions, Line }
+/// Room for something that is drawn or filled by itself.
+@derive(Copy, Eq)
+enum Room { Search, Update, Rename, PageName, Date }
+/// What stands in a box. `Hidden`: a small button that shows only while its row is pointed at. `Cap`: a key of a shortcut.
+@derive(Eq)
+enum What {
+    Box
+    Region(Region)
+    Text { text: str, role: draw.style.TypeRole, ink: Ink }
+    Icon { icon: draw.icons.Icon, ink: Ink }
+    Art(value.Art)
+    Brand
+    Rule
+    Control(draw.acts.BarAct, Skin)
+    Joined
+    Split
+    Dot(Dot)
+    Ring(f32)
+    Upgrade(Option<f32>)
+    Step(u8)
+    Room(Room)
+    Hidden(draw.acts.BarAct)
+    Cap
+    Span
+    Rail { offset: f32, extent: f32 }
+}
+/// `owner`: the control that it belongs to, by its place among all, and `parent` the box around it.
+@derive(Eq)
+struct Placed { what: What, rect: draw.marks.Rect, zone: Zone, owner: Option<u32> = .None, parent: Option<u32> = .None, clip: Option<draw.marks.Rect> = .None }
+fn Placed.seen(p: Placed) -> draw.marks.Rect { if p.clip is .Some(clip) { ui.form.meet(p.rect, clip) } else { p.rect } }
+
+/// `Over`: over the page, which is darkened, until it is closed. `Peek`: over the page while the pointer is on it.
+@derive(Copy, Eq)
+enum Float { Docked, Peek, Over }
+/// What the layout hangs on beside the model. `shown`: how far the sidebar has come, from 0 to 1. `is_leaving`: it goes. The page has the room of a docked one from the first picture on, it slides away over that, and nothing on it is said or pressed any more. `has_caps`: nobody searches, so the field shows its shortcut.
+@derive(Copy, Eq)
+struct Frame { width: f32, height: f32, has_side: bool, side_width: f32, shown: f32, float: Float, is_narrow: bool, is_unfolded: bool, is_analytics_open: bool, has_tint: bool, is_maximised: bool, has_caps: bool = false, is_leaving: bool = false }
+/// A list that scrolls: its room, what is seen of that, how high its content is and how far it is scrolled.
+@derive(Copy, Eq)
+struct ListAt { room: draw.marks.Rect, seen: draw.marks.Rect, extent: f32, offset: f32 }
+
+/// Where everything stands. The first `shell` of the items are the bars themselves; behind them come the rows of the lists. `leaving`: the
+/// buttons of the page as they were before it was laid out, or while it was.
+struct Laid {
+    items: Vec<Placed> = []
+    shell: u64 = 0
+    leaving: Vec<Placed> = []
+    side: Option<draw.marks.Rect> = .None
+    float: Float = .Docked
+    bar: draw.marks.Rect = draw.marks.Rect {}
+    line: Option<draw.marks.Rect> = .None
+    main: draw.marks.Rect = draw.marks.Rect {}
+    rule: Option<draw.marks.Rect> = .None
+    pages: Option<ListAt> = .None
+    library: Option<ListAt> = .None
+    rows: Vec<LibRow> = []
+    folded: Vec<draw.acts.MapTool> = []
+    is_aircraft_folded: bool = false
+    is_squeezed: bool = false
+    /// The sidebar slides away: it is still seen, and nobody can use it.
+    is_leaving: bool = false
+}
+fn Laid.is_floating(laid: Laid) -> bool { !(laid.float is .Docked) && laid.side is .Some(_) }
+/// Whether it lies over a page that it darkens and keeps from the pointer.
+fn Laid.has_scrim(laid: Laid) -> bool { laid.float is .Over && laid.side is .Some(_) && !laid.is_leaving }
+fn Laid.find(laid: Laid, act: draw.acts.BarAct) -> Option<u64> {
+    for i in 0..laid.items.len() {
+        if laid.items[i].what is .Control(own, _) { if own == act { return .Some(i) } }
+        if laid.items[i].what is .Hidden(own) { if own == act { return .Some(i) } }
+    }
+    .None
+}
+fn Laid.room(laid: Laid, room: Room) -> Option<draw.marks.Rect> {
+    for i in 0..laid.items.len() { if laid.items[i].what == .Room(room) { return .Some(laid.items[i].rect) } }
+    .None
+}
+/// The edge by which a docked sidebar is made wider.
+fn Laid.rail(laid: Laid, width: f32) -> Option<draw.marks.Rect> {
+    if laid.is_floating() || laid.is_leaving { return .None }
+    if laid.side is .Some(side) { .Some(draw.marks.Rect.of(side.x1 - width, side.y0, side.x1, side.y1)) } else { .None }
+}
+
+/// The buttons of the window itself, over the right end of the top bar.
+const CAPTIONS: f32 = 3.0f32
+/// What there is no room for in the top bar. `is_bare`: icons without words. `tools`: so many of the map's go behind "More". `transport`: play and
+/// speed stand beside the timeline.
+@derive(Copy, Eq)
+struct Fold { is_bare: bool = false, tools: u64 = 0, aircraft: bool = false, history: bool = false, country: bool = false, transport: bool = false }
+
+/// The boxes of a part while they are built. The layout knows only their sizes, the items what they are.
+struct Boxes { form: ui.form.Form<u8>, items: Vec<Placed>, from: u64, open: Vec<u32>, zone: Zone, look: Look, is_squeezed: bool }
+fn Boxes.new(move items: Vec<Placed>, look: Look) -> Boxes from { look } { Boxes { form: ui.form.Form.new<u8>(), items, from: 0, open: [], zone: .Bar, look, is_squeezed: false } }
+const PUSHED: ui.flex.Edges<ui.flex.Length> = ui.flex.Edges { left: .Auto, right: .Px(0.0f32), top: .Px(0.0f32), bottom: .Px(0.0f32) }
+fn margins(left: f32, right: f32, top: f32, bottom: f32) -> ui.flex.Edges<ui.flex.Length> { ui.flex.Edges { left: .Px(left), right: .Px(right), top: .Px(top), bottom: .Px(bottom) } }
+fn pads(left: f32, right: f32) -> ui.flex.Edges<f32> { ui.flex.Edges { left, right, top: 0.0f32, bottom: 0.0f32 } }
+fn centred(width: f32, height: f32) -> ui.flex.Style { ui.flex.Style { align: .Middle, justify: .Middle, ..ui.flex.fixed(width, height) } }
+/// Takes the room that is left.
+fn growing(style: ui.flex.Style) -> ui.flex.Style { ui.flex.Style { grow: 1.0, shrink: 1.0, basis: .Px(0.0), min_width: .Px(0.0), ..style } }
+
+/// These two are functions because the look is lent out of the boxes: a field that is set beside it would end the loan.
+fn Boxes.go_to(mut b: Boxes, zone: Zone) { b.zone = zone }
+fn Boxes.squeeze(mut b: Boxes) { b.is_squeezed = true }
+/// Begins a part with its outermost box, which is open then.
+fn Boxes.begin(mut b: Boxes, style: ui.flex.Style, move what: What) {
+    b.from = b.items.len()
+    b.open.clear()
+    b.form.begin(draw.marks.Key {}, style, 0)
+    b.note(move what)
+    b.open.push(b.from.to_u32())
+}
+fn Boxes.note(mut b: Boxes, move what: What) {
+    let own = b.items.len().to_u32()
+    let parent: Option<u32> = if b.open.is_empty() { .None } else { .Some(b.open[b.open.len() - 1]) }
+    let owner: Option<u32> = if what is .Control(_, _) | .Hidden(_) { .Some(own) } else if parent is .Some(up) { b.items[up.to_u64()].owner } else { .None }
+    b.items.push(Placed { what: move what, rect: draw.marks.Rect {}, zone: b.zone, owner, parent })
+}
+fn Boxes.leaf(mut b: Boxes, style: ui.flex.Style, move what: What) {
+    let _ = b.form.add(style, 0)
+    b.note(move what)
+}
+/// A box with others in it, until `end`.
+fn Boxes.open(mut b: Boxes, style: ui.flex.Style, move what: What) {
+    let node = b.form.add(style, 0)
+    b.form.enter(node)
+    b.note(move what)
+    b.open.push((b.items.len() - 1).to_u32())
+}
+fn Boxes.end(mut b: Boxes) {
+    b.form.leave()
+    b.open.truncate(b.open.len() - 1)
+}
+/// Lays the part out in so much room and says where its boxes stand.
+fn Boxes.finish(mut b: Boxes, x: f32, y: f32, width: f32, height: f32, clip: Option<draw.marks.Rect>) needs { draw.text.Measure } {
+    b.form.lay_out_in(draw.marks.Stamp { bits: 0 }, width, height)
+    for i in b.from..b.items.len() {
+        b.items[i].rect = b.form.rect(i - b.from).moved(x, y)
+        b.items[i].clip = clip
+    }
+}
+
+// Small things.
+
+fn Boxes.line_height(b: Boxes, role: draw.style.TypeRole) -> f32 { b.look.tokens.type_scale.get(role).line_height }
+fn Boxes.width(b: Boxes, text: str, role: draw.style.TypeRole) -> f32 needs { draw.text.Measure } { ui.form.width_of(text, b.look.tokens.type_scale.get(role)) }
+fn Boxes.hairline(b: Boxes) -> f32 { b.look.tokens.stroke.get(.Hairline) }
+/// As round as a box of this size can be.
+fn Boxes.round(b: Boxes, size: f32) -> f32 { b.look.tokens.radius.get(.Round).min(size * 0.5) }
+fn Boxes.text(mut b: Boxes, text: str, role: draw.style.TypeRole, ink: Ink) needs { draw.text.Measure } { b.leaf(ui.flex.fixed(b.width(text, role), b.line_height(role)), .Text { text: text.clone(), role, ink }) }
+/// One that gives way when there is no room, and is cut.
+fn Boxes.short_text(mut b: Boxes, text: str, role: draw.style.TypeRole, ink: Ink) needs { draw.text.Measure } {
+    b.leaf(ui.flex.Style { shrink: 1.0, min_width: .Px(0.0), ..ui.flex.fixed(b.width(text, role), b.line_height(role)) }, .Text { text: text.clone(), role, ink })
+}
+fn Boxes.icon(mut b: Boxes, icon: draw.icons.Icon, size: f32, ink: Ink) { b.leaf(ui.flex.fixed(size, size), .Icon { icon, ink }) }
+fn Boxes.chevron(mut b: Boxes, points_right: bool) { b.icon(if points_right { .ChevronRight } else { .ChevronDown }, b.look.c().side_chev_size, .Faint) }
+fn Boxes.art(mut b: Boxes, art: value.Art, width: f32, height: f32) { b.leaf(ui.flex.fixed(width, height), .Art(art.clone())) }
+fn Boxes.sign(mut b: Boxes, sign: Sign, size: f32, ink: Ink) {
+    match sign {
+        .Glyph { icon, colour } => b.icon(icon, size, if colour is .Some(own) { .Own(own) } else { ink })
+        .Image(art) => b.art(art, size, size)
+    }
+}
+/// An icon in the middle of the room that a flag takes elsewhere.
+fn Boxes.icon_as_flag(mut b: Boxes, icon: draw.icons.Icon, ink: Ink) {
+    let (width, height, glyph) = (b.look.c().side_flag_width, b.look.c().side_flag_height, b.look.c().nav_child_icon_size)
+    b.open(centred(width, height), .Box)
+    b.icon(icon, glyph, ink)
+    b.end()
+}
+fn Boxes.rule(mut b: Boxes, margin: f32) { b.leaf(ui.flex.Style { margin: margins(margin, margin, 0.0, 0.0), ..ui.flex.fixed(b.hairline(), b.look.c().bar_sep_height) }, .Rule) }
+/// A button that is only an icon until it is pointed at.
+fn Boxes.ghost(mut b: Boxes, act: draw.acts.BarAct, size: f32, is_round: bool, icon: draw.icons.Icon, ink: Ink, glyph: f32) {
+    let radius = if is_round { b.round(size) } else { b.look.c().bar_ghost_radius }
+    b.open(centred(size, size), .Control(act, plain_skin(.Fill, radius)))
+    b.icon(icon, glyph, ink)
+    b.end()
+}
+fn Boxes.action(mut b: Boxes, act: draw.acts.BarAct, icon: draw.icons.Icon, word: str, is_bare: bool) needs { draw.text.Measure } {
+    let c = b.look.c().to_owned()
+    if is_bare { b.ghost(act, c.bar_ghost_size, false, icon, .Quiet, c.bar_icon_size); return }
+    b.open(ui.flex.Style { height: .Px(c.bar_ghost_size), padding: pads(c.bar_chip_pad_left, c.bar_chip_pad_right), ..ui.flex.row(c.bar_chip_gap) }, .Control(act, plain_skin(.Fill, c.bar_ghost_radius)))
+    b.icon(icon, c.bar_icon_size, .Quiet)
+    b.text(word, c.bar_chip_font, .Quiet)
+    b.end()
+}
+fn chip_style(c: draw.style.ChromeStyle) -> ui.flex.Style {
+    let size = draw.controls.shell_chip(c)
+    ui.flex.Style { height: .Px(size.height), max_width: .Px(c.bar_chip_max_width), min_width: .Px(size.height), padding: pads(size.pad_left, size.pad_right), ..ui.flex.row(size.gap) }
+}
+fn Boxes.chip(mut b: Boxes, act: draw.acts.BarAct) {
+    let c = b.look.c().to_owned()
+    b.open(chip_style(c), .Control(act, button_skin(.Secondary, c.bar_chip_radius)))
+}
+
+// The sidebar.
+
+/// An entry with an icon and a name. `height`: another one than its own. `is_wide`: takes the room of its row.
+fn Boxes.begin_nav(mut b: Boxes, act: draw.acts.BarAct, sign: Sign, label: str, is_current: bool, is_tinted: bool, height: Option<f32>, is_wide: bool, is_alone: bool, is_named: bool) needs { draw.text.Measure } {
+    let c = b.look.c().to_owned()
+    let is_child = act is .Page(_)
+    let (own, glyph) = if is_child { (c.nav_child_height, c.nav_child_icon_size) } else { (c.nav_parent_height, c.nav_parent_icon_size) }
+    let role = if is_child { if is_current { c.nav_child_current_font } else { c.nav_child_font } } else if is_current { c.nav_parent_current_font } else { c.nav_parent_font }
+    let ink: Ink = if is_current { .Text } else { .Quiet }
+    let skin = if !is_current { plain_skin(.Glow, c.nav_item_radius) } else { Skin { is_tinted, radius: c.nav_item_radius } }
+    let style = ui.flex.Style { height: .Px(height ?? own), padding: pads(c.nav_item_pad_left, c.nav_item_pad_right), ..ui.flex.row(c.nav_item_gap) }
+    if is_wide { style = ui.flex.Style { grow: 1.0, shrink: 1.0, min_width: .Px(0.0), ..style } }
+    if is_alone { b.begin(style, .Control(act, skin)) } else { b.open(style, .Control(act, skin)) }
+    b.sign(sign, glyph, ink)
+    if is_named { b.leaf(growing(ui.flex.high(b.line_height(role))), .Room(.PageName)) } else { b.short_text(label, role, ink) }
+}
+fn Boxes.nav(mut b: Boxes, act: draw.acts.BarAct, sign: Sign, label: str, is_current: bool, height: Option<f32>, is_wide: bool) needs { draw.text.Measure } {
+    b.begin_nav(act, sign, label, is_current, true, height, is_wide, false, false)
+    b.end()
+}
+/// The heading of a list that opens below it, with a plus at its end.
+fn Boxes.section(mut b: Boxes, act: draw.acts.BarAct, sign: Sign, label: str, is_open: bool, add: draw.acts.BarAct) needs { draw.text.Measure } {
+    let c = b.look.c().to_owned()
+    b.open(ui.flex.Style { height: .Px(c.nav_parent_height), padding: pads(c.nav_item_pad_left, c.nav_item_pad_right), ..ui.flex.row(c.nav_item_gap) }, .Control(act, plain_skin(.Glow, c.nav_item_radius)))
+    b.sign(sign, c.nav_parent_icon_size, .Faint)
+    b.short_text(label, c.side_section_font, .Faint)
+    b.chevron(!is_open)
+    b.open(ui.flex.Style { margin: PUSHED, ..centred(c.lib_add_size, c.lib_add_size) }, .Control(add, plain_skin(.Fill, b.round(c.lib_add_size))))
+    b.icon(.Plus, c.lib_add_glyph_size, .Quiet)
+    b.end()
+    b.end()
+}
+fn Boxes.side_rule(mut b: Boxes, above: f32) {
+    let c = b.look.c().to_owned()
+    b.leaf(ui.flex.Style { margin: margins(c.side_sep_margin_x, c.side_sep_margin_x, above, c.side_sep_margin_y), ..ui.flex.high(b.hairline()) }, .Rule)
+}
+/// The words of a title in at most so many lines; the last one holds the rest, which is cut when it is drawn.
+fn Boxes.wrap(b: Boxes, text: str, role: draw.style.TypeRole, room: f32, most: u64) -> Vec<str> needs { draw.text.Measure } {
+    let words = game.text.words(text)
+    let lines: Vec<str> = []
+    let at: u64 = 0
+    while at < words.len() {
+        let line: str = "${words[at]}"
+        at += 1
+        let is_last = lines.len() + 1 >= std.num.max(most, 1)
+        while at < words.len() && (is_last || b.width("$line ${words[at]}", role) <= room) {
+            line = "$line ${words[at]}"
+            at += 1
+        }
+        lines.push(line)
+    }
+    if lines.is_empty() { lines.push("") }
+    lines
+}
+fn Boxes.campaign_head(mut b: Boxes, head: CampaignHead, width: f32) needs { draw.text.Measure } {
+    let c = b.look.c().to_owned()
+    let inset = c.side_brand_pad_left
+    let room = (width - c.side_pad_left - c.side_pad_right - inset - inset - c.side_campaign_flag_width - c.side_campaign_gap - c.side_title_gap - c.side_chev_size).max(0.0)
+    b.open(ui.flex.Style { padding: ui.flex.sides(inset, inset), ..ui.flex.row(0.0) }, .Control(.Campaign, button_skin(.Secondary, c.nav_item_radius)))
+    if head.flag is .Some(art) { b.art(art, c.side_campaign_flag_width, c.side_campaign_flag_height) } else {
+        b.open(centred(c.side_campaign_flag_width, c.side_campaign_flag_height), .Box)
+        b.icon(.Flag, c.nav_parent_icon_size, .Quiet)
+        b.end()
+    }
+    b.open(ui.flex.Style { margin: margins(c.side_campaign_gap, c.side_title_gap, 0.0, 0.0), ..growing(ui.flex.column(0.0)) }, .Box)
+    for line in b.wrap(head.title, c.side_campaign_font, room, c.side_campaign_title_lines_count.to_u64()) { b.leaf(ui.flex.fixed(b.width(line, c.side_campaign_font).min(room), b.line_height(c.side_campaign_font)), .Text { text: line.clone(), role: c.side_campaign_font, ink: .Text }) }
+    if !head.mods.is_empty() { b.text(head.mods, c.side_caption_font, .Faint) }
+    b.end()
+    b.chevron(false)
+    b.end()
+}
+fn pages_extent(model: Model, c: draw.style.ChromeStyle) -> f32 { model.pages.len().to_f32() * (c.nav_child_height + c.side_nav_gap) - c.side_nav_gap + c.nav_children_pad_top + c.nav_children_pad_bottom }
+fn library_extent(model: Model, c: draw.style.ChromeStyle) -> f32 { (model.shelf.lines.len().to_f32() * (c.lib_row_height + c.lib_list_gap) - c.lib_list_gap).max(0.0) }
+/// A squeezed one has no room for all of it: the campaign's head goes while the archive is open, and the lists give way.
+fn Boxes.sidebar(mut b: Boxes, model: Model, f: Frame, is_alone: bool, margin: f32) needs { draw.text.Measure } {
+    let c = b.look.c().to_owned()
+    b.go_to(.Side)
+    let whole = ui.flex.Style { width: .Px(f.side_width), height: .Part(1.0), margin: margins(margin, 0.0, 0.0, 0.0), padding: ui.flex.Edges { left: c.side_pad_left, right: c.side_pad_right, top: 0.0f32, bottom: c.side_pad_bottom }, ..ui.flex.column(0.0) }
+    if is_alone { b.begin(whole, .Region(.Side)) } else { b.open(whole, .Region(.Side)) }
+    b.open(ui.flex.Style { height: .Px(c.bar_row_height), padding: pads(c.side_brand_pad_left, 0.0), ..ui.flex.row(c.side_brand_gap) }, .Box)
+    b.leaf(centred(c.side_brand_tile_size, c.side_brand_tile_size), .Brand)
+    b.text(APP_NAME, c.side_brand_font, .Text)
+    b.end()
+    if !model.campaign.is_empty() && (!f.is_unfolded || !b.is_squeezed) {
+        let least = c.line_height + b.hairline() + b.look.tokens.grid.gap
+        b.open(ui.flex.Style { min_height: .Px(least), padding: ui.flex.Edges { left: 0.0f32, right: 0.0f32, top: 0.0f32, bottom: c.side_head_gap }, justify: .Middle, ..ui.flex.column(0.0) }, .Box)
+        b.campaign_head(model.campaign[0], f.side_width)
+        b.end()
+    }
+    // The first entry is as high as the bar of a widget beside it.
+    b.nav(.Map, model.signs[0], CAMPAIGN_MAP, model.page is .Map, .Some((b.look.styles.frame.header_height - b.hairline()).max(c.nav_parent_height)), false)
+    b.nav(.Simulator, model.signs[1], NAVAL_SIMULATOR, model.page is .Simulator, .None, false)
+    b.side_rule(0.0)
+
+    let has_pages = f.is_analytics_open && !model.pages.is_empty()
+    let extent: f32 = if has_pages { pages_extent(model, c) } else { 0.0 }
+    let least_pages = if has_pages && !b.is_squeezed { c.nav_child_height.min(extent) } else { 0.0f32 }
+    b.open(ui.flex.Style { shrink: 1.0, min_height: .Px(c.nav_parent_height + (if has_pages { c.side_nav_gap } else { 0.0f32 }) + least_pages), ..ui.flex.Style { axis: .Column, gap_y: c.side_nav_gap } }, .Box)
+    b.section(.Analytics, model.signs[2], ANALYTICS, f.is_analytics_open, .AddPage)
+    if has_pages { b.leaf(ui.flex.Style { basis: .Px(extent), shrink: 1.0, min_height: .Px(least_pages) }, .Region(.Pages)) }
+    b.end()
+    b.leaf(ui.flex.Style { grow: 1.0 }, .Box)
+
+    let rows = library_extent(model, c)
+    let least_rows = if b.is_squeezed { 0.0f32 } else { (c.lib_kept_rows_count.to_f32() * (c.lib_row_height + c.lib_list_gap) - c.lib_list_gap).min(rows) }
+    let least = c.lib_pad_top + c.nav_parent_height + c.lib_list_gap + (if f.is_unfolded { c.lib_search_height + c.lib_search_gap + c.lib_list_gap } else { 0.0f32 })
+    b.open(ui.flex.Style { padding: ui.flex.Edges { left: 0.0f32, right: 0.0f32, top: c.lib_pad_top, bottom: 0.0f32 }, shrink: 1.0, min_height: .Px(least + least_rows), axis: .Column, gap_y: c.lib_list_gap }, .Box)
+    b.section(.Archive, model.signs[3], LIBRARY, f.is_unfolded, .AddRecording)
+    if f.is_unfolded {
+        b.open(ui.flex.Style { height: .Px(c.lib_search_height), padding: pads(c.lib_row_pad_left, c.lib_row_pad_right), margin: margins(0.0, 0.0, 0.0, c.lib_search_gap), ..ui.flex.row(c.lib_row_gap) }, .Control(.Search, plain_skin(.None, c.lib_row_radius)))
+        b.icon_as_flag(.Search, .Faint)
+        b.open(growing(ui.flex.Style { height: .Px(c.lib_search_height), ..ui.flex.row(b.look.tokens.space.get(.Xs)) }), .Box)
+        b.leaf(growing(ui.flex.high(c.lib_search_height)), .Room(.Search))
+        b.search_end(model, f.has_caps)
+        b.end()
+        b.end()
+    }
+    b.leaf(ui.flex.Style { basis: .Px(rows), shrink: 1.0, min_height: .Px(least_rows) }, .Region(.Library))
+    b.end()
+    b.side_rule(c.side_sep_margin_y)
+
+    b.open(ui.flex.row(c.side_nav_gap), .Box)
+    b.nav(.Settings, .Glyph { icon: .Settings, colour: .None }, SETTINGS, model.is_settings, .None, true)
+    if std.os.target() is .Windows | .Linux { b.ghost(.Recorder, c.gear_size, false, .Recorder, .Quiet, c.gear_glyph_size) }
+    b.leaf(ui.flex.Style { margin: PUSHED, ..ui.flex.fixed(c.gear_size, c.gear_size) }, .Room(.Update))
+    b.end()
+    if !is_alone { b.end() }
+}
+
+/// What stands behind the field: the keys that lead to it, a cross once something is written there, or room for the cross.
+fn Boxes.search_end(mut b: Boxes, model: Model, has_caps: bool) needs { draw.text.Measure } {
+    let c = b.look.c().to_owned()
+    let caps = draw.controls.keycap_size(c, .Menu)
+    if has_caps && !model.search_keys.is_empty() {
+        b.open(ui.flex.row(caps.gap), .Box)
+        for part in model.search_keys {
+            b.open(ui.flex.Style { height: .Px(caps.height), min_width: .Px(caps.min_width), padding: ui.flex.sides(caps.pad_x, 0.0), justify: .Middle, ..ui.flex.row(0.0) }, .Cap)
+            b.text(part, draw.controls.keycap_font(c, .Menu, part), .Key)
+            b.end()
+        }
+        b.end()
+    } else if model.is_searching {
+        b.open(centred(caps.height, caps.height), .Control(.ClearSearch, plain_skin(.None, b.look.tokens.radius.get(c.chip_radius))))
+        b.icon(.Close, c.nav_action_glyph_size, .Clear)
+        b.end()
+    } else { b.leaf(ui.flex.fixed(caps.height, caps.height), .Box) }
+}
+
+// The top bar.
+
+fn Boxes.transport(mut b: Boxes, t: Transport, right: f32) needs { draw.text.Measure } {
+    let c = b.look.c().to_owned()
+    b.open(ui.flex.Style { height: .Px(c.bar_joined_height), padding: ui.flex.sides(c.bar_joined_pad, c.bar_joined_pad), margin: margins(0.0, right, 0.0, 0.0), ..ui.flex.row(0.0) }, .Joined)
+    b.open(centred(c.bar_play_size, c.bar_play_size), .Control(.Play, button_skin(.Primary, b.round(c.bar_play_size))))
+    b.icon(if t.is_playing { .Pause } else { .Play }, c.bar_play_glyph_size, .Tint)
+    b.end()
+    let levels = settings.play.LEVELS
+    let group = c.speed_step_column * levels.to_f32() + c.speed_group_pad_x + c.speed_group_pad_x
+    b.open(ui.flex.Style { width: .Px(group), height: .Px(c.speed_group_height), padding: pads(c.speed_group_pad_x, c.speed_group_pad_x), margin: margins(c.speed_play_gap, c.speed_rate_gap, 0.0, 0.0), ..ui.flex.row(0.0) }, .Control(.Steps, plain_skin(.None, c.speed_column_radius)))
+    for k in 0..levels { b.leaf(ui.flex.fixed(c.speed_step_column, c.speed_group_height), .Step((k + 1).to_u8())) }
+    b.end()
+    b.open(ui.flex.Style { height: .Px(c.bar_speed_height), padding: pads(c.bar_speed_pad_left, c.bar_speed_pad_right), ..ui.flex.row(c.bar_speed_gap) }, .Control(.Speed, plain_skin(.Fill, c.bar_speed_radius)))
+    let (figure, unit) = speed_parts(t.speed)
+    b.open(ui.flex.Style { min_width: .Px(c.bar_speed_min_width), ..ui.flex.row(c.speed_unit_gap) }, .Box)
+    b.text(figure, c.speed_value_font, .Text)
+    b.text(unit, c.speed_unit_font, .Faint)
+    b.end()
+    b.chevron(false)
+    b.end()
+    b.end()
+}
+fn Boxes.step(mut b: Boxes, act: draw.acts.BarAct, icon: draw.icons.Icon) {
+    let size = draw.controls.zoom_size(b.look.c()).hit
+    b.leaf(centred(size, size), .Control(act, Skin { hover: .Fill, is_pressing: true, radius: b.round(size), step: .Some(icon) }))
+}
+/// The timeline with its zoom, and play before it where there is no room above.
+fn Boxes.line_row(mut b: Boxes, model: Model, has_transport: bool) needs { draw.text.Measure } {
+    let c = b.look.c().to_owned()
+    b.open(ui.flex.Style { height: .Px(c.line_height), ..ui.flex.row(0.0) }, .Region(.Line))
+    if has_transport { b.transport(model.transport[0], c.line_transport_pad_right) }
+    b.leaf(growing(ui.flex.high(c.line_height)), .Control(.Timeline, plain_skin(.None, 0.0)))
+    let height = b.line_height(c.side_tally_font)
+    let room = (c.line_height - height) * 0.5 - draw.controls.zoom_size(c).hit
+    b.open(ui.flex.Style { align: .Middle, margin: margins(c.line_zoom_pad_left, 0.0, 0.0, 0.0), ..ui.flex.Style { axis: .Column, gap_y: c.line_zoom_gap.min(room.max(0.0)), shrink: 0.0 } }, .Box)
+    b.step(.ZoomIn, .ZoomIn)
+    b.leaf(ui.flex.fixed(c.line_zoom_label_min_width.max(b.width("00 Mo", c.side_tally_font)), height), .Span)
+    b.step(.ZoomOut, .ZoomOut)
+    b.end()
+    b.end()
+}
+fn Boxes.top_bar(mut b: Boxes, model: Model, f: Frame, fold: Fold, is_plain: bool) needs { draw.text.Measure } {
+    let c = b.look.c().to_owned()
+    b.go_to(.Bar)
+    b.open(ui.flex.Style { grow: 1.0, shrink: 1.0, basis: .Px(0.0), min_width: .Px(0.0), axis: .Column }, .Box)
+    b.open(ui.flex.Style { padding: pads(c.bar_pad_left, c.bar_pad_right), ..ui.flex.column(0.0) }, .Region(.Bar))
+    b.open(ui.flex.Style { height: .Px(c.bar_row_height), ..ui.flex.row(0.0) }, .Region(.BarRow))
+    b.bar_left(model, f, fold)
+    let is_below = f.is_narrow || fold.transport
+    if !model.transport.is_empty() && !is_below { b.transport(model.transport[0], 0.0) }
+    b.bar_right(model, fold, is_plain)
+    b.end()
+    if !model.transport.is_empty() { b.line_row(model, is_below) }
+    b.leaf(ui.flex.high(b.hairline()), .Box)
+    b.end()
+    b.leaf(ui.flex.Style { grow: 1.0 }, .Region(.Main))
+    b.end()
+}
+fn Boxes.bar_left(mut b: Boxes, model: Model, f: Frame, fold: Fold) needs { draw.text.Measure } {
+    let c = b.look.c().to_owned()
+    let size = draw.controls.shell_chip(c)
+    b.open(ui.flex.Style { grow: 1.0, shrink: 1.0, min_width: .Px(0.0), align: .Middle, gap_x: c.bar_left_gap }, .Region(.BarLeft))
+    b.ghost(.Collapse, c.bar_ghost_size, false, .Sidebar, .Quiet, c.bar_ghost_glyph_size)
+    if !model.country.is_empty() {
+        let chip: view CountryChip = model.country[0]
+        b.chip(.Country)
+        if chip.flag is .Some(art) { b.art(art, size.flag.0, size.flag.1) } else if fold.country || model.line.is_empty() { b.icon(.Flag, size.glyph, .Quiet) }
+        if !fold.country {
+            b.short_text(chip.title, size.font, .Text)
+            if !chip.note.is_empty() { b.text(chip.note, c.side_caption_font, .Faint) }
+        }
+        b.chevron(false)
+        b.end()
+    }
+    if !model.history.is_empty() {
+        b.chip(.History)
+        b.icon(.History, size.glyph, .Quiet)
+        if !fold.history { b.short_text(model.history, size.font, .Text) }
+        b.chevron(false)
+        b.end()
+    }
+    // A docked sidebar says already where one is.
+    if !f.has_side || !(f.float is .Docked) {
+        if !model.part_name.is_empty() && !f.is_narrow {
+            b.short_text(model.part_name, c.bar_chip_font, .Quiet)
+            b.chevron(true)
+        }
+        if !model.place_name.is_empty() { b.short_text(model.place_name, c.bar_chip_font, .Text) }
+    }
+    b.end()
+}
+/// `is_plain`: without the buttons of the map and of the page, to see whether they push the middle aside.
+fn Boxes.bar_right(mut b: Boxes, model: Model, fold: Fold, is_plain: bool) needs { draw.text.Measure } {
+    let c = b.look.c().to_owned()
+    let size = draw.controls.shell_chip(c)
+    let clear = (c.caption_width * CAPTIONS - c.bar_pad_right).max(0.0)
+    b.open(ui.flex.Style { justify: .End, align: .Middle, padding: pads(0.0, clear), grow: 1.0, shrink: 1.0, basis: .Px(0.0), gap_x: c.bar_stub_gap }, .Region(.BarRight))
+    if !is_plain && !model.tools.is_empty() {
+        for at in 0..model.list.len() - std.num.min(fold.tools, model.list.len()) {
+            let tool = model.list[at]
+            if at > 0 && group_of(model.list[at - 1]) != group_of(tool) { b.rule(0.0) }
+            b.action(.Tool(tool), tool_icon(tool, model.tools[0]), tool_word(tool, model.tools[0]), fold.is_bare)
+        }
+    }
+    if fold.tools > 0 || fold.aircraft { b.ghost(.More, c.bar_ghost_size, false, .More, .Quiet, c.bar_icon_size) }
+    if !model.aircraft.is_empty() && !fold.aircraft {
+        b.chip(.Aircraft)
+        b.icon(.Plane, size.glyph, .Quiet)
+        b.short_text(model.aircraft[0].title, size.font, .Text)
+        if model.aircraft[0].dot is .Some(dot) { b.leaf(ui.flex.fixed(c.aircraft_status_dot_radius + c.aircraft_status_dot_radius, c.aircraft_status_dot_radius + c.aircraft_status_dot_radius), .Dot(dot)) }
+        b.chevron(false)
+        b.end()
+    }
+    if !is_plain { b.page_actions(model.actions, fold.is_bare) }
+    if !model.exporting.is_empty() {
+        b.chip(.Exporting)
+        if model.exporting[0].progress is .Some(progress) { b.leaf(ui.flex.fixed(c.bar_ring_size, c.bar_ring_size), .Ring(progress)) } else { b.icon(.Download, size.glyph, .Accent) }
+        b.short_text(model.exporting[0].title, size.font, .Text)
+        b.end()
+    }
+    if !model.agent.is_empty() {
+        b.chip(.Agent)
+        b.short_text(AGENT, c.bar_chip_font, .Accent)
+        b.end()
+    }
+    if model.notice_count > 0 { b.ghost(.Notices, c.bar_ghost_size, false, .Alert, if model.has_error { .Error } else { .Warning }, c.bar_icon_size) }
+    b.end()
+}
+const AGENT: str = "Agent · Stop"
+fn Boxes.page_actions(mut b: Boxes, actions: PageActions, is_bare: bool) needs { draw.text.Measure } {
+    if actions is .None { return }
+    let c = b.look.c().to_owned()
+    b.open(ui.flex.row(c.bar_stub_gap), .Region(.Actions))
+    if actions is .Arranging { can_reset, is_dirty } {
+        b.action(.AddWidget, .Plus, action_word(.AddWidget), is_bare)
+        if can_reset { b.action(.ResetLayout, .Undo, action_word(.ResetLayout), is_bare) }
+        b.rule(c.bar_sep_margin_left)
+        let chip = ui.flex.Style { height: .Px(c.bar_chip_height), padding: pads(c.bar_chip_pad_left, c.bar_chip_pad_right), ..ui.flex.row(c.bar_chip_gap) }
+        b.open(chip, .Control(.Discard, plain_skin(.Fill, c.bar_chip_radius)))
+        b.text(DISCARD, c.bar_chip_font, .Danger)
+        b.end()
+        b.open(ui.flex.Style { height: .Px(c.bar_chip_height), ..ui.flex.row(0.0) }, .Split)
+        b.open(chip, .Control(.Done, plain_skin(.Fill, c.bar_chip_radius)))
+        b.icon(.Check, c.bar_icon_size, .Tint)
+        b.text(DONE, c.bar_chip_font, .Tint)
+        if is_dirty { b.leaf(ui.flex.fixed(c.dirty_dot_size, c.dirty_dot_size), .Dot(.Unsaved)) }
+        b.end()
+        b.rule(0.0)
+        b.open(centred(c.bar_chip_height, c.bar_chip_height), .Control(.DoneMenu, plain_skin(.Fill, c.bar_chip_radius)))
+        b.icon(.ChevronDown, c.side_chev_size, .Tint)
+        b.end()
+        b.end()
+    } else {
+        b.action(.ExportPage, .Upload, action_word(.ExportPage), is_bare)
+        b.action(.Edit, .Edit, action_word(.Edit), is_bare)
+    }
+    b.end()
+}
+fn Boxes.captions(mut b: Boxes, is_maximised: bool) {
+    let (width, height, glyph) = (b.look.c().caption_width, b.look.c().caption_height, b.look.c().caption_glyph_size)
+    b.go_to(.Caption)
+    let inset: ui.flex.Edges<ui.flex.Length> = ui.flex.Edges { left: .Auto, right: .Px(0.0f32), top: .Px(0.0f32), bottom: .Auto }
+    b.open(ui.flex.Style { position: .Loose, inset, ..ui.flex.row(0.0) }, .Box)
+    for own in [(draw.acts.BarAct.Minimise, draw.icons.Icon.WindowMinimise, false), (draw.acts.BarAct.Maximise, if is_maximised { draw.icons.Icon.WindowRestore } else { draw.icons.Icon.WindowMaximise }, false), (draw.acts.BarAct.CloseWindow, draw.icons.Icon.Close, true)] {
+        b.open(centred(width, height), .Control(own.0, plain_skin(if own.2 { .Close } else { .Fill }, 0.0)))
+        b.icon(own.1, glyph, .Quiet)
+        b.end()
+    }
+    b.end()
+}
+
+// The whole.
+
+/// The room that a docked sidebar takes from the page. All of it or nothing: while it slides nothing beside it is laid out anew, so the page and the top bar stand in the first picture as they will.
+fn Frame.docked(f: Frame) -> f32 { if f.has_side && f.float is .Docked && !f.is_leaving { f.side_width.round() } else { 0.0 } }
+/// How far to the left of its place it lies. One that comes is there as a whole and glides the last points; one that goes slides out of the window.
+fn Frame.aside(f: Frame) -> f32 { ((1.0 - f.shown.clamp(0.0, 1.0)) * (if f.is_leaving { f.side_width } else { draw.style.GLIDES_IN })).round() }
+fn Boxes.shell(mut b: Boxes, model: Model, f: Frame, fold: Fold, is_plain: bool) needs { draw.text.Measure } {
+    b.items.clear()
+    b.go_to(.Bar)
+    b.begin(ui.flex.Style { width: .Px(f.width), height: .Px(f.height) }, .Box)
+    let docked = f.docked()
+    if docked >= 1.0 {
+        b.go_to(.Side)
+        b.open(ui.flex.Style { width: .Px(docked), height: .Part(1.0), shrink: 0.0 }, .Box)
+        b.sidebar(model, f, false, -f.aside())
+        b.end()
+    }
+    b.top_bar(model, f, fold, is_plain)
+    b.captions(f.is_maximised)
+    b.finish(0.0, 0.0, f.width, f.height, .None)
+}
+fn region_at(items: Vec<Placed>, from: u64, area: Region) -> Option<u64> {
+    for i in from..items.len() { if items[i].what == .Region(area) { return .Some(i) } }
+    .None
+}
+fn is_within(items: Vec<Placed>, at: u64, of: u64) -> bool {
+    let up = items[at].parent
+    while up is .Some(k) {
+        if k.to_u64() == of { return true }
+        up = items[k.to_u64()].parent
+    }
+    false
+}
+fn content_width(items: Vec<Placed>, group: u64) -> f32 {
+    let (from, to) = (std.f32.INFINITY, std.f32.NEG_INFINITY)
+    for i in 0..items.len() { if items[i].parent == .Some(group.to_u32()) {
+        from = from.min(items[i].rect.x0)
+        to = to.max(items[i].rect.x1)
+    } }
+    if to < from { 0.0 } else { to - from }
+}
+fn captions_clear(c: draw.style.ChromeStyle) -> f32 { (c.caption_width * CAPTIONS - c.bar_pad_right).max(0.0) }
+/// The box with play and speed, where it stands in the top bar.
+fn joined_in(items: Vec<Placed>, row: u64) -> Option<u64> { items.find_index { p => p.what is .Joined && p.parent == .Some(row.to_u32()) } }
+/// How much wider the top bar would have to be.
+fn deficit(items: Vec<Placed>, c: draw.style.ChromeStyle) -> f32 {
+    let .Some(row) = region_at(items, 0, .BarRow) else { return 0.0 }
+    let .Some(left) = region_at(items, 0, .BarLeft) else { return 0.0 }
+    let .Some(right) = region_at(items, 0, .BarRight) else { return 0.0 }
+    let joined = if joined_in(items, row) is .Some(at) { items[at].rect.width() + c.bar_left_gap } else { 0.0f32 }
+    content_width(items, left) + joined + content_width(items, right) + captions_clear(c) + c.bar_left_gap - items[row].rect.width()
+}
+/// Where play and speed begin when they stand in the middle of the bar.
+fn middle_start(items: Vec<Placed>, row: u64, width: f32) -> f32 {
+    let bar = if items[row].parent is .Some(up) { items[up.to_u64()].rect } else { items[row].rect }
+    draw.marks.midpoint(bar.x0, bar.x1) - width * 0.5
+}
+/// The room to the left and to the right of play and speed.
+fn gaps_beside(items: Vec<Placed>, c: draw.style.ChromeStyle) -> Option<(f32, f32)> {
+    let row = region_at(items, 0, .BarRow)?
+    let joined = joined_in(items, row)?
+    let left = region_at(items, 0, .BarLeft)?
+    let right = region_at(items, 0, .BarRight)?
+    let width = items[joined].rect.width()
+    let start = middle_start(items, row, width)
+    .Some((start - items[left].rect.x0 - content_width(items, left), items[right].rect.x1 - captions_clear(c) - content_width(items, right) - (start + width)))
+}
+/// How far play and speed go to stand in the middle, or as near to it as what stands beside them allows.
+fn centring(items: Vec<Placed>, gap: f32) -> Option<(u64, f32)> {
+    let row = region_at(items, 0, .BarRow)?
+    let joined = joined_in(items, row)?
+    let own = items[joined].rect
+    let (left_end, right_start) = (items[row].rect.x0, items[row].rect.x1)
+    for i in 0..items.len() {
+        if i == joined || items[i].what is .Box | .Region(_) || !is_within(items, i, row) { continue }
+        let r = items[i].rect
+        if r.x1 <= own.x0 { left_end = left_end.max(r.x1) }
+        if r.x0 >= own.x1 { right_start = right_start.min(r.x0) }
+    }
+    let least = left_end + gap - own.x0
+    .Some((joined, (middle_start(items, row, own.width()) - own.x0).clamp(least, (right_start - gap - own.x1).max(least))))
+}
+fn play_x(items: Vec<Placed>, gap: f32) -> f32 {
+    let by: f32 = if centring(items, gap) is .Some(own) { own.1 } else { 0.0 }
+    for i in 0..items.len() { if items[i].what is .Control(act, _) { if act is .Play { return items[i].rect.x0 + by } } }
+    0.0
+}
+fn Boxes.is_settings_below(b: Boxes, from: u64, height: f32) -> bool {
+    for i in from..b.items.len() { if b.items[i].what is .Control(act, _) { if act is .Settings && b.items[i].rect.y1.round() > height.round() { return true } } }
+    false
+}
+/// Folds things away until all have room: first the words, then the map's tools from the last group on, the aircraft, the names of history and
+/// country, and at last play and speed go down to the timeline.
+fn Boxes.fold(mut b: Boxes, model: Model, f: Frame) -> Fold needs { draw.text.Measure } {
+    let c = b.look.c().to_owned()
+    let fold = Fold {}
+    let gap = c.bar_left_gap
+    b.shell(model, f, fold, false)
+    if f.docked() >= 1.0 && b.is_settings_below(0, f.height) {
+        b.squeeze()
+        b.shell(model, f, fold, false)
+    }
+    let is_moved = if !(model.actions is .None) || !model.tools.is_empty() {
+        let worded = play_x(b.items, gap)
+        let short = deficit(b.items, c) >= 1.0
+        b.shell(model, f, fold, true)
+        let is_other = short || worded != play_x(b.items, gap)
+        if !is_other { b.shell(model, f, fold, false) }
+        is_other
+    } else { deficit(b.items, c) >= 1.0 }
+    if is_moved {
+        fold.is_bare = true
+        b.shell(model, f, fold, false)
+    }
+    let count: u64 = if model.tools.is_empty() { 0 } else { model.list.len() }
+    if count > 1 || !model.aircraft.is_empty() {
+        let keep = count
+        while keep > 1 {
+            keep -= 1
+            // A group stays whole or goes whole, but for the first tool.
+            if keep > 1 && group_of(model.list[keep - 1]) == group_of(model.list[keep]) { continue }
+            if !b.is_crowded(c) { break }
+            fold.tools = count - keep
+            b.shell(model, f, fold, false)
+        }
+        if !model.aircraft.is_empty() && b.is_crowded(c) {
+            fold.aircraft = true
+            b.shell(model, f, fold, false)
+        }
+    }
+    loop {
+        let (history, country) = (!fold.history && !model.history.is_empty(), !fold.country && !model.country.is_empty())
+        let is_tight = if gaps_beside(b.items, c) is .Some(beside) { (history || country) && beside.0 < gap } else { false }
+        if !is_tight && deficit(b.items, c) < 1.0 { break }
+        if history { fold.history = true } else if country { fold.country = true } else if !fold.transport && !f.is_narrow && !model.transport.is_empty() { fold = Fold { transport: true, history: false, country: false, ..fold } } else { break }
+        b.shell(model, f, fold, false)
+    }
+    fold
+}
+fn Boxes.is_crowded(b: Boxes, c: draw.style.ChromeStyle) -> bool { if gaps_beside(b.items, c) is .Some(beside) { beside.1 < c.bar_left_gap } else { deficit(b.items, c) >= 1.0 } }
+
+/// Lays out all but the rows of the lists. `was`: the buttons that the page had before, while they fade.
+fn lay_shell(model: Model, f: Frame, was: Option<PageActions>, look: Look, mut laid: Laid) needs { draw.text.Measure } {
+    let c = look.c()
+    let b = Boxes.new(std.mem.replace(mut laid.items, []), look)
+    let fold = b.fold(model, f)
+    laid.float = f.float
+    laid.is_leaving = f.is_leaving
+    laid.is_squeezed = b.is_squeezed
+    laid.is_aircraft_folded = fold.aircraft
+    laid.folded.clear()
+    if !model.tools.is_empty() { for at in model.list.len() - std.num.min(fold.tools, model.list.len())..model.list.len() { laid.folded.push(model.list[at]) } }
+    laid.side = .None
+    laid.bar = if region_at(b.items, 0, .Bar) is .Some(at) { b.items[at].rect } else { draw.marks.Rect.of(0.0, 0.0, f.width, 0.0) }
+    laid.main = if region_at(b.items, 0, .Main) is .Some(at) { b.items[at].rect } else { draw.marks.Rect.of(laid.bar.x0, laid.bar.y1, f.width, f.height) }
+    laid.line = .None
+    for i in 0..b.items.len() { if b.items[i].what is .Control(act, _) { if act is .Timeline { laid.line = .Some(b.items[i].rect) } } }
+    let hairline = look.tokens.stroke.get(.Hairline)
+    let has_rule = model.is_open && (model.page is .Map | .Analytics) && laid.line is .Some(_) || model.line.is_empty()
+    laid.rule = if has_rule { .Some(draw.marks.Rect.of(laid.main.x0, laid.main.y0 - hairline, laid.main.x1, laid.main.y0)) } else { .None }
+    let docked = f.docked()
+    if docked >= 1.0 && region_at(b.items, 0, .Side) is .Some(at) {
+        // Its ground and its edge stand at once, as the page beside them does; what lies on it glides the last points.
+        laid.side = .Some(draw.marks.Rect.of(0.0, b.items[at].rect.y0, docked, b.items[at].rect.y1))
+    }
+    if centring(b.items, c.bar_left_gap) is .Some(own) {
+        for i in 0..b.items.len() { if i == own.0 || is_within(b.items, i, own.0) { b.items[i].rect = b.items[i].rect.moved(own.1, 0.0) } }
+    }
+    if f.has_side && f.float is .Docked && f.is_leaving {
+        let from = b.items.len()
+        // A form of its own: the shell's is finished, and its boxes stay where they are.
+        let by = -f.aside()
+        b.sidebar(model, f, true, 0.0)
+        b.finish(by, 0.0, f.side_width, f.height, .None)
+        if !b.is_squeezed && b.is_settings_below(from, f.height) {
+            // As narrow as it stood before it went.
+            b.items.truncate(from)
+            b.squeeze()
+            b.sidebar(model, f, true, 0.0)
+            b.finish(by, 0.0, f.side_width, f.height, .None)
+        }
+        let seen = draw.marks.Rect.of(0.0, 0.0, (f.side_width - f.aside()).max(0.0), f.height)
+        for i in from..b.items.len() { b.items[i].clip = .Some(seen) }
+        laid.side = .Some(seen)
+    }
+    if f.has_side && !(f.float is .Docked) {
+        if f.float is .Over {
+            let cover = draw.marks.Rect.of(0.0, 0.0, f.width, f.height)
+            b.items.push(Placed { what: .Control(.Scrim, plain_skin(.None, 0.0)), rect: cover, zone: .Side, owner: .Some(b.items.len().to_u32()) })
+        }
+        let from = b.items.len()
+        let width = f.side_width.min(f.width)
+        let by = -f.aside()
+        b.sidebar(model, f, true, 0.0)
+        b.finish(by, 0.0, width, f.height, .None)
+        if !b.is_squeezed && b.is_settings_below(from, f.height) {
+            b.items.truncate(from)
+            b.squeeze()
+            b.sidebar(model, f, true, 0.0)
+            b.finish(by, 0.0, width, f.height, .None)
+        }
+        laid.side = .Some(b.items[from].rect)
+    }
+    laid.shell = b.items.len()
+    laid.leaving.clear()
+    if was is .Some(actions) {
+        let old = Boxes.new([], look)
+        let before = Model { actions, ..model.clone() }
+        let _ = old.fold(before, f)
+        if region_at(old.items, 0, .Actions) is .Some(root) { take_subtree(old.items, root, mut laid.leaving) }
+    }
+    laid.items = std.mem.replace(mut b.items, [])
+}
+/// The items in a box, with their places counted anew.
+fn take_subtree(items: Vec<Placed>, root: u64, mut into: Vec<Placed>) {
+    // They stand in one stretch, because a box comes right before what is in it.
+    let first = root.to_u32()
+    for i in root..items.len() {
+        if i != root && !is_within(items, i, root) { break }
+        let own = items[i].clone()
+        own.parent = if own.parent is .Some(up) { if up >= first { .Some(up - first) } else { .None } } else { .None }
+        own.owner = if own.owner is .Some(of) { if of >= first { .Some(of - first) } else { .None } } else { .None }
+        into.push(own)
+    }
+}
+/// Lays out the rows in sight of both lists, behind the items of the bars. What scrolls asks for nothing but this.
+fn lay_lists(model: Model, f: Frame, given: Given, pages_offset: f32, library_offset: f32, look: Look, mut laid: Laid) needs { draw.text.Measure } {
+    let c = look.c()
+    laid.items.truncate(laid.shell)
+    laid.rows.clear()
+    laid.pages = .None
+    laid.library = .None
+    if !f.has_side || laid.side is .None { return }
+    let b = Boxes.new(std.mem.replace(mut laid.items, []), look)
+    b.go_to(.Side)
+    if f.is_analytics_open && !model.pages.is_empty() && region_at(b.items, 0, .Pages) is .Some(at) {
+        let own = list_at(b.items[at], pages_extent(model, c), pages_offset)
+        laid.pages = .Some(own)
+        let step = c.nav_child_height + c.side_nav_gap
+        for i in 0..model.pages.len() {
+            let y = own.room.y0 + c.nav_children_pad_top + i.to_f32() * step - own.offset
+            if y + step < own.room.y0 || y > own.room.y1 { continue }
+            let page: view PageRow = model.pages[i]
+            // The tint of the current one glides from page to page on a plane of its own.
+            b.begin_nav(.Page(i.to_u32()), page.sign, page.label, model.current == .Some(i), !f.has_tint, .None, false, true, page.is_renaming)
+            if page.is_unsaved { b.leaf(ui.flex.Style { margin: PUSHED, ..ui.flex.fixed(c.nav_child_icon_size, c.nav_child_icon_size) }, .Icon { icon: .Alert, ink: .Warning }) }
+            b.finish(own.room.x0, y, own.room.width(), c.nav_child_height, .Some(own.seen))
+        }
+        b.put_rail(own)
+    }
+    let extent = library_extent(model, c)
+    if extent > 0.0 && region_at(b.items, 0, .Library) is .Some(at) {
+        let own = list_at(b.items[at], extent, library_offset)
+        laid.library = .Some(own)
+        let step = c.lib_row_height + c.lib_list_gap
+        let i = (own.offset / step).floor().to_u64()
+        while i < model.shelf.lines.len() {
+            let y = own.room.y0 + i.to_f32() * step - own.offset
+            if y > own.room.y1 { break }
+            b.library_line(model.shelf, i, given, mut laid.rows)
+            b.finish(own.room.x0, y, own.room.width(), c.lib_row_height, .Some(own.seen))
+            i += 1
+        }
+        b.put_rail(own)
+    }
+    laid.items = std.mem.replace(mut b.items, [])
+}
+fn list_at(box: Placed, extent: f32, offset: f32) -> ListAt { ListAt { room: box.rect, seen: box.seen(), extent, offset: offset.clamp(0.0, (extent - box.rect.height()).max(0.0)) } }
+fn Boxes.put_rail(mut b: Boxes, own: ListAt) { if (own.extent - own.room.height()).round() > 0.0 { b.items.push(Placed { what: .Rail { offset: own.offset, extent: own.extent }, rect: own.room, zone: .Side }) } }
+fn Boxes.begin_line(mut b: Boxes, at: u32, skin: Skin) {
+    let c = b.look.c().to_owned()
+    b.begin(ui.flex.Style { height: .Px(c.lib_row_height), padding: pads(c.lib_row_pad_left, c.lib_row_pad_right), ..ui.flex.row(c.lib_row_gap) }, .Control(.Line(at), skin))
+}
+fn Boxes.library_line(mut b: Boxes, shelf: Shelf, at: u64, given: Given, mut rows: Vec<LibRow>) needs { draw.text.Measure } {
+    let c = b.look.c().to_owned()
+    match shelf.lines[at] {
+        .Note { text, .. } => {
+            b.begin_line(at.to_u32(), plain_skin(.None, c.lib_row_radius))
+            b.leaf(centred(c.side_flag_width, c.side_flag_height), .Box)
+            b.short_text(text, c.side_caption_font, .Faint)
+        }
+        .Action { label, icon, .. } => {
+            b.begin_line(at.to_u32(), plain_skin(.Glow, c.lib_row_radius))
+            b.icon_as_flag(icon, .Quiet)
+            b.short_text(label, c.nav_child_font, .Quiet)
+        }
+        _ => {
+            // One that was closed this instant leaves its room empty until the list is made anew.
+            let found = row_of(shelf, at, given)
+            if found is .None { b.begin_line(at.to_u32(), plain_skin(.None, 0.0)); return }
+            if found is .Some(row) {
+                b.recording_line(row)
+                rows.push(row.clone())
+            }
+        }
+    }
+}
+fn Boxes.recording_line(mut b: Boxes, row: LibRow) needs { draw.text.Measure } {
+    let c = b.look.c().to_owned()
+    b.begin_line(row.line, if row.is_current { Skin { is_tinted: true, radius: c.lib_row_radius } } else { plain_skin(.Glow, c.lib_row_radius) })
+    match row.lead {
+        .Flag(art) => b.art(art, c.side_flag_width, c.side_flag_height)
+        .Icon(icon) => b.icon_as_flag(icon, .Quiet)
+    }
+    if row.is_renaming { b.leaf(growing(ui.flex.high(c.lib_row_height)), .Room(.Rename)) } else { b.short_text(row.title, if row.is_current { c.nav_child_current_font } else { c.nav_child_font }, if row.is_current { .Text } else { .Quiet }) }
+    let count: f32 = 0.0
+    if row.is_pinned is .Some(_) || !row.closes.is_empty() {
+        b.open(ui.flex.Style { margin: PUSHED, ..ui.flex.row(0.0) }, .Box)
+        if row.is_pinned is .Some(is_pinned) {
+            count += 1.0
+            if is_pinned { b.ghost(.Pin(row.line), c.lib_add_size, true, .Pin, .Accent, c.lib_add_glyph_size) } else { b.hidden(.Pin(row.line), .Pin) }
+        }
+        if !row.closes.is_empty() {
+            count += 1.0
+            b.hidden(.Close(row.line), .Close)
+        }
+        b.end()
+    }
+    if row.is_upgrading {
+        let inset: ui.flex.Edges<ui.flex.Length> = ui.flex.Edges { left: .Px(c.lib_row_pad_left), right: .Px(c.lib_row_pad_right + count * c.lib_add_size + c.lib_row_gap), top: .Auto, bottom: .Px(b.hairline()) }
+        b.open(ui.flex.Style { position: .Loose, inset, ..ui.flex.column(0.0) }, .Control(.Upgrade(row.line), plain_skin(.None, 0.0)))
+        b.leaf(ui.flex.high(c.slider_track_height), .Upgrade(row.progress))
+        b.end()
+    }
+}
+fn Boxes.hidden(mut b: Boxes, act: draw.acts.BarAct, icon: draw.icons.Icon) {
+    let (size, glyph) = (b.look.c().lib_add_size, b.look.c().lib_add_glyph_size)
+    b.open(centred(size, size), .Hidden(act))
+    b.icon(icon, glyph, .Quiet)
+    b.end()
+}

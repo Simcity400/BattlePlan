@@ -1,0 +1,27 @@
+namespace facts.wars
+
+priv fn entry(holder: u64, place: u64, source: facts.kit.Made, amount: facts.kit.Made) -> (record.file.Key, Vec<facts.kit.Made>) { (record.file.Key { high: 0, low: (holder << 32) | place }, [source.clone(), amount.clone()]) }
+priv fn of_country(country: u64, number: i64) -> (record.file.Key, Vec<facts.kit.Made>) { (record.file.Key { high: 0, low: country }, [.Number(number)]) }
+
+// What each entry comes to is taken from `OccupationReserve::collect` of the Rust app: no recording at hand has a holder with two sources or an
+// entry of nothing.
+test "a holder's reserve is the sum of its positive entries, and one that is not known makes it unknown" {
+    let reserve = facts.kit.made_table([SOURCE, AMOUNT], .Complete, [
+        entry(1, 0, .Number(2), .Number(100)), entry(1, 1, .Number(3), .Number(40)), entry(1, 2, .Number(2), .Number(7)), entry(1, 3, .Number(4), .Number(0)), entry(1, 4, .Number(4), .Number(-5))
+        entry(2, 0, .Number(3), .Missing), entry(2, 1, .Number(3), .Number(9))
+        entry(3, 0, .Number(5), .Number(8))
+        entry(4, 0, .Number(1), .Number(6))
+    ])
+    // Country 4 owns nothing, and nothing leads from country 5 to a slot. Country 7 has no entry.
+    let owned = facts.kit.made_table([OWNED], .Complete, [of_country(1, 3), of_country(2, 1), of_country(3, 2), of_country(4, 0), of_country(7, 1)])
+    let links = facts.kit.made_table([CANONICAL], .Complete, [of_country(1, 11), of_country(2, 12), of_country(3, 13), of_country(4, 14), of_country(7, 17)])
+    let totals = totals_at(facts.kit.standing(50, RESERVE_READS, [reserve, owned, links]))
+    let expected: Vec<(u64, Held)> = [
+        (part(11, TOTAL), .Units(147)), (part(11, 12), .Units(107)), (part(11, 13), .Units(40)), (part(11, NEGATIVE), .Units(-5))
+        (part(12, TOTAL), .Not(0)), (part(12, UNLINKED_SOURCE), .Not(0)), (part(12, 13), .Units(9))
+        (part(13, TOTAL), .Not(1)), (part(13, UNLINKED_SOURCE), .Not(1))
+        (part(17, TOTAL), .Units(0))
+    ]
+    for (key, held) in expected { assert totals.get_cloned(key) == .Some(held) }
+    assert totals.len() == expected.len()
+}

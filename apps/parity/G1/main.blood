@@ -1,0 +1,118 @@
+/// `parity_g1 COMMAND ...`: reads the documents and events that `parity-g1 make` wrote and tells what pkg/settings makes of them, line
+/// by line as `parity-g1` tells what the Rust app makes of them.
+namespace parity_g1
+
+struct Failed { message: str }
+priv const USAGE: str = "documents FOLDER | app FOLDER | pure SEED COUNT | listed FOLDER | events FOLDER | disk FOLDER NEW | cost FOLDER small|middle|large  [--only WORD] [--full] [--part K/N] [--to FILE]"
+
+/// The answers: a key, and the length and the digest of its text. `full` writes the text as well.
+struct Sheet { out: std.bytes.Bytes, only: Option<str>, full: bool, count: u64, part: u64, parts: u64 }
+fn Sheet.tell(mut sheet: Sheet, key: str, text: str) {
+    sheet.count += 1
+    if sheet.only is .Some(word) && !key.contains(word) { return }
+    let sum: u64 = 0xcbf29ce484222325
+    let bytes: [u8] = text
+    for byte in bytes { sum = (sum ^ byte.to_u64()).wrapping_mul(0x00000100000001b3) }
+    sheet.out.push_str("$key\t${text.len()}\t${hex(sum)}\n")
+    if sheet.full { for line in text.split("\n") { sheet.out.push_str("  $line\n") } }
+}
+priv fn hex(sum: u64) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    for i in 0..16 {
+        let at = (sum >> (60 - i * 4)) & 15
+        out.push("${digits[at..at + 1]}")
+    }
+    out
+}
+/// Whether the item with this number belongs to the part that is asked for.
+fn Sheet.takes(sheet: Sheet, at: u64) -> bool { at % sheet.parts == sheet.part }
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    let args = std.os.args()
+    if args.len() < 2 {
+        std.sys.Stdio.eprintln(USAGE)
+        return 2
+    }
+    provide { sys.maths.C64, sys.places.Native, sys.files.Native } {
+        try { run(args)?; 0u8 } catch {
+            Failed { message } => {
+                std.sys.Stdio.eprintln(message)
+                1u8
+            }
+        }
+    }
+}
+priv fn behind(options: Vec<str>, word: str) -> Option<str> {
+    let at = options.find_index({ option => option == word })
+    if at is .Some(i) && i + 1 < options.len() { .Some(options[i + 1].clone()) } else { .None }
+}
+priv fn whole(word: str) -> u64 fails { Failed } { std.num.parse_u64(word) catch { _ => fail Failed { message: "$word is no number" } } }
+priv fn run(options: Vec<str>) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, sys.maths.C64, sys.places.Native, sys.files.Native } fails { Failed } {
+    let sheet = Sheet { out: std.bytes.Bytes.new(), only: behind(options, "--only"), full: options.contains("--full"), count: 0, part: 0, parts: 1 }
+    if behind(options, "--part") is .Some(part) {
+        let pair = part.split("/")
+        sheet.part = whole(pair[0])?
+        sheet.parts = whole(pair[1])?
+    }
+    match options[0] {
+        "documents" => tell_documents(options[1], mut sheet)?
+        "app" => tell_app(options[1], mut sheet)?
+        "pure" => tell_pure(whole(options[1])?, whole(options[2])?, mut sheet)?
+        "listed" => tell_listed(options[1], mut sheet)?
+        "events" => tell_events(options[1], mut sheet)?
+        "disk" => tell_disk(options[1], options[2], mut sheet)?
+        "cost" => { tell_cost(options[1], options[2])?; return }
+        _ => fail Failed { message: USAGE }
+    }
+    let count = sheet.count
+    let Sheet { out, .. } = move sheet
+    std.sys.Fs.write(behind(options, "--to") ?? "our-answers.txt", out.into_vec()) catch { _ => fail Failed { message: "the answers can't be written" } }
+    std.sys.Stdio.eprintln("$count answers")
+}
+
+/// The files of a folder whose names begin so, in order.
+fn files(folder: str, prefix: str) -> Vec<str> needs { std.sys.Fs } fails { Failed } {
+    let names = std.sys.Fs.list(folder) catch { _ => fail Failed { message: "$folder can't be listed" } }
+    let found: Vec<str> = [entry.name.clone() for entry in names if entry.name.starts_with(prefix)]
+    found.sort()
+    found
+}
+fn read_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Failed } { std.sys.Fs.read(path) catch { _ => fail Failed { message: "$path can't be read" } } }
+fn unread(what: str, refused: game.json.Unread) -> Failed { Failed { message: "$what: ${refused.text()}" } }
+
+/// JSON of a value, short for the many places that tell one.
+fn j<T: game.json.Serde>(x: T) -> str { game.json.to_text<T>(x) }
+
+priv fn mode_text(mode: draw.style.Mode) -> str { if mode is .Dark { "Dark" } else { "Light" } }
+fn tell_listed(folder: str, mut sheet: Sheet) needs { std.sys.Fs, sys.maths.C64 } fails { Failed } {
+    let all: Vec<settings.choices.Settings> = [settings.choices.Settings.new()]
+    for name in files(folder, "settings-")? {
+        let held = settings.machine.restored<settings.choices.Settings>(read_file("$folder/$name")?)
+        if held is .Read(document) {
+            let own = document.clone()
+            if all.len() % 3 == 0 {
+                own.folders.user = .Some(settings.paths.Path.of("C:/Users/x/Documents/Paradox Interactive"))
+                own.folders.recordings = .Some(settings.paths.Path.of("D:\\campaigns"))
+            }
+            all.push(own)
+        }
+    }
+    let design = draw.style.Design.built_in()
+    for at in 0..all.len() {
+        let own = all[at]
+        let image = "0123456789abcdef0123456789abcdef.png"
+        let shown = "${mode_text(own.shown_mode(.Dark))} ${mode_text(own.shown_mode(.Light))}"
+        sheet.tell("listed $at rest", "${own.uses_image(image)} ${own.without_backdrop(image).backdrops.len()} ${own.map.choices.overrides()} ${j(own.appearance.saturation())} $shown ${j(settings.look.dim_share((at % 256).to_u8()))}")
+        for mode in [draw.style.Mode.Dark, .Light] {
+            let drawn = try own.drawn(design, mode)
+            let text = ""
+            match drawn {
+                .Ok(theme) => for role in draw.style.ColourRole.ALL { text = if text.is_empty() { settings.look.colour_text(theme.colour.get(role)) } else { "$text ${settings.look.colour_text(theme.colour.get(role))}" } }
+                .Err(refused) => text = refused.why.clone()
+            }
+            sheet.tell("listed $at drawn ${mode_text(mode)}", text)
+        }
+    }
+    for at in 0..all.len() { for entry in all[at].listed() { sheet.tell("listed $at ${entry.name}", "{\"choices\":${j(entry.choices)},\"name\":${j(entry.name)},\"value\":${j(entry.value)}}") } }
+}

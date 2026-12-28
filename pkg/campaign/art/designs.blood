@@ -1,0 +1,22 @@
+/// Which picture and which model the game gives a design of equipment, for its own windows (M18, M19). Datasets ask
+/// `facts.kit.Content.design_picture` instead. All of it rests on the part `.Pictures`: while that is missing, or a file of a picture was not
+/// looked for yet, the reason is `campaign.content.NOT_YET`, and `own.surprises()` tells what to read.
+namespace campaign.art
+
+/// The picture of a design, or none if the game shows none.
+///
+///     let at = facts.shared.DesignHour.read(frame)?                    // once an hour
+///     for row in rows { campaign.art.picture(at, own, row, keys[row.equipment])? }
+pub fn picture(at: facts.shared.DesignHour, own: campaign.content.Content, variant: record.tables.domains.economy.VariantDefinitionRow, equipment: str) -> Option<facts.kit.Picture> fails { content.Refused } { own.design_picture(at.query(variant, equipment))? }
+/// The models that a country may choose for a kind of equipment, those that `exists` knows, the best first.
+pub fn models(at: facts.shared.DesignHour, own: campaign.content.Content, creator: u32, equipment: str, exists: (str) -> bool) -> Vec<str> fails { content.Refused } {
+    let (ideology, culture) = at.look_of(creator)
+    own.design_models(equipment, at.place(creator), ideology, culture, exists)?
+}
+/// The pictures that it may choose, each once.
+pub fn pictures(at: facts.shared.DesignHour, own: campaign.content.Content, creator: u32, equipment: str) -> Vec<facts.kit.Picture> fails { content.Refused } {
+    let (ideology, culture) = at.look_of(creator)
+    own.design_choices(equipment, at.place(creator), ideology, culture)?
+}
+/// What a person should hear about designs whose picture is not certain.
+pub fn design_warnings(own: campaign.content.Content) -> Vec<str> { own.picture_warnings() }

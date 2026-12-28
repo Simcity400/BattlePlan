@@ -1,0 +1,27 @@
+/// Where a command may write, over real folders, and why a file wasn't written.
+namespace app.agent
+
+priv fn refusal(path: str, endings: [str], recording: Option<str>, data: str, overwrites: bool) -> str needs { Outside } {
+    if refuse_output(path, endings, recording, .Some(data.clone()), overwrites) is .Some(why) { why.code.clone() } else { "" }
+}
+test "a command writes new files of its kind and nothing else" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Foreign, Taken(std.sys.EnvMap.empty()) } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-output")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path()
+        let (own, out) = (game.text.join_path(root, "data"), game.text.join_path(root, "out"))
+        for made in [own.clone(), out.clone()] { std.sys.Fs.make_dir_all(made)? }
+        let (fresh, there, read) = (game.text.join_path(out, "new.json"), game.text.join_path(out, "old.json"), game.text.join_path(out, "read.json"))
+        for path in [there.clone(), read.clone()] { std.sys.Fs.write_atomic(path, b"x")? }
+        assert refusal(fresh, ["json"], .None, own, false) == ""
+        assert refusal(there, ["json"], .None, own, false) == "path.exists" && refusal(there, ["json"], .None, own, true) == ""
+        assert refusal(fresh, ["csv"], .None, own, false) == "path.extension" && refusal(game.text.join_path(out, "a.battleplan"), ["battleplan"], .None, own, false) == "path.isRecording"
+        assert refusal(read, ["json"], .Some(read.clone()), own, true) == "path.isRecording"
+        assert refusal(game.text.join_path(root, "none/a.json"), ["json"], .None, own, false) == "args.invalid" && refusal(game.text.join_path(out, "nul.json"), ["json"], .None, own, false) == "path.protected"
+    }
+}
+test "why a file was not written begins with what people understand" {
+    let full: record.settings.FailedKind = .System(if std.os.target() is .Windows { 112 } else { 28 })
+    assert explained(record.settings.Failed { kind: full, why: "no space" }) == "The drive is full.\nno space"
+    assert explained(record.settings.Failed { kind: .Missing, why: "gone" }).starts_with("The file or its folder isn\u{2019}t there.\n") && explained(record.settings.Failed { kind: .Busy, why: "an update is about to start" }) == "an update is about to start"
+}

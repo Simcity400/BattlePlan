@@ -1,0 +1,7 @@
+/// Lists of commands that are kept and sent again (`wgpu.Kept`), against the same commands recorded anew each time.
+Package {
+    name: "parity_kept"
+    entry: "parity_kept.main"
+    caps: [.Env, .Stdio]
+    deps: [Dep { name: "wgpu", allow_ffi: true }]
+}

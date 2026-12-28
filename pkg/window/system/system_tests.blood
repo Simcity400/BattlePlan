@@ -1,0 +1,10 @@
+namespace window.system
+
+test "a variable of the program is changed with all of its letters, and goes again" {
+    provide { window.win32.Win32, window.sdl.Sdl, std.sys.Host } {
+        let name = "BATTLEPLAN_SYSTEM_TEST"
+        assert set_variable(name, "Österreich 日本") && std.sys.Env.var(name) == .Some("Österreich 日本")
+        clear_variable(name)
+        assert std.sys.Env.var(name) is .None
+    }
+}

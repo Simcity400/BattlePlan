@@ -1,0 +1,232 @@
+/// What the map holds in memory, and who holds it: the basis and the still parts one behind the other, what is held of the recording, the pictures at
+/// some heights, and turns there and back behind which everything has to lie where it lay before.
+///
+/// Each stage writes a line `mark NAME: heap N`, for whoever watches the process from outside and adds what only the system knows: private memory with
+/// the driver's own, and the card's. What a list holds is told by a copy of it: a copy takes as much as its content needs, without the room to grow.
+namespace parity_m2
+
+pub bundle Weighing = { All, sys.heap.Native, std.sys.Stdio, std.sys.Clock }
+
+pub fn memory() -> u8 needs { Weighing, std.sys.Env } {
+    let args = std.os.args()
+    if args.len() < 9 {
+        std.sys.Stdio.eprintln("usage: memory GAME USER CACHE OUT DXC RECORDING HOUR X,Z,HEIGHT;.. [TURNS]")
+        return 2
+    }
+    let out = Out { bytes: std.bytes.Bytes.new() }
+    mark("start")
+    if (try run(args, mut out, { bench, mut card, mut own => try weigh_all(bench, mut card, mut own) })) is .Err(broken) { std.sys.Stdio.eprintln("refused: ${broken.why}") }
+    mark("everything given back")
+    let Out { bytes } = move out
+    let _ = try std.sys.Fs.write(args[4], std.bytes.Bytes.into_vec(move bytes))
+    0
+}
+
+/// Says where the program is, with what the heap has from the system when it has given back what nobody uses, and stands still until that was seen.
+priv fn mark(what: str) needs { sys.heap.Native, std.sys.Stdio, std.tasks.Tasks } {
+    sys.heap.return_freed()
+    std.sys.Stdio.eprintln("mark $what: heap ${(sys.heap.committed() ?? 0) / 100_000}")
+    let _ = try std.tasks.sleep(std.time.Duration { ns: 600_000_000 })
+}
+
+/// The bytes that were put down under this name, the last ones.
+priv fn Out.piece(out: Out, name: str) -> [u8] from { out } {
+    let bytes = out.bytes.view_of()
+    let (at, found): (u64, (u64, u64)) = (0, (0, 0))
+    while at + 4 <= bytes.len() {
+        let end = at + 4 + std.bytes.load_u32_le(bytes, at).to_u64()
+        let size = std.bytes.load_u64_le(bytes, end)
+        if bytes[at + 4..end] == std.bytes.of_str(name) { found = (end + 8, end + 8 + size) }
+        at = end + 8 + size
+    }
+    bytes[found.0..found.1]
+}
+
+/// Every piece of the card's memory in use, with the name of what lies there if the card was asked to keep it (M2_PIECES).
+priv fn tell_pieces(card: wgpu.Card, at: str) needs { wgpu.Gpu, std.sys.Stdio } {
+    let .Some(held) = card.memory() else { return }
+    std.sys.Stdio.eprintln("card $at allocated ${held.allocated} reserved ${held.reserved}")
+    for (name, size) in held.pieces { std.sys.Stdio.eprintln("piece $size $name") }
+}
+
+/// How many bytes a copy of the value takes.
+priv fn weigh<T: std.Clone + std.Storable>(mut lines: Vec<str>, what: str, value: T) {
+    let before = std.perf.heap_bytes()
+    let copy: Vec<T> = [value.clone()]
+    let bytes = std.perf.heap_bytes() - before
+    if copy.len() == 1 && bytes >= 100_000 { lines.push("weighs ${bytes / 1000} KB $what") }
+}
+
+priv fn told(lines: Vec<str>) needs { std.sys.Stdio } { for line in lines { std.sys.Stdio.eprintln(line) } }
+
+priv fn weigh_basis(basis: map.world.Basis) needs { std.sys.Stdio } {
+    let lines: Vec<str> = []
+    weigh(mut lines, "mount layers", basis.mount.layers)
+    weigh(mut lines, "mount recorded stack", basis.mount.recorded)
+    weigh(mut lines, "mount shown stacks", basis.mount.shown)
+    weigh(mut lines, "mount words", basis.mount.words)
+    if (try basis.models()) is .Ok(own) {
+        weigh(mut lines, "models roster", own.roster)
+        weigh(mut lines, "models textures", own.textures)
+    }
+    if (try basis.movement()) is .Ok(own) { weigh(mut lines, "movement", own.map) }
+    weigh(mut lines, "interface registry", basis.interface.registry)
+    weigh(mut lines, "basis language", basis.language)
+    weigh(mut lines, "basis rules", basis.rules)
+    weigh(mut lines, "basis art_rules", basis.art_rules)
+    weigh(mut lines, "basis names", basis.names)
+    weigh(mut lines, "basis provinces", basis.provinces)
+    weigh(mut lines, "basis geometry", basis.geometry)
+    weigh(mut lines, "basis stacks", basis.stacks)
+    weigh(mut lines, "basis regions", basis.regions)
+    weigh(mut lines, "basis states", basis.states)
+    weigh(mut lines, "basis centers", basis.centers)
+    weigh(mut lines, "basis adjacencies", basis.adjacencies)
+    weigh(mut lines, "basis terrain", basis.terrain)
+    weigh(mut lines, "basis files", basis.files)
+    weigh(mut lines, "basis bitmaps", basis.bitmaps)
+    weigh(mut lines, "basis texts", basis.texts)
+    weigh(mut lines, "basis interface", basis.interface)
+    weigh(mut lines, "basis camera", basis.camera)
+    weigh(mut lines, "basis limits", basis.limits)
+    weigh(mut lines, "basis settings", basis.settings)
+    weigh(mut lines, "basis warnings", basis.warnings)
+    told(lines)
+}
+
+priv fn weigh_all(bench: Bench, mut card: wgpu.Card, mut out: Out) needs { Weighing } fails { Broken } {
+    mark("basis and card")
+    weigh_basis(bench.basis)
+    let parts = map.world.Parts.nothing()
+    let done = try weigh_rest(bench, mut parts, mut card, mut out)
+    parts.release()
+    mark("parts given back")
+    if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+}
+
+priv fn weigh_rest(bench: Bench, mut parts: map.world.Parts, mut card: wgpu.Card, mut out: Out) needs { Weighing } fails { Broken } {
+    let given = map.world.LoadGiven { basis: bench.basis, card, shaders: bench.shaders, ask: bench.ask }
+    for step in map.world.later(UNWRITTEN.to_vec()) {
+        let arrivals: std.sync.Channel<map.world.Arrival> = std.sync.Channel.new(0)
+        let read = try map.world.read_parts(given, [step], arrivals)
+        if read is .Err(changed) { std.sys.Stdio.eprintln("changed: ${changed.why}") }
+        std.sync.Channel.close_drain(move arrivals) { move arrival =>
+            parts.arrive(mut card, move arrival) catch {
+                content.Failure { why, .. } => std.sys.Stdio.eprintln("refused: $why")
+                wgpu.CardFault { why, .. } => std.sys.Stdio.eprintln("refused: $why")
+            }
+        }
+        mark("part ${step.name()}")
+    }
+    let hour = content.parser.scan_i32(std.bytes.of_str(bench.args[7])).stored() ?? 0
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let opened = try record.file.Recording.open_runs(bench.args[6], .Today, mut unpacker)
+    match move opened {
+        .Err(_) => fail Broken { why: "cannot open ${bench.args[6]}" }
+        .Ok(on) => {
+            on.hold_epochs()
+            mark("recording")
+            let (passes, ring) = (shade.Passes.open(), wgpu.Ring.new())
+            let done = try weigh_hour(bench, on, mut parts, passes, hour, mut card, mut ring, mut out)
+            ring.close()
+            passes.close()
+            mark("view and history given back")
+            on.close()
+            mark("recording given back")
+            if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+        }
+    }
+}
+
+/// What stays the same in all pictures.
+@derive(Copy)
+priv struct Weighed { bench: Bench, asked: view Scripted, on: view record.file.Recording, line: view record.hour.Line, options: view map.layers.run.MapOptions }
+priv fn Weighed.still(of: Weighed, memory: map.view.Held, hour: i32, seconds: f32) -> Still from { of, memory } { Still { bench: of.bench, asked: of.asked, on: of.on, memory, line: of.line, hour, options: of.options, left_out: map.view.LeaveOut {}, seconds } }
+
+/// What the app reads beside the pictures behind each of them: here the eras around the hour that was shown.
+priv fn read_near(mut memory: map.view.Held, on: record.file.Recording) needs { record.file.Reading, std.tasks.Tasks, sys.process.Native } {
+    while memory.next() is .Some(step) {
+        let news = memory.read(on, step)
+        if memory.take(news) is .None { return }
+    }
+}
+
+priv fn weigh_hour(bench: Bench, on: record.file.Recording, mut parts: map.world.Parts, passes: shade.Passes, hour: i32, mut card: wgpu.Card, mut ring: wgpu.Ring, mut out: Out) needs { Weighing } fails { Broken } {
+    let asked = scripted(bench)?
+    mark("scripts")
+    let line = line_with(on, hour)?
+    let moment = map.hour.Moment.of(line, hour) catch { _ => fail Broken { why: "hour $hour lies in a gap" } }
+    let options = map.layers.run.MapOptions { graphics: asked.graphics, overlay: map.layers.run.Overlay.shown(asked.graphics, .None), ..every_option() }
+    let marked = map.view.Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_bases: [] }
+    let own = map.view.OwnReads.of(options, marked, 1)
+    let (memory, start) = map.view.Held.at_first_with(on, options, map.layers.run.Heights { height: 1800.0f32, target: .None }, bench.basis.limits, own, moment)
+    while memory.next() is .Some(step) {
+        let news = memory.read(on, step)
+        if memory.take(news) is .None { fail Broken { why: "a step was read for another state" } }
+    }
+    mark("what is held of the recording")
+    tell_pieces(card, "parts")
+    let lines: Vec<str> = []
+    weigh(mut lines, "scripts facts", asked.facts)
+    weigh(mut lines, "scripts texts", asked.content)
+    weigh(mut lines, "held history", memory.history)
+    weigh(mut lines, "held near", memory.near)
+    told(lines)
+    for line_ in memory.told() { std.sys.Stdio.eprintln(line_) }
+    std.sys.Stdio.eprintln("the history counts ${memory.history.memory() / 1000} KB, the near columns ${memory.near.memory() / 1000} KB")
+    let heaviest = memory.history.weights()
+    for at in 0..std.num.min(heaviest.len(), 40) { std.sys.Stdio.eprintln("history ${heaviest[at]}") }
+    let places = [own_.clone() for own_ in bench.args[8].split(";")]
+    let of = Weighed { bench, asked, on, line, options }
+    let over = Over.open(of.still(memory, hour, 10.0f32).given(parts, passes), card)?
+    let opened = try still_view(of.still(memory, hour, 10.0f32), parts, passes, places[0], card)
+    let view_ = match move opened {
+        .Ok(own_) => own_
+        .Err(broken) => {
+            over.close()
+            fail broken
+        }
+    }
+    view_.slot.begin_with(start, memory.history)
+    mark("view")
+    tell_pieces(card, "view")
+    let turns = if bench.args.len() > 9 { (content.parser.scan_i32(std.bytes.of_str(bench.args[9])).stored() ?? 0).to_u64() } else { 0 }
+    let done: Result<(), Broken> = .Ok(())
+    let striped = map.layers.run.MapOptions { mode: .Stock(.Resistance), ..options.clone() }
+    for turn in 0..turns + 1 {
+        for place in places {
+            if done is .Err(_) { break }
+            // There and back: every other turn is another hour, and every fourth a mode with stripes, whose picture comes and goes with it.
+            let scene = Still { options: if turn % 4 == 3 { striped } else { options }, ..of.still(memory, if turn % 2 == 0 { hour } else { hour - 24 }, 10.0f32 + turn.to_f32()) }
+            // What it writes down would grow with every turn, so of the later ones nothing stays.
+            let again = Out { bytes: std.bytes.Bytes.new() }
+            done = if turn == 0 { try shot(scene, place, passes, mut parts, mut view_, mut over, mut card, mut ring, mut out) } else { try shot(scene, place, passes, mut parts, mut view_, mut over, mut card, mut ring, mut again) }
+            let Out { .. } = move again
+            read_near(mut memory, on)
+            if turn == 0 {
+                mark("picture $place")
+                tell_pieces(card, place)
+            }
+        }
+        if turn > 0 && turn % 2 == 0 { mark("turn $turn") }
+    }
+    // Six steps of ten days near the ground, as `window.py` makes them in both apps.
+    for step in 0..6i32 {
+        if turns == 0 || done is .Err(_) { break }
+        let again = Out { bytes: std.bytes.Bytes.new() }
+        done = try shot(of.still(memory, if step % 2 == 0 { hour + 240 } else { hour }, 60.0f32 + step.to_f32()), places[places.len() - 1], passes, mut parts, mut view_, mut over, mut card, mut ring, mut again)
+        let Out { .. } = move again
+        read_near(mut memory, on)
+        if step == 5 { mark("six steps of ten days") }
+    }
+    if turns > 0 && done is .Ok(_) {
+        let last = Out { bytes: std.bytes.Bytes.new() }
+        for place in places { if done is .Ok(_) { done = try shot(of.still(memory, hour, 10.0f32), place, passes, mut parts, mut view_, mut over, mut card, mut ring, mut last) } }
+        for place in places { std.sys.Stdio.eprintln("${if out.piece(place) == last.piece(place) { "PASS" } else { "FAIL" }} the picture $place behind $turns turns is the first one, texel for texel") }
+        let Out { .. } = move last
+    }
+    over.close()
+    view_.close(mut ring)
+    if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+}

@@ -1,0 +1,418 @@
+/// Which pictures a film has: one after the other, each with the hour that it shows, and cards for hours that were not recorded.
+///
+/// Rust: video-export/src/schedule.rs, and what the app uses of video-plan/src/frame_plan.rs. That one can lay a film over several histories, with a time of its own for each widget; the app
+/// has always given it one history, and a widget's own time is the page's business (`dash.page`). So the histories, participants, pictures before a preview and the count of sound samples
+/// are gone.
+///
+/// ```blood
+/// let schedule = Schedule.of(line, ScheduleAsk { hours: Extent { first: job.config.from, last: job.config.to }, fps: 60, hours_per_second: 24.0, skips_gaps: true, cut_card_seconds: 1.0 })?
+/// let cursor = schedule.begin()
+/// while cursor.next(schedule) is .Some(frame) { .. }
+/// ```
+namespace app.film
+
+/// Who asks: a command may have any rate from 1 to 240 and any length of a card, the dialog what it offers.
+@derive(Copy, Eq)
+pub enum AskedBy { Command, Dialog }
+@derive(Copy, Eq)
+pub struct ScheduleAsk { pub hours: game.time.Extent, pub fps: u32, pub hours_per_second: f64, pub skips_gaps: bool, pub cut_card_seconds: f64, pub by: AskedBy = .Dialog }
+/// The numbers of a job. A loop that goes back and forth runs twice as fast, so that both ways take as long as was asked.
+pub fn ScheduleAsk.of(config: settings.export.ExportConfig, by: AskedBy) -> ScheduleAsk {
+    let is_loop = config.output is .Loop(_)
+    let ways = if is_loop && config.seam is .PingPong { 2.0 } else { 1.0 }
+    ScheduleAsk {
+        hours: game.time.Extent { first: config.from, last: config.to }, fps: if is_loop { config.loop_fps } else { config.fps.per_second() }, hours_per_second: config.hours_per_second * ways,
+        skips_gaps: config.skip_gaps, cut_card_seconds: config.cut_card_seconds, by,
+    }
+}
+/// Why there is no film of these hours, in the words of the Rust app (`PlanError`).
+@derive(Eq)
+pub struct NoSchedule { pub why: str }
+
+/// Hours without a record. `is_outside`: before the first or behind the last one.
+@derive(Copy, Eq)
+pub struct FilmGap { pub first: i32, pub last: i32, pub is_outside: bool }
+/// What was left out between two hours that follow each other in the film.
+@derive(Copy, Eq)
+pub struct Cut { pub from: i32, pub to: i32 }
+/// What a picture shows.
+///
+/// `Hour`: `begins` when nothing may go on from the picture before: the first one, and behind a cut, a load or a gap. `Gap`: a card for an hour inside of one, with what was crossed on the way.
+/// `Cut`: the card for hours that are skipped.
+@derive(Copy, Eq)
+pub enum FilmShows { Hour { hour: i32, fraction: f64, begins: bool }, Gap { hour: i32, gap: FilmGap, crossed: Option<Cut> }, Cut(Cut) }
+/// `seconds`: when it comes in the film. Two frames that are equal have the same pixels.
+@derive(Copy, Eq)
+pub struct FilmFrame { pub index: u64, pub seconds: f64, pub shows: FilmShows }
+/// The hour that is told on the way: that of the picture, or the first of a cut.
+pub fn FilmFrame.hour(frame: FilmFrame) -> i32 {
+    match frame.shows {
+        .Hour { hour, .. } => hour
+        .Gap { hour, .. } => hour
+        .Cut(cut) => cut.from.saturating_add(1)
+    }
+}
+pub fn FilmFrame.is_card(frame: FilmFrame) -> bool { !(frame.shows is .Hour { .. }) }
+
+/// `stretches`: the recorded hours of the range, cut where the history goes on in another run. `frames`: of the way forth; a loop that goes back has more (`app.dialogs.loop_frames`).
+/// `card_frames`: how many a cut's card stands.
+@derive(Eq)
+pub struct Schedule {
+    pub hours: game.time.Extent
+    pub fps: u32
+    pub hours_per_second: f64
+    pub skips_gaps: bool
+    pub card_frames: u32
+    /// Of a single picture: the whole stretch that its hour lies in.
+    pub stretches: Vec<game.time.Extent>
+    pub gaps: Vec<FilmGap>
+    pub gap_count: u64
+    pub missing_hours: u64
+    pub frames: u64
+    /// Of a single picture: its hour, and how far behind it.
+    still: Option<(i32, f64)>
+}
+
+const NO_HOURS: str = "No recorded hours are available for selected time range"
+priv const TOO_MANY_FRAMES: str = "Arithmetic overflowed while computing schedule frame count"
+priv const TOO_MANY_CARDS: str = "Arithmetic overflowed while computing cut card frame count"
+priv const TOO_MANY_SAMPLES: str = "Arithmetic overflowed while computing total scheduled audio frames"
+/// The Rust app counts the samples of a silent track, and refuses a film with more of them than it can count.
+priv const SAMPLES_A_SECOND: u64 = 44_100
+priv const STILL_FPS: u32 = 60
+
+priv fn number(x: f64) -> str {
+    let out = ""
+    game.text.push_display(mut out, x)
+    out
+}
+priv fn ScheduleAsk.is_rate_known(ask: ScheduleAsk) -> bool {
+    match ask.by {
+        .Command => ask.fps >= 1 && ask.fps <= 240
+        .Dialog => settings.export.Fps.of(ask.fps).is_some() || settings.export.LOOP_FPS.any({ own => own == ask.fps })
+    }
+}
+priv fn ScheduleAsk.is_card_known(ask: ScheduleAsk) -> bool {
+    let seconds = ask.cut_card_seconds
+    if !seconds.is_finite() || seconds < 0.0 { return false }
+    if ask.by is .Command { return true }
+    (seconds >= settings.export.CUT_SECONDS_LEAST && seconds <= settings.export.CUT_SECONDS_MOST) || (!ask.skips_gaps && seconds == 0.0)
+}
+/// The same order as in Rust: the first thing that is wrong is told.
+priv fn ScheduleAsk.check(ask: ScheduleAsk) fails { NoSchedule } {
+    if ask.hours.first > ask.hours.last { fail NoSchedule { why: "Export start hour ${ask.hours.first} cannot be after end hour ${ask.hours.last}" } }
+    if !ask.is_rate_known() {
+        fail NoSchedule { why: match ask.by {
+            .Command => "Unsupported CLI export frame rate: ${ask.fps} fps (supported 1..=240)"
+            .Dialog => "Unsupported GUI export frame rate: ${ask.fps} fps (supported 24, 30, 60 or 120, or 10, 15, 20 or 25 for a loop)"
+        } }
+    }
+    if !ask.hours_per_second.is_finite() || ask.hours_per_second <= 0.0 { fail NoSchedule { why: "Export speed ${number(ask.hours_per_second)} must be a finite positive number" } }
+    if !ask.is_card_known() { fail NoSchedule { why: ask.card_refusal() } }
+    if card_frames_of(ask.cut_card_seconds, ask.fps) is .None { fail NoSchedule { why: TOO_MANY_CARDS.clone() } }
+}
+priv fn ScheduleAsk.card_refusal(ask: ScheduleAsk) -> str {
+    match ask.by {
+        .Command => "Export cut duration ${number(ask.cut_card_seconds)} must be a finite nonnegative number"
+        .Dialog => "GUI export cut duration ${number(ask.cut_card_seconds)} must be between 0.25 and 5 seconds"
+    }
+}
+
+/// How many pictures a card stands; nothing when they can't be counted.
+fn card_frames_of(seconds: f64, fps: u32) -> Option<u32> {
+    if seconds == 0.0 { return .Some(0) }
+    let frames = (seconds * fps.to_f64()).round().max(1.0)
+    if frames.is_finite() && frames <= std.u32.MAX.to_f64() { .Some(frames.to_u32()) } else { .None }
+}
+/// How many whole steps of `step` hours a stretch has, with the one at its beginning; nothing when they can't be counted.
+priv fn steps_in(hours: game.time.Extent, step: f64) -> Option<u64> {
+    let span = hours.last.to_i64() - hours.first.to_i64()
+    if span <= 0 { return .Some(1) }
+    let raw = (span.to_f64() / step).floor()
+    if !raw.is_finite() || raw < 0.0 || raw >= (std.u64.MAX - 2).to_f64() { return .None }
+    .Some(raw.to_u64() + 1)
+}
+/// Which hour picture `at` of a stretch shows, and how far behind it. Behind the last step comes the last hour.
+priv fn shown_at(hours: game.time.Extent, at: u64, steps: u64, step: f64) -> (i32, f64) {
+    if at >= steps { return (hours.last, 0.0) }
+    let place = (hours.first.to_f64() + at.to_f64() * step).min(hours.last.to_f64())
+    let whole = place.floor()
+    (whole.to_i32(), (place - whole).clamp(0.0, 1.0 - std.f64.EPSILON))
+}
+/// How many pictures a stretch gets: its steps, and one more for its last hour unless a step reaches it.
+fn pictures_of(hours: game.time.Extent, step: f64) -> Option<u64> {
+    let steps = steps_in(hours, step)?
+    .Some(if shown_at(hours, steps - 1, steps, step).0 < hours.last { steps + 1 } else { steps })
+}
+/// The picture of a stretch that shows an hour, or the last one before it when the film steps over it.
+priv fn picture_of(hours: game.time.Extent, hour: i32, step: f64) -> u64 {
+    if hours.last <= hours.first { return 0 }
+    let wanted = std.num.clamp(hour, hours.first, hours.last)
+    let steps = steps_in(hours, step) ?? 1
+    if wanted == hours.last && shown_at(hours, steps - 1, steps, step).0 < hours.last { return steps }
+    let before = ((wanted.to_f64() - hours.first.to_f64()) / step).floor().clamp(0.0, (steps - 1).to_f64()).to_u64()
+    let at = before
+    while at < steps && shown_at(hours, at, steps, step).0 < wanted { at += 1 }
+    if at < steps && shown_at(hours, at, steps, step).0 == wanted { at } else { before }
+}
+
+/// The hours that a history has, stretch by stretch, cut where another run begins or hours are missing. Two of one run that touch are one, as in the Rust app (`cover`).
+fn recorded_of(line: record.hour.Line) -> Vec<game.time.Extent> fails { NoSchedule } {
+    let (out, run): (Vec<game.time.Extent>, u32) = ([], 0)
+    for own in line.stretches {
+        // A run that so far has only the hour that it read again.
+        if own.first > own.last && own.read_from == own.last { continue }
+        if own.first > own.last || (!out.is_empty() && own.first <= out[out.len() - 1].last) { fail NoSchedule { why: "Track 1 has a stretch ${own.first}..=${own.last} that is inverted or out of order" } }
+        let last = out.len().saturating_sub(1)
+        if !out.is_empty() && own.run == run && own.first.to_i64() - 1 == out[last].last.to_i64() { out[last].last = own.last } else { out.push(game.time.Extent { first: own.first, last: own.last }) }
+        run = own.run
+    }
+    if out.is_empty() { fail NoSchedule { why: NO_HOURS.clone() } }
+    out
+}
+/// The hours of the range that no stretch has.
+priv fn gaps_in(recorded: [game.time.Extent], hours: game.time.Extent) -> Vec<FilmGap> {
+    let out: Vec<FilmGap> = []
+    let whole = game.time.Extent { first: recorded[0].first, last: recorded[recorded.len() - 1].last }
+    let (next, end) = (hours.first.to_i64(), hours.last.to_i64())
+    for own in recorded {
+        let (first, last) = (std.num.max(own.first.to_i64(), next), std.num.min(own.last.to_i64(), end))
+        if first > last { continue }
+        if next < first { add_gap(whole, next, first - 1, mut out) }
+        next = last + 1
+    }
+    if next <= end { add_gap(whole, next, end, mut out) }
+    out
+}
+/// Adds hours without a record, cut where the history begins and where it ends.
+priv fn add_gap(whole: game.time.Extent, first: i64, last: i64, mut out: Vec<FilmGap>) {
+    let (inside, behind) = (std.num.max(whole.first.to_i64(), first), std.num.min(whole.last.to_i64(), last))
+    if inside > behind {
+        out.push(FilmGap { first: first.to_i32(), last: last.to_i32(), is_outside: true })
+        return
+    }
+    if first < inside { out.push(FilmGap { first: first.to_i32(), last: (inside - 1).to_i32(), is_outside: true }) }
+    out.push(FilmGap { first: inside.to_i32(), last: behind.to_i32(), is_outside: false })
+    if behind < last { out.push(FilmGap { first: (behind + 1).to_i32(), last: last.to_i32(), is_outside: true }) }
+}
+
+/// Checks every number and counts the pictures. Some us, a campaign with 200 loads 20: when the job is another one, not in every frame.
+pub fn Schedule.of(line: record.hour.Line, ask: ScheduleAsk) -> Schedule fails { NoSchedule } {
+    ask.check()?
+    let all = recorded_of(line)?
+    let hours = ask.hours
+    let stretches: Vec<game.time.Extent> = [game.time.Extent { first: std.num.max(own.first, hours.first), last: std.num.min(own.last, hours.last) } for own in all if own.last >= hours.first && own.first <= hours.last]
+    if stretches.is_empty() { fail NoSchedule { why: NO_HOURS.clone() } }
+    let gaps = gaps_in(all, hours)
+    let card_frames = card_frames_of(ask.cut_card_seconds, ask.fps) ?? 0
+    let step = ask.hours_per_second / ask.fps.to_f64()
+    let recorded: i64 = 0
+    for own in stretches { recorded += own.last.to_i64() - own.first.to_i64() + 1 }
+    let missing = hours.last.to_i64() - hours.first.to_i64() + 1 - recorded
+    let (frames, gap_count): (u64, u64) = (0, gaps.len())
+    if ask.skips_gaps {
+        gap_count = 0
+        for at in 0..stretches.len() {
+            if is_cut_before(stretches, at) {
+                gap_count += 1
+                frames = add_frames(frames, card_frames.to_u64())?
+            }
+            frames = add_frames(frames, pictures_of(stretches[at], step) ?? fail NoSchedule { why: TOO_MANY_FRAMES.clone() })?
+        }
+    } else {
+        frames = pictures_of(hours, step) ?? fail NoSchedule { why: TOO_MANY_FRAMES.clone() }
+    }
+    let fps = ask.fps.to_u64()
+    if frames / fps > (std.u64.MAX - frames % fps * SAMPLES_A_SECOND / fps) / SAMPLES_A_SECOND { fail NoSchedule { why: TOO_MANY_SAMPLES.clone() } }
+    Schedule { hours, fps: ask.fps, hours_per_second: ask.hours_per_second, skips_gaps: ask.skips_gaps, card_frames, stretches, gaps, gap_count, missing_hours: missing.to_u64(), frames, still: .None }
+}
+priv fn add_frames(frames: u64, more: u64) -> u64 fails { NoSchedule } { frames.checked_add(more) catch { std.Overflow {} => fail NoSchedule { why: TOO_MANY_FRAMES.clone() } } }
+/// Whether hours are missing between a stretch and the one before it.
+priv fn is_cut_before(stretches: [game.time.Extent], at: u64) -> bool { at > 0 && stretches[at].first.to_i64() - stretches[at - 1].last.to_i64() > 1 }
+
+/// That of a single picture, `fraction` of an hour behind the hour. Refuses an hour that was not recorded. `hours_per_second`: how fast the campaign would run, which widgets are told also when it
+/// stands.
+pub fn Schedule.still(line: record.hour.Line, hour: i32, fraction: f64, hours_per_second: f64) -> Schedule fails { NoSchedule } {
+    if !(fraction.is_finite() && fraction >= 0.0 && fraction < 1.0) { fail NoSchedule { why: "Fractional hour ${number(fraction)} must be finite and in [0, 1)" } }
+    if !hours_per_second.is_finite() || hours_per_second <= 0.0 { fail NoSchedule { why: "Export speed ${number(hours_per_second)} must be a finite positive number" } }
+    let all = recorded_of(line)?
+    let at = first_reaching(all, hour)
+    if at == all.len() || all[at].first > hour { fail NoSchedule { why: "No recorded hours are available for still hour $hour" } }
+    Schedule {
+        hours: game.time.Extent { first: hour, last: hour }, fps: STILL_FPS, hours_per_second, skips_gaps: false, card_frames: 0, stretches: [all[at]], gaps: [], gap_count: 0, missing_hours: 0,
+        frames: 1, still: .Some((hour, fraction)),
+    }
+}
+pub fn Schedule.is_still(schedule: Schedule) -> bool { schedule.still is .Some(_) }
+
+/// The first stretch that ends at an hour or later.
+fn first_reaching(stretches: [game.time.Extent], hour: i32) -> u64 {
+    let (low, high) = (0u64, stretches.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if stretches[middle].last < hour { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+priv fn Schedule.stretch_of(schedule: Schedule, hour: i32) -> Option<u64> {
+    let at = first_reaching(schedule.stretches, hour)
+    if at < schedule.stretches.len() && schedule.stretches[at].first <= hour { .Some(at) } else { .None }
+}
+/// The gap that an hour without a record lies in. `Schedule.of` has made one for each of them.
+priv fn Schedule.gap_of(schedule: Schedule, hour: i32) -> FilmGap {
+    let (low, high) = (0u64, schedule.gaps.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if schedule.gaps[middle].last < hour { low = middle + 1 } else { high = middle }
+    }
+    schedule.gaps[low]
+}
+/// What the film has stepped over whole between the hour of the picture before and `until`.
+priv fn Schedule.crossed(schedule: Schedule, before: Option<i32>, until: i32) -> Option<Cut> {
+    let hour = before?
+    let (low, high) = (0u64, schedule.gaps.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if schedule.gaps[middle].first <= hour { low = middle + 1 } else { high = middle }
+    }
+    let last = low
+    while last < schedule.gaps.len() && schedule.gaps[last].last < until { last += 1 }
+    if last == low { return .None }
+    .Some(Cut { from: schedule.gaps[low].first.saturating_sub(1), to: schedule.gaps[last - 1].last.saturating_add(1) })
+}
+priv fn Schedule.step(schedule: Schedule) -> f64 { schedule.hours_per_second / schedule.fps.to_f64() }
+priv fn Schedule.cut_before(schedule: Schedule, at: u64) -> Cut { Cut { from: schedule.stretches[at - 1].last, to: schedule.stretches[at].first } }
+priv fn Schedule.frame(schedule: Schedule, index: u64, shows: FilmShows) -> FilmFrame { FilmFrame { index, seconds: index.to_f64() / schedule.fps.to_f64(), shows } }
+
+/// How far a film has come. It borrows nothing, so it can be kept beside the schedule.
+pub struct FilmCursor {
+    priv index: u64
+    /// The stretch that is played. With the gaps in it: the first one that ends at the hour of the last picture or later.
+    priv stretch: u64
+    /// The next picture of the hours that are played, how many steps they have and how many pictures.
+    priv at: u64
+    priv steps: u64
+    priv count: u64
+    /// How many of a cut's card are to come.
+    priv cards: u32
+    /// The hour of the picture before, and the stretch of the last one that was no card.
+    priv before: Option<i32>
+    priv shown: Option<u64>
+}
+priv fn FilmCursor.play(mut cursor: FilmCursor, hours: game.time.Extent, step: f64) {
+    cursor.at = 0
+    cursor.steps = steps_in(hours, step) ?? 1
+    cursor.count = pictures_of(hours, step) ?? 1
+}
+pub fn Schedule.begin(schedule: Schedule) -> FilmCursor {
+    let cursor = FilmCursor { index: 0, stretch: 0, at: 0, steps: 1, count: 1, cards: 0, before: .None, shown: .None }
+    if schedule.still is .None { cursor.play(if schedule.skips_gaps { schedule.stretches[0] } else { schedule.hours }, schedule.step()) }
+    cursor
+}
+/// The next picture, nothing behind the last. 50 ns, no memory.
+pub fn FilmCursor.next(mut cursor: FilmCursor, schedule: Schedule) -> Option<FilmFrame> {
+    let shows = if schedule.skips_gaps { cursor.next_played(schedule)? } else { cursor.next_hour(schedule)? }
+    let index = cursor.index
+    cursor.index += 1
+    .Some(schedule.frame(index, shows))
+}
+/// Of a film that leaves gaps out.
+priv fn FilmCursor.next_played(mut cursor: FilmCursor, schedule: Schedule) -> Option<FilmShows> {
+    while cursor.cards == 0 && cursor.at >= cursor.count {
+        if cursor.stretch + 1 >= schedule.stretches.len() { return .None }
+        cursor.stretch += 1
+        cursor.play(schedule.stretches[cursor.stretch], schedule.step())
+        if is_cut_before(schedule.stretches, cursor.stretch) { cursor.cards = schedule.card_frames }
+    }
+    if cursor.cards > 0 {
+        cursor.cards -= 1
+        return .Some(.Cut(schedule.cut_before(cursor.stretch)))
+    }
+    let (hour, fraction) = shown_at(schedule.stretches[cursor.stretch], cursor.at, cursor.steps, schedule.step())
+    cursor.at += 1
+    .Some(.Hour { hour, fraction, begins: cursor.at == 1 })
+}
+/// Of a film that shows every hour of its range, and of a single picture.
+priv fn FilmCursor.next_hour(mut cursor: FilmCursor, schedule: Schedule) -> Option<FilmShows> {
+    if cursor.at >= cursor.count { return .None }
+    let at = cursor.at
+    cursor.at += 1
+    if schedule.still is .Some(own) { return .Some(.Hour { hour: own.0, fraction: own.1, begins: true }) }
+    let (hour, fraction) = shown_at(schedule.hours, at, cursor.steps, schedule.step())
+    let before = cursor.before
+    cursor.before = .Some(hour)
+    while cursor.stretch < schedule.stretches.len() && schedule.stretches[cursor.stretch].last < hour { cursor.stretch += 1 }
+    if cursor.stretch < schedule.stretches.len() && schedule.stretches[cursor.stretch].first <= hour {
+        let begins = cursor.shown != .Some(cursor.stretch)
+        cursor.shown = .Some(cursor.stretch)
+        return .Some(.Hour { hour, fraction, begins })
+    }
+    let gap = schedule.gap_of(hour)
+    .Some(.Gap { hour, gap, crossed: schedule.crossed(before, gap.first) })
+}
+
+/// The picture that stands for an hour in the preview: exactly this hour, also when the film steps over it, and a card in a gap. Every frame of a drag asks it: 0.2 us, no memory.
+pub fn Schedule.at_hour(schedule: Schedule, hour: i32) -> FilmFrame {
+    if schedule.still is .Some(own) { return schedule.frame(0, .Hour { hour, fraction: if own.0 == hour { own.1 } else { 0.0 }, begins: true }) }
+    let wanted = std.num.clamp(hour, schedule.hours.first, schedule.hours.last)
+    let step = schedule.step()
+    if schedule.skips_gaps { return schedule.played_at(wanted, step) }
+    let index = picture_of(schedule.hours, wanted, step)
+    if schedule.stretch_of(wanted).is_some() { return schedule.frame(index, .Hour { hour: wanted, fraction: 0.0, begins: true }) }
+    let before: Option<i32> = .None
+    if index > 0 { before = .Some(shown_at(schedule.hours, index - 1, steps_in(schedule.hours, step) ?? 1, step).0) }
+    let gap = schedule.gap_of(wanted)
+    schedule.frame(index, .Gap { hour: wanted, gap, crossed: schedule.crossed(before, gap.first) })
+}
+/// Of a film that leaves gaps out. Goes over the stretches before the hour, of which a campaign has some.
+priv fn Schedule.played_at(schedule: Schedule, wanted: i32, step: f64) -> FilmFrame {
+    let begins: u64 = 0
+    for at in 0..schedule.stretches.len() {
+        let own = schedule.stretches[at]
+        if is_cut_before(schedule.stretches, at) {
+            if wanted < own.first {
+                // Without a card the film goes on at the next hour that there is.
+                if schedule.card_frames == 0 { return schedule.frame(begins, .Hour { hour: own.first, fraction: 0.0, begins: true }) }
+                return schedule.frame(begins, .Cut(schedule.cut_before(at)))
+            }
+            begins += schedule.card_frames.to_u64()
+        }
+        if wanted <= own.last || at + 1 == schedule.stretches.len() {
+            let shown = std.num.clamp(wanted, own.first, own.last)
+            return schedule.frame(begins + picture_of(own, shown, step), .Hour { hour: shown, fraction: 0.0, begins: true })
+        }
+        begins += pictures_of(own, step) ?? 1
+    }
+    schedule.frame(0, .Hour { hour: wanted, fraction: 0.0, begins: true })
+}
+
+/// How far between its hour and the next one a picture is drawn. 0 for one that stands: with motion reduced, at the end of a stretch, and in a film that goes an hour or more a picture.
+pub fn Schedule.fraction_of(schedule: Schedule, frame: FilmFrame, is_reduced: bool) -> f64 {
+    let .Hour { hour, fraction, .. } = frame.shows else { return 0.0 }
+    if is_reduced || fraction <= 0.0 { return 0.0 }
+    if !schedule.is_still() && schedule.hours_per_second >= schedule.fps.to_f64() { return 0.0 }
+    let .Some(at) = schedule.stretch_of(hour) else { return 0.0 }
+    if hour < schedule.stretches[at].last { fraction } else { 0.0 }
+}
+
+/// How long it gets, as the dialog tells it. With the way back of a loop.
+pub fn Schedule.length(schedule: Schedule, config: settings.export.ExportConfig) -> app.dialogs.FilmLength {
+    let goes_back = config.output is .Loop(_) && config.seam is .PingPong
+    let frames = if goes_back { app.dialogs.loop_frames(schedule.frames, config.seam) } else { schedule.frames }
+    let even = even_speed(schedule.hours_per_second, schedule.fps)
+    if goes_back && even is .Some(speed) { even = .Some(speed / 2.0) }
+    app.dialogs.FilmLength { frames, seconds: frames.to_f64() / schedule.fps.to_f64(), gaps: schedule.gap_count, missing_hours: schedule.missing_hours, even_speed: even, stretches: schedule.stretches.clone() }
+}
+/// The nearest speed at which each picture shows as many hours as the next, or each hour stands for as many pictures; nothing when it is so already.
+priv fn even_speed(hours_per_second: f64, fps: u32) -> Option<f64> {
+    let rate = fps.to_f64()
+    let hours = hours_per_second / rate
+    if hours >= 1.0 {
+        let nearest = hours.round()
+        return if (hours - nearest).abs() > 1e-4 { .Some(nearest * rate) } else { .None }
+    }
+    if hours <= 0.0 { return .None }
+    let pictures = 1.0 / hours
+    let nearest = pictures.round().max(1.0)
+    if (pictures - nearest).abs() > 1e-3 { .Some(rate / nearest) } else { .None }
+}

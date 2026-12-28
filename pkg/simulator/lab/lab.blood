@@ -1,0 +1,242 @@
+/// What the simulator's page can offer out of the game's files: the catalogue of ships, planes, research, doctrines and spirits, the
+/// ready-made enemies, and the navy with which each country starts.
+///
+/// This file: opening it, and the starting navies.
+namespace simulator.lab
+
+/// The language of all names and texts here, whatever the game is set to.
+pub const LANGUAGE: str = "english"
+
+/// Called on the simulator's own recording mount, before copying its vocabulary to the starting navies.
+/// A decoded table with an unavailable part still belongs to the recorded build. Only an absent, unreadable
+/// or mismatched set of tables leaves Vocabulary.none() on the mount (app-runtime/src/shell/simulator.rs).
+pub fn recorded_rules(mut mount: content.layers.Mount, move rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>, places: content.layers.ResolveOptions, version: str) -> Result<Vec<exe.auxiliary.Rule>, content.Refused> needs { content.Reading } fails { content.Failure } {
+    if mount.words.identity != content.script.UNKNOWN_TABLES { return rules }
+    let tables = content.script.installed_tables(places.game_dir, places.cache_dir, version)?
+    mount.words = content.script.Vocabulary.of(tables)
+    match (try tables.auxiliary.get_view()) {
+        .Ok(own) => try content.politics.power_balance.rules(own)
+        .Err(withheld) => .Err(content.script.refused(withheld))
+    }
+}
+
+/// All that was read for a set of mods. Nothing in it changes any more, and it borrows nothing from the mounts it was read from.
+pub struct Lab {
+    /// Ships, admirals and bonuses: what battles, searches and recorded fleets are made with.
+    pub own: simulator.loadout.Content
+    /// False when the files of the starts are not installed.
+    priv installed: bool
+    /// The days on which a game can begin, one a year, the earliest first.
+    priv starts: Vec<Beginning>
+}
+/// Every country with a history, by its tag in capitals: its navy as JSON, or why that can't be told.
+@derive(content.kept.Keep)
+priv struct Beginning { year: i32, navies: std.BTreeMap<str, Result<str, content.Failure>> }
+
+/// Where the starting navies come from.
+@derive(Copy)
+pub enum Starts {
+    /// The files of the lab themselves: an installed game.
+    Own
+    /// Those of the installed game with the same mods, for a recording.
+    Files(content.layers.Layers)
+    /// Nobody has them. The catalogue has no years and no ready-made enemies then.
+    NotInstalled
+}
+
+/// Reads everything that the page offers. `rules` are those of the program whose words all these files are read with.
+///
+/// The longest job of the simulator the first time, and the user waits for it: all of `Content.read`, the texts, and the history of every
+/// country at every start. For an installed game whose mount was given a folder (`mount.keep_in`) it is all kept, and later a look at
+/// two files. `layers.stopped_by(stop)` ends it with the cause `.Stopped`.
+///
+/// The texts are let go of when the catalogue has its words. Whoever writes more of them, such as the hovers of the battle window, asks
+/// for them behind the page: `texts(layers)`.
+///
+///     let (lab, catalogue) = Lab.open(mount.layers(), .Own, rules)?
+pub fn Lab.open(layers: content.layers.Layers, starts: Starts, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>) -> (Lab, naval.setup.Catalogue) needs { content.Reading, lua.Native, sys.heap.Native } fails { content.Failure } {
+    // One always, but while the page reads its texts.
+    let ships: Vec<simulator.loadout.Content> = [simulator.loadout.Content.read(layers, rules)?]
+    let form = ships[0].form("1")
+    let page = match starts {
+        .Own => layers.kept_after("simulator-page", form, [simulator.loadout.KEPT], { stack => try Page.made(stack, mut ships, .Own, rules) })?
+        // Two mounts have a part in it, so no single one could say whether it still holds.
+        .Files(_) | .NotInstalled => Page.made(layers, mut ships, starts, rules)?
+    }
+    let Page { catalogue, starts: years } = move page
+    let own = taken(mut ships)?
+    let finished = catalogue.read(own)?
+    let key = layers.art_stack_key()
+    finished.content = std.text.to_hex(key[..8].to_vec())
+    (Lab { own, installed: !(starts is .NotInstalled), starts: years }, finished)
+}
+/// The game's texts in `LANGUAGE`.
+pub fn texts(layers: content.layers.Layers) -> content.texts.localisation.Localisation needs { content.Reading } fails { content.Failure } {
+    // Without visual mods they are those that the map shows in this language, and are kept under its name for them.
+    if layers.presentation().without_overlays() is .None { return content.texts.localisation.kept(layers, LANGUAGE)? }
+    layers.kept_joined("simulator-texts", "4", { stack => try content.texts.localisation.read(stack, LANGUAGE) })?
+}
+
+/// What the catalogue and the navies come to.
+@derive(content.kept.Keep)
+priv struct Page { catalogue: Written, starts: Vec<Beginning> }
+priv fn taken(mut ships: Vec<simulator.loadout.Content>) -> simulator.loadout.Content fails { content.Failure } { ships.pop() catch { std.NotFound {} => fail content.Failure.content("the simulator's ships are taken twice") } }
+/// Reads the texts with nothing beside them. No reader takes more: it has them several times over for a moment, and a mod can have three times
+/// those of the game. So the ships are folded meanwhile, and nothing waits to be written before or behind the texts.
+priv fn texts_apart(layers: content.layers.Layers, mut ships: Vec<simulator.loadout.Content>, starts: Starts) -> content.texts.localisation.Localisation needs { content.Reading, sys.heap.Native } fails { content.Failure } {
+    let folded = taken(mut ships)?.fold()
+    let_go(layers, starts)
+    let texts = texts(layers)?
+    let_go(layers, starts)
+    ships.push(folded.unfold()?)
+    texts
+}
+/// Writes what waits for it and gives the heap's freed room back, keeping any write faults until the caller calls `keep_made`.
+priv fn let_go(layers: content.layers.Layers, starts: Starts) needs { content.Reading, sys.heap.Native } {
+    if starts is .Own { layers.mount.flush_waiting() }
+    sys.heap.return_freed()
+}
+/// `ships` has the content, before and afterwards.
+priv fn Page.made(layers: content.layers.Layers, mut ships: Vec<simulator.loadout.Content>, starts: Starts, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>) -> Page needs { content.Reading, lua.Native, sys.heap.Native } fails { content.Failure } {
+    let (catalogue, years) = made_raw(layers, mut ships, starts, rules)?
+    Page { catalogue: Written.of(catalogue), starts: years }
+}
+/// Builds the in-memory catalogue and starting navies before JSON/cache serialization.
+fn made_raw(layers: content.layers.Layers, mut ships: Vec<simulator.loadout.Content>, starts: Starts, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>) -> (naval.setup.Catalogue, Vec<Beginning>) needs { content.Reading, lua.Native, sys.heap.Native } fails { content.Failure } {
+    let texts = texts_apart(layers, mut ships, starts)?
+    let own: view simulator.loadout.Content = ships[0]
+    let Scripts { tags, ideologies, folders, technologies, projects, makers, ideas, leaders } = Scripts.read(layers)
+    let tags = tags?
+    let folders = folders?
+    let technologies = technologies?
+    let projects = projects?
+    let makers = makers?
+    let ideas = ideas?
+    let leaders = leaders?
+    let at_sea = category_of_ships(own)?
+
+    let conditions = Conditions { library: own.library, tags: tags.view_of(), ideologies: ideologies.view_of() }
+    let tree = Tree.of(folders, technologies, projects, own.years, { limit => conditions.holds(limit, .None) })
+    let wording = Wording { texts, words: own.words }
+    let modules = Modules.of(own.library.equipment)
+    let ready = Ready.read(own, tree, modules, wording) catch { content.Refused { why } => fail content.Failure.content(why) }
+
+    let files = if starts is .Files(others) { others } else { layers }
+    let beginnings = match starts {
+        .Own => Beginnings.read(layers, own.library)?
+        // What a visual mod changes never counts for it.
+        .Files(others) => {
+            let dlc = others.recorded_only().dlc_names()?
+            others.kept("simulator-starts", simulator.loadout.form_of("1", dlc), { stack => try Beginnings.apart(stack, rules, dlc) })?
+        }
+        .NotInstalled => Beginnings.nowhere()
+    }
+    beginnings.check(tags)?
+
+    let (ships, at_hand) = (ship_words(own), hulls_at_hand(own, tree, at_sea))
+    let shelves = Shelves { own, wording, conditions, tree, modules, ships, at_hand: at_hand.view_of(), at_sea }
+    let catalogue = shelves.catalogue(beginnings, ready, makers, ideas, leaders)?
+
+    let quarters = Quarters { own, wording, conditions, ready, layers: files, beginnings }
+    let years: Vec<Beginning> = []
+    // The most that the navy of each country costs at any start.
+    let costs: Map<str, i64> = Map.new()
+    for day in 0..beginnings.days.len() {
+        let year = beginnings.days[day].year.to_i32()
+        let (navies, powers) = quarters.raise(day, year)?
+        for power in powers {
+            let before = costs.get_cloned(power.muster.nation.tag) ?? 0
+            costs.insert(power.muster.nation.tag.clone(), std.num.max(before, power.cost()))
+        }
+        catalogue.enemies.append_move(enemies_of(powers, year))
+        years.push(Beginning { year, navies })
+    }
+    if !(starts is .NotInstalled) { sort_countries(mut catalogue.countries, costs) }
+    (catalogue, years)
+}
+/// A catalogue as JSON, with what JSON leaves out and the content cannot tell.
+@derive(content.kept.Keep)
+priv struct Written { text: str, known: std.BTreeSet<str>, unseen_traits: std.BTreeSet<str> }
+priv fn Written.of(catalogue: naval.setup.Catalogue) -> Written { Written { text: game.json.to_text(catalogue), known: catalogue.known.clone(), unseen_traits: catalogue.unseen_traits.clone() } }
+/// The catalogue again, with its index. `own` is the content that it was made of.
+priv fn Written.read(move written: Written, own: simulator.loadout.Content) -> naval.setup.Catalogue fails { content.Failure } {
+    let Written { text, known, unseen_traits } = move written
+    let catalogue: naval.setup.Catalogue = game.json.from_bytes(std.bytes.of_str(text)) catch { unread => fail content.Failure.invalid("the simulator's catalogue: ${unread.text()}") }
+    catalogue.known = known
+    catalogue.unseen_traits = unseen_traits
+    for hull in mut catalogue.hulls { if own.library.equipment.named(hull.item.key) is .Some(equipment) { hull.kinds = own.kinds(equipment) } }
+    for key in catalogue.modules.keys_cloned() {
+        if !own.makes_capital(key) { continue }
+        let .Some(module) = catalogue.modules.get_cloned(key) else { continue }
+        module.makes_capital = true
+        catalogue.modules.insert(key.clone(), module)
+    }
+    catalogue.finish()
+}
+priv fn category_of_ships(own: simulator.loadout.Content) -> u64 fails { content.Failure } {
+    let families = content.names.equipment.families.category_families(own.words) catch { content.Refused { why } => fail content.Failure.content(why) }
+    families.naval
+}
+/// The most expensive navies first, then by their names.
+fn sort_countries(mut countries: Vec<naval.setup.Country>, costs: Map<str, i64>) { countries.sort_by_key { held => (downward(costs.get_cloned(held.tag) ?? 0), held.name.clone()) } }
+
+/// A country on the day of a start.
+priv struct Raised {
+    /// As JSON. None without a history.
+    navy: Option<Result<str, content.Failure>>
+    /// One for a country with ships.
+    power: Vec<Power>
+    /// Why there is none though it has ships.
+    broken: Option<content.Failure>
+}
+/// Makes the navies of all countries on a day. Returns them by their tags, and what enemies are made of: those with ships that the files
+/// list, the most expensive first. Fails when one of these can't be made; any other failure is for whoever asks for that navy.
+priv fn Quarters.raise(quarters: Quarters, day: u64, year: i32) -> (std.BTreeMap<str, Result<str, content.Failure>>, Vec<Power>) needs { content.Reading } fails { content.Failure } {
+    let raised = std.tasks.par_map(quarters.beginnings.tags) { tag => quarters.raise_one(tag, day, year) }
+    let navies: std.BTreeMap<str, Result<str, content.Failure>> = std.BTreeMap.new()
+    let powers: Vec<Power> = []
+    let at: u64 = 0
+    for one in move raised {
+        let tag = quarters.beginnings.tags[at].clone()
+        at += 1
+        let Raised { navy, power, broken } = move one
+        if std.slice.any(quarters.conditions.tags, { known => known == tag }) {
+            if broken is .Some(failure) { fail failure.clone() }
+            powers.append_move(power)
+        }
+        if move navy is .Some(own) { navies.insert(tag, own) }
+    }
+    sort_powers(mut powers)
+    (navies, powers)
+}
+priv fn Quarters.raise_one(quarters: Quarters, tag: str, day: u64, year: i32) -> Raised needs { content.Reading } {
+    let found = try quarters.beginnings.at(tag, day)
+    if found is .Err(failure) { return Raised { navy: .Some(.Err(failure.clone())), power: [], broken: .None } }
+    let .Ok(.Some(start)) = found else { return Raised { navy: .None, power: [], broken: .None } }
+    let made = try quarters.muster(day, start)
+    match move made {
+        .Ok(muster) => {
+            let navy = game.json.to_text(muster.navy(year))
+            let power: Vec<Power> = if has_ships(start) { [Power.of(quarters.country(start), muster)] } else { [] }
+            Raised { navy: .Some(.Ok(navy)), power, broken: .None }
+        }
+        .Err(failure) => Raised { navy: .Some(.Err(failure.clone())), power: [], broken: if has_ships(start) { .Some(failure) } else { .None } }
+    }
+}
+
+/// The navy of a country at the start in this year, all its task forces on one side. `tag` in capitals. A country without ships has a side
+/// without any. Fails with a sentence for the user when the starts are not installed, no game begins in that year, or the country has no
+/// history there.
+///
+/// It was made when the lab was opened and is read out of its text here: some 10 to 100 microseconds, at a click.
+///
+///     let navy = lab.navy("GER", 1936)?
+pub fn Lab.navy(lab: Lab, tag: str, year: i32) -> naval.setup.Navy fails { content.Failure } {
+    if !lab.installed { fail content.Failure.not_found("The mods of this recording are not installed, so its starting navies cannot be read") }
+    let at = lab.starts.find_index({ start => start.year == year }) ?? fail content.Failure.not_found("The game has no start in $year")
+    let .Some(held) = lab.starts[at].navies.get_view(tag) else { fail content.Failure.not_found("$tag has no starting history") }
+    match held {
+        .Ok(text) => game.json.from_bytes(std.bytes.of_str(text)) catch { unread => fail content.Failure.invalid("the navy of $tag: ${unread.text()}") }
+        .Err(failure) => fail failure.clone()
+    }
+}

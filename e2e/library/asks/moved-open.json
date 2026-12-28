@@ -1,0 +1,15 @@
+{
+ "about": "A recording that was renamed while it is open is read from its new place",
+ "from": ["acceptance.rs renaming_an_open_recording_repoints_subsequent_disk_reads"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"play": [{"opened": "$(campaign)"}, {"say": "ready"}, "wait-input", {"app": {"Campaign": [0, {"Moved": ["$(run)/moved.battleplan"]}]}}, 1, "settle", 1, [{"app": {"Go": {"Settings": "About"}}}, 2, "settle", 2], {"press": "Show Report"}, 2], "beside": "app", "so": []},
+  {"hears": "app", "line": "ready"},
+  {"rename": ["$(campaign)", "$(run)/moved.battleplan"]},
+  {"nudge": "app"},
+  {"played": "app",
+   "so": [
+    "report_in = lambda seen: [text for part in seen.accessibility for text in (part['value'], part.label) if text and '\"versions\"' in text]",
+    "[same_path(each.path, run + '/moved.battleplan') for each in parsed(report_in(it)[0]).recordings] == [True]"]}
+ ]
+}

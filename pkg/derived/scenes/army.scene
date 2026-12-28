@@ -1,0 +1,105 @@
+# Divisions whose templates nobody can read come and go, orders get other army groups, countries go.
+writers Army
+run 1 100
+hour
+CountryLinks 1 canonical_slot=1
+CountryLinks 2 canonical_slot=2
+CountryLinks 3 canonical_slot=3
+Countries 1 canonical_slot=1
+Countries 2 canonical_slot=2
+DivisionTemplateIcons 100 subunits=[02 05 0a 0c 05 0b 06]
+DivisionTemplateIcons 101 subunits=[01 05 0a 02]
+DivisionTemplateIcons 200 subunits=[01 05 0a 02] model_unreadable=1
+DivisionTemplateIcons 300 subunits=[00]
+OrdersGroups 900 parent=950
+OrdersGroups 901 parent=950
+OrdersGroups 950 is_army_group=1
+OrdersGroups 960 is_army_group=1
+Divisions 1 roster_owner=1 template=100 hit_points=25 orders_group=900
+Divisions 2 roster_owner=2 expeditionary_owner=1 template=101 hit_points=30 orders_group=901
+Divisions 3 roster_owner=2 template=300 hit_points=31
+DivisionLandInputs 3 manpower=[00]
+DivisionLandInputs 1 manpower=[01 03 01 c8 01]
+DivisionLandInputs 2 manpower=[02 03 01 c8 01 03 02 02]
+hour  # a template that nobody can read joins: the battalions of the side stay as they were told
+Divisions 4 roster_owner=1 template=200 hit_points=10 orders_group=900
+hour  # hit points only
+Divisions 4 hit_points=11
+Divisions 1 hit_points=24
+hour  # orders move to another army group, and everything is told again
+OrdersGroups 900 parent=960
+hour  # the unreadable one goes, and nothing tells the battalions again yet
+Divisions 4 gone
+hour
+Divisions 5 roster_owner=1 template=101 hit_points=9 orders_group=950
+hour
+Divisions 4 roster_owner=1 template=200 hit_points=10 orders_group=900
+Divisions 6 roster_owner=1 template=100 hit_points=7 orders_group=7
+hour  # one with battalions goes while the side can't be told
+Divisions 6 gone
+hour
+Divisions 4 gone
+Divisions 5 template=100
+hour  # the template can be read now
+Divisions 4 roster_owner=2 template=200 hit_points=10 orders_group=901
+hour
+DivisionTemplateIcons 200 model_unreadable=0
+hour
+DivisionTemplateIcons 200 model_unreadable=1
+hour
+DivisionTemplateIcons 200 gone
+hour
+DivisionTemplateIcons 200 subunits=[01 05 0a 02]
+hour  # an army group that is none any more, and one that goes
+OrdersGroups 960 is_army_group=0
+hour
+OrdersGroups 950 gone
+hour
+OrdersGroups 950 is_army_group=1 parent=3
+OrdersGroups 960 is_army_group=1
+Divisions 1 orders_group=960
+hour  # a group that is written as it was
+OrdersGroups 960 is_army_group=1
+hour  # hit points that are none
+Divisions 1 hit_points=-1
+Divisions 2 hit_points=9223372036854775807
+hour
+Divisions 1 hit_points=5 orders_group=901
+DivisionLandInputs 1 gone
+hour
+DivisionLandInputs 1 manpower=[01 03 01 02]
+Divisions 1 hit_points=6
+hour  # a country without a row, and one that nobody links
+Divisions 7 roster_owner=3 template=100 hit_points=3
+hour
+Divisions 7 gone
+hour
+Divisions 7 roster_owner=4 template=100 hit_points=3
+hour
+Divisions 7 roster_owner=3
+resume
+hour
+Divisions 7 roster_owner=1
+hour
+OrdersGroups is missing 2
+hour
+OrdersGroups is complete
+OrdersGroups 901 parent=960
+hour
+DivisionTemplateIcons is unavailable "a test"
+hour
+DivisionTemplateIcons is complete
+DivisionLandInputs is unavailable "a test"
+hour
+DivisionLandInputs is complete
+hour
+Countries 2 gone
+Divisions 2 gone
+Divisions 3 gone
+Divisions 4 gone
+hour
+unread all
+hour
+Divisions 1 template=300
+hour
+Divisions 5 gone

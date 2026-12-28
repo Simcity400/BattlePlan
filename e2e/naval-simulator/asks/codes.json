@@ -1,0 +1,48 @@
+{
+ "about": "Codes carry a battle, a fleet and a design and read back as they were; a damaged code and one that names what the game lacks say why they are refused; and a fleet code can take a side",
+ "from": ["#2060 naval_simulator.rs codes_carry_a_battle_a_fleet_and_a_design_and_a_bad_code_says_why_it_is_refused"],
+ "recordings": {"navy": "navy"},
+ "stack": "navy",
+ "steps": [
+  {"fresh": "profile"},
+  {"settings": "$(changed(defaults.settings, 'folders.game', native(game)))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(user))"}},
+  {"check": [
+    "designs = read_json(repository + '/e2e/naval-simulator/battles/designs.json')",
+    "kinds = [design.name for design in designs]",
+    "fleet = lambda tag, mission, risk, ships: {'nations': [{'tag': tag, 'technologies': ['zz_shipwrights'], 'designs': designs, 'forces': [{'name': tag + ' Line', 'mission': mission, 'risk': risk, 'ships': [{'design': kinds.index(name), 'count': count} for name, count in ships.items()]}]}]}",
+    "battle = lambda own, rival, opening: {'name': '', 'sides': [own, rival], 'conditions': {'terrain': 'zz_deeps', 'month': 6, 'day': 12, 'start_hour': 7, 'sunrise': 5, 'sunset': 20, 'opening': opening}}",
+    "versus = lambda own, rival: battle(fleet('ZZA', 'StrikeForce', 'AlwaysEngage', own), fleet('ZZB', 'StrikeForce', 'AlwaysEngage', rival), 'InBattle')",
+    "altered = lambda held, changes: ([held] + [held := changed(held, path, new) for path, new in changes.items()])[-1]",
+    "small = versus({'Anvil': 1}, {'Picket': 3})",
+    "shared = {'battle': {'Battle': small}, 'fleet': {'Fleet': fleet('ZZA', 'StrikeForce', 'High', {'Rover': 2})}, 'design': {'Design': designs[0]}}",
+    "made = {}"]},
+  {"for": "case", "in": "$(list(shared))", "do": [
+    {"write": "$(run)/battles/$(case).json", "json": "$(shared[case])"},
+    [["simulator", "setup", "$(run)/battles/$(case).json"], "made = {**made, case: it}",
+    "list(it.held) == list(shared[case]) and it.code.startswith('BPN1.')"],
+    [["simulator", "setup", "$(made[case].code)"], "it == made[case]"]]},
+  {"check": [
+    "made['battle'].held.Battle.sides[0].nations[0].designs[0].modules.zz_main_slot == 'zz_long_gun'",
+    "code = made['battle'].code",
+    "half = len(code) // 2",
+    "damaged = code[:half] + ('B' if code[half] == 'A' else 'A') + code[half + 1:]"]},
+  [["simulator", "setup", "$(damaged)"],
+    "fails simulator.setup",
+    "error['class'] == 'usage'",
+    "'missing or changed' in error.message"],
+  {"write": "$(run)/battles/lost.json", "json": "$(changed(small, 'sides.0.nations.0.designs.0.modules.zz_main_slot', 'zz_vanished_gun'))"},
+  [["simulator", "setup", "$(run)/battles/lost.json"], "lost = it.code",
+    "it.held.Battle.sides[0].nations[0].designs[0].modules.zz_main_slot == 'zz_vanished_gun'"],
+  [["simulator", "run", "$(lost)", "--recording", "$(navy)", "--data", "$(run)/profile"],
+    "fails simulator.missing",
+    "error['class'] == 'usage'",
+    "'zz_vanished_gun' in error.message"],
+  {"write": "$(run)/battles/bonuses.json", "json": "$(altered(small, {'sides.0.nations.0.doctrine': {'grand': 'zz_vanished_doctrine', 'tracks': {}}, 'sides.1.nations.0.ideas': ['zz_vanished_spirit']}))"},
+  [["simulator", "run", "$(run)/battles/bonuses.json", "--recording", "$(navy)", "--data", "$(run)/profile"],
+    "fails simulator.missing",
+    "'zz_vanished_doctrine' in error.message and 'zz_vanished_spirit' in error.message"],
+  [["simulator", "setup", "$(made['fleet'].code) vs ZZB:1936", "--recording", "$(navy)", "--data", "$(run)/profile"],
+    "[side.nations[0].tag for side in it.held.Battle.sides] == ['ZZA', 'ZZB']"]
+ ]
+}

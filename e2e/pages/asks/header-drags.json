@@ -1,0 +1,20 @@
+{
+ "about": "The whole header of a widget drags it, from its buttons too, which still take a click; its body does not",
+ "from": ["acceptance.rs the_entire_widget_header_drags_and_its_buttons_still_take_clicks"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"fixture": "usual"}},
+  {"play": [{"opened": "$(campaign)"}, {"press": "Edit Layout"}, 18], "points": true,
+   "so": [
+    "probe = it",
+    "title = widget(it, 1).name",
+    "gear = middle(box(it, 'Configure ' + title))",
+    "card = box(it, 'Move or Resize “' + title + '”')",
+    "pitch = entry(it, 2).rect.x - entry(it, 1).rect.x"]},
+  {"play": [[{"opened": "$(campaign)"}, {"press": "Edit Layout"}, 18], [{"down": "$([gear[0], gear[1]])"}, 1, {"move": "$([gear[0] + pitch, gear[1]])"}, 2, {"up": "$([gear[0] + pitch, gear[1]])"}, 18], {"snapshot": "by_button"}, [{"down": "$([card[2] + pitch - 3, card[1] + 3])"}, 1, {"move": "$([card[2] + pitch - 3 + -pitch, card[1] + 3])"}, 2, {"up": "$([card[2] + pitch - 3 + -pitch, card[1] + 3])"}, 18], {"snapshot": "by_edge"}, [{"down": "$([card[0] + 30, card[1] + 80])"}, 1, {"move": "$([card[0] + 30 + pitch, card[1] + 80])"}, 2, {"up": "$([card[0] + 30 + pitch, card[1] + 80])"}, 18], {"click": "$(gear)"}, 18], "points": true,
+   "so": [
+    "entry(by_button, 1).cell == entry(probe, 2).cell and by_button.popover is None",
+    "entry(by_edge, 1).cell == entry(probe, 1).cell",
+    "entry(it, 1).cell == entry(probe, 1).cell and entry(it, 1).popover == 'Settings'"]}
+ ]
+}

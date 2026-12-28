@@ -1,0 +1,14 @@
+{
+ "about": "An open looks only at the recording it was given, and a file that was repaired opens",
+ "from": ["agent_cli.rs app_open_checks_only_its_requested_recording_and_retries_a_repaired_file"],
+ "recordings": {"good": "agent-other", "repaired": "agent-repaired"},
+ "session": "retry",
+ "steps": [
+  {"write": "$(run)/damaged.battleplan", "text": "unreadable"},
+  [["session", "start", "retry"]],
+  [["app", "open", "$(run)/damaged.battleplan"], "fails *"],
+  [["app", "open", "$(good)", "--hour", "17"], "it.playhead.hour == 17"],
+  {"copy": ["$(repaired)", "$(run)/damaged.battleplan"]},
+  [["app", "open", "$(run)/damaged.battleplan", "--hour", "23"], "it.playhead.hour == 23"]
+ ]
+}

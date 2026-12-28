@@ -1,0 +1,101 @@
+/// names-4: what an opening makes of the names of an installation that is the recorded one, and what one changed file of a mod costs.
+///
+///     names-4.exe open CAMPAIGN GAME USER CACHE OUT read|kept|keep   every text, for a comparison byte for byte; `kept` takes what lies there, `keep` writes it as well
+///     names-4.exe kinds GAME USER CACHE OUT CAMPAIGN now|later|settle WORDS   every name that a definition gives (`kinds.blood`)
+///     names-4.exe keeper GAME USER CACHE OUT CAMPAIGN MS                      how long the app's keeper is busy behind the first picture (`keeper.blood`)
+///     names-4.exe losses GAME USER CACHE MOD EVERY              changes one file of the mod after the other (every EVERYth), and puts it back
+namespace parity_names_and_gaps
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let args = std.os.args()
+    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C } {
+        let (stop, lines): (content.layers.Stop, Vec<str>) = (content.layers.Stop.new(), [])
+        let done = match args[0] { "losses" => try losses(args), "kinds" => try kinds(args, stop, mut lines), "keeper" => try keeper(args, stop), _ => try opened(args) }
+        if !lines.is_empty() && (try std.sys.Fs.write(args[4], std.bytes.of_str(std.text.join(lines, "\n")))) is .Err(_) { return 1 }
+        if done is .Err(why) {
+            std.sys.Stdio.eprintln(why.why)
+            return 1
+        }
+        0
+    }
+}
+fn failed(why: str) -> content.Failure { content.Failure.invalid(why.clone()) }
+
+fn opened(args: Vec<str>) needs { content.Reading, lua.Native, std.sys.Stdio, std.sys.Clock } fails { content.Failure } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let .Ok(on) = try record.file.Recording.open_runs(args[1], .Today, mut unpacker) else { fail failed("not opened") }
+    defer on.close()
+    let .Ok(records) = try record.session.RecordedCampaign.of(on, mut unpacker) else { fail failed("no records") }
+    let .Ok(.Some(facts)) = try on.container.fact("session facts", mut unpacker) else { fail failed("no facts") }
+    let length = facts.bytes.len()
+    let pack = content.layers.Pack.open(.Held(facts.bytes), length)?
+    let places = content.layers.ResolveOptions { game_dir: args[2].clone(), user_dir: args[3].clone(), cache_dir: args[4].clone() }
+    let language = pack.language_name()
+    let mount = content.layers.mount_recorded(campaign.content.mounted_as(records.identity), .Some(move pack), "", places)?
+    defer { let _ = mount.close() }
+    mount.keep_in("${args[4]}/parts", "names-4")
+    let texts = if args[6] == "read" { content.texts.localisation.read(mount.layers(), language)? } else { content.texts.localisation.kept(mount.layers(), language)? }
+    std.sys.Stdio.eprintln("${records.identity.mods.len()} mods, changed ${mount.changed.len()}, $language, ${texts.len()} keys")
+    let output = std.bytes.Bytes.new()
+    texts.for_each { key, word =>
+        output.push_u64_le(key.len())
+        output.push_str(key)
+        output.push_u64_le(word.len())
+        output.push_str(word)
+    }
+    std.sys.Fs.write(args[5], output.into_vec()) catch { _ => fail failed("not written") }
+    if args[6] == "keep" {
+        let _ = mount.keep_made()
+        while mount.remember_some(language, content.layers.Stop.new())? {}
+    }
+}
+
+
+fn losses(args: Vec<str>) needs { content.Reading, lua.Native, std.sys.Stdio, std.sys.Clock } fails { content.Failure } {
+    let options = content.layers.GatherOptions { game_dir: args[1].clone(), user_dir: args[2].clone(), cache_dir: args[3].clone(), dlc_order: .None }
+    let exe = std.sys.Fs.read("${args[1]}/hoi4.exe") catch { _ => fail failed("no program") }
+    let (mount, found) = content.layers.gather(options)?
+    let nobody = content.layers.Roster { dlc: [], mods: [] }
+    let identity = content.layers.Identity { exe_hash: std.crypto.sha256(exe), vanilla_hash: found.vanilla_hash, dlc: found.dlc.clone(), mods: found.mods.clone(), loaded: content.layers.Loaded { unproven: nobody.clone(), absent: nobody.clone(), order: nobody.clone(), shadowed: nobody } }
+    let written = try content.layers.write_pack(mount, identity, found.language, found.withheld, .Err("no tables"), "no equipment")
+    let began = std.sys.Clock.now()
+    mount.remember_names("english", content.layers.Stop.new())
+    std.sys.Stdio.eprintln("index made in ${(std.sys.Clock.now() - began) / 1_000_000} ms")
+    let files: Vec<str> = []
+    for layer in mount.layers { if layer.role == .Mod { for path in layer.covered_files() {
+        let name = std.text.from_utf8_lossy(path)
+        let low = std.text.ascii_lower_str(name)
+        if low.starts_with("localisation/") && low.ends_with(".yml") || low.starts_with("common/") && low.ends_with(".txt") || low.starts_with("events/") || low.starts_with("history/states/") { files.push(name) }
+    } } }
+    let _ = mount.close()
+    let bytes = written?
+    let memory = content.layers.Memory.new()
+    let intact = counted(identity, bytes, args, mut memory)?
+    std.sys.Stdio.eprintln("intact ${intact.0} texts ${intact.1} withheld; ${files.len()} files that give names")
+    let every = std.num.parse_u64(args[5]) catch { _ => fail failed("no number") }
+    let at: u64 = 0
+    while at < files.len() {
+        let place = "${args[4]}/${files[at]}"
+        let before = std.sys.Fs.read(place) catch { _ => fail failed("not read: $place") }
+        let after = before.clone()
+        after.push_bytes(b"\n# updated\n")
+        std.sys.Fs.write(place, after) catch { _ => fail failed("not written: $place") }
+        let told = try counted(identity, bytes, args, mut memory)
+        std.sys.Fs.write(place, before) catch { _ => fail failed("not put back: $place") }
+        let now = told?
+        std.sys.Stdio.eprintln("${files[at]}\t${intact.0.saturating_sub(now.0)}\t${now.1}\t${now.2}")
+        at += every
+    }
+}
+/// The texts that are told, those that are withheld by name, and the definitions in doubt.
+fn counted(identity: content.layers.Identity, bytes: Vec<u8>, args: Vec<str>, mut memory: content.layers.Memory) -> (u64, u64, u64) needs { content.Reading } fails { content.Failure } {
+    let pack = content.layers.Pack.open(.Held(bytes.clone()), bytes.len())?
+    let places = content.layers.ResolveOptions { game_dir: args[1].clone(), user_dir: args[2].clone(), cache_dir: args[3].clone() }
+    let mount = content.layers.mount_recorded_with(identity, .Some(move pack), "", places, .None, mut memory)?
+    defer { let _ = mount.close() }
+    let texts = content.texts.localisation.read(mount.layers(), "english")?
+    let doubts = mount.layers().name_doubts()
+    let names = doubts.catalogue(["common", "events", "history/states", "map/strategicregions"]).keys()
+    (texts.len(), if texts.withholds_any() { 1 } else { 0 }, names.len())
+}

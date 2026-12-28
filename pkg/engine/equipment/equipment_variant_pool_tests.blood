@@ -1,0 +1,129 @@
+namespace engine.equipment
+
+const POOL_VARIANT: u64 = 0x8_0000
+const POOL_HANDLE: u64 = 0xfedc_ba98_0000_0046
+fn Made.identity(mut made: Made, address: u64, handle: u64) {
+    made.word(address, EquipmentVariantIdentity.VTABLE_RVA.at)
+    made.word(address + 8, handle)
+}
+/// Gives the country in a slot its production status.
+fn Made.production(mut made: Made, slot: u32, status: u64) {
+    made.room(status, 0x600)
+    made.word(country_at(slot) + engine.country.Country.PRODUCTION_STATUS.offset, status)
+    made.word(status, ProductionStatus.VTABLE_RVA.at)
+    made.word(status + ProductionStatus.COUNTRY.offset, country_at(slot))
+}
+/// `count` designs of which there are -1 each.
+priv fn Made.entries(mut made: Made, data: u64, count: u32) {
+    made.room(data, count.to_u64() * EquipmentEntry.STRIDE)
+    for i in 0..count.to_u64() {
+        made.word(data + i * EquipmentEntry.STRIDE, POOL_VARIANT)
+        made.amount(data + i * EquipmentEntry.STRIDE + EquipmentEntry.AMOUNT.offset, -1)
+    }
+}
+/// Country 3 with one design in its stockpile, country 2 with two. Slot 3 leads to country 3 as slot 1 does.
+priv fn stockpiles_made() -> Made {
+    let world = MadeWorld.new(3)
+    let made = move world.made
+    made.word(MADE_STATE + 0x3000 + 24, country_at(1))
+    made.half(MADE_STATE + 0x3800 + 12, 1)
+    made.half(country_at(1) + engine.country.Country.ID.offset, 3)
+    made.room(POOL_VARIANT, 0x40)
+    made.identity(POOL_VARIANT, POOL_HANDLE)
+    for (slot, status, data, count) in [(1u32, 0x5_0000u64, 0x6_0000u64, 1u32), (2, 0x5_1000, 0x6_1000, 2)] {
+        made.production(slot, status)
+        made.word(status + ProductionStatus.STOCKPILE_POOL.offset, EquipmentVariantPool.VTABLE_RVA.at)
+        made.entries(data, count)
+        made.list(status + ProductionStatus.STOCKPILE.offset, data, count)
+    }
+    made
+}
+priv fn stockpiles_read(made: Made) -> Result<Vec<StockpileRow>, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let rows: Vec<StockpileRow> = []
+        let read = try EquipmentVariantPool.walk_stockpiles_buffer(MADE_STATE, mut rows)
+        if read is .Err(refused) { .Err(refused.clone()) } else { .Ok(move rows) }
+    }
+}
+
+test "stockpiles come once per country, in the order of the slots" {
+    let made = stockpiles_made()
+    let .Ok(rows) = stockpiles_read(made) else { assert false; return }
+    assert rows == [
+        StockpileRow { country: 3, ordinal: 0, variant_handle: POOL_HANDLE, amount_raw: -1 }
+        StockpileRow { country: 2, ordinal: 0, variant_handle: POOL_HANDLE, amount_raw: -1 }
+        StockpileRow { country: 2, ordinal: 1, variant_handle: POOL_HANDLE, amount_raw: -1 }
+    ]
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert EquipmentVariantPool.count_stockpiles(MADE_STATE)? == 3 }
+    made.word(0x6_1000, 0)
+    assert stockpiles_read(made).is_err()
+    made.word(0x5_1000 + ProductionStatus.COUNTRY.offset, country_at(1))
+    assert is_refused(stockpiles_read(made), "production status country mismatch")
+}
+
+test "countries with empty stockpiles are no missing countries" {
+    let made = stockpiles_made()
+    made.list(0x5_0000 + ProductionStatus.STOCKPILE.offset, 0, 0)
+    made.list(0x5_1000 + ProductionStatus.STOCKPILE.offset, 0, 0)
+    let .Ok(rows) = stockpiles_read(made) else { assert false; return }
+    assert rows.is_empty()
+    for slot in 1..4u64 { made.word(MADE_STATE + 0x3000 + slot * 8, 0) }
+    assert is_refused(stockpiles_read(made), "stockpile country census contains no countries")
+}
+
+priv const POOL_DIVISIONS: [DivisionSource; 2] = [
+    DivisionSource { pointer: 0x7_0000, division: 0x8000_0001_0000_1269, template: 0xffff_0001_0000_00c3, country: 3 }
+    DivisionSource { pointer: 0x7_1000, division: 0x8000_0002_0000_1269, template: 0, country: 2 }
+]
+priv fn divisions_read(made: Made, divisions: [DivisionSource], after: u64) -> Result<Vec<DivisionRow>, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let rows: Vec<DivisionRow> = []
+        let read = try EquipmentVariantPool.walk_divisions_where(divisions, { source => source.division > after }, mut rows)
+        if read is .Err(refused) { .Err(refused.clone()) } else { .Ok(move rows) }
+    }
+}
+
+test "the equipment of divisions keeps who has it" {
+    let made = stockpiles_made()
+    for (source, data, count) in [(POOL_DIVISIONS[0], 0x6_0000u64, 1u32), (POOL_DIVISIONS[1], 0x6_1000, 2)] {
+        made.room(source.pointer, 0x800)
+        made.word(source.pointer + engine.army.Army.EQUIPMENT_POOL.offset, EquipmentVariantPool.VTABLE_RVA.at)
+        made.list(source.pointer + engine.army.Army.EQUIPMENT_POOL.offset + EquipmentVariantPool.ITEMS.offset, data, count)
+    }
+    let .Ok(rows) = divisions_read(made, POOL_DIVISIONS, 0) else { assert false; return }
+    assert rows.len() == 3 && rows[0] == DivisionRow { division: POOL_DIVISIONS[0].division, template: POOL_DIVISIONS[0].template, country: 3, ordinal: 0, variant_handle: POOL_HANDLE, amount_raw: -1 }
+    assert rows[2].division == POOL_DIVISIONS[1].division && rows[2].ordinal == 1
+    let .Ok(some) = divisions_read(made, POOL_DIVISIONS, POOL_DIVISIONS[0].division) else { assert false; return }
+    assert some.len() == 2 && some[0].division == POOL_DIVISIONS[1].division && some[1].ordinal == 1
+    made.half(POOL_DIVISIONS[1].pointer + engine.army.Army.EQUIPMENT_POOL.offset + EquipmentVariantPool.COUNT.offset, std.u32.MAX)
+    assert is_refused(divisions_read(made, POOL_DIVISIONS, 0), "equipment pool array invalid or unreadable")
+}
+
+/// A division with three designs, each at a place of its own.
+priv fn bank_made() -> Made {
+    let made = Made.with(0x7_0000, 0x800)
+    made.word(0x7_0000 + engine.army.Army.EQUIPMENT_POOL.offset, EquipmentVariantPool.VTABLE_RVA.at)
+    made.entries(0x6_0000, 3)
+    made.list(0x7_0000 + engine.army.Army.EQUIPMENT_POOL.offset + EquipmentVariantPool.ITEMS.offset, 0x6_0000, 3)
+    made.room(POOL_VARIANT, 0x100)
+    for i in 0..3u64 {
+        made.word(0x6_0000 + i * EquipmentEntry.STRIDE, POOL_VARIANT + i * 0x40)
+        made.identity(POOL_VARIANT + i * 0x40, ((i + 1) << 32) | 70)
+    }
+    made
+}
+
+test "a design in the middle that cannot be read keeps its reason" {
+    let sources = POOL_DIVISIONS[..1]
+    let .Ok(rows) = divisions_read(bank_made(), sources, 0) else { assert false; return }
+    assert rows.len() == 3
+    for (hole, why) in [(0x6_0000 + EquipmentEntry.STRIDE + EquipmentEntry.AMOUNT.offset, "equipment entry unreadable"), (POOL_VARIANT + 0x40 + 8, "variant identity unreadable")] {
+        provide { engine.memory.Memory.Holed(bank_made(), hole, 1, false), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            let some: Vec<DivisionRow> = []
+            assert is_refused(try EquipmentVariantPool.walk_divisions(sources, mut some), why)
+        }
+    }
+    let broken = bank_made()
+    broken.word(POOL_VARIANT + 0x40, 0)
+    assert is_refused(divisions_read(broken, sources, 0), "variant vtable or reference type mismatch")
+}

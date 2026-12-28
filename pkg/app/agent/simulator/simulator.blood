@@ -1,0 +1,275 @@
+/// `simulator setup`, `simulator run`, `simulator search` and `simulator catalogue`: a request in, JSON out. They need no app, window or session. Rows, errors and answers stand in `agent.registry`; MCP offers
+/// the group only when it is named.
+///
+/// All four open the game first, by far the longest part. A command line pays that once. Whoever answers several commands (an MCP client, a comparison) lends `OpenLabs`, and pays it once as well.
+///
+/// | Refused | When |
+/// |---|---|
+/// | `simulator.noGame` | no game folder or no player's folder is set or found |
+/// | `simulator.unread` | the game's ships, or what a battle needs of the files, can't be read; a battle that can't be fought |
+/// | `args.missing` | `--hour` or `battle N` without `--recording` |
+/// | `args.invalid`, `recording.*`, `hour.outside`, `data.unreadable` | as for `data read` |
+/// | `simulator.setup` | a code or file that can't be read or holds something else, `--most` with another word or no whole number, `--against` with an unknown enemy |
+/// | `simulator.navy`, `simulator.battle` | no such country or start, no battle with that number |
+/// | `simulator.missing` | the game and its mods lack something that the battle uses (`run`, `search`) |
+/// | `simulator.noShips` | the side to improve has no ships that can fight (`search`) |
+/// | `request.cancelled` | the asker has taken it back; heard within a tenth of a second, also while battles are fought |
+namespace app.agent.simulator
+
+/// Answers any of the four, by the request's command: the one line in `app.agent.execute`. It opens the game for this command alone, or takes the labs that the asker brings along.
+pub fn run(request: agent.request.Request, asker: app.agent.Asker) -> std.json.Value needs { app.agent.Outside } fails { agent.Failure } {
+    if asker.labs is .Some(open) { return answer(request, asker, open)? }
+    let labs = OpenLabs.new()
+    let told = try answer(request, asker, labs)
+    labs.close()
+    (move told)?
+}
+/// The same with labs that stay open.
+///
+///     for line in lines { print(answer(request_of(line), asker, labs)) }
+pub fn answer(request: agent.request.Request, asker: app.agent.Asker, labs: OpenLabs) -> std.json.Value needs { app.agent.Outside } fails { agent.Failure } {
+    let name = request.command.name()
+    match name {
+        "simulator setup" => setup(request, asker, labs)?
+        "simulator run" => fight(request, asker, labs)?
+        "simulator search" => search(request, asker, labs)?
+        "simulator catalogue" => catalogue(request, asker, labs)?
+        _ => fail agent.Failure.internal("$name has no executor")
+    }
+}
+
+/// `simulator setup`: `{ "held": the setup as JSON to edit, "code": the same to share }`. A code or a JSON file is answered without opening the game.
+///
+/// `setup` is one of: a code that begins with `BPN1`; a path to a JSON file; a fleet, which is `GER:1936`, `GER` for the first start, a ready-made enemy or a code; `FLEET vs FLEET`; `battle 3` of `--recording`, at
+/// `--hour` or its first.
+///
+///     let asked = agent.request.parse(["simulator", "setup", "GER:1936 vs ENG:1936"], folder)?
+///     let answer = setup(asked.request, Asker {}, labs)?
+pub fn setup(request: agent.request.Request, asker: app.agent.Asker, labs: OpenLabs) -> std.json.Value needs { app.agent.Outside } fails { agent.Failure } {
+    let wanted = request.text("setup") ?? ""
+    let read = saved(wanted)?
+    if !read.is_empty() { return setup_json(read[0])? }
+    let opened = labs.open(request, asker)?
+    let held = try named(request, mut opened, wanted)
+    labs.keep(move opened)
+    setup_json((move held)?)?
+}
+priv fn setup_json(held: naval.setup.Shared) -> std.json.Value needs { app.agent.Outside } fails { agent.Failure } {
+    let code = held.code() catch { error => fail agent.Failure.internal(error.text()) }
+    game.json.object([("held", game.json.to_value<naval.setup.Shared>(held)), ("code", game.json.of_text(code))])
+}
+priv fn code_of(battle: naval.setup.Setup) -> std.json.Value needs { app.agent.Outside } fails { agent.Failure } {
+    let code = battle.code() catch { error => fail agent.Failure.internal(error.text()) }
+    game.json.of_text(code)
+}
+/// The battle to fight. Everything in it has to be in the game and its mods.
+priv fn battle_in(request: agent.request.Request, mut opened: Opened) -> naval.setup.Setup needs { app.agent.Outside } fails { agent.Failure } {
+    let wanted = request.text("setup") ?? ""
+    let read = saved(wanted)?
+    let held = if read.is_empty() { named(request, mut opened, wanted)? } else { read[0].clone() }
+    let .Battle(battle) = move held else { fail agent.Failure.usage("simulator.setup", "That holds a fleet or a design, not a battle.") }
+    let missing = opened.bench.catalogue.missing(battle)
+    if !missing.is_empty() { fail agent.Failure.usage("simulator.missing", "The game and mods don't have ${std.text.join(missing, ", ")}.") }
+    battle
+}
+
+/// `simulator run`: `{ "report": .., "code": .. }`, after the last round of battles. `hours`, `losses` and `settings` are left out without `--full`. `--battles`: at most so many, else until the result is steady.
+pub fn fight(request: agent.request.Request, asker: app.agent.Asker, labs: OpenLabs) -> std.json.Value needs { app.agent.Outside } fails { agent.Failure } {
+    let opened = labs.open(request, asker)?
+    let told = try fight_in(request, asker, mut opened)
+    labs.keep(move opened)
+    (move told)?
+}
+priv fn fight_in(request: agent.request.Request, asker: app.agent.Asker, mut opened: Opened) -> std.json.Value needs { app.agent.Outside } fails { agent.Failure } {
+    let battle = battle_in(request, mut opened)?
+    let reports = last_report(opened.bench, battle, count_or(request.whole("battles"), simulator.fights.MOST_BATTLES), asker)?
+    let code = code_of(battle)?
+    let report: std.json.Value = .Null
+    for own in move reports { report = report_json(own, request.flag("full")) }
+    game.json.object([("report", report), ("code", code)])
+}
+/// A number of 32 bits, or the usual one where the asker gives none that fits.
+fn count_or(asked: Option<i64>, usual: u32) -> u32 {
+    let .Some(number) = asked else { return usual }
+    if number < 0 || number > std.u32.MAX.to_i64() { usual } else { number.to_u32() }
+}
+priv const HEAVY: [str; 3] = ["hours", "losses", "settings"]
+fn report_json(move report: naval.setup.Report, is_full: bool) -> std.json.Value {
+    if is_full { return game.json.to_value<naval.setup.Report>(report) }
+    // Emptied first, so that whole navies' hours are not written down to be thrown away.
+    report.hours = []
+    report.losses = []
+    report.settings = []
+    let out = game.json.to_value<naval.setup.Report>(report)
+    for name in HEAVY { let _ = game.json.remove(mut out, name) }
+    out
+}
+/// The report over all battles; none when somebody stopped them before the first round was over.
+priv fn last_report(bench: app.simulator.host.Bench, battle: naval.setup.Setup, most: u32, asker: app.agent.Asker) -> Vec<naval.setup.Report> needs { app.agent.Outside } fails { agent.Failure } {
+    let (stop, made) = (std.sync.Atomic.new(false), std.sync.Channel.unbounded<Result<Vec<naval.setup.Report>, str>>())
+    let came: Option<Result<Vec<naval.setup.Report>, str>> = scope {
+        let work = fork { fight_into(bench, battle, most, stop, made) }
+        let first = awaited<Result<Vec<naval.setup.Report>, str>>(made, asker, { => stop.store(true, std.sync.Ordering.Release) })
+        std.tasks.Task.join_ok(move work)
+        first
+    }
+    made.release()
+    if asker.is_cancelled() { fail app.agent.cancelled() }
+    match move came {
+        .Some(.Ok(reports)) => reports
+        .Some(.Err(why)) => fail not_opened(why)
+        .None => fail agent.Failure.internal("the battles gave no answer")
+    }
+}
+priv fn fight_into(bench: app.simulator.host.Bench, battle: naval.setup.Setup, most: u32, stop: std.sync.Atomic<bool>, made: std.sync.Channel<Result<Vec<naval.setup.Report>, str>>) needs { app.agent.Outside } {
+    let last: Vec<naval.setup.Report> = []
+    let failed: Option<str> = .None
+    simulator.fights.simulate(bench.lab.own, battle, most, simulator.fights.Workers.new(), stop, { move report => last = [report] }) catch {
+        content.Failure { why, .. } => failed = .Some(why.clone())
+        simulator.battle.Unfought { why } => failed = .Some(why.clone())
+    }
+    let _ = made.send(if failed is .Some(why) { .Err(why) } else { .Ok(last) })
+}
+
+/// `simulator search`: `{ "tried", "battles", "yours", "best": [{ "score", "against", "changes", "experience", "code" }] }`, 500 fleets unless `--fleets` says otherwise.
+///
+/// Other than in Rust: `--most admiral=` above the highest level that the game's files know is refused as `simulator.setup` and names that level (the lead, 25 December, 11:36). There the search would hand out points
+/// of skill one by one, billions of them. An admiral of the battle who stands above it already may stay as he is, as a mod can have such admirals.
+pub fn search(request: agent.request.Request, asker: app.agent.Asker, labs: OpenLabs) -> std.json.Value needs { app.agent.Outside } fails { agent.Failure } {
+    let opened = labs.open(request, asker)?
+    let told = try search_in(request, asker, mut opened)
+    labs.keep(move opened)
+    (move told)?
+}
+priv const USUAL_FLEETS: u32 = 500
+priv fn search_in(request: agent.request.Request, asker: app.agent.Asker, mut opened: Opened) -> std.json.Value needs { app.agent.Outside } fails { agent.Failure } {
+    let battle = battle_in(request, mut opened)?
+    let side: u8 = if request.text("side") == .Some("enemy") { 1 } else { 0 }
+    let own: view app.simulator.host.Bench = opened.bench
+    let usual = simulator.lab.limits(own.lab.own, battle, side) catch { content.Failure { why, .. } => fail not_opened(why) }
+    let limits = limited(usual, request.pairs("most"), highest_level(own.lab.own))?
+    let enemies: Vec<(str, naval.setup.Side)> = []
+    for name in request.list("against") {
+        let .Some(at) = ready_made(own.catalogue, name) else { fail agent.Failure.usage("simulator.setup", "$name is not a ready-made enemy.") }
+        enemies.push(own.catalogue.enemies[at].clone())
+    }
+    let asked = naval.setup.Request {
+        admirals: battle.sides[side.to_u64()].admirals.clone(), side, goal: goal_of(request.text("goal")), free: free_of(request.list("change")), limits, enemies, fleets: count_or(request.whole("fleets"), USUAL_FLEETS), setup: battle
+    }
+    let found = last_progress(own, asked, asker)?
+    progress_json(found, asked)?
+}
+fn goal_of(name: Option<str>) -> naval.setup.Goal {
+    match name ?? "" {
+        "win-chance" => .WinChance
+        "fewest-losses" => .FewestLosses
+        "capitals-sunk" => .CapitalsSunk
+        "convoys-sunk" => .ConvoysSunk
+        "cheapest-win" => .CheapestWin
+        _ => .Trade
+    }
+}
+/// What the search may change: what is named, or the usual when nothing is.
+fn free_of(names: Vec<str>) -> naval.setup.Free {
+    if names.is_empty() { return naval.setup.Free.usual() }
+    naval.setup.Free {
+        numbers: names.contains("numbers"), designs: names.contains("designs"), orders: names.contains("orders"), doctrine: names.contains("doctrine"), research: names.contains("research"), admiral: names.contains("admiral")
+        spirits: names.contains("spirits")
+    }
+}
+/// The limits with those that the asker sets. `highest`: the level above which no admiral can be set, if the files tell one.
+fn limited(usual: naval.setup.Limits, most: [(str, str)], highest: Option<i32>) -> naval.setup.Limits fails { agent.Failure } {
+    let limits = usual
+    for (name, held) in most {
+        let refused = agent.Failure.usage("simulator.setup", "--most takes whole numbers for production, experience, year and admiral, not $name=$held.")
+        let number = std.num.parse_i32(held) catch { _ => fail refused }
+        match name {
+            "production" => limits.production = number.to_i64() * naval.setup.SCALE
+            "experience" => limits.navy_experience = number.to_i64() * naval.setup.SCALE
+            "year" => limits.year = number
+            "admiral" => {
+                if highest is .Some(level) && number > std.num.max(level, usual.admiral_level) {
+                    fail agent.Failure.usage("simulator.setup", "--most admiral=$held is above ${std.num.max(level, usual.admiral_level)}, the highest level of an admiral in the game's files.")
+                }
+                limits.admiral_level = number
+            }
+            _ => fail refused
+        }
+    }
+    limits
+}
+/// The number of admirals in the game's table of leaders' levels.
+priv const ADMIRAL: i32 = 2
+/// Where the costs of the levels end. Nothing when the files tell no costs.
+fn highest_level(own: simulator.loadout.Content) -> Option<i32> {
+    let level: i32 = 1
+    while own.leaders.skills.next_required_experience(level, ADMIRAL) is .Some(.Some(_)) { level += 1 }
+    if level == 1 { .None } else { .Some(level) }
+}
+/// What the search says last.
+priv fn last_progress(bench: app.simulator.host.Bench, asked: naval.setup.Request, asker: app.agent.Asker) -> naval.setup.Progress needs { app.agent.Outside } fails { agent.Failure } {
+    let (stop, made) = (std.sync.Atomic.new(false), std.sync.Channel.unbounded<Result<Vec<naval.setup.Progress>, str>>())
+    let came: Option<Result<Vec<naval.setup.Progress>, str>> = scope {
+        let work = fork { search_into(bench, asked, stop, made) }
+        let first = awaited<Result<Vec<naval.setup.Progress>, str>>(made, asker, { => stop.store(true, std.sync.Ordering.Release) })
+        std.tasks.Task.join_ok(move work)
+        first
+    }
+    made.release()
+    if asker.is_cancelled() { fail app.agent.cancelled() }
+    match move came {
+        .Some(.Ok(found)) => { for own in move found { return own } }
+        .Some(.Err(why)) => fail not_opened(why)
+        .None => {}
+    }
+    fail agent.Failure.internal("the search gave no answer")
+}
+priv fn search_into(bench: app.simulator.host.Bench, asked: naval.setup.Request, stop: std.sync.Atomic<bool>, made: std.sync.Channel<Result<Vec<naval.setup.Progress>, str>>) needs { app.agent.Outside } {
+    let last: Vec<naval.setup.Progress> = []
+    let failed: Option<str> = .None
+    simulator.fights.search(bench.lab.own, bench.catalogue, asked, simulator.fights.Workers.new(), stop, { move progress => last = [progress] }) catch {
+        content.Failure { why, .. } => failed = .Some(why.clone())
+        simulator.battle.Unfought { why } => failed = .Some(why.clone())
+    }
+    let _ = made.send(if failed is .Some(why) { .Err(why) } else { .Ok(last) })
+}
+/// Each fleet as the battle that it was tried in, so that its code can be fought or edited further.
+fn progress_json(found: naval.setup.Progress, asked: naval.setup.Request) -> std.json.Value needs { app.agent.Outside } fails { agent.Failure } {
+    let .Some(yours) = found.yours else { fail agent.Failure.usage("simulator.noShips", std.text.join(found.problems, " ")) }
+    let best: Vec<std.json.Value> = []
+    for own in found.best {
+        let battle = asked.setup.clone()
+        battle.sides[asked.side.to_u64()] = own.side.clone()
+        let code = code_of(battle)?
+        best.push(game.json.object([
+            ("score", game.json.to_value<naval.setup.Score>(own.score)), ("against", game.json.to_value<Vec<(str, naval.setup.Score)>>(own.against)), ("changes", game.json.to_value<Vec<naval.setup.Change>>(own.changes))
+            ("experience", game.json.of_i64(own.experience)), ("code", code)
+        ]))
+    }
+    game.json.object([("tried", game.json.of_u64(found.tried.to_u64())), ("battles", game.json.of_u64(found.battles)), ("yours", game.json.to_value<naval.setup.Score>(yours)), ("best", game.json.list(best))])
+}
+
+/// `simulator catalogue`: the catalogue as `naval.setup.Catalogue` writes it, with `recorded` when a recording is named: its fleets at `--hour`, else at its last, and all its battles, numbered from 0. `--fields`:
+/// only these of the lists.
+pub fn catalogue(request: agent.request.Request, asker: app.agent.Asker, labs: OpenLabs) -> std.json.Value needs { app.agent.Outside } fails { agent.Failure } {
+    let opened = labs.open(request, asker)?
+    let told = try catalogue_in(request, mut opened)
+    labs.keep(move opened)
+    (move told)?
+}
+priv fn catalogue_in(request: agent.request.Request, mut opened: Opened) -> std.json.Value needs { app.agent.Outside } fails { agent.Failure } {
+    let all = game.json.to_value<naval.setup.Catalogue>(opened.bench.catalogue)
+    if !opened.on.is_empty() {
+        let at = history_of(request, opened)?
+        let shown = app.simulator.host.list_of(mut opened.on[0], at.branch, at.asked ?? at.last) catch { app.simulator.host.Unanswered { why } => fail unreadable(why) }
+        let _ = game.json.put(mut all, "recorded", game.json.to_value<naval.setup.Recorded>(shown.recorded))
+    }
+    only(move all, request.list("fields"))
+}
+/// These members of an object, or all of them when none is named.
+fn only(move all: std.json.Value, fields: Vec<str>) -> std.json.Value {
+    if fields.is_empty() { return all }
+    let members: Vec<(str, std.json.Value)> = []
+    if all is .Object { keys, values } { for at in 0..keys.len() { if fields.contains(keys[at]) { members.push((keys[at].clone(), values[at].clone())) } } }
+    game.json.object(members)
+}

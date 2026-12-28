@@ -1,0 +1,93 @@
+namespace collector.production.equipment
+
+priv const DIVISION: u64 = collector.production.GROUND + 0x4_0000
+priv const STRANGER: u64 = collector.production.GROUND + 0x4_1000
+priv const ASKING: u64 = collector.production.GROUND + 0x4_2000
+priv const DELIVERY: u64 = collector.production.GROUND + 0x4_3000
+priv const DESIGN: u64 = collector.production.GROUND + 0x4_4000
+priv const LISTS: u64 = collector.production.GROUND + 0x4_5000
+priv const HANDLE: u64 = 0x9_0000_0046
+
+/// A division with one kind of equipment that asks for another and has a delivery on its way, and one whose requests are the first one's.
+priv fn game() -> collector.production.Ground {
+    let ground = collector.production.Ground.new(0)
+    ground.design(DESIGN, HANDLE)
+    for division in [DIVISION, STRANGER] {
+        ground.pool(division + engine.army.Army.EQUIPMENT_POOL.offset, LISTS, [(DESIGN, 5i64)])
+        ground.word(division + engine.army.Army.REQUESTS.offset, ASKING - engine.parts.ArmyUpgradesRequests.IN_ARMY_REQUESTS.offset)
+    }
+    ground.table(ASKING, engine.parts.ArmyUpgradesRequests.VTABLE_RVA)
+    ground.half(ASKING + engine.parts.ArmyUpgradesRequests.PRIORITY.offset, 2)
+    ground.table(ASKING + engine.parts.ArmyUpgradesRequests.PERSISTENT_SUBOBJECT.offset, engine.parts.ArmyUpgradesRequests.PERSISTENT_VTABLE_RVA)
+    ground.word(ASKING + engine.parts.ArmyUpgradesRequests.ARMY.offset, DIVISION)
+    ground.list(ASKING + engine.parts.ArmyUpgradesRequests.REQUESTS_DATA.offset, LISTS + 0x100, 1)
+    ground.word(LISTS + 0x100, DESIGN)
+    ground.amount(LISTS + 0x108, 30)
+    ground.pointers(ASKING + engine.parts.ArmyUpgradesRequests.DELIVERIES_DATA.offset, LISTS + 0x200, [DELIVERY])
+    ground.table(DELIVERY, engine.parts.UpgradeDelivery.VTABLE_RVA)
+    ground.half(DELIVERY + engine.parts.UpgradeDelivery.STATUS.offset, 1)
+    ground.pool(DELIVERY + engine.parts.UpgradeDelivery.PRODUCED_EQUIPMENT_POOL.offset, LISTS + 0x300, [(DESIGN, 8i64)])
+    ground
+}
+priv fn division(pointer: u64, number: u64) -> engine.equipment.DivisionSource { engine.equipment.DivisionSource { pointer, division: number, template: 70, country: 3 } }
+
+priv fn hour(mut equipment: Equipment, ground: collector.production.Ground, sources: [engine.equipment.DivisionSource], census: engine.memory.Outcome, hour: i32) -> EquipmentTables needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock } {
+    let at = collector.production.at(hour)
+    provide { exe.sites.Sites.Synthetic(collector.production.SITES), engine.memory.Known.Nothing, engine.memory.Memory.Recorded(ground.image()) } {
+        equipment.read(at, sources, census)
+        equipment.tell(collector.projection.Stretch.from_hour(1, 0), at)
+    }
+}
+priv fn why_of<R: record.rows.Row>(told: collector.projection.Told<R>) -> str { if told is .Unavailable(why) { why.clone() } else { "" } }
+
+test "all divisions are told, however they were shared, and only once a day" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
+        let equipment = Equipment.new()
+        let sources: Vec<engine.equipment.DivisionSource> = [division(DIVISION, 1000 + i) for i in 0u64..500]
+        assert hour(mut equipment, game(), sources, .Rows(500), 1).divisions is .NotRead
+        let told = hour(mut equipment, game(), sources, .Rows(500), 2)
+        let .Whole(rows) = told.divisions else { assert false; return }
+        assert rows.len() == 500 && rows[499] == record.tables.domains.economy.DivisionEquipmentRow { division: 1499, ordinal: 0, template: 70, country: 3, variant_handle: HANDLE, amount_raw: 5 }
+        let .Whole(groups) = told.groups else { assert false; return }
+        assert groups.len() == 500 && groups[0] == record.tables.domains.economy.ArmyUpgradeGroupRow { army: 1000, country: 3, priority: 2 }
+        let .Whole(requests) = told.requests else { assert false; return }
+        assert requests.len() == 500 && requests[1].request_raw == 30 && requests[1].equipment == HANDLE
+        let .Whole(produced) = told.produced else { assert false; return }
+        assert produced.len() == 500 && produced[2].amount_raw == 8 && told.deliveries is .Whole(_)
+        let next = hour(mut equipment, game(), sources[..499], .Rows(499), 26)
+        if next.divisions is .Changed { on, rows, gone, .. } { assert on == 2 && rows.is_empty() && gone.len() == 1 } else { assert false }
+    }
+}
+
+test "the first division that can't be read says why, wherever it stands" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
+        let equipment = Equipment.new()
+        let sources: Vec<engine.equipment.DivisionSource> = [division(DIVISION, 1000 + i) for i in 0u64..500]
+        sources[300].pointer = STRANGER
+        let told = hour(mut equipment, game(), sources, .Rows(500), 2)
+        assert told.divisions is .Whole(_)
+        for why in [why_of(told.groups), why_of(told.requests), why_of(told.deliveries), why_of(told.produced)] { assert why == "army upgrade group army back-reference mismatch" }
+        sources[300].pointer = DIVISION
+        let odd = game()
+        odd.word(DELIVERY + engine.parts.UpgradeDelivery.PRODUCED_EQUIPMENT_POOL.offset + engine.equipment.EquipmentVariantPool.ITEMS.offset, 0)
+        odd.word(DIVISION + engine.army.Army.EQUIPMENT_POOL.offset, 0)
+        let next = hour(mut equipment, odd, sources, .Rows(500), 26)
+        assert why_of(next.divisions) == "equipment pool vtable mismatch" && why_of(next.produced) == "army upgrade produced vector unreadable or invalid"
+        assert next.groups is .Whole(_) && next.deliveries is .Whole(_)
+    }
+}
+
+test "a census that isn't whole has no rows, and none of them at another hour" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
+        let equipment = Equipment.new()
+        let one = [division(DIVISION, 7)]
+        for (census, why) in [(engine.memory.Outcome.Partial { rows: 1, unread: 1 }, "source census incomplete"), (.Unavailable("no divisions"), "no divisions"), (.Rows(2), "source row count exceeds acquired buffer")] {
+            let told = hour(mut equipment, game(), one, census, 2)
+            assert why_of(told.divisions) == why && why_of(told.groups) == why && why_of(told.produced) == why
+            assert hour(mut equipment, game(), one, census, 3).divisions is .NotRead
+        }
+        let none = hour(mut equipment, game(), [], .Rows(0), 26)
+        assert none.divisions == .Whole([]) && none.groups == .Whole([])
+        assert why_of(equipment.missed(collector.projection.Stretch.from_hour(1, 0), collector.production.at(50), "gone").requests) == "gone"
+    }
+}

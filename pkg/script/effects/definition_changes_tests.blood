@@ -1,0 +1,168 @@
+namespace script.effects
+
+test "the terrain reached through default.map must be the recorded terrain" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("look-map")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        content.layers.installation(root)?
+        let addon = "$root/steamapps/workshop/content/394360/111"
+        let map = "$addon/map"
+        let table = "0;0;0;0;land;false;plains;1\n1;1;2;3;land;false;forest;1\n"
+        content.layers.put("$map/default.map", "definitions=\"private.csv\" provinces=\"provinces.bmp\" terrain=\"terrain.bmp\" rivers=\"rivers.bmp\" heightmap=\"heightmap.bmp\" tree_definition=\"trees.bmp\"")?
+        content.layers.put("$map/private.csv", table)?
+        let (identity, packed) = content.layers.remembered_in(root)?
+        for patched in [false, true] {
+            if patched { content.layers.put("$map/private.csv", table.replace("forest", "mountain"))? }
+            let mount = content.layers.mounted_again(root, identity, packed)?
+            defer content.script.close_sample(move mount)
+            mount.words = content.script.sample_words()
+            let layers = mount.layers()
+            let path = content.map.terrain.read_default_map(layers)?.file("definitions")?
+            assert path == "map/private.csv"
+            let terrain = content.map.province_terrains(layers.read(path)?)?
+            let name = std.text.from_utf8_lossy(terrain.get_cloned(1) ?? b"")
+            assert name == (if patched { "mountain" } else { "forest" })
+            let provinces = layers.unsure([path.clone()])
+            assert (try provinces.key("0")).is_ok()
+            if patched {
+                assert mount.names_told() is .Some(_)
+                if (try provinces.key("1")).is_ok() { std.r#test.fail_msg("map/private.csv admits $name for recorded forest") }
+            } else { assert (try provinces.key("1")).is_ok() }
+        }
+    }
+}
+
+test "moving an unchanged project amount and losing a different file" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("look-moved")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        content.layers.installation(root)?
+        let files = "$root/steamapps/workshop/content/394360/111/common/script_constants"
+        let moved = "moved = { schema = { any_key = yes data = int } award = 45 }"
+        content.layers.put("$files/first.txt", moved)?
+        content.layers.put("$files/lost.txt", "gone = { schema = { any_key = yes data = int } award = 72 }")?
+        content.layers.put("$files/keep.txt", "spare = { schema = { any_key = yes data = int } award = 29 }")?
+        let (identity, packed) = content.layers.remembered_in(root)?
+        std.sys.Fs.rename("$files/first.txt", "$files/last.txt")?
+        std.sys.Fs.remove("$files/lost.txt")?
+        let mount = content.layers.mounted_again(root, identity, packed)?
+        defer content.script.close_sample(move mount)
+        mount.words = content.script.sample_words()
+        let numbers = content.politics.script_constants.read(mount.layers())?
+        assert numbers.integer(["spare", "award"])? == .Some(29)
+        assert (try numbers.integer(["gone", "award"])) is .Err(why) && why.why.contains("lost.txt")
+        let moved_again = try numbers.integer(["moved", "award"])
+        if moved_again is .Err(why) { std.r#test.fail_msg("lost.txt refused, spare 29 stayed, identical moved 45 was withheld: ${why.why}") }
+        assert moved_again is .Ok(.Some(45))
+    }
+}
+
+test "two mods sharing a key: a change to the overwritten declaration" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("look-winner")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        content.layers.installation(root)?
+        let first = "$root/steamapps/workshop/content/394360/111"
+        let second = "$root/steamapps/workshop/content/394360/222"
+        content.layers.put("$root/player/dlc_load.json", "{\"enabled_mods\":[\"mod/mine.mod\",\"mod/two.mod\"],\"disabled_dlcs\":[]}")?
+        content.layers.put("$second/descriptor.mod", "name=\"Other\"\nremote_file_id=\"222\"\n")?
+        content.layers.put("$root/player/mod/two.mod", "name=\"Other\"\npath=\"$second\"\nremote_file_id=\"222\"\n")?
+        let losing = "points = { schema = { any_key = yes data = int } award = 11 }"
+        content.layers.put("$first/common/script_constants/a.txt", losing)?
+        content.layers.put("$second/common/script_constants/z.txt", losing.replace("11", "65"))?
+        let (identity, packed) = content.layers.remembered_in(root)?
+        assert identity.mods.len() == 2
+        for patched in [false, true] {
+            if patched { content.layers.put("$first/common/script_constants/a.txt", losing.replace("11", "502"))? }
+            let mount = content.layers.mounted_again(root, identity, packed)?
+            defer content.script.close_sample(move mount)
+            mount.words = content.script.sample_words()
+            let layers = mount.layers()
+            let live = content.script.script_constants.parse(layers.words(), [("a", layers.read("common/script_constants/a.txt")?), ("z", layers.read("common/script_constants/z.txt")?)])
+            assert live.integer(["points", "award"])? == .Some(65)
+            let numbers = content.politics.script_constants.read(layers)?
+            let result = try numbers.integer(["points", "award"])
+            if result is .Err(why) { std.r#test.fail_msg("live winner 65, patched=$patched: ${why.why}") }
+            assert result is .Ok(.Some(65))
+        }
+    }
+}
+
+test "filename case changes load order and the last value" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("look-case")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        content.layers.installation(root)?
+        let files = "$root/steamapps/workshop/content/394360/111/common/script_constants"
+        let low = "points = { schema = { any_key = yes data = int } award = 11 }"
+        content.layers.put("$files/Z.txt", low)?
+        content.layers.put("$files/a.txt", low.replace("11", "65"))?
+        let (identity, packed) = content.layers.remembered_in(root)?
+        for patched in [false, true] {
+            if patched {
+                std.sys.Fs.rename("$files/a.txt", "$files/A.txt")?
+                content.layers.put("$files/new.txt", "# patch")?
+            }
+            let mount = content.layers.mounted_again(root, identity, packed)?
+            defer content.script.close_sample(move mount)
+            mount.words = content.script.sample_words()
+            let numbers = content.politics.script_constants.read(mount.layers())?
+            if !patched { assert numbers.integer(["points", "award"])? == .Some(65) }
+            else {
+                assert mount.names_told() is .Some(_)
+                if (try numbers.integer(["points", "award"])) is .Ok(.Some(n)) && n != 65 { std.r#test.fail_msg("case-only rename silently awards $n instead of 65") }
+            }
+        }
+    }
+}
+
+test "changed indirect script and Lua amounts and an effect depending on a changed trigger" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("look-nested")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        content.layers.installation(root)?
+        let files = "$root/steamapps/workshop/content/394360/111/common"
+        let chain = "@start=12 @copy=@start points = { schema = { any_key = yes data = int } award=@copy spare=1 }"
+        let lua_text = "NDefines={NTest={A=12}}; NDefines.NTest.B=NDefines.NTest.A+3"
+        content.layers.put("$files/defines/x.lua", lua_text)?
+        content.layers.put("$files/script_constants/chain.txt", chain)?
+        content.layers.put("$files/scripted_triggers/limits.txt", "made_rule={always=yes} kept_rule={always=yes}")?
+        content.layers.put("$files/scripted_effects/gift.txt", "made_gift={if={limit={made_rule=yes} give_points=1}}")?
+        let (identity, packed) = content.layers.remembered_in(root)?
+        for patched in [false, true] {
+            if patched {
+                content.layers.put("$files/scripted_triggers/limits.txt", "made_rule={always=no} kept_rule={always=yes}")?
+                content.layers.put("$files/defines/x.lua", lua_text.replace("12", "22"))?
+                content.layers.put("$files/script_constants/chain.txt", chain.replace("12", "22"))?
+            }
+            let mount = content.layers.mounted_again(root, identity, packed)?
+            defer content.script.close_sample(move mount)
+            mount.words = content.script.sample_words()
+            let layers = mount.layers()
+            let withheld = Withheld.read(layers)
+            let eligibility = try withheld.key(Source.ScriptedTriggers.words(), b"made_rule")
+            if patched { assert eligibility is .Err(fault) && fault.why.contains("limits.txt") }
+            else { assert eligibility.is_ok() }
+            assert (try withheld.key(Source.ScriptedEffects.words(), b"made_gift")).is_ok()
+            let lazy = content.names.scripted_triggers.LazyScriptedTriggers.load(layers)?
+            defer lazy.close()
+            let trigger = try lazy.lookup(layers, content.script.sample_names(), "made_rule")
+            if patched { assert trigger is .Err(why) && why.why.contains("limits.txt") }
+            else { assert trigger is .Ok(.Some(_)) }
+            assert (try layers.unsure(["common/scripted_effects"]).key("made_gift")).is_ok()
+            assert (try layers.unsure(["common/scripted_triggers"]).key("kept_rule")).is_ok()
+            let rules = content.defines.read(layers)?
+            if !patched { assert rules.int32("NTest", "B")? == 15 }
+            else { assert (try rules.int32("NTest", "B")) is .Err(why) && why.why.contains("withheld") }
+            let numbers = content.politics.script_constants.read(layers)?
+            if !patched { assert numbers.integer(["points", "award"])? == .Some(12) }
+            else { assert (try numbers.integer(["points", "award"])) is .Err(why) && why.why.contains("chain.txt") }
+            assert numbers.integer(["points", "spare"])? == .Some(1)
+        }
+    }
+}

@@ -1,0 +1,10 @@
+/// Whether every row of every log has a key of its own around the loads of a recording, in the whole list and for each country.
+Package {
+    name: "parity_battle_keys"
+    entry: "parity_battle_keys.main"
+    caps: [.Env, .Fs, .Stdio, .Scheduler]
+    deps: [
+        Dep { name: "codec", allow_ffi: true }, Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "facts", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "campaign", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }
+    ]
+}

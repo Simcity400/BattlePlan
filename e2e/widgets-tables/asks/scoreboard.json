@@ -1,0 +1,31 @@
+{
+ "about": "The scoreboard lists every measure once, and a switch puts its column in or takes it out",
+ "from": ["acceptance.rs the_scoreboard_lists_every_measure_once_and_a_switch_adds_or_removes_its_column"],
+ "recordings": {"campaign": "fixture8"},
+ "steps": [
+  {"pages": {"fixture": [{"view": "scoreboard/default", "cell": ["0", 0, "1", 10],
+    "options": {"showManpower": {"Toggle": false}, "showDealt": {"Toggle": false}, "showTaken": {"Toggle": false},
+                "showPlanes": {"Toggle": false}, "showShips": {"Toggle": false}, "showStates": {"Toggle": false}}}]}},
+  {"play": [{"opened": "$(campaign)"}, 3, "settle", 3, [{"press": "Configure Scoreboard"}, 3, "settle", 3],
+            [{"press": "Columns"}, 3, "settle", 3], {"snapshot": "listed"},
+            [{"press": "Show Nukes"}, 3, "settle", 3], 10, {"snapshot": "nuclear"},
+            [{"press": "Show Stability"}, 3, "settle", 3], {"snapshot": "added"},
+            [{"press": "Hide Nukes"}, 3, "settle", 3], {"snapshot": "stable"},
+            [{"press": "Hide Stability"}, 3, "settle", 3]], "size": "2200x1050", "points": true,
+   "so": [
+    "off = lambda seen: on(seen, 'Show Nukes') and on(seen, 'Show Stability')",
+    "not on(listed, 'Measures') and on(listed, 'Hide Factories') and off(listed)",
+    "on(added, 'Hide Nukes') and on(added, 'Hide Stability') and off(it)",
+    "stages = [listed, nuclear, added, stable, it]",
+    "saved = lambda seen: seen.documents.layouts.pages[0].layouts[0].placements[0].options",
+    "[(saved(seen).showNukes.Toggle, saved(seen).showStability.Toggle) for seen in stages] == [(False, False), (True, False), (True, True), (False, True), (False, False)]",
+    "drawn_for = lambda seen, measure: [part.subject for part in widget(seen, 1).drawn if part.fact == measure and part.shown == 'exact']",
+    "countries = drawn_for(listed, 'factories')",
+    "len(countries) == 9",
+    "[drawn_for(seen, 'nukes') for seen in stages] == [[], countries, countries, [], []]",
+    "[drawn_for(seen, 'stability') for seen in stages] == [[], [], countries, countries, []]",
+    "base = {'headers': ['Country', 'Factories'], 'contents': '55770ed7ff6ea0ce6aedcf73fad4c5f466af831122c47a12768ff80c866a3efa'}",
+    "extra = {'headers': ['Country', 'Factories', 'Stability'], 'contents': '72e7e5b8c8dc57f7cbba0710ae271fde45aedd18eca0eab837449a6606d69b03'}",
+    "[table_cells(widget(seen, 1)) for seen in stages] == [base, base, extra, extra, base]"]}
+ ]
+}

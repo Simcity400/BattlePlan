@@ -1,0 +1,21 @@
+/// Every table and column in the form of schema-v1.json, the list of what released recordings hold.
+namespace parity_r1
+
+fn put_schema(mut out: std.bytes.Bytes) {
+    out.push_str("{\n  \"facts\": [\n    \"kind\",\n    \"name\",\n    \"step\",\n    \"stored\"\n  ],\n  \"format\": 1,\n  \"tables\": [")
+    for id in 0..record.tables.TABLE_COUNT {
+        let table = record.tables.Table.of(id.to_u16()) ?? .Clock
+        out.push_str(if id == 0 { "\n    {\n      \"columns\": [" } else { ",\n    {\n      \"columns\": [" })
+        let columns = table.columns()
+        for i in 0..columns.len() {
+            let column = columns[i]
+            let step = if column.step is .Some(step) { "          \"step\": ${step.raw},\n" } else { "" }
+            let stored = if column.kind.is_number() { "number" } else { "bytes" }
+            let before = if i == 0 { "" } else { "," }
+            out.push_str("$before\n        {\n          \"kind\": \"${column.kind.name()}\",\n          \"name\": \"${column.name}\",\n$step          \"stored\": \"$stored\"\n        }")
+        }
+        let shape = if table.is_log() { "log" } else { "state" }
+        out.push_str("\n      ],\n      \"id\": $id,\n      \"key_bits\": ${table.key_bits()},\n      \"name\": \"${table.name()}\",\n      \"shape\": \"$shape\"\n    }")
+    }
+    out.push_str("\n  ]\n}\n")
+}

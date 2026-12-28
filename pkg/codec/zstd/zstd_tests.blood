@@ -1,0 +1,179 @@
+namespace codec.zstd
+
+/// Rows that repeat now and then, single bytes and short copies from far back.
+priv fn sample(count: u64) -> Vec<u8> {
+    let bytes: Vec<u8> = Vec.with_capacity(count + 200)
+    let random = std.rand.seeded(7)
+    while bytes.len() < count {
+        let pick = random.below(3)
+        if pick == 0 && bytes.len() > 300 {
+            let from = random.below(bytes.len() - 200)
+            for i in 0..4 + random.below(150) { bytes.push(bytes[from + i]) }
+        } else {
+            let row = random.below(40)
+            for i in 0..24u64 { bytes.push((row * 7 + i * i).to_u8()) }
+            bytes.push(random.next().to_u8())
+        }
+    }
+    bytes.truncate(count)
+    bytes
+}
+
+priv fn noise(count: u64) -> Vec<u8> {
+    let random = std.rand.seeded(3)
+    [random.next().to_u8() for _ in 0..count]
+}
+
+const EFFORTS: [Effort; 8] = [.Fastest, .Fast, .Light, .Packet, .Live, .Settled, .Shard, .Tight]
+const LENGTHS: [u64; 12] = [700_001, 393_216, 131_073, 131_072, 131_071, 40_000, 4_096, 1_000, 100, 7, 1, 0]
+
+test "what is packed comes back, also through the standard library, and its bytes do not depend on what was packed before" {
+    let unpacker = Unpacker.new()
+    for effort in EFFORTS {
+        let packer = Packer.new(effort)
+        for count in LENGTHS {
+            let raw = sample(count)
+            for start in [0u64, count / 3] {
+                let stored: Vec<u8> = b"head".to_vec()
+                assert packer.pack_on(raw, start, mut stored) { => true }?
+                assert stored[..4] == b"head"
+                let again: Vec<u8> = b"head".to_vec()
+                let fresh = Packer.new(effort)
+                assert fresh.pack_on(raw, start, mut again) { => true }?
+                assert again == stored
+                let out = Vec.zeroed_u8(count - start)
+                assert unpacker.unpack_on(raw[..start], stored[4..], mut out)? == count - start
+                assert out[..] == raw[start..]
+                if start == 0 { assert std.compress.zstd.decompress(stored[4..], count)? == raw }
+            }
+        }
+    }
+}
+
+/// Two states of a table: most rows change in one byte, and once a match is 32,771 bytes long. Such lengths once overflowed the
+/// description of their codes, and the frame could not be read.
+test "match lengths far apart come back" {
+    let raw = noise(600)
+    let runs = Vec.filled(1_071, 5u64)
+    for last in [4u64, 4, 4, 32_771] { runs.push(last) }
+    for same in runs {
+        for _ in 0..same { raw.push(raw[raw.len() - 600]) }
+        raw.push(raw[raw.len() - 600].wrapping_add(1))
+    }
+    for effort in EFFORTS {
+        let stored = packed(effort, raw)?
+        assert stored.len() < raw.len() / 2
+        assert std.compress.zstd.decompress(stored, raw.len())? == raw
+    }
+}
+
+test "packing stops when it is told to, and leaves what was there" {
+    let raw = sample(393_217)
+    let packer = Packer.new(.Live)
+    for allowed in 0..5u64 {
+        let asked: u64 = 0
+        let out: Vec<u8> = b"kept".to_vec()
+        let done = packer.pack_on(raw, 0, mut out) { =>
+            asked += 1
+            asked <= allowed
+        }?
+        assert done == (allowed == 4) && asked == std.num.min(allowed + 1, 4)
+        assert (out.len() > 4) == done && out[..4] == b"kept"
+    }
+}
+
+test "only the bytes that a frame holds are proved" {
+    let raw = sample(40_000)
+    let other = raw.clone()
+    other[30_000] ^= 1
+    let room = unpack.Room.new()
+    for effort in EFFORTS {
+        let packer = Packer.new(effort)
+        for start in [0u64, 9_000] {
+            let stored: Vec<u8> = []
+            let _ = packer.pack_on(raw, start, mut stored) { => true }?
+            unpack.prove(stored, raw[..start], raw[start..], mut room)?
+            assert (try unpack.prove(stored, raw[..start], other[start..], mut room)) is .Err(.OtherBytes)
+            assert (try unpack.prove(stored, raw[..start], raw[start..raw.len() - 1], mut room)) is .Err(_)
+            assert (try unpack.prove(stored[..stored.len() - 1], raw[..start], raw[start..], mut room)) is .Err(_)
+            raw.push(0)
+            assert (try unpack.prove(stored, raw[..start], raw[start..], mut room)) is .Err(.OtherBytes)
+            raw.truncate(40_000)
+        }
+    }
+}
+
+/// Frames of the C library, 1.6.0: one that says its length and has a checksum, a bare one, one of blocks of one byte repeated, and one on
+/// a base whose literals and tables are one byte repeated.
+test "frames of the C library come back" {
+    let text: str = ""
+    for i in 0..40u64 { text.push("army ${i % 7} moves to province ${i * 37 % 101}; ") }
+    let base: Vec<u8> = []
+    let state: u32 = 7
+    for _ in 0..3_000u64 {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223)
+        base.push((state >> 24).to_u8())
+    }
+    let rows: Vec<u8> = []
+    for i in 0..64u64 {
+        rows.push(7)
+        rows.push_bytes(base[i * 37 % 900..i * 37 % 900 + 9])
+    }
+    let frames: [(str, [u8], Vec<u8>); 4] = [
+        ("28b52ffd648503cd05004207151690376dd08b5d684eb5d7eeaea6422b77a6948acc342143643d6d452ef734fcd925df55da8e8a7f84f5a59d0b4bcd84d8fb78aeeb49686ddd8be15ff2b1d03444a7080c04c98110e6304ca1480e633a070301043c20b0a3241d49884b0c21259d46b0b0ddb06186221dc19290e148ec8b68c21636460871880cab6113134aba044b429cc40859e93482856dd8c216b6b0f5b03587926e8613cb5a12194a2c6b49cc30b1ac4922c3c4b226890c5d62206b38057f5927ebd10fb2", [], std.bytes.of_str(text)),
+        ("28b52ffd00083d040012471412a0ed0caee1fb160024bf49ad2114f4bf01016a4a78e151c0098bf2e6eb8233872d1f0c965cf0f6df65f9a1c98e83ee156fde8bd26337b020a3855870d1a10fd4ac26c4946ccf698b0a936c4b57e77a272ea811f0f4f67f039099a4580c11240424e14f09cf0f16849eb4d09808bf98ce52d57475fef6b2f8ae87da1c2c500b78a05501", [], std.bytes.of_str(text)),
+        ("28b52ffd00485400001007070100fbff39c00202001007039f0407", [], Vec.filled(300_000, 7u8)),
+        ("28b52ffd00100d03000504074054010b061fd46115e1b8485306939bf794684b913a56bf6616464b3253a038752b69b50b6123f359d6e8f638d5150f7cfbb3600c997846417692264f514b6140b31bebc4874127125297f0342957258b5cffd258cda0b636c3858e7701", base, rows)
+    ]
+    let unpacker = Unpacker.new()
+    for (hex, before, raw) in frames {
+        let out = Vec.zeroed_u8(raw.len())
+        assert unpacker.unpack_on(before, std.enc.hex_decode_vec(hex)?, mut out)? == raw.len()
+        assert out == raw
+    }
+}
+
+test "a frame comes back into more room than it needs, and not into less" {
+    let raw = sample(20_000)
+    let stored = packed(.Settled, raw)?
+    let unpacker = Unpacker.new()
+    let wide = Vec.zeroed_u8(raw.len() + 500)
+    assert unpacker.unpack(stored, mut wide)? == raw.len()
+    assert wide[..raw.len()] == raw[..]
+    let short = Vec.zeroed_u8(raw.len() - 1)
+    assert (try unpacker.unpack(stored, mut short)) is .Err(Refused { why }) && why == "zstd frame has another size than recorded"
+}
+
+test "the start of a frame comes without the rest" {
+    let raw = sample(1_000_000)
+    let stored = packed(.Settled, raw)?
+    let unpacker = Unpacker.new()
+    assert unpacker.unpack_start(stored, 2_000)?[..] == raw[..2_000]
+    assert unpacker.unpack_start(stored, 200_000)?[..] == raw[..200_000]
+    assert unpacker.unpack_start(stored, 2_000_000)? == raw
+    // Damage behind the start does not show in it.
+    assert unpacker.unpack_start(stored[..stored.len() - 9], 2_000)?[..] == raw[..2_000]
+}
+
+test "cut and damaged frames are refused or read within their bounds" {
+    let raw = sample(20_000)
+    let stored = packed(.Settled, raw)?
+    let unpacker = Unpacker.new()
+    let room = unpack.Room.new()
+    let out = Vec.zeroed_u8(raw.len() + 32)
+    assert (try unpacker.unpack(b"this is no frame", mut out)) is .Err(Refused { why }) && why == "not a zstd frame"
+    for end in 0..stored.len() {
+        let target = out.slice_mut(0, raw.len())
+        assert (try unpacker.unpack(stored[..end], mut target)) is .Err(_)
+    }
+    for at in 0..stored.len() {
+        let broken = stored.clone()
+        broken[at] ^= 1u8 << (at % 8).to_u8()
+        let target = out.slice_mut(0, raw.len())
+        let read = try unpacker.unpack(broken, mut target)
+        // The proof says of every frame what reading it says.
+        let same = read is .Ok(length) && length == raw.len() && out[..raw.len()] == raw[..]
+        assert (try unpack.prove(broken, [], raw, mut room)).is_ok() == same
+        assert out[raw.len()..].all({ byte => byte == 0 })
+    }
+}

@@ -1,0 +1,83 @@
+/// Where the cycles go between the opening of a recording and the first page of the feed. Only with BLOOD_THREADS=1, when the first thread does all of it.
+namespace parity_f2
+
+fn list_phases(path: str, rounds: u32, image: str) needs { std.sys.Fs, std.sys.Stdio, record.file.Reading, std.tasks.Tasks, sys.process.Native, std.sys.Clock } fails { Failed } {
+    let text = std.sys.Fs.read_text("$image/image.txt") catch { _ => fail Failed { message: "$image holds no image.txt" } }
+    let pictured = parity_z10.Image.read(text)
+    provide { parity_z10.Gathered, parity_z10.Pictured(pictured) } {
+        for _ in 0..rounds {
+            let told: str = ""
+            let last = sys.process.Native.thread_cycles()
+            let never = record.write.Stop.new()
+            let opened = campaign.open.Campaign.start(campaign.open.Opening { path: path.clone(), joins: std.BTreeMap.new() }, never) catch { why => fail Failed { message: why.text() } }
+            defer opened.close()
+            last = tell(mut told, "start", last)
+            opened.want([facts.all.Dataset.FeedMoments], [])
+            let missing = opened.missing()
+            while opened.readiness(.FeedMoments) != .Ready {
+                let made = campaign.open.make(opened.recording, mut missing, never) catch { why => fail Failed { message: why.text() } }
+                let .Some(piece) = move made else { break }
+                let _ = opened.take(move piece)
+                last = tell(mut told, "piece", last)
+            }
+            let given = facts.all.Answers.nothing()
+            let line = (opened.main_line() ?? campaign.open.LineIndex { index: 0 }).index
+            let ask = facts.kit.PageAsk { limit: 40, moments: .Some(facts.politics.FeedKinds.usual().bits) }
+            opened.answers(line, opened.lines[line].through(), facts.all.Questions { pages: [facts.all.PageQuestion { dataset: .FeedMoments, ask }] }, mut given) catch { why => fail Failed { message: why.text() } }
+            last = tell(mut told, "page", last)
+            let places: Vec<u32> = [row.to_u32() for row in 0..given.pages[0].page.answer.keys.len()]
+            let _ = opened.page_names(line, mut given, 0, places) catch { why => fail Failed { message: why.text() } }
+            last = tell(mut told, "names", last)
+            let unpacker = opened.recording.container.unpacker()
+            defer unpacker.close()
+            for finding in [facts.all.Finding.Tenures, .FactionHistory, .FeedMoments, .EventChoices, .LandBattles, .NavalBattles, .Projects, .LeaderCommands] {
+                for run in opened.recording.runs { let _ = facts.all.find(opened.recording, run, [finding], never, mut unpacker) catch { why => fail Failed { message: why.text() } } }
+                last = tell(mut told, facts.all.name_of(finding), last)
+            }
+            say("$told; ${given.pages[0].page.total} moments, ${given.pages[0].page.gaps.len()} gaps, oldest ${given.pages[0].page.rows[given.pages[0].page.rows.len() - 1].born} of ${opened.lines[line].through()}, ${opened.lines[line].stretches.len()} runs")?
+            for gap in given.pages[0].page.gaps { say("  gap ${gap.first} ${gap.last}")? }
+        }
+    }
+}
+priv fn tell(mut told: str, what: str, before: u64) -> u64 needs { sys.process.Native } {
+    let now = sys.process.Native.thread_cycles()
+    told.push(" $what ${(now - before) / 1_000_000}")
+    now
+}
+/// The same within the end of the last run.
+fn list_tail(path: str, rounds: u32) needs { std.sys.Fs, std.sys.Stdio, record.file.Reading, std.tasks.Tasks, sys.process.Native, std.sys.Clock } fails { Failed } {
+    let never = record.write.Stop.new()
+    for _ in 0..rounds {
+        let opened = campaign.open.Campaign.start(campaign.open.Opening { path: path.clone(), joins: std.BTreeMap.new() }, never) catch { why => fail Failed { message: why.text() } }
+        defer opened.close()
+        let on: view record.file.Recording = opened.recording
+        let run: view record.file.Run = on.runs[on.runs.len() - 1]
+        let unpacker = on.container.unpacker()
+        defer unpacker.close()
+        let told: str = ""
+        let (first, through) = (run.directory.first, run.directory.through)
+        let last = sys.process.Native.thread_cycles()
+        let from = (facts.politics.hour_before_moments(on.container, run, through, 160, mut unpacker) catch { why => fail Failed { message: why.text() } }) ?? first
+        last = tell(mut told, "births", last)
+        let sweeps: Vec<facts.politics.FeedSweep> = [facts.politics.FeedSweep.of_last_moments(run.directory.run, first, from)]
+        let narrow = facts.sweep.narrowed(on.container, run, sweeps, (from, through), mut unpacker)
+        last = tell(mut told, "narrowed", last)
+        let _ = facts.sweep.sweep_between(on, narrow, (from, through), mut sweeps, never, mut unpacker) catch { why => fail Failed { message: why.text() } }
+        last = tell(mut told, "swept", last)
+        let found = sweeps[0].found()
+        last = tell(mut told, "found", last)
+        for number in [121u16, 490, 422, 427] {
+            let .Some(table) = run.directory.table(.Recorded(number)) else { continue }
+            let extents: Vec<record.file.Extent> = [block.section.extent for block in table.key_blocks]
+            let keys = on.container.sections(move extents, mut unpacker).keys(table.key_blocks) catch { why => fail Failed { message: why.text() } }
+            last = tell(mut told, "table $number, ${keys.len()} keys", last)
+            let more: Vec<record.file.Extent> = []
+            for column in table.columns { for entry in column.recent.entries { for part in column.recent.parts_of(entry) { more.push(part.section.extent) } } }
+            let raw = record.file.raw_bytes_of(more.clone())
+            let sections = on.container.sections(move more, mut unpacker)
+            last = tell(mut told, "its last sections of $raw bytes", last)
+            let _ = sections.count()
+        }
+        say("$told; ${found.rows.len()} rows, hours ${through - from}")?
+    }
+}

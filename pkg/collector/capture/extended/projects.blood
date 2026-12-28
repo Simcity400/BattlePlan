@@ -1,0 +1,146 @@
+/// The job of the projects: all of K13 but the sorties that belong to the air.
+namespace collector.capture.extended
+
+struct ProjectsWork { projects: collector.capture.sampling.Projects, sorties: collector.capture.sampling.Sorties }
+struct ProjectsSaid {
+    programs: collector.projects.ProgramTables
+    scientists: collector.projects.ScientistTables
+    arsenal: collector.projects.ArsenalTables
+    projects: collector.projects.ProjectTables
+    guns: collector.projects.guns.GunTables
+    forces: collector.projects.raids.RaidForceTables
+    sights: collector.projects.raids.RaidSightTables
+    paths: collector.projection.Told<record.tables.domains.projects.RaidPathDistanceRow>
+    intel: collector.projection.Told<record.tables.domains.projects.RaidIntelInputRow>
+    launch: collector.projects.raids.RaidLaunchTables
+    raids: collector.projects.raids.RaidTables
+    states: collector.projects.resources.StateTables
+    trade: collector.projects.resources.TradeTables
+    supply: collector.projects.supply.SupplyTables
+    combats: collector.projection.Told<record.tables.domains.air.AirRegionCombatRow>
+    partners: collector.projection.Told<record.tables.domains.air.AirCountryRelationRow>
+    patrols: collector.projection.Told<record.tables.domains.air.AirNavalPatrolHistoryRow>
+}
+
+fn ProjectsWork.tell(mut work: ProjectsWork, hour: Common, mut took: Took) -> ProjectsSaid needs { std.sys.Clock } {
+    took.telling(.Projects) { mut _times => tell_projects(mut work.projects, mut work.sorties, hour) }
+}
+priv fn tell_projects(mut projects: collector.capture.sampling.Projects, mut sorties: collector.capture.sampling.Sorties, hour: Common) -> ProjectsSaid {
+    ProjectsSaid {
+        programs: projects.programs.tell(hour.at_of(.Programs), hour.stretch)
+        scientists: projects.scientists.tell(hour.at_of(.Scientists), hour.stretch)
+        arsenal: projects.arsenal.tell(hour.at_of(.Arsenal), hour.stretch)
+        projects: projects.projects.tell(hour.at, hour.stretch)
+        guns: projects.guns.tell(hour.at, hour.stretch)
+        forces: projects.forces.tell(hour.at, hour.stretch)
+        sights: projects.sights.tell(hour.at, hour.stretch)
+        paths: projects.paths.tell(hour.at, hour.stretch)
+        intel: projects.intel.tell(hour.at, hour.stretch)
+        launch: projects.launch.tell(hour.at, hour.stretch)
+        raids: projects.raids.tell(hour.at, hour.stretch)
+        states: projects.states.tell(hour.at, hour.stretch)
+        trade: projects.trade.tell(hour.at_of(.Trade), hour.stretch)
+        supply: projects.supply.tell(hour.at, hour.stretch)
+        combats: sorties.combats.tell(hour.at, hour.stretch)
+        partners: sorties.partners.tell(hour.at, hour.stretch)
+        patrols: sorties.patrols.tell(hour.at, hour.stretch)
+    }
+}
+
+fn hand_projects(move said: ProjectsSaid, mut hour: collector.spool.Hour) {
+    let ProjectsSaid { programs, scientists, arsenal, projects, guns, forces, sights, paths, intel, launch, raids, states, trade, supply, combats, partners, patrols } = move said
+    hour.tell(.RaidPathDistances, move paths, { move rows => .RaidPathDistances(rows) })
+    hour.tell(.RaidIntelInputs, move intel, { move rows => .RaidIntelInputs(rows) })
+    hour.tell(.AirRegionCombat, move combats, { move rows => .AirRegionCombat(rows) })
+    hour.tell(.AirCountryRelations, move partners, { move rows => .AirCountryRelations(rows) })
+    hour.tell(.AirNavalPatrolHistories, move patrols, { move rows => .AirNavalPatrolHistories(rows) })
+    hand_programs(move programs, mut hour)
+    hand_scientists(move scientists, mut hour)
+    hand_arsenal(move arsenal, mut hour)
+    hand_project_rows(move projects, mut hour)
+    hand_guns(move guns, mut hour)
+    hand_raid_forces(move forces, mut hour)
+    hand_raid_sights(move sights, mut hour)
+    hand_raid_launch(move launch, mut hour)
+    hand_raids(move raids, mut hour)
+    hand_state_resources(move states, mut hour)
+    hand_trade(move trade, mut hour)
+    hand_trains(move supply, mut hour)
+}
+priv fn hand_programs(move told: collector.projects.ProgramTables, mut hour: collector.spool.Hour) {
+    let collector.projects.ProgramTables { programs, breakthroughs } = move told
+    hour.tell(.ProjectPrograms, move programs, { move rows => .ProjectPrograms(rows) })
+    hour.tell(.ProjectBreakthroughs, move breakthroughs, { move rows => .ProjectBreakthroughs(rows) })
+}
+priv fn hand_scientists(move told: collector.projects.ScientistTables, mut hour: collector.spool.Hour) {
+    let collector.projects.ScientistTables { scientists, skills, daily } = move told
+    hour.tell(.Scientists, move scientists, { move rows => .Scientists(rows) })
+    hour.tell(.ScientistSkills, move skills, { move rows => .ScientistSkills(rows) })
+    hour.tell(.ScientistDaily, move daily, { move rows => .ScientistDaily(rows) })
+}
+priv fn hand_arsenal(move told: collector.projects.ArsenalTables, mut hour: collector.spool.Hour) {
+    let collector.projects.ArsenalTables { nukes, conferences } = move told
+    hour.tell(.Nukes, move nukes, { move rows => .Nukes(rows) })
+    hour.tell(.PeaceConferences, move conferences, { move rows => .PeaceConferences(rows) })
+}
+priv fn hand_project_rows(move told: collector.projects.ProjectTables, mut hour: collector.spool.Hour) {
+    let collector.projects.ProjectTables { projects, history } = move told
+    hour.tell(.Projects, move projects, { move rows => .Projects(rows) })
+    hour.tell(.ProjectHistory, move history, { move rows => .ProjectHistory(rows) })
+}
+priv fn hand_guns(move told: collector.projects.guns.GunTables, mut hour: collector.spool.Hour) {
+    let collector.projects.guns.GunTables { guns, transports } = move told
+    hour.tell(.RailwayGunCounterInputs, move guns, { move rows => .RailwayGunCounterInputs(rows) })
+    hour.tell(.OwnerTransportSpeeds, move transports, { move rows => .OwnerTransportSpeeds(rows) })
+}
+priv fn hand_raid_forces(move told: collector.projects.raids.RaidForceTables, mut hour: collector.spool.Hour) {
+    let collector.projects.raids.RaidForceTables { speeds, equipment } = move told
+    hour.tell(.RaidSpeedInputs, move speeds, { move rows => .RaidSpeedInputs(rows) })
+    hour.tell(.RaidEquipment, move equipment, { move rows => .RaidEquipment(rows) })
+}
+priv fn hand_raid_sights(move told: collector.projects.raids.RaidSightTables, mut hour: collector.spool.Hour) {
+    let collector.projects.raids.RaidSightTables { statuses, facilities, tooltips } = move told
+    hour.tell(.RaidTargetStatuses, move statuses, { move rows => .RaidTargetStatuses(rows) })
+    hour.tell(.RaidFacilities, move facilities, { move rows => .RaidFacilities(rows) })
+    hour.tell(.RaidTooltipOperands, move tooltips, { move rows => .RaidTooltipOperands(rows) })
+}
+priv fn hand_raid_launch(move told: collector.projects.raids.RaidLaunchTables, mut hour: collector.spool.Hour) {
+    let collector.projects.raids.RaidLaunchTables { countries, stockpiles, air_sites, aces, command_power } = move told
+    hour.tell(.RaidCountryInputs, move countries, { move rows => .RaidCountryInputs(rows) })
+    hour.tell(.StockpileArchetypes, move stockpiles, { move rows => .StockpileArchetypes(rows) })
+    hour.tell(.RaidAirSites, move air_sites, { move rows => .RaidAirSites(rows) })
+    hour.tell(.AceRangeInputs, move aces, { move rows => .AceRangeInputs(rows) })
+    hour.tell(.CountryCommandPower, move command_power, { move rows => .CountryCommandPower(rows) })
+}
+priv fn hand_raids(move told: collector.projects.raids.RaidTables, mut hour: collector.spool.Hour) {
+    let collector.projects.raids.RaidTables { countries, raids, targets, cooldowns, allowed_types } = move told
+    hour.tell(.RaidCountries, move countries, { move rows => .RaidCountries(rows) })
+    hour.tell(.Raids, move raids, { move rows => .Raids(rows) })
+    hour.tell(.RaidTargets, move targets, { move rows => .RaidTargets(rows) })
+    hour.tell(.RaidCooldowns, move cooldowns, { move rows => .RaidCooldowns(rows) })
+    hour.tell(.RaidPlayerAllowedTypes, move allowed_types, { move rows => .RaidPlayerAllowedTypes(rows) })
+}
+priv fn hand_state_resources(move told: collector.projects.resources.StateTables, mut hour: collector.spool.Hour) {
+    let collector.projects.resources.StateTables { inputs, resources, modifiers, buildings, cores } = move told
+    hour.tell(.StateResourceInputs, move inputs, { move rows => .StateResourceInputs(rows) })
+    hour.tell(.StateResources, move resources, { move rows => .StateResources(rows) })
+    hour.tell(.StateDynamicModifiers, move modifiers, { move rows => .StateDynamicModifiers(rows) })
+    hour.tell(.CountryBuildingResources, move buildings, { move rows => .CountryBuildingResources(rows) })
+    hour.tell(.StateCores, move cores, { move rows => .StateCores(rows) })
+}
+priv fn hand_trade(move told: collector.projects.resources.TradeTables, mut hour: collector.spool.Hour) {
+    let collector.projects.resources.TradeTables { origins, rights, oil, temporary, clients, routes, efficiency, weights } = move told
+    hour.tell(.ResourceOrigins, move origins, { move rows => .ResourceOrigins(rows) })
+    hour.tell(.ResourceRights, move rights, { move rows => .ResourceRights(rows) })
+    hour.tell(.CountryOilFactors, move oil, { move rows => .CountryOilFactors(rows) })
+    hour.tell(.StateTemporaryResources, move temporary, { move rows => .StateTemporaryResources(rows) })
+    hour.tell(.ConvoyClients, move clients, { move rows => .ConvoyClients(rows) })
+    hour.tell(.TradeRoutes, move routes, { move rows => .TradeRoutes(rows) })
+    hour.tell(.RegionalConvoyEfficiency, move efficiency, { move rows => .RegionalConvoyEfficiency(rows) })
+    hour.tell(.StrategicRegionWeights, move weights, { move rows => .StrategicRegionWeights(rows) })
+}
+priv fn hand_trains(move told: collector.projects.supply.SupplyTables, mut hour: collector.spool.Hour) {
+    let collector.projects.supply.SupplyTables { nodes, trains } = move told
+    hour.tell(.SupplyNodes, move nodes, { move rows => .SupplyNodes(rows) })
+    hour.tell(.TrainInventory, move trains, { move rows => .TrainInventory(rows) })
+}

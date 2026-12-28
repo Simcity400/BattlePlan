@@ -1,0 +1,99 @@
+/// The examples of the signatures, never run, and the tests of what needs no program: the compiler looks into a signature only once somebody calls it.
+namespace app.start
+
+priv fn look_at(_answer: bool) {}
+
+/// What `run` does before the first task, and what it hands to it.
+priv fn before_the_tasks(words: [str], made: update.Made, desk: app.agent.Desk, door: app.agent.instance.Door) -> Vec<str> needs { Program, update.Updates, update.Host } fails { app.base.NotBegun } {
+    if entered_as(words[0], words[1..]) is .Cli { return ["${run_cli(words[1..], made)}"] }
+    let .Run(args) = Asked.read(words[1..])? else { return [USAGE] }
+    let own = args.view()
+    let folders = own.folders()
+    let (places, aside) = app.base.Places.of(folders, own.session(), own.has_own_data())?
+    look_at(keep_driver_shaders(places.driver_shaders()).is_empty())
+    let prepared = prepare_driver(places.data)
+    look_at(prepared is .Known { .. } && recalled_pipelines(places.data).is_empty() && take_reopening(places.lasting, made.version) is .None)
+    look_at(own.launch()? is .None && resolved("a.battleplan")? == "")
+    let size = window.Size { width: 1500, height: 950 }
+    let running = Running.new(".", places, sound_of(true))
+    let wrong = run_hidden(running, Begins { args: own.to_owned(), aside, size, scale: 1.0, made: made.clone(), prepared: prepared.clone() }, desk, door, std.sync.Atomic.new(true))
+    running.close()
+    wrong
+}
+/// The updater's half.
+priv fn updating(closing: app.turn.Closing) -> Option<str> needs { update.install.Shell, std.os.Libc, std.sys.Fs, std.sys.Stdio, sys.errors.Native, sys.blocks.Native } { provide { Updating(closing.link()) } { update.Host.busy() } }
+
+test "a program is known by its own name and by its first word" {
+    assert stem_of("C:\\p\\battleplan-cli.exe") == app.agent.CLI_NAME || !(std.os.target() is .Windows)
+    assert stem_of("battleplan-cli") == app.agent.CLI_NAME && stem_of("") == ""
+}
+test "a link to the program is known by the link's name" {
+    let line = std.bytes.of_str("/usr/bin/battleplan-cli\u{0}--help\u{0}")
+    assert first_word(line) == .Some("/usr/bin/battleplan-cli") && stem_of(first_word(line) ?? "") == app.agent.CLI_NAME
+    assert first_word([]) is .None && first_word(std.bytes.of_str("\u{0}--help\u{0}")) is .None && first_word(std.bytes.of_str("battleplan")) == .Some("battleplan")
+}
+
+test "a recording is opened again only by the version it was kept for" {
+    let path: str = if std.os.target() is .Windows { "C:/a b.battleplan" } else { "/a b.battleplan" }
+    let kept = sys.json.text(game.json.of_texts(["1.4.0", path.clone()]))
+    assert reopening_of(std.bytes.of_str(kept), "1.4.0") == .Some(path) && reopening_of(std.bytes.of_str(kept), "1.4.1") is .None
+    for damaged in ["", "[]", "[\"1.4.0\"]", "[\"1.4.0\",\"a.battleplan\"]", "[\"1.4.0\",5]", "{}"] { assert reopening_of(std.bytes.of_str(damaged), "1.4.0") is .None }
+}
+
+test "a slow close does not spend the next launch's acknowledgement time" {
+    let began = 100_000_000u64
+    // Two processors, launch at 100 ms, first instance gone at 12038 ms.
+    assert launch_deadline(began, began) == began + app.agent.instance.WITHIN
+    assert launch_deadline(began, 3_000_000_000) > 12_038_000_000
+    assert launch_deadline(began, 12_038_000_000) == launch_deadline(began, 100_000_000_000)
+}
+
+test "a hidden session requests the specified card, backend and power preference" {
+    let variables = std.sys.EnvMap.from([("WGPU_ADAPTER_NAME", " missing "), ("WGPU_BACKEND", "vk"), ("WGPU_POWER_PREF", "low")])?
+    let ask = provide { std.sys.Env.Fixed(variables) } { card_ask() }
+    assert ask.adapter == "missing" && ask.backends == .Some(wgpu.Backends.VULKAN) && ask.power == .Low
+}
+
+test "a driver is known again by the numbers of its card" {
+    assert card_numbers("PCI\\VEN_10DE&DEV_2684&SUBSYS_1") == .Some((0x10de, 0x2684)) && card_numbers("pci\\ven_10de") is .None && card_numbers("ven_10d") is .None
+    let one = DisplayAdapter { key: "0000", name: "Card", device: .Some("PCI\\VEN_10DE&DEV_2684"), manifest: .Some("nv.json") }
+    let two = DisplayAdapter { key: "0001", name: "Other", device: .None, manifest: .None }
+    assert manifest_of([two.clone(), one.clone()], 0x10de, 0x2684) == .Some("nv.json") && manifest_of([one.clone()], 1, 2) is .None
+    // The order in which Windows lists them is no change.
+    assert fingerprint([one.clone(), two.clone()], ["b", "a"]) == fingerprint([two.clone(), one.clone()], ["a", "b"]) && fingerprint([one], []) != fingerprint([two], [])
+}
+
+test "finished pipelines go only to the card and driver that made them" {
+    let about = wgpu.About { name: "Card", kind: .Discrete, backend: .Vulkan, vendor: 1, device: 2, driver: "d", driver_info: "5" }
+    let held: Vec<u8> = []
+    held.push_str(PIPELINE_MARK)
+    held.push_bytes(card_mark(about)[..])
+    held.push_bytes(b"abc")
+    assert pipelines_of(held, about) == b"abc"[..]
+    let newer = wgpu.About { driver_info: "6", ..about.clone() }
+    assert pipelines_of(held, newer).is_empty() && pipelines_of([], about).is_empty()
+}
+
+priv fn why_not(words: [str]) -> (str, u8) {
+    match (try Asked.read(words)) { .Ok(_) => ("", 0), .Err(refused) => (refused.why.clone(), refused.exit) }
+}
+test "a wrong command line is refused in Rust's words and with 2" {
+    assert why_not(["--headless"]) == ("--headless needs --script\n$USAGE", 2) && why_not(["a", "b"]) == ("only one recording can be given, and b is another\n$USAGE", 2)
+    assert why_not(["--size", "5"]) == ("--size takes WxH", 2) && why_not(["--hour", "1.5", "a"]).0.starts_with("--hour takes a whole game hour: ")
+    assert why_not(["--camera", "1,2,0", "a"]).1 == 2 && why_not(["--camera", "1,2,NaN", "a"]).1 == 2 && why_not(["--hour", "5"]).1 == 2 && why_not(["--scale"]).1 == 2
+}
+test "a right command line says what was given" {
+    let asked = try Asked.read(["--size", "800x600", "a.battleplan", "--branch", "3", "--camera", "1, 2,3"])
+    let .Ok(.Run(args)) = asked else { assert false; return }
+    let own = args.view()
+    assert own.recording == .Some("a.battleplan") && own.size == .Some(agent.sessions.Size { width: 800, height: 600 }) && own.branch == .Some(3)
+    assert own.camera == .Some(settings.map.Place { x: 1.0, z: 2.0, height: 3.0 }) && (try Asked.read(["-h"])) is .Ok(.Help)
+}
+test "a session's scheme overrides the profile's saved colour scheme" {
+    let own = settings.choices.Settings.new()
+    own.appearance.scheme = .Dark
+    apply_scheme(mut own, .None)
+    assert own.appearance.scheme == .Dark
+    apply_scheme(mut own, .Some(.Light))
+    assert own.appearance.scheme == .Light
+}

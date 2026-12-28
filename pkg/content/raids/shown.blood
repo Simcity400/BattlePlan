@@ -1,0 +1,78 @@
+/// What the game's two windows of a raid show and its card does not: pictures, the risk that it ends in the worst way, and what each outcome does
+/// to either side. The Rust app has neither window and reads none of it.
+namespace content.raids.shown
+
+@derive(Eq, Default)
+pub struct Definition {
+    /// The sprites that the file names in the place of the target's terrain, of the unit and of the target. Empty: it names none.
+    pub terrain: str
+    pub unit: str
+    pub target: str
+    /// The risk of a critical failure. The script calls it `disaster`; its `critical` is the chance that a success is a critical one.
+    pub disaster: content.raids.tooltips.Formula
+    /// By `OUTCOME_FAILURE` to `OUTCOME_CRITICAL_SUCCESS`, the first at 0. See `level`.
+    levels: Vec<Level>
+    /// Why the pictures or the risk can't be read; what stood before that is kept.
+    pub refused: Option<str>
+}
+
+/// What an outcome does, as effects of the script.
+@derive(Eq, Default)
+pub struct Level {
+    /// To the country that raids and to the one that is raided, both told of the raid itself.
+    pub actor: Vec<content.parser.Item>
+    pub victim: Vec<content.parser.Item>
+    /// To the division that raids, told of the division.
+    pub division: Vec<content.parser.Item>
+}
+
+priv const NAMES: [str; 4] = ["failure", "limited_success", "success", "critical_success"]
+
+/// What an outcome does. None for a raid that has none of the four.
+pub fn Definition.level(own: Definition, outcome: i32) -> Option<view Level> from { own } {
+    if outcome < 1 || outcome.to_u64() > own.levels.len() { return .None }
+    .Some(own.levels[outcome.to_u64() - 1])
+}
+
+pub fn read(items: [content.parser.Item]) -> Definition {
+    let out = Definition.default()
+    out.levels = [Level.default() for _ in 0u64..4]
+    // Apart from the rest: a picture that cannot be read costs no effect.
+    for item in items { if item.keyword_is("success_levels") { read_levels(item.value, mut out.levels) } }
+    read_into(items, mut out) catch { content.Failure { why, .. } => { out.refused = .Some(why) } }
+    out
+}
+priv fn read_into(items: [content.parser.Item], mut out: Definition) fails { content.Failure } {
+    for item in items {
+        if item.keyword_is("custom_terrain_icon") {
+            out.terrain = content.raids.text(item.value, "custom_terrain_icon")?
+        } else if item.keyword_is("unit_icon") {
+            out.unit = content.raids.text(item.value, "unit_icon")?
+        } else if item.keyword_is("target_icon") {
+            out.target = content.raids.text(item.value, "target_icon")?
+        } else if item.keyword_is("success_factors") {
+            for factor in content.fields.block(item.value, "success_factors")? {
+                if !factor.keyword_is("disaster") { continue }
+                // The game's report tells of a broken modifier once, with the card's formula.
+                let misreads: Vec<str> = []
+                for term in content.fields.block(factor.value, "success_factors.disaster")? { content.raids.tooltips.read_term(term, "disaster formula", mut out.disaster, mut misreads)? }
+            }
+        }
+    }
+}
+priv fn read_levels(value: content.parser.Value, mut levels: Vec<Level>) {
+    let .Some(entries) = value.items() else { return }
+    for entry in entries {
+        for at in 0..NAMES.len() {
+            if !entry.keyword_is(NAMES[at]) { continue }
+            let .Some(effects) = entry.value.items() else { continue }
+            for effect in effects {
+                if effect.keyword_is("actor_effects") { append(mut levels[at].actor, effect.value) } else if effect.keyword_is("victim_effects") { append(mut levels[at].victim, effect.value) } else if effect.keyword_is("division_effects") { append(mut levels[at].division, effect.value) }
+            }
+        }
+    }
+}
+priv fn append(mut out: Vec<content.parser.Item>, value: content.parser.Value) {
+    let .Some(items) = value.items() else { return }
+    for item in items { out.push(item.clone()) }
+}

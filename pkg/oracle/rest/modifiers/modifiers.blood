@@ -1,0 +1,104 @@
+/// What modifiers there are, and whom each country has hired.
+namespace oracle.rest.modifiers
+
+/// The group "modifiers" with one group inside for each of the two tables.
+pub fn compare(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) { let _ = report.attempt("modifiers", { mut report => try compare_tables(captured, save.characters, mut report) }) }
+priv fn compare_tables(captured: oracle.Captured, saved: content.save.characters.Pack, mut report: oracle.Report) fails { record.Invalid } {
+    let countries = captured.required_countries()?
+    let whole = report.attempt_table(.ModifierDefinitions) { mut report => try note_definitions(captured, mut report) }
+    if !report.attempt_table(.HiredAdvisors, { mut report => try compare_advisors(captured, saved, countries, mut report) }) { whole = false }
+    if !whole { fail oracle.invalid("modifier definition or hired advisor comparison incomplete; see per-table errors") }
+}
+
+priv fn note_definitions(captured: oracle.Captured, mut report: oracle.Report) fails { record.Invalid } {
+    let tokens = captured.required_tokens("lexical dictionary")?
+    let rows: Vec<record.tables.domains.politics.ModifierDefinitionRow> = captured.frame.complete()?
+    if rows.any({ row => row.token == 0 }) { fail oracle.invalid("ModifierDefinitions has a row with token 0, which Register never writes") }
+    let unnamed: u64 = 0
+    for row in rows { if tokens.word(row.token).is_none() { unnamed += 1 } }
+    if unnamed != 0 { report.limitation("modifier script-name tokens absent from the recorded lexical dictionary cannot be named", "ModifierDefinitions: $unnamed rows") }
+    for at in 1..rows.len() { if rows[at - 1].eligibility != rows[at].eligibility { fail oracle.invalid("ModifierDefinitions: the eligibility callback state differs between rows") } }
+    report.compared("ModifierDefinitions", 0)
+    report.limitation(
+        "modifier definitions are engine registration state that no save writer serializes, so this table has no save comparison; the recorded rows decode but are not certified against a save",
+        "ModifierDefinitions: ${rows.len()} decoded rows, zero save comparisons"
+    )
+}
+
+/// The kind in the handle of a character.
+priv const CHARACTER: u32 = 73
+/// The advisors that could not be joined to a role of the save, and the texts that end before their bytes do.
+priv struct Unproven { unjoined: Vec<str>, cut: Vec<str> }
+
+priv fn compare_advisors(captured: oracle.Captured, saved: content.save.characters.Pack, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let hour = captured.frame.hour
+    if !report.refresh_is_current(.HiredAdvisors, hour) {
+        report.limitation("HiredAdvisors ${record.tables.STAGGER_LIMITATION}", "HiredAdvisors refreshes on ${record.tables.Table.HiredAdvisors.cadence().text()} (oracle hour $hour)")
+        return
+    }
+    let rows: Vec<record.tables.domains.intelligence.HiredAdvisorRow> = captured.frame.complete()?
+    let left: std.BTreeMap<Vec<u8>, (u64, u64)> = std.BTreeMap.new()
+    for group in oracle.runs(rows.len(), { at => rows[at].country.to_u64() }) {
+        let tag = countries.required_tag(rows[group.from].country)?
+        if left.contains(tag) { fail oracle.invalid("HiredAdvisors records two country references for ${oracle.shown(tag)}") }
+        for at in group.from..group.to { if rows[at].ordinal.to_u64() != at - group.from { fail oracle.invalid("HiredAdvisors ordinals are not contiguous from zero within a country") } }
+        left.insert(tag.to_owned(), (group.from, group.to))
+    }
+    let compared: u64 = 0
+    let unproven = Unproven { unjoined: [], cut: [] }
+    saved.appointed_advisors.for_each { tag, expected =>
+        let (from, to) = left.remove(tag) ?? (0, 0)
+        let count = compare_country(rows.view_of()[from..to], expected, saved.manager, "HiredAdvisors ${oracle.text_of(tag)}", mut unproven, mut report)
+        compared += count
+    }
+    left.for_each { tag, place => report.difference("HiredAdvisors ${oracle.text_of(tag)}", place.1 - place.0, "country absent from save") }
+    if !unproven.unjoined.is_empty() {
+        report.limitation(
+            "the save writes no idea token for an appointed advisor, and no single saved advisor role of that character has the appointed slot, so its idea token is unverified",
+            std.text.join(unproven.unjoined, ", ")
+        )
+    }
+    if !unproven.cut.is_empty() { report.limitation("text serialization stops at the first NUL; captured suffix bytes are not comparable", std.text.join(unproven.cut, ", ")) }
+    report.limitation("the idea token of an appointed advisor is compared with the saved role of the same character and slot, not with a saved field of the appointed entry", "HiredAdvisors.idea")
+    report.compared("HiredAdvisors", compared)
+}
+/// Answers how many stand on both sides.
+priv fn compare_country(rows: [record.tables.domains.intelligence.HiredAdvisorRow], expected: [content.save.characters.AppointedAdvisor], manager: Option<content.save.characters.Manager>, label: str, mut unproven: Unproven, mut report: oracle.Report) -> u64 {
+    report.equal({ => "$label count" }, rows.len(), expected.len())
+    let count = std.num.min(rows.len(), expected.len())
+    for at in 0..count { compare_advisor(rows[at], expected[at], manager, "$label[$at]", mut unproven, mut report) }
+    for at in count..rows.len() { report.difference("$label[$at]", rows[at].character, "absent") }
+    for at in count..expected.len() { report.difference("$label[$at]", "absent", expected[at].character >> 32) }
+    count
+}
+priv fn compare_advisor(row: record.tables.domains.intelligence.HiredAdvisorRow, saved: content.save.characters.AppointedAdvisor, manager: Option<content.save.characters.Manager>, label: str, mut unproven: Unproven, mut report: oracle.Report) {
+    if oracle.handle(CHARACTER, row.character) != saved.character { report.difference("$label.character", row.character, saved.character >> 32) }
+    let slot = content.parser.c_string(row.slot)
+    if slot != saved.slot.view_of() { report.difference("$label.slot", oracle.text_of(slot), oracle.text_of(saved.slot)) }
+    if slot.len() != row.slot.len() { unproven.cut.push("$label.slot") }
+    // The idea belongs to the one role that the character has for this slot.
+    let roles: Vec<Option<Vec<u8>>> = []
+    if oracle.there(manager) is .Some(own) && own.characters.get_view(saved.character) is .Some(character) {
+        for role in character.advisors { if (role.slot.clone() ?? []) == saved.slot { roles.push(role.idea.clone()) } }
+    }
+    if roles.len() != 1 {
+        unproven.unjoined.push("$label.idea")
+        return
+    }
+    let idea = content.parser.c_string(row.idea)
+    let written: Option<Vec<u8>> = if idea.is_empty() { .None } else { .Some(idea.to_vec()) }
+    if written != roles[0] { report.difference("$label.idea", idea_text(written), idea_text(roles[0])) }
+    if idea.len() != row.idea.len() { unproven.cut.push("$label.idea") }
+}
+priv fn idea_text(idea: Option<Vec<u8>>) -> Option<str> { if idea is .Some(own) { .Some(oracle.text_of(own)) } else { .None } }
+
+test "advisors are compared place by place" {
+    let row = record.tables.domains.intelligence.HiredAdvisorRow { country: 5, ordinal: 0, character: 7, idea: b"idea".to_vec(), slot: b"theorist".to_vec() }
+    let saved = content.save.characters.AppointedAdvisor { slot: b"theorist".to_vec(), character: oracle.handle(73, 7) }
+    let report = oracle.Report.new(.None)
+    let unproven = Unproven { unjoined: [], cut: [] }
+    assert compare_country([row.clone()], [saved.clone()], .None, "x", mut unproven, mut report) == 1
+    assert report.differences.is_empty() && unproven.unjoined == ["x[0].idea"]
+    assert compare_country([row.clone(), row], [saved.clone()], .None, "x", mut unproven, mut report) == 1 && compare_country([], [saved], .None, "y", mut unproven, mut report) == 0
+    assert report.differences == ["x count: replay 2, save 1", "x[1]: replay 7, save \"absent\"", "y count: replay 0, save 1", "y[0]: replay \"absent\", save 7"]
+}

@@ -1,0 +1,192 @@
+namespace collector.characters.portraits
+
+priv const LIST: u64 = 0x1000
+priv const OTHER: u64 = 0x1040
+priv const ENTRIES: u64 = 0x1100
+/// Two portraits in the list `LIST`, the second with a long name, and `OTHER`, whose entries can't be read.
+priv fn album(first: str) -> collector.characters.Made {
+    let made = collector.characters.Made.new(0x2000)
+    made.put_head(LIST, ENTRIES, 2)
+    made.put_head(OTHER, 0x9000, 1)
+    for i in 0u64..2 { made.put_32(ENTRIES + i * engine.politics.CharacterPortraitEntry.STRIDE, i.to_u32() + 4) }
+    made.put_text(ENTRIES + engine.politics.CharacterPortraitEntry.IDENTITY.offset, first)
+    let second = ENTRIES + engine.politics.CharacterPortraitEntry.STRIDE + engine.politics.CharacterPortraitEntry.IDENTITY.offset
+    made.put_64(second, 0x1300)
+    made.put_64(second + engine.memory.Text.LENGTH.offset, 1500)
+    made.put_64(second + engine.memory.Text.CAPACITY.offset, 1503)
+    for i in 0u64..1500 { made.put_8(0x1300 + i, 'x') }
+    made
+}
+priv bundle Kept = { collector.slots.Native, collector.memory.Keeping }
+priv fn new_call() -> collector.core.Call { collector.observe.changes.call_of(.PortraitAssign, [LIST]) }
+/// A writer comes to its hook while a capture of this closing reads, or none for 0.
+priv fn comes(mut call: collector.core.Call, list: u64, made: collector.characters.Made, closing: u32) needs { Kept } {
+    provide { engine.memory.Memory.Recorded(made.image()) } { change_begins(mut call, list, { => closing }, { _closing => assert false }) }
+}
+/// What stands for another thread: this one forgets that it is inside a writer.
+priv fn as_another_thread() needs { collector.slots.Native } { collector.slots.Local.PortraitWriter.store(0) }
+priv fn image(list: u64) -> Option<Result<engine.equipment.HolderImage, engine.memory.Refused>> needs { Kept } { provide { engine.equipment.PreImages.Logged } { engine.equipment.PreImages.image(list) } }
+priv fn first_name(list: u64) -> str needs { Kept } {
+    let .Some(.Ok(copy)) = image(list) else { return "none" }
+    let name: Vec<u8> = []
+    match (try copy.identity(0)) {
+        .Ok(bytes) => name.push_bytes(bytes)
+        .Err(_) => return "none"
+    }
+    name.to_str() ?? "?"
+}
+
+test "a reader gets the list as it was before the first change" {
+    provide { collector.slots.Native, collector.memory.Keeping, collector.workers.Observing } {
+        open()?
+        assert begin(1) && image(LIST) is .None
+        let call = new_call()
+        comes(mut call, LIST, album("one"), 1)
+        let was = album("one")
+        let seen: u64 = 0
+        if image(LIST) is .Some(.Ok(copy)) {
+            assert copy.header[..] == was.bytes[LIST..LIST + 16] && copy.entries().len() == 2
+            assert copy.entries()[1].head[..] == was.bytes[ENTRIES + 0x38..ENTRIES + 0x48]
+            assert copy.identity(1)?.len() == 1500 && copy.identity(1)?[1499] == 'x'
+            seen += 1
+        }
+        assert seen == 1
+        change_ends(call)
+        // Another list in between, and the first one again: the first copy counts.
+        comes(mut call, OTHER, album("one"), 1)
+        change_ends(call)
+        comes(mut call, LIST, album("two"), 1)
+        change_ends(call)
+        assert first_name(LIST) == "one"
+        assert image(OTHER) == .Some(.Err(engine.memory.Refused { why: NO_IMAGE })) && image(0x5000) is .None
+        end_images()
+        assert image(LIST) is .None
+        close()
+    }
+}
+
+test "a copy that comes too late is of no use to the next capture" {
+    provide { collector.slots.Native, collector.memory.Keeping, collector.workers.Observing } {
+        open()?
+        assert begin(1)
+        end_images()
+        // The gate is still closed.
+        let call = new_call()
+        comes(mut call, LIST, album("one"), 1)
+        change_ends(call)
+        assert begin(3) && image(LIST) is .None
+        comes(mut call, LIST, album("two"), 3)
+        change_ends(call)
+        assert first_name(LIST) == "two"
+        end_images()
+        close()
+    }
+}
+
+test "a writer that nobody has copied for is waited for, and if it doesn't end all portraits are refused" {
+    provide { collector.slots.Native, collector.memory.Keeping, collector.workers.Observing } {
+        open()?
+        let call = new_call()
+        comes(mut call, LIST, album("one"), 0)
+        // The reader is the very thread that is inside the writer.
+        assert !begin(1) && withheld_captures() == 1
+        assert image(LIST) == .Some(.Err(engine.memory.Refused { why: STILL_WRITING })) && image(0x5000) == .Some(.Err(engine.memory.Refused { why: STILL_WRITING }))
+        end_images()
+        // Another thread's writer, for five milliseconds.
+        as_another_thread()
+        assert !begin(3) && withheld_captures() == 2
+        end_images()
+        change_ends(call)
+        assert begin(5) && image(LIST) is .None && withheld_captures() == 2
+        end_images()
+        // Without its number no capture gets any.
+        assert !begin(0) && image(LIST) is .Some(.Err(_))
+        end_images()
+        close()
+    }
+}
+
+test "nobody waits for a writer that has copied its list, but the next capture does" {
+    provide { collector.slots.Native, collector.memory.Keeping } {
+        open()?
+        let (first, second) = (new_call(), new_call())
+        comes(mut first, LIST, album("one"), 1)
+        as_another_thread()
+        assert are_out(1) && !are_out(3)
+        comes(mut second, OTHER, album("one"), 3)
+        as_another_thread()
+        assert !are_out(3)
+        change_ends(first)
+        assert are_out(3) && !are_out(5)
+        change_ends(second)
+        assert are_out(3) && are_out(5) && collector.slots.Slot.PortraitWriters.load().to_u32() == 0
+        close()
+    }
+}
+
+test "a writer inside another one copies its own list, if the outer one was copied" {
+    provide { collector.slots.Native, collector.memory.Keeping, collector.workers.Observing } {
+        open()?
+        let (outer, inner) = (new_call(), new_call())
+        assert begin(1)
+        comes(mut outer, OTHER, album("one"), 1)
+        comes(mut inner, LIST, album("one"), 1)
+        assert first_name(LIST) == "one"
+        change_ends(inner)
+        assert is_writing()
+        change_ends(outer)
+        assert !is_writing() && are_out(1) && are_out(3)
+        end_images()
+        // The outer one began before the gate closed. What it has half changed is no copy, and the capture waits for it anyway.
+        comes(mut outer, OTHER, album("one"), 0)
+        comes(mut inner, LIST, album("two"), 3)
+        assert !are_out(3)
+        change_ends(inner)
+        assert !are_out(3)
+        change_ends(outer)
+        assert begin(3) && image(LIST) is .None
+        end_images()
+        close()
+    }
+}
+
+test "the reader hears of each list that was changed, or that it has to read them all" {
+    provide { collector.slots.Native, collector.memory.Keeping } {
+        open()?
+        let lists: Vec<u64> = []
+        assert !take_changed(mut lists) && lists.is_empty()
+        assert take_changed(mut lists) && lists.is_empty()
+        for list in [LIST, LIST, OTHER, LIST] { note_change(list) }
+        assert take_changed(mut lists)
+        lists.sort()
+        assert lists == [LIST, LIST, OTHER]
+        lists.clear()
+        for i in 0u64..MANY { note_change(0x10000 + i * 8) }
+        assert take_changed(mut lists) && lists.len() == MANY
+        lists.clear()
+        for i in 0u64..=MANY { note_change(0x10000 + i * 8) }
+        assert !take_changed(mut lists) && lists.is_empty()
+        assert take_changed(mut lists) && lists.is_empty()
+        note_change(OTHER)
+        assert take_changed(mut lists) && lists == [OTHER]
+        close()
+    }
+}
+
+test "threads that note at once lose nothing" {
+    provide { std.tasks.PoolTasks, collector.slots.Native, collector.memory.Keeping } {
+        open()?
+        let lists: Vec<u64> = []
+        let _ = take_changed(mut lists)
+        let threads = [thread for thread in 0u64..8]
+        let _ = std.tasks.par_map(threads) { thread =>
+            for i in 0u64..400 { note_change((thread + 1) * 0x10000 + i * 8) }
+            0u64
+        }
+        assert take_changed(mut lists)
+        lists.sort()
+        lists.dedup()
+        assert lists.len() == 3200
+        close()
+    }
+}

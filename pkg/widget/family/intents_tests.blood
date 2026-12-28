@@ -1,0 +1,29 @@
+/// One case for each rule of what the families of widgets share.
+namespace widget.family
+
+priv fn leading(view_id: Option<str>, hour: Option<i32>) -> Intent {
+    let sibling: Option<widget.core.Sibling> = if view_id is .Some(own) { .Some(widget.core.Sibling { view: own.clone(), options: [], hour }) } else { .None }
+    .Drill(widget.core.Into { ids: ["GER"], name: "Germany", title: "Germany", sibling })
+}
+test "a card says what a click does first" {
+    assert click_of([]) is .None && click_of([.Copy("x"), .Menu]) is .None
+    assert click_of([leading(.None, .None)]) == .Some(.Drill) && click_of([leading(.Some("time"), .None)]) == .Some(.OverTime) && click_of([leading(.Some("time"), .Some(4))]) == .Some(.Drill)
+    assert click_of([.Copy("x"), .ChooseColumns]) == .Some(.Columns) && click_of([.OpenDetail(Open { window: "country", subject: "GER" }), .ChooseColumns]) == .Some(.Detail)
+}
+test "a window grows from what was clicked, unless it has a place already" {
+    let here = draw.marks.Rect.of(1.0, 2.0, 3.0, 4.0)
+    let there = draw.marks.Rect.of(5.0, 6.0, 7.0, 8.0)
+    let intents: Vec<Intent> = [.OpenDetail(Open { window: "a", subject: "b" }), .Menu, .OpenDetail(Open { window: "a", subject: "b", source: .Some(there) })]
+    grow_from(mut intents, .Some(here))
+    assert intents == [.OpenDetail(Open { window: "a", subject: "b", source: .Some(here) }), .Menu, .OpenDetail(Open { window: "a", subject: "b", source: .Some(there) })]
+}
+test "the page offers windows and remembers what is collected" {
+    let around = Around { withheld: ["ship"], collected: [collected_key("compare", "divisions", "GER")] }
+    assert around.offers("division") && !around.offers("ship")
+    assert around.collects("compare", "divisions", "GER") && !around.collects("compare", "ships", "GER") && !around.collects("compare", "divisions", "SOV")
+}
+test "places of one name and another kind have other keys" {
+    let keys: Vec<draw.marks.Key> = []
+    for case in [0u64, 1] { for name in ["a", "b"] { let digest = place_digest(case); digest.text(name); keys.push(finish_place(digest)) } }
+    for i in 0..4 { for j in 0..i { assert keys[i] != keys[j] } }
+}

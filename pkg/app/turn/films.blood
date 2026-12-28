@@ -1,0 +1,1066 @@
+/// Films, the export dialog's picture, and small pictures of the map, beside the window's own. `app.film` draws and encodes them; this file lends it what it takes and carries its words to the
+/// state of the app. Rust: `export_effect`, `export_shown`, `follow_map_still`, `draw_backdrop` in app-runtime/src/shell.rs.
+///
+/// | When | What | None |
+/// |---|---|---:|
+/// | step 1 | `begin_films`: a film whose campaign was lent begins; `film_has_ended`, `found_for_film`, `film_pictures`: answers | 0.1 us |
+/// | step 5 | `follow_export`: which job is set up, gestures over its picture, what is only for the dialog | 0.1 us |
+/// | step 6 | `draw_preview`: the picture of the dialog, in the turn that asks for it | 0.1 us |
+/// | step 12 | `send_film_work`: the preview's jobs, errands, the measuring of a need, small pictures that somebody wants | 0.1 us |
+/// | between two turns | `step_films`: one picture of each film that is being made, then a step of the small ones | 0.1 us |
+///
+/// A film lives here from the moment its campaign was lent (`FilmRun`), its reel on a task of `Beside` (`FilmJob`). One with the map (`FilmApart`) is drawn there as well, over a still map of its own,
+/// so it goes on whatever the window shows meanwhile, as in the Rust app. Only the samples by which the dialog measures share the window's map with its preview: they are worth nothing once
+/// another campaign is shown. The map is loaded for both also while nobody looks at it (`Maps.is_for_films`).
+namespace app.turn
+
+/// Waits for a hand of its own on the recording. `number`: by which its answers find it. `token`: of the export that the state knows; none for a film that only measures how many bits the job of the
+/// dialog needs.
+linear struct FilmWait { number: u64, token: Option<settings.machine.Token>, role: settings.campaigns.Role, recipe: app.film.Recipe, came: std.sync.Channel<Apart> }
+fn FilmWait.drop(move waits: FilmWait) needs { std.sys.Fs, wgpu.Gpu } {
+    let FilmWait { came, .. } = move waits
+    close_came(move came)
+}
+priv fn close_came(move came: std.sync.Channel<Apart>) needs { std.sys.Fs, wgpu.Gpu } { came.close_drain { move one => one.close() } }
+fn Apart.close(move apart: Apart) needs { std.sys.Fs, wgpu.Gpu } {
+    let Apart { held, card } = move apart
+    held.close()
+    card.close()
+}
+/// One that is drawn. `is_told`: the state has heard how it ended.
+linear struct FilmRun {
+    token: Option<settings.machine.Token>, role: settings.campaigns.Role, recording: settings.campaigns.RecordingId, branch: u64, shows_map: bool
+    /// One order at a time. A closed keeper cannot answer it, and another keeper cannot answer for the same files.
+    mount: u64, ordered: Vec<campaign.art.Want> = []
+    number: u64, is_over: bool, is_told: bool, film: app.film.Film
+}
+/// One that is made beside the turns from its first picture to its file. `stops`: asked when it is given up.
+linear struct FilmApart { number: u64, token: settings.machine.Token, stops: std.sync.Shared<Stops> }
+fn FilmApart.give_up(run: FilmApart) { run.stops.with { own => own.ask() } }
+fn FilmApart.release(move run: FilmApart) {
+    let FilmApart { stops, .. } = move run
+    stops.release()
+}
+/// What it is made of, once its campaign has come. By itself, because no closure may stand in a function with the whole app.
+priv fn FilmWait.taken(move waits: FilmWait) -> (u64, Option<settings.machine.Token>, app.film.Recipe) needs { std.sys.Fs, wgpu.Gpu } {
+    let FilmWait { number, token, recipe, came, .. } = move waits
+    came.close_drain { move one => one.close() }
+    (number, token, move recipe)
+}
+/// Whether it needs no map of the window's.
+priv fn FilmWait.goes_apart(waits: FilmWait) -> bool { waits.token is .Some(_) && waits.recipe.shows_map() }
+/// What is left of one that failed, until the user keeps it or lets it go.
+linear struct FilmLeft { token: settings.machine.Token, partial: app.film.Partial }
+/// For whom a small picture of the map is drawn: a framing of the dialog's camera, the list of widgets, the sea below a battle's window.
+enum StillFor { Framing(app.film.StillAsk), Catalogue, Sea(app.details.SeaAsk) }
+struct StillWait { ticket: u64, whom: StillFor }
+/// What the map in the list of widgets was drawn of.
+@derive(Eq)
+struct CatalogueOf { recording: settings.campaigns.RecordingId, revision: str, ask: app.film.StillAsk, shown: content.settings.map_display.ResolvedMapSettings }
+/// What the rows of the widget that is chosen in the dialog were read for.
+@derive(Eq)
+struct FilmListsOf { placement: settings.pages.Placement, changes: u64, edition: u64 }
+
+/// What a load has read, for whoever may not take it apart (`app.film`, for a command): it goes into the two lists. Why there is nothing, or nothing to say.
+fn StillRead.put(move read: StillRead, mut base: Vec<StillBase>, mut hours: Vec<StillHours>) -> Option<str> {
+    match move read {
+        .Not { why, .. } => .Some(why)
+        .Of(own) => {
+            let StillFresh { base: fresh, hours: own_hours } = move own
+            for one in move fresh { base.push_linear(move one) }
+            hours.push_linear(move own_hours)
+            .None
+        }
+    }
+}
+
+@derive(Copy, Eq)
+struct PreviewSource { mount: Option<u64>, revision: record.file.RevisionPlace, era: u64, naming: u64 }
+fn Held.preview_source(held: Held) -> PreviewSource {
+    let mount: Option<u64> = if held.telling.is_empty() { .None } else { .Some(held.telling[0].mount) }
+    PreviewSource { mount, revision: held.campaign.recording.container.revision(), era: held.era, naming: held.naming }
+}
+fn PreviewSource.same_files(before: PreviewSource, now: PreviewSource) -> bool {
+    before.mount.is_some() && before.mount == now.mount && before.revision == now.revision
+}
+
+/// One for a program.
+///
+/// `preview`: the state waits for a picture under this token. `no_map`: why there is none for films, until somebody asks again. `next`: in how many seconds a film has to be stepped. The rest is
+/// what the dialogs are told: `theme`, one or none, for a job that can't be set up.
+linear struct Films {
+    studio: app.film.Studio
+    stills: app.film.Stills
+    waits: Vec<FilmWait>
+    runs: Vec<FilmRun>
+    apart: Vec<FilmApart>
+    left: Vec<FilmLeft>
+    preview: Option<settings.machine.Token> = .None
+    preview_of: Option<PreviewSource> = .None
+    gestures: Vec<settings.export.Gesture> = []
+    stills_for: Vec<StillWait> = []
+    numbers: u64 = 0
+    /// The film that measures for the job of the dialog. What another one has measured counts for nothing.
+    measuring: Option<u64> = .None
+    no_map: Option<str> = .None
+    next: Option<f64> = .None
+    theme: Vec<draw.style.Theme> = []
+    theme_at: Option<u64> = .None
+    bounds: app.menus.Bounds = app.menus.Bounds { first: 0, last: 0 }
+    bounds_of: Option<(settings.campaigns.RecordingId, str, u64)> = .None
+    countries: Vec<app.dialogs.FollowCountry> = []
+    countries_of: Option<u64> = .None
+    facts: Vec<dash.page.WidgetFacts> = []
+    lists: Vec<app.menus.widgets.Lists> = []
+    lists_of: Option<FilmListsOf> = .None
+    lists_held: record.hour.Held = record.hour.Held { from: 1, until: 0 }
+    is_adding: bool = false
+    catalogue: Vec<app.dialogs.MapStill> = []
+    catalogue_of: Vec<CatalogueOf> = []
+    catalogue_art: Option<draw.marks.ArtId> = .None
+}
+fn Films.new() -> Films { Films { studio: app.film.Studio.new(), stills: app.film.Stills.new(), waits: Vec.new_linear(), runs: Vec.new_linear(), apart: Vec.new_linear(), left: Vec.new_linear() } }
+/// Behind `App.end_films`, which has given back all that lay on the card.
+fn Films.close(move films: Films) needs { Drawing } {
+    let Films { studio, stills, waits, runs, apart, left, .. } = move films
+    studio.drop()
+    let ring = wgpu.Ring.new()
+    stills.close(mut ring)
+    ring.close()
+    for one in move waits { one.drop() }
+    // None is left, for `end_films` closes them.
+    for one in move runs {
+        let FilmRun { film, .. } = move one
+        film.close()
+    }
+    for one in move apart { one.release() }
+    for one in move left {
+        let FilmLeft { partial, .. } = move one
+        partial.discard()
+    }
+}
+/// Whether something here needs the still map, also while the window shows none.
+fn Films.wants_map(films: Films) -> bool {
+    if films.no_map is .Some(_) { return false }
+    if films.studio.shows_map() || !films.stills.is_idle() { return true }
+    for at in 0..films.runs.len() { if films.runs[at].shows_map && !films.runs[at].is_over { return true } }
+    for at in 0..films.waits.len() { if films.waits[at].recipe.shows_map() && !films.waits[at].goes_apart() { return true } }
+    false
+}
+/// At which hours their maps stand and through which countries they look, for what only the hours before tell (`Held.lacks_shown`).
+fn Films.looks(films: Films) -> Vec<app.film.FilmLook> {
+    let out: Vec<app.film.FilmLook> = []
+    for own in [films.studio.looks(), films.stills.looks()] { if own is .Some(looks) { for look in looks { out.push(look) } } }
+    for at in 0..films.runs.len() { if films.runs[at].film.looks() is .Some(looks) { for look in looks { out.push(look) } } }
+    out
+}
+
+// What the still map and its jobs have to do with them. The answers come as for the live map (live.blood, rounds.blood).
+
+fn Films.wants(films: Films, ticket: u64) -> bool { films.studio.wants(ticket) || films.stills.wants(ticket) || films.run_with(ticket) is .Some(_) }
+priv fn Films.run_with(films: Films, ticket: u64) -> Option<u64> {
+    for at in 0..films.runs.len() { if films.runs[at].film.wants(ticket) { return .Some(at) } }
+    .None
+}
+fn App.take_for_films(mut a: App, given: map.view.MapGiven, move done: map.input.MapDone) needs { Drawing } {
+    if a.own.films.run_with(done.ticket) is .Some(at) { return a.own.films.runs[at].film.take(given, move done) }
+    if a.own.screen.is_empty() { return done.discard() }
+    let taken = if a.own.films.studio.wants(done.ticket) { try a.own.films.studio.take_job(given, move done, mut a.own.screen[0].card) } else { try a.own.films.stills.take_job(given, move done, mut a.own.screen[0].card) }
+    if taken is .Err(fault) { if fault.lost { a.card_is_lost(fault.why) } else { a.films_lose_map(fault.why) } }
+}
+/// An answer went into the still map.
+fn Films.has_arrived(mut films: Films, ticket: u64) {
+    films.studio.has_arrived(ticket)
+    films.stills.has_arrived(ticket)
+    for at in 0..films.runs.len() { films.runs[at].film.has_arrived(ticket) }
+}
+fn Films.has_to_teach(films: Films) -> bool {
+    if films.studio.has_to_teach() || films.stills.has_to_teach() { return true }
+    for at in 0..films.runs.len() { if films.runs[at].film.has_to_teach() { return true } }
+    false
+}
+fn Films.teach(mut films: Films, mut parts: map.world.Parts, basis: map.world.Basis) {
+    films.studio.teach(mut parts, basis)
+    films.stills.teach(mut parts, basis)
+    for at in 0..films.runs.len() { films.runs[at].film.teach(mut parts, basis) }
+}
+/// Whether a round has to end for them, for leaders whom the still map doesn't know. What an hour of theirs lacks is worked out within the round, as one of the window is (`App.begin_hours_step`).
+fn App.films_end_round(a: App, still: MapStill, lent: app.film.MapLent) -> bool {
+    if !a.own.maps.is_for_films || still.queue is .None { return false }
+    a.own.films.has_to_teach() || (a.own.maps.portraits is .None && map.input.still_waits(lent.given.world))
+}
+/// The still map, if it is of this recording and its memories are of this history: until the round has ended in which another branch was chosen they are of the one before.
+priv fn lent_of(is_loaded: bool, still: MapStill, branch: u64) -> Option<app.film.MapLent> from { still } {
+    // Whether it is of this recording is asked before: a function that is lent more than what it gives back from counts as lending from all of it, once its types reach far (build only).
+    let .Some(source) = still.source else { return .None }
+    if is_loaded && is_of_branch(source.line, branch) { still.lent } else { .None }
+}
+/// The dialog, a film and a small picture name the branch. A line has a number of its own as well (`Line.id`), which nobody of them knows.
+fn is_of_branch(line: record.hour.Line, branch: u64) -> bool { line.branch.id == branch }
+fn Maps.is_of(maps: Maps, recording: settings.campaigns.RecordingId) -> bool { if maps.loaded_of is .Some(own) { own == recording } else { false } }
+/// There is no map, and why: whatever was to be drawn with one says so. Nothing is begun again until somebody asks for a picture or a film.
+fn App.films_lose_map(mut a: App, why: str) needs { Drawing } {
+    if !a.own.films.wants_map() { return }
+    let is_preview = a.own.films.studio.shows_map()
+    for at in 0..a.own.films.runs.len() { if a.own.films.runs[at].shows_map { a.end_run(at, why) } }
+    let all = std.mem.replace(mut a.own.films.stills_for, [])
+    for one in all {
+        a.own.films.stills.forget(one.ticket)
+        a.still_has_failed(one.whom, why)
+    }
+    a.own.films.no_map = .Some(why.clone())
+    let token = a.own.films.preview
+    if is_preview && token is .Some(own) {
+        a.own.films.preview = .None
+        let _ = a.act(.Export(.PreviewFailed(settings.campaigns.Failed { token: own, why: why.clone() })))
+    }
+}
+/// The still map goes, or its hours: every map that was opened over them has to go before. A film can't change over in the middle; pictures are drawn anew once there is a map again.
+fn App.films_leave_map(mut a: App) needs { Drawing } {
+    for at in 0..a.own.films.runs.len() { if a.own.films.runs[at].shows_map && !a.own.films.runs[at].is_over { a.end_run(at, MAP_GONE) } }
+    for at in 0..a.own.films.runs.len() { if a.own.films.runs[at].shows_map { a.own.films.runs[at].is_over = true } }
+    a.close_over()
+    if a.own.screen.is_empty() { return }
+    a.own.films.studio.lose_map(mut a.own.screen[0].store, mut a.own.screen[0].ring)
+    a.own.films.stills.lose_card(mut a.own.screen[0].ring)
+}
+/// The card has gone, or goes: before the store and the ring of the window do.
+fn App.films_lose_card(mut a: App) needs { Drawing } {
+    a.own.films.catalogue = []
+    a.own.films.catalogue_of = []
+    a.own.films.catalogue_art = .None
+    if a.own.screen.is_empty() { return }
+    a.own.films.studio.lose_card(mut a.own.screen[0].store, mut a.own.screen[0].ring)
+    a.own.films.stills.lose_card(mut a.own.screen[0].ring)
+}
+/// The app closes. The halves that draw go at once, so that their reels end; what was made of a file goes with them.
+fn App.end_films(mut a: App) needs { Drawing } {
+    let runs = std.mem.replace(mut a.own.films.runs, Vec.new_linear())
+    for one in move runs {
+        let FilmRun { film, .. } = move one
+        film.give_up()
+        film.close()
+    }
+    for at in 0..a.own.films.apart.len() { a.own.films.apart[at].give_up() }
+    let waits = std.mem.replace(mut a.own.films.waits, Vec.new_linear())
+    for one in move waits { one.drop() }
+}
+
+// What the state asks for.
+
+fn App.do_export(mut a: App, move effect: settings.export.ExportEffect, mut queue: Vec<settings.app.AppEvent>) needs { Drawing } {
+    match move effect {
+        // The picture is drawn in this very turn, for the job that the state has then.
+        .RenderPreview { token, .. } => {
+            a.own.films.preview = .Some(token)
+            a.own.films.no_map = .None
+        }
+        .Start { token, job } => {
+            a.forget_left(.None)
+            a.own.films.no_map = .None
+            let why = a.start_export(token, job)
+            if why is .Some(own) { queue.push(.Export(.NotFinished(settings.export.NotFinished { token, why: own.clone(), partial: .None }))) }
+        }
+        .Cancel { token } => a.stop_film(.Some(token))
+        .SavePartial { token, .. } => {
+            if !a.keep_left(token) { queue.push(.Export(.NotFinished(settings.export.NotFinished { token, why: dash.files.STOPPED.clone(), partial: .None }))) }
+        }
+        .Forget { token } => a.forget_left(.Some(token))
+        .Pick { token, name, output } => {
+            let offered = if a.state.export().configuring() is .Some(open) { app.dialogs.file_name(a.state.pages(), open.job) } else { name.clone() }
+            a.pick(film_pick(output, offered), .Film { token })
+        }
+        .Copy { path } => Errands.ask(.CopyFile(path.text))
+        .Reveal { path } => Errands.send(.ShowFile { path: path.text, in_folder: true })
+        .Open { path } => Errands.send(.ShowFile { path: path.text, in_folder: false })
+        // It needs the still map, which only a turn is lent.
+        .Reframe { gesture, .. } => a.own.films.gestures.push(gesture)
+    }
+    a.clock.is_due = true
+}
+/// The question where a film goes. It shows only files of the kind that is written, and a name without an ending gets that one.
+fn film_pick(output: settings.export.Output, name: str) -> window.dialog.Pick {
+    let title: str = match output { .Video => app.dialogs.TITLE_VIDEO, .Loop(_) => app.dialogs.TITLE_LOOP, .Picture => app.dialogs.TITLE_PICTURE }
+    let ending = output.extension()
+    let filter = window.dialog.Filter { name: std.text.ascii_upper_str(ending), endings: [ending.clone()] }
+    window.dialog.Pick { what: .SaveFile, title, filter: .Some(move filter), name: name.clone() }
+}
+priv fn lent_app(state: settings.app.App, kinds: dash.kinds.Kinds, design: draw.style.Design, drawings: draw.icons.Drawings, system: app.pages.SystemLook, asked: Asked, maps: Maps) -> app.film.AppLent from { state, kinds, design, drawings, system, asked, maps } {
+    app.film.AppLent { app: state, tools: app.film.Tools { kinds, design, drawings }, system, grounds: asked.grounds, settings: maps.shown, keymap: state.keymap() }
+}
+/// Why it can't begin, or nothing.
+priv fn App.start_export(mut a: App, token: settings.machine.Token, job: settings.export.Job) -> Option<str> needs { Drawing } {
+    a.follow_map_choices()
+    let protection = a.protection()
+    for root in a.places.roots { protection.folders.push(root.clone()) }
+    let lent = lent_app(a.state, a.kinds, a.design, a.drawings, a.system, a.asked, a.own.maps)
+    let shown = if job.framed.graphics is .Some(choices) { app.base.map_settings(a.asked.game.game, choices) } else { lent.settings.to_owned() }
+    let made = try app.film.Recipe.of(job, app.film.AppLent { settings: shown, ..lent }, .Dialog, app.film.Writes { overwrite: .Confirmed, protection })
+    match move made {
+        .Ok(recipe) => a.start_film(.Some(token), move recipe)
+        .Err(refused) => .Some(refused.why.clone())
+    }
+}
+/// Asks for a campaign of its own; the film begins when that has come.
+priv fn App.start_film(mut a: App, token: Option<settings.machine.Token>, move recipe: app.film.Recipe) -> Option<str> needs { Drawing } {
+    let .Some(role) = recipe.job.bound_role(a.state.campaigns()) else { return .Some(app.film.NOT_OPEN.clone()) }
+    let came = std.sync.Channel.unbounded<Apart>()
+    let is_lent = a.lend_film(role, recipe.job.branch, !recipe.job.drawn().is_empty(), came.sink())
+    a.own.films.numbers += 1
+    if token is .None { a.own.films.measuring = .Some(a.own.films.numbers) }
+    let waits = FilmWait { number: a.own.films.numbers, token, role, recipe: move recipe, came: move came }
+    if !is_lent {
+        waits.drop()
+        return .Some(app.film.NOT_OPEN.clone())
+    }
+    a.own.films.waits.push_linear(move waits)
+    .None
+}
+/// Step 1, behind `finish_lending`.
+fn App.begin_films(mut a: App) needs { Drawing } {
+    if a.own.films.waits.is_empty() { return }
+    let all = std.mem.replace(mut a.own.films.waits, Vec.new_linear())
+    for one in move all { a.begin_film(move one) }
+}
+priv fn App.begin_film(mut a: App, move waits: FilmWait) needs { Drawing } {
+    match move waits.came.try_recv() {
+        .Ok(apart) => {
+            if waits.goes_apart() { return a.begin_apart(move waits, move apart) }
+            let .Some(mount) = apart.held.preview_source().mount else {
+                let token = waits.token
+                apart.close()
+                waits.drop()
+                return a.film_has_failed(token, app.film.NO_FILES)
+            }
+            let role = waits.role
+            let (number, token, recipe) = (move waits).taken()
+            let (recording, branch, shows_map) = (recipe.job.recording.clone(), recipe.job.branch, recipe.shows_map())
+            let Apart { held, card } = move apart
+            let (film, reel) = app.film.begin(move recipe, move held, move card)
+            a.own.films.runs.push_linear(FilmRun { token, role, mount, recording, branch, shows_map, number, is_over: false, is_told: false, film: move film })
+            Errands.film(.Encode { number, token, reel })
+            a.clock.is_due = true
+        }
+        .Err(_) => {
+            if a.lends_film(waits.role) { return a.own.films.waits.push_linear(move waits) }
+            let token = waits.token
+            let why: Option<str> = if a.place_of(waits.role) is .Some(at) { a.own.held[at].no_content.clone() } else { .None }
+            waits.drop()
+            if why is .Some(reason) { return a.film_has_failed(token, dash.countries.unread(reason)) }
+            a.film_has_failed(token, app.film.NOT_OPEN)
+        }
+    }
+}
+/// Goes to a task beside, with all that it is made of.
+priv fn App.begin_apart(mut a: App, move waits: FilmWait, move apart: Apart) needs { Drawing } {
+    let (number, token, recipe) = (move waits).taken()
+    let Apart { held, card } = move apart
+    // `goes_apart` has seen that it has one.
+    let .Some(own) = token else {
+        held.close()
+        card.close()
+        return
+    }
+    let stops = std.sync.Shared.new(Stops.new())
+    a.own.films.apart.push_linear(FilmApart { number, token: own, stops: stops.share() })
+    Errands.film(.Apart { number, token: own, film: app.film.FilmBeside.of(move recipe, move held, move card, a.design, a.resolving()), stops: move stops })
+}
+/// Whether a hand is still on its way to a film of this campaign.
+priv fn App.lends_film(a: App, role: settings.campaigns.Role) -> bool {
+    for at in 0..a.own.lending.len() { if a.own.lending[at].role == role && a.own.lending[at].to is .Film(_, _) { return true } }
+    false
+}
+priv fn App.film_has_failed(mut a: App, token: Option<settings.machine.Token>, why: str) needs { Drawing } {
+    if token is .Some(own) { let _ = a.act(.Export(.NotFinished(settings.export.NotFinished { token: own, why: why.clone(), partial: .None }))) } else { a.own.films.studio.measured(.Err(why.clone())) }
+}
+/// Given up: by the user, or because the dialog asks about another job by now. Its next step ends it, and with it the encoder's program.
+priv fn App.stop_film(mut a: App, token: Option<settings.machine.Token>) needs { Drawing } {
+    for at in 0..a.own.films.runs.len() { if a.own.films.runs[at].token == token { a.own.films.runs[at].film.give_up() } }
+    for at in 0..a.own.films.apart.len() { if token == .Some(a.own.films.apart[at].token) { a.own.films.apart[at].give_up() } }
+    let all = std.mem.replace(mut a.own.films.waits, Vec.new_linear())
+    for one in move all { if one.token == token { one.drop() } else { a.own.films.waits.push_linear(move one) } }
+}
+/// One that can't go on, and why, for the state.
+priv fn App.end_run(mut a: App, at: u64, why: str) needs { Drawing } {
+    if a.own.films.runs[at].is_told { return }
+    a.own.films.runs[at].is_told = true
+    a.own.films.runs[at].film.give_up()
+    let token = a.own.films.runs[at].token
+    a.film_has_failed(token, why)
+}
+/// Keeps what is left of a film that failed. False: nothing is.
+priv fn App.keep_left(mut a: App, token: settings.machine.Token) -> bool needs { Drawing } {
+    let protection = a.protection()
+    for root in a.places.roots { protection.folders.push(root.clone()) }
+    let all = std.mem.replace(mut a.own.films.left, Vec.new_linear())
+    let is_there = false
+    for one in move all {
+        let FilmLeft { token: whose, partial } = move one
+        if whose == token && !is_there {
+            is_there = true
+            Errands.film(.Keep { token, partial, protection: protection.clone() })
+        } else { a.own.films.left.push_linear(FilmLeft { token: whose, partial }) }
+    }
+    is_there
+}
+/// Nobody wants what is left of this one any more, or of any.
+priv fn App.forget_left(mut a: App, token: Option<settings.machine.Token>) needs { Drawing } {
+    let all = std.mem.replace(mut a.own.films.left, Vec.new_linear())
+    for one in move all {
+        let FilmLeft { token: whose, partial } = move one
+        if token is .None || token == .Some(whose) { Errands.film(.Drop(partial)) } else { a.own.films.left.push_linear(FilmLeft { token: whose, partial }) }
+    }
+}
+
+// What comes of them.
+
+/// The reel is done. `bytes`: how large the file is.
+fn App.film_has_ended(mut a: App, number: u64, token: Option<settings.machine.Token>, move end: app.film.FilmEnd, bytes: Option<u64>, mut queue: Vec<settings.app.AppEvent>) needs { Drawing } {
+    let others = std.mem.replace(mut a.own.films.apart, Vec.new_linear())
+    for one in move others { if one.number == number { one.release() } else { a.own.films.apart.push_linear(move one) } }
+    // Of one that measured for another job nobody wants to know.
+    let is_told = token is .None && a.own.films.measuring != .Some(number)
+    for at in 0..a.own.films.runs.len() {
+        if a.own.films.runs[at].number != number { continue }
+        if a.own.films.runs[at].is_told { is_told = true }
+        // A reel that never ran leaves a film that waits for it.
+        a.own.films.runs[at].film.give_up()
+    }
+    let partials = Vec.new_linear<app.film.Partial>()
+    match end.told(mut partials) {
+        .Finished(film) => if token is .Some(own) {
+            queue.push(.Export(.Finished(settings.export.FinishedFile { token: own, output: settings.paths.Path.of(film.path), warnings: film.warnings.clone(), bytes, size: .Some(film.size) })))
+        }
+        .Measured(need) => if !is_told { a.own.films.studio.measured(.Ok(need)) }
+        .GivenUp => {}
+        .Failed(why) => {
+            let through: Option<i32> = if partials.is_empty() { .None } else { .Some(partials[0].through) }
+            if token is .Some(own) { if !is_told { queue.push(.Export(.NotFinished(settings.export.NotFinished { token: own, why: why.why.clone(), partial: through }))) } } else if !is_told { a.own.films.studio.measured(.Err(why.why.clone())) }
+        }
+    }
+    for one in move partials { if token is .Some(own) && !is_told { a.own.films.left.push_linear(FilmLeft { token: own, partial: move one }) } else { one.discard() } }
+}
+/// An errand of the dialog was done.
+fn App.found_for_film(mut a: App, move found: app.film.Found) { a.own.films.studio.take(move found) }
+/// Flags and pictures of the game for a film, in its sizes.
+fn App.film_pictures(mut a: App, number: u64, move loaded: Vec<campaign.art.Loaded>) needs { Drawing } {
+    for at in 0..a.own.films.runs.len() {
+        if a.own.films.runs[at].number != number || !a.has_film_files(at) { continue }
+        a.own.films.runs[at].ordered = []
+        return a.own.films.runs[at].film.take_pictures(move loaded)
+    }
+}
+/// A change of history keeps the files of the campaign. A change of folders can replace them at the very same hour.
+priv fn App.has_film_files(a: App, at: u64) -> bool {
+    let .Some(place) = a.place_of(a.own.films.runs[at].role) else { return false }
+    let held: view Held = a.own.held[place]
+    held.no_content.is_none() && !held.telling.is_empty() && held.telling[0].mount == a.own.films.runs[at].mount && !held.reached.is_empty()
+}
+
+// Step 5.
+
+priv const MAP_GONE: str = "The map of this export was closed, or loaded anew with other files, before it was measured"
+priv const LINE_GONE: str = "Another branch was chosen before this export was measured"
+/// Samples of the map live on the map of the shown campaign, and what many hours together tell is held for the branch that is shown and no other.
+priv fn App.check_runs(mut a: App) needs { Drawing } {
+    for at in 0..a.own.films.runs.len() {
+        if !a.own.films.runs[at].shows_map || a.own.films.runs[at].is_told { continue }
+        let is_there = a.state.campaigns().shown() is .Some(shown) && shown.recording.id == a.own.films.runs[at].recording
+        if !is_there {
+            a.end_run(at, MAP_GONE)
+            continue
+        }
+        let is_same_line = a.state.campaigns().shown() is .Some(shown) && shown.branch.id == a.own.films.runs[at].branch
+        if !is_same_line { a.end_run(at, LINE_GONE) }
+    }
+}
+/// Which job the dialog has, and what is told to it beside its picture. Before the map, for this decides whether one is needed.
+fn App.follow_export(mut a: App, still: MapStill) needs { Drawing } {
+    a.check_runs()
+    a.answer_gestures(still)
+    a.tell_viewport()
+    let _ = a.request_preview()
+    if a.state.export().state() is .Idle {
+        a.own.films.preview = .None
+        a.own.films.theme = []
+        a.own.films.theme_at = .None
+        a.own.films.facts = []
+        a.own.films.lists = []
+        a.own.films.lists_of = .None
+    } else {
+        a.follow_map_choices()
+        a.tell_dialog()
+    }
+    if !a.own.screen.is_empty() { a.follow_studio() }
+    a.follow_catalogue()
+    let needs_map = a.own.films.wants_map()
+    if needs_map != a.own.maps.is_for_films {
+        a.own.maps.is_for_films = needs_map
+        a.clock.is_due = true
+    }
+}
+priv fn App.request_preview(mut a: App) -> bool needs { Drawing } {
+    let .Some(open) = a.state.export().configuring() else { return false }
+    if !(open.preview is .Stale) || open.job.framed.viewport is .None || a.state.export().is_behind() { return false }
+    a.act(.Export(.Preview)) is .Done
+}
+priv fn App.follow_studio(mut a: App) needs { Drawing } {
+    let place = a.job_place()
+    if a.state.export().configuring() is .Some(_) {
+        if place is .None && a.keeps_preview() { return }
+        let source: Option<PreviewSource> = if place is .Some((at, _)) { .Some(a.own.held[at].preview_source()) } else { .None }
+        if a.own.films.preview_of != source {
+            a.own.films.preview_of = source
+            a.own.films.studio.leave(mut a.own.screen[0].store, mut a.own.screen[0].ring)
+            a.own.films.facts = []
+            a.own.films.lists = []
+            a.own.films.lists_of = .None
+        }
+    }
+    let lent = lent_app(a.state, a.kinds, a.design, a.drawings, a.system, a.asked, a.own.maps)
+    let line: Option<view record.hour.Line> = if place is .Some((at, own)) { .Some(a.own.held[at].campaign.lines[own]) } else { .None }
+    let was_whole = a.own.films.studio.is_whole()
+    a.own.films.studio.follow(lent, line, mut a.own.screen[0].store, mut a.own.screen[0].ring)
+    if was_whole && !a.own.films.studio.is_whole() && a.state.export().configuring() is .Some(open) && open.preview is .Shown { a.clock.is_due = true }
+}
+/// A finished preview belongs to the pinned job, even when its recording is in the background.
+priv fn App.keeps_preview(a: App) -> bool {
+    let .Some(before) = a.own.films.preview_of else { return false }
+    let .Some(open) = a.state.export().configuring() else { return false }
+    let .Some(role) = open.job.bound_role(a.state.campaigns()) else { return false }
+    let .Some(at) = a.place_of(role) else { return false }
+    before.same_files(a.own.held[at].preview_source()) && a.own.films.studio.shows(open.job)
+}
+/// A new picture uses the window's art and countries. Both must belong to the job's history.
+priv fn App.job_place(a: App) -> Option<(u64, u64)> {
+    let open = a.state.export().configuring()?
+    let role = open.job.bound_role(a.state.campaigns())?
+    if a.state.campaigns().shown_role() != .Some(role) { return .None }
+    let at = a.place_of(role)?
+    let line = a.own.held[at].campaign.line_of(record.hour.BranchId { number: open.job.branch })?.index
+    if a.line_shown(at) != .Some(line) { return .None }
+    .Some((at, line))
+}
+/// Each gesture goes on from what the one before it made of the job. Without a map a camera has no ground to move over.
+priv fn App.answer_gestures(mut a: App, still: MapStill) needs { Drawing } {
+    if a.own.films.gestures.is_empty() { return }
+    let all = std.mem.replace(mut a.own.films.gestures, [])
+    let .Some(lent) = still.lent else { return }
+    for gesture in all {
+        let next: Option<settings.export.ExportEvent> = if a.state.export().configuring() is .Some(open) { app.film.reframed(gesture, open.job, lent.given.world.basis()) } else { .None }
+        if next is .Some(event) { let _ = a.act(.Export(event)) }
+    }
+}
+/// How large the view is on the screen of which the film shows a part, by where the page has just been put (Rust: `match_view`, export_dialog.rs). The preview is asked for only once the job knows it, so the app says it by itself: the dialog hears nothing while nobody touches anything.
+priv fn App.tell_viewport(mut a: App) needs { Drawing } {
+    if a.state.export().is_behind() { return }
+    let .Some(open) = a.state.export().configuring() else { return }
+    // The number of a widget says nothing on another page.
+    let is_there = if open.job.target is .Widget(page, _) { a.is_page_shown() && a.state.pages().shown() == page } else { true }
+    let seen: Option<[u32; 2]> = if is_there { app.dialogs.viewport_of(open.job.target, a.ui.bars.page_area(), a.page.widgets(), a.dress.scale) } else { .None }
+    if seen is .Some(next) {
+        if open.job.framed.viewport == .Some(next) || next[0] == 0 || next[1] == 0 { return }
+        let was_missing = if open.preview is .Failed(why) { why == NO_BOX } else { false }
+        let _ = a.act(.Export(.Viewport(next)))
+        if was_missing { let _ = a.act(.Export(.Preview)) }
+        return
+    }
+    // The size that it had when it was last seen stays. One that was never seen has none, which stands in the place of the picture.
+    if open.job.framed.viewport is .Some(_) || !(open.preview is .Stale) { return }
+    let _ = a.act(.Export(.Preview))
+    if a.own.films.preview is .Some(token) { a.preview_has_failed(token, NO_BOX) }
+}
+/// Told in the place of the preview.
+priv const NO_BOX: str = "This widget isn't on the page any more, so its size isn't known. Close the export and open it again from the widget"
+/// What of the dialog hangs on the history and on the countries: made again when these are others.
+priv fn App.tell_dialog(mut a: App) needs { Drawing } {
+    if a.own.films.theme_at != .Some(a.state.changes()) && (a.own.films.theme.is_empty() || a.own.films.studio.theme() is .None) {
+        a.own.films.theme_at = .Some(a.state.changes())
+        let own: view settings.choices.Settings = a.state.settings().value()
+        a.own.films.theme = [app.pages.DrawnTheme.of(own, a.design, app.pages.mode_of(own, a.system)).theme]
+    }
+    if a.job_place() is .None {
+        if !a.keeps_preview() {
+            a.own.films.countries_of = .None
+            a.own.films.countries = []
+        }
+        return
+    }
+    if a.own.films.countries_of != .Some(a.head.stamp) {
+        a.own.films.countries_of = .Some(a.head.stamp)
+        a.own.films.countries = [
+            app.dialogs.FollowCountry { slot: country.slot, title: country.title(), entry: app.menus.Entry.country(country.tag, country.display_name(), country.label(), country.name_missing, country.art, false) } for country in a.head.countries if country.is_selectable
+        ]
+    }
+    let .Some(open) = a.state.export().configuring() else { return }
+    let .Some(role) = open.job.bound_role(a.state.campaigns()) else { return }
+    let .Some(slot) = a.state.campaigns().slot(role) else { return }
+    let .Some(there) = slot.open_now() else { return }
+    let recording: view settings.campaigns.Recording = there.recording
+    let key = (recording.id.clone(), recording.revision.clone(), open.job.branch)
+    if a.own.films.bounds_of == .Some(key.clone()) { return }
+    if recording.branch(record.hour.BranchId { number: open.job.branch }) is .Some(branch) { a.own.films.bounds = app.menus.Bounds.of_branch(branch) }
+    a.own.films.bounds_of = .Some(key)
+}
+/// The film's part of what a dialog is told, and the menus of the widget that is chosen in its picture. A line of its own at every caller, because `dialogs_given` lends it.
+struct FilmLent { film: Option<app.dialogs.FilmGiven>, widgets: Option<app.menus.widgets.Given> }
+fn widgets_lent(studio: app.film.Studio, state: settings.app.App, kinds: dash.kinds.Kinds, page: dash.page.Page, head: Heading, lists: [app.menus.widgets.Lists]) -> Option<app.menus.widgets.Given> from { studio, state, kinds, page, head, lists } {
+    let shown_page: view dash.page.Page = if studio.page() is .Some(own_page) { own_page } else { page }
+    let shown: Option<view str> = if head.country.is_empty() { .None } else { .Some(head.country[0].tag) }
+    let chooser = app.menus.widgets.Chooser { countries: head.countries, shown, is_pending: head.is_pending }
+    .Some(app.menus.widgets.Given { app: state, kinds, page: shown_page, chooser, lists: first(lists) })
+}
+fn film_lent(films: Films, state: settings.app.App, kinds: dash.kinds.Kinds, page: dash.page.Page, head: Heading, said: Said) -> FilmLent from { films, state, kinds, page, head, said } {
+    if state.export().state() is .Idle { return FilmLent { film: .None, widgets: .None } }
+    let theme: Option<view draw.style.Theme> = films.studio.theme()
+    if theme is .None { theme = first(films.theme) }
+    let .Some(own) = theme else { return FilmLent { film: .None, widgets: .None } }
+    let film = films.studio.given(own, films.bounds, films.countries)
+    film.facts = first(films.facts)
+    film.lists = first(films.lists)
+    // The menus name countries of the window's history, so they are there while that is the job's; also before there is a picture.
+    let widgets: Option<app.menus.widgets.Given> = if films.countries_of == .Some(head.stamp) { widgets_lent(films.studio, state, kinds, page, head, films.lists) } else { .None }
+    FilmLent { film: .Some(film), widgets }
+}
+
+// Step 6.
+
+/// Draws the hour that the dialog shows, if it wants a picture or the one that is there still lacks something.
+fn App.draw_preview(mut a: App, still: MapStill) needs { Drawing } {
+    // map_first can report a pop-out change after follow_export prepared the picture.
+    if a.request_preview() {
+        a.follow_map_choices()
+        if !a.own.screen.is_empty() { a.follow_studio() }
+    }
+    if a.own.screen.is_empty() { return }
+    let .Some(open) = a.state.export().configuring() else { return }
+    let token = a.own.films.preview
+    if token is .None && (a.own.films.studio.is_whole() || !(open.preview is .Shown)) { return }
+    let (recording, branch) = (open.job.recording.clone(), open.job.branch)
+    let .Some((at, _)) = a.job_place() else {
+        if token is .Some(own) {
+            if a.keeps_preview() {
+                a.own.films.preview = .None
+                let _ = a.act(.Export(.PreviewShown(settings.map.Answer { token: own })))
+            } else if open.job.bound_role(a.state.campaigns()) is .Some(_) {
+                a.preview_has_failed(own, "Select the export's campaign and history to draw a new preview")
+            } else { a.preview_has_failed(own, app.film.NOT_OPEN) }
+        }
+        return
+    }
+    // A refused read will never wake a painter waiting for its countries.
+    if token is .Some(own) && !open.job.drawn().is_empty() && !a.is_named(at) && a.own.held[at].no_content is .Some(why) {
+        let reason = dash.countries.unread(why)
+        return a.preview_has_failed(own, reason)
+    }
+    let is_loaded = a.own.maps.is_of(recording)
+    let drawn = a.draw_studio(at, lent_of(is_loaded, still, branch))
+    match drawn {
+        .Err(fault) => if fault.lost { a.card_is_lost(fault.why) } else if token is .Some(own) { a.preview_has_failed(own, fault.why) }
+        .Ok(.Waits) => {}
+        .Ok(.Refused(why)) => if token is .Some(own) { a.preview_has_failed(own, why) }
+        .Ok(.Drawn) | .Ok(.Same) => {
+            a.own.films.preview = .None
+            if token is .Some(own) { let _ = a.act(.Export(.PreviewShown(settings.map.Answer { token: own }))) }
+            // Where the game opens its map only the first picture tells.
+            if a.own.films.studio.place() is .Some(place) { let _ = a.act(.Export(.Placed(place))) }
+            a.tell_chosen(at)
+        }
+    }
+}
+priv fn App.preview_has_failed(mut a: App, token: settings.machine.Token, why: str) needs { Drawing } {
+    a.own.films.preview = .None
+    let _ = a.act(.Export(.PreviewFailed(settings.campaigns.Failed { token, why: why.clone() })))
+}
+priv fn App.draw_studio(mut a: App, at: u64, world: Option<app.film.MapLent>) -> Result<app.film.Previewed, wgpu.CardFault> needs { Drawing } {
+    let lent = lent_app(a.state, a.kinds, a.design, a.drawings, a.system, a.asked, a.own.maps)
+    try a.own.films.studio.draw(lent, a.own.held[at], world, a.own.text, mut a.own.art, mut a.own.screen[0].store, mut a.own.screen[0].card, mut a.own.screen[0].ring, mut a.own.screen[0].frame)
+}
+/// What the settings of the chosen widget are told of it, out of the page in the picture. `at`: the place of the job's campaign.
+priv fn App.tell_chosen(mut a: App, at: u64) needs { Drawing } {
+    a.own.films.facts = []
+    let .Some(open) = a.state.export().configuring() else { return }
+    let .Some(id) = a.state.export().selected() else { return }
+    let .Some(tile) = open.job.framed.board.tile(id) else { return }
+    let placement = tile.placement.clone()
+    let (hour, extent, branch, recording) = (dash.groups.shown_hour(placement.time, open.job.preview_hour(), open.job.extent), open.job.extent, open.job.branch, open.job.recording.clone())
+    let place: Option<u64> = if a.own.films.studio.page() is .Some(page) { page.at(id) } else { .None }
+    let .Some(own) = place else { return }
+    if a.own.films.studio.page() is .Some(page) { a.own.films.facts = [page.facts(a.kinds, own)] }
+    let key = FilmListsOf { placement, changes: a.state.changes(), edition: a.own.held[at].edition }
+    if a.own.films.lists_of == .Some(key.clone()) && a.own.films.lists_held.holds(hour) { return }
+    let .Some(campaign.open.LineIndex { index: line }) = a.own.held[at].campaign.line_of(record.hour.BranchId { number: branch }) else { return }
+    let version: u64 = if a.own.films.lists.is_empty() { 1 } else { a.own.films.lists[0].version + 1 }
+    let made = app.menus.widgets.Lists { placement: id, hour, version }
+    let until = record.hour.Held.EVER
+    let options = app.menus.widgets.wanted_by_tile(a.kinds, a.state.pages().catalogue(), key.placement)
+    let role = a.own.held[at].role
+    let player: Option<u32> = if a.state.campaigns().shown_in(role) is .Some(shown) { shown.branch.player_slot } else { .None }
+    let track = dash.page.Track {
+        kinds: a.kinds, catalogue: a.state.pages().catalogue(), role, era: a.own.held[at].era, line, branch, extent, follow: a.own.held[at].follow, player, countries: first(a.own.held[at].listed), groups: a.own.held[at].known_groups
+        colours: a.state.notes().value().country_colours(recording)
+    }
+    let shows_hidden = a.state.settings().value().show_hidden
+    for option in options { made.listed.push(offered_by(a.own.held[at], mut a.own.films.studio.painters[0].page, own, option, hour, track, shows_hidden, mut until)) }
+    if app.menus.widgets.wants_factions(a.kinds, a.state.pages().catalogue(), key.placement, .Countries) {
+        if !a.own.held[at].groups.is_empty() {
+            let groups: view campaign.content.Memberships = a.own.held[at].groups[0]
+            made.factions = .Some(.Ok(dash.groups.factions(groups, hour)))
+            until = until.and(groups.held(hour))
+        } else if a.why_no_countries(at) is .Some(why) { made.factions = .Some(.Err(why)) } else { until = record.hour.Held.NEVER }
+    }
+    a.own.films.lists = [made]
+    a.own.films.lists_of = .Some(key)
+    a.own.films.lists_held = until
+}
+
+// Small pictures.
+
+/// The map in the list of widgets: drawn when that list opens, and when another history is shown meanwhile.
+priv fn App.follow_catalogue(mut a: App) needs { Drawing } {
+    let is_open = is_adding(a.state)
+    let was_open = std.mem.replace(mut a.own.films.is_adding, is_open)
+    if !is_open { return }
+    let .Some(shown) = a.state.campaigns().shown() else {
+        a.own.films.catalogue = []
+        a.own.films.catalogue_of = []
+        return
+    }
+    if was_open && a.own.films.catalogue_of.len() == 1 && a.own.films.catalogue_of[0].recording == shown.recording.id && a.own.films.catalogue_of[0].revision == shown.recording.revision && a.own.films.catalogue_of[0].ask.branch == shown.branch.id { return }
+    let hour = std.num.clamp(if a.state.sample() is .Some(sample) { sample.hour() } else { shown.branch.extent.first }, shown.branch.extent.first, shown.branch.extent.last)
+    let ask = app.film.StillAsk { ticket: 0, branch: shown.branch.id, hour, size: app.film.MAP_STILL, place: a.state.map().kept().place, projection_scale: a.state.map().kept().projection_scale, options: a.state.map_options() }
+    let (recording, revision) = (shown.recording.id.clone(), shown.recording.revision.clone())
+    a.follow_map_choices()
+    let next = CatalogueOf { recording, revision, ask: ask.clone(), shown: a.own.maps.shown.clone() }
+    let is_same = a.own.films.catalogue_of.len() == 1 && a.own.films.catalogue_of[0] == next && !(a.own.films.catalogue.len() == 1 && a.own.films.catalogue[0] is .Failed(_))
+    if is_same { return }
+    a.own.films.catalogue_of = [next]
+    a.own.films.catalogue = [.Drawing]
+    a.own.films.no_map = .None
+    a.want_still(ask, .Catalogue)
+}
+priv fn App.want_still(mut a: App, ask: app.film.StillAsk, move whom: StillFor) {
+    a.own.films.numbers += 1
+    let ticket = a.own.films.numbers
+    // Of the list of widgets and of a window only the last one is wanted.
+    keep_stills(mut a.own.films.stills_for, ticket, move whom, mut a.own.films.stills)
+    a.own.films.stills.ask(app.film.StillAsk { ticket, ..ask.clone() })
+}
+fn keep_stills(mut queue: Vec<StillWait>, ticket: u64, move whom: StillFor, mut stills: app.film.Stills) {
+    let old = std.mem.replace(mut queue, [])
+    let staying: Vec<StillWait> = Vec.with_capacity(old.len() + 1)
+    for one in move old {
+        if is_overtaken(one.whom, whom) { stills.forget(one.ticket) } else { staying.push(move one) }
+    }
+    staying.push(StillWait { ticket, whom: move whom })
+    queue = staying
+}
+fn is_overtaken(old: StillFor, new: StillFor) -> bool {
+    match old {
+        .Catalogue => new is .Catalogue
+        .Sea(ask) => new is .Sea(next) && next.window == ask.window
+        .Framing(_) => false
+    }
+}
+fn waits_at(all: [StillWait], ticket: u64) -> Option<u64> { all.find_index({ one => one.ticket == ticket }) }
+priv fn App.still_is_drawn(mut a: App, move done: app.film.StillDone) needs { Drawing } {
+    let .Some(at) = waits_at(a.own.films.stills_for, done.ticket) else { return }
+    let one = a.own.films.stills_for.remove(at) catch { std.NotFound {} => return }
+    a.clock.is_due = true
+    match move done.still {
+        .Err(why) => a.still_has_failed(one.whom, why)
+        .Ok(still) => {
+            let put = a.put_still(one.whom, move still)
+            if put is .Err(fault) { if fault.lost { a.card_is_lost(fault.why) } else { a.still_has_failed(one.whom, fault.why) } }
+        }
+    }
+}
+priv fn App.still_has_failed(mut a: App, whom: StillFor, why: str) {
+    match whom {
+        // The dialog shows its hour alone.
+        .Framing(ask) => a.own.films.studio.still_failed(ask)
+        .Catalogue => a.own.films.catalogue = [.Failed(why.clone())]
+        .Sea(ask) => a.own.windows.sea_drawn(ask, .Err(why.clone()))
+    }
+}
+priv fn App.put_still(mut a: App, whom: StillFor, move still: app.film.Still) -> Result<(), wgpu.CardFault> needs { Drawing } {
+    if a.own.screen.is_empty() { return .Ok(()) }
+    match whom {
+        .Framing(ask) => return put_framing(mut a.own.films.studio, ask, move still, mut a.own.art, mut a.own.screen[0])
+        .Catalogue => {
+            let known = a.own.films.catalogue_art
+            let art = known ?? a.own.art.reserve()
+            a.own.films.catalogue_art = .Some(art)
+            match put_art(mut a.own.screen[0], art, still) {
+                .Ok(has_room) => a.own.films.catalogue = [if has_room { .Shown { art, size: still.size } } else { .Failed(NO_ROOM.clone()) }]
+                .Err(fault) => return .Err(fault)
+            }
+        }
+        .Sea(ask) => {
+            let arts: Vec<draw.marks.ArtId> = []
+            for _ in 0..ask.wants { arts.push(a.own.art.reserve()) }
+            a.own.windows.sea_drawn(ask, .Ok(.Some(app.details.SeaStill { size: still.size, rgba: still.rgba, arts })))
+        }
+    }
+    .Ok(())
+}
+priv fn put_framing(mut studio: app.film.Studio, ask: app.film.StillAsk, move still: app.film.Still, mut shelf: campaign.art.Shelf, mut s: Screen) -> Result<(), wgpu.CardFault> needs { wgpu.Gpu } {
+    try studio.still_drawn(ask, .Ok(move still), mut shelf, mut s.store, s.card, mut s.ring, mut s.frame)
+}
+/// Whether the card had room for it.
+fn put_art(mut s: Screen, art: draw.marks.ArtId, still: app.film.Still) -> Result<bool, wgpu.CardFault> needs { wgpu.Gpu } {
+    s.store.set_art(s.card, mut s.ring, mut s.frame, art, still.size[0], still.size[1], still.rgba) catch {
+        wgpu.CardFault { why, lost } => return .Err(wgpu.CardFault { why, lost })
+        _ => return .Ok(false)
+    }
+    .Ok(true)
+}
+priv const NO_ROOM: str = "The graphics card has no room for this picture"
+
+// Step 12.
+
+fn App.send_film_work(mut a: App, still: MapStill) needs { Drawing } {
+    if a.own.films.studio.next_still() is .Some(ask) {
+        let whom: StillFor = .Framing(ask.clone())
+        a.want_still(ask, move whom)
+    }
+    a.want_seas(still)
+    if a.state.export().configuring() is .None {
+        // Nobody asks how many bits it needs any more.
+        if a.own.films.measuring is .Some(_) { a.stop_film(.None) }
+        a.own.films.measuring = .None
+        return
+    }
+    let .Some((at, _)) = a.job_place() else { return }
+    let (recording, branch): (settings.campaigns.RecordingId, u64) = if a.state.export().configuring() is .Some(open) { (open.job.recording.clone(), open.job.branch) } else { return }
+    let is_loaded = a.own.maps.is_of(recording)
+    let world = lent_of(is_loaded, still, branch)
+    if world is .Some(lent) && still.queue is .Some(queue) && !a.own.maps.is_ending { while move a.own.films.studio.next_job(a.own.held[at], lent) is .Some(job) { queue.put(move job) } }
+    if a.own.films.studio.next_errand(.Some(a.own.held[at]), world) is .Some(errand) { Errands.send(.Film(errand)) }
+    a.follow_need()
+}
+/// How many bits the job needs is measured by a film of its own, one at a time.
+priv fn App.follow_need(mut a: App) needs { Drawing } {
+    let is_measuring = false
+    for at in 0..a.own.films.runs.len() { if a.own.films.runs[at].token is .None { is_measuring = true } }
+    for at in 0..a.own.films.waits.len() { if a.own.films.waits[at].token is .None { is_measuring = true } }
+    if is_measuring {
+        if !a.own.films.studio.wants_measure() { a.stop_film(.None) }
+        return
+    }
+    let lent = lent_app(a.state, a.kinds, a.design, a.drawings, a.system, a.asked, a.own.maps)
+    let next = a.own.films.studio.next_measure(lent)
+    let .Some(recipe) = move next else { return }
+    if a.start_film(.None, move recipe) is .Some(why) { a.own.films.studio.measured(.Err(why)) }
+}
+/// The sea below the windows of battles. They ask once, so nobody is asked before the still map is there.
+priv fn App.want_seas(mut a: App, still: MapStill) needs { Drawing } {
+    let .Some(lent) = still.lent else { return }
+    while a.own.windows.next_sea() is .Some(sea) {
+        let .Some(place) = map.input.sea_place(lent.given.world.basis(), sea.province, sea.height) else {
+            a.own.windows.sea_drawn(sea, .Err(NO_SEA.clone()))
+            continue
+        }
+        let ask = app.film.StillAsk { ticket: 0, branch: sea.branch, hour: sea.hour, size: sea.size, place: .Some(place), options: a.state.map_options() }
+        a.want_still(ask, .Sea(sea))
+    }
+}
+priv const NO_SEA: str = "The map has no such province at sea"
+
+// Between two turns.
+
+/// In how many seconds the next turn has to be taken, films reckoned in.
+fn App.next_with_films(a: App, next: Option<f64>) -> Option<f64> { sooner(next, a.own.films.next) }
+/// One picture of each film, then a step of the small ones. It stops when the inbox has something, so a turn waits for one picture at most.
+fn App.step_films(mut a: App, inbox: Inbox, still: MapStill) needs { Drawing } {
+    a.own.films.next = .None
+    for at in 0..a.own.films.runs.len() {
+        if inbox.has_news() {
+            a.own.films.next = .Some(0.0)
+            break
+        }
+        a.step_film(at, still)
+    }
+    a.close_over()
+    // Also when none is wanted: what they are drawn with is given back after a while.
+    if !inbox.has_news() { a.step_stills(still) }
+}
+priv fn App.step_film(mut a: App, at: u64, still: MapStill) needs { Drawing } {
+    if a.own.films.runs[at].is_over { return }
+    let (is_loaded, branch) = (a.own.maps.is_of(a.own.films.runs[at].recording), a.own.films.runs[at].branch)
+    let world: Option<app.film.MapLent> = if a.own.films.runs[at].shows_map { lent_of(is_loaded, still, branch) } else { .None }
+    let stepped = a.own.films.runs[at].film.step(app.film.Tools { kinds: a.kinds, design: a.design, drawings: a.drawings }, world)
+    let next: Option<f64> = match stepped {
+        .Drew => .Some(0.0)
+        .Waits => {
+            let now = std.sys.Clock.now()
+            if a.own.films.runs[at].film.next_look(now) is .Some(look) { .Some(look.saturating_sub(now).to_f64() / 1e9) } else { .None }
+        }
+        .Over => {
+            a.own.films.runs[at].is_over = true
+            return
+        }
+    }
+    a.own.films.next = sooner(a.own.films.next, next)
+    if world is .Some(lent) && still.queue is .Some(queue) && !a.own.maps.is_ending { while move a.own.films.runs[at].film.next_job(lent) is .Some(job) { queue.put(move job) } }
+    // What it still waits for comes only from the files that it began with.
+    let has_files = a.has_film_files(at)
+    if a.own.films.runs[at].film.awaits_content() && !has_files {
+        a.own.films.runs[at].film.go_without()
+        a.own.films.next = .Some(0.0)
+    }
+    if a.own.films.runs[at].film.lacks() is .Some(lacked) {
+        if has_files { a.ask_keeper(a.own.films.runs[at].role, .Lacked(lacked)) } else { a.own.films.runs[at].film.go_without() }
+        a.own.films.next = .Some(0.0)
+    }
+    let sent = !a.own.films.runs[at].ordered.is_empty()
+    if sent && has_files { return }
+    let wants = if sent { std.mem.replace(mut a.own.films.runs[at].ordered, []) } else { a.own.films.runs[at].film.orders() }
+    if wants.is_empty() { return }
+    let (role, number) = (a.own.films.runs[at].role, a.own.films.runs[at].number)
+    if has_files {
+        a.own.films.runs[at].ordered = wants.clone()
+        a.ask_keeper(role, .FilmPictures { number, wants, data: a.places.data.clone() })
+    } else {
+        let why = a.why_no_pictures(role) ?? app.film.NO_FILES
+        a.own.films.runs[at].film.take_pictures(app.film.no_pictures(wants, why))
+        a.own.films.next = .Some(0.0)
+    }
+}
+/// More of the game's files was read for a campaign: its films that wait for it go on.
+fn App.films_take_content(mut a: App, at: u64) {
+    let role = a.own.held[at].role
+    for i in 0..a.own.films.runs.len() {
+        if a.own.films.runs[i].role != role || a.own.films.runs[i].is_over || !a.has_film_files(i) { continue }
+        let share = a.own.held[at].own[0].share()
+        a.own.films.runs[i].film.take_content(move share)
+    }
+    a.own.films.next = .Some(0.0)
+}
+/// Nothing more will be read: those that wait go on without.
+fn App.films_go_without(mut a: App, role: settings.campaigns.Role) { for i in 0..a.own.films.runs.len() { if a.own.films.runs[i].role == role && a.own.films.runs[i].film.awaits_content() { a.own.films.runs[i].film.go_without() } } }
+/// Why nobody answers for the pictures of a campaign's game: it was closed meanwhile, or its files can't be read.
+fn App.why_no_pictures(a: App, role: settings.campaigns.Role) -> Option<str> {
+    let .Some(at) = a.place_of(role) else { return .Some(app.film.NO_FILES) }
+    if a.own.held[at].reached.is_empty() { return .Some(app.film.NO_FILES) }
+    a.own.held[at].no_content.clone()
+}
+priv fn App.close_over(mut a: App) needs { Drawing } {
+    let has_ended = false
+    for at in 0..a.own.films.runs.len() { if a.own.films.runs[at].is_over { has_ended = true } }
+    if !has_ended { return }
+    let all = std.mem.replace(mut a.own.films.runs, Vec.new_linear())
+    for one in move all {
+        if one.is_over {
+            let FilmRun { film, .. } = move one
+            film.close()
+        } else { a.own.films.runs.push_linear(move one) }
+    }
+    a.clock.is_due = true
+}
+/// How soon a small picture is looked at again while the card has it, in seconds: the card rings nobody.
+priv const STILL_LOOK: f64 = 0.002
+priv fn App.step_stills(mut a: App, still: MapStill) needs { Drawing } {
+    let .Some(shown) = a.state.campaigns().shown() else { return }
+    let (is_loaded, branch) = (a.own.maps.is_of(shown.recording.id), shown.branch.id)
+    let .Some(lent) = lent_of(is_loaded, still, branch) else { return }
+    let .Some(role) = a.state.campaigns().shown_role() else { return }
+    let .Some(at) = a.place_of(role) else { return }
+    if a.own.screen.is_empty() { return }
+    let stepped = a.step_still(at, lent)
+    match move stepped {
+        .Err(fault) => return if fault.lost { a.card_is_lost(fault.why) } else { a.films_lose_map(fault.why) }
+        .Ok(.Some(done)) => a.still_is_drawn(move done)
+        .Ok(.None) => {}
+    }
+    if still.queue is .Some(queue) && !a.own.maps.is_ending { while move a.own.films.stills.next_job(a.own.held[at], lent) is .Some(job) { queue.put(move job) } }
+    if !a.own.films.stills.is_idle() { a.own.films.next = sooner(a.own.films.next, .Some(STILL_LOOK)) }
+}
+priv fn App.step_still(mut a: App, at: u64, lent: app.film.MapLent) -> Result<Option<app.film.StillDone>, wgpu.CardFault> needs { Drawing } {
+    let own = lent_app(a.state, a.kinds, a.design, a.drawings, a.system, a.asked, a.own.maps)
+    try a.own.films.stills.step(own, a.own.held[at], lent, mut a.own.screen[0].card, mut a.own.screen[0].ring)
+}
+
+// Beside the frames.
+
+/// What a task of `Beside` does for films. It carries what has to be closed, so it goes through a list of its own (`Beside.film`).
+pub linear enum FilmJob {
+    /// As long as the film runs.
+    Encode { number: u64, token: Option<settings.machine.Token>, reel: app.film.Reel }
+    /// From the first picture on, with a still map of its own (`FilmApart`).
+    Apart { number: u64, token: settings.machine.Token, film: app.film.FilmBeside, stops: std.sync.Shared<Stops> }
+    Keep { token: settings.machine.Token, partial: app.film.Partial, protection: dash.files.Protection }
+    Drop(app.film.Partial)
+}
+fn FilmJob.drop(move job: FilmJob) needs { std.sys.Fs, wgpu.Gpu } {
+    match move job {
+        .Encode { reel, .. } => reel.drop()
+        .Apart { film, stops, .. } => {
+            film.drop()
+            stops.release()
+        }
+        .Keep { partial, .. } => partial.discard()
+        .Drop(partial) => partial.discard()
+    }
+}
+fn FilmJob.run(move job: FilmJob, given: WorkGiven, inbox: Inbox) needs { Working } {
+    match move job {
+        .Encode { number, token, reel } => {
+            let program = try std.sys.Process.self_path()
+            let .Ok(path) = program else {
+                reel.drop()
+                return inbox.put(.Film { number, token, end: app.film.FilmEnd.never_ran(NO_PROGRAM), bytes: .None })
+            }
+            let end = provide { std.sys.Env.Fixed(app.agent.Variables.all()) } { reel.run(app.film.encoder.Worker.this_program(path), given.exit, { news => told_by_film(news, token, inbox) }) }
+            let bytes: Option<u64> = if end.path() is .Some(own) { bytes_of(own) } else { .None }
+            inbox.put(.Film { number, token, end: move end, bytes })
+        }
+        .Apart { number, token, film, stops } => film_apart(number, token, move film, move stops, given, inbox)
+        .Keep { token, partial, protection } => {
+            let done = try partial.save(given.exit, protection)
+            let event: settings.export.ExportEvent = match done {
+                .Ok(own) => .Finished(settings.export.FinishedFile { token, output: settings.paths.Path.of(own.path), warnings: if own.warning is .Some(why) { [why.clone()] } else { [] }, bytes: bytes_of(own.path), size: .None })
+                .Err(refused) => .NotFinished(settings.export.NotFinished { token, why: refused.why.clone(), partial: .None })
+            }
+            inbox.put(.Events([.Export(event)]))
+        }
+        .Drop(partial) => partial.discard()
+    }
+}
+priv fn film_apart(number: u64, token: settings.machine.Token, move film: app.film.FilmBeside, move stops: std.sync.Shared<Stops>, given: WorkGiven, inbox: Inbox) needs { Working } {
+    let program = try std.sys.Process.self_path()
+    match program {
+        .Ok(path) => {
+            // Through a channel, for a callback can't be given what has to be closed.
+            let films = std.sync.Channel.unbounded<app.film.FilmBeside>()
+            match move films.send(move film) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.drop() }
+            let end = provide { std.sys.Env.Fixed(app.agent.Variables.all()) } { stops.with { own => run_next(films, path, given, own, inbox, token) } }
+            films.close_drain { move one => one.drop() }
+            let bytes: Option<u64> = if end.path() is .Some(own) { bytes_of(own) } else { .None }
+            inbox.put(.Film { number, token: .Some(token), end: move end, bytes })
+        }
+        .Err(_) => {
+            film.drop()
+            inbox.put(.Film { number, token: .Some(token), end: app.film.FilmEnd.never_ran(NO_PROGRAM), bytes: .None })
+        }
+    }
+    stops.release()
+}
+priv fn run_next(films: std.sync.Channel<app.film.FilmBeside>, program: str, given: WorkGiven, stops: Stops, inbox: Inbox, token: settings.machine.Token) -> app.film.FilmEnd needs { Working, std.sys.Env } {
+    match move films.try_recv() {
+        .Ok(film) => film.run(program, given.places.data, given.shades.store, stops, given.exit, inbox, token)
+        .Err(_) => app.film.FilmEnd.never_ran(NO_PROGRAM)
+    }
+}
+priv const NO_PROGRAM: str = "This program can\u{2019}t find itself, so no encoder was started"
+priv fn bytes_of(path: str) -> Option<u64> needs { std.sys.Fs } { if (try std.sys.Fs.stat(path)) is .Ok(own) { .Some(own.len) } else { .None } }
+/// How far a film is that is drawn beside the turns, for the export under this token.
+pub fn Inbox.film_goes_on(inbox: Inbox, token: settings.machine.Token, progress: settings.export.Progress) { inbox.put(.Events([.Export(.Progress(settings.export.Reported { token, progress }))])) }
+/// Called on the task that encodes.
+priv fn told_by_film(news: app.film.FilmNews, token: Option<settings.machine.Token>, inbox: Inbox) {
+    match news {
+        .Room => inbox.wake()
+        .Progress(progress) => if token is .Some(own) { inbox.film_goes_on(own, progress) }
+        .Note(_) | .Picture { .. } => {}
+    }
+}

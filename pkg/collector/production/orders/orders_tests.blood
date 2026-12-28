@@ -1,0 +1,286 @@
+/// A battlefield in the made-up game: armies whose orders follow each other, have fronts, divisions and names, and lead over provinces that lie in areas. `Battlefield.stir` changes something of it. K16's plans are tried on it too.
+namespace collector.production.orders
+
+struct Battlefield { pub ground: collector.production.Ground, priv seed: u64, priv broken: Option<u64>, priv hole: Option<(u64, u64)> }
+
+priv const GROUND: u64 = collector.production.GROUND
+priv const ARMY: u64 = GROUND + 0x4_0000
+priv const ORDER: u64 = GROUND + 0x5_0000
+priv const LISTS: u64 = GROUND + 0x6_0000
+priv const WAYS: u64 = GROUND + 0x7_0000
+priv const UNIT: u64 = GROUND + 0x8_0000
+priv const PROVINCE: u64 = GROUND + 0x9_0000
+priv const AREA: u64 = GROUND + 0xa_0000
+priv const TABLE: u64 = GROUND + 0xb_0000
+priv const FRONT: u64 = GROUND + 0xc_0000
+priv const PROVINCES: u64 = GROUND + 0xd_0000
+priv const MOST: u64 = 6
+/// Of each army: the first three stand in its first list, the fourth in the second, and the last follows the first.
+priv const EACH: u64 = 5
+priv const FRONTS: u64 = 3
+
+priv fn army(i: u64) -> u64 { ARMY + i * 0x400 }
+priv fn army_handle(i: u64) -> u64 { (i + 1) << 32 | game.values.native.orders_group.REFERENCE_TYPE.to_u64() }
+priv fn order(army: u64, i: u64) -> u64 { ORDER + (army * EACH + i) * 0x400 }
+priv fn way(army: u64, i: u64, list: u64) -> u64 { WAYS + (army * EACH + i) * 0x100 + list * 0x40 }
+priv fn unit(i: u64) -> u64 { UNIT + i * 0x200 }
+priv fn province(i: u64) -> u64 { PROVINCE + i * 0x200 }
+priv fn front(i: u64) -> u64 { FRONT + i * 0x100 }
+priv fn section(front: u64, i: u64) -> u64 { FRONT + 0x1000 + (front * 2 + i) * 0x100 }
+priv fn front_handle(i: u64) -> u64 { (i + 9) << 32 | engine.land.Front.REFERENCE_TYPE.to_u64() }
+
+fn Battlefield.new() -> Battlefield {
+    let field = Battlefield { ground: collector.production.Ground.new(3), seed: 5, broken: .None, hole: .None }
+    field.ground.global(engine.equipment.ReferenceRegistry.INVALID_REFERENCE_RVA, [0u8, 0, 0, 0, 0, 0, 0, 0])
+    let provinces: Vec<u64> = [if i == 0 { 0u64 } else { province(i) } for i in 0u64..10]
+    field.ground.pointers(collector.production.WORLD + engine.world.GameState.PROVINCES.offset, PROVINCES, provinces)
+    for i in 1u64..10 {
+        field.ground.table(province(i), engine.world.Province.VTABLE_RVA)
+        field.ground.half(province(i) + engine.world.Province.ID.offset, i.to_u32())
+        field.ground.word(province(i) + engine.world.Province.CONTROLLER_AREA.offset, AREA + i % 2 * 0x200)
+    }
+    for i in 0u64..2 {
+        field.ground.table(AREA + i * 0x200, engine.parts.ControllerArea.VTABLE_RVA)
+        field.ground.half(AREA + i * 0x200 + engine.parts.ControllerArea.PROVINCE_COUNT.offset, 5)
+    }
+    for i in 0u64..8 {
+        field.ground.table(unit(i), engine.army.Army.VTABLE_RVA)
+        field.ground.table(unit(i) + engine.army.Army.SECONDARY_BASE.offset, engine.army.Army.SECONDARY_VTABLE_RVA)
+        field.ground.word(unit(i) + engine.army.Unit.HANDLE.offset, (i + 1) << 32 | 51)
+    }
+    for i in 0..FRONTS { field.put_front(i) }
+    for i in 0..MOST { field.put_army(i) }
+    for (kind, at) in [(game.values.native.orders_group.REFERENCE_TYPE, TABLE), (engine.land.Front.REFERENCE_TYPE, TABLE + 0x800)] {
+        let root: Vec<u8> = Vec.zeroed_u8(8)
+        std.bytes.store_u64_le_slice(mut root, 0, at)
+        field.ground.global(exe.Rva { at: engine.equipment.ReferenceRegistry.LOW_ROOTS_RVA.at + kind.to_u64() * 8 }, root)
+    }
+    field.list_armies(4)
+    field.list_fronts(FRONTS)
+    field
+}
+priv fn Battlefield.put_front(mut field: Battlefield, i: u64) {
+    field.ground.table(front(i), engine.land.Front.VTABLE_RVA)
+    field.ground.word(front(i) + 8, front_handle(i))
+    field.ground.pointers(front(i) + 0x58, front(i) + 0x80, [section(i, 0), section(i, 1)])
+    for s in 0u64..2 {
+        field.ground.table(section(i, s), engine.land.FrontSection.VTABLE_RVA)
+        field.ground.half(section(i, s) + engine.land.FrontSection.ID.offset, s.to_u32() + 1)
+        field.ground.word(section(i, s) + 0x10, front(i))
+        field.face(i, s, 1 + i, 4 + s)
+    }
+}
+/// A section with one pair of provinces.
+priv fn Battlefield.face(mut field: Battlefield, i: u64, s: u64, ours: u64, across: u64) {
+    field.ground.list(section(i, s) + 0x48, section(i, s) + 0x80, 1)
+    field.ground.word(section(i, s) + 0x80, province(ours))
+    field.ground.word(section(i, s) + 0x88, province(across))
+}
+priv fn Battlefield.put_army(mut field: Battlefield, i: u64) {
+    field.ground.table(army(i), if i % 2 == 0 { engine.army.OrdersGroup.VTABLE_RVA } else { engine.parts.ArmyGroup.VTABLE_RVA })
+    field.ground.word(army(i) + engine.army.OrdersGroup.HANDLE.offset, army_handle(i))
+    field.ground.half(army(i) + engine.army.OrdersGroup.COUNTRY.offset, 1 + (i % 3).to_u32())
+    field.ground.byte(army(i) + engine.army.OrdersGroup.IS_ARMY_GROUP.offset, (i % 2).to_u8())
+    field.ground.half(army(i) + engine.parts.ArmyGroup.MEMBER_COUNT.offset, 2)
+    field.ground.text(army(i) + engine.army.OrdersGroup.NAME.offset, LISTS + i * 0x200 + 0x180, std.bytes.of_str("Army ${i}"))
+    field.ground.pointers(army(i) + engine.army.OrdersGroup.PRIMARY_ORDER_DATA.offset, LISTS + i * 0x200, [order(i, 0), order(i, 1), order(i, 2)])
+    field.ground.pointers(army(i) + engine.army.OrdersGroup.SECONDARY_ORDER_DATA.offset, LISTS + i * 0x200 + 0x40, [order(i, 3)])
+    for n in 0..EACH {
+        let at = order(i, n)
+        field.ground.table(at, engine.equipment.OrderInstance.VTABLE_RVA)
+        field.ground.word(at + engine.equipment.OrderInstance.OWNER.offset, army(i))
+        field.ground.half(at + engine.equipment.OrderInstance.ID.offset, (i * 10 + n).to_u32())
+        field.ground.half(at + engine.equipment.OrderInstance.TYPE.offset, engine.equipment.OrderInstance.TYPE_LINE.to_u32())
+        field.ground.half(way(i, n, 0), 1 + n.to_u32())
+        field.ground.half(way(i, n, 0) + 4, 2 + n.to_u32())
+        field.ground.list(at + engine.equipment.OrderInstance.PATH_DATA.offset, way(i, n, 0), 2)
+        field.ground.pointers(at + engine.equipment.OrderInstance.ASSIGNED_MEMBER_DATA.offset, way(i, n, 1), [unit(n) + engine.army.Unit.SCHEDULED_MEMBER.offset])
+        for name in 0u64..6 { field.ground.text(at + engine.equipment.OrderInstance.NAME_STRINGS[name], 0, std.bytes.of_str("n${name}")) }
+        // Few orders have a front, so that now and then a front has no order.
+        if n == 0 { field.ground.word(at + 0x258, front_handle(i % FRONTS)) }
+        // One front that it hands on to the first army.
+        field.ground.list(at + 0x380, way(i, n, 2), 1)
+    }
+    field.ground.pointers(order(i, 0) + engine.equipment.OrderInstance.SUCCESSOR_DATA.offset, way(i, 0, 3), [order(i, 4)])
+    field.ground.pointers(order(i, 4) + engine.equipment.OrderInstance.PREDECESSOR_DATA.offset, way(i, 4, 3), [order(i, 0)])
+    for n in 0..EACH { field.ground.table(way(i, n, 2), exe.Rva { at: 0x2a02698 }) }
+    for n in 0..EACH { field.ground.word(way(i, n, 2) + 8, army(0)) }
+}
+/// The table of all things of a kind, with room for 16. `each` gives the object and the handle of a bucket.
+priv fn Battlefield.list(mut field: Battlefield, at: u64, count: u64, each: (u64) -> Option<(u64, u64)>) {
+    field.ground.word(at + 8, at + 0x40)
+    field.ground.half(at + 0x10, count.to_u32())
+    field.ground.half(at + 0x14, 15)
+    field.ground.byte(at + 0x18, 6)
+    for bucket in 0u64..23 {
+        let to = at + 0x40 + bucket * engine.parts.ReferenceBucket.STRIDE
+        let found: Option<(u64, u64)> = if bucket == 22 { .None } else { each(bucket) }
+        field.ground.byte(to + 4, if bucket == 22 { 255 } else if found is .Some(_) { 4 } else { 0 })
+        if found is .Some((object, handle)) {
+            field.ground.word(to + 8, handle)
+            field.ground.word(to + 0x10, object)
+        }
+    }
+}
+/// As many armies as `count` stand in the game's table.
+priv fn Battlefield.list_armies(mut field: Battlefield, count: u64) {
+    field.list(TABLE, count) { bucket => if bucket < count { .Some((army(bucket), army_handle(bucket))) } else { .None } }
+}
+/// Every fourth bucket has the same front, so it is found from wherever its number leads. Those behind `count` are gone.
+priv fn Battlefield.list_fronts(mut field: Battlefield, count: u64) {
+    field.list(TABLE + 0x800, 8) { bucket =>
+        let i = bucket % 4
+        .Some((if i < count { front(i) } else { 0u64 }, front_handle(i)))
+    }
+}
+
+priv fn Battlefield.dice(mut field: Battlefield, sides: u64) -> u64 {
+    field.seed = field.seed.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f)
+    (field.seed >> 33) % sides
+}
+/// Changes one thing that somebody's row goes by.
+fn Battlefield.stir(mut field: Battlefield) {
+    let (i, n) = (field.dice(MOST), field.dice(EACH))
+    let (at, value) = (order(i, n), field.dice(9))
+    match field.dice(16) {
+        0 => field.ground.half(way(i, n, 0), 1 + value.to_u32())
+        1 => field.ground.list(at + engine.equipment.OrderInstance.PATH_DATA.offset, way(i, n, 0), value % 3)
+        2 => field.ground.half(at + 0xa0, value.to_u32())
+        3 => field.ground.half(at + engine.equipment.OrderInstance.TYPE.offset, if value == 0 { 3 } else { 1 + (value % 2).to_u32() })
+        4 => field.ground.text(at + engine.equipment.OrderInstance.NAME_STRINGS[value % 6], 0, std.bytes.of_str("name ${value}"))
+        5 => field.ground.list(army(i) + engine.army.OrdersGroup.PRIMARY_ORDER_DATA.offset, LISTS + i * 0x200, 1 + value % 3)
+        6 => field.ground.word(order(i, 0) + 0x258, if value > 5 { 0 } else { front_handle(value % 4) })
+        7 => field.face(value % FRONTS, value % 2, 1 + n, 9 - n)
+        8 => field.ground.half(AREA + value % 2 * 0x200 + engine.parts.ControllerArea.PROVINCE_COUNT.offset, value.to_u32())
+        9 => field.ground.list(at + engine.equipment.OrderInstance.ASSIGNED_MEMBER_DATA.offset, way(i, n, 1), value % 2)
+        10 => field.rename(i, if value % 2 == 0 { "The army of the far north" } else { "A${value}" })
+        11 => field.ground.half(army(i) + 0x110, value.to_u32())
+        12 => field.ground.half(way(i, n, 2) + 0x20, value.to_u32())
+        13 => if value < 3 { field.list_armies(3 + value) }
+        14 => field.ground.half(army(i) + engine.army.OrdersGroup.COUNTRY.offset, 1 + (value % 3).to_u32())
+        _ => if value < 2 { field.list_fronts(FRONTS - value) }
+    }
+}
+priv fn Battlefield.rename(mut field: Battlefield, i: u64, name: str) {
+    let at = army(i) + engine.army.OrdersGroup.NAME.offset
+    // Behind a short name nothing is left of where a long one lay.
+    field.ground.word(at, 0)
+    field.ground.word(at + 8, 0)
+    field.ground.text(at, LISTS + i * 0x200 + 0x180, std.bytes.of_str(name))
+}
+/// For one hour an order is something else.
+fn Battlefield.break_order(mut field: Battlefield) {
+    let at = order(0, field.dice(3))
+    field.ground.word(at, 77)
+    field.broken = .Some(at)
+}
+/// For one hour some memory can't be read: the way of an order that is always there, the provinces of an area, or a side of a front.
+fn Battlefield.tear(mut field: Battlefield) { field.hole = .Some([(way(0, 0, 0), 8u64), (AREA + engine.parts.ControllerArea.PROVINCE_COUNT.offset, 4), (section(0, 0) + 0x80, 8)][field.dice(3)]) }
+fn Battlefield.image(field: Battlefield) -> engine.memory.Image { if field.hole is .Some((at, length)) { field.ground.torn(at, length) } else { field.ground.image() } }
+fn Battlefield.mend(mut field: Battlefield) {
+    if field.broken is .Some(at) { field.ground.table(at, engine.equipment.OrderInstance.VTABLE_RVA) }
+    field.broken = .None
+    field.hole = .None
+}
+
+/// One hour of the kept orders, behind a comparison without the C.
+fn look(mut orders: Orders) needs { collector.core.Reading } {
+    orders.each_picture() { mut picture => picture.compare_by_reading() }
+    orders.read_groups()
+    orders.read()
+}
+
+test "the orders of kept armies are those of one walk over all of them, whatever changes" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let field = Battlefield.new()
+        let orders = Orders.new()
+        let (quiet, refused, walked): (u64, u64, u64) = (0, 0, 0)
+        for hour in 0u64..400 {
+            field.mend()
+            // In every third hour nothing changes.
+            for _ in 0u64..(if hour % 3 == 0 { 0u64 } else { 2 }) { field.stir() }
+            if hour % 37 == 36 { field.break_order() }
+            if hour % 13 == 12 { field.tear() }
+            let stamp = orders.walked.stamp
+            provide { exe.sites.Sites.Synthetic(collector.production.SITES), engine.memory.Known.Nothing, engine.memory.Memory.Recorded(field.image()) } {
+                look(mut orders)
+                assert_all(orders)
+            }
+            if orders.outcome() is .Unavailable(_) { refused += 1 }
+            if orders.walked.stamp == stamp { quiet += 1 }
+            walked += orders.armies.cost().walked
+            // A frame was lost, and with it the pictures: the driver settles none of them.
+            if hour % 53 != 52 { orders.each_picture() { mut picture => picture.settled() } }
+        }
+        // What was read twice is mostly not read at all.
+        assert quiet > 60
+        assert refused >= 5
+        assert walked < 1200
+    }
+}
+/// Holds every answer against the readers that know of no picture.
+priv fn assert_all(orders: Orders) needs { engine.memory.Game } {
+    let roots: Vec<engine.army.OrdersGroupRoot> = []
+    let (rows, geometry): (Vec<engine.equipment.OrderInstanceRow>, Vec<u32>) = ([], [])
+    let visits: Vec<engine.equipment.OrderInstanceVisit> = []
+    let lists = engine.equipment.SuccessorLists {}
+    let walk = engine.equipment.OrderInstance.walk_listing_successors(mut rows, mut geometry, mut roots, mut visits, mut lists)
+    assert orders.outcome() == walk.outcome && orders.groups_outcome() == walk.root_outcome && orders.groups().eq(roots.view_of())
+    if walk.outcome is .Unavailable(_) { return }
+    assert orders.rows().eq(rows.view_of()) && orders.geometry().eq(geometry.view_of())
+    // Each order with its army, in the order in which they were met.
+    let (slots, own_slots) = (lists.census(), orders.walked.lists.census())
+    assert own_slots.len() == slots.len()
+    for i in 0..slots.len() {
+        let (one, own) = (visits[slots[i].to_u64()], orders.walked.visits[own_slots[i].to_u64()])
+        assert own.pointer == one.pointer && own.owner == one.owner && own.instance() == one.instance()
+    }
+    let (plans, own_plans): (Vec<engine.equipment.PlanRow>, Vec<engine.equipment.PlanRow>) = ([], [])
+    let (assigned, own_assigned): (Vec<u64>, Vec<u64>) = ([], [])
+    let (links, own_links): (Vec<u32>, Vec<u32>) = ([], [])
+    let (names, own_names): (Vec<u8>, Vec<u8>) = ([], [])
+    let (order, own_order) = (engine.equipment.PlanOrder {}, engine.equipment.PlanOrder {})
+    let (hosts, own_hosts): (Option<engine.equipment.AssignedSources>, Option<engine.equipment.AssignedSources>) = (.None, .None)
+    let planned = engine.equipment.OrderInstance.walk_plans_ordered_with_sources(roots, visits, lists, walk.outcome, mut plans, mut assigned, mut links, mut names, mut order, mut hosts)
+    let joined = engine.equipment.OrderInstance.stitch_plans(orders.plan_parts(), orders.outcome(), mut own_plans, mut own_assigned, mut own_links, mut own_names, mut own_order, mut own_hosts)
+    assert joined.outcome == planned.outcome && own_plans == plans && own_assigned == assigned && own_links == links && own_names == names && own_order.rows().eq(order.rows())
+    let (drawn, own_drawn): (Vec<engine.army.PlanRow>, Vec<engine.army.PlanRow>) = ([], [])
+    let (primary, own_primary): (Vec<u32>, Vec<u32>) = ([], [])
+    let (texts, own_texts): (Vec<u8>, Vec<u8>) = ([], [])
+    let went = try engine.army.OrdersGroup.walk_plans(roots, walk.root_outcome, visits, walk.outcome, mut drawn, mut primary, mut texts)
+    let own_went = try engine.army.OrdersGroup.join_plans(orders.walked.drawn, mut own_drawn, mut own_primary, mut own_texts)
+    let (outcome, own_outcome) = (engine.memory.Outcome.of(went, mut drawn, 0), engine.memory.Outcome.of(own_went, mut own_drawn, 0))
+    assert own_outcome == outcome && own_drawn == drawn && own_primary == primary && own_texts == texts
+}
+
+test "without the armies there are no orders, and every answer gives the reason" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let orders = Orders.new()
+        assert orders.outcome() == .Unavailable(NOT_WALKED) && orders.groups_outcome() == .Unavailable(NOT_WALKED)
+        provide { exe.sites.Sites.Synthetic(collector.production.SITES), engine.memory.Known.Nothing, engine.memory.Memory.Recorded(engine.memory.Image.new([])) } {
+            orders.each_picture() { mut picture => picture.begins_alone() }
+            orders.read_groups()
+            assert orders.groups_outcome() is .Unavailable(why) && why != NOT_WALKED && orders.outcome() == .Unavailable(NOT_WALKED)
+            orders.read()
+            assert orders.outcome() == orders.groups_outcome() && orders.rows().is_empty() && orders.plan_parts().is_empty() && orders.walked().geometry.is_empty()
+        }
+        orders.missed("no capture")
+        assert orders.outcome() == .Unavailable("no capture") && orders.groups_outcome() == .Unavailable("no capture")
+    }
+}
+
+test "a world without armies has their orders, and none" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let orders = Orders.new()
+        let field = Battlefield.new()
+        field.list_armies(0)
+        provide { exe.sites.Sites.Synthetic(collector.production.SITES), engine.memory.Known.Nothing, engine.memory.Memory.Recorded(field.ground.image()) } {
+            for _ in 0u64..2 {
+                look(mut orders)
+                assert orders.outcome() == .Rows(0) && orders.groups().is_empty() && orders.plan_parts().len() == 1 && orders.plan_parts()[0].walk.outcome == .Rows(0)
+                orders.each_picture() { mut picture => picture.settled() }
+            }
+            assert orders.walked().stamp == 1
+        }
+    }
+}

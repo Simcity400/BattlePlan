@@ -1,0 +1,316 @@
+namespace publish.session
+
+const CAMPAIGN: str = "0123abcd-0123-4567-89ab-0123456789ab"
+
+/// A session with the journal of two branches, the second of which follows a load. `load` is the mark of the one that the first follows, 0
+/// for none. The collector may still write it.
+priv fn a_session(folder: str, load: i64, ends: bool) -> Places needs { publish.Outside } fails { publish.Failed } {
+    let places = Places { session: game.text.join_path(folder, "a session"), recordings: game.text.join_path(folder, "recordings") }
+    let first = publish.made.FIRST
+    let segment = publish.made.a_segment(1, [
+        publish.made.Stretch { branch: 1, first, count: 400, load, players: 1 }
+        publish.made.Stretch { branch: 2, first: first + 100, count: 60, load: 77, players: 1 }
+    ]) catch { record.Invalid { why } | record.frame.Refused { why } => fail publish.Failed { why } }
+    publish.made.write_journal(places.campaign(CAMPAIGN), 0, std.bytes.of_str(CAMPAIGN), [segment], ends)?
+    places
+}
+
+/// Hours of a session as a helper writes them that dies after some commits, again and again, and what the last one makes of it.
+priv fn write_by_helpers(places: Places, naming: Naming, lent: publish.live.Lent, helpers: u64) -> Finalized needs { publish.Outside } fails { publish.Failed } {
+    for _ in 0..helpers {
+        let live = Live.new()
+        // Commits come after 24 hours each, so one is always written and one is always lost.
+        live.rhythm = publish.live.DAILY
+        let asked: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+        let done = try live.advance(places, { _ => false }, naming, lent, { => count_to(asked, 70) })
+        live.close()
+        let _ = done?
+    }
+    finalize_session(places, Live.new(), naming, lent, { _ => .Recording }, { => true })?
+}
+
+priv fn count_to(asked: std.sync.Atomic<u64>, most: u64) -> bool {
+    let count = asked.load(.Relaxed) + 1
+    asked.store(count, .Relaxed)
+    count > most
+}
+
+/// Gives a test what a recorder lends to everything.
+fn with_recorder<T>(folder: str, work: (Naming, publish.live.Lent) -> Result<T, publish.Failed>) -> T needs { publish.Outside } fails { publish.Failed } {
+    let (pace, exit, installed) = (record.session.Pace.new(), record.settings.Exit.new(), publish.made.an_installation())
+    let done = work(Naming { texts: .None, settings: game.text.join_path(folder, "settings.json"), exit }, publish.live.Lent { pace, beside: .None, installed })
+    exit.close()
+    pace.close()
+    (move done)?
+}
+
+test "helpers that die lose no hour and write none twice" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        for helpers in [0u64, 1, 4] {
+            let folder = std.r#test.TempDir.with_prefix("helpers")?
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let places = a_session(folder.path(), 0, helpers != 1)?
+            let ended = with_recorder(folder.path(), { naming, lent => try write_by_helpers(places, naming, lent, helpers) })?
+            assert ended.errors == [] && ended.recordings.len() == 1 && ended.saved_campaigns.contains(CAMPAIGN)
+            // No table says who plays, so the country has no name.
+            assert game.text.path_name(ended.recordings[0]) == "Campaign 1936.battleplan" && publish.made.count_right_hours(ended.recordings[0])? == 460
+            assert locate(places.recordings, CAMPAIGN)? is .Some(path) && path == ended.recordings[0]
+            // Where nobody decides about loads, each branch is kept before the journal tells which one it follows, so none is listed.
+            assert written_campaigns(places.session)?.is_empty() && first_loaded_campaign(places.session).is_none()
+            let newest = record.session.Newest.of(ended.recordings[0])?
+            assert newest.saved == .Some(newest.revision)
+            remove_names(places)?
+        }
+    }
+}
+
+test "the last journal segment vanished after all earlier segments were retired" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native } {
+        for stale in [false, true] {
+            let folder = std.r#test.TempDir.with_prefix("lost-segment")?
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let places = a_session(folder.path(), 0, stale)?
+            let journal = places.campaign(CAMPAIGN)
+            let first = sys.files.join(journal, "columnar.0.0.h4j")
+            let old = std.sys.Fs.read(first)?
+            if stale {
+                // The first capture ended normally. Its deletion never reached the disk.
+                let after = publish.made.a_segment(1, [publish.made.Stretch { branch: 3, first: publish.made.FIRST + 110, count: 60, load: 99, players: 1 }])?
+                publish.made.write_journal(journal, 1, std.bytes.of_str(CAMPAIGN), [after], false)?
+            }
+            let ended = with_recorder(folder.path(), { naming, lent => try {
+                let live = Live.new()
+                live.rhythm = publish.live.DAILY
+                let read = try live.advance(places, { _ => false }, naming, lent, { => false })
+                live.close()
+                let _ = read?
+                let last = sys.files.join(journal, if stale { "columnar.1.1.h4j" } else { "columnar.0.2.h4j" })
+                std.sys.Fs.remove(last) catch { error => fail refused(last, error) }
+                if stale { std.sys.Fs.write(first, old) catch { error => fail refused(first, error) } }
+                finalize_session(places, Live.new(), naming, lent, { _ => .Recording }, { => true })?
+            } })?
+            assert ended.errors.is_empty() && ended.recordings.len() == 1
+            let held = records_of(ended.recordings[0])?
+            let (branch, hour, segment, count): (u64, i32, u32, u64) = if stale { (3, 157, 1, 508) } else { (2, 147, 2, 448) }
+            assert held.stops.len() == 1 && held.stops[0].branch == branch && held.stops[0].last_hour == .Some(publish.made.FIRST + hour)
+            assert held.notes.any({ note => note.segment == segment && note.valid_bytes == 0 })
+            assert publish.made.count_right_hours(ended.recordings[0])? == count
+            remove_names(places)?
+        }
+    }
+}
+
+priv fn ask_and_discard(places: Places, naming: Naming, lent: publish.live.Lent) -> str needs { publish.Outside } fails { publish.Failed } {
+    begin_admissions(places, true)?
+    let admissions = Admissions.nothing()
+    let live = Live.new()
+    let done = try answer_loads(mut live, mut admissions, places, naming, lent)
+    live.close()
+    done?
+}
+
+/// The first load is admitted, the second refused. Then the user takes everything back.
+priv fn answer_loads(mut live: Live, mut admissions: Admissions, places: Places, naming: Naming, lent: publish.live.Lent) -> str needs { publish.Outside } fails { publish.Failed } {
+    let _ = live.advance(places, { _ => false }, naming, lent, { => false })?
+    if live.undecided().is_empty() { return "nobody asks" }
+    let first = live.undecided()[0]
+    admissions.admit(places, first.campaign, first.load)?
+    let _ = live.advance(places, { _ => false }, naming, lent, { => false })?
+    if live.undecided().is_empty() || live.undecided()[0].load != 77 { return "nobody asks again" }
+    admissions.refuse(places, CAMPAIGN, 77, .Off)?
+    let _ = live.advance(places, { _ => false }, naming, lent, { => false })?
+    if !live.undecided().is_empty() { return "still asked" }
+    let waiting = unsaved(places.recordings, CAMPAIGN)?
+    let hours: u64 = if waiting is .Some(held) { held.hours } else { 0 }
+    let had = live.discard(places, CAMPAIGN, .Session)?
+    "$hours hours, ${if had { "a recording" } else { "none" }}, ${if locate(places.recordings, CAMPAIGN)?.is_some() { "kept" } else { "gone" }}"
+}
+
+/// How many segments wait for a writer that has taken everything over and committed nothing, and how many lie there.
+priv fn wait_for_a_commit(places: Places, naming: Naming, lent: publish.live.Lent) -> (u64, u64) needs { publish.Outside } fails { publish.Failed } {
+    let live = Live.new()
+    let before = live.backlog(places.session)
+    let done = try live.advance(places, { _ => true }, naming, lent, { => false })
+    let after = live.backlog(places.session)
+    live.close()
+    let _ = done?
+    (before, after)
+}
+
+test "a writer that keeps up has one segment to read, whatever still waits for a commit" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native } {
+        let folder = std.r#test.TempDir.with_prefix("backlog")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let places = Places { session: game.text.join_path(folder.path(), "a session"), recordings: game.text.join_path(folder.path(), "recordings") }
+        // The collector ends a segment before a run, so its first one holds no hour.
+        let segment = publish.made.a_segment(1, [publish.made.Stretch { branch: 1, first: publish.made.FIRST, count: 30, load: 0, players: 1 }]) catch { record.Invalid { why } | record.frame.Refused { why } => fail publish.Failed { why } }
+        publish.made.write_journal(places.campaign(CAMPAIGN), 0, std.bytes.of_str(CAMPAIGN), [segment], false)?
+        assert with_recorder(folder.path(), { naming, lent => try wait_for_a_commit(places, naming, lent) })? == (2, 1)
+        assert record.journal.segments(places.campaign(CAMPAIGN))?.len() == 2
+    }
+}
+
+test "loads are asked about one after the other, and a discard takes everything back" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let folder = std.r#test.TempDir.with_prefix("asked")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let places = a_session(folder.path(), 5, true)?
+        assert with_recorder(folder.path(), { naming, lent => try ask_and_discard(places, naming, lent) })? == "400 hours, a recording, gone"
+        assert first_asked_for(places.session) && session_admissions(places.session)? is .Some(held) && held.holds(CAMPAIGN) && held.has_refused(CAMPAIGN)
+        assert first_loaded_campaign(places.session) == .Some(CAMPAIGN.clone()) && recorded_before_load(places.session, CAMPAIGN, 77) && noted_discards(places.session)?.is_empty() && journal_campaigns(places.session)?.is_empty()
+        remove_names(places)?
+    }
+}
+
+test "notes of revisions read back, and what is no note is refused" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let folder = std.r#test.TempDir.with_prefix("notes")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let place = record.file.RevisionPlace { number: 7, length: 9_000, digest: (1, 0xfedc_ba98_7654_3210) }
+        assert hex_of(place) == "01000000000000001032547698badcfe" && revision_of(revision_json(.Some(place))) == .Some(place)
+        assert read_writing(folder.path())?.is_none()
+        write_writing(folder.path(), Writing { before: .None, saved: .Some(place), is_discarding: true, target: .Some("D:\\here") })?
+        assert read_writing(folder.path())? is .Some(noted) && noted.before.is_none() && noted.checkpoint() == .Some(place) && noted.is_discarding && noted.target == .Some("D:\\here")
+        std.sys.Fs.write(std.path.join(folder.path(), WRITING_FILE), std.bytes.of_str("{\"before\": null, \"discarding\": false}"))?
+        assert (try read_writing(folder.path())) is .Err(publish.Failed { why }) && why.ends_with("invalid note of the recording being written; journal retained")
+    }
+    let omission = Omission { campaign: "a", load: .None, hours: 3, refusal: .None }
+    assert std.json.encode(omission.json()) == "{\"campaign\":\"a\",\"hours\":3,\"load\":null,\"reason\":\"not_admitted\"}"
+    assert is_unsaved_recording("D:/r/.unsaved/a.battleplan") && is_unsaved_recording(record.settings.unsaved_path("D:/r/", "a")) && !is_unsaved_recording("D:/r/a.battleplan") && stem_of("D:/r/a (2).battleplan") == "a (2)"
+}
+
+priv fn a_witness(branch: Option<u64>, load: Option<i64>, failed: Option<i32>) -> record.witness.TerminalWitness {
+    record.witness.TerminalWitness {
+        session: 1, process_start_time: 9, campaign: .None, branch, load_signal: load, failed_hour: failed, committed_campaign: .None, committed_segment: .None, committed_bytes: 0
+        pending_campaign: .None, pending_segment: .None, pending_bytes: 0, uncommitted: .None, phase: 1, code: 1, drain_complete: false
+    }
+}
+
+priv fn a_range(branch: u64, first_hour: i32, last_hour: i32) -> record.witness.UncommittedRange { record.witness.UncommittedRange { campaign: [48; 36], branch, load_signal: .Some(5), first_hour, last_hour } }
+
+priv fn a_start(id: u64, first_hour: i32) -> record.records.BranchStart { record.records.BranchStart { id, session: 1, loaded_hour: .None, first_hour, parent: .Unknown, reason: if id == 1 { .SessionStart } else { .LoadSignal } } }
+
+/// Hours 10 to 20 of branch 1 are recorded.
+priv fn earlier() -> Earlier fails { record.Invalid } {
+    let records = record.records.CampaignRecords.none()
+    records.sessions = [publish.made.a_session(1)]
+    records.branches = [a_start(1, 10)]
+    let history = record.session.CampaignHistory.of([], publish.made.a_session(1).identity, records, [record.session.HoursHeld { branch: 1, first: 10, last: 20, load_signal: .Some(5) }])?
+    Earlier { records, spans: [record.session.Span { branch: 1, run: 0, why: 0, first_hour: 10, last_hour: 20 }], signals: [(1, .Some(5i64))], history: .Ok(history) }
+}
+
+priv fn told(witness: record.witness.TerminalWitness, held: Option<Earlier>, ranges: Vec<record.witness.UncommittedRange>, is_bundle: bool, is_failing: bool) -> record.records.CampaignRecords fails { record.Invalid } {
+    let telling = Telling { witness, held: held.clone(), found: [.SessionStart(publish.made.a_session(1))] }
+    if held.is_some() && !is_bundle { telling.found.push(.BranchStart(a_start(1, 10))) }
+    telling.apply(Lost { witness, ranges: ranges.clone(), is_bundle }, is_failing)?
+    telling.new_records()
+}
+
+priv fn gaps_told(records: record.records.CampaignRecords) -> Vec<(u64, i32, i32)> { [(gap.branch, gap.first_hour, gap.last_hour) for gap in records.gaps] }
+
+test "hours that a collector lost become gaps" {
+    // The stretch and the hour in which it failed touch, so they are one gap.
+    let one = told(a_witness(.Some(1), .Some(5), .Some(24)), .Some(earlier()?), [a_range(1, 21, 23)], false, true)?
+    assert gaps_told(one) == [(1u64, 21i32, 24i32)] && one.sessions.is_empty() && one.branches.is_empty()
+    assert one.controls == [.Partial { session: 1, reason: "collector allocation failed", failed_hour: .Some(24) }]
+    // A load that no hour of was recorded begins a branch of its own.
+    let other = a_range(2, 15, 16)
+    other.load_signal = .Some(8)
+    let two = told(a_witness(.None, .None, .None), .Some(earlier()?), [a_range(1, 21, 22), other], true, false)?
+    assert gaps_told(two) == [(1u64, 21i32, 22i32), (2, 15, 16)] && two.branches.len() == 1 && two.branches[0].id == 2 && two.branches[0].reason == .LoadSignal
+    // Without a recording the session is told of as well.
+    let alone = told(a_witness(.Some(1), .Some(5), .Some(3)), .None, [], false, true)?
+    assert gaps_told(alone) == [(1u64, 3i32, 3i32)] && alone.sessions.len() == 1 && alone.branches.len() == 1
+    let refused = try told(a_witness(.Some(1), .Some(5), .Some(18)), .Some(earlier()?), [], false, true)
+    assert refused is .Err(record.Invalid { why }) && why == "failure hour overlaps or precedes a committed frame"
+    let overlapping = try told(a_witness(.None, .None, .None), .Some(earlier()?), [a_range(1, 19, 23)], false, false)
+    assert overlapping is .Err(record.Invalid { why }) && why == "uncommitted range overlaps or precedes a committed frame"
+}
+
+fn short_spool(campaign: str) -> Vec<u8> needs { codec.zstd.Library } fails { record.Invalid, record.frame.Refused } {
+    publish.made.segment_for(campaign, 1, [
+        publish.made.Stretch { branch: 1, first: publish.made.FIRST, count: 3, load: 0, players: 1 }
+        publish.made.Stretch { branch: 2, first: publish.made.FIRST + 10, count: 2, load: 77, players: 1 }
+    ])?
+}
+
+fn finish_all(places: Places) -> Finalized needs { publish.Outside } fails { publish.Failed } {
+    let ended = with_recorder(places.session, { naming, lent => try finalize_session(places, Live.new(), naming, lent, { _ => .Recording }, { => true }) })?
+    for why in ended.errors { warn("not ended: $why") }
+    ended
+}
+
+/// Both names may be Hidden on Windows.
+fn remove_names(places: Places) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.remove_tree(record.settings.unsaved_folder(places.recordings))?
+    std.sys.Fs.remove(sys.files.join(places.recordings, "recording-names.lock"))?
+}
+
+/// The first run has ended. Its key blocks are needed to read the hours, but not to reopen the last run.
+fn first_keys(path: str) -> u64 needs { publish.Outside } fails { record.file.Refused } {
+    let on = record.file.Container.open(path, .Today)?
+    defer on.close()
+    let unpacker = on.unpacker()
+    defer unpacker.close()
+    let directory = on.run_directory(on.runs[0], mut unpacker)?
+    let .Some(at) = directory.tables.find_index({ table => !table.key_blocks.is_empty() }) else { fail record.file.damaged("the test recording", "has no key blocks") }
+    directory.tables[at].key_blocks[0].section.extent.offset
+}
+
+/// Refuse only a sync on the recovered recording itself. A directory flush cannot satisfy this check.
+layer RefuseRecordingSync(path: str): std.sys.Fs needs { std.sys.Fs } {
+    fn sync(fd: std.os.Fd, how: std.os.SyncMode) fails { std.sys.IoError } {
+        if sys.opened.is_at(fd, path) { fail std.sys.IoError { kind: .Other { code: 5 }, path: path.clone() } }
+        std.sys.Fs.sync(fd, how)?
+    }
+    ..
+}
+
+fn read_live(places: Places) -> bool needs { publish.Outside } fails { publish.Failed } {
+    with_recorder(places.session, { naming, lent => {
+        let live = Live.new()
+        let done = try live.advance(places, { _ => false }, naming, lent, { => false })
+        live.close()
+        done
+    } })?
+}
+
+/// Simulate a share where the new directory entry is not yet readable after the rename.
+priv layer UnreadablePublication: std.sys.Fs needs { std.sys.Fs } {
+    fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } {
+        if path.ends_with(".battleplan") && !is_unsaved_recording(path) { fail std.sys.IoError { kind: .NotFound, path: path.clone() } }
+        std.sys.Fs.open(path, how)?
+    }
+    ..
+}
+
+test "a name confirmed before a move proves nothing about an unconfirmed destination" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native } {
+        let folder = std.r#test.TempDir.with_prefix("publication")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let places = Places { session: sys.files.join(folder.path(), "session"), recordings: sys.files.join(folder.path(), "recordings") }
+        let old = record.settings.unsaved_path(places.recordings, CAMPAIGN)
+        let new_path = sys.files.join(places.recordings, "Campaign 1936.battleplan")
+        let campaign = Campaign.new(CAMPAIGN)
+        let wrote = publish.live.Wrote.at(old)
+        wrote.confirmed = .Some(old.clone())
+        if std.mem.replace(mut campaign.wrote, .Some(move wrote)) is .Some(before) { before.close() }
+        campaign.goes_by(PlacedAt { path: new_path.clone(), unconfirmed: .Some("folder flush refused") })
+        let unconfirmed = campaign.wrote is .Some(held) && held.path == new_path && held.confirmed.is_none()
+        campaign.close()
+        assert unconfirmed
+
+        let journal = places.campaign(CAMPAIGN)
+        publish.made.write_journal(journal, 0, std.bytes.of_str(CAMPAIGN), [short_spool(CAMPAIGN)?], true)?
+        let before = record.journal.segments(journal)?
+        provide { UnreadablePublication } {
+            let ended = finish_all(places)?
+            assert ended.failed_campaigns.contains(CAMPAIGN) && ended.errors[0].contains("journal retained")
+        }
+        assert is_file(new_path) && record.journal.segments(journal)? == before && read_writing(journal)?.is_some()
+        let again = finish_all(places)?
+        assert again.errors.is_empty() && again.recordings == [new_path.clone()] && publish.made.count_right_hours(new_path)? == 5
+        assert record.journal.segments(journal)?.is_empty()
+        remove_names(places)?
+    }
+}

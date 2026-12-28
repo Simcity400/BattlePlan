@@ -1,0 +1,15 @@
+{
+ "about": "A widget that reads a campaign that is not open says so in plain words, asks nothing, and its settings name that campaign",
+ "from": ["acceptance.rs assigned_widget_reads_its_own_campaign"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"fixture": [{"view": "army-size/lines", "reads": {"Role": 1}}, "army-size/mix"]}},
+  {"play": [{"opened": "$(campaign)"}, [2, "settle", 2], {"app": {"Frames": {"Open": [1, "Settings"]}}}, 3],
+   "so": [
+    "alone = widget(it, 1)",
+    "alone.body == 'unavailable'",
+    "alone.reason == 'This widget reads another campaign. The native dashboard shows one campaign’s figures at a time, so it waits until that campaign is the shown one.'",
+    "len(parts(it, 1, name=alone.reason)) > 0 and alone.requests is None",
+    "on(it, 'Widget campaign: Campaign 1 (not loaded)')"]}
+ ]
+}

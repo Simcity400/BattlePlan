@@ -1,0 +1,148 @@
+/// Where the game plants its trees: a kind for each pixel of `map/trees.bmp`, set upon the land and turned by a number of its own.
+namespace map.ground
+
+/// A tree on the card: where it stands, how far it is turned, and how the land slopes there.
+const TREE_WORDS: u64 = 6
+
+/// The trees of one kind in one part of the map.
+@derive(Copy, Eq)
+pub struct TreeBucket {
+    pub palette: u8
+    /// Which part, and how large the parts are.
+    pub tile: [u32; 2]
+    pub pitch: [u32; 2]
+    /// Its trees among all.
+    pub first: u32
+    pub count: u32
+}
+
+/// All trees, those of a bucket behind one another. Buckets come by kind, then from south to north, then from west to east.
+pub struct TreeField {
+    pub trees: Vec<f32>
+    pub buckets: Vec<TreeBucket>
+    /// Which kinds there are, in order.
+    pub palettes: Vec<u8>
+}
+
+/// How far the tree of this number is turned, in radians.
+priv fn turned_by(index: u32) -> f32 {
+    let counter = 0xae66_136bu32.wrapping_add(index)
+    let state = 0xd4b5_37a3u32.wrapping_sub(counter.wrapping_mul(0x4ad6_85b3))
+    state = (state ^ state >> 8).wrapping_add(0x68e3_1da4)
+    state = state ^ state << 8
+    state = state.wrapping_mul(0x1b56_c4e9)
+    state = state ^ state >> 8
+    state = state.wrapping_mul(0x92d6_8ca2)
+    state = state ^ state >> 8
+    ((state & 0x7fff_ffff) % 360).to_f32() * (std.f32.PI / 180.0f32)
+}
+
+priv fn land_under(heights: map.base.HeightField, east: f32, north: f32) -> f32 {
+    let x = east + 0.5f32 - 0.5f32
+    let z = north + 0.5f32 - 0.5f32
+    let column = std.num.clamp(x.to_i32(), 0, heights.width.to_i32() - 2)
+    let row = std.num.clamp(z.to_i32(), 0, heights.height.to_i32() - 2)
+    let (across, up) = (x - column.to_f32(), z - row.to_f32())
+    let width = heights.width.to_u64()
+    let southern = (heights.height.to_u64() - 1 - row.to_u64()) * width + column.to_u64()
+    let (a, b) = (heights.values[southern].to_f32(), heights.values[southern + 1].to_f32())
+    let (c, d) = (heights.values[southern - width].to_f32(), heights.values[southern - width + 1].to_f32())
+    let low = (b - a) * across + a
+    let high = (d - c) * across + c
+    ((high - low) * up + low) * 0.1f32
+}
+
+/// Plants the trees. The picture may have fewer pixels than the map; every second row of trees is moved by half a pixel of it.
+pub fn plant(image: content.image.Indexed, heights: map.base.HeightField) -> TreeField fails { content.Failure } {
+    if image.width == 0 || image.height == 0 { fail content.Failure.invalid("the tree bitmap needs a nonzero width and height") }
+    if image.indices.len() != image.width.to_u64() * image.height.to_u64() { fail content.Failure.invalid("the tree bitmap holds ${image.indices.len()} indices for ${image.width} x ${image.height} pixels") }
+    if heights.width < 2 || heights.height < 2 { fail content.Failure.invalid("tree height sampling needs at least a 2 x 2 height field") }
+    let tiles: [u32; 2] = [heights.width >> 8, heights.height >> 8]
+    if tiles[0] == 0 || tiles[1] == 0 { fail content.Failure.invalid("tree partitions require map dimensions at least 256; got ${heights.width} x ${heights.height}") }
+    let pitch: [u32; 2] = [heights.width / tiles[0], heights.height / tiles[1]]
+    let size: [f32; 2] = [heights.width.to_f32(), heights.height.to_f32()]
+    let cell: [f32; 2] = [size[0] / image.width.to_f32(), size[1] / image.height.to_f32()]
+    let half: [f32; 2] = [cell[0] * 0.5f32, cell[1] * 0.5f32]
+    let width = image.width.to_u64()
+    let places: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    let counts: Vec<u32> = []
+    let keys: Vec<u64> = []
+    let of: Vec<u32> = []
+    let planted: Vec<f32> = []
+    let counter: u32 = 0
+    let (last_key, last_place): (u64, u64) = (std.u64.MAX, 0)
+    for k in 0..image.height.to_u64() {
+        let z = (image.height.to_u64() - 1 - k).to_f32() * cell[1]
+        for column in 0..width {
+            let palette = image.indices[k * width + column]
+            if palette == 0 { continue }
+            let x = column.to_f32() * cell[0]
+            let east = (x / pitch[0].to_f32()).to_u32()
+            let north = (z / pitch[1].to_f32()).to_u32()
+            // A tree in what is left over beside the last part counts into the next row, as the game has it.
+            let tile = north * tiles[0] + east
+            if k % 2 == 1 { x += half[0] }
+            let y = land_under(heights, x, z)
+            let a = corner(heights, size, x, z, -half[0], -half[1])
+            let b = corner(heights, size, x, z, half[0], -half[1])
+            let c = corner(heights, size, x, z, -half[0], half[1])
+            let d = corner(heights, size, x, z, half[0], half[1])
+            for number in [x, y, z, turned_by(counter), (b - a + (d - c)) / (cell[0] + cell[0]), (c - a + (d - b)) / (cell[1] + cell[1])] { planted.push(number) }
+            counter = counter.wrapping_add(1)
+            let key = palette.to_u64() << 56 | (tile / tiles[0]).to_u64() << 28 | (tile % tiles[0]).to_u64()
+            if key != last_key {
+                last_key = key
+                if places.get_cloned(key) is .Some(place) { last_place = place } else {
+                    last_place = keys.len()
+                    places.insert(key, last_place)
+                    keys.push(key)
+                    counts.push(0)
+                }
+            }
+            counts[last_place] += 1
+            of.push(last_place.to_u32())
+        }
+    }
+    let field = TreeField { trees: Vec.filled(planted.len(), 0.0f32), buckets: [], palettes: [] }
+    let next: Vec<u64> = Vec.filled(keys.len(), 0u64)
+    let first: u64 = 0
+    places.for_each { key, place =>
+        next[place] = first
+        let palette = (key >> 56).to_u8()
+        field.buckets.push(TreeBucket { palette, tile: [(key & 0xfff_ffff).to_u32(), (key >> 28 & 0xfff_ffff).to_u32()], pitch, first: first.to_u32(), count: counts[place] })
+        if field.palettes.is_empty() || field.palettes[field.palettes.len() - 1] != palette { field.palettes.push(palette) }
+        first += counts[place].to_u64()
+    }
+    for at in 0..of.len() {
+        let to = next[of[at].to_u64()]
+        next[of[at].to_u64()] = to + 1
+        for word in 0..TREE_WORDS { field.trees[to * TREE_WORDS + word] = planted[at * TREE_WORDS + word] }
+    }
+    field
+}
+
+/// The land a little beside a tree, but never beyond the map.
+priv fn corner(heights: map.base.HeightField, size: [f32; 2], x: f32, z: f32, east: f32, north: f32) -> f32 {
+    land_under(heights, (x + east).clamp(0.0f32, size[0] - 1.0f32), (z + north).clamp(0.0f32, size[1] - 1.0f32))
+}
+
+/// Palette places of `map/rivers.bmp` from this one on are land and sea.
+priv const RIVERS_END: u8 = 254
+
+/// Where rivers leave the trees out: for four pixels of the map one number, which says how many of the four around its last one are river.
+pub fn river_mask(rivers: content.image.Indexed) -> map.base.LevelTexels fails { content.Failure } {
+    let (width, height) = (rivers.width.to_u64(), rivers.height.to_u64())
+    if width < 2 || height < 2 || rivers.indices.len() != width * height { fail content.Failure.invalid("the river bitmap is $width x $height with ${rivers.indices.len()} indices and no tree mask can be generated from it") }
+    let (wide, tall) = (width / 2, height / 2)
+    let texels: Vec<u8> = Vec.with_capacity(wide * tall)
+    for z in 0..tall {
+        let row = std.num.min(z * 2 + 1, height - 2) * width
+        for x in 0..wide {
+            let top = row + std.num.min(x * 2 + 1, width - 2)
+            let count: u32 = 0
+            for at in [top, top + 1, top + width, top + width + 1] { if rivers.indices[at] < RIVERS_END { count += 1 } }
+            texels.push((count * 255 / 4).to_u8())
+        }
+    }
+    map.base.LevelTexels { size: [wide.to_u32(), tall.to_u32()], texels }
+}

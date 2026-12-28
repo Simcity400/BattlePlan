@@ -1,0 +1,15 @@
+namespace window.access
+
+/// As `sizeof` says in accesskit.h.
+test "records are as large as AccessKit's" {
+    assert std.mem.size_of<Box>() == 32
+    assert std.mem.size_of<TextPosition>() == 16
+    assert std.mem.size_of<TextSelection>() == 32
+    assert std.mem.size_of<Asked>() == 80
+}
+
+test "every action comes back by its number" {
+    for action in [Action.Click, Action.Focus, Action.ScrollIntoView, Action.SetValue, Action.SetTextSelection, Action.ShowContextMenu] { assert Action.coded(action.code()) == .Some(action) }
+    assert Action.coded(200) == .None
+    assert TextDirection.LeftToRight.code() == 0 && TextDirection.RightToLeft.code() == 1 && TextDirection.TopToBottom.code() == 2 && TextDirection.BottomToTop.code() == 3
+}

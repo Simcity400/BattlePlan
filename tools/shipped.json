@@ -29,8 +29,44 @@
   },
   "shared": [
     {
+      "what": "the Proton battleplan.exe",
+      "entries": {"windows-x86_64": "battleplan.exe", "linux-deb-amd64": "usr/lib/battleplan/proton/battleplan.exe", "linux-appimage-x86_64": "usr/lib/battleplan/proton/battleplan.exe"}
+    },
+    {
+      "what": "the Proton battleplan-recorder.exe",
+      "entries": {"windows-x86_64": "battleplan-recorder.exe", "linux-deb-amd64": "usr/lib/battleplan/proton/battleplan-recorder.exe", "linux-appimage-x86_64": "usr/lib/battleplan/proton/battleplan-recorder.exe"}
+    },
+    {
+      "what": "the Proton battleplan-cli.exe",
+      "entries": {"windows-x86_64": "battleplan-cli.exe", "linux-deb-amd64": "usr/lib/battleplan/proton/battleplan-cli.exe", "linux-appimage-x86_64": "usr/lib/battleplan/proton/battleplan-cli.exe"}
+    },
+    {
+      "what": "the Proton collector.dll",
+      "entries": {"windows-x86_64": "collector.dll", "linux-deb-amd64": "usr/lib/battleplan/proton/collector.dll", "linux-appimage-x86_64": "usr/lib/battleplan/proton/collector.dll"}
+    },
+    {
+      "what": "the Proton SDL3.dll",
+      "entries": {"windows-x86_64": "SDL3.dll", "linux-deb-amd64": "usr/lib/battleplan/proton/SDL3.dll", "linux-appimage-x86_64": "usr/lib/battleplan/proton/SDL3.dll"}
+    },
+    {
+      "what": "the Proton wgpu_native.dll",
+      "entries": {"windows-x86_64": "wgpu_native.dll", "linux-deb-amd64": "usr/lib/battleplan/proton/wgpu_native.dll", "linux-appimage-x86_64": "usr/lib/battleplan/proton/wgpu_native.dll"}
+    },
+    {
       "what": "the replay executable",
       "entries": {"linux-deb-amd64": "usr/lib/battleplan/battleplan", "linux-appimage-x86_64": "usr/lib/battleplan/battleplan"}
+    },
+    {
+      "what": "the native Linux recorder",
+      "entries": {"linux-deb-amd64": "usr/lib/battleplan/battleplan-linux-recorder", "linux-appimage-x86_64": "usr/lib/battleplan/battleplan-linux-recorder"}
+    },
+    {
+      "what": "the native Linux collector",
+      "entries": {"linux-deb-amd64": "usr/lib/battleplan/libbattleplan_collector.so", "linux-appimage-x86_64": "usr/lib/battleplan/libbattleplan_collector.so"}
+    },
+    {
+      "what": "the graphics library",
+      "entries": {"linux-deb-amd64": "usr/lib/battleplan/libwgpu_native.so", "linux-appimage-x86_64": "usr/lib/battleplan/libwgpu_native.so"}
     },
     {
       "what": "the pinned Linux shader compiler",
@@ -41,7 +77,5 @@
       "entries": {"linux-deb-amd64": "usr/share/icons/hicolor/512x512/apps/battleplan.png", "linux-appimage-x86_64": "battleplan.png"}
     }
   ],
-  "notices": {
-    "linux": "packaging/linux/notices.json"
-  }
+  "notices": "packaging/notices.json"
 }

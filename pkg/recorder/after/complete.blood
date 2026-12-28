@@ -1,0 +1,139 @@
+/// What the recorder does to its recordings after play: it puts in what the next opening would have to work out, and packs them.
+namespace recorder.after
+
+/// How long the file was and is.
+@derive(Copy, Eq, std.Json)
+pub struct Sizes { pub before: u64, pub after: u64 }
+
+/// Why a recording is left as it is without anything being wrong.
+@derive(Copy, Eq, sys.json.Cases)
+@sys.json.Cases(rename_all: "camelCase")
+pub enum Reason {
+    /// Another recorder wrote the last run.
+    NotOurs
+    /// A run is not finished, there are hours behind the last save, or somebody has the file open to write it.
+    StillRecorded
+    /// The file may not be written.
+    ReadOnly
+    /// A later revision is damaged or was cut off, so what is readable may not be the newest state. It stays for whoever can save more of it.
+    Damaged
+    /// It has no run.
+    Empty
+}
+
+/// What became of a recording. It is a value in every case, and one line of JSON (`std.json.encode`), because this
+/// belongs into a process of its own: a trap would end the recorder.
+@derive(Eq, sys.json.Cases)
+@sys.json.Cases(rename_all: "camelCase")
+pub enum Outcome {
+    /// It has all that could be made and had room.
+    Completed(Sizes)
+    /// It has what could be added, and is not packed, for this reason. It is told once.
+    Unpacked(str)
+    /// It lacks nothing that could be added, and is packed.
+    Already
+    Left(Reason)
+    /// Somebody asked to stop, and nothing was written. The next pass begins with it again.
+    Stopped
+    /// Nothing was added, for this reason.
+    Failed(str)
+}
+
+/// The words for the log, when it did not work out.
+pub fn Outcome.line(outcome: Outcome, path: str) -> Option<str> {
+    match outcome {
+        .Failed(why) => .Some("$path is saved, and opening it works its findings out: $why")
+        .Unpacked(why) => .Some("$path is whole and keeps its size: $why")
+        .Completed(_) | .Already | .Left(_) | .Stopped => .None
+    }
+}
+
+/// Puts the findings that the finished runs of the recording at `path` lack into it, and with `options` the looks of the map as well: they need the game's defines, so the game's
+/// files are mounted, but only for a recording that lacks looks. It goes behind everything else as one more revision, so at any moment the file is the old recording or the whole new
+/// one, on every kind of drive, and whoever has it open keeps what he sees.
+///
+/// With `options` it is then packed as small as it gets, what came since the last time: new sections behind the old ones, compared cell by cell, then moved down. Whoever has it open then is
+/// told that it was written anew (`Superseded`), as after a compaction while somebody plays, and opens it again.
+///
+/// One file is claimed before anything is read of it and held until the last byte is on the disk (`publish.live.Claim`). Only a recording that our recorder finished is claimed.
+///
+/// Every thread looks at `stop` before each section and in long ones in between. What is written is not broken off.
+///
+///     let stop = record.write.Stop.new()      // another thread asks for the end with `stop.ask()`
+///     match recorder.after.complete(path, .None, stop) { .Completed(_) => recordings_changed(), .Stopped => return, _ => () }
+pub fn complete(path: str, options: Option<content.layers.ResolveOptions>, stop: record.write.Stop) -> Outcome needs { publish.Outside } {
+    if stop.is_asked() { return .Stopped }
+    let done = try complete_claimed(path, options, stop)
+    match done {
+        .Ok(outcome) => outcome.clone()
+        .Err(.Recording(.Stopped)) => .Stopped
+        .Err(.Unopened(.Busy { .. })) => .Left(.StillRecorded)
+        .Err(why) => .Failed(why.text())
+    }
+}
+
+/// What is to be done with a recording once it was read.
+priv enum Found { Leave(Outcome), Add(WorkedOut) }
+
+priv fn complete_claimed(path: str, options: Option<content.layers.ResolveOptions>, stop: record.write.Stop) -> Outcome needs { publish.Outside } fails { publish.live.Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    // Only so that nobody is kept from a file that is left alone. All of it is asked again of the file that is claimed.
+    {
+        let looked = record.file.Container.open(path, .Today) catch { why => fail .Recording(.Held(why)) }
+        defer looked.close()
+        if left_for(looked, mut unpacker)? is .Some(reason) { return .Left(reason) }
+    }
+    let (claim, container) = publish.live.Claim.take(path)?
+    let opened = try record.file.Recording.from_container(move container, mut unpacker)
+    let on = match move opened {
+        .Ok(on) => on
+        .Err(why) => {
+            claim.give_back()
+            fail .Recording(.Misused { why: why.text() })
+        }
+    }
+    defer on.close()
+    let found = try found_in(on, options, stop, mut unpacker)
+    match move found {
+        .Ok(.Add(worked)) => {
+            let added = WorkedOut.added(move worked)
+            let revised = if options.is_some() { claim.write_and_pack(on.container, added, stop)? } else { claim.write(on.container, added)? }
+            if revised.unpacked is .Some(why) { return .Unpacked(why.clone()) }
+            .Completed(Sizes { before: on.container.length, after: revised.revision.length })
+        }
+        .Ok(.Leave(outcome)) => {
+            claim.give_back()
+            outcome
+        }
+        .Err(why) => {
+            claim.give_back()
+            fail why
+        }
+    }
+}
+
+priv fn found_in(on: record.file.Recording, options: Option<content.layers.ResolveOptions>, stop: record.write.Stop, mut unpacker: record.file.Unpacker) -> Found needs { publish.Outside } fails { publish.live.Failed } {
+    if left_for(on.container, mut unpacker)? is .Some(reason) { return .Leave(.Left(reason)) }
+    let rules: Option<record.looks.Rules> = if options is .Some(own) && wants_rules(on) { (try rules_of(on, own)).ok() } else { .None }
+    let worked = work_out(on, rules, stop) catch { why => fail .Recording(why) }
+    stop.check() catch { why => fail .Recording(why) }
+    if worked.is_empty() && (options.is_none() || record.write.is_packed(on.container, mut unpacker)) { .Leave(.Already) } else { .Add(worked) }
+}
+
+/// Only the root and list of runs are needed to leave a recording alone.
+priv fn left_for(container: record.file.Container, mut unpacker: record.file.Unpacker) -> Option<Reason> needs { publish.Outside } fails { publish.live.Failed } {
+    if container.runs.is_empty() { return .Some(.Empty) }
+    let was = std.sys.Fs.stat_fd(container.file()) catch { error => fail .Unopened(.File(error)) }
+    if container.damaged_roots > 0 || (was.len != container.length && !record.write.is_left_by_packing(container, mut unpacker)) { return .Some(.Damaged) }
+    if !record.session.is_ours(container, mut unpacker) { return .Some(.NotOurs) }
+    if is_read_only(was) { return .Some(.ReadOnly) }
+    let is_going_on = record.session.is_going_on(container, mut unpacker) catch { why => fail .Recording(.Held(why)) }
+    if is_going_on { .Some(.StillRecorded) } else { .None }
+}
+
+/// The marks that let somebody write a file, 0o222. Windows has one for all of them.
+priv const WRITABLE: u16 = 146
+
+/// Whether nobody may write the file. A file system without such marks says 0.
+priv fn is_read_only(was: std.sys.Stat) -> bool { was.mode != 0 && (was.mode & WRITABLE) == 0 }

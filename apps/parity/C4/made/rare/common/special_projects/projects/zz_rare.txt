@@ -1,0 +1,8 @@
+zz_project = {
+	specialization = specialization_land icon = GFX_a narrative = { name = zz_name desc = zz_desc } complexity = { min = 3 max = 1 } complexity = { min = 2 max = 5 } prototype_time = 7 prototype_time = "" prototype_time = constant:zz.b prototype_time = zz.b
+	project_output = { country_effects = { add_political_power = 1 } scientist_effects = { } facility_state_effects = { } sub_unit_bonus = { infantry = { soft_attack = 0.1 } } equipment_bonus = { infantry_equipment = { build_cost_ic = 0.1 instant = yes no_such = 1 } } enable_subunits = { infantry limit = { always = yes } } enable_equipments = { infantry_equipment_1 } enable_equipment_modules = { ship_radar_1 } }
+	unique_prototype_rewards = { zz_reward = { narrative = { name = zz desc = zz_d } option = { token = zz_option narrative = { name = zz_o desc = zz_p } iteration_output = { country_effects = { add_political_power = 1 } } default = yes } option = { } } zz_common zz_common zz_not_there }
+	generic_prototype_rewards = { zz_other_common zz_reward = { } }
+}
+ZZ_PROJECT = { complexity = zz.d complexity = constant:zz.b complexity = { min = 0 max = 0 } complexity = { min = -3 max = -1 } }
+zz_project_two = { specialization = specialization_none prototype_time = nothing.here }

@@ -1,0 +1,280 @@
+/// A comparison that is put off holds up nobody, and tells in the end what one that is made at once tells.
+namespace content.layers
+
+fn compared_later(root: str, cache: str, identity: Identity, bytes: Vec<u8>, mut memory: Memory) -> Mount needs { content.Reading } fails { content.Failure } {
+    let options = ResolveOptions { game_dir: "$root/steamapps/common/Game", user_dir: "$root/player", cache_dir: cache.clone(), compares_later: true }
+    mount_recorded_with(identity, .Some(Pack.open(.Held(bytes.clone()), bytes.len())?), "", options, .None, mut memory)?
+}
+/// What a person hears of the comparison.
+fn comparison_told(mount: Mount) -> Vec<str> {
+    let lines: Vec<str> = [if (try mount.as_recorded()) is .Err(refused) { refused.why.clone() } else { "as recorded" }]
+    mount.append_changes(mut lines)
+    lines
+}
+/// Compares to the end, and says in how many turns.
+fn compared_whole(mount: Mount) -> u64 needs { content.Reading } fails { content.Failure } {
+    let turns: u64 = 1
+    while mount.compare_some(Stop.new())? { turns += 1 }
+    turns
+}
+test "installed files are compared behind the first page, and what is told of it is the same" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-later")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        std.sys.Fs.write("$root/steamapps/common/Game/tweakergui_assets.zip", make_stored_zip([("common/ideas/z.txt", "ideas = { z = 1 }"), ("events/z.txt", "z")]))?
+        let (identity, bytes) = recorded_in(root)?
+        let mod_file = "$root/steamapps/workshop/content/394360/111/common/ideas/mod.txt"
+        for (round, text) in [("same", "ideas = { b = 1 }"), ("changed", "ideas = { b = 2 }")] {
+            put(mod_file, text)?
+            let (at_once, later, memory) = ("$root/cache-$round", "$root/later-$round", Memory.new())
+            let first = mount_recorded(identity, .Some(Pack.open(.Held(bytes.clone()), bytes.len())?), "", ResolveOptions { game_dir: "$root/steamapps/common/Game", user_dir: "$root/player", cache_dir: at_once })?
+            let wanted = comparison_told(first)
+            let _ = first.close()
+            assert wanted[0] == (if round == "same" { "as recorded" } else { "Mod 111 $CHANGED_LAYER" })
+            let mount = compared_later(root, later, identity, bytes, mut memory)?
+            let (before, had_read) = (comparison_told(mount)[0].clone(), std.sys.Fs.exists("$later/$BOOK") ?? true)
+            // What the readers read is the same before and after it.
+            let read = try all_ideas(mount.layers())
+            let doubted: Vec<Option<str>> = [mount.names_told()]
+            let turns = try compared_whole(mount)
+            doubted.push(mount.names_told())
+            let (told, again) = (comparison_told(mount), try compared_whole(mount))
+            let still = try mount.admit()
+            memory.learn(mount)
+            let _ = mount.close()
+            assert before == NOT_COMPARED && !had_read && read? == "ideas = { a = 1 }${text}ideas = { z = 1 }"
+            // Of a changed mod nobody has kept the names: those of today stand, and what was read goes on.
+            assert told == wanted && turns? == 2 && again? == 1 && still is .Ok(_) && doubted[0] == .Some(NAMES_OF_TODAY)
+            assert if round == "same" { doubted[1] is .None } else { doubted[1] is .Some(line) && line == "$NAMES_OF_TODAY: Mod 111 $CHANGED_LAYER" }
+            // The next opening knows all digests, and reads no file for them.
+            let next = compared_later(root, later, identity, bytes, mut memory)?
+            let (knew, read_anew, said) = (next.is_compared(), next.hashed.files_read, comparison_told(next))
+            let _ = next.close()
+            assert knew && read_anew == 0 && said == wanted
+        }
+    }
+}
+test "a mount that leaves its comparison to another one tells what that one has found, and one of other folders does not" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-later-heard")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let (identity, bytes) = recorded_in(root)?
+        put("$root/steamapps/workshop/content/394360/111/common/ideas/mod.txt", "ideas = { b = 2 }")?
+        let memories = [Memory.new(), Memory.new(), Memory.new()]
+        let compares = compared_later(root, "$root/app", identity, bytes, mut memories[0])?
+        errdefer { let _ = compares.close() }
+        let hears = compared_later(root, "$root/app", identity, bytes, mut memories[1])?
+        errdefer { let _ = hears.close() }
+        let elsewhere = ResolveOptions { game_dir: "$root/steamapps/common/Game", user_dir: "$root/nobody", cache_dir: "$root/other", compares_later: true }
+        let other = mount_recorded_with(identity, .Some(Pack.open(.Held(bytes.clone()), bytes.len())?), "", elsewhere, .None, mut memories[2])?
+        let (is_early, before) = (compares.finding() is .Some(_), comparison_told(hears))
+        let turns = (try compared_whole(compares)).ok()
+        let wanted = comparison_told(compares)
+        // The other one's files are never read for it.
+        let (heard, again, is_strange) = if compares.finding() is .Some(own) { (hears.hear(own), hears.hear(own), other.hear(own)) } else { (false, false, true) }
+        let (told, names, knows, still_waits) = (comparison_told(hears), hears.names_told() == compares.names_told(), hears.finding() is .Some(_), !other.is_compared())
+        let _ = other.close()
+        let _ = hears.close()
+        let _ = compares.close()
+        assert turns == .Some(2) && !is_early && before[0] == NOT_COMPARED && !before.contains("Mod 111 $CHANGED_LAYER")
+        assert heard && !again && told == wanted && told.contains("Mod 111 $CHANGED_LAYER") && names && knows
+        assert !is_strange && still_waits
+    }
+}
+/// What a mount of a recording finds kept, and what it has to make; `is_first`: nobody knows the words of the installed program yet.
+fn kept_by(root: str, identity: Identity, bytes: Vec<u8>, is_first: bool) -> ((str, str), str, Vec<str>, bool) needs { content.Reading } fails { content.Failure } {
+    let tables = made_words(["name", "later"]) catch { exe.Invalid { why } => fail content.Failure.invalid(why) }
+    let mount = mounted_again(root, identity, bytes)?
+    mount.words = content.script.Vocabulary.of(tables)
+    if is_first { mount.keep_later("$root/cache/pieces", "1") } else { mount.keep_in("$root/cache/pieces", "1") }
+    let (read, whole) = (try pieces_of(mount), try mount.layers().kept("grammar", "1", { stack => { let _ = stack.grammar(); try all_ideas(stack) } }))
+    // Only a recording that carries its files keeps parts, and has none of the whole piece's.
+    let each: Result<str, content.Failure> = if mount.carries_files() { try each_idea(mount) } else { .Ok("") }
+    let has_searched = mount.pieces.held.with { mut held => held.searcher is .Some(_) }
+    let (made, faults) = (mount.made(), mount.keep_made())
+    let _ = mount.close()
+    if !faults.is_empty() { fail content.Failure.invalid(std.text.join(faults, "; ")) }
+    (read?, "${whole?}, ${each?}", made, has_searched)
+}
+test "what a very first opening makes is kept when the words of the installed program are known, and no reader waits for these" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        for carries in [false, true] {
+            let folder = std.r#test.TempDir.with_prefix("battleplan-pieces-later")?
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let root = folder.path().replace("\\", "/")
+            installation(root)?
+            keep_words("$root/steamapps/common/Game", "$root/cache", made_words(["name", "later"])?)?
+            let (identity, bytes) = if carries { carried_in(root)? } else { recorded_in(root)? }
+            let first = kept_by(root, identity, bytes, true)?
+            assert !first.3 && first.2.contains("grammar") && first.2.contains("longer")
+            // The second one makes nothing, whole or in parts, and says the same.
+            let second = kept_by(root, identity, bytes, false)?
+            assert second.2.is_empty() && second.0 == first.0 && second.1 == first.1
+        }
+    }
+}
+test "a layer that turns out to be unproven ends the mount, and the next one compares at once" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-later-unproven")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let (identity, bytes) = recorded_in(root)?
+        // A name that leads nowhere is listed and can't be read.
+        let linked = try std.sys.Fs.symlink("$root/nowhere.txt", "$root/steamapps/common/Game/common/ideas/lost.txt")
+        if linked is .Err(_) && std.os.target() is .Windows { return }
+        linked?
+        let memory = Memory.new()
+        let mount = compared_later(root, "$root/app", identity, bytes, mut memory)?
+        let was_compared = mount.is_compared()
+        let (ended, turns): (Option<content.Failure>, u64) = (.None, 0)
+        while ended is .None && turns < 9 {
+            turns += 1
+            match (try mount.compare_some(Stop.new())) { .Ok(more) => if !more { turns = 9 }, .Err(failure) => ended = .Some(failure.clone()) }
+        }
+        memory.learn(mount)
+        let _ = mount.close()
+        let next = compared_later(root, "$root/app", identity, bytes, mut memory)?
+        let (knew, unproven) = (next.is_compared(), next.layers[0].unproven.clone())
+        let _ = next.close()
+        assert !was_compared && ended is .Some(failure) && failure.why == FOUND_OTHERWISE
+        assert knew && unproven is .Some(why) && why.starts_with("content verification failed: ")
+    }
+}
+test "what is kept before the comparison is taken at the next opening, whose files are compared" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-later-pieces")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let ((identity, bytes), memory) = (recorded_in(root)?, Memory.new())
+        let all: Vec<str> = ["ideas", "long", "small", "longer"]
+        for (is_put_off, made) in [(true, all.clone()), (false, []), (false, [])] {
+            let mount = compared_later(root, "$root/app", identity, bytes, mut memory)?
+            let was_put_off = !mount.is_compared()
+            mount.keep_in("$root/app/pieces", "1")
+            let read = try pieces_of(mount)
+            let (own, faults) = (mount.made(), mount.keep_made())
+            let turns = try compared_whole(mount)
+            let _ = mount.close()
+            turns?
+            assert was_put_off == is_put_off && own == made && faults.is_empty() && read? == ("ideas = { a = 1 }ideas = { b = 1 }", "two")
+        }
+    }
+}
+/// How a mount begins that may put its comparison off: whether it has compared, how many files it read for that, and what is said of the names.
+fn begun_later(root: str, cache: str, recorder: str, identity: Identity, bytes: Vec<u8>) -> (bool, u64, Option<str>) needs { content.Reading } fails { content.Failure } {
+    let options = ResolveOptions { game_dir: "$root/steamapps/common/Game", user_dir: "$root/player", cache_dir: cache.clone(), compares_later: true, recorder_dir: recorder.clone() }
+    let memory = Memory.new()
+    let mount = mount_recorded_with(identity, .Some(Pack.open(.Held(bytes.clone()), bytes.len())?), "", options, .None, mut memory)?
+    let begun = (mount.is_compared(), mount.hashed.files_read, mount.names_told())
+    let done = try compared_whole(mount)
+    let _ = mount.close()
+    done?
+    begun
+}
+test "after an update of a mod the first opening compares before anything is told, and reads what is new alone" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-later-updated")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        put("$root/steamapps/common/Game/common/ideas/long.txt", "# The game has more files than an update brings.\nideas = { c = 1 }")?
+        // The recorder saw all of it, in a folder of its own: "$root/cache".
+        let (identity, bytes) = recorded_in(root)?
+        // Nobody has read these files before, as far as this folder and no other one says.
+        let first = begun_later(root, "$root/app", "", identity, bytes)?
+        assert !first.0 && first.2 == .Some(NAMES_OF_TODAY)
+        // Beside the recorder's book nothing has to be read but the program, which it doesn't have.
+        let beside = begun_later(root, "$root/beside", "$root/cache", identity, bytes)?
+        assert beside.0 && beside.1 == 1 && beside.2 is .None
+        put("$root/steamapps/workshop/content/394360/111/common/ideas/mod.txt", "ideas = { b = 12 }")?
+        for (cache, recorder, read) in [("$root/app", "", 1u64), ("$root/fresh", "$root/cache", 2)] {
+            let updated = begun_later(root, cache, recorder, identity, bytes)?
+            assert updated.0 && updated.1 == read && updated.2 is .Some(why) && why == "$NAMES_OF_TODAY: Mod 111 $CHANGED_LAYER"
+        }
+        // The names of then are kept, but not the digests: once these are known what was read is over, for a name of today may have been told.
+        put("$root/steamapps/workshop/content/394360/111/common/ideas/mod.txt", "ideas = { b = 1 }")?
+        let _ = remembered_in(root)?
+        std.sys.Fs.remove("$root/cache/$BOOK")?
+        put("$root/steamapps/workshop/content/394360/111/common/ideas/mod.txt", "ideas = { b = 12 }")?
+        assert (try begun_later(root, "$root/late", "$root/cache", identity, bytes)) is .Err(failure) && failure.why == FOUND_OTHERWISE
+        let known = begun_later(root, "$root/late", "$root/cache", identity, bytes)?
+        assert known.0 && known.2 is .Some(why) && why == "Changed or missing definitions and texts are withheld: Mod 111 $CHANGED_LAYER"
+    }
+}
+test "what an update brought is saved behind the opening, with all that was known before" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-later-saved")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        put("$root/steamapps/common/Game/common/ideas/long.txt", "# The game has more files than an update brings.\nideas = { c = 1 }")?
+        let (identity, bytes) = recorded_in(root)?
+        let _ = begun_later(root, "$root/app", "", identity, bytes)?
+        let before = std.sys.Fs.read("$root/app/$BOOK")?
+        let known: u64 = if read_book("$root/app/$BOOK") is .Some(rows) { rows.len() } else { 0 }
+        put("$root/steamapps/workshop/content/394360/111/common/ideas/mod.txt", "ideas = { b = 12 }")?
+        let memory = Memory.new()
+        let mount = compared_later(root, "$root/app", identity, bytes, mut memory)?
+        defer content.script.close_sample(move mount)
+        assert mount.is_compared() && mount.hashed.files_read == 1 && std.sys.Fs.read("$root/app/$BOOK")? == before && known > 1
+        assert mount.keep_made().is_empty() && std.sys.Fs.read("$root/app/$BOOK")? != before
+        assert read_book("$root/app/$BOOK") is .Some(rows) && rows.len() == known
+    }
+}
+
+/// How many lines of the mount's warnings contain `needle`.
+priv fn count_lines(mount: Mount, needle: str) -> (u64, bool) {
+    let lines: Vec<str> = []
+    if !mount.is_compared() { lines.push(NOT_COMPARED.clone()) }
+    mount.append_changes(mut lines)
+    let matches: u64 = 0
+    for line in lines { if line.contains(needle) { matches += 1 } }
+    (matches, lines.contains(NOT_COMPARED))
+}
+test "changed mod, missing mod, changed DLC and another game build each settle without reloading and name the cause once" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        for (kind, needle) in [
+            ("mod", "Mod 111 $CHANGED_LAYER")
+            ("missing", "mod Mine (not installed) are not installed")
+            ("dlc", "DLC dlc001_one $CHANGED_LAYER")
+            ("build", "Game hoi4.exe $CHANGED_LAYER")
+        ] {
+            let folder = std.r#test.TempDir.with_prefix("battleplan-later-$kind")?
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let root = folder.path().replace("\\", "/")
+            installation(root)?
+            put("$root/steamapps/common/Game/dlc/dlc001_one/files/common/ideas/dlc.txt", "ideas = { d = 1 }")?
+            let (identity, bytes) = recorded_in(root)?
+            match kind {
+                "mod" => put("$root/steamapps/workshop/content/394360/111/common/ideas/mod.txt", "ideas = { b = 2 }")?
+                "missing" => {
+                    std.sys.Fs.remove("$root/player/mod/mine.mod")?
+                    std.sys.Fs.remove_tree("$root/steamapps/workshop/content/394360/111")?
+                }
+                "dlc" => put("$root/steamapps/common/Game/dlc/dlc001_one/files/common/ideas/dlc.txt", "ideas = { d = 2 }")?
+                _ => put("$root/steamapps/common/Game/hoi4.exe", "other-exe")?
+            }
+            let (m0, m1) = (Memory.new(), Memory.new())
+            let compares = compared_later(root, "$root/later", identity, bytes, mut m0)?
+            errdefer { let _ = compares.close() }
+            let on_map = compared_later(root, "$root/later", identity, bytes, mut m1)?
+            errdefer { let _ = on_map.close() }
+            let before = count_lines(on_map, needle)
+            let turns = try compared_whole(compares)
+            let is_other = compares.has_turned_out_other()
+            let heard = if compares.finding() is .Some(found) { on_map.hear(found) } else { false }
+            let after = count_lines(on_map, needle)
+            let _ = on_map.close()
+            let _ = compares.close()
+            assert turns.is_ok() && !is_other && heard
+            assert before == (if kind == "missing" { 1 } else { 0 }, true)
+            assert after == (1, false)
+        }
+    }
+}

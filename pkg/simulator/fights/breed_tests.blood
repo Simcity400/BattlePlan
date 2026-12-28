@@ -1,0 +1,199 @@
+/// Changing fleets, with a made-up catalogue. None of it is the game's.
+namespace simulator.fights
+
+priv fn thing(key: str) -> naval.setup.Named { naval.setup.Named { key: key.clone(), name: "The $key", detail: [], icon: .None } }
+priv fn technology(key: str, after: Vec<str>, every: bool) -> naval.setup.Technology { naval.setup.Technology { item: thing(key), year: .Some(1936), folder: "", after: after.clone(), every } }
+priv fn design(name: str, hull: str, modules: [(str, str)]) -> naval.setup.Design {
+    let made = naval.setup.Design { name: name.clone(), hull: hull.clone(), ..game.json.Serde.blank<naval.setup.Design>() }
+    for (slot, module) in modules { made.modules.insert(slot.clone(), module.clone()) }
+    made
+}
+priv fn hull(key: str, role: naval.setup.Role) -> naval.setup.Hull {
+    let slots: Vec<naval.setup.Slot> = [naval.setup.Slot { key: "front", name: "Front Guns", required: false, modules: ["gun_1", "gun_2", "gun_3"] }]
+    naval.setup.Hull { item: thing(key), role, slots, default: design("", key, [("front", "gun_1")]), ..game.json.Serde.blank<naval.setup.Hull>() }
+}
+priv fn sample_catalogue() -> naval.setup.Catalogue {
+    let modules: std.BTreeMap<str, naval.setup.Module> = std.BTreeMap.new()
+    for (key, needed) in [("gun_1", Option<str>.None), ("gun_2", .Some("guns_2")), ("gun_3", .Some("guns_3"))] {
+        modules.insert(key.clone(), naval.setup.Module { item: thing(key), category: "guns", year: .Some(1940), technology: needed.clone(), parts: [], makes_capital: false })
+    }
+    naval.setup.Catalogue {
+        hulls: [hull("destroyer", .Screen), hull("battleship", .Capital), hull("freighter", .Convoy)], modules
+        technologies: [technology("guns_1", [], false), technology("guns_2", ["guns_1", "steel"], true), technology("guns_3", ["guns_2", "steel"], false), technology("steel", [], false)]
+        ..naval.setup.Catalogue.usual()
+    }.finish()
+}
+priv fn admiral(name: str, level: i32, skills: [i32; 4]) -> naval.setup.Commander {
+    naval.setup.Commander { name: name.clone(), level, attack: skills[0], defence: skills[1], maneuvering: skills[2], coordination: skills[3], ..naval.setup.Commander.usual() }
+}
+/// Ten destroyers and two battleships in the first task force, five destroyers under an admiral of their own in the second.
+priv fn sample_side() -> naval.setup.Side {
+    let first = naval.setup.TaskForce { name: "1st", ships: [naval.setup.Group.fresh(0, 10, 30_000), naval.setup.Group.fresh(1, 2, 0)], ..naval.setup.TaskForce.usual() }
+    let second = naval.setup.TaskForce { name: "2nd", ships: [naval.setup.Group.fresh(0, 5, 0)], admiral: .Some(admiral("Second", 2, [1, 1, 1, 1])), ..naval.setup.TaskForce.usual() }
+    let nation = naval.setup.Nation {
+        tag: "AAA", designs: [design("Swift", "destroyer", [("front", "gun_1")]), design("Heavy", "battleship", [("front", "gun_1")])], forces: [first, second]
+        ..game.json.Serde.blank<naval.setup.Nation>()
+    }
+    naval.setup.Side { nations: [nation], commander: admiral("First", 4, [4, 2, 1, 5]), ..naval.setup.Side.usual() }
+}
+priv const CLOSED: naval.setup.Free = naval.setup.Free { numbers: false, designs: false, orders: false, doctrine: false, research: false, admiral: false, spirits: false }
+priv fn sample_request(free: naval.setup.Free, production: i64) -> naval.setup.Request {
+    naval.setup.Request {
+        setup: naval.setup.Setup { sides: [sample_side(), naval.setup.Side.usual()], ..naval.setup.Setup.usual() }, side: 0, goal: .Trade, free
+        limits: naval.setup.Limits { production, year: 1938, navy_experience: 0, rewards: 3, admiral_level: 4 }, enemies: [], admirals: [], fleets: 100
+    }
+}
+priv fn dice(seed: u32) -> Chance { Chance { dice: simulator.battle.Dice.new(seed) } }
+priv fn ships(side: naval.setup.Side) -> Vec<u32> { [side.nations[at.nation].forces[at.force].ships[at.group].count for at in groups(side)] }
+
+test "a roll falls also for nothing, but not to pick from nothing" {
+    let chance = dice(3)
+    assert chance.below(0) == 0 && chance.dice.count() == 1
+    assert chance.pick(0).is_none() && chance.dice.count() == 1
+    assert chance.pick(1) == .Some(0) && chance.dice.count() == 2
+    assert !chance.often(0) && chance.often(100) && chance.dice.count() == 4
+    for _ in 0u64..200 { assert chance.below(3) < 3 }
+}
+
+test "a search that may change nothing has no children, after one roll" {
+    let (catalogue, request) = (sample_catalogue(), sample_request(CLOSED, 0))
+    let breed = Breed { catalogue, request, at: 0, per_level: 3, index: Places.of(catalogue) }
+    let chance = dice(1)
+    assert breed.child(request.setup.sides[0], mut chance).is_none() && chance.dice.count() == 1
+}
+
+test "a child differs only in what is free" {
+    let (catalogue, request) = (sample_catalogue(), sample_request(naval.setup.Free { orders: true, ..CLOSED }, 0))
+    let breed = Breed { catalogue, request, at: 0, per_level: 3, index: Places.of(catalogue) }
+    let base: view naval.setup.Side = request.setup.sides[0]
+    let chance = dice(9)
+    let born: u64 = 0
+    for _ in 0u64..50 {
+        let .Some(child) = breed.child(base, mut chance) else { continue }
+        born += 1
+        assert child != base && ships(child) == ships(base) && child.nations[0].designs == base.nations[0].designs && child.commander == base.commander
+        // The fleets have met, so there is no other mission to give.
+        for force in child.nations[0].forces { assert force.mission == .Patrol && force.risk != .DoNotEngage && force.stance <= 4 }
+    }
+    assert born > 0
+}
+
+test "an admiral has the points of his level" {
+    let (catalogue, request) = (sample_catalogue(), sample_request(CLOSED, 0))
+    let breed = Breed { catalogue, request, at: 0, per_level: 3, index: Places.of(catalogue) }
+    for seed in 0u32..40 {
+        for (level, points) in [(2i32, 18i32), (4, 12), (6, 6)] {
+            let chance = dice(seed)
+            let now = breed.trained(admiral("A", level, [4, 2, 1, 5]), mut chance)
+            assert now.level == 4 && now.name == "A" && now.attack + now.defence + now.maneuvering + now.coordination == points && chance.dice.count() >= 2
+            assert now.attack >= 1 && now.defence >= 1 && now.maneuvering >= 1 && now.coordination >= 1
+        }
+        // Nobody falls below 1 in anything.
+        let chance = dice(seed)
+        let least = breed.trained(admiral("B", 9, [2, 2, 2, 2]), mut chance)
+        assert [least.attack, least.defence, least.maneuvering, least.coordination] == [1, 1, 1, 1]
+    }
+}
+
+test "admirals above the limit come down to it, wherever they lead" {
+    let (catalogue, request) = (sample_catalogue(), sample_request(CLOSED, 0))
+    request.limits.admiral_level = 1
+    let breed = Breed { catalogue, request, at: 0, per_level: 1, index: Places.of(catalogue) }
+    let side = sample_side()
+    let chance = dice(5)
+    breed.within_level(mut side, mut chance)
+    assert side.commander.level == 1 && side.commander.name == "First"
+    assert side.nations[0].forces[0].own_admiral().is_none() && side.nations[0].forces[1].own_admiral() is .Some(own) && own.level == 1 && own.name == "Second"
+}
+
+test "a technology brings what it stands on" {
+    let (catalogue, request) = (sample_catalogue(), sample_request(naval.setup.Free { research: true, ..CLOSED }, 0))
+    let breed = Breed { catalogue, request, at: 0, per_level: 3, index: Places.of(catalogue) }
+    let known: std.BTreeSet<str> = std.BTreeSet.new()
+    // The third needs one of two, so the first of them; the second needs both of its own.
+    breed.learn_one(mut known, "guns_3")
+    assert known.to_vec_cloned() == ["guns_1", "guns_2", "guns_3", "steel"]
+    let few: std.BTreeSet<str> = std.BTreeSet.new()
+    breed.learn_one(mut few, "guns_1")
+    breed.learn_one(mut few, "not in the catalogue")
+    assert few.to_vec_cloned() == ["guns_1", "not in the catalogue"]
+
+    let closed = sample_request(CLOSED, 0)
+    let strict = Breed { catalogue, request: closed, at: 0, per_level: 3, index: Places.of(catalogue) }
+    strict.learn_one(mut few, "steel")
+    assert few.len() == 2
+}
+
+test "mixes favour one kind of ship" {
+    let (catalogue, request) = (sample_catalogue(), sample_request(CLOSED, 0))
+    let breed = Breed { catalogue, request, at: 0, per_level: 3, index: Places.of(catalogue) }
+    assert breed.mix(.Screen, 6, 2) is .Some(strong) && ships(strong) == [60, 1, 30]
+    assert breed.mix(.Screen, 3, 1) is .Some(mild) && ships(mild) == [30, 2, 15]
+    // A group of which nothing is left goes.
+    assert breed.mix(.Capital, 6, 12) is .Some(big) && ships(big) == [12] && big.nations[0].forces[1].ships.is_empty()
+    assert breed.mix(.Submarine, 6, 2).is_none()
+}
+
+test "a fleet is cut to the budget and filled up again" {
+    let catalogue = sample_catalogue()
+    let costs: Vec<Vec<f64>> = [[100.0, 1_000.0]]
+    for seed in 0u32..30 {
+        // It costs 3,500. While the budget pays for the dearest ship, a cut never takes the last one.
+        for budget in [1_000i64, 2_000, 3_500, 9_000] {
+            let request = sample_request(naval.setup.Free { numbers: true, ..CLOSED }, budget * naval.setup.SCALE)
+            let breed = Breed { catalogue, request, at: 0, per_level: 3, index: Places.of(catalogue) }
+            let side = sample_side()
+            let chance = dice(seed)
+            assert breed.fits(mut side, costs, mut chance)
+            let sum: i64 = 0
+            for at in groups(side) {
+                let group = side.nations[at.nation].forces[at.force].ships[at.group]
+                assert group.count > 0
+                sum += group.count.to_i64() * (if group.design == 0 { 100 } else { 1_000 })
+            }
+            assert sum <= budget && sum > 0 && (budget < 9_000 || sum > 3_500)
+        }
+        // Nothing can be bought for less than one ship.
+        let poor = sample_request(naval.setup.Free { numbers: true, ..CLOSED }, 50 * naval.setup.SCALE)
+        let breed = Breed { catalogue, request: poor, at: 0, per_level: 3, index: Places.of(catalogue) }
+        let side = sample_side()
+        let chance = dice(seed)
+        assert !breed.fits(mut side, costs, mut chance)
+    }
+}
+
+test "a fleet whose numbers are fixed only has to be cheap enough" {
+    let (catalogue, dear, cheap) = (sample_catalogue(), sample_request(CLOSED, 3_499 * naval.setup.SCALE), sample_request(CLOSED, 3_500 * naval.setup.SCALE))
+    let costs: Vec<Vec<f64>> = [[100.0, 1_000.0]]
+    let side = sample_side()
+    let chance = dice(2)
+    assert !(Breed { catalogue, request: dear, at: 0, per_level: 3, index: Places.of(catalogue) }).fits(mut side, costs, mut chance)
+    assert (Breed { catalogue, request: cheap, at: 0, per_level: 3, index: Places.of(catalogue) }).fits(mut side, costs, mut chance)
+    assert side == sample_side() && chance.dice.count() == 0
+}
+
+test "what a fleet has otherwise" {
+    let (catalogue, request) = (sample_catalogue(), sample_request(CLOSED, 0))
+    let breed = Breed { catalogue, request, at: 0, per_level: 3, index: Places.of(catalogue) }
+    assert breed.differences(sample_side()).is_empty()
+    let side = sample_side()
+    side.nations[0].forces[0].ships[0].count = 12
+    side.nations[0].designs[0].modules.insert("front", "gun_2")
+    let _ = side.nations[0].designs[1].modules.remove("front")
+    side.nations[0].doctrine.grand = .Some("trade")
+    let _ = side.nations[0].technologies.insert("guns_2")
+    side.nations[0].forces[1].risk = .High
+    side.commander.level = 5
+    let told = [(change.what.clone(), change.before.clone(), change.after.clone()) for change in breed.differences(side)]
+    assert told == [
+        ("Swift", "15", "17"), ("Swift: Front Guns", "The gun_1", "The gun_2"), ("Heavy: Front Guns", "The gun_1", "None"), ("Grand Doctrine", "None", "trade")
+        ("The guns_2", "Not Researched", "Researched"), ("2nd: Engagement Risk", "Medium", "High"), ("Admiral Level", "4", "5")
+    ]
+}
+
+test "a brood is taken from the front" {
+    let waiting: Vec<naval.setup.Side> = []
+    for radar in 0i64..5 { waiting.push(naval.setup.Side { radar, ..naval.setup.Side.usual() }) }
+    assert [side.radar for side in take_front(mut waiting, 2)] == [0, 1] && [side.radar for side in waiting] == [2, 3, 4]
+    assert [side.radar for side in take_front(mut waiting, 48)] == [2, 3, 4] && waiting.is_empty()
+}

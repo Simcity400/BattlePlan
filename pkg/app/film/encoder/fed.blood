@@ -1,0 +1,226 @@
+/// A program that this one feeds: pictures go into its input, what it says comes out of its output and its errors. Rust: video-export/src/transport.rs.
+///
+/// On Windows it lies in a job that ends with this program, so no encoder is left behind. It gets no window of a console.
+namespace app.film.encoder
+
+/// What encoding takes from outside.
+pub bundle Encoding = { sys.process.Native, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.tasks.Tasks }
+
+/// How everybody says that somebody wanted it so.
+pub const CANCELLED: str = "cancelled"
+
+/// The end of everything here, from any task. Whoever waits for an encoder's program is let go because that program is ended. Checked between two pictures, and in all that takes longer.
+///
+/// A program that hangs with its input full holds up whoever writes into it. So beside a film a task of its own waits in `guard`, and whoever encodes calls `over` when he is done:
+///
+/// ```blood
+/// scope {
+///     fork { stop.guard() }
+///     ..encode..
+///     stop.over()
+/// }
+/// ```
+pub struct Stop {
+    priv asked: std.sync.Atomic<bool>
+    priv bell: std.sync.Latch
+    priv running: Mutex<Active>
+}
+/// The number of the program that runs now, 0 for none, and what is known of it while somebody writes to it.
+priv struct Active { pid: u64 = 0, write: Option<Write> = .None, is_stuck: bool = false }
+@derive(Copy)
+priv struct Write { still: sys.process.Standstill, within: u64 }
+/// So long an encoder may stand still before it is given up, as in the Rust app. One that computes, reads or writes takes as long as it needs: the user sees how far it is and can end it.
+const STALLS: u64 = 30_000_000_000
+pub fn Stop.new() -> Stop { Stop { asked: std.sync.Atomic.new(false), bell: std.sync.Latch.new(1), running: Mutex.new(Active {}) } }
+/// Everybody closes his own when nobody can ask it any more: `defer Stop.close(move stop)`.
+pub fn Stop.close(move stop: Stop) {
+    let Stop { running, .. } = move stop
+    let _ = Mutex.into_inner(move running)
+}
+/// Never waits, 0.1 us.
+pub fn Stop.ask(stop: Stop) {
+    stop.asked.store(true, .Release)
+    stop.bell.count_down()
+}
+pub fn Stop.is_asked(stop: Stop) -> bool { stop.asked.load(.Acquire) }
+/// For `codec.webp.Crew`.
+pub fn Stop.flag(stop: Stop) -> view std.sync.Atomic<bool> from { stop } { stop.asked }
+/// Nobody needs the guard any more.
+pub fn Stop.over(stop: Stop) { stop.bell.count_down() }
+/// Waits until the end is asked for, and ends the program that runs then. Meanwhile it looks after whoever writes to one, for a write can't end by itself when that program stops reading. All of
+/// it under the lock of `adopt` and `release`, so that nobody ends the next program for this one.
+pub fn Stop.guard(stop: Stop) needs { std.sys.Process, sys.process.Native } {
+    while !stop.bell.wait_timeout(std.time.nanos(SLICE)) {
+        stop.running.with { mut held =>
+            if held.write is .Some(write) {
+                let own = write
+                let is_over = own.still.is_over(SLICE, own.within)
+                held.write = if is_over { .None } else { .Some(own) }
+                if is_over {
+                    held.is_stuck = true
+                    end_program(held.pid)
+                }
+            }
+        }
+    }
+    if stop.is_asked() { stop.running.with { mut held => end_program(held.pid) } }
+}
+priv fn end_program(pid: u64) needs { std.sys.Process } { if pid != 0 { let _ = try std.sys.Process.kill(pid, 9) } }
+/// From now on this program is ended with the rest. One that begins too late is ended at once.
+priv fn Stop.adopt(stop: Stop, pid: u64) needs { std.sys.Process } {
+    stop.running.with { mut held =>
+        held = Active { pid }
+        if stop.is_asked() { end_program(pid) }
+    }
+}
+/// The program is about to be waited for: after that its number may be another's.
+priv fn Stop.release(stop: Stop) { stop.running.with { mut held => held = Active {} } }
+
+/// Why it went wrong, in the words of the Rust app. `is_stopped`: because somebody wanted it so.
+@derive(Eq)
+pub struct EncoderFault { pub why: str, pub is_stopped: bool = false }
+fn stopped() -> EncoderFault { EncoderFault { why: CANCELLED, is_stopped: true } }
+fn fault(why: str) -> EncoderFault { EncoderFault { why: why.clone() } }
+
+/// `said`: what came out and nobody has read yet.
+linear struct Fed { priv child: std.sys.IoChild, said: std.bytes.Bytes }
+fn Fed.start(program: str, words: [str], stop: Stop) -> Fed needs { std.sys.Process } fails { std.sys.IoError } {
+    let command = std.sys.command(program)
+    for word in words { command.args.push(word.clone()) }
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions.piped())?
+    stop.adopt(child.pid().to_u64())
+    Fed { child: move child, said: std.bytes.Bytes.new() }
+}
+/// False when it takes nothing more. Waits while it is behind.
+fn Fed.write(mut fed: Fed, stop: Stop, bytes: [u8]) -> bool needs { sys.process.Native } { fed.write_within(stop, bytes, STALLS) }
+/// `within`: how long it may stand still over it. That ends the program only while somebody is in `Stop.guard`.
+fn Fed.write_within(mut fed: Fed, stop: Stop, bytes: [u8], within: u64) -> bool needs { sys.process.Native } {
+    let still = sys.process.Standstill.of(fed.child.pid())
+    stop.running.with { mut held => held.write = .Some(Write { still, within }) }
+    let sent = try fed.child.write_all(bytes)
+    stop.running.with { mut held =>
+        held.write = .None
+        sent.is_ok() && !held.is_stuck
+    }
+}
+/// Whether the program that runs was ended because it took nothing more.
+fn Stop.is_stuck(stop: Stop) -> bool { stop.running.with { mut held => held.is_stuck } }
+fn Fed.close_input(mut fed: Fed) needs { std.sys.Process } { fed.child.close_stdin() }
+fn Fed.kill(mut fed: Fed) needs { std.sys.Process } { end_program(fed.child.pid().to_u64()) }
+/// Takes in what lies there already.
+fn Fed.peek(mut fed: Fed) { let _ = try fed.child.read_stdout_within(mut fed.said, 0) }
+
+/// How long one look at a program that says nothing takes, before it is asked again whether anybody still wants to know.
+priv const SLICE: u64 = 50_000_000
+/// What came of waiting for its output. `Over`: no more will come, or nobody wants it any more.
+@derive(Copy, Eq)
+enum Came { More, Over, Stuck }
+fn Fed.hear(mut fed: Fed, stop: Stop, within: u64) -> Came needs { sys.process.Native } {
+    let still = sys.process.Standstill.of(fed.child.pid())
+    loop {
+        if stop.is_asked() { return .Over }
+        let read = try fed.child.read_stdout_within(mut fed.said, SLICE)
+        match read {
+            .Ok(count) => return if count > 0 { .More } else { .Over }
+            .Err(refused) => if !(refused.kind is .TimedOut) { return .Over }
+        }
+        if still.is_over(SLICE, within) { return .Stuck }
+    }
+}
+/// How it ended, and the end of what it wrote about its troubles.
+struct Exited { exit: Option<std.sys.Exit>, errors: str, is_late: bool }
+fn Exited.is_good(own: Exited) -> bool { own.exit is .Some(.Code { code }) && code == 0 }
+/// `FFmpeg failed: ..`, `FFmpeg exited with status exit code: 1`.
+fn Exited.text(own: Exited, what: str) -> str {
+    if own.is_late { return "$what timed out" }
+    if !own.errors.is_empty() { return "$what failed: ${own.errors}" }
+    match own.exit {
+        .Some(.Code { code }) => "$what exited with status ${if std.os.target() is .Windows { "exit code" } else { "exit status" }}: $code"
+        .Some(.Signal { number }) => "$what exited with status signal: $number"
+        _ => "$what did not report how it exited"
+    }
+}
+/// Waits until it has ended by itself, its input closed, or ends it: when `is_unwanted`, as soon as `stop` is asked, and when it stands still. FFmpeg writes a long film once more at its end, which
+/// takes a slow disk minutes. `close` still has to follow.
+fn Fed.ended(mut fed: Fed, stop: Stop, is_unwanted: bool) -> Exited needs { std.sys.Process, std.sys.Clock, sys.process.Native } { fed.end_by(stop, is_unwanted, std.u64.MAX) }
+/// `until`: when it has to have ended, on the clock.
+priv fn Fed.end_by(mut fed: Fed, stop: Stop, is_unwanted: bool, until: u64) -> Exited needs { std.sys.Process, std.sys.Clock, sys.process.Native } {
+    fed.close_input()
+    let still = sys.process.Standstill.of(fed.child.pid())
+    let (exit, is_ended_by_us, is_late): (Option<std.sys.Exit>, bool, bool) = (.None, is_unwanted, false)
+    if is_unwanted { fed.kill() }
+    loop {
+        if stop.is_asked() && !is_ended_by_us {
+            is_ended_by_us = true
+            fed.kill()
+        }
+        let ended = try fed.child.wait_within(SLICE)
+        match ended {
+            .Ok(own) => {
+                exit = own
+                if own.is_some() { break }
+            }
+            .Err(_) => break
+        }
+        if std.sys.Clock.now() >= until || still.is_over(SLICE, STALLS) {
+            is_late = true
+            if !is_ended_by_us { fed.kill() }
+            break
+        }
+    }
+    stop.release()
+    let errors = std.bytes.Bytes.new()
+    while std.sys.Clock.now() < until {
+        let read = try fed.child.read_stderr_within(mut errors, SLICE)
+        if !(read is .Ok(count) && count > 0) { break }
+    }
+    Exited { exit, is_late, errors: last_lines(std.text.from_utf8_lossy(errors.view_of())) }
+}
+/// Nothing of it is left, also when it still runs.
+fn Fed.close(move fed: Fed, stop: Stop) needs { std.sys.Process } {
+    stop.release()
+    let Fed { child, .. } = move fed
+    child.abort()
+}
+/// The most that is kept of what a program says about its troubles.
+priv const LONGEST_ERRORS: u64 = 4096
+/// The last lines that hold something, without the blanks at their ends.
+fn last_lines(text: str) -> str {
+    let lines: Vec<str> = []
+    for line in game.text.lines(text) {
+        let own = game.text.trim_end(line)
+        if !own.is_empty() { lines.push(own.to_owned()) }
+    }
+    let whole = std.text.join(lines, "\n")
+    if whole.len() <= LONGEST_ERRORS { return whole }
+    let from = whole.len() - LONGEST_ERRORS
+    while !whole.is_char_boundary(from) { from += 1 }
+    "${whole[from..]}"
+}
+
+/// All that a program says, when it does so within so many nanoseconds.
+fn output_of(program: str, words: [str], within: u64, stop: Stop) -> Vec<u8> needs { std.sys.Process, std.sys.Clock, sys.process.Native } fails { EncoderFault } {
+    if stop.is_asked() { fail stopped() }
+    let fed = Fed.start(program, words, stop) catch { refused => fail fault(refused.kind.message()) }
+    fed.close_input()
+    let (until, is_late, said): (u64, bool, Vec<u8>) = (std.sys.Clock.now().saturating_add(within), false, [])
+    loop {
+        if stop.is_asked() { break }
+        if std.sys.Clock.now() >= until {
+            is_late = true
+            break
+        }
+        let read = try fed.child.read_stdout_within(mut fed.said, SLICE)
+        match read {
+            .Ok(count) => if count == 0 { break }
+            .Err(refused) => if !(refused.kind is .TimedOut) { break }
+        }
+    }
+    said.push_bytes(fed.said.view_of())
+    let exited = fed.end_by(stop, is_late, until)
+    fed.close(stop)
+    if stop.is_asked() { fail stopped() }
+    if is_late || exited.is_late { fail fault("FFmpeg probe timed out") }
+    if !exited.is_good() { fail fault(exited.text("FFmpeg probe")) }
+    said
+}

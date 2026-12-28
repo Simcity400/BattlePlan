@@ -1,0 +1,100 @@
+/// Fetches one file over HTTPS with the system's certificates: WinHTTP on Windows, libcurl on Linux.
+///
+/// TLS is the system's own, so it agrees on what the system can. (ADR 1428 promises the Rust app's hybrid key exchange, which
+/// neither does everywhere.)
+namespace window.download
+
+pub struct Wanted {
+    pub address: str
+    /// What the server is told: the program's name and version.
+    pub agent: str
+    pub accept: str
+    /// Plain HTTP to this computer, for tests. Everywhere else only HTTPS is asked, also after a redirect.
+    pub plain_loopback: bool = false
+    /// Seconds until the whole answer must be there; 0 for as long as something comes.
+    pub within: u32 = 0
+    /// The proxy that this computer goes through. Whoever starts the program reads it.
+    pub ways: Ways
+}
+
+pub enum Failed {
+    /// The address, the connection or the certificate. `why` is for a person.
+    Unreachable { why: str }
+    CutOff { why: str }
+}
+
+/// A server's answer whose content still has to be read. It belongs to one task.
+///
+/// WinHTTP and libcurl wait in the system, so a thread of its own talks to the server and this only hears what came. `stop`
+/// ends a wait at once; then the thread is left to itself and ends with the call that it is in.
+pub linear struct Answer {
+    pub status: u32
+    /// How many bytes the server says will come.
+    pub length: Option<u64>
+    priv heard: sys.threads.Heard<News>
+}
+
+pub shareable extern service Callbacks { @c_symbol("window_download") fn fetches() -> std.ffi.CFn<fn(u64) -> u32> }
+
+/// What the thread tells.
+priv enum News { Begun { status: u32, length: Option<u64> }, Came(Vec<u8>), Over, Broke(Failed) }
+priv struct Job { wanted: Wanted, teller: sys.threads.Teller<News> }
+
+/// So many pieces of up to 64 KB may lie unread before the server has to wait.
+priv const AHEAD: u64 = 4
+
+/// Follows redirects; any other status is an answer. Every address on the way must be allowed, and each host gets the proxy
+/// that is meant for it.
+pub fn Answer.open(wanted: Wanted, stop: Option<view Mutex<sys.threads.Stop>>) -> Answer needs { Callbacks, sys.threads.Native } fails { Failed } {
+    let (heard, teller) = sys.threads.line<News>(AHEAD)
+    if move sys.threads.alone(Callbacks.fetches(), Job { wanted: wanted.clone(), teller }) is .Some(job) {
+        let Job { teller, .. } = move job
+        teller.close()
+        heard.close()
+        fail .Unreachable { why: "the system gives no thread for it" }
+    }
+    let news = heard.next(stop)
+    if news is .Some(.Begun { status, length }) { return Answer { status, length, heard } }
+    heard.close()
+    if news is .Some(.Broke(failed)) { fail failed.clone() }
+    fail .Unreachable { why: STOPPED }
+}
+priv const STOPPED: str = "it was stopped"
+
+/// Appends what came and says how much; 0 at the end.
+pub fn Answer.read(mut answer: Answer, mut into: Vec<u8>, stop: Option<view Mutex<sys.threads.Stop>>) -> u64 fails { Failed } {
+    match answer.heard.next(stop) {
+        .Some(.Came(piece)) => { into.append_copy(piece); piece.len() }
+        .Some(.Broke(failed)) => fail failed.clone()
+        .Some(_) => 0
+        .None => fail .CutOff { why: STOPPED }
+    }
+}
+pub fn Answer.close(move answer: Answer) {
+    let Answer { heard, .. } = move answer
+    heard.close()
+}
+
+@c_fn("window_download")
+pub fn fetches(key: u64) -> u32 {
+    let Job { wanted, teller } = std.hot.box_into_inner<Job>(key)
+    provide { Http, Curl, window.win32.Win32, std.sys.Clock.Live } {
+        match move (try Request.open(wanted)) {
+            .Err(failed) => { let _ = teller.tell(.Broke(failed.clone())) }
+            .Ok(request) => {
+                if teller.tell(.Begun { status: request.status, length: request.length }) { tell_all(mut request, teller) }
+                request.close()
+            }
+        }
+    }
+    teller.close()
+    1
+}
+priv fn tell_all(mut request: Request, teller: sys.threads.Teller<News>) needs { Http, Curl, window.win32.Win32, std.sys.Clock } {
+    loop {
+        let piece: Vec<u8> = []
+        let news: News = match (try request.read(mut piece)) { .Ok(0) => .Over, .Ok(_) => .Came(piece), .Err(failed) => .Broke(failed.clone()) }
+        let more = news is .Came(_)
+        if !teller.tell(news) || !more { return }
+    }
+}

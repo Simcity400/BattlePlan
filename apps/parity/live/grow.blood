@@ -1,0 +1,44 @@
+/// How long an open map stays behind its campaign on a long recording: `parity_live grow FILE.battleplan`.
+///
+/// The file is opened once for the map, whose hours are read whole, and then again as if the recorder had written since: the directory of its last run lies elsewhere (a save, or a compaction, which
+/// lays out the end of the file alone), or those of all runs do. The keys and the last chapter of such a run are looked through again; the cells of the hours that a real save adds come on top.
+namespace parity_live
+
+priv fn ms_since(began: u64) -> str needs { std.sys.Clock } { "${(std.sys.Clock.now() - began) / 1_000_000} ms" }
+fn grow(path: str) needs { publish.Outside, facts.kit.Content } fails { publish.Failed } {
+    let own = campaign.open.Campaign.start(campaign.open.Opening { path: path.clone(), joins: std.BTreeMap.new() }, record.write.Stop.new()) catch { why => fail publish.Failed { why: why.text() } }
+    defer own.close()
+    let began = std.sys.Clock.now()
+    let kept = MapKept.open(own)?
+    defer kept.close()
+    say("the map opened with all hours: ${ms_since(began)}, ${kept.held.bytes() / 1_048_576} MB, ${own.recording.runs.len()} runs")
+    // The scan for damage: the whole file once, and behind a save what is not known to be whole.
+    let unpacker = kept.hand.recording.container.unpacker()
+    defer unpacker.close()
+    let sound = record.file.Sound.nothing()
+    for scan in 0..3u64 {
+        let scanning = std.sys.Clock.now()
+        let parts = kept.hand.recording.container.damaged_since(mut sound, { => true }, mut unpacker) catch { why => fail publish.Failed { why: why.text() } }
+        say("scan $scan for damage: ${ms_since(scanning)}, ${if parts is .Some(own) { own.len() } else { 0 }} parts, ${sound.len()} places known to be whole")
+    }
+    for round in 0..3u64 {
+        for every in [false, true] {
+            let opening = std.sys.Clock.now()
+            let hand = campaign.open.Hand.open(own.known(), record.write.Stop.new()) catch { why => fail publish.Failed { why: why.text() } }
+            let opened = ms_since(opening)
+            let count = hand.recording.container.runs.len()
+            for at in 0..count { if every || at + 1 == count { hand.recording.container.runs[at].page = .Some(record.file.Extent { offset: round * 2 + (if every { 1 } else { 0 }), stored: 0, raw: 0, codec: .Packed, check: 0 }) } }
+            let reading = std.sys.Clock.now()
+            let news = kept.held.read(hand.recording, .Runs)
+            let read = ms_since(reading)
+            let taking = std.perf.now_ns()
+            let is_taken = kept.held.take(news) is .Some(_)
+            let took = (std.perf.now_ns() - taking) / 1000
+            let left = std.mem.replace(mut kept.hand, move hand)
+            left.close()
+            say("round $round, ${if every { "every run elsewhere" } else { "one save" }}: the hand $opened, its hours $read, taken in $took us")
+            if !is_taken { fail publish.Failed { why: "not taken in" } }
+            while kept.held.next() is .Some(step) { let _ = kept.held.take(kept.held.read(kept.hand.recording, step)) }
+        }
+    }
+}

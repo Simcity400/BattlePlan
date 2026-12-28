@@ -1,0 +1,447 @@
+/// `render` and `export`: what is asked for becomes a `Film`, before any file is opened, and what came of it the reply. Whoever provides `Films` makes it.
+namespace app.agent
+
+/// Who draws and encodes films: `app.film`, whose layer `main` provides beside `Outside`. A test makes up what comes of one.
+pub shareable service Films {
+    /// Makes the file at `film.out`, whole or not at all, and asks `asker.is_cancelled()` at least ten times a second. `now`: the app of the session that the command runs in: its pages, notes,
+    /// settings and shown campaign count as they stand, instead of the saved ones below `film.data`.
+    fn make(film: Film, now: Option<view settings.app.App>, asker: Asker) -> Filmed fails { NotFilmed }
+}
+
+/// A picture or a film as somebody asked for it. Everything that is no option of the command stands as the Rust app's `parse_export` leaves it.
+@derive(Eq)
+pub struct Film {
+    pub recording: str
+    pub target: settings.export.Target
+    pub out: str
+    /// Whose saved pages, notes, settings and pictures count: `--data`, or in a session its own folder. `cache`: another place than below it for what may be deleted.
+    pub data: Option<str>
+    pub cache: Option<str> = .None
+    /// Whether the system wants a dark look, for settings that leave it to the system.
+    pub is_dark: bool = true
+    /// Only for reading content. The output is checked against every configured folder.
+    pub usable: Option<settings.choices.Folders> = .None
+    pub size: [u32; 2]
+    /// Nobody chose the size, or the frames a second: they may be made smaller for `size_limit`.
+    pub is_size_free: bool
+    pub is_fps_free: bool
+    pub branch: Option<u64>
+    pub joins: std.BTreeMap<str, str>
+    pub overwrites: bool
+    /// How a page is laid out; the widgets that fit if nobody says.
+    pub page: Option<settings.export.Arrange>
+    pub quality: settings.export.Quality
+    pub media: Media
+    pub has_date_stamp: bool
+    pub follows_pinned: bool
+    pub crop: settings.export.Crop
+    pub camera: Option<settings.map.Place>
+    pub viewport: Option<[u32; 2]>
+    pub preset: Option<settings.export.Shape>
+    pub interface: settings.export.InterfaceScale
+    /// In megabytes.
+    pub size_limit: Option<f64>
+    pub framings: Vec<settings.export.KeyFraming>
+    pub follow: Option<Follow>
+    pub country: Option<str>
+    pub follow_zoom: f32
+    /// Widgets over or beside the map, or the widgets of a page that are shown.
+    pub layout: Template
+    pub slots: Vec<Slot>
+    /// Where the one widget of the layout `corner` lies: 0 or 1 of what is free on the right and below.
+    pub corner: [f32; 2]
+    /// Where the game was found, for whoever has set no folders.
+    pub found: Installed
+    /// Folders beside those of the game that nothing is written into.
+    pub guarded: Vec<str>
+}
+@derive(Eq)
+pub enum Media {
+    Picture { hour: f64 }
+    /// `speed`: hours a second, or as long as is usual. `cut_seconds`: how long the card of a gap stands. `loops`: a GIF or WebP, and what comes at its end.
+    Video { from_: i32, to: i32, fps: u32, speed: Option<f64>, is_linear: bool, cut_seconds: f64, loops: Option<(settings.export.LoopFormat, settings.export.Seam)> }
+}
+@derive(Copy, Eq)
+pub struct Follow { pub target: settings.export.FollowTarget, pub unit: Option<settings.export.UnitRef> = .None }
+@derive(Eq)
+pub struct Template { pub name: str, pub slots: u64, pub arrange: Option<settings.export.Arrange> }
+@derive(Eq)
+pub struct Slot { pub page: settings.pages.PageId, pub widget: settings.pages.PlacementId, pub placed: Option<settings.export.Placed> }
+
+/// What came of it. `frames`: how many were drawn. `left_out`: a page's widgets that had no room, as `PAGE/N`.
+@derive(Eq)
+pub struct Filmed { pub path: str, pub size: [u32; 2], pub frames: u64, pub fps: Option<u32>, pub backend: Option<str>, pub left_out: Vec<str>, pub warnings: Vec<str> }
+@derive(Copy, Eq)
+pub enum FilmFault { Export, Card, Encoder, HourOutside, Target }
+@derive(Eq)
+pub struct NotFilmed { pub fault: FilmFault = .Export, pub why: str }
+priv fn NotFilmed.failure(unfinished: NotFilmed) -> agent.Failure {
+    let why = unfinished.why.clone()
+    match unfinished.fault {
+        .Card => agent.Failure.failed("gpu.unavailable", why)
+        .Encoder => agent.Failure.failed("encoder.unavailable", why)
+        .HourOutside => agent.Failure.usage("hour.outside", why)
+        .Target => agent.Failure.usage("target.invalid", why).with_hint("`app state --fields pages,page` lists a session's pages and widgets. Pages come from --data's saved pages, or from the session given with --session.")
+        .Export => agent.Failure.failed("export.failed", why)
+    }
+}
+/// What whoever waits is told of a film on its way: `asker.progress(film_progress(progress))`.
+pub fn film_progress(progress: settings.export.Progress) -> std.json.Value {
+    game.json.object([("done", game.json.of_u64(progress.frame.to_u64())), ("hour", game.json.of_i64(progress.hour.to_i64())), ("of", game.json.of_u64(progress.frames.to_u64())), ("what", game.json.of_text("frames"))])
+}
+
+/// The session that a film is made in: what of it isn't in its app.
+struct Studio { place: Place, is_dark: bool, usable: Option<settings.choices.Folders> }
+/// Answers `render` and `export`. `now`, `studio`: the session that the command runs in: its pages, notes, settings, folders and shown campaign count as they stand, instead of the saved ones.
+fn film(request: agent.request.Request, asker: Asker, now: Option<view settings.app.App>, studio: Option<Studio>) -> agent.Reply needs { Outside, Films } {
+    filmed(request, asker, now, studio) catch { refused => agent.Reply.failed(refused.clone()) }
+}
+priv fn filmed(request: agent.request.Request, asker: Asker, now: Option<view settings.app.App>, studio: Option<Studio>) -> agent.Reply needs { Outside, Films } fails { agent.Failure } {
+    let is_picture = request.command.name() == "render"
+    let recording = recording_of(request)?
+    let endings: Vec<str> = if is_picture { ["png"] } else { ["mp4", "gif", "webp"] }
+    let out = output_of_request(request, endings, recording, asker)?
+    let guarded = own_folders(request.data)
+    if asker.guard is .Some(own) { for folder in own.folders { guarded.push(folder.clone()) } }
+    let wanted = read_film(request, recording, out, if now.is_none() { found_folders(.None) } else { Installed { game: "", user: "" } }, guarded)?
+    if studio is .Some(own) {
+        // Whoever asks may have given `--data` of his own: the session's pages have their pictures in the session's folder.
+        wanted.data = own.place.data.clone()
+        wanted.cache = own.place.cache.clone()
+        wanted.is_dark = own.is_dark
+        wanted.usable = own.usable.clone()
+    }
+    let done = Films.make(wanted, now, asker) catch { unfinished => fail if asker.is_cancelled() { cancelled() } else { unfinished.failure() } }
+    film_reply(wanted, done, request.text("target") ?? "")
+}
+
+fn film_reply(wanted: Film, done: Filmed, target: str) -> agent.Reply needs { std.sys.Fs } {
+    let found = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(done.path))
+    let reply = agent.Reply.ok(film_json(wanted, done, target, if found is .Ok(stat) { stat.len } else { 0 }))
+    if found is .Err(refused) { reply = (move reply).warn("export.warning", "Couldn't read the size of ${at_path(done.path, refused)}") }
+    for warning in done.warnings { reply = (move reply).warn("export.warning", warning) }
+    reply
+}
+
+fn film_json(film: Film, done: Filmed, target: str, bytes: u64) -> std.json.Value {
+    let out: Vec<(str, std.json.Value)> = [("path", game.json.of_text(done.path)), ("bytes", game.json.of_u64(bytes)), ("size", pixels_json(done.size[0], done.size[1]))]
+    match film.media {
+        .Picture { hour } => {
+            out.push(("at", app.data.time(hour.floor().to_i32())))
+            out.push(("target", game.json.of_text(target)))
+        }
+        .Video { from_, to, .. } => {
+            out.push(("format", game.json.of_text(small_ending(film.out))))
+            out.push(("frames", game.json.of_u64(done.frames)))
+            out.push(("fps", if done.fps is .Some(fps) { game.json.of_u64(fps.to_u64()) } else { .Null }))
+            out.push(("from", app.data.time(from_)))
+            out.push(("to", app.data.time(to)))
+        }
+    }
+    if done.backend is .Some(backend) { out.push(("backend", game.json.of_text(backend))) }
+    if !done.left_out.is_empty() { out.push(("leftOut", game.json.of_texts(done.left_out))) }
+    game.json.object(move out)
+}
+
+// The options. Whatever is wrong is refused in the order and in the words of the Rust app.
+
+priv fn invalid(why: str) -> agent.Failure { agent.Failure.usage("options.invalid", why) }
+/// `map`, `page:PAGE`, `widget:PAGE/N`.
+fn film_target(text: str) -> settings.export.Target fails { agent.Failure } {
+    if text == "map" { return .Map }
+    if text.starts_with("page:") && text.len() > "page:".len() { return .Page(settings.pages.PageId { text: "${text["page:".len()..]}" }) }
+    if !text.starts_with("widget:") { fail agent.Failure.usage("target.invalid", "--target takes map, page:PAGE or widget:PAGE/N") }
+    let .Some((page, number)) = halves_from_the_end("${text["widget:".len()..]}") else { fail agent.Failure.usage("target.invalid", "a widget is named by its page as well as its number: widget:PAGE/N") }
+    let read: Option<u32> = try std.num.parse_u32(number)
+    let .Some(widget) = read else { fail agent.Failure.usage("target.invalid", "$number is not a widget number") }
+    .Widget(settings.pages.PageId { text: page }, settings.pages.PlacementId { number: widget })
+}
+/// `PAGE/N` at its last stroke, if there is a page before it.
+priv fn halves_from_the_end(text: str) -> Option<(str, str)> {
+    let parts = text.split("/")
+    let last = parts[parts.len() - 1].clone()
+    if parts.len() < 2 || last.len() + 1 == text.len() { return .None }
+    .Some(("${text[..text.len() - last.len() - 1]}", last))
+}
+/// The options that say something only of the map, and only of pages and widgets.
+priv const OF_THE_MAP: [str; 8] = ["camera", "viewport", "crop", "follow", "country", "follow-zoom", "layout", "corner"]
+priv fn check_target_options(request: agent.request.Request, target: str) fails { agent.Failure } {
+    let is_map = target == "map"
+    let has_places = request.list("framing").any({ framing => framing.contains(":") })
+    let has_words = request.list("framing").any({ framing => !framing.contains(":") })
+    let stray: Option<str> = .None
+    if is_map { if request.flag("followPinned") { stray = .Some("follow-pinned") } else if has_words { stray = .Some("framing") } } else {
+        for key in OF_THE_MAP { if stray.is_none() && request.get(agent.registry.camel(key)).is_some() { stray = .Some(key.clone()) } }
+        if stray.is_none() && has_places { stray = .Some("framing") }
+    }
+    if request.flag("audio") { fail invalid(if is_map { NO_MAP_AUDIO } else { NO_AUDIO_SOURCE }) }
+    if stray is .Some(key) { fail invalid("--$key is for ${if is_map { "pages and widgets" } else { "the map" }}, and --target is $target.") }
+    if target.starts_with("widget:") && !request.list("slot").is_empty() { fail invalid("--slot is for the map and pages, and --target is $target.") }
+}
+// The dialog says the same (A4).
+priv const NO_MAP_AUDIO: str = "Map audio is not in the app's export yet: the map's sound plays live and is not mixed into exported frames."
+priv const NO_AUDIO_SOURCE: str = "Page and widget exports are silent. Turn audio off to export the video."
+
+/// `render` and `export` as values. `found`: the game's folders on this computer.
+fn read_film(request: agent.request.Request, recording: str, out: str, found: Installed, guarded: [str]) -> Film fails { agent.Failure } {
+    let target_text = request.text("target") ?? ""
+    let target = film_target(target_text)?
+    check_target_options(request, target_text)?
+    // Hours are looked at before all the rest.
+    let ending = small_ending(out)
+    let format: Option<settings.export.LoopFormat> = if ending == "gif" { .Some(.Gif) } else if ending == "webp" { .Some(.Webp) } else { .None }
+    let is_picture = request.command.name() == "render"
+    let (hour, from_, to): (f64, i32, i32) = if is_picture { (picture_hour(request.text("hour") ?? "")?, 0, 0) } else { (0.0, app.data.when(request.text("from") ?? "")?, app.data.when(request.text("to") ?? "")?) }
+    let joins = film_joins(request.list("join"))?
+    let options = Options.read(request)?
+    if options.follow.is_some() && !options.framings.is_empty() { fail invalid("--follow and --framing choose different cameras; give one") }
+    if options.follow.is_some() && request.text("country").is_none() { fail invalid("battleplan export needs --country with --follow") }
+    if options.seam.is_some() && format.is_none() { fail invalid("battleplan export needs --format with --seam") }
+    let media: Media = if is_picture { .Picture { hour } } else {
+        let loops: Option<(settings.export.LoopFormat, settings.export.Seam)> = if format is .Some(own) { .Some((own, options.seam ?? .StartEqualsEnd)) } else { .None }
+        .Video { from_, to, fps: options.frames_a_second(format.is_some())?, speed: options.speed, is_linear: request.flag("linear"), cut_seconds: options.cut_seconds ?? 1.0, loops }
+    }
+    check_slots(target, options.layout, options.slots)?
+    Film {
+        recording: recording.clone(), target, out: out.clone(), data: request.data.clone(), size: options.size ?? usual_size(options.preset, format.is_some()), is_size_free: options.size.is_none(), is_fps_free: options.fps.is_none() && format.is_none()
+        branch: options.branch, joins, overwrites: request.flag("overwrite"), page: options.page, quality: options.quality, media, has_date_stamp: options.has_date_stamp, follows_pinned: request.flag("followPinned"), crop: options.crop
+        camera: options.camera, viewport: options.viewport, preset: options.preset, interface: options.interface, size_limit: options.size_limit, framings: options.framings.clone(), follow: options.follow
+        country: if request.text("country") is .Some(country) { .Some(std.text.ascii_upper_str(country)) } else { .None }, follow_zoom: options.follow_zoom, layout: options.layout.clone(), slots: options.slots.clone(), corner: options.corner, found: found.clone(), guarded: guarded.to_vec(),
+    }
+}
+/// `4:2`: 4 goes on from 2. Whether there are such histories is seen when the recording is opened.
+priv fn film_joins(texts: [str]) -> std.BTreeMap<str, str> fails { agent.Failure } {
+    let joins = std.BTreeMap.new<str, str>()
+    for text in texts {
+        let .Some((child, parent)) = split_at(text, ":") else { fail agent.Failure.usage("join.invalid", "--join takes CHILD:PARENT, not ${game.text.quoted(text)}.") }
+        joins.insert(child, parent)
+    }
+    joins
+}
+/// `120.5` lies between two hours; anything else is an hour or a date.
+priv fn picture_hour(text: str) -> f64 fails { agent.Failure } {
+    let number: Option<f64> = try std.num.parse_f64(text)
+    if text.split(".").len() == 2 && number is .Some(hour) {
+        if !hour.is_finite() { fail invalid("--hour takes an hour such as 120 or 120.5") }
+        return hour
+    }
+    app.data.when(text)?.to_f64()
+}
+/// The size of a picture or a film for which nobody chose one.
+priv fn usual_size(preset: Option<settings.export.Shape>, is_loop: bool) -> [u32; 2] {
+    let .Some(shape) = preset else { return if is_loop { settings.export.DEFAULT_LOOP_SIZE } else { settings.export.DEFAULT_SIZE } }
+    if is_loop { return shape.usual_size(true, settings.export.DEFAULT_LOOP_SIZE) }
+    for (_, size) in shape.sizes() { if std.num.min(size[0], size[1]) == 1080 { return size } }
+    settings.export.DEFAULT_SIZE
+}
+
+/// The options one by one.
+struct Options {
+    size: Option<[u32; 2]> = .None
+    has_date_stamp: bool = true
+    preset: Option<settings.export.Shape> = .None
+    interface: settings.export.InterfaceScale = .Auto
+    camera: Option<settings.map.Place> = .None
+    viewport: Option<[u32; 2]> = .None
+    crop: settings.export.Crop = settings.export.Crop.FULL
+    quality: settings.export.Quality = .High
+    seam: Option<settings.export.Seam> = .None
+    follow: Option<Follow> = .None
+    layout: Template
+    corner: [f32; 2] = [1.0f32, 0.0f32]
+    fps: Option<u32> = .None
+    branch: Option<u64> = .None
+    speed: Option<f64> = .None
+    cut_seconds: Option<f64> = .None
+    size_limit: Option<f64> = .None
+    follow_zoom: f32 = 1.0f32
+    page: Option<settings.export.Arrange> = .None
+    framings: Vec<settings.export.KeyFraming> = []
+    slots: Vec<Slot> = []
+}
+/// In the order in which the Rust app reads them, so that of two wrong ones the same is named.
+priv fn Options.read(request: agent.request.Request) -> Options fails { agent.Failure } {
+    let own = Options { layout: template_of("map-only")? }
+    if request.text("size") is .Some(text) { own.size = .Some(film_size(text)?) }
+    if request.text("dateStamp") is .Some(text) {
+        match text {
+            "on" => own.has_date_stamp = true
+            "off" => own.has_date_stamp = false
+            _ => fail invalid("--date-stamp takes on or off, not $text")
+        }
+    }
+    if request.text("preset") is .Some(text) { own.preset = .Some(shape_of_film(text)?) }
+    if request.text("interfaceScale") is .Some(text) { own.interface = interface_of(text)? }
+    if request.text("camera") is .Some(text) { own.camera = .Some(place_in(finite(text, 3, "--camera takes X,Z,HEIGHT")?)) }
+    if request.text("viewport") is .Some(text) { own.viewport = .Some(viewport_of(text)?) }
+    if request.text("crop") is .Some(text) {
+        let edges = finite(text, 4, "--crop takes X,Y,W,H as fractions of the view")?
+        own.crop = settings.export.Crop { x: edges[0], y: edges[1], width: edges[2], height: edges[3] }
+        if own.crop.normalized() != own.crop { fail invalid(settings.export.BAD_CROP) }
+    }
+    if request.text("quality") is .Some(text) {
+        match text {
+            "standard" => own.quality = .Standard
+            "high" => own.quality = .High
+            "max" => own.quality = .Max
+            _ => fail invalid("--quality takes standard, high or max, not $text")
+        }
+    }
+    if request.text("seam") is .Some(text) {
+        match text {
+            "end" => own.seam = .Some(.StartEqualsEnd)
+            "pingpong" => own.seam = .Some(.PingPong)
+            _ => fail invalid("--seam takes end or pingpong, not $text")
+        }
+    }
+    if request.text("follow") is .Some(text) { own.follow = .Some(follow_of(text)?) }
+    if request.text("layout") is .Some(text) { own.layout = template_of(text)? }
+    if request.text("corner") is .Some(text) { own.corner = corner_of(text)? }
+    if request.whole("fps") is .Some(fps) {
+        if fps < 0 || fps > std.u32.MAX.to_i64() { fail invalid("--fps takes a whole number of frames a second") }
+        own.fps = .Some(fps.to_u32())
+    }
+    if request.whole("branch") is .Some(branch) {
+        if branch < 0 { fail invalid("--branch takes a whole number") }
+        own.branch = .Some(branch.to_u64())
+    }
+    if request.number("speed") is .Some(speed) {
+        if !speed.is_finite() || speed <= 0.0 { fail invalid("--speed takes hours a second above zero") }
+        own.speed = .Some(speed)
+    }
+    if request.number("cutSeconds") is .Some(cut) {
+        if !cut.is_finite() || cut < 0.0 { fail invalid("--cut-seconds takes zero or more seconds") }
+        own.cut_seconds = .Some(cut)
+    }
+    if request.number("sizeLimit") is .Some(limit) { own.size_limit = .Some(settings.export.parse_size_limit(agent.registry.shown(limit)) catch { undone => fail invalid(why_undone(undone)) }) }
+    if request.number("followZoom") is .Some(zoom) {
+        own.follow_zoom = zoom.to_f32()
+        if !own.follow_zoom.is_finite() || own.follow_zoom <= 0.0f32 { fail invalid("--follow-zoom takes a factor above zero") }
+    }
+    for text in request.list("framing") { own.add_framing(text)? }
+    for text in request.list("slot") { own.slots.push(slot_of(text)?) }
+    own
+}
+priv fn Options.add_framing(mut own: Options, text: str) fails { agent.Failure } {
+    match text {
+        "fit" => own.page = .Some(.Grid)
+        "full" => own.page = .Some(.Page)
+        "viewport" => own.page = .Some(.Viewport)
+        _ => {
+            if !text.contains(":") { fail invalid("--framing takes fit, full or viewport for a page, or HOUR:X,Z,HEIGHT for the map, not $text") }
+            own.framings.push(framing_of(text)?)
+        }
+    }
+}
+/// The frames a second that were asked for, if a film or a loop can have them, or the usual ones.
+priv fn Options.frames_a_second(own: Options, is_loop: bool) -> u32 fails { agent.Failure } {
+    let .Some(fps) = own.fps else { return if is_loop { 15 } else { 60 } }
+    if is_loop && !settings.export.LOOP_FPS.any({ known => known == fps }) { fail invalid("--fps takes ${settings.export.LOOP_FPS_CHOICES}") }
+    if !is_loop && settings.export.Fps.of(fps).is_none() { fail invalid("--fps takes ${settings.export.FPS_CHOICES}") }
+    fps
+}
+/// `count` finite numbers with commas between them, or `why`.
+priv fn finite(text: str, count: u64, why: str) -> Vec<f32> fails { agent.Failure } {
+    if numbers(text) is .Some(own) && own.len() == count && own.all({ number => number.is_finite() }) { return own }
+    fail invalid(why)
+}
+priv fn place_in(own: [f32]) -> settings.map.Place { settings.map.Place { x: own[0], z: own[1], height: own[2] } }
+/// The halves around the first `mark`.
+priv fn split_at(text: str, mark: str) -> Option<(str, str)> {
+    let found: Option<u64> = try text.find(mark)
+    let at = found?
+    .Some(("${text[..at]}", "${text[at + mark.len()..]}"))
+}
+priv fn film_size(text: str) -> [u32; 2] fails { agent.Failure } {
+    let .Some((wide, high)) = split_at(text, "x") else { fail invalid("--size takes WxH") }
+    let (width, height): (Option<u32>, Option<u32>) = (try std.num.parse_u32(wide), try std.num.parse_u32(high))
+    let size = [width ?? fail invalid("--size takes a whole width"), height ?? fail invalid("--size takes a whole height")]
+    if settings.export.size_refusal(size[0], size[1]) is .Some(why) { fail invalid(why) }
+    size
+}
+priv fn viewport_of(text: str) -> [u32; 2] fails { agent.Failure } {
+    let .Some((wide, high)) = split_at(text, "x") else { fail invalid("--viewport takes WxH") }
+    let (width, height): (Option<u32>, Option<u32>) = (try std.num.parse_u32(wide), try std.num.parse_u32(high))
+    if (width ?? 0) == 0 { fail invalid("--viewport takes a whole width") }
+    if (height ?? 0) == 0 { fail invalid("--viewport takes a whole height") }
+    [width ?? 0, height ?? 0]
+}
+priv fn shape_of_film(text: str) -> settings.export.Shape fails { agent.Failure } {
+    if std.text.eq_ignore_ascii_case(text, "view") { return .View }
+    for shape in settings.export.Shape.ALL { if std.text.eq_ignore_ascii_case(shape.label(), text) { return shape } }
+    fail invalid("--preset takes view, 16:9, 9:16 or 1:1, not $text")
+}
+priv fn interface_of(text: str) -> settings.export.InterfaceScale fails { agent.Failure } {
+    if std.text.eq_ignore_ascii_case(text, "auto") { return .Auto }
+    let digits = text.clone()
+    while digits.ends_with("%") { digits = "${digits[..digits.len() - 1]}" }
+    let percent: Option<u16> = try std.num.parse_u16(digits)
+    if percent is .Some(own) && settings.export.INTERFACE_STEPS.any({ step => step == own }) { return .Percent(own) }
+    fail invalid("--interface-scale takes auto, 75, 125, 150 or 200, not $text")
+}
+/// `HOUR:X,Z,HEIGHT`.
+priv fn framing_of(text: str) -> settings.export.KeyFraming fails { agent.Failure } {
+    let whole = "--framing takes HOUR:X,Z,HEIGHT with a height above zero"
+    let .Some((before, behind)) = split_at(text, ":") else { fail invalid(whole) }
+    let hour: Option<i32> = try std.num.parse_i32(game.text.trim(before))
+    let .Some(at) = hour else { fail invalid(whole) }
+    let place = place_in(finite(behind, 3, "--framing takes HOUR:X,Z,HEIGHT")?)
+    if place.height <= 0.0f32 { fail invalid(whole) }
+    settings.export.KeyFraming { hour: at, place }
+}
+/// `front`, `territory`, `unit:7`, `unit:army:7`.
+fn follow_of(text: str) -> Follow fails { agent.Failure } {
+    if text == "front" { return Follow { target: .Front } }
+    if text == "territory" { return Follow { target: .Territory } }
+    let is_army = text.starts_with("unit:army:")
+    let digits: str = if is_army { "${text["unit:army:".len()..]}" } else if text.starts_with("unit:") { "${text["unit:".len()..]}" } else { "" }
+    let number: Option<u64> = try std.num.parse_u64(digits)
+    let .Some(id) = number else { fail invalid("--follow takes front, territory, unit:ID or unit:army:ID, not $text") }
+    Follow { target: .Unit, unit: .Some(if is_army { .Army(id) } else { .Division(id) }) }
+}
+priv fn template_of(text: str) -> Template fails { agent.Failure } {
+    match text {
+        "map-only" => Template { name: "map-only", slots: 0, arrange: .None }
+        "beside" | "below" => Template { name: "beside", slots: 1, arrange: .Some(.Beside) }
+        "two-beside" | "two-below" => Template { name: "two-beside", slots: 2, arrange: .Some(.Beside) }
+        "corner" => Template { name: "corner", slots: 1, arrange: .Some(.Corners) }
+        "two-corners" => Template { name: "two-corners", slots: 2, arrange: .Some(.Corners) }
+        _ => fail invalid("--layout takes map-only, beside, two-beside, corner or two-corners (below and two-below at 9:16), not $text")
+    }
+}
+priv fn corner_of(text: str) -> [f32; 2] fails { agent.Failure } {
+    match text {
+        "top-left" => [0.0f32, 0.0f32]
+        "top-right" => [1.0f32, 0.0f32]
+        "bottom-left" => [0.0f32, 1.0f32]
+        "bottom-right" => [1.0f32, 1.0f32]
+        _ => fail invalid("--corner takes top-left, top-right, bottom-left or bottom-right, not $text")
+    }
+}
+/// `PAGE/N`, or `PAGE/N:X,Y,W,H` in parts of the frame.
+priv fn slot_of(text: str) -> Slot fails { agent.Failure } {
+    let (widget, rect): (str, Option<str>) = if split_at(text, ":") is .Some((before, behind)) { (before, .Some(behind)) } else { (text.clone(), .None) }
+    let .Some((page, number)) = halves_from_the_end(widget) else { fail invalid("--slot takes PAGE/N, a widget by its page and number, then :X,Y,W,H to place it") }
+    let read: Option<u32> = try std.num.parse_u32(number)
+    let .Some(id) = read else { fail invalid("$number is not a widget number") }
+    let placed: Option<settings.export.Placed> = .None
+    if rect is .Some(own) {
+        let edges = finite(own, 4, "--slot takes PAGE/N:X,Y,W,H as fractions of the frame")?
+        placed = .Some(settings.export.Placed { x: edges[0], y: edges[1], w: edges[2], h: edges[3] }.clamped())
+    }
+    Slot { page: settings.pages.PageId { text: page }, widget: settings.pages.PlacementId { number: id }, placed }
+}
+/// Over the map there are as many widgets as the layout has places; on a page only its own, each once.
+priv fn check_slots(target: settings.export.Target, layout: Template, slots: [Slot]) fails { agent.Failure } {
+    match target {
+        .Map => if slots.len() != layout.slots { fail invalid("--layout ${layout.name} takes ${layout.slots} --slot PAGE/N, not ${slots.len()}") }
+        .Page(page) => {
+            for at in 0..slots.len() {
+                let own: view Slot = slots[at]
+                if own.page != page { fail invalid("--slot ${own.page.text} is not on the page exported, ${page.text}") }
+                for before in 0..at { if slots[before].widget == own.widget { fail invalid("--slot ${page.text}/${own.widget.number} is given twice") } }
+            }
+        }
+        .Widget(_, _) => {}
+    }
+}

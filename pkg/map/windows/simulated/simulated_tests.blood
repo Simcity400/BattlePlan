@@ -1,0 +1,131 @@
+/// The signatures of the battle window, called as their examples say. What needs the game and a card is never run: the compiler looks into a signature only once somebody calls it.
+namespace map.windows.simulated
+
+test "a flag is lighter under the pointer and darker while it is held down" {
+    assert PictureOf.Flag(.Plain).light() == 0 && PictureOf.Flag(.Over).light() == 26 && PictureOf.Flag(.Down).light() == -26 && PictureOf.SmallFlag.light() == 0
+    assert PictureOf.Portrait.size() == [156, 210] && PictureOf.Flag(.Down).size() == [41, 26] && PictureOf.SmallFlag.size() == [10, 7]
+}
+
+/// Uses a value up that nobody made.
+priv fn swallow<T: ?Discard>(move own: T) { swallow<T>(move own) }
+struct Bad { why: str }
+priv fn look_at(_answer: bool) {}
+
+test "every signature of the battle window can be called as its example says" {
+    if std.u64.black_box(0) == 1 {
+        provide { std.sys.Host, sys.files.Native, std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.maths.C64, lua.Native, shade.Loader, wgpu.Calls, wgpu.Memory, sys.process.Native, std.Unsafe } { provide { shade.Com } {
+            let read: Option<Shown> = try beside_the_pictures(sys.missing(), sys.missing(), sys.missing(), sys.missing(), sys.missing())
+            look_at(read is .Some(_))
+            whole_life(sys.missing(), sys.missing(), sys.missing())
+        } }
+    }
+}
+
+/// NS12's job: the texts of an hour. The room stays for the next one.
+priv fn beside_the_pictures(files: map.windows.land_combat.texts.CommanderFiles, texts: content.texts.localisation.Localisation, catalogue: naval.setup.Catalogue, setup: naval.setup.Setup, report: naval.setup.Report) -> Shown needs { content.Reading, sys.maths.C } fails { content.Failure, map.windows.host.Unshown } {
+    let room = BattleRoom.read(files)?
+    room.stage(StageGiven { texts, catalogue, setup, report, hour: 0 })?
+}
+
+/// The same hour written down by hand, as a test of the window does it.
+priv fn by_hand() -> Shown {
+    let hover = map.windows.land_combat.texts.HoverTexts { text: "about it", later: "more about it" }
+    let ships = ShipRow {
+        column: .Battle, sprite: "battleship", count: 2, strength: 80, organisation: 95, escape: .Some(40), is_leaving: true, has_pride: true, is_unknown: false, flag: .Some("flag/GER"), title: "2 Bismarck", hover: hover.clone()
+    }
+    let planes = PlaneRow { icons: ["GFX_navalcombat_ship_icon_cv_fighter"], flying: 12, full: 20, is_grounded: false, flag: .None, title: "Bf 109T", hover: hover.clone() }
+    let admiral = AdmiralShown { name: "Erich Raeder", skills: [2, 3, 1, 1], traits: [("bold", hover.clone())], portrait: .None }
+    let own = SideShown { admiral: [admiral], flag: .Some("flag/GER"), figures: Figures.default(), is_crowded: false, ships: [ships], planes: [planes] }
+    let enemy = SideShown { admiral: [], flag: .None, figures: Figures { light_guns: "120", ..Figures.default() }, is_crowded: true, ships: [], planes: [] }
+    Shown {
+        title: UNNAMED, terrain: "ocean", night: false, weather: [("weather_rain_heavy", hover.clone())], balance: 50, sides: [own, enemy]
+        hovers: [("header_container/carrier_penalty_attacker", hover.clone())], pride: hover, pride_color: .Some([1.0, 0.75, 0.5, 1.0]), is_fleeing: false
+    }
+}
+
+/// NS12 and A7, from the opening of the page to its end.
+priv fn whole_life(move own: map.windows.host.Host, setup: naval.setup.Setup, catalogue: naval.setup.Catalogue) needs { map.world.Loading, sys.maths.C64 } {
+    let card: wgpu.Card = sys.missing()
+    let passes: shade.Passes = sys.missing()
+    let opened = try Theatre.open(card, passes, own.art, .Rgba8Unorm)
+    match move opened {
+        .Ok(theatre) => {
+            let pictures = Pictures.new()
+            let texts: content.texts.localisation.Localisation = sys.missing()
+            let brought = try between_two_pictures(mut theatre, mut pictures, mut own, mut card, setup, catalogue)
+            look_at(brought is .Ok(_))
+            let drawn = try a_picture(mut theatre, pictures, own, texts, card, passes)
+            look_at(drawn is .Ok(_))
+            let art = own.window_art(pictures.flags(), 1.0)
+            alone(own.given(texts, art), pictures)
+            theatre.leave()
+            theatre.lost()
+            pictures.release(mut own)
+            theatre.close()
+        }
+        .Err(_) => ()
+    }
+    own.close()
+    swallow(move card)
+    swallow(move passes)
+}
+
+priv fn between_two_pictures(mut theatre: Theatre, mut pictures: Pictures, mut host: map.windows.host.Host, mut card: wgpu.Card, setup: naval.setup.Setup, catalogue: naval.setup.Catalogue) needs { map.world.Loading } fails { Bad } {
+    let wanted = theatre.ask(Play { name: setup.name, hours: 40, hour: .Some(3), report: 7, art: 1 })
+    let .Some(scene) = wanted else { return }
+    let read: Vec<(PictureAsk, Option<content.image.Rgba>)> = []
+    for ask in pictures.asks(setup, catalogue) {
+        let size = ask.of.size()
+        read.push((ask.clone(), .Some(content.image.Rgba { width: size[0], height: size[1], pixels: [] })))
+    }
+    let uploads = map.base.Uploads.new(card)
+    let put: Option<()> = try pictures.arrive(mut host, card, mut uploads, move read, setup, catalogue)
+    let sent = try uploads.send(mut card)
+    look_at(sent is .Ok(_))
+    if put is .None { fail Bad { why: "not on the card" } }
+    look_at(theatre.arrive(scene, .Ok(by_hand())) && !theatre.arrive(scene, .Err(.Failed("the job broke off"))))
+}
+
+priv fn a_picture(mut theatre: Theatre, pictures: Pictures, host: map.windows.host.Host, texts: content.texts.localisation.Localisation, card: wgpu.Card, passes: shade.Passes) needs { map.world.Loading, sys.maths.C64 } fails { Bad } {
+    let now: u64 = 5
+    let art = host.window_art(pictures.flags(), 1.5)
+    let given = host.given(texts, art)
+    let is_new = theatre.turn(given, pictures, 1.5)
+    if theatre.take_wanted() is .Some(wanted) { look_at(wanted.sprites.is_empty()) }
+    let place = StagePlace { corner: [320.0, 96.0], width: 1100.0, seen: [320, 96, 1100, 700], pointer: .Some([500.0, 200.0]), is_down: false }
+    let is_moved = theatre.point(host, given, .Some(place), [1920, 1080], now)
+    look_at(is_new || is_moved || theatre.disengages() || theatre.next_change(now) is .Some(_) || theatre.awaits().is_empty() || theatre.version() > 0 || theatre.tip_refusal() is .Some(_))
+    match theatre.stage() {
+        .Setting => ()
+        .Failed(why) => fail Bad { why: why.to_owned() }
+        .Shown(own) => look_at(own.size[0] > 0.0 && !own.said.is_empty() && own.tip is .None)
+    }
+    theatre.follow(card, passes, given.pictures.art)
+    let filled = try theatre.fill(card, passes, given)
+    if filled is .Err(_) { fail Bad { why: "the card is lost" } }
+    let ring = wgpu.Ring.new()
+    let pieces: Vec<wgpu.Piece> = Vec.new_linear<wgpu.Piece>()
+    let encoder = card.encoder()
+    if !theatre.is_sent() {
+        let written = try theatre.write(card, mut ring, mut pieces, mut encoder)
+        look_at(written is .Ok(_))
+    }
+    theatre.draw_ahead(mut encoder)
+    let target: wgpu.TextureView = sys.missing()
+    let pass = encoder.render("page", [wgpu.ColorAttachment { view: target }], .None)
+    theatre.paint(mut pass, [1920, 1080])
+    theatre.paint_tip(mut pass, [1920, 1080])
+    pass.end()
+    swallow(move ring)
+    swallow(move pieces)
+    swallow(move encoder)
+}
+
+/// A comparison of quads: the window without a page around it.
+priv fn alone(given: map.gui.files.Given<map.gui.sprites.WindowArt>, pictures: Pictures) needs { sys.maths.C, sys.maths.C64 } {
+    let window = BattleWindow.new()
+    let shown = try window.show(given, by_hand(), pictures, map.windows.host.WindowView { scale: 1.0 })
+    look_at(shown is .Ok(.New))
+    if window.form.composition() is .Some(own) { look_at(own.region_of(DISENGAGE) is .Some(_) && own.told.title is .Some(_)) }
+    look_at(WINDOW.len() > 0)
+}

@@ -1,0 +1,53 @@
+namespace record.derive
+
+test "a colour lies between its neighbours in the list" {
+    let list: [f32; 10] = [0.0, 0.0, 0.0, 0.0, 0.0, 10.0, 1.0, 1.0, 1.0, 1.0]
+    assert listed_colour(list, 5.0) == [0.5, 0.5, 0.5, 0.5] && listed_colour(list, -3.0) == [0.0; 4] && listed_colour(list, 99.0) == [1.0; 4]
+    assert listed_colour(list[..5], 5.0) == [1.0; 4]
+    assert world_from_pixel(100, 3.0, 10.0) == (3.0, 89.0)
+}
+
+priv const RED: Style = Style { color: [200, 0, 0, 255], pulse: false, fill: 0.5 }
+priv const BLUE: Style = Style { color: [0, 0, 200, 255], pulse: true, fill: 1.0 }
+priv fn scripted(hour: i32, move targets: Vec<TargetOp>, move forced: RefreshDecision) -> ScriptedProjection {
+    let settings = ColourSettings { thickness: .None, gradient: .Some(3), channel: [1.0, 2.0], province_count: 4 }
+    ScriptedProjection { mode: "manpower", hour, update_daily: true, forced: move forced, political: [0.25, 0.75], layers: [.Colour { program: LayerProgram { targets: move targets }, settings }, .Empty] }
+}
+priv fn on(id: TargetId, move provinces: Vec<u32>, operation: ColourOp) -> TargetOp { TargetOp { id, provinces: move provinces, operation } }
+
+test "a scripted mode paints once a day and keeps what a script leaves alone" {
+    let first = scripted(5, [on(.Country(1), [1, 2], .Set(RED)), on(.State(9), [2, 6], .Set(BLUE))], .Value(false)).apply(.None)
+    assert first.draw.channels == [Source.Mode, .Empty] && first.draw.layer is .Some(layer) && layer.region_of == [0, 1, 2, 0, 0, 0, 2] && layer.styles.len() == 2 && layer.gradient == .Some(3)
+    let .Some(painted) = first.colour else { assert false }
+    // An hour later nothing is painted anew, unless the script says so.
+    let later = scripted(6, [on(.Country(1), [1, 2], .Clear)], .Value(false)).apply(.Some(painted))
+    assert later.colour is .Some(same) && same == painted
+    let forced = scripted(6, [on(.Country(1), [1, 2], .Keep), on(.State(9), [2, 5], .Keep)], .Value(true)).apply(.Some(painted))
+    // Kept only where the provinces are the same.
+    assert forced.colour is .Some(now) && now.layers[0].borders[0].style == .Some(RED) && now.layers[0].borders[1].style is .None
+    let refused = scripted(6, [], .Refused("the script failed")).apply(.Some(painted))
+    assert refused.warnings == ["the script failed"] && refused.draw.channels[0] == .Empty && refused.draw.layer is .None
+    let midnight = scripted(24, [], .Value(false)).apply(.Some(painted))
+    assert midnight.colour is .Some(clean) && clean.layers[0].borders.is_empty()
+}
+
+test "a channel is mixed with the numbers of its own layer" {
+    let draw = Draw.of([.Country, .Mode], [0.25, 0.75])
+    assert draw.channel_constants()[0] == .Some([0.25, 0.75]) && draw.channel_constants()[1] is .None
+    draw.layer = .Some(ModeLayer { region_of: [], styles: [], thickness: .None, gradient: .None, channel: [3.0, 4.0] })
+    assert draw.channel_constants()[1] == .Some([3.0, 4.0])
+    assert Attributes { control: 2, contested: 1, gradient: .Some(5) }.packed() == 0x0105_0102 && Attributes { control: 2, contested: 0, gradient: .None }.packed() == 2
+}
+
+test "a name's bounds hold all its letters" {
+    let letter = Letter { corners: [[1.0, 0.0, 5.0], [3.0, 0.0, 5.0], [3.0, 0.0, -2.0], [1.0, 0.0, -2.0]], uv: [0.0; 4], page: 0, color: [1.0; 4] }
+    let other = Letter { corners: [[-7.0, 0.0, 1.0]; 4], ..letter }
+    let .Some(name) = WorldName.new("GER", "Reich", [letter, other], 1.0) else { assert false }
+    assert name.bounds == [-7.0, -2.0, 3.0, 5.0] && WorldName.new("GER", "", [], 1.0) is .None
+    assert name.summary().starts_with("GER: \"Reich\" font size 0.00, 0 spaces between characters, 2 glyphs,") && name.summary().ends_with("world x -7..3 z -2..5")
+}
+
+test "a count that is not whole says so" {
+    let snow = SnowSummary { provinces: 9, complete: false, with_snow: 3, shown_snow: 2, shown_mud: 1, missing_edges: 4 }
+    assert snow.line() == "9 provinces (incomplete), 3 with snow, 2 drawn snowed, 1 drawn muddy, 4 retained snow/mud edge cells unavailable"
+}

@@ -1,0 +1,43 @@
+namespace collector.observe.changes.political_status
+
+priv const STATUS: u64 = 0x10000
+priv fn elected(date: i32) -> engine.memory.Image {
+    let made = collector.observe.changes.Made.new()
+    made.put_32(STATUS + engine.parts.PoliticalStatus.LAST_ELECTION.offset, date.to_u32())
+    made.image()
+}
+
+test "the daily update touches the structure of politics only when an election was held in it" {
+    provide { collector.timing.Marking, collector.slots.Native } {
+        let cases: [(Option<i32>, Option<i32>, bool); 4] = [(.Some(7), .Some(7), false), (.Some(7), .Some(8), true), (.None, .Some(7), true), (.Some(7), .None, true)]
+        let look = collector.observe.changes.begin([STRUCTURE, POPULARITIES])
+        for (before, after, is_touched) in cases {
+            let answer: u64 = 0
+            provide { engine.memory.Memory.Recorded(if before is .Some(date) { elected(date) } else { engine.memory.Image.new([]) }) } { answer = daily_begins(STATUS) }
+            // Nothing in this memory leads to the country, so all of them count as touched.
+            assert collector.observe.changes.taken(POPULARITIES, mut look) == [collector.observe.changes.EVERY]
+            provide { engine.memory.Memory.Recorded(if after is .Some(date) { elected(date) } else { engine.memory.Image.new([]) }) } { daily_ends(STATUS, answer) }
+            assert collector.observe.changes.taken(STRUCTURE, mut look) == (if is_touched { [collector.observe.changes.EVERY] } else { [] })
+            assert collector.observe.changes.taken(POPULARITIES, mut look) == []
+        }
+        capitals_are_compared(mut look)
+        collector.observe.changes.end([STRUCTURE, POPULARITIES])
+    }
+}
+
+/// A capital is touched when the game stores another one.
+priv fn capitals_are_compared(mut look: u32) needs { collector.timing.Marking, collector.slots.Native } {
+    for (after, is_touched) in [(7u64, false), (8, true), (7 | 1 << 32, true)] {
+        let call = collector.observe.changes.call_of(.SetCapital, [COUNTRY])
+        provide { engine.memory.Memory.Recorded(with_capital(7)) } { assert set_capital_before(mut call) }
+        provide { engine.memory.Memory.Recorded(with_capital(after)) } { assert set_capital_after(mut call) }
+        assert collector.observe.changes.taken(STRUCTURE, mut look) == (if is_touched { [9] } else { [] })
+    }
+}
+priv const COUNTRY: u64 = 0x20000
+priv fn with_capital(state: u64) -> engine.memory.Image {
+    let made = collector.observe.changes.Made.new()
+    made.put_32(COUNTRY + engine.country.Country.ID.offset, 9)
+    made.put_64(COUNTRY + engine.country.Country.CAPITAL.offset, state)
+    made.image()
+}

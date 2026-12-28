@@ -1,0 +1,397 @@
+namespace content.layers
+
+test "listed aliases in the game and mod keep the real last constant" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("listed-case")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let game = "$root/steamapps/common/Game/common/script_constants"
+        let moddir = "$root/steamapps/workshop/content/394360/111/common/script_constants"
+        let item = "points={ schema={ any_key=yes data=int } award=41 }"
+        put("$game/a.txt", item.replace("41", "19"))?
+        put("$game/Z.txt", item.replace("41", "52"))?
+        put("$moddir/A.txt", item)?
+        let (identity, packed) = remembered_in(root)?
+        for patched in [false, true] {
+            if patched { put("$moddir/A.txt", item.replace("41", "83"))? }
+            let mount = mounted_again(root, identity, packed)?
+            defer content.script.close_sample(move mount)
+            mount.words = content.script.sample_words()
+            let layers = mount.layers()
+            let paths = script_files(layers, "common/script_constants/", ".txt")?
+            assert paths.len() == 3
+            let numbers = content.politics.script_constants.read(layers)?
+            if !patched { assert numbers.integer(["points", "award"])? == .Some(41) }
+            else {
+                assert mount.names_told() is .Some(_)
+                if (try numbers.integer(["points", "award"])) is .Ok(.Some(n)) && n != 41 {
+                    std.r#test.fail_msg("A Z a, patched top A, recorded 41 received $n")
+                }
+            }
+        }
+    }
+}
+
+test "an unrelated change leaves a tag with two spellings of the file alone" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("country-alias")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let game = "$root/steamapps/common/Game/common/names"
+        let moddir = "$root/steamapps/workshop/content/394360/111/common"
+        let pool = "AAA={ male={ names={ Alice } surnames={ Spring } } }"
+        put("$game/a.txt", pool.replace("Alice", "Bea"))?
+        put("$game/Z.txt", pool.replace("Alice", "Clara"))?
+        put("$moddir/names/A.txt", pool)?
+        let (identity, packed) = remembered_in(root)?
+        for patched in [false, true] {
+            if patched { put("$moddir/ideas/extra.txt", "# unrelated")? }
+            let mount = mounted_again(root, identity, packed)?
+            defer content.script.close_sample(move mount)
+            mount.words = content.script.sample_words()
+            let names = content.politics.names.read(mount.layers())?
+            let .Some((first, _)) = names.draw(names.for_country("", "AAA"), 3) else { assert false; return }
+            let name = std.text.from_utf8_lossy(first)
+            if name != "Alice" { std.r#test.fail_msg("patched=$patched AAA drew $name for Alice") }
+        }
+    }
+}
+
+test "both spellings of default contribute to one ordered pool" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("defaults")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let dir = "$root/steamapps/workshop/content/394360/111/common/names"
+        put("$dir/a.txt", "default={ male={ names={ First } surnames={ One } } }")?
+        put("$dir/b.txt", "DEFAULT={ male={ names={ Second } surnames={ Two } } }")?
+        let (identity, packed) = remembered_in(root)?
+        let old = ""
+        for patched in [false, true] {
+            if patched { std.sys.Fs.rename("$dir/a.txt", "$dir/c.txt")? }
+            let mount = mounted_again(root, identity, packed)?
+            defer content.script.close_sample(move mount)
+            mount.words = content.script.sample_words()
+            let names = content.politics.names.read(mount.layers())?
+            let draw = names.draw(names.for_country("", "BBB"), 7)
+            if draw is .Some((first, _)) {
+                let name = std.text.from_utf8_lossy(first)
+                if !patched { old = name.clone() }
+                else if old != name { std.r#test.fail_msg("seed 7 default gave $name for $old") }
+            } else { assert patched }
+        }
+    }
+}
+
+test "integer key follows the parsed token on lookup too" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("number-token")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let path = "$root/steamapps/workshop/content/394360/111/common/script_constants/year.txt"
+        let item = "points={ schema={ any_key=yes data=int } 1936=21 }"
+        put(path, item)?
+        let (identity, packed) = remembered_in(root)?
+        for patched in [false, true] {
+            if patched { put(path, item.replace("21", "91"))? }
+            let mount = mounted_again(root, identity, packed)?
+            defer content.script.close_sample(move mount)
+            mount.words = content.script.sample_words()
+            let numbers = content.politics.script_constants.read(mount.layers())?
+            if !patched { assert numbers.integer(["points", "1936"])? == .Some(21) }
+            else if (try numbers.integer(["points", "1936"])) is .Ok(.Some(n)) && n != 21 {
+                std.r#test.fail_msg("points.1936 returned $n for recorded 21")
+            }
+        }
+    }
+}
+
+test "a new winner is unreadable once while the first catalogue is made" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("unread")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let dir = "$root/steamapps/workshop/content/394360/111/common/script_constants"
+        let item = "points={ schema={ any_key=yes data=int } award=11 spare=33 }"
+        put("$dir/a.txt", item)?
+        let (identity, packed) = remembered_in(root)?
+        put("$dir/z.txt", "points={ schema={ any_key=yes data=int } award=79 }")?
+        let mount = mounted_again(root, identity, packed)?
+        defer content.script.close_sample(move mount)
+        mount.words = content.script.sample_words()
+        let layers = mount.layers()
+        assert mount.names_told() is .Some(_)
+        std.sys.Fs.rename("$dir/z.txt", "$root/unread")?
+        let _ = layers.name_doubts()
+        std.sys.Fs.rename("$root/unread", "$dir/z.txt")?
+        let numbers = content.politics.script_constants.read(layers)?
+        if (try numbers.integer(["points", "award"])) is .Ok(.Some(n)) && n != 11 {
+            let unsound = mount.is_unsound()
+            std.r#test.fail_msg("after one unread winner got $n for 11, unsound=$unsound")
+        }
+    }
+}
+
+test "replacement keeps the moved mod key and loses the one only in the recording" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("replace")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let moddir = "$root/steamapps/workshop/content/394360/111"
+        let descriptor = "name=\"Mine\"\nremote_file_id=\"111\"\nreplace_path=\"common/script_constants\"\n"
+        put("$moddir/descriptor.mod", descriptor)?
+        put("$root/player/mod/mine.mod", "$descriptor\npath=\"$moddir\"\n")?
+        let item = "p={ schema={ any_key=yes data=int } keep=71 }"
+        let game = "$root/steamapps/common/Game/common/script_constants"
+        put("$game/z.txt", item.replace("71", "29"))?
+        put("$moddir/common/script_constants/a.txt", item)?
+        put("$moddir/common/script_constants/b.txt", item.replace("keep", "lost"))?
+        let (identity, packed) = remembered_in(root)?
+        std.sys.Fs.rename("$moddir/common/script_constants/a.txt", "$moddir/common/script_constants/c.txt")?
+        std.sys.Fs.remove("$moddir/common/script_constants/b.txt")?
+        put("$game/z.txt", item.replace("71", "82"))?
+        let mount = mounted_again(root, identity, packed)?
+        defer content.script.close_sample(move mount)
+        mount.words = content.script.sample_words()
+        let numbers = content.politics.script_constants.read(mount.layers())?
+        assert numbers.integer(["p", "keep"])? == .Some(71)
+        assert (try numbers.integer(["p", "lost"])) is .Err(why) && why.why.contains("b.txt")
+    }
+}
+
+test "DLC and base game declarations underneath two differently ordered mods" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("dlc-order")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let game = "$root/steamapps/common/Game"
+        let dlc = "$game/dlc/dlc001_one/files"
+        let workshop = "$root/steamapps/workshop/content/394360"
+        let dir = "common/script_constants"
+        let item = "p={schema={any_key=yes data=int} award=25}"
+        put("$root/player/dlc_load.json", "{\"enabled_mods\":[\"mod/two.mod\",\"mod/mine.mod\"],\"disabled_dlcs\":[]}")?
+        put("$workshop/222/descriptor.mod", "name=\"Other\"\nremote_file_id=\"222\"\n")?
+        put("$root/player/mod/two.mod", "name=\"Other\"\npath=\"$workshop/222\"\nremote_file_id=\"222\"\n")?
+        put("$game/$dir/b.txt", item.replace("25", "5"))?
+        put("$dlc/$dir/b.txt", item.replace("25", "12"))?
+        put("$dlc/$dir/c.txt", item.replace("award", "dlc_value"))?
+        put("$workshop/111/$dir/a.txt", item.replace("25", "31"))?
+        put("$workshop/222/$dir/y.txt", item)?
+        let (identity, packed) = remembered_in(root)?
+        assert identity.mods.len() == 2
+        for phase in 0..3 {
+            if phase == 1 {
+                put("$game/$dir/b.txt", item.replace("25", "60"))?
+                put("$workshop/111/$dir/a.txt", item.replace("25", "44"))?
+            }
+            if phase == 2 {
+                std.sys.Fs.remove("$workshop/222/$dir/y.txt")?
+                put("$dlc/$dir/c.txt", item.replace("award", "dlc_value").replace("25", "54"))?
+            }
+            let mount = mounted_again(root, identity, packed)?
+            defer content.script.close_sample(move mount)
+            mount.words = content.script.sample_words()
+            let numbers = content.politics.script_constants.read(mount.layers())?
+            for name in ["award", "dlc_value"] {
+                if phase < 2 { assert numbers.integer(["p", name.clone()])? == .Some(25) }
+                else { assert (try numbers.integer(["p", name.clone()])) is .Err(_) }
+            }
+        }
+    }
+}
+
+test "a Lua number from another file changes the derived rule only" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("cross-file")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let game = "$root/steamapps/common/Game/common/defines"
+        let moddir = "$root/steamapps/workshop/content/394360/111/common/defines"
+        put("$game/a.lua", "NDefines={NTest={A=12}}")?
+        put("$moddir/z.lua", "NDefines.NTest.B=NDefines.NTest.A+7; NDefines.NTest.C=16")?
+        let (identity, packed) = remembered_in(root)?
+        for patched in [false, true] {
+            if patched { put("$game/a.lua", "NDefines={NTest={A=82}}")? }
+            let mount = mounted_again(root, identity, packed)?
+            defer content.script.close_sample(move mount)
+            mount.words = content.script.sample_words()
+            let rules = content.defines.read(mount.layers())?
+            assert rules.int32("NTest", "C")? == 16
+            if !patched { assert rules.int32("NTest", "B")? == 19 }
+            else { assert (try rules.int32("NTest", "B")) is .Err(_) }
+        }
+    }
+}
+
+test "switch from a DLC table to identical custom rows then a changed mod province" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("map-source")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let dlc = "$root/steamapps/common/Game/dlc/dlc001_one/files/map"
+        let moddir = "$root/steamapps/workshop/content/394360/111/map"
+        let map = "definitions=\"Private.csv\" provinces=\"provinces.bmp\" terrain=\"terrain.bmp\" rivers=\"rivers.bmp\" heightmap=\"heightmap.bmp\" tree_definition=\"trees.bmp\""
+        let rows = "0;0;0;0;land;false;plains;1\n1;1;2;3;land;false;forest;1\n"
+        put("$moddir/default.map", map)?
+        put("$dlc/Private.csv", rows)?
+        let (identity, packed) = remembered_in(root)?
+        put("$moddir/default.map", map.replace("Private.csv", "Local.csv"))?
+        for patched in [false, true] {
+            put("$moddir/Local.csv", if patched { rows.replace("forest", "hills") } else { rows.clone() })?
+            let mount = mounted_again(root, identity, packed)?
+            defer content.script.close_sample(move mount)
+            mount.words = content.script.sample_words()
+            let layers = mount.layers()
+            let actual = content.map.terrain.read_default_map(layers)?.file("definitions")?
+            let rows = content.map.province_terrains(layers.read(actual)?)?
+            assert rows.get_cloned(1) == .Some(std.bytes.of_str(if patched { "hills" } else { "forest" }))
+            for path in [std.text.ascii_lower_str(actual), "map/definition.csv"] {
+                let permission = layers.unsure([path.clone()])
+                assert (try permission.key("0")).is_ok()
+                if patched { assert (try permission.key("1")) is .Err(_) }
+                else { assert (try permission.key("1")).is_ok() }
+            }
+        }
+    }
+}
+
+test "damaged body of a valid name book must not silently certify current numbers" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("cut-book")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let path = "$root/steamapps/workshop/content/394360/111/common/script_constants/a.txt"
+        let item = "points={ schema={ any_key=yes data=int } award=36 }"
+        put(path, item)?
+        let (identity, packed) = remembered_in(root)?
+        let .Some(book) = index_of(["$root/cache"], identity.mods[0].hash, .Scripts, "") else { assert false; return }
+        let data = std.sys.Fs.read(book.book)?
+        std.sys.Fs.write(book.book, data[..data.len() - 1].to_vec())?
+        put(path, item.replace("36", "64"))?
+        let mount = mounted_again(root, identity, packed)?
+        defer content.script.close_sample(move mount)
+        mount.words = content.script.sample_words()
+        let numbers = content.politics.script_constants.read(mount.layers())?
+        let warning = mount.names_told() ?? ""
+        if (try numbers.integer(["points", "award"])) is .Ok(.Some(n)) && n != 36 && !warning.contains("today") {
+            std.r#test.fail_msg("truncated body admitted $n instead of 36 with warning '$warning'")
+        }
+    }
+}
+
+test "one damaged translation list with a valid directory cannot pass a wrong name" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("changed-text")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let path = "$root/steamapps/workshop/content/394360/111/localisation/english/a_l_english.yml"
+        let item = "\u{feff}l_english:\n OWNER: \"Alice\"\n SAME: \"Kept\"\n"
+        put(path, item)?
+        let (identity, packed) = remembered_in(root)?
+        let .Some(book) = index_of(["$root/cache"], identity.mods[0].hash, .Texts, "english") else { assert false; return }
+        let data = std.sys.Fs.read(book.book)?
+        put(path, item.replace("Alice", "Clara"))?
+        for damaged in [false, true] {
+            if damaged {
+                data[data.len() - 1] = data[data.len() - 1] ^ 1
+                std.sys.Fs.write(book.book, data)?
+            }
+            let mount = mounted_again(root, identity, packed)?
+            defer content.script.close_sample(move mount)
+            mount.words = content.script.sample_words()
+            let texts = content.texts.localisation.kept(mount.layers(), "english")?
+            assert texts.get("SAME") == .Some("Kept")
+            let warning = mount.names_told() ?? ""
+            if texts.get("OWNER") == .Some("Clara") && texts.withheld("OWNER") is .None && !warning.contains("today") {
+                std.r#test.fail_msg("damaged=$damaged, Clara for Alice, '$warning'")
+            }
+        }
+    }
+}
+
+test "an unrelated change keeps diagnostics in the language of the recording" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("diagnostics")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let game = "$root/steamapps/common/Game/localisation"
+        put("$game/other_l_french.yml", "\u{feff}l_french:\n BAD: \"\\q\"\n")?
+        put("$game/bad_l_english.yml", "\u{feff}l_english:\n BAD: \"\\q\"\n")?
+        put("$game/english/base_l_english.yml", "\u{feff}l_english:\n GAME: \"Base\"\n")?
+        let (identity, packed) = remembered_in(root)?
+        for patched in [false, true] {
+            if patched { put("$root/steamapps/workshop/content/394360/111/common/ideas/b.txt", "# patch")? }
+            let mount = mounted_again(root, identity, packed)?
+            defer content.script.close_sample(move mount)
+            let layers = mount.layers()
+            let whole = content.texts.localisation.kept(layers, "english")?
+            assert whole.get("GAME") == .Some("Base")
+            assert whole.logged.len() == 1 && whole.logged[0].contains("bad_l_english.yml")
+            assert whole.refused.is_empty() && whole.duplicates.is_empty()
+        }
+    }
+}
+
+test "a mod spelling which the game skips still hides the text underneath after a patch" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("masked-text")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let game = "$root/steamapps/common/Game/localisation"
+        let moddir = "$root/steamapps/workshop/content/394360/111"
+        for (path, key) in [("a_L_ENGLISH.yml", "FIRST"), ("b_l_english.YML", "SECOND")] {
+            let base = std.text.ascii_lower_str(path)
+            put("$game/$base", "\u{feff}l_english:\n $key: \"Base\"\n")?
+            put("$moddir/localisation/$path", "\u{feff}l_english:\n $key: \"Mod\"\n")?
+        }
+        let (identity, packed) = remembered_in(root)?
+        for phase in 0..3 {
+            if phase == 1 { put("$moddir/common/ideas/other.txt", "# unrelated")? }
+            if phase == 2 { std.sys.Fs.remove("$moddir/localisation/a_L_ENGLISH.yml")? }
+            let mount = mounted_again(root, identity, packed)?
+            defer content.script.close_sample(move mount)
+            let texts = content.texts.localisation.kept(mount.layers(), "english")?
+            for key in ["FIRST", "SECOND"] {
+                if texts.get(key) is .Some(value) { std.r#test.fail_msg("phase $phase: $key unexpectedly says $value") }
+            }
+        }
+    }
+}
+
+test "per-copy text reuse with a new overlay above a previously read game file" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("new-overlay")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let path = "localisation/english/a_l_english.yml"
+        let game = "$root/steamapps/common/Game"
+        let moddir = "$root/steamapps/workshop/content/394360/111"
+        put("$game/$path", "\u{feff}l_english:\n OWNER: \"Base\"\n")?
+        let (identity, packed) = remembered_in(root)?
+        for phase in 0..4 {
+            if phase == 1 { put("$moddir/$path", "\u{feff}l_english:\n OWNER: \"Overlay\"\n")? }
+            let (id, pack) = if phase == 2 { remembered_in(root)? } else { (identity.clone(), packed.clone()) }
+            let mount = mounted_again(root, id, pack)?
+            defer content.script.close_sample(move mount)
+            mount.keep_in("$root/cache/pieces", "1")
+            let texts = content.texts.localisation.kept(mount.layers(), "english")?
+            let expected = if phase == 2 { "Overlay" } else { "Base" }
+            assert texts.get("OWNER") == .Some(expected)
+            assert mount.keep_made().is_empty()
+        }
+    }
+}

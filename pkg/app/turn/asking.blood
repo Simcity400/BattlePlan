@@ -1,0 +1,236 @@
+/// Step 7: what the page, the windows and the open menu ask of the campaigns, each at the hour of this turn. The answers come out of memory; what isn't there yet is said by name in the widget
+/// that lacks it, and is asked of the campaign's own tasks.
+namespace app.turn
+
+/// What is read of a campaign in a turn. `line`: the place of its history among `Campaign.lines`. `offset`, `name`: of one that widgets of the page compare the shown one with.
+priv struct Asking { line: u64, offset: Option<i32> = .Some(0), name: Option<str> = .None, has_page: bool, other: Option<settings.campaigns.Role> = .None }
+
+/// All questions of the turn. An hour within what all answers hold for costs one comparison for each campaign and each window.
+fn App.read_all(mut a: App) needs { Drawing } {
+    let (.Some(role), .Some(sample)) = (a.state.campaigns().shown_role(), a.state.sample()) else { return a.follow_lists() }
+    let .Some(at) = a.place_of(role) else { return a.follow_lists() }
+    let .Some(line) = a.line_shown(at) else { return a.follow_lists() }
+    let moment = a.moment_of(sample)
+    let has_page = a.is_page_shown()
+    if has_page { a.answer_groups(at, moment.hour()) }
+    a.read_one(at, Asking { line, has_page }, moment)
+    // A popup can outlive the page or the assignment it was opened from.
+    let read: Vec<settings.campaigns.Role> = []
+    if has_page && a.state.compare() is .Some(compare) {
+        for other in compare.roles() {
+            if other == role { continue }
+            let .Some(place) = a.place_of(other) else { continue }
+            let .Some(own) = a.line_shown(place) else { continue }
+            let offset = compare.offset(other)
+            a.answer_groups(place, moment.hour().saturating_add(offset ?? 0))
+            read.push(other)
+            a.read_one(place, Asking { line: own, offset, name: .Some(a.name_beside(other, role)), has_page, other: .Some(other) }, moment)
+        }
+    }
+    for place in 0..a.own.held.len() {
+        let other = a.own.held[place].role
+        if other == role || read.contains(other) || !a.has_window_of(other) { continue }
+        if a.line_shown(place) is .Some(own) { a.read_one(place, Asking { line: own, has_page: false, other: .Some(other) }, moment) }
+    }
+    a.follow_lists()
+}
+/// A window over the page that shows the compared campaign.
+priv fn App.has_window_of(a: App, other: settings.campaigns.Role) -> bool {
+    for window in a.state.details().windows() {
+        if window.shown.other == .Some(other) { return true }
+    }
+    false
+}
+/// The hour of this turn and how time goes on, as widgets are told.
+fn App.moment_of(a: App, sample: game.time.Sample) -> dash.page.Moment {
+    dash.page.Moment { position: sample.position, hours_per_second: if sample.playing { a.state.playback().speed().hours_per_second() } else { 0.0 }, frame_rate: a.frame_rate(), is_playing: sample.playing, dt: a.clock.dt, is_reduced: a.dress.is_reduced, jumps: sample.generation }
+}
+/// How many pictures a second the user wants.
+fn App.frame_rate(a: App) -> f64 { app.base.frame_rate(a.state.settings().value(), a.shell.rate()) }
+/// What widgets that read another campaign are headed with; another history of the same one says its days.
+priv fn App.name_beside(a: App, role: settings.campaigns.Role, shown: settings.campaigns.Role) -> str {
+    let .Some(own) = a.state.campaigns().shown_in(role) else { return "Campaign ${role.number}" }
+    let name: str = a.state.notes().value().name_of(own.recording).to_owned()
+    let is_same = a.state.campaigns().shown_in(shown) is .Some(there) && there.recording.id == own.recording.id
+    if is_same { "$name \u{b7} ${value.date.format_day(own.branch.extent.first)} \u{2013} ${value.date.format_day(own.branch.extent.last)}" } else { name }
+}
+
+priv fn App.read_one(mut a: App, at: u64, asking: Asking, moment: dash.page.Moment) needs { Drawing } {
+    let role = a.own.held[at].role
+    let .Some(shown) = a.state.campaigns().shown_in(role) else { return }
+    let follow: dash.countries.Follow = .Player
+    if a.state.followed(role).selection() is .Some(pick) { follow = .Country(pick.to_owned()) }
+    if a.own.held[at].follow != follow { a.own.held[at].follow = follow }
+    let is_named = a.is_named(at)
+    let lanes = (!a.own.held[at].reached.is_empty(), a.own.held[at].draws_beside())
+    let is_beside = asking.has_page && asking.offset is .Some(_) && a.plays_beside(at, moment)
+    if a.own.held[at].is_away() {
+        // What it needs of the campaign is with whoever makes its pictures: this turn lays in what is ready, and windows of this campaign keep their hour until the next one.
+        if asking.has_page { a.page.show_played(track_of(a.state, a.kinds, a.own.held[at], asking, shown, lanes), moment) }
+        return
+    }
+    let track = track_of(a.state, a.kinds, a.own.held[at], asking, shown, lanes)
+    let given = details_given(a.state, a.ui.bars, a.shell, a.clock, a.head)
+    let shows_hidden = a.state.settings().value().show_hidden
+    let is_rewritten = false
+    if !a.own.held[at].telling.is_empty() && asking.offset is .Some(by) { a.own.held[at].telling[0].stand_at(moment.hour().saturating_add(by)) }
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } { provide { draw.text.Plain.Glyphs(a.own.text, a.choice) } {
+        is_rewritten = read_held(a.own.held[at], mut a.page, mut a.own.windows, track, given, Asking { line: asking.line, has_page: asking.has_page && !is_beside, other: asking.other }, moment, shows_hidden)
+    } }
+    if is_rewritten { return a.is_rewritten(at) }
+    // Behind the answers: what is let go of here has been read for the last time.
+    if asking.has_page && asking.offset is .Some(by) && a.own.held[at].campaign.look_at(asking.line, moment.hour().saturating_add(by)) { a.own.held[at].make_missing() }
+    if asking.has_page {
+        let more = a.page.unannounced(role, a.own.held[at].campaign)
+        if !more.is_empty() { a.want_more(at, more) }
+        let parts = a.page.parts_asked(role)
+        let has_news = a.own.held[at].campaign.want_newest(a.page.newest_asked(role))
+        if a.own.held[at].campaign.want_parts(parts) || has_news { a.own.held[at].make_missing() }
+        a.page.want_feed_counts(role, a.wants_feed_counts(role))
+    }
+    // Windows over the map take everybody's rows: nobody is still to say whose.
+    if !asking.has_page && a.own.held[at].campaign.want_newest([]) { a.own.held[at].make_missing() }
+    if asking.has_page && lanes.1 {
+        let ticket = a.own.held[at].next_lines
+        if move a.page.lines_job(role, a.own.held[at].campaign, ticket) is .Some(job) {
+            a.own.held[at].next_lines += 1
+            a.own.held[at].draw_lines(ticket, move job)
+        }
+    }
+    if asking.has_page && lanes.0 {
+        // Behind the answers of this turn: once nothing is missing any more no other turn may come.
+        let (ticket, may_go_ahead) = (a.own.held[at].next_search, !a.lacks_something() && is_named)
+        if move a.page.search_job(role, a.own.held[at].campaign, ticket, may_go_ahead) is .Some((job, searcher)) {
+            a.own.held[at].next_search += 1
+            if is_named {
+                a.own.held[at].ask(.Search { ticket, job, searcher, shows_hidden })
+            } else {
+                Errands.send(.Search { role, token: a.own.held[at].token, known: a.own.held[at].campaign.known(), ticket, job, searcher })
+            }
+        }
+    }
+    if is_beside && !a.own.held[at].is_away() {
+        // An open menu asks the campaign as well, and it is here only until the next line but one.
+        a.follow_lists()
+        let ticket = a.own.held[at].next_play
+        let .Some(now) = a.state.campaigns().shown_in(role) else { return }
+        if move a.page.play(track_of(a.state, a.kinds, a.own.held[at], asking, now, lanes), moment, ticket) is .Some(job) {
+            a.own.held[at].next_play += 1
+            a.send_play(at, move job, ticket)
+        }
+    }
+}
+/// What the page is told of a campaign. `lanes`: whether somebody looks for its pages of logs, and whether somebody draws its charts.
+priv fn track_of(state: settings.app.App, kinds: dash.kinds.Kinds, held: Held, asking: Asking, shown: settings.campaigns.Shown, lanes: (bool, bool)) -> dash.page.Track from { state, kinds, held, asking, shown } {
+    dash.page.Track {
+        kinds, catalogue: state.pages().catalogue(), role: held.role, era: held.era, line: asking.line, branch: shown.branch.id, extent: shown.branch.extent, offset: asking.offset, name: asking.name.clone()
+        follow: held.follow, player: shown.branch.player_slot, is_choosing: state.is_choosing_header(held.role), countries: first(held.listed), groups: held.known_groups
+        colours: state.notes().value().country_colours(shown.recording.id), naming: held.naming, edition: held.edition, searches_beside: lanes.0, lines_beside: lanes.1
+    }
+}
+priv fn App.wants_feed_counts(a: App, role: settings.campaigns.Role) -> bool {
+    if !(a.state.page() is .Analytics) { return false }
+    let .Open { placement, popover } = a.state.frames().state() else { return false }
+    if !(popover is .Settings) { return false }
+    let .Some(own) = a.state.pages().placement(placement) else { return false }
+    own.view.kind == "event-feed" && a.state.role_for(own.reads) == role
+}
+/// With the names and the game's files of the campaign, once they are there. True: the recorder has written the file anew.
+priv fn read_held(
+    held: Held, mut page: dash.page.Page, mut windows: app.details.DetailWindows, track: dash.page.Track, given: app.details.Given, asking: Asking, moment: dash.page.Moment, shows_hidden: bool,
+) -> bool needs { std.sys.Clock, record.file.Reading, std.tasks.Tasks, value.missing.Met, draw.text.Plain, sys.maths.C, sys.maths.C64 } {
+    if !held.is_named(held.campaign.lines[asking.line].id) { return provide { campaign.making.NothingRead } { read_named(held.campaign, mut page, mut windows, track, given, asking, moment) } }
+    provide { campaign.content.Recorded(held.own[0], held.names[0], held.telling[0], held.campaign.recording, held.campaign.lines[asking.line], shows_hidden) } {
+        read_named(held.campaign, mut page, mut windows, track, given, asking, moment)
+    }
+}
+priv fn read_named(own: campaign.open.Campaign, mut page: dash.page.Page, mut windows: app.details.DetailWindows, track: dash.page.Track, given: app.details.Given, asking: Asking, moment: dash.page.Moment) -> bool needs {
+    std.sys.Clock, record.file.Reading, std.tasks.Tasks, facts.kit.Content, value.missing.Met, draw.text.Plain, sys.maths.C, sys.maths.C64,
+} {
+    let is_rewritten = false
+    if asking.has_page { if page.read(track, own, moment) is .Rewritten { is_rewritten = true } }
+    if windows.read(given, own, asking.line, asking.other) { is_rewritten = true }
+    is_rewritten
+}
+
+/// Who belongs to the groups of countries that the page shows. Asked again when the hour leaves what the answers hold for.
+priv fn App.answer_groups(mut a: App, at: u64, hour: i32) {
+    let role = a.own.held[at].role
+    let .Some(shown) = a.state.campaigns().shown_in(role) else { return }
+    let wanted = a.page.wanted_groups(a.state.pages().catalogue(), role, hour, shown.branch.extent)
+    if wanted.is_empty() {
+        if !a.own.held[at].known_groups.is_empty() { a.own.held[at].known_groups.clear() }
+        return
+    }
+    if are_answered(wanted, a.own.held[at].known_groups) { return }
+    let answers: Vec<dash.groups.Known> = []
+    for ask in wanted {
+        if !a.own.held[at].groups.is_empty() { answers.push(dash.groups.answer(a.own.held[at].groups[0], ask)) } else if a.why_no_countries(at) is .Some(why) { answers.push(dash.groups.Known { wanted: ask.clone(), members: .Err(why), held: record.hour.Held.NEVER }) }
+    }
+    a.own.held[at].known_groups = answers
+}
+
+priv fn are_answered(wanted: [dash.groups.Wanted], known: [dash.groups.Known]) -> bool { wanted.len() == known.len() && !wanted.any({ ask => !known.any({ one => one.answers(ask) }) }) }
+
+/// What the rows of a widget's open menu are read for.
+@derive(Eq)
+struct ListedFor { placement: settings.pages.PlacementId, popover: settings.app.Popover, changes: u64, edition: u64, line: u64 }
+
+/// The rows that the open menu of a widget chooses from. Read when it opens and when the hour leaves those in which they stay the same; up to some thousand names, so some ms, but never while
+/// the hour is pulled, because no menu is open then.
+priv fn App.follow_lists(mut a: App) needs { Drawing } {
+    let .Open { placement, popover } = a.state.frames().state() else {
+        if !a.said.lists.is_empty() {
+            a.said.lists = []
+            a.said.listed_for = .None
+        }
+        return
+    }
+    let (.Some(own), .Some(sample)) = (a.state.pages().placement(placement), a.state.sample()) else { return }
+    let role = a.state.role_for(own.reads)
+    let .Some(at) = a.place_of(role) else { return }
+    if a.own.held[at].is_away() { return }
+    let .Some(line) = a.line_shown(at) else { return }
+    let .Some(shown) = a.state.campaigns().shown_in(role) else { return }
+    let now: i32 = if a.state.read_by(own.reads) is .Some(there) { there.1 ?? sample.hour() } else { sample.hour() }
+    let hour = dash.groups.shown_hour(own.time, now, shown.branch.extent)
+    let key = ListedFor { placement, popover, changes: a.state.changes(), edition: a.own.held[at].edition, line: a.own.held[at].line ?? 0 }
+    if a.said.listed_for == .Some(key.clone()) && a.said.lists_held.holds(hour) { return }
+    let options = app.menus.widgets.wanted_lists(a.kinds, a.state.pages().catalogue(), own, popover)
+    let wants_factions = app.menus.widgets.wants_factions(a.kinds, a.state.pages().catalogue(), own, popover)
+    let version: u64 = if a.said.lists.is_empty() { 1 } else { a.said.lists[0].version + 1 }
+    let made = app.menus.widgets.Lists { placement, hour, version }
+    let until = record.hour.Held.EVER
+    if a.page.at(placement) is .Some(tile) && !options.is_empty() {
+        let track = dash.page.Track {
+            kinds: a.kinds, catalogue: a.state.pages().catalogue(), role, era: a.own.held[at].era, line, branch: shown.branch.id, extent: shown.branch.extent, offset: .Some(now.saturating_sub(sample.hour()))
+            follow: a.own.held[at].follow, player: shown.branch.player_slot, countries: first(a.own.held[at].listed), groups: a.own.held[at].known_groups, naming: a.own.held[at].naming
+        }
+        let shows_hidden = a.state.settings().value().show_hidden
+        for option in options { made.listed.push(offered_by(a.own.held[at], mut a.page, tile, option, hour, track, shows_hidden, mut until)) }
+    }
+    if wants_factions {
+        if !a.own.held[at].groups.is_empty() {
+            let groups: view campaign.content.Memberships = a.own.held[at].groups[0]
+            made.factions = .Some(.Ok(dash.groups.factions(groups, hour)))
+            until = until.and(groups.held(hour))
+        } else if a.why_no_countries(at) is .Some(why) { made.factions = .Some(.Err(why)) } else { until = record.hour.Held.NEVER }
+    }
+    a.said.lists = [made]
+    a.said.listed_for = .Some(key)
+    a.said.lists_held = until
+}
+fn offered_by(held: Held, mut page: dash.page.Page, at: u64, option: str, hour: i32, track: dash.page.Track, shows_hidden: bool, mut until: record.hour.Held) -> app.menus.widgets.Listed needs { record.file.Reading, std.tasks.Tasks, value.missing.Met } {
+    let read = if !held.is_named(held.campaign.lines[track.line].id) { provide { campaign.making.NothingRead } { offers_of(held.campaign, mut page, at, option, hour, track) } } else {
+        provide { campaign.content.Recorded(held.own[0], held.names[0], held.telling[0], held.campaign.recording, held.campaign.lines[track.line], shows_hidden) } { offers_of(held.campaign, mut page, at, option, hour, track) }
+    }
+    until = until.and(read.1)
+    app.menus.widgets.Listed { option: option.clone(), rows: read.0, within: read.2 }
+}
+priv fn offers_of(own: campaign.open.Campaign, mut page: dash.page.Page, at: u64, option: str, hour: i32, track: dash.page.Track) -> (Result<Vec<dash.kinds.Offered>, str>, record.hour.Held, Option<Vec<str>>) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, value.missing.Met } {
+    let read = try page.offers(at, option, hour, track, own)
+    match read {
+        .Ok(offers) => if offers.missing is .Some(why) { (.Err(why.why.clone()), offers.held, .None) } else { (.Ok(offers.rows.clone()), offers.held, offers.within.clone()) }
+        .Err(why) => (.Err(why.text()), record.hour.Held.NEVER, .None)
+    }
+}

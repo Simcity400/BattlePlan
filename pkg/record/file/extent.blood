@@ -1,0 +1,122 @@
+/// Where a section lies in the file and how its bytes are stored.
+namespace record.file
+
+@derive(Copy, Eq)
+pub enum Codec { Packed, Lz4, Zstd, ZstdOn }
+
+pub fn Codec.from_tag(tag: u8) -> Codec fails { Refused } {
+    match tag {
+        0 => .Packed
+        1 => .Lz4
+        2 => .Zstd
+        3 => .ZstdOn
+        _ => fail .UnknownCodec { tag }
+    }
+}
+
+@derive(Copy, Eq)
+pub struct Extent {
+    pub offset: u64
+    pub stored: u32
+    pub raw: u32
+    pub codec: Codec
+    pub check: u64
+}
+
+pub fn Extent.end(extent: Extent) -> u64 { extent.offset.saturating_add(extent.stored.to_u64()) }
+
+pub fn Extent.read(mut c: Cursor) -> Extent fails { Refused } {
+    let offset = c.varint()?
+    let stored = c.count32()?
+    let raw = c.count32()?
+    let codec = Codec.from_tag(c.u8()?)?
+    Extent { offset, stored, raw, codec, check: c.u64()? }
+}
+
+/// The fixed-width form a chained section uses to name the one before it.
+pub fn Extent.read_link(mut c: Cursor) -> Extent fails { Refused } {
+    let offset = c.u64()?
+    let sizes = c.u64()?
+    let codec = Codec.from_tag(c.u8()?)?
+    Extent { offset, stored: sizes.to_u32(), raw: (sizes >> 32).to_u32(), codec, check: c.u64()? }
+}
+
+pub fn Extent.read_optional(mut c: Cursor) -> Option<Extent> fails { Refused } {
+    if c.flag()? { .Some(Extent.read(mut c)?) } else { .None }
+}
+
+/// A section of its own, or one slot of a pack or a bundle that several share. Format 1 shares none.
+@derive(Copy, Eq)
+pub struct SectionRef {
+    pub extent: Extent
+    pub slot: Option<u16>
+}
+
+pub fn SectionRef.read(mut c: Cursor, coding: Coding, what: str, slot_name: str) -> SectionRef fails { Refused } {
+    let extent = Extent.read(mut c)?
+    if coding.is_early() { return SectionRef { extent, slot: .None } }
+    let slot = c.count32()?
+    if slot > 65_536 { fail damaged(what, "names a $slot_name slot out of range") }
+    SectionRef { extent, slot: if slot == 0 { .None } else { .Some((slot - 1).to_u16()) } }
+}
+
+@derive(Copy, Eq)
+pub enum SectionKind {
+    Root
+    RunList
+    Facts
+    Lexicon
+    RunDirectory
+    DirectoryPage
+    YearPage
+    Epoch
+    Keys
+    LogRows
+    LogAmendments
+    Named
+    EpochPart
+    Bundle
+    Pack
+    LogRowsIndexed
+}
+
+const SECTION_KINDS: [(SectionKind, str); 16] = [
+    (SectionKind.Root, "Root")
+    (SectionKind.RunList, "RunList")
+    (SectionKind.Facts, "Facts")
+    (SectionKind.Lexicon, "Lexicon")
+    (SectionKind.RunDirectory, "RunDirectory")
+    (SectionKind.DirectoryPage, "DirectoryPage")
+    (SectionKind.YearPage, "YearPage")
+    (SectionKind.Epoch, "Epoch")
+    (SectionKind.Keys, "Keys")
+    (SectionKind.LogRows, "LogRows")
+    (SectionKind.LogAmendments, "LogAmendments")
+    (SectionKind.Named, "Named")
+    (SectionKind.EpochPart, "EpochPart")
+    (SectionKind.Bundle, "Bundle")
+    (SectionKind.Pack, "Pack")
+    (SectionKind.LogRowsIndexed, "LogRowsIndexed")
+]
+
+/// The kind named by a section's first byte. Tags count from 1.
+pub fn SectionKind.of(raw: [u8]) -> SectionKind fails { Refused } {
+    let c = Cursor.over(raw)
+    let tag = c.u8()?
+    if tag == 0 || tag > 16 { fail damaged("an extent", "names unknown section kind $tag") }
+    SECTION_KINDS[tag.to_u64() - 1].0
+}
+
+pub fn SectionKind.name(kind: SectionKind) -> str {
+    for (held, name) in SECTION_KINDS {
+        if held == kind { return name.clone() }
+    }
+    ""
+}
+
+/// The body of a section that must be of `kind`.
+pub fn open_section(kind: SectionKind, raw: [u8]) -> Cursor fails { Refused } {
+    let found = SectionKind.of(raw)?
+    if found != kind { fail damaged("an extent", "holds a ${found.name()} section where a ${kind.name()} was named") }
+    Cursor.over(raw[1..])
+}

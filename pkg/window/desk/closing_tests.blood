@@ -1,0 +1,62 @@
+namespace window.desk
+
+priv fn an_ear(told: std.sync.Channel<window.Told>, goes_at_once: bool) -> Ear {
+    let windows: Vec<Heard> = [a_window(1, false), a_window(2, false)]
+    windows[0].goes_at_once = goes_at_once
+    Ear { told: told.sink(), windows, cursors: [], screens: [], bell: 0, covering: false, keyboard_moved: false, leaving: false, let_go: [], closings: Vec.new_linear(), vanished: Vec.new_linear(), gone: [] }
+}
+
+test "a closing is counted before anybody is told, only that of the window that was asked for, and hides only where it may" {
+    for goes_at_once in [false, true] {
+        let told = std.sync.Channel.unbounded<window.Told>()
+        let vanished = std.sync.Channel.unbounded<bool>()
+        let count = std.sync.Shared.new_atomic<u64>(0)
+        let ear = an_ear(told, goes_at_once)
+        ear.closings.push_linear(Closings { window: window.Id { number: 1 }, count: count.share() })
+        ear.vanished.push_linear(Vanished { window: window.Id { number: 1 }, sink: vanished.sink() })
+        let other = ear.closed_by_hand(1)
+        let after_other = count.with({ held => held.load(std.sync.Ordering.Acquire) })
+        let vanished_other = vanished.try_recv().is_ok()
+        let own = ear.closed_by_hand(0)
+        let after_own = count.with({ held => held.load(std.sync.Ordering.Acquire) })
+        let vanished_own = vanished.try_recv().ok()
+        let words: Vec<u32> = []
+        while told.try_recv() is .Ok(word) { if word is .CloseAsked(id) { words.push(id.number) } }
+        ear.close()
+        std.sync.Shared.release_atomic(move count)
+        vanished.release()
+        told.release()
+        assert other is .Nothing && after_other == 0 && !vanished_other && after_own == 1 && words == [2, 1]
+        assert (own is .Vanish) == (goes_at_once && std.os.target() is .Windows)
+        assert vanished_own == (if own is .Vanish { .Some(true) } else { .None })
+    }
+}
+
+test "a desktop that is gone closes every window, as a person would" {
+    let told = std.sync.Channel.unbounded<window.Told>()
+    let count = std.sync.Shared.new_atomic<u64>(0)
+    let ear = an_ear(told, false)
+    ear.closings.push_linear(Closings { window: window.Id { number: 2 }, count: count.share() })
+    ear.desktop_gone()
+    let closings = count.with({ held => held.load(std.sync.Ordering.Acquire) })
+    let words: Vec<u32> = []
+    while told.try_recv() is .Ok(word) { if word is .CloseAsked(id) { words.push(id.number) } }
+    ear.close()
+    std.sync.Shared.release_atomic(move count)
+    told.release()
+    assert words == [1, 2] && closings == 1
+}
+
+test "what went at once is shown by nobody until it comes back, and then with what was to be shown meanwhile" {
+    let told = std.sync.Channel.unbounded<window.Told>()
+    let ear = an_ear(told, true)
+    let (first, second) = (window.Id { number: 1 }, window.Id { number: 2 })
+    let before = ear.may_show(first)
+    ear.gone.push(first)
+    let (late, new, again) = (ear.may_show(first), ear.may_show(second), ear.may_show(second))
+    let gone = std.mem.replace(mut ear.gone, [])
+    let after = ear.may_show(second)
+    ear.close()
+    told.release()
+    assert before && !late && !new && !again && gone == [first, second] && after
+}

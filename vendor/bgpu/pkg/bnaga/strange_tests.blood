@@ -1,0 +1,125 @@
+/// Shaders that are damaged, or made to be strange, as a mod can bring them. Each is refused by name or written, and none ends the
+/// program. vendor/bgpu/apps/shaders sends them through by the million.
+namespace bnaga
+
+priv fn valid_or_why(m: Module) -> str {
+    try {
+        let _ = validate(m, ValidationOptions { capabilities: CAP_ALL })?
+        "valid"
+    } catch { e => std.text.join(e.chain, ": ") }
+}
+
+/// Moves member `index` of the struct called `name`, as `OpMemberDecorate` can.
+priv fn move_member(mut m: Module, name: str, index: u32, offset: u32, span: u32) {
+    for i in 0..m.types.items.len() {
+        if m.types.items[i].name != .Some(name.clone()) { continue }
+        if m.types.items[i].inner is .Struct { members, .. } {
+            m.types.members[(members.start + index).to_u64()].offset = offset
+            m.types.items[i].inner = .Struct { members, span }
+        }
+    }
+}
+
+priv fn read_back(src: str) -> Module fails { bnaga.wgsl.Error, ValidationError, bnaga.spv.Error, bnaga.spv_in.Error } {
+    let m = lower(bnaga.wgsl.parse(src, bnaga.wgsl.Options {})?)?
+    let info = validate(m, ValidationOptions { capabilities: CAP_ALL })?
+    let words = bnaga.spv.write(m, info, bnaga.spv.Options {}, .None)?
+    bnaga.spv_in.parse(words, bnaga.spv_in.Options {})?
+}
+
+test "a member at the end of the numbers is refused, not added up" {
+    let src = "struct S { a: vec4<f32>, b: vec4<f32> } @group(0) @binding(0) var<uniform> x: S; @fragment fn main() { _ = x.b; }"
+    for offset in [0xFFFF_FFFFu32, 0xFFFF_FFF0, 0x8000_0000] {
+        let m = lower(bnaga.wgsl.parse(src, bnaga.wgsl.Options {})?)?
+        move_member(mut m, "S", 1, offset, 32)
+        assert valid_or_why(m).contains("at $offset and size 16 crosses the structure boundary of size 32")
+    }
+}
+
+test "a member that shares offset 0 may follow a structure" {
+    let src = "struct T { v: vec4<f32> } struct S { a: T, b: T, c: vec4<f32> } @group(0) @binding(0) var<storage> x: S; @fragment fn main() { _ = x.c; }"
+    let m = lower(bnaga.wgsl.parse(src, bnaga.wgsl.Options {})?)?
+    move_member(mut m, "S", 2, 0, 48)
+    assert valid_or_why(m).contains("HOST_SHAREABLE")
+}
+
+test "HLSL fills a gap a constant buffer can have, and refuses a larger one" {
+    let src = "struct S { a: vec4<f32>, b: vec4<f32> } @group(0) @binding(0) var<uniform> x: S; @fragment fn main() -> @location(0) vec4<f32> { return x.a + x.b; }"
+    for (offset, taken) in [(65520u32, true), (65552, true), (65568, false), (640000000, false), (4294967264, false)] {
+        let m = lower(bnaga.wgsl.parse(src, bnaga.wgsl.Options {})?)?
+        move_member(mut m, "S", 1, offset, offset + 16)
+        let info = validate(m, ValidationOptions { capabilities: CAP_ALL })?
+        let told = try { bnaga.hlsl.write(m, info, bnaga.hlsl.Options {}, bnaga.hlsl.PipelineOptions {}, .None)?.text } catch { e => e.text() }
+        if taken { assert told.contains("int _pad1_${(offset - 16) / 4 - 1};") } else { assert told == "a structure with more than 65536 bytes between its members cannot be written in HLSL" }
+    }
+}
+
+/// A fragment shader of `n` sums that each need the last one, as finished SPIR-V has them: without names.
+priv fn chain(n: u64) -> Module fails { bnaga.wgsl.Error, ValidationError, bnaga.spv.Error, bnaga.spv_in.Error } {
+    let src = "@fragment fn main(@location(0) x: f32) -> @location(0) vec4<f32> {\n let r0 = x;\n"
+    for i in 1..n + 1 { src.push(" let r$i = r${i - 1} * x + ${i % 97}.25;\n") }
+    src.push(" return vec4<f32>(r$n);\n}\n")
+    read_back(src)?
+}
+
+/// How many brackets stand within one another at most.
+priv fn brackets(text: str) -> u64 {
+    let (now, most): (u64, u64) = (0, 0)
+    for i in 0..text.len() {
+        if text.byte(i) == '(' { now += 1 } else if text.byte(i) == ')' && now > 0 { now -= 1 }
+        most = std.num.max(most, now)
+    }
+    most
+}
+
+test "a long chain of sums is written in pieces" {
+    for n in [40u64, 1450, 20000] {
+        let m = chain(n)?
+        let info = validate(m, ValidationOptions { capabilities: CAP_ALL })?
+        let hlsl = bnaga.hlsl.write(m, info, bnaga.hlsl.Options {}, bnaga.hlsl.PipelineOptions {}, .None)?.text
+        let sums = hlsl.count(" + ")
+        assert sums == n && brackets(hlsl) <= 110
+        let glsl = bnaga.glsl_out.write(m, info, bnaga.glsl_out.Options {}, bnaga.glsl_out.PipelineOptions { shader_stage: .Fragment, entry_point: "main" }, bnaga.back.BoundsChecks {})?.text
+        assert glsl.count(" + ") == n && brackets(glsl) <= 110
+    }
+}
+
+/// A compute shader whose `continuing` reads the last of `n` products in the loop's body, each the square of the one before.
+priv fn squares(n: u64) -> str {
+    let src = "var<workgroup> out: u32; @compute @workgroup_size(1) fn main() {\n var x = 3u;\n loop {\n  let r0 = x;\n"
+    for i in 1..n + 1 { src.push("  let r$i = r${i - 1} * r${i - 1};\n") }
+    src.push("  x = x + 1u;\n  continuing { out = out + r$n + r0; break if r0 > 9u; }\n }\n}\n")
+    src
+}
+
+test "what a loop's end reads of its body has a variable from before the loop" {
+    // Written out anew where it is read, the last of 60 squares would be 2 to the 60 factors long, and `r0` the next round's `x`.
+    let m = lower(bnaga.wgsl.parse(squares(60), bnaga.wgsl.Options {})?)?
+    let info = validate(m, ValidationOptions { capabilities: CAP_ALL })?
+    let hlsl = bnaga.hlsl.write(m, info, bnaga.hlsl.Options {}, bnaga.hlsl.PipelineOptions {}, .None)?.text
+    let glsl = bnaga.glsl_out.write(m, info, bnaga.glsl_out.Options {}, bnaga.glsl_out.PipelineOptions { shader_stage: .Compute, entry_point: "main" }, bnaga.back.BoundsChecks {})?.text
+    for text in [hlsl.clone(), glsl.clone()] {
+        assert text.len() < 8000
+        let start = text.find("while(true)") ?? 0
+        let before: view str = text[..start]
+        let end: view str = text[start..text.find("loop_init = false") ?? 0]
+        // Two are read at the end, `r60` and `r0`, and declared before the loop.
+        assert before.count("uint _e") == 2 && !end.contains("x")
+    }
+    assert hlsl.count(" = (uint)0;\n") >= 2 && glsl.count(" = uint(0);\n") + glsl.count(" = 0u;\n") >= 2
+}
+
+test "a value made of one that was not worked out yet is refused" {
+    let src = "@fragment fn main(@location(0) x: f32) -> @location(0) vec4<f32> { let a = x * x; let b = a * a; let c = b + 1.0; return vec4<f32>(c * c); }"
+    let m = lower(bnaga.wgsl.parse(src, bnaga.wgsl.Options {})?)?
+    assert valid_or_why(m) == "valid"
+    // As a jump into the middle of a block leaves it: the first value is never worked out.
+    let moved = false
+    for i in 0..m.entry_points[0].function.body.stmts.len() {
+        if m.entry_points[0].function.body.stmts[i] is .Emit { start, end } && !moved {
+            m.entry_points[0].function.body.stmts[i] = .Emit { start: start + 1, end }
+            moved = true
+        }
+    }
+    assert moved && valid_or_why(m).contains("before it was introduced into the scope")
+}

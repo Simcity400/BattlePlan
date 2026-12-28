@@ -1,0 +1,37 @@
+buildings = {
+	zz_headquarter = {
+		base_cost = 1
+		show_on_map = 1
+		show_on_map_meshes = 1
+		naval_headquarter = yes
+		level_cap = { province_max = 1 }
+	}
+	zz_facility = {
+		base_cost = 1
+		show_on_map = 1
+		show_on_map_meshes = 1
+		specialization = { zz_land }
+		level_cap = { province_max = 1 }
+	}
+	zz_rockets = {
+		base_cost = 1
+		show_on_map = 1
+		show_on_map_meshes = 1
+		rocket_launch_capacity = 10
+		level_cap = { state_max = 1 }
+	}
+	zz_guns = {
+		base_cost = 1
+		show_on_map = 1
+		show_on_map_meshes = 1
+		gun_emplacement = yes
+		level_cap = { state_max = 1 }
+	}
+	zz_radar = {
+		base_cost = 1
+		show_on_map = 1
+		show_on_map_meshes = 1
+		radar = yes
+		level_cap = { state_max = 1 }
+	}
+}

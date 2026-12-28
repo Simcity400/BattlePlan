@@ -1,0 +1,48 @@
+/// What the recording says of one battle, read out of the hours of that battle and beside the frames. The window needs no log of the campaign: whoever opens one in a campaign that nobody has gone through yet
+/// waited over a minute for the courses of all battles.
+namespace app.details
+
+/// `line`: the history in which the window was opened, `loads`: the hours at which it goes on from a save, `scope`: which state and branch of the recording it is.
+struct BattleAsked { line: record.hour.Line, loads: Vec<i32>, scope: game.model.battle_link.Scope }
+
+/// As of `hour`. Its own hours are gone through once, for its own rows, however late the window's hour is, over every load that it was on at. It never fails: why something is not told stands in the
+/// answer, also where a part of the recording is damaged.
+fn BattleAsked.read(asked: BattleAsked, on: record.file.Recording, kept: record.hour.Kept, kind: Kind, subject: str, hour: i32, stop: record.write.Stop) -> BattleTold needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+    if asked.line.stretches.is_empty() { return BattleTold { unlinked: .Some(NotTold { why: game.model.battle_link.BATTLE_NOT_RECORDED_AT_HOUR }) } }
+    let .Some((name, row)) = battle_subject(subject) else { return refused_battle(NOT_A_BATTLE) }
+    let branch = game.model.battle_link.HourSpan { first: asked.line.stretches[0].first, last: asked.line.through() }
+    if kind is .LandBattle {
+        let .Some(key) = game.model.battle_link.LandBattleKey.parse(name) else { return refused_battle(game.model.battle_link.OCCURRENCE_KEY_MISSING) }
+        if stop.is_asked() { return unread(record.write.NotWritten.Stopped.text()) }
+        if on.runs.any({ run => !run.directory.finished }) { return unread(campaign.open.UPDATES_WHEN_FINISHED) }
+        let made = asked.pages(on, kept, kind, facts.land.battle_ask(key), .Land(key), hour, stop) catch { refused => return unread(refused.text()) }
+        return land_told(made.given, 0, 1, made.names, key, row, hour, asked.scope, branch)
+    }
+    let .Some(key) = game.model.battle_link.NavalBattleKey.parse(name) else { return refused_battle(game.model.battle_link.OCCURRENCE_KEY_MISSING) }
+    if stop.is_asked() { return unread(record.write.NotWritten.Stopped.text()) }
+    if on.runs.any({ run => !run.directory.finished }) { return unread(campaign.open.UPDATES_WHEN_FINISHED) }
+    let made = asked.pages(on, kept, kind, facts.naval.battle_asked(key), .Naval(key), hour, stop) catch { refused => return unread(refused.text()) }
+    if facts.naval.battle_behind(made.given.pages[0].page, key) is .Some(whole) {
+        made = asked.pages(on, kept, kind, facts.naval.battle_asked(whole), .Naval(whole), hour, stop) catch { refused => return unread(refused.text()) }
+        key = facts.naval.battle_keys(made.given.pages[0].page, whole)[0]
+    }
+    naval_told(made.given, 0, 1, made.names, key, row, hour, asked.scope, branch, .None)
+}
+/// The two pages of the battle, `battle_datasets`, and the names in the second one; none where that tells nothing.
+priv struct OwnPages { given: facts.all.Answers, names: Option<facts.kit.Names> }
+priv fn BattleAsked.pages(asked: BattleAsked, on: record.file.Recording, kept: record.hour.Kept, kind: Kind, ask: facts.kit.PageAsk, key: facts.all.BattleKey, hour: i32, stop: record.write.Stop) -> OwnPages needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
+    let datasets = battle_datasets(kind)
+    let unpacker = on.container.unpacker()
+    defer unpacker.close()
+    let own = campaign.open.battle_alone(on, key, asked.line, hour, stop, mut unpacker)?
+    let given = facts.all.Answers.nothing()
+    if move own is .Some(alone) {
+        let questions: Vec<facts.all.PageQuestion> = [facts.all.PageQuestion { dataset, ask: ask.clone() } for dataset in datasets]
+        facts.all.pages(on, kept, alone.found, alone.line, asked.loads, questions, hour, mut given)?
+        if page_refusal(given, 1) is .Some(_) { return OwnPages { given, names: .None } }
+        let rows: Vec<u32> = [row.to_u32() for row in 0..given.pages[1].page.answer.keys.len()]
+        let names = facts.all.page_names(on, kept, alone.found, mut given, 1, rows)?
+        return OwnPages { given, names: .Some(names) }
+    }
+    fail record.file.Refused.Inconsistent { why: game.model.battle_link.BATTLE_NOT_RECORDED_AT_HOUR }
+}

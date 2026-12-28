@@ -1,0 +1,14 @@
+namespace facts.kit
+
+const FACTORIES: Field = PRODUCTION_LINES.field("active_factories")
+const LAST: Field = PRODUCTION_LINES.field("efficiency_raw")
+const START: Field = CAMPAIGN.field("start")
+const TAG: Field = TAG_HOLDERS.field("tag")
+
+test "a column is found by its name while compiling" {
+    assert FACTORIES == Field { table: 39, column: 4, letter: 'n' }
+    assert LAST.column == 12
+    assert START == Field { table: 1, column: 1, letter: 'o' }
+    assert TAG == Field { table: 422, column: 0, letter: 'b' } && TAG.kind() == .Bytes
+    assert FACTIONS.rows().column == ROWS_ONLY
+}

@@ -1,0 +1,133 @@
+/// Pages of a log: some of its rows at an hour, the newest first, and how many there are.
+namespace facts.kit
+
+/// Rows that a country, or whatever else the log is chosen by, has a part in. Values in rising order; without one there are no rows. `names_countries`: the values are slots of countries, so that a
+/// finding for these alone can tell the page.
+@derive(Eq)
+pub struct Filter { pub column: u8, pub values: Vec<u64>, pub names_countries: bool = false }
+pub fn Filter.of(column: u8, values: [u64]) -> Filter {
+    let own = values.to_vec()
+    own.sort()
+    own.dedup()
+    Filter { column, values: own }
+}
+/// The rows of some countries, by their slots.
+pub fn Filter.of_countries(column: u8, slots: [u64]) -> Filter { Filter { names_countries: true, ..Filter.of(column, slots) } }
+/// The countries that it names, by their slots in rising order, or nothing where it goes by something else.
+pub fn Filter.countries(filter: Filter) -> Option<Vec<u32>> {
+    if !filter.names_countries || filter.values.is_empty() { return .None }
+    let slots: Vec<u32> = [(own & 0xffff_ffff).to_u32() for own in filter.values]
+    slots.sort()
+    slots.dedup()
+    .Some(slots)
+}
+/// The same for a log of battles: those in which any of the slots fought, whenever it came in.
+pub fn Filter.of_fighters(column: u8, slots: [u64]) -> Filter {
+    let values = slots.to_vec()
+    for slot in slots { values.push(joined_later(slot)) }
+    Filter.of_countries(column, values)
+}
+/// What stands in the column of a battle's countries for a slot that came in behind the first hour of the battle.
+pub fn joined_later(slot: u64) -> u64 { slot | 0x1_0000_0000 }
+
+/// What else is looked for, and another order than by age. Columns count as in the dataset's descriptor.
+@derive(Eq, Default)
+pub struct Sift { pub search: str = "", pub keep: Vec<Keep> = [], pub order: Option<LogOrder> = .None }
+pub fn Sift.is_plain(sift: Sift) -> bool { sift.search.is_empty() && sift.keep.is_empty() && sift.order is .None }
+/// Rows with one of these in a column.
+@derive(Eq)
+pub struct Keep { pub column: u8, pub words: Vec<Word> }
+@derive(Eq)
+pub enum Word { Text(str), Key(str), NotApplicable(str), NotRecorded }
+/// By a figure or a text of the row, small and large letters alike. Rows without one come last, of equal ones the newer first.
+@derive(Eq)
+pub struct LogOrder {
+    pub column: u8
+    pub descending: bool
+    /// A second figure that is added to the first. Both are amounts, not hours or numbers that name something.
+    pub plus: Option<u8> = .None
+    /// By the rank of what the column names, for each such number its rank, by number.
+    pub ranks: Option<Vec<(i64, u32)>> = .None
+    pub signed: Option<Signed> = .None
+    /// What stands for a figure that does not apply.
+    pub vacant: Option<Vacant> = .None
+}
+/// The figure, an amount, counts below nothing where one of `slots` stands in column `negative` and none in `positive`.
+@derive(Eq)
+pub struct Signed { pub negative: u8, pub positive: u8, pub slots: Vec<i64> }
+@derive(Copy, Eq)
+pub enum Vacant { Column(u8), Zero }
+
+/// Which rows of a log: `limit` of them behind the first `offset`. `moments`: of the feed, which kinds of moment are shown, as bits; then
+/// moments are counted instead of rows. `tells_changes`: `PageRow.amended` is wanted also of a log that has to look for it (`production.construction-log`).
+/// `only`: these rows in this order, whatever else is asked; one that the log hasn't got by the hour is left out.
+@derive(Eq)
+pub struct PageAsk { pub offset: u64 = 0, pub limit: u32, pub filter: Option<Filter> = .None, pub sift: Sift = Sift {}, pub moments: Option<u32> = .None, pub tells_changes: bool = false, pub only: Vec<RowNamed> = [] }
+/// A row of a log by its birth and `PageRow.nth`, whether all of the log is known or its end. `position`: what `PageRow.position` is to say of it.
+@derive(Copy, Eq)
+pub struct RowNamed { pub position: u64, pub born: i32, pub nth: u32 }
+
+/// What a finding keeps of a log's rows in one run beside what they say: what a page has to know before it shows any.
+@derive(Eq, record.rows.Value)
+pub struct LogRows {
+    /// By hour and then in the order in which they came. A row is called by its place here.
+    pub born: Vec<Birth>
+    /// By column, value and row.
+    pub chosen: Vec<Chosen>
+    /// The hours in which the log could not be told, by hour.
+    pub dark: Vec<DarkHours>
+    /// Texts, as bytes.
+    pub reasons: Vec<Vec<u8>>
+    /// By run, row and hour: when a row became another one than it was at its birth. The finding keeps for each what the row says
+    /// from then on.
+    pub amended: Vec<Amended>
+    /// What rows of earlier runs of the line are found under as well since this run.
+    pub chosen_before: Vec<ChosenBefore>
+}
+@derive(Copy, Eq, record.rows.Value)
+pub struct Birth { pub hour: i32, pub id: u64 }
+/// The row is found under `value` from hour `since` on, which is its birth or later.
+@derive(Copy, Eq, record.rows.Value)
+pub struct Chosen { pub column: u32, pub value: u64, pub row: u32, pub since: i32 }
+@derive(Copy, Eq, record.rows.Value)
+pub struct DarkHours { pub first: i32, pub last: i32, pub why: u32 }
+/// `run`: the one that saw the row begin, this one or an earlier one of the line.
+@derive(Copy, Eq, record.rows.Value)
+pub struct Amended { pub run: u32, pub row: u32, pub hour: i32 }
+@derive(Copy, Eq, record.rows.Value)
+pub struct ChosenBefore { pub run: u32, pub row: u32, pub column: u32, pub value: u64, pub since: i32 }
+pub fn LogRows.nothing() -> LogRows { LogRows { born: [], chosen: [], dark: [], reasons: [], amended: [], chosen_before: [] } }
+
+/// A row that a page shows. `run`, `row`: where it stands. `first`, `count`: its places in `Page.answer`, its own first and then
+/// those of the rows below it. `id`: its number in the log, which in some logs counts all rows before it, so the newest rows alone cannot know it. `nth`: how many rows the line has of the hour in
+/// which it was born, before it: with that hour the same name whether all of the log is known or its end.
+@derive(Copy, Eq)
+pub struct PageRow { pub position: u64, pub run: u32, pub row: u32, pub born: i32, pub id: u64, pub first: u32, pub count: u32, pub amended: Option<i32>, pub nth: u32 = 0 }
+/// What a row is called for as long as its page is shown.
+pub fn PageRow.name(row: PageRow) -> str { "${row.born}-${row.nth}" }
+/// By what somebody asks for the row again.
+pub fn PageRow.named(row: PageRow) -> RowNamed { RowNamed { position: row.position, born: row.born, nth: row.nth } }
+/// Hours that the log does not know. `loaded`: a save was loaded at the first of them.
+@derive(Copy, Eq)
+pub struct LogGap { pub first: i32, pub last: i32, pub light: Light, pub loaded: bool }
+
+pub struct Page {
+    /// The figures of the shown rows and of those below them. `held` and `version` are those of the whole page.
+    pub answer: Answer
+    pub rows: Vec<PageRow>
+    /// How many newer rows stand before this page (`PageAsk.offset`).
+    pub offset: u64 = 0
+    /// How many rows there are in all that were asked for.
+    pub total: u64
+    /// The log has gaps, so there may be more.
+    pub bounded: bool
+    /// The gaps from the oldest shown row on, all of them on the last page.
+    pub gaps: Vec<LogGap>
+    pub reasons: Vec<str>
+    /// Whether the page's own hour is known.
+    pub light: Light
+}
+/// Whether two pages show the same.
+pub fn Page.shows_the_same(page: Page, other: Page) -> bool {
+    page.offset == other.offset && page.total == other.total && page.bounded == other.bounded && page.rows == other.rows && page.gaps == other.gaps && page.reasons == other.reasons && page.light == other.light && page.answer.shows_the_same(other.answer)
+}

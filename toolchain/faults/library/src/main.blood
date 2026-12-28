@@ -1,0 +1,121 @@
+/// Containers, sorting, text and compression beside a plain list that does the same slowly.
+namespace library
+
+struct Tally { text: str, wrong: u64, right: u64 }
+priv fn say(mut t: Tally, name: str, same: bool) { if same { t.right += 1 } else { t.wrong += 1; if t.wrong < 40 { t.text.push("WRONG $name\n") } } }
+
+priv fn find(l: Vec<(u64, str)>, k: u64) -> Option<u64> { for i in 0..l.len() { if l[i].0 == k { return .Some(i) } }; .None }
+priv fn maps(mut t: Tally, seed: u64) {
+    let r = std.rand.seeded(seed)
+    let m: Map<u64, str> = Map.new()
+    let o: std.OrderedMap<u64, str> = std.OrderedMap.new()
+    let l: Vec<(u64, str)> = []
+    let span = 1 + r.below(300)
+    for step in 0..2000u64 {
+        let k = r.below(span)
+        let op = r.below(10)
+        let at = find(l, k)
+        if op < 5 {
+            let v = if op == 0 { "v$step" } else { "a value that is too long to sit inline $step" }
+            m.insert(k, v.clone()); o.insert(k, v.clone())
+            if at is .Some(i) { l[i] = (k, v) } else { l.push((k, v)) }
+        } else if op < 8 {
+            let a = m.remove(k); let b = o.remove(k)
+            if at is .Some(i) {
+                let was = try { l.remove(i)?.1 } catch { _ => "" }
+                say(mut t, "map remove", a == .Some(was.clone()) && b == .Some(was.clone()))
+            } else { say(mut t, "map remove of nothing", a is .None && b is .None) }
+        } else {
+            let want: Option<str> = if at is .Some(i) { .Some(l[i].1.clone()) } else { .None }
+            say(mut t, "map lookup", m.get_cloned(k) == want && o.get_cloned(k) == want && m.contains(k) == (want is .Some(_)))
+        }
+        if step % 97 == 0 {
+            let same = m.len() == l.len() && o.len() == l.len()
+            for i in 0..l.len() { if m.get_cloned(l[i].0) != .Some(l[i].1.clone()) { same = false }; if o.key_view_at(i) is .Some(q) { if q != l[i].0 { same = false } } else { same = false } }
+            say(mut t, "map whole $step", same)
+        }
+        if op == 9 && r.below(400) == 0 { m.clear(); o.clear(); l.clear() }
+    }
+}
+priv fn vecs(mut t: Tally, seed: u64) {
+    let r = std.rand.seeded(seed)
+    let v: Vec<str> = []
+    let l: Vec<u64> = []
+    for step in 0..1500u64 {
+        let n = l.len()
+        let op = r.below(12)
+        if op < 4 { v.push("item number $step of the list"); l.push(step) }
+        else if op == 4 && n > 0 { let i = r.below(n); let a = try { v.remove(i)? } catch { _ => "" }; let k = l[i]; for j in i + 1..n { l[j - 1] = l[j] }; l.truncate(n - 1); say(mut t, "remove", a == "item number $k of the list") }
+        else if op == 5 { let i = r.below(n + 1); v.insert(i, "item number $step of the list") ?? (); l.push(0); let j = n; while j > i { l[j] = l[j - 1]; j -= 1 }; l[i] = step }
+        else if op == 6 && n > 0 { let i = r.below(n); let a = try { v.swap_remove(i)? } catch { _ => "" }; say(mut t, "swap_remove", a == "item number ${l[i]} of the list"); l[i] = l[n - 1]; l.truncate(n - 1) }
+        else if op == 7 && r.below(20) == 0 { let c = r.below(3); v.retain { s => s.len() % 3 != c }; let w: Vec<u64> = []; for x in l { if "item number $x of the list".len() % 3 != c { w.push(x) } }; l = move w }
+        else if op == 8 { v.reverse(); let w: Vec<u64> = []; for i in 0..n { w.push(l[n - 1 - i]) }; l = move w }
+        else if op == 9 && r.below(10) == 0 { let d = r.below(n + 1); v.drop_front(d); let w: Vec<u64> = []; for i in d..n { w.push(l[i]) }; l = move w }
+        else if op == 10 && n > 1 { let i = r.below(n); let j = r.below(n); v.swap(i, j); let q = l[i]; l[i] = l[j]; l[j] = q }
+        else if op == 11 && n > 0 { let i = r.below(n); v[i] = v[n - 1].clone(); l[i] = l[n - 1] }
+        if step % 31 == 0 { let same = v.len() == l.len(); for i in 0..l.len() { if v[i] != "item number ${l[i]} of the list" { same = false } }; say(mut t, "vec whole $step", same) }
+    }
+}
+@derive(Copy, Eq)
+struct Rec { key: u32, at: u32, pad: u64 }
+priv fn sorts(mut t: Tally, seed: u64) {
+    let r = std.rand.seeded(seed)
+    let n = r.below(400)
+    let span = 1 + r.below(60)
+    let recs: Vec<Rec> = [Rec { key: r.below(span).to_u32(), at: i.to_u32(), pad: i } for i in 0..n]
+    let a = recs.clone()
+    a.sort_by { x, y => std.Ord.cmp(x.key, y.key) }
+    let fine = a.len() == n
+    for i in 1..std.num.max(n, 1) { if a[i - 1].key > a[i].key || (a[i - 1].key == a[i].key && a[i - 1].at > a[i].at) { fine = false } }
+    say(mut t, "sort_by keeps equal records in order $n", fine)
+    let f: Vec<f64> = [(r.below(1000).to_f64() - 500.0) / 7.0 for _ in 0..n]
+    let g = f.clone(); let h = f.clone()
+    std.slice.sort_f64(mut g.slice_mut(0, n)); std.slice.sort_f64_stable(mut h.slice_mut(0, n))
+    let ok = true
+    for i in 1..std.num.max(n, 1) { if g[i - 1] > g[i] || h[i - 1] > h[i] { ok = false } }
+    let sa: f64 = 0.0; let sb: f64 = 0.0
+    for i in 0..n { sa += f[i] * 7.0; sb += g[i] * 7.0 }
+    let d = sa - sb
+    say(mut t, "sort_f64 $n", ok && d < 0.001 && d > 0.0 - 0.001)
+    let u: Vec<i64> = [r.next().to_i64() >> r.below(64).to_i64() for _ in 0..n]
+    let w = u.clone(); let x = u.clone(); let y = u.clone()
+    w.sort(); x.sort_unstable(); std.slice.sort_i64_stable(mut y.slice_mut(0, n))
+    let sorted = w == x && x == y
+    for i in 1..std.num.max(n, 1) { if w[i - 1] > w[i] { sorted = false } }
+    for z in u { let found = try { w.binary_search(z)?; true } catch { _ => false }; if !found { sorted = false } }
+    say(mut t, "sort integers $n", sorted)
+}
+priv fn text(mut t: Tally, seed: u64) {
+    let r = std.rand.seeded(seed)
+    for _ in 0..300u64 {
+        let x = std.f64.from_bits(r.next())
+        if x == x && x.is_finite() { let s = "$x"; let y = std.num.parse_f64(s) ?? 0.0; say(mut t, "f64 text $s", y.to_bits() == x.to_bits()) }
+        let a = std.f32.from_bits(r.next().to_u32())
+        if a == a && a.is_finite() { let s = "$a"; let b = std.num.parse_f32(s) ?? 0.0; say(mut t, "f32 text $s", b.to_bits() == a.to_bits()) }
+        let i = r.next().to_i64() >> r.below(64).to_i64()
+        say(mut t, "i64 text $i", (std.num.parse_i64("$i") ?? 0) == i)
+        let u = r.next() >> r.below(64)
+        say(mut t, "u64 text $u", (std.num.parse_u64("$u") ?? 0) == u)
+    }
+    let s = ""; let b = std.bytes.Bytes.new(); let n: u64 = 0
+    for i in 0..400u64 { let c = ["a", "bc", "def", "a longer piece of text", ""][r.below(5)]; s.push(c); b.push_str(c); n += c.len(); if s.len() != n || std.bytes.of_str(s) != b.clone().into_vec() { say(mut t, "text push $i", false); return } }
+    say(mut t, "text push", true)
+}
+priv fn packed(mut t: Tally, seed: u64) {
+    let r = std.rand.seeded(seed)
+    let n = r.below(300000)
+    let kind = r.below(4)
+    let v: Vec<u8> = []
+    while v.len() < n { if kind == 0 { v.push(r.next().to_u8()) } else if kind == 1 { v.push((v.len() / 1000).to_u8()) } else if kind == 2 { v.push_bytes(std.bytes.of_str("hour ${r.below(50)} army ${r.below(9)};")) } else { v.push((r.next() & 3).to_u8()) } }
+    let z = std.compress.zstd.compress(v)
+    let back = try { std.compress.zstd.decompress(z, 1000000)? } catch { _ => [] }
+    say(mut t, "zstd round trip kind $kind size $n", back == v)
+}
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    let t = Tally { text: "", wrong: 0, right: 0 }
+    for seed in 1..30u64 { maps(mut t, seed); vecs(mut t, seed); sorts(mut t, seed); text(mut t, seed) }
+    for seed in 1..200u64 { sorts(mut t, 1000 + seed) }
+    for seed in 1..25u64 { packed(mut t, seed) }
+    try { std.sys.Stdio.write_out("${t.text}${t.right} right, ${t.wrong} wrong\n")? } catch { std.sys.IoError { .. } => return 2 }
+    0
+}

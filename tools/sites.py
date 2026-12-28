@@ -1,12 +1,14 @@
 """Generate and check engine-sites, the collector's attach-time site locator.
 
 usage:
-  python tools/sites.py generate               write crates/engine-sites/src/generated.rs, then check
+  python tools/sites.py generate               write pkg/exe/sites/generated.blood and check it
   python tools/sites.py check                  locate every key in every known build
   python tools/sites.py relocate --exe P --build ID   locate every key in another executable
 
-Code names each site by its position in the reference build: an `Rva(0x...)` key outside test
-code. `generate` collects those keys and derives, from the reference build and the RE index, how
+Code names each site by its position in the reference build: an `exe.Rva { at: 0x... }` outside a test,
+a number given to a function of the same package that makes one of it (`change_at("AddWar", 0x...)`), or
+the site of a line of a hooks.def. A list of bare numbers is not read. `generate` collects those keys and
+derives, from the reference build and the RE index, how
 the collector finds each one. A function holding a code key is fingerprinted over its .pdata
 range: a hash of its bytes with the fields that change when code or data moves masked out (rel32
 branches, RIP-relative and image-relative displacements, jump-table entries, and the source-line
@@ -36,7 +38,7 @@ with the same length and instruction positions. They retain all operand checks. 
 other changed functions only for checking calls to their entry points, never their interiors.
 `slots` lists verified tables whose virtual slot count changed. These records, and the additional
 layout witnesses for that build, require the exact executable digest.
-Builds in engine_sites::LAYOUT_CHECKED are checked with their layouts checked as well. To change the
+Builds in `exe.sites.is_layout_checked` are checked with their layouts checked as well. To change the
 reference: relocate the old one while it is still the reference, put the new one first in BUILDS,
 move each key to its position there (its sites/<build>.json), and generate; published names move
 with their keys. Then relocate every other build against the new spec and check.
@@ -44,6 +46,7 @@ Needs Python 3.11, capstone and numpy.
 Set HOI4RE_DATA to the RE data directory if hoi4re is not on PATH.
 """
 import argparse
+import ast
 import bisect
 import collections
 import hashlib
@@ -54,18 +57,22 @@ import shutil
 import struct
 import sys
 import tempfile
+from pathlib import Path
 
 import capstone
 import numpy as np
 from capstone import x86
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.append(os.path.join(ROOT, "tools", "blood"))
+import source
 DATA = os.environ.get("HOI4RE_DATA", "")
 if not DATA and (hoi4re := shutil.which("hoi4re")):
     DATA = os.path.join(os.path.dirname(hoi4re), "hoi4re", "data")
 INDEX = os.path.join(DATA, "builds", "{build}", "index.sqlite3")
-OUTPUT = os.path.join(ROOT, "crates", "engine-sites", "src", "generated.rs")
-LIB = os.path.join(ROOT, "crates", "engine-sites", "src", "lib.rs")
+OUTPUT = os.path.join(ROOT, "pkg", "exe", "sites", "generated.blood")
+LOCATE = os.path.join(ROOT, "pkg", "exe", "sites", "locate.blood")
+BUILD = os.path.join(ROOT, "pkg", "exe", "build", "build.blood")
 U64 = (1 << 64) - 1
 IMAGE_BASE = 0x140000000
 M1, M2, M3 = 0x9E3779B97F4A7C15, 0xBF58476D1CE4E5B9, 0x94D049BB133111EB
@@ -611,216 +618,113 @@ def resolve_keys(image, spec, layout_checked=True, identity=None):
 
 
 
-SOURCE_TOKEN = re.compile(r'''
-    //[^\n]*
-  | (?P<string>[bc]?r(?P<hashes>\#*)"[\s\S]*?"(?P=hashes)|[bc]?"(?:\\[\s\S]|[^"\\])*")
-  | b?'(?:\\.|[^'\\])'(?!\w)
-  | (?P<number>0[xX][0-9a-fA-F_]+(?:[iu](?:8|16|32|64|128|size))?|[0-9][0-9_]*)
-  | (?P<word>[A-Za-z_][A-Za-z0-9_]*)
-  | (?P<open>[\[({])
-  | (?P<close>[\])}])
-  | (?P<other>\S)
-  | \s+
-''', re.X)
-TOKEN_KINDS = ("string", "number", "word", "open", "close", "other")
-HEX = re.compile(r"0[xX]([0-9a-fA-F_]+)(?:usize)?")
-PLAIN_STRING = re.compile(r'"[^"\\]*"')
-LABEL = re.compile(r'"[A-Za-z][A-Za-z0-9_ ]*"')
-QUALIFIERS = ("const", "async", "unsafe", "extern", "default")
-ITEMS = ("mod", "impl", "struct", "enum", "union", "trait", "extern", "macro_rules", "unsafe", "async")
-TEST_ATTRIBUTES = (["test"], ["bench"])
+HEX = re.compile(r"0[xX][0-9a-fA-F_]+")
+LABEL = re.compile(r"[A-Za-z][A-Za-z0-9_ ]*")
+HOOK = re.compile(r"(?m)^(?!FAMILY\b|MARKS\b)[A-Z][A-Z_]*\(\s*(\w+)\s*(?:,\s*\w+\s*){4},\s*(0x[0-9a-fA-F_]+)")
 PUBLISHED_VERSION = re.compile(r"from the game (\S+), the reference build")
-PUBLISHED = re.compile(r'Key\s*\{\s*rva:\s*(0x[0-9a-fA-F_]+),\s*name:\s*"([^"]*)"')
-PUBLISHED_TABLE = re.compile(r"static\s+KEYS:\s*&\[Key\]\s*=\s*&\[((?:\s*Key\s*\{[^{}]*\},?)+)\s*\];")
-TEST_PATH = re.compile(r"-tests/|/tests?/|tests?\.rs$|_tests?\.rs$|test_kit|fixtures?\b|bench|/examples/")
+PUBLISHED_KEYS = re.compile(r'const KEYS: \[u8; (\d+)\] = (b"[^"]*")')
+PUBLISHED_NAMES = re.compile(r'const NAMES: str = r"([^"]*)"')
+KEY_ROW = struct.Struct("<2I3H2x")
 
 
-def source_tokens(text):
-    """(kind, text, offset) for each Rust token that can name a site; comments, including nested
-    block comments, and character literals drop out."""
-    out, i = [], 0
-    while i < len(text):
-        if text.startswith("/*", i):
-            depth = 0
-            while i < len(text):
-                if text.startswith("/*", i):
-                    depth, i = depth + 1, i + 2
-                elif text.startswith("*/", i):
-                    depth, i = depth - 1, i + 2
-                    if depth == 0:
-                        break
-                else:
-                    i += 1
+def number(text):
+    return int(text.replace("_", ""), 16)
+
+
+def functions(tokens):
+    """(name, its parameters, first token of its body, last one) for each function with a body."""
+    for at, token in enumerate(tokens):
+        if token.kind != "word" or token.value != "fn" or at + 1 >= len(tokens) or tokens[at + 1].kind != "word":
             continue
-        m = SOURCE_TOKEN.match(text, i)
-        kind = next((kind for kind in TOKEN_KINDS if m[kind] is not None), None)
-        if kind:
-            out.append((kind, m[kind], m.start()))
-        i = m.end()
-    return out
-
-
-def declarations(text):
-    """(rva, label, rank, line) for each `Rva(0x...)` outside test-only items, labelled by its own
-    declaration, strongest (lowest rank) first: the nearest enclosing `name: "..."` field, the
-    const or static it alone initializes, the next label-like string in its own expression, then
-    the function holding it. Formatting, comments and blank lines never change a label."""
-    toks = source_tokens(text)
-    close, parent, stack = {}, [], []
-    for i, (kind, _, _) in enumerate(toks):
-        parent.append(stack[-1] if stack else None)
-        if kind == "open":
-            stack.append(i)
-        elif kind == "close" and stack:
-            close[stack.pop()] = i
-
-    def value(i):
-        return toks[i][1] if i < len(toks) else None
-
-    def after(i):
-        return close.get(i, len(toks)) + 1 if toks[i][0] == "open" else i + 1
-
-    def members(group):
-        i = group + 1
-        while i < close.get(group, len(toks)):
-            yield i
-            i = after(i)
-
-    def statement_end(i, stops=(";",)):
-        while i < len(toks) and toks[i][1] not in stops and toks[i][0] != "close":
-            i = after(i)
-        return i
-
-    def item_end(i):
-        while i < len(toks) and toks[i][1] != ";" and toks[i][0] != "close":
-            if toks[i][1] == "{":
-                return close.get(i, len(toks))
-            i = after(i)
-        return i
-
-    def outside_tests(i):
-        """The predicate at `i` evaluated for a build without tests: False when it cannot hold,
-        True when it must, None when it depends on the build; and the token after it."""
-        if value(i + 1) == "(" and value(i) in ("all", "any", "not"):
-            results, j = [], i + 2
-            while j < close.get(i + 1, len(toks)):
-                result, j = outside_tests(j)
-                results.append(result)
-                j += value(j) == ","
-            end = close.get(i + 1, len(toks)) + 1
-            if value(i) == "not":
-                return (None if results[0] is None else not results[0]) if results else None, end
-            if value(i) == "all":
-                return (False if False in results else True if all(results) else None), end
-            return (True if True in results else False if all(r is False for r in results) else None), end
-        if value(i) == "test":
-            return False, i + 1
-        return None, i + 3 if value(i + 1) == "=" else i + 1
-
-    def test_only(group):
-        inside = [toks[j][1] for j in range(group + 1, close.get(group, group))]
-        if inside in TEST_ATTRIBUTES:
-            return True
-        return inside[:2] == ["cfg", "("] and outside_tests(group + 3)[0] is False
-
-    def item_after(j):
-        while value(j) == "#" and value(j + 1) == "[":
-            j = after(j + 1)
-        while value(j) == "pub":
-            j = after(j + 1) if value(j + 1) == "(" else j + 1
-        k = j
-        while k < len(toks) and (value(k) in QUALIFIERS or toks[k][0] == "string"):
-            k += 1
-        if value(k) == "fn":
-            return item_end(k)
-        if value(j) in ("const", "static", "use", "type", "let"):
-            return statement_end(j)
-        if value(j) in ITEMS:
-            return item_end(j)
-        return expression_end(j)
-
-    def generic_depth(i, depth):
-        """The turbofish depth after token `i`: `::<` opens type arguments, whose commas and
-        nested `<>` belong to them."""
-        if value(i) == "<" and (depth or value(i - 1) == ":" and value(i - 2) == ":"):
-            return depth + 1
-        return depth - 1 if value(i) == ">" and depth else depth
-
-    def expression_end(i):
-        arm, depth = i, 0
-        while arm < len(toks) and (toks[arm][1] not in (";", ",") or depth) and toks[arm][0] != "close":
-            if not depth and toks[arm][1] == "=" and value(arm + 1) == ">":
-                i = arm + 2
-                break
-            depth = generic_depth(arm, depth)
-            arm = after(arm)
-        depth = 0
-        while i < len(toks) and (toks[i][1] not in (";", ",") or depth) and toks[i][0] != "close":
-            if toks[i][1] == "{":
-                end = close.get(i, len(toks))
-                pattern = value(end + 1) == "=" and value(end + 2) not in ("=", ">")
-                if value(end + 1) != "else" and not pattern:
-                    return end
-            depth = generic_depth(i, depth)
-            i = after(i)
-        return i
-
-    def rva_at(i):
-        if value(i) != "Rva" or value(i + 1) != "(" or i + 2 >= len(toks) or toks[i + 2][0] != "number":
-            return None
-        number = HEX.fullmatch(toks[i + 2][1])
-        if number is None or close.get(i + 1) not in (i + 3, i + 4) or close[i + 1] == i + 4 and value(i + 3) != ",":
-            return None
-        return int(number[1].replace("_", ""), 16)
-
-    test = [False] * len(toks)
-    for i in range(len(toks) - 1):
-        if value(i) == "#" and value(i + 1) == "[" and test_only(i + 1):
-            end = item_after(after(i + 1)) + 1
-            test[i:end] = [True] * (end - i)
-    items = []
-    for i in range(len(toks) - 2):
-        kind, word, _ = toks[i]
-        name = toks[i + 1][1]
-        if kind != "word" or toks[i + 1][0] != "word":
+        opens = at + 1
+        while opens < len(tokens) and tokens[opens].value not in ("(", "<"):
+            opens += 1
+        name = tokens[opens - 1].value
+        while opens < len(tokens) and tokens[opens].value != "(":
+            opens += 1
+        if opens == len(tokens):
             continue
-        if word in ("const", "static") and re.fullmatch(r"[A-Z][A-Z0-9_]*", name) and value(i + 2) == ":":
-            initializer = statement_end(i + 2, (";", "="))
-            if value(i - 1) not in ("<", ",") and value(initializer) == "=":
-                items.append((1, name, initializer, statement_end(initializer)))
-        elif word == "fn" and re.fullmatch(r"[a-z_][a-z0-9_]*", name):
-            items.append((3, name, i, item_end(i + 2)))
-    rvas = {i: rva for i in range(len(toks)) if (rva := rva_at(i)) is not None}
+        closes = source.closing(tokens, opens)
+        parameters = [next((t.value for t in tokens[first:last] if t.kind == "word" and t.value not in ("mut", "move")), "")
+                      for first, last in source.items(tokens, opens + 1, closes)]
+        body = closes + 1
+        while body < len(tokens) and tokens[body].value not in ("{", "fn"):
+            body = source.closing(tokens, body + 1) + 1 if tokens[body].value in ("needs", "fails") else body + 1
+        if body < len(tokens) and tokens[body].value == "{":
+            yield name, parameters, body, source.closing(tokens, body)
+
+
+def places(tokens, start, end, makers):
+    """The first token of each expression that says where a site lies: a field `at` of an Rva, or what a maker is given. An
+    expression that is more than one word or number, and maybe `+ N` behind it, is not read."""
+    for at in range(start, end - 2):
+        if tokens[at].kind != "word":
+            continue
+        spans = []
+        if tokens[at].value == "Rva" and tokens[at + 1].value == "{" and tokens[at + 2].value == "at":
+            spans = [(at + 4 if tokens[at + 3].value == ":" else at + 2, source.closing(tokens, at + 1))]
+        elif tokens[at].value in makers and tokens[at + 1].value == "(" and tokens[at - 1].value != "fn":
+            given = source.items(tokens, at + 2, source.closing(tokens, at + 1))
+            spans = [given[index] for index in sorted(makers[tokens[at].value]) if index < len(given)]
+        for first, last in spans:
+            if last - first == 1 or last - first == 3 and tokens[first + 1].value == "+" and tokens[first + 2].kind == "number":
+                yield first
+
+
+def makers_of(files):
+    """{function: indices of its parameters} for the functions of one package that make a site of a number they are given."""
+    makers, grown = {}, True
+    while grown:
+        grown = False
+        for tokens in files:
+            for name, parameters, start, end in functions(tokens):
+                for first in list(places(tokens, start, end, makers)):
+                    if tokens[first].value in parameters:
+                        index = parameters.index(tokens[first].value)
+                        grown |= index not in makers.setdefault(name, set())
+                        makers[name].add(index)
+    return makers
+
+
+def declarations(text, tokens, makers):
+    """(rva, label, rank, line) for each site that a file names outside its tests, labelled by its own declaration, strongest
+    (lowest rank) first: the nearest enclosing `name: "..."` field, the const it alone initializes, a label-like text beside it,
+    then the function holding it."""
+    sites = {first: number(tokens[first].value) for first in places(tokens, 0, len(tokens), makers) if HEX.fullmatch(tokens[first].value)}
+    tests, holder, stack, held, inside = source.test_spans(text), None, [], {}, {}
+    for at, token in enumerate(tokens):
+        if token.kind == "word" and token.value in ("const", "fn") and not stack and at + 1 < len(tokens) and tokens[at + 1].kind == "word":
+            end = at + 1
+            while end + 2 < len(tokens) and tokens[end + 1].value == ".":
+                end += 2
+            holder = (token.value, tokens[end].value, at)
+        if at in sites:
+            held[at], inside[at] = holder, list(stack)
+        if token.kind == "sign":
+            if token.value in source.OPEN:
+                stack.append(at)
+            elif token.value in source.CLOSE and stack:
+                stack.pop()
+    alone = collections.Counter(held.values())
     out = []
-    for i, rva in rvas.items():
-        if test[i]:
+    for at, rva in sites.items():
+        if source.within(tests, tokens[at].at):
             continue
         labels = []
-        holders = [item for item in items if item[2] < i <= item[3]]
-        for rank, name, start, end in holders:
-            if rank == 1 and sum(start < r <= end for r in rvas) == 1:
-                labels.append((1, name))
-        group = parent[i]
-        while group is not None and not any(rank == 0 for rank, _ in labels):
-            for j in members(group):
-                if value(j) == "name" and value(j + 1) == ":" and j + 2 < len(toks) and PLAIN_STRING.fullmatch(toks[j + 2][1]):
-                    labels.append((0, toks[j + 2][1][1:-1]))
-                    break
-            group = parent[group]
-        if parent[i] is not None:
-            stops = (";",) if value(parent[i]) == "(" else (";", ",")
-            j = after(i + 1)
-            while j < close.get(parent[i], len(toks)) and value(j) not in stops:
-                if toks[j][0] == "string":
-                    if LABEL.fullmatch(toks[j][1]):
-                        labels.append((2, toks[j][1][1:-1]))
-                    break
-                j = after(j)
-        functions = [item for item in holders if item[0] == 3]
-        if functions:
-            labels.append((3, max(functions, key=lambda item: item[2])[1]))
-        rank, label = min(labels, default=(4, None))
-        out.append((rva, label, rank, text.count("\n", 0, toks[i][2]) + 1))
+        for group in reversed(inside[at]):
+            fields = [first for first, last in source.items(tokens, group + 1, source.closing(tokens, group))
+                      if last - first == 3 and tokens[first].value == "name" and tokens[first + 1].value == ":" and tokens[first + 2].kind == "text"]
+            if tokens[group].value == "{" and fields:
+                labels.append((0, tokens[fields[0] + 2].value))
+                break
+        if held[at] and (held[at][0] == "fn" or alone[held[at]] == 1):
+            labels.append((3 if held[at][0] == "fn" else 1, held[at][1]))
+        if inside[at] and tokens[inside[at][-1]].value == "(":
+            group = inside[at][-1]
+            labels += [(2, tokens[first].value) for first, last in source.items(tokens, group + 1, source.closing(tokens, group))
+                       if last - first == 1 and tokens[first].kind == "text" and LABEL.fullmatch(tokens[first].value)][:1]
+        rank, label = min(labels, key=lambda found: found[0], default=(4, None))
+        out.append((rva, label, rank, source.line_of(text, tokens[at].at)))
     return out
 
 
@@ -835,12 +739,13 @@ def published_names():
             text = f.read()
     except FileNotFoundError:
         text = ""
-    table = PUBLISHED_TABLE.search(text)
+    table, names = PUBLISHED_KEYS.search(text), PUBLISHED_NAMES.search(text)
     version = PUBLISHED_VERSION.search(text)
-    if table is None or version is None or version[1] not in BUILDS.values():
+    rows = ast.literal_eval(table[2]) if table else b""
+    if not rows or len(rows) != int(table[1]) or names is None or version is None or version[1] not in BUILDS.values():
         raise SystemExit("%s holds the published site names but has no complete key table for a known "
                          "build; restore it from Git first" % OUTPUT)
-    names = {int(rva.replace("_", ""), 16): name for rva, name in PUBLISHED.findall(table[1])}
+    names = {rva: names[1][start:start + length] for rva, start, length, _, _ in KEY_ROW.iter_unpack(rows)}
     reference = next(iter(BUILDS))
     if version[1] == BUILDS[reference]:
         return names
@@ -895,28 +800,34 @@ def replace_files(outputs):
 
 
 def source_keys():
-    """{rva: (name, path, line)} for every Rva literal outside test code. A published key keeps its
+    """{rva: (name, path, line)} for every site that code outside tests names. A published key keeps its
     name; a new key takes its declaration's label, from its strongest-labelled occurrence."""
     published = published_names()
     keys = {}
-    for crate in sorted(os.listdir(os.path.join(ROOT, "crates"))):
-        src = os.path.join(ROOT, "crates", crate, "src")
-        for root, _, files in os.walk(src):
-            for f in sorted(files):
-                if not f.endswith(".rs"):
-                    continue
-                path = os.path.join(root, f)
-                rel = os.path.relpath(path, ROOT).replace(os.sep, "/")
-                if TEST_PATH.search(rel) or f == "generated.rs" and crate == "engine-sites":
-                    continue
-                with open(path, encoding="utf-8") as source:
-                    text = source.read()
-                if "Rva" not in text:
-                    continue
-                stem = rel.split("/src/", 1)[1][:-3].replace("/", "::")
-                for rva, label, rank, line in declarations(text):
-                    if rva not in keys or rank < keys[rva][3]:
-                        keys[rva] = ("%s::%s" % (stem, label) if label else stem, rel, line, rank)
+
+    def add(rva, label, rank, path, line):
+        if rva not in keys or rank < keys[rva][3]:
+            stem = path.parent.name if path.name == "hooks.def" else path.stem
+            keys[rva] = ("%s::%s" % (stem, label) if label else stem, path.relative_to(ROOT).as_posix(), line, rank)
+
+    packages = Path(ROOT, "pkg")
+    own, folders = packages / "exe", collections.defaultdict(list)
+    for path in sorted(packages.rglob("*.blood")):
+        if own not in path.parents and not source.is_test(path.name):
+            folders[path.parent].append((path, path.read_text(encoding="utf-8")))
+    for files in folders.values():
+        if not any("Rva" in text for _, text in files):
+            continue
+        files = [(path, text, source.lex(text)) for path, text in files]
+        makers = makers_of([tokens for _, _, tokens in files])
+        for path, text, tokens in files:
+            for rva, label, rank, line in declarations(text, tokens, makers):
+                add(rva, label, rank, path, line)
+    for path in sorted(packages.rglob("hooks.def")):
+        if path.parent != packages / "collector" / "native":
+            text = path.read_text(encoding="utf-8")
+            for hook in HOOK.finditer(text):
+                add(number(hook[2]), hook[1], 3, path, source.line_of(text, hook.start()))
     return {rva: (published.get(rva, name), rel, line) for rva, (name, rel, line, _) in keys.items()}
 
 
@@ -1154,117 +1065,98 @@ def generate(keys, ref, others, reference):
     return {"functions": functions, "vtables": vtables, "data": data, "keys": out, "checks": checks}, problems
 
 
-def emit(spec, version):
-    """generated.rs for engine-sites."""
-    masks, edges, witnesses = [], [], []
-    w = ["//! Generated by `python tools/sites.py generate` from the game %s, the reference build; do not edit." % version,
-         "use crate::locate::{Check, CodeAlternative, Data, Edge, Function, Key, Kind, LayoutCallee, LayoutWitness, Section, Target, Vtable};", ""]
+def tables(spec):
+    """The spec as little-endian rows, one table each, and the names of the keys behind each other. pkg/exe/sites/tables.blood
+    reads the rows and says what each field is. A number that does not fit its field stops the generator."""
+    out = collections.defaultdict(bytearray)
+    masks, witnesses, edges = [], [], []
+
+    def add(table, layout, *values):
+        out[table] += struct.pack("<" + layout, *values)
+
+    def run(into, values):
+        into += values
+        return len(into) - len(values), len(values)
 
     def edge(e):
         if e["via"] == "slot":
-            return "Edge::Slot { vtable: %d, slot: %d }" % (e["from"], e["slot"])
+            return 1, e["from"], e["slot"], 0
         if e["via"] == "after":
-            return "Edge::After { function: %d, delta: %d }" % (e["from"], e["delta"])
-        return "Edge::Field { from: %d, field: %d, end: %d }" % (e["from"], e["field"], e["end"])
+            return 2, e["from"], e["delta"], 0
+        return 0, e["from"], e["field"], e["end"]
 
-    rows = []
     for f in spec["functions"]:
-        m0, e0 = len(masks), len(edges)
-        masks += f["mask"]
-        edges += [edge(e) for e in f["from"]]
-        t0 = len(masks)
-        masks += f["tail_mask"]
-        rows.append("    Function { reference: %#x, len: %d, head: %#018x, hash: %#018x, masks: (%d, %d), tail: %d, tail_hash: %#018x, tail_masks: (%d, %d), pdata: %s, root: %s, edges: (%d, %d) },"
-                    % (f["start"], f["len"], f["head"], f["hash"], m0, len(f["mask"]), f["tail"], f["tail_hash"], t0, len(f["tail_mask"]), "true" if f["pdata"] else "false", "true" if f["unique"] else "false", e0, len(f["from"])))
-    w.append("pub(crate) static FUNCTIONS: &[Function] = &[")
-    w += rows + ["];", ""]
-    rows = []
+        (m0, mn), (e0, en), (t0, tn) = run(masks, f["mask"]), run(edges, [edge(e) for e in f["from"]]), run(masks, f["tail_mask"])
+        add("FUNCTIONS", "3Q5I5H2x", f["head"], f["hash"], f["tail_hash"], f["start"], f["len"], m0, t0, e0, mn, tn, en, f["tail"],
+            bool(f["pdata"]) | bool(f["unique"]) << 1)
     for v in spec["vtables"]:
-        w0 = len(witnesses)
-        witnesses += v["witnesses"]
-        rows.append("    Vtable { name: %#018x, offset: %d, slots: %d, witnesses: (%d, %d), veto: %s },"
-                    % (v["name"], v["offset"], v["slots"], w0, len(v["witnesses"]), "true" if v["veto"] else "false"))
-    w.append("pub(crate) static VTABLES: &[Vtable] = &[")
-    w += rows + ["];", ""]
+        add("VTABLES", "QI4H4x", v["name"], v["offset"], v["slots"], *run(witnesses, v["witnesses"]), bool(v["veto"]))
+
     builds = spec.get("build_evidence", ())
-    names = {item["build"]: "BUILD_" + item["build"].upper() for item in builds}
     for item in builds:
-        digest = ", ".join("0x%02x" % b for b in bytes.fromhex(item["identity"]))
-        w.append("const %s: [u8; 32] = [%s];" % (names[item["build"]], digest))
-    w.append("pub(crate) static BUILD_EVIDENCE: &[crate::locate::BuildEvidence] = &[")
-    for item in builds:
-        w.append("    crate::locate::BuildEvidence {")
-        w.append("        identity: %s," % names[item["build"]])
-        w.append("        slots: &[%s]," % ", ".join("(%d, %d)" % tuple(row) for row in item["slots"]))
-        w.append("        functions: &[")
-        for index, signature, value, tail in item["functions"]:
-            w.append("            (%d, %#018x, %#018x, %#018x)," % (index, signature, value, tail))
-        w.append("        ],")
-        w.append("        callees: &[")
-        for index, length, signature, value in item["callees"]:
-            w.append("            (%d, CodeAlternative { len: %d, head: %#018x, hash: %#018x, sites: &[] })," %
-                     (index, length, signature, value))
-        w.extend(["        ],", "    },"])
-    w += ["];", ""]
-    w.append("pub(crate) static LAYOUT_ALTERNATIVES: &[(Option<&[u8; 32]>, u16, &[LayoutWitness])] = &[")
+        begun = [len(out[table]) // size for table, size in (("CHANGED_FUNCTIONS", 32), ("CHANGED_SLOTS", 4), ("CHANGED_CALLEES", 24))]
+        for row in item["functions"]:
+            add("CHANGED_FUNCTIONS", "4Q", *row)
+        for row in item["slots"]:
+            add("CHANGED_SLOTS", "2H", *row)
+        for row in item["callees"]:
+            add("CHANGED_CALLEES", "2I2Q", *row)
+        counts = [len(item[name]) for name in ("functions", "slots", "callees")]
+        out["BUILDS"] += bytes.fromhex(item["identity"])
+        add("BUILDS", "6I", *(value for pair in zip(begun, counts) for value in pair))
+
+    order = [item["build"] for item in builds]
     for alternative in spec.get("layout_alternatives", ()):
-        name = names.get(alternative["build"])
-        w.append("    (%s, %d, &[" % ("Some(&%s)" % name if name else "None", alternative["vtable"]))
+        build = alternative["build"]
+        add("LAYOUTS", "2H2I", order.index(build) if build in order else 0xFFFF, alternative["vtable"],
+            len(out["LAYOUT_WITNESSES"]) // 40, len(alternative["witnesses"]))
         for witness in alternative["witnesses"]:
-            slot = witness.get("slot")
-            slot = "None" if slot is None else "Some(%d)" % slot
-            callee = "None"
-            if call := witness.get("callee"):
-                callee = "Some(LayoutCallee { call_end: %d, len: %d, hash: %#018x })" % (
-                    call["call_end"], call["len"], call["hash"])
-            w.append("        LayoutWitness { len: %d, hash: %#018x, position_hash: %#018x, slot: %s, callee: %s }," % (
-                witness["len"], witness["hash"], witness["position_hash"], slot, callee))
-        w.append("    ]),")
-    w += ["];", ""]
-    rows = []
-    sec = {".text": "Text", ".rdata": "Rdata", ".data": "Data"}
-    for d in spec["data"]:
-        e0 = len(edges)
-        edges += [edge(e) for e in d["from"]]
-        rows.append("    Data { section: Section::%s, edges: (%d, %d) }," % (sec[d["section"]], e0, len(d["from"])))
+            slot, call = witness.get("slot"), witness.get("callee") or {"call_end": 0, "len": 0, "hash": 0}
+            if slot == 0xFFFF or witness.get("callee") and call["call_end"] < 4:
+                raise SystemExit("a layout witness needs a slot below 65535 and a call of at least four bytes")
+            add("LAYOUT_WITNESSES", "3Q3IH2x", witness["hash"], witness["position_hash"], call["hash"], witness["len"], call["call_end"],
+                call["len"], 0xFFFF if slot is None else slot)
+
     alternatives = collections.defaultdict(list)
     for alternative in spec.get("code_alternatives", ()):
         alternatives[alternative["build"]].append(alternative)
-    w.append("pub(crate) static CODE_ALTERNATIVES: &[([u8; 32], &[CodeAlternative])] = &[")
     for identity, group in alternatives.items():
-        w.append("    ([%s], &[" % ", ".join("0x%02x" % b for b in bytes.fromhex(identity)))
+        out["CODE_BUILDS"] += bytes.fromhex(identity)
+        add("CODE_BUILDS", "2I", len(out["CODE_ALTERNATIVES"]) // 32, len(group))
         for a in group:
-            entries = ", ".join("(%#x, %d)" % (key, offset) for key, offset in a["sites"])
-            w.append("        CodeAlternative { len: %d, head: %#018x, hash: %#018x, sites: &[%s] },"
-                     % (a["len"], a["head"], a["hash"], entries))
-        w.append("    ]),")
-    w += ["];", ""]
-    w.append("pub(crate) static DATA: &[Data] = &[")
-    w += rows + ["];", ""]
-    w.append("pub(crate) static EDGES: &[Edge] = &[")
-    w += ["    %s," % e for e in edges] + ["];", ""]
+            add("CODE_ALTERNATIVES", "2Q3I4x", a["head"], a["hash"], a["len"], len(out["CODE_SITES"]) // 8, len(a["sites"]))
+            for key, offset in a["sites"]:
+                add("CODE_SITES", "2I", key, offset)
 
-    def numbers(name, ty, values):
-        out = ["pub(crate) static %s: &[%s] = &[" % (name, ty)]
-        for i in range(0, len(values), 16):
-            out.append("    " + ", ".join(str(v) for v in values[i:i + 16]) + ",")
-        return out + ["];", ""]
-
-    w += numbers("MASKS", "u32", masks)
-    w += numbers("WITNESSES", "u32", witnesses)
-    targets = {"function": "Function", "data": "Data", "vtable": "Vtable", "internal": "Internal", "inside": "Inside"}
-    w.append("pub(crate) static CHECKS: &[Check] = &[")
-    w += ["    Check { function: %d, field: %d, end: %d, target: Target::%s(%s) }," % (
-        c["function"], c["field"], c["end"], targets[c["kind"]],
-        "%d, %d" % (c["index"], c["offset"]) if c["kind"] == "inside" else "%d" % c["index"]) for c in spec["checks"]]
-    w += ["];", ""]
-    kinds = {"code": "Code", "vtable": "Vtable", "data": "Data"}
-    w.append("pub(crate) static KEYS: &[Key] = &[")
+    for d in spec["data"]:
+        add("GLOBALS", "I2H", *run(edges, [edge(e) for e in d["from"]]), (".text", ".rdata", ".data").index(d["section"]))
+    for row in edges:
+        add("EDGES", "2H2I", *row)
+    add("MASKS", "%dH" % len(masks), *masks)
+    add("WITNESSES", "%dH" % len(witnesses), *witnesses)
+    kinds = ("function", "data", "vtable", "internal", "inside")
+    for c in spec["checks"]:
+        add("CHECKS", "2H4I", c["function"], kinds.index(c["kind"]), c["field"], c["end"], c["index"], c["offset"] if c["kind"] == "inside" else 0)
+    names = ""
     for k in spec["keys"]:
-        w.append('    Key { rva: %#x, name: "%s", kind: Kind::%s(%d) },' % (k["rva"], k["name"], kinds[k["kind"]], k["index"]))
-    w += ["];", ""]
-    return "\n".join(w)
+        out["KEYS"] += KEY_ROW.pack(k["rva"], len(names), len(k["name"]), ("code", "vtable", "data").index(k["kind"]), k["index"])
+        names += k["name"]
+    return {name: bytes(out[name]) for name in TABLES}, names
 
+
+TABLES = ("FUNCTIONS", "VTABLES", "BUILDS", "CHANGED_FUNCTIONS", "CHANGED_SLOTS", "CHANGED_CALLEES", "LAYOUTS", "LAYOUT_WITNESSES",
+          "CODE_BUILDS", "CODE_ALTERNATIVES", "CODE_SITES", "GLOBALS", "EDGES", "MASKS", "WITNESSES", "CHECKS", "KEYS")
+
+
+def emit(spec, version):
+    """The text of generated.blood."""
+    rows, names = tables(spec)
+    text = ["/// Generated by `python tools/sites.py generate` from the game %s, the reference build; do not edit." % version,
+            "/// The rows are read in `tables.blood`.", "namespace exe.sites", ""]
+    for name, table in rows.items():
+        letters = "".join(chr(b) if 32 <= b < 127 and b not in (34, 92) else "\\x%02x" % b for b in table)
+        text += ['priv const %s: [u8; %d] = b"%s"' % (name, len(table), letters), ""]
+    return "\n".join([*text, 'priv const NAMES: str = r"%s"' % names, ""])
 
 
 BUILDS = {"c184": "1.19.5.0", "0bdb": "1.19.4.2", "f584": "1.19.4.1"}
@@ -1302,10 +1194,15 @@ def exe(build):
 
 
 def layout_checked():
-    """The SHA-256s in engine_sites::LAYOUT_CHECKED: builds that resolve keys with checked layouts."""
-    with open(LIB, encoding="utf-8") as f:
-        block = re.search(r"const LAYOUT_CHECKED: &\[\[u8; 32\]\] = &\[(.*?)\n\];", f.read(), re.S).group(1)
-    return {bytes(int(x, 16) for x in re.findall(r"0x([0-9a-f]{2})", row)) for row in re.findall(r"\[([^\]]*)\]", block)}
+    """The SHA-256s in exe.sites.is_layout_checked: builds that resolve keys with checked layouts."""
+    with open(LOCATE, encoding="utf-8") as f:
+        body = re.search(r"\nfn is_layout_checked\(.*?\n\}|\npub fn is_layout_checked\(.*?\n\}", f.read(), re.S)
+    with open(BUILD, encoding="utf-8") as f:
+        digests = dict(re.findall(r'\n(?:pub )?const (\w+): Build = Build \{[^}]*?exe_sha256: (b"[^"]*")', f.read()))
+    named = re.findall(r"exe\.build\.(\w+)\.exe_sha256", body[0] if body else "")
+    if not named or not all(name in digests for name in named):
+        raise SystemExit("%s does not name the builds with checked layouts by the constants of %s" % (LOCATE, BUILD))
+    return {ast.literal_eval(digests[name]) for name in named}
 
 
 def site_record(build):
@@ -1522,14 +1419,14 @@ def unplaced(keys):
 
 
 def digest(path):
-    """The SHA-256 of the executable at `path`, as engine_sites::LAYOUT_CHECKED records it."""
+    """The SHA-256 of the executable at `path`, as Blood's list of builds records it."""
     with open(path, "rb") as f:
         return hashlib.sha256(f.read()).digest()
 
 
 def verify(spec, images, reference, written, promoted_from=None):
     """Whether `spec` fails against the source keys and every known build, printing each failure;
-    with `written`, also whether the committed generated.rs differs from it. With `promoted_from`,
+    with `written`, also whether the committed generated.blood differs from it. With `promoted_from`,
     the build that was the reference, the addresses recorded against it are re-keyed through the
     new reference's relocation map, so every site with a known position is still compared."""
     moved = addresses(reference) if promoted_from else {}
@@ -1537,7 +1434,7 @@ def verify(spec, images, reference, written, promoted_from=None):
     if written:
         with open(OUTPUT, encoding="utf-8") as f:
             if f.read() != emit(spec, BUILDS[reference]):
-                print("FAIL generated.rs does not match the spec; run tools/sites.py generate")
+                print("FAIL generated.blood does not match the spec; run tools/sites.py generate")
                 failed = True
     unwitnessed = {k["rva"]: k["index"] for k in spec["keys"]
                    if k["kind"] == "vtable" and not spec["vtables"][k["index"]]["witnesses"]}
@@ -1564,7 +1461,7 @@ def verify(spec, images, reference, written, promoted_from=None):
     identities = {b: digest(exe(b)) for b in images}
     checked_builds = {b for b, identity in identities.items() if identity in layout_checked()}
     if reference not in checked_builds:
-        print("FAIL the reference build %s is not in engine_sites::LAYOUT_CHECKED" % BUILDS[reference])
+        print("FAIL the reference build %s is not in exe.sites.is_layout_checked" % BUILDS[reference])
         failed = True
     for b in images:
         if b == reference:

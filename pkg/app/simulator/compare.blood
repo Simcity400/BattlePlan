@@ -1,0 +1,120 @@
+/// Battles beside each other: what came of each, and what is different between them.
+namespace app.simulator
+
+priv const NOTHING_TO_COMPARE: str = "Add a battle, change something, then add it again to see what the change did."
+priv const ADD_BATTLE: str = "Add This Battle"
+
+/// A figure of all battles. `ranks`: the best is the highest one, and where all are alike none is.
+@derive(Eq)
+struct Ranked { name: str, values: Vec<str>, ranks: Vec<f64> }
+/// Which of them stand out as the best.
+fn Ranked.best(own: Ranked) -> Vec<bool> {
+    let best = std.f64.MIN
+    for rank in own.ranks { best = best.max(rank) }
+    let do_differ = own.ranks.any({ rank => (rank - best).abs() > std.f64.EPSILON })
+    [do_differ && (rank - best).abs() <= std.f64.EPSILON for rank in own.ranks]
+}
+/// `figure`: of one report, how it is shown and how good it is.
+priv fn ranked(name: str, reports: Vec<view naval.setup.Report>, figure: (naval.setup.Report) -> (str, f64)) -> Ranked {
+    let out = Ranked { name: name.clone(), values: [], ranks: [] }
+    for at in 0..reports.len() {
+        let (shown, rank) = figure(reports[at])
+        out.values.push(shown)
+        out.ranks.push(rank)
+    }
+    out
+}
+/// All but the first, which has the names of the fleets.
+fn compared_figures(reports: Vec<view naval.setup.Report>) -> Vec<Ranked> {
+    let out: Vec<Ranked> = []
+    out.push(ranked("Your Win Chance", reports, { own => (naval.setup.wording.percent(own.wins[0]), own.wins[0]) }))
+    out.push(ranked("Your Production Lost", reports, { own => (naval.setup.wording.amount(own.sides[0].mean_lost), -own.sides[0].mean_lost) }))
+    out.push(ranked("Enemy Production Lost", reports, { own => (naval.setup.wording.amount(own.sides[1].mean_lost), own.sides[1].mean_lost) }))
+    out.push(ranked("Production Trade", reports, { own => (naval.setup.wording.trade(own.trade(0)), own.trade(0) ?? std.f64.MAX) }))
+    out.push(ranked("Your Ships Sunk", reports, { own => (naval.setup.wording.number(own.sides[0].mean_sunk, 1), -own.sides[0].mean_sunk) }))
+    out.push(ranked("Enemy Ships Sunk", reports, { own => (naval.setup.wording.number(own.sides[1].mean_sunk, 1), own.sides[1].mean_sunk) }))
+    let has_planes = false
+    for at in 0..reports.len() { if reports[at].sides[0].mean_planes_lost > 0.0 || reports[at].sides[1].mean_planes_lost > 0.0 { has_planes = true } }
+    if has_planes { out.push(ranked("Your Planes Lost", reports, { own => (naval.setup.wording.number(own.sides[0].mean_planes_lost, 1), -own.sides[0].mean_planes_lost) })) }
+    out.push(ranked("Your Production", reports, { own => (naval.setup.wording.amount(own.sides[0].cost), 0.0) }))
+    out.push(ranked("Battle Length", reports, { own => (naval.setup.wording.lasting(own.mean_hours), 0.0) }))
+    out
+}
+fn all_figures(sim: settings.simulator.Simulator) -> Vec<Ranked> {
+    let known = sim.catalogue()
+    let fleets = Ranked { name: "Fleets", values: [], ranks: [] }
+    let reports: Vec<view naval.setup.Report> = []
+    for held in sim.compared() {
+        fleets.values.push("${naval.setup.wording.side_name(held.setup.sides[0], known)} / ${naval.setup.wording.side_name(held.setup.sides[1], known)}")
+        fleets.ranks.push(0.0)
+        reports.push(sim.report_of(held))
+    }
+    let out = [fleets]
+    out.append_move(compared_figures(reports))
+    out
+}
+/// What is not the same in them. About a millisecond, so it is kept until other battles stand there.
+fn differences_in(sim: settings.simulator.Simulator) -> Vec<naval.setup.Difference> {
+    let .Some(catalogue) = sim.catalogue() else { return [] }
+    let setups: Vec<view naval.setup.Setup> = []
+    let all = sim.compared()
+    for at in 0..all.len() {
+        let own: view naval.setup.Setup = all[at].setup
+        setups.push(own)
+    }
+    naval.setup.differences(setups, catalogue)
+}
+
+priv fn add_compared() -> draw.marks.Key { page_part("compare add") }
+fn SimulatorPage.compare_tab(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk, width: f32, height: f32) needs { draw.text.Measure } {
+    let count = desk.sim.compared().len()
+    let is_fresh = desk.sim.report() is .Some(_) && !desk.sim.is_stale()
+    page.says(add_compared(), .Compare)
+    if count == 0 {
+        let button = app.menus.Button { label: ADD_BATTLE, kind: .Primary, size: .Regular, icon: .Some(.Plus), availability: draw.controls.Availability.held_if(!is_fresh, "") }
+        return app.pages.group(mut m, { mut m => nothing(mut m, .Layers, "Compare Battles", NOTHING_TO_COMPARE, height, { mut m => { let _ = m.button(add_compared(), button) } }) })
+    }
+    railed_column(mut m, page_part("compare"), width - rail_of(m), height) { mut m =>
+        let edge = m.kit.c.settings_row_pad_x
+        let column = ((width - edge - edge - m.kit.c.simulator_list_width) / count.to_f32() - m.kit.c.simulator_gap).max(0.0)
+        framed(mut m, .Layers, "Battles Side By Side", { mut m => { let _ = small_button(mut m, add_compared(), ADD_BATTLE, .Secondary, .Some(.Plus), is_fresh) } }, { mut m =>
+            page.compared_heads(mut m, desk, column)
+            for own in all_figures(desk.sim) {
+                let best = own.best()
+                compared_row(mut m, own.name) { mut m =>
+                    for at in 0..own.values.len() { compared_cell(mut m, column, { mut m => m.text(own.values[at], if best[at] { .DataStrong } else { .Data }, if best[at] { m.kit.c.positive_ink } else { m.kit.c.overlay_ink }) }) }
+                }
+            }
+        })
+        if count > 1 {
+            m.space(m.kit.c.simulator_gap)
+            differences_plate(mut m, page.differences, column)
+        }
+    }
+}
+priv fn SimulatorPage.compared_heads(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk, column: f32) needs { draw.text.Measure } {
+    let all = desk.sim.compared()
+    compared_row(mut m, "") { mut m =>
+        for at in 0..all.len() {
+            m.boxed(ui.flex.Style { width: .Px(column), shrink: 1.0, ..ui.flex.row(m.kit.menu.gap) }) { mut m =>
+                m.label(all[at].name, m.kit.c.heading_font, m.kit.c.overlay_ink)
+                page.says(small_button(mut m, page_part("compare open").child(at), LOAD, .Quiet, .None, true), .UseCompared(at))
+                page.says(icon_button(mut m, page_part("compare remove").child(at), .Close, "Remove ${all[at].name}"), .Uncompare(at))
+            }
+        }
+    }
+}
+priv fn compared_row(mut m: app.menus.Menu, name: str, build: (mut app.menus.Menu) -> ()) needs { draw.text.Measure } {
+    line_across(mut m)
+    m.boxed(ui.flex.Style { min_height: .Px(m.kit.c.simulator_editor_row_height), padding: ui.flex.sides(m.kit.c.settings_row_pad_x, 0.0), ..ui.flex.row(m.kit.c.simulator_gap) }) { mut m =>
+        m.boxed(ui.flex.Style { width: .Px(m.kit.c.simulator_list_width), ..ui.flex.row(0.0) }, { mut m => quiet_label(mut m, name) })
+        build(mut m)
+    }
+}
+priv fn compared_cell(mut m: app.menus.Menu, column: f32, build: (mut app.menus.Menu) -> ()) { m.boxed(ui.flex.Style { width: .Px(column), shrink: 1.0, ..ui.flex.row(0.0) }, { mut m => build(mut m) }) }
+priv fn differences_plate(mut m: app.menus.Menu, rows: Vec<naval.setup.Difference>, column: f32) needs { draw.text.Measure } {
+    plain_framed(mut m, .Edit, "What Is Different") { mut m =>
+        if rows.is_empty() { empty(mut m, ALIKE) }
+        for own in rows { compared_row(mut m, own.name, { mut m => for shown in own.values { compared_cell(mut m, column, { mut m => m.label(shown, .Body, m.kit.c.overlay_ink) }) } }) }
+    }
+}

@@ -1,0 +1,35 @@
+{
+ "about": "The manpower that the members of a faction share, in January 1943, where the Axis has unlocked its pool: the whole of it, and what each member gives with its share. Without the game's files the Rust app leaves the members without a name for a screen reader, so their names are not compared.",
+ "from": [],
+ "recordings": {"campaign":"uk8"},
+ "steps": [
+  {
+   "pages": {
+    "fixture": [
+     {"view":"faction-pooled-strength/manpower","options":{"country":{"Country":"GER"}},"cell":["0",0,"1/2",20]}
+    ]
+   }
+  },
+  {
+   "play": [
+    {"app":{"Load":"$(campaign)"}},
+    "settle",
+    1,
+    {"seek":60821256},
+    1,
+    {"app":{"Go":"Analytics"}},
+    2,
+    {"until-snapshot":{"at":"/dashboard/widgets/0/body","is":"picture","seconds":600}},
+    {"settled":"shown"}
+   ],
+   "size": "1920x1000",
+   "so": [
+    "it.app.playback.hour == 60821256 and entry(it, 1).kind == 'faction-pooled-strength' and entry(it, 1).view == 'manpower'",
+    "on(it, 'No Manpower Contributions') is False and on(it, 'Manpower Pool Locked') is False",
+    "members = [[part.value, part.hour] for part in widget(it, 1).semantics if part.role == 'ListItem' and part.value]",
+    "len(members) > 5 and sum(int(value.split(', ')[0].replace(',', '')) for value, hour in members) == 43614"
+   ]
+  },
+  {"kept":"manpower-pool","is":"$({'members': members})"}
+ ]
+}

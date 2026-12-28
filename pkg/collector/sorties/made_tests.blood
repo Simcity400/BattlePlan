@@ -1,0 +1,90 @@
+/// A game that a test makes up, for the tests of this folder, of those below it and of `collector.projects`. What was not written can't be read, and of two writes to the same place the later one counts.
+namespace collector.sorties
+
+struct Made { priv writes: Vec<engine.memory.Stretch> }
+/// Where the made-up program, the state of the game and its countries lie.
+const PROGRAM: u64 = 0x1_4000_0000
+const GAME: u64 = 0x100_0000
+fn country_at(slot: u32) -> u64 { 0x200_0000 + slot.to_u64() * 0x4000 }
+fn made_program() -> exe.sites.Synthetic { exe.sites.Synthetic { base: PROGRAM } }
+
+fn Made.new() -> Made { Made { writes: [] } }
+fn Made.bytes(mut made: Made, at: u64, bytes: [u8]) { made.writes.push(engine.memory.Stretch { address: at, bytes: bytes.to_vec() }) }
+fn Made.zeros(mut made: Made, at: u64, length: u64) { made.writes.push(engine.memory.Stretch { address: at, bytes: Vec.zeroed_u8(length) }) }
+priv fn Made.number(mut made: Made, at: u64, value: u64, width: u64) {
+    let word: [u8; 8] = [0; 8]
+    std.bytes.store_u64_le_slice(mut word, 0, value)
+    made.bytes(at, word[..width])
+}
+fn Made.u8(mut made: Made, at: u64, value: u8) { made.number(at, value.to_u64(), 1) }
+fn Made.u16(mut made: Made, at: u64, value: u16) { made.number(at, value.to_u64(), 2) }
+fn Made.u32(mut made: Made, at: u64, value: u32) { made.number(at, value.to_u64(), 4) }
+fn Made.i32(mut made: Made, at: u64, value: i32) { made.number(at, value.to_u32().to_u64(), 4) }
+fn Made.u64(mut made: Made, at: u64, value: u64) { made.number(at, value, 8) }
+fn Made.i64(mut made: Made, at: u64, value: i64) { made.number(at, value.to_u64(), 8) }
+/// A word of the program.
+fn Made.global(mut made: Made, place: exe.Rva, value: u64) { made.u64(PROGRAM + place.at, value) }
+/// `length` bytes of 0 that begin with the method table of a class.
+fn Made.object(mut made: Made, at: u64, length: u64, table: exe.Rva) {
+    made.zeros(at, length)
+    made.u64(at, PROGRAM + table.at)
+}
+fn Made.header(mut made: Made, at: u64, data: u64, count: u32) {
+    made.u64(at, data)
+    made.u32(at + 8, count)
+    made.u32(at + 12, count)
+}
+/// A list of numbers of 8 or of 4 bytes, which lie at `data`.
+fn Made.longs(mut made: Made, at: u64, data: u64, values: [u64]) {
+    made.header(at, data, values.len().to_u32())
+    for i in 0..values.len() { made.u64(data + i * 8, values[i]) }
+}
+fn Made.numbers(mut made: Made, at: u64, data: u64, values: [u32]) {
+    made.header(at, data, values.len().to_u32())
+    for i in 0..values.len() { made.u32(data + i * 4, values[i]) }
+}
+/// A list of modifiers, which must stand in the order of their keys.
+fn Made.modifiers(mut made: Made, at: u64, data: u64, entries: [(u32, i64)]) {
+    made.header(at, data, entries.len().to_u32())
+    for i in 0..entries.len() {
+        made.u64(data + i * 16, entries[i].0.to_u64())
+        made.i64(data + i * 16 + 8, entries[i].1)
+    }
+}
+/// A text of the game with at most 15 bytes.
+fn Made.text(mut made: Made, at: u64, text: str) {
+    let bytes = std.bytes.of_str(text)
+    assert bytes.len() <= 15
+    made.zeros(at, 32)
+    made.bytes(at, bytes)
+    made.u64(at + 0x10, bytes.len())
+    made.u64(at + 0x18, 15)
+}
+/// Countries in the slots `1..count`, each with its slot for its number and `length` bytes, and nobody in slot 0.
+fn Made.countries(mut made: Made, count: u32, length: u64) {
+    made.header(GAME + engine.world.GameState.COUNTRIES.offset, GAME + 0x8000, count)
+    made.header(GAME + engine.world.GameState.COUNTRY_LINKS.offset, GAME + 0x9000, count)
+    made.u64(GAME + 0x8000, 0)
+    made.u32(GAME + 0x9000, 0)
+    for slot in 1..count {
+        made.u64(GAME + 0x8000 + slot.to_u64() * 8, country_at(slot))
+        made.u32(GAME + 0x9000 + slot.to_u64() * 4, slot)
+        made.object(country_at(slot), length, engine.country.Country.VTABLE_RVA)
+        made.u32(country_at(slot) + engine.country.Country.ID.offset, slot)
+    }
+}
+fn Made.image(made: Made) -> engine.memory.Image { engine.memory.Image.joined([engine.memory.Stretch { address: write.address, bytes: write.bytes.clone() } for write in made.writes]) }
+
+/// An hour of the made-up game. The look is `hour`, as if one was begun in each.
+fn hour_of(hour: i32) -> collector.projection.At { collector.projection.At { game: GAME, world: 1, hour, look: hour.to_u32(), is_forced: false } }
+fn since(hour: i32) -> collector.projection.Stretch { collector.projection.Stretch.from_hour(1, hour) }
+/// The rows that a table tells, whether whole or as a change.
+fn rows_of<R: record.rows.Row + std.Clone>(told: collector.projection.Told<R>) -> Vec<R> {
+    match told {
+        .Whole(rows) => rows.clone()
+        .Changed { rows, .. } => rows.clone()
+        .Partial { rows, .. } => rows.clone()
+        _ => []
+    }
+}
+fn why_of<R: record.rows.Row>(told: collector.projection.Told<R>) -> str { if told is .Unavailable(why) { why.clone() } else { "" } }

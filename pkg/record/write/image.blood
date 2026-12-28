@@ -1,0 +1,138 @@
+/// The part of a recording that is laid out anew: its sections joined and packed better, in the order in which they will lie.
+namespace record.write
+
+/// How long a section stays where it is put.
+@derive(Copy, Eq)
+enum Role {
+    /// For good.
+    Final
+    /// Until the next compaction joins it with more: an epoch that goes on, a short block of keys or of a log.
+    Piece
+    Block
+    Log
+    /// Until the run ends, for what only the recorder reads.
+    Tail
+}
+
+/// Where a section of the image comes from.
+enum Source {
+    /// Packed already.
+    Pressed(Pressed)
+    /// As it lies in the file.
+    Copied(record.file.Extent)
+    /// A page of epochs, which can only be written once they have their places.
+    Page(record.file.EpochList)
+    /// The directory of a run that ended.
+    Directory(record.file.RunDirectory)
+    /// A link of a chain.
+    Link { previous: Option<record.file.Extent>, chunk: Vec<u8> }
+    /// Still to be made.
+    Missing
+}
+
+struct ImagePart {
+    role: Role
+    source: Source
+}
+
+/// A run that goes on, as the image lays it out. Its extents name parts of the image by number.
+pub struct Image {
+    begun: Begun
+    /// How many hours the recording had, and its revision.
+    hours: u64
+    revision: u64
+    parts: Vec<ImagePart>
+    open: Vec<record.file.RunDirectory>
+    finished: Vec<NewPlace>
+    facts: Vec<record.file.NamedExtent>
+    named: Vec<record.file.NamedExtent>
+    chains: Vec<record.file.NamedExtent>
+    /// Where each link of a chain lay, and its part.
+    links: Vec<(u64, record.file.Extent)>
+}
+
+/// A run that ended, and the part that is its directory now.
+@derive(Copy)
+struct NewPlace {
+    run: u32
+    extent: record.file.Extent
+}
+
+/// An extent with this bit in its offset names a part of the image. No file is that long.
+const PART: u64 = 0x4000_0000_0000_0000
+
+@inline
+fn part_of(extent: record.file.Extent) -> Option<u64> { if extent.offset & PART != 0 { .Some(extent.offset & ~PART) } else { .None } }
+
+fn part_extent(at: u64) -> record.file.Extent { record.file.Extent { offset: PART | at, ..nowhere() } }
+
+/// The memory that the image takes.
+pub fn Image.size(image: Image) -> u64 {
+    let bytes: u64 = 0
+    for part in image.parts {
+        match part.source {
+            .Pressed(pressed) => bytes += pressed.bytes.len()
+            .Link { chunk, .. } => bytes += chunk.len()
+            _ => ()
+        }
+    }
+    bytes
+}
+
+priv fn Source.length(source: Source) -> u64 {
+    match source {
+        .Pressed(pressed) => pressed.bytes.len()
+        .Copied(extent) => extent.stored.to_u64()
+        _ => 0
+    }
+}
+
+/// Makes the longest pieces lasting when all of them take more than `budget`, until half of it is left. So the next compaction
+/// never has more to do than that.
+fn Image.freeze(mut image: Image, budget: u64) {
+    let pieces: Vec<(u64, u64)> = []
+    let held: u64 = 0
+    for at in 0..image.parts.len() {
+        if image.parts[at].role is .Piece | .Block {
+            let length = image.parts[at].source.length()
+            held += length
+            // By length downwards, and then by number.
+            pieces.push((std.u64.MAX - length, at))
+        }
+    }
+    if held <= budget { return }
+    pieces.sort()
+    for (left, at) in pieces {
+        if held <= budget / 2 { break }
+        image.parts[at].role = .Final
+        held -= std.u64.MAX - left
+    }
+}
+
+/// The parts in the order in which they go into the file, and where the lasting ones and then the pieces end in it.
+struct Order {
+    parts: Vec<u64>
+    finals: u64
+    pieces: u64
+}
+
+/// Where a part stands among those of its role: everything that holds data, then links, pages and directories, each of which
+/// names something before it.
+priv fn ImagePart.rank(part: ImagePart) -> u64 {
+    let kind: u64 = match part.source { .Pressed(_) | .Copied(_) | .Missing => 0, .Link { .. } => 1, .Page(_) => 2, .Directory(_) => 3 }
+    match part.role { .Final => kind, .Piece | .Block | .Log => 4 + kind, .Tail => 8 + kind }
+}
+
+fn Image.order(image: Image) -> Order {
+    let ranked: Vec<(u64, u64)> = Vec.with_capacity(image.parts.len())
+    let order = Order { parts: Vec.with_capacity(image.parts.len()), finals: 0, pieces: 0 }
+    for at in 0..image.parts.len() {
+        let rank = image.parts[at].rank()
+        ranked.push((rank, at))
+        if rank < 4 { order.finals += 1 }
+        if rank < 8 { order.pieces += 1 }
+    }
+    ranked.sort()
+    for (_, at) in ranked { order.parts.push(at) }
+    order
+}

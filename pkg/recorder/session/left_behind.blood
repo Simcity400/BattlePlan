@@ -1,0 +1,45 @@
+/// What a program that ended in the middle of a write left in the recorder's cache folder.
+namespace recorder.session
+
+/// The number of the program that was writing a file of this name: `NAME.4711.3.tmp` by `sys.places.stage_path`, or `.tmp.4711.3` by the Rust app. Nothing for any other
+/// name.
+fn written_by(name: str) -> Option<u32> {
+    let parts: Vec<str> = ["$part" for part in std.text.split(name, ".")]
+    let last = parts.len() - 1
+    let (program, number): (u64, u64) = if name.starts_with(".tmp.") && last == 3 { (2, 3) } else if last >= 3 && parts[last] == "tmp" { (last - 2, last - 1) } else { return .None }
+    if !is_number(parts[number]) || !is_number(parts[program]) { return .None }
+    (try std.num.parse_u32(parts[program])).ok()
+}
+priv fn is_number(text: str) -> bool {
+    for letter in std.bytes.of_str(text) { if letter < '0' || letter > '9' { return false } }
+    !text.is_empty()
+}
+
+/// Removes what programs that no longer run left half written in the recorder's cache folder, and answers how many files that were. Everything there can be made again. A listing of
+/// each folder, on a task that nobody waits for.
+pub fn clear_left_behind(folders: sys.process.Folders) -> u64 needs { System } {
+    let cache = try cache_dir(folders)
+    if cache is .Ok(folder) { clear_below(folder) } else { 0 }
+}
+fn clear_below(folder: str) -> u64 needs { System } {
+    let gone: u64 = 0
+    for entry in std.sys.Fs.list(folder) ?? [] {
+        let own = path_in(folder, entry.name)
+        if entry.kind is .Dir { gone += clear_below(own); continue }
+        let .Some(program) = written_by(entry.name) else { continue }
+        if !(entry.kind is .File) || is_open(program) { continue }
+        if (try std.sys.Fs.remove(own)).is_ok() { gone += 1 }
+    }
+    gone
+}
+/// Whether a program with this number runs, whichever it is.
+priv fn is_open(program: u32) -> bool needs { Looking } {
+    match move (try publish.games.Process.open(program, .Look)) {
+        .Ok(found) => {
+            let runs = !(found.has_exited() ?? false)
+            found.close()
+            runs
+        }
+        .Err(_) => false
+    }
+}

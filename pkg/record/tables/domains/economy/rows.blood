@@ -1,0 +1,1205 @@
+/// Production, stockpiles, designs, armies' equipment, trade and the market.
+namespace record.tables.domains.economy
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct ProductionLineRow {
+    @record.rows.Row(key_shift: 0) pub handle: u64
+    pub country: u32
+    pub kind: u8
+    pub variant: u64
+    pub mio: u64
+    pub active_factories: i32
+    pub requested_factories: i32
+    pub cost_raw: i64
+    pub speed_raw: i64
+    pub produced_raw: record.rows.Retired<i64>
+    pub priority: i32
+    pub amount: i32
+    pub max_factories: i32
+    pub efficiency_raw: i64
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct IndustrialOrganisationRow {
+    @record.rows.Row(key_shift: 0) pub organisation: u64
+    pub country: u32
+    pub ordinal: u32
+    pub owner: u32
+    pub token: u32
+    pub name: Vec<u8>
+    pub icon: Vec<u8>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 128)
+pub struct IndustrialOrganisationHistoryRow {
+    @record.rows.Row(key_shift: 64) pub organisation: u64
+    @record.rows.Row(key_shift: 0) pub variant: u64
+    pub units: i32
+    pub design_hour: record.rows.Recorded<Option<i32>>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 96, check: record.tables.domains.economy.check_production_line_output)
+pub struct ProductionLineOutputRow {
+    @record.rows.Row(key_shift: 32) pub line: u64
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub country: u32
+    pub variant: u64
+    pub mio: u64
+    pub units: i64
+    pub mio_credit: record.rows.Retired<i64>
+    pub since_hour: i32
+    pub observed_since_creation: bool
+    pub ended: bool
+    pub exact: bool
+    pub spent_raw: record.rows.Recorded<Option<i64>>
+    pub instant_raw: record.rows.Recorded<record.rows.Retired<Option<i64>>>
+    pub purpose: record.rows.Recorded<u8>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 96, check: record.tables.domains.economy.check_production_line_conversion)
+pub struct ProductionLineConversionRow {
+    @record.rows.Row(key_shift: 32) pub line: u64
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub source: u64
+    pub state: u8
+    pub latest_hour: i32
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 120)
+pub struct CombatLogEquipmentRow {
+    @record.rows.Row(key_shift: 88) pub country: u32
+    @record.rows.Row(key_shift: 56) pub group: u32
+    @record.rows.Row(key_shift: 48) pub kind: u8
+    @record.rows.Row(key_shift: 32) pub month: u16
+    @record.rows.Row(key_shift: 0) pub variant: u32
+    pub date: i32
+    pub amount_raw: i64
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 0)
+pub struct CombatLogStateRow {
+    pub viewing_country_raw: i32
+    pub prune_observed: u8
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 104)
+pub struct LendLeaseEquipmentRow {
+    @record.rows.Row(key_shift: 72) pub giver: u32
+    @record.rows.Row(key_shift: 40) pub exchange: u32
+    @record.rows.Row(key_shift: 32) pub kind: u8
+    @record.rows.Row(key_shift: 0) pub variant: u32
+    pub receiver: u32
+    pub amount_raw: i64
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct StockpileRow {
+    @record.rows.Row(key_shift: 32) pub country: u32
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub variant_handle: u64
+    pub amount_raw: i64
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 96)
+pub struct DivisionEquipmentRow {
+    @record.rows.Row(key_shift: 32) pub division: u64
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub template: u64
+    pub country: u32
+    pub variant_handle: u64
+    pub amount_raw: i64
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct CountryLocalSubunitRow {
+    @record.rows.Row(key_shift: 32) pub country: u32
+    @record.rows.Row(key_shift: 0) pub token: u32
+    @record.rows.Row(nested: true) pub requirements: Vec<LocalSubunitRequirement>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64, check: record.tables.domains.economy.check_subunit_design)
+pub struct SubunitDesignRow {
+    @record.rows.Row(key_shift: 32) pub r#scope: u32
+    @record.rows.Row(key_shift: 0) pub token: u32
+    @record.rows.Row(nested: true) pub design: SubunitDesign
+    @record.rows.Row(nested: true) pub listing: record.rows.Recorded<SubunitListing>
+    pub cost_modifier: record.rows.Recorded<u32>
+    @record.rows.Row(nested: true) pub adjusters: record.rows.Recorded<SubunitAdjusters>
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct SubunitAdjuster {
+    pub attack: i64
+    pub defence: i64
+    pub movement: i64
+}
+
+@derive(Eq, record.rows.Value)
+pub struct SubunitAdjusters {
+    pub fixed: Vec<SubunitAdjuster>
+    pub terrain: Vec<SubunitAdjuster>
+}
+
+@derive(Eq, record.rows.Value)
+pub struct SubunitListing {
+    pub ordinal: u32
+    pub unlocked: bool
+    pub module_needs: Vec<SubunitModuleNeed>
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct SubunitModuleNeed {
+    pub group: u32
+    pub token: u32
+    pub amount: i32
+}
+
+@derive(Eq, record.rows.Value)
+pub struct SubunitDesign {
+    pub stats: Vec<i64>
+    pub transport: u32
+    pub fuel_factor: i64
+    pub combat_width: i64
+    pub group: u32
+    pub types: u64
+    pub affects_speed: u8
+    pub requirements: Vec<LocalSubunitRequirement>
+    pub essentials: Vec<u32>
+    pub categories: Vec<u32>
+    pub battalion_mults: Vec<UnitBonusGrant>
+    pub fill_weights: Vec<ArchetypeWeight>
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct ArchetypeWeight {
+    pub archetype_token: u32
+    pub weight_raw: i64
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 66, check: record.tables.domains.economy.check_available_equipment_variant)
+pub struct AvailableEquipmentVariantRow {
+    @record.rows.Row(key_shift: 34) pub country: u32
+    @record.rows.Row(key_shift: 32) pub roster_kind: u8
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub variant: u64
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct CountryEquipmentModuleRow {
+    @record.rows.Row(key_shift: 0) pub country: u32
+    pub unlocked: Vec<u32>
+    pub newest: Vec<u32>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct CountryUnitBonusRow {
+    @record.rows.Row(key_shift: 32) pub country: u32
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub source_kind: u8
+    pub source_id: u32
+    pub source_number: i32
+    pub label: Vec<u8>
+    @record.rows.Row(nested: true) pub targets: Vec<UnitBonusTarget>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 96)
+pub struct VariantModuleRow {
+    @record.rows.Row(key_shift: 32) pub variant: u64
+    @record.rows.Row(key_shift: 0) pub source_ordinal: u32
+    pub slot: u32
+    pub definition_token: u32
+    pub definition_active: u8
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct VariantStatsRow {
+    @record.rows.Row(key_shift: 0) pub variant: u64
+    @record.rows.Row(name: "values[0]") pub values_0: Option<i64>
+    @record.rows.Row(name: "values[1]") pub values_1: Option<i64>
+    @record.rows.Row(name: "values[2]") pub values_2: Option<i64>
+    @record.rows.Row(name: "values[3]") pub values_3: Option<i64>
+    @record.rows.Row(name: "values[4]") pub values_4: Option<i64>
+    @record.rows.Row(name: "values[5]") pub values_5: Option<i64>
+    @record.rows.Row(name: "values[6]") pub values_6: Option<i64>
+    @record.rows.Row(name: "values[7]") pub values_7: Option<i64>
+    @record.rows.Row(name: "values[8]") pub values_8: Option<i64>
+    @record.rows.Row(name: "values[9]") pub values_9: Option<i64>
+    pub organisation: u64
+    pub organisation_trait_count: i32
+    @record.rows.Row(nested: true) pub organisation_bonuses: Vec<game.values.equipment.OrganisationBonus>
+}
+
+/// The columns `values` as one value.
+pub fn VariantStatsRow.values(row: VariantStatsRow) -> [Option<i64>; 10] {
+    [row.values_0, row.values_1, row.values_2, row.values_3, row.values_4, row.values_5, row.values_6, row.values_7, row.values_8, row.values_9]
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 96)
+pub struct VariantUpgradeRow {
+    @record.rows.Row(key_shift: 32) pub variant: u64
+    @record.rows.Row(key_shift: 0) pub source_ordinal: u32
+    pub definition_token: i32
+    pub level: u8
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct ArmyUpgradeGroupRow {
+    @record.rows.Row(key_shift: 0) pub army: u64
+    pub country: u32
+    pub priority: u32
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 96)
+pub struct ArmyUpgradeRequestRow {
+    @record.rows.Row(key_shift: 32) pub army: u64
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub country: u32
+    pub equipment: u64
+    pub request_raw: i64
+    pub total_raw: i64
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 96)
+pub struct ArmyUpgradeDeliveryRow {
+    @record.rows.Row(key_shift: 32) pub army: u64
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub country: u32
+    pub status: u32
+    pub progress_raw: Option<i64>
+    pub total_progress_raw: i64
+    pub allow_zero_entries: u8
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 128)
+pub struct ArmyUpgradeProducedRow {
+    @record.rows.Row(key_shift: 64) pub army: u64
+    @record.rows.Row(key_shift: 32) pub delivery_ordinal: u32
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub country: u32
+    pub equipment: u64
+    pub amount_raw: i64
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct CountryFuelConsumerRow {
+    @record.rows.Row(key_shift: 32) pub country: u32
+    @record.rows.Row(key_shift: 0) pub index: u32
+    pub priority: i32
+    pub requested_raw: i64
+    pub received_raw: i64
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 32, check: record.tables.domains.economy.check_country_factories)
+pub struct CountryFactoriesRow {
+    @record.rows.Row(key_shift: 0) pub country: u32
+    pub military_levels: i32
+    pub military_total_raw: i64
+    pub military_controlled_raw: i64
+    pub military_owned_raw: i64
+    pub military_damaged_raw: i64
+    pub military_used: i32
+    pub military_unavailable: i32
+    pub military_from_subjects: i32
+    pub military_to_overlord: i32
+    pub military_from_others: i32
+    pub military_to_others: i32
+    pub naval_levels: i32
+    pub naval_total_raw: i64
+    pub naval_controlled_raw: i64
+    pub naval_owned_raw: i64
+    pub naval_damaged_raw: i64
+    pub naval_used: i32
+    pub naval_unavailable: i32
+    pub naval_from_subjects: i32
+    pub naval_to_overlord: i32
+    pub naval_from_others: i32
+    pub naval_to_others: i32
+    pub civilian_levels: i32
+    pub civilian_total_raw: i64
+    pub civilian_controlled_raw: i64
+    pub civilian_owned_raw: i64
+    pub civilian_damaged_raw: i64
+    pub civilian_used: i32
+    pub civilian_unavailable: i32
+    pub civilian_from_subjects: i32
+    pub civilian_to_overlord: i32
+    pub civilian_from_others: i32
+    pub civilian_to_others: i32
+    pub civilian_license_exports: i32
+    pub civilian_trade_exports: i32
+    pub consumer_goods: i32
+    pub special_projects: i32
+    pub license_imports: i32
+    pub trade_imports: i32
+    pub contract_payments: i32
+    @record.rows.Row(nested: true) pub sinks: CivilianFactorySinks
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct ResourceDefinitionRow {
+    @record.rows.Row(key_shift: 0) pub id: u32
+    pub token: u32
+    pub active: u8
+    pub factory_cost: i64
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct CountryResourceRow {
+    @record.rows.Row(key_shift: 32) pub country: u32
+    @record.rows.Row(key_shift: 0) pub resource: u32
+    pub produced: i64
+    pub adjustment: i64
+    pub imported: i64
+    pub used: i64
+    pub special_total: i64
+    pub production_demand: i64
+    pub to_export: i64
+    pub base_export: i64
+    pub exported: i64
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct ResourceExchangeRow {
+    @record.rows.Row(key_shift: 0) pub id: u64
+    pub exporter: u32
+    pub importer: u32
+    pub resource: u32
+    pub import_ordinal: u32
+    pub export_ordinal: u32
+    pub convoys_assigned: i32
+    pub convoys_required: i32
+    pub efficiency_a: i64
+    pub efficiency_b: i64
+    pub delivered: i64
+    pub required_factories: i32
+    pub assigned_factories: i32
+    pub no_trade_influence: u8
+    pub no_resources: u8
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct PurchaseContractRow {
+    @record.rows.Row(key_shift: 0) pub id: u64
+    pub seller: u32
+    pub buyer: u32
+    pub speed: i32
+    pub convoys_assigned: i32
+    pub convoys_total: i32
+    pub route_efficiency_sum_raw: i64
+    pub route_days: i32
+    pub factory_cic_progress_raw: i64
+    pub equipment_transfer_progress_raw: i64
+    pub collected_raw: i64
+    pub completed_deliveries: i32
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct BuildingRow {
+    @record.rows.Row(key_shift: 32) pub location: u32
+    @record.rows.Row(key_shift: 0) pub building_type: u32
+    pub ordinal: u32
+    pub status_flags: u32
+    pub country: u32
+    pub level: i16
+    pub healthy_level: i16
+    pub partial_health: i64
+    pub active: bool
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct StateBaseResourceRow {
+    @record.rows.Row(key_shift: 32) pub state: u32
+    @record.rows.Row(key_shift: 0) pub resource: u32
+    pub ordinal: u32
+    pub amount: i64
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct BuildingConstructionRow {
+    @record.rows.Row(key_shift: 0) pub id: u64
+    pub country: u32
+    pub queue_ordinal: u32
+    pub active_factories: i32
+    pub cost: i64
+    pub speed: i64
+    pub produced: i64
+    pub priority: i32
+    pub amount: i32
+    pub created_hour: i32
+    pub building_type: u32
+    pub target_flags: u32
+    pub target_location: u32
+    pub target_state: u32
+    pub target_country: u32
+    pub repair_levels: i32
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct RailwayConstructionRow {
+    @record.rows.Row(key_shift: 0) pub id: u64
+    pub country: u32
+    pub queue_ordinal: u32
+    pub active_factories: i32
+    pub cost: i64
+    pub speed: i64
+    pub produced: i64
+    pub priority: i32
+    pub amount: i32
+    pub created_hour: i32
+    pub base_level: i32
+    pub target_level: i32
+    pub cancelled: u8
+    pub current_segment: i32
+    pub remaining_cost: i64
+    pub route: Vec<u32>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct StateResourceInputRow {
+    @record.rows.Row(key_shift: 0) pub state: u32
+    pub gate: u8
+    pub global_factor: i64
+    pub origin: u8
+    pub infrastructure_level: Option<i32>
+    pub infrastructure_modifier: i64
+    pub supply_route: u8
+    pub local_manpower: record.rows.Recorded<Option<i64>>
+    pub local_noncore_manpower: record.rows.Recorded<Option<i64>>
+    pub recruitment_add: record.rows.Recorded<Option<i64>>
+    pub recruitment_factor: record.rows.Recorded<Option<i64>>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct StateBuildingInputRow {
+    @record.rows.Row(key_shift: 0) pub state: u32
+    pub owner: u32
+    pub controller: u32
+    pub extra_shared_slots: i32
+    pub local_building_slots: Option<i64>
+    pub local_building_slots_factor: Option<i64>
+    pub global_building_slots: Option<i64>
+    pub global_building_slots_factor: Option<i64>
+    pub local_factories: Option<i64>
+    pub local_factory_energy_consumption: Option<i64>
+    pub local_factory_energy_consumption_per_infrastructure: Option<i64>
+    pub factory_energy_consumption: Option<i64>
+    pub factory_energy_factor: Option<i64>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct StateResourceRow {
+    @record.rows.Row(key_shift: 32) pub state: u32
+    @record.rows.Row(key_shift: 0) pub resource: u32
+    pub pool: i64
+    pub additive: i64
+    pub factor: i64
+    pub cost: i64
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct CountryBuildingResourceRow {
+    @record.rows.Row(key_shift: 32) pub country: u32
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub entry: u32
+    pub building: u32
+    pub count: u32
+    pub resource: u32
+    pub amount: i64
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64, check: record.tables.domains.economy.check_resource_origin)
+pub struct ResourceOriginRow {
+    @record.rows.Row(key_shift: 32) pub state: u32
+    @record.rows.Row(key_shift: 0) pub country: u32
+    pub list: u8
+    pub efficiency: i64
+    pub route_factor: i64
+    pub local_resources_factor: i64
+    pub bad: bool
+    pub convoys_assigned: i32
+    pub convoys_required: i32
+    pub ordinal: u32
+    pub convoys_base: record.rows.Recorded<i32>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct ResourceRightRow {
+    @record.rows.Row(key_shift: 32) pub state: u32
+    @record.rows.Row(key_shift: 0) pub resource: u32
+    pub holder: u32
+    pub ordinal: u32
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct CountryOilFactorRow {
+    @record.rows.Row(key_shift: 0) pub country: u32
+    pub factor: i64
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct StateTemporaryResourceRow {
+    @record.rows.Row(key_shift: 32) pub state: u32
+    @record.rows.Row(key_shift: 0) pub resource: u32
+    pub amount: i64
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct ConvoyClientRow {
+    @record.rows.Row(key_shift: 0) pub handle: u32
+    pub category: u8
+    pub owner: u32
+    pub other: u32
+    pub route_class: u8
+    pub route_country: u32
+    pub route_other: u32
+    pub bad: bool
+    pub convoys_assigned: i32
+    pub convoys_required: i32
+    pub owner_ordinal: Option<u32>
+    pub other_ordinal: Option<u32>
+    pub efficiency_a: record.rows.Recorded<i64>
+    pub efficiency_b: record.rows.Recorded<i64>
+    pub convoys_base: record.rows.Recorded<i32>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct RegionalConvoyEfficiencyRow {
+    @record.rows.Row(key_shift: 32) pub country: u32
+    @record.rows.Row(key_shift: 0) pub area: u32
+    pub efficiency: i64
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct StrategicRegionWeightRow {
+    @record.rows.Row(key_shift: 0) pub area: u32
+    pub weight: i32
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 72)
+pub struct TradeRouteRow {
+    @record.rows.Row(key_shift: 40) pub country: u32
+    @record.rows.Row(key_shift: 32) pub class: u8
+    @record.rows.Row(key_shift: 0) pub other: u32
+    pub kind: u8
+    pub r#from: u32
+    pub to: u32
+    pub path: Vec<u32>
+    pub source_state: Option<u32>
+    pub destination_state: Option<u32>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct StockpileArchetypeRow {
+    @record.rows.Row(key_shift: 32) pub canonical_slot: u32
+    @record.rows.Row(key_shift: 0) pub archetype: u32
+    pub units: i32
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct ProductionLicenseRow {
+    @record.rows.Row(key_shift: 32) pub country: u32
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub variant: u64
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct ProductionLicenseRecordRow {
+    @record.rows.Row(key_shift: 32) pub owner: u32
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub giver: u32
+    pub lended_cic: i32
+    pub required_cic: i32
+    pub start_date: i32
+    pub parent: u64
+    pub operand_raw: i64
+    pub equipment: Vec<u64>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct DeploymentConveyorRow {
+    @record.rows.Row(key_shift: 0) pub handle: u64
+    pub country: u32
+    pub ordinal: u32
+    pub template: u64
+    pub amount: i32
+    pub location: u32
+    pub priority: u32
+    pub role_token: u32
+    pub closed: u8
+    pub name: Vec<u8>
+    pub exile_country: Option<u32>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct DeploymentLineRow {
+    @record.rows.Row(key_shift: 0) pub handle: u64
+    pub conveyor: u64
+    pub country: u32
+    pub ordinal: u32
+    pub name_order: i32
+    pub amount: i32
+    pub training_raw: i64
+    pub max_training_raw: i64
+    pub max_manpower: i32
+    pub allow_zero_entries: u8
+    pub equipment_allocations: i32
+    pub distributable_priority: i32
+    pub halting_reason_present: u8
+    pub halting_reason: i32
+    pub custom_name: Vec<u8>
+    pub custom_flag_a: u8
+    pub custom_flag_b: u8
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 97, check: record.tables.domains.economy.check_deployment_manpower)
+pub struct DeploymentManpowerRow {
+    @record.rows.Row(key_shift: 33) pub line: u64
+    @record.rows.Row(key_shift: 32) pub side: u8
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub source_country: u32
+    pub amount: i32
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 96)
+pub struct DeploymentEquipmentRow {
+    @record.rows.Row(key_shift: 32) pub line: u64
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub variant_handle: u64
+    pub amount_raw: i64
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64, check: record.tables.domains.economy.check_logistics_equipment)
+pub struct LogisticsEquipmentRow {
+    @record.rows.Row(key_shift: 32) pub country: u32
+    @record.rows.Row(key_shift: 0) pub archetype: u32
+    pub token: u32
+    pub balance_raw: i64
+    pub stock_raw: i64
+    pub available_raw: record.rows.Recorded<Option<i64>>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64, check: record.tables.domains.economy.check_equipment_availability)
+pub struct EquipmentAvailabilityRow {
+    @record.rows.Row(key_shift: 32) pub country: u32
+    @record.rows.Row(key_shift: 0) pub archetype: u32
+    pub token: u32
+    pub state: u8
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64, check: record.tables.domains.economy.check_variant_bonus_snapshot)
+pub struct VariantBonusSnapshotRow {
+    @record.rows.Row(key_shift: 0) pub id: u64
+    @record.rows.Row(nested: true) pub source: game.values.equipment.VariantBonusSource
+    @record.rows.Row(nested: true) pub trait_name: record.rows.Recorded<Option<Vec<u8>>>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 0)
+pub struct DesignObserverContextRow {
+    pub fog: u8
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct IndustrialOrganisationDetailsRow {
+    @record.rows.Row(key_shift: 0) pub organisation: u64
+    pub country: u32
+    @record.rows.Row(name: "state.funds_raw") pub state_funds_raw: i64
+    @record.rows.Row(name: "state.size") pub state_size: i32
+    @record.rows.Row(name: "state.points") pub state_points: i32
+    @record.rows.Row(name: "state.research_bonus_raw") pub state_research_bonus_raw: i64
+    @record.rows.Row(name: "state.task_capacity") pub state_task_capacity: i32
+    @record.rows.Row(name: "state.research_assign_cost_raw") pub state_research_assign_cost_raw: i64
+    @record.rows.Row(name: "state.production_assign_cost_raw") pub state_production_assign_cost_raw: i64
+    @record.rows.Row(name: "state.design_team_change_cost") pub state_design_team_change_cost: i32
+    @record.rows.Row(name: "state.funds_gain_factor_raw") pub state_funds_gain_factor_raw: i64
+    @record.rows.Row(name: "state.size_cost_factor_raw") pub state_size_cost_factor_raw: i64
+    @record.rows.Row(name: "state.upgrades") pub state_upgrades: u8
+    @record.rows.Row(name: "state.queue_index") pub state_queue_index: i32
+    @record.rows.Row(name: "state.policy") pub state_policy: u32
+    @record.rows.Row(name: "state.cooldown_hour") pub state_cooldown_hour: Option<i32>
+    @record.rows.Row(name: "state.source_location", nested: true) pub state_source_location: Option<[u32; 2]>
+    pub unlocked: Vec<u32>
+    pub queued: Vec<u32>
+    pub allowed_policies: Vec<u32>
+    @record.rows.Row(nested: true) pub tasks: Vec<game.values.industrial_organisations.Task>
+    @record.rows.Row(nested: true) pub variables: game.values.industrial_organisations.Variables
+    @record.rows.Row(nested: true) pub flags: Vec<game.values.script_flag.Row>
+}
+
+/// The columns `state` as one value.
+pub fn IndustrialOrganisationDetailsRow.state(row: IndustrialOrganisationDetailsRow) -> game.values.industrial_organisations.State {
+    game.values.industrial_organisations.State {
+        research_bonus_raw: row.state_research_bonus_raw
+        task_capacity: row.state_task_capacity
+        research_assign_cost_raw: row.state_research_assign_cost_raw
+        production_assign_cost_raw: row.state_production_assign_cost_raw
+        design_team_change_cost: row.state_design_team_change_cost
+        funds_gain_factor_raw: row.state_funds_gain_factor_raw
+        size_cost_factor_raw: row.state_size_cost_factor_raw
+        funds_raw: row.state_funds_raw
+        size: row.state_size
+        points: row.state_points
+        upgrades: row.state_upgrades
+        queue_index: row.state_queue_index
+        policy: row.state_policy
+        cooldown_hour: row.state_cooldown_hour
+        source_location: row.state_source_location
+    }
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct IndustrialOrganisationPoliciesRow {
+    @record.rows.Row(key_shift: 0) pub country: u32
+    @record.rows.Row(nested: true) pub policies: Vec<game.values.industrial_organisations.Policy>
+    pub cost_modifier_raw: record.rows.Recorded<Option<i64>>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct CountryMarketRow {
+    @record.rows.Row(key_shift: 0) pub country: u32
+    @record.rows.Row(nested: true) pub inventory: MarketPool
+    @record.rows.Row(nested: true) pub prices: Vec<MarketPriceLevel>
+    @record.rows.Row(nested: true) pub subsidies: Vec<MarketSubsidy>
+    pub subsidy_total_raw: i64
+    pub auto_accept_market_access: record.rows.Retired<bool>
+    pub auto_send_market_access: bool
+    pub auto_accept_purchase: record.rows.Retired<bool>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 104, check: record.tables.domains.economy.check_market_contract_terms)
+pub struct MarketContractTermsRow {
+    @record.rows.Row(key_shift: 72) pub country: u32
+    @record.rows.Row(key_shift: 8) pub id: u64
+    @record.rows.Row(key_shift: 0) pub kind: u8
+    pub buyer: u32
+    pub speed: i32
+    @record.rows.Row(nested: true) pub equipment: MarketPool
+    @record.rows.Row(nested: true) pub prices: MarketPool
+    @record.rows.Row(nested: true) pub price_levels: Vec<MarketPriceLevel>
+    @record.rows.Row(nested: true) pub subsidies: Vec<MarketSubsidy>
+    @record.rows.Row(name: "runtime.route_equipment", nested: true) pub runtime_route_equipment: MarketPool
+    @record.rows.Row(name: "runtime.route_length") pub runtime_route_length: i32
+    @record.rows.Row(name: "runtime.route_type") pub runtime_route_type: u8
+    @record.rows.Row(name: "runtime.route_request") pub runtime_route_request: i32
+    @record.rows.Row(name: "runtime.route_sunk_convoys_raw") pub runtime_route_sunk_convoys_raw: i64
+    @record.rows.Row(name: "runtime.period_days") pub runtime_period_days: i32
+    @record.rows.Row(name: "runtime.meta_cic_raw") pub runtime_meta_cic_raw: i64
+    @record.rows.Row(name: "runtime.meta_convoys_raw") pub runtime_meta_convoys_raw: i64
+    @record.rows.Row(name: "runtime.meta_efficiency_raw") pub runtime_meta_efficiency_raw: i64
+    @record.rows.Row(name: "runtime.history_factory_raw") pub runtime_history_factory_raw: i64
+    @record.rows.Row(name: "runtime.history_equipment_raw") pub runtime_history_equipment_raw: i64
+    @record.rows.Row(name: "runtime.history_collected_raw") pub runtime_history_collected_raw: i64
+    @record.rows.Row(nested: true) pub variables: Vec<MarketVariable>
+    pub variable_state: u64
+}
+
+/// The columns `runtime` as one value.
+pub fn MarketContractTermsRow.runtime(row: MarketContractTermsRow) -> MarketContractRuntime {
+    MarketContractRuntime {
+        route_equipment: row.runtime_route_equipment.clone()
+        route_length: row.runtime_route_length
+        route_type: row.runtime_route_type
+        route_request: row.runtime_route_request
+        route_sunk_convoys_raw: row.runtime_route_sunk_convoys_raw
+        period_days: row.runtime_period_days
+        meta_cic_raw: row.runtime_meta_cic_raw
+        meta_convoys_raw: row.runtime_meta_convoys_raw
+        meta_efficiency_raw: row.runtime_meta_efficiency_raw
+        history_factory_raw: row.runtime_history_factory_raw
+        history_equipment_raw: row.runtime_history_equipment_raw
+        history_collected_raw: row.runtime_history_collected_raw
+    }
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 96)
+pub struct LendLeaseAgreementRow {
+    @record.rows.Row(key_shift: 64) pub country: u32
+    @record.rows.Row(key_shift: 0) pub id: u64
+    pub receiver: u32
+    pub revision: u64
+    pub active_since: i32
+    pub last_delivery: i32
+    @record.rows.Row(nested: true) pub monthly: MarketPool
+    @record.rows.Row(nested: true) pub percentage: MarketPool
+    @record.rows.Row(nested: true) pub once: MarketPool
+    @record.rows.Row(nested: true) pub delivered: MarketPool
+    @record.rows.Row(nested: true) pub sunk: MarketPool
+    pub fuel_daily_raw: i64
+    pub fuel_percentage_raw: i64
+    pub fuel_sent_raw: i64
+    pub fuel_sunk_raw: i64
+    pub last_fuel_delivered_raw: i64
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64, check: record.tables.domains.economy.check_market_event)
+pub struct MarketEventRow {
+    @record.rows.Row(key_shift: 0) pub id: u64
+    pub occurrence: u64
+    pub hour: i32
+    pub agreement: u64
+    pub country: u32
+    pub receiver: u32
+    pub kind: u8
+    pub mode: u8
+    pub ordinal: u32
+    pub variant: u64
+    pub amount_raw: i64
+    pub auxiliary_raw: i64
+    pub date: i32
+    pub flags: u8
+    pub total_raw: i64
+    pub lost_total_raw: i64
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 104, check: record.tables.domains.economy.check_equipment_destruction)
+pub struct EquipmentDestructionRow {
+    @record.rows.Row(key_shift: 72) pub country: u32
+    @record.rows.Row(key_shift: 64) pub cause: game.values.equipment_destruction.Cause
+    @record.rows.Row(key_shift: 0) pub variant: u64
+    pub amount_raw: i64
+    pub coverage: record.rows.Recorded<EquipmentDestructionCoverage>
+    pub unavailable_reason: record.rows.Recorded<str>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 32, check: record.tables.domains.economy.check_country_production_modifiers)
+pub struct CountryProductionModifiersRow {
+    @record.rows.Row(key_shift: 0) pub country: u32
+    pub power_raw: i64
+    pub base_start: i32
+    pub base_cap: i32
+    pub gain_raw: i64
+    pub balance_raw: i64
+    @record.rows.Row(nested: true) pub factory_speed: [i64; 4]
+    @record.rows.Row(nested: true) pub trees: Vec<ProductionModifierTree>
+    @record.rows.Row(nested: true) pub retention: [i64; 4]
+    pub conversion_raw: i64
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64, check: record.tables.domains.economy.check_production_line_modifiers)
+pub struct ProductionLineModifiersRow {
+    @record.rows.Row(key_shift: 0) pub line: u64
+    pub country: u32
+    pub variant: u64
+    pub organisation: u64
+    pub kind: u8
+    pub active_factories: i32
+    pub resource_penalty_raw: i64
+    pub organisation_dirty: bool
+    pub conversion: record.rows.Retired<bool>
+    @record.rows.Row(nested: true) pub bonuses: [i64; 7]
+    @record.rows.Row(nested: true) pub factory_efficiencies: Vec<i64>
+    pub naval_efficiency: bool
+    pub naval_output: bool
+    pub licensed: bool
+    pub conversion_output: bool
+    pub refit_output: bool
+    pub converting: record.rows.Recorded<bool>
+}
+
+/// `a * b / c` as the game computes it: the product wraps. None when `c` is zero or the quotient does not fit.
+priv fn multiply(a: i64, b: i64, denominator: i64) -> Option<i64> {
+    let product = a.wrapping_mul(b)
+    if denominator == 0 || (product == std.i64.MIN && denominator == -1) { .None } else { .Some(product / denominator) }
+}
+
+/// The design the line converts from. None when there was no equipment in stock.
+pub fn ProductionLineConversionRow.source(row: ProductionLineConversionRow) -> Option<u64> fails { game.Refused } {
+    match record.tables.base.ConversionSource.from_raw(row.state) {
+        .Some(.Design) => .Some(row.source)
+        .Some(.NoStock) => .None
+        .Some(.Unverified) => fail game.Refused { why: record.tables.base.CONVERSION_UNVERIFIED }
+        .Some(.Unreadable) | .None => fail game.Refused { why: record.tables.base.CONVERSION_UNREADABLE }
+    }
+}
+
+priv fn check_production_line_conversion(row: ProductionLineConversionRow) fails { record.Invalid } {
+    let .Some(state) = record.tables.base.ConversionSource.from_raw(row.state) else { fail record.Invalid { why: "production conversion source state invalid" } }
+    if state == .Design && row.source == 0 { fail record.Invalid { why: "production conversion source design missing" } }
+    if state != .Design && row.source != 0 { fail record.Invalid { why: "production conversion source design without a design state" } }
+}
+
+pub fn ProductionLineOutputRow.output_purpose(row: ProductionLineOutputRow) -> record.tables.base.OutputPurpose {
+    match row.purpose {
+        .Value(raw) => record.tables.base.OutputPurpose.from_raw(raw) ?? .Unknown
+        .NotRecorded => .Unknown
+    }
+}
+
+priv fn check_production_line_output(row: ProductionLineOutputRow) fails { record.Invalid } {
+    if row.purpose is .Value(raw) && record.tables.base.OutputPurpose.from_raw(raw).is_none() { fail record.Invalid { why: "production output purpose invalid" } }
+}
+
+/// The scope of designs that hold for every country.
+pub const SubunitDesignRow.GLOBAL: u32 = 0
+
+/// How many adjusters every sub-unit has: night, fort, river, amphibious and snow.
+pub const SubunitAdjusters.FIXED: u64 = 5
+
+priv fn check_subunit_design(row: SubunitDesignRow) fails { record.Invalid } {
+    if row.adjusters is .Value(adjusters) && adjusters.fixed.len() != SubunitAdjusters.FIXED {
+        fail record.Invalid { why: "a sub-unit's adjusters hold the night, fort, river, amphibious and snow adjusters" }
+    }
+    row.design.check_stats()?
+}
+
+pub fn SubunitDesign.check_stats(design: SubunitDesign) fails { record.Invalid } {
+    let count = design.stats.len()
+    if count < VariantStatsRow.BASE_STAT_COUNT || count > VariantStatsRow.MAX_STAT_COUNT { fail record.Invalid { why: "a sub-unit design holds the whole stat block" } }
+    for grant in design.battalion_mults {
+        for stat in grant.stats {
+            if stat.selector.to_u64() >= count { fail record.Invalid { why: "sub-unit battalion multiplier outside the stat block" } }
+        }
+    }
+}
+
+/// The places of `VariantStatsRow.values`.
+pub const VariantStatsRow.AIR_RANGE: u64 = 0
+pub const VariantStatsRow.AIR_DEFENCE: u64 = 1
+pub const VariantStatsRow.AIR_ATTACK: u64 = 2
+pub const VariantStatsRow.AIR_AGILITY: u64 = 3
+pub const VariantStatsRow.MAXIMUM_SPEED: u64 = 4
+pub const VariantStatsRow.RELIABILITY: u64 = 5
+pub const VariantStatsRow.WEIGHT: u64 = 6
+pub const VariantStatsRow.THRUST: u64 = 7
+pub const VariantStatsRow.FUEL_CONSUMPTION: u64 = 8
+pub const VariantStatsRow.BUILD_COST_IC: u64 = 9
+pub const VariantStatsRow.LANE_NAMES: [str; 10] = [
+    "air_range"
+    "air_defence"
+    "air_attack"
+    "air_agility"
+    "maximum_speed"
+    "reliability"
+    "weight"
+    "thrust"
+    "fuel_consumption"
+    "build_cost_ic"
+]
+/// The number of each of these stats in the game's own list.
+pub const VariantStatsRow.LANE_STATS: [u32; 10] = [0x2e, 0x2f, 0x30, 0x31, 0x3e, 0x41, 0x43, 0x44, 0x45, 0x4d]
+
+pub const VariantStatsRow.BASE_STAT_COUNT: u64 = game.values.native.equipment_variant.STAT_COUNT
+pub const VariantStatsRow.MAX_STAT_COUNT: u64 = game.values.native.equipment_variant.MAX_STAT_COUNT
+
+/// The stats of the game's list of `stat_count` that `values` does not have, in order: a design's `stat_cache` holds them.
+pub fn VariantStatsRow.cache_stats_for(stat_count: u64) -> Vec<u32> {
+    let stats: Vec<u32> = []
+    for stat in 0..stat_count.to_u32() {
+        let own = false
+        for lane in VariantStatsRow.LANE_STATS { if lane == stat { own = true } }
+        if !own { stats.push(stat) }
+    }
+    stats
+}
+
+pub fn VariantStatsRow.stat(row: VariantStatsRow, lane: u64) -> i64 fails { game.Refused } {
+    let name = if lane < 10 { VariantStatsRow.LANE_NAMES[lane].clone() } else { "unknown" }
+    let value: Option<i64> = if lane < 10 { row.values()[lane] } else { .None }
+    let .Some(stat) = value else { fail game.Refused { why: "variant ${row.variant} stat `$name` was withheld" } }
+    stat
+}
+
+priv fn check_available_equipment_variant(row: AvailableEquipmentVariantRow) fails { record.Invalid } {
+    if row.roster_kind > 2 { fail record.Invalid { why: "equipment roster kind must be primary, foreign or best" } }
+}
+
+priv fn check_resource_origin(row: ResourceOriginRow) fails { record.Invalid } {
+    if row.list > 1 { fail record.Invalid { why: "resource origin list is neither own (0) nor rights (1)" } }
+}
+
+priv fn check_deployment_manpower(row: DeploymentManpowerRow) fails { record.Invalid } {
+    if row.side > 1 { fail record.Invalid { why: "deployment manpower side exceeds one" } }
+}
+
+priv fn check_logistics_equipment(row: LogisticsEquipmentRow) fails { record.Invalid } {
+    if row.available_raw is .Value(read) && read is .Some(value) && value < 0 { fail record.Invalid { why: "logistics available operand is negative" } }
+}
+
+/// What `EquipmentAvailabilityRow.state` can be.
+pub const EquipmentAvailabilityRow.AVAILABLE: u8 = 1
+pub const EquipmentAvailabilityRow.UNDECIDED: u8 = 2
+
+priv fn check_equipment_availability(row: EquipmentAvailabilityRow) fails { record.Invalid } {
+    if row.state != EquipmentAvailabilityRow.AVAILABLE && row.state != EquipmentAvailabilityRow.UNDECIDED {
+        fail record.Invalid { why: "equipment availability state is neither available nor undecided" }
+    }
+}
+
+/// The row of a source. Its trait has a column of its own.
+pub fn VariantBonusSnapshotRow.of(id: u64, move source: game.values.equipment.VariantBonusSource) -> VariantBonusSnapshotRow {
+    let name = source.trait_name.take()
+    VariantBonusSnapshotRow { id, source, trait_name: .Value(name) }
+}
+
+pub fn VariantBonusSnapshotRow.holds(row: VariantBonusSnapshotRow, source: game.values.equipment.VariantBonusSource) -> bool {
+    row.source.named == source.named && row.source.idea == source.idea && row.source.idea_token == source.idea_token && row.source.stats == source.stats
+        && row.source.terrain_attrition == source.terrain_attrition && row.trait_name is .Value(name) && name == source.trait_name
+}
+
+priv fn check_variant_bonus_snapshot(row: VariantBonusSnapshotRow) fails { record.Invalid } {
+    let valid = row.id != 0 && row.source.trait_name.is_none()
+    for entry in row.source.stats { if entry.index.to_u64() >= VariantStatsRow.MAX_STAT_COUNT { valid = false } }
+    if !valid { fail record.Invalid { why: "invalid applied equipment bonus snapshot" } }
+}
+
+/// Why the amount of a delivery is missing. None for any other event.
+pub fn MarketEventRow.delivery_unavailable_reason(row: MarketEventRow) -> Option<str> {
+    if row.kind != 34 { return .None }
+    .Some(match row.ordinal {
+        1 => "Delivery amount unavailable: required native cumulative total unreadable"
+        2 => "Delivery amount unavailable: cumulative baseline uncertified"
+        3 => "Delivery amount unavailable: final cumulative snapshot incomplete"
+        4 => "Delivery amount unavailable: purchase manifest not acquired before removal"
+        5 => "Delivery amount unavailable: holder erased without its final totals witness"
+        _ => "Delivery amount unavailable: unsupported refusal reason"
+    })
+}
+
+/// The total of one modifier, if the game could be asked for it.
+pub fn CountryProductionModifiersRow.modifier(row: CountryProductionModifiersRow, key: u32) -> Option<i64> {
+    for tree in row.trees {
+        if tree.key == key { return if tree.failure.is_empty() && !tree.nodes.is_empty() { .Some(tree.nodes[0].value) } else { .None } }
+    }
+    .None
+}
+
+/// The speed of a factory between without and with power.
+priv fn blended_speed(row: CountryProductionModifiersRow, power_modifier: i64, naval: bool) -> Option<i64> {
+    let power = std.num.max(multiply(power_modifier.wrapping_add(100_000), row.power_raw, 100_000)?, 0)
+    let first: u64 = if naval { 2 } else { 0 }
+    let unpowered = row.factory_speed[first]
+    .Some(unpowered.wrapping_add(multiply(power, row.factory_speed[first + 1].wrapping_sub(unpowered), 100_000)?))
+}
+
+/// What a factory or dockyard makes a day, with the country's modifiers and its share of power.
+pub fn CountryProductionModifiersRow.factory_output(row: CountryProductionModifiersRow, naval: bool) -> Option<i64> {
+    let power_modifier = row.modifier(game.values.modifier_keys.OUT_OF_POWER_IMPACT_FACTOR)?
+    let base = blended_speed(row, power_modifier, naval)?
+    let output = if naval { game.values.modifier_keys.INDUSTRIAL_CAPACITY_DOCKYARD } else { game.values.modifier_keys.INDUSTRIAL_CAPACITY_FACTORY }
+    let powered = if naval { game.values.modifier_keys.INDUSTRIAL_CAPACITY_DOCKYARD_POWERED } else { game.values.modifier_keys.INDUSTRIAL_CAPACITY_FACTORY_POWERED }
+    let modifier = row.modifier(output)?
+    let total = base.wrapping_add(multiply(base, modifier, 100_000)?)
+    if row.power_raw > 99_999 {
+        total = total.wrapping_add(multiply(base, row.modifier(powered)?, 100_000)?)
+    } else if modifier > 0 {
+        let power = std.num.max(multiply(power_modifier.wrapping_add(100_000), row.power_raw, 100_000)?, 0)
+        let adjustment = multiply((100_000i64).wrapping_sub(power), (0i64).wrapping_sub(modifier), 100_000)?
+        total = total.wrapping_add(multiply(base, adjustment, 100_000)?)
+    }
+    .Some(total)
+}
+
+priv fn check_country_production_modifiers(row: CountryProductionModifiersRow) fails { record.Invalid } {
+    let keys = game.values.native.production_modifiers.KEYS
+    let known = row.trees.len() == keys.len()
+    if known { for i in 0..keys.len() { if row.trees[i].key != keys[i] { known = false } } }
+    if !known { fail record.Invalid { why: "production modifier keys differ from native request catalogue" } }
+    for tree in row.trees {
+        if tree.failure.is_empty() {
+            record.tables.base.check_tree(tree.nodes)?
+        } else if !tree.nodes.is_empty() {
+            fail record.Invalid { why: "failed production modifier tree retains partial nodes" }
+        }
+    }
+}
+
+priv fn check_production_line_modifiers(row: ProductionLineModifiersRow) fails { record.Invalid } {
+    if row.kind > game.values.native.production_line.KIND_RAILWAY_GUN { fail record.Invalid { why: "production modifier line identity invalid" } }
+}
+
+priv fn check_country_factories(row: CountryFactoriesRow) fails { record.Invalid } {
+    let sinks = row.sinks
+    if !sinks.projects.is_empty() {
+        if !sinks.projects_failure.is_empty() { fail record.Invalid { why: "failed national project sources retain partial nodes" } }
+        record.tables.base.check_tree(sinks.projects)?
+    }
+    if !sinks.construction.is_empty() && !sinks.construction_failure.is_empty() { fail record.Invalid { why: "failed construction factory read retains partial entries" } }
+    for entry in sinks.construction {
+        if entry.factories <= 0 || entry.kind > CONSTRUCTION_RAILWAY_GUN_REPAIR { fail record.Invalid { why: "construction factory entry holds no factories or an unknown kind" } }
+    }
+}
+
+/// A row is an amount that was destroyed. The row with key 0 is a mark instead: it says why amounts are missing.
+priv fn check_equipment_destruction(row: EquipmentDestructionRow) fails { record.Invalid } {
+    let marked = record.rows.Row.key(row).is_zero()
+    let valid = match row.coverage {
+        .NotRecorded => row.unavailable_reason == .NotRecorded && row.amount_raw > 0
+        .Value(coverage) => row.unavailable_reason is .Value(reason) && (if coverage == .Complete {
+            !marked && row.amount_raw != 0 && reason.is_empty()
+        } else {
+            marked && row.amount_raw == 0 && !reason.is_empty()
+        })
+    }
+    if !valid { fail record.Invalid { why: "invalid equipment destruction amount or availability marker" } }
+}
+
+priv fn check_market_contract_terms(row: MarketContractTermsRow) fails { record.Invalid } {
+    if row.kind > 1 { fail record.Invalid { why: "market terms kind unsupported" } }
+}
+
+priv fn check_market_event(row: MarketEventRow) fails { record.Invalid } {
+    if row.kind == 19 || (row.kind > 30 && row.kind != 34 && row.kind != 35) { fail record.Invalid { why: "market event kind unsupported" } }
+}

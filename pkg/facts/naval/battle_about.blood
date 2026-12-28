@@ -1,0 +1,218 @@
+/// One battle at sea among all: which rows tell of it, and in which hours of a run something is said of it.
+namespace facts.naval
+
+/// For `Sweep.only`. The tables of the results stay whole: a result says only in its row which battle it came from.
+fn rows_about(combats: Vec<u64>) -> Vec<facts.kit.KeyRange> {
+    let rows: Vec<facts.kit.KeyRange> = []
+    for own in combats {
+        for table in [facts.kit.NAVAL_BATTLES, facts.kit.NAVAL_COMBATS, facts.kit.NAVAL_COMBAT_DETAILS] { rows.push(row_of(table, own)) }
+        for table in [facts.kit.NAVAL_COMBAT_PARTICIPANTS, facts.kit.NAVAL_COMBAT_SHIPS] { rows.push(table.between(member_key(own, 0, 0), member_key(own, 1, std.u32.MAX))) }
+    }
+    rows
+}
+priv fn row_of(table: facts.kit.Table, number: u64) -> facts.kit.KeyRange { table.between(record.file.Key { high: 0, low: number }, record.file.Key { high: 0, low: number }) }
+
+/// Goes ahead through all hours that are asked and looks only at who fights, at the results and at the list of sunk ships. `results`: those that came from the battle, `combats`: those that they came from.
+/// `on_from`: since when it is on. `told`: from when until when something was said of it, in the order in which that was met; a word may come years behind its end. `sources`: what results were said to come from,
+/// with the hour, for one that turns out to be the battle's own only later. `claimed`: the results whose battles are among `told`. `is_listed`: the list of sunk ships could be read once since it began.
+/// `was_before`, `left`: as on land. `book`: in which hours battles can't be told.
+pub struct BattleGlance {
+    key: game.model.battle_link.NavalBattleKey
+    combats: Vec<u64>
+    results: Vec<u64>
+    on_from: Option<i32>
+    told: Vec<(i32, i32)>
+    sources: Vec<(u64, u64, i32)>
+    claimed: Vec<(u64, u64, i32)>
+    list: SunkList
+    entries: u64
+    is_listed: bool
+    is_lit: bool
+    was_before: bool
+    left: Option<i32>
+    book: facts.sweep.LogBook
+    log: facts.kit.LogRows
+}
+pub fn BattleGlance.of(key: game.model.battle_link.NavalBattleKey) -> BattleGlance {
+    let (combats, results): (Vec<u64>, Vec<u64>) = match key { .Live { combat, .. } => ([combat], []), .Result { id } => ([], [id]) }
+    BattleGlance {
+        key, combats, results, on_from: .None, told: [], sources: [], claimed: [], list: SunkList.new(), entries: 0, is_listed: false, is_lit: false, was_before: false, left: .None, book: facts.sweep.LogBook.new()
+        log: facts.kit.LogRows.nothing()
+    }
+}
+/// Hours that lie no further apart are gone through as one stretch: to begin anew costs about as much.
+priv const ONE_STRETCH: i32 = 240
+/// The stretches of hours in which the run has something to say of it, in their order. Between them nothing of it moves, and it isn't on.
+pub fn BattleGlance.stretches(glance: BattleGlance) -> Vec<(i32, i32)> {
+    let all = glance.told.clone()
+    all.sort()
+    let out: Vec<(i32, i32)> = []
+    for own in all {
+        let count = out.len()
+        if count > 0 && own.0 <= out[count - 1].1.saturating_add(ONE_STRETCH) { out[count - 1].1 = std.num.max(out[count - 1].1, own.1) } else { out.push(own) }
+    }
+    out
+}
+/// Whether the run may have found it going on, as on land.
+pub fn BattleGlance.is_found_on(glance: BattleGlance) -> bool { glance.key is .Live { .. } && !glance.told.is_empty() && !glance.was_before }
+/// Whether it was on when a line leaves the run behind `hour`, as on land.
+pub fn BattleGlance.goes_on(glance: BattleGlance, hour: i32) -> bool { glance.on_from is .Some(_) || glance.left == .Some(hour) }
+/// The combats whose rows are enough: its own, and those with which it was put into one result, for such a result belongs to the one that the recorder saw it come from. None where the battle is known from its
+/// result alone.
+pub fn BattleGlance.combats(glance: BattleGlance) -> Vec<u64> { if glance.key is .Live { .. } { glance.combats.clone() } else { [] } }
+priv fn BattleGlance.combat(glance: BattleGlance) -> Option<u64> { if glance.key is .Live { combat, .. } { .Some(combat) } else { .None } }
+/// Lets the logs of a battle say of every hour that was asked whether it can be told, also of those that nobody had to go through.
+pub fn BattleGlance.darken(glance: BattleGlance, mut found: NavalBattles) {
+    found.links.log.dark = glance.log.dark.clone()
+    found.links.log.reasons = glance.log.reasons.clone()
+    found.details.log.dark = glance.log.dark.clone()
+    found.details.log.reasons = glance.log.reasons.clone()
+}
+priv const GLANCED: [facts.kit.Table; 5] = [facts.kit.NAVAL_BATTLES, facts.kit.NAVAL_RESULTS, facts.kit.NAVAL_RESULT_OBSERVATIONS, facts.kit.NAVAL_RESULT_COUNTRIES, facts.kit.NAVAL_RESULT_SOURCES]
+impl facts.sweep.Sweep for BattleGlance {
+    fn reads(_glance: BattleGlance) -> Vec<facts.kit.Field> {
+        let fields: Vec<facts.kit.Field> = [field for field in facts.sweep.Sweep.reads(BattleSweep.of(0, BattleParts { links: true, details: true })) if GLANCED.any({ table => table.id == field.table })]
+        for field in [LINK_SLOT, SUNK_ENTRIES] { fields.push(field) }
+        fields
+    }
+    fn only(glance: BattleGlance) -> Vec<facts.kit.KeyRange> {
+        match glance.key {
+            .Live { combat, .. } => [row_of(facts.kit.NAVAL_BATTLES, combat)]
+            // Nobody saw it fought, and no battle has the number 0.
+            .Result { id } => [row_of(facts.kit.NAVAL_BATTLES, 0), row_of(facts.kit.NAVAL_RESULTS, id), row_of(facts.kit.NAVAL_RESULT_OBSERVATIONS, id), facts.kit.NAVAL_RESULT_COUNTRIES.between(record.file.Key { high: id >> 24, low: id << 40 }, record.file.Key { high: id >> 24, low: (id << 40) | 0xff_ffff_ffff })]
+        }
+    }
+    fn hour(mut glance: BattleGlance, mut past: facts.sweep.Past) {
+        let (battles, results): (view facts.kit.TableAt, view facts.kit.TableAt) = (past.at(facts.kit.NAVAL_BATTLES), past.at(facts.kit.NAVAL_RESULTS))
+        let dark: Option<str> = if !battles.complete() { .Some(battles.stand.refused("Naval battles are").why) } else if !results.complete() { .Some(results.stand.refused("Naval results are").why) } else { .None }
+        glance.book.tell(past.hour, dark)
+        // What a result came from is written down once, also in an hour in which nobody can tell the battles.
+        let told = glance.take_sources(past)
+        let is_anew = !glance.is_lit
+        glance.is_lit = dark is .None
+        if glance.is_lit {
+            if glance.take_battle(battles, past.hour) { told = true }
+            if glance.take_results(past, is_anew) { told = true }
+            if glance.take_sunk(past, is_anew, told) { told = true }
+        }
+        if told { glance.told.push((past.hour, past.hour)) }
+    }
+    fn wake(_glance: BattleGlance) -> i32 { std.i32.MAX }
+    fn remembers(_glance: BattleGlance) -> i32 { std.i32.MAX }
+    fn goes_back(_glance: BattleGlance) -> bool { false }
+    fn end(mut glance: BattleGlance, through: i32) {
+        // One that goes on may change in every hour.
+        if glance.on_from is .Some(from) { glance.told.push((from, through)) }
+        glance.log = glance.book.finish(through).0
+    }
+}
+/// A result turns out to be the battle's own: what it was said to come from before that counts now.
+priv fn BattleGlance.add_result(mut glance: BattleGlance, result: u64) {
+    if glance.results.contains(result) { return }
+    glance.results.push(result)
+    for (own, combat, hour) in glance.sources { if own == result { add_number(mut glance.combats, combat); glance.told.push((hour, hour)) } }
+}
+/// Whether a result of the battle was said to come from somewhere in this hour.
+priv fn BattleGlance.take_sources(mut glance: BattleGlance, past: facts.sweep.Past) -> bool {
+    let table: view facts.kit.TableAt = past.at(facts.kit.NAVAL_RESULT_SOURCES)
+    let told = false
+    for row in past.touched(facts.kit.NAVAL_RESULT_SOURCES) {
+        let (.Some(combat), .Some(result)) = (handle_in(table, SOURCE_COMBAT, row), table.number(SOURCE_RESULT, row)) else { continue }
+        glance.sources.push((result.to_u64(), combat, past.hour))
+        if glance.combat() == .Some(combat) { glance.add_result(result.to_u64()) }
+        if !glance.results.contains(result.to_u64()) { continue }
+        add_number(mut glance.combats, combat)
+        told = true
+    }
+    told
+}
+priv fn BattleGlance.take_battle(mut glance: BattleGlance, battles: facts.kit.TableAt, hour: i32) -> bool {
+    let .Live { combat, first_hour } = glance.key else { return false }
+    if hour < first_hour { glance.was_before = true }
+    let stands = if battles.find(0, combat) is .Some(row) { battles.small_number(BATTLE_BEGAN, row) == .Some(first_hour) } else { false }
+    if stands == (glance.on_from is .Some(_)) { return false }
+    if glance.on_from is .Some(from) {
+        glance.told.push((from, hour))
+        glance.left = .Some(hour)
+    }
+    glance.on_from = if stands { .Some(hour) } else { .None }
+    true
+}
+/// Whether something of its results moved, or of the countries that they name.
+priv fn BattleGlance.take_results(mut glance: BattleGlance, past: facts.sweep.Past, is_anew: bool) -> bool {
+    let (results, seen): (view facts.kit.TableAt, view facts.kit.TableAt) = (past.at(facts.kit.NAVAL_RESULTS), past.at(facts.kit.NAVAL_RESULT_OBSERVATIONS))
+    let all = is_anew || past.moves(facts.kit.NAVAL_RESULT_OBSERVATIONS).stood
+    for row in if all { seen.named_rows() } else { past.touched(facts.kit.NAVAL_RESULT_OBSERVATIONS).to_vec() } {
+        let (.Some(combat), .Some(began)) = (handle_in(seen, SEEN_COMBAT, row), seen.small_number(SEEN_BEGAN, row)) else { continue }
+        if glance.key == (game.model.battle_link.NavalBattleKey.Live { combat, first_hour: began }) { glance.add_result(seen.key(row).low) }
+    }
+    if glance.results.is_empty() { return false }
+    for result in glance.results {
+        let .Some(row) = seen.find(0, result) else { continue }
+        let (.Some(combat), .Some(began)) = (handle_in(seen, SEEN_COMBAT, row), seen.small_number(SEEN_BEGAN, row)) else { continue }
+        // Its row is that of the battle that the recorder saw it come from, from the hour on in which that began.
+        add_number(mut glance.combats, combat)
+        if glance.claimed.contains((result, combat, began)) { continue }
+        glance.claimed.push((result, combat, began))
+        glance.told.push((std.num.min(began, past.hour), past.hour))
+    }
+    let every = all_results(past, is_anew)
+    let moved = if every { [] } else { moved_results(past) }
+    // A result that is taken away says nothing new, unless another one of the battle is still listed: then that one tells its end.
+    let are_several = glance.results.len() > 1
+    glance.results.any({ result => (every || holds_number(moved, result)) && (are_several || results.find(0, result) is .Some(_)) })
+}
+/// Whether the list has a ship more that sank in it, or can be read for the first time since it began. `is_told`: something else was said of it in this hour.
+priv fn BattleGlance.take_sunk(mut glance: BattleGlance, past: facts.sweep.Past, is_anew: bool, is_told: bool) -> bool {
+    let table: view facts.kit.TableAt = past.at(facts.kit.SUNK_SHIPS)
+    if !table.complete() { return false }
+    let has_begun = is_told || !glance.told.is_empty() || glance.on_from is .Some(_)
+    let is_first = has_begun && !glance.is_listed
+    if is_first { glance.is_listed = true }
+    if !is_anew && !stirred(past, facts.kit.SUNK_SHIPS) { return is_first }
+    let _ = glance.list.take(sunk_cell(table) ?? NOTHING_SUNK)
+    let from = glance.entries
+    glance.entries = glance.list.known.len()
+    let told = false
+    for ship in from..glance.entries { if glance.list.known[ship].battle != 0 && glance.combats.contains(glance.list.known[ship].battle) { told = true } }
+    // The first list holds every ship that sank before.
+    is_first || (told && has_begun)
+}
+
+/// Adds the combats in which a ship of some countries was, or whose result names one of them, and every ship that fought in these: that is what tells of the battles of these countries, whoever they fought. `countries`: in rising
+/// order. False when some of it cannot be read.
+pub fn find_battles(on: record.file.Recording, runs: [u32], countries: [u32], mut combats: Vec<u64>, mut ships: Vec<u64>, mut unpacker: record.file.Unpacker) -> bool needs { record.file.Reading } fails { record.file.Refused } {
+    for number in runs {
+        let .Some(run) = on.run(number) else { continue }
+        let hours = (run.directory.first, run.directory.through)
+        let .Some(owners) = facts.sweep.values_in(on.container, run, hours, MEMBER_OWNER, mut unpacker)? else { return false }
+        let .Some(members) = facts.sweep.keys_in(on.container, run, facts.kit.NAVAL_COMBAT_PARTICIPANTS, mut unpacker)? else { return false }
+        for (row, owner) in owners { if owner >= 0 && is_country(countries, owner.to_u64()) && row.to_u64() < members.len() { combats.push(combat_of(members[row.to_u64()])) } }
+        let .Some(named) = facts.sweep.keys_in(on.container, run, facts.kit.NAVAL_RESULT_COUNTRIES, mut unpacker)? else { return false }
+        let results: Vec<u64> = [result_of_country(key) for key in named if is_country(countries, key.low & 0xffff_ffff)]
+        results.sort_u64()
+        results.dedup()
+        let .Some(seen) = facts.sweep.values_in(on.container, run, hours, SEEN_COMBAT, mut unpacker)? else { return false }
+        let .Some(observed) = facts.sweep.keys_in(on.container, run, facts.kit.NAVAL_RESULT_OBSERVATIONS, mut unpacker)? else { return false }
+        for (row, combat) in seen { if combat > 0 && row.to_u64() < observed.len() && is_listed(results, observed[row.to_u64()].low) { combats.push(combat.to_u64()) } }
+    }
+    combats.sort_u64()
+    combats.dedup()
+    for number in runs {
+        let .Some(run) = on.run(number) else { continue }
+        let .Some(aboard) = facts.sweep.values_in(on.container, run, (run.directory.first, run.directory.through), MEMBER_SHIP, mut unpacker)? else { return false }
+        let .Some(members) = facts.sweep.keys_in(on.container, run, facts.kit.NAVAL_COMBAT_PARTICIPANTS, mut unpacker)? else { return false }
+        for (row, ship) in aboard { if ship > 0 && row.to_u64() < members.len() && is_listed(combats, combat_of(members[row.to_u64()])) { ships.push(ship.to_u64()) } }
+    }
+    ships.sort_u64()
+    ships.dedup()
+    true
+}
+priv fn is_country(countries: [u32], number: u64) -> bool {
+    let at = countries.partition_point({ own => own.to_u64() < number })
+    at < countries.len() && countries[at].to_u64() == number
+}
+priv fn is_listed(numbers: [u64], number: u64) -> bool {
+    let at = numbers.partition_point({ own => own < number })
+    at < numbers.len() && numbers[at] == number
+}

@@ -1,0 +1,130 @@
+/// The collector's own side of a hook. The C shells call `before` and `after` around the game's
+/// function, so no Blood frame is on the stack while the game runs. A tap's bridge calls `observe`.
+namespace hooks_proof
+
+/// One hooked call, shared with the host and the assembly: see `native/probe.h`.
+@repr(C)
+pub struct Probe {
+    entered: u64
+    returned: u64
+    escaped: u64
+    observed: u64
+    /// Set by the game's side.
+    flag: u64
+    caller: u64
+    result: u64
+    amount: u64
+    /// Counted by the game's side.
+    continued: u64
+    cleaned: u64
+    body: u64
+    raise: u64
+    /// RBX, RBP, RSI, RDI and R12 to R15 at the tapped site, then RSP and where the bridge returns to.
+    kept: [u64; 8]
+    rsp: u64
+    back: u64
+    object: u64
+    /// How many things weren't as they should be.
+    wrong: u64
+}
+
+@repr(C)
+@derive(Copy)
+pub struct Flight {
+    order: u64
+    amount: u64
+}
+
+/// The registers at a tapped site, as the bridge stores them.
+@repr(C)
+@derive(Copy)
+pub struct Registers {
+    r15: u64
+    r14: u64
+    r13: u64
+    r12: u64
+    r11: u64
+    r10: u64
+    r9: u64
+    r8: u64
+    rdi: u64
+    rsi: u64
+    rbp: u64
+    rbx: u64
+    rdx: u64
+    rcx: u64
+    rax: u64
+    flags: u64
+}
+
+/// The bridge's nine pushes and the return address lie between the snapshot and the game's stack.
+priv const RETURN_SLOT: u64 = 200
+
+@export("hooks_before")
+pub fn before(mut probe: Probe, caller: u64, mut flight: Flight) {
+    probe.entered += 1
+    probe.caller = caller
+    flight = Flight { order: probe.entered, amount: probe.amount }
+}
+
+@export("hooks_after")
+pub fn after(mut probe: Probe, flight: Flight, result: u64) {
+    probe.returned += 1
+    probe.result = result
+    if flight.order != probe.entered || flight.amount != probe.amount { probe.wrong += 1 }
+}
+
+@export("hooks_escaped")
+pub fn escaped(mut probe: Probe, flight: Flight) {
+    probe.escaped += 1
+    if flight.order != probe.entered { probe.wrong += 1 }
+}
+
+/// For a hook that jumps on into the game's function and never sees it return.
+@export("hooks_notice")
+pub fn notice(mut probe: Probe) { probe.entered += 1 }
+
+@export("hooks_observe")
+pub fn observe(at: std.ffi.Ptr<Registers>, mut probe: Probe) {
+    provide { std.Unsafe } {
+        let r = at.read()
+        let back = std.ffi.Ptr.from_raw<u64>(at.raw() + RETURN_SLOT).read()
+        let kept: [u64; 8] = [r.rbx, r.rbp, r.rsi, r.rdi, r.r12, r.r13, r.r14, r.r15]
+        for i in 0..8u64 { if kept[i] != probe.kept[i] { probe.wrong += 1 } }
+        if at.raw() + RETURN_SLOT + 8 != probe.rsp || back != probe.back { probe.wrong += 1 }
+        probe.observed += 1
+    }
+}
+
+/// Does nothing but count, in a word of the host.
+@export("hooks_observe_lightly")
+pub fn observe_lightly(_at: std.ffi.Ptr<Registers>, mut count: u64) { count += 1 }
+
+@repr(C)
+pub struct Samples {
+    count: u64
+    total: f64
+    values: [f64; 512]
+    copy: [f64; 512]
+}
+
+/// Work a compiler likes to do 32 bytes at a time.
+@export("hooks_observe_samples")
+pub fn observe_samples(_at: std.ffi.Ptr<Registers>, mut samples: Samples) {
+    for i in 0..512u64 { samples.values[i] = samples.values[i] * 1.5 + 1.0 }
+    samples.count += 1
+}
+
+/// A block copy, for which the C runtime has its own code.
+@export("hooks_observe_copy")
+pub fn observe_copy(_at: std.ffi.Ptr<Registers>, mut samples: Samples) {
+    samples.copy = samples.values
+    samples.count += 1
+}
+
+/// Traps, which the bridge must not notice.
+@export("hooks_observe_trap")
+pub fn observe_trap(_at: std.ffi.Ptr<Registers>, mut samples: Samples) {
+    samples.count += 1
+    samples.values[samples.count + 512] = 0.0
+}

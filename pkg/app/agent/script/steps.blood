@@ -1,0 +1,217 @@
+/// The steps of a script by their names in JSON, in the order and with the fields of `Step` in the Rust app: a wrong one is refused in serde's words.
+namespace app.agent.script
+
+/// One step: `"settle"`, `{"press": "Settings"}`, `{"frames": {"count": 3, "dt": 0.1}}`, `{"app": {"Go": "Map"}}`.
+@derive(Eq, game.json.Serde)
+enum Step {
+    @game.json.Serde(rename: "app") App(Happening)
+    @game.json.Serde(rename: "frames", fields: true) Frames(TurnsStep)
+    /// So many milliseconds.
+    @game.json.Serde(rename: "wait") Wait(u64)
+    @game.json.Serde(rename: "settle") Settle
+    @game.json.Serde(rename: "release-caches") ReleaseCaches
+    @game.json.Serde(rename: "shot") Shot(str)
+    @game.json.Serde(rename: "popout-shot") PopoutShot(str)
+    @game.json.Serde(rename: "snapshot") Snapshot(str)
+    @game.json.Serde(rename: "hide") Hide
+    @game.json.Serde(rename: "unhide") Unhide
+    @game.json.Serde(rename: "device-lost") DeviceLost
+    @game.json.Serde(rename: "popout-lost") PopoutLost
+    @game.json.Serde(rename: "click", fields: true) Click(ButtonStep)
+    @game.json.Serde(rename: "key", fields: true) Key(KeyStep)
+    @game.json.Serde(rename: "text") Text(str)
+    @game.json.Serde(rename: "press") Press(str)
+    @game.json.Serde(rename: "a11y-click") ReaderClick(str)
+    @game.json.Serde(rename: "focus") Focus(bool)
+    @game.json.Serde(rename: "scheme") Scheme(settings.choices.Scheme)
+    /// By its place on the page, from 0.
+    @game.json.Serde(rename: "retry-widget") RetryWidget(u64)
+    @game.json.Serde(rename: "hold-files") HoldFiles
+    @game.json.Serde(rename: "hold-pool") HoldPool
+    @game.json.Serde(rename: "hold-saves") HoldSaves
+    @game.json.Serde(rename: "hold-previews") HoldPreviews
+    @game.json.Serde(rename: "hold-map") HoldMap(MapWork)
+    @game.json.Serde(rename: "release-map") ReleaseMap(MapWork)
+    @game.json.Serde(rename: "until-map", fields: true) UntilMap(UntilMapStep)
+    @game.json.Serde(rename: "slow-map-reads") SlowMapReads(u64)
+    @game.json.Serde(rename: "scratch") Scratch(str)
+    @game.json.Serde(rename: "os-click") SystemClick(str)
+    @game.json.Serde(rename: "rename") Rename(TwoPaths)
+    @game.json.Serde(rename: "replace-on-open") ReplaceOnOpen(str)
+    @game.json.Serde(rename: "finish-budget") FinishBudget(u64)
+    @game.json.Serde(rename: "answer-wait") AnswerWait(u64)
+    @game.json.Serde(rename: "say") Say(str)
+    @game.json.Serde(rename: "wait-input") WaitInput
+    @game.json.Serde(rename: "release-pool") ReleasePool
+    @game.json.Serde(rename: "release-saves") ReleaseSaves
+    @game.json.Serde(rename: "fail-writes") FailWrites(u32)
+    @game.json.Serde(rename: "unconfirm-writes") UnconfirmWrites(u32)
+    @game.json.Serde(rename: "release-files") ReleaseFiles
+    @game.json.Serde(rename: "resize") Resize([u32; 2])
+    @game.json.Serde(rename: "wheel", fields: true) Wheel(WheelStep)
+    @game.json.Serde(rename: "until", fields: true) Until(UntilStep)
+    @game.json.Serde(rename: "rest-until", fields: true) RestUntil(RestUntilStep)
+    @game.json.Serde(rename: "until-snapshot", fields: true) UntilSnapshot(UntilSnapshotStep)
+    @game.json.Serde(rename: "down", fields: true) Down(ButtonStep)
+    @game.json.Serde(rename: "up", fields: true) Up(ButtonStep)
+    @game.json.Serde(rename: "leave") Leave
+    /// The window gets no picture from the system for so many turns.
+    @game.json.Serde(rename: "timeout") Timeout(u32)
+    @game.json.Serde(rename: "fail-jobs") FailJobs(u32)
+    @game.json.Serde(rename: "scramble") Scramble(u64)
+    @game.json.Serde(rename: "move", fields: true) Move(PlaceStep)
+    @game.json.Serde(rename: "down-on") DownOn(str)
+    @game.json.Serde(rename: "move-by", fields: true) MoveBy(MoveByStep)
+    @game.json.Serde(rename: "up-here") UpHere
+    @game.json.Serde(rename: "draw") Draw(bool)
+    @game.json.Serde(rename: "full-screen") FullScreen(bool)
+    // What measures (T4). `Step.measure` hands it on.
+    @game.json.Serde(rename: "measure", fields: true) Measure(MeasureStep)
+    @game.json.Serde(rename: "lap", fields: true) Lap(NamedStep)
+    @game.json.Serde(rename: "until-pictured", fields: true) UntilPictured(NamedWithinStep)
+    @game.json.Serde(rename: "seeks", fields: true) Seeks(SeeksStep)
+    @game.json.Serde(rename: "drag", fields: true) Drag(DragStep)
+    @game.json.Serde(rename: "play", fields: true) Play(PlayStep)
+    @game.json.Serde(rename: "startup-report", fields: true) StartupReport(NamedStep)
+    @game.json.Serde(rename: "export-scrub", fields: true) ExportScrub(ExportScrubStep)
+    @game.json.Serde(rename: "interactions", fields: true) Interactions(NamedWithinStep)
+    @game.json.Serde(rename: "map-interactions", fields: true) MapInteractions(NamedWithinStep)
+    @game.json.Serde(rename: "storm", fields: true) Storm(StormStep)
+    /// Writes the views that can be added, and the countries.
+    @game.json.Serde(rename: "catalogue") Catalogue(str)
+    @game.json.Serde(rename: "surfaced", fields: true) Surfaced(NamedWithinStep)
+}
+
+/// An event of the app as its JSON says it.
+@derive(Eq)
+struct Happening { event: settings.app.AppEvent }
+impl game.json.Serde for Happening {
+    fn read(mut r: game.json.Reader, bytes: [u8]) -> Happening fails { game.json.Unread } {
+        let value = r.value(bytes)?
+        // It is read as a value of its own, so what is wrong with it has no place in the script. Whatever holds it adds one.
+        let event = settings.app.AppEvent.of_json(value) catch { unread => fail game.json.Unread { why: unread.text() } }
+        Happening { event }
+    }
+    fn write(x: Happening, mut out: str) { game.json.Serde.write<settings.app.AppEvent>(x.event, mut out) }
+    fn blank() -> Happening { Happening { event: .RetryArt } }
+}
+/// Any JSON.
+@derive(Eq)
+struct Given { value: std.json.Value }
+impl game.json.Serde for Given {
+    fn read(mut r: game.json.Reader, bytes: [u8]) -> Given fails { game.json.Unread } { Given { value: r.value(bytes)? } }
+    fn write(x: Given, mut out: str) { out.push(sys.json.text(x.value)) }
+    fn blank() -> Given { Given { value: .Null } }
+}
+/// `["from", "to"]`.
+@derive(Eq)
+struct TwoPaths { from_: str, to: str }
+impl game.json.Serde for TwoPaths {
+    fn read(mut r: game.json.Reader, bytes: [u8]) -> TwoPaths fails { game.json.Unread } {
+        let both: Vec<str> = game.json.read_items<str>(mut r, bytes, 2, "an array of length 2")?
+        TwoPaths { from_: both[0].clone(), to: both[1].clone() }
+    }
+    fn write(x: TwoPaths, mut out: str) { game.json.write_items<str>([x.from_.clone(), x.to.clone()], mut out) }
+    fn blank() -> TwoPaths { TwoPaths { from_: "", to: "" } }
+}
+
+@derive(Copy, Eq, game.json.Serde)
+enum Press { @game.json.Serde(rename: "primary") Primary, @game.json.Serde(rename: "secondary") Secondary }
+@derive(Copy, Eq, game.json.Serde)
+enum WheelUnit { @game.json.Serde(rename: "point") Point, @game.json.Serde(rename: "line") Line, @game.json.Serde(rename: "page") Page }
+/// What of the map a script can hold back, and what it can wait for.
+@derive(Copy, Eq, game.json.Serde)
+pub enum MapWork { @game.json.Serde(rename: "trains") Trains, @game.json.Serde(rename: "layers") Layers }
+@derive(Copy, Eq, game.json.Serde)
+pub enum MapHeld { @game.json.Serde(rename: "reached") Reached, @game.json.Serde(rename: "stopped") Stopped, @game.json.Serde(rename: "awaited") Awaited }
+
+@derive(Eq, game.json.Serde) @game.json.Serde(deny: true)
+struct TurnsStep { count: u32, dt: f64 }
+@derive(Eq, game.json.Serde) @game.json.Serde(deny: true)
+struct ButtonStep { x: f32, y: f32, button: Option<Press> }
+@derive(Eq, game.json.Serde) @game.json.Serde(deny: true)
+struct KeyStep { name: str, ctrl: Option<bool>, shift: Option<bool> }
+@derive(Eq, game.json.Serde) @game.json.Serde(deny: true)
+struct UntilMapStep { held: MapWork, seen: MapHeld, seconds: f64 }
+@derive(Eq, game.json.Serde) @game.json.Serde(deny: true)
+struct WheelStep {
+    x: f32
+    y: f32
+    @game.json.Serde(default: true) dx: f32
+    dy: f32
+    @game.json.Serde(default: true) unit: Option<WheelUnit>
+    @game.json.Serde(default: true) ctrl: bool
+}
+@derive(Eq, game.json.Serde) @game.json.Serde(deny: true)
+struct UntilStep { label: str, frames: u32 }
+@derive(Eq, game.json.Serde) @game.json.Serde(deny: true)
+struct RestUntilStep { label: str, seconds: f64 }
+/// `at`: a place in the snapshot, `/map/refused`.
+@derive(Eq, game.json.Serde) @game.json.Serde(deny: true)
+struct UntilSnapshotStep { at: str, @game.json.Serde(rename: "is") wanted: Given, seconds: f64 }
+@derive(Eq, game.json.Serde) @game.json.Serde(deny: true)
+struct PlaceStep { x: f32, y: f32 }
+@derive(Eq, game.json.Serde) @game.json.Serde(deny: true)
+struct MoveByStep { dx: f32, dy: f32 }
+@derive(Eq, game.json.Serde) @game.json.Serde(deny: true)
+struct MeasureStep { name: str, @game.json.Serde(default: true) beside: Option<str> }
+@derive(Eq, game.json.Serde) @game.json.Serde(deny: true)
+struct NamedStep { name: str }
+@derive(Eq, game.json.Serde) @game.json.Serde(deny: true)
+struct NamedWithinStep { name: str, seconds: f64 }
+@derive(Eq, game.json.Serde) @game.json.Serde(deny: true)
+struct SeeksStep { name: str, at: Vec<f64>, seconds: f64, @game.json.Serde(default: true) release_caches: bool }
+@derive(Eq, game.json.Serde) @game.json.Serde(deny: true)
+struct DragStep { name: str, sweeps: Vec<u32>, seconds: f64 }
+@derive(Eq, game.json.Serde) @game.json.Serde(deny: true)
+struct PlayStep { name: str, speeds: Vec<u8>, @game.json.Serde(rename: "from") from_: f64, seconds: f64, @game.json.Serde(default: true) hover: Vec<[f32; 2]> }
+@derive(Eq, game.json.Serde) @game.json.Serde(deny: true)
+struct ExportScrubStep { name: str, at: Vec<f64>, @game.json.Serde(default: true) drag_steps: u32, seconds: f64, @game.json.Serde(default: true) release_caches: bool }
+@derive(Eq, game.json.Serde) @game.json.Serde(deny: true)
+struct StormStep { name: str, seed: u64, transitions: u32, @game.json.Serde(default: true) pages: Vec<str>, mix: Mix, seconds: f64 }
+/// How often each kind of change comes in a storm.
+@derive(Eq, game.json.Serde) @game.json.Serde(deny: true, default: true)
+struct Mix { @game.json.Serde(rename: "seek-near") seek_near: u32, @game.json.Serde(rename: "seek-far") seek_far: u32, page: u32, place: u32 }
+
+/// By which name a step is refused without a data folder of one's own; nothing for one that anybody may take.
+fn Step.guarded_name(step: Step) -> Option<str> {
+    match step {
+        .App(_) => .Some("app")
+        .ReplaceOnOpen(_) => .Some("replace-on-open")
+        .Rename(_) => .Some("rename")
+        .HoldFiles | .ReleaseFiles => .Some("hold-files")
+        .HoldPool | .ReleasePool => .Some("hold-pool")
+        .HoldSaves | .ReleaseSaves => .Some("hold-saves")
+        .HoldPreviews => .Some("hold-previews")
+        .HoldMap(_) | .ReleaseMap(_) => .Some("hold-map")
+        .SlowMapReads(_) => .Some("slow-map-reads")
+        .FailWrites(_) => .Some("fail-writes")
+        .UnconfirmWrites(_) => .Some("unconfirm-writes")
+        .FailJobs(_) => .Some("fail-jobs")
+        .FinishBudget(_) => .Some("finish-budget")
+        .AnswerWait(_) => .Some("answer-wait")
+        .Scramble(_) => .Some("scramble")
+        .DeviceLost => .Some("device-lost")
+        .Timeout(_) => .Some("timeout")
+        .Scratch(_) => .Some("scratch")
+        _ => .None
+    }
+}
+/// The name and the fields of a step that measures, as `Act.Measure` takes them.
+fn Step.measure(step: Step) -> Option<(str, std.json.Value)> {
+    match step {
+        .Measure(own) => .Some(("measure", game.json.to_value<MeasureStep>(own)))
+        .Lap(own) => .Some(("lap", game.json.to_value<NamedStep>(own)))
+        .UntilPictured(own) => .Some(("until-pictured", game.json.to_value<NamedWithinStep>(own)))
+        .Seeks(own) => .Some(("seeks", game.json.to_value<SeeksStep>(own)))
+        .Drag(own) => .Some(("drag", game.json.to_value<DragStep>(own)))
+        .Play(own) => .Some(("play", game.json.to_value<PlayStep>(own)))
+        .StartupReport(own) => .Some(("startup-report", game.json.to_value<NamedStep>(own)))
+        .ExportScrub(own) => .Some(("export-scrub", game.json.to_value<ExportScrubStep>(own)))
+        .Interactions(own) => .Some(("interactions", game.json.to_value<NamedWithinStep>(own)))
+        .MapInteractions(own) => .Some(("map-interactions", game.json.to_value<NamedWithinStep>(own)))
+        .Storm(own) => .Some(("storm", game.json.to_value<StormStep>(own)))
+        .Surfaced(own) => .Some(("surfaced", game.json.to_value<NamedWithinStep>(own)))
+        _ => .None
+    }
+}

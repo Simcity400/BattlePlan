@@ -1,0 +1,158 @@
+/// What the pages of the app have to read of a recording, by widget (parity/overview-now.toml).
+///
+///     needs RECORDING HOUR [PAGE ..]     HOUR `-`: the last one
+///
+///     ASKS|page|widget|dataset|shape|columns of its tables|sections of the hour, stored|raw|findings
+///     FINDS|page|finding|columns|changes|cells of first states|stored|raw|ms by the clock|ms of processors|kcycles       alone, over all runs
+///     CHART|page|dataset|columns|changes|cells of first states|stored|raw                                                 over all runs
+///     HOUR|page|columns|stored|raw|ms of processors                                                                      everything that its rows read at the hour, once
+///
+///     same RECORDING [FINDING ..]        every finding of every run made in one pass and made alone: `DIFFERS|run|finding` for each whose bytes are others
+namespace parity_overview_now
+
+struct Failed { why: str }
+priv fn failed(why: str) -> Failed { Failed { why: why.clone() } }
+priv const USAGE: str = "needs RECORDING HOUR [PAGE ..], or same RECORDING [FINDING ..]"
+priv bundle Reads = { record.file.Reading, std.tasks.Tasks, std.sys.Stdio, std.sys.Clock, sys.process.Native }
+priv const ROLE: settings.campaigns.Role = settings.campaigns.Role { number: 1 }
+
+priv fn say(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("$text\n") }
+priv fn ms(nanoseconds: u64) -> str { game.text.fixed(nanoseconds.to_f64() / 1e6, 1) }
+
+/// The columns of some tables, their epochs and the sections that hold them.
+priv struct Weight { columns: u64 = 0, changes: u64 = 0, cells: u64 = 0, extents: Vec<record.file.Extent> = [] }
+priv fn Weight.sizes(weight: Weight) -> (u64, u64) {
+    let own = weight.extents.clone()
+    own.sort_by { a, b => a.offset.cmp(b.offset) }
+    let (raw, stored, last): (u64, u64, Option<u64>) = (0, 0, .None)
+    for extent in own {
+        if last == .Some(extent.offset) { continue }
+        last = .Some(extent.offset)
+        raw += extent.raw.to_u64()
+        stored += extent.stored.to_u64()
+    }
+    (raw, stored)
+}
+/// `hour`: only what answers for that hour of that run, or nothing for all runs from end to end.
+priv fn weigh(on: record.file.Recording, fields: Vec<facts.kit.Field>, hour: Option<record.file.RunHour>, mut unpacker: record.file.Unpacker) -> Weight needs { Reads } fails { Failed } {
+    let weight = Weight {}
+    for wanted in facts.kit.wanted(fields) {
+        for run in on.runs {
+            if hour is .Some(at) && at.run != run.directory.run { continue }
+            let .Some(table) = run.directory.table(.Recorded(wanted.table)) else { continue }
+            for column in table.columns {
+                let is_read = match column.field { .Alive => true, .Value(number) => wanted.fields.any({ field => field.column == number }), _ => table.shape == .Log }
+                if !is_read { continue }
+                weight.columns += 1
+                let (from, to): (u32, u32) = if hour is .Some(at) { let year = record.file.year_of(run.directory.first, at.hour); (0, year) } else { (0, record.file.year_of(run.directory.first, run.directory.through)) }
+                let held: Vec<record.file.Extent> = []
+                for back in from..=to {
+                    let year = if hour is .Some(_) { to - back } else { back }
+                    let epochs = on.container.epochs_of_year(column, run.directory.first, year, mut unpacker) catch { why => fail failed(why.text()) }
+                    if hour is .Some(at) {
+                        let place = epochs.entries.view_of().partition_point({ entry => entry.first <= at.hour })
+                        if place == 0 { continue }
+                        let entry = epochs.entries[place - 1]
+                        weight.changes += entry.changes.to_u64()
+                        weight.cells += entry.keys.to_u64()
+                        for part in record.file.parts_due(epochs.parts_of(entry), at.hour) { held.push(part.section.extent) }
+                        break
+                    }
+                    for entry in epochs.entries {
+                        weight.changes += entry.changes.to_u64()
+                        weight.cells += entry.keys.to_u64()
+                        for part in epochs.parts_of(entry) { held.push(part.section.extent) }
+                    }
+                }
+                for extent in held { weight.extents.push(extent) }
+            }
+        }
+    }
+    weight
+}
+priv fn shape_of(dataset: facts.all.Dataset) -> str {
+    match dataset.descriptor().shape { .Table => "table", .Countries { .. } => "countries", .Series => "series", .History => "history", .Log => "log" }
+}
+
+priv fn needs_of(path: str, said: str, names: [str]) needs { Reads, facts.kit.Content } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker) catch { why => fail failed(why.text()) }
+    defer on.close()
+    let last: view record.file.RunDirectory = on.runs[on.runs.len() - 1].directory
+    let at = record.file.RunHour { run: last.run, hour: if said == "-" { last.through } else { std.num.parse_i32(said) catch { _ => fail failed("$said is no hour") } } }
+    let kinds = dash.kinds.Kinds.new()
+    let catalogue = kinds.built()
+    for page in catalogue.pages {
+        if !names.is_empty() && !std.slice.any(names, { own => own == page.id.text }) { continue }
+        let name = page.id.text.clone()
+        let (findings, of_rows, charts): (Vec<facts.all.Finding>, Vec<facts.kit.Field>, Vec<facts.all.Dataset>) = ([], [], [])
+        for placement in page.placements {
+            for dataset in dash.page.datasets_of(kinds, catalogue, [placement.clone()], ROLE, ROLE) {
+                let (reads, found) = (dataset.reads(), dataset.findings())
+                let own = weigh(on, reads, .Some(at), mut unpacker)?
+                let (raw, stored) = own.sizes()
+                say("ASKS|$name|${placement.view.kind}/${placement.view.view}|${dataset.descriptor().name}|${shape_of(dataset)}|${own.columns}|$stored|$raw|${std.text.join([facts.all.name_of(finding) for finding in found], ",")}")
+                for field in reads { of_rows.push(field) }
+                for finding in found { if !findings.contains(finding) { findings.push(finding) } }
+                if !(dataset.over_time([], .All) is .Never) && !charts.contains(dataset) { charts.push(dataset) }
+            }
+        }
+        let (whole, cpu) = (weigh(on, of_rows, .Some(at), mut unpacker)?, sys.process.process_ns())
+        let read = on.container.sections_beside(record.file.Shelf.empty(), whole.extents.clone())
+        let (raw, stored) = whole.sizes()
+        say("HOUR|$name|${whole.columns}|$stored|$raw|${ms(sys.process.process_ns() - cpu)}|${read.raw_bytes()}")
+        for dataset in charts {
+            let own = weigh(on, dataset.reads(), .None, mut unpacker)?
+            let (over, packed) = own.sizes()
+            say("CHART|$name|${dataset.descriptor().name}|${own.columns}|${own.changes}|${own.cells}|$packed|$over")
+        }
+        for finding in findings {
+            if finding == .Temperatures || finding == .MapEngaged { continue }
+            let own = weigh(on, facts.all.reads_of(finding), .None, mut unpacker)?
+            let (over, packed) = own.sizes()
+            let (clock, before) = (std.time.Timer.start(), sys.process.process_ns())
+            for run in on.runs { let _ = facts.all.find(on, run, [finding], record.write.Stop.new(), mut unpacker) catch { why => fail failed(why.text()) } }
+            say("FINDS|$name|${facts.all.name_of(finding)}|${own.columns}|${own.changes}|${own.cells}|$packed|$over|${ms(clock.elapsed_ns())}|${ms(sys.process.process_ns() - before)}")
+        }
+    }
+}
+
+priv fn same(path: str, names: [str]) -> bool needs { Reads } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker) catch { why => fail failed(why.text()) }
+    defer on.close()
+    let wanted: Vec<facts.all.Finding> = [finding for finding in facts.all.FINDINGS if finding != .MapEngaged && (names.is_empty() || std.slice.any(names, { own => own == facts.all.name_of(finding) }))]
+    let (stop, is_same, looked): (record.write.Stop, bool, u64) = (record.write.Stop.new(), true, 0)
+    for run in on.runs {
+        let together = facts.all.find(on, run, wanted, stop, mut unpacker) catch { why => fail failed(why.text()) }
+        for finding in wanted {
+            let alone = facts.all.find(on, run, [finding], stop, mut unpacker) catch { why => fail failed(why.text()) }
+            looked += 1
+            if together.found.bytes_of(finding) != alone.found.bytes_of(finding) { is_same = false; say("DIFFERS|${run.directory.run}|${facts.all.name_of(finding)}") }
+        }
+    }
+    say("SAME|$is_same|$looked")
+    is_same
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env } {
+    let args = std.os.args()
+    if args.len() < 2 || (args[0] == "needs" && args.len() < 3) {
+        std.sys.Stdio.eprintln(USAGE)
+        return 2
+    }
+    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.process.Native, campaign.making.NothingRead } {
+        let done: Result<bool, Failed> = match args[0] {
+            "needs" => try told(args[1], args[2], args[3..])
+            "same" => try same(args[1], args[2..])
+            _ => .Err(failed(USAGE))
+        }
+        match done {
+            .Ok(is_same) => if is_same { 0 } else { 1 }
+            .Err(Failed { why }) => { say(why); 1 }
+        }
+    }
+}
+priv fn told(path: str, said: str, names: [str]) -> bool needs { Reads, facts.kit.Content } fails { Failed } { needs_of(path, said, names)?; true }

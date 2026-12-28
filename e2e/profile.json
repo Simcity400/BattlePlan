@@ -1,0 +1,62 @@
+{
+ "version": 2,
+ "document": {
+  "appearance": {
+   "chart_motion": "Smooth",
+   "colour_saturation": 120,
+   "country_colours": "Fixed",
+   "expanded_align": "TopCentre",
+   "frame_rate": "Sixty",
+   "motion": "System",
+   "scheme": "Dark",
+   "smooth_numbers": true,
+   "theme": "battleplan",
+   "transparency": "System"
+  },
+  "catalogue": {
+   "columns": "Two",
+   "look": "List"
+  },
+  "channel": "Stable",
+  "export_backend": "Auto",
+  "map": {
+   "choices": {
+    "samples": null,
+    "switches": {},
+    "texture": null,
+    "visual_mods": null,
+    "volumes": {}
+   },
+   "diagnostics": false,
+   "fog": true,
+   "frame_limit": null,
+   "interface_scale": 100,
+   "map_scale": 100,
+   "muted": true,
+   "vsync": true
+  },
+  "show_hidden": false,
+  "sidebar": {
+   "shown": true,
+   "width": 232
+  },
+  "sidebar_icons": {},
+  "themes": [],
+  "typography": {
+   "size": 16,
+   "word_wrap": true
+  },
+  "widget_icons": {},
+  "windows": {
+   "battle": {
+    "choices": {},
+    "collapsed": false,
+    "folds": {},
+    "land": "Details",
+    "naval": "Details"
+   },
+   "designers_unlocked_only": true,
+   "dossier_columns": "One"
+  }
+ }
+}

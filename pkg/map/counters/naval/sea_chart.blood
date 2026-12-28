@@ -1,0 +1,191 @@
+/// What of the sea follows from the still map alone: which regions have some, how one gets from one to the next, and how far it is from each province at
+/// sea to each region. It takes 10 to 50 ms, so the thread that reads the map makes it once and no picture ever does.
+namespace map.counters.naval
+
+pub struct SeaChart {
+    /// The regions with a province at sea, by number, with places of these in `provinces`.
+    seas: Vec<(u32, map.gui.files.Span)>
+    priv provinces: Vec<u32>
+    sea: std.BTreeSet<u32>
+    edges: std.BTreeMap<u32, Vec<content.units.naval_path.RegionEdge>>
+    /// All provinces at sea, rising.
+    priv waters: Vec<u32>
+    /// For each region of `seas` and each of `waters` how far the nearest province of the region is, in the game's whole ones. `NO_WAY` where none leads there,
+    /// which is what the game has for that itself.
+    priv nearest: Vec<u16>
+    /// By region whether `nearest` says what the game's table of distances says.
+    priv is_told: Vec<bool>
+    /// Land and sea side by side with nobody knowing how far it is from one to the other. With a port just there the game's table refuses all ways past it.
+    priv untold: std.BTreeSet<(u32, u32)>
+}
+priv const NO_WAY: u16 = 0xffff
+
+pub fn SeaChart.nothing() -> SeaChart { SeaChart { seas: [], provinces: [], sea: std.BTreeSet.new(), edges: std.BTreeMap.new(), waters: [], nearest: [], is_told: [], untold: std.BTreeSet.new() } }
+
+/// The chart of a map with these regions.
+pub fn SeaChart.of(land: SeaMap, areas: map.counters.base.Areas) -> SeaChart needs { std.tasks.Tasks } {
+    let chart = SeaChart.nothing()
+    let members: std.BTreeMap<u32, Vec<u32>> = std.BTreeMap.new()
+    let region_of: std.BTreeMap<u32, u32> = std.BTreeMap.new()
+    for at in 0..areas.numbers.len() {
+        let area = areas.numbers[at]
+        let from_ = chart.provinces.len().to_u32()
+        for province in areas.provinces_at(at) {
+            let own = areas.region_of[province.to_u64()]
+            if own != 0 { region_of.insert(province, own) }
+            if land.geometry.kind_flags(province) == .Some(0u8) { chart.provinces.push(province) }
+        }
+        let end = chart.provinces.len().to_u32()
+        if end > from_ {
+            let _ = chart.sea.insert(area)
+            chart.seas.push((area, map.gui.files.Span { from: from_, to: end }))
+        }
+        members.insert(area, areas.provinces_at(at).to_vec())
+    }
+    chart.edges = content.units.naval_path.region_edges(land.graph, land.geometry, members, region_of)
+    chart.measure(land)
+    chart
+}
+
+/// The ways from water to water, by the places of the provinces in `waters`: those of one begin at `first` of it.
+priv struct WaterWays { first: Vec<u32>, to: Vec<u32>, far: Vec<i64> }
+
+/// Works out `nearest`. From a province at sea no way through a port is ever the shortest, because it comes back to where it went in. So the distances are the
+/// same whatever ports an hour has, and those to all provinces of a region are found in one search from the region.
+priv fn SeaChart.measure(mut chart: SeaChart, land: SeaMap) needs { std.tasks.Tasks } {
+    let kinds: Vec<u8> = []
+    let count: u64 = 0
+    land.geometry.centroids.for_each { id, _ =>
+        while kinds.len() <= id.to_u64() { kinds.push(0xffu8) }
+        kinds[id.to_u64()] = if id == 0 { 0xffu8 } else { land.geometry.kind_flags(id) ?? 0xffu8 }
+        if kinds[id.to_u64()] == 0 { chart.waters.push(id) }
+        count += 1
+    }
+    for _ in 0..chart.seas.len() { chart.is_told.push(false) }
+    // Of more provinces the game loses count.
+    if count > std.i16.MAX.to_u64() { return }
+    let place: Vec<u32> = Vec.filled(kinds.len(), 0u32)
+    for at in 0..chart.waters.len() { place[chart.waters[at].to_u64()] = at.to_u32() }
+    let kind_of: Vec<u8> = kinds
+    let ways = WaterWays { first: [0u32], to: [], far: [] }
+    let is_whole = true
+    for at in 0..chart.waters.len() {
+        if land.graph.edges.get_view(chart.waters[at]) is .Some(beside) {
+            for (to, stored) in beside.view_of() {
+                let kind = if to.to_u64() < kind_of.len() { kind_of[to.to_u64()] } else { 0xffu8 }
+                let length: i64 = if stored is .Some(wide) { wide.to_i32().to_i64() } else { -1 }
+                if kind == 0 {
+                    if length < 0 { is_whole = false }
+                    ways.to.push(place[to.to_u64()])
+                    ways.far.push(length)
+                } else if length < 0 { let _ = chart.untold.insert((to, chart.waters[at])) }
+            }
+        }
+        ways.first.push(ways.to.len().to_u32())
+    }
+    land.graph.edges.for_each { from_, beside =>
+        let kind = if from_.to_u64() < kind_of.len() { kind_of[from_.to_u64()] } else { 0xffu8 }
+        if kind != 0 { for (to, stored) in beside.view_of() { if to.to_u64() < kind_of.len() && kind_of[to.to_u64()] == 0 && (stored ?? -1).to_i32() < 0 { let _ = chart.untold.insert((from_, to)) } } }
+    }
+    if !is_whole || !ways.is_even() { return }
+    let sources: Vec<Vec<u32>> = []
+    for own in chart.seas {
+        let places: Vec<u32> = []
+        for at in own.1.from..own.1.to { places.push(place[chart.provinces[at.to_u64()].to_u64()]) }
+        sources.push(places)
+    }
+    let found = std.tasks.par_map(sources) { own => ways.nearest_to(own) }
+    for at in 0..found.len() {
+        chart.is_told[at] = found[at].1
+        for far in found[at].0 { chart.nearest.push(far) }
+    }
+}
+
+/// Whether each way back is as long as the way there.
+priv fn WaterWays.is_even(ways: WaterWays) -> bool {
+    for from_ in 0..ways.first.len() - 1 {
+        for way in ways.first[from_].to_u64()..ways.first[from_ + 1].to_u64() {
+            let to = ways.to[way].to_u64()
+            let is_there = false
+            for back in ways.first[to].to_u64()..ways.first[to + 1].to_u64() { if ways.to[back].to_u64() == from_ && ways.far[back] == ways.far[way] { is_there = true } }
+            if !is_there { return false }
+        }
+    }
+    true
+}
+
+/// How far it is from each water to the nearest of `sources`, and whether no single way to any of them is longer than the game can write down: it keeps 16 bits
+/// of each, and with a longer one the smallest of what it kept is another one than the shortest way.
+priv fn WaterWays.nearest_to(ways: WaterWays, sources: [u32]) -> (Vec<u16>, bool) {
+    let count = ways.first.len() - 1
+    let far: Vec<i64> = Vec.filled(count, std.i64.MAX)
+    let waits: Vec<bool> = Vec.filled(count, false)
+    let queue: Vec<u32> = []
+    ways.flood(sources, mut far, mut waits, mut queue)
+    // Two provinces of the region are at most twice as far apart as the farthest one is from the first.
+    let wide: i64 = 0
+    let own: Vec<i64> = Vec.filled(count, std.i64.MAX)
+    for source in sources {
+        if own[source.to_u64()] != std.i64.MAX { continue }
+        ways.flood([source], mut own, mut waits, mut queue)
+        for other in sources { if own[other.to_u64()] != std.i64.MAX { wide = std.num.max(wide, 2 * own[other.to_u64()]) } }
+    }
+    let is_told = true
+    let out: Vec<u16> = []
+    for at in 0..count {
+        if far[at] == std.i64.MAX {
+            out.push(NO_WAY)
+            continue
+        }
+        if (far[at] + wide) / 100_000 >= NO_WAY.to_i64() { is_told = false }
+        out.push((far[at] / 100_000).to_u16())
+    }
+    (out, is_told)
+}
+priv fn WaterWays.flood(ways: WaterWays, sources: [u32], mut far: Vec<i64>, mut waits: Vec<bool>, mut queue: Vec<u32>) {
+    queue.clear()
+    for source in sources {
+        far[source.to_u64()] = 0
+        queue.push(source)
+    }
+    let head: u64 = 0
+    while head < queue.len() {
+        let at = queue[head].to_u64()
+        head += 1
+        waits[at] = false
+        let begun = far[at]
+        for way in ways.first[at].to_u64()..ways.first[at + 1].to_u64() {
+            let (to, next) = (ways.to[way].to_u64(), begun + ways.far[way])
+            if next >= far[to] { continue }
+            far[to] = next
+            if waits[to] { continue }
+            waits[to] = true
+            queue.push(to.to_u32())
+        }
+    }
+}
+
+/// The provinces at sea of a region.
+fn SeaChart.provinces_of(chart: SeaChart, area: u32) -> [u32] from { chart } {
+    let .Some(at) = chart.place_of(area) else { return chart.provinces[0..0] }
+    chart.provinces[chart.seas[at].1.from.to_u64()..chart.seas[at].1.to.to_u64()]
+}
+priv fn SeaChart.place_of(chart: SeaChart, area: u32) -> Option<u64> {
+    let at = std.slice.partition_point(chart.seas, { own => own.0 < area })
+    if at == chart.seas.len() || chart.seas[at].0 != area { .None } else { .Some(at) }
+}
+
+/// Whether the ports of an hour leave the distances between waters as they are: each lies on land and beside a sea to which the way is known.
+fn SeaChart.goes_with(chart: SeaChart, land: SeaMap, ports: Vec<(u32, u32)>) -> bool {
+    for own in ports { if !((land.geometry.kind_flags(own.0) ?? 0u8) & 1 != 0) || chart.untold.contains(own) { return false } }
+    true
+}
+
+/// How far the nearest province of a region is from a province at sea. None where only the game's table can tell.
+fn SeaChart.distance(chart: SeaChart, water: u32, area: u32) -> Option<i64> {
+    let at = chart.place_of(area)?
+    if !chart.is_told[at] { return .None }
+    let place = std.slice.partition_point(chart.waters, { own => own < water })
+    if place == chart.waters.len() || chart.waters[place] != water { return .None }
+    .Some(chart.nearest[at * chart.waters.len() + place].to_i64() * 100_000)
+}

@@ -1,0 +1,122 @@
+/// Codes against themselves and against texts that are no code. Whether they are the Rust app's own, byte for byte, is parity NS3's question.
+namespace naval.setup
+
+priv fn sample() -> Design {
+    let design = game.json.Serde.blank<Design>()
+    design.name = "Bismarck “II”"
+    design.hull = "ship_hull_heavy_3"
+    for slot in ["fixed_ship_battery_slot", "front_1_custom_slot", "rear_1_custom_slot"] { design.modules.insert(slot.clone(), "ship_heavy_battery_3") }
+    design
+}
+priv fn refusal(text: str) -> str needs { codec.zstd.Library } { match (try Shared.of_code(text)) { .Ok(_) => "", .Err(error) => error.text() } }
+
+test "letters stand for bytes and back" {
+    assert spelled([]) == "" && spelled([0xfb]) == "-w" && spelled([0xff, 0xff]) == "__8" && spelled(b"Man") == "TWFu" && spelled(b"Mans") == "TWFucw"
+    let bytes: Vec<u8> = []
+    for i in 0..200u64 {
+        assert unspelled(spelled(bytes)) == .Some(bytes.clone())
+        bytes.push((i * 73).to_u8())
+    }
+    assert unspelled("A") is .None && unspelled("AAAAA") is .None && unspelled("AA+A") is .None && unspelled("AA==") is .None && unspelled("é") is .None
+    // What is left over behind the last whole byte is not looked at.
+    assert unspelled("-x") == .Some([0xfb])
+    assert checksum([]) == 0x811c_9dc5 && checksum(b"a") == 0xe40c_292c && checksum(b"foobar") == 0xbf9c_f968
+}
+test "a code comes back, however it was broken into lines" {
+    provide { codec.zstd.Library } {
+        let design = sample()
+        let code = design.code()?
+        assert code.starts_with("BPN1.") && code == Shared.Design(design.clone()).code()?
+        assert Shared.of_code(code)? == .Design(design)
+        assert Shared.of_code("  ${code[..9]}\r\n\t${code[9..30]} \u{a0}${code[30..]}\n")? == .Design(sample())
+        let side = Side.usual()
+        side.gaps.push("nothing was seen")
+        assert Shared.of_code(side.code()?)? == .Fleet(side.clone()) && side.code()? == Shared.Fleet(side.clone()).code()?
+        let setup = Setup { name: "Denmark Strait", ..Setup.usual() }
+        assert Shared.of_code(setup.code()?)? == .Battle(setup.clone()) && setup.code()? == Shared.Battle(setup.clone()).code()?
+    }
+}
+test "what is no code, is newer or damaged is refused by name" {
+    let (none, newer, damaged) = ("this is not a BattlePlan naval code", "this code was made with a newer BattlePlan", "part of this code is missing or changed")
+    provide { codec.zstd.Library } {
+        let code = sample().code()?
+        for text in ["", "BPN1", "hello", "XPN1.AAAA", "bpn1.AAAA", ".BPN1"] { assert refusal(text) == none }
+        for text in ["BPN2.AAAA", "BPN.AAAA", "BPN10.AAAA"] { assert refusal(text) == newer }
+        for text in ["BPN1.", "BPN1.AAAA", "BPN1.AAAAA", "BPN1.!!!!", "BPN1.xZ0cgQ", "${code[..code.len() - 1]}", "${code[..20]}", "${code}.", "${code}AAAA"] { assert refusal(text) == damaged }
+        // Packed and signed as it has to be, and yet no battle.
+        for plain in ["", "{}", "{\"Fleet\":{}}", "{\"Battle\":3}"] {
+            let bytes: Vec<u8> = [0, 0, 0, 0]
+            bytes.push_bytes(codec.zstd.packed(.Tight, std.bytes.of_str(plain))?)
+            let sum = checksum(bytes[4..])
+            for at in 0..4u32 { bytes[at.to_u64()] = (sum >> (at * 8)).to_u8() }
+            assert refusal("BPN1.${spelled(bytes)}") == damaged
+        }
+    }
+}
+test "more than four megabytes are refused, exactly so many are not" {
+    provide { codec.zstd.Library } {
+        for (count, fits) in [(LARGEST, true), (LARGEST + 1, false)] {
+            let packed: Vec<u8> = []
+            packed.push_bytes(codec.zstd.packed(.Tight, std.bytes.of_str(" ".repeat(count)))?)
+            assert (try unpacked(packed)).is_ok() == fits
+        }
+    }
+}
+test "hostile codes never hang or crash" {
+    provide { codec.zstd.Library } {
+        // A zstd bomb whose compressed form is tiny but whose unpacked text exceeds 4 MiB is refused.
+        let bomb: Vec<u8> = [0, 0, 0, 0]
+        bomb.push_bytes(codec.zstd.packed(.Tight, std.bytes.of_str(" ".repeat(LARGEST + 1024)))?)
+        let sum = checksum(bomb[4..])
+        for at in 0..4u32 { bomb[at.to_u64()] = (sum >> (at * 8)).to_u8() }
+        assert refusal("BPN1.${spelled(bomb)}") == "part of this code is missing or changed"
+        // Deeply nested JSON inside a valid Shared object: unknown fields are skipped iteratively (`game.json.Reader.pass`) without
+        // stack overflow even at 10,000 levels, and unclosed 10,000-level nesting is refused cleanly after traversing all levels.
+        let deep_valid = "{\"Design\":{\"name\":\"x\",\"hull\":\"y\",\"extra\":${"[".repeat(10_000)}${"]".repeat(10_000)}}}"
+        let ok_nested: Vec<u8> = [0, 0, 0, 0]
+        ok_nested.push_bytes(codec.zstd.packed(.Tight, std.bytes.of_str(deep_valid))?)
+        let ok_sum = checksum(ok_nested[4..])
+        for at in 0..4u32 { ok_nested[at.to_u64()] = (ok_sum >> (at * 8)).to_u8() }
+        let .Design(parsed_nested) = Shared.of_code("BPN1.${spelled(ok_nested)}")? else { assert false; return }
+        assert parsed_nested.name == "x" && parsed_nested.hull == "y"
+        let deep_broken = "{\"Design\":{\"name\":\"x\",\"hull\":\"y\",\"extra\":${"[".repeat(10_000)}}}"
+        let nested: Vec<u8> = [0, 0, 0, 0]
+        nested.push_bytes(codec.zstd.packed(.Tight, std.bytes.of_str(deep_broken))?)
+        let nsum = checksum(nested[4..])
+        for at in 0..4u32 { nested[at.to_u64()] = (nsum >> (at * 8)).to_u8() }
+        match (try Shared.of_code("BPN1.${spelled(nested)}")) {
+            .Err(.Damaged { why }) => assert why.contains("expected value")
+            _ => assert false
+        }
+        // Recursive value parsing (`game.json.read`) stops at its 128-level recursion limit.
+        match (try game.json.read("${"[".repeat(130)}${"]".repeat(130)}")) {
+            .Err(unread) => assert unread.why == "recursion limit exceeded"
+            .Ok(_) => assert false
+        }
+        // A battle with billions of ships, extreme numbers and out-of-range design references decodes and compares without hanging.
+        let setup = Setup.usual()
+        let nation = game.json.Serde.blank<Nation>()
+        nation.tag = "USA"
+        let cv = game.json.Serde.blank<Design>()
+        cv.name = "Yorktown"
+        cv.hull = "carrier"
+        nation.designs.push(cv)
+        let group = Group.fresh(0, std.u32.MAX, std.i64.MIN)
+        group.strength = std.i64.MAX
+        group.organisation = std.i64.MIN
+        nation.forces.push(TaskForce { name: "Huge", stance: 255, fuel: std.i64.MIN, supply: std.i64.MAX, ships: [group, Group.fresh(99, std.u32.MAX, 0)], ..TaskForce.usual() })
+        nation.convoys.push(Convoys { count: std.u32.MAX, arrives: std.u32.MAX, cargo: .Invasion })
+        setup.sides[0].nations.push(nation)
+        setup.sides[0].radar = std.i64.MIN
+        setup.conditions.dominance = std.i64.MAX
+        let code = setup.code()?
+        let .Battle(decoded) = Shared.of_code(code)? else { assert false; return }
+        assert decoded == setup && decoded.ships() == std.u32.MAX.to_u64() * 3 && decoded.too_many_ships().is_some()
+        let catalogue = Catalogue { hulls: [Hull { item: Named { key: "carrier", name: "Carrier", detail: [], icon: .None }, role: .Carrier, ..game.json.Serde.blank<Hull>() }], ..Catalogue.usual() }.finish()
+        assert catalogue.missing(decoded).is_empty()
+        let carriers = decoded.sides[0].nations[0].carrier_names(catalogue)
+        assert carriers.count == std.u32.MAX.to_u64() && carriers.name(std.u32.MAX.to_u64() - 1) == "Yorktown 4294967295"
+        let (plain, hostile): (view Setup, view Setup) = (Setup.usual(), decoded)
+        assert !differences([plain, hostile], catalogue).is_empty()
+    }
+}

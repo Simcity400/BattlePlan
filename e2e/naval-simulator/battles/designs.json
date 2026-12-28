@@ -1,0 +1,7 @@
+[
+ {"name": "Anvil", "hull": "zz_battle_hull_1", "modules": {"zz_main_slot": "zz_long_gun", "zz_side_slot": "zz_quick_gun", "zz_engine_slot": "zz_boilers"}, "upgrades": {}, "maker": null},
+ {"name": "Rover", "hull": "zz_cruise_hull_1", "modules": {"zz_main_slot": "zz_quick_gun", "zz_engine_slot": "zz_boilers"}, "upgrades": {}, "maker": null},
+ {"name": "Picket", "hull": "zz_picket_hull_1", "modules": {"zz_main_slot": "zz_quick_gun", "zz_side_slot": "zz_tube", "zz_stern_slot": "zz_charge", "zz_engine_slot": "zz_boilers"}, "upgrades": {}, "maker": null},
+ {"name": "Eel", "hull": "zz_diving_hull_1", "modules": {"zz_side_slot": "zz_tube", "zz_engine_slot": "zz_boilers"}, "upgrades": {}, "maker": null},
+ {"name": "Perch", "hull": "zz_deck_hull_1", "modules": {"zz_engine_slot": "zz_boilers"}, "upgrades": {}, "maker": null}
+]

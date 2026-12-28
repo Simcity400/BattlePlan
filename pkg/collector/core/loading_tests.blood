@@ -1,0 +1,94 @@
+namespace collector.core
+
+priv fn inherited(variable: str, preload: str) -> Option<Inherited> { Inherited.read(variable, preload) }
+
+test "we are the recorder's when it names us and we stand first" {
+    assert inherited("7:8", "/proc/self/fd/8") == .Some(Inherited { link: 7, library: 8, others: [] })
+    assert inherited("7:8", "/proc/self/fd/8:/usr/lib/a b.so") == .Some(Inherited { link: 7, library: 8, others: std.bytes.of_str("/usr/lib/a b.so") })
+    assert inherited("12:104", "/proc/self/fd/104:") == .Some(Inherited { link: 12, library: 104, others: [] })
+    for (variable, preload) in [
+        ("", "/proc/self/fd/8"), ("7", "/proc/self/fd/7"), ("7:", "/proc/self/fd/"), (":8", "/proc/self/fd/8"), ("7:7", "/proc/self/fd/7"), ("2:8", "/proc/self/fd/8"), ("7:1", "/proc/self/fd/1")
+        ("7:8", ""), ("7:8", "/proc/self/fd/80"), ("7:8", "/usr/lib/a.so:/proc/self/fd/8"), ("7:-8", "/proc/self/fd/-8"), ("7:8 ", "/proc/self/fd/8 "), ("7:9999999999", "/proc/self/fd/9999999999")
+    ] { assert inherited(variable, preload).is_none() }
+}
+
+test "a session waits for the end of the one before it, and of several the last one counts" {
+    let orders = Orders.new()
+    assert orders.hear(b"look") == .Nothing && orders.ended() == .Nothing
+    assert orders.hear(b"begin /a b/one") == .Begin("/a b/one") && orders.hear(b"look") == .Look
+    assert orders.hear(b"begin /two") == .Nothing && orders.hear(b"begin /three") == .Nothing
+    assert orders.ended() == .Begin("/three") && orders.hear(b"look") == .Look && orders.ended() == .Nothing
+    assert orders.hear(b"begin /four") == .Begin("/four")
+}
+
+test "what isn't a word of ours means nothing" {
+    let orders = Orders.new()
+    for word in ["", "begin", "begin ", "begin here", "stop"] { assert orders.hear(std.bytes.of_str(word)) == .Nothing }
+    let broken = [0xffu8, 0xfe]
+    assert orders.hear(broken) == .Nothing
+    assert orders.hear(b"begin /one") == .Begin("/one")
+}
+
+test "a reason fits into a packet, and no letter is cut in two" {
+    assert refused_word("no") == "refused no"
+    let long = "a".repeat(LONGEST_WORD - 9)
+    assert refused_word(long).len() == LONGEST_WORD - 1
+    let cut = refused_word("${long}äb")
+    assert cut.len() == LONGEST_WORD - 1 && cut.ends_with("a")
+}
+
+/// Minimal valid 64-bit x86-64 ELF with one `.text` section (`ret`) and `.shstrtab`.
+priv fn minimal_elf() -> exe.elf.File fails { exe.Invalid } {
+    let shstrtab = b"\x00.text\x00.shstrtab\x00"
+    let bytes = std.bytes.Bytes.zeroed(280)
+    sys.bytes.copy(mut bytes.slice_mut(0, 7), b"\x7fELF\x02\x01\x01")
+    bytes.put_u32_le(16, 0x003e0003)
+    bytes.put_u64_le(40, 64)
+    bytes.put_u16_le(58, 64)
+    bytes.put_u16_le(60, 3)
+    bytes.put_u16_le(62, 2)
+    // Section 1: .text (ALLOC|EXECINSTR, addr 0x1000, offset 256, size 1)
+    let s1: u64 = 64 + 64
+    bytes.put_u32_le(s1, 1)
+    bytes.put_u32_le(s1 + 4, 1)
+    bytes.put_u64_le(s1 + 8, 6)
+    bytes.put_u64_le(s1 + 16, 0x1000)
+    bytes.put_u64_le(s1 + 24, 256)
+    bytes.put_u64_le(s1 + 32, 1)
+    // Section 2: .shstrtab (offset 260)
+    let s2: u64 = 64 + 128
+    bytes.put_u32_le(s2, 7)
+    bytes.put_u32_le(s2 + 4, 3)
+    bytes.put_u64_le(s2 + 24, 260)
+    bytes.put_u64_le(s2 + 32, shstrtab.len())
+    bytes.set(256, 0xc3)
+    sys.bytes.copy(mut bytes.slice_mut(260, 260 + shstrtab.len()), shstrtab)
+    exe.elf.File.parse(bytes.into_vec())?
+}
+
+test "native game status shows unread fixed keywords and build warnings" {
+    let file = minimal_elf()?
+    let unknown_id = exe.build.Identity { size: 72663241, sha256: [9u8; 32] }
+    let objects = exe.sites.Objects.Compared { moved_agree: 0, isolated_moved: 1, constants_changed: 5, classes: Map.new(), root: .Same }
+    let located = exe.sites.Located.of_native(file, exe.sites.NativeSites { places: [], missing: [], merged: [], objects }, unknown_id.sha256, 0x10000000)
+    located.missing_columns.push(exe.sites.MissingColumn { table: 5, number: 1, name: "States.manpower_locked", reason: "too few own methods" })
+    let reason = "the native game's data has other bounds"
+    let game = NativeGame { stand: NativeStand { refusals: [], watched: [], entered: [] }, library: [0u8; 32], identity: unknown_id, withheld: [WithheldPart { part: KEYWORDS, reason: reason.clone() }] }
+    let build = game.build(located, .Some("1.20.3.0"))
+    assert !build.recognised
+    assert (if build.warning is .Some(w) { w.contains("Unrecognised game build") && w.contains("5 functions differ only in constants") && w.contains("1 function looks for a member elsewhere") } else { false })
+    let expected = WithheldPart { part: "fixed keywords", reason: reason.clone() }
+    assert build.withheld[build.withheld.len() - 1] == expected
+    let encoded = std.json.encode(build)
+    assert encoded.contains("\"part\":\"fixed keywords\"") && encoded.contains(reason)
+
+    assert encoded.contains("\"part\":\"States.manpower_locked\"") && encoded.contains("too few own methods")
+
+    let known_file = minimal_elf()?
+    let known_id = exe.linux.BUILD_1_20_2_1.identity()
+    let known_loc = exe.sites.Located.of_native(known_file, exe.sites.NativeSites { places: [], missing: [], merged: [], objects: .Known }, known_id.sha256, 0x10000000)
+    let known_game = NativeGame { stand: NativeStand { refusals: [], watched: [], entered: [] }, library: [0u8; 32], identity: known_id, withheld: [] }
+    let known_build = known_game.build(known_loc, .Some("1.20.2.1"))
+    assert known_build.recognised && known_build.warning.is_none()
+    assert !known_build.withheld.any({ one => one.part == "fixed keywords" })
+}

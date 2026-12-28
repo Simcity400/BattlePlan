@@ -1,0 +1,266 @@
+/// An hour on its way from the units to the writer.
+namespace collector.spool
+
+/// Which hour it is. The writer finds the branch by it.
+pub struct Head {
+    /// As the game has it.
+    pub campaign: Vec<u8>
+    pub hour: i32
+    /// The game's mark of the last load.
+    pub load_signal: i64
+    /// `Capture.played` and `Capture.lost_before`.
+    pub world: u64
+    pub lost_before: u64
+    /// `collector.core.lost_hours(capture)`: which hours those are.
+    pub lost: Vec<collector.core.LostHours> = []
+    /// `Capture.loaded`: no hour ended, so the core doesn't count this one among the hours.
+    pub is_loaded: bool = false
+    /// `Capture.late`: the game went on before anybody could read this hour, or it was read past somebody in the middle of a change. The recording says so in front of it.
+    pub late: Option<record.records.Lateness> = .None
+    /// The computer's clock when the hour was read.
+    pub qpc: u64
+    /// The number that `Stretch.from_hour` was given. Another number than the hour before had says that nothing told earlier stands, and begins a run of
+    /// the journal. It isn't the branch: that one is the writer's, and may go on.
+    pub stretch: u64
+}
+
+/// Whose world of the game that is: what the clock said there. A `Head` has it for an hour that was read; this is all there is of a world in which none was.
+struct Whose { world: u64, campaign: Vec<u8>, load_signal: i64 }
+fn Head.whose(head: Head) -> Whose { Whose { world: head.world, campaign: head.campaign.clone(), load_signal: head.load_signal } }
+
+/// What `Capture.late` says, in the words of core.h: `IN_TIME`, `LATE`, `HALF_DONE`.
+pub fn lateness_of(late: u32) -> Option<record.records.Lateness> { if late == 0 { .None } else if late == 1 { .Some(.Newer) } else { .Some(.HalfDone) } }
+/// How many hours the core counts for it.
+fn Head.hours(head: Head) -> u64 { if head.is_loaded { 0 } else { 1 } }
+/// Whether the core threw it away and says so in this later one, which then has all that was missing before it as well.
+fn Head.is_told_again(head: Head, later: Head) -> bool {
+    if !head.is_loaded { return head.is_among(later.lost) }
+    !head.lost.is_empty() && later.lost.any({ run => run.world == head.lost[0].world && run.first <= head.lost[0].first && head.lost[0].first <= run.last })
+}
+/// Whether the core counts it among these hours that nobody has read. A world that was loaded is none of its hours.
+fn Head.is_among(head: Head, lost: [collector.core.LostHours]) -> bool { !head.is_loaded && lost.any({ run => run.world == head.world && run.first <= head.hour.to_i64() && head.hour.to_i64() <= run.last }) }
+
+/// An hour that lies by itself, behind a number, while it waits. The queue and the writer lie behind locks, and the compiler refuses to build the code that locks a value with the rows of all 535 tables in its type
+/// (`second_class_closure` in `Shared.with_mutex`; `check` doesn't see it). It is moved there and back, never copied. Whoever has the number last calls `take`, or its memory stays until the DLL goes.
+@derive(Copy, Eq)
+struct Parked { handle: u64 }
+/// `.None` when there is no room: then the hour is gone, and counts as lost.
+fn Hour.park(move hour: Hour) -> Option<Parked> {
+    let kept = std.hot.try_box_new_shared<Hour>(move hour)
+    if kept is .Ok(handle) { .Some(Parked { handle }) } else { .None }
+}
+/// Once. After that there is nothing behind the number.
+fn Parked.take(parked: Parked) -> Option<Hour> { std.hot.try_box_into_inner<Hour>(parked.handle) }
+
+/// How far a table of the hour is told.
+@derive(Copy, Eq)
+priv enum Stand {
+    Untold
+    /// Nobody looked at it this hour.
+    Passed
+    Looked
+    /// It is withheld, or two units told it. Nothing that is told of it counts.
+    Refused
+    /// The same, but its rows had been read.
+    Withheld
+}
+
+/// What the units tell of an hour, table by table. A table that nobody tells is `.NotRead`.
+pub struct Hour { pub head: Head, given: record.frame.HourGiven, priv mode: record.file.CaptureMode, priv stands: Vec<Stand> }
+
+pub fn Hour.new(move head: Head, mode: record.file.CaptureMode) -> Hour {
+    let hour = head.hour
+    let tables: Vec<record.frame.TableGiven> = Vec.from_fn(record.tables.TABLE_COUNT) { id => before_told(std.arena.Ordinal.of(id)) }
+    let stands: Vec<Stand> = Vec.filled(record.tables.TABLE_COUNT, .Untold)
+    Hour { head, given: record.frame.HourGiven { branch: 0, hour, tables, metrics: record.frame.Metrics.none() }, mode, stands }
+}
+/// What is worked out after the game is told by nobody here. The recording keeps these words for it, and they are Rust's.
+priv fn before_told(table: record.tables.Table) -> record.frame.TableGiven { if table.is_derived() { .Unavailable { reason: "table was not acquired" } } else { .NotRead } }
+
+/// Takes over what a unit tells of a table, without copying a row and without working anything out: the hour that `Same` and `Changed` stand on goes on as it
+/// is. `into` makes the table's case of the rows. Whoever tells a table that was told already makes it unavailable, by name. The clock is told `.Whole` in
+/// every hour, or `hand_over` has nothing to hand over.
+pub fn Hour.tell<R: record.rows.Row>(mut hour: Hour, table: record.tables.Table, move told: collector.projection.Told<R>, into: (move Vec<R>) -> record.tables.TableRows) {
+    let at = std.arena.Ordinal.index(table)
+    if hour.stands[at] != .Untold {
+        hour.refuse(table, "${table.name()}: two parts of the collector told this table in one hour")
+        return
+    }
+    hour.stands[at] = if told.is_looked_at() { .Looked } else { .Passed }
+    let given: record.frame.TableGiven = match move told {
+        .Same { on } => .Same { since: on }
+        .NotRead => .NotRead
+        .Changed { on, rows, gone, kept } => .Changed { since: on, rows: into(move rows), gone, kept }
+        .ChangedCells { on, cells, gone } => .ChangedCells { since: on, cells, gone }
+        .Whole(rows) => .Whole(into(move rows))
+        .Partial { rows, missing } => .Truncated { rows: into(move rows), missing }
+        .Unavailable(why) => .Unavailable { reason: why }
+    }
+    hour.given.tables[at] = move given
+}
+
+/// From this hour on one column of every row says this number, also of those that nobody tells. Behind the table's `tell`; it counts only if the table was told as what it was or in part, for `Whole` has rows that say it themselves.
+pub fn Hour.fill(mut hour: Hour, table: record.tables.Table, column: u64, value: Option<i32>) { if hour.given(table) is .Same { .. } | .Changed { .. } { hour.given.fills.push(record.frame.FillGiven { table, column, value }) } }
+
+/// The first reason stays.
+fn Hour.refuse(mut hour: Hour, table: record.tables.Table, why: str) {
+    let at = std.arena.Ordinal.index(table)
+    if hour.stands[at] == .Refused || hour.stands[at] == .Withheld { return }
+    hour.stands[at] = if hour.stands[at] == .Looked && !(hour.given.tables[at] is .Unavailable { .. }) { .Withheld } else { .Refused }
+    hour.given.tables[at] = .Unavailable { reason: why.clone() }
+}
+
+/// Makes tables unavailable whatever was told of them: what this build withholds (`Withheld.told()` of each part), `doubtful_tables` and `lost_tables`. Behind
+/// the last `tell`, at every hour. The first reason for a table stays. What its unit tells meanwhile is lost: should the reason ever end, the writer refuses
+/// what stands on that, and the hour after it is told whole.
+pub fn Hour.withhold(mut hour: Hour, reasons: [(record.tables.Table, str)]) { for reason in reasons { hour.refuse(reason.0, reason.1) } }
+
+/// Resolved once per build. A missing key makes the whole table
+/// unavailable. A missing value costs only that bit of the journal.
+pub struct ColumnLimits {
+    priv masks: Vec<u64>
+    priv keys: Vec<(record.tables.Table, str)>
+}
+
+pub fn ColumnLimits.of(missing: [exe.sites.MissingColumn]) -> ColumnLimits {
+    let limits = ColumnLimits { masks: [], keys: [] }
+    if missing.is_empty() { return limits }
+    limits.masks = Vec.filled(record.tables.TABLE_COUNT, 0)
+    for loss in missing {
+        let table: record.tables.Table = std.arena.Ordinal.of(loss.table)
+        if loss.number == 0 {
+            if !limits.keys.any({ key => key.0 == table }) {
+                limits.keys.push((table, "${loss.name}: ${loss.reason}"))
+            }
+        } else {
+            limits.masks[loss.table] |= 1u64 << (loss.number - 1)
+        }
+    }
+    limits
+}
+
+pub fn Hour.limit_columns(mut hour: Hour, limits: ColumnLimits) {
+    if limits.masks.is_empty() { return }
+    hour.withhold(limits.keys)
+    hour.given.withheld = limits.masks.clone()
+}
+
+/// How long the reading took behind the gate, and the making of each table (`TableTimes.take`). A table that was told and has no time is marked as not timed. One that nobody could
+/// read and that has none counts as not looked at, as in Rust.
+pub fn Hour.took(mut hour: Hour, reading_ns: u64, table_ns: [u64]) {
+    hour.given.metrics.total_ns = reading_ns
+    for at in 0..hour.stands.len() {
+        let ns: u64 = if at < table_ns.len() { table_ns[at] } else { 0 }
+        // A time of 0 says that nobody looked.
+        let told: u64 = match hour.stands[at] {
+            .Untold | .Passed => 0
+            .Looked => if ns == 0 && !(hour.given.tables[at] is .Unavailable { .. }) { record.frame.NOT_TIMED } else { ns }
+            .Refused => ns
+            .Withheld => if ns == 0 { record.frame.NOT_TIMED } else { ns }
+        }
+        hour.given.metrics.table_ns[at] = told
+    }
+}
+
+/// The number that `fill` has given a column of the table, with the column's place.
+pub fn Hour.fill_of(hour: Hour, table: record.tables.Table) -> Option<record.frame.FillGiven> {
+    for fill in hour.given.fills { if fill.table == table { return .Some(fill) } }
+    .None
+}
+pub fn Hour.given(hour: Hour, table: record.tables.Table) -> view record.frame.TableGiven from { hour } { hour.given.tables[std.arena.Ordinal.index(table)] }
+
+/// Whether the recording will say that the table was looked at in this hour. Behind `took`.
+pub fn Hour.is_read(hour: Hour, table: record.tables.Table) -> bool { hour.given.metrics.table_ns[std.arena.Ordinal.index(table)] != 0 }
+
+/// The tables of this kind of recording that nobody has told, not even as `.NotRead`. For the tests: there must be none. Those that are worked out from others after the
+/// game are nobody's to tell.
+pub fn Hour.untold(hour: Hour) -> Vec<record.tables.Table> {
+    let untold: Vec<record.tables.Table> = []
+    for at in 0..hour.stands.len() {
+        let table: record.tables.Table = std.arena.Ordinal.of(at)
+        if hour.stands[at] == .Untold && record.frame.is_stored(table, hour.mode) && !table.is_derived() { untold.push(table) }
+    }
+    untold
+}
+
+/// What the writer has to say to the reader.
+pub struct Heard {
+    /// An hour could not be written. Nothing stands: every unit forgets, the next stretch begins, and the hours of the old one that are on
+    /// their way are told as missing.
+    pub begins_anew: bool
+    /// Tables of which an hour was refused, each once.
+    pub refused: Vec<record.tables.Table>
+}
+
+/// Which tables are read again before their time. One that is due once a day and couldn't be read whole is asked for again in the next hour, as long as each
+/// try brings more rows. One that couldn't be read at all is asked for after 1, 2, 4, 8 and 16 hours (in Rust it waits for its turn, up to a day). One that is due once a session is asked for again after a day at the latest, for
+/// nothing else would ever read it.
+pub struct Again { priv stretch: u64, lacking: Vec<Lacking> }
+
+/// A table that isn't whole.
+@derive(Copy)
+struct Lacking {
+    table: record.tables.Table
+    /// How many rows the last look found, and in which hour the table was asked for last.
+    rows: u64
+    hour: i32
+    /// Whether it is still to be asked for.
+    is_due: bool
+    /// How many hours after that it is asked for once more, if nothing could be read. `.None`: not before its turn.
+    wait: Option<i32>
+}
+
+pub fn Again.new() -> Again { Again { stretch: 0, lacking: [] } }
+
+/// Behind the last `withhold`. `.Some` names the one table that is read whole in the next hour, whatever its time.
+pub fn Again.asks(mut again: Again, hour: Hour) -> Option<record.tables.Table> {
+    if again.stretch != hour.head.stretch {
+        again.stretch = hour.head.stretch
+        again.lacking.clear()
+    }
+    for at in 0..hour.stands.len() {
+        if hour.stands[at] == .Untold || hour.stands[at] == .Passed { continue }
+        let table: record.tables.Table = std.arena.Ordinal.of(at)
+        if table.is_staggered() { again.look_at(table, hour) }
+    }
+    let now = hour.head.hour
+    for one in mut again.lacking { if one.wait is .Some(hours) { if now.to_i64() - one.hour.to_i64() >= hours.to_i64() { one.is_due = true } } }
+    let place = again.lacking.find_index({ one => one.is_due })
+    let .Some(at) = place else { return .None }
+    again.lacking[at].is_due = false
+    again.lacking[at].hour = now
+    .Some(again.lacking[at].table)
+}
+
+/// Notes what a look at a table has brought.
+priv fn Again.look_at(mut again: Again, table: record.tables.Table, hour: Hour) {
+    let is_static = table.cadence() == .Static
+    let place = again.lacking.find_index({ one => one.table == table })
+    let rows: Option<u64> = if hour.stands[std.arena.Ordinal.index(table)] == .Looked && record.frame.is_stored(table, hour.mode) { rows_of_lacking(hour.given(table)) } else { .None }
+    let is_unread = rows == .Some(0) && hour.given(table) is .Unavailable { .. }
+    let .Some(found) = rows else {
+        if place is .Some(at) { let _ = again.lacking.try_remove(at) }
+        return
+    }
+    let .Some(at) = place else {
+        again.lacking.push(Lacking { table, rows: found, hour: hour.head.hour, is_due: true, wait: if is_static { .Some(record.tables.STAGGER_PERIOD) } else if is_unread { .Some(1) } else { .None } })
+        return
+    }
+    if found > again.lacking[at].rows { again.lacking[at].is_due = true } else if is_unread && !is_static {
+        again.lacking[at].wait = .Some(std.num.min((again.lacking[at].wait ?? 1) * 2, record.tables.STAGGER_PERIOD))
+    } else if !again.lacking[at].is_due && !is_static {
+        // Its next turn is tomorrow, and then it is asked for as if for the first time.
+        let _ = again.lacking.try_remove(at)
+        return
+    }
+    again.lacking[at].rows = found
+}
+
+/// How many rows there are of a table that isn't whole, or `.None` for one that is.
+priv fn rows_of_lacking(given: record.frame.TableGiven) -> Option<u64> {
+    match given {
+        .Truncated { rows, .. } => .Some(rows.len())
+        .Unavailable { .. } => .Some(0)
+        _ => .None
+    }
+}

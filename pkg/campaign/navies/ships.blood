@@ -1,0 +1,384 @@
+/// The ships of a side as groups in task forces, and the countries that they belong to.
+namespace campaign.navies
+
+const COUNTRY_PRIDE: facts.kit.Field = facts.kit.COUNTRY_COUNTER_INPUTS.field("pride_of_the_fleet")
+const SHIP_STRENGTH: facts.kit.Field = facts.kit.SHIPS.field("strength")
+const SHIP_ORGANISATION: facts.kit.Field = facts.kit.SHIPS.field("organisation")
+const SHIP_EXPERIENCE: facts.kit.Field = facts.kit.SHIPS.field("experience")
+const SHIP_CLASS: facts.kit.Field = facts.kit.SHIPS.field("class_id")
+const SHIP_CREW: facts.kit.Field = facts.kit.SHIPS.field("acquired_manpower")
+const SHIP_CREW_NEEDED: facts.kit.Field = facts.kit.SHIPS.field("required_manpower")
+const SHIP_NAME: facts.kit.Field = facts.kit.SHIPS.field("name")
+const MODEL_VARIANT: facts.kit.Field = facts.kit.SHIP_MODELS.field("variant")
+const MODEL_COUNTER: facts.kit.Field = facts.kit.SHIP_MODELS.field("counter")
+const MODEL_CRITICALS: facts.kit.Field = facts.kit.SHIP_MODELS.field("has_criticals")
+const DECK_STANCE: facts.kit.Field = facts.kit.AIR_SORTIE_SPECIAL_BASES.field("carrier_stance")
+const REPAIR_MODE: facts.kit.Field = facts.kit.NAVAL_REPAIR_TASK_FORCES.field("repair_mode")
+const SAILING_FUEL: facts.kit.Field = facts.kit.NAVAL_MISSION_TASK_FORCES.field("fuel")
+const SAILING_FUEL_NEEDED: facts.kit.Field = facts.kit.NAVAL_MISSION_TASK_FORCES.field("fuel_requested")
+const SAILING_POSTS: facts.kit.Field = facts.kit.NAVAL_MISSION_TASK_FORCES.field("headquarters")
+
+/// The experience of ships is stored in steps of a hundredth of a point.
+priv const EXPERIENCE_STEP: record.rows.Step = record.rows.Step { raw: 1000, rounding: .TowardZero }
+/// What carrier planes do when nobody told them otherwise: as much attack as defence.
+priv const BALANCED: u8 = 2
+
+/// What anybody has to read for ships, wings and admirals, also of an hour in which some of them come later.
+fn joining_fields() -> Vec<facts.kit.Field> {
+    let fields: Vec<facts.kit.Field> = [
+        LINK_SLOT, COUNTRY_SLOT, COUNTRY_TAG, NAME_TAG, COUNTRY_PRIDE, FLEET_LEADER, FORCE_FLEET, FORCE_OWNER, FORCE_PROVINCE, FORCE_MISSION, FORCE_ROUTE, FORCE_NAME, FORCE_RISK, FORCE_DETACHED
+        FORCE_SUPPLY, FORCE_AREA, SAILING_FUEL, SAILING_FUEL_NEEDED, SAILING_POSTS, COMMAND_COORDINATION, REPAIR_MODE, SHIP_FORCE, SHIP_STRENGTH, SHIP_ORGANISATION, SHIP_EXPERIENCE, SHIP_CLASS
+        SHIP_CREW, SHIP_CREW_NEEDED, SHIP_NAME, MODEL_VARIANT, MODEL_COUNTER, MODEL_CRITICALS, MAKER_TOKEN, MAKER_TRAITS, LEADER_CHARACTER, LEADER_EXPERIENCE, LEADER_KIND, LEADER_HAS_LEVEL
+        LEADER_LEVEL, LEADER_OWNER, LEADER_CAPTURED, LEADER_FORMATION, LEADER_VISIBLE, TRAIT_TOKEN, CHARACTER_NAME, CHARACTER_TOKEN, PORTRAITS, BASE_PROVINCE, WING_OWNER, WING_BASE, WING_PLANES
+        WING_ACE, WING_NAME, ACE_ALIVE, ACE_SHOWN, FLOWN_VARIANT, FLOWN_AMOUNT, DECK_STANCE
+    ]
+    for field in LEADER_SKILLS { fields.push(field) }
+    for field in design_fields() { fields.push(field) }
+    fields
+}
+/// What is read besides of the hour itself: what the countries are like. No table of `side_fields` stands here again.
+fn country_fields() -> Vec<facts.kit.Field> {
+    [
+        TECHNOLOGY_HANDLE, TECHNOLOGY_NAME, RESEARCH_HANDLE, RESEARCH_STATE, RESEARCH_DONE, FOLDER_GRAND, TRACK_SUB, TRACK_REWARDS, IDEA_TOKEN, TIMED_TOKEN, HIRED_CHARACTER, HIRED_IDEA
+        ROLE_IDEA, ROLE_CACHE, DYNAMIC_ENABLED, DYNAMIC_TOKEN, DYNAMIC_VALUES, MODIFIER_TOKEN
+    ]
+}
+/// What is read of ships, wings and admirals of the hour itself: also which characters the game made up.
+fn side_fields() -> Vec<facts.kit.Field> {
+    let fields = joining_fields()
+    fields.push(CHARACTER_HAS_TEMPLATE)
+    fields.push(CHARACTER_GENERATED)
+    fields
+}
+/// What only a battle has.
+fn battle_fields() -> Vec<facts.kit.Field> {
+    [
+        BATTLE_BEGAN, COMBAT_PROVINCE, DETAILS_SIDES, MEMBER_SHIP, MEMBER_OWNER, MEMBER_STATE, HULL_SHIP, HULL_LIVE, HULL_FLAGS, HULL_CONTEXT, HULL_ARRIVAL, CONTROL_FRIENDLY, CONTROL_ENEMY
+        IS_BLIZZARD, IS_HEAVY_RAIN, IS_SANDSTORM, IS_SNOW, IS_LIGHT_RAIN, IS_ARCTIC
+    ]
+}
+
+/// A ship as it came. `joins`: hours after the first; `lines_up`: hours until it fights, in a battle. Shares are of what it could have, 100,000
+/// for all. `harm`, `medals`: only for one in a battle.
+struct Afloat {
+    id: u64
+    force: u64
+    slot: u32
+    joins: i32
+    lines_up: Option<u32>
+    name: Option<str>
+    variant: u64
+    class: Option<str>
+    strength: i64
+    organisation: i64
+    crew: i64
+    experience: i64
+    pride: bool
+    damaged: bool
+    harm: Option<naval.setup.Harm>
+    medals: std.BTreeMap<str, i64>
+}
+/// `part` of `whole`, which is above 0, in hundred-thousandths.
+fn share(part: i64, whole: i64) -> i64 { game.number.mul_div(std.num.clamp(part, 0, whole), naval.setup.SCALE, whole) ?? naval.setup.SCALE }
+
+/// Reads a ship, or says why it is left out. `row`: of `Ships`.
+fn Afloat.of(held: Held, row: RowAt, mut notes: Notes) -> Option<Afloat> {
+    let id = row.table.key(row.row).low
+    let force = row.number(SHIP_FORCE).to_u64()
+    let slot: Option<u32> = if held.row(facts.kit.TASK_FORCES, 0, force) is .Some(own) { held.slot(own.number(FORCE_OWNER).to_u32()) } else { .None }
+    let .Some(country) = slot else {
+        notes.add("Some ships are left out because the recording does not name their country.")
+        return .None
+    }
+    let model = held.row(facts.kit.SHIP_MODELS, 0, id)
+    let variant: u64 = if model is .Some(own) { own.number(MODEL_VARIANT).to_u64() } else { 0 }
+    if variant == 0 {
+        notes.add("Some ships are left out because the recording does not hold their design.")
+        return .None
+    }
+    let (strength, organisation) = (naval.setup.SCALE, naval.setup.SCALE)
+    let is_damaged = false
+    if model is .Some(own) {
+        let most: Option<Option<record.tables.domains.presentation.ShipCounterInputs>> = own.decoded(MODEL_COUNTER)
+        if most is .Some(.Some(counter)) {
+            strength = share(row.number(SHIP_STRENGTH), std.num.max(counter.maximum_strength, 100))
+            organisation = share(row.number(SHIP_ORGANISATION), std.num.max(counter.maximum_organisation, 100))
+        } else { notes.add("The recording does not hold some ships' full strength, so they start undamaged.") }
+        is_damaged = (own.recorded(MODEL_CRITICALS) ?? 0) != 0
+    }
+    let class = class_of(held, row, mut notes)
+    let crew = crew_share(row, mut notes)
+    .Some(Afloat {
+        id, force, slot: country, joins: 0, lines_up: .None, name: row.stored_text(SHIP_NAME), variant, class, strength, organisation, crew
+        experience: EXPERIENCE_STEP.value(row.number(SHIP_EXPERIENCE)) ?? 0, pride: held.prides.contains(id), damaged: is_damaged, harm: .None, medals: std.BTreeMap.new()
+    })
+}
+priv fn crew_share(row: RowAt, mut notes: Notes) -> i64 {
+    let (.Some(aboard), .Some(needed)) = (row.recorded(SHIP_CREW), row.recorded(SHIP_CREW_NEEDED)) else {
+        notes.add("The recording does not hold how many crew some ships had, so they are fully crewed.")
+        return naval.setup.SCALE
+    }
+    if needed > 0 { share(aboard, needed) } else { naval.setup.SCALE }
+}
+/// The type of ship that the game built it as.
+priv fn class_of(held: Held, row: RowAt, mut notes: Notes) -> Option<str> {
+    let token = row.number(SHIP_CLASS)
+    let class: Option<str> = if token > 0 { held.token(token.to_u32()) } else { .None }
+    if class is .None { notes.add("The recording does not hold which class some ships were built as, so their modules decide.") }
+    class
+}
+
+/// The tables of an hour in which something came.
+struct Joined { joins: i32, held: Held }
+/// What a side of a battle has besides its ships. `convoys`: by the slot of a country, how many come after how many hours. `told`: the battle's
+/// course, of a side that fights none `Course.nothing`.
+struct Battle {
+    side: u64
+    countries: Vec<u32>
+    convoys: std.BTreeMap<u32, std.BTreeMap<u32, u32>>
+    area: Option<u32>
+    told: view Course
+    met: Option<view Met>
+    sources: Option<view Sources>
+    joined: [Joined]
+}
+/// The hour in which something came, or the first one where nothing was read of that.
+fn Battle.seen(battle: Battle, start: Held, joins: i32) -> view Held from { battle, start } { seen_at(start, battle.joined, joins) }
+fn seen_at(start: Held, joined: [Joined], joins: i32) -> view Held from { start, joined } {
+    for at in 0..joined.len() { if joined[at].joins == joins { return joined[at].held } }
+    start
+}
+fn Battle.raids(battle: Battle) -> view std.BTreeMap<u64, i32> from { battle } { battle.told.raids[battle.side] }
+fn Battle.entries(battle: Battle) -> Option<view std.BTreeMap<WingHour, Entry>> from { battle } { .Some(battle.told.entries) }
+fn Battle.lost(battle: Battle, wing: u64) -> i32 { battle.told.lost.get_cloned(wing) ?? 0 }
+fn Battle.flight(battle: Battle, wing: u64, ashore: bool) -> Option<Flight> { battle.told.places[battle.side].get_cloned(Aboard { wing, ashore }) }
+/// Whether it is known which wings fought and this one of a carrier is not among them.
+fn Battle.stays_aboard(battle: Battle, wing: u64) -> bool { !battle.told.places[battle.side].is_empty() && !battle.told.places[battle.side].contains(Aboard { wing, ashore: false }) }
+
+/// A design among those of a country: the variant with the type that the ships were built as.
+priv struct Known { variant: u64, class: Option<str>, design: u64 }
+priv fn place_of(known: [Known], ship: Afloat) -> Option<u64> {
+    let at = known.find_index({ own => own.variant == ship.variant && own.class == ship.class })?
+    .Some(known[at].design)
+}
+/// Ships of a task force that come together, as places in the list of the side.
+priv struct Sailing { force: u64, joins: i32, lines_up: Option<u32>, ships: Vec<u64> }
+
+/// The countries of a side with all that they bring: those that the battle names first, then as their ships, convoys and planes come up.
+/// `leader`: the admiral of the side.
+fn nations(on: campaign.open.Campaign, held: Held, own: simulator.loadout.Content, ships: [Afloat], battle: Battle, leader: Option<u64>, mut notes: Notes) -> Vec<naval.setup.Nation> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotTaken } {
+    let wings = flown(on, held, own, ships, battle, mut notes)?
+    let slots: Vec<u32> = []
+    for slot in battle.countries { add_slot(mut slots, slot) }
+    for ship in ships { add_slot(mut slots, ship.slot) }
+    battle.convoys.for_each { slot, _ => add_slot(mut slots, slot) }
+    wings.for_each { slot, _ => add_slot(mut slots, slot) }
+    let read: Option<i64> = (try own.defines.fixed5("NNavy", "NAVY_MAX_XP")).ok()
+    let most: Option<i64> = if (read ?? 0) > 0 { read } else { .None }
+    if most is .None && !ships.is_empty() { notes.add("The recording does not hold how experienced a crew can become, so its ships are set to trained.") }
+    let names = technology_names(held)
+    let variables = Variables.unread()
+    let found: Vec<naval.setup.Nation> = []
+    for slot in slots {
+        let .Some(tag) = held.tag(slot) else {
+            notes.add("One country is left out because the recording does not hold its tag.")
+            continue
+        }
+        let (doctrine, other_doctrines) = doctrines(held, own, slot, mut notes)
+        let hired = advisors(held, slot)
+        let spirits = ideas(held, slot, hired, mut notes)
+        let researched = technologies(on, held, slot, names, mut notes)?
+        let aims = targets(on, held, own, spirits, mut variables)?
+        let given = bonuses(held, own, slot, hired, mut notes)
+        let nation = naval.setup.Nation {
+            tag, technologies: researched, doctrine, other_doctrines, ideas: spirits, bonuses: given, targets: aims, designs: [], forces: [], planes: wings.get_cloned(slot) ?? []
+            headquarters: headquarters(held, ships, slot, battle), convoys: convoys_of(battle, slot)
+        }
+        let (known, sailing): (Vec<Known>, Vec<Sailing>) = ([], [])
+        for at in 0..ships.len() {
+            if ships[at].slot != slot { continue }
+            if place_of(known, ships[at]) is .None {
+                if design(on, battle.seen(held, ships[at].joins), ships[at].variant, mut notes)? is .Some(drawn) {
+                    known.push(Known { variant: ships[at].variant, class: ships[at].class.clone(), design: nation.designs.len() })
+                    let name = nation.unused_name(drawn.name)
+                    nation.designs.push(naval.setup.Design { name, built_as: ships[at].class.clone(), ..drawn })
+                }
+            }
+            let place = sailing.find_index({ one => one.force == ships[at].force && one.joins == ships[at].joins && one.lines_up == ships[at].lines_up }) ?? sailing.len()
+            if place == sailing.len() { sailing.push(Sailing { force: ships[at].force, joins: ships[at].joins, lines_up: ships[at].lines_up, ships: [] }) }
+            sailing[place].ships.push(at)
+        }
+        for one in sailing { nation.forces.push(task_force(held, own, ships, one, known, battle, leader, most, mut notes)) }
+        found.push(nation)
+    }
+    found
+}
+priv fn add_slot(mut slots: Vec<u32>, slot: u32) { if !slots.contains(slot) { slots.push(slot) } }
+priv fn convoys_of(battle: Battle, slot: u32) -> Vec<naval.setup.Convoys> {
+    let found: Vec<naval.setup.Convoys> = []
+    if battle.convoys.get_view(slot) is .Some(groups) { groups.for_each { arrives, count => found.push(naval.setup.Convoys { count, arrives, cargo: .Trade }) } }
+    found
+}
+/// The admirals of the headquarters that a country's task forces belong to, and of those that the game added to their bonuses.
+priv fn headquarters(held: Held, ships: [Afloat], slot: u32, battle: Battle) -> Vec<naval.setup.Headquarters> {
+    let characters: std.BTreeSet<u32> = std.BTreeSet.new()
+    if battle.sources is .Some(sources) { characters = sources.posts(held, slot) }
+    let forces: std.BTreeSet<u64> = std.BTreeSet.new()
+    for ship in ships { if ship.slot == slot { let _ = forces.insert(ship.force) } }
+    for force in forces.to_vec_cloned() {
+        let .Some(row) = held.row(facts.kit.NAVAL_MISSION_TASK_FORCES, 0, force) else { continue }
+        let posts: Vec<u64> = row.decoded<Vec<u64>>(SAILING_POSTS) ?? []
+        for post in posts { let _ = characters.insert((post >> 32).to_u32()) }
+    }
+    let found: Vec<naval.setup.Headquarters> = []
+    let leaders: view facts.kit.TableAt = held.at(facts.kit.UNIT_LEADERS)
+    for row in rows_in(leaders) {
+        let at = RowAt { table: leaders, row }
+        if at.number(LEADER_KIND) != game.model.leader_career.KIND_NAVY.to_i64() || !characters.contains(at.number(LEADER_CHARACTER).to_u32()) { continue }
+        found.push(naval.setup.Headquarters {
+            attack: at.number(LEADER_SKILLS[0]).to_i32(), defence: at.number(LEADER_SKILLS[1]).to_i32(), maneuvering: at.number(LEADER_SKILLS[2]).to_i32(), coordination: at.number(LEADER_SKILLS[3]).to_i32()
+        })
+    }
+    found
+}
+
+/// The mission by the game's number; nothing for one that sends no fleet into a battle.
+fn mission_of(number: i64) -> Option<naval.setup.Mission> {
+    match number {
+        1 => .Some(.Patrol)
+        2 => .Some(.StrikeForce)
+        3 => .Some(.ConvoyRaiding)
+        4 => .Some(.ConvoyEscort)
+        _ => .None
+    }
+}
+fn force_name(held: Held, force: u64) -> Option<str> { if held.row(facts.kit.TASK_FORCE_COUNTER_INPUTS, 0, force) is .Some(row) { row.stored_text(FORCE_NAME) } else { .None } }
+/// Whether a task force sails without a mission, or to another area than the one that it is in.
+priv fn is_leaving(held: Held, row: RowAt) -> bool needs { facts.kit.Content } {
+    if row.number(FORCE_ROUTE) <= 0 { return false }
+    if row.number(FORCE_MISSION) == 0 { return true }
+    let sent: i64 = if held.row(facts.kit.TASK_FORCE_MISSIONS, 0, row.table.key(row.row).low) is .Some(own) { own.number(FORCE_AREA) } else { 0 }
+    if sent == 0 { return false }
+    if area_of(row.number(FORCE_PROVINCE).to_u32()) is .Some(here) { here.to_i64() != sent } else { false }
+}
+/// What the planes of a task force's carriers were told, by the first of them of which that is recorded.
+priv fn stance(held: Held, ships: [Afloat], sailing: Sailing, mut notes: Notes) -> u8 {
+    let (has_deck, told): (bool, Option<i64>) = (false, .None)
+    for at in sailing.ships {
+        let .Some(deck) = deck_of(held, ships[at].id) else { continue }
+        has_deck = true
+        if told is .None && held.row(facts.kit.AIR_SORTIE_SPECIAL_BASES, 0, deck) is .Some(row) { told = row.recorded(DECK_STANCE) }
+    }
+    if !has_deck { return BALANCED }
+    if told is .Some(number) && number >= 0 && number <= 255 { return number.to_u8() }
+    notes.add("The recording does not hold the carriers' sortie stance, so it is balanced.")
+    BALANCED
+}
+/// The admiral of a task force, or nothing while the one of its side commands it.
+priv fn own_admiral(held: Held, own: simulator.loadout.Content, name: str, force: Option<RowAt>, battle: Battle, leader: Option<u64>, mut notes: Notes) -> Option<naval.setup.Commander> needs { facts.kit.Content } {
+    let fleet: Option<RowAt> = if force is .Some(row) { held.row(facts.kit.FLEETS, 0, row.number(FORCE_FLEET).to_u64()) } else { .None }
+    let recorded: Option<i64> = if fleet is .Some(row) { row.recorded(FLEET_LEADER) } else { .None }
+    let .Some(number) = recorded else {
+        notes.add("The recording does not hold $name's admiral, so it is under its side's.")
+        return .None
+    }
+    let handle: Option<u64> = if number != 0 { .Some(number.to_u64()) } else { .None }
+    if handle == leader { .None } else { .Some(commander(held, own, handle, battle.told.rests, mut notes)) }
+}
+priv fn task_force(start: Held, own: simulator.loadout.Content, ships: [Afloat], sailing: Sailing, known: [Known], battle: Battle, leader: Option<u64>, most: Option<i64>, mut notes: Notes) -> naval.setup.TaskForce needs { facts.kit.Content } {
+    let held: view Held = battle.seen(start, sailing.joins)
+    let row = held.row(facts.kit.TASK_FORCES, 0, sailing.force)
+    let orders = held.row(facts.kit.TASK_FORCE_COUNTER_INPUTS, 0, sailing.force)
+    let name = force_name(held, sailing.force) ?? "Unnamed task force"
+    let leaving = if row is .Some(force) { is_leaving(held, force) } else { false }
+    let mission: Option<naval.setup.Mission> = if row is .Some(force) { mission_of(force.number(FORCE_MISSION)) } else { .None }
+    if mission is .None {
+        if leaving { mission = .Some(.NoMission) } else { notes.add("$name is on no combat mission at this hour, so it starts on patrol.") }
+    }
+    let risk: Option<naval.setup.Boldness> = if orders is .Some(own_orders) { boldness_of(own_orders.number(FORCE_RISK)) } else { .None }
+    if risk is .None { notes.add("The recording does not hold $name's engagement risk, so it is medium.") }
+    let repair: Option<naval.setup.RepairPriority> = if held.row(facts.kit.NAVAL_REPAIR_TASK_FORCES, 0, sailing.force) is .Some(own_repair) { repair_of(own_repair.number(REPAIR_MODE)) } else { .None }
+    if repair is .None { notes.add("The recording does not hold $name's repair priority, so it is low.") }
+    let fuel = fuel_of(held, ships, sailing, battle)
+    if fuel is .None { notes.add("The recording does not hold $name's fuel, so it is full.") }
+    if orders is .None { notes.add("The recording does not hold $name's supply, so it is full.") }
+    let supply = if orders is .Some(own_orders) { own_orders.number(FORCE_SUPPLY) } else { naval.setup.SCALE }
+    let carriers = stance(held, ships, sailing, mut notes)
+    let admiral = own_admiral(held, own, name, row, battle, leader, mut notes)
+    naval.setup.TaskForce {
+        name, mission: mission ?? .Patrol, risk: risk ?? .Medium, stance: carriers, fuel: fuel ?? naval.setup.SCALE, supply, arrives: sailing.joins, lines_up: sailing.lines_up, repair: repair ?? .Low
+        efficiency: naval.setup.SCALE, admiral, leaving, ordered_out: battle.told.ordered_out.get_cloned(sailing.force), identity: .Some(sailing.force), ships: groups(ships, sailing, known, most, mut notes)
+    }
+}
+priv fn boldness_of(rule: i64) -> Option<naval.setup.Boldness> { if rule >= 0 && rule < 5 { .Some(naval.setup.Boldness.ALL[rule.to_u64()]) } else { .None } }
+priv fn repair_of(mode: i64) -> Option<naval.setup.RepairPriority> { if mode >= 0 && mode < 4 { .Some(naval.setup.RepairPriority.ALL[mode.to_u64()]) } else { .None } }
+/// The share of its fuel: as the battle has it for the first ship that it knows, else by what the task force asked for and got.
+priv fn fuel_of(held: Held, ships: [Afloat], sailing: Sailing, battle: Battle) -> Option<i64> {
+    if battle.sources is .Some(sources) { for at in sailing.ships { if sources.fuel_of(ships[at].id) is .Some(fuel) { return .Some(fuel) } } }
+    let row = held.row(facts.kit.NAVAL_MISSION_TASK_FORCES, 0, sailing.force)?
+    .Some(record.derive.naval.fuel_fraction(row.number(SAILING_FUEL), row.number(SAILING_FUEL_NEEDED)))
+}
+
+/// Ships of a design that are in the same state.
+struct Alike { design: u64, pride: bool, strength: i64, organisation: i64, crew: i64, experience: i64, harm: Option<naval.setup.Harm>, medals: std.BTreeMap<str, i64>, count: u32, names: Vec<str> }
+priv fn groups(ships: [Afloat], sailing: Sailing, known: [Known], most: Option<i64>, mut notes: Notes) -> Vec<naval.setup.Group> {
+    let kinds: Vec<Alike> = []
+    for at in sailing.ships {
+        let ship: view Afloat = ships[at]
+        let .Some(design) = place_of(known, ship) else { continue }
+        if ship.name is .None { notes.add("The recording does not hold some ships' own names, so they are numbered by design.") }
+        if ship.damaged && ship.harm is .None { notes.add("Some ships have critical damage, but the recording holds the damaged parts only for ships in a battle, so none are marked.") }
+        let experience = if most is .Some(top) { share(ship.experience, top) } else { naval.setup.TRAINED }
+        let names: Vec<str> = if ship.name is .Some(name) { [name.clone()] } else { [] }
+        put_alike(mut kinds, Alike {
+            design, pride: ship.pride, strength: ship.strength, organisation: ship.organisation, crew: ship.crew, experience, harm: ship.harm.clone(), medals: ship.medals.clone(), count: 1, names
+        })
+    }
+    kinds.sort_by { a, b => a.order(b) }
+    let found: Vec<naval.setup.Group> = []
+    for kind in kinds {
+        let names = kind.names.clone()
+        names.sort()
+        found.push(naval.setup.Group {
+            strength: kind.strength, organisation: kind.organisation, crew: kind.crew, names, pride: kind.pride, medal_bonuses: kind.medals.clone(), harm: kind.harm.clone()
+            ..naval.setup.Group.fresh(kind.design, kind.count, kind.experience)
+        })
+    }
+    found
+}
+fn put_alike(mut kinds: Vec<Alike>, one: Alike) {
+    let at = kinds.find_index({ held => held.order(one) is .Equal }) ?? kinds.len()
+    if at == kinds.len() { kinds.push(one.clone()); return }
+    kinds[at].count += one.count
+    for name in one.names { kinds[at].names.push(name.clone()) }
+}
+/// By design, and in it the best first: the pride, then those with the most strength, organisation, crew and experience.
+fn Alike.order(a: Alike, b: Alike) -> Ordering {
+    let state = a.design.cmp(b.design).then(yes_first(a.pride, b.pride)).then(b.strength.cmp(a.strength)).then(b.organisation.cmp(a.organisation)).then(b.crew.cmp(a.crew)).then(b.experience.cmp(a.experience))
+    if !(state is .Equal) { return state }
+    harm_order(a.harm, b.harm).then(amounts_order(a.medals, b.medals))
+}
+priv fn yes_first(a: bool, b: bool) -> Ordering { if a == b { .Equal } else if a { .Less } else { .Greater } }
+/// An undamaged ship comes first; the others by what is left of their attacks, then part by part.
+priv fn harm_order(a: Option<naval.setup.Harm>, b: Option<naval.setup.Harm>) -> Ordering {
+    if a is .Some(x) { if b is .Some(y) { return parts_order(x, y) } }
+    yes_first(a is .None, b is .None)
+}
+priv fn parts_order(x: naval.setup.Harm, y: naval.setup.Harm) -> Ordering {
+    for at in 0u64..5 { if x.attack[at] != y.attack[at] { return x.attack[at].cmp(y.attack[at]) } }
+    for at in 0..std.num.min(x.parts.len(), y.parts.len()) {
+        let own = x.parts[at].0.cmp(y.parts[at].0).then(amounts_order(x.parts[at].1, y.parts[at].1))
+        if !(own is .Equal) { return own }
+    }
+    x.parts.len().cmp(y.parts.len())
+}
+/// Two lists of named amounts, name by name.
+priv fn amounts_order(a: std.BTreeMap<str, i64>, b: std.BTreeMap<str, i64>) -> Ordering {
+    if a.is_empty() && b.is_empty() { return .Equal }
+    let (x, y) = (a.entries_cloned(), b.entries_cloned())
+    for at in 0..std.num.min(x.len(), y.len()) {
+        let own = x[at].0.cmp(y[at].0).then(x[at].1.cmp(y[at].1))
+        if !(own is .Equal) { return own }
+    }
+    x.len().cmp(y.len())
+}

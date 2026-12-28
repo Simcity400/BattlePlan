@@ -1,0 +1,426 @@
+/// Settings, folders and names of recordings in real files: the questions of `files.rs`.
+namespace parity_r7
+
+const SETTINGS: [str; 26] = [
+    "\"recordEveryCampaign\":false"
+    "\"recordEveryCampaign\": \"yes\""
+    "\"autoSave\" : false"
+    "\"showAfterSave\":true"
+    "\"firstSaveSeen\":false"
+    "\"firstSaveSeen\":true"
+    "\"startWithReplay\":null"
+    "\"startWithReplay\":false"
+    "\"campaigns\":{}"
+    "\"campaigns\":{\"A1\":{\"record\":true,\"next\":\"newFile\",\"folder\":\"Sub\",\"flag\":\"x\\u00e9\\n\"},\"b\":{}}"
+    "\"campaigns\":{\"a\":{\"next\":\"else\"}}"
+    "\"campaigns\":[]"
+    "\"campaigns\":{\"k\":{\"record\":null,\"folder\":null},\"a\":{\"next\":{\"newFile\":null}}}"
+    "\"campaigns\":{\"k\":[true,\"continue\",null,\"f\"]}"
+    "\"campaigns\":{\"k\":{\"record\":1}}"
+    "\"campaigns\":{\"k\":{\"flag\":\"a\",\"flag\":\"b\"}}"
+    "\"chosenNames\":[{\"folder\":\"C:\\\\R\",\"campaign\":\"AB\"},{\"folder\":\"C:/r\",\"campaign\":\"cd\",\"more\":1}]"
+    "\"chosenNames\":[{\"folder\":1}]"
+    "\"chosenNames\":{}"
+    "\"chosenNames\":[{\"campaign\":\"x\"}]"
+    "\"chosenNames\":[[\"C:/x\",\"y\"]]"
+    "\"chosenNames\":[]"
+    "\"unknown\":[1,{\"a\":[]},null,1.5e3,\"\\ud83d\\ude00\"]"
+    "\"saveFolder\":\"C:\\\\Old\",\"earlierSaveFolders\":[\"C:/old\",\"D:\\\\More\",\"rel\"]"
+    "\"userFolder\":\"C:\\\\User\",\"saveFolder\":\"rel\""
+    "\"earlierSaveFolders\":[5]"
+]
+const FOLDERS: [str; 15] = [
+    "\"version\":1"
+    "\"version\":1"
+    "\"version\":1"
+    "\"version\":2"
+    "\"version\":\"1\""
+    "\"version\":-1"
+    "\"recordings\":\"C:\\\\Rec\""
+    "\"recordings\":\"relative\""
+    "\"recordings\":\"c:/a\""
+    "\"recordings\":null"
+    "\"earlierRecordings\":[\"C:\\\\A\",\"b\",\"C:/a\",\"D:\\\\\"]"
+    "\"earlierRecordings\":[]"
+    "\"user\":\"D:/U\""
+    "\"user\":5"
+    "\"other\":{\"x\":[true,false]}"
+]
+
+priv fn document(seed: u64, pieces: [str]) -> str {
+    let members = [pieces[made(seed, 2 + at) % pieces.len()].clone() for at in 0..made(seed, 1) % 6]
+    let text = "{${std.text.join(members, ", ")}}"
+    match made(seed, 20) % 9 {
+        0 => {
+            let at = made(seed, 21) % (text.len() + 1)
+            while !text.is_char_boundary(at) { at -= 1 }
+            "${text[..at]}"
+        }
+        1 => "$text ,"
+        2 => "[true,false]"
+        3 => text.replace(",", ",\n\t")
+        _ => text
+    }
+}
+
+/// What can't be written shows in the lists of files.
+priv fn write(path: str, text: [u8]) needs { std.sys.Fs } { let _ = try std.sys.Fs.write(path, text.to_vec()) }
+priv fn text_bytes(text: str) -> Vec<u8> { std.bytes.of_str(text) }
+priv fn remove(path: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove(path) }
+priv fn make(folder: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.make_dir_all(folder) }
+priv fn at_in(folder: str, name: str) -> str { game.text.join_path(folder, name) }
+
+fn said<V>(applied: Result<record.settings.Applied<V>, record.settings.Failed>) -> str {
+    match applied {
+        .Ok(done) => "done ${maybe(done.warning)}"
+        .Err(refused) => "!${refused.why}"
+    }
+}
+fn told_by<T: std.Show>(held: Result<T, record.settings.Failed>) -> str {
+    match held {
+        .Ok(value) => "$value"
+        .Err(refused) => "!${refused.why}"
+    }
+}
+fn told_maybe<T: std.Show>(held: Result<Option<T>, record.settings.Failed>) -> str {
+    match held {
+        .Ok(value) => if value is .Some(there) { "$there" } else { "-" }
+        .Err(refused) => "!${refused.why}"
+    }
+}
+fn told_yes(held: Result<bool, record.settings.Failed>) -> str {
+    match held {
+        .Ok(value) => bit(value)
+        .Err(refused) => "!${refused.why}"
+    }
+}
+
+priv fn inside(folder: str, mut out: Lines) needs { std.sys.Fs } {
+    let listed = try std.sys.Fs.list(folder)
+    let .Ok(entries) = listed else { return }
+    let names = [entry.name.clone() for entry in entries]
+    names.sort()
+    for name in names {
+        let read = try std.sys.Fs.read(at_in(folder, name))
+        let is_folder = entries.any({ entry => entry.name == name && entry.kind is .Dir })
+        out.say("  $name ${if is_folder { "folder" } else if read is .Ok(bytes) { "${bytes.len()} ${hex64(digest(bytes))}" } else { "nothing" }}")
+    }
+}
+
+fn tell_files(options: Vec<str>) -> std.bytes.Bytes needs { record.file.Reading, sys.files.Native, sys.places.Native, std.sys.Fs, std.sys.Clock } fails { Failed } {
+    let (root, inputs) = (options[0].clone(), options[1].clone())
+    let tell = Tell.new(options)
+    make(root)
+    let exit = record.settings.Exit.new()
+    for seed in 0..60u64 {
+        let (first, second) = (Lines.new(), Lines.new())
+        for round in 0..5u64 { recorder(mut first, exit, root, seed * 10 + round) }
+        for round in 0..5u64 { folders(mut second, exit, root, seed * 10 + round) }
+        if tell.wants("recorder") { tell.topic("seed $seed", "recorder", first) }
+        if tell.wants("folders") { tell.topic("seed $seed", "folders", second) }
+    }
+    exit.close()
+    if tell.wants("exit") { tell.topic("0", "exit", exits(at_in(root, "exit"))) }
+    if tell.wants("recordings") { tell.topic("0", "recordings", recordings(at_in(root, "recordings"), inputs)) }
+    let Tell { out, .. } = move tell
+    move out
+}
+
+priv fn changed(mut settings: record.settings.RecorderSettings, seed: u64) -> bool {
+    match made(seed, 30) % 5 {
+        0 => {
+            settings.auto_save = !settings.auto_save
+            false
+        }
+        1 => {
+            settings.campaigns.map.insert("a", record.settings.CampaignChoice.nothing())
+            false
+        }
+        2 => {
+            settings.campaigns.map.insert("c${seed % 3}", record.settings.CampaignChoice { record: .Some(seed % 2 == 0), next: .NewFile, folder: .Some("In"), flag: .None })
+            false
+        }
+        3 => settings.choose_name("c:/R", "Ab", seed % 2 == 0)
+        _ => settings.choose_name("D:\\Neu\u{e9}", "zz", true)
+    }
+}
+
+priv fn recorder(mut out: Lines, exit: record.settings.Exit, root: str, seed: u64) needs { std.sys.Fs, sys.places.Native, sys.files.Native } {
+    let folder = at_in(root, "recorder")
+    let path = at_in(folder, "settings.json")
+    make(folder)
+    if made(seed, 40) % 7 == 0 { remove(path) } else if made(seed, 40) % 3 != 0 { write(path, text_bytes(document(seed, SETTINGS))) }
+    match (try record.settings.RecorderSettings.load(path)) {
+        .Err(refused) => out.say("!${refused.why}")
+        .Ok(held) => {
+            out.say(std.text.from_utf8_lossy(held.text()))
+            for campaign in ["A1", "a", "b", "k", "c0", "c1"] { out.say("${bit(held.records_campaign(campaign))} ${held.campaign_folder("C:\\root", campaign)}") }
+            out.say("${bit(held.name_chosen("C:\\r", "aB"))} ${bit(held.name_chosen("C:\\x", "y"))}")
+        }
+    }
+    if made(seed, 41) % 3 == 0 {
+        let shown = try record.settings.hold_settings<record.settings.Applied<bool>>(exit, path, { held, leave => try held.show_saved(leave) })
+        match shown {
+            .Ok(done) => out.say(bit(done.value))
+            .Err(refused) => out.say("!${refused.why}")
+        }
+    }
+    let answer: Option<bool> = .None
+    let applied = try record.settings.update_settings(exit, path, { mut settings => answer = .Some(changed(mut settings, seed)) })
+    out.say("${said(applied)} ${if applied.is_ok() && answer is .Some(done) { bit(done) } else { "-" }}")
+    inside(folder, mut out)
+}
+
+priv fn shared_told(folders: record.settings.SharedFolders) -> str { std.text.from_utf8_lossy(folders.text()) }
+priv fn peeked(store: record.settings.FolderStore) -> str needs { std.sys.Fs, sys.files.Native } fails { record.settings.Failed } { shared_told(store.peek()?) }
+priv fn chosen(mut folders: record.settings.SharedFolders, folder: str, default: str) -> str fails { record.settings.Failed } {
+    folders.choose_recordings(folder, default)?
+    "chosen"
+}
+priv fn with_game(mut folders: record.settings.SharedFolders, seed: u64) -> Result<(), record.settings.Failed> {
+    if seed % 4 == 0 { return .Err(record.settings.Failed { kind: .Invalid, why: "not today" }) }
+    folders.user = .Some("D:\\Game")
+    .Ok(())
+}
+priv fn folders(mut out: Lines, exit: record.settings.Exit, root: str, seed: u64) needs { std.sys.Fs, sys.places.Native, sys.files.Native } {
+    let folder = at_in(root, "shared")
+    let store = record.settings.FolderStore { path: at_in(folder, "folders.json"), recorder: at_in(folder, "old.json"), default_recordings: "C:\\Default" }
+    make(folder)
+    let (first, second) = (made(seed, 50) % 4, made(seed, 51) % 4)
+    if first == 0 { remove(store.path) } else if first < 3 { write(store.path, text_bytes(document(seed, FOLDERS))) }
+    if second == 0 { remove(store.recorder) } else if second < 3 { write(store.recorder, text_bytes(document(seed + 5000, SETTINGS))) }
+    out.say(told_by(try peeked(store)))
+    match (try store.read(exit)) {
+        .Err(refused) => out.say("!${refused.why}")
+        .Ok(held) => {
+            out.say("${bit(held.migrated)} ${std.text.join(held.warnings, "|")}")
+            let own = held.folders.clone()
+            let default = store.default_recordings.clone()
+            out.say("${store.effective_recordings(own)} ${words(own.session_roots(default))}")
+            out.say("roots ${words(own.session_roots("c:/A"))}")
+            let (news, others) = (["C:/A", "E:\\New", "c:\\default"], ["D:/More", "rel", "C:\\DEFAULT"])
+            out.say(bit(own.keep_session_root(news[seed % 3], default)))
+            out.say(shared_told(own))
+            own.forget_recordings("c:\\a")
+            out.say(told_by(try chosen(mut own, others[seed / 3 % 3], default)))
+            out.say(shared_told(own))
+        }
+    }
+    let places = ["C:\\One", "C:\\Two", "rel"]
+    out.say(said(try store.choose_recordings(exit, places[made(seed, 52) % 3])))
+    out.say(said(try store.change(exit, { mut held => with_game(mut held, seed) })))
+    out.say(bit(store.stamp().is_some()))
+    inside(folder, mut out)
+}
+
+priv fn what_name(what: record.settings.What) -> str {
+    match what {
+        .Change => "Change"
+        .Export => "Export"
+        .Install => "Install"
+        .Recording => "Recording"
+        .WaitingRecording => "WaitingRecording"
+        .Recovery => "Recovery"
+    }
+}
+/// Asks for leave and gives it back at once unless it is refused. The caller counts what it holds.
+priv fn exits(folder: str) -> Lines needs { std.sys.Fs, std.sys.Clock, sys.places.Native, sys.files.Native } {
+    let out = Lines.new()
+    let all: [record.settings.What; 6] = [.Change, .Export, .Install, .Recording, .WaitingRecording, .Recovery]
+    for first in all { for second in all { exit_pair(mut out, first, second) } }
+    let exit = record.settings.Exit.new()
+    let deep = at_in(folder, "deep")
+    let path = at_in(deep, "one.txt")
+    let work = try exit.admit(.Export)
+    match move work {
+        .Err(refused) => out.say("!${refused.why}")
+        .Ok(leave) => {
+            for text in ["first", "second"] { out.say(said(try record.settings.replace_file(leave, path, text_bytes(text)))) }
+            inside(deep, mut out)
+            let (stage, missing) = (at_in(deep, "two.part"), at_in(deep, "missing.part"))
+            write(stage, text_bytes("third"))
+            out.say(said(try record.settings.replace_staged(leave, stage, path)))
+            write(stage, text_bytes("fourth"))
+            out.say(said(try record.settings.replace_staged(leave, stage, stage)))
+            out.say(said(try record.settings.replace_staged(leave, missing, path)))
+            inside(deep, mut out)
+            let outer = at_in(folder, "out")
+            for name in ["Export.csv", "Export.csv", "Export.csv", "plain", "plain", ".hidden", ".hidden", "a.b.c", "a.b.c"] {
+                write(stage, text_bytes("fifth"))
+                let applied = try record.settings.publish_distinct(leave, stage, at_in(outer, name))
+                out.say("${said(applied)} ${if applied is .Ok(done) { done.value.clone() } else { "-" }}")
+            }
+            out.say(said(try record.settings.publish_distinct(leave, missing, at_in(outer, "x"))))
+            inside(outer, mut out)
+            exit.finish(move leave)
+        }
+    }
+    let answer = try exit.under_lock<str>(at_in(at_in(folder, "locks"), "a.lock"), .Change, { receipt => .Ok(what_name(receipt.what)) })
+    out.say(told_by(answer))
+    exit.close()
+    out
+}
+priv fn exit_pair(mut out: Lines, first: record.settings.What, second: record.settings.What) needs { std.sys.Clock } {
+    let exit = record.settings.Exit.new()
+    let one = try exit.admit(first)
+    match move one {
+        .Err(refused) => out.say("!${refused.why}")
+        .Ok(leave) => {
+            let two = try exit.admit(second)
+            let going = if exit.held() is .Some(what) { "Some(${what_name(what)})" } else { "None" }
+            let count = exit.count(second)
+            match move two {
+                .Ok(receipt) => {
+                    out.say("${what_name(leave.what)} ${what_name(receipt.what)} $count $going")
+                    exit.finish(move receipt)
+                }
+                .Err(refused) => out.say("${what_name(leave.what)} !${refused.why} $count $going")
+            }
+            let more = exit.split(leave)
+            exit.finish(move leave)
+            out.say("${exit.count(first)} ${bit(exit.empty_within(5_000_000))}")
+            out.say("${bit(exit.seal([]))} ${bit(exit.seal([]))} ${bit(exit.is_sealed())}")
+            exit.wait_sealed()
+            let late = try exit.admit(second)
+            match move late {
+                .Ok(receipt) => {
+                    out.say(what_name(receipt.what))
+                    exit.finish(move receipt)
+                }
+                .Err(refused) => out.say("!${refused.why}")
+            }
+            exit.finish(move more)
+            out.say("${bit(exit.empty_within(5_000_000))} ${words(exit.notices())}")
+        }
+    }
+    exit.close()
+}
+
+priv fn found(folder: str) -> str needs { record.file.Reading, sys.files.Native } fails { record.settings.Failed } {
+    let all = ["${files.campaign}=${words(files.paths)}" for files in record.settings.recordings(folder)?]
+    words(all)
+}
+priv fn listed(folder: str) -> str needs { std.sys.Fs, sys.files.Native } fails { record.settings.Failed } {
+    let all = ["${file.path}:${file.length}" for file in record.settings.listing(folder)?]
+    words(all)
+}
+priv fn those_of(folder: str, campaign: str) -> str needs { record.file.Reading, sys.files.Native } fails { record.settings.Failed } { words(record.settings.recordings_of(folder, campaign)?) }
+priv fn renamed(held: Result<record.settings.Renamed, record.settings.Failed>) -> str {
+    match held {
+        .Ok(done) => done.path.clone()
+        .Err(refused) => "!${refused.why}"
+    }
+}
+priv fn new_name(held: Result<record.settings.Renamed, record.settings.Failed>, otherwise: str) -> str { if held is .Ok(done) { done.path.clone() } else { otherwise.clone() } }
+priv fn moved_while_held(path: str, stem: str) -> record.settings.Renamed needs { std.sys.Fs, sys.places.Native, sys.files.Native } fails { record.settings.Failed } {
+    let held = sys.places.HeldFile.open(path) catch { _ => fail record.settings.Failed { kind: .Missing, why: "not held" } }
+    let moved = try record.settings.rename_held(held, path, stem)
+    held.close()
+    match move moved {
+        .Ok(done) => done
+        .Err(refused) => fail refused.clone()
+    }
+}
+priv fn lock_is_free(folder: str) -> bool needs { std.sys.Fs, sys.places.Native, sys.files.Native } fails { record.settings.Failed } {
+    match move record.settings.try_names(folder)? {
+        .Some(lock) => {
+            lock.release()
+            true
+        }
+        .None => false
+    }
+}
+priv fn unsaved_told(mut out: Lines, folder: str, campaign: str) needs { record.file.Reading, sys.files.Native } {
+    match (try record.settings.unsaved_recordings(folder)) {
+        .Err(refused) => out.say("!${refused.why}")
+        .Ok(held) => {
+            for file in held { out.say("${file.campaign} ${told_by(file.path)}") }
+            out.say(told_maybe(try record.settings.unsaved_recording(folder, campaign)))
+        }
+    }
+}
+priv fn gone(path: str, needed: bool) -> str needs { sys.places.Native, sys.files.Native } fails { record.settings.Failed } {
+    record.settings.discard_recording(path, { => if needed { .Err(record.settings.Failed { kind: .Busy, why: "still needed" }) } else { .Ok(()) } })?
+    "gone"
+}
+priv fn written(path: str, fails_: bool) -> Result<(), record.settings.Failed> needs { std.sys.Fs } {
+    if fails_ { return .Err(record.settings.Failed { kind: .Invalid, why: "no more ink" }) }
+    write(path, text_bytes("written"))
+    .Ok(())
+}
+
+priv fn recordings(folder: str, inputs: str) -> Lines needs { record.file.Reading, sys.files.Native, sys.places.Native, std.sys.Fs } {
+    let out = Lines.new()
+    out.say(told_by(try found(folder)))
+    out.say(told_maybe(try record.settings.recording_of(folder, "x")))
+    make(folder)
+    let copies = [("fixture6", "One"), ("fixture8", "Two"), ("open8", "Three"), ("loads8", "Four"), ("joined7", "Five")]
+    for copy in copies {
+        let bytes = try std.sys.Fs.read(at_in(inputs, "${copy.0}.battleplan"))
+        if bytes is .Ok(held) { write(at_in(folder, "${copy.1}.battleplan"), held) }
+    }
+    write(at_in(folder, "empty.battleplan"), [])
+    write(at_in(folder, "junk.BATTLEPLAN"), text_bytes("this is no recording at all, not even a short one"))
+    write(at_in(folder, "other.txt"), text_bytes("text"))
+    make(at_in(folder, "sub.battleplan"))
+    let one = at_in(folder, "One.battleplan")
+    let whole: Vec<u8> = (try std.sys.Fs.read(one)).ok() ?? []
+    write(at_in(folder, "cut.battleplan"), whole[..whole.len() / 2])
+    write(at_in(folder, "short.battleplan"), whole[..9])
+    let campaigns: Vec<str> = ["nobody"]
+    for name in ["One", "Two", "Three", "Four", "Five", "empty", "junk", "cut", "short", "missing"] {
+        let path = at_in(folder, "$name.battleplan")
+        let campaign = try record.settings.campaign_of(path)
+        out.say("$name ${told_maybe(campaign)} ${told_yes(try record.settings.is_uncommitted(path))}")
+        if campaign is .Ok(held) && held is .Some(own) { campaigns.push(own.clone()) }
+    }
+    out.say(told_by(try found(folder)))
+    out.say(told_by(try listed(folder)))
+    for campaign in campaigns {
+        out.say(told_by(try those_of(folder, std.text.ascii_upper_str(campaign))))
+        out.say(told_maybe(try record.settings.recording_of(folder, campaign)))
+    }
+    out.say(told_by(try record.settings.unique_path(folder, "One", .Some(one.clone()))))
+    out.say(told_by(try record.settings.unique_path(folder, "One", .None)))
+    out.say(told_by(try record.settings.unique_path(folder, "Neu", .None)))
+    let first = try record.settings.rename(one, "Two")
+    out.say(renamed(first))
+    let named = new_name(first, one)
+    out.say(renamed(try record.settings.rename(named, "Two")))
+    out.say(renamed(try record.settings.rename(at_in(folder, "missing.battleplan"), "Else")))
+    out.say(renamed(try moved_while_held(named, "Three")))
+    let stray = at_in(folder, "stray.tmp")
+    write(stray, text_bytes("bytes"))
+    out.say(renamed(try record.settings.place_new(stray, folder, "Four")))
+    out.say(renamed(try record.settings.place_new(stray, folder, "Four")))
+    out.say(renamed(try record.settings.publish_new(folder, "Four", { path => written(path, false) })))
+    out.say(renamed(try record.settings.publish_new(folder, "Four", { path => written(path, true) })))
+    let lock = try record.settings.wait_for_names(folder)
+    match move lock {
+        .Ok(held) => {
+            out.say(told_yes(try lock_is_free(folder)))
+            held.release()
+        }
+        .Err(refused) => out.say("!${refused.why}")
+    }
+    out.say(told_yes(try lock_is_free(folder)))
+    out.say(record.settings.unsaved_path(folder, "abc"))
+    out.say(told_by(try record.settings.create_unsaved_folder(folder)))
+    let unsaved = record.settings.unsaved_folder(folder)
+    let (known, other) = (campaigns.get_cloned(1) ?? "", campaigns.get_cloned(2) ?? "")
+    unsaved_told(mut out, folder, known)
+    write(at_in(unsaved, "$known.battleplan"), whole)
+    write(at_in(unsaved, "ffffffff-1111-4222-8333-444444444444.battleplan"), [])
+    write(at_in(unsaved, "note.txt"), [])
+    unsaved_told(mut out, folder, known)
+    let more = at_in(unsaved, "else.battleplan")
+    write(more, whole)
+    write(at_in(unsaved, "${std.text.ascii_upper_str(other)}.battleplan"), whole)
+    unsaved_told(mut out, folder, known)
+    out.say(told_by(try gone(more, true)))
+    out.say(told_by(try gone(more, false)))
+    out.say(told_by(try gone(more, false)))
+    inside(unsaved, mut out)
+    inside(folder, mut out)
+    out
+}

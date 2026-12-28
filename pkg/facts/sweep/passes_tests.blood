@@ -1,0 +1,59 @@
+/// `sweep` itself, on a made-up recording: which hours it passes.
+namespace facts.sweep
+
+/// Asks for every hour that `every` divides, and reads a column that the recording does not have.
+priv struct Asker { every: i32, hours: Vec<i32>, first: Vec<bool>, through: i32 }
+impl Sweep for Asker {
+    fn reads(sweep: Asker) -> Vec<facts.kit.Field> { let _ = sweep.every; [NUMBER] }
+    fn hour(mut sweep: Asker, mut past: Past) {
+        sweep.hours.push(past.hour)
+        sweep.first.push(past.whole)
+        assert !past.at(facts.kit.PRODUCTION_LINES).complete()
+    }
+    fn wake(sweep: Asker) -> i32 { (sweep.hours[sweep.hours.len() - 1] / sweep.every + 1) * sweep.every }
+    fn remembers(sweep: Asker) -> i32 { let _ = sweep.every; std.i32.MAX }
+    fn end(mut sweep: Asker, through: i32) { sweep.through = through }
+}
+
+test "a sweep passes the first and the last hour of a run and those that it asks for itself" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("made.battleplan", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let recording = record.file.Recording.open("made.battleplan", mut unpacker)?
+        defer recording.close()
+        let directory: view record.file.RunDirectory = recording.runs[0].directory
+        assert directory.first == 0 && directory.through == 59
+        let sweeps: Vec<Asker> = [Asker { every: 25, hours: [], first: [], through: 0 }, Asker { every: 40, hours: [], first: [], through: 0 }]
+        sweep(recording, recording.runs[0], mut sweeps, record.write.Stop.new(), mut unpacker)?
+        assert sweeps[0].hours == [0, 25, 50, 59] && sweeps[1].hours == [0, 40, 59]
+        for one in sweeps { assert one.through == 59 && one.first[0] && !one.first[1..].any({ is_first => is_first }) }
+    }
+}
+
+/// Notes how a table stands that the run does not name.
+priv struct Outsider { stood: Vec<facts.kit.Stand> }
+impl Sweep for Outsider {
+    fn reads(sweep: Outsider) -> Vec<facts.kit.Field> { let _ = sweep.stood.len(); [facts.kit.PRODUCTION_LINE_CONVERSIONS.field("state")] }
+    fn hour(mut sweep: Outsider, mut past: Past) { sweep.stood.push(past.at(facts.kit.PRODUCTION_LINE_CONVERSIONS).stand) }
+    fn wake(sweep: Outsider) -> i32 { let _ = sweep.stood.len(); std.i32.MAX }
+    fn remembers(sweep: Outsider) -> i32 { let _ = sweep.stood.len(); std.i32.MAX }
+    fn end(mut sweep: Outsider, through: i32) { let _ = (sweep.stood.len(), through) }
+}
+test "a table that the first format cannot name was not recorded, as the converted recording says of it, and in a later format it is not there" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("made.battleplan", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let recording = record.file.Recording.open("made.battleplan", mut unpacker)?
+        defer recording.close()
+        for (format, stand) in [(recording.container.format, facts.kit.Stand.Unavailable), (1, facts.kit.Stand.NotRecorded)] {
+            recording.container.format = format
+            let sweeps: Vec<Outsider> = [Outsider { stood: [] }]
+            let _ = sweep(recording, recording.runs[0], mut sweeps, record.write.Stop.new(), mut unpacker)?
+            assert sweeps[0].stood.len() > 0 && sweeps[0].stood.all({ own => own == stand })
+        }
+    }
+}

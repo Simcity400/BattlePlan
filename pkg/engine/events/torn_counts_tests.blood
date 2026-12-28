@@ -1,0 +1,102 @@
+/// Damaged counts of the game's lists: a reader must notice them, and not make room for what they promise.
+namespace engine.events
+
+priv const TORN_COUNT: u32 = 0x40_0000
+priv const TORN_LIMIT: u64 = 4_000_000
+
+/// What a reader says when the list at an address is that long.
+priv fn torn(made: engine.country.Made, list: u64) -> engine.memory.Image {
+    let changed = made.clone()
+    changed.put_32(list + 8, TORN_COUNT)
+    changed.put_32(list + 12, TORN_COUNT)
+    engine.memory.Image.joined(changed.image().stretches().to_vec())
+}
+
+/// Names a reader that asked for more memory than its few rows need, and begins to count anew.
+priv fn room_since(name: str, mut before: u64) -> str {
+    let now = std.perf.heap_bytes()
+    let asked = now - before
+    before = std.perf.heap_bytes()
+    if asked < TORN_LIMIT { "" } else { "$name $asked; " }
+}
+
+test "a list that says it is millions long costs no memory" {
+    let conflict = torn(conflict_world(), BORDER_EVENT + Event.IMMEDIATE.offset + EventOption.EFFECT.offset + ScriptEffect.CHILDREN.offset)
+    let targets = torn(targets_world(), TARGETS_GAME + SAVED_TARGETS_AT)
+    let balances = torn(balanced_world(), 0x2008)
+    let sides = torn(balanced_world(), BALANCE + 0x38)
+    let bombs = torn(stockpile(), BOMBS_OWNER + engine.country.Country.NUKES.offset)
+    let offers = torn(offered_world(), OFFERS + 8)
+    let winners = torn(settled(3, 2), PEACE_WINNERS)
+    let demands = torn(settled(3, 2), 0x910)
+    let talks = torn(conferences(), PEACE_GAME + engine.world.GameState.PEACE_CONFERENCES_DATA.offset)
+    let focuses = torn(focused_country(), PROGRESS + engine.parts.NationalFocusProgress.COMPLETED_DATA.offset)
+    let taken = torn(with_entry(undecided(), DecisionStatus.TARGETED.offset, TargetedDecision.VTABLE_RVA, TargetedDecision.DEFINITION.offset), DECIDED + DecisionStatus.TARGETED.offset)
+    let pool = torn(pool_with([(LOST_DESIGN, 1), (LOST_DESIGN, 2)]), LOST_POOL + 0x20)
+    let why: Vec<str> = []
+    let greedy = ""
+    let before = std.perf.heap_bytes()
+    provide { engine.memory.Memory.Recorded(move conflict), exe.sites.Sites.Synthetic(BORDER_HERE), engine.memory.Known.Nothing } { if (try BorderEffectDemand.read(BORDER_GAME)) is .Err(refused) { why.push(refused.why.clone()) } }
+    greedy.push(room_since("conflict", mut before))
+    provide { engine.memory.Memory.Recorded(move targets), exe.sites.Sites.Synthetic(TARGETS_HERE), engine.memory.Known.Nothing } {
+        let rows: Vec<SavedEventTargetsRow> = []
+        let names: Vec<u8> = []
+        why.push(engine.country.why(try SavedEventTargets.walk(TARGETS_GAME, mut rows, mut names)))
+    }
+    greedy.push(room_since("targets", mut before))
+    for image in [balances, sides] {
+        let copy = image.clone()
+        before = std.perf.heap_bytes()
+        provide { engine.memory.Memory.Recorded(move copy), exe.sites.Sites.Synthetic(BALANCE_HERE), engine.memory.Known.Nothing } {
+            let tables = PowerBalanceTables.new()
+            why.push(engine.country.why(try PowerBalanceManager.walk(BALANCED_GAME, mut tables)))
+        }
+        greedy.push(room_since("balances", mut before))
+    }
+    provide { engine.memory.Memory.Recorded(move bombs), exe.sites.Sites.Synthetic(NO_BASE), engine.memory.Known.Nothing } {
+        let rows: Vec<NukeRow> = []
+        why.push(engine.country.why(try Nuke.walk(BOMBS_GAME, mut rows)))
+    }
+    greedy.push(room_since("bombs", mut before))
+    provide { engine.memory.Memory.Recorded(move offers), exe.sites.Sites.Synthetic(OFFERS_HERE), engine.memory.Known.Nothing } {
+        let rows: Vec<IncomingDiplomaticActionQueueRow> = []
+        why.push(engine.country.why(try IncomingDiplomaticActionQueue.walk(OFFERS_GAME, mut rows)))
+    }
+    greedy.push(room_since("offers", mut before))
+    for image in [winners, demands] {
+        let copy = image.clone()
+        before = std.perf.heap_bytes()
+        provide { engine.memory.Memory.Recorded(move copy), exe.sites.Sites.Synthetic(PEACE_FROM), engine.memory.Known.Nothing } {
+            let output = PeaceSettlementOutput.new()
+            if PeaceSettlement.copy_to(PEACE, mut output).failure is .Some(reason) { why.push(reason.clone()) }
+        }
+        greedy.push(room_since("settlements", mut before))
+    }
+    provide { engine.memory.Memory.Recorded(move talks), exe.sites.Sites.Synthetic(PEACE_HERE), engine.memory.Known.Nothing } {
+        let rows: Vec<PeaceConferenceRow> = []
+        why.push(engine.country.why(try PeaceConference.walk(PEACE_GAME, mut rows)))
+    }
+    greedy.push(room_since("talks", mut before))
+    provide { engine.memory.Memory.Recorded(move focuses), exe.sites.Sites.Synthetic(FOCUS_HERE), engine.memory.Known.Nothing } {
+        let rows: Vec<NationalFocusProgressRow> = []
+        let done: Vec<CompletedRow> = []
+        let names: Vec<u8> = []
+        if NationalFocusProgress.walk(FOCUSED, 37, mut rows, mut done, mut names).1 is .Unavailable(reason) { why.push(reason.clone()) }
+    }
+    greedy.push(room_since("focuses", mut before))
+    provide { engine.memory.Memory.Recorded(move taken), exe.sites.Sites.Synthetic(DECISION_HERE), engine.memory.Known.Nothing } {
+        let rows: Vec<DecisionStatusRow> = []
+        let names: Vec<u8> = []
+        if DecisionStatus.walk(DECIDER, mut rows, mut names).0 is .Unavailable(reason) { why.push(reason.clone()) }
+    }
+    greedy.push(room_since("taken", mut before))
+    provide { engine.memory.Memory.Recorded(move pool), exe.sites.Sites.Synthetic(DESTROYED_HERE), engine.memory.Known.Nothing } {
+        let rows: Vec<engine.equipment.EquipmentEntryRow> = []
+        why.push(engine.country.why(try EquipmentDestruction.snapshot(LOST_POOL, mut rows)))
+        why.push(engine.country.why(try EquipmentDestruction.variant_amount(LOST_POOL, LOST_DESIGN)))
+    }
+    greedy.push(room_since("pool", mut before))
+    assert greedy == ""
+    assert why.len() == 13
+    for reason in why { assert reason != "" }
+}

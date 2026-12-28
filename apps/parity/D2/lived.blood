@@ -1,0 +1,263 @@
+/// One store and two windows that live long under random changes. After every turn the same sheets are built anew and told to a store
+/// that was opened for them, and both windows have to look as they do there. `Picture.check` cannot see what the old store itself
+/// keeps too long, because it draws from that store. This needs a card and no Rust.
+namespace parity_d2
+
+priv const LONG_WIDTH: u32 = 360
+priv const LONG_HEIGHT: u32 = 240
+priv const TURNS: u64 = 220
+priv const ARTS: u64 = 6
+/// The place in `lines` of the letters that fill all pages.
+priv const LARGE_LINE: u64 = 4
+
+/// One thing of a part. `n` picks its letters, its picture or its blur.
+@derive(Copy) priv struct Thing { kind: u64, box: draw.marks.Rect, ink: draw.marks.Rgba, n: u64 }
+/// What a part of a sheet shows in this version: always the same for the same three numbers.
+priv fn things_of(seed: u64, part: u64, version: u64) -> Vec<Thing> {
+    let r = Random { state: (seed ^ part.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ version.wrapping_mul(0xd1b5_4a32_d192_ed03)) | 1 }
+    for _ in 0..6 { let _ = r.next() }
+    let out: Vec<Thing> = []
+    for _ in 0..1 + r.below(3) {
+        let kind = r.below(12)
+        let (x, y) = (r.below(120), r.below(90))
+        let (w, h) = (10 + r.below(70), 10 + r.below(50))
+        let ink = draw.marks.Rgba { bits: r.next().to_u32() | 0x4000_0000 }
+        out.push(Thing { kind, box: draw.marks.Rect.from_size(x.to_f32(), y.to_f32(), w.to_f32(), h.to_f32()), ink, n: r.next() >> 9 })
+    }
+    out
+}
+priv fn Thing.art(thing: Thing) -> Option<u64> { if thing.kind >= 4 && thing.kind <= 6 { .Some(thing.n % ARTS) } else { .None } }
+
+/// A sheet as it has to be now, and what the long store was told of it last: a hidden one is not told.
+struct Lived { id: draw.card.SheetId, sheet: draw.marks.Sheet, seed: u64, versions: Vec<u64>, placement: draw.card.Placement, is_popped: bool, is_hidden: bool, is_above: bool, is_large: bool, told_arts: Vec<u64>, is_told_large: bool }
+
+priv fn letters_at(line: glyph.ShapedText, x: f32, y: f32, ink: draw.marks.Rgba) -> Vec<draw.marks.Mark> {
+    [draw.marks.Mark { a: [x, y, one.x.to_f32(), one.y.to_f32()], kind: draw.marks.GLYPH, color: ink.bits, color2: one.id.number } for one in line.glyphs]
+}
+priv fn Lived.build(one: Lived, mut sheet: draw.marks.Sheet, lines: [glyph.ShapedText]) {
+    if one.is_large { sheet.out.given(draw.marks.Key { bits: 5 }, letters_at(lines[LARGE_LINE], 0.0, 200.0, draw.marks.Rgba { bits: 0x80ff_ffff })) }
+    for p in 0..one.versions.len() {
+        let key = draw.marks.Key { bits: 10 + p }
+        let _ = sheet.out.slot(key, draw.marks.Transform.moving(3.0 * p.to_f32(), 5.0 * p.to_f32()))
+        let things = things_of(one.seed, p, one.versions[p])
+        sheet.out.part(key.child(1u8), draw.marks.Stamp { bits: one.versions[p] }) { out =>
+            let _ = out.select_slot(key)
+            for i in 0..things.len() {
+                let (thing, at) = (things[i], key.child(20 + i))
+                if thing.art() is .Some(art) { out.art(at, thing.box, draw.marks.ArtId { number: art.to_u32() }, 0.0, draw.marks.Rgba.from_hex(0xffffff), 0.0, 0.0) } else if thing.kind < 2 {
+                    out.rect(at, thing.box, draw.marks.RectStyle.filled(thing.ink).with_radius(4.0))
+                } else if thing.kind < 4 {
+                    let source: draw.marks.GlassSource = if thing.kind == 2 { .Live } else { .Backdrop }
+                    out.glass(at, thing.box, 6.0, draw.marks.Glass { tint: thing.ink.with_alpha(0.3), flat_tint: thing.ink, highlight: thing.ink, edge: thing.ink, edge_width: 1.0, blur: [2.0f32, 9.0, 18.0, 5.0, 13.0][thing.n % 5], source })
+                } else { out.given(at, letters_at(lines[thing.n % LARGE_LINE], thing.box.x0, thing.box.y0 + 20.0, thing.ink)) }
+            }
+        }
+    }
+    sheet.settle(draw.marks.Fades.NONE)
+}
+/// A new sheet takes the place of this one.
+priv fn Lived.start_anew(mut one: Lived, seed: u64, parts: u64) {
+    one.sheet = draw.marks.Sheet.new()
+    one.seed = seed
+    one.versions = Vec.filled(parts, 0u64)
+    one.is_large = false
+}
+priv fn some_place(mut r: Random) -> draw.card.Placement { draw.card.Placement { rect: draw.marks.Rect.from_size(r.below(200).to_f32(), r.below(120).to_f32(), 160.0, 120.0) } }
+
+/// Gives a store picture `id` in this version. Answers whether it took it.
+priv fn give_art(card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, mut store: draw.card.Store, id: u64, version: u64) -> bool needs { Playing } fails { wgpu.CardFault } {
+    let r = Random { state: ((id + 1) * 0x9e37_79b9 ^ (version + 1) * 0x1f3d_5b79) | 1 }
+    for _ in 0..5 { let _ = r.next() }
+    let (width, height) = (20 + r.below(300), 20 + r.below(200))
+    let color = r.next().to_u32()
+    let texels: Vec<u8> = Vec.with_capacity(width * height * 4)
+    for _ in 0..width * height { texels.push_bytes([color.to_u8(), (color >> 8).to_u8(), (color >> 16).to_u8(), 255u8]) }
+    try { store.set_art(card, mut ring, mut frame, draw.marks.ArtId { number: id.to_u32() }, width.to_u32(), height.to_u32(), texels)? } catch {
+        draw.card.ArtFault.Empty { .. } | draw.card.ArtFault.Bytes { .. } | draw.card.ArtFault.Larger { .. } | draw.card.ArtFault.Full => return false
+        wgpu.CardFault { why, lost } => fail wgpu.CardFault { why, lost }
+    }
+    true
+}
+
+/// What both windows show in a turn beside the sheets, and the pictures as they are now.
+struct Scene { order: Vec<u64>, art_versions: Vec<u64>, ground: u64 }
+priv fn Scene.drawing(scene: Scene) -> draw.card.Drawing {
+    let color = draw.marks.Rgba { bits: 0xff30_90f0 ^ scene.ground.wrapping_mul(0x0025_1b0d).to_u32() & 0x00ff_ffff }
+    let ground = draw.card.GroundLook { lights: [draw.card.Light { box: [0.0, 0.0, 0.6, 0.9], color }], lit: true, light_blur: 9.0, glass_blur: [12.0f32, 7.0][scene.ground % 2], ..draw.card.GroundLook.plain(draw.marks.Rgba.from_hex(0x102030)) }
+    draw.card.Drawing { ground, glass: true, clock: 0.0 }
+}
+/// The sheets of one window from below, those above its line last.
+priv fn Scene.steps(scene: Scene, all: [Lived], ids: [draw.card.SheetId], is_popped: bool) -> Vec<draw.card.Step> {
+    let whole = draw.Area.of(0, 0, LONG_WIDTH, LONG_HEIGHT)
+    let steps: Vec<draw.card.Step> = []
+    for is_above in [false, true] {
+        if is_above { steps.push(.Line) }
+        for i in scene.order {
+            if i >= all.len() || all[i].is_popped != is_popped || all[i].is_hidden || all[i].is_above != is_above { continue }
+            steps.push(.Sheet { id: ids[i], cut: whole, behind: if is_above { .Line } else { .Ground } })
+        }
+    }
+    steps
+}
+/// Draws the first window, and the second, whose glass shows the ground of the first.
+priv fn Scene.draw(scene: Scene, mut card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, mut store: draw.card.Store, mut main: draw.card.Picture, mut popped: draw.card.Picture, all: [Lived], ids: [draw.card.SheetId]) -> (Vec<u8>, Vec<u8>) needs { Playing } fails { wgpu.CardFault } {
+    let _ = main.draw(card, mut ring, mut frame, mut store, scene.drawing(), scene.steps(all, ids, false), []) { _number, _card, mut _ring, mut _frame => () }?
+    let behind = main.behind_glass(card, mut frame, mut store)?
+    let _ = popped.draw(card, mut ring, mut frame, mut store, draw.card.Drawing { behind, ..on_plain(0x405060) }, scene.steps(all, ids, true), []) { _number, _card, mut _ring, mut _frame => () }?
+    let _ = frame.send(mut card, mut ring)?
+    (card.read_texture(main.target().texture, .Bgra8Unorm, LONG_WIDTH, LONG_HEIGHT)?, card.read_texture(popped.target().texture, .Bgra8Unorm, LONG_WIDTH, LONG_HEIGHT)?)
+}
+/// The two windows as a store shows them that was opened just now, and how many letters it has no room for.
+priv fn Scene.draw_anew(scene: Scene, mut card: wgpu.Card, mut ring: wgpu.Ring, text: glyph.Text, lines: [glyph.ShapedText], all: [Lived]) -> ((Vec<u8>, Vec<u8>), u64) needs { Playing } fails { wgpu.CardFault, draw.card.Refused } {
+    let store = draw.card.Store.open(card, .Bgra8Unorm)?
+    defer draw.card.Store.close(move store)
+    let frame = draw.Frame.new()
+    defer draw.Frame.close(move frame, mut ring)
+    let main = draw.card.Picture.open(card, store, LONG_WIDTH, LONG_HEIGHT)?
+    defer draw.card.Picture.close(move main)
+    let popped = draw.card.Picture.open(card, store, LONG_WIDTH, LONG_HEIGHT)?
+    defer draw.card.Picture.close(move popped)
+    for a in 0..ARTS { let _ = give_art(card, mut ring, mut frame, mut store, a, scene.art_versions[a])? }
+    let ids: Vec<draw.card.SheetId> = []
+    for one in all {
+        let id = store.add(one.placement)?
+        ids.push(id)
+        if one.is_hidden { continue }
+        let sheet = draw.marks.Sheet.new()
+        one.build(mut sheet, lines)
+        store.update(card, mut ring, mut frame, id, mut sheet, text)?
+    }
+    let shown = scene.draw(mut card, mut ring, mut frame, mut store, mut main, mut popped, all, ids)?
+    (shown, store.letters_waiting())
+}
+
+priv fn live_long(mut card: wgpu.Card, mut ring: wgpu.Ring, text: glyph.Text, seed: u64, mut wrong: u64) needs { Playing, std.sys.Stdio } fails { wgpu.CardFault, draw.card.Refused } {
+    let lines = [text.shape(glyph.INTER, "Divisions 1234", letter_style(12.0), .None), text.shape(glyph.INTER, "jWilton", letter_style(31.0), .None), text.shape(glyph.INTER, "Oslo", letter_style(64.0), .None), text.shape(glyph.INTER, "quick zebra", letter_style(17.0), .None), text.shape(glyph.INTER, LARGE, letter_style(400.0), .None)]
+    let r = Random { state: seed * 0x9e37_79b9 + 7 }
+    for _ in 0..5 { let _ = r.next() }
+    let store = draw.card.Store.open(card, .Bgra8Unorm)?
+    defer draw.card.Store.close(move store)
+    let frame = draw.Frame.new()
+    defer draw.Frame.close(move frame, mut ring)
+    let main = draw.card.Picture.open(card, store, LONG_WIDTH, LONG_HEIGHT)?
+    defer draw.card.Picture.close(move main)
+    let popped = draw.card.Picture.open(card, store, LONG_WIDTH, LONG_HEIGHT)?
+    defer draw.card.Picture.close(move popped)
+    let scene = Scene { order: [0, 1, 2, 3, 4, 5, 6], art_versions: Vec.filled(ARTS, 0u64), ground: 0 }
+    let (off, refused, given_back, held_back): (u64, u64, u64, u64) = (0, 0, 0, 0)
+    let (compared, waited, replaced): (u64, u64, u64) = (0, 0, 0)
+    for a in 0..ARTS { if !give_art(card, mut ring, mut frame, mut store, a, 0)? { refused += 1 } }
+    let all: Vec<Lived> = []
+    for turn in 0..TURNS {
+        if all.len() < scene.order.len() {
+            let placement = some_place(mut r)
+            let id = store.add(placement)?
+            all.push(Lived { id, sheet: draw.marks.Sheet.new(), seed: r.next(), versions: [0, 0, 0], placement, is_popped: r.below(3) == 0, is_hidden: false, is_above: r.below(3) > 0, is_large: false, told_arts: [], is_told_large: false })
+        }
+        for _ in 0..1 + r.below(3) {
+            let i = r.below(all.len())
+            match r.below(15) {
+                0 | 1 | 2 => { let p = r.below(all[i].versions.len()); all[i].versions[p] += 1 }
+                3 => if all[i].versions.len() < 6 { all[i].versions.push(r.next()) }
+                4 => if all[i].versions.len() > 1 { all[i].versions.truncate(all[i].versions.len() - 1) }
+                5 | 6 => {
+                    let anew = r.next()
+                    all[i].start_anew(anew, 1 + r.below(5))
+                    replaced += 1
+                }
+                7 => {
+                    store.remove(all[i].id)
+                    let id = store.add(all[i].placement)?
+                    all[i].id = id
+                    let anew = r.next()
+                    all[i].start_anew(anew, 3)
+                    all[i].told_arts = []
+                    all[i].is_told_large = false
+                }
+                8 => { let (a, b) = (r.below(all.len()), r.below(all.len())); scene.order.swap(a, b) }
+                9 => {
+                    let a = r.below(ARTS)
+                    scene.art_versions[a] += 1
+                    if !give_art(card, mut ring, mut frame, mut store, a, scene.art_versions[a])? { refused += 1 }
+                }
+                10 => scene.ground += 1
+                11 => all[i].is_popped = !all[i].is_popped
+                12 => all[i].is_hidden = !all[i].is_hidden
+                13 => all[i].is_large = r.below(3) == 0
+                _ => {
+                    let placement = some_place(mut r)
+                    let clip: Option<draw.marks.Rect> = if r.below(3) == 0 { .Some(draw.marks.Rect.of(30.0, 20.0, 250.0, 180.0)) } else { .None }
+                    all[i].placement = draw.card.Placement { clip, fade: [1.0f32, 1.0, 0.5, 0.0][r.below(4)], ..placement }
+                }
+            }
+        }
+        if r.below(6) == 0 {
+            let arts: Vec<draw.marks.ArtId> = [draw.marks.ArtId { number: a.to_u32() } for a in 0..ARTS]
+            let gone = store.release_art(arts)
+            for art in gone {
+                let a = art.number.to_u64()
+                for one in all { if one.told_arts.contains(a) { given_back += 1 } }
+                if !give_art(card, mut ring, mut frame, mut store, a, scene.art_versions[a])? { refused += 1 }
+            }
+        }
+        for i in 0..all.len() {
+            let sheet = std.mem.replace(mut all[i].sheet, draw.marks.Sheet.new())
+            all[i].build(mut sheet, lines)
+            store.place(all[i].id, all[i].placement)
+            if !all[i].is_hidden {
+                store.update(card, mut ring, mut frame, all[i].id, mut sheet, text)?
+                let arts: Vec<u64> = []
+                for p in 0..all[i].versions.len() { for thing in things_of(all[i].seed, p, all[i].versions[p]) { if thing.art() is .Some(art) { arts.push(art) } } }
+                all[i].told_arts = move arts
+                all[i].is_told_large = all[i].is_large
+            }
+            all[i].sheet = move sheet
+        }
+        let ids = [one.id for one in all]
+        let shown = scene.draw(mut card, mut ring, mut frame, mut store, mut main, mut popped, all, ids)?
+        let waiting = store.letters_waiting()
+        let (wanted, lacking) = scene.draw_anew(mut card, mut ring, text, lines, all)?
+        if waiting > 0 {
+            waited += 1
+            let has_large = false
+            for one in all { if one.is_told_large { has_large = true } }
+            if lacking == 0 && !has_large {
+                held_back += 1
+                if held_back < 4 { say("seed $seed, turn $turn: $waiting letters wait, and no sheet has large ones") }
+            }
+        }
+        // Which letters are outlines depends on who came first.
+        if waiting > 0 || lacking > 0 { continue }
+        compared += 1
+        for (name, is, was) in [("first", shown.0, wanted.0), ("second", shown.1, wanted.1)] {
+            if draw.card.difference(is, was, LONG_WIDTH) is .Some(w) {
+                off += 1
+                if off < 4 { say("seed $seed, turn $turn, $name window: ${w.pixels} pixels differ from a new store, first ${w.first[0]},${w.first[1]}, by at most ${w.most}") }
+            }
+        }
+    }
+    // Everything goes, and all the room for letters is there again.
+    for one in all { store.remove(one.id) }
+    let id = store.add(draw.card.Placement { rect: sheet_box() })?
+    let last = draw.marks.Sheet.new()
+    last.out.given(draw.marks.Key { bits: 5 }, letters_at(lines[LARGE_LINE], 0.0, 200.0, draw.marks.Rgba.from_hex(0xffffff)))
+    last.settle(draw.marks.Fades.NONE)
+    store.update(card, mut ring, mut frame, id, mut last, text)?
+    let _ = frame.send(mut card, mut ring)?
+    let is_room_back = store.letters_waiting() == 0
+    let is_right = off + refused + given_back + held_back == 0 && is_room_back && compared > 0 && waited > 0 && replaced > 0
+    expect("seed $seed: two windows of a store that lived $TURNS turns look as those of a new one, $compared turns compared, in $waited letters waited, $replaced sheets took the number of another", is_right, mut wrong)
+    if !is_right { say("$off windows differ, $refused pictures were refused, $given_back given back while a sheet showed them, in $held_back turns letters waited without a cause, all room is there again at the end: $is_room_back") }
+}
+
+pub fn check_lived(ask: wgpu.CardAsk, seeds: u64) -> u64 needs { Playing, glyph.fill.Processor, std.sys.Stdio } fails { wgpu.CardFault, draw.card.Refused } {
+    let text = glyph.Text.open(.BuiltIn)
+    defer text.close()
+    let card = wgpu.Card.open(ask)?
+    defer card.close()
+    let ring = wgpu.Ring.new()
+    defer ring.close()
+    let wrong: u64 = 0
+    for seed in 1..=seeds { live_long(mut card, mut ring, text, seed, mut wrong)? }
+    wrong
+}

@@ -1,0 +1,261 @@
+/// What the templates of divisions are made of, how their icons look, and their settings.
+namespace oracle.rest.military
+
+/// The date that stands for none (`engine.parts.GameDate.NULL_RAW_HOUR`, a package that this one does not depend on).
+priv const NO_DATE: i32 = 43_808_760
+
+fn compare_icons(captured: oracle.Captured, save: content.save.Save, daily: Result<Vec<record.tables.base.DivisionTemplateRow>, record.Invalid>, mut report: oracle.Report) fails { record.Invalid } {
+    let countries = captured.required_countries()?
+    let tokens = captured.required_tokens("lexical tokens")?
+    let rows: Vec<record.tables.domains.presentation.DivisionTemplateIconRow> = captured.frame.complete()?
+    let nothing: Vec<record.tables.base.DivisionTemplateRow> = []
+    let names = if daily is .Ok(_) { record.derive.kept(daily)?.view_of() } else { nothing.view_of() }
+    for row in rows {
+        if row.template == 0 { fail oracle.invalid("null or duplicate division template icon handle") }
+        let .Some(saved) = save.division_templates.get_view(row.template) else {
+            report.difference("template icons ${row.template}", "present", "absent")
+            continue
+        }
+        let label = "template ${row.template}"
+        compare_marks(label, row, saved, countries, mut report)?
+        compare_shown_name(label, row, saved, names, captured.frame.hour, mut report)
+        compare_settings(label, row, saved, countries, tokens, mut report)?
+        check_speed_keys(label, row, mut report)
+        if row.model_unreadable != 0 { report.difference("DivisionTemplateIcons ${row.template}.model inputs", "unreadable", "saved composition and model choices") } else {
+            report.check({ => "$label.not_allowed_equipment" }, row.excluded_variants, saved.excluded_variants)
+            report.check({ => "$label.override_model_equipment_category_filter" }, row.model_category, saved.model_category)
+            compare_text({ => "$label.override_model" }, row.model_entity, saved.model_entity, saved.model_entity_present, mut report)
+            compare_layout(label, row, saved, tokens, mut report)
+            compare_compositions(label, row, saved, tokens, mut report)
+        }
+    }
+    used_templates(save).for_each { template =>
+        if oracle.found(rows.len(), { at => rows[at].template }, template).is_none() { report.difference("owned or used division template icons $template", "absent", "present") }
+    }
+    report.compared("DivisionTemplateIcons", rows.len())
+    note_icons(mut report)
+}
+priv fn note_icons(mut report: oracle.Report) {
+    report.limitation("priority_unit and priority_unit_name are the sub-unit the game selects, a derived engine cache absent from text saves", "DivisionTemplateIcons")
+    report.limitation("grouped composition compares per-name counts alongside the independent spatial comparison; a local clone and its global definition have the same saved name. Empty cells and grid dimensions have no independent saved representation", "DivisionTemplateIcons composition representation")
+    report.limitation("the representative and local-clone flags are derived engine caches absent from text saves; model choices and excluded variants compare their saved counterparts", "DivisionTemplateIcons model inputs")
+    report.limitation("speed_keys are the modifier keys of the movement priority sub-unit the game selects (which can differ from priority_unit) and of its unit categories, in native order with repeats kept; that selection is a derived engine cache absent from text saves, so only their nonzero contract is checked. Compare them against paused memory at the sampled hour", "DivisionTemplateIcons.speed_keys")
+    report.limitation("the division template save writer omits the composition's signed division-count word consumed by formation counting. Saved grids and formation membership cannot certify this exact runtime count or the ability late-join arithmetic; a matched-hour native comparison remains necessary", "DivisionTemplateIcons.formation_division_count")
+}
+
+/// The icon that was chosen, and whose template it is.
+priv fn compare_marks(label: str, row: record.tables.domains.presentation.DivisionTemplateIconRow, saved: content.save.units.DivisionTemplate, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    report.scalar_checks += 3
+    let is_exile = oracle.there(saved.origin_type) is .Some(origin) && origin.view_of() == b"exile"
+    if row.manpower_exile != .Value(is_exile) { report.difference("$label.manpower_exile", row.manpower_exile, is_exile) }
+    report.equal({ => "$label.custom_icon" }, row.custom_icon, saved.custom_icon)
+    if (row.custom_icon_nato != 0) != saved.custom_icon_nato { report.difference("$label.custom_icon_nato", row.custom_icon_nato, saved.custom_icon_nato) }
+    compare_country("$label.country", row.country, oracle.present(saved.country), countries, mut report)?
+    compare_country("$label.foreign_template_tag", row.foreign_country, oracle.lent(saved.foreign_template_tag), countries, mut report)?
+}
+/// The country behind a number that is negative for none.
+priv fn country_of(number: i32, countries: oracle.Countries) -> Option<view Vec<u8>> from { countries } fails { record.Invalid } { if number < 0 { .None } else { countries.tag(number.to_u32())? } }
+priv fn compare_country(label: str, number: i32, saved: Option<view Vec<u8>>, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let captured = country_of(number, countries)?
+    if saved.is_none() {
+        report.difference(label, oracle.tag_text(captured), "missing serialized tag")
+        return
+    }
+    if captured.is_none() {
+        report.limitation("a null template country reference is written through the unrecorded country-tag entry0; its literal spelling is unmapped here, not assumed", label.clone())
+        return
+    }
+    report.scalar_checks += 1
+    compare_tag({ => label.clone() }, captured, saved, mut report)
+}
+/// The name as it is this hour. Its text can stand in `DivisionTemplates`.
+priv fn compare_shown_name(label: str, row: record.tables.domains.presentation.DivisionTemplateIconRow, saved: content.save.units.DivisionTemplate, names: [record.tables.base.DivisionTemplateRow], hour: i32, mut report: oracle.Report) {
+    let .Some(read) = oracle.read_of(row.display_name) else {
+        let _ = report.recorded(row.display_name, "DivisionTemplateIcons.display_name", { => "$label.display_name" })
+        return
+    }
+    if read.is_none() {
+        report.failed_comparisons.insert("DivisionTemplateIcons ${row.template}.display_name", "fresh saved template name comparison refused: guarded read or name arena refusal")
+        return
+    }
+    let daily: Option<record.tables.base.DivisionTemplateRow> = if template_at(names, row.template) is .Some(at) { .Some(names[at].clone()) } else { .None }
+    let parts = row.display_name_inputs(hour, daily) catch { game.Refused { why } => {
+        report.failed_comparisons.insert("DivisionTemplateIcons ${row.template}.display_name", "fresh saved template name comparison refused: $why")
+        return
+    } }
+    compare_text({ => "$label.hourly name" }, parts.literal, saved.name, saved.name_present, mut report)
+    if oracle.there(parts.fallback_key) is .Some(key) { compare_text({ => "$label.hourly name_key" }, key.view_of(), saved.name_key, saved.name_key_present, mut report) }
+}
+
+priv fn compare_settings(label: str, row: record.tables.domains.presentation.DivisionTemplateIconRow, saved: content.save.units.DivisionTemplate, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    if oracle.read_of(row.settings) is .Some(read) && oracle.there(read) is .Some(settings) {
+        compare_rules(label, settings, saved, mut report)
+        compare_origin(label, settings, saved, countries, tokens, mut report)?
+        return
+    }
+    report.difference("$label.settings", "settings acquisition refused", "saved template settings")
+    let _ = report.recorded(row.settings, "DivisionTemplateIcons.settings", { => "$label.settings" })
+}
+/// `value` where it stands for something, else nothing, as the save has it.
+priv fn unless<T: std.Copy>(is_nothing: bool, value: T) -> Option<T> { if is_nothing { .None } else { .Some(value) } }
+priv fn compare_rules(label: str, settings: record.tables.base.TemplateSettings, saved: content.save.units.DivisionTemplate, mut report: oracle.Report) {
+    let group: Option<Vec<u8>> = .None
+    if oracle.there(settings.names_group) is .Some(name) {
+        let key = content.parser.c_string(name.view_of())
+        if !key.is_empty() { group = .Some(key.to_vec()) }
+    }
+    report.check({ => "$label.division_names_group" }, group, saved.names_group)
+    report.check({ => "$label.priority" }, Option.Some(settings.priority), saved.settings.priority)
+}
+priv fn compare_origin(label: str, settings: record.tables.base.TemplateSettings, saved: content.save.units.DivisionTemplate, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let expected: view content.save.units.DivisionTemplateSettings = saved.settings
+    let role: Option<view Vec<u8>> = .None
+    if settings.role is .Some(token) {
+        role = tokens.word(token)
+        if role.is_none() { report.difference("$label.role token", token, "unresolved") }
+    }
+    report.check({ => "$label.role" }, role, oracle.there(expected.role))
+    report.check({ => "$label.is_army_hq" }, settings.is_army_hq != 0, expected.is_army_hq)
+    report.check({ => "$label.is_locked" }, settings.locked != 0, expected.locked)
+    report.check({ => "$label.obsolete" }, settings.obsolete != 0, expected.obsolete)
+    report.check({ => "$label.obsolete_change_date" }, unless(settings.obsolete == 0 || settings.obsolete_change_date == NO_DATE, settings.obsolete_change_date), expected.obsolete_change_date)
+    report.check({ => "$label.force_allow_recruiting" }, settings.force_allow_recruiting != 0, expected.force_allow_recruiting)
+    report.check({ => "$label.allow_new_equipment" }, Option.Some(settings.allow_new_equipment != 0), expected.allow_new_equipment)
+    report.check({ => "$label.allow_foreign_equipment" }, Option.Some(settings.allow_foreign_equipment != 0), expected.allow_foreign_equipment)
+    report.check({ => "$label.parent" }, unless(settings.parent == 0, settings.parent), expected.parent)
+    report.check({ => "$label.is_fake_intel_division" }, settings.fake_intel != 0, expected.fake_intel)
+    report.check({ => "$label.division_cap" }, settings.division_cap, expected.division_cap)
+    // One byte with a sign.
+    report.check({ => "$label.equipment_niche" }, unless(settings.equipment_niche == 0, settings.equipment_niche.to_i8().to_i32()), expected.equipment_niche)
+    report.check({ => "$label.origin_type" }, origin_name(settings.origin_type), expected.origin_type)
+    let creator = country_of(settings.creator_country, countries)?
+    report.check({ => "$label.original_tag" }, creator, oracle.there(expected.creator_country))
+    let forbidden: Option<view Vec<u32>> = .Some(expected.forbidden_equipment)
+    report.check({ => "$label.forbidden_equipment_types" }, oracle.there(settings.forbidden_equipment), forbidden)
+}
+priv fn origin_name(kind: i32) -> Option<Vec<u8>> {
+    match kind {
+        0 => .Some(b"master_host".to_vec())
+        1 => .Some(b"subject".to_vec())
+        2 => .Some(b"exile".to_vec())
+        _ => .None
+    }
+}
+priv fn check_speed_keys(label: str, row: record.tables.domains.presentation.DivisionTemplateIconRow, mut report: oracle.Report) {
+    let .Some(read) = report.recorded_copy(row.speed_keys, "DivisionTemplateIcons.speed_keys", { => "$label.speed_keys" }) else { return }
+    let .Some(keys) = read else {
+        report.limitation("the template's movement speed keys were unreadable at capture", "DivisionTemplateIcons.speed_keys ${row.template}")
+        return
+    }
+    report.scalar_checks += 1
+    if keys.contains(0) { report.difference("$label.speed_keys", keys, "only nonzero modifier keys") }
+}
+
+/// Which battalion or company stands where: its grid, column and line.
+priv fn compare_layout(label: str, row: record.tables.domains.presentation.DivisionTemplateIconRow, saved: content.save.units.DivisionTemplate, tokens: oracle.Tokens, mut report: oracle.Report) {
+    let .Some(read) = oracle.read_of(row.layout) else {
+        report.difference("$label.layout", "unrecorded acquisition", "saved spatial composition")
+        let _ = report.recorded(row.layout, "DivisionTemplateIcons.layout", { => "$label.layout" })
+        return
+    }
+    let .Some(layout) = oracle.there(read) else {
+        report.difference("$label.layout", "unreadable", "saved composition")
+        return
+    }
+    let actual: std.BTreeMap<(u8, u32, u32), Vec<u8>> = std.BTreeMap.new()
+    place_units(label, 0, layout.regiments, tokens, mut actual, mut report)
+    place_units(label, 1, layout.support, tokens, mut actual, mut report)
+    place_units(label, 2, layout.regimental_support, tokens, mut actual, mut report)
+    report.check({ => "$label.spatial composition" }, actual, saved.composition)
+}
+priv fn place_units(label: str, kind: u8, grid: record.tables.base.TemplateGrid, tokens: oracle.Tokens, mut actual: std.BTreeMap<(u8, u32, u32), Vec<u8>>, mut report: oracle.Report) {
+    for index in 0..grid.cells.len() {
+        let cell = grid.cells[index]
+        if !cell.occupied || cell.token == 0 { continue }
+        let .Some(name) = tokens.word(cell.token) else {
+            report.difference("$label.grid token", cell.token, "unresolved")
+            continue
+        }
+        if grid.rows == 0 {
+            report.difference("$label.grid rows", 0i32, "nonempty grid needs rows")
+            continue
+        }
+        let place = index.to_u32()
+        actual.insert((kind, place / grid.rows, place % grid.rows), name.to_owned())
+    }
+}
+/// How many of each battalion and company there are, in all and in each of the three grids.
+priv fn compare_compositions(label: str, row: record.tables.domains.presentation.DivisionTemplateIconRow, saved: content.save.units.DivisionTemplate, tokens: oracle.Tokens, mut report: oracle.Report) {
+    compare_composition("$label.composition", row.subunits, .None, saved, tokens, mut report)
+    let .Some(grids) = oracle.read_of(row.grids) else {
+        let _ = report.recorded(row.grids, "DivisionTemplateIcons.grids", { => "$label.grids" })
+        return
+    }
+    compare_composition("$label.regiments", grids.regiments, .Some(0), saved, tokens, mut report)
+    compare_composition("$label.support", grids.support, .Some(1), saved, tokens, mut report)
+    compare_composition("$label.regimental_support", grids.regimental_support, .Some(2), saved, tokens, mut report)
+}
+priv fn compare_composition(label: str, units: [record.tables.base.TemplateSubunit], grid: Option<u8>, saved: content.save.units.DivisionTemplate, tokens: oracle.Tokens, mut report: oracle.Report) {
+    let actual: std.BTreeMap<Vec<u8>, i64> = std.BTreeMap.new()
+    let is_whole = true
+    for unit in units {
+        if unit.token == 0 { continue }
+        if tokens.word(unit.token) is .Some(name) { count_unit(mut actual, name, unit.count.to_i64()) } else { is_whole = false }
+    }
+    let expected: std.BTreeMap<Vec<u8>, i64> = std.BTreeMap.new()
+    saved.composition.for_each { place, name => if grid.is_none() || grid == .Some(place.0) { count_unit(mut expected, name, 1) } }
+    if is_whole { report.check({ => label.clone() }, actual, expected) } else { report.difference(label, "unresolved subunit tokens", expected) }
+}
+priv fn count_unit(mut counts: std.BTreeMap<Vec<u8>, i64>, name: view Vec<u8>, more: i64) {
+    let known = counts.remove(name) ?? 0
+    counts.insert(name.to_owned(), known + more)
+}
+
+priv fn words(known: [(u32, str)]) -> oracle.Tokens {
+    let tokens = oracle.Tokens { rows: [] }
+    for at in 0..known.len() {
+        let row: record.tables.domains.politics.LexicalTokenRow = record.rows.Row.blank(uint.U128.ZERO)
+        row.token = known[at].0
+        row.literal = std.bytes.of_str(known[at].1)
+        tokens.rows.push(row)
+    }
+    tokens
+}
+priv fn unit(token: u32, count: i32) -> record.tables.base.TemplateSubunit { record.tables.base.TemplateSubunit { token, local: 0, count } }
+test "units are counted by their names" {
+    let tokens = words([(5, "infantry"), (6, "artillery")])
+    let saved = content.save.units.DivisionTemplate.default()
+    saved.composition.insert((0, 0, 0), b"infantry".to_vec())
+    saved.composition.insert((0, 0, 1), b"infantry".to_vec())
+    saved.composition.insert((1, 0, 0), b"artillery".to_vec())
+    let report = oracle.Report.new(.None)
+    compare_composition("x", [unit(5, 2), unit(6, 1), unit(0, 9)], .None, saved, tokens, mut report)
+    compare_composition("x", [unit(5, 2)], .Some(0), saved, tokens, mut report)
+    assert report.differences.is_empty() && report.scalar_checks == 2
+    compare_composition("x", [unit(6, 2)], .Some(1), saved, tokens, mut report)
+    compare_composition("x", [unit(7, 1)], .Some(2), saved, tokens, mut report)
+    assert report.differences == ["x: replay {[97, 114, 116, 105, 108, 108, 101, 114, 121]: 2}, save {[97, 114, 116, 105, 108, 108, 101, 114, 121]: 1}", "x: replay \"unresolved subunit tokens\", save {}"]
+}
+test "a grid is filled column by column" {
+    let tokens = words([(5, "infantry")])
+    let cell = record.tables.base.TemplateCell { token: 5, local: 0, occupied: true }
+    let free = record.tables.base.TemplateCell { token: 5, local: 0, occupied: false }
+    let grid = record.tables.base.TemplateGrid { columns: 2, rows: 2, cells: [cell, free, free, cell] }
+    let actual: std.BTreeMap<(u8, u32, u32), Vec<u8>> = std.BTreeMap.new()
+    let report = oracle.Report.new(.None)
+    place_units("x", 0, grid, tokens, mut actual, mut report)
+    assert actual.len() == 2 && actual.contains((0, 0, 0)) && actual.contains((0, 1, 1)) && report.differences.is_empty()
+    grid.rows = 0
+    place_units("x", 0, grid, tokens, mut actual, mut report)
+    assert report.differences.len() == 2 && report.differences[0] == "x.grid rows: replay 0, save \"nonempty grid needs rows\""
+}
+test "a template without a country has none in the save" {
+    let countries = oracle.Countries.of([(3, "GER")])
+    let ger = b"GER".to_vec()
+    let report = oracle.Report.new(.None)
+    compare_country("x", 3, oracle.present(ger), countries, mut report)?
+    compare_country("x", -1, oracle.present(ger), countries, mut report)?
+    assert report.differences.is_empty() && report.limitations.len() == 1 && report.scalar_checks == 1
+    compare_country("x", 0, .None, countries, mut report)?
+    assert report.differences == ["x: replay \"<none>\", save \"missing serialized tag\""]
+}

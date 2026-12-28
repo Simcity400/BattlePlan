@@ -1,0 +1,78 @@
+unit = "two-figures"
+folders = ["pkg/campaign/open", "pkg/facts/all", "pkg/facts/land", "pkg/facts/kit"]
+rust = "battleplan.exe of 5cab099c3a"
+blood = "the built desktop program of each version, with its DLLs beside it"
+compare = "python parity/two-figures.py boat LAUNCHER ROOT APP PROFILE OUT"
+note = """
+LAUNCHER is boat-run.py. ROOT is the sandbox data root containing game, stacks, mods and reference.
+PROFILE is a test settings file for that copy of the game. OUT is a new directory for this build.
+Use --only production.lines land.equipment-losses-months for a sample. Add --resume after an
+interruption to redistribute only the missing pairs. Use --lanes 1 to retry under memory pressure.
+Run python parity/two-figures.py report OUT
+to read the result again. Each difference has both complete replies in reads-*.jsonl.
+
+Compare the same 183 names from data datasets in both programs. Each data read --hour starts a fresh
+process in Wine, with separate settings and caches for each program and the recorded mod stack for uk8.
+Keep normal paging (200 rows) to catch differences in the first page and the key at the cut. Compare exit
+status and typed JSON, including row order, warnings, reasons and truncation. An incomplete comparison or
+invalid reply exits 2. A difference, including a known one, a zero date or a shared refusal exits 1.
+The exception is loads8 (R6.toml). Rust refuses this released recording because one session names three
+process-start branches. Blood must open branch 2 and warn about the three branches. Its answers are kept
+for inspection. A month of date zero, a log entry born at zero or a child of hour zero still fails.
+"""
+
+[[case]]
+name = "the first page at three hours of four recordings"
+kind = "replies"
+note = """
+long8 and long6 60790277, 60810000, 60824154. The first follows a load by an hour.
+uk8 60791237, 60803038, 60821256. loads8 60787215, 60790276, 60790775.
+"""
+
+[[case]]
+name = "figures that are made before the game files arrive"
+kind = "test"
+note = """
+campaign/open/board_tests.blood: a production count carried through a load needs the start from Defines
+if the recording lacks one. The army line and support split needs SubUnits even without part columns.
+Event content alone keeps these figures. facts/land/log_tests.blood: a month that left the log can
+carry a stale date or a zero cell. Neither is a month of the current army.
+"""
+
+[observed]
+note = """
+Desktop version 24 against Rust 5cab099c3a. Of 2,196 pairs, 1,588 matched and 59 differed across
+12 datasets. Rust refused all 549 reads of loads8. Blood returned all 549 with the branch warning.
+The report counts 10 zero-date answers, including one of those 549. The long recordings agree on which replies differ.
+First, middle and last below refer to the three hours in the case. Counts are pairs of replies.
+These observations describe the differences. They do not waive differences in future builds.
+
+production.lines (6) Both long recordings, at all three hours. Respectively 57, 44 and 38 of 200
+rows say Counted since 1 Jan 1936. The produced amounts agree. A full count becomes partial or a
+genuine gap acquires a second reason. The missing dependency on Defines is repaired here.
+land.equipment-losses-months (9) Both long recordings and uk8 at all hours, also loads8 in the middle.
+An absent log header became a month at date zero and displaced a real key at the page boundary.
+The repair reads only live headers. The long recordings also show the monthly fold differences below.
+land.losses-month-totals (6) Both long recordings at all hours. Additional parts and exact amounts
+where Rust skips changes or sees a gap in a repeated load hour. See datasets.toml and charts.toml.
+
+economy.trade-totals (9) Both long recordings and uk8 at all hours. Resource-specific labels and
+earlier baselines for accrued balances. All nine agree after the label and sum_at_hour rules in datasets.py.
+land.battle-details (3) First long hour, Kymi shown where Rust marks one hidden. Middle uk8 hour,
+IDs 1899 and 1900 where Rust has 28 and 29. See charts.toml.
+land.battles-log (2) First long hour, Kuopio alone where Rust also lists Kymi from the load hour.
+land.service-record (4) First long hour, seven division entries where Rust has ten. Last long hour,
+position 94464 where Rust has 94903. Battles carried over a load are joined. See datasets.toml.
+politics.feed (2) First long hour, five details for the event window at 60790276 where Rust has none.
+politics.government-changes (9) Both long recordings and uk8 at all hours. Dataset version 4 versus 3.
+politics.idea-names (2) Middle and last uk8 hours. Ten generated names in place of keys, including
+Patrice Kasavubu for COG_pot. See charts.toml.
+production.losses (2) Last long hour. Sunk ships and IC totals differ after loads. See charts.toml.
+research.slots (5) First long hour and all uk8 hours. 52 names of equipment for the researching
+country where Rust gives the generic name. See datasets.toml.
+
+Additional date check on version 24, data read --limit 0. The 24 log or monthly datasets on each of
+the four recordings gave 483,350 log occurrences over the full ranges. No zero birth, amendment or
+child hour. Of all month lists at the final hour only land.equipment-losses-months showed m-60000,
+13 rows on each long recording, one on uk8 and none on loads8.
+"""

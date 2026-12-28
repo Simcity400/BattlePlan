@@ -1,0 +1,247 @@
+namespace ui.controls
+
+/// The technical words of a status box as somebody reads them: whether they are shown, how far they are scrolled, and what of them is
+/// marked to be copied. The page keeps it from turn to turn and hands it to `Shown`.
+@derive(Copy, Eq)
+pub struct Details {
+    pub is_open: bool = false
+    pub down: widget.core.PageScroll = widget.core.PageScroll {}
+    pub across: widget.core.PageScroll = widget.core.PageScroll {}
+    /// From where it was begun to where the pointer went.
+    pub marked: Option<(draw.shapes.Cursor, draw.shapes.Cursor)> = .None
+    priv h_pos: Option<f32> = .None
+    priv is_marking: bool = false
+    bar_across: Bar = Bar {}
+    bar_down: Bar = Bar {}
+}
+pub fn Details.new(is_open: bool) -> Details { Details { is_open } }
+/// All that is seen of them, their letters, and the bars below and beside them.
+fn area_key(key: draw.marks.Key) -> draw.marks.Key { key.child("lines") }
+pub fn letters_key(key: draw.marks.Key) -> draw.marks.Key { key.child("letters") }
+pub fn bar_key(key: draw.marks.Key, across: bool) -> draw.marks.Key { key.child(if across { "bar across" } else { "bar down" }) }
+
+/// Takes what was done in this turn: `parts` and `letters` are those of the last drawing, `dt` the seconds since then. Answers what is
+/// to be copied.
+pub fn Details.turn(mut d: Details, words: str, parts: Parts, look: Look, letters: draw.shapes.Letters, key: draw.marks.Key, router: ui.route.Router, events: [window.input.Event], told: [ui.route.Told], dt: f32) -> Option<str> {
+    let copied: Option<str> = .None
+    for one in told { if one is .Clicked { key: on, .. } {
+        if on == toggle_key(key) { d = Details { is_open: !d.is_open } }
+        if on == copy_key(key) { copied = .Some(words.clone()) }
+    } }
+    if !d.is_open || parts.lines is .None { return copied }
+    let is_over = router.under.contains(area_key(key)) && router.dragged is .None
+    if d.bar_across.turn(d.way(parts, true), bar_key(key, true), router, is_over, dt, look) is .Some(to) { d.across = widget.core.PageScroll.resting(to) }
+    if d.bar_down.turn(d.way(parts, false), bar_key(key, false), router, is_over, dt, look) is .Some(to) { d.down = widget.core.PageScroll.resting(to) }
+    let marked = d.mark(words, parts, letters, key, router, events, told) catch { draw.shapes.Outdated {} => .None }
+    if marked is .Some(_) { marked } else { copied }
+}
+/// A wheel over them: `smooth` glides, `direct` is followed, as a touchpad is. Answers whether they scroll by it.
+pub fn Details.wheel(mut d: Details, parts: Parts, smooth: draw.marks.Point, direct: draw.marks.Point) -> bool {
+    let (across, down) = (d.way(parts, true).most(), d.way(parts, false).most())
+    let before = (d.across, d.down)
+    if smooth.x != 0.0 { d.across.glide_by(-smooth.x, across) }
+    if direct.x != 0.0 { d.across.move_by(-direct.x, across) }
+    if smooth.y != 0.0 { d.down.glide_by(-smooth.y, down) }
+    if direct.y != 0.0 { d.down.move_by(-direct.y, down) }
+    before != (d.across, d.down)
+}
+/// One frame. Answers whether something still moves.
+pub fn Details.step(mut d: Details, parts: Parts, look: Look, dt: f32) -> bool needs { sys.maths.C } {
+    let across = d.across.tick(dt, d.way(parts, true).most(), look.reduced, 0.5 / look.scale, look.tokens)
+    let down = d.down.tick(dt, d.way(parts, false).most(), look.reduced, 0.5 / look.scale, look.tokens)
+    across || down || d.across.is_moving() || d.down.is_moving() || d.bar_across.is_moving() || d.bar_down.is_moving()
+}
+fn Details.way(d: Details, parts: Parts, across: bool) -> Way { Way { seen: parts.lines ?? draw.marks.Rect {}, whole: if across { parts.wide } else { parts.high }, offset: if across { d.across.at } else { d.down.at }, across } }
+
+/// What the pointer marks: from where it was pressed to where it is, two quick clicks a word, three a line. Copying takes it, Escape and
+/// a press elsewhere end it.
+priv fn Details.mark(mut d: Details, words: str, parts: Parts, letters: draw.shapes.Letters, key: draw.marks.Key, router: ui.route.Router, events: [window.input.Event], told: [ui.route.Told]) -> Option<str> fails { draw.shapes.Outdated } {
+    let .Some(id) = parts.text else { return .None }
+    let (laid, seen) = (letters.laid(id)?, parts.lines ?? draw.marks.Rect {})
+    let is_over = router.under.contains(letters_key(key))
+    let at = router.pointer() ?? draw.marks.Point { x: std.f32.NAN, y: std.f32.NAN }
+    let near = laid.cursor_at(at.x - parts.start.x, at.y - parts.start.y)
+    if d.is_marking && !is_over { if d.marked is .Some(own) {
+        let (from, to) = (middle_of(laid, own.0) + parts.start.y, middle_of(laid, own.1) + parts.start.y)
+        if to <= from && at.y <= seen.y0 && seen.y0 <= from { d.marked = .Some((own.0, draw.shapes.Cursor {})) }
+        if from <= to && at.y >= seen.y1 && seen.y1 >= from { d.marked = .Some((own.0, laid.end())) }
+    } }
+    if d.is_marking && is_over { if d.marked is .Some(own) { d.marked = .Some((own.0, near)) } }
+    let copied: Option<str> = .None
+    for event in events {
+        match event {
+            .Button { pressed, mods, .. } => {
+                if !pressed { d.is_marking = false } else if router.is_held(letters_key(key)) {
+                    d.is_marking = true
+                    d.h_pos = .None
+                    d.marked = .Some((if mods.shift && d.marked is .Some(own) { own.0 } else { near }, near))
+                } else {
+                    d.marked = .None
+                    d.h_pos = .None
+                }
+            }
+            .Key { key: .Escape, pressed: true, .. } => {
+                d.marked = .None
+                d.h_pos = .None
+            }
+            .Key { key: .A, pressed: true, mods, .. } => if mods.ctrl && d.marked is .Some(_) {
+                d.marked = .Some((draw.shapes.Cursor {}, laid.end()))
+                d.h_pos = .None
+            }
+            .Key { key: pressed_key, pressed: true, mods, .. } => if d.marked is .Some(own) {
+                if d.move_cursor(words, laid, own, pressed_key, mods) is .Some(next) {
+                    d.marked = .Some(next)
+                    d.reveal_cursor(laid, next.1, parts, seen)
+                }
+            }
+            .Copy | .Cut => if d.marked is .Some(own) { if own.0.index != own.1.index { copied = .Some(part_of(words, own.0.index, own.1.index)) } }
+            _ => {}
+        }
+    }
+    for one in told { if one is .Clicked { key: on, count, .. } { if on == letters_key(key) && count > 1 {
+        let (from, to) = if count == 2 { word_at(words, near.index) } else { line_at(words, near.index) }
+        d.marked = .Some((draw.shapes.Cursor { index: from, next: true }, draw.shapes.Cursor { index: to }))
+        d.h_pos = .None
+    } } }
+    copied
+}
+priv fn Details.move_cursor(mut d: Details, words: str, laid: draw.shapes.Laid, own: (draw.shapes.Cursor, draw.shapes.Cursor), key: window.input.Key, mods: window.input.Mods) -> Option<(draw.shapes.Cursor, draw.shapes.Cursor)> {
+    let (anchor, primary) = own
+    let is_plain = !mods.ctrl && !mods.alt && !mods.shift
+    let end = laid.end()
+    let to: draw.shapes.Cursor = match key {
+        .Left => {
+            d.h_pos = .None
+            if is_plain && anchor.index != primary.index {
+                let at = if anchor.index < primary.index { anchor } else { primary }
+                return .Some((at, at))
+            }
+            if mods.ctrl || mods.alt { draw.shapes.Cursor { index: ui.field.word_before(words, primary.index), next: true } } else { cursor_left(primary) }
+        }
+        .Right => {
+            d.h_pos = .None
+            if is_plain && anchor.index != primary.index {
+                let at = if anchor.index > primary.index { anchor } else { primary }
+                return .Some((at, at))
+            }
+            if mods.ctrl || mods.alt { draw.shapes.Cursor { index: ui.field.word_after(words, primary.index), next: false } } else { cursor_right(end, primary) }
+        }
+        .Up => {
+            if mods.ctrl {
+                d.h_pos = .None
+                draw.shapes.Cursor {}
+            } else {
+                let x = d.h_pos ?? laid.place_of(primary).x0
+                d.h_pos = .Some(x)
+                cursor_up(laid, primary, x)
+            }
+        }
+        .Down => {
+            if mods.ctrl {
+                d.h_pos = .None
+                end
+            } else {
+                let x = d.h_pos ?? laid.place_of(primary).x0
+                d.h_pos = .Some(x)
+                cursor_down(laid, primary, x)
+            }
+        }
+        .Home => {
+            d.h_pos = .None
+            if mods.ctrl { draw.shapes.Cursor {} } else { row_start(laid, primary) }
+        }
+        .End => {
+            d.h_pos = .None
+            if mods.ctrl { end } else { row_end(laid, primary) }
+        }
+        _ => return .None
+    }
+    .Some((if mods.shift { anchor } else { to }, to))
+}
+priv fn Details.reveal_cursor(mut d: Details, laid: draw.shapes.Laid, cursor: draw.shapes.Cursor, parts: Parts, seen: draw.marks.Rect) {
+    let place = laid.place_of(cursor)
+    let most_across = d.way(parts, true).most()
+    if place.x0 < d.across.at { d.across = widget.core.PageScroll.resting(place.x0.clamp(0.0, most_across)) } else if place.x0 > d.across.at + seen.width() { d.across = widget.core.PageScroll.resting((place.x0 - seen.width()).clamp(0.0, most_across)) }
+    let most_down = d.way(parts, false).most()
+    if place.y0 < d.down.at { d.down = widget.core.PageScroll.resting(place.y0.clamp(0.0, most_down)) } else if place.y1 > d.down.at + seen.height() { d.down = widget.core.PageScroll.resting((place.y1 - seen.height()).clamp(0.0, most_down)) }
+}
+priv fn row_of(laid: draw.shapes.Laid, cursor: draw.shapes.Cursor) -> (u64, u64, u64) {
+    let before: u64 = 0
+    for i in 0..laid.rows.len() {
+        let row = laid.rows[i]
+        let count = row.letters.len()
+        if before <= cursor.index && cursor.index <= before + count {
+            let at = cursor.index - before
+            if !(cursor.next && !row.ends && at >= count) { return (i, at, before) }
+        }
+        before += count + (if row.ends { 1 } else { 0 })
+    }
+    if laid.rows.is_empty() { return (0, 0, 0) }
+    let last = laid.rows.len() - 1
+    let last_len = laid.rows[last].letters.len() + (if laid.rows[last].ends { 1 } else { 0 })
+    (last, last_len, before - last_len)
+}
+priv fn row_start(laid: draw.shapes.Laid, cursor: draw.shapes.Cursor) -> draw.shapes.Cursor {
+    let (_, _, before) = row_of(laid, cursor)
+    draw.shapes.Cursor { index: before, next: true }
+}
+priv fn row_end(laid: draw.shapes.Laid, cursor: draw.shapes.Cursor) -> draw.shapes.Cursor {
+    if laid.rows.is_empty() { return draw.shapes.Cursor {} }
+    let (i, _, before) = row_of(laid, cursor)
+    draw.shapes.Cursor { index: before + laid.rows[i].letters.len(), next: false }
+}
+priv fn cursor_left(cursor: draw.shapes.Cursor) -> draw.shapes.Cursor {
+    if cursor.index == 0 { draw.shapes.Cursor {} } else { draw.shapes.Cursor { index: cursor.index - 1, next: true } }
+}
+priv fn cursor_right(end: draw.shapes.Cursor, cursor: draw.shapes.Cursor) -> draw.shapes.Cursor {
+    if cursor.index >= end.index { end } else { draw.shapes.Cursor { index: cursor.index + 1, next: false } }
+}
+priv fn cursor_on_row(laid: draw.shapes.Laid, row_index: u64, x: f32) -> draw.shapes.Cursor {
+    let before: u64 = 0
+    for i in 0..row_index { before += laid.rows[i].letters.len() + (if laid.rows[i].ends { 1 } else { 0 }) }
+    let row = laid.rows[row_index]
+    let at = row.letters.len()
+    for i in 0..row.letters.len() {
+        let letter = row.letters[i]
+        if x - row.x < (letter.x + letter.x + letter.advance) * 0.5 {
+            at = i
+            break
+        }
+    }
+    draw.shapes.Cursor { index: before + at, next: at < row.letters.len() }
+}
+priv fn cursor_up(laid: draw.shapes.Laid, cursor: draw.shapes.Cursor, x: f32) -> draw.shapes.Cursor {
+    if laid.rows.is_empty() { return draw.shapes.Cursor {} }
+    let (i, _, _) = row_of(laid, cursor)
+    if i == 0 { draw.shapes.Cursor {} } else { cursor_on_row(laid, i - 1, x) }
+}
+priv fn cursor_down(laid: draw.shapes.Laid, cursor: draw.shapes.Cursor, x: f32) -> draw.shapes.Cursor {
+    if laid.rows.is_empty() { return draw.shapes.Cursor {} }
+    let (i, _, _) = row_of(laid, cursor)
+    if i + 1 >= laid.rows.len() { laid.end() } else { cursor_on_row(laid, i + 1, x) }
+}
+priv fn middle_of(laid: draw.shapes.Laid, cursor: draw.shapes.Cursor) -> f32 { laid.place_of(cursor).centre().y }
+priv fn part_of(words: str, a: u64, b: u64) -> str { "${words[ui.field.byte_of(words, std.num.min(a, b))..ui.field.byte_of(words, std.num.max(a, b))]}" }
+/// The line around a place, without what ends it.
+fn line_at(words: str, at: u64) -> (u64, u64) {
+    let byte = ui.field.byte_of(words, at)
+    let from = at
+    let i = byte
+    while i > 0 && words.byte(i - 1) != '\n' {
+        i = std.text.prev_grapheme(words, i)
+        from = ui.field.characters(words[..i])
+    }
+    let to = at
+    i = byte
+    while i < words.len() && words.byte(i) != '\n' {
+        i += std.text.decode_char(words, i).len
+        to += 1
+    }
+    (from, to)
+}
+/// The word around a place, no farther than its line goes.
+fn word_at(words: str, at: u64) -> (u64, u64) {
+    let (from, to) = line_at(words, at)
+    let line = part_of(words, from, to)
+    (from + ui.field.word_before(line, at - from), from + ui.field.word_after(line, at - from))
+}

@@ -16,9 +16,8 @@ permissions:
   contents: read
 
 env:
+  BATTLEPLAN_LINUX_DXC_URL: ${{ vars.BATTLEPLAN_LINUX_DXC_URL }}
   PYTHONUTF8: '1'
-  CARGO_TERM_COLOR: never
-  CARGO_INCREMENTAL: '0'
 
 jobs:
   changes:
@@ -27,11 +26,7 @@ jobs:
       contents: read
       actions: read
     outputs:
-      build: ${{ steps.plan.outputs.build }}
       run: ${{ steps.plan.outputs.run }}
-      test: ${{ steps.plan.outputs.test }}
-      build_rest: ${{ steps.plan.outputs.build_rest }}
-      test_rest: ${{ steps.plan.outputs.test_rest }}
       held: ${{ steps.plan.outputs.held }}
       base: ${{ steps.plan.outputs.base }}
       tier: ${{ steps.tier.outputs.tier }}
@@ -103,175 +98,23 @@ jobs:
           EVERYTHING: ${{ steps.tier.outputs.everything }}
           DRAFT: ${{ github.event.pull_request.draft && '--draft' || '' }}
           TESTED: ${{ steps.tier.outputs.tested && '--tested' || '' }}
+          BATTLEPLAN_BLOOD_WINDOWS_URL: ${{ vars.BATTLEPLAN_BLOOD_WINDOWS_URL }}
+          BATTLEPLAN_BLOOD_LINUX_URL: ${{ vars.BATTLEPLAN_BLOOD_LINUX_URL }}
+          BATTLEPLAN_WINDOWS_BUILD_RUNNER: ${{ vars.BATTLEPLAN_WINDOWS_BUILD_RUNNER }}
+          BATTLEPLAN_LINUX_BUILD_RUNNER: ${{ vars.BATTLEPLAN_LINUX_BUILD_RUNNER }}
         run: python tools/ci.py changes --tier "$TIER" --base "$BASE" $EXACT $EVERYTHING $DRAFT $TESTED --github-output "$GITHUB_OUTPUT"
-
-  build:
-    needs: changes
-    if: needs.changes.outputs.build != '[]'
-    name: ${{ matrix.name }}
-    runs-on: ${{ matrix.runs_on }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.changes.outputs.build) }}
-    steps: &build-steps
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-          filter: blob:none
-          persist-credentials: false
-      - if: needs.changes.outputs.exact != ''
-        shell: bash
-        env:
-          BASE: ${{ needs.changes.outputs.base }}
-        run: git cat-file -e "$BASE" 2>/dev/null || git fetch --no-tags origin "$BASE"
-      - uses: actions/setup-python@v7
-        with:
-          python-version: '3.11'
-      - if: matrix.needs_cross
-        shell: bash
-        run: tools/ci-setup.sh start --cross
-      - uses: actions/cache/restore@v6
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            target
-          key: rust-${{ matrix.cache }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
-          restore-keys: |
-            rust-${{ matrix.cache }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
-            rust-${{ matrix.cache }}-
-      - if: matrix.needs_cross
-        uses: ./.github/actions/xwin
-        with:
-          export-env: 'true'
-          downloaded-sdk: 'true'
-      - run: python tools/ci.py times --target target
-      - if: matrix.needs_nextest
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
-        with:
-          tool: cargo-nextest
-      - shell: bash
-        env:
-          TIER: ${{ needs.changes.outputs.tier }}
-          BASE: ${{ needs.changes.outputs.base }}
-          EXACT: ${{ needs.changes.outputs.exact }}
-          EVERYTHING: ${{ needs.changes.outputs.everything }}
-          GROUP: ${{ matrix.group }}
-          JOBS: ${{ matrix.jobs }}
-          SHARD: ${{ matrix.shard }}
-          ARCHIVES: ${{ runner.temp }}/archives
-        run: python tools/ci.py job --tier "$TIER" --group "$GROUP" --jobs "$JOBS" --base "$BASE" $EXACT $EVERYTHING --shard "$SHARD" --archives "$ARCHIVES"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: ${{ matrix.archive }}
-          path: ${{ runner.temp }}/archives/${{ matrix.archive }}.tar.zst
-          if-no-files-found: error
-          retention-days: 1
-          compression-level: 0
-          overwrite: true
 
   run:
     needs: changes
     if: needs.changes.outputs.run != '[]'
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.runs_on }}
-    timeout-minutes: ${{ matrix.needs_rust && 90 || matrix.group == 'windows' && 60 || 30 }}
+    timeout-minutes: ${{ matrix.target != '' && 90 || 30 }}
     strategy:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.changes.outputs.run) }}
     steps:
-      - if: runner.os == 'Windows'
-        shell: powershell
-        run: |
-          try {
-            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup", $env:RUNNER_TEMP
-          } catch {
-            Write-Host "Defender exclusion skipped: $_"
-          }
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: ${{ github.event_name == 'pull_request' && github.sha != github.event.pull_request.head.sha && !matrix.needs_rust && 2 || 0 }}
-          filter: ${{ matrix.needs_rust && !matrix.needs_python && 'blob:none' || '' }}
-          persist-credentials: false
-      - if: needs.changes.outputs.exact != ''
-        shell: bash
-        env:
-          BASE: ${{ needs.changes.outputs.base }}
-        run: git cat-file -e "$BASE" 2>/dev/null || git fetch --no-tags origin "$BASE"
-      - uses: actions/setup-python@v7
-        with:
-          python-version: '3.11'
-      - if: matrix.needs_python
-        run: 'python -m pip install --only-binary=:all: -r tools/python-requirements.txt'
-      - if: matrix.needs_apt || matrix.needs_apt_build
-        shell: bash
-        env:
-          SETUP_FLAG: ${{ matrix.needs_apt && '--packages' || '--build' }}
-        run: tools/ci-setup.sh start "$SETUP_FLAG"
-      - if: (matrix.needs_rust || matrix.needs_toolchain) && !(matrix.needs_apt || matrix.needs_apt_build)
-        run: rustup toolchain install
-      - if: matrix.needs_rust
-        uses: actions/cache/restore@v6
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            target
-          key: rust-${{ matrix.cache }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
-          restore-keys: |
-            rust-${{ matrix.cache }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
-            rust-${{ matrix.cache }}-
-      - if: matrix.needs_apt || matrix.needs_apt_build
-        shell: bash
-        run: tools/ci-setup.sh finish
-      - if: matrix.needs_rust
-        run: python tools/ci.py times --target target
-      - if: matrix.needs_nextest
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
-        with:
-          tool: cargo-nextest
-      - shell: bash
-        env:
-          TIER: ${{ needs.changes.outputs.tier }}
-          BASE: ${{ needs.changes.outputs.base }}
-          EXACT: ${{ needs.changes.outputs.exact }}
-          EVERYTHING: ${{ needs.changes.outputs.everything }}
-          GROUP: ${{ matrix.group }}
-          JOBS: ${{ matrix.jobs }}
-          SHARD: ${{ matrix.shard }}
-          RUST_MIN_STACK: '33554432'
-        run: python tools/ci.py job --tier "$TIER" --group "$GROUP" --jobs "$JOBS" --base "$BASE" $EXACT $EVERYTHING ${SHARD:+--shard "$SHARD"}
-      - if: failure() && matrix.needs_rust
-        uses: actions/upload-artifact@v7
-        with:
-          name: junit-${{ github.job }}-${{ strategy.job-index }}
-          path: target/nextest/hosted/junit.xml
-          if-no-files-found: ignore
-
-  test:
-    needs: [changes, build]
-    if: needs.changes.outputs.test != '[]'
-    name: ${{ matrix.name }}
-    runs-on: ${{ matrix.runs_on }}
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.changes.outputs.test) }}
-    steps: &test-steps
-      - if: runner.os == 'Windows'
-        shell: powershell
-        run: |
-          try {
-            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:TEMP
-          } catch {
-            Write-Host "Defender exclusion skipped: $_"
-          }
       - uses: actions/checkout@v7
         with:
           fetch-depth: ${{ github.event_name == 'pull_request' && github.sha != github.event.pull_request.head.sha && 2 || 0 }}
@@ -284,13 +127,20 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.11'
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+      - if: matrix.requirements != ''
+        shell: bash
+        env:
+          REQUIREMENTS: ${{ matrix.requirements }}
+        run: |
+          for file in $REQUIREMENTS; do python -m pip install --only-binary=:all: -r "$file"; done
+      - if: matrix.target != ''
+        uses: ./.github/actions/blood
+        env:
+          BATTLEPLAN_BLOOD_ARCHIVE: ${{ vars[format('BATTLEPLAN_BLOOD_{0}_URL', matrix.target)] }}
         with:
-          tool: cargo-nextest
-      - uses: actions/download-artifact@v8
-        with:
-          name: ${{ matrix.archive }}
-          path: ${{ runner.temp }}/archives
+          target: ${{ matrix.target }}
+          packages: ${{ matrix.packages || 'build' }}
+          store: ${{ matrix.store }}
       - shell: bash
         env:
           TIER: ${{ needs.changes.outputs.tier }}
@@ -300,45 +150,10 @@ jobs:
           GROUP: ${{ matrix.group }}
           JOBS: ${{ matrix.jobs }}
           SHARD: ${{ matrix.shard }}
-          ARCHIVES: ${{ runner.temp }}/archives
-          RUSTUP_TOOLCHAIN: stable
-          RUST_MIN_STACK: '33554432'
-          TEMP: ${{ runner.temp }}
-          TMP: ${{ runner.temp }}
-        run: python tools/ci.py job --tier "$TIER" --group "$GROUP" --jobs "$JOBS" --base "$BASE" $EXACT $EVERYTHING --shard "$SHARD" --archives "$ARCHIVES"
-      - if: failure()
-        uses: actions/upload-artifact@v7
-        with:
-          name: junit-${{ github.job }}-${{ strategy.job-index }}
-          path: target/nextest/hosted/junit.xml
-          if-no-files-found: ignore
-
-  build_rest:
-    needs: changes
-    if: needs.changes.outputs.build_rest != '[]'
-    name: ${{ matrix.name }}
-    runs-on: ${{ matrix.runs_on }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.changes.outputs.build_rest) }}
-    steps: *build-steps
-
-  test_rest:
-    needs: [changes, build_rest]
-    if: needs.changes.outputs.test_rest != '[]'
-    name: ${{ matrix.name }}
-    runs-on: ${{ matrix.runs_on }}
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.changes.outputs.test_rest) }}
-    steps: *test-steps
+        run: python tools/ci.py job --tier "$TIER" --group "$GROUP" --jobs "$JOBS" --base "$BASE" $EXACT $EVERYTHING ${SHARD:+--shard "$SHARD"}
 
   check:
-    needs: [changes, build, run, test, build_rest, test_rest]
+    needs: [changes, run]
     if: always()
     runs-on: ubuntu-24.04
     steps:
@@ -346,29 +161,17 @@ jobs:
         env:
           CHANGES: ${{ needs.changes.result }}
           HELD: ${{ needs.changes.outputs.held }}
-          BUILD: ${{ needs.build.result }}
-          BUILD_LEGS: ${{ needs.changes.outputs.build }}
           RUN: ${{ needs.run.result }}
-          RUN_LEGS: ${{ needs.changes.outputs.run }}
-          TEST: ${{ needs.test.result }}
-          TEST_LEGS: ${{ needs.changes.outputs.test }}
-          BUILD_REST: ${{ needs.build_rest.result }}
-          BUILD_REST_LEGS: ${{ needs.changes.outputs.build_rest }}
-          TEST_REST: ${{ needs.test_rest.result }}
-          TEST_REST_LEGS: ${{ needs.changes.outputs.test_rest }}
+          RUNNERS: ${{ needs.changes.outputs.run }}
         run: |
-          echo "changes: $CHANGES; build: $BUILD; run: $RUN; test: $TEST; other crates' build: $BUILD_REST; their test: $TEST_REST; suites held for a draft: $HELD"
+          echo "changes: $CHANGES; run: $RUN; suites held for a draft: $HELD"
           [ "$CHANGES" = success ] || { echo "The changes job did not succeed"; exit 1; }
           [ "$HELD" != true ] || { echo "The test suites have not run on this draft; mark the pull request ready for review to run them"; exit 1; }
-          for phase in build run test build_rest test_rest; do
-            legs=${phase^^}_LEGS
-            result=${phase^^}
-            case "${!legs}" in
-              '[]') [ "${!result}" = skipped ] || { echo "The $phase job ran although no $phase leg was planned"; exit 1; } ;;
-              '') echo "The changes job planned no $phase legs"; exit 1 ;;
-              *) [ "${!result}" = success ] || { echo "A planned $phase leg did not pass"; exit 1; } ;;
-            esac
-          done
+          case "$RUNNERS" in
+            '[]') [ "$RUN" = skipped ] || { echo "The run job ran although no runner was planned"; exit 1; } ;;
+            '') echo "The changes job planned no runners"; exit 1 ;;
+            *) [ "$RUN" = success ] || { echo "A planned runner did not pass"; exit 1; } ;;
+          esac
       - if: needs.changes.outputs.mark != ''
         shell: bash
         run: echo "$GITHUB_RUN_ID" > tested.txt
@@ -382,7 +185,7 @@ jobs:
 
   nightly:
     needs: check
-    if: github.event_name == 'schedule'
+    if: github.event_name == 'schedule' && vars.BATTLEPLAN_NIGHTLY == 'on'
     runs-on: ubuntu-24.04
     permissions:
       actions: write

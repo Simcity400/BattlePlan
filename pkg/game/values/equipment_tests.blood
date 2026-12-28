@@ -1,0 +1,13 @@
+namespace game.values.equipment
+
+test "a design with other stand-ins for its sources is the same in all else" {
+    let design: VariantDesignState<str> = VariantDesignState {
+        parent: .Some(1), max_version: 2, is_frame: 3, manpower: 4, auto_upgraded: 5, highlight: 6, can_upgrade_type: 7, can_upgrade_variant: 8, can_upgrade_modules: 9, role_icon_index: 10
+        division_names_group: .Some([11]), pending_parent_version: 12, module_priority_sum: 13, module_mission_exclusions: [], terrain_attrition: [14], niches: [15], build_cost: 16, build_resources: []
+        design_team: 17, design_team_serialized: true, design_team_traits: 18, design_team_bonus: [], named_bonuses: [19], bonus_sources: ["a", "b"], named_sources: ["c"], mission_stats: [], stat_cache: []
+    }
+    let numbered: VariantDesignState<u32> = design.clone().with_sources([20u32, 21], [22u32])
+    assert numbered.bonus_sources == [20, 21] && numbered.named_sources == [22]
+    let back: VariantDesignState<str> = VariantDesignState.with_sources(move numbered, ["a", "b"], ["c"])
+    assert back == design
+}

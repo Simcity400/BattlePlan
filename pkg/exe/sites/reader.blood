@@ -1,0 +1,95 @@
+/// Reading an image piece by piece, as the locator does.
+namespace exe.sites
+
+/// Reads an image section by section and remembers whether part of it could not be read.
+priv struct Reader { sections: Vec<Placed>, pointer_base: u64, unreadable: bool, scratch: std.bytes.Bytes }
+
+priv fn reader_of(image: Image) -> Reader {
+    Reader { sections: image.sections.clone(), pointer_base: image.pointer_base, unreadable: false, scratch: std.bytes.Bytes.new() }
+}
+
+priv fn is_named(section: Placed, name: str) -> bool {
+    for i in 0u64..8 {
+        let wanted: u8 = if i < name.len() { name.byte(i) } else { 0 }
+        if section.name[i] != wanted { return false }
+        if wanted == 0 { return true }
+    }
+    true
+}
+priv fn containing(reader: Reader, rva: u32) -> Option<u64> {
+    for i in 0..reader.sections.len() {
+        let section = reader.sections[i]
+        if rva >= section.rva && rva - section.rva < section.size { return .Some(i) }
+    }
+    .None
+}
+/// The section that holds `rva`, if it is one a site can lie in.
+priv fn section_of(reader: Reader, rva: u32) -> Option<Section> {
+    let .Some(i) = containing(reader, rva) else { return .None }
+    if is_named(reader.sections[i], ".text") { .Some(.Text) }
+    else if is_named(reader.sections[i], ".rdata") { .Some(.Rdata) }
+    else if is_named(reader.sections[i], ".data") { .Some(.Data) }
+    else { .None }
+}
+priv fn is_code(reader: Reader, rva: u32) -> bool { section_of(reader, rva) == .Some(.Text) }
+
+priv fn fill(mut reader: Reader, rva: u64, mut to: [u8]) -> bool needs { Source } {
+    let copied = Source.copy(rva, mut to)
+    if !copied { reader.unreadable = true }
+    copied
+}
+/// Fills `scratch`. False past the section's end, which is no failure to read.
+priv fn load(mut reader: Reader, rva: u32, len: u64) -> bool needs { Source } {
+    let .Some(i) = containing(reader, rva) else { return false }
+    let section = reader.sections[i]
+    if len > (section.size - (rva - section.rva)).to_u64() { return false }
+    reader.scratch.resize(len, 0)
+    let copied = Source.copy(rva.to_u64(), mut reader.scratch.slice_mut(0, len))
+    if !copied { reader.unreadable = true }
+    copied
+}
+priv fn u32_at(mut reader: Reader, rva: u32) -> Option<u32> needs { Source } {
+    if load(mut reader, rva, 4) { .Some(std.bytes.load_u32_le(reader.scratch, 0)) } else { .None }
+}
+/// The place in the image that the pointer at `rva` names.
+priv fn pointer_at(mut reader: Reader, rva: u32) -> Option<u32> needs { Source } {
+    if !load(mut reader, rva, 8) { return .None }
+    narrow(std.bytes.load_u64_le(reader.scratch, 0), reader.pointer_base)
+}
+priv fn narrow(pointer: u64, base: u64) -> Option<u32> {
+    if pointer < base || pointer - base > std.u32.MAX.to_u64() { .None } else { .Some((pointer - base).to_u32()) }
+}
+priv fn fingerprint_at(mut reader: Reader, rva: u32, len: u64, masks: Run) -> Option<u64> needs { Source } {
+    if load(mut reader, rva, len) { .Some(fingerprint(reader.scratch, masks)) } else { .None }
+}
+/// A whole section, or nothing if there is none of that name or it could not be read.
+priv fn whole_section(mut reader: Reader, name: str) -> Option<(u32, std.bytes.Bytes)> needs { Source } {
+    for section in reader.sections.clone() {
+        if !is_named(section, name) { continue }
+        let bytes = std.bytes.Bytes.zeroed(section.size.to_u64())
+        if section.size > 0 && !fill(mut reader, section.rva.to_u64(), mut bytes.slice_mut(0, bytes.len())) { return .None }
+        return .Some((section.rva, bytes))
+    }
+    .None
+}
+
+priv const LONGEST_TEXT: u64 = 1024
+
+/// The fingerprint of the text at `rva`. It is read word by word, so nothing behind its last word is touched.
+priv fn text_fingerprint_at(mut reader: Reader, rva: u32) -> Option<u64> needs { Source } {
+    let .Some(i) = containing(reader, rva) else { return .None }
+    let section = reader.sections[i]
+    let limit = std.num.min((section.size - (rva - section.rva)).to_u64(), LONGEST_TEXT)
+    let text = std.bytes.Bytes.new()
+    while text.len() < limit {
+        let at = rva.to_u64() + text.len()
+        let word = [0u8; 8]
+        let count = std.num.min(8 - at % 8, limit - text.len())
+        if !fill(mut reader, at, mut word[..count]) { return .None }
+        for byte in word[..count] {
+            if byte == 0 { return .Some(fingerprint(text, NO_MASKS)) }
+            text.push_byte(byte)
+        }
+    }
+    .None
+}

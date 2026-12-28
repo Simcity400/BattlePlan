@@ -1,0 +1,346 @@
+/// One open window and all that is kept for it: what it says, how that is laid out and scrolled, its sheet, and the list of what is where in it.
+///
+/// A window of facts, a commander's and that of a battle differ only in what is laid out (`FactsLaid`, `CareerLaid`, `BattleHeld`); how they are moved, scrolled, pressed and read out is the same. A window
+/// of the game has all of that itself (`game_turn.blood`). Nothing is laid
+/// out for the same stamp twice, and a list that `place` made stays while the window rests.
+namespace app.details
+
+struct Held {
+    id: settings.details.DetailId
+    shown: settings.details.Shown
+    kind: Kind
+    title: str
+    /// A commander's window turns to another one by itself, while the app goes on knowing the one that it was opened for.
+    subject: str
+    hour: i32
+
+    // What it says. `told`: one or none, for a window of facts. `waits`: the answer for its hour isn't there yet. `changes` goes up with everything that it says anew.
+    told: Vec<Told>
+    career: Career
+    /// One or none, and the hours of it that are to be read beside the frames.
+    battles: Vec<BattleHeld>
+    /// One or none: a window of the game that stands by itself.
+    games: Vec<app.details.games.GameHeld>
+    walk: Vec<HoursAsked>
+    /// One or none: that somebody has to find out what the recording says of it.
+    battle_asked: Vec<BattleAsked> = []
+    waits: bool
+    changes: u64
+    // Asked in the turn: the version of the answers and the hour that it was told from.
+    board: Vec<campaign.open.Board>
+    world: views.shared.World
+    tables: facts.kit.Tables
+    read_for: Option<(u64, i32)>
+    is_retried: bool
+    // Asked beside the frames: the ticket of the work that is out, 0 for none, and the hour that was asked for last.
+    ticket: u64
+    sent_for: Option<i32>
+
+    // How it is laid out. `rect`: in pixels of the main window, as high as its lines need; `room`: how high it may be.
+    rect: draw.marks.Rect
+    room: f32
+    facts: Vec<FactsLaid>
+    careers: Vec<CareerLaid>
+    laid_for: Option<draw.marks.Stamp>
+    revision: u64
+    scroll: widget.core.PageScroll
+    is_seen: bool
+    is_resizing: bool
+    /// When it has taken too long, in the seconds of the app.
+    due: Option<f64>
+    // Of a commander's window.
+    columns: Option<settings.choices.DossierColumns>
+    is_menu_open: bool
+    shut: Vec<draw.acts.DossierPart>
+    country: Option<str>
+    country_for: Option<(str, u64, i32)>
+
+    // What is where. `spots` and `keys` are of the last layout, `layer` and `menu` in points of the main window as it lies now.
+    spots: Vec<Spot>
+    keys: Vec<draw.marks.Key>
+    menu_from: u64
+    layer: ui.route.Layer
+    menu: ui.route.Layer
+    placed_for: Option<draw.marks.Stamp>
+    drag_at: Option<draw.marks.Point>
+    grab: Option<widget.core.RailDrag>
+
+    sheet: draw.marks.Sheet
+    sheet_id: Option<draw.card.SheetId>
+    drawn_for: Option<draw.marks.Stamp>
+    art: u64
+}
+fn Held.of(window: settings.details.Window, kind: Kind) -> Held {
+    let number = window.id.number
+    Held {
+        id: window.id, shown: window.shown.clone(), kind, title: window.title.clone(), subject: window.subject.clone(), hour: window.hour, told: [], career: Career { state: .Busy, dossier: [] }, battles: [], games: [], walk: [], waits: true, changes: 0
+        board: [], world: views.shared.World.nobody(), tables: facts.kit.Tables.none(), read_for: .None, is_retried: false, ticket: 0, sent_for: .None
+        rect: draw.marks.Rect {}, room: 0.0, facts: [], careers: [], laid_for: .None, revision: 0, scroll: widget.core.PageScroll.resting(0.0), is_seen: false, is_resizing: false, due: .None
+        columns: .None, is_menu_open: false, shut: [], country: .None, country_for: .None
+        spots: [], keys: [], menu_from: 0, layer: ui.route.Layer.new(layer_key(number)), menu: ui.route.Layer { key: draw.marks.Key.of(("detail menu", number)), is_popup: true }, placed_for: .None, drag_at: .None, grab: .None
+        sheet: draw.marks.Sheet.new(), sheet_id: .None, drawn_for: .None, art: 0
+    }
+}
+fn layer_key(window: u64) -> draw.marks.Key { draw.marks.Key.of(("detail window", window)) }
+fn Held.is_facts(h: Held) -> bool { h.kind.is_facts() }
+/// Another commander in the same window.
+fn Held.turn_to(mut h: Held, subject: str) {
+    if h.subject == subject { return }
+    h.subject = subject.clone()
+    h.career = Career { state: .Busy, dossier: [] }
+    h.changes += 1
+    h.waits = true
+    h.read_for = .None
+    h.scroll = widget.core.PageScroll.resting(0.0)
+}
+
+// Laying out.
+
+/// On whole pixels, as everything in it.
+fn pixels_of(area: settings.details.Area, scale: f32) -> draw.marks.Rect { draw.marks.Rect.of((area.x * scale).round(), (area.y * scale).round(), (area.right() * scale).round(), (area.bottom() * scale).round()) }
+/// A commander's window with two columns opens wider.
+priv const TWO_COLUMNS: (f32, f32) = (900.0, 640.0)
+/// The size that it gets because its lines stand in one or two columns now. Nothing while that is the one it has.
+fn Held.resized(mut h: Held, window: settings.details.Window, columns: settings.choices.DossierColumns) -> Option<settings.details.Area> {
+    h.is_resizing = false
+    if !(h.kind is .Dossier) || h.columns == .Some(columns) { return .None }
+    let is_first = h.columns is .None
+    h.columns = .Some(columns)
+    let size = if columns is .Two { TWO_COLUMNS } else { h.kind.size() }
+    if is_first && size == (window.rect.w, window.rect.h) { return .None }
+    h.is_resizing = true
+    .Some(settings.details.Area { w: size.0, h: size.1, ..window.rect })
+}
+/// `pin_refused`: why the career can't be put onto the page. `named`: what the country with this tag is called; asked once for each `countries`.
+fn Held.lay_out(mut h: Held, window: settings.details.Window, look: app.bars.Look, countries: u64, pin_refused: Option<str>, named: str -> Option<str>) needs { draw.text.Measure, value.missing.Met, sys.maths.C64 } {
+    let whole = pixels_of(window.rect, look.scale)
+    let (width, cx) = (whole.width(), look.cx)
+    h.room = whole.height()
+    if h.is_facts() {
+        if h.told.is_empty() {
+            if window.withheld() { return }
+            h.told = [told_busy(h.title, h.hour)]
+            h.changes += 1
+        }
+        let stamp = draw.marks.Stamp.of((h.changes, width, cx.look))
+        if h.laid_for != .Some(stamp) {
+            h.laid_for = .Some(stamp)
+            h.revision += 1
+            let told: view Told = h.told[0]
+            h.facts = [FactsLaid.of(told.facts.title, told.facts, width, cx) { at => told.link(at) is .Some(_) }]
+            h.list_spots(cx.styles.frame.header_height)
+        }
+    } else {
+        if h.career.state is .Busy && window.withheld() { return }
+        h.name_country(countries, { tag => named(tag) })
+        let is_two = h.columns == .Some(.Two)
+        let d = draw.marks.Digest.new()
+        draw.marks.Keyed.feed(((h.changes, width, cx.look), (h.shut_bits(), h.is_menu_open, is_two)), mut d)
+        draw.marks.Keyed.feed(pin_refused, mut d)
+        draw.marks.Keyed.feed(h.country, mut d)
+        let stamp = d.stamp()
+        if h.laid_for != .Some(stamp) {
+            h.laid_for = .Some(stamp)
+            h.revision += 1
+            h.careers = [CareerLaid.of(h.career, h.hour, h.country, h.shut, if is_two { .Two } else { .One }, h.is_menu_open, pin_refused, width, cx)]
+            h.list_spots(0.0)
+        }
+    }
+    h.scroll.hold(h.most())
+    h.rect = whole.with_y(whole.y0, whole.y0 + h.body().y1)
+}
+priv fn Held.shut_bits(h: Held) -> u8 {
+    let bits: u8 = 0
+    for part in h.shut { bits = bits | (1u8 << std.arena.Ordinal.index(part).to_u8()) }
+    bits
+}
+fn Held.name_country(mut h: Held, countries: u64, named: str -> Option<str>) {
+    let tag: str = if h.career.dossier.is_empty() { "" } else { text_known(.Some(h.career.dossier[0].country.clone())) }
+    let is_still = if h.country_for is .Some(own) { own.0 == tag && own.1 == countries && own.2 == h.hour } else { false }
+    if is_still { return }
+    h.country = if tag.is_empty() { .None } else { named(tag) }
+    h.country_for = .Some((tag, countries, h.hour))
+}
+/// Once a layout: the places with their keys, those of the open menu behind all others.
+priv fn Held.list_spots(mut h: Held, header_height: f32) {
+    h.spots.clear()
+    if !h.facts.is_empty() { h.facts[0].put_spots(h.told[0].facts.title, h.told[0].facts, header_height, mut h.spots) }
+    h.menu_from = h.spots.len()
+    if !h.careers.is_empty() {
+        h.careers[0].put_spots(mut h.spots)
+        h.menu_from = h.spots.len()
+        for menu in h.careers[0].menu { for spot in menu.spots { h.spots.push(spot.clone()) } }
+    }
+    h.key_spots()
+}
+/// Read-only lines share the window's keyboard stop, but a reader needs a different
+/// key for each. Count within each fold, including lines clipped by the viewport.
+fn Held.key_spots(mut h: Held) {
+    let section = h.layer.key
+    let line: u64 = 0
+    h.keys.clear()
+    for spot in h.spots {
+        if spot.act is .Body {
+            h.keys.push(section.child(line))
+            line += 1
+        } else {
+            let key = spot.act.key(h.id.number)
+            if spot.act is .Fold(_) | .Unfold(_) {
+                section = key
+                line = 0
+            }
+            h.keys.push(key)
+        }
+    }
+}
+fn Held.is_laid(h: Held) -> bool { h.is_game() || !h.facts.is_empty() || !h.careers.is_empty() || (!h.battles.is_empty() && h.battles[0].arranged is .Some(_)) }
+/// Whether it can appear: laid out at its final size.
+fn Held.is_ready(h: Held) -> bool { if h.is_game() { return h.games[0].is_ready() }; h.is_laid() && !h.is_resizing && (h.battles.is_empty() || h.battles[0].is_settled) }
+/// Whether a menu lies over it.
+fn Held.has_menu(h: Held) -> bool { h.is_menu_open || (!h.battles.is_empty() && h.battles[0].left.menu is .Some(_)) }
+/// Where the lines are seen, from the corner of the window.
+fn Held.body(h: Held) -> draw.marks.Rect { if !h.facts.is_empty() { h.facts[0].body(h.room) } else if !h.careers.is_empty() { h.careers[0].body_at(h.room) } else if !h.battles.is_empty() { h.battles[0].body() } else { draw.marks.Rect {} } }
+fn Held.content(h: Held) -> f32 { if !h.facts.is_empty() { h.facts[0].content } else if !h.careers.is_empty() { h.careers[0].content } else if !h.battles.is_empty() { h.battles[0].content() } else { 0.0 } }
+fn Held.most(h: Held) -> f32 { (h.content() - h.body().height()).max(0.0) }
+/// The bar beside its lines; none under an open menu.
+fn Held.rail(h: Held, cx: widget.core.Cx) -> Option<widget.core.Rail> { if h.has_menu() || !h.is_laid() { .None } else { widget.core.Rail.inside(h.body(), h.scroll.at, h.content(), cx.styles.frame) } }
+
+// What is where.
+
+/// The order in which the keyboard goes through a commander's window, which is not that in which things lie.
+priv fn career_rank(act: draw.acts.DetailAct) -> u64 {
+    match act {
+        .Title => 0
+        .Previous => 1
+        .Next => 2
+        .Pin => 3
+        .Gear => 4
+        .Close => 5
+        .Retry => 6
+        .Unfold(_) => 7
+        _ => 8
+    }
+}
+priv const CAREER_RANKS: u64 = 8
+/// Arrows, Home and End scroll or go from line to line, and Escape closes something: the window takes them itself.
+priv const OWN_KEYS: ui.route.Keeps = ui.route.Keeps { across: true, down: true, escape: true }
+priv fn sense_of(spot: Spot) -> Option<ui.route.Sense> {
+    if spot.act is .Title { return .Some(ui.route.Sense.HANDLE) }
+    if spot.can_press || spot.act is .Row(_) { .Some(ui.route.Sense { keeps: OWN_KEYS, ..ui.route.Sense.CLICK }) } else { .None }
+}
+priv fn points_of(rect: draw.marks.Rect, scale: f32) -> draw.marks.Rect { draw.marks.Rect.of(rect.x0 / scale, rect.y0 / scale, rect.x1 / scale, rect.y1 / scale) }
+/// `within`: where windows may be seen, in points.
+fn Held.place(mut h: Held, within: draw.marks.Rect, look: app.bars.Look) {
+    let now = draw.marks.Stamp.of((h.revision, h.rect, within, (h.scroll.at, look.scale)))
+    if h.placed_for == .Some(now) { return }
+    h.placed_for = .Some(now)
+    h.layer.clear()
+    h.menu.clear()
+    let (scale, number) = (look.scale, h.id.number)
+    let whole = points_of(h.rect, scale)
+    h.layer.cover = .Some(whole.clipped(.Some(within)))
+    // All of it takes the keyboard first, for its lines to be scrolled by arrows.
+    h.layer.places.push(ui.route.Place { exact: true, key: draw.acts.DetailAct.Body.key(number), rect: whole, clip: .Some(within), sense: ui.route.Sense { clicks: true, stops: true, keeps: OWN_KEYS } })
+    let body = points_of(h.body().moved(h.rect.x0, h.rect.y0), scale).clipped(.Some(within))
+    if h.is_facts() { for at in 0..h.spots.len() { h.put_place(at, within, body, scale) } } else {
+        for rank in 0..CAREER_RANKS { for at in 0..h.menu_from { if career_rank(h.spots[at].act) == rank { h.put_place(at, within, body, scale) } } }
+    }
+    if h.rail(look.cx) is .Some(rail) {
+        let rect = points_of(rail.hit(look.cx.styles.frame.rail_gap).moved(h.rect.x0, h.rect.y0), scale)
+        h.layer.places.push(ui.route.Place { exact: true, key: draw.acts.DetailAct.Rail.key(number), rect, clip: .Some(within), sense: ui.route.Sense.HANDLE })
+    }
+    h.menu.opener = .None
+    h.menu.cover = .None
+    if h.careers.is_empty() || h.careers[0].menu.is_empty() { return }
+    h.menu.opener = .Some(draw.acts.DetailAct.Gear.key(number))
+    h.menu.cover = .Some(points_of(h.careers[0].menu[0].rect.moved(h.rect.x0, h.rect.y0), scale).clipped(.Some(within)))
+    for at in h.menu_from..h.spots.len() {
+        let rect = points_of(h.spots[at].rect.moved(h.rect.x0, h.rect.y0), scale)
+        h.menu.places.push(ui.route.Place { exact: true, key: h.keys[at], rect, clip: .Some(within), sense: ui.route.Sense { keeps: ui.route.Keeps { escape: true }, ..ui.route.Sense.CLICK } })
+    }
+}
+priv fn Held.put_place(mut h: Held, at: u64, within: draw.marks.Rect, body: draw.marks.Rect, scale: f32) {
+    let .Some(sense) = sense_of(h.spots[at]) else { return }
+    let rect = points_of(h.spots[at].at(h.scroll.at).moved(h.rect.x0, h.rect.y0), scale)
+    // A commander's window is dragged by all of its header; the buttons lie above that.
+    if h.spots[at].act is .Title && !h.careers.is_empty() { rect = rect.with_x(rect.x0, h.rect.x1 / scale) }
+    h.layer.places.push(ui.route.Place { exact: true, key: h.keys[at], rect, clip: .Some(if h.spots[at].scrolls { body } else { within }), sense })
+}
+/// What of it a key means; nothing for the keys of others.
+fn Held.act_at(h: Held, key: draw.marks.Key) -> Option<draw.acts.DetailAct> {
+    let number = h.id.number
+    if key == h.layer.key || key == h.menu.key || key == draw.acts.DetailAct.Body.key(number) { return .Some(.Body) }
+    if key == draw.acts.DetailAct.Rail.key(number) { return .Some(.Rail) }
+    if h.keys.find_index({ own => own == key }) is .Some(at) { .Some(h.spots[at].act) } else { .None }
+}
+fn Held.spot(h: Held, act: draw.acts.DetailAct) -> Option<u64> { h.spots.find_index({ spot => spot.act == act }) }
+/// A point of the main window, from the corner of this one.
+fn Held.inside(h: Held, at: draw.marks.Point, scale: f32) -> draw.marks.Point { draw.marks.Point { x: at.x * scale - h.rect.x0, y: at.y * scale - h.rect.y0 } }
+/// Scrolls until something is seen that has the keyboard now.
+fn Held.reveal(mut h: Held, act: draw.acts.DetailAct) {
+    if h.is_facts() {
+        if act is .Row(row) { h.scroll.jump(h.facts[0].reveal(h.room, h.scroll.at, row.to_u64()), h.most()) }
+        return
+    }
+    let .Some(at) = h.spot(act) else { return }
+    if !h.spots[at].scrolls { return }
+    let (body, rect) = (h.body(), h.spots[at].rect)
+    h.scroll.jump(h.scroll.at.max(rect.y1 - body.y0 - body.height()).min(rect.y0 - body.y0), h.most())
+}
+
+// Drawing.
+
+fn Held.pointed(h: Held, scale: f32, router: ui.route.Router) -> Pointed {
+    let own = Pointed {}
+    let is_here = router.is_hovered(draw.acts.DetailAct.Body.key(h.id.number))
+    for at in 0..h.keys.len() {
+        let key = h.keys[at]
+        if router.is_hovered(key) {
+            is_here = true
+            if h.spots[at].can_press || h.spots[at].act is .Item { .. } { own.over = .Some(h.spots[at].act) }
+        }
+        if router.has_ring(key) || (h.spots[at].act is .Row(_) && router.has_keys(key)) { own.ring = .Some(h.spots[at].act) }
+    }
+    if is_here && router.pointer() is .Some(at) { own.at = .Some(h.inside(at, scale)) }
+    own
+}
+/// Builds what looks different. 1 us when nothing does.
+fn Held.draw(mut h: Held, look: app.bars.Look, router: ui.route.Router) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    if !h.is_laid() { return }
+    let cx = look.cx
+    let pointed = h.pointed(look.scale, router)
+    let (over, ring): (Option<draw.marks.Key>, Option<draw.marks.Key>) = (if pointed.over is .Some(act) { .Some(act.key(0)) } else { .None }, if pointed.ring is .Some(act) { .Some(act.key(0)) } else { .None })
+    if !h.battles.is_empty() { return h.draw_battle(pointed, cx) }
+    let hint: Option<u64> = if pointed.at is .Some(at) && !h.careers.is_empty() { h.careers[0].hint_at(at, h.room, h.scroll.at) } else { .None }
+    let art = draw.icons.Atlas.invalidation_revision()
+    if h.art != art {
+        h.sheet.out.forget()
+        h.art = art
+    }
+    let now = draw.marks.Stamp.of(((h.revision, cx.look, art), (h.scroll.at, h.room), (over, ring, hint), draw.icons.Atlas.revision()))
+    if h.drawn_for == .Some(now) { return }
+    h.drawn_for = .Some(now)
+    if !h.facts.is_empty() { h.facts[0].draw(mut h.sheet.out, h.told[0].facts, h.room, h.scroll.at, pointed, h.revision, cx) }
+    if !h.careers.is_empty() { h.careers[0].draw(mut h.sheet.out, h.room, h.scroll.at, pointed, h.revision, cx) }
+    h.sheet.settle(draw.marks.Fades.NONE)
+}
+
+// Speaking.
+
+fn Held.name(h: Held) -> str { if h.is_game() { h.title.clone() } else if !h.battles.is_empty() { h.title.clone() } else if h.kind is .Dossier { h.career.title() } else if h.told.is_empty() { h.title.clone() } else { h.told[0].facts.title.clone() } }
+/// What of a control is seen, in pixels of the main window.
+fn Held.seen_at(h: Held, at: u64) -> draw.marks.Rect { h.spots[at].seen(h.body(), h.scroll.at).moved(h.rect.x0, h.rect.y0) }
+fn Held.say(h: Held, mut spoken: ui.spoken.Page, scale: f32) {
+    let .Some(placed) = h.placed_for else { return }
+    let root = window.access.Node { modal: false, ..ui.spoken.holder(.Dialog, h.name()) }
+    spoken.group(h.layer.key, placed, points_of(h.rect, scale), root) { mut group =>
+        for at in 0..h.spots.len() {
+            let rect = h.seen_at(at)
+            if rect.is_empty() { continue }
+            let spot: view Spot = h.spots[at]
+            let node = window.access.Node { value: spot.value.clone(), disabled: spot.is_held, toggled: if spot.is_on is .Some(on) { .Some(if on { .On } else { .Off }) } else { .None }, expanded: spot.expanded, ..ui.spoken.holder(spot.role, spot.name) }
+            let sense = if spot.can_press { ui.route.Sense.CLICK } else if spot.act is .Row(_) { ui.route.Sense { stops: true } } else { ui.route.Sense.HOVER }
+            let _ = group.say(ui.route.Place { key: h.keys[at], rect: points_of(rect, scale), sense }, node, .None)
+        }
+    }
+}

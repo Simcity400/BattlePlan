@@ -1,0 +1,30 @@
+{
+ "about": "A recording opens in the history that is asked for and keeps it, one that the user chose in the app is the one a session from that profile opens, and a parent or an hour that does not fit is refused without changing what is open",
+ "from": ["agent_cli.rs app_open_uses_the_requested_ancestry_and_rejects_invalid_joins_and_hours"],
+ "recordings": {"campaign": "agent-history", "other": "agent-switch"},
+ "steps": [
+  [["recording", "branches", "$(campaign)"], "usual = [branch.number for branch in it.branches]"],
+  [["recording", "branches", "$(campaign)", "--join", "2:0"], "added = [branch for branch in it.branches if branch.number not in usual][0]", "main = it.main"],
+  [["session", "start", "history"]],
+  [["app", "open", "$(campaign)", "--session", "history"]],
+  [["app", "open", "$(campaign)", "--session", "history", "--join", "2:0", "--branch", "$(added.number)"], "it.recording.branch == added.number"],
+  [["app", "open", "$(campaign)", "--session", "history", "--branch", "$(added.number)", "--hour", "$(added.end.hour)"], "it.recording.branch == added.number"],
+  {"play": [{"opened": "$(campaign)"}, {"app": {"ChooseJoin": {"role": 0, "segment": "2", "parent": "0"}}}, 2, "settle", 2],
+   "so": [
+    "own_id = it.app.campaigns[0].recording",
+    "saved = read_json(config + '/campaign-notes.json')",
+    "chosen = saved.document.campaigns[own_id].joins",
+    "[(key.split(':')[1], chosen[key]) for key in chosen] == [('2', '0')]",
+    "origin = list(chosen)[0].split(':')[0]"]},
+  {"write": "$(config)/campaign-notes.json", "json": {"version": 1, "document": "$({**defaults.notes, 'campaigns': {own_id: {**saved.document.campaigns[own_id], 'joins': {origin + ':2': '0', origin + ':1': '999'}, 'branch': None, 'place': None}}})"}},
+  [["session", "start", "saved", "--from-profile", "--data", "$(run)/data"]],
+  [["app", "open", "$(campaign)", "--session", "saved", "--branch", "$(added.number)"], "it.recording.branch == added.number"],
+  [["app", "open", "$(other)", "--session", "history", "--hour", "23"]],
+  {"each": [["app", "open", "$(campaign)", "--session", "history", "--join", "2"], ["app", "open", "$(campaign)", "--session", "history", "--join", "2:999"]],
+   "so": [
+    "fails join.invalid"]},
+  [["app", "playback", "--session", "history"], "it.playhead.hour == 23"],
+  [["app", "open", "$(campaign)", "--session", "history", "--branch", "$(main)", "--hour", "44"], "it.recording.branch == main and it.playhead.hour == 44"],
+  [["app", "open", "$(campaign)", "--session", "history", "--hour", "999"], "fails hour.outside"]
+ ]
+}

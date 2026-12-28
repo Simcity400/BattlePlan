@@ -1,0 +1,217 @@
+/// `parity_map_click RECORDING READS HOUR ..`: the state of an hour (`record.hour.StateShelf`) against the file, cell by cell, and what it costs.
+///
+/// READS is `all` for every table that the run has, or a file with a table and its columns in each line (`States owner state`, `*` for all of them). For each hour: the state made from nothing and out of that of the hour
+/// before in the list; then every column of the hour itself, of the one before, the next, and those a day and a week away, read through the state and read from the file. Clicks, windows, cards and scripts get the state
+/// by no other way than this reading, so where no cell differs no text can.
+///
+/// MC_TABLES=1: also what the hour behind it costs, out of its state, and which tables cost most when each is read alone, the best of three.
+/// MC_FLAGS=N: nothing of all that, but at N hours of each run whether every flag that the hour's countries show is among those that are read for the whole campaign (`map.layers.counters.flags_of_campaign`).
+/// MC_WRONG=1: the file is read an hour late, MC_WRONG=2: one cell of each table's first column is another one. Both have to be found.
+namespace parity_map_click
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let args = std.os.args()
+    if args.len() < 3 {
+        std.sys.Stdio.eprintln("usage: RECORDING READS HOUR ..")
+        return 2
+    }
+    let wrong: u64 = match std.sys.Env.var("MC_WRONG") ?? "" { "1" => 1, "2" => 2, _ => 0 }
+    let tells_tables = (std.sys.Env.var("MC_TABLES") ?? "") != ""
+    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.process.Native, std.Unsafe } {
+        if (try run(args, wrong, tells_tables)) is .Err(broken) {
+            std.sys.Stdio.eprintln("refused: ${broken.why}")
+            return 1
+        }
+        0
+    }
+}
+struct Broken { why: str }
+bundle All = { record.file.Reading, std.tasks.Tasks, std.sys.Stdio, std.sys.Fs, sys.process.Native }
+
+priv fn millis(from: u64) -> str {
+    let tenths = (std.perf.now_ns() - from) / 100_000
+    "${tenths / 10}.${tenths % 10}"
+}
+priv fn run(args: Vec<str>, wrong: u64, tells_tables: bool) needs { All, std.sys.Env } fails { Broken } {
+    let unpacker = record.file.Unpacker.open()
+    let opened = try record.file.Recording.open_runs(args[0], .Today, mut unpacker)
+    unpacker.close()
+    match move opened {
+        .Err(_) => fail Broken { why: "cannot open ${args[0]}" }
+        .Ok(on) => {
+            on.hold_epochs()
+            let hours = content.parser.scan_i64(std.bytes.of_str(std.sys.Env.var("MC_FLAGS") ?? "")).stored() ?? 0
+            let done = if hours > 0 { try flags_of_hours(on, hours.to_i32()) } else { try with_recording(on, args, wrong, tells_tables) }
+            on.close()
+            if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+        }
+    }
+}
+priv fn flags_of_hours(on: record.file.Recording, count: i32) needs { All } fails { Broken } {
+    let clock = std.perf.now_ns()
+    let all: std.BTreeSet<Vec<str>> = std.BTreeSet.new()
+    for names in map.layers.counters.flags_of_campaign(on, record.hour.Kept.nothing()) { let _ = all.insert(names.clone()) }
+    std.sys.Stdio.eprintln("${all.len()} flags of the campaign in ${millis(clock)} ms")
+    let wanted = map.hour.Wanted.nothing()
+    for column in map.layers.counters.Countries.reads() { wanted.add(column) }
+    let (hours, countries, late): (u64, u64, u64) = (0, 0, 0)
+    let shown: std.BTreeSet<Vec<str>> = std.BTreeSet.new()
+    for run in on.runs {
+        let (first, through) = (run.directory.first, run.directory.through)
+        for step in 0..count {
+            let hour = (first.to_i64() + (through.to_i64() - first.to_i64()) * step.to_i64() / std.num.max(count.to_i64() - 1, 1)).to_i32()
+            let (history, columns) = map.hour.History.at_first(on, wanted, map.hour.Moment { at: record.file.RunHour { run: run.directory.run, hour }, read_from: first })
+            hours += 1
+            for names in map.layers.counters.flags_of(columns.look(history)) {
+                if names.is_empty() { continue }
+                countries += 1
+                let _ = shown.insert(names.clone())
+                if all.contains(names) { continue }
+                late += 1
+                if late <= 12 { std.sys.Stdio.eprintln("  hour $hour of run ${run.directory.run}: ${std.text.join(names, " ")} is not among them") }
+            }
+        }
+    }
+    std.sys.Stdio.eprintln("$hours hours, $countries countries, ${shown.len()} different flags shown, $late not among those of the campaign")
+}
+priv fn wanted_of(on: record.file.Recording, run: u32, name: str) -> Vec<record.derive.Wanted> needs { All } fails { Broken } {
+    let reads: Vec<record.derive.Reads> = []
+    if name == "all" {
+        let .Some(own) = on.run(run) else { return [] }
+        for table in own.directory.tables { if table.table is .Recorded(id) && record.tables.Table.of(id) is .Some(known) && !known.is_log() { reads.push(record.derive.Reads { table: known, columns: "*" }) } }
+        return record.derive.gathered(reads)
+    }
+    let bytes = std.sys.Fs.read(name) catch { _ => fail Broken { why: "cannot read $name" } }
+    for line in std.text.from_utf8_lossy(bytes).split("\n") {
+        let words = line.split(" ")
+        if words.len() < 2 { continue }
+        for id in 0..record.tables.TABLE_COUNT {
+            let .Some(table) = record.tables.Table.of(id.to_u16()) else { continue }
+            if table.name() == words[0] { reads.push(record.derive.Reads { table, columns: line[words[0].len() + 1..].clone() }) }
+        }
+    }
+    record.derive.gathered(reads)
+}
+priv fn with_recording(on: record.file.Recording, args: Vec<str>, wrong: u64, tells_tables: bool) needs { All } fails { Broken } {
+    let (cells, differing, tables): (u64, u64, u64) = (0, 0, 0)
+    let shelf_of: Option<u32> = .None
+    let shelves = Vec.new_linear<record.hour.StateShelf>()
+    let wishes: Vec<record.hour.Wish> = []
+    for word in args[2..] {
+        let hour = (content.parser.scan_i64(std.bytes.of_str(word)).stored() ?? 0).to_i32()
+        let found: Option<(u32, i32, i32)> = .None
+        for own in on.runs { if own.directory.first <= hour && hour <= own.directory.through { found = .Some((own.directory.run, own.directory.first, own.directory.through)) } }
+        let .Some((run, first, through)) = found else { continue }
+        let at = record.file.RunHour { run, hour }
+        if shelf_of != .Some(run) {
+            shelf_of = .Some(run)
+            wishes = [own.wish() for own in (try wanted_of(on, run, args[1])).ok() ?? []]
+            std.mem.replace(mut shelves, Vec.new_linear<record.hour.StateShelf>()).drain_with { move one => one.close() }
+            shelves.push_linear(record.hour.StateShelf.new(wishes.clone()))
+            let columns: u64 = 0
+            for own in wishes { columns += own.fields.len() }
+            std.sys.Stdio.eprintln("run $run: ${wishes.len()} tables, $columns columns, ${std.tasks.Tasks.width()} threads")
+        }
+        let clock = std.perf.now_ns()
+        let _ = shelves[0].look(on, at, true) { kept => kept.state_bytes() }
+        let stepped = millis(clock)
+        let whole: Vec<str> = []
+        let bytes: u64 = 0
+        for _ in 0u64..3 {
+            shelves[0].forget()
+            clock = std.perf.now_ns()
+            bytes = shelves[0].look(on, at, true) { kept => kept.state_bytes() }
+            whole.push(millis(clock))
+        }
+        std.sys.Stdio.eprintln("hour $hour: from nothing ${std.text.join(whole, " ")} ms, ${bytes / 1024} KiB; as the next of the list $stepped ms")
+        if tells_tables { cost_of(on, shelves[0], wishes, at, through) }
+        for away in [0i32, -1, 1, 24, -168] {
+            let there = record.file.RunHour { hour: hour + away, ..at }
+            if there.hour < first || there.hour > through { continue }
+            let late = record.file.RunHour { hour: if wrong == 1 { std.num.max(there.hour - 1, first) } else { there.hour }, ..at }
+            let plain = record.hour.read(on, record.hour.Kept.nothing(), wishes, [late])
+            let clock_ = std.perf.now_ns()
+            let told = shelves[0].look(on, at, false) { kept => record.hour.read(on, kept, wishes, [there]) }
+            let took = millis(clock_)
+            let (seen, bad): (u64, Vec<str>) = (0, [])
+            for i in 0..wishes.len() {
+                let (count, is_same) = compared(told[i], plain[i], wrong == 2)
+                seen += count
+                tables += 1
+                if !is_same { bad.push(if wishes[i].table is .Recorded(id) && record.tables.Table.of(id) is .Some(known) { known.name() } else { "table $i" }) }
+            }
+            cells += seen
+            differing += bad.len()
+            std.sys.Stdio.eprintln("  hour ${there.hour} through the state: $took ms, $seen cells, ${bad.len()} tables differ${if bad.is_empty() { "" } else { ": ${std.text.join(bad.view_of()[0..std.num.min(bad.len(), 6u64)].to_vec(), " ")}" }}")
+        }
+    }
+    shelves.drain_with { move one => one.close() }
+    std.sys.Stdio.eprintln("$cells cells of $tables tables compared, $differing tables differ")
+}
+/// How long the temperatures of all provinces take at the hour, by one thread and by all: five times each, from nothing.
+priv fn heat_of(on: record.file.Recording, at: record.file.RunHour) needs { All } {
+    let reads = [record.derive.Reads { table: .WeatherProvinces, columns: "*" }, record.derive.Reads { table: .TemperatureContent, columns: "*" }]
+    let (frame, _) = record.derive.read_frame(on, record.hour.Kept.nothing(), reads, at)
+    let clock = std.perf.now_ns()
+    let read = try frame.complete<record.tables.domains.weather.WeatherProvinceRow>()
+    let made = millis(clock)
+    let .Ok(rows) = read else { return std.sys.Stdio.eprintln("  temperatures: no rows") }
+    let kept = try frame.complete<record.tables.domains.weather.TemperatureContentRow>()
+    let .Ok(contents) = kept else { return std.sys.Stdio.eprintln("  temperatures: ${rows.len()} rows, no content in the recording") }
+    if contents.is_empty() || rows.is_empty() { return std.sys.Stdio.eprintln("  temperatures: ${rows.len()} rows, ${contents.len()} contents") }
+    let .Value(facts) = contents[0].content else { return std.sys.Stdio.eprintln("  temperatures: content not recorded") }
+    let plan: Result<record.tables.domains.weather.temperature.Plan, str> = .Ok(record.tables.domains.weather.temperature.Plan.new(record.tables.domains.weather.temperature.content_of(facts)))
+    let hours: u64 = if rows[0].temperature_pass is .Value(.Some(pass)) { pass.hours.len() } else { 0 }
+    let (one, all, told): (Vec<str>, Vec<str>, Vec<str>) = ([], [], [])
+    for _ in 0u64..5 {
+        let (memo, other) = (record.tables.domains.weather.temperature.Memo.holding(), record.tables.domains.weather.temperature.Memo.holding())
+        clock = std.perf.now_ns()
+        let first = try memo.states(1, at.hour, rows, plan, .None)
+        one.push(millis(clock))
+        if first is .Err(why) && told.is_empty() { told.push(why.why.clone()) }
+        clock = std.perf.now_ns()
+        let second = try other.states_by_all(1, at.hour, rows, plan, { => false })
+        all.push(millis(clock))
+        if first is .Ok(a) && second is .Ok(b) && a != b { told.push("THEY DIFFER") }
+    }
+    std.sys.Stdio.eprintln("  temperatures: ${rows.len()} provinces, $hours hours, ${facts.settings.provinces_per_update} an hour; rows made in $made ms; one thread ${std.text.join(one, " ")}; all ${std.text.join(all, " ")} ${std.text.join(told, "; ")}")
+}
+priv fn cost_of(on: record.file.Recording, shelf: record.hour.StateShelf, wishes: [record.hour.Wish], at: record.file.RunHour, through: i32) needs { All } {
+    if at.hour < through {
+        let clock = std.perf.now_ns()
+        let _ = shelf.look(on, record.file.RunHour { hour: at.hour + 1, ..at }, true) { kept => kept.state_bytes() }
+        std.sys.Stdio.eprintln("  the hour behind it, out of this state: ${millis(clock)} ms")
+        let _ = shelf.look(on, at, true) { kept => kept.state_bytes() }
+    }
+    heat_of(on, at)
+    let costs: Vec<(u64, u64)> = []
+    let sum: u64 = 0
+    for i in 0..wishes.len() {
+        let best: u64 = std.u64.MAX
+        for _ in 0u64..3 {
+            let clock = std.perf.now_ns()
+            let _ = record.hour.read(on, record.hour.Kept.nothing(), [wishes[i].clone()], [at])
+            best = std.num.min(best, std.perf.now_ns() - clock)
+        }
+        sum += best
+        costs.push((best, i))
+    }
+    costs.sort_by { a, b => b.0.cmp(a.0) }
+    let told: Vec<str> = []
+    for (nanos, i) in costs.view_of()[0..std.num.min(costs.len(), 14u64)] { told.push("${if wishes[i].table is .Recorded(id) && record.tables.Table.of(id) is .Some(known) { known.name() } else { "table $i" }} ${nanos / 1000}") }
+    std.sys.Stdio.eprintln("  each table alone: ${sum / 1000} us together; ${std.text.join(told, ", ")}")
+}
+/// How many cells, and whether all of them are the same. `spoils`: the first is taken for another one.
+priv fn compared(a: record.hour.Planes, b: record.hour.Planes, spoils: bool) -> (u64, bool) {
+    if a.standing != b.standing || a.len() != b.len() || a.columns.len() != b.columns.len() { return (0, false) }
+    let count: u64 = 0
+    let is_same = true
+    for row in 0..a.len() {
+        if a.shows(row) != b.shows(row) || !a.alive.same_cell(row, b.alive, row) { is_same = false }
+        for at in 0..a.columns.len() {
+            count += 1
+            if spoils && row == 0 && at == 0 || !a.columns[at].same_cell(row, b.columns[at], row) { is_same = false }
+        }
+    }
+    (count, is_same)
+}

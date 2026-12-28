@@ -1,0 +1,288 @@
+/// Directions, distances and moves of the hinting machine: 26.6 pixels along directions in 2.14.
+namespace glyph.hint
+
+@inline fn down(x: i32) -> i32 { x & -64 }
+@inline @overflow(wrap) fn nearest(x: i32) -> i32 { (x + 32) & -64 }
+@inline @overflow(wrap) fn up(x: i32) -> i32 { (x + 63) & -64 }
+
+@inline @overflow(wrap) fn size_of(x: i32) -> i32 { if x < 0 { 0 - x } else { x } }
+
+/// `a * b / 0x4000`, rounded.
+@inline @overflow(wrap)
+fn mul14(a: i32, b: i32) -> i32 {
+    let v = a.to_i64() * b.to_i64()
+    ((v + 0x2000 + (v >> 63)) >> 14).to_i32()
+}
+@inline @overflow(wrap)
+fn dot14(ax: i32, ay: i32, bx: i32, by: i32) -> i32 {
+    let v = ax.to_i64() * bx.to_i64() + ay.to_i64() * by.to_i64()
+    ((v + 0x2000 + (v >> 63)) >> 14).to_i32()
+}
+/// `a * b / c`, cut off.
+@overflow(wrap)
+fn mul_div_down(a: i32, b: i32, c: i32) -> i32 {
+    let less = false
+    let (a, b, c) = ({ if a < 0 { less = !less; 0 - a } else { a } }, { if b < 0 { less = !less; 0 - b } else { b } }, { if c < 0 { less = !less; 0 - c } else { c } })
+    let d: i64 = if c > 0 { a.to_i64() * b.to_i64() / c.to_i64() } else { 0x7fff_ffff }
+    if less { 0 - d.to_i32() } else { d.to_i32() }
+}
+
+/// A vector of length one, in 2.14.
+@overflow(wrap)
+fn unit(x: i32, y: i32) -> Spot {
+    if x == 0 { return Spot { x: 0, y: if y == 0 { 0 } else if y < 0 { -0x4000 } else { 0x4000 } } }
+    if y == 0 { return Spot { x: if x < 0 { -0x4000 } else { 0x4000 }, y: 0 } }
+    let ux = if x < 0 { 0u32 - x.to_u32() } else { x.to_u32() }
+    let uy = if y < 0 { 0u32 - y.to_u32() } else { y.to_u32() }
+    let len = if ux > uy { ux + (uy >> 1) } else { uy + (ux >> 1) }
+    let shift = len.leading_zeros().to_i32()
+    shift -= 15 + (if len >= (0xaaaa_aaaau32 >> shift.to_u32()) { 1 } else { 0 })
+    if shift > 0 {
+        ux = ux << shift.to_u32()
+        uy = uy << shift.to_u32()
+        len = if ux > uy { ux + (uy >> 1) } else { uy + (ux >> 1) }
+    } else {
+        let back = (0 - shift).to_u32()
+        ux = ux >> back
+        uy = uy >> back
+        len = len >> back
+    }
+    let b: i32 = 0x10000 - len.to_i32()
+    let (px, py) = (ux.to_i32(), uy.to_i32())
+    loop {
+        let u = (px + ((px * b) >> 16)).to_u32()
+        let v = (py + ((py * b) >> 16)).to_u32()
+        let z = (0 - (u * u + v * v).to_i32()) / 0x200
+        z = z * ((0x10000 + b) >> 8) / 0x10000
+        b += z
+        if z <= 0 { return Spot { x: u.to_i32() * (if x < 0 { -1 } else { 1 }) / 4, y: v.to_i32() * (if y < 0 { -1 } else { 1 }) / 4 } }
+    }
+}
+
+/// The direction from one point to another, or across it.
+@overflow(wrap)
+fn direction(p1: Spot, p2: Spot, across: bool) -> Spot {
+    let a = p1.x - p2.x
+    let b = p1.y - p2.y
+    if a == 0 && b == 0 { return unit(0x4000, 0) }
+    if across { unit(0 - b, a) } else { unit(a, b) }
+}
+
+/// After a change of a direction.
+@overflow(wrap)
+fn Machine.settle_directions(mut m: Machine) {
+    let (p, f, d) = (m.state.projection, m.state.freedom, m.state.dual)
+    let share = if f.x == 0x4000 { p.x } else if f.y == 0x4000 { p.y } else { (p.x * f.x + p.y * f.y) >> 14 }
+    m.state.projection_along = if p.x == 0x4000 { .X } else if p.y == 0x4000 { .Y } else { .Both }
+    m.state.dual_along = if d.x == 0x4000 { .X } else if d.y == 0x4000 { .Y } else { .Both }
+    m.state.freedom_along = if share == 0x4000 && f.x == 0x4000 { .X } else if share == 0x4000 && f.y == 0x4000 { .Y } else { .Both }
+    m.state.share = if size_of(share) < 0x400 { 0x4000 } else { share }
+}
+
+@inline @overflow(wrap)
+fn measured(along: Along, by: Spot, v1: Spot, v2: Spot) -> i32 {
+    match along {
+        .X => v1.x - v2.x
+        .Y => v1.y - v2.y
+        .Both => dot14(v1.x - v2.x, v1.y - v2.y, by.x, by.y)
+    }
+}
+/// The distance as it is now, and the one before any program ran.
+fn State.distance(s: State, v1: Spot, v2: Spot) -> i32 { measured(s.projection_along, s.projection, v1, v2) }
+fn State.old_distance(s: State, v1: Spot, v2: Spot) -> i32 { measured(s.dual_along, s.dual, v1, v2) }
+
+@overflow(wrap)
+fn State.round(s: State, distance: i32) -> i32 {
+    let less = distance < 0
+    let size = if less { 0 - distance } else { distance }
+    match s.rounding {
+        .Off => return distance
+        .Super => {
+            let value = ((size + (s.threshold - s.phase)) & (0 - s.period)) + s.phase
+            let value = if value < 0 { s.phase } else { value }
+            return if less { 0 - value } else { value }
+        }
+        .Super45 => {
+            let value = ((size + (s.threshold - s.phase)) / s.period) * s.period + s.phase
+            let value = if value < 0 { s.phase } else { value }
+            return if less { 0 - value } else { value }
+        }
+        _ => {}
+    }
+    let value = match s.rounding {
+        .HalfGrid => down(size) + 32
+        .DoubleGrid => (size + 16) & -32
+        .Down => down(size)
+        .Up => up(size)
+        _ => nearest(size)
+    }
+    if less { std.num.min(0 - value, 0) } else { std.num.max(value, 0) }
+}
+
+const ORIGIN: Spot = Spot { x: 0, y: 0 }
+
+fn Machine.point(m: Machine, zone: u8, i: u64) -> Spot fails { Halt } {
+    if i >= m.zones[zone.to_u64()].points.len() { fail Halt {} }
+    m.zones[zone.to_u64()].points[i]
+}
+fn Machine.original(m: Machine, zone: u8, i: u64) -> Spot fails { Halt } {
+    if i >= m.zones[zone.to_u64()].original.len() { fail Halt {} }
+    m.zones[zone.to_u64()].original[i]
+}
+fn Machine.unscaled(m: Machine, zone: u8, i: u64) -> Spot {
+    if i >= m.zones[zone.to_u64()].unscaled.len() { return ORIGIN }
+    m.zones[zone.to_u64()].unscaled[i]
+}
+fn Machine.put(mut m: Machine, zone: u8, i: u64, to: Spot) fails { Halt } {
+    if i >= m.zones[zone.to_u64()].points.len() { fail Halt {} }
+    m.zones[zone.to_u64()].points[i] = to
+}
+fn Machine.put_original(mut m: Machine, zone: u8, i: u64, to: Spot) fails { Halt } {
+    if i >= m.zones[zone.to_u64()].original.len() { fail Halt {} }
+    m.zones[zone.to_u64()].original[i] = to
+}
+/// Whether a zone has such a point; the one behind the last still passes, and stops the program when it is used.
+fn Machine.has(m: Machine, zone: u8, i: u64) -> bool { i <= m.zones[zone.to_u64()].points.len() }
+fn Machine.mark(mut m: Machine, zone: u8, i: u64, flags: u8) fails { Halt } {
+    if i >= m.zones[zone.to_u64()].flags.len() { fail Halt {} }
+    m.zones[zone.to_u64()].flags[i] = m.zones[zone.to_u64()].flags[i] | flags
+}
+fn Machine.marked(m: Machine, zone: u8, i: u64, flag: u8) -> bool fails { Halt } {
+    if i >= m.zones[zone.to_u64()].flags.len() { fail Halt {} }
+    m.zones[zone.to_u64()].flags[i] & flag != 0
+}
+
+/// Moves a point along the freedom direction until its distance has changed by `by`.
+@overflow(wrap)
+fn Machine.move_by(mut m: Machine, zone: u8, i: u64, by: i32) fails { Halt } {
+    let s = m.state
+    let to = m.point(zone, i)?
+    match s.freedom_along {
+        .X => {
+            if !s.calm { to.x += by }
+            m.put(zone, i, to)?
+            m.mark(zone, i, TOUCHED_X)?
+        }
+        .Y => {
+            if !s.settled() { to.y += by }
+            m.put(zone, i, to)?
+            m.mark(zone, i, TOUCHED_Y)?
+        }
+        .Both => {
+            if s.freedom.x != 0 {
+                if !s.calm { to.x += glyph.outline.mul_div(by, s.freedom.x, s.share) }
+                m.put(zone, i, to)?
+                m.mark(zone, i, TOUCHED_X)?
+            }
+            if s.freedom.y != 0 {
+                if !s.settled() { to.y += glyph.outline.mul_div(by, s.freedom.y, s.share) }
+                m.put(zone, i, to)?
+                m.mark(zone, i, TOUCHED_Y)?
+            }
+        }
+    }
+}
+@overflow(wrap)
+fn Machine.move_original(mut m: Machine, zone: u8, i: u64, by: i32) fails { Halt } {
+    let s = m.state
+    let to = m.original(zone, i)?
+    match s.freedom_along {
+        .X => to.x += by
+        .Y => to.y += by
+        .Both => {
+            if s.freedom.x != 0 { to.x += glyph.outline.mul_div(by, s.freedom.x, s.share) }
+            if s.freedom.y != 0 { to.y += glyph.outline.mul_div(by, s.freedom.y, s.share) }
+        }
+    }
+    m.put_original(zone, i, to)?
+}
+/// Moves a point of the third zone by so many pixels each way.
+@overflow(wrap)
+fn Machine.shift(mut m: Machine, i: u64, by: Spot, touch: bool) fails { Halt } {
+    let s = m.state
+    if s.freedom.x != 0 {
+        if !s.calm {
+            let to = m.point(s.zp2, i)?
+            m.put(s.zp2, i, Spot { x: to.x + by.x, y: to.y })?
+        }
+        if touch { m.mark(s.zp2, i, TOUCHED_X)? }
+    }
+    if s.freedom.y != 0 {
+        if !s.settled() {
+            let to = m.point(s.zp2, i)?
+            m.put(s.zp2, i, Spot { x: to.x, y: to.y + by.y })?
+        }
+        if touch { m.mark(s.zp2, i, TOUCHED_Y)? }
+    }
+}
+
+@derive(Copy)
+struct Moved { zone: u8, i: u64, by: Spot }
+/// How far the point that others follow has moved.
+fn Machine.leader(m: Machine, step: u8) -> Moved fails { Halt } {
+    let s = m.state
+    let (zone, i) = if step & 1 != 0 { (s.zp0, s.rp1) } else { (s.zp1, s.rp2) }
+    let distance = s.distance(m.point(zone, i)?, m.original(zone, i)?)
+    Moved { zone, i, by: Spot { x: glyph.outline.mul_div(distance, s.freedom.x, s.share), y: glyph.outline.mul_div(distance, s.freedom.y, s.share) } }
+}
+
+@inline fn Spot.along(spot: Spot, x: bool) -> i32 { if x { spot.x } else { spot.y } }
+
+/// Moves the points that no step touched along with the touched ones beside them on their contour.
+fn Zone.fill(mut z: Zone, x: bool) fails { Halt } {
+    let flag = if x { TOUCHED_X } else { TOUCHED_Y }
+    let at: u64 = 0
+    for k in 0..z.ends.len() {
+        let end = z.ends[k].to_u64()
+        let start = at
+        if end >= z.points.len() { end = z.points.len() - 1 }
+        if end >= z.flags.len() { fail Halt {} }
+        while at <= end && z.flags[at] & flag == 0 { at += 1 }
+        if at > end { continue }
+        let first = at
+        let last = at
+        at += 1
+        while at <= end {
+            if z.flags[at] & flag != 0 {
+                z.fill_between(x, last + 1, at, last, at)?
+                last = at
+            }
+            at += 1
+        }
+        if last == first { z.follow(x, start, end + 1, last) }
+        else {
+            z.fill_between(x, last + 1, end + 1, last, first)?
+            z.fill_between(x, start, first, last, first)?
+        }
+    }
+}
+@overflow(wrap)
+fn Zone.follow(mut z: Zone, x: bool, start: u64, end: u64, leader: u64) {
+    if start > leader { return }
+    let by = z.points[leader].along(x) - z.original[leader].along(x)
+    if by == 0 { return }
+    for i in start..end {
+        if i == leader { continue }
+        if x { z.points[i].x += by } else { z.points[i].y += by }
+    }
+}
+@overflow(wrap)
+fn Zone.fill_between(mut z: Zone, x: bool, start: u64, end: u64, one: u64, other: u64) fails { Halt } {
+    if start >= end { return }
+    if one >= z.points.len() || other >= z.points.len() { return }
+    if end > z.unscaled.len() { fail Halt {} }
+    let (low, high) = if z.unscaled[one].along(x) > z.unscaled[other].along(x) { (other, one) } else { (one, other) }
+    let (unscaled_low, unscaled_high) = (z.unscaled[low].along(x), z.unscaled[high].along(x))
+    let (old_low, old_high) = (z.original[low].along(x), z.original[high].along(x))
+    let (new_low, new_high) = (z.points[low].along(x), z.points[high].along(x))
+    let one_place = new_low == new_high || unscaled_low == unscaled_high
+    let scale = if one_place { 0 } else { glyph.outline.fixed_div(new_high - new_low, unscaled_high - unscaled_low) }
+    for i in start..end {
+        let old = z.original[i].along(x)
+        let to = if old <= old_low { old + (new_low - old_low) }
+            else if old >= old_high { old + (new_high - old_high) }
+            else if one_place { new_low }
+            else { new_low + glyph.outline.fixed_mul(z.unscaled[i].along(x) - unscaled_low, scale) }
+        if x { z.points[i].x = to } else { z.points[i].y = to }
+    }
+}

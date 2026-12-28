@@ -1,0 +1,101 @@
+/// Putting the crossings into the native Linux game: their memory, and the change of the game's own code.
+///
+/// Only from the constructor of our library, when the program has mapped its files and hasn't begun: one thread, and none of the game's code has run.
+/// The code is made writable, changed and made executable again, never both at once. If the system refuses the last step, the game's file is mapped over
+/// it once more, so that it plays as if we weren't there. If even that fails there is no code left to run, and the process ends.
+namespace collector.hook
+
+priv const READ: i32 = 1
+priv const WRITE: i32 = 2
+priv const EXECUTE: i32 = 4
+priv const PRIVATE: i32 = 0x02
+/// Exactly there, over whatever lies there.
+priv const FIXED: i32 = 0x10
+priv const ANONYMOUS: i32 = 0x20
+/// Exactly there, if nothing lies there. An older kernel takes it for a wish and may choose another place.
+priv const FIXED_IF_FREE: i32 = 0x10_0000
+priv const NO_MEMORY: u64 = std.u64.MAX
+/// To read, and not for programs that this one starts.
+priv const OPEN_READ: i32 = 0x8_0000
+
+pub extern service Linux {
+    @target(os = "linux") priv fn map(at: u64, bytes: u64, access: i32, how: i32, file: i32, offset: i64) -> u64 = "mmap"
+    @target(os = "linux") priv fn unmap(at: u64, bytes: u64) -> i32 = "munmap"
+    @target(os = "linux") priv fn protect(at: u64, bytes: u64, access: i32) -> i32 = "mprotect"
+    @target(os = "linux") priv fn put(to: u64, @ptr from: [u8], bytes: u64) -> u64 = "memcpy"
+    @target(os = "linux") priv fn differs(at: u64, @ptr from: [u8], bytes: u64) -> i32 = "memcmp"
+    @target(os = "linux") priv fn open(@ptr path: [u8], how: i32) -> i32 = "open"
+    @target(os = "linux") priv fn close(file: i32) -> i32 = "close"
+    @target(os = "linux") priv fn error_at() -> std.ffi.Ptr<i32> = "__errno_location"
+    @target(os = "linux") priv fn leave(code: i32) = "_exit"
+}
+priv fn refused_by_linux(what: str) -> Refused needs { Linux, std.Unsafe } {
+    if !(std.os.target() is .Linux) { return elsewhere() }
+    Refused { why: "$what: ${(std.os.Errno { code: Linux.error_at().read() }).message()}" }
+}
+priv fn elsewhere() -> Refused { Refused { why: "the native game runs on Linux alone" } }
+
+/// Room for the crossings of `places` places, near enough to the program for a jump of 32 bits.
+pub fn Crossings.near(running: exe.linux.Running, places: u64, frames: Frames) -> Crossings needs { Linux } fails { Refused } {
+    if !(std.os.target() is .Linux) { fail elsewhere() }
+    // The longest crossing, three watched lines with six moved instructions of which two are calls or branches, has less than 256 bytes.
+    let room = (places * 256 + PAGE_BYTES + (PAGE_BYTES - 1)) & ~(PAGE_BYTES - 1)
+    let step: u64 = 0x10_0000
+    // Behind the program lies its heap, so we look in front of it.
+    for n in 1u64..=1024 {
+        let distance = room + n * step
+        if running.base <= distance { break }
+        let wanted = running.base - distance
+        let at = Linux.map(wanted, room, READ | WRITE, PRIVATE | ANONYMOUS | FIXED_IF_FREE, -1, 0)
+        if at == wanted { return Crossings.new(at, room, frames) }
+        if at != NO_MEMORY { let _ = Linux.unmap(at, room) }
+    }
+    fail Refused { why: "no free memory near the program" }
+}
+/// Gives the memory back, when nothing was published.
+pub fn Crossings.drop_all(crossings: Crossings) needs { Linux } {
+    if !(std.os.target() is .Linux) { return }
+    let _ = Linux.unmap(crossings.at, crossings.room)
+}
+
+/// Whether everything that was added since `mark` lies in the program's code in memory, with the bytes of its file. Somebody else may have been there
+/// before us: another library that is loaded with the game.
+pub fn Crossings.check(crossings: Crossings, running: exe.linux.Running, mark: Mark) needs { Linux } fails { Refused } {
+    if !(std.os.target() is .Linux) { fail elsewhere() }
+    for change in crossings.changes.view_of()[mark.changes..] {
+        if !running.holds(change.at, change.span) { fail Refused { why: "its place isn't the program's code in memory" } }
+        if Linux.differs(change.at, change.before, change.span) != 0 { fail Refused { why: "another program has changed the game's code there" } }
+    }
+}
+
+/// Writes the crossings and leads the game into them. After a refusal the game's code is as it was.
+pub fn Crossings.publish(crossings: Crossings, running: exe.linux.Running) needs { Linux, std.Unsafe } fails { Refused } {
+    if !(std.os.target() is .Linux) { fail elsewhere() }
+    let _ = Linux.put(crossings.at, crossings.code, crossings.code.len())
+    if Linux.protect(crossings.at, crossings.room, READ | EXECUTE) != 0 { fail refused_by_linux("our memory can't be made executable") }
+
+    let touched: Vec<exe.linux.Stretch> = [stretch for stretch in running.code if crossings.changes.any({ change => change.at < stretch.end && stretch.address < change.at + change.span })]
+    for i in 0..touched.len() {
+        if Linux.protect(touched[i].address, touched[i].end - touched[i].address, READ | WRITE) == 0 { continue }
+        let refused = refused_by_linux("the game's code can't be made writable")
+        for stretch in touched.view_of()[..i] { map_again(stretch) }
+        fail refused
+    }
+    for change in crossings.changes { let _ = Linux.put(change.at, change.after, change.after.len()) }
+    let refused: Option<Refused> = .None
+    for stretch in touched {
+        if refused.is_none() && Linux.protect(stretch.address, stretch.end - stretch.address, READ | EXECUTE) != 0 { refused = .Some(refused_by_linux("the game's code can't be made executable again")) }
+    }
+    if refused is .Some(why) {
+        for stretch in touched { map_again(stretch) }
+        fail why.clone()
+    }
+}
+/// The game's own code out of its file, in the place of what we made of it.
+priv fn map_again(stretch: exe.linux.Stretch) needs { Linux } {
+    if !(std.os.target() is .Linux) { return }
+    let file = Linux.open(b"/proc/self/exe\0", OPEN_READ)
+    let at = if file < 0 { NO_MEMORY } else { Linux.map(stretch.address, stretch.end - stretch.address, READ | EXECUTE, PRIVATE | FIXED, file, stretch.offset.to_i64()) }
+    if at != stretch.address { Linux.leave(126) }
+    let _ = Linux.close(file)
+}

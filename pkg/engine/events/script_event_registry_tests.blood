@@ -1,0 +1,26 @@
+namespace engine.events
+
+priv const FIRED_GAME: u64 = 0x1000
+priv const FIRED_HERE: exe.sites.Synthetic = exe.sites.Synthetic {}
+
+priv fn fired_in(made: engine.country.Made) -> (str, Vec<u64>) {
+    let found: Vec<u64> = []
+    let why = ""
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(FIRED_HERE), engine.memory.Known.Nothing } { why = engine.country.why(try ScriptEventRegistry.walk_fired(FIRED_GAME) { event => found.push(event) }) }
+    (why, found)
+}
+
+test "an event that fired twice comes twice, and a chain that leads back to itself is refused" {
+    let made = engine.country.Made.new(0x1000, 0x4000)
+    let set = FIRED_GAME + engine.world.GameState.FIRED_EVENTS.offset
+    made.put_32(set, 2)
+    made.put_32(set + 4, 1)
+    made.put_64(set + 8, 0x2000)
+    made.put_64(0x2000, 0x3000)
+    made.put_64(0x3000, 77)
+    made.put_64(0x3008, 0x4000)
+    made.put_64(0x4000, 77)
+    let twice: Vec<u64> = [77, 77]
+    assert fired_in(made) == ("", twice)
+    assert fired_in(made.with_64(0x4008, 0x3000)).0 == "fired-event set cycle or count differs"
+}

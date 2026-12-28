@@ -1,0 +1,24 @@
+{
+ "about": "A dialog dims the page once, also with a detail window on it, and the wheel over a detail window leaves the page where it is",
+ "from": ["acceptance.rs a_dialog_dims_a_page_under_a_detail_window_once_and_the_wheel_over_the_window_leaves_the_page_alone"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"fixture": "tall"}},
+  {"play": [{"resize": [1920, 1080]}, 1, {"opened": "$(campaign)"}, [2, "settle", 60], [{"snapshot": "layout"}, {"shot": "layout"}], [{"app": {"Go": "Map"}}], [2, "settle", 60]], "points": true, "with": ["--game", "$(run)/no-game", "--user", "$(run)/no-user"], "as": "known",
+   "so": [
+    "tile = layout.dashboard.widgets[0].shown",
+    "spot = [tile[0] + 40, tile[1] + 60]",
+    "opening = lambda kind, subject: {'app': {'Details': {'Open': {'endpoint': kind, 'subject': subject, 'title': 'Faction', 'from': 'Chrome', 'source': None, 'size': [700.0, 160.0], 'fit': 'Centred', 'shown': {'recording': known.app.campaigns[0].recording, 'revision': known.map.given.revision, 'branch': known.app.campaigns[0].branch}, 'hour': known.app.playback.first, 'stamp': 0, 'parent': None, 'pauses': False}}}}",
+    "placed = lambda window, place: {'app': {'Details': {'Resize': {'id': window, 'rect': {'x': place[0], 'y': place[1], 'w': 700.0, 'h': 160.0}}}}}"]},
+  {"play": [{"resize": [1920, 1080]}, 1, {"opened": "$(campaign)"}, [2, "settle", 60], [{"snapshot": "page"}, {"shot": "page"}], "$(opening('battle:land', 'land:1:1@1.1'))", [2, "settle", 60], [{"snapshot": "battle"}, {"shot": "battle"}], [{"press": "Settings"}, 2, "settle", 60], {"app": {"Details": {"Close": 1}}}, 1, [{"snapshot": "fading"}, {"shot": "fading"}], [2, "settle", 60], [{"snapshot": "dialog"}, {"shot": "dialog"}], [{"key": "Escape"}, 2, "settle", 60], "$(opening('wars:faction', 'faction#1'))", [2, "settle", 60], "$(placed(2, spot))", [2, "settle", 60], [{"snapshot": "window"}, {"shot": "window"}], [{"press": "Settings"}, 2, "settle", 60], [{"snapshot": "window_dialog"}, {"shot": "window_dialog"}], [{"key": "Escape"}, 2, "settle", 60], {"press": "Go To Date"}, [2, "settle", 60], [{"snapshot": "menu"}, {"shot": "menu"}], [{"wheel": ["$(spot[0] + 100)", "$(spot[1] + 20)", -400]}, 2, "settle", 60], [{"snapshot": "menu_turned"}, {"shot": "menu_turned"}], [{"key": "Escape"}, 2, "settle", 60], {"press": "Edit Layout"}, [2, "settle", 60], [{"snapshot": "editing"}, {"shot": "editing"}], [{"wheel": ["$(spot[0] + 100)", "$(spot[1] + 20)", -400]}, 2, "settle", 60], [{"snapshot": "editing_turned"}, {"shot": "editing_turned"}]], "points": true, "with": ["--game", "$(run)/no-game", "--user", "$(run)/no-user"],
+   "so": [
+    "bar = lambda name: picture(run + '/' + name + '.png').part([tile[2] + 1, tile[1] + 1, layout.dashboard.area[2] - 1, 1079])",
+    "dialogs = lambda seen: [part.bounds for part in seen.accessibility if part.role == 'Dialog']",
+    "all(any(place[0] <= spot[0] + 100 < place[2] and place[1] <= spot[1] + 20 < place[3] for place in dialogs(seen) if place) for seen in (window, menu, editing))",
+    "len(dialogs(window_dialog)) == len(dialogs(dialog)) + 1 and len(dialogs(battle)) == 1",
+    "apart(bar('dialog'), bar('page')) > 2",
+    "apart(bar('battle'), bar('page')) <= 2",
+    "apart(bar('dialog'), bar('window_dialog')) <= 2 and apart(bar('dialog'), bar('fading')) <= 2",
+    "menu.dashboard.widgets[0].shown[1] == menu_turned.dashboard.widgets[0].shown[1] and editing.dashboard.widgets[0].shown[1] == editing_turned.dashboard.widgets[0].shown[1]"]}
+ ]
+}

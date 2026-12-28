@@ -1,0 +1,10 @@
+/// Signs a release's packages so that installed apps take them: minisign's form, with the key's box opened as minisign does. It holds the key that every installation trusts, so it may not use the
+/// network, and `update.verify`, by which the apps judge a signature, judges it in the tests alone.
+Package {
+    name: "signer"
+    caps: [.Clock, .Env, .Fs, .Stdio]
+    ffi: Ffi {}
+    test_deps: [Dep { name: "sys", allow_ffi: true }, Dep { name: "update", caps: [.Clock, .Env, .Fs, .Net, .Scheduler, .Stdio], allow_ffi: true }]
+    test_caps: [.Net, .Scheduler]
+    deps: [Dep { name: "game" }]
+}

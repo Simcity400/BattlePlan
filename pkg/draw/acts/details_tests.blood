@@ -1,0 +1,35 @@
+namespace draw.acts
+
+test "sections of battles have the names that settings were saved with" {
+    assert [part.saved(false) for part in BattlePart.all(false)] == ["land.Course", "land.Equipment", "land.Forces", "land.Reinforcements", "land.Tactics", "land.Weather"]
+    assert [part.saved(true) for part in BattlePart.all(true)] == ["naval.Ships", "naval.Damage", "naval.Sources", "naval.Sunk", "naval.Damaged", "naval.Fleet", "naval.Weather"]
+    assert BattlePart.Course.choices().len() == 5 && BattlePart.Course.choices()[1] == "PerDay"
+    assert BattlePart.Weather.choices().is_empty()
+    let open: Vec<BattlePart> = []
+    for is_at_sea in [false, true] { for part in BattlePart.all(is_at_sea) { if part.is_open_at_first() { open.push(part) } } }
+    assert open == [.Course, .Forces, .Damage, .Fleet]
+}
+
+test "every control of every window has a key of its own" {
+    let keys: Set<draw.marks.Key> = Set.new()
+    let count: u64 = 0
+    for window in 1u64..=3 {
+        let acts: Vec<DetailAct> = [.Title, .Body, .Close, .Rail, .Retry, .Row(0), .Row(1), .Result, .ShowDetails, .ShowMap, .Panel, .Play, .Scrub, .Game, .Map, .Previous, .Next, .Pin, .Gear, .OneColumn, .TwoColumns, .PreviousDesign, .NextDesign, .DesignButton]
+        for part in BattlePart.all(false) {
+            acts.push(.Fold(part))
+            acts.push(.Overflow(part))
+            for at in 0u8..5 { acts.push(.Choice { part, at }) }
+            for side in 0u8..2 { acts.push(.More { part, side }) }
+            for at in 0u16..40 { acts.push(.Item { part, at }) }
+        }
+        for part in [DossierPart.Traits, DossierPart.Training, DossierPart.Service] { acts.push(.Unfold(part)) }
+        acts.push(.Region(region_of("close")))
+        acts.push(.Region(region_of("tab:1/close")))
+        for act in acts {
+            count += 1
+            assert keys.insert(act.key(window))
+        }
+    }
+    assert keys.len() == count
+    assert DetailAct.Close.key(1) == DetailAct.Close.key(1)
+}

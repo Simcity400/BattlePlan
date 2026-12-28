@@ -1,0 +1,139 @@
+/// Counters whose divisions move: only what is another is read again, and the stacks are those that would be made from nothing.
+namespace map.layers.counters
+
+/// 50, 51 and 52 stand in the province 10, 53 in 11 and 54 far away in 40. At 151 the one far away goes on, at 152 the 52 goes from 10 to 11, at 153 the 51 leaves the war, and at 155 the 50 loses strength.
+priv fn marching() -> HandHour needs { std.test.Asserts, codec.zstd.Library } {
+    let hand = HandHour.new()
+    hand.three_countries()
+    hand.table(.FactionMembers, [])
+    hand.numbers(.FactionMembers, "faction", [])
+    hand.table(.SentVolunteers, [])
+    hand.numbers(.SentVolunteers, "division", [])
+    hand.table(.Divisions, [50, 51, 52, 53, 54])
+    for field in ["roster_owner", "logical_owner"] { hand.all(.Divisions, field, 7) }
+    hand.all(.Divisions, "expeditionary_owner", 0)
+    hand.numbers(.Divisions, "province", [10, 10, 10, 11, 40])
+    hand.all(.Divisions, "template", 900)
+    hand.all(.Divisions, "hit_points", 4)
+    hand.all(.Divisions, "organisation", 4)
+    hand.all(.Divisions, "orders_group", 0)
+    // How strong it is they say of 50 alone.
+    hand.table(.DivisionStatus, [50])
+    for (field, value) in [("entrenchment", 0i64), ("entrenchment_cap", 5), ("exercising", 0), ("has_order", 1), ("invalid_orders", 0), ("strength_factor", 100_000)] { hand.all(.DivisionStatus, field, value) }
+    hand.look_of(.Crate, [2])
+    hand.look_of(.Attrition, [1])
+    hand.table(.DivisionPanelStats, [50])
+    hand.all(.DivisionPanelStats, "status_maxima[0]", 4)
+    hand.all(.DivisionPanelStats, "status_maxima[1]", 4)
+    hand.unread(.DivisionPanelStats, "panel_stats[0]", false)
+    hand.unread(.DivisionPanelStats, "panel_stats[1]", false)
+    hand.moves_to(.Divisions, "province", 2, 152, 11)
+    hand.moves_to(.Divisions, "province", 4, 151, 41)
+    hand.moves_to(.Divisions, "province", 4, 170, 10)
+    hand.leaves(.Divisions, 1, 153)
+    hand.moves_to(.Divisions, "hit_points", 0, 155, 3)
+    provide { std.sys.MemFs } { let done = try hand.done(); assert done is .Ok(_) }
+    hand
+}
+
+priv const NEAR: [u32; 2] = [10, 11]
+priv fn is_in(provinces: [u32], province: u32) -> bool { std.slice.any(provinces, { own => own == province }) }
+
+priv fn read_at(mut made: Counters, hand: HandHour, relations: Relations, view_: [u32]) fails { map.hour.Withheld } { made.read(hand.look(), relations, eyes(), .None, .None, { _ => true }, { province => is_in(view_, province) })? }
+
+/// What was kept against the same from nothing.
+priv fn is_right(made: Counters, hand: HandHour, relations: Relations, view_: [u32]) -> bool fails { map.hour.Withheld } {
+    let anew = Counters.nothing()
+    read_at(mut anew, hand, relations, view_)?
+    made.differs_from(anew) is .None
+}
+priv fn counted(made: Counters) -> Vec<(u32, u32)> { [(stack.province, stack.count) for stack in made.stacks] }
+
+test "a counter is made again when somebody comes or goes, and nobody else's is" {
+    provide { std.sys.MemFs, codec.zstd.Library } {
+        let hand = marching()
+        let relations = stands_of(hand)?
+        let made = Counters.nothing()
+        read_at(mut made, hand, relations, NEAR)?
+        assert counted(made) == [(10, 3), (11, 1)] && made.tally.stacks == 2
+        // Somebody moves far away: no counter has to go with the picture for it, none is made, and one row is looked at.
+        hand.go(151)
+        assert !made.members_changed(hand.look(), { province => is_in(NEAR, province) }) && made.members_changed(hand.look(), { _ => true })
+        read_at(mut made, hand, relations, NEAR)?
+        assert made.tally == (Tally { rows: 1, stacks: 0 }) && !made.is_other && counted(made) == [(10, 3), (11, 1)] && is_right(made, hand, relations, NEAR)?
+        // One goes to the next province: both counters are right at once.
+        hand.go(152)
+        assert made.members_changed(hand.look(), { province => is_in(NEAR, province) })
+        read_at(mut made, hand, relations, NEAR)?
+        assert made.tally == (Tally { rows: 5, stacks: 2 }) && made.is_other && counted(made) == [(10, 2), (11, 2)] && is_right(made, hand, relations, NEAR)?
+        // One leaves the war.
+        hand.go(153)
+        assert made.members_changed(hand.look(), { province => province == 10 }) && !made.members_changed(hand.look(), { province => province == 11 })
+        read_at(mut made, hand, relations, NEAR)?
+        assert made.tally.stacks == 1 && counted(made) == [(10, 1), (11, 2)] && is_right(made, hand, relations, NEAR)?
+        // Nothing moves.
+        hand.go(154)
+        assert !made.members_changed(hand.look(), { _ => true })
+        read_at(mut made, hand, relations, NEAR)?
+        assert made.tally == (Tally {}) && !made.is_other
+        // Strength is lost, and nobody moves: the counter waits its turn, and then that one is weighed again where it stands.
+        hand.go(155)
+        assert !made.members_changed(hand.look(), { _ => true })
+        read_at(mut made, hand, relations, NEAR)?
+        assert made.tally == (Tally { rows: 1, stacks: 0 }) && made.is_other && is_right(made, hand, relations, NEAR)?
+        assert made.members_of(made.stacks[0])[0].bars && made.members_of(made.stacks[0])[0].hp == 75_000
+    }
+}
+
+test "an idle stack in view costs nothing while others move" {
+    provide { std.sys.MemFs, codec.zstd.Library } {
+        let hand = marching()
+        let relations = stands_of(hand)?
+        let made = Counters.nothing()
+        let view_: [u32; 1] = [11]
+        hand.go(152)
+        read_at(mut made, hand, relations, view_)?
+        for (hour, moved) in [(153i32, 2u64), (154, 0), (169, 1), (171, 1), (180, 0)] {
+            hand.go(hour)
+            read_at(mut made, hand, relations, view_)?
+            assert !made.members_changed(hand.look(), { _ => true })
+            assert made.tally.stacks == 0 && made.tally.rows <= moved && counted(made) == [(11, 2)] && !made.is_other
+        }
+    }
+}
+
+test "a jump, a way back, a load and another view show what a counter made from nothing shows" {
+    provide { std.sys.MemFs, codec.zstd.Library } {
+        let hand = marching()
+        let relations = stands_of(hand)?
+        let made = Counters.nothing()
+        for (hour, far) in [(150i32, false), (190, false), (150, false), (152, true), (171, true), (171, false), (120, false), (153, true), (152, true), (151, true), (155, false), (154, false)] {
+            hand.go(hour)
+            let view_: [u32; 2] = if far { [11, 41] } else { NEAR }
+            read_at(mut made, hand, relations, view_)?
+            assert is_right(made, hand, relations, view_)?
+        }
+        // In another history, as behind a load, nothing is kept: the rows may have other numbers there.
+        let other = marching()
+        other.history.recording += 1
+        other.history.stamp += 1
+        assert other.shown.follow(other.history)
+        other.go(153)
+        assert made.members_changed(other.look(), { _ => true })
+        read_at(mut made, other, relations, NEAR)?
+        assert made.tally.stacks == 2 && counted(made) == [(10, 1), (11, 2)] && is_right(made, other, relations, NEAR)?
+    }
+}
+
+test "what a counter lost place for is let go, and what is left is still right" {
+    provide { std.sys.MemFs, codec.zstd.Library } {
+        let hand = marching()
+        let relations = stands_of(hand)?
+        let made = Counters.nothing()
+        for turn in 0..40i32 {
+            hand.go(151 + turn % 5)
+            read_at(mut made, hand, relations, NEAR)?
+            assert is_right(made, hand, relations, NEAR)? && made.members.len() <= 10 && made.placed.len() <= 10
+        }
+    }
+}

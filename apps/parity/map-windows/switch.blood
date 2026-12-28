@@ -1,0 +1,71 @@
+/// Another campaign with the same files is shown while the map still reads flags and pictures. The answer of that reading has nowhere to go and is thrown away, and the still map stays: the map of
+/// the next campaign has to become whole, with the pictures that were lost.
+///
+/// `.. HOUR switch WIDTH HEIGHT CAMERA COUNTRY HOUR ..`: a map is opened at each of the hours after the first, left as soon as something was read for the still map, and opened once more.
+namespace parity_map_windows
+
+fn every_switch(of: Scene, held: map.view.Held, mut parts: map.world.Parts, mut eye: Eye, mut card: wgpu.Card, mut ring: wgpu.Ring) needs { All } fails { Broken } {
+    let (jobs, read): (map.input.MapBench, u64) = (map.input.MapBench.new(), 0)
+    for at in 12..of.bench.args.len() {
+        let hour = (number_of(of.bench.args[at]) ?? 0).to_i32()
+        let now = film_at(of, hour, hour)
+        let before = opened(of, of.files(held), of.files(held).map(parts), now, [], card)?
+        let left = try left_while_reading(of, of.files(held), now, mut before, parts, mut jobs, mut eye, mut card, mut ring)
+        before.close(mut ring)
+        let lost = match left { .Ok(own) => own, .Err(broken) => fail Broken { why: broken.why.clone() } }
+        if parts.sprites.is_empty() { fail Broken { why: "the interface's pictures were refused" } }
+        let had = flags_in(parts)
+        // As the app does between two recordings (`StillKept.forget_recording`).
+        parts.sprites[0].forget_readings()
+        let next = opened(of, of.files(held), of.files(held).map(parts), now, [], card)?
+        let done = try whole_again(of, of.files(held), now, mut next, mut parts, mut jobs, mut eye, mut card, mut ring)
+        next.close(mut ring)
+        let (turns, other) = match done { .Ok(own) => own, .Err(broken) => fail Broken { why: broken.why.clone() } }
+        let flags = flags_in(parts) - had
+        std.sys.Stdio.eprintln("hour $hour: $lost readings thrown away, then whole in turn $turns with $flags flags more, $other texels other than in the end")
+        if other > 0 { fail Broken { why: "a map passed for whole and lacked something" } }
+        read += flags
+    }
+    if read == 0 { fail Broken { why: "no flag was lost and read again, so nothing was tried" } }
+    std.sys.Stdio.eprintln("every map behind one that was left while it read became whole")
+}
+priv fn flags_in(parts: map.world.Parts) -> u64 { parts.sprites[0].small_flags.loaded() + parts.sprites[0].medium_flags.loaded() + parts.sprites[0].large_flags.loaded() }
+
+/// Turns until something was read for the still map, which is thrown away. How many answers that were.
+priv fn left_while_reading(
+    of: Scene, files: map.input.MapFiles, now: map.input.MapNow, mut live: map.input.LiveMap, parts: map.world.Parts, mut jobs: map.input.MapBench, mut eye: Eye, mut card: wgpu.Card, mut ring: wgpu.Ring,
+) -> u64 needs { All } fails { Broken } {
+    for _ in 0..TURNS {
+        let _ = film_step(of, files, now, mut live, parts, mut eye, mut card, mut ring)?
+        let lost: u64 = 0
+        while move live.next_job(files.map(parts), files.source) is .Some(job) {
+            let done = job.run(mut jobs, files.map(parts), files)
+            if done.is_for_still {
+                done.discard()
+                lost += 1
+            } else { live.take(files.map(parts), move done, mut card) catch { wgpu.CardFault { why, .. } => fail Broken { why } } }
+        }
+        if lost > 0 { return lost }
+    }
+    fail Broken { why: "nothing was read for the still map" }
+}
+/// The turn in which the map first passes for whole, and how many texels of that picture change until nothing is left to be done.
+priv fn whole_again(
+    of: Scene, files: map.input.MapFiles, now: map.input.MapNow, mut live: map.input.LiveMap, mut parts: map.world.Parts, mut jobs: map.input.MapBench, mut eye: Eye, mut card: wgpu.Card, mut ring: wgpu.Ring,
+) -> (u64, u64) needs { All } fails { Broken } {
+    let (texels, turns): (Vec<u8>, u64) = ([], 0)
+    for turn in 1..TURNS {
+        if film_step(of, files, now, mut live, parts, mut eye, mut card, mut ring)? {
+            texels = eye.look(mut live, files.map(parts), mut card, mut ring)?
+            turns = turn
+            break
+        }
+        while one_job(files, mut live, mut parts, mut jobs, mut card)? {}
+    }
+    if turns == 0 { fail Broken { why: "the map behind the one that was left never was whole: ${std.text.join(live.waits(files.map(parts)), "; ")}" } }
+    for _ in 0..TURNS {
+        while one_job(files, mut live, mut parts, mut jobs, mut card)? {}
+        if film_step(of, files, now, mut live, parts, mut eye, mut card, mut ring)? { break }
+    }
+    (turns, differing(texels, eye.look(mut live, files.map(parts), mut card, mut ring)?))
+}

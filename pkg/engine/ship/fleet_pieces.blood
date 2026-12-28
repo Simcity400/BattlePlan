@@ -1,0 +1,115 @@
+/// The census of everything that floats, one fleet, one task force and one roster of ships at a time, for whoever keeps the game's bytes and compares them: `Fleet.walk_timed_with_management_and_names` in pieces. Each reader goes by the address
+/// that it is given and by what it reads. What the walk checks between two of them, whose a fleet and a task force is, the caller checks. Any refusal here is one of the walk's as well, which then says what of the tables is left.
+namespace engine.ship
+
+/// `owner` is where its country lies, `tasks` where its task forces do.
+pub struct FleetPiece { pub id: u64, pub owner: u64, pub home_base: u32, pub leader: Option<u64>, pub name: Option<Vec<u8>>, pub tasks: Vec<u64> }
+/// The row lacks the reference of its fleet; where that lies is in `fields`.
+@derive(Copy)
+pub struct TaskForcePiece { pub row: TaskForceRow, pub fields: TaskForceFields }
+
+/// Where the fleets of a country lie.
+pub fn Fleet.roster(country: u64) -> Vec<u64> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(listed) = the<engine.country.Country>(country).list(engine.country.Country.FLEETS, 8) else { fail engine.memory.Refused { why: "fleet roster unreadable or invalid" } }
+    pointers_of(listed, NO_FLEET)?
+}
+priv fn pointers_of(listed: engine.memory.List, why: str) -> Vec<u64> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let found: Vec<u64> = []
+    listed.pointers(why) { _, pointer =>
+        if pointer == 0 { fail engine.memory.Refused { why: why.clone() } }
+        found.push(pointer)
+    }?
+    found
+}
+priv fn first_reason(why: Option<str>) fails { engine.memory.Refused } { if why is .Some(reason) { fail engine.memory.Refused { why: reason.clone() } } }
+
+pub fn Fleet.read_piece(state: u64, fleet: u64) -> FleetPiece needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let census = Census.new()
+    find_shared(mut census, state)?
+    let room = engine.memory.GatherRoom.new()
+    let rows = room.gather([fleet], CENSUS_FLEET)
+    let .Some(owner) = rows.read(0, Fleet.OWNER) else { fail engine.memory.Refused { why: "fleet owner unreadable" } }
+    let (found, names): (Vec<FleetRow>, Vec<u8>) = ([], [])
+    let (tasks, id) = census_fleet(rows, 0, engine.memory.Country { pointer: owner, canonical_slot: 0, id: 0 }, mut census, mut found, mut names, { _ => () })?
+    first_reason(census.no_fleets)?
+    let row = found[0]
+    FleetPiece { id, owner, home_base: row.home_base, leader: row.leader, name: if row.name_known { .Some(move names) } else { .None }, tasks: pointers_of(tasks, NO_ROSTER_POINTER)? }
+}
+
+pub fn TaskForce.read_piece(state: u64, task: u64) -> TaskForcePiece needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let census = Census.new()
+    find_shared(mut census, state)?
+    let room = engine.memory.GatherRoom.new()
+    let rows = room.gather([task], CENSUS_TASK)
+    let .Some(fleet) = rows.read(0, TASK_FLEET) else { fail engine.memory.Refused { why: "task force fields unreadable" } }
+    let found: Vec<TaskForceRow> = []
+    let fields: Option<TaskForceFields> = .None
+    let _ = census_task(rows, 0, fleet, 0, mut census, mut found, { visit => if visit is .TaskForceFields(own) { fields = .Some(own) } })?
+    first_reason(census.no_tasks)?
+    let .Some(own) = fields else { fail engine.memory.Refused { why: "task force fields unreadable" } }
+    TaskForcePiece { row: found[0], fields: own }
+}
+
+/// Where the ships of a task force lie.
+pub fn TaskForce.ships(task: u64) -> Vec<u64> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(listed) = the<TaskForce>(task).list(TaskForce.SHIPS, 8) else { fail engine.memory.Refused { why: "ship roster unreadable or invalid" } }
+    pointers_of(listed, NO_ROSTER_POINTER)?
+}
+/// Who a ship is, and where its name leads.
+priv const FOLLOWED_SHIP: engine.memory.MovedShape<Ship> = engine.memory.MovedShape.new([SHIP_TABLE.part(), Ship.HANDLE.part(), Ship.CLASS_DATABASE_ID.part()], [Ship.TASK_FORCE.part(), Ship.NAME_MEMBER.part()])
+
+/// Goes where `Ship.read_pieces` will go besides the fields in `Ship.CENSUS`. `rows` gets each ship with no more than its reference, its class and its place.
+pub fn Ship.follow_names(ships: [u64], task: u64, mut rows: Vec<ShipRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let expected = site(Ship.VTABLE_RVA, "module address overflow")?
+    let room = engine.memory.GatherRoom.new()
+    let found = room.gather(ships, FOLLOWED_SHIP.now())
+    let member_at: Vec<u64> = [ship_member(found, row) for row in 0..found.len()]
+    let members = engine.memory.gather(member_at.clone(), engine.army.NameGroupMember.MEMBER)
+    let naming = FleetShipNaming.new()
+    let designs: Map<u64, u64> = Map.new()
+    for row in 0..found.len() {
+        if found.read(row, SHIP_TABLE) != .Some(expected) { fail engine.memory.Refused { why: "ship vtable mismatch" } }
+        let unreadable = engine.memory.Refused { why: "ship fields unreadable" }
+        let .Some(id) = found.read(row, Ship.HANDLE) else { fail unreadable }
+        let .Some(class) = found.read(row, Ship.CLASS_DATABASE_ID) else { fail unreadable }
+        if id == 0 { fail engine.memory.Refused { why: "non-null ship has null handle" } }
+        if found.read(row, Ship.TASK_FORCE.now()) != .Some(task) { fail engine.memory.Refused { why: "ship parent differs from task force roster" } }
+        if member_at[row] != 0 {
+            let member = try engine.army.NameGroupMember.member_in(members, row)
+            let _ = names_of(member_at[row], member, mut naming, mut designs)
+        }
+        rows.push(ShipRow { id, task_force: 0, strength: 0, organisation: 0, experience: 0, category: 0, sunk_convoys: 0, class_id: class.to_i32(), roster_ordinal: row.to_u32() })
+    }
+}
+/// Brings what is only copied of a ship to `bytes`, the rows of `Ship.CENSUS` for these ships one behind the other. Whoever calls this knows that nothing else has changed: the ships are those of `rows`, and called what they were.
+pub fn Ship.renew_pieces(ships: [u64], has_crews: bool, bytes: [u8], mut rows: Vec<ShipRow>) needs { exe.sites.Sites } fails { engine.memory.Refused } {
+    let unreadable = engine.memory.Refused { why: "ship fields unreadable" }
+    let .Some(found) = engine.memory.gathered(ships.to_vec(), Ship.CENSUS.now(), bytes) else { fail unreadable }
+    if rows.len() != found.len() { fail unreadable }
+    for row in 0..rows.len() {
+        rows[row].strength = found.get(row, Ship.STRENGTH.now()) ?? { fail unreadable }
+        rows[row].organisation = found.get(row, Ship.ORGANISATION.now()) ?? { fail unreadable }
+        rows[row].experience = found.get(row, Ship.EXPERIENCE.now()) ?? { fail unreadable }
+        rows[row].category = found.get(row, Ship.CATEGORY) ?? { fail unreadable }
+        rows[row].sunk_convoys = found.get(row, Ship.SUNK_CONVOYS) ?? { fail unreadable }
+        if !has_crews { continue }
+        let men = found.get(row, SHIP_CREW.now()) ?? { fail unreadable }
+        rows[row].acquired_manpower = .Some(men.to_u32().to_i32())
+        rows[row].required_manpower = .Some((men >> 32).to_u32().to_i32())
+    }
+}
+/// The ships of one task force with their names, and with their crews when `has_crews`.
+pub fn Ship.read_pieces(ships: [u64], task: u64, task_id: u64, has_crews: bool, mut naming: FleetShipNaming) -> Vec<ShipRow> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let census = Census.new()
+    let rooms = ShipRooms { ship: engine.memory.GatherRoom.new(), member: engine.memory.GatherRoom.new() }
+    let rows: Vec<ShipRow> = []
+    let first: u64 = 0
+    while first < ships.len() {
+        let end = std.num.min(first + SHIPS_AT_ONCE, ships.len())
+        for i in first..end { census.pending.push(.Ship { ship: ships[i], task, task_id, ordinal: i.to_u32() }) }
+        flush_ships(mut census, mut rooms, mut rows, { _, mut _row => () }, true, mut naming, { => if has_crews { Option<(u64, u64)>.Some((0, 0)) } else { Option<(u64, u64)>.None } })
+        first_reason(census.no_ships)?
+        first = end
+    }
+    rows
+}

@@ -1,0 +1,36 @@
+/// Colours that change with a number, and where things lie on the map.
+namespace record.derive
+
+const LEAST_GAP: f32 = 0.01
+/// The colour for a value in a list of a value and four parts each, as the game's interface files write them. White when the list
+/// has fewer than two entries or an incomplete one.
+pub fn listed_colour(list: [f32], value: f32) -> [f32; 4] {
+    let count = list.len()
+    if count < 10 || count % 5 != 0 { return [1.0; 4] }
+    let at: u64 = 5
+    while !(list[at] >= value) && at != count - 5 { at += 5 }
+    // A value that is no number goes to the end and takes the colour before it.
+    let (first, part): (u64, f32) = (at - 5, 0.0)
+    let gap = list[at] - list[first]
+    if gap >= LEAST_GAP {
+        let fraction = (value - list[first]) / gap
+        if fraction >= 0.0 { part = if fraction < 1.0 { fraction } else { 1.0 } }
+    }
+    let colour: [f32; 4] = [0.0; 4]
+    for one in 0..4 {
+        let from_ = list[first + 1 + one]
+        colour[one] = (list[first + 6 + one] - from_) * part + from_
+    }
+    colour
+}
+
+/// The place in the world of a point of the province picture, whose lines run the other way.
+pub fn world_from_pixel(map_height: u32, x: f32, y: f32) -> (f32, f32) { (x, map_height.to_f32() - 1.0 - y) }
+
+/// Of how many provinces snow and mud are known and drawn.
+@derive(Copy, Eq)
+pub struct SnowSummary { pub provinces: u64, pub complete: bool, pub with_snow: u64, pub shown_snow: u64, pub shown_mud: u64, pub missing_edges: u64 }
+pub fn SnowSummary.line(own: SnowSummary) -> str {
+    let edges = if own.missing_edges == 0 { "" } else { ", ${own.missing_edges} retained snow/mud edge cells unavailable" }
+    "${own.provinces} provinces${if own.complete { "" } else { " (incomplete)" }}, ${own.with_snow} with snow, ${own.shown_snow} drawn snowed, ${own.shown_mud} drawn muddy$edges"
+}

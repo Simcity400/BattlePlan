@@ -1,0 +1,171 @@
+/// Every number that the last battle was fought with: the stats and bonuses of each class with where they come from, and the settings of the game. Each can be typed over.
+namespace app.simulator
+
+priv const RESET_ALL: str = "Reset All"
+priv const NO_MATCH: str = "No matching numbers."
+priv const NOT_FOUGHT: str = "Run a battle first. Every number it used appears here."
+
+/// Which numbers are listed.
+@derive(Copy, Eq)
+enum Numbers { Ships, Settings }
+
+fn advanced_part(name: str) -> draw.marks.Key { page_part("advanced").child(name) }
+fn SimulatorPage.advanced_tab(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk, width: f32, height: f32) needs { draw.text.Measure } {
+    let .Some(report) = desk.sim.report() else { return app.pages.group(mut m, { mut m => nothing(mut m, .Sliders, "Every Number", NOT_FOUGHT, height, { mut m => {} }) }) }
+    let changed = desk.setup.edits.len()
+    app.pages.group(mut m) { mut m =>
+        padded(mut m) { mut m =>
+            m.row(m.kit.c.button_gap) { mut m =>
+                let kinds = app.menus.Segments { name: "Numbers", labels: ["Ships", "Game Settings"], chosen: .Some(if page.numbers is .Settings { 1 } else { 0 }) }
+                page.on(segments(mut m, advanced_part("kind"), kinds), .Numbers)
+                m.boxed(app.menus.grow(ui.flex.column(0.0)), { mut m => { let _ = page.search(mut m, .Page, advanced_part("find"), "Search Numbers") } })
+                quiet(mut m, "$changed ${if changed == 1 { "value changed" } else { "values changed" }}")
+                page.changes(small_button(mut m, advanced_part("reset"), RESET_ALL, .Quiet, .Some(.Undo), changed > 0), .UneditAll)
+            }
+        }
+    }
+    let gap = m.kit.c.simulator_gap
+    m.space(gap)
+    let wanted = page.wanted_in(advanced_part("find"))
+    let rest = (height - m.kit.c.simulator_head_height - gap - gap).max(0.0)
+    if page.numbers is .Settings { page.game_settings(mut m, desk, report, wanted, width, rest) } else { page.class_numbers(mut m, desk, report, wanted, width, rest) }
+}
+/// Whether a stat or a bonus is what somebody looks for, by its key or by what it is called.
+priv fn is_wanted(catalogue: naval.setup.Catalogue, key: str, wanted: str) -> bool { wanted.is_empty() || game.text.lower(key).contains(wanted) || game.text.lower("${catalogue.label(key)}").contains(wanted) }
+
+// Classes of ships.
+
+/// The class that is shown: the one that was chosen, as long as it is there, or the first. A side and a place among its classes.
+fn class_shown(report: naval.setup.Report, chosen: Option<(u64, u64)>) -> Option<(u64, u64)> {
+    if chosen is .Some(own) { if own.1 < report.sides[own.0].classes.len() { return chosen } }
+    for side: u64 in 0..2 { if !report.sides[side].classes.is_empty() { return .Some((side, 0)) } }
+    .None
+}
+priv fn SimulatorPage.class_numbers(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk, report: naval.setup.Report, wanted: str, width: f32, height: f32) needs { draw.text.Measure } {
+    let .Some(shown) = class_shown(report, page.class) else { return app.pages.group(mut m, { mut m => empty(mut m, NOT_FOUGHT) }) }
+    let list = m.kit.c.simulator_list_width
+    let room = (width - list - between(m) - rail_of(m)).max(0.0)
+    columns(mut m) { mut m =>
+        railed_column(mut m, advanced_part("classes"), list, height) { mut m =>
+            app.pages.group(mut m, { mut m => for side: u64 in 0..2 { for at in 0..report.sides[side].classes.len() { page.class_row(mut m, desk, side, at, report.sides[side].classes[at], shown == (side, at)) } } })
+        }
+        railed_column(mut m, advanced_part("values").child(shown), room, height, { mut m => page.class_values(mut m, desk, shown.0, report.sides[shown.0].classes[shown.1], wanted, room) })
+    }
+}
+priv fn SimulatorPage.class_row(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk, side: u64, at: u64, class: naval.setup.ClassReport, is_current: bool) needs { draw.text.Measure } {
+    let key = advanced_part("class").child((side, at))
+    let hit = app.menus.Hit { face: .NavItem { is_current }, said: ui.spoken.choice(class.name, is_current, .Open) }
+    let _ = m.hit(key, hit, ui.flex.Style { min_height: .Px(m.kit.c.simulator_row_height), padding: ui.flex.sides(m.kit.c.settings_row_pad_x, 0.0), ..ui.flex.row(m.kit.menu.gap) }) { mut m =>
+        dot(mut m, side)
+        picture(mut m, hull_picture(desk, side, class), class.name, m.kit.c.simulator_small_ship_width, m.kit.c.simulator_small_ship_height)
+        m.boxed(app.menus.grow(ui.flex.column(0.0))) { mut m =>
+            m.label(class.name, if is_current { .BodyStrong } else { .Body }, m.kit.c.overlay_ink)
+            quiet_label(mut m, desk.names[side])
+        }
+    }
+    page.on(key, .Class(side, at))
+}
+priv fn SimulatorPage.class_values(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk, side: u64, class: naval.setup.ClassReport, wanted: str, width: f32) needs { draw.text.Measure } {
+    let nations: view Vec<naval.setup.Nation> = desk.setup.sides[side].nations
+    let tag = if class.nation < nations.len() { nations[class.nation].tag.clone() } else { "" }
+    let reach: naval.setup.Reach = .Design(side.to_u8(), tag, class.name.clone())
+    let least = m.kit.c.simulator_slot_min_width
+    let lines: Vec<u64> = []
+    for at in 0..class.stats.len() { if is_wanted(desk.catalogue, class.stats[at].key, wanted) { lines.push(at) } }
+    framed(mut m, .Ship, "${class.name} \u{b7} Stats", { mut m => quiet(mut m, "With design, research, doctrine and designer") }, { mut m =>
+        if lines.is_empty() { empty(mut m, NO_MATCH) } else {
+            grid(mut m, width, least, lines.len()) { mut m, i =>
+                let own: view naval.setup.StatLine = class.stats[lines[i]]
+                page.number_row(mut m, desk, .Stat(naval.setup.Changed { reach: reach.clone(), name: own.key.clone(), value: own.value }), own.edited, [])
+            }
+        }
+    })
+    m.space(m.kit.c.simulator_gap)
+    let terms: Vec<u64> = []
+    for at in 0..class.terms.len() { if is_wanted(desk.catalogue, class.terms[at].key, wanted) { terms.push(at) } }
+    plain_framed(mut m, .Star, "${class.name} \u{b7} Bonuses") { mut m =>
+        if terms.is_empty() { empty(mut m, NO_MATCH) } else {
+            grid(mut m, width, least, terms.len()) { mut m, i =>
+                let own: view naval.setup.Term = class.terms[terms[i]]
+                page.number_row(mut m, desk, .Factor(naval.setup.Changed { reach: reach.clone(), name: own.key.clone(), value: own.value }), own.edited, own.sources)
+            }
+        }
+    }
+}
+/// What the button says that takes a number back, if there is one.
+priv fn reset_tip(is_edited: bool) -> Option<str> { if is_edited { .Some(app.bars.RESET) } else { .None } }
+/// The name of a design, a side or everybody, for the key of a number.
+priv fn reach_name(reach: naval.setup.Reach) -> str {
+    match reach {
+        .Everyone => "everyone"
+        .Side(side) => "side $side"
+        .Design(side, tag, design) => "design $side $tag $design"
+    }
+}
+/// A number of a class with a field for it, and below it where a bonus comes from. `edit`: the number as it is.
+priv fn SimulatorPage.number_row(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk, move edit: naval.setup.Edit, is_edited: bool, sources: Vec<naval.setup.Source>) needs { draw.text.Measure } {
+    let (kind, held): (str, naval.setup.Changed) = match edit {
+        .Setting(_) => return
+        .Factor(own) => ("bonus", own.clone())
+        .Stat(own) => ("stat", own.clone())
+    }
+    let label = desk.catalogue.label(held.name).to_owned()
+    // Two numbers with one label are two, also where the Rust app gives them one field.
+    let key = advanced_part(kind).child((reach_name(held.reach), held.name.clone()))
+    m.boxed(ui.flex.Style { padding: ui.flex.sides(m.kit.space(.Md), m.kit.space(.Xs)), ..ui.flex.column(m.kit.menu.compact_pad) }) { mut m =>
+        m.row(m.kit.c.button_gap) { mut m =>
+            let (ink, reset) = (m.kit.c.overlay_ink, reset_tip(is_edited))
+            m.label_edited(key, label, .Body, ink, reset)
+            page.typed(mut m, key.child("number"), label, held.value)
+        }
+        for own in sources {
+            m.row(m.kit.c.button_gap) { mut m =>
+                quiet_label(mut m, "${own.origin.name()} \u{b7} ${desk.catalogue.named(own.key)}")
+                m.text(naval.setup.wording.signed(own.value), .LabelFigure, m.kit.c.quiet_ink)
+            }
+        }
+    }
+    if is_edited { page.changes(app.menus.undo_key(key), .Unedit(edit.clone())) }
+    page.changes(key.child("number"), .Edit(edit))
+}
+
+// Settings of the game.
+
+priv fn SimulatorPage.game_settings(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk, report: naval.setup.Report, wanted: str, width: f32, height: f32) needs { draw.text.Measure } {
+    let held: Vec<u64> = []
+    for at in 0..report.settings.len() {
+        let key: view str = report.settings[at].key
+        if wanted.is_empty() || game.text.lower("$key").contains(wanted) || game.text.lower(naval.setup.wording.setting(key)).contains(wanted) { held.push(at) }
+    }
+    let row_height = m.kit.c.simulator_row_height
+    let columns = columns_of(width, m.kit.c.simulator_pair_below, m.kit.c.simulator_gap)
+    app.pages.group(mut m) { mut m =>
+        m.list(advanced_part("settings"), (held.len() + columns - 1) / columns, row_height, height) { mut m, row =>
+            m.boxed(ui.flex.Style { height: .Px(row_height), padding: ui.flex.sides(m.kit.c.settings_row_pad_x, 0.0), ..ui.flex.row(m.kit.space(.Xxl)) }) { mut m =>
+                for column in 0..columns {
+                    let at = row * columns + column
+                    m.boxed(app.menus.grow(ui.flex.row(m.kit.c.button_gap)), { mut m => if at < held.len() { page.game_setting(mut m, desk, report.settings[held[at]]) } })
+                }
+            }
+        }
+        if held.is_empty() { empty(mut m, NO_MATCH) }
+    }
+}
+/// What the user made of a setting, if he changed it.
+fn edited_setting(edits: Vec<naval.setup.Edit>, held: naval.setup.Setting) -> Option<Vec<i64>> {
+    for edit in edits { if edit is .Setting(own) { if own.section == held.section && own.key == held.key { return .Some(own.values.clone()) } } }
+    .None
+}
+priv fn SimulatorPage.game_setting(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk, held: naval.setup.Setting) needs { draw.text.Measure } {
+    let edited = edited_setting(desk.setup.edits, held)
+    let is_edited = edited is .Some(_)
+    let shown = naval.setup.Setting { section: held.section.clone(), key: held.key.clone(), values: edited ?? held.values.clone() }
+    let key = advanced_part("setting").child((held.section.clone(), held.key.clone()))
+    let (ink, reset) = (m.kit.c.overlay_ink, reset_tip(is_edited))
+    m.label_edited(key, naval.setup.wording.setting(held.key), .Body, ink, reset)
+    if is_edited { page.changes(app.menus.undo_key(key), .Unedit(.Setting(shown.clone()))) }
+    for at in 0..shown.values.len() {
+        page.typed(mut m, key.child(at), held.key, shown.values[at])
+        page.changes(key.child(at), .Setting { setting: shown.clone(), at })
+    }
+}

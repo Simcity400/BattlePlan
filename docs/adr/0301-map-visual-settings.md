@@ -10,7 +10,7 @@ Display switches control drawing and shadows. The hidden content’s simulation,
 
 The map reads the game’s own defaults overlaid with settings the game can load. Read the last valid value of each key regardless of case, leaving unchanged fields on missing or unparseable values. Map shadows and quality use their map options. The game’s day/night hide setting is inverted and changes lights without replacing the recorded clock. Some app settings have no game preference, including fog, player-only counters and radar. A missing game preference for NATO frames can remain unknown until the recording supplies a choice or a scope sets one. Preserve decimal sound values within the game's scale. Music is the exception to reading the game: it starts silent whatever the game's own music volume is, and plays only once a scope turns it up. The second master factor comes from game settings alone, and the focused map plays audio.
 
-[Display and override types](../../crates/dashboard-core/src/map_display.rs) · [Preference persistence and game settings](../../crates/dashboard-core/src/map_settings.rs)
+[Map settings](../../pkg/settings/choices/map.blood)
 
 ## The desktop app keeps map choices in its settings and hands every map one resolved value
 
@@ -19,5 +19,3 @@ The desktop app keeps one scope of these choices, the global one, in its setting
 The app reads the game's own settings off the frame whenever the user folder changes and resolves the game's settings and the global choices into one `ResolvedMapSettings` for every map. The embedded map applies it at once, except texture quality and visual mods, which its content was loaded with: a change to either reopens the map at the same place and hour. Mute and the technical overlay are the app's, not a scope's, and reach the map beside the resolved value; the map's own Ctrl+F3 is not taken, so the app's shortcut is the only switch. The setting is the overlay's one source: the page map, a map widget and the pop-out each show the overlay (the notices plate with the recording's limits, the renderer note and the Data Limitations list, and the diagnostics lines in the map's tooltips) exactly while it is on, and the app has no launch flag beside it. Only the standalone viewer, which has no settings, starts the overlay from its own `--diagnostics`. Vertical sync chooses the window's present mode. A frame limit holds the map's own frames to the rate while the window keeps presenting the map's last picture. Match game takes the game's interface scale on this desktop, read with the game's settings.
 
 The old app's `map-settings.json` is not read: the native app's choices start from the game's settings.
-
-[Choices and scopes](../../crates/app-state/src/map_settings.rs) · [Resolution and the map's seam](../../crates/app-base/src/map_settings.rs)

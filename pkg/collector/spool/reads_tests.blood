@@ -1,0 +1,65 @@
+namespace collector.spool
+
+/// Three countries, of which the hour reads those that `read` names. `there` are those that exist.
+priv fn a_selection(hour: i32, is_whole: bool, there: [u32], read: [u32]) -> collector.workers.owners.Selection {
+    let selection = collector.workers.owners.Selection.hooked(hour, is_whole)
+    let prints = collector.workers.owners.Prints.new()
+    // The first look at a print chooses its owner, so everybody is looked at before the selection that counts.
+    let before = collector.workers.owners.Selection.hooked(hour, false)
+    for owner in there { before.scan(mut prints, owner, .Some(1)) }
+    for owner in there { selection.scan(mut prints, owner, .Some(1)) }
+    for owner in read { selection.select(owner) }
+    selection.finish(mut prints, true)
+    selection
+}
+
+/// An hour in which a table that is read by owners was looked at and nothing changed.
+priv fn a_quiet_hour(hour: i32) -> Hour fails { record.Invalid } {
+    let own = an_hour(a_head(hour, 1))?
+    let same: collector.projection.Told<record.tables.domains.world.ClockRow> = .Same { on: hour - 1 }
+    own.tell(.Focus, move same, { move rows => .Clock(rows) })
+    own
+}
+
+priv fn hours_of(rows: [record.tables.domains.politics.SliceReadRow]) -> Vec<(u32, i32)> { [(row.owner, row.sample_hour) for row in rows] }
+
+test "each owner has the hour in which he was read last, and whoever is gone has none" {
+    let stretch = collector.projection.Stretch.from_hour(1, FIRST)
+    let reads = OwnerReads.new()
+    reads.note(a_quiet_hour(FIRST)?, .Focus, a_selection(FIRST, true, [1, 2, 3], []))
+    let first = reads.tell(stretch.at(.SliceReads, FIRST))
+    assert first is .Whole(rows) && hours_of(rows) == [(1, FIRST), (2, FIRST), (3, FIRST)]
+    assert first is .Whole(rows) && rows[0].table == std.arena.Ordinal.index(record.tables.Table.Focus).to_u32()
+    // Only the second one is read.
+    reads.note(a_quiet_hour(FIRST + 1)?, .Focus, a_selection(FIRST + 1, false, [1, 2, 3], [2]))
+    let second = reads.tell(stretch.at(.SliceReads, FIRST + 1))
+    assert second is .Changed { on, rows, gone, .. } && on == FIRST && hours_of(rows) == [(2, FIRST + 1)] && gone.is_empty()
+    // Nobody is read.
+    reads.note(a_quiet_hour(FIRST + 2)?, .Focus, a_selection(FIRST + 2, false, [1, 2, 3], []))
+    assert reads.tell(stretch.at(.SliceReads, FIRST + 2)) is .Same { on } && on == FIRST + 1
+    // The first one is gone, and there is a new one.
+    reads.note(a_quiet_hour(FIRST + 3)?, .Focus, a_selection(FIRST + 3, false, [2, 3, 4], [4]))
+    let fourth = reads.tell(stretch.at(.SliceReads, FIRST + 3))
+    assert fourth is .Changed { rows, gone, .. } && hours_of(rows) == [(4, FIRST + 3)] && gone.len() == 1 && gone[0].low_u64().to_u32() == 1
+    // Another table, and one whose rows have keys of their own.
+    reads.note(a_quiet_hour(FIRST + 4)?, .TechnologyDefinitions, a_selection(FIRST + 4, true, [1], []))
+    assert reads.tell(stretch.at(.SliceReads, FIRST + 4)) is .Same { .. }
+    reads.forget()
+    assert reads.tell(collector.projection.Stretch.from_hour(2, FIRST + 5).at(.SliceReads, FIRST + 5)) is .Whole(rows) && rows.is_empty()
+}
+
+test "what was read only in part is told for that hour alone" {
+    let stretch = collector.projection.Stretch.from_hour(1, FIRST)
+    let reads = OwnerReads.new()
+    reads.note(a_quiet_hour(FIRST)?, .Focus, a_selection(FIRST, true, [1, 2], []))
+    let _ = reads.tell(stretch.at(.SliceReads, FIRST))
+    let row: record.tables.domains.politics.FocusRow = record.rows.blank_row(uint.U128.from_u32(2).shl(record.tables.Table.Focus.key_bits() - 32))?
+    let part: collector.projection.Told<record.tables.domains.politics.FocusRow> = .Partial { rows: [row], missing: 1 }
+    let hour = an_hour(a_head(FIRST + 1, 1))?
+    hour.tell(.Focus, move part, { move rows => .Focus(rows) })
+    reads.note(hour, .Focus, a_selection(FIRST + 1, false, [1, 2], [1, 2]))
+    let told = reads.tell(stretch.at(.SliceReads, FIRST + 1))
+    assert told is .Changed { rows, .. } && hours_of(rows) == [(2, FIRST + 1)]
+    let next = reads.tell(stretch.at(.SliceReads, FIRST + 2))
+    assert next is .Changed { rows, .. } && hours_of(rows) == [(2, FIRST)]
+}

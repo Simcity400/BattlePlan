@@ -1,0 +1,325 @@
+/// What every country produced so far, as pages show it: units and spending, in all and by kind of equipment, each with the
+/// reason if it isn't known. Lines and rockets are counted apart; here they are one.
+namespace derived.economy
+
+/// An amount, or why nobody knows it.
+@derive(Copy, Eq)
+priv enum Amount { Known(game.number.Wide), Unknown(u8) }
+
+priv fn known_amount(value: i64) -> Amount { .Known(game.number.Wide.from_i64(value)) }
+
+/// Whether an amount is known to be nothing.
+priv fn Amount.is_nothing(amount: Amount) -> bool { amount == known_amount(0) }
+
+priv fn Amount.plus(a: Amount, b: Amount) -> Amount {
+    match (a, b) {
+        (.Known(x), .Known(y)) => .Known(x.wrapping_add(y))
+        (.Unknown(reason), _) => .Unknown(reason)
+        (_, .Unknown(reason)) => .Unknown(reason)
+    }
+}
+
+/// The two cells of an amount: the number and the reason.
+priv fn Amount.number(amount: Amount) -> record.columnar.table.Value from {} { if amount is .Known(sum) && (try sum.to_i64()) is .Ok(value) { .Number(value) } else { .Unrecorded } }
+
+priv fn Amount.reason(amount: Amount) -> record.columnar.table.Value from {} {
+    .Number((match amount {
+        .Known(sum) => if (try sum.to_i64()).is_ok() { record.tables.derived.ProducedValueRow.KNOWN } else { record.tables.derived.ProducedValueRow.OUT_OF_RANGE }
+        .Unknown(reason) => reason
+    }).to_i64())
+}
+
+/// What is counted: units or spending, each with and without equipment that was only refitted.
+@derive(Copy, Eq)
+priv struct Counted { is_units: bool, has_refits: bool }
+
+/// A row of sums that lines made.
+@derive(Copy)
+priv struct LineSums { units: i64, units_inexact: i64, spent: Option<i64>, other_units: i64, other_inexact: i64, other_spent: Option<i64> }
+
+priv fn LineSums.read(rows: record.columnar.table.Table, slot: u64) -> LineSums {
+    let (units, other) = (derived.kit.number(rows, slot, 0), derived.kit.number(rows, slot, 3))
+    LineSums {
+        units: units ?? 0, units_inexact: (derived.kit.number(rows, slot, 1) ?? 1) + if units.is_none() { 1i64 } else { 0 }, spent: derived.kit.number(rows, slot, 2)
+        other_units: other ?? 0, other_inexact: (derived.kit.number(rows, slot, 4) ?? 1) + if other.is_none() { 1i64 } else { 0 }, other_spent: derived.kit.number(rows, slot, 5)
+    }
+}
+
+priv fn LineSums.amount(sums: LineSums, count: Counted) -> Amount {
+    let (units, inexact, spent) = if count.has_refits { (sums.units, sums.units_inexact, sums.spent) } else { (sums.other_units, sums.other_inexact, sums.other_spent) }
+    if count.is_units { return if inexact > 0 { .Unknown(record.tables.derived.ProducedValueRow.UNITS_INEXACT) } else { known_amount(units) } }
+    if spent is .Some(value) { known_amount(value) } else { .Unknown(record.tables.derived.ProducedValueRow.SPENDING_UNAVAILABLE) }
+}
+
+/// What a country made of a design of rockets. `kind` is the token of its kind of equipment.
+@derive(Copy)
+priv struct RocketSums { kind: u32, units: i64, units_exact: bool, spent: i64 }
+
+priv fn RocketSums.amount(sums: RocketSums, count: Counted) -> Amount {
+    if !count.is_units { return known_amount(sums.spent) }
+    if sums.units_exact { known_amount(sums.units) } else { .Unknown(record.tables.derived.ProducedValueRow.ROCKET_INPUT_INEXACT) }
+}
+
+/// A row of ProductionCoverage.
+@derive(Copy)
+priv struct CoverRow { since: Option<i32>, units: Option<i32>, spending: Option<i32>, reason: u8 }
+
+priv fn hour_in(rows: record.columnar.table.Table, slot: u64, column: u64) -> Option<i32> {
+    if derived.kit.number(rows, slot, column) is .Some(hour) && hour >= std.i32.MIN.to_i64() && hour <= std.i32.MAX.to_i64() { .Some(hour.to_i32()) } else { .None }
+}
+
+priv fn read_cover(hour: derived.kit.Hour, country: u32, source: u8) -> Option<CoverRow> {
+    let rows = hour.table(.ProductionCoverage)
+    let slot = rows.find(coverage_key(country, source))
+    if slot == derived.kit.NONE { return .None }
+    .Some(CoverRow { since: hour_in(rows, slot, 0), units: hour_in(rows, slot, 1), spending: hour_in(rows, slot, 2), reason: (derived.kit.number(rows, slot, 3) ?? 0).to_u8() })
+}
+
+/// Why this source doesn't know the count in this hour, if it doesn't.
+priv fn cover_refusal(cover: Option<CoverRow>, count: Counted, hour: i32) -> Option<u8> {
+    let .Some(own) = cover else { return .None }
+    if (if count.is_units { own.units } else { own.spending }) is .Some(from) && from <= hour { .Some(produced_reason(own.reason)) } else { .None }
+}
+
+/// The reason of a total as the reason of a produced value.
+priv fn produced_reason(reason: u8) -> u8 {
+    if reason == record.tables.derived.ProductionTotalRow.NOT_RECORDED { return record.tables.derived.ProducedValueRow.NOT_RECORDED }
+    if reason == record.tables.derived.ProductionTotalRow.LOST_OUTPUT { return record.tables.derived.ProducedValueRow.LOST_OUTPUT }
+    if reason == record.tables.derived.ProductionTotalRow.MISSED_PUBLICATION { return record.tables.derived.ProducedValueRow.MISSED_PUBLICATION }
+    if reason == record.tables.derived.ProductionTotalRow.ROCKET_INPUT_INEXACT { return record.tables.derived.ProducedValueRow.ROCKET_INPUT_INEXACT }
+    if reason == record.tables.derived.ProductionTotalRow.ROCKET_OWNER_UNREADABLE { return record.tables.derived.ProducedValueRow.ROCKET_OWNER_UNREADABLE }
+    record.tables.derived.ProducedValueRow.SPENDING_UNAVAILABLE
+}
+
+priv struct Producer {
+    owner: u32
+    country: LineSums
+    /// The sums of each kind of equipment, by its token, rising.
+    kinds: Vec<(u32, LineSums)>
+    rockets: Vec<RocketSums>
+    rocket_cover: Option<CoverRow>
+}
+
+/// The four amounts of a row, in the order of its columns.
+priv const COUNTS: [Counted; 4] = [
+    Counted { is_units: true, has_refits: true }, Counted { is_units: true, has_refits: false }, Counted { is_units: false, has_refits: true }, Counted { is_units: false, has_refits: false }
+]
+
+/// What is known of the counts of the whole run.
+@derive(Copy)
+priv struct RunCover { lines: Option<CoverRow>, rockets: Option<CoverRow>, has_rockets: bool }
+
+priv fn RunCover.read(hour: derived.kit.Hour) -> RunCover {
+    let run = record.tables.derived.ProductionCoverageRow.RUN
+    RunCover {
+        lines: read_cover(hour, run, record.tables.derived.ProductionCoverageRow.LINES), rockets: read_cover(hour, run, record.tables.derived.ProductionCoverageRow.ROCKET)
+        has_rockets: hour.is_complete(.RocketProductionOutput) && hour.table(.RocketProductionOutput).find(uint.U128.from_u64(0)) != derived.kit.NONE
+    }
+}
+
+/// What stands in the way of a count of a producer, whatever the kind of equipment.
+@derive(Copy)
+priv struct CountCover {
+    /// Why nobody knows what the lines made.
+    lines: Option<u8>
+    /// What the lines made of equipment without a kind.
+    without_kind: Amount
+    /// Why nobody knows it of the rockets.
+    rockets: Option<u8>
+}
+
+priv fn Producer.sums_of(producer: Producer, kind: u32) -> Option<LineSums> {
+    let at = producer.kinds.view_of().partition_point({ one => one.0 < kind })
+    if at < producer.kinds.len() && producer.kinds[at].0 == kind { .Some(producer.kinds[at].1) } else { .None }
+}
+
+priv fn Producer.cover(producer: Producer, run: RunCover, count: Counted, hour: i32) -> CountCover {
+    let rockets: Option<u8> = if !run.has_rockets { .Some(record.tables.derived.ProducedValueRow.ROCKET_TABLE_UNAVAILABLE) } else if cover_refusal(producer.rocket_cover, count, hour) is .Some(why) { .Some(why) } else { cover_refusal(run.rockets, count, hour) }
+    let nameless = producer.sums_of(record.tables.derived.ProductionTypeTotalRow.NO_ARCHETYPE)
+    CountCover { lines: cover_refusal(run.lines, count, hour), without_kind: if nameless is .Some(sums) { sums.amount(count) } else { known_amount(0) }, rockets }
+}
+
+/// The amount of a kind of equipment, of `WHOLE`, or of `REST`: every kind that has no row. `own` are the sums of the kind.
+priv fn Producer.amount(producer: Producer, cover: CountCover, kind: u32, own: Option<LineSums>, count: Counted) -> Amount {
+    let lines: Amount = if cover.lines is .Some(why) { .Unknown(why) } else if kind == record.tables.derived.ProducedValueRow.WHOLE { producer.country.amount(count) } else if kind == record.tables.derived.ProductionTypeTotalRow.NO_ARCHETYPE { cover.without_kind } else if !cover.without_kind.is_nothing() {
+        .Unknown(record.tables.derived.ProducedValueRow.TYPE_NOT_RECORDED)
+    } else if own is .Some(sums) { sums.amount(count) } else { known_amount(0) }
+    lines.plus(producer.rocket_amount(cover, kind, count))
+}
+
+priv fn Producer.rocket_amount(producer: Producer, cover: CountCover, kind: u32, count: Counted) -> Amount {
+    if cover.rockets is .Some(why) { return .Unknown(why) }
+    let sum = known_amount(0)
+    for rocket in producer.rockets {
+        let amount = rocket.amount(count)
+        if kind == record.tables.derived.ProducedValueRow.WHOLE || kind == rocket.kind { sum = sum.plus(amount) } else if rocket.kind == record.tables.derived.ProductionTypeTotalRow.NO_ARCHETYPE && !amount.is_nothing() {
+            return .Unknown(record.tables.derived.ProducedValueRow.TYPE_NOT_RECORDED)
+        }
+    }
+    sum
+}
+
+/// Whether a country has rows for a kind of equipment.
+priv fn Producer.makes(producer: Producer, kind: u32) -> bool { producer.sums_of(kind).is_some() || producer.rockets.any({ rocket => rocket.kind == kind }) }
+
+/// Gives every row of a producer.
+priv fn Producer.tell(producer: Producer, run: RunCover, hour: i32, mut out: derived.kit.Rows) {
+    let covers: [CountCover; 4] = [producer.cover(run, COUNTS[0], hour), producer.cover(run, COUNTS[1], hour), producer.cover(run, COUNTS[2], hour), producer.cover(run, COUNTS[3], hour)]
+    producer.tell_kind(covers, record.tables.derived.ProducedValueRow.WHOLE, .None, mut out)
+    producer.tell_kind(covers, record.tables.derived.ProducedValueRow.REST, .None, mut out)
+    for (kind, sums) in producer.kinds { producer.tell_kind(covers, kind, .Some(sums), mut out) }
+    // Kinds that only rockets are of, each once.
+    for at in 0..producer.rockets.len() {
+        let kind = producer.rockets[at].kind
+        if producer.sums_of(kind).is_some() || producer.rockets.view_of()[..at].any({ rocket => rocket.kind == kind }) { continue }
+        producer.tell_kind(covers, kind, .None, mut out)
+    }
+}
+
+priv fn Producer.tell_kind(producer: Producer, covers: [CountCover; 4], kind: u32, own: Option<LineSums>, mut out: derived.kit.Rows) {
+    let a = producer.amount(covers[0], kind, own, COUNTS[0])
+    let b = producer.amount(covers[1], kind, own, COUNTS[1])
+    let c = producer.amount(covers[2], kind, own, COUNTS[2])
+    let d = producer.amount(covers[3], kind, own, COUNTS[3])
+    let cells: [record.columnar.table.Value; 10] = [a.number(), a.reason(), b.number(), b.reason(), c.number(), c.reason(), d.number(), d.reason(), .Missing, .Missing]
+    out.set(.ProducedValues, record.tables.derived.ProducedValueRow.key_of(producer.owner, kind), cells)
+}
+
+/// The producers among `owners`, which rise, or all of them.
+priv fn read_producers(hour: derived.kit.Hour, owners: Option<Vec<u32>>) -> Map<u32, Producer> {
+    let producers: Map<u32, Producer> = Map.new()
+    let countries = hour.table(.ProductionCountryTotals)
+    for slot in derived.kit.slots_of(countries) {
+        let owner = countries.key(slot).low_u64().to_u32()
+        if owners is .Some(wanted) && !is_in(wanted, owner) { continue }
+        let rocket_cover = read_cover(hour, owner, record.tables.derived.ProductionCoverageRow.ROCKET)
+        producers.insert(owner, Producer { owner, country: LineSums.read(countries, slot), kinds: [], rockets: [], rocket_cover })
+    }
+    let types = hour.table(.ProductionTypeTotals)
+    for slot in derived.kit.slots_of(types) {
+        let key = types.key(slot).low_u64()
+        if producers.index_of_opt((key >> 32).to_u32()) is .Some(at) {
+            let sums = LineSums.read(types, slot)
+            producers.with_value_mut(at, { mut producer => producer.kinds.push((key.to_u32(), sums)) })
+        }
+    }
+    producers.for_each_mut { _, mut producer => producer.kinds.sort_unstable_by { a, b => a.0.cmp(b.0) } }
+    if hour.is_complete(.RocketProductionOutput) {
+        let rockets = hour.table(.RocketProductionOutput)
+        let designs = hour.table(.VariantDefinitions)
+        for slot in derived.kit.slots_of(rockets) {
+            let (owner, variant) = (rockets.key(slot).high_u64().to_u32(), rockets.key(slot).low_u64())
+            if owner == 0 || variant == 0 { continue }
+            let .Some(at) = producers.index_of_opt(owner) else { continue }
+            let units = derived.kit.number(rockets, slot, ROCKET_UNITS)
+            let design = designs.find(uint.U128.from_u64(variant))
+            let kind: Option<i64> = if design == derived.kit.NONE { .None } else { derived.kit.number(designs, design, DESIGN_KIND) }
+            let sums = RocketSums {
+                kind: (kind ?? record.tables.derived.ProductionTypeTotalRow.NO_ARCHETYPE.to_i64()).to_u32(), units: units ?? 0
+                units_exact: units.is_some() && derived.kit.number(rockets, slot, ROCKET_UNITS_EXACT) == .Some(1), spent: derived.kit.number(rockets, slot, ROCKET_SPENT) ?? 0
+            }
+            producers.with_value_mut(at, { mut producer => producer.rockets.push(sums) })
+        }
+    }
+    producers
+}
+
+priv fn is_in(owners: [u32], owner: u32) -> bool {
+    let at = owners.partition_point({ one => one < owner })
+    at < owners.len() && owners[at] == owner
+}
+
+priv const SUM_COLUMNS: u64 = derived.kit.columns(.ProductionTypeTotals, "units units_inexact spent units_without_refits units_without_refits_inexact spent_without_refits")
+priv const ROCKET_UNITS: u64 = derived.kit.column(.RocketProductionOutput, "units")
+priv const ROCKET_UNITS_EXACT: u64 = derived.kit.column(.RocketProductionOutput, "units_exact")
+priv const ROCKET_SPENT: u64 = derived.kit.column(.RocketProductionOutput, "spent_raw")
+priv const DESIGN_KIND: u64 = derived.kit.column(.VariantDefinitions, "archetype_token")
+priv const AS_OF: u64 = derived.kit.column(.ProducedValues, "as_of")
+
+@derive(Copy)
+pub struct ProducedValues {
+    /// Whether the counts of rockets were there at the last hour that wrote rows. Nothing: every row has to be written anew.
+    had_rockets: Option<bool>
+}
+
+pub fn ProducedValues.new() -> ProducedValues { ProducedValues { had_rockets: .None } }
+
+/// Whether the hour changed what the world made of some kind.
+priv fn has_world_changed(hour: derived.kit.Hour) -> bool {
+    let has_changed = false
+    hour.each_edit(.ProductionTypeTotals, SUM_COLUMNS) { key => if (key.low_u64() >> 32).to_u32() == record.tables.derived.ProductionTypeTotalRow.WORLD { has_changed = true } }
+    has_changed
+}
+
+/// Tells from which hour on the counts are known, and which hour they are of.
+priv fn tell_clock(hour: derived.kit.Hour, mut out: derived.kit.Rows, run: RunCover) {
+    let sampled = hour.held(.ProductionLineOutput).sampled
+    let was_read = if sampled is .Some(last) { last == hour.hour } else { has_world_changed(hour) }
+    let own = out.table(.ProducedValues)
+    let slot = own.find(record.tables.derived.ProducedValueRow.clock())
+    let as_of: Option<i32> = if was_read { .Some(hour.hour) } else if slot == derived.kit.NONE { .None } else { hour_in(own, slot, AS_OF) }
+    let since: Option<i32> = .None
+    for cover in [run.lines, run.rockets] { if cover is .Some(row) && row.since is .Some(from) { since = .Some(std.num.max(since ?? from, from)) } }
+    let cells: [record.columnar.table.Value; 10] = [.Unrecorded, .Number(0), .Unrecorded, .Number(0), .Unrecorded, .Number(0), .Unrecorded, .Number(0), hour_cell(since), hour_cell(as_of)]
+    out.set(.ProducedValues, record.tables.derived.ProducedValueRow.clock(), cells)
+}
+
+priv fn hour_cell(hour: Option<i32>) -> record.columnar.table.Value from {} { if hour is .Some(known) { .Number(known.to_i64()) } else { .Missing } }
+
+/// The countries whose rows the hour may change, rising. Nothing: all of them.
+priv fn moved_producers(hour: derived.kit.Hour) -> Option<Vec<u32>> {
+    if hour.wrote(.VariantDefinitions, derived.kit.EVERY_COLUMN) { return .None }
+    let owners: Vec<u32> = []
+    hour.each_edit(.ProductionCoverage, derived.kit.EVERY_COLUMN) { key => owners.push((key.low_u64() >> 8).to_u32()) }
+    if owners.contains(record.tables.derived.ProductionCoverageRow.RUN) { return .None }
+    hour.each_edit(.ProductionCountryTotals, derived.kit.EVERY_COLUMN) { key => owners.push(key.low_u64().to_u32()) }
+    hour.each_edit(.ProductionTypeTotals, derived.kit.EVERY_COLUMN) { key => owners.push((key.low_u64() >> 32).to_u32()) }
+    hour.each_edit(.RocketProductionOutput, derived.kit.EVERY_COLUMN) { key => owners.push(key.high_u64().to_u32()) }
+    owners.retain({ owner => owner != record.tables.derived.ProductionTypeTotalRow.WORLD && owner != 0 })
+    owners.sort_unstable()
+    owners.dedup()
+    .Some(owners)
+}
+
+impl derived.kit.Writer for ProducedValues {
+    fn plan(_writer: ProducedValues) -> derived.kit.Plan {
+        derived.kit.Plan {
+            name: "ProducedValues"
+            tables: [.State(.ProducedValues)]
+            reads: [
+                derived.kit.Read { table: .ProductionCountryTotals, columns: derived.kit.EVERY_COLUMN, watch: .Changed, required: true }
+                derived.kit.Read { table: .ProductionTypeTotals, columns: SUM_COLUMNS, watch: .Changed, required: true }
+                derived.kit.Read { table: .ProductionCoverage, columns: derived.kit.EVERY_COLUMN, watch: .Changed, required: true }
+                derived.kit.Read { table: .RocketProductionOutput, columns: 1u64 << ROCKET_UNITS | 1u64 << ROCKET_UNITS_EXACT | 1u64 << ROCKET_SPENT, watch: .EveryRead, required: false }
+                derived.kit.Read { table: .VariantDefinitions, columns: 1u64 << DESIGN_KIND, watch: .Changed, required: false }
+                derived.kit.Read { table: .ProductionLineOutput, columns: 0, watch: .EveryRead, required: false }
+            ]
+        }
+    }
+    fn start(mut writer: ProducedValues) { writer = ProducedValues.new() }
+    fn hour(mut writer: ProducedValues, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } {
+        let run = RunCover.read(hour)
+        tell_clock(hour, mut out, run)
+        let whole = hour.fresh || hour.first || writer.had_rockets != .Some(run.has_rockets)
+        let owners: Option<Vec<u32>> = if whole { .None } else { moved_producers(hour) }
+        let is_idle = owners is .Some(moved) && moved.is_empty()
+        if is_idle { return }
+        writer.had_rockets = .Some(run.has_rockets)
+        let producers = read_producers(hour, owners)
+        // A kind of a country can only be gone when a row that it came from is.
+        let has_lost = owners.is_none()
+        for table in [record.tables.Table.ProductionCountryTotals, .ProductionTypeTotals, .RocketProductionOutput] { if !hour.changes(table).deleted.is_empty() { has_lost = true } }
+        if has_lost {
+            for key in derived.kit.keys_of(out.table(.ProducedValues)) {
+                let (owner, kind) = ((key.low_u64() >> 32).to_u32(), key.low_u64().to_u32())
+                if owner == record.tables.derived.ProducedValueRow.CLOCK || (owners is .Some(moved) && !is_in(moved, owner)) { continue }
+                let is_kept = producers.get_view(owner) is .Some(producer) && (kind == record.tables.derived.ProducedValueRow.WHOLE || kind == record.tables.derived.ProducedValueRow.REST || producer.makes(kind))
+                if !is_kept { out.delete(.ProducedValues, key) }
+            }
+        }
+        producers.for_each { _, producer => producer.tell(run, hour.hour, mut out) }
+    }
+    fn save(_writer: ProducedValues, mut _out: std.bytes.Bytes) {}
+    fn load(mut writer: ProducedValues, _bytes: [u8]) fails { record.Invalid } { writer = ProducedValues.new() }
+    fn prime(mut _writer: ProducedValues, _hour: derived.kit.Hour) {}
+}

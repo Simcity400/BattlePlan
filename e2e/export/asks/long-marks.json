@@ -1,0 +1,25 @@
+{
+ "about": "Compare every pixel of two long campaign stills with a session that jumps between the same hours and back.",
+ "from": [],
+ "recordings": {"campaign": "long8"},
+ "stack": "campaign",
+ "drawn": true,
+ "session": "coast",
+ "steps": [
+  {"fresh": "profile"},
+  {"settings": "$(changed(defaults.settings, 'folders.game', game))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(user))"}},
+  [["render", "$(campaign)", "--target", "map", "--hour", "1937.6.25.4", "--size", "960x540", "--camera", "3010,1290,420", "--date-stamp", "off", "--data", "$(run)/profile", "--out", "$(run)/sea.png"],
+    "it.size == [960, 540] and it.at.date == '1937.6.25.4'"],
+  [["render", "$(campaign)", "--target", "map", "--hour", "1942.12.3.17", "--size", "960x540", "--camera", "2730,1300,300", "--date-stamp", "off", "--data", "$(run)/profile", "--out", "$(run)/late.png"],
+    "it.size == [960, 540] and it.at.hour == 60820000"],
+  [["session", "start", "coast", "--size", "960x540", "--from-profile", "--data", "$(run)/profile"]],
+  [["app", "open", "$(campaign)", "--hour", "60820000", "--timeout", "60"]],
+  [["app", "wait", "--seconds", "1"]],
+  {"for": "visit", "in": [["sea", "1937.6.25.4", "3010,1290,420"], ["late", "1942.12.3.17", "2730,1300,300"], ["sea", "1937.6.25.4", "3010,1290,420"]], "do": [
+    [["render", "$(campaign)", "--target", "map", "--hour", "$(visit[1])", "--size", "960x540", "--camera", "$(visit[2])", "--date-stamp", "off", "--session", "coast", "--out", "$(run)/coast.png", "--overwrite"],
+      "it.size == [960, 540] and it.at.date == visit[1]",
+      "picture(run + '/coast.png') == picture(run + '/' + visit[0] + '.png')"]]},
+  [["session", "stop", "coast"]]
+ ]
+}

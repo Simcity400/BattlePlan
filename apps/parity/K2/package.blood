@@ -1,0 +1,17 @@
+/// Our side of the comparison of unit K2: which owners are read, the game's words, battles, balances, content and commands, beside the Rust collector's own code.
+Package {
+    name: "parity_k2"
+    entry: "parity_k2.main"
+    caps: [.Env, .Fs, .Clock, .Scheduler, .Stdio]
+    // The balances stand on C, so whoever provides them needs this. The others are for the times of a thread and a game at its own addresses.
+    ffi: Ffi { symbols: ["GetCurrentThread", "GetThreadTimes", "VirtualAlloc", "RtlMoveMemory", "parity_*"] }
+    deps: [
+        Dep { name: "collector", caps: [.Fs, .Clock, .Scheduler], allow_ffi: true }
+        Dep { name: "engine", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "exe", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "game" }
+        Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "sys", allow_ffi: true }
+        Dep { name: "uint", source: .Blood }
+    ]
+}

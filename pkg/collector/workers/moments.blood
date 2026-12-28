@@ -1,0 +1,85 @@
+/// The shut gate taken apart, for `gate` in `status.json`: how long each step of a reading took, from the word that an hour is over to the opened gate. What the units take (`reading` there) is one
+/// of the steps, and says nothing about the others.
+///
+/// It costs a look at the clock for each step, eight an hour, and one on the game's thread when its next batch begins. No hook pays for it. `apps/collector/native/moments.c` counts; the steps are named where the core goes through them anyway (ledger.c, crews.c), and
+/// the reader names one of its own. A step that nobody names has no length. A try that was given up, because a writer didn't come out, is in none of the sums; `captures_refused` counts those.
+namespace collector.workers
+
+/// The steps are those of `ledger.h`.
+@repr(C)
+@derive(Copy)
+struct MomentsReport { readings: u64 = 0, all: [u64; 6] = [0; 6], longest: [u64; 6] = [0; 6], worst: [u64; 6] = [0; 6], worst_hour: i64 = 0, stacks: [u64; 2] = [0; 2]
+    worlds: u64 = 0, of_worlds: [u64; 6] = [0; 6], gaps_all: u64 = 0, waited: [u64; 5] = [0; 5], gaps: [u64; 64] = [0; 64], waits: [u64; 64] = [0; 64] }
+
+@derive(Copy, Eq, std.Json)
+pub struct Steps {
+    /// From the end of the batch in which the hour ended until our reader has shut the gate. The game goes on meanwhile.
+    pub waking_ns: u64
+    /// Until every writer of the game is out.
+    pub writers_ns: u64
+    /// Until what the hooks wrote down is played.
+    pub notes_ns: u64
+    /// Until the events are in their order.
+    pub events_ns: u64
+    /// Until the reader knows the hour, its events and what was touched.
+    pub looking_ns: u64
+    /// Until all units have read, and the gate opens.
+    pub reading_ns: u64
+}
+/// What the threads of the game waited for, all of them together. The five add up to `capture.writer_wait_ns`.
+@derive(Copy, Eq, std.Json)
+pub struct Waits {
+    /// For the telling of the hour before, or of an hour that nobody may write over yet.
+    pub telling_ns: u64
+    /// From then on until the gate was shut: our reader wasn't up yet. A try that was given up is in here too.
+    pub waking_ns: u64
+    pub writers_ns: u64
+    /// For notes, events, the look and the units.
+    pub reading_ns: u64
+    /// From the opened gate until the thread was on a processor again.
+    pub return_ns: u64
+}
+@derive(std.Json)
+pub struct Moments {
+    pub readings: u64
+    /// Sums over all readings.
+    pub all: Steps
+    /// The longest of each step, in whatever hour.
+    pub longest: Steps
+    /// The one reading that kept the gate shut for longest, but for a world's first, which is read whole.
+    pub worst: Steps
+    /// Its number, counted by the game's hook.
+    pub worst_hour: i64
+    /// How many of the readings were a world's first, at the start and after each load, and their part of `all`.
+    pub worlds: u64
+    pub of_worlds: Steps
+    /// The gap: from the end of a batch in which an hour ended until the game first needs the gate again, for its next batch or for a writer that had to wait, whether our reader was done by then or not.
+    /// While the reader is quicker than that the game waits for nothing.
+    pub gaps_ns: u64
+    /// How many gaps, and how many waits, lasted under half a millisecond, under one, and so on in steps of half a millisecond. The 64th counts all from 31.5 ms on.
+    pub gaps: Vec<u64>
+    pub waits: Vec<u64>
+    pub waited: Waits
+    /// How many bytes of its stack the reader has ever used, for reading and telling. Where no reader can start all of that lies on the stack of the game's own thread.
+    pub reader_stack: u64
+    /// The same for the thread of its crew that went deepest. 0 until the crew has ended.
+    pub crew_stack: u64
+}
+pub fn Moments.now(frequency: u64) -> Moments needs { Crews } {
+    let report = MomentsReport {}
+    Crews.moments(mut report)
+    Moments { readings: report.readings, all: steps_of(report.all, frequency), longest: steps_of(report.longest, frequency), worst: steps_of(report.worst, frequency), worst_hour: report.worst_hour
+        worlds: report.worlds, of_worlds: steps_of(report.of_worlds, frequency), gaps_ns: collector.core.in_ns(report.gaps_all, frequency), gaps: report.gaps.to_vec(), waits: report.waits.to_vec()
+        waited: Waits { telling_ns: collector.core.in_ns(report.waited[0], frequency), waking_ns: collector.core.in_ns(report.waited[1], frequency), writers_ns: collector.core.in_ns(report.waited[2], frequency)
+            reading_ns: collector.core.in_ns(report.waited[3], frequency), return_ns: collector.core.in_ns(report.waited[4], frequency) }
+        reader_stack: report.stacks[0], crew_stack: report.stacks[1] }
+}
+priv fn steps_of(ticks: [u64; 6], frequency: u64) -> Steps {
+    Steps {
+        waking_ns: collector.core.in_ns(ticks[0], frequency), writers_ns: collector.core.in_ns(ticks[1], frequency), notes_ns: collector.core.in_ns(ticks[2], frequency), events_ns: collector.core.in_ns(ticks[3], frequency), looking_ns: collector.core.in_ns(ticks[4], frequency)
+        reading_ns: collector.core.in_ns(ticks[5], frequency)
+    }
+}
+
+/// The reader has begun its look and reads from here on. Once in each `collector.capture.read`.
+pub fn reader_looks() needs { Crews } { Crews.looks() }

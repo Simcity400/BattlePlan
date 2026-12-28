@@ -1,0 +1,159 @@
+namespace record.derive.engaged
+
+priv fn countries(raws: [u32]) -> Snapshot {
+    let pairs = [(raw, raw) for raw in raws]
+    Snapshot { links: record.derive.Links.of(pairs), relations: .Err(record.Invalid { why: "no relations" }), zero: record.derive.visibility.ZeroVisibility.unavailable("nobody"), controllers: .None }
+}
+priv fn told(raw: u32) -> Option<TagLists> { .Some(TagLists { primary: [], secondary: [raw] }) }
+priv fn quiet() -> HourSides { HourSides { sides: std.BTreeMap.new(), complete: true, removal: .BothSides } }
+/// The battle 7. Of each side the country in `tells` is told.
+priv fn fighting(first: [u64], second: [u64], tells: [u32; 2]) -> HourSides {
+    let hour = quiet()
+    hour.sides.insert(SideKey { combat: 7, side: 0 }, Side { units: .Some(first.to_vec()), added: .NoTrigger, lists: told(tells[0]), unit_lists: told(tells[0]) })
+    hour.sides.insert(SideKey { combat: 7, side: 1 }, Side { units: .Some(second.to_vec()), added: .NoTrigger, lists: told(tells[1]), unit_lists: told(tells[1]) })
+    hour
+}
+/// What the recorder saw of the game's refreshes: nothing, or that it looked at the units of the second side for the country 1.
+priv fn witness(looked: bool) -> Option<Witness> {
+    let seen = Witness { land: std.BTreeMap.new(), naval: std.BTreeMap.new(), controller_targets: [], local_viewers: [], cache_written_viewers: [] }
+    if looked { seen.naval.insert(SideKey { combat: 7, side: 1 }, SideWitness { recorded: false, units: true, recorded_viewers: [], units_viewers: [1] }) }
+    .Some(seen)
+}
+/// The hour as the country `raw` sees it.
+priv fn seen_by(raw: u32, recording: bool, witness: Option<Witness>) -> Sample from { witness } { Looker { slot: .Some(raw), raw: .Some(raw), other_slot: .None, other_raw: .None }.sample(.Naval, recording, witness) }
+
+test "whom the game looked for is remembered until it is proven that he is another" {
+    let none = witness(false)
+    let history = History.new()
+    history.advance(seen_by(1, false, none), quiet(), .None, countries([1, 3, 9]), .Load)
+    // Another country is played now, and for one hour nobody can say which slot the first one has.
+    history.advance(seen_by(3, false, none), fighting([10], [20], [3, 9]), .Some(countries([1, 3, 9])), countries([3, 9]), .Next)
+    assert history.side(7, 0) == .Yes && history.side(7, 1) == .No && history.combat(7) == .Yes
+    // So the game may have looked at every side again, and what it saw is not what the mark said.
+    history.advance(seen_by(3, false, none), fighting([10], [20], [9, 9]), .Some(countries([3, 9])), countries([1, 3, 9]), .Next)
+    assert history.side(7, 0) == .Ambiguous(.Scope) && history.side(7, 1) == .No
+}
+
+test "a unit that leaves one side makes the other side look for whom its own look was for" {
+    let none = witness(false)
+    let history = History.new()
+    history.advance(seen_by(3, true, none), fighting([10], [20, 21], [1, 1]), .None, countries([1, 3]), .Load)
+    assert history.side(7, 0) == .No && history.side(7, 1) == .No
+    let seen = witness(true)
+    history.advance(seen_by(3, true, seen), fighting([10], [20], [1, 1]), .Some(countries([1, 3])), countries([1, 3]), .Next)
+    assert history.side(7, 0) == .Yes && history.side(7, 1) == .Yes
+}
+
+test "a mark stays as long as nothing makes the game look again, and is lost with an hour" {
+    let none = witness(false)
+    let history = History.new()
+    history.advance(seen_by(3, true, none), fighting([10], [20], [3, 1]), .None, countries([1, 3]), .Load)
+    history.advance(seen_by(3, true, none), fighting([10], [20], [1, 3]), .Some(countries([1, 3])), countries([1, 3]), .Next)
+    assert history.side(7, 0) == .Yes && history.side(7, 1) == .No
+    // A new unit makes it look at its own side.
+    history.advance(seen_by(3, true, none), fighting([10, 11], [20], [1, 3]), .Some(countries([1, 3])), countries([1, 3]), .Next)
+    assert history.side(7, 0) == .No && history.side(7, 1) == .No
+    history.advance(seen_by(3, true, none), fighting([10, 11], [20], [1, 3]), .None, countries([1, 3]), .Gap)
+    assert history.side(7, 0) == .Unknown && history.side(8, 0) == .Unknown
+}
+
+test "convoys that join prove a look only where both hours tell of them" {
+    let none = witness(false)
+    for known in [true, false] {
+        let history = History.new()
+        let (first, second) = (fighting([10], [20], [1, 1]), fighting([10], [20], [3, 1]))
+        first.sides.insert(SideKey { combat: 7, side: 0 }, Side { units: .Some([10]), added: if known { .Observed([5]) } else { .Unavailable }, lists: told(1), unit_lists: told(1) })
+        second.sides.insert(SideKey { combat: 7, side: 0 }, Side { units: .Some([10]), added: .Observed([5, 6]), lists: told(3), unit_lists: told(3) })
+        history.advance(seen_by(3, true, none), move first, .None, countries([1, 3]), .Load)
+        history.advance(seen_by(3, true, none), move second, .Some(countries([1, 3])), countries([1, 3]), .Next)
+        assert history.side(7, 0) == (if known { Engaged.Yes } else { Engaged.No })
+    }
+}
+
+priv fn hour_of(hour: i32, country: u32, fights: bool) -> record.derive.Frame fails { record.Invalid } {
+    let frame = record.derive.Frame.without_rows(hour, READS)
+    frame.put(record.derive.Held.of_rows([record.tables.domains.world.CountryLinkRow { id: 1, canonical_slot: 1 }, record.tables.domains.world.CountryLinkRow { id: 3, canonical_slot: 3 }], .Complete, .None)?)
+    frame.put(record.derive.Held.of_rows([record.tables.domains.presentation.LocalPlayerRow { country, observer_country: 0 }], .Complete, .None)?)
+    if !fights { return frame }
+    let combat: record.tables.domains.land.LandCombatRow = record.rows.blank_row(uint.U128.from_u64(7))?
+    combat.attackers = [10]
+    combat.defenders = [20]
+    frame.put(record.derive.Held.of_rows([combat], .Complete, .None)?)
+    let sides: record.tables.domains.land.LandCombatSideRow = record.rows.blank_row(uint.U128.from_u64(7))?
+    sides.attacker_primary = [3]
+    sides.attacker_secondary = [1]
+    sides.defender_primary = [3]
+    frame.put(record.derive.Held.of_rows([sides], .Complete, .None)?)
+    frame
+}
+test "in the hour in which a player takes another country, both count" {
+    let fold = EngagedFold.new(false)
+    let first = hour_of(100, 1, false)?
+    fold.advance(100, .Some(first), true, false)?
+    assert fold.player() == .Some(1) && !fold.borrowed()
+    let second = hour_of(101, 3, true)?
+    fold.advance(101, .Some(second), false, false)?
+    // The first one is told, the second is owner of the other list: they do not agree.
+    let sides = fold.sides(.Land)
+    assert sides.len() == 2 && sides[1].engaged == .Ambiguous(.Order) && fold.player() == .Some(3)
+    let marks = MarksAtHour.of(fold)
+    assert MarksAtHour.read(marks.rows())? == marks
+    // Nothing is known after an hour that can't be read.
+    fold.advance(102, .None, false, false)?
+    assert fold.sides(.Land).is_empty() && fold.player() is .None
+}
+
+test "a frame without a column of the list is refused and changes nothing" {
+    let fold = EngagedFold.new(false)
+    let first = hour_of(100, 1, false)?
+    fold.advance(100, .Some(first), true, false)?
+    let frame = hour_of(101, 3, true)?
+    let player = record.derive.Held.of_rows([record.tables.domains.presentation.LocalPlayerRow { country: 3, observer_country: 0 }], .Complete, .None)?
+    player.mask = record.derive.mask_of(record.derive.Reads { table: .LocalPlayer, columns: "observer_country" })
+    frame.put(move player)
+    let answer = try fold.advance(101, .Some(frame), false, false)
+    assert answer is .Err(refused) && refused.why == "hour 101 LocalPlayer is unavailable: its column country was not selected" && fold.player() == .Some(1)
+}
+
+test "a run that goes on from another borrows until its marks are settled" {
+    let fold = EngagedFold.new(true)
+    let first = hour_of(100, 1, false)?
+    fold.advance(100, .Some(first), false, false)?
+    assert !fold.borrowed()
+    assert continuity_of(.Some((99, true)), 100, .None, false) == .Next && continuity_of(.Some((99, false)), 100, .None, false) == .Gap && continuity_of(.Some((99, true)), 100, .Some(100), true) == .Load && continuity_of(.None, 100, .None, false) == .Gap
+}
+
+test "marks are numbers in a recording, and other numbers are none" {
+    for code in 0..5u8 { assert Engaged.of_code(code) is .Some(mark) && mark.code() == code }
+    assert Engaged.of_code(5) is .None
+    for kept in [KeptIcon.Frame(4), .Fresh, .Unobserved, .Undecided, .Unindexed] { assert KeptIcon.of_number(kept.number()) == .Some(kept) }
+    assert KeptIcon.of_number(-5) is .None
+    let answer = try MarksAtHour.read([MarkRow { key: side_key(.Land, 7, 1), number: 9 }])
+    assert answer is .Err(refused) && refused.why == "map.engaged: side 1 of combat 7 holds 9, which is no engaged flag"
+    assert settle(.Unknown, .Some([0, 1])) == .Yes && settle(.No, .Some([1, 1])) == .No && settle(.Unknown, .None) == .Unknown
+}
+
+priv fn icon(alive: bool, seen: Option<bool>, frame: u32) -> IconHour { IconHour { combats: [CombatIcon { combat: 7, input: IconInput { alive: .Some(alive), seen, frame: .Some(frame) } }], complete: true } }
+test "a picture changes only while its battle is seen" {
+    let fold = IconFold.new()
+    let _ = fold.advance(icon(true, .Some(false), 1), .Load)
+    assert fold.kept(7) == .Some(.Unobserved)
+    let _ = fold.advance(icon(true, .Some(true), 1), .Next)
+    assert fold.kept(7) == .Some(.Frame(1))
+    let _ = fold.advance(icon(true, .Some(false), 0), .Next)
+    assert fold.kept(7) == .Some(.Frame(1))
+    let _ = fold.advance(icon(true, .None, 0), .Next)
+    assert fold.kept(7) == .Some(.Undecided) && fold.lose() == [ChangedIcon { combat: 7, kept: .Some(.Unobserved) }]
+    assert fold.advance(icon(false, .Some(true), 0), .Next) == [ChangedIcon { combat: 7, kept: .None }]
+    let _ = fold.advance(icon(true, .Some(false), 1), .Next)
+    assert fold.kept(7) == .Some(.Fresh)
+}
+
+test "a battle for convoys has a picture of its own" {
+    let member = CensusMember { combat: 7, side: 0, ship: 1, member_source: 0, group_index: 0, live_convoy: 1, live_ship: 0, formation_flags: 0 }
+    let hunter = CensusMember { side: 1, ship: 2, live_convoy: 0, live_ship: 1, formation_flags: 128, ..member }
+    let found = censuses([member, hunter, CensusMember { group_index: std.u32.MAX, ..hunter }])
+    assert found.len() == 1 && found[0].sides == [Census { other: 0, submarines: 0, convoys: 1 }, Census { other: 0, submarines: 1, convoys: 0 }] && convoy_variant(found[0].sides)
+    assert !convoy_variant([Census { other: 1, submarines: 0, convoys: 1 }, Census { other: 1, submarines: 1, convoys: 0 }])
+    assert censuses([CensusMember { side: 2, ..member }])[0].refused == .Some("participant ship 1 records side 2") && is_admitted([1], [2]) && !is_admitted([], [2])
+}

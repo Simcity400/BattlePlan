@@ -1,0 +1,8 @@
+{
+ "about": "A window that nobody sees draws nothing and pauses the clock, and draws again by itself",
+ "from": ["acceptance.rs a_hidden_window_draws_nothing_pauses_and_resumes_on_its_own"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"play": [{"app": {"Load": "$(campaign)"}}, "settle", {"frames": {"count": 1, "dt": 0.016666666666666666}}, {"app": {"Go": "Analytics"}}, {"frames": {"count": 1, "dt": 0.016666666666666666}}, "settle", {"frames": {"count": 1, "dt": 0.016666666666666666}}, "settle", {"frames": {"count": 1, "dt": 0.016666666666666666}}, {"draw": true}, {"app": {"Playback": {"Speed": 0}}}, {"app": {"Playback": "Play"}}, {"frames": {"count": 1, "dt": 0.016666666666666666}}, {"snapshot": "shown"}, "hide", {"frames": {"count": 5, "dt": 0.016666666666666666}}, {"snapshot": "hidden"}, "unhide", {"frames": {"count": 2, "dt": 0.016666666666666666}}], "so": ["hidden.frames.drawn == shown.frames.drawn and hidden.frames.hidden == 5", "hidden.app.playback.playing is False", "it.frames.drawn > shown.frames.drawn"]}
+ ]
+}

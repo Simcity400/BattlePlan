@@ -1,0 +1,37 @@
+/// Industrial Organisations: size, funds, points, traits, policy and cooldown of each organisation of a country.
+namespace views.production
+
+const ORGANISATIONS_CHOOSE: str = "Choose a country to see its organisations."
+priv const NO_POLICY: str = "None"
+
+/// Asks the organisations of the country, as question 0.
+fn ask_organisations(options: views.shared.Options, on: views.shared.Known, mut asks: views.shared.Asks) { let _ = asks.rows_of_country(.IndustrialOrganisations, options, on) }
+fn industrial_organisations(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let rows = listed_rows(options, on, 0, work)?
+    let policy = work.columns(0).text("policy")
+    let names = views.shared.Work.names(on, mut work, 0, rows)?
+    let columns: Vec<views.shared.TableColumn> = [
+        views.shared.TableColumn { shown: .Figure("size") }, views.shared.TableColumn { shown: .Figure("funds") }
+        views.shared.TableColumn { shown: .Measured { key: "points", unit: .None, short: .Some("Points") } }, views.shared.TableColumn { shown: .Figure("traits") }
+    ]
+    // A column in which every organisation has none says nothing.
+    if !has_no_policy(names.texts[policy]) { columns.push(views.shared.TableColumn { shown: .Words("policy") }) }
+    columns.push(views.shared.TableColumn { shown: .Figure("cooldown") })
+    let look = views.shared.TableLook {
+        who: "Organisation", by_country: false, columns, sort: .Some(("size", .Descending)), absent: "The recording holds no reading for this organisation at this hour."
+        empty: "No Industrial Organisations", noun: .Some(("Organisation", "Organisations"))
+        link: .Some(views.shared.TableLink { detail: ORGANISATION_DETAIL.clone(), name: "Military Industrial Organisation", subject: organisation_subject })
+    }
+    let model = views.shared.table_of(on, options, look, 0, mut work)?
+    // That organisations of others have no place is nothing to warn of here.
+    model.spec.warnings.clear()
+    model
+}
+fn has_no_policy(policies: [Option<value.Value<value.Text>>]) -> bool {
+    if policies.is_empty() { return false }
+    for policy in policies {
+        let .Some(own) = policy else { return false }
+        if !(own is .Known(_)) || text_of_name(own) != .Some(NO_POLICY.clone()) { return false }
+    }
+    true
+}

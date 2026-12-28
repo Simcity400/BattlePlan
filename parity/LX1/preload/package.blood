@@ -1,0 +1,10 @@
+/// LXa: a Blood library that is loaded into a C program before its `main`, as the collector will be into the native game.
+Package {
+    name: "lx_preload"
+    caps: [.Fs, .Clock, .Scheduler]
+    ffi: Ffi {
+        symbols: ["lx_*"]
+        linux: Link { c_sources: ["native/preload.c"], c_flags: ["-std=c17", "-D_GNU_SOURCE", "-Wall", "-Wextra", "-Werror"] }
+    }
+    deps: [Dep { name: "collector", caps: [.Fs, .Clock, .Scheduler], allow_ffi: true }]
+}

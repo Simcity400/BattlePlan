@@ -1,0 +1,174 @@
+/// How a railway bends through a province: from where it crosses one border to where it crosses another, or to the province's middle.
+/// Every sum keeps the Rust viewer's order.
+namespace map.lines
+
+/// Where a railway crosses a border, and which way it goes there. On a bridge it runs straight for half the bridge's width, and its strip
+/// begins at the gap in the middle.
+@derive(Copy, Eq)
+struct Crossing {
+    position: [f32; 3]
+    direction: [f32; 3]
+    half_width: f32
+    half_gap: f32
+}
+
+@inline
+fn moved(a: [f32; 3], b: [f32; 3], scale: f32) -> [f32; 3] { [a[0] + b[0] * scale, a[1] + b[1] * scale, a[2] + b[2] * scale] }
+@inline
+fn length_of(a: [f32; 3]) -> f32 { (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt() }
+fn unit_of(a: [f32; 3]) -> [f32; 3] {
+    let length = length_of(a)
+    if length > 1e-6f32 { [a[0] / length, a[1] / length, a[2] / length] } else { [1.0f32, 0.0f32, 0.0f32] }
+}
+fn turned_back(a: [f32; 3]) -> [f32; 3] { [-a[0], -a[1], -a[2]] }
+
+/// How high a railway lies at a place: on the land, or on the water where that is higher.
+fn rail_height(heights: map.base.HeightField, x_: f32, z_: f32) -> f32 {
+    let (x, z) = (x_ + 0.5f32, z_ + 0.5f32)
+    let (column, bottom) = (x.to_i32(), z.to_i32())
+    let a = heights.byte_near(column, bottom)
+    let b = heights.byte_near(column, bottom.saturating_add(1))
+    let low = a + (heights.byte_near(column.saturating_add(1), bottom) - a) * (x - column.to_f32())
+    let high = b + (heights.byte_near(column.saturating_add(1), bottom.saturating_add(1)) - b) * (x - column.to_f32())
+    (low + (high - low) * (z - bottom.to_f32())).max(map.base.WATER_HEIGHT)
+}
+
+/// The height at a pixel, whose rows count from the south, or at the one next to it on the map.
+priv fn map.base.HeightField.byte_near(heights: map.base.HeightField, column: i32, bottom: i32) -> f32 {
+    let x = std.num.clamp(column, 0, heights.width.to_i32() - 1).to_u64()
+    let z = std.num.clamp(bottom, 0, heights.height.to_i32() - 1).to_u64()
+    heights.values[(heights.height.to_u64() - 1 - z) * heights.width.to_u64() + x].to_f32() * 0.1f32
+}
+
+@derive(Copy)
+struct Curve {
+    start: Crossing
+    end: Crossing
+    controls: [[f32; 3]; 4]
+    length: f32
+    curve_length: f32
+}
+
+/// Both crossings look into the province.
+fn Curve.between(start: Crossing, end: Crossing) -> Curve {
+    let a = moved(start.position, start.direction, start.half_width)
+    let b = moved(end.position, end.direction, end.half_width)
+    let handle = (length_of(map.base.subtract(b, a)) * 0.5f32).min(3.0f32)
+    let curve = Curve { start, end, controls: [a, moved(a, start.direction, handle), moved(b, end.direction, handle), b], length: 0.0f32, curve_length: 0.0f32 }
+    let before = a
+    for step in 1u32..17 {
+        let next = curve.bend(step.to_f32() / 16.0f32)
+        curve.curve_length = curve.curve_length + length_of(map.base.subtract(next, before))
+        before = next
+    }
+    curve.length = curve.curve_length + start.half_width + end.half_width
+    curve
+}
+
+/// The piece from a crossing towards the province's middle, where a railway ends.
+fn Curve.to_middle(start: Crossing, middle: [f32; 3]) -> Curve {
+    let away = map.base.subtract(start.position, middle)
+    Curve.between(start, Crossing { position: moved(middle, away, 0.2f32), direction: unit_of(away), half_width: 0.0f32, half_gap: 0.0f32 })
+}
+
+priv fn Curve.mix(curve: Curve, weights: [f32; 4]) -> [f32; 3] {
+    let out: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
+    for axis in 0u64..3 { out[axis] = curve.controls[0][axis] * weights[0] + curve.controls[1][axis] * weights[1] + curve.controls[2][axis] * weights[2] + curve.controls[3][axis] * weights[3] }
+    out
+}
+
+/// A point of the bent part.
+priv fn Curve.bend(curve: Curve, t: f32) -> [f32; 3] {
+    let s = 1.0f32 - t
+    curve.mix([s * s * s, s * 3.0f32 * s * t, s * 3.0f32 * t * t, t * t * t])
+}
+
+/// Whether there is a railway to draw at all.
+fn Curve.is_there(curve: Curve) -> bool { !(curve.length < 1e-5f32 || curve.curve_length < 1e-5f32) }
+
+/// How the length is divided, as shares of all of it: the straight pieces at both ends, the bent one between them, and how many points
+/// that one gets: more where the railway turns.
+@derive(Copy)
+priv struct Shares { begin: f32, finish: f32, bent: f32, count: u64, scale: f32 }
+
+priv fn Curve.shares(curve: Curve) -> Shares {
+    let scale = 1.0f32 / curve.length
+    let straightness = ((1.0f32 / (curve.length * 0.2f32) + 1.0f32) * (map.base.dot(curve.start.direction, curve.end.direction) + 1.0f32) * 0.5f32).min(1.0f32) * -0.35f32
+    Shares { begin: curve.start.half_width * scale, finish: curve.end.half_width * scale, bent: curve.curve_length * scale, count: std.num.max((curve.curve_length / (straightness + 0.5f32)).to_u64(), 2), scale }
+}
+
+/// How many points the railway has.
+priv fn Shares.points(shares: Shares) -> u64 { shares.count + (if shares.begin > 0.0f32 { 1 } else { 0 }) + (if shares.finish > 0.0f32 { 1 } else { 0 }) }
+
+/// At which share of the length point `at` lies.
+priv fn Curve.place(curve: Curve, shares: Shares, at: u64) -> f32 {
+    let before: u64 = if shares.begin > 0.0f32 { 1 } else { 0 }
+    if at < before { return curve.start.half_gap * shares.scale }
+    if at - before < shares.count { return (at - before).to_f32() / (shares.count - 1).to_f32() * shares.bent + shares.begin }
+    1.0f32 - curve.end.half_gap * shares.scale
+}
+
+/// The points along the middle of the rails, for trains.
+fn Curve.middles(curve: Curve, mut out: Vec<[f32; 3]>) {
+    if !curve.is_there() { return }
+    let shares = curve.shares()
+    for at in 0..shares.points() { out.push(curve.middle(shares, curve.place(shares, at))) }
+}
+
+priv fn Curve.middle(curve: Curve, shares: Shares, t: f32) -> [f32; 3] {
+    if curve.is_straight(shares, t) is .Some(point) { return point }
+    curve.bend(((t - shares.begin) / shares.bent).clamp(0.0f32, 1.0f32))
+}
+
+/// The point on one of the straight pieces, or none on the bent one.
+priv fn Curve.is_straight(curve: Curve, shares: Shares, t: f32) -> Option<[f32; 3]> {
+    if t < shares.begin { return .Some(moved(curve.start.position, map.base.subtract(curve.controls[0], curve.start.position), t / shares.begin)) }
+    if shares.finish > 0.0f32 && 1.0f32 - t < shares.finish { return .Some(moved(curve.end.position, map.base.subtract(curve.controls[3], curve.end.position), (1.0f32 - t) / shares.finish)) }
+    .None
+}
+
+/// How the strip of a railway looks: how high it lies over the ground, and which band of the picture shows its level.
+@derive(Copy)
+struct StripLook { lift: f32, band: f32, next_band: f32 }
+
+fn StripLook.of(lift: f32, level: i32, levels: i32) -> StripLook {
+    let band = (std.num.clamp(level, 1, levels) - 1).to_f32() / levels.to_f32()
+    StripLook { lift, band, next_band: band + 1.0f32 / levels.to_f32() }
+}
+
+/// Adds the strip: two vertices for each point, the first and the last one twice more, so that all strips of a province are one. The answer
+/// is how many points it has.
+fn Curve.put_strip(curve: Curve, look: StripLook, heights: map.base.HeightField, mut out: Vec<[f32; 6]>) -> u64 {
+    if !curve.is_there() { return 0 }
+    let shares = curve.shares()
+    let count = shares.points()
+    let repeats = curve.length.round().max(1.0f32)
+    for at in 0..count {
+        let t = curve.place(shares, at)
+        let u = ((t - shares.begin) / shares.bent).clamp(0.0f32, 1.0f32)
+        let s = 1.0f32 - u
+        let (s2, u2) = (s * s, u * u)
+        let middle = curve.is_straight(shares, t) ?? curve.mix([s2 * s, 3.0f32 * s2 * u, 3.0f32 * s * u2, u2 * u])
+        let (c0, c1, c2, c3) = (-3.0f32 * s2, 3.0f32 * s2 - 6.0f32 * s * u, 6.0f32 * s * u - 3.0f32 * u2, 3.0f32 * u2)
+        let dx = curve.controls[0][0] * c0 + curve.controls[1][0] * c1 + curve.controls[2][0] * c2 + curve.controls[3][0] * c3
+        let dz = curve.controls[0][2] * c0 + curve.controls[1][2] * c1 + curve.controls[2][2] * c2 + curve.controls[3][2] * c3
+        let aside = unit_of([dz, 0.0f32, -dx])
+        let y = rail_height(heights, middle[0], middle[2]) + look.lift
+        let along = t * repeats
+        let left = moved(middle, aside, 0.5f32)
+        let right = moved(middle, aside, -0.5f32)
+        let first: [f32; 6] = [left[0], y, left[2], 1.0f32, along, look.band]
+        let second: [f32; 6] = [right[0], y, right[2], 1.0f32, along, look.next_band]
+        if at == 0 {
+            out.push(first)
+            out.push(first)
+        }
+        out.push(first)
+        out.push(second)
+        if at + 1 == count {
+            out.push(second)
+            out.push(second)
+        }
+    }
+    count
+}

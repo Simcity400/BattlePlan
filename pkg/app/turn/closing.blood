@@ -1,0 +1,600 @@
+/// How the app closes: by the user, by an update, by Windows, by a session's end.
+///
+/// # The order
+///
+/// 1. `Leave` goes to the state. It asks the user, waits for what is still saved, or says `Exit` (`Shown.exits`). The window goes on drawing meanwhile.
+/// 2. `Closing.leave`, `Desk.shut`: second launches, agents and the updater hear that this window is closing, and nothing new is taken. Behind the user's own click that holds from the click on,
+///    whatever this task is at (`Desk.closings`). A launch then waits for the end of this program and opens its own window.
+/// 3. The windows are hidden, if the desktop hasn't done it at the click (`App.follow_going`). What follows nobody sees; on Windows a small one says "Closing BattlePlan.." when it takes longer (`update.saving.shown_if_slow`).
+/// 4. `App.finish`: openings, films, previews and battles are stopped; what has to be saved is waited for, 10 s in all, or not at all when the user has said so already.
+/// 5. `Beside.shut`, the keepers' `Stop`, `Updates.stop`, the folder's `Stopper`, the desk of agents: each task returns.
+/// 6. `Ask.Leave` ends the desktop's loop, all tasks are joined, then what they shared is closed. The lock on the data folder goes last, so that the next launch finds everything written.
+/// 7. An update that was asked for starts (`update.install`).
+///
+/// Whatever could not be saved stands on standard error and in a box of the system, and the exit code is 1. That holds too when a task hangs and the process ends without it (`app.start.end_here`).
+namespace app.turn
+
+/// How long the updater waits for an answer of the task that draws, and setup for the end, in nanoseconds.
+priv const ANSWER_WITHIN: u64 = 2_000_000_000
+priv const CLOSE_WITHIN: u64 = 5_000_000_000
+pub const UNRESPONSIVE: str = "BattlePlan isn\u{2019}t responding, so it can\u{2019}t say whether its changes are saved. Try again once it responds."
+pub const FINISHING_SAVE: str = "BattlePlan is finishing saving before closing."
+priv const THEN_AGAIN: str = "Save or discard them in BattlePlan, then run setup again."
+
+/// What the task that draws is asked. Every asker waits only so long, and none is waited for.
+linear enum Question {
+    /// Why this program may not be ended now.
+    Busy(std.sync.Sink<Option<str>>)
+    /// Setup wants it to close. Whoever is first at `decided` says what becomes of it: the task that draws, or the asker whose patience is over; so it never closes behind a refusal.
+    Close { decided: std.sync.Shared<Atomic<bool>>, back: std.sync.Sink<Option<str>> }
+    /// Windows is about to end the session: is something unsaved? Only the newest number still counts.
+    Drafts { query: u64 }
+    /// There is no way back.
+    Leave
+    /// The updater tells how far it is.
+    News(update.State)
+}
+priv fn Question.drop(move question: Question) {
+    match move question {
+        .Busy(back) => back.release()
+        .Close { decided, back } => {
+            std.sync.Shared.release_atomic(move decided)
+            back.release()
+        }
+        .Drafts { .. } | .Leave | .News(_) => {}
+    }
+}
+/// What the updater's layer sends to `Closing.serve`, which has the receipts at hand that a layer can't be lent.
+linear enum Order {
+    Ask(Question)
+    /// What is said of a program that is bound to close; nothing inside it: it may be ended at once. Nothing at all: it isn't bound.
+    Bound(std.sync.Sink<Option<Option<str>>>)
+    /// An update is to be installed. Why not, if not.
+    Begin(std.sync.Sink<Option<str>>)
+    /// `next`: the program that takes this one's place at its very end (an AppImage).
+    Begun { is_running: bool, next: Option<str> }
+    Write { path: str, bytes: Vec<u8>, back: std.sync.Sink<Result<Option<str>, str>> }
+    /// Whether everything is saved within so many nanoseconds, what is not yet, and whether Windows waits for it.
+    IsSaved { within: u64, back: std.sync.Sink<bool> }
+    Held(std.sync.Sink<Option<str>>)
+    IsAwaited(std.sync.Sink<bool>)
+    Over
+}
+priv fn Order.drop(move order: Order) {
+    match move order {
+        .Ask(question) => question.drop()
+        .Bound(back) => back.release()
+        .Begin(back) => back.release()
+        .Write { back, .. } => back.release()
+        .IsSaved { back, .. } => back.release()
+        .Held(back) => back.release()
+        .IsAwaited(back) => back.release()
+        .Begun { .. } | .Over => {}
+    }
+}
+priv fn answer_to<T: std.Portable>(move back: std.sync.Sink<T>, move answer: T) {
+    let _ = back.send(move answer)
+    back.release()
+}
+
+/// What the updater, the system and a second launch are told about closing, from any task: whether this program may be ended now, and why not. One for a program, lent to all tasks; it has
+/// the program's receipts for whatever is being written. It has to be closed, but isn't marked `linear`: the compiler lends no value with that mark to a task.
+pub struct Closing {
+    priv exit: record.settings.Exit
+    priv orders: std.sync.Channel<Order>
+    priv asked: std.sync.Channel<Question>
+    /// The windows that follow the end of the session, and the number of Windows' newest question.
+    priv followers: Mutex<Vec<update.session.Follower>>
+    priv query: Atomic<u64>
+    priv next: Mutex<Option<str>>
+    /// Boxes of `std.hot` with the sinks of `link`.
+    priv links: Mutex<Vec<u64>>
+    priv is_saving: Atomic<bool>
+    priv has_left: Atomic<bool>
+    priv is_bound: Atomic<bool>
+}
+pub fn Closing.new() -> Closing {
+    Closing {
+        exit: record.settings.Exit.new(), orders: std.sync.Channel.unbounded<Order>(), asked: std.sync.Channel.unbounded<Question>(), followers: Mutex.new<Vec<update.session.Follower>>(Vec.new_linear())
+        query: Atomic.new(0u64), next: Mutex.new<Option<str>>(.None), links: Mutex.new<Vec<u64>>([]), is_saving: Atomic.new(false), has_left: Atomic.new(false), is_bound: Atomic.new(false)
+    }
+}
+/// After all tasks have ended and nobody has a `Link` any more.
+pub fn Closing.close(move closing: Closing) {
+    let Closing { exit, orders, asked, followers, next, links, .. } = move closing
+    let _ = Mutex.into_inner(move next)
+    for held in Mutex.into_inner(move links) {
+        let sink = std.hot.box_into_inner<std.sync.Sink<Order>>(held)
+        sink.release()
+    }
+    let all = Mutex.into_inner(move followers)
+    for follower in move all { follower.release() }
+    orders.close_drain { move order => order.drop() }
+    asked.close_drain { move question => question.drop() }
+    exit.close()
+}
+/// The receipts, for whoever writes: `settings.files.save(closing.exit(), ..)`.
+pub fn Closing.exit(closing: Closing) -> view record.settings.Exit from { closing } { closing.exit }
+/// Nothing more is taken from here on: `app.agent.instance.Asked.answer(false)`, `Desk.turn_away`. 20 ns.
+pub fn Closing.takes_no_more(closing: Closing) -> bool { closing.has_left.load(std.sync.Ordering.Acquire) || closing.is_committed() }
+/// Bound to a close that can't be taken back: an update is starting, or Windows is ending the session.
+pub fn Closing.is_committed(closing: Closing) -> bool { closing.is_bound.load(std.sync.Ordering.Acquire) }
+/// The window has gone; whoever still asks is told that it is over.
+pub fn Closing.leave(closing: Closing) { closing.has_left.store(true, std.sync.Ordering.Release) }
+/// Tells the drawing task to exit cleanly and finish saving, as after a windowed script fails.
+pub fn Closing.leave_now(closing: Closing, inbox: Inbox) { closing.ask(.Leave, inbox) }
+/// From here on nothing begins any more that would have to be saved, and there is no way back.
+fn Closing.bind(closing: Closing) {
+    let _ = closing.exit.seal([])
+    closing.is_bound.store(true, std.sync.Ordering.Release)
+}
+priv fn Closing.ask(closing: Closing, move question: Question, inbox: Inbox) {
+    match move closing.asked.send(move question) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.drop() }
+    inbox.wake()
+}
+/// What a program that is bound to close says: nothing while nothing is written any more.
+fn Closing.finishing(closing: Closing) -> Option<str> { if closing.exit.held() is .Some(_) { .Some(FINISHING_SAVE.clone()) } else { .None } }
+
+/// Answers what doesn't need the app, and hands on what does. A task of its own, from before the updater begins until `Closing.stop`.
+///
+///     fork { closing.serve(inbox) }
+pub fn Closing.serve(closing: Closing, inbox: Inbox) needs { std.sys.Fs, std.sys.Clock, sys.places.Native, sys.files.Native } {
+    let receipts = Vec.new_linear<record.settings.Receipt>()
+    loop {
+        let .Ok(order) = move (try closing.orders.recv()) else { break }
+        if order is .Over {
+            order.drop()
+            break
+        }
+        closing.do_order(move order, mut receipts, inbox)
+    }
+    // Whoever comes now hears at once that nobody answers.
+    closing.orders.close()
+    while move closing.orders.try_recv() is .Ok(late) { late.drop() }
+    for receipt in move receipts { closing.exit.finish(move receipt) }
+}
+priv fn Closing.do_order(closing: Closing, move order: Order, mut receipts: Vec<record.settings.Receipt>, inbox: Inbox) needs { std.sys.Fs, std.sys.Clock, sys.places.Native, sys.files.Native } {
+    match move order {
+        .Ask(question) => closing.ask(move question, inbox)
+        .Bound(back) => answer_to<Option<Option<str>>>(move back, if closing.is_committed() { .Some(closing.finishing()) } else { .None })
+        .Begin(back) => if closing.takes_no_more() {
+            answer_to<Option<str>>(move back, .Some(record.settings.CLOSED.clone()))
+        } else if closing.is_saving.load(std.sync.Ordering.Acquire) {
+            answer_to<Option<str>>(move back, .Some(record.settings.BUSY.clone()))
+        } else { match move (try closing.exit.admit(.Install)) {
+            .Ok(receipt) => {
+                receipts.push_linear(move receipt)
+                closing.refresh_reason()
+                answer_to<Option<str>>(move back, .None)
+            }
+            .Err(refused) => answer_to<Option<str>>(move back, .Some(refused.why.clone()))
+        } }
+        .Begun { is_running, next } => {
+            if is_running {
+                closing.next.with { mut held => held = next.clone() }
+                closing.bind()
+            }
+            let before = std.mem.replace(mut receipts, Vec.new_linear())
+            for receipt in move before { closing.exit.finish(move receipt) }
+            closing.refresh_reason()
+            if is_running { closing.ask(.Leave, inbox) }
+        }
+        .Write { path, bytes, back } => answer_to<Result<Option<str>, str>>(move back, closing.write(path, bytes))
+        .IsSaved { within, back } => answer_to(move back, closing.exit.empty_within(within))
+        .Held(back) => answer_to<Option<str>>(move back, if closing.exit.held() is .Some(what) { .Some(saving_reason(what)) } else { .None })
+        .IsAwaited(back) => answer_to(move back, closing.is_awaited())
+        .Over => {}
+    }
+}
+priv fn Closing.write(closing: Closing, path: str, bytes: [u8]) -> Result<Option<str>, str> needs { std.sys.Fs, sys.places.Native, sys.files.Native } {
+    let receipt = closing.exit.admit(.Change) catch { refused => return .Err(refused.why.clone()) }
+    let done = try record.settings.replace_file(receipt, path, bytes)
+    closing.exit.finish(move receipt)
+    match done { .Ok(applied) => .Ok(applied.warning.clone()), .Err(refused) => .Err(refused.why.clone()) }
+}
+/// Whether Windows waits for this program by now.
+pub fn Closing.is_awaited(closing: Closing) -> bool {
+    closing.followers.with { mut held =>
+        let is_one = false
+        for one in held { if one.is_awaited() { is_one = true } }
+        is_one
+    }
+}
+/// Lets `serve` return.
+pub fn Closing.stop(closing: Closing) { match move closing.orders.send(.Over) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.drop() } }
+/// What is still being finished, for the small window at the end and for Windows.
+fn saving_reason(what: record.settings.What) -> str {
+    match what {
+        .Install => "Starting the update before BattlePlan closes\u{2026}"
+        .Export => "Saving the export before BattlePlan closes\u{2026}"
+        _ => "Saving your changes before BattlePlan closes\u{2026}"
+    }
+}
+
+/// Follows what Windows says about the end of the session, for a window that `update.session.follow` watches. A task of its own; it returns when that window is gone.
+pub fn Closing.follow_session(closing: Closing, told: std.sync.Channel<update.session.Told>, inbox: Inbox) needs { sys.errors.Native, std.sys.Stdio } {
+    loop {
+        let .Ok(said) = try told.recv() else { return }
+        match said {
+            .Drafts { query } => {
+                closing.query.store(query, std.sync.Ordering.Release)
+                closing.ask(.Drafts { query }, inbox)
+            }
+            .Retired => closing.query.store(0, std.sync.Ordering.Release)
+            .Ends => {
+                // No update begins any more. A save that waits behind an older one takes its receipt in `App.finish`, so the door is shut only behind it (`app.start.let_session_end`).
+                closing.is_bound.store(true, std.sync.Ordering.Release)
+                closing.ask(.Leave, inbox)
+            }
+            .Untold { code } => std.sys.Stdio.eprintln(update.session.untold(code))
+        }
+    }
+}
+/// Keeps the other end of such a window, through which Windows is answered.
+pub fn Closing.keep(closing: Closing, move follower: update.session.Follower) {
+    let one = std.sync.Channel.unbounded<update.session.Follower>()
+    match move one.send(move follower) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.release() }
+    closing.followers.with { mut held => if move one.try_recv() is .Ok(own) { held.push_linear(move own) } }
+    one.close_drain { move own => own.release() }
+}
+/// Tells Windows what it is to show while the session waits. For the task that draws, when it sends a job that closing waits for or has taken its answer in.
+fn Closing.say_saving(closing: Closing, is_saving: bool) {
+    closing.is_saving.store(is_saving, std.sync.Ordering.Release)
+    closing.refresh_reason()
+}
+priv fn Closing.refresh_reason(closing: Closing) {
+    closing.followers.with { mut held =>
+        let why = if closing.exit.held() is .Some(what) { saving_reason(what) } else if closing.is_saving.load(std.sync.Ordering.Acquire) { saving_reason(.Change) } else { "" }
+        for one in held { one.saving(why) }
+    }
+}
+
+/// What the updater's layer holds of it: a layer that tasks share may lend nothing. The number of a box with the sink. `std.hot` lets only one task at a time into a box and ends the program at a
+/// second one, so whoever has a `Link` has a lock beside it, the `guard` of every call: a layer may hold one only as a `let` of its own.
+@derive(Copy)
+pub struct Link { priv number: u64 }
+/// One for each layer. Freed by `Closing.close`.
+pub fn Closing.link(closing: Closing) -> Link {
+    let number: u64 = match move std.hot.try_box_new_shared<std.sync.Sink<Order>>(closing.orders.sink()) { .Ok(key) => key, .Err(sink) => { sink.release(); 0 } }
+    if number != 0 { closing.links.with { mut held => held.push(number) } }
+    Link { number }
+}
+priv fn Link.sink(link: Link, guard: Mutex<bool>) -> Option<std.sync.Sink<Order>> {
+    let number = link.number
+    if number == 0 { return .None }
+    guard.with { mut _is_in => .Some(std.hot.with_box(number) { sink: std.sync.Sink<Order> => sink.share() }) }
+}
+/// False: nobody answers any more, the program is at its end.
+priv fn Link.send(link: Link, guard: Mutex<bool>, move order: Order) -> bool {
+    let .Some(sink) = move link.sink(guard) else {
+        order.drop()
+        return false
+    }
+    let is_sent = match move sink.send(move order) {
+        .Ok(_) => true
+        .Err(.Full { item }) | .Err(.Closed { item }) => {
+            item.drop()
+            false
+        }
+    }
+    sink.release()
+    is_sent
+}
+/// Asks and waits, `within` nanoseconds at most.
+priv fn Link.wait_for<T: std.Portable>(_link: Link, move back: std.sync.Channel<T>, is_sent: bool, within: Option<u64>) -> Option<T> {
+    let answer: Option<T> = if !is_sent { .None } else if within is .Some(limit) { back.recv_timeout(limit).ok() } else { try back.recv() }
+    back.release()
+    answer
+}
+priv fn Link.bound(link: Link, guard: Mutex<bool>) -> Option<Option<str>> {
+    let back = std.sync.Channel.unbounded<Option<Option<str>>>()
+    let is_sent = link.send(guard, .Bound(back.sink()))
+    if !is_sent {
+        back.release()
+        // Everything is written, else somebody would still answer.
+        return .Some(.None)
+    }
+    link.wait_for(move back, true, .None) ?? .None
+}
+/// Why this program may not be ended now. Waits for the task that draws, 2 s at most.
+pub fn Link.busy(link: Link, guard: Mutex<bool>) -> Option<str> {
+    if link.bound(guard) is .Some(said) { return said }
+    let back = std.sync.Channel.unbounded<Option<str>>()
+    let is_sent = link.send(guard, .Ask(.Busy(back.sink())))
+    if link.wait_for(move back, is_sent, .Some(ANSWER_WITHIN)) is .Some(why) { return why }
+    link.bound(guard) ?? .Some(UNRESPONSIVE.clone())
+}
+/// Setup asks the app to close. Why it doesn't, if it doesn't.
+pub fn Link.close_for_update(link: Link, guard: Mutex<bool>) -> Option<str> {
+    if link.bound(guard) is .Some(_) { return .None }
+    let decided = std.sync.Shared.new_atomic<bool>(false)
+    let back = std.sync.Channel.unbounded<Option<str>>()
+    let is_sent = link.send(guard, .Ask(.Close { decided: decided.share(), back: back.sink() }))
+    let answer: Option<Option<str>> = if is_sent { back.recv_timeout(CLOSE_WITHIN).ok() } else { .None }
+    if is_sent && answer is .None {
+        // The task that draws has begun with it: it is a moment until it is done.
+        if decided.with({ held => held.swap(true, std.sync.Ordering.AcqRel) }) { answer = try back.recv() }
+    }
+    std.sync.Shared.release_atomic(move decided)
+    back.release()
+    if answer is .Some(why) { return why }
+    if link.bound(guard) is .Some(_) { .None } else { .Some(UNRESPONSIVE.clone()) }
+}
+/// An update is to be installed: from here on nothing is changed until `begun`. Why it can't be now, if it can't.
+pub fn Link.begin(link: Link, guard: Mutex<bool>) -> Option<str> {
+    let back = std.sync.Channel.unbounded<Option<str>>()
+    let is_sent = link.send(guard, .Begin(back.sink()))
+    link.wait_for(move back, is_sent, .None) ?? .Some(record.settings.CLOSED.clone())
+}
+/// `is_running`: the app closes now, and there is no way back. `next`: what `Closing.next_program` answers.
+pub fn Link.begun(link: Link, guard: Mutex<bool>, is_running: bool, next: Option<str>) { let _ = link.send(guard, .Begun { is_running, next: next.clone() }) }
+/// Writes a file of the updater whole or not at all. The answer is a warning.
+pub fn Link.write(link: Link, guard: Mutex<bool>, path: str, bytes: [u8]) -> Result<Option<str>, str> {
+    let back = std.sync.Channel.unbounded<Result<Option<str>, str>>()
+    let is_sent = link.send(guard, .Write { path: path.clone(), bytes: bytes.to_vec(), back: back.sink() })
+    link.wait_for(move back, is_sent, .None) ?? .Err(record.settings.CLOSED.clone())
+}
+pub fn Link.news(link: Link, guard: Mutex<bool>, state: update.State) { let _ = link.send(guard, .Ask(.News(state.clone()))) }
+/// The program that starts in place of this one at the very end (`update.install.restart_into_update`).
+pub fn Closing.next_program(closing: Closing) -> Option<str> { closing.next.with { mut held => held.clone() } }
+
+/// How the small window at the end asks what is still being saved (`update.saving.wait_until_empty`).
+pub layer Saving(link: Link): update.saving.Work {
+    let guard: Mutex<bool> = Mutex.new<bool>(false)
+
+    fn is_done_within(limit: u64) -> bool {
+        let back = std.sync.Channel.unbounded<bool>()
+        let is_sent = link.send(guard, .IsSaved { within: limit, back: back.sink() })
+        link.wait_for(move back, is_sent, .None) ?? true
+    }
+    fn held() -> Option<str> {
+        let back = std.sync.Channel.unbounded<Option<str>>()
+        let is_sent = link.send(guard, .Held(back.sink()))
+        link.wait_for(move back, is_sent, .None) ?? .None
+    }
+    fn in_a_hurry() -> bool {
+        let back = std.sync.Channel.unbounded<bool>()
+        let is_sent = link.send(guard, .IsAwaited(back.sink()))
+        link.wait_for(move back, is_sent, .None) ?? false
+    }
+}
+
+/// What somebody has asked since the last turn, as events for `App.act`, with their answers sent. In each turn 20 ns while nobody asks.
+pub fn Closing.follow(closing: Closing, mut a: App) needs { Drawing } { while move closing.asked.try_recv() is .Ok(question) { closing.hear(move question, mut a) } }
+/// Whether something waits for `follow`: the asking task wakes the inbox itself.
+pub fn Closing.has_asked(closing: Closing) -> bool { closing.asked.len() != 0 }
+/// Whether somebody has decided before; from now on somebody has.
+priv fn is_decided(decided: std.sync.Shared<Atomic<bool>>) -> bool { decided.with({ held => held.swap(true, std.sync.Ordering.AcqRel) }) }
+priv fn Closing.tell_drafts(closing: Closing, query: u64, drafts: update.session.Drafts) needs { window.win32.Win32 } { closing.followers.with { mut held => for one in held { one.drafts(query, drafts) } } }
+priv fn Closing.hear(closing: Closing, move question: Question, mut a: App) needs { Drawing } {
+    match move question {
+        .Busy(back) => answer_to<Option<str>>(move back, why_busy(a.state, closing.exit, a.exits || closing.is_committed()))
+        .Close { decided, back } => {
+            if !is_decided(decided) { let _ = back.send(closing.why_open(mut a)) }
+            std.sync.Shared.release_atomic(move decided)
+            back.release()
+        }
+        .Drafts { query } => {
+            // Nobody waits for the answer to an earlier question.
+            if query != closing.query.load(std.sync.Ordering.Acquire) { return }
+            let drafts: update.session.Drafts = if !a.state.unsaved().is_empty() || a.state.prompt() is .Some(_) { .Unsaved } else { .Clean }
+            closing.tell_drafts(query, drafts)
+        }
+        .Leave => a.exits = true
+        .News(state) => if state.status is .Downloading && state.download_percent is .Some(percent) && a.state.update().awaited() is .Some(token) {
+            let _ = a.act(.Update(.Progress(settings.app.DownloadProgress { token, percent: percent.floor().clamp(0.0, 100.0).to_u8() })))
+        }
+    }
+}
+/// The prompt that the user reads, in one sentence.
+priv fn asked_of_user(prompt: settings.app.Prompt) -> str { if prompt.detail.is_empty() { prompt.title.clone() } else { prompt.detail.clone() } }
+/// Why the updater may not end the app now, by the state of the app and what is being written. `is_bound`: it closes already.
+fn why_busy(state: settings.app.App, exit: record.settings.Exit, is_bound: bool) -> Option<str> {
+    if is_bound || state.leaving() is .Going { .. } { return if exit.held() is .Some(_) { .Some(FINISHING_SAVE.clone()) } else { .None } }
+    if state.prompt() is .Some(prompt) { return .Some(asked_of_user(prompt)) }
+    if !state.leaving().is_staying() { return .Some(settings.app.LEAVING_NOW.clone()) }
+    let unsaved = state.unsaved()
+    if !unsaved.is_empty() { return .Some(unsaved.detail()) }
+    if exit.held() is .Some(_) { .Some(record.settings.BUSY.clone()) } else { .None }
+}
+/// Closes the app for setup, or says why it stays open.
+priv fn Closing.why_open(closing: Closing, mut a: App) -> Option<str> needs { Drawing } {
+    let goes = a.exits || a.state.leaving() is .Going { kind: .Close, .. }
+    if goes && (closing.exit.is_sealed() || closing.is_committed()) {
+        closing.is_bound.store(true, std.sync.Ordering.Release)
+        a.exits = true
+        return .None
+    }
+    if a.state.prompt() is .Some(prompt) { return .Some(asked_of_user(prompt)) }
+    if !a.state.leaving().is_staying() { return .Some(settings.app.LEAVING_NOW.clone()) }
+    let unsaved = a.state.unsaved()
+    if !unsaved.is_empty() { return .Some("${unsaved.detail()} $THEN_AGAIN") }
+    // While it is held nothing else is changed.
+    let receipt = closing.exit.admit(.Install) catch { refused => return .Some(refused.why.clone()) }
+    let _ = a.act(.Leave(.Close))
+    if a.state.leaving() is .Going { kind: .Close, .. } {
+        closing.bind()
+        closing.exit.finish(move receipt)
+        a.exits = true
+        return .None
+    }
+    closing.exit.finish(move receipt)
+    let now = a.state.unsaved()
+    let why = if now.is_empty() { "BattlePlan has unsaved changes. $THEN_AGAIN" } else { "${now.detail()} $THEN_AGAIN" }
+    if a.state.prompt() is .Some(prompt) && !prompt.detail.is_empty() { why = prompt.detail.clone() }
+    let _ = a.act(.Leaving(.Stay))
+    .Some(why)
+}
+
+/// How a program without a window or without an updater answers `update.Host`: it may be ended whenever nothing is being written. The window's own layer is `app.start.Updating`.
+pub fn Closing.busy(closing: Closing) -> Option<str> { if closing.exit.held() is .Some(_) { .Some(record.settings.BUSY.clone()) } else { .None } }
+
+/// The end of the app's work: no turn follows it but for a script's last picture. Stops what need not be finished and waits for what is being saved, `within` seconds at most
+/// (`settings.app.FINISH_SECONDS`; 0 when the user has let go of it). Answers what went wrong, a sentence each, in the Rust app's order; empty: all is saved.
+///
+///     let wrong = app.finish(inbox, settings.app.FINISH_SECONDS)
+///     app.close()
+///
+/// Not in a frame: the window is hidden. Also what `Act.Finish` does.
+pub fn App.finish(mut a: App, inbox: Inbox, within: f64) -> Vec<str> needs { Drawing } {
+    a.give_up_opening(.None)
+    a.end_films()
+    app.simulator.host.Simulating.end()
+    let wrong: Vec<str> = []
+    let left = within
+    if a.stopped is .Some(why) { wrong.push(why.clone()) }
+    if a.state.leaving() is .Going { unfinished, .. } {
+        let words = unfinished.unfinished()
+        if !words.is_empty() {
+            wrong.push("${app.base.UNFINISHED} $words")
+            left = 0.0
+        }
+    }
+    let end = std.sys.Clock.now().saturating_add(nanoseconds(left))
+    a.hold_files(false)
+    inbox.holds.with({ own => own.release_all() })
+    loop {
+        let turn = a.take_in(inbox, MapStill.none())
+        for event in move turn.events { let _ = a.act(event) }
+        let awaited = a.awaited_saves()
+        let (running, saving) = Errands.running()
+        if awaited.is_empty() && saving == 0 { break }
+        let now = std.sys.Clock.now()
+        // An answer that lies in the inbox is taken in first; one that nobody will send any more is not waited for.
+        if now < end && inbox.has_news() { continue }
+        if now >= end || saving == 0 {
+            wrong.push("${app.base.NOT_SETTLED}: waiting for ${std.text.join(awaited, ", ")}; still running: ${a.running_files(running)}")
+            break
+        }
+        let _ = inbox.wait(.Some((end - now).to_f64() / 1e9))
+    }
+    let writes = a.state.snapshot().writes
+    let failed: Vec<str> = []
+    for (name, state) in [("settings", writes.settings), ("pages and layouts", writes.layouts), ("campaign notes", writes.notes), ("simulator battles", writes.simulator)] { if state.state == "failed" { failed.push("the $name: ${state.why ?? ""}") } }
+    if !failed.is_empty() { wrong.push("${app.base.NOT_SAVED}: ${std.text.join(failed, "; ")}") }
+    for one in a.books.unconfirmed { wrong.push("${app.bars.ABOUT_UNCONFIRMED}: the ${one.0}: ${one.1}") }
+    wrong
+}
+/// The end of a window's app, before anything else of it ends: the windows go at once, and whatever the user has set is saved. Behind it only what was being read is still at work, a map or the
+/// game's files for some seconds, and nobody loses anything when that is cut off (`app.start.end_in_time`). Once; without a window nothing.
+pub fn App.go_away(mut a: App, around: Around) needs { Drawing } {
+    if !a.is_windowed || !a.gone.is_empty() { return }
+    // From here on every launch and every agent hears that this window is closing, also who waits already.
+    around.closing.leave()
+    around.desk.shut()
+    if around.script_desk is .Some(sdesk) { sdesk.shut() }
+    a.answer_door(around, around.door.waiting())
+    for own in [CONTROLS, MAIN, POPOUT] { Errands.ask(.Hide(own)) }
+    if around.leaves is .Some(to) { let _ = to.send(true) }
+    // An open recording reads on until everything of the game that it can name is there, with every processor.
+    for held in a.own.held { for at in 0..held.reached.len() { held.reached[at].quiet() } }
+    let wrong = a.finish(around.inbox, settings.app.FINISH_SECONDS)
+    if around.saved is .Some(to) { let _ = to.send(wrong.clone()) }
+    a.gone.push(wrong)
+}
+/// Whether a windowed close has waited past ten seconds for an in-flight save: the window comes back without the keyboard and waits as long as the save needs.
+fn App.is_finish_late(a: App) -> bool { a.state.leaving() is .Finishing { kind: .Close, .. } && a.said.finish_waited >= settings.app.FINISH_SECONDS }
+/// When closing next wakes the task by itself: once at ten seconds to return a hidden window, then never again until the save finishes or fails.
+fn App.leaving_due(a: App) -> Option<f64> {
+    if a.is_windowed && a.state.leaving() is .Finishing { kind: .Close, .. } {
+        return if a.said.finish_waited < settings.app.FINISH_SECONDS { .Some(settings.app.FINISH_SECONDS - a.said.finish_waited) } else { .None }
+    }
+    a.state.leaving().due()
+}
+/// Counts time spent finishing a windowed close without letting the state abort at ten seconds. True: handled here.
+fn App.advance_finish(mut a: App, seconds: f64) -> bool {
+    if !(a.is_windowed && a.state.leaving() is .Finishing { kind: .Close, .. }) { return false }
+    if !a.clock.is_held && seconds > 0.0 {
+        let was_late = a.is_finish_late()
+        a.said.finish_waited += seconds
+        if !was_late && a.is_finish_late() { a.clock.is_due = true }
+    }
+    true
+}
+/// Behind each turn: what became of a click that closes the window. Whoever has to be asked something first, stays, or waits longer than ten seconds for a save gets his windows back, without the
+/// keyboard, and launches and agents are heard again. While a save finishes within ten seconds the windows stay away: one that comes for a moment only takes keys from what the user does by now.
+/// 20 ns while nothing changes.
+fn App.follow_going(mut a: App, desk: app.agent.Desk) needs { Drawing } {
+    if !(a.state.leaving() is .Finishing { kind: .Close, .. }) { a.said.finish_waited = 0.0 }
+    if !a.is_windowed { return }
+    let stays_away = a.exits || a.state.leaving() is .Going { .. } || (a.state.leaving() is .Finishing { .. } && !a.is_finish_late())
+    if a.said.closings != a.said.outlived && !stays_away {
+        a.said.outlived = a.said.closings
+        Errands.ask(.Return(MAIN))
+        desk.outlives(a.said.outlived)
+        a.clock.is_due = true
+    }
+    a.judge_going()
+}
+/// If the window vanished at a close click and later returned because the user chose to stay, lets background reads resume.
+fn App.resume_if_stayed(mut a: App, around: Around) {
+    if a.said.closings > 0 && a.said.closings == a.said.outlived && a.state.leaving().is_staying() && a.said.resumed_at != a.said.closings {
+        a.said.resumed_at = a.said.closings
+        if around.vanished is .Some(to) { let _ = to.send(false) }
+    }
+}
+/// The app's window, before there is an app. It may go at the click from the first moment: nothing can be unsaved yet, and the first turn, behind which that is judged, may take seconds on a full
+/// computer. Were it wrong, the window would come back to ask (`App.follow_going`).
+pub fn ask_for_window(asks: std.sync.Channel<window.Ask>, size: window.Size) {
+    let _ = asks.send(.Open { window: MAIN, wish: window.Wish { title: TITLE, size } })
+    let _ = asks.send(.GoAtOnce { window: MAIN, on: true })
+}
+/// Tells the desktop whether a click that closes the window can raise no question: then it hides the windows by itself and nobody waits for this task, which may be with the card for a second.
+fn App.judge_going(mut a: App) needs { Drawing } {
+    let judged: Option<u64> = .Some(a.state.changes())
+    if a.said.goes_judged == judged { return }
+    a.said.goes_judged = judged
+    let goes = a.state.leaving().goes_unasked(a.state.unsaved())
+    if a.said.goes_at_once is .Some(before) && before == goes { return }
+    a.said.goes_at_once = .Some(goes)
+    Errands.ask(.GoAtOnce { window: MAIN, on: goes })
+}
+/// What went wrong at the end of a window's app that has gone away.
+pub fn App.gone_wrong(a: App) -> Option<Vec<str>> { if a.gone.is_empty() { .None } else { .Some(a.gone[0].clone()) } }
+/// What the state still waits for that writes something the user has set.
+priv fn App.awaited_saves(a: App) -> Vec<str> {
+    let out: Vec<str> = []
+    for own in a.state.awaiting() {
+        let is_save = own.request == "Settings" || own.request == "Layouts" || own.request == "Notes" || own.request == "Simulator" || own.request == "Folders" || (own.request == "Files" && a.state.files().is_saving())
+        if is_save { out.push(own.request.clone()) }
+    }
+    out
+}
+priv fn App.running_files(a: App, count: u64) -> str {
+    let names: Vec<str> = [errand.label.clone() for errand in a.books.lane.running()]
+    running_files_words(names, a.books.saves_held, count)
+}
+fn running_files_words(names: [str], saves_held: bool, count: u64) -> str {
+    let parts = names.to_vec()
+    if saves_held { parts.push("held by the script") }
+    if parts.is_empty() { if count == 0 { "nothing" } else { "$count jobs" } } else { std.text.join(parts, ", ") }
+}
+/// Apart: whether this pattern can miss the compiler finds out by opening all that is in `App`, and it gives up on more than some 8,000 fields (`app-joined-work/width.py` counts them).
+priv fn owned_by(move a: App) -> Owned {
+    let App { own, .. } = move a
+    own
+}
+/// Lets go of the card and of all that lies on it, and hands the campaigns to whoever throws old things away, which closes their files.
+pub fn App.close(move a: App) needs { Drawing } {
+    // While its card is still there.
+    a.end_films()
+    a.films_lose_card()
+    a.close_live()
+    let Owned { held, opening, lending, awaiting, windows_done, screen, paper, waiting, popped, windows, maps, stage, films, line, art, text } = owned_by(move a)
+    maps.close()
+    stage.close()
+    films.close()
+    for one in move line { one.close() }
+    for one in move held { Errands.throw_away(.Held(move one)) }
+    for one in move opening { one.give_up() }
+    for one in move lending { one.drop() }
+    for one in move awaiting { one.discard() }
+    for one in move windows_done { one.discard() }
+    for one in move paper { one.close() }
+    for one in move waiting { one.close() }
+    windows.close()
+    art.close()
+    for one in move popped { one.close() }
+    for one in move screen { one.close() }
+    text.close()
+}

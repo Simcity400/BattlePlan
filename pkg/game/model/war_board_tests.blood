@@ -1,0 +1,50 @@
+namespace game.model.war_overview
+
+/// The next number of a row that is the same every time.
+@overflow(wrap)
+priv fn next(mut state: u64, below: u64) -> u64 { state = state * 6_364_136_223_846_793_005 + 1_442_695_040_888_963_407; (state >> 33) % below }
+
+/// Wars as no game has them too: enemies named twice, enemies without a relation, neighbours named twice.
+priv fn made_world(mut state: u64, count: u32) -> World {
+    let world = World.new()
+    for a in 0..count {
+        for b in a + 1..count {
+            let kind = next(mut state, 10)
+            if kind < 4 { continue }
+            let (one, other) = (a * 7 + 3, b * 7 + 3)
+            if kind != 4 { world.owned.push_entry(one, other); world.owned.push_entry(other, one) }
+            if kind == 5 { world.owned.push_entry(one, other) }
+            if kind == 6 { continue }
+            world.adjacent.push_entry(one, other)
+            world.adjacent.push_entry(other, one)
+            if kind == 7 && next(mut state, 4) == 0 { world.adjacent.push_entry(other, one) }
+            world.relations.insert((one, other), Relation { first_country: one, second_country: other, start_hour: next(mut state, 9).to_i32(), first_was_instigator: 0 })
+        }
+        let faction = next(mut state, 4)
+        if faction != 3 { world.factions.insert(a * 7 + 3, faction) }
+    }
+    world
+}
+
+test "the board shows every country the wars that the overview groups for it" {
+    let (state, wars): (u64, u64) = (7, 0)
+    for round in 0..400u32 {
+        let world = made_world(mut state, 2 + round % 11)
+        let board = world.board()
+        for slot in 0..80u32 {
+            let grouping = world.grouping(slot)
+            let (seen, looked_at) = board.seen_by(slot)
+            let countries: Vec<u32> = grouping.countries.items_view().to_vec()
+            countries.sort()
+            assert looked_at == countries && seen.len() == grouping.blobs.len()
+            for at in 0..seen.len() {
+                let oldest = std.i32.MAX
+                for one in grouping.blobs[at].pairs { oldest = std.num.min(oldest, if world.relations.get_view(one) is .Some(held) { held.start_hour } else { 0 }) }
+                let own: Vec<(u32, u32)> = [one for one in grouping.blobs[at].pairs if one.0 == slot || one.1 == slot]
+                assert seen[at].oldest == oldest && seen[at].own == own
+                wars += 1
+            }
+        }
+    }
+    assert wars > 1_000
+}

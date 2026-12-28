@@ -1,0 +1,10 @@
+{
+ "about": "The graphics driver is told to keep its shaders in a folder that is there",
+ "from": ["acceptance.rs the_graphics_driver_is_given_a_shader_folder_that_exists"],
+ "drawn": true,
+ "steps": [
+  {"play": [1], "size": "640x400", "env": {"BATTLEPLAN_TEST_SHADER_CACHE": null},
+   "so": [
+    "exists(config + '/driver-shaders') and not any(name.startswith('probe-') for name in listing(config + '/driver-shaders'))"]}
+ ]
+}

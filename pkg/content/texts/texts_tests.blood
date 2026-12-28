@@ -1,0 +1,320 @@
+/// The rules by which the game reads its texts and fills them in, each on a made-up line or two.
+namespace content.texts.localisation
+
+const MARK: str = "\u{feff}"
+
+test "a text file: a mark at its beginning, a header for each language, and what a line may hold" {
+    let read = parse_file("${MARK}l_english:\n # none\n KEY:0 \"one \\\"two\\\"\\n\" more\n Other.key-1: \"x\"\nl_german:\n KEY: \"eins\"\n", "english")
+    assert read.entries == [("KEY", "one \"two\"\n"), ("Other.key-1", "x")] && read.headers == ["l_english", "l_german"] && read.logged.is_empty() && read.refused.is_empty()
+    let other = parse_file("${MARK}l_english:\n KEY: \"o\\qne\"\n", "german")
+    assert other.entries.is_empty() && other.logged == ["2: unsupported escape character 113 at column 10; escape kept without backslash"]
+    // What counts as a space before a key, and where a value ends that holds a zero.
+    assert parse_file("${MARK}l_english:\n\u{a0}\u{2007}\u{202f}\t A: \"x\0y\"\n B: \"\\n\0y\"\n", "english").entries == [("A", "x"), ("B", "\n")]
+    for (text, line) in [
+        ("l_english:\n", "1: localisation files require UTF-8 with a leading BOM")
+        ("${MARK}l_english:\n  ?: \"x\"\n A: \"b\"\n", "2: invalid localisation key at column 3; remainder skipped")
+        ("${MARK}l_english:\n A \"x\"\n", "2: key is missing its colon at column 3; remainder skipped")
+        ("${MARK}l_english:\n A: x\n", "2: value is missing its opening quote at column 5; remainder skipped")
+        ("${MARK}l_english:\n A: \"\\q\"\n", "2: unsupported escape character 113 at column 7; escape kept without backslash")
+    ] {
+        let own = parse_file(text, "english")
+        assert own.logged.len() > 0 && own.logged[0] == line
+    }
+    assert parse_file("${MARK} A: \"x\"\n", "english").refused == ["1: entry A precedes any language header; language context is uninitialized and the remainder is refused"]
+    // A line that is no text counts as the one before it.
+    let twice: Vec<u8> = std.bytes.of_str("${MARK}l_english:\n A: \"x\"\n")
+    twice.push_bytes(b"\xff\xff\n")
+    let own = parse_file(twice, "english")
+    assert own.logged == ["3: line is not valid UTF-8; previous decoded line reused"]
+    assert own.entries == [("A", "x"), ("A", "x")]
+}
+test "signs that begin something become control bytes, and two of them the sign itself" {
+    let own = Localisation.from_pairs("english", [("A", "\u{a7}Gyes\u{a7}! @GER \u{a3}icon \u{a4} {1} @@ {{ \u{a7}\u{a7}")])?
+    assert own.get("A") == .Some("\x11Gyes\x11! \x12GER \x13icon \x14 \x1a1} @ { \u{a7}")
+}
+
+/// A value told character by character, by the same rules: first the strokes, then the first zero, then the signs.
+priv fn told_slowly(body: str) -> (str, u64) {
+    let (plain, unknown, escaped): (Vec<u32>, u64, bool) = ([], 0, false)
+    for own in body.chars() {
+        let character: u32 = own
+        if escaped {
+            escaped = false
+            match character { 'n' | 'N' => plain.push(10), 't' | 'T' => plain.push(9), '"' | '\\' => plain.push(character), _ => { unknown += 1; plain.push(character) } }
+        } else if character == '\\' { escaped = true } else { plain.push(character) }
+    }
+    if escaped { plain.push('\\') }
+    let out = ""
+    let at: u64 = 0
+    while at < plain.len() && plain[at] != 0 {
+        let character = plain[at]
+        let is_sign = character is 0xa7 | 0xa3 | 0xa4 | '@' | '{'
+        let is_double = is_sign && at + 1 < plain.len() && plain[at + 1] == character
+        std.text.push_char(mut out, std.text.Char(if is_sign && !is_double { control(character) } else { character }))
+        at += if is_double { 2 } else { 1 }
+    }
+    (out, unknown)
+}
+test "values told by bytes are those told character by character, also in a file with a line that is no text" {
+    let pieces = ["a", "Zz", " ", "@", "{", "\u{a7}", "\u{a3}", "\u{a4}", "\u{a9}", "\u{c4}", "\u{20ac}", "\\", "\\n", "\\T", "\\q", "\\\u{a7}", "\"", "\0"]
+    let seed: u64 = 7
+    let (bodies, text): (Vec<str>, str) = ([], "${MARK}l_english:\n")
+    for row in 0..3_000u64 {
+        let body = ""
+        for _ in 0..row % 9 {
+            seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648
+            body.push(pieces[(seed >> 8) % pieces.len()])
+        }
+        text.push(" K$row:0 \"$body\"\n")
+        bodies.push(body)
+    }
+    let bytes: Vec<u8> = std.bytes.of_str(text)
+    for is_text in [true, false] {
+        if !is_text { bytes.push_bytes(b"\xff\xff\xff\n") }
+        let own = parse_file(bytes, "english")
+        assert own.entries.len() == bodies.len() + if is_text { 0 } else { 1 }
+        let unknown: u64 = if is_text { 0 } else { 1 }
+        for at in 0..own.entries.len() {
+            // The line that is no text says what the last one said.
+            let (told, wrong) = told_slowly(bodies[std.num.min(at, bodies.len() - 1)])
+            assert own.entries[at].1 == told
+            unknown += wrong
+        }
+        assert own.logged.len() == unknown
+    }
+}
+
+priv fn words() -> Localisation fails { content.Failure } {
+    Localisation.from_pairs("english", [("A", r#"a $B$ $NAME$ $$ $GONE$."#), ("B", r#"b$C|H$"#), ("C", "c"), ("LOOP", r#"x$LOOP$$LOOP$"#), ("SILENT", r#"$SILENT$$SILENT$"#), ("COUNT", r#"$NUM|+1$ $NUM|%0$ $NUM|=-Y$"#), ("END", r#"half $open"#), ("", "empty"), ("A", r#"a $B$ $NAME$ $$ $GONE$."#)])?
+}
+test "a text is put together from others and from what the caller gives" {
+    let all = words()?
+    let (told, notes) = all.localise_with_fallbacks("A", [("NAME", Argument.Text("me"))])
+    assert told == .Ok(r#"a b me $ ."#) && notes == ["localisation C|H is missing; the reference is omitted", "localisation GONE is missing; the reference is omitted"]
+    assert all.localise("nothing")? == "nothing" && all.localise("")? == "" && all.localise("END")? == r#"half $open"# && all.localise(b"C\0more")? == "c"
+    assert all.localise("LOOP")?.len() > 31 && all.localise("SILENT")? == ""
+    assert all.len() == 8 && !all.defines("GONE") && all.defines("C") && all.get("C") == .Some("c") && all.get("c") is .None
+}
+test "a text that is not known says so, and so does each that refers to it" {
+    let all = words()?.withholding("C", "nobody recorded it").withholding("B", "old").withholding("B", "new")
+    assert all.withheld("B") == .Some("new") && all.reaches_withheld("A") && !all.reaches_withheld("END") && all.defines("B") && all.withholds_any()
+    let told = try all.localise("A")
+    assert told is .Err(refused) && refused.why() == "localisation A: new"
+    // The empty key stands for every text that is missing.
+    let missing = words()?.withholding("", "no file")
+    assert missing.get("GONE") == .Some(WITHHELD_TEXT) && missing.get("C") == .Some("c") && missing.withheld("") is .None
+}
+test "a deferred argument is asked for when the text comes to it" {
+    let all = words()?
+    assert all.localise_with_deferred("A", [], ["OTHER", "NAME"]) is .Needs(at) && at == 1
+    assert all.localise_with_deferred("C", [], ["NAME"]) is .Told(told) && told == .Ok("c")
+}
+/// What somebody hears who knows only that he looks texts up.
+priv fn looked_up<T: game.values.localisation.Lookup>(texts: T, key: str, arguments: [(str, str)], deferred: [str]) -> str {
+    let given: Vec<game.values.localisation.Argument> = []
+    for one in arguments { given.push(game.values.localisation.Argument { name: one.0.clone(), text: one.1.clone() }) }
+    let plain = match (try game.values.localisation.Lookup.localise(texts, key)) { .Ok(text) => text, .Err(refused) => "!${refused.why}" }
+    let filled = match game.values.localisation.Lookup.localise_texts(texts, key, given, deferred) { .Done(text) => text, .Refused(why) => "!$why", .Deferred(at) => "?$at" }
+    let withheld = if game.values.localisation.Lookup.withheld(texts, key) is .Some(why) { why } else { "-" }
+    "${game.values.localisation.Lookup.defines(texts, key)} $withheld | $plain | $filled"
+}
+test "whoever only looks texts up hears what the texts themselves say" {
+    let all = words()?.withholding("C", "nobody recorded it")
+    assert looked_up(all, "END", [], []) == r#"true - | half $open | half $open"#
+    assert looked_up(all, "C", [], []) == "true nobody recorded it | !localisation C: nobody recorded it | !localisation C: nobody recorded it"
+    assert looked_up(all, "nothing", [], []) == "false - | nothing | nothing"
+    // The argument is put in and not looked up, and a deferred one is asked for by its place.
+    let whole = words()?
+    assert looked_up(whole, "A", [("NAME", "me")], []) == r#"true - | a b  $ . | a b me $ ."#
+    assert looked_up(whole, "A", [], ["OTHER", "NAME"]) == r#"true - | a b  $ . | ?1"#
+    assert !game.values.localisation.Lookup.is_empty(whole) && game.values.localisation.Lookup.is_empty(Localisation.from_pairs("english", [])?)
+}
+test "numbers as a text asks for them" {
+    for (value, format, shown) in [
+        (Argument.Int32(5), "", "5"), (Argument.Int32(5), "%", "500%"), (Argument.Int32(5), "%%", "5%"), (Argument.Int32(-5), "+", "\x11R-5\x11!"), (Argument.Int32(-5), "-", "\x11G-5\x11!"), (Argument.Int32(0), "+", "\x11Y0\x11!")
+        (Argument.Int32(5), "=", "+5"), (Argument.Int32(0), "_", ""), (Argument.Int32(5), "Y", "\x11Y5\x11!"), (Argument.Int32(999), "*", "999"), (Argument.Int32(1_234_567), "*", "1.23M"), (Argument.Int32(-1_500), "^0", "-1K"), (Argument.Int32(2_000_000_000), "^1", "2.0B"), (Argument.Int32(2_000_000_000), "*1", "2.0G")
+        (Argument.Fixed5(123_456), "", "1.23"), (Argument.Fixed5(150_000), "%0", "150%"), (Argument.Fixed5(100_000), "~", "1"), (Argument.Fixed5(123_400_000), "*1", "1.2K"), (Argument.Fixed5(99_950_000), "*1", "999.5"), (Argument.Fixed5(100_000_000), "*1", "1.0K")
+        (Argument.Float32(1.5f32.to_bits()), "1", "1.5"), (Argument.Float32(0.25f32.to_bits()), "%0", "25%"), (Argument.Text("word"), "U", "Word"), (Argument.Text("Word"), "l", "word"), (Argument.Text(""), "Y", "\x11Y\x11!")
+    ] { assert format_argument(value, format)? == shown }
+    let exact = try format_argument(Argument.Float32(1), "7")
+    assert exact is .Err(cause) && cause == Cause.Float32Precision { precision: 7 }
+    assert argument_format(r#"a $B$ $NAME|+1$ $NAME|2$"#, "NAME") == .Some("+1") && argument_format(r#"$NAME$"#, "NAME") == .Some("") && argument_format(r#"$NAME"#, "NAME") is .None
+    assert format_scripted_variable(150_000, .None) == "1.5" && format_scripted_variable(150_000, .Some(b"0")) == "1"
+}
+test "a text falls into words, colours, flags, icons and control bytes" {
+    let parts = pieces("a\x11Gb\x12GERc\x13army_icon|2 d\x14\x1a12e")
+    let shown: Vec<str> = [part.describe() for part in parts]
+    assert shown == ["text", "the colour code 0x11 'G'", "text", "the inline flag 0x12 \"GER\" (an authored `@`)", "text", "the icon 0x13 \"army_icon|2\" (an authored `\u{a3}`)", "text", "the control byte 0x14 (an authored `\u{a4}`)", "the control byte 0x1A \"12\" (an authored `{`)", "text"]
+    assert plain_text("a\x11Gb\x13x c\x12GERd")? == "abcd" && display_text(" \x11Ga\x11! ")? == "a"
+    let refused = try display_text("a\x14")
+    assert refused is .Err(own) && own.why == "holds the control byte 0x14 (an authored `\u{a4}`), which plain text cannot show"
+}
+test "what the game would work out for a country is refused or stands as a word" {
+    assert scripted("a [GetName] b", .Plain, false)?.0 == "a [GetName] b" && scripted("no", .Scripted, false)?.0 == "no" && scripted("a [cut", .Scripted, true)?.1 is .Some(_)
+    let refused = try scripted("a [GetName] b", .Scripted, true)
+    assert refused is .Err(own) && own.why == "the scripted expression \"[GetName]\", which the game evaluates for the country the text is shown for, and recorded country context is unavailable offline"
+    assert elide_scripted("The [ROOT.GetAdjective]  army of [GER.GetNameDef] has [?x|0]") == .Some("The \u{2039}adjective\u{203a} army of \u{2039}name\u{203a} has \u{2039}value\u{203a}") && elide_scripted("[GetX]") is .None && elide_scripted("a [cut") is .None
+}
+
+priv fn read_from(folder: str, files: [(str, str)]) -> Localisation needs { content.Reading } fails { content.Failure, std.sys.IoError } {
+    let mount = content.script.sample_mount(folder, files)?
+    defer content.script.close_sample(move mount)
+    read(mount.layers(), "english")?
+}
+priv fn chosen_from(folder: str, list: str, wanted: Option<str>) -> str needs { content.Reading } fails { content.Failure, std.sys.IoError } {
+    let mount = content.script.sample_mount(folder, [("localisation/languages.yml", list.clone())])?
+    defer content.script.close_sample(move mount)
+    let told = try selected_language(mount.layers(), wanted)
+    match told { .Ok(name) => name, .Err(failure) => failure.why }
+}
+test "the first file that has a text counts, but one in a folder replace goes over all" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-texts")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let all = read_from(folder.join("texts")?, [
+            ("localisation/english/a_l_english.yml", "${MARK}l_english:\n ONE: \"a\"\n TWO: \"a\"\n"), ("localisation/english/b_l_english.yml", "${MARK}l_english:\n ONE: \"b\"\n THREE: \"b\"\n bad\n")
+            ("localisation/english/replace/c_l_english.yml", "${MARK}l_english:\n TWO: \"c\"\n FOUR: \"c\"\n"), ("localisation/german/d_l_german.yml", "${MARK}l_german:\n FIVE: \"d\"\n")
+        ])?
+        let told: Vec<str> = []
+        all.for_each { key, value => told.push("$key=$value") }
+        assert told == ["FOUR=c", "ONE=a", "THREE=b", "TWO=c"]
+        assert all.duplicates == ["ONE localisation/english/a_l_english.yml localisation/english/b_l_english.yml"] && all.logged == ["localisation/english/b_l_english.yml:4: key is missing its colon at column 5; remainder skipped"]
+        let list = "${MARK}l_english:\nl_german:\n"
+        assert chosen_from(folder.join("known")?, list, .Some("l_german"))? == "german" && chosen_from(folder.join("other")?, list, .Some("german"))? == "english" && chosen_from(folder.join("none")?, list, .None)? == "english"
+        assert chosen_from(folder.join("empty")?, "", .None)? == "localisation/languages.yml declares no language"
+    }
+}
+
+priv fn kept_name(root: str) -> (str, bool) needs { content.Reading } fails { content.Failure } {
+    let mount = content.layers.keeping(root, "1", 1)?
+    let result = try kept(mount.layers(), "english")
+    let made = !mount.made().is_empty()
+    let failures = mount.keep_made()
+    let _ = mount.close()
+    assert failures.is_empty()
+    let texts = result?
+    let .Some(name) = texts.get("NAME") else { fail content.Failure.invalid("name is missing") }
+    (name.to_owned(), made)
+}
+test "kept texts follow a mod adding and changing a replacement name" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-kept-names")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        content.layers.installation(root)?
+        content.layers.put("$root/steamapps/common/Game/localisation/english/a_l_english.yml", "${MARK}l_english:\n NAME: \"Game\"\n")?
+        assert kept_name(root)? == ("Game", true) && kept_name(root)? == ("Game", false)
+        let path = "$root/steamapps/workshop/content/394360/111/localisation/english/replace/z_l_english.yml"
+        for name in ["West", "East"] {
+            content.layers.put(path, "${MARK}l_english:\n NAME: \"$name\"\n")?
+            assert kept_name(root)? == (name.clone(), true) && kept_name(root)? == (name.clone(), false)
+        }
+    }
+}
+test "texts of a mod that the game did not prove it loaded are withheld" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-unproven")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        content.layers.installation(root)?
+        content.layers.put("$root/steamapps/common/Game/localisation/english/a_l_english.yml", "${MARK}l_english:\n BOTH: \"game\"\n ONE: \"game\"\n")?
+        content.layers.put("$root/steamapps/workshop/content/394360/111/localisation/english/z_l_english.yml", "${MARK}l_english:\n BOTH: \"mod\"\n TWO: \"mod\"\n")?
+        let mount = content.map.recorded_mount(root, "steamapps/common/Game", true)?
+        let read = try read(mount.layers(), "english")
+        let _ = mount.close()
+        let all = read?
+        assert all.get("ONE") == .Some("game") && all.get("TWO") == .Some(WITHHELD_TEXT) && all.get("BOTH") == .Some(WITHHELD_TEXT) && all.get("GONE") is .None
+        let why = "the game did not prove it loaded this layer as the recording expected"
+        assert all.withheld("TWO") is .Some(told) && told == "the text TWO is withheld: Mine defines it, and $why"
+        assert all.refused == ["2 texts that Mine defines are withheld: $why"]
+    }
+}
+test "art that is not at hand is not missing" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-art")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        content.layers.installation(root)?
+        let mount = content.map.recorded_mount(root, "nowhere", true)?
+        let shown = texture_of(mount.layers(), "gfx/flags/ONE.tga")
+        let _ = mount.close()
+        assert shown == "!texture gfx/flags/ONE.dds does not determine what the game draws: the art of layer 'Mine' is not mounted (the game folder is not set)"
+    }
+}
+priv fn texture_of(layers: content.layers.Layers, name: str) -> str needs { content.Reading } {
+    let read = try content.gui.native.resources.stack_texture(layers, name, content.image.Decode { force_pow2_textures: false })
+    match read { .Err(failure) => "!!${failure.why}", .Ok(found) => match found { .Err(refused) => "!${refused.why()}", .Ok(own) => own.path } }
+}
+priv fn told_of(folder: str, names: [str]) -> Vec<str> needs { content.Reading } fails { content.Failure, std.sys.IoError } {
+    let mount = content.script.sample_mount(folder, [("gfx/event_pictures/Made.tga", "no picture"), ("gfx/interface/made.dds", "no picture")])?
+    defer content.script.close_sample(move mount)
+    for name in names { let _ = texture_of(mount.layers(), name) }
+    let lines: Vec<str> = []
+    mount.notes.so_far().append_to(mut lines)
+    lines
+}
+test "of a picture's names only the file that is there is told as read" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-art")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        // It has the name that it bears in its layer, in whatever letters it is asked for.
+        assert told_of(folder.join("second")?, ["gfx/event_pictures/made.dds", "gfx/event_pictures/MADE.tga"])? == ["Content: 1 file(s) read outside the recorded content coverage policy 1; these bytes are not hash-verified: gfx/event_pictures/Made.tga."]
+        assert told_of(folder.join("none")?, ["gfx/event_pictures/gone.dds", "gfx/interface/made.dds"])?.is_empty()
+    }
+}
+test "of the text files the game reads those whose path says the language, whatever they hold" {
+    assert is_read(b"localisation/english/a_l_english.yml", "english") && is_read(b"localisation/l_english/a.yml", "english") && is_read(b"localisation/languages.yml", "english") && is_read(b"localisation/x_l_simp_chinese.yml", "simp_chinese")
+    for path in ["localisation/english/a.yml", "localisation/english/a_I_english.yml", "localisation/a_L_ENGLISH.yml", "localisation/a_l_german.yml", "localisation/a_l_english.YML", "localisation/a_l_english.txt", "common/a_l_english.yml", "localisation/", ""] { assert !is_read(path, "english") }
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-languages")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        content.layers.installation(root)?
+        let (game, addon) = ("$root/steamapps/common/Game/localisation", "$root/steamapps/workshop/content/394360/111/localisation")
+        for (path, text) in [
+            ("$game/languages.yml", "l_english:\n LIST: \"English\"\nl_german:\n"), ("$game/a_french/a_l_french.yml", "l_french:\n BAD: \"\\q\"\n"), ("$game/b_l_german.yml", "l_german:\n GAME: \"Spiel\"\n  l_english:\n GERMAN_FILE: \"x\"\n")
+            ("$game/english/game_l_english.yml", "l_english:\n GAME: \"Game\"\n"), ("$addon/english/mod_l_english.yml", "l_english:\n MOD: \"Then\"\n"), ("$addon/english/names.yml", "l_english:\n NAMELESS: \"x\"\n"), ("$addon/english/SAD_I_english.yml", "l_english:\n GAME: \"y\"\n CAPITAL: \"x\"\n")
+        ] { content.layers.put(path, "$MARK$text")? }
+        let (identity, packed) = content.layers.remembered_in(root)?
+        for is_updated in [false, true] {
+            // Behind an update of the mod the texts go another way.
+            if is_updated { for name in ["mod_l_english", "names", "SAD_I_english"] { content.layers.put("$addon/english/$name.yml", "${MARK}l_english:\n MOD: \"Today\"\n NAMELESS: \"z\"\n")? } }
+            let mount = content.layers.mounted_again(root, identity, packed)?
+            defer content.script.close_sample(move mount)
+            mount.keep_in("$root/cache/pieces", "1")
+            let own = read(mount.layers(), "english")?
+            assert (mount.names_withheld is .Some(_)) == is_updated && own.get("LIST") == .Some("English") && own.get("GAME") == .Some("Game")
+            assert if is_updated { own.withheld("MOD") is .Some(_) } else { own.get("MOD") == .Some("Then") }
+            for key in ["GERMAN_FILE", "NAMELESS", "CAPITAL"] { assert own.get(key) is .None && own.withheld(key) is .None }
+            assert own.logged.is_empty() && own.refused.is_empty() && own.duplicates.is_empty()
+            // Which files were opened: a part is made of each.
+            assert [name.clone() for name in mount.made() if name.starts_with("texts ")].len() == (if is_updated { 0 } else { 3 })
+            assert [content.layers.display(file.path) for file in text_files(mount.layers(), "german")?] == ["localisation/b_l_german.yml", "localisation/languages.yml"]
+            assert mount.keep_made().is_empty()
+        }
+    }
+}
+test "whoever closes a campaign ends the reading of its texts, and nothing is kept of it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-stopped-texts")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        content.layers.installation(root)?
+        let game = "$root/steamapps/common/Game/localisation"
+        content.layers.put("$game/english/b_l_english.yml", "\u{feff}l_english:\n GAME: \"Game\"\n")?
+        let (identity, packed) = content.layers.remembered_in(root)?
+        // After an update the texts go another way.
+        for is_updated in [false, true] {
+            if is_updated { content.layers.put("$root/steamapps/workshop/content/394360/111/common/ideas/b.txt", "# new")? }
+            let mount = content.layers.mounted_again(root, identity, packed)?
+            defer content.script.close_sample(move mount)
+            mount.keep_in("$root/cache/pieces-$is_updated", "1")
+            let stop = content.layers.Stop.new()
+            stop.request()
+            let stopped = try read(mount.layers().stopped_by(stop), "english")
+            assert stopped is .Err(failure) && failure.cause == .Stopped
+            let texts = read(mount.layers(), "english")?
+            assert (mount.names_withheld is .Some(_)) == is_updated && texts.get("GAME") == .Some("Game")
+        }
+    }
+}

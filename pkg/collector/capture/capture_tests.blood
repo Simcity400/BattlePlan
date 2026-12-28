@@ -1,0 +1,31 @@
+/// Which hour stands on which.
+namespace collector.capture
+
+priv fn seen(hour: i32) -> Seen { Seen { hour, load_signal: 5, campaign: b"abc".to_vec(), world: 2 } }
+
+test "only the next hour of the same game stands on the one before" {
+    assert seen(8).leads_to(seen(9)) && !seen(8).leads_to(seen(8)) && !seen(8).leads_to(seen(10)) && !seen(8).leads_to(seen(7)) && !seen(std.i32.MAX).leads_to(seen(std.i32.MIN))
+    // A pause of some hours is still the same game: its parts forget, and the losses that the hooks have collected stay.
+    assert !seen(8).is_elsewhere(seen(30))
+    for other in [Seen { load_signal: 6, ..seen(9) }, Seen { campaign: b"abd".to_vec(), ..seen(9) }, Seen { world: 3, ..seen(9) }] { assert !seen(8).leads_to(other) && seen(8).is_elsewhere(other) }
+}
+
+/// `check` can't tell: the compiler looks at the code that locks a value only when a program is built, and gives up on a type with too many others in it. Here are all units.
+test "all that the reader keeps lies behind a slot of the DLL" { provide { collector.slots.Native } { forget() } }
+
+test "a map recording does without the hooks whose events nobody plays there, and a full one with all" {
+    let kept_out: [collector.timing.Family; 26] = [
+        .CombatLogHistory, .CombatLogPrune, .LandEvents, .LandCombatEdges, .DivisionDamage, .LineOutput, .ConstructionIc, .PropagandaChanges, .IntelSources, .NetworkAuxiliary, .TargetedDecisions, .EventFeed, .EventVerdicts, .EventWindows
+        .EventCauses, .MarketChanges, .FuelAwards, .ExperienceGains, .PeaceSettlements, .WarParticipation, .FactionGoals, .FactionCompanions, .NavalResultSources, .DivisionDeletions, .OperationOutcomes, .PoliticsChanges
+    ]
+    for number in 0u64..collector.timing.Family.COUNT.to_u64() {
+        let family: collector.timing.Family = std.arena.Ordinal.of(number)
+        assert is_unheard(family, .Map) == kept_out.any({ one => one == family }) && !is_unheard(family, .Full)
+    }
+}
+
+test "a refused targeted selection names the payment fields missing from status" {
+    let fields = missing_parts { family => if family == .TargetedDecisions { .Some("targeted_decisions") } else { .None } }
+    assert fields == "\"lost_parts\":[\"CountryPowerChanges targeted decision name and target\"]"
+    assert missing_parts({ _ => .None }) == "\"lost_parts\":[]"
+}

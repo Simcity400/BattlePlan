@@ -1,0 +1,112 @@
+/// A recording in which something happens on both sides of a load: the second run reads the hour of the save again, and the line shows what both saw
+/// begin in it. Every row of a log has one number then, whatever hour or page asks, and what both saw is one row.
+namespace campaign.open
+
+priv const LOAD_AT: i32 = 1_130
+priv const ENDS_AT: i32 = 1_145
+/// The combats on land and at sea by the hour in which they begin, as a run has them. After a load the recorder counts one that was on from the hour of the load.
+priv fn on_land(run: u32) -> Vec<(u64, i32)> { if run == 0 { [(11, 1_105), (12, LOAD_AT)] } else { [(11, LOAD_AT), (12, LOAD_AT), (13, LOAD_AT), (14, 1_135)] } }
+priv fn at_sea(run: u32) -> Vec<(u64, i32)> { if run == 0 { [(20, 1_110), (21, LOAD_AT)] } else { [(21, LOAD_AT), (22, LOAD_AT), (23, 1_140)] } }
+/// The ships sunk, by their name and hour. The game goes on listing them after a load.
+priv fn already_sunk(run: u32) -> Vec<(str, i32)> { if run == 0 { [("Hood", 1_110), ("Barham", LOAD_AT)] } else { [("Hood", 1_110), ("Barham", LOAD_AT), ("Nelson", 1_140)] } }
+/// The divisions of which each run saw something happen, with the hour. Every hour begins to count its events anew.
+priv fn divisions_met(run: u32) -> Vec<(u64, i32)> { if run == 0 { [(5, 1_120), (6, LOAD_AT)] } else { [(7, LOAD_AT), (8, LOAD_AT), (9, 1_141)] } }
+
+priv fn sunk_cell(ships: [(str, i32)], hour: i32) -> Vec<u8> {
+    let entries: Vec<record.tables.base.SunkShipEntry> = [record.tables.base.SunkShipEntry {
+        ship_name: std.bytes.of_str(own.0), attribution_name: [], class_name: [], attribution_class_name: [], victim_country: 1, attacker_country: 2, sink_hour: own.1, class_token: 7
+        attribution_class_token: 0, attribution_class_present: 0, model_level: 0, victim_equipment_variant: 0, damage_source_reference: 0, province: 5521, province_present: 1, battle: 0, cause_record: 0, assisted_kill: 0
+    } for own in ships if own.1 <= hour]
+    let out = std.bytes.Bytes.new()
+    record.rows.Value.put(entries, mut out) catch { _ => assert false }
+    out.into_vec()
+}
+priv fn write_both_sides(path: str) needs { record.write.Writing } fails { record.write.NotWritten } {
+    let file = std.sys.Fs.open(path, .ReadWriteCreate) catch { error => fail .File(error) }
+    let writer = record.write.Writer.create(move file, record.write.LIVE_RULES)?
+    defer writer.close()
+    let (began, first_hour, entries, owner) = (facts.kit.LAND_BATTLES.field("start_hour"), facts.kit.NAVAL_BATTLES.field("first_hour"), facts.kit.SUNK_SHIPS.field("entries"), facts.kit.DIVISION_EVENTS.field("owner"))
+    for (run, first, last) in [(0u32, 1_100i32, LOAD_AT), (1, LOAD_AT, ENDS_AT)] {
+        let start = record.file.RunStart { first, ..record.file.RunStart.nowhere() }
+        if run == 1 {
+            start.join = .Some(record.file.Parent { run: 0, hour: LOAD_AT, evidence: 0 })
+            start.carried = true
+            start.loaded = .Some(LOAD_AT)
+        }
+        let at = writer.begin_run(run, start)?
+        let clock = declared(mut writer, at, facts.kit.CLOCK, [COUNTER])?
+        let holders = declared(mut writer, at, facts.kit.TAG_HOLDERS, [facts.kit.HOLDING_READS[0]])?
+        let battles = declared(mut writer, at, facts.kit.LAND_BATTLES, [began])?
+        let _ = declared(mut writer, at, facts.kit.LAND_BATTLE_ENDS, [facts.kit.LAND_BATTLE_ENDS.field("kind")])?
+        let fights_at_sea = declared(mut writer, at, facts.kit.NAVAL_BATTLES, [first_hour])?
+        let _ = declared(mut writer, at, facts.kit.NAVAL_RESULTS, [facts.kit.NAVAL_RESULTS.field("province")])?
+        let sunk = declared(mut writer, at, facts.kit.SUNK_SHIPS, [entries])?
+        let events = declared(mut writer, at, facts.kit.DIVISION_EVENTS, [owner])?
+        for hour in first..last + 1 {
+            put(mut writer, at, clock, 0, [(COUNTER, hour.to_i64() * 3)])?
+            let holder = writer.runs[at].states[holders].born(record.file.Key { high: 1, low: (5u64 << 32) | 1 })?
+            writer.runs[at].states[holders].set(holder, facts.kit.HOLDING_READS[0].column, .Bytes(std.bytes.of_str("GER")))?
+            for fight in on_land(run) { if fight.1 <= hour { put(mut writer, at, battles, fight.0, [(began, fight.1.to_i64())])? } }
+            for fight in at_sea(run) { if fight.1 <= hour { put(mut writer, at, fights_at_sea, fight.0, [(first_hour, fight.1.to_i64())])? } }
+            let list = writer.runs[at].states[sunk].born(record.file.Key { high: 0, low: 0 })?
+            writer.runs[at].states[sunk].set(list, entries.column, .Bytes(sunk_cell(already_sunk(run), hour)))?
+            for event in divisions_met(run) {
+                if event.1 != hour { continue }
+                let row = writer.runs[at].states[events].born(record.file.Key { high: hour.to_u64(), low: event.0 })?
+                writer.runs[at].states[events].set(row, owner.column, .Number(1))?
+            }
+            writer.end_hour(at, hour)?
+        }
+        writer.finish_run(run, [])?
+    }
+}
+
+test "a log with rows on both sides of a load names each of them once, at every hour and on every page" {
+    let logs: [facts.all.Dataset; 4] = [.LandBattlesLog, .Naval(.BattlesLog), .Naval(.SinkingsLog), .DivisionLog]
+    // By hour and number, the oldest first.
+    let wanted: [Vec<(i32, u64)>; 4] = [
+        [(1_105, 0), (LOAD_AT, 1), (LOAD_AT, 2), (1_135, 3)], [(1_110, 0), (LOAD_AT, 1), (LOAD_AT, 2), (1_140, 3)], [(1_110, 0), (LOAD_AT, 1), (1_140, 2)]
+        [(1_120, 0), (LOAD_AT, 0), (LOAD_AT, 1), (LOAD_AT, 2), (1_141, 0)]
+    ]
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library, facts.kit.Plain(.Ok(12)) } {
+        let written = try write_both_sides("both")
+        assert (if written is .Err(why) { why.text() } else { "written" }) == "written"
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("both", .Today, mut unpacker) catch { why => { assert why.text() == ""; return } }
+        let opened = Campaign.of(move on, mut unpacker) catch { why => { assert why.text() == ""; return } }
+        defer opened.close()
+        opened.prepare(logs) catch { why => { assert why.text() == ""; return } }
+        let line = opened.lines.find_index({ held => held.stretches.len() == 2 }) ?? 9
+        assert line < opened.lines.len() && opened.lines[line].joins[0].rereads && opened.lines[line].stretches[0].last == LOAD_AT
+        let wrong: Vec<str> = []
+        for log in 0..logs.len() {
+            let is_right = true
+            let called: Map<(u32, u32), (i32, u64)> = Map.new()
+            for hour in LOAD_AT - 1..ENDS_AT + 1 {
+                for limit in [1u32, 2, 100] {
+                    let met: Vec<(i32, u64)> = []
+                    let offset: u64 = 0
+                    loop {
+                        let given = facts.all.Answers.nothing()
+                        opened.answers(line, hour, facts.all.Questions { pages: [facts.all.PageQuestion { dataset: logs[log], ask: facts.kit.PageAsk { limit, offset } }] }, mut given) catch { why => { assert why.text() == ""; return } }
+                        let page: view facts.kit.Page = given.pages[0].page
+                        if page.rows.is_empty() { break }
+                        for row in page.rows {
+                            met.push((row.born, row.id))
+                            if (called.get_cloned((row.run, row.row)) ?? (row.born, row.id)) != (row.born, row.id) { is_right = false }
+                            called.insert((row.run, row.row), (row.born, row.id))
+                        }
+                        offset += limit.to_u64()
+                    }
+                    met.reverse()
+                    // The hour of the load itself is shown as the first run has it.
+                    let due: Vec<(i32, u64)> = [own for own in wanted[log] if own.0 <= hour]
+                    if !(if hour == LOAD_AT { met.len() >= 2 && met.len() <= due.len() && met == due[..met.len()].to_vec() } else { met == due }) { is_right = false }
+                }
+            }
+            if !is_right { wrong.push(logs[log].descriptor().name.clone()) }
+        }
+        assert std.text.join(wrong, " ") == ""
+    }
+}

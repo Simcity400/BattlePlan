@@ -1,0 +1,36 @@
+/// What the user chose for one table.
+namespace settings.widgets
+
+pub const COLUMN_WIDTH_LEAST: u16 = 40
+pub const COLUMN_WIDTH_MOST: u16 = 1000
+pub const COLUMN_WIDTH: str = "A table column is 40 to 1,000 pixels wide."
+
+@derive(Copy, Eq, game.json.Serde)
+pub enum RowHeight { Compact, Normal, Comfortable }
+@derive(Copy, Eq, game.json.Serde)
+pub enum Bars { Every, Sorted, Off }
+@derive(Eq, game.json.Serde)
+pub struct TableSort { pub column: str, pub descending: bool }
+@derive(Copy, Eq, game.json.Serde)
+pub struct ColumnChoice {
+    @game.json.Serde(default: true, leave_out: true) pub shown: Option<bool> = .None
+    @game.json.Serde(default: true, leave_out: true) pub names: Option<bool> = .None
+    @game.json.Serde(default: true, leave_out: true) pub width: Option<u16> = .None
+}
+/// Nothing stands for what the settings say for all tables.
+@derive(Eq, game.json.Serde)
+pub struct TableChoices {
+    @game.json.Serde(default: true, leave_out: true) pub height: Option<RowHeight>
+    @game.json.Serde(default: true, leave_out: true) pub bars: Option<Bars>
+    @game.json.Serde(default: true, leave_out: true) pub rank: Option<bool>
+    @game.json.Serde(default: true, leave_out: true) pub sort: Option<TableSort>
+    @game.json.Serde(default: true, leave_out: true) pub order: Vec<str>
+    @game.json.Serde(default: true, leave_out: true) pub columns: std.BTreeMap<str, ColumnChoice>
+}
+pub fn TableChoices.new() -> TableChoices { TableChoices { height: .None, bars: .None, rank: .None, sort: .None, order: [], columns: std.BTreeMap.new() } }
+pub fn TableChoices.is_empty(table: TableChoices) -> bool { game.json.Serde.is_empty<TableChoices>(table) }
+pub fn TableChoices.widths_fit(table: TableChoices) -> bool {
+    let fit = true
+    table.columns.for_each { _, column => if column.width is .Some(width) && (width < COLUMN_WIDTH_LEAST || width > COLUMN_WIDTH_MOST) { fit = false } }
+    fit
+}

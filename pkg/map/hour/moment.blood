@@ -1,0 +1,39 @@
+/// An hour of a history always names the run that answers for it, because runs overlap.
+namespace map.hour
+
+@derive(Copy, Eq)
+pub struct Moment {
+    pub at: record.file.RunHour
+    /// The first hour whose values this run read on the history that is shown.
+    pub read_from: i32
+}
+
+/// Why a history has no picture of an hour.
+pub enum NoHour {
+    /// Nothing was recorded then, so nothing of the map is known.
+    Gap(record.hour.Gap)
+    Outside { first: i32, last: i32 }
+    /// It is still being written and has come this far.
+    Beyond { through: i32 }
+}
+
+pub fn NoHour.text(refused: NoHour) -> str {
+    match refused {
+        .Gap(gap) => "a gap in the recording: ${gap.reason}"
+        .Outside { first, last } => "outside the recorded hours $first to $last"
+        .Beyond { through } => "beyond the last recorded hour $through"
+    }
+}
+
+/// The run that shows `hour` in a history. Where two runs meet, that is the older one if the younger one read the hour again.
+pub fn Moment.of(line: record.hour.Line, hour: i32) -> Moment fails { NoHour } {
+    match line.place(hour) {
+        .At(at) => {
+            let .Some(stretch) = line.stretch_at(hour) else { fail .Outside { first: hour, last: hour } }
+            Moment { at, read_from: line.stretches[stretch].read_from }
+        }
+        .Gap(gap) => fail .Gap(gap)
+        .Outside { first, last } => fail .Outside { first, last }
+        .Beyond { through } => fail .Beyond { through }
+    }
+}

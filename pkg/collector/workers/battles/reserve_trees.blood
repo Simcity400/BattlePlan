@@ -1,0 +1,47 @@
+namespace collector.workers.battles
+
+/// Whose modifiers make a reserve join faster or slower: a country's, a leader's ordinary list, or (2) his list for divisions apart from their
+/// headquarters. `holder` is the address of the country or leader, by which its hooks know it.
+@derive(Copy, Eq)
+priv struct ReserveSource { kind: u8, owner: u64, accumulator: u64, holder: u64 }
+priv const COUNTRY: u8 = 0
+/// The list for divisions apart from their headquarters has no hook of its own, so it is read at every hour.
+priv const WATCHED_KINDS: u8 = 2
+
+priv struct HeldTree { source: ReserveSource, nodes: Vec<game.values.modifier_breakdown.Node> }
+/// The trees behind the speed at which reserves join. `held` are those of the last `read`, never older ones: only of them can `is_untouched` say that they still stand.
+priv struct ReserveTrees { rows: Vec<record.tables.domains.world.ReserveModifierTreeRow>, held: Vec<HeldTree>, kept: u64, read: u64 }
+fn ReserveTrees.new() -> ReserveTrees { ReserveTrees { rows: [], held: [], kept: 0, read: 0 } }
+/// An hour in which nobody knows whose trees are wanted.
+fn ReserveTrees.forget(mut trees: ReserveTrees) {
+    trees.rows.clear()
+    trees.held.clear()
+}
+
+fn ReserveTrees.renew(mut trees: ReserveTrees, sources: [ReserveSource], is_untouched: u64 -> bool) needs { engine.memory.Game } {
+    trees.rows.clear()
+    let before: Vec<HeldTree> = []
+    std.mem.swap(mut before, mut trees.held)
+    let next: u64 = 0
+    for source in sources {
+        while next < before.len() && (before[next].source.kind, before[next].source.owner) < (source.kind, source.owner) { next += 1 }
+        let is_known = next < before.len() && before[next].source == source && source.kind < WATCHED_KINDS
+        // Asked for every source that has a list, so that whoever watches it knows whom to watch from now on.
+        let is_kept = source.kind < WATCHED_KINDS && source.accumulator != 0 && is_untouched(source.holder) && is_known
+        let nodes: Option<Vec<game.values.modifier_breakdown.Node>> = if is_kept { .Some(before[next].nodes.clone()) } else { (try read_tree(source.accumulator)).ok() }
+        if is_kept { trees.kept += 1 } else { trees.read += 1 }
+        if nodes is .Some(tree) { if source.kind < WATCHED_KINDS { trees.held.push(HeldTree { source, nodes: tree.clone() }) } }
+        let name: Vec<u8> = []
+        if source.kind != COUNTRY && nodes is .Some(tree) {
+            // A leader who changes nothing needs no row. A country's row says that it changes nothing.
+            if tree.is_empty() || tree[0].value == 0 { continue }
+            if (try engine.memory.read_text(source.holder.wrapping_add(engine.army.UnitLeader.NAME.offset))) is .Ok(text) { name = text } else { nodes = .None }
+        }
+        trees.rows.push(record.tables.domains.world.ReserveModifierTreeRow { kind: source.kind, owner: source.owner, name: move name, nodes: move nodes })
+    }
+}
+priv fn read_tree(accumulator: u64) -> Vec<game.values.modifier_breakdown.Node> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if accumulator == 0 { fail engine.memory.Refused { why: "reserve modifier tree accumulator missing" } }
+    let tree = engine.politics.ModifierBreakdown.printed_nodes(accumulator, game.values.modifier_keys.LAND_REINFORCE_RATE)?
+    record.tables.base.printed_tree(tree) catch { record.Invalid { why } => fail engine.memory.Refused { why } }
+}

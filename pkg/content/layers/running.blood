@@ -1,0 +1,203 @@
+/// What the game that runs has mounted, by its own memory. That decides which files a recording is made with: the launcher's settings and the descriptors
+/// on the disk may have been changed since the game read them, so they only confirm it, and where they say otherwise the recording tells it once.
+namespace content.layers
+
+/// A DLC or mod out of the game's lists. `descriptor` is its path as the game has it, `mod/x.mod`. `source` is the folder or archive that the descriptor named when the game
+/// read it, and `replaced` are the folders that it replaces; nothing where the game's memory did not tell.
+@derive(Eq, std.Json)
+pub struct RunningLayer { pub descriptor: str, pub name: str, pub source: str = "", pub replaced: Option<Vec<str>> = .None }
+/// `mounts`: every folder and archive that the game looks into, the topmost first. `dlc` and `mods` are those that it runs with, `switched_off` the descriptors of the DLC that it
+/// was told to leave out.
+@derive(Eq, std.Json)
+pub struct Running { pub mounts: Vec<str>, pub dlc: Vec<RunningLayer>, pub mods: Vec<RunningLayer>, pub switched_off: Vec<str> = [] }
+
+/// One of the game's mounts. `real` is the place on the disk, and nothing when it is gone.
+struct Mounted { text: str, real: Option<str>, dlc: Option<str>, is_mod: bool }
+
+/// A path in the game's notation.
+priv fn game_notation(path: str) -> str {
+    let slashes = path.replace("\\", "/")
+    if slashes.starts_with("//?/UNC/") { slashes = "//${cut(slashes, 8, slashes.len())}" } else if slashes.starts_with("//?/") { slashes = cut(slashes, 4, slashes.len()) }
+    without_marks(slashes)
+}
+/// The mounts from the bottom up. Which is a DLC's says its place below the game's folder; what is neither the game's own nor the player's folder was mounted for a mod.
+fn Running.places(game: Running, game_dir: str, user_dir: str) -> Vec<Mounted> needs { content.Files } {
+    let out: Vec<Mounted> = []
+    let home = game_notation(game_dir)
+    for i in 0..game.mounts.len() {
+        let text = game_notation(game.mounts[game.mounts.len() - 1 - i])
+        let real = (try canonical(text)).ok()
+        if real == .Some(game_dir.clone()) { home = text.clone() }
+        out.push(Mounted { text, real, dlc: .None, is_mod: true })
+    }
+    for one in mut out {
+        if one.real == .Some(game_dir.clone()) || one.real == .Some(user_dir.clone()) { one.is_mod = false }
+        for own in [home.clone(), game_notation(game_dir)] {
+            if !one.text.starts_with("$own/") { continue }
+            let below = cut(one.text, own.len() + 1, one.text.len()).split("/")
+            if below.len() >= 2 && below[0] == "dlc" { one.dlc = .Some(below[1].clone()) }
+            if below[0] == "dlc" || below[0] == "integrated_dlc" || below[0].starts_with("tweakergui_assets") { one.is_mod = false }
+        }
+    }
+    out
+}
+/// `dlc001_x` of `dlc/dlc001_x/dlc001.dlc`.
+priv fn dlc_of(descriptor: str) -> Option<str> {
+    let parts = descriptor.replace("\\", "/").split("/")
+    if parts.len() == 3 && parts[0] == "dlc" { .Some(parts[1].clone()) } else { .None }
+}
+/// The DLC of the game from the bottom up, and behind them those that it runs with and has not mounted.
+fn Running.dlc_order(game: Running, places: Vec<Mounted>) -> Vec<str> {
+    let order: Vec<str> = []
+    for one in places { if one.dlc is .Some(id) && !order.contains(id) { order.push(id.clone()) } }
+    for one in game.dlc { if dlc_of(one.descriptor) is .Some(id) && !order.contains(id) { order.push(id) } }
+    order
+}
+
+/// Where the launcher's settings are not what the game runs with. `launcher`: nothing when they can't be read.
+fn Running.differs(game: Running, launcher: Option<LauncherState>, places: Vec<Mounted>) -> Vec<str> {
+    let .Some(state) = launcher else { return ["dlc_load.json cannot be read"] }
+    let changes: Vec<str> = []
+    let enabled: Vec<str> = []
+    for text in state.enabled_mods {
+        let path = text.replace("\\", "/")
+        let parts = path.split("/")
+        // The game lists no others.
+        if parts.len() == 2 && content.parser.same_word(parts[0], "mod") && path.ends_with(".mod") { enabled.push(path) }
+    }
+    for own in enabled { if !game.mods.any({ one => one.descriptor == own }) { changes.push("$own is enabled there, and the game runs without it") } }
+    for one in game.mods { if !enabled.contains(one.descriptor) { changes.push("${one.descriptor} is not enabled there, and the game runs with it") } }
+    let off = [path.replace("\\", "/") for path in state.disabled_dlcs]
+    for path in off { if dlc_of(path) is .Some(id) && places.any({ one => one.dlc == .Some(id.clone()) }) { changes.push("DLC $id is switched off there, and the game runs with it") } }
+    for path in game.switched_off { if dlc_of(path) is .Some(id) && !off.contains(path.replace("\\", "/")) { changes.push("DLC $id is switched on there, and the game runs without it") } }
+    changes
+}
+
+/// Which of the game's mods each of these mounts was made for, by what the descriptor said when the game read it. What it is on the disk now decides only where that names none of them.
+fn Running.owners(game: Running, places: Vec<Mounted>, now: Vec<Enabled>) -> Vec<Option<u64>> {
+    let owners: Vec<Option<u64>> = Vec.filled(places.len(), Option<u64>.None)
+    for by_memory in [true, false] {
+        for own in 0..game.mods.len() {
+            if owners.contains(.Some(own)) { continue }
+            let said = game_notation(game.mods[own].source)
+            if by_memory && said == "" { continue }
+            let there: str = if now[own].described is .Some(found) { found.layer.path() } else { "" }
+            for at in 0..places.len() {
+                if !places[at].is_mod || owners[at].is_some() { continue }
+                let is_its = if by_memory { places[at].text == said || places[at].text.ends_with("/$said") } else { there != "" && places[at].real == .Some(there.clone()) }
+                if is_its {
+                    owners[at] = .Some(own)
+                    break
+                }
+            }
+        }
+    }
+    owners
+}
+
+/// The mods in the order in which the game mounted them, those that it did not mount first. A mount that none of its mods names is a layer too, called by its folder.
+fn Running.selected(game: Running, places: Vec<Mounted>, user_dir: str, workshop: Option<str>, mut changes: Vec<str>) -> Vec<Enabled> needs { content.Reading } fails { content.Failure } {
+    let asked: Vec<(str, str)> = [(one.descriptor.clone(), one.descriptor.clone()) for one in game.mods]
+    let now = enabled_mods(asked, user_dir, workshop)?
+    let owners = game.owners(places, now)
+    let out: Vec<Enabled> = []
+    let by_descriptor: Vec<Enabled> = []
+    for own in 0..game.mods.len() {
+        if owners.contains(.Some(own)) { by_descriptor.push(now[own].clone()); continue }
+        let alone = now[own].clone()
+        if game.mods[own].name != "" { alone.known_name = .Some(game.mods[own].name.clone()) }
+        out.push(alone)
+    }
+    let mounted: Vec<str> = []
+    for at in 0..places.len() {
+        if !places[at].is_mod { continue }
+        if owners[at] is .Some(own) {
+            let enabled = now[own].clone()
+            enabled.take_place(game.mods[own], places[at], workshop, mut changes)
+            mounted.push(enabled.descriptor.clone())
+            out.push(enabled)
+            continue
+        }
+        let name = last_name(places[at].text)
+        let nameless = Enabled { descriptor: "mod/$name", described: .None, document: .None, withheld: .None }
+        let nobody = RunningLayer { descriptor: "", name }
+        changes.push("the game mounted the folder ${nobody.name} for none of its mods")
+        nameless.take_place(nobody, places[at], workshop, mut changes)
+        out.push(nameless)
+    }
+    let shared: Vec<SharedName> = []
+    mount_order(mut by_descriptor, mut shared)
+    if [one.descriptor.clone() for one in by_descriptor] != mounted { changes.push("the game mounted the mods in another order than their descriptors give") }
+    out
+}
+/// Has the mod be what the game mounted, whatever its descriptor says by now.
+fn Enabled.take_place(mut enabled: Enabled, layer: RunningLayer, place: Mounted, workshop: Option<str>, mut changes: Vec<str>) needs { content.Files } {
+    enabled.mount = .Some(place.text.clone())
+    if layer.name != "" { enabled.known_name = .Some(layer.name.clone()) }
+    let is_there = if enabled.described is .Some(found) { place.real == .Some(found.layer.path()) } else { false }
+    if !is_there {
+        let said = document_of(enabled)
+        if layer.descriptor != "" { changes.push(if place.real is .None { "the folder of ${layer.descriptor} is gone" } else if said is .None { "the descriptor ${layer.descriptor} is gone or cannot be read" } else { "the descriptor ${layer.descriptor} names another folder than the game mounted" }) }
+        let .Some(real) = place.real else {
+            enabled.document = said
+            enabled.described = .None
+            enabled.withheld = .Some("the game mounted its folder, which is not there any more")
+            return
+        }
+        let found = described_at(real, said)
+        // A folder without a descriptor of its own: what the player's says of the mod counts, but not where it lies.
+        if found.layer.descriptor is .None && enabled.described is .Some(own) {
+            found.layer.descriptor = own.layer.descriptor.clone()
+            found.layer.descriptor_read = own.layer.descriptor_read
+            found.layer.descriptor_digest = own.layer.descriptor_digest
+            found.layer.replace_paths = own.layer.replace_paths.clone()
+        }
+        if quietly(found.document, "remote_file_id") == "" && workshop == .Some(folder_of(real)) { enabled.known_id = .Some(last_name(real)) }
+        enabled.described = .Some(found)
+        enabled.withheld = .None
+    }
+    let .Some(folders) = layer.replaced else { return }
+    let replaced: Vec<Vec<u8>> = []
+    for folder in folders { if (try normalize_path(std.bytes.of_str(without_marks(folder)))) is .Ok(path) { replaced.push(path) } }
+    if replaced.len() != folders.len() { return }
+    if std.mem.replace(mut enabled.described, .None) is .Some(found) {
+        if found.layer.replace_paths != replaced {
+            if is_there { changes.push("the descriptor ${layer.descriptor} replaces other folders than it did for the game") }
+            if found.layer.descriptor is .Some(_) { found.layer.descriptor_digest = .Some(portable_digest(found.document, replaced)) }
+            found.layer.replace_paths = replaced
+        }
+        enabled.described = .Some(found)
+    }
+}
+/// The mod that lies in a folder or an archive, by the descriptor in it. `said` is what the player's descriptor says now, and counts where there is none.
+priv fn described_at(real: str, said: Option<content.parser.Document>) -> Described needs { content.Files } {
+    let rests = Seen.new()
+    let _ = try rests.root(real)
+    let is_packed = is_file(real)
+    let layer = new_layer(.Mod, "", if is_packed { .Archive(real.clone()) } else { .Folder(real.clone()) })
+    let inside: Vec<str> = if is_packed { [] } else { folded(real, "descriptor.mod", false) ?? [] }
+    if inside.len() > 0 && (try whole_file(inside[0])) is .Ok(bytes) && (try content.parser.parse(bytes)) is .Ok(document) {
+        layer.replace_paths = replaced_paths(document) ?? []
+        layer.descriptor = .Some(inside[0].clone())
+        layer.descriptor_read = .Some(std.crypto.sha256(bytes))
+        layer.descriptor_digest = .Some(portable_digest(document, layer.replace_paths))
+        return Described { layer, document: document.clone(), rests }
+    }
+    Described { layer, document: said.clone() ?? content.parser.Document { items: [] }, rests }
+}
+
+/// A DLC that the game runs with and nobody can read.
+priv fn unread_dlc(id: str, name: str, why: str, cache_dir: str) -> (Layer, Dlc) {
+    let layer = new_layer(.Dlc, id.clone(), .Folder(joined(cache_dir, "art-not-installed")))
+    layer.display_name = .Some(name.clone())
+    layer.dlc_name = .Some(name.clone())
+    layer.withhold(why)
+    (layer, Dlc { id: id.clone(), hash: WITHHELD_HASH, declared_checksum: .None })
+}
+/// Nothing of the layer may be read.
+fn Layer.withhold(mut layer: Layer, why: str) {
+    layer.art_unmounted = .Some(why.clone())
+    layer.withheld = .Some(why.clone())
+    layer.facts = .Carried
+    layer.recorded = .Some(RecordedLayer { hash: WITHHELD_HASH, archive: false, pack: [0u8; 32] })
+}

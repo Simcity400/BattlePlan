@@ -1,0 +1,250 @@
+namespace collector.air.sightings
+
+test "a state's radar is told again when its provinces or its circle are other ones" {
+    let radars = Radars.new()
+    assert radars.tell(collector.sorties.since(5).at(.RadarCoverage, 5)) is .NotRead
+    let hours: Vec<(i32, Vec<u32>, i64)> = [(5, [10, 11, 20], 3), (6, [10, 11, 20], 3), (7, [10, 12, 20], 3), (8, [10, 12, 20], 4)]
+    for (hour, provinces, radius) in hours {
+        radars.found.rows = [
+            engine.raids.RadarGroupRow { country: 1, ordinal: 0, state: .Some(5), symbol: .Some(engine.raids.RadarGroupSymbol { radius }), provinces_start: 0, provinces_len: 2 }
+            engine.raids.RadarGroupRow { country: 1, ordinal: 1, state: .None, symbol: .None, provinces_start: 2, provinces_len: 1 }
+        ]
+        radars.found.provinces = provinces.clone()
+        radars.found.end = .Rows(2)
+        radars.is_read = true
+        let told = radars.tell(collector.sorties.since(5).at(.RadarCoverage, hour))
+        if hour == 5 { assert told is .Whole(rows) && rows.len() == 2 && rows[1].radius.is_none() && rows[1].provinces == [20u32] }
+        if hour == 6 { assert told == .Same { on: 5 } }
+        if hour > 6 {
+            let rows = collector.sorties.rows_of(told)
+            assert rows.len() == 1 && rows[0].provinces == [10u32, 12] && rows[0].radius == .Some(radius)
+        }
+    }
+}
+test "one walk over the theatres tells two tables, and each only when it is wanted" {
+    let theatres = Theatres.new()
+    provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing } {
+        theatres.picture.begins_alone()
+        theatres.read(collector.sorties.GAME, false, true)
+        assert theatres.tell_areas(collector.sorties.since(5).at(.TheatreAreas, 5)) is .NotRead && theatres.tell_units(collector.sorties.since(5).at(.StationedUnits, 5)) is .Unavailable(_)
+        theatres.read(collector.sorties.GAME, true, false)
+        assert theatres.tell_areas(collector.sorties.since(5).at(.TheatreAreas, 6)) is .Unavailable(_) && theatres.tell_units(collector.sorties.since(5).at(.StationedUnits, 6)) is .NotRead
+        theatres.read(collector.sorties.GAME, false, false)
+        assert theatres.tell_areas(collector.sorties.since(5).at(.TheatreAreas, 7)) is .NotRead && theatres.tell_units(collector.sorties.since(5).at(.StationedUnits, 7)) is .NotRead
+    }
+}
+test "a year's figures stand in their columns" {
+    let statistics = Statistics.new()
+    let channels: [i64; 24] = [0; 24]
+    for i in 0u64..24 { channels[i] = i.to_i64() * 3 }
+    statistics.rows = [engine.air.LoopHistoryRow { country: 1, area: 2, year_slot: 3, year_window_wrapped: 1, channels }]
+    statistics.end = .Some(.Rows(1))
+    let rows = collector.sorties.rows_of(statistics.tell(collector.sorties.since(5).at(.AirStatistics, 5)))
+    assert rows.len() == 1 && rows[0].channels() == channels && rows[0].area == 2 && rows[0].year_window_wrapped == 1
+}
+
+/// Five countries, of which each has a radar, three divisions, a gun on rails and volunteers abroad.
+priv const COUNTRIES: u32 = 6
+priv const THING: u64 = 0x600_0000
+priv fn thing(slot: u32, kind: u64) -> u64 { THING + slot.to_u64() * 0x10_0000 + kind * 0x1000 }
+priv fn unit_at(slot: u32, i: u64) -> u64 { thing(slot, 0x10 + i) }
+priv fn land() -> collector.sorties.Made {
+    let made = collector.sorties.Made.new()
+    made.countries(COUNTRIES, 0x4000)
+    for slot in 1..COUNTRIES {
+        let country = collector.sorties.country_at(slot)
+        made.u64(country + engine.country.Country.RADARS_POOL.offset, collector.sorties.PROGRAM + engine.parts.RadarsPool.VTABLE_RVA.at)
+        made.u32(country + engine.country.Country.RADARS_POOL_COUNTRY.offset, slot)
+        made.longs(country + engine.country.Country.RADAR_GROUPS.offset, thing(slot, 0), [thing(slot, 1)])
+        made.zeros(thing(slot, 1), 0x80)
+        made.u64(thing(slot, 1) + 0x60, country + engine.country.Country.RADARS_POOL.offset)
+        made.numbers(thing(slot, 1), thing(slot, 2), [slot, slot + 10])
+        made.longs(country + engine.country.Country.DIVISIONS.offset, thing(slot, 3), [unit_at(slot, 0), unit_at(slot, 1), unit_at(slot, 2)])
+        made.longs(country + engine.country.Country.RAILWAY_UNITS.offset, thing(slot, 4), [unit_at(slot, 3)])
+        for i in 0u64..4 {
+            made.object(unit_at(slot, i), 0x400, if i == 3 { engine.parts.RailwayGun.VTABLE_RVA } else { engine.army.Army.VTABLE_RVA })
+            made.u64(unit_at(slot, i) + engine.army.Unit.HANDLE.offset, slot.to_u64() << 32 | i + 1)
+            made.zeros(unit_at(slot, i) + 0x800, 0x100)
+        }
+        made.longs(country + engine.country.Country.SENT_VOLUNTEERS.offset, thing(slot, 5), [slot.to_u64() * 7])
+        made.numbers(country + engine.country.Country.VOLUNTEER_HOSTS.offset, thing(slot, 6), [slot % 5 + 1])
+        made.numbers(country + engine.country.Country.VOLUNTEER_TALLIES.offset, thing(slot, 7), [2])
+    }
+    made
+}
+/// One of the tables looks elsewhere or finds another number.
+priv fn change(mut made: collector.sorties.Made, seed: u64) {
+    let slot = 1 + (seed >> 34).to_u32() % (COUNTRIES - 1)
+    let country = collector.sorties.country_at(slot)
+    let value = (seed >> 50).to_u32()
+    match (seed >> 44) % 8 {
+        0 => made.numbers(thing(slot, 1), thing(slot, 2), [slot, value % 9 + 20])
+        1 => made.numbers(thing(slot, 1), thing(slot, 8), [value % 9 + 1, 2, 3])
+        2 => made.header(unit_at(slot, seed % 4) + engine.army.Unit.VIEWER_DATA.offset, unit_at(slot, seed % 4) + 0x800, value % 4)
+        3 => made.u32(unit_at(slot, seed % 4) + 0x800 + 24, value % 5)
+        4 => made.u8(unit_at(slot, seed % 4) + 0x800 + 0x10, (value % 7).to_u8())
+        5 => {
+            let sent: Vec<u64> = []
+            if value % 2 == 0 { sent.push(value.to_u64()) }
+            made.longs(country + engine.country.Country.SENT_VOLUNTEERS.offset, thing(slot, 5), sent)
+        }
+        6 => made.numbers(country + engine.country.Country.VOLUNTEER_TALLIES.offset, thing(slot, 7), [value % 6])
+        // Division and list are other ones, and so many as before.
+        _ => made.longs(country + engine.country.Country.DIVISIONS.offset, thing(slot, 3), if value % 2 == 0 { [unit_at(slot, 0), unit_at(slot, 1), unit_at(slot, 2)] } else { [unit_at(slot, 2), unit_at(slot, 0), unit_at(slot, 1)] })
+    }
+}
+test "unit viewers stop after the first missing country group" {
+    let made = collector.sorties.Made.new()
+    made.countries(AT_ONCE, 0x4000)
+    made.header(collector.sorties.GAME + engine.world.GameState.COUNTRIES.offset, collector.sorties.GAME + 0x8000, 0x7fff_ffff)
+    let viewers = Viewers.new()
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing } {
+        viewers.picture.begins_alone()
+        viewers.read(collector.sorties.GAME, [], .Rows(0))
+    }
+    assert viewers.parts.len() == 2 && viewers.end == .Some(.Unavailable("country pointer unreadable or outside country table"))
+}
+
+test "what is kept of radar, volunteers and viewers is what a walk through the game finds, hour by hour" {
+    let made = land()
+    let (radars, volunteers, viewers) = (Radars.new(), Volunteers.new(), Viewers.new())
+    let seed: u64 = 5
+    let (walked, quiet): (u64, u64) = (0, 0)
+    let divisions: Vec<engine.projects.DivisionSource> = Vec.filled(15, engine.projects.DivisionSource { pointer: 1, canonical: 1 })
+    for hour in 0i32..200 {
+        for _ in 0i32..hour % 3 {
+            seed = seed.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f)
+            change(mut made, seed)
+        }
+        // For two hours a list of viewers leads nowhere. Then it is there, and nothing that could be read before is another one.
+        if hour / 2 == 45 { made.header(unit_at(2, 1) + engine.army.Unit.VIEWER_DATA.offset, 0x7f00_0000, 2) }
+        if hour == 92 { made.zeros(0x7f00_0000, 0x100) }
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing } {
+            for picture in [0u64, 1, 2] { match picture {
+                0 => radars.picture.compare_by_reading()
+                1 => volunteers.picture.compare_by_reading()
+                _ => viewers.picture.compare_by_reading()
+            } }
+            radars.read(collector.sorties.GAME, true)
+            volunteers.read_hosts(collector.sorties.GAME)
+            volunteers.read_sent(collector.sorties.GAME)
+            viewers.read(collector.sorties.GAME, divisions, .Rows(15))
+            let (groups, provinces): (Vec<engine.raids.RadarGroupRow>, Vec<u32>) = ([], [])
+            engine.raids.RadarGroup.walk(collector.sorties.GAME, mut groups, mut provinces, { group, state => engine.raids.RadarGroup.symbol(group, state) })?
+            assert radars.found.rows == groups && radars.found.provinces == provinces && radars.found.end == .Rows(5)
+            let (hosts, sent): (Vec<engine.country.VolunteerHostRow>, Vec<engine.country.SentVolunteerRow>) = ([], [])
+            engine.country.Country.walk_volunteer_hosts_with_air_buffer(collector.sorties.GAME, mut hosts, true)?
+            engine.country.Country.walk_sent_volunteers_buffer(collector.sorties.GAME, mut sent)?
+            assert volunteers.hosts == hosts && volunteers.sent == sent
+            let seen: Vec<engine.projects.UnitViewerEntryRow> = []
+            let went = try engine.projects.UnitViewerEntry.walk(collector.sorties.GAME, mut seen)
+            if went is .Err(refused) { assert hour / 2 == 45 && viewers.end == .Some(.Unavailable(refused.why.clone())) } else {
+                let kept: Vec<engine.projects.UnitViewerEntryRow> = []
+                for part in viewers.parts { kept.append_copy(part.rows) }
+                assert kept == seen && viewers.end == .Some(.Rows(seen.len()))
+            }
+        }
+        let cost = viewers.picture.cost()
+        if hour > 0 { walked += cost.walked }
+        if cost.walked == 0 { quiet += 1 }
+        // A frame is lost: the next hour begins with nothing.
+        if hour != 120 {
+            radars.picture.settled()
+            volunteers.picture.settled()
+            viewers.picture.settled()
+        }
+    }
+    assert quiet > 60 && walked < 160
+    // A census that has found others than the lists hold isn't believed.
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing } {
+        viewers.picture.compare_by_reading()
+        viewers.read(collector.sorties.GAME, divisions[..14], .Rows(14))
+        assert viewers.end == .Some(.Unavailable("shared division census incomplete"))
+    }
+}
+/// A country comes into a slot, with three divisions and a gun on rails or with the gun alone.
+priv fn come(mut made: collector.sorties.Made, slot: u32, count: u32, has_divisions: bool) {
+    let country = collector.sorties.country_at(slot)
+    settle(mut made, slot, count, country)
+    if has_divisions { made.longs(country + engine.country.Country.DIVISIONS.offset, thing(slot, 3), [unit_at(slot, 0), unit_at(slot, 1), unit_at(slot, 2)]) }
+    made.longs(country + engine.country.Country.RAILWAY_UNITS.offset, thing(slot, 4), [unit_at(slot, 3)])
+    for i in 0u64..4 {
+        made.object(unit_at(slot, i), 0x400, if i == 3 { engine.parts.RailwayGun.VTABLE_RVA } else { engine.army.Army.VTABLE_RVA })
+        made.u64(unit_at(slot, i) + engine.army.Unit.HANDLE.offset, slot.to_u64() << 32 | i + 1)
+        made.zeros(unit_at(slot, i) + 0x800, 0x100)
+        made.header(unit_at(slot, i) + engine.army.Unit.VIEWER_DATA.offset, unit_at(slot, i) + 0x800, 2)
+    }
+}
+/// The game's lists have `count` slots, and in this one lies a country without any units.
+priv fn settle(mut made: collector.sorties.Made, slot: u32, count: u32, country: u64) {
+    made.header(collector.sorties.GAME + engine.world.GameState.COUNTRIES.offset, collector.sorties.GAME + 0x8000, count)
+    made.header(collector.sorties.GAME + engine.world.GameState.COUNTRY_LINKS.offset, collector.sorties.GAME + 0x9000, count)
+    made.u64(collector.sorties.GAME + 0x8000 + slot.to_u64() * 8, country)
+    made.u32(collector.sorties.GAME + 0x9000 + slot.to_u64() * 4, slot)
+    made.object(country, 0x4000, engine.country.Country.VTABLE_RVA)
+    made.u32(country + engine.country.Country.ID.offset, slot)
+}
+/// A civil war or a peace makes a country. No byte of those that were there tells of it, and the capture, which knows the countries of its hour, reads them outside of every piece.
+test "the units of a country that comes, goes or lies elsewhere are seen from that hour on, with the countries known as in the capture's hour" {
+    let made = land()
+    let (viewers, known) = (Viewers.new(), engine.intel.CountryMemory.new())
+    let (count, last): (u64, u64) = (15, 0)
+    for hour in 0i32..20 {
+        match hour {
+            // Into a group of slots that was looked at. The gun is in no census, so nothing but its rows says that it is there.
+            2 => come(mut made, 6, 7, false)
+            // The group is full now.
+            4 => {
+                come(mut made, 7, 8, true)
+                count += 3
+            }
+            // Behind the last group.
+            6 => come(mut made, 8, 9, false)
+            // Behind an empty slot, which is filled in the next one.
+            8 => {
+                come(mut made, 10, 11, true)
+                made.u64(collector.sorties.GAME + 0x8000 + 9 * 8, 0)
+                made.u32(collector.sorties.GAME + 0x9000 + 9 * 4, 0)
+                count += 3
+            }
+            10 => {
+                come(mut made, 9, 11, true)
+                count += 3
+            }
+            // The slot has another object, which has nothing yet.
+            12 => {
+                settle(mut made, 4, 11, collector.sorties.country_at(20))
+                count -= 3
+            }
+            // For two hours nobody knows the countries, and each reader finds the fault for itself.
+            14 => made.header(collector.sorties.GAME + engine.world.GameState.COUNTRY_LINKS.offset, collector.sorties.GAME + 0x9000, 0)
+            16 => made.header(collector.sorties.GAME + engine.world.GameState.COUNTRY_LINKS.offset, collector.sorties.GAME + 0x9000, 11)
+            // Fewer than before.
+            18 => {
+                settle(mut made, 5, 6, collector.sorties.country_at(21))
+                count = 9
+            }
+            _ => {}
+        }
+        let divisions: Vec<engine.projects.DivisionSource> = Vec.filled(count, engine.projects.DivisionSource { pointer: 1, canonical: 1 })
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing } {
+            known.prepare(collector.sorties.GAME)
+            assert (known.seed_status() == .Ready) == (hour / 2 != 7)
+            viewers.picture.compare_by_reading()
+            provide { engine.memory.Known.Countries(known) } { viewers.read(collector.sorties.GAME, divisions, .Rows(count)) }
+            let seen: Vec<engine.projects.UnitViewerEntryRow> = []
+            let went = try engine.projects.UnitViewerEntry.walk(collector.sorties.GAME, mut seen)
+            if went is .Err(refused) { assert hour / 2 == 7 && viewers.end == .Some(.Unavailable(refused.why.clone())) } else {
+                let kept: Vec<engine.projects.UnitViewerEntryRow> = []
+                for part in viewers.parts { kept.append_copy(part.rows) }
+                assert kept == seen && viewers.end == .Some(.Rows(seen.len()))
+                // Whoever comes is seen.
+                if hour % 2 == 0 && hour > 0 && hour < 12 { assert seen.len() > last }
+                last = seen.len()
+            }
+        }
+        // As long as the countries are the same nothing is walked for their sake.
+        assert (viewers.picture.cost().walked == 0) == (hour % 2 == 1)
+        viewers.picture.settled()
+    }
+}

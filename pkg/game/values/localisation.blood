@@ -1,0 +1,35 @@
+/// The game's texts, as the parts that only look them up see them.
+namespace game.values.localisation
+
+/// The characters the game's localisation files accept before the colon.
+pub fn in_key(byte: u8) -> bool { byte >= '0' && byte <= '9' || byte >= 'A' && byte <= 'Z' || byte >= 'a' && byte <= 'z' || byte is '\'' | '-' | '.' | '_' }
+
+/// A name can be written out instead of naming a translation. References and script
+/// still need expansion, even when they contain spaces.
+pub fn literal_name(name: str) -> bool {
+    let bytes: [u8] = name
+    let literal = false
+    for byte in bytes {
+        if byte < 0x20 || byte is '$' | '[' | ']' { return false }
+        if !in_key(byte) { literal = true }
+    }
+    literal && !game.text.trim(name).is_empty()
+}
+
+/// A name in a text and what stands for it.
+@derive(Eq)
+pub struct Argument { pub name: str, pub text: str }
+
+/// What a text came to when its deferred names were left alone: the finished text, or why there is none.
+@derive(Eq)
+pub enum Filled { Done(str), Refused(str), Deferred(u64) }
+
+pub trait Lookup {
+    fn defines(texts: Self, key: str) -> bool
+    /// Why the texts do not give this key, although they know it.
+    fn withheld(texts: Self, key: str) -> Option<str>
+    fn is_empty(texts: Self) -> bool
+    fn localise(texts: Self, key: [u8]) -> str fails { game.Refused }
+    /// `Deferred(n)`: the text needs the n-th of `deferred`, which the caller has not worked out yet.
+    fn localise_texts(texts: Self, key: [u8], arguments: [Argument], deferred: [str]) -> Filled
+}

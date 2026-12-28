@@ -1,0 +1,467 @@
+/// The flags of one size, cell by cell on pages. A flag is asked for by its country's tag, or by tag and party, in any capitals. It lies on
+/// the card once somebody has asked for it, so the flags that a recording can show are asked for before its first picture. The texels of the pages
+/// lie on the card alone.
+namespace map.gui.sprites
+
+pub struct Flags {
+    /// The names in capitals, in order.
+    index: Vec<FlagFile>
+    pages: map.base.CellPages
+    /// By the place in `index`: the cell, `WANTED` for one that was not read yet, or `REFUSED`.
+    cells: Vec<u32>
+    /// The places in `index` in the order of their cells. `WANTED` for a cell whose flag never arrived.
+    order: Vec<u32>
+    /// One bit for each flag that was looked for while it was not here.
+    asked: Vec<std.sync.Atomic<u32>>
+    /// For each page how many of its cells were given to flags that were read, whether these have arrived or not.
+    given: Vec<std.sync.Atomic<u32>>
+    /// The pages on the card.
+    on_card: Vec<map.gui.files.PictureId>
+    pub refused: u32
+    /// Rises when a flag arrives.
+    pub version: u64
+}
+priv const WANTED: u32 = 0xffff_ffff
+const REFUSED: u32 = 0xffff_fffe
+
+/// `exactly`: the file lies in an archive, which the game opens only by the very name.
+priv struct FlagFile { key: str, path: str, exactly: bool }
+
+/// A letter's capital, if it is a single one.
+priv fn capital(letter: u32) -> u32 {
+    if letter < 0x80 { return if letter >= 'a' && letter <= 'z' { letter - 32 } else { letter } }
+    let own = ""
+    own.push_char(std.text.Char(letter))
+    let large: Vec<u32> = []
+    map.gui.files.letters_of(game.text.upper(own), mut large)
+    if large.len() == 1 { large[0] } else { letter }
+}
+priv fn folded(key: str) -> str {
+    let out = ""
+    let letters: Vec<u32> = []
+    map.gui.files.letters_of(key, mut letters)
+    for letter in letters { out.push_char(std.text.Char(capital(letter))) }
+    out
+}
+
+priv fn folded_stem(stem: [u8], key: str) -> str {
+    if std.slice.all(stem, { byte => byte < 0x80 }) { std.text.ascii_upper_str(key) } else { folded(key) }
+}
+
+/// All flags that the game's files have, of every size: the files are gone through once.
+pub struct FlagPaths { all: Vec<(Vec<u8>, bool)> }
+priv const FLAG_FOLDER: str = "gfx/flags/"
+
+pub fn FlagPaths.of(layers: content.layers.Layers) -> FlagPaths needs { content.Reading } {
+    let out = FlagPaths { all: [] }
+    let listed = try layers.effective_below(FLAG_FOLDER, ".tga")
+    if move listed is .Ok(paths) {
+        out.all.items.reserve(paths.len())
+        for (path, layer) in move paths { out.all.push((path, layers.layer(layer).source is .Archive(_))) }
+        return out
+    }
+    // Facts of the game are withheld from the list, so each flag is asked for.
+    for path in layers.art_paths() { if is_flag(path) { out.all.push((path.clone(), layers.layer_index(path) is .Some(at) && layers.layer(at).source is .Archive(_))) } }
+    out
+}
+priv fn is_flag(path: [u8]) -> bool { path.len() > FLAG_FOLDER.len() && content.parser.same_word(path[..FLAG_FOLDER.len()], FLAG_FOLDER) }
+
+priv struct FlagEntry { key: str, raw: str, path: str, exactly: bool }
+
+/// Which flags of a size there are, and how large they are.
+pub fn Flags.find(paths: FlagPaths, set: content.gui.flags.FlagSet, cell: [u32; 2], limit: u32) -> Flags fails { content.Failure } {
+    let folder = set.directory()
+    let folder_len = folder.len()
+    // Of names that differ only in capitals the first counts.
+    let entries: Vec<FlagEntry> = []
+    for at in 0..paths.all.len() {
+        let one: view (Vec<u8>, bool) = paths.all[at]
+        let path: [u8] = one.0
+        if path.len() < folder_len + 4 || !content.parser.same_word(path[..folder_len], folder) { continue }
+        let name = path[folder_len..]
+        if !content.parser.same_word(name[name.len() - 4..], ".tga") { continue }
+        let stem = name[..name.len() - 4]
+        if std.bytes.find_byte(stem, 0, stem.len(), '/') < stem.len() { continue }
+        let (raw, file) = (try std.text.from_utf8_slice(stem), try std.text.from_utf8_slice(path))
+        if move raw is .Ok(own) && move file is .Ok(whole) {
+            let key = folded_stem(stem, own)
+            entries.push(FlagEntry { key, raw: own, path: whole, exactly: one.1 })
+        }
+    }
+    entries.sort_by { a, b => match a.key.cmp(b.key) { .Equal => a.raw.cmp(b.raw), other => other } }
+    let index: Vec<FlagFile> = Vec.with_capacity(entries.len())
+    for entry in move entries {
+        let FlagEntry { key, path, exactly, .. } = move entry
+        if !index.is_empty() && index[index.len() - 1].key == key { continue }
+        index.push(FlagFile { key, path, exactly })
+    }
+    let count = index.len()
+    Flags {
+        index, pages: map.base.CellPages.plan(cell, limit, folder)?, cells: Vec.filled(count, WANTED), order: [], asked: Vec.from_fn(count / 32 + 1) { _ => std.sync.Atomic.new(0u32) }
+        given: [], on_card: [], refused: 0, version: first_version()
+    }
+}
+
+pub fn Flags.len(flags: Flags) -> u64 { flags.index.len() }
+pub fn Flags.cell_size(flags: Flags) -> [u32; 2] { flags.pages.cell }
+pub fn Flags.loaded(flags: Flags) -> u64 {
+    let count: u64 = 0
+    for place in flags.order { if place != WANTED { count += 1 } }
+    count
+}
+
+/// The place of a flag that can be shown.
+fn Flags.place(flags: Flags, key: str) -> Option<u64> {
+    let bytes = std.bytes.of_str(key)
+    // Nearly every name is made of plain letters, which need no list of their own to be compared.
+    if !std.slice.all(bytes, { letter => letter < 0x80 }) { return flags.place_of(std.bytes.of_str(folded(key)), key) }
+    flags.place_of(bytes, key)
+}
+priv fn plain_capital(letter: u8) -> u8 { if letter >= 'a' && letter <= 'z' { letter - 32 } else { letter } }
+/// How a name in capitals and one in any stand to each other.
+priv fn compared(own: [u8], name: [u8]) -> std.Ordering {
+    for at in 0..std.num.min(own.len(), name.len()) {
+        let letter = plain_capital(name[at])
+        if own[at] != letter { return if own[at] < letter { .Less } else { .Greater } }
+    }
+    own.len().cmp(name.len())
+}
+priv fn Flags.place_of(flags: Flags, name: [u8], key: str) -> Option<u64> {
+    let (low, high): (u64, u64) = (0, flags.index.len())
+    while low < high {
+        let middle = (low + high) / 2
+        match compared(std.bytes.of_str(flags.index[middle].key), name) {
+            .Less => low = middle + 1
+            .Greater => high = middle
+            .Equal => return if flags.cells[middle] == REFUSED || flags.index[middle].exactly && !std.text.ends_with(flags.index[middle].path, "/$key.tga") { .None } else { .Some(middle) }
+        }
+    }
+    .None
+}
+
+/// Whether there is a flag of that name that can be shown.
+pub fn Flags.contains(flags: Flags, key: str) -> bool { flags.place(key) is .Some(_) }
+
+/// The page and the sides of the first of these flags that is here. The first that is not is asked for.
+pub fn Flags.resolve(flags: Flags, keys: [str]) -> Option<(u32, [f32; 4])> {
+    let asked = false
+    for key in keys {
+        let .Some(at) = flags.place(key) else { continue }
+        if flags.cells[at] != WANTED { return .Some(flags.pages.uv(flags.cells[at])) }
+        if !asked { flags.ask(at) }
+        asked = true
+    }
+    .None
+}
+priv fn Flags.ask(flags: Flags, at: u64) { note_bit(flags.asked[at / 32], 1u32 << (at % 32).to_u32()) }
+
+/// Whether somebody asked for a flag that was not read yet.
+fn Flags.is_asked(flags: Flags) -> bool { has_bits(flags.asked) }
+
+/// Asks for flags that will be shown.
+pub fn Flags.want(flags: Flags, keys: [str]) { for key in keys { if flags.place(key) is .Some(at) && flags.cells[at] == WANTED { flags.ask(at) } } }
+
+/// How many letters of a text the longest name of a flag takes that it begins with.
+pub fn Flags.key_prefix(flags: Flags, text: [u32]) -> Option<u64> {
+    let prefix = ""
+    let found: Option<u64> = .None
+    for at in 0..text.len() {
+        prefix.push_char(std.text.Char(capital(text[at])))
+        let (low, high): (u64, u64) = (0, flags.index.len())
+        while low < high {
+            let middle = (low + high) / 2
+            if flags.index[middle].key.cmp(prefix) == .Less { low = middle + 1 } else { high = middle }
+        }
+        if low >= flags.index.len() || !std.text.starts_with(flags.index[low].key, prefix) { break }
+        if flags.index[low].key == prefix { found = .Some(at + 1) }
+    }
+    found
+}
+
+/// The key of a cell.
+pub fn Flags.key_at(flags: Flags, page: u32, uv: [f32; 4]) -> Option<str> {
+    let cell = flags.pages.cell_at(page, uv)?
+    if cell.to_u64() < flags.order.len() && flags.order[cell.to_u64()] != WANTED { .Some(flags.index[flags.order[cell.to_u64()].to_u64()].key.clone()) } else { .None }
+}
+
+pub fn Flags.page_size(flags: Flags) -> [u32; 2] { flags.pages.page_size() }
+
+/// Flags that were read, for `Flags.take`: by their places in `index`, the cell of each, or `REFUSED`.
+pub struct FlagDelivery {
+    places: Vec<u32>
+    /// From `OWN_CELLS` on they are counted in `pages`, which get their numbers when they arrive.
+    cells: Vec<u32> = []
+    /// Until they are on the card: which cell, and what lies there.
+    texels: Vec<(u32, Vec<u8>)> = []
+    /// New pages on the card.
+    pages: Vec<Stack> = []
+    pub warnings: Vec<str> = []
+}
+priv const OWN_CELLS: u32 = 0x8000_0000
+/// Gives back what nobody will show.
+fn FlagDelivery.release(own: FlagDelivery) needs { wgpu.Gpu } { for page in own.pages { page.release() } }
+
+/// The first of `count` cells of a page. A page that is full gives none and counts no further.
+priv fn take_cells(given: std.sync.Atomic<u32>, count: u32, on_page: u32) -> u32 { if given.load(.Relaxed) >= on_page { on_page } else { given.fetch_add(count, .Relaxed) } }
+
+/// Cells for so many flags: those that are free on the pages that are here, then new pages. Whoever reads beside another gets others.
+fn Flags.reserve(flags: Flags, count: u64) -> Vec<u32> {
+    let (out, on_page): (Vec<u32>, u32) = ([], flags.pages.cells_per_page())
+    for page in 0..flags.given.len() {
+        let left = (count - out.len()).to_u32()
+        if left == 0 { break }
+        let first = take_cells(flags.given[page], left, on_page)
+        for at in first..std.num.min(first.saturating_add(left), on_page) { out.push(page.to_u32() * on_page + at) }
+    }
+    let own: u32 = 0
+    while out.len() < count {
+        out.push(OWN_CELLS + own)
+        own += 1
+    }
+    out
+}
+
+/// Reads the flags that were asked for since the last time, side by side, and gives each its cell. `finish` works on each picture before it is
+/// shown.
+pub fn Flags.read(flags: Flags, layers: content.layers.Layers, finish: (mut Vec<u8>) -> ()) -> FlagDelivery needs { content.Reading } {
+    flags.read_at(layers, flags.take_asked(), finish)
+}
+fn Flags.take_asked(flags: Flags) -> Vec<u32> {
+    let places: Vec<u32> = []
+    for word in 0..flags.asked.len() {
+        let bits = take_bits(flags.asked[word])
+        for bit in 0u32..32 { if bits >> bit & 1 != 0 && flags.cells[word * 32 + bit.to_u64()] == WANTED { places.push(word.to_u32() * 32 + bit) } }
+    }
+    places
+}
+/// Which flag each of these countries shows, as `resolve` chooses it, and nobody has read yet. Each once.
+fn Flags.unread_of(flags: Flags, countries: [Vec<str>]) -> Vec<u32> {
+    let places: Vec<u32> = []
+    for keys in countries {
+        for key in keys {
+            let .Some(at) = flags.place(key) else { continue }
+            if flags.cells[at] == WANTED { places.push(at.to_u32()) }
+            break
+        }
+    }
+    places.sort_unstable()
+    places.dedup()
+    places
+}
+/// The same for those at these places, whoever has asked for them.
+fn Flags.read_at(flags: Flags, layers: content.layers.Layers, move places: Vec<u32>, finish: (mut Vec<u8>) -> ()) -> FlagDelivery needs { content.Reading } {
+    let (recorded, cell) = (layers.without_overlays(), flags.pages.cell)
+    let index: view Vec<FlagFile> = flags.index
+    let read = std.tasks.par_map(places) { at => read_flag(layers, recorded, index[at.to_u64()].path, cell) }
+    let (out, found): (FlagDelivery, u64) = (FlagDelivery { places }, 0)
+    for one in read { if one is .Some(_) { found += 1 } }
+    let cells = flags.reserve(found)
+    for one in move read {
+        if move one is .Some(image) {
+            let content.image.Rgba { pixels, .. } = move image
+            finish(mut pixels)
+            let cell_ = cells[out.texels.len()]
+            out.cells.push(cell_)
+            out.texels.push((cell_, pixels))
+        } else {
+            let file: view FlagFile = flags.index[out.places[out.cells.len()].to_u64()]
+            out.warnings.push("Warning: flag ${file.key} (indexed as ${file.path}) does not open under that name or is not an uncompressed 24/32-bit ${cell[0]} x ${cell[1]} Targa; the next candidate flag is drawn instead.")
+            out.cells.push(REFUSED)
+        }
+    }
+    out
+}
+
+/// Pictures that no file holds, one for each flag in the order of their names, as `Flags.read` gives those of files.
+pub fn Flags.brought(flags: Flags, move pictures: Vec<content.image.Rgba>) -> FlagDelivery {
+    let out = FlagDelivery { places: Vec.from_fn(pictures.len()) { at => at.to_u32() }, cells: flags.reserve(pictures.len()) }
+    for picture in move pictures {
+        let content.image.Rgba { pixels, .. } = move picture
+        out.texels.push((out.cells[out.texels.len()], pixels))
+    }
+    out
+}
+
+/// Which page a cell of a delivery lies on, among those that are here and the new ones behind them, and its corner there.
+priv fn Flags.spot(flags: Flags, cell: u32) -> (u64, [u32; 2]) {
+    let (page, at) = flags.pages.locate(cell % OWN_CELLS)
+    (page.to_u64() + if cell >= OWN_CELLS { flags.given.len() } else { 0 }, at)
+}
+
+/// Puts the flags into their cells on the card, on the thread that has read them. Nobody shows these cells before `Flags.take`.
+fn FlagDelivery.light(mut own: FlagDelivery, flags: Flags, art: Art, card: wgpu.Card, mut uploads: map.base.Uploads) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let (size, cell, here) = (flags.pages.page_size(), flags.pages.cell, flags.given.len())
+    for one in own.texels {
+        let (page, at) = flags.spot(one.0)
+        while here + own.pages.len() <= page { own.pages.push(new_page(card, size, uploads.extra_usage)?) }
+        let stack: Option<Stack> = if page >= here { .Some(own.pages[page - here]) } else { art.stack_of(flags.on_card[page]) }
+        let .Some(onto) = stack else { continue }
+        uploads.level(card, wgpu.Texels { texture: onto.texture, x: at[0], y: at[1] }, one.1, .Rgba8Unorm, cell[0], cell[1])?
+    }
+    own.texels = []
+}
+/// The same in memory, four bytes a texel, for a comparison without a card.
+pub fn FlagDelivery.paint(own: FlagDelivery, flags: Flags, mut pages: Vec<Vec<u8>>) {
+    for one in own.texels {
+        let (page, at) = flags.spot(one.0)
+        while pages.len() <= page { pages.push(Vec.filled(flags.pages.page_bytes(), 0u8)) }
+        flags.pages.blit(mut pages[page], at, one.1)
+    }
+}
+/// A page without flags. The card gives new textures out empty.
+priv fn new_page(card: wgpu.Card, size: [u32; 2], usage: u64) -> Stack needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let texture = card.new_texture(wgpu.TextureAsk { label: "GUI flags", size: wgpu.Extent { width: size[0], height: size[1] }, format: .Rgba8Unorm, usage: usage | wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.COPY_DST })?
+    errdefer texture.release()
+    let view_ = card.new_view(texture, wgpu.ViewAsk { format: .Rgba8Unorm, dimension: .D2Array, layers: 1, usage: wgpu.TextureUsage.TEXTURE_BINDING })?
+    Stack { texture, view_, format: .Rgba8Unorm, mips: 1, layers: 1, used: 1, bytes: size[0].to_u64() * size[1].to_u64() * 4 }
+}
+
+priv fn read_flag(layers: content.layers.Layers, recorded: Option<content.layers.Layers>, path: str, cell: [u32; 2]) -> Option<content.image.Rgba> needs { content.Reading } {
+    if decoded_flag(layers, path, cell) is .Some(own) { return .Some(own) }
+    let .Some(below) = recorded else { return .None }
+    let .Some(own) = decoded_flag(below, path, cell) else { return .None }
+    layers.note_overlay_refusal("flag $path (not an uncompressed Targa of the flag cell's size)")
+    .Some(own)
+}
+priv fn decoded_flag(layers: content.layers.Layers, path: str, cell: [u32; 2]) -> Option<content.image.Rgba> needs { content.Reading } {
+    let bytes = try layers.read(path)
+    let .Ok(own) = bytes else { return .None }
+    let decoded = try content.gui.flags.decode_checked(own, cell)
+    if move decoded is .Ok(image) { .Some(image) } else { .None }
+}
+
+/// From here on the flags that were read are found. Nothing goes to the card any more.
+pub fn Flags.take(mut flags: Flags, move own: FlagDelivery, mut art: Art) {
+    if own.places.is_empty() { return }
+    let on_page = flags.pages.cells_per_page()
+    let first = flags.given.len().to_u32() * on_page
+    let news: u32 = 0
+    for cell in own.cells { if cell >= OWN_CELLS && cell != REFUSED { news += 1 } }
+    while flags.given.len().to_u32() * on_page < first + news { flags.given.push(std.sync.Atomic.new(std.num.min(first + news - flags.given.len().to_u32() * on_page, on_page))) }
+    for page in own.pages { flags.on_card.push(art.take_picture(page)) }
+    for at in 0..own.places.len() {
+        let place = own.places[at].to_u64()
+        if flags.cells[place] != WANTED { continue }
+        if own.cells[at] == REFUSED {
+            flags.cells[place] = REFUSED
+            flags.refused += 1
+            continue
+        }
+        let cell = own.cells[at] % OWN_CELLS + if own.cells[at] >= OWN_CELLS { first } else { 0 }
+        flags.cells[place] = cell
+        while flags.order.len() <= cell.to_u64() { flags.order.push(WANTED) }
+        flags.order[cell.to_u64()] = place.to_u32()
+    }
+    flags.version += 1
+}
+
+/// Puts flags on the card and among what is found, both at once: for a few, between two pictures.
+pub fn Flags.arrive(mut flags: Flags, move own: FlagDelivery, card: wgpu.Card, mut uploads: map.base.Uploads, mut art: Art) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    own.light(flags, art, card, mut uploads) catch {
+        fault => {
+            own.release()
+            fail fault
+        }
+    }
+    flags.take(move own, mut art)
+}
+
+/// The picture of a flag as windows take it.
+pub fn Flags.texture(flags: Flags, keys: [str]) -> Option<map.gui.files.Texture> {
+    let (page, uv) = flags.resolve(keys)?
+    .Some(map.gui.files.Texture { picture: flags.picture_of(page), uv, size: [flags.pages.cell[0].to_i32(), flags.pages.cell[1].to_i32()] })
+}
+/// The number that sprites name a page by, once it is on the card.
+fn Flags.picture_of(flags: Flags, page: u32) -> map.gui.files.PictureId { if page.to_u64() < flags.on_card.len() { flags.on_card[page.to_u64()] } else { map.gui.files.PictureId.NONE } }
+
+/// The flag of a tag, or of a tag and its party; for a small one that lacks the party the tag's own.
+pub fn Flags.cell(flags: Flags, key: str, small: bool) -> Option<map.gui.files.Texture> {
+    if small && key.len() > 3 {
+        let tag = try std.text.from_utf8_slice(std.bytes.of_str(key)[..3])
+        if tag is .Ok(own) { return flags.texture([key.clone(), own.clone()]) }
+    }
+    flags.texture([key.clone()])
+}
+
+/// How large a flag between letters is.
+priv const TEXT_FLAG: [i32; 2] = [10, 7]
+pub fn Flags.in_text(flags: Flags, key: str) -> Option<map.gui.files.Texture> {
+    let found = flags.cell(key, true)?
+    .Some(map.gui.files.Texture { size: TEXT_FLAG, ..found })
+}
+
+/// A country as its flag is looked for: its tag, the names of its flag from the best to the last, or why nobody knows them.
+pub struct CountryFlag { pub tag: str, pub keys: Vec<str>, pub refusal: Option<str> }
+
+/// The countries of an hour by their numbers. None for a number whose country is not recorded.
+pub struct CountryFlags { pub slots: Vec<Option<CountryFlag>> }
+
+priv fn no_flag(why: str) -> map.gui.files.NoFlag { map.gui.files.NoFlag { why: why.clone() } }
+
+/// What windows lay out and draw with: the pictures, and the flags of the hour's countries.
+@derive(Copy)
+pub struct WindowArt {
+    pub art: view Art
+    pub flags: Option<WindowFlags> = .None
+    /// The size of the app's window in pixels of the screen.
+    pub physical_viewport: Option<[i32; 2]> = .None
+}
+@derive(Copy)
+pub struct WindowFlags { pub small: view Flags, pub large: view Flags, pub countries: view CountryFlags }
+
+priv const NO_COUNTRIES: str = "a flag's country is unknown: the hour's countries (CountryAppearance) are not recorded"
+
+/// The cell of a country's flag. None where the game has no such flag.
+priv fn WindowFlags.record(own: WindowFlags, small: bool, index: i32) -> Option<map.gui.files.Texture> fails { map.gui.files.NoFlag } {
+    if index < 0 { fail no_flag("draws flag record $index, which the signed count test admits and the draw reads ${(-(index.to_i64())).to_u64() * 0x18} bytes before the atlas's records: an invalid read") }
+    // The game takes its first country for a number that is too large.
+    let slot: u64 = if index.to_u64() < own.countries.slots.len() { index.to_u64() } else { 0 }
+    if slot >= own.countries.slots.len() || own.countries.slots[slot] is .None { fail no_flag("country slot $slot's tag is not recorded, so its flag record is unknown") }
+    let flags = if small { own.small } else { own.large }
+    if own.countries.slots[slot] is .Some(country) {
+        if flags.texture(country.keys) is .Some(found) { return .Some(found) }
+        if country.refusal is .Some(why) { fail no_flag(why.clone()) }
+    }
+    .None
+}
+
+/// The flag of a country that a text names by its tag.
+priv fn WindowFlags.by_tag(own: WindowFlags, tag: str) -> Option<map.gui.files.Texture> fails { map.gui.files.NoFlag } {
+    let name = tag[..std.bytes.find_byte(tag, 0, tag.len(), 0u8)]
+    if name.len() <= 2 { return .None }
+    let slot = std.slice.find_index(own.countries.slots, { one => if one is .Some(country) { country.tag == name } else { false } })
+    let .Some(at) = slot else { fail no_flag("tag ${std.text.from_utf8_lossy(name)} has no recorded country: whether the country database holds it, and its slot, are not recorded") }
+    let found = own.record(true, at.to_i32())?
+    if found is .Some(texture) { .Some(map.gui.files.Texture { size: TEXT_FLAG, ..texture }) } else { .None }
+}
+
+impl map.gui.files.Pictures for WindowArt {
+    fn find(own: WindowArt, name: [u8]) -> Option<map.gui.files.SpriteId> { own.art.find(name) }
+    fn name(own: WindowArt, sprite: map.gui.files.SpriteId) -> [u8] { own.art.name(sprite) }
+    fn sprite(own: WindowArt, sprite: map.gui.files.SpriteId) -> Option<view map.gui.files.SpriteInfo> { own.art.sprite(sprite) }
+    fn alpha(own: WindowArt, sprite: map.gui.files.SpriteId) -> Option<view map.gui.files.AlphaMask> { own.art.alpha(sprite) }
+    fn animations(own: WindowArt, sprite: map.gui.files.SpriteId) -> [map.gui.files.AnimationRecord] { own.art.animations(sprite) }
+    fn find_font(own: WindowArt, name: [u8]) -> Option<map.gui.files.FontId> { own.art.find_font(name) }
+    fn font(own: WindowArt, font: map.gui.files.FontId) -> view map.gui.files.Font { own.art.font(font) }
+    fn text_colors(own: WindowArt) -> view std.BTreeMap<u8, [f32; 4]> { own.art.text_colors() }
+    fn effect(own: WindowArt, file: str) -> map.gui.files.EffectId fails { map.gui.files.NoEffect } { own.art.effect(file)? }
+    fn has_technique(own: WindowArt, effect: map.gui.files.EffectId, technique: map.gui.files.Technique) -> bool { own.art.has_technique(effect, technique) }
+    fn settles(own: WindowArt, effect: map.gui.files.EffectId, technique: map.gui.files.Technique) -> map.gui.files.Settles { own.art.ways.settles(effect, technique) }
+    fn texture_file(own: WindowArt, path: [u8]) -> Option<map.gui.files.TextureFile> { own.art.texture_file(path) }
+    fn physical_viewport(own: WindowArt) -> Option<[i32; 2]> { own.physical_viewport }
+    fn flags_version(own: WindowArt) -> u64 { if own.flags is .Some(flags) { flags.small.version + flags.large.version } else { 0 } }
+    fn shield_flag(own: WindowArt, small: bool, index: i32) -> Option<(map.gui.files.PictureId, [f32; 4])> fails { map.gui.files.NoFlag } {
+        let .Some(flags) = own.flags else { fail no_flag(NO_COUNTRIES) }
+        let .Some(found) = flags.record(small, index)? else { return .None }
+        .Some((found.picture, [found.uv[0], found.uv[1], found.uv[2] - found.uv[0], found.uv[3] - found.uv[1]]))
+    }
+    fn text_flag(own: WindowArt, tag: str) -> Option<map.gui.files.Texture> fails { map.gui.files.NoFlag } {
+        let .Some(flags) = own.flags else { fail no_flag(NO_COUNTRIES) }
+        flags.by_tag(tag)?
+    }
+    fn resolved_text_flag(own: WindowArt, key: str) -> Option<map.gui.files.Texture> fails { map.gui.files.NoFlag } {
+        let .Some(flags) = own.flags else { fail no_flag(NO_COUNTRIES) }
+        flags.small.in_text(key)
+    }
+    fn resolved_text_flag_key(own: WindowArt, text: [u32]) -> Option<u64> { if own.flags is .Some(flags) { flags.large.key_prefix(text) } else { .None } }
+}

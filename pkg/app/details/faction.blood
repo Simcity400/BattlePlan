@@ -1,0 +1,244 @@
+/// The window of a faction: its leader, when it was founded and ended, its manifest, who is and was in it, its names, its goals and what its members pool.
+///
+/// It is read from the histories and tables that the widgets about factions read, at the hour of the window, and works for factions that are gone.
+namespace app.details
+
+priv const FACTION: str = "Faction"
+priv const FOUNDED: str = "Founded"
+priv const DISSOLVED: str = "Dissolved"
+priv const LEADER: str = "Leader"
+priv const MANIFEST: str = "Manifest"
+priv const MEMBERS: str = "Members"
+priv const FORMER_MEMBERS: str = "Former Members"
+priv const NAMES: str = "Names"
+priv const GOALS: str = "Goals"
+priv const RESOURCES: str = "Pooled Resources"
+
+priv const NO_RUNS: str = "no membership of this faction is recorded up to this hour"
+priv const UNSEEN: str = "the recording does not show when this faction ended"
+priv const NO_MANIFEST_ROW: str = "no manifest of this faction is recorded at this hour"
+/// What a window says that was opened for something else than its kind.
+priv const BAD_SUBJECT: str = "the window's subject does not name a row"
+/// A member that leads has this number in the history.
+priv const LEADS: i64 = 1
+
+/// What is asked of the campaign, in the order in which `faction_told` takes it.
+fn faction_questions() -> facts.all.Questions { facts.all.Questions { rows: [facts.all.Question { dataset: .FactionNames }, facts.all.Question { dataset: .FactionGoals }, facts.all.Question { dataset: .FactionPools }], spans: [facts.all.SpansQuestion { dataset: .FactionHistory }] } }
+/// `faction#12`.
+fn faction_of(subject: str) -> Option<u64> {
+    let mark = "faction#"
+    if !subject.starts_with(mark) { return .None }
+    let number: Option<u64> = try std.num.parse_u64(subject[mark.len()..])
+    number
+}
+
+/// One name that it had, and since when.
+@derive(Eq, Ord)
+priv struct Called { since: i64, name: str }
+priv struct Pursued { is_held: bool, name: str, term: str, state: str, progress: Option<str>, art: Option<value.Art> }
+/// The faction as the tables tell it, before it is put into lines. Whatever could not be read is a reason.
+struct FactionRead {
+    hour: i32
+    name: str
+    names: Result<Vec<Called>, str>
+    spans: Result<Vec<facts.kit.Span>, str>
+    goals: Result<Vec<Pursued>, str>
+    /// Nothing where no manifest is recorded.
+    manifest: Option<(str, Option<value.Art>)>
+    pools: Result<Vec<widget.core.TipRow>, str>
+}
+
+/// Which member it is: what a country was called at the hour, with its flag.
+priv fn member(world: views.shared.World, slot: u64) -> (str, Option<value.Art>) needs { value.missing.Met } {
+    let who = world.who(slot.to_u32())
+    (text_said(who.name, FACTION), who.art)
+}
+
+/// Reads one faction out of what a board was given for `faction_questions`. `places`: where the answers stand.
+fn FactionRead.of(campaign: campaign.open.Campaign, on: u64, mut given: facts.all.Answers, places: facts.all.Places, faction: u64, hour: i32) -> FactionRead needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, value.missing.Met } fails { record.file.Refused } {
+    let read = FactionRead { hour, name: value.missing.BLANK, names: .Ok([]), spans: .Ok([]), goals: .Ok([]), manifest: .None, pools: .Ok([]) }
+    let at = places.rows[0]
+    if given.of[at].answer.missing is .Some(missing) { read.names = .Err(missing.why.clone()) } else {
+        let rows: Vec<u32> = [row.to_u32() for row in 0..given.of[at].answer.keys.len() if facts.wars.faction_name_row(given.of[at].answer.keys[row]).faction == faction]
+        let names = campaign.names(on, mut given, at, rows)?
+        let called: Vec<Called> = []
+        for i in 0..rows.len() {
+            let name = text_said_if(names.texts[facts.wars.FACTION_NAMES_NAME][i], FACTION)
+            let row = rows[i].to_u64()
+            if facts.wars.faction_name_row(given.of[at].answer.keys[row]).run is .None { read.name = name } else { called.push(Called { since: whole_of(given.of[at].answer.figure(facts.wars.FACTION_NAMES_SINCE, row)) ?? std.i64.MIN, name }) }
+        }
+        called.sort()
+        read.names = .Ok(called)
+    }
+    if given.spans[places.spans[0]].missing is .Some(missing) { read.spans = .Err(missing.why.clone()) } else { read.spans = .Ok([span for span in given.spans[places.spans[0]].spans.spans if span.lane == faction && span.start <= hour]) }
+    let goals_at = places.rows[1]
+    if given.of[goals_at].answer.missing is .Some(missing) { read.goals = .Err(missing.why.clone()) } else {
+        let rows: Vec<u32> = [row.to_u32() for row in 0..given.of[goals_at].answer.keys.len() if facts.wars.goal_row(given.of[goals_at].answer.keys[row]).faction == faction]
+        let names = campaign.names(on, mut given, goals_at, rows)?
+        let goals: Vec<Pursued> = []
+        for i in 0..rows.len() {
+            let row = rows[i].to_u64()
+            let list = facts.wars.goal_row(given.of[goals_at].answer.keys[row]).list
+            let name = text_known(names.texts[facts.wars.GOALS_NAME][i])
+            if list is .Manifest {
+                if !name.is_empty() { read.manifest = .Some((name, names.arts[0][i].clone())) }
+                continue
+            }
+            let progress: Option<str> = .None
+            if !given.of[goals_at].answer.is_nothing(facts.wars.GOALS_PROGRESS, row) {
+                progress = goal_progress_text(given.of[goals_at].answer.figure(facts.wars.GOALS_PROGRESS, row))
+            }
+            goals.push(Pursued { is_held: list is .Held, name, term: text_known(names.texts[facts.wars.GOALS_TERM][i]), state: text_known(names.texts[facts.wars.GOALS_STATE][i]), progress, art: names.arts[0][i].clone() })
+        }
+        read.goals = .Ok(goals)
+    }
+    read.pools = resources_read(campaign, on, mut given, places.rows[2], faction)?
+    read
+}
+/// Formats a faction goal's progress figure as percentage text when measured.
+fn goal_progress_text(figure: value.Value<value.number.Fixed>) -> Option<str> needs { value.missing.Met } {
+    let format = value.format.Format.Number(value.format.NumberFormat { decimals: 1, percent: .Points })
+    if figure.measured() is .Some(_) { .Some(figure_said(figure, format, FACTION).with_unit("%").text()) } else { .None }
+}
+priv fn resources_read(campaign: campaign.open.Campaign, on: u64, mut given: facts.all.Answers, at: u64, faction: u64) -> Result<Vec<widget.core.TipRow>, str> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, value.missing.Met } fails { record.file.Refused } {
+    if given.of[at].answer.missing is .Some(missing) { return .Err(missing.why.clone()) }
+    let rows: Vec<u32> = []
+    for row in 0..given.of[at].answer.keys.len() {
+        match facts.wars.pool_row(given.of[at].answer.keys[row]) {
+            .Of { faction: own, part } => if own == faction && part is .Resource(_) { rows.push(row.to_u32()) }
+            .Unread(table) => if table is .Resources {
+                let why = given.of[at].answer.figure(facts.wars.POOLS_AMOUNT, row)
+                if why.reason() is .Some(reason) { return .Err(reason.text().to_owned()) }
+            }
+        }
+    }
+    let names = campaign.names(on, mut given, at, rows)?
+    let out: Vec<widget.core.TipRow> = []
+    for i in 0..rows.len() {
+        let amount = figure_said(given.of[at].answer.figure(facts.wars.POOLS_AMOUNT, rows[i].to_u64()), .Integer, FACTION)
+        out.push(widget.core.TipRow { label: text_said_if(names.texts[facts.wars.POOLS_NAME][i], FACTION), tip: amount, art: names.arts[0][i].clone(), indent: true })
+    }
+    .Ok(out)
+}
+
+// Its history.
+
+priv fn begun(span: facts.kit.Span) -> str { if span.held_before { "Before ${value.date.format_day(span.start)}" } else { value.date.format_day(span.start) } }
+/// From when until when a country was a member, over all of its stretches.
+priv fn stayed(first: facts.kit.Span, last: facts.kit.Span) -> str {
+    let .Some(end) = last.end else { return if first.held_before { begun(first) } else { "Since ${begun(first)}" } }
+    if last.unseen { return if first.held_before { "" } else { "From ${begun(first)}" } }
+    if first.held_before { "Until ${value.date.format_day(end)}" } else { value.date.format_date_range(first.start, end) }
+}
+/// Whether `a` comes behind `b`, or is the same as that, where one that still holds is behind all others.
+priv fn ends_behind(a: facts.kit.Span, b: facts.kit.Span) -> bool { (a.end ?? std.i32.MAX) >= (b.end ?? std.i32.MAX) }
+/// Its last leader up to the hour.
+priv fn leader_of(spans: [facts.kit.Span]) -> Option<u64> {
+    let best: Option<facts.kit.Span> = .None
+    for span in spans {
+        if span.id != LEADS { continue }
+        let is_later = if best is .Some(held) { ends_behind(span, held) && (!ends_behind(held, span) || span.start >= held.start) } else { true }
+        if is_later { best = .Some(span) }
+    }
+    if best is .Some(own) { .Some(own.key) } else { .None }
+}
+priv struct Stay { slot: u64, first: facts.kit.Span, last: facts.kit.Span }
+/// Who was a member, in the order in which they came.
+priv fn stays_of(spans: [facts.kit.Span]) -> Vec<Stay> {
+    let out: Vec<Stay> = []
+    for span in spans {
+        if out.find_index({ own => own.slot == span.key }) is .Some(at) {
+            if span.start < out[at].first.start { out[at].first = span }
+            if ends_behind(span, out[at].last) && (!ends_behind(out[at].last, span) || span.start >= out[at].last.start) { out[at].last = span }
+        } else { out.push(Stay { slot: span.key, first: span, last: span }) }
+    }
+    out.sort_by_key { own => (own.first.start, !own.first.held_before, own.slot) }
+    out
+}
+
+/// The faction in lines.
+fn faction_told(read: FactionRead, world: views.shared.World) -> Told needs { value.missing.Met } {
+    let rows: Vec<widget.core.TipRow> = []
+    let members: Vec<widget.core.TipRow> = []
+    let art: Option<value.Art> = .None
+    match read.spans {
+        .Err(why) => skip(MEMBERS, why, .None)
+        .Ok(spans) => if spans.is_empty() { skip(MEMBERS, NO_RUNS, .None) } else {
+            if leader_of(spans) is .Some(slot) {
+                let (name, flag) = member(world, slot)
+                art = flag.clone()
+                rows.push(widget.core.TipRow { art: flag, ..line(LEADER, name) })
+            }
+            let (first, last) = (spans[0], spans[0])
+            for span in spans {
+                if span.start < first.start || span.start == first.start && span.held_before && !first.held_before { first = span }
+                if ends_behind(span, last) { last = span }
+            }
+            rows.push(line(FOUNDED, begun(first)))
+            // It is over when nobody is in it any more.
+            if last.end is .Some(end) { if last.unseen { skip(DISSOLVED, UNSEEN, .Some(end)) } else { rows.push(line(DISSOLVED, value.date.format_day(end))) } }
+            let stays = stays_of(spans)
+            for is_former in [false, true] {
+                let group: Vec<Stay> = [own.clone() for own in stays if own.last.end.is_some() == is_former]
+                if group.is_empty() { continue }
+                members.push(heading_with(if is_former { FORMER_MEMBERS } else { MEMBERS }, value.format.grouped(group.len())))
+                for own in group {
+                    let (name, flag) = member(world, own.slot)
+                    members.push(widget.core.TipRow { art: flag, indent: true, ..line(name, stayed(own.first, own.last)) })
+                }
+            }
+        }
+    }
+    let goals: Vec<Pursued> = []
+    match read.goals {
+        .Err(why) => skip(GOALS, why, .None)
+        .Ok(own) => {
+            goals = own.clone()
+            if read.manifest is .Some(manifest) {
+                let said = manifest.0.clone()
+                // The goal behind it stands among the others once more, without a term.
+                if goals.find_index({ goal => goal.is_held && goal.term.is_empty() && goal.name == manifest.0 }) is .Some(at) {
+                    if goals[at].progress is .Some(progress) { said = "$said · $progress" }
+                    let _ = goals.try_remove(at)
+                }
+                rows.push(widget.core.TipRow { art: manifest.1.clone(), ..line(MANIFEST, said) })
+            } else { skip(MANIFEST, NO_MANIFEST_ROW, .None) }
+        }
+    }
+    goals.sort_by_key { goal => !goal.is_held }
+    rows.append_move(move members)
+
+    match read.names {
+        .Err(why) => skip(NAMES, why, .None)
+        .Ok(called) => if called.len() > 1 {
+            rows.push(heading(NAMES))
+            for own in called {
+                let since: widget.core.TipValue = if own.since >= std.i32.MIN.to_i64() && own.since <= std.i32.MAX.to_i64() { .Text(value.date.format_day(own.since.to_i32())) } else { .NotRecorded }
+                rows.push(widget.core.TipRow { label: own.name.clone(), tip: since, indent: true })
+            }
+        }
+    }
+    if !goals.is_empty() {
+        let states: Vec<(str, u64)> = []
+        for goal in goals {
+            if goal.state.is_empty() { continue }
+            if states.find_index({ own => own.0 == goal.state }) is .Some(at) { states[at].1 += 1 } else { states.push((goal.state.clone(), 1)) }
+        }
+        rows.push(heading_with(GOALS, std.text.join(["${value.format.grouped(own.1)} ${own.0}" for own in states], " · ")))
+    }
+    for goal in goals {
+        if !goal.is_held { continue }
+        let said: Vec<str> = []
+        if goal.progress is .Some(progress) { said.push(progress.clone()) }
+        if !goal.term.is_empty() { said.push(goal.term.clone()) }
+        rows.push(widget.core.TipRow { art: goal.art.clone(), indent: true, ..line(goal.name, std.text.join(said, " · ")) })
+    }
+    match read.pools {
+        .Err(why) => skip(RESOURCES, why, .None)
+        .Ok(held) => if !held.is_empty() {
+            rows.push(heading(RESOURCES))
+            for row in held { rows.push(row.clone()) }
+        }
+    }
+    told_facts(read.name, read.hour, move rows, art)
+}

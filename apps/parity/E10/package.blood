@@ -1,0 +1,11 @@
+/// Our side of the comparison of unit E10: the readers of `engine.naval`, `engine.raids` and `engine.fuel` over a recorded run of the game and over made-up ones.
+Package {
+    name: "parity_e10"
+    entry: "parity_e10.main"
+    caps: [.Env, .Fs, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "engine", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "exe", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "sys", allow_ffi: true }
+    ]
+}

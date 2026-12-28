@@ -1,0 +1,303 @@
+/// The themes in the settings: a small picture for each colour scheme, a card for each theme with what can be done to it, and the menu in which one is pasted.
+namespace app.pages
+
+const NEW_THEME: str = "New Theme"
+priv const THEME_NOT_READ: str = "Theme Not Read"
+priv const PASTED: str = "Pasted Theme"
+
+/// What the buttons about themes do. The text is the id of the theme that it is about.
+@derive(Eq)
+enum ThemeAct { Import, New, Scheme(u64), Choose(str), Duplicate(str), Edit(str), Copy(str), Export(str) }
+
+// The small pictures.
+
+/// The small pictures of a theme, light and dark; nothing where it has no such variant, or can't be drawn.
+@derive(Copy, Eq)
+priv struct Pair<T> { light: Option<T> = .None, dark: Option<T> = .None }
+/// The pictures of the themes that are in sight, each found by what its theme is made of. Working one out takes 0.1 ms, so they are kept; those of themes that a
+/// build doesn't show any more go.
+struct ThemePictures { wires: Vec<(draw.marks.Stamp, Pair<app.menus.Wire>)> = [], orbs: Vec<(draw.marks.Stamp, Pair<app.menus.Orb>)> = [], used: Vec<draw.marks.Stamp> = [] }
+/// What a theme is made of, as a number. A built-in one is told by its name, one of the user's by all that is in it.
+priv fn stamp_of(theme: settings.look.Theme, is_built_in: bool) -> draw.marks.Stamp {
+    if is_built_in { return draw.marks.Stamp.of(("built in", theme.id.clone())) }
+    draw.marks.Stamp.of((game.json.to_text(theme.dark), game.json.to_text(theme.light), game.json.to_text(theme.style)))
+}
+priv fn wire_of(design: draw.style.Design, theme: settings.look.Theme, mode: draw.style.Mode) -> Option<app.menus.Wire> needs { sys.maths.C64 } {
+    let drawn: Option<draw.style.Theme> = try settings.choices.drawn_theme(design, theme, mode, .Smooth)
+    let .Some(own) = drawn else { return .None }
+    .Some(app.menus.Wire { canvas: ink_in(own, .SurfaceCanvas), side: ink_in(own, .GlassChromeFlat), panel: ink_in(own, .GlassPanelFlat), line: ink_in(own, .Hairline), accent: ink_in(own, .Accent) })
+}
+priv fn ink_in(theme: draw.style.Theme, role: draw.style.ColourRole) -> draw.marks.Rgba { draw.marks.Rgba.from_colour(theme.colour.get(role)) }
+priv fn orb_of(design: draw.style.Design, theme: settings.look.Theme, mode: draw.style.Mode, share: f32, is_built_in: bool) -> Option<app.menus.Orb> needs { sys.maths.C64 } {
+    let half = settings.look.Half.of(mode)
+    let .Some(own) = half_held(theme, half) else { return .None }
+    let read = try settings.look.inputs(own, mode)
+    let .Ok(asked) = read else { return .None }
+    // One of the app's own can be drawn, or the app could not have been built.
+    if !is_built_in { if (try settings.choices.drawn_theme(design, theme, mode, .Smooth)) is .Err(_) { return .None } }
+    let inputs = asked.0
+    let is_dark = mode is .Dark
+    let toward = if is_dark { draw.style.Srgb8 { r: 0, g: 0, b: 0 } } else { draw.style.Srgb8 { r: 255, g: 255, b: 255 } }
+    let base = inputs.canvas.mixed(toward, 1.0 - share)
+    let lit = if inputs.glow.is_neutral() { inputs.glow } else { inputs.accent }
+    .Some(app.menus.Orb { base: solid_ink(base), glow: solid_ink(lit), tint: solid_ink(inputs.accent.with_hue_of(inputs.glow)), is_dark })
+}
+priv fn solid_ink(srgb: draw.style.Srgb8) -> draw.marks.Rgba { draw.marks.Rgba.from_colour(draw.style.Colour.opaque(srgb)) }
+priv fn ThemePictures.wires_of(mut pictures: ThemePictures, design: draw.style.Design, theme: settings.look.Theme, is_built_in: bool) -> Pair<app.menus.Wire> needs { sys.maths.C64 } {
+    let stamp = stamp_of(theme, is_built_in)
+    pictures.used.push(stamp)
+    for held in pictures.wires { if held.0 == stamp { return held.1 } }
+    let made = Pair { light: wire_of(design, theme, .Light), dark: wire_of(design, theme, .Dark) }
+    pictures.wires.push((stamp, made))
+    made
+}
+priv fn ThemePictures.orbs_of(mut pictures: ThemePictures, design: draw.style.Design, theme: settings.look.Theme, share: f32, is_built_in: bool) -> Pair<app.menus.Orb> needs { sys.maths.C64 } {
+    let stamp = draw.marks.Stamp.of((stamp_of(theme, is_built_in).bits, share))
+    pictures.used.push(stamp)
+    for held in pictures.orbs { if held.0 == stamp { return held.1 } }
+    let made = Pair { light: orb_of(design, theme, .Light, share, is_built_in), dark: orb_of(design, theme, .Dark, share, is_built_in) }
+    pictures.orbs.push((stamp, made))
+    made
+}
+/// Forgets what this build didn't ask for.
+priv fn ThemePictures.settle(mut pictures: ThemePictures) {
+    let used = std.mem.replace(mut pictures.used, [])
+    pictures.wires.retain({ held => used.contains(held.0) })
+    pictures.orbs.retain({ held => used.contains(held.0) })
+}
+
+// The colour scheme.
+
+fn SettingsDialog.scheme_tiles(mut own: SettingsDialog, mut m: app.menus.Menu, s: settings.choices.Settings, look: app.bars.Look) needs { draw.text.Measure, sys.maths.C64 } {
+    let theme = s.theme()
+    let shown = own.pictures.wires_of(look.design, theme, settings.look.built_in(theme.id) is .Some(_))
+    let gap = m.kit.space(.Xs)
+    m.row(m.kit.space(.Sm)) { mut m =>
+        for at in 0..SCHEMES.len() {
+            let label = ["System", "Light", "Dark"][at].clone()
+            let is_chosen = s.appearance.scheme == SCHEMES[at]
+            let pad = m.kit.c.settings_tile_pad
+            let hit = app.menus.Hit { face: .Tile { is_chosen, is_filled: true }, said: ui.spoken.choice("Colour Scheme: $label", is_chosen, .Open) }
+            let key = own_key_of("scheme", label)
+            let _ = m.hit(key, hit, app.menus.grow(ui.flex.Style { padding: ui.flex.sides(pad, pad), ..ui.flex.column(gap) })) { mut m =>
+                let stroke = m.kit.c.control_stroke
+                let plate = app.menus.Plate { line: app.menus.tint(m.kit.c.divider_line), width: .Some(stroke), radius: m.kit.tokens.radius.get(m.kit.c.control_radius) }
+                m.marked(ui.flex.Style { padding: ui.flex.sides(stroke, stroke), ..ui.flex.column(0.0) }, .Plate(plate)) { mut m =>
+                    m.boxed(ui.flex.Style { height: .Px(m.kit.c.settings_tile_height), align: .Stretch, ..ui.flex.row(0.0) }) { mut m =>
+                        if !(SCHEMES[at] is .Dark) { put_wire(mut m, shown.light) }
+                        if !(SCHEMES[at] is .Light) { put_wire(mut m, shown.dark) }
+                    }
+                }
+                m.text(label, .Body, if is_chosen { m.kit.c.overlay_ink } else { m.kit.c.quiet_ink })
+            }
+            own.acts.on(key, .Theme(.Scheme(at)))
+        }
+    }
+    if theme.has(.Dark) && theme.has(.Light) { return }
+    let word = (if theme.has(.Dark) { settings.look.Half.Dark } else { settings.look.Half.Light }).word()
+    m.space(gap)
+    m.wrapped("This theme has only a $word variant, so BattlePlan stays $word while it is chosen.", .Label, m.kit.c.quiet_ink)
+}
+priv fn put_wire(mut m: app.menus.Menu, wire: Option<app.menus.Wire>) { if wire is .Some(own) { m.add(app.menus.grow(ui.flex.Style {}), .Wire(own)) } }
+
+// The cards.
+
+/// How many cards stand side by side in so much room.
+fn columns_in(c: draw.style.ChromeStyle, gap: f32, room: f32, is_compact: bool) -> u64 {
+    let fit = ((room + gap) / (c.settings_theme_card_min_width + gap)).floor().max(1.0).to_u64()
+    let most = if is_compact { c.settings_theme_columns_compact_count } else { c.settings_theme_columns_count }
+    std.num.min(fit, std.num.max(most, 1).to_u64())
+}
+priv struct Card { theme: settings.look.Theme, mood: Option<str> }
+fn SettingsDialog.library(mut own: SettingsDialog, mut m: app.menus.Menu, s: settings.choices.Settings, look: app.bars.Look, room: f32, is_compact: bool) needs { draw.text.Measure, sys.maths.C64 } {
+    let yours = [Card { theme: theme.clone(), mood: .None } for theme in s.themes]
+    let (plain, signature): (Vec<Card>, Vec<Card>) = ([], [])
+    for built in settings.look.built_ins() {
+        let card = Card { theme: settings.look.theme_of(built), mood: .Some(built.mood.clone()) }
+        if built.kind is .Signature { signature.push(card) } else { plain.push(card) }
+    }
+    m.column(m.kit.space(.Lg)) { mut m =>
+        own.cards_of(mut m, "Yours", yours, s, look, room, is_compact)
+        own.cards_of(mut m, "Built In", plain, s, look, room, is_compact)
+        own.cards_of(mut m, "Signature", signature, s, look, room, is_compact)
+    }
+    own.pictures.settle()
+}
+priv fn SettingsDialog.cards_of(mut own: SettingsDialog, mut m: app.menus.Menu, title: str, cards: [Card], s: settings.choices.Settings, look: app.bars.Look, room: f32, is_compact: bool) needs { draw.text.Measure, sys.maths.C64 } {
+    if cards.is_empty() { return }
+    let gap = m.kit.space(.Sm)
+    let columns = columns_in(m.kit.c, gap, room, is_compact)
+    m.column(gap) { mut m =>
+        m.boxed(ui.flex.Style { padding: ui.flex.sides(draw.controls.row_size(m.kit.c, m.kit.density).pad_x, 0.0), ..ui.flex.row(0.0) }, { mut m => m.text(title, m.kit.c.group_font, m.kit.c.quiet_ink) })
+        for line in 0..(cards.len() + columns - 1) / columns {
+            m.boxed(ui.flex.Style { align: .Stretch, ..ui.flex.row(gap) }) { mut m =>
+                for column in 0..columns {
+                    let at = line * columns + column
+                    m.boxed(app.menus.grow(ui.flex.column(0.0)), { mut m => if at < cards.len() { own.card(mut m, cards[at], s, look) } })
+                }
+            }
+        }
+    }
+}
+/// A ball in the colours of one variant; `picked`: the theme is chosen and this is the variant that is drawn, so it has a ring and its sign.
+priv fn put_orb(mut m: app.menus.Menu, orb: Option<app.menus.Orb>, is_light: bool, is_picked: bool) {
+    let (slot, size) = (m.kit.c.settings_theme_orb_slot_size, m.kit.c.settings_theme_orb_size)
+    m.boxed(app.menus.centred(ui.flex.Style { position: .Holder, ..ui.flex.fixed(slot, slot) })) { mut m =>
+        if orb is .Some(own) { m.add(ui.flex.fixed(size, size), .Orb(own)) }
+        if !is_picked { return }
+        let stroke = m.kit.c.settings_theme_orb_ring_stroke
+        let whole: ui.flex.Edges<ui.flex.Length> = ui.flex.Edges { left: .Px(0.0f32), right: .Auto, top: .Px(0.0f32), bottom: .Auto }
+        m.add(ui.flex.Style { position: .Loose, inset: whole, ..ui.flex.fixed(slot, slot) }, .Plate(app.menus.Plate { line: app.menus.tint(m.kit.c.focus_line), width: .Some(stroke), radius: slot * 0.5 }))
+        let badge = m.kit.c.settings_theme_orb_badge_size
+        let corner = slot - badge + stroke
+        let below: ui.flex.Edges<ui.flex.Length> = ui.flex.Edges { left: .Px(corner), right: .Auto, top: .Px(corner), bottom: .Auto }
+        let plate = app.menus.Plate { fill: app.menus.tint(m.kit.c.overlay_ground), line: app.menus.tint(m.kit.c.control_line), width: .Some(m.kit.c.control_stroke), radius: badge * 0.5 }
+        m.marked(app.menus.centred(ui.flex.Style { position: .Loose, inset: below, ..ui.flex.fixed(badge, badge) }), .Plate(plate), { mut m => m.icon(if is_light { .Sun } else { .Moon }, m.kit.c.popover_small_icon_size, m.kit.c.overlay_ink) })
+    }
+}
+priv fn SettingsDialog.card(mut own: SettingsDialog, mut m: app.menus.Menu, card: Card, s: settings.choices.Settings, look: app.bars.Look) needs { draw.text.Measure, sys.maths.C64 } {
+    let theme: view settings.look.Theme = card.theme
+    let is_built_in = card.mood is .Some(_)
+    let is_chosen = s.appearance.theme == theme.id
+    let balls = own.pictures.orbs_of(look.design, theme, m.kit.c.settings_theme_orb_base_ratio, is_built_in)
+    let pad = m.kit.c.settings_theme_card_pad
+    let gap = m.kit.space(.Md)
+    let is_light = m.kit.tokens.mode is .Light
+    let padding = ui.flex.sides(pad, pad)
+    let style = if is_built_in { ui.flex.Style { padding, grow: 1.0, ..ui.flex.row(gap) } } else { ui.flex.Style { padding, grow: 1.0, ..ui.flex.column(gap) } }
+    let key = own_key_of("theme", theme.id)
+    let hit = app.menus.Hit { face: .Card { is_chosen }, reveals: true, said: ui.spoken.choice("Theme: ${theme.name}", is_chosen, .Open) }
+    let _ = m.hit(key, hit, style) { mut m =>
+        m.boxed(if is_built_in { app.menus.grow(ui.flex.row(gap)) } else { ui.flex.row(gap) }) { mut m =>
+            m.row(m.kit.c.settings_theme_orb_gap) { mut m =>
+                put_orb(mut m, balls.light, true, is_chosen && is_light)
+                put_orb(mut m, balls.dark, false, is_chosen && !is_light)
+            }
+            m.boxed(app.menus.grow(ui.flex.column(0.0))) { mut m =>
+                m.label(theme.name, if is_chosen { .BodyStrong } else { .Body }, m.kit.c.overlay_ink)
+                if card.mood is .Some(mood) { m.label(mood, .Label, m.kit.c.overlay_quiet_ink) }
+            }
+        }
+        m.row(m.kit.space(.Xs)) { mut m =>
+            if !is_built_in { m.filler() }
+            own.card_button(mut m, theme, .Copy, "Duplicate Theme", .Theme(.Duplicate(theme.id.clone())), false)
+            if !is_built_in { own.card_button(mut m, theme, .Edit, EDIT_THEME, .Theme(.Edit(theme.id.clone())), false) }
+            own.card_button(mut m, theme, .Link, "Copy Theme As JSON", .Theme(.Copy(theme.id.clone())), false)
+            if is_built_in { return }
+            own.card_button(mut m, theme, .Upload, "Export Theme", .Theme(.Export(theme.id.clone())), false)
+            own.card_button(mut m, theme, .Trash, "Delete Theme", .Ask(.DeleteTheme(theme.id.clone())), true)
+        }
+    }
+    if !is_chosen { own.acts.on(key, .Theme(.Choose(theme.id.clone()))) }
+}
+priv fn SettingsDialog.card_button(mut own: SettingsDialog, mut m: app.menus.Menu, theme: settings.look.Theme, icon: draw.icons.Icon, label: str, move act: Act, is_danger: bool) {
+    own.acts.on(m.icon_button(own_key_of("theme", theme.id).child(label), app.menus.IconButton { icon, label: "$label: ${theme.name}", is_danger }), move act)
+}
+
+// What they do.
+
+/// The variant that a theme is edited in: the one that is drawn.
+priv fn drawn_half(look: app.bars.Look) -> settings.look.Half { settings.look.Half.of(look.tokens.mode) }
+priv fn begin_editing(base: Option<settings.look.Theme>, draft: settings.look.Theme, half: settings.look.Half) -> app.bars.Wish { app_wish(.Theme(.Begin(settings.choices.Editing { base: base.clone(), draft: draft.clone(), half }))) }
+/// A theme by its id: one of the user's, or one of the app's own.
+priv fn theme_named(s: settings.choices.Settings, id: str) -> Option<settings.look.Theme> {
+    for theme in s.themes { if theme.id == id { return .Some(theme.clone()) } }
+    if settings.look.built_in(id) is .Some(built) { .Some(settings.look.theme_of(built)) } else { .None }
+}
+fn SettingsDialog.take_theme(mut own: SettingsDialog, act: ThemeAct, key: draw.marks.Key, mut surfaces: app.menus.Surfaces, given: Given, look: app.bars.Look, mut wishes: Vec<app.bars.Wish>) {
+    let s: view settings.choices.Settings = given.app.settings().value()
+    match act {
+        .Import => own.import.toggle(key, mut surfaces)
+        .New => {
+            let draft = settings.look.theme_of(settings.look.reference())
+            draft.id = s.free_theme_id()
+            draft.name = s.free_theme_name(NEW_THEME)
+            wishes.push(begin_editing(.None, draft, drawn_half(look)))
+        }
+        .Scheme(at) => if picked(.Scheme, at, given) is .Some(event) { wishes.push(app_wish(event)) }
+        .Choose(id) => wishes.push(app_wish(app.bars.with_settings(given.app, { mut next => next.appearance.theme = id.clone() })))
+        .Duplicate(id) => if theme_named(s, id) is .Some(theme) {
+            let copy = settings.look.Theme { id: s.free_theme_id(), name: s.free_theme_name("${theme.name} Copy"), ..theme }
+            let next = s.with_theme(copy, .None)
+            next.appearance.theme = copy.id.clone()
+            wishes.push(app_wish(.Settings(next)))
+        }
+        .Edit(id) => if theme_named(s, id) is .Some(theme) { wishes.push(begin_editing(.Some(theme.clone()), theme, drawn_half(look))) }
+        .Copy(id) => if theme_named(s, id) is .Some(theme) { wishes.push(.CopyText(theme_text(theme))) }
+        .Export(id) => if theme_named(s, id) is .Some(theme) { wishes.push(.PickExport(Box.new(theme))) }
+    }
+}
+
+// Import A Theme.
+
+/// Why the text that was pasted last is no theme for us.
+struct ThemeImport { refused: str = "" }
+priv fn import_key() -> draw.marks.Key { OwnSurface.ImportTheme.key() }
+priv fn paste_key() -> draw.marks.Key { import_key().child("paste") }
+priv fn choose_key() -> draw.marks.Key { import_key().child("choose") }
+priv fn refused_key() -> draw.marks.Key { import_key().child("refused") }
+priv fn ThemeImport.toggle(mut import: ThemeImport, opener: draw.marks.Key, mut s: app.menus.Surfaces) {
+    import.refused = ""
+    let _ = s.toggle(import_key(), .Some(opener), .Some(settings_key()))
+}
+fn ThemeImport.show(mut import: ThemeImport, mut s: app.menus.Surfaces, look: app.bars.Look, router: ui.route.Router) needs { draw.text.Measure, sys.maths.C64 } {
+    if !s.is_open(import_key()) { return }
+    let opener = own_key_of("button", "import theme")
+    let anchor = s.place_of(settings_key(), opener) ?? return
+    let c = look.c()
+    let popover = app.menus.Popover { label: IMPORT_THEME, anchor: ui.popup.Anchor { rect: anchor }, align: .End, width: .Some(c.settings_import_width), padding: .Some(look.tokens.space.lg), opener: .Some(opener), within: .Some(settings_key()) }
+    let is_ready = router.has_keys(paste_key())
+    s.menu(import_key(), popover, draw.marks.Stamp.of((import.refused.clone(), is_ready)), { mut m => import.build(mut m, is_ready) })
+}
+/// `is_ready`: the box has the keyboard, so a text can be pasted now.
+fn ThemeImport.build(import: ThemeImport, mut m: app.menus.Menu, is_ready: bool) needs { draw.text.Measure } {
+    let gap = m.kit.space(.Md)
+    m.column(gap) { mut m =>
+        m.text(IMPORT_THEME, .BodyStrong, m.kit.c.overlay_ink)
+        // A text that is pasted while it has the keyboard is a theme.
+        let hit = app.menus.Hit { face: .Tile { is_chosen: is_ready, is_filled: false }, said: ui.spoken.button("Paste Theme JSON", .Open) }
+        let style = app.menus.centred(ui.flex.Style { height: .Px(m.kit.c.settings_import_drop_height), padding: ui.flex.sides(gap, gap), ..ui.flex.column(m.kit.space(.Xs)) })
+        let _ = m.hit(paste_key(), hit, style) { mut m =>
+            let lit = m.kit.c.overlay_ink
+            m.lit(lit, { mut m => m.icon(.Copy, m.kit.c.empty_icon_size, if is_ready { m.kit.c.overlay_ink } else { m.kit.c.quiet_ink }) })
+            m.text("Paste Theme JSON", .BodyStrong, m.kit.c.overlay_ink)
+            m.text(if is_ready { "Press Ctrl+V to paste." } else { "Click here, then press Ctrl+V." }, .Label, m.kit.c.quiet_ink)
+        }
+        if !import.refused.is_empty() { m.status(refused_key(), ui.controls.failure(THEME_NOT_READ, "", import.refused), false) }
+        let _ = m.button(choose_key(), app.menus.Button { label: "Choose A File", size: .Regular, icon: .Some(.Folder) })
+        m.note("You can also drop a theme file anywhere on the window.")
+    }
+}
+/// A theme out of a text that was pasted, unless the same is saved already or another is being edited.
+priv fn pasted(text: str, given: Given, design: draw.style.Design) -> settings.look.Theme needs { sys.maths.C64 } fails { NotDone } {
+    let theme = parsed_theme(design, std.bytes.of_str(game.text.trim(text)), PASTED)?
+    for saved in given.app.settings().value().themes { if saved.id == theme.id { fail not_done("$ALREADY_SAVED “${saved.name}”; edit that one instead.") } }
+    if !given.app.theme().is_closed() { fail not_done(settings.app.FINISH_THEME) }
+    theme
+}
+fn ThemeImport.hear(mut import: ThemeImport, mut s: app.menus.Surfaces, given: Given, look: app.bars.Look, router: ui.route.Router, mut wishes: Vec<app.bars.Wish>) needs { sys.maths.C64 } {
+    for one in s.heard(import_key()) {
+        match one {
+            .Pasted(text) => {
+                if !router.has_keys(paste_key()) { continue }
+                match move (try pasted(text, given, look.design)) {
+                    .Ok(theme) => {
+                        wishes.push(begin_editing(.None, theme, drawn_half(look)))
+                        s.close(import_key())
+                    }
+                    .Err(refused) => import.refused = refused.why.clone()
+                }
+            }
+            .Pressed { key, .. } => {
+                if key == paste_key() { s.focus(paste_key()) }
+                if key == choose_key() {
+                    wishes.push(.PickTheme)
+                    s.close(import_key())
+                }
+                if key == ui.controls.toggle_key(refused_key()) { if app.bars.FailureDetail.of(ui.controls.failure(THEME_NOT_READ, "", import.refused)) is .Some(detail) { wishes.push(.ShowDetail(detail)) } }
+            }
+            .Closed(_) => import.refused = ""
+            _ => {}
+        }
+    }
+}

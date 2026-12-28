@@ -1,0 +1,5 @@
+namespace update.download
+
+test "the whole feed has 30 seconds and 4 MB" {
+    assert FEED_WITHIN == 30 && update.feed.MAX_FEED_BYTES == 4_194_304
+}

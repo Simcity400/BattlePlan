@@ -1,0 +1,36 @@
+unit = "M23"
+folders = ["pkg/map/input", "pkg/map/input/clicks", "pkg/map/input/heard", "pkg/map/input/steer", "pkg/map/report"]
+compare = "python tools/blood.py ticket card --why M23 -- python parity/M23/compare.py RUST OURS RECORDING PROFILE OUT"
+reference = "The hidden Rust desktop app, using the ten scenes and three requested hours per scene from tools/map_golden.py. RUST and OURS are app folders. PROFILE is a settings.json pointing at the copied game. OUT must be new."
+
+[[case]]
+name = "scenes"
+kind = "pictures"
+what = "The live map at 1280x720, with the same cameras, map modes, fog and hours in both hidden sessions."
+
+[[case]]
+name = "modes"
+kind = "lines"
+what = "Full app map --report for every one of the 17 modes named by the Rust app."
+
+[[case]]
+name = "input"
+kind = "lines"
+what = "Ground clicks at height 3000 and 110, selection rectangle, keyboard pan and middle-button drag. F12 chooses Walk, a ground click starts it, F12 switches to Fly. Every picture waits for loaded and the requested hour. Key holds use elapsed wall time."
+
+[[allowed]]
+case = "input"
+line = "Raid selection during playback"
+lines = 0
+shown = "Rust 5cab099c3a viewer/src/app/held_clicks.rs:120,211 keeps the clicked targets or drops the click. See pkg/map/input/raid_list_tests.blood."
+reason = "The map follows the chosen province for the same viewer. It hides stale targets until fresh offers arrive. A missing hour or observer suspends the list. Changing the history or viewer closes it."
+approved = false
+
+[[allowed]]
+case = "input"
+line = "The system pointer over a selected unit or an order"
+lines = 0
+shown = "viewer/src/app.rs:5829 and app-render/src/map.rs:503. The picture is a system cursor outside the captured framebuffer."
+reason = "The Rust renderer passes only the arrow. The game supplies a cursor image, hotspot and animation frames for the action."
+approved = true
+agreed = "the lead, 25 December 14:52"

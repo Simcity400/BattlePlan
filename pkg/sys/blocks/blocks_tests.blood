@@ -1,0 +1,36 @@
+namespace sys.blocks
+
+priv fn told(sizes: Vec<u64>, most: u64) -> (bool, u64, u64) needs { Native } {
+    let (blocks, all): (Blocks, Vec<u8>) = (Blocks.new(), [])
+    let refused = false
+    for size in sizes {
+        let bytes: Vec<u8> = [((all.len() + i) * 7 % 251).to_u8() for i in 0..size]
+        if (try blocks.append(bytes, most)).is_err() { refused = true }
+        all.append_copy(bytes)
+    }
+    let same = !refused && blocks.to_vec() == all && blocks.len() == all.len()
+    let (room, pieces) = (blocks.room, blocks.blocks.len())
+    blocks.free()
+    (same, room, pieces)
+}
+
+test "bytes come back as they came, and no more is asked for than will come" {
+    provide { Native } {
+        assert told([], 100) == (true, 0, 0)
+        assert told([1, 2, 3], 6) == (true, 6, 1)
+        assert told([65_536, 1, 65_535, 5], 200_000) == (true, 200_000, 3)
+        assert told([70_000, 70_000, 70_000], 210_000) == (true, 210_000, 3)
+        // Whoever breaks the word about the most still gets room.
+        assert told([10, 10], 5) == (true, 20, 2)
+    }
+}
+
+test "what the system does not have is refused, and what is there stays" {
+    provide { Native } {
+        assert reserve(0x7fff_ffff_ffff_0000) == 0
+        let blocks = Blocks.new()
+        assert (try blocks.append(b"some", 0xffff_ffff_ffff_ffff)).is_ok()
+        assert blocks.to_vec() == b"some"
+        blocks.free()
+    }
+}

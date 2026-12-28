@@ -1,0 +1,17 @@
+{
+ "about": "A click on text that is no control and a title that two widgets share are refused",
+ "from": ["agent_contract.rs a_click_on_bare_text_and_a_title_two_widgets_share_are_refused"],
+ "recordings": {"campaign": "two-days"},
+ "session": "default",
+ "steps": [
+  [["app", "show", "settings:about"]],
+  [["app", "ui", "--limit", "0"], "all_nodes = it.nodes", "plain = [node for node in all_nodes if not any('actions' in other and other.box[0] - 1 <= (node.box[0] + node.box[2]) / 2 <= other.box[2] + 1 and other.box[1] - 1 <= (node.box[1] + node.box[3]) / 2 <= other.box[3] + 1 for other in all_nodes)][0]"],
+  [["app", "click", "ref:$(plain.ref)"], "fails ui.notActionable"],
+  [["app", "click", "at:$((plain.box[0] + plain.box[2]) / 2),$((plain.box[1] + plain.box[3]) / 2)"], "reply.warnings[0].code == 'ui.nothingThere'"],
+  [["app", "open", "$(campaign)", "--hour", "20"]],
+  [["app", "show", "page:overview"], "first = it.page.widgets[0]", "second = it.page.widgets[1]"],
+  [["app", "widget", "$(second.n)", "--title", "$(first.title)"]],
+  [["app", "widget", "$(first.title)"], "fails widget.ambiguous"],
+  [["app", "shot", "--widget", "$(first.title)"], "fails widget.ambiguous"]
+ ]
+}

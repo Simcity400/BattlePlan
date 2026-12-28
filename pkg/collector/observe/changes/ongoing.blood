@@ -1,0 +1,38 @@
+namespace collector.observe.changes
+
+/// The calls of a hooked function that the game is inside of, each with what stood there before it. In a war several threads of the game write losses at the same time, so each call has its own number, and its hook keeps that until the
+/// function is over. (Rust knows one call at a time and gives up the table for the hour when two overlap: `EventLedger.claim`.)
+///
+/// **In this order: `enter`, then read, `saw`; and when the function is over, `before`, then read, `leave`.** Two calls about the same thing don't add up to what each of them did, so the second one isn't let in; and that only holds when
+/// nobody reads the thing outside of these two.
+struct Ongoing<T> { last: u64, calls: Vec<Call<T>> }
+/// `about` is the address of what the call changes, 0 when it doesn't matter who else does.
+struct Call<T> { number: u64, about: u64, before: Option<T> }
+/// More threads than the game has, so that a hook takes no memory.
+priv const AT_ONCE: u64 = 256
+fn Ongoing.new<T>() -> Ongoing<T> { Ongoing { last: 0, calls: Vec.with_capacity(AT_ONCE) } }
+/// The number of the call, never 0; or 0 when another one is about the same thing.
+fn Ongoing.enter<T>(mut ongoing: Ongoing<T>, about: u64) -> u64 {
+    if about != 0 { for i in 0..ongoing.calls.len() { if ongoing.calls[i].about == about { return 0 } } }
+    ongoing.last += 1
+    ongoing.calls.push(Call { number: ongoing.last, about, before: .None })
+    ongoing.last
+}
+fn Ongoing.saw<T>(mut ongoing: Ongoing<T>, number: u64, move before: T) {
+    for i in 0..ongoing.calls.len() {
+        if ongoing.calls[i].number != number { continue }
+        ongoing.calls[i].before = .Some(move before)
+        return
+    }
+}
+fn Ongoing.before<T: std.Copy>(ongoing: Ongoing<T>, number: u64) -> Option<T> {
+    for i in 0..ongoing.calls.len() { if ongoing.calls[i].number == number { return ongoing.calls[i].before } }
+    .None
+}
+fn Ongoing.leave<T>(mut ongoing: Ongoing<T>, number: u64) {
+    for i in 0..ongoing.calls.len() {
+        if ongoing.calls[i].number != number { continue }
+        let _ = try ongoing.calls.swap_remove(i)
+        return
+    }
+}

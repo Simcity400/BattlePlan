@@ -24,6 +24,18 @@ LONG = "a run of made-up words that is long enough to count as copied"
 
 
 class Tree(unittest.TestCase):
+    def test_the_assets_of_the_comparisons_leave_with_their_rules(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "tools").mkdir()
+            (root / cgc.ALLOW_NAME).write_text("ui/*.png drawn here\n", encoding="utf-8")
+            image = ("ui/icon.png", PNG)
+            self.assertEqual(cgc.tree_findings([image], cgc.allow_rules(root)), [])
+            (root / "tools/game-parity.allow").write_text("parity/**/*.png drawn for comparison\n", encoding="utf-8")
+            rules = cgc.allow_rules(root)
+            self.assertEqual(cgc.tree_findings([image, ("parity/T1/map.png", PNG)], rules), [])
+            self.assertTrue(cgc.tree_findings([image], rules))
+
     def test_an_asset_type_fails_unless_allowed_with_provenance(self):
         rules, errors = cgc.allowed("ui/art/*.png drawn for BattlePlan\n")
         self.assertEqual(errors, [])
@@ -63,79 +75,15 @@ class Tree(unittest.TestCase):
                          ["x.rs:2: embedded base64 run of 1200 characters"])
         self.assertEqual(cgc.tree_findings([("x.rs", b"QUJD" * 200)], []), [])
 
-    def test_a_vanilla_constant_fails_in_rust_test_and_test_support_code_only(self):
-        prod = b'const VANILLA: &str = "vanilla";\n'
-        self.assertEqual(cgc.tree_findings([("crates/viewer/src/corpus/mod.rs", prod)], []), [])
-        cfg_item = (
-            b'#[cfg(any(test, feature = "test-support"))]\n'
-            b'pub const VANILLA: S = S {\n'
-            b'    value: 1,\n'
-            b'};\n'
-            b'#[cfg(all(test, feature = "test-support"))]\n'
-            b'pub const\n'
-            b'    VANILLA_ALL: i32 = 2;\n'
-            b'const VANILLA_AFTER: &str = "outside";\n'
-        )
-        self.assertEqual(
-            cgc.tree_findings([("crates/a/src/lib.rs", cfg_item)], []),
-            [
-                "crates/a/src/lib.rs:2: vanilla-fixture test constant VANILLA claims the game's values",
-                "crates/a/src/lib.rs:7: vanilla-fixture test constant VANILLA_ALL claims the game's values",
-            ],
-        )
-        cfg_mod = b"#[cfg(test)]\nmod tests {\n    const VANILLA_SUPPLY: i32 = 5;\n}\n"
-        self.assertEqual(
-            cgc.tree_findings([("crates/a/src/lib.rs", cfg_mod)], []),
-            ["crates/a/src/lib.rs:3: vanilla-fixture test constant VANILLA_SUPPLY claims the game's values"],
-        )
-        child_files = [
-            ("crates/a/src/lib.rs", b"#[cfg(test)]\nmod land_census_scale;\n"),
-            ("crates/a/src/land_census_scale.rs", b"/* const VANILLA: i32 = 1; */\nconst VANILLA_CENSUS: i32 = 5;\n"),
-        ]
-        self.assertEqual(
-            cgc.tree_findings(child_files, []),
-            ["crates/a/src/land_census_scale.rs:2: vanilla-fixture test constant VANILLA_CENSUS claims the game's values"],
-        )
-        test_support_crate = b"pub const VANILLA: i32 = 5;\n"
-        self.assertEqual(
-            cgc.tree_findings([("crates/collector-test-support/src/lib.rs", test_support_crate)], []),
-            ["crates/collector-test-support/src/lib.rs:1: vanilla-fixture test constant VANILLA claims the game's values"],
-        )
-        layer_fixture_files = [
-            ("crates/content-reader-layers/src/lib.rs", b'#[cfg(any(test, feature = "layer-fixtures"))]\npub mod test_support;\n'),
-            ("crates/content-reader-layers/src/test_support.rs", b"pub const VANILLA_LAYER: i32 = 2;\n"),
-        ]
-        self.assertEqual(
-            cgc.tree_findings(layer_fixture_files, []),
-            ["crates/content-reader-layers/src/test_support.rs:1: vanilla-fixture test constant VANILLA_LAYER claims the game's values"],
-        )
-        self.assertEqual(
-            cgc.tree_findings([("crates/a/tests/check.rs", b"/* const VANILLA: i32 = 5; */\n")], []),
-            [],
-        )
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            src = root / "crates" / "a" / "src"
-            hidden = src / ".fixtures"
-            hidden.mkdir(parents=True)
-            (src / "lib.rs").write_text('#[cfg(test)]\n#[path = ".fixtures/parent.rs"]\nmod parent;\n', encoding="utf-8")
-            (hidden / "parent.rs").write_text("mod tests;\n", encoding="utf-8")
-            child = b"const VANILLA_SINGLE: i32 = 5;\n"
-            (hidden / "tests.rs").write_bytes(child)
-            (root / "crates" / "a" / "examples").mkdir(parents=True)
-            (root / "crates" / "a" / "examples" / "local.rs").write_text('#[path = "../src/.fixtures/tests.rs"]\nmod tests;\n', encoding="utf-8")
-            tree = cgc.RustTree(
-                root=root,
-                names=[
-                    "crates/a/src/lib.rs",
-                    "crates/a/src/.fixtures/parent.rs",
-                    "crates/a/src/.fixtures/tests.rs",
-                ],
-            )
-            self.assertEqual(
-                cgc.offenders([("crates/a/src/.fixtures/tests.rs", child)], [], tree=tree),
-                ["crates/a/src/.fixtures/tests.rs:1: vanilla-fixture test constant VANILLA_SINGLE claims the game's values"],
-            )
+    def test_a_vanilla_constant_fails_in_a_test_only(self):
+        text = b"const VANILLA: u32 = 5\n// const VANILLA_A: u32 = 1\n"
+        self.assertEqual(cgc.tree_findings([("pkg/a/a.blood", text)], []), [])
+        self.assertEqual(cgc.tree_findings([("pkg/a/a_tests.blood", text + b"pub const VANILLA_SUPPLY: i64 = 5\n")], []), [
+            "pkg/a/a_tests.blood:1: vanilla-fixture test constant VANILLA claims the game's values",
+            "pkg/a/a_tests.blood:3: vanilla-fixture test constant VANILLA_SUPPLY claims the game's values",
+        ])
+        self.assertEqual(cgc.tree_findings([("pkg/a/a.blood", text + b'test "a" {\n    const VANILLA_B: u32 = 2\n}\n')], []),
+                         ["pkg/a/a.blood:4: vanilla-fixture test constant VANILLA_B claims the game's values"])
 
 
 class Text(unittest.TestCase):
@@ -176,122 +124,25 @@ class Values(unittest.TestCase):
         text = '"NDefines={NGame={DEPTH=30}}"\n"SCALE = .25, OFF = 0"\n"DEPTH = 17"\n"DEPTH = 300"\n'
         self.assertEqual(cgc.game_values(text, installed), [(1, "DEPTH"), (2, "SCALE")])
 
-    def test_rust_test_struct_fields_match_defines_by_name_or_same_file_binding(self):
-        installed = {
-            "DEPTH": {30.0},
-            "SCALE": {0.25},
-            "MAX_UNIT": {1.0},
-            "CUSTOM_RATIO": {-0.45},
-            "RADAR_FACTOR": {4.0},
-        }
-        source = (
-            b'struct Defines {\n'
-            b'    depth: f32,\n'
-            b'    scale: i64,\n'
-            b'    max_unit: i64,\n'
-            b'    alias: i64,\n'
-            b'    radar: i64,\n'
-            b'}\n'
-            b'struct Breakdown { radar: i64 }\n'
-            b'impl Defines {\n'
-            b'    fn load(d: &Loader) -> Self {\n'
-            b'        Self {\n'
-            b'            depth: 30.0,\n'
-            b'            scale: 25_000,\n'
-            b'            max_unit: 100_000,\n'
-            b'            alias: d.fixed5(\n'
-            b'                "NSection",\n'
-            b'                "CUSTOM_RATIO",\n'
-            b'            ),\n'
-            b'            radar: d.fixed5("NSection", "RADAR_FACTOR"),\n'
-            b'            nested: Breakdown { radar: d.fixed5("NSection", "DEPTH") },\n'
-            b'        }\n'
-            b'    }\n'
-            b'}\n'
-            b'#[cfg(test)]\n'
-            b'mod tests {\n'
-            b'    use super::*;\n'
-            b'    fn fixture() -> (Defines, Breakdown) {\n'
-            b'        /* depth: 30.0, */\n'
-            b'        let d = Defines {\n'
-            b'            depth: 30.0,\n'
-            b'            scale: 25_000,\n'
-            b'            max_unit: 100_000,\n'
-            b'            alias: -45_000,\n'
-            b'            radar: 9,\n'
-            b'            nested: 30.0,\n'
-            b'        };\n'
-            b'        let b = Breakdown { radar: 4 };\n'
-            b'        (d, b)\n'
-            b'    }\n'
-            b'}\n'
-        )
-        tree = cgc.RustTree([("crates/a/src/lib.rs", source)])
-        self.assertEqual(
-            cgc.struct_game_values("crates/a/src/lib.rs", tree, installed),
-            [
-                (30, "depth", "DEPTH"),
-                (31, "scale", "SCALE"),
-                (33, "alias", "CUSTOM_RATIO"),
-            ],
-        )
-
-    def test_rust_struct_game_values_classify_child_test_modules_via_tree(self):
-        installed = {"DEPTH": {30.0}}
-        files = [
-            ("crates/a/src/lib.rs", b"#[cfg(test)]\nmod child;\n"),
-            ("crates/a/src/child.rs", b"fn f() -> S { S { depth: 30.0 } }\n"),
-        ]
-        tree = cgc.RustTree(files)
-        self.assertEqual(
-            cgc.struct_game_values("crates/a/src/child.rs", tree, installed),
-            [(1, "depth", "DEPTH")],
-        )
-
-    def test_rust_struct_game_values_handle_blocks_literals_impl_self_and_generics(self):
+    def test_a_field_of_a_test_with_a_defines_value_is_found_by_its_name_or_by_what_the_file_gives_it(self):
         installed = {"DEPTH": {30.0}, "TINY": {0.00001}, "COUNT": {7.0}}
-        source = (
-            b'impl Config {\n'
-            b'    fn load() -> Self {\n'
-            b'        let depth: i64 = loader::read("COUNT");\n'
-            b'        Self {\n'
-            b'            hp: read("DEPTH"),\n'
-            b'            amount: { read("DEPTH") },\n'
-            b'            generic: read::<A, B>("DEPTH"),\n'
-            b'            outer: score(Inner { inner: read("DEPTH"), ..base() }),\n'
-            b'            depth,\n'
-            b'        }\n'
-            b'    }\n'
-            b'}\n'
-            b'#[cfg(test)]\n'
-            b'mod tests {\n'
-            b'    fn check() {\n'
-            b'        if accepts(Config { depth: 30 }) {}\n'
-            b'        let _ = Config {\n'
-            b'            depth: 30 - 9,\n'
-            b'            tiny: 1,\n'
-            b'            hp: 3e1_f32,\n'
-            b'            amount: 0x1e,\n'
-            b'            generic: 30 * 100_000,\n'
-            b'            outer: 30,\n'
-            b'            loader: 7,\n'
-            b'        };\n'
-            b'        let _ = Inner { inner: 30 };\n'
-            b'        let _ = Other { hp: 30 };\n'
-            b'    }\n'
-            b'}\n'
-        )
-        tree = cgc.RustTree([("crates/a/src/lib.rs", source)])
-        self.assertEqual(
-            cgc.struct_game_values("crates/a/src/lib.rs", tree, installed),
-            [
-                (16, "depth", "DEPTH"),
-                (20, "hp", "DEPTH"),
-                (21, "amount", "DEPTH"),
-                (22, "generic", "DEPTH"),
-                (26, "inner", "DEPTH"),
-            ],
-        )
+        text = """fn load(from: Defines) -> Config {
+    Config { hp: from.number("NGame", "DEPTH"), outer: score(Inner { inner: from.number("NGame", "DEPTH"), ..base() }), n }
+}
+fn made() -> Config { Config { depth: 30 } }
+test "a config" {
+    let own = Config {
+        depth: 30_f32
+        tiny: 1, hp: 3e1, amount: 0x1e, count: 7 * 100_000, outer: 30
+    }
+    let other = Other { hp: 30, depth: 30 - 9, count: -7 }
+    assert Inner { inner: 3_000_000, count: count(7) } == own.inner
+}
+"""
+        found = [(7, "depth", "DEPTH"), (8, "hp", "DEPTH"), (8, "count", "COUNT"), (8, "outer", "DEPTH"), (11, "inner", "DEPTH")]
+        self.assertEqual(cgc.test_values("pkg/a/a.blood", text, installed), found)
+        self.assertEqual(cgc.test_values("pkg/a/a_tests.blood", text, installed), [(4, "depth", "DEPTH"), *found])
+        self.assertEqual(cgc.test_values("pkg/a/a.blood", text.partition("test ")[0], installed), [])
 
 
 class Installation(unittest.TestCase):
@@ -337,8 +188,7 @@ class Installation(unittest.TestCase):
         self.write("game/common/defines/00.lua", "NDefines = { NGame = { DEPTH = 30 } }\n")
         self.write("repo/already.rs", snippet)
         self.write("repo/new.rs", "original")
-        self.write("repo/crates/a/src/lib.rs", "#[cfg(test)]\nmod child;\n")
-        self.write("repo/crates/a/src/child.rs", "fn f() -> S { S { depth: 17.0 } }\n")
+        self.write("repo/pkg/a/a_tests.blood", "fn f() -> S { S { depth: 17.0 } }\n")
         self.write("repo/tools/game-content.allow", "")
         self.addCleanup(setattr, cgc, "ROOT", cgc.ROOT)
         self.addCleanup(setattr, cgc, "ALLOW", cgc.ALLOW)
@@ -361,9 +211,9 @@ class Installation(unittest.TestCase):
         self.assertEqual(cgc.main(args), 1)
         self.write("repo/new.rs", "ours")
         self.assertEqual(cgc.main(args), 0)
-        self.write("repo/crates/a/src/child.rs", "fn f() -> S { S { depth: 30.0 } }\n")
+        self.write("repo/pkg/a/a_tests.blood", "fn f() -> S { S { depth: 30.0 } }\n")
         self.assertEqual(cgc.main(args), 1)
-        self.write("repo/crates/a/src/child.rs", "fn f() -> S { S { depth: 17.0 } }\n")
+        self.write("repo/pkg/a/a_tests.blood", "fn f() -> S { S { depth: 17.0 } }\n")
         self.assertEqual(cgc.main(args), 0)
 
     def test_an_unchanged_stamp_is_not_indexed_again_and_a_walked_folder_follows_its_files(self):

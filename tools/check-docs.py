@@ -36,7 +36,7 @@ SLUG_NONWORD = re.compile(r"[^\w\- ]")
 SLUG_SPACE = re.compile(r"\s")
 CODE_SPAN = re.compile(r"`[^`]*`")
 URL_SCHEME = re.compile(r"[a-z][a-z0-9+.-]*:", re.IGNORECASE)
-TEXT_SUFFIXES = {".md", ".rs", ".py", ".mjs", ".ts", ".tsx", ".toml", ".ps1", ".yml", ".yaml", ".json"}
+TEXT_SUFFIXES = {".md", ".blood", ".py", ".mjs", ".ts", ".tsx", ".toml", ".ps1", ".yml", ".yaml", ".json"}
 
 
 def tracked(root=ROOT):

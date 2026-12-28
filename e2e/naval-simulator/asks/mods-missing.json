@@ -1,0 +1,45 @@
+{
+ "about": "Without the recording's mods its ships still fight, starting navies say what is missing, and the page still opens and loads the recorded battle",
+ "from": ["#2060 naval_simulator.rs without_the_recordings_mods_its_ships_still_fight_and_starting_navies_say_what_is_missing"],
+ "folders": {"guns": "navy-guns"},
+ "stack": "navy",
+ "drawn": true,
+ "steps": [
+  {"check": [
+    "painted = run + '/painted'",
+    "blended = 'BlendState BlendState\\n{\\n\\tBlendEnable = yes\\n\\tSourceBlend = \"src_alpha\"\\n\\tDestBlend = \"inv_src_alpha\"\\n}\\n\\nEffect '"]},
+  {"for": "part", "in": "$(below(game))", "do": [{"copy": ["$(game)/$(part)", "$(painted)/$(part)"]}]},
+  {"for": "effect", "in": ["buttonstate", "text"], "do": [
+    {"write": "$(painted)/gfx/FX/$(effect).shader", "text": "$(text(game + '/gfx/FX/' + effect + '.shader').replace('Effect ', blended, 1))"}]},
+  {"fresh": "profile"},
+  {"settings": "$(changed(defaults.settings, 'folders.game', native(game)))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(guns + '/user'))"}},
+  [["simulator", "setup", "ZZA:1936", "--recording", "$(guns)/navy.battleplan", "--data", "$(run)/profile"], "len(it.held.Fleet.nations[0].forces[0].ships) == 2"],
+  {"delete": "$(guns)/user/layers/zz_guns"},
+  {"check": [
+    "designs = read_json(repository + '/e2e/naval-simulator/battles/designs.json')",
+    "kinds = [design.name for design in designs]",
+    "fleet = lambda tag, mission, risk, ships: {'nations': [{'tag': tag, 'technologies': ['zz_shipwrights'], 'designs': designs, 'forces': [{'name': tag + ' Line', 'mission': mission, 'risk': risk, 'ships': [{'design': kinds.index(name), 'count': count} for name, count in ships.items()]}]}]}",
+    "battle = lambda own, rival, opening: {'name': '', 'sides': [own, rival], 'conditions': {'terrain': 'zz_deeps', 'month': 6, 'day': 12, 'start_hour': 7, 'sunrise': 5, 'sunset': 20, 'opening': opening}}",
+    "versus = lambda own, rival: battle(fleet('ZZA', 'StrikeForce', 'AlwaysEngage', own), fleet('ZZB', 'StrikeForce', 'AlwaysEngage', rival), 'InBattle')"]},
+  {"write": "$(run)/battles/modded.json", "json": "$(versus({'Anvil': 3}, {'Anvil': 3}))"},
+  [["simulator", "run", "$(run)/battles/modded.json", "--full", "--recording", "$(guns)/navy.battleplan", "--data", "$(run)/profile"],
+    "it.report.problems == []",
+    "one(it.report.sides[0].classes[0].stats, key='hg_attack').value == 94 * 100000"],
+  [["simulator", "setup", "ZZA:1936", "--recording", "$(guns)/navy.battleplan", "--data", "$(run)/profile"],
+    "fails simulator.navy",
+    "'mods of this recording are not installed' in error.message"],
+  {"check": [
+    "still = [2, 'settle', 2, 'settle', 2]",
+    "pressed = lambda label: [{'press': label}, still]",
+    "chosen = 'Zedland against Bexmark, Quarter Sea'"]},
+  {"fresh": "page"},
+  {"play": ["settle", 2, {"press": "Naval Simulator"}, {"until": {"label": "Share", "frames": 6000}}, "$(still)",
+            {"press": "Recorded Battles"}, {"until": {"label": "$(chosen)", "frames": 6000}}, "$(pressed(chosen))", {"until": {"label": "Zedland Task Forces", "frames": 6000}}, "$(pressed('Zedland Task Forces'))"],
+   "with": ["--recording", "$(guns)/navy.battleplan", "--game", "$(painted)", "--user", "$(guns)/user"], "size": "1600x1000", "points": true,
+   "so": [
+    "'panicked at' not in err",
+    "not on(it, 'The Game’s Ships Could Not Be Read')",
+    "on(it, 'Zed Van')"]}
+ ]
+}

@@ -1,0 +1,185 @@
+/// What one hour changed in one table. The derived tables and the recording are worked out from it.
+namespace record.columnar.store
+
+@derive(Copy, Eq)
+pub struct Gone { pub slot: u32, pub key: uint.U128 }
+
+@derive(Copy, Eq)
+pub struct CellAt { pub slot: u32, pub column: u32 }
+
+/// Rows of a log from `first` up to `end`.
+@derive(Copy, Eq)
+pub struct RowRun { pub first: u64, pub end: u64 }
+
+pub struct Changes {
+    /// The slots of the new rows, rising.
+    pub inserted: Vec<u32>
+    /// The rows that went, by slot.
+    pub deleted: Vec<Gone>
+    /// The slots whose cell was written, for each column. New rows don't stand here.
+    written: Vec<Vec<u32>>
+    /// Which of these lists don't rise yet.
+    loose: record.columnar.table.Flags
+    /// The columns with a list, rising once the hour is settled.
+    pub columns: Vec<u32>
+    /// The rows that were only named.
+    pub touched: Vec<u32>
+    pub status_changed: bool
+    /// Whether anything of the table changed or was named.
+    pub present: bool
+    /// The run begins with this hour, so every row counts as new and no list is kept.
+    pub whole: bool
+    /// How many rows a log got, and the number of the first.
+    pub appended: u64
+    pub appended_from: u64
+    pub forgotten: Vec<RowRun>
+    /// The cells that were written, with what stood there before, for a table that keeps them (`Store.keep_previous`).
+    pub previous: Vec<CellAt>
+    previous_cells: Cells
+    /// The cells of the rows that went, for a table that keeps them (`Store.keep_dropped`).
+    pub dropped: Vec<uint.U128>
+    dropped_cells: Cells
+    /// The rows of a table read in part that were read this hour and not the last, or the other way round.
+    pub witnessed: Vec<u32>
+    /// The same rows were read as the hour before.
+    same_view: bool
+    was_truncated: bool
+    /// The cells of new rows that were written one by one.
+    said: Vec<CellAt>
+}
+
+pub fn Changes.none() -> Changes {
+    Changes {
+        inserted: [], deleted: [], written: [], loose: record.columnar.table.Flags.none(), columns: [], touched: [], status_changed: false, present: false, whole: false
+        appended: 0, appended_from: 0, forgotten: [], previous: [], previous_cells: Cells.new(), dropped: [], dropped_cells: Cells.new(), witnessed: []
+        same_view: false, was_truncated: false, said: []
+    }
+}
+
+/// Forgets the last hour and keeps the room.
+fn Changes.clear(mut changes: Changes) {
+    changes.inserted.clear()
+    changes.deleted.clear()
+    for column in changes.columns { changes.written[column.to_u64()].clear() }
+    changes.columns.clear()
+    changes.loose = record.columnar.table.Flags.none()
+    changes.touched.clear()
+    changes.status_changed = false
+    changes.present = false
+    changes.appended = 0
+    changes.forgotten.clear()
+    changes.previous.clear()
+    changes.previous_cells.clear()
+    changes.dropped.clear()
+    changes.dropped_cells.clear()
+    changes.witnessed.clear()
+    changes.same_view = false
+    changes.said.clear()
+}
+
+fn Changes.write(mut changes: Changes, slot: u32, column: u64) {
+    while changes.written.len() <= column { changes.written.push([]) }
+    let count = changes.written[column].len()
+    if count == 0 { changes.columns.push(column.to_u32()) } else {
+        let last = changes.written[column][count - 1]
+        if slot == last { return }
+        if slot < last { changes.loose.set(column) }
+    }
+    changes.written[column].push(slot)
+}
+
+/// Brings the lists in order.
+fn Changes.settle(mut changes: Changes) {
+    changes.columns.sort_unstable()
+    for column in changes.columns {
+        if changes.loose.get(column.to_u64()) {
+            changes.written[column.to_u64()].sort_unstable()
+            changes.written[column.to_u64()].dedup()
+        }
+    }
+    changes.loose = record.columnar.table.Flags.none()
+    changes.touched.sort_unstable()
+    changes.touched.dedup()
+    changes.inserted.sort_unstable()
+    changes.deleted.sort_unstable_by { a, b => a.slot.cmp(b.slot) }
+}
+
+/// The slots of the rows, new ones aside, whose cell in this column was written.
+pub fn Changes.written(changes: Changes, column: u64) -> [u32] from { changes } {
+    if column >= changes.written.len() { return changes.touched.view_of()[..0] }
+    changes.written[column].view_of()
+}
+
+pub fn Changes.has_written(changes: Changes) -> bool { !changes.columns.is_empty() }
+
+/// A table that was read in part has the same rows, read from the same places, as the hour before.
+pub fn Changes.view_kept(changes: Changes) -> bool { changes.same_view && changes.inserted.is_empty() && changes.deleted.is_empty() }
+
+/// What stood in the cell `changes.previous[at]`.
+pub fn Changes.previous_value(changes: Changes, at: u64) -> record.columnar.table.Value from { changes } { changes.previous_cells.at(at) }
+
+/// A cell of the row that `changes.dropped[row]` names, in a table of `columns` columns.
+pub fn Changes.dropped_value(changes: Changes, row: u64, column: u64, columns: u64) -> record.columnar.table.Value from { changes } {
+    changes.dropped_cells.at(row * columns + column)
+}
+
+pub fn Changes.bytes(changes: Changes) -> u64 {
+    let bytes = changes.inserted.cap() * 4 + changes.deleted.cap() * 24 + changes.touched.cap() * 4 + changes.columns.cap() * 4 + changes.written.cap() * 24
+    for slots in changes.written { bytes += slots.cap() * 4 }
+    bytes + changes.previous.cap() * 8 + changes.previous_cells.bytes() + changes.dropped.cap() * 16 + changes.dropped_cells.bytes() + changes.said.cap() * 8
+}
+
+/// Cells of any kind, one behind the other.
+struct Cells {
+    tags: Vec<u8>
+    /// The number, the number of the text, or where the list begins in `heap` and how long it is, 32 bits each.
+    numbers: Vec<i64>
+    heap: Vec<u8>
+}
+
+const UNRECORDED: u8 = 0
+const MISSING: u8 = 1
+const NUMBER: u8 = 2
+const TEXT: u8 = 3
+const LIST: u8 = 4
+
+fn Cells.new() -> Cells { Cells { tags: [], numbers: [], heap: [] } }
+
+fn Cells.clear(mut cells: Cells) {
+    cells.tags.clear()
+    cells.numbers.clear()
+    cells.heap.clear()
+}
+
+fn Cells.push(mut cells: Cells, value: record.columnar.table.Value) {
+    let (tag, number) = match value {
+        .Unrecorded => (UNRECORDED, 0i64)
+        .Missing => (MISSING, 0i64)
+        .Number(number) => (NUMBER, number)
+        .Text(id) => (TEXT, id.to_i64())
+        .List(bytes) => {
+            let start = cells.heap.len()
+            assert start + bytes.len() <= std.u32.MAX.to_u64()
+            cells.heap.push_bytes(bytes)
+            (LIST, (start << 32 | bytes.len()).to_i64())
+        }
+    }
+    cells.tags.push(tag)
+    cells.numbers.push(number)
+}
+
+fn Cells.at(cells: Cells, at: u64) -> record.columnar.table.Value from { cells } {
+    let number = cells.numbers[at]
+    match cells.tags[at] {
+        UNRECORDED => .Unrecorded
+        MISSING => .Missing
+        NUMBER => .Number(number)
+        TEXT => .Text(number.to_u32())
+        _ => {
+            let start = number.to_u64() >> 32
+            .List(cells.heap.view_of()[start..start + (number.to_u64() & 0xffff_ffff)])
+        }
+    }
+}
+
+fn Cells.bytes(cells: Cells) -> u64 { cells.tags.cap() + cells.numbers.cap() * 8 + cells.heap.cap() }

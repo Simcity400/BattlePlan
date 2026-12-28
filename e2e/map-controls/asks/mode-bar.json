@@ -1,0 +1,51 @@
+{
+ "about": "The map mode picker's configurable bar: a right click on a slot opens the list of all modes, a click on one of them puts it into that slot, where it stays while the map is left and shown again, and the same way leads back",
+ "from": [],
+ "recordings": {"campaign": "long8"},
+ "stack": "campaign",
+ "session": "map-bar",
+ "drawn": true,
+ "steps": [
+  {"fresh": "profile"},
+  {"settings": "$(changed(defaults.settings, 'folders.game', native(game)))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(user))"}},
+  [["session", "start", "map-bar", "--size", "1280x720", "--scale", "1", "--idle", "60", "--from-profile", "--data", "$(run)/profile"]],
+  [["app", "open", "$(campaign)", "--hour", "1942.12.3.17", "--timeout", "600"]],
+  [["app", "show", "map", "--timeout", "600"]],
+  {"until": ["app", "map", "--report"], "between": ["app", "wait", "--seconds", "1"],
+   "so": [
+    "it.report.loaded is True and it.report.shown.stale is False",
+    "population = one(it.report.modes, token='manpower').label"]},
+  [["app", "ui", "--all", "--limit", "0"],
+    "slot = one(it.nodes, name='Terrain', role='button').box",
+    "not has(it.nodes, name=population, role='button')"],
+  [["app", "click", "Terrain", "--role", "button", "--button", "secondary"]],
+  {"until": ["app", "ui", "--match", "$(population)", "--role", "button"], "between": ["app", "wait", "--seconds", "1"],
+   "so": [
+    "len(it.nodes) == 1"]},
+  [["app", "click", "$(population)", "--role", "button"]],
+  {"until": ["app", "ui", "--all", "--limit", "0"], "between": ["app", "wait", "--seconds", "1"],
+   "so": [
+    "len([n for n in it.nodes if n.role == 'button' and n.name == population]) == 1 and not has(it.nodes, name='Terrain', role='button')",
+    "one(it.nodes, name=population, role='button').box == slot"]},
+  [["app", "click", "$(population)", "--role", "button"]],
+  {"until": ["app", "map", "--report"], "between": ["app", "wait", "--seconds", "1"],
+   "so": [
+    "it.report.mode == 'manpower'"]},
+  [["app", "show", "analytics"]],
+  [["app", "show", "map", "--timeout", "120"]],
+  {"until": ["app", "ui", "--all", "--limit", "0"], "between": ["app", "wait", "--seconds", "1"],
+   "so": [
+    "one(it.nodes, name=population, role='button').box == slot and not has(it.nodes, name='Terrain', role='button')"]},
+  [["app", "click", "$(population)", "--role", "button", "--button", "secondary"]],
+  {"until": ["app", "ui", "--match", "Terrain", "--role", "button"], "between": ["app", "wait", "--seconds", "1"],
+   "so": [
+    "len(it.nodes) == 1"]},
+  [["app", "click", "Terrain", "--role", "button"]],
+  {"until": ["app", "ui", "--all", "--limit", "0"], "between": ["app", "wait", "--seconds", "1"],
+   "so": [
+    "len([n for n in it.nodes if n.role == 'button' and n.name == 'Terrain']) == 1 and not has(it.nodes, name=population, role='button')",
+    "one(it.nodes, name='Terrain', role='button').box == slot"]},
+  [["session", "stop", "map-bar"]]
+ ]
+}

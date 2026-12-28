@@ -1,0 +1,372 @@
+/// The sums over divisions of what they have and need: by country, by kind of equipment, by design and by template. Every
+/// division counts once for its owner and once for the country that lists it.
+namespace derived.equipment
+
+/// The two ways to count a division: for its owner, and for the country that lists it.
+const SIDE_COUNT: u64 = 2
+
+/// A kind of equipment or a design as the tables' keys hold it: 0 for one that isn't known, else its number above a set bit.
+fn known_code(number: u32) -> u64 { 1u64 << 32 | number.to_u64() }
+
+/// One kind of equipment of a division: what it has, and what it needs as far as both are known.
+@derive(Copy, Eq)
+struct KindShare { kind: u64, held: game.number.Wide, need: i64 }
+
+fn KindShare.filled(share: KindShare) -> game.number.Wide {
+    let most = game.number.Wide.from_i64(std.num.max(share.need, 0))
+    if share.held.is_negative() { game.number.Wide.ZERO } else if share.held.cmp(most) == .Greater { most } else { share.held }
+}
+
+fn KindShare.shortfall(share: KindShare) -> game.number.Wide {
+    let lacking = game.number.Wide.from_i64(share.need).wrapping_sub(share.held)
+    if lacking.is_negative() { game.number.Wide.ZERO } else { lacking }
+}
+
+fn KindShare.is_short(share: KindShare) -> bool { share.held.cmp(game.number.Wide.from_i64(share.need)) == .Less }
+
+/// One design that a division has.
+@derive(Copy, Eq)
+struct DesignShare { kind: u64, design: u64, held: game.number.Wide }
+
+fn DesignShare.is_before(own: DesignShare, other: DesignShare) -> bool { own.kind < other.kind || (own.kind == other.kind && own.design < other.design) }
+
+/// What of a division goes into the sums.
+struct Equipped {
+    /// The slots of its owner and of the country that lists it.
+    slots: [Option<u32>; 2]
+    template: u64
+    /// Rising by kind, and by kind and design.
+    kinds: Vec<KindShare>
+    designs: Vec<DesignShare>
+    /// Both what it has and what it needs are known, and every design has a kind.
+    is_known: bool
+    required: Option<i64>
+    is_read: bool
+    has_unknown_kind: bool
+}
+
+/// Whether it lacks something, as far as that is known.
+priv fn Equipped.is_short(own: Equipped) -> bool { own.is_known && own.kinds.any({ share => share.is_short() }) }
+
+/// Whether both count in the same rows, so that one can take the place of the other there.
+fn Equipped.fits(own: Equipped, other: Equipped) -> bool {
+    own.slots == other.slots && own.template == other.template && own.is_known == other.is_known && own.required == other.required && own.is_read == other.is_read && own.has_unknown_kind == other.has_unknown_kind
+}
+
+/// The numbers of a division that change often.
+@derive(Copy, Eq)
+struct DivisionNumbers { hit_points: i64, maximum: Option<i64>, men: Option<i64> }
+
+@derive(Copy)
+struct EquippedCounts { is_edited: bool, divisions: i64, short: i64, unknown: i64, unread: i64, unknown_kind: i64 }
+
+const NO_COUNTS: EquippedCounts = EquippedCounts { is_edited: false, divisions: 0, short: 0, unknown: 0, unread: 0, unknown_kind: 0 }
+
+@derive(Copy)
+struct KindSum { is_edited: bool, divisions: i64, held: game.number.Wide, known: i64, needed: game.number.Wide, filled: game.number.Wide, lacking: game.number.Wide, short: i64 }
+
+priv const ZERO: game.number.Wide = game.number.Wide.from_i64(0)
+priv const NO_KIND: KindSum = KindSum { is_edited: false, divisions: 0, held: ZERO, known: 0, needed: ZERO, filled: ZERO, lacking: ZERO, short: 0 }
+
+@derive(Copy)
+struct DesignSum { is_edited: bool, divisions: i64, held: game.number.Wide }
+
+/// A sum of what some divisions tell, and how many don't.
+@derive(Copy)
+struct ToldSum { untold: i64, sum: game.number.Wide }
+
+fn ToldSum.count(mut own: ToldSum, amount: Option<i64>, sign: i64) { if amount is .Some(told) { own.sum = signed(own.sum, game.number.Wide.from_i64(told), sign) } else { own.untold += sign } }
+
+/// The sum, if every division tells its part.
+fn ToldSum.cell(own: ToldSum) -> record.columnar.table.Value from {} { if own.untold == 0 { derived.kit.exact(own.sum) } else { .Unrecorded } }
+
+struct TemplateSum {
+    is_edited: bool
+    divisions: i64
+    unknown: i64
+    known: i64
+    needed: game.number.Wide
+    filled: game.number.Wide
+    /// How many divisions lack each kind.
+    short: Vec<(u64, i64)>
+    men: ToldSum
+    required: ToldSum
+    maximum: ToldSum
+    hit_points: game.number.Wide
+}
+
+priv const NOTHING_TOLD: ToldSum = ToldSum { untold: 0, sum: ZERO }
+
+fn TemplateSum.new() -> TemplateSum { TemplateSum { is_edited: false, divisions: 0, unknown: 0, known: 0, needed: ZERO, filled: ZERO, short: [], men: NOTHING_TOLD, required: NOTHING_TOLD, maximum: NOTHING_TOLD, hit_points: ZERO } }
+
+fn signed(sum: game.number.Wide, amount: game.number.Wide, sign: i64) -> game.number.Wide { if sign > 0 { sum.wrapping_add(amount) } else { sum.wrapping_sub(amount) } }
+
+fn TemplateSum.count_numbers(mut own: TemplateSum, numbers: DivisionNumbers, sign: i64) {
+    own.hit_points = signed(own.hit_points, game.number.Wide.from_i64(numbers.hit_points), sign)
+    own.maximum.count(numbers.maximum, sign)
+    own.men.count(numbers.men, sign)
+}
+
+/// The rows that the hour changes, by their keys.
+struct EquipmentEdits { counts: Vec<uint.U128>, kinds: Vec<uint.U128>, designs: Vec<uint.U128>, templates: Vec<uint.U128> }
+
+fn EquipmentEdits.new() -> EquipmentEdits { EquipmentEdits { counts: [], kinds: [], designs: [], templates: [] } }
+
+/// Every map goes by the key of the table's row. A sum that `is_edited` is among the edits already.
+struct EquipmentSums {
+    counts: Map<uint.U128, EquippedCounts>
+    kinds: Map<uint.U128, KindSum>
+    designs: Map<uint.U128, DesignSum>
+    templates: Map<uint.U128, TemplateSum>
+    /// How many divisions have each design.
+    holders: Map<u64, i64>
+    /// Divisions whose country isn't known, for each way to count.
+    unresolved: [i64; 2]
+    edits: EquipmentEdits
+    /// Everything is counted anew and told anew, so no edit is noted.
+    is_whole: bool
+}
+
+fn EquipmentSums.new() -> EquipmentSums { EquipmentSums { counts: Map.new(), kinds: Map.new(), designs: Map.new(), templates: Map.new(), holders: Map.new(), unresolved: [0; 2], edits: EquipmentEdits.new(), is_whole: false } }
+
+fn counts_key(slot: u32, side: u64) -> uint.U128 { uint.U128.from_u64(slot.to_u64() << 8 | side) }
+fn kind_key(slot: u32, side: u64, kind: u64) -> uint.U128 { uint.U128.from_halves(slot.to_u64() >> 23, slot.to_u64() << 41 | side << 33 | kind) }
+fn design_key(slot: u32, side: u64, kind: u64, design: u64) -> uint.U128 { uint.U128.from_halves(slot.to_u64() << 10 | side << 2 | kind >> 31, kind << 33 | design) }
+fn template_key(slot: u32, side: u64, template: u64) -> uint.U128 { uint.U128.from_halves(slot.to_u64() << 8 | side, template) }
+
+/// The slot in the key of a kind's sum.
+fn slot_of_kind(key: uint.U128) -> u32 { key.shr(41).low_u64().to_u32() }
+
+/// Counts a division, or with -1 takes it away. `beside` is the same division as it is counted next or was before: what
+/// both share stays as it is.
+fn EquipmentSums.count(mut sums: EquipmentSums, own: Equipped, numbers: DivisionNumbers, sign: i64, beside: Option<view Equipped>) {
+    let kinds = own.kinds.clone()
+    let designs = own.designs.clone()
+    if beside is .Some(other) && other.slots == own.slots && other.is_known == own.is_known {
+        kinds.retain { share => !other.kinds.contains(share) }
+        designs.retain { share => !other.designs.contains(share) }
+    }
+    for share in designs { sums.count_holder(share.design, sign) }
+    let is_short = own.is_short()
+    for side in 0u64..SIDE_COUNT {
+        let .Some(slot) = own.slots[side] else {
+            sums.unresolved[side] += sign
+            continue
+        }
+        let key = counts_key(slot, side)
+        let counts = sums.counts.lookup(key) ?? NO_COUNTS
+        counts.divisions += sign
+        if !own.is_known { counts.unknown += sign }
+        if is_short { counts.short += sign }
+        if !own.is_read { counts.unread += sign }
+        if own.has_unknown_kind { counts.unknown_kind += sign }
+        let _ = sums.counts.put(key, counts)
+        for share in kinds { sums.count_kind(kind_key(slot, side, share.kind), share, own.is_known, sign) }
+        for share in designs { sums.count_design(design_key(slot, side, share.kind, share.design), share, sign) }
+        sums.count_template(template_key(slot, side, own.template), own, numbers, sign)
+        sums.note_counts(key)
+    }
+}
+
+/// Puts a division in the place of what it was. Both count in the same rows, as `fits` says.
+fn EquipmentSums.exchange(mut sums: EquipmentSums, was: Equipped, now: Equipped, before: DivisionNumbers, after: DivisionNumbers) {
+    let kinds: Vec<(Option<KindShare>, Option<KindShare>)> = []
+    let (i, j): (u64, u64) = (0, 0)
+    while i < was.kinds.len() || j < now.kinds.len() {
+        let old: Option<KindShare> = if i < was.kinds.len() && (j == now.kinds.len() || was.kinds[i].kind <= now.kinds[j].kind) { .Some(was.kinds[i]) } else { .None }
+        let new: Option<KindShare> = if j < now.kinds.len() && (i == was.kinds.len() || now.kinds[j].kind <= was.kinds[i].kind) { .Some(now.kinds[j]) } else { .None }
+        if old.is_some() { i += 1 }
+        if new.is_some() { j += 1 }
+        if old != new { kinds.push((old, new)) }
+    }
+    i = 0
+    j = 0
+    while i < was.designs.len() || j < now.designs.len() {
+        let old: Option<DesignShare> = if i < was.designs.len() && (j == now.designs.len() || !now.designs[j].is_before(was.designs[i])) { .Some(was.designs[i]) } else { .None }
+        let new: Option<DesignShare> = if j < now.designs.len() && (i == was.designs.len() || !was.designs[i].is_before(now.designs[j])) { .Some(now.designs[j]) } else { .None }
+        if old.is_some() { i += 1 }
+        if new.is_some() { j += 1 }
+        if old == new { continue }
+        let .Some(share) = (if new.is_some() { new } else { old }) else { continue }
+        if new.is_none() || old.is_none() { sums.count_holder(share.design, if new.is_some() { 1 } else { -1 }) }
+        for side in 0u64..SIDE_COUNT {
+            let .Some(slot) = now.slots[side] else { continue }
+            let key = design_key(slot, side, share.kind, share.design)
+            if old is .Some(own) && new.is_none() { sums.count_design(key, own, -1) } else if new is .Some(own) && old.is_none() { sums.count_design(key, own, 1) } else if new is .Some(own) && old is .Some(gone) { sums.count_design(key, DesignShare { held: own.held.wrapping_sub(gone.held), ..own }, 0) }
+        }
+    }
+    let change = (if now.is_short() { 1i64 } else { 0 }) - (if was.is_short() { 1i64 } else { 0 })
+    for side in 0u64..SIDE_COUNT {
+        let .Some(slot) = now.slots[side] else { continue }
+        for (old, new) in kinds { sums.exchange_kind(slot, side, old, new, now.is_known) }
+        if change != 0 && sums.counts.index_of_opt(counts_key(slot, side)) is .Some(at) { sums.counts.with_value_mut(at, { mut held => held.short += change }) }
+        sums.note_counts(counts_key(slot, side))
+        let key = template_key(slot, side, now.template)
+        sums.note_template(key)
+        let .Some(at) = sums.templates.index_of_opt(key) else { continue }
+        sums.templates.with_value_mut(at, { mut sum =>
+            if now.is_known {
+                for (old, new) in kinds {
+                    if old is .Some(own) { sum.count_share(own, -1) }
+                    if new is .Some(own) { sum.count_share(own, 1) }
+                }
+            }
+            if before != after {
+                sum.count_numbers(before, -1)
+                sum.count_numbers(after, 1)
+            }
+        })
+    }
+}
+
+/// Counts what a division has and needs of a kind for its template.
+priv fn TemplateSum.count_share(mut sum: TemplateSum, share: KindShare, sign: i64) {
+    sum.needed = signed(sum.needed, game.number.Wide.from_i64(share.need), sign)
+    sum.filled = signed(sum.filled, share.filled(), sign)
+    if share.is_short() { sum.count_short(share.kind, sign) }
+}
+
+priv fn KindSum.count(mut sum: KindSum, share: KindShare, is_known: bool, sign: i64) {
+    sum.divisions += sign
+    sum.held = signed(sum.held, share.held, sign)
+    if !is_known { return }
+    sum.known += sign
+    sum.needed = signed(sum.needed, game.number.Wide.from_i64(share.need), sign)
+    sum.filled = signed(sum.filled, share.filled(), sign)
+    sum.lacking = signed(sum.lacking, share.shortfall(), sign)
+    if share.is_short() { sum.short += sign }
+}
+
+priv fn EquipmentSums.exchange_kind(mut sums: EquipmentSums, slot: u32, side: u64, old: Option<KindShare>, new: Option<KindShare>, is_known: bool) {
+    let .Some(share) = (if new.is_some() { new } else { old }) else { return }
+    let key = kind_key(slot, side, share.kind)
+    let at = sums.kinds.ensure(key, NO_KIND)
+    let (is_empty, is_noted) = (false, false)
+    sums.kinds.with_value_mut(at, { mut sum =>
+        if old is .Some(own) { sum.count(own, is_known, -1) }
+        if new is .Some(own) { sum.count(own, is_known, 1) }
+        is_empty = sum.divisions == 0
+        is_noted = sum.is_edited
+        sum.is_edited = true
+    })
+    if is_empty { let _ = sums.kinds.remove(key) }
+    if !is_noted { sums.edits.kinds.push(key) }
+}
+
+/// Counts a division that has a design.
+priv fn EquipmentSums.count_holder(mut sums: EquipmentSums, design: u64, sign: i64) {
+    let holders = (sums.holders.lookup(design) ?? 0) + sign
+    if holders == 0 { let _ = sums.holders.remove(design) } else { let _ = sums.holders.put(design, holders) }
+}
+
+priv fn EquipmentSums.count_kind(mut sums: EquipmentSums, key: uint.U128, share: KindShare, is_known: bool, sign: i64) {
+    let at = sums.kinds.ensure(key, NO_KIND)
+    let (is_empty, is_noted) = (false, sums.is_whole)
+    sums.kinds.with_value_mut(at, { mut sum =>
+        sum.count(share, is_known, sign)
+        is_empty = sum.divisions == 0
+        if !is_noted {
+            is_noted = sum.is_edited
+            sum.is_edited = true
+        }
+    })
+    if is_empty { let _ = sums.kinds.remove(key) }
+    if !is_noted { sums.edits.kinds.push(key) }
+}
+
+/// Counts a division that has a design, with -1 takes it away, and with 0 adds to what one has that is counted already.
+priv fn EquipmentSums.count_design(mut sums: EquipmentSums, key: uint.U128, share: DesignShare, sign: i64) {
+    let at = sums.designs.ensure(key, DesignSum { is_edited: false, divisions: 0, held: ZERO })
+    let sum = sums.designs.values_view()[at]
+    let is_noted = sums.is_whole || sum.is_edited
+    let now = DesignSum { is_edited: !sums.is_whole, divisions: sum.divisions + sign, held: signed(sum.held, share.held, if sign < 0 { -1 } else { 1 }) }
+    if now.divisions == 0 { let _ = sums.designs.remove(key) } else { sums.designs.with_value_mut(at, { mut held => held = now }) }
+    if !is_noted { sums.edits.designs.push(key) }
+}
+
+priv fn EquipmentSums.count_template(mut sums: EquipmentSums, key: uint.U128, own: Equipped, numbers: DivisionNumbers, sign: i64) {
+    let at = sums.templates.ensure(key, TemplateSum.new())
+    let is_empty = false
+    sums.templates.with_value_mut(at, { mut sum =>
+        sum.divisions += sign
+        if own.is_known {
+            sum.known += sign
+            for share in own.kinds { sum.count_share(share, sign) }
+        } else { sum.unknown += sign }
+        sum.required.count(own.required, sign)
+        sum.count_numbers(numbers, sign)
+        is_empty = sum.divisions == 0
+    })
+    if is_empty { let _ = sums.templates.remove(key) }
+    sums.note_template(key)
+}
+
+/// Notes that a template's row may be another one.
+priv fn EquipmentSums.note_template(mut sums: EquipmentSums, key: uint.U128) {
+    if sums.is_whole { return }
+    let is_noted = false
+    if sums.templates.index_of_opt(key) is .Some(at) {
+        sums.templates.with_value_mut(at, { mut sum =>
+            is_noted = sum.is_edited
+            sum.is_edited = true
+        })
+    }
+    if !is_noted { sums.edits.templates.push(key) }
+}
+
+/// Notes the same of a country's row.
+priv fn EquipmentSums.note_counts(mut sums: EquipmentSums, key: uint.U128) {
+    if sums.is_whole { return }
+    let is_noted = false
+    if sums.counts.index_of_opt(key) is .Some(at) {
+        sums.counts.with_value_mut(at, { mut held =>
+            is_noted = held.is_edited
+            held.is_edited = true
+        })
+    }
+    if !is_noted { sums.edits.counts.push(key) }
+}
+
+/// The sum of a row that is told now, which counts as an edit again after that.
+fn EquipmentSums.told_counts(mut sums: EquipmentSums, key: uint.U128) -> EquippedCounts {
+    let .Some(at) = sums.counts.index_of_opt(key) else { return NO_COUNTS }
+    sums.counts.with_value_mut(at, { mut held => held.is_edited = false })
+    sums.counts.values_view()[at]
+}
+fn EquipmentSums.told_kind(mut sums: EquipmentSums, key: uint.U128) -> Option<KindSum> {
+    let .Some(at) = sums.kinds.index_of_opt(key) else { return .None }
+    sums.kinds.with_value_mut(at, { mut held => held.is_edited = false })
+    .Some(sums.kinds.values_view()[at])
+}
+fn EquipmentSums.told_design(mut sums: EquipmentSums, key: uint.U128) -> Option<DesignSum> {
+    let .Some(at) = sums.designs.index_of_opt(key) else { return .None }
+    sums.designs.with_value_mut(at, { mut held => held.is_edited = false })
+    .Some(sums.designs.values_view()[at])
+}
+fn EquipmentSums.told_template(mut sums: EquipmentSums, key: uint.U128) -> bool {
+    let .Some(at) = sums.templates.index_of_opt(key) else { return false }
+    sums.templates.with_value_mut(at, { mut held => held.is_edited = false })
+    true
+}
+
+priv fn TemplateSum.count_short(mut own: TemplateSum, kind: u64, sign: i64) {
+    let at = own.short.find_index({ one => one.0 == kind })
+    if at is .Some(place) {
+        let count = own.short[place].1 + sign
+        if count == 0 { let _ = own.short.try_remove(place) } else { own.short[place] = (kind, count) }
+    } else { own.short.push((kind, sign)) }
+}
+
+/// Puts other numbers in the place of a division's.
+fn EquipmentSums.renumber(mut sums: EquipmentSums, own: Equipped, before: DivisionNumbers, after: DivisionNumbers) {
+    for side in 0u64..SIDE_COUNT {
+        let .Some(slot) = own.slots[side] else { continue }
+        let key = template_key(slot, side, own.template)
+        let .Some(at) = sums.templates.index_of_opt(key) else { continue }
+        sums.templates.with_value_mut(at, { mut sum =>
+            sum.count_numbers(before, -1)
+            sum.count_numbers(after, 1)
+        })
+        sums.note_template(key)
+    }
+}

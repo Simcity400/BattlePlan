@@ -1,0 +1,224 @@
+/// Battles on land over loads: one that was on at two of them, one whose number another battle has behind a load, and one that began behind the hour to which a
+/// load went back.
+namespace campaign.open
+
+/// The runs: when each begins and ends, and the run and hour that it was loaded from.
+priv const RUNS: [(i32, i32, Option<u32>); 4] = [(1_100, 1_130, .None), (1_130, 1_145, .Some(0)), (1_145, 1_160, .Some(1)), (1_120, 1_140, .Some(0))]
+priv const GERMANY: u32 = 1
+priv const POLAND: u32 = 2
+priv const ITALY: u32 = 3
+/// A battle as a run has it. `ended`: the largest number for one that goes on.
+priv struct Fought { combat: u64, province: i64, attacker: u32, defender: u32, began: i32, ended: i32 = std.i32.MAX }
+priv fn fought_in(run: u32) -> Vec<Fought> {
+    let (long, other) = (Fought { combat: 11, province: 300, attacker: GERMANY, defender: POLAND, began: 1_105 }, Fought { combat: 15, province: 300, attacker: GERMANY, defender: POLAND, began: 1_125 })
+    let (taken, taking) = (Fought { combat: 12, province: 300, attacker: GERMANY, defender: POLAND, began: 1_126 }, Fought { combat: 12, province: 301, attacker: POLAND, defender: GERMANY, began: 1_130 })
+    match run {
+        0 => [long, other, taken]
+        1 => [long, Fought { ended: 1_140, ..other }, taking]
+        2 => [Fought { ended: 1_150, ..long }, taking]
+        _ => [long, Fought { began: 1_128, ..other }]
+    }
+}
+/// The divisions of both sides. In the long battle the second attacker leaves early and comes back, and a third one comes between the loads.
+priv fn divisions_of(own: Fought, hour: i32) -> [Vec<u64>; 2] {
+    if own.combat == 11 { return [if hour < 1_110 { [111, 112] } else if hour >= 1_133 && hour < 1_140 { [111, 116] } else if hour == 1_147 { [112] } else { [111] }, [211]] }
+    if own.combat == 15 { return [[151], [251]] }
+    if own.attacker == GERMANY { [[121], [221]] } else { [[221], [121]] }
+}
+/// Italy comes into every battle that lasts behind its first hour: before a load, between two, or behind the last one that the battle was on at.
+priv fn has_italy(own: Fought, hour: i32) -> bool { hour >= (if own.combat == 11 { 1_115 } else if own.combat == 15 { 1_135 } else if own.attacker == POLAND { 1_140 } else { std.i32.MAX }) }
+/// The game counts what a battle has cost from its first hour, and a save keeps it.
+priv fn men_lost_by(own: Fought, hour: i32) -> i64 { (hour - own.began).to_i64() * 10 }
+priv fn longs_of(list: [u64]) -> Vec<u8> { let bytes = std.bytes.Bytes.new(); for own in list { bytes.push_u64_le(own) }; bytes.into_vec() }
+priv fn shorts_of(list: [u32]) -> Vec<u8> { let bytes = std.bytes.Bytes.new(); for own in list { bytes.push_u32_le(own) }; bytes.into_vec() }
+
+/// `left`: a run that doesn't say that it goes on from the one before.
+priv fn write_battles(path: str, left: Option<u32>) needs { record.write.Writing } fails { record.write.NotWritten } {
+    let file = std.sys.Fs.open(path, .ReadWriteCreate) catch { error => fail .File(error) }
+    let writer = record.write.Writer.create(move file, record.write.LIVE_RULES)?
+    defer writer.close()
+    let (battle, end, combat) = (facts.kit.LAND_BATTLES, facts.kit.LAND_BATTLE_ENDS, facts.kit.LAND_COMBATS)
+    let (side, progress) = (facts.kit.LAND_COMBAT_SIDES, facts.kit.LAND_COMBAT_PROGRESS)
+    for run in 0..4u32 {
+        let (first, last, from) = RUNS[run.to_u64()]
+        let start = record.file.RunStart { first, ..record.file.RunStart.nowhere() }
+        if from is .Some(parent) {
+            start.join = .Some(record.file.Parent { run: parent, hour: first, evidence: 0 })
+            start.carried = left != .Some(run)
+            start.loaded = .Some(first)
+        }
+        let at = writer.begin_run(run, start)?
+        let clock = declared(mut writer, at, facts.kit.CLOCK, [COUNTER])?
+        let holders = declared(mut writer, at, facts.kit.TAG_HOLDERS, [facts.kit.HOLDING_READS[0]])?
+        let linked = declared(mut writer, at, facts.kit.COUNTRY_LINKS, [facts.kit.COUNTRY_LINKS.field("canonical_slot")])?
+        let divisions = declared(mut writer, at, facts.kit.DIVISIONS, [facts.kit.DIVISIONS.field("roster_owner"), facts.kit.DIVISIONS.field("expeditionary_owner")])?
+        let _ = declared(mut writer, at, facts.kit.DIVISION_HISTORY, [facts.kit.DIVISION_HISTORY.field("available")])?
+        let _ = declared(mut writer, at, facts.kit.DIVISION_EVENTS, [facts.kit.DIVISION_EVENTS.field("slot")])?
+        let battles = declared(mut writer, at, battle, [battle.field("start_hour"), battle.field("start_exact"), battle.field("peak_attackers"), battle.field("peak_defenders")])?
+        let ends = declared(mut writer, at, end, [end.field("kind"), end.field("end_hour"), end.field("province"), end.field("result_read"), end.field("winners"), end.field("peak_attackers"), end.field("peak_defenders"), end.field("attacker_terminal"), end.field("defender_terminal"), end.field("attackers"), end.field("defenders")])?
+        let combats = declared(mut writer, at, combat, [combat.field("province"), combat.field("attackers"), combat.field("defenders")])?
+        let sides = declared(mut writer, at, side, [side.field("attacker_primary"), side.field("attacker_secondary"), side.field("defender_primary"), side.field("defender_secondary")])?
+        let losses = declared(mut writer, at, progress, [progress.field("attacker_manpower_loss"), progress.field("defender_manpower_loss")])?
+        for hour in first..last + 1 {
+            put(mut writer, at, clock, 0, [(COUNTER, hour.to_i64() * 3)])?
+            for (country, slot, tag) in [(GERMANY, 5u64, "GER"), (POLAND, 6, "POL"), (ITALY, 7, "ITA")] {
+                let holder = writer.runs[at].states[holders].born(record.file.Key { high: country.to_u64() << 32, low: (slot << 32) | country.to_u64() })?
+                writer.runs[at].states[holders].set(holder, facts.kit.HOLDING_READS[0].column, .Bytes(std.bytes.of_str(tag)))?
+                put(mut writer, at, linked, country.to_u64(), [(facts.kit.COUNTRY_LINKS.field("canonical_slot"), slot.to_i64())])?
+            }
+            for division in [111u64, 112, 116, 121, 151, 211, 221, 251] { put(mut writer, at, divisions, division, [(facts.kit.DIVISIONS.field("roster_owner"), if division < 200 { 1 } else { 2 }), (facts.kit.DIVISIONS.field("expeditionary_owner"), 0)])? }
+            for own in fought_in(run) {
+                if own.began > hour || own.ended < hour { continue }
+                // The recorder dates a battle that it finds going on by its own first hour.
+                let dated = std.num.max(own.began, first)
+                let there = divisions_of(own, hour)
+                if own.ended == hour {
+                    for table in [battles, combats, sides, losses] { if writer.runs[at].states[table].row_of(record.file.Key { high: 0, low: own.combat })? is .Some(row) { writer.runs[at].states[table].died(row)? } }
+                    let row = writer.runs[at].states[ends].born(record.file.Key { high: own.combat >> 31, low: (own.combat << 33) | dated.to_u64() })?
+                    for (name, number) in [("kind", 1i64), ("end_hour", hour.to_i64()), ("province", own.province), ("result_read", 1), ("winners", 1), ("peak_attackers", 1), ("peak_defenders", 1), ("attacker_terminal", men_lost_by(own, hour)), ("defender_terminal", 7)] { writer.runs[at].states[ends].set(row, end.field(name).column, .Number(number))? }
+                    writer.runs[at].states[ends].set(row, end.field("attackers").column, .Bytes(if has_italy(own, hour) { shorts_of([5, 7]) } else { shorts_of([5]) }))?
+                    writer.runs[at].states[ends].set(row, end.field("defenders").column, .Bytes(shorts_of([6])))?
+                    continue
+                }
+                put(mut writer, at, battles, own.combat, [(battle.field("start_hour"), dated.to_i64()), (battle.field("start_exact"), if own.began > first { 1 } else { 0 }), (battle.field("peak_attackers"), if run == 0 || run == 1 && hour >= 1_133 { 2 } else { 1 }), (battle.field("peak_defenders"), 1)])?
+                put(mut writer, at, combats, own.combat, [(combat.field("province"), own.province)])?
+                put(mut writer, at, losses, own.combat, [(progress.field("attacker_manpower_loss"), men_lost_by(own, hour)), (progress.field("defender_manpower_loss"), 0)])?
+                put(mut writer, at, sides, own.combat, [])?
+                let key = record.file.Key { high: 0, low: own.combat }
+                let (fight, sided) = (writer.runs[at].states[combats].born(key)?, writer.runs[at].states[sides].born(key)?)
+                writer.runs[at].states[combats].set(fight, combat.field("attackers").column, .Bytes(longs_of(there[0])))?
+                writer.runs[at].states[combats].set(fight, combat.field("defenders").column, .Bytes(longs_of(there[1])))?
+                writer.runs[at].states[sides].set(sided, side.field("attacker_primary").column, .Bytes(shorts_of([own.attacker])))?
+                writer.runs[at].states[sides].set(sided, side.field("defender_primary").column, .Bytes(shorts_of([own.defender])))?
+                writer.runs[at].states[sides].set(sided, side.field("attacker_secondary").column, .Bytes(if has_italy(own, hour) { shorts_of([ITALY]) } else { shorts_of([]) }))?
+                writer.runs[at].states[sides].set(sided, side.field("defender_secondary").column, .Bytes(shorts_of([])))?
+            }
+            writer.end_hour(at, hour)?
+        }
+        writer.finish_run(run, [])?
+    }
+}
+priv fn log_at(opened: Campaign, line: u64, hour: i32, dataset: facts.all.Dataset, ask: facts.kit.PageAsk) -> facts.all.Answers needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+    let given = facts.all.Answers.nothing()
+    opened.answers(line, hour, facts.all.Questions { pages: [facts.all.PageQuestion { dataset, ask: ask.clone() }] }, mut given) catch { why => assert why.text() == "" }
+    given
+}
+/// The rows of a page, the oldest first: the hour of birth, the number and the battle.
+priv fn battles_on(page: facts.kit.Page) -> Vec<str> {
+    let rows: Vec<str> = [if facts.land.battle_of(page.answer, row.first.to_u64()) is .Some(key) { "${row.born}-${row.id} ${key.encode()}" } else { "${row.born}-${row.id}" } for row in page.rows]
+    rows.reverse()
+    rows
+}
+priv fn battle_key(combat: u64, start_hour: i32) -> game.model.battle_link.LandBattleKey { game.model.battle_link.LandBattleKey { combat, start_hour, result_only_hour: .None } }
+/// The recording, opened. A refusal fails the test by its words.
+priv fn battles_opened(mut unpacker: record.file.Unpacker, left: Option<u32> = .None, path: str = "battles") -> Option<Campaign> needs { record.write.Writing, record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+    let written = try write_battles(path, left)
+    if written is .Err(why) { assert why.text() == ""; return .None }
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker) catch { why => { assert why.text() == ""; return .None } }
+    let opened = Campaign.of(move on, mut unpacker) catch { why => { assert why.text() == ""; return .None } }
+    .Some(move opened)
+}
+/// The line over these runs.
+priv fn line_over(opened: Campaign, runs: [u32]) -> u64 { opened.lines.find_index({ held => [own.run for own in held.stretches] == runs.to_vec() }) ?? 99 }
+priv fn how_stands(page: facts.kit.Page, place: u64) -> facts.land.BattleState { facts.land.battle_state(page.answer, page.rows[place].first.to_u64()) }
+priv fn figure_of(page: facts.kit.Page, place: u64, column: u64) -> i64 { page.answer.figures[column].units[page.rows[place].first.to_u64()] }
+priv const EVERY: facts.kit.PageAsk = facts.kit.PageAsk { limit: std.u32.MAX }
+
+test "a battle that was on at two loads is one row from its first hour to its end" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library, facts.kit.Plain(.Ok(12)) } {
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let .Some(held) = battles_opened(mut unpacker) else { return }
+        let opened = move held
+        defer opened.close()
+        opened.prepare([.LandBattlesLog, .LandBattleLinks, .LandBattleDetails, .ServiceRecord]) catch { why => { assert why.text() == ""; return } }
+        let (through, back) = (line_over(opened, [0, 1, 2]), line_over(opened, [0, 3]))
+        assert through < opened.lines.len() && back < opened.lines.len()
+        let given = log_at(opened, through, 1_155, .LandBattlesLog, EVERY)
+        // Behind the first load another battle, at another place and with the sides changed, has number 12.
+        assert battles_on(given.pages[0].page) == ["1105-0 land:11:1105", "1125-1 land:15:1125", "1126-2 land:12:1126", "1130-3 land:12:1130"]
+        // The newest stands first: the long one is the last.
+        assert [how_stands(given.pages[0].page, place) for place in 0..4u64] == [facts.land.BattleState.Ongoing, .Untold, .AttackerWon, .AttackerWon]
+        // 45 hours, counted once, and the two divisions that attacked before the loads.
+        assert figure_of(given.pages[0].page, 3, 1) == 450 && figure_of(given.pages[0].page, 3, 5) == 2 && given.pages[0].page.rows[3].amended == .Some(1_150)
+        let between = log_at(opened, through, 1_144, .LandBattlesLog, EVERY)
+        assert between.pages[0].page.rows.len() == 4 && how_stands(between.pages[0].page, 3) == .Ongoing && figure_of(between.pages[0].page, 3, 1) == 390
+        assert facts.land.battle_sides(between.pages[0].page.answer, between.pages[0].page.rows[3].first.to_u64()) == [[5u32, 7], [6]]
+        // A load to an hour before battle 15 began: whatever has its number there is another battle.
+        let given_back = log_at(opened, back, 1_140, .LandBattlesLog, EVERY)
+        assert battles_on(given_back.pages[0].page) == ["1105-0 land:11:1105", "1128-1 land:15:1128"]
+    }
+}
+priv const ITALYS: str = "1105-0 land:11:1105, 1125-1 land:15:1125, 1130-3 land:12:1130"
+test "a country finds every battle that it fought in, whenever it came in and over every load" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library, facts.kit.Plain(.Ok(12)) } {
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let .Some(held) = battles_opened(mut unpacker) else { return }
+        let opened = move held
+        defer opened.close()
+        opened.prepare([.LandBattlesLog]) catch { why => { assert why.text() == ""; return } }
+        let (through, back) = (line_over(opened, [0, 1, 2]), line_over(opened, [0, 3]))
+        assert through < opened.lines.len() && back < opened.lines.len()
+        // Italy is in the long battle from 1115 on, in the short one from 1135, and in the last one from 1140.
+        for (line, hour, wanted) in [(through, 1_114i32, ""), (through, 1_129, "1105-0 land:11:1105"), (through, 1_134, "1105-0 land:11:1105"), (through, 1_144, ITALYS), (through, 1_155, ITALYS), (back, 1_140, "1105-0 land:11:1105, 1128-1 land:15:1128")] {
+            let given = log_at(opened, line, hour, .LandBattlesLog, facts.kit.PageAsk { limit: std.u32.MAX, filter: .Some(facts.kit.Filter.of_fighters(facts.land.BATTLES_COUNTRY, [7])) })
+            assert std.text.join(battles_on(given.pages[0].page), ", ") == wanted
+        }
+        // Those that began a battle find it once, however many loads it was on at.
+        let given = log_at(opened, through, 1_155, .LandBattlesLog, facts.kit.PageAsk { limit: std.u32.MAX, filter: .Some(facts.kit.Filter.of_fighters(facts.land.BATTLES_COUNTRY, [5])) })
+        assert given.pages[0].page.rows.len() == 4
+    }
+}
+test "every key of a battle opens the whole of it" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library, facts.kit.Plain(.Ok(12)) } {
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let .Some(held) = battles_opened(mut unpacker) else { return }
+        let opened = move held
+        defer opened.close()
+        opened.prepare([.LandBattlesLog, .LandBattleLinks, .LandBattleDetails, .ServiceRecord]) catch { why => { assert why.text() == ""; return } }
+        let (through, back) = (line_over(opened, [0, 1, 2]), line_over(opened, [0, 3]))
+        assert through < opened.lines.len() && back < opened.lines.len()
+        for (combat, asked, began, ended) in [(11u64, 1_105i32, 1_105i32, 1_150i32), (11, 1_130, 1_105, 1_150), (11, 1_145, 1_105, 1_150), (12, 1_130, 1_130, 1_156), (12, 1_145, 1_130, 1_156)] {
+            let key = battle_key(combat, asked)
+            let links = log_at(opened, through, 1_155, .LandBattleLinks, facts.land.battle_ask(key))
+            let link = facts.land.battle_link(links.pages[0].page, game.model.battle_link.Scope { revision: "", branch: 0 }, game.model.battle_link.OccurrenceId { born: 1, id: 0 }, key, 1_155)
+            assert link is .Linked(own) && own.start_hour == began && own.live_spans == [game.model.battle_link.HourSpan { first: began, last: ended - 1 }]
+            let details = log_at(opened, through, 1_155, .LandBattleDetails, facts.land.battle_ask(key))
+            let every: Vec<u32> = [row.to_u32() for row in 0..details.pages[0].page.answer.keys.len()]
+            let names = opened.page_names(through, mut details, 0, every) catch { why => { assert why.text() == ""; return } }
+            let battle = facts.land.whole_battle(links.pages[0].page, key)
+            let .Some(course) = facts.land.battle_course(details.pages[0].page, names, battle, key, 1_155) else { assert false; return }
+            assert course.start_hour == began && course.runs[0].first_hour == began && course.runs[course.runs.len() - 1].last_hour == ended - 1
+            // No hour is told by two runs, and none is left out.
+            for at in 1..course.runs.len() { assert course.runs[at].first_hour == course.runs[at - 1].last_hour + 1 }
+            for at in 1..course.reads.len() { assert course.reads[at].hour > course.reads[at - 1].hour }
+            if combat == 11 { assert battle.keys == ["land:11:1105", "land:11:1130", "land:11:1145"] && course.result == .AttackerWon && course.start_exact && course.peak_divisions == [.Some(2), .Some(1)] && course.final_countries == [[5u32, 7], [6]] }
+        }
+        // The battle that lost its number to another one stands for itself.
+        let taken = log_at(opened, through, 1_155, .LandBattleLinks, facts.land.battle_ask(battle_key(12, 1_126)))
+        assert facts.land.whole_battle(taken.pages[0].page, battle_key(12, 1_126)).keys == ["land:12:1126"] && facts.land.whole_battle(taken.pages[0].page, battle_key(12, 1_145)).keys == ["land:12:1130", "land:12:1145"]
+        // To the hour of the load the later keys are not known yet.
+        let early = log_at(opened, through, 1_120, .LandBattleLinks, facts.land.battle_ask(battle_key(11, 1_105)))
+        assert facts.land.whole_battle(early.pages[0].page, battle_key(11, 1_105)).keys == ["land:11:1105"]
+    }
+}
+test "a division's history tells a battle once over two loads, and by the key that it began with" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library, facts.kit.Plain(.Ok(12)) } {
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let .Some(held) = battles_opened(mut unpacker) else { return }
+        let opened = move held
+        defer opened.close()
+        opened.prepare([.LandBattlesLog, .LandBattleLinks, .LandBattleDetails, .ServiceRecord]) catch { why => { assert why.text() == ""; return } }
+        let (through, back) = (line_over(opened, [0, 1, 2]), line_over(opened, [0, 3]))
+        assert through < opened.lines.len() && back < opened.lines.len()
+        for (division, wanted) in [(111u64, ["1105-0 land:11:1105"].to_vec()), (112, ["1105-1 land:11:1105"].to_vec()), (116, ["1133-0 land:11:1105"].to_vec()), (121, ["1126-0 land:12:1126", "1130-0 land:12:1130"].to_vec()), (151, ["1125-0 land:15:1125"].to_vec())] {
+            let given = log_at(opened, through, 1_155, .ServiceRecord, facts.kit.PageAsk { limit: std.u32.MAX, filter: .Some(facts.kit.Filter.of(facts.land.SERVICE_ALL, [division])) })
+            assert battles_on(given.pages[0].page) == wanted
+        }
+        let given = log_at(opened, back, 1_140, .ServiceRecord, facts.kit.PageAsk { limit: std.u32.MAX, filter: .Some(facts.kit.Filter.of(facts.land.SERVICE_ALL, [151u64])) })
+        assert battles_on(given.pages[0].page) == ["1128-0 land:15:1128"]
+    }
+}

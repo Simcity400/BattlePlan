@@ -1,0 +1,106 @@
+/// The words and the buttons of a body without a picture.
+namespace value.body
+
+/// `subject` is the data of the widget, `things` what its rows are; `pinned`: its time is its own and can be changed.
+@derive(Eq)
+pub struct Subject { pub subject: str, pub things: str, pub loading_label: Option<str>, pub pinned: bool }
+
+@derive(Eq)
+pub enum Action { ChangeTime, Details { technical: str }, Retry(Retry), ChooseCountry, ChooseCountries, Choose(str), Pick(Pick), Back(str) }
+pub fn Action.label(action: Action) -> str {
+    match action {
+        .ChangeTime => "Change Time"
+        .Details { .. } => "Details"
+        .Retry(_) => "Retry"
+        .ChooseCountry => "Choose Country"
+        .ChooseCountries => "Choose Countries"
+        .Choose(label) => label.clone()
+        .Pick(pick) => pick.label.clone()
+        .Back(label) => label.clone()
+    }
+}
+/// The button that stands out.
+pub fn Action.is_primary(action: Action) -> bool { action is .Retry(_) }
+
+/// `alert`: read out at once and by itself.
+@derive(Eq, Default)
+pub struct StateText { pub title: Option<str>, pub detail: Option<str>, pub actions: Vec<Action>, pub alert: bool }
+/// What a screen reader says when the state changes.
+pub fn StateText.announcement(text: StateText) -> Option<str> {
+    if text.alert { return .None }
+    let .Some(title) = text.title else { return .None }
+    .Some(if text.detail is .Some(detail) { "$title $detail" } else { title.clone() })
+}
+priv fn titled(title: str) -> StateText { StateText { title: .Some(title.clone()), detail: .None, actions: [], alert: false } }
+priv fn nothing() -> StateText { StateText { title: .None, detail: .None, actions: [], alert: false } }
+
+/// Reports the reason of data that is missing.
+pub fn Body.text(body: Body, subject: Subject) -> StateText needs { value.missing.Met } {
+    match body {
+        .Loading { label_shown, .. } => if label_shown { StateText { title: subject.loading_label.clone(), detail: .None, actions: [], alert: false } } else { nothing() }
+        .Waiting | .Picture | .Held { .. } => nothing()
+        .OutsideRecording { covers } => {
+            let detail: Option<str> = if covers is .Some(span) { .Some("${value.date.format_date_time(span.first)} – ${value.date.format_date_time(span.last)}") } else { .None }
+            StateText { title: .Some(OUTSIDE_MESSAGE.clone()), detail, actions: time_actions(subject), alert: false }
+        }
+        .NotRecorded { reason, span } => not_recorded_text(reason, span, subject)
+        .NotApplicable { .. } => titled(NOTHING_SHOWN)
+        .Unavailable { message } => titled(message)
+        .NotOverTime { .. } | .NotShown { .. } => titled(value.missing.BLANK)
+        .NotUpToDate { .. } => titled("Analytics Not Up To Date")
+        .UpdatingAnalytics { progress, quiet, .. } => if quiet { nothing() } else { StateText { title: .Some("Waiting For Save Upgrade"), detail: progress.clone(), actions: [], alert: false } }
+        .Refused(refusal) => {
+            report(subject, refusal.reason, refusal.cause)
+            StateText { title: .Some(value.missing.BLANK.clone()), detail: .None, actions: time_actions(subject), alert: false }
+        }
+        .Failed { failure, retry } => failed_text(failure, retry, subject)
+        .Empty(reason) => match reason {
+            .Unbound { message } => titled(message)
+            .Nothing { message } => titled(message.clone() ?? "No ${title_case(subject.things)} Yet")
+            .NoMembers(none) => StateText { title: .Some(none.message()), detail: .None, actions: [.ChooseCountries], alert: false }
+        }
+        .Choose(choice) => match choice {
+            .Country { .. } => StateText { title: .None, detail: .None, actions: [.ChooseCountry], alert: false }
+            .Row { prompt, action } => StateText { title: prompt.clone(), detail: .None, actions: [.Choose(action.clone())], alert: false }
+        }
+        .Blocked { ask, .. } => StateText { title: ask.title.clone(), detail: .None, actions: if ask.control is .Some(control) { [control.clone()] } else { [] }, alert: false }
+    }
+}
+priv fn time_actions(subject: Subject) -> Vec<Action> { if subject.pinned { [.ChangeTime] } else { [] } }
+priv fn is_blank(missing: value.missing.Missing) -> bool { game.text.trim(missing.why).is_empty() }
+priv fn report(subject: Subject, missing: value.missing.Missing, cause: Option<value.missing.Cause>) needs { value.missing.Met } {
+    if !is_blank(missing) { value.missing.Met.met(subject.subject, missing.why, cause, .None) }
+}
+priv fn not_recorded_text(reason: Option<value.missing.Missing>, span: Option<Span>, subject: Subject) -> StateText needs { value.missing.Met } {
+    let title = value.missing.NOT_RECORDED.clone()
+    if span is .None {
+        if reason is .Some(missing) {
+            report(subject, missing, .None)
+            if missing.in_part && !is_blank(missing) { title = missing.why.clone() }
+        }
+    }
+    StateText { title: .Some(title), detail: .None, actions: time_actions(subject), alert: false }
+}
+priv fn failed_text(failure: Failure, retry: Retry, subject: Subject) -> StateText {
+    let what = if retry is .Render { "this widget" } else { subject.subject.clone() }
+    let title = if what.is_empty() { "Couldn’t load." } else { "Couldn’t load $what." }
+    let actions: Vec<Action> = [.Retry(retry)]
+    if !failure.detail.is_empty() { actions.push(.Details { technical: failure.detail.clone() }) }
+    let detail: Option<str> = if failure.reason is .Some(reason) { if reason == title { .None } else { .Some(reason.clone()) } } else { .None }
+    StateText { title: .Some(title), detail, actions, alert: true }
+}
+/// Every word with a capital, but not the small ones behind the first.
+priv fn title_case(words: str) -> str {
+    let out: str = ""
+    for word in game.text.words(words) {
+        if !out.is_empty() { out.push(" ") }
+        out.push(if !out.is_empty() && is_small_word(word) { "$word" } else { capitalised("$word") })
+    }
+    out
+}
+priv fn capitalised(word: str) -> str {
+    let first = std.text.decode_char(word, 0).len
+    let capital = game.text.upper("${word[..first]}")
+    "$capital${word[first..]}"
+}
+priv fn is_small_word(word: str) -> bool { word == "a" || word == "an" || word == "and" || word == "by" || word == "for" || word == "in" || word == "of" || word == "on" || word == "or" || word == "the" || word == "to" }

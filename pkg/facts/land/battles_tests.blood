@@ -1,0 +1,516 @@
+/// A made-up battle: Germany (slot 5) attacks Poland (slot 6) in combat 77 at hour 1000, with divisions 11 and 12 against 21.
+namespace facts.land
+
+priv const COMBAT: u64 = 77
+priv const RIFLES: u64 = 9
+priv const BEGAN: i32 = 1000
+
+/// How things stand from an hour on. `is_on`: the battle goes on. `won`: its end is told, and who won it. `helped`: Italy (slot 8) attacks too.
+@derive(Copy)
+struct BattleScene { hour: i32, is_on: bool = true, lost: i64 = 0, won: i64 = 0, readable: bool = true, seen: bool = true, second_there: bool = true, men: i32 = 1000, helped: bool = false, province: i64 = 300 }
+
+priv fn count(own: i64) -> facts.kit.Made { .Number(own) }
+priv fn longs(list: [u64]) -> facts.kit.Made {
+    let bytes = std.bytes.Bytes.new()
+    for own in list { bytes.push_u64_le(own) }
+    .Bytes(bytes.into_vec())
+}
+priv fn shorts(list: [u32]) -> facts.kit.Made {
+    let bytes = std.bytes.Bytes.new()
+    for own in list { bytes.push_u32_le(own) }
+    .Bytes(bytes.into_vec())
+}
+priv fn kept_as<T: record.rows.Value>(own: T) -> facts.kit.Made {
+    let bytes = std.bytes.Bytes.new()
+    record.rows.Value.put(own, mut bytes) catch { _ => assert false }
+    .Bytes(bytes.into_vec())
+}
+priv fn rifles(amount: i64) -> facts.kit.Made {
+    let pool: Vec<record.tables.base.LandEquipmentLoss> = if amount == 0 { [] } else { [record.tables.base.LandEquipmentLoss { variant: RIFLES, amount_raw: amount * 100_000 }] }
+    kept_as(pool)
+}
+priv fn men(amount: i32) -> facts.kit.Made {
+    let parts: Vec<record.tables.domains.land.DivisionManpowerContributor> = [record.tables.domains.land.DivisionManpowerContributor { country: 1, amount }]
+    kept_as(parts)
+}
+priv fn battle_tables(scene: BattleScene) -> Vec<facts.kit.TableAt> {
+    let whole: facts.kit.Stand = if scene.readable { .Complete } else { .Unavailable }
+    let battles = facts.kit.made_table([BATTLE_START, BATTLE_EXACT, BATTLE_PEAKS[0], BATTLE_PEAKS[1]], whole, [(facts.kit.key(0, COMBAT), [count(BEGAN.to_i64()), count(1), count(2), count(1)])])
+    let attackers: Vec<u64> = if scene.second_there { [11, 12] } else { [11] }
+    let combats = facts.kit.made_table([COMBAT_PROVINCE, COMBAT_ATTACKERS, COMBAT_DEFENDERS], .Complete, [(facts.kit.key(0, COMBAT), [count(scene.province), longs(attackers), longs([21])])])
+    let helpers: Vec<u32> = if scene.helped { [3] } else { [] }
+    let sides = facts.kit.made_table([ATTACKER_PRIMARY, ATTACKER_SECONDARY, DEFENDER_PRIMARY, DEFENDER_SECONDARY], .Complete, [(facts.kit.key(0, COMBAT), [shorts([1]), shorts(helpers), shorts([2]), shorts([])])])
+    let progress = facts.kit.made_table([PROGRESS_MEN[0], PROGRESS_MEN[1], PROGRESS_EQUIPMENT[0], PROGRESS_EQUIPMENT[1]], .Complete, [(facts.kit.key(0, COMBAT), [count(scene.lost), count(0), rifles(scene.lost), rifles(0)])])
+    if !scene.is_on {
+        battles = facts.kit.without(move battles, 0)
+        combats = facts.kit.without(move combats, 0)
+        sides = facts.kit.without(move sides, 0)
+        progress = facts.kit.without(move progress, 0)
+    }
+    let end_key = facts.kit.key(COMBAT >> 31, (COMBAT << 33) | BEGAN.to_u64())
+    let told = facts.kit.made_table([
+        END_KIND, END_HOUR, END_PROVINCE, END_RESULT_READ, END_WINNERS, END_PEAKS[0], END_PEAKS[1], END_SIDES[0], END_SIDES[1], END_FINAL_MEN[0], END_FINAL_MEN[1], END_RESULT_SIDES[0], END_RESULT_SIDES[1]
+        END_EQUIPMENT[0], END_EQUIPMENT[1], END_UNKNOWN, END_RESULT_UNKNOWN, END_MEN[0], END_MEN[1], END_EXACT
+    ], whole, [(end_key, [
+        count(1), count(scene.hour.to_i64()), count(300), count(1), count(scene.won), count(2), count(1), shorts([5]), shorts([6]), count(40), count(90), shorts([5]), shorts([6]), rifles(3), rifles(4), count(0), count(0), count(0), count(0), count(1)
+    ])])
+    let made: Vec<facts.kit.TableAt> = [battles, combats, sides, progress, if scene.won > 0 { told } else { facts.kit.without(move told, 0) }]
+    made.push(facts.kit.made_table([facts.kit.HOLDING_READS[0]], .Complete, [(facts.kit.holder(1, 5, 1), [facts.kit.text("GER")]), (facts.kit.holder(2, 6, 2), [facts.kit.text("POL")]), (facts.kit.holder(3, 8, 3), [facts.kit.text("ITA")])]))
+    made.push(facts.kit.made_table([LINKED], .Complete, [(facts.kit.key(0, 1), [count(5)]), (facts.kit.key(0, 2), [count(6)]), (facts.kit.key(0, 3), [count(8)])]))
+    made.push(facts.kit.made_table([BUILD_COST], .Complete, [(facts.kit.key(0, RIFLES), [count(50_000)])]))
+    made.push(facts.kit.made_table([DIVISION_MEN], .Complete, [(facts.kit.key(0, 11), [men(scene.men)]), (facts.kit.key(0, 12), [men(500)]), (facts.kit.key(0, 21), [men(700)])]))
+    made.push(facts.kit.made_table([DIVISION_ORGANISATION], .Complete, [(facts.kit.key(0, 11), [count(30)]), (facts.kit.key(0, 12), [count(30)]), (facts.kit.key(0, 21), [count(40)])]))
+    let fields = facts.sweep.Sweep.reads(CourseSweep.new(0))
+    facts.kit.standing(scene.hour, fields, move made).held.clone()
+}
+/// Leads a sweep through the scenes, as if nothing moved between them.
+priv fn led<S: facts.sweep.Sweep>(mut sweep: S, scenes: [BattleScene], through: i32) {
+    let first = scenes[0].hour
+    let past = facts.sweep.Past.starting(battle_tables(scenes[0]))
+    for scene in scenes {
+        past.becomes(scene.hour, first, battle_tables(scene))
+        facts.sweep.Sweep.hour(mut sweep, mut past)
+        past.forget(scene.hour)
+    }
+    facts.sweep.Sweep.end(mut sweep, through)
+}
+priv fn battles_in(run: u32, scenes: [BattleScene], through: i32) -> LandBattles {
+    let sweep = BattleSweep.new(run)
+    led(mut sweep, scenes, through)
+    BattleSweep.found(move sweep)
+}
+priv fn course_in(scenes: [BattleScene], through: i32) -> BattleCourses {
+    let sweep = CourseSweep.new(0)
+    led(mut sweep, scenes, through)
+    CourseSweep.found(move sweep)
+}
+priv fn run_with(run: u32, battles: LandBattles) -> facts.all.Found {
+    let found = facts.all.Found.nothing(run)
+    found.land_battles = .Some(battles.clone())
+    found
+}
+/// The row of a log with everything that changed in it.
+priv fn all_of_row(log: facts.kit.LogRows, run: u32, row: u32) -> facts.kit.LogRowAt {
+    facts.kit.LogRowAt { run: 0, row, changes: [facts.kit.LogChange { run: 0, at: at.to_u32() } for at in 0..log.amended.len() if log.amended[at].row == row && log.amended[at].run == run] }
+}
+priv fn empty_answer(hour: i32, figures: u64) -> facts.kit.Answer {
+    let decimals: Vec<u8> = [0 for _ in 0..figures]
+    facts.kit.Answer.new(record.file.RunHour { run: 0, hour }, decimals)
+}
+
+test "a battle is one row from its first hour to its end, and changes when more is lost" {
+    let found = battles_in(0, [BattleScene { hour: 1000 }, BattleScene { hour: 1005, lost: 20 }, BattleScene { hour: 1009, is_on: false, won: 1 }], 1020)
+    assert found.battles.len() == 1 && found.battles[0].combat == COMBAT && found.battles[0].closed == 1009
+    assert [change.hour for change in found.log.amended] == [1005, 1009]
+    let (last, middle) = (found.changes.at(1), found.changes.at(0))
+    assert middle.attacker.men == .Some(20) && middle.attacker.men_so_far && middle.attacker.work == .Some(20 * 50_000) && middle.result == RESULT_ONGOING
+    assert last.attacker.men == .Some(40) && !last.attacker.men_so_far && last.defender.work == .Some(4 * 50_000) && last.result == RESULT_ATTACKER
+    assert [(own.value, own.row) for own in found.log.chosen if own.column == BATTLES_COUNTRY.to_u32()] == [(5u64, 0u32), (6, 0)]
+    assert kept_text(found.texts, last.defender.slots) == "6" && last.attacker.divisions == 2 && last.attacker.counted == COUNT_KNOWN
+    assert facts.sweep.Lasting.is_sound(found, 1000, 1020)
+}
+
+test "a country that comes into a battle later is found too, apart from those that began it, also behind a load" {
+    let before = battles_in(0, [BattleScene { hour: 1000 }, BattleScene { hour: 1005, helped: true }], 1010)
+    assert [(own.value, own.row, own.since) for own in before.log.chosen] == [(5u64, 0u32, 1000), (6, 0, 1000), (facts.kit.joined_later(8), 0, 1005)]
+    let alone = battles_in(0, [BattleScene { hour: 1000 }], 1010)
+    let after = battles_in(1, [BattleScene { hour: 1010, helped: true }], 1020)
+    let found = [run_with(0, alone), run_with(1, after)]
+    provide { facts.kit.Plain(.Ok(12)) } {
+        let first = joined_battles(found, 0, 1000, .None)
+        found[0].battle_join = first
+        let way = facts.all.GoesOn { before: 0, hours: facts.all.RunSpan { first: 1000, last: 1010, ends: true }, seam: facts.kit.Seam { last: 1010, first: 1010, handed: 1010 }, shown: 1010 }
+        let .Some(join) = joined_battles(found, 1, 1010, .Some(way)) else { assert false; return }
+        assert join.log.chosen.is_empty() && join.log.chosen_before.any({ own => own.run == 0 && own.row == 0 && own.value == facts.kit.joined_later(8) && own.since == 1010 })
+    }
+}
+
+test "a battle that is on when a game is saved is the same row in the run that loads it" {
+    let before = battles_in(0, [BattleScene { hour: 1000 }, BattleScene { hour: 1005, lost: 20 }], 1010)
+    let after = battles_in(1, [BattleScene { hour: 1010, lost: 20 }, BattleScene { hour: 1012, is_on: false, won: 2 }], 1020)
+    let found = [run_with(0, before), run_with(1, after)]
+    provide { facts.kit.Plain(.Ok(12)) } {
+        let first = joined_battles(found, 0, 1000, .None)
+        found[0].battle_join = first
+        let way = facts.all.GoesOn { before: 0, hours: facts.all.RunSpan { first: 1000, last: 1010, ends: true }, seam: facts.kit.Seam { last: 1010, first: 1010, handed: 1010 }, shown: 1010 }
+        let .Some(join) = joined_battles(found, 1, 1010, .Some(way)) else { assert false; return }
+        assert join.log.born.is_empty() && join.next_id == 1
+        // Its first hour says nothing new.
+        assert join.log.amended == [facts.kit.Amended { run: 0, row: 0, hour: 1012 }]
+        found[1].battle_join = .Some(join)
+        let answer = empty_answer(1015, 9)
+        assert put_battle(found, [0, 1], facts.kit.LogRowAt { run: 0, row: 0, changes: [facts.kit.LogChange { run: 0, at: 0 }, facts.kit.LogChange { run: 1, at: 0 }] }, mut answer) == 1
+        assert answer.figure(1, 0).exact() is .Some(_) && number_at(answer, 6) == RESULT_DEFENDER.to_u64() && word_at(answer, 2) == .Some("5")
+        assert battle_of(answer, 0) == .Some(game.model.battle_link.LandBattleKey { combat: COMBAT, start_hour: BEGAN, result_only_hour: .None })
+    }
+}
+
+test "a battle that the next run does not see any more ended without a result" {
+    let before = battles_in(0, [BattleScene { hour: 1000 }], 1010)
+    let after = battles_in(1, [BattleScene { hour: 1011, readable: false }, BattleScene { hour: 1013, is_on: false }], 1020)
+    let found = [run_with(0, before), run_with(1, after)]
+    provide { facts.kit.Plain(.Ok(12)) } {
+        let first = joined_battles(found, 0, 1000, .None)
+        found[0].battle_join = first
+        let way = facts.all.GoesOn { before: 0, hours: facts.all.RunSpan { first: 1000, last: 1010, ends: true }, seam: facts.kit.Seam { last: 1010, first: 1011, handed: 1010 }, shown: 1010 }
+        let .Some(join) = joined_battles(found, 1, 1011, .Some(way)) else { assert false; return }
+        assert join.log.amended == [facts.kit.Amended { run: 0, row: 0, hour: 1013 }] && join.states == [GONE]
+    }
+}
+
+test "the hours of a battle that can be played end where nobody could see it" {
+    let found = battles_in(0, [BattleScene { hour: 1000 }, BattleScene { hour: 1004, readable: false }, BattleScene { hour: 1006 }, BattleScene { hour: 1009, is_on: false, won: 1 }], 1020)
+    assert found.links.len() == 1
+    let answer = empty_answer(1015, 7)
+    assert put_battle_link(found, .None, 0, all_of_row(found.link_log, 0, 0), mut answer) == 1
+    assert word_at(answer, 2) == .Some("1000:1003,1006:1008") && word_at(answer, 1) == .Some("GER")
+    assert known_figure(answer, LINK_SLOT, 0) == .Some(5) && known_figure(answer, LINK_ENDED, 0) == .Some(1) && known_figure(answer, LINK_END, 0) == .Some(1009)
+}
+
+test "the course of a battle tells its runs, its losses and its end" {
+    let found = course_in([BattleScene { hour: 1000 }, BattleScene { hour: 1003, lost: 10, second_there: false }, BattleScene { hour: 1007, is_on: false, won: 1 }], 1020)
+    assert facts.sweep.Lasting.is_sound(found, 1000, 1020) && found.courses.len() == 1
+    let page = facts.kit.Page { answer: empty_answer(1015, 6), rows: [], total: 1, bounded: false, gaps: [], reasons: [], light: .Lit }
+    let count = put_battle_course(found, 0, all_of_row(found.log, 0, 0), mut page.answer)
+    page.rows.push(facts.kit.PageRow { position: 0, run: 0, row: 0, born: 1000, id: 0, first: 0, count, amended: .None })
+    let key = game.model.battle_link.LandBattleKey { combat: COMBAT, start_hour: BEGAN, result_only_hour: .None }
+    provide { facts.kit.Plain(.Ok(12)) } {
+        let all = facts.all.Found.nothing(0)
+        all.battle_courses = .Some(found)
+        let rows: Vec<u32> = [at for at in 0..count]
+        let names = battle_details_names([all], page.answer, rows)
+        let .Some(course) = battle_course(page, names, WholeBattle { keys: [key.encode()], start: BEGAN }, key, 1015) else { assert false; return }
+        assert [(run.first_hour, run.last_hour) for run in course.runs] == [(1000, 1002), (1003, 1006)]
+        assert course.runs[0].divisions == [.Some(2u32), .Some(1)] && course.runs[1].divisions == [.Some(1u32), .Some(1)]
+        assert course.runs[0].men[0] == .Ok(1500) && course.runs[1].men[0] == .Ok(1000) && course.runs[0].countries == [[5u32], [6]]
+        assert [(read.hour, read.terminal) for read in course.reads] == [(1000, false), (1003, false), (1007, true)]
+        assert course.reads[2].manpower == [.Ok(40), .Ok(90)] && course.reads[1].ic_fixed5[0] == .Ok(500_000)
+        // 60 of 100 of what both have left, and 30 of 70 without the second division.
+        assert [own.hour for own in course.progress] == [1000, 1003] && course.progress[0].attacker == .Ok(60_000) && course.progress[1].attacker == .Ok(42_857)
+        assert course.result == .AttackerWon && course.end_hour == .Some(1007) && course.end_seen && course.start_exact && course.gaps.is_empty()
+        assert course.final_countries == [[5u32], [6]] && course.peak_divisions == [.Some(2), .Some(1)]
+        match course.reads[2].equipment[1] {
+            .Ok(lost) => assert lost.len() == 1 && lost[0].variant == RIFLES && lost[0].amount_raw == 400_000 && lost[0].ic_fixed5 == .Some(200_000) && lost[0].name is .None
+            .Err(_) => assert false
+        }
+        // Nobody knows another battle of that number.
+        assert battle_course(page, names, WholeBattle { keys: [(game.model.battle_link.LandBattleKey { start_hour: 900, ..key }).encode()], start: 900 }, game.model.battle_link.LandBattleKey { start_hour: 900, ..key }, 1015) is .None
+    }
+}
+
+test "findings of battles are the same when they come out of their bytes" {
+    let scenes = [BattleScene { hour: 1000 }, BattleScene { hour: 1003, lost: 10 }, BattleScene { hour: 1007, is_on: false, won: 1 }]
+    let battles = battles_in(0, scenes, 1020)
+    let .Ok(bytes) = try facts.sweep.bytes_of(battles) else { assert false; return }
+    let back: Option<LandBattles> = facts.sweep.from_bytes(bytes, 1000, 1020)
+    assert back == .Some(battles)
+    let courses = course_in(scenes, 1020)
+    let .Ok(more) = try facts.sweep.bytes_of(courses) else { assert false; return }
+    let again: Option<BattleCourses> = facts.sweep.from_bytes(more, 1000, 1020)
+    assert again == .Some(courses)
+}
+
+test "the slots of a side are read out of its text" { assert slots_told("12,40") == [12u32, 40] && slots_told("").is_empty() && slots_told("7") == [7u32] }
+
+priv fn battle_tables_unnamed(scene: BattleScene) -> Vec<facts.kit.TableAt> {
+    let tables = battle_tables(scene)
+    let combats = facts.kit.made_table([COMBAT_PROVINCE, COMBAT_ATTACKERS, COMBAT_DEFENDERS], .Unavailable, [(facts.kit.key(0, COMBAT), [count(300), longs([11, 12]), longs([21])])])
+    let out: Vec<facts.kit.TableAt> = [if table.table == facts.kit.LAND_COMBATS.id { facts.kit.without(combats.clone(), 0) } else { table.clone() } for table in tables]
+    out
+}
+
+test "point 108: battle unnamed in first run gets numbered in later run when place is named" {
+    let sweep0 = BattleSweep.new(0)
+    let t1000 = battle_tables_unnamed(BattleScene { hour: 1000 })
+    let past0 = facts.sweep.Past.starting(t1000.clone())
+    past0.becomes(1000, 1000, t1000)
+    facts.sweep.Sweep.hour(mut sweep0, mut past0)
+    facts.sweep.Sweep.end(mut sweep0, 1010)
+    let before = BattleSweep.found(move sweep0)
+    let after = battles_in(1, [BattleScene { hour: 1010 }], 1020)
+    let found = [run_with(0, before), run_with(1, after)]
+    provide { facts.kit.Plain(.Ok(12)) } {
+        found[0].battle_join = joined_battles(found, 0, 1000, .None)
+        if facts.all.lent(found[0].battle_join) is .Some(j0) { assert j0.numbers[0].number == 0 }
+        let way = facts.all.GoesOn { before: 0, hours: facts.all.RunSpan { first: 1000, last: 1010, ends: true }, seam: facts.kit.Seam { last: 1010, first: 1010, handed: 1010 }, shown: 1010 }
+        let .Some(join) = joined_battles(found, 1, 1010, .Some(way)) else { assert false; return }
+        found[1].battle_join = .Some(join)
+        let answer = empty_answer(1015, 9)
+        let changes: Vec<facts.kit.LogChange> = []
+        if facts.all.lent(found[1].battle_join) is .Some(j1) { for at in 0..j1.log.amended.len() { changes.push(facts.kit.LogChange { run: 1, at: at.to_u32() }) } }
+        let _ = put_battle(found, [0, 1], facts.kit.LogRowAt { run: 0, row: 0, changes }, mut answer)
+        assert known_figure(answer, 8, 0) == .Some(1)
+    }
+}
+
+test "point 108d: battle absent at told_from of next run returns later, finishes, and survives second load" {
+    // Hand-traced against crates/native-land/src/battles_log.rs:711, 804, 955, 977-999:
+    // Run 0 (1000..=1010): battle born at 1000 (Ongoing, id 0).
+    // Run 1 (1011..=1020, load after 1010):
+    //   1011: absent -> amended RESULT_VANISHED ("Battle ended without a recorded result"), held.ended stays false.
+    //   1015: returns (lost=20) -> !held.ended, so amended back to Ongoing with attacker casualties 20.
+    //   1017: ends (won=1) -> amended to Attacker Won, closed.
+    // Run 2 (1021..=1025, second load after 1020 while Run 1 had join.rows empty):
+    //   1021: battle already ended at 1017 -> no duplicate birth, no panic on Run 1's empty join.rows.
+    // Also test a battle that returns at 1015, stays open through 1020, and continues across Run 2 at 1021.
+    let before = battles_in(0, [BattleScene { hour: 1000 }], 1010)
+    let after_ends = battles_in(1, [BattleScene { hour: 1011, is_on: false }, BattleScene { hour: 1015, is_on: true, lost: 20 }, BattleScene { hour: 1017, is_on: false, won: 1 }], 1020)
+    let after_open = battles_in(1, [BattleScene { hour: 1011, is_on: false }, BattleScene { hour: 1015, is_on: true, lost: 20 }], 1020)
+    let third = battles_in(2, [BattleScene { hour: 1021, is_on: true, lost: 35 }], 1025)
+    provide { facts.kit.Plain(.Ok(12)) } {
+        // Case 1: absent at 1011, returns at 1015, ends at 1017.
+        let found = [run_with(0, before.clone()), run_with(1, after_ends)]
+        found[0].battle_join = joined_battles(found, 0, 1000, .None)
+        let way1 = facts.all.GoesOn { before: 0, hours: facts.all.RunSpan { first: 1000, last: 1010, ends: true }, seam: facts.kit.Seam { last: 1010, first: 1011, handed: 1010 }, shown: 1010 }
+        let .Some(join1) = joined_battles(found, 1, 1011, .Some(way1)) else { assert false; return }
+        assert join1.log.born.is_empty() && join1.rows.is_empty()
+        assert join1.log.amended == [facts.kit.Amended { run: 0, row: 0, hour: 1011 }, facts.kit.Amended { run: 0, row: 0, hour: 1015 }, facts.kit.Amended { run: 0, row: 0, hour: 1017 }]
+        assert join1.states[0] == GONE && (join1.states[1] & BORN) != 0 && join1.states[2] == 0
+        found[1].battle_join = .Some(join1)
+        // At 1013 (after 1011 GONE, before 1015 return): RESULT_VANISHED.
+        let ans1013 = empty_answer(1013, 9)
+        let _ = put_battle(found, [0, 1], facts.kit.LogRowAt { run: 0, row: 0, changes: [facts.kit.LogChange { run: 1, at: 0 }] }, mut ans1013)
+        assert number_at(ans1013, 6) == RESULT_VANISHED.to_u64()
+        // At 1015 (returned): Ongoing, casualties 20.
+        let ans1015 = empty_answer(1015, 9)
+        let _ = put_battle(found, [0, 1], facts.kit.LogRowAt { run: 0, row: 0, changes: [facts.kit.LogChange { run: 1, at: 0 }, facts.kit.LogChange { run: 1, at: 1 }] }, mut ans1015)
+        assert number_at(ans1015, 6) == RESULT_ONGOING.to_u64() && ans1015.figure(1, 0).figure() is .Some(m) && m.trunc() == game.number.Wide.from_i64(20)
+        // At 1017 (ended): Attacker Won.
+        let ans1017 = empty_answer(1017, 9)
+        let _ = put_battle(found, [0, 1], facts.kit.LogRowAt { run: 0, row: 0, changes: [facts.kit.LogChange { run: 1, at: 0 }, facts.kit.LogChange { run: 1, at: 1 }, facts.kit.LogChange { run: 1, at: 2 }] }, mut ans1017)
+        assert number_at(ans1017, 6) == RESULT_ATTACKER.to_u64()
+
+        // Case 2: absent at 1011, returns at 1015, stays open through second load at 1021 (Run 1 has empty join.rows).
+        let found2 = [run_with(0, before), run_with(1, after_open), run_with(2, third)]
+        found2[0].battle_join = joined_battles(found2, 0, 1000, .None)
+        found2[1].battle_join = joined_battles(found2, 1, 1011, .Some(way1))
+        let way2 = facts.all.GoesOn { before: 1, hours: facts.all.RunSpan { first: 1011, last: 1020, ends: true }, seam: facts.kit.Seam { last: 1020, first: 1021, handed: 1020 }, shown: 1020 }
+        let .Some(join2) = joined_battles(found2, 2, 1021, .Some(way2)) else { assert false; return }
+        assert join2.log.born.is_empty() && join2.origins.get_cloned(0) == .Some((0u32, 0u32))
+        assert join2.log.amended == [facts.kit.Amended { run: 0, row: 0, hour: 1021 }]
+    }
+}
+
+test "point 108c: jump after rewind does not show place name learned in abandoned future" {
+    // Hand-traced:
+    // Run 0 (1000..=1025): battle born unnamed at 1000; gets place name only at 1020 (abandoned future).
+    // Run 1 (1015..=1025, branched from Run 0 at 1015): battle remains unnamed at 1015..=1022.
+    // Querying Run 1 at 1022 must NOT show the place/number learned at 1020 in Run 0's abandoned future.
+    let sweep0 = BattleSweep.new(0)
+    let t1000 = battle_tables_unnamed(BattleScene { hour: 1000 })
+    let t1020 = battle_tables(BattleScene { hour: 1020 })
+    let past0 = facts.sweep.Past.starting(t1000.clone())
+    past0.becomes(1000, 1000, t1000)
+    facts.sweep.Sweep.hour(mut sweep0, mut past0)
+    past0.becomes(1020, 1000, t1020)
+    facts.sweep.Sweep.hour(mut sweep0, mut past0)
+    facts.sweep.Sweep.end(mut sweep0, 1025)
+    let run0 = BattleSweep.found(move sweep0)
+
+    let sweep1 = BattleSweep.new(1)
+    let u1015 = battle_tables_unnamed(BattleScene { hour: 1015 })
+    let past1 = facts.sweep.Past.starting(u1015.clone())
+    past1.becomes(1015, 1015, u1015)
+    facts.sweep.Sweep.hour(mut sweep1, mut past1)
+    facts.sweep.Sweep.end(mut sweep1, 1025)
+    let run1 = BattleSweep.found(move sweep1)
+
+    let found = [run_with(0, run0), run_with(1, run1)]
+    provide { facts.kit.Plain(.Ok(12)) } {
+        found[0].battle_join = joined_battles(found, 0, 1000, .None)
+        let way = facts.all.GoesOn { before: 0, hours: facts.all.RunSpan { first: 1000, last: 1015, ends: false }, seam: facts.kit.Seam { last: 1025, first: 1016, handed: 1015 }, shown: 1015 }
+        found[1].battle_join = joined_battles(found, 1, 1016, .Some(way))
+        let answer = empty_answer(1022, 9)
+        let _ = put_battle(found, [0, 1], facts.kit.LogRowAt { run: 0, row: 0, changes: [] }, mut answer)
+        assert known_figure(answer, 8, 0) is .None
+    }
+}
+
+test "wake MUST: open battles vanished at load are not double-counted when re-listed after load" {
+    // Hand-traced against crates/native-land/src/battles_log.rs:984-999 + recorder-forms/src/logs.rs:403 + windows.rs:635-945:
+    // Run 0 (1000..=1010): battle (COMBAT, start=1000) at province 300 is open at 1010 (#1).
+    // Run 1 (1011..=1020, load after 1010): HOI4 re-lists the ongoing combat with start=1011 (different start_hour, so new key).
+    //   The app ends the old battle there and gives #1 to a new one. By the lead's decision of 27 December it is one battle: the same number at the
+    //   same place with the same countries, which keeps its row, its key and #1.
+    let before = battles_in(0, [BattleScene { hour: 1000 }], 1010)
+    // Run 1: same combat, but start_hour = 1011 (fresh session at load).
+    let t1011 = battle_tables(BattleScene { hour: 1011 })
+    let battles1 = facts.kit.made_table([BATTLE_START, BATTLE_EXACT, BATTLE_PEAKS[0], BATTLE_PEAKS[1]], .Complete, [(facts.kit.key(0, COMBAT), [count(1011), count(1), count(2), count(1)])])
+    let fixed1: Vec<facts.kit.TableAt> = [if tbl.table == facts.kit.LAND_BATTLES.id { battles1.clone() } else { tbl.clone() } for tbl in t1011]
+    let sweep1 = BattleSweep.new(1)
+    let past1 = facts.sweep.Past.starting(fixed1.clone())
+    past1.becomes(1011, 1011, fixed1)
+    facts.sweep.Sweep.hour(mut sweep1, mut past1)
+    facts.sweep.Sweep.end(mut sweep1, 1020)
+    let after = BattleSweep.found(move sweep1)
+
+    let found = [run_with(0, before), run_with(1, after)]
+    provide { facts.kit.Plain(.Ok(12)) } {
+        found[0].battle_join = joined_battles(found, 0, 1000, .None)
+        let way = facts.all.GoesOn { before: 0, hours: facts.all.RunSpan { first: 1000, last: 1010, ends: true }, seam: facts.kit.Seam { last: 1010, first: 1011, handed: 1010 }, shown: 1010 }
+        let .Some(join1) = joined_battles(found, 1, 1011, .Some(way)) else { assert false; return }
+        assert join1.rows.is_empty() && join1.log.amended.is_empty() && join1.origins.get_cloned(0) == .Some((0u32, 0u32)) && join1.begun.get_cloned((COMBAT, 1011)) == .Some(BEGAN)
+        found[1].battle_join = .Some(join1)
+        let ans = empty_answer(1011, 9)
+        let _ = put_battle(found, [0, 1], facts.kit.LogRowAt { run: 0, row: 0, changes: [] }, mut ans)
+        assert known_figure(ans, 8, 0) == .Some(1) && number_at(ans, 6) == RESULT_ONGOING.to_u64() && battle_of(ans, 0) == .Some(game.model.battle_link.LandBattleKey { combat: COMBAT, start_hour: BEGAN, result_only_hour: .None })
+    }
+}
+
+/// A run that saw these battles begin at the same place, one row each: when, and when each was over.
+priv fn battles_of(run: u32, seen: [(u64, i32, i32)], through: i32) -> LandBattles {
+    let found = battles_in(run, [BattleScene { hour: 1000 }], through)
+    let one = found.battles[0]
+    found.battles = [FoundBattle { combat: own.0, start: own.1, closed: own.2, ..one } for own in seen]
+    found.log.born = [facts.kit.Birth { hour: seen[at].1, id: at } for at in 0..seen.len()]
+    found
+}
+priv fn with_sides_changed(found: LandBattles) -> LandBattles {
+    let own = found.clone()
+    let said = own.battles[0].said
+    own.battles[0].said = BattleSaid { attacker: BattleSide { slots: said.defender.slots, ..said.attacker }, defender: BattleSide { slots: said.attacker.slots, ..said.defender }, ..said }
+    own
+}
+/// The number that a row of the first run of two has at an hour, or of the second.
+priv fn number_at_hour(found: [facts.all.Found], run: u64, row: u32, hour: i32) -> Option<i64> needs { facts.kit.Content } {
+    let changes: Vec<facts.kit.LogChange> = []
+    for later in run..found.len() {
+        if facts.all.lent(found[later].battle_join) is .Some(join) {
+            for at in 0..join.log.amended.len() { let change = join.log.amended[at]; if change.run == found[run].run && change.row == row && change.hour <= hour { changes.push(facts.kit.LogChange { run: later, at: at.to_u32() }) } }
+        }
+    }
+    let answer = empty_answer(hour, 9)
+    let places: Vec<u64> = [at for at in 0..found.len()]
+    let _ = put_battle(found, places, facts.kit.LogRowAt { run, row, changes }, mut answer)
+    known_figure(answer, 8, 0)
+}
+test "a battle that a load ended counts no more, so those that began after it move up" {
+    // Two battles at one place: the first is on when the game is saved, the second was over by then. Behind the load its number is that of a battle
+    // of other countries, which began in the hour of the load. The app: 1 and 2 before, and behind it none, 1 and 2 (crates/recorder-forms/src/windows.rs, `numbered`).
+    let found = [run_with(0, battles_of(0, [(COMBAT, 1000, std.i32.MAX), (78, 1003, 1005)], 1010)), run_with(1, with_sides_changed(battles_of(1, [(COMBAT, 1011, std.i32.MAX)], 1020)))]
+    provide { facts.kit.Plain(.Ok(12)) } {
+        found[0].battle_join = joined_battles(found, 0, 1000, .None)
+        let way = facts.all.GoesOn { before: 0, hours: facts.all.RunSpan { first: 1000, last: 1010, ends: true }, seam: facts.kit.Seam { last: 1010, first: 1011, handed: 1010 }, shown: 1010 }
+        let join = joined_battles(found, 1, 1011, .Some(way))
+        found[1].battle_join = move join
+        assert number_at_hour(found, 0, 0, 1010) == .Some(1) && number_at_hour(found, 0, 1, 1010) == .Some(2)
+        assert number_at_hour(found, 0, 0, 1012) is .None && number_at_hour(found, 0, 1, 1012) == .Some(1) && number_at_hour(found, 1, 0, 1012) == .Some(2)
+    }
+}
+test "a battle whose place gets its name late has the number of when it began" {
+    let own = battles_of(0, [(COMBAT, 1000, std.i32.MAX), (78, 1003, std.i32.MAX)], 1010)
+    let named = own.battles[0].said
+    own.battles[0].said.place = 0
+    own.log.amended = [facts.kit.Amended { run: 0, row: 0, hour: 1006 }]
+    own.changes = facts.kit.HeldList.of([BattleSaid { only_place: true, ..named }])
+    let found = [run_with(0, own)]
+    provide { facts.kit.Plain(.Ok(12)) } {
+        found[0].battle_join = joined_battles(found, 0, 1000, .None)
+        assert number_at_hour(found, 0, 0, 1004) is .None && number_at_hour(found, 0, 1, 1004) == .Some(1)
+        assert number_at_hour(found, 0, 0, 1007) == .Some(1) && number_at_hour(found, 0, 1, 1007) == .Some(2)
+    }
+}
+
+test "a battle that began in the hour of a load counts beside those that the next run saw begin in it" {
+    // The run that loads reads the hour of the save again and shows it once more. The app counts what both runs say of that hour: long8 at
+    // 60820081, Normandy 187, 188 and 189.
+    let found = [run_with(0, battles_of(0, [(78, 1003, 1005), (79, 1010, std.i32.MAX)], 1010)), run_with(1, battles_of(1, [(80, 1010, std.i32.MAX), (81, 1010, std.i32.MAX)], 1020))]
+    provide { facts.kit.Plain(.Ok(12)) } {
+        found[0].battle_join = joined_battles(found, 0, 1000, .None)
+        let way = facts.all.GoesOn { before: 0, hours: facts.all.RunSpan { first: 1000, last: 1009, ends: true }, seam: facts.kit.Seam { last: 1010, first: 1010, handed: 1009 }, shown: 1010 }
+        let join = joined_battles(found, 1, 1010, .Some(way))
+        found[1].battle_join = move join
+        assert number_at_hour(found, 0, 1, 1012) == .Some(2) && number_at_hour(found, 1, 0, 1012) == .Some(3) && number_at_hour(found, 1, 1, 1012) == .Some(4)
+    }
+}
+test "the same combat number in the repeated hour needs a matching province and sides" {
+    let way = facts.all.GoesOn { before: 0, hours: facts.all.RunSpan { first: 990, last: 999, ends: true }, seam: facts.kit.Seam { last: 1000, first: 1000, handed: 999 }, shown: 1000 }
+    let same = battles_in(1, [BattleScene { hour: 1000 }], 1020)
+    provide { facts.kit.Plain(.Ok(12)) } {
+        for other in [with_sides_changed(same), battles_in(1, [BattleScene { hour: 1000, province: 301 }], 1020)] {
+            let found = [run_with(0, battles_in(0, [BattleScene { hour: 1000 }], 1000)), run_with(1, other.clone())]
+            found[0].battle_join = joined_battles(found, 0, 990, .None)
+            let .Some(join) = joined_battles(found, 1, 1000, .Some(way)) else { assert false; return }
+            assert join.rows == [0u32] && join.next_id == 2 && join.origins.is_empty()
+        }
+    }
+}
+
+test "a continuing battle is compared to the visible load hour even when the hour before agrees" {
+    let before = battles_in(0, [BattleScene { hour: 1000 }, BattleScene { hour: 1010, lost: 20 }], 1010)
+    let after = battles_in(1, [BattleScene { hour: 1010 }], 1020)
+    after.battles[0].start = 1010
+    let found = [run_with(0, before), run_with(1, after)]
+    provide { facts.kit.Plain(.Ok(12)) } {
+        found[0].battle_join = joined_battles(found, 0, 1000, .None)
+        let way = facts.all.GoesOn { before: 0, hours: facts.all.RunSpan { first: 1000, last: 1009, ends: true }, seam: facts.kit.Seam { last: 1010, first: 1010, handed: 1009 }, shown: 1010 }
+        let .Some(join) = joined_battles(found, 1, 1010, .Some(way)) else { assert false; return }
+        assert join.rows.is_empty() && join.log.amended == [facts.kit.Amended { run: 0, row: 0, hour: 1010 }]
+    }
+}
+
+test "a battle that both runs saw begin in the hour of a load is one battle, and every other has a number of its own" {
+    // The second run meets 79 again as it was, and 80 is its own.
+    let found = [run_with(0, battles_of(0, [(78, 1003, 1005), (79, 1010, std.i32.MAX)], 1010)), run_with(1, battles_of(1, [(79, 1010, 1015), (80, 1010, std.i32.MAX)], 1020))]
+    provide { facts.kit.Plain(.Ok(12)) } {
+        found[0].battle_join = joined_battles(found, 0, 1000, .None)
+        let way = facts.all.GoesOn { before: 0, hours: facts.all.RunSpan { first: 1000, last: 1009, ends: true }, seam: facts.kit.Seam { last: 1010, first: 1010, handed: 1009 }, shown: 1010 }
+        let .Some(join) = joined_battles(found, 1, 1010, .Some(way)) else { assert false; return }
+        assert join.rows == [1u32] && join.log.born == [facts.kit.Birth { hour: 1010, id: 2 }] && join.next_id == 3 && join.origins.get_cloned(0) == .Some((0u32, 1u32))
+        found[1].battle_join = .Some(move join)
+        assert number_at_hour(found, 0, 1, 1010) == .Some(2) && number_at_hour(found, 0, 1, 1012) == .Some(2) && number_at_hour(found, 1, 0, 1012) == .Some(3)
+        // Where the line leaves the first run before that hour, its battles of the hour are not in the list and take no number.
+        let earlier = facts.all.GoesOn { shown: 1009, ..way }
+        let .Some(alone) = joined_battles(found, 1, 1010, .Some(earlier)) else { assert false; return }
+        assert alone.rows == [0u32, 1] && alone.log.born[0].id == 1 && alone.numbers[0].number == 2
+    }
+}
+/// The same battle told with everything looked at in every hour.
+priv fn battles_looked_through(scenes: [BattleScene], through: i32) -> LandBattles {
+    let sweep = BattleSweep.new(0)
+    let past = facts.sweep.Past.starting(battle_tables(scenes[0]))
+    for scene in scenes {
+        past.becomes(scene.hour, scenes[0].hour, battle_tables(scene))
+        sweep.watch.is_stale = true
+        sweep.link_watch.is_stale = true
+        facts.sweep.Sweep.hour(mut sweep, mut past)
+    }
+    facts.sweep.Sweep.end(mut sweep, through)
+    BattleSweep.found(move sweep)
+}
+test "the links alone are those of the whole finding, and are told without divisions, losses and places" {
+    let scenes = [
+        BattleScene { hour: 1000 }, BattleScene { hour: 1001, lost: 5 }, BattleScene { hour: 1003, is_on: false }, BattleScene { hour: 1005, lost: 9 }, BattleScene { hour: 1006, lost: 9, readable: false }
+        BattleScene { hour: 1007, lost: 11 }, BattleScene { hour: 1010, is_on: false, won: 1 }
+    ]
+    let sweep = BattleSweep.of_links(0)
+    let dear: [facts.kit.Table; 7] = [facts.kit.LAND_COMBAT_PROGRESS, facts.kit.LAND_COMBAT_EDGES, facts.kit.VARIANT_STATS, facts.kit.DIVISIONS, facts.kit.DIVISION_LAND_INPUTS, facts.kit.PROVINCES, facts.kit.STATES]
+    assert !facts.sweep.Sweep.reads(sweep).any({ field => dear.any({ table => table.id == field.table }) || COMBAT_MEMBERS.any({ list => list == field }) })
+    led(mut sweep, scenes, 1020)
+    let (alone, whole) = (BattleSweep.found(move sweep), battles_in(0, scenes, 1020))
+    assert alone.battles.is_empty() && alone.link_log == whole.link_log && !alone.links.is_empty() && alone.link_changes.len() == whole.link_changes.len()
+    // Their texts have other numbers, so what a page says of them is compared.
+    let pages: Vec<facts.kit.Answer> = [empty_answer(1020, 7), empty_answer(1020, 7)]
+    for row in 0..whole.links.len() {
+        let _ = put_battle_link(alone, .None, 0, all_of_row(alone.link_log, 0, row.to_u32()), mut pages[0])
+        let _ = put_battle_link(whole, .None, 0, all_of_row(whole.link_log, 0, row.to_u32()), mut pages[1])
+    }
+    assert pages[0].words == pages[1].words && [column.units.clone() for column in pages[0].figures] == [column.units.clone() for column in pages[1].figures] && pages[0].keys == pages[1].keys
+}
+test "what moved in an hour tells the same of a battle as everything there is" {
+    let on = BattleScene { hour: 1000 }
+    let scenes = [
+        on, BattleScene { hour: 1001, lost: 5 }, BattleScene { hour: 1002, lost: 5, second_there: false }, BattleScene { hour: 1003, is_on: false }
+        // It was gone without an end and is there again, with other losses.
+        BattleScene { hour: 1005, lost: 9 }, BattleScene { hour: 1006, lost: 9, readable: false }, BattleScene { hour: 1007, lost: 11, second_there: false }, BattleScene { hour: 1008, lost: 12 }, BattleScene { hour: 1010, is_on: false, won: 1 }
+    ]
+    let found = battles_in(0, scenes, 1020)
+    assert found == battles_looked_through(scenes, 1020) && found.battles.len() == 1
+    assert [change.attacker.men for change in found.changes.rows()] == [Option<i64>.Some(5), .Some(5), .Some(5), .Some(9), .Some(11), .Some(12), .Some(40)]
+    assert [change.attacker.divisions for change in found.changes.rows()] == [2u32, 1, 1, 2, 1, 2, 2]
+}
+test "battles with one number are the same unless the place or the countries of a side are others" {
+    let own = BattleMark { province: 300, sides: [[5, 8], [6]] }
+    assert own.is_of(own) && own.is_of(BattleMark { province: 0, sides: [[8], []] }) && own.is_of(BattleMark { province: 300, sides: [[], [6, 9]] })
+    assert !own.is_of(BattleMark { province: 301, sides: [[5], [6]] }) && !own.is_of(BattleMark { province: 300, sides: [[9], [6]] }) && !own.is_of(BattleMark { province: 300, sides: [[6], [5]] })
+}

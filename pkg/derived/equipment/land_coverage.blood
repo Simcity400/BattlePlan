@@ -1,0 +1,126 @@
+/// Which countries' land losses the game logs at all: it writes the combat log for the players only, and not for divisions
+/// without an army.
+namespace derived.equipment
+
+const CENSUS: u64 = derived.kit.columns(.DivisionCensus, "grouped ungrouped")
+priv const GROUPED: u64 = derived.kit.column(.DivisionCensus, "grouped")
+priv const UNGROUPED: u64 = derived.kit.column(.DivisionCensus, "ungrouped")
+const LOG_STATE: u64 = derived.kit.columns(.CombatLogState, "viewing_country_raw prune_observed")
+priv const LOG_VIEWER: u64 = derived.kit.column(.CombatLogState, "viewing_country_raw")
+priv const PRUNE_SEEN: u64 = derived.kit.column(.CombatLogState, "prune_observed")
+const PLAYER_COUNTRY: u64 = derived.kit.columns(.Players, "country")
+priv const PLAYER_COLUMN: u64 = derived.kit.column(.Players, "country")
+const FEATURES: u64 = derived.kit.columns(.SimulationFeatures, "dlc_mask")
+priv const FEATURE_COLUMN: u64 = derived.kit.column(.SimulationFeatures, "dlc_mask")
+
+/// Whose losses the game logs.
+@derive(Eq)
+struct LogGate {
+    is_known: bool
+    is_everyone: bool
+    /// The slots of the players' countries, rising.
+    players: Vec<u32>
+    /// A player's country is not known.
+    has_unresolved: bool
+    /// The game has the feature. Nothing when that wasn't read.
+    has_feature: Option<bool>
+    /// The run saw the game delete old lines.
+    saw_pruning: bool
+}
+
+fn LogGate.new() -> LogGate { LogGate { is_known: false, is_everyone: false, players: [], has_unresolved: false, has_feature: .None, saw_pruning: false } }
+
+/// The number in the only row of a table that is whole.
+priv fn single_number(hour: derived.kit.Hour, table: record.tables.Table, column: u64) -> Option<i64> {
+    if !hour.is_complete(table) { return .None }
+    let rows = hour.table(table)
+    let slot = rows.next(0)
+    if slot == derived.kit.NONE || rows.next(slot + 1) != derived.kit.NONE { return .None }
+    derived.kit.number(rows, slot, column)
+}
+
+priv fn EquipmentLosses.read_gate(writer: EquipmentLosses, hour: derived.kit.Hour) -> LogGate {
+    let gate = LogGate.new()
+    let .Some(viewer) = single_number(hour, .CombatLogState, LOG_VIEWER) else { return gate }
+    let .Some(pruned) = single_number(hour, .CombatLogState, PRUNE_SEEN) else { return gate }
+    gate.is_everyone = viewer.to_i32() < 1
+    gate.saw_pruning = pruned != 0
+    if !gate.is_everyone {
+        if !hour.is_complete(.Players) { return gate }
+        let rows = hour.table(.Players)
+        for slot in derived.kit.slots_of(rows) { if derived.kit.number(rows, slot, PLAYER_COLUMN).is_none() { return gate } }
+        for slot in derived.kit.slots_of(rows) {
+            if writer.slot((derived.kit.number(rows, slot, PLAYER_COLUMN) ?? 0).to_u32()) is .Some(own) { gate.players.push(own) } else { gate.has_unresolved = true }
+        }
+        gate.players.sort_unstable()
+        gate.players.dedup()
+    }
+    gate.is_known = true
+    if single_number(hour, .SimulationFeatures, FEATURE_COLUMN) is .Some(mask) { gate.has_feature = .Some(mask.to_u32() & game.values.native.dlc_feature.EQUIPMENT_LOSSES_MASK != 0) }
+    gate
+}
+
+/// The divisions of a number of a country: those in an army and those without. Nothing when the row lacks them.
+priv fn census_of(rows: record.columnar.table.Table, slot: u64) -> Option<(u32, u32)> {
+    if derived.kit.number(rows, slot, GROUPED) is .Some(grouped) && derived.kit.number(rows, slot, UNGROUPED) is .Some(ungrouped) { .Some((grouped.to_u32(), ungrouped.to_u32())) } else { .None }
+}
+
+/// Notes whether a number with divisions leads to no country.
+priv fn EquipmentLosses.note_census(mut writer: EquipmentLosses, rows: record.columnar.table.Table, raw: u32) {
+    let slot = rows.find(uint.U128.from_u64(raw.to_u64()))
+    let has_divisions = slot != derived.kit.NONE && (if census_of(rows, slot) is .Some((grouped, ungrouped)) { grouped != 0 || ungrouped != 0 } else { true })
+    if has_divisions && writer.slot(raw).is_none() { let _ = writer.census_unresolved.insert(raw) } else { let _ = writer.census_unresolved.remove(raw) }
+}
+
+priv fn has_moved(hour: derived.kit.Hour, table: record.tables.Table, columns: u64) -> bool { hour.changes(table).status_changed || hour.wrote(table, columns) }
+
+/// Takes in whose losses the game logs, and notes the countries for which that changes.
+fn EquipmentLosses.read_land(mut writer: EquipmentLosses, hour: derived.kit.Hour, whole: bool, mut pending: PendingLosses) {
+    let is_every = whole
+    if whole || has_moved(hour, .CombatLogState, LOG_STATE) || has_moved(hour, .Players, PLAYER_COUNTRY) || has_moved(hour, .SimulationFeatures, FEATURES) {
+        let gate = writer.read_gate(hour)
+        if gate != writer.gate { is_every = true }
+        writer.gate = gate
+    }
+    let rows = hour.table(.DivisionCensus)
+    let has_census = hour.is_complete(.DivisionCensus)
+    let had_unresolved = !writer.census_unresolved.is_empty()
+    if has_census != writer.has_census || (has_census && whole) {
+        is_every = true
+        writer.census_unresolved.clear()
+        if has_census { for key in derived.kit.keys_of(rows) { writer.note_census(rows, key.low_u64().to_u32()) } }
+    } else if has_census {
+        for key in hour.edited_keys(.DivisionCensus, CENSUS) {
+            let raw = key.low_u64().to_u32()
+            writer.note_census(rows, raw)
+            let .Some(slot) = writer.slot(raw) else { continue }
+            for country in writer.countries.holders(slot) { let _ = pending.coverage.insert(slot.to_u64() << 32 | country.to_u64()) }
+        }
+    }
+    writer.has_census = has_census
+    if is_every || had_unresolved != !writer.census_unresolved.is_empty() { writer.cover_all(mut pending) }
+}
+
+/// How much of a country's land losses the game logs, and how many of its divisions have no army.
+fn EquipmentLosses.land_coverage(writer: EquipmentLosses, hour: derived.kit.Hour, slot: u32, is_resolved: bool) -> (u8, Option<u32>) {
+    let unknown: (u8, Option<u32>) = (record.tables.derived.EquipmentLossCoverageRow.UNKNOWN, .None)
+    let not_logged: (u8, Option<u32>) = (record.tables.derived.EquipmentLossCoverageRow.NOT_LOGGED, .None)
+    if !is_resolved || !writer.gate.is_known { return unknown }
+    if !writer.gate.is_everyone && !writer.gate.players.contains(slot) { return if writer.gate.has_unresolved { unknown } else { not_logged } }
+    if writer.gate.has_feature.is_none() { return unknown }
+    if writer.gate.has_feature == .Some(false) { return not_logged }
+    if !writer.has_census || !writer.census_unresolved.is_empty() { return unknown }
+    let rows = hour.table(.DivisionCensus)
+    let (grouped, ungrouped, is_found) = (0u64, 0u64, false)
+    for raw in writer.countries.aliases(slot) {
+        let at = rows.find(uint.U128.from_u64(raw.to_u64()))
+        if at == derived.kit.NONE { continue }
+        let .Some((more, without)) = census_of(rows, at) else { return unknown }
+        grouped += more.to_u64()
+        ungrouped += without.to_u64()
+        is_found = true
+    }
+    if !is_found || grouped > 0xffff_ffff || ungrouped > 0xffff_ffff { return unknown }
+    if ungrouped != 0 { return if grouped == 0 { not_logged } else { (record.tables.derived.EquipmentLossCoverageRow.PARTIAL, .Some(ungrouped.to_u32())) } }
+    (if writer.gate.saw_pruning { record.tables.derived.EquipmentLossCoverageRow.LOGGED } else { record.tables.derived.EquipmentLossCoverageRow.PRUNE_UNOBSERVED }, .None)
+}

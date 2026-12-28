@@ -1,0 +1,52 @@
+/// Which countries take part in the war in the air, in the order in which the game lists them.
+namespace map.reads.air
+
+/// Whom a country's planes stand with and against, by their numbers.
+pub struct CountryRelations {
+    pub donors: Vec<u32>
+    pub allies: Vec<u32>
+    pub enemies: Vec<u32>
+}
+/// The numbers of the countries on our side and on the other.
+pub struct AirParticipants { pub ours: Vec<u32>, pub theirs: Vec<u32> }
+
+priv struct Roster { list: Vec<u32>, slots: Vec<u32> }
+
+priv fn slot_in(links: record.derive.Links, raw: u32) -> u32 fails { record.Invalid } {
+    if raw == 0 { return 0 }
+    let .Some(slot) = links.slot(raw) else { fail record.Invalid { why: "air participant country reference $raw has no CountryLinks row" } }
+    slot
+}
+/// Every country once, also when it goes by several numbers.
+priv fn Roster.add(mut roster: Roster, links: record.derive.Links, raw: u32) fails { record.Invalid } {
+    let slot = slot_in(links, raw)?
+    for own in roster.list { if own == raw { return } }
+    if raw != 0 { for own in roster.slots { if own == slot { return } } }
+    roster.list.push(raw)
+    if raw != 0 { roster.slots.push(slot) }
+}
+priv fn Roster.add_with_donors(mut roster: Roster, links: record.derive.Links, country: u32, donors_of: u32 -> Result<Vec<u32>, record.Invalid>) fails { record.Invalid } {
+    roster.add(links, country)?
+    match donors_of(slot_in(links, country)?) {
+        .Ok(donors) => for donor in donors { roster.add(links, donor)? }
+        .Err(record.Invalid { why }) => fail record.Invalid { why: why.clone() }
+    }
+}
+
+/// `ours` is a slot, `hosts` are the numbers of the countries that have our volunteers. `relations_of` and `donors_of` tell of a slot.
+pub fn ordered_participants(ours: u32, hosts: [u32], links: record.derive.Links, relations_of: u32 -> Result<CountryRelations, record.Invalid>, donors_of: u32 -> Result<Vec<u32>, record.Invalid>) -> AirParticipants fails { record.Invalid } {
+    let (a, b) = (Roster { list: [], slots: [] }, Roster { list: [], slots: [] })
+    let own = relations_of(ours)
+    let .Ok(first) = own else { let .Err(refused) = own else { fail record.Invalid { why: "" } }; fail record.Invalid { why: refused.why.clone() } }
+    for donor in first.donors { a.add(links, donor)? }
+    for ally in first.allies { a.add_with_donors(links, ally, { slot => donors_of(slot) })? }
+    for enemy in first.enemies { b.add_with_donors(links, enemy, { slot => donors_of(slot) })? }
+    for host in hosts {
+        a.add(links, host)?
+        let told = relations_of(slot_in(links, host)?)
+        let .Ok(its) = told else { let .Err(refused) = told else { fail record.Invalid { why: "" } }; fail record.Invalid { why: refused.why.clone() } }
+        for ally in its.allies { a.add_with_donors(links, ally, { slot => donors_of(slot) })? }
+        for enemy in its.enemies { b.add_with_donors(links, enemy, { slot => donors_of(slot) })? }
+    }
+    AirParticipants { ours: a.list, theirs: b.list }
+}

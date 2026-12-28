@@ -1,0 +1,58 @@
+{
+ "about": "Inspect, sizes and features preserve the installed CLI output through MCP. The file size and the inclusive hour count come from the recording and the reader. Both whole reports are those of the Rust app.",
+ "from": [],
+ "only": "windows",
+ "recordings": {
+  "campaign": "two-days"
+ },
+ "steps": [
+  [["recording", "info", "$(campaign)"],
+   "count = it.span.last.hour - it.span.first.hour + 1",
+   "length = len(raw(campaign))",
+   "it.bytes == length and count == 48"],
+  {"serve": "mcp", "words": ["--groups", "dev"]},
+  {"tell": "mcp", "message": {"id": "dev_features", "method": "tools/call", "params": {"name": "dev_features", "arguments": {"args": []}}}},
+  {"answer": "mcp", "so": [
+   "it.jsonrpc == '2.0' and it.id == 'dev_features' and it.result.resultType == 'complete'",
+   "told.error is None and it.result.isError is False and told.ok is True and told.command == 'dev features'",
+   "told.result.exitCode == 0",
+   "lines = told.result.output.splitlines()",
+   "len(lines) == 1 and lines[0].strip() == 'features:'"]},
+  {"run": ["dev", "features"], "of": "battleplan-cli", "so": [
+   "exit == 0",
+   "envelope = parsed(out.splitlines()[-1])",
+   "envelope.command == 'dev features' and envelope.ok is True and envelope.unstable is True",
+   "out.splitlines()[:-1] == lines"]},
+  {"tell": "mcp", "message": {"id": "dev_inspect", "method": "tools/call", "params": {"name": "dev_inspect", "arguments": {"args": ["$(campaign)"]}}}},
+  {"answer": "mcp", "so": [
+   "it.jsonrpc == '2.0' and it.id == 'dev_inspect' and it.result.resultType == 'complete'",
+   "told.error is None and it.result.isError is False and told.ok is True and told.command == 'dev inspect'",
+   "told.result.exitCode == 0",
+   "lines = told.result.output.splitlines()",
+   "any('bytes=' + str(length) + ' ' in line for line in lines)",
+   "any('branches=1 ' in line for line in lines)"]},
+  {"run": ["dev", "inspect", "$(campaign)"], "of": "battleplan-cli", "so": [
+   "exit == 0",
+   "envelope = parsed(out.splitlines()[-1])",
+   "envelope.command == 'dev inspect' and envelope.ok is True and envelope.unstable is True",
+   "out.splitlines()[:-1] == lines"]},
+  {"check": ["inspected = lines"]},
+  {"tell": "mcp", "message": {"id": "dev_sizes", "method": "tools/call", "params": {"name": "dev_sizes", "arguments": {"args": ["$(campaign)", "--json"]}}}},
+  {"answer": "mcp", "so": [
+   "it.jsonrpc == '2.0' and it.id == 'dev_sizes' and it.result.resultType == 'complete'",
+   "told.error is None and it.result.isError is False and told.ok is True and told.command == 'dev sizes'",
+   "told.result.exitCode == 0",
+   "lines = told.result.output.splitlines()",
+   "sizes = parsed(lines[0])",
+   "sizes.hours == count and sizes.file_bytes == length and sizes.runs > 0",
+   "any(table.bytes > 0 for table in sizes.tables)"]},
+  {"run": ["dev", "sizes", "$(campaign)", "--json"], "of": "battleplan-cli", "so": [
+   "exit == 0",
+   "envelope = parsed(out.splitlines()[-1])",
+   "envelope.command == 'dev sizes' and envelope.ok is True and envelope.unstable is True",
+   "out.splitlines()[:-1] == lines"]},
+  {"check": ["sized = lines"]},
+  {"close": "mcp"},
+  {"kept": "tools-inspect", "is": {"inspect": "$(inspected)", "sizes": "$(sized)"}, "digest": true}
+ ]
+}

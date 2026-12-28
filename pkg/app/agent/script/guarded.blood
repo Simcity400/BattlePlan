@@ -1,0 +1,68 @@
+/// Where the steps of a script may write in the app itself: `Files` over `dash.files`.
+namespace app.agent.script
+
+/// `data`: the folder of `--data`, or the app's own. `roots`: every folder in which the app keeps something, into which the folders that the user is asked about may not lead.
+@derive(Eq)
+pub struct Ground { pub data: str, pub roots: Vec<str> = [] }
+
+priv fn confined(path: str, data: str, scratch: Option<str>) -> bool needs { std.sys.Fs, sys.files.Native } {
+    let allowed: Vec<str> = [data.clone()]
+    if scratch is .Some(own) { allowed.push(own.clone()) }
+    let .Some(above) = dash.files.nearest_existing(path) else { return false }
+    if !dash.files.within(above, allowed) { return false }
+    if (try sys.files.canonical(path)) is .Ok(target) { return dash.files.within(target, allowed) }
+    !(std.sys.Fs.exists(path) ?? true)
+}
+
+/// Writes as the app writes its own files: whole or not at all, never over a recording, into the game's folder or the player's, and not after the app has begun to close. `faults`: what the script
+/// itself makes fail.
+///
+///     provide { app.agent.script.Guarded(exit, faults, app.agent.script.Ground { data: places.data, roots: places.roots }) } { .. }
+pub layer Guarded(exit: view record.settings.Exit, faults: view Faults, ground: Ground): Files needs { std.sys.Fs, sys.places.Native, sys.files.Native } {
+    fn refused(path: str, scratch: Option<str>, now: settings.app.App) -> Option<str> {
+        if !confined(path, ground.data, scratch) { return .Some("$CONFINED: $path") }
+        guarded_in(now, ground).judge(path)
+    }
+    fn write(path: str, bytes: [u8], now: settings.app.App) -> Option<str> fails { NotPlayed } {
+        let guard = guarded_in(now, ground)
+        if guard.judge(path) is .Some(why) { fail NotPlayed { why: "$path: $why" } }
+        if faults.next_write() is .Some(failed) { fail NotPlayed { why: "$path: ${app.agent.explained(failed)}" } }
+        let warning = dash.files.write(exit, guard, path, bytes, .None, { => false }, { failed => app.agent.explained(failed) }) catch { refused => fail NotPlayed { why: "$path: ${refused.why}" } }
+        if faults.next_confirmation() is .Some(withheld) { .Some(withheld) } else { warning }
+    }
+}
+/// What nothing may be written over while the app stands like this: the open recordings, the game's folder and the player's, and those that the user is being asked about.
+fn guarded_in(now: settings.app.App, ground: Ground) -> dash.files.Protection {
+    let open: Vec<str> = []
+    for role in now.campaigns().roles() { if now.campaigns().slot(role) is .Some(slot) && slot.open_now() is .Some(own) { open.push(own.recording.path.text.clone()) } }
+    dash.files.Protection.of(open, now.folders_in_use(), now.session()).asking(now.asked_folders(), now.session(), ground.roots)
+}
+
+/// Only for replace-on-open, after the script supplied its own data folder.
+pub struct Replacement { pub from_: str, pub data: str, pub scratch: Option<str>, pub protection: dash.files.Protection }
+
+/// Remember the file the opening will read. A different file put there while
+/// the script is working must never be overwritten.
+pub fn Replacement.checked(replacement: Replacement, path: str) -> sys.files.State needs { std.sys.Fs, sys.files.Native } fails { NotPlayed } {
+    for name in [path.clone(), replacement.from_.clone()] {
+        if !confined(name, replacement.data, replacement.scratch) { fail NotPlayed { why: "$CONFINED: $name" } }
+    }
+    if replacement.protection.judge_fixture(path) is .Some(why) { fail NotPlayed { why } }
+    if replacement.protection.judge(replacement.from_) is .Some(why) { fail NotPlayed { why } }
+    let file = sys.files.open_dated(path) catch { refused => fail NotPlayed { why: app.agent.at_path(path, refused) } }
+    defer file.shut()
+    file.state
+}
+
+/// Replace the directory entry in one step. Copying into the file would also
+/// overwrite any other names of the recording.
+pub fn Replacement.put(replacement: Replacement, path: str, before: sys.files.State, stop: record.write.Stop) needs { std.sys.Fs, sys.files.Native, sys.places.Native } fails { NotPlayed } {
+    let bytes = std.sys.Fs.read(replacement.from_) catch { refused => fail NotPlayed { why: app.agent.at_path(replacement.from_, refused) } }
+    if replacement.checked(path)? != before { fail NotPlayed { why: campaign.open.NotStarted.Changed.text() } }
+    let beside = sys.places.stage_path(path)
+    record.settings.write_new(beside, bytes) catch { refused => fail NotPlayed { why: refused.why.clone() } }
+    errdefer { let _ = try std.sys.Fs.remove(beside) }
+    if replacement.checked(path)? != before { fail NotPlayed { why: campaign.open.NotStarted.Changed.text() } }
+    if stop.is_asked() { fail NotPlayed { why: campaign.open.NotStarted.Stopped.text() } }
+    let _ = sys.places.replace(beside, path) catch { refused => fail NotPlayed { why: sys.files.system_words(refused.code) } }
+}

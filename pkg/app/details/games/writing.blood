@@ -1,0 +1,267 @@
+/// Writes a window of the game out of what was read: which facts, files and texts each kind is given, and the answers to what they ask of the campaign's content.
+namespace app.details.games
+
+priv const NO_EVENT: str = "That row names no event the feed recorded."
+priv const NO_HOUR_YET: str = "The hour of this window is still being read."
+/// What stands before each refusal of an effect.
+priv const IN_ORGANISATIONS: str = "industrial organisation window"
+priv const IN_DIVISIONS: str = "division designer window"
+
+/// All that a window is written with but its own hour. All of it is lent: copy it freely.
+@derive(Copy)
+struct Desk {
+    host: view map.windows.host.Host
+    files: view GameFiles
+    sources: view GameSources
+    lent: view campaign.content.Lent
+    own: view campaign.content.Content
+}
+priv fn held_part<T>(part: Result<view T, content.Refused>) -> view T from { part } fails { map.windows.host.Unshown } { match part { .Ok(own) => own, .Err(refused) => fail map.windows.host.Unshown.Refused(refused.why.clone()) } }
+/// A part as the designers want it, with the reason where it can't be had.
+fn told_part<T>(part: Result<view T, content.Refused>) -> Result<view T, view str> from { part } { match part { .Ok(own) => .Ok(own), .Err(refused) => .Err(refused.why) } }
+priv fn equipment_in(products: Result<view content.names.key_name_products.KeyNameProducts, content.Refused>) -> Result<view content.names.equipment.Database, view str> from { products } { match products { .Ok(own) => .Ok(own.equipment), .Err(refused) => .Err(refused.why) } }
+priv fn units_of(products: content.names.key_name_products.KeyNameProducts) -> Option<view content.script.sub_units.SubUnits> from { products } { if products.names.sub_units is .Some(units) { .Some(units) } else { .None } }
+priv fn units_in(products: Result<view content.names.key_name_products.KeyNameProducts, content.Refused>, sources: GameSources) -> Result<view content.script.sub_units.SubUnits, view str> from { products, sources } {
+    match products {
+        .Ok(own) => match units_of(own) { .Some(units) => .Ok(units), .None => .Err(sources.no_units) }
+        .Err(refused) => .Err(refused.why)
+    }
+}
+priv fn technologies_in(sources: GameSources) -> Result<view content.military.technology.descriptions.Catalog, view str> from { sources } {
+    let read = try sources.content.technologies()
+    match read { .Ok(own) => .Ok(own), .Err(_) => .Err(sources.no_technologies) }
+}
+/// What designers find in what others have read already. The task beside the frames reads the designers' own files with it.
+priv fn whole_sheets(sheets: Sheets) -> view script.texts.sub_units.Content from { sheets } fails { content.Refused } { if sheets.all.is_empty() { fail content.Refused { why: sheets.lost.clone() } } else { sheets.all[0] } }
+priv fn sheets_in(sheets: Sheets) -> Result<view script.texts.sub_units.Content, view str> from { sheets } {
+    let read = try whole_sheets(sheets)
+    match read { .Ok(own) => .Ok(own), .Err(_) => .Err(sheets.lost) }
+}
+fn design_content(words: content.script.Vocabulary, organisations: map.windows.organisation.Organisations, models: HeldModels, sources: GameSources, sheets: Sheets, lent: campaign.content.Lent) -> map.windows.equipment.DesignContent from { words, organisations, models, sources, sheets, lent } {
+    map.windows.equipment.DesignContent {
+        words, defines: told_part(lent.defines), equipment: equipment_in(lent.key_names), technologies: technologies_in(sources), doctrines: told_part(lent.doctrines), sub_units: units_in(lent.key_names, sources), sheets: sheets_in(sheets), organisations
+        roster: models.roster()
+    }
+}
+
+/// The hour's texts. Fails with the first part that can't be had.
+priv fn GameHour.texts(own: GameHour, desk: Desk) -> script.texts.Texts from { own, desk } fails { map.windows.host.Unshown } {
+    if own.names_lost is .Some(why) { fail map.windows.host.Unshown.Refused(why.clone()) }
+    if own.names.is_empty() { fail map.windows.host.Unshown.Refused(NO_HOUR_YET) }
+    let products = held_part(desk.lent.key_names)?
+    let effects = script.effects.Lent { content: desk.sources.content, operands: own.operands, products }
+    let localisation = held_part(desk.lent.texts)?
+    let given = script.triggers.Given { world: own.asked(), facts: held_part(desk.lent.trigger_facts)?, words: desk.files.words, battle: .None, code: own.code, texts: .Some(localisation), no_texts: .None }
+    // Whatever is asked in these windows names its country itself.
+    script.texts.Texts { given, content: held_part(desk.lent.script_texts)?, names: own.names[0], key_names: products.names, localisation, country: 0, viewer: .None, effects: .Some(effects) }
+}
+
+// What effects say
+
+/// Which doctrines would raise a modifier of a country, a line for each. One that can't be said is a reason for not saying any.
+priv fn raising(telling: script.effects.Telling, mut voice: script.effects.Describer, country: u32, modifier: str) -> Result<Vec<str>, str> {
+    let x = script.texts.Expander.new()
+    let refused: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    let listed = try telling.modifier_sources(mut voice, mut x, country, modifier, mut refused)
+    let lines: Vec<str> = match move listed { .Ok(own) => own, .Err(lost) => return .Err(lost.why.clone()) }
+    if refused.is_empty() { return .Ok(lines) }
+    let reasons: Vec<str> = []
+    refused.for_each { why, _ => reasons.push(why.clone()) }
+    .Err("${map.windows.division.NO_DOCTRINE_SOURCES}: ${std.text.join(reasons, "; ")}")
+}
+
+// Pictures of designs
+
+fn icon_of(picture: facts.kit.Picture) -> map.windows.host.Icon { match picture { .Sprite(name) => .Sprite(name.clone()), .Path(file) => .File(file.clone()) } }
+fn picture_of(icon: map.windows.host.Icon) -> facts.kit.Picture { match icon { .Sprite(name) => .Sprite(name.clone()), .File(file) => .Path(file.clone()) } }
+/// What the designers ask of the campaign's content. `notes`: pictures of which nobody has looked yet where they are.
+struct Answers { at: view Result<facts.shared.DesignHour, str>, own: view campaign.content.Content, models: view HeldModels, notes: Pens }
+priv const NO_ICON_HOUR: str = "Equipment icon hour context is unavailable"
+impl map.windows.equipment.DesignSource for Answers {
+    fn refusal(own: Answers) -> Option<str> { if own.at is .Err(why) { .Some("$NO_ICON_HOUR: $why") } else { .None } }
+    fn picture(own: Answers, design: record.tables.domains.economy.VariantDefinitionRow, equipment: str) -> Result<Option<map.windows.host.Icon>, str> {
+        let .Ok(at) = own.at else { return .Err(NO_ICON_HOUR.clone()) }
+        match (try campaign.art.picture(at, own.own, design, equipment)) { .Ok(.Some(found)) => .Ok(.Some(icon_of(found))), .Ok(.None) => .Ok(.None), .Err(refused) => .Err(refused.why.clone()) }
+    }
+    fn find(mut own: Answers, icon: map.windows.host.Icon) -> map.windows.equipment.Finding { own.notes.find(icon) }
+    fn pictures(own: Answers, country: u32, equipment: str) -> Result<Vec<map.windows.host.Icon>, str> {
+        let .Ok(at) = own.at else { return .Err(NO_ICON_HOUR.clone()) }
+        match (try campaign.art.pictures(at, own.own, country, equipment)) { .Ok(all) => .Ok([icon_of(found) for found in all]), .Err(refused) => .Err(refused.why.clone()) }
+    }
+    fn models(own: Answers, country: u32, equipment: str) -> Result<Vec<str>, str> {
+        let .Ok(at) = own.at else { return .Err(NO_ICON_HOUR.clone()) }
+        if own.models.all.is_empty() { return .Err(own.models.lost.clone()) }
+        let roster: view content.map.mesh.descriptors.Roster = own.models.all[0].roster
+        match (try campaign.art.models(at, own.own, country, equipment, { name => roster.has_entity(name) })) { .Ok(all) => .Ok(all), .Err(refused) => .Err(refused.why.clone()) }
+    }
+    fn idea_name(own: Answers, ask: map.windows.equipment.IdeaAsk) -> Result<Option<map.windows.equipment.IdeaText>, str> {
+        let query = facts.rules.IdeaQuery { token: ask.token.clone(), tag: ask.tag.clone(), slot: ask.slot, cosmetic_tag: ask.cosmetic_tag.clone(), name_tag: ask.name_tag.clone(), original_or_own_tag: ask.original_or_own_tag.clone(), civil_war: ask.civil_war }
+        match (try own.own.idea_name(query)) { .Ok(.Some(.Key(key))) => .Ok(.Some(.Key(key.clone()))), .Ok(.Some(.Generated(name))) => .Ok(.Some(.Generated(name.clone()))), .Ok(.None) => .Ok(.None), .Err(refused) => .Err(refused.why.clone()) }
+    }
+}
+/// The picture of a design in an organisation's history, or what was looked for and why it is not there. One that nobody has looked for yet is left out; the window is written once more when it
+/// has been found.
+priv fn Answers.shown(mut own: Answers, design: record.tables.domains.economy.VariantDefinitionRow, equipment: str) -> Result<Option<map.windows.host.Icon>, (str, str)> {
+    if own.at is .Err(why) { return .Err(("equipment icon", "equipment icon hour context is unavailable: $why")) }
+    let chosen = map.windows.equipment.DesignSource.picture(own, design, equipment)
+    let icon: map.windows.host.Icon = match move chosen { .Ok(.Some(found)) => found, .Ok(.None) => return .Ok(.None), .Err(why) => return .Err(("equipment icon", why)) }
+    let name: str = match icon { .Sprite(sprite) => sprite.clone(), .File(file) => file.clone() }
+    match own.notes.find(icon) {
+        .NotYet => .Ok(.None)
+        .Found { icon: found, .. } => .Ok(.Some(found.clone()))
+        .Missing(why) | .Failed(why) => .Err((name, why.clone()))
+        .Refused { why, construct } => .Err((name, "refused ($construct): $why"))
+    }
+}
+
+// Writing
+
+priv fn shown_event(event: facts.politics.EventShown) -> map.windows.event.Shown {
+    map.windows.event.Shown {
+        is_news: event.is_news, is_offered: event.is_offered, title: event.title.clone(), description: event.description.clone(), picture: event.picture.clone(), stand_in: facts.shared.EVENT_UNKNOWN.clone()
+        choices: [map.windows.event.Choice { text: option.text.clone(), is_chosen: option.is_chosen } for option in event.options], note: event.note.clone(), seen: event.seen.clone()
+    }
+}
+fn organisation_of(subject: str) -> u64 fails { map.windows.host.Unshown } {
+    let number = map.windows.host.subject_of(subject, map.windows.organisation.SUBJECT, "military industrial organisation")?
+    std.num.parse_u64(number) catch { _ => fail map.windows.host.Unshown.Refused("Invalid military industrial organisation id '$number'.") }
+}
+/// The hour that was read for the window, unless there is none.
+priv fn GameHeld.hour(g: GameHeld) -> view GameHour from { g } fails { map.windows.host.Unshown } {
+    if g.hours.is_empty() { fail map.windows.host.Unshown.Refused(NO_HOUR_YET) }
+    if g.hours[0].lost is .Some(why) { fail map.windows.host.Unshown.Refused(why.clone()) }
+    g.hours[0]
+}
+/// Takes out of a list that has one or none, or makes one.
+priv fn taken<T>(mut held: Vec<T>, anew: () -> T) -> T { (try held.pop()).ok() ?? anew() }
+
+/// Writes it as the user has left it. `pens` notes what is missing. While pictures are, the last whole window stays (`.Waits`).
+///
+/// Each kind takes its window out while it is written, for it looks at the rest of `g` meanwhile.
+fn GameHeld.write(mut g: GameHeld, desk: Desk, mut pens: Pens, seen: map.windows.host.WindowView) -> map.windows.host.Finish needs { sys.maths.C, sys.maths.C64, facts.kit.Content } fails { map.windows.host.Unshown } {
+    match g.state.kind {
+        .Organisation => g.write_organisation(desk, mut pens, seen)?
+        .Designer => g.write_designer(desk, mut pens, seen)?
+        .Division => g.write_division(desk, mut pens, seen)?
+        _ => g.write_event(desk, mut pens, seen)?
+    }
+}
+priv fn GameHeld.write_event(mut g: GameHeld, desk: Desk, mut pens: Pens, seen: map.windows.host.WindowView) -> map.windows.host.Finish needs { sys.maths.C, sys.maths.C64 } fails { map.windows.host.Unshown } {
+    let .Some(event) = facts.politics.EventShown.of(g.state.subject) else { fail map.windows.host.Unshown.Refused(NO_EVENT) }
+    let art = desk.host.window_art(.None, seen.scale)
+    let given = desk.host.given(held_part(desk.lent.texts)?, art)
+    let window = taken(mut g.events, { => map.windows.event.EventWindow.new() })
+    let done = try window.show(given, shown_event(event), seen)
+    pens.want(window.form.take_wanted())
+    g.events.push(window)
+    done?
+}
+priv fn GameHeld.write_organisation(mut g: GameHeld, desk: Desk, mut pens: Pens, seen: map.windows.host.WindowView) -> map.windows.host.Finish needs { sys.maths.C, sys.maths.C64 } fails { map.windows.host.Unshown } {
+    let number = organisation_of(g.state.subject)?
+    let window = taken(mut g.organisations, { => map.windows.organisation.OrganisationWindow.new() })
+    let done = try show_organisation(mut window, g, desk, number, seen, mut pens)
+    g.note_missing(window.voice.take_missing(), desk.sources.read, mut pens)
+    pens.want(window.form.take_wanted())
+    g.organisations.push(window)
+    done?
+}
+fn Pens.finish_organisation(pens: Pens, mut form: map.windows.host.Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>) -> map.windows.host.Finish needs { sys.maths.C, sys.maths.C64 } fails { map.windows.host.Unshown } {
+    if pens.is_lacking { form.wait() }
+    form.finish(given)?
+}
+priv fn show_organisation(mut window: map.windows.organisation.OrganisationWindow, g: GameHeld, desk: Desk, number: u64, seen: map.windows.host.WindowView, mut pens: Pens) -> map.windows.host.Finish needs { sys.maths.C, sys.maths.C64 } fails { map.windows.host.Unshown } {
+    let hour = g.hour()?
+    let art = desk.host.window_art(.None, seen.scale)
+    let given = desk.host.given(held_part(desk.lent.texts)?, art)
+    let told = try hour.texts(desk)
+    let products = held_part(desk.lent.key_names)?
+    // Behind this nothing fails before the notes are back.
+    let answers = Answers { at: hour.designs, own: desk.own, models: desk.files.models, notes: std.mem.replace(mut pens, Pens.new()) }
+    let done: Result<(), map.windows.host.Unshown> = match told {
+        .Ok(texts) => {
+            let telling = script.effects.Telling.of(texts, script.effects.Lent { content: desk.sources.content, operands: hour.operands, products }, IN_ORGANISATIONS, 0)
+            let own = map.windows.organisation.OrganisationGiven { given, files: desk.files.organisations, frame: hour.now.tables.frame, texts: .Ok(texts), hour: hour.of.hour }
+            try window.write(own, number, seen, .Told(telling)) { design, equipment => answers.shown(design, equipment) }
+        }
+        .Err(lost) => {
+            let why = lost.why()
+            let mute = "scripted text is unavailable ($why)"
+            let own = map.windows.organisation.OrganisationGiven { given, files: desk.files.organisations, frame: hour.now.tables.frame, texts: .Err(why), hour: hour.of.hour }
+            try window.write(own, number, seen, .Mute(mute)) { design, equipment => answers.shown(design, equipment) }
+        }
+    }
+    pens = answers.notes
+    done?
+    pens.finish_organisation(mut window.form, given)?
+}
+priv fn GameHeld.write_designer(mut g: GameHeld, desk: Desk, mut pens: Pens, seen: map.windows.host.WindowView) -> map.windows.host.Finish needs { sys.maths.C, sys.maths.C64 } fails { map.windows.host.Unshown } {
+    let design = map.windows.equipment.design_of(g.state.subject)?
+    let window = taken(mut g.designers, { => map.windows.equipment.EquipmentWindow.new() })
+    let done = try show_designer(mut window, g, desk, design, seen, mut pens)
+    pens.want(window.form.take_wanted())
+    g.designers.push(window)
+    done?
+}
+priv fn show_designer(mut window: map.windows.equipment.EquipmentWindow, g: GameHeld, desk: Desk, design: u64, seen: map.windows.host.WindowView, mut pens: Pens) -> map.windows.host.Finish needs { sys.maths.C, sys.maths.C64 } fails { map.windows.host.Unshown } {
+    let hour = g.hour()?
+    let read = try hour.texts(desk)
+    let why = if read is .Err(lost) { lost.why() } else { "" }
+    let scripts: Result<script.texts.Texts, view str> = match read { .Ok(texts) => .Ok(texts), .Err(_) => .Err(why) }
+    let art = desk.host.window_art(.None, seen.scale)
+    let given = desk.host.given(held_part(desk.lent.texts)?, art)
+    let lent = design_content(desk.files.words, desk.files.organisations, desk.files.models, desk.sources, desk.files.sheets, desk.lent)
+    let portraits = std.mem.replace(mut pens.portraits, map.windows.equipment.Portraits.new())
+    let answers = Answers { at: hour.designs, own: desk.own, models: desk.files.models, notes: std.mem.replace(mut pens, Pens.new()) }
+    let own = map.windows.equipment.EquipmentGiven { given, files: desk.files.designs, content: lent, frame: hour.now.tables.frame, scripts, hour: hour.of.hour }
+    let done = try window.show(own, mut answers, mut portraits, design, seen)
+    pens = answers.notes
+    pens.portraits = portraits
+    done?
+}
+priv fn GameHeld.write_division(mut g: GameHeld, desk: Desk, mut pens: Pens, seen: map.windows.host.WindowView) -> map.windows.host.Finish needs { sys.maths.C, sys.maths.C64, facts.kit.Content } fails { map.windows.host.Unshown } {
+    let shown = map.windows.division.shown_of(g.state.subject)?
+    let window = taken(mut g.divisions, { => map.windows.division.DivisionWindow.new() })
+    let voice = script.effects.Describer.new()
+    let done = try show_division(mut window, g, desk, shown, seen, mut pens, mut voice)
+    g.note_missing(voice.take_missing(), desk.sources.read, mut pens)
+    pens.want(window.form.take_wanted())
+    g.divisions.push(window)
+    done?
+}
+priv fn show_division(mut window: map.windows.division.DivisionWindow, g: GameHeld, desk: Desk, shown: facts.land.TemplateShown, seen: map.windows.host.WindowView, mut pens: Pens, mut voice: script.effects.Describer) -> map.windows.host.Finish needs { sys.maths.C, sys.maths.C64, facts.kit.Content } fails { map.windows.host.Unshown } {
+    let hour = g.hour()?
+    if hour.division.is_empty() { fail map.windows.host.Unshown.Refused(NO_HOUR_YET) }
+    let texts = hour.texts(desk)?
+    let art = desk.host.window_art(.None, seen.scale)
+    let given = desk.host.given(held_part(desk.lent.texts)?, art)
+    let lent = design_content(desk.files.words, desk.files.organisations, desk.files.models, desk.sources, desk.files.sheets, desk.lent)
+    let effects = script.effects.Lent { content: desk.sources.content, operands: hour.operands, products: held_part(desk.lent.key_names)? }
+    let own = map.windows.division.DivisionGiven { given, files: desk.files.divisions, designs: desk.files.designs, content: lent, hour: hour.division[0], facts: held_part(desk.lent.trigger_facts)? }
+    let portraits = std.mem.replace(mut pens.portraits, map.windows.equipment.Portraits.new())
+    let answers = Answers { at: hour.designs, own: desk.own, models: desk.files.models, notes: std.mem.replace(mut pens, Pens.new()) }
+    let done = try window.show(own, mut answers, mut portraits, shown, seen) { country, modifier => raising(script.effects.Telling.of(texts, effects, IN_DIVISIONS, country), mut voice, country, modifier) }
+    pens = answers.notes
+    pens.portraits = portraits
+    done?
+}
+/// Notes the files and the tables that effects have asked for in vain. The files are the same for all windows, the tables are those of this one's hour.
+priv fn GameHeld.note_missing(mut g: GameHeld, missing: script.effects.Missing, read: [script.effects.Source], mut pens: Pens) {
+    // One that was read and can't be had is not read again.
+    for source in missing.sources {
+        if std.slice.any(read, { own => own == source }) { continue }
+        g.lacks_sources = true
+        if !pens.sources.contains(source) { pens.sources.push(source) }
+    }
+    for table in missing.tables { if !g.tables.contains(table) { g.tables.push(table) } }
+}
+
+/// The game's own popup with the reason why the window can't be shown.
+fn GameHeld.write_refusal(mut g: GameHeld, desk: Desk, mut pens: Pens, why: str, seen: map.windows.host.WindowView) -> map.windows.host.Finish needs { sys.maths.C, sys.maths.C64 } fails { map.windows.host.Unshown } {
+    let art = desk.host.window_art(.None, seen.scale)
+    let given = desk.host.given(held_part(desk.lent.texts)?, art)
+    let window = taken(mut g.refusals, { => map.windows.host.RefusalWindow.new() })
+    let done = try window.show(given, g.state.kind.title(), why, seen)
+    pens.want(window.form.take_wanted())
+    g.refusals.push(window)
+    done?
+}

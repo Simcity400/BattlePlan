@@ -1,0 +1,35 @@
+{
+ "looks": {
+  "dark@1": {
+   "program": "f9dbc16b06",
+   "script": "7473bffac28fcfa8",
+   "card": {
+    "adapter": "NVIDIA GeForce RTX 5090",
+    "backend": "vulkan",
+    "software": false
+   },
+   "day": "2026-12-26",
+   "files": {
+    "01-log.nodes.json": "71fe618e874fa5d6fa7e5f530f8d4aa7e4c038178465922241c3e9042dc97a6c",
+    "01-log.png": "66423d3ea8a9a208f96cdffee5703586fa541debac4cc330200f0db643a46d92",
+    "01-log.state.json": "0a4edd86b0cab0c67be9db03a5a0ede24335bbe297450ec4c8c8c78025325d1b",
+    "02-details.nodes.json": "543735b675abcfc5d4aa405574c4ec5a75efdd81bf416a38228b3312e87589d3",
+    "02-details.png": "155d9dc5789bcc01af1bdc9209b66d7efb1752483ae0706f1528c274bf5fb44b",
+    "02-details.state.json": "b3756d866a4642ff8e79a33e03f49b7c5f08024d04433d367a7ee4dd217663e0",
+    "03-map-side.nodes.json": "543735b675abcfc5d4aa405574c4ec5a75efdd81bf416a38228b3312e87589d3",
+    "03-map-side.png": "3f5da018731dc9de61b83500598382b5fec38585d334d27ddcdb2e237fcb25bc",
+    "03-map-side.state.json": "13b65fb19a0cdff9835c5874462d10d8f118378bd56e279baeaa5f2b6d965a49",
+    "04-folded.nodes.json": "f9e4582dc585d63d11f65639f8068235360fc7a1158c4040e098a65308c699c7",
+    "04-folded.png": "38ed40fcba52673d02168a55dfc5e6346683a967a30585fc31957f0707d50023",
+    "04-folded.state.json": "80c1e5a15de355cd7d3a0b1f41d64d55accf7d3b3c6ef5c5c0794b69a82fa7aa",
+    "replies.json": "7394094ee161323d47386eb919454ccfc52f25c279ced7e6191cc372c27984c9"
+   },
+   "shows": {
+    "01-log.png": "the first of its kind, measured against nothing; look whether page, widget before it did something",
+    "02-details.png": "442,931 texels from 218,122 to 1485,940",
+    "03-map-side.png": "204 texels from 823,433 to 836,453",
+    "04-folded.png": "32,173 texels from 887,255 to 1336,801"
+   }
+  }
+ }
+}

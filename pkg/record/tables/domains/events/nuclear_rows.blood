@@ -1,0 +1,97 @@
+/// Nuclear strikes.
+namespace record.tables.domains.events
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct NuclearWarSupport {
+    pub country: u32
+    pub before_raw: i64
+    pub after_raw: i64
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct NuclearBuildingDamage {
+    pub state: u32
+    pub province: Option<u32>
+    pub controller: u32
+    pub building_type: u32
+    pub amount_raw: i64
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct NuclearUnitDamage {
+    pub handle: u64
+    pub class: u32
+    pub owner: u32
+    pub strength_before: i64
+    pub strength_after: i64
+    pub organisation_before: Option<i64>
+    pub organisation_after: Option<i64>
+    pub manpower_before: i64
+    pub manpower_after: i64
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct NuclearEquipmentLoss {
+    pub country: u32
+    pub wing: bool
+    pub variant: u64
+    pub amount_raw: i64
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct NuclearWingLoss {
+    pub country: u32
+    pub manpower_before: i64
+    pub manpower_after: i64
+}
+
+@derive(Eq, record.rows.Value)
+pub struct NuclearStrikeRefusal {
+    pub part: NuclearStrikePart
+    pub reason: Vec<u8>
+    pub count: u32
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64, check: record.tables.domains.events.check_nuclear_strike)
+pub struct NuclearStrikeRow {
+    @record.rows.Row(key_shift: 0) pub id: u64
+    pub hour: i32
+    @record.rows.Row(nested: true) pub launcher: EventFeedCountry
+    pub nuke_type: u32
+    pub province: u32
+    pub state: u32
+    @record.rows.Row(nested: true) pub owner: EventFeedCountry
+    pub controller: u32
+    @record.rows.Row(nested: true) pub war_support: Vec<NuclearWarSupport>
+    @record.rows.Row(nested: true) pub buildings: Vec<NuclearBuildingDamage>
+    @record.rows.Row(nested: true) pub units: Vec<NuclearUnitDamage>
+    @record.rows.Row(nested: true) pub equipment: Vec<NuclearEquipmentLoss>
+    @record.rows.Row(nested: true) pub refusals: Vec<NuclearStrikeRefusal>
+    @record.rows.Row(nested: true) pub wings: Vec<NuclearWingLoss>
+}
+
+/// What a nuclear strike did, by the kind of damage. The order is the recorded number.
+@derive(Copy, Eq, std.Ord, std.arena.Ordinal)
+pub enum NuclearStrikePart { WarSupport, Buildings, Units, Equipment }
+
+impl record.rows.Value for NuclearStrikePart {
+    fn zero() -> NuclearStrikePart { .WarSupport }
+    fn put(x: NuclearStrikePart, mut out: std.bytes.Bytes) fails { record.Invalid } { out.push_byte(std.arena.Ordinal.index(x).to_u8()) }
+    fn take(bytes: [u8], mut at: u64) -> NuclearStrikePart fails { record.Invalid } {
+        let code = record.codec.take_byte(bytes, mut at)?
+        if code > 3 { fail record.Invalid { why: "unknown nuclear strike part" } }
+        std.arena.Ordinal.of(code.to_u64())
+    }
+}
+
+/// Whether everything of the part was read.
+pub fn NuclearStrikeRow.complete(row: NuclearStrikeRow, part: NuclearStrikePart) -> bool {
+    for refusal in row.refusals { if refusal.part == part { return false } }
+    true
+}
+
+priv fn check_nuclear_strike(row: NuclearStrikeRow) fails { record.Invalid } {
+    for refusal in row.refusals { if refusal.count == 0 { fail record.Invalid { why: "nuclear strike refusal without a count" } } }
+    for unit in row.units { if unit.organisation_before.is_some() != unit.organisation_after.is_some() { fail record.Invalid { why: "nuclear strike unit organisation half recorded" } } }
+}

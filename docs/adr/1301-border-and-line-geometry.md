@@ -16,15 +16,11 @@ Strait adjacency records preserve raster order and later authored updates. An ex
 
 Border textures use the selected quality and sRGB views. Strait art has no quality suffix and keeps linear color. Province and state material can fade with camera height. The resources, infrastructure and manpower modes suppress ordinary province borders. The border pass preserves uses of its authored program, blend and samplers while forcing the map's depth and raster behavior. Hidden stages preserve the bindings needed by following passes. A visual replacement that cannot draw falls back to the recorded effect. Secondary-bank admission removes the edge from the ordinary bucket to avoid a second blend or depth interaction.
 
-[Contour and strip construction](../../crates/viewer-borders/src/borders.rs) · [Class planning and draw pass](../../crates/viewer-borders/src/border_pass.rs) · [Border shader](../../crates/viewer-borders/src/border_shader.rs)
-
 ## Limit frame workers and line detail to what a frame needs
 
 A frame lane runs one job with the same inputs and code the frame would use in place. That preserves the result when thread creation or job submission fails and the frame must run the job itself. The frame waits for these workers, so they use frame priority. The frame owns the outstanding job and joins it when leaving by success, error or unwind. A worker panic propagates when the frame takes the result, with an existing unwind taking precedence.
 
 When zoomed out, fine border and river strips have multiple triangles per pixel. Simplify their paths by bounded deviation while keeping endpoints and authored anchors, then rebuild the strips so they retain their width and colours. Apply the vertical bound independently because a submerged segment fails depth testing. Select the coarse level only where its projected deviation remains below the screen-pixel tolerance. The map camera's height and vertical field of view bound that projection. A free eye can approach a line independently of its height, so it keeps the fine level. A single index buffer stores fine indices before coarse indices for both selections.
-
-[Frame lanes](../../crates/viewer-scene-base/src/lane.rs) · [Line detail](../../crates/viewer-gpu/src/line_lod.rs) · Camera threshold fixtures
 
 ## Replace ordinary edges at recorded demilitarized boundaries
 
@@ -33,8 +29,6 @@ Join complete state flags to current state IDs. Any nonzero raw flag qualifies. 
 Prepare highlighted runs from the ordinary traced meshes on the hour worker. Preserve each edge's base material and its fine and coarse geometry. A secondary selection reason moves the edge out of the ordinary draw. Custom highlights can claim dormant strips at coasts and isolated islands, and take precedence when they overlap demilitarized edges.
 
 Resolve the palette from content. Ground selection uses its province or state entry, and demilitarization uses its selection reason with full alpha and presentation-clock pulses. When the zone display is hidden and ordinary borders show, draw its edges with the ordinary alpha and palette choices. Faction hover is interaction feedback and remains available despite border switches. Keep the material binding sequence even for empty runs so later drawing inherits the same state.
-
-[Boundary preparation, palette and tests](../../crates/viewer-borders/src/demilitarized.rs)
 
 ## Rail and river geometry preserves authored order and recorded topology
 
@@ -54,4 +48,4 @@ River ribbons apply one forward in-place five-point mean with two endpoints reta
 
 River and rail use recorded effect definitions, with an applicable visual replacement preferred when it can be drawn. Shader constants retain the source programme's initialized ranges, including inherited pixel slot state. The high and low river techniques select corresponding diffuse and normal maps. Masks share one texture, with bank blend and opacity in their authored channels. Rivers upload the static geometry once per document and change only the selected range and pipeline on draws.
 
-[Railway geometry](../../crates/viewer-rail/src/railways.rs) · [Rail shader](../../crates/viewer-rail/src/rail_shader.rs) · [River geometry](../../crates/viewer-terrain/src/rivers.rs) · [River shader](../../crates/viewer-terrain/src/river_shader.rs)
+[Borders](../../pkg/map/lines/borders.blood)

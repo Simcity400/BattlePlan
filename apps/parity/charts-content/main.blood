@@ -1,0 +1,220 @@
+/// What texts of the world cost and whether they hold, on a real recording, told by the recording's own content (`campaign.content.Recorded`).
+///
+///     lacks RECORDING ..
+///
+/// names the tables of a world of which a cell is not recorded whose row cannot say so: those that the world refuses, and those that it reads all the
+/// same because no script asks for that column. In the middle and at the end of each stretch of each history.
+///
+///     steps RECORDING HISTORY HOUR COUNT GAME USER CACHE DATASET ..
+///
+/// goes hour by hour through COUNT hours with the names of each dataset, as a campaign that plays does, and holds the names of every hour against
+/// those that somebody tells who has told nothing before.
+///
+///     pages RECORDING HISTORY HOUR GAME USER CACHE DATASET SEARCH ..
+///
+/// times a page of 40 and of 256 rows of a log, and one of 256 for each SEARCH: in one task, and with the texts told beside the frames.
+namespace parity_charts_content
+
+struct Failed { message: str }
+priv fn failed(why: str) -> Failed { Failed { message: why.clone() } }
+priv const USAGE: str = "lacks RECORDING ..\nsteps RECORDING HISTORY HOUR COUNT GAME USER CACHE DATASET ..\npages RECORDING HISTORY HOUR GAME USER CACHE DATASET SEARCH .."
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    let args = std.os.args()
+    let done = try {
+        if args.len() < 2 { fail failed(USAGE) }
+        provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C } {
+            if args[0] == "lacks" { for path in args[1..] { lacks(path)? } } else if args[0] == "steps" && args.len() > 8 {
+                let work = Work.Steps { count: number_of(args[4])?, names: args[8..].to_vec() }
+                opened_with(args[1], args[2], hour_of(args[3])?, places_of(args[5..8]), work)?
+            } else if args[0] == "pages" && args.len() > 7 {
+                let work = Work.Pages { name: args[7].clone(), searches: args[8..].to_vec() }
+                opened_with(args[1], args[2], hour_of(args[3])?, places_of(args[4..7]), work)?
+            } else { fail failed(USAGE) }
+        }
+    }
+    if done is .Err(Failed { message }) {
+        std.sys.Stdio.eprintln(message)
+        return 1
+    }
+    0
+}
+priv fn say(text: str) needs { std.sys.Stdio } fails { Failed } { std.sys.Stdio.write_out("$text\n") catch { std.sys.IoError { .. } => fail failed("nobody reads what is printed") } }
+priv fn number_of(text: str) -> u64 fails { Failed } { std.num.parse_u64(text) catch { _ => fail failed("$text is no number") } }
+priv fn hour_of(text: str) -> i32 fails { Failed } { number_of(text)?.to_i32() }
+priv fn places_of(folders: [str]) -> content.layers.ResolveOptions { content.layers.ResolveOptions { game_dir: folders[0].clone(), user_dir: folders[1].clone(), cache_dir: folders[2].clone() } }
+priv fn opened(path: str) -> campaign.open.Campaign needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    campaign.open.Campaign.start(campaign.open.Opening { path: path.clone(), joins: std.BTreeMap.new() }, record.write.Stop.new()) catch { why => fail failed(why.text()) }
+}
+
+priv fn lacks(path: str) needs { record.file.Reading, std.tasks.Tasks, std.sys.Stdio } fails { Failed } {
+    let own = opened(path)?
+    defer own.close()
+    let on: view record.file.Recording = own.recording
+    let (refused, spared): (Vec<str>, Vec<str>) = ([], [])
+    let hours: u64 = 0
+    for line in own.lines {
+        for stretch in line.stretches {
+            for hour in [stretch.first + (stretch.last - stretch.first) / 2, stretch.last] {
+                let .Some(run) = on.run(stretch.run) else { continue }
+                hours += 1
+                let kept = record.hour.Kept.nothing()
+                let rows = script.triggers.Rows.read(on, kept, record.file.RunHour { run: stretch.run, hour }, stretch.first)
+                let parts = [record.hour.Part.whole(table) for table in script.triggers.TABLES]
+                let whole = record.hour.rows_with(on, kept, run, parts, hour)
+                for at in 0..script.triggers.TABLES.len() {
+                    let .Err(why) = whole[at].rows else { continue }
+                    let told = why.told_at(hour)
+                    if !told.contains(CANNOT_SAY) { continue }
+                    let table = script.triggers.TABLES[at]
+                    let name = table.name()
+                    if rows.is_complete(table) { if !spared.contains(name) { spared.push(name.clone()) } } else if !refused.contains(name) { refused.push(name.clone()) }
+                }
+            }
+        }
+    }
+    say("$path: $hours hours; refused for a column that is not recorded: ${std.text.join(refused, " ")}; read all the same because no script asks for it: ${std.text.join(spared, " ")}")?
+}
+priv const CANNOT_SAY: str = "is not recorded and its row cannot say so"
+
+priv enum Work { Steps { count: u64, names: Vec<str> }, Pages { name: str, searches: Vec<str> } }
+/// What names are told with.
+@derive(Copy)
+priv struct Ground { recording: view record.file.Recording, line: view record.hour.Line, place: u64, files: view campaign.content.Files, countries: view campaign.content.Countries, stop: view content.layers.Stop, hour: i32 }
+
+/// The recording is opened twice: names rest on the one that stays as it is while the other makes its findings.
+priv fn opened_with(path: str, history: str, hour: i32, places: content.layers.ResolveOptions, work: Work) needs { campaign.content.Reading, record.file.Reading, std.tasks.Tasks, std.sys.Stdio, std.sys.Clock } fails { Failed } {
+    let beside = opened(path)?
+    defer beside.close()
+    let own = opened(path)?
+    defer own.close()
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let .Some(records) = beside.records() else { fail failed("$path does not say what it was recorded with") }
+    let (stop, memory, book) = (content.layers.Stop.new(), content.layers.Memory.new(), campaign.content.NameBook.new())
+    let files = campaign.content.Files.open(beside.recording, records, places, stop, mut memory, mut unpacker)
+    defer files.close()
+    let datasets = match work { .Steps { names, .. } => found(names)?, .Pages { name, .. } => found([name.clone()])? }
+    let known = campaign.content.Content.nothing(files)
+    defer known.close()
+    known.read(files, campaign.content.parts_of(datasets), stop) catch { failure => fail failed(failure.why) }
+    let .Some(campaign.open.LineIndex { index: place }) = own.line_of(record.hour.BranchId { number: number_of(history)? }) else { fail failed("$path holds no such history") }
+    let countries = campaign.content.Countries.read(mut known, files, mut book, beside.recording, beside.held_columns(), beside.lines[place], stop) catch { failure => fail failed(failure.why) }
+    let on = Ground { recording: beside.recording, line: beside.lines[place], place, files, countries, stop, hour }
+    let asking = campaign.content.Telling.new()
+    let done = provide { campaign.content.Recorded(known, countries, asking, beside.recording, beside.lines[place], false) } { try made_ready(mut own, datasets) }
+    asking.close()
+    done?
+    match work {
+        .Steps { count, .. } => { for dataset in datasets { stepped(on, mut known, mut own, dataset, count)? } }
+        .Pages { searches, .. } => {
+            paged(on, mut known, own, datasets[0], 40, "")?
+            paged(on, mut known, own, datasets[0], 256, "")?
+            for search in searches { paged(on, mut known, own, datasets[0], 256, search)? }
+        }
+    }
+}
+priv fn made_ready(mut own: campaign.open.Campaign, datasets: [facts.all.Dataset]) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Failed } { own.show(datasets) catch { why => fail failed(why.text()) } }
+priv fn found(names: [str]) -> Vec<facts.all.Dataset> fails { Failed } {
+    let datasets = [dataset for dataset in facts.all.every_dataset() if std.slice.any(names, { name => name == dataset.descriptor().name })]
+    if datasets.len() < names.len() { fail failed("not every one of these is a dataset") }
+    datasets
+}
+
+/// The names of every row at an hour. Nothing: no run covers it.
+priv fn named(on: Ground, known: campaign.content.Content, own: campaign.open.Campaign, telling: campaign.content.Telling, dataset: facts.all.Dataset, hour: i32, mut out: facts.all.Answers) -> Option<facts.kit.Names> needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    let told: Result<Option<facts.kit.Names>, Failed> = provide { campaign.content.Recorded(known, on.countries, telling, on.recording, on.line, false) } { try told_at(on, own, facts.all.Questions.of([dataset]), hour, mut out) }
+    told?
+}
+priv fn told_at(on: Ground, own: campaign.open.Campaign, questions: facts.all.Questions, hour: i32, mut out: facts.all.Answers) -> Option<facts.kit.Names> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Failed } {
+    if (try own.answers(on.place, hour, questions, mut out)) is .Err(why) { if why is .Gap(_) { return .None } else { fail failed(why.text()) } }
+    if !out.pages.is_empty() {
+        let rows: Vec<u32> = [row.to_u32() for row in 0..out.pages[0].page.rows.len()]
+        return .Some(own.page_names(on.place, mut out, 0, rows) catch { why => fail failed(why.text()) })
+    }
+    let rows: Vec<u32> = [row.to_u32() for row in 0..out.of[0].answer.keys.len()]
+    .Some(own.names(on.place, mut out, 0, rows) catch { why => fail failed(why.text()) })
+}
+/// Reads what nobody expected. Whether there was any.
+priv fn read_on(on: Ground, mut known: campaign.content.Content) -> bool needs { campaign.content.Reading, record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    let lacked = known.surprises()
+    if lacked.is_empty() { return false }
+    known.read_lacked(on.files, lacked, on.stop) catch { failure => fail failed(failure.why) }
+    true
+}
+priv fn us(timer: std.time.Timer) -> u64 needs { std.sys.Clock } { timer.elapsed_ns() / 1000 }
+
+priv fn stepped(on: Ground, mut known: campaign.content.Content, mut own: campaign.open.Campaign, dataset: facts.all.Dataset, count: u64) needs { campaign.content.Reading, record.file.Reading, std.tasks.Tasks, std.sys.Stdio, std.sys.Clock } fails { Failed } {
+    let hours: Vec<i32> = [on.hour + step.to_i32() for step in 0..count]
+    let (fresh, others, texts, rows): (Vec<facts.kit.Names>, u64, u64, u64) = ([], 0, 0, 0)
+    for hour in hours {
+        loop {
+            let alone = campaign.content.Telling.new()
+            let out = facts.all.Answers.nothing()
+            let names = try named(on, known, own, alone, dataset, hour, mut out)
+            alone.close()
+            if read_on(on, mut known)? { continue }
+            let .Some(whole) = names? else { fail failed("no run covers hour $hour") }
+            fresh.push(whole)
+            break
+        }
+    }
+    let telling = campaign.content.Telling.new()
+    defer telling.close()
+    let (out, times): (facts.all.Answers, Vec<u64>) = (facts.all.Answers.nothing(), [])
+    for at in 0..hours.len() {
+        let timer = std.time.Timer.start()
+        let names = named(on, known, own, telling, dataset, hours[at], mut out)?
+        times.push(us(timer))
+        // Between two frames, as an app does: what the texts looked at is held from then on.
+        own.hold_for_texts(telling.tables())
+        let held = provide { campaign.content.Recorded(known, on.countries, telling, on.recording, on.line, false) } { try made_ready(mut own, [dataset]) }
+        held?
+        let .Some(names) = names else { continue }
+        if names.texts != fresh[at].texts || names.lists != fresh[at].lists { others += 1 }
+        if at > 0 && fresh[at].texts != fresh[at - 1].texts { texts += 1 }
+        rows = std.num.max(rows, if names.texts.is_empty() { 0 } else { names.texts[0].len() })
+    }
+    let first = times[0]
+    times = times[1..].to_vec()
+    times.sort()
+    say("STEP|${dataset.descriptor().name}?${dataset.descriptor().choices}|rows $rows|first $first us|median ${times[times.len() / 2]}|95 of 100 ${times[times.len() * 95 / 100]}|longest ${times[times.len() - 1]}|hours whose texts changed $texts|OTHERWISE than told alone $others")?
+}
+
+priv fn paged(on: Ground, mut known: campaign.content.Content, own: campaign.open.Campaign, dataset: facts.all.Dataset, limit: u32, search: str) needs { campaign.content.Reading, record.file.Reading, std.tasks.Tasks, std.sys.Stdio, std.sys.Clock } fails { Failed } {
+    let questions = facts.all.Questions { pages: [facts.all.PageQuestion { dataset, ask: facts.kit.PageAsk { limit, sift: facts.kit.Sift { search: search.clone() } } }] }
+    let spent: u64 = 0
+    let whole: Option<facts.kit.Names> = .None
+    loop {
+        let telling = campaign.content.Telling.new()
+        let out = facts.all.Answers.nothing()
+        let timer = std.time.Timer.start()
+        let names: Result<Option<facts.kit.Names>, Failed> = provide { campaign.content.Recorded(known, on.countries, telling, on.recording, on.line, false) } { try told_at(on, own, questions, on.hour, mut out) }
+        spent = us(timer)
+        telling.close()
+        whole = names?
+        if !read_on(on, mut known)? { break }
+    }
+    // The task that draws and somebody beside it.
+    let (turn, worker) = (campaign.content.Telling.beside(), campaign.content.Telling.new())
+    defer turn.close()
+    defer worker.close()
+    let (longest, turns, beside): (u64, u64, u64) = (0, 0, 0)
+    let last: Option<facts.kit.Names> = .None
+    loop {
+        let out = facts.all.Answers.nothing()
+        let timer = std.time.Timer.start()
+        let names: Result<Option<facts.kit.Names>, Failed> = provide { campaign.content.Recorded(known, on.countries, turn, on.recording, on.line, false) } { try told_at(on, own, questions, on.hour, mut out) }
+        let due = turn.due()
+        longest = std.num.max(longest, us(timer))
+        turns += 1
+        last = names?
+        let .Some(texts) = due else { break }
+        let telling = std.time.Timer.start()
+        let told = known.tell_due(worker, on.recording, own.held_columns(), texts)
+        beside += us(telling)
+        if !(turn.take(told) is .Some(true)) || turns > 20 { break }
+    }
+    let rows = if whole is .Some(names) && !names.texts.is_empty() { names.texts[0].len() } else { 0 }
+    say("PAGE|${dataset.descriptor().name}|limit $limit|search \"$search\"|rows $rows|in one task $spent us|beside: longest turn $longest us of $turns, the worker $beside us|the same names ${if whole is .Some(one) && last is .Some(other) { one.texts == other.texts } else { false }}")?
+}

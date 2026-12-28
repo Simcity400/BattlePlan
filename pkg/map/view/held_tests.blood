@@ -1,0 +1,1502 @@
+namespace map.view
+
+priv const CUTOFFS: map.layers.run.Limits = map.layers.run.Limits {
+    counters: 900.0f32, units: 120.0f32, ships: 240.0f32, unit_arrows: 875.0f32, land_combats: 1500.0f32, naval_combats: 1500.0f32, naval_missions: 1600.0f32
+    bases: 900.0f32, map_objects: 1100.0f32, sprawl: 220.0f32, railways: 300.0f32, weather: 1500.0f32, fog: 400.0f32, map_text: 500.0f32, labels: 1100.0f32
+    names: 260.0f32, snow_grade: 700.0f32
+}
+
+priv fn shown_options(mode: str) -> map.layers.run.MapOptions {
+    let graphics = content.settings.map_display.MapGraphics.default()
+    map.layers.run.MapOptions {
+        mode: map.modes.MapMode.parse(mode) ?? .Stock(.Default), country: .Recorded, fog: true, graphics, sound: false, audio: content.settings.map_display.MapAudio.default()
+        overlay: map.layers.run.Overlay.shown(graphics, .None), player_counters: false, selected: .None
+    }
+}
+
+priv fn at_height(height: f32) -> map.layers.run.Heights { map.layers.run.Heights { height, target: .None } }
+
+/// Reads whatever is left and takes it in. Answers which steps that took.
+priv fn held_whole(mut held: Held, on: record.file.Recording) -> Vec<HoldStep> needs { record.file.Reading, std.tasks.Tasks, sys.process.Native } {
+    let steps: Vec<HoldStep> = []
+    let turns: u64 = 0
+    while held.next() is .Some(step) {
+        let news = held.read(on, step)
+        assert held.take(news) is .Some(_) && steps.len() < 20 && turns < 2_000
+        turns += 1
+        if steps.is_empty() || steps[steps.len() - 1] != step { steps.push(step) }
+    }
+    steps
+}
+
+test "a recording is held step by step beside the pictures, and more of it for another mode" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.process.Native } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let options = shown_options("default")
+        let moment = map.hour.Moment { at: record.file.RunHour { run: 1, hour: 1_200 }, read_from: 1_000 }
+        let (held, first) = Held.at_first(on, options, at_height(1800.0f32), CUTOFFS, moment)
+        assert first.columns.moment() == .Some(moment)
+        let political = map.layers.run.LayerSet.of(options, at_height(1800.0f32), CUTOFFS).wanted(.Front)
+        assert !political.tables.is_empty() && !held.history.lacks(political).is_empty()
+        let steps = held_whole(mut held, on)
+        assert steps == [HoldStep.Ahead, .Runs, .Columns].to_vec()
+        assert held.history.lacks(held.all).is_empty() && held.bytes() > 0 && held.told().is_empty()
+        // The same options want nothing more, those of another mode its own columns.
+        held.ask(options, CUTOFFS)
+        assert held.next() is .None
+        held.ask(shown_options("ideology"), CUTOFFS)
+        assert held.next() == .Some(.Columns)
+        let more = held_whole(mut held, on)
+        assert more[0] == .Columns && held.next() is .None
+        // What a view reads for itself is held as well: here a table that no layer asks for.
+        let own = OwnReads { version: 1, ..OwnReads.nothing() }
+        let table_count: u64 = record.tables.TABLE_COUNT
+        for id in 0..table_count.to_u16() {
+            let wanted_already = held.all.tables.any({ known => known.table == record.file.TableId.Recorded(id) })
+            if !wanted_already && own.front.tables.is_empty() && record.tables.Table.of(id) is .Some(table) { own.front.table(table) }
+        }
+        assert !held.history.lacks(own.front).is_empty()
+        held.ask_own(own)
+        assert held.next() == .Some(.Columns)
+        let _ = held_whole(mut held, on)
+        held.ask_own(own)
+        assert held.next() is .None && held.history.lacks(own.front).is_empty()
+        // A recording that has not grown has nothing new.
+        let same = held.read(on, .Runs)
+        assert held.take(same) is .Some(_) && held.next() is .None
+        // A view begins with the hour that was read first.
+        let slot = HourSlot.new(held.history)
+        slot.begin_with(first, held.history)
+        assert slot.pair.shown.moment() == .Some(moment) && slot.shown is .None && slot.layers.refusals().is_empty()
+    }
+}
+
+test "from the first picture near the ground on every hour comes whole out of the memory, or the one before stays" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.process.Native } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let run: view record.file.RunDirectory = on.runs[0].directory
+        // On in small steps, back, and to the far end of the run at once.
+        for way in [3i32, -2, run.through - run.first] {
+            let begins = if way < 0 { run.through } else { run.first }
+            let (held, first) = Held.at_first(on, shown_options("default"), at_height(100.0f32), CUTOFFS, map.hour.Moment { at: record.file.RunHour { run: run.run, hour: begins }, read_from: run.first })
+            assert !held.seen_now().without(held.far).tables.is_empty() && held.next() == .Some(.Ahead)
+            let pair = map.hour.Pair { shown: map.hour.HourColumns.of(held.history, first.wanted), spare: map.hour.HourColumns.of(held.history, first.wanted) }
+            let chosen = pair.shown.choose(first.wanted)
+            pair.shown = first.columns
+            let (hour, seen, steps): (i32, u64, u64) = (begins, 0, 0)
+            while held.next() is .Some(step) {
+                // Two pictures while a step is read.
+                for _ in 0..2 {
+                    hour = std.num.min(std.num.max(hour + way, run.first), run.through)
+                    let asked = map.hour.Moment { at: record.file.RunHour { run: run.run, hour }, read_from: run.first }
+                    let before = pair.shown.moment()
+                    let has_gone = pair.go_held(on, held.history, asked, chosen)
+                    held.tell(asked.at, if before is .Some(own) && !has_gone { own.at } else { asked.at }, at_height(100.0f32), !has_gone, false)
+                    assert held.asked_now() == asked.at
+                    assert pair.shown.moment() == (if has_gone { .Some(asked) } else { before }) && pair.shown.has_what_comes(on, held.history, chosen)
+                    if has_gone { seen += 1 }
+                }
+                let news = held.read(on, step)
+                assert held.take(news) is .Some(_) && steps < 2_000
+                steps += 1
+            }
+            let last = map.hour.Moment { at: record.file.RunHour { run: run.run, hour }, read_from: run.first }
+            if !pair.go_held(on, held.history, last, chosen) { assert pair.spare.awaited(on, held.history, chosen) == [] }
+            assert seen > 0 && held.plans.is_empty() && !held.awaits_columns() && held.direction == (if way < 0 { -1 } else { 1 })
+            assert pair.go_held(on, held.history, last, chosen) && pair.shown.moment() == .Some(last)
+        }
+    }
+}
+
+/// How many steps it takes until the memory has all of these columns for the hour, and how many until nothing is left to be read.
+priv fn steps_until(mut held: Held, on: record.file.Recording, wanted: map.hour.Wanted, moment: map.hour.Moment) -> (u64, u64) needs { record.file.Reading, std.tasks.Tasks, sys.process.Native } {
+    let (soon, steps): (Option<u64>, u64) = (.None, 0)
+    loop {
+        if soon is .None {
+            let columns = map.hour.HourColumns.of(held.history, wanted)
+            let chosen = columns.choose(wanted)
+            columns.begin(moment)
+            held.history.at(chosen, mut columns)
+            columns.take_held_logs(on, held.history, chosen)
+            if columns.has_what_comes(on, held.history, chosen) { soon = .Some(steps) }
+        }
+        let .Some(step) = held.next() else { return (soon ?? std.u64.MAX, steps) }
+        // Small pieces, so that their order can be told.
+        for _ in 0..12 { for plan in mut held.plans { plan.halve() } }
+        let news = held.read(on, step)
+        assert held.take(news) is .Some(_) && steps < 5_000
+        steps += 1
+    }
+}
+
+test "another mode, another height and another hour are all read first, also when a plan is under way" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.process.Native } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let run: view record.file.RunDirectory = on.runs[0].directory
+        let (far, near) = (at_height(1800.0f32), at_height(100.0f32))
+        for what in ["mode", "height"] {
+            let begins = map.hour.Moment { at: record.file.RunHour { run: run.run, hour: run.first }, read_from: run.first }
+            let (held, _) = Held.at_first(on, shown_options("default"), far, CUTOFFS, begins)
+            let turns: u64 = 0
+            while held.plans.is_empty() || turns < 4 {
+                let .Some(step) = held.next() else { break }
+                let news = held.read(on, step)
+                assert held.take(news) is .Some(_) && turns < 100
+                turns += 1
+            }
+            assert held.plans.len() == 1 && !held.plans[0].is_done()
+            // Far from the hours of the first picture.
+            let asked = map.hour.Moment { at: record.file.RunHour { run: run.run, hour: run.through - 5 }, read_from: run.first }
+            let before = held.seen_now()
+            assert !held.is_missed.load(.Acquire)
+            if what == "mode" {
+                held.tell(asked.at, asked.at, far, false, false)
+                // The step at hand ends, for nobody can name the columns before.
+                held.tell_options(shown_options("ideology"))
+                assert held.is_missed.load(.Acquire)
+                held.ask(shown_options("ideology"), CUTOFFS)
+                assert held.lacks_plan && held.next() == .Some(.Columns)
+            } else {
+                held.tell(asked.at, asked.at, near, false, true)
+                assert held.is_missed.load(.Acquire) && !held.lacks_plan
+            }
+            let more = held.seen_now().without(before)
+            assert !more.tables.is_empty()
+            let (soon, all) = steps_until(mut held, on, more, asked)
+            assert soon < all && held.plans.is_empty() && !held.awaits_columns()
+            // Whoever waits for the same thing once more does not end the next step.
+            held.tell(asked.at, asked.at, held.heights_now(), true, true)
+            held.tell_options(held.asked[0])
+            assert !held.is_missed.load(.Acquire)
+        }
+    }
+}
+
+test "a step for which there is no memory is put off, and nothing is lost by it" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.process.Native } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let (held, _) = Held.at_first(on, shown_options("default"), at_height(1800.0f32), CUTOFFS, map.hour.Moment { at: record.file.RunHour { run: 1, hour: 1_200 }, read_from: 1_000 })
+        let (asked_for, refused, turns): (Vec<u64>, u64, u64) = ([], 0, 0)
+        while held.next() is .Some(step) {
+            // Every other time there is none.
+            let has_room = turns % 2 == 1
+            let bytes: u64 = 0
+            let news = held.read_if(on, step) { asked =>
+                bytes = asked
+                has_room
+            }
+            asked_for.push(bytes)
+            assert news.is_put_off != has_room && held.take(news) is .Some(_) && held.is_put_off != has_room && turns < 5_000
+            if !has_room {
+                refused += 1
+                assert held.next() == .Some(step) && held.told().len() == 1
+            }
+            turns += 1
+        }
+        assert refused > 3 && held.told().is_empty() && held.history.lacks(held.all).is_empty() && !held.awaits_columns()
+        // The next piece of a plan asks for less.
+        assert asked_for.any({ bytes => bytes < asked_for[0] / 2 })
+        // The computer has room for a piece, and never for more than there is.
+        assert sys.process.memory_fits(1 << 20) && !sys.process.memory_fits(1 << 50)
+    }
+}
+
+test "a step just short of memory can resume and a file without order plans still tells the hour before the first fill" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let moment = map.hour.Moment { at: record.file.RunHour { run: 1, hour: 1_200 }, read_from: 1_000 }
+        let plans = OwnReads { version: 1, ..OwnReads.nothing() }
+        plans.front.bytes(map.hour.bytes(.ArmyOrderPlans, "assigned_divisions"))
+        let (held, _) = Held.at_first_with(on, shown_options("default"), at_height(1800.0f32), CUTOFFS, plans, moment)
+        for _ in map.hour.HOURS_BESIDE {
+            assert held.next() == .Some(.Ahead)
+            assert held.take(held.read_if(on, .Ahead, { _ => true })) is .Some(_)
+        }
+        assert held.next() == .Some(.Runs)
+        let room: u64 = 0
+        let probe = held.read_if(on, .Runs) { asked => room = asked; false }
+        assert room > 0 && probe.is_put_off && held.take(probe) is .Some(_)
+        let short = held.read_if(on, .Runs) { asked => asked <= room - 1 }
+        assert short.is_put_off && held.take(short) is .Some(_) && held.next() == .Some(.Runs)
+        let enough = held.read_if(on, .Runs) { asked => asked <= room + 1 }
+        assert !enough.is_nothing() && held.take(enough) is .Some(_) && held.next() == .Some(.Columns) && held.plans.is_empty()
+        let shown = map.hour.HourColumns.of(held.history, plans.front)
+        let chosen = shown.choose(plans.front)
+        map.hour.show(on, held.history, held.near, moment, chosen, mut shown)
+        assert shown.moment() == .Some(moment)
+        assert shown.look(held.history).seen(.ArmyOrderPlans)? is .NotRecorded { .. } | .Unavailable { .. }
+    }
+}
+
+test "no map step demands 512 MiB and a mid-step memory refusal pauses cleanly instead of continuing" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let run: view record.file.RunDirectory = on.runs[0].directory
+        let moment = map.hour.Moment { at: record.file.RunHour { run: run.run, hour: run.first }, read_from: run.first }
+        // Every step of a small recording, including opening packed eras and starting anew, fits well under 16 MiB.
+        let (held, _) = Held.at_first(on, shown_options("default"), at_height(100.0f32), CUTOFFS, moment)
+        held.history.packs_from = 0
+        let ceiling: u64 = 16 * 1024 * 1024
+        let (max_asked, turns): (u64, u64) = (0, 0)
+        while held.next() is .Some(step) {
+            let news = held.read_if(on, step) { asked =>
+                max_asked = std.num.max(max_asked, asked)
+                asked <= ceiling
+            }
+            assert !news.is_put_off && held.take(news) is .Some(_) && turns < 2_000
+            turns += 1
+        }
+        assert max_asked > 0 && max_asked <= ceiling && held.history.lacks(held.all).is_empty()
+        // Jumping to the end opens packed eras well under the ceiling too.
+        let there = record.file.RunHour { run: run.run, hour: run.through }
+        held.tell(there, moment.at, held.heights_now(), false, false)
+        assert held.next() == .Some(.Open)
+        let open_asked: u64 = 0
+        let opened = held.read_if(on, .Open) { asked =>
+            open_asked = std.num.max(open_asked, asked)
+            asked <= ceiling
+        }
+        assert !opened.is_put_off && open_asked <= ceiling && held.take(opened) is .Some(_)
+        let anew_asked: u64 = 0
+        let rebuilt = held.anew(on, moment) { asked =>
+            anew_asked = std.num.max(anew_asked, asked)
+            asked <= ceiling
+        }
+        assert rebuilt is .Some(_) && anew_asked > 0 && anew_asked <= ceiling
+
+        // Mid-step refusal during a multi-section fill piece: the initial check passes, a later check inside the step fails.
+        let (mid, _) = Held.at_first(on, shown_options("default"), at_height(100.0f32), CUTOFFS, moment)
+        let prep: u64 = 0
+        while mid.plans.is_empty() && mid.next() is .Some(step) {
+            assert mid.take(mid.read_if(on, step) { _ => true }) is .Some(_) && prep < 100
+            prep += 1
+        }
+        assert !mid.plans.is_empty() && mid.next() == .Some(.Columns)
+        // A missing picture asks us to hurry during the first wave. Finish that wave, then yield with everything else still to read.
+        let admissions: u64 = 0
+        let rushed = mid.read_if(on, .Columns) { _ =>
+            admissions += 1
+            if admissions == 2 { mid.hurry() }
+            true
+        }
+        assert admissions == 2
+        assert !rushed.is_put_off && mid.take(rushed) is .Some(_)
+        let checks: u64 = 0
+        let cut = mid.read_if(on, .Columns) { _ =>
+            checks += 1
+            checks <= 2
+        }
+        // The step checked memory again mid-step, paused with a notice instead of continuing, and finishes once memory returns.
+        assert checks > 2 && cut.is_put_off && !cut.is_nothing()
+        assert mid.take(cut) is .Some(_) && mid.is_put_off && mid.told().len() == 1
+        let rest: u64 = 0
+        while mid.next() is .Some(step) {
+            assert mid.take(mid.read_if(on, step) { _ => true }) is .Some(_) && rest < 2_000
+            rest += 1
+        }
+        assert mid.told().is_empty() && mid.history.lacks(mid.all).is_empty()
+    }
+}
+
+test "a refused wave halves the next piece even when accepting partial work" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let run: view record.file.RunDirectory = on.runs[0].directory
+        let moment = map.hour.Moment { at: record.file.RunHour { run: run.run, hour: run.first }, read_from: run.first }
+        let (mid, _) = Held.at_first(on, shown_options("default"), at_height(100.0f32), CUTOFFS, moment)
+        let prep: u64 = 0
+        while mid.plans.is_empty() && mid.next() is .Some(step) {
+            assert mid.take(mid.read_if(on, step) { _ => true }) is .Some(_) && prep < 100
+            prep += 1
+        }
+        assert !mid.plans.is_empty() && mid.next() == .Some(.Columns)
+        let before = mid.plans[0].piece_limits()
+        let checks: u64 = 0
+        let cut = mid.read_if(on, .Columns) { _ =>
+            checks += 1
+            checks <= 2
+        }
+        assert checks > 2 && cut.is_put_off && mid.take(cut) is .Some(_) && mid.is_put_off && mid.told().len() == 1
+        let after = mid.plans[0].piece_limits()
+        assert after.0 == before.0 / 2 && after.1 == before.1 / 2
+    }
+}
+
+test "a waiting picture interrupts a fill after the first wave" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let run: view record.file.RunDirectory = on.runs[0].directory
+        let moment = map.hour.Moment { at: record.file.RunHour { run: run.run, hour: run.first }, read_from: run.first }
+        let (mid, _) = Held.at_first(on, shown_options("default"), at_height(100.0f32), CUTOFFS, moment)
+        let prep: u64 = 0
+        while mid.plans.is_empty() && mid.next() is .Some(step) {
+            assert mid.take(mid.read_if(on, step) { _ => true }) is .Some(_) && prep < 100
+            prep += 1
+        }
+        assert !mid.plans.is_empty() && mid.next() == .Some(.Columns)
+        let stop = std.sync.Atomic.new(true)
+        let waves: u64 = 0
+        let piece = mid.plans[0].next_piece_if(mid.history, on, stop, mid.seen_now(), .None, false) { _ =>
+            waves += 1
+            true
+        }
+        let _ = std.sync.Atomic.into_inner(move stop)
+        assert piece.epochs > 0 && waves == 1
+    }
+}
+
+test "per-wave memory checks charge actual distinct raw sections and saved looks" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        let writer = record.write.Writer.create(std.sys.Fs.open("r", .ReadWriteCreate)?, record.write.LIVE_RULES)?
+        defer writer.close()
+        let run = writer.begin_run(3, record.file.RunStart { first: 1_000, ..record.file.RunStart.nowhere() })?
+        let spec = record.write.hours.recorded_tables(.Full)[record.tables.Table.ArmyOrderPlans.id().to_u64()].declared.clone()
+        let _ = writer.declare(run, spec)?
+        let land_spec = record.write.hours.recorded_tables(.Full)[record.tables.Table.LandCombats.id().to_u64()].declared.clone()
+        let _ = writer.declare(run, land_spec)?
+        let .Some(col) = record.tables.Table.ArmyOrderPlans.columns().find_index({ c => c.name == "assigned_divisions" }) else { assert false; return }
+        for hour in 1_000i32..1_040 {
+            let row = writer.runs[run].states[0].born(record.file.Key { high: 0, low: 1 })?
+            writer.runs[run].states[0].set(row, col.to_u16(), .Bytes(Vec.filled(1_024, (hour - 1_000).to_u8())))?
+            let _ = writer.runs[run].states[1].born(record.file.Key { high: 0, low: 1 })?
+            writer.end_hour(run, hour)?
+        }
+        writer.put_named(record.looks.section_of(3), Vec.filled(40_000, 0u8))?
+        writer.finish_run(3, [])?
+        writer.commit()?
+
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let moment = map.hour.Moment { at: record.file.RunHour { run: 3, hour: 1_000 }, read_from: 1_000 }
+        let wanted = map.hour.Wanted.nothing()
+        wanted.bytes(map.hour.bytes(.ArmyOrderPlans, "assigned_divisions"))
+        let (history, _) = map.hour.History.at_first(on, wanted, moment)
+        // A 16 KiB limit must refuse unpacking a >40 KiB section even though the single-row estimate is smaller.
+        let max_seed: u64 = 0
+        let ahead = history.look_ahead_if(on, moment.at, 1, map.hour.HOURS_BESIDE[0]) { asked =>
+            max_seed = std.num.max(max_seed, asked)
+            asked <= 16_384
+        }
+        assert ahead.is_put_off && max_seed >= 40_000
+
+        // Saved map-looks decoding charges at least the saved section raw size even after halving look_hours to 32.
+        let followed = history.follow(on)
+        assert history.take(followed)
+        let look_wanted = map.hour.Wanted.nothing()
+        look_wanted.look(.Colour, record.looks.Rules.of([100, 200, 300, 400, 500, 600]))
+        let plan = history.plan_fill(on, [map.hour.Need { wanted: look_wanted, share: map.hour.NEAR_SHARE }], moment.at, 1)
+        assert history.begin_fill(mut plan)
+        for _ in 0..8 { plan.halve() }
+        assert plan.piece_limits().1 == 32
+        let stop = std.sync.Atomic.new(false)
+        let max_looks: u64 = 0
+        let piece = plan.next_piece_if(history, on, stop, map.hour.Wanted.nothing(), .None, false) { asked =>
+            max_looks = std.num.max(max_looks, asked)
+            asked <= 20_000
+        }
+        let _ = std.sync.Atomic.into_inner(move stop)
+        assert piece.is_put_off && max_looks >= 40_000
+
+        // The saved bytes above do not decode. Recomputing needs the battle keys unless they are already held.
+        let rules = record.looks.Rules.of([100, 200, 300, 400, 500, 600])
+        let keys = record.hour.Kept.of_keys(on, record.looks.keyed_tables(), [3])
+        assert keys.bytes() > 0
+        let claims: Vec<u64> = []
+        for cached in [false, true] {
+            let kept = if cached { keys } else { record.hour.Kept.nothing() }
+            let asked: Vec<u64> = []
+            let _ = try record.looks.of_hours_if(on, 0, 1_000, 1_039, rules, record.write.Stop.new(), mut unpacker, .Some(kept)) { bytes =>
+                asked.push(bytes)
+                asked.len() == 1
+            }
+            assert !asked.is_empty() && asked[0] >= 40_000
+            claims.push(if asked.len() == 2 { asked[1] } else { 0 })
+        }
+        assert claims[0] == claims[1] + 4 * keys.bytes()
+    }
+}
+
+/// The drive of the recording answers nothing.
+priv layer SilentDrive: std.sys.Fs needs { std.sys.Fs } {
+    fn read_at(_fd: std.os.Fd, _at: u64, _count: u64, mut _into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { fail std.sys.io(.TimedOut, "") }
+    ..
+}
+/// Asks each step of a drive that is silent first, and then of the same one when it answers again. Which steps were refused.
+priv fn refused_steps(on: record.file.Recording, moment: map.hour.Moment) -> Vec<HoldStep> needs { record.file.Reading, std.tasks.Tasks } {
+    let (held, _) = Held.at_first(on, shown_options("default"), at_height(1800.0f32), CUTOFFS, moment)
+    let (refused, turns): (Vec<HoldStep>, u64) = ([], 0)
+    while held.next() is .Some(step) {
+        let (before, marks) = (held.history.memory(), held.past.marks.version)
+        let news = provide { SilentDrive } { held.read_if(on, step) { _ => true } }
+        let is_unread = news.is_nothing()
+        assert held.take(news) is .Some(_) && turns < 5_000
+        turns += 1
+        if !is_unread { continue }
+        if !refused.contains(step) { refused.push(step) }
+        assert held.next() == .Some(step) && held.history.memory() == before && held.past.marks.version == marks && held.why_unread() is .Some(_) && held.told().len() == 1
+        let again = held.read_if(on, step) { _ => true }
+        assert held.take(again) is .Some(_) && held.why_unread() is .None && held.told().is_empty()
+    }
+    assert held.history.unheld.is_empty() && held.history.lacks(held.all).is_empty() && !held.awaits_columns()
+    refused
+}
+test "a step of which a silent drive left something out is asked again, and nothing of it is kept" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let refused = refused_steps(on, map.hour.Moment { at: record.file.RunHour { run: 1, hour: 1_200 }, read_from: 1_000 })
+        assert refused.contains(.Runs)
+        assert refused.contains(.Columns)
+    }
+}
+/// The recorder has written the file anew: nothing lies where it lay.
+priv layer WrittenAnew: std.sys.Fs needs { std.sys.Fs } {
+    fn read_at(fd: std.os.Fd, at: u64, count: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { std.sys.Fs.read_at(fd, at + 1, count, mut into)? }
+    ..
+}
+test "hours of a file that was written anew say so, and those of a silent drive do not" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let moment = map.hour.Moment { at: record.file.RunHour { run: 1, hour: 1_200 }, read_from: 1_000 }
+        let (held, _) = Held.at_first(on, shown_options("default"), at_height(1800.0f32), CUTOFFS, moment)
+        let (silent, rewritten, turns): (u64, u64, u64) = (0, 0, 0)
+        while held.next() is .Some(step) {
+            turns += 1
+            assert turns < 5_000
+            let _ = held.take(provide { SilentDrive } { held.read_if(on, step) { _ => true } })
+            if held.why_unread() is .Some(_) {
+                silent += 1
+                assert !held.is_rewritten() && held.next() == .Some(step)
+                let _ = held.take(provide { WrittenAnew } { held.read_if(on, step) { _ => true } })
+                if held.is_rewritten() {
+                    rewritten += 1
+                    assert held.why_unread() is .Some(_) && held.next() == .Some(step)
+                }
+                let _ = held.take(held.read_if(on, step) { _ => true })
+            }
+            assert !held.is_rewritten() && held.why_unread() is .None
+        }
+        assert silent > 0 && rewritten > 0
+    }
+}
+test "what a silent drive left out of the hours before is asked again, and nothing of it is kept" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        let writer = record.write.Writer.create(std.sys.Fs.open("r", .ReadWriteCreate)?, record.write.LIVE_RULES)?
+        defer writer.close()
+        let run = writer.begin_run(3, record.file.RunStart { first: 1_000, ..record.file.RunStart.nowhere() })?
+        let _ = writer.declare(run, record.write.hours.recorded_tables(.Full)[record.tables.Table.LandCombats.id().to_u64()].declared.clone())?
+        write_quiet_hours(mut writer, run, (1_000, 1_040))?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let at = record.file.RunHour { run: 3, hour: 1_010 }
+        let (held, _) = Held.at_first(on, shown_options("default"), at_height(1800.0f32), CUTOFFS, map.hour.Moment { at, read_from: 1_000 })
+        let ask = PastAsk { countries: [], at: .Some(at) }
+        assert held.lacks_shown(on, ask)
+        let news = provide { SilentDrive } { held.read_past(on, ask, 0) }
+        assert news.is_nothing() && news.marks.is_empty() && news.raids.is_empty() && news.straits.is_empty() && news.refused is .None
+        assert held.take(news) is .Some(_) && held.why_unread() is .Some(_) && held.lacks_shown(on, ask) && !held.past.marks.knows(at)
+        let again = held.read_past(on, ask, 0)
+        assert held.take(again) is .Some(_) && held.why_unread() is .None && !held.lacks_shown(on, ask) && held.past.marks.knows(at)
+    }
+}
+
+test "what an hour lacks is told as soon as it is found, before the hours themselves know it, and pictures go by it" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        let writer = record.write.Writer.create(std.sys.Fs.open("r", .ReadWriteCreate)?, record.write.LIVE_RULES)?
+        defer writer.close()
+        let run = writer.begin_run(3, record.file.RunStart { first: 1_000, ..record.file.RunStart.nowhere() })?
+        let _ = writer.declare(run, record.write.hours.recorded_tables(.Full)[record.tables.Table.LandCombats.id().to_u64()].declared.clone())?
+        write_quiet_hours(mut writer, run, (1_000, 1_400))?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let at = record.file.RunHour { run: 3, hour: 1_010 }
+        let (held, _) = Held.at_first(on, shown_options("default"), at_height(1800.0f32), CUTOFFS, map.hour.Moment { at, read_from: 1_000 })
+        let (ask, told) = (PastAsk { countries: [], at: .Some(at), moves: .Rests }, std.sync.Channel.unbounded<HeldPast>())
+        defer told.release()
+        let news = held.read_past_telling(on, ask, 0, true, told)
+        let found = told.try_recv()
+        let .Ok(past) = found else { assert false; return }
+        assert told.len() == 0 && !held.past.marks.knows(at) && past.marks.knows(at)
+        let line = record.hour.Line { id: 1, branch: record.hour.Branch { id: 3, tip: 3 }, stretches: [], joins: [], gaps: [], live: true }
+        let source = Source { on, held, line }
+        let lent = Source { past: .Some(past), ..source }
+        assert !source.known().marks.knows(at) && lent.known().marks.knows(at)
+        // Taken in, the hours say the same: the picture that is there stands.
+        let number = lent.known().marks.stands(at)
+        assert held.take(news) is .Some(_) && held.past.marks.stands(at) == number
+        // Nobody waits for the hours behind it, nor for anything while time plays.
+        let _ = held.read_past_telling(on, ask, std.u64.MAX, true, told)
+        let _ = held.read_past_telling(on, PastAsk { at: .Some(record.file.RunHour { hour: 1_300, ..at }), ..ask }, 0, false, told)
+        assert told.len() == 0
+    }
+}
+test "raids that are found stand beside what is still being worked out" {
+    let at = record.file.RunHour { run: 3, hour: 1_010 }
+    let past = HeldPast.new()
+    let (before, begun) = (past.raids.version, past.raids.begun)
+    past.take_found(.Raids(map.raids.RaidMemory.of_quiet_hours(3, 1_010, 1_010)))
+    assert past.raids.knows(at) && past.raids.version > before && past.raids.begun == begun && !past.marks.knows(at) && past.raids_at(at, .None, true) == .Some(at)
+    past.take_found(.Nothing)
+    assert past.raids.knows(at)
+}
+
+/// Hours of one division, in a run that goes on.
+priv fn write_quiet_hours(mut writer: record.write.Writer, run: u64, hours: (i32, i32)) needs { record.write.Writing } fails { record.write.NotWritten, record.Invalid } {
+    for hour in hours.0..hours.1 {
+        let _ = writer.runs[run].states[0].born(record.file.Key { high: 0, low: 1 })?
+        writer.end_hour(run, hour)?
+    }
+    writer.commit()?
+}
+
+test "of an hour that somebody looks at nothing is missing after one step, and at rest little is left to do" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.process.Native } {
+        let writer = record.write.Writer.create(std.sys.Fs.open("r", .ReadWriteCreate)?, record.write.LIVE_RULES)?
+        defer writer.close()
+        let run = writer.begin_run(3, record.file.RunStart { first: 1_000, ..record.file.RunStart.nowhere() })?
+        let _ = writer.declare(run, record.write.hours.recorded_tables(.Full)[record.tables.Table.LandCombats.id().to_u64()].declared.clone())?
+        write_quiet_hours(mut writer, run, (1_000, 9_000))?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let (held, _) = Held.at_first(on, shown_options("default"), at_height(1800.0f32), CUTOFFS, map.hour.Moment { at: record.file.RunHour { run: 3, hour: 1_010 }, read_from: 1_000 })
+        for hour in [7_000i32, 1_010, 8_999] {
+            let ask = PastAsk { countries: [], at: .Some(record.file.RunHour { run: 3, hour }) }
+            assert held.lacks_shown(on, ask)
+            // The hour is worked out however little time there is.
+            assert held.take(held.read_past(on, ask, 0)) is .Some(_) && !held.lacks_shown(on, ask)
+            let steps: u64 = 0
+            while held.lacks_past(on, ask) {
+                assert held.take(held.read_past(on, ask, std.u64.MAX)) is .Some(_) && steps < 9
+                steps += 1
+            }
+            assert held.past.marks.knows(record.file.RunHour { run: 3, hour: std.num.min(hour + LEAST_AHEAD.to_i32(), 8_999) })
+        }
+        assert !held.past.marks.knows(record.file.RunHour { run: 3, hour: 5_000 }) && held.next() is .Some(_)
+    }
+}
+
+test "while somebody waits for what he has clicked nothing begins but what his own hour lacks" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.process.Native } {
+        let writer = record.write.Writer.create(std.sys.Fs.open("r", .ReadWriteCreate)?, record.write.LIVE_RULES)?
+        defer writer.close()
+        let run = writer.begin_run(3, record.file.RunStart { first: 1_000, ..record.file.RunStart.nowhere() })?
+        let _ = writer.declare(run, record.write.hours.recorded_tables(.Full)[record.tables.Table.LandCombats.id().to_u64()].declared.clone())?
+        write_quiet_hours(mut writer, run, (1_000, 9_000))?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let (held, _) = Held.at_first(on, shown_options("default"), at_height(1800.0f32), CUTOFFS, map.hour.Moment { at: record.file.RunHour { run: 3, hour: 1_010 }, read_from: 1_000 })
+        let _ = held_whole(mut held, on)
+        let ask = PastAsk { countries: [], at: .Some(record.file.RunHour { run: 3, hour: 7_000 }) }
+        // The hour itself is worked out for whoever waits, the hours behind it are not.
+        assert held.due_now(on, [ask], true) == .Some(HeldDue.Past(0)) && held.due_now(on, [ask], false) == .Some(HeldDue.Past(0))
+        assert held.take(held.read_past(on, ask, 0)) is .Some(_) && !held.lacks_shown(on, ask) && held.lacks_soon(on, ask)
+        assert held.due_now(on, [ask], true) is .None && held.due_now(on, [ask], false) == .Some(HeldDue.Past(0))
+    }
+}
+
+test "while time plays the hours are worked out over which the hand will be, and the one on which it stops as soon as it stops" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.process.Native } {
+        let writer = record.write.Writer.create(std.sys.Fs.open("r", .ReadWriteCreate)?, record.write.LIVE_RULES)?
+        defer writer.close()
+        let run = writer.begin_run(3, record.file.RunStart { first: 1_000, ..record.file.RunStart.nowhere() })?
+        let _ = writer.declare(run, record.write.hours.recorded_tables(.Full)[record.tables.Table.LandCombats.id().to_u64()].declared.clone())?
+        write_quiet_hours(mut writer, run, (1_000, 9_000))?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let at = record.file.RunHour { run: 3, hour: 2_000 }
+        for (speed, soonest) in [(1_440.0f64, 2_540i32), (720.0, 2_270), (168.0, 2_063), (1.0, 2_000)] {
+            let (held, _) = Held.at_first(on, shown_options("default"), at_height(1800.0f32), CUTOFFS, map.hour.Moment { at, read_from: 1_000 })
+            let ask = PastAsk { countries: [], at: .Some(at), moves: .Plays, speed }
+            assert held.lacks_first(on, [ask]) == .Some(0) && held.lacks_soon(on, ask)
+            assert held.take(held.read_past(on, ask, std.u64.MAX)) is .Some(_)
+            // The first piece is taken for one of 0.3 s, and nothing is worked out for hours that are over by then.
+            assert held.past.marks.knows(record.file.RunHour { hour: soonest, ..at }) && (soonest == 2_000 || !held.past.marks.knows(record.file.RunHour { hour: soonest - 1, ..at }))
+            assert !held.lacks_shown(on, ask) || soonest > 2_000
+            // Seconds of play lie before the hand then, and no piece begins behind it.
+            let steps: u64 = 0
+            let there = PastAsk { at: .Some(record.file.RunHour { hour: soonest, ..at }), ..ask }
+            while held.lacks_past(on, there) {
+                assert held.take(held.read_past(on, there, std.u64.MAX)) is .Some(_) && steps < 9
+                steps += 1
+            }
+            for hour in soonest..soonest + (speed * 2.0).to_i32() + 1 { assert held.past.marks.knows(record.file.RunHour { hour, ..at }) }
+            // It stops where nobody knows the hour: now it is that one.
+            let rests = PastAsk { at: .Some(record.file.RunHour { hour: 1_500, ..at }), moves: .Rests, ..ask }
+            assert held.lacks_shown(on, rests) && held.take(held.read_past(on, rests, 0)) is .Some(_) && !held.lacks_shown(on, rests)
+        }
+    }
+}
+
+test "behind a load the hours of the run that goes on are worked out before the hand is there" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.process.Native } {
+        let writer = record.write.Writer.create(std.sys.Fs.open("r", .ReadWriteCreate)?, record.write.LIVE_RULES)?
+        defer writer.close()
+        // The first run has gone on for 200 hours when somebody loads the save of hour 1,200.
+        for (number, first, end) in [(3u32, 1_000i32, 1_400i32), (4, 1_201, 3_000)] {
+            let run = writer.begin_run(number, record.file.RunStart { first, ..record.file.RunStart.nowhere() })?
+            let _ = writer.declare(run, record.write.hours.recorded_tables(.Full)[record.tables.Table.LandCombats.id().to_u64()].declared.clone())?
+            write_quiet_hours(mut writer, run, (first, end))?
+        }
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let line = record.hour.Line {
+            id: 1, branch: record.hour.Branch { id: 1, tip: 4 }
+            stretches: [record.hour.Stretch { run: 3, first: 1_000, last: 1_200, read_from: 1_000, began: 1_000 }, record.hour.Stretch { run: 4, first: 1_201, last: 2_999, read_from: 1_201, began: 1_201 }], joins: [], gaps: [], live: false
+        }
+        let at = record.file.RunHour { run: 3, hour: 1_190 }
+        let there = record.file.RunHour { run: 4, hour: 1_201 }
+        for (moves, speed) in [(PastMoves.Rests, 168.0f64), (.Plays, 168.0), (.Plays, 1_440.0)] {
+            let (held, _) = Held.at_first(on, shown_options("default"), at_height(1800.0f32), CUTOFFS, map.hour.Moment { at, read_from: 1_000 })
+            let ask = PastAsk { countries: [], line: .Some(line), at: .Some(at), moves, speed }
+            let steps: u64 = 0
+            while held.lacks_past(on, ask) {
+                assert held.take(held.read_past(on, ask, std.u64.MAX)) is .Some(_) && steps < 40
+                steps += 1
+            }
+            // The hand comes over the load without a picture that lacks anything: at rest a second of play is there, and of a play that goes on all from where it will be when the work is done.
+            let soonest = if moves == .Plays { 1_190 + held.hours_lost(ask) } else { 1_201 }
+            for hour in std.num.max(soonest, 1_201)..=1_190 + 168 { assert held.past.marks.knows(record.file.RunHour { hour, ..there }) }
+            // Nobody works for the hours that the load has undone.
+            assert !held.past.marks.knows(record.file.RunHour { run: 3, hour: 1_201 })
+            assert !held.lacks_shown(on, ask) && (moves != .Rests || held.past.marks.knows(at))
+        }
+        // Without its history nobody can say what follows the run.
+        let (alone, _) = Held.at_first(on, shown_options("default"), at_height(1800.0f32), CUTOFFS, map.hour.Moment { at, read_from: 1_000 })
+        while alone.lacks_past(on, PastAsk { countries: [], at: .Some(at) }) { assert alone.take(alone.read_past(on, PastAsk { countries: [], at: .Some(at) }, std.u64.MAX)) is .Some(_) }
+        assert !alone.past.marks.knows(there)
+    }
+}
+
+test "raids of an hour that nobody knows yet are those of the last one that a playing hand had, and none behind a jump" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.process.Native } {
+        let writer = record.write.Writer.create(std.sys.Fs.open("r", .ReadWriteCreate)?, record.write.LIVE_RULES)?
+        defer writer.close()
+        let run = writer.begin_run(3, record.file.RunStart { first: 1_000, ..record.file.RunStart.nowhere() })?
+        let _ = writer.declare(run, record.write.hours.recorded_tables(.Full)[record.tables.Table.LandCombats.id().to_u64()].declared.clone())?
+        write_quiet_hours(mut writer, run, (1_000, 1_040))?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let at = record.file.RunHour { run: 3, hour: 1_010 }
+        let (held, _) = Held.at_first(on, shown_options("default"), at_height(1800.0f32), CUTOFFS, map.hour.Moment { at, read_from: 1_000 })
+        held.past.raids = map.raids.RaidMemory.of_quiet_hours(3, 1_005, 1_010)
+        let later = record.file.RunHour { hour: 1_030, ..at }
+        assert held.raids_at(at, .None, true) == .Some(at) && held.raids_at(later, .Some(at), false) == .Some(at)
+        assert held.raids_at(later, .Some(at), true) is .None && held.raids_at(later, .None, false) is .None
+        // Somebody has worked out hours that no picture has shown: the newest of them before the shown one stand in for it, never one behind it.
+        held.past.raids.take_in(map.raids.RaidMemory.of_quiet_hours(3, 1_020, 1_025), held.past.raids.begun())
+        held.past.raids.take_in(map.raids.RaidMemory.of_quiet_hours(3, 1_033, 1_035), held.past.raids.begun())
+        assert held.raids_at(later, .Some(at), false) == .Some(record.file.RunHour { hour: 1_025, ..at }) && held.raids_at(record.file.RunHour { hour: 1_015, ..at }, .Some(at), false) == .Some(at)
+        assert held.raids_at(record.file.RunHour { hour: 1_034, ..at }, .Some(at), false) == .Some(record.file.RunHour { hour: 1_034, ..at })
+        // Behind a load the raids of the run before stand in until some of this one are known.
+        let other = record.file.RunHour { run: 4, hour: 1_030 }
+        assert held.raids_at(other, .Some(at), false) == .Some(at)
+        held.past.raids.take_in(map.raids.RaidMemory.of_quiet_hours(4, 1_026, 1_028), held.past.raids.begun())
+        assert held.raids_at(other, .Some(at), false) == .Some(record.file.RunHour { run: 4, hour: 1_028 })
+    }
+}
+
+test "battles are followed to the last hour of a recording that grows, and once more after each save" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.process.Native } {
+        let writer = record.write.Writer.create(std.sys.Fs.open("r", .ReadWriteCreate)?, record.write.LIVE_RULES)?
+        defer writer.close()
+        let run = writer.begin_run(3, record.file.RunStart { first: 1_000, ..record.file.RunStart.nowhere() })?
+        let _ = writer.declare(run, record.write.hours.recorded_tables(.Full)[record.tables.Table.LandCombats.id().to_u64()].declared.clone())?
+        write_quiet_hours(mut writer, run, (1_000, 1_040))?
+        let holds: Vec<Held> = []
+        for (save, through) in [(0u32, 1_039i32), (1, 1_063), (2, 1_064)] {
+            if save > 0 { write_quiet_hours(mut writer, run, if save == 1 { (1_040, 1_064) } else { (1_064, 1_065) })? }
+            let unpacker = record.file.Unpacker.open()
+            defer unpacker.close()
+            let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+            defer on.close()
+            on.hold_epochs()
+            assert on.runs[0].directory.through == through
+            let ask = PastAsk { countries: [], at: .Some(record.file.RunHour { run: 3, hour: 1_010 }) }
+            if save == 0 {
+                let (held, _) = Held.at_first(on, shown_options("default"), at_height(1800.0f32), CUTOFFS, map.hour.Moment { at: record.file.RunHour { run: 3, hour: 1_010 }, read_from: 1_000 })
+                holds.push(held)
+            } else {
+                let news = holds[0].read(on, .Runs)
+                assert holds[0].take(news) is .Some(_) && !holds[0].lacks_shown(on, ask) && holds[0].lacks_past(on, ask)
+            }
+            let before = holds[0].past.marks.version
+            let turns: u64 = 0
+            while holds[0].lacks_past(on, ask) {
+                assert holds[0].take(holds[0].read_past(on, ask, std.u64.MAX)) is .Some(_) && turns < 9
+                turns += 1
+            }
+            // Whoever looked in vain before is told that there is more.
+            assert holds[0].past.marks.knows(record.file.RunHour { run: 3, hour: through }) && holds[0].past.marks.version > before
+        }
+    }
+}
+
+test "a run without an hour holds nothing up" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.process.Native } {
+        let writer = record.write.Writer.create(std.sys.Fs.open("r", .ReadWriteCreate)?, record.write.LIVE_RULES)?
+        defer writer.close()
+        let run = writer.begin_run(3, record.file.RunStart { first: 1_000, ..record.file.RunStart.nowhere() })?
+        let _ = writer.declare(run, record.write.hours.recorded_tables(.Full)[record.tables.Table.LandCombats.id().to_u64()].declared.clone())?
+        write_quiet_hours(mut writer, run, (1_000, 1_040))?
+        let _ = writer.begin_run(4, record.file.RunStart { first: 1_040, ..record.file.RunStart.nowhere() })?
+        writer.commit()?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        assert on.runs.len() == 2 && on.runs[1].directory.through < on.runs[1].directory.first
+        let (held, _) = Held.at_first(on, shown_options("default"), at_height(1800.0f32), CUTOFFS, map.hour.Moment { at: record.file.RunHour { run: 3, hour: 1_010 }, read_from: 1_000 })
+        assert !held_whole(mut held, on).is_empty() && held.next() is .None
+        // Nor does anybody ask for what its hours tell.
+        assert !held.lacks_past(on, PastAsk { countries: [], at: .Some(record.file.RunHour { run: 4, hour: 1_040 }) })
+    }
+}
+
+test "the memories of another recording have other numbers" {
+    let one = HeldPast.new()
+    let other = HeldPast.new()
+    assert one.marks.version > 0 && one.marks.version == one.raids.version && one.raids.version == one.straits.version && other.raids.version >= one.raids.version
+}
+
+test "which heights choose the same layers" {
+    assert same_bands(at_height(1800.0f32), at_height(2400.0f32), CUTOFFS) && same_bands(at_height(1100.0f32), at_height(1105.0f32), CUTOFFS)
+    // Below a limit is one thing and at it another, and towns count the height of the water.
+    assert !same_bands(at_height(1500.0f32), at_height(1499.0f32), CUTOFFS) && !same_bands(at_height(1109.0f32), at_height(1110.0f32), CUTOFFS) && !same_bands(at_height(229.0f32), at_height(230.0f32), CUTOFFS)
+    // A camera that glides down will need there what it does not need yet.
+    let gliding = map.layers.run.Heights { height: 1800.0f32, target: .Some(200.0f32) }
+    assert !same_bands(at_height(1800.0f32), gliding, CUTOFFS) && same_bands(gliding, map.layers.run.Heights { height: 1700.0f32, target: .Some(200.0f32) }, CUTOFFS)
+    // Ships switch columns when the eye itself crosses limits.ships, not when the target crosses early.
+    assert same_bands(map.layers.run.Heights { height: 250.0f32, target: .None }, map.layers.run.Heights { height: 250.0f32, target: .Some(235.0f32) }, CUTOFFS)
+    assert !same_bands(map.layers.run.Heights { height: 241.0f32, target: .Some(200.0f32) }, map.layers.run.Heights { height: 239.0f32, target: .Some(200.0f32) }, CUTOFFS)
+}
+
+test "a picture waits a moment for an hour that lies packed, and no longer; what is open or half a picture later goes by the first" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.process.Native } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let run: view record.file.RunDirectory = on.runs[0].directory
+        let (here, there) = (record.file.RunHour { run: run.run, hour: run.first }, record.file.RunHour { run: run.run, hour: run.through })
+        assert run.through - run.first > 3_000
+        let (held, _) = Held.at_first(on, shown_options("default"), at_height(1800.0f32), CUTOFFS, map.hour.Moment { at: here, read_from: run.first })
+        let _ = held_whole(mut held, on)
+        let slot = HourSlot.new(held.history)
+        slot.hold_back(held.history, here, .Front)
+        assert !slot.is_held_back && held.next() is .None
+        // Somebody jumps to the end: the picture waits, both halves of it, and `Held` knows what to do.
+        held.tell(there, here, held.heights_now(), false, false)
+        slot.hold_back(held.history, there, .Front)
+        assert slot.is_held_back && held.next() == .Some(.Open)
+        slot.hold_back(held.history, there, .Beside)
+        assert slot.is_held_back
+        // It has waited long enough: this one opens the hour for itself, and the next one may wait again.
+        slot.held_since -= MOST_HELD_BACK
+        slot.hold_back(held.history, there, .Front)
+        assert !slot.is_held_back && slot.held_since == 0
+        slot.hold_back(held.history, there, .Front)
+        assert slot.is_held_back
+        let news = held.read(on, .Open)
+        assert held.take(news) is .Some(_) && held.next() is .None
+        slot.hold_back(held.history, there, .Front)
+        assert !slot.is_held_back && slot.held_since == 0
+        // Back again: the direction is known at once, so what lies behind the hand is opened farther than what lies before it.
+        let middle = record.file.RunHour { run: run.run, hour: run.first + (run.through - run.first) / 2 }
+        held.moved_at.store(0, .Release)
+        held.tell(middle, there, held.heights_now(), false, false)
+        let back = held.read(on, .Open)
+        assert held.take(back) is .Some(_) && held.direction == -1 && held.history.lies_open(record.file.RunHour { hour: middle.hour - 1_000, ..middle }) && !held.history.lies_open(record.file.RunHour { hour: middle.hour + 1_000, ..middle })
+    }
+}
+
+test "a fast drag from the first picture on holds up no piece of the plan, and has open what it comes to" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.process.Native } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let run: view record.file.RunDirectory = on.runs[0].directory
+        let (held, first) = Held.at_first(on, shown_options("default"), at_height(100.0f32), CUTOFFS, map.hour.Moment { at: record.file.RunHour { run: run.run, hour: run.first }, read_from: run.first })
+        held.history.packs_from = 0
+        let pair = map.hour.Pair { shown: map.hour.HourColumns.of(held.history, first.wanted), spare: map.hour.HourColumns.of(held.history, first.wanted) }
+        let chosen = pair.shown.choose(first.wanted)
+        pair.shown = first.columns
+        let (hour, way, steps, pictures, late): (i32, i32, u64, u64, u64) = (run.first, 300, 0, 0, 0)
+        while held.next() is .Some(_) || pictures < 60 {
+            let step = held.next()
+            assert !(step is .Some(.Open)) || !held.awaits_columns()
+            for _ in 0..2 {
+                // To and fro over the whole run.
+                if hour + way > run.through || hour + way < run.first { way = -way }
+                hour += way
+                let asked = map.hour.Moment { at: record.file.RunHour { run: run.run, hour }, read_from: run.first }
+                let before = pair.shown.moment()
+                let has_gone = pair.go_held(on, held.history, asked, chosen)
+                held.moved_at.store(std.perf.now_ns(), .Release)
+                held.tell(asked.at, if before is .Some(own) && !has_gone { own.at } else { asked.at }, held.heights_now(), !has_gone, false)
+                if held.awaits_columns() { continue }
+                pictures += 1
+                if !has_gone || pair.shown.opened_itself() > 0 { late += 1 }
+            }
+            if step is .Some(own) {
+                let news = held.read(on, own)
+                assert held.take(news) is .Some(_)
+            }
+            steps += 1
+            assert steps < 2_000
+        }
+        assert held.plans.is_empty() && held.stride.load(.Acquire) > 250 && pictures >= 60
+        assert late == 0
+        // It rests: what lay open for it is closed, and nothing else is left to do.
+        let open = held.bytes()
+        held.moved_at.store(0, .Release)
+        assert held.next() == .Some(.Open) && held_whole(mut held, on) == [HoldStep.Open].to_vec() && held.bytes() < open
+    }
+}
+
+priv fn in_first_run(hour: i32) -> record.file.RunHour { record.file.RunHour { run: 1, hour } }
+
+test "the stride of a drag is what lies between its hours, and a jump has none" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.process.Native } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let run: view record.file.RunDirectory = on.runs[0].directory
+        let (held, _) = Held.at_first(on, shown_options("default"), at_height(1800.0f32), CUTOFFS, map.hour.Moment { at: in_first_run(run.first), read_from: run.first })
+        let now = REST_NS * 10
+        held.tell_at(in_first_run(run.first + 2_000), in_first_run(run.first), held.heights_now(), false, false, now)
+        assert held.hand_at(now).stride == 0 && held.hand_at(now).shown == .Some(in_first_run(run.first))
+        for step in 1..8u64 { held.tell_at(in_first_run(run.first + 2_000 - step.to_i32() * 200), in_first_run(run.first), held.heights_now(), false, false, now + step * 16_000_000) }
+        let last = now + 7 * 16_000_000
+        assert held.hand_at(last).stride > 190 && held.hand_at(last).stride <= 200 && held.hand_at(last + LONG_REST_NS).stride == 0
+        // The same hour once more is a rest, and the next one behind it a jump.
+        held.tell_at(in_first_run(run.first + 600), in_first_run(run.first + 600), held.heights_now(), false, false, last + REST_NS)
+        assert held.hand_at(last + REST_NS).stride > 190
+        held.tell_at(in_first_run(run.first + 2_600), in_first_run(run.first + 600), held.heights_now(), false, false, last + REST_NS)
+        assert held.hand_at(last + REST_NS).stride == 0
+        // A jump that lacks its hour ends the piece at hand, and a drag only one that takes too long.
+        let begun = last + 2 * REST_NS
+        held.begun_at.store(begun, .Release)
+        held.is_missed.store(false, .Release)
+        for step in 1..3u64 { held.tell_at(in_first_run(run.first + 2_600 - step.to_i32() * 200), in_first_run(run.first), held.heights_now(), step == 2, false, last + REST_NS + step * 16_000_000) }
+        assert !held.is_missed.load(.Acquire) && held.stride.load(.Acquire) > 0
+        held.begun_at.store(last, .Release)
+        held.tell_at(in_first_run(run.first + 2_000), in_first_run(run.first), held.heights_now(), true, false, last + REST_NS + 48_000_000)
+        assert held.is_missed.load(.Acquire)
+        held.is_missed.store(false, .Release)
+        held.begun_at.store(begun + REST_NS, .Release)
+        held.tell_at(in_first_run(run.first + 100), in_first_run(run.first), held.heights_now(), true, false, begun + REST_NS)
+        assert held.is_missed.load(.Acquire)
+        // Even a one-hour drag is continuous, including the first step back.
+        held.is_missed.store(false, .Release)
+        for step in 1..4u64 {
+            let hour = if step == 3 { 101 } else { 100 + step.to_i32() }
+            let at = begun + REST_NS + step * 16_000_000
+            held.tell_at(in_first_run(run.first + hour), in_first_run(run.first), held.heights_now(), true, false, at)
+            assert held.hand_at(at).stride == 1
+            assert !held.is_missed.load(.Acquire)
+        }
+    }
+}
+
+priv fn moment_in(run: record.file.RunDirectory, hour: i32) -> map.hour.Moment { map.hour.Moment { at: record.file.RunHour { run: run.run, hour }, read_from: run.first } }
+
+test "the first report reads its own columns while other layers are coming" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.process.Native } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let run: view record.file.RunDirectory = on.runs[0].directory
+        let line = record.hour.Line { id: 1, branch: record.hour.Branch { id: 1, tip: run.run }, stretches: [record.hour.Stretch { run: run.run, first: run.first, last: run.through, read_from: run.first, began: run.first }], joins: [], gaps: [], live: false }
+        let (options, camera, parts) = (shown_options("default"), at_height(1800.0f32), map.world.Parts.nothing())
+        let (held, first) = Held.at_first(on, options, camera, CUTOFFS, moment_in(run, run.first))
+        let slot = HourSlot.new(held.history)
+        slot.begin_with(first, held.history)
+        options.report = true
+        held.ask(options, CUTOFFS)
+        let _ = held_whole(mut held, on)
+        let ground = map.layers.run.Ground { west: 0.0f32, east: 1.0f32, south: 0.0f32, north: 1.0f32 }
+        let ask = HourAsk { options, camera, ground, world: parts.bare(), own: .None, later: true, is_served: true }
+        slot.choose_under(held, ask, CUTOFFS, true)
+        assert slot.layers.waits()
+        for hour in run.first..run.first + 2 {
+            let now = moment_in(run, hour)
+            assert slot.go_later(Source { on, held, line }, now, now, ask, .Every)? == .Some(now)
+            assert slot.pair.shown.has(slot.pair.shown.choose(map.layers.run.report_reads()))
+        }
+    }
+}
+
+test "a first click takes nothing off the map and holds no hour up: its columns come beside the pictures" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.process.Native } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let run: view record.file.RunDirectory = on.runs[0].directory
+        let line = record.hour.Line { id: 1, branch: record.hour.Branch { id: 1, tip: run.run }, stretches: [record.hour.Stretch { run: run.run, first: run.first, last: run.through, read_from: run.first, began: run.first }], joins: [], gaps: [], live: false }
+        let (options, camera, parts) = (shown_options("default"), at_height(1800.0f32), map.world.Parts.nothing())
+        let nobody = Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_bases: [] }
+        let usual = OwnReads.of(options, nobody, 1)
+        // A division, which brings many columns, and one of a table that has rows in this recording, once for the first half of a picture and once for the second.
+        let chosen: Vec<OwnReads> = []
+        for is_front in [false, true] {
+            let own = OwnReads.of(options, Marked { units: [map.base.Unit.Division(7)], ..nobody }, 2)
+            let column = record.file.Column { table: .Recorded(200), field: .Value(0) }
+            if is_front { own.front.add(column) } else { own.beside.add(column) }
+            chosen.push(own)
+        }
+        let ground = map.layers.run.Ground { west: 0.0f32, east: 1.0f32, south: 0.0f32, north: 1.0f32 }
+        for own in chosen {
+            // Once when all is held, and once in the first seconds.
+            for is_early in [false, true] {
+                // The time stands, plays, and is dragged back.
+                for way in [0i32, 1, -5] {
+                    let hour = (run.first + run.through) / 2
+                    let (held, first) = Held.at_first_with(on, options, camera, CUTOFFS, usual, moment_in(run, hour))
+                    let slot = HourSlot.new(held.history)
+                    slot.begin_with(first, held.history)
+                    if !is_early { let _ = held_whole(mut held, on) }
+                    let ask = HourAsk { options, camera, ground, world: parts.bare(), own: .Some(usual), later: true, is_served: true }
+                    slot.choose_under(held, ask, CUTOFFS, true)
+                    assert slot.go_later(Source { on, held, line }, moment_in(run, hour), moment_in(run, hour), ask, .Every)? == .Some(moment_in(run, hour)) && !slot.awaits_own() && slot.pair.shown.has(slot.every)
+                    // The click. Every column that the picture had is still there, for the hour that it showed.
+                    let clicked = HourAsk { own: .Some(own), ..ask }
+                    slot.choose_under(held, clicked, CUTOFFS, true)
+                    assert slot.pair.shown.moment() == .Some(moment_in(run, hour)) && slot.pair.shown.has(slot.every) && slot.pair.shown.has(slot.needed) && slot.awaits_own() && slot.waits()
+                    // The stripes on the ground wait for their own columns alone.
+                    assert slot.lacks_stripes() == !own.front.tables.is_empty()
+                    assert !slot.pair.shown.has(slot.pair.shown.choose(own.front)) || !slot.pair.shown.has(slot.pair.shown.choose(own.beside))
+                    let (pictures, asks): (u64, u64) = (0, 0)
+                    while slot.awaits_own() {
+                        assert pictures < 500
+                        pictures += 1
+                        hour = std.num.min(std.num.max(hour + way, run.first), run.through)
+                        let shown = slot.go_later(Source { on, held, line }, moment_in(run, hour), moment_in(run, hour), clicked, .Every)?
+                        // In the first seconds an hour may be waited for, but never without one that is whole. Behind them none is. Between the step `Runs` and the first plan nobody holds the tables that this
+                        // recording does not have.
+                        assert shown is .Some(now) && slot.pair.shown.moment() == .Some(now)
+                        if !is_early || !held.plans.is_empty() { assert slot.pair.shown.has_what_comes(on, held.history, slot.every) }
+                        if !is_early { assert shown == .Some(moment_in(run, hour)) && !slot.is_behind && !slot.lacks_ground && !slot.lacks_own && slot.pair.shown.read_from_file() == 0 }
+                        if !slot.awaits_own() { break }
+                        // As long as nobody has asked for them the step at hand is asked to end.
+                        if asks == 0 { assert held.is_missed.load(.Acquire) }
+                        let step = held.next()
+                        if step is .Some(next) {
+                            let news = held.read(on, next)
+                            assert held.take(news) is .Some(_)
+                        }
+                        held.ask_own(own)
+                        asks += 1
+                    }
+                    assert pictures > 1 && slot.pair.shown.has(slot.own_front) && slot.pair.shown.has(slot.own_beside) && slot.pair.shown.is_held(slot.every)
+                    assert slot.pair.shown.has(slot.pair.shown.choose(own.front)) && slot.pair.shown.has(slot.pair.shown.choose(own.beside))
+                    // From now on they are of the hour as all others are, and the camera may go where it likes.
+                    let _ = held_whole(mut held, on)
+                    slot.choose_under(held, HourAsk { camera: at_height(1000.0f32), ..clicked }, CUTOFFS, true)
+                    assert !slot.awaits_own() && slot.go_later(Source { on, held, line }, moment_in(run, run.first), moment_in(run, run.first), clicked, .Every)? == .Some(moment_in(run, run.first)) && slot.pair.shown.has(slot.every)
+                }
+            }
+        }
+        // A view whose columns nobody has held reads them from the file at once, as before.
+        let (held, first) = Held.at_first_with(on, options, camera, CUTOFFS, usual, moment_in(run, run.first))
+        let slot = HourSlot.new(held.history)
+        slot.begin_with(first, held.history)
+        let _ = held_whole(mut held, on)
+        let ask = HourAsk { options, camera, ground, world: parts.bare(), own: .Some(usual), later: true }
+        slot.choose_under(held, ask, CUTOFFS, true)
+        let _ = slot.go_later(Source { on, held, line }, moment_in(run, run.first), moment_in(run, run.first), ask, .Every)?
+        slot.choose_under(held, HourAsk { own: .Some(chosen[0]), ..ask }, CUTOFFS, true)
+        assert slot.awaits_own() && slot.go_later(Source { on, held, line }, moment_in(run, run.first + 1), moment_in(run, run.first + 1), HourAsk { own: .Some(chosen[0]), ..ask }, .Every)? == .Some(moment_in(run, run.first + 1))
+        assert !slot.awaits_own() && slot.pair.shown.has(slot.own_beside) && !held.is_missed.load(.Acquire)
+    }
+}
+
+test "where the hour stands the state of it has what a first click asks for, and the next hours go on without that, also when the camera comes to other layers before or it is chosen once more" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.process.Native } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let run: view record.file.RunDirectory = on.runs[0].directory
+        let line = record.hour.Line { id: 1, branch: record.hour.Branch { id: 1, tip: run.run }, stretches: [record.hour.Stretch { run: run.run, first: run.first, last: run.through, read_from: run.first, began: run.first }], joins: [], gaps: [], live: false }
+        let (options, camera, parts) = (shown_options("default"), at_height(1800.0f32), map.world.Parts.nothing())
+        let nobody = Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_bases: [] }
+        let (usual, own) = (OwnReads.of(options, nobody, 1), OwnReads.of(options, Marked { units: [map.base.Unit.Division(7)], ..nobody }, 2))
+        let table: record.file.TableId = .Recorded(200)
+        own.beside.add(record.file.Column { table, field: .Value(0) })
+        let hour = (run.first + run.through) / 2
+        let at = moment_in(run, hour)
+        for (has_table, zooms, is_chosen_again) in [(true, false, false), (false, false, false), (true, true, false), (false, true, false), (true, false, true), (true, true, true)] {
+            let (held, first) = Held.at_first_with(on, options, camera, CUTOFFS, usual, at)
+            let slot = HourSlot.new(held.history)
+            slot.begin_with(first, held.history)
+            let _ = held_whole(mut held, on)
+            let wishes: Vec<record.hour.Wish> = [record.hour.Wish { table: one.table, fields: [field for field in one.fields if field is .Value(_)], rows: .All } for one in own.beside.tables if has_table || one.table != table]
+            let shelf = record.hour.StateShelf.new(wishes)
+            defer shelf.close()
+            let ground = map.layers.run.Ground { west: 0.0f32, east: 1.0f32, south: 0.0f32, north: 1.0f32 }
+            let clicked = HourAsk { options, camera, ground, world: parts.bare(), own: .Some(own), later: true, is_served: true, state: .Some(shelf) }
+            slot.choose_under(held, HourAsk { own: .Some(usual), ..clicked }, CUTOFFS, true)
+            let _ = slot.go_later(Source { on, held, line }, at, at, HourAsk { own: .Some(usual), ..clicked }, .Every)?
+            slot.choose_under(held, clicked, CUTOFFS, true)
+            // Nobody has made the state yet.
+            let _ = slot.go_later(Source { on, held, line }, at, at, clicked, .Every)?
+            let before = slot.awaits_own() && slot.lacks_late()
+            shelf.look(on, at.at, true) { _ => () }
+            let _ = slot.go_later(Source { on, held, line }, at, at, clicked, .Every)?
+            assert slot.awaits_own()
+            // Which of them the state has not.
+            let without: Vec<str> = []
+            for place in slot.late_beside.columns {
+                let column = slot.pair.shown.columns[place].column
+                let has = shelf.look(on, at.at, false) { kept => kept.has_hour(on, at.at, [column]) }
+                if !has { without.push(slot.pair.shown.name_of_column(place)) }
+            }
+            assert (std.text.join(without, " ") == "") == has_table
+            assert slot.lacks_late() == !has_table
+            // The same value as out of the file.
+            let mine = slot.pair.shown.choose(own.beside)
+            let cells: u64 = 0
+            if has_table { assert slot.pair.shown.differences(held.history, on, mine, mut cells) == [] }
+            if is_chosen_again {
+                for ask in [HourAsk { own: .Some(usual), ..clicked }, clicked] {
+                    slot.choose_under(held, ask, CUTOFFS, true)
+                    let _ = slot.go_later(Source { on, held, line }, at, at, ask, .Every)?
+                }
+            }
+            let near = HourAsk { camera: at_height(if zooms { 100.0f32 } else { 1800.0f32 }), ..clicked }
+            slot.choose_under(held, near, CUTOFFS, true)
+            let _ = slot.go_later(Source { on, held, line }, at, at, near, .Every)?
+            assert slot.awaits_own() && slot.lacks_late() == !has_table
+            for ahead in 1i32..4 {
+                let next = moment_in(run, hour + ahead)
+                let shown = slot.go_later(Source { on, held, line }, next, next, near, .Every)?
+                assert shown == .Some(next) && !slot.is_behind
+            }
+            assert before
+            assert slot.lacks_late()
+            assert !has_table || cells > 0
+            // The plan over all hours begins while the hour rests. From its first step on the memory has room for the columns and no value yet: the picture keeps what the state told, and the next hour goes on.
+            let _ = slot.go_later(Source { on, held, line }, at, at, near, .Every)?
+            let (steps, begun): (u64, u64) = (0, 0)
+            while slot.awaits_own() {
+                assert steps < 500
+                steps += 1
+                held.ask_own(own)
+                if held.next() is .Some(step) {
+                    let news = held.read(on, step)
+                    assert held.take(news) is .Some(_)
+                }
+                let _ = slot.go_later(Source { on, held, line }, at, at, near, .Every)?
+                assert !has_table || !slot.lacks_late()
+                if !slot.awaits_own() || !slot.pair.shown.is_held(slot.late_beside) || begun > 0 { continue }
+                begun += 1
+                let other = HourAsk { camera: at_height(if zooms { 1800.0f32 } else { 100.0f32 }), ..clicked }
+                for (asked, there) in [(other, at), (other, moment_in(run, hour + 1)), (near, at)] {
+                    slot.choose_under(held, asked, CUTOFFS, true)
+                    assert slot.go_later(Source { on, held, line }, there, there, asked, .Every)? == .Some(there) && !slot.is_behind
+                }
+            }
+            assert begun == 1 && slot.pair.shown.has(slot.own_beside) && !slot.pair.shown.is_told_by_state(slot.own_beside)
+            assert slot.pair.shown.differences(held.history, on, slot.pair.shown.choose(own.beside), mut cells) == []
+        }
+    }
+}
+
+test "what a picture asks for is chosen before the hour that has come is put into its place: a click whose columns need room takes none of it" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.process.Native, sys.maths.C, sys.maths.C64 } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let run: view record.file.RunDirectory = on.runs[0].directory
+        let line = record.hour.Line { id: 1, branch: record.hour.Branch { id: 1, tip: run.run }, stretches: [record.hour.Stretch { run: run.run, first: run.first, last: run.through, read_from: run.first, began: run.first }], joins: [], gaps: [], live: false }
+        let (options, camera, parts) = (shown_options("default"), at_height(1800.0f32), map.world.Parts.nothing())
+        let nobody = Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_bases: [] }
+        let (usual, clicked) = (OwnReads.of(options, nobody, 1), OwnReads.of(options, Marked { units: [map.base.Unit.Division(7)], ..nobody }, 2))
+        let ground = map.layers.run.Ground { west: 0.0f32, east: 1.0f32, south: 0.0f32, north: 1.0f32 }
+        let (shown, hand) = (moment_in(run, run.first), moment_in(run, run.first + 2))
+        for is_clicked in [false, true] {
+            let (held, first) = Held.at_first_with(on, options, camera, CUTOFFS, usual, shown)
+            let slot = HourSlot.new(held.history)
+            slot.begin_with(first, held.history)
+            let _ = held_whole(mut held, on)
+            let ask = HourAsk { options, camera, ground, world: parts.bare(), own: .Some(usual), later: true, is_served: true, plays: .Some(Plays { speed: 60.0, position: hand.at.hour.to_f64() }) }
+            slot.choose_under(held, ask, CUTOFFS, true)
+            let source = Source { on, held, line }
+            assert slot.go_later(source, shown, shown, ask, .Every)? == .Some(shown)
+            slot.shown = .Some(ShownHour { line: line.id, hour: shown.at.hour, viewer: .None })
+            // Somebody has worked the hand's hour out for the picture as it was.
+            let next = NextHour.new(slot, source, hand, ask)
+            next.slot.choose_under(held, ask, CUTOFFS, false)
+            assert next.fits(slot.rooms) && next.slot.pair.go_held(on, held.history, hand, next.slot.every)
+            next.slot.layers.recording = held.history.recording
+            next.slot.layers.parts = map.layers.run.PartsSeen.of(ask.world)
+            next.is_made = true
+            let lane = NextLane.new()
+            lane.follow(Plays { speed: 60.0, position: shown.at.hour.to_f64() })
+            lane.receive(move next)
+            let rooms = slot.rooms
+            let goes = slot.goal_for(mut lane, source, hand, if is_clicked { HourAsk { own: .Some(clicked), ..ask } } else { ask }, CUTOFFS)
+            // Nothing is new: it is shown. A division is marked in this very picture: its columns need room, and the hour was laid out for the smaller one, so the picture stays with the one before as a whole.
+            assert goes == (if is_clicked { shown } else { hand }) && slot.pair.shown.moment() == .Some(goes) && (slot.rooms != rooms) == is_clicked
+            assert lane.come.is_empty() && lane.taken.is_empty() && slot.pair.shown.has(slot.needed)
+        }
+        // The first click on a division while time plays: the memory has nothing of what the view reads for it until that was read for the whole campaign. The picture goes on without it, and so do the hours that are worked out for it.
+        let column = record.file.Column { table: .Recorded(200), field: .Value(0) }
+        clicked.front.add(column)
+        let (held, first) = Held.at_first_with(on, options, camera, CUTOFFS, usual, shown)
+        let slot = HourSlot.new(held.history)
+        slot.begin_with(first, held.history)
+        let _ = held_whole(mut held, on)
+        let ask = HourAsk { options, camera, ground, world: parts.bare(), own: .Some(clicked), later: true, is_served: true }
+        slot.choose_under(held, ask, CUTOFFS, true)
+        assert slot.awaits_own()
+        let without = slot.layers.waiting()
+        let next = NextHour.new(slot, Source { on, held, line }, hand, ask)
+        // Whoever asks for all of it stands until then.
+        assert !next.slot.go_ahead(Source { on, held, line }, hand, ask, CUTOFFS, without, false) && next.slot.pair.shown.moment() != .Some(hand)
+        assert next.slot.go_ahead(Source { on, held, line }, hand, ask, CUTOFFS, without, true) && next.slot.pair.shown.moment() == .Some(hand) && next.slot.pair.shown.has(next.slot.needed) == false
+        assert !next.slot.pair.shown.has(next.slot.own_front) && next.slot.pair.shown.has(slot.pair.shown.choose(usual.front))
+        // Once it is there an hour has all of it.
+        held.ask_own(clicked)
+        let _ = held_whole(mut held, on)
+        let later = moment_in(run, run.first + 4)
+        assert next.slot.go_ahead(Source { on, held, line }, later, ask, CUTOFFS, [], false) && next.slot.pair.shown.moment() == .Some(later) && next.slot.pair.shown.has(next.slot.own_front) && next.slot.pair.shown.has(next.slot.needed)
+    }
+}
+
+/// Hours of which each brings one more battle.
+priv fn write_busy_hours(mut writer: record.write.Writer, run: u64, hours: (i32, i32)) needs { record.write.Writing } fails { record.write.NotWritten, record.Invalid } {
+    for hour in hours.0..hours.1 {
+        let _ = writer.runs[run].states[0].born(record.file.Key { high: 0, low: hour.to_u64() })?
+        writer.end_hour(run, hour)?
+    }
+    writer.commit()?
+}
+/// What the strikes layer reads of a picture, by the hour of the map and the province in the log.
+priv fn strike_at(hour: map.hour.Hour) -> (Option<i32>, Option<i64>) fails { map.hour.Withheld } {
+    let strikes = hour.whole(.NuclearStrikes)?
+    let provinces = strikes.numbers(map.hour.number(.NuclearStrikes, "province"))?
+    (hour.hour(), if strikes.count == 0 { .None } else { provinces.value(0) })
+}
+
+test "live recording: a jump to a nuclear strike during loading shows the same province as a cold opening" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.process.Native } {
+        let writer = record.write.Writer.create(std.sys.Fs.open("r", .ReadWriteCreate)?, record.write.LIVE_RULES)?
+        defer writer.close()
+        let run = writer.begin_run(3, record.file.RunStart { first: 1_000, ..record.file.RunStart.nowhere() })?
+        let tables = record.write.hours.recorded_tables(.Full)
+        for table in [record.tables.Table.LandCombats, .NuclearStrikes] { let _ = writer.declare(run, tables[table.id().to_u64()].declared.clone())? }
+        write_busy_hours(mut writer, run, (1_000, 1_040))?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let (options, camera) = (shown_options("default"), at_height(100.0f32))
+        let before = map.hour.Moment { at: record.file.RunHour { run: 3, hour: 1_039 }, read_from: 1_000 }
+        let (held, first) = Held.at_first(on, options, camera, CUTOFFS, before)
+        let slot = HourSlot.new(held.history)
+        slot.begin_with(first, held.history)
+        assert (try strike_at(slot.hour(held.history))).ok() == .Some((.Some(1_039), .None))
+        let _ = writer.runs[run].logs[0].born(1_040, record.file.Key { high: 0, low: 7 }, [.Number(1_040), .Unrecorded, .Number(2), .Number(540)])?
+        write_busy_hours(mut writer, run, (1_040, 1_064))?
+        let newer = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer newer.close()
+        newer.hold_epochs()
+        let at = map.hour.Moment { at: record.file.RunHour { run: 3, hour: 1_040 }, read_from: 1_000 }
+        let (cold, opened) = Held.at_first(newer, options, camera, CUTOFFS, at)
+        let expected = (try strike_at(opened.columns.look(cold.history))).ok()
+        assert expected == .Some((.Some(1_040), .Some(540)))
+        let line = record.hour.Line { id: 1, branch: record.hour.Branch { id: 1, tip: 3 }, stretches: [record.hour.Stretch { run: 3, first: 1_000, last: 1_063, read_from: 1_000, began: 1_000 }], joins: [], gaps: [], live: true }
+        let parts = map.world.Parts.nothing()
+        let ground = map.layers.run.Ground { west: 0.0f32, east: 1.0f32, south: 0.0f32, north: 1.0f32 }
+        let ask = HourAsk { options, camera, ground, world: parts.bare(), own: .None, later: true, is_served: true }
+        // The strikes layer is on the screen before the save arrives.
+        slot.choose_under(held, ask, CUTOFFS, false)
+        assert slot.set.layers.contains(.Strikes) && !slot.layers.waits()
+        assert held.take(held.read_if(newer, .Runs) { _ => true }) is .Some(_)
+        loop {
+            slot.choose_under(held, ask, CUTOFFS, true)
+            let shown = provide { SilentDrive } { slot.go_later(Source { on: newer, held, line }, at, at, ask, .Every)? }
+            if shown == .Some(at) { break }
+            assert shown == .Some(before)
+            let .Some(step) = held.next() else { assert false; return }
+            assert held.take(held.read_if(newer, step) { _ => true }) is .Some(_)
+        }
+        let seen = (try strike_at(slot.hour(held.history))).ok()
+        assert seen == expected
+        // Reading the new run must not show tomorrow's impact when the hand goes back.
+        let _ = held_whole(mut held, newer)
+        let back = provide { SilentDrive } { slot.go_later(Source { on: newer, held, line }, before, before, ask, .Every)? }
+        assert back == .Some(before) && (try strike_at(slot.hour(held.history))).ok() == .Some((.Some(1_039), .None))
+    }
+}
+/// Lays the file anew, as the recorder does while somebody reads it.
+priv fn lay_anew(mut writer: record.write.Writer, path: str) -> bool needs { record.write.Writing } fails { record.write.NotWritten } {
+    let .Some(begun) = writer.begin_compaction(0, false)? else { return false }
+    let image = writer.lay_out_here(path, begun, record.write.Manner { ends: false, groups: .ByTable, budget: 0 })?
+    writer.install(image)? && writer.settle(begun.from)?
+}
+
+test "live recording: hours that were read while the recorder laid the file anew are not taken in, and a plan that can't go on gives way to one of the newer state" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.process.Native } {
+        let writer = record.write.Writer.create(std.sys.Fs.open("r", .ReadWriteCreate)?, record.write.LIVE_RULES)?
+        defer writer.close()
+        let run = writer.begin_run(3, record.file.RunStart { first: 1_000, ..record.file.RunStart.nowhere() })?
+        let _ = writer.declare(run, record.write.hours.recorded_tables(.Full)[record.tables.Table.LandCombats.id().to_u64()].declared.clone())?
+        write_busy_hours(mut writer, run, (1_000, 1_040))?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let (held, first) = Held.at_first(on, shown_options("default"), at_height(100.0f32), CUTOFFS, map.hour.Moment { at: record.file.RunHour { run: 3, hour: 1_039 }, read_from: 1_000 })
+        let turns: u64 = 0
+        while held.plans.is_empty() && held.next() is .Some(step) {
+            assert held.take(held.read_if(on, step) { _ => true }) is .Some(_) && turns < 100
+            turns += 1
+        }
+        assert !held.can_follow() && !held.is_stuck()
+        write_busy_hours(mut writer, run, (1_040, 1_064))?
+        assert lay_anew(mut writer, "r")?
+        // Its next piece lies elsewhere by now. No table is given up for that.
+        let piece = held.read_if(on, .Columns) { _ => true }
+        assert piece.is_nothing() && held.take(piece) is .Some(_) && held.is_stuck() && held.history.unheld.is_empty()
+        let newer = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer newer.close()
+        newer.hold_epochs()
+        let last = map.hour.Moment { at: record.file.RunHour { run: 3, hour: 1_063 }, read_from: 1_000 }
+        let is_silent = provide { SilentDrive } { held.anew(newer, last, { _ => true }) is .None }
+        assert is_silent && held.anew(newer, last, { _ => false }) is .None
+        let (recording, marks) = (held.history.recording, held.past.marks.version)
+        let has_made = false
+        if move held.anew(newer, last, { _ => true }) is .Some(own) {
+            let _ = held.give_way(own)
+            has_made = true
+        }
+        assert has_made
+        assert held.can_follow() && !held.is_stuck() && held.history.recording == recording && held.past.marks.version == marks
+        let pair = map.hour.Pair { shown: first.columns, spare: map.hour.HourColumns.of(held.history, first.wanted) }
+        let chosen = pair.shown.choose(first.wanted)
+        // The picture stands until the newest hour is whole.
+        let has_gone = pair.go_held(newer, held.history, last, chosen)
+        assert has_gone || pair.shown.moment() == .Some(map.hour.Moment { at: record.file.RunHour { hour: 1_039, ..last.at }, ..last })
+        let _ = held_whole(mut held, newer)
+        assert held.told().is_empty() && held.history.lacks(held.all).is_empty()
+        for hour in [1_063i32, 1_000, 1_039, 1_040] { assert pair.go_held(newer, held.history, map.hour.Moment { at: record.file.RunHour { hour, ..last.at }, ..last }, chosen) }
+        // The hours of a save, while whose reading the file was laid anew once more.
+        write_busy_hours(mut writer, run, (1_064, 1_070))?
+        let saved = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer saved.close()
+        write_busy_hours(mut writer, run, (1_070, 1_076))?
+        assert lay_anew(mut writer, "r")?
+        let (memory, version) = (held.history.memory(), held.past.marks.version)
+        let news = held.read_if(saved, .Runs) { _ => true }
+        assert news.is_nothing()
+        assert held.take(news) is .Some(_) && held.history.memory() == memory && held.history.unheld.is_empty() && held.past.marks.version == version
+    }
+}
+
+/// Loads a map for whoever looks at the first hour of a campaign, while the recorder saves and lays the end of the file anew behind every `often`-th of its steps. How many steps it took until every hour was held, or none, and how often it began anew.
+priv fn load_beside_recorder(often: u64) -> (Option<u64>, u64, str) needs { record.write.Writing, record.file.Reading, std.tasks.Tasks, sys.process.Native } fails { record.write.NotWritten, record.Invalid, record.file.NotOpened } {
+    let writer = record.write.Writer.create(std.sys.Fs.open("r", .ReadWriteCreate) catch { why => fail record.write.NotWritten.File(why) }, record.write.LIVE_RULES)?
+    defer writer.close()
+    let run = writer.begin_run(3, record.file.RunStart { first: 1_000, ..record.file.RunStart.nowhere() })?
+    let _ = writer.declare(run, record.write.hours.recorded_tables(.Full)[record.tables.Table.LandCombats.id().to_u64()].declared.clone())?
+    let through: i32 = 1_000
+    for _ in 0..80 {
+        write_busy_hours(mut writer, run, (through, through + 240))?
+        through += 240
+    }
+    let _ = lay_anew(mut writer, "r")?
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let ons = Vec.new_linear<record.file.Recording>()
+    defer { for own in move ons { own.close() } }
+    ons.push_linear(record.file.Recording.open_runs("r", .Today, mut unpacker)?)
+    ons[0].hold_epochs()
+    // By where he looks the end of the file, which may still move, would come last.
+    let moment = map.hour.Moment { at: record.file.RunHour { run: 3, hour: 1_000 }, read_from: 1_000 }
+    let (held, _) = Held.at_first(ons[0], shown_options("default"), at_height(100.0f32), CUTOFFS, moment)
+    let (steps, anew, pieces): (u64, u64, u64) = (0, 0, 0)
+    let (told, is_behind) = ("", false)
+    while steps < 90 {
+        let .Some(step) = held.next() else { return (.Some(steps), anew, "$pieces pieces $told") }
+        // Small pieces, as on a campaign that is a hundred times as long.
+        for _ in 0..12 { for plan in mut held.plans { plan.halve() } }
+        let _ = held.take(held.read_if(ons[ons.len() - 1], step) { _ => true })
+        if step == .Columns { pieces += 1 }
+        if held.plans.len() > 0 {
+            let plan: view map.hour.FillPlan = held.plans[0]
+            // What lies around the hour that he looks at comes before both.
+            let waits = [!one.may_move && one.first >= moment.at.hour + map.hour.AROUND_HAND.to_i32() for one in plan.sections]
+            let (moving, staying) = (plan.left.count({ at => plan.sections[at.to_u64()].may_move }), plan.left.count({ at => waits[at.to_u64()] }))
+            told.push("$steps:$moving/$staying ")
+            // Of a campaign that takes longer than the time between two compactions the rest would never be read.
+            if moving > 0 && staying < waits.count({ own => own }) { return (.None, anew, "what stays was read before what may move: $told") }
+        }
+        steps += 1
+        if steps % often == 0 {
+            write_busy_hours(mut writer, run, (through, through + 24))?
+            through += 24
+            let _ = lay_anew(mut writer, "r")?
+            is_behind = true
+        }
+        // As the app does it: on to the newer state as soon as nothing is under way, or when what is under way can't be read any more.
+        if !is_behind || !(held.can_follow() || held.is_stuck()) { continue }
+        let next = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        next.hold_epochs()
+        if held.can_follow() {
+            is_behind = held.take(held.read_if(next, .Runs) { _ => true }) is .None
+        } else {
+            if move held.anew(next, moment, { _ => true }) is .Some(own) {
+                let _ = held.give_way(own)
+                anew += 1
+                is_behind = false
+            }
+        }
+        ons.push_linear(move next)
+    }
+    (.None, anew, "$pieces pieces $told")
+}
+test "live recording: a map gets all of its hours although the recorder lays the end of the file anew again and again" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.process.Native } {
+        let wrong: Vec<str> = []
+        for often in [14u64, 17] {
+            let (steps, anew, told) = load_beside_recorder(often)?
+            if steps is .None || anew > 1 { wrong.push("$often: whole after ${steps ?? 0} steps, begun anew $anew times, $told") }
+            std.sys.Fs.remove("r")?
+        }
+        assert std.text.join(wrong, " | ") == ""
+    }
+}
+test "of the hours that a hand only passes nothing is worked out, and of the one on which it rests at once" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.process.Native } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let at = record.file.RunHour { run: 1, hour: 1_100 }
+        let (held, _) = Held.at_first(on, shown_options("default"), at_height(1800.0f32), CUTOFFS, map.hour.Moment { at, read_from: 1_000 })
+        // Behind a rest one other hour is a jump.
+        held.tell_at(record.file.RunHour { hour: 1_120, ..at }, at, at_height(1800.0f32), false, false, std.perf.now_ns())
+        assert !held.is_passing()
+        for hour in [1_130i32, 1_140] { held.tell_at(record.file.RunHour { hour, ..at }, at, at_height(1800.0f32), false, false, std.perf.now_ns()) }
+        assert held.is_passing()
+        held.moved_at.store(std.perf.now_ns().saturating_sub(PASSES_NS), .Release)
+        assert !held.is_passing()
+    }
+}

@@ -1,0 +1,28 @@
+/// What the comparison with the Rust app does not reach. What these are worth against the Rust app: apps/parity/W5.
+namespace widget.heat
+
+priv fn whole(units: i64) -> value.number.Fixed { value.number.Fixed.integer(units) }
+priv fn scale_fault(scale: Scale) -> str { match (try scale.check()) { .Ok(_) => "", .Err(refused) => refused.why } }
+priv fn category_fault(all: Vec<Category>) -> str { match (try check_categories(all)) { .Ok(_) => "", .Err(refused) => refused.why } }
+test "a scale that cannot colour its figures is refused" {
+    let scale = Scale { format: .Integer }
+    assert scale_fault(scale) == "" && scale.refusal(.Known(whole(5))) is .None && scale.refusal(.Known(whole(-1))) == .Some(NEGATIVE_SEQUENTIAL.clone())
+    let bounded = Scale { range: .Fixed { low: whole(2), high: whole(4) }, ..scale.clone() }
+    assert scale_fault(bounded) == "" && bounded.refusal(.Known(whole(1))) == .Some(OUTSIDE_RANGE.clone()) && bounded.refusal(.Known(whole(5))) == .Some(OUTSIDE_RANGE.clone())
+    assert bounded.refusal(.Known(whole(2))) is .None && bounded.refusal(value.not_recorded(value.Reason.of("lost"))) is .None
+    assert scale_fault(Scale { range: .Fixed { low: whole(4), high: whole(4) }, ..scale.clone() }) == EMPTY_RANGE
+    let both_ways = Scale { ramp: .Diverging, ..bounded.clone() }
+    assert scale_fault(both_ways) == MIDPOINT_OUTSIDE && scale_fault(Scale { midpoint: whole(3), ..both_ways.clone() }) == ""
+    assert Scale { ramp: .Diverging, ..scale.clone() }.refusal(.Known(whole(-1))) is .None
+}
+test "categories have a name each and no colour of the frame" {
+    let own = Category { key: "a", label: "A" }
+    assert category_fault([own.clone(), Category { key: "b", ..own.clone() }]) == ""
+    assert category_fault([own.clone(), own.clone()]) == DUPLICATE_CATEGORY
+    assert category_fault([Category { key: " ", ..own.clone() }]) == BLANK_CATEGORY && category_fault([Category { label: "", ..own.clone() }]) == BLANK_CATEGORY
+    assert category_fault([Category { paint: .Some(.Role(.DataTrack)), ..own.clone() }]) == ROLE_PAINT
+}
+test "a category on a ramp stays between its ends" {
+    let places = [Category.on_ramp("a", "A", .Status, whole(own)).on for own in [-1i64, 0, 1, 2]]
+    assert places == [Option<(Ramp, value.number.Fixed)>.Some((.Status, whole(0))), .Some((.Status, whole(0))), .Some((.Status, whole(1))), .Some((.Status, whole(1)))]
+}

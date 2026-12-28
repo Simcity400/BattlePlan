@@ -1,0 +1,324 @@
+namespace map.hour
+
+/// What lies open of the history in bytes beside its packed form, and how many eras are closed.
+priv fn closed_in(history: History) -> (u64, u64) {
+    let (closed, all): (u64, u64) = (0, 0)
+    for chapter in history.chapters { for lane in chapter.lanes { for era in lane {
+        all += 1
+        if !era.is_open() { closed += 1 }
+    } } }
+    (closed, all)
+}
+
+/// Opens and closes until nothing is left of it. How many times that took.
+priv fn opened_near(mut history: History, hand: Hand) -> u64 needs { record.file.Reading, std.tasks.Tasks } {
+    let times: u64 = 0
+    while history.wants_open(hand) {
+        let _ = history.take_open(history.open_near(hand), hand.shown)
+        times += 1
+        assert times < 1_000
+    }
+    times
+}
+
+test "every hour out of packed eras is what the file has, and a drag has them open before it comes there" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let wanted = every_column(on)
+        let plain = History.begun(on, wanted, wanted, FAR_SHARE)
+        plain.packs_from = std.u64.MAX
+        assert plain.take(plain.follow(on)) && closed_in(plain).0 == 0
+        let history = History.begun(on, wanted, wanted, FAR_SHARE)
+        history.packs_from = 0
+        assert history.take(history.follow(on))
+        // Nobody has said where he is, so all of them are closed. They are the same eras all the same.
+        let (closed, all) = closed_in(history)
+        assert closed == all && all == closed_in(plain).1 && all > 100 && history.memory() < plain.memory()
+        let made = compare(on, history, wanted, 311)
+        assert made.found.is_empty() && made.cells > 10_000 && made.left == compare(on, plain, wanted, 311).left
+        // A drag over the first run, with what lies around its hours opened beside it.
+        let run: view RunHistory = history.runs[0]
+        let (number, first, through) = (run.run, run.first, run.through)
+        let (shown, asks) = (HourColumns.of(history, wanted), 0u64)
+        let chosen = shown.choose(wanted)
+        let hour = first
+        while hour <= through {
+            let at = record.file.RunHour { run: number, hour }
+            if opened_near(mut history, Hand.resting(at, 1)) > 0 { asks += 1 }
+            assert history.lies_open(at)
+            shown.begin(Moment { at, read_from: first })
+            history.at(chosen, mut shown)
+            // None of them had to be opened by the view.
+            for at_ in chosen.columns { assert shown.columns[at_].own.is_empty() }
+            hour += 97
+        }
+        assert asks >= 2 && asks < 12 && closed_in(history).0 > 0
+        assert history.around is .Some(open) && open.last >= through && !history.wants_open(Hand.resting(record.file.RunHour { run: number, hour: through }, 1)) && history.wants_open(Hand.resting(record.file.RunHour { run: number, hour: first }, -1))
+        // News for another state of the history change nothing.
+        let late = history.open_near(Hand.resting(record.file.RunHour { run: number, hour: first }, 1))
+        history.stamp += 1
+        let open = history.around
+        assert history.take_open(late, .None).is_empty() && history.around == open
+    }
+}
+
+test "a view whose era was closed refuses the table until it shows its hour again" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let wanted = every_column(on)
+        let history = History.begun(on, wanted, wanted, FAR_SHARE)
+        history.packs_from = 0
+        assert history.take(history.follow(on))
+        let (number, first, through) = (history.runs[0].run, history.runs[0].first, history.runs[0].through)
+        let (here, there) = (record.file.RunHour { run: number, hour: first }, record.file.RunHour { run: number, hour: through })
+        let _ = opened_near(mut history, Hand.resting(here, 1))
+        let (before, now) = (HourColumns.of(history, wanted), HourColumns.of(history, wanted))
+        let chosen = now.choose(wanted)
+        show(on, history, Near.nothing(), Moment { at: here, read_from: first }, chosen, mut before)
+        show(on, history, Near.nothing(), Moment { at: here, read_from: first }, chosen, mut now)
+        assert now.has_all(history, chosen) && wanted.tables.any({ table => (try now.look(history).table_of(table.table)) is .Ok(_) })
+        // The live view goes far away, and what lay open here is closed.
+        // But as long as a picture shows the hour, its eras stay.
+        let hand = Hand { shown: .Some(here), ..Hand.resting(there, 1) }
+        // One closing per piece. A protected era at the head of the queue must not
+        // keep all the later ones open while this picture stays on screen.
+        history.eras_at_once = 2
+        let first_piece = history.open_near(hand)
+        let gone = history.take_open(first_piece, hand.shown)
+        assert !gone.is_empty()
+        history.eras_at_once = ERAS_AT_ONCE
+        let _ = opened_near(mut history, hand)
+        assert history.lies_open(there) && !history.lies_open(here) && now.has_all(history, chosen) && !history.wants_open(hand)
+        assert opened_near(mut history, Hand { shown: .Some(there), ..hand }) > 0 && !now.has_all(history, chosen)
+        let refused: u64 = 0
+        for table in wanted.tables { if (try now.look(history).table_of(table.table)) is .Err(why) && why.why.contains("packed") { refused += 1 } }
+        assert refused > 0
+        // Nothing can be told apart in it either.
+        let differs: Vec<Differs> = []
+        differ(before.look(history), now.look(history), chosen, mut differs)
+        assert differs.all({ one => one.everything })
+        // The same hour once more: now the view opens for itself what it needs, and nothing is asked of the file.
+        show(on, history, Near.nothing(), Moment { at: here, read_from: first }, chosen, mut now)
+        assert now.has_all(history, chosen) && now.columns.any({ column => !column.own.is_empty() })
+        let cells: u64 = 0
+        assert now.differences(history, on, chosen, mut cells).is_empty() && cells > 0
+    }
+}
+
+test "a view that opens packed eras for itself goes from one stretch to the next, hour by hour and back" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let wanted = every_column(on)
+        let history = History.begun(on, wanted, wanted, FAR_SHARE)
+        history.packs_from = 0
+        history.stretches_of = 1
+        assert history.take(history.follow(on))
+        // The hours around which stretches end, of the columns that have most of them.
+        let ends: Vec<i32> = []
+        for chapter in history.chapters {
+            if chapter.run != 0 { continue }
+            for lane in chapter.lanes { for era in lane {
+                let hour = era.first
+                while hour <= era.last && ends.len() < 400 {
+                    let until = era.stretch_at(hour).1
+                    if until < era.last && !ends.contains(until) { ends.push(until) }
+                    hour = until + 1
+                }
+            } }
+        }
+        assert ends.len() > 40
+        let (run, first) = (history.runs[0].run, history.runs[0].first)
+        let shown = HourColumns.of(history, wanted)
+        let chosen = shown.choose(wanted)
+        let (cells, crossed): (u64, u64) = (0, 0)
+        for at in 0..ends.len() {
+            if at % (ends.len() / 20) != 0 { continue }
+            for hour in [ends[at], ends[at] + 1, ends[at]] {
+                show(on, history, Near.nothing(), Moment { at: record.file.RunHour { run, hour }, read_from: first }, chosen, mut shown)
+                assert shown.differences(history, on, chosen, mut cells).is_empty()
+            }
+            crossed += 1
+        }
+        assert crossed >= 20 && cells > 5_000
+    }
+}
+
+test "behind the first picture the rows are the history's, with the numbers that they had" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let wanted = every_column(on)
+        let run: view record.file.RunDirectory = on.runs[0].directory
+        let moment = Moment { at: record.file.RunHour { run: run.run, hour: run.first + 1_000 }, read_from: run.first }
+        let (history, shown) = History.at_first(on, wanted, moment)
+        let chosen = shown.choose(wanted)
+        // All of the hour is there, none of it waits for epochs, and there are none yet.
+        let unread: Vec<str> = [name_of(shown.columns[at].column.table) for at in shown.left(chosen)]
+        assert str.join(unread, " ") == "" && shown.has(chosen) && shown.is_of(history)
+        assert shown.has_all(history, chosen) && history.seed.columns.is_empty()
+        // Table by table: the rows are not the view's own, and what is known of it is what another view finds that begins with this history.
+        let right = HourColumns.of(history, wanted)
+        show(on, history, Near.nothing(), moment, chosen, mut right)
+        let known: u64 = 0
+        for table in wanted.tables {
+            let one = shown.choose(Wanted { tables: [WantedTable { table: table.table, fields: table.fields.clone() }], rules: .None })
+            let (change, other) = (shown.look(history).last_change(one), right.look(history).last_change(one))
+            assert change == other
+            if change is .Some(own) {
+                assert !own.is_own
+                known += 1
+            }
+        }
+        assert known > 1
+        // The epochs come beside the picture, and with them the same hour has the same rows and cells out of memory.
+        assert history.take_ahead(history.look_ahead(on, moment.at, 1, HOURS_BESIDE[0])) && !history.seed.columns.is_empty()
+        let again = HourColumns.of(history, wanted)
+        again.begin(moment)
+        history.at(chosen, mut again)
+        let compared: u64 = 0
+        for table in wanted.tables {
+            let (one, other) = (try shown.look(history).table_of(table.table), try again.look(history).table_of(table.table))
+            // Of the picture itself nobody asks any more until it is shown again.
+            assert one is .Err(_)
+            if other is .Ok(held) { compared += held.count }
+        }
+        assert compared > 0
+        // What it lacks, a damaged table, the file tells.
+        assert again.left(chosen).len() < chosen.count() / 2
+        again.finish(on, history, Near.nothing(), chosen)
+        let cells: u64 = 0
+        assert again.differences(history, on, chosen, mut cells).is_empty() && cells > 0
+    }
+}
+
+test "a fill that joins behind a drag reopens the columns at the current hand" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let wanted = every_column(on)
+        let history = History.begun(on, Wanted.nothing(), wanted, FAR_SHARE)
+        history.packs_from = 0
+        assert history.take(history.follow(on))
+        let (number, first, through) = (history.runs[0].run, history.runs[0].first, history.runs[0].through)
+        let start = Hand.resting(record.file.RunHour { run: number, hour: first }, 1)
+        let finish = Hand.resting(record.file.RunHour { run: number, hour: through }, 1)
+        let _ = opened_near(mut history, start)
+        let more = history.beside(on, wanted, FAR_SHARE)
+        let _ = opened_near(mut history, finish)
+        let old = history.open_near(finish)
+        assert history.lies_open(finish.asked) && history.join(move more)
+        let _ = history.take_open(old, .None)
+        assert !history.lies_open(finish.asked) && history.wants_open(finish)
+        assert opened_near(mut history, finish) > 0
+        assert history.lies_open(finish.asked) && !history.wants_open(finish)
+        let columns = HourColumns.of(history, wanted)
+        let chosen = columns.choose(wanted)
+        show(on, history, Near.nothing(), Moment { at: finish.asked, read_from: first }, chosen, mut columns)
+        assert columns.has_all(history, chosen) && columns.opened_itself() == 0
+    }
+}
+
+test "a fast hand has open what it comes to, the nearest first, and lets go of it when it rests" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let wanted = every_column(on)
+        let history = History.begun(on, wanted, wanted, FAR_SHARE)
+        history.packs_from = 0
+        assert history.take(history.follow(on))
+        let (number, first, through) = (history.runs[0].run, history.runs[0].first, history.runs[0].through)
+        let here = record.file.RunHour { run: number, hour: first }
+        let _ = opened_near(mut history, Hand.resting(here, 1))
+        let (resting, taken) = (closed_in(history).0, history.memory())
+        history.eras_at_once = 20
+        // At 300 hours a picture it comes to the end of the run in some pictures, and all of it lies open.
+        let fast = Hand { stride: 300, ..Hand.resting(here, 1) }
+        assert Around.of(fast).last == first + 18_000 && Around.of(Hand { is_shared: true, ..fast }).last == first + 72_000 && Around.of(Hand.resting(here, 1)).last == first + 1_440
+        assert history.wants_open(fast) && through - first > 3_000
+        let (times, grown, last): (u64, u64, i32) = (0, 0, first)
+        while history.wants_open(fast) {
+            let news = history.open_near(fast)
+            // A part at a time, and what is known to lie open grows with each.
+            assert news.opened.len() <= 20 && news.around.last >= last && times < 1_000
+            if news.around.last > last { grown += 1 }
+            last = news.around.last
+            let _ = history.take_open(news, .None)
+            times += 1
+        }
+        // It comes to the nearest first, so these are open before the others.
+        assert times > 5 && grown > 2 && closed_in(history).0 < resting && history.lies_open(record.file.RunHour { run: number, hour: std.num.min(through, first + 300 * 30) })
+        for chapter in history.chapters { if chapter.run == 0 && chapter.through <= last { for lane in chapter.lanes { for era in lane { assert era.is_open() } } } }
+        let made = compare(on, history, wanted, 311)
+        assert made.found.is_empty() && made.cells > 10_000
+        // It rests, and what it no longer comes to is closed, though the asked hour is the same.
+        assert opened_near(mut history, Hand.resting(here, 1)) > 0
+        assert closed_in(history).0 == resting && history.memory() == taken
+        assert compare(on, history, wanted, 311).found.is_empty()
+    }
+}
+
+test "what is new near the hand is packed when the hand has left it" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let wanted = every_column(on)
+        let run: view record.file.RunDirectory = on.runs[0].directory
+        let (here, there) = (record.file.RunHour { run: run.run, hour: run.first }, record.file.RunHour { run: run.run, hour: run.through })
+        let (history, _) = History.at_first(on, wanted, Moment { at: here, read_from: run.first })
+        history.packs_from = 0
+        assert history.take(history.follow(on))
+        let plan = history.plan_fill(on, [Need { wanted: wanted.clone(), share: FAR_SHARE }], here, 1)
+        assert history.begin_fill(mut plan) && !plan.is_done()
+        let stop = std.sync.Atomic.new(false)
+        let first_piece = plan.next_piece(history, on, stop)
+        plan.turn_to(there, -1)
+        assert history.take_piece(mut plan, move first_piece) && plan.asked == there && plan.direction == -1
+        plan.turn_to(here, 1)
+        while !plan.is_done() { assert history.take_piece(mut plan, plan.next_piece(history, on, stop)) }
+        let _ = std.sync.Atomic.into_inner(move stop)
+        let (packed, open): (u64, u64) = (0, 0)
+        for chapter in history.chapters { for lane in chapter.lanes { for era in lane { if era.is_packed() { packed += 1 } else if era.is_open() { open += 1 } } } }
+        assert packed > 0 && open > 0
+        let _ = opened_near(mut history, Hand.resting(there, 1))
+        for chapter in history.chapters { for lane in chapter.lanes { for era in lane { assert era.is_packed() || era.is_open() && era.last >= run.through - 240 } } }
+        assert compare(on, history, wanted, 311).found.is_empty()
+    }
+}

@@ -1,0 +1,45 @@
+namespace record.tables
+
+test "tables that format 1 lacks, and those one older table was split into" {
+    let (unknown, parts): (u64, u64) = (0, 0)
+    for id in 0..TABLE_COUNT {
+        let table = Table.of(id.to_u16()) ?? .Clock
+        assert table.id().to_u64() == id
+        if table.unknown_to_format_1() { unknown += 1 }
+        if table.is_transport_part() { parts += 1 }
+    }
+    assert unknown == 6 && parts == 9 && Table.of(535) is .None
+}
+
+test "a column's place and kind by its name are those in the rows, for every table" {
+    for id in 0..TABLE_COUNT {
+        let table = Table.of(id.to_u16()) ?? .Clock
+        let columns = table.columns()
+        assert table.column_count() == columns.len()
+        for at in 0..columns.len() {
+            assert table.column_place(columns[at].name) == .Some(at)
+            assert table.column_kind(at) == .Some(if columns[at].kind.is_number() { .Number } else { .Bytes })
+        }
+        assert table.column_kind(columns.len()) is .None
+        assert table.column_place("") is .None && table.column_place("no such column") is .None
+    }
+    // A name that only begins or ends like another.
+    assert Table.Clock.column_place("play") is .None && Table.Clock.column_place("time") is .None && Table.Clock.column_place("play_time ") is .None
+}
+
+test "asking for a column takes one table's names along and not the list of all" {
+    let own = COLUMN_NAMES[std.arena.Ordinal.index(Table.Clock)].clone()
+    let (asked, told): (u64, u64) = (std.u64.MAX, std.u64.MAX)
+    let found: u64 = 0
+    // The shortest of several rounds, so that a busy computer does not matter.
+    for _ in 0..20 {
+        let began = std.perf.now_ns()
+        for _ in 0..200 { found += (Table.Clock.column_place("no such column") ?? 1) + Table.Clock.column_count() + (if Table.Clock.column_kind(0) is .Some(_) { 1 } else { 0 }) }
+        let between = std.perf.now_ns()
+        for _ in 0..200 { found += (place_among(own, "no such column") ?? 1) + count_of(own) + (if kind_among(own, 0) is .Some(_) { 1 } else { 0 }) }
+        asked = std.num.min(asked, between - began)
+        told = std.num.min(told, std.perf.now_ns() - between)
+    }
+    assert found > 0
+    assert asked < 8 * told + 200 * 100
+}

@@ -1,0 +1,229 @@
+/// What no hook tells of, and what is therefore compared at every hour, by kept pictures: ideas that end by themselves, a piece for each country, and the balances of power, of which there are a handful.
+namespace collector.governance.politics
+
+struct TimedIdeas {
+    rows: collector.projection.Rows<record.tables.domains.politics.TimedIdeaRow>
+    each: collector.governance.EachCountry<Result<Ending, engine.memory.Refused>>
+    /// Without the list of the countries why they can't be told, or what the reader has found that looked for himself.
+    lone: Option<Result<Ending, engine.memory.Refused>>
+}
+/// Ideas that end by themselves, of one country or of all, with the bytes of their tokens.
+priv struct Ending { ideas: Vec<engine.politics.TimedIdeaRow>, tokens: Vec<u8> }
+fn TimedIdeas.new() -> TimedIdeas { TimedIdeas { rows: collector.projection.Rows.new(), each: collector.governance.EachCountry.new("TimedIdeas"), lone: .None } }
+fn TimedIdeas.forget(mut own: TimedIdeas) {
+    own.rows.forget()
+    own.each.forget()
+    own.lone = .None
+}
+
+/// Behind the closed gate. Each country is a piece of a kept picture. Without the list of the countries (`refused`) the reader looks for them itself, and says why it can't.
+fn TimedIdeas.walk(mut own: TimedIdeas, game: u64, listed: collector.governance.Listed, mut withheld: collector.memory.Withheld) needs { engine.memory.Game } {
+    own.lone = .None
+    if listed.refused.is_none() && listed.grounds.census.is_known() {
+        let _ = withheld.reading(.TimedIdeas, { => own.each.read(listed.grounds) { country, mut log =>
+            provide { engine.memory.Memory.Noting() } {
+                let read = try timed_of(country)
+                log.add(collector.raw.Noted.taken())
+                if read is .Err(_) { log.fail_tables(1) }
+                read
+            }
+        } })
+        return
+    }
+    own.each.forget()
+    own.lone = .Some(withheld.reading(.TimedIdeas, { => try timed_of_all(game) }))
+}
+priv fn timed_of(country: engine.memory.Country) -> Ending needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let found = Ending { ideas: [], tokens: [] }
+    engine.politics.PoliticalStatusReader.new(country.pointer)?.timed_ideas(country.id, mut found.ideas, mut found.tokens)?
+    found
+}
+priv fn timed_of_all(game: u64) -> Ending needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let found = Ending { ideas: [], tokens: [] }
+    engine.politics.PoliticalStatus.walk_timed_ideas(game, mut found.ideas, mut found.tokens)?
+    found
+}
+priv fn push_timed(found: Ending, mut rows: Vec<record.tables.domains.politics.TimedIdeaRow>) {
+    for row in found.ideas { rows.push(record.tables.domains.politics.TimedIdeaRow { country: row.country, ordinal: row.ordinal, token: found.tokens[row.token_start..row.token_start + row.token_len].to_vec(), days: row.days }) }
+}
+fn TimedIdeas.tell(mut own: TimedIdeas, stretch: collector.projection.Stretch, at: collector.projection.At) -> collector.projection.Told<record.tables.domains.politics.TimedIdeaRow> {
+    let moment = stretch.at(.TimedIdeas, at.hour)
+    if own.lone.is_none() && !own.each.is_other() { if own.rows.carried(moment, collector.governance.STANDS) is .Some(on) { return .Same { on } } }
+    let rows: Vec<record.tables.domains.politics.TimedIdeaRow> = []
+    let why: Option<str> = .None
+    if own.lone is .Some(read) {
+        match read {
+            .Ok(found) => push_timed(found, mut rows)
+            .Err(refused) => { why = .Some(refused.why.clone()) }
+        }
+    } else {
+        for one in own.each.rows() {
+            match one {
+                .None => {}
+                .Some(.Ok(found)) => push_timed(found, mut rows)
+                .Some(.Err(refused)) => collector.governance.refuse_first(mut why, refused.why)
+            }
+        }
+        own.each.is_told(why.is_none())
+    }
+    let told = collector.governance.whole_or_missed(mut own.rows, .TimedIdeas, moment, at.is_forced, why, move rows)
+    own.rows.vouch(collector.governance.STANDS)
+    told
+}
+
+struct Balances {
+    records: collector.projection.Rows<record.tables.domains.politics.PowerBalanceRow>
+    members: collector.projection.Rows<record.tables.domains.politics.PowerBalanceMemberRow>
+    ranges: collector.projection.Rows<record.tables.domains.politics.PowerBalanceRangeRow>
+    overrides: collector.projection.Rows<record.tables.domains.politics.PowerBalanceOverrideRow>
+    sources: collector.projection.Rows<record.tables.domains.world.PowerBalanceModifierBreakdownRow>
+    /// Two pictures, for a fault in the one costs nothing of the other.
+    balances: collector.governance.Whole<BalancesRead>
+    names: collector.governance.Whole<NamesRead>
+}
+priv struct BalancesRead { tables: engine.events.PowerBalanceTables, why: Option<str> }
+priv struct NamesRead { names: Vec<Vec<Vec<u8>>>, why: Option<str> }
+fn Balances.new() -> Balances {
+    Balances {
+        records: collector.projection.Rows.new(), members: collector.projection.Rows.new(), ranges: collector.projection.Rows.new(), overrides: collector.projection.Rows.new(), sources: collector.projection.Rows.new()
+        balances: collector.governance.Whole.new("PowerBalances"), names: collector.governance.Whole.new("PowerBalanceModifierBreakdowns")
+    }
+}
+fn Balances.forget(mut own: Balances) {
+    own.records.forget()
+    own.members.forget()
+    own.ranges.forget()
+    own.overrides.forget()
+    own.sources.forget()
+    own.balances.forget()
+    own.names.forget()
+}
+
+/// Behind the closed gate. `number` is that of the countries' `Grounds`.
+fn Balances.walk(mut own: Balances, game: u64, number: u64, mut withheld: collector.memory.Withheld, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+    times.timed(.PowerBalances) { mut _times => withheld.reading(.PowerBalances, { => look_at_balances(mut own.balances, number, game) }) }
+    let count: Option<u64> = .None
+    if own.balances.found() is .Some(read) { if read.why is .None { count = .Some(read.tables.records.len()) } }
+    times.timed(.PowerBalanceModifierBreakdowns) { mut _times => withheld.reading(.PowerBalanceModifierBreakdowns, { => look_at_names(mut own.names, number, game, count) }) }
+}
+priv fn look_at_balances(mut whole: collector.governance.Whole<BalancesRead>, number: u64, game: u64) needs { engine.memory.Game } {
+    let _ = whole.read(number) { mut log =>
+        provide { engine.memory.Memory.Noting() } {
+            let tables = engine.events.PowerBalanceTables.new()
+            let read = try engine.events.PowerBalanceManager.walk(game, mut tables)
+            log.add(collector.raw.Noted.taken())
+            if read is .Err(_) { log.fail_tables(1) }
+            BalancesRead { tables: move tables, why: if read is .Err(refused) { .Some(refused.why.clone()) } else { .None } }
+        }
+    }
+}
+/// `count`: how many balances there are, for they have to be as many here. Without them there are no names either.
+priv fn look_at_names(mut whole: collector.governance.Whole<NamesRead>, number: u64, game: u64, count: Option<u64>) needs { engine.memory.Game } {
+    let known: Option<u64> = if whole.found() is .Some(before) { if before.why is .None { .Some(before.names.len()) } else { .None } } else { .None }
+    if known != count { whole.forget() }
+    let _ = whole.read(number) { mut log =>
+        provide { engine.memory.Memory.Noting() } {
+            let names: Vec<Vec<Vec<u8>>> = []
+            let read = try push_sources(game, count.is_some(), count ?? 0, mut names)
+            log.add(collector.raw.Noted.taken())
+            if read is .Err(_) { log.fail_tables(1) }
+            NamesRead { names: move names, why: if read is .Err(refused) { .Some(refused.why.clone()) } else { .None } }
+        }
+    }
+}
+/// The names of what weighs on each balance.
+priv fn push_sources(game: u64, has_records: bool, count: u64, mut names: Vec<Vec<Vec<u8>>>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if !has_records { fail engine.memory.Refused { why: "power balance modifier breakdown record census incomplete" } }
+    let state: engine.memory.Object<engine.world.GameState> = engine.memory.Object { address: game }
+    let manager: engine.memory.Object<engine.events.PowerBalanceManager> = engine.memory.Object { address: state.read(engine.world.GameState.POWER_BALANCE_MANAGER) ?? 0 }
+    if manager.address == 0 { fail engine.memory.Refused { why: "power balance modifier breakdown manager unreadable or null" } }
+    let .Some(roster) = manager.list(engine.events.PowerBalanceManager.RECORDS, engine.events.PowerBalanceRecord.STRIDE) else { fail engine.memory.Refused { why: "power balance modifier breakdown roster unreadable or invalid" } }
+    if roster.count.to_u64() != count { fail engine.memory.Refused { why: "power balance modifier breakdown roster count mismatch" } }
+    for record in 0..roster.count {
+        let .Some(address) = roster.element(record, engine.events.PowerBalanceRecord.STRIDE) else { fail engine.memory.Refused { why: "power balance modifier breakdown record address overflow" } }
+        names.push(engine.politics.ModifierBreakdown.balance_sources(address)?)
+    }
+}
+
+/// The five tables, once the game goes on.
+struct BalancesTold {
+    records: collector.projection.Told<record.tables.domains.politics.PowerBalanceRow>
+    members: collector.projection.Told<record.tables.domains.politics.PowerBalanceMemberRow>
+    ranges: collector.projection.Told<record.tables.domains.politics.PowerBalanceRangeRow>
+    overrides: collector.projection.Told<record.tables.domains.politics.PowerBalanceOverrideRow>
+    sources: collector.projection.Told<record.tables.domains.world.PowerBalanceModifierBreakdownRow>
+}
+fn Balances.tell(mut own: Balances, stretch: collector.projection.Stretch, at: collector.projection.At) -> BalancesTold {
+    let sources = own.tell_sources(stretch.at(.PowerBalanceModifierBreakdowns, at.hour), at)
+    let moments = [stretch.at(.PowerBalances, at.hour), stretch.at(.PowerBalanceMembers, at.hour), stretch.at(.PowerBalanceRanges, at.hour), stretch.at(.PowerBalanceOverrides, at.hour)]
+    // All four by one reading. When the recording lacks one of them they are made once more, and compared.
+    if !own.balances.is_other() {
+        let on = [own.records.carried(moments[0], collector.governance.STANDS), own.members.carried(moments[1], collector.governance.STANDS), own.ranges.carried(moments[2], collector.governance.STANDS), own.overrides.carried(moments[3], collector.governance.STANDS)]
+        if on[0] is .Some(first) && on[1] is .Some(second) && on[2] is .Some(third) && on[3] is .Some(fourth) {
+            return BalancesTold { records: .Same { on: first }, members: .Same { on: second }, ranges: .Same { on: third }, overrides: .Same { on: fourth }, sources }
+        }
+        // Whatever counts as told now has to be told, or the recording would miss an hour of it.
+        own.records.forget()
+        own.members.forget()
+        own.ranges.forget()
+        own.overrides.forget()
+    }
+    let records: Vec<record.tables.domains.politics.PowerBalanceRow> = []
+    let members: Vec<record.tables.domains.politics.PowerBalanceMemberRow> = []
+    let ranges: Vec<record.tables.domains.politics.PowerBalanceRangeRow> = []
+    let overrides: Vec<record.tables.domains.politics.PowerBalanceOverrideRow> = []
+    let why: Option<str> = .None
+    if own.balances.found() is .Some(read) {
+        if read.why is .Some(reason) { why = .Some(reason.clone()) } else { push_rows(read.tables, mut records, mut members, mut ranges, mut overrides) }
+    }
+    own.balances.is_told(why.is_none())
+    let told = BalancesTold {
+        records: collector.governance.whole_or_missed(mut own.records, .PowerBalances, moments[0], at.is_forced, why, move records)
+        members: collector.governance.whole_or_missed(mut own.members, .PowerBalanceMembers, moments[1], at.is_forced, why, move members)
+        ranges: collector.governance.whole_or_missed(mut own.ranges, .PowerBalanceRanges, moments[2], at.is_forced, why, move ranges)
+        overrides: collector.governance.whole_or_missed(mut own.overrides, .PowerBalanceOverrides, moments[3], at.is_forced, why, move overrides)
+        sources
+    }
+    own.records.vouch(collector.governance.STANDS)
+    own.members.vouch(collector.governance.STANDS)
+    own.ranges.vouch(collector.governance.STANDS)
+    own.overrides.vouch(collector.governance.STANDS)
+    told
+}
+priv fn push_rows(
+    read: engine.events.PowerBalanceTables, mut records: Vec<record.tables.domains.politics.PowerBalanceRow>, mut members: Vec<record.tables.domains.politics.PowerBalanceMemberRow>
+    mut ranges: Vec<record.tables.domains.politics.PowerBalanceRangeRow>, mut overrides: Vec<record.tables.domains.politics.PowerBalanceOverrideRow>
+) {
+    for row in read.records {
+        records.push(record.tables.domains.politics.PowerBalanceRow {
+            ordinal: row.ordinal, value_raw: row.value_raw, balance: row.balance.of(read.text).to_vec(), left: row.left.of(read.text).to_vec(), right: row.right.of(read.text).to_vec()
+            trending: row.trending.of(read.text).to_vec(), active_range: row.active_range.of(read.text).to_vec()
+        })
+    }
+    for row in read.members {
+        members.push(record.tables.domains.politics.PowerBalanceMemberRow {
+            record: row.record, ordinal: row.ordinal, country: row.country, daily_raw: row.daily_raw, weekly_raw: row.weekly_raw
+            daily_present: row.daily_present, weekly_present: row.weekly_present, daily_flags: row.daily_flags, weekly_flags: row.weekly_flags
+        })
+    }
+    for row in read.ranges { ranges.push(record.tables.domains.politics.PowerBalanceRangeRow { record: row.record, ordinal: row.ordinal, identity: row.identity.of(read.text).to_vec() }) }
+    for row in read.overrides { overrides.push(record.tables.domains.politics.PowerBalanceOverrideRow { record: row.record, ordinal: row.ordinal, side: row.side.of(read.text).to_vec(), gfx: row.gfx.of(read.text).to_vec() }) }
+}
+priv fn Balances.tell_sources(mut own: Balances, moment: collector.projection.Moment, at: collector.projection.At) -> collector.projection.Told<record.tables.domains.world.PowerBalanceModifierBreakdownRow> {
+    if !own.names.is_other() { if own.sources.carried(moment, collector.governance.STANDS) is .Some(on) { return .Same { on } } }
+    let sources: Vec<record.tables.domains.world.PowerBalanceModifierBreakdownRow> = []
+    let why: Option<str> = .None
+    if own.names.found() is .Some(read) {
+        if read.why is .Some(reason) { why = .Some(reason.clone()) } else {
+            let place: u32 = 0
+            for names in read.names {
+                sources.push(record.tables.domains.world.PowerBalanceModifierBreakdownRow { record: place, sources: names.clone(), daily: [], weekly: [] })
+                place += 1
+            }
+        }
+    }
+    own.names.is_told(why.is_none())
+    let told = collector.governance.whole_or_missed(mut own.sources, .PowerBalanceModifierBreakdowns, moment, at.is_forced, why, move sources)
+    own.sources.vouch(collector.governance.STANDS)
+    told
+}

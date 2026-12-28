@@ -1,0 +1,58 @@
+{
+ "about": "The tools for developers that need the running game or a recorder say in the same words what they are missing. None of them gets as far as looking for a game here, so nobody's own game is read. No Rust end-to-end test starts them",
+ "from": [],
+ "recordings": {"campaign": "main7"},
+ "only": "windows",
+ "steps": [
+  {"run": ["dev"], "env": {"BATTLEPLAN_CLI_SHIM": "1"},
+   "so": [
+    "exit == 0 and out.startswith('battleplan-cli dev: developer tools (unstable')",
+    "all(f'dev {tool} ' in out for tool in ('record', 'detach', 'refresh', 'finalize', 'inspect', 'commands', 'features', 'clock', 'derived', 'sizes', 'metrics', 'oracle', 'movement-oracle', 'ship-name-witness', 'widgets'))"]},
+  {"run": ["--help"],
+   "so": [
+    "gone = pid"]},
+  {"each": [["dev", "clock"], ["dev", "clock", "--pid", "zz"], ["dev", "clock", "--pid", "1", "2"]],
+   "so": [
+    "fails dev.failed",
+    "error.message.startswith('battleplan-cli dev clock --pid <game process id>') and error.details.exitCode == 1"]},
+  [["dev", "clock", "--pid", "$(gone)"], "fails dev.failed"],
+  {"each": [["dev", "derived"], ["dev", "derived", "$(campaign)", "--sensus"], ["dev", "derived", "$(campaign)", "--game-dir"], ["dev", "derived", "$(campaign)", "$(campaign)"]],
+   "so": [
+    "fails dev.failed",
+    "error.message == 'battleplan-cli dev derived <campaign.battleplan> [--game-dir <directory>] [--user-dir <directory>] [--census]'"]},
+  {"each": [["dev", "oracle"], ["dev", "oracle", "$(campaign)"], ["dev", "oracle", "$(campaign)", "$(run)/no.hoi4", "--sensus", "1"]],
+   "so": [
+    "fails dev.failed",
+    "error.message.startswith('battleplan-cli dev oracle <campaign.battleplan> <save.hoi4>')"]},
+  [["dev", "oracle", "$(campaign)", "$(run)/no.hoi4", "--hour", "noon"], "fails dev.failed", "error.message == '--hour requires an engine i32 hour'"],
+  [["dev", "oracle", "$(campaign)", "$(run)/no.hoi4", "--branch", "-1"], "fails dev.failed", "error.message == '--branch requires a u64 branch id'"],
+  [["dev", "movement-oracle", "--show", "many"], "fails dev.failed", "error.message == '--show requires a count'"],
+  {"each": [["dev", "movement-oracle", "--report"], ["dev", "movement-oracle", "--shown", "1"]],
+   "so": [
+    "fails dev.failed",
+    "error.message == 'battleplan-cli dev movement-oracle [--user-dir <directory>] [--report <file.json>] [--show <n>]'"]},
+  [["dev", "ship-name-witness", "--hour", "24", "--branch", "1"], "fails dev.failed", "error.message == 'pause the game yourself and confirm with --paused; the witness never controls the game'"],
+  [["dev", "ship-name-witness", "--hour", "24", "--branch", "0"], "fails dev.failed", "error.message == '--branch requires a positive branch id'"],
+  [["dev", "ship-name-witness", "--hour", "noon"], "fails dev.failed", "error.message == '--hour requires an engine hour'"],
+  {"write": "$(run)/witness.json", "text": "{}"},
+  [["dev", "ship-name-witness", "--compare", "$(run)/witness.json", "$(campaign)", "--hour", "24", "--branch", "1"], "fails dev.failed", "error.message.startswith('ship-name witness report: ')"],
+  {"folder": "$(run)/idle"},
+  {"each": [["dev", "detach", "--out", "$(run)/idle"], ["dev", "refresh", "--out", "$(run)/idle"]],
+   "so": [
+    "fails dev.failed",
+    "error.message.startswith('no active recorder here: ')"]},
+  {"write": "$(run)/idle/active.json", "text": "{}"},
+  [["dev", "detach", "--out", "$(run)/idle"], "fails dev.failed", "error.message == 'active recorder has no detach event'"],
+  [["dev", "refresh", "--out", "$(run)/idle"], "fails dev.failed", "error.message == 'active recorder has no session directory'"],
+  {"write": "$(run)/idle/active.json", "json": {"detach_event": "none"}},
+  [["dev", "detach", "--out", "$(run)/idle"], "fails dev.failed", "error.message == 'active recorder has no session directory'"],
+  {"write": "$(run)/idle/active.json", "json": {"detach_event": "none", "session_dir": "$(run)/idle"}},
+  [["dev", "detach", "--out", "$(run)/idle"], "fails dev.failed", "error.message == 'active recorder has no valid recorder pid'"],
+  {"each": [["dev", "finalize", "$(run)/idle", "--now"], ["dev", "detach", "--now"]],
+   "so": [
+    "fails dev.failed",
+    "error.message.startswith('BattlePlan command-line recorder')",
+    "all(f'battleplan-cli dev {tool} ' in error.message for tool in ('record', 'detach', 'refresh', 'finalize', 'inspect', 'commands', 'features', 'clock', 'derived', 'sizes', 'metrics', 'oracle', 'movement-oracle', 'ship-name-witness', 'widgets') if tool not in ('features', 'widgets'))"]},
+  {"kept": "dev-usage", "is": {"usage": "$(error.message)"}}
+ ]
+}

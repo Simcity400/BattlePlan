@@ -1,0 +1,67 @@
+namespace record.witness
+
+priv fn campaign(first: u8) -> [u8; 36] {
+    let text = "01234567-89ab-cdef-0123-456789abcdef"
+    let id: [u8; 36] = [0; 36]
+    for i in 0u64..36 { id[i] = text.byte(i) }
+    id[0] = first
+    id
+}
+
+priv fn failed() -> TerminalWitness {
+    TerminalWitness {
+        session: 7, process_start_time: 9, campaign: .Some(campaign('a')), branch: .Some(3), load_signal: .None, failed_hour: .Some(-4), committed_campaign: .Some(campaign('b')), committed_segment: .Some(2)
+        committed_bytes: 100, pending_campaign: .Some(campaign('c')), pending_segment: .None, pending_bytes: 0
+        uncommitted: .Some(UncommittedRange { campaign: campaign('d'), branch: 3, load_signal: .Some(-1), first_hour: 5, last_hour: 5 })
+        phase: FailurePhase.SpoolHelper.number(), code: FailureCode.Native.number(), drain_complete: true
+    }
+}
+
+test "a witness is read as it was written, and any changed byte is noticed" {
+    let bytes: Vec<u8> = [0u8 for _ in 0..BYTES]
+    failed().encode_into(mut bytes)
+    assert TerminalWitness.decode(bytes)? == failed()
+    assert bundle_count(bytes)? == 1
+    for i in 0..BYTES {
+        bytes[i] ^= 0x10
+        assert (try TerminalWitness.decode(bytes)) is .Err(_)
+        bytes[i] ^= 0x10
+    }
+    assert (try TerminalWitness.decode(bytes[..255])) is .Err(_) && (try decode_prepared(bytes)) is .Err(_)
+}
+
+test "a witness that lies ready says only who prepared it" {
+    let bytes: Vec<u8> = [0xffu8 for _ in 0..BYTES]
+    prepare_into(11, 12, mut bytes)
+    assert decode_prepared(bytes)? == (11, 12)
+    assert (try TerminalWitness.decode(bytes)) is .Err(_)
+}
+
+test "the records of a bundle tell of one failure" {
+    let bundle: Vec<u8> = []
+    let one: Vec<u8> = [0u8 for _ in 0..BYTES]
+    for i in 0u32..3 {
+        let x = failed()
+        x.failed_hour = if i == 0 { .Some(1) } else { .None }
+        x.encode_bundle_record(mut one, i, 3)
+        bundle.push_bytes(one)
+    }
+    assert decode_bundle(bundle)?.len() == 3
+    assert (try decode_bundle(bundle[..512])) is .Err(_)
+    let x = failed()
+    x.encode_bundle_record(mut one, 2, 3)
+    for i in 0..BYTES { bundle[512 + i] = one[i] }
+    assert (try decode_bundle(bundle)) is .Err(record.Invalid { why }) && why == "inconsistent collector terminal bundle"
+}
+
+test "every phase but one has a name" {
+    let named: u64 = 0
+    for i in 0u64..16 {
+        let phase: FailurePhase = std.arena.Ordinal.of(i)
+        assert phase.number().to_u64() == i + 1
+    }
+    for name in ["bootstrap", "callback", "acquisition", "raw", "decode", "extended", "spool", "encode", "map", "status", "teardown", "journal", "spool-helper", "history", "hook"] {
+        if FailurePhase.parse(name).is_some() { named += 1 }
+    }
+    assert named == 15 && FailurePhase.parse("unphased") is .None
+}

@@ -1,0 +1,31 @@
+/// Whether every dataset becomes ready for somebody who asks what is missing anew before each piece, as a film did: for recordings that hold their findings.
+/// Beside it, how many pieces that takes and what they cost.
+namespace parity_f2
+
+fn check_anew(path: str, image: str) needs { std.sys.Fs, std.sys.Stdio, record.file.Reading, std.tasks.Tasks, sys.process.Native } fails { Failed } {
+    let text = std.sys.Fs.read_text("$image/image.txt") catch { _ => fail Failed { message: "$image holds no image.txt" } }
+    let pictured = parity_z10.Image.read(text)
+    let stuck: Vec<str> = []
+    provide { parity_z10.Gathered, parity_z10.Pictured(pictured) } {
+        let never = record.write.Stop.new()
+        for dataset in SLOW {
+            let opened = campaign.open.Campaign.start(campaign.open.Opening { path: path.clone(), joins: std.BTreeMap.new() }, never) catch { why => fail Failed { message: why.text() } }
+            defer opened.close()
+            let began = sys.process.process_ns()
+            opened.want([dataset], [])
+            let pieces: u64 = 0
+            while opened.readiness(dataset) != .Ready && pieces < MOST_PIECES {
+                let missing = opened.missing()
+                let made = campaign.open.make(opened.recording, mut missing, never) catch { why => fail Failed { message: why.text() } }
+                let .Some(piece) = move made else { break }
+                let _ = opened.take(move piece)
+                pieces += 1
+            }
+            let name = dataset.descriptor().name.clone()
+            say("$name: $pieces pieces, ${(sys.process.process_ns() - began) / 1_000_000} ms of processor time")?
+            if opened.readiness(dataset) != .Ready { stuck.push(name) }
+        }
+    }
+    if !stuck.is_empty() { fail Failed { message: "never ready: ${std.text.join(stuck, " ")}" } }
+}
+priv const MOST_PIECES: u64 = 40

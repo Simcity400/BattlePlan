@@ -27,11 +27,12 @@ USER_DATA = re.compile(r"(?:LOCALAPPDATA[%}]?|AppData[\\/]+Local)[\\/]+BattlePla
 WRITERS = {"rm", "rmdir", "del", "erase", "rd", "remove-item", "ri", "clear-content", "set-content", "add-content",
            "out-file", "new-item", "move-item", "mv", "rename-item", "cp", "copy", "copy-item", "robocopy", "xcopy", "tee"}
 COPIERS = {"cp", "copy", "copy-item", "robocopy", "xcopy"}
-CARGO_VALUES = {"-p", "--package", "-F", "--features", "--target", "--profile", "--cargo-profile", "--manifest-path", "--color", "-Z",
-                "--config", "--exclude", "--partition", "--test", "--bin", "--example", "--bench", "--size", "--out"}
-EVERY_TEST = {"_", ":", "::", "test", "tests", "tests::"}
 RECORD_VALUES = {"--out", "--cache-dir", "--user-dir", "--alloc-fault"}
-QUEUED = {"cargo.py", "boat.py", "blood.py", "ci.py"}
+QUEUED = {"blood.py", "ci.py"}
+BLOOD_COMMANDS = {"bench", "bootstrap", "build", "cache", "check", "daemon", "guide", "lint", "load", "map", "new", "pkg", "profile", "run",
+                  "show", "test", "toolchain", "update"}
+TEST_VALUES = {"-k", "--engine", "--replay", "--seed", "--seeds", "--slowest", "--trace"}
+VARIABLE = re.compile(r"""(?:\$(?:env:)?(\w+)\s*=\s*(?=["'])|(?<![\w$:.-])(\w+)=(?=\S))("[^"\n]*"|'[^'\n]*'|[^\s;&|"']+)""", re.IGNORECASE)
 LONGEST = 7_200_000
 GAME = re.compile(r"(?:.*[\\/])?hoi4(?:\.exe)?|steam://.*394360|394360", re.IGNORECASE)
 WHOLE_DRIVE = re.compile(r"/|/[a-z]/?|[A-Za-z]:[\\/]?")
@@ -67,7 +68,9 @@ class Reader:
                 command = self.finish(command)
                 self.at += 1
             elif char in "()":
-                command = self.finish(command)
+                member = char == "(" and command.words and re.fullmatch(r"\$[\w:]+(?:\.\w+)+", command.words[-1])
+                if not member or self.text[self.at + 1:self.at + 2] not in ("'", '"'):
+                    command = self.finish(command)
                 self.at += 1
                 depth += 1 if char == "(" else -1
                 if inside and depth < 0:
@@ -211,7 +214,7 @@ def unwrap(command, powershell):
                 wrappers.append(words.pop(0))
         elif name in ("python", "python3", "py") and (script := python_script(words[1:])):
             words = script
-        elif (name in ("dev.py", "blood.py") and words[1:2] in (["run"], ["ticket"]) or name == "check-clippy.py") and "--" in words:
+        elif (name, *words[1:2]) in (("dev.py", "run"), ("blood.py", "ticket")) and "--" in words:
             split = words.index("--")
             wrappers.append(" ".join([name, *words[1:split]]))
             words = words[split + 1:]
@@ -231,31 +234,14 @@ def unwrap(command, powershell):
     return [Command(words, command.writes, command.fed, wrappers, command.beside)]
 
 
-def cargo(words):
-    """(program, subcommand, arguments) of a cargo call, through the bare program or one of the project's tools."""
-    name, rest = program(words[0]), words[1:]
-    if name == "boat.py":
-        return (name, rest[0], rest[1:]) if rest[:1] == ["test"] else (None, None, [])
-    if name not in ("cargo", "cargo.py"):
-        return None, None, []
-    if name == "cargo.py" and rest[:1] in (["--portable"], ["--local"]):
-        rest = rest[1:]
-    while rest and rest[0].startswith(("+", "-")) and rest[0] != "--":
-        rest = rest[2:] if rest[0] in {"--config", "--color", "-C", "-Z"} else rest[1:]
-    return (name, rest[0], rest[1:]) if rest else (name, None, [])
-
-
-def test_names(arguments):
-    """The names a test run is narrowed to."""
-    found, skip = [], False
-    for word in arguments:
-        if skip:
-            skip = False
-        elif word in CARGO_VALUES:
-            skip = True
-        elif not word.startswith("-") and word != "run":
-            found.append(word)
-    return [name for name in found if name.lower() not in EVERY_TEST]
+def names_a_test(words):
+    """Whether the words behind `blood.py test` name what to test: a folder or a file, or a part of a test's name."""
+    at = 0
+    while at < len(words):
+        if words[at] == "-k" and at + 1 < len(words) or not words[at].startswith("-"):
+            return True
+        at += 2 if words[at] in TEST_VALUES else 1
+    return False
 
 
 def names_output(options):
@@ -272,30 +258,8 @@ def names_output(options):
     return False
 
 
-def check_cargo(words):
-    executable, subcommand, arguments = cargo(words)
-    if not subcommand:
-        return
-    if executable == "cargo" and subcommand in {"build", "b", "test", "t", "clippy", "rustc", "run", "r", "nextest"}:
-        yield "cargo-entry", "Use python tools/cargo.py <cargo args> for a shared local slot. A command that finds no slot free may compile on Boat; a test compiled there still runs here with your data and environment, so tests need no flag. Use --local only when the compile itself needs this machine, and --portable for a Windows build that names no binary."
-    if any(word == "--target-dir" or word.startswith("--target-dir=") for word in arguments):
-        yield "cargo-target-dir", "Every worktree shares one Cargo cache: use python tools/cargo.py."
-    if any(word in ("-j", "--jobs") or re.fullmatch(r"-j\d+|--jobs=\d+", word) for word in arguments):
-        yield "cargo-jobs", "Leave Cargo's job count alone so mbx can schedule compilers across worktrees."
-    if subcommand == "check":
-        yield "cargo-check", "Use `python tools/cargo.py clippy -p <crate> --all-targets --no-deps`; it type-checks and lints."
-    if subcommand in ("test", "t", "nextest"):
-        named = any(word in ("-p", "--package") or word.startswith(("--package=", "-p=")) for word in arguments)
-        unknown = any("$" in word for word in arguments)
-        if not (unknown or named and test_names(arguments)):
-            yield "test-suite", "Name the crate and the test you added or changed: python tools/cargo.py test -p <crate> -- <name>. When every test should run, push: CI runs them."
-
-
 def check_command(command, text):
     words = command.words
-    settings = command.wrappers + (words[1:] if words and program(words[0]) in ("export", "set", "env") else [])
-    if any(re.match(r"(?:\$env:)?CARGO_TARGET_DIR=", word, re.IGNORECASE) for word in settings):
-        yield "cargo-target-dir", "Every worktree shares one Cargo cache: never set CARGO_TARGET_DIR."
     if not words:
         return
     name = program(words[0])
@@ -314,7 +278,16 @@ def check_command(command, text):
         verb = lowered[lowered.index("stash") + 1:][:1]
         if verb not in (["list"], ["show"], ["apply"], ["drop"], ["create"]) and not (verb == ["push"] and {"-m", "--message"} & set(lowered)):
             yield "git-stash", "The stash is shared with every worktree: commit a WIP instead, or `git stash push -u -m <tag>` and apply by SHA."
-    yield from check_cargo(words)
+    if name in ("blood", "blood-dev", "bdev"):
+        rest = words[1:]
+        while rest and rest[0].startswith("-"):
+            rest = rest[2:] if rest[0] in {"--db", "--store-branch", "--color"} else rest[1:]
+        if rest and rest[0] in BLOOD_COMMANDS:
+            yield "blood-entry", "Use python tools/blood.py <command>: it takes the pinned compiler, waits its turn and keeps this computer usable."
+    if name == "blood.py" and words[1:2] == ["test"] and not names_a_test(words[2:]):
+        yield "test-suite", "Test only the packages you changed: python tools/blood.py test pkg/<package>. CI runs all of them."
+    if name in ("battleplan-recorder-cli", "recorder"):
+        yield "recorder-cli-gone", "battleplan-recorder-cli.exe is gone: the recorder's tools are `battleplan-cli dev …`, and standalone recording is `battleplan-cli dev record --out DIR`."
     implicit = name == "battleplan-recorder" and (len(words) < 3 or words[2].startswith("-"))
     if name in ("battleplan-cli", "battleplan", "battleplan-recorder") and lowered[1:2] == ["dev"] and (lowered[2:3] == ["record"] or implicit):
         options = words[2:] if implicit else words[3:]
@@ -325,9 +298,10 @@ def check_command(command, text):
     targets = command.writes + ((words[-1:] if name in COPIERS else words[1:]) if name in WRITERS else [])
     if any(USER_DATA.search(target) for target in targets):
         yield "user-data", "%LOCALAPPDATA%\\BattlePlan is the user's: read or copy from it, never write there."
-    launches = name == "smoke.ps1" and "launch" in lowered or GAME.fullmatch(words[0]) or name in OPENERS and any(map(GAME.fullmatch, words[1:]))
+    opened = words[1:lowered.index("-argumentlist")] if name in ("start-process", "saps") and "-argumentlist" in lowered else words[1:]
+    launches = name == "smoke.ps1" and "launch" in lowered or GAME.fullmatch(words[0]) or name in OPENERS and any(map(GAME.fullmatch, opened))
     if launches and not any(re.match(r"dev\.py run\b.*--game\b|blood\.py ticket [\w,]*\bgame\b", wrapper) for wrapper in command.wrappers):
-        yield "game-lock", "Launch through `python tools/dev.py run --game -- powershell -File tools/smoke.ps1 -Action Launch ...`, which holds the game lock."
+        yield "game-lock", "Launch through `python tools/blood.py ticket game -- ...` or `python tools/dev.py run --game -- powershell -File tools/smoke.ps1 -Action Launch ...`, which holds the game lock."
     shallow = "-maxdepth" in words and words[words.index("-maxdepth") + 1:][:1] in (["0"], ["1"], ["2"])
     if name == "find" and any(map(WHOLE_DRIVE.fullmatch, positional[:1])) and not shallow:
         yield "whole-drive", "A search over a whole drive runs for hours and slows everybody down: name the folder, or use `git ls-files` or `git grep`."
@@ -336,6 +310,9 @@ def check_command(command, text):
 
 
 def check(command, powershell=False):
+    for ps, sh, value in VARIABLE.findall(command):
+        if GAME.fullmatch(value.strip("\"'")):
+            command = re.sub(rf"\$\{{?(?:env:)?{ps or sh}\b\}}?(?!\s*=)", "hoi4.exe", command, flags=re.IGNORECASE)
     return list(dict.fromkeys(refusal for started in read(command, powershell) for refusal in check_command(started, command)))
 
 

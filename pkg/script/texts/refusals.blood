@@ -1,0 +1,52 @@
+/// Texts that could not be shown, by reason, with whose texts they were.
+namespace script.texts
+
+@derive(Eq, Default)
+pub struct Refusals { priv held: std.BTreeMap<str, std.BTreeSet<str>> }
+
+pub fn Refusals.note(mut refusals: Refusals, reason: str, whose: str) {
+    let names = refusals.held.remove(reason) ?? std.BTreeSet.new()
+    let _ = names.insert(whose.clone())
+    refusals.held.insert(reason.clone(), names)
+}
+pub fn Refusals.merge(mut refusals: Refusals, other: Refusals) { other.held.for_each { reason, names => names.for_each { whose => refusals.note(reason, whose) } } }
+pub fn Refusals.is_empty(refusals: Refusals) -> bool { refusals.held.is_empty() }
+/// `3 names not shown: why`
+pub fn Refusals.counts(refusals: Refusals, what: str) -> Vec<str> {
+    let lines: Vec<str> = []
+    refusals.held.for_each { reason, names => lines.push("${names.len()} $what not shown: $reason") }
+    lines
+}
+/// `3 names not shown: why; whose, whose, whose`
+pub fn Refusals.lines(refusals: Refusals, what: str) -> Vec<str> { refusals.lines_about("$what not shown") }
+/// The same with other words between the number and the reason.
+pub fn Refusals.lines_about(refusals: Refusals, what: str) -> Vec<str> {
+    let lines: Vec<str> = []
+    refusals.held.for_each { reason, names => lines.push("${names.len()} $what: $reason; ${std.text.join(names.to_vec_cloned(), ", ")}") }
+    lines
+}
+
+/// The text of a key in plain words. Nothing if there is none; one that can't be shown is noted.
+pub fn shown_text(localisation: content.texts.localisation.Localisation, key: str, arguments: [(str, content.texts.localisation.Argument)], r#view: content.texts.localisation.View, mut refusals: Refusals) -> Option<str> {
+    let own = lossy(content.parser.c_string(key))
+    if !own.is_empty() && localisation.get(own) is .None { return .None }
+    let text = localisation.localise_with(key, arguments) catch {
+        why => {
+            refusals.note(why.why(), key)
+            return .None
+        }
+    }
+    let seen = content.texts.localisation.scripted(text, r#view, false) catch {
+        content.Refused { why } => {
+            refusals.note("localisation $key holds $why", key)
+            return .None
+        }
+    }
+    let plain = content.texts.localisation.plain_text(seen.0) catch {
+        content.Refused { why } => {
+            refusals.note("localisation $key holds $why", key)
+            return .None
+        }
+    }
+    .Some(plain)
+}

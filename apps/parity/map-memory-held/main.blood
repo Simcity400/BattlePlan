@@ -1,0 +1,352 @@
+/// `parity_map_memory_held COMMAND FILE COLUMNS ..`: the held history of the map by itself. COLUMNS is `far` or `near` for those that the map really names, or a file
+/// of `TABLE FIELD` pairs.
+namespace parity_map_memory_held
+
+struct Failed { message: str }
+
+const USAGE: str = "weigh FILE COLUMNS
+    what the history takes, by column, with nothing open and with what is open around an hour; what a jump into packed hours costs, and what it costs to have them open beforehand
+jump FILE COLUMNS COUNT
+    jumps into packed hours and nothing else, on one thread and on all, for a profile
+drag FILE COLUMNS HOURS
+    a drag from the first hour of the recording to the last, so many hours a picture, with what lies ahead opened between the pictures: how often a picture had to open an era itself
+check FILE COLUMNS COUNT
+    so many hours that nobody picked, out of eras that are packed, half open, open and closed again, cell by cell against the file. Exit 1 when one differs
+fill FILE COLUMNS COUNT
+    as a view fills it: a first picture, the hours beside it, the runs, then the plan piece by piece while somebody jumps about, so many such openings; hours in the middle of
+    it and behind it, cell by cell against the file. Exit 1 when one differs
+blocks FILE COLUMNS
+    what the sections take in the file that hold these columns, as they are stored and unpacked, beside what the history takes with all of it packed
+first FILE COLUMNS TIMES
+    the first exact hour, with the epochs around it and out of the file alone"
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    let args = std.os.args()
+    if args.len() < 3 {
+        std.sys.Stdio.eprintln(USAGE)
+        return 2
+    }
+    let out = std.bytes.Bytes.new()
+    let status = provide { std.tasks.PoolTasks, codec.zstd.Library, sys.process.Native } {
+        try { run(args, mut out)? } catch {
+            Failed { message } => {
+                out.push_str("$message\n")
+                1u8
+            }
+        }
+    }
+    std.sys.Stdio.write_out(out) catch { std.sys.IoError { .. } => return 1 }
+    status
+}
+
+priv fn run(args: Vec<str>, mut out: std.bytes.Bytes) -> u8 needs { record.file.Reading, std.tasks.Tasks, sys.process.Native } fails { Failed } {
+    let number: u64 = if args.len() > 3 { std.num.parse_u64(args[3]) catch { _ => fail Failed { message: "${args[3]} is not a number" } } } else { 10 }
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(args[1], .Today, mut unpacker) catch { refused => fail Failed { message: refused.text() } }
+    defer on.close()
+    on.hold_epochs()
+    let wanted = wanted_for(args[2])?
+    let share = if args[2] == "far" { map.hour.FAR_SHARE } else { map.hour.NEAR_SHARE }
+    match args[0] {
+        "first" => first(on, wanted, number, mut out)
+        "blocks" => blocks(on, wanted, share, mut out)
+        "weigh" => weigh(on, wanted, share, mut out)
+        "jump" => jump(on, wanted, share, number, mut out)
+        "drag" => drag(on, wanted, share, number.to_i32(), mut out)
+        "fill" => return fill(on, wanted, share, number, mut out)
+        "check" => return check(on, wanted, share, number, mut out)
+        _ => fail Failed { message: USAGE.clone() }
+    }
+    0
+}
+
+/// The columns of all layers with the options that the map begins with, as `parity_m3 first-seconds` asks for them.
+priv fn wanted_for(columns: str) -> map.hour.Wanted needs { std.sys.Fs } fails { Failed } {
+    if columns != "far" && columns != "near" {
+        let text = std.sys.Fs.read_text(columns) catch { _ => fail Failed { message: "$columns cannot be read" } }
+        let wanted = map.hour.Wanted.nothing()
+        for line in text.lines() {
+            let words = line.trim().split(" ")
+            if words.len() != 2 { continue }
+            let (table, field): (Option<u64>, Option<u64>) = (try std.num.parse_u64(words[0]), try std.num.parse_u64(words[1]))
+            if table is .Some(one) && field is .Some(other) { wanted.add(record.file.Column { table: .Recorded(one.to_u16()), field: .Value(other.to_u16()) }) }
+        }
+        return wanted
+    }
+    let graphics = content.settings.map_display.MapGraphics.default()
+    let options = map.layers.run.MapOptions {
+        mode: .Stock(.Default), country: .Recorded, fog: true, graphics, sound: true, audio: content.settings.map_display.MapAudio.default()
+        overlay: map.layers.run.Overlay.shown(graphics, .None), player_counters: false, selected: .None
+    }
+    let limits = map.layers.run.Limits {
+        counters: 900.0f32, units: 120.0f32, ships: 240.0f32, unit_arrows: 875.0f32, land_combats: 1500.0f32, naval_combats: 1500.0f32, naval_missions: 1600.0f32
+        bases: 900.0f32, map_objects: 1100.0f32, sprawl: 220.0f32, railways: 300.0f32, weather: 1500.0f32, fog: 400.0f32, map_text: 500.0f32, labels: 1100.0f32
+        names: 260.0f32, snow_grade: 700.0f32, looks: .Some(record.looks.Rules.of([20_000, 35_000, 50_000, 9_000_000, 6_000_000, 4]))
+    }
+    let camera = if columns == "far" { map.layers.run.Heights { height: std.f32.MAX, target: .None } } else { map.layers.run.Heights { height: 0.0f32, target: .Some(std.f32.MAX) } }
+    map.layers.run.LayerSet.of(options, camera, limits).wanted(.Every)
+}
+
+/// Numbers from a seed (splitmix64), for hours that nobody picked.
+priv struct Random { state: u64 }
+@overflow(wrap)
+priv fn Random.below(mut random: Random, end: u64) -> u64 {
+    random.state += 0x9e37_79b9_7f4a_7c15
+    let x = (random.state ^ random.state >> 30) * 0xbf58_476d_1ce4_e5b9
+    let y = (x ^ x >> 27) * 0x94d0_49bb_1331_11eb
+    (y ^ y >> 31) % std.num.max(end, 1)
+}
+priv fn Random.moment(mut random: Random, on: record.file.Recording) -> map.hour.Moment {
+    let own: view record.file.RunDirectory = on.runs[random.below(on.runs.len())].directory
+    map.hour.Moment { at: record.file.RunHour { run: own.run, hour: own.first + random.below((own.through - own.first).to_u64() + 1).to_i32() }, read_from: own.first }
+}
+
+priv fn Random.jump_from(mut random: Random, on: record.file.Recording, before: record.file.RunHour) -> map.hour.Moment {
+    let next = random.moment(on)
+    if next.at != before { return next }
+    for run in on.runs {
+        let own: view record.file.RunDirectory = run.directory
+        let hour = if own.first == before.hour { own.through } else { own.first }
+        let at = record.file.RunHour { run: own.run, hour }
+        if at != before { return map.hour.Moment { at, read_from: own.first } }
+    }
+    next
+}
+
+priv fn drop_all(move eras: Vec<record.held.Era>) { let _ = eras.len() }
+
+/// The place in a sorted list, as `50` for the middle one.
+priv fn part_of(times: [u64], percent: u64) -> u64 { if times.is_empty() { 0 } else { times[std.num.min(times.len() * percent / 100, times.len() - 1)] / 1_000 } }
+
+priv fn blocks(on: record.file.Recording, wanted: map.hour.Wanted, share: u64, mut out: std.bytes.Bytes) needs { record.file.Reading, std.tasks.Tasks, sys.process.Native } {
+    let sections: Vec<record.file.Extent> = []
+    let columns: u64 = 0
+    for table in wanted.tables { for run in on.runs {
+        let .Some(own) = run.directory.table(table.table) else { continue }
+        for column in own.columns { if column.field is .Alive | .Read || table.fields.any({ field => field == column.field }) { on.container.sections_of(column, mut sections); columns += 1 } }
+    } }
+    sections.sort_by { a, b => a.offset.cmp(b.offset) }
+    sections.dedup()
+    let (stored, raw): (u64, u64) = (0, 0)
+    for own in sections { stored += own.stored.to_u64(); raw += own.raw.to_u64() }
+    let history = map.hour.History.begun(on, wanted, wanted, share)
+    let _ = history.take(history.follow(on))
+    out.push_str("$columns columns of runs in ${sections.len()} sections: $stored bytes in the file, $raw unpacked; the history packed ${history.memory()}\n")
+}
+priv fn weigh(on: record.file.Recording, wanted: map.hour.Wanted, share: u64, mut out: std.bytes.Bytes) needs { record.file.Reading, std.tasks.Tasks, sys.process.Native } {
+    let plain = map.hour.History.begun(on, wanted, wanted, share)
+    plain.packs_from = std.u64.MAX
+    let (begun, worked) = (std.perf.now_ns(), sys.process.process_ns())
+    let _ = plain.take(plain.follow(on))
+    let (filled, spent) = (std.perf.now_ns() - begun, sys.process.process_ns() - worked)
+    let history = map.hour.History.begun(on, wanted, wanted, share)
+    let (again, worked_again) = (std.perf.now_ns(), sys.process.process_ns())
+    let _ = history.take(history.follow(on))
+    let (packed, spent_again) = (std.perf.now_ns() - again, sys.process.process_ns() - worked_again)
+    out.push_str("${history.changes()} changes; all open ${plain.memory()} bytes, filled in ${filled / 1_000_000} ms with ${spent / 1_000_000} of all threads; packed ${history.memory()}, ${packed / 1_000_000} ms with ${spent_again / 1_000_000}\n")
+    let (before, after) = (plain.weights(), history.weights())
+    for at in 0..std.num.min(before.len(), 30) { out.push_str("open   ${before[at]}\n") }
+    for at in 0..std.num.min(after.len(), 45) { out.push_str("packed ${after[at]}\n") }
+    let shown = map.hour.HourColumns.of(history, wanted)
+    let open_view = map.hour.HourColumns.of(plain, wanted)
+    let chosen = shown.choose(wanted)
+    let random = Random { state: 7 }
+    let (alone, beside, opening, taking, steps, before_steps): (Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [], [], [], [])
+    let (most, opened_ns): (u64, u64) = (0, 0)
+    for turn in 0..200u64 {
+        let moment = random.moment(on)
+        // A jump to hours where nothing lies open, on one thread and on all.
+        let from = std.perf.now_ns()
+        shown.begin(moment)
+        if turn % 2 == 0 { history.at(chosen, mut shown) } else { history.at_beside(chosen, mut shown) }
+        let took = std.perf.now_ns() - from
+        if turn % 2 == 0 { alone.push(took) } else { beside.push(took) }
+        let (from_open, work) = (std.perf.now_ns(), sys.process.process_ns())
+        let news = history.open_near(map.hour.Hand.resting(moment.at, 1))
+        opening.push(std.perf.now_ns() - from_open)
+        opened_ns += sys.process.process_ns() - work
+        let from_take = std.perf.now_ns()
+        let gone = history.take_open(move news, .None)
+        taking.push(std.perf.now_ns() - from_take)
+        drop_all(move gone)
+        most = std.num.max(most, history.memory())
+        for _ in 0..5 {
+            // Hours of a drag there, and the same ones out of a history that lies open as a whole.
+            let through = on.runs[on.runs.find_index({ run => run.directory.run == moment.at.run }) ?? 0].directory.through
+            let near = map.hour.Moment { at: record.file.RunHour { hour: std.num.min(through, moment.at.hour + random.below(1_400).to_i32()), ..moment.at }, ..moment }
+            let one = std.perf.now_ns()
+            shown.begin(near)
+            history.at(chosen, mut shown)
+            steps.push(std.perf.now_ns() - one)
+            let other = std.perf.now_ns()
+            open_view.begin(near)
+            plain.at(chosen, mut open_view)
+            before_steps.push(std.perf.now_ns() - other)
+        }
+    }
+    alone.sort()
+    beside.sort()
+    opening.sort()
+    taking.sort()
+    steps.sort()
+    before_steps.sort()
+    out.push_str("a jump into packed hours, us, middle and 95th: one thread ${part_of(alone, 50)} ${part_of(alone, 95)}; ${std.tasks.Tasks.width()} threads ${part_of(beside, 50)} ${part_of(beside, 95)}\n")
+    out.push_str("opened beside: ${part_of(opening, 50)} ${part_of(opening, 95)}, ${opened_ns / opening.len() / 1_000} of all threads; taken in within ${part_of(taking, 50)} ${part_of(taking, 95)}; at most $most bytes with these open\n")
+    out.push_str("an hour of a drag where all lies open: ${part_of(steps, 50)} ${part_of(steps, 95)}; in a history without packed eras ${part_of(before_steps, 50)} ${part_of(before_steps, 95)}\n")
+}
+
+priv fn jump(on: record.file.Recording, wanted: map.hour.Wanted, share: u64, count: u64, mut out: std.bytes.Bytes) needs { record.file.Reading, std.tasks.Tasks } {
+    let history = map.hour.History.begun(on, wanted, wanted, share)
+    let _ = history.take(history.follow(on))
+    let shown = map.hour.HourColumns.of(history, wanted)
+    let chosen = shown.choose(wanted)
+    for way in 0..2u64 {
+        let (random, times): (Random, Vec<u64>) = (Random { state: 7 }, [])
+        for _ in 0..count {
+            let moment = random.moment(on)
+            let from = std.perf.now_ns()
+            shown.begin(moment)
+            if way == 0 { history.at(chosen, mut shown) } else { history.at_beside(chosen, mut shown) }
+            times.push(std.perf.now_ns() - from)
+        }
+        times.sort()
+        out.push_str("a jump into packed hours on ${if way == 0 { 1 } else { std.tasks.Tasks.width() }} threads: ${part_of(times, 5)} us at best, ${part_of(times, 50)} in the middle, 95th ${part_of(times, 95)}\n")
+    }
+}
+
+priv fn drag(on: record.file.Recording, wanted: map.hour.Wanted, share: u64, stride: i32, mut out: std.bytes.Bytes) needs { record.file.Reading, std.tasks.Tasks, sys.process.Native } {
+    let history = map.hour.History.begun(on, wanted, wanted, share)
+    let _ = history.take(history.follow(on))
+    let shown = map.hour.HourColumns.of(history, wanted)
+    let chosen = shown.choose(wanted)
+    let (times, asks, own, opened, all): (Vec<u64>, u64, u64, u64, u64) = ([], 0, 0, 0, 0)
+    let begun = sys.process.process_ns()
+    for run in 0..on.runs.len() {
+        let place: view record.file.RunDirectory = on.runs[run].directory
+        let hour = place.first
+        while hour <= place.through {
+            let at = record.file.RunHour { run: place.run, hour }
+            // In the app this runs beside the pictures. The first hour of a run is a jump.
+            let hand = map.hour.Hand { stride: stride.to_u32(), ..map.hour.Hand.resting(at, 1) }
+            if hour > place.first && history.wants_open(hand) {
+                let work = sys.process.process_ns()
+                drop_all(history.take_open(history.open_near(hand), .None))
+                opened += sys.process.process_ns() - work
+                asks += 1
+            }
+            let from = std.perf.now_ns()
+            shown.begin(map.hour.Moment { at, read_from: place.first })
+            if chosen.count() > 128 { history.at_beside(chosen, mut shown) } else { history.at(chosen, mut shown) }
+            times.push(std.perf.now_ns() - from)
+            if shown.opened_itself() > 0 { own += 1 }
+            all += 1
+            hour += stride
+        }
+    }
+    let spent = sys.process.process_ns() - begun
+    times.sort()
+    out.push_str("$all pictures of $stride hours: ${part_of(times, 50)} us in the middle, 95th ${part_of(times, 95)}, longest ${part_of(times, 100)}; $own had to open an era; opened $asks times with ${opened / 1_000_000} ms of all threads, ${spent / 1_000_000} with the pictures\n")
+}
+
+priv fn check(on: record.file.Recording, wanted: map.hour.Wanted, share: u64, count: u64, mut out: std.bytes.Bytes) -> u8 needs { record.file.Reading, std.tasks.Tasks } {
+    let history = map.hour.History.begun(on, wanted, wanted, share)
+    history.packs_from = 0
+    let _ = history.take(history.follow(on))
+    let shown = map.hour.HourColumns.of(history, wanted)
+    let chosen = shown.choose(wanted)
+    let random = Random { state: 23 }
+    let (cells, hours, own, wrong): (u64, u64, u64, Vec<str>) = (0, 0, 0, [])
+    for turn in 0..count {
+        let moment = random.moment(on)
+        // Three hours around it: out of packed eras, out of open ones, and out of those that were closed again because somebody went elsewhere.
+        for step in 0..3u64 {
+            if step == 1 { drop_all(history.take_open(history.open_near(map.hour.Hand { stride: if turn % 3 == 0 { 300 } else { 0 }, ..map.hour.Hand.resting(moment.at, if turn % 2 == 0 { 1 } else { -1 }) }), .None)) }
+            if step == 2 { drop_all(history.take_open(history.open_near(map.hour.Hand.resting(random.moment(on).at, 1)), .None)) }
+            map.hour.show(on, history, map.hour.Near.nothing(), moment, chosen, mut shown)
+            if shown.opened_itself() > 0 { own += 1 }
+            wrong.append_move(shown.differences(history, on, chosen, mut cells))
+            hours += 1
+        }
+    }
+    out.push_str("$hours hours, $cells cells, $own of them with eras that the view opened itself; ${wrong.len()} differ from the file\n")
+    for at in 0..std.num.min(wrong.len(), 10) { out.push_str("${wrong[at]}\n") }
+    if wrong.is_empty() && cells > 0 && own > 0 { 0 } else { 1 }
+}
+
+priv fn fill(on: record.file.Recording, wanted: map.hour.Wanted, share: u64, openings: u64, mut out: std.bytes.Bytes) -> u8 needs { record.file.Reading, std.tasks.Tasks } {
+    let random = Random { state: 41 }
+    let verified: Vec<(u32, str, i32, i32)> = []
+    let (cells, hours, own, pieces, most, wrong): (u64, u64, u64, u64, u64, Vec<str>) = (0, 0, 0, 0, 0, [])
+    for _ in 0..openings {
+        let asked = random.moment(on)
+        let (history, shown) = map.hour.History.at_first(on, wanted, asked)
+        let chosen = shown.choose(wanted)
+        wrong.append_move(shown.differences(history, on, chosen, mut cells))
+        for hours_ahead in map.hour.HOURS_BESIDE { if !history.take_ahead(history.look_ahead(on, asked.at, 1, hours_ahead)) { wrong.push("what was read ahead does not fit") } }
+        if !history.take(history.follow(on)) { wrong.push("the runs do not fit") }
+        let plan = history.plan_fill(on, [map.hour.Need { wanted: wanted.clone(), share }], asked.at, 1)
+        if !history.begin_fill(mut plan) { wrong.push("the plan does not fit") }
+        let stop = std.sync.Atomic.new(false)
+        let turn: u64 = 0
+        while !plan.is_done() {
+            let piece = plan.next_piece(history, on, stop)
+            // Move before even a single-piece fill comes back. Protect the last picture while it is still shown.
+            let jumping = turn % 8 == 0
+            if jumping {
+                asked = random.jump_from(on, asked.at)
+                plan.turn_to(asked.at, 1)
+            }
+            if !history.take_piece(mut plan, move piece) { wrong.push("a piece does not fit"); break }
+            pieces += 1
+            turn += 1
+            let hand = map.hour.Hand.resting(asked.at, 1)
+            if shown.moment() is .Some(before) { hand.shown = .Some(before.at) }
+            if history.wants_open(hand) { drop_all(history.take_open(history.open_near(hand), hand.shown)) }
+            most = std.num.max(most, history.memory())
+            if !jumping { continue }
+            map.hour.show(on, history, map.hour.Near.nothing(), asked, chosen, mut shown)
+            if shown.moment() != .Some(asked) { wrong.push("the hand moved before the piece arrived") }
+            if shown.opened_itself() > 0 { own += 1 }
+            wrong.append_move(shown.differences(history, on, chosen, mut cells))
+            hours += 1
+        }
+        let _ = std.sync.Atomic.into_inner(move stop)
+        for sample in 0..4u64 {
+            if sample != 0 { asked = random.moment(on) }
+            map.hour.show(on, history, map.hour.Near.nothing(), asked, chosen, mut shown)
+            if shown.moment() != .Some(asked) { wrong.push("the hour behind the fill is not the one requested") }
+            if !shown.came_from_memory(chosen) { shown.check_fill(on, history, chosen, mut verified, mut wrong) }
+            wrong.append_move(shown.differences(history, on, chosen, mut cells))
+            hours += 1
+        }
+    }
+    for (run, table, first, last) in verified { out.push_str("$table of session $run read from the file after verified damage at $first to $last\n") }
+    out.push_str("$openings openings, $pieces pieces, $hours hours, $cells cells, $own hours with eras that the view opened itself, at most $most bytes; ${wrong.len()} differ\n")
+    for at in 0..std.num.min(wrong.len(), 10) { out.push_str("${wrong[at]}\n") }
+    if wrong.is_empty() && cells > 0 { 0 } else { 1 }
+}
+
+priv fn first(on: record.file.Recording, wanted: map.hour.Wanted, times: u64, mut out: std.bytes.Bytes) needs { record.file.Reading, std.tasks.Tasks, sys.process.Native } {
+    // The longest run, and the hour in it that the Rust app's own times begin with.
+    let at: u64 = 0
+    for run in 0..on.runs.len() { if on.runs[run].directory.through - on.runs[run].directory.first > on.runs[at].directory.through - on.runs[at].directory.first { at = run } }
+    let own: view record.file.RunDirectory = on.runs[at].directory
+    let moment = map.hour.Moment { at: record.file.RunHour { run: own.run, hour: own.first + (own.through - own.first) / 5 * 3 }, read_from: own.first }
+    for way in 0..3u64 {
+        let (took, worked): (Vec<u64>, u64) = ([], sys.process.process_ns())
+        for _ in 0..times {
+            let from = std.perf.now_ns()
+            if way == 0 { let _ = map.hour.History.at_first(on, wanted, moment) } else if way == 1 { let _ = map.hour.History.at_first_seeded(on, wanted, moment) } else {
+                let nobody = map.hour.History.nothing()
+                let shown = map.hour.HourColumns.of(nobody, wanted)
+                map.hour.show(on, nobody, map.hour.Near.nothing(), moment, shown.choose(wanted), mut shown)
+            }
+            took.push(std.perf.now_ns() - from)
+        }
+        let work = (sys.process.process_ns() - worked) / took.len()
+        let told = took[0]
+        took.sort()
+        out.push_str("${["the first exact hour", "the same with the epochs around it", "the hour alone, with no history behind it"][way]}: first ${told / 1_000} us, best ${took[0] / 1_000}, middle ${part_of(took, 50)}, ${work / 1_000} us of all threads\n")
+    }
+}

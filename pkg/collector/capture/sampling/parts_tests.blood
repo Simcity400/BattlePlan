@@ -1,0 +1,43 @@
+/// How the parts begin.
+namespace collector.capture.sampling
+
+priv fn config() -> collector.core.Config fails { std.json.Bad } {
+    std.json.decode<collector.core.Config>("{\"session_id\":1,\"output_dir\":\"\",\"replay_dir\":\"\",\"session_start\":[],\"ready_event\":\"\",\"detach_event\":\"\",\"done_event\":\"\",\"idle_event\":\"\",\"cancel_file\":\"\"}")?
+}
+
+test "the parts are there in both kinds of recordings, and forget" {
+    for mode in [record.file.CaptureMode.Full, .Map] {
+        let parts = Parts.new(mode, config()?, no_numbers())?
+        assert parts.is_full == (mode == .Full) && !parts.countries.is_whole() && parts.army.battles_looked == 0
+        parts.army.battles_looked = 5
+        parts.forget(false)
+        parts.forget(true)
+        assert parts.army.battles_looked == 0
+        lend_world(mut parts)
+    }
+    // Each can stand in for the one that is lent to another thread.
+    let _ = (Army.vacant(), People.vacant(), Production.vacant(), Government.vacant(), Designs.vacant(), Naval.vacant())
+    let _ = (Sorties.vacant(), Projects.vacant(), World.vacant(), Combat.vacant(), Economy.vacant(), Events.vacant())
+}
+
+test "a number that has no next one refuses the recording" {
+    let last = collector.spool.LastNumbers { market: .Some(std.u64.MAX), ..no_numbers() }
+    assert (try Parts.new(.Full, config()?, last)).is_err()
+}
+
+/// The words of a picture's name that are no table of the recording: "Raids, RaidTargets and RaidCooldowns" has none.
+priv fn strangers(name: str) -> Vec<str> {
+    let words: Vec<str> = []
+    for some in std.text.split(name, ", ") { for one in std.text.split(some, " and ") { words.push(one.clone()) } }
+    [word.clone() for word in words if !record.file.TABLE_NAMES.any({ table => table == word })]
+}
+test "every kept picture is called by the tables that it is for, as the recording calls them" {
+    assert strangers("Raids, RaidTargets and RaidCooldowns").is_empty() && strangers("Raids, Raid") == ["Raid"] && strangers("") == [""]
+    let parts = Parts.new(.Full, config()?, no_numbers())?
+    let (count, wrong): (u64, Vec<str>) = (0, [])
+    parts.each_picture() { _, mut picture =>
+        count += 1
+        for word in strangers(picture.name()) { wrong.push("${picture.name()}: $word") }
+    }
+    assert count > 20 && wrong == []
+}

@@ -1,0 +1,18 @@
+100 CountryGameScores complete
+  + 8 army=? navy=0 air=? industry=? land=10000 total=? army_reason=3 navy_reason=0 air_reason=5 industry_reason=16 land_reason=0 total_reason=14
+  + 9 army=4000000 navy=1500000 air=0 industry=800000 land=400000 total=5500000 army_reason=0 navy_reason=0 air_reason=0 industry_reason=0 land_reason=0 total_reason=0
+101 CountryGameScores complete
+102 CountryGameScores complete
+109 CountryGameScores complete
+  ~ 9 air=? industry=? total=? air_reason=5 industry_reason=16 total_reason=14
+110 CountryGameScores complete
+  ~ 9 army=? industry=800000 army_reason=4 industry_reason=0
+111 CountryGameScores complete
+  ~ 9 air=0 air_reason=0
+112 CountryGameScores complete
+112 saved 22 719120e9bd185cdd
+113 CountryGameScores complete
+114 CountryGameScores complete
+  - 8
+115 CountryGameScores complete
+  ~ 9 navy=? air=? land=? army_reason=1 navy_reason=1 air_reason=1 land_reason=1 total_reason=1

@@ -1,0 +1,531 @@
+/// The battle between the two sides: the conditions above, and in the middle the score, the game's window with its hours, and why it went that way.
+namespace app.simulator
+
+priv const ADD_SHIPS: str = "Give both sides ships to see how a battle goes."
+priv const FIGHTING: str = "Fighting the first battles\u{2026}"
+const NEVER_MET: str = "The fleets never met in the days you gave them. Try more days, bolder orders or more ships on patrol."
+priv const UNMET: str = "The Fleets Never Met"
+const NOBODY_AT_SEA: str = "There is nobody at sea to find. Strike forces wait in port until their own patrol finds something."
+priv const COULD_NOT_FIGHT: str = "The Battles Could Not Be Fought"
+priv const START_FROM: str = "Start From"
+priv const SEARCH_DAYS: str = "Days To Search"
+priv const DAMAGE_DEALT: str = "Damage Dealt"
+
+fn conditions_bar() -> draw.marks.Key { page_part("conditions bar") }
+/// The slider with the hours of the battle.
+fn hour_track() -> draw.marks.Key { page_part("hour") }
+priv fn condition(name: str) -> draw.marks.Key { page_part("conditions").child(name) }
+
+// What a report says that several parts ask.
+
+fn meeting_in(report: naval.setup.Report) -> Option<view naval.setup.Meeting> from { report } { if report.meeting is .Some(meeting) { .Some(meeting) } else { .None } }
+/// How the fleets looked for each other in vain, if they never met.
+fn vain_meeting(report: naval.setup.Report) -> Option<view naval.setup.Meeting> from { report } {
+    let .Some(meeting) = meeting_in(report) else { return .None }
+    if meeting.met <= 0.0 { .Some(meeting) } else { .None }
+}
+/// The report whose hours the board plays now: nothing while another tab, an editor or something else is in its place.
+fn watched(sim: settings.simulator.Simulator) -> Option<view naval.setup.Report> from { sim } {
+    let own = sim.view()
+    if !(own.tab is .Battle) || own.panel is .Some(_) || sim.catalogue() is .None || sim.why_not_fought() is .Some(_) { return .None }
+    let .Some(report) = sim.report() else { return .None }
+    if vain_meeting(report) is .Some(_) || report.hours.is_empty() { .None } else { .Some(report) }
+}
+/// The hour that is shown of so many; a report may have fewer than the user chose from.
+fn hour_shown(sim: settings.simulator.Simulator, count: u64) -> u64 { std.num.min(sim.view().hour ?? 0, count.saturating_sub(1)) }
+
+// The conditions.
+
+/// What can be chosen about the sea, the weather and the time. `Terrain`: the keys of the list. `Weather`: whether its list begins with the recorded one.
+enum Condition { Opening, Terrain(Vec<str>), Weather { has_recorded: bool }, Water, Start, Sunrise, Sunset, Attacker, SearchDays }
+priv const OPENINGS: [naval.setup.Opening; 2] = [.InBattle, .Hunting]
+@overflow(wrap)
+fn Condition.change(own: Condition, mut held: naval.setup.Conditions, one: app.menus.Heard) {
+    if own is .SearchDays {
+        if number_in(one) is .Some(days) { held.search_days = days.to_u16() }
+        return
+    }
+    let .Some(at) = place_in(one) else { return }
+    match own {
+        .Opening => if at < OPENINGS.len() { held.opening = OPENINGS[at] }
+        .Terrain(keys) => if at < keys.len() { held.terrain = keys[at].clone() }
+        .Weather { has_recorded } => {
+            let first: u64 = if has_recorded { 1 } else { 0 }
+            if at < first || at - first >= naval.setup.Weather.ALL.len() { return }
+            held.weather = naval.setup.Weather.ALL[at - first]
+            held.weather_changes = []
+        }
+        .Water => held.arctic_water = at == 1
+        .Start => {
+            let to = at.to_u8()
+            if held.game_hour is .Some(hour) { held.game_hour = .Some(hour + to.to_i32() - held.start_hour.to_i32()) }
+            held.start_hour = to
+        }
+        .Sunrise => {
+            held.sunrise = at.to_u8()
+            held.place = .None
+        }
+        .Sunset => {
+            held.sunset = at.to_u8()
+            held.place = .None
+        }
+        .Attacker => if at < naval.setup.Attacker.ALL.len() { held.attacker = naval.setup.Attacker.ALL[at] }
+        .SearchDays => {}
+    }
+}
+/// A list among the conditions, with its name above it.
+priv fn SimulatorPage.condition_list(mut page: SimulatorPage, mut m: app.menus.Menu, label: str, move names: Vec<str>, chosen: Option<u64>, width: f32, move own: Condition) needs { draw.text.Measure } {
+    let key = condition(label)
+    let list = app.menus.Select { label: label.clone(), names, chosen, width }
+    field(mut m, label, { mut m => { let _ = m.select(key, list) } })
+    page.changes(key, .Condition(own))
+}
+priv fn clock_names() -> Vec<str> { [naval.setup.wording.clock(hour.to_f64()) for hour in 0u32..24] }
+fn SimulatorPage.conditions(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk) needs { draw.text.Measure } {
+    let held: view naval.setup.Conditions = desk.setup.conditions
+    let (wide, short) = (m.kit.c.simulator_condition_width, m.kit.c.simulator_condition_short_width)
+    app.pages.group(mut m) { mut m =>
+        m.boxed(ui.flex.Style { padding: ui.flex.sides(m.kit.c.settings_row_pad_x, m.kit.space(.Md)), ..ui.flex.column(0.0) }) { mut m =>
+            wrapped(mut m, m.kit.space(.Md)) { mut m =>
+                let from = condition(START_FROM)
+                field(mut m, START_FROM, { mut m => { let _ = segments(mut m, from, app.menus.Segments { name: START_FROM, labels: [START_IN_BATTLE, WHOLE_ENCOUNTER], chosen: OPENINGS.find_index({ one => one == held.opening }) }) } })
+                page.changes(from, .Condition(.Opening))
+                let terrains = desk.catalogue.terrains.view_of()
+                page.condition_list(mut m, "Sea", [own.name.clone() for own in terrains], terrains.find_index({ own => own.key == held.terrain }), wide, .Terrain([own.key.clone() for own in terrains]))
+                let has_recorded = !held.weather_changes.is_empty()
+                let weathers = [own.name() for own in naval.setup.Weather.ALL]
+                if has_recorded { let _ = try weathers.insert(0, naval.setup.wording.RECORDED.clone()) }
+                page.condition_list(mut m, "Weather", weathers, if has_recorded { .Some(0) } else { naval.setup.Weather.ALL.find_index({ own => own == held.weather }) }, wide, .Weather { has_recorded })
+                page.condition_list(mut m, "Water", ["Normal", "Arctic"], .Some(if held.arctic_water { 1 } else { 0 }), short, .Water)
+                let hours: [(str, u8, Condition); 3] = [("Battle Starts", held.start_hour, .Start), ("Sunrise", held.sunrise, .Sunrise), ("Sunset", held.sunset, .Sunset)]
+                for own in hours { page.condition_list(mut m, own.0, clock_names(), if own.1 < 24 { .Some(own.1.to_u64()) } else { .None }, short, own.2.clone()) }
+                match held.opening {
+                    .InBattle => page.condition_list(mut m, "Attacker", [naval.setup.wording.attacker(own, desk.names) for own in naval.setup.Attacker.ALL], naval.setup.Attacker.ALL.find_index({ own => own == held.attacker }), wide, .Attacker)
+                    .Hunting => page.steps(stepped(mut m, condition(SEARCH_DAYS), SEARCH_DAYS, SEARCH_DAYS, held.search_days.to_f64(), naval.setup.wording.SEARCH_DAYS), .Condition(.SearchDays))
+                }
+            }
+        }
+    }
+}
+
+// The middle.
+
+/// Something went wrong: what, why, a button to do it again and one with everything that is known of it.
+fn SimulatorPage.failure(mut page: SimulatorPage, mut m: app.menus.Menu, key: draw.marks.Key, title: str, why: str, move again: settings.simulator.SimulatorEvent) needs { draw.text.Measure } {
+    let status = ui.controls.failure(title, app.bars.TRY_AGAIN, why)
+    m.status(key, status, false)
+    page.says(ui.controls.action_key(key), again)
+    if app.bars.FailureDetail.of(status) is .Some(detail) { page.on(ui.controls.toggle_key(key), .Detail(detail)) }
+}
+priv fn left_out(mut m: app.menus.Menu, problems: Vec<str>) needs { draw.text.Measure } {
+    if problems.is_empty() { return }
+    let status = ui.controls.Status { tone: .Warning, title: SOME_LEFT_OUT, reason: .Some(std.text.join(problems, "\n")) }
+    app.pages.group(mut m, { mut m => padded(mut m, { mut m => m.status(page_part("left out"), status, false) }) })
+    m.space(m.kit.c.simulator_gap)
+}
+fn SimulatorPage.overview(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk, width: f32, height: f32) needs { draw.text.Measure } {
+    let gap = m.kit.c.simulator_gap
+    if desk.sim.why_not_fought() is .Some(why) { return app.pages.group(mut m, { mut m => padded(mut m, { mut m => page.failure(mut m, page_part("not fought"), COULD_NOT_FIGHT, why, .Run) }) }) }
+    let is_ready = desk.sim.is_ready()
+    let .Some(report) = desk.sim.report() else {
+        if !is_ready {
+            let gaps: Vec<str> = []
+            for side in desk.setup.sides { for gap in side.gaps { gaps.push(gap.clone()) } }
+            left_out(mut m, gaps)
+        }
+        return waiting(mut m, is_ready, if is_ready { FIGHTING } else { ADD_SHIPS }, height)
+    }
+    if vain_meeting(report) is .Some(meeting) {
+        left_out(mut m, report.problems)
+        return page.unmet(mut m, desk, report, meeting, height)
+    }
+    page.score(mut m, desk)
+    m.space(gap)
+    left_out(mut m, report.problems)
+    if !report.hours.is_empty() { page.watch(mut m, desk, report, width, height) }
+    m.space(gap)
+    pair(mut m, width >= m.kit.c.simulator_pair_below) { mut m, is_second =>
+        if is_second {
+            decided(mut m, desk.names, report)
+            m.space(gap)
+            positioning(mut m, desk.names, report)
+        } else {
+            results(mut m, desk.names, report)
+            m.space(gap)
+            weapons(mut m, desk.names, report)
+        }
+    }
+}
+
+// Fleets that never met.
+
+/// Why they did not: nobody looks for the enemy, nobody can be found, or only luck and time were missing.
+fn aground(setup: naval.setup.Setup, meeting: naval.setup.Meeting) -> str {
+    let is_looked_for = false
+    for side in setup.sides { for nation in side.nations { for force in nation.forces { if !force.ships.is_empty() && force.mission is .Patrol | .ConvoyRaiding { is_looked_for = true } } } }
+    if !is_looked_for { NOBODY_LOOKING } else if meeting.spotting[0].is_empty() && meeting.spotting[1].is_empty() { NOBODY_AT_SEA } else { NEVER_MET }
+}
+/// How many capital ships and carriers a task force has, and how many ships.
+@overflow(wrap)
+priv fn weight_of(nation: naval.setup.Nation, force: naval.setup.TaskForce, catalogue: naval.setup.Catalogue) -> (u32, u32) {
+    let (heavy, all): (u32, u32) = (0, 0)
+    for group in force.ships {
+        all += group.count
+        if group.design >= nation.designs.len() { continue }
+        if catalogue.role(nation.designs[group.design]) is .Some(role) { if role is .Capital | .Carrier { heavy += group.count } }
+    }
+    (heavy, all)
+}
+/// On each side that has only strike forces the smallest one goes on patrol.
+fn send_patrols(mut setup: naval.setup.Setup, catalogue: naval.setup.Catalogue) {
+    for side: u64 in 0..2 {
+        let is_out = false
+        let smallest: Option<(u64, u64)> = .None
+        let least: (u32, u32) = (0, 0)
+        for at in 0..setup.sides[side].nations.len() {
+            let nation: view naval.setup.Nation = setup.sides[side].nations[at]
+            for i in 0..nation.forces.len() {
+                if nation.forces[i].ships.is_empty() { continue }
+                if !(nation.forces[i].mission is .StrikeForce) { is_out = true }
+                let weight = weight_of(nation, nation.forces[i], catalogue)
+                if smallest is .None || weight < least {
+                    smallest = .Some((at, i))
+                    least = weight
+                }
+            }
+        }
+        if is_out { continue }
+        if smallest is .Some(own) { setup.sides[side].nations[own.0].forces[own.1].mission = .Patrol }
+    }
+}
+priv fn SimulatorPage.unmet(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk, report: naval.setup.Report, meeting: naval.setup.Meeting, height: f32) needs { draw.text.Measure } {
+    let gap = m.kit.c.simulator_gap
+    let why = aground(desk.setup, meeting)
+    if why != NEVER_MET {
+        let key = page_part("send patrols")
+        app.pages.group(mut m) { mut m =>
+            nothing(mut m, .Eye, UNMET, why, height, { mut m => { let _ = m.button(key, app.menus.Button { label: SEND_PATROLS, kind: .Primary, size: .Regular, icon: .Some(.Ship) }) } })
+        }
+        return page.changes(key, .Patrols)
+    }
+    plain_framed(mut m, .Eye, UNMET, { mut m => empty(mut m, why) })
+    m.space(gap)
+    if !report.reasons.is_empty() {
+        decided(mut m, desk.names, report)
+        m.space(gap)
+    }
+    spotting(mut m, desk.names, meeting)
+}
+
+// The score and what lies below the window.
+
+priv fn wins(mut m: app.menus.Menu, share: f64, name: str, is_right: bool, ink: draw.style.ColourRole) needs { draw.text.Measure } {
+    m.boxed(app.menus.grow(ui.flex.Style { align: .Baseline, justify: if is_right { .End } else { .Start }, ..ui.flex.row(m.kit.space(.Md)) })) { mut m =>
+        // The enemy's number stands at the right end, his name before it.
+        if is_right { quiet(mut m, "$name wins") }
+        m.text(naval.setup.wording.percent(share), .FigureHero, ink)
+        if !is_right { quiet(mut m, "$name wins") }
+    }
+}
+fn battle_length(report: naval.setup.Report) -> str {
+    let lasts = "A battle lasts ${naval.setup.wording.lasting(report.mean_hours)} on average."
+    if meeting_in(report) is .Some(meeting) { "The fleets met in ${naval.setup.wording.percent(meeting.met)} of searches, after ${naval.setup.wording.lasting(meeting.mean_hours)} on average. $lasts" } else { lasts }
+}
+/// The chances of both sides on a plate. It also stands above an editor.
+fn SimulatorPage.score(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk) needs { draw.text.Measure } {
+    let .Some(report) = desk.sim.report() else { return app.pages.group(mut m, { mut m => empty(mut m, ADD_SHIPS) }) }
+    app.pages.group(mut m) { mut m =>
+        m.boxed(ui.flex.Style { padding: ui.flex.sides(m.kit.c.settings_row_pad_x, m.kit.space(.Lg)), ..ui.flex.column(m.kit.space(.Md)) }) { mut m =>
+            if vain_meeting(report) is .Some(meeting) { m.note(aground(desk.setup, meeting)) } else { page.chances(mut m, desk, report) }
+        }
+    }
+}
+priv fn SimulatorPage.chances(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk, report: naval.setup.Report) needs { draw.text.Measure } {
+    let ink = if desk.sim.is_stale() { m.kit.c.quiet_ink } else { m.kit.c.overlay_ink }
+    m.boxed(ui.flex.Style { align: .Baseline, ..ui.flex.row(m.kit.c.simulator_gap) }) { mut m =>
+        wins(mut m, report.wins[0], desk.names[0], false, ink)
+        m.boxed(ui.flex.Style { align: .Baseline, ..ui.flex.row(m.kit.space(.Xs)) }) { mut m =>
+            m.text(naval.setup.wording.percent(report.draws), .FigureLarge, m.kit.c.quiet_ink)
+            quiet(mut m, if meeting_in(report) is .Some(_) { "Draw Or No Battle" } else { "Draw" })
+        }
+        wins(mut m, report.wins[1], desk.names[1], true, ink)
+    }
+    stacked(mut m, [(report.wins[0], side_mark(m.kit.c, 0)), (report.draws, m.kit.c.shell_track), (report.wins[1], side_mark(m.kit.c, 1))], m.kit.c.simulator_win_bar_height)
+    m.row(m.kit.c.button_gap) { mut m =>
+        quiet_label(mut m, battle_length(report))
+        m.filler()
+        page.says(small_button(mut m, page_part("compare this"), COMPARE_THIS, .Quiet, .Some(.Plus), !desk.sim.is_stale() && !desk.sim.is_running()), .Compare)
+    }
+}
+priv fn decided(mut m: app.menus.Menu, names: [str; 2], report: naval.setup.Report) needs { draw.text.Measure } {
+    plain_framed(mut m, .Info, "What Decided It") { mut m =>
+        if report.reasons.is_empty() { empty(mut m, "Nothing stood out. The two fleets are evenly matched.") }
+        for at in 0..report.reasons.len() {
+            if at > 0 { line_across(mut m) }
+            let reason: view naval.setup.Reason = report.reasons[at]
+            let pad = m.kit.c.simulator_scrub_pad
+            m.boxed(ui.flex.Style { align: .Start, padding: ui.flex.sides(m.kit.c.settings_row_pad_x, pad), ..ui.flex.row(pad) }) { mut m =>
+                m.boxed(ui.flex.Style { height: .Px(m.kit.space(.Xl)), ..ui.flex.row(0.0) }, { mut m => dot(mut m, reason.side().to_u64()) })
+                m.boxed(app.menus.grow(ui.flex.column(0.0)), { mut m => m.wrapped(naval.setup.wording.reason(reason, names, report), .Body, m.kit.c.overlay_ink) })
+            }
+        }
+    }
+}
+
+/// A figure of both sides. `better`: the side with the better one, if any.
+@derive(Eq)
+struct Figure { label: str, values: [str; 2], better: Option<u64> = .None }
+/// The side with the lower number.
+priv fn lower(own: f64, rival: f64) -> Option<u64> { match game.number.total_cmp(own, rival) { .Less => .Some(0), .Equal => .None, .Greater => .Some(1) } }
+priv fn counted_figure(label: str, own: f64, rival: f64) -> Figure { Figure { label: label.clone(), values: [naval.setup.wording.number(own, 1), naval.setup.wording.number(rival, 1)], better: lower(own, rival) } }
+priv fn share_figure(label: str, own: f64, rival: f64, counts: bool) -> Figure { Figure { label: label.clone(), values: [naval.setup.wording.percent(own), naval.setup.wording.percent(rival)], better: if counts { lower(-own, -rival) } else { .None } } }
+priv fn lost_of(side: naval.setup.SideReport) -> str { "${naval.setup.wording.amount(side.mean_lost)} of ${naval.setup.wording.amount(side.cost)}" }
+fn figures(report: naval.setup.Report) -> Vec<Figure> {
+    let own: view naval.setup.SideReport = report.sides[0]
+    let rival: view naval.setup.SideReport = report.sides[1]
+    let out: Vec<Figure> = []
+    out.push(Figure { label: "Production Lost", values: [lost_of(own), lost_of(rival)], better: lower(own.mean_lost, rival.mean_lost) })
+    out.push(counted_figure("Ships Sunk", own.mean_sunk, rival.mean_sunk))
+    if own.mean_convoys_sunk > 0.0 || rival.mean_convoys_sunk > 0.0 { out.push(counted_figure("Convoys Sunk", own.mean_convoys_sunk, rival.mean_convoys_sunk)) }
+    if own.mean_planes_lost > 0.0 || rival.mean_planes_lost > 0.0 { out.push(counted_figure("Planes Lost", own.mean_planes_lost, rival.mean_planes_lost)) }
+    let (gained, given) = (report.trade(0), report.trade(1))
+    out.push(Figure { label: "Production Trade", values: [naval.setup.wording.trade(gained), naval.setup.wording.trade(given)], better: lower(-(gained ?? std.f64.MAX), -(given ?? std.f64.MAX)) })
+    out.push(share_figure("Positioning At The Start", own.first_positioning, rival.first_positioning, true))
+    out.push(share_figure("Screening At Its Worst", own.least_screening, rival.least_screening, true))
+    if meeting_in(report) is .Some(meeting) {
+        out.push(share_figure("Attacked First", meeting.attacked[0], meeting.attacked[1], false))
+        out.push(share_figure("Declined To Attack", meeting.declined[0], meeting.declined[1], false))
+    }
+    out
+}
+priv fn figure_value(mut m: app.menus.Menu, own: Figure, side: u64) needs { draw.text.Measure } {
+    let is_better = own.better == .Some(side)
+    m.boxed(app.menus.grow(ui.flex.Style { justify: if side == 1 { .End } else { .Start }, ..ui.flex.row(0.0) }), { mut m => m.text(own.values[side], if is_better { .DataStrong } else { .Data }, if is_better { m.kit.c.overlay_ink } else { m.kit.c.quiet_ink }) })
+}
+priv fn results(mut m: app.menus.Menu, names: [str; 2], report: naval.setup.Report) needs { draw.text.Measure } {
+    plain_framed(mut m, .List, "Results") { mut m =>
+        versus(mut m, names)
+        let least = draw.controls.row_size(m.kit.c, m.kit.density).tight
+        for own in figures(report) {
+            line_across(mut m)
+            m.boxed(ui.flex.Style { min_height: .Px(least), padding: ui.flex.sides(m.kit.c.settings_row_pad_x, 0.0), ..ui.flex.row(m.kit.c.simulator_gap) }) { mut m =>
+                figure_value(mut m, own, 0)
+                quiet(mut m, own.label)
+                figure_value(mut m, own, 1)
+            }
+        }
+    }
+}
+/// What a number adds up from on one side. `is_position`: parts of the positioning, which stand with their sign but for the first; else parts of the chance to spot.
+priv fn breakdown_side(mut m: app.menus.Menu, name: str, held: Vec<(str, f64)>, is_position: bool) needs { draw.text.Measure } {
+    m.boxed(app.menus.grow(ui.flex.column(m.kit.space(.Hair)))) { mut m =>
+        m.label(name, .BodyStrong, m.kit.c.overlay_ink)
+        for own in held {
+            m.row(m.kit.c.button_gap) { mut m =>
+                m.boxed(app.menus.grow(ui.flex.column(0.0)), { mut m => m.wrapped(if is_position { naval.setup.wording.part(own.0) } else { naval.setup.wording.spotting(own.0) }, .Label, m.kit.c.quiet_ink) })
+                m.text(if is_position && own.0 != "base" { naval.setup.wording.signed_percent(own.1) } else { naval.setup.wording.percent(own.1) }, .LabelFigure, m.kit.c.overlay_ink)
+            }
+        }
+        if held.is_empty() && !is_position { quiet(mut m, "Not Searching") }
+    }
+}
+/// The same for both, side by side.
+priv fn breakdown(mut m: app.menus.Menu, names: [str; 2], own: Vec<(str, f64)>, rival: Vec<(str, f64)>, is_position: bool) needs { draw.text.Measure } {
+    padded(mut m) { mut m =>
+        m.boxed(ui.flex.Style { align: .Start, ..ui.flex.row(m.kit.space(.Xxxl)) }) { mut m =>
+            breakdown_side(mut m, names[0], own, is_position)
+            breakdown_side(mut m, names[1], rival, is_position)
+        }
+    }
+}
+priv fn spotting(mut m: app.menus.Menu, names: [str; 2], meeting: naval.setup.Meeting) needs { draw.text.Measure } { plain_framed(mut m, .Eye, "Spotting", { mut m => breakdown(mut m, names, meeting.spotting[0], meeting.spotting[1], false) }) }
+priv fn positioning(mut m: app.menus.Menu, names: [str; 2], report: naval.setup.Report) needs { draw.text.Measure } {
+    plain_framed(mut m, .Target, "Positioning At The Start", { mut m => breakdown(mut m, names, report.sides[0].positioning, report.sides[1].positioning, true) })
+    if meeting_in(report) is .Some(meeting) {
+        m.space(m.kit.c.simulator_gap)
+        spotting(mut m, names, meeting)
+    }
+}
+/// What a weapon of both sides did, as numbers and as bars that begin in the middle.
+priv fn weapon(mut m: app.menus.Menu, name: str, own: f64, rival: f64, most: f64) needs { draw.text.Measure } {
+    m.column(m.kit.space(.Xs)) { mut m =>
+        m.row(m.kit.c.simulator_gap) { mut m =>
+            m.text(naval.setup.wording.amount(own), .DataStrong, m.kit.c.overlay_ink)
+            m.filler()
+            quiet(mut m, name)
+            m.filler()
+            m.text(naval.setup.wording.amount(rival), .DataStrong, m.kit.c.overlay_ink)
+        }
+        m.row(m.kit.space(.Xs)) { mut m =>
+            m.boxed(app.menus.grow(ui.flex.column(0.0)), { mut m => reaching(mut m, own / most, side_mark(m.kit.c, 0), true) })
+            m.boxed(app.menus.grow(ui.flex.column(0.0)), { mut m => reaching(mut m, rival / most, side_mark(m.kit.c, 1), false) })
+        }
+    }
+}
+priv fn weapons(mut m: app.menus.Menu, names: [str; 2], report: naval.setup.Report) needs { draw.text.Measure } {
+    let most: f64 = 0.0
+    for side in report.sides { for dealt in side.dealt { most = most.max(dealt) } }
+    if most <= 0.0 { return plain_framed(mut m, .Swords, DAMAGE_DEALT, { mut m => empty(mut m, "Neither side landed a hit.") }) }
+    plain_framed(mut m, .Swords, DAMAGE_DEALT) { mut m =>
+        versus(mut m, names)
+        line_across(mut m)
+        padded(mut m) { mut m =>
+            for at in 0..naval.setup.Cause.ALL.len() {
+                let (own, rival) = (report.sides[0].dealt[at], report.sides[1].dealt[at])
+                if own > 0.0 || rival > 0.0 { weapon(mut m, naval.setup.Cause.ALL[at].name(), own, rival, most) }
+            }
+        }
+    }
+}
+
+// The game's window and its hours.
+
+priv fn SimulatorPage.watch(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk, report: naval.setup.Report, width: f32, height: f32) needs { draw.text.Measure } {
+    let at = hour_shown(desk.sim, report.hours.len())
+    app.pages.group(mut m) { mut m =>
+        page.stage(mut m, desk, report.hours[at].hour, width, height)
+        line_across(mut m)
+        page.transport(mut m, report, at)
+        sinkings(mut m, report, report.hours[at].hour)
+    }
+}
+/// The room for the game's window, as large as it is or as there is room for, but never less than half its size on the screen. `hour`: the one that is shown.
+priv fn SimulatorPage.stage(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk, hour: i32, width: f32, height: f32) needs { draw.text.Measure } {
+    let room = height - m.kit.c.simulator_stage_reserve_height
+    match desk.stage {
+        .Setting => m.boxed(ui.flex.Style { align: .Middle, justify: .Middle, height: .Px(room.max(0.0)), ..ui.flex.column(0.0) }, { mut m => spinner(mut m) })
+        .Failed(why) => padded(mut m, { mut m => page.failure(mut m, page_part("window not drawn"), NOT_DRAWN, why, .Run) })
+        .Shown(shown) => {
+            let tall = (room / shown.size[1]).max(m.kit.c.simulator_stage_least_ratio / desk.scale)
+            let share = (width / shown.size[0]).min(tall).min(1.0)
+            let said = ui.spoken.holder(.Label, shown.said.to_owned())
+            said.value = if shown.tip is .Some(tip) { .Some(tip.to_owned()) } else { .None }
+            let hit = app.menus.Hit { said }
+            m.boxed(ui.flex.Style { justify: .Middle, ..ui.flex.row(0.0) }, { mut m => { let _ = m.hit(stage_key(), hit, ui.flex.fixed(shown.size[0] * share, shown.size[1] * share), { mut m => {} }) } })
+            page.on(stage_key(), .Order(hour))
+        }
+    }
+}
+priv fn SimulatorPage.transport(mut page: SimulatorPage, mut m: app.menus.Menu, report: naval.setup.Report, at: u64) needs { draw.text.Measure } {
+    let hour: view naval.setup.Hour = report.hours[at]
+    let is_playing = page.is_playing()
+    m.boxed(ui.flex.Style { padding: ui.flex.sides(m.kit.c.settings_row_pad_x, m.kit.c.simulator_scrub_pad), ..ui.flex.row(m.kit.space(.Lg)) }) { mut m =>
+        page.on(m.round_button(page_part("play"), if is_playing { .Pause } else { .Play }, if is_playing { PAUSE } else { PLAY }, m.kit.c.simulator_play_size, m.kit.c.simulator_play_glyph_size), .Play { is_at_end: at + 1 >= report.hours.len() })
+        m.boxed(app.menus.grow(ui.flex.column(0.0)), { mut m => page.scrub(mut m, report, at) })
+        m.boxed(ui.flex.Style { width: .Px(m.kit.c.simulator_clock_width), ..ui.flex.row(m.kit.space(.Md)) }) { mut m =>
+            m.icon(if hour.night { .Moon } else { .Sun }, m.kit.menu.icon, m.kit.c.quiet_ink)
+            m.column(0.0) { mut m =>
+                m.text(naval.setup.wording.clock(hour.clock.to_f64()), .DataStrong, m.kit.c.overlay_ink)
+                quiet(mut m, "${naval.setup.wording.lasting(hour.hour.to_f64())} in")
+            }
+        }
+    }
+}
+/// A lane as wide as there is room, in which things are pinned by how far they are along.
+priv fn lane(height: f32) -> ui.flex.Style { ui.flex.Style { height: .Px(height), position: .Holder } }
+/// A box of this size with its middle at `x`.
+priv fn pinned(x: f32, width: f32, height: f32) -> ui.flex.Style {
+    let inset: ui.flex.Edges<ui.flex.Length> = ui.flex.Edges { left: .Px(x - draw.marks.midpoint(width, 0.0)), right: .Auto, top: .Px(0.0f32), bottom: .Auto }
+    ui.flex.Style { position: .Loose, inset, width: .Px(width), height: .Px(height) }
+}
+/// The hours: above them when a ship sank, below them how long the battle has lasted.
+priv fn SimulatorPage.scrub(mut page: SimulatorPage, mut m: app.menus.Menu, report: naval.setup.Report, at: u64) needs { draw.text.Measure } {
+    let last = report.hours.len() - 1
+    let along = std.num.max(last, 1).to_f32()
+    let first = report.hours[0].hour
+    let thumb = draw.controls.slider_size(m.kit.c, m.kit.density).thumb
+    let (ends, long) = (draw.marks.midpoint(thumb, 0.0), page.measured.track)
+    let (sink_width, sink_height) = (m.kit.c.simulator_sink_width, m.kit.c.simulator_sink_height)
+    m.boxed(lane(sink_height)) { mut m =>
+        for sinking in report.sinkings {
+            let share = (sinking.hour.wrapping_sub(first).to_f32() / along).clamp(0.0, 1.0)
+            m.add(pinned(ends + share * long, sink_width, sink_height), solid(side_mark(m.kit.c, sinking.side.to_u64()), 0.0))
+        }
+    }
+    let range = app.menus.Range { label: "Hour Of The Battle", number: at.to_f64(), low: 0.0, high: along.to_f64(), step: 1.0, form: .Bare }
+    m.row(0.0, { mut m => { let _ = m.range(hour_track(), range, { x => naval.setup.wording.lasting(x) }) } })
+    page.on(hour_track(), .Hour)
+    let height = m.kit.space(.Lg)
+    m.boxed(lane(height)) { mut m =>
+        let step = naval.setup.wording.tick_step(last)
+        let hour: u64 = 0
+        while hour <= last {
+            let shown = hour.to_f64()
+            m.boxed(ui.flex.Style { justify: .Middle, ..pinned(ends + hour.to_f32() / along * long, m.kit.c.simulator_figure_width, height) }, { mut m => quiet(mut m, naval.setup.wording.lasting(shown)) })
+            hour += step
+        }
+    }
+}
+fn told_sinking(own: naval.setup.Sinking) -> str {
+    let by: str = if own.by is .Some(ship) { " from $ship" } else { "" }
+    let cause = game.text.lower(own.cause.name())
+    if own.rescued { "${own.ship} nearly sunk by $cause$by, but saved" } else { "${own.ship} sunk by $cause$by" }
+}
+/// The last ships that sank before an hour.
+priv fn sinkings(mut m: app.menus.Menu, report: naval.setup.Report, until: i32) needs { draw.text.Measure } {
+    let shown: Vec<u64> = []
+    let at = report.sinkings.len()
+    while at > 0 && shown.len() < naval.setup.wording.EASILY_READ {
+        at -= 1
+        if report.sinkings[at].hour < until { shown.push(at) }
+    }
+    if shown.is_empty() { return }
+    line_across(mut m)
+    padded(mut m) { mut m =>
+        for i in shown {
+            let own: view naval.setup.Sinking = report.sinkings[i]
+            m.row(m.kit.space(.Sm)) { mut m =>
+                dot(mut m, own.side.to_u64())
+                m.label(told_sinking(own), .Body, m.kit.c.overlay_ink)
+                quiet(mut m, naval.setup.wording.lasting(own.hour.to_f64()))
+            }
+        }
+    }
+}
+
+// What each side loses, below its list of editors.
+
+/// The picture of the hull of a class, as long as its design is still there.
+fn hull_picture(desk: Desk, side: u64, class: naval.setup.ClassReport) -> Option<str> {
+    let nations: view Vec<naval.setup.Nation> = desk.setup.sides[side].nations
+    if class.nation >= nations.len() || class.design >= nations[class.nation].designs.len() { return .None }
+    hull_icon(desk.catalogue, nations[class.nation].designs[class.design])
+}
+fn hull_icon(catalogue: naval.setup.Catalogue, design: naval.setup.Design) -> Option<str> { if catalogue.hull(design.hull) is .Some(hull) { hull.item.icon.clone() } else { .None } }
+@overflow(wrap)
+priv fn ships_in_classes(classes: Vec<naval.setup.ClassReport>) -> u32 {
+    let count: u32 = 0
+    for class in classes { count += class.count }
+    count
+}
+fn losses(mut m: app.menus.Menu, desk: Desk, side: u64) needs { draw.text.Measure } {
+    let .Some(report) = desk.sim.report() else { return }
+    let held: view naval.setup.SideReport = report.sides[side]
+    let order = Vec.from_fn(held.classes.len(), { at => at })
+    order.sort_by { a, b => game.number.total_cmp(held.classes[b].cost, held.classes[a].cost) }
+    let count = ships_in_classes(held.classes)
+    framed(mut m, .Ship, "Ships Lost", { mut m =>
+        m.text(naval.setup.wording.number(held.mean_sunk, 1), .DataStrong, m.kit.c.overlay_ink)
+        quiet(mut m, "of ${naval.setup.wording.count(count)}")
+    }, { mut m =>
+        for at in 0..order.len() {
+            if at > 0 { line_across(mut m) }
+            lost_class(mut m, desk, side, held.classes[order[at]])
+        }
+    })
+}
+priv fn lost_class(mut m: app.menus.Menu, desk: Desk, side: u64, class: naval.setup.ClassReport) needs { draw.text.Measure } {
+    let pad = m.kit.c.simulator_scrub_pad
+    let (share, ink) = (class.mean_sunk / std.num.max(class.count, 1).to_f64(), m.kit.c.negative_ink)
+    m.boxed(ui.flex.Style { min_height: .Px(m.kit.c.simulator_loss_row_height), padding: ui.flex.sides(pad, 0.0), ..ui.flex.row(pad) }) { mut m =>
+        picture(mut m, hull_picture(desk, side, class), class.name, m.kit.c.simulator_small_ship_width, m.kit.c.simulator_small_ship_height)
+        m.boxed(app.menus.grow(ui.flex.column(m.kit.space(.Xs)))) { mut m =>
+            m.row(m.kit.space(.Xs)) { mut m =>
+                m.label(class.name, .Body, m.kit.c.overlay_ink)
+                m.text(naval.setup.wording.number(class.mean_sunk, 1), .DataStrong, m.kit.c.overlay_ink)
+                quiet(mut m, "of ${naval.setup.wording.count(class.count)}")
+            }
+            meter(mut m, share, ink)
+        }
+    }
+}

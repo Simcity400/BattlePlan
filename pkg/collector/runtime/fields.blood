@@ -1,0 +1,21 @@
+/// `status.json` is one object that several parts fill. Each part answers its fields without the braces (`collector.capture.status_fields`).
+namespace collector.runtime
+
+/// The fields of a struct, without its braces. Empty for one that shows none.
+pub fn fields_of<T: std.Json>(part: T) -> str {
+    let text = std.json.encode(part)
+    // What is no object has no fields to give, and would spoil the status of all others.
+    assert text.starts_with("{") && text.ends_with("}")
+    text[1..text.len() - 1].clone()
+}
+
+/// The fields of several parts, one behind the other. Empty ones are left out. No name may come twice: a reader of JSON takes the last one, or none.
+pub fn joined(parts: [str]) -> str {
+    let fields: str = ""
+    for part in parts {
+        if part == "" { continue }
+        if fields != "" { fields.push(",") }
+        fields.push(part)
+    }
+    fields
+}

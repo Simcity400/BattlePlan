@@ -1,0 +1,648 @@
+/// The program from its first line to its exit code: the window, a hidden session, a script without a window, or a command.
+///
+/// # The order of a start with a window
+///
+/// | From, ms | Main thread | Beside it |
+/// |---:|---|---|
+/// | 0 | which program is this (`entered_as`), the command line, the folders of the run (`Places.of`) | |
+/// | 2 | **one instance:** `app.agent.instance.claim`. Somebody has the folder: hand him the recording and end | |
+/// | 3 | `keep_driver_shaders`, `prepare_driver`: they change the environment, so BEFORE any task | |
+/// | 5 | the shared things: `Inbox`, `Beside`, `Closing`, the desk of agents. Then the tasks begin | |
+/// | 5 | `window.Desk.open`, the window, hidden; then `Desk.run` until the end | **card** (`open_card`, needs the window): 340 |
+/// | 5 | | **prepare:** documents, widgets, theme, letters: 40 to 60 |
+/// | 10 | | **the last recording,** as soon as the notes say which: `make_campaign`, `keep_campaign`: 100 to 600 |
+/// | 10 | | the user's folders, 300 at most (`Answering`); the library's names; the pipelines of the last start |
+/// | 60 | | the task that draws has its app (`App.open`) and takes turns without a card: events, answers, the library |
+/// | 100 | | the processor has painted the first picture (`App.draw_on_paper`): the window is shown and takes clicks, and what reads goes on beside it |
+/// | 350 | | the card is there and takes over |
+/// | then | | what can wait until it is seen: clearing the previous app's caches, the folder's watch, fonts of the computer, `Prepared.remember` |
+///
+/// The window appears with a whole picture and never empty. Nothing in the left column waits for the right one.
+///
+/// A hidden session (`session-host`) and a script begin the same way without `claim`'s window, desktop, updater, recorder and watch, and draw into a picture of the app's own.
+///
+/// The end is in `app.turn` (closing.blood).
+namespace app.start
+
+/// As what the program was started: `battleplan-cli`, by its own name or by the shim beside it, which sets BATTLEPLAN_CLI_SHIM=1 and without which no command would come back; an agent's or
+/// a user's command behind `battleplan`; or the app.
+pub const CLI_SHIM: str = app.agent.CLI_SHIM
+@derive(Copy, Eq)
+pub enum Role { Cli, Command, App }
+/// `program`: the path that it was started by, `words`: what stands behind it. Memory only, but for one variable, which is taken out of the environment, so that no program started from here
+/// inherits it.
+///
+///     match entered_as(program, std.os.args()) { .Cli => .., .Command => .., .App => .. }
+pub fn entered_as(program: str, words: [str]) -> Role needs { Variables, std.sys.Env } {
+    // Set to nothing it counts too, as in Rust.
+    if std.sys.Env.var(CLI_SHIM) is .Some(_) {
+        Variables.clear(CLI_SHIM)
+        return .Cli
+    }
+    if stem_of(program) == app.agent.CLI_NAME { return .Cli }
+    if !words.is_empty() && app.agent.is_command(words[0]) { .Command } else { .App }
+}
+/// What the program was called by. A package for Linux has `battleplan-cli` as a link to the program: the system tells of the program's own file only where that link leads, so the name
+/// comes out of the command line there, as in Rust. On Windows a shim stands beside the program, and a copy under another name has that name.
+fn called(program: str) -> str needs { std.sys.Fs } {
+    if !(std.os.target() is .Linux) { return program.clone() }
+    let read: Option<Vec<u8>> = try std.sys.Fs.read("/proc/self/cmdline")
+    first_word(read ?? []) ?? program.clone()
+}
+/// The first of the words that the system keeps of a program's start, each with a zero behind it.
+fn first_word(line: [u8]) -> Option<str> {
+    let word: Vec<u8> = []
+    for byte in line {
+        if byte == 0 { break }
+        word.push(byte)
+    }
+    if word.is_empty() { .None } else { .Some(std.text.from_utf8_lossy(word)) }
+}
+/// The name of a program's file without its folder and its ending.
+fn stem_of(program: str) -> str {
+    let own = settings.paths.Path.of(program)
+    if own.stem() is .Some(stem) { stem.to_owned() } else { "" }
+}
+
+/// All that the program takes from outside. `main` provides it once.
+pub bundle Program = { tray.linux.Showing, tray.linux.Developing, app.turn.Jobs, app.turn.Cards, app.agent.Films, app.agent.script.Callbacks, Variables, Registry, update.saving.System, update.session.Native, update.session.Callbacks, update.control.Callbacks, update.control.Pipes, window.Downloads, std.sys.Env, app.film.encoder.Serving, Stopped }
+
+/// What of it is foreign code. `main` provides this beside the system's own services, the pool of tasks and who keeps the reasons for what is missing, and `shade.Com` with
+/// `app.film.encoder.Media` in a second `provide` inside: they call through addresses, for which `std.Unsafe` has to be there before.
+pub bundle Foreign = {
+    app.agent.Foreign, recorder.session.Native, wgpu.Gpu, shade.Loader, wgpu.Memory, window.System, window.Downloads, window.changes.Windows, window.changes.Linux, glyph.fonts.Folders, glyph.fill.Processor, glyph.shape.HarfBuzz, sys.maths.C64, sys.blocks.Native, sys.heap.Native,
+    app.base.Drives, app.turn.DriveWork, window.changes.Callbacks, Registry, update.install.Shell, update.saving.System, update.session.Native, update.session.Callbacks, update.control.Callbacks, update.control.Pipes, Stopped,
+}
+
+/// The whole program: `main` of `apps/battleplan` calls this and nothing else. `made`: version and feed, which the release tool writes (T3). Gives the exit code: 0; 1 with the reason on
+/// standard error, or in a box of the system when there is no console; 2 for a wrong command line; 3 without a graphics card in a hidden session.
+///
+///     pub fn main() -> u8 needs { .. } { provide { .. } { app.start.run(std.os.args(), shipped.MADE) } }
+///
+/// `words`: what stands behind the program's name. They are asked of the system itself: `std.sys.Env.Fixed` has none.
+pub fn run(words: [str], made: update.Made) -> u8 needs { Program } {
+    if is_encoder(words) { return app.film.encoder.serve() }
+    let program = std.sys.Process.self_path() ?? "battleplan"
+    if words.len() == 1 && words[0] == HAS_STOPPED {
+        window.dialog.alert("BattlePlan", STOPPED)
+        return 1
+    }
+    app.base.reached("main")
+    let role = entered_as(called(program), words)
+    if role != .App {
+        if hosting_of(words) is .Some(read) {
+            return match read {
+                .Ok(hosting) => host(hosting, program, made)
+                .Err(refused) => refused.told()
+            }
+        }
+        let _ = sys.process.attach_console()
+        return run_cli(words, made)
+    }
+    if words.len() == 1 && words[0] == "--version" {
+        std.sys.Stdio.write_out(std.bytes.of_str("battleplan ${made.version}\n")) catch { std.sys.IoError { .. } => return 1 }
+        return 0
+    }
+    if std.os.target() is .Linux && words.len() == 1 && words[0] == "--dev-check-shader" {
+        if (try shade.check_compiler(folder_of(program))) is .Err(fault) { return tell(fault.why, true, 1) }
+        let _ = try std.sys.Stdio.write_out(std.bytes.of_str("DXC compiled SPIR-V\n"))
+        return 0
+    }
+    // The recorder's window is a program of its own on Linux, on this thread and without the app.
+    if std.os.target() is .Linux { if tray.linux.recorder_window(words) is .Some(data) { return tray.linux.run(data) } }
+    let asked = try Asked.read(words)
+    match asked {
+        .Ok(.Help) => {
+            if sys.process.console_reaches(false) || sys.process.attach_console() {
+                let _ = try std.sys.Stdio.write_out(std.bytes.of_str("$USAGE\n"))
+            } else {
+                window.dialog.alert(app.turn.TITLE, USAGE)
+            }
+            0
+        }
+        .Ok(.Run(args)) => {
+            let has_script = args.view().is_headless || args.view().script.is_some()
+            if has_script { let _ = sys.process.attach_console() }
+            let began = try run_app(args.view(), program, made)
+            if began is .Err(refused) { tell(refused.why, has_script || refused.silent, refused.exit) } else { 0 }
+        }
+        .Err(refused) => tell(refused.why, false, refused.exit)
+    }
+}
+priv fn hosting_of(words: [str]) -> Option<Result<app.agent.Hosting, app.agent.NotHosted>> {
+    match (try app.agent.Hosting.read(words)) {
+        .Ok(.Some(hosting)) => .Some(.Ok(hosting.clone()))
+        .Ok(.None) => .None
+        .Err(refused) => .Some(.Err(refused.clone()))
+    }
+}
+/// Why it didn't begin, or ended by itself: on standard error when it reaches a pipe or console, else in a box of the system for whoever started a window.
+priv fn tell(why: str, is_headless: bool, exit: u8) -> u8 needs { std.sys.Stdio, sys.process.Native, window.sdl.Sdl, window.win32.Win32 } {
+    let text = "battleplan: $why"
+    if is_headless || sys.process.console_reaches(true) || sys.process.attach_console() {
+        std.sys.Stdio.eprintln(text)
+    } else {
+        std.sys.Stdio.eprintln(text)
+        window.dialog.alert(app.turn.TITLE, why)
+    }
+    exit
+}
+/// The command line alone, for `battleplan-cli` (LX10, `apps/cli`): `app.agent.cli` on a console, with `dev` commands before it. No window, no card but for `render` and `export`. `words`: behind
+/// the program's name.
+pub fn run_cli(words: [str], made: update.Made) -> u8 needs { Program } {
+    if is_encoder(words) { return app.film.encoder.serve() }
+    // The recorder's developer tools: on Windows `battleplan-cli` itself has them.
+    if std.os.target() is .Linux && !words.is_empty() && words[0] == "dev" { if tray.linux.dev(words[1..], made.version) is .Some(code) { return code } }
+    app.agent.cli(words, made.version)
+}
+/// The app has started this program once more to encode a film (`app.film.encoder`): it reads pictures from its input and needs no folder, no lock and no card.
+priv fn is_encoder(words: [str]) -> bool { words.len() == 1 && words[0] == app.film.encoder.WORKER_WORD }
+
+/// The size of a window whose user has not said another one.
+priv const USUAL_SIZE: agent.sessions.Size = agent.sessions.Size { width: 1500, height: 950 }
+priv fn window_size(own: agent.sessions.Size) -> window.Size { window.Size { width: own.width, height: own.height } }
+
+/// The app: in a window, or without one for a script.
+priv fn run_app(args: Args, program: str, made: update.Made) needs { Program } fails { app.base.NotBegun } {
+    // Until its window is there the user waits for this program and for no other one, and Windows prefers only who has a window in front already. `App.show_window` ends it.
+    if !args.is_headless { sys.process.hasten(true) }
+    let name = update.app_name(made)
+    if !args.is_headless && update.install.refused_during_setup(name) { return }
+    if !args.is_headless { update.install.repair_registration(program, made) }
+    let folders = args.folders()
+    let config = folders.config() catch { sys.process.NoFolder { why } => fail app.base.NotBegun { why } }
+    if args.is_headless { return run_script(args, folders, program, made)? }
+    let .Some(owner) = move own_or_hand_over(args, config)? else { return }
+    let began = try run_owned(args, folders, program, made, owner)
+    owner.close()
+    if began is .Err(why) { fail why.clone() }
+}
+/// While the old window answers that it is still closing, allow it its own
+/// finishing interval before using up the new launch's acknowledgement time.
+/// Repeated answers can never extend the wait beyond those two intervals.
+fn launch_deadline(began: u64, last_closing: u64) -> u64 {
+    let finishing = (settings.app.FINISH_SECONDS * 1e9).to_u64()
+    let closing = std.num.min(last_closing.saturating_sub(began), finishing)
+    began.saturating_add(closing).saturating_add(app.agent.instance.WITHIN)
+}
+/// Holds the data folder, or brings the app that has it what this launch was given. Nothing: it was brought.
+priv fn own_or_hand_over(args: Args, config: str) -> Option<app.agent.instance.Owner> needs { Program } fails { app.base.NotBegun } {
+    let began = std.sys.Clock.now()
+    let end = launch_deadline(began, began)
+    let has_knocked = false
+    let is_waiting = false
+    // Whoever took the recording and didn't say that it opened isn't asked a second time.
+    let unclear: Option<(u32, str)> = .None
+    loop {
+        let why: str = ""
+        match move (try app.agent.instance.claim(config)) {
+            .Ok(.Some(owner)) => return .Some(owner)
+            .Ok(.None) => {
+                let left = end.saturating_sub(std.sys.Clock.now())
+                let owner = app.agent.instance.window_at(config, left)
+                let pid: Option<u32> = if owner is .Some(own) { .Some(own.pid) } else { .None }
+                if !has_knocked && owner is .Some(own) && own.closing_by_hand {
+                    end = launch_deadline(began, std.sys.Clock.now())
+                    why = app.agent.instance.CLOSING.clone()
+                } else if unclear is .Some(asked) && pid == .Some(asked.0) { why = asked.1.clone() } else {
+                    has_knocked = true
+                    match hand_over(args, config, end.saturating_sub(std.sys.Clock.now()), pid)? {
+                        .Took => return .None
+                        .Refused(because) => fail app.base.NotBegun { why: because.clone() }
+                        .Ending(because) => why = because.clone()
+                        .Unclear(because) => {
+                            if pid is .Some(number) { unclear = .Some((number, because.clone())) }
+                            why = because.clone()
+                        }
+                    }
+                }
+            }
+            .Err(refused) => {
+                // Whoever holds it and doesn't answer may be a window at its very end, which can take longer than `claim` waits.
+                if !is_waiting && !refused.is_held { fail app.base.NotBegun { why: refused.why.clone() } }
+                why = refused.why.clone()
+            }
+        }
+        if !is_waiting {
+            is_waiting = true
+            std.sys.Stdio.eprintln("battleplan: ${app.base.WAITING}")
+        }
+        if std.sys.Clock.now() >= end { fail app.base.NotBegun { why: why.clone() } }
+        let _ = try std.tasks.sleep(std.time.millis(50))
+    }
+}
+/// A launch that says more than which recording goes as a whole; one that says only that, or nothing, goes as an arrival.
+priv fn hand_over(args: Args, config: str, within: u64, pid: Option<u32>) -> app.agent.instance.Handed needs { Program } fails { app.base.NotBegun } {
+    let .Some(recording) = args.recording else { return app.agent.instance.hand_off(config, .Activate, within, pid) }
+    let whole = resolved(recording)?
+    if args.branch is .None && args.hour is .None && args.camera is .None { return app.agent.instance.hand_off(config, .Open(whole), within, pid) }
+    // The command desk can't raise a question that prevents it from accepting the command.
+    // Ring the same door as a file-only launch, without opening the file twice.
+    let began = std.sys.Clock.now()
+    let raised = app.agent.instance.hand_off(config, .Activate, within, pid)
+    if !(raised is .Took) { return raised }
+    let left = within.saturating_sub(std.sys.Clock.now().saturating_sub(began))
+    app.agent.instance.hand_over(config, app.agent.instance.Launch { recording: whole, branch: args.branch, hour: args.hour, camera: args.camera }, left)
+}
+
+/// The window, from before the first task to after the last. Ends the process by itself when a job still hangs: whatever has to be saved is saved by then.
+priv fn run_owned(args: Args, folders: sys.process.Folders, program: str, made: update.Made, owner: app.agent.instance.Owner) needs { Program } fails { app.base.NotBegun } {
+    app.base.reached("it has the folder")
+    // One or none, as the desk that it is played on.
+    let scripts: Vec<app.agent.script.Script> = []
+    if args.script is .Some(path) { scripts.push(load_script(path)?) }
+    let wanted = app.agent.script.Wanted { shot: args.shot.clone(), snapshot: args.snapshot.clone() }
+    let (places, aside) = app.base.Places.of(folders, args.session(), args.has_own_data())?
+    let note = stop_note(places.config)
+    if previous_stop(note) is .Some(why) { window.dialog.alert(app.turn.TITLE, why) }
+    tell_a_stop(program, note)
+    let _ = keep_driver_shaders(places.driver_shaders())
+    app.base.reached("folders")
+    let prepared = prepare_driver(places.data)
+    app.base.reached("driver chosen")
+    let size = window_size(args.size ?? USUAL_SIZE)
+    let running = Running.new(folder_of(program), places, sound_of(false))
+    let begins = Begins { args: args.clone(), aside, size, scale: 1.0, made: made.clone(), prepared: prepared.clone() }
+    let (asks, bells) = (std.sync.Channel.unbounded<window.Ask>(), std.sync.Channel.unbounded<window.Bell>())
+    let desk = app.agent.Desk.new(app.agent.Place { kind: .Window, session: agent.sessions.WINDOW, out: game.text.join_path(places.data, "agent"), data: args.data.clone(), is_own_data: places.is_own_data })
+    desk.wake_with(running.bell.sink())
+    let script_desk: Vec<app.agent.Desk> = []
+    if args.script is .Some(path) {
+        let sdesk = app.agent.Desk.new(app.agent.Place { kind: .Window, session: "script", out: folder_of_file(args.shot ?? path), data: args.data.clone(), is_own_data: places.is_own_data })
+        sdesk.wake_with(running.bell.sink())
+        script_desk.push(sdesk)
+    }
+    let sdesk_view: Option<view app.agent.Desk> = if script_desk.is_empty() { .None } else { .Some(script_desk[0]) }
+    let script_view: Option<view app.agent.script.Script> = if scripts.is_empty() { .None } else { .Some(scripts[0]) }
+    let door = app.agent.instance.Door.new(running.bell.sink())
+    app.turn.ask_for_window(asks, size)
+    app.base.reached("what is shared")
+    go_first()
+    let ended: Result<Vec<str>, str> = scope {
+        let draws = fork { run_window(running, begins, asks, bells, door, desk, sdesk_view) }
+        match move (try window.Desk.open(window.About { name: update.app_name(made), identifier: IDENTIFIER }, asks, running.inbox.told())) {
+            .Err(refused) => {
+                bells.close()
+                let _ = draws.join_ok()
+                .Err("${app.base.NOT_DRAWN}: ${refused.why}")
+            }
+            .Ok(desktop) => {
+                app.base.reached("desktop")
+                desktop.count_closings(app.turn.MAIN, desk.closings())
+                desktop.stop_when_gone(app.turn.MAIN, running.vanished.sink())
+                let _ = bells.send(desktop.bell)
+                let wrong = run_beside(running, folders, places, made, owner, door, desk, desktop, script_view, wanted, sdesk_view, move draws)
+                desktop.close()
+                .Ok(wrong)
+            }
+        }
+    }
+    let (next, is_awaited) = (running.closing.next_program(), running.closing.is_awaited())
+    door.close()
+    for one in move script_desk { one.close() }
+    desk.close()
+    asks.release()
+    bells.release()
+    running.close()
+    match ended {
+        .Ok(wrong) => {
+            restart(next)
+            if !wrong.is_empty() { fail app.base.NotBegun { why: std.text.join(wrong, "; "), silent: is_awaited } }
+        }
+        .Err(why) => fail app.base.NotBegun { why: why.clone() }
+    }
+}
+/// What the user does and sees goes before what nobody looks at yet, of this program and of all others: the desktop's thread and the one that draws work some ms in each beat of the screen, and whoever is kept from
+/// a processor for longer than that drops a picture or hears a click late. With every processor taken by other programs, a thread that worked 5 ms in each beat lost more than half of them at the usual level, up to
+/// one in sixty at `.High` and none at `.Highest` (27 December, six seconds each). For the thread that calls it. Refused, everything goes on as before, only less smoothly beside a full computer.
+fn go_first() needs { sys.process.Native } { let _ = try sys.process.set_level(.Highest) }
+/// The desktop's own loop on this thread and every task beside the one that draws, until all have ended. What went wrong, a sentence each.
+priv fn run_beside(running: Running, folders: sys.process.Folders, places: app.base.Places, made: update.Made, owner: app.agent.instance.Owner, door: app.agent.instance.Door, desk: app.agent.Desk, desktop: window.Desk, script: Option<view app.agent.script.Script>, wanted: app.agent.script.Wanted, script_desk: Option<view app.agent.Desk>, move draws: std.tasks.Task<Vec<str>, std.tasks.NoError>) -> Vec<str> needs { Program } {
+    // Only the released desktop, while it owns instance.lock, may clear the Rust caches.
+    let cleanup: Option<view sys.process.Folders> = if made.releases is .Some(_) { .Some(folders) } else { .None }
+    let session = std.sync.Channel.unbounded<update.session.Told>()
+    let script_wrong = std.sync.Channel.unbounded<str>()
+    // The desktop's thread owns the window, so it hears of the end of the session while it runs.
+    let listener = listen_to_windows(running.closing, session, update.app_name(made))
+    let all_wrong = provide { Updating(running.closing.link()) } { provide { update.Updates.Live(setup_of(made, places)) } { scope {
+        let tasks: view Awaited = running.tasks
+        let follows = tasks.one(fork { running.closing.follow_session(session, running.inbox); tasks.ended() })
+        let saves = tasks.one(fork { show_saving(running, update.app_name(made)); tasks.ended() })
+        let vanishes = tasks.one(fork { follow_vanish(running); tasks.ended() })
+        let cards = tasks.one(fork { app.turn.keep_cards(card_ask(), recalled_pipelines(places.data), running.artwork, running.cards, running.inbox); tasks.ended() })
+        let hands_out = tasks.one(fork { running.beside.run(running.inbox, running.given(cleanup)); tasks.ended() })
+        let played = tasks.one(fork { app.turn.keep_installed(running.installed, running.inbox, app.base.Installed.new(places, made.version), running.shades(), running.simulator, running.ends); tasks.ended() })
+        let watch = tasks.one(fork { app.turn.keep_watch(running.folders, running.inbox); tasks.ended() })
+        let sounds = tasks.one(fork { play_sound(running); tasks.ended() })
+        let closer = tasks.one(fork { running.closing.serve(running.inbox); tasks.ended() })
+        let rings = tasks.one(fork { running.inbox.pass_on(running.bell); tasks.ended() })
+        let marks = tasks.one(fork { running.inbox.marks.follow(); tasks.ended() })
+        let works = tasks.one(fork { app.agent.work(desk, made.version); tasks.ended() })
+        let serves = tasks.one(fork { owner.serve(door, desk); tasks.ended() })
+        let scripts = tasks.one(fork {
+            if script is .Some(own) && script_desk is .Some(sdesk) {
+                if drive(.Script { script: own, wanted }, running, sdesk) is .Err(refused) {
+                    let _ = script_wrong.send(refused.why.clone())
+                    running.closing.leave_now(running.inbox)
+                }
+            }
+            tasks.ended()
+        })
+        let updates = tasks.one(fork { update.Updates.poll(); tasks.ended() })
+        let ends = tasks.one(fork { end_in_time(running, listener); tasks.ended() })
+        running.beside.send(.StartRecorder)
+        // The main thread belongs to the desktop until the task that draws has ended.
+        let ran = try desktop.run()
+        // Without the desktop nobody tells the app any more that its window has gone.
+        if ran is .Err(_) { let _ = running.inbox.told().send(.Closed(app.turn.MAIN)) }
+        let wrong = draws.join_ok()
+        app.base.reached("the app is closed")
+        until_installed(running.closing.exit())
+        session.close()
+        if listener is .Some(watch) && std.os.target() is .Windows { let _ = window.win32.Win32.destroy_window(watch.window) }
+        owner.stop()
+        desk.shut()
+        if script_desk is .Some(sdesk) { sdesk.shut() }
+        update.Updates.stop()
+        running.stop()
+        if ran is .Err(refused) { wrong.push(refused.why.clone()) }
+        // Whatever had to be saved is saved, and a moment is enough for a task that is writing something for the next start. To give everything back one by one is of use to nobody, and the next start
+        // waits for this process: with two processors that others were using that took another half second.
+        let _ = running.hangs(Patience { reads: 100_000_000 })
+        app.base.reached("the tasks had their time")
+        drain_wrong(script_wrong, mut wrong)
+        end_here(running, wrong, script.is_some())
+        // Nobody comes here: what follows only tells the compiler where everything goes.
+        follows.join_ok()
+        saves.join_ok()
+        vanishes.join_ok()
+        serves.join_ok()
+        scripts.join_ok()
+        works.join_ok()
+        rings.join_ok()
+        marks.join_ok()
+        closer.join_ok()
+        updates.join_ok()
+        ends.join_ok()
+        hands_out.join_ok()
+        cards.join_ok()
+        played.join_ok()
+        watch.join_ok()
+        sounds.join_ok()
+        wrong
+    } } }
+    script_wrong.release()
+    session.release()
+    all_wrong
+}
+priv fn drain_wrong(from: std.sync.Channel<str>, mut into: Vec<str>) { while from.try_recv() is .Ok(why) { into.push(why) } }
+priv const IDENTIFIER: str = "org.battleplan.app"
+priv fn card_ask() -> wgpu.CardAsk needs { std.sys.Env } {
+    wgpu.CardAsk.told(std.sys.Env.var("WGPU_ADAPTER_NAME"), std.sys.Env.var("WGPU_BACKEND"), std.sys.Env.var("WGPU_POWER_PREF"))
+}
+
+/// How long an update that is being put in place is waited for where no window says so, in nanoseconds. As in the Rust app.
+const INSTALLS_WITHIN: u64 = 5_000_000_000
+/// An update that the user has asked for just before he closed the window is put in place first. On Windows the small window of `show_saving` says so for as long as it takes.
+fn until_installed(exit: record.settings.Exit) needs { std.sys.Clock, std.tasks.Tasks } {
+    let end = std.sys.Clock.now().saturating_add(INSTALLS_WITHIN)
+    while exit.count(.Install) != 0 && (std.os.target() is .Windows || std.sys.Clock.now() < end) { let _ = try std.tasks.sleep(std.time.millis(5)) }
+}
+/// What `end_here` needs.
+bundle Ending = { app.agent.Programs, std.os.Libc, std.sys.Stdio, std.sys.Env, std.sys.Process, std.tasks.Tasks, sys.errors.Native, sys.process.Native, window.sdl.Sdl, window.win32.Win32 }
+/// The desktop pumps this hidden window alongside the visible ones.
+@derive(Copy)
+struct SessionWindow { window: u64, done: update.session.Done }
+/// From here on Windows asks before it ends the session, and waits. Without it the user's last changes go when he signs out at the wrong moment, so a refusal is told.
+priv fn listen_to_windows(closing: app.turn.Closing, session: std.sync.Channel<update.session.Told>, title: str) -> Option<SessionWindow> needs { update.session.Native, update.session.Callbacks, window.win32.Win32, sys.errors.Native, std.sys.Stdio } {
+    if std.os.target() is .Windows {
+        let opened = try {
+            let done = update.session.Done.new()?
+            let (window, follower) = update.session.watch(title, session.sink(), done)?
+            closing.keep(move follower)
+            SessionWindow { window, done }
+        }
+        match opened {
+            .Ok(own) => return .Some(own)
+            .Err(refused) => std.sys.Stdio.eprintln("Windows may sign out before BattlePlan finishes saving: ${refused.why}")
+        }
+    }
+    session.close()
+    .None
+}
+/// The process ends here, without its tasks. Its memory and its handles go back to the system. Whoever had a window reads first what isn't saved, in the same box as after an end with all tasks;
+/// a save that hangs goes on behind it.
+fn end_here(own: Running, wrong: Vec<str>, is_headless: bool) needs { Ending } {
+    // Two tasks can come to this, and the second one would end the process under the first one's box.
+    while own.is_cut_off.swap(true, std.sync.Ordering.AcqRel) { let _ = try std.tasks.sleep(std.time.millis(1000)) }
+    let exit: u8 = if wrong.is_empty() { 0 } else { tell(std.text.join(wrong, "; "), is_headless || own.closing.is_awaited(), 1) }
+    restart(own.closing.next_program())
+    app.agent.end_at_once(exit)
+}
+/// Starts the version that an update has put in the place of this one. On Windows the installer does that itself.
+priv fn restart(next: Option<str>) needs { std.sys.Env, std.sys.Process, std.os.Libc, sys.errors.Native, std.sys.Stdio } {
+    let .Some(path) = next else { return }
+    if (try update.install.restart_into_update(path)) is .Err(refused) { std.sys.Stdio.eprintln("battleplan: ${refused.why}") }
+}
+/// The folder that this program lies in, where its libraries are.
+priv fn folder_of(program: str) -> str needs { std.sys.Process } {
+    let own = std.sys.Process.self_path() ?? program
+    game.text.parent_path(own) ?? "."
+}
+/// What the updater begins with. A build without a feed looks for nothing.
+priv fn setup_of(made: update.Made, places: app.base.Places) -> update.Setup needs { update.install.Shell, std.os.Libc, std.sys.Fs, std.sys.Env, std.sys.Process, sys.errors.Native, window.win32.Win32 } {
+    update.Setup { role: .Dashboard, made: made.clone(), source: made.source(), data_dir: places.lasting.clone(), ways: window.download.Ways.read(), target: update.install.Target.current(places.lasting), saved: try update.load_channel(places.lasting) }
+}
+
+/// Reads and parses a script file before opening the window or starting headless play.
+priv fn load_script(path: str) -> app.agent.script.Script needs { std.sys.Fs, sys.errors.Native } fails { app.base.NotBegun } {
+    let read = try std.sys.Fs.read(path)
+    let text: str = match read {
+        .Ok(bytes) => std.text.from_utf8_lossy(bytes)
+        .Err(refused) => fail app.base.NotBegun { why: "$path: ${update.file_error(refused)}" }
+    }
+    app.agent.script.Script.read(text) catch { refused => fail app.base.NotBegun { why: refused.why.clone() } }
+}
+/// A script without a window: the same tasks, and the script on the desk in the place of agents.
+priv fn run_script(args: Args, folders: sys.process.Folders, program: str, made: update.Made) needs { Program } fails { app.base.NotBegun } {
+    let .Some(path) = args.script else { fail app.base.NotBegun { why: "--headless needs --script" } }
+    let script = load_script(path)?
+    let config = folders.config() catch { sys.process.NoFolder { why } => fail app.base.NotBegun { why } }
+    let grounds = begun_for(args, folders)?
+    let held = app.agent.instance.hold(config) catch { refused => fail app.base.NotBegun { why: refused.why.clone() } }
+    let .Some(lock) = move held else { fail app.base.NotBegun { why: app.agent.instance.IN_USE.clone() } }
+    let place = app.agent.Place { kind: .Script, session: "script", out: folder_of_file(args.shot ?? path), data: args.data.clone(), is_own_data: args.has_own_data() }
+    let wanted = app.agent.script.Wanted { shot: args.shot.clone(), snapshot: args.snapshot.clone() }
+    let desk = app.agent.Desk.new(place)
+    // Open the hidden card before the script begins so early shots and device-lost steps don't race the card thread.
+    let card: Option<wgpu.Card> = match move app.turn.hidden_card(card_ask(), recalled_pipelines(grounds.places.data)) { .Ok(own) => .Some(move own), .Err(_) => .None }
+    let wrong = without_window(args, grounds, move card, program, made, desk, .Script { script, wanted })
+    desk.close()
+    std.sys.Fs.close_quiet(move lock)
+    if !wrong.is_empty() { fail app.base.NotBegun { why: std.text.join(wrong, "; ") } }
+}
+priv fn folder_of_file(path: str) -> str { game.text.parent_path(path) ?? "." }
+/// Who lays wants on the desk of a run without a window.
+priv enum Driver { Script { script: view app.agent.script.Script, wanted: view app.agent.script.Wanted }, Session(view app.agent.Hosted) }
+/// Until the script is played, or the session is over.
+priv fn drive(driver: Driver, running: Running, desk: app.agent.Desk) -> Result<(), app.agent.script.NotPlayed> needs { Program } {
+    match driver {
+        .Script { script, wanted } => {
+            let ground = app.agent.script.Ground { data: running.places.data.clone(), roots: running.places.roots.clone() }
+            provide { app.agent.script.Guarded(running.closing.exit(), running.faults, ground) } { try app.agent.script.play(script, wanted, desk, running.faults) }
+        }
+        .Session(hosted) => {
+            while !hosted.is_over(std.sys.Clock.now()) { let _ = try std.tasks.sleep(std.time.millis(100)) }
+            hosted.stop()
+            .Ok(())
+        }
+    }
+}
+/// The folders of a run without a window, and what was chosen for the driver. Before any task and before the card.
+priv struct Grounds { places: app.base.Places, aside: settings.choices.Folders, prepared: Prepared }
+priv fn begun_for(args: Args, folders: sys.process.Folders) -> Grounds needs { Program } fails { app.base.NotBegun } {
+    let (places, aside) = app.base.Places.of(folders, args.session(), args.has_own_data())?
+    let _ = keep_driver_shaders(places.driver_shaders())
+    let prepared = prepare_driver(places.data)
+    Grounds { places, aside, prepared }
+}
+/// The tasks of a run without a window. `card`: one that is open already; else its task opens one. `driver`: what lays wants on the desk; when it has returned the app closes. What went wrong comes back, a sentence each.
+priv fn without_window(args: Args, grounds: Grounds, move card: Option<wgpu.Card>, program: str, made: update.Made, desk: app.agent.Desk, driver: Driver) -> Vec<str> needs { Program } {
+    let (places, aside, prepared) = (grounds.places.clone(), grounds.aside.clone(), grounds.prepared.clone())
+    let size = window_size(args.size ?? USUAL_SIZE)
+    let running = Running.new(folder_of(program), places, sound_of(true))
+    let door = app.agent.instance.Door.new(running.bell.sink())
+    desk.wake_with(running.bell.sink())
+    let is_done = std.sync.Atomic.new(false)
+    let begins = Begins { args: args.clone(), aside, size, scale: args.scale ?? 1.0, made: made.clone(), prepared: prepared.clone() }
+    if move card is .Some(own) {
+        running.artwork.take_card(.Some(own.again()))
+        running.inbox.put_card(app.turn.OpenedCard.alone(move own))
+    } else { let _ = running.cards.send(.Open(.None)) }
+    let wrong = provide { Updating(running.closing.link()) } { provide { update.Updates.Live(setup_of(update.Made { releases: .None, ..made.clone() }, places)) } { scope {
+        let tasks: view Awaited = running.tasks
+        let draws = fork { run_hidden(running, begins, desk, door, is_done) }
+        let cards = tasks.one(fork { app.turn.keep_cards(card_ask(), recalled_pipelines(places.data), running.artwork, running.cards, running.inbox); tasks.ended() })
+        let hands_out = tasks.one(fork { running.beside.run(running.inbox, running.given(.None)); tasks.ended() })
+        let played = tasks.one(fork { app.turn.keep_installed(running.installed, running.inbox, app.base.Installed.new(places, made.version), running.shades(), running.simulator, running.ends); tasks.ended() })
+        let watch = tasks.one(fork { app.turn.keep_watch(running.folders, running.inbox); tasks.ended() })
+        let sounds = tasks.one(fork { play_sound(running); tasks.ended() })
+        let closer = tasks.one(fork { running.closing.serve(running.inbox); tasks.ended() })
+        let rings = tasks.one(fork { running.inbox.pass_on(running.bell); tasks.ended() })
+        let marks = tasks.one(fork { running.inbox.marks.follow(); tasks.ended() })
+        // Those of a session, which answer whoever calls until it is over.
+        let serves = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        if driver is .Session(hosted) {
+            serves.push_linear(tasks.one(fork { hosted.listen(); tasks.ended() }))
+            serves.push_linear(tasks.one(fork { app.agent.work(hosted.desk(), made.version); tasks.ended() }))
+        }
+        let done = drive(driver, running, desk)
+        is_done.store(true, std.sync.Ordering.Release)
+        desk.shut()
+        let wrong = draws.join_ok()
+        if done is .Err(refused) { wrong.push(refused.why.clone()) }
+        running.stop()
+        if running.hangs(Patience {}) { end_here(running, wrong, true) }
+        for one in move serves { std.tasks.Task.join_ok(move one) }
+        closer.join_ok()
+        rings.join_ok()
+        marks.join_ok()
+        hands_out.join_ok()
+        cards.join_ok()
+        played.join_ok()
+        watch.join_ok()
+        sounds.join_ok()
+        wrong
+    } } }
+    let _ = prepared
+    door.close()
+    running.close()
+    wrong
+}
+
+/// A hidden session: this program, started by an agent as `session-host ..`.
+priv fn host(hosting: app.agent.Hosting, program: str, made: update.Made) -> u8 needs { Program } {
+    let opened = try app.agent.Hosted.open(hosting)
+    let hosted = match opened {
+        .Ok(own) => own
+        .Err(refused) => return refused.told()
+    }
+    let used = hosted.overrides() catch { refused => return hosted.end(refused.told()) }
+    let args = Args { size: .Some(hosting.size), scale: .Some(hosting.scale), scheme: hosting.scheme, is_headless: true, data: .Some(hosting.data_folder()), game: used.game.clone(), user: used.user.clone() }
+    let grounds = match (try begun_for(args, hosted.folders())) {
+        .Ok(own) => own.clone()
+        .Err(refused) => {
+            std.sys.Stdio.eprintln("battleplan: ${refused.why}")
+            return hosted.end(refused.exit)
+        }
+    }
+    // A session without a card is none, and whoever started it looks at the exit code. So it says that it is there only once it has one; whoever calls before the app is there waits at the desk.
+    match move app.turn.hidden_card(card_ask(), recalled_pipelines(grounds.places.data)) {
+        .Err(why) => hosted.end(app.agent.NotHosted { why, exit: app.agent.NO_CARD }.told())
+        .Ok(card) => {
+            if (try hosted.announce(card_told(card.about), made.version)) is .Err(refused) {
+                card.close()
+                return hosted.end(refused.told())
+            }
+            let wrong = without_window(args, grounds, .Some(move card), program, made, hosted.desk(), .Session(hosted))
+            for why in wrong { std.sys.Stdio.eprintln("battleplan: $why") }
+            hosted.end(if wrong.is_empty() { 0 } else { 1 })
+        }
+    }
+}
+priv fn card_told(about: wgpu.About) -> std.json.Value {
+    let backend: str = match about.backend { .Vulkan => "vulkan", .Dx12 => "dx12", .Gl => "gl" }
+    game.json.object([("adapter", game.json.of_text(about.name)), ("backend", game.json.of_text(backend)), ("software", game.json.of_bool(about.kind is .Cpu))])
+}
+
+/// What the updater asks of the app that has a window (`update.Host`): whether it may be ended, that it ends, that it installs. The answers come from the task that draws, between two
+/// pictures; it is waited for here, on the updater's own task, 2 s for a question and 5 s for the end, and then the answer is that BattlePlan isn't responding.
+///
+///     provide { Updating(closing.link()) } { provide { update.Updates.Live(setup) } { .. } }
+pub layer Updating(link: app.turn.Link): update.Host needs { update.install.Shell, std.os.Libc, std.sys.Fs, std.sys.Stdio, sys.errors.Native, sys.blocks.Native } {
+    // The link lets in one at a time.
+    let guard: Mutex<bool> = Mutex.new<bool>(false)
+
+    fn install_blocked() -> Option<str> { .None }
+    fn busy() -> Option<str> { link.busy(guard) }
+    fn install(launch: update.install.Launch) fails { update.Refused } {
+        if link.begin(guard) is .Some(why) { fail update.Refused { why } }
+        match (try launch.run()) {
+            .Ok(next) => link.begun(guard, true, next)
+            .Err(refused) => {
+                link.begun(guard, false, .None)
+                fail update.Refused { why: refused.why.clone() }
+            }
+        }
+    }
+    fn close_for_update() fails { update.Refused } { if link.close_for_update(guard) is .Some(why) { fail update.Refused { why } } }
+    fn write_preference(path: str, bytes: [u8]) -> Option<str> fails { update.Refused } { match link.write(guard, path, bytes) { .Ok(warning) => warning.clone(), .Err(why) => fail update.Refused { why: why.clone() } } }
+    fn publish(state: update.State) { link.news(guard, state) }
+}
+
+/// A recording that is to be opened again once the update that can read it is installed: written before the installation, read and deleted by the next start, and opened when that is the version
+/// it was written for. `data`: `Places.lasting`, where the updater has its own. The Rust app's form, `["1.4.0", "C:\\a.battleplan"]`, for the version that takes the place of this one may be its.
+///
+/// The answer: it is written, but the system didn't confirm it.
+pub fn remember_reopening(data: str, version: str, recording: str) -> Option<str> needs { update.Host, std.sys.Fs } fails { app.base.NotBegun } {
+    let whole = resolved(recording)?
+    let text = sys.json.text(game.json.of_texts([version.clone(), whole]))
+    update.Host.write_preference(game.text.join_path(data, REOPEN), std.bytes.of_str(text)) catch { refused => fail app.base.NotBegun { why: refused.why.clone() } }
+}
+pub fn take_reopening(data: str, version: str) -> Option<str> needs { std.sys.Fs } {
+    let path = game.text.join_path(data, REOPEN)
+    let .Ok(bytes) = try std.sys.Fs.read(path) else { return .None }
+    // One that can't be deleted would be opened at every start.
+    if (try std.sys.Fs.remove(path)) is .Err(_) { return .None }
+    reopening_of(bytes, version)
+}
+/// The installation has failed, so nothing is to be opened again.
+pub fn forget_reopening(data: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove(game.text.join_path(data, REOPEN)) }
+priv const REOPEN: str = "reopen-after-update.json"
+fn reopening_of(bytes: [u8], version: str) -> Option<str> {
+    let .Ok(value) = try game.json.read(bytes) else { return .None }
+    let .List { items } = value else { return .None }
+    if items.len() != 2 || items[0].as_str() != .Some(version.clone()) { return .None }
+    let recording = items[1].as_str()?
+    if game.text.is_absolute_path(recording) { .Some(recording) } else { .None }
+}

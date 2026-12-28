@@ -1,0 +1,13 @@
+{
+ "about": "A wait lets the clock run once, a fraction of a frame included",
+ "from": ["agent_cli.rs a_headless_wait_advances_the_clock_once_including_a_fractional_frame"],
+ "recordings": {"campaign": "four-days"},
+ "session": "default",
+ "steps": [
+  [["app", "open", "$(campaign)", "--hour", "10"]],
+  [["app", "playback", "--play", "--hours-per-second", "60", "--no-settle"]],
+  [["app", "playback"], "before = it.playhead.hour"],
+  [["app", "wait", "--seconds", "0.25"]],
+  [["app", "playback"], "it.playhead.hour - before == 15"]
+ ]
+}

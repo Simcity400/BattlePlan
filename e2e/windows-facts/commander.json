@@ -1,0 +1,17 @@
+{
+ "about": "A general's dossier, opened from the first row of the table, in one and in two columns",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "60820000", "--timeout", "600"],
+  ["app", "page", "--new", "Generals", "--no-settle"],
+  ["app", "page", "Generals", "--add", "generals/default", "--timeout", "120"],
+  ["app", "widget", "Generals", "--expand", "--timeout", "120"],
+  {"keep": "table"},
+  ["app", "click", "at:600,240"],
+  {"keep": "one-column"},
+  ["app", "settings", "--set", "windows.dossier_columns=Two"],
+  {"keep": "two-columns"}
+ ]
+}

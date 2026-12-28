@@ -1,0 +1,8 @@
+/// Damaged shaders sent through bnaga as bgpu does it, with what the app's device allows. fuzz.py beside it runs them by the million.
+Package {
+    name: "parity_bgpu_shaders"
+    entry: "parity_bgpu_shaders.main"
+    caps: [.Stdio, .Fs, .Env, .Scheduler]
+    ffi: Ffi {}
+    deps: [Dep { name: "bnaga" }, Dep { name: "bgpu_types" }, Dep { name: "bgpu_core", allow_ffi: true }]
+}

@@ -1,0 +1,264 @@
+/// How a run is cut into jobs, what its files are called, and what is told of it. The sessions themselves are the acceptance tests' business.
+namespace app.agent.widgets
+
+test "titles become names of folders" {
+    assert slug("Army: Divisions & Losses") == "army-divisions-losses" && slug("  --  ") == "widget" && slug("Économie") == "économie"
+    // 40 letters at most, cut between two words; one long word is cut where it is.
+    assert slug("Political Power Spending Breakdown Over Time") == "political-power-spending-breakdown-over"
+    assert slug("abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz") == "abcdefghijklmnopqrstuvwxyzabcdefghijklmn"
+    assert folder_name("economy", 3, "Factories") == "economy-03-factories" && folder_name("army", 12, "") == "army-12-widget"
+    assert file_name(.Hover, .Some("a"), .Some("eng"), .Dark) == "hover-a-eng-dark.png" && file_name(.Compact, .None, .None, .Light) == "compact-light.png"
+}
+test "what is asked for is read in one order" {
+    assert states_of([]) == EVERY_STATE.to_vec() && states_of(["playing", "hover"]) == [State.Hover, State.Playing]
+    assert schemes_of([]) == [Scheme.Dark, Scheme.Light] && schemes_of(["light", "light"]) == [Scheme.Light] && schemes_of(["light", "dark"]) == [Scheme.Light, Scheme.Dark]
+    assert tags_of(["eng ", "ENG", "d01"])? == ["ENG", "D01"] && (try tags_of(["GER#5"])) is .Err(refused) && refused.message == "--country takes a country tag, not \"GER#5\"."
+}
+test "views are the hour, then countries, then other hours, each once" {
+    let hour = app.data.when("1939.9.1")?
+    let views = views_of(hour, ["ENG", "ENG"], [hour + 24, hour + 24])
+    assert views == [View { country: .None, hour, label: .None }, View { country: .Some("ENG"), hour, label: .Some("eng") }, View { country: .None, hour: hour + 24, label: .Some("1939-9-2-1") }]
+}
+
+priv fn widget(placement: u32, title: str) -> Named { Named { placement, title: title.clone(), kind: "wars", view: "list" } }
+priv fn two_pages() -> Vec<PageInfo> { [PageInfo { id: "world", title: "World", widgets: [widget(1, "Score"), widget(2, "Wars")] }, PageInfo { id: "army", title: "Army", widgets: [widget(1, "Divisions")] }] }
+priv fn common(states: [State]) -> Common { Common { recording: "C:/a.battleplan", branch: 1, schemes: [.Dark, .Light], states: states.to_vec(), size: [1920, 1080], scale: 1.0f32, placements: [[], []] } }
+priv fn told_phase(jobs: [Job], phase: Phase) -> str {
+    let plan: view Plan = jobs[phase.job].plan
+    let names: Vec<str> = [state.name() for state in phase.states]
+    "${jobs[phase.job].view} ${plan.scheme.name()} ${std.text.join(names, "+")}"
+}
+test "a session has the heaviest page first and changes it as little as it can" {
+    let (pages, views) = (two_pages(), views_of(5, ["ENG"], []))
+    let jobs = jobs_of(common(EVERY_STATE), pages, views)
+    // The page in both schemes, its least sizes in both, and the other country: for two pages.
+    assert jobs.len() == 10 && jobs[0].plan.states == [State.Default, State.Hover, State.Playing, State.Expanded] && jobs[9].plan.hovers == 1 && jobs[9].plan.country == .Some("ENG")
+    let groups = grouped(jobs, pages)
+    let places: Vec<(u64, u64)> = [(group.page, group.view) for group in groups]
+    assert places == [(1u64, 0u64), (1, 1), (0, 0), (0, 1)]
+    let phases: Vec<str> = [told_phase(jobs, phase) for phase in phases_of(groups[0], jobs, .Dark)]
+    assert phases == ["0 dark default+hover", "0 light default+hover", "0 light compact", "0 dark compact", "0 dark expanded", "0 dark playing"]
+    let others: Vec<str> = [told_phase(jobs, phase) for phase in phases_of(groups[1], jobs, .Dark)]
+    assert others == ["1 dark default+hover+expanded"]
+}
+test "a job that is all of its group is not cut" {
+    let pages = two_pages()
+    let few = common([.Default, .Expanded, .Playing])
+    few.schemes = [.Dark]
+    let jobs = jobs_of(few, pages, views_of(5, [], []))
+    let group = grouped(jobs, pages)[0].clone()
+    let phases = phases_of(group, jobs, .Dark)
+    assert phases == [Phase { job: 1, states: [.Default, .Playing, .Expanded] }]
+}
+test "a session goes to pages that it hasn't had" {
+    let groups: Vec<Group> = [Group { page: 1, view: 0, jobs: [0] }, Group { page: 1, view: 1, jobs: [1] }, Group { page: 2, view: 0, jobs: [2] }]
+    let taken: Vec<u64> = []
+    let had: Vec<u64> = [1]
+    loop {
+        let .Some(group) = next_group(mut groups, had) else { break }
+        had.push(group.page)
+        taken.push(group.jobs[0])
+    }
+    assert taken == [2u64, 0, 1]
+}
+
+priv fn picture(placement: u32, state: State, path: str) -> Picture { Picture { placement, state, frame: .None, path: .Some(path.clone()), size: .Some([30, 20]), body: "picture", reason: .None, card: .None, hour: .None, country: .Some("GER") } }
+priv fn lines_of(done: Done) -> Vec<str> { ["${own.placement} ${own.state.name()}${own.frame.clone() ?? ""} ${own.file.clone() ?? "-"} ${own.reason.clone() ?? "-"}" for own in done.files] }
+test "every picture that is owed is told, whether it came or not" {
+    let (pages, views) = (two_pages(), views_of(5, [], []))
+    let jobs = jobs_of(common([.Default, .Hover, .Expanded]), pages, views)
+    let held = Held { job: 0 }
+    // The page came, with a further view of its second widget; what was expanded did not.
+    held.take([.Default], .Some(Pictured { country: .Some("GER"), widgets: [widget(1, "Score"), widget(2, "Wars"), widget(70, "Fronts")], files: [picture(70, .Default, "x/70.png"), picture(1, .Default, "x/1.png")] }), .None)
+    held.take([.Expanded], .None, .Some("gone"))
+    let done = held.settled(jobs, pages, views)
+    assert lines_of(done) == [
+        "1 default world-01-score/default-dark.png -", "1 hovera - it wasn't on the page in its session", "1 hoverb - it wasn't on the page in its session", "1 expanded - gone", "2 default - it wasn't on the page in its session"
+        "2 hovera - it wasn't on the page in its session", "2 hoverb - it wasn't on the page in its session", "2 expanded - gone", "70 default world-70-fronts/default-dark.png -",
+    ]
+    assert done.error == .Some("gone") && done.country == .Some("GER") && done.files[0].from_ == .Some("x/1.png")
+}
+test "what a session answers, also when it broke off or has ended" {
+    let part = Pictured { country: .None, widgets: [], files: [picture(1, .Hover, "x/1.png")] }
+    let whole = answer_of(agent.Reply.ok(game.json.to_value<Pictured>(part)))
+    assert whole.told == .Some(part.clone()) && whole.error is .None && !whole.is_lost
+    let broken = answer_of(agent.Reply.failed(agent.Failure.failed("gpu.lost", "the device was lost").with_details(game.json.to_value<Pictured>(part))))
+    assert broken.told == .Some(part.clone()) && broken.error == .Some("the device was lost") && !broken.is_lost
+    let ended = answer_of(agent.Reply.failed(agent.Failure.failed("session.ended", "It stopped.").with_details(game.json.object([("lastLines", game.json.of_texts(["one", "blood trap: bounds_check"]))]))))
+    assert ended.told is .None && ended.error == .Some("It stopped. blood trap: bounds_check") && ended.is_lost
+}
+
+test "a run is told by widget, with what is missing" {
+    let (pages, views) = (two_pages(), views_of(5, ["ENG"], []))
+    let some = common([.Default])
+    some.schemes = [.Dark]
+    let jobs = jobs_of(some, pages, views)
+    let done: Vec<Done> = []
+    for at in 0..jobs.len() {
+        let held = Held { job: at }
+        if at == 0 { held.take([.Default], .Some(Pictured { country: .Some("GER"), widgets: [widget(1, "Score")], files: [picture(1, .Default, "x/1.png")] }), .None) } else { held.take([.Default], .None, .Some("no session ran it")) }
+        done.push(held.settled(jobs, pages, views))
+    }
+    let told = told_of(jobs, pages, views, done)
+    let places: Vec<str> = [own.folder.clone() for own in told.widgets]
+    assert places == ["world-01-score", "world-02-wars", "army-01-divisions"] && told.files() == 1 && told.unpictured.len() == 5
+    assert sys.json.text(told.unpictured[0].brief()) == "{\"file\":\"default-dark.png\",\"reason\":\"it wasn't on the page in its session\",\"title\":\"Wars\",\"widget\":\"world/2\"}"
+    let header = Header { recording: "C:/a.battleplan", branch: 1, size: [1920, 1080], scale: 1.5f32, schemes: [.Dark], states: [.Default], seconds: 12.34 }
+    let own = manifest(header, told, jobs, pages, views, done)
+    assert game.json.text_at(own, "command") == .Some("dev widgets") && game.json.copy_at(own, "seconds").as_f64() == .Some(12.3) && game.json.copy_at(own, "scale").as_f64() == .Some(1.5)
+    // Of what nobody pictured the country is the one that was wanted.
+    let missing_ones = game.json.copy_at(own, "unpictured")
+    let last = missing_ones.at_view(4)
+    assert last is .Some(missing) && game.json.text_at(missing, "country") == .Some("ENG") && game.json.text_at(missing, "widget") == .Some("army/1") && game.json.text_at(missing, "file") == .Some("default-eng-dark.png")
+    let text = index(header, told, views)
+    assert text.starts_with("# Widget pictures\n\nRecording C:/a.battleplan (history 1), pictured from C:/a.battleplan. Hour ") && text.contains("Frame 1920x1080 at scale 1.5; pages grow taller")
+    assert text.contains("- `STATE-\u{2026}-eng-dark.png`: default, hover-a and expanded with the header country set to ENG.\n") && text.contains("| world | 1 | Score | wars | list | world-01-score |\n") && text.contains("\n## Not pictured (5)\n\n- world/2 Wars, default-dark.png: it wasn't")
+}
+test "a run without pictures says why" {
+    let none = nothing_pictured(Worked { done: [Done { job: 0, error: .Some("no card") }], sessions: 0 })
+    assert none is .Some(refused) && refused.code == "session.failedToStart" && refused.message == "Nothing was pictured: no card"
+    assert nothing_pictured(Worked { done: [Done { job: 0 }], sessions: 1 }) is .None
+}
+
+priv fn a_view(kind: str) -> settings.pages.ViewEntry {
+    settings.pages.ViewEntry {
+        view: settings.pages.ViewRef { kind: kind.clone(), view: "list" }, title: "List of $kind", category: "World", least_rows: 3, size: settings.pages.Size { w: settings.pages.Share.new(1, 2), h: 6 }, options: [], times: [.Follow]
+        totals: .None, is_map: false
+    }
+}
+/// Two pages, the first with two widgets.
+fn a_catalogue() -> settings.pages.Catalogue {
+    let catalogue = settings.pages.Catalogue { views: [a_view("wars"), a_view("trade")], ..settings.pages.Catalogue.new() }
+    let pages: Vec<(str, str, Vec<str>)> = [("world", "World", ["wars", "trade"]), ("army", "Army", ["wars"])]
+    for (id, label, kinds) in pages {
+        let placements: Vec<settings.pages.Placement> = []
+        for at in 0..kinds.len() {
+            let cell = settings.pages.Cell { x: settings.pages.Share.new(at.to_u32(), 2), y: 0, w: settings.pages.Share.new(1, 2), h: 6 }
+            if catalogue.placement(settings.pages.ViewRef { kind: kinds[at].clone(), view: "list" }, settings.pages.PlacementId { number: at.to_u32() + 1 }, .Some(cell)) is .Some(placed) { placements.push(placed) }
+        }
+        catalogue.pages.push(settings.pages.DefaultPage { id: settings.pages.PageId { text: id.clone() }, label: label.clone(), placements })
+    }
+    catalogue
+}
+priv fn chosen_as(pages: [str], widgets: [str]) -> str {
+    match (try chosen_pages(a_catalogue(), pages, widgets)) {
+        .Ok(chosen) => {
+            let out: Vec<str> = []
+            for at in 0..chosen.pages.len() {
+                let numbers: Vec<str> = ["$number" for number in chosen.placements[at]]
+                out.push("${chosen.pages[at].id}:${std.text.join(numbers, ",")}")
+            }
+            std.text.join(out, " ")
+        }
+        .Err(refused) => refused.code.clone()
+    }
+}
+test "pages and widgets are chosen by id, title and number" {
+    assert chosen_as([], []) == "world: army:" && chosen_as(["ARMY"], []) == "army:" && chosen_as([], ["world/2", "world/2"]) == "world:2"
+    // A title counts on every page, and a whole page stays whole.
+    let title = chosen_pages(a_catalogue(), ["army"], [])?.pages[0].widgets[0].title.clone()
+    assert chosen_as([], [title]) == "world:1 army:1" && chosen_as(["world"], ["world/1", "army/1"]) == "world: army:1"
+    assert chosen_as(["navy"], []) == "page.unknown" && chosen_as([], ["navy/1"]) == "page.unknown" && chosen_as([], ["world/9"]) == "widget.unknown" && chosen_as([], ["Nobody"]) == "widget.unknown"
+}
+
+test "a manifest names nothing outside its folder" {
+    assert inside("C:/out", "army-01/default.png") == .Some(game.text.join_path("C:/out", "army-01/default.png"))
+    for name in ["", "..", "../a.png", "a/../../b", "/etc/a", "a//b"] { assert inside("C:/out", name) is .None }
+    if std.os.target() is .Windows { for name in ["..\\a", "C:\\a", "C:a", "\\a"] { assert inside("C:/out", name) is .None } }
+}
+test "an earlier run's files go, and nothing else" {
+    provide { std.sys.Host, std.tasks.PoolTasks, app.agent.Foreign, app.agent.Taken(std.sys.EnvMap.empty()) } {
+        let out = std.r#test.TempDir.with_prefix("a6-widgets")?.keep()
+        let folder = game.text.join_path(out, "world-01-score")
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.Fs.write(game.text.join_path(folder, "default-dark.png"), [1u8])?
+        std.sys.Fs.write(game.text.join_path(out, "mine.txt"), [1u8])?
+        std.sys.Fs.write(game.text.join_path(out, MANIFEST), std.bytes.of_str("{\"command\":\"dev widgets\",\"widgets\":[{\"folder\":\"world-01-score\",\"files\":[{\"file\":\"default-dark.png\"},{\"file\":\"gone.png\"}]},{\"folder\":\"..\",\"files\":[{\"file\":\"x\"}]}]}"))?
+        let previous = manifest_in(out) ?? .Null
+        clear_previous(out, previous)?
+        assert !app.data.is_folder(folder) && app.data.is_file(game.text.join_path(out, "mine.txt")) && !app.data.is_file(game.text.join_path(out, MANIFEST))
+        std.sys.Fs.write(game.text.join_path(out, MANIFEST), std.bytes.of_str("{\"command\":\"other\"}"))?
+        assert manifest_in(out) is .None
+        std.sys.Fs.remove_tree(out)?
+    }
+}
+test "a widget folder replaced by a file cannot silently lose its manifest" {
+    provide { std.sys.Host } {
+        let out = std.r#test.TempDir.with_prefix("widget-file")?.keep()
+        let manifest = game.text.join_path(out, MANIFEST)
+        std.sys.Fs.write(manifest, std.bytes.of_str("{\"command\":\"dev widgets\",\"widgets\":[{\"folder\":\"one\"}]}"))?
+        std.sys.Fs.write(game.text.join_path(out, "one"), [1u8])?
+        let cleared = try clear_previous(out, manifest_in(out) ?? .Null)
+        let kept = std.sys.Fs.exists(manifest)?
+        std.sys.Fs.remove_tree(out)?
+        assert cleared is .Err(why) && why.message.contains("one") && kept
+    }
+}
+test "failed session cleanup warns the widget caller and keeps a busy folder" {
+    provide { std.sys.Host } {
+        let root = std.r#test.TempDir.with_prefix("widget-cleanup")?.keep()
+        let file = game.text.join_path(root, "file")
+        std.sys.Fs.write(file, [1u8])?
+        let below = game.text.join_path(file, "sessions")
+        let warnings: Vec<agent.Warning> = []
+        clear_sessions(below, mut warnings)
+        let busy: Vec<agent.Warning> = [agent.Warning { code: "session.busy", message: "still running" }]
+        clear_sessions(root, mut busy)
+        let kept = std.sys.Fs.exists(file)?
+        if kept { std.sys.Fs.remove_tree(root)? }
+        assert kept && warnings.len() == 1 && warnings[0].message.contains(below)
+    }
+}
+test "pictures move to their place, and one that can't says so" {
+    provide { std.sys.Host, std.tasks.PoolTasks, app.agent.Foreign, app.agent.Taken(std.sys.EnvMap.empty()) } {
+        let below = std.r#test.TempDir.with_prefix("a6-moved")?.keep()
+        let from_ = game.text.join_path(below, "1.png")
+        std.sys.Fs.write(from_, [1u8, 2])?
+        let done = Done { job: 0, files: [
+            Placed { placement: 1, state: .Default, from_: .Some(from_), file: .Some("a/default.png"), size: .Some([1, 1]) }, Placed { placement: 2, state: .Default, from_: .Some(game.text.join_path(below, "none.png")), file: .Some("b/default.png"), size: .Some([1, 1]) },
+        ] }
+        move_pictures(mut done, game.text.join_path(below, "out"))
+        assert std.sys.Fs.read(game.text.join_path(below, "out/a/default.png"))? == [1u8, 2] && done.files[0].file == .Some("a/default.png") && done.files[0].reason is .None
+        assert done.files[1].file is .None && done.files[1].size is .None && (done.files[1].reason.clone() ?? "").starts_with("its picture couldn't be written: ")
+        std.sys.Fs.remove_tree(below)?
+    }
+}
+
+test "two widget requests in one second own different session folders" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let root = std.r#test.TempDir.with_prefix("widgets-overlap")?
+        defer std.r#test.TempDir.close_quiet(move root)
+        let agents = root.path()
+        let (first, second) = scope {
+            let other = fork { try new_sessions(agents, "same") }
+            let own = try new_sessions(agents, "same")
+            (own, std.tasks.Task.join_ok(move other))
+        }
+        let (one, two) = (first?, second?)
+        assert one != two
+        let busy = game.text.join_path(one, "session.json")
+        std.sys.Fs.write(busy, b"working")?
+        let warnings: Vec<agent.Warning> = []
+        clear_sessions(two, mut warnings)
+        assert warnings.is_empty() && !app.data.is_folder(two) && std.sys.Fs.read(busy)? == b"working"
+        clear_sessions(one, mut warnings)
+        assert warnings.is_empty() && !app.data.is_folder(one)
+    }
+}
+
+test "a directory occupying a widget picture or index preserves the manifest" {
+    provide { std.sys.Host } {
+        for occupied in ["one/dark.png", INDEX] {
+            let root = std.r#test.TempDir.with_prefix("widgets-occupied")?
+            defer std.r#test.TempDir.close_quiet(move root)
+            let out = root.path()
+            let manifest = game.text.join_path(out, MANIFEST)
+            let path = game.text.join_path(out, occupied)
+            std.sys.Fs.make_dir_all(path)?
+            std.sys.Fs.write(manifest, std.bytes.of_str("{\"command\":\"dev widgets\",\"widgets\":[{\"folder\":\"one\",\"files\":[{\"file\":\"dark.png\"}]}]}"))?
+            let result = try clear_previous(out, manifest_in(out) ?? .Null)
+            assert result is .Err(why) && why.code == "write.failed"
+            assert app.data.is_file(manifest) && app.data.is_folder(path)
+        }
+    }
+}

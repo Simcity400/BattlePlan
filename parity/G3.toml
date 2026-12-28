@@ -1,0 +1,22 @@
+unit = "G3"
+folders = ["pkg/app/film", "pkg/app/film/encoder"]
+how = """
+  python tools/blood.py build parity_g3.main --final -o G3.exe
+  python apps/parity/G3/films.py G3.exe WORK [--wrong order|colours|late|range|flipped]     60 pictures by every encoder of this computer, played back by OpenCV's own FFmpeg and by Pillow
+  python tools/blood.py ticket card -- python apps/parity/G3/stills.py draw PROGRAM OUT      a map and a page through `render`, once with the Rust app's battleplan-cli, once with ours (G3.exe answers it too)
+  python apps/parity/G3/stills.py compare RUST OURS
+  python tools/blood.py asks export/film-beside [--program rust]                                 a film of the map that the window began while another recording is opened, against one that nobody disturbed
+
+Judged: the first (26 December 2026, 03:18). The last one passes with the Rust app (03:39). The pictures of the Rust app for the second exist (19f46a0997, long8, 1942.12.3.17, the stack `campaign`).
+NOT judged: our side of the pictures and of film-beside, for no program with the map has been linked yet.
+"""
+
+[films]
+what = "960 x 540, 60 pictures, 30 a second. The least likeness of any picture in any channel, the farthest mean of a field of 16 x 16, all numbers and times of the pictures right"
+card = "Windows Media Foundation (Hardware H.264 High), 1,533,989 bytes, 56.1 dB, 2.1 of 255"
+software = "Windows Media Foundation (Software H.264 High), 500,053 bytes, 50.4 dB, 3.4 of 255"
+capped = "8 Mbps, 500,058 bytes, 50.4 dB, 3.4 of 255"
+gif = "8,845,310 bytes, 36.1 dB, 7.1 of 255"
+webp = "256,278 bytes, 35.9 dB, 6.1 of 255"
+ffmpeg = "none on this computer: never run"
+wrong = "all five found: order 26 faults, colours 555, late 650, flipped 13, each in all five films; range 360, in the three videos alone, for loops get no planes"

@@ -1,0 +1,539 @@
+/// The forms of a stage: its order, arithmetic on constants, samplers that a card has no word for, and many sprites in one draw.
+namespace shade
+
+priv fn sampler(bias: f32, u: content.gui.pdxshader.Address, filter: content.gui.pdxshader.program.Filter) -> Vec<SamplerFact> {
+    [SamplerFact { binding: 1, sampler: content.gui.pdxshader.program.Sampler { name: "Picture", index: 1, cube: false, mag: filter, min: filter, mip: filter, u, v: .Clamp, w: .Clamp, lod_bias: bias, min_lod: 0, max_lod: 1024 } }]
+}
+
+/// Writes the first number of the picture at a place.
+priv fn picture() -> Vec<u8> {
+    module_with([
+        (LOAD, [40, 20, 46, 0, 0, 0], 3), (LOAD, [41, 21, 47, 0, 0, 0], 3), (SAMPLED_IMAGE, [42, 22, 20, 21, 0, 0], 4)
+        (SAMPLE, [2, 23, 22, 48, 0, 0], 4), (EXTRACT, [1, 24, 23, 0, 0, 0], 4), (STORE, [19, 24, 0, 0, 0, 0], 2)
+    ])
+}
+priv fn slots() -> Vec<TextureSlot> { [TextureSlot { binding: 1, kind: .D2 }] }
+
+priv fn opcodes(spirv: Spirv) -> Vec<u32> { [spirv.opcode(i) for i in 0..spirv.count()] }
+priv fn first_of(spirv: Spirv, opcode: u32) -> Vec<u32> {
+    for i in 0..spirv.count() { if spirv.opcode(i) == opcode { return spirv.at(i).to_vec() } }
+    []
+}
+
+test "a value that is read once is worked out where it is read, one that is read twice stays" {
+    let spirv = Spirv.read(module_with([
+        (CHAIN, [5, 20, 18, 10, 0, 0], 4), (LOAD, [2, 21, 20, 0, 0, 0], 3), (EXTRACT, [1, 22, 21, 0, 0, 0], 4), (EXTRACT, [1, 23, 21, 1, 0, 0], 4)
+        (MULTIPLY, [1, 24, 22, 13, 0, 0], 4), (MULTIPLY, [1, 25, 23, 23, 0, 0], 4), (ADD, [1, 26, 25, 25, 0, 0], 4), (SUBTRACT, [1, 27, 26, 24, 0, 0], 4), (STORE, [19, 27, 0, 0, 0, 0], 2)
+    ]))?
+    let ordered = spirv.in_text_order()?
+    let made: Vec<u32> = []
+    for i in 0..ordered.count() { if ordered.at(i).len() > 3 && ordered.at(i)[2] >= 22 && ordered.at(i)[2] <= 27 && ordered.at(i)[1] == 1 { made.push(ordered.at(i)[2]) } }
+    assert made == [23u32, 25, 26, 22, 24, 27]
+    assert ordered.in_text_order()?.to_bytes() == ordered.to_bytes()
+}
+
+test "arithmetic on constants is done, but not on a value with a name" {
+    let none = Places { groups: [[3], [1], [1]] }
+    let spirv = Spirv.read(module_with([
+        (ADD, [1, 20, 13, 13, 0, 0], 4), (DIVIDE, [1, 21, 13, 20, 0, 0], 4), (MULTIPLY, [1, 22, 21, 21, 0, 0], 4), (DIVIDE, [1, 23, 13, 12, 0, 0], 4), (ADD, [1, 24, 22, 23, 0, 0], 4), (STORE, [19, 24, 0, 0, 0, 0], 2)
+    ]))?.for_driver(none)?
+    // 2 / (2 + 2) is a constant; it is read twice, so its square is not one, and neither is 2 / 0.
+    assert spirv.making(21).to_vec() == [4u32 << 16 | CONSTANT, 1, 21, (0.5f32).to_bits()] && spirv.making(20).is_empty()
+    assert spirv.made_by(22) == MULTIPLY && spirv.made_by(23) == DIVIDE
+}
+
+test "arithmetic on a zero that nobody wrote down is done as well" {
+    // The compiler gives a struct that is set to nothing constants without a value: 50 is one float, 51 four, 52 a whole number.
+    let edit = Edit.of(Spirv.read(module_with([(ADD, [1, 20, 13, 50, 0, 0], 4), (127, [1, 21, 50, 0, 0, 0], 3), (ADD, [1, 22, 20, 21, 0, 0], 4), (STORE, [19, 22, 0, 0, 0, 0], 2)]))?)
+    for (ty, id) in [(1u32, 50u32), (2u32, 51u32), (6u32, 52u32)] { put(mut edit.declared, NULL, [ty, id]) }
+    let spirv = edit.finish()?
+    assert spirv.floats_of(50) == .Some([0.0f32].to_vec()) && spirv.floats_of(51) == .Some([0.0f32, 0.0, 0.0, 0.0].to_vec()) && spirv.floats_of(52) is .None
+    assert spirv.for_driver(Places { groups: [[3], [1], [1]] })?.making(22).to_vec() == [4u32 << 16 | CONSTANT, 1, 22, (2.0f32).to_bits()]
+}
+
+test "a remainder of whole numbers with a sign is worked out without the card's own" {
+    let places = Places { groups: [[3], [1], [1]] }
+    let made = Spirv.read(module_with([(SIGNED_REMAINDER, [6, 20, 10, 11, 0, 0], 4), (FROM_SIGNED, [1, 21, 20, 0, 0, 0], 3), (STORE, [19, 21, 0, 0, 0, 0], 2)]))?.for_driver(places)?
+    let own = opcodes(made)
+    assert !own.contains(SIGNED_REMAINDER)
+    let less = first_of(made, SUBTRACT_WHOLE)
+    let times = made.making(less[4]).to_vec()
+    let divided = made.making(times[3]).to_vec()
+    // 10 - ( 10 / guarded ) * guarded
+    assert less[2] == 20 && less[3] == 10 && times[0] & 0xffff == MULTIPLY_WHOLE && divided[0] & 0xffff == DIVIDE_SIGNED && divided[3] == 10 && divided[4] == times[4] && made.made_by(times[4]) == SELECT
+    assert (try Spirv.read(module_with([(139, [6, 20, 10, 11, 0, 0], 4), (STORE, [19, 12, 0, 0, 0, 0], 2)]))?.for_driver(places)) is .Err(_)
+}
+
+test "a loop counts its rounds, and what comes out of it knows where from" {
+    let spirv = Spirv.read(module_with([
+        (BRANCH, [30, 0, 0, 0, 0, 0], 1), (LABEL, [30, 0, 0, 0, 0, 0], 1), (PHI, [6, 31, 10, 16, 34, 33], 6), (FEWER, [49, 35, 31, 11, 0, 0], 4)
+        (LOOP, [32, 33, 0, 0, 0, 0], 3), (BRANCH_IF, [35, 36, 32, 0, 0, 0], 3), (LABEL, [36, 0, 0, 0, 0, 0], 1), (BRANCH, [33, 0, 0, 0, 0, 0], 1)
+        (LABEL, [33, 0, 0, 0, 0, 0], 1), (ADD_WHOLE, [6, 34, 31, 11, 0, 0], 4), (BRANCH, [30, 0, 0, 0, 0, 0], 1)
+        (LABEL, [32, 0, 0, 0, 0, 0], 1), (PHI, [6, 37, 31, 30, 0, 0], 4), (FROM_SIGNED, [1, 38, 37, 0, 0, 0], 3), (STORE, [19, 38, 0, 0, 0, 0], 2)
+    ]))?
+    let made = spirv.for_driver(Places { groups: [[3], [1], [1]] })?
+    let own = opcodes(made)
+    own.retain { opcode => opcode == LOOP || opcode == BRANCH || opcode == BRANCH_IF || opcode == CHOICE || opcode == LABEL || opcode == SUBTRACT_WHOLE || opcode == STORE || opcode == PHI }
+    assert own == [LABEL, BRANCH, LABEL, PHI, LOOP, BRANCH, LABEL, CHOICE, BRANCH_IF, LABEL, SUBTRACT_WHOLE, STORE, BRANCH, LABEL, BRANCH_IF, LABEL, BRANCH, LABEL, BRANCH, LABEL, PHI, STORE]
+    // The way out is reached from the counting, with nothing, and from the block that now holds the loop's own question.
+    let out = made.making(37).to_vec()
+    assert out.len() == 7 && out[3] == 31 && out[4] != 30 && made.made_by(out[5]) == NULL && out[6] != 30 && out[6] != out[4]
+    assert made.making(31)[4] == 16 && made.making(31)[6] == 33
+    let counters = [i for i in 0..made.count() if made.opcode(i) == VARIABLE && made.at(i)[3] == IN_FUNCTION]
+    assert counters.len() == 1 && made.at(counters[0]).len() == 5
+}
+
+/// A loop with written numbers of rounds that is left in the middle: `30: i = phi; 36: body, if( i < 1 ) 33 else 32; 33: i++; 32: behind`.
+priv fn left_in_the_middle(body: [(u32, [u32; 6], u64)], behind: [(u32, [u32; 6], u64)]) -> Vec<u8> {
+    let all: Vec<(u32, [u32; 6], u64)> = [
+        (BRANCH, [30, 0, 0, 0, 0, 0], 1), (LABEL, [30, 0, 0, 0, 0, 0], 1), (PHI, [6, 31, 10, 16, 34, 33], 6), (LOOP, [32, 33, 1, 0, 0, 0], 3), (BRANCH, [36, 0, 0, 0, 0, 0], 1)
+        (LABEL, [36, 0, 0, 0, 0, 0], 1)
+    ]
+    for own in body { all.push(own) }
+    for own in [
+        (FEWER, [49u32, 35, 31, 11, 0, 0], 4u64), (BRANCH_IF, [35, 33, 32, 0, 0, 0], 3), (LABEL, [33, 0, 0, 0, 0, 0], 1), (ADD_WHOLE, [6, 34, 31, 11, 0, 0], 4), (BRANCH, [30, 0, 0, 0, 0, 0], 1), (LABEL, [32, 0, 0, 0, 0, 0], 1)
+    ] { all.push(own) }
+    for own in behind { all.push(own) }
+    module_with(all)
+}
+
+/// The block in which an instruction that makes a value stands.
+priv fn block_of(spirv: Spirv, id: u32) -> u32 {
+    let block: u32 = 0
+    for i in 0..spirv.count() {
+        if spirv.opcode(i) == LABEL { block = spirv.at(i)[1] }
+        if spirv.maker(id) == .Some(i) { return block }
+    }
+    0
+}
+
+test "what a round makes is nothing behind the loop when the counter ended it, and never comes from a round that wasn't" {
+    let places = Places { groups: [[3], [1], [1]] }
+    let made = Spirv.read(left_in_the_middle([(FROM_SIGNED, [1, 37, 31, 0, 0, 0], 3), (ADD, [1, 38, 37, 13, 0, 0], 4)], [(MULTIPLY, [1, 39, 38, 38, 0, 0], 4), (STORE, [19, 39, 0, 0, 0, 0], 2)]))?.for_driver(places)?
+    let product = made.making(39).to_vec()
+    let chosen = made.making(product[3]).to_vec()
+    assert chosen[0] & 0xffff == PHI && chosen.len() == 7 && product[4] == product[3] && block_of(made, product[3]) == 32
+    let (from_round, from_counter) = if chosen[4] == 36 { (3u64, 5u64) } else { (5u64, 3u64) }
+    assert chosen[from_round] == 38 && chosen[from_round + 1] == 36 && made.made_by(chosen[from_counter]) == NULL
+    // It is worked out where the round ends that made it, and the loop doesn't say whether to unroll it.
+    assert block_of(made, 38) == 36 && first_of(made, LOOP)[3] == 0
+}
+
+test "a place in memory that a round makes is made once more behind the loop" {
+    let places = Places { groups: [[3], [1], [1]] }
+    let round = [(CHAIN, [5u32, 37, 18, 31, 0, 0], 4u64), (LOAD, [2, 38, 37, 0, 0, 0], 3)]
+    let made = Spirv.read(left_in_the_middle(round, [(LOAD, [2, 39, 37, 0, 0, 0], 3), (EXTRACT, [1, 40, 39, 0, 0, 0], 4), (STORE, [19, 40, 0, 0, 0, 0], 2)]))?.for_driver(places)?
+    let place = made.making(39)[3]
+    assert place != 37 && made.made_by(place) == CHAIN && block_of(made, place) == 32
+    for i in 0..made.count() { if made.opcode(i) == PHI { assert made.made_by(made.at(i)[1]) != TYPE_POINTER } }
+}
+
+test "a value that is read outside the branch that makes it is worked out where the branch ends" {
+    let places = Places { groups: [[3], [1], [1]] }
+    // Either the pixel goes or 37 is made, which the block behind both reads after 38.
+    let made = Spirv.read(module_with([
+        (FEWER, [49, 35, 10, 11, 0, 0], 4), (CHOICE, [32, 0, 0, 0, 0, 0], 2), (BRANCH_IF, [35, 30, 31, 0, 0, 0], 3), (LABEL, [30, 0, 0, 0, 0, 0], 1), (252, [0, 0, 0, 0, 0, 0], 0)
+        (LABEL, [31, 0, 0, 0, 0, 0], 1), (FROM_SIGNED, [1, 36, 11, 0, 0, 0], 3), (ADD, [1, 37, 36, 13, 0, 0], 4), (BRANCH, [32, 0, 0, 0, 0, 0], 1)
+        (LABEL, [32, 0, 0, 0, 0, 0], 1), (FROM_SIGNED, [1, 39, 10, 0, 0, 0], 3), (MULTIPLY, [1, 38, 39, 39, 0, 0], 4), (ADD, [1, 40, 38, 38, 0, 0], 4), (ADD, [1, 41, 40, 37, 0, 0], 4), (STORE, [19, 41, 0, 0, 0, 0], 2)
+    ]))?.for_driver(places)?
+    assert block_of(made, 37) == 31 && block_of(made, 38) == 32
+}
+
+/// A block with one matrix that lies row by row: 50 its type, 51 the struct, 52 a pointer to it, 53 one to the matrix, 54 one to a
+/// row, 55 the block at binding 5, and 56 and 57 the whole numbers 2 and 3.
+priv fn with_matrix(body: [(u32, [u32; 6], u64)]) -> Vec<u32> fails { ShaderFault } {
+    let spirv = Spirv.read(module_with(body))?
+    let edit = Edit.of(move spirv)
+    for (opcode, operands, count) in [
+        (TYPE_MATRIX, [50u32, 2, 4, 0], 3u64), (TYPE_STRUCT, [51u32, 50, 0, 0], 2u64), (TYPE_POINTER, [52u32, IN_UNIFORM, 51, 0], 3u64), (TYPE_POINTER, [53u32, IN_UNIFORM, 50, 0], 3u64), (TYPE_POINTER, [54u32, IN_UNIFORM, 2, 0], 3u64)
+        (CONSTANT, [6u32, 56, 2, 0], 3u64), (CONSTANT, [6u32, 57, 3, 0], 3u64), (VARIABLE, [52u32, 55, IN_UNIFORM, 0], 3u64)
+    ] { put(mut edit.declared, opcode, operands[..count]) }
+    for (target, kind, value) in [(55u32, SET, 0u32), (55u32, BINDING, 5u32)] { edit.decorate(target, kind, [value]) }
+    edit.decorate(51, IS_BLOCK, [])
+    for (kind, value) in [(OFFSET, 0u32), (7u32, 16u32)] { put(mut edit.decorated, MEMBER_DECORATE, [51, 0, kind, value]) }
+    put(mut edit.decorated, MEMBER_DECORATE, [51, 0, ROW_MAJOR])
+    edit.finish()?.words.clone()
+}
+
+priv fn chosen(spirv: Spirv, wanted: [u32]) -> Vec<u32> {
+    let out = opcodes(spirv)
+    out.retain { opcode => std.slice.any(wanted, { own => own == opcode }) }
+    out
+}
+
+test "a matrix is loaded by columns and turned, and a part of it is taken from that" {
+    let places = Places { groups: [[3, 5], [], []] }
+    let whole = Spirv.of(with_matrix([(CHAIN, [53, 20, 55, 10, 0, 0], 4), (LOAD, [50, 21, 20, 0, 0, 0], 3), (EXTRACT, [1, 22, 21, 0, 1, 0], 5), (STORE, [19, 22, 0, 0, 0, 0], 2)])?)?.for_driver(places)?
+    assert whole.decoration(51, 0, ROW_MAJOR) is .None && whole.decoration(51, 0, COLUMN_MAJOR) is .Some(_)
+    assert chosen(whole, [LOAD, 84, EXTRACT]) == [LOAD, 84, EXTRACT] && whole.made_by(21) == 84
+    // One row, by a number that is written down.
+    let part = Spirv.of(with_matrix([(CHAIN, [54, 20, 55, 10, 56, 0], 5), (LOAD, [2, 21, 20, 0, 0, 0], 3), (EXTRACT, [1, 22, 21, 1, 0, 0], 4), (STORE, [19, 22, 0, 0, 0, 0], 2)])?)?.for_driver(places)?
+    assert chosen(part, [LOAD, 84, EXTRACT]) == [LOAD, 84, EXTRACT, EXTRACT] && part.making(21)[4] == 2 && part.type_of(part.making(21)[3]) == 50
+    // One that is worked out leaves the matrix as it lies.
+    let moved = Spirv.of(with_matrix([
+        (CHAIN, [5, 23, 18, 10, 0, 0], 4), (LOAD, [2, 24, 23, 0, 0, 0], 3), (EXTRACT, [1, 25, 24, 0, 0, 0], 4), (TO_SIGNED, [6, 26, 25, 0, 0, 0], 3)
+        (CHAIN, [54, 20, 55, 10, 26, 0], 5), (LOAD, [2, 21, 20, 0, 0, 0], 3), (EXTRACT, [1, 22, 21, 1, 0, 0], 4), (STORE, [19, 22, 0, 0, 0, 0], 2)
+    ])?)?.for_driver(places)?
+    assert moved.decoration(51, 0, ROW_MAJOR) is .Some(_) && !opcodes(moved).contains(84)
+}
+
+test "a block is read through one pointer that is taken where the stage begins" {
+    let made = Spirv.read(module_with([
+        (CHAIN, [5, 20, 18, 10, 0, 0], 4), (LOAD, [2, 21, 20, 0, 0, 0], 3), (CHAIN, [5, 22, 18, 11, 0, 0], 4), (LOAD, [2, 23, 22, 0, 0, 0], 3)
+        (EXTRACT, [1, 24, 21, 0, 0, 0], 4), (EXTRACT, [1, 25, 23, 1, 0, 0], 4), (ADD, [1, 26, 24, 25, 0, 0], 4), (STORE, [19, 26, 0, 0, 0, 0], 2)
+    ]))?.for_driver(Places { groups: [[3], [], []] })?
+    let chains = [i for i in 0..made.count() if made.opcode(i) == CHAIN]
+    let first = made.at(chains[0]).to_vec()
+    assert chains.len() == 3 && first[3] == 18 && made.whole(first[4]) == .Some(0) && made.pointee(first[1]) == 3
+    assert made.at(chains[1])[3] == first[2] && made.at(chains[2])[3] == first[2] && made.at(chains[2]).len() == 5
+    // The variable is a struct around the program's own, and only that one is a block.
+    let outer = made.pointee(made.making(18)[1])
+    assert made.making(outer).len() == 3 && made.making(outer)[2] == 3 && made.decorated(outer, IS_BLOCK) is .Some(_) && made.decorated(3, IS_BLOCK) is .None && made.decoration(outer, 0, OFFSET) == .Some(0)
+}
+
+test "a sampler's bias is handed over with every reading" {
+    provide { sys.maths.C } {
+        let plain = Spirv.read(picture())?
+        assert plain.clone().sampled(slots(), sampler(0.0, .Clamp, .Linear), 0, false)?.to_bytes() == picture()
+        let moved = plain.clone().sampled(slots(), sampler(-0.4, .Clamp, .Linear), 0, false)?
+        let words = first_of(moved, SAMPLE)
+        assert words[5] == BIAS && moved.making(words[6])[3] == (-0.4f32).to_bits()
+        assert (try plain.clone().sampled([], sampler(0.0, .Clamp, .Linear), 0, false)) is .Err(_) && (try plain.clone().sampled(slots(), [], 0, false)) is .Err(_)
+    }
+}
+
+test "a picture that is mirrored once takes its level from the place before it is folded" {
+    provide { sys.maths.C } {
+        let made = Spirv.read(picture())?.sampled(slots(), sampler(0.0, .MirrorOnce, .Linear), 0, false)?
+        let words = first_of(made, SAMPLE_EXPLICIT)
+        assert words[5] == GRADIENT && opcodes(made).contains(213) && opcodes(made).contains(214) && !opcodes(made).contains(SAMPLE)
+        assert (try Spirv.read(picture())?.sampled(slots(), sampler(0.0, .MirrorOnce, .Anisotropic), 0, false)) is .Err(_)
+    }
+}
+
+test "a picture the card won't filter is read texel by texel" {
+    provide { sys.maths.C } {
+        let made = Spirv.read(picture())?.sampled(slots(), sampler(0.0, .Border, .Linear), 2, false)?
+        let own = opcodes(made)
+        own.retain { opcode => opcode == SAMPLE || opcode == SAMPLE_EXPLICIT || opcode == FETCH }
+        // For each of two levels a function, with one texel on one way and the four around the place on the other.
+        assert own == Vec.filled(10, FETCH) && chosen(made, [CALL, NOT, RETURN_VALUE]) == [CALL, CALL, NOT, RETURN_VALUE, RETURN_VALUE, NOT, RETURN_VALUE, RETURN_VALUE]
+        assert (try Spirv.read(picture())?.sampled(slots(), sampler(0.0, .Clamp, .Anisotropic), 2, false)) is .Err(_)
+    }
+}
+
+test "many sprites read their own layer and leave what lies outside their scissor" {
+    let made = Spirv.read(picture())?.batched_pixel(5)?
+    let own = opcodes(made.spirv)
+    assert made.rows.is_empty() || made.rows[0].binding == 3
+    assert own.contains(252) && std.slice.any(made.spirv.globals(), { global => made.spirv.decorated(global.id, BINDING) == .Some(SPRITES_BINDING) })
+    let image = first_of(made.spirv, TYPE_IMAGE)
+    let sampled = first_of(made.spirv, SAMPLE)
+    assert std.slice.any([i for i in 0..made.spirv.count()], { i => made.spirv.opcode(i) == TYPE_IMAGE && made.spirv.at(i)[5] == 1 }) && image.len() == 9
+    assert made.spirv.parts(made.spirv.type_of(sampled[4])) == 3
+}
+
+test "a texel fetch folds its offset into the coordinate" {
+    let edit = Edit.of(Spirv.read(module_with([
+        (LOAD, [40, 20, 46, 0, 0, 0], 3)
+        (FETCH, [2, 21, 20, 51, LEVEL | OFFSET_WRITTEN, 10], 6)
+        (EXTRACT, [1, 22, 21, 0, 0, 0], 4)
+        (STORE, [19, 22, 0, 0, 0, 0], 2)
+    ]))?)
+    // 50 = ivec2, 51 = ivec2(0, 1), 52 = ivec2(1, 1); append offset 52 to the OpImageFetch instruction.
+    put(mut edit.declared, TYPE_VECTOR, [50, 6, 2])
+    put(mut edit.declared, CONSTANT_PARTS, [50, 51, 10, 11])
+    put(mut edit.declared, CONSTANT_PARTS, [50, 52, 11, 11])
+    for i in 0..edit.from.count() { if edit.from.opcode(i) == FETCH { edit.changed.insert(i, [8 << 16 | FETCH, 2, 21, 20, 51, LEVEL | OFFSET_WRITTEN, 10, 52]) } }
+    let made = edit.finish()?.for_driver(Places { groups: [[3], [1], [1]] })?
+    let fetch = first_of(made, FETCH)
+    assert fetch.len() == 7 && fetch[5] == LEVEL && fetch[6] == 10 && fetch[4] != 51 && made.made_by(fetch[4]) == ADD_WHOLE
+}
+
+test "a helper function beside main is inlined before checking" {
+    // Helper id 55: float(float) { param 56; 57 = 56 + 2.0; return 57 }
+    let edit = Edit.of(Spirv.read(module_with([
+        (CALL, [1, 20, 55, 13, 0, 0], 4)
+        (CALL, [1, 21, 55, 20, 0, 0], 4)
+        (STORE, [19, 21, 0, 0, 0, 0], 2)
+    ]))?)
+    put(mut edit.declared, TYPE_FUNCTION, [54, 1, 1])
+    put(mut edit.functions, FUNCTION, [1, 55, 0, 54])
+    put(mut edit.functions, PARAMETER, [1, 56])
+    put(mut edit.functions, LABEL, [58])
+    put(mut edit.functions, ADD, [1, 57, 56, 13])
+    put(mut edit.functions, RETURN_VALUE, [57])
+    put(mut edit.functions, FUNCTION_END, [])
+    let words = edit.finish()?.to_bytes()
+    let stage = StageText { declared: Declared { blocks: [3], samplers: [] }, ..text_of("float main() { return 0; }") }
+    let answer = Answer { hash: std.crypto.sha256(words), words }
+    let half = half_of(answer, stage.clone())?
+    let functions = [i for i in half.spirv.code..half.spirv.count() if half.spirv.opcode(i) == FUNCTION]
+    assert functions.len() == 1 && !opcodes(half.spirv).contains(CALL)
+    // However many calls there are: each adds its own calculation, on what the one before gave.
+    let calls: Vec<(u32, [u32; 6], u64)> = [(CALL, [1, 1_000 + at, 55, if at == 0 { 13 } else { 999 + at }, 0, 0], 4) for at in 0u32..3_000]
+    calls.push((STORE, [19, 3_999, 0, 0, 0, 0], 2))
+    let module = module_with(calls)
+    // How many values it numbers.
+    module[12] = 0xa0
+    module[13] = 0x0f
+    let many = Edit.of(Spirv.read(module)?)
+    put(mut many.declared, TYPE_FUNCTION, [54, 1, 1])
+    put(mut many.functions, FUNCTION, [1, 55, 0, 54])
+    put(mut many.functions, PARAMETER, [1, 56])
+    put(mut many.functions, LABEL, [58])
+    put(mut many.functions, ADD, [1, 57, 56, 13])
+    put(mut many.functions, RETURN_VALUE, [57])
+    put(mut many.functions, FUNCTION_END, [])
+    let written = many.finish()?.inline_helpers()?
+    let sums: Vec<u64> = [i for i in written.code..written.count() if written.opcode(i) == ADD]
+    let gives: Vec<u64> = [i for i in written.code..written.count() if written.opcode(i) == PHI]
+    assert sums.len() == 3_000 && gives.len() == 3_000 && written.at(sums[0])[3] == 13
+    for at in 1..3_000 { assert written.at(sums[at])[3] == written.at(gives[at - 1])[2] && written.at(gives[at])[3] == written.at(sums[at])[2] }
+    // A recursive helper is refused cleanly.
+    let rec = Edit.of(Spirv.read(module_with([(CALL, [1, 20, 55, 13, 0, 0], 4), (STORE, [19, 20, 0, 0, 0, 0], 2)]))?)
+    put(mut rec.declared, TYPE_FUNCTION, [54, 1, 1])
+    put(mut rec.functions, FUNCTION, [1, 55, 0, 54])
+    put(mut rec.functions, PARAMETER, [1, 56])
+    put(mut rec.functions, LABEL, [58])
+    put(mut rec.functions, CALL, [1, 57, 55, 56])
+    put(mut rec.functions, RETURN_VALUE, [57])
+    put(mut rec.functions, FUNCTION_END, [])
+    let rec_words = rec.finish()?.to_bytes()
+    assert (try half_of(Answer { hash: std.crypto.sha256(rec_words), words: rec_words }, stage)) is .Err(fault) && fault.why.contains("recursively")
+}
+
+test "a helper function that returns early and has a loop is inlined cleanly" {
+    let places = Places { groups: [[3], [1], [1]] }
+    let stage = StageText { declared: Declared { blocks: [3], samplers: [] }, ..text_of("float main() { return 0; }") }
+    // Case 1: early return outside the loop.
+    let outside = Edit.of(Spirv.read(module_with([(CALL, [1, 20, 55, 13, 0, 0], 4), (STORE, [19, 20, 0, 0, 0, 0], 2)]))?)
+    outside.next = 90
+    put(mut outside.declared, TYPE_FUNCTION, [54, 1, 1])
+    put(mut outside.functions, FUNCTION, [1, 55, 0, 54])
+    put(mut outside.functions, PARAMETER, [1, 56])
+    put(mut outside.functions, LABEL, [58])
+    put(mut outside.functions, FEWER, [49, 59, 10, 11])
+    put(mut outside.functions, CHOICE, [61, 0])
+    put(mut outside.functions, BRANCH_IF, [59, 60, 61])
+    put(mut outside.functions, LABEL, [60])
+    put(mut outside.functions, RETURN_VALUE, [13])
+    put(mut outside.functions, LABEL, [61])
+    put(mut outside.functions, BRANCH, [62])
+    put(mut outside.functions, LABEL, [62])
+    put(mut outside.functions, PHI, [6, 63, 10, 61, 66, 65])
+    put(mut outside.functions, FEWER, [49, 64, 63, 11])
+    put(mut outside.functions, LOOP, [67, 65, 0])
+    put(mut outside.functions, BRANCH_IF, [64, 68, 67])
+    put(mut outside.functions, LABEL, [68])
+    put(mut outside.functions, BRANCH, [65])
+    put(mut outside.functions, LABEL, [65])
+    put(mut outside.functions, ADD_WHOLE, [6, 66, 63, 11])
+    put(mut outside.functions, BRANCH, [62])
+    put(mut outside.functions, LABEL, [67])
+    put(mut outside.functions, RETURN_VALUE, [56])
+    put(mut outside.functions, FUNCTION_END, [])
+    let outside_words = outside.finish()?.to_bytes()
+    let h1 = half_of(Answer { hash: std.crypto.sha256(outside_words), words: outside_words }, stage.clone())?
+    assert !opcodes(h1.spirv).contains(CALL)
+    let d1 = h1.spirv.clone().for_driver(places.clone())?
+    assert !opcodes(d1).contains(CALL)
+
+    // Case 2: early return inside the loop (and called twice in main).
+    let inside = Edit.of(Spirv.read(module_with([(CALL, [1, 20, 55, 13, 0, 0], 4), (CALL, [1, 21, 55, 20, 0, 0], 4), (STORE, [19, 21, 0, 0, 0, 0], 2)]))?)
+    inside.next = 90
+    put(mut inside.declared, TYPE_FUNCTION, [54, 1, 1])
+    put(mut inside.functions, FUNCTION, [1, 55, 0, 54])
+    put(mut inside.functions, PARAMETER, [1, 56])
+    put(mut inside.functions, LABEL, [58])
+    put(mut inside.functions, BRANCH, [62])
+    put(mut inside.functions, LABEL, [62])
+    put(mut inside.functions, PHI, [6, 63, 10, 58, 66, 65])
+    put(mut inside.functions, FEWER, [49, 64, 63, 11])
+    put(mut inside.functions, LOOP, [67, 65, 0])
+    put(mut inside.functions, BRANCH_IF, [64, 68, 67])
+    put(mut inside.functions, LABEL, [68])
+    put(mut inside.functions, CHOICE, [70, 0])
+    put(mut inside.functions, BRANCH_IF, [64, 69, 70])
+    put(mut inside.functions, LABEL, [69])
+    put(mut inside.functions, RETURN_VALUE, [13])
+    put(mut inside.functions, LABEL, [70])
+    put(mut inside.functions, BRANCH, [65])
+    put(mut inside.functions, LABEL, [65])
+    put(mut inside.functions, ADD_WHOLE, [6, 66, 63, 11])
+    put(mut inside.functions, BRANCH, [62])
+    put(mut inside.functions, LABEL, [67])
+    put(mut inside.functions, PHI, [6, 71, 63, 62])
+    put(mut inside.functions, FROM_SIGNED, [1, 72, 71])
+    put(mut inside.functions, ADD, [1, 73, 72, 56])
+    put(mut inside.functions, RETURN_VALUE, [73])
+    put(mut inside.functions, FUNCTION_END, [])
+    let inside_words = inside.finish()?.to_bytes()
+    let h2 = half_of(Answer { hash: std.crypto.sha256(inside_words), words: inside_words }, stage.clone())?
+    assert !opcodes(h2.spirv).contains(CALL)
+    let d2 = h2.spirv.clone().for_driver(places.clone())?
+    assert !opcodes(d2).contains(CALL)
+
+    // Case 3: nested loops with early return inside the inner loop, plus a void helper returning early inside a loop.
+    let nested = Edit.of(Spirv.read(module_with([(CALL, [1, 20, 55, 13, 0, 0], 4), (STORE, [19, 20, 0, 0, 0, 0], 2)]))?)
+    nested.next = 120
+    put(mut nested.declared, TYPE_FUNCTION, [54, 1, 1])
+    put(mut nested.functions, FUNCTION, [1, 55, 0, 54])
+    put(mut nested.functions, PARAMETER, [1, 56])
+    put(mut nested.functions, LABEL, [58])
+    put(mut nested.functions, BRANCH, [62])
+    // Outer loop: header 62, continue 65, merge 67.
+    put(mut nested.functions, LABEL, [62])
+    put(mut nested.functions, PHI, [6, 63, 10, 58, 66, 65])
+    put(mut nested.functions, FEWER, [49, 64, 63, 11])
+    put(mut nested.functions, LOOP, [67, 65, 0])
+    put(mut nested.functions, BRANCH_IF, [64, 74, 67])
+    // Inner loop: header 74, continue 77, merge 79.
+    put(mut nested.functions, LABEL, [74])
+    put(mut nested.functions, PHI, [6, 75, 10, 62, 78, 77])
+    put(mut nested.functions, FEWER, [49, 76, 75, 11])
+    put(mut nested.functions, LOOP, [79, 77, 0])
+    put(mut nested.functions, BRANCH_IF, [76, 80, 79])
+    put(mut nested.functions, LABEL, [80])
+    put(mut nested.functions, CHOICE, [82, 0])
+    put(mut nested.functions, BRANCH_IF, [76, 81, 82])
+    put(mut nested.functions, LABEL, [81])
+    put(mut nested.functions, RETURN_VALUE, [13])
+    put(mut nested.functions, LABEL, [82])
+    put(mut nested.functions, BRANCH, [77])
+    put(mut nested.functions, LABEL, [77])
+    put(mut nested.functions, ADD_WHOLE, [6, 78, 75, 11])
+    put(mut nested.functions, BRANCH, [74])
+    put(mut nested.functions, LABEL, [79])
+    put(mut nested.functions, PHI, [6, 83, 75, 74])
+    put(mut nested.functions, BRANCH, [65])
+    put(mut nested.functions, LABEL, [65])
+    put(mut nested.functions, ADD_WHOLE, [6, 66, 83, 11])
+    put(mut nested.functions, BRANCH, [62])
+    put(mut nested.functions, LABEL, [67])
+    put(mut nested.functions, PHI, [6, 71, 63, 62])
+    put(mut nested.functions, FROM_SIGNED, [1, 72, 71])
+    put(mut nested.functions, ADD, [1, 73, 72, 56])
+    put(mut nested.functions, RETURN_VALUE, [73])
+    put(mut nested.functions, FUNCTION_END, [])
+    let nested_words = nested.finish()?.to_bytes()
+    let h3 = half_of(Answer { hash: std.crypto.sha256(nested_words), words: nested_words }, stage.clone())?
+    assert !opcodes(h3.spirv).contains(CALL)
+    assert_ssa_dominates(h3.spirv)
+    let d3 = h3.spirv.clone().for_driver(places.clone())?
+    assert !opcodes(d3).contains(CALL)
+    assert_ssa_dominates(d3)
+
+    // Case 4: early return inside a do-while loop with a live-out value `x`
+    // defined on the only normal exit and used in the merge block with NO merge OpPhi.
+    // CFG: 58 -> 62 (loop head, merge 67, cont 65) -> 68 (if stop: 69 return 0, else 70 compute x = add(56, 13); branch 65)
+    //      -> 65 (if again: 62, else 67) -> 67 (return x directly, no PHI!).
+    let live_out = Edit.of(Spirv.read(module_with([(CALL, [1, 20, 55, 13, 0, 0], 4), (STORE, [19, 20, 0, 0, 0, 0], 2)]))?)
+    live_out.next = 90
+    put(mut live_out.declared, TYPE_FUNCTION, [54, 1, 1])
+    put(mut live_out.functions, FUNCTION, [1, 55, 0, 54])
+    put(mut live_out.functions, PARAMETER, [1, 56])
+    put(mut live_out.functions, LABEL, [58])
+    put(mut live_out.functions, BRANCH, [62])
+    put(mut live_out.functions, LABEL, [62])
+    put(mut live_out.functions, PHI, [6, 63, 10, 58, 66, 65])
+    put(mut live_out.functions, FEWER, [49, 64, 63, 11])
+    put(mut live_out.functions, LOOP, [67, 65, 0])
+    put(mut live_out.functions, BRANCH, [68])
+    put(mut live_out.functions, LABEL, [68])
+    put(mut live_out.functions, CHOICE, [70, 0])
+    put(mut live_out.functions, BRANCH_IF, [64, 69, 70])
+    put(mut live_out.functions, LABEL, [69])
+    put(mut live_out.functions, RETURN_VALUE, [13])
+    put(mut live_out.functions, LABEL, [70])
+    // `71` (x) is defined only on the normal path after the early return.
+    put(mut live_out.functions, ADD, [1, 71, 56, 13])
+    put(mut live_out.functions, BRANCH, [65])
+    put(mut live_out.functions, LABEL, [65])
+    put(mut live_out.functions, ADD_WHOLE, [6, 66, 63, 11])
+    put(mut live_out.functions, FEWER, [49, 72, 66, 11])
+    put(mut live_out.functions, BRANCH_IF, [72, 62, 67])
+    put(mut live_out.functions, LABEL, [67])
+    // Uses `71` directly in the merge block with no OpPhi!
+    put(mut live_out.functions, ADD, [1, 73, 71, 56])
+    put(mut live_out.functions, RETURN_VALUE, [73])
+    put(mut live_out.functions, FUNCTION_END, [])
+    let live_out_words = live_out.finish()?.to_bytes()
+    let h4 = half_of(Answer { hash: std.crypto.sha256(live_out_words), words: live_out_words }, stage)?
+    assert !opcodes(h4.spirv).contains(CALL)
+    assert_ssa_dominates(h4.spirv)
+    let d4 = h4.spirv.clone().for_driver(places)?
+    assert !opcodes(d4).contains(CALL)
+    assert_ssa_dominates(d4)
+}
+
+/// Checks SPIR-V SSA dominance for every value defined inside the entry function:
+/// no path from the entry block may reach any use of a value without passing through its defining block.
+priv fn assert_ssa_dominates(spirv: Spirv) {
+    let entry_block: u32 = 0
+    let succs: Map<u32, Vec<u32>> = Map.new()
+    let def_block: Map<u32, u32> = Map.new()
+    let uses: Vec<(u32, u32)> = []
+    let cur: u32 = 0
+    for i in spirv.code..spirv.count() {
+        let words = spirv.at(i)
+        let op = words[0] & 0xffff
+        match op {
+            LABEL => {
+                cur = words[1]
+                if entry_block == 0 { entry_block = cur }
+            }
+            BRANCH => {
+                let s = succs.remove(cur) ?? []
+                s.push(words[1])
+                succs.insert(cur, s)
+            }
+            BRANCH_IF => {
+                let s = succs.remove(cur) ?? []
+                s.push(words[2])
+                s.push(words[3])
+                succs.insert(cur, s)
+            }
+            SWITCH => {
+                let s = succs.remove(cur) ?? []
+                s.push(words[2])
+                let k: u64 = 4
+                while k < words.len() { s.push(words[k]); k += 2 }
+                succs.insert(cur, s)
+            }
+            _ => ()
+        }
+        if op != LABEL && op != VARIABLE && op != FUNCTION && op != PARAMETER && result_at(op) == 2 && words.len() >= 3 {
+            def_block.insert(words[2], cur)
+        }
+        if op == PHI {
+            let k: u64 = 3
+            while k + 1 < words.len() {
+                uses.push((words[k], words[k + 1]))
+                k += 2
+            }
+        } else {
+            for k in 1..words.len() {
+                if is_read(op, k) { uses.push((words[k], cur)) }
+            }
+        }
+    }
+    for (val, use_b) in uses {
+        let .Some(def_b) = def_block.lookup(val) else { continue }
+        if def_b == use_b || def_b == entry_block { continue }
+        // BFS from entry_block avoiding def_b: must NOT reach use_b.
+        let seen: Set<u32> = Set.new()
+        let queue: Vec<u32> = [entry_block]
+        while !queue.is_empty() {
+            let b = queue.pop() catch { std.NotFound {} => break }
+            if b == def_b || !seen.insert(b) { continue }
+            assert b != use_b
+            if succs.get_view(b) is .Some(nexts) {
+                for idx in 0..nexts.len() {
+                    let n = nexts[idx]
+                    if n != def_b && !seen.contains(n) { queue.push(n) }
+                }
+            }
+        }
+    }
+}

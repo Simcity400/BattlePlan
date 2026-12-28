@@ -1,0 +1,52 @@
+/// Whoever reads something back from the card waits for what he has sent himself. Until 28 December 2026 he waited for everything that others had sent by the time his own was done, and held the device's lock over that, so that
+/// no picture was handed over meanwhile.
+namespace motion_4
+
+/// The other task has so many pieces of this length at the card at any time.
+const AHEAD: u64 = 3
+const PIECE: u64 = 20_000_000
+const READS: u64 = 12
+
+/// The card does one after the other, so a read-back stands behind AHEAD pieces and one that has just begun. Waiting for what came behind it as well makes twice as many.
+fn reads() -> u8 needs { Showing } {
+    let beside = Beside.new(AHEAD)
+    let code: u8 = 1
+    match (try read_beside(beside)) {
+        .Ok(pieces) => {
+            // Mesa's software card is through with a small copy before the long work that was sent ahead of it.
+            let told = if pieces < 1.0 { "TELLS NOTHING" } else if pieces <= 4.5 { "PASS" } else { "FAIL" }
+            std.sys.Stdio.eprintln("$told reads: a read-back took as long as ${(pieces * 100.0).round() / 100.0} pieces of another task's work, $AHEAD of which lie before it")
+            code = if told == "PASS" { 0 } else if told == "FAIL" { 1 } else { 2 }
+        }
+        .Err(fault) => std.sys.Stdio.eprintln("FAIL reads: ${fault.why}")
+    }
+    let Beside { hands, .. } = move beside
+    hands.close_drain { move hand => hand.close() }
+    code
+}
+priv fn read_beside(beside: Beside) -> f64 needs { Showing } fails { wgpu.CardFault } {
+    let card = wgpu.Card.open(wgpu.CardAsk {})?
+    defer wgpu.Card.close(move card)
+    let small = card.new_buffer(wgpu.BufferAsk { label: "small", size: 64, usage: wgpu.BufferUsage.COPY_SRC | wgpu.BufferUsage.COPY_DST })?
+    defer small.release()
+    match move beside.hands.send(card.again()) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() }
+    let (fault, pieces): (Option<wgpu.CardFault>, f64) = (.None, 0.0)
+    scope {
+        let works = fork { beside.work(PIECE) }
+        let began = std.sys.Clock.now()
+        while beside.done.load(.Acquire) < 4 && std.sys.Clock.now() - began < 20_000_000_000 { let _ = try std.tasks.sleep(std.time.millis(5)) }
+        let (from, done, took) = (std.sys.Clock.now(), beside.done.load(.Acquire), 0u64)
+        for _ in 0..READS {
+            let start = std.sys.Clock.now()
+            if (try card.read_buffer(small, 64)) is .Err(why) { fault = .Some(why) }
+            took += std.sys.Clock.now() - start
+        }
+        let length = (std.sys.Clock.now() - from).to_f64() / std.num.max(beside.done.load(.Acquire) - done, 1).to_f64()
+        pieces = took.to_f64() / READS.to_f64() / length
+        beside.is_over.store(true, .Release)
+        beside.hands.close()
+        works.join_ok()
+    }
+    if fault is .Some(why) { fail why }
+    pieces
+}

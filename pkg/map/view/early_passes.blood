@@ -1,0 +1,110 @@
+/// The pipelines of the first picture that follow from the settings and from shader files alone, made while the basis is still being read. Behind it they held up the first picture: for those of the arrows
+/// the driver takes half a second, and until then no more than a few threads had anything to do.
+///
+/// Each is asked for through the function by which its view asks too (`warm_..` beside the view), so `PassSet.open` finds it in `shade.Passes`. What a card, a visual mod or a picture makes another one of is
+/// made once more there, as before; nothing here decides what is drawn.
+namespace map.view
+
+/// A shader file as a part asks for it, with the defines of that part.
+pub struct EarlyProgram { pub ask: map.world.ProgramAsk, pub effect: shade.Effect }
+/// All of a load. `arrows`: none where their file can't be read.
+pub struct EarlyPrograms { pub files: Vec<EarlyProgram>, pub arrows: Option<ArrowPasses> }
+
+/// What the arrows' own file has them drawn with: the ways of each technique, the techniques of the round signs, and the one of the words along them.
+pub struct ArrowPasses { files: [str; 2], bands: Vec<(str, map.aircraft.BandMode)>, signs: Vec<str>, label: str }
+pub fn ArrowPasses.read(layers: content.layers.Layers) -> ArrowPasses needs { content.Reading } fails { content.Failure } {
+    let bytes = layers.presentation().read_uncovered(std.bytes.of_str(map.view.ribbons.FILE))?
+    let document = content.parser.parse(bytes)?
+    let types = map.view.ribbons.ArrowTypes.parse(bytes)?
+    let out = ArrowPasses { files: shown_arrow_files(layers)?, bands: arrow_ways(types), signs: [], label: types.text_technique.clone() }
+    for ask in SIGNS { if (try sign_type(document, ask.symbol)) is .Ok(kind) && !out.signs.contains(kind.technique) { out.signs.push(kind.technique.clone()) } }
+    out
+}
+
+/// The techniques of all types that something is drawn with, each in its ways and once.
+fn arrow_ways(types: map.view.ribbons.ArrowTypes) -> Vec<(str, map.aircraft.BandMode)> {
+    let out: Vec<(str, map.aircraft.BandMode)> = []
+    for name in drawn_types() {
+        let .Some(at) = types.find(name) else { continue }
+        for own in map.aircraft.passes_of(types.rows[at.to_u64()]) { if !out.contains(own) { out.push(own.clone()) } }
+    }
+    out
+}
+
+/// One pipeline, or the few that one file has in common.
+@derive(Eq)
+enum EarlyJob { Land(u64), Water, Sky, Border, Strait, River, Names, Floating, Finish(u64), Band(str, map.aircraft.BandMode), Sign(str), Label(str) }
+
+fn EarlyPrograms.effect(early: EarlyPrograms, file: str) -> Option<view shade.Effect> from { early } {
+    for at in 0..early.files.len() { if early.files[at].ask.file == file { return .Some(early.files[at].effect) } }
+    .None
+}
+/// Those of the finish in the order of `finish_files`, or none when one of them is missing.
+fn EarlyPrograms.finish(early: EarlyPrograms) -> Vec<shade.Effect> {
+    let out: Vec<shade.Effect> = []
+    for ask in Finish.asks() {
+        let .Some(at) = early.files.find_index({ own => own.ask.file == ask.file && own.ask.defines == ask.defines }) else { return [] }
+        out.push(early.files[at].effect.clone())
+    }
+    out
+}
+fn EarlyPrograms.jobs(early: EarlyPrograms) -> Vec<EarlyJob> {
+    let asks = [own.ask.clone() for own in early.files]
+    early_jobs(asks, map.raids.lent(early.arrows), { file, technique => if early.effect(file) is .Some(effect) { effect.place(technique) is .Some(_) } else { false } })
+}
+/// The longest first: of the arrows and the land one takes as long as all of the finish. `asks`: of the files that were read. `declares`: whether a file has a technique.
+fn early_jobs(asks: [map.world.ProgramAsk], arrows: Option<view ArrowPasses>, declares: (str, str) -> bool) -> Vec<EarlyJob> {
+    let out: Vec<EarlyJob> = []
+    for ask in asks { if ask.file == map.ground.LAND_FILE { for at in 0..map.ground.LAND_PASSES {
+        if ask.techniques.contains(map.ground.land_pass_technique(at, true)) || ask.techniques.contains(map.ground.land_pass_technique(at, false)) { out.push(.Land(at)) }
+    } } }
+    if names_file(asks, map.ground.WATER_FILE) { out.push(.Water) }
+    if arrows is .Some(own) && names_file(asks, own.files[0]) {
+        for (technique, mode) in own.bands { if declares(own.files[0], technique) { out.push(.Band(technique.clone(), mode)) } }
+        for technique in own.signs { out.push(.Sign(technique.clone())) }
+    }
+    for (file, job) in [(map.lines.BORDER_FILE, EarlyJob.Border), (map.lines.RIVER_FILE, EarlyJob.River), (map.lines.STRAIT_FILE, EarlyJob.Strait), (map.names.NAMES_FILE, EarlyJob.Names), (map.names.FLOATING_FILE, EarlyJob.Floating), (map.ground.SKY_FILE, EarlyJob.Sky)] {
+        if names_file(asks, file) { out.push(job.clone()) }
+    }
+    if arrows is .Some(own) && !own.label.is_empty() && names_file(asks, own.files[1]) { out.push(.Label(own.label.clone())) }
+    // Two of its passes are made of several files.
+    if Finish.asks().all({ own => std.slice.any(asks, { ask => ask.file == own.file && ask.defines == own.defines }) }) { for at in 0..FINISH_JOBS { out.push(.Finish(at)) } }
+    out
+}
+
+priv fn names_file(asks: [map.world.ProgramAsk], file: str) -> bool { std.slice.any(asks, { own => own.file == file }) }
+
+/// Makes them side by side, and answers how many there are. `format`: of the picture that is seen, where that is known already. `ahead`: of the load, which may have ended meanwhile.
+fn make_early(making: map.ground.Making, format: Option<wgpu.TextureFormat>, early: EarlyPrograms, ahead: map.world.Ahead) -> u64 needs { map.world.Loading } {
+    let jobs = early.jobs()
+    let finish = early.finish()
+    let done = std.tasks.par_map_dynamic(jobs, 1) { job => !ahead.is_ended() && early.make(making, format, finish, job) }
+    let count: u64 = 0
+    for one in done { if one { count += 1 } }
+    count
+}
+/// One that is refused is told by whoever opens it for good.
+priv fn EarlyPrograms.make(early: EarlyPrograms, making: map.ground.Making, format: Option<wgpu.TextureFormat>, finish: [shade.Effect], job: EarlyJob) -> bool needs { map.world.Loading } {
+    let file: str = match job {
+        .Land(_) => map.ground.LAND_FILE, .Water => map.ground.WATER_FILE, .Sky => map.ground.SKY_FILE, .Border => map.lines.BORDER_FILE, .Strait => map.lines.STRAIT_FILE, .River => map.lines.RIVER_FILE
+        .Names => map.names.NAMES_FILE, .Floating => map.names.FLOATING_FILE
+        .Band(_, _) | .Sign(_) => if early.arrows is .Some(own) { own.files[0].clone() } else { return false }
+        .Label(_) => if early.arrows is .Some(own) { own.files[1].clone() } else { return false }
+        .Finish(at) => return warm_finish(making, finish, format, at)
+    }
+    let .Some(effect) = early.effect(file) else { return false }
+    match job {
+        .Land(at) => map.ground.warm_land(making, effect, at)
+        .Water => map.ground.warm_water(making, effect)
+        .Sky => map.ground.warm_sky(making, effect)
+        .Border => map.lines.warm_border(making, effect)
+        .Strait => map.lines.warm_strait(making, effect)
+        .River => map.lines.warm_river(making, effect)
+        .Names => map.names.warm_letters(making, effect, "mapname", .Names)
+        .Floating => map.names.warm_floating(making, effect)
+        .Label(technique) => map.names.warm_letters(making, effect, technique, .Labels)
+        .Band(technique, mode) => map.aircraft.warm_band(making, effect, technique, mode)
+        .Sign(technique) => map.aircraft.warm_sign(making, effect, technique)
+        .Finish(_) => false
+    }
+}

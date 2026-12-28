@@ -1,0 +1,16 @@
+/// The kept pictures of this folder, and what its parts do when an hour is over or nothing stands any more. `collector.capture.sampling` has the parts in `Combat` and calls these three; whoever adds a part adds it here.
+namespace collector.combat
+
+/// Shows every kept picture of the folder, in the same order each time. One that is left out here is refused at its first `piece`.
+pub fn each_picture(mut combat: collector.capture.sampling.Combat, visit: (mut collector.raw.Picture) -> ()) { combat.countries.each_picture(visit) }
+
+/// The hour was handed over.
+pub fn settle_group(mut combat: collector.capture.sampling.Combat, is_full: bool) needs { collector.memory.Keeping } {
+    combat.countries.settled()
+    if !is_full { return }
+    combat.land.settled()
+    combat.log.settled()
+    combat.lines.settled()
+    combat.construction.settled()
+    combat.progress.settled()
+}

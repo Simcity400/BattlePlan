@@ -1,0 +1,40 @@
+/// A convoy ship in a sea battle, as the game holds it.
+namespace engine.ship
+
+@derive(Copy)
+pub struct ConvoyShip {}
+
+pub const ConvoyShip.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2ab2d48 }
+priv const ConvoyShip.HANDLE: engine.memory.Field<ConvoyShip, u64> = engine.memory.Field { offset: 0x08 }
+priv const ConvoyShip.VARIANT: engine.memory.Field<ConvoyShip, engine.memory.Object<ConvoyVariant>> = engine.memory.Field { offset: 0x18 }
+priv const ConvoyShip.STRENGTH: engine.memory.Field<ConvoyShip, i64> = engine.memory.Field { offset: 0x20 }
+priv const ConvoyShip.ORGANISATION: engine.memory.Field<ConvoyShip, i64> = engine.memory.Field { offset: 0x28 }
+
+/// The equipment variant that a convoy ship is built from.
+@derive(Copy)
+priv struct ConvoyVariant {}
+priv const ConvoyVariant.SPEED: engine.memory.Field<ConvoyVariant, i64> = engine.memory.Field { offset: 0x208 }
+priv const ConvoyVariant.MAXIMUM_ORGANISATION: engine.memory.Field<ConvoyVariant, i64> = engine.memory.Field { offset: 0x2e0 }
+priv const ConvoyVariant.MAXIMUM_STRENGTH: engine.memory.Field<ConvoyVariant, i64> = engine.memory.Field { offset: 0x2e8 }
+
+@derive(Copy, Eq)
+pub struct ConvoyShipRow { pub speed: i64, pub strength: i64, pub organisation: i64, pub maximum_strength: i64, pub maximum_organisation: i64 }
+
+/// The speed is 0 unless it is wanted.
+pub fn ConvoyShip.read(pointer: u64, handle: u64, wants_speed: bool) -> ConvoyShipRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let ship: engine.memory.Object<ConvoyShip> = engine.memory.Object { address: pointer }
+    if table_of(pointer)? != site(ConvoyShip.VTABLE_RVA, "convoy ship module overflow")? || naval(ship, ConvoyShip.HANDLE)? != handle {
+        fail engine.memory.Refused { why: "convoy ship identity mismatch" }
+    }
+    let variant = naval(ship, ConvoyShip.VARIANT)?
+    if table_of(variant.address)? != site(engine.equipment.EquipmentVariantIdentity.VTABLE_RVA, "convoy variant module overflow")? {
+        fail engine.memory.Refused { why: "convoy ship variant identity mismatch" }
+    }
+    ConvoyShipRow {
+        speed: if wants_speed { naval(variant, ConvoyVariant.SPEED)? } else { 0 }
+        strength: naval(ship, ConvoyShip.STRENGTH)?
+        organisation: naval(ship, ConvoyShip.ORGANISATION)?
+        maximum_strength: naval(variant, ConvoyVariant.MAXIMUM_STRENGTH)?
+        maximum_organisation: naval(variant, ConvoyVariant.MAXIMUM_ORGANISATION)?
+    }
+}

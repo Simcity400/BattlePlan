@@ -1,0 +1,388 @@
+/// One template as it was read last. It is held once, as the two rows that it is told in, for they are all that a later hour can ask for.
+namespace collector.designs.templates
+
+struct Template {
+    pointer: u64
+    owner: u32
+    /// Whether it can be kept until somebody touches it. One whose looks, speed or names couldn't be read is read again in every hour.
+    is_whole: bool
+    daily: record.tables.base.DivisionTemplateRow
+    /// Why `daily` can't be told, and with it the whole table.
+    refusal: Option<str>
+    /// All but the name that the game shows, which hangs on whether `daily` is told.
+    icon: record.tables.domains.presentation.DivisionTemplateIconRow
+    has_name: bool
+    note: IconNote
+}
+fn Template.handle(template: Template) -> u64 { template.daily.template }
+
+/// What the columns of `DivisionTemplateIcons` say, a number for each list and text: two templates with the same note have the same row. The order is that of the columns.
+@derive(Copy, Eq)
+struct IconNote {
+    priority_unit: u32
+    unit_name: u64
+    custom_icon: i32
+    custom_icon_nato: u8
+    representative: u32
+    representative_local: u8
+    subunits: u64
+    country: i32
+    foreign_country: i32
+    model_category: Option<u64>
+    model_entity: u64
+    excluded: u64
+    model_unreadable: u8
+    formation: Option<i32>
+    name: NameState
+    grids: u64
+    exile: bool
+    base_width: Option<i64>
+    layout: u64
+    settings: u64
+    speed_keys: u64
+}
+/// How the shown name is told. A name of its own stands in the row's record.
+@derive(Copy, Eq)
+enum NameState { Unreadable, AsInTemplates, Own }
+
+/// The columns that are as they were, a bit for each. `is_same`: the record, which only holds the name, is the same.
+fn IconNote.kept(now: IconNote, before: IconNote, is_same: bool) -> u64 {
+    let same = [
+        now.priority_unit == before.priority_unit
+        now.unit_name == before.unit_name
+        now.custom_icon == before.custom_icon
+        now.custom_icon_nato == before.custom_icon_nato
+        now.representative == before.representative
+        now.representative_local == before.representative_local
+        now.subunits == before.subunits
+        now.country == before.country
+        now.foreign_country == before.foreign_country
+        now.model_category == before.model_category
+        now.model_entity == before.model_entity
+        now.excluded == before.excluded
+        now.model_unreadable == before.model_unreadable
+        now.formation == before.formation
+        now.name == before.name && (now.name != .Own || is_same)
+        now.grids == before.grids
+        now.exile == before.exile
+        now.base_width == before.base_width
+        now.layout == before.layout
+        now.settings == before.settings
+        now.speed_keys == before.speed_keys
+    ]
+    let mask: u64 = 0
+    for i in 0..same.len() { if same[i] { mask |= 1u64 << i } }
+    mask
+}
+/// The places of the columns whose lists and texts are worth leaving out.
+priv const UNIT_NAME: u64 = 1
+priv const SUBUNITS: u64 = 6
+priv const MODEL_ENTITY: u64 = 10
+priv const EXCLUDED: u64 = 11
+priv const SHOWN_NAME: u64 = 14
+priv const GRIDS: u64 = 15
+priv const LAYOUT: u64 = 18
+priv const SETTINGS: u64 = 19
+priv const SPEED_KEYS: u64 = 20
+
+priv fn part_of<T>(all: [T], span: engine.equipment.ReferencedDivisionTemplateSpan) -> [T] from { all } { all[span.start..span.start + span.len] }
+
+/// Where the lists of the templates lie that were read together, as the reader of `pkg/engine` pushed them.
+struct Lists { bytes: Vec<u8>, counts: Vec<engine.equipment.SubunitCount>, variants: Vec<u64>, names: Vec<u8>, speed_keys: Vec<u32> }
+fn Lists.new() -> Lists { Lists { bytes: [], counts: [], variants: [], names: [], speed_keys: [] } }
+
+/// What was read of a template besides its row: its speed's modifiers, and its names once more if the row has none. `again` is `.None` when it has both.
+struct Beside { speed_keys: Option<engine.equipment.ReferencedDivisionTemplateSpan>, again: Option<Result<[engine.equipment.ReferencedDivisionTemplateSpan; 2], engine.memory.Refused>> }
+
+priv fn subunits_of(counts: [engine.equipment.SubunitCount], span: engine.equipment.ReferencedDivisionTemplateSpan) -> Vec<record.tables.base.TemplateSubunit> {
+    let part = part_of(counts, span)
+    Vec.from_fn(part.len()) { i => record.tables.base.TemplateSubunit { token: part[i].token, local: if part[i].local { 1 } else { 0 }, count: part[i].count } }
+}
+priv fn grid_of(row: engine.equipment.IconRow, counts: [engine.equipment.SubunitCount], which: u64) -> record.tables.base.TemplateGrid {
+    let cells = part_of(counts, row.cells[which])
+    record.tables.base.TemplateGrid {
+        columns: row.grid_dimensions[which] & 0xffff
+        rows: row.grid_dimensions[which] >> 16
+        cells: Vec.from_fn(cells.len()) { i => record.tables.base.TemplateCell { token: cells[i].token, local: if cells[i].local { 1 } else { 0 }, occupied: cells[i].count != 0 } }
+    }
+}
+/// The combat width of all battalions together. The game's own arithmetic, in hundred thousandths.
+fn base_width(row: engine.equipment.IconRow, counts: [engine.equipment.SubunitCount]) -> Option<i64> {
+    if row.model_failure.is_some() { return .None }
+    let sum: i64 = 0
+    for unit in part_of(counts, row.counts) { sum = sum.wrapping_add(unit.count.to_i64().wrapping_mul(100_000).wrapping_mul(unit.width?) / 100_000) }
+    .Some(sum)
+}
+priv fn settings_of(row: engine.equipment.IconRow, lists: Lists) -> record.tables.base.TemplateSettings {
+    let own = row.settings
+    let forbidden: Option<Vec<u32>> = .None
+    if row.equipment_failure.is_none() {
+        let kinds = part_of(lists.variants, row.forbidden_equipment)
+        forbidden = .Some(Vec.from_fn(kinds.len()) { i => kinds[i].to_u32() })
+    }
+    record.tables.base.TemplateSettings {
+        roster_ordinal: own.roster_ordinal
+        names_group: if row.names_group is .Some(span) { .Some(part_of(lists.bytes, span).to_vec()) } else { .None }
+        priority: own.priority
+        is_army_hq: own.is_army_hq
+        locked: own.locked
+        obsolete: own.obsolete
+        obsolete_change_date: own.obsolete_change_date
+        force_allow_recruiting: own.force_allow_recruiting
+        allow_new_equipment: own.allow_new_equipment
+        allow_foreign_equipment: own.allow_foreign_equipment
+        parent: own.parent
+        creator_country: own.creator_country
+        origin_type: own.origin_type
+        fake_intel: own.fake_intel
+        division_cap: own.division_cap
+        equipment_niche: own.equipment_niche
+        role: own.role
+        ai_role: own.ai_role
+        ai_role_fallback: own.ai_role_fallback
+        total_manpower: own.total_manpower
+        command_power_cost: own.command_power_cost
+        training_time: own.training_time
+        forbidden_equipment: move forbidden
+    }
+}
+/// Whether the game said of each battalion how wide it is. One of which it didn't is told all the same, but read again.
+priv fn has_all_widths(row: engine.equipment.IconRow, counts: [engine.equipment.SubunitCount]) -> bool {
+    if row.representative.token != 0 && row.representative.width.is_none() { return false }
+    for span in [row.counts, row.grids[0], row.grids[1], row.grids[2]] { for unit in part_of(counts, span) { if unit.token != 0 && unit.width.is_none() { return false } } }
+    true
+}
+
+/// Makes the two rows out of what the reader gave.
+fn Template.of(row: engine.equipment.IconRow, lists: Lists, beside: Beside) -> Template {
+    let name: Vec<u8> = []
+    let name_key: Vec<u8> = []
+    let refusal: Option<str> = if row.unit_type_failure is .Some(why) { .Some(why.clone()) } else { .None }
+    let both: Option<[engine.equipment.ReferencedDivisionTemplateSpan; 2]> = .None
+    if row.display_name is .Some(shown) {
+        name = part_of(lists.names, shown.literal).to_vec()
+        if row.name_key is .Some(key) { both = .Some([shown.literal, key]) }
+    }
+    if beside.again is .Some(again) {
+        match again {
+            .Ok(spans) => both = .Some(spans)
+            .Err(refused) => if refusal.is_none() { refusal = .Some(refused.why.clone()) }
+        }
+    }
+    if both is .Some(spans) {
+        name = part_of(lists.names, spans[0]).to_vec()
+        name_key = part_of(lists.names, spans[1]).to_vec()
+    }
+    let speed_keys: Option<Vec<u32>> = .None
+    if beside.speed_keys is .Some(span) { speed_keys = .Some(part_of(lists.speed_keys, span).to_vec()) }
+    let layout: Option<record.tables.base.TemplateLayout> = .None
+    if row.details_fresh && row.model_failure.is_none() { layout = .Some(record.tables.base.TemplateLayout { regiments: grid_of(row, lists.counts, 0), support: grid_of(row, lists.counts, 1), regimental_support: grid_of(row, lists.counts, 2) }) }
+    let settings: Option<record.tables.base.TemplateSettings> = .None
+    if row.details_fresh { settings = .Some(settings_of(row, lists)) }
+    let icon = record.tables.domains.presentation.DivisionTemplateIconRow {
+        template: row.template
+        priority_unit: row.priority_unit
+        priority_unit_name: part_of(lists.bytes, row.priority_unit_name).to_vec()
+        custom_icon: row.custom_icon
+        custom_icon_nato: row.custom_icon_nato
+        representative: row.representative.token
+        representative_local: if row.representative.local { 1 } else { 0 }
+        subunits: subunits_of(lists.counts, row.counts)
+        country: row.country
+        foreign_country: row.foreign_country
+        model_category: row.model_category
+        model_entity: part_of(lists.bytes, row.model_entity).to_vec()
+        excluded_variants: part_of(lists.variants, row.excluded_variants).to_vec()
+        model_unreadable: if row.model_failure.is_some() { 1 } else { 0 }
+        formation_division_count: .Value(row.formation_division_count)
+        display_name: .Value(.None)
+        grids: .Value(record.tables.base.TemplateGrids { regiments: subunits_of(lists.counts, row.grids[0]), support: subunits_of(lists.counts, row.grids[1]), regimental_support: subunits_of(lists.counts, row.grids[2]) })
+        manpower_exile: .Value(row.manpower_exile)
+        base_width: .Value(base_width(row, lists.counts))
+        layout: .Value(move layout)
+        settings: .Value(move settings)
+        speed_keys: .Value(move speed_keys)
+    }
+    let note = note_of(icon)
+    let is_whole = row.model_failure.is_none() && row.unit_type_failure.is_none() && row.display_name.is_some() && row.name_key.is_some() && beside.speed_keys.is_some() && has_all_widths(row, lists.counts)
+    Template {
+        pointer: row.pointer
+        owner: row.owner
+        is_whole
+        daily: record.tables.base.DivisionTemplateRow { template: row.template, owner: row.owner, name: move name, unit_type: row.unit_type, name_key: .Value(move name_key) }
+        refusal: move refusal
+        icon: move icon
+        has_name: row.display_name.is_some()
+        note
+    }
+}
+
+/// The template wasn't read, but stands at this place of its country's list now, which is one of its settings.
+fn Template.stands_at(mut template: Template, ordinal: u32) {
+    if template.icon.settings is .Value(.Some(own)) { if own.roster_ordinal == ordinal { return } } else { return }
+    let given = std.mem.replace(mut template.icon.settings, .Value(.None))
+    if move given is .Value(.Some(own)) {
+        let settings = move own
+        settings.roster_ordinal = ordinal
+        let digest = collector.workers.owners.Digest.new()
+        note_settings(settings, mut digest)
+        template.note.settings = digest.value()
+        template.icon.settings = .Value(.Some(move settings))
+    }
+}
+
+priv fn print_bytes(bytes: [u8]) -> u64 {
+    let digest = collector.workers.owners.Digest.new()
+    digest.text(bytes)
+    digest.value()
+}
+priv fn note_subunits(units: [record.tables.base.TemplateSubunit], mut digest: collector.workers.owners.Digest) {
+    digest.number(units.len())
+    for unit in units {
+        digest.number(unit.token.to_u64() << 8 | unit.local.to_u64())
+        digest.number(unit.count.to_u64())
+    }
+}
+priv fn note_grid(grid: record.tables.base.TemplateGrid, mut digest: collector.workers.owners.Digest) {
+    digest.number(grid.columns.to_u64() << 32 | grid.rows.to_u64())
+    digest.number(grid.cells.len())
+    for cell in grid.cells { digest.number(cell.token.to_u64() << 16 | cell.local.to_u64() << 8 | (if cell.occupied { 1u64 } else { 0u64 })) }
+}
+/// A number that may be missing, as two.
+priv fn note_optional(value: Option<i64>, mut digest: collector.workers.owners.Digest) {
+    digest.number(if value.is_some() { 1 } else { 0 })
+    digest.number((value ?? 0).to_u64())
+}
+priv fn note_settings(own: record.tables.base.TemplateSettings, mut digest: collector.workers.owners.Digest) {
+    let numbers: [u64; 18] = [
+        own.roster_ordinal.to_u64(), own.priority.to_u64(), own.is_army_hq.to_u64(), own.locked.to_u64(), own.obsolete.to_u64(), own.obsolete_change_date.to_u64(), own.force_allow_recruiting.to_u64(), own.allow_new_equipment.to_u64(),
+        own.allow_foreign_equipment.to_u64(), own.parent, own.creator_country.to_u64(), own.origin_type.to_u64(), own.fake_intel.to_u64(), own.equipment_niche.to_u64(), own.ai_role_fallback.to_u64(), own.total_manpower.to_u64(),
+        own.command_power_cost.to_u64(), own.training_time.to_u64(),
+    ]
+    for number in numbers { digest.number(number) }
+    note_optional(if own.division_cap is .Some(cap) { .Some(cap.to_i64()) } else { .None }, mut digest)
+    note_optional(if own.role is .Some(role) { .Some(role.to_i64()) } else { .None }, mut digest)
+    note_optional(if own.ai_role is .Some(role) { .Some(role.to_i64()) } else { .None }, mut digest)
+    digest.number(if own.names_group.is_some() { 1 } else { 0 })
+    if own.names_group is .Some(key) { digest.text(key) }
+    digest.number(if own.forbidden_equipment.is_some() { 1 } else { 0 })
+    if own.forbidden_equipment is .Some(kinds) {
+        digest.number(kinds.len())
+        for kind in kinds { digest.number(kind.to_u64()) }
+    }
+}
+/// The note of a row, but for the name.
+fn note_of(icon: record.tables.domains.presentation.DivisionTemplateIconRow) -> IconNote {
+    let subunits = collector.workers.owners.Digest.new()
+    note_subunits(icon.subunits, mut subunits)
+    let excluded = collector.workers.owners.Digest.new()
+    for variant in icon.excluded_variants { excluded.number(variant) }
+    let grids = collector.workers.owners.Digest.new()
+    if icon.grids is .Value(all) {
+        note_subunits(all.regiments, mut grids)
+        note_subunits(all.support, mut grids)
+        note_subunits(all.regimental_support, mut grids)
+    }
+    // 0 stands for a part that is missing.
+    let layout = collector.workers.owners.Digest.new()
+    let has_layout = false
+    if icon.layout is .Value(.Some(all)) {
+        has_layout = true
+        note_grid(all.regiments, mut layout)
+        note_grid(all.support, mut layout)
+        note_grid(all.regimental_support, mut layout)
+    }
+    let settings = collector.workers.owners.Digest.new()
+    let has_settings = false
+    if icon.settings is .Value(.Some(own)) {
+        has_settings = true
+        note_settings(own, mut settings)
+    }
+    let speed_keys = collector.workers.owners.Digest.new()
+    let has_speed_keys = false
+    if icon.speed_keys is .Value(.Some(keys)) {
+        has_speed_keys = true
+        for key in keys { speed_keys.number(key.to_u64()) }
+    }
+    IconNote {
+        priority_unit: icon.priority_unit
+        unit_name: print_bytes(icon.priority_unit_name)
+        custom_icon: icon.custom_icon
+        custom_icon_nato: icon.custom_icon_nato
+        representative: icon.representative
+        representative_local: icon.representative_local
+        subunits: subunits.value()
+        country: icon.country
+        foreign_country: icon.foreign_country
+        model_category: icon.model_category
+        model_entity: print_bytes(icon.model_entity)
+        excluded: excluded.value()
+        model_unreadable: icon.model_unreadable
+        formation: if icon.formation_division_count is .Value(count) { count } else { .None }
+        name: .Unreadable
+        grids: grids.value()
+        exile: icon.manpower_exile == .Value(true)
+        base_width: if icon.base_width is .Value(width) { width } else { .None }
+        layout: if has_layout { layout.value() } else { 0 }
+        settings: if has_settings { settings.value() } else { 0 }
+        speed_keys: if has_speed_keys { speed_keys.value() } else { 0 }
+    }
+}
+
+/// How the shown name is told. `has_daily`: `DivisionTemplates` is told in the same frame, and says the same name.
+fn Template.name_state(template: Template, has_daily: bool) -> NameState {
+    if !template.has_name { return .Unreadable }
+    if has_daily { .AsInTemplates } else { .Own }
+}
+/// Its own name, or the key of the one that the game gave it.
+priv fn Template.shown_name(template: Template) -> record.tables.domains.presentation.TemplateNameValue {
+    let key: Option<Vec<u8>> = .None
+    if template.daily.name.is_empty() { if template.daily.name_key is .Value(own) { key = .Some(own.clone()) } }
+    .Changed(template.daily.name.clone(), move key)
+}
+/// Its note, with the name in the record.
+fn Template.noted(template: Template, has_daily: bool, mut record: collector.projection.Record) -> (uint.U128, Option<IconNote>) {
+    let name = template.name_state(has_daily)
+    if name == .Own {
+        record.text(template.daily.name)
+        if template.daily.name.is_empty() { if template.daily.name_key is .Value(key) { record.text(key) } }
+    }
+    (uint.U128.from_u64(template.handle()), .Some(IconNote { name, ..template.note }))
+}
+/// Its row, without the lists and texts that are as they were.
+fn Template.told(template: Template, has_daily: bool, kept: u64) -> record.tables.domains.presentation.DivisionTemplateIconRow {
+    let own: view record.tables.domains.presentation.DivisionTemplateIconRow = template.icon
+    let shown: Option<record.tables.domains.presentation.TemplateDisplayName> = .None
+    if !has_bit(kept, SHOWN_NAME) {
+        match template.name_state(has_daily) {
+            .Unreadable => {}
+            .AsInTemplates => shown = .Some(record.tables.domains.presentation.TemplateDisplayName { sample_hour: .Host, value: .SameAsDivisionTemplates })
+            .Own => shown = .Some(record.tables.domains.presentation.TemplateDisplayName { sample_hour: .Host, value: template.shown_name() })
+        }
+    }
+    record.tables.domains.presentation.DivisionTemplateIconRow {
+        template: own.template
+        priority_unit: own.priority_unit
+        priority_unit_name: if has_bit(kept, UNIT_NAME) { [] } else { own.priority_unit_name.clone() }
+        custom_icon: own.custom_icon
+        custom_icon_nato: own.custom_icon_nato
+        representative: own.representative
+        representative_local: own.representative_local
+        subunits: if has_bit(kept, SUBUNITS) { [] } else { own.subunits.clone() }
+        country: own.country
+        foreign_country: own.foreign_country
+        model_category: own.model_category
+        model_entity: if has_bit(kept, MODEL_ENTITY) { [] } else { own.model_entity.clone() }
+        excluded_variants: if has_bit(kept, EXCLUDED) { [] } else { own.excluded_variants.clone() }
+        model_unreadable: own.model_unreadable
+        formation_division_count: own.formation_division_count
+        display_name: .Value(move shown)
+        grids: if has_bit(kept, GRIDS) { .Value(record.tables.base.TemplateGrids { regiments: [], support: [], regimental_support: [] }) } else { own.grids.clone() }
+        manpower_exile: own.manpower_exile
+        base_width: own.base_width
+        layout: if has_bit(kept, LAYOUT) { .Value(.None) } else { own.layout.clone() }
+        settings: if has_bit(kept, SETTINGS) { .Value(.None) } else { own.settings.clone() }
+        speed_keys: if has_bit(kept, SPEED_KEYS) { .Value(.None) } else { own.speed_keys.clone() }
+    }
+}
+priv fn has_bit(mask: u64, column: u64) -> bool { mask >> column & 1 != 0 }

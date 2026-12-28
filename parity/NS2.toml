@@ -1,0 +1,12 @@
+folders = [
+    "pkg/content/names/equipment_selection.blood", "pkg/content/names/equipment_load.blood", "pkg/content/names/validity.blood", "pkg/content/names/unit_leader.blood", "pkg/content/names/skills.blood",
+    "pkg/content/military/names.blood", "pkg/content/military/sources.blood", "pkg/content/politics/dynamic_modifiers.blood", "pkg/content/gui/windows.blood", "pkg/content/map", "pkg/record/tables/base/day_night",
+    "pkg/game/values/native.blood",
+]
+
+[[allowed]]
+where = "Dynamic.scripted of a dynamic modifier that one file defines twice"
+why = """dynamic_modifiers.rs `read` takes the keys out of its list at the first definition, so the second one, which is the one that counts, has none.
+Ours has the keys of the definition that counts: the game uses the later one whole. No case shows it yet; a test of content.politics does. bugs-found.md, 2026-12-25, NS2."""
+approved = true
+agreed = "2026-12-25, 10:46"

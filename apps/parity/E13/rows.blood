@@ -1,0 +1,627 @@
+/// The rows of the unit as cells of a line. `rows.rs` holds the same fields in the same order.
+namespace parity_e13
+
+impl E13Cells for engine.research.TechnologyRow {
+    fn e13_cells(row: engine.research.TechnologyRow, mut out: str) {
+        row.country.e13_cells(mut out)
+        row.technology_handle.e13_cells(mut out)
+        row.database_index.e13_cells(mut out)
+        row.applied_bonus_count.e13_cells(mut out)
+        row.classifier.e13_cells(mut out)
+        row.level.e13_cells(mut out)
+        row.researched.e13_cells(mut out)
+        row.progress_raw.e13_cells(mut out)
+        row.ahead_reduction_years_raw.e13_cells(mut out)
+    }
+}
+
+impl E13Cells for engine.research.TechnologyTemplateRow {
+    fn e13_cells(row: engine.research.TechnologyTemplateRow, mut out: str) {
+        row.technology_handle.e13_cells(mut out)
+        row.database_index.e13_cells(mut out)
+        row.year.e13_cells(mut out)
+        row.max_level.e13_cells(mut out)
+        row.research_cost_raw.e13_cells(mut out)
+        row.id_start.e13_cells(mut out)
+        row.id_len.e13_cells(mut out)
+    }
+}
+
+impl E13Cells for engine.research.ResearchSlotRow {
+    fn e13_cells(row: engine.research.ResearchSlotRow, mut out: str) {
+        row.country.e13_cells(mut out)
+        row.index.e13_cells(mut out)
+        row.technology_handle.e13_cells(mut out)
+        row.database_index.e13_cells(mut out)
+        row.technology_present.e13_cells(mut out)
+        row.research_speed_raw.e13_cells(mut out)
+        row.banked_days_raw.e13_cells(mut out)
+        row.applied_days_raw.e13_cells(mut out)
+    }
+}
+
+impl E13Cells for engine.research.LimitedUseTechBonusValue {
+    fn e13_cells(row: engine.research.LimitedUseTechBonusValue, mut out: str) {
+        row.id.e13_cells(mut out)
+        put_text(mut out, row.name)
+        row.ahead_reduction_raw.e13_cells(mut out)
+        row.speed_bonus_raw.e13_cells(mut out)
+    }
+}
+
+impl E13Cells for engine.research.ResearchInputsRow {
+    fn e13_cells(row: engine.research.ResearchInputsRow, mut out: str) {
+        row.technology_pointer.e13_cells(mut out)
+        row.template_pointer.e13_cells(mut out)
+        row.status_pointer.e13_cells(mut out)
+        row.template_year.e13_cells(mut out)
+        row.template_index.e13_cells(mut out)
+        row.template_max_level.e13_cells(mut out)
+        row.slot.e13_cells(mut out)
+        put_text(mut out, row.token)
+        row.classifier.e13_cells(mut out)
+        row.level.e13_cells(mut out)
+        row.progress_raw.e13_cells(mut out)
+        row.cost_raw.e13_cells(mut out)
+        row.cost_scale_raw.e13_cells(mut out)
+        row.cost_debug.e13_cells(mut out)
+        row.ahead_reduction_raw.e13_cells(mut out)
+        row.speed_bonus_raw.e13_cells(mut out)
+        row.bonus_count.e13_cells(mut out)
+    }
+}
+
+impl E13Cells for engine.research.BonusRow {
+    fn e13_cells(row: engine.research.BonusRow, mut out: str) {
+        row.source_pointer.e13_cells(mut out)
+        row.country.e13_cells(mut out)
+        row.index.e13_cells(mut out)
+        row.ordinal.e13_cells(mut out)
+        row.technology_handle.e13_cells(mut out)
+        row.resolved.e13_cells(mut out)
+        row.value.e13_cells(mut out)
+        row.cost_reduction_raw.e13_cells(mut out)
+    }
+}
+
+impl E13Cells for engine.research.ResearchModifiersRow {
+    fn e13_cells(row: engine.research.ResearchModifiersRow, mut out: str) {
+        row.country.e13_cells(mut out)
+        row.index.e13_cells(mut out)
+        row.ordinal.e13_cells(mut out)
+        row.technology_handle.e13_cells(mut out)
+        row.kind.e13_cells(mut out)
+        row.raw.e13_cells(mut out)
+        row.auxiliary.e13_cells(mut out)
+        row.count.e13_cells(mut out)
+        row.source_id.e13_cells(mut out)
+        put_text(mut out, row.name)
+    }
+}
+
+impl E13Cells for engine.research.TechnologySharingGroupRow {
+    fn e13_cells(row: engine.research.TechnologySharingGroupRow, mut out: str) {
+        row.id.e13_cells(mut out)
+        row.base_bonus.e13_cells(mut out)
+        row.member_count.e13_cells(mut out)
+    }
+}
+
+impl E13Cells for engine.research.MemberRow {
+    fn e13_cells(row: engine.research.MemberRow, mut out: str) {
+        row.group.e13_cells(mut out)
+        row.ordinal.e13_cells(mut out)
+        row.country.e13_cells(mut out)
+        row.bonus.e13_cells(mut out)
+    }
+}
+
+impl E13Cells for engine.research.TemplateState {
+    fn e13_cells(row: engine.research.TemplateState, mut out: str) {
+        row.country.e13_cells(mut out)
+        row.selected_staff.e13_cells(mut out)
+        row.next_hq_order.e13_cells(mut out)
+        row.lock_all.e13_cells(mut out)
+        row.manager.e13_cells(mut out)
+    }
+}
+
+impl E13Cells for engine.research.MilitaryDeploymentConveyorRow {
+    fn e13_cells(row: engine.research.MilitaryDeploymentConveyorRow, mut out: str) {
+        row.handle.e13_cells(mut out)
+        row.country.e13_cells(mut out)
+        row.ordinal.e13_cells(mut out)
+        row.template.e13_cells(mut out)
+        row.amount.e13_cells(mut out)
+        row.location.e13_cells(mut out)
+        row.priority.e13_cells(mut out)
+        row.role_token.e13_cells(mut out)
+        row.closed.e13_cells(mut out)
+        row.name_start.e13_cells(mut out)
+        row.name_len.e13_cells(mut out)
+        row.exile_country.e13_cells(mut out)
+    }
+}
+
+impl E13Cells for engine.research.MilitaryDeploymentLineRow {
+    fn e13_cells(row: engine.research.MilitaryDeploymentLineRow, mut out: str) {
+        row.handle.e13_cells(mut out)
+        row.conveyor.e13_cells(mut out)
+        row.country.e13_cells(mut out)
+        row.ordinal.e13_cells(mut out)
+        row.name_order.e13_cells(mut out)
+        row.amount.e13_cells(mut out)
+        row.training_raw.e13_cells(mut out)
+        row.max_training_raw.e13_cells(mut out)
+        row.max_manpower.e13_cells(mut out)
+        row.allow_zero_entries.e13_cells(mut out)
+        row.equipment_allocations.e13_cells(mut out)
+        row.distributable_priority.e13_cells(mut out)
+        row.halting_reason_present.e13_cells(mut out)
+        row.halting_reason.e13_cells(mut out)
+        row.custom_name_start.e13_cells(mut out)
+        row.custom_name_len.e13_cells(mut out)
+        row.custom_flag_a.e13_cells(mut out)
+        row.custom_flag_b.e13_cells(mut out)
+    }
+}
+
+impl E13Cells for engine.research.ManpowerRow {
+    fn e13_cells(row: engine.research.ManpowerRow, mut out: str) {
+        row.line.e13_cells(mut out)
+        row.side.e13_cells(mut out)
+        row.ordinal.e13_cells(mut out)
+        row.source_country.e13_cells(mut out)
+        row.amount.e13_cells(mut out)
+    }
+}
+
+impl E13Cells for engine.research.EquipmentRow {
+    fn e13_cells(row: engine.research.EquipmentRow, mut out: str) {
+        row.line.e13_cells(mut out)
+        row.ordinal.e13_cells(mut out)
+        row.variant_handle.e13_cells(mut out)
+        row.amount_raw.e13_cells(mut out)
+    }
+}
+
+impl E13Cells for engine.research.ArmyUpgradesRow {
+    fn e13_cells(row: engine.research.ArmyUpgradesRow, mut out: str) {
+        row.country.e13_cells(mut out)
+        row.army.e13_cells(mut out)
+        row.priority.e13_cells(mut out)
+    }
+}
+
+impl E13Cells for engine.research.ArmyUpgradeRequestRow {
+    fn e13_cells(row: engine.research.ArmyUpgradeRequestRow, mut out: str) {
+        row.country.e13_cells(mut out)
+        row.army.e13_cells(mut out)
+        row.ordinal.e13_cells(mut out)
+        row.equipment.e13_cells(mut out)
+        row.request_raw.e13_cells(mut out)
+        row.total_raw.e13_cells(mut out)
+    }
+}
+
+impl E13Cells for engine.research.UpgradeDeliveryRow {
+    fn e13_cells(row: engine.research.UpgradeDeliveryRow, mut out: str) {
+        row.country.e13_cells(mut out)
+        row.army.e13_cells(mut out)
+        row.ordinal.e13_cells(mut out)
+        row.status.e13_cells(mut out)
+        row.progress_raw.e13_cells(mut out)
+        row.total_progress_raw.e13_cells(mut out)
+        row.allow_zero_entries.e13_cells(mut out)
+    }
+}
+
+impl E13Cells for engine.research.ProducedRow {
+    fn e13_cells(row: engine.research.ProducedRow, mut out: str) {
+        row.country.e13_cells(mut out)
+        row.army.e13_cells(mut out)
+        row.delivery_ordinal.e13_cells(mut out)
+        row.ordinal.e13_cells(mut out)
+        row.equipment.e13_cells(mut out)
+        row.amount_raw.e13_cells(mut out)
+    }
+}
+
+impl E13Cells for engine.research.UnitBonusesRow {
+    fn e13_cells(row: engine.research.UnitBonusesRow, mut out: str) {
+        row.country.e13_cells(mut out)
+        row.ordinal.e13_cells(mut out)
+        row.source_kind.e13_cells(mut out)
+        row.source_id.e13_cells(mut out)
+        row.source_number.e13_cells(mut out)
+        row.label.e13_cells(mut out)
+        row.targets.e13_cells(mut out)
+    }
+}
+
+impl E13Cells for engine.research.UnitBonusesTarget {
+    fn e13_cells(row: engine.research.UnitBonusesTarget, mut out: str) {
+        row.category.e13_cells(mut out)
+        row.token.e13_cells(mut out)
+        row.combat_width_raw.e13_cells(mut out)
+        row.stats.e13_cells(mut out)
+        row.grants.e13_cells(mut out)
+    }
+}
+
+impl E13Cells for engine.research.UnitBonusesGrant {
+    fn e13_cells(row: engine.research.UnitBonusesGrant, mut out: str) {
+        row.category_token.e13_cells(mut out)
+        row.add.e13_cells(mut out)
+        row.display_as_percentage.e13_cells(mut out)
+        row.stats.e13_cells(mut out)
+    }
+}
+
+impl E13Cells for engine.research.UnitBonusesStat {
+    fn e13_cells(row: engine.research.UnitBonusesStat, mut out: str) {
+        row.selector.e13_cells(mut out)
+        row.value_raw.e13_cells(mut out)
+    }
+}
+
+impl E13Cells for engine.research.LocalRequirement {
+    fn e13_cells(row: engine.research.LocalRequirement, mut out: str) {
+        row.archetype_token.e13_cells(mut out)
+        row.amount_raw.e13_cells(mut out)
+    }
+}
+
+impl E13Cells for engine.research.ModuleNeed {
+    fn e13_cells(row: engine.research.ModuleNeed, mut out: str) {
+        row.group.e13_cells(mut out)
+        row.token.e13_cells(mut out)
+        row.amount.e13_cells(mut out)
+    }
+}
+
+impl E13Cells for engine.research.SubunitDesignsRow {
+    fn e13_cells(row: engine.research.SubunitDesignsRow, mut out: str) {
+        row.scope.e13_cells(mut out)
+        row.token.e13_cells(mut out)
+        row.stats.e13_cells(mut out)
+        row.transport.e13_cells(mut out)
+        row.fuel_factor.e13_cells(mut out)
+        row.combat_width.e13_cells(mut out)
+        row.group.e13_cells(mut out)
+        row.types.e13_cells(mut out)
+        row.affects_speed.e13_cells(mut out)
+        row.requirements.e13_cells(mut out)
+        row.essentials.e13_cells(mut out)
+        row.categories.e13_cells(mut out)
+        row.battalion_mults.e13_cells(mut out)
+        row.weights.e13_cells(mut out)
+        row.ordinal.e13_cells(mut out)
+        row.unlocked.e13_cells(mut out)
+        row.module_needs.e13_cells(mut out)
+        row.cost_modifier.e13_cells(mut out)
+        row.adjusters.e13_cells(mut out)
+    }
+}
+
+impl E13Cells for engine.research.LocalSubunitRow {
+    fn e13_cells(row: engine.research.LocalSubunitRow, mut out: str) {
+        row.country.e13_cells(mut out)
+        row.token.e13_cells(mut out)
+        row.requirements.e13_cells(mut out)
+    }
+}
+
+impl E13Cells for engine.research.Deployment {
+    fn e13_cells(row: engine.research.Deployment, mut out: str) {
+        row.status.e13_cells(mut out)
+        row.clones.e13_cells(mut out)
+    }
+}
+
+impl E13Cells for engine.projects.ProjectContextRow {
+    fn e13_cells(row: engine.projects.ProjectContextRow, mut out: str) {
+        row.province.e13_cells(mut out)
+        row.progress.e13_cells(mut out)
+        row.character_reference.e13_cells(mut out)
+        row.country_present.e13_cells(mut out)
+        row.country_reference.e13_cells(mut out)
+        row.scientist_present.e13_cells(mut out)
+        row.scientist_reference.e13_cells(mut out)
+        row.state_present.e13_cells(mut out)
+        row.state_reference.e13_cells(mut out)
+    }
+}
+
+impl E13Cells for engine.projects.ProjectHistoryRow {
+    fn e13_cells(row: engine.projects.ProjectHistoryRow, mut out: str) {
+        row.owner.e13_cells(mut out)
+        row.project.e13_cells(mut out)
+        row.ordinal.e13_cells(mut out)
+        row.prototype_reward_handle.e13_cells(mut out)
+        row.option_handle.e13_cells(mut out)
+        row.date.e13_cells(mut out)
+        row.context.e13_cells(mut out)
+    }
+}
+
+impl E13Cells for engine.projects.ProjectStateMachineState {
+    fn e13_cells(row: engine.projects.ProjectStateMachineState, mut out: str) {
+        row.current_offset.e13_cells(mut out)
+        row.state_enums.e13_cells(mut out)
+        row.not_completed.e13_cells(mut out)
+        row.phase_progress.e13_cells(mut out)
+        row.phase_target.e13_cells(mut out)
+        row.prototype_progress.e13_cells(mut out)
+        row.iterations.e13_cells(mut out)
+    }
+}
+
+impl E13Cells for engine.projects.ProjectRow {
+    fn e13_cells(row: engine.projects.ProjectRow, mut out: str) {
+        row.source_pointer.e13_cells(mut out)
+        row.owner.e13_cells(mut out)
+        row.local_id.e13_cells(mut out)
+        row.definition_id.e13_cells(mut out)
+        row.program_reference.e13_cells(mut out)
+        row.started.e13_cells(mut out)
+        row.completed.e13_cells(mut out)
+        row.state.e13_cells(mut out)
+    }
+}
+
+impl E13Cells for engine.projects.BreakthroughProgressRow {
+    fn e13_cells(row: engine.projects.BreakthroughProgressRow, mut out: str) {
+        row.owner.e13_cells(mut out)
+        row.specialization.e13_cells(mut out)
+        row.points.e13_cells(mut out)
+    }
+}
+
+impl E13Cells for engine.projects.SpecialFacilityFlagsRow {
+    fn e13_cells(row: engine.projects.SpecialFacilityFlagsRow, mut out: str) {
+        row.province.e13_cells(mut out)
+        row.flag.e13_cells(mut out)
+    }
+}
+
+impl E13Cells for engine.projects.ProgramAssignment {
+    fn e13_cells(row: engine.projects.ProgramAssignment, mut out: str) {
+        row.scientist.e13_cells(mut out)
+        row.target.e13_cells(mut out)
+        row.current.e13_cells(mut out)
+        row.timed.e13_cells(mut out)
+    }
+}
+
+impl E13Cells for engine.projects.ProgramDetailsOperand {
+    fn e13_cells(row: engine.projects.ProgramDetailsOperand, mut out: str) {
+        row.kind.e13_cells(mut out)
+        row.scientist.e13_cells(mut out)
+        row.token.e13_cells(mut out)
+        row.key.e13_cells(mut out)
+        row.ordinal.e13_cells(mut out)
+        row.assignment.e13_cells(mut out)
+        row.raw.e13_cells(mut out)
+    }
+}
+
+impl E13Cells for engine.projects.CountryOccupationStatusRow {
+    fn e13_cells(row: engine.projects.CountryOccupationStatusRow, mut out: str) {
+        row.country.e13_cells(mut out)
+        row.garrison_template.e13_cells(mut out)
+        row.default_law_present.e13_cells(mut out)
+        row.law_start.e13_cells(mut out)
+        row.law_len.e13_cells(mut out)
+        row.occupied.e13_cells(mut out)
+        row.occupied_reason.e13_cells(mut out)
+    }
+}
+
+impl E13Cells for engine.projects.LawRow {
+    fn e13_cells(row: engine.projects.LawRow, mut out: str) {
+        row.controller.e13_cells(mut out)
+        row.occupied.e13_cells(mut out)
+        row.state.e13_cells(mut out)
+        row.name_start.e13_cells(mut out)
+        row.name_len.e13_cells(mut out)
+    }
+}
+
+impl E13Cells for engine.projects.GroupLawRow {
+    fn e13_cells(row: engine.projects.GroupLawRow, mut out: str) {
+        row.controller.e13_cells(mut out)
+        row.occupied.e13_cells(mut out)
+        row.scope_country.e13_cells(mut out)
+        row.present.e13_cells(mut out)
+        row.name_start.e13_cells(mut out)
+        row.name_len.e13_cells(mut out)
+    }
+}
+
+impl E13Cells for engine.projects.ReserveManpowerRow {
+    fn e13_cells(row: engine.projects.ReserveManpowerRow, mut out: str) {
+        row.country.e13_cells(mut out)
+        row.ordinal.e13_cells(mut out)
+        row.source_country.e13_cells(mut out)
+        row.amount.e13_cells(mut out)
+    }
+}
+
+impl E13Cells for engine.projects.TemplateSelection {
+    fn e13_cells(row: engine.projects.TemplateSelection, mut out: str) {
+        row.country.e13_cells(mut out)
+        row.occupied.e13_cells(mut out)
+        row.state.e13_cells(mut out)
+        row.template.e13_cells(mut out)
+    }
+}
+
+impl E13Cells for engine.projects.StateGarrisonDataRow {
+    fn e13_cells(row: engine.projects.StateGarrisonDataRow, mut out: str) {
+        row.controller.e13_cells(mut out)
+        row.occupied.e13_cells(mut out)
+        row.state.e13_cells(mut out)
+        row.required_manpower.e13_cells(mut out)
+        row.strength_ratio.e13_cells(mut out)
+        row.garrison_required.e13_cells(mut out)
+        row.serialized_flag.e13_cells(mut out)
+        row.equipment.e13_cells(mut out)
+        row.equipment_failure.e13_cells(mut out)
+    }
+}
+
+impl E13Cells for engine.projects.ManpowerRow {
+    fn e13_cells(row: engine.projects.ManpowerRow, mut out: str) {
+        row.controller.e13_cells(mut out)
+        row.occupied.e13_cells(mut out)
+        row.state.e13_cells(mut out)
+        row.ordinal.e13_cells(mut out)
+        row.source_country.e13_cells(mut out)
+        row.amount.e13_cells(mut out)
+    }
+}
+
+impl E13Cells for engine.projects.StateGarrisonDataEquipmentRow {
+    fn e13_cells(row: engine.projects.StateGarrisonDataEquipmentRow, mut out: str) {
+        row.equipment_token.e13_cells(mut out)
+        row.archetype_token.e13_cells(mut out)
+        row.archetype_active.e13_cells(mut out)
+        row.required_raw.e13_cells(mut out)
+        row.required_lookup_raw.e13_cells(mut out)
+        row.allocated_raw.e13_cells(mut out)
+        row.weight_raw.e13_cells(mut out)
+    }
+}
+
+impl E13Cells for engine.projects.ResistanceRow {
+    fn e13_cells(row: engine.projects.ResistanceRow, mut out: str) {
+        row.state.e13_cells(mut out)
+        row.country.e13_cells(mut out)
+        row.level.e13_cells(mut out)
+        row.speed.e13_cells(mut out)
+        row.compliance.e13_cells(mut out)
+        row.compliance_speed.e13_cells(mut out)
+        row.active.e13_cells(mut out)
+    }
+}
+
+impl E13Cells for engine.projects.ResistanceMapIconsInputs {
+    fn e13_cells(row: engine.projects.ResistanceMapIconsInputs, mut out: str) {
+        row.markers.e13_cells(mut out)
+        row.controller.e13_cells(mut out)
+        row.receivers.e13_cells(mut out)
+    }
+}
+
+impl E13Cells for engine.projects.ResistanceAdded {
+    fn e13_cells(row: engine.projects.ResistanceAdded, mut out: str) {
+        row.value.e13_cells(mut out)
+        row.controller.e13_cells(mut out)
+        row.occupied.e13_cells(mut out)
+        put_text(mut out, row.localisation)
+    }
+}
+
+impl E13Cells for engine.projects.ResistanceHoverInputs {
+    fn e13_cells(row: engine.projects.ResistanceHoverInputs, mut out: str) {
+        row.resistance.e13_cells(mut out)
+        row.controller.e13_cells(mut out)
+        row.exile_host.e13_cells(mut out)
+        row.legitimacy.e13_cells(mut out)
+        row.flow_from.e13_cells(mut out)
+        row.flow.e13_cells(mut out)
+        row.gain_ratio.e13_cells(mut out)
+        row.added.e13_cells(mut out)
+        row.sources.e13_cells(mut out)
+        row.receivers.e13_cells(mut out)
+        row.effects.e13_cells(mut out)
+        row.effect_extras.e13_cells(mut out)
+    }
+}
+
+impl E13Cells for engine.projects.CharacterInputsTrait {
+    fn e13_cells(row: engine.projects.CharacterInputsTrait, mut out: str) {
+        row.token.e13_cells(mut out)
+        row.ordinal.e13_cells(mut out)
+    }
+}
+
+impl E13Cells for engine.projects.TraitRow {
+    fn e13_cells(row: engine.projects.TraitRow, mut out: str) {
+        row.character.e13_cells(mut out)
+        row.role.e13_cells(mut out)
+        row.start.e13_cells(mut out)
+        row.len.e13_cells(mut out)
+    }
+}
+
+impl E13Cells for engine.projects.CharacterInputsLeader {
+    fn e13_cells(row: engine.projects.CharacterInputsLeader, mut out: str) {
+        row.category.e13_cells(mut out)
+        row.owner.e13_cells(mut out)
+        row.skill_level.e13_cells(mut out)
+    }
+}
+
+impl E13Cells for engine.projects.OperativeRow {
+    fn e13_cells(row: engine.projects.OperativeRow, mut out: str) {
+        row.character.e13_cells(mut out)
+        row.reference.e13_cells(mut out)
+        row.leader.e13_cells(mut out)
+        row.start.e13_cells(mut out)
+        row.len.e13_cells(mut out)
+        row.name.e13_cells(mut out)
+        row.codename.e13_cells(mut out)
+        row.name_reason.e13_cells(mut out)
+        row.codename_reason.e13_cells(mut out)
+    }
+}
+
+impl E13Cells for engine.projects.ScientistRosterRow {
+    fn e13_cells(row: engine.projects.ScientistRosterRow, mut out: str) {
+        row.country.e13_cells(mut out)
+        row.ordinal.e13_cells(mut out)
+        row.character.e13_cells(mut out)
+        row.trait_count.e13_cells(mut out)
+        row.skill_count.e13_cells(mut out)
+        row.active.e13_cells(mut out)
+        row.injury_days.e13_cells(mut out)
+        row.template_visibility.e13_cells(mut out)
+        row.template_origin.e13_cells(mut out)
+    }
+}
+
+impl E13Cells for engine.projects.SkillRow {
+    fn e13_cells(row: engine.projects.SkillRow, mut out: str) {
+        row.character.e13_cells(mut out)
+        row.ordinal.e13_cells(mut out)
+        row.token.e13_cells(mut out)
+        row.level.e13_cells(mut out)
+        row.experience_raw.e13_cells(mut out)
+    }
+}
+
+impl E13Cells for engine.projects.UnitViewerEntryRow {
+    fn e13_cells(row: engine.projects.UnitViewerEntryRow, mut out: str) {
+        row.unit.e13_cells(mut out)
+        row.ordinal.e13_cells(mut out)
+        row.viewer.e13_cells(mut out)
+        row.level.e13_cells(mut out)
+    }
+}
+
+impl E13Cells for engine.projects.CountryRow {
+    fn e13_cells(row: engine.projects.CountryRow, mut out: str) {
+        row.country.e13_cells(mut out)
+        row.unit_modifier.e13_cells(mut out)
+    }
+}
+
+impl E13Cells for engine.projects.StateRow {
+    fn e13_cells(row: engine.projects.StateRow, mut out: str) {
+        row.state.e13_cells(mut out)
+        row.country.e13_cells(mut out)
+        row.network_modifier.e13_cells(mut out)
+    }
+}

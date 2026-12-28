@@ -1,0 +1,235 @@
+/// `parity_raw_map GAME USER CACHE OUT DXC RECORDING HOUR WIDTH HEIGHT [plain | behind | apart]`: opens the live map from nothing as the app does, with everything read from the game's own files, and tells what each stage took:
+/// the mount, each reader of the basis, the first hour, each part, the live map, its passes, the picture that is whole; then the same after the camera has gone to the ground, and for jumps to other hours.
+///
+/// An empty CACHE is a first start, one that an earlier run has filled a warm one. The driver's own store is another matter: whoever wants none sets `__GL_SHADER_DISK_CACHE_PATH` to an empty folder.
+/// OUT: a folder for the pictures at rest, or `-`.
+/// `plain`: the programs of the fills are not made ahead, and each group of parts waits for the one before, as it was before 27 December 2026. `behind`: the pipelines
+/// are made when the last part of the first picture is there, and not with each part. `apart`: nothing is made beside the readers of the basis (`map.world.Ahead`).
+namespace parity_raw_map
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let args = std.os.args()
+    if args.len() < 9 {
+        std.sys.Stdio.eprintln("usage: GAME USER CACHE OUT DXC RECORDING HOUR WIDTH HEIGHT [plain | behind | apart]")
+        return 2
+    }
+    let spans = std.sync.Mutex.new<Spans>(Spans { zero: std.perf.now_ns(), all: [] })
+    let code: u8 = provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.maths.C64, sys.files.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, shade.Loader, std.Unsafe } { provide { shade.Com } { provide { map.world.PartReader.Own } {
+        let done = try run(args, spans)
+        tell(spans)
+        if done is .Err(broken) {
+            std.sys.Stdio.eprintln("refused: ${broken.why}")
+        }
+        if done is .Err(_) { 1 } else { 0 }
+    } } }
+    let _ = std.sync.Mutex.into_inner(move spans)
+    code
+}
+
+struct Broken { why: str }
+bundle All = { map.world.Loading, map.world.PartReader, sys.maths.C64 }
+
+/// When something began and ended, in nanoseconds, and on which thread.
+struct Span { what: str, from_: u64, until: u64, thread: u64 }
+struct Spans { zero: u64, all: Vec<Span> }
+fn note(spans: std.sync.Mutex<Spans>, what: str, from_: u64) {
+    let (until, thread) = (std.perf.now_ns(), std.perf.thread_id())
+    spans.with { mut held => held.all.push(Span { what: what.clone(), from_, until, thread }) }
+}
+priv fn tenths(nanoseconds: u64) -> str { "${nanoseconds / 1_000_000}.${nanoseconds / 100_000 % 10}" }
+priv fn tell(spans: std.sync.Mutex<Spans>) needs { std.sys.Stdio } {
+    let (zero, all) = spans.with { mut held => (held.zero, held.all.clone()) }
+    all.sort_by { a, b => a.from_.cmp(b.from_) }
+    for one in all { std.sys.Stdio.eprintln("${tenths(one.from_.saturating_sub(zero))}\t${tenths(one.until.saturating_sub(zero))}\t${tenths(one.until.saturating_sub(one.from_))}\t${one.thread}\t${one.what}") }
+}
+
+priv fn number_of(text: str) -> i64 { content.parser.scan_i64(std.bytes.of_str(text)).stored() ?? 0 }
+
+@derive(Copy)
+struct Bench { args: view Vec<str>, screen: [u32; 2], spans: view std.sync.Mutex<Spans>, is_plain: bool, is_ahead: bool, beside: Option<view map.world.Ahead>, kernels: view std.sync.Channel<map.modes.Kernel>, marks: view sys.marks.Marks }
+
+priv fn run(args: Vec<str>, spans: std.sync.Mutex<Spans>) needs { All, std.sys.Env, std.sys.Stdio } fails { Broken } {
+    let (kernels, marks) = (std.sync.Channel.unbounded<map.modes.Kernel>(), sys.marks.Marks.new(true))
+    let beside = map.world.Ahead.new()
+    let done = try run_with(args, spans, kernels, beside, marks)
+    beside.close()
+    kernels.close_drain { move one => one.release() }
+    marks.stop()
+    marks.follow()
+    marks.close()
+    if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+}
+priv fn run_with(args: Vec<str>, spans: std.sync.Mutex<Spans>, kernels: std.sync.Channel<map.modes.Kernel>, beside: map.world.Ahead, marks: sys.marks.Marks) needs { All, std.sys.Env } fails { Broken } {
+    let bench = Bench { args, screen: [number_of(args[7]).to_u32(), number_of(args[8]).to_u32()], spans, is_plain: args.len() > 9 && args[9] == "plain", is_ahead: args.len() == 9 || args[9] == "apart", beside: if args.len() == 9 { .Some(beside) } else { .None }, kernels, marks }
+    let begun = std.perf.now_ns()
+    let card = wgpu.Card.open(wgpu.CardAsk.told(std.sys.Env.var("WGPU_ADAPTER_NAME"), std.sys.Env.var("WGPU_BACKEND"), .None)) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+    note(spans, "THE CARD", begun)
+    // The app has its card before a map is asked for.
+    spans.with { mut held => held.zero = std.perf.now_ns() }
+    let unpacker = record.file.Unpacker.open()
+    let opened = try record.file.Recording.open_runs(args[5], .Today, mut unpacker)
+    unpacker.close()
+    let shaders = shade.Store.open(args[4], .Some("${args[2]}/shaders"))
+    let done: Result<(), Broken> = match move opened {
+        .Err(_) => .Err(Broken { why: "cannot open ${args[5]}" })
+        .Ok(on) => {
+            on.hold_epochs()
+            let seen = try with_recording(bench, on, shaders, mut card)
+            on.close()
+            seen
+        }
+    }
+    shaders.close()
+    card.close()
+    if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+}
+
+/// The still map is read beside the programs that no file is needed for.
+priv fn with_recording(bench: Bench, on: record.file.Recording, shaders: shade.Store, mut card: wgpu.Card) needs { All } fails { Broken } {
+    let hand = card.again()
+    let ask = map.world.LoadAsk {
+        user_dir: bench.args[1].clone(), language: "english", game_version: "", program: "raw-map", texture_quality: 0, cache: .Some("${bench.args[2]}/map")
+        opening: map.world.Opening { options: map.input.options_of(settings.map.ViewerOptions.new(), usual(), .Full, true, false), placement: .None, viewport: bench.screen, interface: true }
+    }
+    if bench.beside is .Some(own) { match move own.hands.send(card.again()) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() } }
+    // As in the app: no part but the ground waits for these programs.
+    let (_, done) = map.world.beside({ =>
+        let _ = std.tasks.par_map_dynamic([0u64, 1, 2], 1) { which =>
+            let begun = std.perf.now_ns()
+            if which == 0 {
+                if !bench.is_plain { map.modes.Kernel.prepare(hand, bench.kernels) }
+                bench.kernels.close()
+            } else if bench.beside is .Some(own) { if which == 1 { own.compile(shaders) } else { own.paint(.Some(bench.marks)) } }
+            note(bench.spans, ["programs of the ground, ahead", "shaders of the first picture, ahead", "pictures of the ground, ahead"][which], begun)
+            true
+        }
+        true
+    }, { => try read_and_open(bench, on, ask, shaders, mut card) })
+    hand.close()
+    if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+}
+priv fn read_and_open(bench: Bench, on: record.file.Recording, ask: map.world.LoadAsk, shaders: shade.Store, mut card: wgpu.Card) needs { All } fails { Broken } {
+    let read = try basis_of(bench, on, ask, shaders)
+    if bench.beside is .Some(own) { own.is_read() }
+    let basis = (move read)?
+    let zero = bench.spans.with { mut held => held.zero }
+    for cost in basis.costs { bench.spans.with { mut held => held.all.push(Span { what: "basis: ${cost.what} (${tenths(cost.cycles / 4)} of a thread)", from_: std.num.max(cost.begun, zero), until: cost.ended, thread: 0 }) } }
+    let done = try opened_map(bench, on, basis, ask, shaders, mut card)
+    basis.close()
+    if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+}
+fn usual() -> content.settings.map_display.ResolvedMapSettings { content.settings.map_display.ResolvedMapSettings { graphics: content.settings.map_display.MapGraphics.default(), audio: content.settings.map_display.MapAudio.default(), visual_mods: .None } }
+
+priv fn basis_of(bench: Bench, on: record.file.Recording, ask: map.world.LoadAsk, shaders: shade.Store) -> map.world.Basis needs { All } fails { Broken } {
+    let begun = std.perf.now_ns()
+    let mount = mounted(bench, on)?
+    note(bench.spans, "THE MOUNT", begun)
+    let from_ = std.perf.now_ns()
+    let stop = content.layers.Stop.new()
+    let basis = map.world.Basis.load_ahead(move mount, ask, shaders, stop, bench.beside) catch {
+        content.Failure { why, .. } => fail Broken { why }
+        map.world.Changed { why } => fail Broken { why }
+    }
+    note(bench.spans, "THE BASIS", from_)
+    basis
+}
+/// The files that the recording was made with.
+priv fn mounted(bench: Bench, on: record.file.Recording) -> content.layers.Mount needs { All } fails { Broken } {
+    let unpacker = on.container.unpacker()
+    let read = try on.container.fact("session facts", mut unpacker)
+    unpacker.close()
+    let bytes: Vec<u8> = match move read { .Ok(.Some(fact)) => fact.bytes.clone(), .Ok(.None) => [], .Err(_) => [] }
+    if bytes.is_empty() { fail Broken { why: "the recording carries no files" } }
+    let length = bytes.len()
+    let pack = content.layers.Pack.open(.Held(bytes), length) catch { content.Failure { why, .. } => fail Broken { why } }
+    let nothing = content.layers.Roster { dlc: [], mods: [] }
+    let loaded = content.layers.Loaded { unproven: nothing.clone(), absent: nothing.clone(), order: nothing.clone(), shadowed: nothing.clone() }
+    let identity = content.layers.Identity { exe_hash: pack.exe_hash, vanilla_hash: pack.vanilla_hash, dlc: [], mods: [], loaded }
+    for layer in pack.layers {
+        if layer.role == .Dlc { identity.dlc.push(content.layers.Dlc { id: layer.id.clone(), hash: layer.hash, declared_checksum: .None }) }
+        if layer.role == .Mod { identity.mods.push(content.layers.Mod { id: layer.id.clone(), display_name: "", declared_version: "", hash: layer.hash }) }
+    }
+    let options = content.layers.ResolveOptions { game_dir: bench.args[0].clone(), user_dir: bench.args[1].clone(), cache_dir: bench.args[2].clone(), program: "raw-map", compares_later: true }
+    content.layers.mount_recorded(identity, .Some(move pack), "", options) catch { content.Failure { why, .. } => fail Broken { why } }
+}
+
+priv fn line_with(on: record.file.Recording, hour: i32) -> record.hour.Line fails { Broken } {
+    for back in 0..on.runs.len() {
+        let at = on.runs.len() - 1 - back
+        let (run, first, through) = (on.runs[at].directory.run, on.runs[at].directory.first, on.runs[at].directory.through)
+        if first <= hour && hour <= through { return record.hour.Line { id: 1, branch: record.hour.Branch { id: 1, tip: 0 }, stretches: [record.hour.Stretch { run, first, last: through, read_from: first, began: first }], joins: [], gaps: [], live: false } }
+    }
+    fail Broken { why: "no run of the recording holds hour $hour" }
+}
+
+/// What every picture has in common.
+@derive(Copy)
+struct Scene {
+    bench: Bench
+    on: view record.file.Recording
+    line: view record.hour.Line
+    kept: view record.hour.Kept
+    rules: view Result<Vec<exe.auxiliary.Rule>, content.Refused>
+    load: map.world.LoadGiven
+    passes: view shade.Passes
+    events: view content.events.LazyEvents
+    stop: view content.layers.Stop
+    wants: map.input.MapWants
+}
+fn Scene.files(of: Scene, held: map.view.Held) -> map.input.MapFiles from { of, held } {
+    map.input.MapFiles {
+        source: map.view.Source { on: of.on, held, line: of.line }, kept: of.kept, load: of.load, passes: of.passes, rules: of.rules, scripts: .Err("not read"), events: of.events, program: .None, cursors: .Err("not read"), folding: .Err("not read"), stop: of.stop
+    }
+}
+
+priv fn opened_map(bench: Bench, on: record.file.Recording, basis: map.world.Basis, ask: map.world.LoadAsk, shaders: shade.Store, mut card: wgpu.Card) needs { All } fails { Broken } {
+    let hour = number_of(bench.args[6]).to_i32()
+    let line = line_with(on, hour)?
+    let moment = map.hour.Moment.of(line, hour) catch { _ => fail Broken { why: "hour $hour lies in a gap" } }
+    let (viewer, camera, keymap, kept, shown_with) = (settings.map.ViewerOptions.new(), settings.map.Camera.new(), settings.keys.Keymap.usual(), record.hour.Kept.nothing(), usual())
+    let begun = std.perf.now_ns()
+    let place = map.input.opening_at(basis, on, kept, .Some(moment), viewer, bench.screen, map.input.window_projection(1.0f32))
+    let heights = map.layers.run.Heights { height: place.height, target: .None }
+    let own_reads = map.view.OwnReads.of(ask.opening.options, map.view.Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_bases: [] }, 1)
+    let (held, start) = map.view.Held.at_first_with(on, ask.opening.options, heights, basis.limits, own_reads, moment)
+    note(bench.spans, "THE FIRST HOUR", begun)
+    let rules: Result<Vec<exe.auxiliary.Rule>, content.Refused> = .Err(content.Refused { why: "not read" })
+    let shown = map.world.needed(basis, ask.opening.options, heights, true)
+    let first = map.world.before_picture(shown)
+    let order: Vec<Vec<map.world.Step>> = [first.clone(), [step for step in shown if !first.contains(step)], map.world.later(shown)]
+    let (hand, other, passes, events, stop, ring) = (card.again(), card.again(), shade.Passes.open(), content.events.LazyEvents.new(), content.layers.Stop.new(), wgpu.Ring.new())
+    let graphics = shown_with.graphics
+    let ahead = map.world.ViewAhead { passes, quality: map.ground.Quality { samples: graphics.samples, high_shaders: graphics.high_gfx_shaders, reflections: graphics.water_reflections }, format: .Bgra8Unorm, flags: start.flags(held) }
+    let of = Scene {
+        bench, on, line, kept, rules, load: map.world.LoadGiven { basis, card: hand, shaders, ask, ahead: if bench.is_ahead { .Some(ahead) } else { .None }, kernels: .Some(bench.kernels), beside: bench.beside, marks: .Some(bench.marks) }, passes, events, stop
+        wants: map.input.MapWants { options: viewer, settings: shown_with, camera, keymap, interface_scale: 1.0f32, is_muted: true }
+    }
+    let arrivals = std.sync.Channel.unbounded<map.world.Arrival>()
+    let (load, spans, is_plain) = (of.load, bench.spans, bench.is_plain)
+    let parts = map.world.Parts.nothing()
+    // A callback takes nothing out of what it is lent, so the first hour lies in a channel.
+    let hours = std.sync.Channel.unbounded<map.view.FirstHour>()
+    let _ = hours.send(move start)
+    let (_, done) = map.world.beside({ =>
+        let from_ = std.perf.now_ns()
+        if is_plain { for steps in order { let _ = try map.world.read_parts(load, steps, arrivals) } } else { let _ = try map.world.read_in_order(load, order, arrivals) }
+        arrivals.close()
+        note(spans, "ALL PARTS READ", from_)
+        true
+    }, { =>
+        let own: Vec<map.view.FirstHour> = []
+        if move hours.try_recv() is .Ok(one) { own.push(move one) }
+        let seen = try pictures(of, first, place, hour, move own, arrivals, mut held, mut parts, mut card, mut ring)
+        arrivals.close()
+        seen
+    })
+    hours.release()
+    arrivals.close_drain { move one => one.discard() }
+    parts.release()
+    ring.close()
+    passes.close()
+    events.close()
+    other.close()
+    hand.close()
+    if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+}

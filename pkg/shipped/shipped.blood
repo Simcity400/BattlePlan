@@ -1,0 +1,652 @@
+/// What a release writes into BattlePlan's programs, and what the desktop clears away behind the Rust app.
+namespace shipped
+
+/// Removes the Rust app's recording and game caches (decisions 7 and 297). Only the original names and cache headers qualify.
+/// library-index.json and shader-cache/v1 or v2 live in cache, scene-pipeline-cache.bin under data. An agent keeps all three in agent/cache.
+/// In their viewer folders and in recorder: form-cache, map-cache/executable, recorded and installed stack entries and empty lock slots.
+///
+/// On Windows `cache` and `data` are the same folder; on Linux `agent/cache` and `recorder` lie under `data` (`app-agent/src/sessions.rs:25`,
+/// `replay-settings/src/recorder_settings.rs:115`). Every number in a name must be canonical as Rust writes it (`01` is refused). A folder that
+/// holds a recording (`*.battleplan`), a link, or any name not on the allowlist stays whole and is logged in `left`; skipped links are logged too.
+///
+/// The standalone probe acquires the same exclusive instance.lock that the desktop holds for its lifetime.
+/// Both skip `agent/cache` while any agent session lock is held, and
+/// lock `.active` exclusively before clearing any `form-cache/<32 hex>` folder. If any lock cannot be had, nothing in its scope is deleted and
+/// the next start tries again. Check the opened parent and the original leaf identity, then delete by handle on Windows.
+///
+/// A build without releases takes nothing away: it may run beside an installed Rust app.
+/// Never in a frame, and on a task of its own.
+pub fn clear_old_files(made: update.Made, folders: sys.process.Folders) -> Vec<str> needs { std.sys.Fs, std.os.Libc, sys.files.Native } {
+    let left: Vec<str> = []
+    if made.releases is .None { return left }
+    let .Some(lock_file) = acquire_instance_lock(folders, mut left) else { return left }
+    defer std.sys.Fs.close_quiet(move lock_file)
+    clear_old_files_holding_instance(folders, { => false })
+}
+
+/// The released app already holds `folders.config()/instance.lock` in this process
+/// (on Windows a second handle to the same locked file in one process returns `WouldBlock`). Verifies `folders.config()` is
+/// BattlePlan's own folder and `instance.lock` exists as a plain file; otherwise deletes nothing and logs it in `left`.
+pub fn clear_old_files_holding_instance(folders: sys.process.Folders, stopping: () -> bool) -> Vec<str> needs { std.sys.Fs, std.os.Libc, sys.files.Native } {
+    let left: Vec<str> = []
+    if stopping() { return left }
+    let config = folders.config() catch { _ => { left.push("instance.lock"); return left } }
+    let .Some(profile) = open_root(config.clone(), mut left) else {
+        if left.is_empty() { left.push(at(config, "instance.lock")) }
+        return left
+    }
+    let lock_path = at(leaf_path(profile), "instance.lock")
+    if !is_plain_file(lock_path) {
+        left.push(lock_path)
+        return left
+    }
+    if (try folders.cache()) is .Ok(cache) {
+        if open_root(cache, mut left) is .Some(root) {
+            clear_app(root, mut left, stopping)
+        }
+    }
+    if stopping() { return left }
+    if (try folders.data()) is .Ok(data) {
+        if open_root(data, mut left) is .Some(chain) {
+            clear_pipeline(chain, mut left)
+            if enter(chain, ["agent"], mut left) is .Some(parent) { log_links(parent, mut left) }
+            if enter(chain, ["agent", "cache"], mut left) is .Some(agent) {
+                if agent_sessions_idle(chain, mut left) {
+                    clear_pipeline(agent, mut left)
+                    clear_app(agent, mut left, stopping)
+                } else {
+                    left.push(leaf_path(agent))
+                }
+            }
+            if !stopping() && enter(chain, ["recorder"], mut left) is .Some(recorder) { clear_content(recorder, mut left, stopping) }
+        }
+    }
+    left
+}
+
+/// The identity seen when we entered a directory or recognized a cache file.
+priv struct Step { path: str, id: std.sys.FileId }
+
+/// Verifies every existing ancestor of `config` has no link/junction, prepares `config` if absent, and locks `config/instance.lock` exclusively.
+priv fn acquire_instance_lock(folders: sys.process.Folders, mut left: Vec<str>) -> Option<std.os.Fd> needs { std.sys.Fs } {
+    let config = folders.config() catch { _ => { left.push("instance.lock"); return .None } }
+    if !is_own_app_folder(config) {
+        left.push(config)
+        return .None
+    }
+    if !ancestors_have_no_links(config, mut left) { return .None }
+    if (try std.sys.Fs.stat(config)) is .Err(refused) && refused.kind is .NotFound {
+        if (try std.sys.Fs.make_dir_all(config)) is .Err(_) {
+            left.push(at(config, "instance.lock"))
+            return .None
+        }
+    }
+    let .Some(chain) = open_root(config.clone(), mut left) else { return .None }
+    let lock_path = at(leaf_path(chain), "instance.lock")
+    match (try std.sys.Fs.stat(lock_path)) {
+        .Ok(about) => if !(about.kind is .File) {
+            left.push(lock_path)
+            return .None
+        }
+        .Err(refused) => if !(refused.kind is .NotFound) {
+            left.push(lock_path)
+            return .None
+        }
+    }
+    let file = std.sys.Fs.open(lock_path, .ReadWriteCreate) catch { _ => {
+        left.push(lock_path)
+        return .None
+    } }
+    if (try std.sys.Fs.lock(file, .ExclusiveNonBlocking)) is .Err(_) {
+        std.sys.Fs.close_quiet(move file)
+        left.push(lock_path)
+        return .None
+    }
+    .Some(move file)
+}
+
+/// Whether every existing path component of `path` up to the filesystem root is a real directory with a stable `FileId` (never a link/junction).
+priv fn ancestors_have_no_links(path: str, mut left: Vec<str>) -> bool needs { std.sys.Fs } {
+    let layout = sys.process.Layout.current()
+    let norm = if layout is .Windows { path.replace("/", "\\") } else { path.clone() }
+    let cur = norm
+    loop {
+        let parent = std.path.parent_in(if layout is .Windows { .Windows } else { .Posix }, cur) catch { std.NotFound {} => break }
+        if parent == cur { break }
+        match (try std.sys.Fs.stat(cur)) {
+            .Ok(about) => if !(about.kind is .Dir) || about.file_id() is .None {
+                left.push(cur)
+                return false
+            }
+            .Err(refused) => if !(refused.kind is .NotFound) {
+                left.push(cur)
+                return false
+            }
+        }
+        cur = parent
+    }
+    true
+}
+
+/// Checks whether any existing headless session under `data/agent/sessions` holds its `lock` or `.owner` file. Never creates files.
+priv fn agent_sessions_idle(data_chain: [Step], mut left: Vec<str>) -> bool needs { std.sys.Fs } {
+    let .Some(sessions) = enter(data_chain, ["agent", "sessions"], mut left) else { return true }
+    let folder = leaf_path(sessions)
+    for entry in listed(sessions, mut left) {
+        let path = at(folder, entry.name)
+        if entry.kind is .File && entry.name.ends_with(".owner") {
+            if !file_unlocked(path) { return false }
+        } else if entry.kind is .Dir {
+            let lock_path = at(path, "lock")
+            if is_plain_file(lock_path) && !file_unlocked(lock_path) { return false }
+        }
+    }
+    true
+}
+
+priv fn file_unlocked(path: str) -> bool needs { std.sys.Fs } {
+    let file = std.sys.Fs.open(path, .ReadWrite) catch { _ => return false }
+    let ok = (try std.sys.Fs.lock(file, .ExclusiveNonBlocking)).is_ok()
+    std.sys.Fs.close_quiet(move file)
+    ok
+}
+
+/// The old index and game caches.
+/// All other loose files directly in the folder (such as `.tmp.<pid>.<n>` or `library-index.tmp.<n>`) stay untouched.
+priv fn clear_app(chain: [Step], mut left: Vec<str>, stopping: () -> bool) needs { std.sys.Fs, std.os.Libc, sys.files.Native } {
+    clear_shaders(chain, mut left)
+    let index_path = at(leaf_path(chain), "library-index.json")
+    match (try std.sys.Fs.stat(index_path)) {
+        .Ok(about) => if about.kind is .File {
+            let _ = remove_checked(chain, index_path, about.file_id(), mut left)
+        } else {
+            left.push(index_path)
+        }
+        .Err(refused) => if !(refused.kind is .NotFound) { left.push(index_path) }
+    }
+    if enter(chain, ["viewer"], mut left) is .Some(viewer) { clear_content(viewer, mut left, stopping) }
+}
+
+priv fn clear_content(chain: [Step], mut left: Vec<str>, stopping: () -> bool) needs { std.sys.Fs, std.os.Libc, sys.files.Native } {
+    log_links(chain, mut left)
+    if enter(chain, ["form-cache"], mut left) is .Some(forms) {
+        let forms_dir = leaf_path(forms)
+        for entry in listed(forms, mut left) {
+            if stopping() { return }
+            let entry_path = at(forms_dir, entry.name)
+            if entry.kind is .Dir && is_hex(entry.name, 32) {
+                if enter(forms, [entry.name.clone()], mut left) is .Some(sub) {
+                    clear_form_dir(sub, mut left, stopping)
+                }
+            } else if is_link_path(entry_path) {
+                left.push(entry_path)
+            }
+        }
+        remove_empty_checked(forms, mut left)
+    }
+    if stopping() { return }
+    let .Some(map) = enter(chain, ["map-cache"], mut left) else { return }
+    log_links(map, mut left)
+    if enter(map, ["executable"], mut left) is .Some(entries) { clear_map_dir(entries, .Executable, mut left) }
+    if enter(map, ["stacks"], mut left) is .Some(stacks) { clear_stacks(stacks, mut left) }
+    remove_empty_checked(map, mut left)
+}
+
+/// The old desktop writes these outside viewer. The current app keeps its own
+/// pipelines.bin, shaders and content-hashes, even when they lie next to them.
+priv fn clear_pipeline(chain: [Step], mut left: Vec<str>) needs { std.sys.Fs, std.os.Libc, sys.files.Native } {
+    let pipeline = at(leaf_path(chain), "scene-pipeline-cache.bin")
+    if plain_id(pipeline) is .Some(id) {
+        if has_header(pipeline, id, 41, true) { let _ = remove_checked(chain, pipeline, .Some(id), mut left) }
+        else { left.push(pipeline) }
+    } else if is_link_path(pipeline) { left.push(pipeline) }
+}
+
+priv fn clear_shaders(chain: [Step], mut left: Vec<str>) needs { std.sys.Fs, std.os.Libc, sys.files.Native } {
+    if enter(chain, ["shader-cache"], mut left) is .Some(shaders) {
+        for version in ["v1", "v2"] {
+            if enter(shaders, [version.clone()], mut left) is .Some(entries) { clear_map_dir(entries, .Shader, mut left) }
+        }
+        remove_empty_checked(shaders, mut left)
+    }
+}
+
+priv fn log_links(chain: [Step], mut left: Vec<str>) needs { std.sys.Fs } {
+    for entry in listed(chain, mut left) {
+        if entry.kind is .Symlink || entry.kind is .Other { left.push(at(leaf_path(chain), entry.name)) }
+    }
+}
+
+/// Rust's SavedIn::of. The three-digit lock slot is shared by several
+/// installed states. If any slot is busy, leave the installed states alone.
+priv fn clear_stacks(stacks: [Step], mut left: Vec<str>) needs { std.sys.Fs, std.os.Libc, sys.files.Native } {
+    let idle = clear_slots(stacks, mut left)
+    for entry in listed(stacks, mut left) {
+        if entry.kind is .Symlink || entry.kind is .Other {
+            left.push(at(leaf_path(stacks), entry.name))
+            continue
+        }
+        if !is_hex(entry.name, 16) { continue }
+        let .Some(stack) = enter(stacks, [entry.name.clone()], mut left) else { continue }
+        for state in listed(stack, mut left) {
+            if state.kind is .Symlink || state.kind is .Other {
+                left.push(at(leaf_path(stack), state.name))
+            } else if state.name == "recorded" || (idle && is_installed(state.name)) {
+                if enter(stack, [state.name.clone()], mut left) is .Some(saved) {
+                    clear_saved_dir(saved, mut left)
+                }
+            }
+        }
+        remove_empty_checked(stack, mut left)
+    }
+    remove_empty_checked(stacks, mut left)
+}
+
+priv fn clear_slots(stacks: [Step], mut left: Vec<str>) -> bool needs { std.sys.Fs, std.os.Libc, sys.files.Native } {
+    let before = left.len()
+    let .Some(slots) = enter(stacks, [".locks"], mut left) else { return left.len() == before }
+    for entry in listed(slots, mut left) {
+        let path = at(leaf_path(slots), entry.name)
+        if entry.kind is .Symlink || entry.kind is .Other { left.push(path); continue }
+        if !is_hex(entry.name, 3) { continue }
+        let about = std.sys.Fs.stat(path) catch { _ => { left.push(path); continue } }
+        if !(about.kind is .File) || !file_unlocked(path) { left.push(path); continue }
+        if about.len == 0 { let _ = remove_checked(slots, path, about.file_id(), mut left) }
+    }
+    remove_empty_checked(slots, mut left)
+    left.len() == before
+}
+
+priv fn is_installed(name: str) -> bool {
+    if name == "installed-none" { return true }
+    let words = name.split("-")
+    // Before Rust added the game tag, the files tag stood alone.
+    (words.len() == 2 || words.len() == 3) && words[0] == "installed" && is_hex(words[1], 16)
+        && (words.len() == 2 || words[2] == "none" || is_hex(words[2], 16))
+}
+
+priv enum Cache { Map, Shader, Executable }
+
+priv fn cache_file(name: str, kind: Cache) -> bool {
+    match kind {
+        .Map => is_map_file(name)
+        .Shader => name.len() == 68 && name.ends_with(".bin") && is_hex(name[0..64], 64)
+        .Executable => name == "installed-tables.bin"
+    }
+}
+
+/// Clears one `form-cache/<32 hex>` folder, under the lock on its `.active` (which a program at work in it shares) if it has one.
+priv fn clear_form_dir(chain: [Step], mut left: Vec<str>, stopping: () -> bool) needs { std.sys.Fs, std.os.Libc, sys.files.Native } {
+    let folder = leaf_path(chain)
+    let active_path = at(folder, ".active")
+    match (try std.sys.Fs.stat(active_path)) {
+        .Err(refused) => if !(refused.kind is .NotFound) {
+            left.push(folder)
+        } else if clear_form_files(chain, mut left, stopping) {
+            remove_empty_checked(chain, mut left)
+        }
+        .Ok(about) => {
+            if !(about.kind is .File) {
+                left.push(active_path)
+                left.push(folder)
+                return
+            }
+            let file = std.sys.Fs.open(active_path, .ReadWrite) catch { _ => {
+                left.push(folder)
+                return
+            } }
+            let is_ours = (try std.sys.Fs.lock(file, .ExclusiveNonBlocking)).is_ok()
+            let is_gone = is_ours && clear_form_files(chain, mut left, stopping)
+            std.sys.Fs.close_quiet(move file)
+            if !is_ours { left.push(folder) }
+            if is_gone && remove_checked(chain, active_path, about.file_id(), mut left) { remove_empty_checked(chain, mut left) }
+        }
+    }
+}
+
+/// Takes everything but `.active` out of the folder and says whether that is done. One entry that is not a plain file with a name of the
+/// Rust app (a recording, a link, anything unexpected), and nothing is taken: the folder is logged in `left`.
+priv fn clear_form_files(chain: [Step], mut left: Vec<str>, stopping: () -> bool) -> bool needs { std.sys.Fs, std.os.Libc, sys.files.Native } {
+    let folder = leaf_path(chain)
+    let to_delete: Vec<Step> = []
+    let is_known = true
+    for entry in listed(chain, mut left) {
+        if stopping() { return false }
+        let path = at(folder, entry.name)
+        let .Some(id) = plain_id(path) else {
+            left.push(path)
+            is_known = false
+            continue
+        }
+        if !is_form(entry.name) {
+            is_known = false
+        } else if entry.name != ".active" {
+            to_delete.push(Step { path, id })
+        }
+    }
+    if !is_known {
+        left.push(folder)
+        return false
+    }
+    let is_gone = true
+    for file in to_delete {
+        if stopping() { return false }
+        if !remove_checked(chain, file.path, .Some(file.id), mut left) { is_gone = false }
+    }
+    is_gone
+}
+
+/// Clears `map-cache/stacks/<16 hex>/recorded`: if any direct child is a recording, link, or unexpected name, keeps `recorded` whole and logs it.
+priv fn clear_saved_dir(recorded: [Step], mut left: Vec<str>) needs { std.sys.Fs, std.os.Libc, sys.files.Native } {
+    let folder = leaf_path(recorded)
+    let entries = listed(recorded, mut left)
+    let subs: Vec<str> = []
+    let veto = false
+    for entry in entries {
+        let path = at(folder, entry.name)
+        let is_dir = match (try std.sys.Fs.stat(path)) {
+            .Ok(about) => about.kind is .Dir
+            .Err(_) => false
+        }
+        if !is_dir {
+            if is_link_path(path) { left.push(path) }
+            veto = true
+            continue
+        }
+        if !is_word(entry.name) {
+            veto = true
+            continue
+        }
+        subs.push(entry.name.clone())
+    }
+    if veto {
+        left.push(folder)
+        return
+    }
+    for name in subs {
+        if enter(recorded, [name.clone()], mut left) is .Some(sub) {
+            clear_map_dir(sub, .Map, mut left)
+        }
+    }
+    remove_empty_checked(recorded, mut left)
+}
+
+/// Clears one `map-cache/stacks/<16 hex>/recorded/<word>` folder ONLY when every entry inside is a plain file with a
+/// canonical Rust name and `BPCACHE` header.
+priv fn clear_map_dir(chain: [Step], kind: Cache, mut left: Vec<str>) needs { std.sys.Fs, std.os.Libc, sys.files.Native } {
+    let folder = leaf_path(chain)
+    let entries = listed(chain, mut left)
+    let to_delete: Vec<Step> = []
+    let veto = false
+    for entry in entries {
+        let path = at(folder, entry.name)
+        let .Some(id) = plain_id(path) else {
+            left.push(path)
+            veto = true
+            continue
+        }
+        let is_ours = (is_stage(entry.name) && has_header(path, id, 8, false)) || (cache_file(entry.name, kind) && has_header(path, id, 76, false))
+        if !is_ours {
+            veto = true
+            continue
+        }
+        to_delete.push(Step { path, id })
+    }
+    if veto {
+        left.push(folder)
+        return
+    }
+    let all_gone = true
+    for file in to_delete {
+        if !remove_checked(chain, file.path, .Some(file.id), mut left) { all_gone = false }
+    }
+    if all_gone { remove_empty_checked(chain, mut left) }
+}
+
+priv fn at(folder: str, name: str) -> str { sys.process.joined(sys.process.Layout.current(), folder, name) }
+priv fn leaf_path(chain: [Step]) -> str { chain[chain.len() - 1].path.clone() }
+
+/// Whether `path` is a real directory (not a symlink or junction) and reports a stable file identity.
+priv fn folder_id(path: str) -> Option<std.sys.FileId> needs { std.sys.Fs } {
+    let looked = try std.sys.Fs.stat(path)
+    if looked is .Ok(about) && about.kind is .Dir { about.file_id() } else { .None }
+}
+priv fn plain_id(path: str) -> Option<std.sys.FileId> needs { std.sys.Fs } {
+    let about = std.sys.Fs.stat(path) catch { _ => return .None }
+    if about.kind is .File { about.file_id() } else { .None }
+}
+priv fn is_plain_file(path: str) -> bool needs { std.sys.Fs } {
+    let looked = try std.sys.Fs.stat(path)
+    if looked is .Ok(about) { about.kind is .File } else { false }
+}
+priv fn is_link_path(path: str) -> bool needs { std.sys.Fs } {
+    let looked = try std.sys.Fs.stat(path)
+    if looked is .Ok(about) { !(about.kind is .File) && !(about.kind is .Dir) } else { false }
+}
+
+/// Whether `path` is BattlePlan's own app folder (`BattlePlan` on Windows, `battleplan` on Linux), absolute, with no `.` or `..` segments.
+priv fn is_own_app_folder(path: str) -> bool {
+    let layout = sys.process.Layout.current()
+    if !sys.process.is_absolute(layout, path) { return false }
+    let norm = if layout is .Windows { path.replace("/", "\\") } else { path.clone() }
+    let sep = if layout is .Windows { "\\" } else { "/" }
+    let last: str = ""
+    for part in norm.split(sep) {
+        if part == "." || part == ".." { return false }
+        if !part.is_empty() { last = part.clone() }
+    }
+    if last.is_empty() { return false }
+    let app = layout.app_folder()
+    if layout is .Windows { std.text.eq_ignore_ascii_case(last, app) } else { last == app }
+}
+
+/// Opens a root folder of ours (`folders.cache()`, `folders.data()`, or `folders.config()`), verifying it is BattlePlan's own folder
+/// and recording the identity of every ancestor directory up to the filesystem root. Refuses shared folders and links/junctions and logs them in `left`.
+priv fn open_root(path: str, mut left: Vec<str>) -> Option<Vec<Step>> needs { std.sys.Fs } {
+    let looked = try std.sys.Fs.stat(path)
+    if looked is .Err(refused) && refused.kind is .NotFound { return .None }
+    if !is_own_app_folder(path) {
+        left.push(path.clone())
+        return .None
+    }
+    let layout = sys.process.Layout.current()
+    let norm = if layout is .Windows { path.replace("/", "\\") } else { path.clone() }
+    let reversed: Vec<Step> = []
+    let cur = norm
+    loop {
+        let parent = std.path.parent_in(if layout is .Windows { .Windows } else { .Posix }, cur) catch { std.NotFound {} => break }
+        if parent == cur { break }
+        let .Some(id) = folder_id(cur) else {
+            // A symlink/junction above or at the root, or a filesystem without stable file IDs: refuse and log the skipped path.
+            left.push(cur.clone())
+            return .None
+        }
+        reversed.push(Step { path: cur.clone(), id })
+        cur = parent
+    }
+    if reversed.is_empty() {
+        left.push(path.clone())
+        return .None
+    }
+    let out: Vec<Step> = Vec.with_capacity(reversed.len())
+    let i = reversed.len()
+    while i > 0 {
+        i -= 1
+        out.push(Step { path: reversed[i].path.clone(), id: reversed[i].id })
+    }
+    .Some(out)
+}
+
+/// Whether every directory in `chain` is still a real directory with the exact same `FileId` observed when entering it.
+priv fn chain_intact(chain: [Step]) -> bool needs { std.sys.Fs } {
+    if chain.is_empty() { return false }
+    for step in chain {
+        if folder_id(step.path) != .Some(step.id) { return false }
+    }
+    true
+}
+
+/// Steps down from an already-verified folder chain into real child folders, recording each child's `FileId`.
+/// Any link/junction or non-directory encountered where a child folder is expected is logged in `left`.
+priv fn enter(chain: [Step], names: [str], mut left: Vec<str>) -> Option<Vec<Step>> needs { std.sys.Fs } {
+    if !chain_intact(chain) {
+        left.push(leaf_path(chain))
+        return .None
+    }
+    let out: Vec<Step> = []
+    for step in chain { out.push(Step { path: step.path.clone(), id: step.id }) }
+    let cur = leaf_path(chain)
+    for name in names {
+        let next = at(cur, name)
+        let looked = try std.sys.Fs.stat(next)
+        match looked {
+            .Ok(about) => {
+                if !(about.kind is .Dir) {
+                    left.push(next.clone())
+                    return .None
+                }
+                let .Some(id) = about.file_id() else {
+                    left.push(next.clone())
+                    return .None
+                }
+                out.push(Step { path: next.clone(), id })
+                cur = next
+            }
+            .Err(refused) => {
+                if !(refused.kind is .NotFound) { left.push(next.clone()) }
+                return .None
+            }
+        }
+    }
+    .Some(out)
+}
+
+/// What a verified folder holds. If the chain changed or cannot be listed, logs the folder in `left` and returns empty.
+priv fn listed(chain: [Step], mut left: Vec<str>) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } {
+    let folder = leaf_path(chain)
+    if !chain_intact(chain) {
+        left.push(folder)
+        return []
+    }
+    match move (try std.sys.Fs.list(folder)) {
+        .Ok(entries) => entries
+        .Err(refused) => {
+            if !(refused.kind is .NotFound) { left.push(folder) }
+            []
+        }
+    }
+}
+
+/// Delete a single leaf relative to the directory we verified. An exchanged
+/// parent (including a junction) cannot redirect unlink_at to its replacement.
+priv fn unlink_child(parent: Step, name: str, expected: std.sys.FileId, directory: bool, mut left: Vec<str>) -> bool needs { std.sys.Fs, std.os.Libc, sys.files.Native } {
+    let dir = std.os.DirFd.open_dir_nofollow(parent.path) catch { _ => return false }
+    defer std.os.DirFd.close_quiet(move dir)
+    let held = dir.borrow().fstat() catch { _ => return false }
+    if std.sys.stat_meta(held).file_id() != .Some(parent.id) { return false }
+    let child = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW) catch { _ => return false }
+    let about = std.sys.stat_meta(child)
+    if about.file_id() != .Some(expected) { return false }
+    if directory { if !(about.kind is .Dir) { return false } }
+    else if !(about.kind is .File) { return false }
+    remove_observed(dir, parent.path, name, expected, directory, mut left)
+}
+
+priv fn remove_observed(dir: std.os.DirFd, parent: str, name: str, expected: std.sys.FileId, directory: bool, mut left: Vec<str>) -> bool needs { std.sys.Fs, std.os.Libc, sys.files.Native } {
+    if std.os.target() is .Windows { return sys.files.delete_same_windows(at(parent, name), expected) }
+    // On Linux unlinkat acts on a name. Take that name out of circulation
+    // first, then check what actually moved, entirely relative to held fds.
+    if std.os.target() is .Linux {
+        let nonce = sys.files.Native.file_nonce()
+        if nonce == 0 { return false }
+        let pocket = ".battleplan-clear-$nonce"
+        if (try dir.mkdir_at_bytes(pocket, 448u32)) is .Err(_) { return false } // 0700
+        defer { let _ = try dir.unlink_at(pocket, std.os.AT_REMOVEDIR) }
+        let held = dir.open_dir_at_nofollow(pocket) catch { _ => return false }
+        defer std.os.DirFd.close_quiet(move held)
+        if sys.files.Native.move_leaf(dir.raw_fd(), held.raw_fd(), name) == 0 { return false }
+        if (try held.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)) is .Ok(taken) {
+            let about = std.sys.stat_meta(taken)
+            let kind = if directory { about.kind is .Dir } else { about.kind is .File }
+            if kind && about.file_id() == .Some(expected) {
+                let flags = if directory { std.os.AT_REMOVEDIR } else { 0 }
+                if (try held.unlink_at(name, flags)) is .Ok(_) { return true }
+            }
+        }
+        // A second writer may already own the live name. Keep both and
+        // report exactly where the displaced entry can be found.
+        if sys.files.Native.move_leaf(held.raw_fd(), dir.raw_fd(), name) == 0 {
+            left.push(at(at(parent, pocket), name))
+        }
+    }
+    false
+}
+
+priv fn remove_checked(chain: [Step], path: str, expected: Option<std.sys.FileId>, mut left: Vec<str>) -> bool needs { std.sys.Fs, std.os.Libc, sys.files.Native } {
+    if expected is .Some(id) && chain_intact(chain) {
+        let parent: view Step = chain[chain.len() - 1]
+        let start = parent.path.len() + 1
+        if start < path.len() && unlink_child(parent, path[start..].clone(), id, false, mut left) { return true }
+    }
+    left.push(path.clone())
+    false
+}
+
+priv fn remove_empty_checked(chain: [Step], mut left: Vec<str>) needs { std.sys.Fs, std.os.Libc, sys.files.Native } {
+    if chain.len() < 2 || !chain_intact(chain) { return }
+    let child: view Step = chain[chain.len() - 1]
+    let parent: view Step = chain[chain.len() - 2]
+    if std.os.target() is .Linux {
+        let names = std.sys.Fs.list(child.path) catch { _ => return }
+        if !names.is_empty() { return }
+    }
+    let _ = unlink_child(parent, child.path[parent.path.len() + 1..].clone(), child.id, true, mut left)
+}
+
+priv fn is_stage(name: str) -> bool {
+    let parts = name.split(".")
+    parts.len() == 4 && parts[0] == "" && parts[1] == "tmp" && is_number(parts[2]) && is_number(parts[3])
+}
+/// Only the exact names the Rust app wrote into `form-cache/<32hex>/`:
+/// `.active`, `.used`, `.bp-form-cache`, `<32hex>.form`, `<32hex>.rows`,
+/// `header-<branch>-<16hex>.bin`, `{carry,monthly,shut,feed}-<32hex>.bin`, and their `.<pid>.<seq>.tmp` staging copies.
+priv fn is_form(name: str) -> bool {
+    if name == ".active" || name == ".used" || name == ".bp-form-cache" { return true }
+    let parts = name.split(".")
+    let is_whole = parts.len() == 2 || (parts.len() == 5 && is_number(parts[2]) && is_number(parts[3]) && parts[4] == "tmp")
+    if !is_whole { return false }
+    if parts[1] == "bin" { return is_form_bin(parts[0]) }
+    is_hex(parts[0], 32) && (parts[1] == "form" || parts[1] == "rows")
+}
+/// Only the `.bin` names the Rust app wrote into `form-cache` (`header-<branch>-<16hex>.bin`, `{carry,monthly,shut,feed}-<32hex>.bin`).
+priv fn is_form_bin(stem: str) -> bool {
+    let parts = stem.split("-")
+    if parts.len() == 3 && parts[0] == "header" { return is_number(parts[1]) && is_hex(parts[2], 16) }
+    parts.len() == 2 && (parts[0] == "carry" || parts[0] == "monthly" || parts[0] == "shut" || parts[0] == "feed") && is_hex(parts[1], 32)
+}
+priv fn is_map_file(name: str) -> bool {
+    let parts = name.split(".")
+    parts.len() == 2 && is_word(parts[0]) && parts[1] == "bin"
+}
+/// Whether a file has at least `min_bytes` and begins as the Rust app's map data does (`BPCACHE\x01` or `BPCACHE\x02`).
+priv fn has_header(path: str, expected: std.sys.FileId, min_bytes: u64, pipeline: bool) -> bool needs { std.sys.Fs } {
+    let file = std.sys.Fs.open(path, .Read) catch { std.sys.IoError { .. } => return false }
+    defer std.sys.Fs.close_quiet(move file)
+    let opened = std.sys.Fs.stat_fd(file) catch { _ => return false }
+    if opened.file_id() != .Some(expected) { return false }
+    let head = std.bytes.Bytes.with_capacity(min_bytes)
+    let read = try std.sys.Fs.read_at(file, 0, min_bytes, mut head)
+    if !(read is .Ok(count) && count >= min_bytes) { return false }
+    let bytes = head.view_of()
+    if pipeline { return bytes[..8] == b"BPPCA001" }
+    bytes[..7] == b"BPCACHE" && (bytes[7] == 1 || bytes[7] == 2)
+}
+
+/// Canonical base-10 unsigned integer as Rust `Display` writes it (`"0"` or starts with `'1'..'9'`; `"00"` and `"01"` are refused).
+priv fn is_number(text: str) -> bool {
+    !text.is_empty() && (text.len() == 1 || text.byte(0) != '0') && std.bytes.of_str(text).all({ byte => byte >= '0' && byte <= '9' })
+}
+priv fn is_hex(text: str, length: u64) -> bool { text.len() == length && std.bytes.of_str(text).all({ byte => (byte >= '0' && byte <= '9') || (byte >= 'a' && byte <= 'f') }) }
+priv fn is_word(text: str) -> bool {
+    !text.is_empty() && std.bytes.of_str(text).all({ byte => std.text.is_ascii_alpha(byte) || (byte >= '0' && byte <= '9') || byte == '_' || byte == '-' })
+}

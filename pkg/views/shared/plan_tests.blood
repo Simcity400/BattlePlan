@@ -1,0 +1,115 @@
+namespace views.shared
+
+priv fn line_country(id: str, tag: str, seed: u32) -> LineCountry { LineCountry { id: id.clone(), tag: tag.clone(), seed, is_offered: true, key: "$tag#$seed", who: Who { name: value.text_or(.Some("The $tag"), value.Reason.of("")), paint: .None, art: .None } } }
+priv fn stay(slot: u32, tag: str, first: i32, last: Option<i32>) -> facts.shared.Stay { facts.shared.Stay { slot, tag: tag.clone(), taken: first, first, last } }
+/// Germany holds slot 1 all the time, slot 2 goes from England to France at hour 50, and slot 3 is Italy's and Spain's at once.
+priv fn made_tenancy() -> Tenancy {
+    let ids: Map<str, u32> = Map.new()
+    for (at, tag) in [(0u32, "GER"), (1, "ENG"), (2, "FRA"), (3, "ITA"), (4, "SPR")] { ids.insert(tag.clone(), at) }
+    Tenancy {
+        hour: 100, held: record.hour.Held.EVER, mark: 0, refused: .None, ids
+        stays: [stay(1, "GER", 0, .None), stay(2, "ENG", 0, .Some(49)), stay(2, "FRA", 50, .None), stay(3, "ITA", 0, .None), stay(3, "SPR", 0, .None)]
+        owners: [0, 1, 2, 3, 4], by_slot: [0, 1, 2, 3, 4]
+        countries: [line_country("GER", "GER", 1), line_country("ENG", "ENG", 2), line_country("FRA", "FRA", 2), line_country("ITA", "ITA", 3), line_country("SPR", "SPR", 3)]
+    }
+}
+priv fn standing_work() -> Work {
+    let work = Work.nothing()
+    work.tenancy = [made_tenancy()]
+    work
+}
+priv fn planned(options: Options, look: LinesLook, keys: [u64], top: [u64]) -> ChartPlan fails { Fault } {
+    let work = standing_work()
+    let plot = Plot.of(options, look, work)?
+    let admitted: Vec<u64> = [key for key in keys if plot.admits(key)]
+    let sizes: Vec<Option<i64>> = [.None for _ in admitted]
+    plot.plan(work, PartLooks { parts: [], looks: [] }, admitted, top, sizes, 10, 100)
+}
+priv fn spelled_lines(plan: ChartPlan) -> Vec<str> { [line.spelled.clone() for line in plan.lines] }
+
+test "a line is a country's, and what two countries hold at once is nobody's" {
+    let plan = planned(holding_options([]), LinesLook { of: .Countries }, [1, 2, 3], [])?
+    assert spelled_lines(plan) == ["GER", "ENG", "FRA"]
+    let england: Vec<Segment> = [Segment { key: 2, first: 10, last: 49 }]
+    let nobodys: Vec<Segment> = [Segment { key: 3, first: 10, last: 100 }]
+    assert plan.lines[1].segments == england && plan.nobodys == nobodys && plan.follow is .None
+}
+
+test "of a ranking the first are drawn, the followed one, and the others as one" {
+    let options = holding_options([(TOP, .Count(.Some(1))), (FOLLOW, .Country(.Some("FRA")))])
+    let plan = planned(options, LinesLook { of: .Countries, other: .Some("Others") }, [1, 2, 3], [1])?
+    assert spelled_lines(plan) == ["GER", "FRA"] && plan.follow == .Some(.Country(2)) && plan.others.len() == 1
+    let chosen = planned(holding_options([(COUNTRIES, .Countries(["ENG"]))]), LinesLook { of: .Countries }, [1, 2, 3], [])?
+    assert spelled_lines(chosen) == ["ENG"]
+}
+
+test "the parts of a country come from the slots that it had" {
+    let look = LinesLook { of: .Parts(PartsLook { names: .Columns, drawn: [(0, .Primary), (2, .Primary)] }) }
+    let keys = [facts.shared.part_line(2, 0), facts.shared.part_line(2, 1), facts.shared.part_line(2, 2)]
+    let plan = planned(holding_options([(COUNTRY, .Country(.Some("FRA")))]), look, keys, [])?
+    assert spelled_lines(plan) == ["part0", "part2"] && plan.lines[0].segments[0].first == 50
+    let nobody: Result<ChartPlan, Fault> = try planned(holding_options([(COUNTRY, .Country(.None))]), look, keys, [])
+    assert nobody is .Err(_)
+}
+
+test "parts that are called by the app's numbers stand in the order of these" {
+    // Parties: the lines have a number out of the party's word, and the game's files say which comes first (politics.parties).
+    let options = holding_options([(COUNTRY, .Country(.Some("GER")))])
+    let look = LinesLook { of: .Parts(PartsLook { names: .Columns, form: .Stacked, area: true }) }
+    let work = standing_work()
+    let plot = Plot.of(options, look, work)?
+    plot.printed = [(700, 3), (800, 1), (900, 2)]
+    let keys = [facts.shared.part_line(1, 700), facts.shared.part_line(1, 800), facts.shared.part_line(1, 900)]
+    let named = PartLooks { parts: [700, 800, 900], looks: [unnamed("", .None) for _ in 0..3] }
+    let plan = plot.plan(work, named, keys, [], [.None, .None, .None], 10, 100)
+    assert spelled_lines(plan) == ["part1", "part2", "part3"]
+}
+
+test "the highest figures lead, of equal ones the first key, and none without anything" {
+    let work = standing_work()
+    let options = holding_options([(TOP, .Count(.Some(2)))])
+    let look = LinesLook { of: .Countries }
+    let plot = Plot.of(options, look, work)?
+    // Slot 3 is held by two and has no place.
+    assert plot.top_keys(work.tenancy[0], [1, 2, 3], [.Some(4), .Some(4), .Some(9)], 100) == [1u64, 2]
+    assert plot.top_keys(work.tenancy[0], [1, 2, 3], [.Some(0), .Some(4), .None], 100) == [2u64]
+    assert plot.top_keys(work.tenancy[0], [1, 2, 3], [.Some(-3), .Some(0), .None], 100) == [2u64, 1]
+}
+
+test "point 117: split chart without tenures still names its parts by their look" {
+    let work = Work.nothing()
+    work.tenancy = [Tenancy { hour: 100, held: record.hour.Held.EVER, mark: 0, refused: .Some("holders missing"), ids: Map.new(), stays: [], owners: [], by_slot: [], countries: [] }]
+    let options = holding_options([(SPLIT, .Toggle(true))])
+    let look = LinesLook { of: .Split { total: 0, names: .Family { ask: 0 } } }
+    let plot = Plot.of(options, look, work)?
+    let part = facts.shared.text_part("fighters")
+    let looks = PartLooks {
+        parts: [part]
+        looks: [PartLook { name: value.text_or(.Some("Fighters"), value.Reason.of("")), words: .Some("Fighters"), paint: .Some(.Series(1)), art: .None, order: .Some(0) }]
+    }
+    let who = plot.who(options, work, looks, [], .Number(facts.shared.part_line(1, part)))
+    assert who.role is .Part && who.name.measured() is .Some(text) && text.text() == "Fighters"
+}
+
+test "point 117: hourly lane step shows bare figure for an AtLeast hour that just closed" {
+    let pts = facts.kit.Points.new(10, 12, .Some(0))
+    pts.single_from = 11
+    let why = pts.why("partly recorded")
+    pts.hour = 10; pts.put(1, .Value(5)); pts.end_hour()
+    pts.hour = 11; pts.put(1, .AtLeast { units: 5, why }); pts.end_hour()
+    pts.hour = 12; pts.put(1, .AtLeast { units: 5, why }); pts.end_hour()
+    let lines = facts.kit.Lines.nothing(12)
+    lines.frame = facts.kit.Frame { first: 10, last: 12, shift: 0 }
+    lines.edge = 12
+    lines.steps = 2
+    lines.take_open(mut pts)
+    lines.take_blocks(move pts, 0)
+    let look = LanesLook { tiles: .Level(widget.heat.Scale { format: .Integer }), scale: .Decimal(0), names: .Countries }
+    let memory = LanesMemory {
+        stamp: draw.marks.Stamp { bits: 1 }, first: 10, shift: 0, edge: 11, stepped: [1], bands: []
+        lanes: [LaneSteps { id: "GER", segments: [Segment { key: 1, first: 10, last: 10 }], book: LaneBook { runs: [], open: [] } }]
+    }
+    memory.take_hour(lines, look)
+    assert memory.lanes[0].book.open.len() == 1
+    assert memory.lanes[0].book.open[0].1 == widget.lanes.Tile.Level(.Known(value.number.Fixed.integer(5)))
+}

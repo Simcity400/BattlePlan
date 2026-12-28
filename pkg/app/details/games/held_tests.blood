@@ -1,0 +1,255 @@
+/// What is kept of a window of the game from one turn to the next: which hour it asks for, when it may appear, what is said where there is none, and which pictures are still to be looked for. A
+/// finished window needs the card and the game's files, so what is done with one is tested where it can be made up (`games_tests.blood`, `game_turn_tests.blood`).
+namespace app.details.games
+
+priv fn an_organisation() -> GameHeld { GameHeld.of(.Organisation, "${map.windows.organisation.SUBJECT}3", 50, false) }
+/// Of a question for an hour: which one, and how many tables beside those of the window.
+priv fn hour_of(ask: Option<GameAsk>) -> Option<(i32, u64)> { match ask { .Some(.Hour { of, tables, .. }) => .Some((of.hour, tables.len())), _ => .None } }
+
+priv fn first_reason(g: GameHeld) -> str {
+    let first: view GameHour = g.hours[0]
+    if first.lost is .Some(why) { why.clone() } else { "" }
+}
+
+test "a window keeps an hour for each tab, and its own goes back to be brought to the next hour" {
+    let g = an_organisation()
+    let traits = HourAsked { hour: 50, what: .Organisation(.Traits) }
+    g.find_needs()
+    assert g.next_hour() is .Some(.Hour { before, .. }) && before is .None
+    g.take_hour(GameHour.nothing(traits, "traits"))
+    g.state.seen.sub_view = .Some("history")
+    g.state.changes += 1
+    g.find_needs()
+    // Another tab has nothing to go on from, and does not take away what the first one has.
+    assert g.next_hour() is .Some(.Hour { before, .. }) && before is .None && g.hours.len() == 1
+    g.take_hour(GameHour.nothing(HourAsked { hour: 50, what: .Organisation(.History) }, "history"))
+    assert g.has_hour() && g.hours.len() == 2 && first_reason(g) == "history"
+    // The way back reads nothing.
+    let read = g.hours_read
+    g.state.seen.sub_view = .Some("traits")
+    g.state.changes += 1
+    g.find_needs()
+    assert g.has_hour() && g.next_hour() is .None && first_reason(g) == "traits" && g.hours_read == read + 1
+    // An hour later the tab's own hour goes along, and the other tab's stays.
+    g.state.hour = 51
+    g.find_needs()
+    assert !g.has_hour()
+    let asked = g.next_hour()
+    assert asked is .Some(.Hour { of, before, .. }) && of.hour == 51 && before is .Some(held) && held.view().of == traits
+    assert g.hours.len() == 1 && first_reason(g) == "history"
+}
+
+test "what a window needs of the recording follows from what it shows" {
+    let plain = map.windows.host.WindowView {}
+    assert hour_asked(.Event, 50, plain)? is .None && hour_asked(.Organisation, 50, plain)? == .Some(HourAsked { hour: 50, what: .Organisation(.Traits) })
+    assert hour_asked(.Organisation, 7, map.windows.host.WindowView { sub_view: .Some("policy") })? == .Some(HourAsked { hour: 7, what: .Organisation(.Policy) })
+    assert hour_asked(.Designer, 50, plain)? == .Some(HourAsked { hour: 50, what: .Design { is_scripted: false } }) && hour_asked(.Division, 50, plain)? == .Some(HourAsked { hour: 50, what: .Division { is_scripted: false } })
+    assert (try hour_asked(.Organisation, 50, map.windows.host.WindowView { sub_view: .Some("nothing like it") })) is .Err(.Refused(_))
+}
+
+test "a window asks for one hour at a time, and then for the one that it shows by now" {
+    let g = an_organisation()
+    g.find_needs()
+    assert !g.has_hour() && hour_of(g.next_hour()) == .Some((50i32, 0u64)) && g.next_hour() is .None
+    // The clock has gone on meanwhile.
+    g.state.hour = 60
+    g.find_needs()
+    assert g.next_hour() is .None
+    g.take_hour(GameHour.nothing(HourAsked { hour: 50, what: .Organisation(.Traits) }, "lost"))
+    assert !g.has_hour() && hour_of(g.next_hour()) == .Some((60i32, 0u64))
+    let answered = GameHour.nothing(HourAsked { hour: 60, what: .Organisation(.Traits) }, "")
+    answered.lost = .None
+    g.take_hour(answered)
+    assert g.has_hour() && g.next_hour() is .None && g.hours_read == 2 && g.hours.len() == 1
+    // An effect has asked for a table that was not read with it: the hour comes once more, and then has it.
+    g.tables.push(.Countries)
+    assert !g.has_hour() && hour_of(g.next_hour()) == .Some((60i32, 1u64))
+    let more = GameHour.nothing(HourAsked { hour: 60, what: .Organisation(.Traits) }, "")
+    more.lost = .None
+    more.tables = 1
+    g.take_hour(more)
+    assert g.has_hour()
+    // Another tab needs other tables, and a view that is none of the window's nothing at all: that is refused when it is written.
+    g.state.seen.sub_view = .Some("history")
+    g.state.changes += 1
+    g.find_needs()
+    assert !g.has_hour()
+    g.state.seen.sub_view = .Some("nothing like it")
+    g.state.changes += 1
+    g.find_needs()
+    assert g.has_hour() && g.next_hour() is .None
+    // What an event says stands in its row.
+    let event = GameHeld.of(.Event, "an event", 50, false)
+    event.find_needs()
+    assert event.has_hour() && event.next_hour() is .None
+}
+
+test "a window appears whole or with the reason" {
+    let g = an_organisation()
+    assert !g.is_ready() && g.own_close() && !g.needs_button() && g.note() == value.missing.BUSY && g.regions().is_empty() && g.form() is .None && g.picture() is .None && g.shown_hour() == 50
+    let told: Vec<str> = []
+    g.put_waits(true, mut told)
+    g.put_waits(false, mut told)
+    assert told == ["a game window is being composed", "a game window has no picture"]
+    // Neither the window nor the game's own popup with the reason can be shown.
+    g.refused = .Some("no such organisation")
+    g.is_unnamed = true
+    assert g.is_ready() && g.note() == "no such organisation" && g.form() is .None
+    g.put_waits(false, mut told)
+    assert told.len() == 2
+    // What lies deeper is said first.
+    g.unhosted = .Some("no folders")
+    assert g.note() == "no folders"
+    g.failed = .Some("the card refused it")
+    assert g.note() == "the card refused it"
+    // The files are read again: what the user did stays, all else is made once more.
+    g.state.seen.sub_view = .Some("history")
+    g.tables.push(.Countries)
+    let revision = g.revision
+    g.begin_anew()
+    assert !g.is_ready() && g.note() == value.missing.BUSY && g.tables.is_empty() && g.asked is .None && g.revision == revision + 1 && g.state.seen.sub_view == .Some("history") && g.state.subject == an_organisation().state.subject
+}
+
+test "before anything is written a window keeps its place" {
+    let g = an_organisation()
+    let place = settings.details.Area { x: 100.0, y: 50.0, w: 960.0, h: 720.0 }
+    assert g.fit(place, .Some(settings.details.Area { x: 0.0, y: 0.0, w: 400.0, h: 300.0 }), 1.5) == place && g.scale == 1.5
+    // The app's own buttons go both ways, and what is not there leads nowhere.
+    for (hit, act) in [(Hit.Close, draw.acts.DetailAct.Close), (Hit.PreviousDesign, draw.acts.DetailAct.PreviousDesign), (Hit.NextDesign, draw.acts.DetailAct.NextDesign), (Hit.DesignButton, draw.acts.DetailAct.DesignButton)] { assert g.act_of(hit) == act && g.hit_of(act) == .Some(hit) }
+    assert g.act_of(.Region(3)) == .Body && g.hit_of(.Region(draw.acts.region_of("a/b"))) is .None && g.hit_of(.Body) is .None && g.hit_of(.Row(1)) is .None
+    assert g.hit_at(draw.marks.Point { x: 5.0, y: 5.0 }, .None) == .Body && g.can_drag(.Body) && !g.can_drag(.Close) && !g.can_drag(.Region(0)) && !g.is_thumb(.Region(0)) && g.stops() == [Hit.Close]
+    assert !g.back() && g.press(.Close, .None, window.input.Mods {}) is .Close && g.press(.Region(0), .None, window.input.Mods {}) is .Nothing && g.state.subject == an_organisation().state.subject
+}
+
+test "a press counts when the window was written anew before the button came up" {
+    let gun = map.windows.host.Region { path: "modules[4]/background", rect: [0.0, 0.0, 10.0, 10.0], press: .Some(map.windows.host.Press { act: .Show("gun") }) }
+    let cannon = map.windows.host.Region { path: "modules[5]/background", ..gun.clone() }
+    let g = an_organisation()
+    g.nothing = [gun.clone(), cannon.clone()]
+    g.hold(.Region(0))
+    // What the pointer rests on is tried out: the same window with one control more before it.
+    g.nothing = [map.windows.host.Region { path: "stats/soft_attack", ..gun.clone() }, gun, cannon]
+    assert g.is_held
+    let was = g.let_go()
+    assert was == .Some(g.act_of(.Region(1))) && was != .Some(g.act_of(.Region(0))) && was != .Some(g.act_of(.Region(2)))
+    assert !g.is_held && g.let_go() is .None
+}
+
+test "a picture is looked for once" {
+    let pens = Pens.new()
+    let icon = map.windows.host.Icon.Sprite("GFX_tank")
+    assert !pens.has_wishes() && !pens.is_lacking
+    assert pens.find(icon) is .NotYet && pens.find(icon) is .NotYet && pens.icons.len() == 1 && pens.is_lacking && pens.has_wishes()
+    pens.found.push((icon, .Missing("no file has it")))
+    pens.icons.clear()
+    pens.is_lacking = false
+    assert pens.find(.Sprite("GFX_tank")) == .Missing("no file has it") && pens.icons.is_empty() && !pens.is_lacking && !pens.has_wishes()
+    // A file with that name is another picture.
+    assert pens.find(.File("GFX_tank")) is .NotYet
+    pens.icons.clear()
+    let wanted = map.gui.sprites.Wanted.nothing()
+    pens.want(wanted.clone())
+    assert !pens.has_wishes()
+    let _ = wanted.sprites.insert(std.bytes.of_str("GFX_tank"))
+    pens.want(wanted)
+    assert pens.has_wishes() && pens.wanted.len() == 1
+    assert picture_of(icon_of(.Sprite("a"))) == .Sprite("a") && picture_of(icon_of(.Path("gfx/a.dds"))) == .Path("gfx/a.dds")
+}
+
+test "a row names an organisation by its number" {
+    assert organisation_of("${map.windows.organisation.SUBJECT}12")? == 12
+    for bad in ["", "12", "${map.windows.organisation.SUBJECT}", "${map.windows.organisation.SUBJECT}x", "${map.windows.organisation.SUBJECT}-1"] { assert (try organisation_of(bad)) is .Err(.Refused(_)) }
+}
+
+test "a design that was not recorded answers even after a menu asked for extra tables" {
+    let g = GameHeld.of(.Designer, "design:17", 50, false)
+    g.find_needs()
+    g.tables.push(.Countries)
+    let .Some(.Hour { of, .. }) = g.next_hour() else { assert false; return }
+    g.take_hour(GameHour.nothing(of, "Design not recorded"))
+    assert g.has_hour() && g.next_hour() is .None
+    assert first_reason(g) == "Design not recorded"
+}
+
+test "a following organisation has a usable reply on the next turn at every page speed" {
+    let peaks: Vec<i32> = []
+    for level in settings.play.Scale.Pages.levels() {
+        let g = an_organisation()
+        g.follows = true
+        let lag = 0i32
+        for tick in 0..60 {
+            g.find_needs()
+            if g.next_hour() is .Some(.Hour { of, .. }) {
+                assert g.next_hour() is .None
+                let read = GameHour.nothing(of, "")
+                read.lost = .None
+                g.take_hour(read)
+            }
+            // Replies arrive after drawing. The clock ticks again before the next fill.
+            g.state.hour = 50 + ((tick + 1).to_f64() * level.speed.hours_per_second() / 60.0).floor().to_i32()
+            g.find_needs()
+            assert g.has_hour()
+            let shown = g.hours[0].of.hour
+            lag = std.num.max(lag, g.state.hour - shown)
+            g.current = .Some((g.state.changes, shown))
+        }
+        peaks.push(lag)
+    }
+    assert peaks == [1, 1, 3, 12, 24]
+}
+
+test "a following window rejects the wrong reply, and goes back with whoever plays from the beginning once more" {
+    let g = an_organisation()
+    g.follows = true
+    g.find_needs()
+    let .Some(.Hour { of, .. }) = g.next_hour() else { assert false; return }
+    g.take_hour(GameHour.nothing(HourAsked { hour: 42, what: of.what }, "wrong hour"))
+    assert g.asked == .Some(of) && g.hours.is_empty()
+    let read = GameHour.nothing(of, "")
+    read.lost = .None
+    g.take_hour(read)
+    g.state.hour = 76
+    g.find_needs()
+    assert g.has_hour() && !g.at_target()
+    // The recording stood at a later hour before it was played once more.
+    g.current = .Some((g.state.changes, 60))
+    assert g.has_hour() && !g.at_target()
+    g.state.hour = 42
+    g.find_needs()
+    assert !g.has_hour() && hour_of(g.next_hour()) == .Some((42i32, 0u64))
+}
+
+test "pictures arriving for another window do not rerun completed scripts and composition" {
+    let g = an_organisation()
+    let first = Written { changes: 3, hours: 8, scale: 1.0, art: 5, stage: (2, 1) }
+    let other = Written { art: 6, stage: (3, 2), ..first }
+    assert g.needs_write(first)
+    g.written = .Some(first)
+    assert !g.needs_write(other)
+    assert g.needs_write(Written { changes: 4, ..first })
+    assert g.needs_write(Written { hours: 9, ..first })
+    assert g.needs_write(Written { scale: 2.0, ..first })
+    g.is_waiting = true
+    assert g.needs_write(other) && !g.needs_write(first)
+}
+
+test "a cold history icon keeps the old panel and its controls together" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = map.windows.host.Bench.new()?
+        let art = map.windows.host.art_of(bench.art)
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+        let form = map.windows.host.Form.new()
+        let pens = Pens.new()
+        for hour in [42i32, 76i32] {
+            form.begin(given, "Popup", map.windows.host.WindowView {})
+            form.tell(map.windows.host.Told { read_hour: .Some(hour) })
+            if hour == 42 {
+                assert pens.finish_organisation(mut form, given)? == .New
+            } else {
+                assert pens.find(.Sprite("GFX_design")) is .NotYet
+                assert pens.finish_organisation(mut form, given)? == .Waits
+            }
+            assert form.composition() is .Some(shown) && shown.told.read_hour == .Some(42)
+        }
+    }
+}

@@ -1,0 +1,118 @@
+100 ProductionTotals complete
+  + 8000000000000004801 units=0 inexact_rows=0 spent=0 spent_reason=0 unproven=0 equipment_token=? archetype=42
+  + 9000000000000004701 units=5 inexact_rows=0 spent=50 spent_reason=0 unproven=0 equipment_token="infantry_equipment_1" archetype=41
+  + 9000000000000004703 units=2 inexact_rows=0 spent=20 spent_reason=0 unproven=0 equipment_token="infantry_equipment_1" archetype=41
+100 ProductionCountryTotals complete
+  + 8 units=0 units_inexact=0 spent=0 units_without_refits=0 units_without_refits_inexact=0 spent_without_refits=0
+  + 9 units=7 units_inexact=0 spent=70 units_without_refits=5 units_without_refits_inexact=0 spent_without_refits=50
+100 ProductionCoverage complete
+  + ffffffff00 observation_since=100 units_unknown_from=- spending_unknown_from=- spending_reason=0
+100 ProductionTypeTotals complete
+  + 80000002a units=0 units_inexact=0 spent=0 units_without_refits=0 units_without_refits_inexact=0 spent_without_refits=0 archetype_spelling="support_equipment"
+  + 900000029 units=7 units_inexact=0 spent=70 units_without_refits=5 units_without_refits_inexact=0 spent_without_refits=50 archetype_spelling="infantry_equipment"
+  + ffffffff00000029 units=7 units_inexact=0 spent=70 units_without_refits=5 units_without_refits_inexact=0 spent_without_refits=50 archetype_spelling="infantry_equipment"
+  + ffffffff0000002a units=0 units_inexact=0 spent=0 units_without_refits=0 units_without_refits_inexact=0 spent_without_refits=0 archetype_spelling="support_equipment"
+101 ProductionTotals complete
+  ~ 8000000000000004801 units=4 spent=? spent_reason=2 unproven=?
+  ~ 9000000000000004701 units=9 spent=90
+101 ProductionCountryTotals complete
+  ~ 8 units=4 spent=? units_without_refits=4 spent_without_refits=?
+  ~ 9 units=11 spent=110 units_without_refits=9 spent_without_refits=90
+101 ProductionTypeTotals complete
+  ~ 80000002a units=4 spent=? units_without_refits=4 spent_without_refits=?
+  ~ 900000029 units=11 spent=110 units_without_refits=9 spent_without_refits=90
+  ~ ffffffff00000029 units=11 spent=110 units_without_refits=9 spent_without_refits=90
+  ~ ffffffff0000002a units=4 spent=? units_without_refits=4 spent_without_refits=?
+102 ProductionCoverage complete
+  ~ ffffffff00 units_unknown_from=102 spending_unknown_from=102 spending_reason=4
+103 ProductionTotals complete
+  ~ 9000000000000004701 inexact_rows=1 spent=? spent_reason=3 unproven=?
+103 ProductionCountryTotals complete
+  ~ 9 units_inexact=1 spent=? units_without_refits_inexact=1 spent_without_refits=?
+103 ProductionTypeTotals complete
+  ~ 900000029 units_inexact=1 spent=? units_without_refits_inexact=1 spent_without_refits=?
+  ~ ffffffff00000029 units_inexact=1 spent=? units_without_refits_inexact=1 spent_without_refits=?
+104 ProductionTotals complete
+  ~ 9000000000000004703 units=3 spent=30
+104 ProductionCountryTotals complete
+  ~ 9 units=12
+104 ProductionTypeTotals complete
+  ~ 900000029 units=12
+  ~ ffffffff00000029 units=12
+106 ProductionTotals complete
+  ~ 9000000000000004701 units=16 archetype=42
+106 ProductionCountryTotals complete
+  ~ 9 units=19 units_without_refits=16
+106 ProductionTypeTotals complete
+  + 90000002a units=16 units_inexact=1 spent=? units_without_refits=16 units_without_refits_inexact=1 spent_without_refits=? archetype_spelling="support_equipment"
+  ~ 900000029 units=3 units_inexact=0 units_without_refits=0 units_without_refits_inexact=0
+  ~ ffffffff00000029 units=3 units_inexact=0 units_without_refits=0 units_without_refits_inexact=0
+  ~ ffffffff0000002a units=20 units_inexact=1 units_without_refits=20 units_without_refits_inexact=1
+107 ProductionTotals complete
+  + 8000000000000004701 units=3 inexact_rows=1 spent=30 spent_reason=0 unproven=0 equipment_token="infantry_equipment_1" archetype=42
+  + 8000000000000004800 units=3 inexact_rows=0 spent=-40 spent_reason=0 unproven=40 equipment_token=? archetype=42
+  + 9000000000000004801 units=3 inexact_rows=0 spent=? spent_reason=1 unproven=? equipment_token=? archetype=42
+107 ProductionCountryTotals complete
+  ~ 8 units=10 units_inexact=1 units_without_refits=10 units_without_refits_inexact=1
+  ~ 9 units=22 units_without_refits=19
+107 ProductionTypeTotals complete
+  ~ 80000002a units=10 units_inexact=1 units_without_refits=10 units_without_refits_inexact=1
+  ~ 90000002a units=19 units_without_refits=19
+  ~ ffffffff0000002a units=29 units_inexact=2 units_without_refits=29 units_without_refits_inexact=2
+109 ProductionCountryTotals complete
+  + c units=0 units_inexact=0 spent=0 units_without_refits=0 units_without_refits_inexact=0 spent_without_refits=0
+110 ProductionTotals complete
+  + c000000000000004701 units=4 inexact_rows=0 spent=40 spent_reason=0 unproven=0 equipment_token="infantry_equipment_1" archetype=42
+110 ProductionCountryTotals complete
+  ~ c units=4 spent=40 units_without_refits=4 spent_without_refits=40
+110 ProductionTypeTotals complete
+  + c0000002a units=4 units_inexact=0 spent=40 units_without_refits=4 units_without_refits_inexact=0 spent_without_refits=40 archetype_spelling="support_equipment"
+  ~ ffffffff0000002a units=33 units_without_refits=33
+110 saved 144 70c21389ac23d977
+112 ProductionTotals complete
+  ~ c000000000000004701 units=6 spent=60
+112 ProductionCountryTotals complete
+  ~ c units=6 spent=60 units_without_refits=6 spent_without_refits=60
+112 ProductionTypeTotals complete
+  ~ c0000002a units=6 spent=60 units_without_refits=6 spent_without_refits=60
+  ~ ffffffff0000002a units=35 units_without_refits=35
+116 ProductionTotals complete
+  ~ 8000000000000004701 spent=? spent_reason=3 unproven=?
+  ~ c000000000000004701 units=7 spent=70
+116 ProductionCountryTotals complete
+  ~ c units=7 spent=70 units_without_refits=7 spent_without_refits=70
+116 ProductionTypeTotals complete
+  ~ c0000002a units=7 spent=70 units_without_refits=7 spent_without_refits=70
+  ~ ffffffff0000002a units=36 units_without_refits=36
+117 ProductionTotals complete
+  ~ 8000000000000004701 units=1 inexact_rows=0 spent=10 spent_reason=0 unproven=0
+  ~ 8000000000000004801 units=1 spent=10 spent_reason=0 unproven=0
+  ~ 9000000000000004701 units=7 inexact_rows=0 spent=70 spent_reason=0 unproven=0
+  - 9000000000000004703
+  - c000000000000004701
+117 ProductionCountryTotals complete
+  ~ 8 units=5 units_inexact=0 spent=-20 units_without_refits=5 units_without_refits_inexact=0 spent_without_refits=-20
+  ~ 9 units=10 units_inexact=0 units_without_refits=10 units_without_refits_inexact=0
+  - c
+117 ProductionCoverage complete
+  ~ ffffffff00 units_unknown_from=117 spending_unknown_from=117
+117 ProductionTypeTotals complete
+  ~ 80000002a units=5 units_inexact=0 spent=-20 units_without_refits=5 units_without_refits_inexact=0 spent_without_refits=-20
+  ~ 90000002a units=10 units_inexact=0 units_without_refits=10 units_without_refits_inexact=0
+  ~ ffffffff0000002a units=15 units_inexact=0 units_without_refits=15 units_without_refits_inexact=0
+  - 900000029
+  - c0000002a
+  - ffffffff00000029
+118 ProductionTotals complete
+  ~ 8000000000000004801 units=2 spent=20
+118 ProductionCountryTotals complete
+  ~ 8 units=6 spent=-10 units_without_refits=6 spent_without_refits=-10
+118 ProductionCoverage complete
+  ~ ffffffff00 units_unknown_from=118 spending_unknown_from=118
+118 ProductionTypeTotals complete
+  ~ 80000002a units=6 spent=-10 units_without_refits=6 spent_without_refits=-10
+  ~ ffffffff0000002a units=16 units_without_refits=16
+119 ProductionTotals unavailable:the recorder stopped working this out: A production total leaves its exact integer range
+119 ProductionCountryTotals unavailable:the recorder stopped working this out: A production total leaves its exact integer range
+119 ProductionCoverage unavailable:the recorder stopped working this out: A production total leaves its exact integer range
+119 ProductionTypeTotals unavailable:the recorder stopped working this out: A production total leaves its exact integer range

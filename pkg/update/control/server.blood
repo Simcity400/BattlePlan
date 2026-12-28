@@ -1,0 +1,107 @@
+namespace update.control
+
+/// The pipe that this app answers on. One task serves it; `stop` ends that from any other.
+pub linear struct Server { priv end: sys.pipes.End, priv stop: u64 }
+
+/// Ends `serve`. After `close` it must not be used.
+@derive(Copy)
+pub struct Stopper { priv event: u64 }
+
+/// Begins to serve the pipe of an app, or says why setup can't ask it to close.
+pub fn open_for(role: update.Role, made: update.Made) -> Server needs { System } fails { update.Refused } {
+    let name = pipe_name(role) catch { update.Refused { why } => fail update.Refused { why: "Setup couldn’t ask ${role.app(made)} to close, so it can’t be updated now: $why" } }
+    Server.open(name) catch { update.Refused { why } => fail update.Refused { why: "Setup couldn’t ask ${role.app(made)} to close, so it can’t be updated now: $why" } }
+}
+
+pub fn Server.open(name: str) -> Server needs { System } fails { update.Refused } {
+    if !(std.os.target() is .Windows) { fail update.Refused { why: "only Windows has this pipe" } }
+    // Both ways, overlapped; whole messages, waiting, not from another computer.
+    let pipe = Pipes.create(wide(name), 3 | 0x4000_0000, 0x4 | 0x2 | 0x8, 255, 2048, 16, 0, 0)
+    if pipe == 0xffff_ffff_ffff_ffff { fail update.Refused { why: sys.errors.text(Pipes.last_error()) } }
+    let stop = Pipes.event(0, 1, 0, 0)
+    if stop == 0 {
+        let why = sys.errors.text(Pipes.last_error())
+        let _ = Pipes.close(pipe)
+        fail update.Refused { why }
+    }
+    let end = sys.pipes.End.of(pipe) catch { how => {
+        let _ = Pipes.close(stop)
+        fail update.Refused { why: sys.errors.text(if how is .Failed(code) { code } else { 0 }) }
+    } }
+    Server { end, stop }
+}
+pub fn Server.stopper(server: Server) -> Stopper { Stopper { event: server.stop } }
+pub fn Stopper.stop(stopper: Stopper) needs { Pipes } { if std.os.target() is .Windows { let _ = Pipes.set(stopper.event) } }
+
+pub fn Server.close(move server: Server) needs { System } {
+    let Server { end, stop } = move server
+    end.close()
+    if std.os.target() is .Windows { let _ = Pipes.close(stop) }
+}
+
+/// Answers until it is stopped.
+pub fn Server.serve(server: Server) needs { update.Host, System, std.sys.Stdio } {
+    loop {
+        match (try server.end.connect(.Some(server.stop))) {
+            .Ok(_) => {}
+            .Err(.Stopped) => { return }
+            .Err(.TimedOut) => { continue }
+            .Err(.Failed(code)) => {
+                server.end.disconnect()
+                // 232: a client has come and gone already.
+                if code != 232 {
+                    std.sys.Stdio.eprintln("The update control pipe failed, and is tried again: ${sys.errors.text(code)}")
+                    if sys.threads.wait_for([server.stop], .Some(RETRY_AFTER)).is_some() { return }
+                }
+                continue
+            }
+        }
+        let asked = try server.end.read(16, .Some(server.stop), .None)
+        let stopped = asked is .Err(.Stopped)
+        if asked is .Ok(question) && question.len() == 1 && !server.is_stopped() {
+            match question[0] {
+                CLOSE => match (try update.Host.close_for_update()) {
+                    .Ok(_) => server.answer([CLOSING], .None)
+                    .Err(update.Refused { why }) => server.answer([REFUSED], if why.is_empty() { Option<Vec<u8>>.None } else { Option<Vec<u8>>.Some(utf16_bytes(why)) })
+                }
+                QUERY => {
+                    let answer: Vec<u8> = [FREE]
+                    if update.Host.busy() is .Some(why) {
+                        answer = [BUSY]
+                        answer.append_copy(std.bytes.of_str(why))
+                    }
+                    server.answer(answer, .None)
+                }
+                _ => {}
+            }
+        }
+        server.end.disconnect()
+        if stopped || server.is_stopped() { return }
+    }
+}
+priv fn Server.is_stopped(server: Server) -> bool needs { sys.threads.Handles } { sys.threads.wait_for([server.stop], .Some(0)).is_some() }
+
+/// Setup reads its reason as Windows writes texts.
+priv fn utf16_bytes(text: str) -> Vec<u8> {
+    let bytes: Vec<u8> = []
+    for unit in game.text.utf16(text) { bytes.push((unit & 0xff).to_u8()); bytes.push((unit >> 8).to_u8()) }
+    bytes
+}
+
+/// Gives an answer, and waits until the client has hung up: before that it may not have read it.
+priv fn Server.answer(server: Server, answer: [u8], why: Option<Vec<u8>>) needs { System, std.sys.Stdio } {
+    let done = try {
+        let _ = server.end.write(answer, .None, .Some(WRITE_LIMIT))?
+        if why is .Some(why) { let _ = server.end.write(why, .None, .Some(WRITE_LIMIT))? }
+        match (try server.end.read(1, .None, .Some(READ_BACK_LIMIT))) {
+            .Ok(_) | .Err(.Failed(109)) | .Err(.Failed(233)) => {}
+            .Err(ended) => fail ended
+        }
+    }
+    match done {
+        .Ok(_) => {}
+        .Err(.Failed(109)) | .Err(.Failed(233)) => std.sys.Stdio.eprintln("The app control pipe’s client left before its answer was read, so whether it heard it is unknown.")
+        .Err(.TimedOut) | .Err(.Stopped) => std.sys.Stdio.eprintln("The app control pipe’s client didn’t read its answer in time, so whether it heard it is unknown.")
+        .Err(.Failed(code)) => std.sys.Stdio.eprintln("The app control pipe’s answer failed, so whether its client heard it is unknown: ${sys.errors.text(code)}")
+    }
+}

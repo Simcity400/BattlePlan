@@ -1,0 +1,12 @@
+{
+ "about": "The same place on the timeline shows the same thing twice, and is kept to the last digit",
+ "from": ["acceptance.rs a_recorded_scrub_position_replays_to_the_same_snapshot"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"play": [{"app": {"Load": "$(campaign)"}}, "settle", {"frames": {"count": 1, "dt": 0.016666666666666666}}, {"app": {"Go": "Analytics"}}, {"frames": {"count": 1, "dt": 0.016666666666666666}}, "settle", {"frames": {"count": 1, "dt": 0.016666666666666666}}, "settle", {"frames": {"count": 1, "dt": 0.016666666666666666}}, {"snapshot": "probe"}], "so": ["first = probe.app.playback.first", "last = probe.app.playback.last"]},
+  {"check": ["position = first + 17.300000000000001 + 1e-6", "seen = []"]},
+  {"play": [{"app": {"Load": "$(campaign)"}}, "settle", {"frames": {"count": 1, "dt": 0.016666666666666666}}, {"app": {"Go": "Analytics"}}, {"frames": {"count": 1, "dt": 0.016666666666666666}}, "settle", {"frames": {"count": 1, "dt": 0.016666666666666666}}, "settle", {"frames": {"count": 1, "dt": 0.016666666666666666}}, {"app": {"Playback": {"ScrubBegin": "$(position)"}}}, {"app": {"Playback": {"ScrubMove": "$(position)"}}}, {"frames": {"count": 1, "dt": 0.016666666666666666}}], "so": ["seen = seen + [it.app.playback]"]},
+  {"play": [{"app": {"Load": "$(campaign)"}}, "settle", {"frames": {"count": 1, "dt": 0.016666666666666666}}, {"app": {"Go": "Analytics"}}, {"frames": {"count": 1, "dt": 0.016666666666666666}}, "settle", {"frames": {"count": 1, "dt": 0.016666666666666666}}, "settle", {"frames": {"count": 1, "dt": 0.016666666666666666}}, {"app": {"Playback": {"ScrubBegin": "$(position)"}}}, {"app": {"Playback": {"ScrubMove": "$(position)"}}}, {"frames": {"count": 1, "dt": 0.016666666666666666}}], "so": ["seen = seen + [it.app.playback]"]},
+  {"check": ["seen[0] == seen[1] and seen[0].position == position"]}
+ ]
+}

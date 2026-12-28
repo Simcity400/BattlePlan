@@ -1,0 +1,53 @@
+/// What a window of facts says: a title, a date and lines, and what some of the lines open.
+///
+/// The lines are those of a hover card (`widget.core.Tooltip`), because both say the same kind of thing. What the recording lacks leaves a blank here, and the reason goes
+/// into the report under the name of the window or of its part.
+namespace app.details
+
+/// Another window that a line opens.
+@derive(Eq)
+struct Link { kind: Kind, subject: str, title: str, hour: i32 }
+/// `links`: by the place of their line.
+struct Told { facts: widget.core.Tooltip, links: Vec<(u64, Link)> = [] }
+fn Told.link(told: Told, line: u64) -> Option<Link> {
+    for own in told.links { if own.0 == line { return .Some(own.1.clone()) } }
+    .None
+}
+
+priv const NOWHERE: draw.marks.Rect = draw.marks.Rect {}
+fn told_facts(title: str, hour: i32, move rows: Vec<widget.core.TipRow>, art: Option<value.Art>) -> Told { Told { facts: widget.core.Tooltip { title: title.clone(), hour: .Some(hour), rows: move rows, anchor: NOWHERE, art: art.clone() } } }
+/// Before anything is known.
+fn told_busy(title: str, hour: i32) -> Told { told_facts(title, hour, [widget.core.TipRow { label: "", tip: .Pending }], .None) }
+/// There is nothing to say. A window that shows this has a blank line, and the reason is in the report.
+fn told_nothing(title: str, hour: i32) -> Told { told_facts(title, hour, [line(value.missing.BLANK, "")], .None) }
+
+fn line(label: str, words: str) -> widget.core.TipRow { widget.core.TipRow { label: label.clone(), tip: .Text(words.clone()) } }
+/// A name over some lines.
+fn heading(label: str) -> widget.core.TipRow { widget.core.TipRow { strong: true, ..line(label, "") } }
+fn heading_with(label: str, aside: str) -> widget.core.TipRow { widget.core.TipRow { aside: .Some((widget.core.Of.sub(), aside.clone())), ..heading(label) } }
+fn indented(row: widget.core.TipRow) -> widget.core.TipRow { widget.core.TipRow { indent: true, ..row.clone() } }
+
+/// Something that is left out, for the report. `what`: the part of the window.
+fn skip(what: str, why: str, hour: Option<i32>) needs { value.missing.Met } { value.missing.Met.met(what, why, .None, hour) }
+/// A text as it is written, or a blank. `about`: under which name a reason goes into the report.
+fn text_said(text: value.Value<value.Text>, about: str) -> str needs { value.missing.Met } {
+    let said = widget.core.TipValue.of(value.format.format_text(text, value.format.Options { about: about.clone() }))
+    if said.is_missing() { value.missing.BLANK.clone() } else { said.text() }
+}
+fn text_said_if(text: Option<value.Value<value.Text>>, about: str) -> str needs { value.missing.Met } { if text is .Some(own) { text_said(own, about) } else { value.missing.BLANK.clone() } }
+/// The text as far as it is known, without a word about what is missing.
+fn text_known(text: Option<value.Value<value.Text>>) -> str {
+    if text is .Some(own) { if own.measured() is .Some(words) { return words.text().to_owned() } }
+    ""
+}
+/// A figure in words. One that can't be printed counts as not recorded.
+fn figure_said(figure: value.Value<value.number.Fixed>, format: value.format.Format, about: str) -> widget.core.TipValue needs { value.missing.Met } {
+    let told = try value.format.format_value(figure, format, value.format.Options { about: about.clone() })
+    if told is .Ok(words) { widget.core.TipValue.of(words) } else { .NotRecorded }
+}
+/// The whole part of a figure that is known.
+fn whole_of(figure: value.Value<value.number.Fixed>) -> Option<i64> {
+    let .Some(own) = figure.measured() else { return .None }
+    let whole: Option<i64> = try own.trunc().to_i64()
+    whole
+}

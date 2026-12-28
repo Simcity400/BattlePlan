@@ -1,0 +1,107 @@
+/// What an hour does to the losses, before any of it is told.
+namespace derived.equipment
+
+/// What an hour does to a sum: adds to it, sets it, or leaves nobody to know it.
+@derive(Copy)
+enum LossChange { Add(game.number.Wide), Set(game.number.Wide), Unknown }
+
+const NO_CHANGE: LossChange = LossChange.Add(game.number.Wide.from_i64(0))
+
+/// The key of a row of EquipmentLossTotals.
+fn loss_key(slot: u32, country: u32, source: u8, variant: Option<u32>) -> uint.U128 {
+    let design: u64 = if variant is .Some(own) { 1u64 << 32 | own.to_u64() } else { 0 }
+    uint.U128.from_u64(slot.to_u64()).shl(73).bit_or(uint.U128.from_u64(country.to_u64()).shl(41)).bit_or(uint.U128.from_u64(source.to_u64() << 33 | design))
+}
+
+fn loss_source(key: uint.U128) -> u8 { (key.low_u64() >> 33).to_u8() }
+fn loss_slot(key: uint.U128) -> u32 { key.shr(73).low_u64().to_u32() }
+fn loss_country(key: uint.U128) -> u32 { key.shr(41).low_u64().to_u32() }
+
+struct PendingLosses {
+    totals: Map<uint.U128, LossChange>
+    /// Of these amounts those that the game shows no more.
+    freed: Map<uint.U128, LossChange>
+    /// Sums that lack something, and from which hour on.
+    incomplete: Map<uint.U128, i32>
+    /// The countries whose rows in EquipmentLossCoverage change, by slot and number.
+    coverage: Set<u64>
+    /// How often a count of sunk convoys fell.
+    drops: Map<u64, u32>
+    /// How many exchanges ended, and from which hour on that may be.
+    ended: Map<u64, u32>
+    ended_from: Option<i32>
+}
+
+fn PendingLosses.new() -> PendingLosses { PendingLosses { totals: Map.new(), freed: Map.new(), incomplete: Map.new(), coverage: Set.new(), drops: Map.new(), ended: Map.new(), ended_from: .None } }
+
+/// Adds to a sum of the hour.
+fn PendingLosses.add(mut pending: PendingLosses, key: uint.U128, amount: game.number.Wide) {
+    let _ = pending.totals.put(key, match pending.totals.lookup(key) ?? NO_CHANGE {
+        .Add(held) => .Add(held.wrapping_add(amount))
+        .Set(held) => .Set(held.wrapping_add(amount))
+        .Unknown => .Unknown
+    })
+}
+
+/// Notes what the game shows no more. Something unknown leaves the sum unknown.
+fn PendingLosses.free(mut pending: PendingLosses, key: uint.U128, amount: Option<game.number.Wide>) {
+    let held = pending.freed.lookup(key) ?? NO_CHANGE
+    let now: LossChange = .Unknown
+    if amount is .Some(more) {
+        if held is .Add(sum) { now = .Add(sum.wrapping_add(more)) }
+        if held is .Set(sum) { now = .Set(sum.wrapping_add(more)) }
+    }
+    let _ = pending.freed.put(key, now)
+}
+
+fn PendingLosses.lack(mut pending: PendingLosses, key: uint.U128, from_: i32) { let _ = pending.incomplete.put(key, std.num.min(pending.incomplete.lookup(key) ?? from_, from_)) }
+
+fn count_up(mut counts: Map<u64, u32>, key: u64) { let _ = counts.put(key, (counts.lookup(key) ?? 0) + 1) }
+
+priv fn fitted(sum: game.number.Wide) -> Option<i64> { (try sum.to_i64()).ok() }
+
+/// A sum after a change of it. `held` is what the table has.
+priv fn changed(change: LossChange, held: Option<i64>) -> Option<i64> {
+    match change {
+        .Add(amount) => if held is .Some(before) { fitted(game.number.Wide.from_i64(before).wrapping_add(amount)) } else { .None }
+        .Set(level) => fitted(level)
+        .Unknown => .None
+    }
+}
+
+priv fn is_nothing(change: LossChange) -> bool {
+    match change {
+        .Add(amount) | .Set(amount) => amount.cmp(game.number.Wide.from_i64(0)) == .Equal
+        .Unknown => false
+    }
+}
+
+/// The amounts of a sum that the game shows no more, after the hour. Only the combat log forgets.
+priv fn PendingLosses.freed_after(pending: PendingLosses, totals: record.columnar.table.Table, slot: u64, key: uint.U128) -> Option<i64> {
+    if loss_source(key) >= record.tables.derived.EquipmentLossTotalRow.SUNK_CONVOYS { return .None }
+    let held: Option<i64> = if slot == derived.kit.NONE { .Some(0) } else { derived.kit.number(totals, slot, 2) }
+    if pending.freed.lookup(key) is .Some(change) { changed(change, held) } else { held }
+}
+
+/// Tells the sums that the hour changed. One of 0 that nothing is lacking of gets no row.
+fn PendingLosses.tell_totals(pending: PendingLosses, mut out: derived.kit.Rows) {
+    let keys: Set<uint.U128> = Set.new()
+    for key in pending.totals.keys_view() { let _ = keys.insert(key) }
+    for key in pending.incomplete.keys_view() { let _ = keys.insert(key) }
+    for key in pending.freed.keys_view() { let _ = keys.insert(key) }
+    for key in keys.items_view() {
+        let totals = out.table(.EquipmentLossTotals)
+        let slot = totals.find(key)
+        let is_held = slot != derived.kit.NONE
+        let change = pending.totals.lookup(key)
+        let lacks = pending.incomplete.lookup(key)
+        if !is_held && change.is_none() && lacks.is_none() { continue }
+        let from_: Option<i64> = if is_held { derived.kit.number(totals, slot, 1) } else { .None }
+        if lacks is .Some(since) { from_ = .Some(std.num.min(from_ ?? since.to_i64(), since.to_i64())) }
+        if !is_held && from_.is_none() && change is .Some(own) && is_nothing(own) { continue }
+        let held: Option<i64> = if is_held { derived.kit.number(totals, slot, 0) } else { .Some(0) }
+        let total = if change is .Some(own) { changed(own, held) } else { held }
+        let freed = pending.freed_after(totals, slot, key)
+        out.set(.EquipmentLossTotals, key, [derived.kit.maybe(total), derived.kit.optional(from_), derived.kit.maybe(freed)])
+    }
+}

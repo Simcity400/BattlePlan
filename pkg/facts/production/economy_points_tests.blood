@@ -1,0 +1,162 @@
+/// Unit tests for job 23 (charts-economy): points 32, 112, 113, 114.
+namespace facts.production
+
+priv fn p_num(units: i64) -> facts.kit.Made { .Number(units) }
+priv fn p_at(hour: i32) -> record.file.RunHour { record.file.RunHour { run: 0, hour } }
+
+/// Minimal tables for `ProducedDrawing` at `hour`: one country (11 in slot 5) with `units` on `EVERY_TYPE`,
+/// clock `(since, as_of)`.
+priv fn produced_tables(hour: i32, since: Option<i32>, as_of: Option<i32>, units: i64, holder_country: u32) -> facts.kit.Tables {
+    let clock_cells: Vec<facts.kit.Made> = [
+        .Unrecorded, .Unrecorded, .Unrecorded, .Unrecorded, .Unrecorded, .Unrecorded, .Unrecorded, .Unrecorded
+        if since is .Some(s) { p_num(s.to_i64()) } else { .Unrecorded }
+        if as_of is .Some(a) { p_num(a.to_i64()) } else { .Unrecorded }
+    ]
+    let val_cells: Vec<facts.kit.Made> = [p_num(units), .Unrecorded, p_num(units), .Unrecorded, p_num(0), .Unrecorded, p_num(0), .Unrecorded, .Unrecorded, .Unrecorded]
+    let vals = facts.kit.made_table(PRODUCED_READS[..10], .Complete, [
+        (facts.kit.key(0, (holder_country.to_u64() << 32) | EVERY_TYPE.to_u64()), val_cells)
+        (facts.kit.key(0, record.tables.derived.ProducedValueRow.CLOCK.to_u64() << 32), clock_cells)
+    ])
+    let links = facts.kit.made_table([facts.kit.COUNTRY_READS[0]], .Complete, [(facts.kit.key(0, holder_country.to_u64()), [p_num(5)])])
+    let holders = facts.kit.made_table([facts.kit.HOLDING_READS[0]], .Complete, [(facts.kit.holder(1, 5, holder_country), [facts.kit.text("GER")])])
+    let countries = facts.kit.made_table([facts.kit.COUNTRY_READS[1]], .Complete, [(facts.kit.key(0, holder_country.to_u64()), [p_num(9)])])
+    let cap = facts.kit.made_table([facts.kit.COUNTRY_READS[2]], .Complete, [(facts.kit.key(0, 0), [p_num(300)])])
+    let empty_totals = facts.kit.made_table([MODEL_UNITS, MODEL_INEXACT, TOTAL_SPENT, TOTAL_REASON, TOTAL_ARCHETYPE], .Complete, [])
+    let empty_wholes = facts.kit.made_table([facts.kit.PRODUCTION_COUNTRY_TOTALS.rows()], .Complete, [])
+    let empty_cov = facts.kit.made_table([UNITS_UNKNOWN_FROM, SPENDING_UNKNOWN_FROM, SPENDING_REASON], .Complete, [])
+    let empty_rockets = facts.kit.made_table([ROCKET_UNITS, ROCKET_EXACT, ROCKET_SPENT], .Complete, [])
+    facts.kit.standing(hour, produced_reads(), [vals, links, holders, countries, cap, empty_totals, empty_wholes, empty_cov, empty_rockets])
+}
+
+/// Point 32 (Rust: crates/native-production/src/produced.rs:688-717):
+/// A day, a week or a month that begins before a load is not whole behind it, in the chart and in the table, also when no hour is missing: the app hands
+/// on nothing but the sums (long8, history 1, load at 60788115: all 1,105 rows of 60788125 and every step of the chart behind the load).
+test "point 32: a day of production that reaches over a load is not whole, in the chart and in the table" {
+    let drawing = ProducedDrawing.new(.Units, false, .Day)
+    let first_tables = produced_tables(10, .Some(10), .Some(10), 0, 11)
+    let past = facts.sweep.Past.starting(first_tables.held_copy())
+    let total = facts.kit.Points.new(10, 90, .None)
+    let before1 = provide { facts.kit.Plain(.Ok(12)) } { ProducedTotals.first(.None) }
+    let entry1 = facts.all.Entry { brought: .Produced(Box.new(before1.clone())), lost: false }
+    let found = facts.all.Found.nothing(0)
+    // Run 1: hours 10..=39, since = 10, producing 1 unit/hour.
+    for hour in 10i32..=39 {
+        let t = produced_tables(hour, .Some(10), .Some(hour), (hour - 10).to_i64(), 11)
+        past.becomes(hour, 10, t.held_copy())
+        total.hour = hour
+        facts.sweep.Drawing.put_lines(mut drawing, found, entry1, mut past, mut total)
+        total.end_hour()
+    }
+    // A load from an older save with no change at 40. The parent supplies the count through 40,
+    // but the line shows hour 40 of the new run, including the first reading of its clock.
+    let run1_end = produced_tables(40, .Some(10), .Some(40), 29, 11)
+    let seam = facts.kit.Seam { last: 40, first: 40, handed: 40 }
+    let over = facts.kit.Handover { at: p_at(40), counted_from: 41, whole: true, joined: true, seam: .Some(seam) }
+    let handed: ProducedTotals = provide { facts.kit.Plain(.Ok(12)) } { before1.handed_on(run1_end, over, .None) }
+    let entry2 = facts.all.Entry { brought: .Produced(Box.new(handed.clone())), lost: false }
+    let loaded = facts.all.Found.nothing(1)
+    for hour in 40i32..=90 {
+        let t = produced_tables(hour, .Some(40), .Some(hour), (hour - 40).to_i64(), 11)
+        past.becomes(hour, 40, t.held_copy())
+        total.hour = hour
+        facts.sweep.Drawing.put_lines(mut drawing, loaded, entry2, mut past, mut total)
+        total.end_hour()
+    }
+    let out = facts.kit.Points.new(34, 90, .None)
+    let _ = drawing.put_periods(mut total, 34, 90, mut out)
+    let key = facts.shared.part_line(5, EVERY_TYPE)
+    let line = out.line(key)
+    // At hour 34 (before load): start = 10 >= since = 10 -> Value(24 * 100_000) (units scaled by 100_000).
+    let reading_34 = out.held_at(line, 34)
+    assert reading_34 is .Value(2_400_000)
+    // At hours 50 and 63, behind the load, the day began in the run before.
+    for hour in [50i32, 63] { assert out.held_at(line, hour) is .Missing(why) && out.reasons[why.to_u64()] == PERIOD_INCOMPLETE }
+    let (now_t, then_t) = (produced_tables(63, .Some(40), .Some(63), 23, 11), produced_tables(39, .Some(10), .Some(39), 29, 11))
+    let (now_d, then_d) = (facts.shared.Desk.of(now_t, [.Holding, .Vacant], p_at(63)), facts.shared.Desk.of(then_t, [.Holding, .Vacant], p_at(39)))
+    let answer = produced_at(ProducedHour { tables: now_t, desk: now_d, at: record.file.RunHour { run: 1, hour: 63 }, before: handed }, .Some(ProducedHour { tables: then_t, desk: then_d, at: p_at(39), before: before1 }), .None, .Units, false, .Day, .All)
+    assert answer.figure(0, 0) is .Absent { reason, .. } && reason.text() == PERIOD_INCOMPLETE
+    for hour in 64i32..=90 { assert out.held_at(line, hour) is .Value(2_400_000) }
+}
+
+test "point 32: produced_at says incomplete when a slot's holder changed and changed back within the period" {
+    let before_t = produced_tables(10, .Some(10), .Some(10), 0, 11)
+    let now_t = produced_tables(34, .Some(10), .Some(34), 24, 11)
+    let before_d = facts.shared.Desk.of(before_t, [.Holding, .Vacant], p_at(10))
+    let now_d = facts.shared.Desk.of(now_t, [.Holding, .Vacant], p_at(34))
+    let totals = provide { facts.kit.Plain(.Ok(12)) } { ProducedTotals.first(.None) }
+    let now_h = ProducedHour { tables: now_t, desk: now_d, at: p_at(34), before: totals }
+    let then_h = ProducedHour { tables: before_t, desk: before_d, at: p_at(10), before: totals }
+    // Slot 5 was held by GER (10..=15), then ITA (16..=25), then GER again (26..=34).
+    let rows = facts.shared.TenureRows {
+        spans: [
+            facts.shared.TenureSpan { slot: 5, tag: 0, first: 10, last: 15, country: 11 }
+            facts.shared.TenureSpan { slot: 5, tag: 1, first: 16, last: 25, country: 12 }
+            facts.shared.TenureSpan { slot: 5, tag: 0, first: 26, last: 34, country: 11 }
+        ]
+        tags: [std.bytes.of_str("GER"), std.bytes.of_str("ITA")]
+    }
+    let tenures = facts.shared.Tenures.over([facts.shared.TenureStretch { first: 10, last: 34, rows }])
+    let answer = produced_at(now_h, .Some(then_h), .Some(tenures), .Units, false, .Day, .All)
+    assert answer.figure(0, 0) is .Absent { reason, .. } && reason.text() == PERIOD_INCOMPLETE
+}
+
+/// The production of an earlier run on the parts of country 11, as a line brings it into the next one.
+priv fn brought(units: i64) -> ProducedTotals needs { facts.kit.Content } {
+    let over = facts.kit.Handover { at: p_at(39), counted_from: 40, whole: true, joined: true, seam: .Some(facts.kit.Seam { last: 39, first: 40, handed: 39 }) }
+    let first = ProducedTotals.first(.None)
+    first.handed_on(produced_tables(39, .Some(10), .Some(39), units, 11), over, .None)
+}
+/// The hour with no part of any country in it, only the clock.
+priv fn nothing_made(hour: i32) -> facts.kit.Tables {
+    let tables = produced_tables(hour, .Some(40), .Some(hour), 0, 11)
+    let vals = facts.kit.made_table(PRODUCED_READS[..10], .Complete, [(facts.kit.key(0, record.tables.derived.ProducedValueRow.CLOCK.to_u64() << 32), [
+        .Unrecorded, .Unrecorded, .Unrecorded, .Unrecorded, .Unrecorded, .Unrecorded, .Unrecorded, .Unrecorded, p_num(40), p_num(hour.to_i64())
+    ])])
+    let held: Vec<facts.kit.TableAt> = [table.clone() for table in tables.held_copy() if table.table != vals.table]
+    held.push(vals)
+    facts.kit.standing(hour, produced_reads(), held)
+}
+
+test "point 32: what only the runs before made has a total and no day, in the table and on the chart" {
+    let before = provide { facts.kit.Plain(.Ok(12)) } { brought(30) }
+    let (now_t, then_t) = (nothing_made(70), nothing_made(46))
+    let (now_d, then_d) = (facts.shared.Desk.of(now_t, [.Holding, .Vacant], p_at(70)), facts.shared.Desk.of(then_t, [.Holding, .Vacant], p_at(46)))
+    let now_h = ProducedHour { tables: now_t, desk: now_d, at: p_at(70), before }
+    let then_h = ProducedHour { tables: then_t, desk: then_d, at: p_at(46), before }
+    assert produced_at(now_h, .None, .None, .Units, false, .Total, .All).keys.len() == 1
+    assert produced_at(now_h, .Some(then_h), .None, .Units, false, .Day, .All).keys.is_empty()
+    let entry = facts.all.Entry { brought: .Produced(Box.new(before)), lost: false }
+    for (measure, is_there) in [(Measure.Total, true), (Measure.Day, false)] {
+        let drawing = ProducedDrawing.new(.Units, false, measure)
+        let past = facts.sweep.Past.starting(nothing_made(40).held_copy())
+        let total = facts.kit.Points.new(40, 70, .None)
+        for hour in 40i32..=70 {
+            past.becomes(hour, 40, nothing_made(hour).held_copy())
+            total.hour = hour
+            facts.sweep.Drawing.put_lines(mut drawing, facts.all.Found.nothing(0), entry, mut past, mut total)
+            total.end_hour()
+        }
+        let line = total.line(facts.shared.part_line(5, EVERY_TYPE))
+        assert (total.held_at(line, 70) != .Absent) == is_there
+    }
+}
+
+test "a day of production that is read in every hour is worked out only for the lines that moved" {
+    let drawing = ProducedDrawing.new(.Units, false, .Day)
+    let past = facts.sweep.Past.starting(produced_tables(10, .Some(10), .Some(10), 0, 11).held_copy())
+    let total = facts.kit.Points.new(10, 90, .None)
+    let totals = provide { facts.kit.Plain(.Ok(12)) } { ProducedTotals.first(.None) }
+    let entry = facts.all.Entry { brought: .Produced(Box.new(totals)), lost: false }
+    for hour in 10i32..=90 {
+        past.becomes(hour, 10, produced_tables(hour, .Some(10), .Some(hour), hour.to_i64(), 11).held_copy())
+        total.hour = hour
+        facts.sweep.Drawing.put_lines(mut drawing, facts.all.Found.nothing(0), entry, mut past, mut total)
+        total.end_hour()
+    }
+    let periods = drawing.periods(total, 40, 90)
+    assert periods.read[50] == 90 && periods.back[50] == 66
+    // One rule holds throughout, and the line moves in every hour: it is worked out once in each of the 51.
+    assert periods.spans.len() == 1
+    let out = facts.kit.Points.new(40, 90, .None)
+    assert drawing.put_periods(mut total, 40, 90, mut out) == 51
+}

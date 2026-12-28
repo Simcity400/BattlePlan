@@ -1,0 +1,105 @@
+/// The game's relations between countries: their numbers, names and directions.
+namespace game.model.diplomacy
+
+priv const NAVAL_BLOCKADE: u32 = 0x27f8
+pub const AIR_BASE_ACCESS: u32 = 0x283a
+priv const OFFER_AIR_BASE_ACCESS: u32 = 0x2855
+pub const GUARANTEE: u32 = 0x28da
+pub const MILITARY_ACCESS: u32 = 0x2934
+priv const OFFER_MILITARY_ACCESS: u32 = 0x2fc8
+priv const IMPROVE_RELATIONS: u32 = 0x2cd7
+priv const NON_AGGRESSION_PACT: u32 = 0x2fbc
+priv const BOOST_PARTY_POPULARITY: u32 = 0x30ed
+pub const LEND_LEASE: u32 = 0x314a
+priv const EMBARGO: u32 = 0x3274
+priv const EQUIPMENT_PURCHASE: u32 = 0x33e8
+priv const MARKET_ACCESS_RIGHTS: u32 = 0x3580
+pub const ATTACHE: u32 = 0x38d9
+pub const DOCKING_RIGHTS: u32 = 0x3afa
+priv const OFFER_DOCKING_RIGHTS: u32 = 0x3afb
+priv const LICENCE_PRODUCTION_ACCESS: u32 = 0x4b83
+
+pub const RELATIONS: [game.values.fixed_tokens.FixedToken; 17] = [
+    .NavalBlockadeRelation
+    .AirBaseAccessRelation
+    .OfferAirBaseAccessRelation
+    .GuaranteeRelation
+    .MilitaryAccessRelation
+    .OfferMilitaryAccessRelation
+    .ImproveRelationsRelation
+    .NonAggressionPactRelation
+    .BoostPartyPopularityRelation
+    .LendLeaseRelation
+    .EmbargoRelation
+    .EquipmentPurchaseRelation
+    .MarketAccessRightsRelation
+    .AttacheRelation
+    .DockingRightsRelation
+    .OfferDockingRightsRelation
+    .LicenceProductionAccessRelation
+]
+/// The kinds of pact in the order in which they are listed.
+pub const PACT_TOKENS: [u32; 10] = [NON_AGGRESSION_PACT, GUARANTEE, MILITARY_ACCESS, DOCKING_RIGHTS, AIR_BASE_ACCESS, EMBARGO, NAVAL_BLOCKADE, ATTACHE, LICENCE_PRODUCTION_ACCESS, MARKET_ACCESS_RIGHTS]
+
+pub fn shown_title_key(token: u32) -> Option<str> { if token == MARKET_ACCESS_RIGHTS { .Some("INTERNATIONAL_MARKET_MARKET_ACCESS_OVERVIEW_TITLE") } else { .None } }
+
+/// The game's own title of a relation, or why there is none. `spelling` is the relation's word in the game's files.
+pub fn relation_title_key(token: u32, spelling: str) -> str fails { game.Refused } {
+    match token {
+        NAVAL_BLOCKADE => "DIPLOMACY_NAVAL_BLOCKADE_TITLE"
+        AIR_BASE_ACCESS | OFFER_AIR_BASE_ACCESS => "DIPLOMACY_AIR_BASE_ACCESS"
+        GUARANTEE => "DIPLOMACY_GUARANTEE_TITLE"
+        MILITARY_ACCESS | OFFER_MILITARY_ACCESS => "DIPLOMACY_MILACC"
+        IMPROVE_RELATIONS => "DIPLOMACY_IMPROVERELATION_TITLE"
+        NON_AGGRESSION_PACT => "DIPLOMACY_NONAGGRESSIONPACT"
+        EMBARGO => "DIPLOMACY_EMBARGO_TITLE"
+        MARKET_ACCESS_RIGHTS => "DIPLOMACY_INTERNATIONAL_MARKET_ACCESS_RIGHTS"
+        ATTACHE => "DIPLOMACY_SEND_ATTACHE"
+        DOCKING_RIGHTS | OFFER_DOCKING_RIGHTS => "DIPLOMACY_DOCKING_RIGHTS"
+        LICENCE_PRODUCTION_ACCESS => "DIPLOMACY_LICACC"
+        BOOST_PARTY_POPULARITY => fail game.Refused { why: "Relation $spelling: its ideology-group title operand is not recorded (count: 1)" }
+        LEND_LEASE | EQUIPMENT_PURCHASE => fail game.Refused { why: "Relation $spelling: its relation-name selector supplies no title; action titles are not relation names (count: 1)" }
+        _ => fail game.Refused { why: "Relation $spelling: its in-game title selector is not supported (count: 1)" }
+    }
+}
+
+/// Our words for a pact.
+pub fn pact_kind_words(token: u32) -> Option<str> {
+    match canonical_pact_kind(token)? {
+        NON_AGGRESSION_PACT => .Some("Non-Aggression Pact")
+        GUARANTEE => .Some("Guarantee")
+        MILITARY_ACCESS => .Some("Military Access")
+        DOCKING_RIGHTS => .Some("Docking Rights")
+        AIR_BASE_ACCESS => .Some("Air Base Access")
+        MARKET_ACCESS_RIGHTS => .Some("Market Access")
+        EMBARGO => .Some("Embargo")
+        NAVAL_BLOCKADE => .Some("Naval Blockade")
+        ATTACHE => .Some("Attaché")
+        LICENCE_PRODUCTION_ACCESS => .Some("Licence Production Access")
+        _ => .None
+    }
+}
+
+/// Relations that other lists show.
+priv fn is_elsewhere(token: u32) -> bool { token == LEND_LEASE || token == EQUIPMENT_PURCHASE || token == IMPROVE_RELATIONS }
+pub fn is_mutual_pact(token: u32) -> bool { token == NON_AGGRESSION_PACT || token == MARKET_ACCESS_RIGHTS }
+/// Pacts that the country they are aimed at reads first.
+pub fn incoming_first_pact(token: u32) -> bool { token == EMBARGO || token == NAVAL_BLOCKADE }
+
+/// An offer counts as the pact itself. Nothing for relations that other lists show.
+pub fn canonical_pact_kind(token: u32) -> Option<u32> {
+    if is_elsewhere(token) { return .None }
+    .Some(if token == OFFER_MILITARY_ACCESS { MILITARY_ACCESS } else if token == OFFER_DOCKING_RIGHTS { DOCKING_RIGHTS } else if token == OFFER_AIR_BASE_ACCESS { AIR_BASE_ACCESS } else { token })
+}
+/// The pact and its two countries in one direction: who gives comes last in an offer, and mutual pacts are sorted.
+pub fn normalize_pact(token: u32, first: u32, second: u32) -> Option<(u32, u32, u32)> {
+    if first == second { return .None }
+    let kind = canonical_pact_kind(token)?
+    if kind != token { return .Some((kind, second, first)) }
+    .Some(if is_mutual_pact(token) { (token, std.num.min(first, second), std.num.max(first, second)) } else { (token, first, second) })
+}
+/// The place in `PACT_TOKENS`; unknown pacts come last.
+pub fn pact_kind_order(token: u32) -> u64 {
+    for at in 0..PACT_TOKENS.len() { if PACT_TOKENS[at] == token { return at } }
+    PACT_TOKENS.len()
+}

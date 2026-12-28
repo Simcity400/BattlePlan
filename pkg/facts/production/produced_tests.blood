@@ -1,0 +1,69 @@
+/// What was produced, drawn from hour to hour, against the same hours looked at alone.
+namespace facts.production
+
+priv const GUN: u32 = 70
+priv const SHIP: u32 = 71
+priv const LATER: u32 = 72
+/// What a country has made of a type or, with a design, on its lines, and in how much of what counts.
+priv fn of_type(country: u32, part: u32, units: i64, spent: Option<i64>) -> (record.file.Key, Vec<facts.kit.Made>) {
+    let (ic, why): (facts.kit.Made, facts.kit.Made) = if spent is .Some(own) { (.Number(own), .Unrecorded) } else { (.Unrecorded, .Number(3)) }
+    (facts.kit.key(0, (country.to_u64() << 32) | part.to_u64()), [.Number(units), .Unrecorded, .Number(units - 1), .Unrecorded, ic.clone(), why.clone(), ic, why, .Unrecorded, .Unrecorded])
+}
+priv fn of_design(country: u32, design: u64, purpose: u64, units: i64, spent: i64) -> (record.file.Key, Vec<facts.kit.Made>) { let variant = (design << 32) | 7; (facts.kit.key((country.to_u64() << 8) | (variant >> 56), (variant << 8) | purpose), [.Number(units), .Number(0), .Number(spent), .Number(0), .Number(GUN.to_i64())]) }
+/// `names`: the words of the types that the recording has by now. Country 11 stands in slot 5, 12 in 6, and 13 in 6 as well when it is told to.
+priv fn made_hour(hour: i32, types: [(record.file.Key, Vec<facts.kit.Made>)], designs: [(record.file.Key, Vec<facts.kit.Made>)], rockets: i64, names: u64) -> facts.kit.Tables {
+    let words: Vec<(record.file.Key, Vec<facts.kit.Made>)> = [(facts.kit.key(0, GUN.to_u64()), [facts.kit.text("gun")]), (facts.kit.key(0, SHIP.to_u64()), [facts.kit.text("ship")]), (facts.kit.key(0, LATER.to_u64()), [facts.kit.text("cannon")])]
+    let spelled = facts.kit.made_table([facts.shared.LITERAL], .Complete, words)
+    for at in names..3u64 { spelled = facts.kit.without(move spelled, at) }
+    let clock: (record.file.Key, Vec<facts.kit.Made>) = (facts.kit.key(0, record.tables.derived.ProducedValueRow.CLOCK.to_u64() << 32), [facts.kit.Made.Unrecorded, .Unrecorded, .Unrecorded, .Unrecorded, .Unrecorded, .Unrecorded, .Unrecorded, .Unrecorded, .Number(10), .Number(hour.to_i64())])
+    let values = types.to_vec()
+    values.push(clock)
+    facts.kit.standing(hour, produced_reads(), [
+        move spelled, facts.kit.made_table(PRODUCED_READS[..10], .Complete, values), facts.kit.made_table([MODEL_UNITS, MODEL_INEXACT, TOTAL_SPENT, TOTAL_REASON, TOTAL_ARCHETYPE], .Complete, designs)
+        facts.kit.made_table([facts.kit.PRODUCTION_COUNTRY_TOTALS.rows()], .Complete, [(facts.kit.key(0, 11), []), (facts.kit.key(0, 12), [])])
+        facts.kit.made_table([ROCKET_UNITS, ROCKET_EXACT, ROCKET_SPENT], .Complete, [(facts.kit.key(0, 0), [.Number(0), .Number(1), .Number(0)]), (facts.kit.key(11, (3u64 << 32) | 7), [.Number(rockets), .Number(1), .Number(rockets * 10)])])
+        facts.kit.made_table([facts.kit.COUNTRY_READS[0]], .Complete, [(facts.kit.key(0, 11), [.Number(5)]), (facts.kit.key(0, 12), [.Number(6)])])
+        facts.kit.made_table([facts.kit.HOLDING_READS[0]], .Complete, [(facts.kit.holder(1, 5, 11), [facts.kit.text("GER")]), (facts.kit.holder(1, 6, 12), [facts.kit.text("ITA")])])
+        facts.kit.made_table([facts.kit.COUNTRY_READS[1]], .Complete, [(facts.kit.key(0, 11), [.Number(9)]), (facts.kit.key(0, 12), [.Number(9)])]), facts.kit.made_table([facts.kit.COUNTRY_READS[2]], .Complete, [(facts.kit.key(0, 0), [.Number(300)])])
+    ])
+}
+
+test "what was produced is told line by line as each hour alone tells it, whichever lines are asked for" {
+    let (types, designs) = ([of_type(11, GUN, 10, .Some(100)), of_type(11, SHIP, 4, .Some(900)), of_type(11, EVERY_TYPE, 14, .Some(1_000)), of_type(12, GUN, 3, .Some(30)), of_type(12, LATER, 2, .Some(20))], [of_design(11, 1, 0, 6, 60), of_design(11, 1, 3, 1, 5), of_design(11, 2, 0, 3, 35), of_design(12, 1, 0, 3, 30)])
+    // In turn: a type, a sum that nobody knows, a design built on lines and one of rocket sites, a refit, a word that comes, a design that nobody made before, and what was made goes back.
+    let hours: Vec<facts.kit.Tables> = [
+        made_hour(11, [of_type(11, GUN, 12, .Some(120)), types[1].clone(), of_type(11, EVERY_TYPE, 16, .Some(1_020)), types[3].clone(), types[4].clone()], designs, 0, 2), made_hour(12, [types[0].clone(), of_type(11, SHIP, 5, .None), types[2].clone(), types[3].clone(), types[4].clone()], designs, 0, 2)
+        made_hour(13, types, [of_design(11, 1, 0, 7, 70), designs[1].clone(), designs[2].clone(), designs[3].clone()], 2, 2), made_hour(14, types, [designs[0].clone(), of_design(11, 1, 3, 2, 9), designs[2].clone(), designs[3].clone()], 2, 2)
+        made_hour(15, types, designs, 2, 3), made_hour(16, types, [designs[0].clone(), designs[1].clone(), designs[2].clone(), of_design(12, 1, 0, 9, 99)], 3, 3), made_hour(17, types, designs, 0, 3)
+    ]
+    let builders: Map<str, u8> = Map.new()
+    for (word, by) in [("gun", BY_FACTORIES), ("ship", BY_DOCKYARDS), ("cannon", BY_FACTORIES)] { builders.insert(word.clone(), by) }
+    // A run before made guns, a type that this one never makes, and a design that this one makes as well.
+    let over = facts.kit.Handover { at: record.file.RunHour { run: 0, hour: 9 }, counted_from: 10, whole: true, joined: true, seam: .Some(facts.kit.Seam { last: 9, first: 10, handed: 9 }) }
+    let banked = facts.kit.Banked.nothing(PRODUCED_COUNTS).handed_on([(11u32, GUN), (12, SHIP), (12, design_part(1u64 << 32))], [7, 0, 6, 0, 70, 0, 65, 0, 1, 0, 1, 0, 40, 0, 40, 0, 5, 0, 5, 0, 0, 1, 0, 1], over, false)
+    let before = ProducedTotals { made: banked, builders }
+    let (found, entry) = (facts.all.Found.nothing(0), facts.all.Entry { brought: .Produced(Box.new(before)), lost: false })
+    let asks: Vec<Vec<u32>> = [[], [EVERY_TYPE, MILITARY_TYPES, DOCKYARD_TYPES], [GUN, ONE_DESIGN], [SHIP], [DOCKYARD_TYPES]]
+    for (count, refits) in [(game.model.production_detail.ProducedCount.Units, true), (.Ic, true), (.Ic, false)] {
+        for parts in asks {
+            let begun = made_hour(10, types, designs, 0, 2)
+            let past = facts.sweep.Past.starting(begun.held_copy())
+            let (drawing, points) = (ProducedDrawing.of_parts(count, refits, .Total, parts), facts.kit.Points.new(10, 17, .None))
+            for at in 0..=hours.len() {
+                let hour = 10 + at.to_i32()
+                past.becomes(hour, 10, if at == 0 { begun.held_copy() } else { hours[at - 1].held_copy() })
+                points.hour = hour
+                if at == 0 { points.start_over() }
+                facts.sweep.Drawing.put_lines(mut drawing, found, entry, mut past, mut points)
+                points.end_hour()
+                let (alone, told) = (ProducedDrawing.of_parts(count, refits, .Total, []), points.rows([.Decimal(5)], record.file.RunHour { run: 0, hour }))
+                let fresh = facts.sweep.rows_of(if at == 0 { begun } else { hours[at - 1] }, found, entry, mut alone, [.Decimal(5)], record.file.RunHour { run: 0, hour })
+                let asked = ProducedAsks { parts: parts.clone() }
+                let places: Vec<u64> = [row for row in 0..fresh.keys.len() if asked.takes(fresh.keys[row].low.to_u32())]
+                assert told.keys == [fresh.keys[row] for row in places]
+                for row in 0..places.len() { assert told.figure(0, row) == fresh.figure(0, places[row]) }
+                assert !told.keys.is_empty() || (count is .Units && parts == [DOCKYARD_TYPES])
+            }
+        }
+    }
+}

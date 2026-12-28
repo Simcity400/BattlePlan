@@ -1,0 +1,1085 @@
+/// What is done beside the frames, and what comes of it.
+///
+/// Each job is a value that borrows nothing (`Work`), runs on a task of its own, and comes back as a value that is moved in (`Made`). A new kind of job is one case in each enum, one arm in
+/// `Work.run` and one in `App.take`; whoever owns the job writes these four lines and touches no others.
+///
+/// Who does what:
+///
+/// | Task | How many | Keeps | Does |
+/// |---|---|---|---|
+/// | the keeper of a campaign (opening.blood), begun as a job (`Work.Campaign`) | one an open campaign | the game's files of that recording, its content, its pictures | everything that needs these files, most urgent first |
+/// | the maker of a campaign | one while something is missing | a hand on the recording | findings, columns, near columns of the map |
+/// | the keeper of the installed game | one | `app.base.Installed` | simulator, art without a recording, keys, settings, mods |
+/// | a job of `Beside` | one a job, begun and ended with it | nothing | all the rest: files, folders, looks at the recording |
+///
+/// So no job waits for another one but by `app.base.Lane`, and there is no number of threads anywhere. What a job spreads it spreads over Blood's pool.
+namespace app.turn
+
+/// A campaign with the state of the recording at which something was asked: an answer for another one is thrown away.
+@derive(Eq)
+pub struct Of { pub role: settings.campaigns.Role, pub recording: settings.campaigns.RecordingId, pub revision: str, pub token: settings.machine.Token, pub path: settings.paths.Path }
+
+/// A document as it is to be written: the settings, the pages, the notes or the battles of the simulator (`Write` of NS9 goes this way too).
+pub enum Document { Settings(Box<settings.choices.Settings>), Layouts(Box<settings.pages.PagesDocument>), Notes(Box<settings.campaigns.CampaignNotes>), Simulator(Box<settings.simulator.Shelf>) }
+/// "settings", "pages and layouts", ..
+pub fn Document.name(document: Document) -> str {
+    match document {
+        .Settings(_) => settings.machine.Document.name<settings.choices.Settings>()
+        .Layouts(_) => settings.machine.Document.name<settings.pages.PagesDocument>()
+        .Notes(_) => settings.machine.Document.name<settings.campaigns.CampaignNotes>()
+        .Simulator(_) => settings.machine.Document.name<settings.simulator.Shelf>()
+    }
+}
+/// Whose answer it is, as `settings.app.App.awaiting` names it.
+priv fn Document.request(document: Document) -> str {
+    match document {
+        .Settings(_) => "Settings"
+        .Layouts(_) => "Layouts"
+        .Notes(_) => "Notes"
+        .Simulator(_) => "Simulator"
+    }
+}
+priv fn Document.path(document: Document, at: settings.files.Documents) -> str {
+    match document {
+        .Settings(_) => at.settings.clone()
+        .Layouts(_) => at.layouts.clone()
+        .Notes(_) => at.notes.clone()
+        .Simulator(_) => at.simulator.clone()
+    }
+}
+
+/// What a save has left on the disk, also one that was refused: the last complete file and, if a different file has appeared, where it was kept. `is_partly`: the save was refused, but another of its files is written.
+pub struct SavedFile { pub revision: settings.files.Revision, pub kept: Option<str> = .None, pub is_partly: bool = false, pub is_foreign: bool = false }
+/// What the file that both programs share says, and when it was written. `folders`: nothing when it can't be read.
+pub struct SharedNow { pub stamp: Option<record.settings.FolderStamp>, pub folders: Option<settings.choices.Folders> }
+
+/// The jobs of `Beside`.
+pub enum Work {
+    // Files that the user chose or that hold what he set. Closing waits for all but `Import`.
+    Save { document: Document, token: settings.machine.Token, protection: dash.files.Protection, revision: settings.files.Revision, share: settings.files.Sharing, channel: Option<settings.choices.Channel> }
+    Import { token: settings.machine.Token, from: settings.paths.Path }
+    Export { token: settings.machine.Token, theme: Box<settings.look.Theme>, to: settings.paths.Path, protection: dash.files.Protection }
+    Store { token: settings.machine.Token, from: settings.paths.Path, largest: u32, protection: dash.files.Protection }
+    Forget { image: str }
+    /// `unchecked`: the folder of the recordings when it lies on another computer.
+    Edit { run: settings.library.RunJob, unchecked: Option<str> }
+    /// `folders`: those that are others than before, each once; none stands for one that is not set any more.
+    CheckFolders { token: settings.machine.Token, folders: Vec<Option<settings.paths.Path>> }
+    /// Opens a recording and stays with it as long as it is open (opening.blood). It counts neither as running nor as saving.
+    Campaign(Box<OpeningAsk>)
+    // Folders and recordings.
+    Library(settings.library.LibraryEffect)
+    Flags
+    AskFolder(str)
+    /// `known`: when the file was written that the app has read. Always answers, for nobody looks again before; without folders when it is still that one.
+    ReadShared { known: Option<record.settings.FolderStamp> }
+    Detect
+    /// About once a second for each campaign seen being written, and at once after `Turned.Rewritten`; never two for one campaign.
+    Look { of: Of, known: campaign.open.Known }
+    /// Which path holds the open campaign now and whether it has been saved again.
+    Find { role: settings.campaigns.Role, token: settings.machine.Token, known: campaign.open.Known, paths: Vec<settings.paths.Path> }
+    /// One more hand on a recording that is open, for a film (`App.lend_out`).
+    Hand { ticket: u64, known: campaign.open.Known }
+    /// Reads the file once, so that a page of it that a turn wants lies in memory.
+    ReadAhead { of: Of, known: campaign.open.Known }
+    /// A log search or Event Feed count before names are ready or without game files.
+    Search { role: settings.campaigns.Role, token: settings.machine.Token, known: campaign.open.Known, ticket: u64, job: campaign.open.SearchJob, searcher: campaign.open.Searcher }
+    // What the program needs of the computer.
+    Ground { image: str, largest: u32 }
+    Fonts
+    /// What the game itself is set to, and its keys: from two small files, so nobody waits for the game's own to be mounted.
+    /// `screens`: how large the game writes on its map depends on them as well.
+    /// `version`: the app's own, by which the words of the game's program are kept.
+    GameSettings { folders: settings.choices.Folders, screens: Vec<window.Screen>, version: str }
+    GameKeys(settings.choices.Folders)
+    Encoders(settings.choices.ExportBackend)
+    MeasureCache { visit: u64, folders: Vec<str> }
+    /// What the export dialog wants to know.
+    Film(app.film.Errand)
+    /// Opens a finished file, or shows it in its folder.
+    ShowFile { path: str, in_folder: bool }
+    /// The next one of `Beside.film`.
+    FilmJob
+    /// The next one of `Beside.read`.
+    ReadControls
+    /// Whether the game is in this folder, which the user has just picked.
+    IsGame(str)
+    /// A page of the web, in the user's browser.
+    OpenLink(str)
+    /// The user wants to see it.
+    OpenRecorder
+    /// With the app, when the recorder's own settings say so.
+    StartRecorder
+    /// Once, after the first picture. Closing may interrupt it at any file.
+    ClearOldFiles
+    // For a developer (dev.blood). The first stays until the app closes and counts neither as running nor as saving.
+    DevFollow(DevAsk)
+    DevRead(DevAsk)
+    DevKeep { path: str, held: Box<DevHeld> }
+    DevTell(str)
+    /// `reopen`: the version and the recording to be opened again behind an installation.
+    Update { effect: settings.app.UpdateEffect, reopen: Option<(str, str)> }
+    /// Battles, searches, recorded fleets, the hours of the battle window.
+    Simulator(Box<app.simulator.host.Job>)
+}
+/// For whoever measures (`sys.marks`).
+priv fn Work.label(work: Work) -> str {
+    match work {
+        .Save { .. } => "save"
+        .Campaign(_) => "campaign"
+        .Library(_) => "library"
+        .ReadShared { .. } => "shared folders"
+        .Look { .. } => "look at the recording"
+        .Hand { .. } => "hand on the recording"
+        .ReadAhead { .. } => "read ahead"
+        .Search { job, .. } => if job.is_counts() { "feed counts" } else { "a feed" }
+        .Ground { .. } => "backdrop"
+        .Fonts => "fonts of the system"
+        .GameSettings { .. } => "settings of the game"
+        .GameKeys(_) => "keys of the game"
+        .Detect => "find the game"
+        .CheckFolders { .. } => "check folders"
+        .Simulator(_) => "simulator"
+        _ => "other"
+    }
+}
+/// Independent operations that closing waits for. A theme export and an image copy share FileJobs.
+@derive(Copy, Eq)
+enum Writing { Document, File, Forget, Edit, Folders, Film }
+fn Work.writing(work: Work) -> Option<Writing> {
+    match work {
+        .Save { .. } => .Some(.Document)
+        .Export { .. } | .Store { .. } => .Some(.File)
+        .Forget { .. } => .Some(.Forget)
+        .Edit { .. } => .Some(.Edit)
+        .CheckFolders { .. } => .Some(.Folders)
+        .FilmJob => .Some(.Film)
+        _ => .None
+    }
+}
+fn Work.is_saved(work: Work) -> bool { work.writing().is_some() }
+/// Whether it is one of the jobs that a script lets fail (`fail-jobs`). As in the Rust app none that saves something, and none that comes by itself or belongs to the library: those would use up the count that was
+/// meant for another one.
+fn Work.counts_for_scripts(work: Work) -> bool {
+    !work.is_saved() && !(work is .Library(_) | .AskFolder(_) | .ReadShared { .. } | .Look { .. } | .ReadAhead { .. } | .Fonts | .Search { .. } | .DevFollow(_) | .DevRead(_) | .DevKeep { .. } | .DevTell(_))
+}
+/// Whose turn at a file it is: `app.base.Lane` says when it may begin. Nothing for a job that no other one gets in the way of.
+pub fn Work.errand(work: Work, at: settings.files.Documents) -> Option<app.base.Errand> {
+    match work {
+        .Save { document, token, .. } => .Some(app.base.Errand.of(document.name(), document.request(), token, settings.paths.Path.of(document.path(at)), true))
+        .Import { token, from } => .Some(app.base.Errand.of("import ${from.text}", "Files", token, from, false))
+        .Export { token, to, .. } => .Some(app.base.Errand.of("export ${to.text}", "Files", token, to, true))
+        .Store { token, from, .. } => .Some(app.base.Errand.of("store ${from.text}", "Files", token, from, true))
+        _ => .None
+    }
+}
+/// The app's one store of shaders and its one drawer of artwork, for whoever loads pictures of the game. `Artwork` has a hand on the card of its own, given to it by the card's task.
+@derive(Copy)
+pub struct Shades { pub store: view shade.Store, pub artwork: view shade.Artwork }
+/// What all jobs are lent.
+pub struct WorkGiven {
+    pub places: view app.base.Places
+    pub exit: view record.settings.Exit
+    pub faults: view app.agent.script.Faults
+    pub design: view draw.style.Design
+    pub shades: Shades
+    pub simulator: view app.simulator.host.Host
+    pub cleanup: Option<view sys.process.Folders>
+}
+/// What they take from outside: files, programs, the network.
+/// What a list of a folder needs.
+pub bundle Listing = { app.agent.Outside, record.file.Reading, campaign.content.Reading, window.changes.Windows, window.changes.Linux, sys.maths.C64 }
+pub bundle Outside = { Listing, campaign.art.Loading, window.changes.Windows, window.changes.Linux, sys.maths.C64, sys.heap.Native }
+/// What the jobs of `Beside` need of it all: more than a command does that only reads.
+pub bundle Jobs = {
+    Outside, app.base.Drives, DriveWork, publish.games.Native, glyph.fonts.Folders, update.install.Shell, window.sdl.Sdl, window.win32.Win32, wgpu.Gpu, window.changes.Callbacks, app.film.PaintingLent, map.world.PartReader,
+}
+/// With the updater, which is there only as long as a run is: `app.start` makes it beside `Closing`, which it asks.
+pub bundle Working = { Jobs, update.Updates, update.Host, sys.process.Native }
+
+/// Whose answer a file job is, as `settings.app.App.awaiting` names it.
+fn Work.file_key(work: Work) -> Option<(str, settings.machine.Token)> {
+    match work {
+        .Save { document, token, .. } => .Some((document.request(), token))
+        .Import { token, .. } => .Some(("Files", token))
+        .Export { token, .. } => .Some(("Files", token))
+        .Store { token, .. } => .Some(("Files", token))
+        _ => .None
+    }
+}
+/// Does it, and puts what comes of it into the inbox. Never in a frame. What it can't do it says in its answer; a job never ends the program. A file that waits for its drive gives the
+/// task's place in the pool to others meanwhile, for the standard library tells the pool so.
+pub fn Work.run(move work: Work, given: WorkGiven, findings: campaign.open.SessionFindings, stop: record.write.Stop, inbox: Inbox, beside: Option<view Beside> = .None) needs { Working } {
+    if !work.is_saved() && stop.is_asked() { return }
+    if beside is .Some(owner) && work.file_key() is .Some(key) {
+        let (request, token) = (key.0.clone(), key.1)
+        (move work).run_with_stop(given, findings, stop, { => owner.is_file_cancelled(request, token) }, inbox, beside)
+        owner.forget_cancelled(request, token)
+    } else { (move work).run_with_stop(given, findings, stop, { => false }, inbox, beside) }
+}
+priv fn Work.run_with_stop(move work: Work, given: WorkGiven, findings: campaign.open.SessionFindings, stop: record.write.Stop, is_stopped: () -> bool, inbox: Inbox, beside: Option<view Beside>) needs { Working } {
+    if work.counts_for_scripts() && given.faults.next_job() is .Some(why) { return refused(move work, why, inbox, given.simulator) }
+    match move work {
+        .Save { document, token, protection, revision, share, channel } => inbox.put(save(document, token, protection, revision, share, channel, given, is_stopped))
+        .Import { token, from } => {
+            if is_stopped() { return inbox.put(not_filed(from, token, dash.files.STOPPED.clone())) }
+            inbox.put(match (try app.pages.read_theme(given.design, from)) {
+                .Ok(theme) => .Filed { destination: from.text, event: .Imported(settings.app.ImportedTheme { token, theme }), warning: .None }
+                .Err(refused) => not_filed(from, token, refused.why)
+            })
+        }
+        .Export { token, theme, to, protection } => {
+            let (event, warning) = export_theme(token, theme.view(), to, protection, given.exit, given.faults, is_stopped)
+            inbox.put(.Filed { destination: to.text, event, warning })
+        }
+        .Store { token, from, largest, protection } => {
+            if is_stopped() { return inbox.put(not_filed(from, token, dash.files.STOPPED.clone())) }
+            let asked: Vec<str> = []
+            let done = try app.pages.store_image(given.exit, given.places.data, from, largest, { path => judged(protection, given.faults, path, mut asked, is_stopped) }, { failed => explained(failed) })
+            inbox.put(match done {
+                .Ok(stored) => .Filed { destination: from.text, event: .Stored(settings.app.StoredPicture { token, image: stored.name.clone() }), warning: confirmed(given.faults, stored.warning) }
+                .Err(refused) => not_filed(from, token, refused.why)
+            })
+        }
+        .Forget { image } => if (try app.pages.forget_image(given.places.data, image)) is .Err(refused) { inbox.put(.Failed { about: .Fact(app.bars.ABOUT_BACKDROP), why: refused.why.clone() }) }
+        .Edit { run, unchecked } => inbox.put(.Events([.Edits(.Done(settings.library.DoneJob { token: run.token, result: edit(run.job, given.places, unchecked, given.exit) }))]))
+        .CheckFolders { token, folders } => check_folders(token, folders, given.places.roots, stop, inbox)
+        .Campaign(ask) => if beside is .Some(owner) {
+            let (id, stops) = owner.begin_campaign()
+            tend_campaign_with(ask.view(), move stops, given.shades, findings, given.simulator, inbox)
+            owner.end_campaign(id)
+        } else { tend_campaign(ask.view(), given.shades, findings, given.simulator, inbox) }
+        .Library(effect) => read_library(move effect, given.places.shared.default_recordings, stop, inbox)
+        .Flags => match (try flags(given.places.recorder)) {
+            .Ok(held) => inbox.put(.Events([.Edits(.Loaded(held.clone()))]))
+            .Err(refused) => inbox.put(.Failed { about: .Fact(app.bars.ABOUT_CAMPAIGN_FLAGS), why: refused.why.clone() })
+        }
+        .AskFolder(folder) => {
+            let reach = reach_of(given.places.roots, folder, stop, { => inbox.put(.FolderAnswered { reach: .Silent, folder: folder.clone() }) })
+            inbox.put(.FolderAnswered { reach, folder })
+        }
+        .ReadShared { known } => {
+            let stamp = known
+            let folders = settings.files.poll(given.places.shared, given.exit, mut stamp)
+            inbox.put(.Shared(SharedNow { stamp, folders }))
+        }
+        .Detect => {
+            // With a data folder of its own a program looks only into that one.
+            let config = given.places.config
+            let found = provide { std.sys.Env.Fixed(app.agent.Variables.all()) } { if given.places.is_own_data { publish.games.folders_in_content_json(config) } else { publish.games.find_folders(.Some(config.clone())) } }
+            inbox.put(.Detected(settings.choices.Folders { game: if_safe(found.game, given.places.roots), user: if_safe(found.user, given.places.roots), recordings: .None }))
+        }
+        .Look { of, known } => inbox.put(.Looked { of, news: campaign.open.look(known) })
+        .Find { role, token, known, paths } => inbox.put(.Events([.Campaign(role, holder_of(token, known, paths))]))
+        .Hand { ticket, known } => inbox.put(.Hand { ticket, opened: match move (try campaign.open.Hand.open(known, stop)) { .Ok(hand) => .Ok(move hand), .Err(why) => .Err(why.text()) } })
+        .ReadAhead { known, .. } => campaign.open.read_ahead(known, stop)
+        .Search { role, token, known, ticket, job, searcher } => {
+            let result: Result<(campaign.open.Searched, campaign.open.Searcher), campaign.open.NotMade> = match move (try campaign.open.Hand.open(known, stop)) {
+                .Ok(hand) => {
+                    let found = provide { campaign.making.NothingRead } { try searcher.search(hand.recording, move job, stop, { => !stop.is_asked() }) }
+                    hand.close()
+                    match move found {
+                        .Ok(answer) => .Ok((move answer, move searcher))
+                        .Err(why) => .Err(why)
+                    }
+                }
+                .Err(why) => .Err(campaign.open.NotMade.of_hand(why))
+            }
+            inbox.put(.Campaign(Piece { of: role, token, what: .Searched { ticket, result: move result } }))
+        }
+        .Ground { image, largest } => inbox.put(.Ground { image, result: match (try app.pages.read_ground(given.places.data, image, largest)) { .Ok(picture) => .Ok(picture.clone()), .Err(refused) => .Err(refused.why.clone()) } })
+        .Fonts => inbox.put(.Fonts(provide { std.sys.Env.Fixed(app.agent.Variables.all()) } { glyph.InstalledFonts.read(glyph.fonts.Whereabouts.read()) }))
+        .GameSettings { folders, screens, version } => inbox.put(.GameSettings(Box.new(game_settings(folders, screens, given.places.content_cache, version, stop))))
+        .GameKeys(folders) => inbox.put(.GameKeys(app.base.read_keybinds(folders)))
+        .Encoders(backend) => {
+            let halt = app.film.encoder.Stop.new()
+            let found = provide { std.sys.Env.Fixed(app.agent.Variables.all()) } { app.film.encoder.look_for(app.film.encoder.backends_of(backend).ffmpeg, halt) }
+            halt.close()
+            inbox.put(.Encoders { found, backend })
+        }
+        .MeasureCache { visit, folders } => inbox.put(.CacheSize { visit, result: measure_cache(folders) })
+        .Film(errand) => inbox.put(.Found(provide { std.sys.Env.Fixed(app.agent.Variables.all()) } { (move errand).run(stop) }))
+        .ShowFile { path, in_folder } => {
+            let shown = if in_folder { try app.film.show_in_folder(path) } else { try app.film.open_file(path) }
+            if shown is .Err(refused) { inbox.put(.Failed { about: .Fact(app.bars.ABOUT_EXPORT), why: refused.why.clone() }) }
+        }
+        // `Beside.do_next` does it.
+        .FilmJob | .ReadControls => {}
+        .IsGame(folder) => inbox.put(.IsGame { is_there: publish.games.is_game_installed(folder), folder })
+        .OpenLink(link) => if window.system.open_outside(link) is .Some(why) { inbox.put(.Failed { about: .Fact(app.bars.ABOUT_JOB), why }) }
+        .OpenRecorder => {
+            let path = recorder_path()
+            let why: Option<str> = if std.os.target() is .Linux { window_refused(given.places.config) } else if path is .Some(own) && is_file(own) { recorder_refused(own, []) } else { .Some("BattlePlan Recorder not found: ${path ?? app.agent.RECORDER}") }
+            let about: settings.machine.About = .Fact(app.agent.RECORDER)
+            inbox.put(if why is .Some(own) { .Failed { about, why: own.clone() } } else { .Events([.Notice(.End(about))]) })
+        }
+        .StartRecorder => if start_recorder_too(given.places.recorder) is .Some(why) {
+            std.sys.Stdio.eprintln("battleplan: $why")
+            window.dialog.alert("BattlePlan", why)
+        }
+        .ClearOldFiles => if given.cleanup is .Some(folders) {
+            let kept = shipped.clear_old_files_holding_instance(folders, { => stop.is_asked() })
+            for path in kept { std.sys.Stdio.eprintln("Old cache kept: $path") }
+        }
+        .DevFollow(ask) => follow_dev_files(ask, stop, inbox)
+        .DevRead(ask) => inbox.put(.Dev(Box.new(read_dev_files(ask, given.design))))
+        .DevKeep { path, held } => keep_dev_session(path, held.view())
+        .DevTell(line) => std.sys.Stdio.eprintln("battleplan: $line")
+        .Update { effect, reopen } => if update_event(effect, reopen, given.places.lasting) is .Some(event) { inbox.put(.Events([.Update(event)])) }
+        .Simulator(job) => job.view().run(given.simulator, inbox)
+    }
+}
+/// Not a folder in which the app keeps its own data: as at the start, one like that counts as not found.
+priv fn if_safe(folder: Option<str>, roots: [str]) -> Option<settings.paths.Path> needs { std.sys.Fs, sys.files.Native } {
+    let .Some(own) = folder else { return .None }
+    if app.base.holds_own_data(roots, own) is .Some(_) { .None } else { .Some(settings.paths.Path.of(own)) }
+}
+priv fn not_filed(at: settings.paths.Path, token: settings.machine.Token, why: str) -> Made { .Filed { destination: at.text.clone(), event: .NotDone(settings.campaigns.Failed { token, why: why.clone() }), warning: .None } }
+/// What a job says that wasn't done at all.
+priv fn refused(move work: Work, why: str, inbox: Inbox, host: app.simulator.host.Host) needs { std.sys.Fs } {
+    match move work {
+        .Import { token, from } => inbox.put(not_filed(from, token, why))
+        .Find { role, token, .. } => inbox.put(.Events([.Campaign(role, .NotRepointed(settings.campaigns.Failed { token, why: why.clone() }))]))
+        .Look { of, .. } => inbox.put(.Looked { of, news: .Away { why: why.clone() } })
+        .Ground { image, .. } => inbox.put(.Ground { image, result: .Err(why.clone()) })
+        .Update { effect, .. } => inbox.put(.Events([.Update(not_updated(effect, why))]))
+        .Detect => inbox.put(.Failed { about: .Fact(app.bars.ABOUT_DETECTION), why: why.clone() })
+        .Hand { ticket, .. } => inbox.put(.Hand { ticket, opened: .Err(why.clone()) })
+        .Search { role, token, ticket, .. } => inbox.put(.Campaign(Piece { of: role, token, what: .Searched { ticket, result: .Err(.Stopped) } }))
+        .Film(errand) => inbox.put(.Found((move errand).undone(why)))
+        .Campaign(ask) => ask.view().say_now(.NotStarted { why: why.clone(), is_gone: false }, inbox)
+        .Simulator(job) => inbox.put(.Simulated(job.view().cancelled(host, why)))
+        .MeasureCache { visit, .. } => inbox.put(.CacheSize { visit, result: .Err(why.clone()) })
+        _ => inbox.put(.Failed { about: .Fact(app.bars.ABOUT_JOB), why: why.clone() })
+    }
+}
+/// Measures total bytes across the app's cache folders without following links.
+fn measure_cache(folders: [str]) -> Result<(u64, Vec<str>), str> needs { std.sys.Fs } {
+    let bytes: u64 = 0
+    let unreadable: Vec<str> = []
+    let stack: Vec<str> = []
+    for root in folders {
+        match (try std.sys.Fs.stat(root)) {
+            .Ok(about) => if about.kind is .Dir { stack.push(root.clone()) } else if about.kind is .File { bytes += about.len }
+            .Err(refused) => if !(refused.kind is .NotFound) { unreadable.push(root.clone()) }
+        }
+    }
+    while (try stack.pop()) is .Ok(folder) {
+        let entries = match move (try std.sys.Fs.list(folder)) {
+            .Ok(own) => own
+            .Err(refused) => {
+                if !(refused.kind is .NotFound) { unreadable.push(folder) }
+                continue
+            }
+        }
+        for entry in entries {
+            let path = game.text.join_path(folder, entry.name)
+            match (try std.sys.Fs.stat(path)) {
+                .Ok(about) => if about.kind is .File { bytes += about.len } else if about.kind is .Dir { stack.push(path) }
+                .Err(refused) => if !(refused.kind is .NotFound) { unreadable.push(path) }
+            }
+        }
+    }
+    .Ok((bytes, unreadable))
+}
+
+// Saves.
+
+/// Exports one theme file, stopping before any write when `is_stopped` asks so.
+fn export_theme(token: settings.machine.Token, theme: settings.look.Theme, to: settings.paths.Path, protection: dash.files.Protection, exit: record.settings.Exit, faults: app.agent.script.Faults, is_stopped: () -> bool) -> (settings.app.FilesEvent, Option<str>) needs { std.sys.Fs, sys.places.Native, sys.files.Native } {
+    if is_stopped() { return (.NotDone(settings.campaigns.Failed { token, why: dash.files.STOPPED.clone() }), .None) }
+    let asked: Vec<str> = []
+    let done = try app.pages.write_theme(exit, to, theme, { path => judged(protection, faults, path, mut asked, is_stopped) }, { failed => explained(failed) })
+    match done {
+        .Ok(warning) => (.Exported(settings.map.Answer { token }), confirmed(faults, warning))
+        .Err(refused) => (.NotDone(settings.campaigns.Failed { token, why: refused.why.clone() }), .None)
+    }
+}
+/// Why this path must not be written. Whoever writes asks before anything is made and once more, by the same name, when the new file is ready: there a script lets the write fail, and the old file stays.
+/// `asked`: the names that this write has asked about.
+priv fn judged(protection: dash.files.Protection, faults: app.agent.script.Faults, path: str, mut asked: Vec<str>, is_stopped: () -> bool) -> Option<str> needs { std.sys.Fs, sys.files.Native } {
+    if is_stopped() { return .Some(dash.files.STOPPED.clone()) }
+    if protection.judge(path) is .Some(why) { return .Some(why) }
+    if !asked.contains(path) {
+        asked.push(path.clone())
+        return .None
+    }
+    if faults.next_write() is .Some(failed) { .Some(explained(failed)) } else { .None }
+}
+/// The warning of a write that is done.
+priv fn confirmed(faults: app.agent.script.Faults, warning: Option<str>) -> Option<str> { if warning is .Some(why) { .Some(why.clone()) } else { faults.next_confirmation() } }
+priv fn written<T: settings.machine.Document + game.json.Serde + std.Clone>(document: T, path: str, protection: dash.files.Protection, given: WorkGiven, mut file: SavedFile, is_stopped: () -> bool) -> Result<Option<str>, settings.files.NotSaved> needs { std.sys.Fs, sys.places.Native, sys.files.Native } {
+    let asked: Vec<str> = []
+    match (try settings.files.save_at<T>(given.exit, path, document, mut file.revision, mut file.kept, { at => judged(protection, given.faults, at, mut asked, is_stopped) }, { failed => explained(failed) })) {
+        .Ok(warning) => .Ok(confirmed(given.faults, warning))
+        .Err(refused) => .Err(refused.clone())
+    }
+}
+priv fn save(document: Document, token: settings.machine.Token, protection: dash.files.Protection, revision: settings.files.Revision, share: settings.files.Sharing, channel: Option<settings.choices.Channel>, given: WorkGiven, is_stopped: () -> bool) -> Made needs { Working } {
+    let file = SavedFile { revision }
+    let path = document.path(given.places.documents)
+    let reached: settings.files.Reached = match document {
+        .Settings(own) => share.save(given.places.shared, given.exit, { => written<settings.choices.Settings>(own.view(), path, protection, given, mut file, is_stopped) })
+        .Layouts(own) => settings.files.Reached.of(written<settings.pages.PagesDocument>(own.view(), path, protection, given, mut file, is_stopped))
+        .Notes(own) => settings.files.Reached.of(written<settings.campaigns.CampaignNotes>(own.view(), path, protection, given, mut file, is_stopped))
+        .Simulator(own) => settings.files.Reached.of(written<settings.simulator.Shelf>(own.view(), path, protection, given, mut file, is_stopped))
+    }
+    if channel is .Some(chosen) && reached.result is .Ok(warning) {
+        let second = save_channel(chosen, given.places.lasting)
+        reached.result = if second is .Ok(_) && warning is .Some(_) { .Ok(warning.clone()) } else { second }
+    }
+    file.is_partly = reached.is_partly()
+    file.is_foreign = reached.is_foreign
+    let shared: Option<settings.files.Sharing> = if reached.has_folders { .Some(share.clone()) } else { .None }
+    .Saved { document: document.name(), token, result: reached.result.clone(), shared, file }
+}
+/// By the updater when it runs, so that it looks for the other channel's versions from now on; else only into its file.
+priv fn save_channel(chosen: settings.choices.Channel, lasting: str) -> Result<Option<str>, str> needs { update.Updates, update.Host } {
+    let channel: update.Channel = if chosen is .Nightly { .Nightly } else { .Stable }
+    if update.Updates.state().enabled {
+        return match (try update.Updates.set_channel(channel)) { .Ok(state) => .Ok(state.channel_warning.clone()), .Err(refused) => .Err(refused.why.clone()) }
+    }
+    match (try update.save_channel(lasting, channel)) { .Ok(warning) => .Ok(warning.clone()), .Err(refused) => .Err(refused.why.clone()) }
+}
+
+// Folders.
+
+/// A sleeping share may hold its system call for minutes. Its thread owns its paths and only a reply sink, never the app.
+pub shareable extern service DriveWork {
+    @c_symbol("app_look_at_folder") fn looks() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("app_list_folder") fn lists() -> std.ffi.CFn<fn(u64) -> u32>
+}
+priv struct Probe { roots: Vec<str>, folder: str, back: std.sync.Sink<app.base.Reach> }
+@c_fn("app_look_at_folder")
+fn look_at_folder(key: u64) -> u32 {
+    let Probe { roots, folder, back } = std.hot.box_into_inner<Probe>(key)
+    provide { std.sys.SystemFs, sys.files.Native, app.base.Drives } {
+        let _ = back.send(app.base.look(roots, folder))
+    }
+    back.release()
+    0
+}
+/// Waits for a thread that asks a drive. One that is silent for longer than a person waits is told (`is_late`, once), and its answer counts all the same whenever it comes: a disk that has to
+/// wake takes ten seconds, another computer up to a minute. None: the app stops, and nobody waits for the thread any more.
+fn answer_of<T: ?Discard + std.Portable>(answers: std.sync.Channel<T>, stop: record.write.Stop, patience: u64, is_late: () -> ()) -> Option<T> {
+    let (slice, waited): (u64, u64) = (100_000_000, 0)
+    while !stop.is_asked() {
+        match move answers.recv_timeout(slice) {
+            .Ok(answer) => return .Some(move answer)
+            .Err(.Closed) => return .None
+            .Err(.Timeout) => {
+                if waited < patience && waited + slice >= patience { is_late() }
+                waited += slice
+            }
+        }
+    }
+    .None
+}
+priv fn reach_of(roots: [str], folder: str, stop: record.write.Stop, is_late: () -> ()) -> app.base.Reach needs { DriveWork, sys.threads.Native } {
+    let answers = std.sync.Channel.unbounded<app.base.Reach>()
+    defer std.sync.Channel.release(move answers)
+    let job = Probe { roots: roots.to_vec(), folder: folder.clone(), back: answers.sink() }
+    let entry = DriveWork.looks()
+    if move sys.threads.alone(entry, move job) is .Some(left) {
+        let Probe { back, .. } = move left
+        back.release()
+        return .Silent
+    }
+    answer_of<app.base.Reach>(answers, stop, app.base.PATIENCE, is_late) ?? .Silent
+}
+/// Every folder that the user has chosen answers for itself. One that takes longer than a person waits is told as such, and its answer comes when it comes.
+priv fn check_folders(token: settings.machine.Token, folders: [Option<settings.paths.Path>], roots: [str], stop: record.write.Stop, inbox: Inbox) needs { DriveWork, sys.threads.Native, std.tasks.Tasks } {
+    // A single change already has a writer. Don't put it back behind the reads.
+    if folders.len() == 1 { return check_folder(token, folders[0], roots, stop, inbox) }
+    scope {
+        let asking = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for i in 0..folders.len() { asking.push_linear(fork { check_folder(token, folders[i], roots, stop, inbox) }) }
+        for one in move asking { std.tasks.Task.join_ok(move one) }
+    }
+}
+/// The task reads its folder once: with several readings of `folders[i]` in the `fork` itself the optimised build refused the function (`unverified BIR proof (index bounds)`).
+priv fn check_folder(token: settings.machine.Token, folder: Option<settings.paths.Path>, roots: [str], stop: record.write.Stop, inbox: Inbox) needs { DriveWork, sys.threads.Native } {
+    let found: settings.app.FolderFound = if folder is .Some(own) {
+        match reach_of(roots, own.text, stop, { => say_folder(token, folder, .Waiting, inbox) }) {
+            .HoldsOwnData(why) => .Refused("${own.text} was not taken. $why")
+            .Silent => .Refused("${app.base.unanswered(own.text)} The earlier folder stays in use.")
+            _ => .Taken
+        }
+    } else { .Taken }
+    say_folder(token, folder, found, inbox)
+}
+priv fn say_folder(token: settings.machine.Token, folder: Option<settings.paths.Path>, found: settings.app.FolderFound, inbox: Inbox) { inbox.put(.Events([.FolderChecked(settings.app.CheckedFolder { token, folder: folder.clone(), found: found.clone() })])) }
+
+// Recordings.
+
+pub const NOWHERE: str = "The file this campaign was opened from now holds another revision, and no file in the library holds the open one, so BattlePlan keeps showing what it read and follows no other file. It looked at:"
+/// The recording may have been saved again under its new name.
+priv fn holder_of(token: settings.machine.Token, known: campaign.open.Known, paths: [settings.paths.Path]) -> settings.campaigns.CampaignEvent needs { record.file.Reading } {
+    if campaign.open.locate(known, paths) is .Some(found) {
+        return .Repointed(settings.campaigns.Repointed { token, to: paths[found.0].clone(), changed: found.1 })
+    }
+    .NotRepointed(settings.campaigns.Failed { token, why: "$NOWHERE ${std.text.join([path.text.clone() for path in paths], ", ")}" })
+}
+
+// The recorder.
+
+/// Beside this program.
+priv fn recorder_path() -> Option<str> needs { std.sys.Process } {
+    let own: Option<str> = try std.sys.Process.self_path()
+    .Some(game.text.join_path(game.text.parent_path(own?)?, app.agent.RECORDER))
+}
+priv fn recorder_refused(path: str, words: [str]) -> Option<str> needs { app.agent.Outside } { if (try app.agent.start_recorder(path, words)) is .Err(refused) { .Some(refused.message.clone()) } else { .None } }
+/// On Linux the recorder's window is this program once more, with the same settings (`config`).
+priv fn window_refused(config: str) -> Option<str> needs { app.agent.Outside } {
+    provide { std.sys.Env.Fixed(app.agent.Variables.all()) } {
+        let usual: Option<str> = try sys.process.Folders.from_env().config()
+        let opened = try tray.linux.open_window(if usual == .Some(config.clone()) { .None } else { game.text.parent_path(config) })
+        if opened is .Err(fault) { .Some("BattlePlan Recorder couldn\u{2019}t open: ${fault.sentence()}") } else { .None }
+    }
+}
+/// With the app, unless the user has said no, there is none, or one runs already.
+priv fn start_recorder_too(recorder: str) -> Option<str> needs { app.agent.Outside, update.install.Shell } {
+    if !(std.os.target() is .Windows) { return .None }
+    let .Ok(own) = try record.settings.RecorderSettings.load(recorder) else { return .None }
+    if !own.start_with_replay { return .None }
+    let path = recorder_path()?
+    if !is_file(path) || is_recorder_there() { return .None }
+    recorder_refused(path, [record.settings.STARTED_WITH_REPLAY])
+}
+/// Whether its name on this computer is taken. `SYNCHRONIZE`.
+priv fn is_recorder_there() -> bool needs { update.install.Shell, app.agent.Programs } {
+    if !(std.os.target() is .Windows) { return false }
+    let held = update.install.Shell.open_mutex(0x0010_0000, 0, window.win32.wide(record.settings.RECORDER_INSTANCE))
+    if held == 0 { return false }
+    let _ = app.agent.Programs.close(held)
+    true
+}
+
+// Updates.
+
+priv fn not_updated(effect: settings.app.UpdateEffect, why: str) -> settings.app.UpdateEvent {
+    match effect {
+        .Check { token } => .NotChecked(settings.campaigns.Failed { token, why: why.clone() })
+        .Download { token } => .NotDownloaded(settings.campaigns.Failed { token, why: why.clone() })
+        .Install { token } => .NotInstalled(settings.campaigns.Failed { token, why: why.clone() })
+    }
+}
+/// Nothing: the app is bound to close, and an update takes its place.
+priv fn update_event(effect: settings.app.UpdateEffect, reopen: Option<(str, str)>, lasting: str) -> Option<settings.app.UpdateEvent> needs { update.Updates, update.Host, std.sys.Fs } {
+    match effect {
+        .Check { token } => {
+            let now = update.Updates.state()
+            if !now.enabled { return .Some(.Checked(settings.app.CheckedVersion { token, found: found_by(now) })) }
+            match (try update.Updates.check()) { .Ok(state) => .Some(.Checked(settings.app.CheckedVersion { token, found: found_by(state) })), .Err(refused) => .Some(not_updated(effect, refused.why)) }
+        }
+        .Download { token } => match (try update.Updates.download()) { .Ok(state) => .Some(.Downloaded(settings.app.DownloadedVersion { token, blocked: state.manual.clone() })), .Err(refused) => .Some(not_updated(effect, refused.why)) }
+        .Install { .. } => {
+            if reopen is .Some(again) && (try app.start.remember_reopening(lasting, again.0, again.1)) is .Err(refused) { return .Some(not_updated(effect, "Couldn\u{2019}t save the replay path for restart. ${refused.why}")) }
+            let .Err(refused) = try update.Updates.install() else { return .None }
+            if reopen is .Some(_) { app.start.forget_reopening(lasting) }
+            .Some(not_updated(effect, refused.why))
+        }
+    }
+}
+fn found_by(state: update.State) -> settings.app.Found {
+    match state.status {
+        .NoStableRelease => .NoStableRelease
+        .Disabled => .Disabled(settings.app.Because { why: state.message.clone() ?? "Updates are disabled in this build." })
+        .Available | .Downloaded => .AvailableWithNotes(settings.app.OfferedWithNotes {
+            version: state.available_version.clone() ?? (state.downloaded_version.clone() ?? state.current_version.clone())
+            offer: if state.downgrade { .Downgrade } else { .Update }
+            notes: [note_of(notes) for notes in state.releases]
+        })
+        _ => .UpToDate(settings.app.OfVersion { version: state.current_version.clone() })
+    }
+}
+priv fn note_of(notes: update.feed.ReleaseNotes) -> settings.app.ReleaseNote {
+    let highlights: Option<Vec<settings.app.ReleaseHighlight>> = if notes.highlights is .Some(held) { .Some([settings.app.ReleaseHighlight { label: one.label.clone(), detail: one.detail.clone() } for one in held]) } else { .None }
+    settings.app.ReleaseNote { version: notes.version.clone(), date: notes.date.clone(), changes: notes.changes, more: notes.more, highlights, pulls: [(pull.number, pull.title.clone()) for pull in notes.pulls] }
+}
+
+/// What is thrown away beside the frames, because giving memory back or closing a file takes longer than a turn has: `Beside.throw_away`. `Freed`: nothing but the memory that turns and jobs have freed.
+pub linear enum Old { Traveller(Traveller), Freed, Campaign(campaign.open.Campaign), Held(Held), Content(campaign.content.Content), Card(wgpu.Card), Ready { card: wgpu.Card, data: str, prepared: app.start.Prepared }, Hours(map.view.HeldBefore), Hand(campaign.open.Hand), Simulator(app.simulator.host.Gone), Stage(StageKept), Worlds(Vec<script.triggers.World>) }
+/// The same, and what had to be worked out of a recording stays for the session.
+fn Old.close_keeping(move old: Old, findings: campaign.open.SessionFindings) needs { std.sys.Fs, wgpu.Gpu, sys.process.Native } {
+    match move old {
+        .Campaign(own) => {
+            let campaign_own = move own
+            findings.keep(mut campaign_own, sys.process.available_memory())
+            campaign_own.close()
+        }
+        .Held(own) => {
+            let held = move own
+            findings.keep(mut held.campaign, sys.process.available_memory())
+            held.close()
+        }
+        // It holds the weight of a campaign that was closed while its page was made.
+        .Traveller(own) => {
+            let traveller = move own
+            findings.keep(mut traveller.companion, sys.process.available_memory())
+            traveller.close()
+        }
+        other => other.close()
+    }
+}
+fn Old.close(move old: Old) needs { std.sys.Fs, wgpu.Gpu } {
+    match move old {
+        .Traveller(own) => own.close()
+        .Freed => {}
+        .Campaign(own) => own.close()
+        .Held(own) => own.close()
+        .Content(own) => own.close()
+        .Card(own) => own.close()
+        // Some hundred MB of columns.
+        .Hours(_) => {}
+        // The scripts' of a map that was left.
+        .Worlds(_) => {}
+        .Hand(own) => own.close()
+        // Not thrown away but kept for the next start, by the same task, for the card is asked some ms for it.
+        .Ready { card, data, prepared } => {
+            prepared.remember(card.about)
+            if (try card.pipelines()) is .Ok(bytes) { app.start.keep_pipelines(data, card.about, bytes) }
+            card.close()
+        }
+        .Simulator(own) => own.release()
+        .Stage(own) => own.close()
+    }
+}
+
+/// A card that has just been opened, with the surface of the app's window; none in a hidden session.
+/// `kit`: what the window is drawn with, made by the task that opened the card (`OpenedCard.equipped`): a driver that has never seen those programs took half a second for them, and the task that draws
+/// has the clicks and everything that is being read to take in meanwhile.
+pub linear struct OpenedCard { pub card: wgpu.Card, pub surface: Option<wgpu.Surface>, kit: Option<CardKit> }
+/// In the format that the window takes.
+linear struct CardKit { store: draw.card.Store, format: wgpu.TextureFormat }
+/// One that no window has a surface of.
+pub fn OpenedCard.alone(move card: wgpu.Card) -> OpenedCard { OpenedCard { card: move card, surface: .None, kit: .None } }
+pub fn OpenedCard.close(move opened: OpenedCard) needs { wgpu.Gpu } {
+    let OpenedCard { card, surface, kit } = move opened
+    if move kit is .Some(own) { drop_kit(move own) }
+    if move surface is .Some(own) { own.close() }
+    card.close()
+}
+
+/// What has been made. It is taken in between two pictures by `App.take_in`, which hands each to its owner by one `match`. What a drag shows is put
+/// in with `Inbox.put_now` and never waits for a later turn.
+pub linear enum Made {
+    /// Everything about a campaign, from its opening on: opening.blood.
+    Campaign(Piece)
+    /// The card and the surface of the app's window, or why there is none.
+    Card(Result<OpenedCard, str>)
+    /// A hand on the card that comes next, while what the window is drawn with is still being made: for what is put on it for the map.
+    CardSoon(wgpu.Card)
+    /// Events for `App.act`, in this order: what a job has answered that needs nothing else done.
+    Events(Vec<settings.app.AppEvent>)
+    /// For `settings.app.App.listed`, which takes the lists over.
+    Library(settings.library.LibraryAnswer)
+    /// `result`: the warning when it is written, but the system didn't confirm it. `shared`: what folders.json holds now, also when something else was refused.
+    Saved { document: str, token: settings.machine.Token, result: Result<Option<str>, str>, shared: Option<settings.files.Sharing>, file: SavedFile }
+    Filed { destination: str, event: settings.app.FilesEvent, warning: Option<str> }
+    FolderAnswered { folder: str, reach: app.base.Reach }
+    Shared(SharedNow)
+    Detected(settings.choices.Folders)
+    IsGame { folder: str, is_there: bool }
+    Looked { of: Of, news: campaign.open.News }
+    Changed { folder: str }
+    WatchBegan(u64)
+    /// No reason when the folder doesn't exist yet.
+    Unwatched { ticket: u64, why: Option<str> }
+    Ground { image: str, result: Result<app.pages.GroundPicture, str> }
+    Fonts(glyph.InstalledFonts)
+    Encoders { backend: settings.choices.ExportBackend, found: app.pages.Encoders }
+    CacheSize { visit: u64, result: Result<(u64, Vec<str>), str> }
+    GameSettings(Box<app.pages.GameSettings>)
+    /// The player's own keys in the game. With the buttons of the interface that is shown they make `settings.keys.GameKeys` (`app.base.game_keys`).
+    GameKeys(Result<content.settings.keybinds.Keybinds, str>)
+    /// The mods that are installed, for the page about them.
+    Mods(Result<Vec<content.layers.visual.InstalledMod>, str>)
+    /// Pictures without a recording.
+    Pictures(Vec<campaign.art.Loaded>)
+    /// For a film (`App.lend_out`).
+    Hand { ticket: u64, opened: Result<campaign.open.Hand, str> }
+    /// What a developer's files say now.
+    Dev(Box<DevRead>)
+    /// The reel of a film is done. `bytes`: how large its file is.
+    Film { number: u64, token: Option<settings.machine.Token>, end: app.film.FilmEnd, bytes: Option<u64> }
+    /// What the export dialog wanted to know.
+    Found(app.film.Found)
+    /// Something about the whole app that failed, for a notice.
+    Failed { about: settings.machine.About, why: str }
+    /// The picture that a window of the system was asked for (`App.pick`).
+    Picked { ticket: u64, picked: window.dialog.Picked }
+    /// A part of the full screen's controls for their window (apart.blood).
+    Controls(ControlsDone)
+    /// For `App.take_news`.
+    Simulated(app.simulator.host.News)
+    /// For `App.take_stage_work`.
+    BattleWindow(app.simulator.host.WindowDone)
+    /// For `App.has_played`.
+    Played(PlayDone)
+}
+/// Throws it away, with what it holds of the card.
+pub fn Made.discard(move made: Made) needs { std.sys.Fs, wgpu.Gpu } {
+    match move made {
+        .Campaign(piece) => piece.discard()
+        .Card(result) => match move result { .Ok(opened) => opened.close(), .Err(_) => {} }
+        .CardSoon(hand) => hand.close()
+        .Simulated(news) => news.discard()
+        .BattleWindow(done) => done.close()
+        .Played(done) => done.close()
+        .Hand { opened, .. } => match move opened { .Ok(hand) => hand.close(), .Err(_) => {} }
+        .Film { end, .. } => end.drop()
+        .Events(_) | .Found(_) | .Library(_) | .Saved { .. } | .Filed { .. } | .FolderAnswered { .. } | .Shared(_) | .Detected(_) | .IsGame { .. } | .Looked { .. } | .Changed { .. } | .WatchBegan(_) | .Unwatched { .. } | .Ground { .. } => {}
+        .Fonts(_) | .Encoders { .. } | .CacheSize { .. } | .GameSettings(_) | .GameKeys(_) | .Mods(_) | .Pictures(_) | .Dev(_) | .Failed { .. } | .Picked { .. } | .Controls(_) => {}
+    }
+}
+
+/// Which jobs don't begin now, for scripts.
+@derive(Copy, Eq)
+priv struct HeldBack { saves: bool = false, others: bool = false, vanished: bool = false }
+/// One live campaign task, stopped once the app commits to leaving.
+priv linear struct CampaignStop { id: u64, stops: std.sync.Shared<Stops> }
+/// Where jobs are sent, and the task that begins one for each. Lent to everybody. `.None` in `jobs`: look again at what waits.
+pub struct Beside {
+    priv jobs: std.sync.Channel<Option<Work>>
+    priv old: std.sync.Channel<Old>
+    priv films: std.sync.Channel<FilmJob>
+    priv reads: std.sync.Channel<ControlsRead>
+    priv plays: std.sync.Channel<PlayTask>
+    priv saving: Atomic<u64>
+    priv running: Atomic<u64>
+    priv holds: Mutex<HeldBack>
+    priv cancelled: Mutex<Vec<(str, settings.machine.Token)>>
+    priv is_shut: Atomic<bool>
+    /// Active campaign openings, stopped on committed exit.
+    priv campaigns: Mutex<Vec<CampaignStop>>
+    priv next_campaign: Atomic<u64>
+    /// What the recordings that were open before had lacked. `clear` puts it there, the maker of the next campaign takes it.
+    priv findings: campaign.open.SessionFindings
+    /// For whatever runs and is no save.
+    priv stop: record.write.Stop
+    /// Only asked on `shut`, so in-flight folder checks finish when the window vanishes.
+    priv shut_stop: record.write.Stop
+}
+pub fn Beside.new() -> Beside {
+    Beside {
+        jobs: std.sync.Channel.unbounded<Option<Work>>(), old: std.sync.Channel.unbounded<Old>(), films: std.sync.Channel.unbounded<FilmJob>(), reads: std.sync.Channel.unbounded<ControlsRead>(), plays: std.sync.Channel.unbounded<PlayTask>(), saving: Atomic.new(0u64), running: Atomic.new(0u64), holds: Mutex.new<HeldBack>(HeldBack {})
+        cancelled: Mutex.new<Vec<(str, settings.machine.Token)>>([]), is_shut: Atomic.new(false), campaigns: Mutex.new<Vec<CampaignStop>>(Vec.new_linear()), next_campaign: Atomic.new(0u64), findings: campaign.open.SessionFindings.nothing(), stop: record.write.Stop.new(), shut_stop: record.write.Stop.new()
+    }
+}
+/// After `run` has returned.
+pub fn Beside.close(move beside: Beside) needs { std.sys.Fs, wgpu.Gpu } {
+    let Beside { jobs, old, films, reads, plays, holds, cancelled, campaigns, findings, .. } = move beside
+    findings.close()
+    let _ = Mutex.into_inner(move holds)
+    let _ = Mutex.into_inner(move cancelled)
+    for one in move Mutex.into_inner(move campaigns) {
+        let CampaignStop { stops, .. } = move one
+        stops.release()
+    }
+    jobs.release()
+    old.close_drain { move one => one.close() }
+    films.close_drain { move one => one.drop() }
+    reads.close_drain { move one => one.close() }
+    plays.close_drain { move one => one.close() }
+}
+/// Never waits. 0.3 us and the job's own box. After `shut` nothing is begun any more but what is saved.
+pub fn Beside.send(beside: Beside, move work: Work) {
+    let counts = work.counts()
+    let _ = beside.running.fetch_add(counts.0, std.sync.Ordering.AcqRel)
+    let _ = beside.saving.fetch_add(counts.1, std.sync.Ordering.AcqRel)
+    if beside.jobs.send(.Some(move work)).is_err() { beside.has_ended(counts) }
+}
+/// The same for a film: its reel runs as long as it does. Closing waits for it as for a save, and `App.finish` ends the film.
+pub fn Beside.film(beside: Beside, move job: FilmJob) needs { std.sys.Fs, wgpu.Gpu } {
+    match move beside.films.send(move job) { .Ok(_) => beside.send(.FilmJob), .Err(.Full { item }) | .Err(.Closed { item }) => item.drop() }
+}
+/// The same for a part of the full screen's controls that lies on the card.
+pub fn Beside.read(beside: Beside, move part: ControlsRead) needs { wgpu.Gpu } {
+    match move beside.reads.send(move part) { .Ok(_) => beside.send(.ReadControls), .Err(.Full { item }) | .Err(.Closed { item }) => item.close() }
+}
+/// Never waits. Whoever makes a page's pictures is awake at once: he sleeps on this list alone.
+pub fn Beside.play(beside: Beside, move task: PlayTask) needs { std.sys.Fs } { match move beside.plays.send(move task) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() } }
+/// How much it adds to what runs and to what is saved. The look at the shared folders comes every other second for as long as the app is there, and nobody waits for it: as in the Rust app (`run_apart`)
+/// an app at rest has nothing running.
+fn Work.counts(work: Work) -> (u64, u64) { (if work is .Campaign(_) | .DevFollow(_) | .ClearOldFiles | .ReadShared { .. } { 0 } else { 1 }, if work.is_saved() { 1 } else { 0 }) }
+priv fn Beside.has_ended(beside: Beside, counts: (u64, u64)) {
+    let _ = beside.running.fetch_sub(counts.0, std.sync.Ordering.AcqRel)
+    let _ = beside.saving.fetch_sub(counts.1, std.sync.Ordering.AcqRel)
+}
+/// Never waits; the memory goes back to the system behind it.
+pub fn Beside.throw_away(beside: Beside, move old: Old) needs { std.sys.Fs, wgpu.Gpu } {
+    // It is only closed when nobody clears any more, and then nobody waits for a picture either.
+    match move beside.old.send(move old) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() }
+}
+
+/// The task that hands them out: forks one for each job and returns when it was shut and all have ended. In `main`'s scope.
+///
+///     fork { beside.run(inbox, given) }
+///
+/// Each kind of write has a task ready from the start. One that is only forked then waits in the pool's line behind whatever is being read: thousands of files of the game after
+/// an opening, on a computer at work for more than ten seconds, so that closing gave up on the user's settings. A task that sleeps on a list keeps a thread of its own and is awake at once.
+///
+/// A job that hangs keeps this from returning. So the program doesn't wait for it: once `App.finish` has said that all is saved, `app.start.run` ends the process.
+pub fn Beside.run(beside: Beside, inbox: Inbox, given: WorkGiven) needs { Working } {
+    let (handing, writes, there) = (app.base.Handing.new<Work>(), std.sync.Channel.unbounded<Work>(), std.sync.Channel.unbounded<bool>())
+    let others: Vec<Writing> = [.File, .Forget, .Edit, .Folders, .Film]
+    let count = DOCUMENTS + others.len()
+    let free = Mutex.new<Vec<Writing>>(move others)
+    scope {
+        let clearing = fork { beside.clear() }
+        let playing = fork { play_pages(beside.plays, inbox) }
+        let writers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0u64..count { writers.push_linear(fork { beside.write_jobs(writes, free, there, inbox, given) }) }
+        // Before the first job is handed out, or they would stand in the same line themselves.
+        for _ in 0u64..count { let _ = try there.recv() }
+        let crew = app.base.Crew.new()
+        let waiting: Vec<Work> = []
+        loop {
+            let said = (try beside.jobs.recv()).ok() ?? .None
+            if move said is .Some(work) { waiting.push(move work) }
+            let is_over = beside.is_shut.load(std.sync.Ordering.Acquire)
+            let holds = beside.holds.with { mut held => held }
+            let all = std.mem.replace(mut waiting, [])
+            for work in move all {
+                let (is_saved, counts) = (work.is_saved(), work.counts())
+                if is_over && !is_saved {
+                    beside.has_ended(counts)
+                    continue
+                }
+                if !is_over && (if is_saved { holds.saves } else { holds.others || holds.vanished || beside.stop.is_asked() }) {
+                    waiting.push(move work)
+                    continue
+                }
+                if work.for_writer(free) {
+                    if writes.send(move work).is_err() { beside.has_ended(counts) }
+                    continue
+                }
+                if !handing.put(move work) {
+                    beside.has_ended(counts)
+                    continue
+                }
+                let number = crew.next()
+                crew.add(number, fork { handing.take(number, { move own => beside.do_one(move own, inbox, given) }) })
+            }
+            // Waits for no job: here everybody would wait with it.
+            crew = crew.let_go(handing)
+            if is_over && beside.jobs.len() == 0 { break }
+        }
+        // What lies there already is written first.
+        writes.close()
+        for one in move writers { std.tasks.Task.join_ok(move one) }
+        crew.join()
+        beside.plays.close()
+        std.tasks.Task.join_ok(move playing)
+        beside.old.close()
+        std.tasks.Task.join_ok(move clearing)
+    }
+    handing.close()
+    let _ = Mutex.into_inner(move free)
+    writes.release()
+    there.release()
+}
+/// As many as there are documents, for each has at most one write under way (`app.base.Lane`): so none waits for another one whose file somebody holds.
+priv const DOCUMENTS: u64 = 4
+/// A second operation of the same kind (e.g. a second unused image) can still run in the crew.
+/// It must never take the place of an unrelated write or of one of the four documents.
+fn Work.for_writer(work: Work, free: Mutex<Vec<Writing>>) -> bool {
+    let .Some(kind) = work.writing() else { return false }
+    if kind == .Document { return true }
+    let taken = free.with { mut slots => take_writer(mut slots, kind) }
+    taken
+}
+fn take_writer(mut slots: Vec<Writing>, kind: Writing) -> bool {
+    let at = slots.find_index({ own => own == kind })
+    if at is .Some(index) { let _ = try slots.swap_remove(index) }
+    at is .Some(_)
+}
+/// One of those tasks, until the list is closed.
+priv fn Beside.write_jobs(beside: Beside, writes: std.sync.Channel<Work>, free: Mutex<Vec<Writing>>, there: std.sync.Channel<bool>, inbox: Inbox, given: WorkGiven) needs { Working } {
+    let _ = there.send(true)
+    loop {
+        let .Some(one) = move (try writes.recv()).ok() else { return }
+        let writing = one.writing()
+        beside.do_one(move one, inbox, given)
+        if writing is .Some(kind) && kind != .Document { free.with { mut slots => slots.push(kind) } }
+    }
+}
+fn Beside.begin_campaign(beside: Beside) -> (u64, std.sync.Shared<Stops>) {
+    let id = beside.next_campaign.fetch_add(1, std.sync.Ordering.AcqRel)
+    let stops = std.sync.Shared.new(Stops.new())
+    let one = std.sync.Channel.unbounded<std.sync.Shared<Stops>>()
+    match move one.send(stops.share()) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.release() }
+    beside.campaigns.with { mut held => if move one.try_recv() is .Ok(own) { held.push_linear(CampaignStop { id, stops: move own }) } }
+    one.close_drain { move own => own.release() }
+    if beside.stop.is_asked() { stops.with { own => own.ask() } }
+    (id, move stops)
+}
+fn Beside.end_campaign(beside: Beside, id: u64) {
+    beside.campaigns.with { mut held =>
+        let all = std.mem.replace(mut held, Vec.new_linear())
+        for own in move all {
+            if own.id == id {
+                let CampaignStop { stops, .. } = move own
+                stops.release()
+            } else { held.push_linear(move own) }
+        }
+    }
+}
+priv fn Beside.stop_campaigns(beside: Beside) {
+    beside.campaigns.with { mut held => for one in held { one.stops.with { own => own.ask() } } }
+}
+priv fn Beside.do_one(beside: Beside, move work: Work, inbox: Inbox, given: WorkGiven) needs { Working } {
+    let counts = work.counts()
+    let (from, name) = (inbox.marks.begin(), if inbox.marks.is_on() { work.label() } else { "" })
+    match move work {
+        .FilmJob => {
+            let next = beside.films.try_recv()
+            if move next is .Ok(job) { job.run(given, inbox) }
+        }
+        .ReadControls => {
+            let next = beside.reads.try_recv()
+            if move next is .Ok(part) { inbox.put(.Controls(part.run())) }
+        }
+        .CheckFolders { token, folders } => (Work.CheckFolders { token, folders }).run(given, beside.findings, beside.shut_stop, inbox)
+        other => (move other).run(given, beside.findings, beside.stop, inbox, .Some(beside))
+    }
+    inbox.marks.end(from, { => "job $name" })
+    beside.has_ended(counts)
+    // Who waits until nothing runs any more has to look once more behind the answer.
+    inbox.wake()
+}
+/// Closes what was thrown away, and gives the memory back once nothing more lies there and a turn has asked for it (`App.gives_back`). Never by itself: Windows' heap is locked meanwhile, for 85 ms in
+/// a long campaign, and while time plays hours are let go of ten times a second.
+priv fn Beside.clear(beside: Beside) needs { std.sys.Fs, wgpu.Gpu, sys.heap.Native, sys.process.Native } {
+    let is_asked = false
+    loop {
+        let .Some(old) = move (try beside.old.recv()).ok() else { return }
+        match move old { .Freed => { is_asked = true }, other => other.close_keeping(beside.findings) }
+        if !is_asked || beside.old.len() != 0 { continue }
+        sys.heap.return_freed()
+        is_asked = false
+    }
+}
+/// How many run or wait, and how many of them closing waits for.
+pub fn Beside.running(beside: Beside) -> (u64, u64) { (beside.running.load(std.sync.Ordering.Acquire), beside.saving.load(std.sync.Ordering.Acquire)) }
+/// For scripts: nothing new begins while it is held (`Act.HoldPool`, `HoldSaves`).
+pub fn Beside.hold(beside: Beside, saves: bool, on: bool) {
+    beside.holds.with { mut held => if saves { held.saves = on } else { held.others = on } }
+    let _ = beside.jobs.send(.None)
+}
+/// Marks a dispatched file job as cancelled so it does not write if it runs later.
+pub fn Beside.cancel_file(beside: Beside, request: str, token: settings.machine.Token) {
+    beside.cancelled.with { mut held => if !held.contains((request.clone(), token)) { held.push((request.clone(), token)) } }
+}
+fn Beside.is_file_cancelled(beside: Beside, request: str, token: settings.machine.Token) -> bool {
+    beside.cancelled.with { held => held.contains((request.clone(), token)) }
+}
+fn Beside.forget_cancelled(beside: Beside, request: str, token: settings.machine.Token) {
+    beside.cancelled.with { mut held => drop_cancelled(mut held, request, token) }
+}
+/// Apart: the compiler's back end refuses a closure inside the one that the lock lends its list to.
+priv fn drop_cancelled(mut held: Vec<(str, settings.machine.Token)>, request: str, token: settings.machine.Token) { held.retain({ one => one.0 != request || one.1 != token }) }
+/// At the click a save can still fail or be cancelled. Hold new reads, but keep the workers that own the open campaigns.
+pub fn Beside.only_save(beside: Beside) { beside.holds.with { mut held => held.vanished = true } }
+pub fn Beside.resume(beside: Beside) {
+    beside.holds.with { mut held => held.vanished = false }
+    let _ = beside.jobs.send(.None)
+}
+/// After App.go_away there is no way back. A save may still be checking a folder.
+pub fn Beside.stop_reads(beside: Beside) {
+    beside.stop.ask()
+    beside.stop_campaigns()
+}
+/// Nothing more is taken. What runs and is no save hears that it is to stop.
+pub fn Beside.shut(beside: Beside) {
+    beside.is_shut.store(true, std.sync.Ordering.Release)
+    beside.stop_reads()
+    beside.shut_stop.ask()
+    let _ = beside.jobs.send(.None)
+}
+
+/// The one task with the installed game, for whoever needs it (the simulator, the pages, the bars' pictures).
+pub enum InstalledWork {
+    /// Other folders are used now.
+    Follow(settings.choices.Folders)
+    Mods
+    /// `data`: as in `KeeperWork.Pictures`.
+    Pictures { wants: Vec<campaign.art.Want>, data: str }
+    Simulator(app.simulator.host.FilesJob)
+    /// What the battle window has asked for lies in the simulator's host, under this number.
+    BattleWindow(u64)
+    Stop
+}
+/// That task: belongs into `main`'s scope, mounts at the first question and ends with `Stop`.
+///
+///     fork { keep_installed(orders, inbox, app.base.Installed.new(places, version), shades, given.simulator, stop) }
+///
+/// `stop`: ends what it is at, at the same time as `Stop` is sent.
+pub fn keep_installed(orders: std.sync.Channel<InstalledWork>, inbox: Inbox, move installed: app.base.Installed, shades: Shades, simulator_host: app.simulator.host.Host, stop: content.layers.Stop) needs { Outside } {
+    let pictures = campaign.art.Pictures.new()
+    let own = Vec.new_linear<campaign.content.Content>()
+    let edition = installed.edition()
+    loop {
+        let .Ok(work) = try orders.recv() else { break }
+        if work is .Stop || stop.requested() { break }
+        match work {
+            .Follow(folders) => { let _ = installed.follow(folders) }
+            .Mods => inbox.put(.Mods(installed_mods(installed, stop)))
+            .Pictures { wants, data } => {
+                let (loaded, others) = app.film.stored_pictures(data, wants)
+                if !loaded.is_empty() { inbox.put(.Pictures(loaded)) }
+                if !others.is_empty() { inbox.put(.Pictures(installed_pictures(mut installed, mut pictures, mut own, shades, others, stop))) }
+            }
+            .Simulator(job) => job.run_installed(mut installed, mut pictures, mut own, shades, simulator_host, stop, inbox)
+            .BattleWindow(ticket) => simulator_host.do_installed_window(ticket, mut installed, shades, stop, inbox)
+            .Stop => {}
+        }
+        installed.keep_made()
+        // What was made of files that are not mounted any more.
+        if installed.edition() != edition {
+            edition = installed.edition()
+            pictures.rest(shades.store, shades.artwork)
+            let before = std.mem.replace(mut own, Vec.new_linear())
+            for one in move before { one.close() }
+        }
+    }
+    pictures.rest(shades.store, shades.artwork)
+    for one in move own { one.close() }
+    installed.close()
+}
+/// What the game itself is set to: its graphics, its sound and how large its map is written. What can't be read is what the game is made with.
+priv fn game_settings(folders: settings.choices.Folders, screens: [window.Screen], cache: str, version: str, stop: record.write.Stop) -> app.pages.GameSettings needs { content.Reading } {
+    let out = app.pages.GameSettings.unread()
+    if stop.is_asked() { return out }
+    let .Some(user) = folders.user else { return out }
+    let game_folder: Option<str> = if folders.game is .Some(own) { .Some(own.text.clone()) } else { .None }
+    if folders.game is .Some(own) { out.read = .Some(app.pages.ReadFrom { game: own.clone(), user: .Some(user.clone()) }) }
+    // Both are written in the words of the game's program, so it is asked for once.
+    let read = try content.settings.map_settings.program_words(game_folder, cache, version)
+    if stop.is_asked() { return out }
+    let (own, window_): (Result<content.settings.map_settings.Game, content.Failure>, Result<content.settings.Display, content.Failure>) = match read {
+        .Ok(words) => (try content.settings.map_settings.read_settings(words, user.text), try content.settings.map_settings.read_window(words, user.text))
+        .Err(refused) => (.Err(refused.clone()), .Err(refused.clone()))
+    }
+    match own { .Ok(found) => out.game = found.clone(), .Err(refused) => out.why = .Some(refused.why.clone()) }
+    let display: Result<view content.settings.Display, view str> = match window_ { .Ok(found) => .Ok(found), .Err(refused) => .Err(refused.why) }
+    let (scale, note) = game_scale_on(display, screens)
+    out.map_scale = scale
+    out.map_scale_note = note
+    out
+}
+priv fn installed_mods(installed: app.base.Installed, stop: content.layers.Stop) -> Result<Vec<content.layers.visual.InstalledMod>, str> needs { content.Reading } {
+    let .Some(places) = installed.places() else { return .Err(app.base.NO_INSTALLED_GAME) }
+    match (try content.layers.visual.installed(places, stop)) { .Ok(found) => .Ok(found.clone()), .Err(refused) => .Err(refused.why.clone()) }
+}
+/// Every want is answered, also when there is no installed game: with the reason, so that nobody goes on waiting.
+priv fn installed_pictures(mut installed: app.base.Installed, mut pictures: campaign.art.Pictures, mut own: Vec<campaign.content.Content>, shades: Shades, wants: [campaign.art.Want], stop: content.layers.Stop) -> Vec<campaign.art.Loaded> needs { campaign.art.Loading } {
+    match (try installed.files(stop)) {
+        .Ok(files) => {
+            if own.is_empty() { own.push_linear(campaign.content.Content.nothing(files)) }
+            pictures.load(files, mut own[0], shades.store, shades.artwork, wants, stop)
+        }
+        .Err(refused) => [campaign.art.Loaded { want: want.clone(), image: .Err(campaign.art.Unavailable { reason: refused.why.clone() }) } for want in wants]
+    }
+}

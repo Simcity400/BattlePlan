@@ -1,0 +1,13 @@
+/// The map from nothing: how long each stage of a map that opens takes, and what waits for what. What the app does around it (rounds, pages, the campaign itself) is not in it.
+Package {
+    name: "parity_raw_map"
+    entry: "parity_raw_map.main"
+    caps: [.Clock, .Env, .Fs, .Stdio, .Scheduler]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "map", caps: [.Clock, .Env, .Fs, .Scheduler], allow_ffi: true }, Dep { name: "shade", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "wgpu", allow_ffi: true }
+        Dep { name: "content", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "script", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "exe", caps: [.Fs, .Scheduler] }, Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "campaign", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }, Dep { name: "facts", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "game" }, Dep { name: "settings", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }, Dep { name: "sys", allow_ffi: true }, Dep { name: "codec", allow_ffi: true }, Dep { name: "lua", allow_ffi: true }
+    ]
+}

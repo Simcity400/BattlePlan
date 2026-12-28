@@ -1,0 +1,242 @@
+/// Searches in logs, made beside the task that draws. A long campaign has thousands of occurrences, and before anybody knows in which of them a word
+/// stands all of them have to be named, many from the state of the world in their own hour.
+///
+///     board.search_beside()                                                  // once; without it a search is made in the turn that asks
+///     if board.search_job(campaign, may_go_ahead) is .Some(job) { sends job } // the task that draws, behind its turn
+///     let found = try searcher.search(hand.recording, move job, stop, goes_on) // the worker, inside `campaign.content.Recorded` with a `Telling.new()`
+///     board.take_search(campaign, move found)                                // the task that draws; the next turn shows it
+///     // where somebody waits: `searcher.search_in_steps`, and `board.take_part` for what it says before it is done
+///     board.lose_search()                                                    // the same, where the worker failed
+///
+/// The names of a log are made when a page of it is on the board, before anybody types, and stay with the searcher. They go along with the page: they
+/// are made for its hour as soon as it stands still at another one and nothing of the screen is missing, for as long as that is so. Not while the campaign plays: then nobody types, and the names
+/// of a log are other ones with every text that is told.
+namespace campaign.open
+
+/// A page to look for. It borrows nothing. `missing`: what the searcher needs of the runs, the first time that this log is looked through. `called`: how often names had become other ones.
+pub struct SearchJob { state: u64, called: u64 = 0, named: u64 = 0, pub line: record.hour.Line, loads: Vec<i32>, due: facts.all.SearchDue, only_counts: bool = false, missing: Vec<Missing> }
+/// Whether nobody waits for it: it names the rows of a log for whoever types next.
+pub fn SearchJob.is_ahead(job: SearchJob) -> bool { !job.only_counts && job.due.is_ahead() }
+/// Whether it only counts whole moments on the branch for an open Event Feed Settings menu.
+pub fn SearchJob.is_counts(job: SearchJob) -> bool { job.only_counts }
+/// See `facts.all.SearchedPage.has_everything`.
+pub fn Searched.has_everything(mut found: Searched) {
+    if move std.mem.replace(mut found.page, .None) is .Some(own) {
+        let page = move own
+        page.has_everything()
+        found.page = .Some(move page)
+    }
+}
+/// The same search once more, for the same searcher, who has what it needs of the runs since the first time.
+pub fn SearchJob.again(job: SearchJob) -> SearchJob { SearchJob { state: job.state, called: job.called, named: job.named, line: job.line.clone(), loads: job.loads.clone(), due: job.due.clone(), only_counts: job.only_counts, missing: [] } }
+/// For reports: the dataset that it looks through.
+pub fn SearchJob.told(job: SearchJob) -> str { if job.only_counts { "feed counts" } else { job.due.question.dataset.descriptor().name.clone() } }
+/// What came of it.
+pub struct Searched { state: u64, called: u64, page: Option<facts.all.SearchedPage>, counts: Option<FeedCounts> }
+struct FeedCounts { line: u64, named: u64, kinds: Vec<(str, u64)> }
+/// What a board has sent. `logs`: those whose findings the searcher has, in which state of the campaign; `named`: those whose names it has. `stood`:
+/// the hour of the page when somebody asked last. `going`: where the names of the last log go on, one or none. `sent_at`: how the page stood when the search that is away was sent, while the campaign
+/// played. `takes`: how many seconds the last one of these was away. `has_part`: the page of the search that is away is shown with a part of its names.
+struct Searching { is_beside: bool = false, is_away: bool = false, has_part: bool = false, wants_counts: bool = false, sent_at: Option<PageHour> = .None, takes: f64 = 0.0, state: u64 = 0, logs: Vec<facts.all.Dataset> = [], named: Vec<NamedLog> = [], stood: Option<i32> = .None, going: Vec<facts.all.SearchDue> = [], counts: Option<FeedCounts> = .None }
+/// A log of a line, and for which hour its rows were named.
+@derive(Copy, Eq)
+struct NamedLog { line: u64, dataset: facts.all.Dataset, hour: i32 }
+
+/// From now on searches are made by somebody beside the frames.
+pub fn Board.search_beside(mut board: Board) {
+    if board.searching.is_beside { return }
+    board.searching.is_beside = true
+    board.given.searches.is_beside = true
+    board.ahead.searches.is_beside = true
+    board.is_due = true
+}
+/// Whether an open Event Feed Settings menu wants whole-branch counts now, even while playback has never rested.
+pub fn Board.want_feed_counts(mut board: Board, want: bool) { board.searching.wants_counts = want }
+fn Board.has_feed_counts(board: Board, campaign: Campaign) -> bool {
+    board.searching.state == campaign.state && board.searching.counts is .Some(own) && own.line == board.line && own.named == campaign.named
+}
+/// The search that is wanted now, one at a time: whatever is typed while one is under way is looked for afterwards, the latest alone. In a frame:
+/// nothing where nobody searches. `may_go_ahead`: nobody waits for anything, so names may be made for whoever types next.
+pub fn Board.search_job(mut board: Board, campaign: Campaign, may_go_ahead: bool) -> Option<SearchJob> {
+    if !board.searching.is_beside || board.searching.is_away || campaign.lines.is_empty() || !board.is_laid || board.state != campaign.state { return .None }
+    if board.searching.state != campaign.state { board.searching = Searching { is_beside: true, wants_counts: board.searching.wants_counts, state: campaign.state, takes: board.searching.takes } }
+    let is_still = !board.now.is_playing && board.searching.stood == .Some(board.now.hour)
+    board.searching.stood = .Some(board.now.hour)
+    let (wanted, only_counts) = board.next_search(campaign, is_still, may_go_ahead)?
+    let due = wanted
+    let line: view record.hour.Line = campaign.lines[campaign.lines.find_index({ own => own.id == due.line })?]
+    let dataset = due.question.dataset
+    // Its log is being made for the page. Whoever searched it now would work it out a second time beside that.
+    if !board.searching.logs.contains(dataset) && (campaign.wants.shown.contains(dataset) || campaign.wants.others.contains(dataset)) && campaign.has_to_make(dataset) { return .None }
+    let missing: Vec<Missing> = []
+    if !board.searching.logs.contains(dataset) {
+        missing.push(campaign.missing_of([dataset], []))
+        board.searching.logs.push(dataset)
+    }
+    // Only an unfiltered pass reaches every row. Leave the rest for the next idle turn.
+    if !only_counts && due.from == 0 && due.question.ask.filter is .None && (due.is_ahead() || due.question.is_search()) { board.note_named(due) }
+    board.searching.is_away = true
+    board.searching.sent_at = if board.now.is_playing { .Some(board.now) } else { .None }
+    // It is taken in at a later hour than this one, and the nearer it is to that the fewer rows a turn has to name.
+    if board.now.is_playing && !only_counts && !due.is_ahead() && due.question.hour is .None { due.hour = std.num.min(due.hour.to_i64() + (board.searching.takes * board.now.pace).round().to_i64(), line.through().to_i64()).to_i32() }
+    .Some(SearchJob { state: campaign.state, called: campaign.called, named: campaign.named, line: line.to_owned(), loads: campaign.histories.loads(line), due, only_counts, missing: move missing })
+}
+/// What is waited for in this hour, then in the next one, then on-demand Event Feed Settings counts, and then the names of a log that are not there or are those of another hour.
+priv fn Board.next_search(board: Board, campaign: Campaign, is_still: bool, may_go_ahead: bool) -> Option<(facts.all.SearchDue, bool)> {
+    if !board.given.searches.due.is_empty() { return .Some((board.given.searches.due[0].clone(), false)) }
+    if board.ahead_for is .Some(_) && !board.ahead.searches.due.is_empty() { return .Some((board.ahead.searches.due[0].clone(), false)) }
+    if board.searching.wants_counts && !board.has_feed_counts(campaign) {
+        return .Some((facts.all.SearchDue.ahead(.FeedMoments, board.now.hour, board.line, 0), true))
+    }
+    if board.now.is_playing || !may_go_ahead { return .None }
+    if !board.searching.going.is_empty() && board.searching.going[0].line == board.line && board.asked.pages.any({ own => own.dataset == board.searching.going[0].question.dataset }) { return .Some((board.searching.going[0].clone(), false)) }
+    for at in 0..board.asked.pages.len() {
+        let dataset = board.asked.pages[at].dataset
+        if dataset.has_words() && !board.has_named(at, is_still) { return .Some((facts.all.SearchDue.ahead(dataset, board.asked.pages[at].hour ?? board.now.hour, board.line, 0), false)) }
+    }
+    .None
+}
+/// Whether the names of the log of a page that is asked are there. A hand that drags passes many hours, so only one where it rests counts; a page at an
+/// hour of its own needs them once.
+fn Board.has_named(board: Board, page: u64, is_still: bool) -> bool {
+    let dataset = board.asked.pages[page].dataset
+    let .Some(place) = board.searching.named.find_index({ own => own.line == board.line && own.dataset == dataset }) else { return false }
+    let own = board.searching.named[place]
+    if board.asked.pages[page].hour is .Some(_) || own.hour == board.now.hour || board.given.pages[page].is_waiting { return true }
+    !is_still
+}
+/// The searcher of a page that is left keeps the names and gives the logs back (`Searcher.rest`).
+fn Board.rest_searching(mut board: Board) { board.searching.logs.clear() }
+/// The searcher names the rows of this log now.
+priv fn Board.note_named(mut board: Board, due: facts.all.SearchDue) {
+    let dataset = due.question.dataset
+    board.searching.named.retain { own => own.line != due.line || own.dataset != dataset }
+    board.searching.named.push(NamedLog { line: due.line, dataset, hour: due.hour })
+}
+/// Whether the rest of a page's names is on its way. Its widget has its picture, and somebody who wants all of it waits.
+pub fn Board.awaits_rest(board: Board) -> bool { board.searching.is_away && board.searching.has_part }
+/// Takes in a page whose names are told in part, while its search goes on. As `take_search`.
+pub fn Board.take_part(mut board: Board, campaign: Campaign, move found: Searched) -> bool {
+    if found.state != campaign.state || found.called != campaign.called || !board.searching.is_away { return false }
+    let Searched { page, .. } = move found
+    let .Some(page) = move page else { return false }
+    board.searching.has_part = true
+    board.given.take_search(page)
+    if board.ahead_for is .Some(_) { board.ahead.take_search(page) }
+    board.is_due = true
+    true
+}
+/// Takes in what was found, between two frames. No, and nothing is shown of it, when the campaign is in another state by now.
+pub fn Board.take_search(mut board: Board, campaign: Campaign, move found: Searched) -> bool {
+    // A page that was given in part is asked for again where this has nothing for it.
+    if board.awaits_rest() { board.is_due = true }
+    board.searching.is_away = false
+    board.searching.has_part = false
+    if std.mem.replace(mut board.searching.sent_at, .None) is .Some(sent) && board.now.is_playing && board.now.pace > 0.0 && board.now.jumps == sent.jumps && board.now.hour >= sent.hour { board.searching.takes = (board.now.hour - sent.hour).to_f64() / board.now.pace }
+    if found.state != campaign.state { return false }
+    // It was sent before the user chose to see more or fewer rows, or before the countries were called otherwise: the page is looked for once more.
+    if found.called != campaign.called {
+        board.lose_search()
+        board.is_due = true
+        return false
+    }
+    let Searched { page, counts, .. } = move found
+    if counts is .Some(_) { board.searching.counts = move counts }
+    let .Some(page) = move page else { return true }
+    if page.is_ahead() {
+        board.searching.going = if page.goes_on() is .Some(due) { [due] } else { [] }
+        return true
+    }
+    board.given.take_search(page)
+    if board.ahead_for is .Some(_) { board.ahead.take_search(page) }
+    board.is_due = true
+    true
+}
+/// Only the counts of the current campaign, history and naming pass can be shown.
+pub fn Board.feed_counts(board: Board) -> Vec<(str, u64)> {
+    if board.searching.state == board.state && board.searching.counts is .Some(own) && own.line == board.line && own.named == board.named { return own.kinds.clone() }
+    []
+}
+/// A board without a question that knows how often each kind of event comes, for whoever asks for that while the board itself is away.
+pub fn Board.counts_alone(board: Board) -> Board {
+    let own = Board.nothing()
+    own.line = board.line
+    own.state = board.state
+    own.searching.state = board.searching.state
+    if board.searching.counts is .Some(held) { own.searching.counts = .Some(FeedCounts { line: held.line, named: held.named, kinds: held.kinds.clone() }) }
+    own.named = board.named
+    own
+}
+/// The searcher failed or was ended. It is asked again, with everything that it needs.
+pub fn Board.lose_search(mut board: Board) {
+    if board.awaits_rest() { board.is_due = true }
+    board.searching = Searching { is_beside: board.searching.is_beside, wants_counts: board.searching.wants_counts }
+}
+
+/// Who makes them, on a worker: the logs that were searched, their names, and the columns that these are made of.
+pub struct Searcher { state: u64, counted: Option<(u64, u64)> = .None, ready: Vec<facts.all.Dataset>, found: Vec<facts.all.Found>, kept: record.hour.Kept, near: Option<(u64, i32)> = .None, out: facts.all.Answers }
+pub fn Searcher.nothing() -> Searcher { Searcher { state: 0, ready: [], found: [], kept: record.hour.Kept.nothing(), out: facts.all.Answers.nothing() } }
+/// What was named while the file did not answer is no name. What the runs hold stays.
+pub fn Searcher.forget_names(mut searcher: Searcher) { searcher.out = facts.all.Answers.nothing() }
+/// Its page is not shown any more. The names of the logs stay for the next search; what the runs hold of them is the campaign's as well and comes with that (`Board.rest`).
+pub fn Searcher.rest(mut searcher: Searcher) {
+    searcher.out.let_go_of_tables()
+    searcher.ready = []
+    searcher.found = []
+    searcher.kept = record.hour.Kept.nothing()
+    searcher.near = .None
+}
+/// Holds the columns of its logs near the hour whose names come next, for whoever names rows ahead. A search that somebody waits for reads what lies elsewhere from the file.
+priv fn Searcher.hold(mut searcher: Searcher, on: record.file.Recording, line: record.hour.Line, hour: i32) needs { record.file.Reading, std.tasks.Tasks } {
+    if searcher.near is .Some(held) && held.0 == line.id && (held.1.to_i64() - hour.to_i64()).abs() <= HELD_AROUND.to_i64() / 2 { return }
+    let columns = columns_of(searcher.ready)
+    searcher.kept.hold(on, columns, hours_near(line, hour))
+    searcher.near = .Some((line.id, hour))
+}
+/// `goes_on`: whether one that only names rows ahead may go on, asked every few rows.
+/// `on`: any opened recording of the state that the campaign had, as for `make`. After a failure begin with a new searcher (`Board.lose_search`).
+pub fn Searcher.search(mut searcher: Searcher, on: record.file.Recording, move job: SearchJob, stop: record.write.Stop, goes_on: () -> bool) -> Searched needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotMade } {
+    match move searcher.search_in_steps(on, move job, stop, goes_on, { => true }, { move _ => () })? { .Done(found) => found, .Short(_) => fail .Stopped }
+}
+/// What comes of a search that somebody waits for. `Short`: something of the game's files was asked for in vain, on which the rows of the page hang: read it, and do the same again (`SearchJob.again`). With the page as it is without
+/// that, for `Board.take_part`, if it can be shown.
+pub enum Stepped { Done(Searched), Short(Option<Searched>) }
+/// See `facts.all.search_in_steps`. `says`: gets the page with a part of its names, for `Board.take_part`.
+pub fn Searcher.search_in_steps(mut searcher: Searcher, on: record.file.Recording, move job: SearchJob, stop: record.write.Stop, goes_on: () -> bool, has_all: () -> bool, says: (move Searched) -> ()) -> Stepped needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotMade } {
+    let SearchJob { state, called, named, line, loads, due, only_counts, missing } = move job
+    if searcher.state != state { searcher = Searcher { state, ..Searcher.nothing() } }
+    for own in move missing {
+        let left = own
+        loop {
+            let piece = make(on, mut left, stop)?
+            let .Some(made) = move piece else { break }
+            let Made { found, .. } = move made
+            searcher.take_found(move found)
+        }
+        if !searcher.ready.contains(due.question.dataset) { searcher.ready.push(due.question.dataset) }
+        searcher.near = .None
+    }
+    if due.is_ahead() && !only_counts { searcher.hold(on, line, due.hour) }
+    let page: Option<facts.all.SearchedPage> = .None
+    if !only_counts {
+        let looking = facts.all.search_in_steps(on, searcher.kept, searcher.found, line, loads, due, mut searcher.out, goes_on, has_all, { move part => says(Searched { state, called, page: .Some(move part), counts: .None }) }) catch { why => fail not_made(.At(NotOpened.Run { run: line.stretches[0].run, why })) }
+        match move looking {
+            .Whole(own) => page = .Some(move own)
+            .Short(.Some(part)) => return .Short(.Some(Searched { state, called, page: .Some(move part), counts: .None }))
+            .Short(.None) => return .Short(.None)
+        }
+    }
+    let counts: Option<FeedCounts> = .None
+    if due.question.dataset is .FeedMoments && searcher.counted != .Some((line.id, named)) {
+        counts = .Some(FeedCounts { line: line.id, named, kinds: facts.all.feed_counts(searcher.found, line, loads) })
+        searcher.counted = .Some((line.id, named))
+    }
+    .Done(Searched { state, called, page: move page, counts: move counts })
+}
+priv fn Searcher.take_found(mut searcher: Searcher, move found: Vec<facts.all.Found>) {
+    let place: u64 = 0
+    for own in move found {
+        if place < searcher.found.len() { searcher.found[place].take_in(move own) } else { searcher.found.push(move own) }
+        place += 1
+    }
+}

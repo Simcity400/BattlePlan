@@ -1,0 +1,32 @@
+/// Large parts of the content are lent and not copied, however many questions there are.
+namespace campaign.content
+
+/// What `match` of a lent result copies first is nowhere to be seen: it compiles, and each question takes milliseconds. A field that is read straight from it does the same. So the forms are
+/// looked for in the text: `match held.view() {`, `match held.view().products {`, `held.view().set`. `lent_ok` and the functions beside it lend.
+priv const LENT: str = "held.view()"
+priv fn copies(text: str) -> bool {
+    let line = game.text.trim(text).to_owned()
+    if line.starts_with("//") { return false }
+    let parts = line.split(LENT)
+    for at in 1..parts.len() {
+        let behind: str = parts[at]
+        if parts[at - 1].ends_with("match ") && behind.starts_with(" {") { return true }
+        if !behind.starts_with(".") { continue }
+        let end: u64 = 1
+        while end < behind.len() && (behind.byte(end) == '_' || behind.byte(end) >= 'a' && behind.byte(end) <= 'z') { end += 1 }
+        // A call gives a value of its own.
+        if !behind[end..].starts_with("(") { return true }
+    }
+    false
+}
+test "no question copies a part of the content that it only looks into" {
+    assert copies("        .Defines(held) => match held.view() {") && copies("    .Keys(held) => match held.view().products { .Ok(own) => f(own) }") && copies(".Sprites(held) => f(held.view().set), _ => 1") && copies("if held.view().states.get(id) is .Some(_) {")
+    assert !copies("        .Keys(held) => match products_in(held.view()) {") && !copies("    .Windows(held) => match held.view().get_view(window) {")
+    let faults: Vec<str> = []
+    let folder = "pkg/campaign/content"
+    for name in provide { std.sys.Host } { [entry.name.clone() for entry in std.sys.Fs.list(folder)?] } {
+        if !name.ends_with(".blood") || name.ends_with("_tests.blood") { continue }
+        for line in game.text.lines(std.text.from_utf8_lossy(provide { std.sys.Host } { std.sys.Fs.read("$folder/$name")? })) { if copies(line) { faults.push("$name: ${game.text.trim(line)}") } }
+    }
+    assert std.text.join(faults, "\n") == ""
+}

@@ -1,0 +1,10 @@
+guiTypes = {
+	containerWindowType = {
+		name = "faction_ping_map_icon"
+		position = { x = 0 y = 0 }
+		size = { width = 24 height = 24 }
+		buttonType = { name = "button" position = { x = 0 y = 0 } spriteType = "GFX_zz_icon" }
+		iconType = { name = "faction_icon" position = { x = 0 y = 0 } spriteType = "GFX_zz_emblem_miniature" }
+		instantTextboxType = { name = "count" position = { x = 0 y = 0 } font = "zz_font" maxWidth = 24 maxHeight = 8 }
+	}
+}

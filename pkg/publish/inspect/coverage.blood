@@ -1,0 +1,367 @@
+/// Hour-by-hour table coverage as lines of JSON, for `battleplan-cli dev inspect <file> --coverage`.
+namespace publish.inspect
+
+/// Writes one header JSON line, then one JSON line per hour of every run with each table's row count, gaps, key digest, and event coverage.
+pub fn coverage(path: str, say: str -> ()) needs { publish.Outside } fails { publish.Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_newest(path, mut unpacker) catch { why => fail failed("$path: ${why.text()}") }
+    defer on.close()
+    let held = record.session.RecordedCampaign.of(on, mut unpacker) catch { why => fail failed("$path: ${why.text()}") }
+    on.hold_epochs()
+    let (reads, unread) = reads_of(on, held.spans, mut unpacker)?
+    say(sys.json.text(header_json(on, held, unread, mut unpacker)?))
+    let kept = record.hour.Kept.nothing()
+    let all_tables: Vec<record.tables.Table> = [std.arena.Ordinal.of(id) for id in 0..record.tables.TABLE_COUNT]
+    let regular_reads: Vec<record.derive.Reads> = [record.derive.Reads { table, columns: "*" } for table in all_tables if !table.is_log() && table.is_recorded_in(held.capture_mode)]
+    let log_tables: Vec<record.tables.Table> = [table for table in all_tables if table.is_log() && table.is_recorded_in(held.capture_mode)]
+    for place in 0..held.spans.len() {
+        let span = held.spans[place]
+        for hour in span.first_hour..=span.last_hour {
+            let at = record.file.RunHour { run: span.run, hour }
+            let (frame, _) = record.derive.read_frame(on, kept, regular_reads, at)
+            for table in log_tables { frame.put(record.derive.held_of_log(on, table, at)) }
+            let tables_json: Vec<(str, std.json.Value)> = Vec.with_capacity(all_tables.len())
+            for table in all_tables {
+                let entry = if !table.is_recorded_in(held.capture_mode) {
+                    omitted_json(held.capture_mode)
+                } else {
+                    table_coverage(frame, table, hour, last_read(on, reads[place], table, at))
+                }
+                tables_json.push((table.name(), move entry))
+            }
+            let reading = game.json.object([
+                ("branch", game.json.of_u64(span.branch))
+                ("hour", game.json.of_i64(hour.to_i64()))
+                ("tables", game.json.object(move tables_json))
+            ])
+            say(sys.json.text(reading))
+        }
+    }
+}
+
+priv fn mode_name(mode: record.file.CaptureMode) -> str { if mode == .Full { "full" } else { "map" } }
+
+priv fn omitted_json(mode: record.file.CaptureMode) -> std.json.Value { game.json.object([("omitted", game.json.of_text(mode_name(mode)))]) }
+
+priv fn bytes_array_json(bytes: [u8]) -> std.json.Value { game.json.list([game.json.of_u64(byte.to_u64()) for byte in bytes]) }
+
+priv fn opt_u64_json(value: Option<u64>) -> std.json.Value { if value is .Some(own) { game.json.of_u64(own) } else { .Null } }
+
+priv fn opt_i32_json(value: Option<i32>) -> std.json.Value { if value is .Some(own) { game.json.of_i64(own.to_i64()) } else { .Null } }
+
+priv fn problems_of(on: record.file.Recording, held: record.session.RecordedCampaign, unread: [str], mut unpacker: record.file.Unpacker) -> Vec<str> needs { record.file.Reading } {
+    let problems: Vec<str> = []
+    match (try on.container.saved_revision(mut unpacker)) {
+        .Ok(saved) => {
+            let is_unsaved = if saved is .Some(own) { own.number != on.container.revision().number } else { true }
+            if is_unsaved { problems.push("The newest revision has not been saved") }
+        }
+        .Err(why) => problems.push("Whether the newest revision has been saved could not be read: ${why.text()}")
+    }
+    if !held.is_content_verified() { problems.push("The loaded content was not verified") }
+    if !on.container.root.facts.any({ fact => fact.name == "session facts" }) { problems.push("The recording has no game facts") }
+    if held.damaged_parts != 0 { problems.push("${held.damaged_parts} damaged parts") }
+    for why in unread { problems.push(why.clone()) }
+    for note in held.records.notes {
+        if !publish.session.is_restart(note) { problems.push("segment ${note.segment}: ${note.reason}") }
+    }
+    for gap in held.records.gaps {
+        problems.push("branch ${gap.branch} hours ${gap.first_hour}..=${gap.last_hour}: ${gap.reason}")
+    }
+    for stop in held.records.stops {
+        problems.push("branch ${stop.branch} stopped after ${shown_hour(stop.last_hour)}: ${stop.reason}")
+    }
+    for control in held.records.controls {
+        match control {
+            .GapSummary { session, dropped_frames, reason } => problems.push("session $session dropped $dropped_frames frames: $reason")
+            .Partial { session, reason, failed_hour } => problems.push("session $session partial at ${shown_hour(failed_hour)}: $reason")
+            .EventLoss { branch, after_hour, hour, .. } => problems.push("branch $branch events lost between $after_hour and $hour")
+            _ => ()
+        }
+    }
+    problems
+}
+
+priv fn command_coverage(analysis: record.spool.commands.Index) -> std.json.Value {
+    let players = analysis.players.view_of()
+    let observed = analysis.recorded && !players.is_empty()
+    let (complete, apm_count, paused_unavail, paused_unres, unres, unclass): (u64, u64, u64, u64, u64, u64) = (0, 0, 0, 0, 0, 0)
+    let (orders_sum, paused_sum, all_paused): (u64, u64, bool) = (0, 0, true)
+    for player in players {
+        if player.coverage_complete { complete += 1 }
+        if player.apm.is_some() { apm_count += 1 }
+        orders_sum += player.confirmed_orders
+        if player.paused_orders is .Some(n) { paused_sum += n } else { all_paused = false; paused_unavail += 1 }
+        paused_unres += player.paused_unresolved_commands
+        unres += player.unresolved_commands
+        unclass += player.unclassified_commands
+    }
+    let orders: Option<u64> = if observed && complete == players.len() { .Some(orders_sum) } else { .None }
+    let paused: Option<u64> = if observed && all_paused { .Some(paused_sum) } else { .None }
+    let incomplete_clock: u64 = 0
+    for change in analysis.clock { if !change.complete { incomplete_clock += 1 } }
+    game.json.object([
+        ("recorded", game.json.of_bool(analysis.recorded))
+        ("lost", game.json.of_u64(analysis.lost_observations))
+        ("unattributed", game.json.of_u64(analysis.unattributed_commands))
+        ("players", game.json.of_u64(players.len()))
+        ("complete", game.json.of_u64(complete))
+        ("apm", game.json.of_u64(apm_count))
+        ("confirmed_orders", opt_u64_json(orders))
+        ("paused_orders", opt_u64_json(paused))
+        ("paused_orders_unavailable", game.json.of_u64(paused_unavail))
+        ("paused_unresolved_commands", game.json.of_u64(paused_unres))
+        ("unresolved_commands", game.json.of_u64(unres))
+        ("unclassified_commands", game.json.of_u64(unclass))
+        ("incomplete_clock", game.json.of_u64(incomplete_clock))
+    ])
+}
+
+priv fn header_json(on: record.file.Recording, held: record.session.RecordedCampaign, unread: [str], mut unpacker: record.file.Unpacker) -> std.json.Value needs { publish.Outside } fails { publish.Failed } {
+    let branches: Vec<std.json.Value> = []
+    for branch in held.records.branches {
+        let analysis = record.spool.commands.index(held.records.sessions, held.records.controls, branch.id, { => () }) catch { record.Invalid { why } => fail failed(why) }
+        branches.push(game.json.object([
+            ("id", game.json.of_u64(branch.id))
+            ("first", game.json.of_i64(branch.first_hour.to_i64()))
+            ("commands", command_coverage(analysis))
+        ]))
+    }
+    let identity: view record.identity.Identity = held.identity
+    let dlc: Vec<std.json.Value> = [game.json.list([game.json.of_text(layer.id), bytes_array_json(layer.hash)]) for layer in identity.dlc]
+    let mods: Vec<std.json.Value> = [game.json.list([game.json.of_text(layer.id), bytes_array_json(layer.hash)]) for layer in identity.mods]
+    let hours: u64 = 0
+    for span in held.spans { hours += (span.last_hour.to_i64() - span.first_hour.to_i64() + 1).to_u64() }
+    let table_pairs: Vec<(str, std.json.Value)> = []
+    let retired: Vec<str> = []
+    let omitted: Vec<str> = []
+    for id in 0..record.tables.TABLE_COUNT {
+        let table: record.tables.Table = std.arena.Ordinal.of(id)
+        table_pairs.push((table.name(), game.json.of_u64(table.id().to_u64())))
+        if table.is_retired() { retired.push(table.name()) }
+        if !table.is_recorded_in(held.capture_mode) { omitted.push(table.name()) }
+    }
+    table_pairs.sort_by { a, b => a.0.cmp(b.0) }
+    game.json.object([
+        ("campaign", game.json.of_text(std.text.from_utf8_lossy(held.campaign)))
+        ("format", game.json.of_u64(on.container.format.to_u64()))
+        ("mode", game.json.of_text(mode_name(held.capture_mode)))
+        ("game", game.json.of_text(identity.game_version))
+        ("language", game.json.of_text(identity.language))
+        ("vanilla", bytes_array_json(identity.vanilla_hash))
+        ("dlc", game.json.list(move dlc))
+        ("mods", game.json.list(move mods))
+        ("branches", game.json.list(move branches))
+        ("hours", game.json.of_u64(hours))
+        ("tables", game.json.object(move table_pairs))
+        ("retired", game.json.of_texts(retired))
+        ("omitted", game.json.of_texts(omitted))
+        ("problems", game.json.of_texts(problems_of(on, held, unread, mut unpacker)))
+    ])
+}
+
+priv fn key_digest(keys: [record.file.Key]) -> str {
+    let hash = std.hash.Blake3.new()
+    let buf = std.bytes.Bytes.with_capacity(16)
+    for key in keys {
+        buf.clear()
+        buf.push_u64_le(key.low)
+        buf.push_u64_le(key.high)
+        hash.update(buf)
+    }
+    std.enc.hex_str(hash.finish())
+}
+
+/// What a run noted of its reads, and the first hour whose values it read itself. A run whose notes can't be read has none, and then nobody knows when its tables were.
+priv struct Reads { read_from: i32, marks: Option<Option<record.hour.ReadMarks>> }
+
+/// The notes for each span, read once, and which runs have none that can be read.
+priv fn reads_of(on: record.file.Recording, spans: [record.session.Span], mut unpacker: record.file.Unpacker) -> (Vec<Reads>, Vec<str>) needs { record.file.Reading } fails { publish.Failed } {
+    let histories = record.hour.Histories.of(on, mut unpacker) catch { why => fail failed(why.text()) }
+    let reads: Vec<Reads> = Vec.with_capacity(spans.len())
+    let unread: Vec<str> = []
+    for span in spans {
+        let read_from = span.first_hour
+        if (try histories.line(span.run.to_u64(), [])) is .Ok(line) { for stretch in line.stretches { if stretch.run == span.run { read_from = stretch.read_from } } }
+        let marks: Option<Option<record.hour.ReadMarks>> = .Some(.None)
+        if on.run(span.run) is .Some(run) {
+            match move (try on.read_marks(run, mut unpacker)) {
+                .Ok(noted) => marks = .Some(move noted)
+                .Err(why) => {
+                    marks = .None
+                    unread.push("branch ${span.branch} hours ${span.first_hour}..=${span.last_hour}: when its tables were read is unknown: ${why.text()}")
+                }
+            }
+        }
+        reads.push(Reads { read_from, marks })
+    }
+    (reads, unread)
+}
+
+/// The hour, up to the asked one, in which the run read the table last.
+priv fn last_read(on: record.file.Recording, reads: Reads, table: record.tables.Table, at: record.file.RunHour) -> Option<i32> {
+    let .Some(marks) = reads.marks else { return .None }
+    let .Some(run) = on.run(at.run) else { return .None }
+    let .Some(directory) = run.directory.table(.Recorded(table.id())) else { return .None }
+    record.hour.sampling(directory, marks, at.hour, reads.read_from).last
+}
+
+priv fn add_nested_gap(mut counts: Vec<(str, u64)>, name: str) {
+    if counts.find_index({ one => one.0 == name }) is .Some(at) { counts[at].1 += 1 } else { counts.push((name.clone(), 1)) }
+}
+
+fn nested_gaps_air_combat(rows: [record.tables.domains.air.AirRegionCombatRow], mut counts: Vec<(str, u64)>) {
+    for row in rows {
+        for rec in row.own { if rec.equipment is .NotRecorded { add_nested_gap(mut counts, "AirCombatRecord.equipment") } }
+        for rec in row.foreign { if rec.equipment is .NotRecorded { add_nested_gap(mut counts, "AirCombatRecord.equipment") } }
+    }
+}
+
+fn nested_gaps_land_combat(rows: [record.tables.domains.land.LandCombatDetailsRow], mut counts: Vec<(str, u64)>) {
+    for row in rows {
+        if row.border_war is .Value(.Some(bw)) && bw.combat_width is .NotRecorded { add_nested_gap(mut counts, "LandBorderWarInputs.combat_width") }
+    }
+}
+
+fn nested_gaps_naval_combat(rows: [record.tables.domains.land.NavalCombatDetailsRow], mut counts: Vec<(str, u64)>) {
+    for row in rows {
+        for side in row.sides {
+            if side.commander_inputs is .Some(cmd) && cmd.timed_traits is .NotRecorded { add_nested_gap(mut counts, "NavalCommanderInputs.timed_traits") }
+        }
+    }
+}
+
+fn nested_gaps_naval_result(rows: [record.tables.domains.land.NavalCombatResultDetailsRow], mut counts: Vec<(str, u64)>) {
+    for row in rows {
+        for side in row.sides {
+            if side.commander_context is .Some(cmd) && cmd.timed_traits is .NotRecorded { add_nested_gap(mut counts, "NavalCommanderInputs.timed_traits") }
+            if side.hq_commander_context is .Some(cmd) && cmd.timed_traits is .NotRecorded { add_nested_gap(mut counts, "NavalCommanderInputs.timed_traits") }
+        }
+    }
+}
+
+fn nested_gaps_json(counts: [(str, u64)]) -> std.json.Value {
+    let ordered: Vec<(str, u64)> = counts.to_vec()
+    ordered.sort_by { a, b => a.0.cmp(b.0) }
+    game.json.object([(one.0.clone(), game.json.of_u64(one.1)) for one in ordered])
+}
+
+priv fn nested_gaps_of(held: record.derive.Held, table: record.tables.Table, hour: i32) -> Vec<(str, u64)> fails { record.Invalid } {
+    let counts: Vec<(str, u64)> = []
+    match table {
+        .AirRegionCombat => nested_gaps_air_combat(held.rows<record.tables.domains.air.AirRegionCombatRow>(hour)?, mut counts)
+        .LandCombatDetails => nested_gaps_land_combat(held.rows<record.tables.domains.land.LandCombatDetailsRow>(hour)?, mut counts)
+        .NavalCombatDetails => nested_gaps_naval_combat(held.rows<record.tables.domains.land.NavalCombatDetailsRow>(hour)?, mut counts)
+        .NavalCombatResultDetails => nested_gaps_naval_result(held.rows<record.tables.domains.land.NavalCombatResultDetailsRow>(hour)?, mut counts)
+        _ => ()
+    }
+    counts
+}
+
+fn table_coverage(frame: record.derive.Frame, table: record.tables.Table, hour: i32, sampled: Option<i32>) -> std.json.Value {
+    let .Some(held) = frame.table(table) else { return game.json.object([("unavailable", game.json.of_text(record.derive.NOT_SELECTED))]) }
+    let missing: u32 = match held.stand {
+        .Complete => 0
+        .Truncated { missing } => missing
+        .Unavailable { reason } => return game.json.object([("unavailable", game.json.of_text(reason.clone()))])
+        .NotRecorded { capture } => return omitted_json(capture)
+    }
+    let members: Vec<(str, std.json.Value)> = [
+        ("rows", game.json.of_u64(held.len()))
+        ("missing", game.json.of_u64(missing.to_u64()))
+        ("sampled", opt_i32_json(if held.stand == .Complete { sampled } else { .None }))
+    ]
+    if held.len() > 0 && table.key_bits() != 0 {
+        members.push(("keys", game.json.of_text(key_digest(held.keys))))
+    }
+    let described = table.columns()
+    let gap_counts: Vec<u64> = Vec.filled(described.len(), 0)
+    for key in held.keys {
+        let .Some(spot) = frame.spot(table, key) else { continue }
+        for col in 0..described.len() {
+            if spot.state(col) is .Unrecorded | .Absent {
+                if !described[col].may_lack {
+                    return game.json.object([("unavailable", game.json.of_text("${table.name()}.${described[col].name} is not recorded and its row cannot say so"))])
+                }
+                gap_counts[col] += 1
+            }
+        }
+    }
+    let fields: Vec<(str, std.json.Value)> = []
+    for col in 0..described.len() {
+        if gap_counts[col] != 0 { fields.push((described[col].name.clone(), game.json.of_u64(gap_counts[col]))) }
+    }
+    if !fields.is_empty() { members.push(("fields", game.json.object(move fields))) }
+    match (try nested_gaps_of(held, table, hour)) {
+        .Ok(nested_counts) => if !nested_counts.is_empty() { members.push(("nested", nested_gaps_json(nested_counts))) }
+        .Err(record.Invalid { why }) => return game.json.object([("unavailable", game.json.of_text(why))])
+    }
+    if table == .EventFeedHistory {
+        match (try held.rows<record.tables.domains.events.EventFeedHistoryRow>(hour)) {
+            .Ok(rows) => {
+                let events_members: Vec<(str, std.json.Value)> = []
+                for row in rows {
+                    if row.coverage != .Complete || row.script_refusals != 0 {
+                        let cov = match row.coverage { .Unavailable => "Unavailable", .Partial => "Partial", .Complete => "Complete" }
+                        let reason: std.json.Value = if row.failure is .Some(bytes) { game.json.of_text(std.text.from_utf8_lossy(bytes)) } else { .Null }
+                        let refused = record.tables.domains.events.refused_script_families(row.script_refusals)
+                        events_members.push(("history", game.json.object([
+                            ("coverage", game.json.of_text(cov))
+                            ("reason", reason)
+                            ("counted", game.json.of_bool(row.counts.is_some()))
+                            ("outstanding", game.json.of_u64(row.outstanding))
+                            ("refused", game.json.of_texts(refused))
+                        ])))
+                    }
+                }
+                if !events_members.is_empty() { members.push(("events", game.json.object(move events_members))) }
+            }
+            .Err(record.Invalid { why }) => return game.json.object([("unavailable", game.json.of_text(why))])
+        }
+    } else if table == .EquipmentDestruction {
+        match (try held.rows<record.tables.domains.economy.EquipmentDestructionRow>(hour)) {
+            .Ok(rows) => if !rows.is_empty() {
+                if rows[0].coverage is .Value(cov) && cov != .Complete {
+                    let cov_name = match cov {
+                        .Complete => "Complete"
+                        .SupplementalUnavailable => "SupplementalUnavailable"
+                        .PartialInterval => "PartialInterval"
+                    }
+                    let data_members: Vec<(str, std.json.Value)> = [("rows", game.json.of_u64(rows.len() - 1))]
+                    if rows.len() > 1 { data_members.push(("keys", game.json.of_text(key_digest(held.keys.view_of()[1..])))) }
+                    members.push(("data", game.json.object(move data_members)))
+                    let reason: std.json.Value = if rows[0].unavailable_reason is .Value(text) { game.json.of_text(text) } else { .Null }
+                    members.push(("events", game.json.object([
+                        ("losses", game.json.object([("coverage", game.json.of_text(cov_name)), ("reason", reason)]))
+                    ])))
+                }
+            }
+            .Err(record.Invalid { why }) => return game.json.object([("unavailable", game.json.of_text(why))])
+        }
+    } else if table == .MapEvents {
+        match (try held.rows<record.tables.domains.events.MapEventsRow>(hour)) {
+            .Ok(rows) => {
+                let events_members: Vec<(str, std.json.Value)> = []
+                for row in rows {
+                    for idx in 0..record.tables.domains.events.MapEventFamily.COUNT {
+                        let family: record.tables.domains.events.MapEventFamily = std.arena.Ordinal.of(idx)
+                        let health = row.health_of(family)
+                        if !health.complete || health.missed != 0 {
+                            let faults = [fault.name() for fault in health.faults.list()]
+                            events_members.push((family.name(), game.json.object([
+                                ("installed", game.json.of_bool(health.installed))
+                                ("enabled", game.json.of_bool(health.enabled))
+                                ("missed", game.json.of_u64(health.missed))
+                                ("faults", game.json.of_texts(faults))
+                            ])))
+                        }
+                    }
+                }
+                if !events_members.is_empty() { members.push(("events", game.json.object(move events_members))) }
+            }
+            .Err(record.Invalid { why }) => return game.json.object([("unavailable", game.json.of_text(why))])
+        }
+    }
+    game.json.object(move members)
+}

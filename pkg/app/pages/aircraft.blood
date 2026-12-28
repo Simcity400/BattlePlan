@@ -1,0 +1,315 @@
+/// The aircraft that is flown: its button in the top bar, and what the list to choose from is told and asks for.
+namespace app.pages
+
+/// The list as whoever reads it has it. All of it is lent.
+///
+/// `query` and `origin`: what is searched. `has_installed`: those of all installed mods are in it too. `catalogue`: nothing while it is read; `failed`: why it can't be.
+/// `flags`: the ones that can be drawn, for the tags that `AircraftAct.Flags` asked for last, `[]` before.
+pub struct AircraftList {
+    pub is_open: bool = false
+    pub query: view str
+    pub origin: Option<view content.aircraft.model.OriginFilter> = .None
+    pub has_installed: bool = false
+    pub catalogue: Option<view content.aircraft.model.CatalogueIndex> = .None
+    pub is_loading: bool = false
+    pub failed: Option<view str> = .None
+    pub flags: [app.bars.Flag]
+}
+/// What is done in the list, for whoever keeps it. The button opens and closes it by `Wish.ToggleAircraft`; an aircraft that is chosen is an event for `App.step`.
+/// `Flags`: the tags of the rows in sight, when they are others than before.
+@derive(Eq)
+pub enum AircraftAct { Close, Query(str), Origin(Option<content.aircraft.model.OriginFilter>), Installed(bool), Retry, Flags(Vec<str>) }
+
+priv const AIRCRAFT: str = "Aircraft"
+priv const FREE_CAMERA: str = "Free Camera"
+priv const NO_ANIMATION: str = "No animation"
+priv const INSTALLED_TOO: str = "Include all installed mods"
+
+/// How the model of the aircraft that was chosen stands.
+@derive(Copy, Eq)
+priv enum Flown { Free, Loading, Ready, Refused }
+priv fn flown(chosen: Option<str>, map: settings.map.Map) -> Flown {
+    let .Some(name) = chosen else { return .Free }
+    let .Some(status) = map.feedback().aircraft else { return .Loading }
+    if status.aircraft != .Some(name.clone()) { return .Loading }
+    match status.state {
+        .Loading => .Loading
+        .Ready => .Ready
+        .Refused(_) => .Refused
+    }
+}
+priv fn refusal_of(map: settings.map.Map) -> Option<str> { if map.feedback().aircraft is .Some(status) { if status.state is .Refused(why) { .Some(why.clone()) } else { .None } } else { .None } }
+priv fn title_of(name: str, list: AircraftList) -> str {
+    if list.catalogue is .Some(index) { if index.entry_by_name(name) is .Some(entry) { return entry.label.clone() } }
+    content.aircraft.model.model_label(name)
+}
+/// What is said of the one that is chosen, and whether it is a warning.
+priv fn flown_line(title: str, state: Flown) -> (str, bool) {
+    match state {
+        .Free => ("Choose an aircraft", false)
+        .Loading => ("$title ${value.missing.BUSY}", false)
+        .Ready => ("Flying $title", false)
+        .Refused => ("$title can\u{2019}t be flown. Flying as a free camera.", true)
+    }
+}
+/// Whether the map is on the page, is there and flies.
+priv fn is_flying(app: settings.app.App) -> bool { app.page() is .Map && app.map_place() == .Some(.Page) && app.map().is_ready() && app.map().camera().mode is .Fly }
+
+/// The button, for `app.bars.Given.aircraft`: what is flown, how that is said, and a dot while its model is read or can't be flown. Nothing unless the map
+/// is on the page, is there and flies.
+///
+///     let chip = aircraft_chip(app, list)
+///     let given = Given { aircraft: if chip is .Some(own) { .Some(own) } else { .None }, .. }
+///
+/// Makes three texts and looks a name up in the catalogue, 3 us: ask when `App.changes` is another one, the list opens or closes, or its catalogue has come. In
+/// between keep the answer. Why one can't be flown goes among what is missing.
+pub fn aircraft_chip(app: settings.app.App, list: AircraftList) -> Option<app.bars.AircraftChip> needs { value.missing.Met } {
+    if !is_flying(app) { return .None }
+    let chosen = app.map().camera().aircraft.clone()
+    let state = flown(chosen, app.map())
+    let title: str = if chosen is .Some(name) { title_of(name, list) } else { "" }
+    let (tip, _) = flown_line(title, state)
+    if state is .Refused { if refusal_of(app.map()) is .Some(why) { value.missing.Met.met(title, why, .None, .None) } }
+    let spoken = if chosen is .Some(_) { "$AIRCRAFT: $title" } else { "$AIRCRAFT: none, free camera" }
+    .Some(chip_of(if chosen is .Some(_) { title } else { FREE_CAMERA }, spoken, tip, list.is_open, state))
+}
+priv fn chip_of(title: str, spoken: str, tip: str, is_open: bool, state: Flown) -> app.bars.AircraftChip {
+    app.bars.AircraftChip { title: title.clone(), spoken: spoken.clone(), tip: tip.clone(), is_open, dot: match state { .Loading => .Some(.Busy), .Refused => .Some(.Refused), .Free | .Ready => .None } }
+}
+
+// The list.
+
+priv fn eject_key() -> draw.marks.Key { OwnSurface.Aircraft.key().child("eject") }
+priv fn close_key() -> draw.marks.Key { OwnSurface.Aircraft.key().child("close") }
+priv fn search_key() -> draw.marks.Key { OwnSurface.Aircraft.key().child("search") }
+priv fn origins_key() -> draw.marks.Key { OwnSurface.Aircraft.key().child("origins") }
+priv fn installed_key() -> draw.marks.Key { OwnSurface.Aircraft.key().child("installed") }
+priv fn free_key() -> draw.marks.Key { OwnSurface.Aircraft.key().child("free") }
+priv fn failed_key() -> draw.marks.Key { OwnSurface.Aircraft.key().child("failed") }
+priv fn row_key(at: u64) -> draw.marks.Key { OwnSurface.Aircraft.key().child(("row", at)) }
+
+/// What the list keeps while it is open: the entries that are found, for the words, the source and the catalogue that they were found for; and the tags of the
+/// rows that were built last, whose flags are asked for.
+struct Hangar { found: Vec<content.aircraft.model.CataloguePage> = [], at: Option<draw.marks.Stamp> = .None, tags: Vec<str> = [], asked: Vec<str> = [] }
+/// Tells a catalogue from another one.
+fn stamp_found(list: AircraftList) -> draw.marks.Stamp {
+    let d = draw.marks.Digest.new()
+    d.text(list.query)
+    if list.origin is .Some(origin) { d.u8(match origin { .Game => 1, .Modded => 2, .Mod(_) => 3, .Unknown => 4 }) } else { d.u8(0) }
+    if list.catalogue is .Some(index) {
+        d.text(index.version().recording_revision)
+        d.text(index.version().visual_revision)
+        d.text(index.version().language)
+        d.bytes(index.version().content_stack_key)
+        d.u64(index.len())
+    }
+    d.stamp()
+}
+/// Looks for the entries when something of that is another. Goes through the whole catalogue: 0.2 ms for a thousand.
+fn Hangar.find(mut hangar: Hangar, list: AircraftList) {
+    let stamp = stamp_found(list)
+    if hangar.at == .Some(stamp) { return }
+    hangar.at = .Some(stamp)
+    hangar.found.clear()
+    let .Some(index) = list.catalogue else { return }
+    let origin: Option<content.aircraft.model.OriginFilter> = if list.origin is .Some(own) { .Some(own.to_owned()) } else { .None }
+    let query = content.aircraft.model.CatalogueQuery { query: list.query.to_owned(), first: 0, count: std.u32.MAX, origin }
+    let page = try index.page(query)
+    if move page is .Ok(found) { hangar.found.push(found) }
+}
+/// Which entry stands in a row, or none in the one that says that the others can't be flown.
+priv fn entry_at(row: u64, flyable: u64, has_refused: bool) -> Option<u64> {
+    if !has_refused || row < flyable { return .Some(row) }
+    if row == flyable { .None } else { .Some(row - 1) }
+}
+
+/// Shows the list below its button while it is open.
+fn Hangar.show(mut hangar: Hangar, mut s: app.menus.Surfaces, given: Given, look: app.bars.Look) needs { draw.text.Measure, sys.maths.C64 } {
+    let .Some(list) = given.aircraft else { return hangar.forget() }
+    if !list.is_open || !is_flying(given.app) { return hangar.forget() }
+    hangar.find(list)
+    let c = look.c()
+    let anchor = given.bars.place_of(.Aircraft) ?? draw.marks.Rect.from_size(look.tokens.space.sm, c.header_height, c.aircraft_trigger_fallback_width, c.tab_height)
+    let popover = app.menus.Popover { label: "Aircraft List", anchor: ui.popup.Anchor { rect: anchor }, align: .End, width: .Some(c.aircraft_popover_width), padding: .Some(c.widget_menu_pad), opener: .Some(draw.acts.BarAct.Aircraft.key()) }
+    let d = draw.marks.Digest.new()
+    d.u64(given.app.changes())
+    d.u64((hangar.at ?? draw.marks.Stamp { bits: 0 }).bits)
+    for on in [list.has_installed, list.is_loading, list.catalogue is .Some(_), list.failed is .Some(_), given.is_countries_pending] { d.u8(if on { 1 } else { 0 }) }
+    if list.failed is .Some(why) { d.text(why) }
+    d.u64(given.countries.len())
+    for flag in list.flags { d.text(flag.art) }
+    s.menu(OwnSurface.Aircraft.key(), popover, d.stamp(), { mut m => hangar.build(mut m, given, list) })
+}
+priv fn Hangar.forget(mut hangar: Hangar) { if hangar.at is .Some(_) { hangar = Hangar {} } }
+fn Hangar.build(mut hangar: Hangar, mut m: app.menus.Menu, given: Given, list: AircraftList) needs { draw.text.Measure } {
+    hangar.tags.clear()
+    let chosen = given.app.map().camera().aircraft.clone()
+    hangar.head(mut m, list, chosen is .Some(_))
+    if chosen is .Some(name) { flown_row(mut m, given, title_of(name, list), chosen) }
+    if list.failed is .Some(why) { return banner(mut m, "Couldn\u{2019}t load aircraft.", why.to_owned(), true) }
+    if hangar.found.is_empty() { return remark(mut m, value.missing.BUSY) }
+    free_row(mut m, chosen is .None)
+    hangar.rows(mut m, given, list, chosen)
+}
+/// What stands above the list: its name, where the aircraft come from, and the search.
+priv fn Hangar.head(hangar: Hangar, mut m: app.menus.Menu, list: AircraftList, is_any_chosen: bool) needs { draw.text.Measure } {
+    m.boxed(ui.flex.Style { padding: ui.flex.sides(m.kit.menu.pad_x, 0.0), height: .Px(m.kit.menu.heading_height), ..ui.flex.row(m.kit.c.menu_item_gap) }) { mut m =>
+        m.label(AIRCRAFT, m.kit.c.heading_font, m.kit.c.overlay_ink)
+        if is_any_chosen { let _ = m.icon_button(eject_key(), app.menus.IconButton { icon: .Eject, label: "Go back to the free camera" }) }
+        let _ = m.icon_button(close_key(), app.menus.IconButton { icon: .Close, label: "Close the aircraft list" })
+    }
+    if !hangar.found.is_empty() {
+        let page: view content.aircraft.model.CataloguePage = hangar.found[0]
+        let (vanilla, modded): (u32, u32) = (0, 0)
+        for own in page.origins { if own.origin is .Game { .. } { vanilla += own.count } else { modded += own.count } }
+        let at: Option<u64> = if list.origin is .Some(origin) { match origin { .Game => .Some(1), .Modded => .Some(2), _ => .None } } else { .Some(0) }
+        let labels: Vec<str> = ["All (${page.found})", "Vanilla ($vanilla)", "Modded ($modded)"]
+        m.boxed(ui.flex.Style { padding: ui.flex.sides(m.kit.menu.pad_x, m.kit.menu.pad_y), ..ui.flex.row(0.0) }, { mut m => { let _ = m.segments(origins_key(), app.menus.Segments { name: "Where the aircraft come from", labels: labels.clone(), chosen: at, wraps: true }) } })
+    }
+    m.boxed(ui.flex.Style { padding: ui.flex.sides(m.kit.c.picker_search_inset, m.kit.c.picker_search_inset), ..ui.flex.row(0.0) }, { mut m => { let _ = m.field(search_key(), app.menus.Field { name: "Search aircraft", saved: list.query.to_owned(), placeholder: "Search Aircraft, Equipment Or Country", icon: .Some(.Search) }) } })
+    m.wants_keys(search_key())
+    if list.origin is .Some(origin) { if origin is .Modded {
+        m.setting_row(installed_key().child("row"), app.menus.Row { label: INSTALLED_TOO }, { mut m => { let _ = m.switch(installed_key(), draw.controls.Toggle.from_bool(list.has_installed), INSTALLED_TOO, .Open) } })
+        if list.has_installed && list.is_loading { m.note("Reading installed mods…") }
+    } }
+}
+/// What becomes of the one that is flown.
+priv fn flown_row(mut m: app.menus.Menu, given: Given, title: str, chosen: Option<str>) needs { draw.text.Measure } {
+    let (words, is_warning) = flown_line(title, flown(chosen, given.app.map()))
+    if is_warning { return banner(mut m, words, "", false) }
+    m.boxed(ui.flex.Style { padding: ui.flex.sides(m.kit.menu.pad_x, m.kit.menu.pad_y), ..ui.flex.column(0.0) }, { mut m => m.said(words, .Label, m.kit.c.overlay_quiet_ink, .Status) })
+}
+priv fn remark(mut m: app.menus.Menu, words: str) needs { draw.text.Measure } { m.boxed(ui.flex.Style { padding: ui.flex.sides(m.kit.menu.pad_x, m.kit.menu.pad_y), ..ui.flex.row(0.0) }, { mut m => m.note(words) }) }
+/// A coloured box with what went wrong; `can_retry` puts a button into it.
+priv fn banner(mut m: app.menus.Menu, words: str, detail: str, can_retry: bool) needs { draw.text.Measure } {
+    let pad = m.kit.menu.compact_pad
+    let margin: ui.flex.Edges<ui.flex.Length> = ui.flex.Edges { left: .Px(0.0f32), right: .Px(0.0f32), top: .Px(pad), bottom: .Px(pad) }
+    let plate = app.menus.Plate { fill: .Some(app.menus.Tint { role: m.kit.c.error_band, opacity: m.kit.c.notice_opacity }), radius: m.kit.tokens.radius.get(m.kit.c.control_radius) }
+    m.marked(ui.flex.Style { padding: ui.flex.sides(m.kit.c.notice_pad_x, m.kit.c.notice_pad_y), margin, ..ui.flex.row(m.kit.c.notice_gap) }, .Plate(plate)) { mut m =>
+        m.icon(.Alert, m.kit.menu.icon, m.kit.c.negative_ink)
+        m.boxed(app.menus.grow(ui.flex.column(m.kit.c.menu_item_gap))) { mut m =>
+            m.said(words, .Body, m.kit.c.overlay_ink, .Alert)
+            if !detail.is_empty() { m.wrapped(detail, .Label, m.kit.c.overlay_quiet_ink) }
+            if can_retry { m.row(0.0, { mut m => { let _ = m.button(failed_key(), app.menus.Button { label: app.bars.TRY_AGAIN.clone() }) } }) }
+        }
+    }
+}
+priv fn free_row(mut m: app.menus.Menu, is_chosen: bool) needs { draw.text.Measure } {
+    let state = app.menus.RowState { said: ui.spoken.option(FREE_CAMERA, is_chosen, .Open), is_chosen, has_check: true }
+    let _ = m.menu_row(free_key(), state, ui.flex.Style { padding: ui.flex.sides(m.kit.c.row_pad_x, 0.0), height: .Px(m.kit.menu.row_height), ..ui.flex.row(m.kit.space(.Sm)) }) { mut m =>
+        m.icon(.Eye, m.kit.menu.icon, m.kit.c.overlay_ink)
+        m.label(FREE_CAMERA, if is_chosen { .BodyStrong } else { .Body }, m.kit.c.overlay_ink)
+    }
+}
+priv fn Hangar.rows(mut hangar: Hangar, mut m: app.menus.Menu, given: Given, list: AircraftList, chosen: Option<str>) needs { draw.text.Measure } {
+    let (matching, flyable) = (hangar.found[0].matching.to_u64(), hangar.found[0].flyable.to_u64())
+    if matching == 0 { return remark(mut m, if !game.text.trim(list.query).is_empty() { "No Matching Aircraft" } else if list.origin is .Some(_) { "No Aircraft From Here" } else { "No Aircraft" }) }
+    let has_refused = flyable < matching
+    let height = m.kit.c.aircraft_row_height
+    m.list(OwnSurface.Aircraft.key().child("list"), matching + (if has_refused { 1u64 } else { 0 }), height, m.kit.c.picker_height) { mut m, row =>
+        let .Some(at) = entry_at(row, flyable, has_refused) else {
+            let page: view content.aircraft.model.CataloguePage = hangar.found[0]
+            let is_outside = page.refusals.len() == 1 && page.refusals[0].kind is .OutsideReplay
+            let words = "${if is_outside { "Installed outside this replay" } else { "Can\u{2019}t be flown" }} · ${page.refused_count()}"
+            return m.boxed(ui.flex.Style { padding: ui.flex.sides(m.kit.c.row_pad_x, 0.0), height: .Px(height), ..ui.flex.row(0.0) }, { mut m => m.group(words) })
+        }
+        if at >= hangar.found[0].entries.len() { return m.space(height) }
+        if hangar.found[0].entries[at].country is .Some(tag) { if !hangar.tags.contains(tag) { hangar.tags.push(tag.clone()) } }
+        aircraft_row(mut m, given, list, hangar.found[0].entries[at], at, chosen)
+    }
+}
+/// The flag of a country: as the campaign has it, or else the one that was asked for.
+priv fn flag_of(tag: str, given: Given, list: AircraftList) -> Option<value.Art> {
+    for own in given.countries { if own.entry.key == tag { return if own.entry.art is .Some(art) { .Some(art.clone()) } else { .Some(app.menus.flag_art(.None, tag)) } } }
+    for flag in list.flags { if flag.tag == tag { return .Some(app.menus.flag_art(.Some(flag.art.clone()), tag)) } }
+    .None
+}
+/// Whether it belongs to a mod that is installed but isn't of this replay.
+priv fn is_installed_only(entry: content.aircraft.model.AircraftEntry) -> bool { if entry.origin is .Some(origin) { if origin is .Mod { id, .. } { id.starts_with("visual:") } else { false } } else { false } }
+priv fn is_picked(entry: content.aircraft.model.AircraftEntry, chosen: Option<str>) -> bool { (entry.is_flyable() || !is_installed_only(entry)) && chosen == .Some(entry.name.clone()) }
+priv fn aircraft_row(mut m: app.menus.Menu, given: Given, list: AircraftList, entry: content.aircraft.model.AircraftEntry, at: u64, chosen: Option<str>) needs { draw.text.Measure } {
+    let is_flyable = entry.is_flyable()
+    let is_chosen = is_picked(entry, chosen)
+    let source: str = content.aircraft.model.UNKNOWN_ORIGIN_TEXT
+    let source_tip: Option<str> = .None
+    if entry.origin is .Some(origin) {
+        let (text, more) = origin.source_text()
+        source = text
+        source_tip = more
+    } else { source_tip = .Some(content.aircraft.model.UNKNOWN_ORIGIN_TOOLTIP) }
+    let refusal: Option<content.aircraft.model.RefusalKind> = if entry.refusal is .Some(own) { .Some(own.kind) } else { .None }
+    let spoken = if refusal is .Some(kind) { "${entry.label}, $source, ${kind.picker_text()}" } else { "${entry.label}, $source" }
+    let title = if entry.kind is .Mesh { "${entry.label} · $NO_ANIMATION" } else { entry.label.clone() }
+    let availability = draw.controls.Availability.held_if(!is_flyable, "")
+    let state = app.menus.RowState { said: ui.spoken.option(spoken, is_chosen, availability), is_chosen, availability }
+    let status = flown(chosen, given.app.map())
+    let _ = m.menu_row(row_key(at), state, ui.flex.Style { padding: ui.flex.sides(m.kit.c.row_pad_x, 0.0), height: .Px(m.kit.c.aircraft_row_height), ..ui.flex.row(m.kit.space(.Sm)) }) { mut m =>
+        m.boxed(app.menus.centred(ui.flex.fixed(m.kit.c.aircraft_tile_width, m.kit.c.aircraft_tile_height))) { mut m =>
+            let art: Option<value.Art> = if entry.country is .Some(tag) { flag_of(tag, given, list) } else { .None }
+            if art is .Some(flag) { m.flag(flag, m.kit.c.aircraft_flag_width, m.kit.c.aircraft_flag_height) } else { m.dimmed(!is_flyable, { mut m => m.icon(.Plane, m.kit.menu.icon, m.kit.c.overlay_quiet_ink) }) }
+        }
+        m.boxed(app.menus.grow(ui.flex.column(0.0))) { mut m =>
+            m.label(title, if is_chosen { .BodyStrong } else { .Body }, if is_flyable { m.kit.c.row_ink } else { m.kit.c.overlay_quiet_ink })
+            if refusal is .Some(kind) && !(kind is .OutsideReplay) { m.label(kind.picker_text(), .Label, m.kit.c.overlay_quiet_ink) } else if entry.origin is .Some(_) { m.label(source, .Label, m.kit.c.overlay_quiet_ink) }
+        }
+        if is_chosen {
+            match status {
+                .Ready => m.check(true)
+                .Refused => m.icon(.Alert, m.kit.c.popover_icon_slot, m.kit.c.negative_ink)
+                .Loading | .Free => m.text("…", m.kit.c.button_font, m.kit.c.overlay_quiet_ink)
+            }
+        }
+    }
+    let tips: Vec<str> = []
+    if is_chosen && is_flyable { tips.push("Click again to go back to the free camera") }
+    if refusal is .Some(kind) { if kind is .OutsideReplay { tips.push(kind.picker_text()) } }
+    if source_tip is .Some(more) { tips.push(more) }
+    let also = entry.also_titles()
+    if !also.is_empty() { tips.push("Also ${std.text.join([own.clone() for own in also], ", ")}") }
+    if !tips.is_empty() { m.tip(row_key(at), app.menus.Tip { text: std.text.join(tips, "\n") }) }
+}
+
+/// Takes what was done in the list, and asks for the flags of the rows that were built last when they are others.
+fn Hangar.hear(mut hangar: Hangar, mut s: app.menus.Surfaces, given: Given, mut wishes: Vec<app.bars.Wish>) {
+    let .Some(list) = given.aircraft else { return }
+    if !list.is_open { return }
+    if hangar.tags != hangar.asked {
+        hangar.asked = hangar.tags.clone()
+        wishes.push(.Aircraft(.Flags(hangar.tags.clone())))
+    }
+    for one in s.heard(OwnSurface.Aircraft.key()) {
+        match one {
+            .Closed(_) => wishes.push(.Aircraft(.Close))
+            .Wrote { key, text } => if key == search_key() { wishes.push(.Aircraft(.Query(text.clone()))) }
+            .Chose { key, at } => if key == origins_key() { wishes.push(.Aircraft(.Origin(match at { 1 => .Some(.Game), 2 => .Some(.Modded), _ => .None }))) }
+            .Pressed { key, .. } => hangar.pressed(key, mut s, given, list, mut wishes)
+            _ => {}
+        }
+    }
+}
+priv fn fly(app: settings.app.App, aircraft: Option<str>) -> app.bars.Wish {
+    let camera = app.map().camera().to_owned()
+    camera.aircraft = aircraft.clone()
+    app_wish(.Map(.Page, .Camera(camera)))
+}
+priv fn Hangar.pressed(hangar: Hangar, key: draw.marks.Key, mut s: app.menus.Surfaces, given: Given, list: AircraftList, mut wishes: Vec<app.bars.Wish>) {
+    let chosen = given.app.map().camera().aircraft.clone()
+    if key == close_key() { return wishes.push(.Aircraft(.Close)) }
+    if key == failed_key() { return wishes.push(.Aircraft(.Retry)) }
+    if key == installed_key() { return wishes.push(.Aircraft(.Installed(!list.has_installed))) }
+    // The button takes the aircraft away and leaves the list open; the row closes it.
+    if key == eject_key() { return wishes.push(fly(given.app, .None)) }
+    if key == free_key() {
+        if chosen is .None { return }
+        wishes.push(fly(given.app, .None))
+        return wishes.push(.Aircraft(.Close))
+    }
+    if hangar.found.is_empty() { return }
+    let entries: view Vec<content.aircraft.model.AircraftEntry> = hangar.found[0].entries
+    for at in 0..entries.len() {
+        if row_key(at) != key { continue }
+        if !entries[at].is_flyable() { return }
+        wishes.push(fly(given.app, if is_picked(entries[at], chosen) { .None } else { .Some(entries[at].name.clone()) }))
+        return wishes.push(.Aircraft(.Close))
+    }
+}

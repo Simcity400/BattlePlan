@@ -1,0 +1,152 @@
+/// The land and the factories of every faction: the sums over its members.
+namespace derived.politics
+
+pub struct FactionTotals {
+    rebuild: bool
+    /// The members of each faction, by their slots.
+    members: std.BTreeMap<u64, std.BTreeSet<u32>>
+    /// The factions whose members are not all known.
+    incomplete: Set<u64>
+    /// Nobody could tell which factions there are.
+    unobserved: bool
+    /// The country of each slot, and the slot of each of these countries.
+    countries: Map<u32, u32>
+    slots: Map<u32, u32>
+    has_territory: bool
+    has_factories: bool
+}
+
+pub fn FactionTotals.new() -> FactionTotals {
+    FactionTotals { rebuild: false, members: std.BTreeMap.new(), incomplete: Set.new(), unobserved: false, countries: Map.new(), slots: Map.new(), has_territory: false, has_factories: false }
+}
+
+/// The first columns of FactionTotals are those of TerritoryTotals. Behind them, for each of the first three ways to count
+/// factories, come seven sums: over every choice of the three kinds of factories.
+priv const TERRITORY_COLUMNS: u64 = 12
+priv const FACTORY_WAYS: u64 = 3
+
+priv fn factory_columns() -> u64 {
+    let columns: u64 = 0
+    for column in record.derive.economy.FACTORY_READS { columns |= 1u64 << column }
+    columns
+}
+priv const FACTORIES: u64 = factory_columns()
+
+priv fn FactionTotals.read_rosters(mut writer: FactionTotals, hour: derived.kit.Hour) {
+    let groups = hour.table(.Groups)
+    let numbers: Map<u32, u64> = Map.new()
+    for slot in derived.kit.slots_of(groups) { if derived.kit.number(groups, slot, 0) is .Some(faction) { numbers.insert(groups.key(slot).low_u64().to_u32(), faction.to_u64()) } }
+    writer.members.clear()
+    writer.incomplete.clear()
+    writer.unobserved = false
+    let spans = hour.table(.GroupSpans)
+    for slot in derived.kit.slots_of(spans) {
+        let key = spans.key(slot)
+        let (kind, group, value) = ((key.high_u64() >> 32).to_u8(), key.high_u64().to_u32(), (key.low_u64() >> 32).to_u32())
+        if kind == record.tables.derived.GroupSpanRow.UNOBSERVED && group == record.tables.derived.GroupSpanRow.FACTIONS { writer.unobserved = true }
+        let is_member = kind == record.tables.derived.GroupSpanRow.MEMBER && group != record.tables.derived.GroupSpanRow.HUMANS
+        if !is_member && kind != record.tables.derived.GroupSpanRow.INCOMPLETE { continue }
+        let .Some(faction) = numbers.lookup(group) else { continue }
+        if is_member {
+            let members = writer.members.remove(faction) ?? std.BTreeSet.new()
+            let _ = members.insert(value)
+            writer.members.insert(faction, move members)
+        } else { let _ = writer.incomplete.insert(faction) }
+    }
+    writer.countries.clear()
+    let countries = hour.table(.Countries)
+    for slot in derived.kit.slots_of(countries) { if derived.kit.number(countries, slot, 0) is .Some(canonical) { let _ = writer.countries.put(canonical.to_u32(), countries.key(slot).low_u64().to_u32()) } }
+    writer.slots.clear()
+    for at in 0..writer.countries.len() { let _ = writer.slots.put(writer.countries.values_view()[at], writer.countries.keys_view()[at]) }
+}
+
+/// Adds what a member has. A sum of which something isn't known stays unknown.
+priv fn add_member(mut sum: Option<i64>, more: Option<i64>) { sum = if sum is .Some(before) && more is .Some(value) { (try before.checked_add(value)).ok() } else { .None } }
+
+priv fn FactionTotals.cells(writer: FactionTotals, hour: derived.kit.Hour, faction: u64, members: std.BTreeSet<u32>) -> Vec<record.columnar.table.Value> from {} {
+    let is_known = !writer.unobserved && !writer.incomplete.contains(faction)
+    let nothing: Option<i64> = .None
+    let sums: [Option<i64>; 33] = [nothing; 33]
+    for column in 0u64..33 { if is_known && (if column < TERRITORY_COLUMNS { writer.has_territory } else { writer.has_factories }) { sums[column] = .Some(0) } }
+    if is_known && writer.has_territory {
+        let rows = hour.table(.TerritoryTotals)
+        members.for_each { member =>
+            let slot = rows.find(uint.U128.from_u64(member.to_u64()))
+            for column in 0..TERRITORY_COLUMNS { add_member(mut sums[column], if slot == derived.kit.NONE { .None } else { derived.kit.number(rows, slot, column) }) }
+        }
+    }
+    if is_known && writer.has_factories {
+        let rows = hour.table(.CountryFactories)
+        members.for_each { member =>
+            let slot = if writer.countries.lookup(member) is .Some(country) { rows.find(uint.U128.from_u64(country.to_u64())) } else { derived.kit.NONE }
+            for way in 0..FACTORY_WAYS {
+                // Each kind is counted once, and then every choice of kinds adds up what it needs.
+                let counts: [Option<i64>; 3] = [nothing; 3]
+                if slot != derived.kit.NONE { for kind in 0u64..3 { counts[kind] = record.derive.economy.factory_count({ at => derived.kit.number(rows, slot, at) }, kind, way) } }
+                for choice in 1u64..8 {
+                    let sum: Option<i64> = .Some(0)
+                    for kind in 0u64..3 { if choice >> kind & 1 == 1 { sum = if sum is .Some(before) && counts[kind] is .Some(count) { .Some(before.wrapping_add(count)) } else { .None } } }
+                    add_member(mut sums[TERRITORY_COLUMNS + way * 7 + choice - 1], sum)
+                }
+            }
+        }
+    }
+    let cells: Vec<record.columnar.table.Value> = Vec.with_capacity(33)
+    for sum in sums { cells.push(if sum is .Some(known) { .Number(known) } else { .Unrecorded }) }
+    cells
+}
+
+/// The factions with a member whose land or factories changed.
+priv fn FactionTotals.touched(writer: FactionTotals, hour: derived.kit.Hour) -> std.BTreeSet<u64> {
+    let slots: Set<u32> = Set.new()
+    hour.each_edit(.TerritoryTotals, derived.kit.EVERY_COLUMN) { key => let _ = slots.insert(key.low_u64().to_u32()) }
+    hour.each_edit(.CountryFactories, FACTORIES) { key => if writer.slots.lookup(key.low_u64().to_u32()) is .Some(slot) { let _ = slots.insert(slot) } }
+    let factions: std.BTreeSet<u64> = std.BTreeSet.new()
+    if slots.is_empty() { return factions }
+    writer.members.for_each { faction, members =>
+        let is_touched = false
+        members.for_each { member => if !is_touched && slots.contains(member) { is_touched = true } }
+        if is_touched { let _ = factions.insert(faction) }
+    }
+    factions
+}
+
+impl derived.kit.Writer for FactionTotals {
+    fn plan(_writer: FactionTotals) -> derived.kit.Plan {
+        derived.kit.Plan {
+            name: "FactionTotals"
+            tables: [.State(.FactionTotals)]
+            reads: [
+                derived.kit.Read { table: .GroupSpans, columns: 0, watch: .Changed, required: true }
+                derived.kit.Read { table: .Groups, columns: 1, watch: .Changed, required: true }
+                derived.kit.Read { table: .Countries, columns: 1, watch: .Changed, required: true }
+                derived.kit.Read { table: .TerritoryTotals, columns: derived.kit.EVERY_COLUMN, watch: .Changed, required: false }
+                derived.kit.Read { table: .CountryFactories, columns: FACTORIES, watch: .Changed, required: false }
+            ]
+        }
+    }
+    fn start(mut writer: FactionTotals) { writer = FactionTotals.new() }
+    fn hour(mut writer: FactionTotals, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } {
+        let (has_territory, has_factories) = (hour.is_complete(.TerritoryTotals), hour.is_complete(.CountryFactories))
+        let has_moved = hour.wrote(.GroupSpans, 0) || hour.wrote(.Groups, 1) || hour.wrote(.Countries, 1) || has_territory != writer.has_territory || has_factories != writer.has_factories
+        let due: std.BTreeSet<u64> = std.BTreeSet.new()
+        if hour.fresh || writer.rebuild || has_moved {
+            writer.rebuild = false
+            writer.has_territory = has_territory
+            writer.has_factories = has_factories
+            writer.read_rosters(hour)
+            for key in derived.kit.keys_of(out.table(.FactionTotals)) { let _ = due.insert(key.low_u64()) }
+            writer.members.for_each { faction, _ => let _ = due.insert(faction) }
+        } else { due = writer.touched(hour) }
+        due.for_each { faction =>
+            let key = uint.U128.from_u64(faction)
+            if writer.members.get_view(faction) is .Some(members) { out.set(.FactionTotals, key, writer.cells(hour, faction, members)) } else if out.table(.FactionTotals).find(key) != derived.kit.NONE { out.delete(.FactionTotals, key) }
+        }
+    }
+    fn save(_writer: FactionTotals, mut _out: std.bytes.Bytes) {}
+    fn load(mut writer: FactionTotals, bytes: [u8]) fails { record.Invalid } {
+        derived.kit.check_nothing_saved(bytes, "FactionTotals'")?
+        writer.rebuild = true
+    }
+    fn prime(mut _writer: FactionTotals, _hour: derived.kit.Hour) {}
+}

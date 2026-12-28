@@ -1,0 +1,334 @@
+/// Commanders at an hour: who serves whom, what they can do and which traits they have. What a dossier needs stands in `dossier.blood`,
+/// what was found over a run in `career.blood`, what traits and skills give in `leader_values.blood`.
+///
+/// `facts.all` asks these functions, one line for each dataset; pages ask `Campaign.answers`.
+///
+/// The times named here are what a call may cost, not measurements.
+namespace facts.land
+
+/// Whether generals are shown or admirals.
+@derive(Copy, Eq, Hash)
+pub enum Force { Army, Navy }
+fn Force.kind(force: Force) -> u8 { if force == .Navy { game.model.leader_career.KIND_NAVY } else { game.model.leader_career.KIND_ARMY } }
+
+const LEADER_OWNER: facts.kit.Field = facts.kit.UNIT_LEADERS.field("owner")
+const LEADER_KIND: facts.kit.Field = facts.kit.UNIT_LEADERS.field("kind")
+const LEADER_CATEGORY: facts.kit.Field = facts.kit.UNIT_LEADERS.field("category")
+const LEADER_CAPTURED: facts.kit.Field = facts.kit.UNIT_LEADERS.field("captured")
+const LEADER_CHARACTER: facts.kit.Field = facts.kit.UNIT_LEADERS.field("character_id")
+const LEADER_SKILLED: facts.kit.Field = facts.kit.UNIT_LEADERS.field("skill_valid")
+const LEADER_SKILL: facts.kit.Field = facts.kit.UNIT_LEADERS.field("skill_level")
+const LEADER_ATTACK: facts.kit.Field = facts.kit.UNIT_LEADERS.field("components[0]")
+const LEADER_DEFENSE: facts.kit.Field = facts.kit.UNIT_LEADERS.field("components[1]")
+const LEADER_THIRD: facts.kit.Field = facts.kit.UNIT_LEADERS.field("components[2]")
+const LEADER_FOURTH: facts.kit.Field = facts.kit.UNIT_LEADERS.field("components[3]")
+const LEADER_VISIBLE: facts.kit.Field = facts.kit.UNIT_LEADERS.field("visible_state")
+const LEADER_FORMATION: facts.kit.Field = facts.kit.UNIT_LEADERS.field("formation_reference")
+/// What `LeaderRow.read` looks at.
+const LEADER_READS: [facts.kit.Field; 13] = [
+    LEADER_OWNER, LEADER_KIND, LEADER_CATEGORY, LEADER_CAPTURED, LEADER_CHARACTER, LEADER_SKILLED, LEADER_SKILL
+    LEADER_ATTACK, LEADER_DEFENSE, LEADER_THIRD, LEADER_FOURTH, LEADER_VISIBLE, LEADER_FORMATION
+]
+const TRAIT_WORD: facts.kit.Field = facts.kit.UNIT_LEADER_TRAITS.field("token")
+const TRAIT_FIRST: facts.kit.Field = facts.kit.LEADER_TRAIT_DATES.field("first_hour")
+const TRAIT_CLASS: facts.kit.Field = facts.kit.LEADER_TRAIT_DATES.field("first_class")
+const TRAIT_GAINED: facts.kit.Field = facts.kit.LEADER_TRAIT_DATES.field("gained_hour")
+const TRAIT_SPELLING: facts.kit.Field = facts.kit.LEADER_TRAIT_DATES.field("spelling")
+const TRAIT_READS: [facts.kit.Field; 5] = [TRAIT_WORD, TRAIT_FIRST, TRAIT_CLASS, TRAIT_GAINED, TRAIT_SPELLING]
+const PERSON_NAME: facts.kit.Field = facts.kit.CHARACTERS.field("name")
+const PERSON_TOKEN: facts.kit.Field = facts.kit.CHARACTERS.field("token")
+const PORTRAITS: facts.kit.Field = facts.kit.CHARACTER_PORTRAITS.field("portraits")
+/// What a commander's name and picture need.
+const PERSON_READS: [facts.kit.Field; 3] = [PERSON_NAME, PERSON_TOKEN, PORTRAITS]
+/// The parts of the desk behind both.
+const LEADER_DESK: [facts.shared.DeskPart; 2] = [.Holding, .Vacant]
+
+const HIDDEN_LEADERS: str = "Some commanders are not shown because whether the game shows them depends on a scripted condition"
+const UNPLACED_LEADERS: str = "Some commanders are not shown because their country is not known at this hour"
+const NO_SKILL: str = "The commander's skill was not recorded at this hour"
+const NO_CHARACTER: str = "The commander's character is not recorded at this hour"
+const AUTHORED_NAME: str = "The commander's name comes from its character's definition, which the recording's names do not hold"
+const BAD_TRAIT: str = "This trait's name could not be read from the recording"
+
+/// A commander as the hour has it.
+@derive(Copy, Eq)
+struct LeaderRow { owner: u32, kind: u8, category: i32, captured: bool, character: u32, skill: Option<i64>, components: [i64; 4], scripted: bool, commanding: bool }
+/// Whether the game shows a commander. `Scripted`: that depends on a condition of the game's script, which the recording does not tell.
+@derive(Copy, Eq)
+enum LeaderStanding { Shown, Hidden, Scripted }
+
+/// A number of the game that has to fit into 32 bits; 0 for one that does not or that was not recorded.
+fn or_zero(number: Option<i64>) -> u32 {
+    let own = number ?? 0
+    if own < 0 || own > std.u32.MAX.to_i64() { 0 } else { own.to_u32() }
+}
+fn LeaderRow.read(table: facts.kit.TableAt, row: u32) -> LeaderRow {
+    let category = table.number(LEADER_CATEGORY, row) ?? 0
+    let kind = or_zero(table.number(LEADER_KIND, row))
+    let seen: Option<Result<record.rows.Recorded<Option<u8>>, record.Invalid>> = nested(table, LEADER_VISIBLE, row)
+    let unconditional = seen is .Some(.Ok(.Value(.Some(role)))) && (role == record.tables.domains.intelligence.UnitLeaderRow.NO_ROLE || role == record.tables.domains.intelligence.UnitLeaderRow.EMPTY_VISIBLE)
+    LeaderRow {
+        owner: or_zero(table.number(LEADER_OWNER, row))
+        kind: if kind > 255 { 0 } else { kind.to_u8() }
+        category: if category < std.i32.MIN.to_i64() || category > std.i32.MAX.to_i64() { -1 } else { category.to_i32() }
+        captured: (table.number(LEADER_CAPTURED, row) ?? 0) != 0
+        character: or_zero(table.number(LEADER_CHARACTER, row))
+        skill: if (table.number(LEADER_SKILLED, row) ?? 0) != 0 { .Some(table.number(LEADER_SKILL, row) ?? 0) } else { .None }
+        components: [table.number(LEADER_ATTACK, row) ?? 0, table.number(LEADER_DEFENSE, row) ?? 0, table.number(LEADER_THIRD, row) ?? 0, table.number(LEADER_FOURTH, row) ?? 0]
+        scripted: !unconditional
+        commanding: (table.number(LEADER_FORMATION, row) ?? 0) != 0
+    }
+}
+fn LeaderRow.standing(leader: LeaderRow, force: u8) -> LeaderStanding {
+    if leader.kind != force || leader.owner == 0 || (leader.kind == game.model.leader_career.KIND_ARMY && leader.category < 2 && leader.captured) { return .Hidden }
+    if leader.scripted && !leader.commanding { .Scripted } else { .Shown }
+}
+
+/// The dates of traits, a commander after the other. Several rows may speak of one trait: the last gain counts, and without one the
+/// first hour in which it was seen.
+struct TraitDates { rows: Vec<u32>, next: u64 }
+fn TraitDates.at(tables: facts.kit.Tables) -> TraitDates {
+    let dates: view facts.kit.TableAt = tables.at(facts.kit.LEADER_TRAIT_DATES)
+    TraitDates { rows: if dates.complete() { dates.rows() } else { [] }, next: 0 }
+}
+/// The rows of a commander. Commanders have to be asked for by rising numbers.
+fn TraitDates.of(mut own: TraitDates, dates: facts.kit.TableAt, leader: u64) -> (u64, u64) {
+    while own.next < own.rows.len() && leader_in(dates.key(own.rows[own.next])) < leader { own.next += 1 }
+    let end = own.next
+    while end < own.rows.len() && leader_in(dates.key(own.rows[end])) == leader { end += 1 }
+    (own.next, end)
+}
+/// The commander in a key that also counts something of his.
+fn leader_in(key: record.file.Key) -> u64 { (key.high << 32) | (key.low >> 32) }
+/// When a commander got a trait and how that is known (`GAIN_HELD_BEFORE`, `GAIN_GAINED`, `GAIN_FIRST_OBSERVED`).
+fn trait_date(dates: facts.kit.TableAt, rows: [u32], token: [u8]) -> Option<(i32, u8)> {
+    let gained = game.model.leader_career.GAIN_GAINED
+    let seen: Option<(i64, u8)> = .None
+    let got: Option<i64> = .None
+    for row in rows {
+        let spelling = dates.bytes(TRAIT_SPELLING, row) ?? []
+        if spelling.is_empty() || spelling != token { continue }
+        let (.Some(first), .Some(class)) = (dates.number(TRAIT_FIRST, row), dates.number(TRAIT_CLASS, row)) else { continue }
+        let gain: Option<i64> = if dates.number(TRAIT_GAINED, row) is .Some(hour) { .Some(hour) } else if class == gained.to_i64() { .Some(first) } else { .None }
+        // Rows come by key, so of equal hours the first one stays.
+        if gain is .Some(hour) { if got is .None || hour > (got ?? hour) { got = gain } } else if seen is .None || first < (seen ?? (first, 0)).0 { seen = .Some((first, class.to_u8())) }
+    }
+    if got is .Some(hour) { return .Some((hour.to_i32(), gained)) }
+    if seen is .Some(held) { .Some((held.0.to_i32(), held.1)) } else { .None }
+}
+
+priv const LEADER_DECIMALS: [u8; 7] = [0, 0, 0, 0, 0, 0, 0]
+/// What each row of `land.leaders` is, and by it what the other four ids are.
+priv const SKILL_ROW: u64 = 0
+priv const COMMANDER_ROW: u64 = 1
+priv const TRAIT_ROW: u64 = 2
+priv const LEADER_IDS: u64 = 5
+/// Stands in place of the slot for rows that are nobody's.
+const NO_SLOT: u64 = 4_294_967_295
+const SKILL_KEYS: [str; 5] = ["skill", "attack", "defense", "third", "fourth"]
+const SKILL_PARENT: str = "__skill"
+
+/// Why commanders cannot be told at the hour of the tables. `subject`: what the sentence speaks of.
+fn leaders_refused(tables: facts.kit.Tables, desk: facts.shared.Desk) -> Option<value.missing.Missing> {
+    if desk.holding().refused is .Some(why) { return .Some(why.clone()) }
+    let table: view facts.kit.TableAt = tables.at(facts.kit.UNIT_LEADERS)
+    if table.complete() { .None } else { .Some(table.stand.refused("Commanders are")) }
+}
+
+/// `land.leaders`: a row for each commander that the game shows, and below it one for each trait. Before them stand five rows whose
+/// pictures are those of the skills. A commander belongs to the country's slot, which is the upper half of `RowKey.high`; the lower half
+/// is 0 for the commander and else one more than the trait's place.
+///
+/// About 0.2 ms with all countries; with `which` naming one, the others are passed over: some 20 us.
+pub fn leaders(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, force: Force, which: facts.kit.Which) -> facts.kit.Answer needs { facts.kit.Content } {
+    if leaders_refused(tables, desk) is .Some(why) { return facts.kit.Answer.refused(at, LEADER_DECIMALS, why) }
+    let answer = facts.kit.Answer.new(at, LEADER_DECIMALS)
+    put_skill_pictures(force, mut answer)
+    let table: view facts.kit.TableAt = tables.at(facts.kit.UNIT_LEADERS)
+    let traits: view facts.kit.TableAt = tables.at(facts.kit.UNIT_LEADER_TRAITS)
+    let dates: view facts.kit.TableAt = tables.at(facts.kit.LEADER_TRAIT_DATES)
+    let untold: facts.kit.NameId = .Nothing
+    if !traits.complete() { untold = .Said(answer.say(.NotRecorded, value.Reason.of(traits.stand.refused("The commander's traits are").why))) }
+    let no_skill = answer.say(.NotRecorded, value.Reason.of(NO_SKILL))
+    let held: Vec<u32> = if traits.complete() { traits.rows() } else { [] }
+    let next: u64 = 0
+    let dated = TraitDates.at(tables)
+    let words: Map<str, facts.kit.NameId> = Map.new()
+    let seats = Seats.at(tables, desk)
+    let (scripted, unplaced) = (0u32, 0u32)
+    for row in table.rows() {
+        let handle = table.key(row).low
+        let leader = LeaderRow.read(table, row)
+        match leader.standing(force.kind()) {
+            .Hidden => continue
+            .Scripted => { scripted += 1; continue }
+            .Shown => {}
+        }
+        let .Some(slot) = seats.of(leader.owner) else { unplaced += 1; continue }
+        if !which.takes_country(slot) { continue }
+        let own = slot.to_u64() << 32
+        answer.keys.push(facts.kit.RowKey { high: own, low: handle })
+        answer.push_said(0, leader.skill ?? 0, if leader.skill is .Some(_) { 0 } else { no_skill })
+        for part in 0..4u64 { answer.push(part + 1, .Known(leader.components[part])) }
+        answer.push(5, .Nothing)
+        answer.push(6, .Nothing)
+        answer.ids.push(.Number(COMMANDER_ROW))
+        answer.ids.push(.Number(leader.character.to_u64()))
+        answer.ids.push(.Number(rank_id(leader.kind, leader.category)))
+        answer.ids.push(.Number(slot.to_u64()))
+        answer.ids.push(untold)
+        while next < held.len() && leader_in(traits.key(held[next])) < handle { next += 1 }
+        if next == held.len() || leader_in(traits.key(held[next])) != handle { continue }
+        let (first, end) = dated.of(dates, handle)
+        while next < held.len() && leader_in(traits.key(held[next])) == handle {
+            let token = traits.bytes(TRAIT_WORD, held[next]) ?? []
+            answer.keys.push(facts.kit.RowKey { high: own | (traits.key(held[next]).low.to_u32().to_u64() + 1), low: handle })
+            for column in 0..5u64 { answer.push(column, .Nothing) }
+            let date = trait_date(dates, dated.rows.view_of()[first..end], token)
+            answer.push(5, if date is .Some(when) { .Known(when.0.to_i64()) } else { .Nothing })
+            answer.push(6, if date is .Some(how) { .Known(how.1.to_i64()) } else { .Nothing })
+            answer.ids.push(.Number(TRAIT_ROW))
+            answer.ids.push(.Number(handle))
+            let word = word_id(some_text(token), mut words, mut answer)
+            answer.ids.push(word)
+            answer.ids.push(.Nothing)
+            answer.ids.push(.Nothing)
+            next += 1
+        }
+    }
+    let missed = scripted + unplaced
+    answer.population.unplaced = missed
+    if missed > 0 { answer.population.refused = .Some(value.Reason.of(if scripted > 0 { HIDDEN_LEADERS } else { UNPLACED_LEADERS })) }
+    answer
+}
+/// The id of a word, which stands once among those of the answer. Nothing for a text that could not be read.
+fn word_id(text: Option<str>, mut words: Map<str, facts.kit.NameId>, mut answer: facts.kit.Answer) -> facts.kit.NameId {
+    let .Some(word) = text else { return .Nothing }
+    if words.get_cloned(word) is .Some(known) { return known }
+    let id = answer.word(word)
+    words.insert(word.clone(), id)
+    id
+}
+/// The rows whose pictures head the columns of the skills. The files of the game may lack one.
+priv fn put_skill_pictures(force: Force, mut answer: facts.kit.Answer) needs { facts.kit.Content } {
+    let icons = if force == .Navy { game.model.leader_career.NAVY_SKILL_ICONS } else { game.model.leader_career.LAND_SKILL_ICONS }
+    for at in 0..5u64 {
+        let found = facts.kit.Content.window_icon(icons[at].0, icons[at].1)
+        let .Ok(.Some(sprite)) = found else { continue }
+        if sprite.is_empty() { continue }
+        answer.keys.push(facts.kit.RowKey { high: NO_SLOT << 32, low: at })
+        for column in 0..7u64 { answer.push(column, .Nothing) }
+        answer.ids.push(.Number(SKILL_ROW))
+        answer.ids.push(.Number(at))
+        answer.ids.push(.Number(force.kind().to_u64()))
+        let picture = answer.word(sprite)
+        answer.ids.push(picture)
+        answer.ids.push(.Nothing)
+    }
+}
+pub fn leaders_reads() -> Vec<facts.kit.Field> { all_of([facts.shared.desk_reads(LEADER_DESK), [field for field in LEADER_READS], [field for field in TRAIT_READS]]) }
+pub fn leaders_name_reads() -> Vec<facts.kit.Field> { all_of([facts.shared.desk_reads(LEADER_DESK), [field for field in PERSON_READS]]) }
+
+// The ids of an answer's rows, by their places.
+fn number_at(answer: facts.kit.Answer, place: u64) -> u64 { if answer.ids[place] is .Number(number) { number } else { 0 } }
+fn is_number_at(answer: facts.kit.Answer, place: u64) -> bool { answer.ids[place] is .Number(_) }
+fn word_at(answer: facts.kit.Answer, place: u64) -> Option<str> { if answer.ids[place] is .Word(word) { .Some(answer.words[word.to_u64()].clone()) } else { .None } }
+fn said_at(answer: facts.kit.Answer, place: u64) -> Option<str> { if answer.ids[place] is .Said(said) { .Some(answer.sayings[said.to_u64() - 1].reason.text().to_owned()) } else { .None } }
+
+/// Kind and category of a commander in one number, for `rank_name`.
+fn rank_id(kind: u8, category: i32) -> u64 { (kind.to_u64() << 32) | category.to_u32().to_u64() }
+/// Field marshal, general or admiral.
+fn rank_name(id: u64) -> value.Value<value.Text> needs { facts.kit.Content } {
+    if id == rank_id(game.model.leader_career.KIND_ARMY, 0) { return facts.kit.text_of("fm_leader") }
+    if id == rank_id(game.model.leader_career.KIND_ARMY, 1) { return facts.kit.text_of("cc_leader") }
+    if id == rank_id(game.model.leader_career.KIND_NAVY, 2) { return facts.kit.text_of("navy_leader") }
+    absent("This rank is not one the game names")
+}
+/// The name of a commander's character at the hour of the tables.
+fn leader_name(tables: facts.kit.Tables, character: u32) -> value.Value<value.Text> needs { facts.kit.Content } {
+    let characters: view facts.kit.TableAt = tables.at(facts.kit.CHARACTERS)
+    if !characters.complete() { return absent(characters.stand.refused("The commander's name is").why) }
+    let .Some(row) = characters.find(0, character.to_u64()) else { return absent(NO_CHARACTER) }
+    person_called(characters.bytes(PERSON_NAME, row) ?? [], characters.bytes(PERSON_TOKEN, row) ?? [])
+}
+/// A character's own name, or that of its key.
+fn person_called(name: [u8], token: [u8]) -> value.Value<value.Text> needs { facts.kit.Content } {
+    if !name.is_empty() {
+        let .Some(text) = utf8(name) else { return absent("The character's stored name is not text") }
+        return value.text_or(.Some(game.text.trim(text).to_owned()), value.Reason.of("The character's stored name is blank"))
+    }
+    if token.is_empty() { return absent(AUTHORED_NAME) }
+    if utf8(token) is .Some(key) { facts.kit.text_of(key) } else { absent("This name could not be read from the recording") }
+}
+/// Which portrait a commander has: the kind of its source and the name there. Nothing where none is set or recorded.
+fn portrait_of(tables: facts.kit.Tables, character: u32, kind: u8) -> Option<(u32, str)> {
+    let table: view facts.kit.TableAt = tables.at(facts.kit.CHARACTER_PORTRAITS)
+    if !table.complete() { return .None }
+    let row = table.find(0, character.to_u64())?
+    let read: Option<Result<Vec<record.tables.domains.presentation.CharacterPortrait>, record.Invalid>> = nested(table, PORTRAITS, row)
+    let .Some(.Ok(list)) = read else { return .None }
+    let place = record.tables.domains.presentation.portrait_entry(list, game.model.leader_career.portrait_category(kind), record.tables.domains.presentation.PORTRAIT_LARGE)?
+    if list[place].is_set == 0 { return .None }
+    let identity = some_text(list[place].identity)?
+    .Some((list[place].kind, identity))
+}
+fn leader_picture(tables: facts.kit.Tables, character: u32, kind: u8) -> Option<value.Art> {
+    let (source, identity) = portrait_of(tables, character, kind)?
+    .Some(facts.shared.portrait(source, identity, "LD"))
+}
+
+/// Names, ranks, countries, portraits and the pictures of traits: about 2 us for each row that was not named before.
+pub fn leaders_names(tables: facts.kit.Tables, desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.of(5, 2)
+    for row in rows {
+        let at = row.to_u64() * LEADER_IDS
+        match number_at(answer, at) {
+            COMMANDER_ROW => {
+                let (character, rank) = (number_at(answer, at + 1).to_u32(), number_at(answer, at + 2))
+                names.texts[0].push(.None)
+                names.texts[1].push(.Some(leader_name(tables, character)))
+                names.arts[0].push(leader_picture(tables, character, (rank >> 32).to_u8()))
+                names.texts[2].push(.Some(rank_name(rank)))
+                facts.shared.name_country(desk, .Some(number_at(answer, at + 3).to_u32()), answer.at.hour, tag_spots(3, .Some(1)), mut names)
+                names.texts[4].push(if said_at(answer, at + 4) is .Some(why) { .Some(absent(why)) } else { .None })
+            }
+            TRAIT_ROW => {
+                let token = word_at(answer, at + 2)
+                names.texts[0].push(.Some(plain("${number_at(answer, at + 1)}")))
+                names.texts[1].push(.Some(if token is .Some(key) { facts.kit.text_of(key) } else { absent(BAD_TRAIT) }))
+                names.arts[0].push(if token is .Some(word) { .Some(facts.shared.trait_picture(word)) } else { .None })
+                push_no_country(mut names)
+            }
+            _ => {
+                let skill = number_at(answer, at + 1)
+                let navy = number_at(answer, at + 2) == game.model.leader_career.KIND_NAVY.to_u64()
+                names.texts[0].push(.Some(plain(SKILL_PARENT)))
+                names.texts[1].push(.Some(plain(SKILL_KEYS[skill])))
+                names.arts[0].push(.Some(facts.shared.sprite(word_at(answer, at + 3) ?? "", skill_label(skill, navy))))
+                push_no_country(mut names)
+            }
+        }
+    }
+    names
+}
+priv fn push_no_country(mut names: facts.kit.Names) {
+    for column in 2..5u64 { names.texts[column].push(.None) }
+    names.arts[1].push(.None)
+}
+/// `Skill`, `Attack`, `Defense`, then what the third and fourth skill of an army or a navy are called.
+fn skill_label(skill: u64, navy: bool) -> str {
+    match skill {
+        0 => "Skill"
+        1 => "Attack"
+        2 => "Defense"
+        3 => if navy { "Maneuvering" } else { "Planning" }
+        _ => if navy { "Coordination" } else { "Logistics" }
+    }
+}
+/// `4294967350` for a commander, `4294967350/3` for a trait, `__skill/0` for a picture.
+pub fn leaders_key(answer: facts.kit.Answer, row: u64) -> str {
+    let key = answer.keys[row]
+    if key.high >> 32 == NO_SLOT { return "$SKILL_PARENT/${key.low}" }
+    let part = key.high.to_u32()
+    if part == 0 { "${key.low}" } else { "${key.low}/${part - 1}" }
+}

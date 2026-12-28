@@ -1,0 +1,101 @@
+/// How the numbers of the captures come into `status.json`. The status is made on the collector's own thread once a second, and a capture never waits for it, nor it for a capture: it says that it wants to know more, and the next capture
+/// leaves a word, once the gate is open. The word is taken away before anything is worked out from it, so nobody holds it longer than a few moves (K18's report does the same).
+namespace collector.capture.sampling
+
+/// `took`: how long each capture since the last word kept the gate shut. `reading` has one element once an hour was read after somebody had asked, and `stages` and `layout` with it. `looks` as of the last hour.
+priv struct Word { took: Vec<u64>, looks: Option<Looked>, reading: Vec<ReadingStatus>, stages: Vec<StagesStatus>, layout: Vec<collector.workers.content.FixedStatus> }
+priv fn Word.nothing() -> Word { Word { took: [], looks: .None, reading: [], stages: [], layout: [] } }
+priv const WORD: collector.slots.Root<Word> = collector.slots.Root.at(.CaptureWord)
+
+/// What is shown until there is more to say. Only the collector's own thread looks at it.
+priv struct Shown { spread: collector.timing.Spread, last_ns: u64, word: Word }
+priv const SHOWN: collector.slots.Root<Shown> = collector.slots.Root.at(.CaptureShown)
+
+/// Before any hook stands: makes room for the roster and for the numbers.
+pub fn open() needs { collector.slots.Native } fails { collector.core.Failure } {
+    collector.slots.Slot.CaptureStatusAsked.store(0)
+    let has_room = open_roster() && WORD.open(Word.nothing()) && SHOWN.open(Shown { spread: collector.timing.Spread.new(), last_ns: 0, word: Word.nothing() })
+    if !has_room { fail collector.core.Failure { why: "no memory for the numbers of the captures" } }
+}
+/// May be called twice.
+pub fn close() needs { collector.slots.Native } {
+    close_roster()
+    WORD.close()
+    SHOWN.close()
+}
+
+/// Behind the last `telling` of an hour, on the reader's thread with the gate open. Notes how long the gate was shut; the rest is made only when somebody has asked since the last time. `unheard` is asked only then.
+pub fn leave_word(costs: Costs, looks: Looked, layout: collector.workers.content.FixedStatus, unheard: () -> UnheardStatus) needs { collector.slots.Native } {
+    let reading: Vec<ReadingStatus> = []
+    let stages: Vec<StagesStatus> = []
+    if collector.slots.Slot.CaptureStatusAsked.swap(0) != 0 {
+        reading.push(costs.status(unheard()))
+        stages.push(costs.stages())
+    }
+    let took = costs.last_ns
+    let _ = WORD.with { mut word =>
+        word.took.push(took)
+        word.looks = .Some(looks)
+        if !reading.is_empty() {
+            word.reading = std.mem.take(mut reading)
+            word.stages = std.mem.take(mut stages)
+            word.layout = [layout.clone()]
+        }
+    }
+}
+
+/// What the reader's own looks (`collector.observe.changes.looks`) cost behind the gate since the recording began, and how often each of them couldn't read something: opinions, modifiers, commanders, war goals.
+@derive(Copy)
+pub struct Looked { count: u64 = 0, all_ns: u64 = 0, longest_ns: u64 = 0, unread: [u64; 4] = [0; 4] }
+pub fn Looked.add(mut looked: Looked, took_ns: u64, unread: [u64; 4]) {
+    looked.count += 1
+    looked.all_ns += took_ns
+    looked.longest_ns = std.num.max(looked.longest_ns, took_ns)
+    looked.unread = unread
+}
+@derive(std.Json)
+priv struct LooksCost { count: u64, all_ns: u64, longest_ns: u64 }
+@derive(std.Json)
+priv struct LooksStatus { looks: LooksCost, looks_unread: Vec<u64> }
+
+/// The names of the first three are Rust's: how long the last capture kept the gate shut, in how many hours of a hundred it was at least so quick, and all captures.
+@derive(std.Json)
+priv struct Times { total_ns: u64, p95_ns: u64, callback_work: collector.timing.SpreadStatus }
+
+/// `"total_ns"`, `"p95_ns"`, `"callback_work"`, `"looks"`, `"looks_unread"`, and `"fixed_layout":{..},"hour_stages":{..},"reading":{..}` as of the last hour that was read after somebody had asked; these three are left out before the first. Asks for the next hour's. For `collector.capture.status_fields`, on
+/// the collector's own thread.
+///
+/// It never holds `Costs` or `Parts`: a capture would wait for them behind the closed gate, and the game with it.
+/// Costs a lock, a move, the sorting of a number for each hour of the recording, and a look at the calls that each thread of the game has counted.
+pub fn status_fields() -> str needs { collector.core.Core, collector.slots.Native } {
+    collector.slots.Slot.CaptureStatusAsked.store(1)
+    let news = WORD.with { mut word => std.mem.replace(mut word, Word.nothing()) }
+    let .Some(word) = move news else { return "" }
+    let calls = collector.core.calls_by_family()
+    let shown = SHOWN.with { mut shown =>
+        shown.takes(mut word)
+        shown.text(calls)
+    }
+    shown ?? ""
+}
+priv fn Shown.takes(mut shown: Shown, mut word: Word) {
+    for took in word.took {
+        shown.spread.add(took)
+        shown.last_ns = took
+    }
+    if word.looks.is_some() { shown.word.looks = word.looks }
+    if word.reading.is_empty() { return }
+    shown.word.reading = std.mem.take(mut word.reading)
+    shown.word.stages = std.mem.take(mut word.stages)
+    shown.word.layout = std.mem.take(mut word.layout)
+}
+priv fn Shown.text(mut shown: Shown, calls: [(collector.timing.Family, u64)]) -> str {
+    let spread = shown.spread.status()
+    let looked = shown.word.looks ?? Looked {}
+    let looks = LooksStatus { looks: LooksCost { count: looked.count, all_ns: looked.all_ns, longest_ns: looked.longest_ns }, looks_unread: looked.unread.to_vec() }
+    let times = collector.runtime.joined([collector.runtime.fields_of(Times { total_ns: shown.last_ns, p95_ns: spread.p95_ns, callback_work: spread }), collector.runtime.fields_of(looks)])
+    if shown.word.reading.is_empty() || shown.word.stages.is_empty() || shown.word.layout.is_empty() { return times }
+    shown.word.reading[0].notes = notes_of(calls)
+    let (layout, stages, reading) = (std.json.encode(shown.word.layout[0]), std.json.encode(shown.word.stages[0]), std.json.encode(shown.word.reading[0]))
+    collector.runtime.joined([times, "\"fixed_layout\":$layout", "\"hour_stages\":$stages", "\"reading\":$reading"])
+}

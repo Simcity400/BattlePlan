@@ -1,0 +1,33 @@
+/// The picture of the provinces is looked through by many threads.
+namespace content.map.raster
+
+/// The lowest byte first.
+priv fn put(mut picture: Vec<u8>, number: u64, bytes: u64) { for at in 0..bytes { picture.push(if at < 8 { (number >> (8 * at) & 0xff).to_u8() } else { 0 }) } }
+
+test "the runs of the provinces are the same however many rows a thread looks through at a time" {
+    provide { std.tasks.PoolTasks } {
+        let (width, height): (u64, u64) = (70, 150)
+        let picture: Vec<u8> = ['B', 'M']
+        for number in [54 + (width * 3 + 3) / 4 * 4 * height, 0, 54, 40, width, height] { put(mut picture, number, 4) }
+        put(mut picture, 1, 2)
+        put(mut picture, 24, 2)
+        put(mut picture, 0, 24)
+        let seed: u64 = 3
+        for y in 0..height {
+            for x in 0..width {
+                seed = (seed * 48271) % 2147483647
+                // Long stretches of one colour, and some single pixels of others.
+                let colour = if seed % 17 == 0 { seed % 200 } else { x / 9 + y / 12 * 8 }
+                put(mut picture, colour, 3)
+            }
+            while (picture.len() - 54) % 4 != 0 { picture.push(0) }
+        }
+        let bitmap = content.map.bitmap.NativeBitmap.decode(picture)?
+        let whole = ColourRuns.read_by(bitmap, height)?
+        assert whole.rows.len() == height + 1 && whole.colours.len() > 100
+        for band in [1u64, 7, 64, 149] {
+            let own = ColourRuns.read_by(bitmap, band)?
+            assert own.colours == whole.colours && own.rows == whole.rows && own.starts == whole.starts && own.colour == whole.colour
+        }
+    }
+}

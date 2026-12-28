@@ -1,0 +1,140 @@
+/// The feed of events, hour by hour: whether nothing is missing in it, and whether what it knows of coming events is what the save has.
+namespace oracle.rest.event_feed
+
+/// Three groups, each under the name of its table. All of them walk the recording. `document` is the save as it was read, not yet taken apart.
+pub fn compare(past: oracle.Past, captured: oracle.Captured, document: content.save.countries.SaveDocument, mut report: oracle.Report) needs { record.file.Reading, std.tasks.Tasks } {
+    let _ = report.attempt_table(.EventFeedHistory) { mut report => try compare_history(past, captured, document, mut report) }
+    let _ = report.attempt_table(.FeedEvents) { mut report => try compare_choices(past, captured, mut report) }
+    let _ = report.attempt_table(.MapEvents) { mut report => try compare_map_events(past, captured, mut report) }
+}
+
+/// What the hours up to the compared one say. `joined` is the first of them.
+priv struct Followed { check: Check, state: record.tables.domains.events.state.ScriptEventState, windows: Windows, joined: Option<i32> }
+priv fn compare_history(past: oracle.Past, captured: oracle.Captured, document: content.save.countries.SaveDocument, mut report: oracle.Report) needs { record.file.Reading, std.tasks.Tasks } fails { record.Invalid } {
+    report.limitation(
+        "recording self-check only: the war-link observation records the second war link, the annex observation precedes annex on-actions and the provenance entries observe the operations that join and end wars, start peace conferences, release countries and change state owners. Text saves retain neither these calls, their causes nor the native actor/target instance words. Saved war and country state cannot certify action kind, sequence, exact hour, actor roles or complete capture; matched native observations and world/load, unwind and detach checks are required",
+        "EventFeedHistory"
+    )
+    let followed = Followed { check: Check { hour: .None, generation: .None, sequence: .None, counts: .None }, state: record.tables.domains.events.state.ScriptEventState.new(), windows: Windows.new(), joined: .None }
+    // The visit passes no refusal on.
+    let failed: Option<str> = .None
+    past.visit(captured.branch, std.i32.MIN, captured.frame.hour, [], [.EventFeedHistory]) { frame =>
+        let seen = try followed.observe(frame, captured.frame.hour, mut report)
+        if seen is .Err(refused) { failed = .Some(refused.why.clone()) }
+        failed.is_none()
+    }?
+    if failed is .Some(why) { fail oracle.invalid(why.clone()) }
+    compare_scripts(captured, document, followed.state, followed.windows, mut report)?
+}
+priv fn Followed.observe(mut followed: Followed, frame: record.derive.Frame, save_hour: i32, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.events.EventFeedHistoryRow> = frame.complete()?
+    if rows.len() != 1 {
+        report.difference("EventFeedHistory.pack", "${rows.len()}", "one hourly history row")
+        return
+    }
+    let valid = try followed.check.observe(rows[0], frame.hour)
+    if valid is .Err(refused) { report.difference("EventFeedHistory hour ${frame.hour}", refused.why, "valid consecutive event accounting") }
+    followed.state.observe(rows[0])?
+    followed.windows.observe(rows[0])
+    note_coverage(rows[0], frame.hour, save_hour, mut report)
+    let joined = followed.joined ?? frame.hour
+    followed.joined = .Some(joined)
+    check_world_change(rows[0].failure, frame.hour, joined, mut report)
+}
+
+priv fn note_coverage(row: record.tables.domains.events.EventFeedHistoryRow, hour: i32, save_hour: i32, mut report: oracle.Report) {
+    for family in record.tables.domains.events.refused_script_families(row.script_refusals) {
+        report.limitation("unobserved native writers refuse this family's interval coverage; sampled values do not prove unchanged carry or between-sample lifecycle completeness", "EventFeedHistory hour $hour: $family")
+    }
+    if row.coverage == .Complete { return }
+    let reason = if oracle.there(row.failure) is .Some(why) { oracle.shown(why) } else { "partial native interval" }
+    let subject = "EventFeedHistory hour $hour: $reason"
+    report.limitation("native event interval coverage is incomplete; the save retains no event history and cannot certify the unobserved interval", subject.clone())
+    if hour == save_hour { report.incomplete("EventFeedHistory interval", subject) }
+}
+/// Why the recorder tells no events in the hour in which a game was loaded, in its own words.
+priv const WORLD_CHANGE: [str; 5] = [
+    "Event feed world observation unavailable", "Event feed unsampled prior-world events discarded", "Event feed prior world awaits output acceptance", "Event feed prior world has unsettled native ownership"
+    "native world observation has not reached an hourly boundary"
+]
+priv fn check_world_change(failure: Option<Vec<u8>>, hour: i32, joined: i32, mut report: oracle.Report) {
+    let .Some(reason) = oracle.there(failure) else { return }
+    if hour <= joined { return }
+    for known in WORLD_CHANGE { if reason.view_of() == std.bytes.of_str(known).view_of() { report.difference("EventFeedHistory hour $hour", known, "a world change refuses only the hour $joined its branch joins at") } }
+}
+
+/// Whether the rows follow each other: each hour has one, their events rise and their counts never fall.
+priv struct Check { hour: Option<i32>, generation: Option<u64>, sequence: Option<u64>, counts: Option<record.tables.domains.events.EventFeedCounts> }
+priv fn Check.observe(mut check: Check, row: record.tables.domains.events.EventFeedHistoryRow, hour: i32) fails { record.Invalid } {
+    record.tables.domains.events.check_event_feed_history(row)?
+    let last = check.sequence
+    if row.read_hour != hour || (last is .Some(known) && row.events.list.any({ event => event.sequence <= known })) { fail oracle.invalid("event date, supplying hour or sequence differs") }
+    if check.generation is .Some(generation) && generation != row.generation { fail oracle.invalid("native world generation changed within a recording branch") }
+    if check.counts is .Some(before) && row.counts is .Some(next) && (next.acquired < before.acquired || next.settled < before.settled || next.failed < before.failed || next.rejected < before.rejected) { fail oracle.invalid("cumulative event counts decreased") }
+    let is_next = if check.hour is .Some(old) { old.to_i64() + 1 == hour.to_i64() } else { true }
+    check.hour = .Some(hour)
+    check.generation = .Some(row.generation)
+    if !row.events.list.is_empty() { check.sequence = .Some(row.events.list[row.events.list.len() - 1].sequence) }
+    check.counts = row.counts
+    if !is_next { fail oracle.invalid("event history has an unobserved hour") }
+}
+
+/// The feed that the app makes of the history: an option that was chosen names the firing of its event.
+priv struct Links { fired: std.BTreeMap<(u64, u32, u32, u32), u64>, checked: u64 }
+priv fn compare_choices(past: oracle.Past, captured: oracle.Captured, mut report: oracle.Report) needs { record.file.Reading, std.tasks.Tasks } fails { record.Invalid } {
+    report.limitation("recording self-check only: a save keeps no event once it is answered, so the link from each chosen option to the firing of the same pending event instance is checked within the recording", "FeedEvents")
+    let links = Links { fired: std.BTreeMap.new(), checked: 0 }
+    past.visit(captured.branch, std.i32.MIN, captured.frame.hour, [], [.FeedEvents]) { frame =>
+        let read: Result<Vec<record.tables.derived.FeedEventRow>, record.Invalid> = try frame.complete()
+        match read {
+            .Ok(rows) => for row in rows { links.observe(row, mut report) }
+            .Err(refused) => report.limitation("the feed was withheld at this hour, so its choices are not checked", "FeedEvents hour ${frame.hour}: ${refused.why}")
+        }
+        true
+    }?
+    report.compared("FeedEvents choice links", links.checked)
+}
+priv fn number_of(source: record.tables.domains.events.EventFeedSource) -> u8 { std.arena.Ordinal.index(source).to_u8() }
+priv fn Links.observe(mut links: Links, row: record.tables.derived.FeedEventRow, mut report: oracle.Report) {
+    let .Some(kind) = row.native_event_kind else { return }
+    let .Some(id) = row.native_event_id else { return }
+    let .Some(instance) = row.instance else { return }
+    if row.kind == number_of(.ScriptEvent) || row.kind == number_of(.NewsEvent) {
+        links.fired.insert((row.generation, kind, id, instance), row.sequence)
+    } else if row.kind == number_of(.EventOption) && links.fired.get_cloned((row.generation, kind, id, instance)) is .Some(fired) {
+        links.checked += 1
+        report.check({ => "FeedEvents option ${row.sequence} of pending event $instance links its firing" }, row.opener, Option.Some(fired))
+    }
+}
+
+priv fn quiet(hour: i32) -> record.tables.domains.events.EventFeedHistoryRow {
+    let row: record.tables.domains.events.EventFeedHistoryRow = record.rows.Row.blank(uint.U128.ZERO)
+    row.generation = 3
+    row.read_hour = hour
+    row.coverage = .Complete
+    row.counts = .Some(record.tables.domains.events.EventFeedCounts { acquired: 5, settled: 5, failed: 0, rejected: 0 })
+    row
+}
+test "a missing hour, another world and falling counts are told" {
+    let check = Check { hour: .None, generation: .None, sequence: .None, counts: .None }
+    check.observe(quiet(7), 7)?
+    assert (try check.observe(quiet(9), 9)) is .Err(gap) && gap.why == "event history has an unobserved hour"
+    // The hour behind a gap counts as seen.
+    check.observe(quiet(10), 10)?
+    let fewer = quiet(11)
+    fewer.counts = .Some(record.tables.domains.events.EventFeedCounts { acquired: 4, settled: 4, failed: 0, rejected: 0 })
+    assert (try check.observe(fewer, 11)) is .Err(less) && less.why == "cumulative event counts decreased"
+    let other = quiet(11)
+    other.generation = 4
+    assert (try check.observe(other, 11)) is .Err(world) && world.why == "native world generation changed within a recording branch"
+    assert (try check.observe(quiet(11), 12)) is .Err(date) && date.why == "event date, supplying hour or sequence differs"
+}
+test "a world changes only in the hour in which its branch begins" {
+    let report = oracle.Report.new(.None)
+    let failure: Option<Vec<u8>> = .Some(b"Event feed world observation unavailable".to_vec())
+    check_world_change(failure, 7, 7, mut report)
+    check_world_change(.Some(b"other".to_vec()), 8, 7, mut report)
+    assert report.differences.is_empty()
+    check_world_change(failure, 8, 7, mut report)
+    assert report.differences == ["EventFeedHistory hour 8: replay \"Event feed world observation unavailable\", save \"a world change refuses only the hour 7 its branch joins at\""]
+}

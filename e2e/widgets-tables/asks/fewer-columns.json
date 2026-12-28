@@ -1,0 +1,51 @@
+{
+ "about": "Compare every table of a real campaign with Rust at four widths. Check the ordered headings and the rows and values under each, including columns that disappear at narrower widths.",
+ "from": [],
+ "recordings": {
+  "campaign": "fixture8"
+ },
+ "steps": [
+  {
+   "check": [
+    "slug = lambda view: view.replace('/', '-')",
+    "file_of = lambda view: view.replace('/', '_').replace('-', '_')",
+    "views = [view for category in defaults.categories for view in defaults.categories[category] if view != 'map/default']"
+   ]
+  },
+  {
+   "pages": "$({slug(view): [{'view': view, 'cell': ['0', 10 * at, wide, 10]} for at, wide in enumerate(('1/3', '1/2', '2/3', '1'))] for view in views})"
+  },
+  {
+   "play": [
+    {
+     "opened": "$(campaign)"
+    },
+    {
+     "resize": [
+      1600,
+      1600
+     ]
+    },
+    1,
+    [
+     [
+      2,
+      "settle",
+      3
+     ]
+    ],
+    "$*([step for view in views for step in ({'app': {'Pages': {'Show': slug(view)}}}, 2, 'settle', 2, 'settle', 2, {'snapshot': file_of(view)})])"
+   ],
+   "points": true,
+   "so": [
+    "at_widths = lambda seen: [table_cells(widget(seen, at)) for at in (1, 2, 3, 4)]",
+    "seen = {view: at_widths(read_json(f'{run}/{file_of(view)}.json')) for view in views}",
+    "tables = {view: four for view, four in seen.items() if any(four)}"
+   ]
+  },
+  {
+   "kept": "fewer-columns",
+   "is": "$(tables)"
+  }
+ ]
+}

@@ -1,0 +1,68 @@
+namespace tray.program
+
+priv fn a_waiting(session: str, first: Option<i32>, last: Option<i32>, bytes: Option<u64>) -> tray.state.Unsaved { tray.state.Unsaved { session: session.clone(), campaign: "a", first_hour: first, last_hour: last, spool_bytes: bytes, status: .Waiting } }
+
+test "hours of a campaign that wait in several sessions are one row" {
+    let rows: Vec<Gathered> = []
+    add(mut rows, "/r", a_waiting("/r/sessions/2", .Some(48), .Some(72), .Some(10)))
+    add(mut rows, "/r", a_waiting("/r/sessions/1", .Some(24), .None, .Some(5)))
+    assert rows.len() == 1 && rows[0].row.first_hour == .Some(24) && rows[0].row.last_hour == .Some(72) && rows[0].row.spool_bytes == .Some(15) && rows[0].sessions.len() == 2
+    // The same session again adds no bytes, and one whose bytes nobody knows makes the sum unknown.
+    add(mut rows, "/r", a_waiting("/r/sessions/2", .None, .Some(96), .Some(7)))
+    assert rows[0].row.last_hour == .Some(96) && rows[0].row.spool_bytes == .Some(15)
+    add(mut rows, "/r", a_waiting("/r/sessions/3", .None, .None, .None))
+    assert rows[0].row.spool_bytes == .None
+    add(mut rows, "/other", a_waiting("/other/sessions/1", .None, .None, .None))
+    assert rows.len() == 2
+}
+
+priv layer Away: std.sys.Fs needs { std.sys.Fs } {
+    fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } { if how is .Read { fail std.sys.io_of(std.os.EIO, path) } else { std.sys.Fs.open(path, how)? } }
+    ..
+}
+
+test "what could not be read while the drive was away is looked at again" {
+    provide { std.sys.Host, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-away")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = folder.join("a.battleplan")?
+        std.sys.Fs.write_atomic(path, std.sys.Fs.read("pkg/record/vectors/saved.recording")?)?
+        let (stamp, wanted) = (stamp_of(path), saved_span(path)?)
+        assert stamp.is_some() && wanted.is_some()
+        let (library, file) = (Library.new(), FileOf {})
+        provide { Away } {
+            library.folder(folder.path())
+            assert library.span(path, stamp) is .None && file.get(folder.path(), "a") is .None
+        }
+        assert library.span(path, stamp) == wanted
+        assert library.folders.get_view(folder.path()) is .Some(known) && !known.is_read && known.found.is_empty()
+        library.forget_unread()
+        library.folder(folder.path())
+        assert library.folders.get_view(folder.path()) is .Some(again) && again.is_read
+        assert !file.is_known && file.get(folder.path(), "a") is .None && file.is_known
+    }
+}
+
+priv layer Unread: std.sys.Fs needs { std.sys.Fs } {
+    fn read(path: str) -> Vec<u8> fails { std.sys.IoError } { fail std.sys.io(.TimedOut, path) }
+    ..
+}
+test "hours that wait are not forgotten because their record could not be read once" {
+    provide { std.sys.Host, sys.files.Native, sys.places.Native, sys.opened.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-waits")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        std.sys.Fs.write_atomic(folder.join("completed.json")?, b"{\"target\":\"/r\",\"waiting\":[{\"campaign\":\"a\",\"hours\":3}]}")?
+        let library = Library.new()
+        provide { Unread } { assert library.waiting(folder.path()).is_empty() }
+        for _ in 0..2 { assert library.waiting(folder.path()).len() == 1 }
+        // What was read once stays while the record is the same.
+        provide { Unread } { assert library.waiting(folder.path()).len() == 1 }
+    }
+}
+
+priv fn waits_as(recovered: bool, is_ended: bool) -> tray.state.RowStatus {
+    status_of(recorder.session.WaitingCampaign { campaign: "a", recovered, is_ended, target: "/r", hours: .None, first_hour: .None, last_hour: .None })
+}
+test "only hours that are in their recording can be saved" {
+    assert waits_as(true, false) == .Recovering && waits_as(false, false) == .Recovering && waits_as(true, true) == .Recovered && waits_as(false, true) == .Waiting
+}

@@ -1,0 +1,386 @@
+/// One case for each rule of the bars that can be told without the Rust app. What they are worth against it: apps/parity/A1.
+namespace app.bars
+
+/// Every letter is half as wide as the type is high.
+layer Halves: draw.text.Plain {
+    fn shape(words: str, style: glyph.TypeStyle, max_width: Option<f32>) -> glyph.ShapedText {
+        let out = glyph.ShapedText { glyphs: [], width: 0.0, ascent: style.size * 0.75, descent: style.size * 0.25, truncated: false }
+        for c in words.chars() {
+            if max_width is .Some(most) { if out.width + style.size * 0.5 > most { out.truncated = true; break } }
+            out.glyphs.push(glyph.PlacedGlyph { id: glyph.GlyphId { number: c }, x: out.width.round().to_i32(), y: 0 })
+            out.width += style.size * 0.5
+        }
+        out
+    }
+    fn width(words: str, style: glyph.TypeStyle) -> f32 {
+        let sum: f32 = 0.0
+        for _ in words.chars() { sum += style.size * 0.5 }
+        sum
+    }
+    fn widest(words: [str], style: glyph.TypeStyle) -> f32 {
+        let most: f32 = 0.0
+        for text in words { most = most.max(text.char_count().to_f32() * style.size * 0.5) }
+        most
+    }
+}
+struct Kit { design: draw.style.Design, tokens: draw.style.Tokens, styles: draw.style.FamilyStyles, drawings: draw.icons.Drawings }
+fn Kit.new() -> Kit needs { sys.maths.C64 } {
+    let design = draw.style.Design.built_in()
+    let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE)
+    let styles = tokens.styles(design)
+    Kit { design, tokens, styles, drawings: draw.icons.Drawings.new() }
+}
+fn Kit.look(kit: Kit) -> Look { Look { design: kit.design, tokens: kit.tokens, styles: kit.styles, cx: widget.core.Cx { tokens: kit.tokens, styles: kit.styles, drawings: kit.drawings }, scale: 1.0, tier: .Flat } }
+
+/// Two years from 1 January 1936 on, with a gap of nine hours and a save.
+priv const START: i32 = 60_759_368
+priv fn line() -> Line {
+    let extent = game.time.Extent { first: START, last: START + 17520 }
+    let hours = Hours.of(extent)
+    Line { key: draw.marks.Key.of("test line"), hours, gaps: gaps_of([game.time.Extent { first: START + 100, last: START + 108 }], hours), loads: loads_of([START + 5000]) }
+}
+priv const KEYS: LineKeys = LineKeys { line: draw.marks.Key { bits: 1 }, knob: draw.marks.Key { bits: 2 } }
+priv const BOX: draw.marks.Rect = draw.marks.Rect { x0: 100.0f32, y0: 50.0f32, x1: 1100.0f32, y1: 110.0f32 }
+priv fn at_hour(hours: i32) -> Playhead { Playhead { position: (START + hours).to_f64(), drawn: (START + hours).to_f64(), is_on: true } }
+priv fn on(x: f32, y: f32) -> draw.marks.Point { draw.marks.Point { x, y } }
+
+test "a gap is half an hour wider on both sides and ends with the line" {
+    let hours = Hours { first: 10.0, last: 20.0 }
+    let gaps = [game.time.Extent { first: 8, last: 12 }, game.time.Extent { first: 15, last: 30 }]
+    assert gaps_of(gaps, hours) == [(10.0, 12.5), (14.5, 20.0)]
+    assert Hours { first: 5.0, last: 5.0 }.span() == 1.0
+}
+test "an hour in a gap says from when to when nothing was recorded" {
+    let own = line()
+    assert !own.said((START + 99).to_f64()).contains("Recording Gap")
+    assert own.said((START + 104).to_f64() + 0.5).contains("Recording Gap")
+}
+test "the first and last hours say why they are marked and a revision replaces the tip at the same hour" {
+    provide { sys.maths.C64, Halves } {
+        let kit = Kit.new()
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.tokens)) } {
+            let extent = game.time.Extent { first: START, last: START + 2 }
+            let first = record.records.Doubt { branch: 7, first: START, last: START, how: .Newer }
+            let last = record.records.Doubt { branch: 9, first: START + 2, last: START + 2, how: .HalfDone }
+            let branch = settings.campaigns.Branch { id: 1, player_slot: .None, extent, gaps: [], fork: .None, joins: [], main: true, doubts: [first, last] }
+            let own = Line.of_history(settings.campaigns.Role { number: 1 }, branch, extent)
+            assert own.said(own.hours.first).contains("Read late") && own.said(own.hours.last).contains("Read during a change")
+            assert own.said(own.hours.first + 1.0) == value.date.format_date_time(START + 1)
+            let (ruler, sheet, knob) = (Ruler.new(), draw.marks.Sheet.new(), draw.marks.Sheet.new())
+            let view = View.whole(own.hours)
+            let look = kit.look()
+            let g = Geometry.of(BOX, own, view, own.hours.first, look.c())
+            ruler.draw_track(mut sheet.out, own, at_hour(0), view, LineLook {}, BOX, look, 1.0)
+            sheet.settle(draw.marks.Fades.NONE)
+            let plain = own.clone()
+            plain.doubts = []
+            let before = draw.marks.Sheet.new()
+            ruler.draw_track(mut before.out, plain, at_hour(0), view, LineLook {}, BOX, look, 1.0)
+            before.settle(draw.marks.Fades.NONE)
+            assert sheet.mark_count() == before.mark_count() + 2
+            let years = line()
+            years.doubts = [first]
+            let far = Geometry.of(BOX, years, View.whole(years.hours), years.hours.first, look.c())
+            let width = look.c().line_mark_width
+            assert years.mark_at(far, far.left + width * 0.75, width) == .Some((START, .Newer))
+            for (x, how) in [(g.left, first.how), (g.right, last.how), (g.right, first.how)] {
+                ruler.draw_knob(mut knob.out, own, at_hour(0), view, LineLook { hover: .Some(x) }, BOX, look, 1.0)
+                knob.settle(draw.marks.Fades.NONE)
+                let hour = if x == g.left { START } else { START + 2 }
+                assert ruler.tip.width == look.cx.width("${value.date.format_date_time(hour)} · ${how.words()}", look.c().line_tick_major_font)
+                if how == .HalfDone { own.doubts[1].how = .Newer }
+            }
+            assert sheet.out.faults.is_empty() && knob.out.faults.is_empty()
+        }
+    }
+}
+test "the pointer, the paint and the speech of a marked hour begin and end where playback shows it" {
+    provide { sys.maths.C64 } {
+        let c = Kit.new().styles.chrome
+        let extent = game.time.Extent { first: START, last: START + 4 }
+        let own = Line { key: draw.marks.Key.of("short"), hours: Hours.of(extent), doubts: [record.records.Doubt { branch: 1, first: START + 1, last: START + 1, how: .Newer }] }
+        let g = Geometry.of(BOX, own, View.whole(own.hours), own.hours.first, c)
+        for tenth in 0..41i32 {
+            let position = START.to_f64() + tenth.to_f64() * 0.1 + 0.01
+            let is_marked = tenth >= 10 && tenth < 20
+            let at = own.mark_at(g, g.x_of(position), c.line_mark_width)
+            assert if is_marked { at == .Some((START + 1, .Newer)) } else { at is .None }
+            assert own.said(position).contains("Read late") == is_marked && own.mark_said(position).is_some() == is_marked
+        }
+        let painted = g.mark_span(own.doubts[0], c.line_mark_width)
+        assert painted is .Some(span) && !span.is_widened && span.left == g.x_of(own.hours.first + 1.0) && span.right == g.x_of(own.hours.first + 2.0)
+        // What lies wholly before or behind the stretch that is seen isn't painted at its edge.
+        for view in [View { from: own.hours.first + 2.0, to: own.hours.last }, View { from: own.hours.first, to: own.hours.first + 0.9 }] { assert Geometry.of(BOX, own, view, own.hours.first, c).mark_span(own.doubts[0], c.line_mark_width) is .None }
+        // The last hour has no room behind it: it is painted, and pointed at, as wide as the narrowest mark.
+        own.doubts[0] = record.records.Doubt { first: START + 4, last: START + 4, ..own.doubts[0] }
+        assert own.mark_at(g, g.right, c.line_mark_width) == .Some((START + 4, .Newer)) && own.mark_at(g, g.right - c.line_mark_width * 0.5, c.line_mark_width) == .Some((START + 4, .Newer)) && own.mark_at(g, g.right - c.line_mark_width * 2.0, c.line_mark_width) is .None
+    }
+}
+test "the hour under the pointer stays there while a line is zoomed" {
+    provide { sys.maths.C64 } {
+        let c = Kit.new().styles.chrome
+        let (own, now, zoom, hold) = (line(), at_hour(9000), Zoom.new(), LineHold.new())
+        let g = Geometry.of(BOX, own, zoom.view(own), now.drawn, c)
+        let before = g.hour_at(700.0)
+        let told: ui.route.Told = .Wheel { layer: .None, at: on(700.0, 70.0), by: on(0.0, 3.0), unit: .Lines, mods: window.input.Mods {} }
+        assert hold.hear(told, own, now, g, KEYS, mut zoom, c) is .Shown
+        assert !zoom.ease(own, now, 0.0, true, c)
+        let after = Geometry.of(BOX, own, zoom.view(own), now.drawn, c)
+        assert after.view.span() < g.view.span() && (after.hour_at(700.0) - before).abs() < 0.01
+        // As far out as it goes it is the whole line again.
+        for _ in 0..60 { zoom.step(own, now, 2.0, .None, c) }
+        let _ = zoom.ease(own, now, 0.0, true, c)
+        assert zoom.view(own) == View.whole(own.hours)
+    }
+}
+test "a playhead is pulled from where it was taken, and what is let go says where" {
+    provide { sys.maths.C64 } {
+        let c = Kit.new().styles.chrome
+        let (own, now, zoom, hold) = (line(), at_hour(8760), Zoom.new(), LineHold.new())
+        let g = Geometry.of(BOX, own, zoom.view(own), now.drawn, c)
+        let x = g.box.x0 + g.knob
+        assert hold.hear(.Pressed { key: .Some(KEYS.knob), button: .Primary, at: on(x + 10.0, 60.0), mods: window.input.Mods {} }, own, now, g, KEYS, mut zoom, c) is .Nothing
+        // Ten points beside its middle: it does not jump there.
+        let began = hold.hear(.DragBegan { key: KEYS.knob, button: .Primary, from: on(x + 10.0, 60.0), at: on(x + 10.0, 60.0) }, own, now, g, KEYS, mut zoom, c)
+        assert if began is .Began(hour) { (hour - now.position).abs() < 0.01 } else { false }
+        assert hold.hear(.Dragged { key: KEYS.knob, at: on(x + 10.0, 60.0) }, own, now, g, KEYS, mut zoom, c) is .Nothing
+        let moved = hold.hear(.Dragged { key: KEYS.knob, at: on(x + 60.0, 60.0) }, own, now, g, KEYS, mut zoom, c)
+        assert if moved is .Moved(hour) { hour > now.position + 500.0 } else { false }
+        // Beyond the end it is the last hour.
+        assert hold.hear(.DragEnded { key: KEYS.knob, at: on(9000.0, 60.0), is_lost: false }, own, now, g, KEYS, mut zoom, c) == .Ended(own.hours.last)
+        assert hold.hear(.Dragged { key: KEYS.knob, at: on(x, 60.0) }, own, now, g, KEYS, mut zoom, c) is .Nothing
+    }
+}
+test "the other button pulls nothing" {
+    provide { sys.maths.C64 } {
+        let c = Kit.new().styles.chrome
+        let (own, now, zoom, hold) = (line(), at_hour(0), Zoom.new(), LineHold.new())
+        let g = Geometry.of(BOX, own, zoom.view(own), now.drawn, c)
+        let _ = hold.hear(.Pressed { key: .Some(KEYS.line), button: .Secondary, at: on(500.0, 60.0), mods: window.input.Mods {} }, own, now, g, KEYS, mut zoom, c)
+        assert hold.hear(.DragBegan { key: KEYS.line, button: .Secondary, from: on(500.0, 60.0), at: on(500.0, 60.0) }, own, now, g, KEYS, mut zoom, c) is .Nothing
+    }
+}
+test "the end of a film stays behind its beginning" {
+    provide { sys.maths.C64 } {
+        let c = Kit.new().styles.chrome
+        let (own, zoom, hold) = (line(), Zoom.new(), LineHold.new())
+        let now = Playhead { trim: .Some((own.hours.first + 1000.0, own.hours.first + 2000.0)), ..at_hour(1500) }
+        let g = Geometry.of(BOX, own, zoom.view(own), now.drawn, c)
+        let key = KEYS.grip(true)
+        let _ = hold.hear(.DragBegan { key, button: .Primary, from: on(300.0, 60.0), at: on(300.0, 60.0) }, own, now, g, KEYS, mut zoom, c)
+        assert hold.hear(.DragEnded { key, at: on(0.0, 60.0), is_lost: false }, own, now, g, KEYS, mut zoom, c) == .Trimmed { is_end: true, hour: START + 1001 }
+    }
+}
+test "in a drag only what moves is drawn again" {
+    provide { sys.maths.C64, Halves } {
+        let kit = Kit.new()
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.tokens)) } {
+            let look = kit.look()
+            let own = line()
+            let (ruler, sheet, knob) = (Ruler.new(), draw.marks.Sheet.new(), draw.marks.Sheet.new())
+            let view = View.whole(own.hours)
+            let counts: Vec<u64> = []
+            // The second hour passes no tick, the third one passes months and no year, the last one goes back over the beginning of 1937, whose word changes its colour.
+            for hour in [9000i32, 9001i32, 12000i32, 8000i32] {
+                ruler.draw_track(mut sheet.out, own, at_hour(hour), view, LineLook {}, BOX, look, 1.0)
+                counts.push(sheet.out.fresh.len())
+                sheet.settle(draw.marks.Fades.NONE)
+                ruler.draw_knob(mut knob.out, own, at_hour(hour), view, LineLook {}, BOX, look, 1.0)
+                knob.settle(draw.marks.Fades.NONE)
+            }
+            assert counts == [4, 1, 2, 3]
+            assert ruler.ticks.len() > 2
+            assert sheet.out.faults.is_empty() && knob.out.faults.is_empty()
+        }
+    }
+}
+test "equal names of histories get a number" {
+    let extent = game.time.Extent { first: START, last: START + 100 }
+    let branch = settings.campaigns.Branch { id: 1, player_slot: .None, extent, gaps: [], fork: .None, joins: [], main: true }
+    let left = settings.campaigns.Branch { id: 2, fork: .Some(START), main: false, ..branch.clone() }
+    let labels = history_labels([branch, left.clone(), left])
+    assert labels[0] == "Main Branches" && labels[1].ends_with("(1)") && labels[2].ends_with("(2)") && labels[1].starts_with("Left Behind ")
+}
+test "names beyond the most are counted" {
+    let names: Vec<str> = ["A", "B", "C", "D"]
+    assert shown_names(names, 2) == ["A", "B", "+2 More"] && shown_names(names, 4) == names
+}
+test "every control has a key of its own" {
+    let keys = [draw.acts.BarAct.Map.key(), draw.acts.BarAct.Simulator.key(), draw.acts.BarAct.Page(0).key(), draw.acts.BarAct.Page(1).key(), draw.acts.BarAct.Line(1).key(), draw.acts.BarAct.Tool(.Camera(0)).key(), draw.acts.BarAct.Tool(.Camera(1)).key(), draw.acts.BarAct.Tool(.Mute).key()]
+    for a in 0..keys.len() { for b in a + 1..keys.len() { assert keys[a] != keys[b] } }
+}
+
+// The controls over a full screen.
+
+priv const SCREEN: draw.marks.Rect = draw.marks.Rect { x0: 0.0f32, y0: 0.0f32, x1: 1000.0f32, y1: 600.0f32 }
+test "a plate comes back to where it was put, also in a window of another size" {
+    let size = (300.0f32, 40.0f32)
+    let place = place_at(on(123.0, 456.0), SCREEN, size, 8.0)
+    let back = corner_at(.Some(place), SCREEN, size, 8.0, 12.0)
+    assert (back.x - 123.0).abs() < 0.1 && (back.y - 456.0).abs() < 0.1
+    // It never leaves the window, and by itself it stands in the middle of the upper edge.
+    assert place_at(on(-50.0, 9000.0), SCREEN, size, 8.0) == settings.choices.OverlayPlace { x: 0, y: settings.choices.PLACE_WHOLE }
+    assert corner_at(.None, SCREEN, size, 8.0, 12.0) == on(350.0, 12.0)
+    assert place_at(on(5.0, 5.0), draw.marks.Rect.of(0.0, 0.0, 100.0, 30.0), size, 8.0) == settings.choices.OverlayPlace { x: 0, y: 0 }
+}
+test "the controls go a while after the pointer has left them, but not while they are held" {
+    provide { sys.maths.C64 } {
+        let c = Kit.new().styles.chrome
+        let (o, plate) = (Overlay { mode: .Controls }, draw.marks.Rect.of(350.0, 12.0, 650.0, 52.0))
+        let hide = c.overlay_hide_ms.to_f64() / 1000.0
+        o.reveal(0.0, .Some(on(500.0, 500.0)), plate, SCREEN, false, c)
+        assert !o.is_shown
+        o.reveal(1.0, .Some(on(500.0, 0.0)), plate, SCREEN, false, c)
+        assert o.is_shown
+        o.reveal(2.0, .Some(on(500.0, 500.0)), plate, SCREEN, false, c)
+        o.reveal(2.0 + hide * 0.5, .None, plate, SCREEN, false, c)
+        assert o.is_shown
+        o.reveal(2.0 + hide, .None, plate, SCREEN, true, c)
+        assert o.is_shown && o.left_at is .None
+        o.reveal(20.0, .None, plate, SCREEN, false, c)
+        o.reveal(20.0 + hide, .None, plate, SCREEN, false, c)
+        assert !o.is_shown
+    }
+}
+priv fn transport() -> Transport { Transport { is_playing: false, can_play: true, is_again: false, is_on: true, speed: "1 Hour/s", speed_name: "Map Speed", level: .Some(3), hovers: ["1", "2", "3", "4", "5"], missing: .None, said: "3" } }
+test "the plate has room for all of its controls, and the way out of the full screen is the last" {
+    provide { sys.maths.C64, Halves } {
+        let kit = Kit.new()
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.tokens)) } {
+            let (look, bars) = (kit.look(), Bars.new(false))
+            bars.set_alone(.Controls)
+            bars.model = Model { transport: [transport()], line: [line()], tools: [Tools { way: .Some(1), has_overlays: true }] }
+            bars.frame = Frame { width: 1600.0, height: 900.0, ..bars.frame }
+            bars.lay_alone(look)
+            bars.overlay.is_shown = true
+            bars.stand_at(on(100.0, 20.0), look)
+            let c = look.c()
+            assert (bars.laid.line ?? draw.marks.Rect {}).width() == c.overlay_scrubber_width
+            assert bars.stops[0].act is .Play && bars.stops[bars.stops.len() - 1].act == draw.acts.BarAct.Tool(.FullScreen)
+            assert bars.stops.any({ stop => stop.act == draw.acts.BarAct.Tool(.Overlays) }) && !bars.stops.any({ stop => stop.act == draw.acts.BarAct.Tool(.PopOut) })
+            for stop in bars.stops { assert stop.place.rect.x0 >= bars.laid.bar.x0 && stop.place.rect.x1 <= bars.laid.bar.x1 && stop.place.rect.y1 <= bars.laid.bar.y1 }
+            // A menu hangs below the plate, not below its button.
+            assert (bars.place_of(.Speed) ?? draw.marks.Rect {}).y1 == bars.laid.bar.y1 && bars.align_of(.Speed) is .Start && bars.place_of(.Date) is .None
+            // A save and a marked hour at the same place are both told.
+            bars.model.line[0].doubts = [record.records.Doubt { branch: 1, first: START + 5000, last: START + 5000, how: .HalfDone }]
+            let (g, late) = (bars.scrubber_geometry(c), mark_text(START + 5000, START + 5000, .HalfDone))
+            let x = g.box.x0 + g.x_of((START + 5000).to_f64())
+            assert bars.scrubber_tip(x, c) == (bars.model.line[0].loads[0].text.clone(), .Some(late.clone()))
+            bars.model.line[0].loads = []
+            assert bars.scrubber_tip(x, c) == (late, .None) && bars.scrubber_tip(x + c.line_mark_width * 3.0, c).0 == day_said(shown_hour(bars.scrubbed_at(x + c.line_mark_width * 3.0, c)))
+            // Hidden, there is nothing left to hang on.
+            bars.overlay.is_shown = false
+            bars.stand_at(on(100.0, 20.0), look)
+            assert bars.place_of(.Speed) is .None
+        }
+    }
+}
+
+// Pages of the sidebar.
+
+priv fn page_row(name: str) -> PageRow { PageRow { id: settings.pages.PageId { text: name.clone() }, sign: .Glyph { icon: .Map, colour: .None }, label: name.clone(), count: 1, is_unsaved: false, is_renaming: false } }
+priv fn page_item(at: u32, y: f32) -> Placed { Placed { what: .Control(.Page(at), plain_skin(.Glow, 0.0)), rect: draw.marks.Rect.of(0.0, y, 100.0, y + 20.0), zone: .Side, clip: .Some(draw.marks.Rect.of(0.0, 0.0, 100.0, 60.0)) } }
+test "Tab stops at the current page, or at the first one in sight" {
+    let (bars, router) = (Bars.new(false), ui.route.Router.new())
+    bars.model = Model { pages: [page_row("a"), page_row("b"), page_row("c"), page_row("d")], current: .Some(1) }
+    bars.laid.items = [page_item(0, 0.0), page_item(1, 20.0), page_item(2, 40.0), page_item(3, 60.0)]
+    assert bars.find_page_stop(router) == .Some(1)
+    // The current one was scrolled away.
+    bars.model.current = .Some(3)
+    assert bars.find_page_stop(router) == .Some(0)
+    router.focused = .Some(draw.acts.BarAct.Page(2).key())
+    assert bars.find_page_stop(router) == .Some(2)
+}
+test "a page that is pulled goes between two others or stays" {
+    provide { sys.maths.C64 } {
+        let c = Kit.new().styles.chrome
+        let bars = Bars.new(false)
+        bars.model = Model { pages: [page_row("a"), page_row("b"), page_row("c")] }
+        bars.laid.pages = .Some(ListAt { room: draw.marks.Rect.of(0.0, 100.0, 200.0, 400.0), seen: draw.marks.Rect.of(0.0, 100.0, 200.0, 400.0), extent: 100.0, offset: 0.0 })
+        let step = c.nav_child_height + c.side_nav_gap
+        let top = 100.0 + c.nav_children_pad_top
+        // Above and below itself it stays.
+        assert bars.moved_to(1, top + step, c) is .None && bars.moved_to(1, top + step * 2.0, c) is .None
+        assert bars.moved_to(1, top, c) == .Some(0) && bars.moved_to(1, 9000.0, c) == .Some(3)
+    }
+}
+
+priv fn entry(name: str) -> settings.library.Entry { settings.library.Entry { id: settings.campaigns.RecordingId { text: name.clone() }, path: settings.paths.Path.of("recordings/${name}.battleplan"), name: name.clone(), unread: .None } }
+priv fn shelf_of(move entries: Vec<settings.library.Entry>) -> settings.library.Shelf { settings.library.Shelf.of(move entries, settings.paths.Path.of("recordings")) }
+test "rows under the pointer stay when the folder is listed anew" {
+    let shelf = Shelf {}
+    // "a" was deleted, "c" is open by now, "d" is new.
+    let still = Still { rows: [entry("a").path, entry("b").path, entry("c").path], is_held: true }
+    shelf.put_still(still, [entry("c").path], shelf_of([entry("b"), entry("c"), entry("d")]))
+    assert shelf.lines == [LibLine.Note { text: "No Longer In This Folder", reason: .None }, LibLine.Listed(0)]
+}
+test "recordings of the same name say in which folder they lie" {
+    let twin = settings.library.Entry { path: settings.paths.Path.of("recordings/old/a.battleplan"), name: "A", ..entry("a") }
+    let shelf = shelf_of([entry("a"), twin, entry("b")])
+    // The list goes by the paths.
+    assert [shelf.label(at).to_owned() for at in 0..3] == ["a · recordings", "b", "A · old"]
+}
+test "a row is lit where something lies over it, but not beside it or between the lists" {
+    let bars = Bars.new(false)
+    let list = draw.marks.Rect.of(0.0, 100.0, 200.0, 160.0)
+    bars.laid.library = .Some(ListAt { room: list, seen: list, extent: 60.0, offset: 0.0 })
+    bars.laid.items = [
+        Placed { what: .Control(.Line(0), plain_skin(.Glow, 0.0)), rect: draw.marks.Rect.of(0.0, 100.0, 200.0, 128.0), zone: .Side }
+        Placed { what: .Control(.Line(1), plain_skin(.Glow, 0.0)), rect: draw.marks.Rect.of(0.0, 130.0, 200.0, 158.0), zone: .Side }
+        Placed { what: .Control(.Pin(1), plain_skin(.Fill, 0.0)), rect: draw.marks.Rect.of(180.0, 134.0, 200.0, 154.0), zone: .Side }
+    ]
+    assert bars.line_under(on(20.0, 110.0)) == .Some(.Line(0)) && bars.line_under(on(20.0, 140.0)) == .Some(.Line(1))
+    assert bars.line_under(on(190.0, 140.0)) is .None && bars.line_under(on(20.0, 129.0)) is .None && bars.line_under(on(20.0, 90.0)) is .None
+}
+
+test "a renamed file is new to the list once, when it comes under its new name" {
+    let (named, path, other) = (Named {}, entry("new").path, entry("other").path)
+    assert !named.has_come(.None, shelf_of([entry("old")]), 1)
+    assert !named.has_come(.Some(path), shelf_of([entry("old")]), 1)
+    assert named.has_come(.Some(path), shelf_of([entry("new")]), 2)
+    // Listed again for another reason.
+    assert !named.has_come(.Some(path), shelf_of([entry("new"), entry("b")]), 3)
+    // One that was in the list before the app heard that the renaming was done.
+    assert !named.has_come(.Some(other), shelf_of([entry("other")]), 3)
+    assert !named.has_come(.Some(other), shelf_of([entry("other"), entry("b")]), 4)
+}
+
+// What the menus say.
+
+test "a branch says where its choice leads to only when that is another day" {
+    let extent = game.time.Extent { first: START, last: START + 240 }
+    let plain = history_span(extent, .None)
+    assert plain == history_span(extent, .Some(extent.last)) && history_span(extent, .Some(START + 24)) == "$plain  →  ${value.date.format_day(START + 24)}"
+}
+test "what is said of a recording stands once under its title" {
+    let mismatch = "This recording was made with game 1.19.5.0 (executable of 13 bytes), but the installed game is executable of 23 bytes."
+    let notices: Vec<settings.campaigns.Notice> = [
+        .UnrecognisedBuild(settings.campaigns.GameVersion { version: mismatch.clone() }), .UnrecognisedBuild(settings.campaigns.GameVersion { version: mismatch.clone() })
+        .Partial(settings.campaigns.Detail { detail: "a" }), .Mods(settings.campaigns.Detail { detail: "m" }), .Partial(settings.campaigns.Detail { detail: "b" }), .Partial(settings.campaigns.Detail { detail: "a" })
+        .EventLoss(settings.campaigns.LostHours { after: 1, hour: 2 }), .Damaged(settings.campaigns.DamagedParts { parts: 2, detail: "c" })
+    ]
+    let wanted: Vec<(str, Vec<str>)> = [(GAME_UNVERIFIED, [mismatch]), ("Partial Recording", ["a", "b"]), ("Mods", ["m"]), ("Recording Damage", ["2 · c"])]
+    assert detail_groups(notices) == wanted
+}
+priv fn missing_for(move cause: Option<game.values.unheld.Cause>, count: u64) -> game.values.unheld.Group { game.values.unheld.Group { cause, reason: "Not read yet...", data: [game.values.unheld.Datum { data: "Fuel", first_hour: .None } for _ in 0..count] } }
+test "why data is not in a recording is said in words of the app" {
+    assert unheld_reason(missing_for(.None, 1)) == "Not read yet"
+    assert unheld_reason(missing_for(.Some(.Mod { name: "Better Mechanics" }), 1)) == "Better Mechanics changes how this is stored"
+    assert unheld_reason(missing_for(.Some(.Mod { name: "Better Mechanics" }), 2)).ends_with("these are stored")
+    assert unheld_reason(missing_for(.Some(.GameBuild { version: "1.16" }), 1)) == "Game Version Unverified · 1.16"
+    assert unheld_names(missing_for(.None, 5), 3) == ["Fuel", "Fuel", "Fuel", "+2 More"]
+}
+test "one mod stands in its line, several are counted and named" {
+    let with = Recorded { game_version: "1.16", format: .Some(9), recorder: .None, mods: ["A"], dlc: [], histories: 2, unheld: [] }
+    let one = recorded_rows(with, 2)
+    assert one.len() == 5 && one[2].value == "Not recorded" && one[3].is_one_line && one[3].value == "A" && one[4].said() == "Branches: 2"
+    let several = recorded_rows(Recorded { mods: ["A", "B", "C"], dlc: ["D"], ..with.clone() }, 2)
+    assert several.len() == 6 && several[3].value == "3" && several[3].names == .Some("A, B, +1 More") && several[3].said() == "Mods: A, B, C"
+}
+
+test "the reason of a failure is not said twice" {
+    let short = FailureDetail.technical(.Warning, "T", "The file is gone.")
+    assert short.reason is .None && short.detail == "The file is gone."
+    let long = FailureDetail.technical(.Warning, "T", "Windows denied access: os error 5")
+    assert long.reason == .Some("Windows denied access")
+}

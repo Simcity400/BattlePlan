@@ -1,0 +1,82 @@
+/// A sweep of some hours of a run holds only the rows that are there in one of them. A long campaign has half a million rows in some tables, of which a month sees some hundreds: to read the
+/// keys of all of them and to put these in order was two thirds of what the newest battles cost.
+namespace facts.sweep
+
+/// Which of the tables that are read hold those rows alone: each of which nobody names the rows. None in a sweep from the first hour of a run, and none in one through more than two of its years,
+/// for that goes from stretch to stretch.
+fn tables_of_few<S: Sweep>(sweeps: [S], run: record.file.Run, tables: [facts.kit.Wanted], hours: (i32, i32)) -> Vec<bool> {
+    let began = run.directory.first
+    let is_short = hours.0 > began && record.file.year_of(began, hours.1) <= record.file.year_of(began, hours.0) + 1
+    let named: Vec<u16> = []
+    for sweep in sweeps {
+        for range in sweep.only() { named.push(range.table) }
+        for own in sweep.looks_up() { named.push(own.table.id) }
+        if sweep.looks_for() is .Some(own) { named.push(own.field.table) }
+        if sweep.looks_at_leavers() is .Some(_) { is_short = false }
+    }
+    let few: Vec<bool> = []
+    for wanted in tables {
+        let can: bool = if run.directory.table(.Recorded(wanted.table)) is .Some(directory) { directory.shape != .Log && directory.column(.Alive) is .Some(_) } else { false }
+        few.push(is_short && can && !named.contains(wanted.table))
+    }
+    few
+}
+priv const NEVER_THERE: u32 = std.u32.MAX
+/// Gives the tables of few rows those that are there in hour `from` or later, for what was heard begins with the epoch that answers for that hour. They stand in the order in which the run numbers them, and calls the rows by their new numbers in all that was heard.
+/// One whose keys are damaged is not there, as in a sweep that reads the keys first: `keyed` says so, and nothing that was heard of it is told.
+fn keep_those_there(container: record.file.Container, run: record.file.Run, from: i32, tables: [facts.kit.Wanted], few: [bool], mut starting: Vec<facts.kit.TableAt>, mut keyed: Vec<bool>, mut walks: Vec<Walk>, mut unpacker: record.file.Unpacker) needs { record.file.Reading } fails { record.file.Refused } {
+    for table in 0..few.len() {
+        if !few[table] { continue }
+        let .Some(directory) = run.directory.table(.Recorded(tables[table].table)) else { continue }
+        let there: Vec<bool> = Vec.filled(directory.keys.to_u64(), false)
+        for walk in walks { if walk.table == table && walk.plane == ALIVE { for change in walk.changes.list { if change.is_value() || change.hour <= from { there[change.row().to_u64()] = change.is_value() } } } }
+        let (rows, places): (Vec<u32>, Vec<u32>) = ([], Vec.filled(there.len(), NEVER_THERE))
+        for row in 0..there.len() {
+            if !there[row] { continue }
+            places[row] = rows.len().to_u32()
+            rows.push(row.to_u32())
+        }
+        for walk in mut walks {
+            if walk.table != table { continue }
+            let own = std.mem.replace(mut walk.changes.list, [])
+            walk.changes.list = [change.of_row(places[change.row().to_u64()]) for change in own if places[change.row().to_u64()] != NEVER_THERE]
+        }
+        match keys_at(container, directory, rows, mut unpacker)? {
+            .Some(keys) => starting[table] = table_of_rows(directory, tables[table], move keys)
+            .None => {
+                starting[table] = facts.kit.TableAt.nothing(tables[table].table, .Unavailable)
+                keyed[table] = false
+                for walk in mut walks { if walk.table == table { walk.changes.list = [] } }
+            }
+        }
+    }
+}
+/// The keys of some rows of a table in a run, which are in rising order. Nothing when they are damaged.
+pub fn keys_of_rows(container: record.file.Container, run: record.file.Run, table: facts.kit.Table, rows: [u32], mut unpacker: record.file.Unpacker) -> Option<Vec<record.file.Key>> needs { record.file.Reading } fails { record.file.Refused } {
+    let .Some(directory) = run.directory.table(.Recorded(table.id)) else { return .None }
+    keys_at(container, directory, rows, mut unpacker)?
+}
+/// The keys of some rows, which are in rising order. Of the blocks that hold none of them nothing is read.
+priv fn keys_at(container: record.file.Container, directory: record.file.TableDirectory, rows: [u32], mut unpacker: record.file.Unpacker) -> Option<Vec<record.file.Key>> needs { record.file.Reading } fails { record.file.Refused } {
+    let due: Vec<(record.file.KeyBlock, u64, u64)> = []
+    for block in directory.key_blocks {
+        let end = block.first.to_u64() + block.count.to_u64()
+        let (from, to) = (rows.partition_point({ row => row < block.first }), rows.partition_point({ row => row.to_u64() < end }))
+        if from < to { due.push((block, from, to)) }
+    }
+    let sections = container.sections_near([own.0.section.extent for own in due], mut unpacker)
+    let keys: Vec<record.file.Key> = Vec.with_capacity(rows.len())
+    for (block, from, to) in due {
+        let read = try sections.keys_of_block(block)
+        let held: Vec<record.file.Key> = match move read {
+            .Ok(own) => move own
+            .Err(why) => if why.is_damage() { return .None } else { fail why }
+        }
+        for row in rows[from..to] {
+            let at = (row - block.first).to_u64()
+            if at >= held.len() { return .None }
+            keys.push(held[at])
+        }
+    }
+    if keys.len() == rows.len() { .Some(move keys) } else { .None }
+}

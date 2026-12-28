@@ -1,0 +1,23 @@
+/// What this build withholds, when the numbers of the modifiers can't be read at first.
+namespace collector.capture.sampling
+
+test "until the numbers of the modifiers were seen everything that rests on them is withheld, behind what the hooks have lost" {
+    let standing = Standing.all()
+    standing.lost = [(.EquipmentDestruction, "its hooks are out")]
+    standing.has_checked = false
+
+    standing.take_numbers(.None)
+    assert !standing.has_checked && standing.no_arrivals.is_some() && standing.layout.state == "unverified"
+    assert standing.withheld[0] == (.EquipmentDestruction, "its hooks are out") && standing.withheld.len() > 1
+    let doubtful = standing.withheld.len()
+
+    // Read, but not to be understood. The next hour looks again, and nothing stands there twice.
+    standing.take_numbers(.Some(.Err(engine.memory.Refused { why: "table lost" })))
+    assert !standing.has_checked && standing.withheld.len() == doubtful && standing.withheld[1].1.contains("table lost")
+}
+
+test "a comparison has every hook, and the first reason is the one that is told" {
+    let standing = Standing.all()
+    assert standing.withheld.is_empty() && standing.has_checked && standing.refusals == 0
+    assert first_of(.Some("a"), .Some("b")) == .Some("a") && first_of(.None, .Some("b")) == .Some("b") && first_of(.None, .None) == .None
+}

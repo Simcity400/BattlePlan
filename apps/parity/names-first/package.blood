@@ -1,0 +1,13 @@
+/// What the names of a page cost and when they are there, and whether they are the same however they came.
+Package {
+    name: "parity_names_first"
+    entry: "parity_names_first.main"
+    caps: [.Clock, .Env, .Fs, .Random, .Stdio, .Scheduler]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "game" }, Dep { name: "value" }, Dep { name: "codec", allow_ffi: true }, Dep { name: "sys", allow_ffi: true }, Dep { name: "lua", allow_ffi: true }
+        Dep { name: "content", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "facts", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "campaign", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }, Dep { name: "settings", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }
+    ]
+}

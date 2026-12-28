@@ -1,0 +1,140 @@
+{
+ "about": "At the installed CLI’s recorder boundary, check the exact arguments and the private files produced by the stand-in. The real reader must open the capture. A clock with stdin closed prints its ready line once.",
+ "from": [],
+ "only": "windows",
+ "recordings": {
+  "source": "two-days"
+ },
+ "steps": [
+  {"collector": "game"},
+  {"write": "$(run)/collector.json", "json": {"pid": 921, "clock": {"hour": 30, "load_signal": 5, "seed": 73}, "withheld": {"viewport": "headless collector"}, "movement": {"census_records": 2, "content_records": 2, "provinces_compared": 2, "entries_compared": 2, "unreadable": [], "difference_counts": {}, "differences_total": 0, "differences": []}, "ships": [{"reference": 14, "task_force": 7, "cache": {"status": "read", "bytes": [79, 97, 107]}}], "save": "HOI4txt\ndate=\"0.1.2.6\"\n", "comparison": "Comparison complete; 0 table availability issues; 0 failed or skipped comparison groups; 0 groups with membership exclusions"}},
+  {"folder": "$(run)/user"},
+  {"run": ["dev", "features"], "of": "battleplan-cli", "so": [
+   "exit == 0",
+   "envelope = parsed(out.splitlines()[-1])",
+   "envelope.command == 'dev features' and envelope.ok is True and envelope.unstable is True",
+   "out.splitlines()[0] == 'features: collector-stand-in'"]},
+  {"serve": "mcp", "words": ["--groups", "dev"]},
+  {"tell": "mcp", "message": {"id": "dev_features", "method": "tools/call", "params": {"name": "dev_features", "arguments": {"args": []}}}},
+  {"answer": "mcp", "so": [
+   "it.jsonrpc == '2.0' and it.id == 'dev_features' and it.result.resultType == 'complete'",
+   "told.error is None and it.result.isError is False and told.ok is True and told.command == 'dev features'",
+   "told.result.exitCode == 0",
+   "lines = told.result.output.splitlines()",
+   "lines == ['features: collector-stand-in']"]},
+  {"run": ["dev", "record", "--out", "$(run)/cli capture", "--user-dir", "$(run)/user", "--once"], "of": "battleplan-cli", "so": [
+   "exit == 0",
+   "envelope = parsed(out.splitlines()[-1])",
+   "envelope.command == 'dev record' and envelope.ok is True and envelope.unstable is True",
+   "lines = out.splitlines()[:-1]",
+   "lines == ['Paradox user folder: ' + native(run + '/user')]",
+   "raw(run + '/cli capture/sample.battleplan') == raw(source)"]},
+  {"check": [
+   "received = parsed(text(run + \"/calls.jsonl\").splitlines()[-1])",
+   "received == ['dev', 'record', '--out', run + '/cli capture', '--user-dir', run + '/user', '--once']"]},
+  {"tell": "mcp", "message": {"id": "dev_record", "method": "tools/call", "params": {"name": "dev_record", "arguments": {"args": ["--out", "$(run)/mcp capture", "--user-dir", "$(run)/user", "--once"]}}}},
+  {"answer": "mcp", "so": [
+   "it.jsonrpc == '2.0' and it.id == 'dev_record' and it.result.resultType == 'complete'",
+   "told.error is None and it.result.isError is False and told.ok is True and told.command == 'dev record'",
+   "told.result.exitCode == 0",
+   "lines = told.result.output.splitlines()",
+   "lines == ['Paradox user folder: ' + native(run + '/user')]",
+   "raw(run + '/mcp capture/sample.battleplan') == raw(source)"]},
+  {"check": [
+   "received = parsed(text(run + \"/calls.jsonl\").splitlines()[-1])",
+   "received == ['dev', 'record', '--out', run + '/mcp capture', '--user-dir', run + '/user', '--once']"]},
+  {"for": "side", "in": ["cli", "mcp"], "do": [
+   [["data", "read", "$(run)/$(side) capture/sample.battleplan", "world.factories", "--hour", "30", "--limit", "0"],
+    "built = [c.key for c in it.columns].index('military.built') + 2",
+    "[r[built] for r in it.readings[0].rows if r[1] == 'Zedland'] == [6]"]
+  ]},
+  {"run": ["dev", "clock", "--pid", "921"], "of": "battleplan-cli", "so": [
+   "exit == 0",
+   "envelope = parsed(out.splitlines()[-1])",
+   "envelope.command == 'dev clock' and envelope.ok is True and envelope.unstable is True",
+   "lines = out.splitlines()[:-1]",
+   "len(lines) == 1 and parsed(lines[0]) == {'ready': True, 'withheld': {'viewport': 'headless collector'}}"]},
+  {"check": ["received = parsed(text(run + \"/calls.jsonl\").splitlines()[-1])", "received == ['dev', 'clock', '--pid', '921']"]},
+  {"tell": "mcp", "message": {"id": "dev_clock", "method": "tools/call", "params": {"name": "dev_clock", "arguments": {"args": ["--pid", "921"]}}}},
+  {"answer": "mcp", "so": [
+   "it.jsonrpc == '2.0' and it.id == 'dev_clock' and it.result.resultType == 'complete'",
+   "told.error is None and it.result.isError is False and told.ok is True and told.command == 'dev clock'",
+   "told.result.exitCode == 0",
+   "lines = told.result.output.splitlines()",
+   "len(lines) == 1 and parsed(lines[0]) == {'ready': True, 'withheld': {'viewport': 'headless collector'}}"]},
+  {"check": ["received = parsed(text(run + \"/calls.jsonl\").splitlines()[-1])", "received == ['dev', 'clock', '--pid', '921']"]},
+  {"run": ["dev", "ship-name-witness", "--paused", "--hour", "30", "--branch", "1", "--user-dir", "$(run)/user", "--report", "$(run)/cli ships.json"], "of": "battleplan-cli", "so": [
+   "exit == 0",
+   "envelope = parsed(out.splitlines()[-1])",
+   "envelope.command == 'dev ship-name-witness' and envelope.ok is True and envelope.unstable is True",
+   "lines = out.splitlines()[:-1]",
+   "report_path = run + '/cli ships.json'",
+   "witness = read_json(report_path)",
+   "witness.before == witness.after and witness.before.hour == 30 and witness.branch == 1",
+   "one(witness.ships, reference=14).cache.bytes == [79,97,107]",
+   "lines == ['Ship-name witness: 1 ships, 0 refused; 0 report refusals. Report: ' + native(report_path)]"]},
+  {"check": [
+   "received = parsed(text(run + \"/calls.jsonl\").splitlines()[-1])",
+   "received == ['dev', 'ship-name-witness', '--paused', '--hour', '30', '--branch', '1', '--user-dir', run + '/user', '--report', run + '/cli ships.json']"]},
+  {"tell": "mcp", "message": {"id": "dev_ship-name-witness", "method": "tools/call", "params": {"name": "dev_ship-name-witness", "arguments": {"args": ["--paused", "--hour", "30", "--branch", "1", "--user-dir", "$(run)/user", "--report", "$(run)/mcp ships.json"]}}}},
+  {"answer": "mcp", "so": [
+   "it.jsonrpc == '2.0' and it.id == 'dev_ship-name-witness' and it.result.resultType == 'complete'",
+   "told.error is None and it.result.isError is False and told.ok is True and told.command == 'dev ship-name-witness'",
+   "told.result.exitCode == 0",
+   "lines = told.result.output.splitlines()",
+   "report_path = run + '/mcp ships.json'",
+   "witness = read_json(report_path)",
+   "witness.before == witness.after and witness.before.hour == 30 and witness.branch == 1",
+   "one(witness.ships, reference=14).cache.bytes == [79,97,107]",
+   "lines == ['Ship-name witness: 1 ships, 0 refused; 0 report refusals. Report: ' + native(report_path)]"]},
+  {"check": [
+   "received = parsed(text(run + \"/calls.jsonl\").splitlines()[-1])",
+   "received == ['dev', 'ship-name-witness', '--paused', '--hour', '30', '--branch', '1', '--user-dir', run + '/user', '--report', run + '/mcp ships.json']"]},
+  {"run": ["dev", "movement-oracle", "--user-dir", "$(run)/user", "--report", "$(run)/cli movement.json", "--show", "2"], "of": "battleplan-cli", "so": [
+   "exit == 0",
+   "envelope = parsed(out.splitlines()[-1])",
+   "envelope.command == 'dev movement-oracle' and envelope.ok is True and envelope.unstable is True",
+   "lines = out.splitlines()[:-1]",
+   "report_path = run + '/cli movement.json'",
+   "movement = read_json(report_path)",
+   "movement.provinces_compared == 2 and movement.differences_total == 0 and not movement.unreadable",
+   "lines == ['Report: ' + native(report_path) + ' (0.0 s)']"]},
+  {"check": [
+   "received = parsed(text(run + \"/calls.jsonl\").splitlines()[-1])",
+   "received == ['dev', 'movement-oracle', '--user-dir', run + '/user', '--report', run + '/cli movement.json', '--show', '2']"]},
+  {"tell": "mcp", "message": {"id": "dev_movement-oracle", "method": "tools/call", "params": {"name": "dev_movement-oracle", "arguments": {"args": ["--user-dir", "$(run)/user", "--report", "$(run)/mcp movement.json", "--show", "2"]}}}},
+  {"answer": "mcp", "so": [
+   "it.jsonrpc == '2.0' and it.id == 'dev_movement-oracle' and it.result.resultType == 'complete'",
+   "told.error is None and it.result.isError is False and told.ok is True and told.command == 'dev movement-oracle'",
+   "told.result.exitCode == 0",
+   "lines = told.result.output.splitlines()",
+   "report_path = run + '/mcp movement.json'",
+   "movement = read_json(report_path)",
+   "movement.provinces_compared == 2 and movement.differences_total == 0 and not movement.unreadable",
+   "lines == ['Report: ' + native(report_path) + ' (0.0 s)']"]},
+  {"check": [
+   "received = parsed(text(run + \"/calls.jsonl\").splitlines()[-1])",
+   "received == ['dev', 'movement-oracle', '--user-dir', run + '/user', '--report', run + '/mcp movement.json', '--show', '2']"]},
+  {"write": "$(run)/save.hoi4", "text": "$(read_json(run + \"/collector.json\").save)"},
+  {"run": ["dev", "oracle", "$(run)/cli capture/sample.battleplan", "$(run)/save.hoi4", "--hour", "30", "--branch", "1"], "of": "battleplan-cli", "so": [
+   "exit == 0",
+   "envelope = parsed(out.splitlines()[-1])",
+   "envelope.command == 'dev oracle' and envelope.ok is True and envelope.unstable is True",
+   "lines = out.splitlines()[:-1]",
+   "lines == [read_json(run + '/collector.json').comparison]"]},
+  {"check": [
+   "received = parsed(text(run + \"/calls.jsonl\").splitlines()[-1])",
+   "received == ['dev', 'oracle', run + '/cli capture/sample.battleplan', run + '/save.hoi4', '--hour', '30', '--branch', '1']"]},
+  {"tell": "mcp", "message": {"id": "dev_oracle", "method": "tools/call", "params": {"name": "dev_oracle", "arguments": {"args": ["$(run)/mcp capture/sample.battleplan", "$(run)/save.hoi4", "--hour", "30", "--branch", "1"]}}}},
+  {"answer": "mcp", "so": [
+   "it.jsonrpc == '2.0' and it.id == 'dev_oracle' and it.result.resultType == 'complete'",
+   "told.error is None and it.result.isError is False and told.ok is True and told.command == 'dev oracle'",
+   "told.result.exitCode == 0",
+   "lines = told.result.output.splitlines()",
+   "lines == [read_json(run + '/collector.json').comparison]"]},
+  {"check": [
+   "received = parsed(text(run + \"/calls.jsonl\").splitlines()[-1])",
+   "received == ['dev', 'oracle', run + '/mcp capture/sample.battleplan', run + '/save.hoi4', '--hour', '30', '--branch', '1']"]},
+  {"close": "mcp"}
+ ]
+}

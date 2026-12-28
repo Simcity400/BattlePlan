@@ -1,8 +1,7 @@
 """Shared fast primitives for repository check scripts (Python 3.11+).
 
 Provides:
-- `mask_rust`: linear-time Rust masker that blanks comments and string/char literal
-  contents while keeping newlines and length identical.
+
 - `git_cat_batch`: reads many `<rev>:<path>` blobs in a single `git cat-file --batch` call.
 - `CheckCache`: content-addressed SQLite cache in the shared git common directory
   (never in the user's data folder or the working tree), automatically keyed by script digest.
@@ -14,17 +13,9 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import re
+
 import sqlite3
 import subprocess
-
-RUST_SCAN = re.compile(r'//|/\*|"|\'')
-RUST_CHAR_LIT = re.compile(r"'(?:\\(?:x[0-9A-Fa-f]{2}|u\{[0-9A-Fa-f_]+\}|.)|[^\\'\n])'")
-RUST_TOKEN = re.compile(
-    r"""//|/\*|(?<![\w'])(?:b|c)?r(#*)"|(?<![\w'])[bc]?"|'(?:\\(?:x[0-9A-Fa-f]{2}|u\{[0-9A-Fa-f_]+\}|.)|[^\\'\n])'"""
-)
-RUST_BLOCK = re.compile(r"/\*|\*/")
-RUST_STRING_END = re.compile(r'[^"\\]*(?:\\.[^"\\]*)*"', re.DOTALL)
 
 CACHE_ENV = "BATTLEPLAN_CHECK_CACHE"
 SNAPSHOT_ENV = "BATTLEPLAN_CI_SNAPSHOT"
@@ -38,89 +29,10 @@ def blank_keep_newlines(segment):
     return "\n".join(" " * len(part) for part in segment.split("\n"))
 
 
-def _raw_string_hashes(text, quote_pos, bound):
-    """If `text[quote_pos]` opens a Rust raw string (`r#*"`, `br#*"`, `cr#*"`) starting at or
-    after `bound`, return the `#*` string; otherwise None."""
-    pos = quote_pos - 1
-    while pos >= bound and text[pos] == "#":
-        pos -= 1
-    if pos < bound or text[pos] != "r":
-        return None
-    prefix_start = pos
-    if prefix_start > bound and text[prefix_start - 1] in ("b", "c"):
-        prev = prefix_start - 2
-        if prev < bound or not (text[prev].isalnum() or text[prev] in ("_", "'")):
-            prefix_start -= 1
-    if prefix_start > bound and (text[prefix_start - 1].isalnum() or text[prefix_start - 1] in ("_", "'")):
-        return None
-    return text[pos + 1:quote_pos]
-
-
-def mask_rust(text):
-    """The Rust text with comments and the insides of string and char literals blanked, newlines
-    and length kept, so what is left is code."""
-    out = []
-    at = 0
-    length = len(text)
-    search = RUST_SCAN.search
-    find = text.find
-    string_match = RUST_STRING_END.match
-    char_match = RUST_CHAR_LIT.match
-    block_iter = RUST_BLOCK.finditer
-    while (found := search(text, at)) is not None:
-        start = found.start()
-        token = found.group()
-        if token == "'":
-            lit = char_match(text, start)
-            if lit is None:
-                if start + 1 > at:
-                    out.append(text[at:start + 1])
-                at = start + 1
-                continue
-            if start > at:
-                out.append(text[at:start])
-            end = lit.end()
-            out.append("'" + " " * (end - start - 2) + "'")
-            at = end
-            continue
-        if token == "//":
-            if start > at:
-                out.append(text[at:start])
-            end = find("\n", start)
-            end = length if end < 0 else end
-            out.append(" " * (end - start))
-            at = end
-        elif token == "/*":
-            if start > at:
-                out.append(text[at:start])
-            depth = 0
-            end = length
-            for edge in block_iter(text, start):
-                depth += 1 if edge.group() == "/*" else -1
-                if not depth:
-                    end = edge.end()
-                    break
-            out.append(blank_keep_newlines(text[start:end]))
-            at = end
-        else:
-            hashes = _raw_string_hashes(text, start, at)
-            if hashes is not None:
-                close = find('"' + hashes, start + 1)
-                inner = length if close < 0 else close
-                end = min(length, inner + 1 + len(hashes))
-            else:
-                rest = string_match(text, start + 1)
-                inner = rest.end() - 1 if rest else length
-                end = min(length, inner + 1)
-            out.append(text[at:start + 1])
-            if inner > start + 1:
-                out.append(blank_keep_newlines(text[start + 1:inner]))
-            if end > inner:
-                out.append(text[inner:end])
-            at = end
-    if at < length:
-        out.append(text[at:])
-    return "".join(out)
+def workspace(root):
+    """The folder holding workspace.blood in a checkout or a nested workspace."""
+    root = Path(root)
+    return root if (root / "workspace.blood").is_file() else root / "blood"
 
 
 def git_cat_batch(root, specs):

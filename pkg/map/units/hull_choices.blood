@@ -1,0 +1,202 @@
+/// Which model a ship shows (Rust: `ships::selection`): the one of its design, else one by the names of its hull.
+namespace map.units
+
+/// What the recording says of the model of a ship, by places in `HourFacts` and `Choices`.
+@derive(Copy)
+struct ShipLook {
+    /// The place of its design, or `NOBODY` for a ship without one.
+    design: u32
+    /// The kind of formation it belongs to, one bit each.
+    flags: u64
+    /// Whether the game knows the kind of unit that it is.
+    is_known: bool
+    /// The places of the pictures of its design's hull and of its own.
+    hull: u32
+    fallback: u32
+    number: i32
+    /// The word for its kind of unit.
+    kind: u32
+}
+@derive(Copy, Eq, Hash)
+struct HullKey { design: u32, made: u64, hull: u32, fallback: u32, number: i32, look: u32 }
+
+priv const NO_MODEL_OWNER: str = "naval_formation_model_country: native model owner is unavailable"
+
+/// `owner` is the number of the country whose ship it is, `roster_owner` that of the one in whose navy it serves. Known: 0.3 us.
+fn Choices.ship(mut choices: Choices, tables: ChoiceTables, figures: Figures, rules: ModelRules, ship: ShipLook, owner: u32, roster_owner: u32, holds: (u64, [content.parser.Item]) -> Result<bool, str>) -> Answer {
+    if !ship.is_known { return placeholder_of(figures) }
+    let made: Answer = .Nothing
+    if ship.design != NOBODY && choices.facts.designs.values[ship.design.to_u64()].saved.is_empty() {
+        made = choices.ship_of_design(tables, figures, rules, ship, roster_owner, holds)
+        match made { .Model { .. } | .Refused(_) => return made, .Nothing => () }
+    }
+    let look = choices.facts.look(tables, owner)
+    let key = HullKey { design: ship.design, made: made.code(), hull: ship.hull, fallback: ship.fallback, number: ship.number, look }
+    if choices.hulls.get_cloned(key) is .Some(known) { return known }
+    let answer = match (try choices.name_ship(figures, ship, look)) { .Ok(own) => own, .Err(refused) => .Refused(choices.reason_place(refused.why)) }
+    choices.hulls.insert(key, answer)
+    answer
+}
+priv fn placeholder_of(figures: Figures) -> Answer { if figures.entity(PLACEHOLDER) is .Some(entity) { .Model { entity, level: .Placeholder } } else { .Nothing } }
+
+/// The model that the pools and names give the design of a ship (Rust: `generated`).
+priv fn Choices.ship_of_design(mut choices: Choices, tables: ChoiceTables, figures: Figures, rules: ModelRules, ship: ShipLook, roster_owner: u32, holds: (u64, [content.parser.Item]) -> Result<bool, str>) -> Answer {
+    let creator = choices.facts.designs.values[ship.design.to_u64()].creator
+    if creator == 0 { return .Refused(choices.reason_place("naval_entity: generated variant model needs unsupported null-country ideology/culture operands")) }
+    if creator.to_i32() < 0 { return .Refused(choices.reason_place("naval_entity: generated variant model has unsafe signed creator country ${creator.to_i32()}")) }
+    let unit = choices.facts.words.unit(tables.hour, rules, ship.kind, mut choices.facts.room)
+    if unit == NOBODY {
+        let why = unit_fault(tables.hour, ship.kind, mut choices.facts.room)
+        return .Refused(choices.reason_place("naval_entity: $why"))
+    }
+    if roster_owner.to_i32() <= 0 { return .Refused(choices.reason_place("naval_entity: generated variant model has unsupported nonpositive definition owner ${roster_owner.to_i32()}")) }
+    let .Some(slot) = tables.viewer.slot(roster_owner) else { return .Refused(choices.reason_place("naval_entity: ship's definition owner has no CountryLinks row")) }
+    let needs = choices.facts.first_need(tables, rules, slot, ship.kind, unit)
+    match choices.facts.firsts.values[needs.to_u64()].clone() {
+        .Ok(first) => choices.graphic(tables, figures, rules, GraphicAsked { design: ship.design, unit, sprite: if first == NOBODY { NOBODY } else { ship.fallback }, category: ship.flags, first, country: creator }, holds)
+        .Err(why) => .Refused(choices.reason_place("naval_entity: $why"))
+    }
+}
+
+/// The names of a ship's model: the one its design was saved with, those of the design's hull, then those of its own.
+priv fn Choices.name_ship(choices: Choices, figures: Figures, ship: ShipLook, look: u32) -> Answer fails { content.Refused } {
+    if ship.design != NOBODY && !choices.facts.designs.values[ship.design.to_u64()].saved.is_empty() {
+        let saved = content.parser.text(content.parser.c_string(choices.facts.designs.values[ship.design.to_u64()].saved)) catch { why => fail content.Refused { why: "naval_entity: explicit variant entity: ${why.why()}" } }
+        if figures.entity(saved) is .Some(entity) { return .Model { entity, level: .Variant } }
+    }
+    let .Some(tag) = choices.facts.ship_tag(look) else { fail content.Refused { why: NO_MODEL_OWNER } }
+    if ship.design != NOBODY && !choices.sprites[ship.hull.to_u64()].is_empty() && named_ship(figures, tag, choices.sprites[ship.hull.to_u64()], ship.number) is .Some(entity) { return .Model { entity, level: .Bare } }
+    if named_ship(figures, tag, choices.sprites[ship.fallback.to_u64()], ship.number) is .Some(entity) { return .Model { entity, level: .Bare } }
+    placeholder_of(figures)
+}
+priv fn named_ship(figures: Figures, tag: str, sprite: str, number: i32) -> Option<EntityId> {
+    for name in ["${tag}_${sprite}_${number}_entity", "${tag}_${sprite}_entity", "${sprite}_${number}_entity", "${sprite}_entity"] { if figures.entity(name) is .Some(entity) { return .Some(entity) } }
+    .None
+}
+
+/// The archetype that a kind of unit needs first in a country, which may have changed that for itself. The place among `firsts`.
+fn HourFacts.first_need(mut facts: HourFacts, tables: ChoiceTables, rules: ModelRules, slot: u32, token: u32, unit: u32) -> u32 {
+    let thing = slot.to_u64() << 32 | token.to_u64()
+    if facts.firsts.known(thing) is .Some(place) { return place }
+    let read = try read_needs(tables.hour, tables.viewer, rules, mut facts.words, slot, token, unit, mut facts.room)
+    let first: Result<u32, str> = match move read {
+        .Ok(told) => match move told { .Ok(needs) => .Ok(if needs.is_empty() { NOBODY } else { needs[0].0 }), .Err(why) => .Err(why) }
+        .Err(refused) => .Err(refused.why.clone())
+    }
+    facts.firsts.keep(thing, first)
+}
+fn firsts_since(hour: map.hour.Hour) -> Since { since_of(hour, [(.CountryLocalSubunits, [LOCAL_NEEDS.column]), (.LexicalTokens, [LITERAL.column]), (.CountryLinks, [LINK_SLOT.column])]) }
+
+priv const SHIP_FORCE: map.hour.NumberColumn = map.hour.number(.Ships, "task_force")
+priv const SHIP_CLASS: map.hour.NumberColumn = map.hour.number(.Ships, "class_id")
+priv const SHIP_DESIGN: map.hour.NumberColumn = map.hour.number(.ShipModels, "variant")
+priv const SHIP_FLAGS: map.hour.NumberColumn = map.hour.number(.ShipModels, "formation_flags")
+priv const SHIP_NUMBER: map.hour.NumberColumn = map.hour.number(.ShipModels, "model_number")
+priv const SHIP_HULL: map.hour.ByteColumn = map.hour.bytes(.ShipModels, "hull_sprite")
+priv const SHIP_FALLBACK: map.hour.ByteColumn = map.hour.bytes(.ShipModels, "fallback_sprite")
+priv const SHIP_COUNTER: map.hour.ByteColumn = map.hour.bytes(.ShipModels, "counter")
+
+/// Which ships sail in which force, looked up once for as long as no ship changes its force.
+struct Crews {
+    priv since: Since
+    /// Forces, rising, and where the rows of each one's ships begin in `rows`.
+    forces: Vec<u64>
+    rows: map.reads.Buckets
+    priv places: Map<u64, u32>
+}
+fn Crews.new() -> Crews { Crews { since: Since.never(), forces: [], rows: map.reads.Buckets.new(), places: Map.new() } }
+
+/// 20 us for 3,000 ships in an hour in which one changed.
+fn Crews.read(mut crews: Crews, hour: map.hour.Hour) fails { map.hour.Withheld } {
+    let since = since_of(hour, [(.Ships, [SHIP_FORCE.column])])
+    if since.is_known && since == crews.since { return }
+    let ships = hour.whole(.Ships)?
+    let cells = ships.numbers(SHIP_FORCE)?
+    crews.since = since
+    crews.forces.clear()
+    crews.places.clear()
+    crews.rows.begin()
+    let .Some(rows) = ships.rows() else { return crews.rows.settle(0) }
+    // Ships of one force mostly stand together in the table.
+    let (last, group): (u64, u32) = (0, NOBODY)
+    for place in 0..rows.len() {
+        let row = rows.by_key(place)
+        if !ships.holds(row) { continue }
+        let force = (cells.value(row) ?? 0).to_u64()
+        if group == NOBODY || force != last {
+            last = force
+            group = crews.places.get_cloned(force) ?? NOBODY
+            if group == NOBODY {
+                group = crews.forces.len().to_u32()
+                crews.forces.push(force)
+                crews.places.insert(force, group)
+            }
+        }
+        crews.rows.add(group, row.to_u32())
+    }
+    crews.rows.settle(crews.forces.len())
+}
+fn Crews.of(crews: Crews, force: u64) -> [u32] from { crews } { if crews.places.get_cloned(force) is .Some(group) { crews.rows.of(group.to_u64()) } else { crews.rows.items.view_of()[0..0] } }
+
+/// A ship of a force with its model, before it is put into its place. One whose design is not recorded has no model, but it counts where the
+/// ships are counted.
+@derive(Copy)
+struct CrewShip { ordinal: u32, ship: u64, flags: u64, graphics: u64, model: Answer, is_recorded: bool }
+
+/// The ships of a force in the order of its roster with their models (Rust: `resolve_roster`). Answers why nobody knows them, or nothing.
+fn Choices.read_crew(mut choices: Choices, tables: ChoiceTables, figures: Figures, rules: ModelRules, crews: Crews, force: Force, holds: (u64, [content.parser.Item]) -> Result<bool, str>, mut out: Vec<CrewShip>) -> str {
+    out.clear()
+    let read = try choices.read_ships(tables, figures, rules, crews, force, holds, mut out)
+    if read is .Err(refused) { return refused.why.clone() }
+    out.sort_by { a, b => a.ordinal.cmp(b.ordinal) }
+    ""
+}
+priv fn Choices.read_ships(mut choices: Choices, tables: ChoiceTables, figures: Figures, rules: ModelRules, crews: Crews, force: Force, holds: (u64, [content.parser.Item]) -> Result<bool, str>, mut out: Vec<CrewShip>) fails { map.hour.Withheld } {
+    let (ships, models) = (tables.hour.whole(.Ships)?, tables.hour.whole(.ShipModels)?)
+    let classes = ships.numbers(SHIP_CLASS)?
+    let (designs, flags, numbers) = (models.numbers(SHIP_DESIGN)?, models.numbers(SHIP_FLAGS)?, models.numbers(SHIP_NUMBER)?)
+    let (hulls, fallbacks, counters) = (models.bytes(SHIP_HULL)?, models.bytes(SHIP_FALLBACK)?, models.bytes(SHIP_COUNTER)?)
+    let owner = if force.expeditionary_owner.to_i32() > 0 { force.expeditionary_owner } else { force.roster_owner }
+    let room: Vec<u8> = []
+    for own in crews.of(force.id) {
+        let ship = ships.key(own.to_u64())
+        let .Some(row) = models.find(ship) else { continue }
+        // What the game counts by, and whether it knows the kind of ship.
+        let stored: [u8] = counters.value(row, mut room) ?? []
+        let read: Result<Option<record.tables.domains.presentation.ShipCounterInputs>, record.Invalid> = try record.rows.nested_of(stored)
+        let .Ok(.Some(counter)) = read else { fail map.hour.Withheld { why: "naval_formation_roster: ShipModels lacks roster ordinals" } }
+        let id = (designs.value(row) ?? 0).to_u64()
+        let design = if id == 0 { NOBODY } else { choices.facts.design(tables, rules, id) }
+        if id != 0 && design == NOBODY {
+            out.push(CrewShip { ordinal: counter.roster_ordinal, ship: ship.low, flags: (flags.value(row) ?? 0).to_u64(), graphics: 0, model: .Nothing, is_recorded: false })
+            continue
+        }
+        // A name that is no text costs this ship its model, and no other one.
+        let hull = try choices.sprite_of(hulls.value(row, mut room) ?? [], "variant hull sprite")
+        let fallback = try choices.sprite_of(fallbacks.value(row, mut room) ?? [], "fallback hull sprite")
+        let look = ShipLook { design, flags: (flags.value(row) ?? 0).to_u64(), is_known: counter.definition_valid != 0, hull: 0, fallback: 0, number: (numbers.value(row) ?? 0).to_i32(), kind: (classes.value(own.to_u64()) ?? 0).to_u32() }
+        let why = ""
+        match hull { .Ok(place) => { look.hull = place }, .Err(refused) => { why = refused.why.clone() } }
+        match fallback { .Ok(place) => { look.fallback = place }, .Err(refused) => { why = refused.why.clone() } }
+        let model: Answer = if why.is_empty() { choices.ship(tables, figures, rules, look, owner, force.roster_owner, holds) } else { .Refused(choices.reason_place(why)) }
+        // What tells two looks of a ship apart is the model that its design was saved with.
+        let graphics = if design == NOBODY { 0u64 } else { choices.saved_place(design) }
+        out.push(CrewShip { ordinal: counter.roster_ordinal, ship: ship.low, flags: look.flags, graphics, model, is_recorded: true })
+    }
+}
+/// Whether a name is written with these bytes. It takes no memory, as every ship of every force in view asks it at every hour.
+priv fn is_written(name: [u8], bytes: [u8]) -> bool { name == bytes }
+/// The place of the picture of a hull by its bytes.
+priv fn Choices.sprite_of(mut choices: Choices, bytes: [u8], field: str) -> u32 fails { map.hour.Withheld } {
+    let name = content.parser.c_string(bytes)
+    if choices.sprites.find_index({ own => is_written(own, name) }) is .Some(place) { return place.to_u32() }
+    let text = content.parser.text(name) catch { why => fail map.hour.Withheld { why: "naval_entity: $field: ${why.why()}" } }
+    choices.sprite_place(text)
+}
+priv fn Choices.saved_place(mut choices: Choices, design: u32) -> u64 {
+    let saved: [u8] = choices.facts.designs.values[design.to_u64()].saved.view_of()
+    if saved.is_empty() { return 0 }
+    if choices.sprites.find_index({ own => is_written(own, saved) }) is .Some(place) { return place + 1 }
+    let name = std.text.from_utf8_lossy(saved)
+    choices.sprite_place(name).to_u64() + 1
+}

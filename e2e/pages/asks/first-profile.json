@@ -1,0 +1,16 @@
+{
+ "about": "A fresh profile has the pages it had, widget by widget and option by option, and an opened recording lands on the Campaign Overview with all of it shown",
+ "from": ["acceptance.rs a_fresh_profile_lands_on_the_campaign_overview_with_country_overview_next"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"play": [1, {"snapshot": "fresh"}],
+   "so": [
+    "fresh.documents.layouts == defaults.layouts",
+    "[each.id for each in fresh.app.pages][:2] == ['overview', 'country-overview'] and [each.label for each in fresh.app.pages][:2] == ['Campaign Overview', 'Country Overview']"]},
+  {"play": [{"opened": "$(campaign)"}, {"resize": [1280, 3200]}, 2, "settle", 2, "settle", 2],
+   "so": [
+    "page_of = lambda id: one(defaults.layouts.pages, id=id).layouts[0].placements",
+    "it.app.page.id == 'overview' and sorted((each.kind, each.view) for each in it.app.page.widgets) == sorted((each.view.kind, each.view.view) for each in page_of('overview'))",
+    "len(it.dashboard.widgets) == len(page_of('overview')) and all(drawn.hidden is False and (drawn.body in ('picture', 'choose') or drawn.body == 'not-recorded' and drawn.reason.strip()) for drawn in it.dashboard.widgets)"]}
+ ]
+}

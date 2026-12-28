@@ -1,0 +1,6 @@
+namespace parity_charts_speed
+
+test "a group that first appears after month end is also checked at the step end" {
+    let asked = peaks([(1, 50), (2, 24), (3, 10)], [(1, 20), (3, 30), (4, 80)])
+    assert asked == [(1u64, 50i64), (2, 24), (3, 30), (4, 80)]
+}

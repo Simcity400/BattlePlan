@@ -1,0 +1,126 @@
+/// What the units have to say for `status.json`.
+///
+/// **Why it isn't asked of the `Parts`.** They belong to the reader's thread for a whole capture. If the status took them to make its text, a capture could wait for that behind the closed gate, and the game with it. So each side leaves the other a word: the
+/// status says that it wants to know more, and the next `Telling.tell` leaves the numbers in a `Root` of their own, which nobody holds longer than a text takes to copy.
+namespace collector.capture.extended
+
+/// The fields as they go into `status.json`.
+priv const REPORT: collector.slots.Root<str> = collector.slots.Root.at(.UnitsReport)
+
+/// Makes room for the report. In `collector.capture.open`. Without it `tell` leaves nothing, as in a test or a comparison.
+pub fn open() needs { collector.slots.Native } fails { collector.core.Failure } {
+    collector.slots.Slot.UnitsReportWanted.store(0)
+    if !REPORT.open("") { fail collector.core.Failure { why: "no memory for the report of the units" } }
+}
+/// In `collector.capture.close`. May be called twice.
+pub fn close() needs { collector.slots.Native } {
+    REPORT.close()
+    HOUR.close()
+}
+
+/// The fields without the braces, as of the last hour that was told after somebody had asked; empty before the first. Asks for the next hour's. For `collector.capture.status_fields`, on the collector's own thread:
+///
+///     let more = collector.capture.extended.status_fields()          // "\"equipment_destruction\":{..},\"propaganda_changes\":{..}"
+///
+/// `Report` says which there are.
+///
+/// **Cost:** a lock and a copy of the text, never a wait for a capture. For an hour whose numbers were asked for, `tell` makes some twenty short texts more, beside the game; for all others it looks at one slot, 8 to 25 ns.
+pub fn status_fields() -> str needs { collector.slots.Native } {
+    collector.slots.Slot.UnitsReportWanted.store(1)
+    REPORT.with { mut text => text.clone() } ?? ""
+}
+/// Whether somebody has asked since the last report.
+fn is_report_wanted() -> bool needs { collector.slots.Native } { collector.slots.Slot.UnitsReportWanted.swap(0) != 0 }
+fn leave_report(report: Report) needs { collector.slots.Native } {
+    let fields = collector.runtime.fields_of(report)
+    let _ = REPORT.with { mut text => text = fields.clone() }
+}
+
+/// The first eleven have Rust's names, and where the recorder reads them, Rust's fields. The others are ours: Rust has them elsewhere or not at all.
+@derive(std.Json)
+struct Report {
+    /// The recorder shows the user its `refusal`.
+    equipment_destruction: collector.designs.losses.Status
+    propaganda_changes: collector.intel.PropagandaStatus
+    intel_sources: collector.intel.SourceStatus
+    combat_log_history: collector.combat.log.HistoryStatus
+    combat_log_prune: collector.combat.log.PruneStatus
+    politics_changes: collector.governance.power.Status
+    variant_stat_witness: collector.production.designs.WithheldFigures
+    supply_truck_demand_witness: collector.projects.supply.TruckDemand
+    raid_completion: collector.projects.raids.RaidCompletion
+    /// Why nobody tells who joins and leaves a battle, or who hits whom.
+    land_combat_edges_withheld: Option<str>
+    division_damage_withheld: Option<str>
+    production_output: collector.combat.output.OutputStatus
+    construction_output: collector.combat.output.OutputStatus
+    map_events: Vec<collector.world.events.Count>
+    weather: WeatherReport
+    visibility: collector.world.visibility.Refusals
+    /// Countries whose stock couldn't be read: their kinds stand as undecided in EquipmentAvailability.
+    equipment_availability: collector.world.factories.Refusals
+    air: collector.air.AirCounts
+    /// Events of the feed that are in no hour yet.
+    event_feed_untold: u64
+    logistics_balance: collector.workers.balance.Counts
+    /// Captures in which pictures of people couldn't be told apart.
+    portraits_withheld: u64
+    /// How the last choice of countries went whose relations are read.
+    relations: Option<collector.workers.owners.SelectionReport>
+    telling: Spent
+    /// Each table that this build of the game, or a hook that doesn't stand, keeps from the recording, with the reason that stands in its hours.
+    withheld_tables: sys.json.Sorted<str, str>
+}
+@derive(std.Json)
+struct WeatherReport {
+    hours_in_part: u64
+    hours_whole: u64
+    /// Why the grid of the display couldn't be read in the last hour.
+    display_failure: Option<str>
+    /// Hours in which the grid was read once more, and those in which it stayed missing.
+    displays_read_again: u64
+    displays_missing: u64
+}
+
+fn report_of(parts: collector.capture.sampling.Parts, standing: collector.capture.sampling.Standing, spent: Spent, balances: collector.workers.balance.Counts) -> Report needs { exe.sites.Sites, collector.slots.Native } {
+    let collector.intel.Status { propaganda_changes, intel_sources } = parts.intel.status()
+    let counts = parts.world.weather.counts()
+    Report {
+        equipment_destruction: parts.designs.losses.status()
+        propaganda_changes: move propaganda_changes
+        intel_sources: move intel_sources
+        combat_log_history: parts.combat.log.history_status()
+        combat_log_prune: parts.combat.log.prune_status()
+        politics_changes: parts.government.power.status()
+        variant_stat_witness: parts.production.designs.withheld_figures()
+        supply_truck_demand_witness: parts.projects.supply.truck_demand()
+        raid_completion: parts.projects.raids.completion()
+        land_combat_edges_withheld: standing.land.edges.clone()
+        division_damage_withheld: standing.land.damage.clone()
+        production_output: parts.combat.lines.status()
+        construction_output: parts.combat.construction.status()
+        map_events: parts.world.events.counts()
+        weather: WeatherReport { hours_in_part: counts.hours_in_part, hours_whole: counts.hours_whole, display_failure: parts.world.weather.display_failure(), displays_read_again: counts.displays_read_again, displays_missing: counts.displays_missing }
+        visibility: parts.world.visibility.refusals()
+        equipment_availability: parts.world.factories.refusals()
+        air: parts.air.counts()
+        event_feed_untold: parts.events.feed.untold()
+        logistics_balance: balances
+        portraits_withheld: collector.characters.portraits.withheld_captures()
+        relations: relations_of(parts.intel)
+        telling: spent
+        withheld_tables: named(withheld_of(parts).told(), standing.withheld)
+    }
+}
+/// `.None` as long as nobody was chosen: in a map recording, and before the first hour.
+priv fn relations_of(intel: collector.intel.Intel) -> Option<collector.workers.owners.SelectionReport> {
+    let report = intel.relations_selection().report()
+    if report.scanned == 0 { .None } else { .Some(report) }
+}
+/// As in the hour: the first reason for a table stays.
+priv fn named(sites: [(record.tables.Table, str)], hooks: [(record.tables.Table, str)]) -> sys.json.Sorted<str, str> {
+    let map: std.BTreeMap<str, str> = std.BTreeMap.new()
+    for (table, why) in sites { if map.get_view(table.name()) is .None { map.insert(table.name(), why.clone()) } }
+    for (table, why) in hooks { if map.get_view(table.name()) is .None { map.insert(table.name(), why.clone()) } }
+    sys.json.Sorted { map: move map }
+}

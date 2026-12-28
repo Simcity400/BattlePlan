@@ -1,0 +1,112 @@
+/// Commands that are asked for by a name nobody has.
+namespace agent.request
+
+/// The commands of a group, named by its first word.
+priv fn group_commands(word: str) -> Vec<agent.registry.Command> {
+    let found: Vec<agent.registry.Command> = []
+    for command in agent.registry.shown_commands() {
+        let words = command.words()
+        if words.len() > 1 && words[0] == word { found.push(command) }
+    }
+    found
+}
+
+fn unknown_command(name: str) -> agent.Failure {
+    let group = [command.name() for command in group_commands(name)]
+    if !group.is_empty() {
+        return agent.Failure.usage("command.unknown", "`$name` is a group of commands, not one.").with_hint("Its commands: ${std.text.join(group, ", ")}. `battleplan-cli $name --help` explains them.").with_details(game.json.object([("commands", game.json.of_texts(group))]))
+    }
+    let near = nearest(name, [command.name() for command in agent.registry.shown_commands()].view_of())
+    agent.Failure.usage("command.unknown", "battleplan-cli has no command `$name`.").with_hint(suggest(near, "", "Run `battleplan-cli --help` for the commands.")).with_details(game.json.object([("nearest", game.json.of_texts(near))]))
+}
+
+pub fn suggest(near: [str], prefix: str, then: str) -> str {
+    if near.is_empty() { return then.clone() }
+    let shown = ["$prefix$name" for name in near]
+    "Nearest: ${std.text.join(shown, ", ")}. $then"
+}
+
+/// How many letters have to be put in, left out or changed to make one text of the other.
+pub fn distance(a: str, b: str) -> u64 {
+    let letters: Vec<std.text.Char> = [letter for letter in b.chars()]
+    let row: Vec<u64> = [i for i in 0..letters.len() + 1]
+    let i: u64 = 0
+    for letter in a.chars() {
+        let diagonal = row[0]
+        row[0] = i + 1
+        for j in 0..letters.len() {
+            let above = row[j + 1]
+            row[j + 1] = std.num.min(std.num.min(above + 1, row[j] + 1), diagonal + (if letter == letters[j] { 0 } else { 1 }))
+            diagonal = above
+        }
+        i += 1
+    }
+    row[letters.len()]
+}
+
+/// The three names nearest to one, if any is near.
+pub fn nearest(name: str, among: [str]) -> Vec<str> {
+    let lowered = game.text.lower(name)
+    let near = std.num.max(std.text.char_count(lowered), 4) / 2
+    let all: Vec<(u64, str)> = []
+    for candidate in among {
+        let low = game.text.lower(candidate)
+        let far = if low.contains(lowered) { 0 } else { distance(lowered, low) }
+        if far <= near { all.push((far, candidate.clone())) }
+    }
+    all.sort_by { a, b => if a.0 == b.0 { a.1.cmp(b.1) } else { a.0.cmp(b.0) } }
+    let found: Vec<str> = []
+    let last: Option<str> = .None
+    for (_, name) in move all {
+        if found.len() == 3 { break }
+        if last is .Some(before) && before == name { continue }
+        last = .Some(name.clone())
+        found.push(move name)
+    }
+    found
+}
+
+/// The command that the first words name, and how many of them its name takes. `data read` comes before `data`.
+fn match_command(words: [str]) -> Option<(agent.registry.Command, u64)> {
+    let found: Option<(agent.registry.Command, u64)> = .None
+    let longest: u64 = 0
+    for at in 0..agent.registry.COMMANDS.len() {
+        let command = agent.registry.Command { at }
+        let parts = command.words()
+        if parts.len() < longest || words.len() < parts.len() { continue }
+        let same = true
+        for i in 0..parts.len() { if parts[i] != words[i] { same = false; break } }
+        if same {
+            longest = parts.len()
+            found = .Some((command, longest))
+        }
+    }
+    found
+}
+
+/// Commands by their words, each as one word or as several, or as MCP names them.
+pub fn resolve_schema_names(given: [str]) -> Vec<agent.registry.Command> fails { agent.Failure } {
+    let words: Vec<str> = []
+    for word in given {
+        let name = word.clone()
+        for at in 0..agent.registry.COMMANDS.len() {
+            let command = agent.registry.Command { at }
+            if command.tool() == word { name = command.name(); break }
+        }
+        words.push(move name)
+    }
+    let out: Vec<agent.registry.Command> = []
+    let at: u64 = 0
+    while at < words.len() {
+        let parts: Vec<str> = []
+        for word in words.view_of()[at..] { for part in word.split(" ") { parts.push(part.clone()) } }
+        let .Some((command, taken)) = match_command(parts) else { fail unknown_command(words[at]) }
+        out.push(command)
+        let counted: u64 = 0
+        while counted < taken {
+            counted += words[at].split(" ").len()
+            at += 1
+        }
+    }
+    out
+}

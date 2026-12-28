@@ -1,0 +1,4 @@
+{
+ "land-battles/default": {"is": "c5d38484e9d379e02c0a68827de2dfab5e7785ba906811e8898d1756b0e589b5", "allowed": "datasets.toml: the lists Land Battles and Naval Battles"},
+ "naval-battles/default": {"is": "64196af69edfd37c8a8e043f9eb96e1ed233bb9df4c3b721e8a0bb8291aa731f", "allowed": "datasets.toml: the lists Land Battles and Naval Battles"}
+}

@@ -1,0 +1,8 @@
+namespace engine.parts
+
+@derive(Copy)
+pub struct GameGui {}
+
+pub const GameGui.CONSTRUCTOR_RVA: exe.Rva = exe.Rva { at: 0xb949a0 }
+pub const GameGui.SECONDARY_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29c7658 }
+pub const GameGui.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29c7580 }

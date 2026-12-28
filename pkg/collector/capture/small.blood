@@ -1,0 +1,35 @@
+/// What is left of the small capture of the first game runs: its reading of the clock, for `apps/parity/Z4/traced.blood`, which holds it against a recorded run. The capture itself asks `engine.world.GameState.read_clock`; once that
+/// program does the same, this file goes.
+namespace collector.capture
+
+/// Where the parts of the clock lie that are not in the world itself.
+@derive(Copy)
+pub struct Places { pub world: u64, pub load_signal: u64 }
+
+priv const PLAY_TIME: engine.memory.Field<engine.world.GameState, u64> = engine.memory.Field { offset: 0x490 }
+priv const TICK_BUSY: engine.memory.Field<engine.world.GameState, u8> = engine.memory.Field { offset: 0x4c0 }
+
+pub struct Clock {
+    pub world: engine.memory.Object<engine.world.GameState>
+    pub hour: i32
+    pub play_time: u64
+    pub load_signal: i64
+    pub speed: i32
+    pub is_busy: bool
+    pub campaign: Vec<u8>
+}
+
+pub fn read_clock(places: Places) -> Clock needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let world: engine.memory.Object<engine.world.GameState> = engine.memory.read<engine.memory.Object<engine.world.GameState>>(places.world) ?? engine.memory.Object { address: 0 }
+    if world.address == 0 { fail engine.memory.Refused { why: "clock game state unreadable" } }
+    let .Some(load_signal) = engine.memory.read<i64>(places.load_signal) else { fail engine.memory.Refused { why: "clock load signal unreadable" } }
+    Clock {
+        world
+        hour: world.expect(engine.world.GameState.CURRENT_HOUR, "clock hour unreadable")?
+        play_time: world.expect(PLAY_TIME, "clock play time unreadable")?
+        load_signal
+        speed: world.expect(engine.world.GameState.SPEED, "clock speed unreadable")?
+        is_busy: world.expect(TICK_BUSY, "clock tick busy unreadable")? != 0
+        campaign: world.text(engine.world.GameState.CAMPAIGN_ID)?
+    }
+}

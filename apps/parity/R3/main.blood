@@ -1,0 +1,158 @@
+/// `parity_r3 COMMAND FILE ...`: reads recordings in ways that another reader can be asked to repeat, and tries the decoders.
+namespace parity_r3
+
+struct Failed { message: str }
+
+const USAGE: str = "cells FILE [RUN]\n    a digest of each column's cells at three hours of each epoch
+digests FILE [--as-written] [--run N] [--spoil RUN TABLE COLUMN CHANGE]\n    a digest of everything the file holds, at every hour
+incomplete FILE\n    the tables that are not whole, and why
+hours FILE HOURS [--kept] [--like COPY]\n    a digest of each table at each `RUN HOUR` of the file HOURS
+lines FILE\n    the histories of the recording and the run that answers for each hour
+saves FILE\n    the state at the last save, which a player sees, and the newest
+tables FILE HOURS\n    how every recorded table stands at each `RUN HOUR` of the file HOURS, and the rows of the logs
+changes FILE HOURS\n    reads the logs that were changed later at HOURS hours each and compares with the file's own changes
+walk FILE SEED WINDOWS HOURS\n    steps from hour to hour and compares with a read of each, WINDOWS times over HOURS at most
+weigh FILE\n    what the bytes of a format 1 file are spent on
+verify FILE\n    reads every section, or names the first damaged one
+mutate FILE SEED ROUNDS\n    hands damaged sections to the decoders
+whole FILE recorded|everything ROUNDS\n    how long it takes to read all of it
+bench FILE HOURS COLUMNS ROUNDS\n    how long it takes to read columns at hours, straight from the file and from kept sections
+peek FILE RUN TABLE COLUMN ROW HOUR\n    the bytes of one cell
+With --out DIR behind it the answer goes into a file there."
+
+/// 0 when it printed an answer, 1 when the recording gives none, 2 when it was called wrongly.
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let args = std.os.args()
+    if args.len() < 2 {
+        std.sys.Stdio.eprintln(USAGE)
+        return 2
+    }
+    let options = args.slice(2, args.len())
+    let out = std.bytes.Bytes.new()
+    let status = provide { std.tasks.PoolTasks, codec.zstd.Library } {
+        try {
+            out = run(args[0], args[1], options)?
+            0u8
+        } catch {
+            Failed { message } => {
+                out.push_str("$message\n")
+                1u8
+            }
+        }
+    }
+    if word_behind(options, "--out") is .Some(folder) && status == 0 {
+        // `tools/blood.py compare` asks for files with the names that the reference gives its own.
+        let name = if args[0] == "hours" { "cells" } else { args[0].clone() }
+        std.sys.Fs.create_dir(folder) catch { std.sys.IoError { .. } => return 1 }
+        std.sys.Fs.write("$folder/$name.txt", out.into_vec()) catch { std.sys.IoError { .. } => return 1 }
+        return 0
+    }
+    std.sys.Stdio.write_out(out) catch { std.sys.IoError { .. } => return 1 }
+    status
+}
+
+/// What stands behind an option.
+priv fn word_behind(options: Vec<str>, name: str) -> Option<str> {
+    let .Some(at) = options.find_index({ word => word == name }) else { return .None }
+    options.get_cloned(at + 1)
+}
+
+priv fn run(command: str, path: str, options: Vec<str>) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    match command {
+        "cells" => {
+            let only: Option<u32> = if options.is_empty() { .None } else { .Some(number_at(options, 0)?.to_u32()) }
+            digest_cells(path, only) catch { refused => fail told(refused) }
+        }
+        "digests" => {
+            let asked = parse_digests(options)?
+            digest_recording(path, asked) catch { refused => fail told(refused) }
+        }
+        "incomplete" => incomplete(path) catch { refused => fail told(refused) }
+        "hours" => {
+            if options.is_empty() { fail usage() }
+            tell_hours(path, options[0], options.contains("--kept"), word_behind(options, "--like"))?
+        }
+        "lines" => tell_histories(path) catch { refused => fail told(refused) }
+        "saves" => tell_saves(path)
+        "tables" => {
+            if options.is_empty() { fail usage() }
+            tell_tables(path, options[0])?
+        }
+        "changes" => {
+            let hours = number_at(options, 0)?
+            check_changes(path, hours) catch { refused => fail told(refused) }
+        }
+        "walk" => {
+            let (seed, windows, long) = (number_at(options, 0)?, number_at(options, 1)?, number_at(options, 2)?)
+            walk(path, seed, windows, long) catch { refused => fail told(refused) }
+        }
+        "weigh" => weigh(path) catch { refused => fail told(refused) }
+        "verify" => verify(path) catch { refused => fail told(refused) }
+        "mutate" => {
+            let (seed, rounds) = (number_at(options, 0)?, number_at(options, 1)?)
+            mutate_sections(path, seed, rounds) catch { refused => fail told(refused) }
+        }
+        "whole" => {
+            if options.len() < 2 || (options[0] != "recorded" && options[0] != "everything") { fail usage() }
+            let rounds = number_at(options, 1)?
+            read_whole(path, options[0] == "everything", rounds) catch { refused => fail told(refused) }
+        }
+        "bench" => {
+            if options.len() < 3 { fail usage() }
+            bench_reads(path, options[0], options[1], std.num.max(number_at(options, 2)?, 1))?
+        }
+        "peek" => {
+            let numbers: Vec<u64> = []
+            for i in 0..5 { numbers.push(number_at(options, i)?) }
+            peek(path, numbers[0].to_u32(), numbers[1].to_u16(), numbers[2].to_u16(), numbers[3], numbers[4].to_i32()) catch { refused => fail told(refused) }
+        }
+        _ => fail usage()
+    }
+}
+
+fn told(refused: record.file.Refused) -> Failed { Failed { message: refused.text() } }
+
+priv fn usage() -> Failed { Failed { message: USAGE.clone() } }
+
+priv fn number_at(options: Vec<str>, at: u64) -> u64 fails { Failed } {
+    if at >= options.len() { fail usage() }
+    std.num.parse_u64(options[at]) catch { _ => fail Failed { message: "${options[at]} is not a number" } }
+}
+
+priv fn parse_digests(options: Vec<str>) -> DigestOptions fails { Failed } {
+    let asked = DigestOptions { run: .None, cells: .Today, spoil: .None }
+    let at: u64 = 0
+    while at < options.len() {
+        match options[at] {
+            "--out" => { at += 1 }
+            "--as-written" => asked.cells = .AsWritten
+            "--run" => {
+                asked.run = .Some(number_at(options, at + 1)?.to_u32())
+                at += 1
+            }
+            "--spoil" => {
+                asked.spoil = .Some(Spoiled {
+                    run: number_at(options, at + 1)?.to_u32(), table: number_at(options, at + 2)?.to_u16()
+                    column: number_at(options, at + 3)?.to_u16(), change: number_at(options, at + 4)?
+                })
+                at += 4
+            }
+            _ => fail usage()
+        }
+        at += 1
+    }
+    asked
+}
+
+/// Says how many sections there are and how they are stored, when all of them can be read.
+priv fn verify(path: str) -> std.bytes.Bytes needs { record.file.Reading } fails { record.file.Refused } {
+    let container = record.file.Container.open(path, .Today)?
+    defer container.close()
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let whole = container.verify(mut unpacker)?
+    let out = std.bytes.Bytes.new()
+    out.push_str("${whole.sections} sections, ${whole.raw_bytes} bytes, none damaged: ${whole.packed} packed, ${whole.lz4} lz4, ")
+    out.push_str("${whole.zstd} zstd, ${whole.zstd_on} zstd on another section\n")
+    out
+}

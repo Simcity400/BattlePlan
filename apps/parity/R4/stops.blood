@@ -1,0 +1,66 @@
+/// How long the work goes on after somebody asked for its end, at many moments of it.
+namespace parity_r4
+
+bundle Timed = { std.sys.Fs, codec.zstd.Library, std.tasks.Tasks, std.sys.Clock }
+
+/// Treats the recording once, then again and again with a stop at another moment each time, and does the same with the check.
+fn measure_stops(path: str, into: str, count: u64, mut out: std.bytes.Bytes) -> u8 needs { Timed } fails { record.write.NotWritten } {
+    let container = record.file.Container.open(path, .Today) catch { why => fail .Held(why) }
+    defer container.close()
+    let begun = std.perf.now_ns()
+    let never = record.write.Stop.new()
+    let _ = treat_once(container, into, never)?
+    let whole = std.perf.now_ns() - begun
+    let late: Vec<u64> = []
+    for i in 0..count {
+        let stop = record.write.Stop.new()
+        let (asked, ended) = scope {
+            let waits = fork { ask_later(stop, whole * (2 * i + 1) / (2 * count)) }
+            let done = try treat_once(container, "$into.cut", stop)
+            let ended = std.perf.now_ns()
+            let asked = waits.join_ok()
+            if done is .Ok(_) { (0u64, 0u64) } else { (asked, ended) }
+        }
+        if ended > asked { late.push(ended - asked) }
+    }
+    tell_late("treating ${whole / 1_000_000} ms", mut late, mut out)
+    let other = record.file.Container.open(into, .Today) catch { why => fail .Held(why) }
+    defer other.close()
+    let begun = std.perf.now_ns()
+    record.write.tells_the_same(container, other, never)?
+    let whole = std.perf.now_ns() - begun
+    let late: Vec<u64> = []
+    for i in 0..count {
+        let stop = record.write.Stop.new()
+        let (asked, ended) = scope {
+            let waits = fork { ask_later(stop, whole * (2 * i + 1) / (2 * count)) }
+            let done = try record.write.tells_the_same(container, other, stop)
+            let ended = std.perf.now_ns()
+            let asked = waits.join_ok()
+            if done is .Ok(_) { (0u64, 0u64) } else { (asked, ended) }
+        }
+        if ended > asked { late.push(ended - asked) }
+    }
+    tell_late("checking ${whole / 1_000_000} ms", mut late, mut out)
+    0
+}
+
+priv fn ask_later(stop: record.write.Stop, ns: u64) -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.sleep(std.time.millis((ns / 1_000_000).to_i64()))
+    let now = std.perf.now_ns()
+    stop.ask()
+    now
+}
+
+priv fn treat_once(container: record.file.Container, into: str, stop: record.write.Stop) -> record.write.Treated needs { Timed } fails { record.write.NotWritten } {
+    let _ = try std.sys.Fs.remove(into)
+    let fd = std.sys.Fs.open(into, .ReadWriteCreate) catch { error => fail .File(error) }
+    record.write.treat(container, move fd, [], [], [], record.write.SHARES, stop)?
+}
+
+priv fn tell_late(what: str, mut late: Vec<u64>, mut out: std.bytes.Bytes) needs { std.tasks.Tasks } {
+    late.sort()
+    if late.is_empty() { return out.push_str("$what: never stopped\n") }
+    let last = late.len() - 1
+    out.push_str("$what, ${late.len()} stops on ${std.tasks.Tasks.width()} threads: half within ${late[last / 2] / 1_000_000} ms, nine of ten within ${late[last * 9 / 10] / 1_000_000}, the longest ${late[last] / 1_000_000}\n")
+}

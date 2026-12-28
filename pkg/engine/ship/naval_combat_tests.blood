@@ -1,0 +1,295 @@
+namespace engine.ship
+
+priv const SEAS: u64 = 0x1000
+priv const BATTLE: u64 = 0x2000
+priv const PARTIES: [u64; 2] = [0x3000, 0x4000]
+priv const TEAMS: [u64; 2] = [0x5000, 0x6000]
+priv const FIGHTERS: [u64; 2] = [0x7000, 0x8000]
+priv const FRONT: u64 = 0x9000
+priv const BATTLES: u64 = 0xa000
+priv const PLANE: u64 = 0xa900
+priv const SEA_TABLE: u64 = 0xc000
+priv const SHIP_REFERENCE_51: u64 = (0xffff_ffff << 32) | 51
+priv const PLACE_ENTRY: u64 = 0xa500 + 42 * 8
+
+/// One battle at sea with one ship on each side. The defender's has no reference.
+priv fn battle() -> MadeGame {
+    let made = MadeGame.new(0xc000)
+    made.put_list(SEAS + engine.world.GameState.COMBATS.offset + 8, BATTLES, 1)
+    made.put_u64(BATTLES, BATTLE)
+    made.put_u64(BATTLE, NavalCombat.VTABLE_RVA.at)
+    made.put_u64(BATTLE + NavalCombat.HANDLE.offset, (0xffff_ffff << 32) | 4730)
+    made.put_u64(BATTLE + NavalCombat.ATTACKER.offset, PARTIES[0])
+    made.put_u64(BATTLE + NavalCombat.DEFENDER.offset, PARTIES[1])
+    made.put_u64(BATTLE + NavalCombat.PROVINCE.offset, FRONT)
+    made.put_u64(FRONT, engine.world.Province.VTABLE_RVA.at)
+    made.put_u32(FRONT + engine.world.Province.ID.offset, 42)
+    made.put_list(SEAS + engine.world.GameState.PROVINCES.offset, 0xa500, 43)
+    made.put_u64(PLACE_ENTRY, FRONT)
+    for i in 0u64..2 {
+        let party = PARTIES[i]
+        made.put_u64(party, NavalCombatant.VTABLE_RVA.at)
+        made.put_u64(party + NavalCombatant.COMBAT.offset, BATTLE)
+        made.put_u64(party + 0x2b0, 0xa680 + i * 0x20)
+        made.put_u64(0xa680 + i * 0x20, 0xa680 + i * 0x20)
+        made.put_list(party + NavalCombatant.GROUPS.offset, 0xa100 + i * 0x100, 1)
+        made.put_u64(0xa100 + i * 0x100, TEAMS[i])
+        made.put_i64(party + NavalCombatant.POSITIONING.offset, std.i64.MIN)
+        made.put_i64(party + NavalCombatant.ANTI_AIR.offset, std.i64.MAX)
+        made.put_u64(TEAMS[i], engine.parts.FexGroup.VTABLE_RVA.at)
+        made.put_u64(TEAMS[i] + engine.parts.FexGroup.SIDE.offset, party)
+        made.put_u64(TEAMS[i] + engine.parts.FexGroup.OPPONENT_GROUP.offset, TEAMS[1 - i])
+        made.put_list(TEAMS[i] + engine.parts.FexGroup.MEMBERS.offset, 0xa300 + i * 0x100, 1)
+        made.put_u64(0xa300 + i * 0x100, FIGHTERS[i])
+        made.put_u64(FIGHTERS[i], engine.army.FexMember.VTABLE_RVA.at)
+        made.put_u64(FIGHTERS[i] + engine.army.FexMember.GROUP.offset, TEAMS[i])
+        made.put_u64(FIGHTERS[i] + engine.army.FexMember.SHIP_HANDLE.offset, if i == 0 { SHIP_REFERENCE_51 } else { 0 })
+        made.put_i32(FIGHTERS[i] + engine.army.FexMember.BATTLE_SLOT.offset, -1)
+        made.put_u32(FIGHTERS[i] + engine.army.FexMember.OWNER.offset, std.u32.MAX)
+        made.put_u32(FIGHTERS[i] + engine.army.FexMember.STATE.offset, 0x8000_0020)
+    }
+    made
+}
+priv struct Fought { capture: NavalCombatCapture, combats: Vec<NavalCombatRow>, members: Vec<NavalCombatantRow> }
+priv fn fought(made: MadeGame) -> Fought {
+    let combats: Vec<NavalCombatRow> = []
+    let members: Vec<NavalCombatantRow> = []
+    let capture = provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        NavalCombat.walk_timed(SEAS, mut combats, mut members, { _ => 0u64 }).capture
+    }
+    Fought { capture: move capture, combats: move combats, members: move members }
+}
+priv fn unavailable(why: str) -> NavalCombatCapture { NavalCombatCapture { combats: .Unavailable(why.clone()), participants: .Unavailable(why.clone()) } }
+
+test "battle: a side without groups is sound, and every number keeps its bits" {
+    let made = battle()
+    let found = fought(made)
+    assert found.capture == NavalCombatCapture { combats: .Rows(1), participants: .Rows(2) }
+    let row = found.combats[0]
+    assert row.id == (0xffff_ffff << 32) | 4730 && row.province == 42 && row.attacker_positioning == std.i64.MIN && row.defender_anti_air == std.i64.MAX && row.registry_ordinal == 0
+    assert found.members[0] == NavalCombatantRow { combat: row.id, side: found.members[0].side, battle_slot: std.u32.MAX, ship: SHIP_REFERENCE_51, owner: std.u32.MAX, state: 0x8000_0020 }
+    assert found.members[1].ship == 0 && found.members[0].key() != found.members[1].key()
+    // The attackers' groups name those that they fight, so both sides are there.
+    made.put_list(PARTIES[1] + NavalCombatant.GROUPS.offset, 0, 0)
+    assert fought(made).capture == found.capture && fought(made).members == found.members
+}
+
+test "battle: who takes part does not depend on where it is, and the other way round" {
+    let stranger = battle()
+    stranger.put_u64(FIGHTERS[0] + engine.army.FexMember.GROUP.offset, TEAMS[1])
+    assert fought(stranger).capture == NavalCombatCapture { combats: .Rows(1), participants: .Unavailable("naval member identity or group back-reference mismatch") }
+    let nobody = battle()
+    nobody.put_u64(0xa300, 0)
+    assert fought(nobody).capture == NavalCombatCapture { combats: .Rows(1), participants: .Unavailable("null naval group member") }
+    let endless = battle()
+    endless.put_u32(PARTIES[0] + NavalCombatant.GROUPS.offset + 12, 3)
+    assert fought(endless).capture == NavalCombatCapture { combats: .Rows(1), participants: .Unavailable("naval side group array unreadable or invalid") }
+    let whole = fought(battle())
+    for address in [
+        PARTIES[0] + NavalCombatant.POSITIONING.offset, PARTIES[0] + NavalCombatant.ANTI_AIR.offset, PARTIES[1] + NavalCombatant.POSITIONING.offset, PARTIES[1] + NavalCombatant.ANTI_AIR.offset
+        BATTLE + NavalCombat.PROVINCE.offset, FRONT + engine.world.Province.ID.offset, PLACE_ENTRY
+    ] {
+        let made = battle()
+        made.take_away(address, 1)
+        let found = fought(made)
+        assert found.capture.combats is .Unavailable(_) && found.capture.participants == .Rows(2) && found.members == whole.members
+    }
+    for address in [PARTIES[0], PARTIES[0] + NavalCombatant.COMBAT.offset] {
+        let made = battle()
+        made.take_away(address, 1)
+        let found = fought(made)
+        assert found.capture.combats is .Unavailable(_) && found.capture.participants == found.capture.combats
+    }
+    let foreign = battle()
+    foreign.put_u64(PARTIES[0] + NavalCombatant.COMBAT.offset, BATTLE + 8)
+    foreign.take_away(PARTIES[0] + NavalCombatant.POSITIONING.offset, 8)
+    assert fought(foreign).capture == unavailable("naval side identity or combat back-reference mismatch")
+}
+
+test "battle: battles on land are passed over, and what is no battle refuses all" {
+    let made = battle()
+    made.put_list(SEAS + engine.world.GameState.COMBATS.offset + 8, BATTLES, 3)
+    made.put_u64(BATTLES + 8, 0xa800)
+    made.put_u64(BATTLES + 16, 0xa900)
+    made.put_u64(0xa800, engine.army.LandCombat.VTABLE_RVA.at)
+    made.put_u64(0xa900, engine.parts.LandBorderWarCombat.VTABLE_RVA.at)
+    assert fought(made).capture == NavalCombatCapture { combats: .Rows(1), participants: .Rows(2) }
+    let later = made.clone()
+    later.put_u64(BATTLES, 0xa800)
+    later.put_u64(BATTLES + 8, BATTLE)
+    assert fought(later).combats[0].registry_ordinal == 1
+    let odd = made.clone()
+    odd.put_u64(0xa900, NavalCombat.VTABLE_RVA.at + 8)
+    assert fought(odd).capture == unavailable("unclassified combat registry object")
+    made.put_u64(BATTLES + 16, 0)
+    assert fought(made).capture == unavailable("null combat registry entry")
+    let none = battle()
+    none.put_list(SEAS + engine.world.GameState.COMBATS.offset + 8, 0, 0)
+    assert fought(none).capture == NavalCombatCapture { combats: .Rows(0), participants: .Rows(0) }
+    none.put_list(SEAS + engine.world.GameState.COMBATS.offset + 8, std.u64.MAX - 3, 1)
+    let lost = fought(none)
+    assert lost.capture.combats is .Unavailable(_) && lost.capture.participants is .Unavailable(_)
+}
+
+test "battle: the province must stand in the game's list, and opposing groups must face each other" {
+    let made = battle()
+    made.put_u64(PLACE_ENTRY, FRONT + 8)
+    assert fought(made).capture == NavalCombatCapture { combats: .Unavailable("naval province registry pointer mismatch"), participants: .Rows(2) }
+    let turned = battle()
+    turned.put_u64(TEAMS[1] + engine.parts.FexGroup.SIDE.offset, PARTIES[0])
+    assert fought(turned).capture == NavalCombatCapture { combats: .Rows(1), participants: .Unavailable("naval opposing group identity or side mismatch") }
+}
+
+test "battle: thousands of battles are walked to the end" {
+    let entries: u64 = 2 * 4096 + 1
+    let naval: u64 = 8
+    let made = battle()
+    made.grow(0x10000 + entries * 8)
+    made.put_u64(0xa800, engine.army.LandCombat.VTABLE_RVA.at)
+    made.put_list(SEAS + engine.world.GameState.COMBATS.offset + 8, 0x10000, entries.to_u32())
+    for i in 0..entries { made.put_u64(0x10000 + i * 8, if i % 1024 == 1023 { BATTLE } else { 0xa800 }) }
+    let found = fought(made)
+    assert found.capture == NavalCombatCapture { combats: .Rows(naval), participants: .Rows(2 * naval) } && found.combats[naval - 1].registry_ordinal == 8191
+}
+
+/// The battle with all that its details need, and nothing that has a value.
+priv fn detailed() -> MadeGame {
+    let made = battle()
+    made.put_u8(PARTIES[0] + 0xd8, 1)
+    for fighter in FIGHTERS {
+        made.put_u64(fighter + engine.army.FexMember.SHIP_HANDLE.offset, 0)
+        for offset in [0x48u64, 0x68, 0x88, 0xa8] { made.put_u64(fighter + offset + 24, 15) }
+        made.put_i64(fighter + engine.army.FexMember.BUILD_COST_IC.offset, std.i64.MAX)
+        made.put_i64(fighter + engine.army.FexMember.CACHED_STRENGTH.offset, std.i64.MIN)
+        made.put_i64(fighter + engine.army.FexMember.ESCAPE_PROGRESS.offset, std.i64.MAX)
+        made.put_i32(fighter + engine.army.FexMember.RECEIVED_CRITICALS.offset, -1)
+        made.put_i64(fighter + engine.army.FexMember.RECEIVED_DAMAGE.offset, std.i64.MIN)
+    }
+    made.put_program(engine.world.ModifierDefinition.TABLE_RVA, SEA_TABLE)
+    made.put_program(engine.world.ModifierDefinition.ELIGIBILITY_CALLBACK_RVA, 0)
+    made.put_program(engine.world.ModifierDefinition.TRADE_FEATURE_FLAGS_RVA, 0)
+    made.grow(SEA_TABLE + 1024 * engine.world.ModifierDefinition.STRIDE)
+    made
+}
+priv struct Told { capture: NavalCombatCapture, rows: Vec<NavalCombatDetailsRow>, ships: Vec<NavalMemberDetailsRow>, lists: DetailBuffers }
+priv fn details_of(made: MadeGame) -> Told {
+    let rows: Vec<NavalCombatDetailsRow> = []
+    let ships: Vec<NavalMemberDetailsRow> = []
+    let lists = DetailBuffers.new()
+    let capture = provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
+        NavalCombatDetails.walk_details_timed(SEAS, mut rows, mut ships, mut lists, { _ => 0u64 }).capture
+    }
+    Told { capture: move capture, rows: move rows, ships: move ships, lists: move lists }
+}
+
+test "details: a custom sea that cannot be read says so and leaves the battle" {
+    let made = detailed()
+    let area: u64 = 0xb000
+    let template: u64 = 0xb800
+    made.put_u64(FRONT + engine.world.Province.STRATEGIC_REGION.offset, area)
+    made.put_u64(area, engine.world.StrategicRegion.VTABLE_RVA.at)
+    made.put_u32(area + engine.world.StrategicRegion.ID.offset, 94)
+    made.put_u64(area + engine.world.StrategicRegion.TEMPLATE.offset, template)
+    made.put_u64(template, engine.world.StrategicRegion.TEMPLATE_VTABLE_RVA.at)
+    made.put_u32(template + 0x140, 1)
+    made.put_u32(template + 0x144, 1)
+    let told = details_of(made)
+    assert told.capture.combats == .Rows(1) && told.rows[0].custom_sea.is_none() && told.rows[0].custom_sea_error == .Some("weather manager pointer unreadable or absent")
+}
+
+test "details: the task forces of a side keep their order, and each is one" {
+    let made = detailed()
+    let forces = [(0xa800u64, (900u64 << 32) | 61), (0xa900, (244 << 32) | 61)]
+    made.put_list(PARTIES[0] + NavalCombatant.UNITS.offset, 0xa700, 2)
+    for i in 0u64..2 {
+        let (force, reference) = forces[i]
+        made.put_u64(0xa700 + i * 8, force)
+        made.put_u64(force, TaskForce.VTABLE_RVA.at)
+        made.put_u64(force + 0x10, TaskForce.SECONDARY_VTABLE_RVA.at)
+        made.put_u64(force + 0x18, reference)
+    }
+    let told = details_of(made)
+    assert told.capture.combats == .Rows(1) && told.rows[0].sides[0].units == [0, 2] && told.rows[0].sides[1].units == [2, 0]
+    assert told.lists.side_units == [forces[0].1, forces[1].1].to_vec()
+    made.put_u64(0xa900, Ship.VTABLE_RVA.at)
+    assert details_of(made).capture.combats is .Unavailable(_)
+}
+
+test "details: a side without an admiral has none, whoever led it last" {
+    let made = detailed()
+    made.put_u64(PARTIES[0] + 0x118, std.u64.MAX)
+    let told = details_of(made)
+    assert told.capture.combats == .Rows(1) && told.rows[0].sides[0].commander == 0 && told.rows[0].sides[0].commander_inputs == [0, 0]
+    made.put_u64(PARTIES[0] + NavalCombatant.COMMANDER.offset, std.u64.MAX)
+    assert details_of(made).capture.combats is .Unavailable(_)
+}
+
+test "details: planes from outside belong to the group they first flew for" {
+    let made = detailed()
+    made.put_u64(PLANE, engine.army.FexAir.VTABLE_RVA.at)
+    made.put_u64(PLANE + 8, TEAMS[0])
+    made.put_u64(PLANE + 0x88 + 24, 15)
+    made.put_u64(0xa880, PLANE)
+    made.put_list(TEAMS[0] + 0x58, 0xa880, 1)
+    made.put_list(PARTIES[0] + 0x100, 0xa880, 1)
+    let told = details_of(made)
+    assert told.capture.combats == .Rows(1) && told.rows[0].sides[0].planes == [0, 2] && told.lists.planes.len() == 2 && told.lists.planes[0].source == 0 && told.lists.planes[1].source == 2
+    made.put_list(TEAMS[0] + 0x58, 0, 0)
+    made.put_u64(PLANE + 8, 0)
+    assert details_of(made).capture.combats == .Rows(1)
+    made.put_u64(PLANE + 8, TEAMS[1])
+    assert details_of(made).capture.combats is .Unavailable(_)
+}
+
+test "details: groups, ships and planes come in any number, and a group counts once" {
+    let array: u64 = 0x80000
+    let crowd = detailed()
+    crowd.grow(0x200000 + 8193 * 0x100)
+    crowd.put_list(PARTIES[0] + NavalCombatant.GROUPS.offset, array, 8193)
+    for i in 0u64..8192 {
+        let group = 0x200000 + i * 0x100
+        crowd.put_u64(array + i * 8, group)
+        crowd.put_u64(group, engine.parts.FexGroup.VTABLE_RVA.at)
+        crowd.put_u64(group + engine.parts.FexGroup.SIDE.offset, PARTIES[0])
+    }
+    crowd.put_u64(array + 8192 * 8, TEAMS[0])
+    let told = details_of(crowd)
+    assert told.capture == NavalCombatCapture { combats: .Rows(1), participants: .Rows(2) } && told.ships[0].group_index == 8192 && told.ships[1].group_index == 0
+    crowd.put_u64(array, TEAMS[0])
+    assert details_of(crowd).capture.participants == .Unavailable("naval duplicate forward group")
+
+    let fleet = detailed()
+    fleet.grow(0x120000)
+    fleet.put_list(TEAMS[0] + engine.parts.FexGroup.MEMBERS.offset, array, 65_537)
+    for i in 0u64..65_537 { fleet.put_u64(array + i * 8, FIGHTERS[0]) }
+    let many = details_of(fleet)
+    assert many.capture.participants == .Rows(65_538) && many.ships[65_536].member_index == 65_536
+
+    let swarm = detailed()
+    swarm.grow(0x120000)
+    swarm.put_u64(PLANE, engine.army.FexAir.VTABLE_RVA.at)
+    swarm.put_u64(PLANE + 8, TEAMS[0])
+    swarm.put_u64(PLANE + 0x88 + 24, 15)
+    swarm.put_list(TEAMS[0] + 0x58, array, 16_385)
+    for i in 0u64..16_385 { swarm.put_u64(array + i * 8, PLANE) }
+    let sky = details_of(swarm)
+    assert sky.capture.combats == .Rows(1) && sky.rows[0].sides[0].planes == [0, 16_385] && sky.lists.planes.len() == 16_385
+}
+
+test "details: a plane has as many wings as it says" {
+    let count: u64 = 257
+    let made = battle()
+    made.put_u64(PLANE, engine.army.FexAir.VTABLE_RVA.at)
+    made.put_u64(PLANE + 8, TEAMS[0])
+    made.grow(0xc000 + count * 16)
+    made.put_list(PLANE + 0x28, 0xc000, count.to_u32())
+    made.put_list(PLANE + 0x40, 0xc000 + count * 8, count.to_u32())
+    for i in 0..count { made.put_u64(0xc000 + i * 8, i + 1) }
+    let wings: Vec<u64> = []
+    let kinds: Vec<u32> = []
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let row = plane_details(PLANE, TEAMS[0], mut wings, mut kinds)?
+        assert row.wings == [[0, count], [count, count]] && row.wing_types == [0, count]
+    }
+    for i in 0..count { assert wings[i] == i + 1 && wings[count + i] == 0 && kinds[i] == std.u32.MAX }
+}

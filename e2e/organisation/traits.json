@@ -1,0 +1,30 @@
+{
+ "about": "A tank maker: its tree of traits, a locked and an unlocked trait hovered, the policy hovered, the history and the policies",
+ "recording": "long8",
+ "stack": "campaign",
+ "runs": 5,
+ "chance": {"why": "the small pictures of the companies in the table behind the window are scaled from one of two sizes, another choice in every run",
+  "dark@1": {"*": [[236, 188, 265, 676]]}, "light@1.5": {"*": [[354, 283, 397, 1144]]}},
+ "looks": ["dark@1", "light@1.5"],
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "60820000", "--timeout", "600"],
+  ["app", "page", "--new", "Windows", "--no-settle"],
+  ["app", "page", "Windows", "--add", "industrial-organisations/default"],
+  ["app", "widget", "Industrial Organisations", "--option", "country=GER"],
+  ["app", "widget", "Industrial Organisations", "--expand"],
+  {"row": "Henschel", "in": "Industrial Organisations"},
+  {"keep": "traits"},
+  {"hover": [714, 366]},
+  {"keep": "trait-hovered"},
+  {"hover": [954, 470]},
+  {"keep": "unlocked-trait-hovered"},
+  {"hover": "Cutting Corners", "in": "Military Industrial Organisation"},
+  {"keep": "policy-hovered"},
+  {"click": "History", "in": "Military Industrial Organisation"},
+  {"keep": "history"},
+  {"click": "Traits", "in": "Military Industrial Organisation"},
+  {"click": "Cutting Corners", "in": "Military Industrial Organisation"},
+  {"keep": "policies"}
+ ]
+}

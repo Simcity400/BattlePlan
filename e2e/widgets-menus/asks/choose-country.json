@@ -1,0 +1,21 @@
+{
+ "about": "A widget without a country asks for one by a button that a click, a key and a screen reader press, and draws once it is chosen; a name that nobody has finds nothing",
+ "from": ["acceptance.rs choosing_a_country_from_the_prompt_draws_the_tile_and_unknown_countries_say_so_by_name"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"custom": [{"view": "factories/country", "cell": ["0", 0, "1/2", 10]}]}},
+  {"play": [{"opened": "$(campaign)"}, [2, "settle", 2]], "points": true,
+   "so": [
+    "widget(it, 1).body == 'choose'",
+    "button = node(it, 'Choose Country', 'Button')",
+    "'Click' in button.actions and size(button.bounds)[0] < size(widget(it, 1).shown)[0]",
+    "tile = widget(it, 1).shown",
+    "spot = middle(parts(it, 1, 'Button', 'Choose Country')[0].shown)"]},
+  {"play": [{"opened": "$(campaign)"}, [2, "settle", 2], {"a11y-click": "Choose Country"}, 2, {"snapshot": "by_reader"}, {"key": "Escape"}, 2, {"click": "$([tile[0] + 16, tile[1] + 80])"}, 1, {"key": "Enter"}, 2, {"snapshot": "by_key"}, {"key": "Escape"}, 2, {"click": "$(spot)"}, 2, {"snapshot": "by_click"}, {"press": "Find A Country"}, 1, {"text": "Narnia"}, 2, {"snapshot": "unknown"}, {"press": "Find A Country"}, 1, {"key": "ctrl+A"}, {"text": "Zedland"}, 2, {"press": "Zedland (ZZA)"}, 2, "settle", 2, "settle", 2], "points": true,
+   "so": [
+    "all(seen.popover == 1 for seen in (by_reader, by_key, by_click))",
+    "on(by_click, 'Find A Country') and on(unknown, 'No Matching Countries')",
+    "told_of = lambda seen, place: [text for part in parts(seen, place) for text in (part.name, part['value']) if text]",
+    "it.popover is None and widget(it, 1).body == 'picture' and any('Zedland' in text for text in told_of(it, 1))"]}
+ ]
+}

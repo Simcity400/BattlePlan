@@ -1,0 +1,37 @@
+{
+ "about": "An ally whose starting navy has no admiral does not fight under the host's",
+ "from": ["#2060 naval_simulator.rs an_ally_without_an_admiral_does_not_fight_under_the_host"],
+ "folders": {"unled": "navy-no-admiral"},
+ "stack": "navy",
+ "drawn": true,
+ "steps": [
+  {"check": [
+    "painted = run + '/painted'",
+    "blended = 'BlendState BlendState\\n{\\n\\tBlendEnable = yes\\n\\tSourceBlend = \"src_alpha\"\\n\\tDestBlend = \"inv_src_alpha\"\\n}\\n\\nEffect '"]},
+  {"for": "part", "in": "$(below(game))", "do": [{"copy": ["$(game)/$(part)", "$(painted)/$(part)"]}]},
+  {"for": "effect", "in": ["buttonstate", "text"], "do": [
+    {"write": "$(painted)/gfx/FX/$(effect).shader", "text": "$(text(game + '/gfx/FX/' + effect + '.shader').replace('Effect ', blended, 1))"}]},
+  {"check": [
+    "designs = read_json(repository + '/e2e/naval-simulator/battles/designs.json')",
+    "kinds = [design.name for design in designs]",
+    "fleet = lambda tag, mission, risk, ships: {'nations': [{'tag': tag, 'technologies': ['zz_shipwrights'], 'designs': designs, 'forces': [{'name': tag + ' Line', 'mission': mission, 'risk': risk, 'ships': [{'design': kinds.index(name), 'count': count} for name, count in ships.items()]}]}]}",
+    "battle = lambda own, rival, opening: {'name': '', 'sides': [own, rival], 'conditions': {'terrain': 'zz_deeps', 'month': 6, 'day': 12, 'start_hour': 7, 'sunrise': 5, 'sunset': 20, 'opening': opening}}",
+    "versus = lambda own, rival: battle(fleet('ZZA', 'StrikeForce', 'AlwaysEngage', own), fleet('ZZB', 'StrikeForce', 'AlwaysEngage', rival), 'InBattle')"]},
+  {"write": "$(run)/battles/hosted.json", "json": {"Battle": "$(changed(versus({'Anvil': 2}, {'Anvil': 2}), 'sides.0.commander', {'name': 'Marsk', 'level': 3, 'attack': 3, 'defence': 3, 'maneuvering': 3, 'coordination': 3}))"}},
+  [["simulator", "setup", "$(run)/battles/hosted.json"], "hosted = it.code",
+    "it.held.Battle.sides[0].commander.name == 'Marsk' and it.held.Battle.sides[0].commander.level == 3"],
+  {"check": [
+    "still = [2, 'settle', 2, 'settle', 2]",
+    "pressed = lambda label: [{'press': label}, still]",
+    "typed = lambda field, said: [{'press': field}, 1, {'key': 'ctrl+A'}, {'text': said}, 2]",
+    "pasted = lambda code: [pressed('Share'), {'until': {'label': 'Paste A Code', 'frames': 6000}}, typed('Paste A Code', code), pressed('Use Code')]"]},
+  {"fresh": "page"},
+  {"play": ["settle", 2, {"press": "Naval Simulator"}, {"until": {"label": "Add To Compare", "frames": 6000}}, "$(still)", "$(pasted(hosted))",
+            "$(pressed('Choose A Fleet: Zedland'))", "$(pressed('Add An Ally'))", "$(pressed('Starting Navies'))", "$(pressed('Bexmark'))",
+            "$(pressed('Zedland +1 Task Forces'))", "$(pressed('Bexmark'))", "$(pressed('Condition'))"],
+   "with": ["--recording", "$(unled)/navy.battleplan", "--game", "$(painted)", "--user", "$(unled)/user"], "size": "1600x1000", "points": true,
+   "so": [
+    "'panicked at' not in err",
+    "[each.value for each in it.accessibility if each.label == 'Task Force Admiral'][:1] == ['No Admiral']"]}
+ ]
+}

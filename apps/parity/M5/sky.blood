@@ -1,0 +1,99 @@
+/// What the files of particles and lights say, and runs of the weather and of what hangs on things.
+namespace parity_m5
+
+/// A picture of the weather, as the cases give it.
+struct Step {
+    camera: map.base.Camera
+    size: [u32; 2]
+    clock: f32
+    /// The hour's weather, and whether time jumped to it.
+    hour: Option<(map.ground.WeatherHour, bool)>
+    is_on: bool
+    events: Vec<map.ground.EffectEvent>
+}
+
+fn Input.step(mut input: Input, bench: Bench, weather: map.ground.Weather, names: Vec<str>, lights: Vec<str>) -> Step {
+    let (camera, size) = input.camera(bench.basis)
+    let clock = input.f()
+    let is_on = input.u() != 0
+    let hour: Option<(map.ground.WeatherHour, bool)> = .None
+    if input.u() != 0 {
+        let n = input.words(4)
+        let own = map.ground.WeatherHour { line: n[0].to_u64(), hour: n[1].to_i32() }
+        for _ in 0..n[3] {
+            let kind = input.words(2)
+            own.kinds.push((kind[0], kind[1]))
+        }
+        hour = .Some((own, n[2] != 0))
+    }
+    let events: Vec<map.ground.EffectEvent> = []
+    for _ in 0..input.u() {
+        let n = input.words(6)
+        let end = input.f()
+        let t = input.floats(12)
+        let age = input.f()
+        events.push(map.ground.EffectEvent {
+            key: [n[0].to_u64(), 0], age, seed: n[3], hidden: n[4] != 0, ends: if n[5] != 0 { .Some(end) } else { .None }
+            particle: if n[1] == 0 { .None } else { weather.particle(names[n[1].to_u64() % names.len()]) }, light: if n[2] == 0 { .None } else { weather.light(lights[n[2].to_u64() % lights.len()]) }
+            transform: content.map.mesh.Transform { basis: [[t[0], t[1], t[2]], [t[3], t[4], t[5]], [t[6], t[7], t[8]]], translation: [t[9], t[10], t[11]] }
+        })
+    }
+    Step { camera, size, clock, hour, is_on, events }
+}
+
+/// What a step leaves behind besides what `WeatherShown` holds.
+struct Heard {
+    lights: Vec<map.ground.Light> = []
+    sounds: Vec<map.ground.WeatherSoundNow> = []
+}
+
+fn advance(mut shown: map.ground.WeatherShown, weather: map.ground.Weather, step: Step) -> Heard needs { sys.maths.C } {
+    if step.hour is .Some(own) { shown.take(weather, own.0, own.1) }
+    let out = Heard {}
+    let finished: Vec<u32> = []
+    shown.advance(weather, step.camera, step.size, step.clock, step.is_on, step.events, mut out.lights, mut finished)
+    shown.sounds_at(weather, step.camera, step.clock, mut out.sounds)
+    out
+}
+
+fn weather(bench: Bench, mut card: wgpu.Card, mut out: Out) needs { All } fails { Broken } {
+    let notes: Vec<str> = []
+    let part = weather_of(bench, mut card, mut notes)?
+    defer part.release()
+    let (names, lights) = part.told_names()
+    out.lines("withheld", notes)
+    out.lines("names", names)
+    out.lines("lights", lights)
+    for piece in part.told() { out.words(piece.0, piece.1) }
+    let input = Input.open(bench.args[6])?
+    for run in 0..input.u() {
+        let shown = map.ground.WeatherShown.new(part)
+        for at in 0..input.u() {
+            let step = input.step(bench, part, names, lights)
+            let heard = advance(mut shown, part, step)
+            let words: Vec<u32> = []
+            shown.told(mut words)
+            out.words("run $run step $at: particles", words)
+            words.clear()
+            for own in heard.lights { for value in [own.position[0], own.position[1], own.position[2], own.radius, own.color[0], own.color[1], own.color[2], own.intensity, own.falloff] { words.push(value.to_bits()) } }
+            out.words("run $run step $at: lights", words)
+            let lines: Vec<str> = []
+            for own in heard.sounds { lines.push("${own.effect} ${[own.position[0].to_bits(), own.position[1].to_bits(), own.position[2].to_bits(), own.age.to_bits()].to_vec()}") }
+            lines.push("moving ${shown.moving}")
+            shown.refusals.for_each { why => lines.push(why.clone()) }
+            out.lines("run $run step $at: sounds", lines)
+        }
+    }
+    let tiles = map.ground.LightTiles.open(card) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+    let writes = map.base.Writes {}
+    let words: Vec<u32> = []
+    for _ in 0..input.u() {
+        let (camera, _) = input.camera(bench.basis)
+        let own = input.lights()
+        tiles.lay(camera, own, mut writes)
+        tiles.told(mut words)
+        writes.forget()
+    }
+    tiles.release()
+    out.words("light tiles", words)
+}

@@ -1,0 +1,216 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Simcity400 <64632025+Simcity400@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 11:25:36 +1100
+Subject: [PATCH 54/85] perf(link): a unit names its own types, not all that
+ they reach
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ compiler/link/plan_unit.blood         |   1 +
+ compiler/link/plan_unit/compact.blood | 183 ++++++++++++++++++++++++++
+ 2 files changed, 184 insertions(+)
+ create mode 100644 compiler/link/plan_unit/compact.blood
+
+diff --git a/compiler/link/plan_unit.blood b/compiler/link/plan_unit.blood
+index 8fa290fb..1f95d64d 100644
+--- a/compiler/link/plan_unit.blood
++++ b/compiler/link/plan_unit.blood
+@@ -433,6 +433,7 @@ priv fn plan_finish(move write_env: blood.cfg.WriteEnv, move planned: blood.cfg.
+         blood.prove.BirFault { kind: blood.prove.VerifyKind.Ownership { rule }, origin, .. } => fail blood.Unsupported { feature: blood.Feature.Ownership, site: blood.prove.origin_site(origin), rule: blood.prove.own_rule_code(rule) }
+     }
+     let frames = plan_frames_for(write_env.module, f, planned.plan.temps.flags, planned.plan.loans.rows.len().to_u32())?
++    compact_unit_tables(mut f, mut frames, mut write_env.module.types, mut write_env.unit_refs, write_env.module.refs)?
+     let strings: Vec<str> = write_env.module.strings
+     let index = compiler.TableIndex.new()
+     let (function, body) = write_exact_table_owned(move f, move frames, mut strings, mut index, 0)?
+diff --git a/compiler/link/plan_unit/compact.blood b/compiler/link/plan_unit/compact.blood
+new file mode 100644
+index 00000000..433c0149
+--- /dev/null
++++ b/compiler/link/plan_unit/compact.blood
+@@ -0,0 +1,183 @@
++/// A unit's tables without what only its planning needed. To lay a struct out, planning interns the
++/// types of all its fields and theirs in turn (`plan_lay_out`), so a function that names one large
++/// struct listed hundreds of types and a ref for each, and in a large program these lists were most
++/// of every body: work and bytes grew with functions times types. Every later reader closes over a
++/// layout by itself (`nominal_closure_mut`, `nominal_closure_stamp`, the close's
++/// `open_layout_closure`, the shards' dependency index), so a unit names its own types alone.
++namespace blood.link;
++
++/// Marks what a planned body names, then numbers it anew in the old order.
++priv struct UnitNames { types: Vec<bool>, refs: Vec<bool>, todo: Vec<u32> = [], found: Vec<compiler.OpOperand> = [] }
++
++priv fn UnitNames.ty(mut n: UnitNames, id: u32) fails { blood.Unsupported } {
++    if id.to_u64() >= n.types.len() { fail link_stop(LinkStop.BadIndex) }
++    if !n.types[id.to_u64()] { n.types[id.to_u64()] = true; n.todo.push(id) }
++}
++
++priv fn UnitNames.ref_(mut n: UnitNames, id: u32) fails { blood.Unsupported } {
++    if id.to_u64() >= n.refs.len() { fail link_stop(LinkStop.BadIndex) }
++    n.refs[id.to_u64()] = true
++}
++
++/// Marks the operands gathered in `found`.
++priv fn UnitNames.take_found(mut n: UnitNames) fails { blood.Unsupported } {
++    for i in 0..n.found.len() {
++        match n.found[i] {
++            compiler.OpOperand.Type { id } => UnitNames.ty(mut n, id)?
++            compiler.OpOperand.Layout { id } | compiler.OpOperand.Callee { id } | compiler.OpOperand.Quote { id } | compiler.OpOperand.Const { id } => UnitNames.ref_(mut n, id)?
++        }
++    }
++    n.found.clear()
++}
++
++priv fn unit_names_of(f: compiler.BirFunction, frames: compiler.BirFrames, mut n: UnitNames) fails { blood.Unsupported } {
++    UnitNames.ref_(mut n, f.def)?
++    UnitNames.ty(mut n, f.return_type)?
++    for p in f.params { UnitNames.ty(mut n, p.ty)? }
++    for s in f.slots { UnitNames.ty(mut n, s.ty)? }
++    for t in f.reg_types { UnitNames.ty(mut n, t)? }
++    if f.fails is Option.Some(e) {
++        UnitNames.ref_(mut n, e.def)?
++        for g in e.group { UnitNames.ref_(mut n, g)? }
++        for v in e.variants { for x in v.fields { UnitNames.ty(mut n, x.ty)? } }
++    }
++    for b in f.blocks {
++        for inst in b.insts {
++            compiler.BirIds.push_operands(inst.op, mut n.found)
++            compiler.BirIds.push_operands(inst.ownership, mut n.found)
++        }
++        compiler.BirIds.push_operands(b.term, mut n.found)
++        UnitNames.take_found(mut n)?
++    }
++    compiler.BirIds.push_operands(frames.flags, mut n.found)
++    for b in frames.blocks {
++        for inst in b.insts {
++            compiler.BirIds.push_operands(inst.before, mut n.found)
++            compiler.BirIds.push_operands(inst.after, mut n.found)
++        }
++        for edge in b.edges { compiler.BirIds.push_operands(edge, mut n.found) }
++    }
++    UnitNames.take_found(mut n)?
++}
++
++/// Closes the marks: a type names its parts and its ref, a ref the refs and types it is made of.
++priv fn unit_names_close(types: Vec<compiler.BirTypeNode>, refs: Vec<blood.UnitRef>, mut n: UnitNames) fails { blood.Unsupported } {
++    let walked = Vec.filled<bool>(refs.len(), false)
++    loop {
++        while n.todo.len() != 0 {
++            let id = n.todo.pop() ?? break
++            match types[id.to_u64()] {
++                compiler.BirTypeNode.Struct { def } | compiler.BirTypeNode.Enum { def } => UnitNames.ref_(mut n, def)?
++                compiler.BirTypeNode.Tuple { items } => for t in items { UnitNames.ty(mut n, t)? }
++                compiler.BirTypeNode.Array { elem, .. } | compiler.BirTypeNode.Slice { elem } | compiler.BirTypeNode.Buf { elem }
++                | compiler.BirTypeNode.View { elem } | compiler.BirTypeNode.Mut { elem } | compiler.BirTypeNode.RuntimeCell { elem, .. } => UnitNames.ty(mut n, elem)?
++                compiler.BirTypeNode.Fn { params, ret } | compiler.BirTypeNode.Closure { params, ret, .. } => {
++                    for p in params { UnitNames.ty(mut n, p.ty)? }
++                    UnitNames.ty(mut n, ret)?
++                }
++                compiler.BirTypeNode.Unit | compiler.BirTypeNode.Bool | compiler.BirTypeNode.Scalar | compiler.BirTypeNode.Str | compiler.BirTypeNode.Simd => ()
++            }
++        }
++        // A ref names only refs before it or beside it, so few passes settle them.
++        let more = false
++        for i in 0..refs.len() {
++            if !n.refs[i] || walked[i] { continue }
++            walked[i] = true
++            more = true
++            match refs[i] {
++                blood.UnitRef.Slot { evidence, .. } | blood.UnitRef.Member { evidence, .. } => for e in evidence { UnitNames.ref_(mut n, e)? }
++                blood.UnitRef.Impl { inner, .. } => for e in inner { UnitNames.ref_(mut n, e)? }
++                blood.UnitRef.ImplOp { imp, .. } => UnitNames.ref_(mut n, imp)?
++                blood.UnitRef.ResultOf { owner } => UnitNames.ref_(mut n, owner)?
++                blood.UnitRef.CallbackResult { fields } => for t in fields { UnitNames.ty(mut n, t)? }
++                blood.UnitRef.Here | blood.UnitRef.QuoteDef { .. } | blood.UnitRef.Closure { .. } => ()
++            }
++        }
++        if !more && n.todo.len() == 0 { break }
++    }
++}
++
++/// Each kept entry's new number; one that goes keeps none, and nothing asks for it.
++priv fn unit_numbers(kept: Vec<bool>) -> Vec<u32> {
++    let next: u32 = 0u32
++    let out: Vec<u32> = Vec.with_capacity(kept.len())
++    for k in kept { out.push(if k { next } else { std.u32.MAX }); if k { next += 1u32 } }
++    out
++}
++
++priv fn unit_renumber_type(node: compiler.BirTypeNode, maps: compiler.BirIdMap) -> compiler.BirTypeNode {
++    match node {
++        compiler.BirTypeNode.Struct { def } => compiler.BirTypeNode.Struct { def: maps.defs[def.to_u64()] }
++        compiler.BirTypeNode.Enum { def } => compiler.BirTypeNode.Enum { def: maps.defs[def.to_u64()] }
++        compiler.BirTypeNode.Tuple { items } => compiler.BirTypeNode.Tuple { items: compiler.mapped_ids(maps.types, items) }
++        compiler.BirTypeNode.Array { elem, len } => compiler.BirTypeNode.Array { elem: compiler.mapped_id(maps.types, elem), len }
++        compiler.BirTypeNode.Slice { elem } => compiler.BirTypeNode.Slice { elem: compiler.mapped_id(maps.types, elem) }
++        compiler.BirTypeNode.Buf { elem } => compiler.BirTypeNode.Buf { elem: compiler.mapped_id(maps.types, elem) }
++        compiler.BirTypeNode.View { elem } => compiler.BirTypeNode.View { elem: compiler.mapped_id(maps.types, elem) }
++        compiler.BirTypeNode.Mut { elem } => compiler.BirTypeNode.Mut { elem: compiler.mapped_id(maps.types, elem) }
++        compiler.BirTypeNode.RuntimeCell { kind, elem } => compiler.BirTypeNode.RuntimeCell { kind, elem: compiler.mapped_id(maps.types, elem) }
++        compiler.BirTypeNode.Fn { params, ret } => compiler.BirTypeNode.Fn { params: [compiler.BirFnParam { ty: compiler.mapped_id(maps.types, p.ty), convention: p.convention } for p in params], ret: compiler.mapped_id(maps.types, ret) }
++        compiler.BirTypeNode.Closure { params, ret, forwards_fails } => compiler.BirTypeNode.Closure { params: [compiler.BirFnParam { ty: compiler.mapped_id(maps.types, p.ty), convention: p.convention } for p in params], ret: compiler.mapped_id(maps.types, ret), forwards_fails }
++        compiler.BirTypeNode.Unit | compiler.BirTypeNode.Bool | compiler.BirTypeNode.Scalar | compiler.BirTypeNode.Str | compiler.BirTypeNode.Simd => node.clone()
++    }
++}
++
++priv fn unit_renumber_ref(r: blood.UnitRef, maps: compiler.BirIdMap) -> blood.UnitRef {
++    match r {
++        blood.UnitRef.Slot { slot, type_args, evidence } => blood.UnitRef.Slot { slot: slot.clone(), type_args: type_args.clone(), evidence: compiler.mapped_ids(maps.defs, evidence) }
++        blood.UnitRef.Member { index, type_args, evidence } => blood.UnitRef.Member { index, type_args: type_args.clone(), evidence: compiler.mapped_ids(maps.defs, evidence) }
++        blood.UnitRef.Impl { slot, type_args, inner } => blood.UnitRef.Impl { slot: slot.clone(), type_args: type_args.clone(), inner: compiler.mapped_ids(maps.defs, inner) }
++        blood.UnitRef.ImplOp { imp, op } => blood.UnitRef.ImplOp { imp: maps.defs[imp.to_u64()], op }
++        blood.UnitRef.ResultOf { owner } => blood.UnitRef.ResultOf { owner: maps.defs[owner.to_u64()] }
++        blood.UnitRef.CallbackResult { fields } => blood.UnitRef.CallbackResult { fields: compiler.mapped_ids(maps.types, fields) }
++        blood.UnitRef.Here | blood.UnitRef.QuoteDef { .. } | blood.UnitRef.Closure { .. } => r.clone()
++    }
++}
++
++priv fn unit_renumber_ops(mut f: compiler.BirFunction, mut frames: compiler.BirFrames, maps: compiler.BirIdMap) {
++    f.def = maps.defs[f.def.to_u64()]
++    f.return_type = maps.types[f.return_type.to_u64()]
++    for i in 0..f.params.len() { f.params[i].ty = maps.types[f.params[i].ty.to_u64()] }
++    for i in 0..f.slots.len() { f.slots[i].ty = maps.types[f.slots[i].ty.to_u64()] }
++    for i in 0..f.reg_types.len() { f.reg_types[i] = maps.types[f.reg_types[i].to_u64()] }
++    if f.fails is Option.Some(e) {
++        f.fails = Option.Some(compiler.BirEnumDef {
++            def: maps.defs[e.def.to_u64()], group: compiler.mapped_ids(maps.defs, e.group), repr: e.repr, align: e.align, linear: e.linear, copy: e.copy
++            variants: [compiler.BirVariantDef {
++                name: v.name.clone(), field_ranges: v.field_ranges.clone()
++                fields: [compiler.BirField { name: x.name.clone(), ty: maps.types[x.ty.to_u64()], align: x.align, private: x.private } for x in v.fields]
++            } for v in e.variants]
++        })
++    }
++    for b in 0..f.blocks.len() {
++        for i in 0..f.blocks[b].insts.len() {
++            compiler.BirIds.map_ids_mut(mut f.blocks[b].insts[i].op, maps)
++            compiler.BirIds.map_ids_mut(mut f.blocks[b].insts[i].ownership, maps)
++        }
++        compiler.BirIds.map_ids_mut(mut f.blocks[b].term, maps)
++    }
++    compiler.BirIds.map_ids_mut(mut frames.flags, maps)
++    for b in 0..frames.blocks.len() {
++        for i in 0..frames.blocks[b].insts.len() {
++            compiler.BirIds.map_ids_mut(mut frames.blocks[b].insts[i].before, maps)
++            compiler.BirIds.map_ids_mut(mut frames.blocks[b].insts[i].after, maps)
++        }
++        for i in 0..frames.blocks[b].edges.len() { compiler.BirIds.map_ids_mut(mut frames.blocks[b].edges[i], maps) }
++    }
++}
++
++/// Drops each type and each layout ref that `f` names neither itself nor through one it names, and
++/// numbers the rest anew in their order. Refs to code and constants all stay: they are the
++/// function's calls and data. `roles[i]` is what planning made ref `i` for.
++fn compact_unit_tables(mut f: compiler.BirFunction, mut frames: compiler.BirFrames, mut types: Vec<compiler.BirTypeNode>, mut refs: Vec<blood.UnitRef>, roles: Vec<compiler.BirRef>) fails { blood.Unsupported } {
++    // Wired evidence and capability rows name refs of their own; planning makes none.
++    if f.wired.len() != 0 || f.needs.len() != 0 || f.call_caps.len() != 0 || f.call_muts.len() != 0 { return }
++    let n = UnitNames { types: Vec.filled<bool>(types.len(), false), refs: [i == 0 || i >= roles.len() || !(roles[i] is compiler.BirRef.Layout) for i in 0..refs.len()] }
++    unit_names_of(f, frames, mut n)?
++    unit_names_close(types, refs, mut n)?
++    if !n.types.contains(false) && !n.refs.contains(false) { return }
++    let maps = compiler.BirIdMap { regs: [], slots: [], types: unit_numbers(n.types), defs: unit_numbers(n.refs) }
++    unit_renumber_ops(mut f, mut frames, maps)
++    types = [unit_renumber_type(types[i], maps) for i in 0..types.len() if n.types[i]]
++    refs = [unit_renumber_ref(refs[i], maps) for i in 0..refs.len() if n.refs[i]]
++}
+--
+2.52.0.windows.1

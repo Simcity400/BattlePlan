@@ -1,0 +1,55 @@
+/// Which fleets each country has: the piece on which every kept picture of the fleets rests, the count of everything afloat and the counters of the map (`collector.naval.counters`).
+namespace collector.world.map
+
+pub struct Navies {
+    /// The game and its countries that all pieces were found by. They come from the hour's own list, which stands in no log.
+    priv game: u64
+    priv countries: Vec<engine.memory.Country>
+    priv rosters: Vec<Vec<u64>>
+}
+pub fn Navies.new() -> Navies { Navies { game: 0, countries: [], rosters: [] } }
+pub fn Navies.countries(navies: Navies) -> [engine.memory.Country] from { navies } { navies.countries.view_of() }
+/// Where the fleets of a country lie, by its place in `countries`.
+pub fn Navies.fleets(navies: Navies, country: u64) -> [u64] from { navies } { navies.rosters[country].view_of() }
+
+/// The key of the piece. A picture that has it keeps its other pieces under addresses of the game, which are never 1.
+priv const ROSTERS: u64 = 1
+priv const NO_ROSTER: u32 = 1
+
+/// Behind the closed gate, and before anything else is asked of the picture. True when a fleet came or went, or when nothing that was kept stands any more: then the picture has been forgotten.
+pub fn Navies.look(mut navies: Navies, mut picture: collector.raw.Picture, game: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries: Vec<engine.memory.Country> = []
+    let reader = engine.country.CountryReader.new(game)?
+    for slot in 1..reader.count() { if reader.at(slot)? is .Some(country) { countries.push(country) } }
+    if countries.is_empty() { fail engine.memory.Refused { why: "country table has no readable countries" } }
+    if navies.game != game || navies.countries != countries {
+        picture.forget()
+        navies.game = game
+        navies.countries = move countries
+    }
+    let read: Option<Vec<Vec<u64>>> = look_at_rosters(mut picture, navies.countries)?
+    if move read is .Some(found) {
+        navies.rosters = move found
+        return true
+    }
+    false
+}
+/// `.None`: they are what they were.
+priv fn look_at_rosters(mut picture: collector.raw.Picture, countries: [engine.memory.Country]) -> Option<Vec<Vec<u64>>> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let read: Vec<Result<Vec<Vec<u64>>, engine.memory.Refused>> = []
+    let seen = picture.piece(ROSTERS) { mut log =>
+        provide { engine.memory.Memory.Noting() } {
+            read.push(try rosters_of(countries))
+            log.add(collector.raw.Noted.taken())
+        }
+        if read[read.len() - 1] is .Err(_) { log.fail_tables(NO_ROSTER) }
+    }
+    if seen == .Same { return .None }
+    for one in move read { return .Some((move one)?) }
+    .None
+}
+priv fn rosters_of(countries: [engine.memory.Country]) -> Vec<Vec<u64>> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let all: Vec<Vec<u64>> = []
+    for country in countries { all.push(engine.ship.Fleet.roster(country.pointer)?) }
+    all
+}

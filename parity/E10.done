@@ -1,0 +1,48 @@
+commit     d1be89e196, with the joined branch of 24 December, 16:20 (E2 to E8) merged; both programs were built there
+reference  19f46a0997; the Rust side is the example `naval` of trace-replay on blood/E10-reference, from blood/Z6-recorder 92e1b11778
+compiler   the pin of blood/toolchain/pin.toml; tests and the check of the whole tree also with the patched one (8f883a1)
+where      Boat, the Windows programs of both sides
+reader     one review of 222ee84fbf; what it found is repaired here, and nobody has read the repairs yet
+
+python blood/apps/parity/E10/compare.py OUT PART INPUT.. --rust naval.exe --blood parity_e10.exe, a release build
+    battles 20 16 800                           85794 lines in 680 hours; places that differ: 0 ; with another reason: 0
+    trace .. 26 60 300                        3767810 lines in  86 hours; places that differ: 0 ; with another reason: 0
+    made .. 26 1-8 16 60                      1934329 lines in 266 hours; places that differ: 0 ; with another reason: 0
+    made .. 26 9-16 60 40                     3717961 lines in 636 hours; places that differ: 0 ; with another reason: 0
+    made .. 26 17-24 60 40                    3579075 lines in 620 hours; places that differ: 0 ; with another reason: 0 ; where Rust had no memory: 1
+    made .. 26 25-30 60 40                    3079170 lines in 508 hours; places that differ: 0 ; with another reason: 0
+python blood/apps/parity/E10/compare.py OUT --cells
+    172 kinds of line, 14774205 with values, 1387138 refused; 613 reasons
+    every kind of line and every value has been shown
+The 68 other reasons of the first round are gone: engine/ship/naval_ship_modifier_inputs.blood reads each source with its terms, as Rust does.
+
+memory: a list that says it has 262,144 elements and more makes no part ask for 1 MB more than the sound game: two lists of each kind that the
+    made-up games hold, one at a time, in four games, and one word in nine that damage meets. In the tests every list of every made-up world
+    says 4 million and 2 billion.
+
+python tools/blood.py test pkg/engine/naval pkg/engine/raids pkg/engine/fuel       picked=146 passed=146 failed=0
+    also with --guard, BLOOD_RT_SCRUB=1, BLOOD_CPU=generic and the patched compiler; pkg/engine/ship with both compilers: 107 passed
+python tools/blood.py check, the whole tree, both compilers                        ok: check
+lint: only advice: names that repeat their folder, large records that copy, three failures left unsaid in the comparison itself
+
+wrong values: 55, at least one in each file with a reader, in two builds, because some hide others, run on this comparison. All 55 were found,
+    by lines or by the memory. Among them those of the review: another axis of the light, another threshold, the counts, both keys of modifiers,
+    the number of aces; a page of provinces read in part; a field of a ship without its shift for 1.20.2 (only the battles of the new layout
+    show it); and room made by a count (25 MB and 8 MB more for one torn list). One more changed nothing and gave way to another.
+
+refused every time in the recorded day, so that only made-up memory shows a value: `operands` (15,910 of task forces), `launch` (37,151),
+    `reached` (2,406), `rockets` (13,256). The recorded run does not hold what they read. In the made-up games they have 17,883, 10,810,
+    1,762,620 and 8,638 lines with values.
+not in the recorded day: sea battles, results and all that is in them, transports, agents, overridden numbers, light by the hour, bases for a
+    launch, officers, nights of a region. Sunk ships, convoys, raids in progress and accidents are empty there.
+only 0 there: 76 numbers of what a wing asks fuel for, modifiers of leaders, weather and trees.
+
+refusals: 652 texts in the code; 465 were seen in compared answers, 9 more stand in unit tests. 85 need an address that overflows or a place
+    that a build does not have. 93 were seen nowhere; 19 of them can never be seen, because the walk leaves the country or the menu out and
+    says nothing (supply from the air, menus of the air scores), as in Rust.
+
+functions: no public one is reached by nothing. By unit tests only: the keys of seven rows, SunkShipInfo.read_one.
+catch_unwind: none in the five crates.
+Not ported, because they are about what is gone: tests of growing buffers, of capacities, of how often something is read, and
+the_ship_join_names_each_tree_scope, which belongs to game.values.
+speed: not timed. The lists that the air scores made for each empty score are gone, whatever that gains.

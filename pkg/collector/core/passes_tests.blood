@@ -1,0 +1,36 @@
+namespace collector.core
+
+priv const BASE: u64 = 0x1_4000_0000
+priv const TEXT: u64 = 0x1000
+/// A program with one section of code, where a call of the function at `TEXT` stands before each of these bytes, 64 bytes apart from 0x40 on.
+priv fn with_calls(behind: [[u8; 10]]) -> engine.memory.Image {
+    let bytes = Vec.zeroed_u8(0x2000)
+    bytes.put_u32_le(0x3c, 0x80)
+    bytes[0x86] = 1
+    bytes[0x94] = 0x70
+    let row = 0x80u64 + 24 + 0x70
+    bytes.put_u32_le(row + 8, 0x1000)
+    bytes.put_u32_le(row + 12, TEXT.to_u32())
+    bytes.put_u32_le(row + 36, 0x6000_0020)
+    for i in 0..behind.len() {
+        let at = TEXT + 0x40 * (i + 1)
+        bytes[at] = 0xe8
+        bytes.put_u32_le(at + 1, (0 - (0x40 * (i + 1) + 5).to_i64()).to_u32())
+        for k in 0u64..10 { bytes[at + 5 + k] = behind[i][k] }
+    }
+    engine.memory.Image.at(BASE, move bytes)
+}
+priv const LOOP: [u8; 10] = [0x48, 0x83, 0xc3, 8, 0x48, 0x3b, 0xde, 0x75, 0xad, 0x48]
+priv const NEAR_LOOP: [u8; 10] = [0x48, 0x83, 0xc6, 8, 0x48, 0x3b, 0xf5, 0x0f, 0x85, 0x3c]
+priv const FORWARD: [u8; 10] = [0x48, 0x83, 0xc3, 8, 0x48, 0x3b, 0xde, 0x75, 0x10, 0x48]
+priv const PLAIN: [u8; 10] = [0x48, 0x8b, 0xcf, 0xe8, 0, 0, 0, 0, 0x48, 0x8b]
+
+test "the call of a pass is the one that ends a loop, and none when there are two" {
+    provide { engine.memory.Memory.Recorded(with_calls([PLAIN, NEAR_LOOP, LOOP, FORWARD])) } {
+        assert call_in_loop(BASE, BASE + TEXT) == .Some(BASE + TEXT + 0xc0)
+        assert call_in_loop(BASE, BASE + TEXT + 0x10) == .None
+    }
+    provide { engine.memory.Memory.Recorded(with_calls([LOOP, PLAIN, LOOP])) } { assert call_in_loop(BASE, BASE + TEXT) == .None }
+    provide { engine.memory.Memory.Recorded(with_calls([PLAIN, NEAR_LOOP, FORWARD])) } { assert call_in_loop(BASE, BASE + TEXT) == .None }
+    assert ends_loop([0x48, 0x83, 0xc3, 0x10, 0x48, 0x8d, 0x7f, 0x10, 0x48, 0x3b, 0xde, 0x75, 0xe2, 0, 0, 0])
+}

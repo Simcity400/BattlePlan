@@ -1,0 +1,176 @@
+/// The parts of findings that the shown page needs first (`facts.all.PartHeld`): what a widget asks about one country or one division, from the question to the answer.
+///
+/// The board says what its widgets ask (`Board.parts_asked`), the campaign notes it (`want_parts`), a job goes through the runs for those rows alone (`Aim.Part`), and `here` puts the runs together, because
+/// that may ask the game's files. A question is ready as soon as its part is there. The whole finding is made behind it and takes its place without a figure becoming another one.
+namespace campaign.open
+
+/// A question about some alone, in a history by its id. `is_alone`: nobody on the page asks more of the dataset than such parts, so its finding is not made for the page.
+pub struct PartAsk { dataset: facts.all.Dataset, line: u64, focus: facts.all.Focus, is_alone: bool = false }
+impl std.Eq for PartAsk { fn eq(ask: PartAsk, other: PartAsk) -> bool { ask.dataset == other.dataset && ask.line == other.line && ask.focus == other.focus } }
+/// Whether a part that was made for this one tells the other: one part has to tell all that a question asks (`facts.all.has_part_for`), two that tell half of it each tell nothing.
+fn PartAsk.tells(told: PartAsk, asked: PartAsk) -> bool { told.dataset == asked.dataset && told.line == asked.line && told.focus.covers(asked.focus) }
+/// A part that is wanted and not there: `findings` for `asks`, the questions of the page that rest on them, never none. One pass reads for all of them (`focus`). `wholes`: findings that the datasets rest on beside them and that nobody makes in part. `awaits`: some of the datasets
+/// wait for the game's files, so that the runs cannot be put together yet.
+struct PartDue { findings: Vec<facts.all.Finding>, wholes: Vec<facts.all.Finding>, line: record.hour.Line, asks: Vec<PartAsk>, awaits: bool }
+/// Whether it is about the same findings over the same history.
+fn PartDue.is_of(due: PartDue, other: PartDue) -> bool { due.findings == other.findings && due.line.id == other.line.id }
+/// Everybody whom its questions are about, in one.
+fn PartDue.focus(due: PartDue) -> facts.all.Focus {
+    let all = due.asks[0].focus.clone()
+    for own in due.asks { if all.with(own.focus) is .Some(more) { all = more } }
+    all
+}
+fn PartDue.datasets(due: PartDue) -> Vec<facts.all.Dataset> {
+    let all: Vec<facts.all.Dataset> = []
+    for own in due.asks { if !all.contains(own.dataset) { all.push(own.dataset) } }
+    all
+}
+
+/// What of some questions at a line a part can tell and nothing tells yet.
+fn Campaign.parts_of(campaign: Campaign, line: u64, questions: facts.all.Questions) -> Vec<PartAsk> {
+    let parts: Vec<PartAsk> = []
+    if campaign.is_live() { return parts }
+    let asked: Vec<(facts.all.Dataset, Option<facts.all.Focus>)> = [(own.dataset, own.focus()) for own in questions.rows]
+    for own in questions.pages { asked.push((own.dataset, own.focus())) }
+    for own in questions.spans { asked.push((own.dataset, own.focus())) }
+    let whole: Vec<facts.all.Dataset> = [own.0 for own in asked if own.1 is .None]
+    for own in questions.lines { if !own.asks_lights() { whole.push(own.dataset) } }
+    for (dataset, focus) in asked {
+        let .Some(own) = focus else { continue }
+        if campaign.is_made(dataset) || dataset.part_findings(own).is_empty() { continue }
+        let part = PartAsk { dataset, line: campaign.lines[line].id, focus: own.clone(), is_alone: !whole.contains(dataset) }
+        if !parts.contains(part) { parts.push(part) }
+    }
+    parts
+}
+/// Says what the widgets of the shown page ask about some alone, behind `want_newest`. True when that is news, and somebody has to make it. In a frame: nothing where all is there.
+pub fn Campaign.want_parts(mut campaign: Campaign, asked: [PartAsk]) -> bool {
+    let fresh: Vec<PartAsk> = [own.clone() for own in asked if !campaign.is_made(own.dataset) && !campaign.is_partless(own) && !facts.all.has_part_for(campaign.found, own.dataset, own.line, own.focus)]
+    let is_news = fresh.any({ own => !campaign.wants.parts.contains(own) })
+    if fresh.is_empty() { campaign.wants.parts.clear() } else { campaign.wants.parts = fresh }
+    let in_part: Vec<facts.all.Dataset> = []
+    for own in asked { if own.is_alone && !in_part.contains(own.dataset) { in_part.push(own.dataset) } }
+    for own in asked { if !own.is_alone || campaign.is_partless(own) { in_part.retain { held => held != own.dataset } } }
+    // One that somebody asks more of by now has to be made for the page.
+    let needs_whole = campaign.wants.in_part.any({ own => !in_part.contains(own) && !campaign.is_made(own) })
+    if in_part != campaign.wants.in_part { campaign.wants.in_part = in_part }
+    is_news || needs_whole
+}
+/// Whether nobody could tell a part that has it: something is damaged. Then the whole tells it.
+priv fn Campaign.is_partless(campaign: Campaign, asked: PartAsk) -> bool { campaign.wants.partless.any({ own => own.tells(asked) }) }
+/// Whether the shown page needs no more of a dataset than parts, those that are there and those that are being made. Where the recording holds its findings nobody makes a part (`parts_due`): then the whole is made for the page.
+fn Campaign.is_shown_in_part(campaign: Campaign, dataset: facts.all.Dataset) -> bool {
+    if !campaign.wants.in_part.contains(dataset) || campaign.wants.whole.contains(dataset) || campaign.lines.is_empty() { return false }
+    !dataset.is_at_hand(campaign.recording, campaign.found, campaign.lines[campaign.first_line()])
+}
+/// The first page of a log that a widget asks for, in a history by its id: whose rows, and how many.
+@derive(Eq)
+pub struct NewestAsk { dataset: facts.all.Dataset, line: u64, ask: facts.kit.PageAsk }
+/// Those among some questions at a line whose log has a job that goes further back for them. One at an hour of its own is not told by the newest rows.
+fn Campaign.newest_of(campaign: Campaign, line: u64, questions: facts.all.Questions) -> Vec<NewestAsk> {
+    let all: Vec<NewestAsk> = []
+    for own in questions.pages {
+        if own.hour is .Some(_) || !has_newest_job(own.dataset) || !facts.all.is_first_page(own.ask) || campaign.is_made(own.dataset) { continue }
+        let next = NewestAsk { dataset: own.dataset, line: campaign.lines[line].id, ask: own.ask.clone() }
+        if !all.contains(next) { all.push(next) }
+    }
+    all
+}
+/// Says which first pages of logs the widgets of the shown page ask (`Board.newest_asked`), before `want_parts`: their newest rows are looked for as far back as these pages need, for one country further than for all.
+/// True when that is news: then they are looked for once more. In a frame: nothing where all is there.
+pub fn Campaign.want_newest(mut campaign: Campaign, asked: [NewestAsk]) -> bool {
+    let is_first = !campaign.wants.is_asked
+    campaign.wants.is_asked = true
+    if asked.is_empty() && campaign.wants.newest.is_empty() { return is_first && campaign.wants.shown.any({ own => !own.findings().is_empty() }) }
+    let fresh: Vec<NewestAsk> = [own.clone() for own in asked if !campaign.is_made(own.dataset)]
+    let news: Vec<facts.all.Dataset> = [own.dataset for own in fresh if !campaign.wants.newest.contains(own)]
+    campaign.wants.tried.retain { held => !news.contains(held) }
+    campaign.wants.newest = fresh
+    // What nobody asks a part of has waited for this word (`Missing.to_fly`).
+    is_first || !news.is_empty()
+}
+fn Campaign.parts_due(campaign: Campaign) -> Vec<PartDue> {
+    let due: Vec<PartDue> = []
+    for own in campaign.wants.parts {
+        let .Some(at) = campaign.lines.find_index({ line => line.id == own.line }) else { continue }
+        if campaign.is_made(own.dataset) || facts.all.has_part_for(campaign.found, own.dataset, own.line, own.focus) { continue }
+        // Every recording of ours holds its findings, and reading one takes less than a pass for some rows.
+        if own.dataset.is_at_hand(campaign.recording, campaign.found, campaign.lines[at]) { continue }
+        let findings = own.dataset.part_findings(own.focus)
+        if findings.is_empty() { continue }
+        let wholes: Vec<facts.all.Finding> = [finding for finding in own.dataset.findings() if !findings.contains(finding)]
+        let awaits = campaign.waits_for_content(own.dataset)
+        let next = PartDue { findings, wholes, line: campaign.lines[at].clone(), asks: [own.clone()], awaits }
+        // Whoever else asks about the same findings is told by the same pass, whatever country he asks about.
+        if due.find_index({ held => held.is_of(next) && held.asks[0].focus.with(own.focus) is .Some(_) }) is .Some(place) {
+            if !due[place].asks.contains(own) { due[place].asks.push(own.clone()) }
+            for finding in next.wholes { if !due[place].wholes.contains(finding) { due[place].wholes.push(finding) } }
+            due[place].awaits = due[place].awaits || awaits
+        } else { due.push(next) }
+    }
+    due
+}
+/// The questions of a part for which nobody goes through the runs yet, nor did: nothing is read twice because somebody asks about another country as well. What a pass that was given out counts for here is what `next_part` takes it
+/// in for and what tells a widget: all of a question. A question about two countries of which a pass reads one is read anew.
+fn Missing.part_to_fly(missing: Missing, due: PartDue) -> Option<PartDue> {
+    let passes: Vec<facts.all.Focus> = [own.0.focus() for own in missing.parted if own.0.is_of(due)]
+    for own in missing.flying { if own.what is .Part(part) && part.is_of(due) && own.state == missing.state { passes.push(part.focus()) } }
+    let asks: Vec<PartAsk> = [own.clone() for own in due.asks if !passes.any({ pass => pass.covers(own.focus) })]
+    if asks.is_empty() { .None } else { .Some(PartDue { asks, ..due.clone() }) }
+}
+/// The same without the questions that these tell.
+fn PartDue.without(due: PartDue, told: [PartAsk]) -> PartDue { PartDue { asks: [own.clone() for own in due.asks if !told.any({ one => one.tells(own) })], ..due.clone() } }
+/// The findings that parts rest on and that are made whole for them.
+fn Missing.part_wholes(missing: Missing) -> Vec<facts.all.Finding> {
+    let all: Vec<facts.all.Finding> = []
+    for due in missing.parts { for finding in due.wholes { if !all.contains(finding) { all.push(finding) } } }
+    all
+}
+/// The next part whose runs can be put together, or that nobody can tell.
+fn Missing.next_part(mut missing: Missing, on: record.file.Recording) -> Option<Made> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Unmade } {
+    for at in 0..missing.parted.len() {
+        // Whoever else it was made for may have gone from the page by now.
+        let focus = missing.parted[at].0.focus()
+        let .Some(place) = missing.parts.find_index({ due => !due.awaits && due.is_of(missing.parted[at].0) && due.asks.any({ own => focus.covers(own.focus) }) && due.wholes.all({ finding => missing.holds(finding) }) }) else { continue }
+        let .Ok((_, swept)) = move (try missing.parted.remove(at)) else { return .None }
+        let own = missing.parts[place].clone()
+        let due = PartDue { asks: [PartAsk { dataset, line: own.line.id, focus: focus.clone() } for dataset in own.datasets()], ..own }
+        let made = missing.piece([.Part(due.clone())])
+        let .Some(found) = move swept else {
+            // Of nobody whom it was about.
+            return .Some(Made { partless: due.asks, ..move made })
+        }
+        let part = part_joined(on, due, missing.loads.clone(), missing.found, found)?
+        let all: Vec<facts.all.Found> = [facts.all.Found.nothing(run.directory.run) for run in on.runs]
+        if facts.all.place_of_run(all, due.line.stretches[due.line.stretches.len() - 1].run) is .Some(last) { all[last].parts.push(move part) }
+        return .Some(Made { found: move all, ..move made })
+    }
+    .None
+}
+/// What the runs of the line hand on to each other for its datasets, worked out as for whole findings (`Missing.join`). `beside`: what lies at hand of all runs, with the findings that are made whole.
+priv fn part_joined(on: record.file.Recording, due: PartDue, loads: Vec<LoadTold>, beside: [facts.all.Found], move found: Vec<facts.all.Found>) -> facts.all.PartHeld needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Unmade } {
+    let (kept, lines, since, datasets) = (record.hour.Kept.nothing(), [due.line.clone()].to_vec(), on.container.asked(), due.datasets())
+    // The work at the joins goes by the places of the runs in the recording.
+    let all: Vec<facts.all.Found> = [facts.all.Found.nothing(run.directory.run) for run in on.runs]
+    for own in move found { if facts.all.place_of_run(all, own.run) is .Some(at) { all[at] = move own } }
+    if !due.wholes.is_empty() { for own in beside { if facts.all.place_of_run(all, own.run) is .Some(at) { all[at].take_in(own.only(due.wholes)) } } }
+    let more = Ground { on, kept, lines, found: all, loads: loads.clone() }.look_at_loads(datasets) catch { why => fail Unmade.At(why) }
+    let known = loads.clone()
+    known.append_copy(more)
+    join_logs(on, kept, lines, datasets, known, mut all) catch { why => fail Unmade.At(why) }
+    let entries = Entries.nothing()
+    let _ = Ground { on, kept, lines, found: all, loads: known }.enter(datasets, mut entries) catch { why => fail Unmade.At(why) }
+    on.container.answered(since) catch { why => fail unread(why) }
+    let of_run: Vec<(facts.all.Dataset, u32, u64)> = []
+    for dataset in datasets { for stretch in 0..due.line.stretches.len() { if entries.place(due.line.id, stretch, dataset) is .Some(place) { of_run.push((dataset, due.line.stretches[stretch].run, place)) } } }
+    let histories: Vec<facts.all.LineHistory> = []
+    for dataset in datasets { if dataset.is_history() && history_over(due.line, all, entries, dataset) is .Some(own) { histories.push(own) } }
+    let Entries { of, .. } = move entries
+    facts.all.PartHeld.new(due.findings, due.line.id, due.focus(), move all, move of, of_run, move histories)
+}
+/// What of some questions at a line a part can tell and nothing tells yet, for whoever asks without a board.
+pub fn Campaign.parts_asked(campaign: Campaign, line: u64, questions: facts.all.Questions) -> Vec<PartAsk> { campaign.parts_of(line, questions) }
+/// For whoever asks without a board.
+pub fn PartAsk.of(campaign: Campaign, line: u64, dataset: facts.all.Dataset, focus: facts.all.Focus) -> PartAsk { PartAsk { dataset, line: campaign.lines[line].id, focus: focus.clone() } }
+/// Whether a part tells a dataset for some, and the whole is not there yet.
+pub fn Campaign.is_told_in_part(campaign: Campaign, asked: PartAsk) -> bool { !campaign.is_made(asked.dataset) && facts.all.has_part_for(campaign.found, asked.dataset, asked.line, asked.focus) }

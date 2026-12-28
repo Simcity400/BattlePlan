@@ -1,0 +1,452 @@
+/// The recordings in vectors/ hold made-up values. The Rust app's own writer wrote them (made.rs of the reference).
+namespace record.file
+
+fn vector(name: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.read("pkg/record/vectors/$name.recording")? }
+
+const EIGHTH: i64 = 2_305_843_009_213_693_952
+
+/// What extremes.recording holds: numbers so far apart that their steps need more than 64 bits, and changes that all
+/// are the lowest number there is.
+priv fn extreme(column: u64, row: i64, hour: i64) -> i64 {
+    let moved = (row + hour) / 50 % 2
+    match column {
+        0 => if row % 2 == 0 { std.i64.MIN } else { std.i64.MAX }
+        // The steps wrap on their way, as in the program that wrote them; the sums fit.
+        1 => std.i64.MIN.wrapping_add((row % 8).wrapping_mul(EIGHTH))
+        2 => std.i64.MAX.wrapping_sub((row % 8).wrapping_mul(EIGHTH))
+        3 => if moved == 1 { std.i64.MIN } else { 0i64 }
+        _ => if moved == 1 { row.wrapping_add(std.i64.MIN) } else { row }
+    }
+}
+
+/// Every cell of extremes.recording at `hour`, compared with what was written. Returns how many there are.
+priv fn check_extremes(container: Container, hour: i32) -> u64 needs { Reading, std.test.Asserts } fails { Refused } {
+    let unpacker = Unpacker.open()
+    defer unpacker.close()
+    let run = container.read_run(container.runs[0])?
+    let table = run.directory.tables[0]
+    let keys = container.sections([block.section.extent for block in table.key_blocks], mut unpacker).keys(table.key_blocks)?
+    let cells: u64 = 0
+    for at in 0..5u64 {
+        let .Some(column) = table.column(.Value(at.to_u16())) else { continue }
+        let .Some(place) = container.epoch_at(column, run.directory.first, hour, mut unpacker)? else { continue }
+        let sections = container.sections([part.section.extent for part in place.parts], mut unpacker)
+        let plane = sections.cells_at(place.entry, place.parts, hour)?
+        for row in 0..plane.len() {
+            if keys[row].high == 0 && keys[row].low == row && plane.states[row] == .Value && plane.numbers[row] == extreme(at, row.to_i64(), hour.to_i64()) { cells += 1 }
+        }
+    }
+    cells
+}
+
+test "numbers as far apart as 64 bits allow come back at every kind of hour" {
+    let file = provide { std.sys.Host } { vector("extremes")? }
+    provide { std.sys.MemFs, codec.zstd.Library } {
+        std.sys.Fs.write("r", file)?
+        let container = Container.open("r", .Today)?
+        defer container.close()
+        assert container.format == 8 && container.runs.len() == 1
+        for hour in [0i32, 1, 49, 50, 51, 123, 200, 398, 399] { assert check_extremes(container, hour)? == 15_000 }
+    }
+}
+
+test "a flipped byte anywhere is noticed" {
+    let file = provide { std.sys.Host } { vector("extremes")? }
+    provide { std.sys.MemFs, codec.zstd.Library } {
+        let unpacker = Unpacker.open()
+        defer unpacker.close()
+        for at in 0..file.len() {
+            file[at] ^= 0x20
+            std.sys.Fs.write("r", file)?
+            file[at] ^= 0x20
+            let answer = try {
+                let container = Container.open("r", .Today)?
+                defer container.close()
+                let _ = container.verify(mut unpacker)?
+            }
+            assert answer is .Err(_)
+        }
+    }
+}
+
+/// Where the revision that opens ends and how many damaged ones lie behind it, or why none opens. `verify` must name damage
+/// behind the revision that opens, and find a file whole that was only cut.
+priv fn opened_at(move file: Vec<u8>, only_cut: bool) -> str needs { Reading, std.test.Asserts } fails { std.sys.IoError } {
+    std.sys.Fs.write("r", file)?
+    try {
+        let container = Container.open("r", .Today)?
+        defer container.close()
+        let unpacker = Unpacker.open()
+        defer unpacker.close()
+        let verified = try container.verify(mut unpacker)
+        if container.damaged_roots > 0 {
+            assert verified is .Err(why) && why.text() == "The recording is damaged: the latest revision failed its integrity check"
+        }
+        if only_cut { assert verified is .Ok(_) }
+        "${container.length} ${container.damaged_roots}"
+    } catch { refused => refused.text() }
+}
+
+/// revisions.recording was committed five times. Each line of revisions.answers is what the Rust app's reader says when one
+/// of these places is damaged (parity/R3/vectors.rs).
+test "damaged revisions are passed over and counted as in the Rust app" {
+    let (file, told) = provide { std.sys.Host } { (vector("revisions")?, std.sys.Fs.read_text("pkg/record/vectors/revisions.answers")?) }
+    let first: u64 = 286
+    let cases: u64 = 0
+    provide { std.sys.MemFs, codec.zstd.Library } {
+        for line in told.split("\n") {
+            if line.is_empty() { continue }
+            let fields = line.split("\t")
+            for at in std.num.parse_u64(fields[1])?..std.num.parse_u64(fields[2])? + 1 {
+                let hurt = file.clone()
+                match fields[0] {
+                    "cut" => hurt.truncate(at)
+                    "flip" => hurt[at] ^= 0x20
+                    "flip-another" => {
+                        hurt[file.len() - 1] ^= 0x20
+                        hurt[at] ^= 0x20
+                    }
+                    "flip-first" => {
+                        hurt.truncate(first)
+                        hurt[at] ^= 0x20
+                    }
+                    _ => {
+                        hurt[file.len() - FOOTER_BYTES - 4 + at] ^= 0x20
+                        hurt.resize_u8(file.len() + 65_535, 0)
+                    }
+                }
+                assert opened_at(move hurt, fields[0] == "cut")? == fields[3]
+                cases += 1
+            }
+        }
+        // Bytes that only look like the end of a revision are no damaged one.
+        let start = file.len()
+        file.push_bytes(b"\x01payload with footer magic")
+        file.push_u64_le(start)
+        file.push_u64_le(std.u64.MAX)
+        for _ in 0u64..2 { file.push_u64_le(0) }
+        file.push_u64_le(FOOTER_MAGIC)
+        assert opened_at(file, true)? == "$start 0"
+    }
+    assert cases > 3_000
+}
+
+/// The Rust writer recorded each commit length in following.commits (parity/R3/following.rs).
+/// Sample every kind of section and cut at every byte of the roots and footers between them.
+test "an interrupted write of a section or root exposes the preceding commit" {
+    let (file, ends) = provide { std.sys.Host } { (vector("following")?, std.sys.Fs.read_text("pkg/record/vectors/following.commits")?) }
+    provide { std.sys.MemFs, codec.zstd.Library } {
+        std.sys.Fs.write("whole", file)?
+        let whole = Container.open("whole", .Today)?
+        defer whole.close()
+        let unpacker = Unpacker.open()
+        defer unpacker.close()
+        let claims = whole.tally(mut unpacker)?.claims
+        let seen: Vec<Part> = []
+        let previous: u64 = 0
+        for line in ends.split("\n") {
+            if line.is_empty() { continue }
+            let end = std.num.parse_u64(line)?
+            let root = std.bytes.load_u64_le(file, end - FOOTER_BYTES)
+            assert previous < root && root < end - FOOTER_BYTES
+            for claim in claims {
+                let extent = claim.section.extent
+                if extent.offset < previous || extent.end() > root || seen.contains(claim.part) { continue }
+                seen.push(claim.part)
+                for cut in [extent.offset, extent.offset + extent.stored.to_u64() / 2, extent.end() - 1] {
+                    check_cut(file, cut, previous)?
+                }
+            }
+            for cut in root - 1..end { check_cut(file, cut, previous)? }
+            check_cut(file, end, end)?
+            previous = end
+        }
+        assert previous == file.len()
+        for (part, _) in PARTS {
+            if !(part is .Header | .Root | .Superseded) { assert seen.contains(part) }
+        }
+    }
+}
+
+priv fn check_cut(file: [u8], cut: u64, expected: u64) needs { Reading, std.test.Asserts } fails { std.sys.IoError, Refused } {
+    std.sys.Fs.write("cut", file[..cut].to_vec())?
+    let opened = try Container.open("cut", .Today)
+    match move opened {
+        .Ok(container) => {
+            defer container.close()
+            assert container.length == expected && container.damaged_roots == 0
+        }
+        .Err(why) => assert expected == 0 && why is .NoRevision
+    }
+}
+
+test "a damaged part is told once with its table and its hours, whoever reads it" {
+    let file = provide { std.sys.Host } { vector("rewritten")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        let unpacker = Unpacker.open()
+        defer unpacker.close()
+        std.sys.Fs.write("r", file)?
+        let whole = Container.open("r", .Today)?
+        defer whole.close()
+        assert whole.damaged_parts({ => true }, mut unpacker)? == .Some([]) && whole.damaged_parts({ => false }, mut unpacker)? is .None && damage_told([]) is .None
+        // A column that nobody looks at.
+        let run = whole.run_directory(whole.runs[0], mut unpacker)?
+        let .Some(stocks) = run.table(.Recorded(200)) else { assert false; return }
+        let list = whole.epochs_of_year(stocks.columns[stocks.columns.len() - 1], run.first, 0, mut unpacker)?
+        let entry = list.entries[list.entries.len() / 2]
+        let hurt = file.clone()
+        hurt[list.parts_of(entry)[0].section.extent.offset] ^= 1
+        std.sys.Fs.write("d", hurt)?
+        let on = Container.open("d", .Today)?
+        defer on.close()
+        let parts = on.damaged_parts({ => true }, mut unpacker)? ?? []
+        assert parts.any({ part => part.what == TABLE_NAMES[200] && part.hours is .Some(own) && own.0 <= entry.first && entry.last <= own.1 })
+        let recording = Recording.open_runs("d", .Today, mut unpacker)?
+        defer recording.close()
+        assert recording.table_damage(run.run, .Recorded(200))? is .Some(span) && span.0 <= entry.first && span.1 >= entry.last
+        assert recording.table_damage(run.run, .Recorded(201))? is .None
+        assert damage_told(parts) is .Some(text) && text.contains("${TABLE_NAMES[200]}, hours ")
+        // None is overlooked that lets the recording open.
+        let (told, refused) = (0u64, 0u64)
+        let every = whole.extents(mut unpacker)?
+        for at in 0..every.len() {
+            if at % 9 != 0 { continue }
+            let bytes = file.clone()
+            bytes[every[at].offset] ^= 1
+            std.sys.Fs.write("e", bytes)?
+            let answer = try {
+                let held = Container.open("e", .Today)?
+                defer held.close()
+                for listed in held.runs { let _ = held.read_run(listed)? }
+                (held.damaged_parts({ => true }, mut unpacker)? ?? []).len()
+            }
+            if answer is .Ok(count) { assert count > 0; told += 1 } else { refused += 1 }
+        }
+        assert told > 10 && refused < told
+    }
+}
+
+test "live recording: a scan reads nothing again that the one before found whole, and tells damage each time" {
+    let file = provide { std.sys.Host } { vector("rewritten")? }
+    provide { std.sys.MemFs, codec.zstd.Library } {
+        let unpacker = Unpacker.open()
+        defer unpacker.close()
+        std.sys.Fs.write("r", file)?
+        let whole = Container.open("r", .Today)?
+        defer whole.close()
+        let sound = Sound.nothing()
+        assert whole.damaged_since(mut sound, { => true }, mut unpacker)? == .Some([]) && sound.len() > 0
+        let run = whole.run_directory(whole.runs[0], mut unpacker)?
+        let .Some(stocks) = run.table(.Recorded(200)) else { assert false; return }
+        let list = whole.epochs_of_year(stocks.columns[stocks.columns.len() - 1], run.first, 0, mut unpacker)?
+        let hurt = file.clone()
+        hurt[list.parts_of(list.entries[list.entries.len() / 2])[0].section.extent.offset] ^= 1
+        std.sys.Fs.write("d", hurt)?
+        let on = Container.open("d", .Today)?
+        defer on.close()
+        // Seen before and named alike: it isn't looked at. Whoever has not seen it finds it, the second time as well as the first.
+        let seen = on.damaged_since(mut sound, { => true }, mut unpacker)?
+        let fresh = Sound.nothing()
+        let first = on.damaged_since(mut fresh, { => true }, mut unpacker)? ?? []
+        let second = on.damaged_since(mut fresh, { => true }, mut unpacker)? ?? []
+        assert seen == .Some([]) && first.len() > 0 && first == second && fresh.len() < sound.len()
+        // One that is cut short gives on what it has found.
+        let (cut, asked) = (Sound.nothing(), std.sync.Atomic.new(0u64))
+        let ended = whole.damaged_since(mut cut, { => asked.fetch_add(1, .AcqRel) < 3 }, mut unpacker)?
+        let part = cut.len()
+        let rest = whole.damaged_since(mut cut, { => true }, mut unpacker)?
+        assert ended is .None && part > 0 && part < sound.len() && rest == .Some([]) && cut.len() == sound.len()
+    }
+}
+
+test "damage to later changes spares the hour before they begin" {
+    let file = provide { std.sys.Host } { vector("revisions")? }
+    provide { std.sys.MemFs, codec.zstd.Library } {
+        std.sys.Fs.write("whole", file)?
+        let whole = Container.open("whole", .Today)?
+        defer whole.close()
+        let unpacker = Unpacker.open()
+        defer unpacker.close()
+        let directory = whole.run_directory(whole.runs[0], mut unpacker)?
+        let table = directory.tables[0]
+        let .Some(column) = table.column(.Value(0)) else { assert false; return }
+        let list = column.recent
+        let .Some(at) = list.entries.find_index({ entry => list.parts_of(entry).len() > 1 }) else { assert false; return }
+        let entry = list.entries[at]
+        let parts = list.parts_of(entry)
+        let after = parts[1].after
+        file[parts[1].section.extent.offset] ^= 1
+        std.sys.Fs.write("hurt", file)?
+        let hurt = Container.open("hurt", .Today)?
+        defer hurt.close()
+        let before = hurt.sections([parts[0].section.extent], mut unpacker)
+        let _ = before.cells_at(entry, parts, after)?
+        let due = hurt.sections([part.section.extent for part in parts_due(parts, after + 1)], mut unpacker)
+        assert (try due.cells_at(entry, parts, after + 1)) is .Err(_)
+        let damage = hurt.damaged_parts({ => true }, mut unpacker)? ?? []
+        assert damage.len() == 1 && damage[0].hours is .Some(span) && span.0 == after + 1
+    }
+}
+
+test "a damaged revision is found and counted once wherever the stretches of the search meet" {
+    let file = provide { std.sys.Host } { vector("revisions")? }
+    let whole = file.len()
+    file[whole - 1] ^= 0x20
+    let cases: u64 = 0
+    provide { std.sys.MemFs, codec.zstd.Library } {
+        for more in 65_400u64..65_700 {
+            let longer = file.clone()
+            longer.resize_u8(whole + more, 0)
+            assert opened_at(move longer, false)? == "843 1"
+            cases += 1
+        }
+    }
+    assert cases == 300
+}
+
+test "a root is recognised by its digest although it is read in pieces" {
+    provide { std.sys.MemFs } {
+        for length in [1u64, 65_535, 65_536, 65_537, 200_000] {
+            let file = header(8)
+            file.push(1)
+            for i in 1..length { file.push((i % 251).to_u8()) }
+            let end = HEADER_BYTES + length
+            let digest = halves(std.hash.blake3(file.view_of()[HEADER_BYTES..end]))
+            std.sys.Fs.write("r", file)?
+            let fd = std.sys.Fs.open("r", .Read)?
+            defer std.sys.Fs.close_quiet(move fd)
+            let footer = Footer { root: HEADER_BYTES, stored: length, digest, end: end + FOOTER_BYTES }
+            assert matches_digest(fd, HEADER_BYTES, end, footer)?
+            assert !matches_digest(fd, HEADER_BYTES, end, Footer { digest: (digest.0, digest.1 ^ 1), ..footer })? && (length == 1 || !matches_digest(fd, HEADER_BYTES + 1, end, footer)?)
+        }
+    }
+}
+
+test "the entry the recorder goes on from is checked, and told in the app's words" {
+    let format = "is of format 2; this build takes up format 1"
+    let cases = [
+        ("none", ""), ("whole", ""), ("short", "the recorder's resume entry ends early"), ("empty", "the recorder's resume entry ends early"),
+        ("long", "the recorder's resume entry holds bytes past its end"), ("format", "the recorder's resume entry $format"),
+        ("state-format", "The recording's resume entry $format"), ("endless-tables", "the recorder's resume entry ends early"),
+        ("identity-version", "a capture identity of version 2; this build reads version 1 only"),
+    ]
+    for (name, wanted) in cases {
+        let file = provide { std.sys.Host } { vector("resume-$name")? }
+        provide { std.sys.MemFs, codec.zstd.Library } {
+            std.sys.Fs.write("r", file)?
+            let container = Container.open("r", .Today)?
+            defer container.close()
+            let unpacker = Unpacker.open()
+            defer unpacker.close()
+            let told = try {
+                let _ = container.saved_revision(mut unpacker)?
+                ""
+            } catch { refused => refused.text() }
+            assert told == wanted
+        }
+    }
+}
+
+priv fn header(format: u32) -> Vec<u8> {
+    let bytes = b"BPRECORD".to_vec()
+    bytes.push_u32_le(format)
+    bytes
+}
+
+test "format 1 has no name for the six newest tables" {
+    for id in 0..recorded_tables() + 1 { assert is_newer_than_first(.Recorded(id.to_u16())) == (id >= 529 && id < 535) }
+    assert !is_newer_than_first(.Form(530))
+}
+
+test "formats 1 and 6 to 8 are read and the others refused" {
+    for format in [1u32, 6, 7, 8] { assert format_of(header(format))? == format }
+    for format in [2u32, 3, 4, 5] { assert (try format_of(header(format))) is .Err(.OlderFormat { format: told }) && told == format }
+    assert (try format_of(header(0))) is .Err(.NotARecording)
+    assert (try format_of(header(9))) is .Err(.NewerFormat)
+    assert (try format_of(b"H4COLUMN and more")) is .Err(.DevelopmentBuild)
+    assert (try format_of(b"BPRECO")) is .Err(.NoRevision)
+    assert (try format_of(b"a text file")) is .Err(.NotARecording)
+}
+
+priv fn placed(offset: u64, stored: u32) -> Extent { Extent { offset, stored, raw: stored, codec: .Packed, check: 0 } }
+
+test "sections that lie near one another come in one stretch of the file" {
+    let sections = [placed(100, 50), placed(150, 10), placed(155, 2), placed(160 + 16_384, 300_000), placed(400_000, 7), placed(420_000, 9)]
+    let stretches = stretches_of(sections)
+    // A gap of just so many bytes is read over. The fourth makes the first stretch long enough, and the last two lie too far apart.
+    let told = [(one.first, one.last, one.from, one.until) for one in stretches]
+    assert told == [(0, 4, 100, 316_544), (4, 5, 400_000, 400_007), (5, 6, 420_000, 420_009)]
+    assert stretches_of([]).is_empty()
+}
+
+test "what was read ahead is believed only with its check" {
+    let file = provide { std.sys.Host } { vector("following")? }
+    provide { std.sys.MemFs, codec.zstd.Library } {
+        std.sys.Fs.write("r", file)?
+        let container = Container.open("r", .Today)?
+        defer container.close()
+        let unpacker = container.unpacker()
+        defer unpacker.close()
+        let .Some(extent) = container.runs[0].directory else { assert false; return }
+        let whole = container.section(extent, mut unpacker)?
+        container.read_ahead(extent.offset - 5, extent.end(), mut unpacker)
+        assert unpacker.ahead.holds(extent) && container.section(extent, mut unpacker)? == whole
+        // One byte less, a stretch outside of the file, and bytes that changed meanwhile: the section comes from its own read.
+        container.read_ahead(extent.offset, extent.end() - 1, mut unpacker)
+        assert !unpacker.ahead.holds(extent) && container.section(extent, mut unpacker)? == whole
+        container.read_ahead(extent.offset, container.length + 1, mut unpacker)
+        assert !unpacker.ahead.holds(extent) && container.section(extent, mut unpacker)? == whole
+        assert !Ahead { from: extent.offset, bytes: std.bytes.Bytes.from_vec(Vec.zeroed_u8(extent.stored.to_u64())) }.holds(extent)
+    }
+}
+
+test "a longer section gets room of just its length, and a shorter one the room that is there" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("r", Vec.zeroed_u8(400_000))?
+        let fd = std.sys.Fs.open("r", .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let stored = std.bytes.Bytes.new()
+        for (count, room) in [(100_000u64, 100_000u64), (300_000, 300_000), (70_000, 300_000), (310_000, 310_000)] {
+            stored.clear()
+            read_onto(fd, 9, count, mut stored)?
+            assert stored.len() == count && stored.cap() == room
+        }
+    }
+}
+
+test "only short stored bytes are kept for the next section" {
+    provide { std.sys.MemFs, codec.zstd.Library } {
+        let file: Vec<u8> = [(i % 251).to_u8() for i in 0u64..500_009]
+        std.sys.Fs.write("r", file)?
+        let fd = std.sys.Fs.open("r", .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let unpacker = Unpacker.open()
+        defer unpacker.close()
+        for (count, kept) in [(90_000u64, 90_000u64), (400_000, 0), (50_000, 50_000), (STORED_KEPT, STORED_KEPT), (STORED_KEPT + 1, 0)] {
+            let extent = Extent { offset: HEADER_BYTES, stored: count.to_u32(), raw: count.to_u32(), codec: .Packed, check: check_of(file.view_of()[HEADER_BYTES..HEADER_BYTES + count]) }
+            let room: Vec<u8> = []
+            unpacker.read(fd, file.len(), extent, mut room)?
+            assert room.len() == count && room[count - 1] == file[HEADER_BYTES + count - 1] && unpacker.stored.cap() == kept
+        }
+    }
+}
+
+test "Shelf.find distinguishes unequal extents at one offset and sections_beside retries failed reads" {
+    let file = provide { std.sys.Host } { vector("following")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let container = Container.open("r", .Today)?
+        defer container.close()
+        let a = Extent { offset: HEADER_BYTES, stored: 4, raw: 4, codec: .Packed, check: check_of(file.view_of()[HEADER_BYTES..HEADER_BYTES + 4]) }
+        let b = Extent { offset: HEADER_BYTES, stored: 8, raw: 8, codec: .Packed, check: check_of(file.view_of()[HEADER_BYTES..HEADER_BYTES + 8]) }
+        let bad = Extent { check: a.check ^ 1, ..a }
+        let shelf = container.shelf([b, a, bad])
+        let hit_both = container.sections_beside(shelf, [a, b])
+        assert hit_both.count() == 0 && hit_both.raw(a)?.len() == 4 && hit_both.raw(b)?.len() == 8
+        let beside = container.sections_beside(shelf, [a, b, bad])
+        assert beside.count() == 1 && beside.raw(a)?.len() == 4 && beside.raw(b)?.len() == 8 && (try beside.raw(bad)) is .Err(_)
+        let failed = provide { DriveGone } { container.shelf([a]) }
+        let retried = container.sections_beside(failed, [a])
+        assert retried.count() == 1 && retried.raw(a)?.len() == 4
+    }
+}

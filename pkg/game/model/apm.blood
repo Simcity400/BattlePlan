@@ -1,0 +1,64 @@
+/// Orders a minute: unpaused time as an exact fraction, so that windows add up without rounding.
+namespace game.model.apm
+
+pub const MINUTES_OVERFLOW: str = "The exact unpaused time for this window exceeds the supported range."
+
+/// `num / den` minutes in lowest terms.
+@derive(Copy, Eq)
+pub struct Minutes { pub num: uint.U128, pub den: uint.U128 }
+pub const Minutes.ZERO: Minutes = Minutes { num: uint.U128.ZERO, den: uint.U128.ONE }
+
+priv fn gcd(a: uint.U128, b: uint.U128) -> uint.U128 {
+    let (left, right) = (a, b)
+    while true {
+        let rest = left.rem(right) catch { std.DivByZero {} => return left }
+        left = right
+        right = rest
+    }
+    left
+}
+priv fn over(a: uint.U128, b: uint.U128) -> uint.U128 { a.div(b) catch { std.DivByZero {} => uint.U128.ZERO } }
+priv fn times(a: uint.U128, b: uint.U128) -> Option<uint.U128> { (try a.checked_mul(b)).ok() }
+priv fn pow10(scale: u8) -> uint.U128 { uint.U128.from_u64(10).wrapping_pow(scale.to_u64()) }
+
+/// Both over their common denominator, and that.
+priv fn common(a: Minutes, b: Minutes) -> (uint.U128, uint.U128, uint.U128) fails { std.Overflow } {
+    let divisor = gcd(a.den, b.den)
+    let left = a.num.checked_mul(over(b.den, divisor))?
+    let right = b.num.checked_mul(over(a.den, divisor))?
+    (left, right, over(a.den, divisor).checked_mul(b.den)?)
+}
+priv fn reduced(num: uint.U128, den: uint.U128) -> Minutes {
+    let divisor = gcd(num, den)
+    Minutes { num: over(num, divisor), den: over(den, divisor) }
+}
+
+/// Adds the ticks of a clock that counts `frequency` a second.
+pub fn Minutes.add_ticks(mut minutes: Minutes, ticks: uint.U128, frequency: u64) fails { game.Refused } {
+    if ticks.is_zero() || frequency == 0 { return }
+    let more = reduced(ticks, uint.U128.from_u64(frequency).wrapping_mul_u64(60))
+    minutes = minutes.plus(more) catch { std.Overflow {} => fail game.Refused { why: MINUTES_OVERFLOW } }
+}
+pub fn Minutes.plus(a: Minutes, b: Minutes) -> Minutes fails { std.Overflow } {
+    if b.num.is_zero() { return a }
+    let (left, right, den) = common(a, b)?
+    reduced(left.checked_add(right)?, den)
+}
+/// Fails too when `b` is the longer one.
+pub fn Minutes.minus(a: Minutes, b: Minutes) -> Minutes fails { std.Overflow } {
+    if b.num.is_zero() { return a }
+    let (left, right, den) = common(a, b)?
+    reduced(left.checked_sub(right)?, den)
+}
+pub fn Minutes.is_positive(minutes: Minutes) -> bool { !minutes.num.is_zero() }
+pub fn Minutes.to_f64(minutes: Minutes) -> f64 { game.number.u128_to_f64(minutes.num) / game.number.u128_to_f64(minutes.den) }
+
+/// Orders a minute in units of 10^-scale, cut. Nothing without unpaused time or when it does not fit.
+pub fn Minutes.rate_units(minutes: Minutes, orders: u64, scale: u8) -> Option<uint.U128> {
+    if minutes.num.is_zero() { return .None }
+    .Some(over(times(times(uint.U128.from_u64(orders), minutes.den)?, pow10(scale))?, minutes.num))
+}
+/// The seconds in units of 10^-scale, cut.
+pub fn Minutes.seconds_units(minutes: Minutes, scale: u8) -> Option<uint.U128> {
+    .Some(over(times(times(minutes.num, uint.U128.from_u64(60))?, pow10(scale))?, minutes.den))
+}

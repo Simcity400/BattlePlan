@@ -1,0 +1,18 @@
+namespace engine.parts
+
+@derive(Copy)
+pub struct UnitHistory {}
+
+pub const UnitHistory.AWARD_AMOUNT: engine.memory.Field<UnitHistory, engine.memory.Place> = engine.memory.Field { offset: 0x260 }
+pub const UnitHistory.AWARD_ENTRIES: engine.memory.Field<UnitHistory, engine.memory.List> = engine.memory.Field { offset: 0x8 }
+pub const UnitHistory.CAREER_COUNTER: engine.memory.Field<UnitHistory, i32> = engine.memory.Field { offset: 0x678 }
+pub const UnitHistory.DIVISION_HISTORY: engine.memory.Field<UnitHistory, engine.memory.Place> = engine.memory.Field { offset: 0x638 }
+pub const UnitHistory.ENTRY_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a3c018 }
+pub const UnitHistory.HISTORY_ENTRIES: engine.memory.Field<UnitHistory, engine.memory.List> = engine.memory.Field { offset: 0x28 }
+pub const UnitHistory.HISTORY_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a3bcf8 }
+pub const UnitHistory.MEDAL_STORE: engine.memory.Field<UnitHistory, u64> = engine.memory.Field { offset: 0x20 }
+pub const UnitHistory.MEDAL_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a3bc58 }
+pub const UnitHistory.NULL_MEDAL_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29c27b0 }
+pub const UnitHistory.OFFICER: engine.memory.Field<UnitHistory, engine.memory.Place> = engine.memory.Field { offset: 0x4f8 }
+pub const UnitHistory.STORE_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a3bca8 }
+pub const UnitHistory.UNIT_BACKLINK: engine.memory.Field<UnitHistory, u64> = engine.memory.Field { offset: 0x8 }

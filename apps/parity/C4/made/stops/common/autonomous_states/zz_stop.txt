@@ -1,0 +1,2 @@
+autonomy_state = { id = zz_fine }
+autonomy_state = { id = "é" }

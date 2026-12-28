@@ -1,0 +1,53 @@
+/// What today's files say in a definition, before anybody has asked whether the campaign's files said the same.
+///
+/// Whoever looks into a definition gets its answer closed, and opens it in one of two ways: with the check of the definition's name (`if_same`), or by naming a
+/// reason why nobody has to ask (`anyway`). A new value that somebody reads from a definition and forgets to check does not compile, for it has another type.
+/// The language lets everybody read the field itself: its name says what that would be.
+namespace content.layers
+
+pub struct Defined<T> { priv never_asked: T }
+
+/// Why an answer may be told although nobody has asked whether its definition is the campaign's.
+@derive(Copy, Eq)
+pub enum Unasked {
+    /// Pictures, colours and windows are those of the installed game, as the campaign's page says.
+    Art
+    /// The game's texts are joined from the campaign's own files, and one that another file had is withheld by itself (`content.texts.localisation`).
+    Texts
+    /// The very word by which it was asked for or found, or a list of such words. No file can give it another meaning, only take it away.
+    OwnWord
+    /// Each definition was asked for by itself, or whoever gets this has its own question to ask.
+    EachAsked
+}
+
+/// Which definitions of some folders are the campaign's, for a reader that hands them out by their names. As long as nobody has asked it vouches for none of them: a
+/// reader that forgets the question tells nothing, and not today's definition as the campaign's.
+@derive(Default, content.kept.Keep)
+pub struct Proof { priv doubts: Option<content.layers.reach.Catalogue> }
+
+/// Ask behind `Layers.kept`, never inside (`Layers.name_doubts`).
+pub fn Layers.proof_of(layers: Layers, folders: [str]) -> Proof needs { content.Reading } { Proof.of(layers.name_doubts().catalogue(folders)) }
+pub fn Proof.of(move doubts: content.layers.reach.Catalogue) -> Proof { Proof { doubts: .Some(doubts) } }
+/// Fails if today's definition of this name may be another one than the campaign's.
+pub fn Proof.holds(proof: Proof, name: str) fails { content.Refused } {
+    match proof.doubts { .Some(doubts) => doubts.key(name)?, .None => fail content.Refused { why: "$name is withheld: nobody has asked whether its definition is the campaign's" } }
+}
+
+pub fn Defined.of<T>(move says: T) -> Defined<T> { Defined { never_asked: says } }
+/// The answer, if the definition is the campaign's: `same` says so, or why not.
+pub fn Defined.if_same<T>(move own: Defined<T>, same: Result<(), content.Refused>) -> T fails { content.Refused } {
+    if same is .Err(refused) { fail refused.clone() }
+    let Defined { never_asked } = move own
+    never_asked
+}
+pub fn Defined.anyway<T>(move own: Defined<T>, _why: Unasked) -> T {
+    let Defined { never_asked } = move own
+    never_asked
+}
+/// Something of the answer, closed like the whole.
+pub fn Defined.part<T, U>(own: Defined<T>, take: (T) -> U) -> Defined<U> { Defined { never_asked: take(own.never_asked) } }
+/// One that may not be there: that there is none is no answer yet either.
+pub fn Defined.found<T>(move own: Defined<Option<T>>) -> Option<Defined<T>> {
+    let Defined { never_asked } = move own
+    match move never_asked { .Some(one) => .Some(Defined { never_asked: one }), .None => .None }
+}

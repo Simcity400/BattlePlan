@@ -1,0 +1,282 @@
+namespace record.hour
+
+/// Whether every place at which two planes differ is told, and only places that they have.
+priv fn tells(before: record.file.Plane, after: record.file.Plane, told: [u32], mut changed: u64) -> bool {
+    for place in 0..std.num.max(before.len(), after.len()) {
+        if after.same_cell(place, before, place) { continue }
+        changed += 1
+        if told.find_index({ named => named.to_u64() == place }) is .None { return false }
+    }
+    true
+}
+
+test "a step tells the rows that came or went, the ones that were read, and the hours it holds for" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let on = opened()?
+        defer on.close()
+        // Without columns only the rows and the marks of a truncated table can change, and end the hours.
+        let bare = [Wish { table: .Recorded(200), fields: [], rows: .All }, Wish { table: .Recorded(200), fields: [], rows: .Rows([2, 5, 21]) }]
+        let (rows, marks) = (0u64, 0u64)
+        for (from, through) in [(1_150i32, 1_290i32), (4_000, 4_099)] {
+            let over = steps(on, Kept.nothing(), bare, 1, from, through)
+            let planes = read(on, Kept.nothing(), bare, [record.file.RunHour { run: 1, hour: from }])
+            for to in [through, from + 1, from + 41, from + 42, from + 90, from] {
+                for i in 0..bare.len() {
+                    let before = planes[i].clone()
+                    let moved = Moved.nothing()
+                    assert planes[i].step(over[i], to, mut moved) && planes[i].held.holds(to)
+                    assert tells(before.alive, planes[i].alive, moved.alive, mut rows)
+                    if before.read is .Some(was) && planes[i].read is .Some(now) { assert tells(was, now, moved.read, mut marks) }
+                    for other in [planes[i].held.from, planes[i].held.until - 1] {
+                        let there = read(on, Kept.nothing(), bare[i..i + 1], [record.file.RunHour { run: 1, hour: std.num.max(other, on.runs[0].directory.first) }])
+                        assert same_cells(planes[i], there[0])
+                    }
+                }
+            }
+        }
+        assert rows > 0 && marks > 0
+    }
+}
+
+test "steps are refused by planes that they were not read for" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let on = opened()?
+        defer on.close()
+        let over = steps(on, Kept.nothing(), [stock(.All), stock(.Rows([2, 5, 21]))], 1, 8_600, 8_620)
+        let moved = Moved.nothing()
+        // The same table and hour, but fewer rows, other rows, other columns or another run.
+        for rows in [Which.Rows([2, 5, 21]), Which.Rows([2, 5, 22]), Which.Rows([])] {
+            let planes = read(on, Kept.nothing(), [stock(rows)], [record.file.RunHour { run: 1, hour: 8_600 }])
+            assert !planes[0].step(over[0], 8_601, mut moved)
+        }
+        let others = read(on, Kept.nothing(), [stock(.Rows([2, 5, 22]))], [record.file.RunHour { run: 1, hour: 8_600 }])
+        assert !others[0].step(over[1], 8_601, mut moved)
+        let bare = read(on, Kept.nothing(), [Wish { table: .Recorded(200), fields: [.Value(0)], rows: .All }], [record.file.RunHour { run: 1, hour: 8_600 }])
+        assert !bare[0].step(over[0], 8_601, mut moved)
+        let later = read(on, Kept.nothing(), [stock(.All)], [record.file.RunHour { run: 2, hour: 8_600 }])
+        assert !later[0].step(over[0], 8_601, mut moved)
+        let own = read(on, Kept.nothing(), [stock(.All)], [record.file.RunHour { run: 1, hour: 8_600 }])
+        assert own[0].step(over[0], 8_601, mut moved) && !own[0].step(over[0], 8_621, mut moved)
+    }
+}
+
+test "planes that were stepped can be brought behind the end of the stretch" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let on = opened()?
+        defer on.close()
+        let (nothing, wishes) = (Kept.nothing(), [stock(.All)])
+        let kept = Kept.of(on, [record.file.Column { table: .Recorded(200), field: .Value(0) }, record.file.Column { table: .Recorded(200), field: .Value(2) }], [1])
+        let tried: u64 = 0
+        for begin in [1_490i32, 1_600, 2_500, 5_000, 6_100, 8_000] {
+            let over = steps(on, nothing, wishes, 1, begin, begin + 20)
+            for further in [1i32, 5, 20, 100, 400] {
+                let at = record.file.RunHour { run: 1, hour: begin + 20 + further }
+                let fresh = read(on, nothing, wishes, [at])
+                let moved = Moved.nothing()
+                let (from_file, from_kept) = (read(on, nothing, wishes, [record.file.RunHour { run: 1, hour: begin }]), read(on, nothing, wishes, [record.file.RunHour { run: 1, hour: begin }]))
+                if !from_file[0].step(over[0], begin + 20, mut moved) { continue }
+                assert from_kept[0].step(over[0], begin + 20, mut moved)
+                read_again(on, nothing, wishes, at, mut from_file)
+                read_again(on, kept, wishes, at, mut from_kept)
+                assert same_cells(from_file[0], fresh[0]) && same_cells(from_kept[0], fresh[0])
+                tried += 1
+            }
+        }
+        assert tried > 20
+        // Steps of other columns are none of these planes'.
+        let others = steps(on, nothing, [Wish { table: .Recorded(200), fields: [.Value(2), .Value(0)], rows: .All }], 1, 8_600, 8_620)
+        let (own, moved) = (read(on, nothing, wishes, [record.file.RunHour { run: 1, hour: 8_600 }]), Moved.nothing())
+        assert !own[0].step(others[0], 8_601, mut moved)
+    }
+}
+
+/// Whether the planes of an hour are the same with these columns kept, and how many bytes those take.
+priv fn kept_is_read(on: record.file.Recording, kept: Kept, run: u32, hour: i32) -> bool needs { record.file.Reading, std.tasks.Tasks } {
+    let at = [record.file.RunHour { run, hour }]
+    let (ours, fresh) = (read(on, kept, [stock(.All)], at), read(on, Kept.nothing(), [stock(.All)], at))
+    same_cells(ours[0], fresh[0])
+}
+
+/// Lets go of all but these columns in these runs.
+priv fn leave(mut kept: Kept, columns: [record.file.Column], runs: [u32]) {
+    let whole: Vec<RunSpan> = [RunSpan { run, first: std.i32.MIN, last: std.i32.MAX } for run in runs]
+    let left: Vec<ColumnHours> = [ColumnHours { column, hours: whole.clone() } for column in columns]
+    kept.keep_hours(left)
+}
+test "columns that are kept come and go by run and by column" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let on = opened()?
+        defer on.close()
+        let (first, second) = (record.file.Column { table: .Recorded(200), field: .Value(0) }, record.file.Column { table: .Recorded(200), field: .Value(2) })
+        let kept = Kept.of(on, [first], [1])
+        let one = kept.bytes()
+        assert one > 0 && kept_is_read(on, kept, 1, 2_000)
+        kept.join(Kept.of(on, [second], [1]))
+        let both = kept.bytes()
+        assert both > one && kept_is_read(on, kept, 1, 2_000)
+        // The same once more takes the place of what is there.
+        kept.join(Kept.of(on, [first, second], [1]))
+        assert kept.bytes() == both
+        kept.join(Kept.of(on, [first, second], [2]))
+        let runs = kept.bytes()
+        assert runs > both && kept_is_read(on, kept, 2, 8_650) && kept_is_read(on, kept, 1, 8_650)
+        // The rows of a table stay for as long as any of its columns does.
+        leave(mut kept, [second], [1, 2])
+        let less = kept.bytes()
+        kept.join(Kept.of(on, [first], [1, 2]))
+        assert less < runs && kept.bytes() == runs
+        leave(mut kept, [first, second], [1])
+        assert kept.bytes() == both && kept_is_read(on, kept, 1, 2_000)
+        kept.keep(on, [first, second])
+        let every: Vec<u32> = [run.directory.run for run in on.runs]
+        let whole = Kept.of(on, [first, second], every)
+        assert kept.bytes() == whole.bytes() && kept_is_read(on, kept, 2, 8_650)
+        leave(mut kept, [], [1, 2])
+        assert kept.bytes() == 0
+    }
+}
+
+test "columns are held for some hours of a run: the others are read from the file, more come beside them, and what nobody wants goes" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let on = opened()?
+        defer on.close()
+        let columns = [record.file.Column { table: .Recorded(200), field: .Value(0) }, record.file.Column { table: .Recorded(200), field: .Value(2) }]
+        let whole = Kept.of(on, columns, [1])
+        let .Some(run) = on.run(1) else { assert false; return }
+        let last = run.directory.through
+        let (early, late) = (RunSpan { run: 1, first: 0, last: 2_000 }, RunSpan { run: 1, first: 2_001, last })
+        let kept = Kept.of_hours(on, columns, [early], false)
+        let few = kept.bytes()
+        assert 0 < few && few < whole.bytes()
+        for hour in [0i32, 1_999, 2_000, 2_001, last] { assert kept_is_read(on, kept, 1, hour) }
+        // An epoch that both have stays once.
+        kept.join(Kept.of_hours(on, columns, [late], true))
+        assert kept.bytes() == whole.bytes()
+        for hour in [0i32, 1_999, 2_000, 2_001, last] { assert kept_is_read(on, kept, 1, hour) }
+        kept.keep_hours([ColumnHours { column: columns[0], hours: [early] }, ColumnHours { column: columns[1], hours: [early] }])
+        assert kept.bytes() == few && kept_is_read(on, kept, 1, 1_999) && kept_is_read(on, kept, 1, last)
+        // The rows of a table stay for as long as any of its columns does.
+        kept.keep_hours([ColumnHours { column: columns[1], hours: [early] }])
+        assert 0 < kept.bytes() && kept.bytes() < few && kept_is_read(on, kept, 1, 1_999)
+        kept.keep_hours([])
+        assert kept.bytes() == 0
+        // Whoever goes through the run holds what the hours of each stretch need, and never more.
+        let most: u64 = 0
+        for hour in [0i32, 1_000, 2_000, 4_000, last] {
+            kept.hold(on, columns, [RunSpan { run: 1, first: hour, last: hour }])
+            most = std.num.max(most, kept.bytes())
+            assert kept_is_read(on, kept, 1, hour)
+        }
+        assert most < whole.bytes()
+        kept.keep(on, columns)
+        assert kept_is_read(on, kept, 1, 0) && kept_is_read(on, kept, 1, last) && kept_is_read(on, kept, 2, 8_650)
+    }
+}
+
+/// Whether somebody who goes on to the hour is told what a read of that hour alone tells, cell for cell and key for key.
+priv fn told_as_read(mut own: Following, on: record.file.Recording, wishes: [Wish], at: record.file.RunHour) -> bool needs { record.file.Reading, std.tasks.Tasks } {
+    let nothing = Kept.nothing()
+    let (went, fresh) = (own.tables_at(on, nothing, wishes, at), read(on, nothing, wishes, [at]))
+    for i in 0..wishes.len() {
+        let planes: view Planes = went[i].planes
+        if planes.at != fresh[i].at || !planes.held.holds(at.hour) || !same_cells(planes, fresh[i]) { return false }
+        let known: Option<Vec<record.file.Key>> = if on.run(at.run) is .Some(run) && run.directory.table(wishes[i].table) is .Some(table) && planes.standing.has_values() { (try on.keys_of(nothing, table)).ok() } else { .Some([]) }
+        if went[i].keys.clone().ok() != known { return false }
+    }
+    true
+}
+
+test "tables that are read hour after hour are read ahead, and tell what a read of each hour tells" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let on = opened()?
+        defer on.close()
+        let own = Following.nothing()
+        let wishes = [stock(.All), Wish { table: .Recorded(201), fields: [.Value(0), .Value(1)], rows: .All }, Wish { table: .Recorded(200), fields: [.Value(1)], rows: .All }]
+        // Over an epoch's end, into and out of hours in which the table is cut short or missing, over the end of the year, to the end of the run, and with jumps to and fro.
+        let hours: Vec<i32> = []
+        for (from, through) in [(1_200i32, 1_290i32), (3_990, 4_110), (6_995, 7_015), (9_750, 9_775), (on.runs[0].directory.through - 60, on.runs[0].directory.through)] { for hour in from..through + 1 { hours.push(hour) } }
+        for hour in [9_770i32, 9_771, 9_760, 9_763, 9_790, 9_791, 9_792, 9_763, 9_764] { hours.push(hour) }
+        let ahead: u64 = 0
+        for hour in hours {
+            assert told_as_read(mut own, on, wishes, record.file.RunHour { run: 1, hour })
+            for held in own.tables { if !held.ahead.is_empty() { ahead += 1 } }
+            // Nothing lies behind the last hour of the run.
+            if hour == on.runs[0].directory.through { assert own.tables.all({ held => held.ahead.is_empty() }) }
+        }
+        // Each hour that is one further on, but the first of a stretch, those behind its last change and those in which the table stands otherwise than before.
+        assert ahead > hours.len() * wishes.len() / 2
+        // Another run begins anew.
+        assert told_as_read(mut own, on, wishes, record.file.RunHour { run: 2, hour: 9_793 })
+        assert own.tables.all({ held => held.ahead.is_empty() && held.keys.is_empty() })
+    }
+}
+
+test "damage ahead refuses the damaged hours and none before them" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let begins: i32 = 0
+        {
+            let whole = opened()?
+            defer whole.close()
+            let unpacker = record.file.Unpacker.open()
+            defer unpacker.close()
+            let .Some(table) = whole.runs[0].directory.table(.Recorded(200)) else { assert false; return }
+            let .Some(column) = table.column(.Value(0)) else { assert false; return }
+            let places = whole.container.every_epoch(column, mut unpacker)?
+            let torn: view record.file.EpochPlace = places[places.len() / 2]
+            begins = torn.entry.first
+            let extent = torn.parts[0].section.extent
+            let at = extent.offset + extent.stored.to_u64() / 2
+            file[at] = file[at] ^ 1
+        }
+        std.sys.Fs.write("r", file)?
+        let on = opened()?
+        defer on.close()
+        let own = Following.nothing()
+        // The second wish is for a column that nothing happened to, unless it lies in the same section.
+        let wishes = [stock(.All), Wish { table: .Recorded(0), fields: [.Value(0)], rows: .All }]
+        let (sound, damaged) = (0u64, 0u64)
+        for hour in begins - 60..begins + 5 {
+            let at = record.file.RunHour { run: 1, hour }
+            assert told_as_read(mut own, on, wishes, at)
+            if read(on, Kept.nothing(), wishes, [at])[0].standing is .Unreadable(_) { damaged += 1 } else { sound += 1 }
+        }
+        assert sound >= 60 && damaged >= 4
+    }
+}
+
+test "whoever goes on while the recording grows gets each hour as it was written" {
+    let (file, commits) = provide { std.sys.Host } { vectors()? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        let own = Following.nothing()
+        let wishes = [stock(.All), Wish { table: .Recorded(0), fields: [.Value(0), .Value(1)], rows: .All }]
+        let last: Option<record.file.RunHour> = .None
+        let hours: u64 = 0
+        for commit in commits[..8] {
+            std.sys.Fs.write("r", file.slice(0, commit))?
+            let on = opened()?
+            defer on.close()
+            let grown: view record.file.RunDirectory = on.runs[on.runs.len() - 1].directory
+            let from = if last is .Some(before) && before.run == grown.run { before.hour + 1 } else { grown.first }
+            for hour in std.num.max(from - 1, grown.first)..grown.through + 1 {
+                assert told_as_read(mut own, on, wishes, record.file.RunHour { run: grown.run, hour })
+                hours += 1
+            }
+            last = .Some(record.file.RunHour { run: grown.run, hour: grown.through })
+        }
+        assert hours > 300
+    }
+}

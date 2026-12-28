@@ -1,0 +1,294 @@
+/// What the page is put together from: plates with a head, rows with their controls, cards to choose, bars, dots and small texts. All of it is called in a build and nowhere else.
+namespace app.simulator
+
+/// The colour of a side: the user's own, or the enemy's.
+fn side_mark(c: draw.style.ChromeStyle, side: u64) -> draw.style.ColourRole { if side == 0 { c.simulator_own_mark } else { c.simulator_rival_mark } }
+/// The colours that kinds of ships have in a bar and in its key.
+priv fn series(at: u8) -> widget.core.Swatch { .Paint(.Series(at), .Solid) }
+fn solid(role: draw.style.ColourRole, radius: f32) -> app.menus.Mark { .Plate(app.menus.Plate { fill: app.menus.tint(role), radius }) }
+fn ringed(role: draw.style.ColourRole, width: f32, radius: f32) -> app.menus.Mark { .Plate(app.menus.Plate { line: app.menus.tint(role), width: .Some(width), radius }) }
+
+// Texts.
+
+fn quiet(mut m: app.menus.Menu, text: str) needs { draw.text.Measure } { m.text(text, .Label, m.kit.c.quiet_ink) }
+fn quiet_label(mut m: app.menus.Menu, text: str) needs { draw.text.Measure } { m.label(text, .Label, m.kit.c.quiet_ink) }
+/// A pale remark by itself on a plate.
+fn empty(mut m: app.menus.Menu, text: str) needs { draw.text.Measure } { padded(mut m, { mut m => m.note(text) }) }
+fn caption(mut m: app.menus.Menu, text: str) needs { draw.text.Measure } {
+    m.boxed(ui.flex.Style { padding: ui.flex.sides(m.kit.c.settings_row_pad_x, m.kit.space(.Sm)), ..ui.flex.row(0.0) }, { mut m => m.group(text) })
+}
+/// The title of a part of a plate, with a remark behind it.
+fn section(mut m: app.menus.Menu, title: str, note: str) needs { draw.text.Measure } {
+    let edge = m.kit.c.settings_row_pad_x
+    let padding = ui.flex.Edges { left: edge, right: edge, top: m.kit.space(.Lg), bottom: 0.0f32 }
+    m.boxed(ui.flex.Style { padding, ..ui.flex.row(m.kit.menu.gap) }) { mut m =>
+        m.text(title, .BodyStrong, m.kit.c.overlay_ink)
+        quiet(mut m, note)
+    }
+}
+
+// Boxes.
+
+fn line_across(mut m: app.menus.Menu) { app.pages.line_across(mut m) }
+fn padded(mut m: app.menus.Menu, build: (mut app.menus.Menu) -> ()) {
+    m.boxed(ui.flex.Style { padding: ui.flex.sides(m.kit.c.settings_row_pad_x, m.kit.c.simulator_gap), ..ui.flex.column(m.kit.c.simulator_gap) }, { mut m => build(mut m) })
+}
+/// A plate with a head. `actions`: what stands at the right end of the head.
+fn framed(mut m: app.menus.Menu, icon: draw.icons.Icon, title: str, actions: (mut app.menus.Menu) -> (), body: (mut app.menus.Menu) -> ()) needs { draw.text.Measure } {
+    app.pages.group(mut m) { mut m =>
+        m.boxed(ui.flex.Style { height: .Px(m.kit.c.simulator_head_height), padding: ui.flex.sides(m.kit.c.settings_row_pad_x, 0.0), ..ui.flex.row(m.kit.c.button_gap) }) { mut m =>
+            m.icon(icon, m.kit.menu.icon, m.kit.c.quiet_ink)
+            m.label(title, m.kit.c.heading_font, m.kit.c.overlay_ink)
+            actions(mut m)
+        }
+        line_across(mut m)
+        body(mut m)
+    }
+}
+/// The same with nothing in its head but the title.
+fn plain_framed(mut m: app.menus.Menu, icon: draw.icons.Icon, title: str, body: (mut app.menus.Menu) -> ()) needs { draw.text.Measure } { framed(mut m, icon, title, { mut m => {} }, { mut m => body(mut m) }) }
+/// Two columns side by side, or below each other where there is no room. `build` is told which one it is: `true` for the second.
+fn pair(mut m: app.menus.Menu, is_wide: bool, build: (mut app.menus.Menu, bool) -> ()) {
+    let gap = m.kit.c.simulator_gap
+    if !is_wide {
+        build(mut m, false)
+        m.space(gap)
+        build(mut m, true)
+        return
+    }
+    m.boxed(ui.flex.Style { align: .Start, ..ui.flex.row(gap) }) { mut m =>
+        for is_second in [false, true] { m.boxed(app.menus.grow(ui.flex.column(0.0)), { mut m => build(mut m, is_second) }) }
+    }
+}
+/// The rail beside a column, and how far two columns are apart with it.
+fn rail_of(m: app.menus.Menu) -> f32 { m.kit.frame.rail_width + m.kit.frame.rail_gap }
+fn between(m: app.menus.Menu) -> f32 { rail_of(m) + m.kit.space(.Xs) }
+fn columns(mut m: app.menus.Menu, build: (mut app.menus.Menu) -> ()) { m.boxed(ui.flex.Style { align: .Start, ..ui.flex.row(m.kit.space(.Xs)) }, { mut m => build(mut m) }) }
+/// A column that scrolls by itself, with room for its rail.
+fn railed_column(mut m: app.menus.Menu, key: draw.marks.Key, width: f32, height: f32, build: (mut app.menus.Menu) -> ()) {
+    let rail = rail_of(m)
+    m.boxed(ui.flex.Style { width: .Px(width + rail), height: .Px(height), ..ui.flex.column(0.0) }) { mut m =>
+        m.scroll(key, height) { mut m =>
+            let padding = ui.flex.Edges { left: 0.0f32, right: rail, top: 0.0f32, bottom: 0.0f32 }
+            m.boxed(ui.flex.Style { padding, ..ui.flex.column(0.0) }, { mut m => build(mut m) })
+        }
+    }
+}
+/// How many columns of at least that width there is room for, and never none.
+fn columns_of(width: f32, least: f32, gap: f32) -> u64 { std.num.max(((width + gap) / (least + gap)).floor().to_u64(), 1) }
+/// Cells of one width in as many columns as there is room for. `build` is told the place of each.
+fn grid(mut m: app.menus.Menu, width: f32, least: f32, count: u64, build: (mut app.menus.Menu, u64) -> ()) {
+    let (gap, edge) = (m.kit.c.simulator_gap, m.kit.c.settings_row_pad_x)
+    let room = (width - edge - edge).max(0.0)
+    let columns = columns_of(room, least, gap)
+    let cell = ((room - gap * (columns - 1).to_f32()) / columns.to_f32()).floor()
+    m.boxed(ui.flex.Style { wraps: true, align: .Stretch, gap_y: gap, padding: ui.flex.sides(edge, gap), ..ui.flex.row(gap) }) { mut m =>
+        for at in 0..count { m.boxed(ui.flex.Style { width: .Px(cell), ..ui.flex.column(0.0) }, { mut m => build(mut m, at) }) }
+    }
+}
+/// Boxes side by side that go on in the next row.
+fn wrapped(mut m: app.menus.Menu, gap: f32, build: (mut app.menus.Menu) -> ()) { m.boxed(ui.flex.Style { wraps: true, gap_y: m.kit.space(.Md), ..ui.flex.row(gap) }, { mut m => build(mut m) }) }
+/// A control with its name above it.
+fn field(mut m: app.menus.Menu, label: str, build: (mut app.menus.Menu) -> ()) needs { draw.text.Measure } {
+    m.boxed(ui.flex.column(m.kit.space(.Xs))) { mut m =>
+        quiet(mut m, label)
+        build(mut m)
+    }
+}
+/// In the middle of a plate of this height: what is waited for, with a wheel while something is being done.
+fn waiting(mut m: app.menus.Menu, is_working: bool, text: str, height: f32) needs { draw.text.Measure } {
+    m.boxed(ui.flex.Style { align: .Middle, justify: .Middle, height: .Px(height), ..ui.flex.column(m.kit.space(.Md)) }) { mut m =>
+        if is_working { spinner(mut m) }
+        quiet(mut m, text)
+    }
+}
+/// In the middle of a plate of this height: that there is nothing yet, and what can be done about it.
+fn nothing(mut m: app.menus.Menu, icon: draw.icons.Icon, title: str, text: str, height: f32, action: (mut app.menus.Menu) -> ()) needs { draw.text.Measure } {
+    m.boxed(ui.flex.Style { align: .Middle, justify: .Middle, height: .Px(height), ..ui.flex.column(m.kit.space(.Lg)) }) { mut m =>
+        m.icon(icon, m.kit.c.simulator_empty_icon_size, m.kit.c.quiet_ink)
+        m.text(title, m.kit.c.heading_font, m.kit.c.overlay_ink)
+        m.text(text, .Body, m.kit.c.quiet_ink)
+        action(mut m)
+    }
+}
+
+// Rows on a plate.
+
+/// The label on the left and the control on the right, as in the settings. `is_first`: no line above it.
+fn line(mut m: app.menus.Menu, is_first: bool, label: str, control: (mut app.menus.Menu) -> ()) needs { draw.text.Measure } {
+    if !is_first { line_across(mut m) }
+    m.boxed(m.row_style(.Row), { mut m => m.labelled(label, .None, { mut m => control(mut m) }) })
+}
+/// The same in one line that is never broken, with a remark of two lines at most below the label.
+fn noted_line(mut m: app.menus.Menu, is_first: bool, label: str, note: str, control: (mut app.menus.Menu) -> ()) needs { draw.text.Measure } {
+    if !is_first { line_across(mut m) }
+    let size = draw.controls.row_size(m.kit.c, m.kit.density)
+    m.boxed(ui.flex.Style { min_height: .Px(size.height), padding: ui.flex.sides(size.pad_x, size.pad_y), ..ui.flex.row(size.gap) }) { mut m =>
+        m.boxed(app.menus.grow(ui.flex.column(m.kit.menu.compact_pad))) { mut m =>
+            m.label(label, size.label, m.kit.c.overlay_ink)
+            if !note.is_empty() { m.lines(note, .Label, m.kit.c.overlay_quiet_ink, .Wrapped(naval.setup.wording.SHORT_NOTE.to_u32()), m.kit.c.overlay_quiet_ink) }
+        }
+        m.boxed(ui.flex.row(m.kit.c.button_gap), { mut m => control(mut m) })
+    }
+}
+/// A row with a picture before its name.
+fn pictured_line(mut m: app.menus.Menu, is_first: bool, art: Option<value.Art>, icon: draw.icons.Icon, label: str, note: str, control: (mut app.menus.Menu) -> ()) needs { draw.text.Measure } {
+    if !is_first { line_across(mut m) }
+    m.boxed(ui.flex.Style { min_height: .Px(m.kit.c.simulator_choice_height), padding: ui.flex.sides(m.kit.c.settings_row_pad_x, 0.0), ..ui.flex.row(m.kit.c.simulator_scrub_pad) }) { mut m =>
+        tile(mut m, art, icon)
+        m.boxed(app.menus.grow(ui.flex.column(0.0))) { mut m =>
+            m.label(label, .BodyStrong, m.kit.c.overlay_ink)
+            if !note.is_empty() { quiet_label(mut m, note) }
+        }
+        m.boxed(ui.flex.row(m.kit.c.button_gap), { mut m => control(mut m) })
+    }
+}
+
+// Drawings.
+
+fn spinner(mut m: app.menus.Menu) { m.add(ui.flex.fixed(m.kit.menu.icon, m.kit.menu.icon), .Spinner) }
+fn dot(mut m: app.menus.Menu, side: u64) {
+    let size = m.kit.c.simulator_dot_size
+    m.add(ui.flex.fixed(size, size), solid(side_mark(m.kit.c, side), size))
+}
+/// Both sides with their dots, one at each end.
+fn versus(mut m: app.menus.Menu, names: [str; 2]) needs { draw.text.Measure } {
+    m.boxed(ui.flex.Style { padding: ui.flex.sides(m.kit.c.settings_row_pad_x, m.kit.space(.Md)), ..ui.flex.row(m.kit.space(.Sm)) }) { mut m =>
+        dot(mut m, 0)
+        m.label(names[0], .LabelStrong, m.kit.c.overlay_ink)
+        m.filler()
+        m.boxed(ui.flex.Style { justify: .End, min_width: .Px(0.0), ..ui.flex.row(0.0) }, { mut m => m.text(names[1], .LabelStrong, m.kit.c.overlay_ink) })
+        dot(mut m, 1)
+    }
+}
+/// The part of a track that is filled, from its right end where `is_leftward`.
+priv fn filled(mut m: app.menus.Menu, track: ui.flex.Style, share: f64, height: f32, role: draw.style.ColourRole, radius: f32) {
+    m.marked(track, solid(m.kit.c.shell_track, radius)) { mut m =>
+        if share > 0.0 { m.add(ui.flex.Style { width: .Part(share.clamp(0.0, 1.0).to_f32()), height: .Px(height) }, solid(role, radius)) }
+    }
+}
+fn reaching(mut m: app.menus.Menu, share: f64, role: draw.style.ColourRole, is_leftward: bool) {
+    let height = m.kit.c.simulator_roster_bar_height
+    filled(mut m, ui.flex.Style { height: .Px(height), justify: if is_leftward { .End } else { .Start }, ..ui.flex.row(0.0) }, share, height, role, m.kit.tokens.radius.get(.Mark))
+}
+fn meter(mut m: app.menus.Menu, share: f64, role: draw.style.ColourRole) {
+    let height = m.kit.c.simulator_meter_height
+    filled(mut m, ui.flex.high(height), share, height, role, draw.marks.midpoint(height, 0.0))
+}
+/// A bar of parts side by side, each as wide as its share.
+fn stacked(mut m: app.menus.Menu, shares: [(f64, draw.style.ColourRole)], height: f32) {
+    m.boxed(ui.flex.Style { height: .Px(height), ..ui.flex.row(m.kit.tokens.stroke.hairline) }) { mut m =>
+        for own in shares { if own.0 > 0.0 { m.add(ui.flex.Style { grow: own.0.to_f32(), basis: .Px(0.0), height: .Px(height) }, solid(own.1, draw.marks.midpoint(height, 0.0))) } }
+    }
+}
+/// The part of the roster's bar for a kind of ships, and the mark in its key.
+fn roster_part(mut m: app.menus.Menu, at: u8, count: u32) {
+    let (height, radius) = (m.kit.c.simulator_roster_bar_height, m.kit.tokens.radius.get(.Mark))
+    m.add(ui.flex.Style { grow: count.to_f32(), basis: .Px(0.0), min_width: .Px(radius), height: .Px(height) }, .Swatch { sample: series(at), radius })
+}
+fn key_mark(mut m: app.menus.Menu, at: u8) {
+    let size = m.kit.c.simulator_key_size
+    m.add(ui.flex.fixed(size, size), .Swatch { sample: series(at), radius: m.kit.tokens.radius.get(.Mark) })
+}
+fn art_of(handle: Option<str>, name: str) -> Option<value.Art> { if handle is .Some(own) { .Some(value.Art.of(own, name)) } else { .None } }
+/// A picture, or the room for one that is not there.
+fn picture(mut m: app.menus.Menu, handle: Option<str>, name: str, width: f32, height: f32) { if handle is .Some(own) { m.inline_art(value.Art.of(own, name), width, height) } else { m.boxed(ui.flex.fixed(width, height), { mut m => {} }) } }
+/// A picture on a small plate, or an icon in its place.
+fn tile(mut m: app.menus.Menu, art: Option<value.Art>, icon: draw.icons.Icon) {
+    let (width, height, inset) = (m.kit.c.simulator_tile_width, m.kit.c.simulator_tile_height, m.kit.c.simulator_tile_inset)
+    m.marked(app.menus.centred(ui.flex.fixed(width, height)), solid(m.kit.c.tab_track_band, m.kit.tokens.radius.get(m.kit.c.chip_radius))) { mut m =>
+        if art is .Some(own) { m.inline_art(own, width - inset - inset, height - inset - inset) } else { m.icon(icon, m.kit.menu.icon, m.kit.c.quiet_ink) }
+    }
+}
+
+// What a thing of the game does.
+
+/// Its effects, a line for each label with all its values.
+fn told_of(item: naval.setup.Named) -> str {
+    let out: str = ""
+    for at in 0..item.detail.len() {
+        let own: view naval.setup.Line = item.detail[at]
+        if at > 0 && item.detail[at - 1].label == own.label {
+            out.push(", ")
+            out.push(own.value)
+            continue
+        }
+        if at > 0 { out.push("\n") }
+        out.push(own.label)
+        out.push(" ")
+        out.push(own.value)
+    }
+    out
+}
+/// The same in one line.
+fn told_in_line(item: naval.setup.Named) -> str { told_of(item).replace("\n", " \u{b7} ") }
+/// An effect in two columns, its value in the colour of good or bad.
+priv fn effect(mut m: app.menus.Menu, own: naval.setup.Line) needs { draw.text.Measure } {
+    m.row(m.kit.space(.Sm)) { mut m =>
+        quiet_label(mut m, own.label)
+        let ink = if own.good is .Some(is_good) { if is_good { m.kit.c.positive_ink } else { m.kit.c.negative_ink } } else { m.kit.c.overlay_ink }
+        m.text(own.value, .LabelFigure, ink)
+    }
+}
+fn effect_grid(mut m: app.menus.Menu, lines: Vec<naval.setup.Line>, width: f32) needs { draw.text.Measure } { grid(mut m, width, m.kit.c.simulator_stat_min_width, lines.len(), { mut m, at => effect(mut m, lines[at]) }) }
+
+// Controls.
+
+/// A card that is chosen or not: a picture, the name and what it does. All of that is its tip as well.
+fn choice(mut m: app.menus.Menu, key: draw.marks.Key, item: naval.setup.Named, icon: draw.icons.Icon, is_on: bool) -> draw.marks.Key needs { draw.text.Measure } {
+    let told = told_of(item)
+    let style = ui.flex.Style { min_width: .Auto, min_height: .Px(m.kit.c.simulator_choice_height), padding: ui.flex.sides(m.kit.space(.Md), m.kit.space(.Sm)), ..app.menus.grow(ui.flex.row(m.kit.c.simulator_scrub_pad)) }
+    let tip: Option<app.menus.Tip> = if told.is_empty() { .None } else { .Some(app.menus.Tip { text: told.clone() }) }
+    m.hit(key, app.menus.Hit { face: .Card { is_chosen: is_on }, said: ui.spoken.pressed(item.name, is_on, .Open), tip }, style) { mut m =>
+        tile(mut m, art_of(item.icon, item.name), icon)
+        m.boxed(app.menus.grow(ui.flex.column(0.0))) { mut m =>
+            m.label(item.name, if is_on { .BodyStrong } else { .Body }, m.kit.c.overlay_ink)
+            if !told.is_empty() { quiet_label(mut m, told.replace("\n", " \u{b7} ")) }
+        }
+        if is_on { m.icon(.Check, m.kit.menu.icon, m.kit.c.guide_line) }
+    }
+}
+/// A small card with nothing but a name.
+fn check(mut m: app.menus.Menu, key: draw.marks.Key, label: str, is_on: bool) -> draw.marks.Key needs { draw.text.Measure } {
+    let style = ui.flex.Style { min_width: .Auto, min_height: .Px(m.kit.c.simulator_check_height), padding: ui.flex.sides(m.kit.c.simulator_scrub_pad, 0.0), ..app.menus.grow(ui.flex.row(m.kit.menu.gap)) }
+    m.hit(key, app.menus.Hit { face: .Card { is_chosen: is_on }, said: ui.spoken.pressed(label, is_on, .Open) }, style) { mut m =>
+        m.label(label, if is_on { .BodyStrong } else { .Body }, if is_on { m.kit.c.overlay_ink } else { m.kit.c.quiet_ink })
+        if is_on { m.icon(.Check, m.kit.menu.icon, m.kit.c.guide_line) }
+    }
+}
+/// A row of segments in the middle of the height of a small button.
+fn segments(mut m: app.menus.Menu, key: draw.marks.Key, own: app.menus.Segments) -> draw.marks.Key needs { draw.text.Measure } {
+    let height = draw.controls.button_size(m.kit.c, m.kit.density, .Small).height
+    m.boxed(ui.flex.Style { height: .Px(height), justify: .Middle, ..ui.flex.column(0.0) }, { mut m => { let _ = m.segments(key, own) } })
+    key
+}
+priv fn two_places(number: f64) -> f64 { (number * naval.setup.wording.PERCENT.high).round() / naval.setup.wording.PERCENT.high }
+/// How far a number goes. One that lies above its end already stays there.
+priv fn range_in(label: str, number: f64, span: naval.setup.wording.Span, unit: str, form: app.menus.RangeForm) -> app.menus.Range { app.menus.Range { label: label.clone(), number, low: span.low, high: span.high.max(number), step: span.step, unit: unit.clone(), form } }
+/// A number between a minus and a plus, heard as `Heard.Moved`.
+fn stepper(mut m: app.menus.Menu, key: draw.marks.Key, label: str, number: f64, span: naval.setup.wording.Span) -> draw.marks.Key needs { draw.text.Measure } { m.stepper(key, range_in(label, two_places(number), span, "", .Plain)) }
+/// The same with a name above it. `label`: what a reader hears of it.
+fn stepped(mut m: app.menus.Menu, key: draw.marks.Key, name: str, label: str, number: f64, span: naval.setup.wording.Span) -> draw.marks.Key needs { draw.text.Measure } {
+    field(mut m, name, { mut m => m.row(m.kit.menu.gap, { mut m => { let _ = stepper(mut m, key, label, number, span) } }) })
+    key
+}
+/// A slider with a field for its number.
+fn slider(mut m: app.menus.Menu, key: draw.marks.Key, label: str, number: f64, span: naval.setup.wording.Span, unit: str) -> draw.marks.Key needs { draw.text.Measure } { m.range(key, range_in(label, number, span, unit, .Typed), { x => naval.setup.wording.typed(x) }) }
+/// A slider for a share with five digits after the point; `naval.setup.wording.of_shares` makes one of its number.
+fn percent(mut m: app.menus.Menu, key: draw.marks.Key, label: str, share: i64) -> draw.marks.Key needs { draw.text.Measure } { slider(mut m, key, label, naval.setup.wording.shares(share).round(), naval.setup.wording.PERCENT, "%") }
+/// One of many in a list that opens, with a search where they are too many to read. For `Menu.select`.
+fn listed(m: app.menus.Menu, label: str, move names: Vec<str>, chosen: Option<u64>) -> app.menus.Select {
+    let find: Option<str> = if names.len() > naval.setup.wording.EASILY_READ + naval.setup.wording.EASILY_READ { .Some("Search") } else { .None }
+    app.menus.Select { label: label.clone(), names, chosen, width: m.kit.c.simulator_select_width, find }
+}
+/// A list of things to add, with a search of that name unless it is empty. The control says what is added, and nothing in the list counts as chosen.
+fn added(label: str, move names: Vec<str>, width: f32, find: str) -> app.menus.Select { app.menus.Select { label: label.clone(), names, chosen: .None, width, shown: .Some(label.clone()), find: if find.is_empty() { .None } else { .Some(find.clone()) } } }
+fn small_button(mut m: app.menus.Menu, key: draw.marks.Key, label: str, kind: draw.controls.Kind, icon: Option<draw.icons.Icon>, is_open: bool) -> draw.marks.Key needs { draw.text.Measure } { m.button(key, app.menus.Button { label: label.clone(), kind, icon, availability: draw.controls.Availability.held_if(!is_open, "") }) }
+fn icon_button(mut m: app.menus.Menu, key: draw.marks.Key, icon: draw.icons.Icon, label: str) -> draw.marks.Key { m.icon_button(key, app.menus.IconButton { icon, label: label.clone() }) }
+/// The one that throws something away.
+fn trash_button(mut m: app.menus.Menu, key: draw.marks.Key, label: str) -> draw.marks.Key { m.icon_button(key, app.menus.IconButton { icon: .Trash, label: label.clone(), is_danger: true }) }
+/// An icon that stays pressed while what belongs to it is unfolded below.
+fn sliders_button(mut m: app.menus.Menu, key: draw.marks.Key, label: str, is_open: bool) -> draw.marks.Key { m.icon_button(key, app.menus.IconButton { icon: .Sliders, label: label.clone(), is_pressed: .Some(is_open) }) }
+fn switch(mut m: app.menus.Menu, key: draw.marks.Key, label: str, is_on: bool) -> draw.marks.Key { m.switch(key, draw.controls.Toggle.from_bool(is_on), label, .Open) }
+/// A name that looks like a title until it is pointed at.
+fn title_field(mut m: app.menus.Menu, key: draw.marks.Key, name: str, saved: str) -> draw.marks.Key { m.field(key, app.menus.Field { name: name.clone(), saved: saved.clone(), placeholder: name.clone(), is_title: true }) }

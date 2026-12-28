@@ -1,0 +1,300 @@
+/// The editor of a side's task forces: their orders and condition, and the ships in them. Also the row in which an editor's country is chosen.
+namespace app.simulator
+
+priv const DISENGAGE: str = "Disengage"
+priv const DISENGAGE_AFTER: str = "Disengage After"
+priv const ADD_FORCE: str = "Add Task Force"
+priv const ADD_TO_FORCE: str = "Add Ships"
+priv const ADD_MEDAL: str = "Add Medal"
+priv const REMOVE_COUNTRY: str = "Remove Country"
+priv const NO_COUNTRY: str = "Choose a fleet for this side first, from the arrow beside its name."
+priv const NO_DESIGNS: str = "This country has no ship designs yet. Add one under Ship Designs."
+priv const FORCE_NAME: str = "Task Force Name"
+const CONDITION: str = "Condition"
+
+// What is changed.
+
+/// Orders and condition of a task force. `Mission` and so on: another one was chosen. `Admiral`: those in the list, the first two being the side's and none.
+enum ForceChange {
+    Name
+    Mission
+    Risk
+    Stance
+    Admiral(Vec<Option<naval.setup.Commander>>)
+    Fuel
+    Supply
+    Efficiency
+    Arrives
+    ByRules
+    Leaving(bool)
+    OrderedOut(bool)
+    OrderedOutAfter
+    Repair
+    /// A design of the country, by its place.
+    AddShips
+}
+fn ForceChange.change(own: ForceChange, mut force: naval.setup.TaskForce, one: app.menus.Heard) {
+    let (at, number) = (place_in(one), number_in(one))
+    match own {
+        .Name => if text_left(one) is .Some(text) { if text != force.name && !game.text.trim(text).is_empty() { force.name = game.text.trim(text).to_owned() } }
+        .Mission => if at is .Some(i) && i < naval.setup.Mission.ALL.len() { force.mission = naval.setup.Mission.ALL[i] }
+        .Risk => if at is .Some(i) && i < naval.setup.Boldness.ALL.len() { force.risk = naval.setup.Boldness.ALL[i] }
+        .Stance => if at is .Some(i) { force.stance = i.to_u8() }
+        .Repair => if at is .Some(i) && i < naval.setup.RepairPriority.ALL.len() { force.repair = naval.setup.RepairPriority.ALL[i] }
+        .Admiral(all) => if at is .Some(i) && i < all.len() { force.admiral = all[i].clone() }
+        // The first entry is that it stays as it was recorded.
+        .ByRules => if at == .Some(1) { force.lines_up = .None }
+        .Fuel => if number is .Some(share) { force.fuel = naval.setup.wording.of_shares(share) }
+        .Supply => if number is .Some(share) { force.supply = naval.setup.wording.of_shares(share) }
+        .Efficiency => if number is .Some(share) { force.efficiency = naval.setup.wording.of_shares(share) }
+        .Arrives => if number is .Some(hours) { force.arrives = hours.to_i32() }
+        .Leaving(is_on) => if is_press(one) { force.leaving = is_on }
+        .OrderedOut(is_on) => if is_press(one) { force.ordered_out = if is_on { .Some(0) } else { .None } }
+        .OrderedOutAfter => if number is .Some(hours) { force.ordered_out = .Some(hours.to_u32()) }
+        .AddShips => if at is .Some(design) { add_ship(mut force, design) }
+    }
+}
+/// One more ship of a design: to those that are there, or as a group of its own with the experience of the first.
+@overflow(wrap)
+fn add_ship(mut force: naval.setup.TaskForce, design: u64) {
+    for i in 0..force.ships.len() {
+        if force.ships[i].design != design { continue }
+        force.ships[i].count += 1
+        return
+    }
+    let experience = if force.ships.is_empty() { naval.setup.TRAINED } else { force.ships[0].experience }
+    force.ships.push(naval.setup.Group.fresh(design, 1, experience))
+}
+/// The condition of ships of one design. `Medal`: the keys of those that can be added. `Damage`: hits on a part.
+enum GroupChange { Count, Strength, Organisation, Crew, Experience, Pride(bool), DropMedal(str), Medal(Vec<str>), MedalBonus { name: str, value: i64 }, DropMedalBonus(str), Damage(str) }
+fn GroupChange.change(own: GroupChange, mut group: naval.setup.Group, one: app.menus.Heard) {
+    let number = number_in(one)
+    match own {
+        .Count => if number is .Some(count) { group.count = count.to_u32() }
+        .Strength => if number is .Some(share) { group.strength = naval.setup.wording.of_shares(share) }
+        .Organisation => if number is .Some(share) { group.organisation = naval.setup.wording.of_shares(share) }
+        .Crew => if number is .Some(share) { group.crew = naval.setup.wording.of_shares(share) }
+        .Experience => if number is .Some(share) { group.experience = naval.setup.wording.of_shares(share) }
+        .Pride(is_on) => if is_press(one) { group.pride = is_on }
+        .DropMedal(medal) => if is_press(one) { let _ = group.medals.remove(medal) }
+        .Medal(all) => if place_in(one) is .Some(i) { if i < all.len() { let _ = group.medals.insert(all[i].clone()) } }
+        .MedalBonus { name, value } => if typed_in(one, value) is .Some(next) { group.medal_bonuses.insert(name.clone(), next) }
+        .DropMedalBonus(name) => if is_press(one) { let _ = group.medal_bonuses.remove(name) }
+        .Damage(part) => if number is .Some(hits) { if hits.to_u32() == 0 { let _ = group.damage.remove(part) } else { group.damage.insert(part.clone(), hits.to_u32()) } }
+    }
+}
+/// A task force without ships, behind `count` others. Its carrier planes only defend, as in the Rust app; one from a file that says nothing of them is balanced.
+fn fresh_force(count: u64) -> naval.setup.TaskForce { naval.setup.TaskForce { name: "Task Force ${count + 1}", stance: 0, ..naval.setup.TaskForce.usual() } }
+
+// The country that an editor is about.
+
+/// Says which one it is where the side has several, and answers it. Without any the editor says so and is empty.
+fn SimulatorPage.nations(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk, side: u64) -> Option<u64> needs { draw.text.Measure } {
+    let held = desk.setup.sides[side].nations.view_of()
+    if held.is_empty() {
+        empty(mut m, NO_COUNTRY)
+        return .None
+    }
+    let at = std.num.min(desk.sim.view().nation[side], held.len() - 1)
+    if held.len() > 1 {
+        let row = app.menus.Segments { name: "Country", labels: [desk.country(nation.tag) for nation in held], chosen: .Some(at), wraps: true }
+        padded(mut m) { mut m =>
+            m.row(m.kit.c.button_gap) { mut m =>
+                page.on(m.segments(page_part("nations").child(side), row), .Nation(side))
+                m.filler()
+                page.changes(small_button(mut m, page_part("remove nation").child(side), REMOVE_COUNTRY, .Quiet, .Some(.Minus), true), .DropNation(Spot { side, nation: at }))
+            }
+        }
+        line_across(mut m)
+    }
+    .Some(at)
+}
+
+// The editor.
+
+fn SimulatorPage.forces(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk, side: u64, width: f32) needs { draw.text.Measure } {
+    let .Some(at) = page.nations(mut m, desk, side) else { return }
+    padded(mut m, { mut m => page.disengages(mut m, desk, side) })
+    line_across(mut m)
+    let forces: view Vec<naval.setup.TaskForce> = desk.setup.sides[side].nations[at].forces
+    for i in 0..forces.len() {
+        if i > 0 { line_across(mut m) }
+        page.force(mut m, desk, Spot { side, nation: at, item: i }, forces[i], width)
+    }
+    line_across(mut m)
+    padded(mut m) { mut m =>
+        m.row(m.kit.c.button_gap, { mut m => page.changes(small_button(mut m, page_part("add force").child(side), ADD_FORCE, .Secondary, .Some(.Plus), true), .AddForce(Spot { side, nation: at })) })
+    }
+}
+priv fn SimulatorPage.disengages(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk, side: u64) needs { draw.text.Measure } {
+    let key = page_part("disengages").child(side)
+    let given: view Vec<u32> = desk.setup.sides[side].disengages
+    let is_on = !given.is_empty()
+    m.labelled(DISENGAGE, .Some("Every ship of this side turns to flee, and ships still on their way go home."), { mut m => page.changes(switch(mut m, key, DISENGAGE, is_on), .Disengage(side, !is_on)) })
+    if !is_on { return }
+    let hours = given[0].to_f64()
+    m.labelled(DISENGAGE_AFTER, .None, { mut m => page.steps(slider(mut m, key.child("after"), DISENGAGE_AFTER, hours, naval.setup.wording.HOURS_AWAY, "h"), .DisengageAfter(side)) })
+}
+priv fn force_key(spot: Spot) -> draw.marks.Key { page_part("force").child((spot.side, spot.nation, spot.item)) }
+priv fn SimulatorPage.force(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk, spot: Spot, held: naval.setup.TaskForce, width: f32) needs { draw.text.Measure } {
+    let key = force_key(spot)
+    let unfold = key.child("open")
+    let is_open = page.is_unfolded(unfold, false)
+    padded(mut m) { mut m =>
+        m.row(m.kit.c.button_gap) { mut m =>
+            page.changes(title_field(mut m, key.child("name"), FORCE_NAME, held.name), .Force(spot, .Name))
+            page.on(m.disclosure_button(unfold, CONDITION, is_open), .Fold)
+            page.changes(trash_button(mut m, key.child("remove"), "Remove ${held.name}"), .DropForce(spot))
+        }
+        page.orders(mut m, key, spot, held)
+        if is_open { page.force_state(mut m, desk, key, spot, held) }
+        for i in 0..held.ships.len() { page.ships(mut m, desk, Spot { part: i, ..spot }, held.ships[i], width) }
+        page.add_ships(mut m, desk, key, spot)
+    }
+}
+/// A list with its name above it.
+priv fn SimulatorPage.force_list(mut page: SimulatorPage, mut m: app.menus.Menu, key: draw.marks.Key, label: str, move names: Vec<str>, chosen: Option<u64>, spot: Spot, move own: ForceChange) needs { draw.text.Measure } {
+    let list = listed(m, label, names, chosen)
+    field(mut m, label, { mut m => { let _ = m.select(key, list) } })
+    page.changes(key, .Force(spot, own))
+}
+priv fn SimulatorPage.orders(mut page: SimulatorPage, mut m: app.menus.Menu, key: draw.marks.Key, spot: Spot, held: naval.setup.TaskForce) needs { draw.text.Measure } {
+    m.boxed(ui.flex.Style { wraps: true, gap_y: m.kit.space(.Sm), ..ui.flex.row(m.kit.c.simulator_gap) }) { mut m =>
+        page.force_list(mut m, key.child("mission"), "Mission", [own.name() for own in naval.setup.Mission.ALL], naval.setup.Mission.ALL.find_index({ own => own == held.mission }), spot, .Mission)
+        page.force_list(mut m, key.child("risk"), "Engagement Risk", [own.name() for own in naval.setup.Boldness.ALL], naval.setup.Boldness.ALL.find_index({ own => own == held.risk }), spot, .Risk)
+        let stance = held.stance.to_u64()
+        page.force_list(mut m, key.child("stance"), "Carrier Planes", [own.clone() for own in naval.setup.wording.STANCES], if stance < naval.setup.wording.STANCES.len() { .Some(stance) } else { .None }, spot, .Stance)
+    }
+}
+priv fn SimulatorPage.force_share(mut page: SimulatorPage, mut m: app.menus.Menu, key: draw.marks.Key, label: str, share: i64, spot: Spot, move own: ForceChange) needs { draw.text.Measure } {
+    m.labelled(label, .None, { mut m => { let _ = percent(mut m, key.child(label), label, share) } })
+    page.steps(key.child(label), .Force(spot, own))
+}
+priv fn SimulatorPage.force_order(mut page: SimulatorPage, mut m: app.menus.Menu, key: draw.marks.Key, label: str, note: str, is_on: bool, spot: Spot, move own: ForceChange) needs { draw.text.Measure } {
+    m.labelled(label, .Some(note.clone()), { mut m => { let _ = switch(mut m, key.child(label), label, is_on) } })
+    page.changes(key.child(label), .Force(spot, own))
+}
+/// The admirals that a task force can have: the side's, none, those of the side, and the one it came with if that is none of them.
+fn force_admirals(side: naval.setup.Side, held: naval.setup.TaskForce) -> (Vec<Option<naval.setup.Commander>>, Vec<str>) {
+    let all: Vec<Option<naval.setup.Commander>> = [.None, .Some(naval.setup.Commander.usual())]
+    let names: Vec<str> = [naval.setup.wording.SIDE_ADMIRAL, NO_ADMIRAL]
+    for own in side.admirals {
+        all.push(.Some(own.clone()))
+        names.push("${own.name} \u{b7} ${own.level}")
+    }
+    let .Some(own) = held.own_admiral() else { return (all, names) }
+    if !all.contains(held.admiral) {
+        all.push(held.admiral.clone())
+        names.push("${own.title() ?? NO_ADMIRAL} \u{b7} ${own.level}")
+    }
+    (all, names)
+}
+/// What is unfolded below the orders.
+priv fn SimulatorPage.force_state(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk, key: draw.marks.Key, spot: Spot, held: naval.setup.TaskForce) needs { draw.text.Measure } {
+    let (admirals, names) = force_admirals(desk.setup.sides[spot.side], held)
+    let leaders = listed(m, "Task Force Admiral", names, admirals.find_index({ own => own == held.admiral }))
+    m.labelled("Admiral", .Some("The highest-level admiral here commands the battle."), { mut m => { let _ = m.select(key.child("admiral"), leaders) } })
+    page.changes(key.child("admiral"), .Force(spot, .Admiral(admirals)))
+    page.force_share(mut m, key, "Fuel", held.fuel, spot, .Fuel)
+    page.force_share(mut m, key, "Supply", held.supply, spot, .Supply)
+    page.force_share(mut m, key, "Mission Efficiency", held.efficiency, spot, .Efficiency)
+    m.labelled("Hours Away", .Some("How long this force takes to reach the battle."), { mut m => page.steps(slider(mut m, key.child("away"), "Hours Away", held.arrives.to_f64(), naval.setup.wording.HOURS_AWAY, "h"), .Force(spot, .Arrives)) })
+    if held.lines_up is .Some(_) {
+        let ways = listed(m, "Lines Up", [naval.setup.wording.RECORDED, naval.setup.wording.GAME_RULES], .Some(0))
+        m.labelled("Lines Up", .Some("How long its ships take to form up once they have arrived."), { mut m => page.changes(m.select(key.child("lines up"), ways), .Force(spot, .ByRules)) })
+    }
+    page.force_order(mut m, key, "Leaving The Region", "Sailing for another region, which costs organisation every hour.", held.leaving, spot, .Leaving(!held.leaving))
+    let is_ordered = held.ordered_out is .Some(_)
+    page.force_order(mut m, key, "Ordered Out", "Its ships turn to flee at an hour you choose, not when the game\u{2019}s rules say so.", is_ordered, spot, .OrderedOut(!is_ordered))
+    if held.ordered_out is .Some(hours) {
+        m.labelled("Ordered Out After", .None, { mut m => page.steps(slider(mut m, key.child("ordered out after"), "Ordered Out After", hours.to_f64(), naval.setup.wording.HOURS_AWAY, "h"), .Force(spot, .OrderedOutAfter)) })
+    }
+    let levels = listed(m, "Repair Priority", [own.name() for own in naval.setup.RepairPriority.ALL], naval.setup.RepairPriority.ALL.find_index({ own => own == held.repair }))
+    m.labelled("Repair Priority", .None, { mut m => page.changes(m.select(key.child("repair"), levels), .Force(spot, .Repair)) })
+}
+priv fn SimulatorPage.add_ships(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk, key: draw.marks.Key, spot: Spot) needs { draw.text.Measure } {
+    let designs = desk.setup.sides[spot.side].nations[spot.nation].designs.view_of()
+    if designs.is_empty() { return m.note(NO_DESIGNS) }
+    let names = [design.name.clone() for design in designs]
+    let find = if names.len() > naval.setup.wording.EASILY_READ { "Search Designs" } else { "" }
+    let list = added(ADD_TO_FORCE, names, m.kit.c.simulator_select_width, find)
+    m.row(m.kit.c.button_gap, { mut m => page.changes(m.select(key.child("add"), list), .Force(spot, .AddShips)) })
+}
+
+// Ships of one design.
+
+/// The parts of a design that can be broken, each once: those of its hull, then those of its modules.
+fn breakable_parts(design: naval.setup.Design, catalogue: naval.setup.Catalogue) -> Vec<u64> {
+    let keys: Vec<str> = []
+    if catalogue.hull(design.hull) is .Some(hull) { for key in hull.parts { keys.push(key.clone()) } }
+    design.modules.for_each { _, module => if catalogue.modules.get_view(module) is .Some(held) { for key in held.parts { keys.push(key.clone()) } } }
+    let out: Vec<u64> = []
+    for key in keys { if catalogue.parts.find_index({ part => part.key == key }) is .Some(at) { if !out.contains(at) { out.push(at) } } }
+    out
+}
+priv fn SimulatorPage.ships(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk, spot: Spot, held: naval.setup.Group, width: f32) needs { draw.text.Measure } {
+    let key = page_part("ships").child((spot.side, spot.nation, spot.item, spot.part))
+    let designs: view Vec<naval.setup.Design> = desk.setup.sides[spot.side].nations[spot.nation].designs
+    let has_design = held.design < designs.len()
+    let name = if has_design { designs[held.design].name.clone() } else { "No Design" }
+    let (hull_name, icon): (str, Option<str>) = ("", .None)
+    if has_design { if desk.catalogue.hull(designs[held.design].hull) is .Some(hull) {
+        hull_name = hull.item.name.clone()
+        icon = hull.item.icon.clone()
+    } }
+    let unfold = key.child("open")
+    let is_open = page.is_unfolded(unfold, false)
+    line_across(mut m)
+    m.boxed(ui.flex.Style { min_height: .Px(m.kit.c.simulator_editor_row_height), ..ui.flex.row(m.kit.c.simulator_scrub_pad) }) { mut m =>
+        if width >= m.kit.c.simulator_pair_below - m.kit.c.simulator_side_width { picture(mut m, icon, "ship", m.kit.c.simulator_ship_width, m.kit.c.simulator_ship_height) }
+        m.boxed(app.menus.grow(ui.flex.column(0.0))) { mut m =>
+            m.label(name, .Body, m.kit.c.overlay_ink)
+            quiet_label(mut m, hull_name)
+        }
+        page.steps(stepper(mut m, key.child("count"), "$name Count", held.count.to_f64(), naval.setup.wording.SHIPS), .Ships(spot, .Count))
+        page.on(sliders_button(mut m, unfold, "Condition Of $name", is_open), .Fold)
+        page.changes(trash_button(mut m, key.child("remove"), "Remove $name"), .DropShips(spot))
+    }
+    if !is_open { return }
+    page.ship_share(mut m, key, "Strength", held.strength, spot, .Strength)
+    page.ship_share(mut m, key, "Organisation", held.organisation, spot, .Organisation)
+    page.ship_share(mut m, key, "Crew", held.crew, spot, .Crew)
+    page.ship_share(mut m, key, "Crew Experience", held.experience, spot, .Experience)
+    m.labelled_part("Pride Of The Fleet", { mut m => page.changes(switch(mut m, key.child("pride"), "Pride Of The Fleet", held.pride), .Ships(spot, .Pride(!held.pride))) })
+    page.medals(mut m, desk, key, spot, held)
+    if !has_design { return }
+    for at in breakable_parts(designs[held.design], desk.catalogue) {
+        let part: view naval.setup.Named = desk.catalogue.parts[at]
+        let hits = held.damage.get_cloned(part.key) ?? 0
+        m.labelled_part(part.name, { mut m => page.changes(stepper(mut m, key.child(("part", part.key.clone())), part.name, hits.to_f64(), naval.setup.wording.DAMAGE), .Ships(spot, .Damage(part.key.clone()))) })
+    }
+}
+priv fn SimulatorPage.ship_share(mut page: SimulatorPage, mut m: app.menus.Menu, key: draw.marks.Key, label: str, share: i64, spot: Spot, move own: GroupChange) needs { draw.text.Measure } {
+    m.labelled_part(label, { mut m => { let _ = percent(mut m, key.child(label), label, share) } })
+    page.steps(key.child(label), .Ships(spot, own))
+}
+priv fn SimulatorPage.medals(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk, key: draw.marks.Key, spot: Spot, held: naval.setup.Group) needs { draw.text.Measure } {
+    held.medals.for_each { medal =>
+        let name = desk.catalogue.named(medal).to_owned()
+        m.labelled_part(name, { mut m => page.changes(icon_button(mut m, key.child(("medal", medal.clone())), .Close, "Remove $name"), .Ships(spot, .DropMedal(medal.clone()))) })
+    }
+    held.medal_bonuses.for_each { bonus, value =>
+        let label = "Medals: ${desk.catalogue.label(bonus)}"
+        let own = key.child(("medal bonus", bonus.clone()))
+        m.labelled_part(label) { mut m =>
+            page.typed(mut m, own, label, value)
+            page.changes(own, .Ships(spot, .MedalBonus { name: bonus.clone(), value }))
+            page.changes(icon_button(mut m, own.child("remove"), .Close, "Remove $label"), .Ships(spot, .DropMedalBonus(bonus.clone())))
+        }
+    }
+    let (keys, names): (Vec<str>, Vec<str>) = ([], [])
+    for medal in desk.catalogue.medals {
+        if held.medals.contains(medal.key) { continue }
+        keys.push(medal.key.clone())
+        names.push(medal.name.clone())
+    }
+    if keys.is_empty() { return }
+    let list = added(ADD_MEDAL, names, m.kit.c.simulator_select_width, "Search Medals")
+    m.labelled_part("Medals", { mut m => { let _ = m.select(key.child("medals"), list) } })
+    page.changes(key.child("medals"), .Ships(spot, .Medal(keys)))
+}

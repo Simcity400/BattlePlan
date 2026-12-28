@@ -1,0 +1,156 @@
+/// Navies, sea battles and losses at sea. Worked out from the recorded tables.
+namespace record.tables.derived
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct NavyTotalRow {
+    @record.rows.Row(key_shift: 0) pub slot: u32
+    pub roster_ships: record.rows.Recorded<i64>
+    pub roster_strength_raw: record.rows.Recorded<i64>
+    pub roster_max_strength_raw: record.rows.Recorded<i64>
+    pub logical_ships: record.rows.Recorded<i64>
+    pub logical_strength_raw: record.rows.Recorded<i64>
+    pub logical_max_strength_raw: record.rows.Recorded<i64>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 72)
+pub struct NavyClassRow {
+    @record.rows.Row(key_shift: 40) pub slot: u32
+    @record.rows.Row(key_shift: 32) pub ownership: u8
+    @record.rows.Row(key_shift: 0) pub class: u32
+    pub ships: i64
+    pub strength_raw: record.rows.Recorded<i64>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct NavalBattleRow {
+    @record.rows.Row(key_shift: 0) pub combat: u64
+    pub first_hour: i32
+    pub peak_ships: record.rows.Recorded<u32>
+    pub peak_hour: record.rows.Recorded<i32>
+    pub attacker_sunk: record.rows.Recorded<u32>
+    pub defender_sunk: record.rows.Recorded<u32>
+    pub attacker_convoys_sunk: record.rows.Recorded<u32>
+    pub defender_convoys_sunk: record.rows.Recorded<u32>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64, check: record.tables.derived.check_naval_result_observation)
+pub struct NavalResultObservationRow {
+    @record.rows.Row(key_shift: 0) pub result: u64
+    pub refusal: u8
+    pub combat: u64
+    pub province: record.rows.Recorded<u32>
+    pub first_hour: record.rows.Recorded<i32>
+    pub last_hour: record.rows.Recorded<i32>
+    pub peak_ships: record.rows.Recorded<u32>
+    pub peak_hour: record.rows.Recorded<i32>
+    pub attacker_ships: record.rows.Recorded<u32>
+    pub attacker_convoys: record.rows.Recorded<u32>
+    pub attacker_sunk: record.rows.Recorded<u32>
+    pub attacker_convoys_sunk: record.rows.Recorded<u32>
+    pub defender_ships: record.rows.Recorded<u32>
+    pub defender_convoys: record.rows.Recorded<u32>
+    pub defender_sunk: record.rows.Recorded<u32>
+    pub defender_convoys_sunk: record.rows.Recorded<u32>
+}
+
+pub const NavalResultObservationRow.OBSERVED: u8 = 0
+pub const NavalResultObservationRow.INVALID_SOURCE: u8 = 1
+pub const NavalResultObservationRow.DUPLICATE: u8 = 2
+pub const NavalResultObservationRow.MISMATCH: u8 = 3
+pub const NavalResultObservationRow.NOT_OBSERVED: u8 = 4
+
+priv fn check_naval_result_observation(row: NavalResultObservationRow) fails { record.Invalid } {
+    if row.refusal > NavalResultObservationRow.NOT_OBSERVED { fail record.Invalid { why: "naval result observation refusal invalid" } }
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 80, check: record.tables.derived.check_naval_loss_total)
+pub struct NavalLossTotalRow {
+    @record.rows.Row(key_shift: 48) pub slot: u32
+    @record.rows.Row(key_shift: 16) pub country: u32
+    @record.rows.Row(key_shift: 8) pub attribution: u8
+    @record.rows.Row(key_shift: 0) pub kind: u8
+    pub total: record.rows.Recorded<i64>
+    pub unknown: record.rows.Recorded<u32>
+    pub counted_from: record.rows.Recorded<i32>
+    pub known: record.rows.Recorded<bool>
+    pub lost_from: record.rows.Recorded<Option<i32>>
+}
+
+pub const NavalLossTotalRow.NONE: u32 = std.u32.MAX - 1
+pub const NavalLossTotalRow.RUN: u32 = std.u32.MAX
+pub const NavalLossTotalRow.LOST: u8 = 0
+pub const NavalLossTotalRow.SUNK_BY: u8 = 1
+pub const NavalLossTotalRow.SHIPS: u8 = 0
+pub const NavalLossTotalRow.CONVOYS: u8 = 1
+
+priv fn check_naval_loss_total(row: NavalLossTotalRow) fails { record.Invalid } {
+    if row.attribution > NavalLossTotalRow.SUNK_BY || row.kind > NavalLossTotalRow.CONVOYS { fail record.Invalid { why: "naval loss total attribution or kind invalid" } }
+}
+
+/// `holder`: the slot above the country, 32 bits each.
+pub fn NavalLossTotalRow.holder_key(holder: u64, attribution: u8, kind: u8) -> uint.U128 {
+    uint.U128.from_u64(holder).shl(16).bit_or(uint.U128.from_u64((attribution.to_u64() << 8) | kind.to_u64()))
+}
+
+pub fn NavalLossTotalRow.run_key(kind: u8) -> uint.U128 { NavalLossTotalRow.holder_key(std.u64.MAX, NavalLossTotalRow.LOST, kind) }
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct NavalRegionControlRow {
+    @record.rows.Row(key_shift: 32) pub viewer: u32
+    @record.rows.Row(key_shift: 0) pub area: u32
+    pub friendly: record.rows.Recorded<i64>
+    pub enemy: record.rows.Recorded<i64>
+    pub ratio_friendly: record.rows.Recorded<i64>
+    pub ratio_enemy: record.rows.Recorded<i64>
+    pub own: record.rows.Recorded<i64>
+    pub control_refusal: Vec<u8>
+    pub share_refusal: Vec<u8>
+}
+
+pub const NavalRegionControlRow.EVERY_VIEWER: u32 = std.u32.MAX
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 128, check: record.tables.derived.check_ship_loss)
+pub struct ShipLossRow {
+    @record.rows.Row(key_shift: 104) pub slot: u32
+    @record.rows.Row(key_shift: 80) pub country: u32
+    @record.rows.Row(key_shift: 48) pub hour: i32
+    @record.rows.Row(key_shift: 0) pub signature: u64
+    pub sink_hour: i32
+    pub variant: u64
+    pub count: u32
+    pub check: u64
+}
+
+pub const ShipLossRow.FIELD: u32 = (1 << 24) - 1
+pub const ShipLossRow.SIGNATURE: u64 = (1 << 48) - 1
+
+priv fn check_ship_loss(row: ShipLossRow) fails { record.Invalid } {
+    if row.slot > ShipLossRow.FIELD || row.country > ShipLossRow.FIELD || row.signature > ShipLossRow.SIGNATURE { fail record.Invalid { why: "a ship loss's slot or country passes 24 bits, or its signature 48" } }
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 104, check: record.tables.derived.check_dockyard_repair_rate)
+pub struct DockyardRepairRateRow {
+    @record.rows.Row(key_shift: 72) pub country: u32
+    @record.rows.Row(key_shift: 64) pub part: u8
+    @record.rows.Row(key_shift: 0) pub design: u64
+    pub rate: record.rows.Recorded<i64>
+    pub used_dockyards: record.rows.Recorded<i32>
+    pub output: record.rows.Recorded<i64>
+    pub split_known: record.rows.Recorded<bool>
+}
+
+pub const DockyardRepairRateRow.TOTAL: u8 = 0
+pub const DockyardRepairRateRow.UNATTRIBUTED: u8 = 1
+pub const DockyardRepairRateRow.DESIGN: u8 = 2
+
+priv fn check_dockyard_repair_rate(row: DockyardRepairRateRow) fails { record.Invalid } {
+    if row.part > DockyardRepairRateRow.DESIGN { fail record.Invalid { why: "a dockyard repair rate's part is past a design" } }
+}

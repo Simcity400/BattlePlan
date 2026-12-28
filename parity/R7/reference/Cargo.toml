@@ -1,0 +1,31 @@
+[package]
+name = "parity-r7"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "parity-r7"
+path = "src/main.rs"
+
+[dependencies]
+engagement-fold = { path = "../engagement-fold" }
+engine-executable = { path = "../engine-executable" }
+engine-reference-values = { path = "../engine-reference-values" }
+game-base = { path = "../game-base" }
+game-fuel = { path = "../game-fuel", features = ["recorded"] }
+localisation-lookup = { path = "../localisation-lookup" }
+map-display-data = { path = "../map-display-data" }
+playhead = { path = "../playhead" }
+replay = { path = "../replay" }
+replay-combat = { path = "../replay-combat" }
+replay-country-names = { path = "../replay-country-names" }
+replay-data = { path = "../replay-data" }
+replay-derive = { path = "../replay-derive" }
+replay-files = { path = "../replay-files", features = ["recording"] }
+replay-frame = { path = "../replay-frame" }
+replay-looks = { path = "../replay-looks" }
+replay-settings = { path = "../replay-settings" }
+serde_json = { workspace = true }

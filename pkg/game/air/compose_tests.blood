@@ -1,0 +1,7 @@
+namespace game.air
+
+test "operands nobody filled in know nothing" {
+    let none = Operands.new()
+    assert !none.identity_known && !none.complete && !none.unresolved
+    assert none.present.is_empty() && none.witnessed.is_empty() && none.invalid.is_empty()
+}

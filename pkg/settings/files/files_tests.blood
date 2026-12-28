@@ -1,0 +1,520 @@
+namespace settings.files
+
+/// On systems with advisory locks, refuse the startup read just as Windows does under an exclusive lock.
+layer Locked: std.sys.Fs needs { std.sys.Fs } {
+    fn read(path: str) -> Vec<u8> fails { std.sys.IoError } { fail std.sys.io(.Denied, path) }
+    ..
+}
+priv fn while_locked<T: settings.machine.Document + game.json.Serde>(path: str, original: T) -> settings.machine.Restored<T> needs { std.sys.Fs, sys.files.Native, sys.places.Native } fails { std.sys.IoError, sys.places.Refused } {
+    std.sys.Fs.write_atomic(path, settings.machine.written(original))?
+    if std.os.target() is .Windows {
+        let lock = sys.places.Lock.wait(path, false)?
+        defer lock.release()
+        return load<T>(path)
+    }
+    provide { Locked } { load<T>(path) }
+}
+test "edits during a startup lock retry after unlock and keep each original" {
+    provide { std.sys.Host, sys.places.Native, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-settings")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let at = Documents.under(folder.path())
+        let own = settings.choices.Settings.new()
+        own.sidebar.width = 314
+        let pages = settings.pages.Catalogue.new().document()
+        pages.pages[0].label = .Some("My front")
+        let notes = settings.campaigns.CampaignNotes.new()
+        let id = settings.campaigns.RecordingId { text: "a" }
+        let _ = notes.edit(.Rename(id.clone(), "My campaign"))
+        let shelf = settings.simulator.Shelf.with_current(naval.setup.Setup.usual(), [settings.simulator.Saved { name: "My fleet", held: .Battle(naval.setup.Setup.usual()) }])
+        let (app, _) = settings.app.App.new(settings.app.Start {
+            catalogue: settings.pages.Catalogue.new(), settings: while_locked(at.settings, own)?, pages: while_locked(at.layouts, pages)?,
+            notes: while_locked(at.notes, notes)?, simulator: while_locked(at.simulator, shelf)?, updates_off: .None, content_ready: false, launch: .None,
+            session: settings.choices.Folders.none(), set_aside: settings.choices.Folders.none(), paths: settings.paths.PathSyntax.here(),
+            grid: settings.pages.GridMetrics { row: 24.0f32, gap: 12.0f32, least: 260.0f32 }, channel: .None
+        })
+        assert app.notices().shown().len() == 4
+        let change = app.settings().value().to_owned()
+        change.show_hidden = true
+        let edits: Vec<settings.app.AppEvent> = [.Settings(change), .Pages(.AddPage), .Note(.Flag(id, .Some("ITA"))), .Simulator(.Save("New fleet"))]
+        for edit in edits { assert !app.step(edit)?.is_empty() }
+        let _ = app.step(.SettingsWrite(.NotWritten(app.settings().awaited() ?? settings.machine.Token { number: 0 }, "locked")))?
+        let _ = app.step(.LayoutsWrite(.NotWritten(app.layouts().awaited() ?? settings.machine.Token { number: 0 }, "locked")))?
+        let _ = app.step(.NotesWrite(.NotWritten(app.notes().awaited() ?? settings.machine.Token { number: 0 }, "locked")))?
+        let _ = app.step(.Simulator(.Write(.NotWritten(app.simulator().shelf().awaited() ?? settings.machine.Token { number: 0 }, "locked"))))?
+        assert app.settings().value().show_hidden && app.settings().status() is .Failed
+        assert app.layouts().status() is .Failed && app.notes().status() is .Failed && app.simulator().shelf().status() is .Failed
+        assert app.retry_unsaved(1.0).is_empty()
+        let retries = app.retry_unsaved(2.0)
+        assert app.settings().awaited().is_some() && app.layouts().awaited().is_some() && app.notes().awaited().is_some() && app.simulator().shelf().awaited().is_some()
+        // Nobody asked for this try: what the user reads doesn't change until it has succeeded.
+        assert app.settings().why() == .Some("locked") && !app.settings().is_retrying() && app.map_write().status is .Failed
+        let tries = app.settings().failures()
+        let _ = app.step(.SettingsWrite(.NotWritten(app.settings().awaited() ?? settings.machine.Token { number: 0 }, "still locked")))?
+        assert app.settings().why() == .Some("still locked") && app.settings().failures() == tries && app.next_retry() == .Some(2.0)
+        let exit = record.settings.Exit.new()
+        let kept: Vec<str> = []
+        for effect in retries {
+            match effect {
+                .Settings(write) => keep_original(exit, at.settings, write.document, own, mut kept)
+                .Layouts(write) => keep_original(exit, at.layouts, write.document, pages, mut kept)
+                .Notes(write) => keep_original(exit, at.notes, write.document, notes, mut kept)
+                .Simulator(.Write(write)) => keep_original(exit, at.simulator, write.document, shelf, mut kept)
+                _ => {}
+            }
+        }
+        exit.close()
+        assert kept.len() == 4
+    }
+}
+priv fn keep_original<T: settings.machine.Document + game.json.Serde + std.Clone + std.Eq>(exit: record.settings.Exit, path: str, edited: T, original: T, mut kept: Vec<str>) needs { std.sys.Fs, sys.files.Native, sys.places.Native } {
+    let written = try save(exit, path, edited, { _ => .None }, { refused => refused.why.clone() })
+    assert written is .Ok(.Some(_)) && load<T>(path) == .Read(edited.clone())
+    let folder = game.text.parent_path(path) ?? ""
+    let .Ok(entries) = (try std.sys.Fs.list(folder)) else { assert false; return }
+    for entry in entries {
+        if entry.name.contains(".previous-") && load<T>(sys.files.join(folder, entry.name)) == .Read(original.clone()) { kept.push(path.clone()) }
+    }
+}
+
+test "a sync restoring a design between a cut read and the next save keeps the restored bytes" {
+    provide { std.sys.Host, sys.places.Native, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-settings")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = Documents.under(folder.path()).settings
+        let restored = settings.choices.Settings.new()
+        restored.windows.designs.push(settings.choices.CustomDesign { recording: "a", branch: 1, source: "b", hour: 42, edit: "c", name: .Some("My design") })
+        std.sys.Fs.write_atomic(path, b"{\"version\":2,\"document\":{\"show_hidden\":false,")?
+        let sources = Sources {}
+        let read = sources.open<settings.choices.Settings>(path)
+        let revision = sources.revision(settings.machine.Document.name<settings.choices.Settings>())
+        let kept: Option<str> = .None
+        let edit = if read.document() is .Some(own) { own.to_owned() } else { settings.choices.Settings.new() }
+        edit.show_hidden = true
+        let healthy = settings.machine.written(restored)
+        std.sys.Fs.write_atomic(path, healthy)?
+        let exit = record.settings.Exit.new()
+        let saved = try save_at(exit, path, edit, mut revision, mut kept, { _ => .None }, { refused => refused.why.clone() })
+        exit.close()
+        assert saved.is_ok() && kept.is_some() && load<settings.choices.Settings>(path) == .Read(edit)
+        let copies = [entry.name.clone() for entry in std.sys.Fs.list(folder.path())? if entry.name.contains(".previous-")]
+        assert copies.len() == 1 && std.sys.Fs.read_text(folder.join(copies[0])?)? == healthy
+    }
+}
+
+test "the first save and queued edits compare with the last successful file even across a refusal" {
+    provide { std.sys.Host, sys.places.Native, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-settings")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = Documents.under(folder.path()).notes
+        let notes = settings.campaigns.CampaignNotes.new()
+        let id = settings.campaigns.RecordingId { text: "a" }
+        let _ = notes.edit(.Rename(id.clone(), "First"))
+        std.sys.Fs.write_atomic(path, settings.machine.written(notes))?
+        let sources = Sources {}
+        let name = settings.machine.Document.name<settings.campaigns.CampaignNotes>()
+        assert sources.open<settings.campaigns.CampaignNotes>(path) == .Read(notes.clone())
+        let revision = sources.revision(name)
+        let kept: Option<str> = .None
+        let exit = record.settings.Exit.new()
+        let _ = notes.edit(.Rename(id.clone(), "Second"))
+        let first = try save_at(exit, path, notes, mut revision, mut kept, { _ => .None }, { refused => refused.why.clone() })
+        sources.remember(name, revision)
+        let _ = notes.edit(.Rename(id.clone(), "Third"))
+        let failed = try save_at(exit, path, notes, mut revision, mut kept, { _ => .Some("locked") }, { refused => refused.why.clone() })
+        let still = revision == sources.revision(name)
+        let second = try save_at(exit, path, notes, mut revision, mut kept, { _ => .None }, { refused => refused.why.clone() })
+        let no_backup = kept.is_none()
+        let _ = notes.edit(.Rename(id.clone(), "Other"))
+        let other = settings.machine.written(notes)
+        let _ = try std.sys.Fs.write_atomic(path, other)
+        let _ = notes.edit(.Rename(id, "Final"))
+        let last = try save_at(exit, path, notes, mut revision, mut kept, { _ => .None }, { refused => refused.why.clone() })
+        exit.close()
+        assert first.is_ok() && failed.is_err() && still && second.is_ok() && no_backup
+        assert last.is_ok() && kept is .Some(copy) && std.sys.Fs.read_text(copy)? == other
+        assert load<settings.campaigns.CampaignNotes>(path) == .Read(notes)
+        assert std.sys.Fs.list(folder.path())?.len() == 3
+    }
+}
+test "a newer version remains protected even when its document is cut short" {
+    provide { std.sys.Host, sys.places.Native, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-settings")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let at = Documents.under(folder.path())
+        let text = "{\"version\": 99, \"document\": {\"saved\": ["
+        for path in [at.settings.clone(), at.layouts.clone(), at.notes.clone(), at.simulator.clone()] { std.sys.Fs.write_atomic(path, text)? }
+        let exit = record.settings.Exit.new()
+        let own = try save(exit, at.settings, settings.choices.Settings.new(), { _ => .None }, { refused => refused.why.clone() })
+        let pages = try save(exit, at.layouts, settings.pages.Catalogue.new().document(), { _ => .None }, { refused => refused.why.clone() })
+        let notes = try save(exit, at.notes, settings.campaigns.CampaignNotes.new(), { _ => .None }, { refused => refused.why.clone() })
+        let shelf = try save(exit, at.simulator, settings.simulator.Shelf.new(), { _ => .None }, { refused => refused.why.clone() })
+        exit.close()
+        assert own.is_err() && pages.is_err() && notes.is_err() && shelf.is_err()
+        assert load<settings.choices.Settings>(at.settings) is .Unreadable(.Foreign(99))
+        assert asides(folder.path()).is_empty() && !staged_beside(at.settings)
+        for path in [at.settings, at.layouts, at.notes, at.simulator] { assert std.sys.Fs.read_text(path)? == text }
+    }
+}
+
+test "an occupied recovery name cannot cost either file" {
+    provide { std.sys.Host, sys.places.Native, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-settings")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = Documents.under(folder.path()).notes
+        std.sys.Fs.write_atomic(path, b"cut short")?
+        let .Unreadable(.Kept { aside, .. }) = load<settings.campaigns.CampaignNotes>(path) else { assert false; return }
+        let kept = folder.join(aside)?
+        std.sys.Fs.write_atomic(kept, b"other notes")?
+        let exit = record.settings.Exit.new()
+        let saved = try save(exit, path, settings.campaigns.CampaignNotes.new(), { _ => .None }, { refused => refused.why.clone() })
+        exit.close()
+        assert saved.is_err() && std.sys.Fs.read_text(kept)? == "other notes" && std.sys.Fs.read_text(path)? == "cut short"
+        assert !staged_beside(path)
+    }
+}
+
+/// An editor has the original open even after the name has changed hands.
+priv layer EditDisplaced(raw: i32, edit: str): std.sys.Fs needs { std.sys.Fs } {
+    fn read(path: str) -> Vec<u8> fails { std.sys.IoError } {
+        let seen = std.sys.Fs.read(path)?
+        if path.ends_with(".previous.json") {
+            let writer = std.os.from_raw(raw)
+            let written = try std.sys.Fs.write_at(writer, 0, std.bytes.of_str(edit))
+            let _ = std.os.into_raw(move writer)
+            assert written? == edit.len()
+            assert std.sys.Fs.read(path)? == std.bytes.of_str(edit)
+        }
+        seen
+    }
+    ..
+}
+
+test "a writer still open after the exchange keeps its last edit under the reported name" {
+    provide { std.sys.Host, sys.places.Native, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-edit-in-place")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = Documents.under(folder.path()).settings
+        let own = settings.choices.Settings.new()
+        own.sidebar.width = 310
+        std.sys.Fs.write_atomic(path, settings.machine.written(own))?
+        let revision = Revision.none()
+        let _ = load_at<settings.choices.Settings>(path, mut revision)
+        own.sidebar.width = 311
+        let other = own.clone()
+        other.sidebar.width = 324
+        let raw = std.os.into_raw(std.sys.Fs.open(path, .ReadWrite)?)
+        let kept: Option<str> = .None
+        let exit = record.settings.Exit.new()
+        let saved = provide { EditDisplaced(raw, settings.machine.written(other)) } {
+            try save_at(exit, path, own, mut revision, mut kept, { _ => .None }, { refused => refused.why.clone() })
+        }
+        exit.close()
+        let writer = std.os.from_raw(raw)
+        defer std.sys.Fs.close_quiet(move writer)
+        if std.os.target() is .Windows && saved.is_err() {
+            // Windows may refuse replacement of a file opened without delete sharing.
+            let _ = std.sys.Fs.write_at(writer, 0, std.bytes.of_str(settings.machine.written(other)))?
+            assert load<settings.choices.Settings>(path) == .Read(other)
+            return
+        }
+        assert saved.is_ok() && load<settings.choices.Settings>(path) == .Read(own)
+        let .Some(copy) = kept else { assert false; return }
+        assert load<settings.choices.Settings>(copy) == .Read(other.clone())
+        other.sidebar.width = 325
+        let _ = std.sys.Fs.write_at(writer, 0, std.bytes.of_str(settings.machine.written(other)))?
+        assert load<settings.choices.Settings>(copy) == .Read(other)
+    }
+}
+
+/// A sync program ignores BattlePlan's lock. Commit its edit after our read,
+/// just before the document would normally be replaced.
+priv layer SyncAfterRead(document: str, edited: str, in_place: bool): std.sys.Fs needs { std.sys.Fs } {
+    fn read(path: str) -> Vec<u8> fails { std.sys.IoError } {
+        let before = try std.sys.Fs.read(path)
+        if path == document {
+            if in_place { std.sys.Fs.write(path, std.bytes.of_str(edited))? }
+            else { std.sys.Fs.write_atomic(path, edited)? }
+        }
+        before?
+    }
+    ..
+}
+
+test "the file actually displaced by a save survives a simultaneous sync" {
+    provide { std.sys.Host, sys.places.Native, sys.files.Native } {
+        for (exists, in_place) in [(true, true), (true, false), (false, false)] {
+            let folder = std.r#test.TempDir.with_prefix("battleplan-racing-settings")?
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let path = Documents.under(folder.path()).settings
+            let initial = settings.choices.Settings.new()
+            if exists { std.sys.Fs.write_atomic(path, settings.machine.written(initial))? }
+            let revision = Revision.none()
+            let _ = load_at<settings.choices.Settings>(path, mut revision)
+            let edit = initial.clone()
+            edit.sidebar.width = 311
+            let other = initial.clone()
+            other.sidebar.width = 324
+            let synced = settings.machine.written(other)
+            let kept: Option<str> = .None
+            let exit = record.settings.Exit.new()
+            let saved = provide { SyncAfterRead(path.clone(), synced.clone(), in_place) } {
+                try save_at(exit, path, edit, mut revision, mut kept, { _ => .None }, { refused => refused.why.clone() })
+            }
+            exit.close()
+            if saved.is_ok() {
+                let .Some(copy) = kept else { assert false; return }
+                assert std.sys.Fs.read_text(copy)? == synced && load<settings.choices.Settings>(path) == .Read(edit)
+            } else {
+                assert !exists && std.sys.Fs.read_text(path)? == synced
+            }
+        }
+    }
+}
+
+/// ENOSPC can be reported when writing or only when the file is closed.
+priv layer FullDisk(late: bool): std.sys.Fs needs { std.sys.Fs } {
+    fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {
+        std.sys.Fs.write_all(fd, bytes[..bytes.len() / 2])?
+        if !late { fail std.sys.io(.Other { code: 28 }, "") }
+    }
+    fn close(move fd: std.os.Fd) fails { std.sys.IoError } {
+        std.sys.Fs.close(move fd)?
+        if late { fail std.sys.io(.Other { code: 28 }, "") }
+    }
+    ..
+}
+test "the last half of a document can fail at write or close and the original still opens" {
+    provide { std.sys.Host, sys.places.Native, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-settings")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = Documents.under(folder.path()).settings
+        let original = settings.choices.Settings.new()
+        original.sidebar.width = 310
+        std.sys.Fs.write_atomic(path, settings.machine.written(original))?
+        for late in [false, true] {
+            let exit = record.settings.Exit.new()
+            let saved = provide { FullDisk(late) } { try save(exit, path, settings.choices.Settings.new(), { _ => .None }, { refused => refused.why.clone() }) }
+            exit.close()
+            assert saved.is_err() && load<settings.choices.Settings>(path) is .Read(held) && held == original
+            assert !staged_beside(path)
+        }
+    }
+}
+
+test "an interrupted upgrade keeps the old file, and retry keeps the other preferences" {
+    provide { std.sys.Host, sys.places.Native, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-settings")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let at = Documents.under(folder.path())
+        let original = settings.choices.Settings.new()
+        original.sidebar.width = 310
+        original.map.interface_scale = 90
+        let older = "{\"version\":1,\"document\":${game.json.to_text(original)}}"
+        std.sys.Fs.write_atomic(at.settings, older)?
+        let .Read(own) = load<settings.choices.Settings>(at.settings) else { assert false; return }
+        assert own.map.interface_scale == 100 && own.sidebar.width == 310
+        let p = settings.machine.Persisted.loaded(own.clone())
+        let next = own.clone()
+        next.show_hidden = true
+        let first = p.change(next.clone())?
+        let exit = record.settings.Exit.new()
+        let failed = try save(exit, at.settings, first[0].document, { path => if staged_beside(path) { .Some("Disk full") } else { .None } }, { refused => refused.why.clone() })
+        exit.close()
+        let .Err(reason) = failed else { assert false; return }
+        let _ = p.step(.NotWritten(first[0].token, reason.why.clone()))?
+        assert p.status() is .Failed && p.value() == next && p.disk() == own
+        assert std.sys.Fs.read_text(at.settings)? == older && !staged_beside(at.settings)
+        let again = p.step(.Retry)?
+        let retry = record.settings.Exit.new()
+        let written = try save(retry, at.settings, again[0].document, { _ => .None }, { refused => refused.why.clone() })
+        retry.close()
+        assert written.is_ok() && p.step(.Written(again[0].token))?.is_empty()
+        assert load<settings.choices.Settings>(at.settings) == .Read(next)
+        let pages = settings.pages.Catalogue.new().document()
+        pages.pages[0].label = .Some("Old page")
+        for version in [1u32, 2] {
+            let text = "{\"version\":$version,\"document\":${game.json.to_text(pages)}}"
+            std.sys.Fs.write_atomic(at.layouts, text)?
+            assert load<settings.pages.PagesDocument>(at.layouts) is .Read(held) && held == pages
+            assert std.sys.Fs.read_text(at.layouts)? == text
+        }
+        assert asides(folder.path()).is_empty()
+    }
+}
+
+test "a whole page survives a damaged older document even when the chosen page is gone" {
+    let pages = settings.pages.Catalogue.new().document()
+    pages.pages[0].label = .Some("My page")
+    for version in [1u32, 2, 3] {
+        let text = "{\"version\":$version,\"document\":{\"pages\":[${game.json.to_text(pages.pages[0])},{\"id\":"
+        let held = settings.machine.salvaged<settings.pages.PagesDocument>(text)
+        assert held is .Some(own) && own.pages.len() == 1 && own.shown_page() == pages.pages[0]
+    }
+}
+test "a damaged design leaves the others and the rest of the settings in place" {
+    let design = settings.choices.CustomDesign { recording: "a", branch: 1, source: "b", hour: 42, edit: "c", name: .Some("My design") }
+    for version in [2u32, 1] {
+        let text = "{\"version\":$version,\"document\":{\"sidebar\":{\"shown\":true,\"width\":310},\"windows\":{\"designers_unlocked_only\":false,\"designs\":[${game.json.to_text(design)},3]}}}"
+        let held = settings.machine.salvaged<settings.choices.Settings>(text)
+        assert held is .Some(own) && own.sidebar.width == 310 && own.windows.designs == [design.clone()] && !own.windows.designers_unlocked_only
+    }
+}
+test "a colour list written as an object cannot hide the campaign notes" {
+    let notes = settings.campaigns.Notes.new()
+    notes.name = .Some("My campaign")
+    let text = "{\"version\":1,\"document\":{\"campaigns\":{\"a\":${game.json.to_text(notes)},\"b\":3},\"sets\":{}}}"
+    let expected = settings.campaigns.CampaignNotes.new()
+    let _ = expected.edit(.Rename(settings.campaigns.RecordingId { text: "a" }, "My campaign"))
+    assert settings.machine.salvaged<settings.campaigns.CampaignNotes>(text) == .Some(expected)
+}
+test "a document is kept whole and read again" {
+    provide { std.sys.Host, sys.places.Native, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-settings")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let places = Documents.under("${folder.path()}/new")
+        assert load<settings.choices.Settings>(places.settings) is .Missing
+        let exit = record.settings.Exit.new()
+        let own = settings.choices.Settings.new()
+        own.show_hidden = true
+        let first = try save(exit, places.settings, own, { _ => .None }, { refused => refused.why.clone() })
+        let second = try save(exit, places.settings, own, { _ => .None }, { refused => refused.why.clone() })
+        exit.close()
+        assert first is .Ok(_) && second is .Ok(_)
+        assert load<settings.choices.Settings>(places.settings) is .Read(held) && held == own
+        assert std.sys.Fs.read_text(places.settings)? == settings.machine.written(own)
+        std.sys.Fs.write_atomic(places.notes, b"{\"version\":1")?
+        assert load<settings.campaigns.CampaignNotes>(places.notes) is .Unreadable(_)
+        // The document and its lock, and nothing that was only on its way.
+        assert std.sys.Fs.list("${folder.path()}/new")?.len() == 3
+    }
+}
+test "a document that can't be written says which" {
+    provide { std.sys.Host, sys.places.Native, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-settings")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        std.sys.Fs.write_atomic(folder.join("file")?, b"x")?
+        let exit = record.settings.Exit.new()
+        let saved = try save(exit, "${folder.path()}/file/settings.json", settings.choices.Settings.new(), { _ => .None }, { refused => refused.why.clone() })
+        exit.close()
+        assert saved is .Err(refused) && refused.why.ends_with("\nCouldn\u{2019}t save the settings.")
+    }
+}
+test "nothing is written where it must not be" {
+    provide { std.sys.Host, sys.places.Native, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-settings")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let places = Documents.under("${folder.path()}/game")
+        let exit = record.settings.Exit.new()
+        let saved = try save(exit, places.settings, settings.choices.Settings.new(), { _ => .Some("Not in the game\u{2019}s folder") }, { refused => refused.why.clone() })
+        exit.close()
+        assert saved is .Err(refused) && refused.why == "Not in the game\u{2019}s folder\nCouldn\u{2019}t save the settings."
+        // Not even the folder.
+        assert std.sys.Fs.list(folder.path())?.len() == 0
+    }
+}
+test "a folder that turned out to be the game's while the file was written keeps the old document" {
+    provide { std.sys.Host, sys.places.Native, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-settings")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let places = Documents.under("${folder.path()}/new")
+        let exit = record.settings.Exit.new()
+        let own = settings.choices.Settings.new()
+        let first = try save(exit, places.settings, own, { _ => .None }, { refused => refused.why.clone() })
+        own.show_hidden = true
+        // The first question comes before the lock is there anew, the second when the new file lies beside the old one.
+        let second = try save(exit, places.settings, own, { _ => if staged_beside(places.settings) { .Some("too late") } else { .None } }, { refused => refused.why.clone() })
+        exit.close()
+        assert first is .Ok(_) && second is .Err(refused) && refused.why == "too late\nCouldn\u{2019}t save the settings."
+        assert load<settings.choices.Settings>(places.settings) is .Read(held) && held == settings.choices.Settings.new()
+        assert !staged_beside(places.settings)
+    }
+}
+priv fn staged_beside(path: str) -> bool needs { std.sys.Fs } {
+    let folder = game.text.parent_path(path) ?? ""
+    let listed = try std.sys.Fs.list(folder)
+    listed is .Ok(entries) && entries.any({ entry => entry.name.ends_with(".tmp") || entry.name.ends_with(".tmp.previous.json") })
+}
+test "the recorder's folders are the app's" {
+    let folders = shared_folders(record.settings.SharedFolders { recordings: .Some("D:/r"), ..record.settings.SharedFolders.new() })
+    assert folders.recordings == .Some(settings.paths.Path.of("D:/r")) && folders.user.is_none() && folders.game.is_none()
+}
+
+test "the first migration waits for the old recorder settings, and a later refused change leaves the folders intact" {
+    provide { std.sys.Host, sys.places.Native, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-settings")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let store = record.settings.FolderStore { path: folder.join("folders.json")?, recorder: folder.join("old.json")?, default_recordings: folder.join("default")? }
+        std.sys.Fs.make_dir_all(store.recorder)?
+        let exit = record.settings.Exit.new()
+        let failed = try store.read(exit)
+        exit.close()
+        assert failed.is_err() && !std.sys.Fs.exists(store.path)?
+        std.sys.Fs.remove_tree(store.recorder)?
+        let chosen = folder.join("chosen")?
+        std.sys.Fs.write_atomic(store.recorder, "{\"saveFolder\":${game.json.to_text(chosen)}}")?
+        let ready = record.settings.Exit.new()
+        let read = try store.read(ready)
+        ready.close()
+        assert read is .Ok(held) && held.migrated && shared_folders(held.folders).recordings == .Some(settings.paths.Path.of(chosen))
+        for text in ["{\"version\":1,\"recordings\":", "{\"version\":25}"] {
+            std.sys.Fs.write_atomic(store.path, text)?
+            let open = record.settings.Exit.new()
+            let changed = try store.choose_recordings(open, store.default_recordings)
+            open.close()
+            assert changed.is_err() && std.sys.Fs.read_text(store.path)? == text
+        }
+    }
+}
+
+priv fn shelf_file(entries: str) -> str { "{\"version\": 1, \"document\": {\"current\": null, \"saved\": [$entries" }
+priv fn saved_battle(name: str) -> str { "{\"name\": \"$name\", \"held\": {\"Battle\": ${game.json.to_text(naval.setup.Setup { name: name.clone(), ..naval.setup.Setup.usual() })}}}" }
+priv fn asides(folder: str) -> Vec<str> needs { std.sys.Fs } {
+    let .Ok(entries) = (try std.sys.Fs.list(folder)) else { return [] }
+    [entry.name.clone() for entry in entries if entry.name.contains(".damaged-")]
+}
+test "the good battles beside a bad one are kept, and the damaged file stays beside the new one, once for each" {
+    provide { std.sys.Host, sys.places.Native, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-settings")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = Documents.under(folder.path()).simulator
+        // One entry of another shape, a file cut off in an entry, and a second damaged one.
+        let bad = "${shelf_file("${saved_battle("One")}, {\"name\": \"Bad\", \"held\": 3}, ${saved_battle("Two")}")}]}}"
+        let cut = shelf_file("${saved_battle("Three")}, ${saved_battle("Four")}")
+        let second = cut[..cut.len() - 9].clone()
+        let cases: Vec<(str, Vec<str>)> = [(bad, ["One", "Two"]), (second, ["Three"])]
+        for (text, names) in cases {
+            std.sys.Fs.write_atomic(path, text)?
+            let before = asides(folder.path()).len()
+            let (document, aside): (settings.simulator.Shelf, str) = match load<settings.simulator.Shelf>(path) { .Partly { document, aside, .. } => (document.clone(), aside.clone()), _ => (settings.simulator.Shelf.new(), "") }
+            assert [saved.name.clone() for saved in document.saved] == names
+            // Looking alone writes nothing.
+            assert asides(folder.path()).len() == before && std.sys.Fs.read_text(path)? == text
+            let exit = record.settings.Exit.new()
+            let saves = [(try save(exit, path, document, { _ => .None }, { refused => refused.why.clone() })).is_ok() for _ in 0..2]
+            exit.close()
+            assert saves == [true, true] && asides(folder.path()).len() == before + 1 && std.sys.Fs.read_text("${folder.path()}/$aside")? == text
+            assert load<settings.simulator.Shelf>(path) is .Read(held) && held == document
+        }
+    }
+}
+test "a file of a newer version or one that can't be read now is never written over" {
+    provide { std.sys.Host, sys.places.Native, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-settings")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let places = Documents.under(folder.path())
+        let newer = "{\"version\": 9, \"document\": {\"saved\": []}}"
+        for path in [places.simulator.clone(), places.notes.clone()] { std.sys.Fs.write_atomic(path, newer)? }
+        assert load<settings.simulator.Shelf>(places.simulator) is .Unreadable(.Foreign(9))
+        // A folder in its place stands for a file that nobody can read.
+        std.sys.Fs.make_dir_all(places.layouts)?
+        let exit = record.settings.Exit.new()
+        let shelf = try save(exit, places.simulator, settings.simulator.Shelf.new(), { _ => .None }, { refused => refused.why.clone() })
+        let notes = try save(exit, places.notes, settings.campaigns.CampaignNotes.new(), { _ => .None }, { refused => refused.why.clone() })
+        let layouts = try save(exit, places.layouts, settings.choices.Settings.new(), { _ => .None }, { refused => refused.why.clone() })
+        exit.close()
+        assert shelf is .Err(refused) && refused.why.contains("version 9") && notes is .Err(_) && layouts is .Err(_)
+        assert std.sys.Fs.read_text(places.simulator)? == newer && std.sys.Fs.read_text(places.notes)? == newer
+        assert asides(folder.path()).is_empty() && !staged_beside(places.notes)
+    }
+}

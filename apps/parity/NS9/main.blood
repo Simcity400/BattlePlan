@@ -1,0 +1,168 @@
+/// `parity_ns9`: exercises `settings.simulator` documents, `naval.setup` share codes, seeded random simulator event rows and slider drag cost.
+namespace parity_ns9
+
+struct Failed { message: str }
+
+priv const USAGE: str = "documents DIR [--write OUT_DIR] | codes FILE | events SEED COUNT [--trace] | cost"
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    let args = std.os.args()
+    if args.len() < 1 {
+        std.sys.Stdio.eprintln(USAGE)
+        return 2
+    }
+    provide { codec.zstd.Library, sys.maths.C64, sys.places.Native, sys.files.Native } {
+        try { run(args)?; 0u8 } catch {
+            Failed { message } => {
+                std.sys.Stdio.eprintln("parity_ns9: $message")
+                1u8
+            }
+        }
+    }
+}
+
+priv fn behind(options: Vec<str>, word: str) -> Option<str> {
+    let at = options.find_index({ option => option == word })
+    if at is .Some(i) && i + 1 < options.len() { .Some(options[i + 1].clone()) } else { .None }
+}
+fn outln(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$line\n") catch { std.sys.IoError { .. } => {} } }
+priv fn whole(word: str) -> u64 fails { Failed } { std.num.parse_u64(word) catch { _ => fail Failed { message: "$word is no number" } } }
+
+priv fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, codec.zstd.Library } fails { Failed } {
+    match args[0] {
+        "documents" => {
+            if args.len() < 2 { fail Failed { message: USAGE.clone() } }
+            run_documents(args[1], behind(args, "--write"))?
+        }
+        "codes" => {
+            if args.len() < 2 { fail Failed { message: USAGE.clone() } }
+            run_codes(args[1])?
+        }
+        "events" => {
+            if args.len() < 3 { fail Failed { message: USAGE.clone() } }
+            run_events(whole(args[1])?, whole(args[2])?, args.contains("--trace"))?
+        }
+        "cost" => run_cost()?
+        _ => fail Failed { message: USAGE.clone() }
+    }
+}
+
+priv fn run_documents(folder: str, write_to: Option<str>) needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
+    let entries = std.sys.Fs.list(folder) catch { _ => fail Failed { message: "cannot list $folder" } }
+    let names: Vec<str> = [entry.name.clone() for entry in entries if entry.name.ends_with(".json")]
+    names.sort()
+    if write_to is .Some(out_dir) {
+        std.sys.Fs.make_dir_all(out_dir) catch { _ => fail Failed { message: "cannot make $out_dir" } }
+    }
+    for name in names {
+        let bytes = std.sys.Fs.read("$folder/$name") catch { _ => fail Failed { message: "cannot read $folder/$name" } }
+        let restored = settings.machine.restored<settings.simulator.Shelf>(bytes)
+        let notices: Vec<settings.machine.Notice> = []
+        match settings.machine.restore<settings.simulator.Shelf>(move restored, mut notices) {
+            .Some(shelf) => {
+                let text = settings.machine.written(shelf)
+                if write_to is .Some(out_dir) {
+                    std.sys.Fs.write("$out_dir/$name", std.bytes.of_str(text)) catch { _ => fail Failed { message: "cannot write $out_dir/$name" } }
+                }
+                let json_text = game.json.to_text(shelf)
+                let text_bytes: [u8] = text
+                let again = settings.machine.restored<settings.simulator.Shelf>(text_bytes)
+                if !(again == settings.machine.Restored.Read(shelf)) { fail Failed { message: "$name did not round-trip" } }
+                outln("OK\t$name\t${text.len()}\t$json_text")
+            }
+            .None => {
+                let notice = if notices.len() > 0 { notices[0].text.clone() } else { "missing" }
+                outln("NOTICE\t$name\t$notice")
+            }
+        }
+    }
+}
+
+priv fn unescape(text: str) -> str {
+    let bytes: [u8] = text
+    let out = ""
+    let i: u64 = 0
+    while i < bytes.len() {
+        if bytes[i] == '\\' && i + 1 < bytes.len() {
+            let next = bytes[i + 1]
+            if next == 'n' { out.push("\n"); i += 2; continue }
+            if next == 'r' { out.push("\r"); i += 2; continue }
+            if next == 't' { out.push("\t"); i += 2; continue }
+            if next == '\\' { out.push("\\"); i += 2; continue }
+        }
+        let end = i + 1
+        while end < bytes.len() && (bytes[end] & 0xc0) == 0x80 { end += 1 }
+        out.push(text[i..end])
+        i = end
+    }
+    out
+}
+
+priv fn run_codes(path: str) needs { std.sys.Fs, std.sys.Stdio, codec.zstd.Library } fails { Failed } {
+    let content = std.sys.Fs.read_text(path) catch { _ => fail Failed { message: "cannot read $path" } }
+    for line in content.lines() {
+        if line.is_empty() { continue }
+        if line.starts_with("ENCODE\t") {
+            let payload: view str = line[7..]
+            let shared = game.json.from_bytes<naval.setup.Shared>(payload) catch {
+                unread => {
+                    outln("ERR\t${unread.text()}")
+                    continue
+                }
+            }
+            match (try shared.code()) {
+                .Ok(code) => outln("CODE\t$code")
+                .Err(err) => outln("ERR\t${err.text()}")
+            }
+        } else if line.starts_with("DECODE\t") {
+            let raw = unescape(line[7..])
+            match (try naval.setup.Shared.of_code(raw)) {
+                .Ok(shared) => {
+                    let again = shared.code() catch { err => err.text() }
+                    outln("OK\t$again\t${game.json.to_text(shared)}")
+                }
+                .Err(err) => outln("ERR\t${err.text()}")
+            }
+        } else if line.starts_with("CARRIERS\t") {
+            let raw = unescape(line[9..])
+            match (try naval.setup.Shared.of_code(raw)) {
+                .Ok(shared) => {
+                    let side = match move shared {
+                        .Battle(setup) => setup.sides[0].clone()
+                        .Fleet(fleet) => fleet
+                        .Design(_) => naval.setup.Side.usual()
+                    }
+                    let catalogue = naval.setup.Catalogue.usual()
+                    for nation in side.nations {
+                        for design in nation.designs {
+                            let role: naval.setup.Role = if design.hull.contains("carrier") { .Carrier } else { .Capital }
+                            let hull = game.json.Serde.blank<naval.setup.Hull>()
+                            hull.item.key = design.hull.clone()
+                            hull.role = role
+                            catalogue.hulls.push(hull)
+                        }
+                    }
+                    let catalogue = catalogue.finish()
+                    let before = std.perf.heap_allocs()
+                    let count: u64 = 0
+                    let first = ""
+                    let last = ""
+                    if side.nations.len() > 0 {
+                        let names = side.nations[0].carrier_names(catalogue)
+                        count = names.count
+                        if count > 0 {
+                            first = names.name(0)
+                            last = names.name(count - 1)
+                            let _ = names.find(last)
+                        }
+                    }
+                    let allocs = std.perf.heap_allocs() - before
+                    outln("CARRIERS\t$count\t$first\t$last\t$allocs")
+                }
+                .Err(err) => outln("ERR\t${err.text()}")
+            }
+        } else {
+            fail Failed { message: "unknown line: $line" }
+        }
+    }
+}

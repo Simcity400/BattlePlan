@@ -1,0 +1,136 @@
+/// `air.statistics`: the game's yearly air statistics of a country in a strategic region, twelve of its own and the same twelve of its
+/// enemies. `air.statistic-channels`: what the twelve are called, for the option.
+namespace facts.air
+
+pub const STATISTICS: u64 = 12
+/// The places of the figures: the country's slot, the region's number, the twelve of its own and the twelve of its enemies. The first of
+/// each twelve has three decimals, the others five.
+pub const STATISTIC_VIEWER: u64 = 0
+pub const STATISTIC_REGION: u64 = 1
+pub const FIRST_OWN: u64 = 2
+pub const FIRST_ENEMY: u64 = 14
+
+const CHANNELS: [facts.kit.Field; 24] = [
+    facts.kit.AIR_STATISTICS.field("channels[0]"), facts.kit.AIR_STATISTICS.field("channels[1]"), facts.kit.AIR_STATISTICS.field("channels[2]"), facts.kit.AIR_STATISTICS.field("channels[3]")
+    facts.kit.AIR_STATISTICS.field("channels[4]"), facts.kit.AIR_STATISTICS.field("channels[5]"), facts.kit.AIR_STATISTICS.field("channels[6]"), facts.kit.AIR_STATISTICS.field("channels[7]")
+    facts.kit.AIR_STATISTICS.field("channels[8]"), facts.kit.AIR_STATISTICS.field("channels[9]"), facts.kit.AIR_STATISTICS.field("channels[10]"), facts.kit.AIR_STATISTICS.field("channels[11]")
+    facts.kit.AIR_STATISTICS.field("channels[12]"), facts.kit.AIR_STATISTICS.field("channels[13]"), facts.kit.AIR_STATISTICS.field("channels[14]"), facts.kit.AIR_STATISTICS.field("channels[15]")
+    facts.kit.AIR_STATISTICS.field("channels[16]"), facts.kit.AIR_STATISTICS.field("channels[17]"), facts.kit.AIR_STATISTICS.field("channels[18]"), facts.kit.AIR_STATISTICS.field("channels[19]")
+    facts.kit.AIR_STATISTICS.field("channels[20]"), facts.kit.AIR_STATISTICS.field("channels[21]"), facts.kit.AIR_STATISTICS.field("channels[22]"), facts.kit.AIR_STATISTICS.field("channels[23]")
+]
+/// How the game's texts number the twelve; those of the enemies stand twelve further.
+const DETAIL_CHANNELS: [u32; 12] = [1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 8, 12]
+const STATISTIC_DECIMALS: [u8; 26] = [0, 0, 3, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 3, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5]
+const STATISTIC_MISSING: str = "The air statistics value was not recorded at this hour"
+/// Two of a country's numbers have a reading of the same region.
+const TWO_READINGS: str = "This country has more than one air statistics reading in this region at this hour, so which is its own is not known"
+const STATISTICS_UNPLACED: str = "Some air statistics could not be placed on a country at this hour"
+
+pub fn statistics_reads() -> Vec<facts.kit.Field> {
+    let fields: Vec<facts.kit.Field> = [field for field in CHANNELS]
+    fields.push(facts.kit.COUNTRY_READS[0])
+    fields
+}
+pub fn statistics_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> {
+    if refused_alone(tables, facts.kit.AIR_STATISTICS, "Air statistics are") is .Some(why) { return .Some(why) }
+    if tables.at(facts.kit.COUNTRY_LINKS).complete() { .None } else { .Some(value.missing.Missing.whole("Air statistics cannot be placed on countries at this hour")) }
+}
+/// A row for each country and region: the slot above, the region below in the key.
+///
+///     let one = facts.air.statistics(tables, at, Which.countries([slot]))
+///     one.figure(facts.air.FIRST_OWN + 3, row)              // fighters lost, its own
+///
+/// In a frame: one pass over `AirStatistics`; 24 figures for each row that is asked for.
+pub fn statistics(tables: facts.kit.Tables, at: record.file.RunHour, which: facts.kit.Which) -> facts.kit.Answer {
+    if statistics_refused(tables) is .Some(why) { return facts.kit.Answer.refused(at, STATISTIC_DECIMALS, why) }
+    let answer = facts.kit.Answer.new(at, STATISTIC_DECIMALS)
+    let table: view facts.kit.TableAt = tables.at(facts.kit.AIR_STATISTICS)
+    let (placed, unplaced) = rows_by_slot(table, tables.at(facts.kit.COUNTRY_LINKS), { _ => true })
+    answer.population.unplaced = unplaced
+    if unplaced > 0 { answer.population.refused = .Some(value.Reason.of(STATISTICS_UNPLACED)) }
+    let (missing, shared): (u16, u16) = (0, 0)
+    let next: u64 = 0
+    while next < placed.len() {
+        let one = placed[next]
+        next += 1
+        let again = next < placed.len() && placed[next].slot == one.slot && placed[next].area == one.area
+        while next < placed.len() && placed[next].slot == one.slot && placed[next].area == one.area { next += 1 }
+        if !which.takes_country(one.slot) { continue }
+        push_viewer(mut answer, one.slot, one.area)
+        for channel in 0..CHANNELS.len() {
+            if again { push_number(mut answer, FIRST_OWN + channel, .None, TWO_READINGS, mut shared) } else { push_number(mut answer, FIRST_OWN + channel, table.number(CHANNELS[channel], one.row), STATISTIC_MISSING, mut missing) }
+        }
+    }
+    answer
+}
+
+/// A row of a table by country and region, under the country's slot.
+@derive(Copy, Eq, Ord)
+struct PlacedRow { slot: u32, area: u32, row: u32 }
+/// The rows of such a table, whose keys are the country's number times 2^32 and the region, by slot and region. Also how many stand for a
+/// number that no slot is linked to. `counts`: whether a row is looked at at all.
+fn rows_by_slot(table: facts.kit.TableAt, links: facts.kit.TableAt, counts: u32 -> bool) -> (Vec<PlacedRow>, u32) {
+    let placed: Vec<PlacedRow> = []
+    let unplaced: u32 = 0
+    let walk = LinkWalk.new()
+    for row in table.rows() {
+        if !counts(row) { continue }
+        let key = table.key(row).low
+        if walk.slot_of(links, (key >> 32).to_u32()) is .Some(slot) { placed.push(PlacedRow { slot, area: key.to_u32(), row }) } else { unplaced += 1 }
+    }
+    placed.sort()
+    (placed, unplaced)
+}
+/// Begins a row of a country and a region: its key, its id, and the two as figures, which stand first in both datasets of this kind.
+fn push_viewer(mut answer: facts.kit.Answer, slot: u32, area: u32) {
+    answer.keys.push(facts.kit.RowKey { high: slot.to_u64(), low: area.to_u64() })
+    answer.ids.push(.Number(area.to_u64()))
+    answer.push_said(STATISTIC_VIEWER, slot.to_i64(), 0)
+    answer.push_said(STATISTIC_REGION, area.to_i64(), 0)
+}
+/// One text: the region's name.
+pub fn statistic_region_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { region_names(answer, rows) }
+/// `1>16`
+pub fn statistic_key(key: facts.kit.RowKey) -> str { "${key.high}>${key.low}" }
+/// What a statistic is called in the game's texts, or "Channel 4 (Enemy)". It heads the column.
+pub fn statistic_label(statistic: u64, of_enemy: bool) -> str needs { facts.kit.Content } { statistic_text(statistic, of_enemy, "Channel ${statistic + 1} (${if of_enemy { "Enemy" } else { "Ours" }})") }
+/// `AIRVIEW_DETAILS_CHANNEL_4`, or nothing for a number that is no statistic.
+priv fn statistic_text_key(statistic: u64, of_enemy: bool) -> str {
+    if statistic >= STATISTICS { return "" }
+    "AIRVIEW_DETAILS_CHANNEL_${DETAIL_CHANNELS[statistic] + (if of_enemy { 12u32 } else { 0u32 })}"
+}
+priv fn statistic_text(statistic: u64, of_enemy: bool, fallback: str) -> str needs { facts.kit.Content } {
+    let key = statistic_text_key(statistic, of_enemy)
+    if key.is_empty() { return fallback.clone() }
+    let fills: Vec<facts.rules.Fill> = [facts.rules.Fill { name: "VAL", with: .Text("") }]
+    // The text has a blank for its figure, which the heading leaves empty.
+    let found: Option<str> = if facts.shared.text_found(key, fills) is .Ok(.Some(filled)) { .Some(filled) } else { heading(key) }
+    let .Some(text) = found else { return fallback.clone() }
+    let trimmed = game.text.trim(text)
+    let name: str = if trimmed.ends_with(":") { game.text.trim_end(trimmed[..trimmed.len() - 1]).to_owned() } else { trimmed.to_owned() }
+    if name.is_empty() { fallback.clone() } else { name }
+}
+
+pub fn channels_reads() -> Vec<facts.kit.Field> { [facts.kit.AIR_STATISTICS.rows()] }
+pub fn channels_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { refused_alone(tables, facts.kit.AIR_STATISTICS, "Air statistics are") }
+/// The twelve statistics, whatever the hour. In a frame: nothing, they hold for as long as `AirStatistics` is whole.
+pub fn channels(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer {
+    if channels_refused(tables) is .Some(why) { return facts.kit.Answer.refused(at, [], why) }
+    let answer = facts.kit.Answer.new(at, [])
+    for statistic in 0..STATISTICS {
+        answer.keys.push(facts.kit.RowKey { high: 0, low: statistic })
+        answer.ids.push(.Number(statistic))
+    }
+    answer
+}
+/// One text: "Fighters Lost / Fighters Destroyed".
+pub fn channel_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.of(1, 0)
+    for row in rows {
+        let statistic = answer.keys[row.to_u64()].low
+        let own = statistic_text(statistic, false, statistic_text_key(statistic, false))
+        let enemy = statistic_text(statistic, true, statistic_text_key(statistic, true))
+        names.texts[0].push(.Some(value.text_or(.Some("$own / $enemy"), value.Reason.of("The statistic has no name"))))
+    }
+    names
+}

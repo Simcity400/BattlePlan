@@ -1,0 +1,15 @@
+60759371 NavalRegionControl complete
+  + 10000000a friendly=500 enemy=0 ratio_friendly=500 ratio_enemy=0 own=500 control_refusal="" share_refusal=""
+  + 20000000a friendly=0 enemy=500 ratio_friendly=0 ratio_enemy=0 own=0 control_refusal="" share_refusal=""
+60759372 NavalRegionControl complete
+  ~ 10000000a friendly=550 ratio_friendly=550 own=550
+  ~ 20000000a enemy=550
+60759373 NavalRegionControl complete
+  + 10000000b friendly=? enemy=? ratio_friendly=0 ratio_enemy=0 own=0 control_refusal="Country0 naval family naming singleton missing or duplicated" share_refusal=""
+  + 20000000b friendly=? enemy=? ratio_friendly=0 ratio_enemy=0 own=0 control_refusal="Country0 naval family naming singleton missing or duplicated" share_refusal=""
+  + ffffffff0000000a friendly=? enemy=? ratio_friendly=0 ratio_enemy=0 own=0 control_refusal="directed war target outside native matrix" share_refusal=""
+  + ffffffff0000000b friendly=? enemy=? ratio_friendly=0 ratio_enemy=0 own=0 control_refusal="Country0 naval family naming singleton missing or duplicated" share_refusal=""
+  ~ 10000000a friendly=600 ratio_friendly=600 own=600
+  - 20000000a
+60759375 NavalRegionControl complete
+  ~ 10000000a friendly=700 ratio_friendly=700 own=700

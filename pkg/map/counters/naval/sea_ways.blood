@@ -1,0 +1,124 @@
+/// How far it is over the sea, and which sea regions a fleet gets to (`edges`, `distances` and `Hour.active` in naval_mission_inputs.rs).
+///
+/// The app looks up the way from every base to every sea province of a region for each task force and each of its regions. Here the nearest
+/// province of a region stands in the chart of the map, and the regions that ships get to are found once an hour for each place they start from.
+namespace map.counters.naval
+
+/// What was asked of the chart (`SeaChart`) in an hour, and what an hour's ports change of it.
+pub struct SeaWays {
+    /// The version of the world whose map this is.
+    priv made_of: Option<u64>
+    /// The provinces with a port and the sea before each.
+    priv ports: Vec<(u32, u32)>
+    /// Whether the chart's distances hold with these ports.
+    priv is_charted: bool
+    /// The game's own table of distances, for what the chart cannot tell: none or one.
+    priv distances: Vec<content.units.naval_path.Distances>
+    /// By base and region how far the nearest province is by that table, and why some of them could not be told.
+    priv nearest: Map<u64, (i64, Option<str>)>
+    priv floods: Vec<Flood>
+}
+pub fn SeaWays.new() -> SeaWays { SeaWays { made_of: .None, ports: [], is_charted: false, distances: [], nearest: Map.new(), floods: [] } }
+
+/// Which regions ships of a country get to from one of them. `fault` says why nobody can tell of the others.
+priv struct Flood { from: u32, owner: u32, is_submarine: bool, reached: std.BTreeSet<u32>, fault: Option<str> }
+
+/// Begins an hour: `ports` are those that it has, by province. Which straits are open may change with every hour.
+fn SeaWays.begin(mut ways: SeaWays, world: map.world.World, land: SeaMap, ports: Vec<(u32, u32)>) { ways.begin_at(world.version(), land, ports) }
+fn SeaWays.begin_at(mut ways: SeaWays, version: u64, land: SeaMap, ports: Vec<(u32, u32)>) {
+    ways.floods.clear()
+    if ways.made_of == .Some(version) && ways.ports == ports { return }
+    ways.made_of = .Some(version)
+    ways.ports.clear()
+    for own in ports { ways.ports.push(own) }
+    ways.is_charted = land.chart.goes_with(land, ports)
+    ways.distances.clear()
+    ways.nearest.clear()
+}
+
+/// The sea before the port of a province, 0 without one.
+fn SeaWays.sea_before(ways: SeaWays, province: u32) -> u32 {
+    let at = std.slice.partition_point(ways.ports, { own => own.0 < province })
+    if at < ways.ports.len() && ways.ports[at].0 == province { ways.ports[at].1 } else { 0 }
+}
+
+/// Whether ships of a country get from one region to another. `admits` says whether a strait's rule lets them pass.
+fn SeaWays.reaches(mut ways: SeaWays, land: SeaMap, from_: u32, to: u32, owner: u32, is_submarine: bool, admits: str -> Result<bool, str>) -> bool fails { record.Invalid } {
+    if from_ == to { return true }
+    let at = ways.floods.find_index({ own => own.from == from_ && own.owner == owner && own.is_submarine == is_submarine }) ?? ways.floods.len()
+    if at == ways.floods.len() {
+        let made = Flood { from: from_, owner, is_submarine, reached: std.BTreeSet.new(), fault: .None }
+        let told = try spread(land.chart.edges, land.chart.sea, from_, admits, mut made.reached)
+        if told is .Err(refused) { made.fault = .Some(refused.why.clone()) }
+        ways.floods.push(made)
+    }
+    if ways.floods[at].reached.contains(to) { return true }
+    // The app stops when it has found the region. What nobody can tell counts only for those that were not found before.
+    if ways.floods[at].fault is .Some(why) { fail record.Invalid { why: why.clone() } }
+    false
+}
+
+/// All regions that can be got to, in the order in which `content.units.naval_path.region_reaches` looks for one of them.
+fn spread(edges: std.BTreeMap<u32, Vec<content.units.naval_path.RegionEdge>>, sea: std.BTreeSet<u32>, from_: u32, admits: str -> Result<bool, str>, mut reached: std.BTreeSet<u32>) fails { content.Refused } {
+    let seen: Set<u32> = Set.new()
+    seen.insert(from_)
+    let queue: Vec<u32> = [from_]
+    let head: u64 = 0
+    while head < queue.len() {
+        let at = queue[head]
+        head += 1
+        let .Some(ways) = edges.get_view(at) else { continue }
+        for way in ways.view_of() {
+            if !seen.insert(way.to) || !sea.contains(way.to) { continue }
+            let is_open = way.unrestricted
+            for rule in way.rules {
+                if is_open { break }
+                let .Some(name) = rule else {
+                    is_open = true
+                    break
+                }
+                match admits(name) {
+                    .Ok(yes) => { is_open = yes }
+                    .Err(why) => fail content.Refused { why: why.clone() }
+                }
+            }
+            if !is_open { continue }
+            let _ = reached.insert(way.to)
+            queue.push(way.to)
+        }
+    }
+}
+
+/// Whether some province of a region lies within `range` of a base. One that does decides, whatever is unknown of others.
+fn SeaWays.is_within(mut ways: SeaWays, land: SeaMap, base: u32, area: u32, range: i64) -> bool fails { record.Invalid } {
+    if ways.is_charted && land.geometry.kind_flags(base) is .Some(kind) {
+        let water = if kind == 0 { base } else { ways.sea_before(base) }
+        if water != 0 && land.chart.distance(water, area) is .Some(far) { return far <= range }
+    }
+    ways.is_within_by_table(land, base, area, range)?
+}
+/// The same out of the game's table, province by province: from a base without a port, and on a map with a way that nobody can measure or one that is too long.
+fn SeaWays.is_within_by_table(mut ways: SeaWays, land: SeaMap, base: u32, area: u32, range: i64) -> bool fails { record.Invalid } {
+    if ways.distances.is_empty() {
+        let by_province: std.BTreeMap<u32, u32> = std.BTreeMap.new()
+        for own in ways.ports { by_province.insert(own.0, own.1) }
+        ways.distances.push(content.units.naval_path.Distances.new(land.geometry, by_province))
+    }
+    let key = base.to_u64() << 32 | area.to_u64()
+    let known = ways.nearest.get_cloned(key)
+    if known is .None {
+        let (best, fault): (i64, Option<str>) = (std.i64.MAX, .None)
+        for province in land.chart.provinces_of(area) {
+            match (try ways.distances[0].distance(land.graph, land.geometry, base, province)) {
+                .Ok(far) => { best = std.num.min(best, far) }
+                .Err(refused) => if fault is .None { fault = .Some(refused.why.clone()) }
+            }
+        }
+        known = .Some((best, fault.clone()))
+        ways.nearest.insert(key, (best, fault))
+    }
+    let .Some(own) = known else { return false }
+    if own.0 <= range { return true }
+    if own.1 is .Some(why) { fail record.Invalid { why: why.clone() } }
+    false
+}

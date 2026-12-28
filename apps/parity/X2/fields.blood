@@ -1,0 +1,74 @@
+/// Fields in which somebody types, moves the caret, selects, composes and takes back.
+namespace parity.x2
+
+priv fn read_typed(line: str) -> Option<window.input.Event> {
+    let w = Words.of(line)
+    match w.next() {
+        "text" => .Some(.Text(w.text()))
+        "paste" => .Some(.Paste(w.text()))
+        "copy" => .Some(.Copy)
+        "cut" => .Some(.Cut)
+        "composed" => .Some(.Composed(w.text()))
+        "composing" => {
+            let first = w.next()
+            let last = w.next()
+            let active: Option<(u32, u32)> = if first == "-" { .None } else { .Some(((std.text.parse_u64(first) ?? 0).to_u32(), (std.text.parse_u64(last) ?? 0).to_u32())) }
+            .Some(.Composing { text: w.text(), active })
+        }
+        _ => read_event(line)
+    }
+}
+pub fn fields(given: str) -> str {
+    let out = ""
+    let lines = Lines { text: given.clone(), at: 0 }
+    let field = ui.field.Field.new("")
+    while lines.next() is .Some(line) {
+        let w = Words.of(line)
+        if line.byte(0) == 'N' { field = ui.field.Field.new(w.text()) }
+        if line.byte(0) != 'T' { continue }
+        let now = std.f64.from_bits(w.hex())
+        let has_keys = w.number() == 1
+        if w.next() != "-" {
+            w = Words.of(line)
+            for _ in 0..2 { let _ = w.next() }
+            field.set_text(w.text())
+        }
+        if has_keys { field.turn(now) } else { field.leave() }
+        let copied: Vec<str> = []
+        while lines.is_at('e') {
+            let .Some(event) = read_typed(lines.next() ?? "") else { continue }
+            if !has_keys { continue }
+            let did: ui.field.Did = if event is .Key { key, pressed, mods, .. } { if pressed { field.key(key, mods, now) } else { .Nothing } } else { field.typed(event, now) }
+            match did {
+                .Ends => has_keys = false
+                .Copies(text) | .Cuts(text) => copied.push(text)
+                _ => {}
+            }
+        }
+        let press: Option<str> = if lines.is_at('p') { lines.next() } else { .None }
+        // Where the caret of what is typed now would be drawn: the Rust side moves its text before it looks at the pointer.
+        let s = Words.of(lines.next() ?? "")
+        let width = s.float()
+        let room = s.float()
+        let at: f32 = 0.0
+        for i in 0..field.caret + 1 { at = s.float() }
+        if has_keys { field.follow(at, width, room) } else { field.follow(0.0, width, room) }
+        if press is .Some(own) {
+            let p = Words.of(own)
+            let what = p.next()
+            let place = p.number()
+            let more = p.number()
+            match what {
+                "press" => field.press(place, more == 1)
+                "drag" => field.drag(place)
+                _ => field.click(place, more.to_u32())
+            }
+        }
+        let (caret, anchor) = (field.caret, field.anchor)
+        // Enter and a click elsewhere take the keyboard away: the router says so.
+        if (lines.next() ?? "") == "O 0" { field.leave() }
+        out.push("> $caret $anchor ${hex(field.shift)} ${quoted(field.text)}\n")
+        for text in copied { out.push("> copied ${quoted(text)}\n") }
+    }
+    out
+}

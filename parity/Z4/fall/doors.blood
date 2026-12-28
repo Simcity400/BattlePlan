@@ -1,0 +1,52 @@
+/// The nesting of the collector in small: a call that asks the crew, one that holds the game, and a hook that works under a lock.
+namespace fall_dll
+
+priv shareable extern service Small {
+    fn reach(place: u32) = "core_small_reach"
+    fn round(jobs: u64) -> u32 = "core_small_round"
+    fn stop() -> u32 = "core_small_stop"
+}
+priv const NAMES: collector.slots.Root<Vec<u64>> = collector.slots.Root.at(.TestNames)
+
+@export("core_small_open")
+pub fn open() -> u32 { provide { collector.slots.Native } { if NAMES.open([]) { 1 } else { 0 } } }
+
+/// As `capture/extended/jobs.blood`: whoever asked traps when a job has failed.
+@export("core_small_reads")
+pub fn reads() -> u32 {
+    provide { Small } {
+        assert Small.round(6) != 0
+        1
+    }
+}
+@export("core_small_job")
+pub fn job(number: u64) -> u32 {
+    provide { Small } {
+        if number == 3 { Small.reach(1) }
+        1
+    }
+}
+@export("core_small_hook")
+pub fn hook(number: u64) -> u32 {
+    provide { Small, collector.slots.Native } {
+        let _ = NAMES.with { mut names =>
+            Small.reach(2)
+            names.push(number)
+        }
+        1
+    }
+}
+@export("core_small_takes_out")
+pub fn takes_out() -> u32 {
+    provide { Small } {
+        assert Small.stop() == 0
+        1
+    }
+}
+@export("hooks_held")
+pub fn held(_hooks: u64, _count: u64, _groups: u64, _families: u64, _code: u64, _stretches: u64, _threads: u64, _room: u64, _round: u64) -> u32 {
+    provide { Small } {
+        Small.reach(3)
+        0
+    }
+}

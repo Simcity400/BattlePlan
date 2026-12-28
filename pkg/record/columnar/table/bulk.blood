@@ -1,0 +1,79 @@
+/// Fills an empty table with rows that stand one behind the other from slot 0 on, column by column.
+namespace record.columnar.table
+
+/// Numbers in as few bytes as the largest needs.
+fn Narrow.of(numbers: [i64], signed: bool) -> Narrow {
+    let (low, high, bits) = (0i64, 0i64, 0u64)
+    for number in numbers {
+        if number < low { low = number }
+        if number > high { high = number }
+        bits |= number.to_u64()
+    }
+    let width = if signed { std.num.max(width_of(low, true), width_of(high, true)) } else { width_of(bits.to_i64(), false) }
+    let made = Narrow { width, signed, bytes: Vec.zeroed_u8(numbers.len() * width.to_u64()) }
+    match width {
+        0 => ()
+        1 => { for i in 0..numbers.len() { made.bytes[i] = numbers[i].to_u8() } }
+        2 => { for i in 0..numbers.len() { made.bytes.put_u16_le(i * 2, numbers[i].to_u16()) } }
+        4 => { for i in 0..numbers.len() { made.bytes.put_u32_le(i * 4, numbers[i].to_u32()) } }
+        _ => { for i in 0..numbers.len() { made.bytes.put_u64_le(i * 8, numbers[i].to_u64()) } }
+    }
+    made
+}
+
+/// Whether nothing ever stood in the table, or nothing is left of it.
+pub fn Table.is_blank(table: Table) -> bool { table.slots == 0 && !table.is_frozen() }
+
+/// Gives a blank table its rows. Each column is to be filled next, for exactly as many rows. The keys differ from each other.
+pub fn Table.start(mut table: Table, keys: [uint.U128]) {
+    assert table.is_blank() && keys.len() < SLOTS
+    let count = keys.len()
+    table.live = Flags { words: Vec.filled(count / 64, std.u64.MAX) }
+    if count % 64 != 0 { table.live.words.push((1u64 << (count % 64)) - 1) }
+    table.rows = count
+    table.slots = count
+    table.free_from = count
+    let high: Vec<i64> = [key.high_u64().to_i64() for key in keys]
+    let low: Vec<i64> = [key.low_u64().to_i64() for key in keys]
+    table.keys = Keys { high: Narrow.of(high, false), low: Narrow.of(low, false) }
+    if table.index.is_there() {
+        table.index = KeyIndex { buckets: [], held: 0 }
+        table.index_keys()
+    }
+}
+
+/// Numbers, truths or the numbers of texts, a 0 where a cell holds none. `states` is empty when every cell holds a value.
+pub fn Column.start_numbers(mut column: Column, numbers: [i64], states: [record.file.State]) {
+    let is_there = Flags.none()
+    if column.kind == .Bool { for slot in 0..numbers.len() { if numbers[slot] != 0 { is_there.set(slot) } } } else {
+        column.numbers = Narrow.of(numbers, is_signed(column.kind))
+        if is_optional(column.kind) { for slot in 0..numbers.len() { if states.is_empty() || states[slot] == .Value { is_there.set(slot) } } }
+    }
+    column.bits = is_there
+    column.start_states(states)
+}
+
+/// Lists one behind the other in `heap`, and where each ends.
+pub fn Column.start_lists(mut column: Column, ends: [u32], heap: [u8], states: [record.file.State]) {
+    let pages: Vec<ListPage> = Vec.with_capacity((ends.len() + PAGE - 1) / PAGE)
+    let (from, at) = (0u64, 0u64)
+    while at < ends.len() {
+        let until = std.num.min(at + PAGE, ends.len())
+        let start = from
+        let spans: Vec<Span> = Vec.with_capacity(until - at)
+        for slot in at..until {
+            let end = ends[slot].to_u64()
+            spans.push(Span { start: (from - start).to_u32(), length: (end - from).to_u32(), room: (end - from).to_u32() })
+            from = end
+        }
+        pages.push(ListPage { spans, heap: heap[start..from].to_vec(), left: 0 })
+        at = until
+    }
+    column.lists = pages
+    column.start_states(states)
+}
+
+priv fn Column.start_states(mut column: Column, states: [record.file.State]) {
+    column.unrecorded = Flags.none()
+    for slot in 0..states.len() { if states[slot] == .Unrecorded { column.unrecorded.set(slot) } }
+}

@@ -1,0 +1,83 @@
+namespace collector.workers.commands
+
+/// The observer, while a recording runs. Its own functions are for the hooks and for the three below. A trap in it costs the family `player_commands`, and then nobody can use it any more.
+priv const COMMANDS: collector.slots.Root<Commands> = collector.slots.Root.at(.PlayerCommands)
+
+/// Begins to observe. K17 calls it before the hooks are placed, with `Commands.new(tables.commands, module, ticks)?`: what `new` refuses keeps the family player_commands out, by
+/// name. The kinds of commands for the first packet are `Commands.catalog()`, asked before this. False when there is no room for it.
+pub fn open(move commands: Commands) -> bool needs { collector.slots.Native } {
+    collector.slots.Slot.PlayerCommandsEnded.store(0)
+    collector.slots.Slot.PlayerCommandsHalf.store(0)
+    collector.slots.Slot.PlayerCommandsAt.store(0)
+    COMMANDS.open(move commands)
+}
+
+/// Hands over what was noted since the last time: `if take(mut taken) { for one in drain.add(taken) { .. } }`. False, with nothing in `taken`, when nobody observes.
+///
+/// Any thread of ours may take, one at a time, that never runs below the game's priority, for a hook may wait until two lists are exchanged. What was handed over is nowhere else: keep the
+/// batches until they are written, also when the frame of that hour is lost.
+///
+/// **When.** Only in `collector.capture.between`: every five seconds, also while the game is paused, and as soon as `is_half_full`. Never while an hour is written, for what traps here may not cost the hours that still wait.
+///
+/// **After a trap in an observation** what was noted since the last time is gone with it. That is one loss more, up to the moment of that observation: handed over once, and from then on there is nothing.
+pub fn take(mut taken: Taken) -> bool needs { collector.slots.Native } {
+    Taken.prepare(mut taken)
+    let is_taken = COMMANDS.with({ mut commands =>
+        Commands.give(mut commands, mut taken)
+        collector.slots.Slot.PlayerCommandsHalf.store(0)
+    }).is_some()
+    is_taken || (COMMANDS.is_lost() && Taken.cut(mut taken, collector.slots.Slot.PlayerCommandsAt.load()))
+}
+/// Whether somebody has to `take` now. A look at a slot: a hook can't wake anybody, so the collector's own thread asks ten times a second.
+pub fn is_half_full() -> bool needs { collector.slots.Native } { collector.slots.Slot.PlayerCommandsHalf.load() != 0 }
+
+/// The last `take`, and the end of observing. Call it in `collector.capture.finish`, before the end of the recording is written: the hooks are out by then and no capture comes any more, so
+/// what the players did since the last hour is nowhere but here.
+///
+/// The core asks `finish` a second time when something in it traps. This answers false then, so that the recording still gets its end.
+pub fn end(mut taken: Taken) -> bool needs { collector.slots.Native } {
+    let is_first = collector.slots.Slot.PlayerCommandsEnded.swap(1) == 0
+    if !is_first { Taken.prepare(mut taken) }
+    let has_taken = is_first && take(mut taken)
+    if has_taken {
+        let told: Option<Option<BehindLastHour>> = COMMANDS.with { mut commands => commands.told_behind() }
+        if told is .Some(behind) { taken.behind = behind.clone() }
+    }
+    COMMANDS.close()
+    has_taken
+}
+
+/// The game's threads wait for each other here, for as long as one observation takes, as two commands have to be noted one behind the other. World and time are asked for inside, so that
+/// they never run backwards in the list.
+///
+/// Whoever gives orders in a paused game has a recording with commands before its first hour, and that has to say what the game was started with. So its lists are read at the first one, behind
+/// the lock: nobody else waits for that.
+priv fn observe(seen: Seen) -> bool needs { collector.core.Hooked } {
+    let state = COMMANDS.with { mut commands =>
+        let (world, time) = (collector.core.Words.world(), collector.workers.Observing.ticks().to_u64())
+        collector.slots.Slot.PlayerCommandsAt.store(time)
+        commands.hear_of_lapses(collector.core.Words.lapses(), time)
+        let state = collector.core.LOCATED.look({ found => provide { exe.sites.Sites.Installed(found.sites, found.words), engine.memory.Known.Nothing } { commands.observe(seen, world, time) } }) ?? .None
+        if commands.is_half_full() { collector.slots.Slot.PlayerCommandsHalf.store(1) }
+        state
+    } ?? .None
+    if state is .Some(game) && !collector.capture.sampling.has_roster() {
+        let _ = collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words), engine.memory.Known.Nothing } { collector.capture.sampling.sample_roster(engine.memory.read<i32>(game.wrapping_add(collector.capture.HOUR_AT))) } }
+    }
+    true
+}
+
+// Which register holds what at each place is that of `player_commands.rs`. At the places of the clock only the clock is looked at.
+pub fn session_works_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { observe(.Session(notice.register(.Rcx))) }
+pub fn command_accepted_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } {
+    // A pointer that can't be read is a command that can't be read: one loss.
+    observe(.Command { session: notice.register(.R14), command: engine.memory.read<u64>(notice.register(.Rsi)) ?? 0 })
+}
+pub fn command_taken_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { observe(.Command { session: notice.register(.Rsi), command: notice.register(.Rdi) }) }
+pub fn clock_a_notice(mut _notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { observe(.Clock) }
+pub fn clock_b_notice(mut _notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { observe(.Clock) }
+pub fn clock_c_notice(mut _notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { observe(.Clock) }
+pub fn clock_d_notice(mut _notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { observe(.Clock) }
+pub fn clock_e_notice(mut _notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { observe(.Clock) }
+pub fn clock_f_notice(mut _notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { observe(.Clock) }
+pub fn clock_g_notice(mut _notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { observe(.Clock) }

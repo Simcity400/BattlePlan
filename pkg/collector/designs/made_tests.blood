@@ -1,0 +1,82 @@
+/// What the tests of this unit share: a made-up game with some countries, written by address. The program lies at address 0.
+namespace collector.designs
+
+const GAME: u64 = 0x10_0000
+/// Each country has so many bytes. From `DEPLOYED` on lies its deployment, from `PRODUCING` on its production.
+const COUNTRY_SIZE: u64 = 0x4000
+priv const COUNTRIES: u64 = 0x20_0000
+priv const DEPLOYED: u64 = 0x2000
+priv const PRODUCING: u64 = 0x3000
+/// Free for whatever a test lays down.
+const FREE: u64 = 0x30_0000
+priv const END: u64 = 0x34_0000
+
+struct Made { bytes: Vec<u8>, elsewhere: Vec<engine.memory.Stretch> }
+fn Made.put_8(mut made: Made, at: u64, value: u8) { made.bytes[at - GAME] = value }
+fn Made.put_32(mut made: Made, at: u64, value: u32) { made.bytes.put_u32_le(at - GAME, value) }
+fn Made.put_64(mut made: Made, at: u64, value: u64) { made.bytes.put_u64_le(at - GAME, value) }
+fn Made.put_i64(mut made: Made, at: u64, value: i64) { made.put_64(at, value.to_u64()) }
+fn Made.put_table(mut made: Made, at: u64, table: exe.Rva) { made.put_64(at, table.at) }
+fn Made.put_header(mut made: Made, at: u64, data: u64, count: u32) {
+    made.put_64(at, data)
+    made.put_32(at + 8, count)
+    made.put_32(at + engine.memory.List.COUNT.offset, count)
+}
+/// A list of addresses, header and all.
+fn Made.put_list(mut made: Made, at: u64, data: u64, elements: [u64]) {
+    made.put_header(at, data, elements.len().to_u32())
+    for i in 0..elements.len() { made.put_64(data + i * 8, elements[i]) }
+}
+/// A text of up to 15 bytes.
+fn Made.put_text(mut made: Made, at: u64, text: str) {
+    let bytes = std.bytes.of_str(text)
+    for i in 0u64..16 { made.put_8(at + i, if i < bytes.len() { bytes[i] } else { 0 }) }
+    made.put_64(at + 16, bytes.len())
+    made.put_64(at + 24, 15)
+}
+/// Another stretch, among the program's own data.
+fn Made.put_elsewhere(mut made: Made, at: u64, value: u64) {
+    let bytes: Vec<u8> = []
+    bytes.push_u64_le(value)
+    made.elsewhere.push(engine.memory.Stretch { address: at, bytes })
+}
+fn Made.image(made: Made) -> engine.memory.Image {
+    let stretches = made.elsewhere.clone()
+    stretches.push(engine.memory.Stretch { address: GAME, bytes: made.bytes.clone() })
+    engine.memory.Image.new(move stretches)
+}
+
+fn country(id: u32) -> u64 { COUNTRIES + id.to_u64() * COUNTRY_SIZE }
+fn deployment(id: u32) -> u64 { country(id) + DEPLOYED }
+fn production(id: u32) -> u64 { country(id) + PRODUCING }
+
+/// A game with the countries 1 to `count`, each in the slot of its number, with a deployment and a production.
+fn Made.world(count: u32) -> Made {
+    let made = Made { bytes: Vec.zeroed_u8(END - GAME), elsewhere: [] }
+    let (table, links) = (GAME + 0x8_0000, GAME + 0x9_0000)
+    made.put_header(GAME + engine.world.GameState.COUNTRIES.offset, table, count + 1)
+    made.put_header(GAME + engine.world.GameState.COUNTRY_LINKS.offset, links, count + 1)
+    for id in 1..count + 1 {
+        let at = country(id)
+        made.put_64(table + id.to_u64() * 8, at)
+        made.put_32(links + id.to_u64() * 4, id)
+        made.put_table(at, engine.country.Country.VTABLE_RVA)
+        made.put_32(at + engine.country.Country.ID.offset, id)
+        made.put_64(at + engine.country.Country.DEPLOYMENT_MANAGER.offset, deployment(id))
+        made.put_table(deployment(id), engine.parts.DeploymentStatus.VTABLE_RVA)
+        made.put_64(deployment(id) + engine.parts.DeploymentStatus.OWNER.offset, at)
+        made.put_64(at + engine.country.Country.PRODUCTION_STATUS.offset, production(id))
+        made.put_table(production(id), engine.equipment.ProductionStatus.VTABLE_RVA)
+        made.put_64(production(id) + engine.equipment.ProductionStatus.COUNTRY.offset, at)
+    }
+    made
+}
+/// Takes a country out of the game's list, or puts it back.
+fn Made.put_country(mut made: Made, id: u32, is_there: bool) { made.put_64(GAME + 0x8_0000 + id.to_u64() * 8, if is_there { country(id) } else { 0 }) }
+
+test "jobs are done in their order where nobody helps" {
+    provide { collector.workers.Crews } {
+        let jobs: Vec<u64> = [3, 4, 5]
+        assert shared<u64, u64>(collector.workers.Crews.subunits_part(), move jobs, { move job => job * 2 }) == .Some([6, 8, 10])
+    }
+}

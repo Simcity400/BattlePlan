@@ -1,0 +1,236 @@
+/// What must be right about answers that are made in another way than the plain one: lines that are drawn through a campaign against the rows of
+/// single hours, and searches that a worker makes against those that are made where they are asked.
+namespace parity_charts_speed
+
+/// The decimals of the lines that are checked. A figure of a row leaves out the zeros at its end.
+priv const DECIMALS: u8 = 5
+/// Steps of a chart that are looked at, spread over the campaign.
+priv const STEPS_LOOKED_AT: u64 = 60
+
+/// `LINES|name|figures compared|DIFFER`: what each line comes to in the first and in the last hour of a step, against the row of that hour.
+fn lines_checked(mut own: campaign.open.Campaign, hours: Hours, dataset: facts.all.Dataset, name: str) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, std.sys.Stdio } fails { Failed } {
+    own.show([dataset]) catch { why => fail failed(why.text()) }
+    let out = facts.all.Answers.nothing()
+    let questions = facts.all.Questions { lines: [facts.all.LinesQuestion { dataset, reach: facts.kit.Reach { across: 400 } }] }
+    own.answers(hours.line, hours.last, questions, mut out) catch { why => fail failed(why.text()) }
+    let lines: view facts.kit.Lines = out.charts[0].lines
+    let (first, shift) = (facts.kit.step_of(lines.frame.first, lines.frame.shift), lines.frame.shift)
+    let (looked, ends, differ, told): (u64, u64, u64, str) = (0, 0, 0, "")
+    let single = facts.all.Answers.nothing()
+    let every = std.num.max(lines.steps / STEPS_LOOKED_AT, 1)
+    for step in 0..lines.steps {
+        if step % every != 0 { continue }
+        for is_last in [false, true] {
+            let edge = facts.kit.step_start(first + step.to_i64() + (if is_last { 1i64 } else { 0 }), shift) - (if is_last { 1i64 } else { 0 })
+            let hour = edge.to_i32()
+            if hour < hours.first || hour > hours.last { continue }
+            if !(own.lines[hours.line].place(hour) is .At(_)) { continue }
+            for (line, right) in exact_at(own, hours, dataset, hour, mut single)? {
+                let drawn: Option<i64> = .None
+                lines.each_step(line, { at, sum, _ => if at == step && sum.has_value() { drawn = .Some(if is_last { sum.last } else { sum.first }) } })
+                looked += 1
+                if drawn == .Some(right) { continue }
+                differ += 1
+                if differ <= 3 { told.push(" [$hour ${line >> 32}:${line & 0xffff_ffff} is $right, drawn ${if drawn is .Some(own) { "$own" } else { "nothing" }}]") }
+            }
+        }
+    }
+    // A month's sums are highest in its last hour, wherever a step ends, so a step in which one ends has that as its highest or, where that is more,
+    // what the next month came to by the step's end.
+    if dataset is .SpendingMonths { .. } {
+        for month in game.time.month_index(hours.first)..=game.time.month_index(hours.last) {
+            let hour = game.time.month_last_hour(month)
+            if hour < hours.first || hour > hours.last { continue }
+            let step = facts.kit.step_of(hour, shift) - first
+            let end = std.num.min(facts.kit.step_start(first + step + 1, shift) - 1, hours.last.to_i64()).to_i32()
+            let now = exact_at(own, hours, dataset, hour, mut single)?
+            if now.is_empty() { fail failed("$name: no exact rows at month's end $hour") }
+            let later = exact_at(own, hours, dataset, end, mut single)?
+            if later.is_empty() { fail failed("$name: no exact rows at step end $end") }
+            for (line, right) in peaks(now, later) {
+                let drawn: Option<i64> = .None
+                lines.each_step(line, { at, sum, _ => if at == step.to_u64() && sum.has_value() { drawn = .Some(sum.extent().1) } })
+                ends += 1
+                if drawn == .Some(right) { continue }
+                differ += 1
+                if differ <= 3 { told.push(" [month's end $hour ${line >> 32}:${line & 0xffff_ffff} is $right, drawn ${if drawn is .Some(own) { "$own" } else { "nothing" }}]") }
+            }
+        }
+    }
+    say("LINES|$name|$looked and $ends months' ends|$differ$told")?
+    if dataset is .SpendingMonths { .. } && ends == 0 { fail failed("$name: no month's end was compared") }
+    if differ > 0 || looked == 0 { fail failed("$name: lines are drawn otherwise than their hours say") }
+}
+
+/// Each country and part seen at either edge contributes its highest reading.
+fn peaks(now: [(u64, i64)], later: [(u64, i64)]) -> Vec<(u64, i64)> {
+    let out = now.to_vec()
+    for (line, more) in later {
+        if out.find_index({ own => own.0 == line }) is .Some(at) {
+            out[at].1 = std.num.max(out[at].1, more)
+        } else { out.push((line, more)) }
+    }
+    out
+}
+
+/// What each line of a dataset by parts comes to at an hour, those that are known exactly.
+priv fn exact_at(own: campaign.open.Campaign, hours: Hours, dataset: facts.all.Dataset, hour: i32, mut single: facts.all.Answers) -> Vec<(u64, i64)> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Failed } {
+    let out: Vec<(u64, i64)> = []
+    own.answers(hours.line, hour, facts.all.Questions.of([dataset]), mut single) catch { why => fail failed("${dataset.descriptor().name} at $hour: ${why.text()}") }
+    let answer: view facts.kit.Answer = single.of[0].answer
+    for row in 0..answer.keys.len() {
+        let key = answer.keys[row]
+        let .Some(units) = answer.figure(key.low, row).exact() else { continue }
+        let .Ok(right) = try units.units().wrapping_mul(value.number.power_of_ten(DECIMALS - units.scale())).to_i64() else { continue }
+        out.push(((key.high << 32) | key.low, right))
+    }
+    out
+}
+
+/// A page is turned while its findings are being made, as the app does it. `EARLY|name|steps|dark in a new board|dark in the board that was turned|dark in
+/// answers that were asked before they could be told`: the last is what a board kept until it asked only what is ready.
+fn asked_early(on: Beside, known: campaign.content.Content, hours: Hours, dataset: facts.all.Dataset, name: str) needs { record.file.Reading, std.tasks.Tasks, std.sys.Stdio } fails { Failed } {
+    let (path, telling) = (on.path.to_owned(), campaign.content.Telling.new())
+    let done: Result<(u64, u64, u64, u64), Failed> = provide { campaign.content.Recorded(known, on.countries, telling, on.recording, on.line, false) } { try turned_early(path, hours, dataset) }
+    telling.close()
+    let (steps, fresh, turned, asked) = done?
+    say("EARLY|$name|$steps|$fresh|$turned|$asked")?
+    if turned != fresh { fail failed("$name: a chart keeps what was said before it could be told") }
+}
+priv fn dark_steps(lines: facts.kit.Lines) -> u64 {
+    let dark: u64 = 0
+    for step in 0..lines.steps { let cover = lines.cover(step); if cover.dark is .Some(_) && cover.hours.recorded == 0 { dark += 1 } }
+    dark
+}
+priv fn turned_early(path: str, hours: Hours, dataset: facts.all.Dataset) -> (u64, u64, u64, u64) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Failed } {
+    let own = opened(path)?
+    defer own.close()
+    let questions = facts.all.Questions { lines: [facts.all.LinesQuestion { dataset, reach: facts.kit.Reach { across: 400 } }] }
+    let (board, early, never) = (campaign.open.Board.nothing(), facts.all.Answers.nothing(), record.write.Stop.new())
+    let now = campaign.open.PageHour { hour: hours.last }
+    own.show_line(hours.line)
+    own.want([dataset], [])
+    board.ask([campaign.open.WidgetAsk { key: WIDGET, time: .Follow, questions: questions.clone() }])
+    let missing = own.missing()
+    let _ = own.turn(hours.line, now, mut board)
+    own.answers(hours.line, hours.last, questions, mut early) catch { why => fail failed(why.text()) }
+    loop {
+        let piece = campaign.open.make(own.recording, mut missing, never) catch { why => fail failed(why.text()) }
+        let .Some(made) = move piece else { break }
+        let _ = own.take(move made)
+        let _ = own.turn(hours.line, now, mut board)
+    }
+    own.answers(hours.line, hours.last, questions, mut early) catch { why => fail failed(why.text()) }
+    let fresh = campaign.open.Board.nothing()
+    fresh.ask([campaign.open.WidgetAsk { key: WIDGET, time: .Follow, questions }])
+    let _ = own.turn(hours.line, now, mut fresh)
+    if board.given.charts.is_empty() || fresh.given.charts.is_empty() { fail failed("the board has no chart") }
+    (fresh.given.charts[0].lines.steps, dark_steps(fresh.given.charts[0].lines), dark_steps(board.given.charts[0].lines), dark_steps(early.charts[0].lines))
+}
+
+/// Who works beside the frames, and the task that draws.
+priv struct Pair { board: campaign.open.Board, searcher: campaign.open.Searcher, turns: Vec<u64>, worker: Vec<u64> }
+priv const WIDGET: u64 = 1
+
+/// `SEARCH|name|words|found|in the turn that asks|longest turn of the board|its index ahead|worker for each search|SAME or OTHERWISE`, microseconds. The
+/// board is asked for a page, then for the first letter of the words, for half of them and for all.
+fn searched(on: Beside, known: campaign.content.Content, mut own: campaign.open.Campaign, hours: Hours, dataset: facts.all.Dataset, name: str, words: str) needs { record.file.Reading, std.tasks.Tasks, std.sys.Clock, std.sys.Stdio } fails { Failed } {
+    let (plain, drawing, working) = (campaign.content.Telling.new(), campaign.content.Telling.beside(), campaign.content.Telling.new())
+    defer plain.close()
+    defer drawing.close()
+    defer working.close()
+    let ready: Result<(), Failed> = provide { campaign.content.Recorded(known, on.countries, plain, on.recording, on.line, false) } { try show_one(mut own, dataset) }
+    ready?
+    let pair = Pair { board: campaign.open.Board.nothing(), searcher: campaign.open.Searcher.nothing(), turns: [], worker: [] }
+    pair.board.search_beside()
+    // The page opens many hours before the last one and goes there: the first letter must find the names of its hour.
+    let ahead: Vec<i32> = []
+    for (ask, hour) in [("", hours.inside(hours.last - 16_196)), ("", hours.last), (words[..1].clone(), hours.last), (words[..words.len() / 2].clone(), hours.last), (words.clone(), hours.last)] {
+        let hours = Hours { last: hour, ..hours }
+        let idle: u64 = 0
+        let question = facts.all.PageQuestion { dataset, ask: facts.kit.PageAsk { limit: 256, sift: facts.kit.Sift { search: ask.clone() } } }
+        pair.board.ask([campaign.open.WidgetAsk { key: WIDGET, time: .Follow, questions: facts.all.Questions { pages: [question] } }])
+        for _ in 0u64..12 {
+            let timer = std.time.Timer.start()
+            let turned: Result<facts.kit.Names, Failed> = provide { campaign.content.Recorded(known, on.countries, drawing, on.recording, on.line, false) } { try turn_of(own, hours, mut pair.board) }
+            let job = pair.board.search_job(own, true)
+            let due = drawing.due()
+            pair.turns.push(us(timer))
+            let _ = turned?
+            if due is .Some(texts) { let _ = drawing.take(known.tell_due(working, on.recording, own.held_columns(), texts)) }
+            // It takes a second look to know that the page rests.
+            let .Some(work) = move job else { if due is .None { idle += 1 }; if idle > 1 { break }; continue }
+            idle = 0
+            if work.is_ahead() { ahead.push(hour) }
+            let clock = std.time.Timer.start()
+            let made: Result<campaign.open.Searched, Failed> = provide { campaign.content.Recorded(known, on.countries, working, on.recording, on.line, false) } { try looked_for(on, mut pair.searcher, move work) }
+            pair.worker.push(us(clock))
+            if !pair.board.take_search(own, (move made)?) { fail failed("$name: the board did not take in what was found") }
+        }
+    }
+    let beside: Result<facts.kit.Names, Failed> = provide { campaign.content.Recorded(known, on.countries, drawing, on.recording, on.line, false) } { try turn_of(own, hours, mut pair.board) }
+    let names = (move beside)?
+    // The same in one go, by somebody who has told nothing before.
+    let out = facts.all.Answers.nothing()
+    let timer = std.time.Timer.start()
+    let alone: Result<facts.kit.Names, Failed> = provide { campaign.content.Recorded(known, on.countries, plain, on.recording, on.line, false) } { try page_in_one(own, hours, dataset, words, mut out) }
+    let whole = us(timer)
+    let right = (move alone)?
+    let page: view facts.kit.Page = pair.board.given.pages[0].page
+    let is_same = page.rows == out.pages[0].page.rows && page.total == out.pages[0].page.total && names.texts == right.texts && names.lists == right.lists
+    let longest: u64 = 0
+    for turn in pair.turns { longest = std.num.max(longest, turn) }
+    let worker = std.text.join(["$took" for took in pair.worker], " ")
+    say("SEARCH|$name|$words|${page.total}|$whole|$longest|$worker|${plain.did().worlds} worlds ${plain.did().tables} tables|${if is_same { "SAME" } else { "OTHERWISE" }}")?
+    if ahead != [hours.inside(hours.last - 16_196), hours.last] { fail failed("$name: names were made ahead at the hours ${std.text.join(["$own" for own in ahead], " ")}") }
+    if !is_same { fail failed("$name: a search beside the frames finds something else than one in the turn that asks") }
+}
+priv fn show_one(mut own: campaign.open.Campaign, dataset: facts.all.Dataset) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Failed } {
+    own.want([dataset], [])
+    own.show([dataset]) catch { why => fail failed(why.text()) }
+}
+priv fn turn_of(own: campaign.open.Campaign, hours: Hours, mut board: campaign.open.Board) -> facts.kit.Names needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Failed } {
+    if own.turn(hours.line, campaign.open.PageHour { hour: hours.last }, mut board) == .Rewritten { fail failed("the recording was written anew") }
+    if board.place(WIDGET) is .None { return facts.kit.Names.of(0, 0) }
+    let rows: Vec<u32> = [row.to_u32() for row in 0..board.given.pages[0].page.rows.len()]
+    own.page_names(hours.line, mut board.given, 0, rows) catch { why => fail failed(why.text()) }
+}
+priv fn looked_for(on: Beside, mut searcher: campaign.open.Searcher, move job: campaign.open.SearchJob) -> campaign.open.Searched needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Failed } {
+    searcher.search(on.recording, move job, record.write.Stop.new(), { => true }) catch { why => fail failed(why.text()) }
+}
+priv fn page_in_one(own: campaign.open.Campaign, hours: Hours, dataset: facts.all.Dataset, words: str, mut out: facts.all.Answers) -> facts.kit.Names needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Failed } {
+    let questions = facts.all.Questions { pages: [facts.all.PageQuestion { dataset, ask: facts.kit.PageAsk { limit: 256, sift: facts.kit.Sift { search: words.clone() } } }] }
+    own.answers(hours.line, hours.last, questions, mut out) catch { why => fail failed(why.text()) }
+    let rows: Vec<u32> = [row.to_u32() for row in 0..out.pages[0].page.rows.len()]
+    own.page_names(hours.line, mut out, 0, rows) catch { why => fail failed(why.text()) }
+}
+
+/// `WORLDS|name|tables`, then `TABLE|name|rows of the columns held|times read|us a world`, of 400 hours spread over the campaign, one after the other.
+fn worlds_timed(on: Beside, known: campaign.content.Content, mut own: campaign.open.Campaign, hours: Hours, dataset: facts.all.Dataset, name: str) needs { record.file.Reading, std.tasks.Tasks, std.sys.Clock, std.sys.Stdio } fails { Failed } {
+    let telling = campaign.content.Telling.new()
+    defer telling.close()
+    let out = facts.all.Answers.nothing()
+    let named: Result<facts.kit.Names, Failed> = provide { campaign.content.Recorded(known, on.countries, telling, on.recording, on.line, false) } {
+        try {
+            show_one(mut own, dataset)?
+            page_in_one(own, hours, dataset, "", mut out)?
+        }
+    }
+    let _ = named?
+    let looked = telling.tables()
+    say("WORLDS|$name|${looked.count()} tables, ${telling.did().worlds} worlds and ${telling.did().tables} tables read for a page")?
+    let stretch: view record.hour.Stretch = on.line.stretches[on.line.stretches.len() - 1]
+    let sets: Vec<(str, script.triggers.TableSet)> = [("all", looked), ("none", script.triggers.TableSet {})]
+    sets.append_move(looked.each())
+    for (what, tables) in sets {
+        let held = record.hour.Kept.of(on.recording, script.triggers.columns_of(tables), [stretch.run])
+        let (world, times): (script.triggers.World, u64) = (script.triggers.World.nothing(stretch.first), 0)
+        let clock = std.time.Timer.start()
+        for step in 0i32..400 {
+            let at = record.file.RunHour { run: stretch.run, hour: stretch.first + ((stretch.last - stretch.first).to_i64() * step.to_i64() / 400).to_i32() }
+            times += tables.without(world.stands_at(at, tables)).count()
+            world = script.triggers.World.after(move world, on.recording, held, at, stretch.read_from, tables)
+        }
+        say("TABLE|$what|$times|${us(clock) / 400}")?
+    }
+}

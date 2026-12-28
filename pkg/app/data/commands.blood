@@ -1,0 +1,190 @@
+/// `data ..` and `recording ..`, for `app.agent`.
+namespace app.data
+
+/// `data datasets`, `data describe`, `data read` and `data export`. A command line that reads without a session prints meanwhile instead: `print_reading`.
+fn run(request: agent.request.Request, asker: app.agent.Asker) -> agent.Reply needs { app.agent.Outside } {
+    match request.command.name() {
+        "data datasets" => agent.Reply.ok(datasets_json(request.text("match"), request.text("kind")))
+        "data describe" => match move (try chosen(request.text("dataset") ?? "", [])) {
+            .Ok(own) => agent.Reply.ok(descriptor_json(own.descriptor))
+            .Err(refused) => agent.Reply.failed(move refused)
+        }
+        _ => read_or_export(request, asker)
+    }
+}
+priv fn read_or_export(request: agent.request.Request, asker: app.agent.Asker) -> agent.Reply needs { app.agent.Outside } {
+    let all = prepared(request, asker) catch { refused => return agent.Reply.failed(refused.clone()) }
+    let warnings: Vec<agent.Warning> = []
+    let told: Result<std.json.Value, agent.Failure> = if all.out.is_empty() { try reply_value(request, all, asker, mut warnings) } else { try exported(request, all, asker, mut warnings) }
+    let reply = match move told {
+        .Ok(own) => agent.Reply.ok(move own)
+        .Err(refused) => agent.Reply.failed(if asker.is_cancelled() { app.agent.cancelled() } else { refused.clone() })
+    }
+    for warning in warnings { reply.warnings.push(warning.clone()) }
+    reply
+}
+/// The whole reading as one value. A session can only send so much of it.
+priv fn reply_value(request: agent.request.Request, all: Prepared, asker: app.agent.Asker, mut warnings: Vec<agent.Warning>) -> std.json.Value needs { app.agent.Outside } fails { agent.Failure } {
+    let bytes: Mutex<Vec<u8>> = Mutex.new<Vec<u8>>([])
+    let most = if request.session() is .Some(_) { agent.channel.LONGEST_FRAME } else { std.u64.MAX }
+    // CSV is counted as the text of JSON that it becomes.
+    let out = Out.new(all.is_csv, false)
+    let mark: str = if all.is_csv { "\"" } else { "" }
+    out.before = mark.clone()
+    let told = provide { Gathered(bytes, most) } { try gathered(all, asker, mark, mut out, mut warnings) }
+    let whole: Vec<u8> = Mutex.into_inner(move bytes)
+    let summary = told?
+    if request.session() is .Some(session) {
+        let around = agent.Reply { result: .Ok(if all.is_csv { csv_json("", []) } else { .Null }), warnings: warnings.clone(), session: .Some(session) }
+        if whole.len() + sys.json.text(around.envelope(request.command.name())).len() > most { fail agent.reply_too_large() }
+    }
+    let read = game.json.read(whole) catch { unread => fail agent.Failure.internal(unread.text()) }
+    if all.is_csv { csv_json(read.as_str() ?? "", summary.unmatched) } else { by_name(move read) }
+}
+priv fn gathered(all: Prepared, asker: app.agent.Asker, mark: str, mut out: Out, mut warnings: Vec<agent.Warning>) -> Summary needs { app.agent.Outside, Taking } fails { agent.Failure } {
+    let summary = read_over(all, asker, "", mut out, mut warnings)?
+    out.end(mark)?
+    summary
+}
+priv fn csv_json(text: str, unmatched: [str]) -> std.json.Value {
+    let members: Vec<(str, std.json.Value)> = [("csv", game.json.of_text(text)), ("format", game.json.of_text("csv"))]
+    if !unmatched.is_empty() { members.push(("unmatchedKeys", game.json.of_texts(unmatched))) }
+    game.json.object(move members)
+}
+/// The fields of a reading in the order of their names: they were written as they came to be known.
+priv fn by_name(move read: std.json.Value) -> std.json.Value {
+    match move read {
+        .Object { keys, values } => {
+            let members: Vec<(str, std.json.Value)> = []
+            for at in 0..keys.len() { members.push((keys[at].clone(), std.mem.replace(mut values[at], .Null))) }
+            game.json.object(move members)
+        }
+        _ => .Null
+    }
+}
+priv fn exported(request: agent.request.Request, all: Prepared, asker: app.agent.Asker, mut warnings: Vec<agent.Warning>) -> std.json.Value needs { app.agent.Outside } fails { agent.Failure } {
+    let own = export_over(request, all, asker, mut warnings)?
+    if own.warning is .Some(what) { warnings.push(agent.Warning { code: "export.warning", message: what.clone() }) }
+    let members: Vec<(str, std.json.Value)> = [
+        ("bytes", game.json.of_u64(own.bytes)), ("format", game.json.of_text(if all.is_csv { "csv" } else { "json" })), ("path", game.json.of_text(all.out)), ("readings", game.json.of_u64(own.summary.readings)), ("rows", game.json.of_u64(own.summary.rows)),
+    ]
+    if !own.summary.unmatched.is_empty() { members.push(("unmatchedKeys", game.json.of_texts(own.summary.unmatched))) }
+    game.json.object(move members)
+}
+/// `data read` for a command line: prints the envelope and the reading in it while it is read, and doesn't come back from one that was told. What it fails with stands behind what was printed
+/// (`out.has_begun`).
+fn print_reading(request: agent.request.Request, asker: app.agent.Asker, mut out: Out, mut warnings: Vec<agent.Warning>) needs { app.agent.Outside, Taking } fails { agent.Failure } {
+    let all = prepared(request, asker)?
+    let _ = read_over(all, asker, request.command.name(), mut out, mut warnings)?
+}
+/// The end of the envelope behind a reading.
+fn end_printed(all: Prepared, summary: Summary, mut out: Out) needs { Taking } fails { agent.Failure } {
+    if !all.is_csv { out.end("}\n")?; return }
+    let unmatched: str = if summary.unmatched.is_empty() { "" } else { ",\"unmatchedKeys\":${sys.json.text(game.json.of_texts(summary.unmatched))}" }
+    out.end("\"$unmatched}}\n")?
+}
+
+const LOAD_GAP: str = "The game wasn't recorded between these hours (a load, a new session or a jump in time)."
+
+/// `recording info` and `recording branches`.
+fn recording_details(request: agent.request.Request) -> agent.Reply needs { app.agent.Outside } {
+    let path = app.agent.recording_of(request) catch { refused => return agent.Reply.failed(refused.clone()) }
+    let is_info = request.command.name() == "recording info"
+    let asked: Vec<str> = if is_info { [] } else { request.list("join") }
+    let chosen = joins(asked) catch { refused => return agent.Reply.failed(refused.clone()) }
+    let stop = record.write.Stop.new()
+    let started = campaign.open.Campaign.start(campaign.open.Opening { path: path.clone(), joins: chosen.clone() }, stop) catch { why => return agent.Reply.failed(not_started(path, why)) }
+    let reply = if is_info { recording_info(request, path, started) } else { agent.Reply.ok(branches_json(started, chosen)) }
+    if started.uncertain() is .Some(what) { reply.warnings.push(agent.Warning { code: UNCERTAIN, message: what }) }
+    let damage = started.damage()
+    started.close()
+    if damage is .Some(what) { reply.warn("recording.damaged", what) } else { reply }
+}
+priv fn not_started(path: str, why: campaign.open.NotStarted) -> agent.Failure {
+    let failure = open_failure(path, why)
+    if failure.code == "join.invalid" { failure.with_hint("Use the child and parent run ids listed under joins.") } else { failure }
+}
+const STILL_RECORDING: str = "This recording is still open for recording, so BattlePlan has not updated its analytics, and views that need them say so. They update when it is opened after the recorder has finished it."
+/// All that is known of a recording without reading an hour, or only the `--fields` of it.
+priv fn recording_info(request: agent.request.Request, path: str, own: campaign.open.Campaign) -> agent.Reply needs { app.agent.Outside } {
+    let .Some(records) = own.records() else { return agent.Reply.failed(agent.Failure.internal("the recording was opened without its records")) }
+    let identity: view record.identity.Identity = records.identity
+    let identities: Vec<record.identity.Identity> = [session.identity.clone() for session in records.records.sessions]
+    let mods: Vec<std.json.Value> = [game.json.object([("id", game.json.of_text(held.id)), ("name", game.json.of_text(held.display_name)), ("version", game.json.of_text(held.declared_version))]) for held in identity.mods]
+    let dlc: Vec<str> = [held.id.clone() for held in identity.dlc]
+    let sessions: Vec<std.json.Value> = [game.json.object([("build", game.json.of_text(session.identity.game_version)), ("id", game.json.of_u64(session.id))]) for session in records.records.sessions]
+    let (span, main): (std.json.Value, std.json.Value) = (.Null, .Null)
+    if own.main_line() is .Some(at) {
+        let line: view record.hour.Line = own.lines[at.index]
+        main = game.json.of_u64(line.branch.id)
+        span = game.json.object([("first", time(line.stretches[0].first)), ("last", time(line.stretches[line.stretches.len() - 1].last))])
+    }
+    let found: Option<std.sys.Stat> = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))
+    let withheld = campaign.content.partly_withheld(identity, identities)
+    // What the Rust app keeps worked out beside a recording is worked out here at every opening, so it is never behind.
+    let analytics = if own.is_live() { game.json.object([("reason", game.json.of_text(STILL_RECORDING)), ("state", game.json.of_text("stillRecording"))]) } else { game.json.object([("state", game.json.of_text("current"))]) }
+    let members: Vec<(str, std.json.Value)> = [
+        ("analytics", analytics), ("branches", game.json.of_u64(own.lines.len())), ("bytes", game.json.of_u64(if found is .Some(stat) { stat.len } else { 0 }))
+        ("campaign", game.json.object([("id", game.json.of_text(std.text.from_utf8_lossy(records.campaign)))])), ("captureMode", game.json.of_text(if records.capture_mode == .Full { "full" } else { "map" }))
+        ("contentVerified", game.json.of_bool(records.is_content_verified())), ("contentWithheld", if withheld is .Some(why) { game.json.of_text(why) } else { .Null }), ("dlc", game.json.of_texts(dlc))
+        ("format", game.json.of_u64(record.records.ROW_FORMAT.to_u64())), ("game", game.json.object([("build", game.json.of_text(identity.game_version)), ("language", game.json.of_text(identity.language))]))
+        ("mainBranch", main), ("modStack", game.json.list(move mods)), ("path", game.json.of_text(path)), ("revision", game.json.of_u64(own.recording.container.revision().number)), ("sessions", game.json.list(move sessions)), ("span", span),
+    ]
+    let fields = request.list("fields")
+    if !fields.is_empty() { members.retain { member => fields.any({ field => field == member.0 }) } }
+    agent.Reply.ok(game.json.object(move members))
+}
+
+/// The histories of a recording: how each came to be, what else it could go on from, and the hours that nobody recorded.
+fn branches_json(own: campaign.open.Campaign, chosen: std.BTreeMap<str, str>) -> std.json.Value {
+    let reasons = agent.Reasons.new()
+    let main: Option<u64> = if own.main_line() is .Some(at) { .Some(own.lines[at.index].branch.id) } else { .None }
+    let branches: Vec<std.json.Value> = []
+    for line in own.lines { branches.push(branch_json(line, own.histories, chosen, main, mut reasons)) }
+    game.json.object([("branches", game.json.list(move branches)), ("main", if main is .Some(id) { game.json.of_u64(id) } else { .Null }), ("reasons", reasons.to_json())])
+}
+fn branch_json(line: record.hour.Line, histories: record.hour.Histories, chosen: std.BTreeMap<str, str>, main: Option<u64>, mut reasons: agent.Reasons) -> std.json.Value {
+    let (hours, gaps): (i64, Vec<std.json.Value>) = (0, [])
+    for at in 0..line.stretches.len() {
+        let own = line.stretches[at]
+        hours += own.last.to_i64() - own.first.to_i64() + 1
+        if at == 0 { continue }
+        let (first, last) = (line.stretches[at - 1].last.saturating_add(1), own.first.saturating_sub(1))
+        if first <= last { gaps.push(game.json.object([("first", time(first)), ("last", time(last)), ("reason", game.json.of_u64(reasons.index(LOAD_GAP)))])) }
+    }
+    let members: Vec<(str, std.json.Value)> = [
+        ("end", time(line.stretches[line.stretches.len() - 1].last)), ("gaps", game.json.list(move gaps)), ("joins", game.json.list([join_json(join, histories, chosen) for join in line.joins])), ("main", game.json.of_bool(main == .Some(line.branch.id)))
+        ("number", game.json.of_u64(line.branch.id)), ("recordedHours", game.json.of_i64(hours)), ("start", time(line.stretches[0].first)),
+    ]
+    if !line.doubts.is_empty() {
+        let marks: Vec<std.json.Value> = []
+        for mark in line.doubts {
+            marks.push(game.json.object([("first", time(mark.first)), ("last", time(mark.last)), ("reason", game.json.of_u64(reasons.index(mark.how.words())))]))
+        }
+        members.push(("uncertainHours", game.json.list(move marks)))
+    }
+    game.json.object(move members)
+}
+priv fn join_json(join: record.hour.Join, histories: record.hour.Histories, chosen: std.BTreeMap<str, str>) -> std.json.Value {
+    let (evidence, candidates): (str, Vec<std.json.Value>) = ("unrecorded", [])
+    if histories.runs.find_index({ run => run.run == join.child }) is .Some(at) {
+        if histories.runs[at].parent is .Some(parent) { evidence = evidence_word(parent.evidence) }
+        for candidate in histories.runs[at].candidates {
+            let .Some(from_) = histories.runs.find_index({ run => run.run == candidate.run }) else { continue }
+            let span = game.json.object([("first", time(histories.runs[from_].first)), ("last", time(histories.runs[from_].last))])
+            candidates.push(game.json.object([("run", game.json.of_u64(candidate.run.to_u64())), ("span", span)]))
+        }
+    }
+    if chosen.contains("${join.child}") { evidence = "chosen" }
+    game.json.object([("at", time(join.hour)), ("candidates", game.json.list(move candidates)), ("child", game.json.of_u64(join.child.to_u64())), ("evidence", game.json.of_text(evidence)), ("parent", game.json.of_u64(join.parent.to_u64()))])
+}
+fn evidence_word(evidence: record.hour.Evidence) -> str {
+    match evidence {
+        .Counters => "counters"
+        .Only => "only"
+        .Process => "process"
+        .Unrecorded => "unrecorded"
+        .Unconfirmed => "unconfirmed"
+        .Chosen => "chosen"
+    }
+}

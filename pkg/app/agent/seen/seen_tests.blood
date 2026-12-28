@@ -1,0 +1,221 @@
+/// What agents are told of an app that has a state and nodes, and neither a window nor a page.
+namespace app.agent.seen
+
+priv fn key(name: str) -> draw.marks.Key { draw.marks.Key.of(name) }
+priv const RECT: draw.marks.Rect = draw.marks.Rect { x0: 10.0f32, y0: 10.0f32, x1: 30.0f32, y1: 20.0f32 }
+/// A bar with a button, a word of the same name, and a dialog with another one, at two pixels to a point.
+priv fn a_window(focus: Option<draw.marks.Key>) -> ui.spoken.Page {
+    let page = ui.spoken.Page.new()
+    page.begin("BattlePlan", 400.0f32, 300.0f32, 2.0f32)
+    let stamp = draw.marks.Stamp { bits: 1 }
+    page.group(key("bar"), stamp, draw.marks.Rect.of(0.0f32, 0.0f32, 400.0f32, 40.0f32), ui.spoken.holder(.Group, "Bar"), { mut group =>
+        let _ = group.say(ui.route.Place { key: key("play"), rect: RECT, sense: ui.route.Sense.CLICK }, ui.spoken.button("Play", .Open), .None)
+        let _ = group.say(ui.route.Place { key: key("word"), rect: RECT.moved(100.0f32, 0.0f32), sense: ui.route.Sense.HOVER }, ui.spoken.words(.Label, "Play"), .None)
+    })
+    page.group(key("below"), stamp, draw.marks.Rect.of(0.0f32, 500.0f32, 400.0f32, 540.0f32), ui.spoken.holder(.Group, "Below"), { mut group => {} })
+    let _ = page.finish(focus)
+    page
+}
+/// `parts`, lent for as long as `ask` needs it.
+priv fn with_parts<T>(spoken: ui.spoken.Page, map: app.agent.MapSeen, layers: [ui.route.Layer], now: settings.app.App, ask: Parts -> T) -> T {
+    let (kinds, moving, file) = (dash.kinds.Kinds.new(), app.agent.Moving {}, app.agent.FileUse {})
+    let size = agent.sessions.Size { width: 800, height: 600 }
+    ask(Parts { app: now, kinds, spoken, size, pixels_per_point: 2.0f32, area: draw.marks.Rect.of(0.0f32, 80.0f32, 800.0f32, 600.0f32), map, moving, file, layers, windows: [], marks: [], tallies: [] })
+}
+priv fn told_nodes(parts: Parts) -> Vec<str> {
+    [
+        "${node.depth} ${node.role} ${node.name}${if node.value is .Some(value) { "=$value" } else { "" }} ${std.text.join(node.actions, "+")} ${std.text.join(node.state, "+")}${if node.is_visible { "" } else { " hidden" }}"
+        for node in look(parts, app.agent.Look { is_ui_wanted: true }).ui
+    ]
+}
+test "nodes are listed in the order in which they are read, in points" {
+    let (spoken, now) = (a_window(.Some(key("play"))), app.agent.an_app())
+    let told = with_parts<Vec<str>>(spoken, app.agent.MapSeen { is_on_page: true }, [], now, { parts => told_nodes(parts) })
+    assert told == ["1 group Bar  ", "2 button Play click+focus focused", "2 label =Play  ", "1 group Below   hidden", "1 map Map hover+click+scroll "]
+    let rect = with_parts<[f32; 4]>(spoken, app.agent.MapSeen {}, [], now, { parts => look(parts, app.agent.Look { is_ui_wanted: true }).ui[1].rect })
+    assert rect == [10.0f32, 10.0f32, 30.0f32, 20.0f32]
+}
+test "app ui names the dashboard scroll bar even when its spoken role alone identifies it" {
+    let page = ui.spoken.Page.new()
+    page.begin("BattlePlan", 400.0f32, 300.0f32, 2.0f32)
+    let bar = window.access.Node { actions: [.Click], ..ui.spoken.holder(.ScrollBar, "") }
+    page.group(key("rail"), draw.marks.Stamp.of(RECT), RECT, bar, { mut group => {} })
+    let _ = page.finish(.None)
+    let told = with_parts<Vec<str>>(page, app.agent.MapSeen {}, [], app.agent.an_app(), { parts => told_nodes(parts) })
+    assert told[0] == "1 scroll-bar Scroll Bar click "
+}
+test "a label means the button and not the word, and says what lies over it" {
+    let (spoken, now, map) = (a_window(.None), app.agent.an_app(), app.agent.MapSeen {})
+    let bars = ui.route.Layer { places: [ui.route.Place { key: key("play"), rect: RECT, sense: ui.route.Sense.CLICK }], ..ui.route.Layer.new(key("bars")) }
+    let menu = ui.route.Layer { cover: .Some(RECT), ..ui.route.Layer.new(key("menu")) }
+    let dialog = ui.route.Layer { is_modal: true, ..ui.route.Layer.new(key("dialog")) }
+    let found = with_parts<Option<app.agent.Labelled>>(spoken, map, [bars.clone()], now, { parts => labelled(parts, "Play") })
+    assert found is .Some(own) && spoken.node_of(key("play")) == .Some(own.node) && own.at == .Some(window.input.Point { x: 20.0f32, y: 15.0f32 }) && own.is_on_screen && own.cover is .None
+    let under = with_parts<Option<app.agent.Labelled>>(spoken, map, [bars.clone(), menu.clone()], now, { parts => labelled(parts, "Play") })
+    assert under is .Some(own) && own.cover == .Some("an open menu or panel")
+    let below = with_parts<Option<app.agent.Labelled>>(spoken, map, [bars, dialog, menu], now, { parts => labelled(parts, "Play") })
+    assert below is .Some(own) && own.cover == .Some("an open dialog")
+    assert with_parts<Option<app.agent.Labelled>>(spoken, map, [], now, { parts => labelled(parts, "Stop") }) is .None
+    let outside = with_parts<Option<app.agent.Labelled>>(spoken, map, [], now, { parts => labelled(parts, "Below") })
+    assert outside is .Some(own) && !own.is_on_screen
+}
+test "a dialog leaves its name to the button that is called the same" {
+    let page = ui.spoken.Page.new()
+    page.begin("BattlePlan", 400.0f32, 300.0f32, 2.0f32)
+    let stamp = draw.marks.Stamp { bits: 1 }
+    page.group(key("side"), stamp, RECT, ui.spoken.holder(.GenericContainer, ""), { mut group =>
+        let _ = group.say(ui.route.Place { key: key("settings"), rect: RECT, sense: ui.route.Sense.CLICK }, ui.spoken.button("Settings", .Open), .None)
+    })
+    page.group(key("dialog"), stamp, draw.marks.Rect.of(50.0f32, 50.0f32, 150.0f32, 90.0f32), ui.spoken.holder(.Dialog, "Settings"), { mut group => {} })
+    let found = with_parts<Option<app.agent.Labelled>>(page, app.agent.MapSeen {}, [], app.agent.an_app(), { parts => labelled(parts, "Settings") })
+    assert found is .Some(own) && page.node_of(key("settings")) == .Some(own.node) && own.at == .Some(window.input.Point { x: 20.0f32, y: 15.0f32 })
+}
+test "the map is waited for until it shows the hour that it is to show" {
+    let (spoken, now) = (a_window(.None), app.agent.an_app())
+    let names: Vec<str> = []
+    for map in [
+        app.agent.MapSeen { refused: .Some("no card") }, app.agent.MapSeen { is_loading: true }, app.agent.MapSeen { hour: .Some(5), is_loading: true }, app.agent.MapSeen { hour: .Some(5), hour_wanted: .Some(5), is_stale: true }
+        app.agent.MapSeen { hour: .Some(5), hour_wanted: .Some(6) }, app.agent.MapSeen { hour: .Some(6), hour_wanted: .Some(6) },
+    ] {
+        names.push(with_parts<str>(spoken, map, [], now, { parts => match parts.map_standing(.None) { .Current => "current", .Named(why) => why.clone(), .Pending(why) => "pending $why" } }))
+    }
+    assert names == ["map-refused", "pending map-loading", "pending map-loading", "pending map-stale", "pending map-other-hour", "current"]
+}
+test "without a campaign nothing is waited for, and only what was asked for is told" {
+    let (spoken, now) = (a_window(.None), app.agent.an_app())
+    let seen = with_parts<app.agent.Seen>(spoken, app.agent.MapSeen { report: .Some(.Null) }, [], now, { parts => look(parts, app.agent.Look { country: .Some("GER") }) })
+    assert seen.is_pictured() && seen.asked_country is .Unread && seen.ui.is_empty() && seen.app.is_empty() && seen.widgets.is_empty() && seen.map.report is .None && seen.page == [0.0f32, 40.0f32, 400.0f32, 300.0f32]
+}
+test "the simulator's page is waited for while the ships are read, without a campaign too" {
+    let spoken = a_window(.None)
+    let now = app.agent.an_app()
+    let _ = try now.step(.Go(.Simulator))
+    let seen = with_parts<app.agent.Seen>(spoken, app.agent.MapSeen {}, [], now, { parts => look(parts, app.agent.Look {}) })
+    assert !seen.is_pictured() && seen.awaited.len() == 1 && seen.awaited[0].title == "Simulator" && seen.awaited[0].reason == .Some("the game\u{2019}s ships are still being read")
+}
+test "the snapshot has the names of the Rust app, and what the program adds" {
+    provide { draw.icons.Atlas.Empty(), value.missing.Met.Nowhere(), sys.maths.C } {
+        let (spoken, now) = (a_window(.Some(key("play"))), app.agent.an_app())
+        let all = with_parts<std.json.Value>(spoken, app.agent.MapSeen {}, [], now, { parts => snapshot(parts, [("exit", .Null)]) })
+        for name in ["accessibility", "app", "dashboard", "documents", "exit", "focus", "hovered", "popover", "tooltips"] { assert all.get_view(name) is .Some(_) }
+        assert all.get_view("hovered") is .Some(.Null)
+        assert game.json.text_at(all, "focus") == .Some("Chrome")
+        let pointed = with_parts<std.json.Value>(spoken, app.agent.MapSeen {}, [], now, { parts =>
+            snapshot(Parts { hovered: .Some(.Widget(settings.pages.PlacementId { number: 3 })), ..parts.clone() }, [])
+        })
+        assert game.json.text_at(pointed, "hovered") == .Some("Widget(PlacementId(3))")
+        assert game.json.text_at(pointed, "focus") == .Some("Chrome")
+        assert all.get_view("accessibility") is .Some(nodes) && sys.json.text(nodes).contains("{\"actions\":[\"Click\",\"Focus\"],\"bounds\":[10.0,10.0,30.0,20.0],\"depth\":2,\"focused\":true,\"label\":\"Play\",\"role\":\"Button\",\"value\":null}")
+        assert all.get_view("documents") is .Some(documents) && documents.get_view("settings") is .Some(_)
+    }
+}
+
+priv fn look_span(slot: u32, tag: str, first: i32, last: i32, name: str) -> campaign.content.LookSpan {
+    campaign.content.LookSpan { slot, tag: tag.clone(), first, last, goes_on: false, look: facts.rules.Identity { name: value.text_or(.Some(name.clone()), value.Reason.of("")), paint: .None, art: .None } }
+}
+test "resolved widget country keeps slot disambiguator when two countries share a tag" {
+    let view_ref = settings.pages.ViewRef { kind: "factories", view: "country" }
+    let entry = settings.pages.ViewEntry {
+        view: view_ref.clone(), title: "Factories", category: "Economy", least_rows: 4, size: settings.pages.Size { w: settings.pages.Share.WHOLE, h: 6 }
+        options: [settings.widgets.OptionEntry.new("country", "Country", .Country, true, .None)], times: [.Follow, .Pin], totals: .None, is_map: false,
+    }
+    let catalogue = settings.pages.Catalogue { views: [entry], ..settings.pages.Catalogue.new() }
+    let .Some(placement) = catalogue.placement(view_ref, settings.pages.PlacementId { number: 1 }, .Some(settings.pages.Cell { x: settings.pages.Share.ZERO, y: 0, w: settings.pages.Share.WHOLE, h: 6 })) else { assert false; return }
+    catalogue.pages = [settings.pages.DefaultPage { id: settings.pages.PageId { text: "overview" }, label: "Overview", placements: [placement] }]
+    let (now, _) = settings.app.App.new(settings.app.Start {
+        catalogue, pages: .Missing, settings: .Missing, notes: .Missing, simulator: .Missing, updates_off: .None, content_ready: true, launch: .None
+        session: settings.choices.Folders.none(), set_aside: settings.choices.Folders.none(), paths: .Windows, grid: settings.pages.GridMetrics { row: 24.0f32, gap: 12.0f32, least: 260.0f32 }, channel: .None,
+    })
+    let role = settings.campaigns.Role { number: 0 }
+    let path = settings.paths.Path.of("C:/c/a.battleplan")
+    let _ = try now.step(.Load(path.clone()))
+    let .Some(slot) = now.campaigns().slot(role) else { assert false; return }
+    let .Some(token) = slot.awaited() else { assert false; return }
+    let branch = settings.campaigns.Branch { id: 1, player_slot: .Some(8), extent: game.time.Extent { first: 0, last: 5 }, gaps: [], fork: .None, joins: [], main: true, doubts: [] }
+    let recording = settings.campaigns.Recording { id: settings.campaigns.RecordingId { text: "r" }, origin: "o", revision: "v1", path, name: "a", branches: [branch], notices: [], map_levels: .Unread }
+    let _ = try now.step(.Campaign(role, .Opened(settings.campaigns.OpenedAs { token, recording })))
+    let _ = try now.step(.Playback(.Seek(3)))
+    let .Ok(effects) = try now.step(.Header(role, .Pick(settings.campaigns.Pick { tag: "ZZB#7", slot: 7 }))) else { assert false; return }
+    let htoken: Option<settings.machine.Token> = .None
+    for effect in effects { if effect is .Header(_, .Resolve { token: own, .. }) { htoken = .Some(own) } }
+    let .Some(own_token) = htoken else { assert false; return }
+    let _ = try now.step(.Header(role, .Resolved(settings.campaigns.Resolved { token: own_token, holder: .Some("ZZB") })))
+    let countries = dash.countries.Countries.of([look_span(7, "ZZC", 0, 2, "Charlie"), look_span(7, "ZZB", 3, 5, "Alpha"), look_span(8, "ZZB", 0, 5, "Bravo")], std.BTreeMap.new())
+    let (spoken, kinds, moving, file) = (a_window(.None), dash.kinds.Kinds.new(), app.agent.Moving {}, app.agent.FileUse {})
+    let size = agent.sessions.Size { width: 800, height: 600 }
+    let at_shared = resolved(Parts { app: now, kinds, spoken, size, pixels_per_point: 2.0f32, area: draw.marks.Rect.of(0.0f32, 80.0f32, 800.0f32, 600.0f32), map: app.agent.MapSeen {}, moving, file, countries: .Some(countries), layers: [], windows: [], marks: [], tallies: [] }, settings.pages.PlacementId { number: 1 })
+    assert sys.json.text(at_shared).contains("\"country\":{\"Country\":\"ZZB#7\"}")
+}
+
+test "E535: snapshot uses page area, per-tile resolved country for Role 1, and dataset instance with country rows" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { sys.maths.C, sys.maths.C64, std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)), std.sys.Clock.Test, value.missing.Met.Nowhere, widget.family.Halves, widget.family.Shown1 } {
+        std.sys.Fs.write("r.battleplan", file)?
+        let own = campaign.open.Campaign.start(campaign.open.Opening { path: "r.battleplan", joins: std.BTreeMap.new() }, record.write.Stop.new())?
+        defer own.close()
+        let kinds = dash.kinds.Kinds.new()
+        let catalogue = kinds.built()
+        let design = draw.style.Design.built_in()
+        let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE)
+        let styles = tokens.styles(design)
+        let drawings = draw.icons.Drawings.new()
+        let cx = widget.core.Cx { tokens, styles, drawings }
+        let now = app.agent.an_app()
+        let .Some(p1) = catalogue.placement(settings.pages.ViewRef { kind: "production-lines", view: "default" }, settings.pages.PlacementId { number: 1 }, .None) else { assert false; return }
+        let .Some(p2_base) = catalogue.placement(settings.pages.ViewRef { kind: "factories", view: "country" }, settings.pages.PlacementId { number: 2 }, .None) else { assert false; return }
+        let role0 = settings.campaigns.Role { number: 0 }
+        let role1 = settings.campaigns.Role { number: 1 }
+        let p2 = settings.pages.Placement { reads: .Role(role1), ..p2_base }
+        let page_area = draw.marks.Rect.of(232.0f32, 136.0f32, 1660.0f32, 1045.0f32)
+        let raw_area = draw.marks.Rect.of(232.0f32, 126.0f32, 1666.0f32, 1055.0f32)
+        let place = settings.pages.ShownPage { page: settings.pages.PageId { text: "fixture" }, layout: settings.pages.LayoutId { number: 1 }, era: 1 }
+        let page = dash.page.Page.new()
+        page.show(dash.page.Shown { kinds, place, catalogue, role: role0, placements: [p1, p2], rects: [draw.marks.Rect.of(242.0, 136.0, 800.0, 500.0), draw.marks.Rect.of(812.0, 136.0, 1400.0, 500.0)], area: page_area, height: 500.0, icons: std.BTreeMap.new(), around: widget.family.Around {}, previews: [] }, cx)
+        let extent = game.time.Extent { first: own.lines[0].stretches[0].first, last: own.lines[0].through() }
+        let countries0 = dash.countries.Countries.of([campaign.content.LookSpan { slot: 1, tag: "GER", first: extent.first, last: extent.last, goes_on: false, look: facts.rules.Identity.unknown("GER", "test") }], std.BTreeMap.new())
+        let countries1 = dash.countries.Countries.of([campaign.content.LookSpan { slot: 2, tag: "ENG", first: extent.first, last: extent.last, goes_on: false, look: facts.rules.Identity.unknown("ENG", "test") }], std.BTreeMap.new())
+        let follow0: dash.countries.Follow = .Country(settings.campaigns.Pick { tag: "GER", slot: 1 })
+        let follow1: dash.countries.Follow = .Country(settings.campaigns.Pick { tag: "ENG", slot: 2 })
+        let track0 = dash.page.Track { kinds, catalogue, role: role0, era: 1, line: 0, branch: 0, extent, follow: follow0, countries: .Some(countries0), groups: [] }
+        let track1 = dash.page.Track { kinds, catalogue, role: role1, era: 2, line: 0, branch: 0, extent, follow: follow1, countries: .Some(countries1), groups: [] }
+        let _ = page.read(track0, own, dash.page.Moment.resting(extent.first))
+        let _ = page.read(track1, own, dash.page.Moment.resting(extent.first))
+        let spoken = a_window(.None)
+        let (moving, file_use) = (app.agent.Moving {}, app.agent.FileUse {})
+        let size = agent.sessions.Size { width: 1666, height: 1055 }
+        let tallies = [
+            Tally { number: 1, source: page.read_counts(0).source },
+            Tally { number: 2, source: page.read_counts(1).source },
+        ]
+        let parts = Parts { app: now, page: .Some(page), kinds, spoken, size, pixels_per_point: 1.0f32, area: raw_area, map: app.agent.MapSeen {}, moving, file: file_use, country: .Some("GER"), layers: [], windows: [], marks: [], tallies }
+        let seen = look(parts, app.agent.Look {})
+        assert seen.page == [232.0f32, 136.0f32, 1660.0f32, 1045.0f32]
+        let snap = snapshot(parts, [])
+        let dash_json = game.json.copy_at(snap, "dashboard")
+        assert sys.json.text(game.json.copy_at(dash_json, "area")) == "[232.0,136.0,1660.0,1045.0]"
+        let sources_text = sys.json.text(game.json.copy_at(dash_json, "sources"))
+        assert sources_text.contains("\"instance\":\"production.lines\"") && sources_text.contains("\"rows\":\"GER#\"")
+        let widgets_text = sys.json.text(game.json.copy_at(dash_json, "widgets"))
+        assert widgets_text.contains("\"country\":{\"Country\":\"ENG\"}")
+        // Changing followed country via Page.play / Page.played updates resolved options and source rows together.
+        let playing = dash.page.Moment { position: extent.first.to_f64(), hours_per_second: 1.0, is_playing: true }
+        let countries0_fra = dash.countries.Countries.of([campaign.content.LookSpan { slot: 3, tag: "FRA", first: extent.first, last: extent.last, goes_on: false, look: facts.rules.Identity.unknown("FRA", "test") }], std.BTreeMap.new())
+        let follow0_fra: dash.countries.Follow = .Country(settings.campaigns.Pick { tag: "FRA", slot: 3 })
+        let track0_fra = dash.page.Track { follow: follow0_fra, countries: .Some(countries0_fra), ..track0 }
+        if move page.play(track0_fra, playing, 1) is .Some(job) {
+            let own_job = job
+            own_job.run(kinds, own)
+            let _ = page.played(move own_job, own, playing)
+            let _ = page.play(track0_fra, playing, 2)
+        } else { assert false }
+        let tallies2 = [
+            Tally { number: 1, source: page.read_counts(0).source },
+            Tally { number: 2, source: page.read_counts(1).source },
+        ]
+        let parts2 = Parts { app: now, page: .Some(page), kinds, spoken, size, pixels_per_point: 1.0f32, area: raw_area, map: app.agent.MapSeen {}, moving, file: file_use, country: .Some("FRA"), layers: [], windows: [], marks: [], tallies: tallies2 }
+        let snap2 = snapshot(parts2, [])
+        let dash2 = game.json.copy_at(snap2, "dashboard")
+        assert sys.json.text(game.json.copy_at(dash2, "sources")).contains("\"rows\":\"FRA#\"")
+        assert sys.json.text(game.json.copy_at(dash2, "widgets")).contains("\"country\":{\"Country\":\"FRA\"}")
+    }
+}

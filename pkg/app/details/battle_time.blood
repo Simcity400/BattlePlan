@@ -1,0 +1,103 @@
+/// The time of a battle's window: it plays, is dragged and stands by itself, and never moves the campaign's.
+namespace app.details
+
+/// How long a whole battle takes to play, in seconds, as long as that is between one hour and one day a second.
+priv const PLAY_SECONDS: f64 = 12.0
+const DAY: i32 = 24
+
+/// `jumps` goes up when the hour is another one than the next. `sequence` goes up with everything after which the game's window needs another picture; since `moved`
+/// its pictures are those of the last jump. `from`: where time began to run after that, `seen`: the last hour since then that the game's window has shown.
+@derive(Copy, Eq)
+struct BattleTime { span: game.model.battle_link.HourSpan, rate: f64, position: f64, is_playing: bool = false, jumps: u64 = 0, from: i32, moved: u64 = 0, seen: Option<i32> = .None, sequence: u64 = 1 }
+fn BattleTime.of(span: game.model.battle_link.HourSpan, start: i32) -> BattleTime {
+    let from = std.num.clamp(start, span.first, span.last)
+    BattleTime { span, rate: ((span.last.to_f64() - span.first.to_f64()) / PLAY_SECONDS).clamp(1.0, 24.0), position: from.to_f64(), from }
+}
+fn BattleTime.hour(time: BattleTime) -> i32 { time.position.floor().to_i32() }
+/// Whether there is more than one hour of it.
+fn BattleTime.can_play(time: BattleTime) -> bool { time.span.last > time.span.first }
+/// The hour from which on what the game's window has shown came one after the other.
+fn BattleTime.played_from(time: BattleTime) -> i32 { if time.seen is .Some(seen) { std.num.max(time.from, seen) } else { time.from } }
+priv fn BattleTime.leap(mut time: BattleTime, position: f64) {
+    time.position = position
+    time.jumps += 1
+    time.from = position.floor().to_i32()
+    time.moved = time.sequence + 1
+    time.seen = .None
+}
+/// Behind the last hour it begins again with the first.
+fn BattleTime.play(mut time: BattleTime) {
+    if time.is_playing || !time.can_play() { return }
+    if time.position >= time.span.last.to_f64() { time.leap(time.span.first.to_f64()) }
+    time.is_playing = true
+    time.sequence += 1
+}
+fn BattleTime.pause(mut time: BattleTime) {
+    if !time.is_playing { return }
+    time.is_playing = false
+    time.sequence += 1
+}
+fn BattleTime.toggle(mut time: BattleTime) { if time.is_playing { time.pause() } else { time.play() } }
+fn BattleTime.seek(mut time: BattleTime, position: f64) {
+    if !position.is_finite() { return }
+    let next = position.clamp(time.span.first.to_f64(), time.span.last.to_f64())
+    if next == time.position { return }
+    time.leap(next)
+    time.sequence += 1
+}
+fn BattleTime.step(mut time: BattleTime, hours: i32) { time.seek(time.hour().saturating_add(hours).to_f64()) }
+/// Moves it on while it plays. Whether another hour is shown now, or it came to its end.
+fn BattleTime.advance(mut time: BattleTime, seconds: f64) -> bool {
+    if !time.is_playing || !(seconds.is_finite() && seconds > 0.0) { return false }
+    let (before, last) = (time.hour(), time.span.last.to_f64())
+    time.position = (time.position + seconds * time.rate).min(last)
+    if time.position >= last { time.is_playing = false } else if time.hour() == before { return false }
+    time.sequence += 1
+    true
+}
+/// The game's window has shown this hour. A picture from before the last jump says nothing.
+fn BattleTime.acknowledge(mut time: BattleTime, hour: i32, sequence: u64) {
+    if sequence < time.moved || hour > time.hour() { return }
+    time.seen = .Some(if time.seen is .Some(seen) { std.num.max(seen, hour) } else { hour })
+}
+fn BattleTime.sample(time: BattleTime, branch: u64) -> game.time.Sample { game.time.Sample { branch, position: time.position, playing: time.is_playing, hours_per_second: time.rate, generation: time.jumps } }
+
+/// The last hour of a battle holds no battle any more. From `from` on the window goes on showing the hour `until`.
+@derive(Copy, Eq)
+struct Ending { until: i32, from: i32 }
+fn Ending.of(own: game.model.battle_link.BattleSelection) -> Option<Ending> {
+    let .Some(span) = own.playback_span else { return .None }
+    let live: Option<i32> = if own.link.live_spans.is_empty() { .None } else { .Some(own.link.live_spans[own.link.live_spans.len() - 1].last) }
+    if own.link.kind is .Land {
+        if !own.link.end_seen { return .None }
+        let last = live ?? span.last.saturating_sub(1)
+        return .Some(Ending { until: std.num.max(span.first, std.num.min(span.last, last)), from: span.last })
+    }
+    // A battle at sea has its result to show there.
+    if own.link.result is .Some(_) { return .None }
+    let .Some(last) = live else { return .None }
+    if last >= own.as_of_hour { .None } else { .Some(Ending { until: std.num.max(span.first, last), from: span.last }) }
+}
+
+/// The hours between the first and the last of which the recording has nothing.
+fn gaps(own: game.model.battle_link.BattleSelection) -> Vec<game.model.battle_link.HourSpan> {
+    let out: Vec<game.model.battle_link.HourSpan> = []
+    let .Some(span) = own.playback_span else { return out }
+    let is_at_sea = own.link.kind is .Naval
+    if is_at_sea && own.link.combat is .None { return out }
+    let at = span.first
+    for live in own.link.live_spans {
+        if live.first > at { if game.model.battle_link.HourSpan.new(at, std.num.min(live.first - 1, span.last)) is .Some(gap) { out.push(gap) } }
+        at = std.num.max(at, live.last.saturating_add(1))
+    }
+    let end = span.last
+    if is_at_sea {
+        if own.link.result is .Some(result) { end = result.from_hour.saturating_sub(1) } else if own.link.end_seen { end = span.last.saturating_sub(1) }
+    } else if own.link.end_hour == .Some(span.last) && (!own.link.live_spans.is_empty() || own.link.within_hour) { end = span.last.saturating_sub(1) }
+    if game.model.battle_link.HourSpan.new(at, std.num.min(end, span.last)) is .Some(gap) { out.push(gap) }
+    out
+}
+fn is_in_gap(gaps: [game.model.battle_link.HourSpan], hour: i32) -> bool {
+    for gap in gaps { if gap.contains(hour) { return true } }
+    false
+}

@@ -1,0 +1,14 @@
+{
+ "about": "The page of the keys shows those of another Paradox folder as soon as they are read",
+ "from": ["acceptance.rs the_key_bindings_page_shows_another_folder_s_keys_as_soon_as_they_are_read"],
+ "steps": [
+  {"write": "$(run)/game/keybinds/00_keybinds.txt", "text": "camera_pan_up = {\n\tprimary = \"w\"\n}\n"},
+  {"write": "$(run)/user-i/settings.txt", "text": "keybind_profile=\"own\"\n"},
+  {"write": "$(run)/user-i/keybind_profiles/own.txt", "text": "camera_pan_up = {\n\tprimary = \"i\"\n}\n"},
+  {"write": "$(run)/user-k/settings.txt", "text": "keybind_profile=\"own\"\n"},
+  {"write": "$(run)/user-k/keybind_profiles/own.txt", "text": "camera_pan_up = {\n\tprimary = \"k\"\n}\n"},
+  {"play": [[1, {"app": {"Go": "Map"}}, 1], [2, {"app": {"Go": {"Settings": "Folders"}}}, 2, {"fill": ["Paradox User Folder", "$(native(run + '/user-i'))"]}, 2, {"app": {"Go": {"Settings": "KeyBindings"}}}, 2, {"rest-until": {"label": "Change Pan Up, I", "seconds": 60}}], [2, {"app": {"Go": {"Settings": "Folders"}}}, 2, {"fill": ["Paradox User Folder", "$(native(run + '/user-k'))"]}, 2, {"app": {"Go": {"Settings": "KeyBindings"}}}, 2, {"rest-until": {"label": "Change Pan Up, K", "seconds": 60}}]], "with": ["--game", "$(run)/game"],
+   "so": [
+    "not on(it, 'Change Pan Up, I')"]}
+ ]
+}

@@ -1,0 +1,21 @@
+folders = ["pkg/facts/sweep", "pkg/facts/land", "pkg/facts/politics", "pkg/facts/wars", "pkg/facts/economy", "pkg/facts/shared", "pkg/facts/kit", "pkg/game/model", "pkg/campaign/open", "pkg/app/turn", "apps/parity/raw-reckoning", "apps/parity/spain-pages"]
+
+
+[[cost]]
+what = "all findings of uk8 in one pass, nothing kept, rr0 and rr2 in turn on one sandbox of 8 threads with other work on it, two rounds; the goal was 0.4 s and 2.4 s of processors"
+ours = "clock 22.7 and 20.7 s before, 6.2 and 4.2 after; processors 22.0 and 20.3 s before, 11.4 and 10.9 after"
+[[cost]]
+what = "the same, one round each on busy sandboxes: clock and processors in s, before and after"
+ours = "long8 43.3 and 29.0 to 13.3 and 15.6; damaged-long8 54.8 and 36.8 to 22.8 and 26.0. SHORT RUNS COST MORE PROCESSOR TIME: loads8 1.1 to 1.5 and, in another round, 0.65 to 1.43; fixture8 0.53 to 0.65"
+[[cost]]
+what = "most memory of the process (VmHWM under Wine), one round, before and after"
+ours = "uk8 1,335 to 1,325 MB; long8 671 to 818 MB; loads8 166 to 275 MB: MORE than before, because each sweep holds tables of its own"
+[[cost]]
+what = "after the keys are lent and a change takes 16 bytes (e017d32635): most memory (VmHWM under Wine), MB, before the unit, before this change, now; 3, 1 and 2 rounds. All programs of these tables are optimised builds, on sandboxes with a load of 16 to 29 on 8 threads"
+ours = "loads8 167, 278 to 282, 184 to 192; long8 669, 819, 691; uk8 1,335, 1,330, 1,165"
+[[cost]]
+what = "the same, s of processors, before the unit, before this change, now"
+ours = "loads8 0.85 to 0.97, 1.33 to 1.67, 1.67 to 1.88: SHORT RUNS ARE STILL DEARER. On one processor alone, three rounds: 0.63 to 1.00 before the unit, 1.25 to 1.37 now, so it is work and not the waking of threads. uk8 -, 11.96 to 12.40, 11.77 to 13.51: no gain to be seen. long8 31.2, 14.9, 13.7"
+[[cost]]
+what = "22 years in one run (decades.battleplan, 192,960 hours), all findings, nothing kept, one round, load 21 on 8 threads; the goal was 3 s"
+ours = "clock 66.2 s, processors 92.0 s, most memory 3,219 MB"

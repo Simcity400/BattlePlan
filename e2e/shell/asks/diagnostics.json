@@ -1,0 +1,17 @@
+{
+ "about": "The report of the diagnostics is shown when it is asked for, and what is copied is what is shown, without a word that was typed",
+ "from": ["acceptance.rs diagnostics_shows_what_the_app_knows_and_copies_the_snapshot", "acceptance.rs copy_diagnostics_copies_the_shown_report_without_typed_keys_or_frame_samples"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"play": [{"opened": "$(campaign)"}, {"press": "Archive"}, 2, {"text": "secret-campaign-query"}, 2, {"press": "Settings"}, 2, {"press": "About & Data"}, 2, "settle", 2, {"snapshot": "closed"}, {"a11y-click": "Show Report"}, 2, "settle", 2, {"snapshot": "seen"}, {"a11y-click": "Copy Report"}, 2],
+   "so": [
+    "report_in = lambda seen: [text for part in seen.accessibility for text in (part['value'], part.label) if text and '\"versions\"' in text]",
+    "report_in(closed) == []",
+    "shown_report = parsed(report_in(seen)[0])",
+    "shown_report.cache.bytes >= 0 and shown_report.recordings[0].identity == seen.app.campaigns[0].recording",
+    "on(seen, 'Diagnostics')",
+    "parsed(it.copied) == shown_report",
+    "not any(part in shown_report for part in ('app', 'keysGiven'))",
+    "not any(part in it.copied for part in ('secret-campaign-query', 'keysGiven', 'heldWhilePlaying', '\"app\"'))"]}
+ ]
+}

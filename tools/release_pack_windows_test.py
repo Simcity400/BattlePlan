@@ -7,15 +7,17 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import uuid
 import zipfile
 from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parent
 ROOT = TOOLS.parent
-sys.path.insert(0, str(TOOLS))
+sys.path[:0] = [str(TOOLS), str(TOOLS / "blood")]
 
 import release_pack_windows as rpw
 import release_smoke_windows as rsw
+import stamp
 
 
 def _align(value: int, step: int) -> int:
@@ -250,16 +252,15 @@ def create_synthetic_dxc_zip(dest: Path) -> Path:
 
 def create_synthetic_prebuilt(dest: Path, version: str, label: str, *, with_resources: bool = True, subsystem: int = 2, app_description: str | None = None) -> Path:
     dest.mkdir(parents=True, exist_ok=True)
-    def resources(file_name, description):
+    def resources(file_name, description, product=None):
         if not with_resources:
             return []
-        manifest_xml = (ROOT / "crates" / "engine-heap" / "segment-heap.manifest").read_bytes()
         group_icon = struct.pack("<HHH", 0, 1, 1) + struct.pack("<BBBBHHIH", 16, 16, 0, 0, 1, 32, 4, 1)
         return [
             (rpw.RT_ICON, 1, b"\x89PNG"),
             (rpw.RT_GROUP_ICON, 1, group_icon),
-            (rpw.RT_VERSION, 1, build_synthetic_version_info(version, f"BattlePlan ({label})", file_name, description)),
-            (rpw.RT_MANIFEST, 1, manifest_xml),
+            (rpw.RT_VERSION, 1, build_synthetic_version_info(version, product or f"BattlePlan ({label})", file_name, description)),
+            (rpw.RT_MANIFEST, 1, (stamp.manifest(stamp.LOOKS["battleplan"]) if file_name == "battleplan.exe" else stamp.SETTINGS).encode("utf-8")),
         ]
 
     w1 = build_synthetic_pe(
@@ -273,10 +274,12 @@ def create_synthetic_prebuilt(dest: Path, version: str, label: str, *, with_reso
         is_dll=False,
         subsystem=2,
         direct_imports=["KERNEL32.dll", "USER32.dll", "SHELL32.dll", "VCRUNTIME140.dll"],
+        resources=resources("battleplan-recorder.exe", f"BattlePlan Recorder ({label})", f"BattlePlan Recorder ({label})"),
     )
     w3 = build_synthetic_pe(
         is_dll=True,
         direct_imports=["KERNEL32.dll", "VCRUNTIME140.dll"],
+        resources=[(rpw.RT_VERSION, 1, stamp.version_resource(version, stamp.LOOKS["collector"], label))] if with_resources else [],
     )
     (dest / "battleplan.exe").write_bytes(w1)
     (dest / "battleplan-recorder.exe").write_bytes(w2)
@@ -288,6 +291,8 @@ def create_synthetic_prebuilt(dest: Path, version: str, label: str, *, with_reso
     )
     (dest / "collector.dll").write_bytes(w3)
     (dest / "battleplan-cli.exe").write_bytes(w11)
+    for library in ("SDL3.dll", "wgpu_native.dll"):
+        (dest / library).write_bytes(build_synthetic_pe(is_dll=True, direct_imports=["KERNEL32.dll"]))
     return dest
 
 
@@ -343,17 +348,39 @@ class ReleasePackWindowsTests(unittest.TestCase):
         self.assertEqual(rsrc["version"]["strings"]["FileVersion"], "0.2.0-nightly.20261202.3")
         self.assertEqual(rsrc["version"]["fixed"]["file_version"], "0.2.0.0")
 
+    def test_segment_heap_is_for_the_app_alone_during_packing_and_default_smoke(self):
+        version = "0.1.2"
+        binaries = create_synthetic_prebuilt(self.root / "bin", version, "Alpha")
+        dxc = create_synthetic_dxc_zip(self.root / "dxc.zip")
+        inputs = dict(version=version, prebuilt_dir=binaries, dxc_archive=dxc,
+                      stage_only=True, allow_unpinned_fixtures=True)
+        out = self.root / "good"
+        manifest = rpw.pack_windows(out_dir=out, **inputs)
+        self.assertTrue(rpw.inspect_pe(out / "stage" / "battleplan.exe")["resources"]["manifest"]["segment_heap"])
+        for name, encoding in (("battleplan-recorder.exe", "utf-8"), ("collector.dll", "utf-16")):
+            with self.subTest(name):
+                bad = build_synthetic_pe(is_dll=name.endswith(".dll"), direct_imports=["KERNEL32.dll"],
+                                         resources=[(rpw.RT_MANIFEST, 1, "<heapType>SegmentHeap</heapType>".encode(encoding))])
+                (binaries / name).write_bytes(bad)
+                with self.assertRaisesRegex(rpw.PackError, name + ".*SegmentHeap"):
+                    rpw.pack_windows(out_dir=self.root / name, **inputs)
+                (out / "stage" / name).write_bytes(bad)
+                _, problems = rsw.verify_directory_layout(out / "stage", manifest, rpw.load_shipped_spec(),
+                                                          is_extracted_installer=False)
+                self.assertTrue(any(name in why and "SegmentHeap" in why for why in problems), problems)
+                create_synthetic_prebuilt(binaries, version, "Alpha")
+
     def test_notices_generation_excludes_retired_web_components_and_includes_native_inter_and_lucide(self):
         spec = rpw.load_shipped_spec()
         text, sources = rpw.generate_notices(ROOT, spec)
         self.assertIn("Microsoft DirectX Shader Compiler", text)
         self.assertIn("SIL OPEN FONT LICENSE Version 1.1", text)
-        self.assertIn("eframe 0.36.2", text)
+        self.assertIn("egui and eframe", text)
         self.assertIn("Lucide Icons and Contributors", text)
         for retired in ("Tauri 2.11.5", "tao 0.35.3", "Fontsource", "Roboto", "Cascadia Code"):
             self.assertNotIn(retired, text)
         paths = [entry["path"] for entry in sources]
-        self.assertIn("crates/scene-text/fonts/LICENSE-Inter.txt", paths)
+        self.assertIn("pkg/glyph/fonts/files/LICENSE-Inter.txt", paths)
 
     def test_missing_dxc_archive_fails_by_name_without_downloading(self):
         prebuilt = create_synthetic_prebuilt(self.root / "bin", "0.1.1", "Alpha")
@@ -412,18 +439,17 @@ class ReleasePackWindowsTests(unittest.TestCase):
             stage_only=True,
             allow_unpinned_fixtures=True,
         )
-        self.assertEqual([e["id"] for e in manifest["entries"]], [f"W{n}" for n in range(1, 14)])
+        self.assertEqual([e["id"] for e in manifest["entries"]], [f"W{n}" for n in range(1, 16)])
         self.assertEqual(manifest["entries"][8]["path"], "BattlePlan (Nightly).lnk")
         self.assertEqual(manifest["entries"][9]["path"], "BattlePlan Recorder (Nightly).lnk")
         self.assertEqual([(e["location"], e["target"]) for e in manifest["entries"] if e["type"] == "shortcut"],
                          [(where, exe) for where in ("start_menu_programs", "desktop") for exe in ("battleplan.exe", "battleplan-recorder.exe")])
-        legacy = {**manifest, "schema_version": 1, "entries": manifest["entries"][:-2]}
-        self.assertEqual(rsw.validate_manifest_against_spec(legacy, rpw.load_shipped_spec()), [])
         staged_files = sorted(p.name for p in (out_dir / "stage").iterdir())
         self.assertEqual(
             staged_files,
             [
                 "LICENSE",
+                "SDL3.dll",
                 "THIRD-PARTY-NOTICES.txt",
                 "battleplan-cli.exe",
                 "battleplan-recorder.exe",
@@ -431,6 +457,7 @@ class ReleasePackWindowsTests(unittest.TestCase):
                 "collector.dll",
                 "dxcompiler.dll",
                 "dxil.dll",
+                "wgpu_native.dll",
             ],
         )
         report = rsw.smoke_windows(
@@ -440,7 +467,7 @@ class ReleasePackWindowsTests(unittest.TestCase):
             require_resources=True,
             require_gui_subsystem=True,
         )
-        self.assertEqual(report["verified_payload_count"], 8)
+        self.assertEqual(report["verified_payload_count"], 10)
 
     def test_full_nsis_pack_and_coordination_seam_on_synthetic_inputs(self):
         makensis = find_local_makensis()
@@ -492,11 +519,12 @@ class ReleasePackWindowsTests(unittest.TestCase):
             require_resources=True,
             require_gui_subsystem=True,
         )
-        self.assertEqual(report["verified_payload_count"], 8)
+        self.assertEqual(report["verified_payload_count"], 10)
         self.assertTrue(report["w8_synthesized_at_install"])
         self.assertEqual(report["pe_audit"]["W1"]["subsystem"], "gui")
         self.assertEqual(report["installer_pe"]["resources"]["version"]["strings"]["ProductName"], "BattlePlan (Nightly)")
         self.assertEqual(report["installer_pe"]["resources"]["version"]["strings"]["ProductVersion"], "0.1.1-nightly.20261202.7")
+        self.assertEqual(report["installer_pe"]["resources"]["version"]["strings"]["BattlePlanAtomicSetup"], "1")
 
     def test_alpha_nsis_pack_without_coordination_include_and_makensis_pin_mismatch(self):
         makensis = find_local_makensis()
@@ -628,25 +656,44 @@ class ReleasePackWindowsTests(unittest.TestCase):
                                 "headless sessions hold battleplan.exe but cannot answer the dashboard pipe")
             with self.subTest(retain=action):
                 self.assertTrue("session stop --all --keep" in section, "setup must retain saved session output")
+                command = next(line for line in section.splitlines() if "session stop --all --keep" in line)
+                self.assertIn("/TIMEOUT=120000", command, "session shutdown must respect the setup close timeout")
+                word = {"install": "setup", "uninstall": "uninstall"}[action]
+                self.assertIn(f"didn't close in time. Close them and run {word} again.", section)
         with self.subTest(retain="uninstall"):
             self.assertFalse(r'RMDir /r "$LOCALAPPDATA\BattlePlan\agent"' in uninstall,
                              "uninstall must leave the user's session folders intact")
-        with self.subTest(action="backup"):
-            self.assertLess(install.rindex("CopyFiles"), install.index("StrCpy $BpBackedUp 1"),
-                            "a partial backup can't be used to restore an installation")
+        with self.subTest(action="publication"):
+            self.assertLess(install.index("WriteUninstaller"), install.index(" --help"))
+            self.assertLess(install.index(" --help"), install.index("CreateTransaction"))
+            self.assertLess(install.rindex("MoveFileTransactedW"), install.index("CommitTransaction"))
+            self.assertLess(install.index("Call BpRepairRegistration"), install.index("session stop --all"))
+            self.assertLess(install.index("CreateTransaction"), install.index("RegCreateKeyTransactedW"))
+            self.assertLess(install.rindex("RegSetValueExW"), install.index("MoveFileTransactedW"))
+            self.assertLess(uninstall.rindex("DeleteFileTransactedW"), uninstall.index("RegOpenKeyTransactedW"))
+            self.assertLess(uninstall.rindex("RegDeleteValueW"), uninstall.index("CommitTransaction"))
+            for name in ("DisplayName", "InstallLocation", "UninstallString", "QuietUninstallString"):
+                self.assertIn(f'RegSetValueExW(p $BpListing, w "{name}"', install)
+                self.assertIn(f'RegDeleteValueW(p $BpListing, w "{name}"', uninstall)
+            self.assertNotIn('CopyFiles', rollback)
+            self.assertNotIn('Delete "$INSTDIR', rollback)
+            for section in (install, uninstall):
+                self.assertLess(section.index(r"Global\BattlePlan.Setup"), section.index("session stop --all"))
+            self.assertLess(uninstall.index("CreateTransaction"), uninstall.index("DeleteFileTransactedW"))
+            self.assertLess(uninstall.rindex("DeleteFileTransactedW"), uninstall.index("CommitTransaction"))
         for entry in manifest["entries"]:
             if entry["location"] != "install_dir":
                 continue
             name = entry["path"]
             with self.subTest(file=name):
                 installed = rf'"$INSTDIR\{name}"'
-                backup = rf'"$BpBackupDir\{name}"'
+                staged = rf'"$BpStage\{name}"'
                 self.assertTrue(f"Push {installed}\nCall BpWaitFileWritable" in install, "missing setup wait")
                 self.assertTrue(f"Push {installed}\nCall un.BpWaitFileWritable" in uninstall, "missing uninstall wait")
-                self.assertTrue(f"{installed} {backup}" in install, "missing backup")
-                self.assertTrue(f"{backup} {installed}" in rollback, "missing restore")
-                self.assertTrue(f"Delete {installed}" in rollback, "rollback must remove files added by this setup")
-                self.assertTrue(f"Delete {backup}" in install, "missing cleanup")
+                self.assertIn(f"MoveFileTransactedW(w {staged}, w {installed}", install)
+                self.assertIn(f"Delete {staged}", rollback)
+                self.assertIn(f"DeleteFileTransactedW(w {installed}, p $BpTransaction)", uninstall)
+                self.assertNotIn(f"Delete {installed}", uninstall)
         startup = [line for line in install.splitlines() if line.startswith("WriteRegStr") and '"BattlePlan Recorder"' in line]
         self.assertTrue(startup)
         for line in startup:
@@ -671,6 +718,7 @@ class ReleasePackWindowsTests(unittest.TestCase):
         stack = local / "viewer/map-cache/stacks/00112233445566ff"
         locks = [stack.with_name(".locks") / "0a3", stack.with_name(".locks") / "fff"]
         caches = [
+            roaming / ".pages.json.blood-tmp-71-3", roaming / ".campaign-notes.json.blood-tmp-1-0",
             roaming / "instance.lock", roaming / "settings.lock", roaming / "pages.json.71.0.tmp", local / "recorder/settings.json.lock",
             roaming / "export-stages/job-4-2.stage", local / "captures/recording-names.lock",
             local / "instance.lock", local / "library-index.json", local / "gpu-startup.json", local / "scene-pipeline-cache.bin",
@@ -678,6 +726,9 @@ class ReleasePackWindowsTests(unittest.TestCase):
             local / "artwork" / ("ab" * 16 + ".png"), local / "shader-cache/v2" / ("ab" * 32 + ".bin"),
             local / "recorder/session-facts-0123456789abcdef.bin", local / "recorder/fact-chunks" / ("ab" * 32),
             local / "viewer/content-hashes-v2.bin", local / "viewer/content-hashes-v3.bin", local / "viewer/content-hashes-v4.bin", local / "viewer/content-hashes.lock", local / "viewer/map-cache/gui/spriteset.bin",
+            local / "pipelines.bin", local / ".pipelines.bin.blood-tmp-71-0", local / "viewer/layers/mount-0123abcd.bin", local / "viewer/layers/.mount-0123abcd.bin.blood-tmp-71-3",
+            local / "shaders/stages.bin", local / "shaders/.stages.bin.blood-tmp-71-1", local / "agent/cache/shaders/stages.bin",
+            local / "viewer/shaders/stages.bin", local / "viewer/provinces-0123456789abcdef.bin", local / "recorder/layers/words-0123abcd.bin",
             stack / "recorded/localisation/spriteset.bin", stack / "installed-0123456789abcdef/gui/spriteset.bin",
             stack / "installed-none/gui/spriteset.bin", stack / "installed-none/gui/.tmp.4711.0", *locks, stack / "installed-0123456789abcdef-fedcba9876543210/gui/spriteset.bin", stack / "installed-0123456789abcdef-none/gui/spriteset.bin", local / "agent/cache/library-index.json",
             driver / "c448d30a90996f89.bin", driver / "c448d30a90996f89.toc", local / "agent/cache" / driver.relative_to(local) / "c448d30a90996f89.bin",
@@ -685,12 +736,13 @@ class ReleasePackWindowsTests(unittest.TestCase):
             *(local / "recorder" / name / ".tmp.71.3" for name in ("", "fact-chunks", "map-cache/gui")),
         ]
         kept = [
+            roaming / ".unrelated.json.blood-tmp-71-3", roaming / ".pages.json.blood-tmp-1-x",
             local / "captures/campaign.battleplan", local / "captures/sessions/1/bin/recorder.json",
             local / "captures/sessions/1/journal", local / "agent/sessions/run/out/results.json",
             local / "artwork/banner.png", local / "recorder/saved.battleplan", local / "viewer/map-cache/gui/own.bin",
             stack / "installed-0123456789abcdef/gui/own.bin", stack / "own.txt", stack / "recorded/notes/.tmp.001.002", stack.with_name(".locks") / "0a4", stack / "installed-0123456789abcdef-mine/gui/spriteset.txt", stack / "installed-none/gui/.tmp.12.3", local / "update-stage/run-17-0/hidden.battleplan", roaming / "settings.json.bak", roaming / "local.battleplan",
             webview / "Local Storage/leveldb/keep.battleplan", webview / "IndexedDB/other/000003.ldb",
-            local / ".tmp.own.3", local / ".tmp.071.03", local / "recorder/.tmp.71.03", local / "artwork/.tmp.71", local / "viewer/.tmp.71.3.txt", local / "driver-shaders/own.bin", driver / "own.bin", driver.parent / "own/c448d30a90996f89.bin",
+            local / ".tmp.own.3", local / ".tmp.071.03", local / "recorder/.tmp.71.03", local / "artwork/.tmp.71", local / "viewer/.tmp.71.3.txt", local / "viewer/layers/my notes.txt", local / "shaders/my notes.txt", local / "driver-shaders/own.bin", driver / "own.bin", driver.parent / "own/c448d30a90996f89.bin",
         ]
         for path in settings + caches + kept:
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -788,13 +840,16 @@ SectionEnd
         self.assertEqual((menu / app).read_bytes(), b"unrelated link")
 
     def check_locked_rollback(self, makensis, expanded, install, rollback):
-        """Lock a file after backup, then run the real extraction and failure hook in isolation."""
+        """A lock taken after setup's wait must still leave the whole prior generation in place."""
         variables = "\n".join(line for line in expanded.splitlines() if line.startswith("Var Bp"))
-        start = install.index("StrCpy $BpBackedUp 1") + len("StrCpy $BpBackedUp 1")
-        backup = install[install.index('CreateDirectory "$INSTDIR"'):start]
-        payload = install[start:install.index(r'Delete "$INSTDIR\replay-desktop.exe"')]
+        payload = install[install.index('CreateDirectory "$INSTDIR"'):install.index(r'Delete "$INSTDIR\replay-desktop.exe"')]
+        launch = r"""nsExec::Exec /TIMEOUT=120000 '"$BpStage\battleplan-cli.exe" --help'"""
+        self.assertEqual(payload.count(launch), 1)
+        payload = payload.replace(launch, "Push 0")
+        needed = "System::Int64Op $2 * 1024"
+        self.assertEqual(rollback.count(needed), 1)
         probe = self.root / "rollback.nsi"
-        probe.write_text(rf'''
+        script = rf'''
 Unicode true
 RequestExecutionLevel user
 SilentInstall silent
@@ -804,15 +859,12 @@ Function BpLaunchExe
   SetErrorLevel 41
   Quit
 FunctionEnd
-Function .onInstFailed
-  {rollback}
-FunctionEnd
-Section
+Section "BattlePlan" SecMain
   StrCpy $INSTDIR "$EXEDIR\isolated"
+  StrCpy $BpAppKey "BPProof-{uuid.uuid4().hex}"
   StrCpy $BpClosing 1
-  StrCpy $BpRelaunchReplay 1
-  StrCpy $BpRecorderClosed 1
-  {backup}
+  StrCpy $BpLogFile "$EXEDIR\setup.log"
+  StrCpy $BpMyPid 1
   FileOpen $8 "$EXEDIR\lock.txt" r
   FileRead $8 $0
   FileClose $8
@@ -821,29 +873,35 @@ Section
   {payload}
   SetErrorLevel 43
 SectionEnd
+Function .onInstFailed
+  {rollback}
+FunctionEnd
 Section "Uninstall"
 SectionEnd
-''', encoding="utf-8")
-        subprocess.run([str(makensis), "/V1", str(probe)], check=True, timeout=30)
-        for locked, prior in [("battleplan-recorder.exe", True), ("battleplan-recorder.exe", False), ("uninstall.exe", True)]:
-            with self.subTest(locked=locked, prior=prior):
-                folder = self.root / f"{locked}-{prior}" / "isolated"
+'''
+        for name, text in (("rollback", script), ("full-disk", script.replace(needed, needed.replace("1024", "1125899906842624")))):
+            probe.write_text(text.replace('OutFile "rollback.exe"', f'OutFile "{name}.exe"'), encoding="utf-8")
+            subprocess.run([str(makensis), "/V1", str(probe)], check=True, timeout=30)
+        for name, locked, prior in [("rollback", "battleplan-recorder.exe", True), ("rollback", "battleplan-recorder.exe", False),
+                                    ("rollback", "uninstall.exe", True), ("full-disk", "battleplan-recorder.exe", True)]:
+            with self.subTest(name=name, locked=locked, prior=prior):
+                folder = self.root / f"{name}-{locked}-{prior}" / "isolated"
                 folder.mkdir(parents=True)
                 test = folder.parent / "rollback.exe"
-                shutil.copyfile(self.root / "rollback.exe", test)
+                shutil.copyfile(self.root / f"{name}.exe", test)
                 (folder.parent / "lock.txt").write_text(locked, encoding="ascii")
                 (folder / "battleplan.exe").write_bytes(b"old app")
                 if prior:
                     (folder / locked).write_bytes(b"old payload")
                 result = subprocess.run([str(test), "/S"], cwd=folder.parent, timeout=30)
-                self.assertEqual(result.returncode, 1603, "setup must report failed rollback and skip both launches")
+                self.assertEqual(result.returncode, 1603, "the transaction should fail before publication")
+                said = "Close programs using these files"
+                log = (folder.parent / "setup.log").read_bytes().decode("ascii").split("\r\n")
+                self.assertEqual((len(log), said in log[0], log[-1]), (2, True, ""), log)
                 self.assertEqual((folder / locked).read_bytes(), b"locked")
                 self.assertEqual((folder / "battleplan.exe").read_bytes(), b"old app")
                 self.assertEqual({file.name for file in folder.iterdir() if file.is_file()}, {"battleplan.exe", locked})
-                saved, = folder.glob("recovery-*")
-                self.assertEqual((saved / "battleplan.exe").read_bytes(), b"old app")
-                if prior:
-                    self.assertEqual((saved / locked).read_bytes(), b"old payload")
+                self.assertFalse(list(folder.glob("stage-*")))
 
     def test_refuses_writing_inside_user_battleplan_appdata(self):
         local = os.environ.get("LOCALAPPDATA")

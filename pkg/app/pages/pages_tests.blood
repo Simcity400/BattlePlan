@@ -1,0 +1,655 @@
+/// What can be told without a window: the words, the search, the theme files, and the colour picker in one menu.
+namespace app.pages
+
+test "a page of the map settings has two names" {
+    assert app.bars.section_label(.Map(.VisualMods)) == "Map" && page_label(.Map(.VisualMods)) == "Visual Mods"
+    assert app.bars.section_label(.About) == "About & Data" && page_label(.About) == "About & Data"
+}
+
+/// Every letter is as wide as half its size.
+priv layer Ruled: draw.text.Measure {
+    fn shape(words: str, style: glyph.TypeStyle, max_width: Option<f32>) -> draw.text.Line { draw.text.Line {} }
+    fn width(words: str, style: glyph.TypeStyle) -> f32 { words.char_count().to_f32() * style.size * 0.5 }
+    fn widest(words: [str], style: glyph.TypeStyle) -> f32 { 0.0 }
+}
+priv const WINDOW: draw.marks.Rect = draw.marks.Rect { x0: 0.0f32, y0: 0.0f32, x1: 800.0f32, y1: 600.0f32 }
+priv fn icon_menu() -> draw.marks.Key { draw.marks.Key.of("icon colour") }
+priv fn picker() -> draw.marks.Key { icon_menu().child("picker") }
+
+/// The menu of an icon in one turn: it shows the picker, and takes over what is chosen in it.
+priv fn turn(mut s: app.menus.Surfaces, mut router: ui.route.Router, mut colour: Option<draw.style.Colour>, look: app.bars.Look, move event: window.input.Event) needs { draw.text.Measure, sys.maths.C, sys.maths.C64 } {
+    let layers: Vec<ui.route.Layer> = []
+    let told: Vec<ui.route.Told> = []
+    s.put_layers(.Over, mut layers)
+    router.turn(layers, [move event], 1.0, mut told)
+    s.hear(told, layers, mut router, 1.0)
+    for one in s.heard(icon_menu()) {
+        let next = picked_colour(mut s, icon_menu(), picker(), colour, one)
+        if next is .Some(_) { colour = next }
+    }
+    s.begin(look, WINDOW, 1.0, 0.016)
+    let shown: Option<str> = if colour is .Some(own) { .Some(settings.look.colour_text(own)) } else { .None }
+    s.small_dialog(icon_menu(), "Icon Colour", draw.marks.Stamp.of(shown), { mut m => colour_picker(mut m, picker(), colour) })
+    s.finish(layers, mut router, mut told)
+}
+test "a press in the colour picker chooses a colour" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        let design = draw.style.Design.built_in()
+        let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE)
+        let styles = tokens.styles(design)
+        let drawings = draw.icons.Drawings.new()
+        // With less motion the dialog stands where it stays from its first turn on.
+        let look = app.bars.Look { design, tokens, styles, cx: widget.core.Cx { tokens, styles, drawings }, scale: 1.0, tier: draw.style.GlassTier.Flat, is_reduced: true }
+        let (s, router, colour) = (app.menus.Surfaces.new(), ui.route.Router.new(), Option.Some(draw.style.Colour.opaque(draw.style.Srgb8 { r: 255, g: 0, b: 0 })))
+        turn(mut s, mut router, mut colour, look, .Left)
+        // The upper left corner of the plane is white, whatever its hue.
+        let plane = s.whole_place_of(icon_menu(), picker().child("plane")) ?? { assert false; return }
+        for pressed in [true, false] { turn(mut s, mut router, mut colour, look, .Button { at: window.input.Point { x: plane.x0, y: plane.y0 }, button: .Primary, pressed, mods: window.input.Mods {} }) }
+        assert colour == .Some(draw.style.Colour.opaque(draw.style.Srgb8 { r: 255, g: 255, b: 255 }))
+        let saturation = picker().child("plane")
+        assert router.has_keys(saturation)
+        for stop in [saturation, saturation.child("value"), picker().child("hue")] {
+            let key: window.input.Key = if stop == saturation { .Right } else { .Tab }
+            turn(mut s, mut router, mut colour, look, .Key { key, physical: .None, pad: false, pressed: true, repeat: false, mods: window.input.Mods {} })
+            assert router.has_ring(stop)
+        }
+    }
+}
+
+test "Escape takes back the colour that was typed" {
+    let s = app.menus.Surfaces.new()
+    for how in [app.menus.Leaving.Enter, .Elsewhere, .Escape] {
+        let left = app.menus.Heard.Left { key: picker().child("hex"), text: "#00ff00", how }
+        assert picked_colour(mut s, icon_menu(), picker(), .None, left).is_some() != (how is .Escape)
+    }
+}
+test "a grey keeps the hue it was chosen with, and no other colour takes it over" {
+    let (grey, other) = (draw.style.Srgb8 { r: 90, g: 90, b: 90 }, draw.style.Srgb8 { r: 91, g: 90, b: 90 })
+    let chosen = draw.style.Hsv { h: 0.6, s: 0.0, v: 0.35 }
+    let (hue, rest) = (hue_number(grey, chosen), rest_number(chosen))
+    assert hsv_of(grey, hue, rest) == chosen && hsv_of(other, hue, rest) == draw.style.Hsv.of(other)
+    // Black without anything kept is black, not something that was kept for it.
+    let black = draw.style.Srgb8 { r: 0, g: 0, b: 0 }
+    assert hsv_of(black, 0, 0) == draw.style.Hsv.of(black)
+}
+test "three numbers make a colour and nothing else does" {
+    assert typed_rgb("1, 2 ,3", 0.5) == .Some(draw.style.Colour { srgb: draw.style.Srgb8 { r: 1, g: 2, b: 3 }, alpha: 0.5 })
+    for text in ["1,2", "1,2,3,4", "1,2,256", "a,b,c", ""] { assert typed_rgb(text, 1.0) is .None }
+}
+
+test "the update button says what a press does" {
+    let button = UpdateButton.of(settings.app.Update.new(.None))
+    assert button.mark == ui.controls.Update.Check && button.name == CHECK_FOR_UPDATES && button.step == .Some(.Check)
+    let held = UpdateButton.of(settings.app.Update.new(.Some("This copy can\u{2019}t update itself.")))
+    assert held.step is .None && !held.availability().is_open() && held.tip == "This copy can\u{2019}t update itself."
+}
+
+priv fn note(version: str) -> settings.app.ReleaseNote { settings.app.ReleaseNote { version: version.clone(), date: .None, changes: 1, more: .None, highlights: .None, pulls: [(7, "Saves are safer")] } }
+/// Nothing is open, and a newer version waits with what is new in it.
+priv fn app_with_update() -> settings.app.App {
+    let (state, _) = settings.app.App.new(settings.app.Start {
+        catalogue: settings.pages.Catalogue.new(), pages: .Missing, settings: .Missing, notes: .Missing, simulator: .Missing, updates_off: .None, content_ready: true, launch: .None
+        session: settings.choices.Folders { recordings: .Some(settings.paths.Path.of("C:/r")), ..settings.choices.Folders.none() }, set_aside: settings.choices.Folders.none(), paths: .Windows
+        grid: settings.pages.GridMetrics { row: 24.0f32, gap: 12.0f32, least: 260.0f32 }, channel: .None
+    })
+    let checked = try state.step(.Update(.Check))
+    let .Ok(effects) = checked else { assert false; return state }
+    for effect in effects { if effect is .Update(.Check { token }) {
+        let found = settings.app.Found.AvailableWithNotes(settings.app.OfferedWithNotes { version: "1.5.0", offer: .Update, notes: [note("1.5.0"), note("1.4.0")] })
+        if (try state.step(.Update(.Checked(settings.app.CheckedVersion { token, found })))) is .Err(_) { assert false }
+    } }
+    state
+}
+test "Tab visits the update links, passes the card in both directions and Escape returns to the button" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        let design = draw.style.Design.built_in()
+        let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE)
+        let styles = tokens.styles(design)
+        let drawings = draw.icons.Drawings.new()
+        let look = app.bars.Look { design, tokens, styles, cx: widget.core.Cx { tokens, styles, drawings }, scale: 1.0, tier: draw.style.GlassTier.Flat, is_reduced: true }
+        let (state, game, kinds) = (app_with_update(), GameSettings.unread(), dash.kinds.Kinds.of([]))
+        let (bars, s, router, card) = (app.bars.Bars.new(false), app.menus.Surfaces.new(), ui.route.Router.new(), ReleaseCard {})
+        let whole = draw.marks.Rect.of(0.0, 0.0, 1600.0, 900.0)
+        let shape = window.Shape { size: window.Size { width: 1600, height: 900 }, scale: 1.0, at: window.Place { x: 0, y: 0 }, minimised: false, maximised: false, full_screen: false, covered: false, focused: true, screen: .None, placeable: true }
+        let button = draw.acts.BarAct.Update.key()
+        let (went, order): (Vec<draw.marks.Key>, Vec<draw.marks.Key>) = ([], [])
+        // Walk past the links and back, then enter the card again and dismiss it from a link.
+        let wishes: Vec<app.bars.Wish> = []
+        let (n, since) = (0u64, 0u64)
+        while since < 13 && n < 80 {
+            n += 1
+            let (below, above) = (ui.route.Layer.new(draw.marks.Key.of("bars")), ui.route.Layer.new(app.bars.above_key()))
+            bars.put_places(mut below, mut above)
+            order = [place.key for place in below.places if place.sense.stops]
+            let layers: Vec<ui.route.Layer> = [below, above]
+            s.put_layers(.Over, mut layers)
+            let told: Vec<ui.route.Told> = []
+            let key: window.input.Key = if since == 12 { .Escape } else { .Tab }
+            let event: window.input.Event = if n <= 3 { .Left } else { .Key { key, physical: .None, pad: false, pressed: true, repeat: false, mods: window.input.Mods { shift: since >= 5 && since < 9 } } }
+            router.turn(layers, [event], n.to_f64(), mut told)
+            s.hear(told, layers, mut router, n.to_f64())
+            card.hear(mut s, Given { app: state, bars, version: "1.0.0", game, kinds, mod_notes: [], countries: [], fonts: [], uses: [] }, router, mut wishes)
+            bars.show(app.bars.Given { app: state, popups: s.popups, shape, flags: [], upgrades: [], dividers: [] }, look, router, n.to_f64(), 0.1)
+            s.begin(look, whole, n.to_f64(), 0.1)
+            card.show(mut s, Given { app: state, bars, version: "1.0.0", game, kinds, mod_notes: [], countries: [], fonts: [], uses: [] }, look, router, whole)
+            s.finish(layers, mut router, mut told)
+            if router.focused is .Some(key) { if since > 0 || key == button { went.push(key); since += 1 } }
+        }
+        let at = order.find_index({ key => key == button }) ?? { assert false; return }
+        let behind: Vec<draw.marks.Key> = [order[(at + 1) % order.len()], order[(at + 2) % order.len()]]
+        assert went[..5] == [button, link_key(0), link_key(1), behind[0], behind[1]]
+        assert went[5..7] == [behind[0], button] && !went[7..9].any({ key => key == link_key(0) })
+        assert went[10..] == [button, link_key(0), button] && wishes.is_empty()
+        assert !s.is_open(OwnSurface.ReleaseNotes.key())
+    }
+}
+
+// How the settings become a look.
+
+/// The theme as the settings alone draw it, with what `change` sets beside.
+priv fn as_drawn(s: settings.choices.Settings, design: draw.style.Design, change: (mut draw.style.Appearance) -> ()) -> draw.style.Theme needs { sys.maths.C64 } fails { settings.look.NoLook } {
+    let theme = s.drawn(design, .Dark)?
+    let appearance = theme.appearance
+    change(mut appearance)
+    theme.with_appearance(design, appearance)
+}
+/// Settings that add nothing to the theme.
+priv fn plain_settings() -> settings.choices.Settings {
+    let s = settings.choices.Settings.new()
+    s.appearance.colour_saturation = 100
+    s
+}
+test "settings that add nothing leave the theme as it is drawn" {
+    provide { sys.maths.C64 } {
+        let design = draw.style.Design.built_in()
+        let s = plain_settings()
+        let drawn = DrawnTheme.of(s, design, .Dark)
+        assert drawn.refused is .None && drawn.theme == s.drawn(design, .Dark)?
+    }
+}
+test "smooth numbers are added to the theme" {
+    provide { sys.maths.C64 } {
+        let design = draw.style.Design.built_in()
+        let s = plain_settings()
+        s.appearance.smooth_numbers = false
+        let own = DrawnTheme.of(s, design, .Dark).theme
+        assert !own.appearance.smooth_numbers && own != s.drawn(design, .Dark)? && own == as_drawn(s, design, { mut a => a.smooth_numbers = false })?
+    }
+}
+test "the recorded country colours are added to the theme" {
+    provide { sys.maths.C64 } {
+        let design = draw.style.Design.built_in()
+        let s = plain_settings()
+        s.appearance.country_colours = .Raw
+        let own = DrawnTheme.of(s, design, .Dark).theme
+        assert own.appearance.raw_recorded && own != s.drawn(design, .Dark)? && own == as_drawn(s, design, { mut a => a.raw_recorded = true })?
+    }
+}
+test "where a widget grows is added to the theme" {
+    provide { sys.maths.C64 } {
+        let design = draw.style.Design.built_in()
+        let s = plain_settings()
+        s.appearance.expanded_align = .TopLeft
+        let own = DrawnTheme.of(s, design, .Dark).theme
+        assert !own.appearance.centred && own != s.drawn(design, .Dark)? && own == as_drawn(s, design, { mut a => a.centred = false })?
+    }
+}
+test "the saturation is added to the theme" {
+    provide { sys.maths.C64 } {
+        let design = draw.style.Design.built_in()
+        let s = plain_settings()
+        s.appearance.colour_saturation = 150
+        let own = DrawnTheme.of(s, design, .Dark).theme
+        assert own.appearance.saturation == 1.5 && own != s.drawn(design, .Dark)? && own == as_drawn(s, design, { mut a => a.saturation = 1.5 })?
+    }
+}
+
+// Theme files.
+
+test "a theme comes back out of its file" {
+    provide { sys.maths.C64 } {
+        let design = draw.style.Design.built_in()
+        let theme = settings.look.theme_of(settings.look.reference())
+        let read = parsed_theme(design, theme_text(theme), "File")?
+        assert read.id.starts_with("theme-") && read.id.len() == 18
+        read.id = theme.id.clone()
+        assert read == theme
+    }
+}
+test "a theme file is refused with a reason" {
+    provide { sys.maths.C64 } {
+        let design = draw.style.Design.built_in()
+        let text = theme_text(settings.look.theme_of(settings.look.reference()))
+        let newer = try parsed_theme(design, text.replace("\"version\": 2", "\"version\": 3"), "File")
+        assert newer is .Err(NotDone { why }) && why.starts_with("This theme file is version 3")
+        let other = try parsed_theme(design, text.replace("battleplan-theme", "another-theme"), "File")
+        assert other is .Err(NotDone { why: reason }) && reason.contains("its format is “another-theme”")
+        for nothing in ["", "{}", "[1]", "{\"format\": 5}"] { assert (try parsed_theme(design, nothing, "File")) is .Err(_) }
+    }
+}
+test "comments and a comma too many are taken out of a theme file" {
+    assert without_comments("{\"a\":1,}") == "{\"a\":1 }" && without_comments("{\"a\":1,//x\n}") == "{\"a\":1 \n}"
+    assert without_comments("[1/* , ] */]") == "[1]" && without_comments("[\"//,]\"]") == "[\"//,]\"]"
+    assert without_comments("[\"a\\\"//\"]") == "[\"a\\\"//\"]" && without_comments("[1/*") == "[1"
+}
+test "pixels of any kind get four samples" {
+    assert widened([5], 1) == [5, 5, 5, 255] && widened([7, 9], 2) == [7, 7, 7, 9] && widened([1, 2, 3], 3) == [1, 2, 3, 255]
+    let half: Vec<u8> = [255, 100, 0, 128, 9, 8, 7, 255, 200, 200, 200, 0]
+    multiply_by_alpha(mut half)
+    assert half == [128, 50, 0, 128, 9, 8, 7, 255, 0, 0, 0, 0]
+}
+
+// The search of the settings.
+
+test "the search puts what begins so first and keeps pages together" {
+    let entries = all_entries()
+    let ids = std.BTreeSet.new<str>()
+    for entry in entries { assert ids.insert("${page_label(entry.section)}/${entry.id}") }
+    assert matching(entries, "").is_empty() && matching(entries, "no such setting").is_empty()
+    let first = matching(entries, "tran")
+    assert !first.is_empty() && entries[first[0]].id == "appearance.transparency"
+    let by_word = matching(entries, "vsync")
+    assert !by_word.is_empty() && entries[by_word[0]].id == "map.vsync"
+    let seen: Vec<settings.app.Section> = []
+    for at in matching(entries, "map") {
+        let page = entries[at].section
+        if !seen.is_empty() { if seen[seen.len() - 1] == page { continue } }
+        assert !seen.contains(page)
+        seen.push(page)
+    }
+}
+test "what was searched is marked in a title" {
+    assert marked_runs("Smooth Number Transitions", "number tr") == [("Smooth ", false), ("Number Tr", true), ("ansitions", false)]
+    assert marked_runs("Smooth Number Transitions", "tran smooth") == [("Smooth", true), (" Number ", false), ("Tran", true), ("sitions", false)]
+    assert marked_runs("Legend", "") == [("Legend", false)]
+}
+
+// Words and numbers.
+
+test "a frame rate is a number or no limit" {
+    assert frame_limit(" ") == .Some(.None) && frame_limit("60") == .Some(.Some(60)) && frame_limit("0") == .Some(.Some(1)) && frame_limit("1e9") == .Some(.Some(1000))
+    assert frame_limit("fast") is .None && frame_limit("inf") is .None && frame_limit("NaN") is .None
+}
+test "a label within a sentence is small" { assert sentence("Railway-Gun Counters") == "railway-Gun counters" && sentence("HP Bars") == "HP bars" }
+test "a folder is shown by its last two parts" {
+    assert short_path("/games/common/Hearts of Iron IV") == "common/Hearts of Iron IV" && short_path("/games") == "/games"
+}
+priv fn recording_of(gaps: Vec<game.time.Extent>, notices: Vec<settings.campaigns.Notice>) -> settings.campaigns.Recording {
+    let branch = settings.campaigns.Branch { id: 1, player_slot: .None, extent: game.time.Extent { first: 10, last: 90 }, gaps: gaps.clone(), fork: .None, joins: [], main: true }
+    settings.campaigns.Recording { id: settings.campaigns.RecordingId { text: "one" }, origin: "", revision: "", path: settings.paths.Path.of("one.battleplan"), name: "One", branches: [branch], notices: notices.clone(), map_levels: .Unread }
+}
+test "a recording says what is wrong with it, the worst first" {
+    let gap = game.time.Extent { first: 20, last: 30 }
+    let early = settings.campaigns.Notice.Partial(settings.campaigns.Detail { detail: "cut" })
+    let damaged = settings.campaigns.Notice.Damaged(settings.campaigns.DamagedParts { parts: 1, detail: "bad" })
+    let lost = settings.campaigns.Notice.EventLoss(settings.campaigns.LostHours { after: 20, hour: 24 })
+    let mark = settings.campaigns.Notice.Uncertain(settings.campaigns.Detail { detail: "Read late." })
+    assert recording_status(recording_of([], [mark])) == "Uncertain Hours"
+    assert recording_status(recording_of([], [])) == "Complete" && recording_status(recording_of([], [lost.clone()])) == "Events Incomplete"
+    assert recording_status(recording_of([gap], [lost])) == "1 gap" && recording_status(recording_of([gap, gap], [])) == "2 gaps"
+    assert recording_status(recording_of([gap], [early.clone()])) == "Stopped Early" && recording_status(recording_of([gap], [early, damaged])) == "Damaged"
+}
+
+test "a texture quality stands behind the choice that follows the game" { assert texture_place(.None) == 0 && texture_place(.Some(.High)) == 1 && texture_place(.Some(.Low)) == 3 }
+
+// Keys and mods.
+
+test "a new key takes its place and no key stands twice" {
+    let (a, b, c) = (settings.keys.Chord.of_key(.F(1)), settings.keys.Chord.of_key(.F(2)), settings.keys.Chord.of_key(.F(3)))
+    assert with_key([a, b], 1, c) == [a, c] && with_key([a, b], 0, b) == [b] && with_key([a], 5, b) == [a, b] && with_key([], 0, c) == [c]
+    assert with_key([a, b], 2, c).len() == settings.keys.MOST_CHORDS
+}
+priv fn mod_of(id: str, name: str) -> content.layers.visual.InstalledMod { content.layers.visual.InstalledMod { id: id.clone(), name: name.clone(), recorded_id: "", source: "", problem: .None } }
+test "mods of one name are told apart, and a chosen one that is gone stays in the list" {
+    let installed = [mod_of("workshop/11", "Big Flags"), mod_of("mod/flags.mod", "Big Flags"), mod_of("workshop/12", "Terrain")]
+    let chosen = [settings.choices.VisualMod { id: "workshop/12", name: "Terrain" }, settings.choices.VisualMod { id: "workshop/99", name: "Old Flags" }]
+    let rows = mod_rows(installed, chosen, "", ["Visual mod Terrain (workshop/12) is not shown: too old."])
+    assert rows.len() == 4 && rows[0].twin == .Some("Workshop 11") && rows[1].twin == .Some("flags") && !rows[0].is_chosen
+    assert rows[2].is_chosen && rows[2].not_shown == .Some("too old") && rows[2].twin is .None && rows[3].is_gone && rows[3].is_chosen
+    assert mod_rows(installed, chosen, " FLAGS ", []).len() == 3
+}
+
+test "aircraft are looked for anew only for other words or another source" {
+    let modded = content.aircraft.model.OriginFilter.Modded
+    let list = stamp_found(AircraftList { query: "spit", flags: [] })
+    assert list == stamp_found(AircraftList { query: "spit", flags: [], is_open: true }) && list != stamp_found(AircraftList { query: "spi", flags: [] })
+    assert list != stamp_found(AircraftList { query: "spit", flags: [], origin: .Some(modded) })
+}
+
+// The theme editor.
+
+test "a new variant takes accent and glow from the other one" {
+    let theme = settings.look.theme_of(settings.look.reference()).with_half(.Light, .None)
+    let .Some(dark) = half_held(theme, .Dark) else { assert false; return }
+    let next = with_new_variant(theme, .Light)
+    let .Some(light) = half_held(next, .Light) else { assert false; return }
+    assert light.accent == dark.accent && light.glow == dark.glow && light.canvas != dark.canvas && light.colours.is_empty() && light.series.is_empty()
+}
+test "the uses of a colour are looked for by its roles" {
+    provide { sys.maths.C64 } {
+        let design = draw.style.Design.built_in()
+        let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE)
+        let theme = settings.look.theme_of(settings.look.reference())
+        let .Some(values) = half_held(theme, .Dark) else { assert false; return }
+        let (one, none) = roles_asked(tokens, values, .Role(.TextPrimary))
+        assert one == [draw.style.ColourRole.TextPrimary] && none.is_empty()
+        let (nothing, slots) = roles_asked(tokens, values, .Series(3))
+        assert nothing.is_empty() && slots == [3]
+        let (roles, _) = roles_asked(tokens, values, .Accent)
+        assert !roles.is_empty() && roles[0] == draw.style.ColourRole.Accent
+        for at in 0..roles.len() { for other in 0..at { assert roles[other] != roles[at] } }
+    }
+}
+priv fn area_of(boxes: [draw.marks.Rect]) -> f32 {
+    let sum: f32 = 0.0
+    for own in boxes { sum += own.width() * own.height() }
+    sum
+}
+test "the dark around the lights is as few boxes as in the Rust app" {
+    let screen = draw.marks.Rect.of(0.0, 0.0, 100.0, 100.0)
+    assert dimmed(screen, []) == [screen]
+    let one = dimmed(screen, [draw.marks.Rect.of(20.0, 30.0, 60.0, 70.0)])
+    assert one.len() == 4 && area_of(one) == 8400.0 && one[1] == draw.marks.Rect.of(0.0, 30.0, 20.0, 70.0)
+    // Two holes that touch share the boxes beside them.
+    let two = dimmed(screen, [draw.marks.Rect.of(20.0, 10.0, 40.0, 50.0), draw.marks.Rect.of(20.0, 50.0, 40.0, 90.0)])
+    assert two.len() == 4 && area_of(two) == 8400.0
+    assert dimmed(screen, [draw.marks.Rect.of(-5.0, -5.0, 200.0, 200.0)]).is_empty()
+}
+priv fn use_at(x: f32) -> Use { Use { rect: draw.marks.Rect.of(x, 0.0, 10.0, 10.0), radius: 2.0 } }
+test "a place that is drawn twice is one use" { assert once([use_at(1.2), use_at(5.0), use_at(0.9), use_at(5.4)]) == [use_at(1.2), use_at(5.0)] }
+
+test "reopening settings remembers the last section's offset and changing sections resets it" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        let design = draw.style.Design.built_in()
+        let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE)
+        let styles = tokens.styles(design)
+        let drawings = draw.icons.Drawings.new()
+        let look = app.bars.Look { design, tokens, styles, cx: widget.core.Cx { tokens, styles, drawings }, scale: 1.0, tier: draw.style.GlassTier.Flat, is_reduced: true }
+        let (state, game, kinds) = (app_with_update(), GameSettings.unread(), dash.kinds.Kinds.of([]))
+        let (own, bars, s, router) = (SettingsDialog.new(), app.bars.Bars.new(false), app.menus.Surfaces.new(), ui.route.Router.new())
+        let scroll = page_scroll_key(.KeyBindings)
+        let sections: Vec<settings.app.Location> = [.Settings(.KeyBindings), .Map, .Settings(.KeyBindings), .Settings(.Folders), .Settings(.KeyBindings)]
+        for i in 0..sections.len() {
+            let _ = try state.step(.Go(sections[i]))
+            let given = Given { app: state, bars, version: "1", game, kinds, mod_notes: [], countries: [], fonts: [], uses: [] }
+            let told: Vec<ui.route.Told> = []
+            s.begin(look, WINDOW, i.to_f64(), 1.0)
+            own.show(mut s, given, look, router, WINDOW, i.to_f64())
+            s.finish([], mut router, mut told)
+            if i == 0 {
+                s.scroll_to(settings_key(), scroll, 187.0)
+                assert s.scrolled(settings_key(), scroll) == 187.0
+            }
+            if i == 2 { assert s.scrolled(settings_key(), scroll) == 187.0 }
+            if i == 4 { assert s.scrolled(settings_key(), scroll) == 0.0 }
+        }
+    }
+}
+
+test "a layer's button names the count and its switch holds the parts while off" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        let design = draw.style.Design.built_in()
+        let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE)
+        let styles = tokens.styles(design)
+        let drawings = draw.icons.Drawings.new()
+        let look = app.bars.Look { design, tokens, styles, cx: widget.core.Cx { tokens, styles, drawings }, scale: 1.0, tier: .Flat, is_reduced: true }
+        let (state, game, kinds, bars) = (app_with_update(), GameSettings.unread(), dash.kinds.Kinds.of([]), app.bars.Bars.new(false))
+        let _ = try state.step(.Go(.Settings(.Map(.Layers))))
+        game.game.graphics.borders = true
+        game.game.graphics.land_borders = true
+        game.game.graphics.sea_borders = true
+        game.game.graphics.demilitarized_zones = true
+        game.game.graphics.strait_crossings = false
+        let (own, s, router) = (SettingsDialog.new(), app.menus.Surfaces.new(), ui.route.Router.new())
+        let area = draw.marks.Rect.of(0.0, 0.0, 1440.0, 1024.0)
+        for step in 0..3 {
+            if step == 1 { own.unfolded.push(.Borders) }
+            if step == 2 { let _ = try state.step(.MapChoice(.Switch(.Borders, .Some(false)))) }
+            let given = Given { app: state, bars, version: "1", game, kinds, mod_notes: [], countries: [], fonts: [], uses: [] }
+            // The parts are laid out on the turn after the row unfolds.
+            for frame in 0..2 {
+                let now = (2 * step + frame).to_f64()
+                let told: Vec<ui.route.Told> = []
+                s.begin(look, area, now, 1.0)
+                own.show(mut s, given, look, router, area, now)
+                s.finish([], mut router, mut told)
+            }
+            let spoken = ui.spoken.Page.new()
+            spoken.begin("BattlePlan", area.width(), area.height(), 1.0)
+            s.say(mut spoken, router)
+            let nodes = spoken.whole().nodes
+            assert nodes.any({ n => n.label == "Borders" && n.role is .Switch })
+            assert nodes.any({ n => n.label == "Borders · 3 Of 4" && n.role is .Button && n.expanded == .Some(step > 0) })
+            assert nodes.any({ n => n.label == "Land Borders" }) == (step > 0)
+            if step > 0 { assert nodes.any({ n => n.label == "Land Borders" && n.actions.contains(.Click) == (step == 1) }) }
+        }
+    }
+}
+
+test "the detected user folder is shown separately until a folder is chosen" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        let design = draw.style.Design.built_in()
+        let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE)
+        let styles = tokens.styles(design)
+        let drawings = draw.icons.Drawings.new()
+        let look = app.bars.Look { design, tokens, styles, cx: widget.core.Cx { tokens, styles, drawings }, scale: 1.0, tier: draw.style.GlassTier.Flat, is_reduced: true }
+        let (state, _) = settings.app.App.new(settings.app.Start {
+            catalogue: settings.pages.Catalogue.new(), pages: .Missing, settings: .Missing, notes: .Missing, simulator: .Missing, updates_off: .None, content_ready: true, launch: .None
+            session: settings.choices.Folders.none(), found_user: .Some(settings.paths.Path.of("C:/detected")), set_aside: settings.choices.Folders.none(), paths: .Windows
+            grid: settings.pages.GridMetrics { row: 24.0f32, gap: 12.0f32, least: 260.0f32 }, channel: .None
+        })
+        let recording = recording_of([], [])
+        recording.path = settings.paths.Path.of("C:/r/one.battleplan")
+        let _ = try state.step(.Load(recording.path.clone()))
+        let _ = try state.step(.Campaign(settings.campaigns.Role { number: 0 }, .Opened(settings.campaigns.OpenedAs { token: settings.machine.Token { number: 1 }, recording })))
+        let _ = try state.step(.Go(.Settings(.Folders)))
+        let (game, kinds, bars) = (GameSettings.unread(), dash.kinds.Kinds.of([]), app.bars.Bars.new(false))
+        let (own, s, router) = (SettingsDialog.new(), app.menus.Surfaces.new(), ui.route.Router.new())
+        for chosen in [false, true] {
+            if chosen {
+                let shared = settings.choices.Folders.none()
+                shared.user = .Some(settings.paths.Path.of("C:/chosen"))
+                let _ = try state.step(.FoldersShared(shared))
+            }
+            let given = Given { app: state, bars, version: "1", game, kinds, mod_notes: [], countries: [], fonts: [], uses: [] }
+            let told: Vec<ui.route.Told> = []
+            s.begin(look, WINDOW, 1.0, 1.0)
+            own.show(mut s, given, look, router, WINDOW, 1.0)
+            s.finish([], mut router, mut told)
+            let .Some(text) = s.text_in(settings_key(), folder_field(.User)) else { assert false; return }
+            assert state.campaigns().shown().is_some()
+            assert text == (if chosen { "C:/chosen" } else { "" })
+            assert s.whole_place_of(settings_key(), own_key_of("folder in use", "folders.user")).is_some() != chosen
+        }
+    }
+}
+
+priv layer PlainLetters: draw.text.Plain {
+    fn shape(words: str, style: glyph.TypeStyle, max_width: Option<f32>) -> glyph.ShapedText {
+        glyph.ShapedText { glyphs: [], width: words.char_count().to_f32() * style.size * 0.5, ascent: style.size, descent: 0.0, truncated: false }
+    }
+    fn width(words: str, style: glyph.TypeStyle) -> f32 { words.char_count().to_f32() * style.size * 0.5 }
+    fn widest(words: [str], style: glyph.TypeStyle) -> f32 { 0.0 }
+}
+
+test "a cut theme name has its tip by keyboard and the clipboard holds the entire theme" {
+    provide { Ruled, PlainLetters, draw.icons.Atlas.Empty(), value.missing.Met.Nowhere, sys.maths.C, sys.maths.C64 } {
+        let design = draw.style.Design.built_in()
+        let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE)
+        let styles = tokens.styles(design)
+        let drawings = draw.icons.Drawings.new()
+        let look = app.bars.Look { design, tokens, styles, cx: widget.core.Cx { tokens, styles, drawings }, scale: 1.0, tier: .Flat, is_reduced: true }
+        let (state, game, kinds, bars) = (app_with_update(), GameSettings.unread(), dash.kinds.Kinds.of([]), app.bars.Bars.new(false))
+        let (own, s, router) = (SettingsDialog.new(), app.menus.Surfaces.new(), ui.route.Router.new())
+        let theme = settings.look.theme_of(settings.look.reference())
+        theme.id = "my-theme"
+        theme.name = "A theme with a very long name that does not fit on a single line of its card in this window"
+        let kept = state.settings().value().with_theme(theme, .None)
+        let _ = try state.step(.Settings(kept))
+        let given = Given { app: state, bars, version: "1", game, kinds, mod_notes: [], countries: [], fonts: [], uses: [] }
+        let key = own_key_of("theme", theme.id)
+        let told: Vec<ui.route.Told> = []
+        s.begin(look, WINDOW, 1.0, 1.0)
+        s.small_dialog(settings_key(), "Themes", draw.marks.Stamp.of(1u64)) { mut m =>
+            own.library(mut m, state.settings().value(), look, WINDOW.width(), true)
+        }
+        s.focus(key)
+        s.finish([], mut router, mut told)
+        s.build(look, router, { room, mut out => {} })
+        assert router.has_keys(key) && s.rect_of(key.child("hover tip")).is_some()
+        let wishes: Vec<app.bars.Wish> = []
+        own.take_theme(.Copy(theme.id.clone()), key, mut s, given, look, mut wishes)
+        assert wishes.len() == 1 && wishes[0] is .CopyText(json) && json == theme_text(theme)
+    }
+}
+test "an empty page has its button in the middle, and what didn't open shows its details below its own" {
+    provide { Ruled, PlainLetters, draw.icons.Atlas.Empty(), value.missing.Met.Nowhere, sys.maths.C, sys.maths.C64 } {
+        let design = draw.style.Design.built_in()
+        let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE)
+        let styles = tokens.styles(design)
+        let drawings = draw.icons.Drawings.new()
+        let look = app.bars.Look { design, tokens, styles, cx: widget.core.Cx { tokens, styles, drawings }, scale: 1.0, tier: .Flat, is_reduced: true }
+        let (s, router, key) = (app.menus.Surfaces.new(), ui.route.Router.new(), draw.marks.Key.of("plate"))
+        let area = draw.marks.Rect.of(100.0, 60.0, 780.0, 560.0)
+        let told: Vec<ui.route.Told> = []
+        s.begin(look, WINDOW, 1.0, 1.0)
+        show_plate(mut s, key, area, .Empty, false, true)
+        s.finish([], mut router, mut told)
+        s.build(look, router, { room, mut out => {} })
+        let .Some(button) = s.place_of(key.child("empty"), ui.controls.action_key(key)) else { assert false; return }
+        assert (button.centre().x - area.centre().x).abs() < 1.0 && button.y0 > area.centre().y
+        let at = window.input.Point { x: button.centre().x, y: button.centre().y }
+        for pressed in [true, false] {
+            let layers: Vec<ui.route.Layer> = []
+            s.put_layers(.Page, mut layers)
+            told.clear()
+            router.turn(layers, [.Button { at, button: .Primary, pressed, mods: window.input.Mods {} }], 1.1, mut told)
+            s.hear(told, layers, mut router, 1.1)
+        }
+        assert plate_presses(mut s, key) == [PlatePress.Action]
+        // So does the box that says where the map is: windows and bars lie over it.
+        s.begin(look, WINDOW, 1.2, 1.0)
+        show_plate(mut s, key, area, .Elsewhere(.PopOut), false, true)
+        s.finish([], mut router, mut told)
+        let (low, high): (Vec<ui.route.Layer>, Vec<ui.route.Layer>) = ([], [])
+        s.put_layers(.Page, mut low)
+        s.put_layers(.Over, mut high)
+        assert low.any({ layer => layer.key == key.child("elsewhere") }) && high.is_empty()
+        let failed = app.bars.Plate.Status { box: ui.controls.Status { tone: .Error, title: "Recording Not Found", action: .Some("Locate"), reason: .Some("It was moved."), details: .Some("os error 2") }, retry: .None }
+        for is_open in [false, true] {
+            s.begin(look, WINDOW, 2.0, 1.0)
+            show_plate(mut s, key, area, failed, is_open, true)
+            s.finish([], mut router, mut told)
+            s.build(look, router, { room, mut out => {} })
+            let .Some(toggle) = s.place_of(key.child(false), ui.controls.toggle_key(key)) else { assert false; return }
+            let below = s.place_of(key.child(false), report_key(key))
+            assert if is_open { below is .Some(rect) && rect.y0 > toggle.y1 } else { below is .None }
+        }
+        // As a laptop at 150 % has it: a long report leaves the sign in sight and is scrolled.
+        let low = draw.marks.Rect.of(100.0, 60.0, 780.0, 330.0)
+        let lines = ""
+        for n in 0..60 { lines.push("line $n of what the reader said\n") }
+        let long = app.bars.Plate.Status { box: ui.controls.Status { tone: .Error, title: "Recording Not Found", action: .Some("Locate"), reason: .Some("It was moved."), details: .Some(lines) }, retry: .None }
+        for is_open in [false, true] {
+            s.begin(look, WINDOW, 3.0, 1.0)
+            show_plate(mut s, key, low, long, is_open, true)
+            s.finish([], mut router, mut told)
+            s.build(look, router, { room, mut out => {} })
+        }
+        let .Some(sign) = s.whole_place_of(key.child(false), sign_key(key)) else { assert false; return }
+        let .Some(words) = s.whole_place_of(key.child(false), report_key(key)) else { assert false; return }
+        assert sign.y0 >= low.y0 - 0.5 && words.y0 > sign.y1 && words.y1 <= low.y1 + 0.5
+        assert has_more_below(s, key.child(false), report_key(key))
+        // Next turn with Details still open: stamp must include has_more_below so the bottom fade is built and later clears at the bottom.
+        let probed_tokens = tokens.probing([look.c().button_band], [])
+        let probed_styles = probed_tokens.styles(design)
+        let probe_look = app.bars.Look { design, tokens: probed_tokens, styles: probed_styles, cx: widget.core.Cx { tokens: probed_tokens, styles: probed_styles, drawings, look: 77 }, scale: 1.0, tier: .Flat, is_reduced: true }
+        s.begin(look, WINDOW, 3.1, 1.0)
+        show_plate(mut s, key, low, long, true, true)
+        s.finish([], mut router, mut told)
+        s.build(look, router, { room, mut out => {} })
+        let fade_h = look.c().settings_report_fade_height
+        let with_fade = s.probed(probe_look, look, router)
+        assert with_fade.any({ r => (r.height() - fade_h).abs() < 1.0 && (r.y1 - words.y1).abs() < 2.0 })
+        s.scroll_to(key.child(false), report_key(key), 10000.0)
+        s.begin(look, WINDOW, 3.2, 1.0)
+        show_plate(mut s, key, low, long, true, true)
+        s.finish([], mut router, mut told)
+        s.build(look, router, { room, mut out => {} })
+        assert !has_more_below(s, key.child(false), report_key(key))
+        let at_bottom = s.probed(probe_look, look, router)
+        assert !at_bottom.any({ r => (r.height() - fade_h).abs() < 1.0 && (r.y1 - words.y1).abs() < 2.0 })
+        // A very short window (e.g. 900 x 290 minus top bar) must keep the sign's top inside the area instead of centering it above y0.
+        let tiny = draw.marks.Rect.of(100.0, 60.0, 780.0, 240.0)
+        for is_open in [false, true] {
+            s.begin(look, WINDOW, 4.0, 1.0)
+            show_plate(mut s, key, tiny, long, is_open, true)
+            s.finish([], mut router, mut told)
+            s.build(look, router, { room, mut out => {} })
+        }
+        let .Some(tiny_sign) = s.whole_place_of(key.child(false), sign_key(key)) else { assert false; return }
+        assert tiny_sign.y0 >= tiny.y0 - 0.5
+    }
+}
+test "the strip at the window's edge is as many points at every scale" {
+    provide { sys.maths.C64 } {
+        let design = draw.style.Design.built_in()
+        for scale in [1.0f32, 1.125, 1.5, 2.0] { assert Dress.of(settings.choices.Settings.new(), design, SystemLook {}, scale)?.window_strip() == 6.0 }
+    }
+}
+test "diagnostics shows each game version notice once without wrapping it in a second sentence" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        let design = draw.style.Design.built_in()
+        let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE)
+        let styles = tokens.styles(design)
+        let drawings = draw.icons.Drawings.new()
+        let look = app.bars.Look { design, tokens, styles, cx: widget.core.Cx { tokens, styles, drawings }, scale: 1.0, tier: .Flat, is_reduced: true }
+        let first = "Recorded with HOI4 1.15.4, which differs from the installed game."
+        let second = "This build has not been checked against the collector."
+        let one = recording_of([], [.UnrecognisedBuild(settings.campaigns.GameVersion { version: first.clone() })])
+        let two = recording_of([], [.UnrecognisedBuild(settings.campaigns.GameVersion { version: first.clone() }), .UnrecognisedBuild(settings.campaigns.GameVersion { version: second.clone() })])
+        let (s, router, dialog, told): (app.menus.Surfaces, ui.route.Router, SettingsDialog, Vec<ui.route.Told>) = (app.menus.Surfaces.new(), ui.route.Router.new(), SettingsDialog.new(), [])
+        s.begin(look, WINDOW, 1.0, 1.0)
+        s.small_dialog(draw.marks.Key.of("diag1"), "Diagnostics", draw.marks.Stamp.of(1u64), { mut m => dialog.recording(mut m, one, 1) })
+        s.finish([], mut router, mut told)
+        let spoken = ui.spoken.Page.new()
+        spoken.begin("BattlePlan", 800.0, 600.0, 1.0)
+        s.say(mut spoken, router)
+        let labels1 = [if n.value is .Some(own) { own.clone() } else { n.label.clone() } for n in spoken.whole().nodes]
+        assert labels1.contains(GAME_VERSION) && labels1.contains(first)
+        assert !labels1.contains("Game Version Notes")
+        assert !labels1.any({ text => text.contains("is new") })
+        s.begin(look, WINDOW, 2.0, 1.0)
+        s.small_dialog(draw.marks.Key.of("diag2"), "Diagnostics", draw.marks.Stamp.of(2u64), { mut m => dialog.recording(mut m, two, 1) })
+        s.finish([], mut router, mut told)
+        let spoken2 = ui.spoken.Page.new()
+        spoken2.begin("BattlePlan", 800.0, 600.0, 1.0)
+        s.say(mut spoken2, router)
+        let labels2 = [if n.value is .Some(own) { own.clone() } else { n.label.clone() } for n in spoken2.whole().nodes]
+        assert labels2.contains("Game Version Notes") && labels2.contains(first) && labels2.contains(second)
+    }
+}
+test "point 293: Dress.look changes cx.look when scale, scheme, or typography changes" {
+    provide { sys.maths.C64 } {
+        let design = draw.style.Design.built_in()
+        let drawings = draw.icons.Drawings.new()
+        let system = SystemLook {}
+        let base = settings.choices.Settings.new()
+        let one = Dress.of(base, design, system, 1.0)?
+        let again = Dress.of(base, design, system, 1.0)?
+        let scaled = Dress.of(base, design, system, 0.81)?
+        let light_s = settings.choices.Settings.new()
+        light_s.appearance.scheme = .Light
+        let light = Dress.of(light_s, design, system, 1.0)?
+        let larger_s = settings.choices.Settings.new()
+        larger_s.typography.size = 18
+        let larger = Dress.of(larger_s, design, system, 1.0)?
+        let a = one.look(design, drawings, .Full).cx.look
+        let a2 = again.look(design, drawings, .Full).cx.look
+        let b = scaled.look(design, drawings, .Full).cx.look
+        let c = light.look(design, drawings, .Full).cx.look
+        let d = larger.look(design, drawings, .Full).cx.look
+        assert a == a2 && a != 0
+        assert a != b && a != c && a != d && b != c && b != d && c != d
+    }
+}

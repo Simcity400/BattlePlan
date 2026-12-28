@@ -1,0 +1,134 @@
+/// Where countries stand at an hour, by their numbers in the game, and how a row's ids become texts: what all datasets of this family share.
+namespace facts.intelligence
+
+/// Which slots the tags of a country stand in, without what the links say: agencies, networks, ciphers, operations and raids name a country
+/// by its number.
+pub struct Places {
+    /// The number and the slot, in their order, each pair once.
+    by_id: Vec<(u32, u32)>
+    /// The slot and the number.
+    by_slot: Vec<(u32, u32)>
+}
+pub fn Places.nobody() -> Places { Places { by_id: [], by_slot: [] } }
+/// Out of the table of who holds which tag. A pass over some hundred rows.
+pub fn Places.at(holders: facts.kit.TableAt) -> Places {
+    let places = Places.nobody()
+    for row in holders.rows() {
+        let key = holders.key(row)
+        let (tag, slot, id) = ((key.high >> 32).to_u32(), (key.low >> 32).to_u32(), key.low.to_u32())
+        if tag == std.u32.MAX || slot == std.u32.MAX { continue }
+        places.by_id.push((id, slot))
+        places.by_slot.push((slot, id))
+    }
+    places.by_id.sort()
+    places.by_id.dedup()
+    places.by_slot.sort()
+    places.by_slot.dedup()
+    places
+}
+/// The slots of a country, in their order.
+pub fn Places.slots_of(places: Places, id: u32) -> Vec<u32> {
+    let slots: Vec<u32> = []
+    let at = places.by_id.view_of().partition_point({ own => own.0 < id })
+    while at < places.by_id.len() && places.by_id[at].0 == id {
+        slots.push(places.by_id[at].1)
+        at += 1
+    }
+    slots
+}
+/// The first of them.
+pub fn Places.first(places: Places, id: u32) -> Option<u32> {
+    let at = places.by_id.view_of().partition_point({ own => own.0 < id })
+    if at < places.by_id.len() && places.by_id[at].0 == id { .Some(places.by_id[at].1) } else { .None }
+}
+/// The numbers of the countries in a slot, in their order.
+pub fn Places.ids_of(places: Places, slot: u32) -> Vec<u32> {
+    let ids: Vec<u32> = []
+    let at = places.by_slot.view_of().partition_point({ own => own.0 < slot })
+    while at < places.by_slot.len() && places.by_slot[at].0 == slot {
+        ids.push(places.by_slot[at].1)
+        at += 1
+    }
+    ids
+}
+pub fn Places.holds(places: Places, slot: u32) -> bool {
+    let at = places.by_slot.view_of().partition_point({ own => own.0 < slot })
+    at < places.by_slot.len() && places.by_slot[at].0 == slot
+}
+/// Every slot that somebody holds, in their order.
+pub fn Places.slots(places: Places) -> Vec<u32> {
+    let slots: Vec<u32> = [own.0 for own in places.by_slot]
+    slots.dedup()
+    slots
+}
+/// The slot of a country: the one that the links give, when somebody holds it, otherwise the first that its tags stand in.
+pub fn Places.resolve(places: Places, links: facts.kit.TableAt, id: u32) -> Option<u32> {
+    if links.complete() && facts.kit.slot_of(links, id) is .Some(slot) && places.holds(slot) { return .Some(slot) }
+    places.first(id)
+}
+
+/// A country stands in a slot from an hour on. `state`: 0 it does, 1 nobody holds one of its slots, 2 nobody can tell, for the reason at place
+/// `slot` of the finding's texts.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundPlace { pub country: u32, pub hour: i32, pub state: u8, pub slot: u32 }
+const PLACED: u8 = 0
+const PLACED_NOWHERE: u8 = 1
+const PLACE_UNTOLD: u8 = 2
+/// Where countries stand, for a sweep that names them by their numbers: looked up anew only when that may have changed.
+pub struct PlaceBook { places: Places, refused: Option<str>, known: Map<u32, (u8, u32)> }
+pub fn PlaceBook.new() -> PlaceBook { PlaceBook { places: Places.nobody(), refused: .None, known: Map.new() } }
+/// True when a country may stand elsewhere than before. The sweep reads the links and who holds which tag.
+pub fn PlaceBook.follow(mut book: PlaceBook, past: facts.sweep.Past) -> bool {
+    if !past.moved(facts.kit.TAG_HOLDERS) && !past.moves(facts.kit.TAG_HOLDERS).stood && !past.moved(facts.kit.COUNTRY_LINKS) && !past.moves(facts.kit.COUNTRY_LINKS).stood { return false }
+    book.refused = if countries_refused(past.tables) is .Some(missing) { .Some(missing.why.clone()) } else { .None }
+    if book.refused is .None { book.places = Places.at(past.at(facts.kit.TAG_HOLDERS)) }
+    true
+}
+pub fn PlaceBook.resolve(book: PlaceBook, tables: facts.kit.Tables, country: u32) -> Option<u32> { if book.refused is .Some(_) { .None } else { book.places.resolve(tables.at(facts.kit.COUNTRY_LINKS), country) } }
+/// Writes down where a country stands in this hour, when it is somewhere else than was written last.
+pub fn PlaceBook.note(mut book: PlaceBook, past: facts.sweep.Past, country: u32, mut found: Vec<FoundPlace>, mut texts: Vec<Vec<u8>>) {
+    let now: (u8, u32) = if book.refused is .Some(why) { (PLACE_UNTOLD, facts.sweep.place_of(mut texts, why)) } else if book.resolve(past.tables, country) is .Some(slot) { (PLACED, slot) } else { (PLACED_NOWHERE, 0) }
+    if book.known.get_cloned(country) == .Some(now) { return }
+    book.known.insert(country, now)
+    found.push(FoundPlace { country, hour: past.hour, state: now.0, slot: now.1 })
+}
+/// The countries that were asked for.
+pub fn PlaceBook.countries(book: PlaceBook) -> Vec<u32> { [country for country in book.known.keys_view()] }
+/// Where a country stood at an hour, out of a list by country and hour.
+pub fn place_then(places: [FoundPlace], country: u32, hour: i32) -> Option<FoundPlace> {
+    let behind = places.partition_point({ one => (one.country, one.hour) <= (country, hour) })
+    if behind > 0 && places[behind - 1].country == country { .Some(places[behind - 1]) } else { .None }
+}
+
+/// Why nobody can say who holds a slot.
+pub fn countries_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> {
+    let holders: view facts.kit.TableAt = tables.at(facts.kit.TAG_HOLDERS)
+    if holders.complete() { .None } else { .Some(holders.stand.refused("Countries are")) }
+}
+/// Counts what no slot holds. Nothing is said where all have their place.
+fn note_unplaced(mut answer: facts.kit.Answer, unplaced: u32, why: str) {
+    answer.population.unplaced = unplaced
+    if unplaced > 0 { answer.population.refused = .Some(value.Reason.of(why)) }
+}
+
+/// A text, or why there is none when it is blank.
+pub fn known_text(text: str, blank: str) -> value.Value<value.Text> { if (try value.Text.of(text)) is .Ok(held) { .Known(held) } else { value.not_recorded(value.Reason.of(blank)) } }
+/// What is said in place of a text.
+pub fn text_said(answer: facts.kit.Answer, place: u16) -> value.Value<value.Text> {
+    let saying: view facts.kit.Saying = answer.sayings[place.to_u64() - 1]
+    match saying.remark {
+        .NotApplicable => value.not_applicable(saying.reason)
+        .Pending => value.pending(saying.reason)
+        _ => value.not_recorded(saying.reason)
+    }
+}
+/// The text that an id keeps, or what it says in its place. Nothing where the column is empty.
+pub fn text_of_id(answer: facts.kit.Answer, id: facts.kit.NameId, blank: str) -> Option<value.Value<value.Text>> {
+    match id {
+        .Word(place) => .Some(known_text(answer.words[place.to_u64()], blank))
+        .Said(place) => .Some(text_said(answer, place))
+        _ => .None
+    }
+}
+/// The number that an id keeps.
+pub fn number_of_id(id: facts.kit.NameId) -> Option<u64> { if id is .Number(number) { .Some(number) } else { .None } }

@@ -1,0 +1,270 @@
+/// What today's collector reads beside the air bases and what no hook tells of: the provinces under radar, volunteers, the areas and units of their theatres, who sees which unit, and what the air war of the year has cost (Rust: `fog.rs`, `fog/owned.rs`, `air/stats.rs`).
+///
+/// **Kept pictures.** Radar, volunteers and their theatres are the same for days, so each table is one piece: the readers of `pkg/engine` walk it, whatever they have read is compared at every hour, and what they have found stands until a byte of that
+/// is another one. Who sees which unit changes somewhere in most hours of a war, and is kept by a few countries at a time. The year's statistics are read three times a day at most, and whole.
+namespace collector.air.sightings
+
+/// The readers here all push rows or refuse.
+priv fn ended<T>(read: Result<(), engine.memory.Refused>, mut rows: Vec<T>) -> engine.memory.Outcome { engine.memory.Outcome.of(read, mut rows, 0) }
+/// The key of a table's only piece, and of a second table in the same picture.
+priv const ALL: u64 = 0
+priv const SENT: u64 = 1
+
+/// `RadarCoverage`.
+struct Radars {
+    priv picture: collector.raw.Picture
+    priv found: RadarsFound
+    priv is_read: bool
+    priv held: collector.projection.Held<(Option<u32>, Option<i64>)>
+}
+/// What the last walk has found.
+priv struct RadarsFound { rows: Vec<engine.raids.RadarGroupRow>, provinces: Vec<u32>, end: engine.memory.Outcome }
+fn Radars.new() -> Radars { Radars { picture: collector.raw.Picture.new("RadarCoverage"), found: RadarsFound { rows: [], provinces: [], end: .Rows(0) }, is_read: false, held: collector.projection.Held.new() } }
+fn Radars.each_picture(mut radars: Radars, visit: (mut collector.raw.Picture) -> ()) { visit(mut radars.picture) }
+/// How many states have radar.
+fn Radars.groups(radars: Radars) -> u64 { radars.found.rows.len() }
+/// Where something differs, six reads for each state with radar, and the list of its provinces.
+fn Radars.read(mut radars: Radars, game: u64, is_asked: bool) needs { engine.memory.Game } {
+    radars.is_read = is_asked
+    if is_asked { look_at_radars(mut radars.picture, game, mut radars.found) }
+}
+priv fn look_at_radars(mut picture: collector.raw.Picture, game: u64, mut found: RadarsFound) needs { engine.memory.Game } {
+    let _ = picture.piece(ALL) { mut log =>
+        found.rows.clear()
+        found.provinces.clear()
+        provide { engine.memory.Memory.Noting() } {
+            let read = try engine.raids.RadarGroup.walk(game, mut found.rows, mut found.provinces, { group, state => engine.raids.RadarGroup.symbol(group, state) })
+            found.end = ended(read, mut found.rows)
+            log.add(collector.raw.Noted.taken())
+        }
+    }
+}
+fn Radars.tell(mut radars: Radars, moment: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.presentation.RadarCoverageRow> {
+    if !std.mem.replace(mut radars.is_read, false) { return .NotRead }
+    let found: view RadarsFound = radars.found
+    radars.held.tell_noted(moment, found.end, found.rows, { row, mut words =>
+        words.ids(found.provinces[row.provinces_start..row.provinces_start + row.provinces_len])
+        (pair(row.country, row.ordinal), .Some((row.state, radius_of(row))))
+    }, { row => record.tables.domains.presentation.RadarCoverageRow { country: row.country, ordinal: row.ordinal, state: row.state, provinces: found.provinces[row.provinces_start..row.provinces_start + row.provinces_len].to_vec(), radius: radius_of(row) } })
+}
+priv fn radius_of(row: engine.raids.RadarGroupRow) -> Option<i64> { if row.symbol is .Some(circle) { .Some(circle.radius) } else { .None } }
+priv fn pair(country: u32, ordinal: u32) -> uint.U128 { uint.U128.from_u64(country.to_u64() << 32 | ordinal.to_u64()) }
+priv fn in_theatre(theatre: u64, ordinal: u32) -> uint.U128 { uint.U128.from_u64(theatre).shl(32).bit_or(uint.U128.from_u64(ordinal.to_u64())) }
+
+/// `VolunteerHosts` and `SentVolunteers`: where countries have sent volunteers, and which divisions these are.
+struct Volunteers {
+    priv picture: collector.raw.Picture
+    priv hosts: Vec<engine.country.VolunteerHostRow>
+    priv hosts_end: engine.memory.Outcome
+    priv sent: Vec<engine.country.SentVolunteerRow>
+    priv sent_end: engine.memory.Outcome
+    /// Whether an hour was read that nobody has told: the hosts, and those who were sent.
+    priv are_read: (bool, bool)
+    priv told_hosts: collector.projection.Rows<record.tables.domains.land.VolunteerHostRow>
+    priv told_sent: collector.projection.Rows<record.tables.domains.land.SentVolunteerRow>
+}
+fn Volunteers.new() -> Volunteers {
+    Volunteers { picture: collector.raw.Picture.new("VolunteerHosts and SentVolunteers"), hosts: [], hosts_end: .Rows(0), sent: [], sent_end: .Rows(0), are_read: (false, false), told_hosts: collector.projection.Rows.new(), told_sent: collector.projection.Rows.new() }
+}
+fn Volunteers.each_picture(mut volunteers: Volunteers, visit: (mut collector.raw.Picture) -> ()) { visit(mut volunteers.picture) }
+/// Where something differs, the lists of every country, most of which are empty.
+fn Volunteers.read_hosts(mut volunteers: Volunteers, game: u64) needs { engine.memory.Game } {
+    volunteers.are_read.0 = true
+    look_at_hosts(mut volunteers.picture, game, mut volunteers.hosts, mut volunteers.hosts_end)
+}
+priv fn look_at_hosts(mut picture: collector.raw.Picture, game: u64, mut hosts: Vec<engine.country.VolunteerHostRow>, mut end: engine.memory.Outcome) needs { engine.memory.Game } {
+    let _ = picture.piece(ALL) { mut log =>
+        hosts.clear()
+        provide { engine.memory.Memory.Noting() } {
+            end = ended(try engine.country.Country.walk_volunteer_hosts_with_air_buffer(game, mut hosts, true), mut hosts)
+            log.add(collector.raw.Noted.taken())
+        }
+    }
+}
+fn Volunteers.read_sent(mut volunteers: Volunteers, game: u64) needs { engine.memory.Game } {
+    volunteers.are_read.1 = true
+    look_at_sent(mut volunteers.picture, game, mut volunteers.sent, mut volunteers.sent_end)
+}
+priv fn look_at_sent(mut picture: collector.raw.Picture, game: u64, mut sent: Vec<engine.country.SentVolunteerRow>, mut end: engine.memory.Outcome) needs { engine.memory.Game } {
+    let _ = picture.piece(SENT) { mut log =>
+        sent.clear()
+        provide { engine.memory.Memory.Noting() } {
+            end = ended(try engine.country.Country.walk_sent_volunteers_buffer(game, mut sent), mut sent)
+            log.add(collector.raw.Noted.taken())
+        }
+    }
+}
+fn Volunteers.tell_hosts(mut volunteers: Volunteers, moment: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.land.VolunteerHostRow> {
+    if !std.mem.replace(mut volunteers.are_read.0, false) { return .NotRead }
+    let rows: Vec<record.tables.domains.land.VolunteerHostRow> = [record.tables.domains.land.VolunteerHostRow { country: one.country, position: one.position, host: one.host, deployed_divisions: one.deployed_divisions, air_capacity_modifier: .Value(one.air_capacity_modifier) } for one in volunteers.hosts]
+    volunteers.told_hosts.tell(moment, volunteers.hosts_end, move rows)
+}
+fn Volunteers.tell_sent(mut volunteers: Volunteers, moment: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.land.SentVolunteerRow> {
+    if !std.mem.replace(mut volunteers.are_read.1, false) { return .NotRead }
+    let rows: Vec<record.tables.domains.land.SentVolunteerRow> = [record.tables.domains.land.SentVolunteerRow { country: one.country, ordinal: one.ordinal, division: one.division } for one in volunteers.sent]
+    volunteers.told_sent.tell(moment, volunteers.sent_end, move rows)
+}
+
+/// `TheatreAreas` and `StationedUnits`: the areas of the volunteers' theatres and the units that are stationed there. One walk reads both, and a fault in one doesn't hide the other.
+struct Theatres {
+    priv picture: collector.raw.Picture
+    priv found: engine.world.StationedStorage
+    priv areas_end: engine.memory.Outcome
+    priv units_end: engine.memory.Outcome
+    /// Which of the two were read in an hour that nobody has told.
+    priv are_read: (bool, bool)
+    priv held: collector.projection.Held<Option<u32>>
+    priv told_units: collector.projection.Rows<record.tables.domains.land.StationedUnitRow>
+}
+fn Theatres.new() -> Theatres {
+    Theatres { picture: collector.raw.Picture.new("TheatreAreas and StationedUnits"), found: engine.world.StationedStorage.new(true), areas_end: .Rows(0), units_end: .Rows(0), are_read: (false, false), held: collector.projection.Held.new(), told_units: collector.projection.Rows.new() }
+}
+fn Theatres.each_picture(mut theatres: Theatres, visit: (mut collector.raw.Picture) -> ()) { visit(mut theatres.picture) }
+/// Where something differs, the volunteers' theatres of every country, 12 bytes for each province of their areas. Without the areas the walk is another one, so that goes into its key.
+fn Theatres.read(mut theatres: Theatres, game: u64, wants_areas: bool, wants_units: bool) needs { engine.memory.Game } {
+    theatres.are_read = (wants_areas, wants_units)
+    if wants_areas || wants_units { look_at_theatres(mut theatres.picture, game, wants_areas, mut theatres.found, mut theatres.areas_end, mut theatres.units_end) }
+}
+priv fn look_at_theatres(mut picture: collector.raw.Picture, game: u64, wants_areas: bool, mut found: engine.world.StationedStorage, mut areas_end: engine.memory.Outcome, mut units_end: engine.memory.Outcome) needs { engine.memory.Game } {
+    let _ = picture.piece(if wants_areas { 1 } else { 0 }) { mut log =>
+        provide { engine.memory.Memory.Noting() } {
+            found.areas_active = wants_areas
+            let walked = engine.world.Theatre.walk_stationed_buffers(game, mut found)
+            areas_end = walked.areas.clone()
+            units_end = walked.units.clone()
+            log.add(collector.raw.Noted.taken())
+        }
+    }
+}
+fn Theatres.tell_areas(mut theatres: Theatres, moment: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.land.TheatreAreaRow> {
+    if !std.mem.replace(mut theatres.are_read.0, false) { return .NotRead }
+    let provinces: view Vec<u32> = theatres.found.area_provinces
+    theatres.held.tell_noted(moment, theatres.areas_end, theatres.found.areas, { row, mut words =>
+        words.ids(provinces[row.provinces_start..row.provinces_start + row.provinces_len])
+        (in_theatre(row.theatre, row.ordinal), .Some(row.representative))
+    }, { row => record.tables.domains.land.TheatreAreaRow { theatre: row.theatre, ordinal: row.ordinal, representative: row.representative, provinces: provinces[row.provinces_start..row.provinces_start + row.provinces_len].to_vec() } })
+}
+fn Theatres.tell_units(mut theatres: Theatres, moment: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.land.StationedUnitRow> {
+    if !std.mem.replace(mut theatres.are_read.1, false) { return .NotRead }
+    let rows: Vec<record.tables.domains.land.StationedUnitRow> = [record.tables.domains.land.StationedUnitRow { theatre: one.theatre, ordinal: one.ordinal, unit: one.unit } for one in theatres.found.units]
+    theatres.told_units.tell(moment, theatres.units_end, move rows)
+}
+
+/// `UnitIntel`: which countries see a unit, and how well. A piece is a few countries with all their units.
+struct Viewers {
+    priv picture: collector.raw.Picture
+    priv roster: Roster
+    /// By the places of the countries, `AT_ONCE` slots each.
+    priv parts: Vec<ViewersPart>
+    priv end: Option<engine.memory.Outcome>
+    priv told: collector.projection.Rows<record.tables.domains.intelligence.UnitIntelRow>
+}
+priv struct ViewersPart { rows: Vec<engine.projects.UnitViewerEntryRow>, read: Result<engine.projects.ViewedSlots, engine.memory.Refused> }
+/// What the hour knows of the countries when somebody asks (`engine.memory.Known`). The table is read outside of the crew's doors, where the capture answers for them, and such an answer stands in no log: how many slots there are, and whose each is. So every
+/// piece rests on this. What isn't known is `.None` here; then the walk looks for itself, and that stands in its log.
+priv struct Roster { lists: Option<engine.memory.CountryLists>, reserved: Option<engine.memory.ReservedCountry>, slots: Vec<Option<engine.memory.Country>> }
+priv fn Roster.nobody() -> Roster { Roster { lists: .None, reserved: .None, slots: [] } }
+/// Brings it to the hour, and says whether any answer is another one than before. Reads nothing of the game.
+priv fn Roster.turn(mut roster: Roster, game: u64) -> bool needs { engine.memory.Known } {
+    let (lists, reserved) = (engine.memory.Known.countries(game), engine.memory.Known.reserved_country(game))
+    let count: u64 = if lists is .Some(own) { own.slots.to_u64() } else { 0 }
+    let is_other = lists != roster.lists || reserved != roster.reserved
+    roster.lists = lists
+    roster.reserved = move reserved
+    if roster.slots.len() != count { roster.slots = Vec.filled(count, .None) }
+    for slot in 0..count {
+        let country = engine.memory.Known.country_in(slot.to_u32())
+        if roster.slots[slot] == country { continue }
+        roster.slots[slot] = country
+        is_other = true
+    }
+    is_other
+}
+/// The large countries have some hundred units each, and most have none.
+priv const AT_ONCE: u32 = 4
+fn Viewers.new() -> Viewers { Viewers { picture: collector.raw.Picture.new("UnitIntel"), roster: Roster.nobody(), parts: [], end: .None, told: collector.projection.Rows.new() } }
+fn Viewers.each_picture(mut viewers: Viewers, visit: (mut collector.raw.Picture) -> ()) { visit(mut viewers.picture) }
+/// `divisions` are those that the census of the hour has found. The units are read from the countries' own lists, so that a list that changes is another piece; the census only says whether these are all.
+fn Viewers.read(mut viewers: Viewers, game: u64, divisions: [engine.projects.DivisionSource], census: engine.memory.Outcome) needs { engine.memory.Game } {
+    let read = try viewers.look(game, divisions.len(), census)
+    viewers.end = .Some(match read {
+        .Ok(rows) => .Rows(rows)
+        .Err(refused) => .Unavailable(refused.why.clone())
+    })
+}
+/// How many rows there are.
+priv fn Viewers.look(mut viewers: Viewers, game: u64, divisions: u64, census: engine.memory.Outcome) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if census is .Unavailable(why) { fail engine.memory.Refused { why: why.clone() } }
+    let incomplete = "shared division census incomplete"
+    if census != .Rows(divisions) { fail engine.memory.Refused { why: incomplete } }
+    if viewers.roster.turn(game) { viewers.picture.forget() }
+    let (at, slots): (u64, u32) = (0, AT_ONCE)
+    let (rows, found): (u64, u64) = (0, 0)
+    while at.to_u32() * AT_ONCE < slots {
+        if at == viewers.parts.len() { viewers.parts.push(ViewersPart { rows: [], read: .Ok(engine.projects.ViewedSlots { slots: 0, divisions: 0 }) }) }
+        look_at_viewers(mut viewers.picture, game, at.to_u32() * AT_ONCE, mut viewers.parts[at])
+        match viewers.parts[at].read {
+            .Ok(viewed) => {
+                slots = viewed.slots
+                found += viewed.divisions
+                rows += viewers.parts[at].rows.len()
+            }
+            .Err(refused) => {
+                let why = refused.why.clone()
+                viewers.parts.truncate(at + 1)
+                fail engine.memory.Refused { why }
+            }
+        }
+        at += 1
+    }
+    viewers.parts.truncate(at)
+    if found != divisions { fail engine.memory.Refused { why: incomplete } }
+    rows
+}
+priv fn look_at_viewers(mut picture: collector.raw.Picture, game: u64, first: u32, mut part: ViewersPart) needs { engine.memory.Game } {
+    let _ = picture.piece(first.to_u64()) { mut log =>
+        part.rows.clear()
+        provide { engine.memory.Memory.Noting() } {
+            part.read = try engine.projects.UnitViewerEntry.walk_slots(game, first, first + AT_ONCE, mut part.rows)
+            log.add(collector.raw.Noted.taken())
+        }
+    }
+}
+fn Viewers.tell(mut viewers: Viewers, moment: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.intelligence.UnitIntelRow> {
+    let .Some(end) = std.mem.replace(mut viewers.end, .None) else { return .NotRead }
+    let rows: Vec<record.tables.domains.intelligence.UnitIntelRow> = []
+    if end is .Rows(_) { for part in viewers.parts { for one in part.rows { rows.push(record.tables.domains.intelligence.UnitIntelRow { unit: one.unit, ordinal: one.ordinal, viewer: one.viewer, level: one.level }) } } }
+    viewers.told.tell(moment, end, move rows)
+}
+
+/// `AirStatistics`: the year at hand of every country in every region, once a day.
+struct Statistics {
+    priv rows: Vec<engine.air.LoopHistoryRow>
+    priv end: Option<engine.memory.Outcome>
+    priv told: collector.projection.Rows<record.tables.domains.air.AirStatisticsRow>
+}
+fn Statistics.new() -> Statistics { Statistics { rows: [], end: .None, told: collector.projection.Rows.new() } }
+/// About 300 bytes for each country and region in which it has flown.
+fn Statistics.read(mut statistics: Statistics, game: u64, is_asked: bool) needs { engine.memory.Game } {
+    statistics.rows.clear()
+    statistics.end = .None
+    if !is_asked { return }
+    let read = try engine.air.LoopHistory.walk(game, mut statistics.rows)
+    statistics.end = .Some(ended(read, mut statistics.rows))
+}
+fn Statistics.tell(mut statistics: Statistics, moment: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.air.AirStatisticsRow> {
+    let .Some(end) = std.mem.replace(mut statistics.end, .None) else { return .NotRead }
+    let rows: Vec<record.tables.domains.air.AirStatisticsRow> = Vec.with_capacity(statistics.rows.len())
+    for one in statistics.rows { rows.push(statistics_row(one)) }
+    statistics.rows.clear()
+    statistics.told.tell(moment, end, move rows)
+}
+priv fn statistics_row(one: engine.air.LoopHistoryRow) -> record.tables.domains.air.AirStatisticsRow {
+    let c = one.channels
+    record.tables.domains.air.AirStatisticsRow {
+        country: one.country, area: one.area, year_slot: one.year_slot, year_window_wrapped: one.year_window_wrapped
+        channels_0: c[0], channels_1: c[1], channels_2: c[2], channels_3: c[3], channels_4: c[4], channels_5: c[5], channels_6: c[6], channels_7: c[7]
+        channels_8: c[8], channels_9: c[9], channels_10: c[10], channels_11: c[11], channels_12: c[12], channels_13: c[13], channels_14: c[14], channels_15: c[15]
+        channels_16: c[16], channels_17: c[17], channels_18: c[18], channels_19: c[19], channels_20: c[20], channels_21: c[21], channels_22: c[22], channels_23: c[23]
+    }
+}

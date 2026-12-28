@@ -1,0 +1,62 @@
+namespace game.values
+
+test "a word is found whatever its letters' size, and one that several numbers share says so" {
+    let words = game.values.lexicon.Spellings.new()
+    assert words.token_of("anything")? is .None
+    for (token, word) in [(7u32, "GER"), (9, "bismarck"), (11, ""), (12, "Ger"), (13, "GeR")] { let _ = words.add(token, word) }
+    assert words.token_of("BISMARCK")? == .Some(9) && words.token_of("")? == .Some(11) && words.token_of("bismarc")? is .None
+    // The last spelling is named.
+    assert (try words.token_of("ger")) is .Err(refused) && refused.why == "GeR names several lexer tokens"
+    assert words.word(1) == std.bytes.of_str("bismarck") && words.word(3) == std.bytes.of_str("Ger")
+}
+test "a hundred thousand words take one list and an index, and no allocation each" {
+    let count: u64 = 100_000
+    let names: Vec<str> = ["Made_word_$at" for at in 0..count]
+    let letters: u64 = 0
+    for name in names { letters += name.len() }
+    let words = game.values.lexicon.Spellings.new()
+    let before = std.perf.heap_allocs()
+    words.expect(count, letters)
+    for at in 0..count { let _ = words.add(at.to_u32(), names[at]) }
+    // With a text and a place in a map for each it was over a hundred thousand.
+    assert std.perf.heap_allocs() - before < 20
+    for at in 0..count { assert words.token_of(std.text.ascii_lower_str(names[at]))? == .Some(at.to_u32()) }
+    // Without room made before it grows by itself.
+    let grown = game.values.lexicon.Spellings.new()
+    for at in 0..1000u64 { let _ = grown.add(at.to_u32(), names[at]) }
+    for at in 0..1000u64 { assert grown.token_of(names[at])? == .Some(at.to_u32()) }
+    assert grown.token_of(names[1000])? is .None
+}
+/// The rule as it stood before, which unit B1 holds against Rust: a text and an answer for each word, in small letters.
+priv fn add_plainly(mut plain: Map<str, Result<u32, str>>, token: u32, word: str) {
+    let name = std.text.ascii_lower_str(word)
+    let answer: Result<u32, str> = if plain.contains(name) { .Err("$word names several lexer tokens") } else { .Ok(token) }
+    plain.insert(name, answer)
+}
+test "words that were drawn have the answers of a plain map" {
+    let letters: [str; 6] = ["a", "A", "b", "B", "_", "ab"]
+    let drawn: u64 = 88_172_645_463_325_252
+    for round in 0u64..200 {
+        let (words, plain, names) = (game.values.lexicon.Spellings.new(), Map.new<str, Result<u32, str>>(), Vec.new<str>())
+        for _ in 0u64..60 {
+            let name = ""
+            for _ in 0..drawn % 5 {
+                drawn = (drawn ^ (drawn << 13)) ^ ((drawn ^ (drawn << 13)) >> 7)
+                drawn = drawn ^ (drawn << 17)
+                name = "$name${letters[(drawn >> 20) % 6]}"
+            }
+            drawn = drawn.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407)
+            names.push(name)
+        }
+        // The last ones are asked for and never added.
+        for at in 0..50u64 {
+            let _ = words.add((round * 100 + at).to_u32(), names[at])
+            add_plainly(mut plain, (round * 100 + at).to_u32(), names[at])
+        }
+        for name in names {
+            let told: Result<Option<u32>, str> = match (try words.token_of(name)) { .Ok(found) => .Ok(found), .Err(refused) => .Err(refused.why.clone()) }
+            let wanted: Result<Option<u32>, str> = match plain.get_view(std.text.ascii_lower_str(name)) { .None => .Ok(.None), .Some(.Ok(token)) => .Ok(.Some(token)), .Some(.Err(why)) => .Err(why.clone()) }
+            assert told == wanted
+        }
+    }
+}

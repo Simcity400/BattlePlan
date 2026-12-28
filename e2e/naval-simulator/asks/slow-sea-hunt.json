@@ -1,0 +1,26 @@
+{
+ "about": "A sea that slows a kind of ship does not slow the hunt: the game counts a fleet's own speed while it hunts",
+ "from": ["#2060 naval_simulator.rs a_sea_that_slows_a_kind_of_ship_does_not_slow_the_hunt"],
+ "recordings": {"navy": "navy"},
+ "folders": {"rough": "navy-rough-sea"},
+ "stack": "navy",
+ "steps": [
+  {"check": [
+    "designs = read_json(repository + '/e2e/naval-simulator/battles/designs.json')",
+    "kinds = [design.name for design in designs]",
+    "fleet = lambda tag, mission, risk, ships: {'nations': [{'tag': tag, 'technologies': ['zz_shipwrights'], 'designs': designs, 'forces': [{'name': tag + ' Line', 'mission': mission, 'risk': risk, 'ships': [{'design': kinds.index(name), 'count': count} for name, count in ships.items()]}]}]}",
+    "battle = lambda own, rival, opening: {'name': '', 'sides': [own, rival], 'conditions': {'terrain': 'zz_deeps', 'month': 6, 'day': 12, 'start_hour': 7, 'sunrise': 5, 'sunset': 20, 'opening': opening}}",
+    "spotting = {}"]},
+  {"write": "$(run)/battles/hunt.json", "json": "$(battle(fleet('ZZA', 'Patrol', 'AlwaysEngage', {'Picket': 2}), fleet('ZZB', 'ConvoyEscort', 'AlwaysEngage', {'Rover': 2}), 'Hunting'))"},
+  {"for": "world", "in": [{"name": "calm", "user": "$(user)", "recording": "$(navy)"}, {"name": "rough-sea", "user": "$(rough)/user", "recording": "$(rough)/navy.battleplan"}], "do": [
+    {"fresh": "$(world.name)"},
+    {"settings": "$(changed(defaults.settings, 'folders.game', native(game)))"},
+    {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(world.user))"}},
+    [["simulator", "run", "$(run)/battles/hunt.json", "--full", "--recording", "$(world.recording)", "--data", "$(run)/$(world.name)"],
+      "it.report.problems == []",
+      "spotting = {**spotting, world.name: it.report.meeting.spotting}"]]},
+  {"check": [
+    "len(spotting['calm'][0]) > 0",
+    "spotting['rough-sea'] == spotting['calm']"]}
+ ]
+}

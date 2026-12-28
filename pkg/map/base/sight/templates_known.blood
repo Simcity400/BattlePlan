@@ -1,0 +1,152 @@
+/// Which division templates of another country are known, and about how many divisions of each.
+namespace map.base.sight
+
+/// From how much intelligence on anything of a template is told.
+@derive(Copy)
+pub struct TemplateDefines {
+    pub army_maximum: i64
+    pub basic: i64
+    pub standard: i64
+    /// When a count is known at all, when exactly, and how far a guess goes.
+    pub count: [i64; 3]
+}
+pub fn TemplateDefines.of(defines: content.defines_values.Defines) -> TemplateDefines fails { content.Failure } {
+    let maximums = defines.fixed5_array("NIntel", "COUNTRY_LEVEL_INTEL_MAXIMUMS")?
+    if maximums.len() != 4 { fail content.Failure.invalid("COUNTRY_LEVEL_INTEL_MAXIMUMS must hold four values") }
+    TemplateDefines {
+        army_maximum: maximums[1], basic: defines.fixed5("NIntel", "ARMY_MIN_INTEL_TO_SHOW_BASIC_TEMPLATE_INFO")?
+        standard: defines.fixed5("NIntel", "ARMY_MIN_INTEL_RATIO_NEEDED_FOR_DISPLAYING_FAKE_ENEMY_INTEL_IN_LEDGER")?
+        count: [defines.fixed5("NIntel", "ARMY_TEMPLATE_UNIT_COUNT_INTEL_MIN")?, defines.fixed5("NIntel", "ARMY_TEMPLATE_UNIT_COUNT_INTEL_MAX")?, defines.fixed5("NIntel", "ARMY_TEMPLATE_UNIT_COUNT_INTEL_RANGE_AT_LOWEST_INTEL")?]
+    }
+}
+
+/// How much one country knows of another's templates.
+@derive(Copy, Eq)
+pub struct Disclosure {
+    pub fraction: i64
+    /// Whether it knows any, and whether it knows the true ones.
+    pub basic: bool
+    pub standard: bool
+    count: [i64; 3]
+}
+/// `viewer` and `target` are the countries' numbers.
+pub fn Disclosure.read(between: Between, viewer: u32, target: u32, fog: bool, defines: TemplateDefines) -> Disclosure fails { record.Invalid } {
+    let fraction: i64 = 100_000
+    if fog && !between.is_shared(viewer, target)? { fraction = record.derive.visibility.intel_fraction(if target.to_i32() <= 0 { 0 } else { between.army(viewer, target)? }, defines.army_maximum)? }
+    Disclosure { fraction, basic: defines.basic <= fraction, standard: defines.standard <= fraction, count: defines.count }
+}
+/// The template that is shown for a division: the true one, or the one it pretends to have.
+pub fn Disclosure.template(known: Disclosure, standard: u64, fake: u64) -> Option<u64> { if !known.basic { .None } else if known.standard || fake == 0 { .Some(standard) } else { .Some(fake) } }
+/// Between which numbers the count is guessed to lie, and whether that is known at all.
+pub fn Disclosure.guess(known: Disclosure, template: u64, count: i32, seed: u32, hour: i32) -> ([i32; 2], bool) {
+    (map.base.guessed_count(count, known.fraction, seed.wrapping_add((template >> 32).to_u32()).wrapping_add(0x4a2), hour, known.count), known.count[0] <= known.fraction)
+}
+
+@derive(Eq)
+pub struct KnownTemplate {
+    pub source: u64
+    /// The one of the same name whose picture is shown.
+    pub template: u64
+    pub count: [i32; 2]
+    pub count_known: bool
+}
+pub const TEMPLATE_READS: [record.derive.Reads; 5] = [
+    record.derive.Reads { table: .Divisions, columns: "roster_owner template" }
+    record.derive.Reads { table: .ArmyIconInputs, columns: "alternate_template" }
+    record.derive.Reads { table: .DivisionTemplateIcons, columns: "country foreign_country settings" }
+    record.derive.Reads { table: .DivisionTemplates, columns: "owner" }
+    record.derive.Reads { table: .Clock, columns: "seed" }
+]
+
+const TEMPLATE_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(TEMPLATE_READS)
+
+/// The templates of `target` that `viewer` knows. Needs `TEMPLATE_READS`. `name` tells the name that a template is shown with.
+pub fn known_templates(frame: record.derive.Frame, links: record.derive.Links, between: Between, viewer: u32, target: u32, fog: bool, defines: TemplateDefines, name: (u64) -> Result<str, str>) -> Vec<KnownTemplate> fails { record.Invalid } {
+    frame.check_reads(TEMPLATE_NEEDS)?
+    let (known, counts, seed) = counted_templates(frame, links, between, viewer, target, fog, defines)?
+    let templates = shown_templates(frame, links, [own.0 for own in counts], target, name)?
+    let found: Vec<KnownTemplate> = []
+    for at in 0..counts.len() {
+        let guess = known.guess(templates[at], counts[at].1, seed, frame.hour)
+        found.push(KnownTemplate { source: counts[at].0, template: templates[at], count: guess.0, count_known: guess.1 })
+    }
+    found
+}
+
+/// What is known, each template that `target` seems to use with the number of its divisions, and the seed of the hour's guesses.
+priv fn counted_templates(frame: record.derive.Frame, links: record.derive.Links, between: Between, viewer: u32, target: u32, fog: bool, defines: TemplateDefines) -> (Disclosure, Vec<(u64, i32)>, u32) fails { record.Invalid } {
+    let known = Disclosure.read(between, viewer, target, fog, defines)?
+    if !known.basic { return (known, [], 0) }
+    let slot = record.derive.visibility.map_slot(links, target)?
+    let divisions: Vec<record.tables.domains.land.DivisionRow> = whole(frame)?
+    let looks: Vec<record.tables.domains.presentation.ArmyIconInputRow> = if known.standard { [] } else { whole(frame)? }
+    let shown: Vec<u64> = []
+    for division in divisions {
+        if record.derive.visibility.map_slot(links, division.roster_owner)? != slot { continue }
+        let fake: u64 = 0
+        if !known.standard {
+            let at = looks.view_of().partition_point({ row => row.division < division.id })
+            if at == looks.len() || looks[at].division != division.id { fail record.Invalid { why: "ArmyIconInputs division missing" } }
+            fake = looks[at].alternate_template
+        }
+        shown.push(known.template(division.template, fake) ?? 0)
+    }
+    if shown.is_empty() { return (known, [], 0) }
+    let clock: Vec<record.tables.domains.world.ClockRow> = frame.complete() catch { record.Invalid { .. } => fail record.Invalid { why: "Clock" } }
+    if clock.len() != 1 { fail record.Invalid { why: "Clock singleton" } }
+    shown.sort()
+    let counts: Vec<(u64, i32)> = []
+    for id in shown { if !counts.is_empty() && counts[counts.len() - 1].0 == id { counts[counts.len() - 1].1 += 1 } else { counts.push((id, 1)) } }
+    (known, counts, clock[0].seed.to_u32())
+}
+
+/// For each of `ids` the first template of the same name in the lists of the one who made it, the one who uses it, and `target`.
+priv fn shown_templates(frame: record.derive.Frame, links: record.derive.Links, ids: Vec<u64>, target: u32, name: (u64) -> Result<str, str>) -> Vec<u64> fails { record.Invalid } {
+    if ids.is_empty() { return [] }
+    let icons: Vec<record.tables.domains.presentation.DivisionTemplateIconRow> = whole(frame)?
+    let shown: Vec<u64> = []
+    for template in ids {
+        let at = icon_place(icons, template)
+        if at == icons.len() { fail record.Invalid { why: "template $template source country missing" } }
+        let wanted = named(name(template))?
+        let user = if icons[at].foreign_country > 0 { icons[at].foreign_country } else { icons[at].country }
+        let rosters: Vec<record.tables.base.DivisionTemplateRow> = frame.complete_in(.DivisionTemplates) catch { record.Invalid { .. } => fail record.Invalid { why: "DivisionTemplates" } }
+        let found: Option<u64> = .None
+        for raw in [icons[at].country.to_u32(), user.to_u32(), target] {
+            if found is .Some(_) { break }
+            for candidate in roster(links, rosters, icons, raw)? {
+                if named(name(candidate))? == wanted {
+                    found = .Some(candidate)
+                    break
+                }
+            }
+        }
+        let .Some(own) = found else { fail record.Invalid { why: "template $template display name has no source, effective or target roster match" } }
+        shown.push(own)
+    }
+    shown
+}
+/// The templates of a country in the order of its list.
+priv fn roster(links: record.derive.Links, rosters: Vec<record.tables.base.DivisionTemplateRow>, icons: Vec<record.tables.domains.presentation.DivisionTemplateIconRow>, raw: u32) -> Vec<u64> fails { record.Invalid } {
+    let slot = record.derive.visibility.map_slot(links, raw)?
+    let candidates: Vec<(u32, u64)> = []
+    for row in rosters {
+        if record.derive.visibility.map_slot(links, row.owner)? != slot { continue }
+        let place = icon_place(icons, row.template)
+        if place == icons.len() { fail record.Invalid { why: "template ${row.template} roster position missing" } }
+        let .Some(settings) = icons[place].settings.require("template settings")? else { fail record.Invalid { why: "template settings acquisition refused" } }
+        candidates.push((settings.roster_ordinal, row.template))
+    }
+    candidates.sort_by_key { own => own.0 }
+    [own.1 for own in candidates]
+}
+priv fn named(name: Result<str, str>) -> str fails { record.Invalid } {
+    match name {
+        .Ok(own) => own.clone()
+        .Err(why) => fail record.Invalid { why: why.clone() }
+    }
+}
+priv fn icon_place(icons: Vec<record.tables.domains.presentation.DivisionTemplateIconRow>, template: u64) -> u64 {
+    let at = icons.view_of().partition_point({ row => row.template < template })
+    if at < icons.len() && icons[at].template == template { at } else { icons.len() }
+}

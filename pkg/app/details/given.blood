@@ -1,0 +1,35 @@
+/// What the windows are told by whoever runs the turn.
+namespace app.details
+
+/// Where the campaign's map is, for the windows of battles, which show it in their pane.
+@derive(Copy, Eq)
+pub enum MapStand { Here, PoppedOut, Loading }
+
+/// What the windows need beside what they keep themselves. All of it is lent, so filling it takes no memory.
+///
+/// `room`: where they may stand, `Bars.main()`. `is_shown`: a campaign is shown and the place is the map or a page, and not on the full screen; else no window
+/// is drawn or gets anything, and all of them stay as they are. `map`: the key that the map has for the router, because its place in a battle's pane
+/// is listed with the window. `countries`: another number whenever names or flags of countries are others, so that `show` asks for them again.
+/// `is_clock_held`: nothing goes on by itself, as while an agent looks at a picture.
+pub struct Given {
+    pub app: view settings.app.App
+    pub room: draw.marks.Rect
+    pub is_shown: bool
+    pub map: draw.marks.Key
+    pub map_stand: MapStand = .Here
+    pub countries: u64 = 0
+    pub is_clock_held: bool = false
+}
+
+/// Which country a window wants to name: a battle has slots, a commander's row a tag.
+@derive(Eq)
+pub enum Whom { Slot(u32), Tag(str) }
+/// `art`: the name of its flag's picture (`dash.countries.Country.art`).
+@derive(Eq)
+pub struct CountryNamed { pub name: str, pub art: Option<str> = .None }
+
+/// From where a window is asked for. `placement`: the widget whose row was pressed; its time decides at which hour the window opens, and the keyboard goes back
+/// there. `at`: what was pressed, in points of the window, for the window to stand beside. `stamp`: whatever the caller knows the page's state by. `left_at`: the hour that the
+/// widget still shows while its answer for the page's own is not there yet.
+@derive(Copy, Eq)
+pub struct OpenedFrom { pub placement: Option<settings.pages.PlacementId> = .None, pub at: Option<draw.marks.Rect> = .None, pub stamp: u64 = 0, pub left_at: Option<i32> = .None }

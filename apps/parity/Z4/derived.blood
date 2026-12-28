@@ -1,0 +1,82 @@
+/// Tables that the recorder works out from others. Both recordings are written by the same recorder, so at a shared hour such a table may only differ because one that it
+/// reads does, or because it tells what has happened since its own recording began.
+namespace parity_z4
+
+/// `other` are those of its sources that differ at this hour. They are judged by themselves.
+priv fn judged_derived(table: record.tables.Table, other: [record.tables.Table]) -> Verdict {
+    let from = std.text.join([source.name() for source in other], ", ")
+    if since_begun(table) is .Some(what) { return .Open("need the history of $what since each recording began") }
+    if from == "" { .Wrong("derived from the same rows") } else { .Open("need the result for each input from $from") }
+}
+
+/// What a table tells of the time since its own recording began.
+priv fn since_begun(table: record.tables.Table) -> Option<str> {
+    match table {
+        .EquipmentLossTotals | .EquipmentLossCoverage | .NavalLossTotals | .AirLossTotals | .BombingTotals => .Some("losses")
+        .ConstructionProjects | .ConstructionSpend | .ProductionTotals | .ProductionTypeTotals | .ProductionCountryTotals | .ProductionCoverage | .ProducedValues => .Some("output")
+        .PowerItems | .PowerDayParts | .PowerHolds | .PowerSpendCoverage => .Some("power spent")
+        .ResearchAssignments | .ResearchCoverage => .Some("research")
+        .LeaderBattleTotals | .LeaderTraitDates | .LeaderCommandSpans | .LeaderCommands | .LandBattles => .Some("what was seen of leaders and battles")
+        .FuelDays | .AirRegionActivity | .AirRegionDays | .AirOwnerDays | .CountryExperienceDaily => .Some("the days counted")
+        .LookSpans | .LookFacts => .Some("how countries have looked")
+        .BalanceDrops | .WarEvents | .FeedEvents => .Some("what has changed from hour to hour")
+        _ => .None
+    }
+}
+
+/// The recorded tables that a derived one is worked out from (READS of its writer in recorder-derive-*).
+priv fn sources(table: record.tables.Table) -> Vec<record.tables.Table> {
+    match table {
+        .AirMissionCounts | .AirMissionWings => [.AirRegionalMissions, .AirWings, .CountryLinks]
+        .AirOwnerDays | .AirRegionActivity | .AirRegionDays => [.RaidAirScores, .CountryLinks]
+        .AirRegionWings => [.AirWings]
+        .AirTheatreRegions => [.AirTheatreMembers, .AirTheatreGroups, .AirWings]
+        .AirForceTotals | .AirForceParts | .AirForceWingKinds | .AirForceWingSignatures => [.AirWings, .WingEquipment, .VariantDefinitions]
+        .CountryNukeTotals => [.Nukes, .Countries]
+        .RaidEnds => [.Raids, .RaidTargets, .Provinces, .States, .CountryLinks]
+        .MilitaryAid => [.Countries, .CountryLinks, .Divisions, .SentVolunteers, .CountryCounterInputs, .VolunteerHosts]
+        .ConstructionLineEnds | .ConstructionProjects => [.BuildingConstruction, .RailwayConstruction, .StateBuildings, .ProvinceBuildings, .ConstructionLineOutput, .Provinces]
+        .ConstructionSpend => [.ConstructionLineOutput, .Countries, .Provinces]
+        .FuelDays => [.CountryFuel, .Countries, .States]
+        .FuelDemandTotals => [.CountryFuel, .FuelDemandParts]
+        .ProducedValues | .ProductionCountryTotals | .ProductionCoverage | .ProductionTotals | .ProductionTypeTotals => [.ProductionLineOutput, .RocketProductionOutput, .VariantDefinitions, .Countries]
+        .SupplyHealth => [.Countries, .Divisions, .DivisionLandInputs, .DivisionStatus]
+        .TradeFlows => [.ResourceExchanges, .Countries]
+        .DivisionEquipmentByDesign | .DivisionEquipmentByTemplate | .DivisionEquipmentByType | .DivisionEquipmentCounts => [.Countries, .Divisions, .DivisionEquipment, .NewDivisionEquipment, .DivisionTemplateIcons, .DivisionLandInputs, .DivisionPanelStats, .CountryLocalSubunits, .VariantDefinitions, .Stockpiles]
+        .EquipmentLossCoverage | .EquipmentLossTotals | .ShipLosses | .CombatLogDropped => [.Countries, .EquipmentDestruction, .CombatLogEquipment, .SunkShips, .SunkConvoys, .LendLeaseEquipment, .DivisionCensus, .CombatLogState, .CombatLogMonths]
+        .StockByVariant => [.CountryLinks, .Stockpiles]
+        .ArmyGroupTotals | .ArmyMix | .ArmyTotals => [.Divisions, .Countries, .DivisionLandInputs, .DivisionTemplateIcons, .OrdersGroups]
+        .CasualtyLifetimes | .CasualtyTotals => [.WarRelations, .Countries]
+        .CountryDeployedManpower => [.Countries, .Divisions, .DivisionLandInputs, .DivisionTemplateIcons, .CountryCounterInputs, .SentVolunteers, .Ships, .TaskForces, .Fleets, .AirWings]
+        .DivisionEvents => [.Divisions, .DivisionEquipmentDeletions, .DivisionStatus, .DivisionTemplateIcons, .DivisionTemplates, .DestroyedDivisions, .LandEventCoverage]
+        .DivisionKills => [.LandDivisionDamage, .LandCombatEdges]
+        .CountryExperienceDaily => [.CountryExperience, .CountryExperienceGains]
+        .GarrisonStrengths => [.StateGarrisons, .StateAssignedManpower]
+        .LandBattleEnds | .LandBattles => [.LandCombats, .LandCombatSides, .LandCombatProgress, .LandCombatResults, .LandEventCoverage]
+        .LeaderBattleTotals | .LeaderBattles => [.LandCombatDetails, .NavalCombatDetails, .LandCombatResults, .NavalResults, .NavalCombatResultDetails, .UnitLeaders]
+        .LeaderCommandSpans | .LeaderCommands => [.OrdersGroups, .Fleets]
+        .LeaderTraitDates | .LeaderTraitGains => [.UnitLeaderTraits, .UnitLeaders]
+        .DockyardRepairRates => [.Countries, .CountryProductionModifiers, .NavalBases, .NavalRepairBases, .NavalRepairQueue, .Ships, .ShipModels, .TaskForces, .Provinces, .FactionMembers, .WarRelations, .Subjects, .RelationLinks]
+        .NavalBattles => [.NavalCombats, .NavalCombatParticipants, .NavalResults]
+        .NavalRegionControl => [.NavalSupremacy, .Countries, .FactionMembers, .Subjects, .WarRelations, .RelationTuples, .AirCountryRelations, .ReservedCountryNaming, .CountryCounterInputs]
+        .NavalLossTotals => [.Countries, .SunkShips, .SunkConvoys]
+        .NavyClasses | .NavyTotals => [.Ships, .TaskForces, .ShipModels, .Countries]
+        .FactionTotals => [.Factions, .FactionMembers, .Countries, .States, .Provinces, .CountryFactories]
+        .CountryGameScores => [.Countries, .CountryGameScoreInputs, .GameScoreMultipliers, .CountryFactories, .AirBaseRegistrations, .AirWingGameScoreStats]
+        .PeaceConferenceSpans | .PeaceOutcomes => [.Countries, .States, .WarRelations, .Subjects, .Politics, .PoliticalParties, .CountryAppearance, .CountryCounterInputs, .Provinces, .PeaceConferences]
+        .PowerDayParts | .PowerHolds | .PowerItems | .PowerSpendCoverage => [.CountryPowerChanges, .CountryPowerDaily, .CountryPowerDailyCosts, .PoliticsCaptureCoverage, .CountryCommandPower]
+        .ResearchAssignments | .ResearchCoverage => [.ResearchInputs, .ResearchTechnologies, .SliceReads, .Countries]
+        .CountryStability => [.CountryStabilityInputs, .Countries, .CountryCommandPower]
+        .StabilityPartKeys | .StabilityParts => [.CountryStabilityInputs, .CountryStabilityLines, .SliceReads, .Countries, .Characters]
+        .ThreatTotals => [.ThreatCountryAggregates]
+        .ThreatEvents => [.ThreatSources]
+        .BalanceDrops => [.Countries]
+        .FeedEvents | .FeedGuarantees | .FeedOpenDecisions | .FeedOpenEvents => [.EventFeedHistory, .Countries, .CountryCounterInputs, .RelationTuples, .CountryPowerChanges, .PoliticsCaptureCoverage]
+        .GroupNames | .GroupSpans | .Groups | .WarEvents => [.HumanControllers, .Factions, .FactionMembers, .WarRelations, .Capitulation]
+        .TagHolders | .TagNames => [.Countries, .CountryLinks]
+        .LookFacts | .LookSpans => [.Countries, .CountryAppearance, .Politics, .PoliticalParties, .Autonomy, .ReservedCountryNaming]
+        .OccupierTotals => [.StateResistance, .States, .StateGarrisons, .Countries]
+        .TerritoryTotals | .TerritoryRegionTotals => [.States, .Provinces, .CountryLinks, .Countries]
+        _ => []
+    }
+}

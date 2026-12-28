@@ -1,0 +1,15 @@
+{
+ "about": "Another size of the window places every widget again and keeps its reading",
+ "from": ["acceptance.rs a_resize_places_every_widget_again_and_keeps_its_reading"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"fixture": "usual"}},
+  {"play": [{"opened": "$(campaign)"}, [2, "settle", 2], {"snapshot": "before"}, {"resize": [1600, 900]}, 2, "settle", 1],
+   "so": [
+    "it.dashboard.generation == before.dashboard.generation and it.dashboard.placed > before.dashboard.placed",
+    "bodies = lambda seen: [drawn.body for drawn in seen.dashboard.widgets]",
+    "bodies(it)[:before.dashboard.visible] == bodies(before)[:before.dashboard.visible]",
+    "all(body in ('picture', 'choose') for body in bodies(it))",
+    "size(it.dashboard.widgets[0].rect)[0] != size(before.dashboard.widgets[0].rect)[0]"]}
+ ]
+}

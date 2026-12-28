@@ -1,0 +1,245 @@
+/// The widgets that can be added to a page or put into an export, by kind, with the words that a search looks through, and that search.
+namespace app.dialogs
+
+/// A view of a kind. `slot`: its place in `Catalogue.views`. `label`: what it is called among the views of its kind: `Over Time`. `has_rows`: rows of bars that one goes down into.
+@derive(Eq)
+pub struct CardView { pub slot: u64, pub label: str, pub icon: draw.icons.Icon, pub has_rows: bool = false }
+/// A kind of widget. `about`: one sentence about it. `measures` and `figures`: the names of what it can show, for the search.
+@derive(Eq)
+pub struct Card { pub kind: str, pub title: str, pub category: str, pub icon: draw.icons.Icon, pub about: Option<str> = .None, pub views: Vec<CardView>, pub measures: Vec<str> = [], pub figures: Vec<str> = [] }
+@derive(Eq)
+pub struct Category { pub name: str, pub icon: draw.icons.Icon }
+/// All kinds in the order in which they are offered. Rust makes this list anew in every frame in which the dialog is open; ours is made once.
+///
+/// `places`: for each of `Catalogue.views` its card and its place among the views of that.
+pub struct Shelf { pub cards: Vec<Card>, pub categories: Vec<Category>, places: Vec<(u64, u64)> }
+/// Without widgets, as long as there is no catalogue.
+pub fn Shelf.new() -> Shelf { Shelf { cards: [], categories: [], places: [] } }
+
+/// What the tables of the app say of a view and of a kind beside the catalogue. `label`: nothing for a view that they don't know.
+pub struct ViewFacts { pub label: Option<str> = .None, pub icon: draw.icons.Icon, pub has_rows: bool = false }
+pub struct KindFacts { pub icon: draw.icons.Icon, pub about: Option<str> = .None, pub measures: Vec<str> = [], pub figures: Vec<str> = [] }
+priv const MAP_LABEL: str = "Map"
+/// The list for the app. Some 12 ms, nearly all of it the names of measures and figures (`Kinds.names`, 0.1 ms for each of 118 kinds): too long for a turn. It is only sums, so make it once in
+/// a task when the app starts; the views and their words are the same in every campaign.
+///
+///     let shelf = Shelf.of(kinds, app.pages().catalogue())
+pub fn Shelf.of(kinds: dash.kinds.Kinds, catalogue: settings.pages.Catalogue) -> Shelf { Shelf.made(catalogue, { name => dash.kinds.category_icon(name) }, { kind => kind_facts(kinds, kind) }, { own => view_facts(kinds, own) }) }
+priv fn kind_facts(kinds: dash.kinds.Kinds, kind: str) -> KindFacts {
+    let known = KindFacts { icon: dash.kinds.kind_icon(kind), about: dash.kinds.about(kind) }
+    if kinds.names(kind) is .Some(names) {
+        known.measures = names.measures.clone()
+        known.figures = names.figures.clone()
+    }
+    known
+}
+priv fn view_facts(kinds: dash.kinds.Kinds, own: settings.pages.ViewRef) -> ViewFacts {
+    let facts = ViewFacts { icon: dash.kinds.icon(own) }
+    if kinds.at(own) is .Some(at) {
+        facts.label = .Some(kinds.label(at).to_owned())
+        facts.has_rows = kinds.sheet(at).family is .Bars
+    }
+    facts
+}
+/// The same out of what is known beside the catalogue, for `Shelf.of` and for tests. What it costs is what `of_kind` costs.
+pub fn Shelf.made(catalogue: settings.pages.Catalogue, icon_of: (str) -> draw.icons.Icon, of_kind: (str) -> KindFacts, of_view: (settings.pages.ViewRef) -> ViewFacts) -> Shelf {
+    let shelf = Shelf.new()
+    for slot in 0..catalogue.views.len() {
+        let entry: view settings.pages.ViewEntry = catalogue.views[slot]
+        let kind: str = entry.view.kind.clone()
+        let held = shelf.cards.find_index({ own => own.kind == kind })
+        let at = held ?? shelf.cards.len()
+        if held.is_none() {
+            let known = of_kind(kind)
+            shelf.cards.push(Card { kind, title: entry.title.clone(), category: entry.category.clone(), icon: known.icon, about: known.about.clone(), views: [], measures: known.measures.clone(), figures: known.figures.clone() })
+        }
+        let known = of_view(entry.view)
+        let label: str = if known.label is .Some(own) { own.clone() } else if entry.is_map { MAP_LABEL.clone() } else { entry.title.clone() }
+        let place = (at, shelf.cards[at].views.len())
+        shelf.places.push(place)
+        shelf.cards[at].views.push(CardView { slot, label, icon: known.icon, has_rows: known.has_rows })
+        if !shelf.categories.any({ own => own.name == entry.category }) { shelf.categories.push(Category { name: entry.category.clone(), icon: icon_of(entry.category) }) }
+    }
+    shelf
+}
+priv fn Shelf.place(shelf: Shelf, catalogue: settings.pages.Catalogue, wanted: settings.pages.ViewRef) -> Option<(u64, u64)> {
+    for slot in 0..std.num.min(shelf.places.len(), catalogue.views.len()) { if catalogue.views[slot].view == wanted { return .Some(shelf.places[slot]) } }
+    .None
+}
+/// The label of a view, its title where it has none, and nothing for one that isn't there. A look into a short list.
+pub fn Shelf.label(shelf: Shelf, catalogue: settings.pages.Catalogue, wanted: settings.pages.ViewRef) -> str { if shelf.place(catalogue, wanted) is .Some(at) { shelf.cards[at.0].views[at.1].label.clone() } else { "" } }
+/// The icon in a widget's header: that of its view, else of its kind.
+fn Shelf.icon(shelf: Shelf, catalogue: settings.pages.Catalogue, wanted: settings.pages.ViewRef) -> draw.icons.Icon {
+    if shelf.place(catalogue, wanted) is .Some(at) { return shelf.cards[at.0].views[at.1].icon }
+    for card in shelf.cards { if card.kind == wanted.kind { return card.icon } }
+    .Grid
+}
+
+/// One entry of the list: a kind with all of its views, or in the gallery one view by itself.
+@derive(Copy, Eq)
+struct Offer { card: u64, view: Option<u64> = .None }
+fn Shelf.offers(shelf: Shelf, is_gallery: bool) -> Vec<Offer> { if is_gallery { [Offer { card: place.0, view: .Some(place.1) } for place in shelf.places] } else { [Offer { card } for card in 0..shelf.cards.len()] } }
+/// Which of its card's views it has: from, to.
+fn Shelf.span(shelf: Shelf, offer: Offer) -> (u64, u64) { if offer.view is .Some(at) { (at, at + 1) } else { (0, shelf.cards[offer.card].views.len()) } }
+/// A view by itself is named by its own title.
+fn Shelf.title(shelf: Shelf, catalogue: settings.pages.Catalogue, offer: Offer) -> view str from { shelf, catalogue } { if offer.view is .Some(at) { catalogue.views[shelf.cards[offer.card].views[at].slot].title } else { shelf.cards[offer.card].title } }
+
+/// What the recording and the page say of each view, by its place in `Catalogue.views`: `blocked`, why it can't be shown, as a place in `Given.unavailable`; `placed`, how often the page
+/// has it.
+struct Stock { blocked: Vec<Option<u64>>, placed: Vec<u32> }
+/// 20 us: once for each time that the dialog is built.
+fn Stock.of(catalogue: settings.pages.Catalogue, unavailable: [(settings.pages.ViewRef, str)], placements: [settings.pages.Placement]) -> Stock {
+    let stock = Stock { blocked: Vec.filled(catalogue.views.len(), Option<u64>.None), placed: Vec.filled(catalogue.views.len(), 0u32) }
+    for slot in 0..catalogue.views.len() {
+        let wanted: view settings.pages.ViewRef = catalogue.views[slot].view
+        for at in 0..unavailable.len() { if unavailable[at].0 == wanted { stock.blocked[slot] = .Some(at) } }
+        for placement in placements { if placement.view == wanted { stock.placed[slot] += 1 } }
+    }
+    stock
+}
+fn Stock.has(stock: Stock, slot: u64) -> bool { stock.blocked[slot].is_none() }
+/// Whether any of its views can be shown, the first of those, and how many widgets of it the page has.
+fn Shelf.is_available(shelf: Shelf, offer: Offer, stock: Stock) -> bool {
+    let (from, to) = shelf.span(offer)
+    for at in from..to { if stock.has(shelf.cards[offer.card].views[at].slot) { return true } }
+    false
+}
+fn Shelf.first(shelf: Shelf, offer: Offer, stock: Stock) -> u64 {
+    let (from, to) = shelf.span(offer)
+    for at in from..to { if stock.has(shelf.cards[offer.card].views[at].slot) { return at } }
+    from
+}
+fn Shelf.placed(shelf: Shelf, offer: Offer, stock: Stock) -> u32 {
+    let (from, to) = shelf.span(offer)
+    let count: u32 = 0
+    for at in from..to { count += stock.placed[shelf.cards[offer.card].views[at].slot] }
+    count
+}
+
+// The search.
+
+/// A piece of a text, by its bytes.
+@derive(Copy, Eq)
+struct Piece { from: u64, to: u64 }
+/// A letter without regard to its size. İ is an i, as in the first letter of what Rust makes of it.
+priv fn folded(letter: u32) -> u32 { if letter == 0x130 { 0x69 } else { std.text.lower_char(std.text.Char(letter)) } }
+/// The letters that are searched for, and none for an empty search.
+fn letters_of(query: str) -> Vec<u32> { [folded(letter) for letter in game.text.trim(query).chars()] }
+/// Where the letters end that begin at `from`, if they are the wanted ones.
+priv fn runs_to(text: str, from: u64, wanted: [u32]) -> Option<u64> {
+    let at = from
+    for own in wanted {
+        if at >= text.len() { return .None }
+        let letter = std.text.decode_char(text, at)
+        if folded(letter.c) != own { return .None }
+        at += letter.len
+    }
+    .Some(at)
+}
+fn holds(text: str, wanted: [u32]) -> bool {
+    if wanted.is_empty() { return false }
+    let at: u64 = 0
+    while at < text.len() {
+        if runs_to(text, at, wanted) is .Some(_) { return true }
+        at += std.text.decode_char(text, at).len
+    }
+    false
+}
+/// Every place where a text has them, none of which overlap.
+fn hits_in(text: str, wanted: [u32]) -> Vec<Piece> {
+    let out: Vec<Piece> = []
+    if wanted.is_empty() { return out }
+    let at: u64 = 0
+    while at < text.len() {
+        if runs_to(text, at, wanted) is .Some(to) {
+            out.push(Piece { from: at, to })
+            at = to
+        } else { at += std.text.decode_char(text, at).len }
+    }
+    out
+}
+
+/// Why something is among the results: by its own name or that of a view, or by the names of what it can show.
+@derive(Eq)
+enum Found { Named, Measure(Vec<str>), Figure(Vec<str>) }
+/// The first view whose name has them.
+fn Shelf.matching(shelf: Shelf, catalogue: settings.pages.Catalogue, offer: Offer, wanted: [u32]) -> Option<u64> {
+    if wanted.is_empty() { return .None }
+    let (from, to) = shelf.span(offer)
+    for at in from..to { if holds("${shelf.title(catalogue, offer)} ${shelf.cards[offer.card].views[at].label}", wanted) { return .Some(at) } }
+    .None
+}
+fn Shelf.found(shelf: Shelf, catalogue: settings.pages.Catalogue, offer: Offer, wanted: [u32]) -> Option<Found> {
+    if wanted.is_empty() || holds(shelf.title(catalogue, offer), wanted) || shelf.matching(catalogue, offer, wanted).is_some() { return .Some(.Named) }
+    let measures: Vec<str> = [name.clone() for name in shelf.cards[offer.card].measures if holds(name, wanted)]
+    if !measures.is_empty() { return .Some(.Measure(measures)) }
+    let figures: Vec<str> = [name.clone() for name in shelf.cards[offer.card].figures if holds(name, wanted)]
+    if figures.is_empty() { .None } else { .Some(.Figure(figures)) }
+}
+/// The view that is shown of it when nobody chose one: the one that was found, if the recording has it.
+fn Shelf.preferred(shelf: Shelf, catalogue: settings.pages.Catalogue, offer: Offer, wanted: [u32], stock: Stock) -> u64 {
+    if shelf.matching(catalogue, offer, wanted) is .Some(at) && stock.has(shelf.cards[offer.card].views[at].slot) { return at }
+    shelf.first(offer, stock)
+}
+
+const MEASURE_LINE: str = "Measure:"
+const FIGURE_LINE: str = "Figure:"
+/// The smaller line below its title, and from where in it the search is marked. `most`: so many views are named.
+fn Shelf.line(shelf: Shelf, offer: Offer, found: Option<view Found>, most: u64) -> (str, u64) {
+    if found is .Some(own) {
+        match own {
+            .Measure(names) => return ("$MEASURE_LINE ${std.text.join(names, ", ")}", MEASURE_LINE.len() + 1)
+            .Figure(names) => return ("$FIGURE_LINE ${std.text.join(names, ", ")}", FIGURE_LINE.len() + 1)
+            .Named => {}
+        }
+    }
+    let (from, to) = shelf.span(offer)
+    let labels: Vec<str> = [shelf.cards[offer.card].views[at].label.clone() for at in from..std.num.min(from + most, to)]
+    let line = std.text.join(labels, " · ")
+    if to - from > most { line.push(" · ${to - from - most} More") }
+    (line, 0)
+}
+
+@derive(Eq)
+enum Filter { All, OnPage, Category(str) }
+struct Group { category: str, offers: Vec<Offer> }
+/// What is listed, in groups by category: the results that the filter lets through. What is called exactly as the search comes first, and so does its group.
+fn Shelf.listing(shelf: Shelf, catalogue: settings.pages.Catalogue, offers: [Offer], founds: [Option<Found>], query: str, filter: Filter, stock: Stock) -> Vec<Group> {
+    let groups: Vec<Group> = []
+    for i in 0..offers.len() {
+        if founds[i].is_none() { continue }
+        let category: view str = shelf.cards[offers[i].card].category
+        let is_kept = match filter {
+            .All => true
+            .OnPage => shelf.placed(offers[i], stock) > 0
+            .Category(name) => category == name
+        }
+        if !is_kept { continue }
+        if groups.is_empty() || groups[groups.len() - 1].category != category { groups.push(Group { category: category.to_owned(), offers: [] }) }
+        let last = groups.len() - 1
+        groups[last].offers.push(offers[i])
+    }
+    let name: str = "${game.text.trim(query)}"
+    if name.is_empty() { return groups }
+    let is_exact = [std.text.eq_ignore_ascii_case(shelf.title(catalogue, offer), name) for offer in offers]
+    for group in mut groups { group.offers = exact_first(group.offers, { offer => is_exact[offers.find_index({ own => own == offer }) ?? 0] }) }
+    let (first, rest): (Vec<Group>, Vec<Group>) = ([], [])
+    for group in move groups { if is_exact[offers.find_index({ own => own == group.offers[0] }) ?? 0] { first.push(group) } else { rest.push(group) } }
+    first.append_move(move rest)
+    first
+}
+priv fn exact_first(offers: Vec<Offer>, is_exact: (Offer) -> bool) -> Vec<Offer> {
+    let out: Vec<Offer> = [own for own in offers if is_exact(own)]
+    for own in offers { if !is_exact(own) { out.push(own) } }
+    out
+}
+/// Whether the groups have their titles, and what the head of the list says.
+fn has_headings(query: str, filter: Filter) -> bool { !game.text.trim(query).is_empty() || !(filter is .Category(_)) }
+fn listing_title(query: str, filter: Filter) -> str {
+    if !game.text.trim(query).is_empty() { return "Results For “${game.text.trim(query)}”" }
+    match filter {
+        .All => ALL_WIDGETS
+        .OnPage => ON_THIS_PAGE
+        .Category(name) => name.clone()
+    }
+}

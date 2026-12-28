@@ -1,0 +1,137 @@
+namespace record.file
+
+/// Goes through every epoch of a recording. Its trace, replayed to an hour, must give the cells that a read of that hour gives. Of a long epoch
+/// these are 50 hours, the last one among them: `parity_p2 traces` goes through all.
+priv fn traces_are_reads(path: str) -> (u64, u64, u64) needs { Reading, std.tasks.Tasks } fails { Refused, NotOpened } {
+    let unpacker = Unpacker.open()
+    defer unpacker.close()
+    let on = Recording.open_runs(path, .Today, mut unpacker)?
+    defer on.close()
+    let walker = on.container.walker()
+    defer walker.close()
+    let (hours, texts, wrong) = (0u64, 0u64, 0u64)
+    for run in on.runs {
+        for table in run.directory.tables {
+            if table.shape == .Log { continue }
+            for column in table.columns {
+                for year in 0..column.years.len() + 1 {
+                    let list = on.container.epochs_written(column, year, column.years.len(), mut unpacker)?
+                    for entry in list.entries {
+                        let place = EpochPlace { entry, parts: list.parts_of(entry).to_vec() }
+                        let wanted = Chunks.for_rows(table.rows())
+                        walker.walk(on.container, place, wanted)?
+                        let sections = on.container.sections([part.section.extent for part in place.parts], mut unpacker)
+                        let step = (entry.last - entry.first) / 50 + 1
+                        for back in 0..(entry.last - entry.first) / step + 1 {
+                            let hour = entry.last - back * step
+                            let read = sections.cells_in(entry, place.parts, hour, wanted)?
+                            if is_at(walker.trace, hour, read) { hours += 1 } else { wrong += 1 }
+                        }
+                        if walker.trace.kind == .Bytes { texts += 1 }
+                    }
+                }
+            }
+        }
+    }
+    (hours, texts, wrong)
+}
+
+/// Whether the trace has these cells at `hour`.
+priv fn is_at(trace: Trace, hour: i32, plane: Plane) -> bool {
+    let now = Vec.filled(std.num.max(trace.rows(), plane.len()), 0u32)
+    for row in 0..trace.start.len() { now[row] = trace.start[row] }
+    let changes = trace.changes()
+    let at: u64 = 0
+    for run in trace.runs {
+        for _ in 0..run.changes {
+            if trace.first + (changes[at] >> 32).to_i32() <= hour { now[run.row.to_u64()] = changes[at].to_u32() }
+            at += 1
+        }
+    }
+    if at != changes.len() || trace.kind != plane.kind { return false }
+    for row in 0..now.len() {
+        let cell = now[row].to_u64()
+        let state = trace.cells.states[cell]
+        if state != plane.state(row) { return false }
+        if state == .Value && trace.kind == .Bytes {
+            if trace.cells.bytes(cell) != plane.bytes(row) { return false }
+        } else if state.carries() && trace.cells.numbers[cell] != plane.numbers[row] { return false }
+    }
+    true
+}
+
+test "a trace holds the cells of its hours" {
+    let (following, extremes) = provide { std.sys.Host } { (std.sys.Fs.read("pkg/record/vectors/following.recording")?, std.sys.Fs.read("pkg/record/vectors/extremes.recording")?) }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("following", following)?
+        std.sys.Fs.write("extremes", extremes)?
+        let (hours, texts, wrong) = traces_are_reads("following")?
+        assert hours > 1_000 && texts > 0 && wrong == 0
+        let (more, _, bad) = traces_are_reads("extremes")?
+        assert more > 100 && bad == 0
+    }
+}
+
+test "cells have one number each, however far apart their values lie" {
+    let book = CellBook.new()
+    let numbers: Vec<i64> = [0, 1, -1, 16_383, 16_384, std.i64.MAX, std.i64.MIN, 1 << 62]
+    for i in 0i64..5_000 { numbers.push(i * 1_000_003) }
+    for round in 0..2 {
+        let cells = [book.value(number) for number in numbers]
+        for i in 0..numbers.len() { assert book.states[cells[i].to_u64()] == .Value && book.numbers[cells[i].to_u64()] == numbers[i] && book.value(numbers[i]) == cells[i] }
+        // A reason is no value, also when it is the same number, and an unknown cell has none.
+        for reason in [0i64, 3, 16_384, 1 << 62] {
+            let missing = book.empty(.Missing, reason)
+            assert book.states[missing.to_u64()] == .Missing && book.numbers[missing.to_u64()] == reason && missing != book.value(reason) && missing == book.empty(.Missing, reason)
+        }
+        assert book.empty(.Unrecorded, 7) == book.empty(.Unrecorded, 8) && book.empty(.Absent, 9) == 0
+        let _ = round
+        book.clear()
+        assert book.len() == 1 && book.value(5) == 1
+        book.clear()
+    }
+}
+
+test "texts that share a check are told apart" {
+    let (one, other) = (Vec.zeroed_u8(16), Vec.zeroed_u8(16))
+    // The highest bit of a word and the one 29 places on in the next cancel out.
+    other[7] = 0x80
+    other[11] = 0x10
+    assert one != other && check_of(one) == check_of(other)
+    let book = CellBook.new()
+    let (first, second) = (book.text(one)?, book.text(other)?)
+    assert first != second && book.text(one)? == first && book.text(other)? == second
+    assert book.bytes(first.to_u64()) == one && book.bytes(second.to_u64()) == other && book.bytes(0).is_empty()
+    for round in 0..2 {
+        let _ = round
+        for i in 0u32..2_000 {
+            let own: Vec<u8> = []
+            own.push_u32_le(i)
+            assert book.text(own)? == i + 3
+        }
+    }
+}
+
+/// `packed_at` bit by bit.
+priv fn bits_at(bytes: [u8], width: u64, at: u64) -> u64 {
+    let value: u64 = 0
+    for bit in 0..width { value |= (bytes[(at * width + bit) / 8].to_u64() >> (at * width + bit) % 8 & 1) << bit }
+    value
+}
+
+test "numbers packed at any width come out whole" {
+    let bytes: Vec<u8> = [(i * 167 + 41 & 0xff).to_u8() for i in 0u64..97]
+    for width in 1u64..65 { for at in 0..97 * 8 / width { assert packed_at(bytes, width, at) == bits_at(bytes, width, at) } }
+}
+
+test "a book of many texts has room for many reasons" {
+    let book = CellBook.new()
+    for i in 0u32..20_000 {
+        let own: Vec<u8> = []
+        own.push_u32_le(i)
+        let _ = book.text(own)?
+    }
+    let first = book.empty(.Missing, 0)
+    for reason in 1i64..200 { assert book.empty(.Missing, reason) == first + reason.to_u32() }
+    assert book.len() == 20_201 && book.empty(.Missing, 77) == first + 77
+}

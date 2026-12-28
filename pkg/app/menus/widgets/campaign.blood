@@ -1,0 +1,71 @@
+/// Which campaign a widget reads: the one of the page, another that is open, or a recording of the library, which is opened for it.
+namespace app.menus.widgets
+
+fn WidgetMenus.campaign_row(mut w: WidgetMenus, mut m: app.menus.Menu, of: Of, given: Given) needs { draw.text.Measure } {
+    let label = campaign_label(given.app, of.placement.reads)
+    let what: SubOf = .Campaign
+    let trigger = app.menus.Trigger { label: campaign_control(label), shown: label, is_open: w.is_open_sub(what.key(of.key)) }
+    m.setting_row(of.key.child("campaign"), app.menus.Row { label: CAMPAIGN }, { mut m => w.on(m.trigger(what.button(of.key), trigger), .Sub(.Campaign)) })
+}
+/// Whether a recording has these words in its name or in that of its folder. `words`: in small letters.
+priv fn is_found(entry: settings.library.Entry, words: str) -> bool {
+    if words.is_empty() || game.text.lower(entry.name).contains(words) { return true }
+    let (_, folder) = entry.path.names()
+    if folder is .Some(own) { game.text.lower(own.to_owned()).contains(words) } else { false }
+}
+fn WidgetMenus.campaign_menu(mut w: WidgetMenus, mut m: app.menus.Menu, of: Of, given: Given) needs { draw.text.Measure } {
+    let root = SubOf.Campaign.key(of.key)
+    let (campaigns, notes) = (given.app.campaigns(), given.app.notes().value())
+    let hint: str = if campaigns.shown() is .Some(shown) { "Now ${notes.name_of(shown.recording)}" } else { CURRENT_CAMPAIGN }
+    let is_shown = of.placement.reads is .Shown
+    w.on(m.item(root.child("shown"), app.menus.Item { label: THIS_CAMPAIGN, icon: .Some(.Star), hint: .Some(hint), is_chosen: .Some(is_shown) }), .Set { changes: if is_shown { [] } else { [.Reads(.Shown)] }, closes: true })
+    let has_open = false
+    for role in campaigns.roles() {
+        let .Some(slot) = campaigns.slot(role) else { continue }
+        let .Some(open) = slot.open_now() else { continue }
+        if !has_open { m.caption(OPEN_CAMPAIGNS) }
+        has_open = true
+        let is_on = of.placement.reads == settings.pages.Reads.Role(role)
+        let row = m.item(root.child(("role", role.number)), app.menus.Item { label: notes.name_of(open.recording).to_owned(), icon: .Some(.Flag), is_chosen: .Some(is_on) })
+        w.on(row, .Set { changes: if is_on { [] } else { [.Reads(.Role(role))] }, closes: true })
+    }
+    for role in campaigns.roles() {
+        let .Some(slot) = campaigns.slot(role) else { continue }
+        if slot.state() is .Opening { .. } { loading_note(mut m, slot.path()) }
+    }
+    let entries = given.app.library().entries()
+    let is_reading = given.app.library().state() is .Reading { .. }
+    if entries.is_empty() {
+        if is_reading { padded(mut m, { mut m => m.note(READING_FOLDER) }) }
+        return
+    }
+    w.other_campaigns(mut m, of, given, entries, is_reading)
+}
+priv fn loading_note(mut m: app.menus.Menu, path: Option<view settings.paths.Path>) needs { draw.text.Measure } {
+    let stem: str = ""
+    if path is .Some(own) { if own.stem() is .Some(name) { stem = name.to_owned() } }
+    padded(mut m, { mut m => m.note("Loading $stem…") })
+}
+/// The recordings that are not open. With many of them there is a search.
+priv fn WidgetMenus.other_campaigns(mut w: WidgetMenus, mut m: app.menus.Menu, of: Of, given: Given, entries: [settings.library.Entry], is_reading: bool) needs { draw.text.Measure } {
+    let root = SubOf.Campaign.key(of.key)
+    let campaigns = given.app.campaigns()
+    m.caption(OPEN_ANOTHER)
+    let words: str = ""
+    if entries.len() > m.kit.c.campaign_search_from_count.to_u64() {
+        let search = root.child("search")
+        padded(mut m, { mut m => { let _ = m.search(search, app.menus.Search { name: FIND_RECORDING, placeholder: FIND_RECORDING, is_plain: true }) } })
+        m.wants_keys(search)
+        words = game.text.lower("${game.text.trim(m.text_in(search))}")
+    }
+    m.scroll(root.child("scroll"), m.kit.c.sub_popover_scroll_height) { mut m =>
+        let has_any = false
+        for at in 0..entries.len() {
+            let own: view settings.library.Entry = entries[at]
+            if campaigns.holding(own.path) is .Some(_) || !is_found(own, words) { continue }
+            has_any = true
+            w.on(m.item(root.child(("recording", own.path.text.clone())), app.menus.Item { label: own.name.clone(), icon: .Some(.Folder) }), .Assign(own.path.clone()))
+        }
+        if !has_any && !is_reading { padded(mut m, { mut m => m.note(if words.is_empty() { ALL_OPEN } else { app.menus.NO_MATCHING_CHOICES }) }) }
+    }
+}

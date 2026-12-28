@@ -1,0 +1,32 @@
+/// How two sides compare, in figures and in names.
+namespace widget.bars
+
+priv fn over_left(left: i64, right: i64) -> Quotient { Quotient.of(widget.family.counted(left), widget.family.counted(right)) }
+test "the right side is divided by the left one" {
+    assert over_left(2, 3).text(1) == "1.5" && over_left(4, 1).text(2) == "0.25"
+    assert over_left(0, 3) is .Undivided && over_left(-2, 3) is .Undivided && over_left(0, 3).text(1) == value.missing.BLANK
+    let lost: value.Value<value.number.Fixed> = value.not_recorded(value.Reason.of("lost"))
+    let .Unknown(why) = Quotient.of(widget.family.counted(2), lost) else { assert false; return }
+    assert why.text() == "lost"
+    let some: value.Value<value.number.Fixed> = .Part { value: value.number.Fixed.integer(3), reason: value.Reason.of("some"), bound: .AtLeast }
+    let least = Quotient.of(widget.family.counted(2), some)
+    assert least is .AtLeast { .. } && least.text(1) == "1.5"
+}
+test "ratios stand in their order, and rows without one at the end either way" {
+    let (small, large, none) = (over_left(2, 3), over_left(1, 3), over_left(0, 1))
+    assert small.compare(large, .Ascending) is .Less && small.compare(large, .Descending) is .Greater && small.compare(small, .Ascending) is .Equal
+    assert none.compare(small, .Ascending) is .Greater && none.compare(small, .Descending) is .Greater && small.compare(none, .Descending) is .Less && none.compare(none, .Descending) is .Equal
+}
+test "two names lose the words they share, unless nothing would be left of one" {
+    assert told_apart("German Army Losses", "Soviet Army Losses") == ("German", "Soviet")
+    assert told_apart("Losses On Land", "Losses At Sea") == ("On Land", "At Sea")
+    assert told_apart("Losses", "Enemy Losses") == ("Losses", "Enemy Losses")
+    assert ratio_name("Own Losses", "Enemy Losses") == "Enemy ÷ Own"
+}
+test "heads from the longest to the shortest" {
+    let three: Vec<(str, str)> = [("German Army Losses", "Soviet Army Losses"), ("German Losses", "Soviet Losses"), ("German", "Soviet")]
+    assert paired_heads("German Army Losses", "Soviet Army Losses") == three
+    let two: Vec<(str, str)> = [("Own Losses", "Enemy Losses"), ("Own", "Enemy")]
+    assert paired_heads("Own Losses", "Enemy Losses") == two
+    assert paired_heads("Losses", "Gains").len() == 1
+}

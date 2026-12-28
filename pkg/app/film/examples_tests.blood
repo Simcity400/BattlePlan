@@ -1,0 +1,186 @@
+/// The examples of the signatures, as A7 and the commands call them. They are never run, because they need a card, a campaign and the game's files: they are here for the compiler, which looks
+/// into a function only once somebody calls it.
+namespace app.film
+
+/// An answer that an example would look at.
+priv fn look_at(_answer: bool) {}
+
+/// The user has pressed Export, and his film gets a hand of its own on the recording and the card.
+priv fn started(mut own: app.turn.App, job: settings.export.Job, lent: AppLent, role: settings.campaigns.Role, move to: std.sync.Sink<app.turn.Apart>, move protection: dash.files.Protection) -> Option<Recipe> needs { app.turn.Drawing } {
+    look_at(own.lend_out(role, move to))
+    let read = try Recipe.of(job, lent, .Dialog, Writes { overwrite: .Confirmed, protection })
+    match move read {
+        .Ok(recipe) => .Some(move recipe)
+        .Err(refused) => {
+            look_at(refused.why.is_empty())
+            .None
+        }
+    }
+}
+/// One step of a film between two turns of the window, with the jobs of its map and the pictures of its widgets.
+priv fn filmed(mut film: Film, tools: Tools, world: MapLent, mut jobs: Vec<map.input.MapJob>, move loaded: Vec<campaign.art.Loaded>) -> bool needs { Painting } {
+    film.take_pictures(move loaded)
+    let stepped = film.step(tools, .Some(world))
+    while film.next_job(world) is .Some(job) { jobs.push(move job) }
+    look_at(film.orders().is_empty() && film.wants(7) && film.waits_for() is .None)
+    look_at(film.next_look(std.sys.Clock.now()) is .Some(_) || film.is_on_card())
+    if stepped is .Waits { film.give_up() }
+    stepped is .Over
+}
+/// Between two rounds, while nobody is lent the still map: what a film, the dialog's picture and a still asked for goes into it, each is told so, and leaders of whom it has not heard are named to it.
+priv fn settled(mut film: Film, mut studio: Studio, mut stills: Stills, move arrived: Vec<map.input.MapDone>, mut parts: map.world.Parts, basis: map.world.Basis, mut card: wgpu.Card) -> Vec<str> needs { wgpu.Gpu } {
+    let (notes, tickets): (Vec<str>, Vec<u64>) = ([], [done.ticket for done in arrived])
+    for done in move arrived {
+        done.arrive(mut parts, mut card, mut notes) catch {
+            content.Failure { why, .. } => notes.push(why)
+            wgpu.CardFault { why, .. } => notes.push(why)
+        }
+    }
+    for ticket in tickets {
+        film.has_arrived(ticket)
+        studio.has_arrived(ticket)
+        stills.has_arrived(ticket)
+    }
+    if film.has_to_teach() { film.teach(mut parts, basis) }
+    if studio.has_to_teach() { studio.teach(mut parts, basis) }
+    if stills.has_to_teach() { stills.teach(mut parts, basis) }
+    notes
+}
+/// The other half, on its own task, and what comes of it.
+priv fn reeled(move reel: Reel, exit: record.settings.Exit, protection: dash.files.Protection) -> str needs { app.film.encoder.Encoding, record.file.Reading, sys.places.Native, sys.files.Native, sys.maths.C64 } {
+    let end = reel.run(app.film.encoder.Worker.this_program("battleplan.exe"), exit, { news => match news {
+        .Room => {}
+        .Progress(progress) => look_at(progress.frame == progress.frames)
+        .Note(line) => look_at(line.is_empty())
+        .Picture { frame, bytes, .. } => look_at(frame.is_card() || frame.hour() > 0 && bytes.is_empty())
+    } })
+    match move end {
+        .Finished(film) => film.path.clone()
+        .Failed { why, partial } => {
+            for one in move partial { kept(move one, exit, protection) }
+            why.why.clone()
+        }
+        .GivenUp => ""
+        .Measured(need) => if need.h264 is .Some(_) { "measured" } else { "" }
+    }
+}
+priv fn kept(move partial: Partial, exit: record.settings.Exit, protection: dash.files.Protection) needs { std.sys.Fs, sys.places.Native, sys.files.Native } {
+    if partial.through < 0 {
+        partial.discard()
+        return
+    }
+    let saved = try partial.save(exit, protection)
+    look_at(saved is .Ok(_))
+}
+
+/// The export dialog in a turn.
+priv fn previewed(mut studio: Studio, lent: AppLent, held: app.turn.Held, world: MapLent, text: glyph.Text, mut shelf: campaign.art.Shelf, mut store: draw.card.Store, mut card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, bounds: app.menus.Bounds, theme: draw.style.Theme) needs { Painting } fails { wgpu.CardFault } {
+    studio.follow(lent, .Some(held.campaign.lines[0]), mut store, mut ring)
+    match studio.draw(lent, held, .Some(world), text, mut shelf, mut store, mut card, mut ring, mut frame)? {
+        .Drawn | .Same => look_at(studio.is_whole())
+        .Refused(why) => look_at(why.is_empty())
+        .Waits => {}
+    }
+    let shown = studio.given(theme, bounds, [])
+    look_at(shown.preview is .Some(_) && shown.need is .None)
+    look_at(studio.page() is .Some(_) && studio.place() is .Some(_))
+    if studio.next_errand(.Some(held), .Some(world)) is .Some(errand) { look_at(errand is .Units { .. }) }
+    if studio.next_measure(lent) is .Some(recipe) { look_at(recipe.shows_map() && !recipe.datasets(lent.tools).is_empty()) }
+    if !studio.wants_measure() { studio.measured(.Err("the encoder is gone")) }
+}
+/// A gesture over the preview.
+priv fn gestured(gesture: settings.export.Gesture, job: settings.export.Job, world: MapLent) -> bool needs { sys.maths.C } { reframed(gesture, job, world.given.world.basis()) is .Some(_) }
+
+/// The sea below a battle's window, and a framing's small picture.
+priv fn stills(mut own: Stills, mut studio: Studio, lent: AppLent, held: app.turn.Held, world: MapLent, mut card: wgpu.Card, mut ring: wgpu.Ring) -> Option<Still> needs { Painting } fails { wgpu.CardFault } {
+    if studio.next_still() is .Some(ask) { own.ask(ask) }
+    own.ask(StillAsk { ticket: 3, branch: 1, hour: 60_000_000, size: MAP_STILL, options: settings.map.ViewerOptions.new() })
+    let done = own.step(lent, held, world, mut card, mut ring)?
+    if own.is_idle() { own.forget(3) }
+    let .Some(own_one) = move done else { return .None }
+    let StillDone { still, .. } = move own_one
+    match move still { .Ok(picture) => .Some(move picture), .Err(_) => .None }
+}
+
+/// A camera that follows a front.
+priv fn front(on: record.file.Recording, line: record.hour.Line, world: map.world.World) -> Option<[f32; 4]> needs { record.file.Reading, std.tasks.Tasks } fails { content.Refused, NoGround } {
+    let land = map.input.land_provinces(world)?
+    let spec = settings.export.CameraSpec { follow: .Front, country: .Some("GER"), ..settings.export.CameraSpec.new() }
+    let ground = ground_at(on, line, 60_000_000, spec, land)?
+    if ground.is_front { .Some(ground.box) } else { .None }
+}
+
+/// A job of the export dialog beside the frames, and the hours of a camera that follows a unit.
+priv fn sought(mut studio: Studio, move errand: Errand, stop: record.write.Stop) needs { app.film.encoder.Encoding, record.file.Reading } { studio.take(errand.run(stop)) }
+priv fn trailed(on: record.file.Recording, line: record.hour.Line, camera: settings.export.CameraSpec, land: [map.input.LandProvince], stop: record.write.Stop) -> u64 needs { record.file.Reading, std.tasks.Tasks } {
+    let seen = grounds_at(on, line, [60_000_000, 60_000_001], camera, land, stop)
+    let lost: u64 = 0
+    for one in seen { if one is .Err(_) { lost += 1 } }
+    lost
+}
+
+/// The pictures of a film, and what the dialog says of its length.
+priv fn scheduled(line: record.hour.Line, config: settings.export.ExportConfig) -> u64 fails { NoSchedule } {
+    let schedule = Schedule.of(line, ScheduleAsk.of(config, .Dialog))?
+    let cursor = schedule.begin()
+    let cards: u64 = 0
+    while cursor.next(schedule) is .Some(frame) { if frame.is_card() { cards += 1 } }
+    look_at(schedule.length(config).frames == schedule.frames && schedule.at_hour(config.from).index == 0)
+    look_at(Schedule.still(line, config.from, 0.5, config.hours_per_second)?.is_still())
+    cards
+}
+
+/// A video from grey pictures, and a loop.
+priv fn encoded(own: settings.choices.ExportBackend, path: str) -> bool needs { app.film.encoder.Encoding } fails { app.film.encoder.EncoderFault, app.film.encoder.NoEncoder } {
+    let stop = app.film.encoder.Stop.new()
+    defer app.film.encoder.Stop.close(move stop)
+    let worker = app.film.encoder.Worker.this_program("battleplan.exe")
+    let ask = app.film.encoder.VideoAsk { size: [64, 36], fps: 30, rate: .Good { crf: 18, bps: bitrate(.High, [64, 36], 30) } }
+    let chosen = app.film.encoder.choose(ask, app.film.encoder.backends_of(own), worker, "$path.probe.mp4", stop)?
+    look_at(chosen.report().is_empty())
+    let encoder = app.film.encoder.Encoder.open(ask, chosen, worker, path, stop)?
+    let grey: Vec<u8> = Vec.filled(64 * 36 * 3 / 2, 128u8)
+    let added = try encoder.add(app.film.encoder.Planes { size: ask.size, row: 64, bytes: grey })
+    if added is .Err(_) {
+        encoder.abort()
+        return false
+    }
+    let label = encoder.finish()?
+    let (gifs, gifs_done) = (std.sync.Channel.unbounded<app.film.encoder.GifJob>(), std.sync.Channel.unbounded<app.film.encoder.GifJob>())
+    let (webps, webps_done) = (std.sync.Channel.unbounded<codec.webp.Job>(), std.sync.Channel.unbounded<codec.webp.Job>())
+    defer std.sync.Channel.release(move gifs)
+    defer std.sync.Channel.release(move gifs_done)
+    defer std.sync.Channel.release(move webps)
+    defer std.sync.Channel.release(move webps_done)
+    let crew = app.film.encoder.LoopCrew { threads: 1, gifs, gifs_done, webp: codec.webp.Crew { threads: 1, jobs: webps, done: webps_done, stop: stop.flag() }, stop: stop.flag() }
+    let packer = app.film.encoder.LoopPacker.open([8, 8], 15, .WebP { quality: 75.0f32, frame_bytes: .None }, .Some("$path.webp"), crew)?
+    for _ in app.film.encoder.loop_order(4, true) {
+        let added = try packer.add(Vec.filled(256, 255u8))
+        if added is .Err(_) {
+            packer.close()
+            return false
+        }
+    }
+    let loop_bytes = packer.finish()?
+    !label.is_empty() && loop_bytes > 0 && app.film.encoder.check_video(path, app.film.encoder.Wanted { frames: 1, fps: 30, size: ask.size }) is .None
+}
+
+/// A command.
+priv fn commanded(film: app.agent.Film, asker: app.agent.Asker) -> str needs { PaintingAlone } fails { app.agent.NotFilmed } { export(film, .None, "1.0.0", asker)?.path.clone() }
+
+test "a film's card is told by the first hour that it leaves out" {
+    let card = FilmFrame { index: 3, seconds: 0.1, shows: .Cut(Cut { from: 10, to: 20 }) }
+    assert card.is_card() && card.hour() == 11
+    let hour = FilmFrame { index: 4, seconds: 0.2, shows: .Hour { hour: 20, fraction: 0.5, begins: true } }
+    assert !hour.is_card() && hour.hour() == 20
+}
+test "the compiler of shaders is looked for beside the program" {
+    let name = if std.os.target() is .Windows { "dxcompiler.dll" } else { "libdxcompiler.so" }
+    assert beside_program("C:/Programs/BattlePlan/battleplan.exe") == "C:/Programs/BattlePlan/$name"
+}
+test "an encoder that is there hides why others are not" {
+    let none = app.pages.Encoders { media_foundation: .Some("no Windows"), ffmpeg: .Some("no FFmpeg") }
+    let both = app.film.encoder.Allowed { backends: [.MediaFoundation, .Ffmpeg] }
+    assert app.film.encoder.why_none(both, none) == .Some("no Windows no FFmpeg")
+    assert app.film.encoder.why_none(both, app.pages.Encoders { media_foundation: .Some("no Windows") }) is .None
+}

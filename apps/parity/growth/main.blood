@@ -1,0 +1,160 @@
+/// What every question of the dashboard costs at one hour, to be held against the same question behind a campaign of another length.
+///
+///     RECORDING HOUR datasets|views PART PARTS [NAME ..]
+///
+/// HOUR `-`: the last one. NAME: only these datasets (`land.losses-months`), or these KIND/VIEW. Each is asked with nothing kept from the one before:
+///
+///     ASK|name|ready ms|first ms|next ms|reads|bytes read|rows
+///
+/// in milliseconds of all processors. `ready`: what is made beside the frames before the first answer (findings that the file lacks, columns that are held). `first`: the answer with the names of
+/// the first forty rows. `next`: the same an hour before it, with what the first one left. `reads`, `bytes read`: what all three took out of the file. No file of the game is opened, so names are
+/// numbers. For `keys` and `kept` see keys.blood, for `logs` logs.blood, for `first` first.blood.
+namespace parity_growth
+
+struct Failed { message: str }
+priv fn failed(why: str) -> Failed { Failed { message: why.clone() } }
+priv const USAGE: str = "RECORDING HOUR datasets|views PART PARTS [NAME ..], logs RECORDING HOUR [NAME ..], first RECORDING HOURS [NAME ..], keys RECORDING, or kept RECORDING"
+priv bundle Reads = { record.file.Reading, std.tasks.Tasks, facts.kit.Content, std.sys.Stdio, sys.process.Native }
+
+priv layer NoGame: facts.kit.Content {}
+
+/// Reads of files, and how many bytes they gave.
+@derive(Copy)
+struct Read { count: u64, bytes: u64 }
+priv layer Counting(read: Shared<Mutex<Read>>): std.sys.Fs needs { std.sys.Fs } {
+    fn read_at(fd: std.os.Fd, at: u64, count: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        let got = std.sys.Fs.read_at(fd, at, count, mut into)?
+        Shared.with_mutex(read) { mut own => {
+            own.count += 1
+            own.bytes += got
+        } }
+        got
+    }
+    ..
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    let args = std.os.args()
+    let read: Shared<Mutex<Read>> = Shared.new_mutex<Read>(Read { count: 0, bytes: 0 })
+    defer Shared.release_mutex(move read)
+    let done = try {
+        if args.len() == 2 && args[0] == "keys" { provide { std.tasks.PoolTasks, codec.zstd.Library } { keys_told(args[1])? }; return 0 }
+        if args.len() == 2 && args[0] == "kept" { provide { std.tasks.PoolTasks, codec.zstd.Library } { kept_told(args[1])? }; return 0 }
+        if args.len() >= 3 && args[0] == "first" { provide { std.tasks.PoolTasks, codec.zstd.Library, sys.process.Native, NoGame } { provide { Counting(read) } { first_told(args[1], args[2], args[3..], read)? } }; return 0 }
+        if args.len() >= 3 && args[0] == "logs" { provide { std.tasks.PoolTasks, codec.zstd.Library, sys.process.Native, NoGame } { provide { Counting(read) } { logs_told(args[1], args[2], args[3..], read)? } }; return 0 }
+        if args.len() < 5 { fail failed(USAGE) }
+        let share = (number_of(args[3])?, number_of(args[4])?)
+        provide { std.tasks.PoolTasks, codec.zstd.Library, sys.process.Native, NoGame } { provide { Counting(read) } { asked(args[0], args[1], args[2] == "views", share, args[5..], read)? } }
+    }
+    if done is .Err(Failed { message }) {
+        std.sys.Stdio.eprintln(message)
+        return 1
+    }
+    0
+}
+priv fn say(text: str) needs { std.sys.Stdio } fails { Failed } { std.sys.Stdio.write_out("$text\n") catch { std.sys.IoError { .. } => fail failed("nobody reads what is printed") } }
+priv fn number_of(text: str) -> u64 fails { Failed } { std.num.parse_u64(text) catch { _ => fail failed("$text is no number") } }
+priv fn ms(nanoseconds: u64) -> str { game.text.fixed(nanoseconds.to_f64() / 1e6, 1) }
+
+priv fn read_so_far(read: Shared<Mutex<Read>>) -> Read { Shared.with_mutex(read) { mut held => held } }
+
+priv enum Subject { Rows(facts.all.Dataset), Drawn(views.all.View) }
+priv fn Subject.name(subject: Subject) -> str {
+    match subject {
+        .Rows(dataset) => if dataset.descriptor().choices.is_empty() { dataset.descriptor().name.clone() } else { "${dataset.descriptor().name}?${dataset.descriptor().choices}" }
+        .Drawn(view) => "${view.sheet().kind}/${view.sheet().view}"
+    }
+}
+
+priv fn asked(path: str, at: str, is_views: bool, share: (u64, u64), names: [str], read: Shared<Mutex<Read>>) needs { Reads } fails { Failed } {
+    let began = sys.process.process_ns()
+    let own = campaign.open.Campaign.start(campaign.open.Opening { path: path.clone(), joins: std.BTreeMap.new() }, record.write.Stop.new()) catch { why => fail failed(why.text()) }
+    defer own.close()
+    let .Some(campaign.open.LineIndex { index: line }) = own.main_line() else { fail failed("$path holds no history") }
+    let (first, last) = (own.lines[line].stretches[0].first, own.lines[line].stretches[own.lines[line].stretches.len() - 1].last)
+    let hour = if at == "-" { last } else { number_of(at)?.to_i32() }
+    say("OPEN|${ms(sys.process.process_ns() - began)}|${last - first + 1} hours|asked at $hour")?
+    let subjects: Vec<Subject> = if is_views { [Subject.Drawn(view) for view in views.all.every_view()] } else { [Subject.Rows(dataset) for dataset in facts.all.every_dataset()] }
+    for place in 0..subjects.len() {
+        let name = subjects[place].name()
+        if place % share.1 != share.0 || !(names.is_empty() || std.slice.any(names, { wanted => name == wanted || name.starts_with("$wanted?") })) { continue }
+        own.release(false)
+        let before = read_so_far(read)
+        let row = match subjects[place] { .Rows(dataset) => rows_of(mut own, line, hour, dataset)?, .Drawn(view) => drawn(mut own, line, hour, view)? }
+        let after = read_so_far(read)
+        say("ASK|$name|${ms(row.ready)}|${ms(row.first)}|${ms(row.next)}|${after.count - before.count}|${after.bytes - before.bytes}|${row.rows}")?
+    }
+}
+
+struct Row { ready: u64, first: u64, next: u64, rows: u64 }
+
+/// A dataset, asked as a table of forty rows or a chart of 400 points is.
+priv fn rows_of(mut own: campaign.open.Campaign, line: u64, hour: i32, dataset: facts.all.Dataset) -> Row needs { Reads } fails { Failed } {
+    let began = sys.process.process_ns()
+    own.show([dataset]) catch { why => fail failed(why.text()) }
+    let ready = sys.process.process_ns()
+    let questions = facts.all.Questions {}
+    match dataset.descriptor().shape {
+        .Log => questions.pages.push(facts.all.PageQuestion { dataset, ask: facts.kit.PageAsk { limit: 40 } })
+        .History => questions.spans.push(facts.all.SpansQuestion { dataset })
+        _ => questions.rows.push(facts.all.Question { dataset })
+    }
+    let out = facts.all.Answers.nothing()
+    let rows = answered(own, line, hour, questions, mut out)?
+    let first = sys.process.process_ns()
+    let _ = answered(own, line, hour - 1, questions, mut out)?
+    Row { ready: ready - began, first: first - ready, next: sys.process.process_ns() - first, rows }
+}
+/// How many rows it has. An hour that no run covers is an answer as well.
+priv fn answered(own: campaign.open.Campaign, line: u64, hour: i32, questions: facts.all.Questions, mut out: facts.all.Answers) -> u64 needs { Reads } fails { Failed } {
+    if (try own.answers(line, hour, questions, mut out)) is .Err(why) { if why is .Gap(_) { return 0 } else { fail failed(why.text()) } }
+    let count: u64 = 0
+    for place in 0..out.of.len() {
+        count += out.of[place].answer.keys.len()
+        let rows: Vec<u32> = [row.to_u32() for row in 0..std.num.min(out.of[place].answer.keys.len(), 40)]
+        let _ = own.names(line, mut out, place, rows) catch { why => fail failed(why.text()) }
+    }
+    for place in 0..out.pages.len() {
+        let rows: Vec<u32> = [row.to_u32() for row in 0..out.pages[place].page.rows.len()]
+        count += out.pages[place].page.total
+        let _ = own.page_names(line, mut out, place, rows) catch { why => fail failed(why.text()) }
+    }
+    if !out.spans.is_empty() { count += out.spans[0].spans.spans.len() }
+    count
+}
+
+/// A view with the options that it begins with.
+priv struct Drawing { world: views.shared.World, tables: facts.kit.Tables, work: views.shared.Work, made: Option<views.shared.Made> }
+priv fn drawn(mut own: campaign.open.Campaign, line: u64, hour: i32, view: views.all.View) -> Row needs { Reads } fails { Failed } {
+    let options = views.shared.Options.of(view.sheet(), std.BTreeMap.new()) catch { why => fail failed(why.detail) }
+    let drawing = Drawing { world: views.shared.World.nobody(), tables: facts.kit.Tables.none(), work: views.shared.Work.nothing(), made: .None }
+    let began = sys.process.process_ns()
+    let .At(at) = own.lines[line].place(hour) else { fail failed("hour $hour is not in the recording") }
+    drawing.world.go_to(own.recording, own.held_columns(), mut drawing.tables, at) catch { why => fail failed(why.text()) }
+    let (questions, _) = questions_of(view, options, drawing, own, line, hour)
+    let needed: Vec<facts.all.Dataset> = [question.dataset for question in questions.rows]
+    for question in questions.lines { needed.push(question.dataset) }
+    for question in questions.pages { needed.push(question.dataset) }
+    for question in questions.spans { needed.push(question.dataset) }
+    own.show(needed) catch { why => fail failed(why.text()) }
+    let ready = sys.process.process_ns()
+    drawing.step(view, options, own, line, hour)?
+    let first = sys.process.process_ns()
+    drawing.step(view, options, own, line, hour - 1)?
+    Row { ready: ready - began, first: first - ready, next: sys.process.process_ns() - first, rows: needed.len() }
+}
+priv fn questions_of(view: views.all.View, options: views.shared.Options, drawing: Drawing, own: campaign.open.Campaign, line: u64, hour: i32) -> (facts.all.Questions, Vec<facts.all.Places>) {
+    let asks = views.shared.Asks.nothing()
+    view.ask(options, views.shared.Known { hour, world: drawing.world, tenures: own.of_line(line).tenures, room: views.shared.Room { across: 400 } }, mut asks)
+    facts.all.joined([asks.questions])
+}
+priv fn Drawing.step(mut drawing: Drawing, view: views.all.View, options: views.shared.Options, own: campaign.open.Campaign, line: u64, hour: i32) needs { Reads } fails { Failed } {
+    let .At(at) = own.lines[line].place(hour) else { return }
+    drawing.world.go_to(own.recording, own.held_columns(), mut drawing.tables, at) catch { why => fail failed(why.text()) }
+    let (questions, places) = questions_of(view, options, drawing, own, line, hour)
+    own.answers(line, hour, questions, mut drawing.work.answers) catch { why => if why is .Gap(_) { return } else { fail failed(why.text()) } }
+    let on = views.shared.Ground { recording: own.recording, kept: own.held_columns(), found: own.held_findings(), world: drawing.world, tenures: own.of_line(line).tenures, at, began: own.began(line), own_hours: record.hour.Held.EVER, naming: draw.marks.Stamp { bits: 0 } }
+    let before = std.mem.replace(mut drawing.made, .None)
+    let made = views.shared.made(on, mut drawing.work, places[0], options, move before, { mut asked => try view.make(options, on, mut asked) }) catch { why => fail failed(why.text()) }
+    drawing.made = .Some(move made)
+}

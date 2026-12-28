@@ -1,0 +1,70 @@
+/// The window with the figures of a thing that one of the game's texts names: a weapon, a module, a battalion, a building or a tactic.
+namespace app.details.work
+
+priv const BAD_SUBJECT: str = "the window's subject names no special project or technology"
+/// What stands before the colon of a subject, and what the window is called.
+priv const KINDS: [(script.effects.EntityKind, str, str); 5] = [
+    (script.effects.EntityKind.Equipment, "equipment", "Equipment"), (script.effects.EntityKind.Module, "module", "Module"), (script.effects.EntityKind.SubUnit, "sub-unit", "Sub-unit")
+    (script.effects.EntityKind.Building, "building", "Building"), (script.effects.EntityKind.Tactic, "tactic", "Tactic")
+]
+/// What a line is called that opens such a thing.
+fn entity_label(kind: script.effects.EntityKind) -> str { if KINDS.find_index({ own => own.0 == kind }) is .Some(at) { KINDS[at].2.clone() } else { app.details.Kind.Technology.title() } }
+fn entity_subject(kind: script.effects.EntityKind, token: str) -> str {
+    let at = KINDS.find_index({ own => own.0 == kind }) ?? 0
+    "${KINDS[at].1}:$token"
+}
+/// `equipment:infantry_equipment_1` as the place in `KINDS` and the token.
+fn entity_of(subject: str) -> Option<(u64, str)> {
+    let colon = std.bytes.find_byte(subject, 0, subject.len(), ':')
+    if colon + 1 >= subject.len() { return .None }
+    let word = "${subject[..colon]}"
+    let at = KINDS.find_index({ own => own.1 == word })?
+    .Some((at, "${subject[colon + 1..]}"))
+}
+/// A text of the game by its key: the key itself where the game has none, and nothing where it could not be read.
+fn named(key: str) -> widget.core.TipValue needs { facts.kit.Content, value.missing.Met } {
+    if facts.kit.Content.withheld(key) is .Some(_) { return .Text(facts.shared.WITHHELD_LABEL) }
+    match facts.kit.Content.text(key) {
+        .Text(text) => .Text(if game.text.trim(text).is_empty() { key.clone() } else { text })
+        .Absent => .Text(key.clone())
+        .Failed(why) => {
+            app.details.skip(key, why, .None)
+            .NotRecorded
+        }
+    }
+}
+/// The words of a text in runs, without colours, pictures and the colon at its end.
+fn runs_text(runs: [campaign.content.GameRun]) -> str {
+    let out: str = ""
+    for run in runs {
+        match run {
+            .Text { text, .. } => out.push(text)
+            .Icon { .. } => {}
+            .Flag { tag } => out.push(tag)
+            .Link { text, .. } => out.push(text)
+        }
+    }
+    let end: view str = game.text.trim(out)
+    let last = end.len()
+    while last > 0 && end.byte(last - 1) == ':' { last -= 1 }
+    "${game.text.trim(end[..last])}"
+}
+
+/// Beside the frames: a tactic and a battalion read their files.
+fn entity_told(subject: str, hour: i32, given: WorkGiven, mut own: campaign.content.Content) -> app.details.Told needs { facts.kit.Content, value.missing.Met, campaign.content.Reading } {
+    let .Some(asked) = entity_of(subject) else { return nothing(app.details.Kind.Entity.title(), BAD_SUBJECT, hour) }
+    let (kind, title) = (KINDS[asked.0].0, KINDS[asked.0].2.clone())
+    let read = try own.entity_stats(given.files, kind, asked.1, given.stop)
+    match move read {
+        .Err(failure) => nothing(title, failure.why, hour)
+        .Ok(sheet) => {
+            if sheet.unavailable is .Some(why) { app.details.skip(title, why, .Some(hour)) }
+            let rows: Vec<widget.core.TipRow> = [widget.core.TipRow { label: title.clone(), tip: named(asked.1) }]
+            for stat in sheet.stats {
+                rows.push(app.details.line(runs_text(stat.label), runs_text(stat.value)))
+                if stat.source is .Some(source) { rows.push(app.details.indented(app.details.line(source, ""))) }
+            }
+            app.details.told_facts(title, hour, move rows, .None)
+        }
+    }
+}

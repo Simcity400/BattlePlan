@@ -1,0 +1,46 @@
+namespace collector.hook
+
+priv fn why_not(plan: NotePlan) -> str { { let _ = short_way(Note { hook: 7, way: Way { near_at: 0x1480 }, plan })?; "" } catch { Refused { why } => why } }
+priv fn takes(some: [Take]) -> [Take; 6] {
+    let all: [Take; 6] = [Take {}; 6]
+    for i in 0..some.len() { all[i] = some[i] }
+    all
+}
+
+test "the longest note has its place in the nest, with the instructions behind it" {
+    let chain = [Take { base: 3, width: 8, offset: 8 }, Take { base: 4, width: 8, offset: 8 }, Take { base: 5, width: 8, offset: 8 }, Take { base: 6, width: 8, offset: 8 }, Take { base: 7, width: 2, offset: 8 }, Take { base: 7, width: 1, offset: 10 }]
+    let plan = NotePlan { count: 4, is_told: 1, takes: 6, kinds: [0, 1, 2, 0], take: chain }
+    // Each word stands one behind the last, and the next free place can still be named in one byte.
+    assert plan.clock_at() == 48 && plan.word_at(5) == 96 && plan.size() == 104
+    for near_at in [0u32, 0x1480] {
+        let short = short_way(Note { hook: 7, way: Way { near_at, index: 63, offset: 0x7000 }, plan })?
+        let before = nothing_laid()
+        let leave = before.let_own_pass(Own { argument: 3, index: 63, offset: 0x7000 })?
+        assert leave + 4 == before.code.len()
+        assert short.leaves.len() == 7 && short.takes.0 < short.takes.1 && before.code.len() + short.code.len() + 3 * 14 + 16 + 14 + 16 < MOST
+    }
+}
+
+test "whose block it is, is asked in RAX and of each of the four arguments" {
+    // As a disassembler shows it: mov rax, gs:[58h]; mov rax, [rax+1f8h]; add rax, 30h; cmp rax, rdx; je.
+    let short = nothing_laid()
+    let _ = short.let_own_pass(Own { argument: 1, index: 63, offset: 0x30 })?
+    assert short.code.view_of().eq([0x65, 0x48, 0x8b, 0x04, 0x25, 0x58, 0, 0, 0, 0x48, 0x8b, 0x80, 0xf8, 1, 0, 0, 0x48, 0x05, 0x30, 0, 0, 0, 0x48, 0x39, 0xd0, 0x0f, 0x84, 0, 0, 0, 0])
+    for (argument, prefix, operand) in [(0u32, 0x48u8, 0xc8u8), (1, 0x48, 0xd0), (2, 0x4c, 0xc0), (3, 0x4c, 0xc8)] {
+        let one = nothing_laid()
+        let _ = one.let_own_pass(Own { argument, index: 0, offset: 0 })?
+        assert one.code.view_of()[22..25].eq([prefix, 0x39, operand])
+    }
+    let none = nothing_laid()
+    assert (try none.let_own_pass(Own { argument: 4, index: 0, offset: 0 })).is_err() && (try none.let_own_pass(Own { argument: 0, index: 1 << 20, offset: 0 })).is_err()
+}
+
+test "a note that would keep something else than it says is refused" {
+    let plan = NotePlan { count: 2, kinds: [0, 1, 0, 0] }
+    assert why_not(plan) == ""
+    assert why_not(NotePlan { count: 0, ..plan }) != "" && why_not(NotePlan { count: 5, ..plan }) != "" && why_not(NotePlan { takes: 7, ..plan }) != ""
+    assert why_not(NotePlan { kinds: [0, 3, 0, 0], ..plan }) == "a note keeps whole numbers alone"
+    // Behind a number of 32 bits, behind an argument that isn't kept, behind itself, and in a width that no register has.
+    for take in [Take { base: 1, width: 8, offset: 0 }, Take { base: 2, width: 8, offset: 0 }, Take { base: 4, width: 8, offset: 0 }, Take { base: 0, width: 3, offset: 0 }] { assert why_not(NotePlan { takes: 1, take: takes([take]), ..plan }) != "" }
+    assert why_not(NotePlan { takes: 2, take: takes([Take { base: 0, width: 8, offset: -8 }, Take { base: 4, width: 4, offset: 0x210 }]), ..plan }) == ""
+}

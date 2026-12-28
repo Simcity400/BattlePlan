@@ -1,0 +1,16 @@
+{
+ "about": "In Edit Layout only the cards speak for the widgets. Tab goes straight from Zoom Out to the first card",
+ "from": [],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"fixture": "tall"}},
+  {"play": [{"opened": "$(campaign)"}, {"press": "Edit Layout"}, 20, {"snapshot": "cards"}, "$*(sum([[{'key': 'Tab'}, 1, {'snapshot': f'tab{at}'}] for at in range(40)], []))"],
+   "so": [
+    "walk = [(focused(read_json(f'{run}/tab{at}.json')) or {'label': None})['label'] for at in range(40)]",
+    "walk[walk.index('Zoom Out') + 1] == 'Move or Resize “Army Size · Lines”'",
+    "tree = cards.accessibility",
+    "region = one(tree, role='Region', label='Dashboard')",
+    "not any(p.role == 'Group' and 'Army Size' in (p.label or '') for p in tree)",
+    "len([p for p in tree if p.depth == region.depth + 1 and p.role == 'Button' and p.label == 'Move or Resize “Army Size · Lines”']) == 12"]}
+ ]
+}

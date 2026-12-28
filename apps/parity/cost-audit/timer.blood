@@ -1,0 +1,111 @@
+/// Thread cycle and heap allocation measurement. Uses QueryThreadCycleTime on Windows (unaffected by preemption on a busy PC)
+/// and calibrates ns_per_cycle via __rdtsc against monotonic wall clock over 50 ms so cycles map accurately to % of 4 ms.
+namespace parity.cost_audit
+
+pub const BUDGET_NS: f64 = 4_000_000.0
+
+@derive(Copy)
+pub struct Clock {
+    pub has_cycles: bool
+    pub ns_per_cycle: f64
+}
+
+pub fn Clock.calibrate() -> Clock needs { sys.process.Native, std.sys.Clock } {
+    let c0 = sys.process.Native.cycle_counter()
+    let t0 = std.sys.Clock.now()
+    if c0 == 0 {
+        return Clock { has_cycles: false, ns_per_cycle: 1.0 }
+    }
+    std.sys.Clock.sleep(std.time.Duration { ns: 50_000_000 })
+    let c1 = sys.process.Native.cycle_counter()
+    let t1 = std.sys.Clock.now()
+    let dc = std.num.max(c1.saturating_sub(c0), 1)
+    let dt = std.num.max(t1.saturating_sub(t0), 1)
+    let has_thread = sys.process.Native.thread_cycles() > 0
+    Clock { has_cycles: has_thread, ns_per_cycle: dt.to_f64() / dc.to_f64() }
+}
+
+priv fn now_units(clock: Clock) -> u64 needs { sys.process.Native } {
+    if clock.has_cycles { sys.process.Native.thread_cycles() } else { sys.process.thread_ns() }
+}
+
+/// Runs `work` for warmup, picks an iteration count so each round takes >= ~12M cycles (or ~5 ms), then runs 5 rounds.
+/// Prints: name, median cycles (min..max), calibrated us, allocs/iter, % of 4 ms budget.
+pub fn measure(clock: Clock, name: str, min_iters: u64, work: (u64) -> u64) needs { sys.process.Native, std.sys.Stdio } {
+    let sink: u64 = 0
+    let turn: u64 = 0
+    // Warmup
+    for _ in 0..min_iters {
+        sink = sink.wrapping_add(work(turn))
+        turn += 1
+    }
+    let target: u64 = if clock.has_cycles { 15_000_000 } else { 5_000_000 }
+    let many = min_iters
+    while many < 2_000_000 {
+        let from = now_units(clock)
+        for _ in 0..many {
+            sink = sink.wrapping_add(work(turn))
+            turn += 1
+        }
+        let took = now_units(clock).saturating_sub(from)
+        if took >= target { break }
+        many *= 2
+    }
+    let rounds: Vec<f64> = []
+    let allocs_before = std.perf.heap_allocs()
+    for _ in 0u64..5 {
+        let from = now_units(clock)
+        for _ in 0..many {
+            sink = sink.wrapping_add(work(turn))
+            turn += 1
+        }
+        let took = now_units(clock).saturating_sub(from)
+        rounds.push(took.to_f64() / many.to_f64())
+    }
+    let total_allocs = std.perf.heap_allocs().saturating_sub(allocs_before)
+    let allocs_x10 = total_allocs * 10 / (5 * many)
+    rounds.sort_by { a, b => game.number.total_cmp(a, b) }
+    let least = rounds[0]
+    let mid = rounds[2]
+    let most = rounds[4]
+    let ns = mid * clock.ns_per_cycle
+    let us_x10 = (ns / 100.0).round().to_u64()
+    let pct_x100 = (ns * 10000.0 / BUDGET_NS).round().to_u64()
+    let _ = std.u64.black_box(sink)
+    let unit = if clock.has_cycles { "cyc" } else { "ns" }
+    let _ = try std.sys.Stdio.write_out("$name\t${mid.round().to_u64()} $unit (${least.round().to_u64()}..${most.round().to_u64()})\t${us_x10 / 10}.${us_x10 % 10} us\t${allocs_x10 / 10}.${allocs_x10 % 10} allocs\t${pct_x100 / 100}.${fmt2(pct_x100 % 100)}%\t(N=$many)\n")
+}
+
+/// Measures `work(mut batch, i)` for `i in 0..many` across 5 rounds while constructing `batch` via `prepare(many)` and
+/// dropping it outside the timed and allocation-counted region, so cloning inputs and freeing prior models are excluded.
+pub fn measure_prepared<B>(clock: Clock, name: str, many: u64, prepare: (u64) -> B, work: (mut B, u64) -> u64) needs { sys.process.Native, std.sys.Stdio } {
+    let sink: u64 = 0
+    {
+        let batch = prepare(many)
+        for i in 0..many { sink = sink.wrapping_add(work(mut batch, i)) }
+    }
+    let rounds: Vec<f64> = []
+    let total_allocs: u64 = 0
+    for _ in 0u64..5 {
+        let batch = prepare(many)
+        let a0 = std.perf.heap_allocs()
+        let from = now_units(clock)
+        for i in 0..many { sink = sink.wrapping_add(work(mut batch, i)) }
+        let took = now_units(clock).saturating_sub(from)
+        total_allocs += std.perf.heap_allocs().saturating_sub(a0)
+        rounds.push(took.to_f64() / many.to_f64())
+    }
+    let allocs_x10 = total_allocs * 10 / (5 * many)
+    rounds.sort_by { a, b => game.number.total_cmp(a, b) }
+    let least = rounds[0]
+    let mid = rounds[2]
+    let most = rounds[4]
+    let ns = mid * clock.ns_per_cycle
+    let us_x10 = (ns / 100.0).round().to_u64()
+    let pct_x100 = (ns * 10000.0 / BUDGET_NS).round().to_u64()
+    let _ = std.u64.black_box(sink)
+    let unit = if clock.has_cycles { "cyc" } else { "ns" }
+    let _ = try std.sys.Stdio.write_out("$name\t${mid.round().to_u64()} $unit (${least.round().to_u64()}..${most.round().to_u64()})\t${us_x10 / 10}.${us_x10 % 10} us\t${allocs_x10 / 10}.${allocs_x10 % 10} allocs\t${pct_x100 / 100}.${fmt2(pct_x100 % 100)}%\t(N=$many)\n")
+}
+
+priv fn fmt2(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }

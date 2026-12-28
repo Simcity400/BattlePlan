@@ -1,0 +1,159 @@
+namespace content.script
+
+test "the words of the installed program are kept until one of its files changes" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-words")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (game, cache) = (folder.join("game")?, folder.join("cache")?)
+        assert (try Vocabulary.installed(game, cache, "1")) is .Err(missing) && missing.cause is .NotFound
+        std.sys.Fs.make_dir_all(game)?
+        let program = std.path.join(game, "hoi4.exe")
+        std.sys.Fs.write(program, b"no program")?
+        let first = Vocabulary.installed(game, cache, "1")?.identity
+        assert first != UNKNOWN_TABLES && Vocabulary.none().identity == UNKNOWN_TABLES && Vocabulary.installed(game, "", "1")?.identity == first
+        let kept = std.sys.Fs.list(std.path.join(cache, "layers"))?
+        assert kept.len() == 1
+        // Other tables under the same key show whether somebody looks there.
+        let path = std.path.join(cache, "layers/${kept[0].name}")
+        let file = std.sys.Fs.read(path)?
+        let key: [u8; 32] = [0u8; 32]
+        for at in 0u64..32 { key[at] = file[8 + at] }
+        let others = exe.tables.Tables.without(exe.build.Identity.of(b"another program"), "made for a test")
+        let bytes = content.kept.begin(64)
+        bytes.push_bytes(others.encode())
+        content.kept.write(path, key, bytes)?
+        let known = Vocabulary.installed(game, cache, "1")?.identity
+        assert known == Vocabulary.of(others).identity && known != first
+        // Another version of the app, a change of the program and one of its documentation are all looked at anew.
+        assert Vocabulary.installed(game, cache, "2")?.identity == first
+        content.kept.write(path, key, content.kept.kept_bytes(0u8))?
+        assert Vocabulary.installed(game, cache, "1")?.identity == first
+        content.kept.write(path, key, { let again = content.kept.begin(64); again.push_bytes(others.encode()); again })?
+        assert Vocabulary.installed(game, cache, "1")?.identity == known
+        std.sys.Fs.write(program, b"other bytes")?
+        assert Vocabulary.installed(game, cache, "1")?.identity == first
+    }
+}
+
+test "kept_tables and build_warnings compare another build with cache on, off or unwritable" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-kept-tables")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (game, cache, blocked) = (folder.join("game")?, folder.join("cache")?, folder.join("blocked")?)
+        std.sys.Fs.make_dir_all(game)?
+        let program = sys.files.join(game, "hoi4.exe")
+        std.sys.Fs.write(program, b"installed program bytes")?
+        std.sys.Fs.write(blocked, b"not a directory")?
+        let recorded = exe.build.Recorded { version: "1.19.5.0", identity: exe.build.PINNED_BUILD.identity() }
+        let same = exe.build.Recorded { version: "installed", identity: exe.build.Identity.of(b"installed program bytes") }
+        // With cache off or unwritable, kept_tables is empty, yet installed_tables and build_warnings still compare.
+        assert kept_tables(game, "", "1") is .None
+        let off = build_warnings(game, "", "1", recorded)
+        assert !off.is_empty() && off[0].starts_with("This recording was made with game 1.19.5.0 (")
+        assert build_warnings(game, "", "1", same).len() + 1 == off.len()
+        let _ = Vocabulary.installed(game, blocked, "1")?
+        assert kept_tables(game, blocked, "1") is .None
+        let unwritable = build_warnings(game, blocked, "1", recorded)
+        assert unwritable == off && installed_tables(game, blocked, "1")?.warnings_for(recorded) == off
+        // With a writable cache, kept_tables answers once read and build_warnings uses it without losing the notice.
+        assert kept_tables(game, cache, "1") is .None
+        let _ = Vocabulary.installed(game, cache, "1")?
+        let .Some(tables) = kept_tables(game, cache, "1") else { assert false; return }
+        let kept = tables.warnings_for(recorded)
+        assert kept == off && build_warnings(game, cache, "1", recorded) == off
+        assert tables.warnings_for(same).len() + 1 == kept.len()
+        // Changing the installed executable invalidates the kept tables, while build_warnings reads the updated program.
+        std.sys.Fs.write(program, b"updated program bytes")?
+        assert kept_tables(game, cache, "1") is .None
+        let updated = build_warnings(game, cache, "1", recorded)
+        assert !updated.is_empty() && updated[0].starts_with("This recording was made with game 1.19.5.0 (") && updated[0] != off[0]
+        assert build_warnings("", cache, "1", recorded).is_empty()
+        // Empty program tag never reads or clobbers a versioned cache entry.
+        assert kept_tables(game, cache, "") is .None
+        let _ = installed_tables(game, cache, "")?
+        assert kept_tables(game, cache, "1") is .Some(_)
+    }
+}
+
+test "replacing the program while reading never returns the old tables" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-replaced-exe")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (game, cache) = (folder.join("game")?, folder.join("cache")?)
+        std.sys.Fs.make_dir_all(game)?
+        let program = sys.files.join(game, "hoi4.exe")
+        std.sys.Fs.write(program, b"old installed program")?
+        let old_id = exe.build.Identity.of(b"old installed program")
+        let new_id = exe.build.Identity.of(b"new installed program bytes")
+        let calls: u32 = 0
+        let tables = read_installed_with(game, cache, "1", { dir =>
+            calls += 1
+            let read = try exe.tables.Tables.from_game(dir)
+            if calls == 1 { let _ = try std.sys.Fs.write(program, b"new installed program bytes") }
+            read
+        })?
+        assert calls == 2 && tables.identity == new_id && tables.identity != old_id
+        let .Some(kept) = kept_tables(game, cache, "1") else { assert false; return }
+        assert kept.identity == new_id
+        // Every read races an update. Even the last result belongs to a file that is already gone.
+        let raced = try read_installed_with(game, "", "1", { dir =>
+            let read = try exe.tables.Tables.from_game(dir)
+            let replacement = if read is .Ok(found) && found.tables.identity == new_id { "old installed program" } else { "new installed program bytes" }
+            let _ = try std.sys.Fs.write(program, std.bytes.of_str(replacement))
+            read
+        })
+        assert raced is .Err(reason) && reason.why.contains("changed while reading")
+    }
+}
+
+priv const POSTERN_1_20_2_1_BANNER_NUL: [u8; 33] = b"Operation Postern v1.20.2.1.0f3f\x00"
+priv const WIN_1_20_2_1_STAMP: u32 = 0x6b20_1de4
+priv const WIN_1_20_2_1_CHECKSUM: u32 = 0x0360_93ba
+priv const WIN_1_20_2_1_GUID: [u8; 16] = b"\x6e\x82\x13\x1c\x7a\xf5\x7d\x42\xa1\x5d\x4a\xe5\x0e\x26\x86\xd2"
+priv const WIN_1_20_2_1_BANNER_OFFSET: u64 = 0x100e0
+
+test "a changed program with the same size and debug metadata is not a known build" {
+    provide { std.sys.Host, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-probe")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = folder.join("hoi4.exe")?
+        let image: Vec<u8> = Vec.filled(exe.build.BUILD_1_20_2_1.exe_size, 0u8)
+        image[0] = 'M'; image[1] = 'Z'
+        let pe: u64 = 0x80
+        std.bytes.store_u32_le_slice(mut image, 0x3c, pe.to_u32())
+        image[pe] = 'P'; image[pe + 1] = 'E'
+        std.bytes.store_u16_le_slice(mut image, pe + 4, 0x8664)
+        std.bytes.store_u16_le_slice(mut image, pe + 6, 1)
+        std.bytes.store_u32_le_slice(mut image, pe + 8, WIN_1_20_2_1_STAMP)
+        std.bytes.store_u16_le_slice(mut image, pe + 20, 240)
+        let opt = pe + 24
+        std.bytes.store_u16_le_slice(mut image, opt, 0x020b)
+        std.bytes.store_u32_le_slice(mut image, opt + 64, WIN_1_20_2_1_CHECKSUM)
+        std.bytes.store_u32_le_slice(mut image, opt + 160, 0x1000)
+        std.bytes.store_u32_le_slice(mut image, opt + 164, 28)
+        let sec = opt + 240
+        for i in 0u64..7 { image[sec + i] = b".rdata\0"[i] }
+        std.bytes.store_u32_le_slice(mut image, sec + 12, 0x1000)
+        std.bytes.store_u32_le_slice(mut image, sec + 16, 0x10500)
+        std.bytes.store_u32_le_slice(mut image, sec + 20, 0x400)
+        // A CodeView debug directory entry points to the RSDS record. The banner follows in the same section.
+        std.bytes.store_u32_le_slice(mut image, 0x400 + 12, 2)
+        std.bytes.store_u32_le_slice(mut image, 0x400 + 16, 24)
+        std.bytes.store_u32_le_slice(mut image, 0x400 + 24, 0x440)
+        for i in 0u64..4 { image[0x440 + i] = b"RSDS"[i] }
+        for i in 0u64..16 { image[0x444 + i] = WIN_1_20_2_1_GUID[i] }
+        std.bytes.store_u32_le_slice(mut image, 0x454, 1)
+        for i in 0u64..33 { image[0x400 + WIN_1_20_2_1_BANNER_OFFSET + i] = POSTERN_1_20_2_1_BANNER_NUL[i] }
+        std.sys.Fs.write(path, image)?
+        let recording = exe.build.Recorded { version: "1.20.2.1", identity: exe.build.BUILD_1_20_2_1.identity() }
+        assert exe.tables.known_build_warnings(folder.path(), recording) is .None
+    }
+}
+
+test "Vocabulary.of carries unrecognised build and withheld-part warnings" {
+    let tables = exe.tables.Tables.without(exe.build.Identity { size: 24, sha256: [1u8; 32] }, "the anchor does not verify")
+    let words = Vocabulary.of(tables)
+    assert words.warnings.any({ line => line.starts_with("Unrecognised game build: ") })
+    assert words.warnings.any({ line => line == "trigger and effect registries withheld: the anchor does not verify" })
+    assert words.warnings.any({ line => line == "map cursor registry withheld: the anchor does not verify" })
+}

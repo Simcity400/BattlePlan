@@ -1,0 +1,20 @@
+unit = "agent-nodes"
+folders = ["pkg/app/agent", "pkg/ui/spoken", "pkg/map/report"]
+note = """
+python -B parity/agent-nodes/whole.py play rust RUST_CLI INPUTS PROFILE OUT
+python -B parity/agent-nodes/whole.py play ours OUR_PROGRAM INPUTS PROFILE OUT
+python -B parity/agent-nodes/whole.py compare OUT
+
+Every command and tool once in one MCP session over fixture8, 1500x950 at a scale of 0.9: the pages, the settings, the map, the files that
+commands write and the developer tools. INPUTS holds fixture8.battleplan, PROFILE is a private settings.json that names a test copy of the
+game. Unlike A6 it names EVERY field that is missing, has another form or another value, with an example, and takes the nodes by their role
+and name, since each program lists them in the order of its own window. What differs on purpose is a line of MEANT in whole.py.
+A program needs about four minutes and the card: run it below `tools/blood.py ticket card`. All of it stays below 8 GB.
+
+The scenarios that hold the single points: commands/numbers, commands/pointing, commands/scaled, spoken/reading-order,
+map-modes/made-up-world, cameras/while-time-moves.
+"""
+
+[[case]]
+name = "answers"
+kind = "replies"

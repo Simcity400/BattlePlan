@@ -1,0 +1,31 @@
+namespace app.start
+
+priv fn beyond(list: [u8], at: u64) -> u8 { list[at] }
+
+@target(os: "linux")
+test "a program that stops by itself tells its user" {
+    provide { Stopped, std.r#test.TrapChild } {
+        std.test.expect_trap_msg("BattlePlan stopped unexpectedly, so it closed.") {
+            tell_a_stop("/bin/true", "")
+            let _ = beyond([1, 2], 2)
+        }
+    }
+}
+
+@target(os: "linux")
+test "a trap tells its user, and leaves a note for the next start and the published document alone" {
+    provide { Stopped, std.sys.Host, std.r#test.TrapChild } {
+        let room = std.r#test.TempDir.with_prefix("app-stop")?
+        defer std.r#test.TempDir.close_quiet(move room)
+        let note = stop_note(room.path())
+        let doc = room.join("settings.json")?
+        std.sys.Fs.write(doc, b"{}")?
+        std.test.expect_trap_msg("BattlePlan stopped unexpectedly, so it closed.") {
+            tell_a_stop("/bin/true", note)
+            let _ = beyond([1, 2], 2)
+        }
+        assert previous_stop(note) is .Some(why) && why.contains("internal error")
+        assert previous_stop(note) is .None
+        assert std.sys.Fs.read(doc)? == b"{}"
+    }
+}

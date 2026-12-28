@@ -1,0 +1,30 @@
+{
+ "about": "The page in a narrow window: icons without names in its bar, both sides in one column, and a panel, the search, Compare and Advanced in what is left",
+ "stack": "vanilla",
+ "size": [1100, 900],
+ "steps": [
+  ["app", "show", "simulator", "--timeout", "900"],
+  ["app", "click", "New Battle"],
+  {"keep": "empty"},
+  {"click": "Choose A Fleet: No Fleet"},
+  ["app", "click", "Search Countries"],
+  ["app", "type", "Italy"],
+  ["app", "click", "Italy", "--role", "button", "--timeout", "900"],
+  ["app", "click", "Choose A Fleet: No Fleet"],
+  ["app", "click", "Search Countries"],
+  ["app", "type", "France"],
+  ["app", "click", "France", "--role", "button", "--timeout", "900"],
+  {"keep": "battle"},
+  ["app", "click", "Italy Task Forces"],
+  {"keep": "task-forces"},
+  ["app", "click", "Italy Ship Designs"],
+  {"keep": "ship-designs"},
+  ["app", "click", "Find Best Fleet"],
+  {"keep": "search"},
+  ["app", "click", "Compare"],
+  ["app", "click", "Add This Battle"],
+  {"keep": "compare"},
+  ["app", "click", "Advanced"],
+  {"keep": "advanced"}
+ ]
+}

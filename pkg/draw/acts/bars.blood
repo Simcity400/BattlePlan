@@ -1,0 +1,139 @@
+/// The controls of the bars: what each place in the sidebar, in the top bar and on the timeline is for. A script, a screen reader and a
+/// menu that hangs on one find it by `BarAct.key`.
+namespace draw.acts
+
+/// A button for the map that is shown. `Camera`: 0 the map as in the game, 1 flying, 2 walking, as in `app.bars.CAMERAS`.
+@derive(Copy, Eq, Hash)
+pub enum MapTool { Settings, Restart, PopOut, FullScreen, Camera(u8), Overlays, Export, Mute }
+
+/// `Page`: its place among the pages. `Line`, `Upgrade`, `Pin` and `Close`: the place of the line among all lines of the library, also of
+/// those out of sight. `PageName`: the field in which a page of the sidebar gets another name. `Rail`: the edge by which the sidebar is made
+/// wider. `Scrim`: what darkens the page behind a sidebar that lies over it. `Date`: the plate on the timeline.
+///
+/// The controls over a map that has the whole screen, and the bar of its window of its own, have the same names: there `Tool(.FullScreen)` leaves the
+/// full screen, `Tool(.PopOut)` brings the map back, and `Monitor` moves its window to the next screen.
+@derive(Copy, Eq, Hash)
+pub enum BarAct {
+    // The sidebar, from its upper end to its lower one.
+    Campaign
+    Map
+    Simulator
+    Analytics
+    AddPage
+    Page(u32)
+    PageName
+    Archive
+    AddRecording
+    Search
+    ClearSearch
+    Line(u32)
+    Upgrade(u32)
+    Pin(u32)
+    Close(u32)
+    Settings
+    Recorder
+    Update
+    Rail
+    Scrim
+    // The top bar, from the left to the right.
+    Collapse
+    Country
+    History
+    Play
+    Steps
+    Speed
+    Tool(MapTool)
+    More
+    Aircraft
+    ExportPage
+    Edit
+    AddWidget
+    ResetLayout
+    Discard
+    Done
+    DoneMenu
+    Exporting
+    Agent
+    Notices
+    Minimise
+    Maximise
+    CloseWindow
+    // The timeline.
+    Timeline
+    Date
+    ZoomIn
+    ZoomOut
+    // The map's window of its own.
+    Monitor
+}
+/// The key of its place, the same in every frame and in every run. A digest of a few bytes: under 0.1 us.
+///
+/// `BarAct.Simulator.key()` is what a script clicks for "Naval Simulator".
+pub fn BarAct.key(act: BarAct) -> draw.marks.Key {
+    let (number, at) = act.numbers()
+    draw.marks.Key.of(("bar", number, at))
+}
+/// Its number among all and, where there are several of a kind, which of them it is.
+priv fn BarAct.numbers(act: BarAct) -> (u8, u32) {
+    match act {
+        .Campaign => (0, 0)
+        .Map => (1, 0)
+        .Simulator => (2, 0)
+        .Analytics => (3, 0)
+        .AddPage => (4, 0)
+        .Page(at) => (5, at)
+        .Archive => (6, 0)
+        .AddRecording => (7, 0)
+        .Search => (8, 0)
+        .ClearSearch => (9, 0)
+        .Line(at) => (10, at)
+        .Upgrade(at) => (11, at)
+        .Pin(at) => (12, at)
+        .Close(at) => (13, at)
+        .Settings => (14, 0)
+        .Recorder => (15, 0)
+        .Update => (16, 0)
+        .Rail => (17, 0)
+        .Scrim => (18, 0)
+        .Collapse => (19, 0)
+        .Country => (20, 0)
+        .History => (21, 0)
+        .Play => (22, 0)
+        .Steps => (23, 0)
+        .Speed => (24, 0)
+        .Tool(tool) => (25, tool.number())
+        .More => (26, 0)
+        .Aircraft => (27, 0)
+        .ExportPage => (28, 0)
+        .Edit => (29, 0)
+        .AddWidget => (30, 0)
+        .ResetLayout => (31, 0)
+        .Discard => (32, 0)
+        .Done => (33, 0)
+        .DoneMenu => (34, 0)
+        .Exporting => (35, 0)
+        .Agent => (36, 0)
+        .Notices => (37, 0)
+        .Minimise => (38, 0)
+        .Maximise => (39, 0)
+        .CloseWindow => (40, 0)
+        .Timeline => (41, 0)
+        .Date => (42, 0)
+        .ZoomIn => (43, 0)
+        .ZoomOut => (44, 0)
+        .PageName => (45, 0)
+        .Monitor => (46, 0)
+    }
+}
+priv fn MapTool.number(tool: MapTool) -> u32 {
+    match tool {
+        .Settings => 0
+        .Restart => 1
+        .PopOut => 2
+        .FullScreen => 3
+        .Overlays => 4
+        .Export => 5
+        .Mute => 6
+        .Camera(way) => 7 + way.to_u32()
+    }
+}

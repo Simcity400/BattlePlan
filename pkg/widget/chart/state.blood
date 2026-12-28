@@ -1,0 +1,152 @@
+/// What a chart keeps between inputs, and the places in it that can be pointed at.
+namespace widget.chart
+
+/// The hours that are shown, where that is not what the view asks for.
+@derive(Copy, Eq)
+pub enum Zoom { Window(i32, i32), Whole }
+/// A button held down on the plot: at `x`, while `window` was shown, on the hour `pressed`. `is_moved`: the hours are dragged.
+@derive(Copy, Eq)
+pub struct ChartDrag { pub x: f32, pub window: (i32, i32), pub is_moved: bool, pub pressed: Option<i32> }
+
+/// A place in a chart. Lines, markers and gaps are named by their keys.
+@derive(Eq)
+pub enum ChartPlace { Plot, Hour(i32), Legend(str), Label(str), Marker(str), MarkerGap(str), Gap(str), LegendMore, LabelMore, Unread, Readout }
+/// The key of the place, the same as the Rust app's.
+pub fn ChartPlace.key(place: ChartPlace) -> draw.marks.Key {
+    let (case, name): (u64, str) = match place {
+        .Plot => (0, ""), .Hour(_) => (1, ""), .Legend(own) => (2, own.clone()), .Label(own) => (3, own.clone()), .Marker(own) => (4, own.clone()), .MarkerGap(own) => (5, own.clone()), .Gap(own) => (6, own.clone())
+        .LegendMore => (7, ""), .LabelMore => (8, ""), .Unread => (9, ""), .Readout => (10, "")
+    }
+    let digest = widget.family.place_digest(case)
+    if place is .Hour(hour) { digest.u32(hour.to_u32()) }
+    if case >= 2 && case <= 6 { digest.text(name) }
+    widget.family.finish_place(digest)
+}
+
+/// Whoever keeps the widget keeps this beside it. It is part of what the body is drawn from, so `ChartGiven.data` has it.
+///
+/// `hover`: the hour under the pointer, which is at `at`. `cursor`: the hour the keyboard has reached, `line` the line it walks on.
+/// `playback`: the hour the page shows, where that is not the last of the chart. `year`: the year that was opened, and `root`: the
+/// one that a saved widget begins with.
+@derive(Eq)
+pub struct ChartState {
+    pub hover: Option<i32> = .None
+    pub at: Option<draw.marks.Point> = .None
+    pub cursor: Option<i32> = .None
+    pub line: Option<value.RowKey> = .None
+    pub zoom: Option<Zoom> = .None
+    pub drag: Option<ChartDrag> = .None
+    pub over: Option<ChartPlace> = .None
+    pub is_legend_open: bool = false
+    pub is_expanded: bool = false
+    pub playback: Option<i32> = .None
+    pub year: Option<i32> = .None
+    pub root: Option<i32> = .None
+    /// The lines whose labels stood beside the plot, from the top: tied ones keep their order.
+    pub labels: Vec<value.RowKey> = []
+}
+/// The hour that is spoken of: the one under the pointer or the keyboard's.
+pub fn ChartState.shown_hour(state: ChartState) -> Option<i32> {
+    if state.over is .Some(place) { if !(place is .Plot | .Hour(_) | .Gap(_)) { return .None } }
+    if state.hover is .Some(_) { state.hover } else { state.cursor }
+}
+/// The place a hover card speaks of.
+pub fn ChartState.pointed(state: ChartState) -> Option<ChartPlace> {
+    if state.over is .Some(place) { if !(place is .Plot | .Hour(_)) { return .Some(place.clone()) } }
+    let hour = if state.hover is .Some(_) { state.hover } else { state.cursor }
+    if hour is .Some(own) { .Some(.Hour(own)) } else { .None }
+}
+
+/// What a chart is drawn from. `next`: the same chart at the next hour, towards which it moves while time plays. `exact`: what
+/// was read for the hour that `wanted_hour` asks for. `stamp`: another one for another `now`, `next` or `exact`.
+pub struct ChartGiven { pub now: TimeChart, pub next: Option<TimeChart> = .None, pub exact: Option<Exactly> = .None, pub stamp: draw.marks.Stamp }
+/// `WidgetGiven.data` for a chart in this state.
+pub fn ChartGiven.data(given: ChartGiven, state: ChartState) -> draw.marks.Stamp {
+    // Every field is named, so that a new one is not forgotten here. What is dragged and the order of labels is not drawn.
+    let ChartState { hover, at, cursor, line, zoom, drag: _, over, is_legend_open, is_expanded, playback, year, root, labels: _ } = state
+    let d = draw.marks.Digest.new()
+    d.u64(given.stamp.bits)
+    draw.marks.Keyed.feed((hover, cursor, playback, year), mut d)
+    draw.marks.Keyed.feed((root, is_legend_open, is_expanded), mut d)
+    if at is .Some(own) { draw.marks.Keyed.feed((own.x, own.y), mut d) }
+    d.u8(0)
+    if line is .Some(key) { d.text(key.text) }
+    d.u8(0)
+    if zoom is .Some(own) { match own { .Whole => d.u8(1), .Window(a, z) => draw.marks.Keyed.feed((a, z), mut d) } }
+    d.u8(0)
+    if over is .Some(place) { d.u64(place.key().bits) }
+    d.stamp()
+}
+/// The hour of which only a summary is drawn and that should be read for itself: the page asks for it and gives it as `exact`.
+pub fn ChartGiven.wanted_hour(given: ChartGiven, state: ChartState, l: ChartLayout) -> Option<i32> {
+    let .Some(hour) = settled(state, given, l).shown_hour() else { return .None }
+    if given.now.is_summarised(hour) && !is_exact_at(given.exact, hour) { .Some(hour) } else { .None }
+}
+
+/// The hours a window shows, moved so that it begins at one there is.
+priv fn rebased(zoom: Zoom, first: i32, last: i32) -> Zoom {
+    let .Window(a, z) = zoom else { return .Whole }
+    if first <= a && a <= last { return zoom }
+    let span = z.to_i64() - a.to_i64()
+    let (low, high) = (first.to_i64(), last.to_i64())
+    if span > high - low { return .Whole }
+    let from = std.num.max(low, std.num.min(a.to_i64(), high - span))
+    .Window(from.to_i32(), (from + span).to_i32())
+}
+priv fn within(hour: Option<i32>, c: TimeChart) -> Option<i32> { if hour is .Some(own) { if c.first() <= own && own <= c.hour() { return hour } }; .None }
+priv fn is_gone(c: TimeChart, key: value.RowKey) -> bool { if c.position(key) is .Some(line) { c.is_hidden(line) } else { true } }
+priv fn has_year(c: TimeChart, year: i32) -> bool { game.time.month_year(game.time.month_index(c.first())).0 <= year && year <= game.time.month_year(game.time.month_index(c.hour())).0 }
+/// The state without what this chart no longer has.
+pub fn ChartState.tidied(state: ChartState, c: TimeChart) -> ChartState {
+    let out = state.clone()
+    let (first, last) = (c.first(), c.hour())
+    out.hover = within(state.hover, c)
+    if out.hover is .None { out.at = .None }
+    out.cursor = within(state.cursor, c)
+    if state.drag is .Some(drag) {
+        out.drag = .None
+        if rebased(.Window(drag.window.0, drag.window.1), first, last) is .Window(a, z) { out.drag = .Some(ChartDrag { window: (a, z), pressed: within(drag.pressed, c), ..drag }) }
+    }
+    if state.zoom is .Some(zoom) { out.zoom = .Some(rebased(zoom, first, last)) }
+    if state.line is .Some(key) { if is_gone(c, key) { out.line = .None } }
+    let is_yearly = if c.spec.months is .Some(own) { own.yearly } else { false }
+    out.year = .None
+    if is_yearly && state.year is .Some(year) { if has_year(c, year) { out.year = state.year } }
+    if out.year is .None { out.year = state.root }
+    out
+}
+/// The year a saved widget begins with, when this recording does not have it.
+priv fn missing_year(c: TimeChart, state: ChartState) -> Option<i32> { if state.root is .Some(year) { if !has_year(c, year) { return .Some(year) } }; .None }
+
+/// The hours that are shown, from the chart's first one: from and until.
+priv fn window_of(c: TimeChart, zoom: Option<Zoom>) -> (f32, f32) {
+    let head = c.covered().saturating_sub(1).to_f32()
+    let origin = c.origin().to_i64()
+    let day: f32 = if c.spec.months is .Some(_) { 1.0 } else { 24.0 }
+    let first = (c.first().to_i64() - origin).to_f32()
+    let (from, until, least): (f32, f32, f32) = (first, head, day)
+    if zoom is .Some(own) { if own is .Window(a, z) {
+        from = (a.to_i64() - origin).to_f32()
+        until = (z.to_i64() - origin).to_f32().min(head)
+        least = 1.0
+    } } else if c.spec.reach is .Trailing(hours) {
+        from = (head - hours.to_f32()).max(first)
+        least = day.min(hours.to_f32())
+    }
+    from = from.min(until)
+    (from, until.max(from + least))
+}
+/// The hour of the page and where it is, if the window shows it.
+priv fn playback_in(c: TimeChart, state: ChartState, window: (f32, f32)) -> Option<(i32, f32)> {
+    if c.spec.months is .Some(_) { return .None }
+    let hour = within(state.playback, c) ?? c.hour()
+    let .Some(offset) = c.offset(hour) else { return .None }
+    let at = offset.to_f32()
+    if window.0 <= at && at < window.1 { .Some((hour, at)) } else { .None }
+}
+/// In steps of how many hours, as a power of two, a line is drawn when a pixel is so many hours.
+priv fn shift_for(hours_per_px: f32) -> u32 {
+    let shift: u32 = 0
+    while shift < 31 && (1u64 << shift.to_u64()).to_f32() < hours_per_px { shift += 1 }
+    shift
+}

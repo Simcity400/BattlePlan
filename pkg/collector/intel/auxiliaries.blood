@@ -1,0 +1,212 @@
+/// The table `IntelNetworkAuxiliaries`: the inside of each network of spies, entry by entry.
+///
+/// An entry has no name in the game. It gets a number of ours, which it keeps for as long as its network lives and has an entry of the same kind at the same place.
+///
+/// **What it costs.** Nothing in an hour in which no hook told of a network. Otherwise all networks are gone through, and the inside of those is read that a hook named or that are new. The first
+/// hour and a forced one read all.
+///
+/// Rust: `network_auxiliary.rs`. There a network that is rebuilt takes the table away until the networks are read at midnight; here they are read in the same hour.
+namespace collector.intel
+
+struct Spied {
+    seed: engine.intel.CountryIntelNetworkSummary
+    /// By their subnetworks.
+    states: Vec<engine.intel.NetworkAuxiliaryState>
+    /// By their keys, with the number of each.
+    entries: Vec<(engine.intel.NetworkAuxiliaryEntry, u64)>
+    /// Its inside has to be read.
+    is_dirty: bool
+    /// It is another network than before, and so are its entries.
+    is_fresh: bool
+    is_changed: bool
+}
+
+struct Auxiliaries {
+    /// By their addresses.
+    networks: Vec<Spied>
+    /// Goes on for the whole session.
+    priv next: u64
+    priv is_known: bool
+    priv heard: Option<u64>
+    priv rest: Rest
+    /// Owner and target of networks that went since the table was told.
+    priv gone: Vec<(u32, u32)>
+    priv keys: collector.projection.Keys
+    failure: Option<str>
+}
+fn Auxiliaries.new() -> Auxiliaries { Auxiliaries { networks: [], next: 1, is_known: false, heard: .None, rest: Rest.none(), gone: [], keys: collector.projection.Keys.new(), failure: .None } }
+fn Auxiliaries.forget(mut auxiliaries: Auxiliaries) {
+    auxiliaries.drop_all()
+    auxiliaries.rest = Rest.none()
+    auxiliaries.keys.forget()
+}
+priv fn Auxiliaries.drop_all(mut auxiliaries: Auxiliaries) {
+    auxiliaries.networks.clear()
+    auxiliaries.gone.clear()
+    auxiliaries.is_known = false
+}
+/// The place of the first network that doesn't lie below the address.
+priv fn Auxiliaries.place(auxiliaries: Auxiliaries, address: u64) -> u64 {
+    let (low, high): (u64, u64) = (0, auxiliaries.networks.len())
+    while low < high {
+        let middle = low + (high - low) / 2
+        if auxiliaries.networks[middle].seed.native_pointer < address { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+
+/// Behind the closed gate, before `walk`: takes the events of the hour. Answers whether `walk` has to be given all networks.
+fn Auxiliaries.hear(mut auxiliaries: Auxiliaries, given: Given, events: [collector.core.Event]) -> bool {
+    let has_changed = false
+    for event in events {
+        if !event.is_of([.NetworkAuxiliary]) { continue }
+        if auxiliaries.heard is .Some(last) { if event.number <= last { continue } }
+        auxiliaries.heard = .Some(event.number)
+        if event.world != given.at.world { continue }
+        let (address, what) = (event.fields[0], event.fields[1])
+        let at = auxiliaries.place(address)
+        if at < auxiliaries.networks.len() && auxiliaries.networks[at].seed.native_pointer == address {
+            auxiliaries.networks[at].is_dirty = true
+            if what != REBUILT { auxiliaries.networks[at].is_fresh = true }
+            has_changed = true
+        } else if what != DESTROYED { has_changed = true }
+    }
+    given.hooks.network_auxiliary && (has_changed || given.at.is_forced || !auxiliaries.is_known) && auxiliaries.rest.holds(given).is_none()
+}
+
+/// Behind the closed gate. `networks` and `states` are all of them when the census is `.Read`. `is_reset`: a country was made anew since the last census, and nobody can say whose networks those are.
+fn Auxiliaries.walk(mut auxiliaries: Auxiliaries, given: Given, census: NetworkCensus, networks: [engine.intel.CountryIntelNetworkSummary], states: [engine.intel.CountryIntelNetworkRow], is_reset: bool) needs { collector.core.Reading } {
+    auxiliaries.failure = .None
+    if !given.hooks.network_auxiliary {
+        auxiliaries.drop_all()
+        auxiliaries.failure = .Some("network auxiliary observers disabled")
+        return
+    }
+    if census is .NotRead && auxiliaries.is_known { return }
+    if !auxiliaries.is_known {
+        if auxiliaries.rest.holds(given) is .Some(why) {
+            auxiliaries.failure = .Some(why)
+            return
+        }
+    }
+    let result = try auxiliaries.follow(given, census, networks, states, is_reset)
+    if result is .Err(refusal) {
+        if !auxiliaries.is_known { auxiliaries.rest.begin(given.at.hour, refusal.why) }
+        auxiliaries.drop_all()
+        auxiliaries.failure = .Some(refusal.why.clone())
+        return
+    }
+    auxiliaries.rest = Rest.none()
+    auxiliaries.is_known = true
+}
+
+priv fn Auxiliaries.follow(mut auxiliaries: Auxiliaries, given: Given, census: NetworkCensus, networks: [engine.intel.CountryIntelNetworkSummary], states: [engine.intel.CountryIntelNetworkRow], is_reset: bool) needs { collector.core.Reading } fails { engine.memory.Refused } {
+    if !(census is .Read) { return refused("network auxiliary membership not acquired")? }
+    auxiliaries.meet(networks, is_reset, given.at.is_forced)?
+    auxiliaries.take_states(states)?
+    let next = auxiliaries.next
+    let found: Vec<engine.intel.NetworkAuxiliaryEntry> = []
+    for i in 0..auxiliaries.networks.len() {
+        if !auxiliaries.networks[i].is_dirty { continue }
+        engine.intel.NetworkAuxiliary.acquire(auxiliaries.networks[i].seed, auxiliaries.networks[i].states, mut found)?
+        auxiliaries.networks[i].take_entries(found, mut next)?
+    }
+    auxiliaries.next = next
+}
+
+/// Takes over the networks that are still there, and notes those that aren't.
+priv fn Auxiliaries.meet(mut auxiliaries: Auxiliaries, networks: [engine.intel.CountryIntelNetworkSummary], is_reset: bool, is_forced: bool) fails { engine.memory.Refused } {
+    let seeds = networks.to_vec()
+    seeds.sort_by_key { seed => seed.native_pointer }
+    for i in 1..seeds.len() { if seeds[i - 1].native_pointer == seeds[i].native_pointer { return refused("network auxiliary duplicate authenticated holder")? } }
+    let old = std.mem.take(mut auxiliaries.networks)
+    let at: u64 = 0
+    for one in move old {
+        let network = move one
+        while at < seeds.len() && seeds[at].native_pointer < network.seed.native_pointer {
+            auxiliaries.networks.push(new_network(seeds[at]))
+            at += 1
+        }
+        let is_there = at < seeds.len() && seeds[at].native_pointer == network.seed.native_pointer && seeds[at].owner_country == network.seed.owner_country && seeds[at].target_country == network.seed.target_country
+        if !is_there {
+            auxiliaries.gone.push((network.seed.owner_country, network.seed.target_country))
+            continue
+        }
+        network.seed = seeds[at]
+        network.is_fresh = network.is_fresh || is_reset
+        network.is_dirty = network.is_dirty || is_reset || is_forced
+        auxiliaries.networks.push(move network)
+        at += 1
+    }
+    while at < seeds.len() {
+        auxiliaries.networks.push(new_network(seeds[at]))
+        at += 1
+    }
+}
+fn new_network(seed: engine.intel.CountryIntelNetworkSummary) -> Spied { Spied { seed, states: [], entries: [], is_dirty: true, is_fresh: true, is_changed: true } }
+
+/// Hands each network its states.
+priv fn Auxiliaries.take_states(mut auxiliaries: Auxiliaries, states: [engine.intel.CountryIntelNetworkRow]) fails { engine.memory.Refused } {
+    let places: Map<u64, u64> = Map.new()
+    for i in 0..auxiliaries.networks.len() {
+        auxiliaries.networks[i].states.clear()
+        places.insert(auxiliaries.networks[i].seed.owner_country.to_u64() << 32 | auxiliaries.networks[i].seed.target_country.to_u64(), i)
+    }
+    for row in states {
+        let .Some(at) = places.lookup(row.owner_country.to_u64() << 32 | row.target_country.to_u64()) else { return refused("network auxiliary state has no authenticated network")? }
+        if auxiliaries.networks[at].is_dirty { auxiliaries.networks[at].states.push(engine.intel.NetworkAuxiliaryState { ordinal: row.native_ordinal, state: row.state_id, selector: row.subnetwork_selector }) }
+    }
+    for i in 0..auxiliaries.networks.len() { auxiliaries.networks[i].states.sort_by_key { state => state.selector } }
+}
+
+priv fn stands_before(a: engine.intel.NetworkAuxiliaryEntry, b: engine.intel.NetworkAuxiliaryEntry) -> bool {
+    if a.kind != b.kind { a.kind < b.kind } else if a.subnetwork != b.subnetwork { a.subnetwork < b.subnetwork } else { a.ordinal < b.ordinal }
+}
+/// Gives the entries their numbers. Both lists rise by the keys of the entries.
+fn Spied.take_entries(mut network: Spied, found: [engine.intel.NetworkAuxiliaryEntry], mut next: u64) fails { engine.memory.Refused } {
+    let now: Vec<(engine.intel.NetworkAuxiliaryEntry, u64)> = Vec.with_capacity(found.len())
+    let at: u64 = 0
+    for entry in found {
+        while at < network.entries.len() && stands_before(network.entries[at].0, entry) { at += 1 }
+        if !network.is_fresh && at < network.entries.len() && network.entries[at].0.key() == entry.key() {
+            now.push((entry, network.entries[at].1))
+            continue
+        }
+        if next == std.u64.MAX { return refused("network auxiliary occurrence identity exhausted")? }
+        now.push((entry, next))
+        next += 1
+    }
+    if now != network.entries { network.is_changed = true }
+    network.entries = move now
+    network.is_dirty = false
+    network.is_fresh = false
+}
+
+priv fn auxiliary_row(seed: engine.intel.CountryIntelNetworkSummary, entry: engine.intel.NetworkAuxiliaryEntry, id: u64) -> record.tables.domains.intelligence.IntelNetworkAuxiliaryRow {
+    record.tables.domains.intelligence.IntelNetworkAuxiliaryRow {
+        owner: seed.owner_country, target: seed.target_country, id, kind: entry.kind, subnetwork: entry.subnetwork, ordinal: entry.ordinal, country: entry.country, count_a: entry.count_a, count_b: entry.count_b
+        count_c: entry.count_c, first: entry.first, second: entry.second, third: entry.third
+    }
+}
+/// Every entry of a network, by their numbers.
+priv fn network_range(owner: u32, target: u32) -> collector.projection.Range {
+    let first = uint.U128.from_u64(owner.to_u64() << 32 | target.to_u64()).shl(64)
+    collector.projection.Range { first, last: first.bit_or(uint.U128.from_u64(std.u64.MAX)) }
+}
+
+/// The gate is open again.
+fn Auxiliaries.tell(mut auxiliaries: Auxiliaries, moment: collector.projection.Moment, is_forced: bool) -> collector.projection.Told<record.tables.domains.intelligence.IntelNetworkAuxiliaryRow> {
+    let gone = std.mem.take(mut auxiliaries.gone)
+    if auxiliaries.failure is .Some(why) { return auxiliaries.keys.missed(.IntelNetworkAuxiliaries, moment, is_forced, why) }
+    let stands = auxiliaries.keys.stands(moment)
+    let rows: Vec<record.tables.domains.intelligence.IntelNetworkAuxiliaryRow> = []
+    let covers: Vec<collector.projection.Range> = [network_range(one.0, one.1) for one in gone]
+    for i in 0..auxiliaries.networks.len() {
+        if stands && !auxiliaries.networks[i].is_changed { continue }
+        let seed = auxiliaries.networks[i].seed
+        covers.push(network_range(seed.owner_country, seed.target_country))
+        for (entry, id) in auxiliaries.networks[i].entries { rows.push(auxiliary_row(seed, entry, id)) }
+        auxiliaries.networks[i].is_changed = false
+    }
+    if stands { auxiliaries.keys.tell(moment, covers, move rows) } else { auxiliaries.keys.tell_whole(moment, .Rows(rows.len()), move rows) }
+}

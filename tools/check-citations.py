@@ -2,7 +2,8 @@
 
 usage: python tools/check-citations.py [--summary] [--code] [--revision REV] [paths...]
 
-Default paths: crates, tools, docs and the top-level Markdown files.
+Default paths: pkg, apps, tools, docs and the top-level Markdown files, but for data (DATA): numbers
+in vectors, the comparisons with the Rust app, and pkg/x86, whose subject is registers.
 
 - `address`: an executable address (`0x14xxxxxxx`, a bare `14xxxxxxx`, `Name@14xxxxxxx`) in a
   comment, string literal or doc. One used as a code value is counted (`code-address`) and
@@ -14,7 +15,7 @@ Default paths: crates, tools, docs and the top-level Markdown files.
   `following+818`), a dereference (`[0x30]`), a register operand (`[rsp+0x28]`), an
   `offset 0x30`, a slot (`slot 0x2E`, `vslot 0xD8`), a bare code address in either case
   (`F3A90`, `f3a90`), and any hexadecimal cell under an `Offset` column of a table. In a string
-  literal outside an assembly block: `+0x2A8`, `offset 0x30`, `slot 0x2E` and register
+  literal: `+0x2A8`, `offset 0x30`, `slot 0x2E` and register
   operands such as `[rax + 0x28]`, `[rsp + 8]` or `[RBP-0x29]`. Code that needs an offset
   names it with a constant, and text names the constant or describes the field.
 - `decompiler`: decompiler names (`FUN_`, `DAT_`, `LAB_`, `PTR_`, `sub_`, `loc_`, `unk_`, `off_`,
@@ -35,8 +36,6 @@ Not reported, deliberately:
 - synthetic addresses in test fixtures written without an offset sign (`one province at
   0x4000`);
 - register and calling-convention names (`RBX`, `RDX`);
-- assembly: string literals inside `asm!`, `global_asm!` and `naked_asm!` blocks, whose
-  operands (`[rsp + 0x28]`) are code;
 - decimal or bare numbers in strings, which are displayed values and test data;
 - decimal byte positions in a table of one of our own buffers (a WGSL uniform register map);
 - code: values in code (test data and named constants) and whole lines of scripts outside
@@ -51,14 +50,16 @@ import subprocess
 import sys
 
 _TOOLS = str(Path(__file__).resolve().parent)
-if _TOOLS not in sys.path:
-    sys.path.insert(0, _TOOLS)
+for _FOLDER in (_TOOLS, str(Path(_TOOLS, 'blood'))):
+    if _FOLDER not in sys.path:
+        sys.path.insert(0, _FOLDER)
 import check_support
+import source
 
-SCRIPT_DIGEST = check_support.script_digest(__file__)
+SCRIPT_DIGEST = check_support.script_digest(__file__, source.__file__)
 
 ADDRESS = re.compile(r'(?<![0-9A-Za-z_])(?:0x)?14[0-9A-Fa-f]{7}(?![0-9A-Za-z_])')
-CONST_DEF = re.compile(r'^\s*(?:pub(?:\([^)]*\))?\s+)?(?:const|static)\s+[A-Z][A-Z0-9_]*\s*:')
+CONST_DEF = re.compile(r'^\s*(?:pub\s+|priv\s+)?const\s+(?:\w+\.)*[A-Z][A-Z0-9_]*\s*:')
 DECOMPILER = re.compile(
     r'\b(?:FUN|DAT|LAB|PTR|vtable)_[0-9A-Fa-f]{6,}\b|\bsub_14[0-9A-Fa-f]{7}\b'
     r'|\b(?:sub|loc|unk|off|byte|word|dword|qword|stru|nullsub|j_sub)_[0-9A-Fa-f]{3,}\b')
@@ -94,19 +95,19 @@ ARITHMETIC_LEFT = re.compile(r'(?:\b[0-9A-Z_]+|\))\s$')
 ARITHMETIC_RIGHT = re.compile(r'^\)?\s*(?:>>|<<|[-*/%&|^])\s')
 STRING_OFFSETS = [PLUS_HEX, OFFSET_WORD, SLOT, REGISTER_OPERAND]
 REGISTER_BEFORE = re.compile(r'\[ ?r[a-z0-9]{1,3} ?$', re.IGNORECASE)
-ATTACHED = re.compile(r'\b(?!(?:Shift|Ctrl|Alt|Cmd|Meta|U)\+)[A-Za-z_][A-Za-z0-9_]*\+('
+ATTACHED = re.compile(r'\b(?!(?:[Ss]hift|[Cc]trl|[Aa]lt|Cmd|Meta|U)\+)[A-Za-z_][A-Za-z0-9_]*\+('
                       + HEX + r'*[0-9]' + HEX + r'*)(?!\w|\.[0-9])')
-ASSEMBLY_MACRO = re.compile(r'\b(?:asm|global_asm|naked_asm)!\s*[(\[{]')
 OFFSET_HEADER = re.compile(r'^\s*`?offsets?`?\s*$', re.IGNORECASE)
 TABLE_HEX = re.compile(r'0x' + HEX + r'+|(?=' + HEX + r'*[A-Fa-f])' + HEX + r'*[0-9]' + HEX + r'*')
 
-EXTENSIONS = {'.rs', '.c', '.h', '.cpp', '.md', '.py', '.mjs', '.js',
+EXTENSIONS = {'.blood', '.c', '.cc', '.h', '.cpp', '.md', '.py', '.mjs', '.js',
               '.ps1', '.toml', '.json', '.wgsl', '.hlsl', '.txt', '.tsv'}
 DOC_EXTENSIONS = {'.md', '.txt'}
 HASH_COMMENTS = {'.py', '.ps1', '.toml'}
-CODE_EXTENSIONS = {'.rs', '.c', '.h', '.cpp', '.mjs', '.js', '.wgsl', '.hlsl'}
-DEFAULT_PATHS = ['crates', 'tools', 'docs']
+CODE_EXTENSIONS = {'.c', '.cc', '.h', '.cpp', '.mjs', '.js', '.wgsl', '.hlsl'}
+DEFAULT_PATHS = ['pkg', 'apps', 'tools', 'docs']
 SELF = 'tools/check-citations.py'
+DATA = (':!parity', ':!apps/parity', ':!pkg/x86', ':(exclude,glob)**/vectors/**')
 
 PREFILTER = (r'14[0-9A-Fa-f]{7}|_[0-9A-Fa-f]{3}|C[A-Z][A-Za-z0-9]+::|\bvf[0-9]'
              r'|[+-] ?0x|\+[0-9A-Fa-f]|\[ ?0x|\[ ?[Rr][A-Za-z0-9]{1,3} ?[+-]'
@@ -120,7 +121,7 @@ def candidate_files(revision, paths):
     if revision:
         command.append(revision)
     top_level = [':(glob)*.md'] if paths == DEFAULT_PATHS else []
-    command += ['--', *paths, *top_level, f':!{SELF}']
+    command += ['--', *paths, *top_level, f':!{SELF}', *DATA]
     result = subprocess.run(command, capture_output=True)
     if result.returncode not in (0, 1):
         raise SystemExit(f'git grep failed ({result.returncode}): '
@@ -154,12 +155,6 @@ def read_files(revision, names):
         at = end + 1 + size + 1
 
 
-CHAR_LITERAL = re.compile(r"'(?:\\(?:x[0-9A-Fa-f]{2}|u\{[0-9A-Fa-f_]+\}|.)|[^\\'\n])'")
-RAW_STRING = re.compile(r'b?r(#*)"')
-OPENERS, CLOSERS = '([{', ')]}'
-RUST_CODE_SCAN = re.compile(r'//|/\*|"|\'|\b(?:asm|global_asm|naked_asm)!\s*[(\[{]')
-RUST_NOASM_SCAN = re.compile(r'//|/\*|"|\'')
-RUST_ASM_SCAN = re.compile(r'//|/\*|"|\'|[(\[{)\]}]')
 WGSL_CODE_SCAN = re.compile(r'//|/\*|"')
 JS_CODE_SCAN = re.compile(r'//|/\*|["\'`]')
 STR_SCAN = {q: re.compile(rf'[\\{re.escape(q)}]') for q in '"\'`'}
@@ -169,128 +164,78 @@ TABLE_SEP = re.compile(r':?-+:?')
 UPPER_NAME = re.compile(r'[0-9A-Z_]+')
 
 
-def _rust_raw_open(line, quote_pos, bound):
-    """If `line[quote_pos]` closes the opening delimiter of `b?r(#*)"` starting at or after
-    `bound`, return `(start_pos, hashes)`; else None."""
-    pos = quote_pos - 1
-    while pos >= bound and line[pos] == '#':
-        pos -= 1
-    if pos < bound or line[pos] != 'r':
-        return None
-    start = pos
-    if start > bound and line[start - 1] == 'b':
-        prev = start - 2
-        if prev < bound or not (line[prev].isalnum() or line[prev] == '_'):
-            start -= 1
-    if start > bound and (line[start - 1].isalnum() or line[start - 1] == '_'):
-        return None
-    return start, line[pos + 1:quote_pos]
+def blood_spans(lines):
+    """Per line of Blood, its comments, docs and the letters of its literals."""
+    result, begins, at = [[] for _ in lines], [], 0
+    for line in lines:
+        begins.append(at)
+        at += len(line) + 1
+    row = 0
+    for what, start, end in source.pieces('\n'.join(lines)):
+        kind = {'comment': 'comment', 'doc': 'comment', 'letters': 'string'}.get(what)
+        if kind is None or start == end:
+            continue
+        while row + 1 < len(begins) and begins[row + 1] <= start:
+            row += 1
+        for number in range(row, len(lines)):
+            if begins[number] >= end:
+                break
+            first, last = max(start - begins[number], 0), min(end - begins[number], len(lines[number]))
+            if first < last:
+                result[number].append((first, last, kind))
+    return result
 
 
-def text_spans(lines, extension, *, has_asm=None):
-    """Per line, the (start, end, kind) parts that are comments (and docs), string literals or
-    assembly templates (`asm`), tracking block comments, multi-line strings and assembly macro
-    invocations across lines."""
+def text_spans(lines, extension):
+    """Per line, the (start, end, kind) parts that are comments (and docs) or string literals,
+    tracking block comments and multi-line strings across lines."""
+    if extension == '.blood':
+        return blood_spans(lines)
     if extension not in CODE_EXTENSIONS:
         if extension in HASH_COMMENTS:
             return [[(0, len(line), 'line')] + ([(line.index('#'), len(line), 'comment')]
                                                   if '#' in line else []) for line in lines]
         kind = 'comment' if extension in DOC_EXTENSIONS else 'string'
         return [[(0, len(line), kind)] for line in lines]
-    rust = extension == '.rs'
-    if rust and has_asm is None:
-        has_asm = any('asm!' in line for line in lines)
-    rust_base_scan = RUST_CODE_SCAN if has_asm else RUST_NOASM_SCAN
-    non_rust_scan = WGSL_CODE_SCAN if extension in ('.wgsl', '.hlsl') else JS_CODE_SCAN
-    result = []
-    state, depth, closing, string_kind = 'code', 0, '', 'string'
-    assembly = 0
+    scanner = WGSL_CODE_SCAN if extension in ('.wgsl', '.hlsl') else JS_CODE_SCAN
+    result, state, closing = [], 'code', ''
     for line in lines:
         spans, index, start = [], 0, 0
-        line_len = len(line)
-        while index < line_len:
+        while index < len(line):
             if state == 'block':
                 end = line.find('*/', index)
-                nested = line.find('/*', index) if rust else -1
-                if nested != -1 and (end == -1 or nested < end):
-                    depth, index = depth + 1, nested + 2
-                    continue
                 if end == -1:
                     break
-                depth, index = depth - 1, end + 2
-                if depth == 0:
-                    spans.append((start, index, 'comment'))
-                    state = 'code'
+                index, state = end + 2, 'code'
+                spans.append((start, index, 'comment'))
                 continue
             if state == 'string':
                 m = STR_SCAN[closing].search(line, index)
                 if m is None:
-                    index = line_len
                     break
                 if m.group() == '\\':
                     index = m.start() + 2
                     continue
-                index = m.end()
-                spans.append((start, index, string_kind))
-                state = 'code'
+                index, state = m.end(), 'code'
+                spans.append((start, index, 'string'))
                 continue
-            if state == 'raw':
-                end = line.find(closing, index)
-                if end == -1:
-                    break
-                index = end + len(closing)
-                spans.append((start, index, string_kind))
-                state = 'code'
-                continue
-            scanner = (RUST_ASM_SCAN if assembly else rust_base_scan) if rust else non_rust_scan
             m = scanner.search(line, index)
             if m is None:
                 break
-            pos = m.start()
-            tok = m.group()
-            if tok == '//':
-                spans.append((pos, line_len, 'comment'))
-                index = line_len
+            start = m.start()
+            if m.group() == '//':
+                spans.append((start, len(line), 'comment'))
                 break
-            if tok == '/*':
-                state, depth, start, index = 'block', 1, pos, pos + 2
-                continue
-            if rust:
-                if tok == "'":
-                    literal = CHAR_LITERAL.match(line, pos)
-                    index = literal.end() if literal else pos + 1
-                    continue
-                if tok == '"':
-                    kind = 'asm' if assembly else 'string'
-                    raw_open = _rust_raw_open(line, pos, index)
-                    if raw_open is not None:
-                        state, closing, start, string_kind = 'raw', '"' + raw_open[1], raw_open[0], kind
-                        index = pos + 1
-                    else:
-                        state, closing, start, string_kind = 'string', '"', pos, kind
-                        index = pos + 1
-                    continue
-                if assembly:
-                    if tok in OPENERS:
-                        assembly += 1
-                    elif tok in CLOSERS:
-                        assembly -= 1
-                    index = pos + 1
-                    continue
-                assembly, index = 1, m.end()
-                continue
-            state, closing, start, string_kind = 'string', tok, pos, 'string'
-            index = pos + 1
+            state, closing, index = ('block', '', m.end()) if m.group() == '/*' else ('string', m.group(), m.end())
         if state != 'code':
-            spans.append((start, line_len, 'comment' if state == 'block' else string_kind))
+            spans.append((start, len(line), 'comment' if state == 'block' else 'string'))
         result.append(spans)
     return result
 
 
 def offsets(text, kind='comment'):
-    """Offset notation in a comment, or the prefixed forms in a string literal outside an
-    assembly block."""
-    if kind in ('line', 'asm'):
+    """Offset notation in a comment, or the prefixed forms in a string literal."""
+    if kind == 'line':
         return []
     patterns = OFFSETS if kind == 'comment' else STRING_OFFSETS
     found = []
@@ -373,8 +318,7 @@ def _scan_file_bytes(raw, ext):
     lines = text.split('\n')
     table = {}
     hits = []
-    has_asm = 'asm!' in text if ext == '.rs' else False
-    for number, (line, spans) in enumerate(zip(lines, text_spans(lines, ext, has_asm=has_asm)), 1):
+    for number, (line, spans) in enumerate(zip(lines, text_spans(lines, ext)), 1):
         for kind, found_text in scan_line(line, spans, table):
             hits.append([number, kind, found_text])
     return hits

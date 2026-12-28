@@ -1,0 +1,85 @@
+/// Which hours a timeline shows, and how long an hour is.
+namespace widget.timeline
+
+/// From hour `start` to before hour `end`.
+@derive(Copy, Eq)
+pub struct Span { pub start: i32, pub end: i32 }
+pub fn Span.hours(span: Span) -> i32 { span.end - span.start }
+/// How wide the plot is, and how much is kept free beside the first and the last run.
+@derive(Copy, Eq)
+priv struct Room { width: f32, pad: f32 }
+
+/// From the first run to the last one, if they have ended, or to now.
+priv fn runs_reach(t: Timeline, now: i32) -> Option<(i32, i32)> {
+    if t.runs.is_empty() { return .None }
+    let first = t.runs[0].start
+    if t.has_open { return .Some((first, now)) }
+    .Some((first, std.num.max(std.num.min(t.last_end, now), first)))
+}
+/// All hours there are to show.
+priv fn full_span(t: Timeline, room: Room) -> Span {
+    let now = t.hour.saturating_add(1)
+    let whole = Span { start: t.spec.first, end: std.num.max(now, t.spec.first.saturating_add(1)) }
+    if !(t.spec.reach is .All) { return whole }
+    let .Some(reach) = runs_reach(t, now) else { return whole }
+    let per_px = std.num.max(reach.1.saturating_sub(reach.0), 1).to_f64() / (room.width - room.pad - room.pad).max(1.0).to_f64()
+    let pad = (room.pad.max(0.0).to_f64() * per_px).ceil().to_i32()
+    let start = reach.0.saturating_sub(pad)
+    let end = std.num.max(std.num.min(reach.1.saturating_add(pad), now), reach.1)
+    Span { start, end: std.num.max(end, start.saturating_add(1)) }
+}
+priv fn between_hours(x: i32, low: i32, high: i32) -> i32 { std.num.max(low, std.num.min(x, high)) }
+/// `span` hours up to `end`, held within `all`.
+priv fn held_span(all: Span, span: i32, end: Option<i32>) -> Span {
+    let hours = between_hours(span, 1, std.num.max(all.hours(), 1))
+    let until = if end is .Some(own) { std.num.min(own, all.end) } else { all.end }
+    let start = std.num.max(until.saturating_sub(hours), all.start)
+    Span { start, end: start + hours }
+}
+priv fn shown_span(t: Timeline, zoom: Option<TimelineZoom>, room: Room) -> Span {
+    let all = full_span(t, room)
+    if zoom is .Some(own) { return held_span(all, own.span, own.end) }
+    let most: i32 = match t.spec.reach { .All => std.i32.MAX, .Trailing(hours) => if hours > std.i32.MAX.to_u32() { std.i32.MAX } else { hours.to_i32() } }
+    let window = held_span(all, most, .None)
+    window.end = std.num.max(window.end, window.start.saturating_add(std.num.min(24, most)))
+    window
+}
+/// A zoom within the hours there are; nothing where it shows them all.
+priv fn settled_zoom(t: Timeline, zoom: Option<TimelineZoom>, room: Room) -> Option<TimelineZoom> {
+    let .Some(own) = zoom else { return .None }
+    let all = full_span(t, room)
+    let span = between_hours(own.span, 1, std.num.max(all.hours(), 1))
+    let end: Option<i32> = .None
+    if own.end is .Some(hour) { let held = std.num.max(hour, all.start.saturating_add(span)); if held < all.end { end = .Some(held) } }
+    if span >= all.hours() && end is .None { .None } else { .Some(TimelineZoom { span, end }) }
+}
+
+/// How fine things are drawn: in steps of `grain` hours, two to the power of `bucket`, which is at most a pixel. It stays the same
+/// while the window changes a little, and so does what is drawn.
+@derive(Copy, Eq)
+priv struct Grain { bucket: i32, grain: f64 }
+priv fn grain_of(span: Span, width: f32) -> Option<Grain> needs { sys.maths.C64 } {
+    if !(width.is_finite() && width > 0.0) || span.hours() <= 0 { return .None }
+    let bucket = sys.maths.C64.log2(span.hours().to_f64() / width.to_f64()).floor()
+    if !bucket.is_finite() { return .None }
+    .Some(Grain { bucket: bucket.to_i32(), grain: sys.maths.C64.exp2(bucket) })
+}
+priv fn coarse(g: Grain) -> f64 { g.grain + g.grain }
+/// Marks lie at hours since this one, because hours since the campaign began are too large for the card's numbers.
+priv fn span_origin(span: Span) -> i32 {
+    let (hours, power) = (std.num.max(span.hours(), 1).to_i64(), 1i64)
+    while power < hours { power *= 2 }
+    let start = span.start.to_i64()
+    let left = start % power
+    if left < 0 { left += power }
+    let origin = start - left
+    if origin < std.i32.MIN.to_i64() { span.start } else { origin.to_i32() }
+}
+priv fn px_per_hour(span: Span, plot: (f32, f32)) -> f64 { (plot.1 - plot.0).to_f64() / std.num.max(span.hours(), 1).to_f64() }
+priv fn x_of_hour(span: Span, plot: (f32, f32), hour: i32) -> f32 { plot.0 + ((hour - span.start).to_f64() * px_per_hour(span, plot)).to_f32() }
+priv fn hour_at_x(span: Span, plot: (f32, f32), x: f32) -> i32 {
+    let per = px_per_hour(span, plot)
+    if per <= 0.0 { return span.start }
+    let hour = (span.start.to_f64() + (x.clamp(plot.0, plot.1) - plot.0).to_f64() / per).floor().to_i64()
+    std.num.max(span.start.to_i64(), std.num.min(hour, (span.end - 1).to_i64())).to_i32()
+}

@@ -1,0 +1,18 @@
+[package]
+name = "z8-oracle"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+engine-heap = { path = "../engine-heap" }
+png.workspace = true
+pollster.workspace = true
+rayon.workspace = true
+recording = { path = "../recording" }
+viewer-gpu = { path = "../viewer-gpu" }
+wgpu = { version = "30.0.1" }
+
+[build-dependencies]
+cc = "1"

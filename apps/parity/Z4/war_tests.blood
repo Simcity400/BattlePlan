@@ -1,0 +1,171 @@
+namespace parity_z4
+
+test "intel network numbers are local but every value and its multiplicity belong to the game" {
+    let one: record.tables.domains.intelligence.IntelNetworkAuxiliaryRow = blank(0x1_0000_0002, 1)?
+    let two = record.tables.domains.intelligence.IntelNetworkAuxiliaryRow { id: 2, count_a: 3, ..one.clone() }
+    let swapped = [record.tables.domains.intelligence.IntelNetworkAuxiliaryRow { id: 1, ..two.clone() }, record.tables.domains.intelligence.IntelNetworkAuxiliaryRow { id: 2, ..one.clone() }]
+    let original = [one, two]
+    assert judged(.IntelNetworkAuxiliaries, original, swapped, [])?.0 == 0
+    assert judged_shared(.IntelNetworkAuxiliaries, original, original, swapped, swapped, shared_ctx(24, false, true, false))?.0 == 0
+    swapped[1].count_a = 3
+    assert judged(.IntelNetworkAuxiliaries, original, swapped, [])?.0 > 0
+    assert judged_shared(.IntelNetworkAuxiliaries, original, original, swapped, swapped, shared_ctx(24, false, true, true))?.0 > 0
+}
+
+test "two starts use the first vouched transfer and variant terrain rows" {
+    let ours = transfer_row(.Some(20))
+    let empty = record.tables.domains.air.AirTransferInputRow { ordinal: .None, progress_raw: .None, distance_raw: .None, ..ours }
+    let later = transfer_row(.Some(25))
+    assert judged(.AirTransferInputs, [ours], [empty], [later])? == (0, 1, 2)
+    for (first, second, wrong, open) in [(25i64, 30i64, 0u64, 0u64), (15, 10, 0, 0), (15, 11, 0, 1), (15, 20, 1, 0)] {
+        let read = differing(.AirTransferInputs, 7, table_of([ours])?, table_of([empty])?, .Some(table_of([transfer_row(.Some(first))])?),
+            two_starts(), false, no_words(), .Some(table_of([transfer_row(.Some(second))])?))?
+        assert read.wrong == wrong && read.open == open && read.right == 3 - wrong - open
+    }
+    assert judged(.AirTransferInputs, [ours], [empty], [])? == (0, 3, 0)
+    assert judged(.AirTransferInputs, [ours], [empty], [record.tables.domains.air.AirTransferInputRow { ordinal: .Some(1), ..later }])?.0 == 1
+    assert judged(.AirTransferInputs, [ours], [empty], [record.tables.domains.air.AirTransferInputRow { base: 3, ..later }])? == (0, 3, 0)
+    let sources = [source(8, 0, "a"), source(8, 1, "b")]
+    let withheld = [source(8, 0, "held variant terrain availability capability expired")]
+    assert judged(.DivisionPanelSources, sources, withheld, sources)? == (0, 0, 2)
+    assert judged(.DivisionPanelSources, sources, withheld, [source(8, 0, "a")])?.0 == 1
+}
+
+test "an unrelated order and a moving clock do not excuse stale values in ten war tables" {
+    let ctx = behind("25,31:1:CMoveCommand:1,3:4:CRenameAirWing:1,2:1:CMoveCommand:1", true)?
+    let division: record.tables.domains.land.DivisionRow = blank(0, DIVISION)?
+    let wing = record.tables.domains.air.AirWingRow { owner: 3, ..blank(0, WING)? }
+    let state = record.tables.domains.world.StateRow { owner: 2, controller: 2, ..blank(0, 7)? }
+    let battle: record.tables.domains.land.LandCombatRow = blank(0, 7)?
+    let side: record.tables.domains.land.LandCombatSideRow = blank(0, 7)?
+    let progress: record.tables.domains.land.LandCombatProgressRow = blank(0, 7)?
+    let relation: record.tables.domains.world.WarRelationRow = blank(0, 31u64 << 32 | 3)?
+    let losses: record.tables.domains.economy.CombatLogManpowerRow = blank(31, 1)?
+    let status: record.tables.domains.land.DivisionStatusRow = blank(0, DIVISION)?
+    let observer: record.tables.domains.economy.CombatLogObserverRow = blank(7, 0)?
+    let wrong = [
+        judged_apart(.Divisions, division, record.tables.domains.land.DivisionRow { orders_group: ARMIES[0], ..division }, ctx)?.0
+        judged_apart(.AirWings, wing.clone(), record.tables.domains.air.AirWingRow { mission_mask: 1, ..wing }, ctx)?.0
+        judged_apart(.States, state.clone(), record.tables.domains.world.StateRow { manpower_available: 1, ..state }, ctx)?.0
+        judged_apart(.LandCombats, battle.clone(), record.tables.domains.land.LandCombatRow { duration: 1, ..battle }, ctx)?.0
+        judged_apart(.LandCombatSides, side.clone(), record.tables.domains.land.LandCombatSideRow { attacker_primary: [31], ..side }, ctx)?.0
+        judged_apart(.LandCombatProgress, progress.clone(), record.tables.domains.land.LandCombatProgressRow { attacker_manpower_loss: .Value(1), ..progress }, ctx)?.0
+        judged_apart(.WarRelations, relation.clone(), record.tables.domains.world.WarRelationRow { first_casualties: 1, ..relation }, ctx)?.0
+        judged_apart(.CombatLogManpower, losses.clone(), record.tables.domains.economy.CombatLogManpowerRow { losses_0: 1, ..losses }, ctx)?.0
+        judged_apart(.DivisionStatus, status.clone(), record.tables.domains.land.DivisionStatusRow { entrenchment_cap: 7, ..status }, ctx)?.0
+        judged_apart(.CombatLogObservers, observer.clone(), record.tables.domains.economy.CombatLogObserverRow { identity: 1, ..observer }, ctx)?.0
+    ]
+    for count in wrong { assert count == 1 }
+}
+
+test "a cancelled attack compacts exact modifier slots and cannot change a survivor" {
+    let ctx = behind("25,31:1:CCancelMovementCommand:1", false)?
+    let first = record.tables.domains.land.LandCombatDivisionModifierRow { combat: 7, side: 0, ordinal: 0, division: .Some(DIVISION), entries: [] }
+    let other = record.tables.domains.land.LandCombatDivisionModifierRow { ordinal: 1, division: .Some(8), ..first.clone() }
+    let before = [first, other.clone()]
+    let after = [record.tables.domains.land.LandCombatDivisionModifierRow { ordinal: 0, ..other }]
+    let _ = ctx.owners.attackers.insert(7, [DIVISION, 8])
+    let _ = ctx.owners.left.insert(DIVISION, 7)
+    let _ = ctx.owners.departures.insert(7, [31])
+    let _ = ctx.owners.objects.insert(8, 3)
+    let side = record.tables.domains.land.LandCombatSideRow { attacker_primary: [31, 3], ..blank(0, 7)? }
+    let survivors = record.tables.domains.land.LandCombatSideRow { attacker_primary: [3], ..side.clone() }
+    let stale = record.tables.domains.land.LandCombatSideRow { attacker_primary: [31], ..side.clone() }
+    assert judged_apart(.LandCombatSides, side.clone(), survivors, ctx)? == (0, 1, 0)
+    assert judged_apart(.LandCombatSides, side, stale, ctx)? == (1, 0, 0)
+    assert judged_shared(.LandCombatDivisionModifiers, before, before, after, after, ctx)? == (0, 2, 0)
+    ctx.ordered = ordered_of("25,31:1:CMoveCommand:1", 25)?
+    assert judged_shared(.LandCombatDivisionModifiers, before, before, after, after, ctx)?.0 == 2
+    ctx.ordered = ordered_of("25,31:1:CCancelMovementCommand:1", 25)?
+    after[0].division = .Some(9)
+    assert judged_shared(.LandCombatDivisionModifiers, before, before, after, after, ctx)?.0 == 2
+}
+
+test "an unknown owner, lost commands and a different kind cannot vouch for research" {
+    let here: record.tables.domains.politics.ResearchTechnologyRow = blank(0, 31u64 << 32 | 2)?
+    let there = record.tables.domains.politics.ResearchTechnologyRow { classifier: 5, ..here }
+    for text in ["lost", "25,0:3:CSetResearchCommand:1"] {
+        assert judged_apart(.ResearchTechnologies, here, there, behind(text, true)?)? == (0, 1, 0)
+    }
+    assert judged_apart(.ResearchTechnologies, here, there, behind("25,31:3:CMoveCommand:1", true)?)? == (1, 0, 0)
+    assert judged_apart(.ResearchTechnologies, here, there, behind("25,31:3:CSetResearchCommand:1", false)?)? == (0, 1, 0)
+}
+
+test "a cancellation answers only for losses that balance and name a defender" {
+    let ctx = behind("25,31:1:CCancelMovementCommand:1", true)?
+    let combat = record.tables.domains.land.LandCombatRow { attackers: [DIVISION], defenders: [9], ..blank(0, 7)? }
+    let _ = ctx.owners.objects.insert(9, 3)
+    let _ = ctx.owners.departures.insert(7, [31])
+    let land = record.tables.domains.land.DivisionLandInputsRow { manpower: [record.tables.domains.land.DivisionManpowerContributor { country: 31, amount: 100 }], ..blank(0, DIVISION)? }
+    let status = record.tables.domains.land.DivisionStatusRow { career_counter: .Value(.Some(10)), ..blank(0, DIVISION)? }
+    let progress = record.tables.domains.land.LandCombatProgressRow { attacker_manpower_loss: .Value(80), ..blank(0, 7)? }
+    let before: Vec<Result<record.hour.TableRows, record.hour.TableRefused>> = [.Err(.Unavailable { table: "", reason: "" }) for _ in 0..record.tables.TABLE_COUNT]
+    let after = before.clone()
+    before[record.tables.Table.DivisionLandInputs.id().to_u64()] = .Ok(table_of([land.clone()])?)
+    before[record.tables.Table.DivisionStatus.id().to_u64()] = .Ok(table_of([status.clone()])?)
+    before[record.tables.Table.LandCombatProgress.id().to_u64()] = .Ok(table_of([progress.clone()])?)
+    land.manpower[0].amount = 97
+    status.career_counter = .Value(.Some(13))
+    progress.attacker_manpower_loss = .Value(83)
+    after[record.tables.Table.DivisionLandInputs.id().to_u64()] = .Ok(table_of([land])?)
+    after[record.tables.Table.DivisionStatus.id().to_u64()] = .Ok(table_of([status])?)
+    after[record.tables.Table.LandCombatProgress.id().to_u64()] = .Ok(table_of([progress])?)
+    let cells = record.rows.Cells.new()
+    ctx.owners.count_losses(combat, [DIVISION], before, after, mut cells)?
+    for (enemy, loss, wrong) in [(3u64, 3i64, 0u64), (4, 3, 1), (3, 2, 1)] {
+        let row: record.tables.domains.world.WarRelationRow = blank(0, 31u64 << 32 | enemy)?
+        let fresh = record.tables.domains.world.WarRelationRow { first_casualties: loss, ..row }
+        assert judged_apart(.WarRelations, row, fresh, ctx)? == (wrong, 1 - wrong, 0)
+    }
+}
+
+test "leaving a battle clears a slowdown but does not make the measurement unavailable" {
+    let ctx = behind("25,31:1:CCancelMovementCommand:1", true)?
+    let _ = ctx.owners.left.insert(DIVISION, 7)
+    let _ = ctx.owners.departures.insert(7, [31])
+    let active = record.tables.domains.land.DivisionStatusRow { combat_movement: .Value(.Some(.Some(0))), ..blank(0, DIVISION)? }
+    let free = record.tables.domains.land.DivisionStatusRow { combat_movement: .Value(.Some(.None)), ..active.clone() }
+    let unread = record.tables.domains.land.DivisionStatusRow { combat_movement: .Value(.None), ..active.clone() }
+    assert judged_apart(.DivisionStatus, active.clone(), free.clone(), ctx)? == (0, 1, 0)
+    assert judged_apart(.DivisionStatus, active.clone(), unread, ctx)? == (1, 0, 0)
+    ctx.ordered = .Err("no command list")
+    assert judged_apart(.DivisionStatus, active, free, ctx)? == (0, 1, 0)
+}
+
+test "the two raid equipment maps follow pointer order in each separate game" {
+    let names = [word(1, "raid"), word(2, "another"), word(3, "infantry"), word(4, "support"), word(5, "other")]
+    let words = words_of(names, names)
+    let rows: Vec<record.tables.domains.projects.RaidTooltipOperandRow> = []
+    for token in [1u32, 2u32] {
+        let raid = game.values.raids.operands.definition_key(token)
+        for (ordinal, kind, key, raw) in [(0u32, 27u32, 0u32, 0i64), (1, 28, 0, 2), (2, 28, 3, 0), (3, 28, 4, 0)] {
+            rows.push(record.tables.domains.projects.RaidTooltipOperandRow { raid, ordinal, kind, key, raw })
+        }
+    }
+    let a = table_of(rows)?
+    let renamed = names.clone()
+    renamed[2] = word(3, "other")
+    renamed[4] = word(5, "infantry")
+    assert differing(.RaidTooltipOperands, 7, a, a, .None, two_starts(), false, words_of(names, renamed), .None)?.wrong == 2
+    let other = rows.clone()
+    other[2].key = 4
+    other[3].key = 3
+    // The other raid still has these same equipment pointers in the opposite order.
+    assert differing(.RaidTooltipOperands, 7, a, table_of(other)?, .None, two_starts(), false, words, .None)?.wrong == 2
+    other[6].key = 4
+    other[7].key = 3
+    let b = table_of(other)?
+    let judged = differing(.RaidTooltipOperands, 7, a, b, .None, two_starts(), false, words, .None)?
+    assert (judged.right, judged.wrong, judged.open) == (4, 0, 0)
+    let starts = two_starts()
+    starts.1.session = starts.0.session
+    assert differing(.RaidTooltipOperands, 7, a, b, .None, starts, false, words, .None)?.wrong == 4
+    assert differing(.RaidTooltipOperands, 7, a, b, .None, two_starts(), false, no_words(), .None)?.wrong == 4
+    for changed in [4u32, 5u32] {
+        other[7].key = changed
+        assert differing(.RaidTooltipOperands, 7, a, table_of(other)?, .None, two_starts(), false, words, .None)?.wrong > 0
+    }
+    other[7].key = 3
+    other[5].raw = 3
+    assert differing(.RaidTooltipOperands, 7, a, table_of(other)?, .None, two_starts(), false, words, .None)?.wrong > 0
+}

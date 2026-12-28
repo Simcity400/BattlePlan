@@ -1,0 +1,10 @@
+namespace sys.order
+
+test "work that nobody waits for gives way for as long as something of the screen is missing" {
+    let order = Order.new()
+    assert !order.gives_way()
+    order.lacks(true)
+    assert order.gives_way()
+    order.lacks(false)
+    assert !order.gives_way()
+}

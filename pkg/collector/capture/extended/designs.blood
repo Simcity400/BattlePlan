@@ -1,0 +1,52 @@
+/// The job of the designs: K10.
+namespace collector.capture.extended
+
+struct DesignsSaid {
+    groups: collector.projection.Told<record.tables.domains.presentation.OrdersGroupCounterInputRow>
+    losses: collector.designs.losses.Tables
+    ships: collector.projection.Told<record.tables.domains.presentation.ShipModelRow>
+    subunits: collector.designs.subunits.Tables
+    templates: collector.designs.templates.Tables
+}
+
+fn tell_designs(mut designs: collector.capture.sampling.Designs, hour: Common, mut took: Took) -> DesignsSaid needs { collector.core.Afterwards } {
+    took.telling(.Designs) { mut times => tell_design_parts(mut designs, hour, mut times) }
+}
+/// The losses are told in a map recording too, which keeps none of their tables: its hooks stand there, and only this lets go of the texts that they keep.
+priv fn tell_design_parts(mut designs: collector.capture.sampling.Designs, hour: Common, mut times: collector.timing.TableTimes) -> DesignsSaid needs { collector.core.Afterwards } {
+    DesignsSaid {
+        groups: designs.groups.tell(hour.at, hour.stretch, mut times)
+        losses: designs.losses.tell(hour.at, hour.events, hour.stretch, hour.standing.losses, mut times)
+        ships: designs.ships.tell(hour.at, hour.stretch, mut times)
+        subunits: designs.subunits.tell(hour.at_of(.Subunits), hour.stretch, mut times)
+        templates: designs.templates.tell(hour.at, hour.stretch, mut times)
+    }
+}
+
+fn hand_designs(move said: DesignsSaid, mut hour: collector.spool.Hour) {
+    let DesignsSaid { groups, losses, ships, subunits, templates } = move said
+    hour.tell(.OrdersGroupCounterInputs, move groups, { move rows => .OrdersGroupCounterInputs(rows) })
+    hour.tell(.ShipModels, move ships, { move rows => .ShipModels(rows) })
+    hand_losses(move losses, mut hour)
+    hand_subunits(move subunits, mut hour)
+    hand_templates(move templates, mut hour)
+}
+priv fn hand_losses(move told: collector.designs.losses.Tables, mut hour: collector.spool.Hour) {
+    let collector.designs.losses.Tables { losses, deletions } = move told
+    hour.tell(.EquipmentDestruction, move losses, { move rows => .EquipmentDestruction(rows) })
+    hour.tell(.DivisionEquipmentDeletions, move deletions, { move rows => .DivisionEquipmentDeletions(rows) })
+}
+priv fn hand_subunits(move told: collector.designs.subunits.Tables, mut hour: collector.spool.Hour) {
+    let collector.designs.subunits.Tables { local_subunits, rosters, bonuses, designs, modules } = move told
+    hour.tell(.CountryLocalSubunits, move local_subunits, { move rows => .CountryLocalSubunits(rows) })
+    hour.tell(.AvailableEquipmentVariants, move rosters, { move rows => .AvailableEquipmentVariants(rows) })
+    hour.tell(.CountryUnitBonuses, move bonuses, { move rows => .CountryUnitBonuses(rows) })
+    hour.tell(.SubunitDesigns, move designs, { move rows => .SubunitDesigns(rows) })
+    hour.tell(.CountryEquipmentModules, move modules, { move rows => .CountryEquipmentModules(rows) })
+}
+priv fn hand_templates(move told: collector.designs.templates.Tables, mut hour: collector.spool.Hour) {
+    let collector.designs.templates.Tables { templates, icons, countries } = move told
+    hour.tell(.DivisionTemplates, move templates, { move rows => .DivisionTemplates(rows) })
+    hour.tell(.DivisionTemplateIcons, move icons, { move rows => .DivisionTemplateIcons(rows) })
+    hour.tell(.CountryTemplateState, move countries, { move rows => .CountryTemplateState(rows) })
+}

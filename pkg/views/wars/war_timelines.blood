@@ -1,0 +1,219 @@
+/// All wars over time: each with both of its sides, or each country with the wars it fought.
+namespace views.wars
+
+priv const ATTACKER_PAINT: widget.core.Paint = widget.core.Paint.Series(1)
+priv const DEFENDER_PAINT: widget.core.Paint = widget.core.Paint.Series(0)
+const WAR_UNLABELLED: str = "wars.war-labels holds no row for this war at this hour"
+
+/// What is told of a war besides who fought it. `viewpoint`: the country out of whose eyes the game shows it. `attacks`: whether that one's
+/// side attacks. `ends`: who began it and against whom.
+struct ToldWar { label: value.Value<value.Text>, viewpoint: Option<u32>, attacks: Option<bool>, ends: Vec<u32> }
+/// A country that capitulated.
+priv struct Fall { slot: u32, hour: i32, name: value.Value<value.Text> }
+priv struct WarBook { wars: Map<facts.wars.WarId, ToldWar>, falls: Map<facts.wars.WarId, Vec<Fall>>, refused: Option<str> }
+/// What the row of a war says besides its name.
+fn told_war(answer: facts.kit.Answer, row: u64, label: value.Value<value.Text>) -> ToldWar {
+    let ends: Vec<u32> = []
+    for column in [facts.wars.LABELS_INSTIGATOR, facts.wars.LABELS_DEFENDER] { if whole_at(answer, column, row) is .Some(slot) { ends.push(slot.to_u32()) } }
+    let viewpoint: Option<u32> = if whole_at(answer, facts.wars.LABELS_VIEWPOINT, row) is .Some(slot) { .Some(slot.to_u32()) } else { .None }
+    let attacks: Option<bool> = if whole_at(answer, facts.wars.LABELS_VIEWPOINT_ATTACKS, row) is .Some(own) { .Some(own != 0) } else { .None }
+    ToldWar { label: label.clone(), viewpoint, attacks, ends }
+}
+/// Reads it out of question 0.
+priv fn war_book(on: views.shared.Ground, mut work: views.shared.Work) -> WarBook needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let book = WarBook { wars: Map.new(), falls: Map.new(), refused: .None }
+    if work.answer_or_why(0) is .Err(why) { book.refused = .Some(why.why.clone()); return book }
+    let every = every_row(work.answer(0)?)
+    let names = views.shared.Work.names(on, mut work, 0, every)?
+    let answer = work.answer(0)?
+    for row in 0..answer.keys.len() {
+        match facts.wars.label_row(answer, row) {
+            .War(war) => { book.wars.insert(war, told_war(answer, row, views.shared.text_at(names, facts.wars.LABELS_LABEL, row, WAR_UNLABELLED))) }
+            .Capitulation { war, slot, .. } => {
+                let .Some(hour) = hour_at(answer, facts.wars.LABELS_HOUR, row) else { continue }
+                let held = book.falls.remove(war) ?? []
+                held.push(Fall { slot, hour, name: views.shared.text_at(names, facts.wars.LABELS_NAME, row, WAR_UNLABELLED) })
+                held.sort_by_key { fall => (fall.hour, fall.slot) }
+                book.falls.insert(war, held)
+            }
+        }
+    }
+    book
+}
+priv fn WarBook.label(book: WarBook, war: facts.wars.WarId) -> value.Value<value.Text> { if book.wars.get_view(war) is .Some(own) { own.label.clone() } else { value.not_recorded(value.Reason.of(book.refused.clone() ?? WAR_UNLABELLED)) } }
+priv fn WarBook.attacks(book: WarBook, war: facts.wars.WarId) -> Option<bool> { if book.wars.get_view(war) is .Some(own) { own.attacks } else { .None } }
+
+/// A war with its two sides as the history has them: first the viewpoint's.
+priv struct WarLanes { war: facts.wars.WarId, reach: Reach, sides: Vec<Vec<LaneMember>> }
+/// All wars of some spans by the hour in which they began. A span's lane is the war, its key ends with the slot, its id is the side.
+priv fn wars_of(options: views.shared.Options, on: views.shared.Ground, tenancy: views.shared.Tenancy, move spans: Vec<facts.kit.Span>) -> Vec<WarLanes> needs { facts.kit.Content } {
+    let own = move spans
+    own.sort_by_key { span => (span.lane, (span.start, (span.key, span.id))) }
+    let wars: Vec<WarLanes> = []
+    let from: u64 = 0
+    while from < own.len() {
+        let end = from
+        let sides: Vec<Vec<LaneMember>> = [[], []]
+        while end < own.len() && own[end].lane == own[from].lane {
+            let side: u64 = if own[end].id == 0 { 0 } else { 1 }
+            add_span(mut sides[side], options, on, tenancy, own[end].key.to_u32(), own[end])
+            end += 1
+        }
+        for members in mut sides { members.sort_by({ a, b => a.first.cmp(b.first).then(std.Ord.cmp(a.key, b.key)) }) }
+        wars.push(WarLanes { war: facts.wars.WarId.of_rank(own[from].lane), reach: reach_of(own.view_of()[from..end], on.hour()), sides })
+        from = end
+    }
+    wars.sort_by({ a, b => a.reach.first.cmp(b.reach.first).then(std.Ord.cmp(a.war.text(), b.war.text())) })
+    wars
+}
+/// Which side attacks, and what both are called.
+struct Oriented { order: [u64; 2], titles: (str, str) }
+fn oriented(attacks: Option<bool>) -> Oriented {
+    let .Some(is_first) = attacks else { return Oriented { order: [0, 1], titles: ("The recording client's side", "The opposing side") } }
+    Oriented { order: if is_first { [0, 1] } else { [1, 0] }, titles: ("Attacker", "Defender") }
+}
+/// The colour of a side, or of a war by its number.
+priv fn war_colour(is_by_side: bool, position: u64, ordinal: u64) -> widget.core.Paint { if is_by_side { if position == 0 { ATTACKER_PAINT } else { DEFENDER_PAINT } } else { .Series((ordinal % 20).to_u8()) } }
+/// What the timeline knows of its hours, and the words where there is no war.
+priv fn war_spec(options: views.shared.Options, history: facts.kit.Spans, first: i32, has_wars: bool) -> widget.timeline.TimelineSpec {
+    let spec = widget.timeline.TimelineSpec { first, gaps: gaps_from(history, first), empty: "No Wars Yet" }
+    let count = spec.gaps.len()
+    if count > 0 && spec.gaps[count - 1].last is .None { spec.empty = if spec.gaps[count - 1].kind.is_gap() { value.missing.NOT_RECORDED.clone() } else { "War history unavailable" } }
+    if has_wars && options.choice(views.shared.COLOUR) == BY_SIDE { spec.legend = [widget.timeline.LegendWord { label: words("Attacker"), paint: .Some(ATTACKER_PAINT) }, widget.timeline.LegendWord { label: words("Defender"), paint: .Some(DEFENDER_PAINT) }] }
+    spec
+}
+
+/// In a frame: nothing unless somebody entered or left a war, a war got another name or a country another look.
+fn wars_timeline(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.timeline.Timeline needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let _ = work.spans(0)?
+    work.settle_tenancy(on)
+    if views.shared.trailing_hours(options) is .Some(_) { work.at_this_hour() }
+    let book = war_book(on, mut work)?
+    let history = work.spans(0)?
+    let tenancy: view views.shared.Tenancy = work.tenancy[0]
+    let first = first_shown(options, on, history)
+    let every = wars_of(options, on, tenancy, shown_from(history.spans, first))
+    let chosen: Vec<u32> = if options.country(views.shared.COUNTRY) is .Some(tag) { countries_meant([tag.to_owned()], tenancy) } else { [] }
+    let shows_all = every.is_empty() || options.country(views.shared.COUNTRY) is .None
+    let wars: Vec<WarLanes> = [own.clone() for own in every if shows_all || chosen_member(own, chosen) is .Some(_)]
+    let spec = war_spec(options, history, first, !wars.is_empty())
+    if wars.is_empty() && !shows_all { spec.empty = "No Matching Wars" }
+    let is_fighting = wars.any({ own => own.reach.is_ongoing })
+    let lanes: Vec<widget.timeline.Lane> = []
+    let runs: Vec<widget.timeline.Run> = []
+    for ordinal in 0..wars.len() { put_war(options, on.hour(), first, book, wars[ordinal], ordinal, chosen_member(wars[ordinal], chosen), wars[ordinal].reach.is_ongoing || !is_fighting, mut lanes, mut runs) }
+    views.shared.timeline_from(on, options, move spec, move lanes, runs)?
+}
+/// The slot of the first member that is one of these countries.
+priv fn chosen_member(own: WarLanes, chosen: [u32]) -> Option<u32> {
+    for members in own.sides { for member in members { if member.country is .Some(place) && chosen.any({ own => own == place }) { return .Some(member.slot) } } }
+    .None
+}
+/// A war with its sides below it. `picked`: the slot of the chosen country in it, out of whose eyes it is told.
+priv fn put_war(options: views.shared.Options, hour: i32, first: i32, book: WarBook, own: WarLanes, ordinal: u64, picked: Option<u32>, opens: bool, mut lanes: Vec<widget.timeline.Lane>, mut runs: Vec<widget.timeline.Run>) {
+    let is_by_side = options.choice(views.shared.COLOUR) == BY_SIDE
+    let label = book.label(own.war)
+    let way = oriented(book.attacks(own.war))
+    let (viewpoint, ends): (Option<u32>, Vec<u32>) = (picked, [])
+    if book.wars.get_view(own.war) is .Some(told) {
+        if picked is .None { viewpoint = told.viewpoint }
+        ends = told.ends.clone()
+    }
+    let leads: Vec<Option<u32>> = []
+    for side in way.order {
+        let joined: Vec<(u32, i32)> = [(member.slot, member.first) for member in own.sides[side]]
+        leads.push(game.model.war_overview.side_lead(joined, viewpoint, ends))
+    }
+    let falls: Vec<Fall> = book.falls.get_cloned(own.war) ?? []
+    let fallen: Vec<(u32, i32)> = [(fall.slot, fall.hour) for fall in falls]
+    let day_after = own.reach.last.saturating_add(1)
+    let (ended, ended_on): (str, Option<i32>) = match game.model.war_overview.ending(own.reach.is_ongoing, own.reach.unseen, [(leads[0], !own.sides[way.order[0]].is_empty()), (leads[1], !own.sides[way.order[1]].is_empty())], fallen) {
+        .Ongoing => ("Ongoing", .None)
+        .LastRecorded => ("Last Recorded ${value.date.format_day(own.reach.last)}", .Some(own.reach.last))
+        .Capitulated { .. } | .Ended => (value.date.format_day(day_after), .Some(day_after))
+    }
+    let group = "war:${own.war.text()}"
+    lanes.push(widget.timeline.Lane { key: value.RowKey.of(group), name: label.clone(), kind: .Group, sub: .Some(words("${value.date.format_day(own.reach.first)} \u{2013} $ended")), sub_days: .Some((own.reach.first, ended_on)), opens: .Some(opens) })
+    let whole = run_between(group, "war", own.reach.first, if own.reach.is_ongoing { .None } else { .Some(own.reach.last) }, own.reach.held_before, own.reach.unseen)
+    whole.label = .Some(label)
+    runs.push(move whole)
+    for fall in falls {
+        if fall.hour < first || fall.hour > hour { continue }
+        let event = run_between(group, "cap:${fall.slot}@${fall.hour}", fall.hour, .Some(fall.hour), false, false)
+        event.label = .Some(value.relabelled(fall.name, "${words_of(fall.name)} capitulated"))
+        runs.push(move event)
+    }
+    for position in 0..2u64 {
+        let side = way.order[position]
+        if !is_by_side && position == 1 && !own.sides[side].is_empty() { lanes.push(widget.timeline.Lane { key: value.RowKey.of("$group:against"), name: words("Against"), kind: .Heading, parent: .Some(value.RowKey.of(group)) }) }
+        // Whom the side is called after stands first.
+        let members = own.sides[side].clone()
+        members.sort_by_key { member => (leads[position] != .Some(member.slot), member.first) }
+        for member in members {
+            let key = "$group:$side:${member.key}"
+            let lane = widget.timeline.Lane { key: value.RowKey.of(key), name: member.who.name.clone(), parent: .Some(value.RowKey.of(group)), swatch: views.shared.data_paint(member.who.paint), flag: member.who.art.clone() }
+            if member.first > own.reach.first {
+                lane.sub = .Some(words("Joined ${value.date.format_day(member.first)}"))
+                lane.sub_days = .Some((member.first, .None))
+            }
+            lanes.push(move lane)
+            for held in member.runs {
+                let run = run_between(key, "${held.start}@${held.id}", held.start, held.end, held.held_before, held.unseen)
+                run.facts.push(("Side", words(if position == 0 { way.titles.0 } else { way.titles.1 })))
+                run.paint = .Some(war_colour(is_by_side, position, ordinal))
+                runs.push(move run)
+            }
+        }
+    }
+}
+
+/// A country with the wars it fought. `colour`: the side or the number of the war. `goes_on`: the country still fights in it.
+priv struct FoughtWar { war: facts.wars.WarId, paint: widget.core.Paint, goes_on: bool, run: HeldRun }
+priv struct Fighter { key: str, first: i32, who: views.shared.Who, wars: Vec<FoughtWar> }
+fn fighters_timeline(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.timeline.Timeline needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let _ = work.spans(0)?
+    work.settle_tenancy(on)
+    if views.shared.trailing_hours(options) is .Some(_) { work.at_this_hour() }
+    let book = war_book(on, mut work)?
+    let history = work.spans(0)?
+    let first = first_shown(options, on, history)
+    let wars = wars_of(options, on, work.tenancy[0], shown_from(history.spans, first))
+    let is_by_side = options.choice(views.shared.COLOUR) == BY_SIDE
+    let fighters: Vec<Fighter> = []
+    let places: Map<str, u64> = Map.new()
+    for ordinal in 0..wars.len() {
+        let own: view WarLanes = wars[ordinal]
+        let way = oriented(book.attacks(own.war))
+        for position in 0..2u64 {
+            for member in own.sides[way.order[position]] {
+                if !places.contains(member.key) {
+                    places.insert(member.key.clone(), fighters.len())
+                    fighters.push(Fighter { key: member.key.clone(), first: member.first, who: member.who.clone(), wars: [] })
+                }
+                let place = places.get_cloned(member.key) ?? 0
+                fighters[place].first = std.num.min(fighters[place].first, member.first)
+                for run in member.runs { fighters[place].wars.push(FoughtWar { war: own.war, paint: war_colour(is_by_side, position, ordinal), goes_on: own.reach.is_ongoing && run.end is .None, run }) }
+            }
+        }
+    }
+    fighters.sort_by({ a, b => a.first.cmp(b.first).then(std.Ord.cmp(a.key, b.key)) })
+    let lanes: Vec<widget.timeline.Lane> = []
+    let runs: Vec<widget.timeline.Run> = []
+    for own in fighters {
+        let key = "country:${own.key}"
+        let (fought, ongoing): (Set<facts.wars.WarId>, Set<facts.wars.WarId>) = (Set.new(), Set.new())
+        for one in own.wars {
+            let _ = fought.insert(one.war)
+            if one.goes_on { let _ = ongoing.insert(one.war) }
+        }
+        let count = if ongoing.is_empty() { value.format.counted(fought.len().to_i64(), "War", "Wars") } else { "${value.format.counted(ongoing.len().to_i64(), "War", "Wars")} Ongoing" }
+        lanes.push(widget.timeline.Lane { key: value.RowKey.of(key), name: own.who.name.clone(), sub: .Some(words(count)), swatch: views.shared.data_paint(own.who.paint), flag: own.who.art.clone() })
+        for one in own.wars {
+            let run = run_between(key, "${one.war.text()}:${one.run.start}", one.run.start, one.run.end, one.run.held_before, one.run.unseen)
+            run.label = .Some(book.label(one.war))
+            run.paint = .Some(one.paint)
+            runs.push(move run)
+        }
+    }
+    views.shared.timeline_from(on, options, war_spec(options, history, first, !fighters.is_empty()), move lanes, runs)?
+}

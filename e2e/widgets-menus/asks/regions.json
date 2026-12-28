@@ -1,0 +1,12 @@
+{
+ "about": "Choosing regions keeps the list under the pointer where it is, and clearing them gives the search the keyboard again",
+ "from": ["acceptance.rs adding_regions_keeps_the_list_stable_and_clearing_restores_search_focus"],
+ "recordings": {"campaign": "regions"},
+ "steps": [
+  {"pages": {"fixture": ["weather-by-region/default"]}},
+  {"play": [{"opened": "$(campaign)"}, {"app": {"Frames": {"Open": [1, "Settings"]}}}, 2, {"press": "Add Region"}, 20, {"settled": "first"}, {"press": "Region 2"}, {"settled": "chosen"}, {"press": "Clear Selection"}, 2, {"text": "#3"}, 2, {"key": "Enter"}, {"settled": "filtered"}],
+   "so": [
+    "box(first, 'Region 2', 'Button') == box(chosen, 'Region 2', 'Button') and on(chosen, '1 Chosen')",
+    "on(it, '1 Result') and on(it, '1 Chosen') and on(it, 'Region 3') and not on(it, 'Region 2')"]}
+ ]
+}

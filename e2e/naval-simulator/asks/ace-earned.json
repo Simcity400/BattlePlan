@@ -1,0 +1,28 @@
+{
+ "about": "A raid that does damage can make a flying ace of one of its pilots, who leads the wing from then on",
+ "from": ["#2060 naval_simulator.rs a_raid_that_does_damage_can_make_a_flying_ace_of_one_of_its_pilots"],
+ "recordings": {"navy": "navy"},
+ "stack": "navy",
+ "steps": [
+  {"fresh": "profile"},
+  {"settings": "$(changed(defaults.settings, 'folders.game', native(game)))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(user))"}},
+  {"check": [
+    "designs = read_json(repository + '/e2e/naval-simulator/battles/designs.json')",
+    "kinds = [design.name for design in designs]",
+    "fleet = lambda tag, mission, risk, ships: {'nations': [{'tag': tag, 'technologies': ['zz_shipwrights'], 'designs': designs, 'forces': [{'name': tag + ' Line', 'mission': mission, 'risk': risk, 'ships': [{'design': kinds.index(name), 'count': count} for name, count in ships.items()]}]}]}",
+    "battle = lambda own, rival, opening: {'name': '', 'sides': [own, rival], 'conditions': {'terrain': 'zz_deeps', 'month': 6, 'day': 12, 'start_hour': 7, 'sunrise': 5, 'sunset': 20, 'opening': opening}}",
+    "versus = lambda own, rival: battle(fleet('ZZA', 'StrikeForce', 'AlwaysEngage', own), fleet('ZZB', 'StrikeForce', 'AlwaysEngage', rival), 'InBattle')",
+    "scale = 100000",
+    "wing = {'name': 'Kite', 'planes': 35, 'fighter': False, 'carrier': False, 'strike_attack': 20 * scale, 'strike_targeting': 20 * scale, 'air_attack': 0, 'air_defence': 10 * scale, 'agility': 30 * scale, 'speed': 300 * scale}",
+    "raid = changed(versus({'Perch': 2, 'Picket': 4}, {'Rover': 40}), 'sides.0.nations.0.planes', [wing])",
+    "chances = {'never': -scale, 'always': scale}",
+    "struck = {}"]},
+  {"for": "case", "in": "$(list(chances))", "do": [
+    {"write": "$(run)/battles/$(case).json", "json": "$(changed(raid, 'edits', [{'Setting': {'section': 'NAir', 'key': 'ACE_EARN_CHANCE_BASE', 'values': [chances[case]]}}]))"},
+    [["simulator", "run", "$(run)/battles/$(case).json", "--full", "--recording", "$(navy)", "--data", "$(run)/profile"],
+      "it.report.problems == []",
+      "struck = {**struck, case: it.report.sides[0].dealt[4]}"]]},
+  {"check": ["struck['never'] > 0 and struck['always'] > struck['never'] * 1.2"]}
+ ]
+}

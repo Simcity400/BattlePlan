@@ -1,0 +1,148 @@
+/// Every glyph of a font, fitted to the pixels.
+namespace parity_d3
+
+fn numbers(list: str) -> Vec<u32> fails { Fault } {
+    let parts = std.text.split(list, "..")
+    if parts.len() == 2 {
+        let rest = std.text.split(parts[1], "/")
+        let (from, to, step) = (number(parts[0])?, number(rest[0])?, number(rest[1])?)
+        let found: Vec<u32> = []
+        let at = from
+        while at <= to {
+            found.push(at)
+            at += step
+        }
+        return found
+    }
+    let found: Vec<u32> = []
+    for word in std.text.split(list, ",") { found.push(number(word)?) }
+    found
+}
+
+fn fused(level: str) -> bool fails { Fault } { match level { "fused" => true, "plain" => false, _ => fail Fault { why: "the level is `fused` or `plain`" } } }
+
+fn text_of(bytes: std.bytes.Bytes) -> str { bytes.clone().into_str() ?? "" }
+
+/// One glyph's digest, and its path in the reference's words when `lines` are asked for.
+fn mask(mut hinter: glyph.hint.Hinter, file: [u8], index: u32, one: u32, size: f32, place: [i16], bin: u32, fused: bool, wordy: bool) -> (u64, str) {
+    let path = glyph.outline.Path.new()
+    // What can't be drawn looks like what is empty.
+    let _ = hinter.outline(file, index, one, size, place, mut path)
+    let said = DIGEST
+    let words = std.bytes.Bytes.new()
+    for step in path.steps {
+        let (name, points): (str, Vec<glyph.outline.Point>) = match step {
+            .Move(p) => ("M", [p])
+            .Line(p) => ("L", [p])
+            .Quad(a, p) => ("Q", [a, p])
+            .Cubic(a, b, p) => ("C", [a, b, p])
+            .Close => ("Z", [])
+        }
+        said = with_byte(said, name.byte(0))
+        if wordy { words.push_str(" $name") }
+        for p in points {
+            // The font readers point `y` up.
+            for n in [p.x.to_f32(), (-p.y).to_f32()] {
+                said = with_number(said, n.to_bits())
+                if wordy {
+                    words.push_str(",")
+                    let digits: str = ""
+                    game.text.push_display_f32(mut digits, n)
+                    words.push_str(digits)
+                }
+            }
+        }
+    }
+    let drawn = glyph.fill.filled(path, bin.to_f64() * 0.25, fused)
+    let digest = with_digest(DIGEST, said)
+    for n in [drawn.left.to_u32(), drawn.top.to_u32(), drawn.width, drawn.height] { digest = with_number(digest, n) }
+    for alpha in drawn.coverage { digest = with_byte(digest, alpha) }
+    if !wordy { return (digest, "") }
+    if drawn.width > 0 && drawn.height > 0 {
+        let own = DIGEST
+        for alpha in drawn.coverage { own = with_byte(own, alpha) }
+        words.push_str(" ")
+        hex(mut words, own, 16)
+    }
+    (digest, "${drawn.left} ${drawn.top} ${drawn.width} ${drawn.height}${text_of(words)}")
+}
+
+fn place_of(file: [u8], index: u32, weight: u32) -> (Vec<i16>, u32) fails { Fault } {
+    let font = glyph.outline.Font.read(file, index) catch { _ => fail Fault { why: "not a font" } }
+    (font.place(weight.to_f32()), font.glyphs)
+}
+
+fn hinted(path: str, index: u32, level: str, sizes: str, weights: str, out: str) needs { std.sys.Fs, std.tasks.Tasks, sys.maths.C, sys.maths.C64 } fails { Fault, std.sys.IoError } {
+    let file = std.sys.Fs.read(path)?
+    let fused = fused(level)?
+    let jobs: Vec<(u32, u32)> = []
+    let all = numbers(weights)?
+    for size in numbers(sizes)? { for weight in all { jobs.push((size, weight)) } }
+    let _ = place_of(file, index, 400)?
+    let bytes = file.view_of()
+    let lines = std.tasks.par_map(jobs) { job =>
+        let (size, weight) = job
+        let hinter = glyph.hint.Hinter.open(bytes, index)
+        let (place, count) = place_of(bytes, index, weight) ?? (Vec<i16>.new(), 0u32)
+        let digest = DIGEST
+        for one in 0..count {
+            let (own, _) = mask(mut hinter, bytes, index, one, size.to_f32() / 64.0, place, one % 4, fused, false)
+            digest = with_digest(digest, own)
+        }
+        let line = std.bytes.Bytes.new()
+        hex(mut line, digest, 16)
+        "$size $weight ${text_of(line)}\n"
+    }
+    std.sys.Fs.write(out, std.bytes.of_str(std.text.join(lines, "")))?
+}
+
+fn glyphs(path: str, index: u32, level: str, size: u32, weight: u32, bin: u32, out: str) needs { std.sys.Fs, sys.maths.C, sys.maths.C64 } fails { Fault, std.sys.IoError } {
+    let file = std.sys.Fs.read(path)?
+    let fused = fused(level)?
+    let hinter = glyph.hint.Hinter.open(file, index)
+    let (place, count) = place_of(file, index, weight)?
+    let text = std.bytes.Bytes.new()
+    for one in 0..count {
+        let (digest, words) = mask(mut hinter, file, index, one, size.to_f32() / 64.0, place, if bin > 3 { one % 4 } else { bin }, fused, true)
+        text.push_str("$one ")
+        hex(mut text, digest, 16)
+        text.push_str(" $words\n")
+    }
+    std.sys.Fs.write(out, text.into_vec())?
+}
+
+/// Many fonts at once: `list` names in each line one of a file's faces and the file.
+fn fonts(list: str, level: str, sizes: str, weights: str, out: str) needs { std.sys.Fs, std.tasks.Tasks, sys.maths.C, sys.maths.C64 } fails { Fault, std.sys.IoError } {
+    let fused = fused(level)?
+    let (sizes, weights) = (numbers(sizes)?, numbers(weights)?)
+    let jobs: Vec<(u32, str, Vec<u8>)> = []
+    let names = std.sys.Fs.read_text(list) catch { _ => fail Fault { why: "the list can't be read" } }
+    for line in names.lines() {
+        let gap = line.find(" ") ?? { continue }
+        jobs.push((number(line[..gap])?, "${line[gap + 1..]}", std.sys.Fs.read("${line[gap + 1..]}")?))
+    }
+    let lines = std.tasks.par_map(jobs) { job =>
+        let (index, path, file) = job
+        let parts = std.text.split(path, "/")
+        let name = parts[parts.len() - 1]
+        let text = std.bytes.Bytes.new()
+        for size in sizes {
+            for weight in weights {
+                text.push_str("$name $index $size $weight ")
+                if (try place_of(file, index, weight)).ok() is .Some((place, count)) {
+                    let hinter = glyph.hint.Hinter.open(file, index)
+                    let digest = DIGEST
+                    for one in 0..count {
+                        let (own, _) = mask(mut hinter, file, index, one, size.to_f32() / 64.0, place, one % 4, fused, false)
+                        digest = with_digest(digest, own)
+                    }
+                    text.push_str("$count ")
+                    hex(mut text, digest, 16)
+                } else { text.push_str("no font") }
+                text.push_str("\n")
+            }
+        }
+        text_of(text)
+    }
+    std.sys.Fs.write(out, std.bytes.of_str(std.text.join(lines, "")))?
+}

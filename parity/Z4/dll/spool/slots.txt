@@ -1,0 +1,2 @@
+TestgameAsked one more than the captures that had begun when the recorder asked, 0 when nobody asks
+TestgameAskedAtTurn how many turns the writer had had by then

@@ -1,0 +1,19 @@
+namespace app.turn
+
+test "a closing job can start while the crew is still reading" {
+    let free = Mutex.new<Vec<Writing>>([.Film, .Forget, .Folders])
+    let reading = Work.Flags.for_writer(free)
+    let film = Work.FilmJob.for_writer(free)
+    let work = Work.Forget { image: "old" }
+    let ready = work.for_writer(free)
+    let again = work.for_writer(free)
+    let check = Work.CheckFolders { token: settings.machine.Token { number: 1 }, folders: [.None] }
+    let checking = check.for_writer(free)
+    let left = Mutex.into_inner(move free)
+    assert !reading && film && ready && !again && checking && left.is_empty()
+}
+
+test "the look at the shared folders that comes every other second is no job that somebody waits for" {
+    let (look, fonts): (Work, Work) = (.ReadShared { known: .None }, .Fonts)
+    assert look.counts() == (0, 0) && fonts.counts() == (1, 0)
+}

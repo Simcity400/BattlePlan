@@ -1,0 +1,21 @@
+/// More of what serde's derived code reads.
+namespace game.json
+
+/// `true` or `false`.
+pub fn Reader.flag(mut r: Reader, bytes: [u8]) -> bool fails { Unread } {
+    let mark = r.begin(bytes)?
+    if mark != 't' && mark != 'f' { fail r.unexpected(bytes, "a boolean") }
+    r.word(bytes, if mark == 't' { "true" } else { "false" })?
+    mark == 't'
+}
+/// An object whose names nobody knows beforehand. Then `entry` until there is none.
+pub fn Reader.map(mut r: Reader, bytes: [u8]) fails { Unread } {
+    if r.begin(bytes)? != '{' { fail r.unexpected(bytes, "a map") }
+    r.enter(bytes)?
+}
+/// The next name. Its value comes next. After the last one the object is left.
+pub fn Reader.entry(mut r: Reader, bytes: [u8], mut first: bool) -> Option<str> fails { Unread } {
+    let name = r.key(bytes, mut first)?
+    if name is .Some(_) { r.colon(bytes)? } else { r.leave() }
+    name
+}

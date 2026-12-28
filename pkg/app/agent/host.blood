@@ -1,0 +1,396 @@
+/// The tasks around a desk: the one that answers its calls, those that listen for them, and what a hidden session is besides its app.
+///
+/// A hidden session is this program, started as `session-host ..`:
+///
+///     let hosting = Hosting.read(words) catch { refused => return refused.told() }
+///     let hosted = Hosted.open(hosting) catch { refused => return refused.told() }          // holds the folder, lays out the profile
+///     // the app starts in hosted.folders(), with hosting.size and .scale; without a card: `refused.told()`, then hosted.end(NO_CARD)
+///     hosted.announce(card_as_json, version)?                                               // from here on it can be reached
+///     scope {
+///         fork { hosted.listen() }
+///         fork { work(hosted.desk(), version) }
+///         // the task that draws, until hosted.is_over() or the app wants to leave; then
+///         hosted.stop()                                                                     // both tasks return
+///     }
+///     hosted.end(0)
+namespace app.agent
+
+/// Answers the calls that lie on a desk, one after the other, until it is shut. It keeps what `app ui` showed last, so that `ref:e12` means the same in the next
+/// command. In a window the app goes on while a reading or a film runs, but the next command waits for it, as in the Rust app.
+pub fn work(desk: Desk, version: str) needs { Outside, Films } {
+    let readings = app.data.OpenRecordings.new()
+    answer_all(desk, version, readings)
+    readings.close()
+}
+priv fn answer_all(desk: Desk, version: str, readings: app.data.OpenRecordings) needs { Outside, Films } {
+    let memory = Memory.nothing()
+    let unnamed: str = if desk.place.kind == .Window { "window" } else { "session" }
+    loop {
+        let .Some(call) = desk.take() else { return }
+        let who = game.json.text_at(call.request, "agent") ?? "agent"
+        let is_handed = game.json.bool_at(call.request, "handoff") == .Some(true)
+        if !desk.begin(desk.runs_for(call.request), who) {
+            call.leave()
+            return
+        }
+        // A second launch hears that its recording was taken before it is open.
+        if is_handed { call.progress(app.agent.instance.taken()) }
+        let reply = desk.answered(call, who, is_handed, mut memory, readings, version)
+        // The window has gone before the recording was open: the launch that brought it hears so, and opens it itself.
+        if is_handed && desk.turns_away() && reply.result is .Err(_) { reply = app.agent.instance.closing() }
+        reply.session = .Some(desk.place.session.clone())
+        let envelope = (move reply).envelope(game.json.text_at(call.request, "command") ?? unnamed)
+        desk.finish(std.sys.Clock.now())
+        call.finish(envelope)
+    }
+}
+/// Whether a call leaves a window its turns.
+fn Desk.runs_for(desk: Desk, request: std.json.Value) -> Runs {
+    if desk.place.kind != .Window { return .Command }
+    let .Some(command) = agent.registry.find(game.json.text_at(request, "command") ?? "") else { return .Command }
+    if command.runs() == .SessionOptional { return .Beside }
+    let changes = if request.get_view("args") is .Some(args) { command.changes_the_app(args) } else { command.changes_the_app(.Null) }
+    if changes { .Command } else { .Looking }
+}
+priv fn Desk.answered(desk: Desk, call: agent.channel.Call, who: str, is_handed: bool, mut memory: Memory, readings: app.data.OpenRecordings, version: str) -> agent.Reply needs { Outside, Films } {
+    let now = std.sys.Clock.now()
+    let request = asked_of(call.request, now.saturating_sub(call.at), call.is_cancelled()) catch { refused => return agent.Reply.failed(refused.clone()) }
+    let brings_recording = is_handed && request.command.name() == "app open"
+    if desk.place.kind == .Window && !brings_recording && request.command.changes_the_app(request.args) {
+        desk.lease(who, now) catch { refused => return agent.Reply.failed(refused.clone()) }
+    }
+    let asker = Asker { process: .Some(call), desk: .Some(desk), readings: .Some(readings) }
+    provide { Through(desk) } { answer_in_app(request, asker, version, desk.is_leased(now), mut memory) }
+}
+
+/// What a call asks for. `waited`: how long it lay there; nobody waits for an answer longer than he said.
+fn asked_of(wire: std.json.Value, waited: u64, is_taken_back: bool) -> agent.request.Request fails { agent.Failure } {
+    if is_taken_back { fail cancelled() }
+    let within = game.json.u64_at(wire, "wait") ?? WAIT / SECOND
+    if waited > within.saturating_mul(SECOND) {
+        fail agent.Failure.busy("session.busy", "The session was busy for ${waited / SECOND} seconds before it reached this request.").with_hint("Try again, or start another session.")
+    }
+    let request = agent.request.Request.from_wire(wire)?
+    if request.command.runs() == .Here { fail agent.Failure.usage("args.invalid", "This command cannot run in a session.") }
+    request
+}
+const SECOND: u64 = 1_000_000_000
+/// How long somebody waits for his turn.
+const WAIT: u64 = 30_000_000_000
+
+/// Listens until the app stops the pipe. The shared host makes room for controls even when every command is waiting on the desk.
+pub fn listen(move listener: agent.channel.Listener, desk: Desk, is_window: bool) needs { Outside } {
+    if accept_all(move listener, desk, is_window, .None) is .Some(why) {
+        std.sys.Stdio.eprintln("BattlePlan stopped taking requests from agents: $why")
+    }
+}
+
+/// A window uses the same door for recordings brought by a second launch.
+fn accept_all(move listener: agent.channel.Listener, desk: Desk, is_window: bool, door: Option<view app.agent.instance.Door>) -> Option<str> needs { Outside } {
+    let lost = if is_window && door is .Some(own) {
+        serve_window(mut listener, desk, own)
+    } else {
+        provide { AtDesk(desk, is_window) } { agent.channel.serve(mut listener, agent.channel.Limits {}) }
+    }
+    listener.close()
+    lost
+}
+
+/// Lend the door to the workers for the whole time the window listens.
+priv fn serve_window(mut listener: agent.channel.Listener, desk: Desk, door: app.agent.instance.Door) -> Option<str> needs { Outside } {
+    provide { AtWindow(desk, door) } { agent.channel.serve(mut listener, agent.channel.Limits {}) }
+}
+
+priv layer AtWindow(desk: Desk, door: app.agent.instance.Door): agent.channel.Handler needs { Outside } {
+    fn hear(mut stream: agent.channel.Stream, frame: std.json.Value, admitted: bool) -> bool {
+        desk.hear_at_window(mut stream, frame, .Some(door), admitted)
+    }
+}
+
+priv layer AtDesk(desk: Desk, is_window: bool): agent.channel.Handler needs { Outside } {
+    fn hear(mut stream: agent.channel.Stream, frame: std.json.Value, admitted: bool) -> bool {
+        if is_window { desk.hear_at_window(mut stream, frame, .None, admitted) } else { desk.hear(mut stream, frame, admitted) }
+    }
+}
+
+priv fn busy(stream: agent.channel.Stream, frame: std.json.Value) -> bool needs { Outside } {
+    let _ = is_sent(stream, agent.channel.busy_reply(frame, "session.busy", "All command connections are in use."))
+    false
+}
+priv fn is_sent(stream: agent.channel.Stream, value: std.json.Value) -> bool needs { Outside } { (try agent.channel.write_reply(stream, value)).is_ok() }
+/// A question to a window. Whether the caller may go on talking.
+priv fn Desk.hear_at_window(desk: Desk, mut stream: agent.channel.Stream, asked: std.json.Value, door: Option<view app.agent.instance.Door>, admitted: bool) -> bool needs { Outside } {
+    let control = game.json.text_at(asked, "control") ?? ""
+    if control == "ping" {
+        return is_sent(stream, game.json.object([
+            ("pid", game.json.of_u64(std.os.current_pid().to_u64())), ("pong", game.json.of_bool(true))
+            ("closingByHand", game.json.of_bool(desk.is_closed_by_hand()))
+        ]))
+    }
+    if control == app.agent.instance.ARRIVE { return is_sent(stream, app.agent.instance.arrived(asked, desk, door)) }
+    if !admitted { return busy(stream, asked) }
+    if !desk.admits() { return is_sent(stream, app.agent.instance.closing_reply()) }
+    let relayed = try agent.channel.relay(mut stream, asked, { move call => desk.put(move call) }, { => app.agent.instance.closing_reply() })
+    desk.relayed()
+    relayed.is_ok()
+}
+/// The same to a hidden session, which can also be ended.
+priv fn Desk.hear(desk: Desk, mut stream: agent.channel.Stream, asked: std.json.Value, admitted: bool) -> bool needs { Outside } {
+    match game.json.text_at(asked, "control") ?? "" {
+        "ping" => is_sent(stream, game.json.object([("busy", game.json.of_bool(desk.has_calls())), ("pong", game.json.of_bool(true))]))
+        "stop" => {
+            if game.json.bool_at(asked, "keep") == .Some(true) { desk.keep() }
+            desk.shut()
+            let _ = is_sent(stream, stopping(true))
+            false
+        }
+        "stopIfIdle" => {
+            let is_meant = game.json.u64_at(asked, "pid") == .Some(std.os.current_pid().to_u64())
+            let _ = is_sent(stream, stopping(is_meant && desk.shut_if_idle()))
+            false
+        }
+        "cancel" => {
+            desk.take_back()
+            is_sent(stream, game.json.object([("cancelled", game.json.of_bool(true))]))
+        }
+        _ => {
+            if !admitted { return busy(stream, asked) }
+            if !desk.admits() {
+                let _ = is_sent(stream, session_closing())
+                return false
+            }
+            let relayed = try agent.channel.relay(mut stream, asked, { move call => desk.put(move call) }, { => session_closing() })
+            desk.relayed()
+            relayed.is_ok()
+        }
+    }
+}
+priv fn stopping(does: bool) -> std.json.Value { game.json.object([("stopping", game.json.of_bool(does))]) }
+priv fn session_closing() -> std.json.Value { agent.Reply.failed(agent.Failure.unavailable("session.unknown", "The session is closing.")).envelope("session") }
+
+/// Why there is no session, and the exit code that whoever started it looks at: `NO_CARD` when there is no card to draw with.
+@derive(Eq)
+pub struct NotHosted { pub why: str, pub exit: u8 = 1 }
+pub const NO_CARD: u8 = 3
+/// Says it on standard error, which is the session's log, and gives the exit code.
+pub fn NotHosted.told(refused: NotHosted) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("$CLI_NAME $HOST: ${refused.why}")
+    refused.exit
+}
+/// It was started with something wrong.
+priv fn misused(why: str) -> NotHosted { NotHosted { why: why.clone(), exit: 2 } }
+
+/// What a session is started with. `agent`: the agents' folder; `run`: the run's number in the session's. `profile`: the settings, pages and notes that are copied at the start.
+/// `idle_minutes`: 0 for never. `cache`: another folder for what is worked out from the game's content than the one that all sessions below `agent` share.
+@derive(Eq)
+pub struct Hosting {
+    pub id: str = "default"
+    pub agent: str = ""
+    pub run: u64 = 0
+    pub size: agent.sessions.Size = agent.sessions.Size { width: 1500, height: 950 }
+    pub scale: f32 = 1.0
+    pub scheme: Option<settings.choices.Scheme> = .None
+    pub idle_minutes: u64 = 15
+    pub keeps: bool = false
+    pub profile: Option<str> = .None
+    pub profile_user: Option<str> = .None
+    pub game: Option<str> = .None
+    pub user: Option<str> = .None
+    pub cache: Option<str> = .None
+}
+fn Hosting.cache_folder(own: Hosting) -> str { if own.cache is .Some(folder) { folder.clone() } else { agent.sessions.shared_cache(own.agent) } }
+pub const HOST: str = "session-host"
+priv const OPTIONS: [str; 12] = ["--id", "--agent-dir", "--run", "--size", "--scale", "--scheme", "--idle", "--from-profile", "--profile-user", "--game", "--user", "--cache"]
+/// Whether the program was started as a session, and with what. `.None`: it was not. Memory only.
+pub fn Hosting.read(words: [str]) -> Option<Hosting> fails { NotHosted } {
+    if words.is_empty() || words[0] != HOST { return .None }
+    let own = Hosting {}
+    let at: u64 = 1
+    while at < words.len() {
+        let option = words[at].clone()
+        at += 1
+        if option == "--keep" { own.keeps = true; continue }
+        if !OPTIONS.any({ known => known == option }) { fail misused("session-host has no option $option") }
+        if at >= words.len() { fail misused("$option needs a value") }
+        own.set(option, words[at])?
+        at += 1
+    }
+    if !agent.sessions.valid_id(own.id) || !game.text.is_absolute_path(own.agent) { fail misused("session-host needs a valid --id and an absolute --agent-dir") }
+    .Some(own)
+}
+priv fn Hosting.set(mut own: Hosting, option: str, value: str) fails { NotHosted } {
+    match option {
+        "--id" => own.id = value.clone()
+        "--agent-dir" => own.agent = value.clone()
+        "--run" => own.run = whole(value, "--run takes a run number")?
+        "--size" => own.size = size_in(value)?
+        "--scale" => {
+            let number: Option<f32> = try std.num.parse_f32(value)
+            let .Some(scale) = number else { fail misused("--scale takes a number") }
+            own.scale = scale
+        }
+        "--scheme" => own.scheme = .Some(if value == "light" { .Light } else { .Dark })
+        "--idle" => own.idle_minutes = whole(value, "--idle takes minutes")?
+        "--from-profile" => own.profile = .Some(value.clone())
+        "--profile-user" => own.profile_user = .Some(value.clone())
+        "--game" => own.game = .Some(value.clone())
+        "--cache" => own.cache = .Some(value.clone())
+        _ => own.user = .Some(value.clone())
+    }
+}
+priv fn whole(text: str, else_: str) -> u64 fails { NotHosted } {
+    let number: Option<u64> = try std.num.parse_u64(text)
+    let .Some(own) = number else { fail misused(else_) }
+    own
+}
+priv fn size_in(text: str) -> agent.sessions.Size fails { NotHosted } {
+    let sides = text.split("x")
+    if sides.len() == 2 {
+        let (width, height): (Option<u32>, Option<u32>) = (try std.num.parse_u32(sides[0]), try std.num.parse_u32(sides[1]))
+        if width is .Some(w) && height is .Some(h) { return agent.sessions.Size { width: w, height: h } }
+    }
+    fail misused("--size takes WxH")
+}
+
+/// A session that is being served: its folder is held, its desk is open. It has to be given to `end`, but isn't marked `linear`, for the reason that `Desk` has.
+pub struct Hosted {
+    priv hosting: Hosting
+    /// Holds one until `end`: in this box a task beside the others may be lent the session.
+    priv held: std.sync.Channel<agent.sessions.Held>
+    priv desk: Desk
+    /// Holds one from `announce` until `listen` takes it.
+    priv listener: std.sync.Channel<agent.channel.Listener>
+    /// Holds one from `announce` until `stop`.
+    priv stopper: std.sync.Channel<agent.channel.Stopper>
+    /// Its pipe has gone, and nobody can reach it any more.
+    priv is_lost: Atomic<bool>
+}
+/// Holds the session's folder (up to 2 s while an earlier run lets go), makes the run's folders and copies the profile. Some small files.
+pub fn Hosted.open(hosting: Hosting) -> Hosted needs { Outside } fails { NotHosted } {
+    let folder = agent.sessions.folder(hosting.agent, hosting.id)
+    let held = held_by_us(folder, hosting.id)?
+    errdefer held.release()
+    let run = agent.sessions.run_folder(folder, hosting.run)
+    let out = game.text.join_path(run, "out")
+    std.sys.Fs.create_dir(out) catch { refused => fail NotHosted { why: at_path(out, refused) } }
+    let cache = hosting.cache_folder()
+    std.sys.Fs.make_dir_all(cache) catch { refused => fail NotHosted { why: at_path(cache, refused) } }
+    if hosting.profile is .Some(profile) {
+        let to = folders_of(hosting).config() catch { sys.process.NoFolder { why } => fail NotHosted { why } }
+        copy_profile(profile, to)?
+    }
+    let place = Place { kind: .Session, session: hosting.id.clone(), out, data: .Some(game.text.join_path(run, "data")), cache: .Some(cache), is_own_data: true }
+    let desk = Desk.new(place)
+    if hosting.keeps { desk.keep() }
+    let holding = std.sync.Channel.unbounded<agent.sessions.Held>()
+    match move holding.send(move held) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.release() }
+    Hosted { hosting: hosting.clone(), held: holding, desk, listener: std.sync.Channel.unbounded<agent.channel.Listener>(), stopper: std.sync.Channel.unbounded<agent.channel.Stopper>(), is_lost: Atomic.new(false) }
+}
+/// Lays a listener and what ends it where the tasks around it find them.
+fn lay_down(listeners: std.sync.Channel<agent.channel.Listener>, stoppers: std.sync.Channel<agent.channel.Stopper>, move listener: agent.channel.Listener) needs { agent.channel.System } {
+    match move stoppers.send(listener.stopper()) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() }
+    match move listeners.send(move listener) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() }
+}
+fn at_path(path: str, refused: std.sys.IoError) -> str { "$path: ${refused.kind.message()}" }
+priv fn held_by_us(folder: str, id: str) -> agent.sessions.Held needs { std.sys.Fs, std.sys.Clock } fails { NotHosted } {
+    for attempt in 0..21u64 {
+        if attempt > 0 { std.sys.Clock.sleep(std.time.millis(100)) }
+        let held = agent.sessions.hold(folder) catch { refused => fail NotHosted { why: at_path(folder, refused) } }
+        if move held is .Some(own) { return own }
+    }
+    fail misused("session $id is already running")
+}
+/// The settings, the pages and the notes, as far as they are there.
+priv fn copy_profile(from_: str, to: str) needs { std.sys.Fs } fails { NotHosted } {
+    std.sys.Fs.make_dir_all(to) catch { refused => fail NotHosted { why: at_path(to, refused) } }
+    let (source, target) = (settings.files.Documents.under(from_), settings.files.Documents.under(to))
+    for (own, copy) in [(source.settings.clone(), target.settings.clone()), (source.layouts.clone(), target.layouts.clone()), (source.notes.clone(), target.notes.clone())] {
+        if app.data.is_file(own) { let _ = std.sys.Fs.copy_file(own, copy) catch { refused => fail NotHosted { why: "copying ${at_path(own, refused)}" } } }
+    }
+}
+/// The private root passed to the app as its data folder.
+pub fn Hosting.data_folder(hosting: Hosting) -> str { game.text.join_path(agent.sessions.run_folder(agent.sessions.folder(hosting.agent, hosting.id), hosting.run), "data") }
+priv fn folders_of(hosting: Hosting) -> sys.process.Folders {
+    let data = hosting.data_folder()
+    sys.process.Folders.under(data, data).with_cache(hosting.cache_folder())
+}
+/// Where its app keeps its data: below the run's own folder, with the cache that all sessions share.
+pub fn Hosted.folders(hosted: Hosted) -> sys.process.Folders { folders_of(hosted.hosting) }
+/// The game of the copied profile stays a saved choice. The player's folder comes from the separate shared settings and is only for this session.
+pub fn Hosted.overrides(hosted: Hosted) -> publish.games.Found needs { Outside } fails { NotHosted } {
+    let saved = chosen_folders(hosted.folders()) catch { Unread { why } => fail NotHosted { why } }
+    hosted.hosting.overrides(saved.game.is_some(), { => provide { std.sys.Env.Fixed(Variables.all()) } { publish.games.find_folders(.None) } })
+}
+fn Hosting.overrides(own: Hosting, has_saved_game: bool, detect: () -> publish.games.Found) -> publish.games.Found {
+    let used = publish.games.Found { game: own.game.clone(), user: if own.user.is_some() { own.user.clone() } else { own.profile_user.clone() } }
+    let needs_game = !has_saved_game && used.game.is_none()
+    if needs_game || used.user.is_none() {
+        let found = detect()
+        if needs_game { used.game = found.game.clone() }
+        if used.user.is_none() { used.user = found.user.clone() }
+    }
+    used
+}
+/// Lent: may be asked in every frame.
+pub fn Hosted.desk(hosted: Hosted) -> view Desk from { hosted } { hosted.desk }
+/// Opens its pipe and writes its record, which is what whoever started it waits for. `card`: `{"adapter": "..", "backend": "vulkan", "software": false}`.
+pub fn Hosted.announce(mut hosted: Hosted, card: std.json.Value, version: str) needs { Outside } fails { NotHosted } {
+    let own = hosted.hosting.clone()
+    let pipe = provide { std.sys.Env.Fixed(Variables.all()) } { agent.sessions.pipe_name(own.agent, own.id) catch { refused => fail NotHosted { why: refused.message.clone() } } }
+    let listener = agent.channel.Listener.bind(pipe) catch { broken => fail NotHosted { why: "$pipe: ${broken.why}" } }
+    let folder = agent.sessions.folder(own.agent, own.id)
+    let written = try agent.sessions.write(folder, agent.sessions.Record {
+        id: own.id.clone(), pid: std.os.current_pid(), pipe, build: build_id(version), schema_version: agent.SCHEMA_VERSION, started: agent.sessions.now()
+        idle_minutes: own.idle_minutes, keep: own.keeps, run: own.run, size: own.size, scale: own.scale, gpu: card.clone(), started_by: .None, stop_if_idle: true
+    })
+    if written is .Err(refused) {
+        listener.close()
+        fail NotHosted { why: at_path(folder, refused) }
+    }
+    lay_down(hosted.listener, hosted.stopper, move listener)
+    hosted.desk.rest(std.sys.Clock.now())
+}
+/// Listens at its pipe until the session is over.
+pub fn Hosted.listen(hosted: Hosted) needs { Outside } {
+    let .Ok(listener) = hosted.listener.try_recv() else { return }
+    if accept_all(move listener, hosted.desk, false, .None) is .Some(why) {
+        std.sys.Stdio.eprintln("$CLI_NAME $HOST: the control pipe stopped accepting requests: $why")
+        hosted.is_lost.store(true, std.sync.Ordering.Release)
+        // The task that draws looks at `is_over`.
+        hosted.desk.shut()
+    }
+}
+/// Whether somebody ended it, nothing was asked for `idle_minutes`, or its pipe is gone. A look at a number, for every frame. A session that has been idle for so long is shut by
+/// this question, unless somebody is just calling.
+pub fn Hosted.is_over(hosted: Hosted, now: u64) -> bool {
+    if hosted.desk.is_shut() { return true }
+    let idle = hosted.hosting.idle_minutes.saturating_mul(60 * SECOND)
+    if idle == 0 || now.saturating_sub(hosted.desk.rested()) < idle { return false }
+    if hosted.desk.shut_if_idle() { return true }
+    hosted.desk.rest(now)
+    false
+}
+/// Ends `listen` and `work`: whoever still calls hears that the session closes. After this the tasks can be joined.
+pub fn Hosted.stop(hosted: Hosted) needs { Outside } {
+    hosted.desk.shut()
+    if move hosted.stopper.try_recv() is .Ok(stopper) { stopper.stop() }
+}
+/// After the app has closed and both tasks have returned. Takes the run's folder away unless it is to be kept or `exit` is not 0, and gives the exit code back.
+pub fn Hosted.end(move hosted: Hosted, exit: u8) -> u8 needs { Outside } {
+    let Hosted { hosting, held, desk, listener, stopper, is_lost } = move hosted
+    let keeps = desk.keeps()
+    desk.close()
+    listener.close_drain { move own => own.close() }
+    stopper.close_drain { move own => own.close() }
+    let code = exit
+    if Atomic.into_inner(move is_lost) && exit == 0 { code = (NotHosted { why: "the session ended because no request could reach it" }).told() }
+    held.close_drain { move own =>
+        if code == 0 && !keeps {
+            if (try own.discard_run(hosting.run)) is .Err(refused) {
+                let folder = agent.sessions.folder(hosting.agent, hosting.id)
+                code = (NotHosted { why: "Couldn't clean up the session folder: ${at_path(folder, refused)}" }).told()
+            }
+        } else { own.release() }
+    }
+    code
+}

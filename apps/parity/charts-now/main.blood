@@ -1,0 +1,375 @@
+/// Every chart over time that a page can have: each question for lines that some view of the catalogue asks with some of its choices, whether a built-in page has it or not.
+///
+///     RECORDING GAME USER CACHE time ROUNDS [DATASET ..]
+///
+/// draws each from nothing at the last hour, so many times, on all threads and with nothing held of its columns: what a page waits for. `TIME|widget|question|shortest ms|middle ms|ms of processor time|lines|steps`.
+///
+///     RECORDING GAME USER CACHE same HOURS [planted] [DATASET ..]
+///
+/// holds each chart that asks for some lines of its dataset alone (`LinesQuestion.parts`, `which`) against those lines in the chart of all, at so many hours spread over the campaign, over all of it and over its last year:
+/// every step of every line, what is known of each, and each hour behind the last whole step, with the words of every reason. /// `SAME|question|hour|figures|DIFFER`. `planted`: a figure of each narrow chart is moved by one, so each has to differ. It ends with 1 when anything differs.
+///
+///     RECORDING GAME USER CACHE alone HOURS [planted] [DATASET ..]
+///
+/// holds what every line says at so many hours against the same line drawn from the hour before it alone: a drawing puts in only what moved, and must come to what it says when everything is new.
+/// Each chart as the views ask for it and with all of its lines. `ALONE|question|hour|lines|DIFFER`.
+///
+///     RECORDING GAME USER CACHE said HOURS [DATASET ..]
+///
+/// one number for all that each chart says, for the same program with other threads (`BLOOD_THREADS`), which cuts the charts into other pieces. `SAID|question|hour|figures|number`.
+///
+///     RECORDING GAME USER CACHE views HOURS [planted] [DATASET ..]
+///
+/// makes the picture of every view that may ask for lines of these datasets, with each choice of any two of its options, also where it then asks for no lines because somebody has to choose first,
+/// and holds it against the picture made of all lines. A view that looks for lines that it didn't ask for stops the program. `VIEW|widget?choices|hour|what came|same or DIFFERS`.
+namespace parity_charts_now
+
+struct Failed { message: str }
+priv fn failed(why: str) -> Failed { Failed { message: why.clone() } }
+bundle Reads = { campaign.content.Reading, record.file.Reading, std.tasks.Tasks, std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Fs, sys.process.Native, sys.heap.Native, sys.maths.C, sys.maths.C64 }
+priv const USAGE: str = "RECORDING GAME USER CACHE time ROUNDS|same HOURS [planted]|alone HOURS [planted]|views HOURS [planted] [DATASET ..]"
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    let args = std.os.args()
+    let done = try {
+        if args.len() < 6 || (args[4] != "time" && args[4] != "same" && args[4] != "alone" && args[4] != "said" && args[4] != "views") { fail failed(USAGE) }
+        let places = content.layers.ResolveOptions { game_dir: args[1].clone(), user_dir: args[2].clone(), cache_dir: args[3].clone() }
+        let count = std.num.parse_u64(args[5]) catch { _ => fail failed(USAGE) }
+        provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.process.Native, sys.heap.Native, lua.Native, sys.maths.C, sys.maths.C64 } { told(args[0], places, args[4], count, args[6..])? }
+    }
+    if done is .Err(Failed { message }) { std.sys.Stdio.eprintln(message); return 1 }
+    0
+}
+priv fn say(text: str) needs { std.sys.Stdio } fails { Failed } { std.sys.Stdio.write_out("$text\n") catch { std.sys.IoError { .. } => fail failed("nobody reads what is printed") } }
+
+/// A question for lines, and who asks it.
+priv struct Asked { widget: str, question: facts.all.LinesQuestion }
+/// Whether it leaves lines of its dataset out. One that asks for no country asks for the hours alone.
+priv fn Asked.is_narrow(asked: Asked) -> bool { !asked.question.parts.is_empty() || (match asked.question.which { .Of(slots) => !slots.is_empty(), _ => false }) }
+/// The same with every line of the dataset.
+priv fn Asked.whole(asked: Asked) -> facts.all.LinesQuestion { facts.all.LinesQuestion { dataset: asked.question.dataset, reach: asked.question.reach, hour: asked.question.hour, lists: asked.question.lists.clone() } }
+
+priv fn told(path: str, places: content.layers.ResolveOptions, what: str, count: u64, more: [str]) needs { Reads } fails { Failed } {
+    let own = campaign.open.Campaign.start(campaign.open.Opening { path: path.clone(), joins: std.BTreeMap.new() }, record.write.Stop.new()) catch { why => fail failed(why.text()) }
+    defer own.close()
+    let .Some(campaign.open.LineIndex { index: line }) = own.main_line() else { fail failed("$path holds no history") }
+    own.show_line(line)
+    let about = own.about(campaign.open.ToldByContent {})
+    let id = own.lines[line].branch.id
+    let .Some(branch) = about.branch(record.hour.BranchId { number: id }) else { fail failed("no history $id") }
+    let beside = campaign.open.Hand.open(own.known(), record.write.Stop.new()) catch { why => fail failed(why.text()) }
+    defer beside.close()
+    let unpacker = beside.recording.container.unpacker()
+    defer unpacker.close()
+    let .Some(held) = own.records() else { fail failed("$path does not say what it was recorded with") }
+    let (records, stop, memory, book) = (held.to_owned(), content.layers.Stop.new(), content.layers.Memory.new(), campaign.content.NameBook.new())
+    let files = campaign.content.Files.open(beside.recording, records, places, stop, mut memory, mut unpacker)
+    defer files.close()
+    let known = campaign.content.Content.nothing(files)
+    defer known.close()
+    let history = own.lines[line].clone()
+    let is_planted = more.len() > 0 && more[0] == "planted"
+    let names: [str] = if is_planted { more[1..] } else { more }
+    known.read(files, [facts.kit.ContentPart.Texts].to_vec(), stop) catch { failure => fail failed(failure.why) }
+    let countries = campaign.content.Countries.read(mut known, files, mut book, beside.recording, record.hour.Kept.nothing(), history, stop) catch { failure => fail failed(failure.why) }
+    let telling = campaign.content.Telling.new()
+    defer telling.close()
+    let hour = history.through()
+    let world = views.shared.World.nobody()
+    let tables = facts.kit.Tables.none()
+    let .At(at_hour) = history.place(hour) else { fail failed("hour $hour is not in the recording") }
+    provide { campaign.content.Recorded(known, countries, telling, beside.recording, history, false) } { own.prepare([.Countries, .Holders { by_look: false }]) catch { why => fail failed(why.text()) } }
+    provide { campaign.content.Recorded(known, countries, telling, beside.recording, history, false) } { world.go_to(own.recording, own.held_columns(), mut tables, at_hour) catch { why => fail failed(why.text()) } }
+    let player: Option<str> = .None
+    if branch.player_slot is .Some(slot) && world.tag(slot) is .Some(tag) { player = .Some(tag.to_owned()) }
+    // A chart of one country is one of a country that is in the campaign from its first hour to its last.
+    if player is .None { player = .Some("GER") }
+    let asked = asked_by_views(world, own.of_line(line).tenures, player, hour)
+    asked.retain({ own => names.is_empty() || std.slice.any(names, { name => name == own.question.dataset.descriptor().name }) })
+    let datasets: Vec<facts.all.Dataset> = []
+    for one in asked { if !datasets.contains(one.question.dataset) { datasets.push(one.question.dataset) } }
+    // All that the game's files say, as a page has it that has been open for some seconds: which factories build a type is in none of the parts that the lines alone wait for.
+    let parts: Vec<facts.kit.ContentPart> = [std.arena.Ordinal.of(at) for at in 0..facts.kit.CONTENT_PARTS]
+    known.read(files, parts, stop) catch { failure => fail failed(failure.why) }
+    provide { campaign.content.Recorded(known, countries, telling, beside.recording, history, false) } {
+        for dataset in datasets { if (try own.prepare([dataset])) is .Err(why) { fail failed(why.text()) } }
+        if what == "views" { pictures_held(mut own, line, player, asked, count, is_planted)?; return }
+        for one in move types_asked(own, line, hour, asked)? { asked.push(move one) }
+        match what { "time" => timed(own, line, hour, asked, count)?, "same" => held_against(own, line, asked, count, is_planted)?, "said" => said(own, line, asked, count)?, _ => held_alone(own, line, asked, count, is_planted)? }
+    }
+}
+/// Every question for lines that any view of the catalogue asks, whether a built-in page has it or not: with the options that the view begins with and with each choice of any two of them, over all of the time.
+/// `player`: the country of those that are about one.
+priv fn asked_by_views(world: views.shared.World, tenures: facts.shared.Tenures, player: Option<str>, hour: i32) -> Vec<Asked> needs { Reads } {
+    let kinds = dash.kinds.Kinds.new()
+    let all: Vec<Asked> = []
+    for (at, options, _) in move choices(kinds, player, []) {
+        let sheet: view views.shared.Sheet = kinds.sheet(at)
+        let asks = views.shared.Asks.nothing()
+        kinds.table.view(at).ask(options, views.shared.Known { hour, world, tenures, room: views.shared.Room { across: 512 } }, mut asks)
+        for asked in asks.questions.lines {
+            let question = asked.clone()
+            question.reach = facts.kit.Reach { across: 512 }
+            if !all.any({ own => own.question == question }) { all.push(Asked { widget: "${sheet.kind}/${sheet.view}", question }) }
+        }
+    }
+    all
+}
+/// By the place of its view: the options that each view begins with, and with each choice of any two of them. `keys`: what is taken where a row of a dataset is chosen.
+priv fn choices(kinds: dash.kinds.Kinds, player: Option<str>, keys: [str]) -> Vec<(u64, views.shared.Options, str)> {
+    let all: Vec<(u64, views.shared.Options, str)> = []
+    for at in 0..kinds.table.len() {
+        let sheet: view views.shared.Sheet = kinds.sheet(at)
+        let sets: Vec<(str, settings.widgets.OptionValue)> = []
+        for offer in sheet.offers {
+            match offer.kind {
+                .Measure { choices, .. } | .Choice { choices, .. } => if offer.name != views.shared.WINDOW { for choice in choices { sets.push((offer.name.clone(), .Choice(choice.0.clone()))) } }
+                .Toggle { .. } => { sets.push((offer.name.clone(), .Toggle(true))); sets.push((offer.name.clone(), .Toggle(false))) }
+                .Row(_) => for key in keys { sets.push((offer.name.clone(), .Row(.Some(key.clone())))) }
+                _ => {}
+            }
+        }
+        for one in 0..=sets.len() {
+            for two in one..=sets.len() {
+                if one == two && one != sets.len() { continue }
+                let given: std.BTreeMap<str, settings.widgets.OptionValue> = std.BTreeMap.new()
+                for offer in sheet.offers { if offer.kind is .Country && offer.name == views.shared.COUNTRY && player is .Some(_) { let _ = given.insert(offer.name.clone(), .Country(player.clone())) } }
+                let chosen: Vec<str> = []
+                for set in [one, two] {
+                    if set == sets.len() { continue }
+                    let _ = given.insert(sets[set].0.clone(), sets[set].1.clone())
+                    chosen.push("${sets[set].0}=${match sets[set].1 { .Choice(own) => own.clone(), .Toggle(is_on) => if is_on { "on" } else { "off" }, .Row(.Some(key)) => key.clone(), _ => "" }}")
+                }
+                let made = try views.shared.Options.of(sheet, given)
+                match move made { .Ok(options) => all.push((at, move options, std.text.join(chosen, ","))), .Err(_) => {} }
+            }
+        }
+    }
+    all
+}
+/// The charts of what was produced for which somebody chose a type: those of the two types that most countries made. Which types there are only the recording says. And all ways to count, of which the views ask for one.
+priv fn types_asked(own: campaign.open.Campaign, line: u64, hour: i32, asked: [Asked]) -> Vec<Asked> needs { Reads, facts.kit.Content } fails { Failed } {
+    let more: Vec<Asked> = []
+    let tokens: Vec<u32> = []
+    for one in asked {
+        let .EquipmentProduced { measure, .. } = one.question.dataset else { continue }
+        if tokens.is_empty() {
+            let count: std.BTreeMap<u32, u32> = std.BTreeMap.new()
+            for key in drawn(own, line, hour, one.whole())?.charts[0].lines.stepped() { let part = key.to_u32(); if part < facts.production.ONE_DESIGN { let before = count.remove(part) ?? 0; count.insert(part, before + 1) } }
+            let ranked: Vec<(u32, u32)> = []
+            count.for_each { part, countries => ranked.push((std.u32.MAX - countries, part)) }
+            ranked.sort()
+            for at in 0..std.num.min(ranked.len(), 2) { tokens.push(ranked[at].1) }
+            for count in [game.model.production_detail.ProducedCount.Units, .Ic] { for refits in [true, false] { more.push(Asked { widget: "(no view)", question: facts.all.LinesQuestion { dataset: .EquipmentProduced { count, refits, measure }, reach: one.question.reach } }) } }
+        }
+        for token in tokens { more.push(Asked { widget: "(one type)", question: facts.all.LinesQuestion { parts: [token, facts.production.ONE_DESIGN], ..one.whole() } }) }
+    }
+    more
+}
+priv fn words(question: facts.all.LinesQuestion) -> str { facts.all.Questions { lines: [question.clone()] }.text() }
+priv fn drawn(own: campaign.open.Campaign, line: u64, hour: i32, question: facts.all.LinesQuestion) -> facts.all.Answers needs { Reads, facts.kit.Content } fails { Failed } {
+    let out = facts.all.Answers.nothing()
+    own.answers(line, hour, facts.all.Questions { lines: [question.clone()] }, mut out) catch { why => fail failed(why.text()) }
+    out
+}
+
+priv fn timed(own: campaign.open.Campaign, line: u64, hour: i32, asked: [Asked], rounds: u64) needs { Reads, facts.kit.Content } fails { Failed } {
+    let every: Vec<Asked> = []
+    for one in asked {
+        every.push(Asked { widget: one.widget.clone(), question: one.question.clone() })
+        // The same with all lines of the dataset.
+        if one.is_narrow() { let whole = one.whole(); if !every.any({ own => own.question == whole }) { every.push(Asked { widget: "(all lines)", question: whole }) } }
+    }
+    for one in every {
+        let (times, cpu, told): (Vec<u64>, Vec<u64>, str) = ([], [], "")
+        for _ in 0..std.num.max(rounds, 1) {
+            let (clock, before) = (std.time.Timer.start(), sys.process.process_ns())
+            let out = drawn(own, line, hour, one.question)?
+            times.push(clock.elapsed_ns() / 1_000)
+            cpu.push((sys.process.process_ns() - before) / 1_000)
+            let lines: view facts.kit.Lines = out.charts[0].lines
+            told = "${lines.stepped().len()}|${lines.steps}"
+        }
+        times.sort()
+        cpu.sort()
+        say("TIME|${one.widget}|${words(one.question)}|${ms(times[0])}|${ms(times[times.len() / 2])}|${ms(cpu[cpu.len() / 2])}|$told")?
+    }
+}
+priv fn ms(us: u64) -> str { "${us / 1000}.${us / 100 % 10}" }
+
+priv fn held_against(own: campaign.open.Campaign, line: u64, asked: [Asked], count: u64, is_planted: bool) needs { Reads, facts.kit.Content } fails { Failed } {
+    let (began, ended, all): (i32, i32, u64) = (own.lines[line].stretches[0].first, own.lines[line].through(), 0)
+    for one in asked {
+        if !one.is_narrow() { continue }
+        let wide = one.whole()
+        for step in 1..=count {
+            let hour = (began.to_i64() + (ended.to_i64() - began.to_i64()) * step.to_i64() / count.to_i64()).to_i32()
+            for trailing in [Option<u32>.None, .Some(8_760)] {
+                let (narrow, whole) = (one.question.clone(), wide.clone())
+                narrow.reach.trailing = trailing
+                whole.reach.trailing = trailing
+                let (mine, others) = (words_of(drawn(own, line, hour, narrow)?.charts[0].lines, one.question, is_planted), words_of(drawn(own, line, hour, whole)?.charts[0].lines, one.question, false))
+                let differ: u64 = if mine.len() == others.len() { 0 } else { 1 }
+                for at in 0..std.num.min(mine.len(), others.len()) { if mine[at] != others[at] { differ += 1; if differ < 3 { say("DIFFERS|${mine[at]}|${others[at]}")? } } }
+                all += differ
+                say("SAME|${words(narrow)}|$hour|${mine.len()}|$differ")?
+            }
+        }
+    }
+    if all > 0 { fail failed("$all figures differ") }
+}
+/// What the lines of some parts say, those of a choice of the dataset with them, in the order of their keys.
+priv fn words_of(lines: facts.kit.Lines, question: facts.all.LinesQuestion, is_planted: bool) -> Vec<str> {
+    let words: Vec<str> = ["frame ${lines.frame.first} ${lines.frame.last} ${lines.frame.shift} ${lines.edge} ${lines.steps}"]
+    for step in 0..lines.steps {
+        let own = lines.cover(step)
+        words.push("cover $step ${own.hours.hours} ${own.hours.recorded} ${own.hours.unrecorded} ${own.hours.gap}")
+    }
+    let moved: i64 = if is_planted { 1 } else { 0 }
+    for key in lines.stepped() { if is_asked(key, question) { lines.each_step(key, { step, sum, why => words.push("$key $step ${sum.first + moved} ${sum.last} ${sum.min} ${sum.max} ${reason(lines, why)}") }) } }
+    for line in 0..lines.open.len() {
+        if !is_asked(lines.open[line].key, question) { continue }
+        for hour in lines.edge - 1..=lines.hour {
+            match lines.reading(line, hour) {
+                .Absent => {}
+                .Value(units) => words.push("${lines.open[line].key} at $hour ${units + moved}")
+                .Missing(why) => words.push("${lines.open[line].key} at $hour missing ${reason(lines, why)}")
+                .AtLeast { units, why } => words.push("${lines.open[line].key} at $hour $units at least ${reason(lines, why)}")
+            }
+        }
+    }
+    words
+}
+/// Whether a line of the chart of everything is one that the narrow question asks for. What stands for every country is told to each.
+priv fn is_asked(key: u64, question: facts.all.LinesQuestion) -> bool {
+    let slot = (key >> 32).to_u32()
+    if slot != std.u32.MAX && !question.which.takes_country(slot) { return false }
+    if question.dataset is .EquipmentProduced { .. } { return question.parts.is_empty() || facts.shared.asks_part(question.parts, if facts.production.is_design_part(key.to_u32()) { facts.production.ONE_DESIGN } else { key.to_u32() }) }
+    if question.dataset is .AirForceParts { .. } { return question.parts.is_empty() || facts.shared.asks_part(question.parts, key.to_u32()) }
+    question.parts.is_empty() || facts.shared.asks_part(question.parts, key.to_u32()) || facts.shared.is_text_part(key.to_u32())
+}
+priv fn reason(lines: facts.kit.Lines, why: u32) -> str { if why == facts.kit.NO_REASON { "" } else { lines.reasons[why.to_u64()].clone() } }
+
+priv fn held_alone(own: campaign.open.Campaign, line: u64, asked: [Asked], count: u64, is_planted: bool) needs { Reads, facts.kit.Content } fails { Failed } {
+    let (began, ended, all): (i32, i32, u64) = (own.lines[line].stretches[0].first, own.lines[line].through(), 0)
+    let every: Vec<facts.all.LinesQuestion> = []
+    for one in asked { for question in [one.question.clone(), one.whole()] { if !every.any({ held => held == question }) { every.push(question.clone()) } } }
+    for question in every {
+        for step in 1..=count {
+            // The hours that are drawn one by one begin with the one before a multiple of 64.
+            let hour = std.num.max((began.to_i64() + (ended.to_i64() - began.to_i64()) * step.to_i64() / count.to_i64()) / 64 * 64, began.to_i64()).to_i32()
+            let near = question.clone()
+            near.reach.zoom = .Some((hour, hour))
+            let (long, alone) = (standing_at(drawn(own, line, hour, question)?.charts[0].lines, hour, is_planted), standing_at(drawn(own, line, hour, near)?.charts[0].lines, hour, false))
+            let differ: u64 = 0
+            let (at, next) = (0u64, 0u64)
+            while at < long.len() || next < alone.len() {
+                let is_long = next == alone.len() || (at < long.len() && long[at].0 <= alone[next].0)
+                let is_alone = at == long.len() || (next < alone.len() && alone[next].0 <= long[at].0)
+                let (one, other): (str, str) = (if is_long { long[at].1.clone() } else { "absent" }, if is_alone { alone[next].1.clone() } else { "absent" })
+                if one != other { differ += 1; if differ < 4 { say("DIFFERS|${if is_long { long[at].0 } else { alone[next].0 }}|$one|$other")? } }
+                if is_long { at += 1 }
+                if is_alone { next += 1 }
+            }
+            all += differ
+            say("ALONE|${words(question)}|$hour|${alone.len()}|$differ")?
+        }
+    }
+    if all > 0 { fail failed("$all lines differ") }
+}
+/// Every line that holds something at an hour behind the last whole step, by key, and what.
+priv fn standing_at(lines: facts.kit.Lines, hour: i32, is_planted: bool) -> Vec<(u64, str)> {
+    let held: Vec<(u64, str)> = []
+    let moved: i64 = if is_planted { 1 } else { 0 }
+    for line in 0..lines.open.len() {
+        let what: str = match lines.reading(line, hour) {
+            .Absent => continue
+            .Value(units) => "${units + moved}"
+            .Missing(why) => "missing ${reason(lines, why)}"
+            .AtLeast { units, why } => "$units at least ${reason(lines, why)}"
+        }
+        held.push((lines.open[line].key, what))
+    }
+    held
+}
+
+priv fn has_asked(asked: [Asked], kinds: dash.kinds.Kinds, at: u64) -> bool {
+    let sheet: view views.shared.Sheet = kinds.sheet(at)
+    let name = "${sheet.kind}/${sheet.view}"
+    for one in asked { if one.widget == name { return true } }
+    false
+}
+/// `asked`: the questions of the views for the datasets that are looked at.
+priv fn pictures_held(mut own: campaign.open.Campaign, line: u64, player: Option<str>, asked: [Asked], count: u64, is_planted: bool) needs { Reads, facts.kit.Content } fails { Failed } {
+    let kinds = dash.kinds.Kinds.new()
+    let (began, ended, all): (i32, i32, u64) = (own.lines[line].stretches[0].first, own.lines[line].through(), 0)
+    let keys: Vec<str> = []
+    for one in types_asked(own, line, ended, asked)? { if one.widget == "(one type)" && keys.len() < 2 && !keys.contains("${one.question.parts[0]}") { keys.push("${one.question.parts[0]}") } }
+    let wanted: Vec<bool> = []
+    for at in 0..kinds.table.len() { wanted.push(has_asked(asked, kinds, at)) }
+    // As a page may have it that somebody wrote.
+    keys.push("no number")
+    let picked = choices(kinds, player, keys)
+    let world = views.shared.World.nobody()
+    let tables = facts.kit.Tables.none()
+    for step in 1..=count {
+        let hour = (began.to_i64() + (ended.to_i64() - began.to_i64()) * step.to_i64() / count.to_i64()).to_i32()
+        let .At(at_hour) = own.lines[line].place(hour) else { fail failed("hour $hour is not in the recording") }
+        world.go_to(own.recording, own.held_columns(), mut tables, at_hour) catch { why => fail failed(why.text()) }
+        for one in picked {
+            let (at, options): (u64, view views.shared.Options) = (one.0, one.1)
+            if !wanted[at] { continue }
+            let sheet: view views.shared.Sheet = kinds.sheet(at)
+            let asks = views.shared.Asks.nothing()
+            kinds.table.view(at).ask(options, views.shared.Known { hour, world, tenures: own.of_line(line).tenures, room: views.shared.Room { across: 512 } }, mut asks)
+            let (questions, places) = facts.all.joined([asks.questions])
+            own.prepare(questions.datasets()) catch { why => fail failed(why.text()) }
+            let on = views.shared.Ground { recording: own.recording, kept: own.held_columns(), found: own.held_findings(), world, tenures: own.of_line(line).tenures, at: at_hour, began: own.began(line), own_hours: record.hour.Held.at(hour), naming: draw.marks.Stamp { bits: 0 } }
+            let whole = questions.clone()
+            for lines in mut whole.lines { lines.parts = []; lines.which = if lines.which is .Of(slots) && slots.is_empty() { facts.kit.Which.Of([]) } else { facts.kit.Which.All } }
+            if is_planted { for lines in mut questions.lines { lines.parts = [4_242_424] } }
+            let (narrow, wide) = (picture_of(kinds.table.view(at), options, own, on, line, hour, questions, places[0])?, picture_of(kinds.table.view(at), options, own, on, line, hour, whole, places[0])?)
+            let is_same = are_alike(narrow, wide)
+            if !is_same { all += 1 }
+            say("VIEW|${sheet.kind}/${sheet.view}?${one.2}|$hour|${came(narrow)}|${if is_same { "same" } else { "DIFFERS from ${came(wide)}" }}")?
+        }
+    }
+    if all > 0 { fail failed("$all pictures differ") }
+}
+priv fn picture_of(view: views.all.View, options: views.shared.Options, own: campaign.open.Campaign, on: views.shared.Ground, line: u64, hour: i32, questions: facts.all.Questions, places: facts.all.Places) -> views.shared.Picture needs { Reads, facts.kit.Content } fails { Failed } {
+    let work = views.shared.Work.nothing()
+    own.answers(line, hour, questions, mut work.answers) catch { why => fail failed(why.text()) }
+    let made = views.shared.made(on, mut work, places, options, .None, { mut asked => try view.make(options, on, mut asked) }) catch { why => fail failed(why.text()) }
+    made.picture
+}
+/// Whether two pictures show the same lines or lanes, or say the same instead. What a line holds is held against the other one by `same`.
+priv fn are_alike(one: views.shared.Picture, other: views.shared.Picture) -> bool {
+    match one {
+        .Chart(own) => if other is .Chart(its) { own.view().lines == its.view().lines && own.view().gaps == its.view().gaps && own.view().markers == its.view().markers } else { false }
+        .Lanes(own) => if other is .Lanes(its) { own.view() == its.view() } else { false }
+        .Blocked(own) => if other is .Blocked(its) { own == its } else { false }
+        _ => came(one) == came(other)
+    }
+}
+priv fn came(picture: views.shared.Picture) -> str {
+    match picture {
+        .Chart(own) => "chart, ${own.view().lines.len()} lines"
+        .Lanes(own) => "lanes, ${own.view().lanes.len()}"
+        .Blocked(.NotRecorded(why)) => "not told: ${why.why}"
+        .Blocked(_) => "asks to choose"
+        .Bars(own) => "bars, ${own.view().rows.len()}"
+        .Table(own) => "table, ${own.view().rows.len()}"
+        _ => "another picture"
+    }
+}
+
+priv fn said(own: campaign.open.Campaign, line: u64, asked: [Asked], count: u64) needs { Reads, facts.kit.Content } fails { Failed } {
+    let (began, ended): (i32, i32) = (own.lines[line].stretches[0].first, own.lines[line].through())
+    for one in asked {
+        for step in 1..=count {
+            let hour = (began.to_i64() + (ended.to_i64() - began.to_i64()) * step.to_i64() / count.to_i64()).to_i32()
+            let what = words_of(drawn(own, line, hour, one.question)?.charts[0].lines, one.question, false)
+            say("SAID|${words(one.question)}|$hour|${what.len()}|${draw.marks.Stamp.of(std.text.join(what, "|")).bits}")?
+        }
+    }
+}

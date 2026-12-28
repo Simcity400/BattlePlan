@@ -1,0 +1,53 @@
+/// `dev refresh`: a developer asks for an hour in which everything is read. Each wish is a file `TOKEN.request` in `refresh-requests` of the session's folder; the answer
+/// is `TOKEN.ack` with the token in it, and says that the wish is noted, not that the hour is there.
+namespace collector.runtime
+
+priv const REFRESHES: str = "refresh-requests"
+
+/// Whether somebody has asked since the last time for an hour in which everything is read, also what is due once a day. Once in each `collector.capture.read`, before `At` is
+/// made: such an hour is `At.is_forced`. An hour that is lost afterwards need not be asked for again, for the one behind it is forced anyway.
+///
+///     let is_asked = collector.runtime.take_refresh()                  // a `let`: behind a `||` it might not be asked
+pub fn take_refresh() -> bool needs { collector.slots.Native } { collector.slots.Slot.CollectorRefresh.swap(0) != 0 }
+
+/// The wishes that are noted, and whether each has its answer. A wish counts once, however long its file stays.
+struct Refreshes { noted: Vec<(str, bool)> }
+fn Refreshes.none() -> Refreshes { Refreshes { noted: [] } }
+
+/// Looks for new wishes: `accept` for each, then its answer, and the wish is taken away. Whoever wished takes the answer away.
+fn Refreshes.look(mut refreshes: Refreshes, session: str, accept: () -> ()) needs { std.sys.Fs } fails { Trouble } {
+    let folder = path_in(session, REFRESHES)
+    let entries = std.sys.Fs.list(folder) catch {
+        std.sys.IoError { kind: .NotFound, .. } => {
+            refreshes.noted.clear()
+            return
+        }
+        error => fail Trouble.of(error)
+    }
+    let tokens = asked_in(entries)
+    refreshes.noted.retain { one => tokens.contains(one.0) }
+    let stays: Option<Trouble> = .None
+    for token in tokens {
+        let at = refreshes.place_of(token)
+        if at == refreshes.noted.len() {
+            accept()
+            refreshes.noted.push((token.clone(), false))
+        }
+        let is_new = !refreshes.noted[at].1
+        if is_new {
+            std.sys.Fs.write(path_in(folder, "$token.ack"), std.bytes.of_str(token)) catch { error => fail Trouble.of(error) }
+            refreshes.noted[at].1 = true
+        }
+        // It may have been taken back meanwhile. One that can't be removed is told once and tried again.
+        std.sys.Fs.remove(path_in(folder, "$token.request")) catch {
+            std.sys.IoError { kind: .NotFound, .. } => continue
+            error => { if is_new && stays.is_none() { stays = .Some(Trouble.of(error)) } }
+        }
+    }
+    if stays is .Some(trouble) { fail Trouble { why: trouble.why.clone() } }
+}
+/// Behind the last when nobody has noted it.
+priv fn Refreshes.place_of(refreshes: Refreshes, token: str) -> u64 {
+    for at in 0..refreshes.noted.len() { if refreshes.noted[at].0 == token { return at } }
+    refreshes.noted.len()
+}

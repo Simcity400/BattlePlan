@@ -1,0 +1,167 @@
+/// Per-column decisions for an unrecognised native build. The inventory is
+/// generated from the same readers and native numbers as tools/blood/linux.py.
+namespace exe.linux
+
+priv struct Requirement {
+    name: str
+    owner: str
+    access: Access
+    site: u64
+    table: u64
+    enumeration: u64
+}
+
+priv fn reader_text(bytes: [u8], mut at: u64) -> str {
+    let len = take_number(bytes, mut at)
+    let start = at
+    at += len
+    std.text.from_utf8_lossy(bytes[start..at])
+}
+
+priv fn requirement(bytes: [u8], mut at: u64) -> Requirement {
+    let name = reader_text(bytes, mut at)
+    let owner = reader_text(bytes, mut at)
+    let offset = take_number(bytes, mut at).to_u32()
+    let width = take_number(bytes, mut at).to_u32()
+    let site = take_number(bytes, mut at)
+    let table = take_number(bytes, mut at)
+    let enumeration = take_number(bytes, mut at)
+    Requirement { name, owner, access: Access { offset, width }, site, table, enumeration }
+}
+
+/// The owning class is the one the located method table actually belongs
+/// to. An unavailable table, including a moved base class, proves nothing.
+priv fn owner_of(input: Requirement, file: exe.elf.File, located: exe.sites.Located) -> Option<u64> {
+    if input.owner == "world.GameState" { return .Some(class_hash(ROOT_CLASS)) }
+    if input.owner == "world.StateManpower" { return .Some(class_hash("14CStateManpower")) }
+    if input.table == 0 { return .None }
+    let address = located.find(exe.Rva { at: input.table })?
+    let table = file.table_at((address - located.base()).to_u32())?
+    let name = (try file.class_name(table.class)).ok()?
+    .Some(class_hash(name))
+}
+
+priv fn check_input(input: Requirement, file: exe.elf.File, located: exe.sites.Located, facts: Evidence, changed: Set<u64>, proofs: Proofs) -> Option<str> {
+    let name = input.name
+    if name == "unresolved reader" { return .Some("the reader cannot distinguish this column's inputs in an unknown build") }
+    if input.owner == "save key" {
+        if proofs.names.lookup(input.access.offset) != .Some(name.clone()) { return .Some("the game no longer registers the expected save key $name") }
+        return .None
+    }
+    if input.owner == "native method" {
+        if !proofs.methods.contains(input.access.offset) { return .Some("$name: the native receiver, dispatch or encoding changed") }
+        return .None
+    }
+    // The generator compares this typed operand with the reviewed native
+    // displacement and width. Its method and key checks are separate inputs.
+    if input.owner == "path operand" {
+        if !proofs.methods.contains(input.site.to_u32()) { return .Some("$name: no verified native path to this member") }
+        return .None
+    }
+    if input.enumeration != 0 && changed.contains(input.enumeration) {
+        return .Some("$name: the game's comparisons changed, so its enumeration is unverified")
+    }
+    if input.site != 0 {
+        return match (try located.resolve(exe.Rva { at: input.site })) {
+            .Ok(_) => if input.site == exe.DLC_FEATURES.at && !proofs.has_dlc_bits { .Some("$name: the game no longer gives each DLC the bit that it had") } else { .None }
+            .Err(why) => .Some("$name: ${why.reason}")
+        }
+    }
+    if input.owner.is_empty() { return .Some("$name: no verified native member") }
+    let .Some(owner) = owner_of(input, file, located) else {
+        if input.table != 0 && located.refusal(exe.Rva { at: input.table }) is .Some(why) { return .Some("$name: ${why.reason}") }
+        return .Some("$name: no verified method table for ${input.owner}")
+    }
+    member_loss(name, input.owner, owner, input.access, facts)
+}
+
+priv fn member_loss(name: str, kind: str, owner: u64, access: Access, facts: Evidence) -> Option<str> {
+    if facts.moved.contains(owner) { return .Some("$name: the layout of $kind changed") }
+    let key = (owner, access)
+    let count = facts.users.lookup(key) ?? 0
+    if count == 0 { return .Some("$name: no own method verifies the offset and width") }
+    if count == 1 { return .Some("$name: only one own method verifies the offset and width") }
+    if facts.disputed.contains(key) { return .Some("$name: its own users changed or cannot distinguish it from another member") }
+    .None
+}
+
+priv struct ReaderColumn {
+    table: u64
+    number: u64
+    name: str
+    needs_inputs: Vec<u64>
+}
+
+/// The dependency sets shared by columns. An odd delta starts a run of consecutive inputs.
+priv fn input_set(bytes: [u8], mut at: u64) -> Vec<u64> {
+    let count = take_number(bytes, mut at)
+    let indices: Vec<u64> = []
+    let index: u64 = 0
+    while indices.len() < count {
+        let delta = take_number(bytes, mut at)
+        index += delta >> 1
+        let extra = if delta & 1 != 0 { take_number(bytes, mut at) } else { 0 }
+        for i in index..=(index + extra) { indices.push(i) }
+        index += extra
+    }
+    indices
+}
+
+priv fn inventory(bytes: [u8]) -> (Vec<Requirement>, Vec<ReaderColumn>) {
+    let at: u64 = 0
+    let count = take_number(bytes, mut at)
+    let inputs: Vec<Requirement> = []
+    for _ in 0..count { inputs.push(requirement(bytes, mut at)) }
+    let group_count = take_number(bytes, mut at)
+    let groups: Vec<Vec<u64>> = []
+    for _ in 0..group_count { groups.push(input_set(bytes, mut at)) }
+    let columns: Vec<ReaderColumn> = []
+    while at < bytes.len() {
+        let table = take_number(bytes, mut at)
+        let number = take_number(bytes, mut at)
+        let name = reader_text(bytes, mut at)
+        let group = take_number(bytes, mut at)
+        let needs_inputs = groups[group].clone()
+        columns.push(ReaderColumn { table, number, name, needs_inputs })
+    }
+    (inputs, columns)
+}
+
+/// Keys precede the values of each table. Prefer the value's own reason
+/// over a missing key, so the user can see e.g. a changed enumeration.
+priv fn select_losses(columns: [ReaderColumn], reasons: [Option<str>], changed: Set<u64>) -> Vec<exe.sites.MissingColumn> {
+    let losses: Vec<exe.sites.MissingColumn> = []
+    let key: Option<u64> = .None
+    for column in columns {
+        let loss: Option<u64> = .None
+        for i in column.needs_inputs {
+            if reasons[i].is_none() { continue }
+            if loss.is_none() { loss = .Some(i) }
+            if changed.contains(i) {
+                loss = .Some(i)
+                break
+            }
+        }
+        let reason = if loss is .Some(i) && reasons[i] is .Some(why) { why.clone() }
+        else if column.number != 0 && key is .Some(k) && losses[k].table == column.table {
+            "row key ${losses[k].name}: ${losses[k].reason}"
+        } else { continue }
+        if column.number == 0 { key = .Some(losses.len()) }
+        losses.push(exe.sites.MissingColumn { table: column.table, number: column.number, name: column.name.clone(), reason })
+    }
+    losses
+}
+
+priv fn lost_columns(file: exe.elf.File, located: exe.sites.Located, facts: Evidence, proofs: Proofs) -> Vec<exe.sites.MissingColumn> {
+    let (inputs, columns) = inventory(std.bytes.of_str(READERS))
+    let changed: Set<u64> = Set.new()
+    for input in inputs {
+        if input.enumeration != 0 && facts.comparisons.contains(input.access) { let _ = changed.insert(input.enumeration) }
+    }
+    let reasons: Vec<Option<str>> = [check_input(input, file, located, facts, changed, proofs) for input in inputs]
+    let challenged: Set<u64> = Set.new()
+    for i in 0..inputs.len() {
+        if changed.contains(inputs[i].enumeration) || inputs[i].name == "unresolved reader" { let _ = challenged.insert(i) }
+    }
+    select_losses(columns, reasons, challenged)
+}

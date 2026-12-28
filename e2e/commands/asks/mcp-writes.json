@@ -1,0 +1,15 @@
+{
+ "about": "A tool that writes a file just writes it, once",
+ "from": ["agent_contract.rs a_tool_that_writes_a_file_just_writes_it"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"serve": "mcp"},
+  {"tell": "mcp", "message": {"id": 1, "method": "tools/call", "params": {"name": "data_export", "arguments": {"recording": "$(campaign)", "dataset": "world.factories", "hour": 3, "out": "$(run)/written.json"}}}},
+  {"answer": "mcp", "so": ["it.result.resultType == 'complete' and told.ok is True", "exists(run + '/written.json')"]},
+  {"tell": "mcp", "message": {"id": 2, "method": "tools/call", "params": {"name": "data_export", "arguments": {"recording": "$(campaign)", "dataset": "world.factories", "hour": 3, "out": "$(run)/written.json"}}}},
+  {"answer": "mcp", "so": ["told.error.code == 'path.exists'"]},
+  {"tell": "mcp", "message": {"id": 3, "method": "tools/list", "params": {}}},
+  {"answer": "mcp", "so": ["all('confirm' not in tool.inputSchema.properties for tool in it.result.tools)"]},
+  {"close": "mcp"}
+ ]
+}

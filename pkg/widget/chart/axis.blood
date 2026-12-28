@@ -1,0 +1,137 @@
+/// The ends of the upright axis and the numbers beside it, the dates below, and the colours of the lines.
+namespace widget.chart
+
+@derive(Eq)
+pub struct ValueAxis { pub low: f64, pub high: f64, pub ticks: Vec<draw.marks.Decimal> }
+/// Whether figures in this format have no places.
+priv fn is_whole(format: value.format.Format) -> bool { match format { .Integer => true, .Number(own) => own.decimals == 0, _ => false } }
+priv fn as_f64(x: Option<value.number.Fixed>) -> Option<f64> { if x is .Some(own) { .Some(own.approx_f64()) } else { .None } }
+
+/// `data`: the lowest and the highest that is drawn.
+priv fn value_axis(data: Option<(f64, f64)>, rule: AxisRule, format: value.format.Format, small: bool, st: draw.style.TimeChartStyle) -> ValueAxis needs { sys.maths.C64 } {
+    let (min, max, full) = (as_f64(rule.min), as_f64(rule.max), as_f64(rule.full))
+    let fixed_count = if small { st.fixed_small_tick_count } else { st.fixed_tick_count }
+    let count = if small { st.small_tick_count } else { st.wide_tick_count }
+    let (low, high): (f64, f64) = (0.0, 0.0)
+    let is_given = false
+    if min is .Some(a) && max is .Some(z) { if z > a { low = a; high = z; is_given = true } }
+    if !is_given && min is .None && max is .None && full is .Some(whole) { if whole > 0.0 {
+        high = if data is .Some(own) { own.1.max(whole) } else { whole }
+        is_given = true
+    } }
+    if is_given { count = fixed_count } else if data is .Some(own) {
+        let from = min ?? own.0.min(0.0)
+        let span = (own.1 - from.min(0.0)).abs()
+        let pad: f64 = if span > 0.0 { span * st.pad_top_ratio.to_f64() } else { 1.0 }
+        let to = max ?? own.1.max(0.0) + pad
+        let below: f64 = if from < 0.0 { (from.abs() * st.pad_below_ratio.to_f64()).max(1.0) } else { 0.0 }
+        low = min ?? from - below
+        high = if to > low { to } else { low + 1.0 }
+    } else {
+        low = min ?? 0.0
+        let to = max ?? 1.0
+        high = if to > low { to } else { low + 1.0 }
+    }
+    if data is .Some(own) { if own.0 == own.1 && min is .None && max is .None && full is .None {
+        if (try value.number.Fixed.from_f64(own.0)) is .Ok(x) {
+            // One figure only: that is the number beside the axis, and nothing.
+            let (own_tick, zero) = (draw.marks.Decimal { units: x.units(), scale: x.scale() }, draw.marks.Decimal { units: game.number.Wide.ZERO, scale: 0 })
+            if x.units() != game.number.Wide.ZERO && low <= 0.0 && high >= 0.0 { return ValueAxis { low, high, ticks: if x.is_negative() { [own_tick, zero] } else { [zero, own_tick] } } }
+            return ValueAxis { low, high, ticks: [own_tick] }
+        }
+    } }
+    ValueAxis { low, high, ticks: draw.marks.ticks(low, high, count, is_whole(format)) }
+}
+
+/// Rust's `LN_10.exp()`, which is a little more than ten.
+priv fn decade() -> f64 needs { sys.maths.C64 } { sys.maths.C64.exp(std.f64.from_bits(0x4002_6bb1_bbb5_5516)) }
+/// The ends as powers of ten.
+priv fn log_axis(data: Option<(f64, f64)>, rule: AxisRule, format: value.format.Format, small: bool, st: draw.style.TimeChartStyle) -> ValueAxis needs { sys.maths.C64 } {
+    let ten = decade()
+    let (least, most): (f64, f64) = (1.0, ten)
+    if data is .Some(own) { if own.0 > 0.0 { least = own.0; most = own.1 } }
+    let low = least
+    if as_f64(rule.min) is .Some(own) { if own > 0.0 { low = own } }
+    let high = (most * (1.0 + st.pad_top_ratio.to_f64())).max(low * ten)
+    if as_f64(rule.max) is .Some(own) { if own > low { high = own } }
+    ValueAxis { low: sys.maths.C64.log10(low), high: sys.maths.C64.log10(high), ticks: log_ticks(low, high, is_whole(format), if small { st.small_tick_count } else { st.wide_tick_count }, st.log_step_ratios) }
+}
+/// `digit` times a power of ten.
+priv fn power(digit: i64, k: i32) -> Option<draw.marks.Decimal> {
+    if k < 0 { return if k < -255 { .None } else { .Some(draw.marks.Decimal { units: game.number.Wide.from_i64(digit), scale: (0 - k).to_u8() }) } }
+    let units = game.number.Wide.from_i64(digit)
+    for _ in 0..k { units = units.checked_mul(game.number.Wide.from_i64(10)) catch { std.Overflow {} => return .None } }
+    .Some(draw.marks.Decimal { units, scale: 0 })
+}
+/// Every power of ten times each of `steps`, or fewer of them when there is no room for `count`.
+priv fn log_ticks(low: f64, high: f64, whole: bool, count: u32, steps: [f32]) -> Vec<draw.marks.Decimal> needs { sys.maths.C64 } {
+    if !(high > low && low > 0.0) || !high.is_finite() { return [] }
+    let (first, last) = (sys.maths.C64.log10(low).floor().to_i32(), sys.maths.C64.log10(high).ceil().to_i32())
+    let digits: Vec<i64> = [step.round().to_i64() for step in steps if step.round().to_i64() > 0]
+    let every: i32 = 1
+    loop {
+        let out: Vec<draw.marks.Decimal> = []
+        for k in first..last + 1 {
+            if game.number.rem_euclid_i32(k, every) != 0 || whole && k < 0 { continue }
+            for digit in digits { if power(digit, k) is .Some(tick) { let x = tick.to_f64(); if low <= x && x <= high { out.push(tick) } } }
+        }
+        if out.len() <= std.num.max(count, 1).to_u64() || digits.len() <= 1 && out.len() <= 1 { return out }
+        if digits.len() > 1 { digits.truncate(1) } else { every += 1 }
+    }
+}
+/// The numbers that keep a line's height apart, from the lowest up.
+priv fn apart(ticks: [draw.marks.Decimal], scale: Scale, axis: ValueAxis, height: f32, line: f32) -> Vec<draw.marks.Decimal> needs { sys.maths.C, sys.maths.C64 } {
+    let span = (axis.high - axis.low).to_f32()
+    if span <= 0.0 { return ticks.to_vec() }
+    let kept: Vec<draw.marks.Decimal> = []
+    let last: f32 = 0.0
+    for tick in ticks {
+        let y = (scale.y(tick.to_f64().to_f32()) - axis.low.to_f32()) / span * height
+        if !kept.is_empty() && !((y - last).abs() >= line) { continue }
+        kept.push(tick)
+        last = y
+    }
+    kept
+}
+
+/// The colours of the lines. A line and the one it is compared with share a colour; then one is dashed.
+pub struct Paints { lines: Vec<widget.core.Swatch>, parts: widget.core.Dealt<str>, pub is_paired: bool }
+priv fn is_there(c: TimeChart, line: u64) -> bool { if c.answer(line, c.hour()) is .Some(own) { !(own is .Absent { .. }) } else { false } }
+pub fn Paints.of(c: TimeChart, cx: widget.core.Cx) -> Paints needs { value.missing.Met, sys.maths.C64 } {
+    let (has_first, has_second) = (false, false)
+    for own in c.lines { if own.role is .Primary { has_first = true }; if own.role is .Comparison | .Ceiling { has_second = true } }
+    let is_paired = c.spec.form is .Lines && has_first && has_second
+    let pattern: widget.core.Pattern = if is_paired { .Stroke } else { .Solid }
+    // Lines that are there choose their colours before those that are gone.
+    let (held, gone): (Vec<(value.RowKey, widget.core.Paint)>, Vec<(value.RowKey, widget.core.Paint)>) = ([], [])
+    let base: Vec<bool> = []
+    for i in 0..c.lines.len() {
+        let own = c.lines[i]
+        let is_base = own.role is .Primary || own.role is .Comparison | .Ceiling && !is_paired
+        base.push(is_base)
+        if is_base { if is_there(c, i) { held.push((own.key.clone(), own.paint)) } else { gone.push((own.key.clone(), own.paint)) } }
+    }
+    let book = widget.core.SeriesColours.new()
+    let dealt = book.deal(held, cx.tokens)
+    dealt.extend(book.deal(gone, cx.tokens))
+    let lines: Vec<widget.core.Swatch> = []
+    for i in 0..c.lines.len() {
+        let own = c.lines[i]
+        if base[i] { lines.push(.Legend(widget.core.softened(dealt.paint(own.key, own.paint) ?? own.paint, c.spec.soft, cx), pattern)) } else if own.role is .Tail { lines.push(.Legend(cx.ink(cx.styles.time_chart.tail_mark), .Solid)) } else { lines.push(.Paint(own.paint, .Solid)) }
+    }
+    if is_paired {
+        for i in 0..c.lines.len() {
+            let own = c.lines[i]
+            if !(own.role is .Comparison | .Ceiling) { continue }
+            let colour: Option<draw.marks.Rgba> = .None
+            for j in 0..c.lines.len() { if colour is .None && base[j] && c.lines[j].paint == own.paint && c.lines[j].art == own.art { if lines[j] is .Legend(held_colour, _) { colour = .Some(held_colour) } } }
+            lines[i] = .Legend(colour ?? widget.core.softened(own.paint, c.spec.soft, cx), .Dashed)
+        }
+    }
+    let parts: Vec<(str, widget.core.Paint)> = []
+    for i in 0..c.lines.len() { if c.lines[i].role is .Part { parts.push((line_name(c, i).drawn, c.lines[i].paint)) } }
+    let part_book = widget.core.SeriesColours.new()
+    Paints { lines, parts: part_book.deal(parts, cx.tokens), is_paired }
+}
+pub fn Paints.line(paints: Paints, line: u64) -> widget.core.Swatch { paints.lines[line] }
+priv fn paints_dash(paints: Paints, line: u64, st: draw.style.TimeChartStyle) -> Option<(f32, f32)> { if paints.lines[line] is .Legend(_, .Dashed) { .Some((st.paired_dash, st.paired_gap)) } else { .None } }

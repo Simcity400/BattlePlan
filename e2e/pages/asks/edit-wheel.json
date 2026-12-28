@@ -1,0 +1,12 @@
+{
+ "about": "While a page is edited the wheel over a widget scrolls the page",
+ "from": ["acceptance.rs in_edit_mode_the_wheel_over_a_widget_scrolls_the_page"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"fixture": "stacked"}},
+  {"play": [{"opened": "$(campaign)"}, {"press": "Edit Layout"}, 3], "points": true, "so": ["before = widget(it, 1).shown", "spot = middle(before)"]},
+  {"play": [[{"opened": "$(campaign)"}, {"press": "Edit Layout"}, 3], {"move": "$(spot)"}, 1, {"wheel": ["$(spot[0])", "$(spot[1])", -240]}, 10], "points": true,
+   "so": [
+    "widget(it, 1).shown[1] < before[1]"]}
+ ]
+}

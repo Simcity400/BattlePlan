@@ -1,0 +1,17 @@
+/// The name a player gave themselves, as the recording has it.
+namespace game.values.player_name
+
+@derive(Eq)
+pub enum PlayerName { Set(str), NotSet, Unreadable }
+
+pub fn PlayerName.of(recorded: [u8]) -> PlayerName {
+    let name = std.text.from_utf8_slice(recorded) catch { std.Malformed { .. } => return .Unreadable }
+    if game.text.trim(name) == "" { .NotSet } else { .Set(name) }
+}
+pub fn PlayerName.label(name: PlayerName, player: i32) -> str {
+    match name {
+        .Set(own) => own.clone()
+        .NotSet => "Player $player (name not set)"
+        .Unreadable => "Player $player (name unreadable)"
+    }
+}

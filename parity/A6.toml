@@ -1,0 +1,159 @@
+unit = "A6"
+folders = ["pkg/app/agent", "pkg/app/data", "apps/cli"]
+note = """
+python -B parity/A6/compare.py RUST_CLI BLOOD_CLI INPUTS WORK --profile SETTINGS --lane LANE
+Use absolute paths. INPUTS holds fixture8.battleplan, long8.battleplan and damaged-fixture8.battleplan.
+SETTINGS is a private BattlePlan profile naming the test copy of the game. Each lane creates its own
+fresh WORK/LANE with isolated homes, agent folders, input copies and caches. Both CLI files need their
+app, recorder and runtime libraries beside them. Run session and guards on Windows inside a card ticket.
+
+Use Rust 19f46a0997 for offline, developer, invalid, recorder, session and crash, and 5cab099c3a for
+simulator. The last adds four commands. The registry in scope and its ordered MCP list must match.
+For simulator the profile names the game copy. The runner writes the player language and empty mod
+selection under WORK. Use separate work folders for runs that have different inputs or selections.
+Run invalid and recorder on Boat in their own Wine prefix. The command copies exclude the tray app.
+The developer recorder is reached separately with --out and a deliberately invalid option.
+Crash needs clang on Windows. It returns 0xc0000005 from a stand-in tool without raising an exception.
+Sample checks the CLI handoff. Guards asks a live MCP session about the mode around a refused frame
+and tries an export into the agent cache. --recording and --via select one recording and client.
+For a failed subset use --only "app type" --only "recording edit" with --lane session, for example.
+For expensive developer tools select one with --only "dev inspect" and --recording fixture8.
+
+Each side retains answers.jsonl in request order, with elapsed milliseconds. The lane writes times.tsv,
+differences.json (first difference per reply) and failures.json (invariants, even if both sides erred).
+The judge plants ten changes before starting either program. It compares JSON values and types,
+array and line order, command and protocol errors, text, stderr, exit codes and exported CSV.
+It normalizes private roots, process IDs and build suffixes. Version changes remain visible.
+"""
+
+[[case]]
+name = "replies"
+kind = "replies"
+note = """
+The 26 December baseline uses run3 (d900a8f619, dev) and the rebuilt CLI. Wall milliseconds from
+one observation on Boat, Rust then Blood. These are command times including startup and I/O.
+
+data read                                Rust       Blood
+fixture8 CLI                            417.720     382.251
+fixture8 warm MCP                        34.806      26.857
+fixture8 two outstanding MCP            976.316     136.373
+long8 CLI                              1330.085   12946.837
+long8 warm MCP                           15.581      27.087
+long8 two outstanding MCP               934.095   19363.224
+long8 year CLI                          957.713   12264.312
+long8 year warm MCP                     364.550     415.049
+damaged fixture8 CLI                    533.605     937.549
+damaged fixture8 warm MCP                45.835      38.067
+damaged fixture8 two outstanding MCP      86.302     248.629
+
+The concurrent pair comes first on each recording. Its time ends with the second reply.
+The reference and candidate data read bodies and CSV matched on all three inputs.
+
+27 December, the fifth program (ba756bad95, --dev) against Rust 19f46a0997 on long8, a busy computer.
+Without --branch, render of page:overview gives the picture of --branch 7 at 60780000 and at 60811158,
+in both programs; --branch 0 gives another one at the first hour and exit 2 at the second. The GIFs exist.
+recording info says format 1, data describe world.countries content true.
+One MCP client sends an export of 2,001 hours of world.score and ten reads of single hours in one write.
+All ten answers come before the export's in both programs, the ten bodies and the CSV (332,235,938 bytes)
+are equal. Milliseconds after the write, first and last read, then the export: Rust 917, 1499, 76500;
+Blood 2440, 8090, 52226. The last five waited out one opening behind the export. The next commit lets
+nobody wait for an export; that has not been timed in a whole program yet.
+"""
+
+[[allowed]]
+case = "replies"
+line = "a carried count whose earlier session is unknown has a partial reading with the reason in JSON and CSV"
+lines = 0
+shown = "pkg/app/data/telling.blood: missing_for_reply"
+reason = "The Rust reply omits the loss. The figure is the current session's count and the branch total is incomplete."
+approved = false
+
+[[allowed]]
+case = "replies"
+line = "`recording info`: the field `analytics` is only ever `current` or `stillRecording`"
+lines = 0
+shown = "pkg/app/data/commands.blood: What the Rust app keeps worked out beside a recording is worked out here at every opening"
+reason = "The Rust app keeps what it has worked out beside a recording and says how old that is. Ours writes no such file, so it can't be behind"
+approved = true
+agreed = "the lead, 2026-12-25, 14:40: the entry for `recording info`, yes"
+
+[[allowed]]
+case = "replies"
+line = "why the system refused a file or a program, inside a message"
+lines = 0
+shown = "pkg/app/agent/host.blood: fn at_path(path: str, refused: std.sys.IoError) -> str"
+reason = "Rust gives the words of Windows with their number, ours those of Blood's library. The kind of the refusal, its code and the exit code are the same"
+approved = true
+agreed = "the lead, 2026-12-25, 12:43: in the words of Blood's library, one entry"
+
+[[allowed]]
+case = "replies"
+line = "`app state --debug`: the field `source` of a widget is a text and no number"
+lines = 0
+shown = "pkg/app/agent/seen/seen.blood: `source`: what it reads, as a text"
+reason = "In Rust it is the number of a reading that widgets share. Ours has no such readings; two widgets that share an answer have the same text"
+approved = true
+agreed = "the lead, 2026-12-25, 11:51: `source` as a text, yes"
+
+[[allowed]]
+case = "replies"
+line = "a ninth caller at once waits until one of the eight before him has hung up"
+lines = 0
+shown = "pkg/app/agent/host_tests.blood: the ninth caller waits until one of eight has hung up"
+reason = "A task that waits keeps a thread of Blood's pool, which ends at 256 of them. The Rust app has a thread for each caller and no end"
+approved = true
+agreed = "the lead, 2026-12-25, 17:32: a limit for callers at once in accept_all (the ninth waits)"
+
+[[allowed]]
+case = "replies"
+line = "a data folder that somebody holds who can't be asked is waited for up to two seconds"
+lines = 0
+shown = "pkg/app/agent/instance/instance.blood: A window that is just starting has the lock a moment before it can be asked"
+reason = "The Rust app says at once that the folder is in use, also when the other window is only just starting or closing"
+approved = true
+agreed = "the lead, 2026-12-25, 12:43: waiting up to 2 s for a folder held by somebody who cannot be asked, yes"
+
+[[allowed]]
+case = "replies"
+line = "`data read`, `data export` and `recording ..` begin anew when the file or the game's files change before anything was told"
+lines = 0
+shown = "pkg/app/data/opening.blood: When the file or the game's files change meanwhile everything begins anew"
+reason = "The Rust app reads on from what it opened. Ours has no copy of the file, so it opens the new state, or refuses by name when something was told already"
+approved = true
+agreed = "the lead, 2026-12-25, 19:19: `data read` begins anew when the file changed, yes"
+
+[[allowed]]
+case = "replies"
+line = "`app state --debug` and a script's snapshot: without `dropped`, `delivered`, `stats.patchBytes` and the `rows` of `sources`; `tooltips` give lists and pairs in a shorter form"
+lines = 0
+shown = "pkg/app/agent/seen/seen.blood: It says of a work that ours does in another way"
+reason = "They count work that ours doesn't have. They would be zeros that mean nothing, and no acceptance test reads them"
+approved = true
+agreed = "the lead, 2026-12-25, 19:19: the snapshot without them, yes where schema-v3.json does not name them; it names none of them"
+
+[[allowed]]
+case = "replies"
+line = "`dev widgets`: `rebuiltCopy` is always false, and a session that is lost costs only the picture it was at"
+lines = 0
+shown = "pkg/app/agent/widgets/working.blood: here a fault ends the program it happens in, so it costs the picture that was being taken"
+reason = "Its sessions are programs of their own and no threads, and nothing is worked out beside a recording"
+approved = true
+agreed = "the lead, 2026-12-25, 19:19: `dev widgets` says rebuiltCopy false, yes, there is no copy"
+
+[[allowed]]
+case = "replies"
+line = "on Linux: \"The drive is full.\" and its like stand before the system's words for Linux' own error numbers"
+lines = 0
+shown = "pkg/app/agent/output.blood: The Rust app names Windows on Linux too."
+reason = "The Rust app takes 19, 32, 33, 39 and 112 for Windows' numbers on Linux too, where they mean something else"
+approved = true
+agreed = "the lead, 2026-12-25, 17:28: `explained` by Linux' error numbers, yes"
+
+[[allowed]]
+case = "replies"
+line = "a second launch on a data folder that somebody holds without answering says that the folder is locked and to wait for the other program or script, and not that another BattlePlan uses it"
+lines = 0
+shown = "pkg/app/agent/instance/instance.blood: A file lock alone says nothing about which process owns it or whether it has a window."
+reason = "The holder can be a script without a window (`--headless --script`), to which the Rust app's words are not true. The exit code is the same"
+approved = true
+agreed = "the lead, 2026-12-26, 18:58, blood/setup-2: the message says what is true"

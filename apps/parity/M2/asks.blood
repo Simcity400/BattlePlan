@@ -1,0 +1,166 @@
+/// The asks for cards as lines, which the Rust side reads and writes too (`viewer --dump .. --cards ASKS OUT`, apps/parity/M18/reference.py): the parts of an ask between tabs.
+namespace parity_m2
+
+priv const LAND: [str; 9] = ["normal", "invalid", "attrition", "supply", "defending", "dig_in", "action", "no_orders", "leader"]
+priv const SEA: [str; 8] = ["normal", "invalid", "no_orders", "supply", "carrier", "pride", "spotting", "unbound"]
+priv const MODES: [str; 15] = ["location", "states", "air", "navy", "sea", "region", "nothing", "manpower", "infrastructure", "diplomacy", "ideology", "operatives", "occupation", "marker", "resources"]
+
+priv fn land_word(control: map.counters.land.LandControl) -> str {
+    match control {
+        .Ability { country, ordinal } => "ability:$country:$ordinal"
+        .Normal => LAND[0].clone()
+        .InvalidOrders => LAND[1].clone()
+        .Attrition => LAND[2].clone()
+        .Supply => LAND[3].clone()
+        .DefendingArea => LAND[4].clone()
+        .DigIn => LAND[5].clone()
+        .Action => LAND[6].clone()
+        .NoOrders => LAND[7].clone()
+        .LeaderEnroute => LAND[8].clone()
+    }
+}
+priv fn land_control(word: str) -> Option<map.counters.land.LandControl> {
+    if word.starts_with("ability:") {
+        let parts = word.split(":")
+        return .Some(.Ability { country: whole_number(parts[1])?.to_u32(), ordinal: whole_number(parts[2])?.to_u32() })
+    }
+    let all: [map.counters.land.LandControl; 9] = [.Normal, .InvalidOrders, .Attrition, .Supply, .DefendingArea, .DigIn, .Action, .NoOrders, .LeaderEnroute]
+    for at in 0..LAND.len() { if LAND[at] == word { return .Some(all[at]) } }
+    .None
+}
+priv const CONTROLS: [map.counters.naval.ForceControl; 8] = [.Normal, .InvalidOrders, .NoOrders, .Supply, .Carrier, .Pride, .Spotting, .Unbound]
+priv fn sea_word(control: map.counters.naval.ForceControl) -> str {
+    for at in 0..CONTROLS.len() { if CONTROLS[at] == control { return SEA[at].clone() } }
+    ""
+}
+priv fn sea_control(word: str) -> Option<map.counters.naval.ForceControl> {
+    for at in 0..SEA.len() { if SEA[at] == word { return .Some(CONTROLS[at]) } }
+    .None
+}
+fn whole_number(word: str) -> Option<u64> { try std.num.parse_u64(word) }
+priv fn bit(value: bool) -> str { if value { "1" } else { "0" } }
+priv fn bit_of(value: Option<bool>) -> str { if value is .Some(own) { bit(own) } else { "-" } }
+priv fn maybe(word: str) -> Option<bool> { if word == "-" { .None } else { .Some(word == "1") } }
+priv fn ids_word(ids: [u64]) -> str { std.text.join(["$id" for id in ids], ",") }
+priv fn ids_of(word: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for part in word.split(",") { if whole_number(part) is .Some(id) { out.push(id) } }
+    out
+}
+priv fn units_word(units: [map.base.Unit]) -> str { std.text.join([match unit { .Division(id) => "d$id", .RailwayGun(id) => "g$id", .TaskForce(id) => "t$id" } for unit in units], ",") }
+priv fn units_of(word: str) -> Vec<map.base.Unit> {
+    let out: Vec<map.base.Unit> = []
+    for part in word.split(",") {
+        if part.is_empty() { continue }
+        let id = whole_number(part[1..]) ?? 0
+        out.push(if part.starts_with("d") { .Division(id) } else if part.starts_with("g") { .RailwayGun(id) } else { .TaskForce(id) })
+    }
+    out
+}
+/// The words that the game's file gives an element: its path, its title, its text and why there is none, with semicolons between. A key is its hash, its bytes and whether it is bound.
+priv fn tip_word(tip: Option<map.gui.sprites.AuthoredTip>) -> str {
+    let .Some(own) = tip else { return "-" }
+    "${own.path};${key_word(own.title)};${key_word(own.body)};${own.refusal ?? "-"}"
+}
+priv fn key_word(key: Option<map.gui.sprites.AuthoredKey>) -> str {
+    let .Some(own) = key else { return "-" }
+    let hex = ""
+    for byte in own.bytes { content.push_hex_byte(mut hex, byte) }
+    "${own.hash}:$hex:${bit(own.bound)}"
+}
+priv fn tip_of(word: str) -> Option<map.gui.sprites.AuthoredTip> {
+    let parts = word.split(";")
+    if parts.len() < 4 { return .None }
+    .Some(map.gui.sprites.AuthoredTip { path: parts[0].clone(), title: key_of(parts[1]), body: key_of(parts[2]), refusal: if parts[3] == "-" { .None } else { .Some(parts[3].clone()) } })
+}
+priv fn key_of(word: str) -> Option<map.gui.sprites.AuthoredKey> {
+    let parts = word.split(":")
+    if parts.len() != 3 { return .None }
+    .Some(map.gui.sprites.AuthoredKey { hash: whole_number(parts[0])?, bytes: std.text.from_hex(parts[1]) ?? [], bound: parts[2] == "1" })
+}
+priv fn mode_word(card: map.cards.ModeCard) -> str {
+    match card {
+        .Location { category } => if category { "states" } else { "location" }
+        .StrategicAir => "air"
+        .StrategicNavy => "navy"
+        .SeaRegion => "sea"
+        .Region => "region"
+        .Nothing => "nothing"
+        .Manpower => "manpower"
+        .Infrastructure => "infrastructure"
+        .Diplomacy => "diplomacy"
+        .Ideology => "ideology"
+        .Operatives => "operatives"
+        .Occupation => "occupation"
+        .OccupationMarker => "marker"
+        .Resources => "resources"
+        .Scripted(name) => "scripted:$name"
+        .Unbuilt(why) => "unbuilt:$why"
+    }
+}
+priv fn mode_of(word: str) -> Option<map.cards.ModeCard> {
+    if word.starts_with("scripted:") { return .Some(.Scripted(word[9..].clone())) }
+    if word.starts_with("unbuilt:") { return .Some(.Unbuilt(word[8..].clone())) }
+    let all: Vec<map.cards.ModeCard> = [
+        .Location { category: false }, .Location { category: true }, .StrategicAir, .StrategicNavy, .SeaRegion, .Region, .Nothing, .Manpower, .Infrastructure, .Diplomacy, .Ideology, .Operatives, .Occupation, .OccupationMarker
+        .Resources
+    ]
+    for at in 0..MODES.len() { if MODES[at] == word { return .Some(all[at].clone()) } }
+    .None
+}
+
+/// Lines of trade under the pointer: why each is drawn, by number, its route and whom it serves.
+priv fn routes_word(routes: [map.units.TradeLine]) -> str { std.text.join(["${std.arena.Ordinal.index(line.trade)}:${line.route.country}:${line.route.class}:${line.route.other}:${line.client}" for line in routes], ",") }
+priv fn routes_of(word: str) -> Option<Vec<map.units.TradeLine>> {
+    let out: Vec<map.units.TradeLine> = []
+    for part in word.split(",") {
+        if part.is_empty() { continue }
+        let p = part.split(":")
+        if p.len() != 5 { return .None }
+        let trade: map.units.Trade = std.arena.Ordinal.of(whole_number(p[0])?)
+        out.push(map.units.TradeLine { trade, route: map.units.RouteKey { country: whole_number(p[1])?.to_u32(), class: whole_number(p[2])?.to_u8(), other: whole_number(p[3])?.to_u32() }, client: whole_number(p[4])?.to_u32() })
+    }
+    .Some(out)
+}
+
+/// An ask as a line without its name.
+fn ask_line(ask: map.cards.Ask) -> str {
+    let parts: Vec<str> = match ask {
+        .Land(own) => ["land", land_word(own.control), bit(own.is_gun), bit(own.ours), bit(own.coarse), bit(own.hidden), ids_word(own.members), tip_word(own.authored)]
+        .Force(own) => ["force", sea_word(own.control), bit(own.ours), bit(own.coarse), bit(own.hidden), ids_word(own.members), tip_word(own.authored)]
+        .Port(own) => [
+            "port", sea_word(own.control), ids_word(own.members), "${own.country}", "${own.visibility}", bit_of(own.enemy), bit_of(own.orders.hold_fire), bit_of(own.orders.idle), bit_of(own.orders.no_regions)
+            bit_of(own.orders.pride), tip_word(own.authored)
+        ]
+        .AirBase { province, kind, wings } => ["base", "$province", "$kind", ids_word(wings)]
+        .NavalBase { province, fleet } => ["harbour", "$province", bit(fleet)]
+        .FactionTheatre { faction, ordinal } => ["theatre", "$faction", "$ordinal"]
+        .Location(province) => ["location", "$province"]
+        .Province { province, card, routes, units, wings } => ["province", "$province", mode_word(card), units_word(units), ids_word(wings), routes_word(routes)]
+        .Mines(area) => ["mines", "$area"]
+        .Accidents(area) => ["accidents", "$area"]
+        .Occupation { state, token } => ["occupation", "$state", token.clone()]
+    }
+    std.text.join(parts, "\t")
+}
+fn ask_of(line: str) -> Option<map.cards.Ask> {
+    let p = line.split("\t")
+    let enough = match p[0] { "land" => 8, "force" => 7, "port" => 11, "base" => 4, "province" => 5, "harbour" | "theatre" | "occupation" => 3, "location" | "mines" | "accidents" => 2, _ => return .None }
+    if p.len() < enough { return .None }
+    .Some(match p[0] {
+        "land" => .Land(map.cards.LandAsk { control: land_control(p[1])?, is_gun: p[2] == "1", ours: p[3] == "1", coarse: p[4] == "1", hidden: p[5] == "1", members: ids_of(p[6]), authored: tip_of(p[7]) })
+        "force" => .Force(map.cards.ForceAsk { control: sea_control(p[1])?, ours: p[2] == "1", coarse: p[3] == "1", hidden: p[4] == "1", members: ids_of(p[5]), authored: tip_of(p[6]) })
+        "port" => .Port(map.cards.PortAsk {
+            control: sea_control(p[1])?, members: ids_of(p[2]), country: whole_number(p[3])?.to_u32(), visibility: whole_number(p[4])?.to_u16(), enemy: maybe(p[5])
+            orders: map.gui.sprites.PortOrders { hold_fire: maybe(p[6]), idle: maybe(p[7]), no_regions: maybe(p[8]), pride: maybe(p[9]) }, authored: tip_of(p[10])
+        })
+        "base" => .AirBase { province: whole_number(p[1])?.to_u32(), kind: whole_number(p[2])?.to_i32(), wings: ids_of(p[3]) }
+        "harbour" => .NavalBase { province: whole_number(p[1])?.to_u32(), fleet: p[2] == "1" }
+        "theatre" => .FactionTheatre { faction: whole_number(p[1])?, ordinal: whole_number(p[2])?.to_u32() }
+        "location" => .Location(whole_number(p[1])?.to_u32())
+        "province" => .Province { province: whole_number(p[1])?.to_u32(), card: mode_of(p[2])?, routes: if p.len() > 5 { routes_of(p[5])? } else { [] }, units: units_of(p[3]), wings: ids_of(p[4]) }
+        "mines" => .Mines(whole_number(p[1])?.to_u32())
+        "accidents" => .Accidents(whole_number(p[1])?.to_u32())
+        _ => .Occupation { state: whole_number(p[1])?.to_u32(), token: p[2].clone() }
+    })
+}

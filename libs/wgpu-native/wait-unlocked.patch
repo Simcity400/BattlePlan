@@ -1,0 +1,101 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index 938526e..da6a2ee 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -187,6 +187,8 @@ struct QueueId {
+     context: Arc<Context>,
+     id: id::QueueId,
+     quiet: Quiet,
++    /// The number of the last work that was sent.
++    sent: atomic::AtomicU64,
+ }
+ 
+ /// Shared by all who send work to a queue, and held alone by who sets a window up or takes it down. wgpu-core waits there
+@@ -1092,6 +1094,7 @@ pub unsafe extern "C" fn wgpuAdapterRequestDevice(
+                         context: context.clone(),
+                         id: queue_id,
+                         quiet: Quiet::default(),
++                        sent: atomic::AtomicU64::new(0),
+                     }),
+                     error_sink: error_sink.clone(),
+                 }
+@@ -3583,8 +3586,9 @@ pub unsafe extern "C" fn wgpuQueueSubmit(
+         .collect::<SmallVec<[_; 4]>>();
+ 
+     let _sending = queue.as_ref().map(|queue| queue.queue.quiet.read());
+-    if let Err(cause) = context.queue_submit(queue_id, &command_buffers) {
+-        handle_error(error_sink, cause.1, None, "wgpuQueueSubmit");
++    match context.queue_submit(queue_id, &command_buffers) {
++        Ok(number) => was_sent(queue, number),
++        Err(cause) => handle_error(error_sink, cause.1, None, "wgpuQueueSubmit"),
+     }
+ }
+ 
+@@ -5052,7 +5056,10 @@ pub unsafe extern "C" fn wgpuQueueSubmitForIndex(
+ 
+     let _sending = queue.as_ref().map(|queue| queue.queue.quiet.read());
+     match context.queue_submit(queue_id, &command_buffers) {
+-        Ok(submission_index) => submission_index,
++        Ok(submission_index) => {
++            was_sent(queue, submission_index);
++            submission_index
++        }
+         Err((submission_index, cause)) => {
+             handle_error(error_sink, cause, None, "wgpuQueueSubmitForIndex");
+             submission_index
+@@ -5060,6 +5067,39 @@ pub unsafe extern "C" fn wgpuQueueSubmitForIndex(
+     }
+ }
+ 
++unsafe fn was_sent(queue: native::WGPUQueue, number: native::WGPUSubmissionIndex) {
++    if let Some(queue) = queue.as_ref() {
++        queue.queue.sent.fetch_max(number, atomic::Ordering::Release);
++    }
++}
++
++/// Waits at the card's fence alone. wgpu-core keeps the device's lock for as long as it waits, and present needs that lock for
++/// itself: a thread that waited for the card held up the picture of the one that draws until the card was done. What it says
++/// behind this wait, it says without another. Work that nobody sent has no fence and is the core's to refuse.
++fn wait_unlocked(device: &WGPUDeviceImpl, number: Option<native::WGPUSubmissionIndex>) {
++    unsafe fn of<A: hal::Api>(device: &WGPUDeviceImpl, number: native::WGPUSubmissionIndex) -> bool {
++        let held = device.context.device_as_hal::<A>(device.id);
++        let fence = device.context.device_fence_as_hal::<A>(device.id);
++        let (Some(raw), Some(fence)) = (held, fence) else {
++            return false;
++        };
++        // A device that is lost meanwhile is told by the core.
++        let _ = hal::Device::wait(&*raw, &fence, number, None);
++        true
++    }
++
++    let sent = device.queue.sent.load(atomic::Ordering::Acquire);
++    let number = number.unwrap_or(sent);
++    if number == 0 || number > sent {
++        return;
++    }
++    #[cfg(all(windows, feature = "dx12"))]
++    if unsafe { of::<hal::api::Dx12>(device, number) } {
++        return;
++    }
++    unsafe { of::<hal::api::Vulkan>(device, number) };
++}
++
+ // FIXME: rework this function to match how wgpu v27 handles polling devices
+ #[no_mangle]
+ pub unsafe extern "C" fn wgpuDevicePoll(
+@@ -5067,10 +5107,11 @@ pub unsafe extern "C" fn wgpuDevicePoll(
+     wait: bool,
+     submission_index: Option<&native::WGPUSubmissionIndex>,
+ ) -> bool {
+-    let (device_id, context, error_sink) = {
+-        let device = device.as_ref().expect("invalid device");
+-        (device.id, &device.context, &device.error_sink)
+-    };
++    let device = device.as_ref().expect("invalid device");
++    let (device_id, context, error_sink) = (device.id, &device.context, &device.error_sink);
++    if wait {
++        wait_unlocked(device, submission_index.copied());
++    }
+ 
+     let maintain = match wait {
+         true => match submission_index {

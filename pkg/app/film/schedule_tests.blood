@@ -1,0 +1,129 @@
+/// Films over two runs with a hole between them, counted by hand from the sums of the Rust app.
+namespace app.film
+
+priv fn stretch(run: u32, first: i32, last: i32) -> record.hour.Stretch { record.hour.Stretch { run, first, last, read_from: first, began: first } }
+fn line_of(move stretches: Vec<record.hour.Stretch>) -> record.hour.Line { record.hour.Line { id: 1, branch: record.hour.Branch { id: 1, tip: 2 }, stretches, joins: [], gaps: [], live: false } }
+/// Hours 0 to 10, a hole of nine hours, 20 to 30, and from 31 on another run that was loaded there.
+priv fn broken() -> record.hour.Line { line_of([stretch(1, 0, 10), stretch(2, 20, 30), stretch(3, 31, 40)]) }
+priv fn asked(first: i32, last: i32, fps: u32, speed: f64) -> ScheduleAsk { ScheduleAsk { hours: game.time.Extent { first, last }, fps, hours_per_second: speed, skips_gaps: true, cut_card_seconds: 1.0 } }
+priv fn refusal(ask: ScheduleAsk) -> str {
+    let made = try Schedule.of(broken(), ask)
+    match made {
+        .Ok(_) => ""
+        .Err(refused) => refused.why.clone()
+    }
+}
+
+test "a film that skips a hole shows its card, and begins anew behind a hole and a load" {
+    let schedule = Schedule.of(broken(), asked(0, 40, 30, 24.0))?
+    // Steps of 0.8 hours: 13 in ten hours and one more for the last hour; 12 in nine hours, which end at 8.8.
+    assert schedule.stretches.len() == 3 && schedule.gap_count == 1 && schedule.missing_hours == 9
+    assert schedule.frames == 14 + 30 + 14 + 13
+    let cursor = schedule.begin()
+    let (count, cards): (u64, u64) = (0, 0)
+    let begun: Vec<i32> = []
+    while cursor.next(schedule) is .Some(frame) {
+        assert frame.index == count
+        count += 1
+        match frame.shows {
+            .Hour { hour, begins, .. } => { if begins { begun.push(hour) } }
+            .Cut(cut) => {
+                cards += 1
+                assert cut == Cut { from: 10, to: 20 } && frame.hour() == 11
+            }
+            .Gap { .. } => assert false
+        }
+    }
+    assert count == schedule.frames && cards == 30
+    assert begun == [0, 20, 31]
+}
+test "a film with its gaps has a card for every hour that is missing" {
+    let schedule = Schedule.of(broken(), ScheduleAsk { skips_gaps: false, cut_card_seconds: 0.0, ..asked(8, 22, 10, 10.0) })?
+    assert schedule.frames == 15 && schedule.gap_count == 1
+    let cursor = schedule.begin()
+    let shown = ""
+    while cursor.next(schedule) is .Some(frame) {
+        match frame.shows {
+            .Hour { begins, .. } => shown.push(if begins { "b" } else { "h" })
+            .Gap { gap, crossed, .. } => {
+                assert gap == FilmGap { first: 11, last: 19, is_outside: false } && crossed is .None
+                shown.push("g")
+            }
+            .Cut(_) => assert false
+        }
+    }
+    assert shown == "bhhgggggggggbhh"
+}
+test "a step over a whole gap is told on the next card" {
+    let line = line_of([stretch(1, 0, 10), stretch(2, 12, 13), stretch(3, 40, 50)])
+    let schedule = Schedule.of(line, ScheduleAsk { skips_gaps: false, cut_card_seconds: 0.0, ..asked(0, 50, 10, 100.0) })?
+    let cursor = schedule.begin()
+    let _ = cursor.next(schedule)
+    let _ = cursor.next(schedule)
+    assert cursor.next(schedule) is .Some(frame) && frame.shows == .Gap { hour: 20, gap: FilmGap { first: 14, last: 39, is_outside: false }, crossed: .Some(Cut { from: 10, to: 12 }) }
+    assert schedule.at_hour(20).shows == .Gap { hour: 20, gap: FilmGap { first: 14, last: 39, is_outside: false }, crossed: .Some(Cut { from: 10, to: 12 }) }
+}
+test "the picture of an hour lies where the film has it" {
+    let schedule = Schedule.of(broken(), asked(0, 40, 30, 24.0))?
+    assert schedule.at_hour(-5) == FilmFrame { index: 0, seconds: 0.0, shows: .Hour { hour: 0, fraction: 0.0, begins: true } }
+    assert schedule.at_hour(10).index == 13
+    assert schedule.at_hour(15).shows == .Cut(Cut { from: 10, to: 20 }) && schedule.at_hour(15).index == 14
+    assert schedule.at_hour(20).index == 44
+    // The first picture that shows hour 21 is the one at 21.6: 0.8, 1.6.
+    assert schedule.at_hour(21).index == 46
+    // A film that steps over the hour has the picture before it.
+    let fast = Schedule.of(broken(), asked(20, 40, 10, 30.0))?
+    assert fast.at_hour(24).index == 1 && fast.at_hour(24).hour() == 24
+}
+test "a picture between two hours stands where the next hour is another run's, and in a fast film" {
+    let schedule = Schedule.of(broken(), asked(20, 40, 30, 24.0))?
+    let between = FilmFrame { index: 1, seconds: 0.0, shows: .Hour { hour: 25, fraction: 0.5, begins: false } }
+    assert schedule.fraction_of(between, false) == 0.5 && schedule.fraction_of(between, true) == 0.0
+    assert schedule.fraction_of(FilmFrame { shows: .Hour { hour: 30, fraction: 0.5, begins: false }, ..between }, false) == 0.0
+    let fast = Schedule.of(broken(), asked(20, 40, 30, 30.0))?
+    assert fast.fraction_of(between, false) == 0.0
+    let still = Schedule.still(broken(), 25, 0.5, 24.0)?
+    assert still.is_still() && still.fraction_of(still.at_hour(25), false) == 0.5
+}
+test "stretches of one run that touch are one, and another run is told apart" {
+    let line = line_of([stretch(1, 0, 10), stretch(1, 11, 20), stretch(2, 21, 30), stretch(2, 32, 40)])
+    assert recorded_of(line)? == [game.time.Extent { first: 0, last: 20 }, game.time.Extent { first: 21, last: 30 }, game.time.Extent { first: 32, last: 40 }]
+    // A run that so far has only the hour that it read again is no stretch.
+    let begun = record.hour.Stretch { run: 2, first: 11, last: 10, read_from: 10, began: 10 }
+    assert recorded_of(line_of([stretch(1, 0, 10), begun]))? == [game.time.Extent { first: 0, last: 10 }]
+}
+test "a single picture whose hour is dragged into a gap keeps its schedule and stands at that hour" {
+    let still = Schedule.still(broken(), 25, 0.5, 24.0)?
+    let frame = still.at_hour(15)
+    assert frame.shows == .Hour { hour: 15, fraction: 0.0, begins: true } && !frame.is_card() && still.fraction_of(frame, false) == 0.0
+    assert still.hours_per_second == 24.0
+}
+test "hours without a record at both ends are told from a gap of the recording" {
+    let schedule = Schedule.of(broken(), ScheduleAsk { skips_gaps: false, cut_card_seconds: 0.0, ..asked(-5, 45, 10, 10.0) })?
+    assert schedule.gaps == [FilmGap { first: -5, last: -1, is_outside: true }, FilmGap { first: 11, last: 19, is_outside: false }, FilmGap { first: 41, last: 45, is_outside: true }]
+    assert schedule.missing_hours == 19
+}
+test "what can't be a film is refused in the words of the app" {
+    assert refusal(asked(5, 4, 30, 24.0)) == "Export start hour 5 cannot be after end hour 4"
+    assert refusal(asked(0, 40, 48, 24.0)).starts_with("Unsupported GUI export frame rate: 48 fps")
+    assert refusal(ScheduleAsk { by: .Command, ..asked(0, 40, 48, 24.0) }) == ""
+    assert refusal(ScheduleAsk { by: .Command, ..asked(0, 40, 0, 24.0) }) == "Unsupported CLI export frame rate: 0 fps (supported 1..=240)"
+    assert refusal(asked(0, 40, 30, -1.0)) == "Export speed -1 must be a finite positive number"
+    assert refusal(ScheduleAsk { cut_card_seconds: 0.0, ..asked(0, 40, 30, 24.0) }) == "GUI export cut duration 0 must be between 0.25 and 5 seconds"
+    assert refusal(asked(12, 15, 30, 24.0)) == NO_HOURS
+    assert refusal(asked(0, 40, 30, 1e-18)) == "Arithmetic overflowed while computing schedule frame count"
+    let halted = try Schedule.still(broken(), 25, 0.0, 0.0)
+    assert halted is .Err(stands) && stands.why == "Export speed 0 must be a finite positive number"
+    let unread = try Schedule.still(broken(), 15, 0.0, 24.0)
+    assert unread is .Err(refused) && refused.why == "No recorded hours are available for still hour 15"
+}
+test "a loop that goes back takes as long as was asked, and says the speed at which it is even" {
+    let config = settings.export.ExportConfig { output: .Loop(.Gif), seam: .PingPong, loop_fps: 10, hours_per_second: 7.0, from: 20, to: 40, ..settings.export.ExportConfig.new(game.time.Extent { first: 0, last: 40 }) }
+    let ask = ScheduleAsk.of(config, .Dialog)
+    assert ask.fps == 10 && ask.hours_per_second == 14.0
+    let schedule = Schedule.of(broken(), ask)?
+    let length = schedule.length(config)
+    // 1.4 hours a picture: 20 to 30 has 8 and one more, 31 to 40 has 7 and one more.
+    assert schedule.frames == 17 && length.frames == 32 && length.seconds == 3.2
+    assert length.even_speed == .Some(5.0)
+}

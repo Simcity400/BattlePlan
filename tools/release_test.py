@@ -61,13 +61,12 @@ class Versions(unittest.TestCase):
         with self.assertRaises(release.Refused):
             release.refuse_older(order[1], order[2], "the feed")
 
-    def test_the_lock_stamps_workspace_packages_and_leaves_vendored_and_registry_ones(self):
-        lock = ("version = 4\n\n[[package]]\nname = \"replay\"\nversion = \"0.1.0\"\ndependencies = []\n\n"
-                "[[package]]\nname = \"eframe\"\nversion = \"0.29.1\"\n\n"
-                "[[package]]\nname = \"serde\"\nversion = \"0.1.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n")
-        stamped = release.stamp_lock(lock.replace("\n", "\r\n"), {"replay", "serde"}, "0.1.1-nightly.20261121.5")
-        self.assertEqual(stamped, lock.replace('"replay"\nversion = "0.1.0"', '"replay"\nversion = "0.1.1-nightly.20261121.5"')
-                         .replace("\n", "\r\n"))
+    def test_the_last_stable_release_is_read_as_it_was_stamped_and_nothing_else_is_taken(self):
+        with tempfile.TemporaryDirectory() as folder:
+            release.stamp(Path(folder), "1.4.3")
+            self.assertEqual(release.workspace_version(Path(folder, release.VERSION_FILE).read_text(encoding="utf-8")), "1.4.3")
+        with self.assertRaisesRegex(release.Refused, "version.txt must be a stable release"):
+            release.workspace_version("1.4.4-nightly.20261121.900\n")
 
 
 class Keys(unittest.TestCase):
@@ -446,20 +445,20 @@ class Finalize(unittest.TestCase):
 
     def test_an_older_release_never_sets_mains_workspace_version_back(self):
         for current in ("1.4.4", "1.4.5"):
-            result, calls, stamped = self.finalize(f'[workspace.package]\nversion = "{current}"\n', [])
+            result, calls, stamped = self.finalize(f"{current}\n", [])
             self.assertEqual((result, calls, stamped), (0, [], 0))
 
     def test_the_app_pushes_the_bump_to_main_stamping_again_when_main_moved_first(self):
-        result, calls, stamped = self.finalize('[workspace.package]\nversion = "1.4.3"\n', [1, 0])
+        result, calls, stamped = self.finalize("1.4.3\n", [1, 0])
         pushes = [command for command in calls if command[:2] == ["git", "push"]]
         self.assertEqual((result, len(pushes), stamped), (0, 2, 2))
         self.assertEqual(pushes[0][-2:], ["origin", "HEAD:main"])
         with self.assertRaisesRegex(release.Refused, "Main moved during each of 5 attempts"):
-            self.finalize('[workspace.package]\nversion = "1.4.3"\n', [1] * 5)
+            self.finalize("1.4.3\n", [1] * 5)
 
     def test_a_push_main_refused_without_moving_is_named_with_gits_reason(self):
         with self.assertRaisesRegex(release.Refused, "main had not moved: GH013: Repository rule violations"):
-            self.finalize('[workspace.package]\nversion = "1.4.3"\n', [1], moved=False)
+            self.finalize("1.4.3\n", [1], moved=False)
 
 
 def model_reply(chosen, finished="stop"):
@@ -693,8 +692,8 @@ class Publishing(package_release_test.Fixture):
         return [json.loads(line) for line in self.calls.read_text().splitlines()] if self.calls.exists() else []
 
     def test_every_package_is_signed_published_and_read_back_before_either_feed_moves(self):
-        release.git.return_value = ('pub const CURRENT_BUILD: Build = BUILD_TEST;\n'
-                                    'pub const BUILD_TEST: Build = Build {\n    version: "1.20.2.0",\n};')
+        release.git.return_value = ('pub const CURRENT_BUILD: Build = BUILD_TEST\n'
+                                    'pub const BUILD_TEST: Build = Build {\n    version: "1.20.2.0"\n}\n')
         self.assertEqual(self.publish(), 0)
         tag = f"v{package_release_test.VERSION}"
         published = self.store.releases[tag]["assets"]
@@ -873,4 +872,3 @@ class Publishing(package_release_test.Fixture):
 
 if __name__ == "__main__":
     unittest.main()
-

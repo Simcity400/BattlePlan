@@ -1,0 +1,136 @@
+namespace collector.production.organisations
+
+priv const STATUS: u64 = collector.production.GROUND + 0x4_0000
+priv const FIRST: u64 = collector.production.GROUND + 0x4_1000
+priv const SECOND: u64 = collector.production.GROUND + 0x4_2000
+priv const NEW: u64 = collector.production.GROUND + 0x4_3000
+priv const LISTS: u64 = collector.production.GROUND + 0x4_4000
+priv const QUEUED: u64 = 0x150
+priv const POINTS: u64 = 0x134
+priv const TASKS: u64 = engine.parts.IndustrialOrganisation.PRODUCTION_LINES.offset
+
+/// An organisation with a name and a trait that waits.
+priv fn put(mut ground: collector.production.Ground, at: u64, number: u64, waiting: u32) {
+    ground.table(at, engine.parts.IndustrialOrganisation.VTABLE_RVA)
+    ground.word(at + 8, number << 32 | 79)
+    ground.text(at + 0x60, LISTS + 0x800, b"Rheinmetall-Borsig")
+    ground.text(at + 0x80, 0, b"icon")
+    ground.word(at + 0x140, at + 0x300)
+    for i in 0u64..3 { ground.word(at + 0x300 + i * 8, at + 0x300) }
+    ground.byte(at + 0x319, 1)
+    ground.list(at + QUEUED, at + 0x400, 1)
+    ground.half(at + 0x408, waiting)
+    let variables = at + engine.production.IndustrialOrganisationDetails.VARIABLES.offset
+    ground.table(variables, exe.Rva { at: 0x2853318 })
+    ground.half(variables + engine.equipment.Variables.SEED.offset, 1)
+    ground.table(variables + 0x18, exe.Rva { at: 0x30fd1a0 })
+    ground.table(at + engine.production.IndustrialOrganisationDetails.FLAGS.offset, exe.Rva { at: 0x29d9d98 })
+}
+priv fn game() -> collector.production.Ground {
+    let ground = collector.production.Ground.new(1)
+    let country = collector.production.country_at(1)
+    ground.word(country + engine.country.Country.PRODUCTION_STATUS.offset, STATUS)
+    ground.table(STATUS, engine.equipment.ProductionStatus.VTABLE_RVA)
+    ground.word(STATUS + engine.equipment.ProductionStatus.COUNTRY.offset, country)
+    ground.pointers(STATUS + engine.equipment.ProductionStatus.ORGANISATIONS.offset, LISTS, [FIRST, SECOND])
+    put(mut ground, FIRST, 1, 10)
+    put(mut ground, SECOND, 2, 20)
+    ground
+}
+
+/// Stand in for the two of K7. Nobody else's tests open them.
+priv const VARIABLES: collector.timing.Watch = collector.observe.changes.world_inputs.WORLD_TENSION
+priv const FLAGS: collector.timing.Watch = collector.observe.changes.world_inputs.PROVINCE_NAMES
+priv const ROSTERS: collector.timing.Watch = collector.observe.changes.world_inputs.ORGANISATION_ROSTERS
+priv const POLICIES: collector.timing.Watch = collector.observe.changes.world_inputs.ORGANISATION_POLICIES
+
+priv fn hour(mut organisations: Organisations, ground: collector.production.Ground, hour: i32) -> OrganisationTables needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock } {
+    let at = collector.projection.At { look: collector.timing.Marking.look(), ..collector.production.at(hour) }
+    provide { exe.sites.Sites.Synthetic(collector.production.SITES), engine.memory.Known.Nothing, engine.memory.Memory.Recorded(ground.image()) } {
+        organisations.read(at, VARIABLES, FLAGS)
+        organisations.tell(collector.projection.Stretch.from_hour(1, 0), at)
+    }
+}
+/// The waiting traits that a day told, by organisation.
+priv fn waiting(told: collector.projection.Told<record.tables.domains.economy.IndustrialOrganisationDetailsRow>) -> Vec<(u64, u32)> {
+    match told {
+        .Whole(rows) => [(row.organisation >> 32, row.queued[0]) for row in rows]
+        .Changed { rows, .. } => [(row.organisation >> 32, row.queued[0]) for row in rows]
+        _ => []
+    }
+}
+
+test "what nobody has touched is taken over from the day before, and what a hook named is read" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
+        let _ = collector.observe.changes.begin([VARIABLES, FLAGS, ROSTERS, POLICIES])
+        let organisations = Organisations.new()
+        let ground = game()
+        let told = hour(mut organisations, ground, 8)
+        let .Whole(rows) = told.organisations else { assert false; return }
+        assert rows.len() == 2 && rows[1].organisation == 2u64 << 32 | 79 && rows[1].name == b"Rheinmetall-Borsig".to_vec() && rows[1].icon == b"icon".to_vec() && rows[1].ordinal == 1
+        assert waiting(told.details) == [(1u64, 10u32), (2, 20)]
+        // Without a modifier the policies cost what they cost: 0, and not unknown.
+        assert told.policies == .Whole([record.tables.domains.economy.IndustrialOrganisationPoliciesRow { country: 1, policies: [], cost_modifier_raw: .Value(.Some(0)) }]) && told.history == .Whole([])
+        assert hour(mut organisations, ground, 9).details is .NotRead
+
+        // Nobody says that the traits have changed. The points are read every day.
+        ground.half(FIRST + 0x408, 11)
+        ground.half(SECOND + 0x408, 21)
+        ground.half(SECOND + POINTS, 5)
+        let next = hour(mut organisations, ground, 32)
+        assert waiting(next.details) == [(2u64, 20u32)] && next.organisations == .Same { on: 8 } && next.policies == .Same { on: 8 }
+
+        // A new organisation before the two others doesn't cost what is known of them.
+        put(mut ground, NEW, 3, 30)
+        ground.pointers(STATUS + engine.equipment.ProductionStatus.ORGANISATIONS.offset, LISTS, [NEW, FIRST, SECOND])
+        ROSTERS.touch_also(SECOND)
+        assert waiting(hour(mut organisations, ground, 56).details) == [(2u64, 21u32), (3, 30)]
+
+        // Another organisation at the same address is another one.
+        ground.word(FIRST + 8, 4u64 << 32 | 79)
+        let other = hour(mut organisations, ground, 80)
+        assert waiting(other.details) == [(4u64, 11u32)]
+        if other.details is .Changed { gone, .. } { assert gone.len() == 1 } else { assert false }
+        collector.observe.changes.end([VARIABLES, FLAGS, ROSTERS, POLICIES])
+    }
+}
+
+test "without the hooks all is read, and what is broken costs its own table and one day" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
+        let organisations = Organisations.new()
+        let ground = game()
+        let _ = hour(mut organisations, ground, 8)
+        ground.half(FIRST + 0x408, 11)
+        assert waiting(hour(mut organisations, ground, 32).details) == [(1u64, 11u32)]
+        let broken = game()
+        broken.list(FIRST + TASKS, LISTS + 0x400, 1)
+        let told = hour(mut organisations, broken, 56)
+        assert told.details == .Unavailable("organisation task vtable mismatch") && told.organisations == .Same { on: 32 } && told.policies == .Same { on: 32 }
+        assert waiting(hour(mut organisations, ground, 80).details) == [(1u64, 11u32), (2, 20)]
+        let foreign = game()
+        foreign.word(SECOND, 1)
+        let none = hour(mut organisations, foreign, 104)
+        assert none.organisations == .Unavailable("organisation vtable or reference mismatch") && none.details is .Unavailable(_) && none.history is .Unavailable(_) && none.policies is .Unavailable(_)
+        assert hour(mut organisations, collector.production.Ground.new(0), 128).organisations == .Unavailable("country table has no country slots")
+        assert organisations.missed(collector.projection.Stretch.from_hour(1, 0), collector.production.at(152), "gone").details == .Unavailable("gone")
+    }
+}
+
+test "jobs together tell what one alone would" {
+    let one = Found.nothing()
+    one.bytes = b"ab".to_vec()
+    let span = engine.equipment.TextSpan { start: 0, len: 2 }
+    let row = engine.production.IndustrialOrganisationRow { reference: 1, country: 1, ordinal: 0, owner: 1, token: 0, name: span, icon: engine.equipment.TextSpan { start: 2, len: 0 } }
+    one.organisations.push(row)
+    one.has_country = true
+    let two = Found.nothing()
+    two.bytes = b"cde".to_vec()
+    two.organisations.push(engine.production.IndustrialOrganisationRow { reference: 2, ..row })
+    two.details_refusal = .Some("second")
+    let three = Found.nothing()
+    three.details_refusal = .Some("third")
+    one.add(move two)
+    one.add(move three)
+    assert one.organisations.len() == 2 && collector.production.text_of(one.bytes, one.organisations[1].name) == b"cd" && one.details_refusal == .Some("second") && one.refusal.is_none()
+    assert one.outcome(one.details_refusal, 9) == .Unavailable("second") && one.outcome(.None, 9) == .Rows(9)
+}

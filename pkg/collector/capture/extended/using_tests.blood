@@ -1,0 +1,62 @@
+/// How the capture (K17) uses this folder. The examples are compiled with all calls that they make, and not run.
+namespace collector.capture.extended
+
+/// What `collector.capture` keeps in its `Root`, as far as it concerns the telling.
+struct Reader {
+    parts: collector.capture.sampling.Parts, standing: collector.capture.sampling.Standing, costs: collector.capture.sampling.Costs
+    stretch: collector.projection.Stretch, telling: Telling, mode: record.file.CaptureMode
+}
+
+/// In `collector.capture.open`, with the units. A map recording gets its `Telling` the same way.
+fn begin(session: collector.core.Session) -> Telling needs { collector.slots.Native } fails { collector.core.Failure } {
+    open()?
+    Telling.new(session.start.mode)
+}
+
+/// The gate is open. The answer goes to `collector.spool.hand_over`.
+fn tell_hour(mut reader: Reader, move head: collector.spool.Head, move read: collector.capture.sampling.HourRead) -> collector.spool.Hour needs {
+    collector.core.Afterwards, collector.workers.Crews, collector.workers.balance.Balances
+} {
+    let hour = collector.spool.Hour.new(move head, reader.mode)
+    reader.telling.tell(mut reader.parts, move read, reader.stretch, reader.standing, mut reader.costs, mut hour)
+    hour
+}
+
+/// A comparison plays a recorded run and has no crew: its sites aren't those of a running game.
+fn compare_hour(mut reader: Reader, move head: collector.spool.Head, move read: collector.capture.sampling.HourRead) -> collector.spool.Hour needs { collector.core.Afterwards } {
+    let hour = collector.spool.Hour.new(move head, reader.mode)
+    reader.telling.tell_alone(mut reader.parts, move read, reader.stretch, reader.standing, mut reader.costs, mut hour)
+    hour
+}
+
+/// `is_taken` is what `hand_over` answered. The core's `forget`, for another world, does the last line with true.
+fn end_hour(mut reader: Reader, is_taken: bool) needs { collector.memory.Keeping, collector.raw.Comparing, std.sys.Clock } {
+    if is_taken {
+        reader.parts.settled()
+        return
+    }
+    reader.parts.forget(false)
+    reader.telling.forget()
+}
+
+fn can_be_kept<T: std.Portable + std.Storable>() {}
+
+test "the examples for the users of the telling are compiled" {
+    if std.u64.black_box(0) == 0 { return }
+    can_be_kept<Telling>()
+    provide {
+        exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, collector.slots.Native, collector.memory.Keeping, collector.raw.Comparing, collector.workers.Crews, collector.workers.balance.Balances, std.sys.Clock.Live
+    } {
+        let telling = begin(sys.missing()) catch { collector.core.Failure { .. } => Telling.new(.Map) }
+        let reader = Reader {
+            parts: sys.missing(), standing: collector.capture.sampling.Standing.all(), costs: collector.capture.sampling.Costs.new(), stretch: collector.projection.Stretch.from_hour(1, 8), telling: move telling, mode: .Full
+        }
+        let hour = tell_hour(mut reader, collector.spool.Head { campaign: [], hour: 8, load_signal: 1, world: 1, lost_before: 0, qpc: 1, stretch: 1 }, sys.missing())
+        let next = compare_hour(mut reader, collector.spool.Head { campaign: [], hour: 9, load_signal: 1, world: 1, lost_before: 0, qpc: 1, stretch: 1 }, sys.missing())
+        assert hour.untold().is_empty() && next.untold().is_empty()
+        end_hour(mut reader, true)
+        end_hour(mut reader, false)
+        assert status_fields() != ""
+        close()
+    }
+}

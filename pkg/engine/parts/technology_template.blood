@@ -1,0 +1,6 @@
+namespace engine.parts
+
+@derive(Copy)
+pub struct TechnologyTemplate {}
+
+pub const TechnologyTemplate.DATABASE_INDEX: engine.memory.Field<TechnologyTemplate, i32> = engine.memory.Field { offset: 0x38 }

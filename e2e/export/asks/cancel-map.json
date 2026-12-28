@@ -1,0 +1,42 @@
+{
+ "about": "Cancel a map export on first opening and another after frame progress. Neither may answer or publish. The next command renders with the recording's viewer.",
+ "from": [],
+ "recordings": {"campaign": "fixture8"},
+ "stack": "campaign",
+ "drawn": true,
+ "steps": [
+  {"fresh": "profile"},
+  {"settings": "$(changed(defaults.settings, 'folders.game', game))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(run + '/player'))"}},
+  {"folder": "$(run)/player"},
+  {"write": "$(run)/player/dlc_load.json", "json": {"enabled_mods": [], "disabled_dlcs": []}},
+  {"check": [
+    "map_job = {'recording': campaign, 'target': 'map', 'size': '640x360', 'camera': '3001.5,1542.5,259'}",
+    "movie = {**map_job, 'from': 60760300, 'to': 60760348, 'fps': 15}",
+    "progress_only = lambda replies: all(item.method == 'notifications/progress' and item.id is None for item in replies)"]},
+  {"serve": "mcp", "words": ["--groups", "export", "--data", "$(run)/profile"]},
+  {"tell": "mcp", "message": {"id": 1, "method": "server/discover"}},
+  {"answer": "mcp", "so": ["it.id == 1 and it.error is None"]},
+  {"tell": "mcp", "message": {"id": 2, "method": "tools/call", "params": {"name": "export", "arguments": "$({**movie, 'out': run + '/mount.gif'})", "_meta": {"progressToken": "mount"}}}},
+  [["recording", "branches", "$(campaign)"], "len(it.branches) > 0"],
+  {"tell": "mcp", "message": {"method": "notifications/cancelled", "params": {"requestId": 2}}, "bare": true, "answered": false},
+  {"tell": "mcp", "message": {"id": 3, "method": "server/discover"}},
+  {"answer": "mcp", "id": 3, "so": ["progress_only(notes) and it.error is None", "not exists(run + '/mount.gif')"]},
+  {"tell": "mcp", "message": {"id": 4, "method": "tools/call", "params": {"name": "export", "arguments": "$({**movie, 'out': run + '/frames.gif'})", "_meta": {"progressToken": "frames"}}}},
+  {"answer": "mcp", "so": [
+    "it.method == 'notifications/progress' and it.params.progressToken == 'frames'",
+    "first = it.params.progress",
+    "0 <= first < it.params.total"]},
+  {"for": "waiting", "in": [1], "when": "$(first == 0)", "do": [
+    {"answer": "mcp", "so": ["it.method == 'notifications/progress' and it.params.progressToken == 'frames'", "0 < it.params.progress < it.params.total"]}]},
+  {"tell": "mcp", "message": {"method": "notifications/cancelled", "params": {"requestId": 4}}, "bare": true, "answered": false},
+  {"tell": "mcp", "message": {"id": 5, "method": "server/discover"}},
+  {"answer": "mcp", "id": 5, "so": ["progress_only(notes) and it.error is None", "not exists(run + '/frames.gif')"]},
+  {"tell": "mcp", "message": {"id": 6, "method": "tools/call", "params": {"name": "render", "arguments": "$({**map_job, 'hour': 60760300, 'out': run + '/after.png'})"}}},
+  {"answer": "mcp", "id": 6, "so": [
+    "progress_only(notes) and it.result.isError is False and told.ok is True",
+    "told.result.at.hour == 60760300 and size_of(run + '/after.png') == [640, 360]"]},
+  {"close": "mcp"},
+  {"check": ["not exists(run + '/mount.gif') and not exists(run + '/frames.gif')"]}
+ ]
+}

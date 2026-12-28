@@ -1,0 +1,462 @@
+/// The settings of a widget, and the rows of its options, which a widget of the export dialog has as well.
+namespace app.menus.widgets
+
+/// What another option holds, as the rules ask it that say what does nothing at the moment. By this name they ask for the parts that a drill-down is in.
+priv const DRILL_PATH: str = "@path"
+/// The order of the looks of a widget that is no table; what is not named here comes after them.
+priv const LOOKS_FIRST: [str; 4] = [views.shared.HIGHLIGHT, views.shared.RANK_CHANGES, views.shared.COUNTRY_NAMES, views.shared.LEGEND]
+
+fn option_key(root: draw.marks.Key, option: str) -> draw.marks.Key { root.child(("option", option.clone())) }
+fn option_of(entry: settings.pages.ViewEntry, name: str) -> Option<view settings.widgets.OptionEntry> from { entry } {
+    let at = entry.options.find_index({ own => own.name == name })?
+    .Some(entry.options[at])
+}
+fn set_option(name: str, move value: settings.widgets.OptionValue) -> settings.pages.Change { .Option(name.clone(), value) }
+/// A press that changes this and leaves the menu open.
+fn set_one(move change: settings.pages.Change) -> Act { .Set { changes: [change], closes: false } }
+
+/// The default of the settings that an option follows as long as its widget has no mind of its own.
+struct Inherit { label: str, value: settings.widgets.OptionValue, is_overridden: bool }
+fn inherit(given: Given, placement: settings.pages.Placement, option: settings.widgets.OptionEntry) -> Option<Inherit> {
+    if option.follows() is .None { return .None }
+    let value = given.app.pages().catalogue().followed_default(option)
+    .Some(Inherit { label: value_label(given.kinds, placement.view, option, value), value, is_overridden: placement.options.contains(option.name) })
+}
+/// What the button says that takes the value back; nothing while there is nothing to take back.
+fn tip_of(follows: Option<Inherit>) -> Option<str> { if follows is .Some(own) { if own.is_overridden { .Some(use_default(own.label)) } else { .None } } else { .None } }
+/// Lets that button do so.
+fn WidgetMenus.takes_back(mut w: WidgetMenus, row: draw.marks.Key, option: str, follows: Option<Inherit>) { if follows is .Some(own) { if own.is_overridden { w.on(app.menus.undo_key(row), set_one(set_option(option, own.value.clone()))) } } }
+
+// What is held back.
+
+fn path_of(of: Of) -> str {
+    let steps: Vec<str> = of.placement.root.clone()
+    if !of.is_tile { if lent(of.facts.drilled) is .Some(way) { steps = way.0.clone() } }
+    std.text.join([step.clone() for step in steps if !step.starts_with(widget.core.NAME_MARK)], "/")
+}
+priv fn word_held(resolved: std.BTreeMap<str, settings.widgets.OptionValue>, path: str, name: str) -> Option<str> {
+    if name == DRILL_PATH { return .Some(path.clone()) }
+    let .Some(value) = resolved.get_view(name) else { return .None }
+    match value {
+        .Choice(own) => .Some(own.clone())
+        .Toggle(is_on) => .Some(if is_on { "on" } else { "off" })
+        _ => .None
+    }
+}
+/// Whether an option, or one choice of it, does nothing at the moment.
+fn is_idle(of: Of, resolved: std.BTreeMap<str, settings.widgets.OptionValue>, path: str, option: str, choice: Option<str>) -> bool {
+    if of.facts.held.any({ own => own.option == option }) { return true }
+    views.all.greyed(of.placement.view.kind, option, choice, { name => word_held(resolved, path, name) }) is .Some(_)
+}
+
+// The settings.
+
+fn WidgetMenus.settings(mut w: WidgetMenus, mut m: app.menus.Menu, of: Of, given: Given, entry: settings.pages.ViewEntry) needs { draw.text.Measure } {
+    let catalogue = given.app.pages().catalogue()
+    let (head, title, is_laid_out) = (heading_key(of.key), of.key.child("title"), is_editing(given.app))
+    let can_reset = if catalogue.reset_target(of.placement) is .Some(target) { target != of.placement } else { false }
+    let heading = app.menus.Heading {
+        add: if lent(of.facts.drilled) is .Some(_) { .Some(ADD_AS_WIDGET) } else { .None }, export: if is_laid_out { .None } else { .Some(app.dialogs.EXPORT_WIDGET) }
+        reset: if can_reset { .Some(RESET_WIDGET) } else { .None }, delete: if is_laid_out { .Some(app.menus.REMOVE_WIDGET) } else { .None }, close: CLOSE_SETTINGS
+    }
+    m.heading_with(head, heading, { mut m => { let _ = m.field(title, app.menus.Field { name: TITLE, saved: of.placement.title.clone() ?? "", placeholder: catalogue.built_in_title(of.placement), is_title: true }) } })
+    w.on(title, .Title)
+    for button in [app.menus.HeadingButton.Export, .Add, .Reset, .Delete, .Close] { w.on(button.key(head), .Head(button)) }
+    m.separator()
+    w.folded_rows(mut m, of, given)
+    w.option_rows(mut m, of, given, entry, !w.folded.is_empty())
+    w.add_rows(mut m, of, given, entry)
+    m.separator()
+    w.campaign_row(mut m, of, given)
+    w.zoom_row(mut m, of, ZOOM)
+}
+fn WidgetMenus.zoom_row(mut w: WidgetMenus, mut m: app.menus.Menu, of: Of, label: str) needs { draw.text.Measure } {
+    let row = of.key.child("zoom")
+    let range = app.menus.Range { label: label.clone(), number: of.placement.zoom.to_f64(), low: settings.pages.ZOOM_LEAST.to_f64(), high: settings.pages.ZOOM_MOST.to_f64(), step: 1.0, form: .Typed, unit: "%" }
+    m.setting_row(row, app.menus.Row { label: label.clone() }, { mut m => w.on(m.range(row.child("control"), range, { x => percent(x) }), .Zoom) })
+}
+
+// What the header has no room for.
+
+/// Whether the rows of the header are regions, which are added one by one.
+fn has_regions(kinds: dash.kinds.Kinds, view_ref: settings.pages.ViewRef) -> bool { if kinds.header_rows(view_ref) is .Some(rows) { rows.option == views.shared.PICKED_REGIONS } else { false } }
+fn has_times(kinds: dash.kinds.Kinds, view_ref: settings.pages.ViewRef) -> bool { if kinds.at(view_ref) is .Some(at) { kinds.time_kinds(at).len() > 1 } else { false } }
+/// Finds out which menus the settings offer because their controls are folded away, and whether the button for the whole page is.
+fn WidgetMenus.fold(mut w: WidgetMenus, given: Given, at: u64, placement: settings.pages.Placement, is_settings: bool) {
+    w.folded.clear()
+    w.expand = .None
+    if !is_settings || given.page.place_of(at, .Menu) is .None { return }
+    let (kinds, view_ref): (view dash.kinds.Kinds, view settings.pages.ViewRef) = (given.kinds, placement.view)
+    let is_measured = kinds.measure_label(view_ref, placement.options) is .Some(_) || !has_regions(kinds, view_ref) && kinds.header_rows_label(view_ref, placement.options, { _ => .None }, .None) is .Some(_)
+    if is_measured && given.page.place_of(at, .Measure) is .None { w.folded.push(.Measure) }
+    if kinds.kin(view_ref.kind).len() > 1 && given.page.place_of(at, .ViewMenu) is .None { w.folded.push(.View) }
+    if has_times(kinds, view_ref) && given.page.place_of(at, .Time) is .None { w.folded.push(.Time) }
+    if !kinds.header_replaces_country(view_ref) && given.page.place_of(at, .Country) is .None {
+        if given.app.pages().catalogue().entry(view_ref) is .Some(entry) {
+            let offered = entry.offered(placement.options)
+            let has_countries = false
+            for i in 0..offered.len() { if offered[i] && entry.options[i].kind is .Country | .Countries { has_countries = true } }
+            if has_countries { w.folded.push(.Countries) }
+        }
+    }
+    if !is_editing(given.app) && given.page.place_of(at, .Expand) is .None { w.expand = .Some(if given.app.expanded() == .Some(placement.id) { widget.core.Expand.Restore } else { widget.core.Expand.Expand }) }
+}
+/// What the header says of its rows, and the flag of the one that is chosen. `are_read`: nothing is said while the rows are still read.
+fn rows_said(of: Of, kinds: dash.kinds.Kinds, are_read: bool) -> Option<(str, Option<value.Art>)> {
+    let view_ref: view settings.pages.ViewRef = of.placement.view
+    if kinds.measure_label(view_ref, of.placement.options) is .Some(label) { return .Some((label, .None)) }
+    let rows = kinds.header_rows(view_ref)?
+    if are_read { if of.listed(rows.option) is .Some(listed) { if listed.offers() is .None { return .None } } else { return .None } }
+    let chosen = chosen_rows(of.placement.options, rows.option)
+    let row: Option<dash.kinds.Offered> = if chosen.len() == 1 { found_row(of, rows.option, chosen[0]) } else { .None }
+    let name: Option<str> = if row is .Some(own) { .Some(named(own)) } else { .None }
+    let label = kinds.header_rows_label(view_ref, of.placement.options, { _ => name.clone() }, .None)?
+    .Some((label, if row is .Some(own) { flag_in(own) } else { .None }))
+}
+/// A row that is offered, by its key.
+fn found_row(of: Of, option: str, key: str) -> Option<dash.kinds.Offered> {
+    let .Some(listed) = of.listed(option) else { return .None }
+    let .Some(rows) = listed.offers() else { return .None }
+    let at = rows.find_index({ row => row.key == key })?
+    .Some(rows[at].clone())
+}
+fn flag_in(row: dash.kinds.Offered) -> Option<value.Art> { if row.art is .Some(art) { if art.is_flag() { .Some(art.clone()) } else { .None } } else { .None } }
+priv fn WidgetMenus.folded_rows(mut w: WidgetMenus, mut m: app.menus.Menu, of: Of, given: Given) needs { draw.text.Measure } {
+    for popover in w.folded.clone() {
+        let item = app.menus.Item { label: control_name(given.kinds, of.placement.view, popover) }
+        match popover {
+            .Measure => {
+                item.icon = .Some(.Layers)
+                if rows_said(of, given.kinds, true) is .Some(said) {
+                    item.hint = .Some(said.0.clone())
+                    item.flag = said.1.clone()
+                }
+            }
+            .View => {
+                item.icon = .Some(.Layers)
+                if view_shown(of, given.kinds) is .Some(at) {
+                    item.hint = .Some(given.kinds.label(at).to_owned())
+                    item.icon = .Some(given.kinds.view_icon(at))
+                }
+            }
+            .Time => item.icon = .Some(.Clock)
+            .Countries => item.icon = .Some(.Flag)
+            .Settings => continue
+        }
+        w.on(m.item(of.key.child(("folded", number_of(popover))), item), .Open(popover))
+    }
+    if w.expand is .Some(expand) { w.on(m.item(of.key.child("expand"), app.menus.Item { label: expand.label(), icon: .Some(expand.icon()), shortcut: settings.keys.expand_key(given.app.keymap(), expand is .Restore) }), .Expand) }
+    if !w.folded.is_empty() || w.expand is .Some(_) { m.separator() }
+}
+/// A matrix gets one country more, lanes one region.
+priv fn WidgetMenus.add_rows(mut w: WidgetMenus, mut m: app.menus.Menu, of: Of, given: Given, entry: settings.pages.ViewEntry) needs { draw.text.Measure } {
+    let family = family_of(given.kinds, of.placement.view)
+    if family == .Some(.Matrix) && entry.countries_option() is .Some(_) { w.on(m.item(of.key.child("add"), app.menus.Item { label: ADD_COUNTRY, icon: .Some(.Plus) }), .AddCountry) }
+    if family == .Some(.Lanes) && has_regions(given.kinds, of.placement.view) { w.on(m.item(of.key.child("add"), app.menus.Item { label: ADD_REGION, icon: .Some(.Plus) }), .Open(.Measure)) }
+}
+
+// The options.
+
+/// What the rows of all options are made of. `resolved`: what the widget holds, with the defaults that it follows. `path`: where in its drill-down it is.
+struct Held { resolved: std.BTreeMap<str, settings.widgets.OptionValue>, path: str }
+fn is_switched(option: settings.widgets.OptionEntry, resolved: std.BTreeMap<str, settings.widgets.OptionValue>) -> bool {
+    if resolved.get_view(option.name) is .Some(value) { if value is .Toggle(is_on) { return is_on } }
+    if option.kind is .Toggle { default } { default } else { false }
+}
+/// All options that belong into the settings. `is_headed`: something else stands above them.
+fn WidgetMenus.option_rows(mut w: WidgetMenus, mut m: app.menus.Menu, of: Of, given: Given, entry: settings.pages.ViewEntry, is_headed: bool) needs { draw.text.Measure } {
+    let (kinds, view_ref): (view dash.kinds.Kinds, view settings.pages.ViewRef) = (given.kinds, of.placement.view)
+    let held = Held { resolved: given.app.pages().catalogue().resolved(of.placement), path: path_of(of) }
+    let offered = entry.offered(held.resolved)
+    let is_grouped = dash.kinds.has_grouped_measures(view_ref)
+    let (looks, typed, events, data, measures): (Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [], [], [])
+    for at in 0..entry.options.len() {
+        let option: view settings.widgets.OptionEntry = entry.options[at]
+        if !offered[at] || !is_in_settings(kinds, view_ref, option) || option.name == views.shared.COUNTRY_NAMES && !of.facts.names_countries { continue }
+        if kinds.is_chart_option(view_ref, option.name) { looks.push(at) } else if views.shared.kind_section(option.name) is .Some(_) { events.push(at) } else if option.kind is .Text { .. } { typed.push(at) } else if is_grouped && option.kind is .Toggle { .. } { measures.push(at) } else { data.push(at) }
+    }
+    for at in typed { w.option_row(mut m, of, given, entry.options[at], held) }
+    if !events.is_empty() { w.event_groups(mut m, of, entry, events, held) }
+    for at in data { w.option_row(mut m, of, given, entry.options[at], held) }
+    let has_head = if of.table() is .Some(menu) { menu.has_head } else { false }
+    if !has_head { w.toggle_group(mut m, of, entry, MEASURES, measures, held, false) }
+    if of.table() is .Some(menu) {
+        if has_head {
+            // As in the Rust app one that the widget doesn't hold counts as off here, whatever its default is.
+            let columns = [Measured { label: entry.options[at].label.clone(), option: entry.options[at].name.clone(), is_on: held.resolved.get_cloned(entry.options[at].name) == .Some(.Toggle(true)) } for at in measures]
+            let (on, off): (u64, u64) = (0, 0)
+            for column in menu.columns { if column.is_shown && !column.is_cramped { on += 1 } }
+            for one in columns { if !one.is_on { off += 1 } }
+            if w.option_group(mut m, of, COLUMNS, on, menu.columns.len() + off) { w.columns(mut m, of, menu, columns) }
+        }
+        w.table_height_and_bars(mut m, of, menu)
+        for at in looks { if entry.options[at].name == views.shared.HIGHLIGHT { w.option_row(mut m, of, given, entry.options[at], held) } }
+        w.table_ranks(mut m, of, menu)
+        for at in looks { if entry.options[at].name != views.shared.HIGHLIGHT { w.option_row(mut m, of, given, entry.options[at], held) } }
+        w.table_widths(mut m, of, menu)
+        return
+    }
+    let has_data = !typed.is_empty() || !events.is_empty() || !data.is_empty() || !measures.is_empty()
+    if (is_headed || has_data) && !looks.is_empty() { m.separator() }
+    for name in LOOKS_FIRST { for at in looks { if entry.options[at].name == name { w.option_row(mut m, of, given, entry.options[at], held) } } }
+    for at in looks { if !LOOKS_FIRST.any({ own => own == entry.options[at].name }) { w.option_row(mut m, of, given, entry.options[at], held) } }
+}
+fn WidgetMenus.option_row(mut w: WidgetMenus, mut m: app.menus.Menu, of: Of, given: Given, option: settings.widgets.OptionEntry, held: Held) needs { draw.text.Measure } {
+    match option.kind {
+        .Choice { .. } => w.choice_row(mut m, of, given, option, held)
+        .Toggle { .. } => w.toggle_row(mut m, of, given, option, held)
+        .Count { min, max, default } => w.count_row(mut m, of, given, option, held, (min, max, default))
+        .Number { min, max } => w.number_row(mut m, of, option, held, min, max)
+        .Text { max } => w.text_row(mut m, of, option, held, max)
+        .Row { .. } | .Rows { .. } => w.rows_row(mut m, of, given, option)
+        .Country | .Countries | .Keys => {}
+    }
+}
+
+/// The names, words and places of the choices of an option. `idle`: those that do nothing at the moment. `current`: the one that counts, by its place.
+struct Choosing { names: Vec<str>, labels: Vec<str>, idle: Vec<u64>, current: Option<u64>, saved: str = "" }
+/// A saved choice that is no longer on the list keeps its original identifier.
+fn Choosing.shown(own: Choosing) -> str { if own.current is .Some(at) { own.labels[at].clone() } else { own.saved.clone() } }
+priv fn choosing(of: Of, given: Given, option: settings.widgets.OptionEntry, held: Held) -> Choosing {
+    let out = Choosing { names: [], labels: [], idle: [], current: .None }
+    let .Choice { choices, default } = option.kind else { return out }
+    let words = given.kinds.labelled(of.placement.view, option.name)
+    out.saved = if held.resolved.get_view(option.name) is .Some(value) && value is .Choice(own) { own.clone() } else { default.clone() }
+    for at in 0..choices.len() {
+        let word = words.find_index({ own => own.0 == choices[at] })
+        out.names.push(choices[at].clone())
+        out.labels.push(if word is .Some(i) { words[i].1.clone() } else { choices[at].clone() })
+        if is_idle(of, held.resolved, held.path, option.name, .Some(choices[at].clone())) { out.idle.push(at) }
+    }
+    out.current = out.names.find_index({ own => own == out.saved })
+    // The first that does something stands for one that does nothing.
+    if out.current is .Some(at) { if out.idle.contains(at) { for i in 0..out.names.len() { if !out.idle.contains(i) {
+        out.current = .Some(i)
+        break
+    } } } }
+    out
+}
+/// The room for the segments beside a label, with the button that takes a value back.
+priv fn segment_room(m: app.menus.Menu, can_be_taken_back: bool) -> f32 {
+    let c: view draw.style.ChromeStyle = m.kit.c
+    let inset = c.widget_menu_pad + draw.controls.row_size(c, m.kit.density).pad_x
+    let back = if can_be_taken_back { c.calendar_dot_size + draw.controls.icon_button_size(c, m.kit.density).hit + c.button_gap + c.button_gap } else { 0.0 }
+    c.widget_settings_width - inset - inset - back
+}
+priv fn WidgetMenus.choice_row(mut w: WidgetMenus, mut m: app.menus.Menu, of: Of, given: Given, option: settings.widgets.OptionEntry, held: Held) needs { draw.text.Measure } {
+    let own = choosing(of, given, option, held)
+    let follows = inherit(given, of.placement, option)
+    let row = option_key(of.key, option.name)
+    let shape = app.menus.Row { label: option.label.clone(), edited: tip_of(follows), is_one_line: true }
+    if own.names.len() <= m.kit.c.popover_inline_view_count.to_u64() && m.row_fits(segment_room(m, follows is .Some(_)), option.label, own.labels) {
+        let changes = [set_option(option.name, .Choice(name.clone())) for name in own.names]
+        m.setting_row(row, shape, { mut m => w.on(m.segments(row.child("control"), app.menus.Segments { name: option.label.clone(), labels: own.labels.clone(), chosen: own.current, held: own.idle.clone() }), .Each(changes.clone())) })
+    } else {
+        let what: SubOf = .Choice(option.name.clone())
+        let trigger = app.menus.Trigger { label: option.label.clone(), shown: own.shown(), is_open: w.is_open_sub(what.key(of.key)) }
+        m.setting_row(row, shape, { mut m => w.on(m.trigger(what.button(of.key), trigger), .Sub(what.clone())) })
+    }
+    w.takes_back(row, option.name, follows)
+}
+/// The choices of an option that has too many for its row.
+fn WidgetMenus.choice_menu(mut w: WidgetMenus, mut m: app.menus.Menu, of: Of, given: Given, entry: settings.pages.ViewEntry, name: str) needs { draw.text.Measure } {
+    let .Some(option) = option_of(entry, name) else { return }
+    let held = Held { resolved: given.app.pages().catalogue().resolved(of.placement), path: path_of(of) }
+    let own = choosing(of, given, option, held)
+    let follows = inherit(given, of.placement, option)
+    let root = SubOf.Choice(name.clone()).key(of.key)
+    let is_following = false
+    m.walk({ mut m =>
+        if follows is .Some(one) {
+            is_following = !one.is_overridden
+            let row = m.item(root.child("use default"), app.menus.Item { label: use_default(one.label), is_chosen: .Some(is_following), keeps_room: false })
+            if is_following { m.wants_keys(row) }
+            w.on(row, .Set { changes: if is_following { [] } else { [set_option(name, one.value.clone())] }, closes: true })
+            m.separator()
+        }
+        for at in 0..own.names.len() {
+            let is_checked = own.current == .Some(at) && !is_following
+            let row = m.item(root.child(("choice", at)), app.menus.Item { label: own.labels[at].clone(), is_chosen: .Some(is_checked), is_off: own.idle.contains(at), keeps_room: false })
+            if is_checked { m.wants_keys(row) }
+            w.on(row, .Set { changes: if is_checked { [] } else { [set_option(name, .Choice(own.names[at].clone()))] }, closes: true })
+        }
+    })
+}
+priv fn WidgetMenus.toggle_row(mut w: WidgetMenus, mut m: app.menus.Menu, of: Of, given: Given, option: settings.widgets.OptionEntry, held: Held) needs { draw.text.Measure } {
+    let is_on = is_switched(option, held.resolved)
+    let follows = inherit(given, of.placement, option)
+    let row = option_key(of.key, option.name)
+    let availability = draw.controls.Availability.held_if(is_idle(of, held.resolved, held.path, option.name, .None), "")
+    m.setting_row(row, app.menus.Row { label: option.label.clone(), edited: tip_of(follows), is_one_line: true }) { mut m => w.on(m.switch(row.child("control"), .from_bool(is_on), option.label, availability), set_one(set_option(option.name, .Toggle(!is_on)))) }
+    w.takes_back(row, option.name, follows)
+}
+/// `ends`: the least, the most, and what holds where nothing is chosen.
+priv fn WidgetMenus.count_row(mut w: WidgetMenus, mut m: app.menus.Menu, of: Of, given: Given, option: settings.widgets.OptionEntry, held: Held, ends: (u32, u32, Option<u32>)) needs { draw.text.Measure } {
+    let (least, most, current) = ends
+    if held.resolved.get_view(option.name) is .Some(value) { if value is .Count(own) { current = own } }
+    let follows = inherit(given, of.placement, option)
+    let row = option_key(of.key, option.name)
+    let (control, shape) = (row.child("control"), app.menus.Row { label: option.label.clone(), edited: tip_of(follows), is_one_line: true })
+    if most - least < m.kit.c.popover_inline_view_count {
+        let counts: Vec<u32> = [n for n in least..=most]
+        let segments = app.menus.Segments { name: option.label.clone(), labels: ["$n" for n in counts], chosen: counts.find_index({ n => current == .Some(n) }) }
+        let changes = [set_option(option.name, .Count(.Some(n))) for n in counts]
+        m.setting_row(row, shape, { mut m => w.on(m.segments(control, segments), .Each(changes.clone())) })
+    } else {
+        let range = app.menus.Range { label: option.label.clone(), number: (current ?? least).to_f64(), low: least.to_f64(), high: most.to_f64(), step: 1.0 }
+        m.setting_row(row, shape, { mut m => w.on(m.range(control, range, { x => whole(x) }), .Count(option.name.clone())) })
+    }
+    w.takes_back(row, option.name, follows)
+}
+priv fn WidgetMenus.number_row(mut w: WidgetMenus, mut m: app.menus.Menu, of: Of, option: settings.widgets.OptionEntry, held: Held, least: i64, most: i64) needs { draw.text.Measure } {
+    let saved: str = ""
+    if held.resolved.get_view(option.name) is .Some(value) { if value is .Number(own) { if own is .Some(n) { saved = "$n" } } }
+    let row = option_key(of.key, option.name)
+    let width: ui.flex.Length = .Px(m.kit.c.settings_frame_limit_width)
+    m.setting_row(row, app.menus.Row { label: option.label.clone() }) { mut m =>
+        m.boxed(ui.flex.Style { width, ..ui.flex.row(0.0) }, { mut m => w.on(m.field(row.child("control"), app.menus.Field { name: option.label.clone(), saved: saved.clone(), placeholder: NUMBER_UNSET }), .Number { option: option.name.clone(), least, most }) })
+    }
+}
+priv fn WidgetMenus.text_row(mut w: WidgetMenus, mut m: app.menus.Menu, of: Of, option: settings.widgets.OptionEntry, held: Held, most: u16) {
+    let saved: str = ""
+    if held.resolved.get_view(option.name) is .Some(value) { if value is .Text(own) { saved = own.clone() } }
+    w.on(m.field(option_key(of.key, option.name).child("control"), app.menus.Field { name: option.label.clone(), saved, placeholder: option.label.clone(), icon: .Some(.Search) }), .Text { option: option.name.clone(), most })
+    m.space(m.kit.c.picker_search_margin_bottom)
+}
+
+// Options in groups, of which one is unfolded at a time.
+
+fn group_key(root: draw.marks.Key, caption: str) -> draw.marks.Key { root.child(("option group", caption.clone())) }
+priv fn WidgetMenus.is_unfolded(w: WidgetMenus, id: settings.pages.PlacementId, caption: str) -> bool { w.groups.any({ own => own.0 == id && own.1 == caption }) }
+fn WidgetMenus.unfold(mut w: WidgetMenus, id: settings.pages.PlacementId, caption: str) {
+    let was_open = w.is_unfolded(id, caption)
+    w.groups.retain({ own => own.0 != id })
+    if !was_open { w.groups.push((id, caption.clone())) }
+    w.revision += 1
+}
+/// The head of a group with how many of its options are on. Answers whether it is unfolded.
+fn WidgetMenus.option_group(mut w: WidgetMenus, mut m: app.menus.Menu, of: Of, caption: str, on: u64, all: u64) -> bool needs { draw.text.Measure } {
+    let is_open = w.is_unfolded(of.id, caption)
+    let key = m.disclosure(group_key(of.key, caption), caption, is_open, .Row, { mut m => m.text("$on/$all", .Label, m.kit.c.overlay_quiet_ink) })
+    m.describe(key, app.pages.parts_count(on, all))
+    w.on(key, .Unfold(caption.clone()))
+    is_open
+}
+/// Kinds of events and states under the headings that they belong to.
+priv fn WidgetMenus.event_groups(mut w: WidgetMenus, mut m: app.menus.Menu, of: Of, entry: settings.pages.ViewEntry, events: [u64], held: Held) needs { draw.text.Measure } {
+    let caption: str = ""
+    let own: Vec<u64> = []
+    for kind in views.shared.every_row_kind() {
+        if kind.section() != caption {
+            w.toggle_group(mut m, of, entry, caption, own, held, true)
+            caption = kind.section()
+            own.clear()
+        }
+        let name = kind.option()
+        for at in events { if entry.options[at].name == name { own.push(at) } }
+    }
+    w.toggle_group(mut m, of, entry, caption, own, held, true)
+}
+/// Switches in a group, a row for each. `counts`: with how often each comes.
+priv fn WidgetMenus.toggle_group(mut w: WidgetMenus, mut m: app.menus.Menu, of: Of, entry: settings.pages.ViewEntry, caption: str, options: [u64], held: Held, counts: bool) needs { draw.text.Measure } {
+    if options.is_empty() { return }
+    let on = 0u64
+    for at in options { if is_switched(entry.options[at], held.resolved) { on += 1 } }
+    if !w.option_group(mut m, of, caption, on, options.len()) { return }
+    for at in options {
+        let option: view settings.widgets.OptionEntry = entry.options[at]
+        let is_on = is_switched(option, held.resolved)
+        let count: Option<u64> = if of.table() is .Some(menu) { if counts { menu.count(option.name) } else { .None } } else { .None }
+        let sizes = m.kit.menu
+        let padding = ui.flex.Edges { left: sizes.pad_x + sizes.icon, right: sizes.pad_x, top: sizes.pad_y, bottom: sizes.pad_y }
+        let style = ui.flex.Style { min_height: .Px(sizes.row_height), padding, ..ui.flex.row(sizes.gap) }
+        let state = app.menus.RowState { said: ui.spoken.pressed(option.label, is_on, .Open), is_chosen: is_on, has_check: true }
+        let row = m.menu_row(option_key(of.key, option.name), state, style) { mut m =>
+            m.label(option.label, draw.controls.row_font(is_on), m.kit.c.row_ink)
+            if count is .Some(n) { m.text(value.format.grouped(n), .Label, m.kit.c.overlay_quiet_ink) }
+        }
+        w.on(row, set_one(set_option(option.name, .Toggle(!is_on))))
+    }
+}
+
+// Options that hold rows of the recording.
+
+/// The words for no choice of rows where the widget chooses by itself.
+fn automatic_words(choices: views.shared.Choices) -> Option<str> { if choices.unset is .Scoped { follow, automatic, .. } { if follow is .Some(_) { return .Some(automatic.clone()) } }; .None }
+/// A row as a picker lists it. `group`: the column that rows are grouped by; the tag of a country stands at the end.
+fn row_entry(row: dash.kinds.Offered, group: Option<str>, is_chosen: bool) -> app.menus.Entry {
+    let said = named(row)
+    let tag: Option<str> = if group == .Some(views.shared.COUNTRY.clone()) { row.group.clone() } else { .None }
+    app.menus.Entry { key: row.key.clone(), name: .Some(if tag is .Some(_) { row.label.clone() } else { said.clone() }), said: said.clone(), words: "${game.text.lower(said)} ${game.text.lower(row.key)}", missing: row.missing.clone(), tag, art: row.art.clone(), is_chosen }
+}
+/// Which entries a picker of rows has beside the rows. `is_ordered`: each has its place among the chosen ones. `is_bounded`: only those that can be chosen now, and the chosen ones.
+struct RowsWanted { unset: Option<(str, draw.icons.Icon)>, is_ordered: bool = false, is_bounded: bool = false }
+/// Makes the entries of a picker of rows, or keeps those that are there. Answers their place in `entries`.
+fn WidgetMenus.row_entries(mut w: WidgetMenus, of: Of, picker: draw.marks.Key, option: str, group: Option<str>, chosen: [str], wanted: RowsWanted) -> u64 {
+    w.kept_entries(picker, of.stamp) { mut out =>
+        if wanted.unset is .Some(own) { out.push(app.menus.Entry.nothing(own.0, own.1, chosen.is_empty())) }
+        if of.listed(option) is .Some(listed) { if listed.offers() is .Some(rows) { for row in rows.view_of() {
+            let place = chosen.find_index({ key => key == row.key })
+            if wanted.is_bounded && place is .None { if lent(listed.within) is .Some(within) { if !within.contains(row.key) { continue } } }
+            let entry = row_entry(row, group, place is .Some(_))
+            if wanted.is_ordered { if place is .Some(at) { entry.ordinal = .Some(at + 1) } }
+            out.push(entry)
+        } } }
+    }
+}
+/// A picker of rows with the words that all of them have. `head`: the line above its list.
+fn rows_picker(of: Of, option: str, find: str, most_height: f32, is_multi: bool, chosen: [str], head: Option<str>) -> app.menus.Picker {
+    let out = app.menus.Picker { find: find.clone(), most_height, empty: NOTHING_TO_CHOOSE.clone(), is_multi }
+    if head is .Some(words) { out.head = .Some((words.clone(), chosen.to_vec())) }
+    let .Some(listed) = of.listed(option) else {
+        out.loading = .Some(LOADING_CHOICES.clone())
+        return out
+    }
+    if listed.why() is .Some(why) { out.failed = .Some((CHOICES_UNAVAILABLE.clone(), why.to_owned())) }
+    if listed.offers() is .Some(rows) { if !rows.is_empty() { out.gone = [key.clone() for key in chosen if !rows.any({ row => row.key == key })] } }
+    out
+}
+fn is_ordered(option: str) -> bool { dash.page.is_row_order(option) || option == TEMPLATES }
+/// What stands for no choice of rows in the settings: in the picker, and on the button.
+priv fn unset_words(option: settings.widgets.OptionEntry, choices: views.shared.Choices, unset: settings.widgets.Unset) -> (Option<str>, str) {
+    if dash.page.is_row_order(option.name) { return (.Some(AUTOMATIC), AUTOMATIC) }
+    if choices.every is .Some(every) { return (.Some(every.0.clone()), every.1.clone()) }
+    let words = automatic_words(choices) ?? unset_summary(unset, option.label)
+    if option.kind is .Rows { .. } { return (.None, words) }
+    (.Some(if unset is .Follow { words.clone() } else { CLEAR_COUNTRY }), words)
+}
+priv fn unset_of(option: settings.widgets.OptionEntry) -> settings.widgets.Unset {
+    match option.kind {
+        .Row { unset } => unset
+        .Rows { unset } => unset
+        _ => .Choose
+    }
+}
+priv fn WidgetMenus.rows_row(mut w: WidgetMenus, mut m: app.menus.Menu, of: Of, given: Given, option: settings.widgets.OptionEntry) needs { draw.text.Measure } {
+    let .Some(choices) = choices_in(given.kinds, of.placement.view, option.name) else { return }
+    let chosen = chosen_rows(of.placement.options, option.name)
+    let (shown, flag): (str, Option<value.Art>) = ("${chosen.len()} $CHOSEN", .None)
+    if chosen.is_empty() { shown = unset_words(option, choices, unset_of(option)).1 }
+    if chosen.len() == 1 {
+        shown = chosen[0].clone()
+        if found_row(of, option.name, chosen[0]) is .Some(row) {
+            shown = named(row)
+            flag = flag_in(row)
+        }
+    }
+    let what: SubOf = .Rows(option.name.clone())
+    let trigger = app.menus.Trigger { label: option.label.clone(), shown, flag, is_open: w.is_open_sub(what.key(of.key)) }
+    m.setting_row(option_key(of.key, option.name), app.menus.Row { label: option.label.clone() }, { mut m => w.on(m.trigger(what.button(of.key), trigger), .Sub(what.clone())) })
+}
+fn WidgetMenus.rows_menu(mut w: WidgetMenus, mut m: app.menus.Menu, of: Of, given: Given, entry: settings.pages.ViewEntry, name: str) needs { draw.text.Measure } {
+    let .Some(option) = option_of(entry, name) else { return }
+    let .Some(choices) = choices_in(given.kinds, of.placement.view, name) else { return }
+    let chosen = chosen_rows(of.placement.options, name)
+    let (is_multi, is_order) = (option.kind is .Rows { .. }, dash.page.is_row_order(name))
+    let picker = SubOf.Rows(name.clone()).key(of.key).child("picker")
+    let unset: Option<(str, draw.icons.Icon)> = if unset_words(option, choices, unset_of(option)).0 is .Some(words) { .Some((words.clone(), if is_order { draw.icons.Icon.Undo } else { draw.icons.Icon.Globe })) } else { .None }
+    let at = w.row_entries(of, picker, name, choices.group, chosen, RowsWanted { unset, is_ordered: is_ordered(name), is_bounded: true })
+    let height = m.kit.menu.picker_row_height * m.kit.c.picker_shown_rows_count.to_f32()
+    let made = m.picker(picker, rows_picker(of, name, choices.find, height, is_multi, chosen, .Some(option.label.clone())), w.entries[at].entries)
+    w.on(made, .Pick(.Rows { option: name.clone(), is_multi }))
+}

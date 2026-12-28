@@ -1,0 +1,266 @@
+/// What the game and its mods offer for a battle: hulls, modules, planes, research, doctrines, spirits, admirals' traits, ready-made
+/// enemies. `simulator.lab` makes it once for each set of mods; after that nobody changes it.
+namespace naval.setup
+
+@derive(Copy, Eq, Ord, Hash, game.json.Serde)
+pub enum Role { Carrier, Capital, Screen, Submarine, Support, Convoy }
+pub fn Role.plural(role: Role) -> str {
+    match role {
+        .Carrier => "Carriers"
+        .Capital => "Capital Ships"
+        .Screen => "Screens"
+        .Submarine => "Submarines"
+        .Support => "Support Ships"
+        .Convoy => "Convoys"
+    }
+}
+
+/// A thing of the game with its name, what a tip says about it and the handle of its picture.
+@derive(Eq, game.json.Serde)
+pub struct Named { pub key: str, pub name: str, @game.json.Serde(default: true) pub detail: Vec<Line>, @game.json.Serde(default: true) pub icon: Option<str> }
+@derive(Eq, game.json.Serde)
+pub struct Line { pub label: str, pub value: str, pub good: Option<bool> }
+
+@derive(Eq, game.json.Serde)
+pub struct Country { pub tag: str, pub name: str, pub flag: Option<str> }
+@derive(Eq, game.json.Serde)
+pub struct Slot { pub key: str, pub name: str, pub required: bool, pub modules: Vec<str> }
+
+@derive(Eq, game.json.Serde)
+@game.json.Serde(blank: Hull.nothing)
+pub struct Hull {
+    pub item: Named
+    pub role: Role
+    pub year: Option<i32>
+    pub technology: Option<str>
+    pub slots: Vec<Slot>
+    pub upgrades: Vec<str>
+    pub default: Design
+    pub crew: i64
+    @game.json.Serde(default: true) pub archetype: Option<str>
+    /// The parts that can break.
+    @game.json.Serde(default: true) pub parts: Vec<str>
+    @game.json.Serde(default: true) pub classes: Vec<Named>
+    @game.json.Serde(skip: true) pub kinds: Vec<Kind>
+}
+fn Hull.nothing() -> Hull {
+    Hull { item: game.json.Serde.blank<Named>(), role: .Carrier, year: .None, technology: .None, slots: [], upgrades: [], default: game.json.Serde.blank<Design>(), crew: 0, archetype: .None, parts: [], classes: [], kinds: [] }
+}
+
+/// A type of ship that a hull can sail as.
+@derive(Eq)
+pub struct Kind {
+    pub key: str
+    pub role: Role
+    /// It takes one of these. Without any, every design will do.
+    pub modules: std.BTreeSet<str>
+    pub priority: i64
+}
+/// The place of the type that a design sails as: the one it was built as, or the best of those its modules allow. Of equals the last.
+/// `makes_capital` says of a module whether it makes a capital ship of its hull.
+pub fn sails_as(design: Design, kinds: [Kind], makes_capital: str -> bool) -> Option<u64> {
+    if design.built_as is .Some(built) { for at in 0..kinds.len() { if std.text.eq_ignore_ascii_case(kinds[at].key, built) { return .Some(at) } } }
+    let has_capital = false
+    design.modules.for_each { _, module => if makes_capital(module) { has_capital = true } }
+    let best: Option<u64> = .None
+    let best_screen: Option<u64> = .None
+    for at in 0..kinds.len() {
+        if !kinds[at].takes(design) { continue }
+        if is_as_good(kinds, at, best) { best = .Some(at) }
+        if kinds[at].role == .Screen && is_as_good(kinds, at, best_screen) { best_screen = .Some(at) }
+    }
+    // A hull that can sail as a screen does so, unless a module makes a capital ship of it.
+    if best_screen.is_some() && !has_capital { best_screen } else { best }
+}
+priv fn Kind.takes(kind: Kind, design: Design) -> bool {
+    let takes = kind.modules.is_empty()
+    if !takes { design.modules.for_each { _, module => if kind.modules.contains(module) { takes = true } } }
+    takes
+}
+priv fn is_as_good(kinds: [Kind], at: u64, best: Option<u64>) -> bool {
+    let .Some(held) = best else { return true }
+    kinds[at].rank() >= kinds[held].rank()
+}
+/// Types that ask for modules go first, then capital ships.
+priv fn Kind.rank(kind: Kind) -> (bool, bool, i64) { (!kind.modules.is_empty(), kind.role == .Capital, kind.priority) }
+
+@derive(Eq, game.json.Serde)
+pub struct Module {
+    pub item: Named
+    pub category: str
+    pub year: Option<i32>
+    pub technology: Option<str>
+    @game.json.Serde(default: true) pub parts: Vec<str>
+    @game.json.Serde(skip: true) pub makes_capital: bool
+}
+@derive(Eq, game.json.Serde)
+pub struct Upgrade { pub item: Named, pub most: u8 }
+@derive(Eq, game.json.Serde)
+pub struct Designer { pub item: Named, pub countries: Vec<str>, pub hulls: Vec<str>, pub traits: Vec<Named> }
+@derive(Eq, game.json.Serde)
+pub struct Plane { pub item: Named, pub year: Option<i32>, pub group: AirGroup }
+@derive(Eq, game.json.Serde)
+pub struct Technology {
+    pub item: Named
+    pub year: Option<i32>
+    pub folder: str
+    pub after: Vec<str>
+    /// It needs all of `after`, not one of them.
+    @game.json.Serde(default: true) pub every: bool
+}
+@derive(Eq, game.json.Serde)
+pub struct GrandDoctrine { pub item: Named, pub tracks: Vec<str>, pub cost: i64 }
+@derive(Eq, game.json.Serde)
+pub struct Subdoctrine { pub item: Named, pub track: str, pub cost: i64, pub rewards: Vec<Named> }
+@derive(Eq, game.json.Serde)
+pub struct Spirit { pub item: Named, pub slot: str, pub cost: i64, pub countries: Vec<str> }
+@derive(Eq, game.json.Serde)
+pub struct Ace { pub item: Named, pub fighter: bool }
+
+@derive(Eq, game.json.Serde)
+@game.json.Serde(blank: Catalogue.usual)
+pub struct Catalogue {
+    pub content: str
+    @game.json.Serde(default: true) pub years: Vec<i32>
+    pub countries: Vec<Country>
+    pub hulls: Vec<Hull>
+    pub modules: std.BTreeMap<str, Module>
+    pub upgrades: std.BTreeMap<str, Upgrade>
+    pub designers: Vec<Designer>
+    pub planes: Vec<Plane>
+    pub technologies: Vec<Technology>
+    @game.json.Serde(rename: "grandDoctrines") pub grand_doctrines: Vec<GrandDoctrine>
+    pub tracks: Vec<Named>
+    pub subdoctrines: Vec<Subdoctrine>
+    pub spirits: Vec<Spirit>
+    pub traits: Vec<Named>
+    @game.json.Serde(skip: true) pub unseen_traits: std.BTreeSet<str>
+    pub terrains: Vec<Named>
+    @game.json.Serde(default: true) pub parts: Vec<Named>
+    @game.json.Serde(default: true) pub medals: Vec<Named>
+    @game.json.Serde(default: true) pub aces: Vec<Ace>
+    /// What bonuses and stats are called.
+    @game.json.Serde(default: true) pub labels: std.BTreeMap<str, str>
+    pub enemies: Vec<(str, Side)>
+    pub notes: Vec<str>
+    @game.json.Serde(default: true) pub bonuses: Vec<str>
+    /// Every key of the game's files that a setup may name, in small letters.
+    @game.json.Serde(skip: true) pub known: std.BTreeSet<str>
+    @game.json.Serde(skip: true) pub index: Index
+}
+pub fn Catalogue.usual() -> Catalogue {
+    Catalogue {
+        content: "", years: [], countries: [], hulls: [], modules: std.BTreeMap.new(), upgrades: std.BTreeMap.new(), designers: [], planes: [], technologies: [], grand_doctrines: [], tracks: []
+        subdoctrines: [], spirits: [], traits: [], unseen_traits: std.BTreeSet.new(), terrains: [], parts: [], medals: [], aces: [], labels: std.BTreeMap.new(), enemies: [], notes: [], bonuses: []
+        known: std.BTreeSet.new(), index: Index.nothing()
+    }
+}
+
+/// Where the hulls stand and what everything is called, so that `hull` and `named` look nothing through.
+@derive(Eq)
+pub struct Index { priv hulls: Map<str, u64>, priv names: Map<str, str> }
+pub fn Index.nothing() -> Index { Index { hulls: Map.new(), names: Map.new() } }
+/// Fills the index. Whoever makes a catalogue calls it last; without it every answer is the same, but slow.
+pub fn Catalogue.finish(move catalogue: Catalogue) -> Catalogue {
+    let index = Index.nothing()
+    for at in 0..catalogue.hulls.len() {
+        let key: view str = catalogue.hulls[at].item.key
+        if !index.hulls.contains_str(key) { index.hulls.insert(key.to_owned(), at) }
+    }
+    for item in catalogue.items() { if !index.names.contains_str(item.key) { index.names.insert(item.key.clone(), item.name.clone()) } }
+    catalogue.labels.for_each { key, name => if !index.names.contains_str(key) { index.names.insert(key.clone(), name.clone()) } }
+    catalogue.index = move index
+    catalogue
+}
+/// Everything that `named` knows, in the order in which it looks. Of two things with one key the first counts.
+priv fn Catalogue.items(catalogue: Catalogue) -> Vec<view Named> from { catalogue } {
+    let out: Vec<view Named> = []
+    for i in 0..catalogue.technologies.len() { lend(catalogue.technologies[i].item, mut out) }
+    for i in 0..catalogue.grand_doctrines.len() { lend(catalogue.grand_doctrines[i].item, mut out) }
+    for i in 0..catalogue.subdoctrines.len() {
+        lend(catalogue.subdoctrines[i].item, mut out)
+        lend_all(catalogue.subdoctrines[i].rewards, mut out)
+    }
+    for i in 0..catalogue.spirits.len() { lend(catalogue.spirits[i].item, mut out) }
+    lend_all(catalogue.traits, mut out)
+    lend_all(catalogue.medals, mut out)
+    for i in 0..catalogue.aces.len() { lend(catalogue.aces[i].item, mut out) }
+    lend_all(catalogue.terrains, mut out)
+    for key in catalogue.modules.keys_cloned() { if catalogue.modules.get_view(key) is .Some(module) { lend(module.item, mut out) } }
+    for i in 0..catalogue.hulls.len() { lend(catalogue.hulls[i].item, mut out) }
+    out
+}
+priv fn lend(item: Named, mut out: Vec<view Named>) {
+    let one: view Named = item
+    out.push(one)
+}
+priv fn lend_all(items: Vec<Named>, mut out: Vec<view Named>) { for i in 0..items.len() { lend(items[i], mut out) } }
+
+/// The plane of a wing, by its equipment or else by its name.
+pub fn Catalogue.plane(catalogue: Catalogue, group: AirGroup) -> Option<view Plane> from { catalogue } {
+    if group.equipment is .Some(key) { for i in 0..catalogue.planes.len() { if catalogue.planes[i].item.key == key { return .Some(catalogue.planes[i]) } } }
+    for i in 0..catalogue.planes.len() { if catalogue.planes[i].item.name == group.name { return .Some(catalogue.planes[i]) } }
+    .None
+}
+/// What a bonus or a stat is called, or the key itself.
+pub fn Catalogue.label(catalogue: Catalogue, key: str) -> view str from { catalogue, key } {
+    if catalogue.labels.get_view(key) is .Some(name) { name } else { key }
+}
+/// What a thing of the game is called: the first item with that key, a label, one of the simulator's own words, or the key itself.
+pub fn Catalogue.named(catalogue: Catalogue, key: str) -> view str from { catalogue, key } {
+    if catalogue.index.names.is_empty() {
+        for item in catalogue.items() { if item.key == key { return item.name } }
+        if catalogue.labels.get_view(key) is .Some(name) { return name }
+    } else if catalogue.index.names.get_view_str(key) is .Some(name) { return name }
+    naval.setup.wording.source(key)
+}
+pub fn Catalogue.hull(catalogue: Catalogue, key: str) -> Option<view Hull> from { catalogue } {
+    if catalogue.index.hulls.is_empty() {
+        for i in 0..catalogue.hulls.len() { if catalogue.hulls[i].item.key == key { return .Some(catalogue.hulls[i]) } }
+        return .None
+    }
+    let .Some(at) = catalogue.index.hulls.get_cloned_str(key) else { return .None }
+    catalogue.hulls.get_view(at)
+}
+/// None for a hull that is not there.
+pub fn Catalogue.role(catalogue: Catalogue, design: Design) -> Option<Role> {
+    let .Some(hull) = catalogue.hull(design.hull) else { return .None }
+    let kind = sails_as(design, hull.kinds, { module => if catalogue.modules.get_view(module) is .Some(held) { held.makes_capital } else { false } })
+    .Some(if kind is .Some(at) { hull.kinds[at].role } else { hull.role })
+}
+/// The keys of a setup that the game and its mods don't have, in order, each once.
+pub fn Catalogue.missing(catalogue: Catalogue, setup: Setup) -> Vec<str> {
+    let out: Vec<str> = []
+    for side in setup.sides {
+        for admiral in side.commanders() { for held in admiral.traits { catalogue.ask(held, mut out) } }
+        for nation in side.nations {
+            nation.technologies.for_each { key => catalogue.ask(key, mut out) }
+            nation.ideas.for_each { key => catalogue.ask(key, mut out) }
+            catalogue.ask_doctrine(nation.doctrine, mut out)
+            for doctrine in nation.other_doctrines { catalogue.ask_doctrine(doctrine, mut out) }
+            for force in nation.forces { for group in force.ships { group.medals.for_each { key => catalogue.ask(key, mut out) } } }
+            for group in nation.planes { if group.ace is .Some(ace) { catalogue.ask(ace, mut out) } }
+            for design in nation.designs {
+                if catalogue.hull(design.hull) is .Some(hull) {
+                    if design.built_as is .Some(built) && !hull.classes.any({ class => std.text.eq_ignore_ascii_case(class.key, built) }) { out.push(built.clone()) }
+                } else { out.push(design.hull.clone()) }
+                design.modules.for_each { _, module => if !catalogue.modules.contains(module) { out.push(module.clone()) } }
+            }
+        }
+    }
+    out.sort()
+    out.dedup()
+    out
+}
+/// Puts a key down that the game's files don't have. A catalogue that knows none can't say.
+priv fn Catalogue.ask(catalogue: Catalogue, key: str, mut missing: Vec<str>) {
+    if !catalogue.known.is_empty() && !catalogue.known.contains(std.text.ascii_lower_str(key)) { missing.push("$key") }
+}
+priv fn Catalogue.ask_doctrine(catalogue: Catalogue, doctrine: Doctrine, mut missing: Vec<str>) {
+    if doctrine.grand is .Some(grand) { catalogue.ask(grand, mut missing) }
+    doctrine.tracks.for_each { _, track => catalogue.ask(track.subdoctrine, mut missing) }
+}
+
+/// The starting navy of a country.
+@derive(Eq, game.json.Serde)
+pub struct Navy { pub tag: str, pub year: i32, pub side: Side, pub admirals: Vec<Commander>, pub notes: Vec<str> }

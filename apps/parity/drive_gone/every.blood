@@ -1,0 +1,286 @@
+/// Every question that is asked of a file while a campaign is opened, while its page is made piece by piece and while its lists are worked out fails once, in turn, and then never again.
+/// What was refused is asked a second time. What stands there in the end is what an undisturbed campaign says: a read that nobody answered is never kept as an answer.
+namespace parity_drive_gone
+
+priv layer FailsOnce(left: Shared<std.sync.Atomic<i64>>): std.sys.Fs needs { std.sys.Fs } {
+    fn read_at(fd: std.os.Fd, at: u64, count: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        if Shared.with(left, { own => own.fetch_sub(1, .AcqRel) }) == 0 { fail std.sys.io(.TimedOut, "") }
+        std.sys.Fs.read_at(fd, at, count, mut into)?
+    }
+    ..
+}
+
+priv const NOT_ASKED: str = "this scenario has no content"
+layer NoContent: facts.kit.Content {
+    fn text(_key: str) -> facts.kit.Looked { .Absent }
+    fn withheld(_key: str) -> Option<str> { .None }
+    fn scripted(_key: str) -> Option<str> { .None }
+    fn expand(_tag: str, _hour: i32, _key: str, text: str) -> Result<str, str> { .Ok(text.clone()) }
+    fn elided(_key: str) -> Option<str> { .None }
+    fn holds_text(_key: str) -> bool { false }
+    fn archetype(_equipment: str) -> Result<Option<str>, str> { .Ok(.None) }
+    fn category(_equipment: str) -> Result<Option<str>, str> { .Ok(.None) }
+    fn design_picture(_query: facts.kit.DesignPicture) -> Result<Option<facts.kit.Picture>, str> { .Ok(.None) }
+    fn declares_sprite(_name: str) -> Result<bool, str> { .Ok(false) }
+    fn first_hour() -> Option<i32> { .None }
+    fn define(_group: str, _name: str) -> Result<i32, str> { .Err(NOT_ASKED) }
+    fn idea(_token: str) -> Result<Option<facts.rules.Idea>, str> { .Err(NOT_ASKED) }
+    fn idea_category(_slot: str) -> Result<Option<str>, str> { .Err(NOT_ASKED) }
+    fn decision(_token: str) -> Result<Option<facts.rules.Decision>, str> { .Err(NOT_ASKED) }
+    fn static_modifier(_name: str, _effect: str) -> Result<i64, str> { .Err(NOT_ASKED) }
+    fn event(_token: str) -> Result<Option<facts.rules.Event>, str> { .Err(NOT_ASKED) }
+    fn strategic_area(_id: u32) -> Result<Option<facts.rules.Area>, str> { .Ok(.None) }
+    fn strategic_area_empty(_id: u32) -> Result<bool, str> { .Ok(false) }
+    fn temperature_content() -> Result<game.weather.temperature.Content, str> { .Err(NOT_ASKED) }
+}
+bundle Asking = { record.file.Reading, std.tasks.Tasks, facts.kit.Content }
+
+/// A page with a piece of each kind: orders of players, tenures and other findings, counts that go on over loads, and columns that are held.
+priv const PAGE: [facts.all.Dataset; 8] = [
+    .CampaignClock, .ClockChanges, .PlayersApm { paused: .LeftOut, axis: .Real }, .PlayerApm { paused: .Counted }, .Factories, .ProductionLines
+    .PowerSpending { currency: .Political }, .EquipmentProduced { count: .Ic, refits: true, measure: .Total }
+]
+/// Which charts are drawn of it: what the players ordered and what goes on over loads.
+priv const CHARTS: [facts.all.Dataset; 3] = [.PlayersApm { paused: .LeftOut, axis: .Game }, .PowerSpending { currency: .Political }, .Factories]
+
+/// What an app has of a campaign, as far as it came. `seen`: what the page was given, by line and hour.
+linear struct Sitting {
+    campaign: campaign.open.Campaign
+    pending: Option<campaign.open.Missing> = .None
+    empty: Option<Vec<std.BTreeMap<u32, Vec<(i32, i32)>>>>
+    seen: Vec<facts.all.Answers>
+}
+priv fn Sitting.begin(path: str) -> Option<Sitting> needs { record.file.Reading, std.tasks.Tasks } {
+    let opened = try campaign.open.Campaign.start(campaign.open.Opening { path: path.clone(), joins: std.BTreeMap.new() }, record.write.Stop.new())
+    match move opened { .Ok(own) => .Some(Sitting { campaign: move own, empty: .None, seen: [] }), .Err(_) => .None }
+}
+priv fn Sitting.close(move sitting: Sitting) needs { std.sys.Fs } {
+    let Sitting { campaign: own, .. } = move sitting
+    own.close()
+}
+priv fn page_of(own: campaign.open.Campaign) -> facts.all.Questions {
+    let reach = facts.kit.Reach { across: 300 }
+    let _ = own.lines.len()
+    facts.all.Questions { rows: [facts.all.Question { dataset } for dataset in PAGE], lines: [facts.all.LinesQuestion { dataset, reach } for dataset in CHARTS] }
+}
+/// The hours of a line that the page is shown at: near its beginning, in its middle and its last one.
+priv fn hours_of(line: record.hour.Line) -> [i32; 3] {
+    let (first, last) = (line.stretches[0].first, line.through())
+    [std.num.min(first + 30, last), first + (last - first) / 2, last]
+}
+/// Does what is not done yet, as the app does between its frames. True when something was refused.
+priv fn Sitting.go_on(mut sitting: Sitting) -> bool needs { Asking } {
+    let was_refused = false
+    let wanted = PAGE.to_vec()
+    for chart in CHARTS { if !wanted.contains(chart) { wanted.push(chart) } }
+    sitting.campaign.want(wanted, [])
+    let never = record.write.Stop.new()
+    let missing = match move std.mem.replace(mut sitting.pending, .None) {
+        .Some(retry) => move retry
+        .None => sitting.campaign.missing()
+    }
+    loop {
+        let piece = try campaign.open.make(sitting.campaign.recording, mut missing, never)
+        match move piece {
+            .Ok(.Some(made)) => { let _ = sitting.campaign.take(move made) }
+            .Ok(.None) => break
+            .Err(why) => {
+                sitting.campaign.could_not(why)
+                sitting.pending = .Some(move missing)
+                was_refused = true
+                break
+            }
+        }
+    }
+    if sitting.empty is .None {
+        let lists: Vec<std.BTreeMap<u32, Vec<(i32, i32)>>> = []
+        for line in sitting.campaign.lines {
+            match (try campaign.content.without_states(sitting.campaign.recording, record.hour.Kept.nothing(), line)) { .Ok(own) => lists.push(own), .Err(_) => was_refused = true }
+        }
+        if lists.len() == sitting.campaign.lines.len() { sitting.empty = .Some(lists) }
+    }
+    if was_refused { return true }
+    let (asked, place) = (page_of(sitting.campaign), 0u64)
+    for line in 0..sitting.campaign.lines.len() {
+        for hour in hours_of(sitting.campaign.lines[line]) {
+            if place == sitting.seen.len() { sitting.seen.push(facts.all.Answers.nothing()) }
+            let result = try sitting.campaign.answers(line, hour, asked, mut sitting.seen[place])
+            if sitting.campaign.lines[line].place(hour) is .Gap(gap) {
+                if !(result is .Err(.Gap(found)) && found.first == gap.first && found.last == gap.last && found.reason == gap.reason) { was_refused = true }
+            } else if result.is_err() { was_refused = true }
+            place += 1
+        }
+    }
+    was_refused
+}
+/// An answer in few words: how it begins, how long it is and a digest of all of it. Those of a long campaign come to a gigabyte.
+priv fn in_short(text: str) -> str { "${if text.len() > 160 { std.text.from_utf8_lossy(std.bytes.of_str(text)[..160]) } else { text.clone() }} .. ${text.len()} bytes, ${std.bytes.load_u64_le(std.hash.blake3(std.bytes.of_str(text)), 0)}\n" }
+/// Everything that stands there, in words.
+priv fn Sitting.told(mut sitting: Sitting) -> str needs { Asking } {
+    let (out, place): (str, u64) = ("", 0)
+    if sitting.empty is .Some(lists) { for list in lists { list.for_each { slot, spans => for (first, last) in spans { out.push("$slot empty $first-$last\n") } } } } else { out.push("no lists\n") }
+    for line in 0..sitting.campaign.lines.len() {
+        for dataset in PAGE { out.push("${dataset.descriptor().name} ${if sitting.campaign.readiness_for(line, dataset, false) is .Ready { "ready" } else { "not ready" }}\n") }
+        for hour in hours_of(sitting.campaign.lines[line]) {
+            // A gap has charts but no rows. A refusal can also leave an incomplete answer.
+            if sitting.campaign.lines[line].place(hour) is .Gap(gap) { out.push("@$line $hour gap ${gap.reason}\n") }
+            for at in 0..sitting.seen[place].of.len() {
+                let rows: Vec<u32> = [row.to_u32() for row in 0..sitting.seen[place].of[at].answer.keys.len()]
+                let named = try sitting.campaign.names(line, mut sitting.seen[place], at, rows)
+                let answer: view facts.kit.Answer = sitting.seen[place].of[at].answer
+                let said: str = "@$line $hour ${PAGE[at].descriptor().name}"
+                if answer.missing is .Some(why) { said.push(" missing ${why.why}") }
+                if answer.unread is .Some(why) { said.push(" unread $why") }
+                if answer.note is .Some(why) { said.push(" note $why") }
+                for row in rows {
+                    said.push(" | ${answer.keys[row.to_u64()].high} ${answer.keys[row.to_u64()].low}")
+                    for figures in answer.figures { said.push(" ${figures.units[row.to_u64()]}/${figures.said[row.to_u64()]}") }
+                    if named is .Ok(names) { for texts in names.texts { if texts[row.to_u64()] is .Some(text) { said.push(if text.measured() is .Some(own) { " ${own.text()}" } else if text.reason() is .Some(why) { " !${why.text()}" } else { " -" }) } } }
+                }
+                for word in answer.words { said.push(" $word") }
+                out.push(in_short(said))
+            }
+            for at in 0..sitting.seen[place].charts.len() {
+                let lines: view facts.kit.Lines = sitting.seen[place].charts[at].lines
+                let said: str = "~$line $hour ${CHARTS[at].descriptor().name}"
+                if lines.missing is .Some(why) { said.push(" missing ${why.why}") }
+                if lines.unread is .Some(why) { said.push(" unread $why") }
+                for key in lines.stepped() { lines.each_step(key, { step, sum, why => said.push(" | $key $step ${sum.flags} ${sum.last} ${if why.to_u64() < lines.reasons.len() { lines.reasons[why.to_u64()].clone() } else { "" }}") }) }
+                out.push(in_short(said))
+            }
+            place += 1
+        }
+    }
+    out
+}
+
+/// The first time, and whether something was refused.
+priv fn begun(path: str) -> (Option<Sitting>, bool) needs { Asking } {
+    let .Some(own) = Sitting.begin(path) else { return (.None, true) }
+    let was_refused = own.go_on()
+    (.Some(move own), was_refused)
+}
+
+/// The first line in which two texts differ.
+priv fn difference(right: str, other: str) -> str {
+    let (a, b) = (std.text.split(right, "\n"), std.text.split(other, "\n"))
+    for at in 0..std.num.min(a.len(), b.len()) { if a[at] != b[at] { return "'${a[at]}' became '${b[at]}'" } }
+    "${a.len()} lines became ${b.len()}"
+}
+/// `each`, `from`: only every so many questions, from this one on, so that a large recording can be shared out or sampled.
+fn every_question(path: str, each: i64, from: i64) -> u8 needs { record.file.Reading, std.tasks.Tasks, std.sys.Stdio } {
+    provide { NoContent } {
+        let right = {
+            let .Some(own) = Sitting.begin(path) else { say("refused: the recording doesn't open"); return 1 }
+            defer own.close()
+            if own.go_on() { say("refused: not everything can be read"); return 1 }
+            own.told()
+        }
+        say("undisturbed: ${right.len()} bytes, ${if right.contains("not ready") { "NOT READY" } else { "ready" }}, digest ${std.bytes.load_u64_le(std.hash.blake3(std.bytes.of_str(right)), 0)}")
+        let (refused, unnoticed, wrong): (u64, u64, u64) = (0, 0, 0)
+        let nth = from
+        loop {
+            let left = Shared.new_atomic<i64>(nth)
+            let (own, was_refused) = provide { FailsOnce(left) } { begun(path) }
+            let is_over = Shared.with(left) { count => count.load(.Acquire) } >= 0
+            Shared.release_atomic(move left)
+            let sitting: Sitting = match move own {
+                .Some(held) => move held
+                .None => {
+                    let .Some(again) = Sitting.begin(path) else { say("$nth: it doesn't open again"); return 1 }
+                    move again
+                }
+            }
+            if sitting.go_on() { say("$nth: refused though every question is answered"); wrong += 1 }
+            let told = sitting.told()
+            sitting.close()
+            if told != right {
+                wrong += 1
+                if wrong <= 12 { say("$nth: WRONG, ${if was_refused { "refused at first" } else { "nothing was refused" }}: ${difference(right, told)}") }
+            }
+            if is_over { break }
+            if was_refused { refused += 1 } else { unnoticed += 1 }
+            nth += each
+        }
+        say("questions up to $nth, every $each from $from: ${refused + unnoticed} failed once, $refused refused and asked again, $unnoticed read another way or asked again by the next question, $wrong wrong")
+        if wrong > 0 || refused == 0 { 1 } else { 0 }
+    }
+}
+
+/// The game's files that a recording carries: each question of opening them fails once. They are there, or they say that they have to be opened again.
+fn every_question_of_content(path: str) -> u8 needs { campaign.content.Reading, record.file.Reading, std.tasks.Tasks, std.sys.Stdio } {
+    let .Some(sitting) = Sitting.begin(path) else { say("refused: the recording doesn't open"); return 1 }
+    defer sitting.close()
+    let refused_page = provide { NoContent } { sitting.go_on() }
+    if refused_page { say("refused: could not prepare the country tenures"); return 1 }
+    let (_, right) = files_after(sitting.campaign, std.i64.MAX)
+    if right == "unread" { say("refused: the control could not read the recording"); return 1 }
+    let (refused, wrong, nth): (u64, u64, i64) = (0, 0, 0)
+    loop {
+        let (is_over, told) = files_after(sitting.campaign, nth)
+        if is_over { break }
+        if told == "unread" {
+            refused += 1
+            let (_, recovered) = files_after(sitting.campaign, std.i64.MAX)
+            told = recovered
+        }
+        if told != right {
+            wrong += 1
+            say("$nth: WRONG, expected $right, got $told")
+        }
+        nth += 1
+    }
+    say("the game's files: '$right'; $nth questions failed once, $refused say that they are unread, $wrong wrong")
+    if wrong > 0 || refused == 0 { 1 } else { 0 }
+}
+priv fn files_after(own: campaign.open.Campaign, nth: i64) -> (bool, str) needs { campaign.content.Reading, record.file.Reading, std.tasks.Tasks } {
+    let .Some(records) = own.records() else { return (true, "no records") }
+    let unpacker = own.recording.container.unpacker()
+    defer unpacker.close()
+    let (stop, memory) = (content.layers.Stop.new(), content.layers.Memory.new())
+    let left = Shared.new_atomic<i64>(nth)
+    let files = provide { FailsOnce(left) } { campaign.content.Files.open(own.recording, records, content.layers.ResolveOptions { game_dir: "", user_dir: "", cache_dir: "" }, stop, mut memory, mut unpacker) }
+    let told: str = if files.is_unread() { "unread" } else {
+        let read = provide { FailsOnce(left) } { try names_after(own, files, stop) }
+        match read {
+            .Ok(text) => text.clone()
+            .Err(failure) => if failure.cause is .Unread { "unread" } else { failure.why.clone() }
+        }
+    }
+    let is_over = Shared.with(left) { count => count.load(.Acquire) } >= 0
+    Shared.release_atomic(move left)
+    files.close()
+    (is_over, told)
+}
+
+/// The header and pickers share one name book across all histories.
+priv fn names_after(own: campaign.open.Campaign, files: campaign.content.Files, stop: content.layers.Stop) -> str needs { campaign.content.Reading, record.file.Reading, std.tasks.Tasks } fails { content.Failure } {
+    let known = campaign.content.Content.nothing(files)
+    defer known.close()
+    let (book, kept) = (campaign.content.NameBook.new(), record.hour.Kept.nothing())
+    let text = files.refusal() ?? "all there"
+    for at in 0..own.lines.len() {
+        let line: view record.hour.Line = own.lines[at]
+        let tenures: view facts.shared.Tenures = own.of_line(at).tenures
+        let countries = campaign.content.Countries.read(mut known, files, mut book, own.recording, kept, line, stop)?
+        let groups = campaign.content.Memberships.read(mut known, files, countries, own.recording, kept, line, tenures, stop)?
+        text.push(" $at: ${countries.len()} countries")
+        for span in countries.spans(tenures) {
+            text.push(" ${span.slot} ${span.tag} ${span.first}-${span.last}")
+            if span.look.name.measured() is .Some(name) { text.push(" ${name.text()}") }
+        }
+        for hour in hours_of(line) {
+            text.push(" @$hour humans ${members_of(groups, .Humans, hour)}")
+            for faction in groups.factions() {
+                text.push(" $faction ${groups.faction_name(faction, hour)} ${members_of(groups, .Faction(faction), hour)}")
+            }
+        }
+    }
+    in_short(text)
+}
+priv fn members_of(groups: campaign.content.Memberships, which: campaign.content.GroupOf, hour: i32) -> str {
+    match groups.members(which, .AtHour, hour) {
+        .Ok(tags) => std.text.join(tags, ",")
+        .Err(why) => "!$why"
+    }
+}

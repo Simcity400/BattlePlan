@@ -1,0 +1,412 @@
+/// What a layer is given for an hour, and how it gets at the layers before it.
+namespace map.layers.run
+
+/// What building a layer may use: other threads, for a layer that is long, and the C library's maths, which Rust uses too.
+pub bundle Building = { std.tasks.Tasks, sys.process.Native, sys.maths.C, sys.maths.C64 }
+
+/// Everything a layer may know. What it does not find here it must not depend on: the hour before, the clock or a file. Whatever it
+/// asks for here becomes part of what its result was made of, so that the result is kept just as long as it holds.
+pub struct LayerGiven {
+    /// The layer that is built.
+    pub layer: Layer
+    /// The recorded values. It gives the columns that the layer named (`Layer.reads`) and refuses all others.
+    pub hour: map.hour.Hour
+    pub world: view map.world.World
+    priv options: view MapOptions
+    priv battles: Option<view map.reads.BattleMarks>
+    priv kept_straits: Option<view map.reads.moves.StraitVerdicts>
+    priv asked_scripts: Option<HourScripts>
+    priv asked_campaign: Option<script.triggers.Given>
+    priv raids: Option<view map.raids.RaidMemory>
+    /// The hour whose raids are shown when those of this one are not known yet (`map.view.Held.raids_at`).
+    pub raids_at: Option<record.file.RunHour>
+    priv offers: Option<view map.raids.RaidOffers>
+    priv eye: Heights
+    priv in_view: Ground
+    priv later: bool
+    /// Whether nothing of the layer is seen yet, because the camera or a part of the still map has only just come.
+    priv is_first: bool
+    /// `LayerGiven.parts_version`.
+    priv parts: u64
+    /// Another number for each world of the scripts and for each campaign that judges conditions.
+    priv judges: u64
+    /// Filled with what the layer asked for.
+    priv used: view Used
+    /// The results of the waves before.
+    earlier: view Layers
+}
+
+/// The scripts' world of an hour, and the run that the hour belongs to: runs overlap, so the hour alone could name another state of the world.
+@derive(Copy)
+pub struct HourScripts { pub run: u32, pub given: script.triggers.Given }
+
+/// What a layer has asked for besides rows. Its threads may ask side by side.
+struct Used {
+    hours: map.hour.Asked
+    priv choices: std.sync.Atomic<u32>
+    priv camera: std.sync.Atomic<bool>
+    /// The height that the eye was compared with, as its bits, 0 for none, and whether it stands below.
+    priv limit: std.sync.Atomic<u32>
+    priv is_below: std.sync.Atomic<bool>
+    /// Whether it has left something for the next picture.
+    priv unfinished: std.sync.Atomic<bool>
+    /// Whether the result is what it was before.
+    priv same: std.sync.Atomic<bool>
+    priv ground: std.sync.Atomic<bool>
+    priv marks: std.sync.Atomic<bool>
+    priv straits: std.sync.Atomic<bool>
+    priv scripts: std.sync.Atomic<bool>
+    priv campaign: std.sync.Atomic<bool>
+    priv raids: std.sync.Atomic<bool>
+    priv offers: std.sync.Atomic<bool>
+    /// The `Lack`s that it met.
+    priv lacks: std.sync.Atomic<u32>
+}
+
+/// What a layer went without because it is worked out over all hours and nobody has come to this one yet. The layer shows what the hour alone tells, and is built anew later; a report says that it waits.
+@derive(Copy, Eq)
+pub enum Lack { Battles, Straits }
+fn Lack.bit(lack: Lack) -> u32 { match lack { .Battles => 1, .Straits => 2 } }
+
+fn Used.nothing() -> Used {
+    Used {
+        hours: map.hour.Asked.nothing(), choices: std.sync.Atomic.new(0u32), camera: std.sync.Atomic.new(false), limit: std.sync.Atomic.new(0u32), is_below: std.sync.Atomic.new(false), unfinished: std.sync.Atomic.new(false), same: std.sync.Atomic.new(false), ground: std.sync.Atomic.new(false), marks: std.sync.Atomic.new(false)
+        straits: std.sync.Atomic.new(false), scripts: std.sync.Atomic.new(false), campaign: std.sync.Atomic.new(false)
+        raids: std.sync.Atomic.new(false), offers: std.sync.Atomic.new(false), lacks: std.sync.Atomic.new(0u32)
+    }
+}
+
+/// Where a result holds: in these hours, with these readings, and seen from there. None where it holds from everywhere.
+struct Holds {
+    hours: map.hour.Hours
+    readings: Vec<map.hour.Reading>
+    camera: Option<Heights>
+    side: Option<(f32, bool)>
+    is_unfinished: bool
+    ground: Option<Ground>
+    /// The parts of the options that were asked for.
+    choices: Choices
+    /// Which marks of battles were there, if it asked for them.
+    marks: Option<u64>
+    /// The same of the straits and of the scripts' world, and whether there were facts of the campaign.
+    straits: Option<u64>
+    scripts: Option<u64>
+    campaign: Option<bool>
+    /// And for the raids: what is recorded of them over the whole line, and which could be started.
+    raids: Option<u64>
+    offers: Option<u64>
+    lacks: u32
+}
+
+fn Holds.nowhere() -> Holds { Holds { hours: map.hour.Hours { first: std.i32.MAX, last: std.i32.MIN }, readings: [], camera: .None, side: .None, is_unfinished: false, ground: .None, choices: Choices { bits: 0 }, marks: .None, straits: .None, scripts: .None, campaign: .None, raids: .None, offers: .None, lacks: 0 } }
+fn Holds.went_without(holds: Holds, what: Lack) -> bool { holds.lacks & what.bit() != 0 }
+
+fn Used.leaves_rest(used: Used) { used.unfinished.store(true, .Release) }
+
+fn Used.finds_same(used: Used) { used.same.store(true, .Release) }
+fn Used.is_same(used: Used) -> bool { used.same.load(.Acquire) }
+
+fn Used.compares(used: Used, limit: f32, answer: bool) {
+    let before = used.limit.load(.Acquire)
+    assert before == 0 || before == limit.to_bits()
+    used.is_below.store(answer, .Release)
+    used.limit.store(limit.to_bits(), .Release)
+}
+
+fn Used.sees_from(used: Used) { used.camera.store(true, .Release) }
+
+fn Used.looks_at(used: Used) { used.ground.store(true, .Release) }
+
+fn Used.follows(used: Used) { used.marks.store(true, .Release) }
+
+fn Used.crosses(used: Used) { used.straits.store(true, .Release) }
+
+fn Used.runs(used: Used) { used.scripts.store(true, .Release) }
+
+fn Used.weighs(used: Used) { used.campaign.store(true, .Release) }
+
+fn Used.follows_raids(used: Used) { used.raids.store(true, .Release) }
+
+fn Used.goes_without(used: Used, what: Lack) { let _ = used.lacks.fetch_or(what.bit(), .AcqRel) }
+
+fn Used.is_offered(used: Used) { used.offers.store(true, .Release) }
+
+fn Used.asks(used: Used, choice: Choice) { let _ = used.choices.fetch_or(choice.bit(), .AcqRel) }
+
+/// Notes for what a result holds that was made of the scene with these questions.
+fn Holds.note(mut holds: Holds, used: Used, scene: Scene) {
+    holds.hours = used.hours.hours()
+    used.hours.readings(scene.hour, mut holds.readings)
+    holds.camera = if used.camera.load(.Acquire) { .Some(scene.camera) } else { .None }
+    holds.is_unfinished = used.unfinished.load(.Acquire)
+    let limit = used.limit.load(.Acquire)
+    holds.side = if limit != 0 { .Some((std.f32.from_bits(limit), used.is_below.load(.Acquire))) } else { .None }
+    holds.ground = if used.ground.load(.Acquire) { .Some(scene.ground) } else { .None }
+    holds.choices = Choices { bits: used.choices.load(.Acquire) }
+    holds.marks = if used.marks.load(.Acquire) { .Some(scene.version_of_marks()) } else { .None }
+    holds.straits = if used.straits.load(.Acquire) { .Some(scene.version_of_straits()) } else { .None }
+    holds.scripts = if used.scripts.load(.Acquire) { .Some(scene.version_of_scripts()) } else { .None }
+    holds.campaign = if used.campaign.load(.Acquire) { .Some(scene.has_campaign()) } else { .None }
+    holds.raids = if used.raids.load(.Acquire) { .Some(scene.version_of_raids()) } else { .None }
+    holds.lacks = used.lacks.load(.Acquire)
+    holds.offers = if used.offers.load(.Acquire) { .Some(scene.version_of_offers()) } else { .None }
+}
+
+/// Whether every question about the hour and the camera has the same answer in the scene. Other options are noticed by `Layers.look_at`.
+fn Holds.in_scene(holds: Holds, scene: Scene, hour: i32) -> bool {
+    if holds.is_unfinished { return false }
+    if holds.ground is .Some(ground) && ground != scene.ground { return false }
+    if holds.camera is .Some(camera) && camera != scene.camera { return false }
+    if holds.side is .Some((limit, is_below)) && (scene.camera.height < limit) != is_below { return false }
+    if holds.marks is .Some(marks) && marks != scene.version_of_marks() { return false }
+    if holds.straits is .Some(straits) && straits != scene.version_of_straits() { return false }
+    if holds.scripts is .Some(scripts) && scripts != scene.version_of_scripts() { return false }
+    if holds.campaign is .Some(campaign) && campaign != scene.has_campaign() { return false }
+    if holds.raids is .Some(raids) && raids != scene.version_of_raids() { return false }
+    if holds.offers is .Some(offers) && offers != scene.version_of_offers() { return false }
+    holds.hours.hold(hour) && holds.readings.all({ reading => scene.hour.reading_of(reading.table) == reading })
+}
+
+/// How high the camera stands. The layer is built anew whenever that is another height.
+pub fn LayerGiven.camera(given: LayerGiven) -> Heights {
+    given.used.sees_from()
+    given.eye
+}
+
+/// Whether the layer may leave out what takes long to find out for the first time, because the next picture goes on with it. Whoever does calls `leaves_rest`.
+pub fn LayerGiven.may_leave_rest(given: LayerGiven) -> bool { given.later }
+
+/// Whether the layer may come some pictures later altogether, because nobody has seen anything of it yet. Whoever is not done after a while calls `leaves_rest` and
+/// fails: then nothing of it is shown, and the next picture goes on.
+pub fn LayerGiven.may_come_later(given: LayerGiven) -> bool { given.later && given.is_first }
+
+/// For whoever keeps answers of `holds` within an hour: another number when they may be other ones. The layer is then built anew too.
+pub fn LayerGiven.judges_now(given: LayerGiven) -> u64 {
+    given.used.weighs()
+    given.used.runs()
+    given.judges
+}
+
+/// For a layer that keeps something of the still map from build to build: another number when one of its `Layer.parts` has come or was given up since, or the map is another one. Other parts
+/// leave it as it is, which `given.world.version()` does not.
+pub fn LayerGiven.parts_version(given: LayerGiven) -> u64 { given.parts }
+
+/// Something is left out: the layer is built again with the next picture.
+pub fn LayerGiven.leaves_rest(given: LayerGiven) { given.used.leaves_rest() }
+
+/// The layer looked and changed nothing: what it lent for the picture before is the result of this one too, and whoever made something of that need not make it again.
+pub fn LayerGiven.stays_as_it_was(given: LayerGiven) { given.used.finds_same() }
+
+/// Whether the camera's eye stands below a height. The layer is built anew only when it has come to the other side. One height a layer.
+pub fn LayerGiven.is_below(given: LayerGiven, limit: f32) -> bool {
+    let answer = given.eye.height < limit
+    given.used.compares(limit, answer)
+    answer
+}
+
+/// The ground in view, for a layer that leaves out what lies outside of it. It is built anew whenever the camera moves.
+pub fn LayerGiven.ground(given: LayerGiven) -> Ground {
+    given.used.looks_at()
+    given.in_view
+}
+
+/// The layer goes without something that is still being worked out.
+pub fn LayerGiven.goes_without(given: LayerGiven, what: Lack) { given.used.goes_without(what) }
+
+/// The marks of battles, as far as they are worked out. A layer that finds none for its hour is built anew when more of them arrive, and no other: what is known of an hour never becomes something else.
+pub fn LayerGiven.marks(given: LayerGiven) -> Option<view map.reads.BattleMarks> from { given } {
+    given.used.follows()
+    given.battles
+}
+
+/// How the rules of straits stand, as far as that is worked out. As with `marks`.
+pub fn LayerGiven.straits(given: LayerGiven) -> Option<view map.reads.moves.StraitVerdicts> from { given } {
+    given.used.crosses()
+    given.kept_straits
+}
+
+/// The world of the scripts at this run and hour, or none as long as nobody has read it: that takes longer than a picture. A layer that gets
+/// none says that it waits, and is built anew when the world arrives. It never gets the world of another hour.
+pub fn LayerGiven.scripts(given: LayerGiven) -> Option<script.triggers.Given> from { given } {
+    given.used.runs()
+    let .Some(own) = given.asked_scripts else { return .None }
+    // Runs overlap, so the hour alone could name another state of the world.
+    let at = record.file.RunHour { run: own.run, hour: own.given.world.hour() }
+    if given.hour.hour() == .Some(at.hour) && given.hour.unnoted() == .Some(at) { .Some(own.given) } else { .None }
+}
+
+/// Whether the conditions of a picture of equipment hold, or why nobody can say. Most hang on the campaign alone, such as its DLCs, and are
+/// answered without the hour's scripts.
+pub fn LayerGiven.holds(given: LayerGiven, items: [content.parser.Item]) -> Result<bool, str> {
+    given.used.weighs()
+    if given.asked_campaign is .Some(own) { if judge(own, items) is .Ok(answer) { return .Ok(answer) } }
+    if given.scripts() is .Some(own) { judge(own, items) } else { .Err(NOT_YET.clone()) }
+}
+/// A table that nobody has read counts as well: the world is read on with it (`script.triggers.World.unread`), and whatever asked is made anew.
+priv const NOT_YET: str = "the scripts of this hour have not been read yet"
+priv fn judge(given: script.triggers.Given, items: [content.parser.Item]) -> Result<bool, str> {
+    let evaluator = script.triggers.Evaluator.new()
+    match evaluator.evaluate(given, items, script.triggers.Scopes.empty()) {
+        .True | .False if !given.world.unread().is_empty() => .Err(NOT_YET.clone())
+        .True => .Ok(true)
+        .False => .Ok(false)
+        .Unknown(failures) => .Err(if given.world.unread().is_empty() { std.text.join([failure.message.clone() for failure in failures], "; ") } else { NOT_YET.clone() })
+    }
+}
+
+/// What is worked out of the recorded raids. As with `marks`.
+pub fn LayerGiven.raid_memory(given: LayerGiven) -> Option<view map.raids.RaidMemory> from { given } {
+    given.used.follows_raids()
+    given.raids
+}
+
+/// The raids that the viewing country could start at exactly this run and hour, or none as long as nobody has worked them out: that takes longer
+/// than a picture. The layer, which has to name the viewer, is built anew when they arrive. It never gets those of another hour or country.
+pub fn LayerGiven.raid_offers(given: LayerGiven) -> Option<view map.raids.RaidOffers> from { given } fails { map.hour.Withheld } {
+    given.used.is_offered()
+    let ours = given.viewer()?.ours
+    let .Some(offers) = given.offers else { return .None }
+    let (.Some(at), .Some(now)) = (offers.at, given.hour.unnoted()) else { return .None }
+    if at.hour != now.hour {
+        // The answer is the same until the hour for which there are some.
+        if at.hour < now.hour { given.hour.holds_between(at.hour + 1, std.i32.MAX) } else { given.hour.holds_between(std.i32.MIN, at.hour - 1) }
+        return .None
+    }
+    given.hour.holds_between(now.hour, now.hour)
+    if at == now && offers.country == ours { .Some(offers) } else { .None }
+}
+
+// What somebody chose to see, part by part: a layer is built anew when a part is another that it asked for, and only then.
+
+pub fn LayerGiven.mode(given: LayerGiven) -> view map.modes.MapMode from { given } {
+    given.used.asks(.Mode)
+    given.options.mode
+}
+
+pub fn LayerGiven.country(given: LayerGiven) -> view Country from { given } {
+    given.used.asks(.Country)
+    given.options.country
+}
+
+/// Whether the viewing country's fog of war hides what it did not see.
+pub fn LayerGiven.fog(given: LayerGiven) -> bool {
+    given.used.asks(.Fog)
+    given.options.fog
+}
+
+pub fn LayerGiven.graphics(given: LayerGiven) -> content.settings.map_display.MapGraphics {
+    given.used.asks(.Graphics)
+    given.options.graphics
+}
+
+pub fn LayerGiven.sound(given: LayerGiven) -> bool {
+    given.used.asks(.Sound)
+    given.options.sound
+}
+
+pub fn LayerGiven.audio(given: LayerGiven) -> content.settings.map_display.MapAudio {
+    given.used.asks(.Audio)
+    given.options.audio
+}
+
+pub fn LayerGiven.overlay(given: LayerGiven) -> view Overlay from { given } {
+    given.used.asks(.Overlay)
+    given.options.overlay
+}
+
+pub fn LayerGiven.player_counters(given: LayerGiven) -> bool {
+    given.used.asks(.PlayerCounters)
+    given.options.player_counters
+}
+
+/// The slot of the country that was clicked in the diplomacy mode. It is another one with every click, so only a layer that draws by it
+/// asks for it.
+pub fn LayerGiven.selected(given: LayerGiven) -> Option<u32> {
+    given.used.asks(.Selected)
+    given.options.selected
+}
+
+/// What one picture gives all layers alike.
+pub struct Scene {
+    pub hour: map.hour.Hour
+    pub world: view map.world.World
+    pub options: view MapOptions
+    pub camera: Heights
+    pub ground: Ground
+    pub marks: Option<view map.reads.BattleMarks> = .None
+    pub straits: Option<view map.reads.moves.StraitVerdicts> = .None
+    /// The scripts' world of exactly this run and hour. `scripts_version` is another number for every world, 0 for none. It stays where the world was given up that the layers were made with.
+    pub scripts: Option<HourScripts> = .None
+    pub scripts_version: u64 = 0
+    /// The same facts with a world that has read nothing (`script.triggers.World.of_held(0, [])`): made once for the campaign.
+    pub campaign: Option<script.triggers.Given> = .None
+    pub raid_memory: Option<view map.raids.RaidMemory> = .None
+    pub raids_at: Option<record.file.RunHour> = .None
+    /// They say themselves for which hour and country they hold.
+    pub raid_offers: Option<view map.raids.RaidOffers> = .None
+    /// Whether a layer that the camera newly comes near may stay away for some pictures (`build_one` makes them one by one), and any other may show what it has for some pictures until its turn
+    /// comes (`Deal`). Not for a picture that has to be whole.
+    pub later: bool = false
+    /// Whether the hour is a step of a drag: what is seen already is whole in it, and only what nobody has seen yet may still come later.
+    pub jumps: bool = false
+}
+
+// What the hours before tell has one number for all hours that are known: what is worked out ahead of the shown hour makes no layer anew.
+priv fn Scene.version_of_marks(scene: Scene) -> u64 { if scene.marks is .Some(held) && scene.hour.unnoted() is .Some(at) { held.stands(at) } else { 0 } }
+priv fn Scene.version_of_straits(scene: Scene) -> u64 { if scene.straits is .Some(held) && scene.hour.unnoted() is .Some(at) { held.stands(at) } else { 0 } }
+priv fn Scene.version_of_scripts(scene: Scene) -> u64 { scene.scripts_version }
+priv fn Scene.has_campaign(scene: Scene) -> bool { scene.campaign.is_some() }
+priv fn Scene.version_of_raids(scene: Scene) -> u64 { if scene.raid_memory is .Some(held) && scene.hour.unnoted() is .Some(at) { held.stands(at) } else { 0 } }
+priv fn Scene.version_of_offers(scene: Scene) -> u64 { if scene.raid_offers is .Some(held) { held.version } else { 0 } }
+
+/// What a layer of a wave is given.
+fn Scene.given(scene: Scene, layer: Layer, chosen: map.hour.Chosen, used: Used, earlier: Layers, is_first: bool = false, parts: u64 = 0) -> LayerGiven from { scene, chosen, used, earlier } {
+    LayerGiven { layer, hour: scene.hour.read_by(chosen, used.hours), world: scene.world, options: scene.options, battles: scene.marks, kept_straits: scene.straits, asked_scripts: scene.scripts, asked_campaign: scene.campaign, raids: scene.raid_memory, raids_at: scene.raids_at, offers: scene.raid_offers, eye: scene.camera, in_view: scene.ground, later: scene.later && (is_first || !scene.jumps), is_first, parts, judges: scene.version_of_scripts() << 1 | (if scene.has_campaign() { 1 } else { 0 }), used, earlier }
+}
+
+priv fn refused(layer: Layer, why: str) -> map.hour.Withheld { map.hour.Withheld { why: "The ${layer.name()} layer is refused: $why" } }
+
+/// The result of another layer, which this one must name in `Layer.after`, for the hour of this scene. Whoever names the vision may ask
+/// for the viewer as well: the vision is made anew whenever that is, so what the result was made of stays right.
+fn LayerGiven.result(given: LayerGiven, layer: Layer) -> view LayerOut from { given } fails { map.hour.Withheld } {
+    let needs = given.layer.after()
+    let is_named = needs[0] == .Some(layer) || needs[1] == .Some(layer) || (layer == .Viewer && (needs[0] == .Some(.Vision) || needs[1] == .Some(.Vision)))
+    if !is_named { fail refused(given.layer, "it reads the ${layer.name()} layer, which it does not name among those it needs") }
+    let .Some(slot) = given.earlier.slot(layer) else { fail refused(given.layer, "it reads the ${layer.name()} layer, which is not registered before it") }
+    if slot.fault is .Some(_) { fail refused(given.layer, "the ${layer.name()} layer it reads is refused") }
+    if !slot.stands_at(given.hour) { fail refused(given.layer, "the ${layer.name()} layer it reads is not built") }
+    slot.out
+}
+
+pub fn LayerGiven.viewer(given: LayerGiven) -> view map.reads.Viewer from { given } fails { map.hour.Withheld } {
+    let made = given.result(.Viewer)?.viewer.view_of()
+    made[0]
+}
+
+pub fn LayerGiven.vision(given: LayerGiven) -> view map.reads.Vision from { given } fails { map.hour.Withheld } {
+    let made = given.result(.Vision)?.vision.view_of()
+    made[0]
+}
+
+/// Another number whenever the vision was made anew.
+pub fn LayerGiven.version_of_vision(given: LayerGiven) -> u64 { if given.earlier.slot(.Vision) is .Some(slot) { slot.version } else { 0 } }
+
+pub fn LayerGiven.naval(given: LayerGiven) -> view map.layers.political.Naval from { given } fails { map.hour.Withheld } {
+    let made = given.result(.Naval)?.naval.view_of()
+    made[0]
+}
+
+pub fn LayerGiven.engagements(given: LayerGiven) -> view map.reads.Engagements from { given } fails { map.hour.Withheld } {
+    let made = given.result(.Engagements)?.engagements.view_of()
+    made[0]
+}
+
+pub fn LayerGiven.relations(given: LayerGiven) -> view map.layers.counters.Relations from { given } fails { map.hour.Withheld } {
+    let made = given.result(.Relations)?.relations.view_of()
+    made[0]
+}
+
+pub fn LayerGiven.rails(given: LayerGiven) -> view map.layers.infrastructure.Rails from { given } fails { map.hour.Withheld } {
+    let made = given.result(.Rails)?.rails.view_of()
+    made[0]
+}

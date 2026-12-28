@@ -1,0 +1,249 @@
+/// Every country's fleets, their task forces and their ships.
+namespace collector.world.map
+
+priv const FLEETS: record.tables.Table = .Fleets
+priv const TASK_FORCES: record.tables.Table = .TaskForces
+priv const SHIPS: record.tables.Table = .Ships
+
+pub struct ForceTables {
+    pub fleets: collector.projection.Told<record.tables.domains.naval.FleetRow>
+    pub task_forces: collector.projection.Told<record.tables.domains.naval.TaskForceRow>
+    pub ships: collector.projection.Told<record.tables.domains.naval.ShipRow>
+}
+
+/// What a row is made from besides its texts, which are its record.
+@derive(Copy, Eq)
+priv struct FleetNote { owner: u32, home_base: u32, leader: Option<u64>, has_name: bool }
+/// `experience` as the recording keeps it, so that less than a step makes no row.
+@derive(Copy, Eq)
+priv struct ShipNote {
+    task_force: u64
+    strength: i64
+    organisation: i64
+    experience: i64
+    category: u32
+    sunk_convoys: i32
+    class_id: i32
+    acquired_manpower: Option<i32>
+    required_manpower: Option<i32>
+    has_name: bool
+    naming: Option<Naming>
+}
+@derive(Copy, Eq)
+priv struct Naming { kind: i32, order: i32, ordered: u8, programmatic: u8, equipment: Option<u64> }
+
+pub struct Forces {
+    /// The tables that this build of the game withholds something from.
+    pub withheld: collector.memory.Withheld
+    /// The hooks stand which see a ship's crew change (K17 sets it before each `read`: `collector.core.is_watched(.Crews)`). Without them another thread of the game may be writing a crew while we read it, and as in Rust the crews are
+    /// missing then. A watch can't tell that itself, for a blind one counts as touched at the look that asks.
+    pub has_crews: bool
+    priv hour: i32
+    priv afloat: Afloat
+    priv counted: Counted
+    /// The hour was walked through the game itself, because the picture had a refusal in it. Then `afloat` has all ships as one group.
+    priv is_walked: bool
+    /// Whether the rows that are kept have the crews in them.
+    priv had_crews: bool
+    priv went: engine.ship.FleetCapture
+    priv held_fleets: collector.projection.Held<FleetNote>
+    priv kept_task_forces: collector.projection.Rows<record.tables.domains.naval.TaskForceRow>
+    priv held_ships: collector.projection.Held<ShipNote>
+}
+/// What the count came across, in its order. `ships` has of each only who it is: its reference, its task force, its class and its place there.
+struct Counted {
+    fleets: Vec<engine.ship.FleetRow> = []
+    fleet_names: Vec<u8> = []
+    task_forces: Vec<engine.ship.TaskForceRow> = []
+    met: Vec<engine.ship.CensusVisit> = []
+    tasks: Vec<engine.ship.TaskForceFields> = []
+    ships: Vec<engine.ship.ShipRow> = []
+    /// Where each ship lies.
+    places: Vec<u64> = []
+}
+fn Counted.clear_forces(mut counted: Counted) {
+    counted.fleets.clear()
+    counted.fleet_names.clear()
+    counted.task_forces.clear()
+    counted.met.clear()
+    counted.tasks.clear()
+}
+priv fn no_capture() -> engine.ship.FleetCapture { engine.ship.FleetCapture { fleets: .Unavailable(NOT_READ), task_forces: .Unavailable(NOT_READ), ships: .Unavailable(NOT_READ) } }
+pub fn Forces.new() -> Forces {
+    Forces {
+        withheld: collector.memory.Withheld.nothing(), has_crews: false, hour: 0, afloat: Afloat.new(), counted: Counted {}, is_walked: false, had_crews: false, went: no_capture()
+        held_fleets: collector.projection.Held.new(), kept_task_forces: collector.projection.Rows.new(), held_ships: collector.projection.Held.new()
+    }
+}
+
+/// Behind the closed gate. This is the one walk over everything that floats. What it met stands in lists until the next `read`, for the repairs (K12) and the models of ships (K10), so nobody walks it a second time. Answers how the three
+/// tables went, which both want to know.
+///
+///     forces.has_crews = collector.core.is_watched(.Crews)
+///     let went = forces.read(at, mut times)
+///     repairs.read(at, forces.met(), forces.pointers(), forces.ships(), went, is_followed, mut times)
+///     models.walk(at, forces.pointers(), forces.ships(), forces.tasks(), went.ships, mut times)
+///
+/// **Cost:** the pass of the hour compares the plain fields of every fleet, task force and ship and the text of its name. Here a fleet and two pieces of each task force are asked for, and only what is another one is walked (`Afloat`).
+pub fn Forces.read(mut forces: Forces, at: collector.projection.At, mut times: collector.timing.TableTimes) -> engine.ship.FleetCapture needs { collector.core.Reading } {
+    forces.hour = at.hour
+    // The clock of the tables knows no parts of a walk, so what fleets and task forces took counts for the ships, by far the most of it.
+    times.timed(SHIPS) { mut _inner => forces.walk(at.game) }
+    forces.went.clone()
+}
+priv fn Forces.walk(mut forces: Forces, state: u64) needs { engine.memory.Game } {
+    if forces.is_walked || forces.had_crews != forces.has_crews {
+        forces.afloat.forget()
+        forces.counted = Counted {}
+        forces.is_walked = false
+        forces.had_crews = forces.has_crews
+    }
+    let own = collector.memory.Withheld.nothing()
+    let looked = own.reading(SHIPS, { => try forces.afloat.look(state) })
+    forces.withheld.add(own)
+    if looked is .Ok(moved) {
+        forces.afloat.lay_out(moved, mut forces.counted)
+        forces.went = engine.ship.FleetCapture { fleets: .Rows(forces.counted.fleets.len()), task_forces: .Rows(forces.counted.task_forces.len()), ships: .Rows(forces.counted.ships.len()) }
+        return
+    }
+    forces.walk_the_game(state)
+}
+/// Says of each table by itself what is left of it.
+fn Forces.walk_the_game(mut forces: Forces, state: u64) needs { engine.memory.Game } {
+    let (fleets, fleet_names, task_forces): (Vec<engine.ship.FleetRow>, Vec<u8>, Vec<engine.ship.TaskForceRow>) = ([], [], [])
+    let (met, tasks): (Vec<engine.ship.CensusVisit>, Vec<engine.ship.TaskForceFields>) = ([], [])
+    let (rows, places, naming): (Vec<engine.ship.ShipRow>, Vec<u64>, engine.ship.FleetShipNaming) = ([], [], engine.ship.FleetShipNaming.new())
+    let has_crews = forces.has_crews
+    let phases = Phases.new([FLEETS, TASK_FORCES, SHIPS])
+    let walk = forces.withheld.reading(FLEETS, { =>
+        let walk = engine.ship.Fleet.walk_timed_with_management_and_names(state, mut fleets, mut task_forces, mut rows, { phase => phases.turn(phase) }, { address, mut _row => places.push(address) }, mut fleet_names
+            { visit => if visit is .TaskForceFields(fields) { tasks.push(fields) } else { met.push(visit) } }, mut naming, { => if has_crews { Option<(u64, u64)>.Some((0, 0)) } else { Option<(u64, u64)>.None } })
+        let _ = phases.turn(0)
+        walk
+    })
+    phases.note(mut forces.withheld)
+    // Ships that were refused are gone from their list, and so are their addresses: whoever goes through both finds a pair at each place.
+    places.truncate(rows.len())
+    forces.went = walk.capture.clone()
+    forces.counted = Counted { fleets: move fleets, fleet_names: move fleet_names, task_forces: move task_forces, met: move met, tasks: move tasks, ships: rows.clone(), places: move places }
+    forces.is_walked = true
+    forces.afloat.keep_walked(move rows, move naming)
+}
+
+priv fn text_at(bytes: [u8], span: engine.memory.Span) -> [u8] from { bytes } { bytes[span.start..span.start + span.length] }
+/// The tables of the hour that was read last. Once for each `read`. The names of a ship are a record of its note, so a ship as it was costs a comparison.
+pub fn Forces.tell(mut forces: Forces, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> ForceTables needs { collector.core.Afterwards } {
+    let hour = forces.hour
+    let counted = std.mem.replace(mut forces.counted, Counted {})
+    let names = counted.fleet_names.view_of()
+    let fleets = times.timed(FLEETS) { mut _inner =>
+        forces.held_fleets.tell_noted(stretch.at(FLEETS, hour), forces.went.fleets, counted.fleets, { row, mut record =>
+            if row.name_known { record.text(names[row.name_start..row.name_start + row.name_len]) }
+            (uint.U128.from_u64(row.id), .Some(FleetNote { owner: row.owner, home_base: row.home_base, leader: row.leader, has_name: row.name_known }))
+        }, { row => record.tables.domains.naval.FleetRow {
+            id: row.id, owner: row.owner, home_base: row.home_base
+            name: .Value(if row.name_known { .Some(names[row.name_start..row.name_start + row.name_len].to_vec()) } else { .None })
+            leader: .Value(row.leader)
+        } })
+    }
+    let task_forces = times.timed(TASK_FORCES) { mut _inner =>
+        let all: Vec<record.tables.domains.naval.TaskForceRow> = [record.tables.domains.naval.TaskForceRow {
+            id: one.id, fleet: one.fleet, roster_owner: one.roster_owner, logical_owner: one.logical_owner, expeditionary_owner: one.expeditionary_owner
+            province: one.province, mission: one.mission, route_count: one.route_count, combat_references: one.combat_references
+        } for one in counted.task_forces]
+        forces.kept_task_forces.tell(stretch.at(TASK_FORCES, hour), forces.went.task_forces, move all)
+    }
+    forces.counted = move counted
+    let ships = times.timed(SHIPS) { mut _inner => forces.tell_ships(stretch.at(SHIPS, hour)) }
+    ForceTables { fleets, task_forces, ships }
+}
+/// A copy that can't be read as the game was costs the ships this hour, and the next one begins with nothing.
+priv fn Forces.tell_ships(mut forces: Forces, moment: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.naval.ShipRow> needs { exe.sites.Sites, engine.memory.Known } {
+    if !forces.is_walked && forces.went.ships is .Rows(_) {
+        if (try forces.afloat.take_ships(forces.has_crews)) is .Err(refused) {
+            forces.afloat.forget()
+            forces.went.ships = .Unavailable(refused.why.clone())
+        }
+    }
+    // Out of the way, so that the rows can be looked at while what was told changes.
+    let held = std.mem.replace(mut forces.held_ships, collector.projection.Held.new())
+    let shelf = forces.afloat.shelf.view_of()
+    let rows: Vec<(u64, u64)> = []
+    for group in forces.afloat.order { for i in 0..shelf[group.to_u64()].rows.len() { rows.push((group.to_u64(), i)) } }
+    let told = held.tell_noted(moment, forces.went.ships, rows
+        { at, mut record => ship_note(shelf[at.0].rows[at.1], shelf[at.0].naming, mut record) }
+        { at => ship_of(shelf[at.0].rows[at.1], shelf[at.0].naming) })
+    forces.held_ships = move held
+    told
+}
+priv fn ship_note(row: engine.ship.ShipRow, texts: engine.ship.FleetShipNaming, mut record: collector.projection.Record) -> (uint.U128, Option<ShipNote>) {
+    if row.name is .Some(span) { record.text(text_at(texts.ship_names, span)) }
+    let naming: Option<Naming> = .None
+    if row.naming is .Some(own) {
+        record.text(text_at(texts.ship_overrides, own.override_name))
+        naming = .Some(Naming { kind: own.kind, order: own.order, ordered: own.ordered, programmatic: own.programmatic, equipment: own.equipment })
+    }
+    (uint.U128.from_u64(row.id), .Some(ShipNote {
+        task_force: row.task_force
+        strength: row.strength
+        organisation: row.organisation
+        experience: row.experience - row.experience % EXPERIENCE_STEP
+        category: row.category
+        sunk_convoys: row.sunk_convoys
+        class_id: row.class_id
+        acquired_manpower: row.acquired_manpower
+        required_manpower: row.required_manpower
+        has_name: row.name.is_some()
+        naming
+    }))
+}
+/// The step of `ShipRow.experience`, towards zero.
+priv const EXPERIENCE_STEP: i64 = 1000
+priv fn ship_of(row: engine.ship.ShipRow, texts: engine.ship.FleetShipNaming) -> record.tables.domains.naval.ShipRow {
+    let name: Option<Vec<u8>> = if row.name is .Some(span) { .Some(text_at(texts.ship_names, span).to_vec()) } else { .None }
+    let naming: Option<record.tables.domains.naval.ShipNamingOperands> = .None
+    if row.naming is .Some(own) {
+        naming = .Some(record.tables.domains.naval.ShipNamingOperands { kind: own.kind, order: own.order, ordered: own.ordered, override_name: text_at(texts.ship_overrides, own.override_name).to_vec(), programmatic: own.programmatic, equipment: own.equipment })
+    }
+    record.tables.domains.naval.ShipRow {
+        id: row.id
+        task_force: row.task_force
+        strength: row.strength
+        organisation: row.organisation
+        experience: row.experience
+        category: row.category
+        sunk_convoys: row.sunk_convoys
+        class_id: row.class_id
+        acquired_manpower: .Value(row.acquired_manpower)
+        required_manpower: .Value(row.required_manpower)
+        name: .Value(move name)
+        naming: .Value(move naming)
+    }
+}
+pub fn Forces.missed(mut forces: Forces, stretch: collector.projection.Stretch, at: collector.projection.At, why: str) -> ForceTables {
+    ForceTables {
+        fleets: forces.held_fleets.missed(FLEETS, stretch.at(FLEETS, at.hour), at.is_forced, why)
+        task_forces: forces.kept_task_forces.missed(TASK_FORCES, stretch.at(TASK_FORCES, at.hour), at.is_forced, why)
+        ships: forces.held_ships.missed(SHIPS, stretch.at(SHIPS, at.hour), at.is_forced, why)
+    }
+}
+pub fn Forces.forget(mut forces: Forces) {
+    forces.afloat.forget()
+    forces.counted = Counted {}
+    forces.is_walked = false
+    forces.went = no_capture()
+    forces.held_fleets.forget()
+    forces.kept_task_forces.forget()
+    forces.held_ships.forget()
+}
+
+pub fn Forces.each_picture(mut forces: Forces, visit: (mut collector.raw.Picture) -> ()) { forces.afloat.each_picture(visit) }
+
+/// The ships that the last `read` found, in the game's order, lent until the next one: who each is (`Counted`), for its other fields are read once the gate is open. They count only when `went.ships` was `.Rows`.
+pub fn Forces.ships(forces: Forces) -> [engine.ship.ShipRow] from { forces } { forces.counted.ships.view_of() }
+/// Where each of them lies, in the same order.
+pub fn Forces.pointers(forces: Forces) -> [u64] from { forces } { forces.counted.places.view_of() }
+/// Countries, fleets and task forces, as the count met them: each before what belongs to it.
+pub fn Forces.met(forces: Forces) -> [engine.ship.CensusVisit] from { forces } { forces.counted.met.view_of() }
+/// The fields of the task forces. These aren't in `met`.
+pub fn Forces.tasks(forces: Forces) -> [engine.ship.TaskForceFields] from { forces } { forces.counted.tasks.view_of() }

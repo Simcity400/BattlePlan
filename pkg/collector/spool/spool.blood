@@ -1,0 +1,270 @@
+/// Writes the recording while the game runs: the spool, from which a recorder that was stopped goes on, and the journal, from which the
+/// recording is made.
+///
+/// The reader fills an `Hour` with what the units tell and hands it over (hour.blood). It is moved, never copied: the core's frame holds only its
+/// number. The spool's thread takes it from there and alone touches the disk.
+///
+/// Nobody waits for the disk but that thread. The hours that wait (queue.blood), what the writer has to say (status.blood), and what it writes with (writer.blood) are three
+/// values of the DLL, and only the last one is held while a file is written; no other thread asks for that one. So `hand_over`, `heard`, `ask` and `status_fields` never take longer than a list or a text.
+/// A trap ends the value in which it happens: who asks for one of the first two then finds none, and who asks for the writer hears that it is lost. So `close` and `status_fields` come through whatever has trapped, and C closes the files that a lost writer held.
+///
+/// Everything that asks the core for something stands in this file. The others can be tested without it.
+namespace collector.spool
+
+/// What whoever writes may use. The doors of `collector.core.write`, `between` and `write_end` provide it.
+pub bundle Writing = { collector.core.Win, collector.core.Core, collector.core.Rehearsal, collector.slots.Native, record.file.Reading, sys.files.Native, std.sys.Clock }
+
+priv const WRITER: collector.slots.Sole<Writer> = collector.slots.Sole.at(.SpoolWriter)
+
+priv const NOT_OPEN: str = "no recording is open"
+
+/// Once, in `collector.capture.open`, behind `History.read` and before any hook stands. Nothing is written yet: a campaign's folder and its files come with
+/// its first hour.
+pub fn open(session: collector.core.Session, move history: History) needs { collector.slots.Native, std.sys.Fs } fails { collector.core.Failure } {
+    let read = try session_of(session)
+    match read {
+        .Ok(own) => open_with(session, own, move history)?
+        .Err(why) => {
+            history.close()
+            fail why
+        }
+    }
+}
+priv fn open_with(session: collector.core.Session, own: record.records.Session, move history: History) needs { collector.slots.Native, std.sys.Fs } fails { collector.core.Failure } {
+    let writer = Writer.new(session.config.output_dir, own, move history)
+    let has_queue = QUEUE.open(Queue.new(session.start.identity))
+    let has_said = has_queue && SAID.open(Said.new())
+    if !has_said {
+        if has_queue { QUEUE.close() }
+        writer.close()
+        fail collector.core.Failure { why: "no memory for the hours that wait to be written" }
+    }
+    collector.slots.Slot.SpoolNews.store(0)
+    if WRITER.open(move writer) is .Some(refused) {
+        refused.close()
+        SAID.close()
+        QUEUE.close()
+        fail collector.core.Failure { why: "no memory for the writer of the recording" }
+    }
+}
+
+/// The kinds of commands of this build, for the first packet of every world: `Commands.catalog()`, asked before `collector.workers.commands.open`. Whoever
+/// has no commands doesn't call it.
+pub fn name_commands(kinds: [record.records.CommandKind]) needs { collector.slots.Native } {
+    let held = WRITER.take() catch { _ => return }
+    held.value.line.kinds = kinds.to_vec()
+    WRITER.give_back(move held)
+}
+
+/// What the game had loaded, compared with what the recorder expected. Once, before the first hour is handed over, for a session stands in the file with its
+/// proof. `Unverified` is recorded like any other: the hours are the game's, and only what is read from its files is withheld. False for `Unchecked`, and when an hour is there already.
+pub fn verify(verification: record.identity.Verification) -> bool needs { collector.slots.Native } { QUEUE.with({ mut queue => queue.verify(verification) }) ?? false }
+
+/// Hands the hour to the writer and says so to the core, whose failure witness names it from now on. The last call of a capture before `.Staged`. False
+/// when there is no memory, no clock or no recording: then nothing in it counts as told, and every unit forgets. An hour that the core
+/// throws away afterwards, because its world is gone, is told as missing with the next one.
+pub fn hand_over(move hour: Hour) -> bool needs { collector.core.Core, collector.slots.Native } {
+    if !(hour.given(.Clock) is .Whole(_)) { return false }
+    let given: Option<Hour> = .Some(move hour)
+    let pushed = QUEUE.with { mut queue =>
+        let number = queue.push(mut given)
+        if number is .Some(own) && !collector.core.stand([queue.witness()]) {
+            queue.take_back(own)
+            number = .None
+        }
+        number
+    } ?? .None
+    let .Some(number) = pushed else {
+        end_without_queue()
+        return false
+    }
+    let frame = std.bytes.Bytes.with_capacity(FRAME_BYTES)
+    frame.push_u64_le(number)
+    if collector.core.stage(frame) { return true }
+    let _ = QUEUE.with { mut queue =>
+        queue.take_back(number)
+        stand(queue)
+    }
+    false
+}
+/// The reader had the clock of an hour and couldn't read the rest, or couldn't hand it over. The core counts that hour; this says whose it is, in case nobody ever reads another one of that world.
+pub fn name_world(world: u64, campaign: [u8], load_signal: i64) needs { collector.slots.Native } {
+    let _ = QUEUE.with { mut queue => queue.name_world(Whose { world, campaign: campaign.to_vec(), load_signal }) }
+}
+/// Behind an answer of `.None`: when a trap has ended the list, every hour from here on would be refused without a word, so the recording ends by name.
+priv fn end_without_queue() needs { collector.core.Core, collector.slots.Native } { if QUEUE.is_lost() { collector.core.missing("the hours that wait to be written") } }
+/// False when a trap has ended that list.
+pub fn is_whole() -> bool needs { collector.slots.Native } { !QUEUE.is_lost() }
+/// A frame of the core is the number of its hour.
+priv const FRAME_BYTES: u64 = 8
+
+/// `collector.capture.write`: the hour that this frame names. False ends the recording, and only what no later hour can mend does that. An hour that the disk
+/// refused is a gap in the recording, with the reason, and true.
+pub fn write(frame: [u8]) -> bool needs { Writing } {
+    if frame.len() != FRAME_BYTES { return false }
+    let number = std.bytes.load_u64_le(frame, 0)
+    let found = QUEUE.with({ mut queue => queue.take(number) }) ?? .None
+    let .Some(taken) = found else {
+        end_without_queue()
+        return true
+    }
+    let parked = taken.hour
+    // Whatever becomes of it, nothing of the hour is left behind.
+    defer let_go_of(parked)
+    let held = WRITER.take() catch { gone => return gone == .Closed }
+    let goes_on = write_with(mut held.value, move taken)
+    WRITER.give_back(move held)
+    // In a turn of its own and never here: what traps there may not cost the hours that still wait.
+    if goes_on && is_wanted() { collector.core.wake_spool() }
+    goes_on
+}
+/// Whether the writer has to have a turn at once, for the players' list is half full. Asked behind every hour that is written, for at top speed a hundred of them go by between two turns, and by `collector.runtime` ten times a second. The list has room for ten full hours.
+pub fn is_wanted() -> bool needs { collector.slots.Native } { collector.workers.commands.is_half_full() }
+priv fn write_with(mut writer: Writer, move taken: Taken) -> bool needs { Writing } {
+    let given: Option<Taken> = .Some(move taken)
+    let placed = writer.place(mut given)
+    if placed.seen is .Some(seen) {
+        let _ = QUEUE.with { mut queue =>
+            queue.see(seen)
+            stand(queue)
+        }
+    }
+    if !placed.goes_on {
+        let _ = pass_on(mut writer)
+        return false
+    }
+    let done = writer.write_placed()
+    // Without this call the core counts the hour as lost, and so it is.
+    if done.is_written { collector.core.frame_is_written() }
+    let _ = QUEUE.with { mut queue =>
+        queue.settle(done.is_written, done.safe)
+        stand(queue)
+    }
+    let is_told = pass_on(mut writer)
+    take_turn(mut writer)
+    is_told
+}
+priv fn let_go_of(parked: Parked) { let _ = parked.take() }
+
+/// Has the failure witness say how things stand now. Without memory for it, what was said before still stands.
+priv fn stand(queue: Queue) needs { collector.core.Core } { let _ = collector.core.stand([queue.witness()]) }
+
+/// Passes on what the writer has to say. False when the core couldn't name a campaign that was refused.
+priv fn pass_on(mut writer: Writer) -> bool needs { collector.core.Core, collector.slots.Native } {
+    let news = writer.take_news()
+    for line in news.lines { collector.core.step(line, .None) }
+    if news.begins_anew || !news.tables.is_empty() {
+        let _ = SAID.with { mut heard => heard.add(news.begins_anew, news.tables) }
+        collector.slots.Slot.SpoolNews.store(1)
+    }
+    let .Some(refused) = news.refused else { return true }
+    collector.core.refuse_campaign(refused) catch { collector.core.Failure { why } => {
+        collector.core.step(why, .None)
+        return false
+    } }
+    true
+}
+
+/// What can wait until the hour is written, and the status.
+priv fn take_turn(mut writer: Writer) needs { Writing } {
+    let progress = writer.turn()
+    let _ = SAID.with { mut said => said.progress = progress.clone() }
+}
+
+/// `collector.capture.between`: takes what the players did, writes it, and answers what the recorder has asked for. False ends the recording: nobody can record into
+/// this folder, or a campaign that was refused couldn't be named.
+pub fn between() -> bool needs { Writing } {
+    let taken = lend() catch { gone => return gone == .Closed }
+    let is_new = collector.workers.commands.take(mut taken)
+    let held = WRITER.take() catch { gone => return gone == .Closed }
+    let goes_on = between_with(mut held.value, move taken, is_new)
+    WRITER.give_back(move held)
+    goes_on
+}
+/// The room for what the players did. The writer lies in its place again while they are asked: whoever holds it when something traps has lost it, and with it the end of the recording.
+priv fn lend() -> collector.workers.commands.Taken needs { Writing } fails { collector.slots.Gone } {
+    let proof = QUEUE.with({ mut queue => queue.verification.clone() }) ?? .None
+    let held = WRITER.take()?
+    held.value.learn(proof)
+    let taken = held.value.line.lend()
+    WRITER.give_back(move held)
+    taken
+}
+priv fn between_with(mut writer: Writer, move taken: collector.workers.commands.Taken, is_new: bool) -> bool needs { Writing } {
+    let given: Option<collector.workers.commands.Taken> = .Some(move taken)
+    let next_world = QUEUE.with({ mut queue => queue.next_world() }) ?? .None
+    writer.take_commands(mut given, is_new)
+    let is_kept = writer.write_commands(next_world, false)
+    let over = collector.core.captures().over
+    let due = QUEUE.with({ mut queue => queue.due(over) }) ?? []
+    for question in due {
+        let answer = writer.answer(question.campaign, question.asked)
+        let _ = QUEUE.with { mut queue => queue.answer(question.token, answer) }
+    }
+    let is_told = pass_on(mut writer)
+    take_turn(mut writer)
+    is_kept && is_told
+}
+
+/// `collector.capture.finish`: the last commands, the hours that nobody read, and the end of every campaign, all of it on the disk. The spool's
+/// thread is over by then, and every file is closed afterwards. The core may ask twice; what the first call has written isn't written again.
+///
+/// `stopped` says nothing that the file has to know: the hours behind a stop are missing like all others, and are told so.
+pub fn finish(account: collector.core.Account, stopped: u32) -> bool needs { Writing } {
+    let _ = stopped
+    let taken = lend() catch { gone => return gone == .Closed }
+    // Asked a second time it answers false: the end is written then without the last commands.
+    let is_new = collector.workers.commands.end(mut taken)
+    let held = WRITER.take() catch { gone => return gone == .Closed }
+    let is_whole = finish_with(mut held.value, account, move taken, is_new)
+    WRITER.give_back(move held)
+    is_whole
+}
+priv fn finish_with(mut writer: Writer, account: collector.core.Account, move taken: collector.workers.commands.Taken, is_new: bool) -> bool needs { Writing } {
+    let given: Option<collector.workers.commands.Taken> = .Some(move taken)
+    let left = QUEUE.with({ mut queue => queue.take_rest() }) ?? []
+    let worlds = QUEUE.with({ mut queue => queue.last_worlds() }) ?? []
+    writer.take_commands(mut given, is_new)
+    let is_whole = writer.finish(left, worlds, collector.core.hours_left(), account.lost, account.world)
+    if is_whole {
+        let _ = QUEUE.with { mut queue =>
+            queue.seen = .None
+            stand(queue)
+        }
+    }
+    let is_told = pass_on(mut writer)
+    take_turn(mut writer)
+    is_whole && is_told
+}
+
+/// `collector.capture.close`. Lets go of every file that is still open: when a start has failed, `finish` is never called. A second time it does nothing.
+pub fn close() needs { collector.slots.Native, std.sys.Fs } {
+    let _ = QUEUE.with { mut queue => queue.take_rest().len() }
+    QUEUE.close()
+    SAID.close()
+    if WRITER.close() is .Some(writer) { writer.close() }
+}
+
+/// What the recorder may ask while we record.
+@derive(Copy, Eq)
+pub enum Asked {
+    /// The campaign was left: end its segment, with all of it on the disk. Refused when it was loaded again since `load_signal`.
+    Close { load_signal: Option<i64> }
+    /// Let go of its recording's file for a moment.
+    Lend
+    /// The same, and only when the campaign isn't being recorded.
+    Release
+    /// Hold the file again, after one of these two.
+    TakeBack
+}
+@derive(Eq)
+pub enum Answered { Waits, Done, Refused(str) }
+
+/// Asks for the campaign, or how far that is. The spool's thread does it, once every hour that was handed over before is written, so the first answer is
+/// always `.Waits`: ask again with the same `token`. After another answer the token is forgotten.
+pub fn ask(token: str, campaign: str, asked: Asked) -> Answered needs { collector.core.Core, collector.slots.Native } {
+    let begun = collector.core.captures().begun
+    let answer = QUEUE.with({ mut queue => queue.ask(token, campaign, asked, begun) }) ?? .Refused(NOT_OPEN)
+    if answer is .Waits { collector.core.wake_spool() }
+    answer
+}

@@ -1,0 +1,302 @@
+/// The plate of a side: its fleet, how many ships of each kind it has, and the way into each editor. And the menu in which another fleet is chosen.
+namespace app.simulator
+
+priv const TYPICAL: str = "Typical Enemies"
+priv const NO_FLEET: str = "No Fleet"
+priv const NONE: str = "None"
+priv const SEARCH_FORCES: str = "Search Task Forces"
+priv const SEARCH_COUNTRIES: str = "Search Countries"
+/// The kinds of ships in the roster, in the order of their colours.
+const ROSTER: [naval.setup.Role; 4] = [.Carrier, .Capital, .Screen, .Submarine]
+
+fn panel_icon(panel: settings.simulator.Panel) -> draw.icons.Icon {
+    match panel {
+        .Forces => .Ship
+        .Designs => .Edit
+        .Research => .Flask
+        .Doctrine => .Medal
+        .Admiral => .Person
+        .Spirits => .Flag
+        .Planes => .Plane
+        .Situation => .Eye
+    }
+}
+@overflow(wrap)
+fn ships_of(side: naval.setup.Side) -> u32 {
+    let count: u32 = 0
+    for nation in side.nations { for force in nation.forces { for group in force.ships { count += group.count } } }
+    count
+}
+
+// What the plate says of a side. It is worked out when the battle, the catalogue or the chosen country is another, and stays while an hour is played.
+
+/// `counts`: ships of each kind of `ROSTER`. `summaries` and `emblems`: the words and the picture of each editor, in the order of `Panel.ALL`.
+@derive(Eq)
+struct SideSums { ships: u32, counts: [u32; 4], summaries: Vec<str>, emblems: Vec<Option<str>> }
+
+@overflow(wrap)
+priv fn count_roles(side: naval.setup.Side, catalogue: naval.setup.Catalogue) -> [u32; 4] {
+    let counts: [u32; 4] = [0; 4]
+    for nation in side.nations {
+        let roles = [catalogue.role(design) for design in nation.designs]
+        for force in nation.forces {
+            for group in force.ships {
+                if group.design >= roles.len() { continue }
+                for at in 0..ROSTER.len() { if roles[group.design] == .Some(ROSTER[at]) { counts[at] += group.count } }
+            }
+        }
+    }
+    counts
+}
+priv fn several(count: u64, one: str, many: str) -> str { if count == 0 { NONE } else { "${naval.setup.wording.count(count.to_u32())} ${if count == 1 { one } else { many }}" } }
+priv fn researched(nation: naval.setup.Nation, catalogue: naval.setup.Catalogue) -> u64 {
+    let known: u64 = 0
+    for held in catalogue.technologies { if nation.technologies.contains(held.item.key) { known += 1 } }
+    known
+}
+priv fn active_spirits(nation: naval.setup.Nation, catalogue: naval.setup.Catalogue) -> u64 {
+    let active = nation.bonuses.len()
+    if nation.ideas.is_empty() { return active }
+    for held in catalogue.spirits { if nation.ideas.contains(held.item.key) && !nation.bonuses.contains(held.item.key) { active += 1 } }
+    active
+}
+@overflow(wrap)
+priv fn planes_of(side: naval.setup.Side) -> i32 {
+    let planes: i32 = 0
+    for nation in side.nations { for group in nation.planes { planes += group.planes } }
+    planes
+}
+priv fn grand_doctrine(nation: naval.setup.Nation, catalogue: naval.setup.Catalogue) -> Option<view naval.setup.GrandDoctrine> from { catalogue } {
+    if nation.doctrine.grand is .Some(key) { for at in 0..catalogue.grand_doctrines.len() { if catalogue.grand_doctrines[at].item.key == key { return .Some(catalogue.grand_doctrines[at]) } } }
+    .None
+}
+fn summary(side: naval.setup.Side, chosen: u64, panel: settings.simulator.Panel, catalogue: naval.setup.Catalogue) -> str {
+    if chosen >= side.nations.len() { return NONE }
+    let nation: view naval.setup.Nation = side.nations[chosen]
+    match panel {
+        .Forces => {
+            let count: u64 = 0
+            for own in side.nations { count += own.forces.len() }
+            several(count, "Task Force", "Task Forces")
+        }
+        .Designs => several(nation.designs.len(), "Design", "Designs")
+        .Research => "${researched(nation, catalogue)} Of ${catalogue.technologies.len()} Researched"
+        .Doctrine => if grand_doctrine(nation, catalogue) is .Some(held) { held.item.name.clone() } else { NONE }
+        .Admiral => if side.commander.title() is .Some(title) { "$title \u{b7} Level ${side.commander.level}" } else { NONE }
+        .Spirits => several(active_spirits(nation, catalogue), "Active", "Active")
+        .Planes => several(std.num.max(planes_of(side), 0).to_u64(), "Plane", "Planes")
+        .Situation => several(side.convoys().to_u64(), "Convoy", "Convoys")
+    }
+}
+/// The picture of the first design that does one of these things, the first of them first.
+priv fn ship_picture(nation: naval.setup.Nation, wanted: [naval.setup.Role; 4], catalogue: naval.setup.Catalogue) -> Option<str> {
+    let roles = [catalogue.role(design) for design in nation.designs]
+    for role in wanted {
+        for at in 0..roles.len() { if roles[at] == .Some(role) { if hull_icon(catalogue, nation.designs[at]) is .Some(icon) { return .Some(icon) } } }
+    }
+    .None
+}
+fn emblem(side: naval.setup.Side, chosen: u64, panel: settings.simulator.Panel, catalogue: naval.setup.Catalogue) -> Option<str> {
+    if chosen >= side.nations.len() { return .None }
+    let nation: view naval.setup.Nation = side.nations[chosen]
+    match panel {
+        .Forces => ship_picture(nation, [.Capital, .Carrier, .Screen, .Submarine], catalogue)
+        .Designs => ship_picture(nation, [.Carrier, .Screen, .Capital, .Submarine], catalogue)
+        .Doctrine => if grand_doctrine(nation, catalogue) is .Some(held) { held.item.icon.clone() } else { .None }
+        .Admiral => side.commander.portrait.clone()
+        .Spirits => {
+            for held in catalogue.spirits { if held.item.icon is .Some(icon) { if nation.holds(held.item.key) { return .Some(icon.clone()) } } }
+            .None
+        }
+        .Planes => {
+            if nation.planes.is_empty() { return .None }
+            if catalogue.plane(nation.planes[0]) is .Some(plane) { plane.item.icon.clone() } else { .None }
+        }
+        .Research => {
+            let at = catalogue.technologies.len()
+            while at > 0 {
+                at -= 1
+                let held: view naval.setup.Named = catalogue.technologies[at].item
+                if held.icon is .Some(icon) { if nation.technologies.contains(held.key) { return .Some(icon.clone()) } }
+            }
+            .None
+        }
+        .Situation => .None
+    }
+}
+fn SideSums.of(side: naval.setup.Side, chosen: u64, catalogue: naval.setup.Catalogue) -> SideSums {
+    SideSums {
+        ships: ships_of(side), counts: count_roles(side, catalogue)
+        summaries: [summary(side, chosen, panel, catalogue) for panel in settings.simulator.Panel.ALL]
+        emblems: [emblem(side, chosen, panel, catalogue) for panel in settings.simulator.Panel.ALL]
+    }
+}
+
+// The plate.
+
+fn fleet_trigger(side: u64) -> draw.marks.Key { page_part("fleet").child(side) }
+fn panel_key(side: u64, panel: settings.simulator.Panel) -> draw.marks.Key { page_part("panel").child((side, panel.name())) }
+/// `side`: 0 for the user's own, 1 for the enemy.
+fn SimulatorPage.side_plate(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk, side: u64) needs { draw.text.Measure } {
+    let shown = desk.sim.view().panel
+    app.pages.group(mut m) { mut m =>
+        page.fleet_row(mut m, desk, side)
+        line_across(mut m)
+        page.roster(mut m, desk, side)
+        for at in 0..settings.simulator.Panel.ALL.len() {
+            line_across(mut m)
+            let panel = settings.simulator.Panel.ALL[at]
+            let is_current = shown == .Some((side.to_u8(), panel))
+            let key = panel_key(side, panel)
+            let pad = m.kit.c.simulator_scrub_pad
+            let hit = app.menus.Hit { face: .NavItem { is_current }, said: ui.spoken.choice("${desk.names[side]} ${panel.name()}", is_current, .Open) }
+            let _ = m.hit(key, hit, ui.flex.Style { min_height: .Px(m.kit.c.simulator_side_row_height), padding: ui.flex.sides(pad, 0.0), ..ui.flex.row(pad) }) { mut m =>
+                tile(mut m, art_of(page.sides[side].emblems[at], panel.name()), panel_icon(panel))
+                m.boxed(app.menus.grow(ui.flex.column(0.0))) { mut m =>
+                    m.label(panel.name(), .BodyStrong, m.kit.c.overlay_ink)
+                    quiet_label(mut m, page.sides[side].summaries[at])
+                }
+                m.icon(.ChevronRight, m.kit.c.nav_chevron_size, m.kit.c.quiet_ink)
+            }
+            page.says(key, .Panel(if is_current { .None } else { .Some((side.to_u8(), panel)) }))
+        }
+    }
+    // What the ships came to stands there only beside the battle itself.
+    let .Some(report) = desk.sim.report() else { return }
+    if shown is .Some(_) || vain_meeting(report) is .Some(_) { return }
+    m.space(m.kit.c.simulator_gap)
+    losses(mut m, desk, side)
+}
+priv fn SimulatorPage.fleet_row(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk, side: u64) needs { draw.text.Measure } {
+    let nations: view Vec<naval.setup.Nation> = desk.setup.sides[side].nations
+    let name = if nations.is_empty() { NO_FLEET } else { desk.names[side].clone() }
+    let flags: Vec<value.Art> = []
+    for at in 0..std.num.min(nations.len(), 2) {
+        let country = desk.catalogue.countries.find_index({ held => held.tag == nations[at].tag })
+        if country is .Some(i) { if art_of(desk.catalogue.countries[i].flag, desk.catalogue.countries[i].tag) is .Some(art) { flags.push(art) } }
+    }
+    let pad = m.kit.c.simulator_scrub_pad
+    let hit = app.menus.Hit { face: .NavItem { is_current: false }, said: ui.spoken.button("$CHANGE_FLEET: $name", .Open) }
+    let _ = m.hit(fleet_trigger(side), hit, ui.flex.Style { height: .Px(m.kit.c.simulator_toolbar_height), padding: ui.flex.sides(pad, 0.0), ..ui.flex.row(pad) }) { mut m =>
+        for flag in flags { m.flag(flag, m.kit.c.simulator_head_flag_width, m.kit.c.simulator_head_flag_height) }
+        m.boxed(app.menus.grow(ui.flex.column(0.0))) { mut m =>
+            m.label(name, m.kit.c.heading_font, m.kit.c.overlay_ink)
+            quiet_label(mut m, if side == 0 { "Your Fleet" } else { "Enemy Fleet" })
+        }
+        m.icon(.ChevronDown, m.kit.menu.icon, m.kit.c.quiet_ink)
+    }
+    page.on(fleet_trigger(side), .Menu(.Fleet(side.to_u8())))
+}
+priv fn SimulatorPage.roster(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk, side: u64) needs { draw.text.Measure } {
+    let sums = page.sides[side].clone()
+    let total = naval.setup.wording.count(sums.ships)
+    m.named(page_part("roster").child(side), .Group, "${desk.names[side]}, $total ships") { mut m =>
+        m.boxed(ui.flex.Style { padding: ui.flex.sides(m.kit.c.simulator_scrub_pad, m.kit.space(.Lg)), ..ui.flex.column(m.kit.space(.Md)) }) { mut m =>
+            m.boxed(ui.flex.Style { align: .Baseline, ..ui.flex.row(m.kit.space(.Sm)) }) { mut m =>
+                m.text(total, .FigureTotal, m.kit.c.overlay_ink)
+                quiet(mut m, "Ships")
+                m.filler()
+                if desk.sim.report() is .Some(report) {
+                    m.text(naval.setup.wording.amount(report.sides[side].cost), .DataStrong, m.kit.c.overlay_ink)
+                    quiet(mut m, "Production")
+                }
+            }
+            if sums.counts != [0u32; 4] { roster_bar(mut m, sums.counts) }
+        }
+    }
+}
+/// The kinds of ships as a bar, and what its colours mean in two columns.
+priv fn roster_bar(mut m: app.menus.Menu, counts: [u32; 4]) needs { draw.text.Measure } {
+    m.boxed(ui.flex.Style { height: .Px(m.kit.c.simulator_roster_bar_height), ..ui.flex.row(m.kit.tokens.stroke.hairline) }, { mut m => for at in 0..ROSTER.len() { if counts[at] > 0 { roster_part(mut m, at.to_u8(), counts[at]) } } })
+    let half = draw.marks.midpoint(m.kit.c.simulator_side_width - m.kit.c.simulator_scrub_pad - m.kit.c.simulator_scrub_pad, 0.0)
+    wrapped(mut m, 0.0) { mut m =>
+        for at in 0..ROSTER.len() {
+            if counts[at] == 0 { continue }
+            m.boxed(ui.flex.Style { width: .Px(half), ..ui.flex.row(m.kit.space(.Xs)) }) { mut m =>
+                key_mark(mut m, at.to_u8())
+                quiet(mut m, ROSTER[at].plural())
+                m.text(naval.setup.wording.count(counts[at]), .DataStrong, m.kit.c.overlay_ink)
+            }
+        }
+    }
+}
+
+// The menu with fleets.
+
+/// What the menus of one side remember for as long as the app runs. `year`: of the starting navies. `is_ally`: the next fleet comes beside those who are there. `is_from_game`: the starting navies are listed,
+/// not the recording's task forces. `chosen`: the ids of those that are to be taken.
+struct FleetChoice { year: Option<i32> = .None, is_ally: bool = false, is_from_game: bool = false, chosen: Vec<u64> = [] }
+
+/// A list with the keys of one side. `number`: 0 or 1.
+priv fn fleet_part(side: u64, name: str) -> draw.marks.Key { SimulatorSurface.Fleet(side.to_u8()).key().child(name) }
+/// Whether the fleet comes beside those who are there. Beside nobody it takes the place of the side.
+fn SimulatorPage.adds_ally(page: SimulatorPage, desk: Desk, side: u64) -> bool { !desk.setup.sides[side].nations.is_empty() && page.fleets[side].is_ally }
+/// The year whose navies are listed: the one that was chosen, as long as the game has it, or its first.
+fn SimulatorPage.year_of(page: SimulatorPage, desk: Desk, side: u64) -> i32 {
+    let years: view Vec<i32> = desk.catalogue.years
+    if page.fleets[side].year is .Some(year) { if years.contains(year) { return year } }
+    if years.is_empty() { desk.setup.conditions.year } else { years[0] }
+}
+/// Whether the menu lists what the recording has at this hour.
+fn SimulatorPage.lists_recorded(page: SimulatorPage, desk: Desk, side: u64) -> bool { desk.playhead is .Some(_) && !page.fleets[side].is_from_game }
+fn SimulatorPage.fleet_menu(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk, side: u64) needs { draw.text.Measure } {
+    let years = desk.catalogue.years.view_of()
+    let year = page.year_of(desk, side)
+    if years.len() > 1 {
+        let labels = ["$own" for own in years]
+        page.on(m.segments(fleet_part(side, "years"), app.menus.Segments { name: "Start Year", labels, chosen: years.find_index({ own => own == year }), is_full: true }), .Year(side, years.to_vec()))
+    }
+    let is_ally = page.adds_ally(desk, side)
+    if !desk.setup.sides[side].nations.is_empty() {
+        m.row(m.kit.c.button_gap) { mut m =>
+            m.label(ADD_ALLY, .Body, m.kit.c.overlay_ink)
+            page.on(switch(mut m, fleet_part(side, "ally"), ADD_ALLY, is_ally), .Ally(side))
+        }
+    }
+    if desk.playhead is .Some(_) {
+        let is_recorded = page.lists_recorded(desk, side)
+        page.on(m.segments(fleet_part(side, "from"), app.menus.Segments { name: "Fleets From", labels: ["This Recording", STARTING_NAVIES], chosen: .Some(if is_recorded { 0 } else { 1 }), is_full: true }), .From(side))
+        if is_recorded { return page.recorded_fleets(mut m, desk, side) }
+    }
+    let wanted = page.search(mut m, .Fleet(side.to_u8()), fleet_part(side, "find"), SEARCH_COUNTRIES)
+    m.scroll(fleet_part(side, "list"), m.kit.c.picker_height) { mut m =>
+        if side == 1 && wanted.is_empty() && !desk.catalogue.enemies.is_empty() {
+            m.caption(TYPICAL)
+            for at in 0..desk.catalogue.enemies.len() { page.picks(m.item(fleet_part(side, "enemy").child(at), app.menus.Item { label: desk.catalogue.enemies[at].0.clone() }), .Enemy(at)) }
+            m.caption(STARTING_NAVIES)
+        }
+        for country in desk.catalogue.countries {
+            if !wanted.is_empty() && !game.text.lower(country.name).contains(wanted) { continue }
+            let item = app.menus.Item { label: country.name.clone(), flag: art_of(country.flag, country.tag) }
+            page.picks(m.item(fleet_part(side, "country").child(country.tag), item), .Country(settings.simulator.NavyAsked { side: side.to_u8(), ally: is_ally, tag: country.tag.clone(), year }))
+        }
+    }
+}
+/// The recording's task forces at this hour, of which several can be taken.
+priv fn SimulatorPage.recorded_fleets(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk, side: u64) needs { draw.text.Measure } {
+    let .Some(recorded) = desk.sim.recorded() else { return spinner(mut m) }
+    let wanted = page.search(mut m, .Fleet(side.to_u8()), fleet_part(side, "find fleets"), SEARCH_FORCES)
+    let held: Vec<u64> = []
+    for at in 0..recorded.fleets.len() {
+        let own: view naval.setup.FleetLine = recorded.fleets[at]
+        if wanted.is_empty() || game.text.lower(own.name).contains(wanted) || game.text.lower(own.country).contains(wanted) { held.push(at) }
+    }
+    if held.is_empty() { m.note("No task forces at this hour.") }
+    for gap in recorded.fleet_gaps { m.note(gap.clone()) }
+    let height = m.kit.c.simulator_row_height
+    m.list(fleet_part(side, "fleets"), held.len(), height, draw.marks.midpoint(m.kit.c.picker_height, 0.0)) { mut m, i =>
+        let own: view naval.setup.FleetLine = recorded.fleets[held[i]]
+        let is_chosen = page.fleets[side].chosen.contains(own.id)
+        let place: str = own.area.clone() ?? "In Port"
+        let state = app.menus.RowState { said: ui.spoken.option(own.name, is_chosen, .Open), is_chosen, has_check: true }
+        let row = m.menu_row(fleet_part(side, "fleet").child(own.id), state, ui.flex.Style { height: .Px(height), padding: ui.flex.sides(m.kit.menu.pad_x, 0.0), ..ui.flex.row(m.kit.menu.gap) }) { mut m =>
+            m.boxed(app.menus.grow(ui.flex.column(0.0))) { mut m =>
+                m.label(own.name, .Body, m.kit.c.overlay_ink)
+                quiet_label(mut m, "${own.country} \u{b7} ${naval.setup.wording.count(own.ships)} ships \u{b7} $place")
+            }
+        }
+        page.on(row, .Choose(side, own.id))
+    }
+    let count = page.fleets[side].chosen.len()
+    page.on(small_button(mut m, fleet_part(side, "use fleets"), "Use $count ${if count == 1 { "Task Force" } else { "Task Forces" }}", .Primary, .None, count > 0), .TakeFleets(side))
+}

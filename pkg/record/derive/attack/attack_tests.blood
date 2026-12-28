@@ -1,0 +1,103 @@
+namespace record.derive.attack
+
+/// The country 1 attacks from the province 10 the country 2 in 20. The kind of crossing is given.
+@derive(Copy)
+priv struct Front { crossing: Option<u8>, at_war: bool = true, dark: i64 = 90_000, level: i32 = 2 }
+priv fn unknown<T>(why: str) -> Result<T, record.Invalid> { .Err(record.Invalid { why: why.clone() }) }
+impl AttackInputs for Front {
+    fn controller(of: Front, province: u32) -> Result<u32, record.Invalid> { .Ok(province / 10) }
+    fn same_country(of: Front, first: u32, second: u32) -> Result<bool, record.Invalid> { .Ok(second == 3) }
+    fn at_war(of: Front, target_controller: u32) -> Result<bool, record.Invalid> { .Ok(of.at_war) }
+    fn terrain_attack(of: Front, target: u32) -> Result<i64, record.Invalid> { .Ok(-20_000) }
+    fn commander(of: Front, target: u32) -> Result<Option<Commander>, record.Invalid> { .Ok(.Some(Commander { terrain: .Ok(5_000), river: .Ok(4_000), fort: .Ok(3_000), snow: .Ok(1_000), night: .Ok(4_000) })) }
+    fn crossing(of: Front, from_: u32, to: u32) -> Result<Option<u8>, record.Invalid> { .Ok(of.crossing) }
+    fn has_snow(of: Front, target: u32) -> Result<bool, record.Invalid> { .Ok(true) }
+    fn scalars(of: Front) -> Result<Scalars, record.Invalid> { .Ok(Scalars { river: [.Ok(1_000), .Ok(2_000)], fort: [.Ok(2_000), .Ok(1_000)], snow: .Ok(-5_000), night: .Ok(1_000) }) }
+    fn defines(of: Front) -> Result<AttackDefines, record.Invalid> { .Ok(AttackDefines { river_small: .Ok(-30_000), river_large: .Ok(-60_000), night: .Ok(-50_000), fort: .Ok(-15_000) }) }
+    fn fort_level(of: Front, target: u32) -> Result<i32, record.Invalid> { .Ok(of.level) }
+    fn fort_base(of: Front, target: u32) -> Result<i64, record.Invalid> { .Ok(-15_000) }
+    fn region_weather(of: Front, target: u32) -> Result<Option<[i64; 2]>, record.Invalid> { .Ok(.Some([-10_000, -8_000])) }
+    fn weather_factor(of: Front) -> Result<i64, record.Invalid> { .Ok(50_000) }
+    fn night_factor(of: Front, target: u32) -> Result<i64, record.Invalid> { .Ok(of.dark) }
+    fn night_modifier(of: Front) -> Result<i64, record.Invalid> { .Ok(10_000) }
+    fn enemy_air(of: Front) -> Result<bool, record.Invalid> { unknown("no planes known") }
+}
+priv fn values(front: Front) -> Vec<i64> fails { record.Invalid } {
+    let .Some(shown) = preview(front, 10, 20)? else { return [] }
+    [line.value for line in shown.lines]
+}
+
+test "an attack is worth its ground, river, fort, snow, weather and night, each line for itself" {
+    let .Some(shown) = preview(Front { crossing: .Some(2) }, 10, 20)? else { assert false }
+    assert shown.lines == [Line { kind: TERRAIN, value: -15_000 }, Line { kind: RIVER, value: -25_000 }, Line { kind: FORT, value: -25_000 }, Line { kind: WEATHER, value: -4_000 }, Line { kind: WEATHER, value: -5_000 }, Line { kind: NIGHT, value: -35_000 }]
+    // What nobody knows is told by its name and takes no other line with it.
+    assert shown.refusals.len() == 1 && shown.refusals[0].name == "enemy air" && shown.refusals[0].why == "no planes known"
+    assert values(Front { crossing: .Some(3) })?[1] == -55_000 && values(Front { crossing: .Some(1) })? == [-15_000, -25_000, -4_000, -5_000, -35_000]
+    // Without a known edge there is no snow either, by day no night, and without a fort no fort.
+    assert values(Front { crossing: .None, dark: 80_000, level: 0 })? == [-15_000, -5_000]
+}
+
+test "there is no preview where there would be no attack" {
+    let front = Front { crossing: .None }
+    assert preview(front, 10, 11)? is .None && preview(front, 10, 30)? is .None && preview(front, 0, 20)? is .None && preview(Front { crossing: .None, at_war: false }, 10, 20)? is .None
+}
+
+test "a fort never helps the attacker" {
+    assert fort([90_000, 0], 0, 1, -15_000) == .Some([0, -15_000]) && fort([0, 0], 0, 0, -15_000) is .None && fort_base(.Some(-20_000), 0, -10_000) == -8_000 && fort_base(.None, 7, -10_000) == -10_000
+}
+
+@derive(Copy)
+priv struct Plain { nothing: u8 = 0 }
+impl AttackContext for Plain {
+    fn terrain(of: Plain, province: u32) -> Result<TerrainAttack, record.Invalid> { .Ok(TerrainAttack { index: 0, attack: 0 }) }
+    fn crossing(of: Plain, from_: u32, to: u32) -> Result<Option<u8>, record.Invalid> { .Ok(.None) }
+    fn area(of: Plain, province: u32) -> Result<Option<u32>, record.Invalid> { .Ok(.Some(7)) }
+    fn land_fort(of: Plain, building_type: u32) -> Result<i32, record.Invalid> { .Ok(building_type.to_i32()) }
+    fn night_factor(of: Plain, province: u32) -> Result<i64, record.Invalid> { .Ok(0) }
+    fn at_war(of: Plain, receiver: u32, target: u32) -> Result<bool, record.Invalid> { .Ok(receiver == 1 && target == 2) }
+}
+priv fn world() -> record.derive.Frame fails { record.Invalid } {
+    let frame = record.derive.Frame.without_rows(100, READS)
+    let division: record.tables.domains.land.DivisionRow = record.rows.blank_row(uint.U128.from_u64(77))?
+    division.logical_owner = 1
+    division.roster_owner = 1
+    division.province = 10
+    frame.put(record.derive.Held.of_rows([division], .Complete, .None)?)
+    frame.put(record.derive.Held.of_rows([record.tables.domains.world.CountryLinkRow { id: 1, canonical_slot: 1 }, record.tables.domains.world.CountryLinkRow { id: 4, canonical_slot: 1 }], .Complete, .None)?)
+    let score: record.tables.domains.projects.RaidAirScoreRow = record.rows.blank_row(uint.U128.from_u64(1u64 << 32 | 7))?
+    score.enemy = 3
+    frame.put(record.derive.Held.of_rows([score], .Complete, .None)?)
+    let province: record.tables.domains.world.ProvinceRow = record.rows.blank_row(uint.U128.from_u64(20))?
+    province.controller = 2
+    province.fort_bunker = .Value(.Some(0))
+    frame.put(record.derive.Held.of_rows([province], .Complete, .None)?)
+    let built = record.tables.domains.economy.BuildingRow { location: 20, building_type: 3, ordinal: 0, status_flags: 0, country: 0, level: 2, healthy_level: 2, partial_health: 0, active: true }
+    frame.put(record.derive.Held.of_rows_in(.ProvinceBuildings, [built, record.tables.domains.economy.BuildingRow { ordinal: 1, active: false, ..built }], .Complete, .None)?)
+    let place: record.tables.domains.weather.WeatherProvinceRow = record.rows.blank_row(uint.U128.from_u64(20))?
+    place.snow = 5
+    frame.put(record.derive.Held.of_rows([place], .Complete, .None)?)
+    let area: record.tables.domains.weather.WeatherRegionRow = record.rows.blank_row(uint.U128.from_u64(7))?
+    area.max_snow = 9
+    frame.put(record.derive.Held.of_rows([area], .Complete, .None)?)
+    frame
+}
+priv fn why_of<T>(answer: Result<T, record.Invalid>) -> str { if answer is .Err(refused) { refused.why.clone() } else { "answered" } }
+
+test "the tables of an hour answer for a division" {
+    let (frame, around, names) = (world()?, Plain {}, record.derive.modifiers.ModifierNames { held: .None })
+    let attack = FrameAttack.new<Plain>(frame, around, names, 77)?
+    assert attack.controller(20) is .Ok(two) && two == 2 && attack.at_war(2) is .Ok(war) && war && attack.same_country(1, 4) is .Ok(same) && same
+    // Two healthy levels of a building that counts three; the second one is not finished.
+    assert attack.fort_level(20) is .Ok(level) && level == 6 && attack.has_snow(20) is .Ok(lies) && lies && attack.has_snow(21) is .Ok(none) && !none
+    assert attack.enemy_air() is .Ok(above) && above && attack.commander(20) is .Ok(led) && led is .None
+    assert why_of(attack.controller(21)) == "Provinces has no row 21" && why_of(attack.scalars()) == "DivisionStatus has no row 77"
+}
+
+test "a frame that lacks a column of the division is refused" {
+    let (frame, around, names) = (world()?, Plain {}, record.derive.modifiers.ModifierNames { held: .None })
+    let division: record.tables.domains.land.DivisionRow = record.rows.blank_row(uint.U128.from_u64(77))?
+    let held = record.derive.Held.of_rows([division], .Complete, .None)?
+    held.mask = record.derive.mask_of(record.derive.Reads { table: .Divisions, columns: "roster_owner logical_owner province orders_group" })
+    frame.put(move held)
+    assert why_of(try FrameAttack.new<Plain>(frame, around, names, 77)) == "hour 100 Divisions is unavailable: its column expeditionary_owner was not selected"
+}

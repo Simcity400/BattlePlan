@@ -1,0 +1,231 @@
+/// The recorder's side is played by hand: its files are put and looked at as `recorder.session` does it. For the spool stands `Model`.
+namespace collector.runtime
+
+priv const SESSION: str = "/session"
+priv const CAMPAIGN: str = "21b7cc84-3028-4f65-8e0d-adf2f37ca1a6"
+
+/// What the spool was asked for, and what it answers. One that `takes_its_turn` says each time first that the answer is on its way, as the real one does.
+priv struct Model { closed: Vec<Option<i64>> = [], lent: u64 = 0, taken_back: u64 = 0, is_busy: bool = false, is_in_use: bool = false, is_recording: bool = false, takes_its_turn: bool = false, is_under_way: bool = false, now: u64 = 0 }
+priv fn Model.reply(mut model: Model, asked: collector.spool.Asked) -> collector.spool.Answered {
+    if model.is_busy { return .Waits }
+    if model.takes_its_turn && !model.is_under_way {
+        model.is_under_way = true
+        return .Waits
+    }
+    model.is_under_way = false
+    match asked {
+        .Close { load_signal } => model.closed.push(load_signal)
+        .Lend => { model.lent += 1 }
+        .Release => {
+            if model.is_recording { return .Refused("the campaign is recording") }
+            model.lent += 1
+        }
+        .TakeBack => {
+            model.taken_back += 1
+            if model.is_in_use { return .Refused("the file is in use") }
+        }
+    }
+    .Done
+}
+/// A look that comes a minute after the last one, when no pause holds a question up any more.
+priv fn Requests.turn(mut requests: Requests, mut model: Model) -> Looked needs { std.sys.Fs } {
+    let now = model.now + 60_000_000_000
+    model.now = now
+    requests.look_at(now, mut model)
+}
+priv fn Requests.look_at(mut requests: Requests, now: u64, mut model: Model) -> Looked needs { std.sys.Fs } { requests.answer(SESSION, now, { _token, _failures => () }, { _token, _campaign, asked => model.reply(asked) }) }
+
+priv fn ask_for(token: str, wish: str) needs { std.sys.Fs } fails { Trouble } {
+    std.sys.Fs.make_dir_all(path_in(SESSION, QUESTIONS)) catch { error => fail Trouble.of(error) }
+    put(file_of(SESSION, token, "request"), "$token $wish")?
+}
+priv fn give_back(token: str) needs { std.sys.Fs } fails { Trouble } { put(file_of(SESSION, token, "return"), token)? }
+/// The answer, wherever it lies by now.
+priv fn answer_to(token: str, ending: str) -> str needs { std.sys.Fs } { (try read_text(file_of(SESSION, token, ending))).ok() ?? (try read_text(kept_file_of(SESSION, token, ending))).ok() ?? "" }
+priv fn is_over(token: str) -> bool needs { std.sys.Fs } { !is_there(file_of(SESSION, token, "request")) && is_there(kept_file_of(SESSION, token, "request")) }
+
+test "a campaign is closed once, and the answer waits for the spool" {
+    provide { std.sys.MemFs } {
+        let (requests, model) = (Requests.none(), Model { is_busy: true })
+        assert requests.turn(mut model) == .Settled
+        ask_for("0001", "close $CAMPAIGN 1234")?
+        for _ in 0u64..3 { assert requests.turn(mut model) == .Waits && answer_to("0001", "ack") == "" && !is_over("0001") }
+        model.is_busy = false
+        assert requests.turn(mut model) == .Settled
+        assert answer_to("0001", "ack") == "0001 ok" && is_over("0001") && model.closed == [.Some(1234)]
+        assert requests.turn(mut model) == .Settled && model.closed.len() == 1 && requests.questions.is_empty()
+        // Without the load, or with one that is no number, the campaign is closed whichever it is.
+        ask_for("0002", "close $CAMPAIGN")?
+        ask_for("0003", "close $CAMPAIGN never")?
+        let _ = requests.turn(mut model)
+        assert model.closed == [.Some(1234), .None, .None]
+    }
+}
+
+test "a refusal is an answer, also to a word that we don't know" {
+    provide { std.sys.MemFs } {
+        let (requests, model) = (Requests.none(), Model { is_recording: true })
+        ask_for("0001", "release $CAMPAIGN")?
+        ask_for("0002", "rename $CAMPAIGN")?
+        assert requests.turn(mut model) == .Settled
+        assert answer_to("0001", "ack") == "0001 refused the campaign is recording" && answer_to("0002", "ack") == "0002 refused unknown request"
+        assert !is_over("0001") && is_over("0002") && requests.loans.is_empty()
+        // Whoever was refused gives back all the same, and nothing is taken back that was never lent.
+        give_back("0001")?
+        let _ = requests.turn(mut model)
+        assert answer_to("0001", "returned") == "0001 ok" && is_over("0001") && model.taken_back == 0
+    }
+}
+
+test "a file that can't be held again yet isn't lent to the next one, and the recorder reads why" {
+    provide { std.sys.MemFs } {
+        let (requests, model) = (Requests.none(), Model { is_in_use: true })
+        ask_for("0001", "lend $CAMPAIGN")?
+        assert requests.turn(mut model) == .Settled && model.lent == 1 && answer_to("0001", "ack") == "0001 ok"
+        give_back("0001")?
+        ask_for("0002", "lend $CAMPAIGN")?
+        for _ in 0u64..3 {
+            let _ = requests.turn(mut model)
+            assert model.lent == 1 && answer_to("0001", "returned") == "" && answer_to("0002", "ack") == "" && answer_to("0001", "waiting") == "the file is in use"
+        }
+        model.is_in_use = false
+        let _ = requests.turn(mut model)
+        assert model.lent == 2 && is_over("0001") && answer_to("0001", "returned") == "0001 ok" && answer_to("0002", "ack") == "0002 ok"
+        give_back("0002")?
+        let _ = requests.turn(mut model)
+        assert model.taken_back == 5 && is_over("0002") && requests.loans.is_empty()
+        let _ = requests.turn(mut model)
+        assert model.taken_back == 5
+    }
+}
+
+test "a file that stays in use is tried after longer and longer pauses, though each answer takes the spool a turn" {
+    provide { std.sys.MemFs } {
+        let (requests, model) = (Requests.none(), Model { takes_its_turn: true, is_in_use: true })
+        ask_for("0001", "lend $CAMPAIGN")?
+        assert requests.look_at(0, mut model) == .Waits && answer_to("0001", "ack") == ""
+        assert requests.look_at(0, mut model) == .Settled && answer_to("0001", "ack") == "0001 ok"
+        give_back("0001")?
+        let now: u64 = 0
+        for pause in [POLL_NS, 2 * POLL_NS, 4 * POLL_NS] {
+            assert requests.look_at(now, mut model) == .Waits
+            assert requests.look_at(now, mut model) == .Settled && answer_to("0001", "waiting") == "the file is in use"
+            // Too early: the spool isn't asked.
+            assert requests.look_at(now + pause - 1, mut model) == .Settled && !model.is_under_way
+            now += pause
+        }
+        assert model.taken_back == 3 && answer_to("0001", "returned") == ""
+        model.is_in_use = false
+        assert requests.look_at(now, mut model) == .Waits
+        assert requests.look_at(now, mut model) == .Settled && is_over("0001") && answer_to("0001", "returned") == "0001 ok"
+    }
+}
+
+test "whoever has nothing neither gets nor gives back what another one has" {
+    provide { std.sys.MemFs } {
+        let (requests, model) = (Requests.none(), Model {})
+        ask_for("0002", "lend $CAMPAIGN")?
+        let _ = requests.turn(mut model)
+        ask_for("0001", "lend $CAMPAIGN")?
+        let _ = requests.turn(mut model)
+        assert model.lent == 1 && answer_to("0001", "ack") == ""
+        give_back("0001")?
+        let _ = requests.turn(mut model)
+        assert model.taken_back == 0 && answer_to("0001", "returned") == "0001 ok"
+        give_back("0002")?
+        let _ = requests.turn(mut model)
+        assert model.lent == 1 && model.taken_back == 1 && is_over("0002")
+    }
+}
+
+test "a loan that is given back before it was answered is taken back only once it was lent" {
+    provide { std.sys.MemFs } {
+        let (requests, model) = (Requests.none(), Model { is_busy: true })
+        ask_for("0001", "lend $CAMPAIGN")?
+        assert requests.turn(mut model) == .Waits
+        give_back("0001")?
+        assert requests.turn(mut model) == .Waits && model.lent == 0 && model.taken_back == 0
+        // Another one has to wait for it, though nothing was lent yet.
+        ask_for("0002", "lend $CAMPAIGN")?
+        let _ = requests.turn(mut model)
+        model.is_busy = false
+        let _ = requests.turn(mut model)
+        assert model.lent == 2 && model.taken_back == 1 && is_over("0001") && answer_to("0002", "ack") == "0002 ok"
+    }
+}
+
+test "an answer that got lost is written again, and nobody is asked twice for it" {
+    provide { std.sys.MemFs } {
+        let (requests, model) = (Requests.none(), Model {})
+        ask_for("0001", "lend $CAMPAIGN")?
+        let _ = requests.turn(mut model)
+        std.sys.Fs.remove(file_of(SESSION, "0001", "ack"))?
+        let _ = requests.turn(mut model)
+        assert model.lent == 1 && answer_to("0001", "ack") == "0001 ok"
+    }
+}
+
+test "a question whose files were moved only in part is finished, and not asked again" {
+    provide { std.sys.MemFs } {
+        let (requests, model) = (Requests.none(), Model {})
+        std.sys.Fs.make_dir_all(path_in(SESSION, ANSWERED))?
+        // The answer was moved, the request wasn't.
+        ask_for("0001", "close $CAMPAIGN 7")?
+        put(kept_file_of(SESSION, "0001", "ack"), "0001 ok")?
+        // All were moved but a leftover, beside files that belong to nobody.
+        put(kept_file_of(SESSION, "0002", "request"), "0002 close $CAMPAIGN 7")?
+        put(kept_file_of(SESSION, "0002", "ack"), "0002 ok")?
+        put(file_of(SESSION, "0002", "waiting"), "")?
+        put(file_of(SESSION, "0003", "request.tmp"), "0003")?
+        put(path_in(path_in(SESSION, QUESTIONS), "detached"), "")?
+        assert requests.turn(mut model) == .Settled && model.closed.is_empty()
+        assert is_over("0001") && !is_there(file_of(SESSION, "0002", "waiting")) && is_there(file_of(SESSION, "0003", "request.tmp")) && requests.questions.is_empty()
+    }
+}
+
+test "what can't be understood is told and tried again, after longer and longer pauses" {
+    provide { std.sys.MemFs } {
+        let (requests, model) = (Requests.none(), Model {})
+        for (token, wish, why) in [("0001", "close", "invalid history request"), ("0002", "close ../escape 7", "campaign id is not a UUID; refusing an unsafe output path")] {
+            ask_for(token, wish)?
+            assert requests.look_at(1000, mut model) == .Settled && answer_to(token, "waiting") == why
+        }
+        put(file_of(SESSION, "0003", "request"), "0004 close $CAMPAIGN 7")?
+        let _ = requests.look_at(1000, mut model)
+        assert answer_to("0003", "waiting") == "history token differs from journal" && model.closed.is_empty()
+        // Too early: the right question isn't looked at yet.
+        ask_for("0003", "close $CAMPAIGN 7")?
+        let _ = requests.look_at(1000 + POLL_NS - 1, mut model)
+        assert model.closed.is_empty()
+        let _ = requests.look_at(1000 + POLL_NS, mut model)
+        assert model.closed.len() == 1 && is_over("0003")
+        assert [pause_after(failures) for failures in 1u32..4] == [POLL_NS, 2 * POLL_NS, 4 * POLL_NS]
+        assert pause_after(9) == 25_600_000_000 && pause_after(10) == LONGEST_PAUSE_NS && pause_after(std.u32.MAX) == LONGEST_PAUSE_NS
+    }
+}
+
+test "behind a trap the other questions are answered at once, that one after a pause, and what was lent is still taken back" {
+    provide { std.sys.MemFs } {
+        let (before, model) = (Requests.none(), Model {})
+        ask_for("0001", "lend $CAMPAIGN")?
+        let _ = before.turn(mut model)
+        assert answer_to("0001", "ack") == "0001 ok" && model.lent == 1
+        ask_for("0002", "close $CAMPAIGN 1")?
+        ask_for("0003", "close $CAMPAIGN 2")?
+        let requests = Requests.behind(Attempt { token: "0002" }, model.now)
+        let _ = requests.look_at(model.now, mut model)
+        assert !is_over("0002") && is_over("0003") && model.closed == [.Some(2)] && model.lent == 1
+        // It traps again: the pause grows, for the count isn't lost with the list.
+        let again = Requests.behind(Attempt { token: "0002", failures: requests.questions[0].failures }, model.now)
+        assert again.questions[0].failures == 2 && again.questions[0].next == model.now + 2 * POLL_NS
+        let _ = again.turn(mut model)
+        assert is_over("0002") && answer_to("0002", "ack") == "0002 ok" && model.closed == [.Some(2), .Some(1)]
+        give_back("0001")?
+        let _ = again.turn(mut model)
+        assert is_over("0001") && answer_to("0001", "returned") == "0001 ok" && model.taken_back == 1 && model.lent == 1
+    }
+}
+test "a trap at no question lets everything rest for a moment" {
+    let requests = Requests.behind(Attempt { failures: 3 }, 1000)
+    assert requests.questions.is_empty() && requests.failures == 4 && requests.next == 1000 + 8 * POLL_NS
+}

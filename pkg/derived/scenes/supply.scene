@@ -1,0 +1,112 @@
+# In supply, short of it, without it, and what cannot be told; divisions that come, go, change their owner and their rows.
+writers SupplyHealth
+define NMilitary SUPPLY_GRACE 72
+define NMilitary LOW_SUPPLY 99000
+define NGraphics SUPPLY_UNIT_COUNTER_VERY_LOW_THRESHOLD 20000
+define NGraphics SUPPLY_UNIT_COUNTER_LOW_THRESHOLD 60000
+run 1 100
+hour
+Countries 9 canonical_slot=3 tag="GER"
+CountryLinks 9 canonical_slot=3
+Countries 8 canonical_slot=5 tag="FRA"
+CountryLinks 8 canonical_slot=5
+Divisions 501 roster_owner=9 logical_owner=9 expeditionary_owner=0
+Divisions 502 roster_owner=9 logical_owner=9 expeditionary_owner=0
+Divisions 503 roster_owner=9 logical_owner=9 expeditionary_owner=0
+Divisions 504 roster_owner=8 logical_owner=8 expeditionary_owner=0
+Divisions 505 roster_owner=8 logical_owner=8 expeditionary_owner=9
+DivisionLandInputs 501
+DivisionLandInputs 502
+DivisionLandInputs 503
+DivisionLandInputs 504 naval_transfer=1
+DivisionLandInputs 505
+DivisionStatus 501 supply_ratio=- supply_ratio_exact=100000 supply_grace_maximum=7200000 supply_grace_remaining=? supply_grace_exact=0
+DivisionStatus 502 supply_ratio=- supply_ratio_exact=50000 supply_grace_maximum=7200000 supply_grace_remaining=? supply_grace_exact=0
+DivisionStatus 503 supply_ratio=- supply_ratio_exact=10000 supply_grace_maximum=7200000 supply_grace_remaining=? supply_grace_exact=0
+DivisionStatus 504 supply_ratio=- supply_ratio_exact=0 supply_grace_maximum=7200000 supply_grace_remaining=? supply_grace_exact=0
+DivisionStatus 505 supply_ratio=- supply_ratio_exact=0 supply_grace_maximum=7200000 supply_grace_remaining=? supply_grace_exact=7200000
+hour  # grace is gone, supply comes, one lands
+DivisionStatus 505 supply_ratio=- supply_ratio_exact=0 supply_grace_maximum=7200000 supply_grace_remaining=? supply_grace_exact=100
+DivisionStatus 503 supply_ratio=- supply_ratio_exact=99000 supply_grace_maximum=7200000 supply_grace_remaining=? supply_grace_exact=0
+DivisionLandInputs 504 naval_transfer=0
+hour  # amounts in steps: two states are possible
+DivisionStatus 501 supply_ratio=98 supply_ratio_exact=? supply_grace_maximum=7200000 supply_grace_remaining=0 supply_grace_exact=?
+hour
+DivisionStatus 501 supply_ratio=99 supply_ratio_exact=? supply_grace_maximum=7200000 supply_grace_remaining=0 supply_grace_exact=?
+DivisionStatus 502 supply_ratio=20 supply_ratio_exact=? supply_grace_maximum=7200000 supply_grace_remaining=0 supply_grace_exact=?
+hour  # just below a step's end it may be either
+DivisionStatus 502 supply_ratio=19 supply_ratio_exact=? supply_grace_maximum=7200000 supply_grace_remaining=0 supply_grace_exact=?
+DivisionStatus 503 supply_ratio=59 supply_ratio_exact=? supply_grace_maximum=7200000 supply_grace_remaining=0 supply_grace_exact=?
+hour  # a division of nobody: no country can be sure of its count
+Divisions 506 roster_owner=77 logical_owner=77 expeditionary_owner=0
+DivisionLandInputs 506
+DivisionStatus 506 supply_ratio=- supply_ratio_exact=100000 supply_grace_maximum=7200000 supply_grace_remaining=? supply_grace_exact=0
+hour  # its country is known now
+Divisions 506 roster_owner=8 logical_owner=8 expeditionary_owner=0
+hour
+Divisions 506 roster_owner=77 logical_owner=77 expeditionary_owner=0
+hour  # it goes
+Divisions 506 gone
+DivisionLandInputs 506 gone
+DivisionStatus 506 gone
+hour  # the rows of two divisions change places
+DivisionStatus 501 gone
+DivisionStatus 502 gone
+hour
+DivisionStatus 502 supply_ratio=- supply_ratio_exact=10000 supply_grace_maximum=7200000 supply_grace_remaining=? supply_grace_exact=0
+DivisionStatus 501 supply_ratio=- supply_ratio_exact=50000 supply_grace_maximum=7200000 supply_grace_remaining=? supply_grace_exact=0
+hour  # a division goes, and another one takes the rows that it had
+Divisions 501 gone
+DivisionLandInputs 501 gone
+DivisionStatus 501 gone
+Divisions 507 roster_owner=8 logical_owner=8 expeditionary_owner=0
+DivisionLandInputs 507
+DivisionStatus 507 supply_ratio=- supply_ratio_exact=100000 supply_grace_maximum=7200000 supply_grace_remaining=? supply_grace_exact=0
+hour
+DivisionStatus 507 supply_ratio=- supply_ratio_exact=100 supply_grace_maximum=7200000 supply_grace_remaining=? supply_grace_exact=0
+DivisionStatus 503 supply_ratio=- supply_ratio_exact=100 supply_grace_maximum=7200000 supply_grace_remaining=? supply_grace_exact=0
+DivisionStatus 505 supply_ratio=- supply_ratio_exact=100000 supply_grace_maximum=7200000 supply_grace_remaining=? supply_grace_exact=0
+hour  # an owner changes, without any change of supply
+Divisions 505 roster_owner=8 logical_owner=8 expeditionary_owner=0
+hour  # a row that nobody recorded, and one that is not there
+DivisionStatus 505 supply_ratio_exact=? supply_ratio=- supply_grace_maximum=? supply_grace_remaining=? supply_grace_exact=?
+resume
+hour
+DivisionLandInputs 503 gone
+hour
+DivisionLandInputs 503
+DivisionStatus 505 supply_ratio=- supply_ratio_exact=1 supply_grace_maximum=7200000 supply_grace_remaining=? supply_grace_exact=0
+hour  # a country goes, and with it its row
+Countries 8 gone
+hour
+CountryLinks 8 gone
+hour
+CountryLinks 8 canonical_slot=5
+Countries 8 canonical_slot=5 tag="FRA"
+hour
+DivisionStatus is unavailable "a test"
+hour
+DivisionStatus is complete
+DivisionStatus 507 supply_ratio=- supply_ratio_exact=20000 supply_grace_maximum=7200000 supply_grace_remaining=? supply_grace_exact=0
+hour  # a step past what 64 bits hold
+DivisionStatus 502 supply_ratio=9223372036854775 supply_ratio_exact=? supply_grace_maximum=7200000 supply_grace_remaining=0 supply_grace_exact=?
+hour
+DivisionStatus 502 supply_ratio=9223372036854776 supply_ratio_exact=? supply_grace_maximum=7200000 supply_grace_remaining=0 supply_grace_exact=?
+run 2 300
+hour  # a country in the slot that stands for nobody: it has no row, and its division belongs to nobody
+Countries 9 canonical_slot=3 tag="GER"
+CountryLinks 9 canonical_slot=3
+Countries 6 canonical_slot=4294967295 tag="ITA"
+CountryLinks 6 canonical_slot=4294967295
+Divisions 501 roster_owner=9 logical_owner=9 expeditionary_owner=0
+DivisionLandInputs 501
+DivisionStatus 501 supply_ratio=- supply_ratio_exact=100000 supply_grace_maximum=7200000 supply_grace_remaining=? supply_grace_exact=0
+hour
+Divisions 502 roster_owner=6 logical_owner=6 expeditionary_owner=0
+DivisionLandInputs 502
+DivisionStatus 502 supply_ratio=- supply_ratio_exact=100000 supply_grace_maximum=7200000 supply_grace_remaining=? supply_grace_exact=0
+hour
+Divisions 502 gone
+hour  # the row of supply can't be read. Of a transfer nothing is known, and the row is refused all the same
+Divisions 503 roster_owner=9 logical_owner=9 expeditionary_owner=0
+DivisionStatus 503 supply_ratio_exact=5 supply_ratio=? supply_grace_maximum=? supply_grace_remaining=? supply_grace_exact=5

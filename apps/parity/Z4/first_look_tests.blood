@@ -1,0 +1,112 @@
+namespace parity_z4
+
+priv fn paused_at_midnight(commands: str) -> SharedContext fails { Problem } {
+    let ctx = shared_ctx(240, false, false, false)
+    ctx.starts.0.through = 240
+    ctx.starts.1.through = 241
+    ctx.ordered = ordered_of(commands, 240)?
+    let _ = ctx.changed.overlords.insert(3, 2)
+    let _ = ctx.owners.objects.insert(DIVISION, 31)
+    ctx
+}
+
+test "a midnight recount has to match the completed type, national totals and both neighbouring hours" {
+    let prev: Vec<Option<record.hour.TableRows>> = [.None for _ in 0..record.tables.TABLE_COUNT]
+    let next = prev.clone()
+    let a: Vec<Result<record.hour.TableRows, record.hour.TableRefused>> = [.Err(.Unavailable { table: "", reason: "" }) for _ in 0..record.tables.TABLE_COUNT]
+    let b = a.clone()
+    let output = record.tables.Table.ConstructionLineOutput.id().to_u64()
+    let levels = record.tables.Table.StateBuildings.id().to_u64()
+    let counts = record.tables.Table.CountryFactories.id().to_u64()
+    let line = record.tables.domains.economy.ConstructionLineOutputRow {
+        exact: true, country: .Value(.Some(3)), building_type: .Value(.Some(91)), target_state: .Value(.Some(5)), built_levels: .Value(.Some(0)), ..blank(0, 7)?
+    }
+    prev[output] = .Some(table_of([line])?)
+    a[output] = .Ok(table_of([record.tables.domains.economy.ConstructionLineOutputRow { ticks: 1, built_levels: .Value(.Some(1)), ..line }])?)
+    let state = record.tables.domains.world.StateRow { owner: 3, controller: 3, ..blank(0, 5)? }
+    a[record.tables.Table.States.id().to_u64()] = .Ok(table_of([state])?)
+    let old = record.tables.domains.economy.BuildingRow { active: true, level: 6, healthy_level: 6, ..blank(0, 5u64 << 32 | 91)? }
+    let fresh = record.tables.domains.economy.BuildingRow { level: 7, healthy_level: 7, ..old }
+    prev[levels] = .Some(table_of([old])?)
+    a[levels] = .Ok(table_of([fresh])?)
+    let then = record.tables.domains.economy.CountryFactoriesRow { military_levels: 6, ..blank(0, 3)? }
+    let now = record.tables.domains.economy.CountryFactoriesRow { military_levels: 7, military_total_raw: 100_000, ..then.clone() }
+    prev[counts] = .Some(table_of([then.clone()])?)
+    a[counts] = .Ok(table_of([then.clone()])?)
+    b[counts] = .Ok(table_of([now.clone()])?)
+    next[counts] = .Some(table_of([now.clone()])?)
+    let command = "240,2:8:CSelectEventOptionCommand:1"
+    let ctx = paused_at_midnight(command)?
+    observe_first_look(mut ctx, a, b, prev, next)?
+    assert judged_apart(.CountryFactories, then.clone(), now.clone(), ctx)? == (0, 1, 1)
+    let prior = record.tables.domains.economy.CountryResourceRow { production_demand: -400_000, ..blank(0, 3u64 << 32 | 1)? }
+    let demand = record.tables.domains.economy.CountryResourceRow { production_demand: -500_000, ..prior }
+    let fault = record.tables.domains.economy.CountryResourceRow { production_demand: -500_001, ..prior }
+    assert judged_apart(.CountryResources, prior, demand, ctx)? == (0, 1, 0)
+    assert judged_apart(.CountryResources, prior, fault, ctx)? == (1, 0, 0)
+    assert judged_shared(.CountryResources, [prior], [prior], [fault], [demand], ctx)? == (1, 0, 0)
+    // A matching event cannot excuse a national count that changes back,
+    // or one that persists but has no matching increase in the state's level.
+    for step in 0..3 {
+        let other = paused_at_midnight(if step == 0 { "240,4:8:CSelectEventOptionCommand:1" } else { command })?
+        if step == 1 { next[counts] = .Some(table_of([then.clone()])?) }
+        if step == 2 {
+            next[counts] = .Some(table_of([now.clone()])?)
+            a[levels] = .Ok(table_of([old])?)
+        }
+        observe_first_look(mut other, a, b, prev, next)?
+        assert judged_apart(.CountryFactories, then.clone(), now.clone(), other)?.0 > 0
+        assert judged_apart(.CountryResources, prior, demand, other)? == (1, 0, 0)
+    }
+}
+
+test "two route inputs need an existing division, its own order and the same complete rows next hour" {
+    let prev: Vec<Option<record.hour.TableRows>> = [.None for _ in 0..record.tables.TABLE_COUNT]
+    let next = prev.clone()
+    let a: Vec<Result<record.hour.TableRows, record.hour.TableRefused>> = [.Err(.Unavailable { table: "", reason: "" }) for _ in 0..record.tables.TABLE_COUNT]
+    let b = a.clone()
+    let units = record.tables.Table.Divisions.id().to_u64()
+    let routes = record.tables.Table.DivisionMovement.id().to_u64()
+    let states = record.tables.Table.DivisionPanelSources.id().to_u64()
+    let rivers = record.tables.Table.RiverRelations.id().to_u64()
+    let unit = record.tables.domains.land.DivisionRow { roster_owner: 31, logical_owner: 31, province: 23, ..blank(0, DIVISION)? }
+    a[units] = .Ok(table_of([unit])?)
+    b[units] = .Ok(table_of([unit])?)
+    let still: record.tables.domains.land.DivisionMovementRow = blank(0, DIVISION)?
+    let going = record.tables.domains.land.DivisionMovementRow { path: [77], path_total: 1, ..still.clone() }
+    a[routes] = .Ok(table_of([still])?)
+    b[routes] = .Ok(table_of([going.clone()])?)
+    next[routes] = .Some(table_of([going])?)
+    let destination = record.tables.domains.world.ProvinceRow { state: 5, controller: 4, ..blank(0, 77)? }
+    b[record.tables.Table.Provinces.id().to_u64()] = .Ok(table_of([destination])?)
+    let values = [game.values.modifier_breakdown.SourceValue { key, raw: 0 }
+        for key in [game.values.modifier_keys.ATTRITION, game.values.modifier_keys.ATTRITION_FOR_CONTROLLER, game.values.modifier_keys.ENEMY_ATTRITION]]
+    let panel = record.tables.domains.land.DivisionPanelSourceRow {
+        kind: 4, owner: 5u64 << 32 | 31, ordinal: 0, node: .Some(game.values.modifier_breakdown.SourceNode { children: 0, name: [], values: move values }), reason: []
+    }
+    let river = record.tables.domains.world.RiverRelationRow { owner: 31, controller: 4, entry: .Some(.None) }
+    let fault = record.tables.domains.world.RiverRelationRow { entry: .Some(.Some(1)), ..river }
+    let no_states: Vec<record.tables.domains.land.DivisionPanelSourceRow> = []
+    let no_rivers: Vec<record.tables.domains.world.RiverRelationRow> = []
+    prev[states] = .Some(table_of(no_states)?)
+    prev[rivers] = .Some(table_of(no_rivers)?)
+    a[states] = .Ok(table_of(no_states)?)
+    a[rivers] = .Ok(table_of(no_rivers)?)
+    b[states] = .Ok(table_of([panel.clone()])?)
+    b[rivers] = .Ok(table_of([river])?)
+    next[states] = .Some(table_of([panel.clone()])?)
+    next[rivers] = .Some(table_of([river])?)
+    let command = "240,31:1:CMassMoveCommand:1"
+    let ctx = paused_at_midnight(command)?
+    observe_first_look(mut ctx, a, b, prev, next)?
+    assert judged_shared(.DivisionPanelSources, [], [], [panel.clone()], [panel.clone()], ctx)? == (0, 0, 1)
+    assert judged_shared(.RiverRelations, [], [], [river], [river], ctx)? == (0, 0, 1)
+    for step in 0..3 {
+        let other = paused_at_midnight(if step == 0 { "240,30:1:CMassMoveCommand:1" } else { command })?
+        if step == 1 { other.starts.0.through += 1 }
+        if step == 2 { next[rivers] = .Some(table_of([fault])?) }
+        observe_first_look(mut other, a, b, prev, next)?
+        assert judged_shared(.RiverRelations, [], [], [river], [river], other)? == (1, 0, 0)
+        assert judged_shared(.DivisionPanelSources, [], [], [panel.clone()], [panel.clone()], other)? == (1, 0, 0)
+    }
+}

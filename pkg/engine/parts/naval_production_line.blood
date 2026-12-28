@@ -1,0 +1,7 @@
+namespace engine.parts
+
+@derive(Copy)
+pub struct NavalProductionLine {}
+
+pub const NavalProductionLine.REFERENCE_TYPE_ID: u32 = 57
+pub const NavalProductionLine.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29f86a0 }

@@ -1,0 +1,50 @@
+/// From the raw trees of modifiers that the readers of `pkg/engine` copy to what the recording keeps of them: for each modifier only the branches that the game would print (Rust: `project_keys` in `naval_trees.rs`).
+namespace collector.naval
+
+/// The trees of the nodes `[first, count]`, one for each of `keys` that adds something. `keys` are those that were asked for when the nodes were read.
+fn printed_trees(raw: engine.naval.RawTrees, nodes: [u64; 2], keys: [u32]) -> Vec<record.tables.base.NavalModifierKeyTree> fails { engine.memory.Refused } {
+    if nodes[1] == 0 { return unprinted("naval modifier root has no nodes")? }
+    let root = raw.nodes[nodes[0]]
+    let end = nodes[0] + nodes[1]
+    let trees: Vec<record.tables.base.NavalModifierKeyTree> = []
+    for lane in 0..keys.len() {
+        let printed: Vec<game.values.modifier_breakdown.Node> = []
+        let next = nodes[0]
+        let _ = print_node(raw, Lane { at: lane, width: keys.len(), end }, mut next, true, mut printed)?
+        if next != end { return unprinted("naval modifier tree has extra nodes")? }
+        // The game shows an empty branch under a root whose branches add nothing.
+        if root.children != 0 && printed[0].children == 0 {
+            printed[0].children = 1
+            printed.push(game.values.modifier_breakdown.Node { children: 0, value: 0, name: [] })
+        }
+        if printed[0].value == 0 && !printed.any({ node => node.children == 0 && node.value != 0 }) { continue }
+        trees.push(record.tables.base.NavalModifierKeyTree { key: keys[lane], nodes: move printed })
+    }
+    trees
+}
+priv fn unprinted<T>(why: str) -> T fails { engine.memory.Refused } { fail engine.memory.Refused { why: why.clone() } }
+/// Which value of a node is meant, of how many, and behind which node the tree ends.
+@derive(Copy)
+priv struct Lane { at: u64, width: u64, end: u64 }
+/// Pushes the node at `next` with everything under it that is printed. False when nothing is.
+priv fn print_node(raw: engine.naval.RawTrees, lane: Lane, mut next: u64, is_root: bool, mut printed: Vec<game.values.modifier_breakdown.Node>) -> bool fails { engine.memory.Refused } {
+    if next >= lane.end { return unprinted("naval modifier preorder is incomplete")? }
+    let place = next
+    next += 1
+    let node = raw.nodes[place]
+    let value = raw.values[place * lane.width + lane.at]
+    let start = printed.len()
+    printed.push(game.values.modifier_breakdown.Node { children: 0, value, name: [] })
+    let kept: u32 = 0
+    for _ in 0..node.children {
+        let is_printed = print_node(raw, lane, mut next, false, mut printed)?
+        if is_printed { kept += 1 }
+    }
+    if !is_root && (node.children != 0 || value == 0) && kept == 0 {
+        printed.truncate(start)
+        return false
+    }
+    printed[start].children = kept
+    if node.children == 0 && value != 0 { printed[start].name = node.name.of(raw.text).to_vec() }
+    true
+}

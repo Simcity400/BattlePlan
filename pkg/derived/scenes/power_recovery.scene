@@ -1,0 +1,54 @@
+# Hours are missing: what the ledger held of the day is compared with what the game shows now.
+writers PowerLedger
+run 1 119
+hour
+Countries 9 canonical_slot=3 tag="GER"
+CountryLinks 9 canonical_slot=3
+Countries 8 canonical_slot=5 tag="FRA"
+CountryLinks 8 canonical_slot=5
+PoliticsCaptureCoverage 9 epoch=1 since_hour=100 through_hour=119 streams=15
+PoliticsCaptureCoverage 8 epoch=1 since_hour=100 through_hour=119 streams=15
+hour
+PoliticsCaptureCoverage 9 epoch=1 since_hour=100 through_hour=120 streams=15
+PoliticsCaptureCoverage 8 epoch=1 since_hour=100 through_hour=120 streams=15
+CountryPowerChanges 9@64+10 epoch=1 hour=120 currency=0 operation=0 cause=1 site=1 requested_delta_raw=100 realized_delta_raw=100 balance_before_raw=0 identity=[a1 08 00 00 00]
+CountryPowerDaily 9 epoch=1 day_hour=120 pp_gross_gain_raw=300 pp_cost_raw=65 pp_net_gain_raw=235 pp_realized_delta_raw=235 pp_sequence=10
+CountryPowerDailyCosts 9@32+0 epoch=1 day_hour=120 pp_sequence=10 component=0 cost_raw=40 cause=3 site=1 identity=[b1 08 00 01 07 00 00]
+CountryPowerDailyCosts 9@32+1 epoch=1 day_hour=120 pp_sequence=10 component=0 cost_raw=20 cause=3 site=1 identity=[a5 08 00 02 61 62 00 00]
+CountryPowerDailyCosts 9@32+2 epoch=1 day_hour=120 pp_sequence=10 component=0 cost_raw=5 cause=3 site=1 identity=[a1 0c 00 00 01 0c 00]
+CountryPowerChanges 8@64+10 epoch=1 hour=120 currency=0 operation=0 cause=1 site=1 requested_delta_raw=100 realized_delta_raw=100 balance_before_raw=0 identity=[a1 08 00 00 00]
+CountryPowerDaily 8 epoch=1 day_hour=120 pp_gross_gain_raw=300 pp_cost_raw=30 pp_net_gain_raw=270 pp_realized_delta_raw=270 pp_sequence=10
+CountryPowerDailyCosts 8@32+0 epoch=1 day_hour=120 pp_sequence=10 component=0 cost_raw=30 cause=3 site=1 identity=[a5 08 00 02 61 62 00 00]
+hour 125  # one cost changed, one went, one came
+PoliticsCaptureCoverage 9 epoch=1 since_hour=125 through_hour=125 streams=15
+PoliticsCaptureCoverage 8 epoch=1 since_hour=125 through_hour=125 streams=15
+CountryPowerDaily 9 epoch=1 day_hour=120 pp_gross_gain_raw=300 pp_cost_raw=81 pp_net_gain_raw=219 pp_realized_delta_raw=219 pp_sequence=10
+CountryPowerDailyCosts 9@32+1 epoch=1 day_hour=120 pp_sequence=10 component=0 cost_raw=21 cause=3 site=1 identity=[a5 08 00 02 61 62 00 00]
+CountryPowerDailyCosts 9@32+2 epoch=1 day_hour=120 pp_sequence=10 component=0 cost_raw=20 cause=3 site=1 identity=[e1 08 00 01 01 00 05 00]
+hour 127  # nothing changed but their order
+PoliticsCaptureCoverage 9 epoch=1 since_hour=100 through_hour=127 streams=15
+PoliticsCaptureCoverage 8 epoch=1 since_hour=100 through_hour=127 streams=15
+CountryPowerDailyCosts 9@32+0 epoch=1 day_hour=120 pp_sequence=10 component=0 cost_raw=21 cause=3 site=1 identity=[a5 08 00 02 61 62 00 00]
+CountryPowerDailyCosts 9@32+1 epoch=1 day_hour=120 pp_sequence=10 component=0 cost_raw=40 cause=3 site=1 identity=[b1 08 00 01 07 00 00]
+hour 129  # they do not add up any more
+PoliticsCaptureCoverage 9 epoch=1 since_hour=100 through_hour=129 streams=15
+PoliticsCaptureCoverage 8 epoch=1 since_hour=100 through_hour=129 streams=15
+CountryPowerDailyCosts 9@32+0 epoch=1 day_hour=120 pp_sequence=10 component=0 cost_raw=22 cause=3 site=1 identity=[a5 08 00 02 61 62 00 00]
+hour 131  # they went
+PoliticsCaptureCoverage 9 epoch=1 since_hour=100 through_hour=131 streams=15
+PoliticsCaptureCoverage 8 epoch=1 since_hour=100 through_hour=131 streams=15
+CountryPowerDailyCosts 9@32+2 gone
+CountryPowerDailyCosts 9@32+1 gone
+CountryPowerDailyCosts 9@32+0 gone
+hour 133  # and the game says that the day cost nothing
+PoliticsCaptureCoverage 9 epoch=1 since_hour=100 through_hour=133 streams=15
+PoliticsCaptureCoverage 8 epoch=1 since_hour=100 through_hour=133 streams=15
+CountryPowerDaily 9 epoch=1 day_hour=120 pp_gross_gain_raw=300 pp_cost_raw=0 pp_net_gain_raw=300 pp_realized_delta_raw=300 pp_sequence=10
+hour 150  # the day is over, and its costs stand there still for one of the two, whose number leads elsewhere now
+PoliticsCaptureCoverage 9 epoch=1 since_hour=100 through_hour=150 streams=15
+PoliticsCaptureCoverage 8 epoch=1 since_hour=100 through_hour=150 streams=15
+Countries 8 canonical_slot=6
+CountryLinks 8 canonical_slot=6
+hour 152
+PoliticsCaptureCoverage 9 epoch=1 since_hour=100 through_hour=152 streams=15
+PoliticsCaptureCoverage 8 epoch=1 since_hour=100 through_hour=152 streams=15

@@ -1,0 +1,153 @@
+/// What divisions bring into a combat, and the results of land combats.
+namespace record.tables.domains.land
+
+@derive(Eq, record.rows.Value)
+pub struct LandSideLosses {
+    pub manpower: i32
+    pub equipment: Vec<record.tables.base.LandEquipmentLoss>
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct LandTerminalObserver {
+    pub attacker: bool
+    pub kind: u8
+    pub item: u64
+    pub values: [u64; 5]
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct DivisionManpowerContributor {
+    pub country: u32
+    pub amount: i32
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct DivisionLandInputsRow {
+    @record.rows.Row(key_shift: 0) pub division: u64
+    @record.rows.Row(nested: true) pub manpower: Vec<DivisionManpowerContributor>
+    pub received_supply: record.rows.Retired<i64>
+    pub maximum_grace: record.rows.Retired<i64>
+    pub remaining_grace: record.rows.Retired<i64>
+    pub naval_transfer: bool
+}
+
+@derive(Eq, record.rows.Value)
+pub struct LandResultSide {
+    pub countries: Vec<u32>
+    pub secondary_countries: Vec<u32>
+    pub commander: u64
+    pub outcome_flags: u8
+    pub progress: i64
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64, check: record.tables.domains.land.check_land_combat_results)
+pub struct LandCombatResultsRow {
+    @record.rows.Row(key_shift: 0) pub id: u64
+    pub combat: u64
+    pub province: u32
+    pub day: i32
+    pub duration: i32
+    pub end_hour: i32
+    @record.rows.Row(nested: true) pub sides: [LandResultSide; 2]
+    pub winners: u8
+    pub border_war: bool
+    @record.rows.Row(nested: true) pub border_end_flags: [u8; 3]
+    @record.rows.Row(nested: true) pub border_terminating: [u8; 2]
+    @record.rows.Row(nested: true) pub on_action_winners: Option<u8>
+    @record.rows.Row(nested: true) pub history_countries: [u32; 2]
+    @record.rows.Row(nested: true) pub history_tags: [Vec<u8>; 2]
+    @record.rows.Row(nested: true) pub losses: [LandSideLosses; 2]
+    @record.rows.Row(nested: true) pub observers: Vec<LandTerminalObserver>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct DestroyedDivisionsRow {
+    @record.rows.Row(key_shift: 0) pub id: u64
+    pub division: u64
+    pub owner: u32
+    pub killer_country: u32
+    pub killer_division: Option<u64>
+    pub province: u32
+    pub destination: Option<u32>
+    pub combats: Vec<u64>
+    pub hour: i32
+    pub triggering_combat: Option<u64>
+    pub combat_province: Option<u32>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 128, check: record.tables.domains.land.check_land_combat_edges)
+pub struct LandCombatEdgesRow {
+    @record.rows.Row(key_shift: 64) pub combat: u64
+    @record.rows.Row(key_shift: 0) pub id: u64
+    pub kind: u8
+    pub hour: i32
+    pub division: Option<u64>
+    pub side: u8
+    pub manpower: Option<i32>
+    pub casualties_before: Option<i32>
+    pub casualties_after: Option<i32>
+    pub withheld: u8
+    pub pending_strength_raw: Option<i64>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 128, check: record.tables.domains.land.check_land_division_damage)
+pub struct LandDivisionDamageRow {
+    @record.rows.Row(key_shift: 64) pub combat: u64
+    @record.rows.Row(key_shift: 0) pub id: u64
+    pub hour: i32
+    pub target: u64
+    pub attacker: u64
+    pub army: Option<u64>
+    pub strength_raw: i64
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct LandEventCoverageRow {
+    @record.rows.Row(key_shift: 0) pub id: u32
+    pub epoch: u64
+    pub from_hour: i32
+    pub to_hour: i32
+    pub complete: bool
+    pub lost_events: u64
+}
+
+/// What `LandCombatEdgesRow.kind` can be, and the side of a division that was on neither.
+pub const LandCombatEdgesRow.OPENED: u8 = 0
+pub const LandCombatEdgesRow.EXITED: u8 = 1
+pub const LandCombatEdgesRow.NO_SIDE: u8 = 255
+/// The bits of `withheld`.
+pub const LandCombatEdgesRow.COMBAT_UNREADABLE: u8 = 1
+pub const LandCombatEdgesRow.DIVISION_UNREADABLE: u8 = 2
+pub const LandCombatEdgesRow.SIDE_UNKNOWN: u8 = 4
+pub const LandCombatEdgesRow.HOUR_UNREADABLE: u8 = 8
+
+/// Why parts of the row are missing, in sentences for people.
+pub fn LandCombatEdgesRow.withheld_reason(row: LandCombatEdgesRow) -> Option<str> {
+    let reasons: Vec<str> = []
+    if row.withheld & LandCombatEdgesRow.COMBAT_UNREADABLE != 0 { reasons.push("The combat could not be read") }
+    if row.withheld & LandCombatEdgesRow.DIVISION_UNREADABLE != 0 { reasons.push("The division could not be read") }
+    if row.withheld & LandCombatEdgesRow.SIDE_UNKNOWN != 0 { reasons.push("The division was on neither side of the combat") }
+    if row.withheld & LandCombatEdgesRow.HOUR_UNREADABLE != 0 { reasons.push("The game hour could not be read; the row carries the hour it was drained") }
+    if row.withheld > 15 { reasons.push("Withheld for a reason this build does not know") }
+    if reasons.is_empty() { .None } else { .Some(std.text.join(reasons, "; ")) }
+}
+
+priv fn check_land_combat_results(row: LandCombatResultsRow) fails { record.Invalid } {
+    if row.winners > 3 { fail record.Invalid { why: "land winner mask invalid" } }
+}
+
+priv fn check_land_combat_edges(row: LandCombatEdgesRow) fails { record.Invalid } {
+    if row.kind > LandCombatEdgesRow.EXITED { fail record.Invalid { why: "land combat edge kind invalid" } }
+    if row.side > 1 && row.side != LandCombatEdgesRow.NO_SIDE { fail record.Invalid { why: "land combat edge side invalid" } }
+}
+
+priv fn check_land_division_damage(row: LandDivisionDamageRow) fails { record.Invalid } {
+    if row.strength_raw <= 0 { fail record.Invalid { why: "division damage must be positive" } }
+    if row.target == 0 || row.attacker == 0 || row.combat == 0 { fail record.Invalid { why: "division damage names no combat, target or attacker" } }
+}

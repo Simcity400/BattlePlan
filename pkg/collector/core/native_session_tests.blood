@@ -1,0 +1,37 @@
+namespace collector.core
+
+/// A line of `/proc/self/stat` for a program with this name.
+priv fn stat_of(name: str) -> str { "4711 ($name) S 1 4711 4711 0 -1 4194560 9 0 0 0 17 5 0 0 20 0 88 0 1234567 72663240 900 18446744073709551615" }
+
+test "a process tells its number and when it began, whatever its name is" {
+    for name in ["hoi4", "a b", ") S 1 (", ""] { assert process_facts(std.bytes.of_str(stat_of(name))) == .Some((4711, 1234567)) }
+    for wrong in ["", "4711", "4711 (hoi4) S 1 2 3", "x (hoi4) S 1 4711 4711 0 -1 4194560 9 0 0 0 17 5 0 0 20 0 88 0 1234567 7", "99999999999 (a) S 1 4711 4711 0 -1 4194560 9 0 0 0 17 5 0 0 20 0 88 0 1234567 7"] {
+        assert process_facts(std.bytes.of_str(wrong)).is_none()
+    }
+}
+
+priv fn orders_of(hook: collector.timing.Hook) -> Vec<ShellOrder> { [order_of(exe.linux.line_at(place.line)) for place in native_places(hook) if exe.linux.line_at(place.line).is_entered] }
+
+test "a shell knows from its line in which order the native game hands the arguments over" {
+    // AT(take_decision, 0xee7afb, SAME) stands beside places inside other functions, which have no shell.
+    assert orders_of(.TakeDecision) == [.AsOnWindows]
+    // AT(ability_cost, 0x1af0450, RESULT_IN_RAX), and AT(war_tied, 0xacf6fe, SAME, rdi=r13).
+    assert orders_of(.AbilityCost) == [.ResultInRax] && orders_of(.WarTied) == [.Sees]
+}
+
+test "what C hears of a place is what the callback gets" {
+    let place = place_at(.TakeDecision, 0xee8147)
+    let registers = told_apart()
+    let given = NativeGiven { arguments: [0; 8], registers: [0; 16], stack: 0 }
+    let hook = std.arena.Ordinal.index<collector.timing.Hook>(.TakeDecision).to_u32()
+    provide { engine.memory.Memory.Recorded(words_at([(at(.R13) + 0x10, 0x4242)])) } {
+        assert arrive_at(place.line, hook, registers, mut given) == .Here
+        assert given.arguments == [0x4242, at(.Rsi), 0, 0, 0, 0, 0, 0] && given.stack == 0x5000
+    }
+    provide { engine.memory.Memory.Recorded(words_at([])) } { assert arrive_at(place.line, hook, registers, mut given) == .Unread }
+    // END(clean_targeted, 0xeeba13, r12).
+    let end = place_at(.CleanTargeted, 0xeeba13)
+    let result: u64 = 0
+    let cleaner = std.arena.Ordinal.index<collector.timing.Hook>(.CleanTargeted).to_u32()
+    provide { engine.memory.Memory.Recorded(words_at([])) } { assert finish_at(end.line, cleaner, registers, mut result) == .Here && result == at(.R12) }
+}

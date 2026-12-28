@@ -1,4 +1,0 @@
-
-use engine_rva::Rva;
-pub const VTABLE_RVA: Rva = Rva(0x0279_80c8);
-pub const IDENTIFIER_TOKEN: usize = 0x08;

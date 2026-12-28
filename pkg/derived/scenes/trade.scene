@@ -1,0 +1,24 @@
+# Deals between the same two countries over one resource are one flow.
+writers TradeFlows
+run 1 100
+hour
+Countries 9 canonical_slot=3 tag="GER"
+CountryLinks 9 canonical_slot=3
+Countries 8 canonical_slot=5 tag="FRA"
+CountryLinks 8 canonical_slot=5
+TagHolders 1@96+3@32+9 tag="GER"
+TagHolders 2@96+5@32+8 tag="FRA"
+ResourceExchanges 1 exporter=9 importer=8 resource=2 delivered=100 assigned_factories=1 convoys_assigned=3 convoys_required=4
+ResourceExchanges 2 exporter=9 importer=8 resource=2 delivered=50 assigned_factories=2
+ResourceExchanges 3 exporter=8 importer=9 resource=1 delivered=9223372036854775807
+hour
+ResourceExchanges 4 exporter=8 importer=9 resource=1 delivered=1
+ResourceExchanges 1 exporter=9 importer=8 resource=3
+hour  # a buyer that nobody knows
+ResourceExchanges 5 exporter=9 importer=77 resource=1 delivered=7
+ResourceExchanges 4 gone
+hour
+ResourceExchanges 1 gone
+resume
+hour
+CountryLinks 77 canonical_slot=5

@@ -1,0 +1,104 @@
+namespace exe.elf
+
+priv const METHOD: u32 = 0x1000
+priv const OTHER: u32 = 0x1020
+priv const LAST: u32 = 0x1100
+priv const UNIT: u32 = 0x4020
+priv const ARMY: u32 = 0x4060
+priv const FLEET: u32 = 0x40a0
+priv const UNIT_TABLE: u32 = 0x4110
+priv const ARMY_TABLE: u32 = 0x4150
+priv const ARMY_SECOND: u32 = 0x4190
+priv const FLEET_TABLE: u32 = 0x41d0
+
+priv fn returning(at: u32) -> exe.synthetic_program.Code {
+    let code = exe.synthetic_program.Code.new(at)
+    code.raw([0x55, 0x48, 0x89, 0xe5, 0xb8, 42, 0, 0, 0, 0x5d, 0xc3])
+    code
+}
+/// Three classes: an army is a unit, a fleet is an army and something else.
+priv fn made_up() -> exe.synthetic_elf.Synthetic {
+    let image = exe.synthetic_elf.Synthetic.new()
+    for at in [METHOD, OTHER, LAST] { image.function(returning(at)) }
+    image.class(UNIT, 0x2010, "9CTestUnit")
+    image.class(ARMY, 0x2030, "N4test9CTestArmyE")
+    image.class(FLEET, 0x2050, "10CTestFleet")
+    image.derive(ARMY, UNIT)
+    image.derive_first_of_two(FLEET, ARMY, 2)
+    image.table(UNIT_TABLE, UNIT, 0, [METHOD, OTHER])
+    image.table(ARMY_TABLE, ARMY, 0, [METHOD, LAST])
+    image.table(ARMY_SECOND, ARMY, 0x18, [OTHER])
+    image.table(FLEET_TABLE, FLEET, 0, [LAST])
+    image
+}
+
+test "data lies elsewhere in the file than in memory, and a thread's zeros take no room" {
+    let image = made_up()
+    image.words(0x2100, "synthetic")
+    let file = image.read()?
+    assert is_elf(image.file()) && !is_elf(b"MZ") && !is_elf(b"\x7fELF\x01\x01\x01")
+    assert file.bounds(CODE) == .Some((0x1000, 0x2000)) && file.bounds(OBJECT_TABLES) == .Some((0x4000, 0x4400)) && file.bounds(".tbss").is_none()
+    assert file.program.text(0x2100)? == "synthetic" && file.program.u64_at(UNIT_TABLE)? == METHOD.to_u64()
+    assert file.program.is_code(0x1000) && !file.program.is_code(0x2000) && file.program.is_writable_virtual(0x5010, 8)
+    assert (try file.program.u32_at(0x5010)).is_err() && file.program.rva_of(0x5010)? == 0x5010
+    assert file.program.leas().is_empty() && file.program.classes().is_empty()
+}
+test "functions have the bounds that Linux unwinds them by, and what lies between two is a stretch of its own" {
+    let file = made_up().read()?
+    assert file.program.functions() == [(METHOD, METHOD + 11), (OTHER, OTHER + 11), (LAST, LAST + 11)][..]
+    assert file.program.stretch_at(OTHER + 4) == .Some((OTHER, OTHER + 11)) && file.program.stretch_at(METHOD + 11) == .Some((METHOD + 11, OTHER))
+    assert file.program.stretch_at(0x1fff) == .Some((LAST + 11, 0x2000)) && file.program.stretch_at(0x2000).is_none()
+    // A description that belongs to another start, and one whose length leaves the code.
+    let damaged = made_up().file()
+    damaged[0x2a00 + 24 + 8] = damaged[0x2a00 + 24 + 8] ^ 1
+    damaged[0x2a00 + 48 + 14] = 0xff
+    assert File.parse(damaged)?.program.functions() == [(LAST, LAST + 11)][..]
+}
+test "a table is found by its place and by its class's name" {
+    let file = made_up().read()?
+    assert [table.vtable for table in file.tables()] == [UNIT_TABLE, ARMY_TABLE, ARMY_SECOND, FLEET_TABLE]
+    assert file.table_at(ARMY_SECOND) == .Some(Table { vtable: ARMY_SECOND, offset: 0x18, class: ARMY }) && file.table_at(ARMY_SECOND + 8).is_none()
+    assert file.table_named("N4test9CTestArmyE") == file.table_at(ARMY_TABLE) && file.table_named("9CTestArmy").is_none()
+    assert file.class_name(FLEET)? == "10CTestFleet" && (try file.class_name(METHOD)).is_err() && (try file.class_name(std.u32.MAX)).is_err()
+    assert file.slot(UNIT_TABLE, 1)? == OTHER && (try file.slot(UNIT_TABLE, 2)).is_err() && (try file.slot(UNIT_TABLE, std.u64.MAX)).is_err()
+    let twice = made_up()
+    twice.class(FLEET, 0x2050, "9CTestUnit")
+    let doubled = twice.read()?
+    assert doubled.table_named("9CTestUnit").is_none() && doubled.table_named("N4test9CTestArmyE").is_some()
+}
+test "a class leads to its first base, if that lies at its start" {
+    let file = made_up().read()?
+    assert file.base_of(ARMY) == .Some(UNIT) && file.base_of(FLEET) == .Some(ARMY) && file.base_of(UNIT).is_none()
+    let moved = made_up()
+    moved.put_u64_le(FLEET + 32, 0x1802)
+    assert moved.read()?.base_of(FLEET).is_none()
+}
+test "a cut or damaged file is refused" {
+    let whole = made_up().file()
+    for len in [0u64, 6, 63, 64, 0x3000, exe.synthetic_elf.HEADERS, whole.len() - 1] { assert (try File.parse(whole.view_of()[..len].to_vec())).is_err() }
+    for (at, value) in [(0u64, 0u8), (4, 1), (16, 2), (18, 3), (43, 0xff), (58, 63), (60, 0), (62, 200)] {
+        let damaged = whole.clone()
+        damaged[at] = value
+        assert (try File.parse(damaged)).is_err()
+    }
+    // Every byte of the headers may say anything without the program ending.
+    for at in exe.synthetic_elf.HEADERS..whole.len() {
+        let damaged = whole.clone()
+        damaged[at] = damaged[at] ^ 0xff
+        let _ = (try File.parse(damaged)).is_ok()
+    }
+}
+test "a class has the name that Windows gives it, unless it is a template" {
+    assert windows_name("5CUnit") == .Some(".?AVCUnit@@") && windows_name("N3map5CUnitE") == .Some(".?AVCUnit@map@@")
+    assert windows_name("5CListI5CUnitE").is_none() && (if ClassName.of("N3map5CListI5CUnitEE") is .Some(name) { name.is_template && name.parts == ["map", "CList"] } else { false })
+    for odd in ["", "N", "NE", "N5CUnit", "CUnit", "6CUnit", "0", "12", "99999999999999999999CUnit", "5CUnitX"] { assert ClassName.of(odd).is_none() }
+    let accented = "5CUn\u{e9}t"
+    assert ClassName.of(accented).is_none()
+}
+test "a function that only returns a number gives it" {
+    let zero: Vec<u8> = [0x55, 0x48, 0x89, 0xe5, 0x31, 0xc0, 0x5d, 0xc3, 0xcc, 0xcc, 0xcc]
+    let number: Vec<u8> = [0x55, 0x48, 0x89, 0xe5, 0xb8, 0x24, 0x01, 0, 0, 0x5d, 0xc3]
+    assert constant_of(exe.synthetic_elf.flat(zero)?, 0) == .Some(0) && constant_of(exe.synthetic_elf.flat(number)?, 0) == .Some(0x124)
+    number[9] = 0xc9
+    assert constant_of(exe.synthetic_elf.flat(number)?, 0).is_none() && constant_of(exe.synthetic_elf.flat(number)?, 1).is_none()
+}

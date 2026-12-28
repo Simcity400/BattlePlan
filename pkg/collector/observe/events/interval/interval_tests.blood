@@ -1,0 +1,26 @@
+namespace collector.observe.events.interval
+
+test "the first hour, a gap, a load and another branch are not whole, and the hour behind each is" {
+    let interval = Interval.new()
+    for (world, branch, hour, whole) in [(1u64, 1u64, 10i32, false), (1, 1, 11, true), (1, 1, 13, false), (1, 1, 14, true), (1, 2, 15, false), (1, 2, 16, true), (2, 2, 17, false), (2, 2, 18, true), (2, 2, 18, false)] {
+        assert interval.begin(world, branch, hour) == (if whole { .None } else { .Some(PARTIAL) })
+        interval.settled()
+    }
+}
+
+test "a frame that was lost costs the hour behind it" {
+    let interval = Interval.new()
+    let _ = interval.begin(1, 1, 10)
+    interval.settled()
+    assert interval.begin(1, 1, 11) is .None
+    assert interval.begin(1, 1, 12) == .Some(LOST)
+    interval.settled()
+    assert interval.begin(1, 1, 13) is .None
+}
+
+test "the last hour that a number can have" {
+    let interval = Interval.new()
+    let _ = interval.begin(1, 1, std.i32.MAX)
+    interval.settled()
+    assert interval.begin(1, 1, std.i32.MIN) == .Some(PARTIAL)
+}

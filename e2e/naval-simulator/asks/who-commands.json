@@ -1,0 +1,35 @@
+{
+ "about": "The highest-level admiral who is there commands, from the hour that fleet joins, and an escort that joins its convoys late still lists what its admiral adds",
+ "from": ["#2060 naval_simulator.rs the_highest_level_admiral_there_commands_from_the_hour_that_fleet_joins"],
+ "recordings": {"navy": "navy"},
+ "stack": "navy",
+ "steps": [
+  {"fresh": "profile"},
+  {"settings": "$(changed(defaults.settings, 'folders.game', native(game)))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(user))"}},
+  {"check": [
+    "designs = read_json(repository + '/e2e/naval-simulator/battles/designs.json')",
+    "kinds = [design.name for design in designs]",
+    "fleet = lambda tag, mission, risk, ships: {'nations': [{'tag': tag, 'technologies': ['zz_shipwrights'], 'designs': designs, 'forces': [{'name': tag + ' Line', 'mission': mission, 'risk': risk, 'ships': [{'design': kinds.index(name), 'count': count} for name, count in ships.items()]}]}]}",
+    "battle = lambda own, rival, opening: {'name': '', 'sides': [own, rival], 'conditions': {'terrain': 'zz_deeps', 'month': 6, 'day': 12, 'start_hour': 7, 'sunrise': 5, 'sunset': 20, 'opening': opening}}",
+    "versus = lambda own, rival: battle(fleet('ZZA', 'StrikeForce', 'AlwaysEngage', own), fleet('ZZB', 'StrikeForce', 'AlwaysEngage', rival), 'InBattle')",
+    "altered = lambda held, changes: ([held] + [held := changed(held, path, new) for path, new in changes.items()])[-1]",
+    "admiral = lambda level: {'name': 'Level ' + str(level), 'level': level, 'attack': level, 'defence': 1, 'maneuvering': 1, 'coordination': 1}",
+    "plain = versus({'Anvil': 2}, {'Anvil': 2})",
+    "line = plain['sides'][0]['nations'][0]['forces'][0]",
+    "lower = altered(plain, {'sides.0.commander': admiral(2), 'sides.0.nations.0.forces': [line, {**line, 'ships': [{'design': kinds.index('Rover'), 'count': 1}], 'arrives': 6, 'admiral': admiral(1)}]})",
+    "higher = changed(lower, 'sides.0.nations.0.forces.1.admiral', admiral(4))",
+    "cases = {'lower': lower, 'higher': higher, 'late': altered(higher, {'sides.0.nations.0.convoys': [{'count': 20}], 'sides.0.nations.0.forces.0.arrives': 1, 'sides.0.commander.traits': ['zz_sharp_eye']})}",
+    "fights = {}"]},
+  {"for": "case", "in": "$(list(cases))", "do": [
+    {"write": "$(run)/battles/$(case).json", "json": "$(cases[case])"},
+    [["simulator", "run", "$(run)/battles/$(case).json", "--full", "--recording", "$(navy)", "--data", "$(run)/profile"],
+      "it.report.problems == []",
+      "fights = {**fights, case: it.report}"]]},
+  {"check": [
+    "attack = lambda case: [hour.sides[0].skills[0] for hour in fights[case].hours][:12]",
+    "attack('lower') == [2] * 12",
+    "attack('higher')[:5] == [2] * 5 and attack('higher')[-4:] == [4] * 4",
+    "any([held[1] == 'zz_sharp_eye' for term in fights['late'].sides[0].command if term.key == 'positioning' for held in term.sources])"]}
+ ]
+}

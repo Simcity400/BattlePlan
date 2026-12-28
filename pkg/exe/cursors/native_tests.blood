@@ -1,0 +1,28 @@
+namespace exe.cursors
+
+priv const TWO_PATHS: str = "gfx/cursors/first.png\0gfx/cursors/other.png\0"
+/// Pushes the path at each place of `TWO_PATHS`, which stand in front of the code.
+priv fn pushing(sources: [u32]) -> exe.synthetic_program.Code {
+    let code = exe.synthetic_program.Code.new(0)
+    code.raw(TWO_PATHS)
+    for source in sources {
+        code.raw([0xbf, 22, 0, 0, 0])
+        code.rip([0x0f, 0x10, 0x05], source)
+        code.raw([0x0f, 0x11, 0x00])
+        code.call(NATIVE_PUSH)
+    }
+    code
+}
+test "paths stand in the order in which they are pushed, also twice" {
+    let code = pushing([22, 0, 22])
+    let start = TWO_PATHS.len().to_u32()
+    let program = exe.synthetic_elf.flat(code.bytes)?
+    let paths = native_paths(program, start, code.here(), NATIVE_PUSH)?
+    assert paths == [CursorSlot.Path("gfx/cursors/other.png"), .Path("gfx/cursors/first.png"), .Path("gfx/cursors/other.png")]
+    assert native_paths(program, start, code.here(), NATIVE_PUSH + 1)?.is_empty()
+    for (at, byte) in [(1u64, 21u8), (0, 0x90), (5, 0x90)] {
+        let other = code.bytes.clone()
+        other[start.to_u64() + at] = byte
+        assert (try native_paths(exe.synthetic_elf.flat(other)?, start, code.here(), NATIVE_PUSH)).is_err()
+    }
+}

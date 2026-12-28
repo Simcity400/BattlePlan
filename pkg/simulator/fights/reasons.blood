@@ -1,0 +1,88 @@
+/// Why a battle goes as it does, as far as its numbers tell.
+namespace simulator.fights
+
+/// The place of the greatest of `count` numbers, the last of equals.
+fn greatest(count: u64, value: u64 -> f64) -> Option<u64> {
+    let found: Option<u64> = .None
+    let most: f64 = 0.0
+    for at in 0..count {
+        let own = value(at)
+        if found.is_none() || !(game.number.total_cmp(own, most) is .Less) {
+            found = .Some(at)
+            most = own
+        }
+    }
+    found
+}
+
+/// First who ran, then for each side what it did and what became of it, at last who stood better.
+fn reasons_of(battle: simulator.loadout.Assembled, tally: Tally, sides: [naval.setup.SideReport; 2]) -> Vec<naval.setup.Reason> {
+    let reasons: Vec<naval.setup.Reason> = []
+    for side in 0u64..2 {
+        let declined = tally.sides[side].declined
+        if declined > 0 { reasons.push(.Declined(naval.setup.Portion { side: side.to_u8(), share: fixed(tally.each(declined.to_f64())) })) }
+    }
+    if tally.fought.is_empty() { return reasons }
+    for side in 0u64..2 { reasons_of_side(battle, tally.sides[side], side, sides[side], sides[1 - side], mut reasons) }
+    if better_placed(sides) is .Some(reason) { reasons.push(reason) }
+    reasons
+}
+
+priv fn reasons_of_side(battle: simulator.loadout.Assembled, counted: SideTally, at: u64, own: naval.setup.SideReport, enemy: naval.setup.SideReport, mut reasons: Vec<naval.setup.Reason>) {
+    let side = at.to_u8()
+    let dealt: f64 = -0.0
+    for damage in own.dealt { dealt += damage }
+    if greatest(6, { cause => own.dealt[cause] }) is .Some(cause) && dealt > 0.0 {
+        reasons.push(.MainWeapon(naval.setup.MainWeapon { side, cause: naval.setup.Cause.ALL[cause], share: fixed(own.dealt[cause] / dealt) }))
+    }
+
+    let is_reached = false
+    for class in own.classes { if (class.role is .Capital | .Carrier) && class.received[TORPEDOES] > 0.0 { is_reached = true } }
+    if is_reached && own.least_screening < 0.99 { reasons.push(.ThinScreens(naval.setup.ThinScreens { side, least: fixed(own.least_screening) })) }
+
+    // The capitals with the most heavy guns, of equals the last, against those of the enemy that cost most.
+    let gunner: Option<u64> = .None
+    let most: i64 = 0
+    for class in 0..own.classes.len() {
+        let guns = battle.classes[at][class].stats.heavy_attack
+        if own.classes[class].role != .Capital || guns <= 0 { continue }
+        let all = own.classes[class].count.to_i64().wrapping_mul(guns)
+        if gunner.is_none() || all >= most {
+            gunner = .Some(class)
+            most = all
+        }
+    }
+    let capitals = [class for class in 0..enemy.classes.len() if enemy.classes[class].role == .Capital]
+    let target = greatest(capitals.len(), { place => enemy.classes[capitals[place]].count.to_f64() * enemy.classes[capitals[place]].cost })
+    if gunner is .Some(class) && target is .Some(place) {
+        let piercing = battle.classes[at][class].stats.heavy_piercing
+        let armour = battle.classes[1 - at][capitals[place]].stats.armour
+        if piercing < armour { reasons.push(.CannotPierce(naval.setup.CannotPierce { side, piercing, armour })) }
+    }
+
+    if greatest(own.classes.len(), { class => own.classes[class].mean_sunk * own.classes[class].cost }) is .Some(class) && own.classes[class].mean_sunk >= 0.5 {
+        reasons.push(.HeaviestLoss(naval.setup.HeaviestLoss { side, class, sunk: fixed(own.classes[class].mean_sunk), of: own.classes[class].count }))
+    }
+    if own.mean_planes_lost >= 1.0 { reasons.push(.PlanesLost(naval.setup.PlanesLost { side, planes: fixed(own.mean_planes_lost) })) }
+    if counted.present > 0 && counted.escaped * 4 > counted.present {
+        reasons.push(.GotAway(naval.setup.Portion { side, share: fixed(counted.escaped.to_f64() / counted.present.to_f64()) }))
+    }
+}
+/// The place in `Cause.ALL`.
+priv const TORPEDOES: u64 = 2
+
+/// Which side is better placed at the beginning, if one clearly is, and the part that makes most of the difference: of equals the last,
+/// where the parts of side 0 come first.
+fn better_placed(sides: [naval.setup.SideReport; 2]) -> Option<naval.setup.Reason> {
+    let (first, second) = (sides[0].first_positioning, sides[1].first_positioning)
+    if !((first - second).abs() >= 0.05) { return .None }
+    let better: u64 = if second > first { 1 } else { 0 }
+    let names = [part.0.clone() for part in sides[0].positioning]
+    for part in sides[1].positioning { names.push(part.0.clone()) }
+    let part = greatest(names.len(), { at => part_of(sides[better], names[at]) - part_of(sides[1 - better], names[at]) })
+    .Some(.Positioning(naval.setup.Positioning { better: better.to_u8(), share: [fixed(first), fixed(second)], part: if part is .Some(at) { names[at].clone() } else { "" } }))
+}
+priv fn part_of(side: naval.setup.SideReport, name: str) -> f64 {
+    for part in side.positioning { if part.0 == name { return part.1 } }
+    0.0
+}

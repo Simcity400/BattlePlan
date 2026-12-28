@@ -1,0 +1,23 @@
+{
+ "about": "A call that is taken back is not answered and leaves the session free; progress is told at a pace that can be read",
+ "from": ["agent_contract.rs a_cancelled_call_stops_and_is_not_answered_and_progress_comes_at_a_readable_rate"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  [["session", "start"]],
+  {"serve": "mcp"},
+  {"tell": "mcp", "message": {"id": 1, "method": "tools/call", "params": {"name": "app_wait", "arguments": {"shown": "Never shown", "timeout": 60, "session": "default"}}}},
+  {"until": ["session", "list", "default"], "so": ["it.sessions[0].busy is True"]},
+  {"tell": "mcp", "message": {"method": "notifications/cancelled", "params": {"requestId": 1}}, "bare": true, "answered": false},
+  {"tell": "mcp", "message": {"id": 2, "method": "server/discover", "params": {}}},
+  {"answer": "mcp", "so": ["it.id == 2"]},
+  [["app", "state", "--fields", "location", "--session", "default"]],
+  {"tell": "mcp", "message": {"id": 3, "method": "tools/call", "params": {"name": "data_read", "arguments": {"recording": "$(campaign)", "dataset": "world.factories", "from": 0, "to": 47, "limit": 0}, "_meta": {"progressToken": "t"}}}},
+  {"answer": "mcp", "id": 3,
+   "so": [
+    "len(told.result.readings) == 48",
+    "all(note.params.progressToken == 't' and note.params.total == 48 for note in notes)",
+    "steps = [note.params.progress for note in notes]",
+    "steps == sorted(set(steps)) and len(notes) < 24"]},
+  {"close": "mcp"}
+ ]
+}

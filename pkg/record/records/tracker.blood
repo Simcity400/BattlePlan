@@ -1,0 +1,310 @@
+/// Tells which branch an hour of the game belongs to, from what the collector sees of the game's clock and of loads.
+namespace record.records
+
+/// An hour that was seen and is not recorded yet. Once it is queued for writing it counts as recorded for a loaded game's
+/// parent.
+@derive(Copy)
+priv struct Pending { hour: i32, queued: bool }
+
+priv struct History { start: BranchStart, recorded: Vec<i32>, pending: Vec<Pending> }
+
+@derive(Copy)
+priv struct Seen {
+    branch: u64
+    hour: i32
+    /// The mark that the game changes with every load, when it was readable.
+    load_signal: Option<i64>
+    /// The hour of the last frame. Player commands are seen between frames.
+    frame_hour: Option<i32>
+}
+
+pub struct BranchTracker {
+    world_changed: bool
+    sessions: Vec<u64>
+    session: Option<u64>
+    last: Option<Seen>
+    /// By their ids, rising.
+    branches: Vec<History>
+    /// Nothing once the ids are used up.
+    next_branch: Option<u64>
+}
+
+@derive(Copy, Eq)
+pub struct Observation {
+    pub branch: u64
+    /// Set when the hour begins the branch.
+    pub start: Option<BranchStart>
+}
+
+priv const NO_BRANCH: u64 = std.u64.MAX
+
+pub fn BranchTracker.new() -> BranchTracker { BranchTracker { world_changed: false, sessions: [], session: .None, last: .None, branches: [], next_branch: .Some(1) } }
+
+/// The game holds another world now, so the next hour begins a branch.
+pub fn BranchTracker.note_other_world(mut tracker: BranchTracker) { tracker.world_changed = true }
+
+priv fn after(id: u64) -> Option<u64> { if id == std.u64.MAX { .None } else { .Some(id + 1) } }
+
+/// How many of the numbers are below `limit`. They rise.
+priv fn below(hours: [i32], limit: i32) -> u64 {
+    let (low, high) = (0u64, hours.len())
+    while low < high {
+        let middle = low + (high - low) / 2
+        if hours[middle] < limit { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+
+priv fn holds(hours: [i32], hour: i32) -> bool {
+    let at = below(hours, hour)
+    at < hours.len() && hours[at] == hour
+}
+
+/// How many branches have a lower id.
+priv fn BranchTracker.place(tracker: BranchTracker, branch: u64) -> u64 {
+    let (low, high) = (0u64, tracker.branches.len())
+    while low < high {
+        let middle = low + (high - low) / 2
+        if tracker.branches[middle].start.id < branch { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+
+/// Where a branch stands, or `NO_BRANCH`.
+priv fn BranchTracker.find(tracker: BranchTracker, branch: u64) -> u64 {
+    let at = tracker.place(branch)
+    if at < tracker.branches.len() && tracker.branches[at].start.id == branch { at } else { NO_BRANCH }
+}
+
+/// Takes over a branch of an earlier session and the hours it holds.
+pub fn BranchTracker.seed(mut tracker: BranchTracker, start: BranchStart, hours: [i32]) fails { record.Invalid } {
+    start.check()?
+    if tracker.session.is_some() { fail record.Invalid { why: "seed branch history before beginning a session" } }
+    if tracker.find(start.id) != NO_BRANCH { fail record.Invalid { why: "duplicate branch id" } }
+    for hour in hours { if hour < start.first_hour { fail record.Invalid { why: "recorded hour precedes branch start" } } }
+    let recorded = hours.to_vec()
+    recorded.sort_unstable()
+    for i in 1..recorded.len() { if recorded[i] == recorded[i - 1] { fail record.Invalid { why: "duplicate recorded hour in branch history" } } }
+    if tracker.next_branch is .Some(next) && start.id >= next { tracker.next_branch = after(start.id) }
+    if !tracker.sessions.contains(start.session) { tracker.sessions.push(start.session) }
+    tracker.insert(History { start, recorded, pending: [] })
+}
+
+priv fn BranchTracker.insert(mut tracker: BranchTracker, move history: History) {
+    let at = tracker.place(history.start.id)
+    let behind: Vec<History> = []
+    while tracker.branches.len() > at { if tracker.branches.try_pop() is .Some(later) { behind.push(later) } }
+    tracker.branches.push(history)
+    while !behind.is_empty() { if behind.try_pop() is .Some(later) { tracker.branches.push(later) } }
+}
+
+pub fn BranchTracker.begin_session(mut tracker: BranchTracker, session: u64) fails { record.Invalid } {
+    if tracker.sessions.contains(session) { fail record.Invalid { why: "session id has already been used" } }
+    tracker.sessions.push(session)
+    tracker.session = .Some(session)
+    tracker.last = .None
+}
+
+/// The branch and hour that were seen last.
+pub fn BranchTracker.last_seen(tracker: BranchTracker) -> Option<(u64, i32)> { if tracker.last is .Some(last) { .Some((last.branch, last.hour)) } else { .None } }
+
+pub fn BranchTracker.last_load_signal(tracker: BranchTracker) -> Option<i64> { if tracker.last is .Some(last) { last.load_signal } else { .None } }
+
+/// How far a resumed session was followed.
+@derive(Copy, Eq)
+pub enum Resumed {
+    /// Its last recorded hour is the last one that was seen.
+    Recorded
+    /// Later hours were seen that are not recorded.
+    Observed
+    /// The same, but these hours came with commands, not with frames.
+    Commands
+}
+
+/// Goes on with a session of a recorder that was started again while the game kept running.
+pub fn BranchTracker.resume(mut tracker: BranchTracker, session: u64, branch: u64, hour: i32, load_signal: Option<i64>, how: Resumed) fails { record.Invalid } {
+    if tracker.session.is_some() { fail record.Invalid { why: "resume before beginning or observing a session" } }
+    let at = tracker.find(branch)
+    if at == NO_BRANCH { fail record.Invalid { why: if how == .Recorded { "unknown resumed branch" } else { "unknown observed branch" } } }
+    let recorded = tracker.branches[at].last_recorded()
+    let same_session = tracker.branches[at].start.session == session
+    if how == .Recorded {
+        if !same_session || recorded != .Some(hour) { fail record.Invalid { why: "resume does not identify that process's last recorded branch hour" } }
+    } else if !same_session || hour < tracker.branches[at].start.first_hour || recorded is .Some(last) && last > hour {
+        fail record.Invalid { why: "observed tail conflicts with recorded branch history" }
+    }
+    tracker.session = .Some(session)
+    tracker.last = .Some(Seen { branch, hour, load_signal, frame_hour: if how == .Commands { recorded } else { .Some(hour) } })
+}
+
+priv fn History.last_recorded(history: History) -> Option<i32> { if history.recorded.is_empty() { .None } else { .Some(history.recorded[history.recorded.len() - 1]) } }
+
+pub fn BranchTracker.start_of(tracker: BranchTracker, branch: u64) -> Option<BranchStart> {
+    let at = tracker.find(branch)
+    if at == NO_BRANCH { .None } else { .Some(tracker.branches[at].start) }
+}
+
+/// How every branch began, by their ids.
+pub fn BranchTracker.starts(tracker: BranchTracker) -> Vec<BranchStart> { [history.start for history in tracker.branches] }
+
+/// The earliest hour of any branch that is recorded.
+pub fn BranchTracker.first_recorded_hour(tracker: BranchTracker) -> Option<i32> {
+    let first: Option<i32> = .None
+    for history in tracker.branches {
+        if history.recorded.is_empty() { continue }
+        let hour = history.recorded[0]
+        if !(first is .Some(before) && before <= hour) { first = .Some(hour) }
+    }
+    first
+}
+
+/// The recorded hours of a branch, rising.
+pub fn BranchTracker.recorded_hours(tracker: BranchTracker, branch: u64) -> Option<Vec<i32>> {
+    let at = tracker.find(branch)
+    if at == NO_BRANCH { .None } else { .Some(tracker.branches[at].recorded.clone()) }
+}
+
+/// Places the hour of a frame. `loaded_hour` is the hour of the loaded game, `gaps` are hours known to be missing before.
+pub fn BranchTracker.observe(mut tracker: BranchTracker, loaded_hour: Option<i32>, hour: i32, load_signal: Option<i64>, gaps: [Gap]) -> Observation fails { record.Invalid } {
+    tracker.observe_clock(loaded_hour, hour, load_signal, gaps, true)?
+}
+
+/// Places the hour in which players gave commands.
+pub fn BranchTracker.observe_commands(mut tracker: BranchTracker, hour: i32, load_signal: Option<i64>) -> Observation fails { record.Invalid } {
+    tracker.observe_clock(.None, hour, load_signal, [], false)?
+}
+
+/// A branch of its own for commands that were given in a world that is gone.
+pub fn BranchTracker.past_commands(mut tracker: BranchTracker, hour: i32) -> u64 fails { record.Invalid } {
+    let .Some(session) = tracker.session else { fail record.Invalid { why: "begin a session before observing" } }
+    let .Some(id) = tracker.next_branch else { fail record.Invalid { why: "branch id space exhausted" } }
+    let start = BranchStart { id, session, loaded_hour: .None, first_hour: hour, parent: .Unknown, reason: .LoadSignal }
+    tracker.branches.push(History { start, recorded: [], pending: [] })
+    tracker.next_branch = after(id)
+    id
+}
+
+priv fn BranchTracker.observe_clock(mut tracker: BranchTracker, loaded_hour: Option<i32>, hour: i32, load_signal: Option<i64>, gaps: [Gap], frame: bool) -> Observation fails { record.Invalid } {
+    let .Some(session) = tracker.session else { fail record.Invalid { why: "begin a session before observing" } }
+    for gap in gaps { tracker.check_gap(gap)? }
+    let reason = tracker.why_new(hour, load_signal, gaps, frame)
+    let start: Option<BranchStart> = .None
+    if reason is .Some(reason) {
+        let .Some(id) = tracker.next_branch else { fail record.Invalid { why: "branch id space exhausted" } }
+        let parent = if loaded_hour is .Some(loaded) { tracker.parent_at(loaded, id) } else { Parentage.Unknown {} }
+        start = .Some(BranchStart { id, session, loaded_hour, first_hour: hour, parent, reason })
+    } else {
+        for gap in gaps { if gap.last_hour >= hour { fail record.Invalid { why: "a continuing branch's gap must precede its observed hour" } } }
+    }
+    if tracker.last is .Some(last) {
+        let at = tracker.find(last.branch)
+        for gap in gaps { forget_waiting(mut tracker.branches[at].pending, gap) }
+    }
+    let branch: u64 = 0
+    if start is .Some(start) {
+        branch = start.id
+        tracker.next_branch = after(branch)
+        tracker.branches.push(History { start, recorded: [], pending: [] })
+    } else if tracker.last is .Some(last) { branch = last.branch }
+    if frame {
+        let at = tracker.find(branch)
+        tracker.branches[at].pending.push(Pending { hour, queued: false })
+    }
+    let signal = load_signal
+    if signal.is_none() { signal = tracker.last_load_signal() }
+    let frame_hour: Option<i32> = .None
+    if frame { frame_hour = .Some(hour) } else if start.is_none() && tracker.last is .Some(last) { frame_hour = last.frame_hour }
+    tracker.last = .Some(Seen { branch, hour, load_signal: signal, frame_hour })
+    tracker.world_changed = false
+    Observation { branch, start }
+}
+
+priv fn forget_waiting(mut waiting: Vec<Pending>, gap: Gap) { waiting.retain { pending => pending.hour < gap.first_hour || pending.hour > gap.last_hour } }
+
+/// A gap must lie in the branch at hand, over hours that are not recorded.
+priv fn BranchTracker.check_gap(tracker: BranchTracker, gap: Gap) fails { record.Invalid } {
+    gap.check()?
+    if !(tracker.last is .Some(last) && last.branch == gap.branch) { fail record.Invalid { why: "gap does not belong to the current branch" } }
+    let at = tracker.find(gap.branch)
+    let first = below(tracker.branches[at].recorded, gap.first_hour)
+    if first < tracker.branches[at].recorded.len() && tracker.branches[at].recorded[first] <= gap.last_hour { fail record.Invalid { why: "gap includes an already recorded hour" } }
+}
+
+/// Why the hour begins a branch, if it does.
+priv fn BranchTracker.why_new(tracker: BranchTracker, hour: i32, load_signal: Option<i64>, gaps: [Gap], frame: bool) -> Option<BranchReason> {
+    let .Some(last) = tracker.last else { return .Some(.SessionStart) }
+    if tracker.world_changed { return .Some(.LoadSignal) }
+    if last.load_signal is .Some(before) && load_signal is .Some(now) && before != now { return .Some(.LoadSignal) }
+    if last.hour == hour && (!frame || last.frame_hour != .Some(hour)) { return .None }
+    if continues(last.hour, hour, gaps) { .None } else { .Some(.HourDiscontinuity) }
+}
+
+/// Whether `next` follows `before` directly or behind known gaps alone.
+priv fn continues(before: i32, next: i32, gaps: [Gap]) -> bool {
+    let missing = before.to_i64() + 1
+    if next.to_i64() <= missing { return next.to_i64() == missing }
+    let order = Vec.from_fn(gaps.len()) { i => (gaps[i].first_hour, gaps[i].last_hour) }
+    order.sort_unstable_by { a, b => if a.0 == b.0 { a.1.cmp(b.1) } else { a.0.cmp(b.0) } }
+    for gap in order {
+        if gap.1.to_i64() < missing { continue }
+        if gap.0.to_i64() > missing { return false }
+        missing = gap.1.to_i64() + 1
+        if missing >= next.to_i64() { return true }
+    }
+    false
+}
+
+/// Where an hour stands among those of a branch that wait, or `NO_BRANCH`.
+priv fn History.waiting(history: History, hour: i32, unqueued: bool) -> u64 {
+    for i in 0..history.pending.len() { if history.pending[i].hour == hour && !(unqueued && history.pending[i].queued) { return i } }
+    NO_BRANCH
+}
+
+/// An hour that was seen is in the recording now.
+pub fn BranchTracker.record_hour(mut tracker: BranchTracker, branch: u64, hour: i32) fails { record.Invalid } {
+    let at = tracker.find(branch)
+    if at == NO_BRANCH { fail record.Invalid { why: "unknown branch" } }
+    let place = tracker.branches[at].waiting(hour, false)
+    if place == NO_BRANCH { fail record.Invalid { why: "hour was not observed, was already recorded, or was declared missing" } }
+    let _ = tracker.branches[at].pending.try_remove(place)
+    let index = below(tracker.branches[at].recorded, hour)
+    assert (try tracker.branches[at].recorded.insert_copy(index, hour)).is_ok()
+}
+
+/// An hour that was seen waits for the disk.
+pub fn BranchTracker.queue_hour(mut tracker: BranchTracker, branch: u64, hour: i32) fails { record.Invalid } {
+    let at = tracker.find(branch)
+    if at == NO_BRANCH { fail record.Invalid { why: "unknown branch" } }
+    let place = tracker.branches[at].waiting(hour, true)
+    if place == NO_BRANCH { fail record.Invalid { why: "hour was not observed, was already queued, or was declared missing" } }
+    tracker.branches[at].pending[place].queued = true
+}
+
+/// An hour that was seen will never be recorded. Branches that came from it get another parent, or none.
+pub fn BranchTracker.lose_hour(mut tracker: BranchTracker, branch: u64, hour: i32) fails { record.Invalid } {
+    let at = tracker.find(branch)
+    if at == NO_BRANCH { fail record.Invalid { why: "unknown branch" } }
+    let place = tracker.branches[at].waiting(hour, false)
+    if place == NO_BRANCH { fail record.Invalid { why: "hour was not observed, was already recorded, or was declared missing" } }
+    let queued = tracker.branches[at].pending[place].queued
+    let _ = tracker.branches[at].pending.try_remove(place)
+    if !queued { return }
+    for i in 0..tracker.branches.len() {
+        let start = tracker.branches[i].start
+        if start.id > branch && start.loaded_hour == .Some(hour) { tracker.branches[i].start.parent = tracker.parent_at(hour, start.id) }
+    }
+}
+
+/// The only branch before `before` that holds an hour. With several nobody knows which one was loaded.
+priv fn BranchTracker.parent_at(tracker: BranchTracker, hour: i32, before: u64) -> Parentage {
+    let parent: Parentage = .Unknown
+    for history in tracker.branches {
+        if history.start.id >= before { continue }
+        let queued = false
+        for pending in history.pending { if pending.hour == hour && pending.queued { queued = true } }
+        if !queued && !holds(history.recorded, hour) { continue }
+        if parent != .Unknown { return .Unknown }
+        parent = .Probable { branch: history.start.id, hour }
+    }
+    parent
+}

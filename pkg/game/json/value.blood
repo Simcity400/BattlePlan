@@ -1,0 +1,132 @@
+/// `json!` and `value["key"]`. A `Value` made here has the keys of its objects in order, as serde's has.
+namespace game.json
+
+pub fn of_text(text: str) -> std.json.Value { .Str { value: text.clone() } }
+pub fn of_texts(texts: [str]) -> std.json.Value { list([of_text(text) for text in texts]) }
+pub fn of_bool(value: bool) -> std.json.Value { .Bool { value } }
+pub fn of_u64(value: u64) -> std.json.Value { std.json.Value.from_u64(value) }
+pub fn of_i64(value: i64) -> std.json.Value { std.json.Value.from_i64(value) }
+/// `null` for what is no number, as in serde.
+pub fn of_f64(value: f64) -> std.json.Value { std.json.Value.from_f64(value) }
+/// The same with as few digits as tell this `f32` from its neighbours: 82.4, and not 82.4000015258789, which is what the `f64` of it is. As `json!` writes one in the Rust app.
+pub fn of_f32(value: f32) -> std.json.Value { if value.is_finite() { .Number { value: std.json.Number { text: std.json.encode(value) } } } else { .Null } }
+
+/// `json!([..])`.
+pub fn list(move items: Vec<std.json.Value>) -> std.json.Value { .List { items: items.items } }
+
+/// `json!({ .. })`: the keys in order, and of equal keys the last.
+pub fn object(move members: Vec<(str, std.json.Value)>) -> std.json.Value {
+    let sorted = true
+    for i in 1..members.len() { if !(members[i - 1].0 < members[i].0) { sorted = false; break } }
+    if !sorted { members.sort_by { a, b => a.0.cmp(b.0) } }
+    let made = std.json.object()
+    for (key, value) in move members {
+        let again = made.keys.len() > 0 && made.keys[made.keys.len() - 1] == key
+        if again { made.values[made.values.len() - 1] = value } else {
+            made.keys.push(move key)
+            made.values.push(move value)
+        }
+    }
+    made.finish()
+}
+
+/// `value[key].as_str()` and its neighbours: nothing when there is no such key, or something else under it.
+pub fn text_at(value: std.json.Value, key: str) -> Option<str> { value.get_view(key)?.as_str() }
+pub fn bool_at(value: std.json.Value, key: str) -> Option<bool> { value.get_view(key)?.as_bool() }
+pub fn u64_at(value: std.json.Value, key: str) -> Option<u64> { value.get_view(key)?.as_u64() }
+pub fn f64_at(value: std.json.Value, key: str) -> Option<f64> { value.get_view(key)?.as_f64() }
+/// `value[key].clone()`: null when there is no such key.
+pub fn copy_at(value: std.json.Value, key: str) -> std.json.Value { if value.get_view(key) is .Some(held) { held.to_owned() } else { .Null } }
+
+/// Why serde can't keep a value aside, as it does before it tries the forms of an untagged enum: it has no room for a whole number
+/// beyond 64 bits. The first one counts. Beyond 128 bits it keeps the text of the number, and only the forms refuse that.
+pub fn not_kept_aside(value: std.json.Value) -> Option<str> {
+    match value {
+        .Number { value: number } => {
+            let text = number.text
+            if text.contains(".") || text.contains("e") || text.contains("E") { return .None }
+            let is_below = text.starts_with("-")
+            let (short, natural): (Option<i64>, Option<u64>) = (try std.num.parse_i64(text), try std.num.parse_u64(text))
+            let is_long = if is_below { short.is_none() } else { natural.is_none() }
+            let most = if is_below { "-170141183460469231731687303715884105728" } else { "340282366920938463463374607431768211455" }
+            if !is_long || text.len() > most.len() || (text.len() == most.len() && text > most) { return .None }
+            .Some("invalid type: integer `$text` as ${if is_below { "i128" } else { "u128" }}, expected any value")
+        }
+        .List { items } => {
+            for i in 0..items.len() { if not_kept_aside(items[i]) is .Some(why) { return .Some(why) } }
+            .None
+        }
+        .Object { values, .. } => {
+            for i in 0..values.len() { if not_kept_aside(values[i]) is .Some(why) { return .Some(why) } }
+            .None
+        }
+        _ => .None
+    }
+}
+
+/// Puts a value under a key, and gives back what was there. What is no object becomes one.
+pub fn put(mut into: std.json.Value, key: str, move value: std.json.Value) -> Option<std.json.Value> {
+    match move std.mem.replace(mut into, .Null) {
+        .Object { keys, values } => {
+            let before: Option<std.json.Value> = .None
+            if place_of(keys.view_of(), key) is .Some(at) { before = .Some(std.mem.replace(mut values[at], move value)) } else {
+                keys.push(key.clone())
+                values.push(move value)
+                let at = keys.len() - 1
+                while at > 0 && key < keys[at - 1] {
+                    keys.swap(at, at - 1)
+                    values.swap(at, at - 1)
+                    at -= 1
+                }
+            }
+            into = .Object { keys: move keys, values: move values }
+            before
+        }
+        _ => {
+            into = object([(key.clone(), move value)])
+            .None
+        }
+    }
+}
+pub fn remove(mut from: std.json.Value, key: str) -> Option<std.json.Value> {
+    if from.get_view(key).is_none() { return .None }
+    match move std.mem.replace(mut from, .Null) {
+        .Object { keys, values } => {
+            for at in (place_of(keys.view_of(), key) ?? 0) + 1..keys.len() {
+                keys.swap(at - 1, at)
+                values.swap(at - 1, at)
+            }
+            let _ = keys.pop()
+            let before = values.pop()
+            from = .Object { keys: move keys, values: move values }
+            .Some(move before)
+        }
+        _ => .None
+    }
+}
+priv fn place_of(keys: [str], key: str) -> Option<u64> {
+    for at in 0..keys.len() { if keys[at] == key { return .Some(at) } }
+    .None
+}
+/// Changes what stands under a key, where it stands. Nothing happens when there is no such key.
+pub fn change_at(mut value: std.json.Value, key: str, change: (mut std.json.Value) -> ()) {
+    if value.get_view(key).is_none() { return }
+    match move std.mem.replace(mut value, .Null) {
+        .Object { keys, values } => {
+            if place_of(keys.view_of(), key) is .Some(at) { change(mut values[at]) }
+            value = .Object { keys: move keys, values: move values }
+        }
+        _ => {}
+    }
+}
+/// Changes every item of a list, where it stands. Nothing happens to what is no list.
+pub fn change_each(mut value: std.json.Value, change: (mut std.json.Value) -> ()) {
+    if !value.is_array() { return }
+    match move std.mem.replace(mut value, .Null) {
+        .List { items } => {
+            for at in 0..items.len() { change(mut items[at]) }
+            value = .List { items: move items }
+        }
+        _ => {}
+    }
+}

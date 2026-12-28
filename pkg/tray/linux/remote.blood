@@ -1,0 +1,170 @@
+/// The recorder behind the window: `tray.state.Recorder` over the pipe of the one that stands by. What it says by itself comes over a line of its own (`follow`).
+namespace tray.linux
+
+/// What all tasks of the window know of the recorder that they are at.
+shareable service There {
+    fn name() -> str
+    fn profile() -> str
+    /// Which run of the recorder. Nothing while none answers.
+    fn generation() -> Option<str>
+    fn meets(generation: str)
+    fn loses()
+    /// What it said last.
+    fn snapshot() -> tray.state.Snapshot
+    fn hears(now: tray.state.Snapshot)
+    /// The window is gone, or going: every wait here ends.
+    fn is_closing() -> bool
+    fn close()
+}
+priv struct Kept { generation: Option<str> = .None, snapshot: tray.state.Snapshot = tray.state.Snapshot {} }
+layer There.Live(move at: str, move whose: str): There {
+    let kept: Mutex<Kept> = Mutex.new<Kept>(Kept {})
+    let is_closed: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+
+    fn name() -> str { at.clone() }
+    fn profile() -> str { whose.clone() }
+    fn generation() -> Option<str> { kept.with { mut own => own.generation.clone() } }
+    fn meets(generation: str) { kept.with { mut own => own.generation = .Some(generation.clone()) } }
+    fn loses() { kept.with { mut own => own = Kept {} } }
+    fn snapshot() -> tray.state.Snapshot { kept.with { mut own => own.snapshot.clone() } }
+    fn hears(now: tray.state.Snapshot) { kept.with { mut own => own.snapshot = now.clone() } }
+    fn is_closing() -> bool { is_closed.load(.Acquire) }
+    fn close() { is_closed.store(true, .Release) }
+}
+
+/// How long a panel waits for an answer. Nothing that it asks for takes the recorder longer, for the game's launch is told by the snapshot.
+priv const ANSWERS: u64 = 60 * SECOND
+/// How long it is tried while no recorder is there: `keep_following` is starting one.
+priv const COMES_BACK: u64 = 20 * SECOND
+priv const STOPPED: str = "BattlePlan Recorder has stopped, so nothing was changed."
+priv const UNREAD: str = "BattlePlan Recorder answered with something that can\u{2019}t be read."
+/// Asks the recorder. `in_this_run`: only the run that the window shows may do it, because it names a session; everything else may also go to one that has just been started anew, but only if the
+/// first one didn't take it.
+fn ask_there(command: str, args: [(str, std.json.Value)], in_this_run: bool) -> std.json.Value needs { There, Asking } fails { tray.state.Fault } {
+    // The window only says why there is nobody to ask.
+    if There.name().is_empty() { if There.snapshot().problem is .Some(problem) { fail tray.state.Fault { cause: if problem.reason is .Some(reason) { .Said(reason) } else { .Unknown }, details: problem.details.clone() } } }
+    let generation: Option<str> = if in_this_run { There.generation() } else { .None }
+    if in_this_run && generation.is_none() { fail tray.state.Fault.said(STOPPED) }
+    let given: Vec<(str, std.json.Value)> = [(own.0.clone(), own.1.clone()) for own in args]
+    let wire = request(command, There.profile(), generation, move given)
+    let until = std.sys.Clock.now() + COMES_BACK
+    loop {
+        match (try ask_within(There.name(), wire, ANSWERS, { => There.is_closing() })) {
+            .Ok(envelope) => {
+                let .Some(reply) = agent.Reply.from_envelope(envelope) else { fail tray.state.Fault.said(UNREAD) }
+                match reply.result {
+                    .Ok(value) => return value.clone()
+                    .Err(failure) => if failure.code != tray.answers.LEAVING || in_this_run { fail fault_of(failure) }
+                }
+            }
+            .Err(.Absent) => if in_this_run { fail tray.state.Fault.said(STOPPED) }
+            .Err(silence) => fail tray.state.Fault { cause: .Said("BattlePlan Recorder didn\u{2019}t answer."), details: .Some(silence.why()) }
+        }
+        if There.is_closing() || std.sys.Clock.now() >= until { fail tray.state.Fault.said("BattlePlan Recorder isn\u{2019}t running.") }
+        let _ = try std.tasks.sleep(std.time.millis(200))
+    }
+}
+/// The fault as the recorder had it, or the words of a refusal of another kind.
+fn fault_of(failure: agent.Failure) -> tray.state.Fault {
+    if failure.details is .Some(details) { if tray.state.Fault.of_json(details) is .Some(own) { return own } }
+    tray.state.Fault.said(failure.message).with_code(failure.code)
+}
+priv fn unread(why: str) -> tray.state.Fault { tray.state.Fault { cause: .Said(UNREAD), details: .Some(why.clone()) } }
+priv fn settings_in(answer: std.json.Value) -> tray.state.SettingsView fails { tray.state.Fault } { tray.state.SettingsView.of_json(answer) catch { refused => fail unread(refused.text()) } }
+
+/// What the layer below takes from outside; the environment it gets in place, because a service that all tasks use can't ask the system for it.
+pub bundle Forwarded = {
+    agent.channel.Windows, agent.channel.Linux, agent.channel.Callbacks, sys.pipes.Native, sys.threads.Native, sys.threads.Handles, sys.errors.Native, std.os.Libc, std.sys.Net, std.sys.Clock, std.tasks.PoolTasks,
+    publish.games.Native, recorder.proton.Callbacks, std.sys.SystemFs, std.sys.Process, std.sys.Stdio, sys.files.Native, sys.places.Native, sys.opened.Native
+}
+/// Every task of the window may ask it. Only `launch` and `open` look at the settings again, so that the game is the one that is chosen at that moment.
+layer Remote(data: Option<str>, variables: std.sys.EnvMap): tray.state.Recorder needs { There, Forwarded } {
+    fn snapshot() -> tray.state.Snapshot { There.snapshot() }
+    fn begin() fails { tray.state.Fault } { let _ = ask_there("panel begin", [], false)? }
+    fn begin_within(_limit: u64) -> Option<tray.state.Snapshot> { .None }
+    fn stop_trying() fails { tray.state.Fault } { let _ = ask_there("panel stopTrying", [], true)? }
+    fn stop(discard: bool, session_key: u64) fails { tray.state.Fault } { let _ = ask_there("panel stop", [("discard", game.json.of_bool(discard)), ("sessionKey", game.json.of_u64(session_key))], true)? }
+    fn stop_within(_discard: bool, _session_key: u64, _limit: u64) -> Option<tray.state.Snapshot> fails { tray.state.Fault } { .None }
+    fn cancel(prompt: u64) fails { tray.state.Fault } { let _ = ask_there("panel cancel", [("prompt", game.json.of_u64(prompt))], true)? }
+    fn settings() -> tray.state.SettingsView fails { tray.state.Fault } { settings_in(ask_there("panel settings", [], false)?)? }
+    fn remains() -> tray.state.Remains { tray.state.Remains { why: "", recordings_folder: "" } }
+    fn change(patch: tray.state.SettingsPatch) -> tray.state.SettingsView fails { tray.state.Fault } { settings_in(ask_there("panel change", members_of(patch.to_json()), false)?)? }
+    fn choose(_which: tray.state.ChosenFolder, _folder: str) -> tray.state.SettingsView fails { tray.state.Fault } { fail tray.state.Fault.said("BattlePlan decides this on Linux.") }
+    fn recordings(visit: u64, is_open: bool) -> tray.state.Recordings fails { tray.state.Fault } {
+        if There.name().is_empty() { return tray.state.Recordings {} }
+        let list = ask_there("panel list", [("isOpen", game.json.of_bool(is_open)), ("visit", game.json.of_u64(visit))], false)?
+        game.json.from_value<tray.state.Recordings>(list) catch { refused => fail unread(refused.text()) }
+    }
+    fn waiting() -> Vec<tray.state.Waited> { [] }
+    fn finish_waiting(session: str, campaign: str, discard: bool) -> Option<str> fails { tray.state.Fault } {
+        let answer = ask_there("panel finish", [("campaign", game.json.of_text(campaign)), ("discard", game.json.of_bool(discard)), ("session", game.json.of_text(session))], false)?
+        game.json.text_at(answer, "byTag")
+    }
+    fn open(what: tray.state.Opens) fails { tray.state.Fault } { provide { std.sys.Env.Fixed(variables.clone()) } { open_here(what, data)? } }
+    fn launch(wish: tray.state.Launch) fails { tray.state.Fault } {
+        let chosen = provide { std.sys.Env.Fixed(variables.clone()) } { chosen_now(data)? }
+        let _ = ask_there("record launch", [("game", game.json.of_text(chosen.game)), ("resumes", game.json.of_bool(wish.resumes)), ("user", game.json.of_text(chosen.user)), ("waits", game.json.of_bool(false))], false)?
+    }
+    fn renew(_action: update.Action) -> Option<update.State> fails { tray.state.Fault } { fail tray.state.Fault.said("BattlePlan updates its recorder on Linux.") }
+}
+priv fn members_of(value: std.json.Value) -> Vec<(str, std.json.Value)> {
+    if value is .Object { keys, values } { return [(keys[i].clone(), values[i].clone()) for i in 0..keys.len()] }
+    []
+}
+fn chosen_now(data: Option<str>) -> recorder.native.Chosen needs { publish.games.Searching } fails { tray.state.Fault } {
+    let setup = setup_of(data) catch { refused => fail tray.state.Fault.said(refused.why) }
+    let found = recorder.native.Chosen.find(setup) catch { refused => fail tray.state.Fault.said(refused.why).with_code(refused.code) }
+    let .Some(own) = found else { fail tray.state.Fault.said("The game that is chosen now isn\u{2019}t the native one. Close this window and open the recorder again.") }
+    own
+}
+
+/// How this program is started again: the AppImage that it runs from, without what that one's starter put into the environment, or the program itself.
+pub fn own_start() -> (str, Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc, sys.errors.Native } fails { tray.state.Fault } {
+    let own = std.sys.Process.self_path() catch { refused => fail tray.state.Fault.of(refused, refused.kind.message()) }
+    if update.install.linux_target(std.sys.Env.var("APPIMAGE"), std.sys.Env.var("APPDIR"), own) is .AppImage(image) { return (image.path.clone(), update.install.STARTER_VARS.to_vec()) }
+    (own, [])
+}
+/// What starting a program on the desktop takes from outside.
+pub bundle Opening = { recorder.proton.System, std.os.Libc, sys.errors.Native }
+/// Opens the recorder's window in a program of its own, for BattlePlan's buttons.
+pub fn open_window(data: Option<str>) needs { Opening } fails { tray.state.Fault } { start_own(with_data([WINDOW.clone()], data))? }
+priv fn with_data(move words: Vec<str>, data: Option<str>) -> Vec<str> {
+    if data is .Some(folder) {
+        words.push("--data")
+        words.push(folder.clone())
+    }
+    words
+}
+priv fn start_own(words: [str]) needs { Opening } fails { tray.state.Fault } {
+    let (program, unset) = own_start()?
+    recorder.proton.open_apart(program, words, unset, "BattlePlan") catch { refused => fail tray.state.Fault { cause: .Unknown, details: .Some(refused.why.clone()) } }
+}
+/// The system's file manager with this folder, which has to be there.
+priv fn show_folder(folder: str) needs { Opening } fails { tray.state.Fault } {
+    let about = std.sys.Fs.stat(folder) catch { refused => fail tray.state.Fault.of(refused, "$folder: ${refused.kind.message()}") }
+    if !(about.kind is .Dir) { fail tray.state.Fault { cause: .Gone, details: .Some(folder.clone()) } }
+    recorder.proton.open_apart("xdg-open", [folder.clone()], [], "file manager") catch { refused => fail tray.state.Fault { cause: .Unknown, details: .Some(refused.why.clone()) } }
+}
+priv fn has_to_be_there(path: str) needs { std.sys.Fs } fails { tray.state.Fault } { let _ = std.sys.Fs.stat(path) catch { refused => fail tray.state.Fault.of(refused, "$path: ${refused.kind.message()}") } }
+fn open_here(what: tray.state.Opens, data: Option<str>) needs { There, Opening } fails { tray.state.Fault } {
+    match what {
+        .BattlePlan => start_own(with_data([], data))?
+        .Recording(path) => {
+            has_to_be_there(path)?
+            start_own(with_data(["--recording", path.clone()], data))?
+        }
+        .SessionFiles => {
+            let .Some(session) = There.snapshot().session else { fail tray.state.Fault { cause: .Gone } }
+            show_folder(session)?
+        }
+        .RecordingsFolder => {
+            let setup = setup_of(data) catch { refused => fail tray.state.Fault.said(refused.why) }
+            let usual = setup.folders.captures() catch { none => fail tray.state.Fault.said(none.why) }
+            show_folder(setup.recordings.clone() ?? usual)?
+        }
+        .InFolder(path) => {
+            has_to_be_there(path)?
+            show_folder(game.text.parent_path(path) ?? "/")?
+        }
+    }
+}

@@ -1,0 +1,281 @@
+map Clock speed
+page Campaign start
+map Countries stability_raw war_support_raw peace_conference_participant manpower_residual border_land_doctrine_level
+both Countries canonical_slot tag political_power_raw command_power_raw convoys_raw
+both CountryLinks canonical_slot
+map Provinces owner controller victory_points fort_positive move_gate port_sea attack selected_areas fort_bunker controller_area owner_area area_node
+both Provinces state
+map States movement_infrastructure manpower_available railway_infrastructure population category manpower_locked best_vp_index single_controller infrastructure marked_owners
+both States owner controller custom_name owner_name continent
+map Divisions logical_owner province template hit_points orders_group reveal_skip
+both Divisions roster_owner expeditionary_owner organisation
+map WarRelations cancel first_casualties second_casualties first_unknown_casualties second_unknown_casualties
+both WarRelations start_hour end_hour first_was_instigator
+page Factions name template_token
+both FactionMembers faction ordinal
+page Players country
+map LandCombats duration day attacker_classes defender_classes
+both LandCombats province attackers defenders
+map Fleets leader
+both Fleets owner home_base name
+map TaskForces logical_owner expeditionary_owner province route_count combat_references
+both TaskForces fleet roster_owner mission
+map Ships organisation experience category acquired_manpower required_manpower naming
+both Ships task_force strength sunk_convoys class_id name
+map NavalCombats attacker_positioning defender_positioning attacker_anti_air defender_anti_air registry_ordinal
+both NavalCombats province
+page NavalCombatParticipants ship owner state
+map AirWings owner air_base base_override country_override planes mission_mask base_range_raw ace mission_active eligibility_veto eligibility_counter eligibility_limit attached_orders_group pool_ordinal pool_subunit raid_reference strategic_bombing_raw acquired_manpower exile_country replacement_setting map_flags fuel_base_raw fuel_current_type fuel_effective_aircraft fuel_context_mode fuel_capacity_class fuel_override_resolved
+both AirWings mission_region name
+map ArmyOrders country order_type active paradrop_target path target_states
+map Politics last_election election_frequency elections_allowed has_elections election_interval next_election_cache
+both Politics capital ruling_party original_capital
+map PoliticalParties tag name_default name long_name
+both PoliticalParties popularity is_ruling token
+page PowerBalances value_raw balance
+page PowerBalanceMembers country
+page ProductionLines active_factories
+map VariantDefinitions creator_link origin_link append_variant_name obsolete classifier_flags mission_mask display_name variant_name explicit_entity icon_active icon_kind icon version design
+both VariantDefinitions equipment_token archetype_token
+page CountryFuel current_raw maximum_raw
+map ResourceDefinitions active
+both ResourceDefinitions token
+page CountryResources special_total production_demand
+map ResourceExchanges resource import_ordinal export_ordinal
+map ProvinceSupply controller_index capital_country_index supply_node_level naval_base_level flags
+page CountryExperience army_raw navy_raw air_raw
+map StateBuildings status_flags country level healthy_level partial_health
+map ProvinceBuildings ordinal status_flags country level healthy_level partial_health active
+map StateBaseResources amount
+page OccupationSettings default_law_present law group_laws fallback_law
+page StateOccupationLaws name
+page StateGarrisons occupied required_manpower garrison_required
+page StateAssignedManpower occupied amount
+page CountryOccupationReserveManpower source_country amount
+map StateResistance hover modifier_sources map
+both StateResistance country level speed compliance compliance_speed active
+map Characters country name_token_id roster ordinal name token template_present template_tag template_file template_line template_generated gender
+page CountryLeaderRoles current_ideology
+page UnitLeaderTraits token
+map Capitulation last_surrender_hour faction_join_hour legitimacy_raw exile_army_leaders war_goal_recipients cached_held_core_weight cached_total_core_weight cached_held_territory_weight cached_total_territory_weight surrender_limit_modifier forced_surrender_limit_modifier max_surrender_limit_offset selected_collaboration
+both Capitulation capitulated capitulated_hour
+map Subjects autonomy_ratio state
+both Subjects start_hour end_hour cancel
+map Autonomy last_modified_bits previous next
+both Autonomy score lower_score upper_score state
+map ScriptVariables entries seed
+map WingEquipment amount_raw
+both WingEquipment variant
+map AirBases state province host capacity kind carrier
+map RailCooldowns cooldown_ticks selection selection_hour
+map RailEdges level
+map LandTheatres owner ordinal volunteers_theatre
+page AirTheatres name
+page AirTheatreGroups theatre
+map NavalResults retire_hour category flag_b subtype readiness losing_side province_ordinal
+both NavalResults province result_hour flag_a winning_side
+map NavalResultMembers presence_value ordinal side
+both NavalResultCountries ordinal
+page SunkShips entries
+page ProjectPrograms owner active_project
+page Projects definition_id program_reference
+page Nukes amount_raw
+map Raids parent_slot ordinal phase outcome source.kind source.kind_present source.province source.ship_reference_type source.ship_reference_id source.country source.building_type source.building_location source.building_country show_for unit air_wing travelled preparation_hours end_hour completion_country completion_recorded
+map WeatherRegions max_snow light_rain heavy_rain snow blizzard sandstorm arctic_water attack combat air_detection map_modifiers_known naval_detection air_attack air_defence air_efficiency custom_sea
+map WeatherProvinces snow permanent_snow display_snow display_mud temperature.temperature raw_mud clock.local_hour clock.night_factor display clock.source temperature.drift temperature.staged temperature.working temperature_pass modifiers daylight static_modifiers
+both LexicalTokens literal
+map NavalSupremacy region_slot current base_target target individual_ratio previous decline_from
+map RadarCoverage state provinces radius
+map VolunteerHosts host deployed_divisions air_capacity_modifier
+map TheatreAreas provinces
+map StationedUnits unit
+map UnitIntel viewer level
+map AirBaseRegistrations capacity_raw wings carrier transport_planes fuel_demand_raw fuel_allocated_raw
+page DeploymentManpower amount
+page WorldTension total_raw
+page ThreatCountryAggregates total_raw
+map OrdersGroups country motorization_level theatre theatre_ordinal theater_group leader hq_provider
+both OrdersGroups is_army_group parent name
+page RelationOpinions opinion
+page RelationTuples start_hour end_hour
+both RelationTuples first_country second_country
+map CountryIntel army air navy
+both ProvinceNames name
+page LandCombatProgress attacker_manpower_loss defender_manpower_loss attacker_equipment_losses defender_equipment_losses
+map DivisionMovement target retreat naval_transfer combat_count path_total path alternate_total alternate_path combat_role combat_province map_entity fuel
+map DivisionStatus entrenchment entrenchment_cap supply_ratio attrition_value attrition_threshold exercising has_order invalid_orders strength_factor naming movement_stats supply_ratio_exact
+map StateFlags demilitarized border_conflict_active border_conflict_countries
+map ArmyOrderPlans front front_valid section segment_start segment_end blitz withdraw fallback virtual_order has_child owner_override assigned_divisions predecessors successors name_prefix name name_first name_second name_unique name_postfix child_fronts invasion_transports execution
+map OrdersGroupPlans red green blue alpha primary_orders fallback_orders name
+map Fronts section_ids section_ends province_pairs
+map CountryAppearance red green blue alpha cosmetic_tag leader_ideology overlord leader_character old_name old_adjective old_definite_name ui_red ui_green ui_blue ui_alpha subjects transport_convoys
+both CountryAppearance name_tag graphical_culture graphical_culture_2d original_tag original_tag_reference
+map ArmyIconInputs separate_counter alternate_template
+map ShipModels hull_sprite fallback_sprite model_number formation_flags subunit_index strike hull_variant has_criticals air_capacity_kind naval_power
+both ShipModels variant counter
+map SupplyNodes province kind flag available consumed parent route_from route_to break_after path
+map TrainInventory node_count allocations controller_access
+map LandCombatDetails attacker_bonus defender_bonus
+both LandCombatDetails sides
+map LandCombatDivisions division scales[0] scales[1] scales[2] scales[3] own
+map NavalCombatDetails province day duration progress custom_sea custom_sea_error
+both NavalCombatDetails sides
+map NavalCombatShips ship owner state member_source group_index member_index convoy subunit_index formation_type build_cost_ic cached_strength_ratio pride is_convoy name type_name sprite sunk_by arrival_hours received_criticals evacuation_state detection_state escape_progress escape_speed_base last_target received_damage live_ship live_convoy strength organisation base_organisation maximum_hit_points formation_flags weapon_context damage_entries
+both NavalCombatShips variant air_hits naval_hits
+map ProvinceUnitOrder mixed naval
+page CharacterPortraits portraits
+map TaskForceCounterInputs is_in_regions running_away mission_region_count bombardment_region repair_parent detached_activity repair_last_mission received_supply_ratio attached_headquarters supply port_mission
+both TaskForceCounterInputs engagement_rule name
+map FleetCounterInputs red green blue alpha mission_region_count task_forces mission_regions
+map CountryCounterInputs pride_of_the_fleet controlled_state_count first_division owned_states controlled_states core_states army_leaders navy_leaders mio_policies neighbors co_belligerents zero_war movement zero_subject pride_name forward_visibility attack directed_wars attack_modifiers movement_modifiers recruitment_modifiers sent_expeditionaries air_modifiers mines_effect_reduction naval_detection air_superiority_efficiency air_intercept_efficiency air_cas_efficiency air_nav_efficiency air_attack_factor air_defence_factor air_strategic_bomber_defence_factor air_combat_modifiers_known combat_width_factor
+both CountryCounterInputs owned_state_count
+map OrdersGroupCounterInputs withdrawing
+map RaidTargets scope.province scope.state scope.leader_reference scope.leader_province scope.building_type scope.building_location scope.building_flags scope.building_country scope.leader_country raid_type detected
+map NavalBases level healthy_level countries countries_unreadable country_tags
+both NavalBases country
+map SimulationFeatures human_ai weather_suspend instant_decisions runtime_scalars movement_defines state_array_len
+both SimulationFeatures dlc_mask
+map CountryVisibility unit_modifier
+map StateVisibility network_modifier
+map RelationLinks links
+page SliceReads sample_hour
+map DivisionTemplateIcons model_unreadable grids
+map FactionTheatres icon regions country_count hidden_for name owner commander countries
+map RailwayGunCounterInputs roster_owner expeditionary_owner logical_owner province naval_transfer transfer_action_status exiled retreat strategic_redeployment reference_entry_count assignee_group subunit_token current_strength maximum_strength received_supply_ratio railway_building_level target combat_role combat_province combat_count attacking ordinary_path alternate_path name eta supply withdrawal fresh combat_references transport theatre queued_actions
+page CountryLocalSubunits requirements
+map AvailableEquipmentVariants variant
+map ModifierDefinitions token
+page CountryFuelConsumers requested_raw received_raw
+map SentVolunteers division
+map RaidTargetStatuses valid scope.province scope.state scope.leader_reference scope.leader_province scope.building_type scope.building_location scope.building_flags scope.building_country scope.leader_country detected
+map RaidCountryInputs air_range_factor naval_commando_range_factor autonomous convoy_reservations volunteer_stockpile_planes
+map RaidAirSites list base container_capacity_raw
+map AceRangeInputs wing alive range type_range normalization fuel_modifier combat_modifiers_known speed_modifier_raw attack_modifier_raw defence_modifier_raw type_speed_modifier_raw type_combat_flags
+map StateResourceInputs gate global_factor origin infrastructure_level infrastructure_modifier
+map StateResources pool additive factor cost
+map CountryBuildingResources building count resource amount
+map CountryCommandPower allocated_command_power_raw max_command_power max_command_power_factor ace_effectiveness_factor air_ace_bonuses_factor
+map StateCores cores claims strategic_locations province_strategic_locations
+map RaidSpeedInputs phase outcome end_hour wing_max_speed army_max_speed transport_speeds transport_from_country transport_fallback ace_present ace_alive ace_speed ace_type_speed ace_wing_planes ace_owner wing_country
+map RaidEquipment phase end_hour variants amounts nukes archetype_tokens archetype_amounts
+page CountryCivilWars target
+map LandCombatSides indicator flags
+page LandCombatSides attacker_secondary
+both LandCombatSides attacker_primary defender_primary defender_secondary
+map AirRegionalMissions ordinal active_order
+page AirCountryRelations other
+map AirReferenceWitnesses base_kind state province host host_owner host_without_task_force
+map AirMissionInputs coverage_raw reassignment_penalty_raw last_target_province reached_count reached_provinces definition_map_flags cas_ratio_raw interception_alert_gate current_type effective_aircraft normalization detection_stat_13 detection_stat_14 patrol_disruption_raw patrol_attack_raw patrol_defence_raw patrol_speed_raw patrol_wing_attack_raw patrol_wing_defence_raw patrol_night_applied_raw
+map AirSortieBaseCountries capacity_raw supply_raw fuel_demand_raw fuel_allocated_raw
+map AirSortieModifiers raw
+map AirSortieSpecialBases rocket_slots carrier_stance leader_modifier_raw task_force_combats task_force_region
+map AirSortieModifierMetadata flags feature_selector callback_kind
+both LocalPlayer country observer_country
+map RaidAirScores impact friendly_missions enemy_missions air_spotting_scale menu
+both RaidAirScores friendly enemy
+page RaidIntelInputs crypto_strength
+map TaskForceMapMotion target combat_role path alternate_path movement_numerator retreat withdrawal naval_transfer combat_links fresh
+map FloatingHarborDeployments province status
+map FacilityMapFlags flag
+map NavalProvinceCombats combats kinds
+map NavalCombatTransfers transfers
+map NavalTransferUnits units
+map TaskForceMissions owner current_region regions
+page CountryFactories civilian_used civilian_unavailable civilian_to_overlord civilian_to_others consumer_goods special_projects license_imports trade_imports contract_payments sinks
+page NavalMissionLedgers task_forces
+map GlobalSavedEventTargets name state country character live character_leader
+page CombatLogEquipment date amount_raw
+page CombatLogState viewing_country_raw
+map ReservedCountryNaming name_tag cosmetic_tag leader_ideology group overlord autonomy built original_tag_buckets country_array owned_state_count faction movement land_theatre_count launch_sources reverse_visibility country_intel_sample attack raw_country_observations transport_mission_inputs
+both ReservedCountryNaming tag original_tag original_tag_reference dynamic_tag_boundary
+page CountryProductionModifiers power_raw trees
+page ProductionLineModifiers licensed
+map CountryGameScoreInputs army_count army_error navy_count navy_error land_count land_error air_state air_error first_sites fleets
+page GovernmentChanges epoch hour after_ideology
+page WarOwnedRelations first_country second_country retired
+page WarOverviewCountries major divisions factories view_subject score_available
+page WarNameRules prefix viewpoint
+page DivisionLandInputs manpower
+page NavalResultSources game_hour result combat combat_created_hour
+page AirLossEvents region native_cause
+page BuildingBombingDamage cause
+page RocketProductionOutput spent_raw units units_exact
+map AirRegionCombat owner own foreign
+map NuclearStrikes nuke_type province
+map MapEvents epoch from_hour to_hour first_sequence next_sequence health events
+map BattleSounds center_x center_z radius provinces object
+map ResourceOrigins list efficiency route_factor local_resources_factor bad convoys_assigned ordinal
+map ResourceRights holder
+map CountryOilFactors factor
+map StateTemporaryResources amount
+map ConvoyClients category owner other route_class route_country route_other bad convoys_assigned owner_ordinal other_ordinal
+map TradeRoutes kind from to path source_state destination_state
+both RegionalConvoyEfficiency efficiency
+page WargoalTargets value
+map DivisionPanelStats panel_stats[0] panel_stats[1] status_maxima[0] status_maxima[1]
+page FactionAccounts upgrade_groups upgrade_tokens
+page FactionResearch scientist_base_raw countries
+page FactionMinimumUpgrades group token
+page FactionDoctrine token
+page FactionResources token raw
+page FactionGoalStatus manifest
+page FactionGoalEntries token status progress_raw
+page FactionRules token
+page FactionPrograms reference
+page FactionManpower country value
+page FactionUnlocks research manpower
+page CombatLogMonths date
+page CombatLogManpower date losses_0 losses_1 losses_2
+page CombatLogEnemyEquipment variant amount_raw
+page NavalRepairCountries max_allowed_dockyards_to_repair num_used_dockyards
+page NavalRepairFleets automated_homebase
+page NavalRepairTaskForces repair_mode
+both NavalRepairBases priority allocated_dockyards
+both NavalRepairQueue ship
+page NavalRefitShips line
+page NavalRefitProgress progress_raw
+page NavalRepairChildren child
+map AirGroundCrews enabled supply supply_severity supply_needed supply_supplied supply_deficit_extra
+page NavalRegionalMines amount
+map NavalAccidentReports region equipment damage sunk ship owner expire_hour mine_owner
+page TagHolders tag
+page ArmyTotals owner_manpower
+page ArmyMix battalions
+page CountryStability stability war_support max_command_power
+page TerritoryTotals owned_states
+page TagNames tag
+page AirForceTotals roster_planes
+page AirForceParts planes
+page AirForceWingKinds wings
+page AirForceWingSignatures variants
+page NavyTotals roster_ships roster_strength_raw logical_ships logical_strength_raw
+page NavyClasses ships strength_raw
+page CountryDeployedManpower air
+page MilitaryAid divisions
+page SupplyHealth no_supply strained in_supply
+page StabilityParts value
+page CombatLogDropped date amount
+page DivisionEquipmentCounts unpooled unresolved
+page DivisionEquipmentByDesign held
+page DivisionEquipmentByTemplate divisions
+page TradeFlows delivered factories
+page ProductionTotals units inexact_rows spent spent_reason
+page ProductionCountryTotals spent
+page ProductionCoverage observation_since units_unknown_from spending_unknown_from spending_reason
+page DockyardRepairRates rate
+page LandBattles start_hour start_exact peak_attackers peak_defenders
+page LandBattleEnds kind end_hour province
+page NavalBattles first_hour attacker_sunk defender_sunk attacker_convoys_sunk defender_convoys_sunk
+page NavalResultObservations refusal combat first_hour attacker_ships attacker_convoys attacker_sunk attacker_convoys_sunk defender_ships defender_convoys defender_sunk defender_convoys_sunk
+page LeaderTraitGains class spelling
+page FactionAccountOwners faction slot member
+page CasualtyLifetimes taken_a taken_b
+page CasualtyTotals partial
+page OccupierTotals resistance_sum compliance_sum states
+page CountryNukeTotals total
+page LeaderBattleTotals fought won lost
+page LeaderCommandSpans leader first_hour kind name
+page ThreatTotals sum
+page ProducedValues units_without_refits
+page GarrisonStrengths strength reason
+map ScriptVariableNames name

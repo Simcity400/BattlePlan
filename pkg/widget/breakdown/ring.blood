@@ -1,0 +1,345 @@
+/// The parts as sectors of a ring, their own parts as a second ring around it, and what stands in the hole.
+namespace widget.breakdown
+
+/// Where the first sector begins: at the top.
+priv const START: f32 = -1.5707964f32
+priv const TURN: f32 = 6.2831855f32
+
+priv fn natural_dial(size: widget.core.Size, cx: widget.core.Cx) -> f32 { match size { .Wide => cx.styles.breakdown.ring_wide, .Medium => cx.styles.breakdown.ring_medium, .Compressed | .Tiny => cx.styles.breakdown.ring_compressed } }
+priv fn dial_size(size: widget.core.Size, room: draw.marks.Rect, cx: widget.core.Cx) -> f32 {
+    let want = natural_dial(size, cx)
+    if size is .Wide { want = (room.height() * cx.styles.breakdown.ring_height_ratio).max(want) }
+    want.min(room.height()).min(room.width()).max(0.0)
+}
+/// A box in the middle of a sector.
+priv fn sector_box(centre: draw.marks.Point, inner: f32, outer: f32, angles: (f32, f32)) -> draw.marks.Rect needs { sys.maths.C } {
+    let radius = draw.marks.midpoint(inner, outer)
+    let middle = draw.marks.midpoint(angles.0, angles.1)
+    let (sin, cos) = (sys.maths.C.sin(middle), sys.maths.C.cos(middle))
+    let size = (outer - inner).min((angles.1 - angles.0) * radius)
+    let half = size * 0.5
+    draw.marks.Rect.from_size(centre.x + radius * cos - half, centre.y + radius * sin - half, size, size)
+}
+/// Which of `parts` have a sector, and from which angle to which.
+priv fn sectors(parts: [Shown], base: Option<f64>, from: f32, to: f32) -> Vec<(u64, f32, f32)> {
+    let out: Vec<(u64, f32, f32)> = []
+    let sum: f64 = -0.0
+    for s in parts { if s.amount is .Some(a) { sum += a } }
+    let total = if base is .Some(own) { own.max(sum) } else { sum }
+    if total <= 0.0 { return out }
+    let at = from
+    for i in 0..parts.len() {
+        let .Some(a) = parts[i].amount else { continue }
+        let span = (a / total).to_f32() * (to - from)
+        out.push((i, at, at + span))
+        at += span
+    }
+    out
+}
+
+/// The hole of a ring, and how much of it words can have.
+@derive(Copy)
+priv struct Hub { centre: draw.marks.Point, radius: f32, width: f32, is_opened: bool }
+/// The top of words this high in its middle.
+priv fn hub_top(hub: Hub, height: f32) -> f32 { hub.centre.y - height * 0.5 }
+priv fn hub_fits(hub: Hub, top: f32, height: f32, width: f32) -> bool {
+    let y = top - hub.centre.y
+    (width * 0.5).hypot(y.abs().max((y + height).abs())) <= hub.radius
+}
+priv fn place_in(level: Level, piece: Piece) -> Option<(u64, Option<u64>)> {
+    for n in 0..level.parts.len() {
+        if level.parts[n].piece == piece { return .Some((n, .None)) }
+        for k in 0..level.parts[n].own.len() { if level.parts[n].own[k].piece == piece { return .Some((n, .Some(k))) } }
+    }
+    .None
+}
+
+/// Draws the ring in `rect`. `room`: names stand around it in this box, for there is no list. Answers the box of the total in
+/// the hole.
+priv fn lay_dial(c: Scene, rect: draw.marks.Rect, room: Option<draw.marks.Rect>, mut l: Laid, cx: widget.core.Cx) -> Option<draw.marks.Rect> needs { draw.text.Measure, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let st = cx.styles.breakdown
+    let centre = rect.centre()
+    let parts = c.level.parts
+    let radius = rect.width() * 0.5 - st.ring_lift
+    let band = radius * st.ring_thickness
+    let outer = ((radius - band) * st.ring_thickness).max(st.outer_width)
+    let r1 = if parts.any({ s => !s.own.is_empty() }) { radius - outer - st.outer_gap } else { radius }
+    let r0 = r1 - band
+    if r0 <= 0.0 { return .None }
+    let own_start = r1 + st.outer_gap
+    let border = draw.marks.midpoint(r1, own_start)
+    let hub = Hub { centre, radius: (r0 - st.ring_lift).max(0.0), width: (r0 + r0) * st.hole_fill_ratio, is_opened: c.level.depth > c.opened.root && c.opened.path.len() > c.opened.root }
+    let hole = rect.centred(r0 + r0, r0 + r0)
+    l.hole = .Some(hole)
+    if hub.is_opened { l.disc = .Some(hole) }
+    let labels: Vec<(Piece, Mark)> = []
+    let slices: Vec<Slice> = []
+    let inner = sectors(parts, c.level.base, START, START + TURN)
+    for sector in inner {
+        let (n, a0, a1) = sector
+        let s = parts[n]
+        let p = s.piece
+        let selected = is_looked(c, p)
+        let is_own_looked = false
+        for own in s.own { if is_looked(c, own.piece) { is_own_looked = true } }
+        let dim = is_dim(c, p) && !is_own_looked
+        let edge = if s.own.is_empty() { radius } else { r1 }
+        let gap = if inner.len() == 1 { 0.0 } else { st.sector_gap.min((a1 - a0) * r0 * 0.5) }
+        let lift = if selected { st.ring_lift.min(r0) } else { 0.0 }
+        l.picture.push(.Own(.Some(p.clone())))
+        l.picture.push(.Touch { key: piece_key("arc hit", p), centre, radii: (r0, if s.own.is_empty() { radius } else { border }), angles: (a0, a1) })
+        l.picture.push(.Sector { key: piece_key("arc", p), centre, radii: (r0 - lift, edge), angles: (a0, a1), gap, colour: dimmed(s.colour, dim, cx) })
+        l.picture.push(.Own(.None))
+        l.anchors.push((p.place(c.is_cell), sector_box(centre, r0, edge, (a0, a1))))
+        let middle = draw.marks.midpoint(a0, a1)
+        if c.own.spec.has_labels && c.size is .Medium | .Wide { if share_words(s) is .Some(words) {
+            let line = cx.shape(words, st.segment_label_font, .None)
+            let half: (f32, f32) = (line.width * 0.5, (line.ascent + line.descent) * 0.5)
+            let on_band = draw.marks.midpoint(r0, r1)
+            let (cos, sin) = (sys.maths.C.cos(middle), sys.maths.C.sin(middle))
+            if (a1 - a0) * on_band >= line.width + st.segment_label_pad + st.segment_label_pad {
+                let pad = if room is .Some(_) { st.art_gap + st.dot_size } else { st.segment_label_pad }
+                let found: Option<f32> = .None
+                for k in 0..(r1 - r0).max(0.0).to_u64() + 1 {
+                    for rho in [on_band - k.to_f32(), on_band + k.to_f32()] {
+                        if found is .Some(_) { continue }
+                        let (x, y) = ((rho * cos).abs(), (rho * sin).abs())
+                        if (x + half.0).hypot(y + half.1) <= edge - pad && (x - half.0).max(0.0).hypot((y - half.1).max(0.0)) >= r0 + pad { found = .Some(rho) }
+                    }
+                    if found is .Some(_) { break }
+                }
+                if found is .Some(rho) {
+                    let at = draw.marks.Point { x: (centre.x + rho * cos - half.0).round(), y: (centre.y + rho * sin + draw.marks.midpoint(line.ascent, -line.descent)).round() }
+                    labels.push((p.clone(), .Words { key: piece_key("arc label", p), at, line, ink: ink_on(seen_over(s.colour, dim, ground(cx), cx), cx) }))
+                }
+            }
+        } }
+        if room is .Some(_) { slices.push(Slice { at: (n, .None), angle: middle, is_parent: true, edge, length: (a1 - a0) * edge, amount: s.amount ?? 0.0 }) }
+        for own in sectors(s.own, s.amount, a0, a1) {
+            let (k, b0, b1) = own
+            let o = s.own[k]
+            let is_lifted = selected || is_looked(c, o.piece)
+            l.picture.push(.Own(.Some(o.piece.clone())))
+            l.picture.push(.Touch { key: piece_key("outer hit", o.piece), centre, radii: (border, radius), angles: (b0, b1) })
+            l.picture.push(.Sector { key: piece_key("outer", o.piece), centre, radii: (own_start, if is_lifted { radius + st.ring_lift } else { radius }), angles: (b0, b1), gap: st.sector_gap.min((b1 - b0) * own_start * 0.5), colour: dimmed(o.colour, !is_lifted && is_dim(c, o.piece), cx) })
+            l.picture.push(.Own(.None))
+            l.anchors.push((o.piece.place(c.is_cell), sector_box(centre, own_start, radius, (b0, b1))))
+            if room is .Some(_) {
+                let angle = draw.marks.midpoint(b0, b1)
+                // Its label does not begin where that of the whole part does.
+                if (angle - middle).abs() * radius < st.row_height { angle = draw.marks.midpoint(angle, if angle < middle { b0 } else { b1 }) }
+                slices.push(Slice { at: (n, .Some(k)), angle, is_parent: false, edge: radius, length: (b1 - b0) * radius, amount: o.amount ?? 0.0 })
+            }
+        }
+    }
+    let named: Vec<Piece> = []
+    if room is .Some(own) { named = lay_ring_labels(c, own, rect, slices, mut l, cx) }
+    for label in labels { if !named.contains(label.0) { l.picture.push(label.1.clone()) } }
+    if c.looked is .Some(looked) {
+        let .Some(at) = place_in(c.level, looked) else { return .None }
+        let s = shown_at(c.level, at)
+        if c.is_all || room is .Some(_) { if lay_focus(c, s, hub, mut l.picture, cx) is .Some(seen) { l.centre = .Some((s.piece.clone(), seen)); return .None } }
+        if share_words(s) is .Some(words) { if lay_hole(hub, words, .None, s.full, mut l.picture, cx) is .Some(_) {
+            let seen = widget.core.Seen.new()
+            seen.shows(widget.core.Of.name(), s.full)
+            seen.shows(fact_of(FACT_SHARE, .Some(drawn_over(c.own, c.level, s.piece))), words)
+            l.centre = .Some((s.piece.clone(), seen))
+        } }
+        return .None
+    }
+    if rect.width() < st.ring_medium { return .None }
+    let whole = drawn_whole(c.own, c.level)
+    if whole.figure() is .None { return .None }
+    let spec = c.own.spec
+    let (full, short) = (figure_text(whole, spec.format, false).drawn, figure_text(whole, spec.format, true).drawn)
+    let section: Option<str> = .None
+    if hub.is_opened { if c.level.other is .Some(_) { section = .Some(OTHER.clone()) } else if c.level.parent is .Some(p) { section = .Some(plain_name(c.own, p)) } }
+    let total = if section is .Some(name) { lay_hole(hub, with_unit(full, spec.unit), .Some(with_unit(short, spec.unit)), name, mut l.picture, cx) } else { lay_hole(hub, full, .Some(short), with_unit(TOTAL, spec.unit), mut l.picture, cx) }
+    if c.is_all { total } else { .None }
+}
+
+/// The types that a figure in the hole can have, the largest first.
+priv fn hole_roles(cx: widget.core.Cx) -> Vec<draw.style.TypeRole> { [cx.styles.breakdown.hole_figure_font, .FigureLarge, .FigureStrong, cx.styles.breakdown.value_font] }
+/// A line of the hole and how much of its height it takes.
+priv struct HubLine { line: draw.text.Line, step: f32, ink: draw.marks.Rgba }
+priv fn hub_height(lines: [HubLine]) -> f32 {
+    let sum: f32 = -0.0
+    for own in lines { sum += own.step }
+    sum
+}
+/// Whether all lines fit below something `extra` high.
+priv fn hub_holds(hub: Hub, lines: [HubLine], extra: f32) -> bool {
+    let y = hub_top(hub, hub_height(lines) + extra) + extra
+    for own in lines {
+        if !hub_fits(hub, y, own.step, own.line.width) { return false }
+        y += own.step
+    }
+    true
+}
+priv fn hub_lines(words: str, role: draw.style.TypeRole, ink: draw.marks.Rgba, width: f32, cx: widget.core.Cx) -> Option<Vec<HubLine>> needs { draw.text.Measure } {
+    let .Some(lines) = caption(words, role, width, cx) else { return .None }
+    let step = cx.letters(role).line_height
+    .Some([HubLine { line: line.clone(), step, ink } for line in lines])
+}
+/// The name of a part that is looked at with its amount, and as much more of it as fits. Answers what that is.
+priv fn lay_focus(c: Scene, s: Shown, hub: Hub, mut marks: Vec<Mark>, cx: widget.core.Cx) -> Option<widget.core.Seen> needs { draw.text.Measure, value.missing.Met, sys.maths.C64 } {
+    let st = cx.styles.breakdown
+    let ink = ink_of(cx)
+    let gap = st.art_gap
+    let figure = amount_words(c, s, false)
+    let amount = with_unit(figure, c.own.spec.unit)
+    let accent = accent_of(s, cx)
+    let lines: Vec<HubLine> = []
+    let figure_height: f32 = 0.0
+    for role in [st.open_name_font, st.hole_name_font] {
+        if !lines.is_empty() { break }
+        let .Some(title) = hub_lines(s.full, role, ink.primary, hub.width, cx) else { continue }
+        for own in hole_roles(cx) {
+            let .Some(line) = cx.fit_entire(amount, own, hub.width) else { continue }
+            let height = line.ascent + line.descent
+            let all = [HubLine { line: head.line.clone(), step: head.step, ink: head.ink } for head in title]
+            all.push(HubLine { line, step: height + gap + gap, ink: accent })
+            if hub_holds(hub, all, 0.0) { lines = all; figure_height = height; break }
+        }
+    }
+    if lines.is_empty() { return .None }
+    let seen = widget.core.Seen.new()
+    seen.shows(widget.core.Of.field(FACT_AMOUNT), figure)
+    seen.shows(widget.core.Of.name(), s.full)
+    if count_words(c.own, s) is .Some(words) { if hub_more(hub, mut lines, words, ink.primary, cx) { for row in quantity_rows(c.own, s) { if row.of is .Some(of) { if row.figure() is .Some(own) { seen.shows(of, own) } } } } }
+    for share in shares_of(c.own, c.level, s, c.form is .Ring, true) { if hub_more(hub, mut lines, share_caption(share), ink.secondary, cx) { seen.shows(share.of, share.figure) } }
+    let height = hub_height(lines)
+    let top = hub_top(hub, height)
+    if row_art(c, s, cx) is .Some(art) {
+        let edge: Option<f32> = .None
+        for own in [art.width + art.width, figure_height, art.width] {
+            if edge is .Some(_) { continue }
+            let tall = own * art.height / art.width
+            if hub_fits(hub, hub_top(hub, height + tall + gap), tall, own) && hub_holds(hub, lines, tall + gap) { edge = .Some(own) }
+        }
+        if edge is .Some(width) {
+            let tall = width * art.height / art.width
+            top = hub_top(hub, height + (tall + gap))
+            marks.push(.Picture { key: piece_key("centre art", s.piece), rect: draw.marks.Rect.from_size(hub.centre.x - width * 0.5, top, width, tall), art: art.art.clone() })
+            top += tall + gap
+        }
+    }
+    for i in 0..lines.len() {
+        let own = lines[i]
+        marks.push(words_mark(piece_key("centre line", s.piece).child(i), hub.centre.x - own.line.width * 0.5, top, own.step, own.line.clone(), own.ink))
+        top += own.step
+    }
+    .Some(seen)
+}
+/// Adds words, unless the hole is too small for them.
+priv fn hub_more(hub: Hub, mut lines: Vec<HubLine>, words: str, ink: draw.marks.Rgba, cx: widget.core.Cx) -> bool needs { draw.text.Measure } {
+    let .Some(more) = hub_lines(words, cx.styles.breakdown.hole_name_font, ink, hub.width, cx) else { return false }
+    let kept = lines.len()
+    for own in more { lines.push(HubLine { line: own.line.clone(), step: own.step, ink: own.ink }) }
+    if hub_holds(hub, lines, 0.0) { return true }
+    lines.truncate(kept)
+    false
+}
+
+priv fn hole_key() -> draw.marks.Key { draw.marks.Key.of(("breakdown", "hole", "share")) }
+/// A figure with a name in the hole. `short`: the figure where the whole one does not fit; it is there for totals only. Answers
+/// the box of both where the whole figure is shown.
+priv fn lay_hole(hub: Hub, figure: str, short: Option<str>, name: str, mut marks: Vec<Mark>, cx: widget.core.Cx) -> Option<draw.marks.Rect> needs { draw.text.Measure } {
+    let st = cx.styles.breakdown
+    let ink = ink_of(cx)
+    // What is opened has its name above its figure.
+    let is_headed = hub.is_opened && short is .Some(_)
+    let role = if is_headed { st.open_name_font } else { st.hole_name_font }
+    let lines: Vec<draw.text.Line> = []
+    if caption(name, role, hub.width, cx) is .Some(own) { lines = own }
+    let step = cx.letters(role).line_height
+    let labels = step * lines.len().to_f32() + st.art_gap
+    let found: Option<(draw.text.Line, f32)> = hole_fit(hub, figure, lines, step, labels, is_headed, cx)
+    let is_whole = found is .Some(_)
+    if !is_whole { if short is .Some(own) { found = hole_fit(hub, own, lines, step, labels, is_headed, cx) } }
+    let .Some(held) = found else {
+        for own in hole_roles(cx) {
+            let .Some(line) = cx.fit_entire(figure, own, hub.width) else { continue }
+            let height = line.ascent + line.descent
+            let y = hub_top(hub, height)
+            if hub_fits(hub, y, height, line.width) { let x = hub.centre.x - line.width * 0.5; marks.push(words_mark(hole_key(), x, y, height, line, ink.primary)); break }
+        }
+        return .None
+    }
+    let (line, top) = held
+    let height = line.ascent + line.descent
+    let width = line.width
+    for own in lines { width = width.max(own.width) }
+    let x = hub.centre.x - line.width * 0.5
+    marks.push(words_mark(hole_key(), x, if is_headed { top + labels } else { top }, height, line, ink.primary))
+    let y = if is_headed { top } else { top + height + st.art_gap }
+    for i in 0..lines.len() {
+        marks.push(words_mark(draw.marks.Key.of(("breakdown", "hole", "name", i)), hub.centre.x - lines[i].width * 0.5, y, step, lines[i].clone(), ink.secondary))
+        y += step
+    }
+    if is_whole { .Some(draw.marks.Rect.from_size(hub.centre.x - width * 0.5, top, width, height + labels)) } else { .None }
+}
+priv fn hole_fit(hub: Hub, figure: str, lines: [draw.text.Line], step: f32, labels: f32, is_headed: bool, cx: widget.core.Cx) -> Option<(draw.text.Line, f32)> needs { draw.text.Measure } {
+    if lines.is_empty() { return .None }
+    for role in hole_roles(cx) {
+        let .Some(line) = cx.fit_entire(figure, role, hub.radius + hub.radius) else { continue }
+        let height = line.ascent + line.descent
+        let top = hub_top(hub, height + labels)
+        let y = if is_headed { top } else { top + height + cx.styles.breakdown.art_gap }
+        let fits = hub_fits(hub, if is_headed { top + labels } else { top }, height, line.width)
+        for own in lines { if fits { fits = hub_fits(hub, y, step, own.width) }; y += step }
+        if fits { return .Some((line, top)) }
+    }
+    .None
+}
+
+priv fn lay_ring(c: Scene, body: draw.marks.Rect, cx: widget.core.Cx) -> Laid needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let st = cx.styles.breakdown
+    let l = Laid { form: c.form }
+    if says_nothing(c.own) { return l }
+    let content = split_outside(c, body, mut l.picture, cx)
+    if !c.level.hidden.is_empty() {
+        let height = lay_tile_legend(c, content, content.height(), .Top, mut l, cx)
+        content.y0 = (content.y0 + height).min(content.y1)
+    }
+    if is_whole_missing(c) { say_missing(content, mut l.picture, cx); return l }
+    let details = level_details(c)
+    let has_parts = !c.level.parts.is_empty()
+    let upper = content.with_y(content.y0, (content.y1 - details_height(c, details, content.height(), !has_parts, cx)).max(content.y0))
+    if !details.is_empty() { draw_details(c, details, content.with_y(upper.y1, content.y1), mut l.picture, cx) }
+    let is_all_hidden = !c.level.hidden.is_empty() && !has_parts
+    if is_all_hidden || !c.own.spec.has_legend && c.level.parts.any({ s => s.amount is .Some(_) }) {
+        let rect = ring_box(c, upper, cx)
+        l.dial = .Some(rect)
+        l.total = lay_dial(c, rect, .Some(upper), mut l, cx)
+    } else if has_parts {
+        let columns = columns_of(c.size, c.form)
+        let natural = list_natural(c, columns, upper.height(), cx)
+        let others = body.height() - content.height() + details_wanted(c, details, cx)
+        let dial = natural_dial(c.size, cx)
+        let dial_width = if c.is_all { dial.max(natural.0) } else { dial }
+        let is_below = c.size is .Tiny
+        let wish: (f32, f32) = if is_below { (natural.0.max(dial), dial + st.bar_gap + natural.1) } else { ((dial_width + st.ring_list_gap + natural.0).max(wide_floor(cx)), natural.1.max(dial)) }
+        l.natural = widget.core.Natural { width: .Some(wish.0), every: .Some(wish.1 + others), stretches: true }
+        let size = dial_size(c.size, upper, cx)
+        let (dial_box, list_box) = (upper, upper)
+        if is_below {
+            dial_box = draw.marks.Rect.from_size((upper.centre().x - size * 0.5).round(), upper.y0, size, size)
+            list_box = upper.with_y(dial_box.y1 + st.bar_gap, upper.y1)
+        } else {
+            let own = size.min(upper.width() - st.ring_list_gap - natural.0).max(st.ring_compressed.min(size))
+            let list_width = (upper.width() - own - st.ring_list_gap).clamp(0.0, if c.is_all { natural.0.max(own) } else { natural.0 })
+            let group = own + st.ring_list_gap + list_width
+            let x0 = (upper.x0 + (upper.width() - group) * 0.5).round().max(upper.x0)
+            dial_box = draw.marks.Rect.from_size(x0, (upper.centre().y - own * 0.5).round(), own, own)
+            list_box = upper.with_x(dial_box.x1 + st.ring_list_gap, dial_box.x1 + st.ring_list_gap + list_width)
+        }
+        l.dial = .Some(dial_box)
+        l.total = lay_dial(c, dial_box, .None, mut l, cx)
+        let listed = lay_list(c, list_box, columns, cx)
+        l.list = .Some(listed.0)
+        l.entries = listed.1
+    }
+    shown_whether(c, mut l.picture)
+    l
+}

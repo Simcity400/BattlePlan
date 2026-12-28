@@ -1,0 +1,39 @@
+/// What an instance is made from.
+namespace bgpu_types
+
+pub struct InstanceDescriptor {
+    /// `Backends` bits.
+    pub backends: u32 = Backends.ALL_BITS
+    /// `InstanceFlags` bits.
+    pub flags: u32 = InstanceFlags.VALIDATION_INDIRECT_CALL
+    pub memory_budget_thresholds: MemoryBudgetThresholds = MemoryBudgetThresholds {}
+    pub backend_options: BackendOptions = BackendOptions {}
+    /// The connection to the window system that every surface will be on. It must stay open for as long as the instance.
+    ///
+    /// OpenGL needs it on Linux to show anything. The other APIs do without. A surface of another connection is refused.
+    pub display: Option<RawDisplayHandle> = .None
+}
+
+pub fn InstanceDescriptor.new_without_display_handle() -> InstanceDescriptor { InstanceDescriptor {} }
+pub fn InstanceDescriptor.new_with_display_handle(display: RawDisplayHandle) -> InstanceDescriptor { InstanceDescriptor { display: .Some(display) } }
+pub fn InstanceDescriptor.with_display_handle(d: InstanceDescriptor, display: RawDisplayHandle) -> InstanceDescriptor {
+    InstanceDescriptor { backends: d.backends, flags: d.flags, memory_budget_thresholds: d.memory_budget_thresholds, backend_options: d.backend_options.clone(), display: .Some(display) }
+}
+
+pub fn InstanceFlags.default() -> u32 { InstanceFlags.from_build_config() }
+
+pub fn InstanceFlags.debugging() -> u32 {
+    InstanceFlags.DEBUG | InstanceFlags.VALIDATION | InstanceFlags.VALIDATION_INDIRECT_CALL
+}
+
+pub fn InstanceFlags.advanced_debugging() -> u32 { InstanceFlags.debugging() | InstanceFlags.GPU_BASED_VALIDATION }
+
+/// The flags of a release build of wgpu. Blood cannot ask whether assertions are compiled in, so a debug build
+/// that wants wgpu's debug flags asks for `debugging`.
+pub fn InstanceFlags.from_build_config() -> u32 { InstanceFlags.VALIDATION_INDIRECT_CALL }
+
+/// Percentages of the memory budget.
+@derive(Copy, Eq) pub struct MemoryBudgetThresholds {
+    pub for_resource_creation: Option<u8> = .None
+    pub for_device_loss: Option<u8> = .None
+}

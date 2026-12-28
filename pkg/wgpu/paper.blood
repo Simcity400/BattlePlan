@@ -1,0 +1,85 @@
+/// A card that is none: its buffers and textures lie in the program's own memory and no driver is asked for anything. For whoever draws a picture on the processor while a driver starts, which
+/// takes a third of a second in peace and has taken eight on a computer at work.
+///
+/// It takes buffers, textures, their views and what is written into them, and gives it back to the one who draws. It has no pipelines, no groups and no commands: whoever records something on it
+/// ends the program, as with a handle that was released.
+namespace wgpu
+
+/// Handles of such memory are odd: C's memory begins at multiples of sixteen, and the library's own handles are even or 0.
+priv const ON_PAPER: u64 = 1
+priv fn is_paper_at(at: u64) -> bool { at & 1 == ON_PAPER }
+/// Before the texels of a texture stands how wide it is, how high, how many layers it has and how many bytes a texel.
+priv const TEXTURE_HEAD: u64 = 32
+
+pub fn Card.on_paper() -> Card {
+    let none = CDevice { at: 0 }
+    Card {
+        instance: CInstance { at: 0 }, adapter: CAdapter { at: 0 }, device: none, queue: CQueue { at: 0 }, features: [], store: PipelineCache { at: 0 }, is_unsent: false
+        about: About { name: "", kind: .Cpu, backend: .Vulkan, vendor: 0, device: 0, driver: "", driver_info: "" }
+        limits: Limits { texture_side: 16384, buffer_bytes: std.u32.MAX.to_u64(), storage_bytes: std.u32.MAX.to_u64() }
+    }
+}
+pub fn Card.is_paper(card: Card) -> bool { card.device.at == 0 }
+
+priv fn paper_memory(bytes: u64) -> u64 needs { Memory } fails { CardFault } {
+    let at = Memory.calloc(std.ffi.CSize.from_u64(bytes), std.ffi.CSize.from_u64(1))
+    if at == 0 { fail CardFault { why: "There is no memory for a picture of $bytes bytes" } }
+    at | ON_PAPER
+}
+priv fn paper_texture(ask: TextureAsk) -> Texture needs { Memory } fails { CardFault } {
+    let .Some((bytes, side)) = ask.format.block() else { fail CardFault { why: "Texels of this format cannot lie in memory" } }
+    assert side == 1
+    let head: [u64; 4] = [ask.size.width.to_u64(), ask.size.height.to_u64(), ask.size.layers.to_u64(), bytes.to_u64()]
+    let at = paper_memory(TEXTURE_HEAD + head[0] * head[1] * head[2] * head[3])?
+    let _ = Memory.copy_longs(at & ~ON_PAPER, head, std.ffi.CSize.from_u64(TEXTURE_HEAD))
+    Texture { at }
+}
+/// Gives such memory back. False for a handle of the library.
+priv fn paper_release(at: u64) -> bool needs { Memory } {
+    if at == 0 { return true }
+    if !is_paper_at(at) { return false }
+    Memory.free(at & ~ON_PAPER)
+    true
+}
+
+/// Copies bytes into a buffer on paper. Whoever writes past its end is wrong, as with the card: so he says how large it is with what he asked for, and the store of `draw` always has room.
+pub fn Buffer.lay(to: Buffer, at: u64, items: [u8]) needs { Gpu } {
+    assert is_paper_at(to.at)
+    if !items.is_empty() { let _ = Memory.copy_bytes((to.at & ~ON_PAPER) + at, items, std.ffi.CSize.from_u64(items.len())) }
+}
+pub fn Buffer.lay_words(to: Buffer, at: u64, items: [u32]) needs { Gpu } {
+    assert is_paper_at(to.at)
+    if !items.is_empty() { let _ = Memory.copy_words((to.at & ~ON_PAPER) + at, items, std.ffi.CSize.from_u64(items.len() * 4)) }
+}
+pub fn Buffer.lay_floats(to: Buffer, at: u64, items: [f32]) needs { Gpu } {
+    assert is_paper_at(to.at)
+    if !items.is_empty() { let _ = Memory.copy_floats((to.at & ~ON_PAPER) + at, items, std.ffi.CSize.from_u64(items.len() * 4)) }
+}
+/// So many bytes of a buffer on paper, from `at` on.
+pub fn Buffer.lifted(from: Buffer, at: u64, bytes: u64) -> Vec<u8> needs { Gpu } {
+    assert is_paper_at(from.at)
+    bytes_at((from.at & ~ON_PAPER) + at, bytes)
+}
+/// Copies rows of texels, `row` bytes each, into a texture on paper.
+pub fn Texels.lay(to: Texels, texels: [u8], row: u32, size: Extent) needs { Gpu } {
+    assert is_paper_at(to.texture.at)
+    let base = to.texture.at & ~ON_PAPER
+    let head = longs_at(base, 4)
+    let (wide, high, bytes, per_row) = (head[0], head[1], size.width.to_u64() * head[3], row.to_u64())
+    assert to.x.to_u64() + size.width.to_u64() <= wide && to.y.to_u64() + size.height.to_u64() <= high && to.z.to_u64() < head[2] && bytes <= per_row
+    let first = base + TEXTURE_HEAD + ((to.z.to_u64() * high + to.y.to_u64()) * wide + to.x.to_u64()) * head[3]
+    for y in 0..size.height.to_u64() { let _ = Memory.copy_bytes(first + y * wide * head[3], texels[y * per_row..y * per_row + bytes], std.ffi.CSize.from_u64(bytes)) }
+}
+/// All texels of a texture on paper, one layer behind the other.
+pub fn Texture.lifted(from: Texture) -> Vec<u8> needs { Gpu } {
+    assert is_paper_at(from.at)
+    let base = from.at & ~ON_PAPER
+    let head = longs_at(base, 4)
+    bytes_at(base + TEXTURE_HEAD, head[0] * head[1] * head[2] * head[3])
+}
+
+// What a card on paper has none of. Nothing is given back of them.
+pub fn TextureView.none() -> TextureView { TextureView { at: 0 } }
+pub fn Sampler.none() -> Sampler { Sampler { at: 0 } }
+pub fn BindGroupLayout.none() -> BindGroupLayout { BindGroupLayout { at: 0 } }
+pub fn RenderPipeline.none() -> RenderPipeline { RenderPipeline { at: 0 } }

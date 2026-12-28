@@ -1,0 +1,7 @@
+namespace collector.intel
+
+/// Shows every kept picture of the folder, in the same order each time. One that is left out here is refused at its first `piece`.
+pub fn Intel.each_picture(mut intel: Intel, visit: (mut collector.raw.Picture) -> ()) {
+    intel.plain.each_picture(visit)
+    intel.knowledge.each_picture(visit)
+}

@@ -1,0 +1,19 @@
+{
+ "about": "A drag of the timeline ends when the button is let go, also on a turn that cannot be drawn, in a hidden window and with the graphics device lost",
+ "from": ["acceptance.rs surface_timeout_preserves_scrub_release", "acceptance.rs an_occluded_or_lost_device_release_ends_the_actual_timeline_scrub"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"play": [{"opened": "$(campaign)"}], "so": ["line = box(it, 'Campaign Timeline', 'Slider')"]},
+  {"play": [{"opened": "$(campaign)"}, [{"down": "$(at(line, 0.2, 0.5))"}, 1, {"move": "$(at(line, 0.6, 0.5))"}, 1, {"snapshot": "held"}], {"timeout": 1}, {"up": "$(at(line, 0.6, 0.5))"}, 1, 2],
+   "so": [
+    "held.app.playback.state == 'scrubbing' and it.app.playback.state != 'scrubbing'"]},
+  {"play": [{"opened": "$(campaign)"}, [{"down": "$(at(line, 0.2, 0.5))"}, 1, {"move": "$(at(line, 0.6, 0.5))"}, 1, {"snapshot": "held"}], "hide", {"up": "$(at(line, 0.6, 0.5))"}, 1, "unhide", 3],
+   "so": [
+    "held.app.playback.state == 'scrubbing' and it.app.playback.state != 'scrubbing'",
+    "it.app.input.state == 'idle'"]},
+  {"play": [{"opened": "$(campaign)"}, [{"down": "$(at(line, 0.2, 0.5))"}, 1, {"move": "$(at(line, 0.6, 0.5))"}, 1, {"snapshot": "held"}], "device-lost", {"up": "$(at(line, 0.6, 0.5))"}, 1, 3],
+   "so": [
+    "held.app.playback.state == 'scrubbing' and it.app.playback.state != 'scrubbing'",
+    "it.app.input.state == 'idle'"]}
+ ]
+}

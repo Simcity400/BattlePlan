@@ -1,0 +1,287 @@
+/// The round button in the sidebar that looks for a new version, downloads it and restarts into it, and the card with what is new in one.
+namespace app.pages
+
+/// What pressing it does.
+@derive(Copy, Eq)
+pub enum UpdateStep { Check, Download, Restart }
+pub fn UpdateStep.event(step: UpdateStep) -> settings.app.AppEvent {
+    match step {
+        .Check => .Update(.Check)
+        .Download => .Update(.Download)
+        .Restart => .Leave(.Restart)
+    }
+}
+priv const INSTALLING: str = "Installing Update"
+
+/// The button as it stands now. `name`: as a screen reader says it, `Download Update 1.4.0`; `tip`: the same, or why something failed. `step`: nothing while it
+/// can't be pressed, and `tip` is the reason then. `has_notes`: a card with what is new hangs on it instead of the tip, which `OwnPages.show` does.
+@derive(Eq)
+pub struct UpdateButton { pub mark: ui.controls.Update, pub name: str, pub tip: str, pub step: Option<UpdateStep> = .None, pub has_failed: bool = false, pub has_notes: bool = false }
+priv fn plain_button(mark: ui.controls.Update, name: str, step: Option<UpdateStep>) -> UpdateButton { UpdateButton { mark, name: name.clone(), tip: name.clone(), step } }
+priv fn failed_button(mark: ui.controls.Update, name: str, step: Option<UpdateStep>, why: str) -> UpdateButton { UpdateButton { tip: why.clone(), has_failed: true, ..plain_button(mark, name, step) } }
+priv fn download_name(of: settings.app.Offered) -> str { if of.offer is .Update { "Download Update ${of.version}" } else { "Download ${of.version}" } }
+priv fn restart_name(of: settings.app.Offered) -> str { if of.offer is .Update { "Restart To Update To ${of.version}" } else { "Restart To Switch To ${of.version}" } }
+/// Makes its texts: when `App.changes` is another one, not in a frame. 1 us.
+pub fn UpdateButton.of(update: settings.app.Update) -> UpdateButton {
+    let button = match update.state() {
+        .Disabled { why } => UpdateButton { tip: why.clone(), ..plain_button(.Check, "Updates Unavailable", .None) }
+        .NoStableRelease => UpdateButton { tip: "No stable release available", ..plain_button(.Check, CHECK_FOR_UPDATES, .Some(.Check)) }
+        .Idle | .UpToDate { .. } | .CheckFailed { .. } => plain_button(.Check, CHECK_FOR_UPDATES, .Some(.Check))
+        .Checking { .. } => plain_button(.Checking, "Checking For Updates", .None)
+        .Available(of) => plain_button(.Available, download_name(of), .Some(.Download))
+        .Downloading { percent, .. } => plain_button(.Downloading(percent), "Downloading Update · ${value.format.percent_text(percent)}", .None)
+        .DownloadFailed { of, why } => failed_button(.Available, download_name(of), .Some(.Download), why.clone())
+        .Downloaded(of) => plain_button(.Ready, restart_name(of), .Some(.Restart))
+        .Blocked { of, why } => failed_button(.Ready, restart_name(of), .None, why.clone())
+        .Installing { .. } => plain_button(.Ready, INSTALLING, .None)
+        .InstallFailed { of, why } => failed_button(.Ready, restart_name(of), .Some(.Restart), why.clone())
+    }
+    let is_waiting = button.step == .Some(.Download) || button.step == .Some(.Restart)
+    button.has_notes = is_waiting && !button.has_failed && !update.release_notes().is_empty()
+    button
+}
+/// Whether it can be pressed, for its place and for what is said of it.
+pub fn UpdateButton.availability(button: UpdateButton) -> draw.controls.Availability { draw.controls.Availability.held_if(button.step is .None, button.tip) }
+/// Draws it into the sheet of the sidebar: a disc with its icon, the ring that shows how far a download is, and the dot or the hook of one that waits. `rect` is
+/// `Bars.slot(.Update)` in pixels. The bars list its place and press it, because it is one of their controls, `BarAct.Update`:
+///
+///     let button = UpdateButton.of(app.update())
+///     button.draw(mut out, BarAct.Update.key(), rect, look, live, 1.0, now)
+///     // pressed: if button.step is .Some(step) { wishes.push(.App(Box.new(step.event()))) }
+///
+/// 2 us, when the part it lies in is built.
+pub fn UpdateButton.draw(button: UpdateButton, mut out: draw.marks.Out, key: draw.marks.Key, rect: draw.marks.Rect, look: app.bars.Look, live: draw.controls.Live, opacity: f32, now: f64) needs { sys.maths.C, sys.maths.C64 } {
+    let c = look.c()
+    let s = look.scale
+    let is_open = button.step is .Some(_) && !live.held
+    let is_active = is_open && (live.hovered || live.ring)
+    let is_check = button.mark is .Check
+    let radius = rect.width().min(rect.height()) * 0.5
+    let band: Option<draw.style.ColourRole> = if is_open && live.pressed { .Some(c.button_press_band) } else if is_active { .Some(c.row_hover_band) } else if is_check || button.mark is .Checking { .None } else { .Some(c.button_band) }
+    if band is .Some(role) { put_disc(mut out, key, rect.centre(), radius, look.cx.ink(role).faded(opacity)) }
+    let ink = look.cx.ink(if is_check && !is_active { c.overlay_quiet_ink } else { c.overlay_ink }).faded(opacity)
+    let glyph = draw.controls.shell_icon_button_size(c).glyph * s
+    widget.core.draw_icon(mut out, key.child("icon"), rect.centred(glyph, glyph), button.mark.icon(), if !is_open && is_check { ink.faded(c.disabled_opacity) } else { ink }, look.cx)
+    if live.ring { draw.controls.ring(mut out, look.paint(opacity), key, rect, radius, false) }
+    let flag = look.cx.ink(if button.has_failed { c.warning_mark } else { c.primary_band }).faded(opacity)
+    let ring = Turning { centre: rect.centre(), radii: ring_radii(radius, c.bar_ring_stroke * s), track: look.cx.ink(c.shell_track).faded(opacity), ink: look.cx.ink(c.shell_accent_tint).faded(opacity) }
+    let gap = c.notice_gap * s
+    let dot = c.aircraft_status_dot_radius * s
+    match button.mark {
+        .Check => {}
+        .Checking => {
+            let period = (look.cx.styles.frame.spinner_turn_ms.to_f32() / 1000.0).max(std.f32.EPSILON)
+            let turns = now.to_f32() / period
+            ring.draw(mut out, key.child("turning"), if look.is_reduced { 0.0 } else { (turns - turns.trunc()) * WHOLE_TURN }, WHOLE_TURN * 0.25, ring.ink)
+        }
+        .Downloading(percent) => {
+            ring.draw(mut out, key.child("track"), 0.0, WHOLE_TURN, ring.track)
+            ring.draw(mut out, key.child("done"), 0.0, WHOLE_TURN * std.num.min(percent, 100).to_f32() / 100.0, ring.ink)
+        }
+        .Available => put_disc(mut out, key.child("waits"), draw.marks.Point { x: rect.x1 - gap, y: rect.y0 + gap }, dot, flag)
+        .Ready => {
+            let reach = dot * 2.0
+            let at = draw.marks.Point { x: rect.x1 - gap, y: rect.y1 - gap }
+            put_disc(mut out, key.child("waits"), at, reach, flag)
+            let side = reach * 0.8
+            widget.core.draw_icon(mut out, key.child("hook"), draw.marks.Rect.of(at.x - side, at.y - side, at.x + side, at.y + side), if button.has_failed { .Alert } else { .Check }, look.cx.ink(.TextOnAccent).faded(opacity), look.cx)
+        }
+    }
+}
+priv const WHOLE_TURN: f32 = 6.2831855f32
+/// The ring around the button. Its line lies in the middle between the two radii.
+priv struct Turning { centre: draw.marks.Point, radii: (f32, f32), track: draw.marks.Rgba, ink: draw.marks.Rgba }
+priv fn ring_radii(radius: f32, stroke: f32) -> (f32, f32) {
+    let middle = (radius - stroke).max(0.0)
+    ((middle - stroke * 0.5).max(0.0), middle + stroke * 0.5)
+}
+/// From `turn` behind the upper end of the ring on.
+priv fn Turning.draw(r: Turning, mut out: draw.marks.Out, key: draw.marks.Key, turn: f32, sweep: f32, ink: draw.marks.Rgba) {
+    let start = turn - WHOLE_TURN * 0.25
+    if sweep > 0.0 { out.sector(key, r.centre, r.radii, (start, start + sweep), 0.0, ink) }
+}
+priv fn put_disc(mut out: draw.marks.Out, key: draw.marks.Key, at: draw.marks.Point, radius: f32, ink: draw.marks.Rgba) { out.rect(key, draw.marks.Rect.of(at.x - radius, at.y - radius, at.x + radius, at.y + radius), draw.marks.RectStyle.filled(ink).with_radius(radius)) }
+/// Whether it looks different in the next frame by itself: its ring turns while a version is looked for, unless motion is reduced. Give it a part of its own,
+/// so that nothing else of the sidebar is built for that.
+pub fn UpdateButton.is_turning(button: UpdateButton, is_reduced: bool) -> bool { button.mark is .Checking && !is_reduced }
+
+/// The same in the settings: the word on the button there and what it does, or nothing where this copy can't update itself.
+fn about_update(update: settings.app.Update) -> Option<(str, Option<UpdateStep>)> {
+    let (label, step): (str, Option<UpdateStep>) = match update.state() {
+        .Disabled { .. } => return .None
+        .Idle | .CheckFailed { .. } => (CHECK_FOR_UPDATES, .Some(.Check))
+        .NoStableRelease => ("No Stable Release", .Some(.Check))
+        .UpToDate { .. } => ("Up To Date", .Some(.Check))
+        .Checking { .. } => ("Checking", .None)
+        .Available(_) | .DownloadFailed { .. } => ("Download", .Some(.Download))
+        .Downloading { percent, .. } => ("Downloading ${value.format.percent_text(percent)}", .None)
+        .Downloaded(of) => (restart_word(of), .Some(.Restart))
+        .InstallFailed { of, .. } => (restart_word(of), .Some(.Restart))
+        .Blocked { of, .. } => (restart_word(of), .None)
+        .Installing { .. } => (INSTALLING, .None)
+    }
+    .Some((label, step))
+}
+priv fn restart_word(of: settings.app.Offered) -> str { if of.offer is .Downgrade { "Restart To Switch" } else { "Restart To Update" } }
+
+// What is new.
+
+/// How many changes of a release aren't in its list.
+priv fn more_changes(note: settings.app.ReleaseNote, rows: u64) -> u32 {
+    if note.highlights is .Some(_) { return note.more ?? 0 }
+    note.changes.saturating_sub(std.num.min(note.pulls.len(), rows).to_u32())
+}
+priv fn link_words(more: u32) -> str {
+    match more {
+        0 => "View release on GitHub ↗"
+        1 => "1 more change on GitHub ↗"
+        _ => "$more more changes on GitHub ↗"
+    }
+}
+/// Without the letter that some versions begin with.
+priv fn bare_version(version: str) -> str {
+    let from: u64 = 0
+    while from < version.len() && version.byte(from) == 'v' { from += 1 }
+    "${version[from..]}"
+}
+/// `v1.4.0 · 2026-03-01`.
+priv fn release_caption(note: settings.app.ReleaseNote) -> str {
+    let version = "v${bare_version(note.version)}"
+    if note.date is .Some(date) { if date.len() >= 10 && date.is_char_boundary(10) { return "$version · ${date[..10]}" } }
+    version
+}
+/// The page of a release, unless its version holds something that belongs in no address.
+priv fn release_page(note: settings.app.ReleaseNote) -> Option<str> {
+    let version = bare_version(note.version)
+    if version.is_empty() { return .None }
+    for at in 0..version.len() {
+        let byte = version.byte(at)
+        let is_plain = (byte >= '0' && byte <= '9') || (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') || byte == '.' || byte == '-' || byte == '+'
+        if !is_plain { return .None }
+    }
+    .Some("$RELEASES/tag/v$version")
+}
+priv fn link_key(at: u64) -> draw.marks.Key { OwnSurface.ReleaseNotes.key().child(("release", at)) }
+/// The address of the link that was pressed, if it was one.
+priv fn pressed_release(update: settings.app.Update, key: draw.marks.Key) -> Option<str> {
+    let notes = update.release_notes()
+    for at in 0..notes.len() { if link_key(at) == key { return release_page(notes[at]) } }
+    .None
+}
+priv fn small_words(mut m: app.menus.Menu, text: str) needs { draw.text.Measure } { m.wrapped(text, m.kit.c.group_font, m.kit.c.quiet_ink) }
+/// One change, behind a dot; `lead` stands before it in strong letters, in the same lines.
+priv fn bullet(mut m: app.menus.Menu, key: draw.marks.Key, lead: str, detail: str) needs { draw.text.Measure } {
+    m.boxed(ui.flex.Style { align: .Start, ..ui.flex.row(m.kit.c.button_gap) }) { mut m =>
+        m.text("•", .Body, m.kit.c.quiet_ink)
+        m.boxed(app.menus.grow(ui.flex.column(0.0))) { mut m =>
+            let ink = m.kit.c.overlay_ink
+            if lead.is_empty() { m.wrapped(detail, .Body, ink) } else {
+                // Said as one text, though it is laid out word by word.
+                let said = ui.spoken.words(.Label, "$lead $detail")
+                let _ = m.hit(key, app.menus.Hit { said, sense: ui.route.Sense.HOVER }, ui.flex.Style { wraps: true, ..ui.flex.row(0.0) }) { mut m =>
+                    put_words(mut m, "$lead ", .BodyStrong, ink)
+                    put_words(mut m, detail, .Body, ink)
+                }
+            }
+        }
+    }
+    m.space(m.kit.c.popover_gap)
+}
+/// Every word with the blank behind it as a box of its own, so that a row that wraps breaks between them.
+fn put_words(mut m: app.menus.Menu, text: str, role: draw.style.TypeRole, ink: draw.style.ColourRole) needs { draw.text.Measure } {
+    let from: u64 = 0
+    for at in 0..text.len() {
+        if text.byte(at) != ' ' { continue }
+        m.text("${text[from..at + 1]}", role, ink)
+        from = at + 1
+    }
+    if from < text.len() { m.text("${text[from..]}", role, ink) }
+}
+/// `Safer Saves` out of `Safer Saves.:`.
+priv fn lead_of(label: str) -> str {
+    let end = label.len()
+    while end > 0 && (label.byte(end - 1) == '.' || label.byte(end - 1) == ':') { end -= 1 }
+    "${label[..end]}."
+}
+/// Fills the card. `room`: how high its list may be.
+priv fn release_notes(mut m: app.menus.Menu, update: settings.app.Update, button: UpdateButton, room: f32) needs { draw.text.Measure } {
+    let notes = update.release_notes()
+    let rows = m.kit.c.tooltip_rows_count.to_u64()
+    m.wrapped(if button.step is .Some(.Restart) { "Ready to restart" } else { "Update available" }, m.kit.c.heading_font, m.kit.c.overlay_ink)
+    if notes.is_empty() { return }
+    small_words(mut m, release_caption(notes[0]))
+    m.space(m.kit.c.tooltip_head_gap)
+    m.scroll(OwnSurface.ReleaseNotes.key().child("list"), room.clamp(1.0, m.kit.c.tooltip_max_width)) { mut m =>
+        for at in 0..notes.len() {
+            let note: view settings.app.ReleaseNote = notes[at]
+            if at == 0 { m.wrapped("What\u{2019}s changed", .BodyStrong, m.kit.c.overlay_ink) } else {
+                m.space(m.kit.c.tooltip_head_gap)
+                m.separator()
+                small_words(mut m, release_caption(note))
+            }
+            if note.changes != 0 { small_words(mut m, "${note.changes} ${if note.changes == 1 { "change" } else { "changes" }} in this release") }
+            m.space(m.kit.c.popover_gap)
+            if note.highlights is .Some(highlights) {
+                for k in 0..highlights.len() { bullet(mut m, link_key(at).child(k), lead_of(highlights[k].label), highlights[k].detail) }
+                if highlights.is_empty() && more_changes(note, rows) == 0 { m.wrapped("No user-facing highlights listed.", .Body, m.kit.c.overlay_ink) }
+            } else if !note.pulls.is_empty() {
+                for k in 0..std.num.min(note.pulls.len(), rows) { bullet(mut m, link_key(at).child(k), "", note.pulls[k].1) }
+            } else { m.wrapped(if note.changes > 0 { "See the release notes for details." } else { "No changes listed." }, .Body, m.kit.c.overlay_ink) }
+            if release_page(note) is .Some(_) {
+                m.space(m.kit.c.tooltip_head_gap)
+                let _ = m.link(link_key(at), link_words(more_changes(note, rows)))
+            }
+        }
+    }
+}
+
+/// What the card remembers: whether it is shown, and that the button was pressed since the pointer came to it.
+struct ReleaseCard { button: Option<UpdateButton> = .None, changes: Option<u64> = .None, is_shown: bool = false, is_hushed: bool = false }
+/// Shows the card while the pointer is on the button or on the card, or the keyboard is on one of them. A press on the button or Escape takes it away until the
+/// pointer has been elsewhere.
+fn ReleaseCard.show(mut card: ReleaseCard, mut s: app.menus.Surfaces, given: Given, look: app.bars.Look, router: ui.route.Router, window: draw.marks.Rect) needs { draw.text.Measure, sys.maths.C64 } {
+    let update = given.app.update()
+    if card.changes != .Some(given.app.changes()) {
+        card.changes = .Some(given.app.changes())
+        card.button = if update.release_notes().is_empty() { .None } else { .Some(UpdateButton.of(update)) }
+    }
+    let key = OwnSurface.ReleaseNotes.key()
+    let own = draw.acts.BarAct.Update.key()
+    let has_notes = if card.button is .Some(button) { button.has_notes } else { false }
+    let at = given.bars.slot(.Update)
+    if !has_notes || at is .None {
+        card.is_shown = false
+        card.is_hushed = false
+        return
+    }
+    let rect = at ?? return
+    let c = look.c()
+    let is_over = router.is_hovered(own) || is_at(router, rect) || (card.is_shown && (if s.rect_of(key) is .Some(own) { is_at(router, own.inset(-c.popover_gap)) } else { false }))
+    let has_keys = router.has_ring(own) || (card.is_shown && (if router.focused is .Some(focused) { s.place_of(key, focused) is .Some(_) } else { false }))
+    if !is_over && !has_keys {
+        card.is_shown = false
+        card.is_hushed = false
+        return
+    }
+    // To open closes every other menu, and the pointer only passes by: what the user has opened stays, and the card waits until it is gone.
+    card.is_shown = !card.is_hushed && !s.is_any_open(.Some(key))
+    if !card.is_shown { return }
+    let width = (window.width() - c.popover_edge - c.popover_edge).clamp(1.0, c.tooltip_max_width)
+    let head = look.tokens.type_scale.get(c.heading_font).line_height + look.tokens.type_scale.get(c.group_font).line_height + c.tooltip_head_gap
+    let room = window.height() - head - c.tooltip_pad_y - c.tooltip_pad_y - c.popover_edge - c.popover_edge
+    let popover = app.menus.Popover { label: "Update", anchor: ui.popup.Anchor { rect, aside: .Some(rect.x1 - c.popover_gap) }, align: .Start, width: .Some(width), padding: .Some(c.tooltip_pad_x), opener: .Some(own), is_passed: true }
+    let is_new = !s.is_open(key)
+    s.menu(key, popover, draw.marks.Stamp.of((given.app.changes(), room))) { mut m => if card.button is .Some(button) { release_notes(mut m, update, button, room) } }
+    // A menu that opens takes the keyboard. Here it stays on the button, or Enter would open a page of the web instead of installing the update.
+    if is_new && router.has_keys(own) { s.focus(own) }
+}
+priv fn is_at(router: ui.route.Router, rect: draw.marks.Rect) -> bool { if router.pointer() is .Some(at) { rect.contains(at) } else { false } }
+/// Takes a press on a link of it, and that it was closed.
+fn ReleaseCard.hear(mut card: ReleaseCard, mut s: app.menus.Surfaces, given: Given, router: ui.route.Router, mut wishes: Vec<app.bars.Wish>) {
+    if router.is_held(draw.acts.BarAct.Update.key()) { card.is_hushed = true }
+    if !card.is_shown { return }
+    for one in s.heard(OwnSurface.ReleaseNotes.key()) {
+        if one is .Pressed { key, .. } { if pressed_release(given.app.update(), key) is .Some(address) { wishes.push(.OpenLink(address)) } }
+        if one is .Closed(_) { card.is_hushed = true }
+    }
+}

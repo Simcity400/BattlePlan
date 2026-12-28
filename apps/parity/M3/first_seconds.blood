@@ -1,0 +1,258 @@
+/// Measures the first seconds after opening a recording: where the time goes in a drag that begins at once,
+/// far and near, and the full breakdown of opening, first exact hour, background fill, and stepping.
+namespace parity_m3
+
+/// `first-seconds FILE COLUMNS SHARE`: breakdown, and a drag over the first three seconds with a picture every 16 ms.
+/// COLUMNS may be a path of `TABLE FIELD` pairs, or `far` / `near` for the real map layer columns.
+fn first_seconds(path: str, columns: str, share: u64) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks, std.sys.Clock, sys.process.Native } fails { Failed } {
+    let out = std.bytes.Bytes.new()
+    let wanted = wanted_for(columns)?
+    let threads = std.tasks.Tasks.width()
+    out.push_str("=== first-seconds $path columns=$columns (${wanted.tables.len()} tables) share=$share threads=$threads ===\n")
+
+    // 1. Opening WITHOUT hold_epochs before at_first (as M3.toml measured it).
+    {
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let (t0, c0) = (std.perf.now_ns(), sys.process.process_ns())
+        let on = record.file.Recording.open_runs(path, .Today, mut unpacker) catch { refused => fail Failed { message: refused.text() } }
+        defer on.close()
+        let (t1, c1) = (std.perf.now_ns(), sys.process.process_ns())
+        let line = longest_line(on, mut unpacker)?
+        let start = start_of(line)
+        let at_start = map.hour.Moment.of(line, start) catch { refused => fail Failed { message: refused.text() } }
+        let (t2, c2) = (std.perf.now_ns(), sys.process.process_ns())
+        let (_, _) = map.hour.History.at_first(on, wanted, at_start)
+        let (t3, c3) = (std.perf.now_ns(), sys.process.process_ns())
+        out.push_str("cold_at_first (no hold_epochs): total ${(t3 - t0) / 1_000_000} ms wall / ${(c3 - c0) / 1_000_000} ms cpu (open ${(t1 - t0) / 1_000_000}/${(c1 - c0) / 1_000_000}, line ${(t2 - t1) / 1_000_000}/${(c2 - c1) / 1_000_000}, at_first ${(t3 - t2) / 1_000_000}/${(c3 - c2) / 1_000_000})\n")
+    }
+
+    // 2. Full opening WITH hold_epochs before at_first (as campaign/open does), plus follow, beside, memory, and steps.
+    {
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let (t0, c0) = (std.perf.now_ns(), sys.process.process_ns())
+        let on = record.file.Recording.open_runs(path, .Today, mut unpacker) catch { refused => fail Failed { message: refused.text() } }
+        defer on.close()
+        let (t1, c1) = (std.perf.now_ns(), sys.process.process_ns())
+        on.hold_epochs()
+        let (t2, c2) = (std.perf.now_ns(), sys.process.process_ns())
+        let line = longest_line(on, mut unpacker)?
+        let start = start_of(line)
+        let at_start = map.hour.Moment.of(line, start) catch { refused => fail Failed { message: refused.text() } }
+        let (t3, c3) = (std.perf.now_ns(), sys.process.process_ns())
+        let (history, _) = map.hour.History.at_first(on, wanted, at_start)
+        let (t4, c4) = (std.perf.now_ns(), sys.process.process_ns())
+        out.push_str("warm_at_first (with hold_epochs): total ${(t4 - t0) / 1_000_000} ms wall / ${(c4 - c0) / 1_000_000} ms cpu (open ${(t1 - t0) / 1_000_000}/${(c1 - c0) / 1_000_000}, hold_epochs ${(t2 - t1) / 1_000_000}/${(c2 - c1) / 1_000_000}, line ${(t3 - t2) / 1_000_000}/${(c3 - c2) / 1_000_000}, at_first ${(t4 - t3) / 1_000_000}/${(c4 - c3) / 1_000_000})\n")
+
+        let (tf0, cf0) = (std.perf.now_ns(), sys.process.process_ns())
+        let followed = history.follow(on)
+        let (epochs, keys, joints) = (followed.epochs, followed.keys, followed.joints)
+        let (tf1, cf1) = (std.perf.now_ns(), sys.process.process_ns())
+        let _ = history.take(followed)
+        let (tf2, cf2) = (std.perf.now_ns(), sys.process.process_ns())
+        let more = history.beside(on, wanted, share)
+        let (tf3, cf3) = (std.perf.now_ns(), sys.process.process_ns())
+        let _ = history.join(more)
+        let (tf4, cf4) = (std.perf.now_ns(), sys.process.process_ns())
+        let mem = sys.process.memory()
+        out.push_str("fill: follow ${(tf1 - tf0) / 1_000_000} ms wall / ${(cf1 - cf0) / 1_000_000} ms cpu (take ${(tf2 - tf1) / 1_000} us, $epochs ep $keys keys $joints joints); beside ${(tf3 - tf2) / 1_000_000} ms wall / ${(cf3 - cf2) / 1_000_000} ms cpu (join ${(tf4 - tf3) / 1_000} us); total_fill ${(tf4 - tf0) / 1_000_000} ms wall / ${(cf4 - cf0) / 1_000_000} ms cpu; history ${history.memory() / 1_048_576} MB (${history.chapter_starts().len()} ch); rss ${mem.private_working_set / 1_048_576} MB priv ${mem.private / 1_048_576} MB\n")
+
+        // Measure steady-state stepping: 200 forward, 200 back, 200 jump.
+        let pair = map.hour.Pair.of(history, wanted)
+        let chosen = pair.shown.choose(wanted)
+        let (first, last) = (line.stretches[0].first, line.through())
+        let fwd: Vec<i32> = Vec.from_fn(200) { i => std.num.min(last, start + i.to_i32()) }
+        let bwd: Vec<i32> = Vec.from_fn(200) { i => std.num.max(first, start + 200 - i.to_i32()) }
+        let random = Random { state: 7 }
+        let jmp: Vec<i32> = []
+        for _ in 0..200 { jmp.push(first + (random.next() % ((last - first).to_u64() + 1)).to_i32()) }
+        time_steps("steady_fwd", on, history, line, mut pair, chosen, fwd, mut out)?
+        time_steps("steady_bwd", on, history, line, mut pair, chosen, bwd, mut out)?
+        time_steps("steady_jmp", on, history, line, mut pair, chosen, jmp, mut out)?
+    }
+
+    // 3. The same columns by a plan, with nobody dragging.
+    time_plan(path, wanted, share, mut out)?
+
+    // 4. A drag that begins with the first picture, slow and fast.
+    for hours_a_picture in [1i32, 24] { drag_from_first_picture(path, wanted, share, hours_a_picture, mut out)? }
+    out
+}
+
+priv fn time_plan(path: str, wanted: map.hour.Wanted, share: u64, mut out: std.bytes.Bytes) needs { record.file.Reading, std.tasks.Tasks, sys.process.Native } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker) catch { refused => fail Failed { message: refused.text() } }
+    defer on.close()
+    on.hold_epochs()
+    let line = longest_line(on, mut unpacker)?
+    let at_start = map.hour.Moment.of(line, start_of(line)) catch { refused => fail Failed { message: refused.text() } }
+    let (history, _) = map.hour.History.at_first(on, wanted, at_start)
+    let _ = history.take(history.follow(on))
+    let (t0, c0) = (std.perf.now_ns(), sys.process.process_ns())
+    let plan = history.plan_fill(on, [map.hour.Need { wanted: wanted.clone(), share }], at_start.at, 1)
+    let (t1, c1) = (std.perf.now_ns(), sys.process.process_ns())
+    let _ = history.begin_fill(mut plan)
+    let begun = std.perf.now_ns() - t1
+    let (stop, pieces, epochs, longest_piece, longest_take, last_take) = (std.sync.Atomic.new(false), 0u64, 0u64, 0u64, 0u64, 0u64)
+    while !plan.is_done() {
+        let from = std.perf.now_ns()
+        let piece = plan.next_piece(history, on, stop)
+        let read = std.perf.now_ns()
+        pieces += 1
+        epochs += piece.epochs
+        let _ = history.take_piece(mut plan, piece)
+        longest_piece = std.num.max(longest_piece, read - from)
+        last_take = std.perf.now_ns() - read
+        longest_take = std.num.max(longest_take, last_take)
+    }
+    let _ = std.sync.Atomic.into_inner(move stop)
+    let (t2, c2) = (std.perf.now_ns(), sys.process.process_ns())
+    let mem = sys.process.memory()
+    out.push_str("plan: ${(t1 - t0) / 1_000_000} ms wall / ${(c1 - c0) / 1_000_000} ms cpu, begin ${begun / 1_000} us; $pieces pieces, $epochs ep, ${(t2 - t1) / 1_000_000} ms wall / ${(c2 - c1) / 1_000_000} ms cpu; longest piece ${longest_piece / 1_000} us, longest take ${longest_take / 1_000} us, the last ${last_take / 1_000} us; history ${history.memory() / 1_048_576} MB; rss ${mem.private_working_set / 1_048_576} MB\n")
+}
+
+/// A drag as a user makes it: one picture every 16 ms from the first one on.
+priv struct Drag {
+    hours_a_picture: i32
+    pictures: u64
+    next_at: u64
+    opened_at: u64
+    hour: i32
+    direction: i32
+    /// For each picture when it began after the first one, how long its hour took, and whether that came from memory.
+    seen: Vec<(u64, u64, bool)>
+}
+
+priv const PICTURE_NS: u64 = 16_000_000
+
+priv fn Drag.show_while(mut drag: Drag, done: std.sync.Atomic<bool>, stop: std.sync.Atomic<bool>, on: record.file.Recording, history: map.hour.History, line: record.hour.Line, mut pair: map.hour.Pair, chosen: map.hour.Chosen) needs { record.file.Reading, std.tasks.Tasks, std.sys.Clock } fails { Failed } {
+    let (first, last) = (line.stretches[0].first, line.through())
+    while !done.load(.Acquire) && drag.seen.len() < drag.pictures {
+        let now = std.perf.now_ns()
+        if now < drag.next_at {
+            std.sys.Clock.sleep(std.time.millis(1))
+            continue
+        }
+        // At the end of the campaign the drag turns round.
+        if drag.hour + drag.direction * drag.hours_a_picture > last || drag.hour + drag.direction * drag.hours_a_picture < first { drag.direction = -drag.direction }
+        drag.hour = std.num.min(std.num.max(drag.hour + drag.direction * drag.hours_a_picture, first), last)
+        pair.go(on, history, map.hour.Near.nothing(), line, drag.hour, chosen) catch { refused => fail Failed { message: refused.text() } }
+        let took = std.perf.now_ns() - now
+        let is_held = pair.shown.came_from_memory(chosen)
+        if !is_held { stop.store(true, .Release) }
+        drag.seen.push((now - drag.opened_at, took, is_held))
+        drag.next_at = std.num.max(drag.next_at + PICTURE_NS, now + took)
+    }
+}
+
+/// What is read beside the pictures.
+priv enum Beside {
+    Ahead(map.hour.SeedAhead)
+    Followed(map.hour.Followed)
+    Plan(map.hour.FillPlan)
+    Piece(map.hour.FillPiece)
+}
+
+/// The hour that is shown, which may be of another run by now.
+priv fn asked_by(pair: map.hour.Pair, before: record.file.RunHour) -> record.file.RunHour { if pair.shown.moment() is .Some(moment) { moment.at } else { before } }
+
+priv fn drag_from_first_picture(path: str, wanted: map.hour.Wanted, share: u64, hours_a_picture: i32, mut out: std.bytes.Bytes) needs { record.file.Reading, std.tasks.Tasks, std.sys.Clock, sys.process.Native } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker) catch { refused => fail Failed { message: refused.text() } }
+    defer on.close()
+    on.hold_epochs()
+    let line = longest_line(on, mut unpacker)?
+    let start = start_of(line)
+    let at_start = map.hour.Moment.of(line, start) catch { refused => fail Failed { message: refused.text() } }
+    let (history, first_cols) = map.hour.History.at_first(on, wanted, at_start)
+    let pair = map.hour.Pair.of(history, wanted)
+    pair.shown = move first_cols
+    let chosen = pair.shown.choose(wanted)
+    let opened_at = std.perf.now_ns()
+    let drag = Drag { hours_a_picture, pictures: 180, next_at: opened_at, opened_at, hour: start, direction: 1, seen: [] }
+    let plans: Vec<map.hour.FillPlan> = []
+    let (is_followed, filled_at): (bool, u64) = (false, 0)
+    let ahead: u64 = 0
+    while filled_at == 0 {
+        let (done, stop) = (std.sync.Atomic.new(false), std.sync.Atomic.new(false))
+        let (asked, direction) = (asked_by(pair, at_start.at), drag.direction)
+        let (read, shown) = map.world.beside(
+            { =>
+                let one = if ahead < map.hour.HOURS_BESIDE.len() { Beside.Ahead(history.look_ahead(on, asked, direction, map.hour.HOURS_BESIDE[ahead])) } else if !is_followed { Beside.Followed(history.follow(on)) } else if plans.is_empty() { Beside.Plan(history.plan_fill(on, [map.hour.Need { wanted: wanted.clone(), share }], asked, direction)) } else { Beside.Piece(plans[0].next_piece(history, on, stop)) }
+                done.store(true, .Release)
+                one
+            },
+            { => try drag.show_while(done, stop, on, history, line, mut pair, chosen) }
+        )
+        shown?
+        let _ = std.sync.Atomic.into_inner(move done)
+        let _ = std.sync.Atomic.into_inner(move stop)
+        match move read {
+            .Ahead(more) => {
+                let _ = history.take_ahead(more)
+                ahead += 1
+            }
+            .Followed(followed) => {
+                let _ = history.take(followed)
+                is_followed = true
+            }
+            .Plan(plan) => {
+                let _ = history.begin_fill(mut plan)
+                plans.push(plan)
+            }
+            .Piece(piece) => {
+                let _ = history.take_piece(mut plans[0], piece)
+                plans[0].turn_to(asked_by(pair, at_start.at), drag.direction)
+            }
+        }
+        if !plans.is_empty() && plans[0].is_done() { filled_at = std.perf.now_ns() - opened_at }
+    }
+    let (never, no_stop) = (std.sync.Atomic.new(false), std.sync.Atomic.new(false))
+    drag.show_while(never, no_stop, on, history, line, mut pair, chosen)?
+    let _ = std.sync.Atomic.into_inner(move never)
+    let _ = std.sync.Atomic.into_inner(move no_stop)
+
+    let parts: Vec<str> = []
+    for (from, to) in [(0u64, 500u64), (500, 1_000), (1_000, 2_000), (2_000, 100_000)] {
+        let times: Vec<u64> = [one.1 for one in drag.seen if from * 1_000_000 <= one.0 && one.0 < to * 1_000_000]
+        if times.is_empty() { continue }
+        times.sort()
+        parts.push("from $from ms ${times.len()}h p50=${times[times.len() / 2] / 1_000}us max=${times[times.len() - 1] / 1_000}us")
+    }
+    let read: Vec<str> = ["${one.0 / 1_000_000}:${one.1 / 1_000}us" for one in drag.seen if !one.2]
+    let slow: Vec<str> = ["${one.0 / 1_000_000}:${one.1 / 1_000}us" for one in drag.seen if one.2 && one.1 > 4_000_000]
+    out.push_str("drag $hours_a_picture h a picture: filled at ${filled_at / 1_000_000} ms; ${str.join(parts, "; ")}; from the file ${read.len()} [${str.join(read, " ")}]; from memory above 4 ms ${slow.len()} [${str.join(slow, " ")}]\n")
+}
+
+priv fn time_steps(name: str, on: record.file.Recording, history: map.hour.History, line: record.hour.Line, mut pair: map.hour.Pair, chosen: map.hour.Chosen, hours: [i32], mut out: std.bytes.Bytes) needs { record.file.Reading, std.tasks.Tasks, sys.process.Native } fails { Failed } {
+    let times: Vec<u64> = Vec.with_capacity(hours.len())
+    let (t0, c0) = (std.perf.now_ns(), sys.process.process_ns())
+    for hour in hours {
+        let h0 = std.perf.now_ns()
+        pair.go(on, history, map.hour.Near.nothing(), line, hour, chosen) catch { refused => fail Failed { message: refused.text() } }
+        times.push(std.perf.now_ns() - h0)
+    }
+    let (t1, c1) = (std.perf.now_ns(), sys.process.process_ns())
+    times.sort()
+    let n = times.len()
+    out.push_str("$name: ${n}h p50=${times[n / 2] / 1_000}us p95=${times[n * 95 / 100] / 1_000}us max=${times[n - 1] / 1_000}us avg_wall=${(t1 - t0) / n / 1_000}us avg_cpu=${(c1 - c0) / n / 1_000}us\n")
+}
+
+fn wanted_for(columns: str) -> map.hour.Wanted needs { std.sys.Fs } fails { Failed } {
+    if columns != "far" && columns != "near" { return columns_of(columns)? }
+    let graphics = content.settings.map_display.MapGraphics.default()
+    let options = map.layers.run.MapOptions {
+        mode: .Stock(.Default), country: .Recorded, fog: true, graphics, sound: true, audio: content.settings.map_display.MapAudio.default()
+        overlay: map.layers.run.Overlay.shown(graphics, .None), player_counters: false, selected: .None
+    }
+    let limits = map.layers.run.Limits {
+        counters: 900.0f32, units: 120.0f32, ships: 240.0f32, unit_arrows: 875.0f32, land_combats: 1500.0f32, naval_combats: 1500.0f32, naval_missions: 1600.0f32
+        bases: 900.0f32, map_objects: 1100.0f32, sprawl: 220.0f32, railways: 300.0f32, weather: 1500.0f32, fog: 400.0f32, map_text: 500.0f32, labels: 1100.0f32
+        names: 260.0f32, snow_grade: 700.0f32, looks: .Some(record.looks.Rules.of([20_000, 35_000, 50_000, 9_000_000, 6_000_000, 4]))
+    }
+    let camera = if columns == "far" { map.layers.run.Heights { height: std.f32.MAX, target: .None } } else { map.layers.run.Heights { height: 0.0f32, target: .Some(std.f32.MAX) } }
+    map.layers.run.LayerSet.of(options, camera, limits).wanted(.Every)
+}

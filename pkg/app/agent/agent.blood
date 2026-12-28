@@ -1,0 +1,432 @@
+/// The commands of `battleplan-cli`, of MCP and of other processes: who answers which, and what all of them share.
+///
+/// `cli` is the whole command line. A command runs here, in a hidden session (a process of its own, `host.blood`) or in the user's window
+/// (`frames.blood`); `execute` finds out which. Nothing in this file may be asked in a frame unless it says so.
+namespace app.agent
+
+/// The variables of the environment, as they stood when the program began. The library's own service may be asked by one task alone, and commands run on several. Whoever needs one asks in
+/// place:
+///
+///     provide { std.sys.Env.Fixed(Variables.all()) } { sys.process.Folders.from_env() }
+pub shareable service Variables { fn all() -> std.sys.EnvMap }
+/// For `main`, which may ask the system: `let variables = std.sys.Env.snapshot()`, once.
+pub layer Taken(move variables: std.sys.EnvMap): Variables { fn all() -> std.sys.EnvMap { variables.clone() } }
+
+/// What commands take from outside. Whoever calls names this and nothing in it, so it can grow.
+pub bundle Outside = {
+    agent.channel.Windows, agent.channel.Linux, agent.channel.Callbacks, sys.pipes.Native, sys.threads.Native, sys.threads.Handles, sys.errors.Native, std.os.Libc,
+    sys.files.Native, sys.places.Native, sys.process.Native, sys.opened.Native, codec.zstd.Library, Programs, app.agent.script.Callbacks, publish.games.Native, recorder.proton.Callbacks,
+    lua.Native, sys.maths.C, sys.maths.C64, window.changes.Windows, window.changes.Linux, sys.heap.Native, Variables,
+    std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.tasks.Tasks,
+}
+/// What of it is foreign code. `main` and tests provide this beside `std.sys.Host` and the pool of tasks:
+/// `provide { std.sys.Host, std.tasks.PoolTasks, app.agent.Foreign, app.agent.Taken(variables) } { .. }`.
+pub bundle Foreign = {
+    agent.channel.Windows, agent.channel.Linux, agent.channel.Callbacks, sys.pipes.Native, sys.threads.Native, sys.threads.Handles, sys.errors.Native, std.os.Libc,
+    sys.files.Native, sys.places.Native, sys.process.Native, sys.opened.Native, codec.zstd.Library, Programs, app.agent.script.Callbacks, publish.games.Native, recorder.proton.Callbacks,
+    lua.Native, sys.maths.C, sys.maths.C64, window.changes.Windows, window.changes.Linux, sys.heap.Native,
+}
+
+pub const CLI_NAME: str = "battleplan-cli"
+priv const OLD_EXPORT: str = "export-video"
+
+/// Whether the first word of a command line is for `cli` and not for the window: a command, `help`, `export-video`, `session-host`. Memory only.
+pub fn is_command(word: str) -> bool { word == OLD_EXPORT || word == "help" || word == HOST || agent.registry.COMMANDS.any({ row => row.name == word || row.name.starts_with("$word ") }) }
+
+/// Answers a command line, without the program's name, on standard output, and gives the exit code. `version`: `1.4.0`.
+///
+///     let words = std.os.args()
+///     if words.len() > 0 && app.agent.is_command(words[0]) { return app.agent.cli(words, version) }
+///
+/// `session-host` is not among them: whoever has the app asks `Hosting.read` first. It lasts as long as the command: `mcp` until standard input ends.
+pub fn cli(words: [str], version: str) -> u8 needs { Outside, Films } {
+    if sys.process.non_unicode_arg() is .Some(shown) {
+        return refused_line("battleplan-cli", agent.request.not_unicode(shown).failure)
+    }
+    if std.os.target() is .Windows && forwards_dev_to_cli(words) {
+        return forward_dev_to_cli(words)
+    }
+    let first: str = if words.is_empty() { "" } else { words[0].clone() }
+    if settings.paths.Path.of(first).ending() is .Some(ending) && ending == record.settings.EXTENSION {
+        return refused_line("battleplan-cli", agent.Failure.usage("command.unknown", "battleplan-cli runs commands; it doesn't open a window.").with_hint("Open a window with battleplan.exe FILE, or drive the app with `battleplan-cli app open FILE`."))
+    }
+    if first == OLD_EXPORT {
+        return refused_line(OLD_EXPORT, agent.Failure.usage("command.unknown", "`export-video` is now `export`; the extension of --out picks MP4, GIF or WebP.").with_hint("$CLI_NAME export --help"))
+    }
+    let here = std.sys.Fs.resolve(".") ?? ""
+    match move (try agent.request.parse(words, here)) {
+        .Ok(.Version) => print_text(agent.request.version(build_id(version)))
+        .Ok(.Help { topic, json }) => help(topic, json, version)
+        .Ok(.Run(request)) => run(request, here, version)
+        .Err(refused) => refused_line(if refused.command is .Some(command) { command.name() } else { "battleplan-cli" }, refused.failure)
+    }
+}
+priv fn refused_line(command: str, failure: agent.Failure) -> u8 needs { std.sys.Stdio } { print_reply(agent.Reply.failed(failure.clone()), command, false) }
+priv fn help(topic: agent.request.Topic, is_json: bool, version: str) -> u8 needs { Outside } {
+    if !is_json {
+        return print_text(match topic { .All => agent.request.overview(), .Group(word) => agent.request.group_help(word), .Command(command) => agent.request.help(command) })
+    }
+    let build = build_id(version)
+    let document = match topic { .All => agent.request.document(build, []), .Group(word) => agent.request.group_document(build, word), .Command(command) => agent.request.document(build, [command]) }
+    print_reply(agent.Reply.ok(move document), "schema", false)
+}
+/// Runs a command that stands on a command line.
+priv fn run(request: agent.request.Request, here: str, version: str) -> u8 needs { Outside, Films } {
+    let name = request.command.name()
+    if agent.registry.COMMANDS[request.command.at].args.any({ arg => arg.kind == .Rest }) {
+        return refused_line(name, agent.Failure.usage("command.unknown", "The recorder's developer tools run in battleplan-cli, not battleplan.").with_hint("battleplan-cli dev --help"))
+    }
+    if name == "mcp" { return serve_mcp(request, here, version) }
+    if name == "data read" && request.session() is .None { return print_reading(request, version) }
+    print_reply(execute(request, Asker { tells: request.progress }, version), name, request.pretty)
+}
+/// `data read` without a session prints while it reads, so a year of hours needs no more memory than one. When it breaks off, the refusal stands behind what was printed.
+priv fn print_reading(request: agent.request.Request, version: str) -> u8 needs { Outside } {
+    let name = request.command.name()
+    let warnings: Vec<agent.Warning> = []
+    let out = app.data.Out.new(request.text("format") == .Some("csv"), request.pretty)
+    let told = provide { app.data.Printed } { try app.data.print_reading(request, Asker { tells: request.progress, program: .Some(version) }, mut out, mut warnings) }
+    let .Err(refused) = told else { return 0 }
+    if refused.code == "write.failed" {
+        std.sys.Stdio.eprintln("$CLI_NAME stdout: ${refused.message}")
+        return 1
+    }
+    if out.has_begun {
+        provide { app.data.Printed } {
+            if (try out.flush()) is .Err(lost) { std.sys.Stdio.eprintln("$CLI_NAME $name: ${lost.message}") }
+        }
+        std.sys.Stdio.eprintln("$CLI_NAME $name: ${refused.message}")
+        let _ = print_text("\n")
+    }
+    let reply = agent.Reply.failed(refused.clone())
+    for warning in warnings { reply.warnings.push(warning.clone()) }
+    print_reply(move reply, name, request.pretty)
+}
+
+priv fn serve_mcp(request: agent.request.Request, here: str, version: str) -> u8 needs { Outside, Films } {
+    let setup = agent.mcp.Setup { groups: request.list("groups"), build: build_id(version), folder: here.clone(), data: request.data.clone() }
+    if serve_client(setup, version) is .Err(unheard) {
+        std.sys.Stdio.eprintln("$CLI_NAME mcp: ${unheard.why}")
+        return 1
+    }
+    0
+}
+
+/// The version with the time at which this program was written: another build of the same version is another program.
+fn build_id(version: str) -> str needs { std.sys.Process, std.sys.Fs } {
+    let path: Option<str> = try std.sys.Process.self_path()
+    let written = if path is .Some(own) { seconds_of(own) ?? 0 } else { 0 }
+    "$version+$written"
+}
+/// When a file was written, in seconds since 1970.
+fn seconds_of(path: str) -> Option<u64> needs { std.sys.Fs } {
+    let found: Option<std.sys.Stat> = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))
+    modified_seconds(found?)
+}
+priv fn modified_seconds(stat: std.sys.Stat) -> Option<u64> {
+    if stat.modified.ns < 0 { .None } else { .Some((stat.modified.ns / 1_000_000_000).to_u64()) }
+}
+
+priv fn print_text(text: str) -> u8 needs { std.sys.Stdio } {
+    if (try std.sys.Stdio.write_out(std.bytes.of_str(text))) is .Err(refused) {
+        std.sys.Stdio.eprintln("$CLI_NAME stdout: ${refused.kind.message()}")
+        return 1
+    }
+    0
+}
+/// Writes a reply as one line, or over many when somebody wants to read it, and gives its exit code.
+priv fn print_reply(move reply: agent.Reply, command: str, is_pretty: bool) -> u8 needs { std.sys.Stdio } {
+    let exit = reply.exit()
+    let text = sys.json.text((move reply).envelope(command))
+    let written = print_text("${if is_pretty { std.json.format_pretty(text) ?? text } else { text }}\n")
+    if exit == 0 { written } else { exit }
+}
+
+/// Who asked: an MCP client, another process, or nobody but the command line. `tells`: progress goes to standard error as lines of JSON. `desk` and `started` are filled here alone:
+/// the desk of the app that the command drives, which its user can take back as well, and where sessions are noted that end with an MCP client. `stop`: a command that works on several tasks
+/// gives each an asker with nothing else, for he himself can't be lent to them. `readings`: the recordings that `data ..` keeps open from one command to the next. `guard`: what the app beside which
+/// the command runs protects, on top of what the caller's own settings say.
+@derive(Copy)
+pub struct Asker {
+    pub tool: Option<view agent.mcp.Call> = .None
+    pub process: Option<view agent.channel.Call> = .None
+    pub tells: bool = false
+    pub desk: Option<view Desk> = .None
+    pub started: Option<view Mutex<Vec<agent.sessions.Record>>> = .None
+    pub stop: Option<view agent.channel.Cancel> = .None
+    pub readings: Option<view app.data.OpenRecordings> = .None
+    pub guard: Option<view dash.files.Protection> = .None
+    /// The game as `simulator ..` keeps it open from one command to the next.
+    pub labs: Option<view app.agent.simulator.OpenLabs> = .None
+    /// The app's version, for `content_places`. `data ..` alone looks at it, and gets it from whoever runs the command.
+    program: Option<view str> = .None
+}
+/// Whether he has taken it back. A look at a number: ask it as often as you like, also from many tasks.
+pub fn Asker.is_cancelled(asker: Asker) -> bool {
+    if asker.tool is .Some(call) && call.is_cancelled() { return true }
+    if asker.process is .Some(call) && call.is_cancelled() { return true }
+    if asker.stop is .Some(stop) && stop.is_set() { return true }
+    if asker.desk is .Some(desk) { desk.is_taken_back() } else { false }
+}
+/// Tells him how far it is. MCP passes on ten a second at the most.
+///
+///     asker.progress(game.json.object([("done", game.json.of_u64(3)), ("of", game.json.of_u64(10)), ("what", game.json.of_text("battles"))]))
+pub fn Asker.progress(asker: Asker, note: std.json.Value) needs { Outside } {
+    if asker.tool is .Some(call) { call.progress(note) }
+    if asker.process is .Some(call) { call.progress(note) }
+    if asker.tells { std.sys.Stdio.eprintln(sys.json.text(note)) }
+}
+/// What a command answers that was taken back.
+pub fn cancelled() -> agent.Failure { agent.Failure.failed("request.cancelled", "The request was cancelled.") }
+
+/// Runs a command to its end, here or where its session is, and answers it. `version` as for `cli`.
+///
+/// A group with a package of its own has one line here and one function `run(request, asker)` that answers or fails: `app.agent.simulator.run`
+/// (NS12) for everything that begins with `simulator `. Its rows stand in `agent.registry.COMMANDS` behind `schema`, as in the contract.
+pub fn execute(request: agent.request.Request, asker: Asker, version: str) -> agent.Reply needs { Outside, Films } {
+    if asker.is_cancelled() { return agent.Reply.failed(cancelled()) }
+    let runs = request.command.runs()
+    if runs == .App || (runs == .SessionOptional && request.session().is_some()) { return elsewhere(request, asker, version) }
+    answer_here(request, asker, version)
+}
+/// Answers a command that doesn't need an app.
+fn answer_here(request: agent.request.Request, asker: Asker, version: str) -> agent.Reply needs { Outside, Films } {
+    let name = request.command.name()
+    match name {
+        "schema" => replied(try schema(request, version))
+        "library list" => replied(try library_list(request))
+        "recording info" | "recording branches" => app.data.recording_details(request)
+        "data datasets" | "data describe" | "data read" | "data export" => app.data.run(request, Asker { program: .Some(version), ..asker })
+        "render" | "export" => film(request, asker, .None, .None)
+        "simulator setup" | "simulator run" | "simulator search" | "simulator catalogue" => replied(try app.agent.simulator.run(request, asker))
+        "session start" => replied(try session_start(request, asker))
+        "session list" => session_list(request)
+        "session stop" => replied(try session_stop(request))
+        "record status" | "record start" | "record stop" | "record settings" => record(request, asker)
+        "dev widgets" => app.agent.widgets.run(request, asker)
+        _ => if name.starts_with("dev ") { developer_tool(request, asker) } else { agent.Reply.failed(agent.Failure.internal("$name has no executor")) }
+    }
+}
+fn replied(move result: Result<std.json.Value, agent.Failure>) -> agent.Reply { match move result { .Ok(value) => agent.Reply.ok(move value), .Err(failure) => agent.Reply.failed(move failure) } }
+
+priv fn schema(request: agent.request.Request, version: str) -> std.json.Value needs { Outside } fails { agent.Failure } {
+    let only = agent.request.resolve_schema_names(request.list("command"))?
+    agent.request.document(build_id(version), only)
+}
+
+/// The folders of BattlePlan itself: the user's, or those below `--data`. Some variables.
+pub fn folders_for(data: Option<str>) -> sys.process.Folders needs { Variables } { if data is .Some(own) { sys.process.Folders.under(own, own) } else { provide { std.sys.Env.Fixed(Variables.all()) } { sys.process.Folders.from_env() } } }
+/// The folder of all sessions.
+fn sessions_folder() -> str needs { Variables } fails { agent.Failure } { provide { std.sys.Env.Fixed(Variables.all()) } { agent.sessions.agent_dir(sys.process.Folders.from_env())? } }
+/// The game's folder and the player's, `""` where there is none.
+@derive(Eq)
+pub struct Installed { pub game: str, pub user: str }
+/// The folders that commands read the game from: those of the settings, then, only without `--data`, what `publish.games.find_folders` finds.
+/// One or two small files; the finding may wait for a disk that sleeps.
+///
+///     let installed = app.agent.installed(request.data)
+///     if installed.game.is_empty() || installed.user.is_empty() { fail agent.Failure.unavailable("simulator.noGame", "No game folder is set.") }
+pub fn installed(data: Option<str>) -> Installed needs { Outside } {
+    let chosen = chosen_folders(folders_for(data)) catch { _ => settings.choices.Folders.none() }
+    let known = installed_of(chosen, Installed { game: "", user: "" })
+    if data.is_some() || (!known.game.is_empty() && !known.user.is_empty()) { return known }
+    installed_of(chosen, found_folders(data))
+}
+/// Those that were chosen, and in the place of one that was not what was found.
+fn installed_of(chosen: settings.choices.Folders, found: Installed) -> Installed {
+    Installed { game: if chosen.game is .Some(own) && !own.text.is_empty() { own.text.clone() } else { found.game.clone() }, user: if chosen.user is .Some(own) && !own.text.is_empty() { own.text.clone() } else { found.user.clone() } }
+}
+/// Why the settings can't be read.
+struct Unread { why: str }
+/// The folders that the user has chosen: the game's in the app's settings, the others in the file that the recorder shares.
+fn chosen_folders(folders: sys.process.Folders) -> settings.choices.Folders needs { Outside } fails { Unread } {
+    let config = folders.config() catch { sys.process.NoFolder { why } => fail Unread { why } }
+    let game: Option<settings.paths.Path> = match move settings.files.load<settings.choices.Settings>(settings.files.Documents.under(config).settings) {
+        .Missing => .None
+        .Read(document) => document.folders.game.clone()
+        .Partly { document, .. } => document.folders.game.clone()
+        .Unreadable(problem) => fail Unread { why: problem.why() }
+    }
+    let shared = settings.files.shared_folders(shared_folders(folders)?)
+    settings.choices.Folders { game, ..shared }
+}
+fn shared_folders(folders: sys.process.Folders) -> record.settings.SharedFolders needs { Outside } fails { Unread } {
+    let store = record.settings.FolderStore.of(folders) catch { sys.process.NoFolder { why } => fail Unread { why } }
+    store.peek() catch { refused => fail Unread { why: refused.why.clone() } }
+}
+/// The recording that a request names: `args.missing`, `recording.notFound` or `recording.notARecording` if there is none. A look at the disk.
+pub fn recording_of(request: agent.request.Request) -> str needs { std.sys.Fs } fails { agent.Failure } {
+    let .Some(path) = request.text("recording") else { fail agent.Failure.usage("args.missing", "A recording is needed.") }
+    app.data.recording_path(path)?
+}
+/// An hour or a date among the arguments: `hour_of(request, "hour")?`. Memory only.
+pub fn hour_of(request: agent.request.Request, key: str) -> Option<i32> fails { agent.Failure } {
+    let .Some(text) = request.text(key) else { return .None }
+    .Some(app.data.when(text)?)
+}
+/// How many entries a reply may have, 0 for all.
+fn limit_of(request: agent.request.Request, default: u64) -> u64 {
+    let .Some(number) = request.whole("limit") else { return default }
+    if number < 0 { default } else { number.to_u64() }
+}
+
+/// The folder whose recordings are listed.
+priv fn library_folder(request: agent.request.Request) -> str needs { Outside } fails { agent.Failure } {
+    if request.text("folder") is .Some(folder) { return folder }
+    let folders = folders_for(request.data)
+    let store = record.settings.FolderStore.of(folders) catch { sys.process.NoFolder { why } => fail agent.Failure.failed("library.unreadable", why) }
+    let chosen = store.peek() catch { refused => fail agent.Failure.failed("library.unreadable", refused.why) }
+    let folder = store.effective_recordings(chosen)
+    if !app.data.is_folder(folder) { fail agent.Failure.unavailable("library.noFolder", "The library folder $folder doesn't exist.").with_hint("Give the folder with --folder.") }
+    folder
+}
+priv fn library_list(request: agent.request.Request) -> std.json.Value needs { Outside } fails { agent.Failure } {
+    let folder = library_folder(request)?
+    let entries = listed(folder)?
+    let after = app.data.cursor(request.text("after"))?
+    library_page(folder, entries, after, limit_of(request, 100))
+}
+/// Every recording in the folder and below it, by path, as the app lists them too.
+priv fn listed(folder: str) -> Vec<settings.library.Entry> needs { Outside } fails { agent.Failure } {
+    app.turn.recordings_in(folder) catch { refused => fail agent.Failure.failed("library.unreadable", refused.why) }
+}
+/// The part of the list that was asked for, with what the disk says of each file.
+fn library_page(folder: str, entries: [settings.library.Entry], after: u64, limit: u64) -> std.json.Value needs { std.sys.Fs } {
+    let end = if limit == 0 { entries.len() } else { std.num.min(after.saturating_add(limit), entries.len()) }
+    let shown: Vec<std.json.Value> = []
+    for at in std.num.min(after, end)..end { shown.push(entry_json(entries[at])) }
+    let members: Vec<(str, std.json.Value)> = [("folder", game.json.of_text(folder)), ("recordings", game.json.list(move shown)), ("truncated", game.json.of_bool(end < entries.len()))]
+    if end < entries.len() { members.push(("next", game.json.of_text("r$end"))) }
+    game.json.object(move members)
+}
+priv fn entry_json(entry: settings.library.Entry) -> std.json.Value needs { std.sys.Fs } {
+    let path = entry.path.text.clone()
+    let found = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))
+    let unread = entry.unread.clone()
+    let (bytes, modified) = match found {
+        .Ok(stat) => (stat.len, modified_seconds(stat))
+        .Err(refused) => {
+            let why = at_path(path, refused)
+            unread = .Some(if unread is .Some(before) { "$before. $why" } else { why })
+            (0u64, Option<u64>.None)
+        }
+    }
+    let members: Vec<(str, std.json.Value)> = [
+        ("bytes", game.json.of_u64(bytes)), ("id", game.json.of_text(entry.id.text)), ("modified", if modified is .Some(at) { game.json.of_text(agent.sessions.iso(at)) } else { .Null }), ("name", game.json.of_text(entry.name)), ("path", game.json.of_text(path)),
+    ]
+    if unread is .Some(why) { members.push(("unread", game.json.of_text(why))) }
+    game.json.object(move members)
+}
+
+/// What `battleplan-cli` starts this program with, so that it answers as the command line.
+pub const CLI_SHIM: str = "BATTLEPLAN_CLI_SHIM"
+const CONSOLE: str = "battleplan-cli.exe"
+/// Goes with every tool that the app gives to its command line, and on through whatever that one starts. A command line of another version may give the tool back to the app; without this each would start
+/// the other until the computer has no memory left.
+const DEV_HANDED: str = "BATTLEPLAN_DEV_HANDED"
+/// Starts the command line of this program. On Windows it is a program of its own beside it. In a Linux package its name is only a link to this program, or isn't there at all, so this one is
+/// started in that role.
+fn developer_command(path: str) -> std.sys.Command needs { Variables } {
+    let (program, mark) = if std.os.target() is .Windows { (beside(path, CONSOLE), DEV_HANDED) } else { (path.clone(), CLI_SHIM) }
+    let command = std.sys.command(program)
+    command.env = .Some(marked(mark))
+    command
+}
+/// The variables that this program began with, and `mark`. Without those that tell a program how it was started: they told this one.
+fn marked(mark: str) -> Vec<str> needs { Variables } {
+    let entries: Vec<str> = ["$mark=1"]
+    provide { std.sys.Env.Fixed(Variables.all()) } {
+        for (name, value) in std.sys.Env.vars() { if name != CLI_SHIM && name != DEV_HANDED { entries.push("$name=$value") } }
+    }
+    entries
+}
+/// Why a tool isn't given to the command line: that one has just given it to this program.
+fn handed_back(name: str) -> Option<agent.Failure> needs { Variables } {
+    let is_handed = provide { std.sys.Env.Fixed(Variables.all()) } { std.sys.Env.var(DEV_HANDED) is .Some(_) }
+    if !is_handed { return .None }
+    .Some(agent.Failure.failed("dev.failed", "$CONSOLE beside BattlePlan belongs to another version: it gave `$name` back to the app.").with_hint("Install BattlePlan again, so that both programs are of one version."))
+}
+/// Whether a command line under `dev` belongs to `battleplan-cli.exe` on Windows: the overview, text help, and every recorder
+/// developer tool (those with a `.Rest` argument), never `dev widgets` or `--help --json`.
+fn forwards_dev_to_cli(words: [str]) -> bool {
+    if words.is_empty() || words[0] != "dev" { return false }
+    if words.len() == 1 { return true }
+    let second = words[1]
+    if second == "--help" || second == "-h" { return !words.any({ word => word == "--json" }) }
+    if second == "widgets" { return false }
+    if words.len() >= 3 && (words[2] == "--help" || words[2] == "-h") && words.any({ word => word == "--json" }) { return false }
+    let .Some(command) = agent.registry.find("dev $second") else { return false }
+    agent.registry.COMMANDS[command.at].args.any({ arg => arg.kind == .Rest })
+}
+/// Runs `battleplan-cli.exe` with the caller's own stdio so `battleplan.exe dev ...` (including `BATTLEPLAN_CLI_SHIM=1`) matches it.
+priv fn forward_dev_to_cli(words: [str]) -> u8 needs { Outside } {
+    let name = if words.len() >= 2 && agent.registry.find("dev ${words[1]}") is .Some(command) { command.name() } else { "dev" }
+    if handed_back(name) is .Some(failure) { return refused_line(name, failure) }
+    let own: Option<str> = try std.sys.Process.self_path()
+    let .Some(path) = own else { return refused_line(name, agent.Failure.internal("this program's own path isn't known")) }
+    let command = developer_command(path)
+    let found: Option<std.sys.Stat> = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(command.program))
+    if !(found is .Some(stat) && stat.kind == .File) {
+        return refused_line(name, agent.Failure.failed("dev.failed", "$CONSOLE was not found in ${game.text.parent_path(command.program) ?? ""}."))
+    }
+    for word in words { command.args.push(word.clone()) }
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }) catch { refused =>
+        return refused_line(name, agent.Failure.failed("dev.failed", refused.kind.message()))
+    }
+    let status = child.close_exit() catch { refused =>
+        return refused_line(name, agent.Failure.failed("dev.failed", refused.kind.message()))
+    }
+    match status {
+        .Code { code } => code
+        _ => 1
+    }
+}
+/// The last line of a recorder tool is its envelope. What stands before it is its output.
+fn developer_tool(request: agent.request.Request, asker: Asker) -> agent.Reply needs { Outside } {
+    let own: Option<str> = try std.sys.Process.self_path()
+    let .Some(path) = own else { return agent.Reply.failed(agent.Failure.internal("this program's own path isn't known")) }
+    let command = developer_command(path)
+    let found: Option<std.sys.Stat> = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(command.program))
+    if !(found is .Some(stat) && stat.kind == .File) { return agent.Reply.failed(agent.Failure.failed("dev.failed", "$CONSOLE was not found in ${game.text.parent_path(command.program) ?? ""}.")) }
+    for word in request.command.words() { command.args.push(word.clone()) }
+    for word in request.list("args") { command.args.push(word.clone()) }
+    match move (try output_of(command, asker)) {
+        .Err(refused) => agent.Reply.failed(agent.Failure.failed("dev.failed", refused.kind.message()))
+        .Ok(.None) => agent.Reply.failed(cancelled())
+        .Ok(.Some((output, status))) => tool_reply(output, status)
+    }
+}
+/// Runs a program to its end, or ends it when the asker has taken his question back. Then there is no output.
+priv fn output_of(command: std.sys.Command, asker: Asker) -> Option<(std.sys.Output, Option<u32>)> needs { Starting } fails { std.sys.IoError } {
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: false, reset_sigpipe: true })?
+    // IoChild keeps only the low byte. Hold the Windows handle while the child is ours, including if it has already exited.
+    let watched = Watched.new(child.pid())
+    defer watched.close()
+    loop {
+        let ended = try child.wait_within(50_000_000)
+        match ended {
+            .Ok(.None) => {}
+            .Ok(.Some(_)) => {
+                let ended = watched.ended(0)
+                return .Some((child.close()?, if ended is .Some(status) { status.code } else { .None }))
+            }
+            .Err(refused) => { child.abort(); fail refused.clone() }
+        }
+        if asker.is_cancelled() { child.abort(); return .None }
+    }
+}
+fn tool_reply(output: std.sys.Output, status: Option<u32>) -> agent.Reply {
+    let lines: Vec<str> = [line.to_owned() for line in game.text.lines(output.stdout)]
+    let said: Option<std.json.Value> = if lines.is_empty() { .None } else { try game.json.read(std.bytes.of_str(lines[lines.len() - 1])) }
+    let is_envelope = said is .Some(value) && value.get_view("schemaVersion").is_some()
+    let shown = if is_envelope { lines.len() - 1 } else { lines.len() }
+    // Rust's ExitStatus::code exposes a Windows DWORD as a signed i32.
+    let code: std.json.Value = if status is .Some(raw) {
+        game.json.of_i64(raw.cast_signed().to_i64())
+    } else if output.status is .Code { code } {
+        game.json.of_u64(code.to_u64())
+    } else { .Null }
+    let body = game.json.object([("exitCode", code), ("output", game.json.of_text(std.text.join(lines.slice(0, shown), "\n"))), ("stderr", game.json.of_text(output.stderr))])
+    if is_envelope && agent.Reply.from_envelope(said ?? .Null) is .Some(reply) && reply.result is .Err(failure) { return agent.Reply.failed(failure.clone().with_details(move body)) }
+    agent.Reply.ok(move body)
+}

@@ -1,0 +1,35 @@
+# What was spent on building and on repairs, by kind and state.
+writers ConstructionSpend
+run 1 100
+hour
+Countries 9 canonical_slot=3 tag="GER"
+CountryLinks 9 canonical_slot=3
+Countries 8 canonical_slot=5 tag="FRA"
+CountryLinks 8 canonical_slot=5
+TagHolders 1@96+3@32+9 tag="GER"
+TagHolders 2@96+5@32+8 tag="FRA"
+Provinces 301 state=11
+Provinces 302 state=12
+ConstructionLineOutput 1 country=9 construction_raw=100 repair_raw=10 since_hour=100 exact=1 completion=? count_reset=? target_state=11 building_type=2
+ConstructionLineOutput 2 country=9 construction_raw=50 repair_raw=0 since_hour=100 exact=1 completion=? count_reset=? target_state=11 building_type=2
+ConstructionLineOutput 3 country=8 construction_raw=7 repair_raw=0 since_hour=100 exact=1 completion=? count_reset=? target_state=11 building_type=2 railway=1 route_first=301 route_last=302
+hour
+ConstructionLineOutput 1 country=9 construction_raw=130 repair_raw=10 since_hour=100 exact=1 completion=? count_reset=? target_state=11 building_type=2
+ConstructionLineOutput 2 country=9 construction_raw=60 repair_raw=0 since_hour=100 exact=0 completion=? count_reset=? target_state=11 building_type=2
+hour  # it is exact again, and goes on for another country
+ConstructionLineOutput 2 country=9 construction_raw=65 repair_raw=0 since_hour=100 exact=1 completion=? count_reset=? target_state=11 building_type=2
+ConstructionLineOutput 1 country=8 construction_raw=140 repair_raw=10 since_hour=100 exact=1 completion=? count_reset=? target_state=11 building_type=2
+hour  # the first amounts that are known after a change of country begin it
+ConstructionLineOutput 1 country=9 construction_raw=150 repair_raw=10 since_hour=100 exact=1 completion=? count_reset=? target_state=11 building_type=2 linked=1
+hour
+ConstructionLineOutput 1 country=9 construction_raw=160 repair_raw=10 since_hour=100 exact=1 completion=? count_reset=? target_state=11 building_type=2
+hour
+ConstructionLineOutput 1 country=9 construction_raw=170 repair_raw=12 since_hour=100 exact=1 completion=? count_reset=? target_state=11 building_type=2
+hour  # counted anew
+ConstructionLineOutput 1 country=9 construction_raw=5 repair_raw=0 since_hour=107 exact=1 completion=? count_reset=? target_state=11 building_type=2
+resume
+hour 109  # a line went while hours are missing
+ConstructionLineOutput 2 gone
+ConstructionLineOutput 3 country=8 construction_raw=9 repair_raw=0 since_hour=100 exact=1 completion=? count_reset=? target_state=11 building_type=2 railway=1 route_first=301 route_last=302
+hour
+ConstructionLineOutput 3 gone

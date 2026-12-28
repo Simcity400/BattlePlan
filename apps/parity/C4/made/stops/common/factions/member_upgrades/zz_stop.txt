@@ -1,0 +1,1 @@
+zz_upgrade = { ai_will_do = { modifier = { any_war_participation = { a = b } } } }

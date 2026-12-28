@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Simcity400 <64632025+Simcity400@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 18:02:33 +1100
+Subject: [PATCH 72/85] fixup: page test
+
+---
+ compiler/query/stage/type_page_tests.blood | 31 +++++++++++-----------
+ 1 file changed, 16 insertions(+), 15 deletions(-)
+
+diff --git a/compiler/query/stage/type_page_tests.blood b/compiler/query/stage/type_page_tests.blood
+index 6f2a6832..cf23fa8d 100644
+--- a/compiler/query/stage/type_page_tests.blood
++++ b/compiler/query/stage/type_page_tests.blood
+@@ -1,32 +1,33 @@
+ namespace blood.query;
+
++priv fn tp_origin(n: u64) -> blood.NominalOrigin { blood.NominalOrigin { a: 97, b: n } }
++priv fn tp_id(n: u64) -> blood_core.DefId { blood_core.DefId { hi: 97, lo: n } }
++priv fn tp_trait(o: blood.NominalOrigin) -> blood_core.ContentDigest { blood_core.ContentDigest { a: o.a, b: o.b, c: 0, d: 0 } }
++
+ /// One look a type and one a trait, not one a pair.
+ test "a sweep asks each own type and each trait one question and takes the impls it reaches in head order" {
+     let (fence, probe) = spine_probe()
+     let r = WaveRecorder { at: fence.head, product: probe.product }
+     let v = SigsView { dispatch_names: false }
+-    let origin = |n: u64| -> blood.NominalOrigin { blood.NominalOrigin { a: 97, b: n } }
+-    let id = |n: u64| -> blood_core.DefId { blood_core.DefId { hi: 97, lo: n } }
+-    let named = |o: blood.NominalOrigin| -> blood_core.ContentDigest { blood_core.ContentDigest { a: o.a, b: o.b, c: 0, d: 0 } }
+     for t in 0u64..3 {
+-        sp_put_trait(mut r, id(100 + t), blood.store_v2.named("app", "demo", "T$t"), origin(100 + t))
+-        let _ = SigsView.row(mut v, mut r, id(100 + t))?
++        sp_put_trait(mut r, tp_id(100 + t), blood.store_v2.named("app", "demo", "T$t"), tp_origin(100 + t))
++        let _ = SigsView.row(mut v, mut r, tp_id(100 + t))?
+     }
+     for s in 0u64..5 {
+-        sp_put_struct(mut r, id(200 + s), blood.store_v2.named("app", "demo", "S$s"), origin(200 + s))
+-        let _ = SigsView.row(mut v, mut r, id(200 + s))?
++        sp_put_struct(mut r, tp_id(200 + s), blood.store_v2.named("app", "demo", "S$s"), tp_origin(200 + s))
++        let _ = SigsView.row(mut v, mut r, tp_id(200 + s))?
+         // S1 has T0 and T2, S4 has T0, S3 a trait that nothing here reaches: its impl stays unread.
+-        let page: Vec<(blood_core.DefId, blood_core.ContentDigest)> = if s == 1 { [(id(310), named(origin(100))), (id(312), named(origin(102)))] }
+-            else if s == 4 { [(id(340), named(origin(100)))] } else if s == 3 { [(id(399), named(origin(999)))] } else { [] }
+-        sp_put_page(mut r, .TypePage { head: qt_head_digest(ImplHead.from_origin(origin(200 + s))) }, page)
++        let page: Vec<(blood_core.DefId, blood_core.ContentDigest)> = if s == 1 { [(tp_id(310), tp_trait(tp_origin(100))), (tp_id(312), tp_trait(tp_origin(102)))] }
++            else if s == 4 { [(tp_id(340), tp_trait(tp_origin(100)))] } else if s == 3 { [(tp_id(399), tp_trait(tp_origin(999)))] } else { [] }
++        sp_put_page(mut r, .TypePage { head: qt_head_digest(ImplHead.from_origin(tp_origin(200 + s))) }, page)
+     }
+     let std_type = blood_core.DefId { hi: LIBRARY_WRITER, lo: 9 }
+-    sp_put_struct(mut r, std_type, blood.store_v2.named("std", "std", "Handle"), origin(500))
++    sp_put_struct(mut r, std_type, blood.store_v2.named("std", "std", "Handle"), tp_origin(500))
+     let _ = SigsView.row(mut v, mut r, std_type)?
+     // T0 also has the library's type, all types, and `u64`, which nothing here reaches.
+-    sp_put_page(mut r, .TraitPage { trait_origin: origin(100) }, [(id(303), qt_head_digest(.Wildcard)), (id(304), qt_head_digest(ImplHead.from_origin(origin(500)))), (id(305), qt_head_digest(.Int { signed: false, bits: 64 }))])
+-    for t in 1u64..3 { sp_put_page(mut r, .TraitPage { trait_origin: origin(100 + t) }, []) }
+-    for one in [310u64, 312, 340, 303, 304] { sp_put_impl(mut r, id(one), id(if one == 312 { 102 } else { 100 })) }
++    sp_put_page(mut r, .TraitPage { trait_origin: tp_origin(100) }, [(tp_id(303), qt_head_digest(.Wildcard)), (tp_id(304), qt_head_digest(ImplHead.from_origin(tp_origin(500)))), (tp_id(305), qt_head_digest(.Int { signed: false, bits: 64 }))])
++    for t in 1u64..3 { sp_put_page(mut r, .TraitPage { trait_origin: tp_origin(100 + t) }, []) }
++    for one in [310u64, 312, 340, 303, 304] { sp_put_impl(mut r, tp_id(one), tp_id(if one == 312 { 102 } else { 100 })) }
+     let before = r.reads.len()
+     let w = QtClosure {}
+     let cursor: u64 = 0
+@@ -36,7 +37,7 @@ test "a sweep asks each own type and each trait one question and takes the impls
+     assert looks == 5 + 3
+     let found: Vec<blood_core.DefId> = []
+     for row in w.tail { if qt_lineage(v.env.lineages[row]) is .Some(lin) { found.push(as_id(lin)) } }
+-    assert found == [id(310), id(340), id(304), id(303), id(312)]
++    assert found == [tp_id(310), tp_id(340), tp_id(304), tp_id(303), tp_id(312)]
+ }
+
+ /// Every way an impl can come, go or move, warm beside cold: a reader that no longer asks for a
+--
+2.52.0.windows.1

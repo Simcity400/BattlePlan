@@ -1,0 +1,164 @@
+/// The release signer. All of it runs in tools/release.py's `publish`, never in the app:
+///
+///     TAURI_SIGNING_PRIVATE_KEY=.. TAURI_SIGNING_PRIVATE_KEY_PASSWORD=.. battleplan-release-signer --version 1.4.3 --file battleplan_1.4.3_amd64.deb --output battleplan_1.4.3_amd64.deb.sig
+///
+/// Command line, variables, exit codes (0, or 2 with one line on standard error) and the form of a signature are those of tools/release-signer. The 64 bytes of a signature itself are not: the
+/// library there mixes chance into each, this one makes the same bytes from the same key and message, as RFC 8032 has it. Either is judged by the apps in the same way.
+namespace signer
+
+/// The key's box and its password. They come from the environment alone: a command line can be read by every program.
+pub const KEY: str = "TAURI_SIGNING_PRIVATE_KEY"
+pub const PASSWORD: str = "TAURI_SIGNING_PRIVATE_KEY_PASSWORD"
+
+priv const USAGE: str = "usage: battleplan-release-signer --version SEMVER --file PACKAGE --output SIGNATURE"
+priv const UNTRUSTED: str = "signature from the BattlePlan release signer"
+/// How much of the package is read at a time.
+priv const PIECE: u64 = 1_048_576
+
+/// Why nothing was signed. It never holds a part of the key or the password.
+@derive(Eq)
+pub struct Refused { pub why: str }
+
+/// What the command line asks for.
+@derive(Eq)
+pub struct Order { pub version: str, pub file: str, pub output: str }
+
+/// The whole program: reads the order and the key, signs, writes the signature. `words` are without the program's name. The package is read in pieces.
+pub fn run(words: [str]) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let done = try sign_package(words)
+    if done is .Err(refused) {
+        std.sys.Stdio.eprintln("battleplan-release-signer: ${refused.why}")
+        return 2
+    }
+    0
+}
+priv fn sign_package(words: [str]) needs { std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Refused } {
+    let order = Order.of(words)?
+    let .Some(held) = std.sys.Env.var(KEY) else { fail Refused { why: "$KEY is not set" } }
+    let password = std.sys.Env.var(PASSWORD) ?? ""
+    let now = std.sys.Clock.wall().ns
+    if now < 0 { fail Refused { why: "the clock is before 1970" } }
+    let about = comment(order.file, order.version, (now / 1_000_000_000).to_u64())?
+    let key = SecretKey.open(held, password)?
+    let hashed = try hash_of(order.file)
+    let text = if hashed is .Ok(hash) { key.sign(hash, about) } else { "" }
+    key.close()
+    if hashed is .Err(refused) { fail Refused { why: "${order.file} could not be read: ${refused.kind.message()}" } }
+    std.sys.Fs.write(order.output, std.bytes.of_str(text)) catch { std.sys.IoError { kind, .. } => fail Refused { why: "${order.output} could not be written: ${kind.message()}" } }
+}
+priv fn hash_of(path: str) -> [u8; 64] needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move file)
+    let hash = std.crypto.Blake2b.new()
+    let piece = std.bytes.Bytes.with_capacity(PIECE)
+    loop {
+        piece.clear()
+        if std.sys.Fs.read_some(file, mut piece)? == 0 { return hash.finish() }
+        hash.update(piece.view_of())
+    }
+}
+
+pub fn Order.of(words: [str]) -> Order fails { Refused } {
+    let (version, file, output): (Option<str>, Option<str>, Option<str>) = (.None, .None, .None)
+    let at: u64 = 0
+    while at < words.len() {
+        let flag = words[at].clone()
+        if at + 1 == words.len() { fail Refused { why: "$flag needs a value; $USAGE" } }
+        let value = words[at + 1].clone()
+        if flag == "--version" { version = .Some(value) } else if flag == "--file" { file = .Some(value) } else if flag == "--output" { output = .Some(value) } else {
+            fail Refused { why: "unknown argument $flag; $USAGE" }
+        }
+        at += 2
+    }
+    if version is .Some(version) && file is .Some(file) && output is .Some(output) { return Order { version: version.clone(), file: file.clone(), output: output.clone() } }
+    fail Refused { why: USAGE }
+}
+
+/// The secret key out of its box. Close it as soon as all is signed: that wipes it.
+pub linear struct SecretKey { priv id: [u8; 8], priv seed: std.crypto.Secret<[u8; 32]> }
+
+/// Where the parts of a box lie: two letters each for the kind of key, of password hash and of check sum, the salt, how much work the hash is, how much memory, and then, hidden by the hash,
+/// the key's number, the seed, the public key and the check sum.
+priv const BOX: u64 = 158
+priv const SALT: u64 = 6
+priv const WORK: u64 = 38
+priv const MEMORY: u64 = 46
+priv const HIDDEN: u64 = 54
+priv const SUM: u64 = 126
+
+/// `held` is minisign's text in base64, as the release's secret has it. A wrong password, a public key and a damaged box are told apart. Takes the time and the memory that the box asks
+/// for (32 MB in one that today's library made), because that is what guards the password; a box that asks for more than 1 GB is refused, as there.
+pub fn SecretKey.open(held: str, password: str) -> SecretKey fails { Refused } {
+    let wrapped = try std.enc.base64_decode_vec(game.text.trim(held), .Standard)
+    let text = ""
+    if wrapped is .Ok(bytes) && (try std.text.from_utf8_slice(bytes)) is .Ok(inside) { text = inside.clone() }
+    if text.is_empty() { fail Refused { why: "$KEY is not base64-wrapped minisign text" } }
+    let lines = game.text.lines(text)
+    if lines.len() < 2 { fail no_key() }
+    let sealed = std.enc.base64_decode_vec(game.text.trim(lines[1]), .Standard) catch { std.Malformed { .. } => fail no_key() }
+    defer std.crypto.Wipe.wipe_in_place(mut sealed)
+    if sealed.len() != BOX || sealed[0] != 'E' || sealed[1] != 'd' || sealed[4] != 'B' || sealed[5] != '2' { fail no_key() }
+    let encrypted = sealed[2] == 'S' && sealed[3] == 'c'
+    let plain = sealed[2] == 0 && sealed[3] == 0
+    if !encrypted && !plain { fail no_key() }
+    if encrypted && !password.is_empty() {
+        let shape = asked_for(std.bytes.load_u64_le(sealed, WORK), std.bytes.load_u64_le(sealed, MEMORY))?
+        let mask: [u8; 104] = [0; 104]
+        scrypt(std.bytes.of_str(password), sealed[SALT..WORK], shape, mut mask)
+        for i in 0..104u64 { sealed[HIDDEN + i] = sealed[HIDDEN + i] ^ mask[i] }
+        std.mem.volatile_zero(mut mask)
+    }
+    if !std.crypto.ct_eq(sum_of(sealed), sealed[SUM..BOX]) {
+        if encrypted { fail Refused { why: "the updater key's password, $PASSWORD, is wrong" } }
+        fail Refused { why: "the updater key could not be opened: invalid checksum" }
+    }
+    let id: [u8; 8] = [0; 8]
+    for i in 0..8u64 { id[i] = sealed[HIDDEN + i] }
+    let seed = std.crypto.Secret.init_with<[u8; 32]>([0u8; 32], |mut seed: [u8; 32]| {
+        for i in 0..32u64 { seed[i] = sealed[HIDDEN + 8 + i] }
+    })
+    SecretKey { id, seed }
+}
+priv fn no_key() -> Refused { Refused { why: "$KEY does not hold a minisign secret key" } }
+/// The check sum over the kind of key, its number and the key.
+priv fn sum_of(sealed: [u8]) -> Vec<u8> {
+    let covered: Vec<u8> = sealed[..2].to_vec()
+    covered.append_copy(sealed[HIDDEN..SUM].to_vec())
+    let sum = std.crypto.blake2b(covered, 32) ?? []
+    std.crypto.Wipe.wipe_in_place(mut covered)
+    sum
+}
+pub fn SecretKey.close(move key: SecretKey) {
+    let SecretKey { seed, .. } = move key
+    std.crypto.Secret.wipe(move seed)
+}
+
+/// The signature file's text: over the package's BLAKE2b-512 hash, and over that signature with the comment behind it.
+///
+///     let key = signer.SecretKey.open(held, password)?
+///     let text = key.sign(std.crypto.blake2b_512(package), signer.comment("battleplan_1.4.3_amd64.deb", "1.4.3", 1_733_120_000)?)
+///     key.close()
+pub fn SecretKey.sign(key: SecretKey, hash: [u8; 64], comment: str) -> str {
+    let over_package = key.seed.ed25519_sign_bytes(hash)
+    // `ED`: signed is the hash and not the whole file, which the apps would refuse.
+    let first: Vec<u8> = ['E', 'D']
+    first.append_copy(key.id.to_vec())
+    first.append_copy(over_package.to_vec())
+    let second: Vec<u8> = over_package.to_vec()
+    second.append_copy(std.bytes.of_str(comment))
+    let over_comment = key.seed.ed25519_sign_bytes(second)
+    base64("untrusted comment: $UNTRUSTED\n${base64(first)}\ntrusted comment: $comment\n${base64(over_comment)}\n")
+}
+priv fn base64(bytes: [u8]) -> str { std.enc.base64_str(bytes, .Standard) }
+
+/// What the signature vouches for beside the bytes: `timestamp:1733120000\tfile:battleplan_1.4.3_amd64.deb\tversion:1.4.3`. The apps take a package only for the version that stands here, so a
+/// version or a name that could hold a tab of its own is refused. `file` may be a path; `at` is in seconds since 1970.
+pub fn comment(file: str, version: str, at: u64) -> str fails { Refused } {
+    let is_version = !version.is_empty() && std.bytes.of_str(version).all({ byte => std.text.is_ascii_alpha(byte) || (byte >= '0' && byte <= '9') || byte == '.' || byte == '-' || byte == '+' })
+    if !is_version { fail Refused { why: "${game.text.quoted(version)} is not a release version" } }
+    let name = game.text.path_name(file)
+    let is_name = !name.is_empty() && name != "." && name != ".."
+    for letter in name.chars() { if letter < 32 || (letter >= 127 && letter < 160) { is_name = false } }
+    if !is_name { fail Refused { why: "$file has no file name a trusted comment can carry" } }
+    "timestamp:$at\tfile:$name\tversion:$version"
+}

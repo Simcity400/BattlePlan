@@ -1,0 +1,22 @@
+/// The commands of an MCP client. Each tool works in its own task, so a long export or a search of the simulator holds up nobody; what they open they find again in the next command.
+namespace app.agent
+
+/// Runs the commands of an MCP client. `readings` and `labs`: the recordings and the game that one command leaves open for the next, closed with the layer.
+layer Commands(version: str, move readings: app.data.OpenRecordings, move labs: app.agent.simulator.OpenLabs): agent.mcp.Executor needs { Outside, Films } {
+    defer app.data.OpenRecordings.close(move readings)
+    defer app.agent.simulator.OpenLabs.close(move labs)
+    /// The sessions that they have started, which end with the client.
+    let started: Mutex<Vec<agent.sessions.Record>> = Mutex.new<Vec<agent.sessions.Record>>([])
+    fn execute(request: agent.request.Request, call: agent.mcp.Call) -> agent.Reply {
+        app.agent.execute(request, Asker { tool: .Some(call), started: .Some(started), readings: .Some(readings), labs: .Some(labs) }, version)
+    }
+    fn finish() {
+        let all = started.with { mut held => std.mem.replace(mut held, []) }
+        stop_started(all)
+    }
+}
+/// Answers an MCP client until he goes.
+fn serve_client(setup: agent.mcp.Setup, version: str) -> Result<(), agent.mcp.Unheard> needs { Outside, Films } {
+    let (readings, labs) = (app.data.OpenRecordings.new(), app.agent.simulator.OpenLabs.new())
+    provide { Commands(version, move readings, move labs) } { try agent.mcp.serve(setup) }
+}

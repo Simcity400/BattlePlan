@@ -1,0 +1,126 @@
+/// The tables of a font that only fitting to the pixels needs.
+namespace glyph.hint
+
+/// A missing table is empty.
+@derive(Copy)
+struct Tables {
+    fpgm: [u8]
+    prep: [u8]
+    cvt: [u8]
+    cvt_count: u64
+    cvar: [u8]
+    gsub: [u8]
+    axes: u16
+    /// The font fits only to whole sizes.
+    whole_sizes: bool
+    /// The longest program of a glyph, and how much the programs may use.
+    longest: u16
+    most_routines: u16
+    most_steps: u16
+    most_twilight: u16
+    most_waiting: u16
+    most_storage: u16
+}
+
+fn Tables.read(file: [u8], index: u32) -> Tables from { file } fails { glyph.outline.Broken } {
+    let start: u64 = 0
+    if glyph.outline.u32_at(file, 0)? == glyph.outline.TTCF { start = glyph.outline.u32_at(file, 12 + index.to_u64() * 4)?.to_u64() }
+    let count = glyph.outline.u16_at(file, start + 4)?.to_u64()
+    let list = glyph.outline.part(file, start + 12, count * 16) ?? file[0..0]
+    let maxp = glyph.outline.table(file, list, "maxp", 6)
+    let full = (glyph.outline.u32_at(maxp, 0) ?? 0) >= 0x0001_0000
+    let known = maxp.len() >= (if full { 32 } else { 6 })
+    let cvt = glyph.outline.table(file, list, "cvt ", 0)
+    let gvar = glyph.outline.table(file, list, "gvar", 20)
+    Tables {
+        fpgm: glyph.outline.table(file, list, "fpgm", 0)
+        prep: glyph.outline.table(file, list, "prep", 0)
+        cvt
+        cvt_count: if cvt.len() % 2 == 0 { cvt.len() / 2 } else { 0 }
+        cvar: glyph.outline.table(file, list, "cvar", 8)
+        gsub: glyph.outline.table(file, list, "GSUB", 10)
+        axes: glyph.outline.u16_at(gvar, 4) ?? 0
+        whole_sizes: (glyph.outline.u16_at(glyph.outline.table(file, list, "head", 54), 16) ?? 0) & 8 != 0
+        longest: if full { glyph.outline.u16_at(maxp, 26) ?? 0 } else { 0 }
+        most_routines: if full { glyph.outline.u16_at(maxp, 20) ?? 0 } else { 0 }
+        most_steps: if full { glyph.outline.u16_at(maxp, 22) ?? 0 } else { 0 }
+        most_twilight: if known { (if full { glyph.outline.u16_at(maxp, 16) ?? 0 } else { 0 }).saturating_add(4) } else { 0 }
+        most_waiting: if known { (if full { glyph.outline.u16_at(maxp, 24) ?? 0 } else { 0 }).saturating_add(32) } else { 0 }
+        most_storage: if full { glyph.outline.u16_at(maxp, 18) ?? 0 } else { 0 }
+    }
+}
+
+/// Whether the font brings programs of its own. All others are fitted by rules about the shapes of letters.
+fn Tables.has_programs(tables: Tables) -> bool { tables.longest != 0 || tables.fpgm.len() > 0 || tables.prep.len() > 0 }
+
+/// 16.16 from font units to 26.6 pixels at a size.
+fn Tables.scale(tables: Tables, font: glyph.outline.Font, size: f32) -> i32 {
+    if !tables.whole_sizes { return glyph.outline.scale(font, size) }
+    let whole = (size.to_f64() * 64.0 + (if size < 0.0 { -0.5 } else { 0.5 })).to_i32()
+    glyph.outline.scale(font, nearest(whole).to_f32() * (1.0f32 / 64.0f32))
+}
+
+/// The control values in 26.6 pixels at a scale and a place on the axes.
+@overflow(wrap)
+fn Tables.control_values(tables: Tables, scale: i32, place: [i16]) -> Vec<i32> {
+    let moves: Vec<i32> = [0 for _ in 0..tables.cvt_count]
+    if tables.cvar.len() > 0 { let _ = try tables.move_control_values(place, mut moves) }
+    [glyph.outline.fixed_mul((glyph.outline.i16_at(tables.cvt, i * 2) ?? 0).to_i32() * 64 + ((moves[i] + 0x200) >> 10), scale >> 6) for i in 0..tables.cvt_count]
+}
+
+/// Adds in 16.16 what a place on the axes changes of the control values, up to the first damaged set.
+@overflow(wrap)
+fn Tables.move_control_values(tables: Tables, place: [i16], mut moves: Vec<i32>) fails { glyph.outline.Broken } {
+    let data = tables.cvar
+    let count = glyph.outline.u16_at(data, 4)?
+    let body = glyph.outline.u16_at(data, 6)?.to_u64()
+    if body == 0 || body > data.len() { fail glyph.outline.Broken {} }
+    let shared: Vec<u32> = []
+    if count & 0x8000 != 0 { shared = glyph.outline.read_point_list(data, mut body).list }
+    let axes = tables.axes.to_u64()
+    let header: u64 = 8
+    for _ in 0..(count & 0x0fff) {
+        let size = glyph.outline.u16_at(data, header)?.to_u64()
+        let kind = glyph.outline.u16_at(data, header + 2)?
+        let own_peak = kind & 0x8000 != 0
+        let between = kind & 0x4000 != 0
+        let tuples = glyph.outline.part(data, header + 4, (if own_peak { axes * 2 } else { 0 }) + (if between { axes * 4 } else { 0 }))?
+        header += 4 + tuples.len()
+        let at = body
+        body += size
+        // Without a peak of its own a set never applies, because this table has none that sets share.
+        if !own_peak { continue }
+        let share = glyph.outline.in_tuple(tuples[0..axes * 2], if between { tuples[tuples.len() - axes * 4..] } else { tuples[0..0] }, place)
+        if share == 0 { continue }
+        if body > data.len() { return }
+        let numbers = if kind & 0x2000 != 0 { glyph.outline.read_point_list(data[0..body], mut at).list } else { shared.clone() }
+        let values = packed_moves(data[std.num.min(at, body)..body], if numbers.len() == 0 { Option<u64>.None } else { .Some(numbers.len()) })
+        for i in 0..values.len() {
+            let to = if numbers.len() == 0 { i } else { numbers[i].to_u64() }
+            if to < moves.len() { moves[to] += glyph.outline.shared_move(values[i], share) }
+        }
+    }
+}
+
+/// Moves packed in runs: `most` of them, or all there are.
+fn packed_moves(data: [u8], most: Option<u64>) -> Vec<i32> {
+    let found: Vec<i32> = []
+    let at: u64 = 0
+    while at < data.len() {
+        let control = data[at]
+        at += 1
+        let size: u64 = if control & 0xc0 == 0xc0 { 4 } else if control & 0x80 != 0 { 0 } else if control & 0x40 != 0 { 2 } else { 1 }
+        for _ in 0..(control & 0x3f).to_u64() + 1 {
+            if most is .Some(most) && found.len() >= most { return found }
+            if size > data.len() - at { return found }
+            found.push(match size {
+                0 => 0
+                1 => data[at].to_i8().to_i32()
+                2 => (glyph.outline.i16_at(data, at) ?? 0).to_i32()
+                _ => (glyph.outline.u32_at(data, at) ?? 0).to_i32()
+            })
+            at += size
+        }
+    }
+    found
+}

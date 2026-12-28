@@ -1,0 +1,50 @@
+namespace collector.projects.guns
+
+priv fn gun() -> engine.production.RailwayGunCounterInputsRow {
+    engine.production.RailwayGunCounterInputsRow {
+        gun: (7u64 << 32) | 4713, roster_owner: 88, expeditionary_owner: 9, logical_owner: 10, province: 12, naval_transfer: false, transfer_action_status: false, exiled: false, retreat: true, strategic_redeployment: false
+        reference_entry_count: 2, assignee_group: 0, subunit_token: 42, current_strength: -123_456, maximum_strength: 234_567, received_supply_ratio: -500, railway_building_level: .Some(-3), target: 13, combat_role: 2, combat_province: 13
+        combat_count: 1, attacking: true, ordinary_start: 0, ordinary_len: 2, alternate_start: 2, alternate_len: 1, name: .None, eta: .None, supply: .None, supply_origins_start: 0, supply_failure: .None, withdrawal: .None, fresh: .None
+        fresh_failure: .None, fresh_failures: [.None, .None, .None], combat_references: .None, combat_references_failure: .None, theatre: .None, queued_actions: .None
+    }
+}
+priv fn found() -> engine.production.RailwayGuns {
+    let all = engine.production.RailwayGuns.new()
+    for province in [13u32, 14, 15] { all.paths.push(province) }
+    all.names.push_bytes([0xff, 0, 71])
+    all.supply_origins.push(engine.army.UnitSupplyInputsOrigin { province: 13, requested: 200_000, received: 50_000 })
+    all.supply_origins.push(engine.army.UnitSupplyInputsOrigin { province: 13, requested: -123, received: 0 })
+    all.combat_references.push(engine.army.MapCombatReference { combat: 0x8000_0001_0000_1b5a, kind: 2 })
+    all
+}
+
+test "a gun's row keeps what could be read when a part of it couldn't" {
+    let bare = gun_row(gun(), found(), 31)
+    assert bare.ordinary_path == [13u32, 14] && bare.alternate_path == [15u32] && (bare.retreat, bare.attacking, bare.exiled) == (1u8, 1u8, 0u8)
+    assert bare.name == .Value(.None) && bare.eta == .Value(.None) && bare.supply == .Value(.None) && bare.fresh == .Value(.None) && bare.combat_references == .Value(.None)
+    let one = gun()
+    one.name = .Some(engine.memory.Span { start: 0, length: 3 })
+    one.eta = .Some(engine.production.EtaOperands { numerator: -12_345, current_speed: 54_321 })
+    one.fresh = .Some(engine.production.FreshEta { sample_hour: 31, maximum_speed: .Some(4), land_supply_factor: .None, orders_group: .Some(6) })
+    one.combat_references = .Some(engine.memory.Span { start: 0, length: 1 })
+    let full = gun_row(one, found(), 31)
+    assert full.name is .Value(.Some(name)) && name == [0xffu8, 0, 71]
+    assert full.eta is .Value(.Some(way)) && way.numerator == -12_345 && way.current_speed == 54_321
+    assert full.fresh is .Value(.Some(now)) && now.maximum_speed == .Some(4) && now.orders_group == .Some(6)
+    assert full.combat_references is .Value(.Some(battles)) && battles.entries.len() == 1 && battles.entries[0].kind == 2
+    // What was read for another hour isn't told, nor battles that the game counts otherwise.
+    one.combat_count = 2
+    let other = gun_row(one, found(), 32)
+    assert other.fresh == .Value(.None) && other.combat_references == .Value(.None) && other.current_strength == -123_456
+}
+
+test "the amounts of a gun's supply stand without the places they come from" {
+    let nothing = engine.army.UnitSupplyInputsDemand { count: 0, value: 0 }
+    let one = gun()
+    let inputs = engine.army.UnitSupplyInputs { asked: -12_345, received: 34_500, from_state: 0, air_drops: 0, disruption: -56, division_demand: nothing, airplane_demand: nothing, ship_demand: nothing, origins_len: .Ok(2) }
+    one.supply = .Some(inputs)
+    assert supply_of(one, found().supply_origins) is .Some(told) && (told.asked, told.received, told.disruption) == (-12_000, 35_000, -1_000) && told.origins is .Some(places) && places.len() == 2 && places[1].requested == -1_000
+    inputs.origins_len = .Err(.Unreadable)
+    one.supply = .Some(inputs)
+    assert supply_of(one, found().supply_origins) is .Some(told) && told.asked == -12_000 && told.origins.is_none()
+}

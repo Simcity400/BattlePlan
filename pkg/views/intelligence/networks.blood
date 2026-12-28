@@ -1,0 +1,56 @@
+/// How much of a country's states the intelligence networks of another one cover, as a matrix.
+namespace views.intelligence
+
+const BASIS: str = "basis"
+const NETWORK_MEASURE: str = "measure"
+priv const COVERED: str = "covered"
+priv const STRENGTH: str = "strength"
+priv const STRONGEST_STATE: str = "strongest"
+priv const BY_CONTROL: str = "controlled"
+priv const BY_CORE: str = "core"
+fn network_coverage_sheet() -> views.shared.Sheet {
+    let measure = views.shared.Offer { name: NETWORK_MEASURE.clone(), label: views.shared.MEASURE_LABEL.clone(), kind: .Measure { choices: [(COVERED.clone(), "States Covered"), (STRENGTH.clone(), "Strength"), (STRONGEST_STATE.clone(), "Strongest State")], default: COVERED.clone() } }
+    views.shared.Sheet {
+        kind: "intel-network-coverage", view: "default", title: "Intel Network Coverage", label: "Matrix", family: .Matrix
+        offers: [
+            views.shared.top_option(), views.shared.follow_option(), views.shared.countries_option(), measure, choice_option(BASIS, "Basis", [(BY_CONTROL, "Controlled States"), (BY_CORE, "Core States")]), views.shared.matrix_order_option()
+            views.shared.legend_option(), views.shared.hidden_option()
+        ]
+    }
+}
+/// The columns that a cell can show, all of which the hover card has. The last three are percents.
+priv const NETWORK_COLUMNS: [(u64, str); 5] = [
+    (facts.intelligence.COVERED_CONTROLLED, "covered-controlled"), (facts.intelligence.COVERED_CORE, "covered-core"), (facts.intelligence.STRENGTH_CONTROLLED, "strength-controlled"), (facts.intelligence.STRENGTH_CORE, "strength-core")
+    (facts.intelligence.STRONGEST, "strongest")
+]
+/// The column that the options ask for, and what its figures are.
+fn network_column(measure: str, basis: str) -> (u64, str) {
+    if measure == STRONGEST_STATE { return (facts.intelligence.STRONGEST, "Strongest State") }
+    if measure == STRENGTH { return (if basis == BY_CORE { facts.intelligence.STRENGTH_CORE } else { facts.intelligence.STRENGTH_CONTROLLED }, "Strength") }
+    (if basis == BY_CORE { facts.intelligence.COVERED_CORE } else { facts.intelligence.COVERED_CONTROLLED }, "States Covered")
+}
+/// In a frame: what `matrix_of` does. The top countries are those with the most factories.
+fn network_coverage(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.matrix.Matrix needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let (figure, unit) = network_column(options.choice(NETWORK_MEASURE), options.choice(BASIS))
+    let is_percent = figure >= facts.intelligence.STRENGTH_CONTROLLED
+    let rank = views.shared.MatrixRank.Answer { ask: 1, figure: work.columns(1).figure("all.built"), none: "This view reads no factory totals (world.factories) to rank top countries." }
+    let look = views.shared.MatrixLook {
+        figure, scale: widget.heat.Scale { format: if is_percent { .RecordedPercent(0) } else { .Integer }, unit: .Some(unit) }, unread: facts.intelligence.COVERAGE_NOT_READ.clone(), unheld: UNHELD.clone(), rank
+        facts: [own.1.clone() for own in NETWORK_COLUMNS if own.0 != figure], axes: ("Network", "Target")
+    }
+    let pairs = views.shared.pairs_of(work.answer(0)?, facts.intelligence.COVERAGE_FROM, facts.intelligence.COVERAGE_TO)
+    let labels = work.columns(0)
+    let percents: Vec<str> = [labels.column(NETWORK_COLUMNS[at].1).label.clone() for at in 2..NETWORK_COLUMNS.len()]
+    let matrix = views.shared.matrix_of(on, options, look, 0, pairs, mut work)?
+    for row in mut matrix.rows { for cell in mut row.cells { cell.facts = percent_facts(cell.facts, percents) } }
+    matrix
+}
+/// The figures with these labels are written as percents of the recording.
+fn percent_facts(told: [widget.matrix.CellFact], percents: [str]) -> Vec<widget.matrix.CellFact> {
+    let shown: Vec<widget.matrix.CellFact> = []
+    for fact in told {
+        if fact is .Figure { label, figure, .. } { if percents.any({ own => own == label }) { shown.push(.Figure { label: label.clone(), figure: figure.clone(), format: .RecordedPercent(value.format.DEFAULT_PERCENT_DECIMALS) }); continue } }
+        shown.push(fact.clone())
+    }
+    shown
+}

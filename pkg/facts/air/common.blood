@@ -1,0 +1,120 @@
+/// What the datasets of air and world do alike: whose rows are shown, what is said where a table is missing, and numbers that share a reason.
+namespace facts.air
+
+/// Whether a slot is among some in rising order.
+pub fn has_slot(slots: [u32], slot: u32) -> bool {
+    let at = slots.partition_point({ held => held < slot })
+    at < slots.len() && slots[at] == slot
+}
+/// The slots in which a country stands, in their order: those that somebody holds, but for places that are only kept free. The rule of
+/// `facts.kit.standing_slots`, out of a desk that is laid out already. Needs `Holding` and `Vacant`.
+///
+/// In a frame: a pass over the holders. Ask it once an answer.
+pub fn country_slots(desk: facts.shared.Desk) -> Vec<u32> {
+    let holding: view facts.kit.Holding = desk.holding()
+    let vacant = desk.vacant()
+    [slot for slot in holding.slots() if !(has_slot(vacant, slot) && holding.holder(slot) is .One { .. })]
+}
+/// Why a table by country cannot be told: who holds the tags comes first, then the table itself. `subject`: "Air missions are".
+pub fn refused_behind_countries(tables: facts.kit.Tables, table: facts.kit.Table, subject: str) -> Option<value.missing.Missing> {
+    let holders: view facts.kit.TableAt = tables.at(facts.kit.TAG_HOLDERS)
+    if !holders.complete() { return .Some(holders.stand.refused("Countries are")) }
+    refused_alone(tables, table, subject)
+}
+pub fn refused_alone(tables: facts.kit.Tables, table: facts.kit.Table, subject: str) -> Option<value.missing.Missing> {
+    let own: view facts.kit.TableAt = tables.at(table)
+    if own.complete() { .None } else { .Some(own.stand.refused(subject)) }
+}
+/// Puts in a number of the recording, or why it has none. `said`: the reason's number, 0 until it was needed.
+pub fn push_number(mut answer: facts.kit.Answer, column: u64, number: Option<i64>, missing: str, mut said: u16) {
+    if number is .Some(units) { answer.push_said(column, units, 0); return }
+    if said == 0 { said = answer.say(.NotRecorded, value.Reason.of(missing)) }
+    answer.push_said(column, 0, said)
+}
+/// Says how many rows nobody could be given: in the words of the dataset, or else why some countries cannot be told.
+pub fn say_unplaced(mut answer: facts.kit.Answer, unplaced: u32, why: str, holding: facts.kit.Holding) {
+    answer.population.unplaced = unplaced
+    if unplaced > 0 { answer.population.refused = .Some(value.Reason.of(why)); return }
+    if holding.unplaced() is .Some(text) { answer.population.refused = .Some(value.Reason.of(text)) }
+}
+
+/// The slot that each country's number stands for, for a table whose rows come by that number: looked up once for each country.
+pub struct LinkWalk { country: Option<u32>, slot: Option<u32> }
+pub fn LinkWalk.new() -> LinkWalk { LinkWalk { country: .None, slot: .None } }
+pub fn LinkWalk.slot_of(mut walk: LinkWalk, links: facts.kit.TableAt, country: u32) -> Option<u32> {
+    if walk.country != .Some(country) {
+        walk.country = .Some(country)
+        walk.slot = facts.kit.slot_of(links, country)
+    }
+    walk.slot
+}
+
+/// Which numbers of the game the countries in the slots have, as the holders of the tags say it: after a civil war or a load a slot may have
+/// had several, and a number may stand in several slots. For tables that count by a slot and a number.
+pub struct CountryNumbers { by_number: Vec<(u32, u32)>, by_slot: Vec<(u32, u32)> }
+/// In a frame: a pass over the holders. Ask it once an answer.
+pub fn CountryNumbers.at(tables: facts.kit.Tables) -> CountryNumbers {
+    let holders: view facts.kit.TableAt = tables.at(facts.kit.TAG_HOLDERS)
+    let (by_number, by_slot): (Vec<(u32, u32)>, Vec<(u32, u32)>) = ([], [])
+    for row in holders.rows() {
+        let key = holders.key(row)
+        let (slot, number) = ((key.low >> 32).to_u32(), key.low.to_u32())
+        if (key.high >> 32).to_u32() == std.u32.MAX || slot == std.u32.MAX { continue }
+        by_number.push((number, slot))
+        by_slot.push((slot, number))
+    }
+    by_number.sort()
+    by_number.dedup()
+    by_slot.sort()
+    by_slot.dedup()
+    CountryNumbers { by_number, by_slot }
+}
+priv fn seconds(pairs: [(u32, u32)], first: u32) -> Vec<u32> {
+    let at = pairs.partition_point({ pair => pair.0 < first })
+    let found: Vec<u32> = []
+    while at < pairs.len() && pairs[at].0 == first { found.push(pairs[at].1); at += 1 }
+    found
+}
+/// The slots in which the country with a number stands, in their order.
+pub fn CountryNumbers.slots_of(numbers: CountryNumbers, number: u32) -> Vec<u32> { seconds(numbers.by_number, number) }
+/// The numbers that stand in a slot, in their order.
+pub fn CountryNumbers.in_slot(numbers: CountryNumbers, slot: u32) -> Vec<u32> { seconds(numbers.by_slot, slot) }
+/// Whose the counts for a slot and a number are, for tables in which either may be `NO_COUNTRY`. `countries`: `country_slots`.
+@derive(Copy, Eq)
+pub struct Owner {
+    /// The slot under which they are shown, which may be a place that is only kept free.
+    pub slot: Option<u32>
+    /// They are nobody's though they name a country: they are told as not placed.
+    pub is_lost: bool
+}
+pub fn CountryNumbers.owner(numbers: CountryNumbers, countries: [u32], links: facts.kit.TableAt, slot: u32, number: u32) -> Owner {
+    let own = numbers.slots_of(number)
+    let shown: Option<u32> = if number == NO_COUNTRY && slot == NO_COUNTRY { .None } else if slot != NO_COUNTRY && numbers.in_slot(slot).contains(number) { .Some(slot) } else {
+        let linked = country_of(own, countries, links, number)
+        if slot != NO_COUNTRY { if linked == .Some(slot) { linked } else { .None } } else if linked is .None && !own.is_empty() { .Some(own[0]) } else { linked }
+    }
+    // Places that are only kept free have no country that could miss anything.
+    let is_free = !own.is_empty() && !own.any({ held => has_slot(countries, held) })
+    Owner { slot: shown, is_lost: number != NO_COUNTRY && !is_free && (shown is .None || (slot != NO_COUNTRY && numbers.in_slot(slot).is_empty())) }
+}
+/// The slot in which the country with a number stands: where the holders say so, else where its link leads.
+priv fn country_of(own: [u32], countries: [u32], links: facts.kit.TableAt, number: u32) -> Option<u32> {
+    if own.find_index({ held => has_slot(countries, held) }) is .Some(at) { return .Some(own[at]) }
+    let slot = facts.kit.slot_of(links, number)?
+    if has_slot(countries, slot) { .Some(slot) } else { .None }
+}
+
+/// What an id of a row says as a text: a word of the answer, or the reason that it was given instead.
+pub fn text_of_id(answer: facts.kit.Answer, id: facts.kit.NameId) -> Option<value.Value<value.Text>> {
+    match id {
+        .Word(place) => .Some(value.text_or(.Some(answer.words[place.to_u64()].clone()), value.Reason.of("This text is blank in the recording")))
+        .Said(place) => .Some(value.not_recorded(answer.sayings[place.to_u64() - 1].reason))
+        .Nothing | .Number(_) => .None
+    }
+}
+
+/// The game's text of a key as a heading: that it may not be shown, or nothing where the game has none.
+fn heading(key: str) -> Option<str> needs { facts.kit.Content } {
+    if facts.kit.Content.withheld(key) is .Some(_) { return .Some(facts.shared.WITHHELD_LABEL.clone()) }
+    if facts.kit.Content.text(key) is .Text(text) { .Some(text) } else { .None }
+}

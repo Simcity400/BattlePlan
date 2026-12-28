@@ -1,0 +1,31 @@
+/// What missions at sea need of the game's files (`Content` in naval_mission_inputs.rs, without what only its cards ask for).
+namespace map.counters.naval
+
+struct MissionRules {
+    missions: record.derive.naval.MissionDefines
+    dominance: record.derive.naval.DominanceDefines
+    /// How much shorter ships without fuel reach, how much further those that are supplied under way, and what a range is on the map.
+    fuel: i64
+    underway: i64
+    distance: i64
+}
+
+fn MissionRules.read(rules: content.defines_values.Defines) -> MissionRules fails { content.Failure } {
+    MissionRules {
+        missions: record.derive.naval.MissionDefines.read<content.Failure>({ section, name => rules.fixed5(section, name)? })?, dominance: record.derive.naval.DominanceDefines.read<content.Failure>({ section, name => rules.fixed5(section, name)? })?
+        fuel: rules.fixed5("NNavy", "OUT_OF_FUEL_RANGE_FACTOR")?, underway: rules.fixed5("NNavy", "UNDERWAY_REPLENISHMENT_RANGE_FACTOR")?, distance: rules.fixed5("NNavy", "NAVAL_RANGE_TO_INGAME_DISTANCE")?
+    }
+}
+
+/// What the icons of sea regions need besides, for the mode of strategic navy.
+struct AreaRules {
+    /// The height from which on counters under the icons are put together by how countries stand to us.
+    allegiance_height: Result<f32, str>
+    /// The most mines that a country can have in a region.
+    most_mines: Result<i64, str>
+}
+fn AreaRules.read(rules: content.defines_values.Defines) -> AreaRules {
+    let height = try rules.number("NGraphics", "NAVAL_MISSION_TASK_FORCES_GROUP_BY_ALLEGIANCE_CUTOFF")
+    let mines = try rules.fixed5("NNavy", "NAVAL_MINES_IN_REGION_MAX")
+    AreaRules { allegiance_height: height.map({ move own => own.to_f32() }).map_err({ move failure => failure.why }), most_mines: mines.map({ move own => std.num.max(own, 100_000) }).map_err({ move failure => failure.why }) }
+}

@@ -1,0 +1,330 @@
+namespace app.turn
+
+/// Keeps what the desktop is asked about its windows, in its order.
+priv layer AskedOfWindows(sent: view std.sync.Channel<str>): Errands needs { std.sys.Fs, wgpu.Gpu } {
+    fn send(move work: Work) { let _ = move work }
+    fn order(move work: InstalledWork) { let _ = move work }
+    fn film(move job: FilmJob) { job.drop() }
+    fn read(move part: ControlsRead) { part.close() }
+    fn play(move task: PlayTask) { task.close() }
+    fn throw_away(move old: Old) { old.close() }
+    fn ask(move ask: window.Ask) {
+        let word: str = match ask { .Show(_) | .ShowQuietly(_) => "show", .Return(_) => "return", .ToFront(_) => "front", .Hide(_) => "hide", .GoAtOnce { on, .. } => if on { "may go" } else { "must stay" }, _ => "" }
+        if word != "" { let _ = sent.send(word) }
+    }
+    fn open_card(_window: Option<wgpu.Window>) {}
+    fn watch(_folder: Option<str>, _ticket: u64) {}
+    fn running() -> (u64, u64) { (0, 0) }
+    fn hold(_saves: bool, _on: bool) {}
+    fn cancel_file(_request: str, _token: settings.machine.Token) {}
+    fn say_saving(_is_saving: bool) {}
+}
+priv fn words_of(sent: std.sync.Channel<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    while sent.try_recv() is .Ok(word) { out.push(word) }
+    out
+}
+priv fn a_desk() -> app.agent.Desk { app.agent.Desk.new(app.agent.Place { kind: .Window, session: "window", out: "out" }) }
+/// The user sets something, and nobody answers that it is written.
+priv fn App.begins_a_save(mut own: App) needs { Drawing } {
+    let queue: Vec<settings.app.AppEvent> = []
+    let changed = own.state.settings().value().to_owned()
+    changed.show_hidden = !changed.show_hidden
+    let _ = own.step(.Settings(changed), mut queue)
+}
+/// How far an app is with its end. `Finishing`: the user has set something and closed the app right behind that with its own button. `Asking`: that can't be saved, so he is asked.
+@derive(Copy, Eq)
+priv enum Stands { Staying, Finishing, Asking }
+/// An app in a window. Made here, for the lowering refuses an app that is changed before a `scope` in the same function.
+priv fn a_windowed_app(stands: Stands) -> App needs { Drawing } {
+    let own = an_app("C:/nowhere")
+    own.is_windowed = true
+    if stands != .Staying {
+        own.begins_a_save()
+        let _ = own.act(.Leave(.Close))
+    }
+    if stands == .Asking {
+        let token = own.state.settings().awaited() ?? settings.machine.Token { number: 0 }
+        let _ = own.act(.SettingsWrite(.NotWritten(token, "full")))
+    }
+    own
+}
+/// What a second launch hears that knocks once.
+priv fn knocked(mut own: App, around: Around, open: Option<str>) -> str needs { Drawing } {
+    let (desk, door) = (around.desk, around.door)
+    let words: Vec<(str, std.json.Value)> = [("control", game.json.of_text("arrive"))]
+    words.push(("launcher", game.json.of_u64(12)))
+    if open is .Some(path) { words.push(("open", game.json.of_text(path))) }
+    let asked = game.json.object(move words)
+    scope {
+        let launch = fork { sys.json.text(app.agent.instance.arrived(asked, desk, .Some(door))) }
+        while door.waiting() == 0 { std.sys.Clock.sleep(std.time.millis(1)) }
+        own.answer_door(around, 1)
+        launch.join_ok()
+    }
+}
+/// What the desktop does when a person closes the window: it counts first and tells then.
+priv fn is_closed_by_hand(desk: app.agent.Desk, inbox: Inbox) {
+    let closings = desk.closings()
+    let _ = closings.with({ count => count.fetch_add(1, std.sync.Ordering.AcqRel) })
+    std.sync.Shared.release_atomic(move closings)
+    let _ = inbox.told().send(.CloseAsked(MAIN))
+}
+
+test "a launch that is at the door when the app closes hears that it closes, and never yes" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+        let host = app.simulator.host.Host.new()
+        let sent = std.sync.Channel.unbounded<str>()
+        provide { AskedOfWindows(sent), shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+            let answers: Vec<str> = []
+            let asked: Vec<Vec<str>> = []
+            // The launch came first, and the click lies unheard behind it: of the desktop, or of the app's own button, which nobody counts.
+            for is_counted in [true, false] {
+                let (inbox, desk, closing) = (Inbox.new(), a_desk(), Closing.new())
+                let bell = std.sync.Channel.unbounded<bool>()
+                let door = app.agent.instance.Door.new(bell.sink())
+                let own = an_app("C:/nowhere")
+                own.is_windowed = true
+                let answer = scope {
+                    let launch = fork { sys.json.text(app.agent.instance.arrived(game.json.object([("control", game.json.of_text("arrive")), ("open", game.json.of_text("C:/b.battleplan"))]), desk, .Some(door))) }
+                    while door.waiting() == 0 { std.sys.Clock.sleep(std.time.millis(1)) }
+                    if is_counted { is_closed_by_hand(desk, inbox) } else { let _ = inbox.told().send(.CloseAsked(MAIN)) }
+                    let shown = own.turns(Around { inbox, desk, door, closing }, MapStill.none())
+                    let said = launch.join_ok()
+                    "${shown.exits} $said"
+                }
+                answers.push(answer)
+                asked.push(words_of(sent))
+                own.close()
+                door.close()
+                bell.release()
+                closing.close()
+                desk.close()
+                inbox.close()
+            }
+            let refused = "true ${sys.json.text(game.json.object([("refused", game.json.of_text(app.agent.instance.CLOSING))]))}"
+            assert answers == [refused.clone(), refused]
+            for words in asked { assert words == ["hide", "hide", "hide"] }
+        } }
+        sent.release()
+        host.close()
+    }
+}
+
+test "the window may go at the click before the app has taken a turn" {
+    let asks = std.sync.Channel.unbounded<window.Ask>()
+    ask_for_window(asks, window.Size { width: 640, height: 400 })
+    let opens = asks.try_recv() is .Ok(.Open { window: opened, .. }) && opened == MAIN
+    let may_go = asks.try_recv() is .Ok(.GoAtOnce { window: whose, on }) && whose == MAIN && on
+    let is_all = asks.try_recv() is .Err(_)
+    asks.release()
+    assert opens && may_go && is_all
+}
+
+test "windows that went at the click stay away while something is written, and come back only to ask" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+        let host = app.simulator.host.Host.new()
+        let sent = std.sync.Channel.unbounded<str>()
+        provide { AskedOfWindows(sent), shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+            let (inbox, desk) = (Inbox.new(), a_desk())
+            let own = an_app("C:/nowhere")
+            own.is_windowed = true
+            own.follow_going(desk)
+            let at_first = words_of(sent)
+            own.begins_a_save()
+            own.follow_going(desk)
+            is_closed_by_hand(desk, inbox)
+            // Unheard yet, and already nothing is taken.
+            let is_away_at_once = desk.turns_away()
+            for _ in 0..3 {
+                let turn = own.take_in(inbox, MapStill.none())
+                turn.seconds = 0.9
+                let _ = own.turn(move turn, MapStill.none())
+                own.follow_going(desk)
+            }
+            let (is_writing, while_written, is_away) = (own.state.leaving() is .Finishing { .. }, words_of(sent), desk.turns_away())
+            let token = own.state.settings().awaited() ?? settings.machine.Token { number: 0 }
+            let _ = own.act(.SettingsWrite(.NotWritten(token, "full")))
+            own.follow_going(desk)
+            let (is_asking, when_asked, is_there) = (own.state.prompt() is .Some(_), words_of(sent), !desk.turns_away())
+            own.follow_going(desk)
+            let behind = words_of(sent)
+            own.close()
+            desk.close()
+            inbox.close()
+            assert at_first == ["may go"] && is_away_at_once
+            assert is_writing && while_written.any({ word => word == "return" || word == "show" }) == false && is_away
+            assert is_asking && when_asked.contains("return") && !when_asked.contains("show") && is_there && behind.is_empty()
+        } }
+        sent.release()
+        host.close()
+    }
+}
+
+test "a launch brings the window to the front while the app finishes its last save or asks, and hears yes only while it stays" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+        let host = app.simulator.host.Host.new()
+        let sent = std.sync.Channel.unbounded<str>()
+        provide { AskedOfWindows(sent), shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+            let answers: Vec<str> = []
+            let fronts: Vec<Vec<str>> = []
+            for (stands, open) in [(Stands.Staying, Option<str>.None), (Stands.Finishing, .None), (Stands.Asking, .None), (Stands.Asking, .Some("C:/b.battleplan"))] {
+                let (inbox, desk, closing) = (Inbox.new(), a_desk(), Closing.new())
+                let bell = std.sync.Channel.unbounded<bool>()
+                let door = app.agent.instance.Door.new(bell.sink())
+                let own = a_windowed_app(stands)
+                let answer = knocked(mut own, Around { inbox, desk, door, closing }, open)
+                if stands is .Asking {
+                    let _ = knocked(mut own, Around { inbox, desk, door, closing }, open)
+                    let _ = knocked(mut own, Around { inbox, desk, door, closing }, open)
+                }
+                answers.push("${own.state.leaving().kind()} $answer")
+                fronts.push(words_of(sent))
+                own.close()
+                door.close()
+                bell.release()
+                closing.close()
+                desk.close()
+                inbox.close()
+            }
+            let (yes, no) = (sys.json.text(game.json.object([("arrived", game.json.of_bool(true))])), sys.json.text(game.json.object([("refused", game.json.of_text(app.agent.instance.CLOSING))])))
+            assert answers == ["staying $yes", "finishing $no", "asking $no", "asking $no"]
+            for words in fronts { assert words == ["front"] }
+        } }
+        sent.release()
+        host.close()
+    }
+}
+
+/// Runs `steps` turns of `each` seconds each on a windowed app with a held-back save.
+priv fn step_turns(mut own: App, inbox: Inbox, desk: app.agent.Desk, steps: u64, each: f64) -> Shown needs { Drawing } {
+    let shown = Shown { drew: .Same }
+    for _ in 0..steps {
+        let turn = own.take_in(inbox, MapStill.none())
+        turn.seconds = each
+        shown = own.turn(move turn, MapStill.none())
+        own.follow_going(desk)
+    }
+    shown
+}
+
+test "a save that takes longer than ten seconds brings the window back without the keyboard and waits until it finishes" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+        let host = app.simulator.host.Host.new()
+        let sent = std.sync.Channel.unbounded<str>()
+        provide { AskedOfWindows(sent), shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+            let (inbox, desk) = (Inbox.new(), a_desk())
+            let own = an_app("C:/nowhere")
+            own.is_windowed = true
+            own.follow_going(desk)
+            let _ = words_of(sent)
+            own.begins_a_save()
+            own.follow_going(desk)
+            is_closed_by_hand(desk, inbox)
+            let before_ten = step_turns(mut own, inbox, desk, 9, 1.0)
+            let while_hidden = words_of(sent)
+            let hidden_ok = !own.exits && own.state.leaving() is .Finishing { .. } && desk.turns_away() && !while_hidden.contains("return") && !while_hidden.contains("show") && before_ten.next is .Some(left) && left > 0.0
+            let at_ten = step_turns(mut own, inbox, desk, 2, 1.0)
+            let returned = words_of(sent)
+            let prompt_ok = own.state.prompt() is .Some(prompt) && prompt.title == "Finishing before BattlePlan closes\u{2026}" && prompt.detail == "Your settings are still being saved." && prompt.keep == "Cancel" && !prompt.save
+            let back_ok = !own.exits && own.state.leaving() is .Finishing { .. } && !desk.turns_away() && returned.contains("return") && !returned.contains("show") && !returned.contains("front") && prompt_ok
+            let later = step_turns(mut own, inbox, desk, 20, 1.0)
+            let still_waits = !own.exits && own.state.leaving() is .Finishing { .. } && words_of(sent).is_empty() && !(later.next is .Some(left) && left <= 0.0)
+            // Clicking Cancel stays in the app; closing again returns again after ten seconds and exits cleanly once saved.
+            let _ = own.act(.Leaving(.Stay))
+            own.follow_going(desk)
+            let stayed = own.state.leaving().is_staying() && !own.exits
+            let _ = words_of(sent)
+            is_closed_by_hand(desk, inbox)
+            let _ = step_turns(mut own, inbox, desk, 11, 1.0)
+            let back_again = !own.exits && words_of(sent).contains("return")
+            let token = own.state.settings().awaited() ?? settings.machine.Token { number: 0 }
+            let _ = own.act(.SettingsWrite(.Written(token)))
+            let finished = own.exits && own.state.leaving() is .Going { .. } && own.finish(inbox, 0.0).is_empty()
+            let _ = at_ten
+            own.close()
+            desk.close()
+            inbox.close()
+            assert hidden_ok && back_ok && still_waits && stayed && back_again && finished
+        } }
+        sent.release()
+        host.close()
+    }
+}
+
+test "a drive away, a locked file, a full disk and a sign-out each do what closing demands" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Unsafe, wgpu.Calls, wgpu.Memory, codec.zstd.Library, value.missing.Met.Gathering, sys.maths.C, sys.maths.C64, sys.errors.Native, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, window.System, app.base.Drives, sys.process.Native, lua.Native, shade.Loader, sys.files.Native, sys.heap.Native } {
+        let host = app.simulator.host.Host.new()
+        let sent = std.sync.Channel.unbounded<str>()
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()), AskedOfWindows(sent), shade.Com, app.simulator.host.Through(host) } { provide { map.world.PartReader.Own } {
+            // (a) Drive that is away: checking a silent folder holds close past 10 s, returns the window, and finishes when the drive answers.
+            let (inbox, desk) = (Inbox.new(), a_desk())
+            let own = an_app("C:/nowhere")
+            own.is_windowed = true
+            let with_away = own.state.settings().value().to_owned()
+            with_away.folders.game = .Some(settings.paths.Path.of("Z:/away"))
+            let _ = own.act(.Settings(with_away))
+            let folder_token = own.state.asked_folders() is .Some(_)
+            own.follow_going(desk)
+            let _ = words_of(sent)
+            is_closed_by_hand(desk, inbox)
+            let _ = step_turns(mut own, inbox, desk, 11, 1.0)
+            let away_waited = folder_token && !own.exits && own.state.leaving() is .Finishing { .. } && words_of(sent).contains("return")
+            let awaited_folder = own.state.awaiting().find_index({ item => item.request == "Folders" })
+            let ftoken = if awaited_folder is .Some(at) { own.state.awaiting()[at].token } else { settings.machine.Token { number: 0 } }
+            let _ = own.act(.FolderChecked(settings.app.CheckedFolder { token: ftoken, folder: .Some(settings.paths.Path.of("Z:/away")), found: .Refused("Z:/away couldn\u{2019}t be reached.") }))
+            let away_ended = own.exits && own.finish(inbox, 0.0).is_empty()
+            own.close()
+            desk.close()
+            inbox.close()
+
+            // (b) File held by another program (sharing violation) and (c) full disk: save failure brings window back with Rust's choices.
+            let (inbox2, desk2) = (Inbox.new(), a_desk())
+            let own2 = an_app("C:/nowhere")
+            own2.is_windowed = true
+            own2.follow_going(desk2)
+            let _ = words_of(sent)
+            own2.begins_a_save()
+            is_closed_by_hand(desk2, inbox2)
+            let _ = step_turns(mut own2, inbox2, desk2, 1, 1.0)
+            let _ = words_of(sent)
+            let token2 = own2.state.settings().awaited() ?? settings.machine.Token { number: 0 }
+            let _ = own2.act(.SettingsWrite(.NotWritten(token2, "There is not enough space on the disk.")))
+            own2.follow_going(desk2)
+            let asked_full = own2.state.prompt() is .Some(prompt) && prompt.title == "Close BattlePlan without saving?" && prompt.detail == "Your settings couldn\u{2019}t be saved." && prompt.keep == "Cancel" && prompt.discard == "Discard And Close" && prompt.save
+            let full_returned = !own2.exits && words_of(sent).contains("return") && asked_full
+            let _ = own2.act(.Leaving(.Save))
+            let retried = own2.state.leaving() is .Finishing { .. } && !own2.exits
+            let token3 = own2.state.settings().awaited() ?? settings.machine.Token { number: 0 }
+            let _ = own2.act(.SettingsWrite(.NotWritten(token3, "The process cannot access the file because it is being used by another process.")))
+            let locked_asks = own2.state.leaving() is .Asking { .. } && !own2.exits
+            let _ = own2.act(.Leaving(.Discard))
+            let discarded = own2.exits
+            own2.close()
+            desk2.close()
+            inbox2.close()
+
+            // (d) Sign-out of Windows: Ends commits closing, forces exit even while a save is held back, and finish respects its budget.
+            let (inbox3, closing3) = (Inbox.new(), Closing.new())
+            let own3 = an_app("C:/nowhere")
+            own3.is_windowed = true
+            own3.begins_a_save()
+            let told = std.sync.Channel.unbounded<update.session.Told>()
+            let _ = told.send(.Ends)
+            told.close()
+            closing3.follow_session(told, inbox3)
+            closing3.follow(mut own3)
+            let signout_commits = closing3.is_committed() && own3.exits
+            let signout_wrong = own3.finish(inbox3, 0.05)
+            let signout_bounded = signout_wrong.any({ line => line.contains(app.base.NOT_SETTLED) && line.contains("Settings") })
+            own3.close()
+            closing3.close()
+            told.release()
+            inbox3.close()
+
+            assert away_waited && away_ended && full_returned && retried && locked_asks && discarded && signout_commits && signout_bounded
+        } }
+        sent.release()
+        host.close()
+    }
+}

@@ -1,0 +1,31 @@
+/// The four commands as a comparison calls them: many lines in one process, the game opened once. Never run here, for they want the game.
+namespace app.agent.simulator
+
+priv fn request_of(line: str) -> Option<agent.request.Request> {
+    let asked = try agent.request.parse(agent.request.words_of(line), "C:/")
+    if asked is .Ok(.Run(request)) { .Some(request) } else { .None }
+}
+priv fn answered(lines: [str]) -> Vec<str> needs { app.agent.Outside } fails { agent.Failure } {
+    let labs = OpenLabs.new()
+    let told = try answered_over(lines, labs)
+    labs.close()
+    (move told)?
+}
+priv fn answered_over(lines: [str], labs: OpenLabs) -> Vec<str> needs { app.agent.Outside } fails { agent.Failure } {
+    let told: Vec<str> = []
+    for line in lines { if request_of(line) is .Some(request) { told.push(sys.json.text(answer(request, app.agent.Asker {}, labs)?)) } }
+    told
+}
+
+test "the lines of the four commands are understood" {
+    for line in ["simulator setup \"GER:1936 vs ENG:1936\"", "simulator run battle.json --battles 256 --full", "simulator search battle.json --goal win-chance --most year=1940 --most admiral=5", "simulator catalogue --fields hulls,modules"] {
+        let .Some(request) = request_of(line) else { assert false; return }
+        assert request.command.group() == .Simulator && request.command.runs() == .Here && request.command.effect() == .Read
+    }
+    // The battle has to be named, and a limit is NAME=VALUE.
+    assert request_of("simulator run") is .None && request_of("simulator search battle.json --most 5") is .None
+}
+test "MCP offers the simulator only when it is named" {
+    assert !agent.mcp.offered([]).any({ command => command.group() == .Simulator })
+    assert agent.mcp.offered(["simulator"]).len() == 4
+}

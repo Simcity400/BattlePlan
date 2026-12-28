@@ -1,0 +1,33 @@
+namespace pace
+
+// Worked out by a program of its own from the same rule, so that a change on one side alone is noticed.
+test "digests are those of the Rust programs" {
+    assert hash([]) == 0x0000_0000_0000_0000
+    assert hash([97]) == 0x1d43_75e8_7dce_da21
+    assert hash([49, 50, 51, 52, 53, 54, 55, 56]) == 0x961f_720b_a221_34c3
+    assert hash([49, 50, 51, 52, 53, 54, 55, 56, 57]) == 0x6661_a9be_fc47_33a1
+    let bytes: Vec<u8> = [byte.to_u8() for byte in 0..23]
+    assert hash(bytes) == 0x6532_b58e_e460_4b13
+    assert folded(1, 2) == 0x9758_35de_1c97_56ce
+}
+
+test "a clock outside of a turn keeps nothing and breaks nothing" {
+    provide { Harness } {
+        for _ in 0..3 {
+            start()
+            hand()
+            mark()
+            wait()
+            aside(true)
+            aside(false)
+            timer(5)
+            stop()
+            answer(1)
+            behind(3)
+            card(1, 2, 1.0)
+            card_awaited(1, 2, 1.0)
+            sent(1)
+        }
+        assert Harness.rounds() == 0 && Harness.operation() == 0 && !settled()
+    }
+}

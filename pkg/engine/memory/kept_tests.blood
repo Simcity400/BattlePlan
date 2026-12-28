@@ -1,0 +1,16 @@
+namespace engine.memory
+
+test "repeats are seen among many slots, and nothing is left when the set is cleared" {
+    let set = SlotSet.new()
+    for slot in 1u32..=20_000 { assert !set.insert(20_001 - slot) { => fail_test() } }
+    for slot in 1u32..=20_000 { assert set.insert(slot) { => fail_test() } }
+    set.clear()
+    for slot in [7u32, 64, 65_535] { assert !set.insert(slot) { => fail_test() } }
+    assert set.insert(64) { => fail_test() }
+    assert set.insert(65_536) { => true } && !set.insert(65_536) { => false }
+}
+/// Slots below `SlotSet.DIRECT` are never looked for in another way.
+priv fn fail_test() -> bool {
+    assert false
+    false
+}

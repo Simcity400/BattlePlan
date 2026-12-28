@@ -1,0 +1,141 @@
+/// The rows of battles at sea and of the ships in them, and what each is made from (Rust: `table_inputs`, `ship_equal` and `ship` in `naval_details.rs`). **Whatever a row gets, its note has to say too.**
+namespace collector.naval.battles
+
+/// A row of the walk names its parts of the lists in `found`, all of the same walk.
+priv fn part<T>(all: [T], span: [u64; 2]) -> [T] from { all } { collector.naval.stretch_of(all, span) }
+priv fn note_ids(ids: [u64], mut lists: collector.projection.Record) {
+    lists.number(ids.len())
+    for id in ids { lists.number(id) }
+}
+
+fn note_battle(one: engine.ship.NavalCombatDetailsRow, found: engine.ship.DetailBuffers, mut lists: collector.projection.Record) {
+    lists.numbers([one.province.to_i64(), one.day.to_i64(), one.duration.to_i64(), one.progress, if one.custom_sea_error.is_some() { 1 } else { 0 }])
+    if one.custom_sea is .Some(span) {
+        lists.number(1 + span[1])
+        for value in part(found.custom_sea, span) { lists.number(value.to_i64().to_u64()) }
+    } else { lists.number(0) }
+    for side in one.sides { note_side(side, found, mut lists) }
+}
+priv fn note_side(side: engine.ship.NavalSideDetailsRow, found: engine.ship.DetailBuffers, mut lists: collector.projection.Record) {
+    for row in side.damage_history { lists.numbers(row) }
+    lists.numbers([side.original_health, side.total_damage, side.commander.to_i64(), side.engaged.to_i64(), side.retreating.to_i64(), side.capital_screening, side.carrier_screening, side.positioning, side.anti_air])
+    lists.number(side.damage_by_type[1])
+    for (kind, damage) in part(found.damage_sources, side.damage_by_type) { lists.numbers([kind.to_i64(), damage]) }
+    lists.number(side.commander_inputs[1])
+    if side.commander_inputs[1] != 0 { collector.naval.note_commander(found.commander_inputs[side.commander_inputs[0]], found.commander_timed_traits, mut lists) }
+    note_ids(part(found.side_units, side.units), mut lists)
+    let summary: view engine.ship.NavalCombatSummaryInputsRow = side.summary
+    lists.numbers([summary.recent_join_penalty, summary.escort_bonus, summary.feature_flags.to_i64(), summary.eligibility_callback.to_i64()])
+    lists.ids(part(found.summary_countries, summary.countries))
+    lists.ids(part(found.summary_countries, summary.secondary_countries))
+    for source in summary.modifiers { for value in source { lists.numbers([value.raw, value.present.to_i64()]) } }
+    for metadata in summary.modifier_metadata { lists.ids(metadata) }
+    lists.number(side.planes[1])
+    for plane in part(found.planes, side.planes) { note_plane(plane, found, mut lists) }
+}
+priv fn note_plane(plane: engine.ship.NavalAirDetailsRow, found: engine.ship.DetailBuffers, mut lists: collector.projection.Record) {
+    lists.numbers([plane.source.to_i64(), plane.group_index.to_i64(), plane.index.to_i64(), plane.carrier_slot.to_i64(), plane.carrier_member_present.to_i64(), plane.carrier_state.to_i64(), plane.air_base.to_i64(), plane.initial_planes.to_i64(), plane.current_planes.to_i64()])
+    lists.numbers([plane.casualties.to_i64(), plane.time_duration.to_i64(), plane.country.to_i64(), plane.date.to_i64(), plane.flags[0].to_i64(), plane.flags[1].to_i64(), plane.variant.to_i64()])
+    lists.ids(part(found.wing_types, plane.wing_types))
+    for wings in plane.wings { note_ids(part(found.plane_wings, wings), mut lists) }
+    collector.naval.note_naval_hits(part(found.plane_naval_hits, plane.naval_hits), mut lists)
+    for hits in plane.air_hits { collector.naval.note_air_hits(part(found.plane_air_hits, hits), mut lists) }
+    lists.number(plane.kills[1])
+    for kill in part(found.plane_kills, plane.kills) { lists.numbers([kill.wing.to_i64(), kill.index.to_i64(), kill.category.to_i64(), kill.count.to_i64()]) }
+    let flying: view engine.ship.NavalAirEfficiencyInputsRow = plane.efficiency
+    lists.numbers([flying.source.to_i64(), flying.pool_type_flags.to_i64(), flying.mission.to_i64(), flying.container_present.to_i64(), flying.base_crowding, flying.night, flying.feature_flags.to_i64(), flying.eligibility_callback.to_i64()])
+    for value in flying.modifiers { lists.numbers([value.raw, value.present.to_i64()]) }
+    for metadata in flying.modifier_metadata { lists.ids(metadata) }
+}
+
+fn battle_row(one: engine.ship.NavalCombatDetailsRow, found: engine.ship.DetailBuffers) -> record.tables.domains.land.NavalCombatDetailsRow {
+    record.tables.domains.land.NavalCombatDetailsRow {
+        combat: one.combat, province: one.province, day: one.day, duration: one.duration, progress: one.progress, sides: [side_row(one.sides[0], found), side_row(one.sides[1], found)]
+        custom_sea: if one.custom_sea is .Some(span) { .Some(sea_bytes(part(found.custom_sea, span))) } else { .None }, custom_sea_error: if one.custom_sea_error.is_some() { 1 } else { 0 }
+    }
+}
+/// Two bytes for each modifier of the region's own sea, the lower one first.
+priv fn sea_bytes(values: [i16]) -> Vec<u8> {
+    let bytes: Vec<u8> = Vec.with_capacity(values.len() * 2)
+    for value in values {
+        let word = value.to_u16()
+        bytes.push((word & 0xff).to_u8())
+        bytes.push((word >> 8).to_u8())
+    }
+    bytes
+}
+priv fn side_row(side: engine.ship.NavalSideDetailsRow, found: engine.ship.DetailBuffers) -> record.tables.domains.land.NavalCombatSideDetails {
+    let damage: Vec<record.tables.domains.land.NavalDamageSource> = [record.tables.domains.land.NavalDamageSource { token: one.0, damage: one.1 } for one in part(found.damage_sources, side.damage_by_type)]
+    let planes: Vec<record.tables.domains.land.NavalCombatPlane> = [plane_row(plane, found) for plane in part(found.planes, side.planes)]
+    record.tables.domains.land.NavalCombatSideDetails {
+        damage_history: side.damage_history, original_health: side.original_health, total_damage: side.total_damage, damage_by_type: move damage, commander: side.commander, engaged: side.engaged, retreating: side.retreating
+        capital_screening: side.capital_screening, carrier_screening: side.carrier_screening, positioning: side.positioning, anti_air: side.anti_air, planes: move planes, summary: summary_row(side.summary, found)
+        commander_inputs: if side.commander_inputs[1] != 0 { .Some(collector.naval.commander_row(found.commander_inputs[side.commander_inputs[0]], found.commander_timed_traits)) } else { .None }, units: part(found.side_units, side.units).to_vec()
+    }
+}
+priv fn summary_value(value: engine.ship.NavalCombatSummaryInputsModifier) -> record.tables.domains.land.NavalCombatSummaryModifier { record.tables.domains.land.NavalCombatSummaryModifier { raw: value.raw, present: value.present } }
+priv fn summary_row(summary: engine.ship.NavalCombatSummaryInputsRow, found: engine.ship.DetailBuffers) -> record.tables.domains.land.NavalCombatSummaryInputs {
+    let nothing = record.tables.domains.land.NavalCombatSummaryModifier { raw: 0, present: 0 }
+    let modifiers = [[nothing; 5]; 5]
+    for source in 0u64..5 { for key in 0u64..5 { modifiers[source][key] = summary_value(summary.modifiers[source][key]) } }
+    record.tables.domains.land.NavalCombatSummaryInputs {
+        recent_join_penalty: summary.recent_join_penalty, escort_bonus: summary.escort_bonus, countries: part(found.summary_countries, summary.countries).to_vec(), secondary_countries: part(found.summary_countries, summary.secondary_countries).to_vec()
+        modifiers, modifier_metadata: summary.modifier_metadata, feature_flags: summary.feature_flags, eligibility_callback: summary.eligibility_callback
+    }
+}
+priv fn flying_value(value: engine.ship.NavalAirEfficiencyInputsModifier) -> record.tables.domains.land.NavalCombatAirEfficiencyModifier { record.tables.domains.land.NavalCombatAirEfficiencyModifier { raw: value.raw, present: value.present } }
+priv fn plane_row(plane: engine.ship.NavalAirDetailsRow, found: engine.ship.DetailBuffers) -> record.tables.domains.land.NavalCombatPlane {
+    let kills: Vec<record.tables.domains.land.NavalCombatAirWingKill> = [record.tables.domains.land.NavalCombatAirWingKill { wing: kill.wing, index: kill.index, category: kill.category, count: kill.count } for kill in part(found.plane_kills, plane.kills)]
+    let flying: view engine.ship.NavalAirEfficiencyInputsRow = plane.efficiency
+    record.tables.domains.land.NavalCombatPlane {
+        wing_types: part(found.wing_types, plane.wing_types).to_vec(), source: plane.source, group_index: plane.group_index, index: plane.index, carrier_slot: plane.carrier_slot, carrier_member_present: plane.carrier_member_present
+        carrier_state: plane.carrier_state, air_base: plane.air_base, wings: [part(found.plane_wings, plane.wings[0]).to_vec(), part(found.plane_wings, plane.wings[1]).to_vec()], initial_planes: plane.initial_planes
+        current_planes: plane.current_planes, casualties: plane.casualties, time_duration: plane.time_duration, country: plane.country, date: plane.date, flags: plane.flags, variant: plane.variant
+        naval_hits: collector.naval.naval_hit_rows(part(found.plane_naval_hits, plane.naval_hits)), air_hits: air_rows(found.plane_air_hits, plane.air_hits), kills: move kills
+        efficiency: record.tables.domains.land.NavalCombatAirEfficiency {
+            source: flying.source, pool_type_flags: flying.pool_type_flags, mission: flying.mission, container_present: flying.container_present, base_crowding: flying.base_crowding, night: flying.night
+            modifiers: [flying_value(flying.modifiers[0]), flying_value(flying.modifiers[1]), flying_value(flying.modifiers[2])], modifier_metadata: flying.modifier_metadata, feature_flags: flying.feature_flags
+            eligibility_callback: flying.eligibility_callback
+        }
+    }
+}
+priv fn air_rows(all: [engine.ship.NavalCombatAirHitRow], spans: [[u64; 2]; 2]) -> [Vec<record.tables.domains.land.NavalCombatAirHit>; 2] { [collector.naval.air_hit_rows(part(all, spans[0])), collector.naval.air_hit_rows(part(all, spans[1]))] }
+
+fn note_ship(one: engine.ship.NavalMemberDetailsRow, found: engine.ship.DetailBuffers, mut lists: collector.projection.Record) {
+    lists.numbers([one.member.ship.to_i64(), one.member.owner.to_i64(), one.member.state.to_i64(), one.member_source.to_i64(), one.group_index.to_i64(), one.member_index.to_i64(), one.convoy.to_i64(), one.subunit_index.to_i64(), one.formation_type.to_i64()])
+    lists.numbers([one.build_cost_ic, one.cached_strength_ratio, one.pride.to_i64(), one.is_convoy.to_i64(), one.variant.to_i64(), one.arrival_hours.to_i64(), one.received_criticals.to_i64(), one.evacuation_state.to_i64(), one.detection_state.to_i64()])
+    lists.numbers([one.escape_progress, one.escape_speed_base, one.last_target.present.to_i64(), one.last_target.is_convoy.to_i64(), one.last_target.target_group_member_count.to_i64(), one.live_ship.to_i64(), one.live_convoy.to_i64()])
+    lists.numbers([one.strength, one.organisation, one.base_organisation, one.maximum_hit_points, one.formation_flags.to_i64()])
+    lists.numbers(one.received_damage)
+    for text in [one.name.view_of(), one.type_name.view_of(), one.sprite.view_of(), one.sunk_by.view_of()] { lists.text(text) }
+    lists.number(one.damage_entries[1])
+    for damage in part(found.damage, one.damage_entries) { lists.numbers([damage.source.to_i64(), damage.country.to_i64(), damage.damage]) }
+    for hits in one.air_hits { collector.naval.note_air_hits(part(found.air_hits, hits), mut lists) }
+    collector.naval.note_naval_hits(part(found.naval_hits, one.naval_hits), mut lists)
+    let fighting: view engine.ship.ContextRow = one.weapon_context
+    lists.numbers([fighting.task_force.to_i64(), fighting.country.to_i64(), fighting.commander.to_i64(), fighting.ship_class.to_i64(), fighting.subunit.to_i64(), fighting.weather_factor, fighting.fuel[0], fighting.fuel[1], fighting.night])
+    lists.numbers([fighting.formation_flags.to_i64(), fighting.detection_base, fighting.air_base.to_i64(), fighting.air_base_maximum.to_i64(), fighting.air_detection_base])
+    lists.numbers(fighting.weapon_bases)
+    lists.text(fighting.terrain_name)
+    collector.naval.note_modifiers(part(found.weapons.sources, fighting.sources), found.weapons.terms, mut lists)
+}
+fn ship_row(one: engine.ship.NavalMemberDetailsRow, found: engine.ship.DetailBuffers) -> record.tables.domains.land.NavalCombatShipRow {
+    let damage: Vec<record.tables.domains.land.NavalCombatDamage> = [record.tables.domains.land.NavalCombatDamage { source: entry.source, country: entry.country, damage: entry.damage } for entry in part(found.damage, one.damage_entries)]
+    record.tables.domains.land.NavalCombatShipRow {
+        combat: one.member.combat, side: one.member.side, battle_slot: one.member.battle_slot, ship: one.member.ship, owner: one.member.owner, state: one.member.state, member_source: one.member_source, group_index: one.group_index
+        member_index: one.member_index, convoy: one.convoy, subunit_index: one.subunit_index, formation_type: one.formation_type, build_cost_ic: one.build_cost_ic, cached_strength_ratio: one.cached_strength_ratio, pride: one.pride
+        is_convoy: one.is_convoy, name: one.name.clone(), type_name: one.type_name.clone(), sprite: one.sprite.clone(), sunk_by: one.sunk_by.clone(), variant: one.variant, arrival_hours: one.arrival_hours
+        received_criticals: one.received_criticals, evacuation_state: one.evacuation_state, detection_state: one.detection_state, escape_progress: one.escape_progress, escape_speed_base: one.escape_speed_base
+        last_target: record.tables.domains.land.NavalCombatLastTarget { present: one.last_target.present, is_convoy: one.last_target.is_convoy, target_group_member_count: one.last_target.target_group_member_count }
+        received_damage: one.received_damage, live_ship: one.live_ship, live_convoy: one.live_convoy, strength: one.strength, organisation: one.organisation, base_organisation: one.base_organisation
+        maximum_hit_points: one.maximum_hit_points, formation_flags: one.formation_flags, weapon_context: context_row(one.weapon_context, found), damage_entries: move damage, air_hits: air_rows(found.air_hits, one.air_hits)
+        naval_hits: collector.naval.naval_hit_rows(part(found.naval_hits, one.naval_hits))
+    }
+}
+priv fn context_row(one: engine.ship.ContextRow, found: engine.ship.DetailBuffers) -> record.tables.domains.land.NavalShipWeaponContext {
+    record.tables.domains.land.NavalShipWeaponContext {
+        task_force: one.task_force, country: one.country, commander: one.commander, ship_class: one.ship_class, subunit: one.subunit, weapon_bases: one.weapon_bases, weather_factor: one.weather_factor, fuel: one.fuel, night: one.night
+        formation_flags: one.formation_flags, detection_base: one.detection_base, air_base: one.air_base, air_base_maximum: one.air_base_maximum, air_detection_base: one.air_detection_base, terrain_name: one.terrain_name.clone()
+        sources: collector.naval.modifier_rows(part(found.weapons.sources, one.sources), found.weapons.terms)
+    }
+}

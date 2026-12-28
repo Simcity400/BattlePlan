@@ -1,0 +1,35 @@
+/// Whether a file answered everything that was asked of it since some moment. A reader on the way may turn a refusal into words or pass over what it
+/// couldn't read; but nothing may be kept that rests on a read which failed only because the drive was silent or the recorder wrote the file anew.
+/// So whoever keeps something asks here behind the work, and none of the readers below it has to be trusted. Damage is an answer.
+///
+///     let since = on.container.asked()
+///     let made = work_out(on)
+///     on.container.answered(since)?          // refused: nothing of `made` is kept, and it is made again when the drive is back
+namespace record.file
+
+struct Unanswered { times: u64, why: Option<Refused> }
+fn Unanswered.none() -> Unanswered { Unanswered { times: 0, why: .None } }
+
+/// How often a file had left a question open when some work began.
+@derive(Copy)
+pub struct Asked { priv times: u64 }
+
+pub fn Container.asked(container: Container) -> Asked { Asked { times: Shared.with_mutex(container.unanswered) { mut own => own.times } } }
+
+/// Refuses what was worked out since then when a question stayed open meanwhile, of whoever reads this file.
+pub fn Container.answered(container: Container, since: Asked) fails { Refused } {
+    let why: Option<Refused> = Shared.with_mutex(container.unanswered) { mut own => if own.times > since.times { own.why.clone() } else { .None } }
+    if why is .Some(refused) { fail refused }
+}
+
+/// Every refusal of this file goes through here.
+@cold
+fn Container.noted(container: Container, refused: Refused) -> Refused {
+    if !refused.is_damage() {
+        Shared.with_mutex(container.unanswered) { mut own =>
+            own.times += 1
+            own.why = .Some(refused.clone())
+        }
+    }
+    refused.clone()
+}

@@ -1,0 +1,27 @@
+/// Who reads what the game was started with.
+namespace collector.capture.sampling
+
+test "a capture has the lists also when a command broke off or is still at it" {
+    provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, collector.slots.Native, collector.workers.Observing } {
+        assert open_roster()
+        // Without an hour there is nothing to read.
+        need_roster(.None)
+        assert !has_roster() && take_roster() is .None
+        // A command has begun on a thread of the game, and a trap has ended it.
+        collector.slots.Slot.CaptureRosterRead.store(READING)
+        sample_roster(.Some(8))
+        assert take_roster() is .None
+        need_roster(.Some(8))
+        assert take_roster() is .Some(_)
+        // They are read once, whoever comes.
+        need_roster(.Some(9))
+        sample_roster(.Some(9))
+        assert take_roster() is .None
+        close_roster()
+        assert open_roster()
+        sample_roster(.Some(8))
+        need_roster(.Some(8))
+        assert take_roster() is .Some(_)
+        close_roster()
+    }
+}

@@ -1,0 +1,6 @@
+FAMILY(logistics_balance, "logistics_balance", OPTIONAL)
+CALL(balance_daily, logistics_balance, NO_MARKS, WRITES, BOTH, 0x140bc04, NONE, 3, (u64, i64, u32))
+CALL(balance_refresh, logistics_balance, NO_MARKS, WRITES, BOTH, 0x140c402, NONE, 3, (u64, i64, u32))
+CALL(history_advances, logistics_balance, NO_MARKS, WRITES, BOTH, 0x140ba58, NONE, 1, (u64))
+CALL(history_empties, logistics_balance, NO_MARKS, WRITES, BOTH, 0x1407d68, NONE, 1, (u64))
+CALL(history_goes, logistics_balance, NO_MARKS, WRITES, BOTH, 0x140be38, NONE, 1, (u64))

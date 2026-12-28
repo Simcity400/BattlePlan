@@ -1,0 +1,113 @@
+namespace simulator.battle
+
+test "the engine's arithmetic cuts, rounds and refuses as the game's" {
+    assert scaled(-3, 50_000) == -1 && scaled(std.i64.MAX, 2) == 0 && scaled(150_000, 150_000) == 225_000
+    assert ratio(1, 3) == 33_333 && ratio(-1, 3) == -33_333 && ratio(5, 0) == NO_QUOTIENT && ratio(std.i64.MAX, 1) == NO_QUOTIENT
+    assert ratio(std.i64.MIN, 7) == NO_QUOTIENT && ratio(0 - std.i64.MAX, 7) == NO_QUOTIENT
+    assert rounded(50_000) == 1 && rounded(49_999) == 0 && rounded(-50_000) == -1 && rounded(-149_999) == -1 && rounded(250_000) == 3
+    assert fit(5_000_000_000, 7) == 7 && fit(-5, 7) == -5 && within(9, 0, 5) == 5 && within(-9, 0, 5) == 0
+}
+
+test "the same seed gives the same rolls, and every choice costs one" {
+    let (one, other) = (Dice.new(17), Dice.new(17))
+    for _ in 0u64..50 {
+        let (a, b) = (one.roll(), other.roll())
+        assert a == b && a >= 0 && a < 100_000
+    }
+    assert one == other && one.count() == 50
+    // One weight alone always wins; without any there is no answer, but still a roll.
+    let only = one.choose([0, 5, 0])
+    let none = one.choose([0, 0])
+    let empty = one.choose([])
+    assert only == .Some(1) && none is .None && empty is .None && one.count() == 53
+    // Heavy weights beyond 31 bits: the cut product must not leave the list.
+    for _ in 0u64..200 { assert one.choose([3_000_000_000_000, 5_000_000_000_000, 1]) is .Some(at) && at < 3 }
+}
+
+test "bonuses have a name each, and the first 58 are those of a ship" {
+    for i in 0u64..88 {
+        assert std.arena.Ordinal.index(Factor.ALL[i]) == i && Factor.named(Factor.ALL[i].name()) == .Some(Factor.ALL[i])
+    }
+    assert std.arena.Ordinal.index(Factor.FighterSortieEfficiency) == 57 && Factor.named("Naval_Hit_Chance") is .None
+    for i in 0u64..27 { assert std.arena.Ordinal.index(Stat.ALL[i]) == i && Stat.named(Stat.ALL[i].name()) == .Some(Stat.ALL[i]) }
+    let sum = Factors.default()
+    assert sum.is_empty() && sum.listed().is_empty()
+    sum.set(.Speed, -3)
+    sum.raise(.Rescue, 7)
+    assert sum.listed() == [(Factor.Speed, -3), (Factor.Rescue, 7)] && !sum.is_empty()
+    let twice = sum
+    twice.add_scaled(sum, 50_000)
+    assert twice.of(.Speed) == -4 && twice.of(.Rescue) == 10
+    twice.add_scaled(sum, -100_000)
+    assert twice.of(.Speed) == -1 && twice.of(.Rescue) == 3
+    let own = Bonuses.from(sum)
+    own.add_few(few(sum), 200_000)
+    assert few(sum) == [(27u64, -3)] && own.of(.Speed) == -9
+}
+
+test "a broken part takes its share for each hit and never more than all" {
+    let stats = Stats.default()
+    for stat in Stat.ALL { stats.set(stat, 1_000 + std.arena.Ordinal.index(stat).to_i64()) }
+    for stat in Stat.ALL { assert stats.of(stat) == 1_000 + std.arena.Ordinal.index(stat).to_i64() }
+    stats.set(.Speed, 3_000_000)
+    stats.harm(2, [(Stat.Speed, -20_000), (Stat.Armour, -60_000)])
+    assert stats.speed == 1_800_000 && stats.armour == 0
+}
+
+test "a task force pays for its way by its orders" {
+    let costs = Sailing {
+        recovery: 0, control_recovery: 0, away: [1_000, 2_000, 3_000, 4_000, 5_000], near: [100, 200, 300, 400, 500], least_organisation: 0, control_rescue: 0, rescued_strength: 0
+    }
+    let country = Factors.default()
+    country.set(.StrikeForceMovement, -50_000)
+    assert Course.of(costs, .Patrol, false, country) == Course { hunting: 200, coming: 2_000, fighting: 200, ordered_out: 1_000 }
+    assert Course.of(costs, .StrikeForce, true, country) == Course { hunting: 0, coming: 1_500, fighting: 1_500, ordered_out: 1_000 }
+}
+
+test "bonuses against one country are found by country and rival" {
+    let against = Against.default()
+    assert against.raise("naval_hit_chance_against", 5_000) && against.raise("navy_screen_attack_factor_against", -200_000) && !against.raise("naval_hit_chance", 1)
+    let more = against
+    more.add(against)
+    assert more.hit_chance == 10_000 && rival_share(more.attack, .Screen) == 0 && rival_share(against.armour, .Screen) == 100_000 && rival_share(against.attack, .Carrier) == 100_000
+    let table = Rivalries.new([[Against.default(), against]])
+    assert table.of(0, 1) == against && table.of(0, 0) == Against.default() && table.of(4, 0) == Against.default()
+    assert Rivalries.new([[Against.default()]]) == Rivalries.new([])
+}
+
+test "crews are told by how far they are from the level everybody begins with" {
+    let rules = sample_rules()?
+    // Levels at 10%, 30%, 50%, 70% and 90%, the second is the usual one.
+    assert rules.crew_level(0) == 0 && rules.crew_level(10_000) == 1 && rules.crew_level(69_999) == 3 && rules.crew_level(100_000) == 5
+    let crews = Crews.default()
+    crews.raw[0].set(.HitChance, -10_000)
+    crews.veteran[0].set(.HitChance, 30_000)
+    crews.veteran[1].set(.SortieEfficiency, 9_000)
+    assert crews.bonus(rules, 2, .Carrier).is_empty() && crews.bonus(rules, 1, .Screen).of(.HitChance) == -5_000
+    assert crews.bonus(rules, 5, .Screen).listed() == [(Factor.HitChance, 30_000)] && crews.bonus(rules, 3, .Carrier).of(.SortieEfficiency) == 2_999
+}
+
+test "an admiral with too many task forces gives less, and planes strike every other delay" {
+    let rules = sample_rules()?
+    assert rules.attended(10) == 100_000 && rules.attended(15) == 50_000 && rules.attended(20) == 0 && rules.attended(90) == 0
+    assert rules.strike_period() == 8
+}
+
+test "of a strike that fighters met, the sturdy and the many come through" {
+    let resisting = Resisting { worth: [100_000, 100_000, 100_000], most: [100_000, 100_000, 100_000] }
+    let met = Interception { hour: 3, disruption: 1_000_000, own: Endurance.default(), places: 10, free: 10 }
+    assert (Interception { disruption: 0, ..met }).getting_through(resisting, [0; 3], [0; 2], 10) == 100_000
+    assert met.getting_through(resisting, [0; 3], [0; 2], 10) == 100_000 && met.getting_through(resisting, [0, 1, 0], [0; 2], 0) == 100_000
+    let few_planes = met.getting_through(resisting, [0, 10_000, 0], [0; 2], 1)
+    let many = met.getting_through(resisting, [0, 10_000, 0], [0; 2], 100)
+    assert few_planes >= 100 && few_planes < many && many < 100_000
+}
+
+test "wings of one carrier, country, kind and flight strike together, those from land alone" {
+    let wing = sample_wing()
+    let aboard = Wing { carrier: .Some(4), ..wing.clone() }
+    let wings = Wings { sides: [[aboard.clone(), wing.clone(), aboard.clone(), Wing { kind: 9, ..aboard.clone() }, wing.clone()], []] }
+    assert wings.flights(0) == [[0, 2], [1], [3], [4]] && wings.flights(1).is_empty()
+}
+
+test "a side holds the region with more than half" { assert !Waters.controls(50_000) && Waters.controls(50_001) }

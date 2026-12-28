@@ -1,0 +1,572 @@
+/// The card that says what is under the pointer: a heading, and rows with their figures. It is measured once for each thing that it speaks of; as long as
+/// that is the same only its place is worked out.
+namespace app.menus
+
+/// How a count stands behind its word: `Infantry ×3`.
+priv const COUNTED: str = " ×"
+priv const ARROW: str = "→"
+
+// Which rows it has.
+
+/// Rows beyond `most` are counted in the last one. One that stands out is never among them.
+priv fn summary_lines(tip: widget.core.Tooltip, most: u64, listed: u64) -> Vec<widget.core.TipRow> {
+    if tip.names_all { return tip.rows.clone() }
+    let lines = tip.lines(listed)
+    let keep = std.num.max(most, 1)
+    if lines.len() <= keep { return lines }
+    let last = keep - 1
+    if last > 0 && !lines[last - 1].strong {
+        let lit: Option<u64> = .None
+        for at in last..lines.len() { if lit is .None && lines[at].strong && !lines[at].tip.text().is_empty() { lit = .Some(at) } }
+        if lit is .Some(from) {
+            let moved: Vec<widget.core.TipRow> = []
+            for i in 0..lines.len() {
+                if i == last - 1 { moved.push(lines[from].clone()) }
+                if i != from { moved.push(lines[i].clone()) }
+            }
+            lines = moved
+        }
+    }
+    // The name above rows that belong to it doesn't stay behind alone.
+    if last > 0 && lines[last].indent && !lines[last - 1].indent && lines[last - 1].tip.text().is_empty() { last -= 1 }
+    let (is_run, has_parents, count): (bool, bool, u64) = (last > 0, false, 0)
+    for at in last..lines.len() {
+        has_parents = has_parents || !lines[at].indent
+        if last > 0 { is_run = is_run && joins(lines[last - 1], lines[at]) }
+    }
+    for at in last..lines.len() { if !has_parents || !lines[at].indent { count += lines[at].stands_for() } }
+    lines[last] = widget.core.TipRow { indent: lines[last].indent && is_run, ..widget.core.TipRow.rest(count) }
+    lines.truncate(last + 1)
+    lines
+}
+priv fn joins(a: widget.core.TipRow, b: widget.core.TipRow) -> bool { a.indent && b.indent || !a.indent && !b.indent && !a.label.is_empty() && a.label == b.label }
+/// The rows of a card. Those with a colour are set apart from those above them.
+priv fn card_lines(c: draw.style.ChromeStyle, tip: widget.core.Tooltip) -> Vec<widget.core.TipRow> {
+    let lines = summary_lines(tip, c.tooltip_rows_count.to_u64(), c.tooltip_list_count.to_u64())
+    lines.retain { row => !game.text.trim(row.label).is_empty() || !game.text.trim(row.tip.text()).is_empty() || tip.row_hour(row) is .Some(_) }
+    if !(lines.any { row => !row.indent }) { for row in mut lines { row.indent = false } }
+    for at in 0..lines.len() { if lines[at].swatch is .Some(_) {
+        lines[at].divider = true
+        break
+    } }
+    lines
+}
+
+// How wide everything in it is.
+
+/// What stands at the right of a row. `count`: what stands before the figure, as in `23 Divisions · 45%`.
+struct CardFace { text: str, role: draw.style.TypeRole, ink: draw.style.ColourRole, art: Option<value.Art>, count: Option<str> }
+/// How wide its label, the first word of that and its figure are, and all of it in one line.
+struct CardLine { face: CardFace, hour: Option<str>, label: f32, word: f32, figure: f32, width: f32 }
+/// Two names with their pictures.
+struct Both { from: value.Art, a: str, to: value.Art, b: str }
+/// `dated`: its heading is a day, with the hour at the right. `said`: what each row says. `key`: the width of the colours, `names`: where the names behind them begin,
+/// `figures`: the width of the figures behind a count, `compared`: that of the two columns of a comparison. `head`: how wide its heading is, `most`: how wide the card
+/// may be inside.
+struct Card {
+    tip: widget.core.Tooltip
+    room: f32
+    title: str
+    subtitles: Vec<str>
+    dated: Option<(str, Option<str>)>
+    rows: Vec<widget.core.TipRow>
+    said: Vec<str> = []
+    key: f32
+    names: f32 = 0.0f32
+    figures: f32 = 0.0f32
+    compared: (f32, f32)
+    head: f32 = 0.0f32
+    most: f32 = 0.0f32
+    lines: Vec<CardLine> = []
+}
+fn Kit.width(kit: Kit, text: str, role: draw.style.TypeRole) -> f32 needs { draw.text.Measure } { ui.form.width_of(text, kit.tokens.type_scale.get(role)) }
+priv fn tone_ink(c: draw.style.ChromeStyle, tone: widget.core.Tone) -> draw.style.ColourRole {
+    match tone { .Default => c.overlay_ink, .Accent => c.tooltip_accent_ink, .Warning => c.warning_ink, .Positive => c.positive_ink, .Negative => c.negative_ink, .Muted => c.overlay_quiet_ink }
+}
+/// Whether a figure says that there is none: `0`, `0.0%`.
+priv fn is_nothing(figure: str) -> bool {
+    let has_zero = false
+    for i in 0..figure.len() {
+        let own = figure.byte(i)
+        if own == '0' { has_zero = true } else if own >= '1' && own <= '9' { return false }
+    }
+    has_zero
+}
+priv fn paired(row: widget.core.TipRow) -> Option<Both> {
+    let .Some(from) = row.art else { return .None }
+    let .Some(to) = row.pair_art else { return .None }
+    let names = if row.tip is .Pair(own) { Option.Some(own.clone()) } else { row.pair.clone() }
+    let .Some(pair) = names else { return .None }
+    .Some(Both { from: from.clone(), a: pair.from, to: to.clone(), b: pair.to })
+}
+priv fn pair_width(kit: Kit, both: Both, role: draw.style.TypeRole) -> f32 needs { draw.text.Measure } {
+    let flag = kit.c.tooltip_row_flag_width
+    flag + kit.width(both.a, role) + kit.width(ARROW, role) + flag + kit.width(both.b, role) + kit.c.tooltip_head_gap * 4.0
+}
+/// As many of a list as go into one line, and at least one.
+priv fn fit_list(kit: Kit, list: widget.core.Listed, room: f32) -> str needs { draw.text.Measure } {
+    let whole = list.text()
+    if list.items.len() <= 1 || kit.width(whole, kit.c.tooltip_value_font) <= room { return whole }
+    let keep = list.items.len() - 1
+    while keep > 1 {
+        let said = list.capped(keep).text()
+        if kit.width(said, kit.c.tooltip_value_font) <= room { return said }
+        keep -= 1
+    }
+    list.capped(1).text()
+}
+/// A list without a name, such as the count of what is left out.
+priv fn is_rest(row: widget.core.TipRow) -> bool { row.label.is_empty() && row.tip is .List(_) }
+priv fn is_series(row: widget.core.TipRow) -> bool { row.swatch is .Some(_) || row.label_icon is .Some(_) }
+priv fn label_role(c: draw.style.ChromeStyle, row: widget.core.TipRow) -> draw.style.TypeRole { if row.strong { c.tooltip_title_font } else { c.tooltip_font } }
+
+fn Card.new(kit: Kit, tip: widget.core.Tooltip, room: f32) -> Card needs { draw.text.Measure } {
+    let c: view draw.style.ChromeStyle = kit.c
+    let rows = card_lines(c, tip)
+    let heading = tip.heading()
+    let title: str = if tip.title_seen { "" } else { heading.title.clone() }
+    let dated: Option<(str, Option<str>)> = .None
+    if tip.hour is .Some(hour) { if title.is_empty() && heading.sub is .None && heading.dated is .Some(_) || title == value.date.format_date_time(hour) { dated = .Some((value.date.format_day(hour), value.date.format_hour_of_day(hour))) } }
+    let subtitles: Vec<str> = []
+    if dated is .None { for more in [heading.sub, heading.dated] { if more is .Some(words) { subtitles.push(words.clone()) } } }
+    let is_solid = true
+    for row in rows { if row.swatch is .Some(swatch) { if !(swatch.pattern() is .Solid) { is_solid = false } } }
+    let card = Card { tip: tip.clone(), room, title, subtitles, dated, rows, compared: (0.0, 0.0), key: if is_solid { c.tooltip_key_width } else { c.tooltip_swatch_size } }
+    card.head = card.head_width(kit)
+    let pairs: f32 = 0.0
+    for i in 0..card.rows.len() { if paired(card.rows[i]) is .Some(both) { pairs = pairs.max(pair_width(kit, both, c.tooltip_value_font)) } }
+    let pad = c.tooltip_pad_x + c.tooltip_pad_x
+    card.most = (c.tooltip_max_width - pad).max(pairs).max(card.head).min(room - pad).max(0.0)
+    for i in 0..card.rows.len() {
+        let lead = card.lead(kit, card.rows[i])
+        let said = if card.rows[i].tip is .List(list) { fit_list(kit, list, card.most - lead) } else { card.rows[i].tip.text() }
+        card.said.push(said)
+        if is_series(card.rows[i]) { card.names = card.names.max(lead) }
+        match card.rows[i].tip {
+            .WithCount { figure, .. } => card.figures = card.figures.max(kit.width(figure, c.tooltip_value_font))
+            .Comparison { heads, figures, .. } => {
+                card.compared.0 = card.compared.0.max(kit.width(heads.0, .Label)).max(kit.width(figures.0, c.tooltip_value_font))
+                card.compared.1 = card.compared.1.max(kit.width(heads.1, .Label)).max(kit.width(figures.1, c.tooltip_value_font))
+            }
+            _ => {}
+        }
+    }
+    for i in 0..card.rows.len() {
+        let line = card.measured(kit, i)
+        card.lines.push(line)
+    }
+    card
+}
+fn Card.is_headed(card: Card) -> bool { card.dated is .Some(_) || !game.text.trim(card.title).is_empty() || !card.subtitles.is_empty() }
+/// Whether it is only one line, and looks like a tip.
+fn Card.is_compact(card: Card) -> bool {
+    match card.rows.len() {
+        0 => card.dated is .None && card.subtitles.is_empty()
+        1 => !card.is_headed() && !card.tip.names_all
+        _ => false
+    }
+}
+fn Card.is_single(card: Card) -> bool { card.rows.is_empty() && card.is_compact() }
+fn Card.pictures(card: Card) -> Vec<value.Art> {
+    let out: Vec<value.Art> = []
+    if card.tip.title_seen { return out }
+    if card.tip.art is .Some(art) { out.push(art.clone()) }
+    if card.tip.pair_art is .Some(art) { out.push(art.clone()) }
+    out
+}
+fn Card.title_role(card: Card, c: draw.style.ChromeStyle) -> draw.style.TypeRole { if card.is_single() { .Label } else { c.tooltip_title_font } }
+fn Card.picture_size(card: Card, c: draw.style.ChromeStyle, art: value.Art, count: u64) -> (f32, f32) {
+    if count > 1 || card.is_single() { return (c.tooltip_row_flag_width, c.tooltip_row_flag_height) }
+    if art.is_flag() { (c.tooltip_flag_width, c.tooltip_flag_height) } else { (c.tooltip_head_art_size, c.tooltip_head_art_size) }
+}
+/// How much room the pictures before the title take.
+fn Card.pictures_width(card: Card, c: draw.style.ChromeStyle) -> f32 {
+    let all = card.pictures()
+    let sum: f32 = 0.0
+    for art in all { sum += card.picture_size(c, art, all.len()).0 + c.tooltip_head_gap }
+    sum
+}
+fn Card.title_pair(card: Card) -> Option<Both> {
+    if card.title.is_empty() || card.tip.keys is .Some(_) { return .None }
+    let .Some(pair) = card.tip.pair else { return .None }
+    let .Some(from) = card.tip.art else { return .None }
+    let .Some(to) = card.tip.pair_art else { return .None }
+    .Some(Both { from: from.clone(), a: pair.from.clone(), to: to.clone(), b: pair.to.clone() })
+}
+fn Card.chord(card: Card) -> Option<settings.keys.Chord> {
+    let .Some(words) = card.tip.keys else { return .None }
+    let chord: Option<settings.keys.Chord> = try settings.keys.Chord.parse(words)
+    chord
+}
+fn Card.head_width(card: Card, kit: Kit) -> f32 needs { draw.text.Measure } {
+    let c: view draw.style.ChromeStyle = kit.c
+    if card.dated is .Some(dated) { return kit.width(dated.0, c.tooltip_title_font) + (if dated.1 is .Some(time) { c.tooltip_value_gap + kit.width(time, .Label) } else { 0.0 }) }
+    let role = card.title_role(c)
+    let (art, whole): (f32, f32) = (0.0, 0.0)
+    if card.title_pair() is .Some(both) { whole = pair_width(kit, both, role) } else {
+        art = card.pictures_width(c)
+        whole = art + kit.width(card.title, role)
+    }
+    if card.chord() is .Some(chord) {
+        let caps = draw.controls.keycap_size(c, .Menu)
+        let parts = chord.parts()
+        whole += c.tooltip_head_gap + caps.gap * parts.len().saturating_sub(1).to_f32()
+        for part in parts { whole += (kit.width(part, caps.font) + caps.pad_x + caps.pad_x).max(caps.min_width) }
+    }
+    for line in card.subtitles { whole = whole.max(art + kit.width(line, .Label)) }
+    whole
+}
+/// A row with a colour whose figure is nothing is written paler.
+fn Card.is_faint(card: Card, at: u64) -> bool {
+    let row: view widget.core.TipRow = card.rows[at]
+    if row.swatch is .None || row.strong { return false }
+    if row.tip is .WithCount { figure, .. } { is_nothing(figure) } else { is_nothing(card.said[at]) }
+}
+fn Card.face(card: Card, c: draw.style.ChromeStyle, at: u64) -> CardFace {
+    let row: view widget.core.TipRow = card.rows[at]
+    let text = card.said[at].clone()
+    let art: Option<value.Art> = .None
+    if row.art is .Some(own) { if !text.is_empty() && (!own.is_flag() || row.tip is .Text(_)) { art = .Some(own.clone()) } }
+    let (role, ink) = (c.tooltip_value_font, tone_ink(c, row.tone))
+    if is_rest(row) {
+        role = .Label
+        ink = c.overlay_quiet_ink
+    } else if row.tip.is_missing() || row.tone is .Muted || text.contains(COUNTED) {
+        role = c.tooltip_font
+        ink = if text.contains(COUNTED) { c.overlay_ink } else { c.overlay_quiet_ink }
+    } else if card.is_faint(at) {
+        role = .Data
+        ink = c.overlay_quiet_ink
+    }
+    if row.tip is .WithCount { count, figure } { CardFace { text: figure.clone(), role, ink, art, count: .Some(count.clone()) } } else { CardFace { text, role, ink, art, count: .None } }
+}
+/// How much stands before the label of a row: the room of one that belongs to another, its colour, its flag, its picture.
+fn Card.lead(card: Card, kit: Kit, row: widget.core.TipRow) -> f32 {
+    let c: view draw.style.ChromeStyle = kit.c
+    if paired(row) is .Some(_) { return 0.0 }
+    let sum: f32 = 0.0
+    if row.indent && row.label_icon is .None { sum += c.tooltip_swatch_size + c.tooltip_head_gap }
+    if row.swatch is .Some(_) { sum += card.key + c.tooltip_head_gap }
+    if row.art is .Some(art) { if art.is_flag() && !(if row.tip is .Text(words) { !words.is_empty() } else { false }) { sum += c.tooltip_row_flag_width + c.tooltip_head_gap } }
+    if row.label_icon is .Some(_) { sum += c.tooltip_art_width + c.tooltip_head_gap }
+    sum
+}
+/// Where the label of a row begins.
+fn Card.start(card: Card, kit: Kit, row: widget.core.TipRow) -> f32 { if is_rest(row) || row.swatch is .Some(_) { card.names } else { card.lead(kit, row) } }
+fn Card.face_width(card: Card, kit: Kit, face: CardFace, hour: Option<str>) -> f32 needs { draw.text.Measure } {
+    let c: view draw.style.ChromeStyle = kit.c
+    let sum: f32 = 0.0
+    if face.art is .Some(art) { sum += c.tooltip_head_gap + (if art.is_flag() { c.tooltip_row_flag_width } else { c.tooltip_art_width }) }
+    if face.count is .Some(count) { sum += kit.width(count, .Label) + c.tooltip_head_gap + card.figures } else if !face.text.is_empty() { sum += kit.width(face.text, face.role) }
+    if hour is .Some(words) { sum.max(kit.width(words, .Label)) } else { sum }
+}
+fn Card.measured(card: Card, kit: Kit, at: u64) -> CardLine needs { draw.text.Measure } {
+    let row: view widget.core.TipRow = card.rows[at]
+    let face = card.face(kit.c, at)
+    let hour: Option<str> = if card.tip.row_hour(row) is .Some(own) { .Some(value.date.format_date_time(own)) } else { .None }
+    let role = label_role(kit.c, row)
+    let figure = card.face_width(kit, face, hour)
+    let label: f32 = if row.label.is_empty() { 0.0 } else { kit.width(row.label, role) }
+    let words = game.text.words(row.label)
+    let word: f32 = if words.is_empty() { 0.0 } else { kit.width(words[0], role) }
+    let width = card.row_width(kit, row, label, figure)
+    CardLine { face, hour, label, word, figure, width }
+}
+fn Card.row_width(card: Card, kit: Kit, row: widget.core.TipRow, label: f32, figure: f32) -> f32 needs { draw.text.Measure } {
+    let c: view draw.style.ChromeStyle = kit.c
+    let gapped: f32 = if figure > 0.0 { c.tooltip_value_gap + figure } else { 0.0 }
+    if paired(row) is .Some(both) {
+        let pair = pair_width(kit, both, c.tooltip_font)
+        if !(row.tip is .Pair(_)) { return pair + gapped }
+        return if label > 0.0 { label + (if pair > 0.0 { c.tooltip_value_gap + pair } else { 0.0 }) } else { pair }
+    }
+    if row.tip is .Comparison { .. } {
+        let sum = label
+        for own in [card.compared.0, card.compared.1] { if own > 0.0 { sum += c.tooltip_value_gap + own } }
+        return sum
+    }
+    card.start(kit, row) + label + (if label > 0.0 { gapped } else { figure })
+}
+/// How wide it wants to be inside.
+fn Card.width(card: Card, c: draw.style.ChromeStyle) -> f32 {
+    let widest = card.head
+    for line in card.lines { widest = widest.max(line.width) }
+    widest.min(card.most).max(c.tooltip_min_width - c.tooltip_pad_x - c.tooltip_pad_x)
+}
+
+// Its boxes.
+
+/// `width`: of one column inside its padding, `room`: how wide all columns may be.
+fn Card.fill(card: Card, mut m: Menu, width: f32, room: f32) needs { draw.text.Measure } {
+    if card.is_compact() { return if card.rows.is_empty() { card.heading(mut m, card.most) } else { card.line(mut m, 0, card.lines[0].width.min(card.most)) } }
+    let (pad_x, pad_y, head_pad_y) = (m.kit.c.tooltip_pad_x, m.kit.c.tooltip_pad_y, m.kit.c.tooltip_head_pad_y)
+    if card.rows.is_empty() { return m.boxed(ui.flex.Style { padding: ui.flex.sides(pad_x, pad_y), ..ui.flex.column(0.0) }, { mut m => card.heading(mut m, card.most) }) }
+    let whole = width + pad_x + pad_x
+    if card.is_headed() {
+        m.boxed(ui.flex.Style { width: .Px(whole), padding: ui.flex.sides(pad_x, head_pad_y), ..ui.flex.column(0.0) }, { mut m => card.heading(mut m, width) })
+        card.line_between(mut m, 0.0)
+    }
+    let count = card.rows.len()
+    let columns: u64 = 1
+    if card.tip.names_all {
+        let gap = m.kit.space(.Md)
+        let most = ((room + gap) / (whole + gap)).floor().max(1.0).to_u64()
+        columns = std.num.clamp(parts_of(count, std.num.max(m.kit.c.tooltip_rows_count.to_u64(), 1)), 1, most)
+    }
+    let each = std.num.max(parts_of(count, columns), 1)
+    m.boxed(ui.flex.Style { align: .Start, padding: ui.flex.sides(0.0, m.kit.c.tooltip_mark_gap), ..ui.flex.row(0.0) }) { mut m =>
+        for column in 0..parts_of(count, each) {
+            let start = column * each
+            m.boxed(ui.flex.Style { width: .Px(whole), ..ui.flex.column(0.0) }, { mut m => for at in start..std.num.min(start + each, count) { card.framed(mut m, at, at == start, width) } })
+        }
+    }
+}
+/// How many parts of `size` a count has, the last one perhaps smaller.
+priv fn parts_of(count: u64, size: u64) -> u64 { (count + size - 1) / size }
+fn Card.line_between(card: Card, mut m: Menu, from: f32) {
+    let _ = card
+    let margin: ui.flex.Edges<ui.flex.Length> = ui.flex.Edges { left: .Px(from), right: .Px(if from > 0.0 { m.kit.c.tooltip_pad_x } else { 0.0f32 }), top: .Px(0.0f32), bottom: .Px(0.0f32) }
+    m.add(ui.flex.Style { margin, ..ui.flex.high(m.kit.c.control_stroke) }, .Rule)
+}
+/// The names of the two columns, where a row compares.
+fn Card.heads_at(card: Card, at: u64) -> Option<(str, str)> { if card.rows[at].tip is .Comparison { heads, .. } { .Some((heads.0.clone(), heads.1.clone())) } else { .None } }
+fn Card.framed(card: Card, mut m: Menu, at: u64, is_first: bool, width: f32) needs { draw.text.Measure } {
+    let row: view widget.core.TipRow = card.rows[at]
+    let heads = card.heads_at(at)
+    if !is_first && heads is .Some(_) { if card.heads_at(at - 1) == heads { heads = .None } }
+    if !is_first {
+        let is_section = row.divider || heads is .Some(_)
+        let names: f32 = if is_series(row) || is_rest(row) { card.names } else { 0.0 }
+        let from: f32 = if is_section { 0.0 } else { m.kit.c.tooltip_pad_x + names }
+        card.line_between(mut m, from)
+    }
+    // The first row of all may be the sum of the others, which needs no band.
+    let is_sum = at == 0 && (at + 1 >= card.rows.len() || card.rows[at + 1].divider)
+    let inset = m.kit.c.tooltip_mark_gap
+    let margin: ui.flex.Edges<ui.flex.Length> = ui.flex.Edges { left: .Px(inset), right: .Px(inset), top: .Px(0.0f32), bottom: .Px(0.0f32) }
+    let style = ui.flex.Style { padding: ui.flex.sides(m.kit.c.tooltip_pad_x - inset, m.kit.c.tooltip_row_pad_y), margin, ..ui.flex.column(0.0) }
+    if row.strong && !is_sum {
+        let band = Plate { fill: tint(m.kit.c.row_hover_band), radius: m.kit.tokens.radius.get(m.kit.c.chip_radius) }
+        m.marked(style, .Plate(band), { mut m => card.held_row(mut m, at, heads, width) })
+    } else { m.boxed(style, { mut m => card.held_row(mut m, at, heads, width) }) }
+}
+fn Card.held_row(card: Card, mut m: Menu, at: u64, heads: Option<(str, str)>, width: f32) needs { draw.text.Measure } {
+    if heads is .Some(own) {
+        let ink = m.kit.c.overlay_quiet_ink
+        card.compared_row(mut m, "", own, .Label, (ink, ink))
+    }
+    card.line(mut m, at, width)
+}
+fn Card.compared_row(card: Card, mut m: Menu, label: str, cells: (str, str), role: draw.style.TypeRole, inks: (draw.style.ColourRole, draw.style.ColourRole)) needs { draw.text.Measure } {
+    m.row(m.kit.c.tooltip_value_gap) { mut m =>
+        m.boxed(grow(ui.flex.column(0.0)), { mut m => m.wrapped(label, m.kit.c.tooltip_font, m.kit.c.overlay_quiet_ink) })
+        m.boxed(ui.flex.Style { width: .Px(card.compared.0), align: .End, ..ui.flex.column(0.0) }, { mut m => m.text(cells.0, role, inks.0) })
+        m.boxed(ui.flex.Style { width: .Px(card.compared.1), align: .End, ..ui.flex.column(0.0) }, { mut m => m.text(cells.1, role, inks.1) })
+    }
+}
+fn Menu.pair_of(mut m: Menu, both: Both, role: draw.style.TypeRole) needs { draw.text.Measure } {
+    let (width, height, ink) = (m.kit.c.tooltip_row_flag_width, m.kit.c.tooltip_row_flag_height, m.kit.c.overlay_ink)
+    m.row(m.kit.c.tooltip_head_gap) { mut m =>
+        m.flag(both.from, width, height)
+        m.text(both.a, role, ink)
+        m.text(ARROW, role, m.kit.c.overlay_quiet_ink)
+        m.flag(both.to, width, height)
+        m.text(both.b, role, ink)
+    }
+}
+/// What stands at the right of a row, with its hour below it.
+fn Card.figure(card: Card, mut m: Menu, face: CardFace, hour: Option<str>) needs { draw.text.Measure } {
+    m.boxed(ui.flex.Style { align: .End, ..ui.flex.column(0.0) }) { mut m =>
+        m.row(m.kit.c.tooltip_head_gap) { mut m =>
+            if face.art is .Some(art) { m.small_art(art) }
+            if face.count is .Some(count) {
+                m.text(count, .Label, m.kit.c.overlay_quiet_ink)
+                m.boxed(ui.flex.Style { width: .Px(card.figures), align: .End, ..ui.flex.column(0.0) }, { mut m => m.text(face.text, face.role, face.ink) })
+            } else { m.face_words(face, 1) }
+        }
+        if hour is .Some(words) { m.text(words, .Label, m.kit.c.overlay_quiet_ink) }
+    }
+}
+fn Menu.face_words(mut m: Menu, face: CardFace, most: u32) needs { draw.text.Measure } {
+    if face.text.contains(COUNTED) { m.lines(face.text, face.role, face.ink, .Counted(most), m.kit.c.tooltip_accent_ink) } else if most == 1 { m.text(face.text, face.role, face.ink) } else { m.lines(face.text, face.role, face.ink, .Wrapped(most), face.ink) }
+}
+fn Menu.small_art(mut m: Menu, art: value.Art) { if art.is_flag() { m.flag(art, m.kit.c.tooltip_row_flag_width, m.kit.c.tooltip_row_flag_height) } else { m.inline_art(art, m.kit.c.tooltip_art_width, m.kit.c.tooltip_art_height) } }
+fn Card.line(card: Card, mut m: Menu, at: u64, width: f32) needs { draw.text.Measure } {
+    let row: view widget.core.TipRow = card.rows[at]
+    let own: view CardLine = card.lines[at]
+    let role = label_role(m.kit.c, row)
+    let ink = if row.strong || is_series(row) && !card.is_faint(at) { m.kit.c.overlay_ink } else { m.kit.c.overlay_quiet_ink }
+    if row.tip is .Comparison { figures, tones, .. } {
+        let (font, inks) = (m.kit.c.tooltip_value_font, (tone_ink(m.kit.c, tones.0), tone_ink(m.kit.c, tones.1)))
+        return card.compared_row(mut m, row.label, figures, font, inks)
+    }
+    if paired(row) is .Some(both) { return card.pair_line(mut m, at, both, width, role, ink) }
+    let (lead, start) = (card.lead(m.kit, row), card.start(m.kit, row))
+    let room = (width - start).max(0.0)
+    let (gap, value_gap) = (m.kit.c.tooltip_head_gap, m.kit.c.tooltip_value_gap)
+    let most = m.kit.c.tooltip_value_lines_count
+    m.row(gap) { mut m =>
+        if row.indent && row.label_icon is .None { m.space_x(m.kit.c.tooltip_swatch_size) }
+        if row.swatch is .Some(sample) {
+            let height = if card.key < m.kit.c.tooltip_swatch_size { m.kit.c.tooltip_key_height } else { m.kit.c.tooltip_swatch_size }
+            m.add(ui.flex.fixed(card.key, height), .Swatch { sample, radius: m.kit.c.tooltip_swatch_radius })
+        }
+        if own.face.art is .None { if row.art is .Some(flag) { m.flag(flag, m.kit.c.tooltip_row_flag_width, m.kit.c.tooltip_row_flag_height) } }
+        if row.label_icon is .Some(art) { m.inline_art(art, m.kit.c.tooltip_art_width, m.kit.c.tooltip_art_height) }
+        if start > lead { m.space_x(start - lead - gap) }
+        if own.figure <= 0.0 { m.boxed(grow(ui.flex.column(0.0)), { mut m => m.wrapped(row.label, role, ink) }) } else if row.label.is_empty() { m.boxed(grow(ui.flex.column(0.0)), { mut m => m.face_words(own.face, most) }) } else if own.label.min(own.word.max(room - value_gap - own.figure)) + value_gap + own.figure <= room {
+            m.boxed(grow(ui.flex.column(0.0)), { mut m => m.wrapped(row.label, role, ink) })
+            m.space_x((value_gap - gap - gap).max(0.0))
+            card.figure(mut m, own.face, own.hour)
+        } else {
+            // No room beside the label: the figure goes below it.
+            m.boxed(grow(ui.flex.column(0.0))) { mut m =>
+                m.wrapped(row.label, role, ink)
+                if own.face.count is .Some(_) { card.figure(mut m, own.face, own.hour) } else {
+                    m.face_words(own.face, most)
+                    if own.hour is .Some(hour) { m.text(hour, .Label, m.kit.c.overlay_quiet_ink) }
+                }
+            }
+        }
+    }
+}
+/// A row whose label or whose value are two names.
+fn Card.pair_line(card: Card, mut m: Menu, at: u64, both: Both, width: f32, role: draw.style.TypeRole, ink: draw.style.ColourRole) needs { draw.text.Measure } {
+    let row: view widget.core.TipRow = card.rows[at]
+    let own: view CardLine = card.lines[at]
+    let is_label = !(row.tip is .Pair(_))
+    if !is_label && row.label.is_empty() { return m.pair_of(both, role) }
+    let is_beside = own.width <= width
+    m.boxed(if is_beside { ui.flex.row(m.kit.c.tooltip_head_gap) } else { ui.flex.column(0.0) }) { mut m =>
+        if is_label { m.pair_of(both, role) } else { m.text(row.label, role, ink) }
+        if is_beside { m.filler() }
+        if !is_label { m.pair_of(both, role) } else if !own.face.text.is_empty() || own.hour is .Some(_) { card.figure(mut m, own.face, own.hour) }
+    }
+}
+fn Card.heading(card: Card, mut m: Menu, width: f32) needs { draw.text.Measure } {
+    let role = card.title_role(m.kit.c)
+    if card.dated is .Some(dated) {
+        m.row(m.kit.c.tooltip_value_gap) { mut m =>
+            m.text(dated.0, m.kit.c.tooltip_title_font, m.kit.c.overlay_ink)
+            if dated.1 is .Some(time) {
+                m.filler()
+                m.text(time, .Label, m.kit.c.overlay_quiet_ink)
+            }
+        }
+        return
+    }
+    if card.title_pair() is .Some(both) {
+        m.pair_of(both, role)
+        return card.under(mut m)
+    }
+    let all = card.pictures()
+    let art = card.pictures_width(m.kit.c)
+    let named = (card.head - art).min((width - art).max(0.0))
+    m.row(m.kit.c.tooltip_head_gap) { mut m =>
+        for own in all {
+            let size = card.picture_size(m.kit.c, own, all.len())
+            if own.is_flag() { m.flag(own, size.0, size.1) } else { m.inline_art(own, size.0, size.1) }
+        }
+        m.boxed(ui.flex.Style { width: .Px(named), ..ui.flex.column(0.0) }) { mut m =>
+            if card.chord() is .Some(chord) {
+                m.row(m.kit.c.tooltip_head_gap) { mut m =>
+                    m.text(card.title, role, m.kit.c.overlay_ink)
+                    m.keycaps(chord, .Menu, [])
+                }
+            } else if !card.title.is_empty() { m.wrapped(card.title, role, m.kit.c.overlay_ink) }
+            card.under(mut m)
+        }
+    }
+}
+fn Card.under(card: Card, mut m: Menu) needs { draw.text.Measure } { for line in card.subtitles { m.wrapped(line, .Label, m.kit.c.overlay_quiet_ink) } }
+
+// Showing it.
+
+/// A card from turn to turn. `made`: how it was measured last, nothing or one; `look`: with which design. `changes`: rises when it says something else.
+/// `kept`: how wide it was while it goes along a chart: there it doesn't become narrower with every hour.
+struct CardHeld {
+    key: draw.marks.Key
+    made: Vec<Card> = []
+    look: (u64, f32)
+    changes: u64 = 0
+    within: draw.marks.Rect = draw.marks.Rect {}
+    kept: Option<f32> = .None
+    is_pressable: bool = false
+    is_shown: bool = false
+    is_gliding: bool = false
+}
+/// The card that says what is under the pointer: `tip` as a widget answers it, unless it adds nothing to what is in sight (`tip.adds()`). `key`: another one for
+/// each that is shown at the same time. `at`: the mark, its widget, and for a ring what the card keeps clear of. `band`: how high the header of the widget is. Over
+/// a chart it goes with the pointer.
+///
+///     surfaces.card(key, tip, ui.popup.Marked { mark, within, hole: tip.hole, label: tip.label }, bar, router.pointer())
+///
+/// None is there while a menu or a dialog is open. While it says the same it costs a comparison of the tip, 0.3 us, and another one 30 us.
+pub fn Surfaces.card(mut s: Surfaces, key: draw.marks.Key, tip: widget.core.Tooltip, at: ui.popup.Marked, band: f32, pointer: Option<draw.marks.Point>) needs { draw.text.Measure, sys.maths.C, sys.maths.C64 } {
+    if s.kits.is_empty() || s.is_any_open(.None) { return }
+    if tip.click is .Some(click) { if click is .Hide | .Show { s.light_up(key.child("legend plate"), at.mark) } }
+    let own = key.child("hover card")
+    let place = s.cards.find_index { one => one.key == own }
+    let before: Option<CardHeld> = if place is .Some(k) { s.cards.try_remove(k) } else { .None }
+    let held = before ?? CardHeld { key: own, look: (0, 0.0) }
+    held.is_shown = true
+    held.is_pressable = tip.click is .Some(_)
+    s.put_card(mut held, tip, at, band, pointer)
+    s.cards.push(held)
+}
+fn Surfaces.put_card(mut s: Surfaces, mut held: CardHeld, tip: widget.core.Tooltip, at: ui.popup.Marked, band: f32, pointer: Option<draw.marks.Point>) needs { draw.text.Measure, sys.maths.C, sys.maths.C64 } {
+    let is_new = s.find(held.key) is .None || held.within != at.within
+    let window = s.window
+    let room = window.width() - s.kits[DIALOG_KIT].c.popover_edge * 2.0
+    let look = (s.look, s.scale)
+    let is_same = if held.made.is_empty() { false } else { held.look == look && held.made[0].room == room && held.made[0].tip == tip }
+    if !is_same {
+        held.made = [Card.new(s.kits[DIALOG_KIT], tip, room)]
+        held.look = look
+        held.changes += 1
+    }
+    let card: view Card = held.made[0]
+    if !card.is_headed() && card.rows.is_empty() { return }
+    let c: view draw.style.ChromeStyle = s.kits[DIALOG_KIT].c
+    let is_tracked = at.hole is .None && !card.rows.is_empty() && ui.popup.in_column(c, pointer, at) is .Some(_)
+    let width = card.width(c)
+    if is_tracked && !is_new { if held.kept is .Some(before) { if before >= width && before - width <= c.tooltip_value_gap { width = before } } }
+    let inner = window.inset(c.text_tooltip_edge)
+    let (pad_x, pad_y): (f32, f32) = if card.is_compact() { (c.text_tooltip_pad_x, c.text_tooltip_pad_y) } else { (0.0, 0.0) }
+    let how = How { sort: .Card, kit: DIALOG_KIT, pad_x, pad_y, most_height: .Some(inner.height()), radius: .Some(c.tooltip_radius), glass: .Hover, elevation: .Some(c.tooltip_elevation) }
+    let i = s.show(held.key, how, draw.marks.Stamp.of((held.changes, width, inner.width())), { mut m => card.fill(mut m, width, inner.width()) })
+    if is_new { s.all[i].since = s.now }
+    let (size, was) = (s.all[i].extent(), s.all[i].corner)
+    held.kept = if is_tracked { .Some(width) } else { .None }
+    held.within = at.within
+    if tip.names_all {
+        // What a legend leaves out hangs below its entry.
+        s.all[i].corner = ui.popup.title_tip_at(s.kits[DIALOG_KIT].c, draw.marks.Rect { x0: at.mark.x0 - s.kits[DIALOG_KIT].c.tooltip_pad_x, ..at.mark }, size, window)
+        return
+    }
+    let to = ui.popup.card_at(s.kits[DIALOG_KIT].c, pointer, at, band, size, window, !tip.inside)
+    // Over a chart it leaves the hours below the axis in sight.
+    if is_tracked && tip.hour is .Some(_) { to.y = to.y.min((at.mark.y1 - size.height).max(window.y0 + s.kits[DIALOG_KIT].c.text_tooltip_edge)) }
+    let next = if is_new { to } else { s.glided(was, to) }
+    held.is_gliding = next != to
+    s.all[i].corner = next
+}
+/// The next point on the way of a card that goes to another place.
+fn Surfaces.glided(s: Surfaces, from: draw.marks.Point, to: draw.marks.Point) -> draw.marks.Point needs { sys.maths.C } {
+    let kit: view Kit = s.kits[DIALOG_KIT]
+    let (x, y) = (to.x - from.x, to.y - from.y)
+    if kit.is_reduced || x.hypot(y) <= kit.c.control_stroke { return to }
+    let share = 1.0 - sys.maths.C.exp(-s.dt / kit.tokens.motion.scroll.seconds().max(std.f32.EPSILON))
+    draw.marks.Point { x: from.x + x * share, y: from.y + y * share }
+}
+/// A light behind an entry of a legend that can be pressed, for as long as it is said.
+fn Surfaces.light_up(mut s: Surfaces, key: draw.marks.Key, mark: draw.marks.Rect) {
+    let i = s.hold(key, How { sort: .Overlay, kit: PAGE_KIT })
+    s.all[i].plate = .Some(mark.inset(-s.kits[PAGE_KIT].c.tooltip_mark_gap))
+}
+/// What a card says, row by row, cut as it is cut in this window, also when none is shown: for an agent.
+pub fn Surfaces.card_printed(s: Surfaces, tip: widget.core.Tooltip) -> Vec<(str, str)> needs { draw.text.Measure } {
+    if s.kits.is_empty() { return [] }
+    let made = Card.new(s.kits[DIALOG_KIT], tip, s.window.width() - s.kits[DIALOG_KIT].c.popover_edge * 2.0)
+    [(made.rows[i].label.clone(), made.said[i].clone()) for i in 0..made.rows.len()]
+}

@@ -1,0 +1,798 @@
+"""What tools/blood/journey.py reckons from what was seen: each case fails when the rule that it is about is left out."""
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import time
+import types
+import unittest
+from unittest import mock
+
+import numpy
+
+sys.path[:0] = [str(Path(__file__).resolve().parent)]
+
+import journey
+
+
+class Marks(unittest.TestCase):
+    TEXT = "\n".join((
+        "battleplan: something else", "mark 1000000000 1004000000 12000000 7 turn drew 100 100 -", "mark 1010000000 1012000000 6000000 7 turn drew 101 100 layers",
+        "mark 1020000000 1023000000 9000000 7 turn drew 102 101 -", "mark 1025000000 1026000000 100 7 turn rests 102 101 -", "mark 900000000 1500000000 30000000 9 make a sweep of 5 hours", "mark 1 2 3"))
+
+    def test_cycles_become_milliseconds_of_the_thread(self):
+        marks = journey.marks_of(self.TEXT)
+        self.assertEqual(len(marks), 5)
+        self.assertAlmostEqual(marks[0][2], 4.0, places=3)
+        self.assertAlmostEqual(marks[4][2], 10.0, places=3)
+
+    def test_only_pictures_count_and_only_in_their_time(self):
+        marks = journey.marks_of(self.TEXT)
+        self.assertEqual([turn[2:] for turn in journey.turns_of(marks, 1.0, 1.03)], [(100, 100, ""), (101, 100, "layers"), (102, 101, "")])
+        self.assertEqual(len(journey.turns_of(marks, 1.005, 1.03)), 2)
+
+    def test_pictures_behind_the_asked_hour(self):
+        self.assertEqual(journey.behind([(0, 0, 100, 100, ""), (0, 0, 101, 100, ""), (0, 0, 102, 100, ""), (0, 0, 103, 103, "")]), [0, 1, 2, 0])
+        self.assertEqual(journey.behind([(0, 0, 100, 100, ""), (0, 0, 124, 124, ""), (0, 0, 148, 130, ""), (0, 0, 172, 130, "")]), [0, 0, 1, 2])
+        self.assertEqual(journey.behind([(0, 0, 100, 100, ""), (0, 0, 124, 50, "")]), [0, 2])
+
+    def test_a_picture_that_lacks_something_is_counted(self):
+        told = journey.pictures_told(journey.turns_of(journey.marks_of(self.TEXT), 1.0, 1.03))
+        self.assertEqual((told["count"], told["missing"], told["behind"][2]), (3, 1, 1))
+        self.assertAlmostEqual(told["own"][2], 4.0, places=3)
+
+    def test_a_plate_that_glides_behind_the_page_is_told_apart_from_it(self):
+        text = "\n".join((
+            "mark 1001000000 1009000000 9 7 turn drew 100 0 widget4 content", "mark 1010000000 1012000000 9 7 turn drew 100 0 - content", "mark 1020000000 1021000000 9 7 turn drew 100 0 - motion:bars.plate,menus",
+            "mark 1160000000 1161000000 9 7 turn drew 100 0 - motion:bars.plate", "mark 1170000000 1170000100 9 7 turn rests 100 0 - -"))
+        content, motion, names = journey.ends_of(journey.marks_of(text), 1.0, 1.2)
+        self.assertAlmostEqual(content, 0.012, places=6)
+        self.assertAlmostEqual(motion, 0.161, places=6)
+        self.assertEqual(names, ["bars.plate", "menus"])
+        self.assertEqual([turn[4] for turn in journey.turns_of(journey.marks_of(text), 1.0, 1.2)], ["widget4", "", "", ""])
+        self.assertEqual(journey.whole({"word": 0.03, "picture": 0.2, "first": 0.014, "content": content}), 0.014)
+        self.assertEqual(journey.whole({"word": 0.03, "picture": 0.2, "content": content, "moves": True}), 0.2)
+        self.assertEqual(journey.ends_of(journey.marks_of(self.TEXT), 1.0, 1.03)[0], None)
+
+    def test_the_waterfall_adds_up_what_lies_in_the_time(self):
+        falls = journey.waterfall(journey.marks_of(self.TEXT), 1.0, 1.1)
+        self.assertEqual(falls[0][4], "make a sweep of 5 hours")
+        self.assertAlmostEqual(falls[0][0], 0.1, places=6)
+        self.assertEqual((falls[1][4], falls[1][3]), ("turn", 4))
+
+
+class Whole(unittest.TestCase):
+    def test_a_layer_that_fades_in_after_the_map_is_ready_counts_until_it_stands(self):
+        for start in (0.6, 1.0, 1.5):
+            seen = film(3, 0.2)
+            for at, blocks in seen:
+                fraction = min(1, max(0, (at - start) / 0.3))
+                blocks[18:24, 32:42] = 20 if at < 0.2 else 90 + round(40 * fraction)
+            when, came = journey.settled(seen, 0, 3)
+            self.assertAlmostEqual(when, start + 0.3, delta=0.02, msg=start)
+            self.assertEqual(came["blocks"], 60)
+
+    def test_the_last_part_of_a_fade_can_fall_in_a_gap_between_pictures(self):
+        seen = []
+        for at, colour in [(0, 90), (0.5, 90), (0.7, 103), (0.8, 117), (1.4, 130)]:
+            blocks = numpy.full((36, 64, 3), 90, dtype=numpy.uint8)
+            blocks[18:24, 32:42] = colour
+            seen.append((at, blocks))
+        when, came = journey.settled(seen, 0, 3)
+        self.assertEqual(when, 1.4)
+        self.assertEqual(came["blocks"], 60)
+
+    def test_the_later_of_both_ends_counts(self):
+        self.assertEqual(journey.whole({"word": 0.2, "picture": 0.5}), 0.5)
+        self.assertEqual(journey.whole({"word": 0.7, "picture": 0.5}), 0.7)
+        self.assertIsNone(journey.whole({"word": None, "picture": 0.5}))
+
+    def test_the_end_of_a_moving_map_does_not_grow_with_the_film(self):
+        for come in (0.0, 0.03, 1.2, 2.9):
+            whole = [journey.settled(film(seconds, come), 0.0, seconds)[0] for seconds in (come + 2, come + 3, come + 4, come + 8)]
+            for one in whole:
+                self.assertAlmostEqual(one, come, delta=0.02, msg=f"{come}: {whole}")
+
+    def test_a_cloud_that_goes_on_after_a_hitch_has_not_come(self):
+        clouds = [one for one in film(6, 0.5, speed=3) if not 3.0 < one[0] < 3.25]
+        self.assertAlmostEqual(journey.settled(clouds, 0.0, 6)[0], 0.5, delta=0.02)
+
+    def test_a_cloud_that_jumps_because_the_program_stood_still_has_not_come(self):
+        for speed in (0.3, 0.6, 1.5):
+            clouds = [one for one in film(8, 0.5, speed=speed) if not any(gone < one[0] < gone + 0.5 for gone in (3.0, 5.0))]
+            self.assertAlmostEqual(journey.settled(clouds, 0.0, 8)[0], 0.5, delta=0.02, msg=speed)
+
+    def test_what_comes_last_stands_there_without_another_picture(self):
+        still = numpy.full((36, 64, 3), 90, dtype=numpy.uint8)
+        flag = still.copy()
+        flag[5:7, 5:7] = 200
+        self.assertAlmostEqual(journey.settled([(0.0, still), (0.01, still), (1.4, flag)], 0.0, 4)[0], 1.4, places=6)
+
+    def test_what_comes_last_is_told_with_its_place(self):
+        _, came = journey.settled(film(4, 1.2), 0.0, 4)
+        self.assertEqual(came["blocks"], 12)
+        self.assertEqual(came["box"], [0.312, 0.278, 0.375, 0.361])
+
+    def test_one_flag_is_seen_where_the_water_moves(self):
+        self.assertAlmostEqual(journey.settled(film(5, 1.5, flag=(slice(20, 22), slice(40, 41))), 0.0, 5)[0], 1.5, delta=0.02)
+
+    def test_a_single_icon_and_some_that_come_one_by_one_are_seen(self):
+        for many in (1, 6):
+            seen = film(5, 0.5, speed=0.5)
+            for at, blocks in seen:
+                for one in range(many):
+                    if at >= 2 + 0.12 * one:
+                        blocks[4 + 5 * one, 50] = 230
+            self.assertAlmostEqual(journey.settled(seen, 0.0, 5)[0], 2 + 0.12 * (many - 1), delta=0.02, msg=many)
+
+    def clicked(self, *things, seconds=5, about=None):
+        """A window that a click at 0 opens, and what comes besides: (when, where)."""
+        seen = film(seconds, 99, speed=0.5)
+        for at, blocks in seen:
+            for one, (come, place) in enumerate(things):
+                if at >= come:
+                    blocks[place] = 230 - 60 * (one % 2)
+        return journey.opened(seen, 0.0, seconds, about)
+
+    def test_what_the_map_does_by_itself_is_no_part_of_a_click(self):
+        window, counter = (0.3, (slice(8, 20), slice(5, 20))), (2.5, (slice(25, 27), slice(40, 42)))
+        self.assertAlmostEqual(self.clicked(window, counter)[0], 0.3, delta=0.02)
+
+    def test_a_window_that_comes_late_is_seen(self):
+        window, other = (slice(8, 20), slice(5, 20)), (slice(8, 14), slice(30, 40))
+        self.assertAlmostEqual(self.clicked((2.0, window))[0], 2.0, delta=0.02)
+        self.assertAlmostEqual(self.clicked((0.1, window), (2.0, other))[0], 2.0, delta=0.02)
+        self.assertAlmostEqual(self.clicked((0.1, window), (2.0, (slice(10, 11), slice(12, 13))))[0], 2.0, delta=0.02, msg="a flag in it")
+        self.assertIsNone(self.clicked((2.5, (slice(25, 27), slice(40, 42)))))
+
+    def test_what_comes_late_at_the_clicked_unit_counts_however_small(self):
+        paled, way = (0.1, (slice(2, 34), slice(20, 60))), (2.0, (slice(23, 24), slice(8, 9)))
+        self.assertAlmostEqual(self.clicked(paled, way)[0], 0.1, delta=0.02)
+        self.assertAlmostEqual(self.clicked(paled, way, about=[0.1, 0.6, 0.16, 0.7])[0], 2.0, delta=0.02)
+
+    def test_a_window_that_glides_is_there_from_its_first_picture_on(self):
+        steps = [(0.2 + one / 95, (slice(8, 20), slice(5, 9 + 2 * one))) for one in range(20)]
+        begins, _, glides = self.clicked(*steps)
+        self.assertAlmostEqual(begins, 0.2, delta=0.03)
+        self.assertAlmostEqual(glides, 0.4, delta=0.03)
+
+    def test_a_sign_that_turns_for_ever_is_not_the_end_of_a_window(self):
+        def picture(at):
+            blocks = numpy.full((36, 64, 3), 20, dtype=numpy.uint8)
+            if at >= 5:
+                blocks[10:25, 10:40] = 200
+            blocks[30, 20 + at % 4] = 255
+            return blocks
+
+        seen = [(at / 10, 50, picture(at)) for at in range(65)]
+        self.assertAlmostEqual(journey.last_change(seen, 0.0, False)[0], 6.4, places=6)
+        self.assertAlmostEqual(journey.last_change(seen, 0.0, True)[0], 0.5, places=6)
+
+
+def film(seconds, come, flag=(slice(10, 13), slice(20, 24)), speed=1.5):
+    """A map with clouds that drift and water that glitters, and one thing that comes: a picture each turn of a screen with 95 Hz."""
+    down, right = numpy.mgrid[0:36, 0:64]
+    chance, out = numpy.random.default_rng(1), []
+    for at in range(int(seconds * 95)):
+        now = at / 95
+        clouds = 90 + 45 * numpy.sin((right + now * speed) / 3) * numpy.cos((down - now) / 4)
+        blocks = numpy.repeat((clouds + chance.integers(-2, 3, clouds.shape))[:, :, None], 3, axis=2).astype(numpy.uint8)
+        if now >= come:
+            blocks[flag] = 230
+        out.append((now, blocks))
+    return out
+
+
+class Dropped(unittest.TestCase):
+    def test_a_turn_is_the_screens_own(self):
+        times = [0.0]
+        for at in range(190):
+            times.append(times[-1] + (0.0211 if at % 19 == 7 else 0.01053))
+        self.assertEqual(journey.dropped(times, 1 / 95), 10)
+        self.assertEqual(journey.dropped([at / 95 for at in range(50)], 1 / 95), 0)
+        self.assertEqual(journey.dropped([0, 0.1], 0.01), 9)
+
+    def test_a_picture_that_this_tool_took_too_late_was_shown(self):
+        self.assertEqual(journey.dropped([0, 0.01, 0.05], 0.01, [1, 1, 4]), 0)
+        self.assertEqual(journey.dropped([0, 0.01, 0.05], 0.01, [1, 1, 3]), 1)
+        self.assertEqual(journey.dropped([0, 0.02], 0.01, [9, 1]), 1)
+
+    def test_several_pictures_in_one_beat_cannot_fill_the_pause_beside_it(self):
+        front29 = [0, 7496.8, 10847.4, 12795.7, 15030.3, 17286, 46172.9, 51196.7, 55165.6, 57952.3, 62145.3, 66303.8]
+        front30 = [0, 3126.8, 6687.7, 8936, 12143, 15319.8, 44313.5, 50444.2, 54083.5, 56469, 60191.9, 62670.3]
+        held31 = [0, 10517.1, 21011.2, 31638.3, 42077.7, 52721.7, 89833, 103366, 108427, 112023, 115993, 126333.3]
+        for ends, expected in ((front29, 2), (front30, 2), (held31, 0)):
+            with self.subTest(ends=ends):
+                beat = 0.010527423939362039
+                marks = [(at / 1e6, at / 1e6, 0, 7, "turn drew 1 1 -") for at in ends]
+                lost = journey.dropped([0, 3 * beat], beat, [1, 3])
+                row = dict(do="play", since=1, began=0, ended=marks[-1][1], turn=beat * 1000, dropped=lost, together=2)
+                self.assertEqual(journey.with_marks([row], marks)[0]["dropped"], expected)
+
+    def test_kept_fast_play_counts_whole_beats_after_adding_the_parts(self):
+        row = dict(step="play", do="play", began=0, ended=0.04, since=0.04, turn=10, dropped=0, together=7, of_turns=4, a_second=150, gap=14)
+        lines = [f"mark {ms * 1000000} {ms * 1000000} 0 7 turn drew 1 1 -" for ms in (0, 2, 16, 18, 32, 34, 36, 38)]
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)
+            (path / "program.log").write_text("\n".join(lines))
+            (path / "rows.json").write_text(json.dumps([row]))
+            [again] = journey.again(path)
+            self.assertEqual(again["dropped"], 1)
+            self.assertIn("dropped about 1 of 4", journey.cell(again))
+            (path / "rows.json").write_text(json.dumps([again]))
+            self.assertEqual(journey.again(path), [again])
+            (path / "rows.json").write_text(json.dumps([{**row, "dropped": 2}]))
+            self.assertEqual(journey.again(path)[0]["dropped"], 2)
+
+
+class Clicked(unittest.TestCase):
+    WINDOW, MARK = {"window": [0.17, 0.25, 0.47, 1.0]}, {"mark": [-0.03, -0.04, 0.03, 0.04]}
+
+    @staticmethod
+    def after(*changed):
+        """The film of three seconds behind a click that has changed these blocks."""
+        out = [(at, blocks.copy()) for at, blocks in film(3, 9)]
+        for at, blocks in out[60:]:
+            for part in changed:
+                blocks[part] = 220
+        return out
+
+    def test_moving_water_opens_nothing(self):
+        for expects in (self.WINDOW, self.MARK):
+            self.assertIsNotNone(journey.unanswered(expects, set(), self.after(), (0.6, 0.6)))
+
+    def test_only_what_is_meant_counts(self):
+        state, marked = (slice(9, 36), slice(11, 30)), (slice(20, 23), slice(37, 40))
+        self.assertIsNone(journey.unanswered(self.WINDOW, set(), self.after(state), (0.6, 0.6)))
+        self.assertIsNone(journey.unanswered(self.MARK, set(), self.after(marked), (0.6, 0.6)))
+        self.assertIsNotNone(journey.unanswered(self.MARK, set(), self.after(state), (0.6, 0.6)))
+        self.assertIsNotNone(journey.unanswered(self.WINDOW, set(), self.after(marked), (0.6, 0.6)))
+
+    def test_the_quickest_answer_counts_too(self):
+        marked = (slice(20, 23), slice(37, 40))
+        for come in (0.02, 0.05, 0.1, 0.3):
+            seen, before = film(3, 9), film(1, 9)[0][1]
+            for at, blocks in seen:
+                if at >= come:
+                    blocks[marked] = before[marked] + 45
+            self.assertIsNone(journey.unanswered(self.MARK, set(), journey.with_before(before, seen, 0.0), (0.6, 0.6)), come)
+        self.assertIsNotNone(journey.unanswered(self.MARK, set(), journey.with_before(film(1, 9)[0][1], film(3, 9), 0.0), (0.6, 0.6)))
+
+    def test_a_pale_mark_counts_when_the_pictures_come_slowly(self):
+        marked = (slice(20, 23), slice(37, 40))
+        slow = [one for at, one in enumerate(film(3, 9)) if at % 12 == 1]
+        before = film(1, 9)[0][1]
+        self.assertIsNotNone(journey.unanswered(self.MARK, set(), journey.with_before(before, slow, 0.0), (0.6, 0.6)))
+        for at, blocks in slow:
+            if at >= 0.1:
+                blocks[marked] = before[marked] + 16
+        self.assertIsNone(journey.unanswered(self.MARK, set(), journey.with_before(before, slow, 0.0), (0.6, 0.6)))
+
+    def test_a_cloud_does_not_stay(self):
+        for speed in (0.5, 1, 1.5):
+            clouds = [one for one in film(5, 9, speed=speed) if not 2.0 < one[0] < 2.3]
+            self.assertEqual(int(journey.stayed(clouds).sum()), 0, speed)
+
+    def test_a_window_of_the_page_has_a_name(self):
+        self.assertIsNone(journey.unanswered({"names": "dialog Land Battle"}, {"dialog Land Battle", "row x"}, None, (0, 0)))
+        self.assertIsNotNone(journey.unanswered({"names": "dialog Land Battle"}, {"row x"}, None, (0, 0)))
+
+
+class LetGo(unittest.TestCase):
+    def test_what_stays_open_is_seen(self):
+        before = numpy.full((36, 64, 3), 90, dtype=numpy.uint8)
+        window = before.copy()
+        window[9:36, 11:30] = 20
+        self.assertTrue(journey.still_open(Clicked.WINDOW, set(), before, window, (0.6, 0.6)))
+        self.assertFalse(journey.still_open(Clicked.WINDOW, set(), before, before + 5, (0.6, 0.6)))
+        self.assertTrue(journey.still_open({"names": "dialog Land"}, {"dialog Land Battle"}, before, before, (0, 0)))
+        self.assertFalse(journey.still_open({"names": "dialog Land"}, {"row x"}, before, before, (0, 0)))
+
+
+class Asked(unittest.TestCase):
+    """`Flight.ready` with a program that is made up: it has something to do for `answers` questions."""
+
+    @staticmethod
+    def flight(answers, lacks=(None,), reports=(), bodies=(), pictures=()):
+        asked, left, states, reports, bodies = [], list(answers), list(lacks), list(reports), list(bodies)
+
+        class Agent:
+            def send(self, name, **given):
+                asked.append((name, given))
+
+            def take(self, _, limit=200):
+                said = left.pop(0) if left else None
+                return time.perf_counter(), {"ok": True} if said is None else {"ok": False, "error": {"details": {"waiting": said if isinstance(said, list) else [{"title": "Map", "reason": said}]}}}
+
+            def ask(self, name, **given):
+                asked.append((name, given))
+                return {"location": "map", "page": {"widgets": [{"body": bodies.pop(0) if bodies else "picture"}]}}
+
+        one = object.__new__(journey.Flight)
+        one.agent, one.patience, one.behind, one.began, one.named, one.is_behind, one.alone, one.works, one.at_once = Agent(), 5, 0, time.perf_counter(), None, False, None, False, False
+        one.screen = types.SimpleNamespace(pictures=list(pictures), quiet=lambda *_: True)
+        one.rows, one.begin, one.note = [], lambda **_: None, lambda step, **row: one.rows.append(row)
+        one.map_lacks, one.opens = lambda: reports.pop(0) if reports else None, lambda: states.pop(0) if len(states) > 1 else states[0]
+        return one, asked
+
+    def test_no_question_stays_open(self):
+        one, asked = self.flight(["flags"] * 5)
+        self.assertLess(one.ready(time.perf_counter(), False, heard=False)["word"], 1)
+        self.assertEqual({given["timeout"] for name, given in asked if name == "app_wait"}, {0})
+        self.assertLess(journey.PAUSE, 0.05)
+
+    def test_a_brief_start_cannot_prove_when_the_map_is_whole(self):
+        one, _ = self.flight([])
+        row = one.ready(time.perf_counter(), True, heard=False, behind=journey.BRIEF)
+        self.assertIsNotNone(row["word"])
+        self.assertIsNone(journey.whole(row))
+        self.assertIn("incomplete", journey.doubt({**row, "lacks": "same"}))
+        self.assertIn("incomplete", journey.cell({**row, "do": "start", "window": 0.1}))
+
+    def test_more_is_asked_only_when_the_reason_is_new(self):
+        one, asked = self.flight(["flags"] * 9 + ["layers"] * 9, reports=["loaded False"] * 2)
+        waited = one.ready(time.perf_counter(), False, heard=False)["waited"]
+        self.assertEqual([why for _, why in waited], ["Map: flags [loaded False]", "Map: layers [loaded False]"])
+        self.assertLessEqual(sum(name == "app_state" for name, _ in asked), 4)
+
+    def test_the_report_confirms_the_word_and_does_not_move_it(self):
+        one, _ = self.flight(["flags"], reports=["loaded False"] + ["the layers are late"] * 20)
+        row = one.ready(time.perf_counter(), False, heard=False)
+        self.assertLess(row["word"], 0.2)
+        self.assertGreater(row["sure"], row["word"] + journey.STEADY + 10 * journey.PAUSE)
+
+    def test_a_yes_between_two_noes_is_none(self):
+        one, _ = self.flight(["flags", None, None, "portraits"])
+        row = one.ready(time.perf_counter(), False, heard=False)
+        self.assertEqual(len(row["waited"]), 2)
+        self.assertGreater(row["word"], row["waited"][1][0])
+
+    def test_a_yes_of_an_empty_window_is_none(self):
+        one, _ = self.flight([], ["no recording yet", "no recording yet", None])
+        row = one.ready(time.perf_counter(), False, heard=False)
+        self.assertEqual([why for _, why in row["waited"]], ["no recording yet"])
+        self.assertGreater(row["word"], journey.PAUSE)
+
+
+class Background(unittest.TestCase):
+    """Rust's app says `the map` and `the analytics in the background` in one answer; ours says nothing of the latter."""
+    WORKS = {"title": "Analytics", "reason": "BattlePlan is bringing this recording's analytics up to date in the background."}
+    MAP = {"title": "Map", "reason": "the map is still loading"}
+
+    def test_the_start_ends_when_the_map_stands(self):
+        one, _ = Asked.flight([[self.MAP, self.WORKS]] * 3 + [[self.WORKS]] * 60)
+        row = one.ready(time.perf_counter(), True, heard=False)
+        self.assertEqual([why for _, why in row["waited"]], ["Map: the map is still loading [None]"])
+        self.assertLess(row["word"] - row["waited"][0][0], 10 * journey.PAUSE)
+        one.background({"name": "work"})
+        self.assertTrue(one.rows[0]["named"])
+        self.assertGreater(one.rows[0]["word"], row["word"] + journey.STEADY)
+
+    def test_a_widget_that_shows_only_that_work_does_not_stand(self):
+        one, _ = Asked.flight([[self.WORKS]] * 30, bodies=[journey.UPDATING] * 5)
+        row = one.ready(time.perf_counter(), False, heard=False)
+        self.assertEqual(len(row["waited"]), 1)
+        self.assertGreater(row["word"], 4 * journey.PAUSE)
+
+    def test_a_program_that_names_no_such_work_is_told_so(self):
+        one, _ = Asked.flight([])
+        one.background({"name": "work"})
+        self.assertEqual((one.rows[0]["named"], one.rows[0]["word"]), (False, None))
+        row = {"step": "work", "do": "background", **one.rows[0]}
+        self.assertEqual(journey.cell(row), "the program names none")
+        self.assertIn("ended at 26.3 s: make a sweep", journey.cell({**row, "under_way": (26.3, "make a sweep")}))
+
+    def test_what_a_widget_waits_for_is_no_work_behind_the_start(self):
+        one, _ = Asked.flight([[{"title": "Stability"}, self.WORKS]] * 5 + [[self.WORKS]] * 3, bodies=[journey.UPDATING] * 5)
+        self.assertGreater(one.ready(time.perf_counter(), False, heard=False)["word"], 4 * journey.PAUSE)
+        one.background({"name": "work"})
+        self.assertEqual((one.rows[0]["named"], one.rows[0]["word"]), (False, None))
+
+    def test_work_that_never_ends_is_told_so(self):
+        one, _ = Asked.flight([[self.WORKS]] * 400)
+        one.patience = 0.5
+        one.background({"name": "work"})
+        self.assertIsNone(one.rows[0]["word"])
+        self.assertIn("not done after", journey.cell({"step": "work", "do": "background", **one.rows[0]}))
+
+    def test_the_counter_in_the_side_bar_is_no_part_of_a_step(self):
+        still = numpy.full((36, 64, 3), 90, dtype=numpy.uint8)
+        now = time.perf_counter()
+        def picture(at, part, value):
+            blocks = still.copy()
+            blocks[part] = value
+            much = int((blocks != still).any(axis=2).sum()) * 144
+            return types.SimpleNamespace(at=now + at, changed=much, aside=much if part[1].stop <= 10 else 0, blocks=blocks)
+        flag, counter = (slice(5, 8), slice(30, 33)), (slice(33, 34), slice(1, 9))
+        seen = [picture(0.01, flag, 90), picture(0.1, flag, 200)]
+        for at in range(1, 30):
+            seen.append(picture(0.1 + 0.05 * at, counter, 100 + 5 * at))
+            seen[-1].blocks[flag] = 200
+        for on_map in (True, False):
+            one, _ = Asked.flight([[self.WORKS]] * 60, pictures=seen)
+            one.behind = 1.8
+            row = one.ready(now, on_map, heard=False)
+            self.assertTrue(row["aside"])
+            self.assertAlmostEqual(row["picture"], 0.1, delta=0.02, msg=on_map)
+
+    def test_what_ran_when_the_map_stood_comes_from_the_marks(self):
+        marks = [(10.0, 60.0, 1.0, 7, "job campaign"), (12.0, 36.0, 1.0, 7, "make a sweep"), (12.0, 15.0, 1.0, 7, "flags"), (17.0, 50.0, 1.0, 7, "make another"), (15.9, 40.0, 1.0, 7, "turn drew 1 1 -")]
+        self.assertEqual(journey.under_way(marks, 16.0, 16.5, 10.0), (26.0, "make a sweep"))
+        self.assertEqual(journey.under_way(marks, 16.0, 18.0, 10.0), (40.0, "make another"))
+        self.assertIsNone(journey.under_way(marks[:1] + marks[2:3], 16.0, 18.0, 10.0))
+        rows = [{"step": "s", "of": "s", "do": "start", "since": 10.0, "word": 6.0, "picture": 5.0}, {"step": "w", "of": "w", "do": "background", "since": 10.0, "word": None, "named": False}, {"step": "p", "of": "p", "do": "pages", "since": 16.5, "word": 1.0}]
+        self.assertEqual(journey.with_marks(rows, marks)[1]["under_way"], (26.0, "make a sweep"))
+        self.assertEqual(journey.with_marks(rows[:2], marks)[1]["under_way"], (40.0, "make another"))
+
+    def test_start_and_first_looks_are_one_sum(self):
+        start, work, look = {"do": "start", "of": "s", "word": 2.0, "picture": 1.0}, {"do": "background", "of": "w", "word": 44.0, "named": True}, {"do": "pages", "of": "first look", "word": 3.0, "picture": 3.5}
+        self.assertEqual(journey.in_all([start, work, look, look]), 51.0)
+        self.assertEqual(journey.in_all([start, {**work, "named": False, "word": None}, look, look]), 9.0)
+        self.assertEqual(journey.in_all([start, look, look, work]), 9.0)
+        self.assertIsNone(journey.in_all([start, {**look, "word": None}]))
+        self.assertIsNone(journey.in_all([start, {**look, "fault": "no button"}]))
+        self.assertIsNone(journey.in_all([start]))
+
+    def test_at_once_the_pages_come_before_the_wait(self):
+        steps = json.loads(journey.SCRIPT.read_text(encoding="utf-8"))["steps"]
+        self.assertEqual([step["do"] for step in journey.ordered(steps, False)][:3], ["start", "background", "pages"])
+        self.assertEqual([step["name"] for step in journey.ordered(steps, True)][:4], ["start until the whole map stands", "first look", "work behind the start", "second look"])
+        self.assertEqual(len(journey.ordered(steps, True)), len(steps))
+
+
+class Cameras(unittest.TestCase):
+    @staticmethod
+    def flight(camera):
+        one = object.__new__(journey.Flight)
+        one.camera = lambda: camera
+        return one
+
+    def test_a_wheel_that_lost_notches_is_a_fault(self):
+        step, high = {"ends": [0, 200]}, {"x": 1, "z": 1, "height": 3000}
+        self.assertNotIn("fault", self.flight({"x": 2, "z": 1, "height": 150}).moved(high, "the wheel", step))
+        self.assertIn("height 900", self.flight({"x": 2, "z": 1, "height": 900}).moved(high, "the wheel", step)["fault"])
+        self.assertIn("did not move", self.flight(high).moved(high, "the wheel", step)["fault"])
+
+
+class Recordings(unittest.TestCase):
+    SCRIPT = {"recordings": {"uk8": {"stack": "uk"}, "grown": {"captured": "one/recording", "stack": "plain", "grows": True, "only": ["start", "close"]}, "old": {"captured": "old.battleplan", "stack": "uk"}}}
+
+    def test_each_name_has_its_file_and_its_content(self):
+        home = Path("home")
+        self.assertEqual(journey.recording_of("uk8", self.SCRIPT, home, home), (home / "inputs" / "uk8.battleplan", "uk", ()))
+        self.assertEqual(journey.recording_of("a/b.battleplan", self.SCRIPT, home, home, "navy"), (Path("a/b.battleplan"), "navy", ()))
+
+    def test_one_that_grows_is_flown_from_a_copy(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.dict(os.environ, {"BATTLEPLAN_CAPTURES": folder}):
+            there = Path(folder) / "one" / "recording"
+            there.mkdir(parents=True)
+            with self.assertRaises(journey.Refused):
+                journey.recording_of("grown", self.SCRIPT, Path(folder) / "out", Path("home"))
+            (there / "Campaign.battleplan").write_bytes(b"held")
+            path, stack, only = journey.recording_of("grown", self.SCRIPT, Path(folder) / "out", Path("home"))
+            self.assertEqual((path.read_bytes(), stack, only), (b"held", "plain", ("start", "close")))
+            self.assertNotIn(there, path.parents)
+            self.assertEqual(journey.recording_of("old", self.SCRIPT, Path(folder) / "out", Path("home"))[0], Path(folder) / "old.battleplan")
+
+            def written(path, to):
+                path.write_bytes(path.read_bytes() + b"more")
+                Path(to).write_bytes(b"torn")
+            with mock.patch("shutil.copyfile", written), self.assertRaises(journey.Refused):
+                journey.recording_of("grown", self.SCRIPT, Path(folder) / "out", Path("home"))
+
+
+class Ends(unittest.TestCase):
+    def test_a_short_kept_start_is_incomplete_when_judged_again(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.kept(folder, "start", film(1, 0.1), 1)
+            row = {"step": "start", "do": "start", "moves": True, "word": 0.5}
+            (Path(folder) / "rows.json").write_text(json.dumps([row]))
+            [again] = journey.again(Path(folder))
+            self.assertIsNone(journey.whole(again))
+            self.assertIn("incomplete", journey.doubt(again))
+
+    def test_a_stalled_pan_is_seen_from_the_start_through_the_last_picture(self):
+        with tempfile.TemporaryDirectory() as folder:
+            seen = film(6, 0.5)
+            for at, blocks in seen:
+                if at >= 3.5:
+                    blocks[10:14, 30:34] = 230
+                if at >= 5:
+                    blocks[20:24, 40:44] = 230
+            self.kept(folder, "pan", seen, 6)
+            (Path(folder) / "rows.json").write_text(json.dumps([{"step": "pan", "word": None}]))
+            [(name, found, holds, _)] = journey.ends(Path(folder), lengths=(2, 3))
+            self.assertEqual(name, "pan")
+            self.assertAlmostEqual(found[2], 0.5, delta=0.02)
+            self.assertAlmostEqual(found[6], 5, delta=0.02)
+            self.assertIsNone(holds)
+
+    @staticmethod
+    def kept(folder, name, seen, end):
+        numpy.savez_compressed(Path(folder) / f"{name}.npz", since=0.0, end=end, times=[at for at, _ in seen], blocks=numpy.stack([blocks for _, blocks in seen]))
+
+    def test_an_end_that_moves_with_the_film_is_told(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.kept(folder, "still", film(6, 0.5), 6)
+            late = film(6, 0.5)
+            for at, blocks in late:
+                if at >= 4:
+                    blocks[20:24, 40:44] = 230
+            self.kept(folder, "late", late, 6)
+            self.kept(folder, "short", film(2, 0.5), 2)
+            self.assertEqual([(name, holds) for name, _, holds, _ in journey.ends(Path(folder))], [("late", False), ("still", True)])
+            (Path(folder) / "rows.json").write_text(json.dumps([{"step": "late", "word": 2.5}]))
+            self.assertEqual([(name, holds) for name, _, holds, _ in journey.ends(Path(folder))], [("late", True), ("still", True)])
+
+
+class Beside(unittest.TestCase):
+    def test_a_thin_route_marks_every_cell_it_crosses_including_the_edge(self):
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            ours, other = root / "ours", root / "other"
+            size = journey.CELL
+            picture = numpy.zeros((2 * size + 1, 5 * size + 1, 3), dtype=numpy.uint8)
+            for path in (ours, other):
+                path.mkdir()
+                (path / "rows.json").write_text(json.dumps([{"step": "route", "do": "press"}]))
+                Image.fromarray(picture).save(path / "route.png")
+                picture[size + 1, :, 1] = 80
+            [row] = journey.beside(ours, other, {})
+            self.assertEqual(row["beside"]["blocks"], 6)
+            self.assertEqual(len(row["beside"]["places"]), 6)
+            self.assertIn("not looked at", journey.doubt(row))
+            with Image.open(ours / "beside" / "route.png") as sheet:
+                for column in range(6):
+                    self.assertEqual(sheet.getpixel((column * size, size))[:3], (255, 60, 60))
+
+    def test_every_icon_that_never_comes_is_told_with_its_place(self):
+        ours = film(1, 9)[0][1]
+        for many in (1, 2, 3, 9):
+            rust = ours.copy()
+            for at in range(many):
+                rust[3 * at + 1, 6 * at + 2] = 240
+            row = {"beside": journey.apart(ours, rust)}
+            self.assertEqual(row["beside"]["blocks"], many)
+            self.assertIn(f"{many} block", journey.doubt(row))
+            self.assertEqual("at 0.039 0.042" in journey.doubt(row), many <= 3)
+        self.assertIsNone(journey.doubt({"beside": journey.apart(ours, ours)}))
+
+    def test_an_icon_is_found_wherever_it_lies(self):
+        ours = numpy.full((432, 768, 4), (60, 80, 130, 255), dtype=numpy.uint8)
+        for aside in range(journey.CELL):
+            rust = ours.copy()
+            down, right = numpy.ogrid[:12, :12]
+            rust[200 + aside:212 + aside, 300 + aside:312 + aside][(down - 5.5) ** 2 + (right - 5.5) ** 2 < 36] = (200, 60, 50, 255)
+            self.assertGreater(journey.apart(journey.cells(ours), journey.cells(rust))["blocks"], 0, aside)
+
+    def test_what_was_not_flown_there_was_not_held(self):
+        camera = {"camera": {"x": 1, "z": 1, "height": 150}}
+        self.assertIsNone(journey.ends_elsewhere(camera, {"camera": {"x": 9, "z": 1, "height": 160}}))
+        self.assertIsNone(journey.ends_elsewhere({}, {}))
+        for other, says in ((None, "no such step"), ({"fault": "no window came"}, "no window came"), ({"camera": {"x": 1, "z": 1, "height": 900}}, "height 150, there at 900")):
+            self.assertIn(says, journey.ends_elsewhere(camera, other))
+            self.assertIn(says, journey.doubt({"beside": {"blocks": None, "why": journey.ends_elsewhere(camera, other)}}))
+
+    def test_what_lacks_something_is_not_whole(self):
+        row = {"step": "look: Navy", "of": "look", "do": "pages", "word": 0.01, "picture": 0.012}
+        for more, says in (({}, "12 ms"), ({"beside": {"blocks": 40}}, "not looked at"), ({"beside": {"blocks": 40}, "lacks": "same"}, "12 ms"), ({"beside": {"blocks": 1}}, "not looked at"), ({"beside": {"blocks": 2}, "lacks": "ten sea icons"}, "NOT WHOLE: ten sea icons")):
+            self.assertTrue(journey.cell({**row, **more}).startswith(says), more)
+            self.assertEqual(len(journey.misses(Judge.SCRIPT, [{**row, "beside": {"blocks": 0}, **more}])), 0 if says == "12 ms" else 1, more)
+
+
+class Judge(unittest.TestCase):
+    SCRIPT = {"moves": {"longest": 8, "most": 4, "dropped": 0, "behind": 0, "missing": 0, "filled": 0.95}, "steps": [{"name": "look", "goal": 0.016}, {"name": "zoom", "goal": 0.3}, {"name": "end", "goal": 0.1}]}
+
+    def rows(self, **zoom):
+        turns = {"count": 9, "own": [1, 3.9, 7.9], "passed": [1, 2, 3], "behind": [0, 0, 0], "missing": 0}
+        return [{"step": "look: Navy", "of": "look", "do": "pages", "since": 1.0, "word": 0.01, "picture": 0.012, "beside": {"blocks": 0}}, {"step": "zoom", "of": "zoom", "do": "wheel", "since": 2.0, "word": 0.1, "picture": 0.2, "a_second": 60, "gap": 20, "dropped": 0, "turns": turns, **zoom},
+                {"step": "end", "of": "end", "do": "close", "seconds": 0.05}]
+
+    def test_everything_kept(self):
+        self.assertEqual(journey.misses(self.SCRIPT, self.rows()), [])
+
+    def test_what_was_never_looked_at_is_not_kept(self):
+        self.assertIn("no picture marks", journey.misses(self.SCRIPT, self.rows(turns=None))[0])
+        self.assertIn("beside", journey.misses(self.SCRIPT, self.rows()[1:])[0])
+        self.assertIn("too late for 9 of 300 turns", journey.misses(self.SCRIPT, self.rows(together=9, of_turns=300))[0])
+
+    def test_a_fast_program_can_fill_every_beat_even_when_the_tool_is_late(self):
+        marks = [(ms / 1000, ms / 1000, 1, 7, "turn drew 1 1 -") for ms in range(0, 41, 2)]
+        for captured, late in (([0, 1, 10, 20, 30, 40], 0), ([0, 1, 2, 3, 4, 40], 3)):
+            with self.subTest(captured=captured):
+                flight = mock.Mock()
+                flight.machine.system_times.return_value = [0]
+                flight.programs.worked.return_value = 0
+                flight.ready.return_value = {"since": 0.04}
+                flight.screen.turn = 0.01
+                flight.screen.pictures = [types.SimpleNamespace(at=ms / 1000, changed=1, pictures=10 if ms == 40 else 1) for ms in captured]
+                with mock.patch.object(time, "perf_counter", side_effect=[0, 0.04, 0.04]):
+                    journey.Flight.moving(flight, {}, lambda: None)
+                rows = self.rows(**flight.note.call_args.kwargs)
+                journey.with_marks([rows[1]], marks)
+                self.assertEqual(rows[1]["dropped"], 0)
+                missed = journey.misses(self.SCRIPT, rows)
+                if late:
+                    self.assertIn("about 3 of 4 turns", missed[0])
+                else:
+                    self.assertEqual(missed, [])
+
+    def test_marks_of_another_clock_are_refused(self):
+        row = {"step": "zoom", "do": "pages", "since": 100.0, "word": 1.0}
+        self.assertEqual(journey.with_marks([dict(row)], [(100.2, 100.7, 1.0, 7, "read")])[0]["waterfall"][0][4], "read")
+        with self.assertRaises(journey.Refused):
+            journey.with_marks([dict(row)], [(1.7e9, 1.7e9 + 5, 1.0, 7, "read")])
+
+    def test_each_goal_can_be_missed(self):
+        turns = self.rows()[1]["turns"]
+        for given in ({"word": None}, {"picture": 0.31}, {"dropped": 1}, {"turns": {**turns, "own": [1, 3, 8.1]}}, {"turns": {**turns, "own": [1, 4.1, 7]}}, {"turns": {**turns, "behind": [0, 0, 1]}},
+                      {"turns": {**turns, "missing": 1}}, {"fault": "the camera did not move by the wheel"}):
+            self.assertEqual(len(journey.misses(self.SCRIPT, self.rows(**given))), 1, given)
+
+    def test_a_send_of_another_thread_that_holds_up_the_hand_over_is_told(self):
+        beat, usual = 0.0105, [(at * 0.0105, at * 0.0105 + 0.0095, 0.2, 7, "hand-over") for at in range(20)]
+        self.assertEqual(journey.handed_over(usual, 0, 1, beat)[0], 0)
+        held = [*usual, (0.3, 0.348, 0.2, 7, "hand-over"), (2.0, 2.1, 0.2, 7, "hand-over")]
+        self.assertEqual([round(one, 3) for one in journey.handed_over(held, 0, 1, beat)], [1, 48])
+        self.assertIsNone(journey.handed_over([(0, 1, 1, 7, "turn drew 1 1 -")], 0, 1, beat))
+        row = {"step": "play", "do": "play", "since": 0.9, "began": 0.0, "ended": 0.9, "turn": 10.5}
+        self.assertEqual(journey.with_marks([row], held)[0]["handed"][0], 1)
+        self.assertIn("48 ms", journey.misses(self.SCRIPT, self.rows(handed=[1, 48.0]))[0])
+        self.assertEqual(journey.misses(self.SCRIPT, self.rows(handed=[0, 10.0])), [])
+
+    def test_a_picture_is_told_by_part(self):
+        lines = [f"mark {at * 10_000_000} {at * 10_000_000 + 2_000_000} {9_400_000} 7 turn drew 5 5 - clock" for at in range(100)]
+        lines += [f"mark {at * 10_000_000} {at * 10_000_000} 0 7 parts hour {4_700_000 if at != 7 else 47_000_000} lines 2350000" for at in range(100)]
+        marks = journey.marks_of("\n".join(lines))
+        told = journey.parts_told(journey.parts_of(marks, 0, 1))
+        self.assertEqual([round(one, 2) for one in told["all"]], [1.5, 1.5, 10.5])
+        self.assertEqual([(row[0], round(row[2], 2), round(row[5], 2)) for row in told["parts"]], [("hour", 1.0, 2.8), ("lines", 0.5, 0.5)])
+        self.assertEqual((round(told["dearest"][0][0], 1), told["dearest"][0][1][0][1]), (10.5, "hour"))
+        self.assertIsNone(journey.parts_told(journey.parts_of(journey.marks_of(lines[0]), 0, 1)))
+
+    def test_a_program_that_makes_too_few_pictures_with_nobody_who_holds_it_is_told(self):
+        lines = "\n".join(f"mark {at * 5_000_000} {at * 5_000_000 + 2_000_000} 9400000 7 turn drew 5 5 - clock" for at in range(200))
+        row = {"step": "zoom: play", "of": "zoom", "do": "free", "since": 0.0, "began": 0.0, "ended": 1.0, "word": 0.0, "picture": 0.0}
+        rows = journey.with_marks([row], journey.marks_of(lines))
+        self.assertEqual(round(rows[0]["made"]), 200)
+        self.assertIn("200 pictures a second", journey.cell(rows[0]))
+        self.assertEqual([one for one in journey.misses(self.SCRIPT, rows) if "nobody who holds" in one], ["zoom: play: 200 pictures a second with nobody who holds the program, goal 250"])
+        self.assertEqual([one for one in journey.misses(self.SCRIPT, [{**rows[0], "made": 251.0}]) if "nobody who holds" in one], [])
+
+    def test_a_program_that_sleeps_while_something_moves_is_told(self):
+        def flown(*pictures):
+            """A mark list of pictures: (how long the program slept before it, how long it took), in ms."""
+            now, out = 0.0, []
+            for slept, took in pictures:
+                now += slept / 1000
+                out += [(now, now, 0.0, 7, "room"), (now, now + took / 1000, took, 7, "turn drew 5 5 - content")]
+                now += took / 1000
+            return out
+        late = flown((0, 3), (0, 3.4), (11.3, 5), (0, 6))
+        self.assertEqual([round(one, 1) for one in journey.slept_away(late, 0, 1, 0.0105)], [1, 11.3])
+        self.assertEqual(journey.slept_away(flown((0, 3), (7, 3), (3, 16), (0, 3)), 0, 1, 0.0105), [0, 0])
+        self.assertEqual(journey.slept_away([*late, (0.007, 0.05, 1.0, 9, "round")], 0, 1, 0.0105), [0, 0])
+        self.assertIsNone(journey.slept_away([(0, 1, 1, 7, "turn drew 1 1 -")], 0, 1, 0.0105))
+        row = {"step": "play", "do": "play", "since": 0.9, "began": 0.0, "ended": 0.9, "turn": 10.5}
+        self.assertEqual(journey.with_marks([row], late)[0]["slept"][0], 1)
+        self.assertIn("slept", "".join(journey.misses(self.SCRIPT, self.rows(slept=[2, 11.3], dropped=1))))
+        self.assertNotIn("slept", "".join(journey.misses(self.SCRIPT, self.rows(slept=[1, 11.3], dropped=1))))
+        self.assertEqual(journey.misses(self.SCRIPT, self.rows(slept=[2, 11.3])), [])
+
+    def test_what_is_lost_in_a_jump_of_the_tool_is_told_apart(self):
+        beat = 0.01
+        times = [at * beat for at in range(100) if at not in (31, 32, 70)]
+        self.assertEqual(journey.dropped(times, beat), 3)
+        self.assertEqual(journey.dropped_behind([0.301], times, beat), 2)
+        self.assertEqual(journey.dropped_behind([0.301, 0.65], times, beat), 3)
+        self.assertEqual(journey.dropped_behind([0.05], times, beat), 0)
+
+    def test_a_thread_of_the_driver_that_stands_low_is_told(self):
+        low = journey.misses(self.SCRIPT, self.rows(drivers=[("nvoglv64.dll", 0), ("nvoglv64.dll", 2), ("nvwgf2umx.dll", -1)]))
+        self.assertEqual(len(low), 1)
+        self.assertIn("2 of 3 threads", low[0])
+        self.assertEqual(journey.misses(self.SCRIPT, self.rows(drivers=[("nvoglv64.dll", 2), ("amdihk64.dll", 15)])), [])
+        modules = [(0x1000, r"C:\app\battleplan.exe"), (0x9000, r"C:\Windows\System32\DriverStore\FileRepository\nv\nvoglv64.dll"), (0xF000, r"C:\Windows\System32\ntdll.dll")]
+        self.assertEqual([journey.drivers.of_driver(journey.drivers.begun_in(at, modules)) for at in (0x500, 0x1500, 0x9500, 0xF100)], [False, False, True, False])
+
+    def test_what_moves_behind_a_click_has_to_fill_the_beats(self):
+        beat = 0.01
+        drew = lambda *ends: [(end - 0.002, end, 1.0, 1, "turn drew 5 5 - motion:bars.plate") for end in ends]
+        whole_ = [at * beat for at in range(1, 18)]
+        self.assertEqual(journey.filled(drew(*whole_), 0, beat), 1)
+        self.assertAlmostEqual(journey.filled(drew(*(at for at in whole_ if at not in (0.09, 0.12))), 0, beat), 1 - 2 / 11, places=1)
+        self.assertEqual(journey.filled(drew(*(at + (0.003 if at == 0.1 else 0) for at in whole_)), 0, beat), 1)
+        self.assertIsNone(journey.filled(drew(0.02), 0, beat))
+        missed = journey.misses(self.SCRIPT, [{**self.rows()[0], "filled": 0.7}])
+        self.assertEqual(len(missed), 1)
+        self.assertIn("70 %", missed[0])
+
+    def test_the_script_names_only_steps_that_can_be_flown(self):
+        script = json.loads(journey.SCRIPT.read_text(encoding="utf-8"))
+        self.assertEqual([step["do"] for step in script["steps"] if not callable(getattr(journey.Flight, step["do"], None))], [])
+        self.assertEqual(len({step["name"] for step in script["steps"]}), len(script["steps"]))
+        self.assertTrue(all(step["goal"] > 0 for step in script["steps"] if step["do"] != "background"))
+        kinds = {step["do"] for step in script["steps"]}
+        self.assertTrue(all(kinds >= set(one.get("only", ())) and one["stack"] for one in script["recordings"].values()))
+        self.assertEqual([step["name"] for step in script["steps"] if step["do"] in ("ground", "division", "row") and "expects" not in step], [])
+
+    def test_the_table_has_a_column_for_each_flight(self):
+        lines = journey.table([("ours", self.rows()), ("Rust", self.rows()[:1])]).splitlines()
+        self.assertEqual(lines[0], "| step | ours | Rust |")
+        self.assertEqual(lines[2], "| look: Navy | 12 ms | 12 ms |")
+        self.assertTrue(lines[4].endswith("| - |"))
+        self.assertEqual(len(lines), 5)
+        self.assertIn("Rust", journey.table([("ours", self.rows()), ("Rust", self.rows()[1:])]).splitlines()[-1])
+
+    def test_flights_with_other_numbers_of_threads_are_not_held_against_each_other(self):
+        of = lambda count: [{**row, "threads": count} for row in self.rows()]
+        self.assertEqual(journey.table([("ours", of(16)), ("old", self.rows())]).splitlines()[0], "| step | ours (16 threads) | old |")
+        with self.assertRaises(journey.Refused):
+            journey.table([("ours", of(4)), ("Rust", of(16))])
+
+    def test_a_program_flies_with_all_threads_whatever_the_shell_says(self):
+        shell = {"BLOOD_THREADS": "4", "BLOOD_JOBS": "4", "PATH": "p"}
+        self.assertEqual(journey.threads_of(shell, 0), ({"PATH": "p"}, os.cpu_count()))
+        self.assertEqual(journey.threads_of(shell, 8), ({"PATH": "p", "BLOOD_THREADS": "8"}, 8))
+
+    def test_a_flight_of_another_card_than_the_one_asked_for_is_refused(self):
+        large, small = "NVIDIA GeForce RTX 5090 (Vulkan, DiscreteGpu)", "AMD Radeon(TM) Graphics (Vulkan, IntegratedGpu)"
+        self.assertEqual(journey.card_of([(0, 1, 0, 1, "take"), (1, 1, 0, 2, f"drawn by: {small}")]), small)
+        self.assertIsNone(journey.card_of([(0, 1, 0, 1, "take")]))
+        self.assertIsNone(journey.other_card(large, {}))
+        self.assertIsNone(journey.other_card(None, {"WGPU_POWER_PREF": "high"}))
+        self.assertIsNone(journey.other_card(small, {"WGPU_POWER_PREF": "low"}))
+        self.assertIsNone(journey.other_card(small, {"WGPU_ADAPTER_NAME": "radeon"}))
+        self.assertIn(large, journey.other_card(large, {"WGPU_POWER_PREF": "LOW"}))
+        self.assertIn(large, journey.other_card(large, {"WGPU_ADAPTER_NAME": "Radeon", "WGPU_POWER_PREF": "low"}))
+        self.assertIn("doesn't say", journey.other_card(None, {"WGPU_POWER_PREF": "low"}))
+
+    def test_drag_previous_hour_and_lagging_layer_are_identified_by_frame_and_layer(self):
+        script = {"moves": {"longest": 8, "most": 4, "dropped": 0, "behind": 0, "missing": 0}, "steps": [{"name": "drag", "goal": 10.0}]}
+        clean = [f"mark {(1000 + i * 10) * 1000000} {(1000 + i * 10 + 2) * 1000000} 2000000 1 turn drew {100 + i} {100 + i} borders={100 + i},counters={100 + i}" for i in range(188)]
+        row_ok = {"step": "drag", "of": "drag", "do": "line", "word": 1.0, "picture": 1.0, "dropped": 0, "turns": journey.pictures_told(journey.turns_of(journey.marks_of("\n".join(clean)), 0.0, 10.0))}
+        self.assertEqual(journey.misses(script, [row_ok]), [])
+
+        stale = list(clean)
+        stale[32] = f"mark {(1000 + 32 * 10) * 1000000} {(1000 + 32 * 10 + 2) * 1000000} 2000000 1 turn drew 132 131 borders=132,counters=131"
+        row_stale = {"step": "drag", "of": "drag", "do": "line", "word": 1.0, "picture": 1.0, "dropped": 0, "turns": journey.pictures_told(journey.turns_of(journey.marks_of("\n".join(stale)), 0.0, 10.0))}
+        missed = journey.misses(script, [row_stale])
+        self.assertEqual(len(missed), 2, missed)
+        for line in missed:
+            self.assertIn("frame 32", line)
+            self.assertIn("asked 132", line)
+            self.assertIn("shown 131", line)
+            self.assertIn("counters=131", line)
+
+        layer_lag = list(clean)
+        layer_lag[40] = f"mark {(1000 + 40 * 10) * 1000000} {(1000 + 40 * 10 + 2) * 1000000} 2000000 1 turn drew 140 140 borders=140,counters=139"
+        row_layer = {"step": "drag", "of": "drag", "do": "line", "word": 1.0, "picture": 1.0, "dropped": 0, "turns": journey.pictures_told(journey.turns_of(journey.marks_of("\n".join(layer_lag)), 0.0, 10.0))}
+        missed_layer = journey.misses(script, [row_layer])
+        self.assertEqual(len(missed_layer), 2, missed_layer)
+        self.assertTrue(all("frame 40" in line and "counters=139" in line for line in missed_layer), missed_layer)
+
+        blank = list(clean)
+        blank[32] = f"mark {(1000 + 32 * 10) * 1000000} {(1000 + 32 * 10 + 2) * 1000000} 2000000 1 turn drew 132 0 -"
+        row_blank = {"step": "drag", "of": "drag", "do": "line", "word": 1.0, "picture": 1.0, "dropped": 0, "turns": journey.pictures_told(journey.turns_of(journey.marks_of("\n".join(blank)), 0.0, 10.0))}
+        missed_blank = journey.misses(script, [row_blank])
+        self.assertGreaterEqual(len(missed_blank), 1, missed_blank)
+        self.assertTrue(any("frame 32" in line and "shown 0" in line for line in missed_blank), missed_blank)
+
+        absent = list(clean)
+        absent[15] = f"mark {(1000 + 15 * 10) * 1000000} {(1000 + 15 * 10 + 2) * 1000000} 2000000 1 turn drew 115 115 borders=115"
+        row_absent = {"step": "drag", "of": "drag", "do": "line", "word": 1.0, "picture": 1.0, "dropped": 0, "turns": journey.pictures_told(journey.turns_of(journey.marks_of("\n".join(absent)), 0.0, 10.0))}
+        missed_absent = journey.misses(script, [row_absent])
+        self.assertEqual(len(missed_absent), 1, missed_absent)
+        self.assertIn("frame 15", missed_absent[0])
+        self.assertIn("counters=missing", missed_absent[0])
+
+        row_empty = {"step": "drag", "of": "drag", "do": "line", "word": 1.0, "picture": 1.0, "dropped": 0, "turns": journey.pictures_told(journey.turns_of(journey.marks_of(""), 0.0, 10.0))}
+        missed_empty = journey.misses(script, [row_empty])
+        self.assertEqual(len(missed_empty), 1, missed_empty)
+        self.assertIn("no picture marks recorded", missed_empty[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

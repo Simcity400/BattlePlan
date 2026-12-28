@@ -1,0 +1,74 @@
+/// The running game for the two checks against it, `dev movement-oracle` and `dev ship-name-witness`: found, opened only to look, and its
+/// content mounted as the launcher has it.
+namespace recorder.tools
+
+linear struct RunningGame { probe: recorder.session.Probe, tables: exe.tables.Tables, words: exe.sites.FixedWords }
+
+/// Opens the only game that runs. `nothing` is what to say when none does, and `check` is what a build whose places aren't proven
+/// withholds, such as `the movement oracle`.
+fn RunningGame.find(nothing: str, check: str) -> RunningGame needs { recorder.session.Helping } fails { publish.Failed } {
+    let process = open_only(nothing)?
+    let prepared = try exe.tables.Tables.from_executable(process.path)
+    match move prepared {
+        .Err(refused) => {
+            let why = recorder.session.words_for(process.path, refused)
+            process.close()
+            fail failed("Cannot prepare game tables: $why")
+        }
+        .Ok(installed) => {
+            let probed = try recorder.session.Probe.of(move process)
+            match move probed {
+                .Err(unprobed) => {
+                    if unprobed is .Withheld { why } { fail failed("$check is withheld: $why") }
+                    fail failed(unprobed.text())
+                }
+                .Ok(probe) => {
+                    let words = installed.tables.fixed_words()
+                    let exe.tables.Installed { tables, .. } = move installed
+                    RunningGame { probe: move probe, tables, words }
+                }
+            }
+        }
+    }
+}
+/// A game that ends just when it is opened is looked for again.
+priv fn open_only(nothing: str) -> publish.games.Process needs { recorder.session.Helping } fails { publish.Failed } {
+    loop {
+        match publish.games.choose_game(publish.games.game_processes()?) {
+            .Nothing => fail failed(nothing)
+            .Several(games) => fail failed(games.text({ at => publish.games.local_clock(at) }))
+            .One(found) => {
+                let opened = publish.games.Process.open_game(found, .Look)?
+                if move opened is .Some(process) { return move process }
+            }
+        }
+    }
+}
+fn RunningGame.close(move own: RunningGame) needs { recorder.session.Helping } {
+    let RunningGame { probe, .. } = move own
+    probe.close()
+}
+
+/// Mounts and hashes what the launcher has enabled.
+fn RunningGame.content(own: RunningGame, user_dir: str, folders: sys.process.Folders) -> (content.layers.Mount, content.layers.Gathered) needs { recorder.session.Helping } fails { publish.Failed } {
+    let .Some(game_dir) = own.probe.game_dir() else { fail failed("game executable has no folder") }
+    let options = content.layers.GatherOptions { game_dir, user_dir: user_dir.clone(), cache_dir: recorder.session.cache_dir(folders)?, dlc_order: .None }
+    let gathered = try content.layers.gather(options)
+    match move gathered {
+        .Err(failure) => fail failed(failure.why)
+        .Ok(made) => {
+            let (mount, found) = move made
+            mount.words = content.script.Vocabulary.of(own.tables)
+            (move mount, move found)
+        }
+    }
+}
+/// The folders and archives that the game says it has mounted, the topmost first.
+fn RunningGame.mounts(own: RunningGame) -> Vec<Vec<u8>> needs { recorder.session.Helping } fails { engine.memory.Refused } {
+    let mounts: Vec<Vec<u8>> = []
+    provide { recorder.session.GameMemory(own.probe.process), exe.sites.Sites.Installed(own.probe.located, own.words), engine.memory.Known.Nothing } { engine.deploy.read_search_path(mut mounts)? }
+    mounts
+}
+
+/// The player's own folder, unless somebody names another.
+fn user_folder_of(given: Option<str>) -> str needs { recorder.session.Helping } fails { publish.Failed } { if given is .Some(own) { own.clone() } else { recorder.session.usual_user()? } }

@@ -1,0 +1,602 @@
+/// The preview in the export dialog: the picture of its hour, and over it the map and the widgets of the frame as places that can be chosen, pulled elsewhere, made larger at their edges and
+/// moved with the keyboard. Below it stand the line and a bar with what can be added, arranged and taken back.
+///
+/// Nothing here asks for a picture. What is seen of it, the outlines, the button that puts the framing back and the words below it are drawn by hand in two boxes of the dialog, so that
+/// another hour builds nothing.
+namespace app.dialogs
+
+const PREVIEW: str = "Preview"
+const PREVIEW_UNAVAILABLE: str = "Preview Unavailable"
+const PREPARING: str = "Preparing The Preview"
+const RESET_FRAMING: str = "Reset Framing"
+const ARRANGE: str = "Arrange"
+const FILL_FRAME: str = "Fill The Frame"
+const WHOLE_PAGE: str = "Whole Page"
+const BESIDE_MAP: str = "Beside The Map"
+const IN_CORNERS: str = "In The Corners"
+const BY_HAND: str = "By Hand"
+
+fn frame_key() -> draw.marks.Key { export_key("preview") }
+/// The box over all of the preview, and the one for the words below it.
+priv fn over_key() -> draw.marks.Key { export_key("over preview") }
+priv fn caption_key() -> draw.marks.Key { export_key("caption") }
+fn failed_key() -> draw.marks.Key { export_key("preview failed") }
+priv fn reset_key() -> draw.marks.Key { export_key("reset framing") }
+priv fn handle_key(id: settings.pages.PlacementId, at: u64) -> draw.marks.Key { tile_key(id).child(("edge", at)) }
+
+/// What of a widget is held: all of it, or some of its edges. `from`: where it was pressed.
+@derive(Copy)
+priv struct TileHold { id: settings.pages.PlacementId, edges: Option<settings.export.Edges>, from: draw.marks.Point }
+/// How the frame would look if it were let go now. `boards` holds that, or nothing when nothing would change; `onto`: the widget that it would change places with.
+struct TileLift { boards: Vec<settings.export.Board>, laid: Vec<settings.export.Laid>, onto: Option<settings.pages.PlacementId>, by: draw.marks.Point, at: draw.marks.Point, revision: u64 }
+/// What is kept of the preview while the dialog is open. `frame`: where it lies in the window. `wheel`: how much of a notch the wheel over the map has turned. `pointed`: the widget whose
+/// row in the settings is pointed at. `lift` holds one or nothing.
+struct ViewHeld {
+    laid_for: u64 = std.u64.MAX
+    frame: draw.marks.Rect = draw.marks.Rect {}
+    held: Option<TileHold> = .None
+    lift: Vec<TileLift> = []
+    pan_from: Option<draw.marks.Point> = .None
+    wheel: f32 = 0.0
+    pointed: Option<settings.pages.PlacementId> = .None
+    open_menu: Option<ExportMenu> = .None
+    stamp: draw.marks.Stamp
+    caption: str = ""
+    caption_of: (u32, u32, i32)
+}
+fn ViewHeld.new() -> ViewHeld { ViewHeld { stamp: draw.marks.Stamp { bits: 0 }, caption_of: (0, 0, std.i32.MIN) } }
+
+// Where things lie. The frame has pixels of its own; the preview shows them smaller.
+
+priv fn ViewHeld.scale(v: ViewHeld, job: settings.export.Job) -> f32 { v.frame.width() / std.num.max(job.config.width, 1).to_f32() }
+priv fn ViewHeld.on_screen(v: ViewHeld, job: settings.export.Job, rect: settings.pages.Rect) -> draw.marks.Rect {
+    let s = v.scale(job)
+    draw.marks.Rect.from_size(v.frame.x0 + rect.x * s, v.frame.y0 + rect.y * s, rect.w * s, rect.h * s)
+}
+priv fn ViewHeld.pixel(v: ViewHeld, job: settings.export.Job, at: draw.marks.Point) -> [f32; 2] {
+    let s = v.scale(job).max(std.f32.MIN_POSITIVE)
+    [(at.x - v.frame.x0) / s, (at.y - v.frame.y0) / s]
+}
+/// How far something was pulled, in parts of the frame.
+priv fn ViewHeld.share(v: ViewHeld, by: draw.marks.Point) -> [f32; 2] { [by.x / v.frame.width().max(1.0), by.y / v.frame.height().max(1.0)] }
+/// The largest box of the job's shape in a room.
+priv fn fitted(width: f32, height: f32, size: [u32; 2]) -> (f32, f32) {
+    let aspect = std.num.max(size[0], 1).to_f32() / std.num.max(size[1], 1).to_f32()
+    let wide = width.min(height * aspect).max(1.0)
+    (wide.floor(), (wide / aspect).floor())
+}
+fn tile_title(fm: Form, id: settings.pages.PlacementId) -> str {
+    if id == settings.export.MAP_TILE && fm.job.shows_map() { return app.bars.CAMPAIGN_MAP }
+    if fm.job.framed.board.tile(id) is .Some(tile) { fm.app.pages().title(tile.placement) } else { "" }
+}
+/// Whether it can be made larger and smaller: something else lies in the frame, and it is not the map with everything on it.
+priv fn is_resizable(laid: settings.export.Laid, id: settings.pages.PlacementId) -> bool {
+    let count = laid.widgets.len() + (if laid.map.is_some() { 1u64 } else { 0u64 })
+    if count <= 1 { return false }
+    if id != settings.export.MAP_TILE { return true }
+    let .Some(map) = laid.map else { return true }
+    !laid.widgets.all({ own => own.1.x + own.1.w <= map.x + map.w && own.1.y + own.1.h <= map.y + map.h })
+}
+priv const SIDES: [settings.export.Edges; 8] = [
+    settings.export.Edges { left: true }, settings.export.Edges { right: true }, settings.export.Edges { top: true }, settings.export.Edges { bottom: true },
+    settings.export.Edges { left: true, top: true }, settings.export.Edges { right: true, top: true }, settings.export.Edges { left: true, bottom: true }, settings.export.Edges { right: true, bottom: true },
+]
+/// The strip along an edge, or the box at a corner, that it is taken hold of by.
+fn handle_box(rect: draw.marks.Rect, edges: settings.export.Edges, reach: f32) -> draw.marks.Rect {
+    let half = reach * 0.5
+    let (left, right) = strip(edges.left, edges.right, rect.x0, rect.x1, half)
+    let (top, bottom) = strip(edges.top, edges.bottom, rect.y0, rect.y1, half)
+    draw.marks.Rect.of(left, top, right.max(left), bottom.max(top))
+}
+priv fn strip(is_first: bool, is_last: bool, low: f32, high: f32, half: f32) -> (f32, f32) { if is_first { (low - half, low + half) } else if is_last { (high - half, high + half) } else { (low + half, high - half) } }
+fn cursor_of(edges: settings.export.Edges) -> window.Cursor {
+    let (is_across, is_down) = (edges.left || edges.right, edges.top || edges.bottom)
+    if is_across && !is_down { return .ResizeHorizontal }
+    if is_down && !is_across { return .ResizeVertical }
+    if edges.left == edges.top { .ResizeNorthWestSouthEast } else { .ResizeNorthEastSouthWest }
+}
+/// The button that puts the map back into its frame, at the map's upper left corner; nothing when there is nothing to put back.
+priv fn ViewHeld.reset_box(v: ViewHeld, fm: Form, laid: settings.export.Laid, c: draw.style.ChromeStyle) -> Option<draw.marks.Rect> {
+    let map = laid.map?
+    if !fm.job.framing_changed() { return .None }
+    let at = v.on_screen(fm.job, map)
+    let side = draw.controls.icon_button_size(c, .Regular).hit
+    .Some(draw.marks.Rect.from_size(at.x0 + c.export_tile_pad, at.y0 + c.export_tile_pad, side, side))
+}
+
+// In the dialog.
+
+/// The failed preview has a title, a reason when it can be shown in words and a row of buttons.
+priv fn failure_height(m: app.menus.Menu, why: str) -> f32 needs { draw.text.Measure } {
+    let c = m.kit.c
+    let menu = m.kit.menu
+    let title = m.kit.tokens.type_scale.get(.BodyStrong).line_height
+    let buttons = draw.controls.button_size(c, m.kit.density, .Small)
+    let height = title + c.menu_item_gap + buttons.height
+    if ui.controls.short_reason(why) is .Some(reason) {
+        let room = c.picker_height - menu.pad_x * 2.0f32 - menu.icon - menu.gap
+        let style = m.kit.tokens.type_scale.get(.Label)
+        let lines = ui.form.wrap(reason, style, room.max(1.0f32), std.u32.MAX, false)
+        height += c.menu_item_gap + lines.len().to_f32() * style.line_height
+    }
+    height.max(menu.icon) + menu.pad_y * 2.0f32
+}
+
+fn ExportHeld.editor(mut e: ExportHeld, mut m: app.menus.Menu, fm: Form, width: f32, height: f32) needs { draw.text.Measure } {
+    let c = m.kit.c.clone()
+    let gap = c.popover_gap
+    let (wide, high) = fitted(width, height - c.line_height - gap - c.export_bar_height - gap, fm.job.size())
+    // With very little room the frame can be shorter than a line of text. Put the notice in the flow, with the controls below it.
+    let preparing = fm.picture().is_none() && fm.is_drawing()
+    let notice = if fm.no_preview() is .Some(why) { failure_height(m, why) } else { c.menu_icon_size.max(m.kit.tokens.type_scale.get(.BodyStrong).line_height) }
+    let no_room = high < notice + gap + gap || wide < c.picker_height + gap + gap
+    if no_room && (preparing || fm.no_preview().is_some()) && !(fm.job.shows_map() && needed(fm.job.framed.camera).is_some()) {
+        let room = height + c.export_preview_pad + c.export_preview_pad
+        m.scroll(export_key("preview notice"), room) { mut m =>
+            m.boxed(ui.flex.Style { padding: ui.flex.sides(c.export_preview_pad, gap), ..ui.flex.column(gap) }) { mut m =>
+                if fm.no_preview() is .Some(why) {
+                    e.preview_failure(mut m, why)
+                } else {
+                    m.status(export_key("preparing"), ui.controls.Status { title: PREPARING, tone: .Busy }, false)
+                }
+                e.line_row(mut m, fm, width)
+                e.bar(mut m, fm, width)
+            }
+        }
+        return
+    }
+    m.marked(pane_style(c, gap), .Plate(app.menus.Plate { fill: app.menus.tint(c.overlay_ground), radius: 0.0 })) { mut m =>
+        e.frame(mut m, fm, wide, high)
+        e.line_row(mut m, fm, width)
+        e.bar(mut m, fm, width)
+    }
+}
+/// The picture by itself, for an export that runs or is over.
+fn ExportHeld.still(mut e: ExportHeld, mut m: app.menus.Menu, fm: Form, width: f32, height: f32) needs { draw.text.Measure } {
+    let c = m.kit.c.clone()
+    let (wide, high) = fitted(width, height, fm.job.size())
+    m.marked(pane_style(c, 0.0), .Plate(app.menus.Plate { fill: app.menus.tint(c.overlay_ground), radius: 0.0 }), { mut m => e.frame(mut m, fm, wide, high) })
+}
+priv fn pane_style(c: draw.style.ChromeStyle, gap: f32) -> ui.flex.Style { app.menus.grow(app.menus.centred(ui.flex.Style { padding: ui.flex.sides(c.export_preview_pad, c.export_preview_pad), ..ui.flex.column(gap) })) }
+priv const OVER: ui.flex.Style = ui.flex.Style { position: .Loose, inset: ui.flex.NO_MARGIN }
+
+priv fn ExportHeld.frame(mut e: ExportHeld, mut m: app.menus.Menu, fm: Form, width: f32, height: f32) needs { draw.text.Measure } {
+    let has_picture = fm.picture().is_some()
+    let asks: Option<Needed> = if fm.job.shows_map() { needed(fm.job.framed.camera) } else { .None }
+    let hit = app.menus.Hit { said: ui.spoken.holder(.GenericContainer, ""), sense: ui.route.Sense.HOVER }
+    let _ = m.hit(frame_key(), hit, ui.flex.Style { position: .Holder, ..ui.flex.fixed(width, height) }) { mut m =>
+        if !has_picture || asks.is_some() { m.add(OVER, .Hatch { radius: 0.0 }) }
+        if asks is .Some(own) {
+            centred_plate(mut m) { mut m =>
+                m.boxed(ui.flex.Style { align: .Middle, ..ui.flex.column(m.kit.c.popover_gap) }) { mut m =>
+                    m.boxed(ui.flex.row(m.kit.c.menu_item_gap)) { mut m =>
+                        m.icon(.Alert, m.kit.menu.icon, m.kit.c.warning_mark)
+                        m.text(own.title, .BodyStrong, m.kit.c.overlay_ink)
+                    }
+                    e.acts.on(m.button(export_key("needs"), app.menus.Button { label: own.action.clone(), kind: .Primary }), .AskFollow)
+                }
+            }
+        } else if !has_picture && fm.is_drawing() {
+            centred_plate(mut m) { mut m =>
+                m.boxed(ui.flex.row(m.kit.c.popover_gap)) { mut m =>
+                    spinner(mut m)
+                    m.text(PREPARING, .BodyStrong, m.kit.c.overlay_ink)
+                }
+            }
+        } else if fm.no_preview() is .Some(why) {
+            centred_plate(mut m, { mut m => m.boxed(ui.flex.Style { width: .Px(m.kit.c.picker_height), ..ui.flex.column(0.0) }, { mut m => e.preview_failure(mut m, why) }) })
+        }
+        m.keyed(over_key(), OVER, { mut m => m.add(ALL_OF_IT, .Own(draw.marks.Stamp { bits: 1 })) })
+    }
+}
+priv fn ExportHeld.preview_failure(mut e: ExportHeld, mut m: app.menus.Menu, why: str) needs { draw.text.Measure } {
+    let status = ui.controls.failure(PREVIEW_UNAVAILABLE, app.bars.TRY_AGAIN, why)
+    m.status(failed_key(), status, false)
+    e.acts.on(ui.controls.action_key(failed_key()), .Tell(.Preview))
+    if app.bars.FailureDetail.of(status) is .Some(detail) { e.acts.on(ui.controls.toggle_key(failed_key()), .Details(detail)) }
+}
+fn spinner(mut m: app.menus.Menu) { m.add(ui.flex.fixed(m.kit.c.menu_icon_size, m.kit.c.menu_icon_size), .Spinner) }
+priv fn centred_plate(mut m: app.menus.Menu, build: (mut app.menus.Menu) -> ()) {
+    m.boxed(app.menus.centred(OVER)) { mut m =>
+        let c = m.kit.c
+        let plate = app.menus.Plate { fill: app.menus.tint(c.overlay_ground), line: app.menus.tint(c.overlay_edge), radius: m.kit.tokens.radius.get(c.overlay_radius) }
+        m.marked(ui.flex.Style { padding: ui.flex.sides(c.popover_gap, c.popover_gap), ..ui.flex.column(0.0) }, .Plate(plate), { mut m => build(mut m) })
+    }
+}
+
+priv fn ExportHeld.bar(mut e: ExportHeld, mut m: app.menus.Menu, fm: Form, width: f32) needs { draw.text.Measure } {
+    let c = m.kit.c.clone()
+    let exported = fm.app.export()
+    m.boxed(ui.flex.Style { width: .Px(width), height: .Px(c.export_bar_height), ..ui.flex.row(c.menu_item_gap + c.menu_item_gap) }) { mut m =>
+        e.acts.on(m.button(ExportMenu.Add.trigger(), app.menus.Button { label: app.bars.ADD_WIDGET, icon: .Some(.Plus) }), .Open(.Add))
+        if e.arrangements(fm) is .Some(shown) { e.chip(mut m, .Arrange, shown, ARRANGE, e.view.open_menu == .Some(.Arrange), .None) }
+        e.acts.on(m.icon_button(export_key("undo"), app.menus.IconButton { icon: .Undo, label: app.menus.UNDO, availability: draw.controls.Availability.held_if(!exported.can_undo(), "") }), .Tell(.Undo))
+        e.acts.on(m.icon_button(export_key("redo"), app.menus.IconButton { icon: .Redo, label: REDO, availability: draw.controls.Availability.held_if(!exported.can_redo(), "") }), .Tell(.Redo))
+        m.filler()
+        if fm.is_drawing() { spinner(mut m) }
+        // Another hour changes these words without a build: they end where they stand now, and begin where they have to.
+        if width > c.export_result_width + c.export_date_width { m.keyed(caption_key(), ui.flex.fixed(m.width(caption_of(fm), .Label), m.kit.tokens.type_scale.get(.Label).line_height), { mut m => m.add(ALL_OF_IT, .Own(draw.marks.Stamp { bits: 2 })) }) }
+    }
+}
+priv fn caption_of(fm: Form) -> str { "${size_text(fm.job.size())} · ${value.date.format_date_time(fm.shown_hour())}" }
+
+/// The ways to lay the frame out, for its menu.
+fn Form.ways(fm: Form) -> Vec<(settings.export.Arrange, str)> {
+    if fm.job.shows_map() { return [(.Beside, BESIDE_MAP), (.Corners, IN_CORNERS)] }
+    if fm.job.target is .Page(_) { [(.Grid, FILL_FRAME), (.Page, WHOLE_PAGE)] } else { [(.Grid, FILL_FRAME)] }
+}
+fn Form.is_by_hand(fm: Form) -> bool { fm.job.framed.board.hand.contains(fm.job.config.shape) }
+/// Which of them is used now; nothing when there is nothing to arrange.
+priv fn ExportHeld.arrangements(e: ExportHeld, fm: Form) -> Option<str> {
+    let arrange = fm.job.framed.board.arrange
+    let least: u64 = if fm.job.shows_map() { 1 } else { 2 }
+    if e.laid[0].widgets.len() < least && !fm.is_by_hand() && !(arrange is .Page) { return .None }
+    if fm.is_by_hand() { return .Some(BY_HAND) }
+    for way in fm.ways() { if way.0 == arrange { return .Some(way.1.clone()) } }
+    .Some(BY_HAND)
+}
+
+/// A warning over the settings when the widgets are so small that their text is hard to read.
+fn ExportHeld.small_text_note(mut e: ExportHeld, mut m: app.menus.Menu, fm: Form) needs { draw.text.Measure } {
+    let shown = small_text(fm.job, e.laid[0]) ?? return
+    let key = export_key("small text")
+    let is_page = fm.job.framed.board.arrange is .Page && !fm.is_by_hand()
+    let status = ui.controls.Status {
+        tone: .Warning, title: "Small Text", quantity: .Some(settings.export.scale_percent(shown)), reason: .Some("The widgets share so little room that their text is smaller than on screen."),
+        action: if is_page { .Some(FILL_FRAME) } else { .None },
+    }
+    group(mut m, .None, { mut m => m.status(key, status, false) })
+    e.acts.on(ui.controls.action_key(key), .Fill)
+}
+
+// A turn.
+
+fn ViewHeld.place(mut v: ViewHeld, s: app.menus.Surfaces, fm: Form) {
+    v.frame = s.place_of(DialogSurface.Export.key(), frame_key()) ?? draw.marks.Rect {}
+    let config = fm.job.config
+    let hour = fm.shown_hour()
+    if v.caption_of != (config.width, config.height, hour) || v.caption.is_empty() {
+        v.caption_of = (config.width, config.height, hour)
+        v.caption = caption_of(fm)
+    }
+}
+/// The places over the picture, in the order in which the keyboard goes through them: the map, the widgets, the edges of the chosen one and the button that puts the framing back.
+fn ViewHeld.put_places(v: ViewHeld, fm: Form, laid: settings.export.Laid, look: app.bars.Look, mut places: Vec<ui.route.Place>) {
+    if v.frame.is_empty() || !fm.is_set_up() { return }
+    let c = look.c()
+    if laid.map is .Some(map) { places.push(ui.route.Place { key: tile_key(settings.export.MAP_TILE), rect: v.on_screen(fm.job, map), sense: ui.route.Sense.BOTH }) }
+    for own in laid.widgets { places.push(ui.route.Place { key: tile_key(own.0), rect: v.on_screen(fm.job, own.1), sense: ui.route.Sense { clicks: true, drags: true, stops: true, keeps: ui.route.Keeps { across: true, down: true } } }) }
+    if fm.app.export().selected() is .Some(id) && is_resizable(laid, id) && laid.rect(id) is .Some(rect) {
+        let box = v.on_screen(fm.job, rect)
+        for at in 0..SIDES.len() { places.push(ui.route.Place { key: handle_key(id, at), rect: handle_box(box, SIDES[at], c.export_handle_hit), sense: ui.route.Sense.BOTH }) }
+    }
+    if v.held.is_none() && v.reset_box(fm, laid, c) is .Some(rect) { places.push(ui.route.Place { key: reset_key(), rect, sense: ui.route.Sense.CLICK }) }
+}
+priv fn widget_of(laid: settings.export.Laid, key: draw.marks.Key) -> Option<settings.pages.PlacementId> {
+    for own in laid.widgets { if tile_key(own.0) == key { return .Some(own.0) } }
+    .None
+}
+priv fn new_board(move board: settings.export.Board, fm: Form, mut wishes: Vec<app.bars.Wish>) { if board != fm.job.framed.board { wishes.push(told(.Board(board))) } }
+
+fn ViewHeld.hear(mut v: ViewHeld, one: ui.route.Told, fm: Form, laid: settings.export.Laid, sheet: settings.export.Sheet, look: app.bars.Look, mut wishes: Vec<app.bars.Wish>) needs { sys.maths.C64 } {
+    if v.frame.is_empty() { return }
+    let map_key = tile_key(settings.export.MAP_TILE)
+    let selected = fm.app.export().selected()
+    match one {
+        .Clicked { key, count, .. } => {
+            if key == reset_key() { wishes.push(told(.ResetFraming)) }
+            if key == map_key && laid.map.is_some() {
+                wishes.push(told(.Select(.Some(settings.export.MAP_TILE))))
+                if count == 2 && fm.framing_now().is_some() { wishes.push(told(.ResetFraming)) }
+            }
+            if widget_of(laid, key) is .Some(id) { choose(id, key, selected, mut wishes) }
+        }
+        .DragBegan { key, from, .. } => {
+            if key == map_key { v.pan_from = .Some(from) } else if widget_of(laid, key) is .Some(id) {
+                choose(id, key, selected, mut wishes)
+                v.held = .Some(TileHold { id, edges: .None, from })
+            } else if selected is .Some(id) { for at in 0..SIDES.len() { if key == handle_key(id, at) { v.held = .Some(TileHold { id, edges: .Some(SIDES[at]), from }) } } }
+            v.lift.clear()
+        }
+        .DragEnded { key, at, is_lost } => {
+            if key == map_key && v.pan_from is .Some(from) && !is_lost && !(fm.job.framed.camera.mode is .Follow) { v.reframe(fm, laid, .Some((from, at)), 0, at, mut wishes) }
+            if v.held is .Some(hold) && !is_lost && laid.rect(hold.id).is_some() {
+                let lift = v.lifted(hold, at, fm, laid, sheet)
+                if !lift.boards.is_empty() { new_board(lift.boards[0].clone(), fm, mut wishes) }
+            }
+            v.pan_from = .None
+            v.held = .None
+            v.lift.clear()
+        }
+        .Key { to, key, mods, .. } => if to is .Some(place) {
+            if place == map_key { v.press_map(key, mods, fm, laid, look.c(), mut wishes) } else if widget_of(laid, place) is .Some(id) { press_widget(id, key, mods.shift, fm, laid, sheet, mut wishes) }
+        }
+        .Wheel { layer, at, by, unit, .. } => if layer == .Some(DialogSurface.Export.key()) && laid.map is .Some(map) && v.on_screen(fm.job, map).contains(at) {
+            // A widget that lies on the map takes the wheel, and nothing comes of it.
+            let over = laid.over(v.pixel(fm.job, at))
+            if over == .Some(settings.export.MAP_TILE) {
+                v.wheel += if unit is .Lines { by.y } else { by.y / settings.export.WHEEL_PIXELS_PER_LINE }
+                let notches = v.wheel.trunc()
+                v.wheel -= notches
+                if notches != 0.0 { v.reframe(fm, laid, .None, notches.to_i32(), at, mut wishes) }
+            }
+        }
+        _ => {}
+    }
+}
+priv fn choose(id: settings.pages.PlacementId, key: draw.marks.Key, selected: Option<settings.pages.PlacementId>, mut wishes: Vec<app.bars.Wish>) {
+    wishes.push(.Focus(.Some(key)))
+    if selected != .Some(id) { wishes.push(told(.Select(.Some(id)))) }
+}
+/// Where the camera is before a gesture; nothing when nobody knows.
+fn Form.framing_now(fm: Form) -> Option<settings.map.Place> needs { sys.maths.C64 } { if fm.job.framed.camera.mode is .Scripted { fm.framing_place() } else { fm.job.framed.place } }
+/// The map was pulled from one place of the window to another, or the wheel turned at one. The app works out what the camera does.
+priv fn ViewHeld.reframe(v: ViewHeld, fm: Form, laid: settings.export.Laid, drag: Option<(draw.marks.Point, draw.marks.Point)>, notches: i32, at: draw.marks.Point, mut wishes: Vec<app.bars.Wish>) needs { sys.maths.C64 } {
+    let from = fm.framing_now() ?? return
+    let map = laid.map ?? return
+    let pull: Option<([f32; 2], [f32; 2])> = if drag is .Some(own) { .Some((v.on_map(fm, map, own.0), v.on_map(fm, map, own.1))) } else { .None }
+    wishes.push(told(.Reframe(settings.export.Gesture { from, drag: pull, notches, at: v.on_map(fm, map, at), frame: map_size(map) })))
+}
+priv fn ViewHeld.on_map(v: ViewHeld, fm: Form, map: settings.pages.Rect, at: draw.marks.Point) -> [f32; 2] {
+    let own = v.pixel(fm.job, at)
+    [own[0] - map.x, own[1] - map.y]
+}
+priv fn map_size(map: settings.pages.Rect) -> [u32; 2] { [map.w.round().max(1.0).to_u32(), map.h.round().max(1.0).to_u32()] }
+/// The shortcuts of the map move and zoom it in the preview as well.
+priv fn ViewHeld.press_map(v: ViewHeld, key: window.input.Key, mods: window.input.Mods, fm: Form, laid: settings.export.Laid, c: draw.style.ChromeStyle, mut wishes: Vec<app.bars.Wish>) needs { sys.maths.C64 } {
+    let from = fm.framing_now() ?? return
+    let map = laid.map ?? return
+    let pressed = app.menus.chord_of(key, mods) ?? return
+    let size = map_size(map)
+    let (width, height) = (size[0].to_f32(), size[1].to_f32())
+    let centre = [width * 0.5, height * 0.5]
+    let zoom = fm.is_pressed(.ZoomIn, pressed) - fm.is_pressed(.ZoomOut, pressed)
+    if zoom != 0 { wishes.push(told(.Reframe(settings.export.Gesture { from, drag: .None, notches: zoom, at: centre, frame: size }))) }
+    if fm.job.framed.camera.mode is .Follow { return }
+    let across = fm.is_pressed(.PanLeft, pressed) - fm.is_pressed(.PanRight, pressed)
+    let down = fm.is_pressed(.PanUp, pressed) - fm.is_pressed(.PanDown, pressed)
+    if across == 0 && down == 0 { return }
+    let to = [centre[0] + across.to_f32() * width * c.export_pan_key_ratio, centre[1] + down.to_f32() * height * c.export_pan_key_ratio]
+    wishes.push(told(.Reframe(settings.export.Gesture { from, drag: .Some((centre, to)), notches: 0, at: to, frame: size })))
+}
+priv fn Form.is_pressed(fm: Form, action: settings.keys.Action, pressed: settings.keys.Chord) -> i32 { if fm.app.keymap().chords(action).any({ own => own == pressed }) { 1 } else { 0 } }
+
+/// The widget that lies nearest in a direction, seen from the middle of this one.
+priv fn toward(laid: settings.export.Laid, id: settings.pages.PlacementId, across: f32, down: f32) -> Option<settings.pages.PlacementId> {
+    let own = laid.rect(id)?
+    let (x, y) = (own.x + own.w * 0.5, own.y + own.h * 0.5)
+    let best: Option<(settings.pages.PlacementId, f32)> = .None
+    for other in laid.widgets {
+        if other.0 == id { continue }
+        let (dx, dy) = (other.1.x + other.1.w * 0.5 - x, other.1.y + other.1.h * 0.5 - y)
+        let along = dx * across + dy * down
+        let aside = (dx * down).abs() + (dy * across).abs()
+        if !(along > aside) { continue }
+        if best is .Some(held) && held.1 <= along + aside { continue }
+        best = .Some((other.0, along + aside))
+    }
+    if best is .Some(held) { .Some(held.0) } else { .None }
+}
+/// The arrows change places with a neighbour, or over the map move the widget by a step; with Shift they pull its right or lower edge. Delete takes it out of the frame.
+priv fn press_widget(id: settings.pages.PlacementId, key: window.input.Key, is_shifted: bool, fm: Form, laid: settings.export.Laid, sheet: settings.export.Sheet, mut wishes: Vec<app.bars.Wish>) {
+    let (across, down): (f32, f32) = match key {
+        .Delete | .Backspace => return wishes.push(told(.Board(fm.job.framed.board.without(fm.job.size(), id))))
+        .Right => (1.0, 0.0)
+        .Left => (-1.0, 0.0)
+        .Down => (0.0, 1.0)
+        .Up => (0.0, -1.0)
+        _ => return
+    }
+    let catalogue = fm.app.pages().catalogue()
+    let board: view settings.export.Board = fm.job.framed.board
+    let frame = fm.job.frame()
+    let step = [across * settings.export.STEP_SHARE, down * settings.export.STEP_SHARE]
+    if is_shifted {
+        let edges = settings.export.Edges { right: across != 0.0, bottom: down != 0.0 }
+        return new_board(board.resized(frame, sheet, id, edges, step, { placement => catalogue.least_rows(placement.view) }), fm, mut wishes)
+    }
+    if !fm.job.shows_map() {
+        if toward(laid, id, across, down) is .Some(onto) { new_board(board.swapped(frame, sheet, id, onto, { placement => catalogue.least_rows(placement.view) }), fm, mut wishes) }
+        return
+    }
+    let rect = laid.rect(id) ?? return
+    let placed = board.stage(fm.job.size(), sheet).placed(rect).moved(step)
+    new_board(board.put(frame, sheet, id, placed, { placement => catalogue.least_rows(placement.view) }), fm, mut wishes)
+}
+
+/// The frame as it would be if the held one were let go at `at`.
+priv fn ViewHeld.lifted(v: ViewHeld, hold: TileHold, at: draw.marks.Point, fm: Form, laid: settings.export.Laid, sheet: settings.export.Sheet) -> TileLift {
+    let catalogue = fm.app.pages().catalogue()
+    let board: view settings.export.Board = fm.job.framed.board
+    let frame = fm.job.frame()
+    let by = draw.marks.Point { x: at.x - hold.from.x, y: at.y - hold.from.y }
+    let lift = TileLift { boards: [], laid: [], onto: .None, by, at, revision: v.laid_for }
+    if hold.edges is .Some(edges) {
+        lift.by = draw.marks.Point {}
+        lift.boards.push(board.resized(frame, sheet, hold.id, edges, v.share(by), { placement => catalogue.least_rows(placement.view) }))
+    } else {
+        let over = laid.over(v.pixel(fm.job, at))
+        if over is .Some(other) && other != hold.id && other != settings.export.MAP_TILE {
+            lift.onto = over
+            lift.boards.push(board.swapped(frame, sheet, hold.id, other, { placement => catalogue.least_rows(placement.view) }))
+        } else if fm.job.shows_map() && laid.rect(hold.id) is .Some(rect) {
+            let wanted = board.stage(fm.job.size(), sheet).placed(rect).moved(v.share(by))
+            let to = board.snapped(fm.job.config.shape, fm.job.size(), hold.id, wanted)
+            lift.boards.push(board.put(frame, sheet, hold.id, to, { placement => catalogue.least_rows(placement.view) }))
+        }
+    }
+    if !lift.boards.is_empty() { lift.laid.push(lift.boards[0].laid(frame, sheet, { placement => catalogue.least_rows(placement.view) })) }
+    lift
+}
+/// Takes what is held to where the pointer is now.
+fn ViewHeld.turn(mut v: ViewHeld, fm: Form, laid: settings.export.Laid, sheet: settings.export.Sheet, router: ui.route.Router) {
+    let hold = v.held ?? return
+    let pointer = router.pointer()
+    if pointer.is_none() || laid.rect(hold.id).is_none() {
+        v.held = .None
+        v.lift.clear()
+        return
+    }
+    let at = pointer ?? return
+    if !v.lift.is_empty() && v.lift[0].at == at && v.lift[0].revision == v.laid_for { return }
+    let lift = v.lifted(hold, at, fm, laid, sheet)
+    v.lift = [lift]
+}
+fn ViewHeld.cursor(v: ViewHeld, router: ui.route.Router, fm: Form, laid: settings.export.Laid) -> Option<window.Cursor> {
+    if v.held is .Some(hold) { return .Some(if hold.edges is .Some(edges) { cursor_of(edges) } else { .Grabbing }) }
+    if router.is_dragged(tile_key(settings.export.MAP_TILE)) && !(fm.job.framed.camera.mode is .Follow) { return .Some(.Grabbing) }
+    if fm.app.export().selected() is .Some(id) { for at in 0..SIDES.len() { if router.is_hovered(handle_key(id, at)) { return .Some(cursor_of(SIDES[at])) } } }
+    for own in laid.widgets { if router.is_hovered(tile_key(own.0)) { return .Some(.Grab) } }
+    .None
+}
+
+// The picture.
+
+/// A number for all that is drawn by hand on the preview and below it.
+fn ViewHeld.look_at(mut v: ViewHeld, fm: Form, laid: settings.export.Laid, is_relaid: bool, look: app.bars.Look, router: ui.route.Router) -> draw.marks.Stamp {
+    v.pointed = .None
+    if laid.map.is_some() && is_pointed_at(settings.export.MAP_TILE, router) { v.pointed = .Some(settings.export.MAP_TILE) }
+    for own in laid.widgets { if is_pointed_at(own.0, router) { v.pointed = .Some(own.0) } }
+    let d = draw.marks.Digest.new()
+    d.u64(look.cx.look)
+    d.f32(look.scale)
+    draw.marks.Keyed.feed(v.frame, mut d)
+    d.text(v.caption)
+    d.u64(v.laid_for)
+    if fm.picture() is .Some(own) { d.u32(own.art.number); d.u32(own.hour.to_u32()) } else { d.u8(3) }
+    for flag in [is_relaid, fm.is_set_up(), fm.job.framing_changed(), router.is_hovered(reset_key()) || router.has_keys(reset_key())] { d.u8(if flag { 1 } else { 0 }) }
+    for own in [fm.app.export().selected(), v.pointed, v.hovered(fm, laid, router), focused_of(laid, router)] { d.u64(if own is .Some(id) { id.number.to_u64() + 1 } else { 0 }) }
+    if !v.lift.is_empty() {
+        d.f32(v.lift[0].at.x)
+        d.f32(v.lift[0].at.y)
+    } else { d.u8(4) }
+    d.stamp()
+}
+priv fn is_pointed_at(id: settings.pages.PlacementId, router: ui.route.Router) -> bool { router.is_hovered(content_key(id)) || router.has_keys(content_key(id)) }
+priv fn ViewHeld.hovered(v: ViewHeld, fm: Form, laid: settings.export.Laid, router: ui.route.Router) -> Option<settings.pages.PlacementId> {
+    let at = router.pointer()?
+    if !v.frame.contains(at) || !router.under.contains(frame_key()) { return .None }
+    laid.over(v.pixel(fm.job, at))
+}
+priv fn focused_of(laid: settings.export.Laid, router: ui.route.Router) -> Option<settings.pages.PlacementId> {
+    if router.has_keys(tile_key(settings.export.MAP_TILE)) { return .Some(settings.export.MAP_TILE) }
+    for own in laid.widgets { if router.has_keys(tile_key(own.0)) { return .Some(own.0) } }
+    .None
+}
+
+/// What is needed to draw it, which `Surfaces.build` does not hand over: worked out in `show`.
+struct ViewLook { picture: Option<PreviewPicture>, is_set_up: bool, is_relaid: bool, selected: Option<settings.pages.PlacementId>, hovered: Option<settings.pages.PlacementId>, focused: Option<settings.pages.PlacementId>, reset: Option<draw.marks.Rect>, is_reset_lit: bool, width: u32 }
+fn ViewHeld.view_look(v: ViewHeld, fm: Form, laid: settings.export.Laid, is_relaid: bool, look: app.bars.Look, router: ui.route.Router) -> ViewLook {
+    let asks = fm.job.shows_map() && needed(fm.job.framed.camera).is_some()
+    let picture = fm.picture()
+    ViewLook {
+        picture: if asks { .None } else { picture }, is_set_up: fm.is_set_up(), is_relaid, selected: fm.app.export().selected(), hovered: v.hovered(fm, laid, router), focused: focused_of(laid, router),
+        reset: if v.held.is_none() { v.reset_box(fm, laid, look.c()) } else { .None }, is_reset_lit: router.is_hovered(reset_key()) || router.has_keys(reset_key()), width: fm.job.config.width,
+    }
+}
+/// What everything on the preview is drawn with, in pixels of the window.
+@derive(Copy)
+priv struct Stylus { look: app.bars.Look, frame: draw.marks.Rect, scale: f32, opacity: f32 }
+priv fn Stylus.box(p: Stylus, rect: settings.pages.Rect) -> draw.marks.Rect { draw.marks.Rect.from_size(p.frame.x0 + rect.x * p.scale, p.frame.y0 + rect.y * p.scale, rect.w * p.scale, rect.h * p.scale) }
+priv fn Stylus.outline(p: Stylus, mut out: draw.marks.Out, key: draw.marks.Key, rect: draw.marks.Rect, width: f32) {
+    out.rect(key, rect, draw.marks.RectStyle.filled(draw.marks.Rgba.TRANSPARENT).with_stroke(width * p.look.scale, p.look.cx.ink(p.look.c().guide_line).faded(p.opacity)))
+}
+/// The two boxes that belong to the preview. `false`: the room is none of them.
+fn ViewHeld.draw(v: ViewHeld, room: app.menus.Room, mut out: draw.marks.Out, seen: ViewLook, laid: settings.export.Laid, look: app.bars.Look) -> bool needs { draw.text.Measure, sys.maths.C } {
+    let s = look.scale
+    let own = draw.marks.Rect { x0: room.rect.x0 * s, y0: room.rect.y0 * s, x1: room.rect.x1 * s, y1: room.rect.y1 * s }
+    if room.key == drawn_in(caption_key()) {
+        let key = caption_key()
+        out.part(key, draw.marks.Stamp.of((v.caption.clone(), own, room.opacity, look.cx.look))) { mut out =>
+            let line = look.cx.shape(v.caption, .Label, .None)
+            let base = draw.marks.midpoint(own.y0, own.y1) + draw.marks.midpoint(line.ascent - line.descent, 0.0)
+            // As in the layout a text is a whole number of points wide.
+            let wide = (line.width / s).ceil() * s
+            out.text(key, draw.marks.Point { x: (own.x1 - wide).round(), y: base.round() }, line, look.cx.ink(look.c().overlay_quiet_ink).faded(room.opacity))
+        }
+        return true
+    }
+    if room.key != drawn_in(over_key()) { return false }
+    let key = over_key()
+    out.part(key, draw.marks.Stamp.of((v.stamp.bits, own, room.opacity))) { mut out =>
+        let p = Stylus { look, frame: own, scale: own.width() / std.num.max(seen.width, 1).to_f32(), opacity: room.opacity }
+        v.draw_over(mut out, key, p, seen, laid)
+    }
+    true
+}
+priv fn ViewHeld.draw_over(v: ViewHeld, mut out: draw.marks.Out, key: draw.marks.Key, p: Stylus, seen: ViewLook, laid: settings.export.Laid) needs { sys.maths.C } {
+    let c = p.look.c()
+    let s = p.look.scale
+    let is_lifted = !v.lift.is_empty()
+    if seen.picture is .Some(picture) {
+        let paled: f32 = if is_lifted { c.export_dim_opacity } else if seen.is_relaid { c.export_ghost_opacity } else { 1.0 }
+        out.art(key.child("picture"), p.frame, picture.art, 0.0, draw.marks.Rgba.of(255, 255, 255, 255).faded(paled * p.opacity), 0.0, 0.0)
+    }
+    let edge = c.control_stroke * s
+    out.rect(key.child("edge"), p.frame.inset(-edge), draw.marks.RectStyle.filled(draw.marks.Rgba.TRANSPARENT).with_stroke(edge, p.look.cx.ink(c.overlay_edge).faded(p.opacity)))
+    if !seen.is_set_up { return }
+    let accent = p.look.cx.ink(c.guide_line).faded(p.opacity)
+    if is_lifted { return v.draw_lift(mut out, key, p, seen, laid) }
+    for id in every_of(laid) {
+        let rect = p.box(laid.rect(id) ?? continue)
+        if seen.selected == .Some(id) {
+            p.outline(mut out, key.child(("outline", id.number)), rect, c.export_outline_stroke)
+            if !is_resizable(laid, id) { continue }
+            let side = c.export_handle_size * s
+            let style = draw.marks.RectStyle.filled(accent).with_radius(p.look.cx.radius(c.round_radius).min(side * 0.5))
+            for at in 0..SIDES.len() {
+                let middle = handle_box(rect, SIDES[at], side).centre()
+                out.rect(key.child(("knob", at)), draw.marks.Rect.of(middle.x - side * 0.5, middle.y - side * 0.5, middle.x + side * 0.5, middle.y + side * 0.5), style)
+            }
+        } else if v.pointed == .Some(id) || seen.hovered == .Some(id) || seen.focused == .Some(id) { p.outline(mut out, key.child(("outline", id.number)), rect, c.control_stroke) }
+    }
+    if seen.reset is .Some(own) {
+        // Its box is in points of the window, as its place is.
+        let rect = draw.marks.Rect { x0: own.x0 * s, y0: own.y0 * s, x1: own.x1 * s, y1: own.y1 * s }
+        let line = p.look.cx.ink(if seen.is_reset_lit { c.guide_line } else { c.overlay_edge }).faded(p.opacity)
+        out.rect(key.child("reset"), rect, draw.marks.RectStyle.filled(p.look.cx.ink(c.overlay_ground).faded(p.opacity)).with_radius(p.look.cx.radius(c.control_radius)).with_stroke(edge, line))
+        let glyph = draw.controls.icon_button_size(c, .Regular).glyph * s
+        widget.core.draw_icon(mut out, key.child("reset icon"), rect.centred(glyph, glyph), .Undo, p.look.cx.ink(c.overlay_ink).faded(p.opacity), p.look.cx)
+    }
+}
+/// The map first, as it lies below the widgets.
+priv fn every_of(laid: settings.export.Laid) -> Vec<settings.pages.PlacementId> {
+    let all: Vec<settings.pages.PlacementId> = if laid.map.is_some() { [settings.export.MAP_TILE] } else { [] }
+    for own in laid.widgets { all.push(own.0) }
+    all
+}
+/// Where all would lie, the one that it would change places with, and what is held: the piece of the picture that shows it goes along with the pointer.
+priv fn ViewHeld.draw_lift(v: ViewHeld, mut out: draw.marks.Out, key: draw.marks.Key, p: Stylus, seen: ViewLook, laid: settings.export.Laid) {
+    let c = p.look.c()
+    let lift: view TileLift = v.lift[0]
+    let next: view settings.export.Laid = if lift.laid.is_empty() { laid } else { lift.laid[0] }
+    for id in every_of(next) { if next.rect(id) is .Some(rect) { p.outline(mut out, key.child(("next", id.number)), p.box(rect), if seen.selected == .Some(id) { c.export_outline_stroke } else { c.control_stroke }) } }
+    if lift.onto is .Some(onto) && laid.rect(onto) is .Some(rect) { out.rect(key.child("onto"), p.box(rect), draw.marks.RectStyle.filled(p.look.cx.ink(c.guide_line).faded(c.export_band_opacity * p.opacity))) }
+    if lift.by.x == 0.0 && lift.by.y == 0.0 { return }
+    let picture = seen.picture ?? return
+    let id = seen.selected ?? return
+    let rect = laid.rect(id) ?? return
+    let (dx, dy) = (lift.by.x * p.look.scale, lift.by.y * p.look.scale)
+    let ghost = p.box(rect).moved(dx, dy)
+    let clip = out.clip(ghost)
+    out.set_clip(clip)
+    out.art(key.child("ghost"), p.frame.moved(dx, dy), picture.art, 0.0, draw.marks.Rgba.of(255, 255, 255, 255).faded(c.export_ghost_opacity * p.opacity), 0.0, 0.0)
+    p.outline(mut out, key.child("ghost edge"), ghost, c.export_outline_stroke)
+}
+
+/// The picture with what it shows, and each widget on it as a button.
+fn ViewHeld.say(v: ViewHeld, mut group: ui.spoken.Group, fm: Form, laid: settings.export.Laid, look: app.bars.Look, title: str) {
+    if v.frame.is_empty() { return }
+    let picture = window.access.Node { description: "$title · ${v.caption}", ..ui.spoken.holder(.Image, PREVIEW) }
+    let _ = group.say(ui.route.Place { key: frame_key().child("said"), rect: v.frame, sense: ui.route.Sense.HOVER }, picture, .None)
+    let places: Vec<ui.route.Place> = []
+    v.put_places(fm, laid, look, mut places)
+    for place in places {
+        for id in every_of(laid) { if place.key == tile_key(id) { let _ = group.say(place, window.access.Node { selected: .Some(fm.app.export().selected() == .Some(id)), ..ui.spoken.button(tile_title(fm, id), .Open) }, .None) } }
+        if place.key == reset_key() { let _ = group.say(place, ui.spoken.button(RESET_FRAMING, .Open), .None) }
+    }
+}
+fn ViewHeld.show_tips(v: ViewHeld, mut s: app.menus.Surfaces, fm: Form, laid: settings.export.Laid, look: app.bars.Look, router: ui.route.Router) needs { draw.text.Measure, sys.maths.C64 } {
+    if !router.is_hovered(reset_key()) { return }
+    if v.reset_box(fm, laid, look.c()) is .Some(rect) { s.tip(reset_key(), rect, app.menus.Tip { text: RESET_FRAMING }) }
+}

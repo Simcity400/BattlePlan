@@ -1,0 +1,2 @@
+zz_policy = { name = zz_name icon = GFX_zz visible = { always = yes } available = { always = no } cost = 5 cooldown = 3 equipment_bonus = { infantry_equipment = { build_cost_ic = 0.1 build_cost_ic = 0.2 no_such = 1 } armor = { reliability = 0.1 } infantry_equipment = { reliability = 1 } } production_bonus = { any = { production_cost_factor = 0.1 } } organization_modifier = { stability_factor = 0.1 } on_add = { add_political_power = 1 } }
+zz_policy = { name = again }

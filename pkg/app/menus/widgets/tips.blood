@@ -1,0 +1,134 @@
+/// The tips of the headers of widgets: what a control says, what the widget is, and for a while the reading of the one that the keyboard came to.
+namespace app.menus.widgets
+
+priv const SWITCH_VIEW: str = "Switch View"
+
+priv fn tip_key(id: settings.pages.PlacementId, of: str) -> draw.marks.Key { draw.marks.Key.of(("header tip", id.number, of.clone())) }
+/// Where a control of a header stands, in points of the window.
+priv fn place_in(s: app.menus.Surfaces, given: Given, at: u64, control: widget.core.Control) -> Option<draw.marks.Rect> { if given.page.place_of(at, control) is .Some(rect) { .Some(s.in_points(rect)) } else { .None } }
+
+/// Says the tip of the control or the title of a header under the pointer: the time and what is shown, the countries, what the widget is. Without a pointer that of the
+/// widget the keyboard has just come to. `pointer`: in points of the window. `has_card`: a hover card is shown, which says more than what the widget is.
+///
+/// 0.3 us when the pointer is on no header; else a text is made and compared. Belongs into every turn that asks `next_turn`, on other pages too.
+pub fn WidgetMenus.tips(mut w: WidgetMenus, mut s: app.menus.Surfaces, given: Given, pointer: Option<draw.marks.Point>, is_covered: bool, has_card: bool, now: f64, name_of: (settings.pages.Placement, str) -> str) needs { draw.text.Measure, sys.maths.C64 } {
+    // A reading that isn't looked at for a turn is over; if it stayed, `next_turn` would keep the window awake for it.
+    let arrival = std.mem.replace(mut w.arrival, .None)
+    if is_covered || !(given.app.page() is .Analytics) || is_editing(given.app) || given.app.frames().state() is .Open { .. } || s.is_any_open(.None) { return }
+    if pointer is .Some(at) { if say_pointed(mut s, given, at, has_card, name_of) { return } }
+    w.arrival = arrival
+    let .Some(id) = w.keyed_reading(s, given.app, pointer, now) else { return }
+    let .Some(at) = given.page.at(id) else { return }
+    let chip = place_in(s, given, at, .Time)
+    // Where the time is folded away the button of the settings has it.
+    if chip is .None { if given.app.pages().placement(id) is .Some(placement) { if given.kinds.at(placement.view) is .Some(own) { if !given.kinds.time_kinds(own).is_empty() { chip = place_in(s, given, at, .Menu) } } } }
+    if chip is .Some(rect) { s.show_tip(tip_key(id, "time"), rect, app.menus.Tip { text: time_reading(s, given, at, id, name_of), side: .Left, is_tight: true }) }
+}
+/// The keyboard came to a widget: for a while its header says its time.
+pub fn WidgetMenus.arrived(mut w: WidgetMenus, placement: settings.pages.PlacementId, now: f64) { w.arrival = .Some(Arrival { placement, since: now }) }
+/// In how many seconds that ends by itself.
+pub fn WidgetMenus.next_turn(w: WidgetMenus) -> Option<f32> { if w.arrival is .Some(own) { .Some(own.left) } else { .None } }
+
+/// The widget whose reading is said without a pointer. It ends after a while, and by the pointer, by another thing that gets the keyboard, or when it was not looked at for a turn.
+priv fn WidgetMenus.keyed_reading(mut w: WidgetMenus, s: app.menus.Surfaces, state: settings.app.App, pointer: Option<draw.marks.Point>, now: f64) -> Option<settings.pages.PlacementId> {
+    let .Some(own) = w.arrival else { return .None }
+    let .Some(kit) = s.menu_kit() else { return .None }
+    let turn = s.turns()
+    let is_there = state.input().focus() == settings.app.Surface.Widget(own.placement)
+    let left = kit.c.toast_ms.to_f64() / 1000.0 - (now - own.since)
+    let is_broken = if own.turn is .Some(before) { before + 1 < turn || pointer != own.pointer } else { false }
+    if is_broken || left <= 0.0 || own.has_landed && !is_there || !s.leads_by_keys() {
+        w.arrival = .None
+        return .None
+    }
+    w.arrival = .Some(Arrival { turn: .Some(turn), pointer, has_landed: own.has_landed || is_there, left: left.to_f32(), ..own })
+    if is_there { .Some(own.placement) } else { .None }
+}
+/// Says what the pointer is on, and answers whether that is a control with something to say.
+priv fn say_pointed(mut s: app.menus.Surfaces, given: Given, pointer: draw.marks.Point, has_card: bool, name_of: (settings.pages.Placement, str) -> str) -> bool needs { draw.text.Measure, sys.maths.C64 } {
+    for at in 0..given.page.widgets().len() {
+        let own: view dash.page.WidgetAt = given.page.widgets()[at]
+        if own.is_hidden || own.is_excluded || !s.in_points(own.rect).contains(pointer) { continue }
+        for control in [widget.core.Control.Time, .Menu, .Country, .ViewMenu, .Measure] {
+            let .Some(rect) = place_in(s, given, at, control) else { continue }
+            if !rect.contains(pointer) { continue }
+            let tip = control_tip(s, given, at, own.placement, control, name_of)
+            if tip.1.text.is_empty() { continue }
+            s.show_tip(tip_key(own.placement, tip.0), rect, tip.1)
+            return true
+        }
+        if !has_card { say_title(mut s, given, at, pointer) }
+    }
+    false
+}
+/// What a control says; an empty text where that can be read on it.
+priv fn control_tip(s: app.menus.Surfaces, given: Given, at: u64, id: settings.pages.PlacementId, control: widget.core.Control, name_of: (settings.pages.Placement, str) -> str) -> (str, app.menus.Tip) {
+    let words = given.page.words_on(at, control)
+    if words.changing is .Some(text) { return ("changing $text", app.menus.Tip { text: text.clone(), is_tight: control == .Menu }) }
+    if control is .Measure { return ("measure", app.menus.Tip { text: "" }) }
+    if control is .Time { return ("time", app.menus.Tip { text: time_reading(s, given, at, id, name_of) }) }
+    if control is .Menu { return ("menu", app.menus.Tip { text: app.menus.WIDGET_SETTINGS.clone(), is_tight: true }) }
+    let (name, said): (str, Option<str>) = if control is .Country { ("country", countries_said(s, given, id, words.value, name_of)) } else { ("view", .Some(words.value ?? SWITCH_VIEW.clone())) }
+    (name, app.menus.Tip { text: draw.controls.tip_that_adds(words.shown, said ?? "") ?? "" })
+}
+/// What the widget is, over its title: from its left edge to its first control.
+priv fn say_title(mut s: app.menus.Surfaces, given: Given, at: u64, pointer: draw.marks.Point) needs { draw.text.Measure, sys.maths.C64 } {
+    let .Some(band) = place_in(s, given, at, .Menu) else { return }
+    let (spot, id) = (s.in_points(given.page.widgets()[at].rect), given.page.widgets()[at].placement)
+    let end = band.x0
+    for control in [widget.core.Control.Country, .Time, .ViewMenu, .Measure, .Expand] { if place_in(s, given, at, control) is .Some(rect) { end = end.min(rect.x0) } }
+    let title = draw.marks.Rect { x0: spot.x0, y0: band.y0, x1: end, y1: band.y1 }
+    if end <= spot.x0 || !title.contains(pointer) { return }
+    let .Some(placement) = given.app.pages().placement(id) else { return }
+    if dash.kinds.about(placement.view.kind) is .Some(about) { s.show_tip(tip_key(id, "about"), title, app.menus.Tip { text: about, side: .Over }) }
+}
+
+// Texts.
+
+/// The countries of a widget that shows several, the first by their names; else what its chip says.
+priv fn countries_said(s: app.menus.Surfaces, given: Given, id: settings.pages.PlacementId, choice: Option<str>, name_of: (settings.pages.Placement, str) -> str) -> Option<str> {
+    if given.app.pages().placement(id) is .Some(placement) { if given.app.pages().catalogue().entry(placement.view) is .Some(entry) { if entry.countries_option() is .Some(option) {
+        let tags = chosen_countries(placement.options, option.to_owned())
+        if tags.len() > 1 {
+            let most: u64 = if s.menu_kit() is .Some(kit) { kit.c.country_tooltip_names_count.to_u64() } else { tags.len() }
+            let names = [name_of(placement, tags[i]) for i in 0..std.num.min(most, tags.len())]
+            let text = std.text.join(names, ", ")
+            if tags.len() > most { text.push(" and ${tags.len() - most} more") }
+            return .Some(text)
+        }
+    } } }
+    choice.clone()
+}
+/// The only country that a widget is about, where its chip is folded away.
+priv fn country_folded(placement: settings.pages.Placement, name_of: (settings.pages.Placement, str) -> str) -> Option<str> {
+    let found: Option<str> = .None
+    placement.options.for_each { _, value => if found is .None {
+        if value is .Country(tag) { if tag is .Some(own) { found = .Some(own.clone()) } }
+        if value is .Countries(tags) { if tags.len() == 1 { found = .Some(tags[0].clone()) } }
+    } }
+    if found is .Some(tag) { .Some(name_of(placement, tag)) } else { .None }
+}
+/// `Fielded Manpower · Germany · Live · data through 1 Sep 1939 · 14:00`.
+fn time_reading(s: app.menus.Surfaces, given: Given, at: u64, id: settings.pages.PlacementId, name_of: (settings.pages.Placement, str) -> str) -> str {
+    let .Some(placement) = given.app.pages().placement(id) else { return "Time" }
+    let parts: Vec<str> = []
+    if given.kinds.measure_label(placement.view, placement.options) is .Some(measure) { parts.push(measure) }
+    let scope = countries_said(s, given, id, given.page.words_on(at, .Country).value, name_of)
+    if scope is .None { scope = country_folded(placement, name_of) }
+    if scope is .Some(own) { parts.push(own) }
+    parts.push(time_said(given.app, placement))
+    std.text.join(parts, " · ")
+}
+fn time_said(state: settings.app.App, placement: settings.pages.Placement) -> str {
+    let (extent, now): (Option<game.time.Extent>, Option<i32>) = (.None, .None)
+    if state.read_by(placement.reads) is .Some(read) {
+        extent = .Some(read.0.extent)
+        now = read.1
+    }
+    match placement.time {
+        .Follow => if now is .Some(hour) { "Live · data through ${value.date.format_date_time(hour)}" } else { "Live · follows playback" }
+        .Campaign => if extent is .Some(own) { "Whole campaign · ${value.date.format_date_range(own.first, own.last)}" } else { "Whole campaign" }
+        .Pin(hour) => if extent is .Some(own) && hour >= own.first && hour <= own.last { "Pinned · ${value.date.format_date_time(hour)}" } else { PINNED_OUTSIDE.clone() }
+        .Range(hours) => "${value.date.format_date_time(hours.from)} – ${value.date.format_date_time(hours.to)}"
+    }
+}

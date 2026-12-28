@@ -1,0 +1,22 @@
+/// Accidents of ships.
+namespace record.tables.domains.naval
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 65, check: record.tables.domains.naval.check_naval_accident_report)
+pub struct NavalAccidentReportRow {
+    @record.rows.Row(key_shift: 33) pub country: u32
+    @record.rows.Row(key_shift: 32) pub kind: u8
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    @record.rows.Row(name: "region") pub area: u32
+    pub equipment: u64
+    pub damage: i64
+    pub sunk: u8
+    pub ship: u64
+    pub owner: u32
+    pub expire_hour: i32
+    pub mine_owner: u32
+}
+
+priv fn check_naval_accident_report(row: NavalAccidentReportRow) fails { record.Invalid } {
+    if row.kind > 1 { fail record.Invalid { why: "unknown naval incident report family" } }
+}

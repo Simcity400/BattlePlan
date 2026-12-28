@@ -1,0 +1,517 @@
+/// The tables that are the capture's own, because half of the other units look at them: countries, provinces, factions. The clock and the campaign are in `sampling.blood`.
+///
+/// Each is used like every other part: `read` behind the gate, `tell` when it is open, `settled` once the hour was handed over, else `forget`.
+///
+/// | Table | Read | Vouched for by |
+/// |---|---|---|
+/// | Countries | every country whose bytes are other ones | its kept picture, compared at every hour |
+/// | CountryLinks | when the two lists or a country are other ones | the same |
+/// | Provinces | every hour what was touched | `PROVINCES`, `PROVINCE_STATES`, `BUILDING_PROVINCES`, `MODIFIER_STATES` of `collector.observe.changes`; that a province still lies where it did, a hundredth of the list an hour |
+/// | BorderConflicts | along with the provinces, those in conflict always | nobody |
+/// | Factions, FactionMembers | whole, when one of their bytes is another one | a kept picture each, compared at every hour |
+///
+/// **What is kept** (Rust: `province_store`, `area_store`, and the rows of the projection): the rows of the provinces with their areas, by `collector.observe.changes.territory.ProvinceWalk`, and what was told last of each table.
+namespace collector.capture.sampling
+
+priv const NOT_READ: str = "not read in this hour"
+
+pub struct Countries {
+    priv list: collector.governance.Listed
+    /// Where the game's lists of them lie, as `each` was read by them.
+    priv roster: Option<engine.country.Roster>
+    priv each: collector.governance.EachCountry<Result<engine.country.CountryRow, engine.memory.Refused>>
+    /// The rows of the table, as `each` has them, but for what a border war has written into them.
+    priv found: Vec<engine.country.CountryRow>
+    priv outcome: engine.memory.Outcome
+    /// The places in `found` where a border war has written, and whether it has refused them all.
+    priv marked: Vec<u64>
+    priv is_refused: bool
+    /// The rows aren't those that were told last.
+    priv is_other: bool
+    /// Whether the two lists could be copied: as long as their bytes are the same, `found_links` stands.
+    priv lists: collector.governance.Whole<bool>
+    priv found_links: Vec<engine.country.CountryLinkRow>
+    priv links_outcome: engine.memory.Outcome
+    priv has_other_links: bool
+    priv countries: collector.projection.Held<CountryNote>
+    priv links: collector.projection.Rows<record.tables.domains.world.CountryLinkRow>
+    pub withheld: collector.memory.Withheld
+}
+/// What a country's row says besides its tag.
+@derive(Copy, Eq)
+priv struct CountryNote {
+    canonical_slot: u32
+    political_power_raw: Option<i64>
+    command_power_raw: i64
+    stability_raw: i64
+    war_support_raw: i64
+    convoys_raw: Option<i64>
+    peace_conference_participant: u8
+    manpower_residual: i32
+    border_land_doctrine_level: Option<i32>
+}
+pub struct CountryTables {
+    pub countries: collector.projection.Told<record.tables.domains.world.CountryRow>
+    pub links: collector.projection.Told<record.tables.domains.world.CountryLinkRow>
+}
+
+pub fn Countries.new() -> Countries {
+    Countries {
+        list: collector.governance.Listed.nothing(NOT_READ), roster: .None, each: collector.governance.EachCountry.new("Countries"), found: [], outcome: .Unavailable(NOT_READ)
+        marked: [], is_refused: false, is_other: true, lists: collector.governance.Whole.new("CountryLinks"), found_links: [], links_outcome: .Unavailable(NOT_READ), has_other_links: true, countries: collector.projection.Held.new(), links: collector.projection.Rows.new()
+        withheld: collector.memory.Withheld.nothing()
+    }
+}
+fn Countries.each_picture(mut countries: Countries, visit: (mut collector.raw.Picture) -> ()) {
+    countries.each.each_picture(visit)
+    countries.lists.each_picture(visit)
+}
+/// Before all other parts, for they use the list. What is compared: some ten lines a country, and the game's two lists of them. Read is a country whose own bytes are other ones, and all when a country came or went.
+pub fn Countries.read(mut countries: Countries, at: collector.projection.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+    times.timed(.Countries) { mut _times => countries.read_rows(at.game) }
+    times.timed(.CountryLinks) { mut _times => countries.read_links(at.game) }
+}
+priv fn Countries.read_rows(mut countries: Countries, game: u64) needs { engine.memory.Game } {
+    let _ = countries.list.look(game)
+    countries.list.lend(.Countries, mut countries.withheld)
+    // Without the hour's own list each reader looks for itself, and finds the fault.
+    if !countries.list.grounds.census.is_known() {
+        countries.each.forget()
+        let found: Vec<engine.country.CountryRow> = []
+        let walked = countries.withheld.reading(.Countries, { => try engine.country.Country.walk(game, mut found) })
+        countries.outcome = engine.memory.Outcome.of(walked, mut found, 0)
+        countries.found = move found
+        countries.marked.clear()
+        countries.is_refused = false
+        countries.is_other = true
+        return
+    }
+    let withheld = std.mem.replace(mut countries.withheld, collector.memory.Withheld.nothing())
+    withheld.reading(.Countries, { => countries.look(game) })
+    countries.withheld = move withheld
+}
+/// Brings the rows to the hour.
+priv fn Countries.look(mut countries: Countries, game: u64) needs { engine.memory.Game } {
+    let read = try engine.country.Roster.read(game)
+    if read is .Err(refused) {
+        countries.each.forget()
+        countries.found.clear()
+        countries.outcome = .Unavailable(refused.why.clone())
+        countries.is_other = true
+        return
+    }
+    let .Ok(roster) = read else { return }
+    if countries.roster != .Some(roster) { countries.each.forget() }
+    countries.roster = .Some(roster)
+    let is_new = countries.each.read(countries.list.grounds) { country, mut log =>
+        provide { engine.memory.Memory.Noting() } {
+            let read = try roster.row(country)
+            log.add(collector.raw.Noted.taken())
+            if read is .Err(_) { log.fail_tables(1) }
+            read
+        }
+    }
+    countries.take_rows(is_new)
+}
+/// Whatever was read goes into `found`, and what a border war has written there in the hour before goes out of it.
+priv fn Countries.take_rows(mut countries: Countries, is_new: bool) {
+    let is_whole = is_new || countries.is_refused || !(countries.outcome is .Rows(_)) || countries.each.read_now().any({ slot => countries.each.rows()[slot] is .Some(.Err(_)) })
+    if !is_whole {
+        for place in countries.marked { countries.found[place].border_land_doctrine_level = .None }
+        for slot in countries.each.read_now() {
+            let .Some(.Ok(row)) = countries.each.rows()[slot] else { continue }
+            let place = std.slice.partition_point(countries.found) { one => one.canonical_slot.to_u64() < slot }
+            countries.found[place] = row.clone()
+        }
+    }
+    if !countries.marked.is_empty() || countries.each.is_other() || is_whole { countries.is_other = true }
+    countries.each.is_told(true)
+    countries.marked.clear()
+    if !is_whole { return }
+    countries.is_refused = false
+    countries.found.clear()
+    for one in countries.each.rows() {
+        match one {
+            .None => {}
+            .Some(.Ok(row)) => countries.found.push(row.clone())
+            .Some(.Err(refused)) => {
+                countries.found.clear()
+                countries.outcome = .Unavailable(refused.why.clone())
+                return
+            }
+        }
+    }
+    countries.outcome = .Rows(countries.found.len())
+}
+/// A number leads to a slot, and the slot to a country that the census has checked: so the rows are what they were as long as the bytes of both lists are, and the census.
+priv fn Countries.read_links(mut countries: Countries, game: u64) needs { engine.memory.Game } {
+    let is_known = countries.list.grounds.census.is_known()
+    if !is_known { countries.lists.forget() }
+    let is_other = countries.lists.read(countries.list.grounds.number) { mut log =>
+        provide { engine.memory.Memory.Noting() } {
+            let bytes: Vec<u8> = []
+            let is_read = engine.country.Country.copy_links_and_roster(game, mut bytes)
+            log.add(collector.raw.Noted.taken())
+            if !is_read { log.fail_tables(1) }
+            is_read
+        }
+    }
+    if !is_other && is_known && countries.links_outcome is .Rows(_) { return }
+    let found = std.mem.take(mut countries.found_links)
+    found.clear()
+    let walked = countries.withheld.reading(.CountryLinks, { => try engine.country.Country.walk_links(game, mut found) })
+    countries.links_outcome = engine.memory.Outcome.of(walked, mut found, 0)
+    countries.found_links = move found
+    countries.has_other_links = true
+}
+/// Every country of the game by its slot, rising, with its address: for whoever goes through all of them. From `read` until the next one.
+pub fn Countries.listed(countries: Countries) -> view collector.governance.Listed from { countries } { countries.list }
+/// The rows as the game has them: `Power.tell` asks for them, with `is_whole`.
+pub fn Countries.rows(countries: Countries) -> [engine.country.CountryRow] from { countries } { countries.found.view_of() }
+pub fn Countries.is_whole(countries: Countries) -> bool { countries.outcome is .Rows(_) }
+pub fn Countries.outcome(countries: Countries) -> engine.memory.Outcome { countries.outcome.clone() }
+
+/// Writes the level of the doctrine into the row of whoever controls a province in a border war (borders.blood). Rust has it only there, and every other row says that nobody has looked.
+fn Countries.note_doctrine(mut countries: Countries, controller: engine.memory.Country) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let at = std.slice.partition_point(countries.found) { one => one.canonical_slot < controller.canonical_slot }
+    if at == countries.found.len() || countries.found[at].canonical_slot != controller.canonical_slot { fail engine.memory.Refused { why: "border controller absent from country census" } }
+    if countries.found[at].id != controller.id { fail engine.memory.Refused { why: "border controller country identity changed" } }
+    if countries.found[at].border_land_doctrine_level.is_some() { return }
+    countries.found[at].border_land_doctrine_level = .Some(engine.research.TechnologyStatus.land_doctrine_level(controller.pointer)?)
+    countries.marked.push(at)
+    countries.is_other = true
+}
+/// The rows that were read can't be told: a part of them that everybody in a border war rests on is missing. What was refused already keeps its reason.
+fn Countries.refuse(mut countries: Countries, why: str) {
+    if !(countries.outcome is .Rows(_)) { return }
+    countries.outcome = .Unavailable(why.clone())
+    countries.is_refused = true
+    countries.is_other = true
+}
+
+/// The gate is open. Compares a row for each country, unless none was read again.
+pub fn Countries.tell(mut countries: Countries, at: collector.projection.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> CountryTables needs { collector.core.Afterwards } {
+    let rows = times.timed(.Countries) { mut _times => countries.tell_rows(stretch.at(.Countries, at.hour)) }
+    let links = times.timed(.CountryLinks) { mut _times => countries.tell_links(stretch.at(.CountryLinks, at.hour)) }
+    CountryTables { countries: move rows, links: move links }
+}
+priv fn Countries.tell_rows(mut countries: Countries, moment: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.world.CountryRow> {
+    if !countries.is_other { if countries.countries.carried(moment, collector.governance.STANDS) is .Some(on) { return .Same { on } } }
+    // Whoever refused the rows left them where they are: others may still look at them.
+    let count = if countries.outcome is .Rows(_) { countries.found.len() } else { 0 }
+    let told = countries.countries.tell_noted(moment, countries.outcome, countries.found[..count], { one, mut record => (uint.U128.from_u64(one.id.to_u64()), .Some(note_country(one, mut record))) }, { one => country_row(one) })
+    countries.countries.vouch(collector.governance.STANDS)
+    countries.is_other = !(countries.outcome is .Rows(_))
+    told
+}
+priv fn note_country(one: engine.country.CountryRow, mut record: collector.projection.Record) -> CountryNote {
+    record.text(one.tag)
+    CountryNote {
+        canonical_slot: one.canonical_slot
+        political_power_raw: one.political_power_raw
+        command_power_raw: one.command_power_raw
+        stability_raw: one.stability_raw
+        war_support_raw: one.war_support_raw
+        convoys_raw: one.convoys_raw
+        peace_conference_participant: one.peace_conference_participant
+        manpower_residual: one.manpower_residual
+        border_land_doctrine_level: one.border_land_doctrine_level
+    }
+}
+priv fn country_row(one: engine.country.CountryRow) -> record.tables.domains.world.CountryRow {
+    record.tables.domains.world.CountryRow {
+        id: one.id
+        canonical_slot: one.canonical_slot
+        tag: one.tag.clone()
+        political_power_raw: one.political_power_raw
+        command_power_raw: one.command_power_raw
+        stability_raw: one.stability_raw
+        war_support_raw: one.war_support_raw
+        convoys_raw: one.convoys_raw
+        peace_conference_participant: one.peace_conference_participant
+        manpower_residual: one.manpower_residual
+        border_land_doctrine_level: .Value(one.border_land_doctrine_level)
+    }
+}
+priv fn Countries.tell_links(mut countries: Countries, moment: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.world.CountryLinkRow> {
+    if !countries.has_other_links { if countries.links.carried(moment, collector.governance.STANDS) is .Some(on) { return .Same { on } } }
+    let rows: Vec<record.tables.domains.world.CountryLinkRow> = [record.tables.domains.world.CountryLinkRow { id: one.id, canonical_slot: one.canonical_slot } for one in countries.found_links]
+    let told = countries.links.tell(moment, countries.links_outcome, move rows)
+    countries.links.vouch(collector.governance.STANDS)
+    countries.has_other_links = !(countries.links_outcome is .Rows(_))
+    told
+}
+/// What was told is what the recording has. Nothing here is remembered by a look, so there is nothing to do.
+pub fn Countries.settled(mut _countries: Countries) { }
+pub fn Countries.forget(mut countries: Countries) {
+    countries.list = collector.governance.Listed.nothing(NOT_READ)
+    countries.roster = .None
+    countries.each.forget()
+    countries.lists.forget()
+    countries.marked.clear()
+    countries.is_refused = false
+    countries.is_other = true
+    countries.has_other_links = true
+    countries.found.clear()
+    countries.outcome = .Unavailable(NOT_READ)
+    countries.found_links.clear()
+    countries.links_outcome = .Unavailable(NOT_READ)
+    countries.countries.forget()
+    countries.links.forget()
+}
+
+pub struct Provinces {
+    priv walk: collector.observe.changes.territory.ProvinceWalk
+    priv outcome: engine.memory.Outcome
+    /// Whether the last walk had the areas too: only then can the next one say that nothing has changed.
+    priv has_areas: bool
+    /// Something was read again since the rows were told last.
+    priv is_changed: bool
+    priv provinces: collector.projection.Held<engine.world.ProvinceRow>
+    priv conflicts: collector.projection.Rows<record.tables.domains.politics.BorderConflictRow>
+    pub withheld: collector.memory.Withheld
+}
+pub struct ProvinceTables {
+    pub provinces: collector.projection.Told<record.tables.domains.world.ProvinceRow>
+    pub conflicts: collector.projection.Told<record.tables.domains.politics.BorderConflictRow>
+}
+
+pub fn Provinces.new() -> Provinces {
+    let walk = collector.observe.changes.territory.ProvinceWalk.new()
+    walk.capture.is_carrying = true
+    walk.capture.has_areas = true
+    Provinces { walk: move walk, outcome: .Unavailable(NOT_READ), has_areas: false, is_changed: true, provinces: collector.projection.Held.new(), conflicts: collector.projection.Rows.new(), withheld: collector.memory.Withheld.nothing() }
+}
+/// What was touched, and a hundredth of the game's list of provinces, to see that each still lies where it did (`engine.world`, `RowStore`).
+pub fn Provinces.read(mut provinces: Provinces, at: collector.projection.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } { times.timed(.Provinces) { mut _times => provinces.look(at) } }
+priv fn Provinces.look(mut provinces: Provinces, at: collector.projection.At) needs { collector.core.Reading } {
+    let (had_areas, count_before) = (provinces.has_areas, provinces.walk.capture.rows.len())
+    // Out of the way, so that it can change while it is noted what this build withholds.
+    let walk = std.mem.replace(mut provinces.walk, collector.observe.changes.territory.ProvinceWalk.new())
+    walk.capture.province_store.force_full = at.is_forced
+    walk.capture.area_store.force_full = at.is_forced
+    let walked = provinces.withheld.reading(.Provinces, { => try walk.walk(at.game, at.look) })
+    provinces.outcome = if walked is .Err(refused) { .Unavailable(refused.why.clone()) } else { .Rows(walk.capture.rows.len()) }
+    provinces.has_areas = walked.is_ok() && walk.areas_refusal.is_none()
+    let counts = walk.capture.province_store.counts()
+    // As long as nobody was touched the areas are those of the hour before, if that hour had them. A province that has left the list is read by nobody, so only their number tells of it.
+    let is_same = had_areas && provinces.has_areas && counts.quiet && counts.read == 0 && counts.refreshed == 0 && walk.capture.rows.len() == count_before
+    if !is_same { provinces.is_changed = true }
+    provinces.walk = move walk
+}
+/// Until the next `read`. Empty when they couldn't be read.
+pub fn Provinces.rows(provinces: Provinces) -> [engine.world.ProvinceRow] from { provinces } { provinces.walk.capture.rows.view_of() }
+pub fn Provinces.outcome(provinces: Provinces) -> engine.memory.Outcome { provinces.outcome.clone() }
+
+/// In an hour without a touch no row is looked at. Otherwise all are compared with what was told last, and only those that differ are made: one that gets another controller moves the borders of its neighbours, so nobody can name them before.
+pub fn Provinces.tell(mut provinces: Provinces, at: collector.projection.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> ProvinceTables needs { collector.core.Afterwards } {
+    let rows = times.timed(.Provinces) { mut _times => provinces.tell_rows(stretch.at(.Provinces, at.hour)) }
+    let conflicts = times.timed(.BorderConflicts) { mut _times => provinces.tell_conflicts(stretch.at(.BorderConflicts, at.hour)) }
+    ProvinceTables { provinces: move rows, conflicts: move conflicts }
+}
+/// Anything but nothing: whether the rows stand is known by `is_changed`.
+priv const STANDS: [u64; 1] = [1]
+priv fn Provinces.tell_rows(mut provinces: Provinces, moment: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.world.ProvinceRow> {
+    if !provinces.is_changed { if provinces.provinces.carried(moment, STANDS) is .Some(on) { return .Same { on } } }
+    let told = tell_provinces(mut provinces.provinces, moment, provinces.outcome, provinces.walk.capture.rows, provinces.walk.capture.area_nodes)
+    provinces.provinces.vouch(STANDS)
+    provinces.is_changed = !(provinces.outcome is .Rows(_))
+    told
+}
+priv fn tell_provinces(mut held: collector.projection.Held<engine.world.ProvinceRow>, moment: collector.projection.Moment, outcome: engine.memory.Outcome, rows: [engine.world.ProvinceRow], nodes: engine.world.ProvinceControllerAreasOutput) -> collector.projection.Told<record.tables.domains.world.ProvinceRow> {
+    held.tell_noted(moment, outcome, rows, { one, mut record => (uint.U128.from_u64(one.id.to_u64()), .Some(note_province(one, nodes, mut record))) }, { one => province_row(one, nodes) })
+}
+/// The place of its area among the nodes says nothing beyond the hour, so what stands there is noted instead.
+priv fn note_province(one: engine.world.ProvinceRow, nodes: engine.world.ProvinceControllerAreasOutput, mut record: collector.projection.Record) -> engine.world.ProvinceRow {
+    if node_of(one, nodes) is .Some(node) {
+        record.number(if node.first_land is .Some(province) { province.to_u64() } else { std.u64.MAX })
+        if nodes.neighbours(node) is .Some(labels) { record.ids(labels) } else { record.number(std.u64.MAX) }
+    }
+    engine.world.ProvinceRow { area_node: .None, ..one }
+}
+priv fn node_of(one: engine.world.ProvinceRow, nodes: engine.world.ProvinceControllerAreasOutput) -> Option<engine.world.ProvinceControllerAreasNode> {
+    let at = one.area_node?
+    if at.to_u64() < nodes.nodes.len() { .Some(nodes.nodes[at.to_u64()]) } else { .None }
+}
+priv fn province_row(one: engine.world.ProvinceRow, nodes: engine.world.ProvinceControllerAreasOutput) -> record.tables.domains.world.ProvinceRow {
+    let area: Option<record.tables.base.ControllerAreaNode> = .None
+    if node_of(one, nodes) is .Some(node) {
+        let neighbours: Option<Vec<u32>> = if nodes.neighbours(node) is .Some(labels) { .Some(labels.to_vec()) } else { .None }
+        area = .Some(record.tables.base.ControllerAreaNode { first_land: node.first_land, neighbours })
+    }
+    record.tables.domains.world.ProvinceRow {
+        id: one.id
+        state: one.state
+        owner: one.owner
+        controller: one.controller
+        victory_points: one.victory_points
+        fort_positive: one.fort_positive
+        move_gate: one.move_gate
+        port_sea: one.port_sea
+        attack: .Value(record.rows.Witnessed { value: .None })
+        selected_areas: .Value(record.rows.Nothing {})
+        fort_bunker: .Value(one.fort_bunker)
+        controller_area: .Value(one.controller_area)
+        owner_area: .Value(one.owner_area)
+        area_node: .Value(move area)
+    }
+}
+/// Without the provinces there are no conflicts either, and for their reason.
+priv fn Provinces.tell_conflicts(mut provinces: Provinces, moment: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.politics.BorderConflictRow> {
+    let outcome = if provinces.outcome is .Unavailable(_) { provinces.outcome.clone() } else { provinces.walk.capture.conflict_walk.outcome.clone() }
+    let rows: Vec<record.tables.domains.politics.BorderConflictRow> = [conflict_row(one, provinces.walk.capture.groups) for one in provinces.walk.capture.conflicts]
+    provinces.conflicts.tell(moment, outcome, move rows)
+}
+priv fn conflict_row(one: engine.world.ConflictRow, groups: [u64]) -> record.tables.domains.politics.BorderConflictRow {
+    record.tables.domains.politics.BorderConflictRow { province: one.province, groups: groups[one.groups_start..one.groups_start + one.groups_len].to_vec() }
+}
+/// What the walk keeps is right as of its look, whatever becomes of the frame.
+pub fn Provinces.settled(mut _provinces: Provinces) { }
+pub fn Provinces.forget(mut provinces: Provinces) {
+    provinces.walk.forget()
+    provinces.outcome = .Unavailable(NOT_READ)
+    provinces.has_areas = false
+    provinces.is_changed = true
+    provinces.provinces.forget()
+    provinces.conflicts.forget()
+}
+
+pub struct Factions {
+    priv read_rows: collector.governance.Whole<FactionsFound>
+    priv read_members: collector.governance.Whole<MembersFound>
+    priv grounds: collector.governance.Grounds
+    /// What the government is lent of them.
+    priv known: Vec<collector.governance.factions.KnownFaction>
+    priv is_whole: bool
+    priv found_members: Vec<engine.country.MemberRow>
+    priv factions: collector.projection.Rows<record.tables.domains.world.FactionRow>
+    priv members: collector.projection.Rows<record.tables.domains.world.FactionMemberRow>
+    pub withheld: collector.memory.Withheld
+}
+priv struct FactionsFound { known: Vec<collector.governance.factions.KnownFaction>, is_whole: bool, rows: Vec<engine.country.FactionRow>, names: Vec<u8>, outcome: engine.memory.Outcome }
+priv struct MembersFound { rows: Vec<engine.country.MemberRow>, outcome: engine.memory.Outcome }
+pub struct FactionTables {
+    pub factions: collector.projection.Told<record.tables.domains.world.FactionRow>
+    pub members: collector.projection.Told<record.tables.domains.world.FactionMemberRow>
+}
+
+pub fn Factions.new() -> Factions {
+    Factions {
+        read_rows: collector.governance.Whole.new("Factions"), read_members: collector.governance.Whole.new("FactionMembers"), grounds: collector.governance.Grounds.new(), known: [], is_whole: false, found_members: [], factions: collector.projection.Rows.new(), members: collector.projection.Rows.new()
+        withheld: collector.memory.Withheld.nothing()
+    }
+}
+fn Factions.each_picture(mut factions: Factions, visit: (mut collector.raw.Picture) -> ()) {
+    factions.read_members.each_picture(visit)
+    factions.read_rows.each_picture(visit)
+}
+/// Before the government's `Factions`, which gets the next three.
+pub fn Factions.read(mut factions: Factions, at: collector.projection.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+    let _ = factions.grounds.look(at.game)
+    times.timed(.FactionMembers) { mut _times => factions.look_at_members(at.game) }
+    times.timed(.Factions) { mut _times => factions.look_at_rows(at.game) }
+}
+priv fn Factions.look_at_members(mut factions: Factions, game: u64) needs { engine.memory.Game } {
+    let number = factions.grounds.number
+    let withheld = std.mem.replace(mut factions.withheld, collector.memory.Withheld.nothing())
+    let is_other = withheld.reading(.FactionMembers, { => walk_members(mut factions.read_members, number, game) })
+    factions.withheld = move withheld
+    if is_other { factions.found_members = if factions.read_members.found() is .Some(found) { found.rows.clone() } else { [] } }
+}
+priv fn walk_members(mut members: collector.governance.Whole<MembersFound>, number: u64, game: u64) -> bool needs { engine.memory.Game } {
+    members.read(number) { mut log =>
+        provide { engine.memory.Memory.Noting() } {
+            let rows: Vec<engine.country.MemberRow> = []
+            let walked = try engine.country.FactionSystem.walk_members(game, mut rows)
+            log.add(collector.raw.Noted.taken())
+            if walked is .Err(_) { log.fail_tables(1) }
+            let outcome = engine.memory.Outcome.of(walked, mut rows, 0)
+            MembersFound { rows: move rows, outcome: move outcome }
+        }
+    }
+}
+priv fn Factions.look_at_rows(mut factions: Factions, game: u64) needs { engine.memory.Game } {
+    let number = factions.grounds.number
+    let withheld = std.mem.replace(mut factions.withheld, collector.memory.Withheld.nothing())
+    let is_other = withheld.reading(.Factions, { => walk_factions(mut factions.read_rows, number, game) })
+    factions.withheld = move withheld
+    if !is_other { return }
+    factions.known.clear()
+    factions.is_whole = false
+    if factions.read_rows.found() is .Some(found) {
+        factions.known = found.known.clone()
+        factions.is_whole = found.is_whole
+    }
+}
+priv fn walk_factions(mut rows: collector.governance.Whole<FactionsFound>, number: u64, game: u64) -> bool needs { engine.memory.Game } {
+    rows.read(number) { mut log =>
+        provide { engine.memory.Memory.Noting() } {
+            let rows: Vec<engine.country.FactionRow> = []
+            let names: Vec<u8> = []
+            let known: Vec<collector.governance.factions.KnownFaction> = []
+            let (walk, is_whole) = engine.country.Faction.walk(game, mut rows, mut names) { address, id => known.push(collector.governance.factions.KnownFaction { address, id }) }
+            log.add(collector.raw.Noted.taken())
+            if !is_whole || !(walk.outcome is .Rows(_)) { log.fail_tables(1) }
+            FactionsFound { known: move known, is_whole, rows: move rows, names: move names, outcome: walk.outcome.clone() }
+        }
+    }
+}
+pub fn Factions.known(factions: Factions) -> [collector.governance.factions.KnownFaction] from { factions } { factions.known.view_of() }
+/// Whether `known` has every faction. One whose name can't be read is in it all the same.
+pub fn Factions.is_whole(factions: Factions) -> bool { factions.is_whole }
+/// Empty when they couldn't be read.
+pub fn Factions.members(factions: Factions) -> [engine.country.MemberRow] from { factions } { factions.found_members.view_of() }
+pub fn Factions.tell(mut factions: Factions, at: collector.projection.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> FactionTables needs { collector.core.Afterwards } {
+    let rows = times.timed(.Factions) { mut _times => factions.tell_rows(stretch.at(.Factions, at.hour)) }
+    let members = times.timed(.FactionMembers) { mut _times => factions.tell_members(stretch.at(.FactionMembers, at.hour)) }
+    FactionTables { factions: move rows, members: move members }
+}
+priv fn Factions.tell_rows(mut factions: Factions, moment: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.world.FactionRow> {
+    if !factions.read_rows.is_other() { if factions.factions.carried(moment, collector.governance.STANDS) is .Some(on) { return .Same { on } } }
+    let rows: Vec<record.tables.domains.world.FactionRow> = []
+    let outcome: engine.memory.Outcome = .Unavailable(NOT_READ)
+    if factions.read_rows.found() is .Some(found) {
+        for one in found.rows { rows.push(faction_row(one, found.names)) }
+        outcome = found.outcome.clone()
+    }
+    let told = factions.factions.tell(moment, outcome, move rows)
+    factions.factions.vouch(collector.governance.STANDS)
+    factions.read_rows.is_told(outcome is .Rows(_))
+    told
+}
+priv fn faction_row(one: engine.country.FactionRow, names: [u8]) -> record.tables.domains.world.FactionRow {
+    record.tables.domains.world.FactionRow {
+        id: one.id
+        name: names[one.name_start..one.name_start + one.name_len].to_vec()
+        template_token: one.template_token
+        color_red: one.color[0]
+        color_green: one.color[1]
+        color_blue: one.color[2]
+        color_alpha: one.color[3]
+        color_overridden: one.color_overridden
+    }
+}
+priv fn Factions.tell_members(mut factions: Factions, moment: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.world.FactionMemberRow> {
+    if !factions.read_members.is_other() { if factions.members.carried(moment, collector.governance.STANDS) is .Some(on) { return .Same { on } } }
+    let rows: Vec<record.tables.domains.world.FactionMemberRow> = []
+    let outcome: engine.memory.Outcome = .Unavailable(NOT_READ)
+    if factions.read_members.found() is .Some(found) {
+        for one in found.rows { rows.push(record.tables.domains.world.FactionMemberRow { country: one.country, faction: one.faction, ordinal: one.ordinal }) }
+        outcome = found.outcome.clone()
+    }
+    let told = factions.members.tell(moment, outcome, move rows)
+    factions.members.vouch(collector.governance.STANDS)
+    factions.read_members.is_told(outcome is .Rows(_))
+    told
+}
+pub fn Factions.settled(mut _factions: Factions) { }
+pub fn Factions.forget(mut factions: Factions) {
+    factions.read_rows.forget()
+    factions.read_members.forget()
+    factions.grounds = collector.governance.Grounds.new()
+    factions.known.clear()
+    factions.is_whole = false
+    factions.found_members.clear()
+    factions.factions.forget()
+    factions.members.forget()
+}

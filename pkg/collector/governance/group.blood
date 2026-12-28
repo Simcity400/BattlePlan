@@ -1,0 +1,21 @@
+/// The kept pictures of this folder, and what its parts do when an hour is over or nothing stands any more. `collector.capture.sampling` has the parts in `Government` and calls these three; whoever adds a part adds it here.
+namespace collector.governance
+
+/// Shows every kept picture of the folder, in the same order each time. One that is left out here is refused at its first `piece`.
+pub fn each_picture(mut government: collector.capture.sampling.Government, visit: (mut collector.raw.Picture) -> ()) { government.politics.each_picture(visit) }
+
+/// The hour was handed over.
+pub fn settle_group(mut government: collector.capture.sampling.Government, is_full: bool) needs { collector.memory.Keeping } {
+    government.politics.settled()
+    if !is_full { return }
+    government.factions.settled()
+    government.power.settled()
+    government.research.settled()
+}
+
+/// Nothing that was kept stands.
+pub fn forget_group(mut government: collector.capture.sampling.Government) {
+    government.factions.forget()
+    government.politics.forget()
+    government.research.forget()
+}

@@ -1,0 +1,20 @@
+{
+ "about": "The export of the map: a camera that stands, one that moves, one that follows a front",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "1942.12.3.17", "--timeout", "600"],
+  ["app", "show", "map", "--timeout", "600"],
+  ["app", "settings", "--set", "map.fog=on"],
+  ["app", "map", "--move", "2900,1500,600", "--timeout", "120"],
+  ["app", "wait", "--seconds", "1"],
+  {"keep": "map"},
+  ["app", "click", "Export Map"],
+  {"keep": "still"},
+  ["app", "click", "Move"],
+  {"keep": "move"},
+  ["app", "click", "Follow"],
+  {"keep": "follow"}
+ ]
+}

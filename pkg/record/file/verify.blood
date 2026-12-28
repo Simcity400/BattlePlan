@@ -1,0 +1,280 @@
+/// Reads every section of a recording to its end, or names what is damaged.
+namespace record.file
+
+@derive(Copy)
+pub struct Verified {
+    pub sections: u64
+    pub raw_bytes: u64
+    /// How many sections each codec stored.
+    pub packed: u64
+    pub lz4: u64
+    pub zstd: u64
+    pub zstd_on: u64
+}
+
+/// Checks and unpacks each section the last revision names and compares its kind with the place that names it. The last
+/// one is the last that was written: a recording that only opens at an earlier one is refused.
+pub fn Container.verify(container: Container, mut unpacker: Unpacker) -> Verified needs { Reading } fails { Refused } {
+    if container.damaged_roots > 0 { fail damaged("the latest revision", "failed its integrity check") }
+    container.verify_claims(container.distinct_claims(mut unpacker)?, mut unpacker)?
+}
+
+/// The same of some runs only.
+pub fn Container.verify_runs(container: Container, wanted: u32 -> bool, mut unpacker: Unpacker) -> Verified needs { Reading } fails { Refused } {
+    let Tally { claims, .. } = container.tally_of(false, wanted, mut unpacker)?
+    container.verify_claims(one_each(move claims), mut unpacker)?
+}
+
+/// Everything that `verify_runs` left out. Without `is_whole` the hours of the other runs stay unread: only what names them is looked at.
+pub fn Container.verify_rest(container: Container, proven: u32 -> bool, is_whole: bool, mut unpacker: Unpacker) -> Verified needs { Reading } fails { Refused } {
+    let Tally { claims, .. } = container.tally_of(true, { run => is_whole && !proven(run) }, mut unpacker)?
+    if !is_whole { for run in container.runs { let _ = container.run_directory(run, mut unpacker)? } }
+    container.verify_claims(one_each(move claims), mut unpacker)?
+}
+
+priv fn Container.verify_claims(container: Container, claims: [Claim], mut unpacker: Unpacker) -> Verified needs { Reading } fails { Refused } {
+    let bytes: u64 = 0
+    for claim in claims {
+        let raw = container.section(claim.section.extent, mut unpacker)?
+        check_kind(claim, SectionKind.of(raw)?)?
+        bytes += raw.len()
+    }
+    Verified {
+        sections: claims.len(), raw_bytes: bytes
+        packed: count_stored(claims, .Packed), lz4: count_stored(claims, .Lz4), zstd: count_stored(claims, .Zstd), zstd_on: count_stored(claims, .ZstdOn)
+    }
+}
+
+priv fn count_stored(claims: [Claim], codec: Codec) -> u64 {
+    let count: u64 = 0
+    for claim in claims {
+        if claim.section.extent.codec == codec { count += 1 }
+    }
+    count
+}
+
+/// One claim on each extent the last revision names, by offset.
+priv fn Container.distinct_claims(container: Container, mut unpacker: Unpacker) -> Vec<Claim> needs { Reading } fails { Refused } {
+    let Tally { claims, .. } = container.tally(mut unpacker)?
+    one_each(move claims)
+}
+
+priv fn one_each(move claims: Vec<Claim>) -> Vec<Claim> {
+    claims.sort_by_key { claim => claim.section.extent.offset }
+    claims.dedup_by { a, b => a.section.extent.offset == b.section.extent.offset }
+    claims
+}
+
+/// Each extent the last revision names, once, by offset.
+pub fn Container.extents(container: Container, mut unpacker: Unpacker) -> Vec<Extent> needs { Reading } fails { Refused } {
+    [claim.section.extent for claim in container.distinct_claims(mut unpacker)?]
+}
+
+/// Refuses a section of another kind than the place that names it needs.
+priv fn check_kind(claim: Claim, found: SectionKind) fails { Refused } {
+    if claim.section.slot is .Some(_) && (found == .Pack || found == .Bundle) { return }
+    let expected = kind_named_by(claim.part)
+    if found != expected { fail damaged("an extent", "holds a ${found.name()} section where a ${expected.name()} was named") }
+}
+
+priv fn kind_named_by(part: Part) -> SectionKind {
+    match part {
+        .Changes => .EpochPart
+        .DirectoryPages => .DirectoryPage
+        .Snapshots => .Epoch
+        .Facts => .Facts
+        .Keys => .Keys
+        .Lexicon => .Lexicon
+        .LogAmendments => .LogAmendments
+        .LogRows => .LogRows
+        .Named => .Named
+        .RunDirectory => .RunDirectory
+        .RunList => .RunList
+        .YearPages => .YearPage
+        .Header | .Root | .Superseded => .Root
+    }
+}
+
+/// A table of a run, or something beside the tables, of which some section is damaged. `hours`: from the first hour that a damaged section is
+/// of to the last one.
+@derive(Eq)
+pub struct DamagedPart { pub what: str, pub hours: Option<(i32, i32)> }
+pub fn DamagedPart.text(part: DamagedPart) -> str { if part.hours is .Some(own) { "${part.what}, hours ${own.0} to ${own.1}" } else { part.what.clone() } }
+
+/// What the user is told of them, once for the recording. Nothing when there are none.
+pub fn damage_told(parts: [DamagedPart]) -> Option<str> {
+    if parts.is_empty() { return .None }
+    .Some("Some parts of this recording are damaged, and what rests on them is missing: ${std.text.join([part.text() for part in parts], "; ")}.")
+}
+
+/// The sections of a file that a scan has found whole, for the next scan of the same file: whoever writes on never lays anything over a section that a state still names, so only what came since has
+/// to be read. A year that is over stands for all that its page names, so this grows with the last year of a run and not with the campaign.
+///
+/// `noted`: the same in the order in which they were found, while a scan runs.
+pub struct Sound { seen: Map<(u64, u32), Extent>, noted: Vec<(u32, Extent)> }
+/// As what a section was found whole: its bytes; a page of a year with everything that it names; from `AS_LOG` on a block of a log, by its place in the section.
+const AS_BYTES: u32 = 0
+const AS_YEAR: u32 = 1
+const AS_LOG: u32 = 2
+pub fn Sound.nothing() -> Sound { Sound { seen: Map.new(), noted: [] } }
+pub fn Sound.len(sound: Sound) -> u64 { sound.seen.len() }
+fn Sound.has(sound: Sound, extent: Extent, part: u32) -> bool { sound.seen.get_cloned((extent.offset, part)) == .Some(extent) }
+fn Sound.note(mut sound: Sound, extent: Extent, part: u32) {
+    let _ = sound.seen.insert((extent.offset, part), extent)
+    sound.noted.push((part, extent))
+}
+
+/// Which parts are damaged, also those that no page shows and no question asks for: a reader is told only of what he reads. Every section's
+/// bytes are held against their check, and the blocks of logs are read to their end.
+///
+/// It reads the whole file, so it is for a task beside the frames, once for a recording that was opened. `go_on` is asked before each table;
+/// nothing comes back once it says no. Fails when the recording was written anew or can't be read at the moment.
+pub fn Container.damaged_parts(container: Container, go_on: () -> bool, mut unpacker: Unpacker) -> Option<Vec<DamagedPart>> needs { Reading } fails { Refused } {
+    let sound = Sound.nothing()
+    container.damaged_since(mut sound, go_on, mut unpacker)?
+}
+/// The same for a file that is scanned after each save: of what is `sound` nothing is read again, and what is found whole now is added, also when the scan comes to no end. Damage is told each time.
+pub fn Container.damaged_since(container: Container, mut sound: Sound, go_on: () -> bool, mut unpacker: Unpacker) -> Option<Vec<DamagedPart>> needs { Reading } fails { Refused } {
+    let now = Sound.nothing()
+    let found = try container.scan(sound, mut now, go_on, mut unpacker)
+    // Behind a whole scan nothing is kept of sections that no state names any more.
+    if found is .Ok(.Some(_)) { sound = move now } else { for (part, extent) in now.noted { sound.note(extent, part) } }
+    sound.noted = []
+    found?
+}
+priv fn Container.scan(container: Container, before: Sound, mut now: Sound, go_on: () -> bool, mut unpacker: Unpacker) -> Option<Vec<DamagedPart>> needs { Reading } fails { Refused } {
+    let parts: Vec<DamagedPart> = []
+    let known: Map<u64, bool> = Map.new()
+    for fact in container.root.facts { if container.is_hurt(fact.extent, before, mut now, mut known, mut unpacker)? { parts.push(DamagedPart { what: "the facts ${fact.name}", hours: .None }) } }
+    for named in container.root.named { if container.is_hurt(named.extent, before, mut now, mut known, mut unpacker)? { parts.push(DamagedPart { what: "the section ${named.name}", hours: .None }) } }
+    for run in container.runs {
+        let directory = container.run_directory(run, mut unpacker)?
+        for table in directory.tables {
+            if !go_on() { return .None }
+            let hours = container.damaged_hours(directory, table, before, mut now, mut known, mut unpacker)?
+            if hours is .Some(_) { parts.push(DamagedPart { what: container.root.table_name(table.table), hours }) }
+        }
+    }
+    .Some(parts)
+}
+
+/// Verify just the table of the run that a reader had to leave on disk.
+pub fn Recording.table_damage(on: Recording, run: u32, id: TableId) -> Option<(i32, i32)> needs { Reading } fails { Refused } {
+    let .Some(own) = on.run(run) else { return .None }
+    let .Some(table) = own.directory.table(id) else { return .None }
+    let unpacker = on.container.unpacker()
+    defer unpacker.close()
+    let now = Sound.nothing()
+    let known: Map<u64, bool> = Map.new()
+    on.container.damaged_hours(own.directory, table, Sound.nothing(), mut now, mut known, mut unpacker)?
+}
+
+priv fn Container.damaged_hours(container: Container, directory: RunDirectory, table: TableDirectory, before: Sound, mut now: Sound, mut known: Map<u64, bool>, mut unpacker: Unpacker) -> Option<(i32, i32)> needs { Reading } fails { Refused } {
+    let hours: Option<(i32, i32)> = .None
+    for block in table.key_blocks { if container.is_hurt(block.section.extent, before, mut now, mut known, mut unpacker)? { widen(mut hours, directory.first, directory.through) } }
+    for block in table.log_blocks {
+        let (extent, part) = (block.section.extent, if block.section.slot is .Some(slot) { AS_LOG + 1 + slot.to_u32() } else { AS_LOG })
+        if !before.has(extent, part) {
+            let read = try container.log_rows(table, block, mut unpacker)
+            if damages(read)? {
+                widen(mut hours, block.first, block.last)
+                continue
+            }
+        }
+        now.note(extent, part)
+    }
+    for block in table.amendments {
+        if !before.has(block.extent, AS_LOG) {
+            let read = try container.log_amendments(table, block, mut unpacker)
+            if damages(read)? {
+                widen(mut hours, block.first, block.last)
+                continue
+            }
+        }
+        now.note(block.extent, AS_LOG)
+    }
+    for column in table.columns { for year in 0..=column.years.len() { container.scan_year(directory, column, year, mut hours, before, mut now, mut known, mut unpacker)? } }
+    hours
+}
+/// The epochs of a year that is over, or behind the last one those that are in no page yet.
+priv fn Container.scan_year(
+    container: Container, directory: RunDirectory, column: ColumnDirectory, year: u64, mut hours: Option<(i32, i32)>, before: Sound, mut now: Sound, mut known: Map<u64, bool>, mut unpacker: Unpacker,
+) needs { Reading } fails { Refused } {
+    let page: Option<Extent> = if year < column.years.len() { column.years[year] } else { .None }
+    if page is .Some(own) && before.has(own, AS_YEAR) {
+        now.note(own, AS_YEAR)
+        return
+    }
+    let read = try container.epochs_written(column, year, column.years.len(), mut unpacker)
+    if damages(read)? {
+        let from = directory.first.to_i64() + year.to_i64() * HOURS_A_YEAR.to_i64()
+        widen(mut hours, from.to_i32(), std.num.min(from + HOURS_A_YEAR.to_i64() - 1, directory.through.to_i64()).to_i32())
+    }
+    let .Ok(list) = move read else { return }
+    let is_whole = true
+    for entry in list.entries {
+        let parts = list.parts_of(entry)
+        for at in 0..parts.len() {
+            let part = parts[at]
+            let is_hurt = if page is .Some(_) { container.is_damaged(part.section.extent, mut known, mut unpacker)? } else { container.is_hurt(part.section.extent, before, mut now, mut known, mut unpacker)? }
+            if !is_hurt { continue }
+            is_whole = false
+            // The first part holds the snapshot. Later ones are needed only past their boundary, as in parts_due.
+            if at == 0 { widen(mut hours, entry.first, entry.last) }
+            else if part.after < entry.last { widen(mut hours, part.after + 1, entry.last) }
+        }
+    }
+    if page is .Some(own) && is_whole { now.note(own, AS_YEAR) }
+}
+/// `is_damaged` with what an earlier scan has found.
+priv fn Container.is_hurt(container: Container, extent: Extent, before: Sound, mut now: Sound, mut known: Map<u64, bool>, mut unpacker: Unpacker) -> bool needs { Reading } fails { Refused } {
+    if !before.has(extent, AS_BYTES) && container.is_damaged(extent, mut known, mut unpacker)? { return true }
+    now.note(extent, AS_BYTES)
+    false
+}
+
+priv fn widen(mut hours: Option<(i32, i32)>, first: i32, last: i32) { hours = .Some(if hours is .Some(own) { (std.num.min(own.0, first), std.num.max(own.1, last)) } else { (first, last) }) }
+
+/// Whether something could not be read because it is damaged. Fails when that has another reason.
+priv fn damages<T>(read: Result<T, Refused>) -> bool fails { Refused } { if read is .Err(why) { if why.is_damage() { true } else { fail why.clone() } } else { false } }
+
+/// Whether the bytes of a section are not those that were written, or those of the section that it builds on. Many columns share one section, so
+/// what is `known` is not read again.
+priv fn Container.is_damaged(container: Container, extent: Extent, mut known: Map<u64, bool>, mut unpacker: Unpacker) -> bool needs { Reading } fails { Refused } {
+    if known.get_cloned(extent.offset) is .Some(told) { return told }
+    let read = if extent.codec == .ZstdOn { try container.section(extent, mut unpacker) } else { try container.stored(extent) }
+    let is_damaged = damages(read)?
+    known.insert(extent.offset, is_damaged)
+    is_damaged
+}
+
+/// Reads the contents of a section to their end, for the kinds that need nothing beside them.
+pub fn read_alone(raw: [u8], coding: Coding) fails { Refused } {
+    match SectionKind.of(raw)? {
+        .RunList => { let _ = decode_run_list(raw)? }
+        .RunDirectory => { let _ = RunDirectory.decode(raw, coding)? }
+        .YearPage => { let _ = decode_year_page(raw, coding)? }
+        .Lexicon => {
+            let words: Vec<str> = []
+            read_words_onto(raw, mut words)?
+        }
+        .Keys => {
+            let keys: Vec<Key> = []
+            read_keys(raw, coding, mut keys)?
+        }
+        .DirectoryPage => {
+            let directory = RunDirectory.starting(0, RunStart.nowhere())
+            directory.apply(raw, coding)?
+        }
+        .Named => {
+            // Its name is not known here, so it is read as either entry of the recorder.
+            if (try read_entry(raw)) is .Ok(_) { return }
+            let records = Records.none()
+            records.read_link(raw)?
+        }
+        .LogRows => { let _ = LogRows.decode(raw, coding)? }
+        .LogAmendments => { let _ = Amendments.decode(raw, coding, [.Number, .Bytes, .Number, .Bytes])? }
+        .Pack | .Bundle => { let _ = slot_weights(raw)? }
+        _ => ()
+    }
+}

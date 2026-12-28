@@ -1,0 +1,197 @@
+/// The shortest way to say what a value changes of the one before: runs of bytes that are written over it, pieces of it that are
+/// copied with new ones between, or the edit that is known already.
+namespace record.write
+
+const PATCH_OVERWRITES: u8 = 0
+const PATCH_EDIT: u8 = 1
+const PATCH_COPIES: u8 = 2
+
+/// A piece of the value before, or new bytes.
+@derive(Copy)
+priv struct Move {
+    copies: bool
+    from: u64
+    length: u64
+}
+
+/// Values up to this length are searched for pieces that moved.
+priv const SEARCHED: u64 = 65_536
+/// The shortest value that is searched, and the shortest patch that is worth a search.
+priv const LEAST_SEARCHED: u64 = 16
+priv const LEAST_PATCH: u64 = 24
+/// The shortest piece that is looked up.
+priv const PIECE: u64 = 6
+/// How far the starts of two values may be shifted against each other for the quick look.
+priv const SHIFTS: u64 = 6
+
+/// Writes patches, and keeps its working memory from one to the next.
+struct Patcher {
+    priv best: std.bytes.Bytes
+    priv trial: std.bytes.Bytes
+    priv moves: Vec<Move>
+    /// Where a piece of six bytes lies in the value before, by its hash, together with the round it was put there in.
+    priv places: Vec<u64>
+    priv round: u32
+}
+
+fn Patcher.new() -> Patcher { Patcher { best: std.bytes.Bytes.new(), trial: std.bytes.Bytes.new(), moves: [], places: [], round: 0 } }
+
+/// Writes the shortest patch. `edit` is the known way.
+fn Patcher.push(mut patcher: Patcher, before: [u8], next: [u8], edit: [u8], mut out: std.bytes.Bytes) {
+    patcher.best.clear()
+    if before.len() == next.len() && next.len() > 0 { patcher.overwrite(before, next, 1 + edit.len()) }
+    let limit = patcher.limit(edit)
+    let long = before.len() >= LEAST_SEARCHED && next.len() >= LEAST_SEARCHED
+    if long && next.len() <= record.file.MAX_DICTIONARY_BYTES && patcher.may_shrink(limit, next.len()) && patcher.shift(before, next) { patcher.take_moves(next, limit) }
+    limit = patcher.limit(edit)
+    if long && before.len() <= SEARCHED && next.len() <= SEARCHED && patcher.may_shrink(limit, next.len()) && patcher.search(before, next) { patcher.take_moves(next, limit) }
+    if patcher.best.is_empty() {
+        out.push_byte(PATCH_EDIT)
+        out.push_bytes(edit)
+    } else {
+        out.push_bytes(patcher.best)
+    }
+}
+
+/// What a patch must be shorter than.
+priv fn Patcher.limit(patcher: Patcher, edit: [u8]) -> u64 { if patcher.best.is_empty() { 1 + edit.len() } else { patcher.best.len() } }
+
+/// Whether a search may pay off: there is no patch yet, or a long one.
+priv fn Patcher.may_shrink(patcher: Patcher, limit: u64, length: u64) -> bool { limit >= LEAST_PATCH && (patcher.best.is_empty() || limit * 8 > length) }
+
+/// Writes the runs of bytes that differ, when that is shorter than `limit`. Runs up to two bytes apart are one.
+priv fn Patcher.overwrite(mut patcher: Patcher, before: [u8], next: [u8], limit: u64) {
+    let runs: Vec<(u64, u64)> = []
+    let at: u64 = 0
+    while at < next.len() {
+        if before[at] == next[at] {
+            at += 1
+            continue
+        }
+        let from = at
+        while at < next.len() && before[at] != next[at] { at += 1 }
+        let last = runs.len()
+        if last > 0 && from <= runs[last - 1].1 + 2 { runs[last - 1].1 = at } else { runs.push((from, at)) }
+    }
+    let size = 1 + varint_size(runs.len())
+    let end: u64 = 0
+    for (from, to) in runs {
+        size += varint_size(from - end) + varint_size(to - from) + to - from
+        end = to
+    }
+    if size >= limit { return }
+    patcher.best.push_byte(PATCH_OVERWRITES)
+    record.codec.push_varint_u64(mut patcher.best, runs.len())
+    end = 0
+    for (from, to) in runs {
+        record.codec.push_varint_u64(mut patcher.best, from - end)
+        push_blob(mut patcher.best, next[from..to])
+        end = to
+    }
+}
+
+/// Writes the moves, and keeps them when they are shorter than `limit`.
+priv fn Patcher.take_moves(mut patcher: Patcher, next: [u8], limit: u64) {
+    patcher.trial.clear()
+    patcher.trial.push_byte(PATCH_COPIES)
+    record.codec.push_varint_u64(mut patcher.trial, patcher.moves.len())
+    let end: u64 = 0
+    for step in patcher.moves {
+        if step.copies {
+            record.codec.push_varint_u64(mut patcher.trial, step.length * 2 + 1)
+            record.codec.push_zigzag(mut patcher.trial, step.from.to_i64() - end.to_i64())
+            end = step.from + step.length
+        } else {
+            record.codec.push_varint_u64(mut patcher.trial, step.length * 2)
+            patcher.trial.push_bytes(next[step.from..step.from + step.length])
+        }
+    }
+    if patcher.trial.len() < limit { std.mem.swap(mut patcher.trial, mut patcher.best) }
+}
+
+/// Looks whether the values are the same but for a few bytes at the start, which moved the rest.
+priv fn Patcher.shift(mut patcher: Patcher, before: [u8], next: [u8]) -> bool {
+    let found = false
+    let (from, to, head, tail): (u64, u64, u64, u64) = (0, 0, 0, 0)
+    for old in 0..SHIFTS {
+        if old + 8 > before.len() { break }
+        for new in 0..SHIFTS {
+            if new + 8 > next.len() || (old == 0 && new == 0) { continue }
+            if std.bytes.load_u64_le(before, old) != std.bytes.load_u64_le(next, new) { continue }
+            let kept = Kept.between(before[old..], next[new..])
+            let same = kept.front + kept.back
+            if same >= before.len() / 2 && (!found || same > head + tail) {
+                found = true
+                from = old
+                to = new
+                head = kept.front
+                tail = kept.back
+            }
+        }
+    }
+    if !found { return false }
+    patcher.moves.clear()
+    if to > 0 { patcher.moves.push(Move { copies: false, from: 0, length: to }) }
+    patcher.moves.push(Move { copies: true, from, length: head })
+    let (start, end) = (to + head, next.len() - tail)
+    if end > start { patcher.moves.push(Move { copies: false, from: start, length: end - start }) }
+    if tail > 0 { patcher.moves.push(Move { copies: true, from: before.len() - tail, length: tail }) }
+    true
+}
+
+/// The hash of six bytes, `bits` wide.
+@inline @overflow(wrap)
+priv fn hash_of_six(bytes: [u8], at: u64, bits: u64) -> u64 {
+    let word = std.bytes.load_u32_le(bytes, at).to_u64() | (std.bytes.load_u16_le(bytes, at + 4).to_u64() << 32)
+    (word * record.file.CHECK_MULTIPLIER) >> (64 - bits)
+}
+
+@inline
+priv fn same_six(a: [u8], at: u64, b: [u8], from: u64) -> bool { a[at..at + PIECE] == b[from..from + PIECE] }
+
+/// Looks for pieces of the value before in the same order. False when it finds next to nothing.
+priv fn Patcher.search(mut patcher: Patcher, before: [u8], next: [u8]) -> bool {
+    let front = std.bytes.common_prefix_len(before, next)
+    if before.len() - front < PIECE || next.len() - front < PIECE { return false }
+    let bits: u64 = 7
+    while (1u64 << bits) < (before.len() - front) * 2 && bits < 14 { bits += 1 }
+    if patcher.places.len() < 1u64 << bits {
+        // Places of rounds before stay where they are: they are told by their round.
+        while patcher.places.len() < 1u64 << bits { patcher.places.push(0) }
+    }
+    patcher.round = patcher.round.wrapping_add(1)
+    if patcher.round == 0 {
+        patcher.round = 1
+        for place in mut patcher.places { place = 0 }
+    }
+    let round = patcher.round.to_u64() << 32
+    for at in front..=before.len() - PIECE { patcher.places[hash_of_six(before, at, bits)] = round | at }
+    patcher.moves.clear()
+    if front > 0 { patcher.moves.push(Move { copies: true, from: 0, length: front }) }
+    let found = front
+    // Where new bytes begin that no piece covers yet, and the end of the last piece in the value before.
+    let (fresh, used, at) = (front, front, front)
+    while at + PIECE <= next.len() {
+        let place = patcher.places[hash_of_six(next, at, bits)]
+        let old = place & 0xffff_ffff
+        if place >> 32 != patcher.round.to_u64() || old < used || !same_six(before, old, next, at) {
+            at += 1
+            continue
+        }
+        let new = at
+        while old > used && new > fresh && before[old - 1] == next[new - 1] {
+            old -= 1
+            new -= 1
+        }
+        let length = at - new + PIECE
+        while new + length < next.len() && old + length < before.len() && next[new + length] == before[old + length] { length += 1 }
+        if new > fresh { patcher.moves.push(Move { copies: false, from: fresh, length: new - fresh }) }
+        patcher.moves.push(Move { copies: true, from: old, length })
+        found += length
+        used = old + length
+        at = new + length
+        fresh = at
+    }
+    if fresh < next.len() { patcher.moves.push(Move { copies: false, from: fresh, length: next.len() - fresh }) }
+    found > front + PIECE
+}

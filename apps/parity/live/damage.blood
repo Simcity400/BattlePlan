@@ -1,0 +1,63 @@
+/// Damage a copy of the writer's output, in parts that the open page never asked for.
+namespace parity_live
+
+priv struct Break { name: str, byte: u64, hour: i32 }
+priv fn unused(on: record.file.Container, mut unpacker: record.file.Unpacker) -> Vec<Break> needs { record.file.Reading } fails { record.file.Refused } {
+    let chosen: Vec<Break> = []
+    let log = false
+    for run in on.runs {
+        let directory = on.run_directory(run, mut unpacker)?
+        for table in directory.tables {
+            let name = on.root.table_name(table.table)
+            if !log && !table.log_blocks.is_empty() {
+                let block = table.log_blocks[table.log_blocks.len() - 1]
+                chosen.push(Break { name, byte: block.section.extent.end() - 1, hour: block.last })
+                log = true
+                continue
+            }
+            if !(name == "ResearchTechnologies" || name == "Provinces") || chosen.any({ held => held.name == name }) { continue }
+            for column in table.columns {
+                if !(column.field is .Value(_)) { continue }
+                let years = on.epochs_of_year(column, directory.first, 0, mut unpacker)?
+                if years.entries.is_empty() { continue }
+                let entry = years.entries[0]
+                let parts = years.parts_of(entry)
+                if parts.is_empty() { continue }
+                chosen.push(Break { name: name.clone(), byte: parts[0].section.extent.offset, hour: entry.first })
+                break
+            }
+        }
+    }
+    chosen
+}
+
+fn check_damage(path: str) needs { publish.Outside } fails { publish.Failed } {
+    let copy = "$path.damaged.battleplan"
+    if std.sys.Fs.exists(copy) ?? true { fail publish.Failed { why: "$copy already exists" } }
+    let on = record.file.Container.open(path, .Today) catch { why => fail publish.Failed { why: why.text() } }
+    defer on.close()
+    let unpacker = on.unpacker()
+    defer unpacker.close()
+    let faults = unused(on, mut unpacker) catch { why => fail publish.Failed { why: why.text() } }
+    if faults.is_empty() { say("No unused columns or logs in this journal"); return }
+    let bytes = std.sys.Fs.read(path) catch { _ => fail publish.Failed { why: "cannot read the writer's output" } }
+    for fault in faults { bytes[fault.byte] ^= 1 }
+    std.sys.Fs.write(copy, bytes) catch { _ => fail publish.Failed { why: "cannot make a damaged copy" } }
+    let own = campaign.open.Campaign.start(campaign.open.Opening { path: copy, joins: std.BTreeMap.new() }, record.write.Stop.new()) catch { why => fail publish.Failed { why: why.text() } }
+    defer own.close()
+    let revision = own.recording.container.revision()
+    let different = record.file.RevisionPlace { number: revision.number + 1, ..revision }
+    let found = own.recording.container.damaged_parts({ => true }, mut unpacker) catch { why => fail publish.Failed { why: why.text() } }
+    let .Some(parts) = found else { fail publish.Failed { why: "scan cancelled" } }
+    if own.note_damage(different, parts) || !own.note_damage(revision, parts) || own.note_damage(revision, parts) {
+        fail publish.Failed { why: "wrong revision or duplicate damage" }
+    }
+    let about = own.about(campaign.open.ToldByContent {})
+    for fault in faults {
+        if !parts.any({ part => part.what == fault.name && part.hours is .Some(hours) && hours.0 <= fault.hour && fault.hour <= hours.1 }) ||
+            !about.notices.any({ notice => notice is .Damaged(damage) && damage.detail.contains(fault.name) }) {
+            fail publish.Failed { why: "missing damage to ${fault.name} at ${fault.hour}" }
+        }
+    }
+    say(record.file.damage_told(parts) ?? "no damage")
+}

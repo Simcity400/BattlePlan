@@ -1,0 +1,187 @@
+/// Divisions in training: the queues of the countries, the lines in them, and the men and weapons each has.
+namespace oracle.state.production
+
+/// The recorded tables, and which of the lines the save has too.
+priv struct Training {
+    lines: Vec<record.tables.domains.economy.DeploymentLineRow>
+    manpower: Vec<record.tables.domains.economy.DeploymentManpowerRow>
+    equipment: Vec<record.tables.domains.economy.DeploymentEquipmentRow>
+    seen: std.BTreeSet<u64>
+    /// Pools that the save left out though the game had room for them: nobody can tell whether they were empty.
+    undecided: u64
+}
+/// The men of one side of a line: those it has (0) or needs (1).
+priv fn manpower_of(rows: [record.tables.domains.economy.DeploymentManpowerRow], line: u64, side: u8) -> [record.tables.domains.economy.DeploymentManpowerRow] from { rows } {
+    let from = rows.partition_point({ row => row.line < line || (row.line == line && row.side < side) })
+    let to = rows.partition_point({ row => row.line < line || (row.line == line && row.side <= side) })
+    rows[from..to]
+}
+priv fn equipment_of(rows: [record.tables.domains.economy.DeploymentEquipmentRow], line: u64) -> [record.tables.domains.economy.DeploymentEquipmentRow] from { rows } {
+    let from = rows.partition_point({ row => row.line < line })
+    let to = rows.partition_point({ row => row.line <= line })
+    rows[from..to]
+}
+
+fn compare_deployment(captured: oracle.Captured, save: content.save.Save, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let roster = roster_of(save)?
+    let conveyors: Vec<record.tables.domains.economy.DeploymentConveyorRow> = captured.frame.complete()?
+    for at in 1..conveyors.len() { if conveyors[at - 1].handle == conveyors[at].handle { fail oracle.invalid("duplicate full deployment conveyor handle") } }
+    let lines: Vec<record.tables.domains.economy.DeploymentLineRow> = captured.frame.complete()?
+    for at in 1..lines.len() { if lines[at - 1].handle == lines[at].handle { fail oracle.invalid("duplicate full deployment line handle") } }
+    let manpower: Vec<record.tables.domains.economy.DeploymentManpowerRow> = captured.frame.complete()?
+    let equipment: Vec<record.tables.domains.economy.DeploymentEquipmentRow> = captured.frame.complete()?
+    let training = Training { lines, manpower, equipment, seen: std.BTreeSet.new(), undecided: 0 }
+    for own in oracle.runs(training.equipment.len(), { at => training.equipment[at].line }) { tell_orphan("DeploymentEquipment", own.parent, training, mut report) }
+    for own in oracle.runs(training.manpower.len(), { at => training.manpower[at].line }) { tell_orphan("DeploymentManpower", own.parent, training, mut report) }
+    let seen: std.BTreeSet<u64> = std.BTreeSet.new()
+    let (compared, wordless) = (0u64, 0u64)
+    roster.for_each { tag, country =>
+        if report.is_canonical(tag) && oracle.there(country.deployment) is .Some(queue) {
+            for ordinal in 0..queue.len() {
+                let expected: view content.save.production.Conveyor = queue[ordinal]
+                let label = "${std.text.from_utf8_lossy(tag)} deployment conveyor ${expected.id}"
+                let place: Option<u64> = if seen.insert(expected.id) { oracle.found(conveyors.len(), { one => conveyors[one].handle }, expected.id) } else { .None }
+                let .Some(at) = place else {
+                    report.difference(label, "absent", "present")
+                    continue
+                }
+                compared += 1
+                if tokens.word(conveyors[at].role_token) is .None { wordless += 1 }
+                compare_conveyor(conveyors[at], ordinal, expected, tag, label, countries, tokens, mut report)?
+                for index in 0..expected.lines.len() { compare_training(mut training, conveyors[at].handle, index, expected.lines[index], label, countries, mut report)? }
+            }
+        }
+    }
+    for row in conveyors { if !seen.contains(row.handle) { report.difference("deployment conveyor ${row.handle}", "present", "absent from the saved deployment queue") } }
+    for row in training.lines { if !training.seen.contains(row.handle) { report.difference("deployment line ${row.handle}", "present", "absent from the saved deployment queue") } }
+    report.compared("DeploymentConveyors", compared)
+    if wordless != 0 {
+        report.limitation(
+            "the recorded lexical dictionary lacks a spelling for one or more conveyor role tokens; the raw token is kept and no role text is inferred from game content",
+            "DeploymentConveyors.role_token: $wordless unresolved"
+        )
+    }
+    report.limitation(
+        "The deployment writer omits training, max_training and max_manpower unless the stored word is strictly positive, and the game omits a manpower entry unless its count is strictly positive; omitted values therefore prove only that the captured word is not positive",
+        "DeploymentLines.training_raw, max_training_raw, max_manpower; DeploymentManpower.amount"
+    )
+    if training.undecided != 0 {
+        report.limitation(
+            "an omitted equipment wrapper is gated by the game on the pool's allocation array, which this table does not record; the omission is only decidable when the captured allocation count is zero",
+            "DeploymentEquipment: ${training.undecided} undecidable omissions"
+        )
+    }
+}
+priv fn tell_orphan(table: str, line: u64, training: Training, mut report: oracle.Report) {
+    if oracle.found(training.lines.len(), { one => training.lines[one].handle }, line) is .None { report.difference("$table line $line", "present", "no captured deployment line") }
+}
+
+priv fn compare_conveyor(row: record.tables.domains.economy.DeploymentConveyorRow, ordinal: u64, saved: content.save.production.Conveyor, tag: Vec<u8>, label: str, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    report.equal({ => "$label.country" }, countries.required_tag(row.country)?, tag)
+    report.equal({ => "$label.ordinal" }, row.ordinal.to_u64(), ordinal)
+    report.equal({ => "$label.template" }, row.template, saved.template)
+    let name = report.saved_text({ => "$label.name" }, row.name).to_vec()
+    report.equal({ => "$label.name" }, name, saved.name)
+    report.equal({ => "$label.amount" }, row.amount, saved.amount)
+    report.equal({ => "$label.location" }, row.location, saved.location)
+    report.equal({ => "$label.priority" }, row.priority, saved.priority)
+    if tokens.word(row.role_token) is .Some(word) {
+        if oracle.lent(saved.role) is .Some(role) {
+            if word.view_of() != role.view_of() { report.difference("$label.role", content.escape_ascii(word.view_of()), content.escape_ascii(role.view_of())) }
+        } else { report.difference("$label.role", row.role_token, "missing serialized role") }
+    }
+    if saved.closed is .Some(closed) { report.equal({ => "$label.closed" }, row.closed != 0, closed) } else { report.difference("$label.closed", row.closed, "missing serialized closed flag") }
+    if row.exile_country is .Some(raw) {
+        if oracle.lent(saved.government_in_exile_tag) is .Some(expected) {
+            let .Some(own) = countries.tag(raw)? else { fail oracle.invalid("captured exile country reference resolves to none") }
+            report.equal({ => "$label.government_in_exile_tag" }, own, expected)
+        } else { report.difference("$label.government_in_exile_tag", "present reference $raw", "omitted, so not positive") }
+    } else if oracle.lent(saved.government_in_exile_tag) is .Some(expected) { report.difference("$label.government_in_exile_tag", "absent", oracle.shown(expected)) }
+}
+
+/// A line in the queue of a conveyor.
+priv fn compare_training(mut training: Training, conveyor: u64, ordinal: u64, saved: content.save.production.DeploymentLine, parent: str, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let label = "$parent line ${saved.id}"
+    let is_new = training.seen.insert(saved.id)
+    let place: Option<u64> = if is_new { oracle.found(training.lines.len(), { one => training.lines[one].handle }, saved.id) } else { .None }
+    let .Some(at) = place else {
+        report.difference(label, "absent", "present")
+        return
+    }
+    compare_line_name(training.lines[at], conveyor, ordinal, saved, label, mut report)
+    let .Some(deployment) = oracle.there(saved.deployment) else {
+        report.difference("$label.military_deployment", "present", "missing serialized deployment object")
+        return
+    }
+    compare_progress(training.lines[at], deployment, label, mut report)
+    let handle = training.lines[at].handle
+    compare_side(manpower_of(training.manpower, handle, 0), oracle.there(deployment.manpower_have), "$label.manpower[0]", countries, mut report)?
+    compare_side(manpower_of(training.manpower, handle, 1), oracle.there(deployment.manpower_need), "$label.manpower[1]", countries, mut report)?
+    let own = equipment_of(training.equipment, handle)
+    for index in 0..own.len() { if own[index].ordinal.to_u64() != index { fail oracle.invalid("captured deployment equipment is not dense") } }
+    if oracle.there(deployment.equipment) is .Some(pool) { compare_weapons(training.lines[at], own, pool, label, mut report) } else if training.lines[at].equipment_allocations != 0 { training.undecided += 1 }
+}
+priv fn compare_line_name(row: record.tables.domains.economy.DeploymentLineRow, conveyor: u64, ordinal: u64, saved: content.save.production.DeploymentLine, label: str, mut report: oracle.Report) {
+    report.equal({ => "$label.conveyor" }, row.conveyor, conveyor)
+    report.equal({ => "$label.ordinal" }, row.ordinal.to_u64(), ordinal)
+    if saved.amount is .Some(amount) { report.equal({ => "$label.amount" }, row.amount, amount) } else { report.difference("$label.amount", row.amount, "missing serialized amount") }
+    if saved.name_order is .Some(order) { report.equal({ => "$label.name_order" }, row.name_order, order) } else if row.name_order != 0 { report.difference("$label.name_order", row.name_order, "omitted, so zero") }
+    if saved.name_override.is_some() { compare_name(row.custom_name, saved.name_override, { => "$label.override" }, mut report) } else if !row.custom_name.is_empty() {
+        report.difference("$label.override", std.text.from_utf8_lossy(row.custom_name), "omitted, so empty")
+    }
+    if saved.name_override_programmatic is .Some(is_set) { report.equal({ => "$label.override_set_programmatically" }, row.custom_flag_b != 0, is_set) } else if row.custom_flag_b != 0 {
+        report.difference("$label.override_set_programmatically", "present flag ${row.custom_flag_b}", "absent")
+    }
+    report.equal({ => "$label.custom_flag_a" }, row.custom_flag_a != 0, saved.name_ordered ?? true)
+}
+/// An amount that the save leaves out unless it is above 0.
+priv fn compare_positive(actual: i64, saved: Option<content.parser.Decimal>, label: () -> str, mut report: oracle.Report) {
+    if oracle.raw(saved) is .Some(expected) { report.check({ => label() }, actual, expected) } else if actual > 0 { report.difference(label(), actual, "omitted, so not positive") }
+}
+priv fn compare_progress(row: record.tables.domains.economy.DeploymentLineRow, saved: content.save.production.Deployment, label: str, mut report: oracle.Report) {
+    compare_positive(row.training_raw, saved.training, { => "$label.training" }, mut report)
+    compare_positive(row.max_training_raw, saved.max_training, { => "$label.max_training" }, mut report)
+    report.equal({ => "$label.priority" }, row.distributable_priority, saved.priority ?? 1)
+    if saved.halting_reason is .Some(reason) {
+        if row.halting_reason_present == 0 { report.difference("$label.halting_reason", "absent", reason) } else { report.equal({ => "$label.halting_reason" }, row.halting_reason, reason) }
+    } else if row.halting_reason_present != 0 { report.difference("$label.halting_reason", "present flag ${row.halting_reason_present}", "absent") }
+    if saved.max_manpower is .Some(most) { report.equal({ => "$label.max_manpower" }, row.max_manpower, most) } else if row.max_manpower > 0 { report.difference("$label.max_manpower", row.max_manpower, "omitted, so not positive") }
+}
+priv fn compare_side(rows: [record.tables.domains.economy.DeploymentManpowerRow], saved: Option<view Vec<content.save.production.ManpowerValue>>, label: str, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    for index in 0..rows.len() { if rows[index].ordinal.to_u64() != index { fail oracle.invalid("captured deployment manpower is not dense") } }
+    let .Some(expected) = saved else {
+        report.difference(label, rows.len(), "missing serialized manpower container")
+        return
+    }
+    let actual = [row for row in rows if row.amount > 0]
+    if actual.len() != expected.len() { report.difference("$label.count", actual.len(), expected.len()) }
+    for index in 0..std.num.min(actual.len(), expected.len()) {
+        report.equal({ => "$label[$index].tag" }, countries.required_tag(actual[index].source_country)?, expected[index].tag)
+        report.equal({ => "$label[$index].value" }, actual[index].amount, expected[index].value)
+    }
+}
+priv fn compare_weapons(line: record.tables.domains.economy.DeploymentLineRow, rows: [record.tables.domains.economy.DeploymentEquipmentRow], saved: content.save.production.Pool, label: str, mut report: oracle.Report) {
+    if line.equipment_allocations == 0 { report.difference("$label.equipment_allocations", 0u64, "written wrapper requires a nonzero allocation row") }
+    if saved.allow_zero_entries is .Some(allows) { report.equal({ => "$label.allow_zero_entries" }, line.allow_zero_entries != 0, allows) } else {
+        report.difference("$label.allow_zero_entries", line.allow_zero_entries, "missing serialized allow_zero_entries")
+    }
+    let actual = [row for row in rows if row.amount_raw != 0 || line.allow_zero_entries != 0]
+    if actual.len() != saved.equipment.len() { report.difference("$label.equipment.count", actual.len(), saved.equipment.len()) }
+    for index in 0..std.num.min(actual.len(), saved.equipment.len()) {
+        report.equal({ => "$label.equipment[$index].variant" }, actual[index].variant_handle, saved.equipment[index].variant)
+        report.equal({ => "$label.equipment[$index].amount" }, actual[index].amount_raw, saved.equipment[index].amount.raw)
+    }
+}
+
+test "the men of a line are found by its side" {
+    let one = record.tables.domains.economy.DeploymentManpowerRow { line: 5, side: 0, ordinal: 0, source_country: 1, amount: 10 }
+    let rows = [one, record.tables.domains.economy.DeploymentManpowerRow { ordinal: 1, ..one }, record.tables.domains.economy.DeploymentManpowerRow { side: 1, amount: 0, ..one }, record.tables.domains.economy.DeploymentManpowerRow { line: 8, side: 1, ..one }]
+    assert manpower_of(rows, 5, 0).len() == 2 && manpower_of(rows, 5, 1).len() == 1 && manpower_of(rows, 8, 0).len() == 0 && manpower_of(rows, 8, 1).len() == 1
+}
+test "an amount that is left out may be anything up to zero" {
+    let report = oracle.Report.new(.None)
+    compare_positive(0 - 5, .None, { => "a" }, mut report)
+    compare_positive(5, .None, { => "b" }, mut report)
+    compare_positive(5, .Some(content.parser.Decimal { raw: 5, fractional_digits: 0, lexeme: [] }), { => "c" }, mut report)
+    assert report.differences == ["b: replay 5, save \"omitted, so not positive\""] && report.scalar_checks == 1
+}

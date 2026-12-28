@@ -1,0 +1,275 @@
+/// Subjects and their autonomy, who has capitulated and with what weights, and the diplomatic offers that wait for an answer.
+namespace oracle.state.intel
+
+/// The subjects that the save has of a country, if it has the list.
+priv fn subjects_of(country: content.save.intel.Country) -> Option<view Vec<content.save.intel.Subject>> from { country } {
+    let .Some(diplomacy) = oracle.there(country.diplomacy) else { return .None }
+    oracle.there(diplomacy.subjects)
+}
+fn compare_subjects(captured: oracle.Captured, save: content.save.intel.Pack, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.politics.SubjectRow> = captured.frame.complete()?
+    let left: std.BTreeMap<(Vec<u8>, Vec<u8>), u64> = std.BTreeMap.new()
+    for at in 0..rows.len() {
+        let first = countries.required_tag(rows[at].overlord)?
+        let second = countries.required_tag(rows[at].subject)?
+        let _ = country_of(save, first)?
+        let _ = country_of(save, second)?
+        let key = (first.to_owned(), second.to_owned())
+        if key.0 == key.1 || left.contains(key) { fail oracle.invalid("self or duplicate resolved subject relation") }
+        left.insert(key, at)
+    }
+    let seen: std.BTreeSet<(Vec<u8>, Vec<u8>)> = std.BTreeSet.new()
+    let matched: u64 = 0
+    save.countries.for_each { owner, country =>
+        if report.is_canonical(owner) && subjects_of(country) is .Some(subjects) {
+            for expected in subjects.view_of() {
+                let key = (expected.first.clone(), expected.second.clone())
+                if expected.roster_owner != owner || key.0 != owner || expected.target != key.1 || key.0 == key.1 || !save.countries.contains(key.1) || seen.contains(key) {
+                    fail oracle.invalid("saved subject relation has inconsistent ownership, endpoint or duplicate pair")
+                }
+                let label = "${std.text.from_utf8_lossy(key.0)}.puppet.${std.text.from_utf8_lossy(key.1)}"
+                let place = left.remove(key)
+                let _ = seen.insert(key)
+                let .Some(at) = place else {
+                    report.difference(label, "missing", "present")
+                    continue
+                }
+                matched += 1
+                compare_subject(rows[at], expected, label, mut report)?
+            }
+        }
+    }
+    left.for_each { key, _ =>
+        let label = "${std.text.from_utf8_lossy(key.0)}.puppet.${std.text.from_utf8_lossy(key.1)}"
+        let is_listed = save.countries.get_view(key.0) is .Some(country) && subjects_of(country).is_some()
+        if is_listed { report.difference(label, "present", "missing") } else { report.limitation("missing serialized active-relations payload does not establish a complete subject census", label) }
+    }
+    report.compared("Subjects", matched)
+}
+priv fn compare_subject(row: record.tables.domains.politics.SubjectRow, saved: content.save.intel.Subject, label: str, mut report: oracle.Report) fails { record.Invalid } {
+    let state: Option<Vec<u8>> = .Some(row.state.clone())
+    report.equal({ => "$label.state" }, state, saved.state)
+    report.check({ => "$label.value" }, row.autonomy_ratio, saved.autonomy_ratio.raw)
+    report.equal({ => "$label.cancel" }, row.cancel != 0, saved.cancel)
+    if row.cancel > 1 { report.limitation("yes/no subject cancel preserves truth but cannot certify noncanonical raw flag bits", label.clone()) }
+    if saved.cancel { report.limitation("cancelled subject relation omits its retained native start-hour word", label.clone()) } else {
+        let start: Option<i32> = .Some(row.start_hour)
+        report.equal({ => "$label.start_date" }, start, hour_of(saved.start_date)?)
+    }
+    // The save leaves out an end that is not behind the start.
+    let end: Option<i32> = if row.start_hour < row.end_hour { .Some(row.end_hour) } else { .None }
+    report.equal({ => "$label.end_date" }, end, hour_of(saved.end_date)?)
+    if saved.end_date.is_none() { report.limitation("subject end-date omission verifies only end_hour <= start_hour, not the retained raw end-hour value", label.clone()) }
+}
+
+fn compare_autonomy(captured: oracle.Captured, save: content.save.intel.Pack, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.politics.AutonomyRow> = captured.frame.complete()?
+    let left: std.BTreeMap<Vec<u8>, u64> = std.BTreeMap.new()
+    for at in 0..rows.len() {
+        let subject = countries.required_tag(rows[at].subject)?
+        let _ = country_of(save, subject)?
+        if left.contains(subject) { fail oracle.invalid("duplicate recorded autonomy subject") }
+        left.insert(subject.to_owned(), at)
+    }
+    let matched: u64 = 0
+    save.countries.for_each { subject, country =>
+        if report.is_canonical(subject) && oracle.there(country.diplomacy) is .Some(diplomacy) && oracle.there(diplomacy.autonomy) is .Some(expected) {
+            let label = "autonomy.${std.text.from_utf8_lossy(subject)}"
+            if left.remove(subject) is .Some(at) {
+                matched += 1
+                report.check({ => "$label.progress" }, rows[at].score, expected.progress.raw)
+                report.equal({ => "$label.state" }, rows[at].state.view_of(), expected.state.view_of())
+                report.equal({ => "$label.previous" }, rows[at].previous, expected.previous)
+                report.equal({ => "$label.next" }, rows[at].next, expected.next)
+                let hour = oracle.told_by_content(try expected.last_modified.engine_hour())?
+                report.equal({ => "$label.last_modified" }, rows[at].last_modified_bits, hour.to_u32())
+            } else { report.difference(label, "absent", "present in saved diplomacy") }
+        }
+    }
+    left.for_each { subject, _ => report.difference("autonomy.${std.text.from_utf8_lossy(subject)}", "present", "absent from saved diplomacy") }
+    report.compared("Autonomy", matched)
+    report.limitation("autonomy lower/upper score bounds are runtime-derived and are not emitted by the game; saved path and effect records have no recorded fields", "Autonomy.bounds, path, effects")
+}
+
+fn compare_capitulation(captured: oracle.Captured, save: content.save.intel.Pack, rosters: content.save.country_rosters.Pack, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.politics.CapitulationRow> = captured.frame.complete()?
+    let seen: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    let matched: u64 = 0
+    for row in rows {
+        let tag = countries.required_tag(row.country)?
+        if !seen.insert(tag.to_owned()) { fail oracle.invalid("duplicate resolved capitulation country") }
+        let label = "${oracle.shown(tag)}.diplomacy"
+        let country = country_of(save, tag)?
+        let .Some(expected) = oracle.there(country.diplomacy) else {
+            report.limitation("missing serialized diplomacy payload cannot verify capitulation state", label)
+            continue
+        }
+        matched += 1
+        report.equal({ => "$label.capitulated" }, row.capitulated != 0, expected.capitulated ?? false)
+        if row.capitulated > 1 { report.limitation("yes/no capitulation flag cannot certify noncanonical raw byte bits", label.clone()) }
+        let hour: Option<i32> = if row.capitulated != 0 { .Some(row.capitulated_hour) } else { .None }
+        report.equal({ => "$label.capitulated_date" }, hour, hour_of(expected.capitulated_date)?)
+        if expected.capitulated_date.is_none() { report.limitation("inactive capitulation omits its retained native capitulation-hour word", label.clone()) }
+        compare_goals(row, tag, rosters, "$label.war_goal_recipients", countries, mut report)?
+    }
+    save.countries.for_each { tag, country => if report.is_canonical(tag) && country.diplomacy.is_some() && !seen.contains(tag) { report.difference("${std.text.from_utf8_lossy(tag)}.diplomacy", "missing", "present") } }
+    report.compared("Capitulation", matched)
+}
+/// Against whom the war goals of a country are.
+priv fn compare_goals(row: record.tables.domains.politics.CapitulationRow, tag: Vec<u8>, rosters: content.save.country_rosters.Pack, label: str, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let .Some(cell) = report.recorded(row.war_goal_recipients, "Capitulation.war_goal_recipients", { => label.clone() }) else { return }
+    let .Some(numbers) = oracle.there(cell) else {
+        report.difference(label, "refused read", "saved war goals")
+        return
+    }
+    let recipients: Vec<Vec<u8>> = Vec.with_capacity(numbers.len())
+    for raw in numbers.view_of() { recipients.push(countries.required_tag(raw)?.to_owned()) }
+    let expected: Vec<Vec<u8>> = []
+    if rosters.owned_goals.get_view(tag) is .Some(handles) {
+        for handle in handles.view_of() {
+            let .Some(goal) = rosters.goals.get_view(handle) else {
+                report.difference(label, "recorded", "owned goal without a saved object")
+                return
+            }
+            expected.push(goal.recipient.clone())
+        }
+    }
+    report.equal({ => label.clone() }, recipients, expected)
+}
+
+/// The weights of `Recount`, in its order.
+priv const WEIGHTS: [str; 4] = ["Capitulation.cached_held_core_weight", "Capitulation.cached_total_core_weight", "Capitulation.cached_held_territory_weight", "Capitulation.cached_total_territory_weight"]
+priv fn weights_of(row: record.tables.domains.politics.CapitulationRow) -> [record.rows.Recorded<Option<i32>>; 4] { [row.cached_held_core_weight, row.cached_total_core_weight, row.cached_held_territory_weight, row.cached_total_territory_weight] }
+priv const COLLABORATION: str = "Capitulation.selected_collaboration"
+fn compare_surrender(captured: oracle.Captured, saved: content.save.construction.Pack, recount: Option<Recount>, mut report: oracle.Report) fails { record.Invalid } {
+    let countries = captured.countries()?
+    let rows: Vec<record.tables.domains.politics.CapitulationRow> = captured.frame.complete()?
+    let is_recounted = false
+    for row in rows {
+        let tag = countries.required_tag(row.country)?
+        let name = oracle.shown(tag)
+        let expected: i64 = 0
+        if saved.surrender_recipients.get_view(tag) is .Some(recipient) && saved.country_collaboration.get_view((tag.to_owned(), recipient.to_owned())) is .Some(pair) { expected = pair.progress.raw }
+        if report.recorded(row.selected_collaboration, COLLABORATION, { => "$name.$COLLABORATION" }) is .Some(cell) {
+            if cell.to_owned() is .Some(actual) {
+                report.equal({ => "$name.$COLLABORATION" }, actual, expected)
+                report.compared(COLLABORATION, 1)
+            } else { report.difference("$name.$COLLABORATION", "refused read", expected) }
+        }
+        let reason = "The save cannot determine weights cached before its province state"
+        let weights: Option<[i32; 4]> = .None
+        if oracle.there(recount) is .Some(own) && own.tag.view_of() == tag.view_of() {
+            is_recounted = true
+            match own.weights {
+                .Ok(counted) => weights = .Some(counted)
+                .Err(why) => reason = "The save cannot determine the recounted weights: $why"
+            }
+        }
+        if weights is .Some(counted) { compare_weights(weights_of(row), counted, name, mut report) } else { for field in WEIGHTS { report.limitation(reason, "$name.$field") } }
+        for field in ["surrender_limit_modifier", "forced_surrender_limit_modifier", "max_surrender_limit_offset"] { report.limitation("The save omits the effective country modifier total", "$name.Capitulation.$field") }
+    }
+    if oracle.there(recount) is .Some(own) && !is_recounted { report.difference("${std.text.from_utf8_lossy(own.tag)}.Capitulation", "country absent", "recount witnessed") }
+}
+priv fn compare_weights(recorded: [record.rows.Recorded<Option<i32>>; 4], expected: [i32; 4], name: str, mut report: oracle.Report) {
+    for at in 0..WEIGHTS.len() {
+        let field = WEIGHTS[at].clone()
+        let .Some(cell) = report.recorded(recorded[at], field, { => "$name.$field" }) else { continue }
+        if cell.to_owned() is .Some(actual) {
+            report.equal({ => "$name.$field" }, actual, expected[at])
+            report.compared(field, 1)
+        } else { report.difference("$name.$field", "refused read", expected[at]) }
+    }
+}
+
+/// The offers that others have made to a country.
+fn compare_incoming(captured: oracle.Captured, save: content.save.intel.Pack, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.politics.IncomingDiplomaticActionRow> = captured.frame.complete()?
+    let left = oracle.places_by_tag(rows.len(), { at => rows[at].country }, countries)?
+    let matched: u64 = 0
+    save.countries.for_each { tag, country =>
+        if report.is_canonical(tag) {
+            let label = "${std.text.from_utf8_lossy(tag)}.incoming_diplomatic_action"
+            let own = left.remove(tag) ?? []
+            if oracle.there(country.incoming_actions) is .Some(expected) { matched += compare_queue(rows, own, expected.view_of(), label, countries, mut report)? } else {
+                if !own.is_empty() { report.difference(label, own.len(), "absent queue object") }
+                report.limitation("a country without a serialized incoming queue block has no native queue object to compare", label)
+            }
+        }
+    }
+    left.for_each { tag, own => report.difference("${std.text.from_utf8_lossy(tag)}.incoming_diplomatic_action", own.len(), "country absent from the save") }
+    report.limitation("the game zeroes the wrapper's byte and no writer serializes it; the action body's definition name supplies its kind, which is not captured", "IncomingDiplomaticActions.status and kind")
+    report.limitation("The action writer saves its body type; the historical recorded action_type retains the raw dword, whose low byte is initiator_matters", "IncomingDiplomaticActions.type")
+    report.compared("IncomingDiplomaticActions", matched)
+}
+/// The offers to one country, whose rows stand at `own`. Answers how many both sides have.
+priv fn compare_queue(rows: [record.tables.domains.politics.IncomingDiplomaticActionRow], own: [u64], saved: [content.save.intel.IncomingAction], label: str, countries: oracle.Countries, mut report: oracle.Report) -> u64 fails { record.Invalid } {
+    report.equal({ => "$label.count" }, own.len(), saved.len())
+    let left: std.BTreeMap<u32, u64> = std.BTreeMap.new()
+    for at in own {
+        if left.contains(rows[at].ordinal) { fail oracle.invalid("duplicate recorded incoming action index") }
+        left.insert(rows[at].ordinal, at)
+    }
+    let matched: u64 = 0
+    for expected in saved {
+        let field = "$label[${expected.ordinal}]"
+        let .Some(at) = left.remove(expected.ordinal) else {
+            report.difference(field, "absent", expected.id)
+            continue
+        }
+        let row = rows[at]
+        report.equal({ => "$field.id" }, row.handle, expected.id)
+        let .Some(matters) = expected.initiator_matters else { fail oracle.invalid("incoming diplomatic action lacks saved initiator_matters") }
+        report.equal({ => "$field.initiator_matters" }, row.action_type & 0xff != 0, matters)
+        compare_party(row.actor, expected.actor, { => "$field.actor" }, countries, mut report)?
+        compare_party(row.original_actor, expected.original_actor, { => "$field.original_actor" }, countries, mut report)?
+        compare_party(row.recipient, expected.recipient, { => "$field.recipient" }, countries, mut report)?
+        compare_party(row.original_recipient, expected.original_recipient, { => "$field.original_recipient" }, countries, mut report)?
+        let hour = oracle.told_by_content(try expected.date.engine_hour())?
+        report.equal({ => "$field.date" }, row.hour, hour)
+        let commanded = oracle.told_by_content(try expected.last_command_date.engine_hour())?
+        report.equal({ => "$field.last_command_date" }, row.last_command_hour, commanded)
+        matched += 1
+    }
+    left.for_each { ordinal, _ => report.difference("$label[$ordinal]", "present", "absent") }
+    matched
+}
+priv fn compare_party(raw: u32, saved: Vec<u8>, label: () -> str, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    if countries.tag(raw)? is .Some(tag) { report.equal({ => label() }, tag.view_of(), saved.view_of()) } else { report.difference(label(), raw, std.text.from_utf8_lossy(saved)) }
+}
+
+test "an end that is not behind the start is left out of the save" {
+    let row = record.tables.domains.politics.SubjectRow { overlord: 5, subject: 6, start_hour: 100, end_hour: 100, cancel: 0, autonomy_ratio: 7, state: b"autonomy_puppet".to_vec() }
+    let start = content.parser.GameDate { year: 1936, month: 1, day: 1, hour: 12 }
+    let saved = content.save.intel.Subject {
+        roster_owner: b"GER".to_vec(), target: b"POL".to_vec(), first: b"GER".to_vec(), second: b"POL".to_vec(), state: .Some(b"autonomy_puppet".to_vec()), autonomy_ratio: content.parser.Decimal { raw: 7, fractional_digits: 0, lexeme: [] }
+        start_date: .Some(start), end_date: .None, cancel: false
+    }
+    let hour = hour_of(.Some(start))? ?? 0
+    let own = record.tables.domains.politics.SubjectRow { overlord: 5, subject: 6, start_hour: hour, end_hour: hour, cancel: 0, autonomy_ratio: 7, state: b"autonomy_puppet".to_vec() }
+    let report = oracle.Report.new(.None)
+    compare_subject(own, saved, "GER.puppet.POL", mut report)?
+    assert report.differences.is_empty() && report.scalar_checks == 1 && report.limitations.len() == 1
+    compare_subject(row, saved, "GER.puppet.POL", mut report)?
+    assert report.differences.len() == 1 && report.differences[0].starts_with("GER.puppet.POL.start_date: replay Some(100), save Some(")
+}
+test "recounted weights are compared where they were read" {
+    let report = oracle.Report.new(.None)
+    compare_weights([.Value(.Some(5)), .Value(.Some(9)), .Value(.None), .NotRecorded], [5, 8, 3, 4], "GER", mut report)
+    assert report.differences == ["GER.Capitulation.cached_total_core_weight: replay 9, save 8", "GER.Capitulation.cached_held_territory_weight: replay \"refused read\", save 3"]
+    assert report.compared_tables.len() == 2 && report.limitations.len() == 1
+}
+test "offers are found by their number in the queue" {
+    let hour = example_hour()?
+    let countries = hour.countries()?
+    let date = content.parser.GameDate { year: 1936, month: 1, day: 1, hour: 12 }
+    let at = hour_of(.Some(date))? ?? 0
+    let row = record.tables.domains.politics.IncomingDiplomaticActionRow { country: 5, ordinal: 2, handle: 77, status: 0, action_type: 0x101, actor: 6, original_actor: 6, recipient: 105, original_recipient: 0, hour: at, last_command_hour: at }
+    let action = content.save.intel.IncomingAction {
+        ordinal: 2, id: 77, kind: b"offer".to_vec(), action_type: 0, initiator_matters: .Some(true), actor: b"POL".to_vec(), original_actor: b"POL".to_vec(), recipient: b"GER".to_vec(), original_recipient: b"GER".to_vec(), date, last_command_date: date
+    }
+    let report = oracle.Report.new(.None)
+    assert compare_queue([row], [0], [action], "GER.incoming_diplomatic_action", countries, mut report)? == 1
+    assert report.differences == ["GER.incoming_diplomatic_action[2].original_recipient: replay 0, save \"GER\""]
+    assert compare_queue([row], [0], [], "GER.incoming_diplomatic_action", countries, mut report)? == 0
+    assert report.differences.len() == 3 && report.differences[2] == "GER.incoming_diplomatic_action[2]: replay \"present\", save \"absent\""
+}

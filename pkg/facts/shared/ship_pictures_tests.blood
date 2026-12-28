@@ -1,0 +1,18 @@
+/// Expected names are worked out by hand from the Rust app's source (`dataset/src/art.rs`).
+namespace facts.shared
+
+test "of several sprites the names stand in their order" {
+    assert first_sprite(["GFX_idea_a", "GFX_idea_b"], "A") == value.Art { handle: "first-sprite/1/GFX_idea_a;GFX_idea_b", short: "A" }
+    assert first_sprite(["GFX_one"], "").handle == "first-sprite/1/GFX_one" && first_sprite([], "").handle == "first-sprite/1/"
+}
+test "a hull is looked for by its key, then by its technology, a country's own picture first" {
+    assert hull_picture("hull_2", .None, .None, false, "").handle == "first-sprite/1/GFX_hull_2_medium"
+    assert hull_picture("hull_2", .Some("basic_hull"), .None, false, "").handle == "first-sprite/1/GFX_hull_2_medium;GFX_basic_hull_medium"
+    assert hull_picture("hull_2", .Some("basic_hull"), .Some("GER"), true, "Hull").handle
+        == "first-sprite/1/GFX_GER_hull_2_capital_medium;GFX_hull_2_capital_medium;GFX_GER_hull_2_medium;GFX_hull_2_medium;GFX_GER_basic_hull_capital_medium;GFX_basic_hull_capital_medium;GFX_GER_basic_hull_medium;GFX_basic_hull_medium"
+}
+test "a module is looked for in both of the game's sizes, and a sprite by itself" {
+    assert module_picture("battery_1", .None, "").handle == "first-sprite/1/GFX_EMI_battery_1;GFX_SMI_battery_1"
+    assert module_picture("battery_1", .Some("GFX_SMI_other"), "").handle == "first-sprite/1/GFX_EMI_battery_1;GFX_SMI_battery_1;GFX_SMI_other"
+    assert module_picture("battery_1", .Some("gun"), "").handle == "first-sprite/1/GFX_EMI_battery_1;GFX_SMI_battery_1;GFX_EMI_gun;GFX_SMI_gun"
+}

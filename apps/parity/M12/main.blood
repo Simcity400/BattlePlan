@@ -1,0 +1,120 @@
+/// `parity_m12 quads GAME USER CACHE OUT RUST DXC`     the parts in the file RUST, which reference/main.rs wrote, as draws.
+/// `parity_m12 info GAME USER CACHE OUT RUST DXC`      the sprites, fonts and pictures that RUST names, as they are loaded.
+/// `parity_m12 texts GAME USER CACHE OUT RUST DXC`     the texts of RUST, laid out with every font.
+/// `parity_m12 flags GAME USER CACHE OUT RUST DXC`     the flags that RUST asks for, one after the other.
+/// `parity_m12 moves GAME USER CACHE OUT RUST DXC`     icons under cameras that move, tooltips, and the time that a picture shows.
+/// `parity_m12 sight GAME USER CACHE OUT RUST DXC`    lines of sight over made-up ground, and how icons look at a distance.
+/// `parity_m12 views GAME USER CACHE OUT RUST DXC`     tooltips, windows over the map and places under the pointer.
+/// `parity_m12 drag GAME USER CACHE OUT RUST DXC`     how often a frame of a drag over the pictures of RUST asks for memory.
+/// `parity_m12 lost GAME USER CACHE OUT RUST DXC`     ours alone: the texts of the pictures of RUST without their letters, and how often that is told.
+/// `parity_m12 late GAME USER CACHE OUT RUST DXC`     what is said of the art of RUST when it comes behind the first pictures.
+/// `parity_m12 pace GAME USER CACHE OUT RUST DXC [card]`  what all this costs, with the windows of RUST.
+/// `parity_m12 load GAME USER CACHE OUT NONE DXC`     all that the map's windows need, loaded onto the card as the app does it. Its lines that
+/// begin with `opened` are compared with the Rust program's, the others are ours alone.
+/// `parity_m12 pictures GAME USER CACHE OUT RUST DXC [FOLDER]`  the pictures of RUST, drawn on the card. FOLDER gets their pixels.
+namespace parity_m12
+
+pub bundle All = { map.world.Loading, sys.maths.C64, std.sys.Stdio, std.sys.Env, std.Unsafe }
+pub struct Broken { why: str }
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() < 7 {
+        std.sys.Stdio.eprintln("usage: quads|info|pictures GAME USER CACHE OUT RUST DXC")
+        return 2
+    }
+    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.maths.C64, sys.files.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, shade.Loader, std.Unsafe } { provide { shade.Com } {
+        let out: Vec<str> = []
+        if (try run(args, mut out)) is .Err(broken) { out.push("refused ${broken.why}") }
+        out.push("")
+        std.sys.Fs.write(args[4], std.bytes.of_str(std.text.join(out, "\n"))) catch { std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("cannot write ${args[4]}")
+            return 1
+        } }
+        0
+    } }
+}
+
+/// What every case reads first. The map has no registry of the recording beside a visual mod's, the game's own windows have: `M12_ALONE` is the
+/// map's way.
+struct Read {
+    registry: content.gui.native.resources.Registry
+    recorded: Option<content.gui.native.resources.Registry>
+    size: [u32; 2]
+    decode: content.image.Decode
+}
+
+priv fn run(args: Vec<str>, mut out: Vec<str>) needs { All } fails { Broken } {
+    let tables = exe.tables.Tables.from_game(args[1]) catch { std.sys.IoError { path, .. } => fail Broken { why: "cannot read $path" } }
+    let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: args[1].clone(), user_dir: args[2].clone(), cache_dir: args[3].clone(), dlc_order: .None }) catch { content.Failure { why, .. } => fail Broken { why } }
+    mount.words = content.script.Vocabulary.of(tables.tables)
+    // Mods that lie over the recording's files only to be looked at. One that is not shown would be compared as if it were not there.
+    if std.sys.Env.var("M12_VISUAL") is .Some(chosen) {
+        let choices = [content.layers.visual.Choice { id: id.clone(), name: id.clone() } for id in chosen.split(",")]
+        let options = content.layers.ResolveOptions { game_dir: args[1].clone(), user_dir: args[2].clone(), cache_dir: args[3].clone() }
+        let stop = content.layers.Stop.new()
+        let applied = try content.layers.visual.apply(mut mount, options, choices, [], stop)
+        let why = match applied { .Ok(plan) => if plan.order.len() == choices.len() { "" } else { "not shown: ${std.text.join(plan.warnings, " ")}" }, .Err(failure) => failure.why.clone() }
+        if !why.is_empty() {
+            let _ = mount.close()
+            fail Broken { why }
+        }
+    }
+    let shaders = shade.Store.open(args[6], .Some("${args[3]}/shaders"))
+    if args[0] == "load" { return loaded(move mount, args, move shaders, mut out)? }
+    let done = try cases(mount, args, shaders, mut out)
+    let told = shaders.told()
+    for line in told.warnings { std.sys.Stdio.eprintln(line) }
+    shade.Store.close(move shaders)
+    let notes = mount.close()
+    notes.fallbacks.for_each { line => out.push("fallback ${word(std.bytes.of_str(line))}") }
+    notes.refused.for_each { line => out.push("unshown ${word(std.bytes.of_str(line))}") }
+    if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+}
+
+priv fn cases(mount: content.layers.Mount, args: Vec<str>, shaders: shade.Store, mut out: Vec<str>) needs { All } fails { Broken } {
+    let layers = mount.layers()
+    let read = read_all(layers, args[2]) catch { content.Failure { why, .. } => fail Broken { why } }
+    let given = map.gui.sprites.ArtGiven { layers: layers.presentation(), registry: read.registry, recorded: match read.recorded { .Some(own) => .Some(own), .None => .None }, decode: read.decode, language: "english", map_size: read.size, shaders }
+    let bytes = std.sys.Fs.read(args[5]) catch { std.sys.IoError { .. } => fail Broken { why: "cannot read ${args[5]}" } }
+    let text = std.text.from_utf8_lossy(bytes)
+    let lines = text.split("\n")
+    match args[0] {
+        "quads" => quads(given, lines, mut out) catch {
+            content.Failure { why, .. } => fail Broken { why }
+            Broken { why } => fail Broken { why }
+        }
+        "info" => info(given, lines, mut out) catch { content.Failure { why, .. } => fail Broken { why } }
+        "texts" => texts(given, lines, mut out) catch { content.Failure { why, .. } => fail Broken { why } }
+        "flags" => flags(given, lines, mut out) catch { content.Failure { why, .. } => fail Broken { why } }
+        "moves" => moves(given, lines, mut out) catch { content.Failure { why, .. } => fail Broken { why } }
+        "sight" => sight(lines, mut out)
+        "views" => views(given, content.texts.localisation.read(layers, "english") catch { content.Failure { why, .. } => fail Broken { why } }, lines, mut out) catch {
+            content.Failure { why, .. } => fail Broken { why }
+            Broken { why } => fail Broken { why }
+        }
+        "pace" => pace(given, content.texts.localisation.read(layers, "english") catch { content.Failure { why, .. } => fail Broken { why } }, lines, args.len() > 7 && args[7] == "card", mut out) catch {
+            content.Failure { why, .. } => fail Broken { why }
+            Broken { why } => fail Broken { why }
+        }
+        "pictures" | "lost" => pictures(given, lines, if args.len() > 7 { .Some(args[7].clone()) } else { .None }, .None, args[0] == "lost", mut out)?
+        "late" => late(given, lines, mut out) catch { content.Failure { why, .. } => fail Broken { why } }
+        "drag" => {
+            let rules = content.defines.read(given.layers) catch { content.Failure { why, .. } => fail Broken { why } }
+            let defines = map.base.MapDefines.load(rules, map.base.stored_tilt(23.0f32)) catch { content.Failure { why, .. } => fail Broken { why } }
+            pictures(given, lines, .None, .Some(map.base.Camera { center: [1500.0, 900.0], height: 400.0, map: map.base.MapSize { width: given.map_size[0], height: given.map_size[1] }, defines, pose: .Map }), false, mut out)?
+        }
+        _ => fail Broken { why: "what is ${args[0]}?" }
+    }
+}
+
+priv fn read_all(layers: content.layers.Layers, user: str) -> Read needs { All } fails { content.Failure } {
+    let shown = layers.presentation()
+    let .Ok(keywords) = layers.words().keywords else { fail content.Failure.invalid("no keywords") }
+    let keys = content.settings.read_keys(keywords, user)?
+    let raster = content.map.read_provinces(layers)?.1
+    Read {
+        registry: content.gui.native.resources.Registry.load(shown)?, recorded: if std.sys.Env.var("M12_ALONE") is .None && shown.without_overlays() is .Some(own) { .Some(content.gui.native.resources.Registry.load(own)?) } else { .None }
+        size: [raster.runs.width.to_u32(), raster.runs.height.to_u32()], decode: keys.texture_decode()
+    }
+}

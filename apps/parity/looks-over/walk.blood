@@ -1,0 +1,120 @@
+/// Every cell of hours that are shown from the first picture on, while the history is read ahead for, follows and is filled, against a fresh reading of the file.
+namespace parity_looks_over
+
+/// What a look is in the hours of one walk, by the row's number in the run, and those numbers by key.
+priv struct Right {
+    look: record.looks.Look
+    row_of: Map<record.file.Key, u64>
+    rows: Vec<Vec<(i32, Told)>>
+}
+
+/// The looks of the whole run between two hours. One that is refused anywhere in it, or whose table has no keys that can be read, is left out.
+priv fn rights_of(on: record.file.Recording, run: u64, whole: record.looks.Looks, from: i32, to: i32) -> Vec<Right> needs { record.file.Reading, std.tasks.Tasks } {
+    let out: Vec<Right> = []
+    for look in record.looks.LOOKS {
+        if whole.unread(look).len() > 0 { continue }
+        let .Some(table) = on.runs[run].directory.table(.Recorded(look.table().id())) else { continue }
+        let .Ok(keys) = (try on.keys_of(record.hour.Kept.nothing(), table)) else { continue }
+        let row_of: Map<record.file.Key, u64> = Map.new()
+        for row in 0..keys.len() { row_of.insert(keys[row], row) }
+        out.push(Right { look, row_of, rows: told_between(whole.trace(look), keys.len(), from, to) })
+    }
+    out
+}
+
+/// Whether the row holds what the whole run says for this hour. Rows are numbered by chapter as soon as there are any, so the key says which one it is.
+priv fn Right.is_told(right: Right, held: map.hour.Numbers, row: u64, key: record.file.Key, hour: i32) -> bool {
+    let .Some(own) = right.row_of.get_cloned(key) else { return false }
+    let cells: view Vec<(i32, Told)> = right.rows[own]
+    let at: u64 = 0
+    while at + 1 < cells.len() && cells[at + 1].0 <= hour { at += 1 }
+    if held.state(row) != cells[at].1.state { return false }
+    if cells[at].1.state != .Value { return true }
+    if right.look.kind() != .Bytes { return held.value(row) == .Some(cells[at].1.number) }
+    let room: Vec<u8> = []
+    map.hour.Bytes.of(held).value(row, mut room) is .Some(bytes) && bytes == cells[at].1.bytes.view_of()
+}
+
+/// `walk FILE COLUMNS SEED COUNT`: from COUNT random hours of random runs, one way and the other.
+fn walk(path: str, columns: str, seed: u64, count: u64) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    let on = opened(path)?
+    defer on.close()
+    on.hold_epochs()
+    let wanted = columns_of(columns)?
+    let out = std.bytes.Bytes.new()
+    let random = std.rand.seeded(seed)
+    let (hours, cells, wrong, from_file, looks, filling, chapters): (u64, u64, u64, u64, u64, u64, u64) = (0, 0, 0, 0, 0, 0, 0)
+    for turn in 0..count {
+        let run = random.below(on.runs.len())
+        let own: view record.file.RunDirectory = on.runs[run].directory
+        let length = (own.through - own.first).to_u64() + 1
+        // The first and the last hour too: most recordings open there.
+        let hour = if turn == 0 { own.through } else if turn == 1 { own.first } else { own.first + random.below(length).to_i32() }
+        let direction: i32 = if turn % 2 == 0 { -1 } else { 1 }
+        let step = direction * (if turn % 3 == 0 { 24 } else { 1 })
+        let whole = record.looks.work_out(on, run, RULES, record.write.Stop.new()) catch { why => fail Failed { message: why.text() } }
+        let end = std.num.min(std.num.max(hour + 39 * step, own.first), own.through)
+        let rights: Vec<Right> = if wanted.rules is .None { [] } else { rights_of(on, run, whole, std.num.min(hour, end), std.num.max(hour, end)) }
+        let (history, shown) = map.hour.History.at_first_seeded(on, wanted, map.hour.Moment { at: record.file.RunHour { run: own.run, hour }, read_from: own.first })
+        // Every other pair of walks has many chapters, each with rows of its own (`History.cut_weight`); by the map's own rule a short campaign has one.
+        if turn % 4 > 1 { history.cut_weight = if length > 20_000 { 2 } else { 16 } }
+        let chosen = shown.choose(wanted)
+        let plans: Vec<map.hour.FillPlan> = []
+        let stop = std.sync.Atomic.new(false)
+        let done = false
+        for picture in 0..40u64 {
+            let at = map.hour.Moment { at: record.file.RunHour { run: own.run, hour: std.num.min(std.num.max(hour + picture.to_i32() * step, own.first), own.through) }, read_from: own.first }
+            if picture > 0 { map.hour.show(on, history, map.hour.Near.nothing(), at, chosen, mut shown) }
+            hours += 1
+            if !shown.came_from_memory(chosen) { from_file += 1 }
+            for what in shown.differences(history, on, chosen, mut cells) {
+                if wrong < 6 { out.push_str("run ${own.run} hour ${at.at.hour}: $what\n") }
+                wrong += 1
+            }
+            for look in record.looks.LOOKS {
+                if wanted.rules is .None { continue }
+                let there = try shown.look(history).table_of(.Recorded(look.table().id()))
+                let .Ok(rows) = there else { continue }
+                let numbers = try rows.cells(look.column())
+                let .Ok(held) = numbers else { continue }
+                if held.coded() is .Some(coded) && coded.codes.len() != rows.count {
+                    if wrong < 6 { out.push_str("run ${own.run} hour ${at.at.hour}: ${look.name()} has ${coded.codes.len()} codes for ${rows.count} rows\n") }
+                    wrong += 1
+                }
+                let .Some(place) = rights.find_index({ right => right.look == look }) else { continue }
+                let (met, others): (u64, u64) = (0, 0)
+                for row in 0..rows.count {
+                    if !rows.holds(row) { continue }
+                    met += 1
+                    if rights[place].is_told(held, row, rows.key(row), at.at.hour) { continue }
+                    if others == 0 { out.push_str("run ${own.run} hour ${at.at.hour}, picture $picture: ${look.name()} of row $row is another\n") }
+                    others += 1
+                }
+                looks += met
+                if !plans.is_empty() && !done { filling += met }
+                wrong += others
+            }
+            if done { continue }
+            if picture < map.hour.HOURS_BESIDE.len() {
+                let _ = history.take_ahead(history.look_ahead(on, at.at, direction, map.hour.HOURS_BESIDE[picture]))
+            } else if picture == 5 { let _ = history.take(history.follow(on)) } else if picture == 6 {
+                let plan = history.plan_fill(on, [map.hour.Need { wanted: wanted.clone(), share: 4 }], at.at, direction)
+                let _ = history.begin_fill(mut plan)
+                plans.push(plan)
+            } else if picture > 6 {
+                // The rest of the plan at once in the end, so that the last hours are those of a history that is whole.
+                while !plans[0].is_done() {
+                    let _ = history.take_piece(mut plans[0], plans[0].next_piece(history, on, stop))
+                    if picture < 34 { break }
+                }
+                plans[0].turn_to(at.at, direction)
+                done = plans[0].is_done()
+            }
+        }
+        let _ = std.sync.Atomic.into_inner(move stop)
+        chapters = std.num.max(chapters, history.chapter_starts().len())
+    }
+    out.push_str("$hours hours from $count first pictures, up to $chapters chapters, $cells cells and $looks cells of looks, $filling of these while a plan filled, $from_file hours from the file, $wrong wrong\n")
+    if wrong > 0 || cells == 0 { fail Failed { message: out.to_str() ?? "wrong" } }
+    out
+}

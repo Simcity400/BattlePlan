@@ -1,0 +1,315 @@
+/// The jobs of the simulator. A job is a value that borrows nothing; what it works with it takes out of the `Host` when it runs. All of them answer through the inbox, never in a frame.
+namespace app.simulator.host
+
+/// A job of `app.turn.Beside`, each on a task of its own. `token`: the state's, which its answer carries. `loan`: which campaign the turn has lent for it (lending.blood).
+pub enum Job {
+    /// The ships of the mods that a recording was made with.
+    Read { token: settings.machine.Token, role: settings.campaigns.Role, from: FromRecording, places: content.layers.ResolveOptions }
+    List { token: settings.machine.Token, branch: u64, hour: i32, loan: u64 }
+    TakeFleets { token: settings.machine.Token, lab: u64, side: u8, ally: bool, ids: Vec<u64>, branch: u64, hour: i32, loan: u64 }
+    /// `from`, `places`: for the middles of the provinces, the first time.
+    TakeBattle { token: settings.machine.Token, lab: u64, battle: campaign.navies.BattleKey, branch: u64, hour: i32, from: FromRecording, places: content.layers.ResolveOptions, loan: u64 }
+    Fight { token: settings.machine.Token, setup: naval.setup.Setup }
+    Search { token: settings.machine.Token, request: naval.setup.Request }
+    /// An hour of the battle window. `setup`: as it was when the hour was asked for.
+    Stage { scene: map.windows.simulated.Scene, setup: naval.setup.Setup }
+}
+
+/// Does it, and puts what comes of it into the inbox: one piece, but for `Fight` and `Search`, which hand over a report after each round of battles and each brood of fleets and then say that they have ended.
+/// Whatever goes wrong is an answer with the reason; a job never ends the program. The arm in `app.turn.Work.run`:
+///
+///     .Simulator(job) => job.view().run(given.simulator, inbox)
+///
+/// | Job | As long as |
+/// |---|---|
+/// | `Read` | two mounts and `Bench.of`; then what the window's texts need, some 10 ms |
+/// | `List` | some ms; the first time also until the campaign that was lent is there |
+/// | `TakeFleets`, `TakeBattle` | tens of ms, tenths of a second for a battle of weeks; the first battle also `centres_from` |
+/// | `Fight` | up to three rounds of battles: seconds for whole navies. It ends within one battle after its stop |
+/// | `Search` | tens of seconds for 500 whole navies |
+/// | `Stage` | 3 ms for the first hour of two whole navies, 0.5 ms for the next (NS10's budget) |
+pub fn Job.run(job: Job, host: Host, inbox: app.turn.Inbox) needs { app.turn.Outside } {
+    if host.is_over.load(std.sync.Ordering.Acquire) { return inbox.put_simulated(job.cancelled(host, STOPPED)) }
+    match job {
+        .Read { token, role, from, places } => inbox.put_simulated(read_recording(token, role, from, places, host))
+        .List { token, branch, hour, loan } => inbox.put_simulated(list(token, branch, hour, loan, host))
+        .TakeFleets { token, lab, side, ally, ids, branch, hour, loan } => {
+            let taken = try take_fleets(lab, branch, hour, ids, loan, host)
+            let result: Result<settings.simulator.Taken, str> = match move taken { .Ok(held) => .Ok(.Fleets { side, ally, held }), .Err(refused) => .Err(refused.why) }
+            inbox.put_simulated(.Answer(.Taken { token, result }))
+        }
+        .TakeBattle { token, lab, battle, branch, hour, from, places, loan } => {
+            let taken = try take_battle(lab, battle, branch, hour, from, places, loan, host)
+            let result: Result<settings.simulator.Taken, str> = match move taken { .Ok(setup) => .Ok(.Battle(setup)), .Err(refused) => .Err(refused.why) }
+            inbox.put_simulated(.Answer(.Taken { token, result }))
+        }
+        .Fight { token, setup } => {
+            let failed = fight(token, setup, host, inbox)
+            inbox.put_simulated(.Answer(.Ended { token, failed }))
+        }
+        .Search { token, request } => {
+            let failed = search(token, request, host, inbox)
+            inbox.put_simulated(.Answer(.Ended { token, failed }))
+        }
+        .Stage { scene, setup } => inbox.put_simulated(.Staged { scene: scene.clone(), made: host.hour_of(scene, setup), setup: setup.clone() })
+    }
+}
+
+/// The answer of a job that wasn't done at all, for whoever holds jobs back or makes them fail (`app.turn`'s `refused`): so nobody goes on waiting for it.
+///
+///     .Simulator(job) => inbox.put(.Simulated(job.view().cancelled(host, why)))
+pub fn Job.cancelled(job: Job, host: Host, why: str) -> News needs { std.sys.Fs } {
+    match job {
+        .List { loan, .. } | .TakeFleets { loan, .. } | .TakeBattle { loan, .. } => {
+            for hand in move host.loans.cancel(loan) { hand.close() }
+        }
+        _ => {}
+    }
+    job.refused(why)
+}
+pub fn Job.refused(job: Job, why: str) -> News {
+    match job {
+        .Read { token, .. } => unread(token, why)
+        .List { token, .. } => .Answer(.Listed { token, result: .Err(why.clone()) })
+        .TakeFleets { token, .. } | .TakeBattle { token, .. } => .Answer(.Taken { token, result: .Err(why.clone()) })
+        .Fight { token, .. } | .Search { token, .. } => .Answer(.Ended { token, failed: .Some(why.clone()) })
+        .Stage { scene, setup } => .Staged { scene: scene.clone(), made: .Err(map.windows.host.Unshown.Failed(why.clone())), setup: setup.clone() }
+    }
+}
+
+// Reading the ships.
+
+priv fn unread(token: settings.machine.Token, why: str) -> News { .Answer(.Read { token, result: .Err(why.clone()) }) }
+/// A lab as the state and the host get it, or why there is none. `texts`: for the host, before the state hears of the lab.
+priv fn news_of(token: settings.machine.Token, role: Option<settings.campaigns.Role>, move read: Result<(Bench, Texts, Vec<content.texts.localisation.Localisation>), content.Failure>, host: Host) -> News {
+    match move read {
+        .Ok(own) => {
+            let (bench, texts, words) = move own
+            host.keep_texts(token, move texts, move words)
+            let catalogue = bench.catalogue.clone()
+            .Read { token, role, bench: Shared.new(bench), catalogue }
+        }
+        .Err(failure) => unread(token, failure.why)
+    }
+}
+priv fn read_recording(token: settings.machine.Token, role: settings.campaigns.Role, from: FromRecording, places: content.layers.ResolveOptions, host: Host) -> News needs { app.turn.Outside } {
+    let .Some(stop) = move host.stop_of_reading(token) else { return unread(token, STOPPED) }
+    let read = stop.with { own => try bench_of(from, places, own) }
+    stop.release()
+    host.has_ended(token)
+    news_of(token, .Some(role), move read, host)
+}
+priv fn bench_of(from: FromRecording, places: content.layers.ResolveOptions, stop: content.layers.Stop) -> (Bench, Texts, Vec<content.texts.localisation.Localisation>) needs { app.turn.Outside } fails { content.Failure } {
+    let on = opened_again(from)?
+    let mounts = Mounts.of_recording(on, from.records, places, stop)
+    let read = try bench_with_texts(mounts, stop)
+    mounts.close()
+    on.close()
+    (move read)?
+}
+priv fn bench_with_texts(mounts: Mounts, stop: content.layers.Stop) -> (Bench, Texts, Vec<content.texts.localisation.Localisation>) needs { app.turn.Outside } fails { content.Failure } {
+    let bench = Bench.of(mounts, stop)?
+    let (texts, words) = Texts.read(mounts.files, bench, stop)
+    (bench, texts, words)
+}
+
+// Out of the recording.
+
+fn list(token: settings.machine.Token, branch: u64, hour: i32, loan: u64, host: Host) -> News needs { Asking } {
+    let held = host.loans.borrow(loan)
+    let read: Result<campaign.navies.Listed, Unanswered> = if held.is_empty() { .Err(Unanswered { why: NO_RECORDING.clone() }) } else { try list_of(mut held[0], branch, hour) }
+    if read is .Err(_) { host.loans.forget(loan) }
+    host.loans.give_back(loan, move held)
+    match move read {
+        .Ok(shown) => {
+            let campaign.navies.Listed { recorded, battles } = move shown
+            .Listed { token, recorded, keys: battles }
+        }
+        .Err(refused) => .Answer(.Listed { token, result: .Err(refused.why) })
+    }
+}
+fn take_fleets(requested: u64, branch: u64, hour: i32, ids: [u64], loan: u64, host: Host) -> naval.setup.Side needs { Asking } fails { Unanswered } {
+    let held = host.loans.borrow(loan)
+    let lab = host.bench(.Some(requested))
+    let read: Result<naval.setup.Side, Unanswered> = if held.is_empty() { .Err(Unanswered { why: NO_RECORDING.clone() }) } else { .Err(Unanswered { why: NOT_LOADED.clone() }) }
+    if move lab is .Some(kept) {
+        if !held.is_empty() { read = kept.bench.with { own => try fleets_of(mut held[0], branch, hour, ids, own.lab.own) } }
+        kept.release()
+    }
+    if read is .Err(_) { host.loans.forget(loan) }
+    host.loans.give_back(loan, move held)
+    (move read)?
+}
+priv fn take_battle(requested: u64, key: campaign.navies.BattleKey, branch: u64, hour: i32, from: FromRecording, places: content.layers.ResolveOptions, loan: u64, host: Host) -> naval.setup.Setup needs { app.turn.Outside } fails { Unanswered } {
+    let held = host.loans.borrow(loan)
+    let lab = host.bench(.Some(requested))
+    let read: Result<naval.setup.Setup, Unanswered> = if held.is_empty() { .Err(Unanswered { why: NO_RECORDING.clone() }) } else { .Err(Unanswered { why: NOT_LOADED.clone() }) }
+    if move lab is .Some(kept) {
+        if !held.is_empty() {
+            let centres = host.centres_for(kept.token, from, places)
+            read = kept.bench.with { own => try battle_of(mut held[0], branch, hour, key, own.lab.own, centres) }
+            host.put_centres(kept.token, move centres)
+        }
+        kept.release()
+    }
+    if read is .Err(_) { host.loans.forget(loan) }
+    host.loans.give_back(loan, move held)
+    (move read)?
+}
+/// Those that a battle before this one was read with, or new ones.
+priv fn Host.centres_for(host: Host, lab: settings.machine.Token, from: FromRecording, places: content.layers.ResolveOptions) -> campaign.navies.Centres needs { app.turn.Outside } {
+    let kept = host.take_centres(lab)
+    if !kept.is_empty() {
+        let KeptCentres { centres, .. } = move (kept.pop() catch { std.NotFound {} => KeptCentres { token: lab, centres: campaign.navies.Centres.unread("") } })
+        return centres
+    }
+    let never = content.layers.Stop.new()
+    centres_from(from, places, never)
+}
+
+// Fighting.
+
+/// Why the battles could not be fought. Nothing when they were, and when they were stopped.
+priv fn fight(token: settings.machine.Token, setup: naval.setup.Setup, host: Host, inbox: app.turn.Inbox) -> Option<str> needs { app.turn.Outside } {
+    let .Some(stop) = move host.stop_of_fight(token) else { return .None }
+    let failed: Option<str> = .Some(NOT_LOADED.clone())
+    if move host.bench() is .Some(kept) {
+        failed = kept.bench.with { own => stop.with { asked => fought(token, own, setup, host, asked, inbox) } }
+        kept.release()
+    }
+    std.sync.Shared.release_atomic(move stop)
+    host.has_ended(token)
+    failed
+}
+priv fn fought(token: settings.machine.Token, own: Bench, setup: naval.setup.Setup, host: Host, stop: Atomic<bool>, inbox: app.turn.Inbox) -> Option<str> needs { app.turn.Outside } {
+    simulator.fights.simulate(own.lab.own, setup, simulator.fights.MOST_BATTLES, host.workers, stop, { move report =>
+        let copy = Shared.new(report.clone())
+        inbox.put_simulated(.Fought { token, report, copy })
+    }) catch {
+        content.Failure { why, .. } => return .Some(why.clone())
+        simulator.battle.Unfought { why } => return .Some(why.clone())
+    }
+    .None
+}
+priv fn search(token: settings.machine.Token, request: naval.setup.Request, host: Host, inbox: app.turn.Inbox) -> Option<str> needs { app.turn.Outside } {
+    let .Some(stop) = move host.stop_of_fight(token) else { return .None }
+    let failed: Option<str> = .Some(NOT_LOADED.clone())
+    if move host.bench() is .Some(kept) {
+        failed = kept.bench.with { own => stop.with { asked => searched(token, own, request, host, asked, inbox) } }
+        kept.release()
+    }
+    std.sync.Shared.release_atomic(move stop)
+    host.has_ended(token)
+    failed
+}
+priv fn searched(token: settings.machine.Token, own: Bench, request: naval.setup.Request, host: Host, stop: Atomic<bool>, inbox: app.turn.Inbox) -> Option<str> needs { app.turn.Outside } {
+    simulator.fights.search(own.lab.own, own.catalogue, request, host.workers, stop, { move progress => inbox.put_simulated(.Answer(.Searched { token, progress })) }) catch {
+        content.Failure { why, .. } => return .Some(why.clone())
+        simulator.battle.Unfought { why } => return .Some(why.clone())
+    }
+    .None
+}
+
+// With the files of somebody else.
+
+/// A job for the task that has the game's files mounted: the keeper of the installed game, or that of the open campaign.
+pub enum FilesJob {
+    /// The ships of the installed game. For the keeper of the installed game alone.
+    Read { token: settings.machine.Token }
+    /// The flags and portraits of a window, for the scene that waits for them.
+    Pictures { scene: map.windows.simulated.Scene, asks: Vec<map.windows.simulated.PictureAsk> }
+}
+/// The answer of a job that nobody does any more, because its keeper has gone or begins anew.
+///
+///     .Simulator(job) => inbox.put(.Simulated(job.refused(why)))
+pub fn FilesJob.refused(job: FilesJob, why: str) -> News {
+    match job {
+        .Read { token } => unread(token, why)
+        // Without an answer to its asks, so the next hour asks for them again.
+        .Pictures { scene, .. } => .Pictures { scene: scene.clone(), read: [] }
+    }
+}
+
+/// Does it with the files of an open campaign. `pictures`, `own`: the keeper's own, so nothing is read twice that a page has shown already. `shades`: what shields and sprites are drawn with. The arm in
+/// `keep_round`:
+///
+///     .Simulator(job) => job.run(files, mut pictures, mut own, shades, stops.files, inbox)?
+///
+/// `Pictures`: a few ms for the flags and portraits of a battle; one that can't be read is named as missing, and its place stays empty as in Rust.
+pub fn FilesJob.run(job: FilesJob, files: campaign.content.Files, mut pictures: campaign.art.Pictures, mut own: campaign.content.Content, shades: app.turn.Shades, stop: content.layers.Stop, inbox: app.turn.Inbox) needs { app.turn.Outside } fails { content.Failure } {
+    match job {
+        // The ships of a recording are read by a job that mounts its files itself (`Job.Read`).
+        .Read { .. } => inbox.put_simulated(job.refused(NOT_LOADED))
+        .Pictures { scene, asks } => {
+            let read = read_pictures(asks, files, mut pictures, mut own, shades, stop)
+            files.check_reads()?
+            inbox.put_simulated(.Pictures { scene: scene.clone(), read })
+        }
+    }
+}
+/// The same for the keeper of the installed game, who mounts it at the first question. Without one the answer is `NO_FOLDERS`, or why it can't be read. The arm in `keep_installed`:
+///
+///     .Simulator(job) => job.run_installed(mut installed, mut pictures, mut own, shades, simulator, stop, inbox)
+///
+/// `Read`: seconds, and the keeper does nothing else meanwhile. Another reading and the end of the app stop it, because it listens to the stop that `Simulating.begin` has made.
+pub fn FilesJob.run_installed(job: FilesJob, mut installed: app.base.Installed, mut pictures: campaign.art.Pictures, mut own: Vec<campaign.content.Content>, shades: app.turn.Shades, host: Host, stop: content.layers.Stop, inbox: app.turn.Inbox) needs { app.turn.Outside } {
+    match job {
+        .Read { token } => inbox.put_simulated(read_installed(token, mut installed, host))
+        .Pictures { scene, asks } => {
+            let read: Vec<(map.windows.simulated.PictureAsk, Option<content.image.Rgba>)> = []
+            if (try installed.files(stop)) is .Ok(files) {
+                if own.is_empty() { own.push_linear(campaign.content.Content.nothing(files)) }
+                read = read_pictures(asks, files, mut pictures, mut own[0], shades, stop)
+            }
+            inbox.put_simulated(.Pictures { scene: scene.clone(), read })
+        }
+    }
+}
+priv fn read_installed(token: settings.machine.Token, mut installed: app.base.Installed, host: Host) -> News needs { app.turn.Outside } {
+    if installed.places() is .None {
+        host.has_ended(token)
+        return unread(token, NO_FOLDERS)
+    }
+    let .Some(stop) = move host.stop_of_reading(token) else { return unread(token, STOPPED) }
+    let read = stop.with { asked => try installed_bench(mut installed, asked) }
+    stop.release()
+    host.has_ended(token)
+    news_of(token, .None, move read, host)
+}
+priv fn installed_bench(mut installed: app.base.Installed, stop: content.layers.Stop) -> (Bench, Texts, Vec<content.texts.localisation.Localisation>) needs { app.turn.Outside } fails { content.Failure } {
+    let files = installed.files(stop)?
+    let bench = Bench.of_installed(files, stop)?
+    let (texts, words) = Texts.read(files, bench, stop)
+    (bench, texts, words)
+}
+
+/// Every picture as the window wants it, or none where it can't be read. A flag that is a button is the game's shield for the battle window, lit by the shield's own light; without one, and for all others, it is
+/// the picture itself, lit here. One that may be there in a moment, as while there is no card, is left out.
+priv fn read_pictures(asks: [map.windows.simulated.PictureAsk], files: campaign.content.Files, mut pictures: campaign.art.Pictures, mut own: campaign.content.Content, shades: app.turn.Shades, stop: content.layers.Stop) -> Vec<(map.windows.simulated.PictureAsk, Option<content.image.Rgba>)> needs { app.turn.Outside } {
+    // For each ask the shield, then the picture itself.
+    let wants: Vec<campaign.art.Want> = []
+    for ask in asks {
+        let handle = if ask.of is .Flag(_) { campaign.art.battle_shield(ask.handle, ask.of.light()) } else { ask.handle.clone() }
+        wants.push(campaign.art.Want { handle, size: ask.of.size() })
+        wants.push(campaign.art.Want { handle: ask.handle.clone(), size: ask.of.size() })
+    }
+    let loaded = pictures.load(files, mut own, shades.store, shades.artwork, wants, stop)
+    let read: Vec<(map.windows.simulated.PictureAsk, Option<content.image.Rgba>)> = []
+    for at in 0..asks.len() {
+        if at * 2 + 1 >= loaded.len() { break }
+        let of = asks[at].of
+        let shield: view campaign.art.Loaded = loaded[at * 2]
+        if of is .Flag(_) && shield.image is .Ok(drawn) {
+            read.push((asks[at].clone(), .Some(drawn.pixels.clone())))
+            continue
+        }
+        // The plain flag would stay for good in the place of a shield that is there in a moment.
+        if of is .Flag(_) && shield.image is .Err(missing) && missing.retry { continue }
+        let plain: view campaign.art.Loaded = loaded[at * 2 + 1]
+        match plain.image {
+            .Ok(image) => read.push((asks[at].clone(), .Some(campaign.art.lighter(image.pixels, of.light()))))
+            .Err(missing) => if !missing.retry { read.push((asks[at].clone(), .None)) }
+        }
+    }
+    read
+}

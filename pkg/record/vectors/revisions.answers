@@ -1,0 +1,21 @@
+cut	0	285	The recording holds no whole revision: it was cut short before its first commit
+cut	286	449	286 0
+cut	450	626	450 0
+cut	627	842	627 0
+cut	843	1019	843 0
+flip	0	7	This file is not a BattlePlan recording
+flip	8	11	This recording was made with a newer BattlePlan than this one; update BattlePlan to open it
+flip	12	940	1020 0
+flip	941	1019	843 1
+flip-another	0	7	This file is not a BattlePlan recording
+flip-another	8	11	This recording was made with a newer BattlePlan than this one; update BattlePlan to open it
+flip-another	12	763	843 1
+flip-another	764	842	627 2
+flip-another	843	940	843 1
+flip-another	941	1011	843 0
+flip-another	1012	1018	843 1
+flip-first	0	7	This file is not a BattlePlan recording
+flip-first	8	11	This recording was made with a newer BattlePlan than this one; update BattlePlan to open it
+flip-first	12	219	286 0
+flip-first	220	285	The recording is damaged: every completed revision failed its integrity check
+flip-before-zeros	0	43	843 1

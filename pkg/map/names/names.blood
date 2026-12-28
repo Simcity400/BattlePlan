@@ -1,0 +1,219 @@
+/// The names layer: whose land is where at the hour, and the name that is fitted into each connected piece of it.
+///
+/// A name costs most of the work, so a piece of land keeps the one it has for as long as its provinces, its text, the language and the font
+/// are the same. What is kept decides nothing: without it the same letters are worked out again.
+namespace map.names
+
+/// The names of an hour. Some map modes have other names near the ground than from afar.
+pub struct Names {
+    pub far: NamedLand
+    /// Empty where the names near the ground are those of afar: ask `near_ground`.
+    near: NamedLand
+    /// Goes up whenever anything in here is another than before. No other `Names` has the same one.
+    pub version: u64
+    /// How many names were fitted for this hour, for reports. All others were kept.
+    pub fitted: u32
+    /// What the kept names were fitted with: the still map, the recording, the font and what is named. They count only when the last build
+    /// came to its end.
+    world: u64
+    font: Option<map.gui.files.FontId>
+    priv recording: u64
+    priv layers: map.modes.NameLayers
+    priv is_whole: bool
+    priv countries: CountryNames
+    /// By province the slot of the country that holds it, or `NO_SLOT`.
+    priv slot_of: Vec<u32>
+    priv rows: Vec<u32>
+    priv values: Vec<i64>
+    /// One for each thread that fits names.
+    priv rooms: Vec<FitRoom>
+    /// The names to fit. `order` has them by size, the number of the job in the lower half. `found` tells the room and the place there where
+    /// each of them ended.
+    priv jobs: Vec<NameJob>
+    priv order: Vec<u64>
+    priv found: Vec<Option<(u32, u32)>>
+    /// How far this has come, while some of it is left for the next picture. One, or none.
+    priv left: Vec<NamesLeft> = []
+}
+
+/// What names are made for in several pictures: as long as it is the same hour and the same country looks nothing has to be read again. Then what is done: who holds what, whose land lies where from afar and from nearby, and how many names of
+/// `order` are fitted.
+@derive(Copy, Eq)
+priv struct NamesLeft { hour: map.hour.Shown, viewer: u32, world: u64, recording: u64, layers: map.modes.NameLayers, stage: u64, fitted: u64 }
+
+/// An area that needs a name.
+@derive(Copy)
+priv struct NameJob { is_near: bool, area: u32 }
+
+pub fn Names.nothing() -> Names {
+    Names {
+        far: NamedLand.nothing(), near: NamedLand.nothing(), version: first_version(), fitted: 0, world: 0, font: .None, recording: 0, layers: NO_NAMES, is_whole: false, countries: CountryNames.new()
+        slot_of: [], rows: [], values: [], rooms: [], jobs: [], order: [], found: []
+    }
+}
+
+/// Whether the same names stand near the ground as from afar, as in the modes of factions, players, regions and raids. They are fitted once.
+fn Names.are_the_same(names: Names) -> bool { names.layers.near == names.layers.far }
+
+/// The names near the ground.
+pub fn Names.near_ground(names: Names) -> view NamedLand from { names } { if names.are_the_same() { names.far } else { names.near } }
+
+/// What is not named and why, of the names from afar and then of others near the ground. For the list of limitations.
+pub fn Names.warnings(names: Names) -> Vec<str> {
+    let out = names.far.warnings.clone()
+    if !names.are_the_same() { for line in names.near.warnings { if !out.contains(line) { out.push(line.clone()) } } }
+    out
+}
+
+priv const NO_NAMES: map.modes.NameLayers = map.modes.NameLayers { far: .Nothing, near: .Nothing }
+priv const CONTROLLER: map.hour.NumberColumn = map.hour.number(.Provinces, "controller")
+
+/// For so many nanoseconds a picture fits names that nobody has seen yet: a quarter of what 95 of 100 pictures may take.
+priv const FIRST_NAMES: u64 = 1_000_000
+
+/// It goes over the provinces once to find the pieces of land, and fits the new ones side by side, the largest first. Where nobody has seen any yet and the hour stands, they are fitted some a picture instead.
+pub fn Names.build(mut out: Names, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } {
+    let viewer = given.viewer()?
+    let modes: view map.modes.Modes = given.world.fills()?.modes
+    let mode = given.mode()
+    if !modes.knows(mode) { fail map.hour.Withheld { why: "map mode ${mode.token()} is not declared by the recording's mod stack" } }
+    let layers = modes.name_layers(mode)
+    let letters = given.world.letters()?
+    let sprites = given.world.sprites()?
+    let basis = given.world.basis()
+    let (world, recording) = (given.parts_version(), given.hour.recording())
+    let is_other_map = !out.is_whole || out.world != world || out.recording != recording
+    let is_new = is_other_map || out.font != sprites.fonts.map || out.layers != layers
+    // Who has begun with another hour does not begin once more: while the time runs that would never end.
+    let now = NamesLeft { hour: given.hour.shown(), viewer: viewer.ours, world, recording, layers, stage: 0, fitted: 0 }
+    let left = std.mem.replace(mut out.left, [])
+    let in_pieces = given.may_come_later() && (left.is_empty() || NamesLeft { stage: 0, fitted: 0, ..left[0] } == now)
+    let from_ = if in_pieces && !left.is_empty() { left[0] } else { now }
+    let until = if in_pieces { std.perf.now_ns() + FIRST_NAMES } else { std.u64.MAX }
+    out.is_whole = false
+    if from_.stage < 1 {
+        out.fitted = 0
+        if is_new {
+            out.far.forget()
+            out.near.forget()
+        }
+        if has_countries(layers.far) || has_countries(layers.near) {
+            // Of several tables that are missing the Rust app names this one.
+            let _ = core_table(given.hour, .Provinces)?
+            // The plain map alone does without the country that has no number, as in the Rust app.
+            let is_plain = layers.far == .Countries && layers.near == .Nothing
+            out.countries.read(given.hour, viewer, !is_plain, is_other_map)?
+            out.read_holders(given.hour, viewer, letters)?
+        }
+        out.rest(given, until, NamesLeft { stage: 1, ..now })?
+    }
+    let source = NameSource { hour: given.hour, viewer, modes, letters, basis }
+    if from_.stage < 2 {
+        out.far.read(layers.far, source, mut out.countries, out.slot_of)?
+        out.rest(given, until, NamesLeft { stage: 2, ..now })?
+    }
+    if from_.stage < 3 {
+        out.near.read(if layers.near == layers.far { .Nothing } else { layers.near }, source, mut out.countries, out.slot_of)?
+        out.list_jobs(letters.kinds, is_other_map)
+        out.rest(given, until, NamesLeft { stage: 3, ..now })?
+    }
+    if sprites.fonts.map is .Some(font) {
+        let fit_given = FitGiven { land: map.base.ProvinceMap.of(basis.provinces), heights: basis.heights(), shapes: letters.shapes, font: sprites.art.font(font), colors: sprites.art.text_colors() }
+        let fitted = out.fit_side_by_side(fit_given, from_.fitted, until)
+        if fitted < out.order.len() { out.rest(given, until, NamesLeft { stage: 3, fitted, ..now })? }
+        out.place_all()
+    }
+    out.far.tell()
+    out.near.tell()
+    if is_new || from_.stage > 0 || out.far.is_changed || out.near.is_changed { out.version += 1 }
+    out.world = world
+    out.recording = recording
+    out.font = sprites.fonts.map
+    out.layers = layers
+    out.is_whole = true
+}
+
+/// Leaves what comes behind this for the next picture when the time is over. Until all of it is there the layer shows nothing.
+priv fn Names.rest(mut out: Names, given: map.layers.run.LayerGiven, until: u64, next: NamesLeft) fails { map.hour.Withheld } {
+    if std.perf.now_ns() < until { return }
+    out.left = [next]
+    given.leaves_rest()
+    fail map.hour.Withheld { why: "The names are still being fitted" }
+}
+
+priv fn has_countries(layer: map.modes.NameLayer) -> bool { layer is .Countries | .Factions | .Players }
+
+/// By province the country that holds it.
+priv fn Names.read_holders(mut out: Names, hour: map.hour.Hour, viewer: map.reads.Viewer, letters: Letters) fails { map.hour.Withheld } {
+    let provinces = core_table(hour, .Provinces)?
+    let rows = provinces.there(mut out.rows)
+    let controllers = provinces.numbers(CONTROLLER)?.of_rows(rows, 0, mut out.values)
+    map.reads.fill(mut out.slot_of, letters.kinds.len(), map.reads.NO_SLOT)
+    for at in 0..rows.len() {
+        if controllers[at] <= 0 { continue }
+        let province = provinces.key(rows[at].to_u64()).low
+        if letters.is_defined(province) { out.slot_of[province] = viewer.slot_or_none(controllers[at].to_u32()) }
+    }
+}
+
+/// Lists the areas that need a name, and makes room for each thread.
+priv fn Names.list_jobs(mut out: Names, kinds: Vec<u8>, is_other_map: bool) needs { std.tasks.Tasks } {
+    out.jobs.clear()
+    out.far.list_new(false, mut out.jobs)
+    out.near.list_new(true, mut out.jobs)
+    let count = out.jobs.len()
+    out.fitted = count.to_u32()
+    // The largest first, so that a long walk over the map does not begin last.
+    out.order.clear()
+    for at in 0..count {
+        let size = if out.jobs[at].is_near { out.near.provinces_in(out.jobs[at].area) } else { out.far.provinces_in(out.jobs[at].area) }
+        out.order.push((0xffff_ffffu32 - size).to_u64() << 32 | at)
+    }
+    out.order.sort()
+    let width = std.num.max(std.tasks.Tasks.width(), 1)
+    while out.rooms.len() < width { out.rooms.push(FitRoom.new()) }
+    for room in mut out.rooms { room.begin(kinds, is_other_map) }
+}
+
+/// Puts the texts of all areas into the order in which they are drawn.
+priv fn Names.place_all(mut out: Names) {
+    let rooms = std.mem.replace(mut out.rooms, [])
+    map.reads.fill(mut out.found, out.jobs.len(), Option<(u32, u32)>.None)
+    for room in 0..rooms.len() { for at in 0..rooms[room].fitted.len() { out.found[rooms[room].fitted[at].job.to_u64()] = .Some((room.to_u32(), at.to_u32())) } }
+    let next = out.far.place_names(rooms, out.found, 0)
+    let _ = out.near.place_names(rooms, out.found, next)
+    out.rooms = rooms
+}
+
+/// Each thread takes the next name, from `first` on, until there is none left or the time is over. Answers how many are fitted then.
+priv fn Names.fit_side_by_side(mut out: Names, given: FitGiven, first: u64, until: u64) -> u64 needs { std.tasks.Tasks, sys.process.Native } {
+    let rooms = std.mem.replace(mut out.rooms, [])
+    let count = std.num.min(rooms.len(), out.order.len() - first)
+    let fitted = first
+    if count > 0 {
+        let taken = std.sync.Atomic.new(first.to_u32())
+        let jobs: view Names = out
+        let own = sys.process.standing()
+        std.tasks.par_for_chunks_mut(mut rooms[0..count], 1) { _, mut part => own.lend({ => jobs.fit_until_done(given, taken, until, mut part[0]) }) }
+        fitted = std.num.min(std.sync.Atomic.into_inner(move taken).to_u64(), out.order.len())
+    }
+    out.rooms = rooms
+    fitted
+}
+
+priv fn Names.fit_until_done(out: Names, given: FitGiven, taken: std.sync.Atomic<u32>, until: u64, mut room: FitRoom) {
+    while std.perf.now_ns() < until {
+        let at = taken.fetch_add(1, .AcqRel).to_u64()
+        if at >= out.order.len() { return }
+        out.fit_one(given, at, mut room)
+    }
+}
+priv fn Names.fit_one(out: Names, given: FitGiven, at: u64, mut room: FitRoom) {
+    let number = (out.order[at] & 0xffff_ffff).to_u32()
+    let job = out.jobs[number.to_u64()]
+    if job.is_near { out.near.fit_area(given, job.area.to_u64(), number, mut room) } else { out.far.fit_area(given, job.area.to_u64(), number, mut room) }
+}
+priv fn NamedLand.list_new(land: NamedLand, is_near: bool, mut jobs: Vec<NameJob>) {
+    if !land.is_changed { return }
+    for at in 0..land.places.len() { if land.places[at].is_new { jobs.push(NameJob { is_near, area: at.to_u32() }) } }
+}

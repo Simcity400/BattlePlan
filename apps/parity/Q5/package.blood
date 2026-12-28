@@ -1,0 +1,11 @@
+/// Writes sessions into recordings beside the Rust app's own recorder, and compares what both made of them.
+Package {
+    name: "parity_q5"
+    entry: "parity_q5.main"
+    caps: [.Clock, .Env, .Fs, .Stdio, .Scheduler]
+    deps: [
+        Dep { name: "game" }, Dep { name: "sys", allow_ffi: true }, Dep { name: "codec", allow_ffi: true }, Dep { name: "lua", allow_ffi: true }
+        Dep { name: "content", caps: [.Fs, .Scheduler] }, Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "publish", caps: [.Fs, .Clock, .Env, .Stdio, .Scheduler], allow_ffi: true }
+    ]
+}

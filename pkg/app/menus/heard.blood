@@ -1,0 +1,90 @@
+namespace app.menus
+
+/// What was done in a surface. `key` is always the one that its control was built with. A press that a control answers itself, such as one that
+/// unfolds a list, is not heard.
+@derive(Eq)
+pub enum Heard {
+    /// A button, a row, a switch: whatever can be pressed. `by_keys`: with Enter, Space or a screen reader.
+    Pressed { key: draw.marks.Key, by_keys: bool }
+    /// The second button of the mouse, a finger that rested, or Shift+F10: for a menu of its own, which hangs on `at`.
+    Asked { key: draw.marks.Key, at: draw.marks.Rect }
+    /// Another one of several: a segment, an entry of a list, an item of a context menu. `at`: its place among them.
+    Chose { key: draw.marks.Key, at: u64 }
+    /// A slider or a number stands elsewhere, already on one of its steps.
+    Moved { key: draw.marks.Key, number: f64 }
+    /// A field or a search holds another text. The surface is built anew by itself.
+    Wrote { key: draw.marks.Key, text: str }
+    /// The keyboard left a field, with what stands in it. It is not heard of a search.
+    Left { key: draw.marks.Key, text: str, how: Leaving }
+    /// In a picker.
+    Picked { key: draw.marks.Key, what: Picked }
+    /// In a calendar.
+    Dated { key: draw.marks.Key, dates: Dates }
+    /// A grip, or any box whose sense has drags, is held, and where: from the press on, also when it never moves. `is_over`: it was let go there. One that didn't
+    /// move is heard as `Pressed` after that as well.
+    Gripped { key: draw.marks.Key, at: draw.marks.Point, is_over: bool }
+    /// A key that goes down in a control which asked for all of them (`Menu.takes_chords`), Alt with Up or Down on a grip, or an arrow in a box whose sense
+    /// keeps it.
+    Chord { key: draw.marks.Key, chord: settings.keys.Chord }
+    /// Before that `Chord`, what is down in a control that asked for all keys. `pressed`: nothing when only Ctrl, Shift, Alt or the Windows key went down or up.
+    Keys { key: draw.marks.Key, pressed: Option<settings.keys.Key>, mods: settings.keys.Mods }
+    /// A text was pasted while no field had the keyboard. The highest dialog, menu or panel hears of it.
+    Pasted(str)
+    /// The question of this surface was answered with yes.
+    Confirmed
+    /// Escape, in a surface that goes back by it, and in a panel while nobody writes and nothing lies over it.
+    Back
+    /// It closes. An owner whose own state says that it is open changes that now, or it opens again.
+    Closed(End)
+}
+/// How the keyboard left a field. A number counts by `Enter` and `Elsewhere`.
+@derive(Copy, Eq)
+pub enum Leaving { Enter, Escape, Elsewhere }
+/// Why a surface closes. `Asked`: `Surfaces.close`. `Expired`: a notice whose time is over.
+@derive(Copy, Eq)
+pub enum End { Escape, Outside, Asked, Toggled, TabbedAway, Expired }
+/// The control it speaks of; nothing for what concerns the whole surface.
+pub fn Heard.key(heard: Heard) -> Option<draw.marks.Key> {
+    match heard {
+        .Pressed { key, .. } => .Some(key)
+        .Asked { key, .. } => .Some(key)
+        .Chose { key, .. } => .Some(key)
+        .Moved { key, .. } => .Some(key)
+        .Wrote { key, .. } => .Some(key)
+        .Left { key, .. } => .Some(key)
+        .Picked { key, .. } => .Some(key)
+        .Dated { key, .. } => .Some(key)
+        .Gripped { key, .. } => .Some(key)
+        .Chord { key, .. } => .Some(key)
+        .Keys { key, .. } => .Some(key)
+        .Pasted(_) | .Confirmed | .Back | .Closed(_) => .None
+    }
+}
+
+/// What the controls of a surface are there for: an act of the owner's own for each key. It is filled in the build and asked when something is heard.
+///
+///     enum Act { Delete(PageId), Zoom }
+///
+///     acts.on(m.button(KEY.child("delete"), Button { label: "Delete", kind: .Danger }), .Delete(page.id.clone()))
+///     acts.on(m.range(KEY.child("zoom"), Range { label: "Zoom", number: 100.0, low: 50.0, high: 200.0, step: 1.0 }, percent), .Zoom)
+///
+///     for one in surfaces.heard(KEY) {
+///         let .Some(act) = acts.of(one) else { continue }
+///         match act { .Delete(page) => .. , .Zoom => if one is .Moved { number, .. } { .. } }
+///     }
+///
+/// `clear` it at the start of the build. In a frame without a build it costs nothing; `of` goes through a short list.
+pub struct Acts<A> { priv all: Vec<(draw.marks.Key, A)> }
+pub fn Acts.new<A>() -> Acts<A> { Acts { all: [] } }
+pub fn Acts.clear<A>(mut acts: Acts<A>) { acts.all.clear() }
+pub fn Acts.on<A>(mut acts: Acts<A>, key: draw.marks.Key, move act: A) { acts.all.push((key, act)) }
+/// The last one that was given to its key; nothing for what concerns the whole surface.
+pub fn Acts.of<A>(acts: Acts<A>, heard: Heard) -> Option<view A> from { acts } {
+    let .Some(key) = heard.key() else { return .None }
+    let i = acts.all.len()
+    while i > 0 {
+        i -= 1
+        if acts.all[i].0 == key { return .Some(acts.all[i].1) }
+    }
+    .None
+}

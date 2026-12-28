@@ -1,0 +1,9 @@
+PowerNumbers how many payments and reasons to pay the hooks of political power have told apart
+PowerNoRoom whether something that one of those hooks wrote down found no memory
+thread PowerPending where the balance lies that is being changed on this thread, 0 for none, and in its lowest bits what is known of that payment
+thread PowerBefore what that balance was when somebody looked at it last
+thread PowerInside the numbers of the reason why this thread pays and, above it, of the payment
+thread PowerWhen the hour of the day's update that this thread makes, and above it why a government would change
+thread PowerDaily the country whose daily costs this thread adds up, 0 for none
+thread PowerSet the status whose political power an effect sets on this thread, and in its lowest bits how far that is
+thread PowerSetBefore what that power was before

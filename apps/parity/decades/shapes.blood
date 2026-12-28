@@ -1,0 +1,134 @@
+/// What the cells of a table are made of, as parity/decades/layouts.py writes it down, and values written again with other dates and handles.
+namespace parity_decades
+
+@derive(Copy, Eq)
+enum Kind { Byte, Unsigned, Signed, Handle, Nothing, Option, List, Array, Last, Struct, Unknown }
+
+@derive(Copy)
+struct Part { shape: u32, is_date: bool }
+
+struct Shape { kind: Kind, of: u32, count: u32, parts: Vec<Part> }
+
+struct Shapes { all: Vec<Shape> }
+
+/// A handle's type, and how the numbers of its objects move from lap to lap. An object with a number up to `kept` is the same in every lap.
+@derive(Copy)
+struct HandleRule { type_: u32, kept: u64, stride: u64 }
+
+/// What a lap changes in dates, handles and ids.
+struct Moves { lap: u64, hours: i64, handles: Vec<HandleRule> }
+
+/// The hours of the game that count as dates: the years 1734 to 2134.
+const FIRST_DATE: i64 = 59_000_000
+const LAST_DATE: i64 = 62_500_000
+
+fn is_date(value: i64) -> bool { value >= FIRST_DATE && value < LAST_DATE }
+
+fn Moves.date(moves: Moves, value: i64) -> i64 { if is_date(value) { value + moves.hours } else { value } }
+
+fn Moves.handle(moves: Moves, value: u64) -> u64 {
+    if value == 0 || value == std.u64.MAX { return value }
+    let (number, type_) = (value >> 32, (value & 0xffff_ffff).to_u32())
+    for rule in moves.handles {
+        if rule.type_ != type_ { continue }
+        return if number <= rule.kept || number == 0xffff_ffff { value } else { (number + moves.lap * rule.stride) << 32 | type_.to_u64() }
+    }
+    value
+}
+
+fn moved_id(value: i64, kept: i64, stride: i64, lap: u64) -> i64 { if value <= kept || value >= 0xffff_ff00 { value } else { value + stride * lap.to_i64() } }
+
+fn unknown() -> record.Invalid { record.Invalid { why: "a value of an unknown shape" } }
+
+/// Reads a value and writes it again. With nothing to move, the bytes come out as they went in, which `survey` asks of every value.
+fn Shapes.walk(shapes: Shapes, number: u32, is_dated: bool, bytes: [u8], mut at: u64, moves: Moves, mut out: std.bytes.Bytes) fails { record.Invalid } {
+    let place = number.to_u64()
+    let of = shapes.all[place].of
+    match shapes.all[place].kind {
+        .Byte => out.push_byte(record.codec.take_byte(bytes, mut at)?)
+        .Unsigned => {
+            let value = record.codec.take_varint_u64(bytes, mut at)?
+            record.codec.push_varint_u64(mut out, if is_dated && value < 0x7fff_ffff { moves.date(value.to_i64()).to_u64() } else { value })
+        }
+        .Signed => {
+            let value = record.codec.take_zigzag(bytes, mut at)?
+            record.codec.push_zigzag(mut out, if is_dated { moves.date(value) } else { value })
+        }
+        .Handle => {
+            let value = record.codec.take_handle(bytes, mut at)?
+            record.codec.push_handle(mut out, moves.handle(value))
+        }
+        .Nothing => ()
+        .Option => {
+            let tag = record.codec.take_byte(bytes, mut at)?
+            out.push_byte(tag)
+            if tag == 1 { shapes.walk(of, is_dated, bytes, mut at, moves, mut out)? } else if tag != 0 { fail record.Invalid { why: "an option's tag" } }
+        }
+        .List => {
+            let count = record.codec.take_varint_u32(bytes, mut at)?
+            record.codec.push_varint_u64(mut out, count.to_u64())
+            for _ in 0..count { shapes.walk(of, is_dated, bytes, mut at, moves, mut out)? }
+        }
+        .Array => { for _ in 0..shapes.all[place].count { shapes.walk(of, is_dated, bytes, mut at, moves, mut out)? } }
+        .Last => { if at < bytes.len() { shapes.walk(of, is_dated, bytes, mut at, moves, mut out)? } }
+        .Struct => {
+            let mask = record.codec.take_varint_u64(bytes, mut at)?
+            record.codec.push_varint_u64(mut out, mask)
+            let count = shapes.all[place].parts.len()
+            if count < 64 && mask >> count != 0 { fail record.Invalid { why: "unknown fields" } }
+            for part in 0..count {
+                if mask >> part & 1 == 0 { continue }
+                let inner = shapes.all[place].parts[part].shape
+                let dated = is_dated || shapes.all[place].parts[part].is_date
+                shapes.walk(inner, dated, bytes, mut at, moves, mut out)?
+            }
+        }
+        .Unknown => fail unknown()
+    }
+}
+
+/// The value with the lap's dates and handles, or nothing when its shape isn't known to the end.
+fn Shapes.moved(shapes: Shapes, number: u32, is_dated: bool, bytes: [u8], moves: Moves) -> Option<Vec<u8>> {
+    let at: u64 = 0
+    let out = std.bytes.Bytes.with_capacity(bytes.len() + 16)
+    let done = try shapes.walk(number, is_dated, bytes, mut at, moves, mut out)
+    if done is .Err(_) || at != bytes.len() { return .None }
+    .Some(out.into_vec())
+}
+
+/// Whether a field of this name may hold a date. The value has to look like one besides.
+fn may_be_date(name: str) -> bool {
+    for word in ["hour", "date", "day", "start", "end", "since", "until", "expir", "time", "from", "through", "last", "first", "begin", "began"] { if name.contains(word) { return true } }
+    false
+}
+
+fn read_u64(word: str) -> u64 fails { Failed } { std.num.parse_u64(word) catch { _ => fail Failed { why: "no number: $word" } } }
+
+/// The line `L NUMBER KIND ARGUMENT ..` of layouts.py.
+fn Shapes.read_line(mut shapes: Shapes, words: [str]) fails { Failed } {
+    let shape = Shape { kind: .Unknown, of: 0, count: 0, parts: [] }
+    match words[2] {
+        "byte" => shape.kind = .Byte
+        "unsigned" => shape.kind = .Unsigned
+        "signed" => shape.kind = .Signed
+        "handle" => shape.kind = .Handle
+        "nothing" => shape.kind = .Nothing
+        "option" => { shape.kind = .Option; shape.of = read_u64(words[3])?.to_u32() }
+        "list" => { shape.kind = .List; shape.of = read_u64(words[3])?.to_u32() }
+        "last" => { shape.kind = .Last; shape.of = read_u64(words[3])?.to_u32() }
+        "array" => {
+            shape.kind = .Array
+            shape.count = read_u64(words[3])?.to_u32()
+            shape.of = read_u64(words[4])?.to_u32()
+        }
+        "struct" => {
+            shape.kind = .Struct
+            for at in 3..words.len() {
+                let parts: Vec<str> = [word.clone() for word in words[at].split(":")]
+                shape.parts.push(Part { shape: read_u64(parts[1])?.to_u32(), is_date: may_be_date(parts[0]) })
+            }
+        }
+        _ => ()
+    }
+    shapes.all.push(move shape)
+}

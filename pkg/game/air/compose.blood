@@ -1,0 +1,275 @@
+/// What the map and its lists say about the air over a region: whose side, by which country's eyes, with which row.
+namespace game.air
+
+/// One country's scores in a region. `raw` is the number of its recorded row.
+@derive(Eq)
+pub struct Pair { pub tag: str, pub raw: u32, pub friendly: i64, pub enemy: i64 }
+
+/// What an hour's recording can tell about the scores.
+pub struct Operands {
+    pub identity_known: bool
+    /// Countries that exist.
+    pub present: Set<str>
+    /// Countries whose scores were read, also where they have none.
+    pub witnessed: Set<str>
+    /// Countries whose scores can't be trusted.
+    pub invalid: Set<str>
+    pub complete: bool
+    pub unresolved: bool
+}
+pub fn Operands.new() -> Operands { Operands { identity_known: false, present: Set.new(), witnessed: Set.new(), invalid: Set.new(), complete: false, unresolved: false } }
+
+@derive(Eq)
+pub enum Cell { Reason(str), Sides(SidesCell), View { side: Option<u32>, leader: Option<str>, row: Option<u32> } }
+
+/// The sides are given by their place in the roster.
+@derive(Eq)
+pub struct Part { pub side: u32, pub tag: str, pub raw: u32 }
+@derive(Eq)
+pub struct Viewpoint { pub side: u32, pub tag: str }
+@derive(Eq)
+pub struct SidesCell {
+    pub parts: Vec<Part> = []
+    pub viewpoints: Vec<Viewpoint> = []
+    pub unknown: Vec<u32> = []
+    pub no_air_object: Vec<u32> = []
+    pub filtered: bool = false
+    pub excluded: u64 = 0
+}
+
+@derive(Eq)
+pub enum View { Sides, Side(Option<u32>), Country(str) }
+
+@derive(Copy, Eq)
+priv struct Membership { collective: Option<u32>, lone: Option<u32> }
+
+/// The sides of an hour, ready to be looked up by country.
+pub struct Roster { priv sides: Vec<AssignedSide>, priv members: Map<str, Membership>, priv collectives: Vec<u32> }
+
+pub fn Roster.new(move sides: Vec<AssignedSide>) -> Roster {
+    let members: Map<str, Membership> = Map.new()
+    let collectives: Vec<u32> = []
+    for at in 0..sides.len() {
+        let place: Option<u32> = .Some(at.to_u32())
+        let lone = sides[at].lone()
+        if !lone { collectives.push(at.to_u32()) }
+        for tag in sides[at].members {
+            let held = members.get(tag) ?? Membership { collective: .None, lone: .None }
+            // Alone, a country keeps the first place it was given; in a group the last.
+            if !lone { held.collective = place } else if held.lone is .None { held.lone = place }
+            members.insert(tag.clone(), held)
+        }
+    }
+    Roster { sides, members, collectives }
+}
+
+/// The side whose cell a country's own scores make.
+priv fn represented(roster: Roster, tag: str) -> Option<u32> {
+    let member = roster.members.get_cloned(tag)?
+    let .Some(place) = member.collective else { return member.lone }
+    if roster.sides[place.to_u64()].leader is .Some(leader) { return if leader == tag { .Some(place) } else { .None } }
+    if roster.sides[place.to_u64()].factions.is_empty() { .Some(place) } else { .None }
+}
+/// Whether a side may need the country's scores.
+priv fn wanted(roster: Roster, tag: str, present: Set<str>) -> bool {
+    let member = roster.members.get_cloned(tag) ?? Membership { collective: .None, lone: .None }
+    let .Some(place) = member.collective else { return present.contains(tag) }
+    if roster.sides[place.to_u64()].leader is .Some(leader) { leader == tag } else { true }
+}
+pub fn Roster.sides(roster: Roster) -> [AssignedSide] { roster.sides }
+
+@derive(Copy, Eq)
+priv enum State { Identity, NoSides, Absent, Side(u32), Country, Sides }
+
+/// One question about one hour. The regions are asked one by one; the pairs of each ascend by tag.
+pub struct Compose {
+    priv roster: Option<view Roster>
+    priv operands: view Operands
+    priv country: str
+    priv state: State
+    priv complete: bool
+    /// The sides that show even where they have no score, or nothing when that can't be known.
+    priv shown: Option<Vec<u32>>
+    priv excluded: u64
+}
+
+pub fn Compose.new(roster: Option<view Roster>, operands: view Operands, move view: View) -> Compose from { roster, operands } {
+    let compose = Compose { roster, operands, country: "", state: .Identity, complete: false, shown: .Some([]), excluded: 0 }
+    if !operands.identity_known { return compose }
+    let complete = operands.complete && !operands.unresolved
+    if view is .Country(tag) {
+        compose.complete = complete && !operands.invalid.contains(tag)
+        compose.country = tag.clone()
+        compose.state = .Country
+        return compose
+    }
+    let .Some(held) = roster else {
+        compose.state = .NoSides
+        return compose
+    }
+    if view is .Side(chosen) {
+        let .Some(place) = chosen else {
+            compose.state = .Absent
+            return compose
+        }
+        compose.complete = complete && !any_wanted_invalid(held, operands, chosen)
+        compose.state = .Side(place)
+        return compose
+    }
+    compose.state = .Sides
+    compose.complete = complete && !any_wanted_invalid(held, operands, .None)
+    if !compose.complete {
+        compose.shown = .None
+        return compose
+    }
+    let shown: Vec<u32> = []
+    let without: u64 = 0
+    let nothing: Vec<Pair> = []
+    for place in held.collectives {
+        let score = side_score(compose, held, place, nothing).score
+        if score is .NoAir && held.sides[place.to_u64()].factions.is_empty() { without += 1 } else if !hidden(held, place, score, nothing) { shown.push(place) }
+    }
+    let lone: u64 = 0
+    for tag in operands.witnessed.items_view() { if held.members.get_cloned(tag) is .Some(member) && member.lone is .Some(_) { lone += 1 } }
+    compose.excluded = without + held.sides.len() - held.collectives.len() - lone
+    compose.shown = .Some(shown)
+    compose
+}
+/// Whether a country whose scores can't be trusted matters: to the chosen side, or to any.
+priv fn any_wanted_invalid(roster: Roster, operands: Operands, chosen: Option<u32>) -> bool {
+    for tag in operands.invalid.items_view() {
+        if chosen is .Some(place) {
+            if roster.sides[place.to_u64()].leader is .Some(leader) { if leader == tag { return true } } else if roster.sides[place.to_u64()].members.contains(tag) { return true }
+        } else if wanted(roster, tag, operands.present) {
+            return true
+        }
+    }
+    false
+}
+
+/// What is known of a country's scores: a place among the region's pairs, or that there is none.
+@derive(Copy, Eq)
+priv enum Score { Unknown, NoAir, Nothing, At(u64) }
+priv struct SideScore { leader: Option<str>, score: Score }
+
+priv fn friendly(score: Score, area: [Pair]) -> i64 { if score is .At(at) { area[at].friendly } else { 0 } }
+priv fn is_known(score: Score) -> bool { score is .Nothing | .At(_) }
+/// Sides without a score don't show: no air force and no faction, or nothing here.
+priv fn hidden(roster: Roster, place: u32, score: Score, area: [Pair]) -> bool { (score is .NoAir && roster.sides[place.to_u64()].factions.is_empty()) || (is_known(score) && friendly(score, area) == 0) }
+
+priv fn country_score(compose: Compose, tag: str, area: [Pair]) -> Score {
+    if !compose.operands.present.contains(tag) { return .Unknown }
+    let (low, high) = (0u64, area.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if area[middle].tag < tag { low = middle + 1 } else { high = middle }
+    }
+    if low < area.len() && area[low].tag == tag { return .At(low) }
+    if !compose.complete { .Unknown } else if compose.operands.witnessed.contains(tag) { .Nothing } else { .NoAir }
+}
+/// A side sees with its leader's eyes. A coalition without one takes the member with the highest score, of several the
+/// first by tag.
+priv fn side_score(compose: Compose, roster: Roster, place: u32, area: [Pair]) -> SideScore {
+    let at = place.to_u64()
+    if roster.sides[at].leader is .Some(leader) { return SideScore { leader: .Some(leader.clone()), score: country_score(compose, leader, area) } }
+    if !roster.sides[at].factions.is_empty() { return SideScore { leader: .None, score: .Unknown } }
+    let best: Option<(str, Score)> = .None
+    let unknown = false
+    for tag in roster.sides[at].members {
+        let score = country_score(compose, tag, area)
+        if score is .Unknown { unknown = true }
+        if !is_known(score) { continue }
+        if best is .Some(held) {
+            let (own, other) = (friendly(score, area), friendly(held.1, area))
+            if own < other || (own == other && tag >= held.0) { continue }
+        }
+        best = .Some((tag.clone(), score))
+    }
+    let score: Score = if unknown { .Unknown } else if best is .Some(held) { held.1 } else { .NoAir }
+    SideScore { leader: if best is .Some(held) { .Some(held.0.clone()) } else { .None }, score }
+}
+
+/// Every side that shows in the region, by its place.
+priv fn visit(compose: Compose, area: [Pair], each: (u32, SideScore) -> ()) {
+    let .Some(roster) = compose.roster else { return }
+    let scoring: Vec<u32> = []
+    for pair in area { if represented(roster, pair.tag) is .Some(place) { scoring.push(place) } }
+    scoring.sort()
+    scoring.dedup()
+    let nothing: Vec<Pair> = []
+    let (left, right): (u64, u64) = (0, 0)
+    let count = if compose.shown is .Some(shown) { shown.len() } else { roster.sides.len() }
+    while left < count || right < scoring.len() {
+        let next = if left == count { std.u32.MAX } else if compose.shown is .Some(shown) { shown[left] } else { left.to_u32() }
+        let scored = right < scoring.len() && scoring[right] <= next
+        let place = if scored { scoring[right] } else { next }
+        if left < count && next == place { left += 1 }
+        if scored { right += 1 }
+        let found = if scored { side_score(compose, roster, place, area) } else { side_score(compose, roster, place, nothing) }
+        if !hidden(roster, place, found.score, area) { each(place, found) }
+    }
+}
+pub fn Compose.excluded(compose: Compose) -> u64 { compose.excluded }
+pub fn Compose.cell(compose: Compose, area: [Pair]) -> Cell {
+    match compose.state {
+        .Identity => .Reason("identity-not-recorded")
+        .NoSides => .Reason("sides-not-recorded")
+        .Absent => .Reason("side-not-present")
+        .Country => {
+            let score = country_score(compose, compose.country, area)
+            if score is .NoAir { return .Reason("no-air-object") }
+            if score is .Unknown { return .Reason("score-not-recorded") }
+            .View { side: .None, leader: .Some(compose.country.clone()), row: row_of(score, area) }
+        }
+        .Side(place) => {
+            let .Some(roster) = compose.roster else { return .Reason("sides-not-recorded") }
+            let found = side_score(compose, roster, place, area)
+            match found.score {
+                .NoAir => .Sides(SidesCell { no_air_object: [place] })
+                .Unknown => .Sides(SidesCell { unknown: [place] })
+                .Nothing | .At(_) => .View { side: .Some(place), leader: found.leader.clone(), row: row_of(found.score, area) }
+            }
+        }
+        .Sides => {
+            let cell = SidesCell {}
+            let .Some(roster) = compose.roster else { return .Sides(cell) }
+            visit(compose, area, { side, found =>
+                if roster.sides[side.to_u64()].leader is .None && found.leader is .Some(tag) { cell.viewpoints.push(Viewpoint { side, tag: tag.clone() }) }
+                match found.score {
+                    .At(at) => if area[at].friendly > 0 { cell.parts.push(Part { side, tag: area[at].tag.clone(), raw: area[at].raw }) }
+                    .NoAir => cell.no_air_object.push(side)
+                    .Unknown => cell.unknown.push(side)
+                    .Nothing => {}
+                }
+            })
+            .Sides(cell)
+        }
+    }
+}
+priv fn row_of(score: Score, area: [Pair]) -> Option<u32> { if score is .At(at) { .Some(area[at].raw) } else { .None } }
+/// All sides' scores together.
+pub fn Compose.activity(compose: Compose, area: [Pair]) -> uint.U128 {
+    let total = uint.U128.ZERO
+    for (_, score) in compose.scores(area) { total = total.wrapping_add(uint.U128.from_u64(score)) }
+    total
+}
+/// Each side with a score above zero, by its place in the roster.
+pub fn Compose.scores(compose: Compose, area: [Pair]) -> Vec<(u32, u64)> {
+    let out: Vec<(u32, u64)> = []
+    if !(compose.state is .Sides) { return out }
+    visit(compose, area, { side, found =>
+        let own = friendly(found.score, area)
+        if own > 0 { out.push((side, own.to_u64())) }
+    })
+    out
+}
+/// Every side that shows somewhere, in the order in which it is first met.
+pub fn Compose.uses(compose: Compose, areas: [Vec<Pair>]) -> Vec<u32> {
+    let out: Vec<u32> = []
+    if !(compose.state is .Sides) { return out }
+    let seen: Set<u32> = Set.new()
+    let nothing: Vec<Pair> = []
+    visit(compose, nothing, { side, _ => if seen.insert(side) { out.push(side) } })
+    for area in areas { visit(compose, area, { side, _ => if seen.insert(side) { out.push(side) } }) }
+    out
+}

@@ -1,0 +1,56 @@
+{
+ "about": "The page says when nobody looks for the enemy and sends patrols out, a search finds a fleet and puts it on the side that was searched, another battle clears it, and Compare lists what is different",
+ "from": ["#2060 naval_simulator.rs the_page_sends_patrols_out_and_a_search_finds_a_fleet_to_use"],
+ "recordings": {"navy": "navy"},
+ "stack": "navy",
+ "drawn": true,
+ "steps": [
+  {"check": [
+    "painted = run + '/painted'",
+    "blended = 'BlendState BlendState\\n{\\n\\tBlendEnable = yes\\n\\tSourceBlend = \"src_alpha\"\\n\\tDestBlend = \"inv_src_alpha\"\\n}\\n\\nEffect '"]},
+  {"for": "part", "in": "$(below(game))", "do": [{"copy": ["$(game)/$(part)", "$(painted)/$(part)"]}]},
+  {"for": "effect", "in": ["buttonstate", "text"], "do": [
+    {"write": "$(painted)/gfx/FX/$(effect).shader", "text": "$(text(game + '/gfx/FX/' + effect + '.shader').replace('Effect ', blended, 1))"}]},
+  {"check": [
+    "designs = read_json(repository + '/e2e/naval-simulator/battles/designs.json')",
+    "kinds = [design.name for design in designs]",
+    "fleet = lambda tag, mission, risk, ships: {'nations': [{'tag': tag, 'technologies': ['zz_shipwrights'], 'designs': designs, 'forces': [{'name': tag + ' Line', 'mission': mission, 'risk': risk, 'ships': [{'design': kinds.index(name), 'count': count} for name, count in ships.items()]}]}]}",
+    "battle = lambda own, rival, opening: {'name': '', 'sides': [own, rival], 'conditions': {'terrain': 'zz_deeps', 'month': 6, 'day': 12, 'start_hour': 7, 'sunrise': 5, 'sunset': 20, 'opening': opening}}",
+    "versus = lambda own, rival: battle(fleet('ZZA', 'StrikeForce', 'AlwaysEngage', own), fleet('ZZB', 'StrikeForce', 'AlwaysEngage', rival), 'InBattle')",
+    "even = versus({'Anvil': 2, 'Picket': 4}, {'Anvil': 2, 'Picket': 4})"]},
+  {"write": "$(run)/battles/start.json", "json": {"Battle": "$(changed(even, 'sides.0.gaps', ['Zed Gap']))"}},
+  [["simulator", "setup", "$(run)/battles/start.json"], "start_code = it.code",
+    "[sum(group.count for group in side.nations[0].forces[0].ships) for side in it.held.Battle.sides] == [6, 6]"],
+  {"write": "$(run)/battles/weary.json", "json": {"Battle": "$(changed(even, 'sides.1.nations.0.forces.0.fuel', 50000))"}},
+  [["simulator", "setup", "$(run)/battles/weary.json"], "weary_code = it.code",
+    "it.held.Battle.sides[1].nations[0].forces[0].fuel == 50000 and weary_code != start_code"],
+  {"check": [
+    "still = [2, 'settle', 2, 'settle', 2]",
+    "pressed = lambda label: [{'press': label}, still]",
+    "typed = lambda field, said: [{'press': field}, 1, {'key': 'ctrl+A'}, {'text': said}, 2]",
+    "pasted = lambda code: [pressed('Share'), {'until': {'label': 'Paste A Code', 'frames': 6000}}, typed('Paste A Code', code), pressed('Use Code')]",
+    "labels = lambda seen: [line for each in seen.accessibility for line in (each.label, each.value) if isinstance(line, str)]",
+    "figures = lambda seen: [line for line in labels(seen) if ' of ' in line or line.endswith('%')]",
+    "nobody_looking = 'Nobody is looking for the enemy. Strike forces wait in port until a patrol finds something.'"]},
+  {"fresh": "page"},
+  {"play": ["settle", 2, {"press": "Naval Simulator"}, {"until": {"label": "Add To Compare", "frames": 6000}}, "$(still)", "$(pasted(start_code))",
+            "$(pressed('Whole Encounter'))", {"snapshot": "ashore"}, "$(pressed('Send Patrols Out'))", {"snapshot": "met"}, "$(pressed('Start In Battle'))", {"snapshot": "before"},
+            "$(pressed('Find Best Fleet'))", "$(typed('Fleets To Try', '100'))", {"key": "Enter"}, "$(still)", "$(pressed('Start Search'))", {"until": {"label": "Use Fleet 1", "frames": 6000}}, {"snapshot": "offered"},
+            "$(pressed('Bexmark'))", "$(pressed('Use Fleet 1'))", "$(pressed('Battle'))", {"snapshot": "used"},
+            "$(pressed('Add To Compare'))", "$(pasted(weary_code))", "$(pressed('Find Best Fleet'))", {"snapshot": "cleared"},
+            "$(pressed('Battle'))", "$(pressed('Add To Compare'))", "$(pressed('Compare'))"],
+   "with": ["--recording", "$(navy)", "--game", "$(painted)", "--user", "$(user)"], "size": "1600x1000", "points": true,
+   "so": [
+    "'panicked at' not in err",
+    "[notices(seen) for seen in (ashore, met, before, offered, used, cleared, it) if notices(seen) != []] == []",
+    "ships = lambda seen: [line for line in labels(seen) if line.endswith(' ships')][-1:]",
+    "ships(used) == ships(before)",
+    "not on(cleared, 'Use Fleet 1')",
+    "on(it, 'Enemy: ZZB Line: Fuel') and not on(it, 'These battles are set up the same way.')",
+    "on(ashore, 'Something Was Left Out')",
+    "on(ashore, nobody_looking)",
+    "not on(met, nobody_looking) and figures(met) != []",
+    "on(offered, 'Use Fleet 1')",
+    "figures(used) != figures(before)"]}
+ ]
+}

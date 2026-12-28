@@ -1,0 +1,433 @@
+/// What the commands that drive the app make of their arguments, and some of them from beginning to end over an app that has a state and no window.
+namespace app.agent
+
+priv fn code_of<T>(result: Result<T, agent.Failure>) -> str { if result is .Err(refused) { refused.code.clone() } else { "" } }
+
+test "places, grounds and regions are read as the Rust app reads them" {
+    assert pair_of(" 1.5, -2", "at:")? == [1.5f32, -2.0f32]
+    assert code_of<[f32; 2]>(try pair_of("1,2,3", "at:")) == "args.invalid" && code_of<[f32; 2]>(try pair_of("1,inf", "at:")) == "args.invalid"
+    assert place_of("10,20,300", "--move")? == settings.map.Place { x: 10.0f32, z: 20.0f32, height: 300.0f32 }
+    assert (try place_of("10,20,0", "--move")) is .Err(low) && low.message == "--move takes X,Z,HEIGHT with a height above zero, not \"10,20,0\"."
+    assert ground_of("province:7")? == .Province(7) && ground_of("territory:ger")? == .Territory { tag: .Some("GER") } && ground_of("front")? == .Front { tag: .None }
+    assert ground_of("unit:army:4")? == .Unit { id: 4, is_army: true } && ground_of("unit:4")? == .Unit { id: 4, is_army: false }
+    for wrong in ["province:x", "unit:", "unit:army:", "sea", "unit:navy:3"] { assert code_of<Ground>(try ground_of(wrong)) == "map.frameUnsupported" }
+    assert region_of("10,20,30,40")? == [10.0f32, 20.0f32, 40.0f32, 60.0f32]
+    for wrong in ["10,20,0,40", "1,2,3", "a,b,c,d"] { assert code_of<[f32; 4]>(try region_of(wrong)) == "region.invalid" }
+}
+test "keys go down and up with what is held" {
+    let held = window.input.Mods { ctrl: true, shift: true }
+    assert key_events("ctrl + Shift+z")? == [key_event(.Z, held, true), key_event(.Z, held, false)]
+    assert key_events("escape")?[0] == key_event(.Escape, window.input.Mods {}, true) && key_events("f5")?[0] == key_event(.F5, window.input.Mods {}, true)
+    assert code_of<Vec<window.input.Event>>(try key_events("+")) == "key.unknown" && code_of<Vec<window.input.Event>>(try key_events("win+a")) == "key.unknown"
+}
+test "an option is set by its choice, by its name and within its bounds" {
+    let measures: settings.widgets.OptionKind = .Choice { choices: ["planes", "wings"], default: "planes" }
+    let words: Vec<(str, str)> = [("planes", "Aircraft"), ("wings", "Air Wings")]
+    assert option_value(measures, words, "air wings") == .Some(.Choice("wings")) && option_value(measures, words, "planes") == .Some(.Choice("planes")) && option_value(measures, words, "Planes") is .None
+    let count: settings.widgets.OptionKind = .Count { min: 1, max: 20, default: .None }
+    assert option_value(count, [], "none") == .Some(.Count(.None)) && option_value(count, [], "20") == .Some(.Count(.Some(20))) && option_value(count, [], "21") is .None
+    assert option_value(.Country, [], "ger") == .Some(.Country(.Some("GER"))) && option_value(.Country, [], "none") == .Some(.NoCountry)
+    assert option_value(.Countries, [], "ger, ,eng") == .Some(.Countries(["GER", "ENG"]))
+    assert option_value(.Text { max: 3 }, [], "äöü") == .Some(.Text("äöü")) && option_value(.Text { max: 3 }, [], "four") is .None && option_value(.Keys, [], "x") is .None
+    assert sys.json.text(choices_json(count)) == "[\"1..20\",\"none\"]"
+}
+
+priv fn a_node(name: str, left: f32) -> Node { Node { role: "button", name: name.clone(), rect: [left, 0.0f32, left + 10.0f32, 10.0f32], is_visible: true, depth: 1, actions: ["click"] } }
+test "a report of an empty map card has no first line or remaining lines" {
+    let empty = card_json(CardSeen { title: "", is_of_map: true })
+    assert empty.get_view("title") is .Some(title) && title.is_null()
+    assert empty.get_view("lines") is .Some(lines) && lines.is_null()
+    let named = card_json(CardSeen { title: "Madrid", is_of_map: true })
+    assert game.json.text_at(named, "title") == .Some("Madrid") && sys.json.text(named).contains("\"lines\":[]")
+    let widget = card_json(CardSeen { title: "" })
+    assert game.json.text_at(widget, "title") == .Some("") && widget.get_view("lines").is_none()
+}
+test "a ref counts until something changed" {
+    let memory = Memory { ref_offset: 5, is_published: true, nodes: [a_node("Play", 0.0f32), a_node("Stop", 20.0f32), a_node("Stop", 40.0f32)] }
+    let (number, node) = node_named(memory, "ref:e6", .None, .None)?
+    assert number == 5 && node.name == "Play" && node_json(node, number).get_view("ref") is .Some(shown) && shown.as_str() == .Some("e6")
+    assert code_of<(u64, Node)>(try node_named(memory, "ref:e5", .None, .None)) == "ui.stale" && code_of<(u64, Node)>(try node_named(memory, "ref:e9", .None, .None)) == "ui.stale"
+    assert code_of<(u64, Node)>(try node_named(memory, "ref:e", .None, .None)) == "args.invalid" && code_of<(u64, Node)>(try node_named(memory, "Stop", .None, .None)) == "ui.ambiguous"
+    assert code_of<(u64, Node)>(try node_named(memory, "Play", .Some("list"), .None)) == "ui.notFound" && code_of<(u64, Node)>(try node_named(memory, "Play", .None, .Some("Page"))) == "ui.notFound"
+    memory.is_published = false
+    assert code_of<(u64, Node)>(try node_named(memory, "ref:e6", .None, .None)) == "ui.stale"
+    // A dialog of the same name isn't meant, unless nothing else is.
+    let dialog = Node { role: "dialog", name: "Play", rect: [0.0f32, 0.0f32, 90.0f32, 90.0f32], is_visible: true, depth: 1, actions: [] }
+    memory.nodes.push(dialog.clone())
+    let (_, meant) = node_named(memory, "Play", .None, .None)?
+    assert meant.role == "button"
+    memory.nodes = [move dialog]
+    let (_, alone) = node_named(memory, "Play", .None, .None)?
+    assert alone.role == "dialog"
+}
+test "a number of 32 bits has as few digits as the Rust app writes" {
+    let camera = camera_json(.Some(settings.map.Place { x: 82.4f32, z: 1055.5555f32, height: 600.0f32 }))
+    assert sys.json.text(camera) == "{\"height\":600.0,\"x\":82.4,\"z\":1055.5555}"
+    assert sys.json.text(game.json.of_f32(1.0f32 / 0.0f32)) == "null"
+    let node = Node { rect: [0.1f32, 1666.66f32, 2.0f32, 3.0f32], ..a_node("Play", 0.0f32) }
+    assert sys.json.text(node_json(node, 0)).starts_with("{\"actions\":[\"click\"],\"box\":[0.1,1666.7,2.0,3.0]")
+}
+test "a click needs something that takes it" {
+    assert is_clickable("button", ["click"]) && is_clickable("text-input", ["focus"]) && !is_clickable("group", ["focus"]) && !is_clickable("label", [])
+    assert dashed("ScrollBar") == "scroll-bar" && dashed("map") == "map"
+}
+
+test "pictures are cut and made smaller by the mean of what a pixel covers" {
+    let image = content.image.Rgba { width: 2, height: 2, pixels: [10, 0, 0, 255, 20, 0, 0, 255, 30, 0, 0, 255, 41, 0, 0, 255] }
+    assert crop_of(100, 50, [10.0f32, 5.0f32, 200.0f32, 20.0f32], 2.0f32)? == [20, 10, 80, 30]
+    assert (try crop_of(100, 50, [60.0f32, 0.0f32, 70.0f32, 10.0f32], 2.0f32)) is .Err(outside) && outside.message == "crop 100,0,0,20 is not inside the 100x50 picture"
+    assert cut(image, [1, 0, 1, 2]).pixels == [20, 0, 0, 255, 41, 0, 0, 255]
+    let small = shrunk(image, 1)
+    assert small.width == 1 && small.height == 1 && small.pixels == [25, 0, 0, 255]
+    assert base64(std.bytes.of_str("Man")) == "TWFu" && base64(std.bytes.of_str("Ma")) == "TWE=" && base64(std.bytes.of_str("M")) == "TQ==" && base64([]) == ""
+}
+
+test "a setting's text is one of its choices, or lies in its range" {
+    assert value_within("x", "ON", ["on", "off"])?.as_bool() == .Some(true) && value_within("x", "dark", ["Light", "Dark"])?.as_str() == .Some("Dark")
+    assert value_within("x", "300", ["50..300", "default"])?.as_u64() == .Some(300) && value_within("x", "default", ["50..300", "default"])?.is_null()
+    assert (try value_within("map.scale", "301", ["50..300", "default"])) is .Err(wrong) && wrong.message == "map.scale can't be \"301\": it takes 50..300, default."
+}
+test "a key that the settings do not know is found, however deep it lies" {
+    let held = game.json.read(std.bytes.of_str("{\"map\":{\"colour\":\"#ffffff\",\"icon\":null}}"))?
+    assert unread_key(game.json.read(std.bytes.of_str("{\"map\":{\"colour\":\"#fff\",\"color\":null}}"))?, held) is .None
+    assert unread_key(game.json.read(std.bytes.of_str("{\"map\":{\"size\":3}}"))?, held) == .Some("size")
+    assert unread_key(game.json.read(std.bytes.of_str("[{\"a\":1}]"))?, game.json.read(std.bytes.of_str("[{\"b\":1}]"))?) == .Some("a")
+}
+test "a widget's place is four numbers, the widths no more than the page" {
+    assert cell_of("1/3, 2,2/3,4") == .Some(settings.pages.Cell { x: settings.pages.Share.new(1, 3), y: 2, w: settings.pages.Share.new(2, 3), h: 4 })
+    for wrong in ["0,0,1", "0,0,4/3,2", "0,0,1/0,2", "0,x,1,2", "0,0,1,70000"] { assert cell_of(wrong) is .None }
+}
+
+/// An app without a window: it has a state that takes events, one button, and shows everything at once.
+priv layer Acted(held: view Mutex<settings.app.App>, here: Place): Frames {
+    fn place() -> Place { here.clone() }
+    fn turn(move turn: Turn) -> Seen fails { agent.Failure } {
+        held.with { mut now =>
+            let seen = Seen { is_dark: false, ..bare(800, 600) }
+            for event in turn.events {
+                let outcome = try now.step(event)
+                if outcome is .Err(undone) && undone is .Refused { why } { seen.refused = .Some(agent.Failure.usage(REFUSED, why)) }
+            }
+            seen.location = now.location()
+            seen.behind = now.page()
+            seen.notices = [notice.text.clone() for notice in now.notices().shown()]
+            if turn.look.is_app_wanted { seen.app = [now.clone()] }
+            if turn.look.is_ui_wanted { seen.ui = [a_node("Play", 0.0f32)] }
+            seen
+        }
+    }
+    fn shoot(shoot: Shoot) -> (content.image.Rgba, f32) fails { agent.Failure } { (content.image.Rgba { width: 2, height: 2, pixels: Vec.filled(16, 255u8) }, 1.0f32) }
+    fn resize(size: agent.sessions.Size, scale: Option<f32>) fails { agent.Failure } {}
+    fn rest(within: u64) fails { agent.Failure } {}
+    fn over() -> Option<agent.Failure> { .None }
+}
+fn an_app() -> settings.app.App { an_app_with(settings.choices.Folders.none()) }
+/// `session`: the folders that it was started with.
+priv fn an_app_with(session: settings.choices.Folders) -> settings.app.App {
+    let (made, _) = settings.app.App.new(settings.app.Start {
+        catalogue: settings.pages.Catalogue.new(), pages: .Missing, settings: .Missing, notes: .Missing, simulator: .Missing, updates_off: .None, content_ready: true, launch: .None, session: session.clone()
+        set_aside: settings.choices.Folders.none(), paths: settings.paths.PathSyntax.here(), grid: settings.pages.GridMetrics { row: 24.0f32, gap: 12.0f32, least: 260.0f32 }, channel: .None,
+    })
+    made
+}
+/// What a command line answers in such an app, as the text of its result or the code of its refusal.
+priv fn answered(words: [str], mut memory: Memory) -> str needs { Outside, Films, Frames } {
+    let asked = try agent.request.parse(words, "C:/")
+    let .Ok(.Run(request)) = asked else { return "not read" }
+    let reply = answer_in_app(request, Asker {}, "1.0.0", false, mut memory)
+    match reply.result { .Ok(value) => sys.json.text(value), .Err(refused) => refused.code.clone() }
+}
+test "app shot publishes the quick filtered pixels and answers from those bytes" {
+    let held = Mutex.new<settings.app.App>(an_app())
+    defer { let _ = Mutex.into_inner(move held) }
+    provide { std.sys.Host, std.tasks.PoolTasks, Foreign, Taken(std.sys.EnvMap.empty()), MadeUp } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-shots")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = game.text.join_path(folder.path(), "shot-0001.png")
+        std.sys.Fs.write(path, b"previous")?
+        provide { Acted(held, Place { out: folder.path(), ..NOWHERE }) } {
+            let memory = Memory.nothing()
+            let reply = answered(["app", "shot", "--inline"], mut memory)
+            let file = std.sys.Fs.read(path)?
+            let pixels = Vec.filled(16, 255u8)
+            assert file == codec.png.write(2, 2, .Rgba, pixels, .Fast, false)?
+            assert codec.png.read(file, codec.png.Reading {})?.pixels == pixels
+            assert reply.contains("\"png\":\"${base64(file)}\"") && reply.contains("\"bytes\":${file.len()}")
+            let occupied = game.text.join_path(folder.path(), "shot-0002.png")
+            std.sys.Fs.make_dir_all(occupied)?
+            let previous = game.text.join_path(occupied, "previous")
+            std.sys.Fs.write(previous, b"kept")?
+            assert answered(["app", "shot"], mut memory) == "write.failed"
+            assert std.sys.Fs.read(previous)? == b"kept"
+        }
+    }
+}
+
+test "commands change an app and tell what became of it" {
+    let held: Mutex<settings.app.App> = Mutex.new<settings.app.App>(an_app())
+    provide { std.sys.Host, std.tasks.PoolTasks, Foreign, Taken(std.sys.EnvMap.empty()), MadeUp } {
+        provide { Acted(held, NOWHERE) } {
+            let memory = Memory.nothing()
+            assert answered(["app", "settings", "--set", "appearance.scheme=light"], mut memory).contains("\"name\":\"appearance.scheme\",\"value\":\"Light\"")
+            assert answered(["app", "settings", "--set", "appearance.scheme=pink"], mut memory) == "setting.value" && answered(["app", "settings", "--set", "appearance.shceme=Dark"], mut memory) == "setting.unknown"
+            let made = answered(["app", "page", "--new", "Mine"], mut memory)
+            assert made.contains("\"title\":\"Mine\"") && made.contains("\"position\":2") && made.contains("\"pictured\":true")
+            assert answered(["app", "page", "Nobody"], mut memory) == "page.unknown" && answered(["app", "page", "mine", "--delete"], mut memory).contains("\"position\":1")
+            assert answered(["app", "show", "settings:about"], mut memory).contains("\"location\":\"settings\"") && answered(["app", "show", "settings:nothing"], mut memory) == "section.unknown"
+            assert answered(["app", "show", "simulator"], mut memory).contains("\"location\":\"simulator\"")
+            assert answered(["app", "playback", "--play"], mut memory) == "app.noRecording" && answered(["app", "map", "--move", "1,2,3"], mut memory) == "map.notOpen"
+            assert answered(["app", "wait", "--shown", "Play"], mut memory).contains("\"met\":true") && answered(["app", "type", "x"], mut memory) == "ui.notFocused"
+            assert answered(["app", "ui"], mut memory).contains("\"ref\":\"e1\"") && memory.is_published && answered(["app", "click", "Pause"], mut memory) == "ui.notFound"
+        }
+    }
+    let _ = Mutex.into_inner(move held)
+}
+
+/// The library has the keyboard. Each command begins with an empty search.
+priv layer Searching(shelf: view settings.library.Shelf, hits: view Mutex<Vec<Vec<u64>>>): Frames {
+    fn place() -> Place { NOWHERE.clone() }
+    fn turn(move turn: Turn) -> Seen fails { agent.Failure } {
+        for event in turn.input {
+            if event is .Text(text) {
+                let found = settings.library.find(text, [], shelf, .None, true)
+                hits.with { mut all => all.push(found.library.clone()) }
+            }
+        }
+        let seen = bare(800, 600)
+        seen.is_typing = true
+        seen
+    }
+    fn shoot(shoot: Shoot) -> (content.image.Rgba, f32) fails { agent.Failure } { fail astray() }
+    fn resize(size: agent.sessions.Size, scale: Option<f32>) fails { agent.Failure } {}
+    fn rest(within: u64) fails { agent.Failure } {}
+    fn over() -> Option<agent.Failure> { .None }
+}
+test "app type sends whole searches including zero, final sigma, line breaks and empty text" {
+    let entry = settings.library.Entry { id: settings.campaigns.RecordingId { text: "a" }, name: "ΟΣ", path: settings.paths.Path.of("C:/r/a.battleplan"), unread: .None }
+    let shelf = settings.library.Shelf.of([entry], settings.paths.Path.of("C:/r"))
+    let hits = Mutex.new<Vec<Vec<u64>>>([])
+    provide { std.sys.Host, std.tasks.PoolTasks, Foreign, Taken(std.sys.EnvMap.empty()) } {
+        provide { Searching(shelf, hits) } {
+            let seen = bare(800, 600)
+            seen.is_typing = true
+            let own = Operator { seen, place: Frames.place(), memory: Memory.nothing(), is_leased: false }
+            for query in ["\0", "ος", "ΟΣ\na.battleplan", ""] {
+                let asked = try agent.request.parse(["app", "type", query.clone()], "C:/")
+                assert asked is .Ok(.Run(request)) && request.command.name() == "app type" && (try own.write_text(request, Asker {})).is_ok()
+            }
+        }
+    }
+    assert Mutex.into_inner(move hits) == [[], [0], [], [0]]
+}
+
+/// As in App.do_act, a refused act prevents the events of that turn from taking effect.
+priv layer WithoutProvince(changed: view Mutex<bool>): Frames {
+    fn place() -> Place { NOWHERE.clone() }
+    fn turn(move turn: Turn) -> Seen fails { agent.Failure } {
+        let seen = bare(800, 600)
+        for act in turn.acts {
+            if act is .Frame(_) {
+                seen.refused = .Some(agent.Failure.usage("map.frameMissing", "No such province"))
+                return seen
+            }
+        }
+        if !turn.events.is_empty() { changed.with { mut taken => taken = true } }
+        seen
+    }
+    fn shoot(shoot: Shoot) -> (content.image.Rgba, f32) fails { agent.Failure } { fail astray() }
+    fn resize(size: agent.sessions.Size, scale: Option<f32>) fails { agent.Failure } {}
+    fn rest(within: u64) fails { agent.Failure } {}
+    fn over() -> Option<agent.Failure> { .None }
+}
+test "a refused map frame leaves the mode alone" {
+    let changed = Mutex.new<bool>(false)
+    provide { std.sys.Host, std.tasks.PoolTasks, Foreign, Taken(std.sys.EnvMap.empty()) } {
+        provide { WithoutProvince(changed) } {
+            let request = agent.request.Request.new(command_of("app map"), game.json.object([("mode", game.json.of_text("terrain")), ("frame", game.json.of_text("province:99"))]))
+            let own = Operator { seen: bare(800, 600), place: NOWHERE, memory: Memory.nothing(), is_leased: false }
+            let result = try own.change_map(request, Asker {}, request.text("mode"), .Some(.Province(99)))
+            assert result is .Err(why) && why.code == "map.frameMissing"
+        }
+    }
+    assert !Mutex.into_inner(move changed)
+}
+
+/// A window in which time plays: an hour goes by while a question waits, for it takes no turn, and the map shows the hour before.
+priv layer Playing(clock: view Mutex<i32>): Frames {
+    fn place() -> Place { a_window() }
+    fn turn(move turn: Turn) -> Seen fails { agent.Failure } {
+        clock.with { mut hour =>
+            assert turn.is_only_look
+            let seen = bare(800, 600)
+            seen.behind = .Analytics
+            seen.sample = .Some(game.time.Sample { branch: 0, position: hour.to_f64(), playing: true, hours_per_second: 1.0, generation: 0 })
+            let is_near = turn.look.since is .Some(first) && first < hour
+            if !is_near { seen.awaited = [waits("Map", "it shows the hour before")] }
+            seen
+        }
+    }
+    fn shoot(shoot: Shoot) -> (content.image.Rgba, f32) fails { agent.Failure } { fail astray() }
+    fn resize(size: agent.sessions.Size, scale: Option<f32>) fails { agent.Failure } {}
+    fn rest(within: u64) fails { agent.Failure } { clock.with { mut hour => hour += 1 } }
+    fn over() -> Option<agent.Failure> { .None }
+}
+test "the picture is waited for in a window whose map stays an hour behind while time plays" {
+    let clock: Mutex<i32> = Mutex.new<i32>(100)
+    provide { std.sys.Host, std.tasks.PoolTasks, Foreign, Taken(std.sys.EnvMap.empty()), MadeUp } {
+        let memory = Memory.nothing()
+        provide { Playing(clock) } { assert answered(["app", "wait", "--pictured", "--timeout", "5"], mut memory).contains("\"met\":true") }
+    }
+    let _ = Mutex.into_inner(move clock)
+}
+
+/// A map that is whole reads what only its report needs in the second turn behind the first look, and is not whole in between; or one that still loads. Both count their turns.
+priv layer Reporting(turns: view Mutex<i32>, loads: bool): Frames {
+    fn place() -> Place { Place { kind: .Session, session: "one", out: "out" } }
+    fn turn(move turn: Turn) -> Seen fails { agent.Failure } {
+        turns.with { mut count =>
+            if !turn.is_only_look { count += 1 }
+            let seen = bare(800, 600)
+            seen.map = MapSeen { is_open: true, is_report_ready: !loads && count != 1, is_report_short: count <= 0 }
+            if turn.look.is_map_wanted { seen.map.report = .Some(game.json.object([("loaded", game.json.of_bool(seen.map.is_report_ready)), ("turns", game.json.of_text("$count"))])) }
+            if turn.look.is_map_wanted && count < 0 { seen.map.report = .Some(game.json.object([("loaded", game.json.of_bool(false)), ("refused", game.json.of_text("outside the history"))])) }
+            if turn.look.is_app_wanted { seen.app = [an_app()] }
+            seen
+        }
+    }
+    fn shoot(shoot: Shoot) -> (content.image.Rgba, f32) fails { agent.Failure } { fail astray() }
+    fn resize(size: agent.sessions.Size, scale: Option<f32>) fails { agent.Failure } {}
+    fn rest(within: u64) fails { agent.Failure } {}
+    fn over() -> Option<agent.Failure> { .None }
+}
+test "a report for a refused hour answers at once with the reason" {
+    let turns = Mutex.new<i32>(-1)
+    provide { std.sys.Host, std.tasks.PoolTasks, Foreign, Taken(std.sys.EnvMap.empty()), MadeUp } {
+        let memory = Memory.nothing()
+        provide { Reporting(turns, false) } {
+            assert answered(["app", "map", "--report"], mut memory).contains("outside the history")
+        }
+    }
+    assert Mutex.into_inner(move turns) == -1
+}
+test "a report waits for the values that only it needs, and not for a map that still loads" {
+    let (whole, loading): (Mutex<i32>, Mutex<i32>) = (Mutex.new<i32>(0), Mutex.new<i32>(0))
+    provide { std.sys.Host, std.tasks.PoolTasks, Foreign, Taken(std.sys.EnvMap.empty()), MadeUp } {
+        let memory = Memory.nothing()
+        provide { Reporting(whole, false) } { assert answered(["app", "map", "--report"], mut memory).contains("\"loaded\":true,\"turns\":\"2\"") }
+        provide { Reporting(loading, true) } { assert answered(["app", "map", "--report"], mut memory).contains("\"loaded\":false,\"turns\":\"0\"") }
+    }
+    let _ = Mutex.into_inner(move whole)
+    let _ = Mutex.into_inner(move loading)
+}
+
+/// An app without a window whose page still fades in for so many turns that take time. A turn that takes none moves nothing on.
+priv layer Fading(left: view Mutex<u32>): Frames {
+    fn place() -> Place { Place { kind: .Session, session: "one", out: "out" } }
+    fn turn(move turn: Turn) -> Seen fails { agent.Failure } {
+        left.with { mut turns =>
+            if turn.seconds > 0.0 && turns > 0 { turns -= 1 }
+            let seen = bare(800, 600)
+            seen.behind = .Analytics
+            seen.moving.is_turning = turns > 0
+            seen
+        }
+    }
+    fn shoot(shoot: Shoot) -> (content.image.Rgba, f32) fails { agent.Failure } { fail astray() }
+    fn resize(size: agent.sessions.Size, scale: Option<f32>) fails { agent.Failure } {}
+    fn rest(within: u64) fails { agent.Failure } {}
+    fn over() -> Option<agent.Failure> { .None }
+}
+priv fn settled_in_time() -> Settled needs { Outside, Films, Frames } fails { agent.Failure } {
+    let asked = try agent.request.parse(["app", "show", "analytics"], "C:/")
+    let .Ok(.Run(request)) = asked else { fail astray() }
+    let own = Operator { seen: Frames.turn(Turn {})?, place: Frames.place(), memory: Memory.nothing(), is_leased: false }
+    own.settle(request, Asker {})?
+}
+test "a page has settled once it is seen whole, and not while it still fades in" {
+    let left: Mutex<u32> = Mutex.new<u32>(7)
+    let is_whole = false
+    provide { std.sys.Host, std.tasks.PoolTasks, Foreign, Taken(std.sys.EnvMap.empty()), MadeUp } { provide { Fading(left) } {
+        let settled = try settled_in_time()
+        is_whole = settled is .Ok(own) && own.is_settled && own.is_pictured && own.waiting.is_empty()
+    } }
+    assert Mutex.into_inner(move left) == 0 && is_whole
+}
+
+priv fn film_alone(words: [str]) -> str needs { Outside, Films } {
+    let asked = try agent.request.parse(words, "C:/")
+    let .Ok(.Run(request)) = asked else { return "not read" }
+    let reply = execute(request, Asker {}, "1.0.0")
+    let codes: Vec<str> = [warning.code.clone() for warning in reply.warnings]
+    match reply.result { .Ok(value) => "${std.text.join(codes, " ")} ${sys.json.text(value)}", .Err(refused) => refused.code.clone() }
+}
+test "a film takes the pages of its session, and the saved ones without" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Foreign, Taken(std.sys.EnvMap.empty()), MadeUp } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-film")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path()
+        let (own, read, out) = (game.text.join_path(root, "data"), game.text.join_path(root, "a.battleplan"), game.text.join_path(root, "a.png"))
+        std.sys.Fs.make_dir_all(own)?
+        std.sys.Fs.write_atomic(read, b"x")?
+        let memory = Memory.nothing()
+        let held: Mutex<settings.app.App> = Mutex.new<settings.app.App>(an_app())
+        let words: Vec<str> = ["render", read, "--target", "map", "--hour", "5", "--out", out, "--data", own.clone()]
+        // The session's own folders and its light look count, not the ones of whoever asks.
+        provide { Acted(held, Place { data: .Some("C:/session/data"), cache: .Some("C:/shared"), ..NOWHERE }) } {
+            let made = answered(words, mut memory)
+            assert made.contains("\"backend\":\"session\"") && made.contains("\"leftOut\":[\"C:/session/data\",\"C:/shared\",\"light\"]")
+        }
+        let alone = film_alone(words)
+        assert alone.contains("\"leftOut\":[${game.text.quoted(own)},\"\",\"dark\"]")
+        // MadeUp returns a name but writes no picture. The missing file and the game each warrant a warning.
+        assert alone.starts_with("export.warning export.warning {") && alone.contains("\"backend\":\"saved\"")
+        words[3] = "page:none"
+        assert film_alone(words) == "target.invalid"
+        let _ = Mutex.into_inner(move held)
+    }
+}
+test "a session export cannot write into the shared agent cache outside its data folder" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Foreign, MadeUp } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-agent-export")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path()
+        let cache = agent.sessions.shared_cache(root)
+        let out = game.text.join_path(cache, "table.json")
+        let read = game.text.join_path(root, "a.battleplan")
+        let data = game.text.join_path(root, "data")
+        for path in [data.clone(), cache.clone()] { std.sys.Fs.make_dir_all(path)? }
+        std.sys.Fs.write_atomic(read, b"x")?
+        let hosting = Hosting { agent: root.clone() }
+        let place = Place { cache: .Some(hosting.cache_folder()), ..NOWHERE }
+        let held: Mutex<settings.app.App> = Mutex.new<settings.app.App>(an_app())
+        let memory = Memory.nothing()
+        provide { Taken(std.sys.EnvMap.empty()), Acted(held, place) } {
+            assert answered(["data", "export", read, "world.score", "--hour", "1", "--out", out.clone(), "--data", data], mut memory) == "path.protected"
+        }
+        let _ = Mutex.into_inner(move held)
+        assert !app.data.is_file(out)
+    }
+}
+test "a file is kept out of the folder that only the app of the session has for the game's" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Foreign, Taken(std.sys.EnvMap.empty()), MadeUp } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-guard")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path()
+        let (own, game_folder, read) = (game.text.join_path(root, "data"), game.text.join_path(root, "game"), game.text.join_path(root, "a.battleplan"))
+        for made in [own.clone(), game_folder.clone()] { std.sys.Fs.make_dir_all(made)? }
+        std.sys.Fs.write_atomic(read, b"x")?
+        let words: Vec<str> = ["data", "export", read.clone(), "world.score", "--hour", "1", "--out", game.text.join_path(game_folder, "a.json"), "--data", own.clone()]
+        let picture: Vec<str> = ["render", read, "--target", "map", "--hour", "5", "--out", game.text.join_path(game_folder, "a.png"), "--data", own]
+        let memory = Memory.nothing()
+        let codes: Vec<str> = []
+        for session in [settings.choices.Folders.none(), settings.choices.Folders { game: .Some(settings.paths.Path.of(game_folder)), ..settings.choices.Folders.none() }] {
+            let held: Mutex<settings.app.App> = Mutex.new<settings.app.App>(an_app_with(session))
+            provide { Acted(held, NOWHERE) } {
+                codes.push(answered(words, mut memory))
+                codes.push(if answered(picture, mut memory).starts_with("{") { "made" } else { answered(picture, mut memory) })
+            }
+            let _ = Mutex.into_inner(move held)
+        }
+        // Without it the recording is looked at next, which is none.
+        assert codes == ["recording.unreadable", "made", "path.protected", "path.protected"]
+    }
+}

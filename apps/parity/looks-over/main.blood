@@ -1,0 +1,97 @@
+/// `parity_looks_over COMMAND FILE ...`: the first seconds near the ground.
+namespace parity_looks_over
+
+struct Failed { message: str }
+
+const USAGE: str = "cost FILE COLUMNS SHARE\n    what filling takes on one thread, by column and by step, and what the looks of an hour and of a run take
+first FILE COLUMNS TIMES\n    the first exact hour, so many times, and the looks of the longest run
+drag FILE COLUMNS SHARE HOURS PICTURES\n    a drag from the first picture on, a picture every 16 ms and so many hours a picture, while a plan fills the history
+walk FILE COLUMNS SEED COUNT\n    every cell of hours that are shown from COUNT first pictures on, while the history is filled, against a fresh reading
+looks FILE SEED COUNT
+    the looks of COUNT stretches of hours in every run, and of single hours, against those of the whole run
+COLUMNS is a file of `TABLE FIELD` pairs; with `+` in front the five looks of the map come with them"
+
+const RULES: record.looks.Rules = record.looks.Rules { supply_very_low: 20_000, supply_low: 35_000, supply_show: 50_000, avoid_with_defence: 9_000_000, avoid_without_defence: 6_000_000, organisation_die: 4 }
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    let args = std.os.args()
+    if args.len() < 4 {
+        std.sys.Stdio.eprintln(USAGE)
+        return 2
+    }
+    let out = std.bytes.Bytes.new()
+    let status = provide { std.tasks.PoolTasks, codec.zstd.Library, sys.process.Native } {
+        try {
+            out = run(args)?
+            0u8
+        } catch {
+            Failed { message } => {
+                out.push_str("$message\n")
+                1u8
+            }
+        }
+    }
+    std.sys.Stdio.write_out(out) catch { std.sys.IoError { .. } => return 1 }
+    status
+}
+
+priv fn run(args: Vec<str>) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks, std.sys.Clock, sys.process.Native } fails { Failed } {
+    match args[0] {
+        "cost" => cost(args[1], args[2], number(args[3])?)?
+        "drag" => {
+            if args.len() < 6 { fail Failed { message: USAGE.clone() } }
+            drag(args[1], args[2], number(args[3])?, number(args[4])?.to_i32(), number(args[5])?)?
+        }
+        "first" => first(args[1], args[2], number(args[3])?)?
+        "walk" => {
+            if args.len() < 5 { fail Failed { message: USAGE.clone() } }
+            walk(args[1], args[2], number(args[3])?, number(args[4])?)?
+        }
+        "looks" => compare_looks(args[1], number(args[2])?, number(args[3])?)?
+        _ => fail Failed { message: USAGE.clone() }
+    }
+}
+
+fn number(word: str) -> u64 fails { Failed } { std.num.parse_u64(word) catch { _ => fail Failed { message: "$word is not a number" } } }
+
+fn columns_of(name: str) -> map.hour.Wanted needs { std.sys.Fs } fails { Failed } {
+    let has_looks = name.starts_with("+")
+    let path = if has_looks { name[1..].clone() } else { name.clone() }
+    let text = std.sys.Fs.read_text(path) catch { _ => fail Failed { message: "$path cannot be read" } }
+    let wanted = map.hour.Wanted.nothing()
+    for line in text.split("\n") {
+        let words = line.trim().split(" ")
+        if words.len() == 2 { wanted.add(record.file.Column { table: .Recorded(number(words[0])?.to_u16()), field: .Value(number(words[1])?.to_u16()) }) }
+    }
+    if has_looks { for look in record.looks.LOOKS { wanted.look(look, RULES) } }
+    wanted
+}
+
+fn opened(path: str) -> record.file.Recording needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    record.file.Recording.open_runs(path, .Today, mut unpacker) catch { refused => fail Failed { message: refused.text() } }
+}
+
+/// The longest run, and the hour in it that the Rust app's own times begin with.
+fn begins_at(on: record.file.Recording) -> (u64, map.hour.Moment) {
+    let at: u64 = 0
+    for run in 0..on.runs.len() { if length_of(on, run) > length_of(on, at) { at = run } }
+    let own: view record.file.RunDirectory = on.runs[at].directory
+    (at, map.hour.Moment { at: record.file.RunHour { run: own.run, hour: own.first + (own.through - own.first) / 5 * 3 }, read_from: own.first })
+}
+priv fn length_of(on: record.file.Recording, run: u64) -> i32 { on.runs[run].directory.through - on.runs[run].directory.first }
+
+fn label_of(column: record.file.Column) -> str {
+    let table = "another table"
+    if column.table is .Recorded(id) && record.tables.Table.of(id) is .Some(known) {
+        table = known.name()
+        if column.field is .Value(field) && field.to_u64() < known.columns().len() { return "$table.${known.columns()[field.to_u64()].name} ($id $field)" }
+    }
+    match column.field {
+        .Value(field) => if record.looks.Look.of(column) is .Some(look) { look.name() } else { "$table.$field" }
+        .Alive => "$table alive"
+        .Read => "$table read"
+        _ => "$table, something else"
+    }
+}

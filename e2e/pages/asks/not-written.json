@@ -1,0 +1,15 @@
+{
+ "about": "Pages that cannot be saved say so and offer another try, which writes again",
+ "from": ["acceptance.rs a_failed_layouts_write_shows_the_failure_and_its_retry"],
+ "steps": [
+  {"folder": "$(config)/pages.json"},
+  {"play": [1, [{"app": {"Go": "Map"}}], 1, 1, {"app": {"Pages": "AddPage"}}, 1, {"app": {"Pages": "Back"}}, 1, "settle", 2, {"press": "Notices"}, 2, {"snapshot": "failed"}, {"press": "Try Again"}, 1, "settle", 2], "ends": 1,
+   "so": [
+    "said.startswith('battleplan: BattlePlan closed, but its last save failed')",
+    "failed.app.writes.layouts.state == 'failed'",
+    "on(failed, 'Pages Not Saved')",
+    "not any(failed.app.writes.layouts.why in text for text in words(failed))",
+    "len(it.files.started) > len(failed.files.started)",
+    "it.app.writes.layouts.state == 'failed'"]}
+ ]
+}

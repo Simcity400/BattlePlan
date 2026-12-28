@@ -1,0 +1,9 @@
+/// The drawing base: the look of the design, marks and sheets, text on them, icons, controls and the marks on the card.
+/// It reads no file and starts no thread itself; `glyph` finds fonts and shares work out, and Blood wants that repeated here.
+Package {
+    name: "draw"
+    caps: [.Env, .Fs, .Scheduler]
+    // The tests provide C's maths, and records go to the card as they lie in memory.
+    ffi: Ffi {}
+    deps: [Dep { name: "sys", allow_ffi: true }, Dep { name: "game" }, Dep { name: "glyph", allow_ffi: true, caps: [.Env, .Fs, .Scheduler] }, Dep { name: "wgpu", allow_ffi: true }]
+}

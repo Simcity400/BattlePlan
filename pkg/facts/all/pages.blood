@@ -1,0 +1,407 @@
+/// Pages of logs, from question to question. A log is a finding of each run; the line goes through all of them.
+namespace facts.all
+
+/// The logs of the runs of a line. `places`: where each run stands among the findings.
+/// `older`: a page of an hour before, whose rows are taken over where they stay as they were.
+struct FoundLog { dataset: Dataset, found: view [Found], places: view [u64], older: Option<view OlderRows> = .None }
+/// The page that stood at a place, and by run and row where each of its rows is. `has_dates`: it was asked when each last changed.
+struct OlderRows { page: facts.kit.Page, places: Map<u64, u32>, has_dates: bool }
+fn OlderRows.of(move page: facts.kit.Page, has_dates: bool) -> OlderRows {
+    let places: Map<u64, u32> = Map.new()
+    for at in 0..page.rows.len() { let _ = places.insert(row_number(page.rows[at].run, page.rows[at].row), at.to_u32()) }
+    OlderRows { page: move page, places, has_dates }
+}
+priv fn row_number(run: u32, row: u32) -> u64 { (run.to_u64() << 32) | row.to_u64() }
+/// The place of a row in it that says the same at an hour. `run`: its number, `changes`: how many later runs have changed it by then.
+priv fn OlderRows.same(older: OlderRows, run: u32, row: u32, changes: u64, hour: i32) -> Option<u64> {
+    let at = older.places.get_cloned(row_number(run, row))?.to_u64()
+    let first = older.page.rows[at].first.to_u64()
+    if first >= older.page.answer.rows_kept.len() { return .None }
+    let kept = older.page.answer.rows_kept[first]
+    if kept.held.holds(hour) && kept.changes.to_u64() == changes { .Some(at) } else { .None }
+}
+impl facts.kit.LogSource for FoundLog {
+    /// A page is only made of runs whose finding is there.
+    fn log_of(source: FoundLog, run: u64) -> view facts.kit.LogRows {
+        let rows = source.dataset.log_rows(source.found[source.places[run]])
+        let .Some(own) = rows else { assert false; return source.log_of(run) }
+        own
+    }
+    fn put_row(source: FoundLog, row: facts.kit.LogRowAt, mut answer: facts.kit.Answer) -> u32 {
+        if source.older is .Some(own) {
+            if own.same(source.found[source.places[row.run]].run, row.row, row.changes.len(), answer.at.hour) is .Some(at) { answer.copy_row(own.page.answer, own.page.rows[at].first.to_u64()); return 1 }
+        }
+        source.dataset.put_log_row(source.found, source.places, row, mut answer)
+    }
+}
+
+/// The word of the event that a row of a log tells of, if it does and the recording names it.
+fn Found.event_of(own: Found, dataset: Dataset, row: u32) -> Option<str> {
+    match dataset {
+        .Feed => if lent(own.feed) is .Some(feed) { feed.event_of(row) } else { .None }
+        .FeedMoments => if own.moments() is .Some(feed) { feed.event_of(row) } else { .None }
+        .EventChoices => if lent(own.choices) is .Some(events) && lent(own.choice_log) is .Some(log) { log.event_of(events, row) } else { .None }
+        _ => .None
+    }
+}
+/// Which of some rows the game never shows, by their run and row: none when the user wants to see what it hides. Only events are hidden.
+priv fn FoundLog.hidden_among(source: FoundLog, rows: [facts.kit.PickedRow]) -> Set<(u64, u32)> needs { facts.kit.Content } {
+    let hidden: Set<(u64, u32)> = Set.new()
+    if (source.dataset != .EventChoices && source.dataset != .Feed) || facts.kit.Content.shows_hidden() { return hidden }
+    // Each event comes many times.
+    let known: Map<str, bool> = Map.new()
+    for row in rows {
+        let own: view Found = source.found[source.places[row.run]]
+        let .Some(event) = own.event_of(source.dataset, row.row) else { continue }
+        let is_hidden = known.get_cloned(event) ?? facts.politics.is_hidden_event(event)
+        known.insert(event, is_hidden)
+        if is_hidden { let _ = hidden.insert((row.run, row.row)) }
+    }
+    hidden
+}
+/// All rows that a page looks through.
+fn FoundLog.every(source: FoundLog, runs: [facts.kit.RunHours], ask: facts.kit.PageAsk, at: record.file.RunHour) -> facts.kit.Every needs { facts.kit.Content } {
+    let all = facts.kit.every_row(source, runs, at, ask.filter, source.dataset.decimals(), source.dataset.sift_columns())
+    all.without(source.hidden_among(all.rows))
+    all
+}
+/// The page. The app counts a hidden row, and its place on the page stays empty; among the rows that are looked through it is not counted.
+fn FoundLog.page(source: FoundLog, runs: [facts.kit.RunHours], loads: [i32], ask: facts.kit.PageAsk, at: record.file.RunHour, every: Option<facts.kit.Every>) -> facts.kit.Page needs { facts.kit.Content } {
+    if !ask.only.is_empty() { return facts.kit.page_with(source, runs, loads, UNREAD, ask, at, source.dataset.decimals(), facts.kit.pick_named(source, runs, at.hour, ask.only)) }
+    if every is .Some(_) { return facts.kit.page_of(source, runs, loads, UNREAD, ask, at, source.dataset.decimals(), every) }
+    let picked = facts.kit.pick(source, runs, at.hour, ask.filter, ask.offset, ask.limit.to_u64())
+    let hidden = source.hidden_among(picked.rows)
+    picked.rows = [row for row in picked.rows if !hidden.contains((row.run, row.row))]
+    facts.kit.page_with(source, runs, loads, UNREAD, ask, at, source.dataset.decimals(), picked)
+}
+
+const UNREAD: str = "This hour was not recorded"
+
+/// The pages of all questions at an hour of a line of history, each at its place. One that shows something else than before gets a new
+/// version. `loads`: the hours at which the line goes on from a save.
+pub fn pages(on: record.file.Recording, kept: record.hour.Kept, all_found: [Found], line: record.hour.Line, loads: [i32], questions: [PageQuestion], hour: i32, mut out: Answers) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
+    out.pages.truncate(questions.len())
+    for place in 0..questions.len() {
+        let question: view PageQuestion = questions[place]
+        let runs = runs_of(question.dataset, line, question.hour ?? hour)
+        // While the whole log is not there, the part of it that is about those whom the page shows.
+        let part = part_of_page(all_found, question, line.id, runs)
+        let of_part = part is .Some(_)
+        let found: [Found] = if part is .Some(own) { own.found.view_of() } else { all_found }
+        let places: Vec<u64> = [place_of_run(found, run.run) ?? found.len() for run in runs]
+        let at = record.file.RunHour { run: if runs.is_empty() { 0 } else { runs[answering(runs)].run }, hour: question.hour ?? hour }
+        // The rows of the moments are not the whole feed, so nobody gets them as such.
+        let ready = (question.dataset is .FeedMoments) == (question.ask.moments is .Some(_)) && places.all({ own => own < found.len() && question.dataset.log_rows(found[own]) is .Some(_) }) && !runs.is_empty()
+        if place < out.pages.len() {
+            let given: view GivenPage = out.pages[place]
+            // The rest of a page that was given in part is there, or whoever was at it has been stopped.
+            let is_over = ready && given.is_part && (!out.searches.awaits_rest || out.searches.has(question, line.id, at.hour))
+            if !is_over && given.page.answer.version > 0 && given.dataset == question.dataset && given.line == line.id && given.ask == question.ask && (given.of_part == of_part || is_still_part(all_found, given)) && given.page.answer.held.holds(at.hour) {
+                out.pages[place].page.answer.at = at
+                out.pages[place].is_new = false
+                out.pages[place].is_waiting = false
+                out.pages[place].way = out.searches.way
+                continue
+            }
+        }
+        if ready && !of_part && out.searches.is_beside && question.dataset.has_words() {
+            let made = out.searches.take(question, line.id, at.hour)
+            match move made {
+                .Some(own) => {
+                    let SearchedPage { page, book, moments, is_whole, is_part, .. } = move own
+                    let is_of_hour = page.answer.at.hour == at.hour || page.answer.held.holds(at.hour)
+                    if is_of_hour { page.answer.at = at }
+                    out.put_page(place, question, line.id, false, move page, .Some(move book))
+                    out.pages[place].moments = move moments
+                    out.pages[place].is_whole = is_whole
+                    out.pages[place].is_part = is_part
+                    // One of another hour is gone on from below.
+                    if is_of_hour { continue }
+                }
+                .None => if question.is_search() || out.has_lost_rest(place) || !out.goes_on(place, question, line.id, at.hour) {
+                    out.wait_for(place, question, line.id, at)
+                    continue
+                }
+            }
+        }
+        // A page at an hour of its own keeps the tables of that hour.
+        let aside: Option<Laid> = if place < out.pages.len() { std.mem.replace(mut out.pages[place].aside, .None) } else { .None }
+        let is_aside = at.hour != hour
+        let laid = if is_aside { move aside ?? Laid.nothing() } else { out.lend_first() }
+        let is_of_moments = question.dataset is .FeedMoments
+        let moments: Option<facts.politics.FeedMoments> = .None
+        let was_whole = place < out.pages.len() && out.pages[place].is_whole
+        // Its names go on to the page of the next hour, and so does what they still lack.
+        let was_part = place < out.pages.len() && out.pages[place].is_part && out.searches.awaits_rest
+        if place < out.pages.len() {
+            let held = std.mem.replace(mut out.pages[place].moments, .None)
+            if out.pages[place].line == line.id && out.pages[place].dataset == question.dataset && asks_alike(out.pages[place].ask, question.ask) { moments = move held }
+        }
+        // Its rows are picked among moments for which nothing was lacking.
+        let is_whole = was_whole && moments is .Some(_)
+        let early: Option<facts.kit.Page> = .None
+        // An hour before the first of a line has no page to wait for.
+        let takes_newest = !ready && !of_part && !runs.is_empty() && is_of_moments == (question.ask.moments is .Some(_))
+        if takes_newest { if newest_for(found, question.dataset, line.id, at.hour, question.ask) is .Some(own) { early = own.page(loads, question.ask, at) } }
+        let (by_newest, is_awaited) = (early is .Some(_), early is .None && takes_newest && has_newest(found, question.dataset))
+        // Rows are named by where they stand in their finding, and in a part they stand elsewhere.
+        let index = if of_part { facts.kit.NameBook.new() } else { out.lend_index(question.dataset) }
+        // A country has thousands of construction projects late in a campaign, and an hour changes a few.
+        let older: Option<OlderRows> = .None
+        if ready && question.dataset is .ConstructionLog && place < out.pages.len() && out.pages[place].line == line.id && out.pages[place].dataset == question.dataset && !out.pages[place].page.answer.rows_kept.is_empty() {
+            older = .Some(OlderRows.of(std.mem.replace(mut out.pages[place].page, no_page(question.dataset, at)), out.pages[place].ask.tells_changes))
+        }
+        let page: Result<facts.kit.Page, record.file.Refused> = if by_newest { .Ok(move early ?? no_page(question.dataset, at)) } else if ready && is_of_moments { try page_of_moments(on, kept, found, places, line, runs, loads, question.ask, at, mut out.known, mut laid, mut moments, mut index) } else if ready { try page_of(on, kept, FoundLog { dataset: question.dataset, found, places: places.view_of(), older: lent(older) }, runs, loads, question.ask, at, mut out.known, mut laid, mut index) } else { .Ok(no_page(question.dataset, at)) }
+        match move page {
+            .Ok(made) => {
+                let own = made
+                if ready && question.ask.tells_changes && question.dataset is .ConstructionLog { date_projects(FoundLog { dataset: question.dataset, found, places: places.view_of(), older: lent(older) }, runs, mut own) }
+                if move older is .Some(before) { let OlderRows { page, .. } = move before; out.pages[place].page = move page }
+                let rows: Vec<u32> = [row.to_u32() for row in 0..own.answer.keys.len()]
+                let book: Option<facts.kit.NameBook> = if ready && question.is_search() { .Some(index.some_of(own.answer, rows, at)) } else { .None }
+                if !of_part { out.index.push(LogIndex { dataset: question.dataset, book: move index }) }
+                if place < out.pages.len() && out.pages[place].of_part != of_part { out.pages[place].book = facts.kit.NameBook.new() }
+                out.put_page(place, question, line.id, by_newest, move own, move book)
+                out.pages[place].is_awaited = is_awaited
+                out.pages[place].of_part = of_part
+                out.pages[place].moments = move moments
+                out.pages[place].is_whole = is_whole && ready
+                out.pages[place].is_part = was_part
+                out.put_back(place, is_aside, move laid)
+            }
+            .Err(why) => {
+                if move older is .Some(before) { let OlderRows { page, .. } = move before; out.pages[place].page = move page }
+                fail why
+            }
+        }
+    }
+}
+/// Whether the part that a page was made of is still held. Then the page stays as it is in its hour, also once the whole log is there: that one shows the same rows, but numbers them otherwise.
+priv fn is_still_part(found: [Found], given: GivenPage) -> bool {
+    if !given.of_part { return false }
+    let .Some(focus) = PageQuestion { dataset: given.dataset, ask: given.ask.clone() }.focus() else { return false }
+    has_part_for(found, given.dataset, given.line, focus)
+}
+/// The part that a page has to be made of, because the log is not there for every run.
+priv fn part_of_page(found: [Found], question: PageQuestion, line: u64, runs: [facts.kit.RunHours]) -> Option<view PartHeld> from { found } {
+    if runs.all({ run => if place_of_run(found, run.run) is .Some(at) { question.dataset.log_rows(found[at]) is .Some(_) } else { false } }) { return .None }
+    let .Some(focus) = question.focus() else { return .None }
+    part_for(found, question.dataset, line, focus)
+}
+/// Says of the construction projects of a page when each last became another one than it was.
+priv fn date_projects(source: FoundLog, runs: [facts.kit.RunHours], mut page: facts.kit.Page) {
+    let at = page.answer.at
+    for own in mut page.rows {
+        let .Some(run) = runs.find_index({ hours => hours.run == own.run }) else { continue }
+        let row = facts.kit.row_at(source, runs, run, own.row, at.hour)
+        // What says the same as before became so when it was said to have.
+        if source.older is .Some(older) && older.has_dates { if older.same(own.run, own.row, row.changes.len(), at.hour) is .Some(place) { own.amended = older.page.rows[place].amended; continue } }
+        own.amended = project_amended(source.found, source.places, row, own.born, at.hour)
+    }
+}
+/// Whether a page stands there that is gone on from (`leads_to`): then only the rows that are new have to be named. While the campaign plays a rule may choose another division for its record with every picture. Whoever sits beside the frames
+/// makes that page himself: a search would bring it two pictures later, when the rule may have chosen yet another one, and the widget would stand still for as long as that goes on.
+priv fn Answers.goes_on(out: Answers, place: u64, question: PageQuestion, line: u64, hour: i32) -> bool {
+    if place >= out.pages.len() { return false }
+    let given: view GivenPage = out.pages[place]
+    if given.page.answer.version == 0 || given.line != line || given.dataset != question.dataset { return false }
+    let is_on_way = out.searches.is_played && given.way == out.searches.way
+    if given.ask == question.ask { leads_to(given.page.answer.at.hour, hour, is_on_way) } else { is_on_way && out.searches.has_time }
+}
+/// Whether a page stands there of whose names some will never come.
+priv fn Answers.has_lost_rest(out: Answers, place: u64) -> bool { place < out.pages.len() && out.pages[place].is_part && !out.searches.awaits_rest }
+/// Puts a page at its place. `by_newest`: made of the newest rows alone, whose names are those of other places. `book`: the names of its rows where they are known; else those that stand there stay for as long as they hold.
+priv fn Answers.put_page(mut out: Answers, place: u64, question: PageQuestion, line: u64, by_newest: bool, move page: facts.kit.Page, move book: Option<facts.kit.NameBook>) {
+    out.hold_place(place, question, page.answer.at)
+    // Other names are another page for whoever draws it.
+    let same = !out.pages[place].is_part && out.pages[place].dataset == question.dataset && out.pages[place].ask == question.ask && out.pages[place].page.shows_the_same(page)
+    if !same { out.made += 1 }
+    page.answer.version = if same { out.pages[place].page.answer.version } else { out.made }
+    if out.pages[place].by_newest != by_newest || out.pages[place].dataset != question.dataset { out.pages[place].book = facts.kit.NameBook.new() }
+    if move book is .Some(own) { out.pages[place].book = move own }
+    out.pages[place].dataset = question.dataset
+    out.pages[place].ask = question.ask.clone()
+    out.pages[place].line = line
+    out.pages[place].way = out.searches.way
+    out.pages[place].page = move page
+    out.pages[place].is_new = true
+    out.pages[place].is_waiting = false
+    out.pages[place].is_awaited = false
+    out.pages[place].is_part = false
+    out.pages[place].by_newest = by_newest
+}
+priv fn Answers.hold_place(mut out: Answers, place: u64, question: PageQuestion, at: record.file.RunHour) {
+    if place == out.pages.len() { out.pages.push(GivenPage { dataset: question.dataset, ask: facts.kit.PageAsk { limit: 0 }, line: 0, page: no_page(question.dataset, at), book: facts.kit.NameBook.new(), aside: .None }) }
+}
+/// Notes a page that somebody beside the frames has to look for. What stands at its place is of another question or hour meanwhile.
+priv fn Answers.wait_for(mut out: Answers, place: u64, question: PageQuestion, line: u64, at: record.file.RunHour) {
+    out.hold_place(place, question, at)
+    out.pages[place].is_new = false
+    out.pages[place].is_waiting = true
+    out.searches.due.push(SearchDue { question: question.clone(), hour: at.hour, line, way: out.searches.way })
+}
+/// The names of a log's rows, for as long as a page is made of them. Whoever takes them puts them back.
+priv fn Answers.lend_index(mut out: Answers, dataset: Dataset) -> facts.kit.NameBook {
+    let stands_at = out.index.find_index({ own => own.dataset == dataset })
+    if stands_at is .Some(at) && out.index.try_remove(at) is .Some(held) { let LogIndex { book, .. } = move held; return book }
+    facts.kit.NameBook.new()
+}
+/// The tables and the desk of the page's own hour, which stand first. Whoever takes them puts them back.
+fn Answers.lend_first(mut out: Answers) -> Laid {
+    out.make_room(0)
+    Laid { tables: std.mem.replace(mut out.hours[0], facts.kit.Tables.none()), desk: std.mem.replace(mut out.desks[0], facts.shared.Desk.empty()) }
+}
+priv fn Answers.put_back(mut out: Answers, page: u64, is_aside: bool, move laid: Laid) {
+    if is_aside {
+        out.pages[page].aside = .Some(move laid)
+        return
+    }
+    let Laid { tables, desk } = move laid
+    out.hours[0] = tables
+    out.desks[0] = desk
+}
+/// The runs whose rows a log shows at an hour of a line. The last one counts from the hour that it read again when it has no other yet. A log
+/// that no run hands over has those of the answering run alone, and one whose rows go on from run to run begins with the last run that does
+/// not say that it goes on from the one before.
+priv fn runs_of(dataset: Dataset, line: record.hour.Line, hour: i32) -> Vec<facts.kit.RunHours> {
+    let runs: Vec<facts.kit.RunHours> = [facts.kit.RunHours { run: stretch.run, first: stretch.first, last: stretch.last, from: stretch.read_from } for stretch in line.stretches if (if stretch.first > stretch.last { stretch.read_from } else { stretch.first }) <= hour]
+    if runs.is_empty() { return runs }
+    match dataset.carry() {
+        .Nothing => { let own = answering(runs); runs.slice(own, own + 1) }
+        .Carried { .. } => {
+            let from = runs.len() - 1
+            while from > 0 && line.joins.any({ join => join.child == runs[from].run && join.carried }) { from -= 1 }
+            runs.slice(from, runs.len())
+        }
+        _ => runs
+    }
+}
+/// Which of them answers for the hour: one that has only an hour that it read again leaves it to the run before.
+priv fn answering(runs: [facts.kit.RunHours]) -> u64 { if runs.len() > 1 && runs[runs.len() - 1].first > runs[runs.len() - 1].last { runs.len() - 2 } else { runs.len() - 1 } }
+/// How many rows of a log are found under each value of an indexed column at an hour, by value. `.None` for a log that nobody made ready.
+pub fn count_log(found: [Found], line: record.hour.Line, dataset: Dataset, column: u8, hour: i32) -> Option<Vec<(u64, u64)>> {
+    let runs = runs_of(dataset, line, hour)
+    let places: Vec<u64> = [place_of_run(found, run.run) ?? found.len() for run in runs]
+    if !places.all({ own => own < found.len() && dataset.log_rows(found[own]) is .Some(_) }) { return .None }
+    .Some(facts.kit.count_chosen(FoundLog { dataset, found, places: places.view_of() }, runs, hour, column))
+}
+/// The settings menu counts whole moments on the entire branch. A page's search,
+/// selected countries, switches and hour do not narrow these totals.
+pub fn feed_counts(found: [Found], line: record.hour.Line, loads: [i32]) -> Vec<(str, u64)> needs { facts.kit.Content } {
+    let hour = line.through()
+    let runs = runs_of(.FeedMoments, line, hour)
+    let places: Vec<u64> = [place_of_run(found, run.run) ?? found.len() for run in runs]
+    if runs.is_empty() || !places.all({ own => own < found.len() && found[own].moments() is .Some(_) }) { return [] }
+    let source = FoundLog { dataset: .FeedMoments, found, places: places.view_of() }
+    let reasons: Vec<str> = []
+    if !facts.kit.log_gaps(source, runs, hour, loads, UNREAD, mut reasons).is_empty() { return [] }
+    let counts = facts.politics.feed_counts(feed_marks(found, places, runs, .None), hour)
+    [(facts.politics.FEED_SWITCHES[at].option.clone(), counts[at]) for at in 0..counts.len()]
+}
+/// A log that nobody made ready, or that is none.
+fn no_page(dataset: Dataset, at: record.file.RunHour) -> facts.kit.Page {
+    let why = value.missing.Missing.whole("${dataset.descriptor().name} was asked before the recording was made ready for it")
+    let answer = facts.kit.Answer.refused(at, dataset.decimals(), why)
+    answer.held = facts.kit.no_hour(at.hour)
+    facts.kit.Page { answer, rows: [], total: 0, bounded: false, gaps: [], reasons: [], light: .Lit }
+}
+
+priv fn page_of(on: record.file.Recording, kept: record.hour.Kept, source: FoundLog, runs: [facts.kit.RunHours], loads: [i32], ask: facts.kit.PageAsk, at: record.file.RunHour, mut known: Known, mut laid: Laid, mut index: facts.kit.NameBook) -> facts.kit.Page needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
+    let every: Option<facts.kit.Every> = .None
+    let named = record.hour.Held.EVER
+    if !ask.sift.is_plain() {
+        let all = source.every(runs, ask, at)
+        if facts.kit.wants_words(ask.sift, all.cells.columns) {
+            let names = name_with(on, kept, source.found, mut known, mut laid.tables, mut laid.desk, source.dataset, all.cells.answer, mut index, all.cells.places, true)?
+            named = names.held
+            all.cells.names = .Some(names)
+        }
+        every = .Some(all)
+    }
+    let page = source.page(runs, loads, ask, at, every)
+    page.answer.held = page.answer.held.and(named)
+    page
+}
+
+/// How many rows are named between two looks at whether somebody waits for something else.
+priv const NAMED_AHEAD: u64 = 8
+/// Puts the names of the rows of a log into its index, for as long as `goes_on` says so. The place at which it goes on, if rows are left. All rows are gathered once, however many are named.
+fn names_ahead(on: record.file.Recording, kept: record.hour.Kept, found: [Found], line: record.hour.Line, due: SearchDue, mut out: Answers, goes_on: () -> bool) -> Option<u64> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
+    let dataset = due.question.dataset
+    let runs = runs_of(dataset, line, due.hour)
+    let places: Vec<u64> = [place_of_run(found, run.run) ?? found.len() for run in runs]
+    if runs.is_empty() || !places.all({ own => own < found.len() && dataset.log_rows(found[own]) is .Some(_) }) { return .None }
+    let at = record.file.RunHour { run: runs[answering(runs)].run, hour: due.hour }
+    let source = FoundLog { dataset, found, places: places.view_of() }
+    let all = source.every(runs, due.question.ask, at)
+    let count = all.cells.places.len()
+    let from = due.from
+    let (laid, index) = (out.lend_first(), out.lend_index(dataset))
+    let refused: Option<record.file.Refused> = .None
+    while from < count {
+        let until = std.num.min(from + NAMED_AHEAD, count)
+        let named = try name_with(on, kept, found, mut out.known, mut laid.tables, mut laid.desk, dataset, all.cells.answer, mut index, all.cells.places.view_of()[from..until], true)
+        if named is .Err(why) { refused = .Some(why.clone()) }
+        if refused is .Some(_) { break }
+        from = until
+        if !goes_on() { break }
+    }
+    if from >= count { index.close_up() }
+    out.index.push(LogIndex { dataset, book: move index })
+    out.put_back(0, false, move laid)
+    if refused is .Some(why) { fail why }
+    if from < count { .Some(from) } else { .None }
+}
+/// Whether the same moments of a line answer both. Where words are looked for they are those of one hour.
+priv fn asks_alike(one: facts.kit.PageAsk, other: facts.kit.PageAsk) -> bool { one.only == other.only && one.moments == other.moments && one.filter == other.filter && one.sift.is_plain() && other.sift.is_plain() }
+/// A page of the feed that counts moments. `moments`: those that were made for this page at another hour, and afterwards those that it made.
+priv fn page_of_moments(on: record.file.Recording, kept: record.hour.Kept, found: [Found], places: [u64], line: record.hour.Line, runs: [facts.kit.RunHours], loads: [i32], ask: facts.kit.PageAsk, at: record.file.RunHour, mut known: Known, mut laid: Laid, mut moments: Option<facts.politics.FeedMoments>, mut index: facts.kit.NameBook) -> facts.kit.Page needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
+    let whole = runs_of(.FeedMoments, line, std.i32.MAX)
+    let of_whole: Vec<u64> = [place_of_run(found, run.run) ?? found.len() for run in whole]
+    let decimals = Dataset.FeedMoments.decimals()
+    let source = FoundLog { dataset: .FeedMoments, found, places }
+    if !ask.only.is_empty() { return source.page(runs, loads, ask, at, .None) }
+    if ask.sift.is_plain() {
+        if moments is .None { moments = .Some(moments_for(found, of_whole, whole, ask)) }
+        let picked = if lent(moments) is .Some(own) { moment_rows(own, ask, at.hour) } else { facts.kit.Picked { total: 0, rows: [] } }
+        return facts.kit.page_with(source, runs, loads, UNREAD, ask, at, decimals, picked)
+    }
+    // What is looked for is looked for among all rows of the hour; a moment that has one of them shows those that have it.
+    let all = facts.kit.every_row(source, runs, at, ask.filter, decimals, Dataset.FeedMoments.sift_columns())
+    let names = name_with(on, kept, found, mut known, mut laid.tables, mut laid.desk, .FeedMoments, all.cells.answer, mut index, all.cells.places, true)?
+    let named = names.held
+    all.cells.names = .Some(names)
+    let own = moments_among(found, of_whole, whole, ask, admitted_in(all, ask))
+    let page = facts.kit.page_with(source, runs, loads, UNREAD, ask, at, decimals, moment_rows(own, ask, at.hour))
+    page.answer.held = page.answer.held.and(named)
+    page
+}
+/// The rows that have what is looked for, by the run's place and the row.
+priv fn admitted_in(all: facts.kit.Every, ask: facts.kit.PageAsk) -> Set<(u32, u32)> {
+    let admitted: Set<(u32, u32)> = Set.new()
+    let (_, rows) = facts.kit.sift_rows(all.cells, ask.sift, 0, std.u64.MAX)
+    for (_, row) in rows { let _ = admitted.insert((all.rows[row].run.to_u32(), all.rows[row].row)) }
+    admitted
+}
+
+/// The names of some rows of a page, counted as in its answer.
+pub fn page_names(on: record.file.Recording, kept: record.hour.Kept, found: [Found], mut out: Answers, place: u64, rows: [u32]) -> facts.kit.Names needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } { names_of_page(on, kept, found, mut out, place, rows, true)? }
+/// Puts them into the page's book as far as they are told already. A text that waits for the world of its hour waits on.
+fn name_what_is_told(on: record.file.Recording, kept: record.hour.Kept, found: [Found], mut out: Answers, place: u64, rows: [u32]) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } { let _ = names_of_page(on, kept, found, mut out, place, rows, false)? }
+priv fn names_of_page(on: record.file.Recording, kept: record.hour.Kept, found: [Found], mut out: Answers, place: u64, rows: [u32], brings: bool) -> facts.kit.Names needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
+    let at = out.pages[place].page.answer.at
+    let dataset = out.pages[place].dataset
+    let answer = std.mem.replace(mut out.pages[place].page.answer, facts.kit.Answer.new(at, []))
+    let book = std.mem.replace(mut out.pages[place].book, facts.kit.NameBook.new())
+    let aside = std.mem.replace(mut out.pages[place].aside, .None)
+    let is_aside = aside is .Some(_)
+    let laid = if is_aside { move aside ?? Laid.nothing() } else { out.lend_first() }
+    let newest: Option<view NewestLog> = if out.pages[place].by_newest { newest_of(found, dataset, out.pages[place].line) } else { .None }
+    let focus: Option<Focus> = if out.pages[place].of_part { PageQuestion { dataset, ask: out.pages[place].ask.clone() }.focus() } else { .None }
+    let part: Option<view PartHeld> = if focus is .Some(own) { part_for(found, dataset, out.pages[place].line, own) } else { .None }
+    let names = if part is .Some(own) { try name_with(on, kept, own.found, mut out.known, mut laid.tables, mut laid.desk, dataset, answer, mut book, rows, brings) } else if newest is .Some(own) { try name_with(on, kept, own.found, mut out.known, mut laid.tables, mut laid.desk, dataset, answer, mut book, rows, brings) } else { try name_with(on, kept, found, mut out.known, mut laid.tables, mut laid.desk, dataset, answer, mut book, rows, brings) }
+    out.put_back(place, is_aside, move laid)
+    out.pages[place].page.answer = move answer
+    out.pages[place].book = move book
+    names?
+}

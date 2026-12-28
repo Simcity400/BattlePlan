@@ -1,0 +1,29 @@
+/// Which pictures of plane designs are known, and which files are still to be read for them.
+namespace map.windows.land_combat.host
+
+priv fn question(equipment: str, capital: bool) -> facts.kit.DesignPicture { facts.kit.DesignPicture { equipment: equipment.clone(), recorded: .Pool, capital, designer: .Ok(.None), owner: .Err("nobody owns it") } }
+
+test "a question is answered once somebody told its picture, and only that one" {
+    let own = DesignPictures.default()
+    let (fighter, bomber) = (question("small_plane", false), question("large_plane", false))
+    assert own.of(fighter) is .None
+    own.tell(fighter, .Ok(.Some(.Sprite("GFX_fighter"))))
+    assert own.of(fighter) is .Some(told) && told.to_owned() == .Ok(.Some("GFX_fighter"))
+    // The same plane of a capital ship's kind is another question.
+    assert own.of(bomber) is .None && own.of(question("small_plane", true)) is .None
+    own.tell(bomber, .Ok(.None))
+    own.tell(question("small_plane", true), .Err("the pools can't be read"))
+    assert own.of(bomber) is .Some(told) && told.to_owned() == .Ok(.None) && own.of(question("small_plane", true)) is .Some(why) && why.to_owned() == .Err("the pools can't be read")
+    // A later answer takes the place of the first.
+    own.tell(fighter, .Ok(.Some(.Sprite("GFX_other"))))
+    assert own.of(fighter) is .Some(told) && told.to_owned() == .Ok(.Some("GFX_other")) && own.known.len() == 3
+}
+test "only a picture that is a file of its own has to be asked for" {
+    let own = DesignPictures.default()
+    let art = map.gui.sprites.Art.empty()
+    let wanted = map.gui.sprites.Wanted.nothing()
+    own.tell(question("small_plane", false), .Ok(.Some(.Sprite("GFX_fighter"))))
+    assert !own.want_files(art, mut wanted) && wanted.sprites.is_empty()
+    own.tell(question("large_plane", false), .Ok(.Some(.Path("gfx/Interface/bomber.dds"))))
+    assert own.want_files(art, mut wanted) && wanted.sprites.contains(std.bytes.of_str("air_texture:gfx/Interface/bomber.dds")) && wanted.sprites.len() == 1
+}

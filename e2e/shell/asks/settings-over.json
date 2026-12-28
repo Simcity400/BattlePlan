@@ -1,0 +1,9 @@
+{
+ "about": "Closing the settings, by their button or by Escape, goes back to the page they were opened over",
+ "from": ["acceptance.rs closing_settings_returns_to_the_page_it_was_opened_over"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"play": [{"opened": "$(campaign)"}, {"press": "Settings"}, 2, {"press": "Appearance"}, 2, {"press": "Close Settings"}, 2], "so": ["it.app.location == 'Analytics'"]},
+  {"play": [{"opened": "$(campaign)"}, {"press": "Settings"}, 2, {"key": "Escape"}, 2], "so": ["it.app.location == 'Analytics'"]}
+ ]
+}

@@ -1,0 +1,193 @@
+/// The charts in the pane of a battle: lines over the hours of the battle for both sides, the damage by its kind in bands, and what the pointer adds.
+///
+/// Every chart ends at the hour of the window, so it is made anew with the hour and only then. Its places are those of its section; `dy` is added when it is drawn.
+namespace app.details
+
+/// What there was at an hour; nothing where the line breaks.
+struct Series { ink: draw.marks.Rgba, points: Vec<(i32, Option<f64>)> }
+/// Hours that a chart can't show, and why.
+struct Unshown { first: i32, last: i32, why: str }
+/// `most`: the upper end of its axis, the lower one is 0. `is_share`: it is in percent. `upto`: the hour of the window. `stacks`: the damage by its kinds instead of lines.
+struct Plot {
+    part: draw.acts.BattlePart
+    title: str
+    area: draw.marks.Rect
+    start: i32
+    end: i32
+    most: f64
+    is_share: bool
+    upto: i32
+    series: Vec<Series> = []
+    stacks: Vec<(i32, [i64; 6])> = []
+    unshown: Vec<Unshown> = []
+}
+fn part_number(part: draw.acts.BattlePart) -> u8 { std.arena.Ordinal.index(part).to_u8() }
+
+/// The figure of the last point up to an hour.
+fn figure_at(points: [(i32, Option<f64>)], hour: i32) -> Option<f64> {
+    let count = points.partition_point({ own => own.0 <= hour })
+    if count == 0 { .None } else { points[count - 1].1 }
+}
+fn most_in(series: [Series]) -> f64 {
+    let most: f64 = 0.0
+    for own in series { for point in own.points { if point.1 is .Some(figure) { most = most.max(figure) } } }
+    most
+}
+/// The one figure that all points have, or nothing when they differ.
+fn only_in(series: [Series]) -> Option<f64> {
+    let first: Option<f64> = .None
+    for own in series {
+        for point in own.points {
+            let .Some(figure) = point.1 else { continue }
+            if first is .None { first = .Some(figure) } else if first != .Some(figure) { return .None }
+        }
+    }
+    first
+}
+/// The first and the last hour of each run, broken where a run says so.
+fn steps_of(runs: [game.model.land_battle.ChartRun]) -> Vec<(i32, Option<f64>)> {
+    let out: Vec<(i32, Option<f64>)> = []
+    for run in runs {
+        if run.break_before { out.push((run.first_hour, .None)) }
+        out.push((run.first_hour, .Some(run.value.to_f64())))
+        out.push((run.last_hour, .Some(run.value.to_f64())))
+    }
+    out
+}
+/// What stands beside the lines of the axis, each with how far up it is, from 0 to 1. A chart with one figure has only that.
+fn value_labels(most: f64, is_share: bool, only: Option<f64>) -> Vec<(f32, str)> {
+    let figures: Vec<f64> = if only is .Some(own) { [own] } else { [0.0, most / 2.0, most] }
+    let ticks: Vec<draw.marks.Decimal> = []
+    for own in figures { if (try value.number.Fixed.from_f64(own)) is .Ok(exact) { ticks.push(draw.marks.Decimal { units: exact.units(), scale: exact.scale() }) } }
+    let labels = widget.core.tick_labels(ticks, if is_share { .Number(value.format.NumberFormat { decimals: 0, percent: .Points }) } else { .Integer })
+    let out: Vec<(f32, str)> = []
+    for at in 0..std.num.min(figures.len(), labels.len()) {
+        if labels[at].is_empty() { continue }
+        out.push((if most > 0.0 { (figures[at] / most).clamp(0.0, 1.0).to_f32() } else { 0.0 }, labels[at].clone()))
+    }
+    out
+}
+
+/// The axes below what a section has already. Answers where the lines go, and the section goes on below the days.
+fn put_axes(mut plan: Plan, mut y: f32, x0: f32, x1: f32, part: draw.acts.BattlePart, hours: (i32, i32), labels: [(f32, str)], cx: widget.core.Cx) -> draw.marks.Rect needs { draw.text.Measure } {
+    let c = cx.styles.chrome
+    let number = part_number(part)
+    let widest: f32 = 0.0
+    for own in labels { widest = widest.max(cx.width(own.1, .Label).ceil()) }
+    let foot = c.battle_row_height
+    let top = y + c.battle_dot_size
+    let area = draw.marks.Rect.of(x0 + c.battle_axis_width.max(widest + c.battle_dot_size), top, x1, top + c.battle_plot_height)
+    for at in 0..labels.len() {
+        let line = area.y1 - area.height() * labels[at].0
+        let _ = plan.put(draw.marks.Key.of(("battle chart y", number, at.to_u8())), labels[at].1, .Label, .TextTertiary, area.x0 - c.battle_dot_size, line - half(foot), foot, .End, .None, cx)
+        plan.box(draw.marks.Key.of(("battle chart grid", number, at.to_u8())), draw.marks.Rect.of(area.x0, line, area.x1, line + c.control_stroke), cx.ink(.Hairline), 0.0)
+    }
+    for own in day_labels(hours.0, hours.1) {
+        let (x, align): (f32, Align) = if own.0 == 0 { (area.x0, .Start) } else if own.0 == 1 { (area.x0 + half(area.width()), .Middle) } else { (area.x0 + area.width(), .End) }
+        let _ = plan.put(draw.marks.Key.of(("battle chart x", number, own.0.to_u8())), own.1, .Label, .TextTertiary, x, area.y1, foot, align, .None, cx)
+    }
+    y = area.y1 + foot + c.battle_dot_size
+    area
+}
+
+/// Where an hour and a figure are, in the places of the section.
+fn Plot.x(plot: Plot, hour: f64) -> f32 {
+    let length = std.num.max(plot.end.saturating_sub(plot.start), 1).to_f64()
+    plot.area.x0 + ((hour - plot.start.to_f64()) / length).clamp(0.0, 1.0).to_f32() * plot.area.width()
+}
+fn Plot.y(plot: Plot, figure: f64) -> f32 { plot.area.y1 - (figure / plot.most.max(std.f64.EPSILON)).clamp(0.0, 1.0).to_f32() * plot.area.height() }
+/// The hour under a point of the section, unless it is still to come.
+fn Plot.hour_at(plot: Plot, at: draw.marks.Point) -> Option<i32> {
+    let area = plot.area
+    if at.x < area.x0 || at.x > area.x1 || at.y < area.y0 || at.y > area.y1 { return .None }
+    let share = ((at.x - area.x0) / area.width().max(1.0)).to_f64()
+    let hour = (plot.start.to_f64() + share * (plot.end.to_f64() - plot.start.to_f64())).round().to_i32()
+    if hour <= plot.upto { .Some(hour) } else { .None }
+}
+/// Where a stretch of hours that can't be shown lies.
+fn Plot.unshown_at(plot: Plot, at: u64, cx: widget.core.Cx) -> draw.marks.Rect {
+    let own: view Unshown = plot.unshown[at]
+    let from = plot.x(own.first.to_f64())
+    draw.marks.Rect.of(from, plot.area.y0, plot.x(own.last.to_f64() + 1.0).max(from + cx.styles.chrome.control_stroke), plot.area.y1)
+}
+/// The band of a kind of damage, and of what else is painted by a place in the theme's series.
+fn slot_ink(slot: u64, cx: widget.core.Cx) -> draw.marks.Rgba { if cx.tokens.series.slot(slot) is .Some(own) { draw.marks.Rgba.from_colour(own) } else { cx.ink(.TextSecondary) } }
+/// The kinds of damage in the order of `facts.naval.LANE_KEYS`, as places in the series.
+const LANE_SLOTS: [u64; 5] = [0, 3, 4, 5, 1]
+fn lane_ink(lane: u64, cx: widget.core.Cx) -> draw.marks.Rgba { slot_ink(LANE_SLOTS[lane], cx) }
+
+fn Plot.draw(plot: Plot, mut out: draw.marks.Out, dy: f32, cx: widget.core.Cx) needs { sys.maths.C } {
+    let c = cx.styles.chrome
+    let number = part_number(plot.part)
+    let area = plot.area.moved(0.0, dy)
+    if !plot.stacks.is_empty() { plot.draw_stacks(mut out, dy, cx) }
+    let is_progress = plot.part is .Course && plot.is_share
+    if is_progress { plot.draw_progress(mut out, dy, cx) }
+    for line in 0..plot.series.len() {
+        let own: view Series = plot.series[line]
+        let last: Option<draw.marks.Point> = .None
+        for at in 0..own.points.len() {
+            let .Some(figure) = own.points[at].1 else {
+                last = .None
+                continue
+            }
+            let point = draw.marks.Point { x: plot.x(own.points[at].0.to_f64()), y: plot.y(figure) + dy }
+            if last is .Some(before) { out.line(draw.marks.Key.of(("battle chart line", number, line.to_u8(), at.to_u32())), before, point, c.battle_chart_line_width, own.ink) }
+            last = .Some(point)
+        }
+    }
+    if is_progress {
+        let middle = plot.y(50.0) + dy
+        out.dashed(draw.marks.Key.of("battle progress half"), draw.marks.Point { x: area.x0, y: middle }, draw.marks.Point { x: area.x1, y: middle }, c.control_stroke, cx.ink(.TextTertiary), (c.dash_length, c.dash_gap), 0.0)
+        let hatch = draw.marks.Hatch { pitch: c.battle_chart_hatch_pitch, width: c.control_stroke, radius: 0.0, line: cx.ink(.TextTertiary).with_alpha(c.disabled_opacity), ground: draw.marks.Rgba.TRANSPARENT }
+        for at in 0..plot.unshown.len() { out.hatch(draw.marks.Key.of(("battle progress withheld", at.to_u32())), plot.unshown_at(at, cx).moved(0.0, dy), hatch) }
+    }
+    let x = plot.x(plot.upto.to_f64())
+    out.line(draw.marks.Key.of(("battle chart head", number)), draw.marks.Point { x, y: area.y0 }, draw.marks.Point { x, y: area.y1 }, c.control_stroke, cx.ink(.TextSecondary))
+}
+/// Which side the battle leans to: the attacker's share from below, the defender's from above.
+priv fn Plot.draw_progress(plot: Plot, mut out: draw.marks.Out, dy: f32, cx: widget.core.Cx) {
+    let inks = side_inks(cx)
+    let opacity = cx.styles.chrome.battle_progress_fill_opacity
+    let points: view Vec<(i32, Option<f64>)> = plot.series[0].points
+    for at in 1..points.len() {
+        let .Some(figure) = points[at - 1].1 else { continue }
+        let x0 = plot.x(points[at - 1].0.to_f64())
+        let x1 = plot.x(points[at].0.to_f64()).max(x0)
+        let y = plot.y(figure) + dy
+        out.rect(draw.marks.Key.of(("battle progress a", (at - 1).to_u32())), draw.marks.Rect.of(x0, y, x1, plot.area.y1 + dy), draw.marks.RectStyle.filled(inks[0].with_alpha(opacity)))
+        out.rect(draw.marks.Key.of(("battle progress b", (at - 1).to_u32())), draw.marks.Rect.of(x0, plot.area.y0 + dy, x1, y), draw.marks.RectStyle.filled(inks[1].with_alpha(opacity)))
+    }
+}
+priv fn Plot.draw_stacks(plot: Plot, mut out: draw.marks.Out, dy: f32, cx: widget.core.Cx) needs { sys.maths.C } {
+    let st = cx.styles.time_chart
+    let edge = cx.ink(.GlassPanelFlat)
+    let inks: Vec<draw.marks.Rgba> = [lane_ink(lane, cx).with_alpha(st.stack_fill_opacity) for lane in 0..LANE_SLOTS.len()]
+    for at in 1..plot.stacks.len() {
+        let lanes: [i64; 6] = plot.stacks[at - 1].1
+        let x0 = plot.x(plot.stacks[at - 1].0.to_f64()).round()
+        let x1 = plot.x(plot.stacks[at].0.to_f64()).round().max(x0)
+        let below: f64 = 0.0
+        for lane in 0..LANE_SLOTS.len() {
+            let figure = fixed5_of(lanes[lane])
+            if figure <= 0.0 { continue }
+            let (bottom, top) = (plot.y(below) + dy, plot.y(below + figure) + dy)
+            out.area(draw.marks.Key.of(("battle damage band", lane.to_u8(), (at - 1).to_u32())), draw.marks.Area { x0, x1, top0: top, top1: top, bottom }, .Solid(inks[lane]), false)
+            out.line(draw.marks.Key.of(("battle damage edge", lane.to_u8(), (at - 1).to_u32())), draw.marks.Point { x: x0, y: top }, draw.marks.Point { x: x1, y: top }, st.stack_edge, edge)
+            below += figure
+        }
+    }
+}
+/// What marks the hour under the pointer: a line, and a dot on each line of the chart.
+fn Plot.draw_pointed(plot: Plot, mut out: draw.marks.Out, hour: i32, dy: f32, cx: widget.core.Cx) needs { sys.maths.C } {
+    let c = cx.styles.chrome
+    let number = part_number(plot.part)
+    let x = plot.x(hour.to_f64())
+    out.dashed(draw.marks.Key.of(("battle chart hover", number)), draw.marks.Point { x, y: plot.area.y0 + dy }, draw.marks.Point { x, y: plot.area.y1 + dy }, c.control_stroke, cx.ink(.TextTertiary), (c.dash_gap, c.dash_gap), 0.0)
+    let radius = half(c.battle_mark_size)
+    for at in 0..plot.series.len() {
+        let .Some(figure) = figure_at(plot.series[at].points, hour) else { continue }
+        let y = plot.y(figure) + dy
+        out.rect(draw.marks.Key.of(("battle chart dot", number, at.to_u8())), draw.marks.Rect.of(x - radius, y - radius, x + radius, y + radius), draw.marks.RectStyle.filled(plot.series[at].ink).with_radius(radius).with_stroke(c.control_stroke, cx.ink(.GlassPanelFlat)))
+    }
+}

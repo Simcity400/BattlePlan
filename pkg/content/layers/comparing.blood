@@ -1,0 +1,188 @@
+/// The comparison of the installed files with the hashes of a recording that only names them, for whoever shows something before it is done. At a first
+/// opening every file of the game is read for it, which takes seconds, and what a reader makes of the files is the same with and without it. Only then is it put
+/// off: where most files are known, by the app or by the recorder, the mount compares at once (`HashBook.knows_most`).
+///
+/// ```
+/// let mount = mount_recorded_with(identity, move pack, "", ResolveOptions { compares_later: true, .. }, .Some(stop), mut memory)?
+/// while mount.compare_some(stop)? { .. }     // behind the first picture, between two things that somebody waits for
+/// mount.as_recorded()?                       // until then it says that nothing is compared yet
+/// ```
+///
+/// What is told in the end is what a mount that compares at once tells: such a one is made here, once the digests are known. Where the installed files are not
+/// the recorded ones and it is known which names the recorded ones gave, the mount is over: only one that knows of the change withholds what has changed.
+///
+/// Of several mounts of the same files one compares, and tells the others (`Mount.finding`, `Mount.hear`).
+namespace content.layers
+
+/// How much is read before somebody else may have his turn.
+priv const FILES_AT_ONCE: u64 = 512
+priv const BYTES_AT_ONCE: u64 = 32 << 20
+/// How many records of an archive one thread reads, with a hand of its own on the archive.
+priv const RECORDS_AT_ONCE: u64 = 32
+pub const NOT_COMPARED: str = "The installed game is not compared with the recording's yet"
+/// Why a mount is over whose layers turn out to be others than they seemed.
+priv const FOUND_OTHERWISE: str = "the installed files cannot all be compared with the recording's"
+
+/// What the comparison of a mount has found.
+struct Compared { changed: Vec<ChangedLayer>, lines: Vec<str>, base_uncompared: bool, names_of_today: Option<str> }
+enum Comparison { NotPutOff, Due, Done(Compared) }
+/// What the comparison of one mount has found, and of which recording in which folders.
+pub struct Finding { priv of: Recording, priv found: Compared }
+/// The covered files whose digests are still to be known, by their layers and their places there, and how far the reading has come.
+struct Comparing { book: HashBook, left: Vec<(u64, u64)>, next: u64 = 0 }
+
+/// Whether the comparison would have to read files: later openings know their digests from the kept layers.
+priv fn has_to_read(layers: [Layer]) -> bool { layers.any({ layer => layer.art_unmounted is .None && layer.inventory.covers > 0 && layer.inventory.digested is .None }) }
+fn Standing.put_off(standing: Standing) { standing.held.with { mut held => held.comparison = .Due } }
+/// Whether the installed files are compared with the recording's, or need not be.
+pub fn Mount.is_compared(mount: Mount) -> bool { mount.standing.held.with { mut held => !(held.comparison is .Due) } }
+fn Mount.compared(mount: Mount) -> Compared {
+    let later: Option<Compared> = mount.standing.held.with { mut held => if held.comparison is .Done(own) { .Some(own.clone()) } else { .None } }
+    later ?? Compared { changed: mount.changed.clone(), lines: mount.lines.clone(), base_uncompared: mount.base_uncompared, names_of_today: mount.names_of_today.clone() }
+}
+/// What this mount's comparison has found, for whoever else has mounted the same. None: it isn't done yet.
+pub fn Mount.finding(mount: Mount) -> Option<Finding> {
+    if !mount.is_compared() { return .None }
+    if mount.recording is .Some(of) { .Some(Finding { of: of.clone(), found: mount.compared() }) } else { .None }
+}
+/// Whether this mount has put its own comparison off and belongs to the same recording and folders as `finding`.
+pub fn Mount.can_hear(mount: Mount, finding: Finding) -> bool {
+    let .Some(own) = mount.recording else { return false }
+    let of = finding.of
+    if own.identity != of.identity || own.options.game_dir != of.options.game_dir || own.options.user_dir != of.options.user_dir { return false }
+    !mount.is_compared()
+}
+/// Takes over what another mount has found, if this one has put its own comparison off and is of the same recording and the same folders. Says whether it did. Reads nothing.
+pub fn Mount.hear(mount: Mount, finding: Finding) -> bool {
+    let .Some(own) = mount.recording else { return false }
+    let of = finding.of
+    if own.identity != of.identity || own.options.game_dir != of.options.game_dir || own.options.user_dir != of.options.user_dir { return false }
+    mount.standing.held.with { mut held =>
+        let is_due = held.comparison is .Due
+        if is_due { held.comparison = .Done(finding.found.clone()) }
+        is_due
+    }
+}
+/// What a person should know of the names as a whole: that some are withheld, that those of today stand for the campaign's, or that nothing is compared yet.
+pub fn Mount.names_told(mount: Mount) -> Option<str> {
+    if !mount.is_compared() { return .Some(NAMES_OF_TODAY) }
+    let of_today = mount.compared().names_of_today
+    if mount.names_withheld is .Some(why) { .Some(if of_today is .Some(also) { "$why; $also" } else { why.clone() }) } else { of_today }
+}
+
+/// A translation can be shown as today's. A definition can supply a fact only after
+/// comparison, and only if we know what a changed layer used to supply or hide.
+fn Mount.definition_gap(mount: Mount) -> Option<str> {
+    mount.standing.held.with { mut held =>
+        match held.comparison {
+            .Due => .Some(NOT_COMPARED.clone())
+            .Done(found) => found.names_of_today.clone()
+            .NotPutOff => mount.names_of_today.clone()
+        }
+    }
+}
+
+/// Whether a comparison that was put off has ended this mount: the installed files are others than the recording's, and only a mount that compares at once knows what may be told of them. Whoever
+/// has read something of the same files without comparing them reads it anew.
+pub fn Mount.has_turned_out_other(mount: Mount) -> bool { mount.standing.held.with { mut held => held.compares_now } }
+
+/// Goes on with a comparison that was put off, and says whether there is more to do. Fails where the mount is over: make it anew, with the `Memory` that
+/// has learned of this one, and it compares at once.
+pub fn Mount.compare_some(mount: Mount, stop: Stop) -> bool needs { content.Reading } fails { content.Failure } {
+    if mount.is_compared() { return false }
+    let known: Vec<Comparing> = mount.standing.held.with { mut held => std.mem.replace(mut held.comparing, []) }
+    if known.is_empty() { known.push(mount.begin_comparing()) }
+    if known[0].next < known[0].left.len() {
+        known[0].read_some(mount, stop)?
+        mount.standing.held.with { mut held => held.comparing = std.mem.replace(mut known, []) }
+        return true
+    }
+    let done = try mount.finish_comparing(move known, stop)
+    if done is .Err(failure) && failure.cause != .Stopped { mount.standing.held.with { mut held => held.compares_now = true } }
+    done?
+    false
+}
+priv fn Mount.begin_comparing(mount: Mount) -> Comparing needs { content.Reading } {
+    let memory = Memory.new()
+    let (cache_dir, recorder_dir) = if mount.recording is .Some(made) { (made.options.cache_dir.clone(), made.options.recorder_dir.clone()) } else { ("", "") }
+    let own = Comparing { book: open_book(cache_dir, recorder_dir, mut memory), left: [] }
+    own.book.open()
+    for layer in 0..mount.layers.len() {
+        let inventory: view Inventory = mount.layers[layer].inventory
+        if mount.layers[layer].art_unmounted is .Some(_) || inventory.digested is .Some(_) { continue }
+        for at in 0..inventory.members.len() { if inventory.members[at].covered { own.left.push((layer, at)) } }
+    }
+    own
+}
+/// A file that cannot be read is left to the comparison itself, which says so.
+priv fn Comparing.read_some(mut own: Comparing, mount: Mount, stop: Stop) needs { content.Reading } fails { content.Failure } {
+    let (files, records, bytes): (Vec<(u64, u64)>, Vec<Vec<(u64, u64)>>, u64) = ([], [], 0)
+    let end = own.next
+    while end < own.left.len() && end - own.next < FILES_AT_ONCE && bytes < BYTES_AT_ONCE {
+        let (layer, at) = own.left[end]
+        end += 1
+        bytes += mount.layers[layer].inventory.members[at].size
+        if mount.layers[layer].source is .Folder(_) {
+            files.push((layer, at))
+            continue
+        }
+        let last = records.len()
+        if last > 0 && records[last - 1][0].0 == layer && records[last - 1].len() < RECORDS_AT_ONCE { records[last - 1].push((layer, at)) } else { records.push([(layer, at)].to_vec()) }
+    }
+    let answers: Vec<Answer> = []
+    {
+        let book: view HashBook = own.book
+        let below = std.tasks.par_map_dynamic(files, 16) { one => try look_below(book, mount.layers[one.0].path(), mount.layers[one.0].inventory, one.1, .Some(stop)) }
+        let within = std.tasks.par_map_dynamic(records, 1) { group => look_within(book, mount.layers[group[0].0], group, stop) }
+        for one in move below { if move one is .Ok(answer) { answers.push(answer) } }
+        for group in move within { for answer in move group { answers.push(answer) } }
+    }
+    going_on(.Some(stop))?
+    for answer in move answers { let _ = book_settle(mut own.book, answer, 0) }
+    own.next = end
+}
+/// What the book does not know of these records of one archive.
+priv fn look_within(book: HashBook, layer: Layer, group: Vec<(u64, u64)>, stop: Stop) -> Vec<Answer> needs { content.Reading } {
+    let out: Vec<Answer> = []
+    let path = layer.path()
+    let .Ok(stamp) = (try stamp_of(path)) else { return out }
+    if layer.inventory.stamp != .Some(stamp) { return out }
+    let name = book_name(path)
+    let opened = open_archive(path) catch { content.Failure { .. } => return out }
+    for (_, at) in group {
+        if stop.requested() { break }
+        let key = record_key(name, layer.inventory.path(at))
+        if book_known(book, key, stamp) is .Some(_) { continue }
+        let .Some(record) = layer.inventory.record_of(at) else { continue }
+        if (try archive_digest(mut opened, record)) is .Ok(digest) { out.push(Answer { key, stamp, digest, settled: false, one_name: false, read: true }) }
+    }
+    close_archive(move opened)
+    // What was read while somebody wrote the archive belongs to no state of it.
+    if (try stamp_of(path)).ok() == .Some(stamp) { out } else { [] }
+}
+priv fn Inventory.record_of(inventory: Inventory, at: u64) -> Option<Record> { if inventory.archive is .Some(contents) { .Some(contents.records[inventory.members[at].record].clone()) } else { .None } }
+
+/// The digests are known: a mount that compares at once is made of the same layers, and is quick now. What it kept is there for the next opening.
+priv fn Mount.finish_comparing(mount: Mount, move known: Vec<Comparing>, stop: Stop) needs { content.Reading } fails { content.Failure } {
+    let .Some(recording) = mount.recording else { return }
+    let (memory, hashed) = (Memory.new(), HashStats {})
+    for own in move known {
+        let Comparing { book, .. } = move own
+        memory = read_so_far(move book)
+    }
+    let options = recording.options.clone()
+    options.compares_later = false
+    let other = mounted(recording.identity, .None, "", options, .Some(stop), mut memory, mut hashed, .Some(mount.packs[0]), true, .None)?
+    let is_same = other.layers.len() == mount.layers.len() && [at for at in 0..mount.layers.len()].all({ at => other.layers[at].unproven == mount.layers[at].unproven && other.layers[at].art_unmounted == mount.layers[at].art_unmounted })
+    // What was read before the comparison may have names of today that are not the campaign's: it is read anew, with the comparison known.
+    is_same = is_same && other.names_withheld == mount.names_withheld
+    // Only the other one has the digests, which the indexes of names are made with.
+    if is_same {
+        let names = other.forgotten_names(mount.packs[0].language_name())
+        mount.standing.held.with { mut held => held.remembering = .Some(names.clone()) }
+    }
+    let found = Compared { changed: other.changed.clone(), lines: other.lines.clone(), base_uncompared: other.base_uncompared, names_of_today: other.names_of_today.clone() }
+    let _ = other.close()
+    if !is_same { fail content.Failure.invalid(FOUND_OTHERWISE.clone()) }
+    mount.standing.held.with { mut held => held.comparison = .Done(found.clone()) }
+}

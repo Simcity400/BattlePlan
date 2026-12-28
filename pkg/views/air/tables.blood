@@ -1,0 +1,150 @@
+/// The tables of aces and of air missions.
+namespace views.air
+
+priv const NO_ACE: str = "Not recorded for this ace at this hour"
+/// So many kinds of aircraft are named; the others are counted.
+const AIRCRAFT_LISTED: u64 = 3
+
+/// All aces, or those of the chosen countries. In a frame: nothing while the answer stands; else a line for each ace, and names only for aces
+/// that the page has not named yet.
+fn aces_table(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> views.shared.Picture needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let rows: Vec<u32> = []
+    let warning: Option<str> = .None
+    let dates: Vec<(value.Value<value.number.Fixed>, Option<value.Value<value.number.Fixed>>)> = []
+    {
+        let answer = work.answer(0)?
+        warning = aces_unplaced(answer.population)
+        for row in 0..answer.keys.len() {
+            rows.push(row.to_u32())
+            let died: Option<value.Value<value.number.Fixed>> = if answer.is_nothing(facts.air.ACE_KILLED, row) { .None } else { .Some(answer.figure(facts.air.ACE_KILLED, row)) }
+            dates.push((views.shared.figure_at(answer, facts.air.ACE_SINCE, row, NO_ACE), died))
+        }
+    }
+    let keys = views.shared.Work.keys(on, mut work, 0, rows)?
+    let names = views.shared.Work.names(on, mut work, 0, rows)?
+
+    let table = widget.table.Builder.new(on.hour())
+    table.spec.noun = .Some(("Ace", "Aces"))
+    table.spec.media = .Some(.Standard)
+    let ace = table.names("ace", "Ace")
+    table.pin(ace)
+    let country = table.flags("country", "Country")
+    table.columns[country.at].short = .Some("Flag")
+    let wing = table.names("wing", "Air Wing")
+    table.columns[wing.at].short = .Some("Wing")
+    let since = table.dates("since", "Ace Since")
+    table.columns[since.at].short = .Some("Since")
+    table.sort(since, .Descending)
+    if warning is .Some(why) { table.warn(why) }
+
+    let chosen = options.countries(views.shared.COUNTRIES)
+    for at in 0..rows.len() {
+        let tag: Option<str> = .None
+        if names.texts[facts.air.ACE_COUNTRY_TAG][at] is .Some(own) { if own.measured() is .Some(text) { tag = .Some(views.shared.tag_part(text.text()).to_owned()) } }
+        if !chosen.is_empty() { if tag is .Some(own) { if !chosen.any({ picked => picked == own }) { continue } } else { continue } }
+        let line = widget.table.Line.new(keys[at])
+        let callsign: Option<str> = .None
+        if names.texts[facts.air.ACE_CALLSIGN][at] is .Some(own) { if own.measured() is .Some(text) { callsign = .Some("“${text.text()}”") } }
+        line.put(ace, widget.table.Who { name: views.shared.text_at(names, facts.air.ACE_NAME, at, NO_ACE), art: names.arts[facts.air.ACE_PORTRAIT][at].clone(), note: if callsign is .Some(call) { (try value.Text.of(call)).ok() } else { .None } })
+        line.put(country, widget.table.Listed { items: [widget.table.Who { name: views.shared.text_at(names, facts.air.ACE_COUNTRY, at, NO_ACE), art: names.arts[facts.air.ACE_FLAG][at].clone() }] })
+        line.put(wing, widget.table.Who { name: views.shared.text_at(names, facts.air.ACE_WING, at, NO_ACE) })
+        line.put(since, widget.table.Moment { hour: dates[at].0.clone() })
+
+        let tips: Vec<widget.table.TipLine> = []
+        if callsign is .Some(call) { tips.push(widget.table.TipLine { restates: .Some(.Note("ace")), ..widget.table.TipLine.words("Nickname", words_of(call)) }) }
+        tips.push(widget.table.TipLine.words("Aircraft", aircraft_list(names.lists[facts.air.ACE_AIRCRAFT][at])))
+        tips.push(widget.table.TipLine { divider: true, ..widget.table.TipLine.words("Status", views.shared.text_at(names, facts.air.ACE_STATUS, at, NO_ACE)) })
+        if dates[at].1 is .Some(died) { tips.push(widget.table.TipLine.words("Killed", day_of(died))) }
+        if names.texts[facts.air.ACE_KILLER][at] is .Some(killer) { tips.push(widget.table.TipLine.words("Killed By", killer)) }
+        line.info.tips = tips
+        line.info.country = tag
+        table.push(line)
+    }
+    table.spec.empty = .Some(widget.table.NoRows { message: "No Air Aces" })
+    .Table(Box.new(views.shared.built(table)?))
+}
+/// "2 aces are not placed.", or the reason with their number.
+fn aces_unplaced(population: value.missing.Population) -> Option<str> {
+    if population.unplaced == 0 { return .None }
+    let count = population.unplaced.to_i64()
+    .Some(if population.refused is .Some(why) { "${why.text()} (${value.format.counted(count, "ace", "aces")})." } else { "${value.format.counted(count, "ace is", "aces are")} not placed." })
+}
+priv fn words_of(text: str) -> value.Value<value.Text> { value.text_or(.Some(text.clone()), value.Reason.of(NO_ACE)) }
+/// The day of an hour that is a figure.
+fn day_of(hour: value.Value<value.number.Fixed>) -> value.Value<value.Text> {
+    if hour.figure() is .Some(x) { if (try x.trunc().to_i64()).ok() is .Some(whole) { if game.number.fit_i32(whole) is .Some(own) { return words_of(value.date.format_day(own)) } } }
+    value.not_recorded(if hour.reason() is .Some(why) { why.to_owned() } else { value.Reason.of(NO_ACE) })
+}
+/// "Bf 109 ×2 · Ju 87 · Fw 190 · +2 More": the kinds of aircraft in a wing, each once, in the order of the recording. With a name missing or only
+/// partly known the list is only partly known.
+fn aircraft_list(planes: [value.Value<value.Text>]) -> value.Value<value.Text> {
+    if planes.is_empty() { return words_of("None") }
+    let kinds: Vec<(str, u64)> = []
+    let (in_part, missing): (Option<value.Reason>, Option<value.Reason>) = (.None, .None)
+    for plane in planes {
+        let .Some(name) = plane.measured() else {
+            if missing is .None { if plane.reason() is .Some(why) { missing = .Some(why.to_owned()) } }
+            continue
+        }
+        if in_part is .None { if plane.reason() is .Some(why) { in_part = .Some(why.to_owned()) } }
+        if kinds.find_index({ kind => kind.0 == name.text() }) is .Some(at) { kinds[at].1 += 1 } else { kinds.push((name.text().to_owned(), 1)) }
+    }
+    if kinds.is_empty() { return value.not_recorded(missing ?? value.Reason.of(NO_ACE)) }
+    let said: Vec<str> = []
+    for at in 0..std.num.min(kinds.len(), AIRCRAFT_LISTED) { said.push(if kinds[at].1 > 1 { "${kinds[at].0} ×${kinds[at].1}" } else { kinds[at].0.clone() }) }
+    if kinds.len() > AIRCRAFT_LISTED { said.push(widget.core.more_label(kinds.len() - AIRCRAFT_LISTED)) }
+    let listed = value.Text.of(std.text.join(said, " \u{b7} ")) catch { value.Blank {} => return value.not_recorded(value.Reason.of(NO_ACE)) }
+    let why: Option<value.Reason> = if missing is .Some(_) { missing } else { in_part }
+    if why is .Some(reason) { .Part { value: listed, reason: reason.clone(), bound: .Partial } } else { .Known(listed) }
+}
+
+priv const NO_REGION_READ: str = "Not recorded for this region at this hour"
+priv const WINGS_UNSUMMED: str = "The wings in all regions do not fit one figure"
+/// Where a country's wings fly: a row for each region, a column for each mission that somebody flies.
+/// In a frame: nothing while the answer stands; else a cell for each region and shown mission.
+fn missions_table(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> views.shared.Picture needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    if options.country(views.shared.COUNTRY) is .None { fail views.shared.choose_country() }
+    let rows: Vec<u32> = []
+    let missions: Vec<u64> = []
+    let wings: Vec<value.Value<value.number.Fixed>> = []
+    let aircraft: Vec<Vec<value.Value<value.number.Fixed>>> = []
+    {
+        let answer = work.answer(0)?
+        rows = [row.to_u32() for row in 0..answer.keys.len()]
+        // The rows of a tag that two countries have: one of them has to be chosen.
+        if answer.keys.any({ key => key.high != answer.keys[0].high }) { fail views.shared.shared_tag() }
+        for mission in 0..facts.air.MISSIONS { if rows.any({ row => !answer.figure(facts.air.FIRST_MISSION + mission, row.to_u64()).is_zero() }) { missions.push(mission) } }
+        for row in 0..answer.keys.len() {
+            wings.push(views.shared.figure_at(answer, facts.air.MISSION_WINGS, row, NO_REGION_READ))
+            aircraft.push([answer.figure(facts.air.FIRST_MISSION + mission, row) for mission in missions])
+        }
+    }
+    let keys = views.shared.Work.keys(on, mut work, 0, rows)?
+    let names = views.shared.Work.names(on, mut work, 0, rows)?
+
+    let table = widget.table.Builder.new(on.hour())
+    table.spec.noun = .Some(("Region", "Regions"))
+    let place = table.names("region", "Region")
+    table.pin(place)
+    let columns: Vec<widget.table.Col<widget.table.Figure>> = []
+    for mission in missions {
+        let column = table.figures("m$mission", facts.air.mission_label(mission), .Integer)
+        table.columns[column.at].unit = .Some("Aircraft")
+        columns.push(column)
+    }
+    let count = table.figures("wings", "Wings", .Integer)
+    table.sort(count, .Descending)
+    for at in 0..rows.len() {
+        let line = widget.table.Line.new(keys[at])
+        line.put(place, widget.table.Who { name: views.shared.text_at(names, 0, at, NO_REGION_READ) })
+        for own in 0..columns.len() { line.amount(columns[own], aircraft[at][own]) }
+        line.amount(count, wings[at])
+        table.push(line)
+    }
+    table.spec.empty = .Some(widget.table.NoRows { message: "No Active Air Missions" })
+    if !rows.is_empty() {
+        let figure = value.sum(wings) catch { std.Overflow {} => value.not_recorded(value.Reason.of(WINGS_UNSUMMED)) }
+        table.spec.total = .Some(widget.core.Total { figure, format: .Integer, unit: .Some("Wings") })
+    }
+    .Table(Box.new(views.shared.built(table)?))
+}

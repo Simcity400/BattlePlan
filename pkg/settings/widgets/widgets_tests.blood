@@ -1,0 +1,39 @@
+namespace settings.widgets
+
+priv fn option(name: str, kind: OptionKind) -> OptionEntry { OptionEntry.new(name, name, kind.clone(), false, .None) }
+
+test "each token of each default goes round" {
+    for key in Key.EVERY {
+        let info = key.info()
+        for value in info.values {
+            let changed = WidgetDefaults {}.with(key, .Some(value.0.clone()))
+            assert changed.token(key) == value.0 && (changed.is_empty() == (value.0 == info.default))
+            assert game.json.from_bytes<WidgetDefaults>(game.json.to_text(changed))? == changed
+            assert changed.with(key, .None).is_empty() && key.value_label(value.0) == value.1
+        }
+        assert WidgetDefaults {}.with(key, .Some("nothing")).is_empty()
+    }
+}
+test "an option follows a default only when it can hold all of it" {
+    assert option("highlight", .Toggle { default: true }).follows() == .Some(.Highlight)
+    assert option("highlight", .Toggle { default: false }).follows() == .None
+    assert option("top", .Count { min: 1, max: 50, default: .Some(10) }).follows() == .Some(.Top)
+    assert option("top", .Count { min: 1, max: 15, default: .Some(10) }).follows() == .None
+    assert option("ended", .Choice { choices: ["shown", "hidden"], default: "shown" }).follows() == .Some(.Ended)
+    assert option("follow", .Country).follows() == .Some(.AlwaysShow) && option("country", .Country).follows() == .None
+}
+test "options hold what fits them" {
+    assert OptionKind.Text { max: 2 }.holds(.Text("éé")) && !OptionKind.Text { max: 2 }.holds(.Text("abc"))
+    assert !OptionKind.Country.holds(.Country(.Some(" "))) && OptionKind.Country.holds(.NoCountry) && OptionKind.Keys.holds(.Rows(["a"]))
+    assert !OptionKind.Number { min: 0, max: 3 }.holds(.Number(.Some(4))) && OptionKind.Number { min: 0, max: 3 }.holds(.Number(.None))
+}
+test "table choices write only what was chosen" {
+    let table = TableChoices.new()
+    assert table.is_empty() && game.json.to_text(table) == "{}"
+    table.columns.insert("a", ColumnChoice { width: .Some(39) })
+    assert !table.is_empty() && !table.widths_fit() && game.json.to_text(table) == "{\"columns\":{\"a\":{\"width\":39}}}"
+    table.bars = .Some(.Every)
+    assert table_overrides(.Bars, table) && !table_overrides(.Art, table)
+    drop_from_table(.Bars, mut table)
+    assert !table_overrides(.Bars, table)
+}

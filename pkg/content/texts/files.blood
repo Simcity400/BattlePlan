@@ -1,0 +1,414 @@
+/// The game's text files, read line by line as the game reads them.
+namespace content.texts.localisation
+
+/// Puts control bytes in place of the signs that begin something; two of one kind stand for the sign.
+priv fn store(text: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    store_into(mut out, text)
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+/// The same behind what is there already. Nearly every text goes through here at an opening, so it goes by bytes.
+priv fn store_into(mut out: std.bytes.Bytes, text: [u8]) {
+    let (from, at): (u64, u64) = (0, 0)
+    while at < text.len() {
+        let size = sign_size(text, at)
+        if size == 0 {
+            at += 1
+            continue
+        }
+        out.push_bytes(text[from..at])
+        let next = at + size
+        if sign_size(text, next) == size && text[next + size - 1] == text[next - 1] {
+            out.push_bytes(text[at..next])
+            next += size
+        } else { out.push_byte(control(text[next - 1].to_u32()).to_u8()) }
+        at = next
+        from = next
+    }
+    out.push_bytes(text[from..])
+}
+/// How many bytes the sign here has that begins something, 0 for anything else. Those beyond ASCII are 0xa3, 0xa4 and 0xa7, whose second byte in UTF-8 is their number.
+priv fn sign_size(text: [u8], at: u64) -> u64 {
+    if at >= text.len() { return 0 }
+    let byte = text[at]
+    if byte < 0x80 { return if byte is '@' | '{' { 1 } else { 0 } }
+    if byte == 0xc2 && at + 1 < text.len() && text[at + 1] is 0xa3 | 0xa4 | 0xa7 { 2 } else { 0 }
+}
+/// The control byte for the signs of a colour, a flag, an icon, a currency and a bracket.
+priv fn control(character: u32) -> u32 { match character { 0xa7 => 0x11, '@' => 0x12, 0xa3 => 0x13, 0xa4 => 0x14, '{' => 0x1a, _ => 0 } }
+
+/// What a file says in one language.
+pub struct ParsedFile {
+    pub entries: Vec<(str, str)>
+    pub logged: Vec<str>
+    pub refused: Vec<str>
+    /// Every language header, in any language.
+    pub headers: Vec<str>
+}
+
+priv fn is_space(c: u8) -> bool { c >= 9 && c <= 13 || c == 0x14 || c >= 0x1c && c <= 0x20 }
+/// The place of the first character from `at` on that is no space. Beyond ASCII three more are: 0xa0, 0x2007 and 0x202f.
+priv fn after_spaces(text: [u8], at: u64) -> u64 {
+    let from = at
+    while from < text.len() {
+        if is_space(text[from]) { from += 1 } else if text[from] == 0xc2 && from + 1 < text.len() && text[from + 1] == 0xa0 { from += 2 } else if text[from] == 0xe2 && from + 2 < text.len() && text[from + 1] == 0x80 && text[from + 2] is 0x87 | 0xaf { from += 3 } else { break }
+    }
+    from
+}
+/// How many characters a piece of a text has.
+priv fn characters(bytes: [u8], from: u64, to: u64) -> u64 {
+    let count: u64 = 0
+    for at in from..to { if bytes[at] < 0x80 || bytes[at] >= 0xc0 { count += 1 } }
+    count
+}
+
+pub fn parse_file(bytes: [u8], language: str) -> ParsedFile {
+    let (texts, headers) = read_lines(bytes, language)
+    let entries: Vec<(str, str)> = Vec.with_capacity(texts.rows.len())
+    let at: u64 = 0
+    for (key, value) in texts.rows {
+        let middle = at + key.to_u64()
+        let end = middle + value.to_u64()
+        entries.push((texts.texts[at..middle].clone(), texts.texts[middle..end].clone()))
+        at = end
+    }
+    ParsedFile { entries, logged: texts.logged, refused: texts.refused, headers }
+}
+/// The texts of one file as they come: their keys and values one behind the other, and how long each is.
+@derive(content.kept.Keep)
+priv struct FileTexts { texts: str, rows: Vec<(u32, u32)>, logged: Vec<str>, refused: Vec<str> }
+/// Goes through the lines of a file, and says which headers it has.
+priv fn read_lines(bytes: [u8], language: str) -> (FileTexts, Vec<str>) {
+    let (rows, logged, refused, headers): (Vec<(u32, u32)>, Vec<str>, Vec<str>, Vec<str>) = ([], [], [], [])
+    if bytes.is_empty() { return (FileTexts { texts: "", rows, logged, refused }, headers) }
+    if !std.bytes.starts_with(bytes, b"\xef\xbb\xbf") {
+        logged.push("1: localisation files require UTF-8 with a leading BOM")
+        logged.push("1: leading UTF-8 BOM is missing; file skipped")
+        return (FileTexts { texts: "", rows, logged, refused }, headers)
+    }
+    // Most files of an installation are in other languages: only one with texts of this one gets room.
+    let texts = std.bytes.Bytes.new()
+    // A file that is text has only lines that are.
+    let is_text = std.bytes.is_valid_utf8(bytes)
+    let any_header = false
+    let keep = false
+    let (first, last): (u64, u64) = (0, 0)
+    let at: u64 = 3
+    let number: u32 = 0
+    while at < bytes.len() {
+        number += 1
+        let end = std.bytes.find_byte(bytes, at, bytes.len(), '\n')
+        let length = end - at
+        // A line that is no text leaves the game with the line before it.
+        if is_text || std.bytes.is_valid_utf8(bytes[at..end]) {
+            first = at
+            last = end
+        } else { logged.push("$number: line is not valid UTF-8; previous decoded line reused") }
+        at = end + 1
+        let line: [u8] = bytes[first..last]
+        let start = after_spaces(line, 0)
+        let before = characters(line, 0, start)
+        if start < line.len() && line[start] == '#' || before == length { continue }
+        let key_end = start
+        while key_end < line.len() && game.values.localisation.in_key(line[key_end]) { key_end += 1 }
+        let column = before + key_end - start + 1
+        if key_end == start {
+            logged.push("$number: invalid localisation key at column $column; remainder skipped")
+            break
+        }
+        if key_end == line.len() || line[key_end] != ':' {
+            logged.push("$number: key is missing its colon at column $column; remainder skipped")
+            break
+        }
+        let key: [u8] = line[start..key_end]
+        let value = key_end + 1
+        while value < line.len() && line[value] >= '0' && line[value] <= '9' { value += 1 }
+        value = after_spaces(line, value)
+        if value == line.len() {
+            let header = std.text.from_utf8_lossy(key)
+            keep = header.starts_with("l_") && header[2..] == language
+            any_header = true
+            headers.push(header)
+            if keep && texts.len() == 0 { texts = std.bytes.Bytes.with_capacity(bytes.len() - std.num.min(at, bytes.len())) }
+            continue
+        }
+        if line[value] != '"' {
+            logged.push("$number: value is missing its opening quote at column ${before + characters(line, start, value) + 1}; remainder skipped")
+            break
+        }
+        if !any_header {
+            refused.push("$number: entry ${std.text.from_utf8_lossy(key)} precedes any language header; language context is uninitialized and the remainder is refused")
+            break
+        }
+        let from = value + 1
+        // The last quote of the line ends the value, whatever stands behind it.
+        let to = if std.bytes.rfind_byte(line[from..], '"') is .Some(own) { from + own } else { from }
+        let held = texts.len()
+        if keep { texts.push_bytes(key) }
+        decode_into(mut texts, line, start, from, to, before, number, keep, mut logged)
+        if keep { rows.push((key.len().to_u32(), (texts.len() - held - key.len()).to_u32())) }
+    }
+    (FileTexts { texts: std.bytes.Bytes.into_str_lossy(move texts), rows, logged, refused }, headers)
+}
+/// The value `from..to` of a line without its strokes, up to the first zero. Of one in another language only its faults are wanted (`keep`). `start`, `before`: where the line's key begins,
+/// and how many characters stand before it.
+priv fn decode_into(mut out: std.bytes.Bytes, line: [u8], start: u64, from: u64, to: u64, before: u64, number: u32, keep: bool, mut logged: Vec<str>) {
+    let body: [u8] = line[from..to]
+    let stroke = std.bytes.find_byte(body, 0, body.len(), '\\')
+    if stroke == body.len() {
+        if keep { store_into(mut out, body[..std.bytes.find_byte(body, 0, body.len(), 0)]) }
+        return
+    }
+    let plain = std.bytes.Bytes.with_capacity(body.len())
+    let at: u64 = 0
+    while stroke < body.len() {
+        plain.push_bytes(body[at..stroke])
+        at = stroke + 1
+        if at == body.len() {
+            plain.push_byte('\\')
+            break
+        }
+        let known: Option<u8> = match body[at] { '"' => .Some('"'), '\\' => .Some('\\'), 'n' | 'N' => .Some('\n'), 't' | 'T' => .Some('\t'), _ => .None }
+        if known is .Some(byte) {
+            plain.push_byte(byte)
+            at += 1
+        } else {
+            let character: u32 = std.text.decode_char(std.text.from_utf8_lossy(body), at).c
+            logged.push("$number: unsupported escape character $character at column ${before + characters(line, start, from + at) + 1}; escape kept without backslash")
+        }
+        stroke = std.bytes.find_byte(body, at, body.len(), '\\')
+    }
+    if !keep { return }
+    if at < body.len() { plain.push_bytes(body[at..]) }
+    let bytes: [u8] = plain.view_of()
+    store_into(mut out, bytes[..std.bytes.find_byte(bytes, 0, bytes.len(), 0)])
+}
+
+/// The language a recording carries its texts in, where it differs from the one asked for.
+priv fn carried(layers: content.layers.Layers, language: str) -> str {
+    let own = layers.language_for(language)
+    if own != language { layers.notes.add { mut notes => let _ = notes.shaders.insert("Text is shown in $own, the language this recording was made in: it carries no $language text.") } }
+    own
+}
+
+/// A text file: files in a folder `replace` come last, then lower layers before higher ones.
+@derive(Eq, Ord)
+priv struct TextFile { replaces: bool, layer: u64, path: Vec<u8> }
+priv fn text_files(layers: content.layers.Layers, language: str) -> Vec<TextFile> fails { content.Failure } {
+    let fine = !language.is_empty()
+    for byte in std.bytes.of_str(language) { if !(byte >= 'a' && byte <= 'z' || byte == '_') { fine = false } }
+    if !fine { fail content.Failure.content("unsupported language name ${game.text.quoted(language)}") }
+    let files: Vec<TextFile> = []
+    for (path, layer) in layers.effective_below("localisation/", ".yml")? { if is_read(path, language) { files.push(TextFile { replaces: in_replace(path), layer, path: path.clone() }) } }
+    for (path, layer) in layers.unproven_paths() { if is_read(path, language) { files.push(TextFile { replaces: in_replace(path), layer, path: path.clone() }) } }
+    files.sort()
+    files
+}
+/// Whether the game reads this file when it shows its texts in this language. It takes them by their names, without a look inside: somewhere below `localisation` the
+/// path has to say `l_english`, in these letters. A file `english/names.yml` or `english/names_I_english.yml` is never opened, whatever it holds, and so are nine tenths
+/// of the texts, those of other languages. The list of languages is read by itself.
+pub fn is_read(path: [u8], language: str) -> bool {
+    if content.parser.same_word(path, LANGUAGE_LIST) { return true }
+    let from: u64 = 13
+    if path.len() <= from || !content.parser.same_word(path[..from], b"localisation/") || !std.bytes.ends_with(path, ".yml") { return false }
+    std.bytes.find(path, from, path.len(), "l_$language") < path.len()
+}
+priv fn in_replace(path: [u8]) -> bool {
+    let from: u64 = 0
+    while from <= path.len() {
+        let to = std.bytes.find_byte(path, from, path.len(), '/')
+        if content.parser.same_word(path[from..to], b"replace") { return true }
+        from = to + 1
+    }
+    false
+}
+/// Reads every text file once, for whoever records what a result was made from.
+pub fn observe_files(layers: content.layers.Layers, language: str) needs { content.Reading } fails { content.Failure } {
+    let paths: Vec<Vec<u8>> = [file.path.clone() for file in text_files(layers, carried(layers, language))? if layers.unproven_layer(file.layer) is .None]
+    let _ = layers.scan_paths(paths, false, { _, _ => 0u8 })?
+}
+
+priv fn texts_of(bytes: [u8], language: str) -> FileTexts { read_lines(bytes, language).0 }
+/// Of texts that were put together one by one.
+priv fn FileTexts.of(move parsed: ParsedFile) -> FileTexts {
+    let ParsedFile { entries, logged, refused, .. } = move parsed
+    let texts = std.bytes.Bytes.new()
+    let rows: Vec<(u32, u32)> = Vec.with_capacity(entries.len())
+    for (key, value) in entries {
+        texts.push_str(key)
+        texts.push_str(value)
+        rows.push((key.len().to_u32(), value.len().to_u32()))
+    }
+    FileTexts { texts: std.bytes.Bytes.into_str_lossy(move texts), rows, logged, refused }
+}
+priv fn read_one(layers: content.layers.Layers, file: TextFile, language: str) -> FileTexts needs { content.Reading } fails { content.Failure } {
+    let path = content.layers.normalize_path(file.path)?
+    texts_of(if layers.unproven_layer(file.layer) is .Some(_) { layers.read_unproven(file.layer, path)? } else { layers.read(path)? }, language)
+}
+
+/// The same as `read`: each file's texts come from an earlier opening if the file is the same, and are joined anew.
+pub fn kept(layers: content.layers.Layers, language: str) -> Localisation needs { content.Reading } fails { content.Failure } { read(layers, language)? }
+/// What each of these files says, by its layer and path: as an earlier opening read it, or read here. A part rests on that copy of the file and on nothing else, so
+/// a campaign takes it from any other one of the same mods, also where one of these is gone or changed today.
+priv fn spoken(layers: content.layers.Layers, files: [(u64, Vec<u8>)], language: str) -> Vec<FileTexts> needs { content.Reading } fails { content.Failure } {
+    let names = [layers.copy_name(file.0, file.1) for file in files]
+    let shelf = layers.lasting_shelf("texts", "3 $language")
+    let (held, left) = layers.taken<FileTexts>(shelf, names)
+    let made = std.tasks.par_map_dynamic(left, 1) { at => layers.part(shelf, names[at], { stack => match (try stack.read_of(files[at].0, files[at].1)) { .Ok(bytes) => .Ok(texts_of(bytes, language)), .Err(failure) => .Err(failure.clone()) } }) }
+    layers.parts(shelf, held, made)?
+}
+/// Every text of the stack. The first file that has a text counts, but one in a `replace` folder goes over all.
+pub fn read(layers: content.layers.Layers, language: str) -> Localisation needs { content.Reading } fails { content.Failure } {
+    let own = carried(layers, language)
+    if layers.mount.names_withheld is .Some(_) { return remaining(layers, own)? }
+    let files = text_files(layers, own)?
+    let (logged, refused, duplicates): (Vec<str>, Vec<str>, Vec<str>) = ([], [], [])
+    // Texts of layers that the game did not prove it loaded.
+    let unproven: std.BTreeMap<u64, std.BTreeSet<str>> = std.BTreeMap.new()
+    let proven = [at for at in 0..files.len() if layers.unproven_layer(files[at].layer) is .None]
+    for file in files { if layers.unproven_layer(file.layer) is .Some(_) { add_keys(mut unproven, file.layer, read_one(layers, file, own)?) } }
+    let parts = [files[at].path.clone() for at in proven]
+    let copies: Vec<(u64, Vec<u8>)> = [(files[at].layer, files[at].path.clone()) for at in proven]
+    let read = spoken(layers, copies, own)?
+    let gathered = join_files(move read, parts, mut logged, mut refused, mut duplicates)?
+    let reach = content.layers.reach.of(layers)
+    for (layer, below, path) in reach.text_copies() { if is_read(path, own) { add_keys(mut unproven, layer, texts_of(layers.read_copy(below, path)?, own)) } }
+    let withheld: std.BTreeMap<str, str> = std.BTreeMap.new()
+    for missed in reach.text_misses() {
+        let why: Option<str> = match missed { .Folder { why } => .Some(why.clone()), .File { path, layer, why } => if is_read(path, own) && in_language(layers, layer, path, own) { .Some(why.clone()) } else { .None } }
+        if why is .Some(told) && !withheld.contains("") { withheld.insert("", "the text is not recorded: $told") }
+    }
+    for (layer, keys) in unproven.entries_cloned() {
+        let name = layers.layer(layer).name()
+        let why: str = if layers.unproven_layer(layer) is .Some(told) { told.to_owned() } else { "" }
+        keys.for_each { key =>
+            if !withheld.contains(key) { withheld.insert(key.clone(), "the text $key is withheld: $name defines it, and $why") }
+        }
+        refused.push("${keys.len()} texts that $name defines are withheld: $why")
+    }
+    finish_files(move gathered, own, move logged, move refused, move duplicates, withheld)
+}
+
+/// Only the original keys take part in the join. The first plain entry wins within its file, or the last
+/// replacement. A matching digest permits us to fill in its value from the installed file.
+priv struct Recovered { texts: FileTexts, same: Set<str> }
+priv fn recovered(layers: content.layers.Layers, file: content.layers.NameSource, language: str) -> Recovered needs { content.Reading } {
+    let replaces = in_replace(file.path)
+    let today: Map<str, str> = Map.new()
+    if file.comparable && !file.definitions.marks.is_empty() && (try layers.read_copy(file.layer, file.path)) is .Ok(bytes) {
+        for (key, value) in parse_file(bytes, language).entries {
+            if replaces || !today.contains(key) { today.insert(key.clone(), value.clone()) }
+        }
+    }
+    let same: Set<str> = Set.new()
+    let entries: Vec<(str, str)> = []
+    for at in 0..file.definitions.keys.len() {
+        let key = file.definitions.keys[at]
+        let value = today.get_cloned(key) ?? ""
+        if today.contains(key) && at < file.definitions.marks.len() && content.layers.text_mark(value) == file.definitions.marks[at] {
+            let _ = same.insert(key.clone())
+        } else if replaces { let _ = same.remove(key) }
+        if !replaces { let _ = today.remove(key) }
+        entries.push((key.clone(), value))
+    }
+    Recovered { texts: FileTexts.of(ParsedFile { entries, logged: [], refused: [], headers: [] }), same }
+}
+
+/// Put the original keys of an unavailable file through the same join as those of
+/// a readable one. Only after the last replacement do we know which keys to omit.
+priv fn remaining(layers: content.layers.Layers, language: str) -> Localisation needs { content.Reading } fails { content.Failure } {
+    let content.layers.NameSources { files, missing } = layers.name_sources(.Texts)
+    // Only a later replacement counts whatever a layer had that nobody saw and that is gone.
+    if missing is .Some((above, _)) { files.retain { file => file.layer > above && in_replace(file.path) } }
+    files.sort_by { a, b => in_replace(a.path).cmp(in_replace(b.path)).then(a.layer.cmp(b.layer)).then(std.slice.cmp(a.path, b.path)) }
+    let copies: Vec<(u64, Vec<u8>)> = [(file.layer, file.path.clone()) for file in files if file.withheld is .None]
+    let kept = spoken(layers, copies, language)?
+    let rest = std.tasks.par_map_dynamic([at for at in 0..files.len() if files[at].withheld is .Some(_)], 1) { at => recovered(layers, files[at], language) }
+    kept.reverse()
+    rest.reverse()
+    let read: Vec<FileTexts> = Vec.with_capacity(files.len())
+    let admitted: Map<u64, Set<str>> = Map.new()
+    for file in files {
+        if file.withheld is .None {
+            read.push(std.Vec.pop(mut kept) ?? fail content.Failure.invalid("a text file was not read"))
+        } else {
+            let own = std.Vec.pop(mut rest) ?? fail content.Failure.invalid("a text file was not read")
+            if !own.same.is_empty() { admitted.insert(read.len(), own.same) }
+            read.push(own.texts)
+        }
+    }
+    let (logged, refused, duplicates): (Vec<str>, Vec<str>, Vec<str>) = ([], [], [])
+    let paths = [file.path.clone() for file in files]
+    let gathered = join_files(move read, paths, mut logged, mut refused, mut duplicates)?
+    let withheld: std.BTreeMap<str, str> = std.BTreeMap.new()
+    if missing is .Some((_, why)) { withheld.insert("", "Original name files are unknown: $why") }
+    for at in 0..gathered.rows.len() {
+        let file: view content.layers.NameSource = files[gathered.source[at].to_u64()]
+        if file.withheld is .Some(why) {
+            let row = gathered.rows[at]
+            let key = std.text.from_utf8_lossy(gathered.texts[row.0.to_u64()..row.1.to_u64()])
+            if admitted.get_view(gathered.source[at].to_u64()) is .Some(same) && same.contains(key) { continue }
+            withheld.insert(key.clone(), "The text $key from ${content.layers.display(file.path)} is withheld: $why")
+        }
+    }
+    finish_files(move gathered, language, move logged, move refused, move duplicates, withheld)
+}
+
+/// Each file is let go of as soon as its texts are among the others: a recording's texts take twenty megabytes.
+priv fn join_files(move read: Vec<FileTexts>, parts: [Vec<u8>], mut logged: Vec<str>, mut refused: Vec<str>, mut duplicates: Vec<str>) -> Gathered fails { content.Failure } {
+    let (bytes, count): (u64, u64) = (0, 0)
+    for file in read {
+        bytes += file.texts.len()
+        count += file.rows.len()
+    }
+    let gathered = Gathered.room_for(bytes, count)?
+    let number: u64 = 0
+    for file in move read {
+        let shown = std.text.from_utf8_lossy(parts[number])
+        for line in file.logged { logged.push("$shown:$line") }
+        for line in file.refused { refused.push("$shown:$line") }
+        // The first plain file counts, and over it the last of a `replace` folder. Those lie behind the plain ones.
+        for (key, first) in gathered.add(file.texts, file.rows, number.to_u32(), in_replace(parts[number])) { duplicates.push("$key ${std.text.from_utf8_lossy(parts[first.to_u64()])} $shown") }
+        number += 1
+    }
+    gathered
+}
+priv fn finish_files(move gathered: Gathered, own: str, move logged: Vec<str>, move refused: Vec<str>, move duplicates: Vec<str>, withheld: std.BTreeMap<str, str>) -> Localisation {
+    if withheld.len() > 0 {
+        let gone: std.BTreeSet<str> = std.BTreeSet.new()
+        withheld.for_each { key, _ => let _ = gone.insert(key.clone()) }
+        gathered.leave_out(gone)
+    }
+    let out = gathered.finish(own)
+    out.logged = logged
+    out.refused = refused
+    out.duplicates = duplicates
+    out.withheld = withheld.entries_cloned()
+    out
+}
+priv fn add_keys(mut unproven: std.BTreeMap<u64, std.BTreeSet<str>>, layer: u64, read: FileTexts) {
+    let keys = unproven.remove(layer) ?? std.BTreeSet.new()
+    let at: u64 = 0
+    for (key, value) in read.rows {
+        let _ = keys.insert(read.texts[at..at + key.to_u64()].clone())
+        at += key.to_u64() + value.to_u64()
+    }
+    unproven.insert(layer, keys)
+}
+/// Whether a file may have texts of the language: it says so, it says nothing, or it cannot be read.
+priv fn in_language(layers: content.layers.Layers, layer: u64, path: [u8], language: str) -> bool needs { content.Reading } {
+    let bytes = layers.read_unproven(layer, path) catch { content.Failure { .. } => return true }
+    let headers = parse_file(bytes, language).headers
+    headers.is_empty() || headers.contains("l_$language")
+}
+
+/// The language the game shows for the player's setting: the one asked for, or the first the game has.
+pub fn selected_language(layers: content.layers.Layers, requested: Option<str>) -> str needs { content.Reading } fails { content.Failure } {
+    let bytes = layers.read(LANGUAGE_LIST) catch { failure => fail content.map.movement.within(failure, LANGUAGE_LIST) }
+    let parsed = parse_file(bytes, "")
+    let declared: Vec<str> = []
+    for header in parsed.headers { if header.starts_with("l_") && header.len() > 2 { declared.push(header[2..].clone()) } }
+    if declared.is_empty() { fail content.Failure.content("$LANGUAGE_LIST declares no language${if parsed.logged.len() > 0 { " (line ${parsed.logged[0]})" } else { "" }}") }
+    if requested is .Some(wanted) { for name in declared { if wanted == "l_$name" { return name.clone() } } }
+    declared[0].clone()
+}

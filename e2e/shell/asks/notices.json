@@ -1,0 +1,22 @@
+{
+ "about": "Notices wait behind a button of the header and are listed under it; only a save that failed stays in view",
+ "from": ["acceptance.rs notices_wait_behind_a_top_bar_icon_and_list_in_its_popover"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"write": "$(config)/pages.json", "text": "{\"version\":99,\"document\":{}}"},
+  {"folder": "$(config)/settings.json"},
+  {"check": ["light = changed(defaults.settings, 'appearance.scheme', 'Light')"]},
+  {"play": [1, {"app": {"Settings": "$(light)"}}, 1, "settle", 1, {"opened": "$(campaign)"}, 5, {"snapshot": "closed"}, {"press": "Notices"}, 5], "ends": 1,
+   "so": [
+    "said.startswith('battleplan: BattlePlan closed, but its last save failed')",
+    "failed = lambda seen: int(seen.app.writes.settings.state == 'failed')",
+    "len(notices(it)) + failed(it) >= 3",
+    "shown_of = lambda seen, titles: len([1 for part in seen.accessibility if part.label in titles])",
+    "titles = ('Settings Not Restored', 'Pages Not Restored', 'Settings Not Saved')",
+    "shown_of(closed, titles[:2]) == 0 and shown_of(closed, titles[2:]) == failed(closed)",
+    "icon = scaled(closed, box(closed, 'Notices'))",
+    "drawn = [each.shown for each in closed.dashboard.widgets if each.hidden is False]",
+    "len(drawn) > 0 and all(not overlap(icon, place) and icon[3] <= place[1] for place in drawn)",
+    "shown_of(it, titles) >= 3"]}
+ ]
+}

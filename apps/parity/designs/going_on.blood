@@ -1,0 +1,75 @@
+/// GOING: an hour that goes on from the one before against one that is read alone, table by table, without any window.
+namespace parity_designs
+
+/// What a table of the frame holds, as a number.
+priv fn table_told(frame: record.derive.Frame, table: record.tables.Table) -> str {
+    let .Some(held) = frame.table(table) else { return "none" }
+    let words = std.bytes.Bytes.new()
+    words.push_str(match held.stand { .Complete => "whole", .Truncated { missing } => "lacks $missing", .Unavailable { reason } => reason.clone(), .NotRecorded { .. } => "not recorded" })
+    words.push_str(" ${held.mask} ${held.sampled ?? 0}")
+    let columns = table.columns()
+    for key in held.keys {
+        words.push_str("\n${key.high} ${key.low}")
+        let .Some(spot) = frame.spot(table, key) else { continue }
+        for column in 0..columns.len() {
+            if held.mask >> column & 1 == 0 { continue }
+            match spot.state(column) {
+                .Value => if columns[column].kind.is_number() { words.push_str(" ${spot.number(column)}") } else {
+                    words.push_str(" #${spot.bytes(column).len()} ")
+                    words.push_bytes(spot.bytes(column))
+                }
+                .Missing => words.push_str(" -")
+                .Unrecorded => words.push_str(" ?")
+                .Absent => words.push_str(" .")
+            }
+        }
+    }
+    digest(std.text.from_utf8_lossy(words.view_of()))
+}
+/// The kinds of windows with the tables that they read, and whether their scripts can ask all others.
+priv struct Going { name: str, wanted: Vec<record.derive.Wanted>, reach: script.triggers.Reach, own: script.triggers.HourWorld, last: Vec<(record.tables.Table, str)>, changed: std.BTreeSet<str> }
+priv fn Going.new(name: str, reads: [record.derive.Reads], reach: script.triggers.Reach) -> Going { Going { name: name.clone(), wanted: record.derive.gathered(reads), reach, own: script.triggers.HourWorld.nothing(), last: [], changed: std.BTreeSet.new() } }
+
+/// `hours`: in this order. Says what is not the same, and which tables were another one at some hour, so that anybody sees what the comparison could have found.
+fn go_on(bench: Bench, hours: Vec<i32>) needs { All } fails { Broken } {
+    let teams = map.windows.host.WindowView { sub_view: .Some("{\"menu\":{\"Teams\":{\"sort\":null}}}") }
+    let kinds: Vec<Going> = [
+        Going.new("traits", map.windows.organisation.Tab.reads(.Traits), .OwnTables), Going.new("history", map.windows.organisation.Tab.reads(.History), .OwnTables), Going.new("policy", map.windows.organisation.Tab.reads(.Policy), .OwnTables)
+        Going.new("design", map.windows.equipment.reads_of(map.windows.host.WindowView {}) catch { why => fail Broken { why: why.why() } }, .AllTables)
+        Going.new("teams", map.windows.equipment.reads_of(teams) catch { why => fail Broken { why: why.why() } }, .AllTables)
+    ]
+    let faults: u64 = 0
+    for hour in hours {
+        let .At(at) = bench.line.place(hour) else { continue }
+        for kind in mut kinds {
+            // Scripts look at everything that they can: every table's rows are made.
+            kind.own.expect(script.triggers.TABLES)
+            let wanted = kind.wanted.clone()
+            let reach = kind.reach
+            kind.own.bring(bench.on, bench.kept, wanted, reach, at)
+            let alone = kind.own.anew()
+            alone.bring(bench.on, bench.kept, kind.wanted, kind.reach, at)
+            let now: Vec<(record.tables.Table, str)> = []
+            for table in kind.wanted { now.push((table.table, table_told(kind.own.tables.frame, table.table))) }
+            for (table, told) in now {
+                if told != table_told(alone.tables.frame, table) {
+                    faults += 1
+                    std.sys.Stdio.eprintln("NOT THE SAME: ${kind.name} at $hour, ${table.name()}")
+                }
+                if std.slice.any(kind.last, { own => own.0 == table && own.1 != told }) { let _ = kind.changed.insert(table.name()) }
+            }
+            if kind.own.world.rows != alone.world.rows {
+                faults += 1
+                std.sys.Stdio.eprintln("NOT THE SAME: ${kind.name} at $hour, the rows of the scripts")
+            }
+            kind.last = now
+        }
+    }
+    for at in 0..kinds.len() {
+        let kind: view Going = kinds[at]
+        let names: Vec<str> = []
+        kind.changed.for_each { name => names.push(name.clone()) }
+        std.sys.Stdio.eprintln("${kind.name}: ${names.len()} of ${kind.wanted.len()} tables were another one at some hour: ${std.text.join(names, " ")}")
+    }
+    std.sys.Stdio.eprintln("${hours.len()} hours, $faults differences")
+}

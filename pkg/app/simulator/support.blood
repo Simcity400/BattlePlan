@@ -1,0 +1,204 @@
+/// Two editors: a country's air wings, and what else a side has at sea and in the air around the battle.
+namespace app.simulator
+
+priv const ADD_PLANES: str = "Add Planes"
+priv const CARGO: str = "Cargo"
+priv const NO_PLANES: str = "No planes. Carrier planes fly from this country\u{2019}s carriers; land-based planes join from outside."
+
+// What is changed.
+
+@derive(Copy, Eq)
+enum WingStat { NavalAttack, NavalTargeting, AirAttack, AirDefence, Agility, Speed, SurfaceDetection, SubmarineDetection }
+priv const WING_STATS: [(WingStat, str); 8] = [
+    (.NavalAttack, "Naval Attack"), (.NavalTargeting, "Naval Targeting"), (.AirAttack, "Air Attack"), (.AirDefence, "Air Defence"), (.Agility, "Agility"), (.Speed, "Speed"), (.SurfaceDetection, "Surface Detection")
+    (.SubmarineDetection, "Submarine Detection")
+]
+priv fn WingStat.of(stat: WingStat, group: naval.setup.AirGroup) -> i64 {
+    match stat {
+        .NavalAttack => group.strike_attack
+        .NavalTargeting => group.strike_targeting
+        .AirAttack => group.air_attack
+        .AirDefence => group.air_defence
+        .Agility => group.agility
+        .Speed => group.speed
+        .SurfaceDetection => group.surface_detection
+        .SubmarineDetection => group.submarine_detection
+    }
+}
+priv fn WingStat.set(stat: WingStat, mut group: naval.setup.AirGroup, to: i64) {
+    match stat {
+        .NavalAttack => group.strike_attack = to
+        .NavalTargeting => group.strike_targeting = to
+        .AirAttack => group.air_attack = to
+        .AirDefence => group.air_defence = to
+        .Agility => group.agility = to
+        .Speed => group.speed = to
+        .SurfaceDetection => group.surface_detection = to
+        .SubmarineDetection => group.submarine_detection = to
+    }
+}
+/// `Aboard`, `Ace`: the entries of the list, nothing for the first. `FirstChance`: it no longer joins when it was recorded to.
+enum WingChange { Count, Stat(WingStat), Aboard(Vec<Option<str>>), Ace(Vec<Option<str>>), Night, Through, FirstChance }
+fn WingChange.change(own: WingChange, mut group: naval.setup.AirGroup, one: app.menus.Heard) {
+    let (at, number) = (place_in(one), number_in(one))
+    match own {
+        .Count => if number is .Some(planes) { group.planes = planes.to_i32() }
+        .Stat(stat) => if number is .Some(to) { stat.set(mut group, naval.setup.wording.of_whole(to)) }
+        .Aboard(all) => if at is .Some(i) && i < all.len() { group.aboard = all[i].clone() }
+        .Ace(all) => if at is .Some(i) && i < all.len() { group.ace = all[i].clone() }
+        .Night => if number is .Some(share) { group.night_penalty = 0i64.wrapping_sub(naval.setup.wording.of_shares(share)) }
+        .Through => if number is .Some(share) {
+            group.getting_through = naval.setup.wording.of_shares(share)
+            group.let_in = .None
+            group.intercepted = []
+        }
+        // The first entry is that it stays as it was recorded.
+        .FirstChance => if at == .Some(1) {
+            group.joins = .None
+            group.leaves = .None
+            group.let_in = .None
+            group.intercepted = []
+        }
+    }
+}
+/// `Convoys`: how many merchant ships are in a group of a country. `Cargo`: what all of a country's carry.
+enum SituationChange { Convoys { nation: u64, group: u64 }, Dominance, Radar, AirSuperiority, Mines, Codes, Cargo(u64) }
+/// `side`: whose view it is. Shares of the sea and the lead in codes are kept as the user's own side sees them.
+fn SituationChange.change(own: SituationChange, mut setup: naval.setup.Setup, side: u64, one: app.menus.Heard) {
+    if own is .Cargo(nation) {
+        let .Some(at) = place_in(one) else { return }
+        if at >= naval.setup.Cargo.ALL.len() || nation >= setup.sides[side].nations.len() { return }
+        for i in 0..setup.sides[side].nations[nation].convoys.len() { setup.sides[side].nations[nation].convoys[i].cargo = naval.setup.Cargo.ALL[at] }
+        return
+    }
+    let .Some(number) = number_in(one) else { return }
+    let share = naval.setup.wording.of_shares(number)
+    match own {
+        .Convoys { nation, group } => {
+            if nation >= setup.sides[side].nations.len() { return }
+            if setup.sides[side].nations[nation].convoys.is_empty() { setup.sides[side].nations[nation].convoys.push(naval.setup.Convoys { count: 0, arrives: 0, cargo: .Trade }) }
+            if group < setup.sides[side].nations[nation].convoys.len() { setup.sides[side].nations[nation].convoys[group].count = number.to_u32() }
+        }
+        .Dominance => setup.conditions.dominance = held_by(side, share)
+        .Codes => setup.conditions.decryption = led_by(side, share)
+        .Radar => setup.sides[side].radar = share
+        .AirSuperiority => setup.sides[side].air_superiority = share
+        .Mines => setup.sides[side].mines = share
+        .Cargo(_) => {}
+    }
+}
+/// A share of the sea as a side sees it, and back.
+fn held_by(side: u64, share: i64) -> i64 { if side == 0 { share } else { naval.setup.SCALE.wrapping_sub(share) } }
+/// The same for a lead.
+fn led_by(side: u64, share: i64) -> i64 { if side == 0 { share } else { 0i64.wrapping_sub(share) } }
+
+// Air wings.
+
+priv fn role_of(group: naval.setup.AirGroup) -> str { naval.setup.wording.wing(group.carrier, group.patrol, group.fighter) }
+/// The names of a country's carriers for a list of rows of this height, or none for more of them than such a list can tell apart: behind 2 to
+/// the 24 points two rows lie at one place. A code can ask for billions, and that is known here before a name is made.
+fn carriers_listed(carriers: naval.setup.CarrierNames, row_height: f32) -> Option<Vec<str>> {
+    if carriers.count.to_f64() * row_height.max(1.0f32).to_f64() > 16_777_216.0 { return .None }
+    .Some([carriers.name(at) for at in 0..carriers.count])
+}
+fn SimulatorPage.planes(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk, side: u64) needs { draw.text.Measure } {
+    let .Some(at) = page.nations(mut m, desk, side) else { return }
+    let key = page_part("planes").child((side, at))
+    let held: view Vec<naval.setup.AirGroup> = desk.setup.sides[side].nations[at].planes
+    if held.is_empty() { empty(mut m, NO_PLANES) }
+    for row in 0..held.len() { page.wing(mut m, desk, key.child(row), Spot { side, nation: at, item: row }, held[row]) }
+    line_across(mut m)
+    let list = added(ADD_PLANES, ["${plane.item.name} \u{b7} ${role_of(plane.group)}" for plane in desk.catalogue.planes], m.kit.c.simulator_select_width, "Search Planes")
+    padded(mut m, { mut m => m.row(m.kit.c.button_gap, { mut m => page.changes(m.select(key.child("add"), list), .AddWing(Spot { side, nation: at })) }) })
+}
+priv fn SimulatorPage.wing(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk, key: draw.marks.Key, spot: Spot, group: naval.setup.AirGroup) needs { draw.text.Measure } {
+    let unfold = key.child("open")
+    let is_open = page.is_unfolded(unfold, false)
+    let art: Option<value.Art> = if desk.catalogue.plane(group) is .Some(plane) { art_of(plane.item.icon, group.name) } else { .None }
+    let flown = if group.aboard is .Some(ship) { "${role_of(group)} \u{b7} $ship" } else { role_of(group) }
+    pictured_line(mut m, spot.item == 0, art, .Plane, group.name, flown) { mut m =>
+        page.steps(stepper(mut m, key.child("count"), "${group.name} Count", group.planes.to_f64(), naval.setup.wording.PLANES), .Wing(spot, .Count))
+        page.on(sliders_button(mut m, unfold, "Stats Of ${group.name}", is_open), .Fold)
+        page.changes(trash_button(mut m, key.child("remove"), "Remove ${group.name}"), .DropWing(spot))
+    }
+    if is_open { padded(mut m, { mut m => page.wing_stats(mut m, desk, key, spot, group) }) }
+}
+/// A list of names behind one entry that means none of them.
+priv fn SimulatorPage.wing_list(mut page: SimulatorPage, mut m: app.menus.Menu, key: draw.marks.Key, label: str, nobody: str, named: Vec<(str, str)>, current: Option<str>) -> Vec<Option<str>> needs { draw.text.Measure } {
+    let keys: Vec<Option<str>> = [.None]
+    let names: Vec<str> = [nobody.clone()]
+    for own in named {
+        keys.push(.Some(own.0.clone()))
+        names.push(own.1.clone())
+    }
+    let list = listed(m, label, names, keys.find_index({ own => own == current }))
+    m.labelled_part(label, { mut m => { let _ = m.select(key, list) } })
+    keys
+}
+priv fn SimulatorPage.wing_stats(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk, key: draw.marks.Key, spot: Spot, group: naval.setup.AirGroup) needs { draw.text.Measure } {
+    if group.carrier {
+        let nation: view naval.setup.Nation = desk.setup.sides[spot.side].nations[spot.nation]
+        let carriers = nation.carrier_names(desk.catalogue)
+        let named = carriers_listed(carriers, m.kit.menu.row_height)
+        // The chosen one stays in the list, so that it can be given up.
+        let own: Vec<str> = if named is .Some(all) { all.clone() } else if group.aboard is .Some(ship) { [ship.clone()] } else { [] }
+        let ships = page.wing_list(mut m, key.child("aboard"), "Carrier", "Any Carrier", [(name.clone(), name.clone()) for name in own], group.aboard)
+        if named is .None { m.note("${carriers.count} carriers are too many to list.") }
+        page.changes(key.child("aboard"), .Wing(spot, .Aboard(ships)))
+    }
+    if !group.patrol {
+        let known = [(ace.item.key.clone(), ace.item.name.clone()) for ace in desk.catalogue.aces if ace.fighter == group.fighter]
+        let aces = page.wing_list(mut m, key.child("ace"), "Ace", "No Ace", known, group.ace)
+        page.changes(key.child("ace"), .Wing(spot, .Ace(aces)))
+    }
+    for own in WING_STATS { m.labelled_part(own.1, { mut m => page.steps(stepper(mut m, key.child(own.1), own.1, naval.setup.wording.whole(own.0.of(group)), naval.setup.wording.PLANE_STAT), .Wing(spot, .Stat(own.0))) }) }
+    if !group.fighter && !group.carrier && !group.patrol {
+        let night = 0i64.wrapping_sub(group.night_penalty)
+        m.labelled("Night Flying", .Some("How much of the dark its radar makes up for in finding the battle."), { mut m => page.steps(percent(mut m, key.child("night"), "Night Flying", night), .Wing(spot, .Night)) })
+        if group.joins is .Some(_) {
+            let ways = listed(m, "Joins", [naval.setup.wording.RECORDED, naval.setup.wording.FIRST_CHANCE], .Some(0))
+            m.labelled("Joins", .Some("When this wing enters the battle, and when it stops attacking."), { mut m => page.changes(m.select(key.child("joins"), ways), .Wing(spot, .FirstChance)) })
+        }
+    }
+    if group.fighter { return }
+    m.labelled("Getting Through", .Some("The share of a strike that enemy fighters over the region do not stop."), { mut m => page.steps(percent(mut m, key.child("through"), "Getting Through", group.getting_through), .Wing(spot, .Through)) })
+}
+
+// The sea and the air around the battle.
+
+fn SimulatorPage.situation(mut page: SimulatorPage, mut m: app.menus.Menu, desk: Desk, side: u64) needs { draw.text.Measure } {
+    let key = page_part("situation").child(side)
+    let held: view naval.setup.Side = desk.setup.sides[side]
+    let has_allies = held.nations.len() > 1
+    section(mut m, "In The Battle", "")
+    for at in 0..held.nations.len() {
+        // A country without convoys has one empty group, so that some can be added.
+        let groups = held.nations[at].convoys.clone()
+        if groups.is_empty() { groups.push(naval.setup.Convoys { count: 0, arrives: 0, cargo: .Trade }) }
+        for row in 0..groups.len() {
+            let plain = naval.setup.wording.convoys(groups[row])
+            let name = if has_allies { "${desk.country(held.nations[at].tag)} $plain" } else { plain }
+            noted_line(mut m, at == 0 && row == 0, name, "Merchant ships in the fight.", { mut m => page.steps(slider(mut m, key.child(("convoys", at, row)), name, groups[row].count.to_f64(), naval.setup.wording.CONVOYS, ""), .Situation(side, .Convoys { nation: at, group: row })) })
+        }
+    }
+    let conditions: view naval.setup.Conditions = desk.setup.conditions
+    page.situation_share(mut m, key, held.nations.is_empty(), "Naval Dominance", "The side with more than half controls the region: its ships recover faster and some are saved from sinking.", held_by(side, conditions.dominance), side, .Dominance)
+    line_across(mut m)
+    section(mut m, "While The Fleets Search", "These have no effect once a battle has begun")
+    page.situation_share(mut m, key, true, "Radar Cover", "Helps find the enemy.", held.radar, side, .Radar)
+    page.situation_share(mut m, key, false, "Air Superiority", "This side\u{2019}s hold on the sky over the region.", held.air_superiority, side, .AirSuperiority)
+    page.situation_share(mut m, key, false, "Mines Laid", "Damage enemy ships while they search.", held.mines, side, .Mines)
+    let lead = naval.setup.wording.shares(led_by(side, conditions.decryption)).round()
+    noted_line(mut m, false, "Codebreaking Lead", "Above zero this side reads more of the enemy\u{2019}s messages.", { mut m => page.steps(slider(mut m, key.child("codes"), "Codebreaking Lead", lead, naval.setup.wording.LEAD, "%"), .Situation(side, .Codes)) })
+    for at in 0..held.nations.len() {
+        let merchants = held.nations[at].merchants()
+        if merchants.is_empty() { continue }
+        let name = if has_allies { "${desk.country(held.nations[at].tag)} $CARGO" } else { CARGO }
+        let list = listed(m, name, [own.name() for own in naval.setup.Cargo.ALL], naval.setup.Cargo.ALL.find_index({ own => own == merchants[0].cargo }))
+        noted_line(mut m, false, name, "Raiders look for troops and invasions first, and close in on them much faster.", { mut m => page.changes(m.select(key.child(("cargo", at)), list), .Situation(side, .Cargo(at))) })
+    }
+}
+priv fn SimulatorPage.situation_share(mut page: SimulatorPage, mut m: app.menus.Menu, key: draw.marks.Key, is_first: bool, label: str, note: str, share: i64, side: u64, move own: SituationChange) needs { draw.text.Measure } {
+    noted_line(mut m, is_first, label, note, { mut m => { let _ = percent(mut m, key.child(label), label, share) } })
+    page.steps(key.child(label), .Situation(side, own))
+}

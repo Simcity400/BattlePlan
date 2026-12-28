@@ -1,0 +1,120 @@
+namespace facts.world
+
+/// A map of three provinces, two in region 16 and one in region 18.
+priv fn small_map() -> game.weather.temperature.Content {
+    let provinces: Vec<game.weather.temperature.Province> = [game.weather.temperature.Province { active: true, neighbours: [], area: .Some(area), terrain: .Ok(.None) } for area in [16u32, 18, 16]]
+    game.weather.temperature.Content { provinces, periods: std.BTreeMap.new(), settings: game.weather.temperature.Settings { variation: 0, max_change: 0, smoothing: 0, change_smoothing: 0, provinces_per_update: 1, terrain: [] } }
+}
+/// An old recording: the temperature of the hour and nothing else.
+priv fn hourly(degrees: [i64], stand: facts.kit.Stand) -> facts.kit.TableAt {
+    let fields: [facts.kit.Field; 5] = [PROVINCE_TEMPERATURE[0], PROVINCE_TEMPERATURE[1], PROVINCE_TEMPERATURE[2], PROVINCE_TEMPERATURE[3], TEMPERATURE_PASS]
+    let keyed: Vec<(record.file.Key, Vec<facts.kit.Made>)> = [(facts.kit.key(0, at), [facts.kit.Made.Number(degrees[at]), facts.kit.Made.Unrecorded, facts.kit.Made.Unrecorded, facts.kit.Made.Unrecorded, facts.kit.Made.Unrecorded]) for at in 0..degrees.len()]
+    facts.kit.made_table(fields, stand, keyed)
+}
+/// Walks through hours as `find_temperatures` does it, but for reading them.
+priv fn walked(hours: [(i32, facts.kit.TableAt)], through: i32, content: Result<game.weather.temperature.Content, value.missing.Missing>) -> Temperatures {
+    let of = AreaPlan.of(content)
+    let walk = RegionWalk.new(of, hours[0].0)
+    let past = facts.sweep.Past.starting([hours[0].1.clone()])
+    let out = facts.kit.Points.new(hours[0].0, through, .None)
+    for (hour, table) in hours {
+        past.becomes(hour, hours[0].0, [table.clone()])
+        walk.put_lines(facts.all.Found.nothing(0), facts.all.Entry { brought: .Nothing, lost: false }, mut past, mut out)
+    }
+    walk.fill_to(through + 1)
+    let found = Temperatures { run: 0, first: hours[0].0, areas: of.areas.clone(), walks: [], dark: [], reasons: [] }
+    found.take(move walk)
+    found
+}
+priv fn degrees_at(found: Temperatures, hour: i32) -> Option<Vec<i64>> {
+    provide { facts.kit.Plain(.Ok(12)) } {
+        let answer = temperatures(record.file.RunHour { run: 0, hour }, found)
+        if answer.missing is .Some(_) { .None } else { .Some(answer.figures[TEMPERATURE].units.clone()) }
+    }
+}
+
+test "a region has the mean of its provinces, cut to a whole number" {
+    let found = walked([(10, hourly([5, -100, 2], .Complete)), (12, hourly([-6, -100, 1], .Complete)), (13, hourly([-6, -100, 1], .InPart))], 14, .Ok(small_map()))
+    assert degrees_at(found, 10) == .Some([3, -100]) && degrees_at(found, 11) == .Some([3, -100]) && degrees_at(found, 12) == .Some([-2, -100])
+    assert degrees_at(found, 13) is .None && degrees_at(found, 14) is .None && degrees_at(found, 15) is .None && degrees_at(found, 9) is .None
+    let out = facts.kit.Points.new(10, 12, .None)
+    found.draw(10, 12, [18], mut out)
+    assert out.rows([.Decimal(5)], record.file.RunHour { run: 0, hour: 12 }).figures[0].units == [-2]
+}
+test "without the game's files, or with those of another map, nothing is told" {
+    let hours: Vec<(i32, facts.kit.TableAt)> = [(10, hourly([5, -100, 2], .Complete))]
+    let unread = walked(hours, 10, .Err(value.missing.Missing.whole("no files")))
+    assert unread.place_of(10) is .Err(why) && why.why == "no files"
+    let shorter = walked([(10, hourly([5, -100], .Complete))], 10, .Ok(small_map()))
+    assert shorter.place_of(10) is .Err(other) && other.why == "the weather content has 3 provinces, the recording 2"
+}
+test "hours before the content was there say why, and the others are told" {
+    let of = AreaPlan.of(.Ok(small_map()))
+    let found = Temperatures { run: 0, first: 10, areas: of.areas.clone(), walks: [], dark: [], reasons: [] }
+    for (first, last, plan) in [(10i32, 11i32, AreaPlan.unknown(of.areas, value.missing.Missing.whole("not read yet"))), (12, 13, of)] {
+        let walk = RegionWalk.new(plan, first)
+        let table = hourly([5, -100, 2], .Complete)
+        let past = facts.sweep.Past.starting([table.clone()])
+        let out = facts.kit.Points.new(first, last, .None)
+        past.becomes(first, first, [table])
+        walk.put_lines(facts.all.Found.nothing(0), facts.all.Entry { brought: .Nothing, lost: false }, mut past, mut out)
+        walk.fill_to(last + 1)
+        found.take(move walk)
+    }
+    assert found.place_of(11) is .Err(why) && why.why == "not read yet"
+    assert degrees_at(found, 12) == .Some([3, -100]) && degrees_at(found, 13) == .Some([3, -100]) && degrees_at(found, 14) is .None
+}
+test "the game's files say the weather where the recorder did not know the table, and not where it could not read them" {
+    let told: Vec<bool> = []
+    for (stand, in_run) in [(facts.kit.Stand.Unavailable, false), (.Unavailable, true), (.InPart, true), (.NotRecorded, true)] {
+        told.push(is_for_files(facts.kit.TableAt { is_in_run: in_run, ..facts.kit.TableAt.nothing(facts.kit.TEMPERATURE_CONTENT.id, stand) }))
+    }
+    assert told == [true, false, false, true]
+}
+test "the temperatures of a run that grew go on where they stood, and are those that would be found anew" {
+    let of = AreaPlan.of(.Ok(small_map()))
+    let tables: Vec<(i32, facts.kit.TableAt)> = [(10, hourly([5, -100, 2], .Complete)), (12, hourly([-6, -100, 1], .Complete)), (13, hourly([-6, -100, 1], .InPart)), (14, hourly([7, 0, 7], .Complete))]
+    // From hour to hour, as `find_temperatures` cuts them.
+    let walk_of: Vec<Temperatures> = []
+    for (cuts, start) in [([(10i32, 11i32), (12, 12)], 10i32), ([(12, 14), (12, 14)], 12), ([(10, 11), (12, 14)], 10)] {
+        let found = Temperatures { run: 0, first: start, areas: of.areas.clone(), walks: [], dark: [], reasons: [] }
+        for at in 0u64..2 {
+            let (first, last) = cuts[at]
+            if at == 1 && cuts[0] == cuts[1] { continue }
+            let walk = RegionWalk.new(of, first)
+            let past = facts.sweep.Past.starting([tables[0].1.clone()])
+            let out = facts.kit.Points.new(first, last, .None)
+            for (hour, table) in tables {
+                if hour < first || hour > last { continue }
+                past.becomes(hour, first, [table.clone()])
+                walk.put_lines(facts.all.Found.nothing(0), facts.all.Entry { brought: .Nothing, lost: false }, mut past, mut out)
+            }
+            walk.fill_to(last + 1)
+            found.take(move walk)
+        }
+        walk_of.push(move found)
+    }
+    let (shorter, more, anew) = (walk_of[0].clone(), walk_of[1].clone(), walk_of[2].clone())
+    assert shorter.goes_on_at() == 12 && degrees_at(shorter, 14) is .None && !more.begins_at(10)
+    assert shorter.go_on(more.clone())
+    for hour in 9i32..16 { assert degrees_at(shorter, hour) == degrees_at(anew, hour) }
+    assert degrees_at(shorter, 13) is .None && degrees_at(shorter, 14) == .Some([7, 0]) && shorter.dark == anew.dark && shorter.memory() == anew.memory()
+    // Those of other regions, and hours that would leave a hole, are not put behind it.
+    assert !shorter.go_on(Temperatures { areas: [16], ..more.clone() }) && !shorter.go_on(Temperatures { first: 20, ..more.clone() })
+}
+
+test "one hour of a long run is worked out alone, and hours that lie outside of the run are none" {
+    let (starts, through) = ([0i32, 5_000].to_vec(), 60_000i32)
+    assert stretches_in(starts, through, (59_999, 59_999)) == [Stretch { first: 59_999, last: 59_999, plan: 1 }]
+    assert stretches_in(starts, through, (4_990, 5_010)) == [Stretch { first: 4_990, last: 4_999, plan: 0 }, Stretch { first: 5_000, last: 5_010, plan: 1 }]
+    assert stretches_in(starts, through, (60_001, 60_024)).is_empty() && stretches_in(starts, through, (0, through)).len() == 30
+}
+test "point 33: partly recorded temperature content refuses as in_part and never falls back to files" {
+    let table = facts.kit.TableAt { is_in_run: true, ..facts.kit.TableAt.nothing(facts.kit.TEMPERATURE_CONTENT.id, .InPart) }
+    let tables = facts.kit.Tables { hour: 10, held: [table] }
+    let got: Result<game.weather.temperature.Content, value.missing.Missing> = provide { facts.kit.Plain(.Ok(12)) } { temperature_content_or_missing(tables) }
+    assert got is .Err(refusal) && refusal.in_part
+    let hours: Vec<(i32, facts.kit.TableAt)> = [(10, hourly([5, -100, 2], .Complete))]
+    let walk = walked(hours, 10, got)
+    assert walk.place_of(10) is .Err(why) && why.in_part
+}

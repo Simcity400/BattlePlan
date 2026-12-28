@@ -1,0 +1,59 @@
+/// The temperature of every province, worked out as the game does it from the last whole reading.
+namespace record.tables.domains.weather.temperature
+
+/// The content as a recording keeps it.
+pub fn facts_of(content: game.weather.temperature.Content) -> record.tables.domains.weather.TemperatureFacts {
+    let regions: Vec<record.tables.domains.weather.TemperatureFactRegion> = []
+    content.periods.for_each { area, periods => regions.push(match periods {
+        .Ok(list) => record.tables.domains.weather.TemperatureFactRegion {
+            area
+            periods: [record.tables.domains.weather.TemperatureFactPeriod { start: period.start, end: period.end, minimum: period.minimum, maximum: period.maximum } for period in list]
+            refusal: []
+        }
+        .Err(why) => record.tables.domains.weather.TemperatureFactRegion { area, periods: [], refusal: std.bytes.of_str(why) }
+    }) }
+    record.tables.domains.weather.TemperatureFacts {
+        provinces: [record.tables.domains.weather.TemperatureFactProvince {
+            active: province.active
+            neighbours: province.neighbours.clone()
+            area: province.area
+            terrain: if province.terrain is .Ok(terrain) { terrain } else { .None }
+            terrain_refusal: if province.terrain is .Err(why) { std.bytes.of_str(why) } else { [] }
+        } for province in content.provinces]
+        regions
+        settings: record.tables.domains.weather.TemperatureFactSettings {
+            variation: content.settings.variation
+            max_change: content.settings.max_change
+            smoothing: content.settings.smoothing
+            change_smoothing: content.settings.change_smoothing
+            provinces_per_update: content.settings.provinces_per_update
+            terrain: [record.tables.domains.weather.TemperatureFactTerrain { terrain: modifier.terrain, value: modifier.value } for modifier in content.settings.terrain]
+        }
+    }
+}
+
+/// The content out of what a recording keeps of it.
+pub fn content_of(facts: record.tables.domains.weather.TemperatureFacts) -> game.weather.temperature.Content {
+    let periods: std.BTreeMap<u32, Result<Vec<game.time.weather_period.Period>, str>> = std.BTreeMap.new()
+    for area in facts.regions {
+        let list = [game.time.weather_period.Period { start: period.start, end: period.end, minimum: period.minimum, maximum: period.maximum } for period in area.periods]
+        periods.insert(area.area, if area.refusal.is_empty() { .Ok(list) } else { .Err(std.text.from_utf8_lossy(area.refusal)) })
+    }
+    game.weather.temperature.Content {
+        provinces: [game.weather.temperature.Province {
+            active: province.active
+            neighbours: province.neighbours.clone()
+            area: province.area
+            terrain: if province.terrain_refusal.is_empty() { .Ok(province.terrain) } else { .Err(std.text.from_utf8_lossy(province.terrain_refusal)) }
+        } for province in facts.provinces]
+        periods
+        settings: game.weather.temperature.Settings {
+            variation: facts.settings.variation
+            max_change: facts.settings.max_change
+            smoothing: facts.settings.smoothing
+            change_smoothing: facts.settings.change_smoothing
+            provinces_per_update: facts.settings.provinces_per_update
+            terrain: [game.weather.temperature.TerrainModifier { terrain: modifier.terrain, value: modifier.value } for modifier in facts.settings.terrain]
+        }
+    }
+}

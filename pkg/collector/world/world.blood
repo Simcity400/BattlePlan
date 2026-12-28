@@ -1,0 +1,11 @@
+/// The game throws its world away and builds another: a save is loaded, or the main menu is entered. The hooks of this
+/// folder see it, and C does the rest (`core_world_void`): the hour that nobody has read goes with its world, no mark
+/// vouches for anything any more, and whatever a reader carried is forgotten before the next capture. The rules are those
+/// of `world_lifetime.rs` and ADR 0106 in Rust.
+///
+/// - `world_reset`, `world_construct`: in the middle of the functions that empty the world's object and make a new one.
+/// - `world_delete`: the world's object is deleted. Its caller hands over registers that a C function would not keep.
+/// - `state_reload`, `straits_reload`: the map's states and straits are read again.
+///
+/// This family is essential: without it an hour of one campaign could be told as one of another.
+namespace collector.world

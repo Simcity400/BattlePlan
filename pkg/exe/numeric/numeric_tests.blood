@@ -1,0 +1,128 @@
+namespace exe.numeric
+
+priv const COUNT_LOOKUP: u32 = 0x1000
+priv const OTHER_LOOKUP: u32 = 0x1020
+priv const HANDLER: u32 = 0x1040
+priv const OTHER_HANDLER: u32 = 0x1050
+priv const DISPATCHER: u32 = 0x1100
+priv const INITIALIZER: u32 = 0x1200
+priv const CONSTRUCTORS: u32 = 0x1300
+priv const CALLBACK_CODE: u32 = 0x1400
+priv const READER: u32 = 0x1500
+priv const ROWS: u32 = 0x3000
+priv const OTHER_ROWS: u32 = 0x3100
+priv const DESCRIPTORS: u32 = 0x3200
+priv const TEXTS: u32 = 0x3400
+priv const TABLES: u32 = 0x3600
+
+priv fn returning(at: u32) -> exe.synthetic_program.Code {
+    let code = exe.synthetic_program.Code.new(at)
+    code.ret()
+    code
+}
+priv fn lookup_code(at: u32, count: u8, rows: u32) -> exe.synthetic_program.Code {
+    let code = exe.synthetic_program.Code.new(at)
+    code.raw([0xc7, 0x01, count, 0, 0, 0])
+    code.rip([0x48, 0x8d, 0x05], rows)
+    code.ret()
+    code
+}
+test "a list belongs to the function that gets its number" {
+    let image = exe.synthetic_program.Synthetic.new()
+    image.function(lookup_code(COUNT_LOOKUP, 2, ROWS))
+    image.function(lookup_code(OTHER_LOOKUP, 1, OTHER_ROWS))
+    image.function(returning(HANDLER))
+    image.function(returning(OTHER_HANDLER))
+    let code = exe.synthetic_program.Code.new(DISPATCHER)
+    code.call(COUNT_LOOKUP)
+    code.raw([0x89, 0x44, 0x24, 0x20])
+    code.call(OTHER_LOOKUP)
+    code.raw([0x89, 0x44, 0x24, 0x24])
+    code.raw([0x44, 0x8b, 0x44, 0x24, 0x20])
+    code.raw([0x48, 0x8d, 0x54, 0x24, 0x30])
+    code.call(HANDLER)
+    code.raw([0x8b, 0x44, 0x24, 0x24])
+    code.raw([0x41, 0x89, 0xc0])
+    code.raw([0x48, 0x8d, 0x54, 0x24, 0x30])
+    code.call(OTHER_HANDLER)
+    code.ret()
+    image.function(code)
+    provide { std.tasks.PoolTasks } {
+        let program = image.program()?
+        let found = registries(program, [DISPATCHER + 5])?
+        assert found.len() == 2
+        assert found[0].count == 2 && found[0].table == ROWS && found[0].handlers.items_view() == [HANDLER][..]
+        assert found[1].count == 1 && found[1].table == OTHER_ROWS && found[1].handlers.items_view() == [OTHER_HANDLER][..]
+        assert (try registries(program, [])).is_err() && (try registries(program, [DISPATCHER, HANDLER])).is_err()
+    }
+}
+
+priv fn registering(ordinals: [u32]) -> exe.program.Program needs { std.tasks.Tasks } fails { exe.Invalid } {
+    let image = exe.synthetic_program.Synthetic.new()
+    let initializer = exe.synthetic_program.Code.new(INITIALIZER)
+    for i in 0..ordinals.len() {
+        let index = i.to_u32()
+        let constructor = CONSTRUCTORS + index * 0x20
+        let descriptor = DESCRIPTORS + index * 0x10
+        initializer.rip([0x48, 0x8d, 0x15], ROWS + index * 16)
+        initializer.raw([0x48, 0x8d, 0x4c, 0x24, 0x20])
+        initializer.call(constructor)
+        let code = exe.synthetic_program.Code.new(constructor)
+        code.raw([0x48, 0x89, 0xd3])
+        code.rip([0x0f, 0x10, 0x05], descriptor)
+        code.raw([0x0f, 0x11, 0x03])
+        code.ret()
+        image.function(code)
+        image.words(TEXTS + index * 0x20, "synthetic_property_$i")
+        image.pointer(descriptor, TEXTS + index * 0x20)
+        image.put_u64_le(descriptor + 8, ordinals[i].to_u64())
+    }
+    initializer.ret()
+    image.function(initializer)
+    image.program()?
+}
+priv fn registry_of(count: u32) -> Registry { Registry { count, table: ROWS, handlers: Set.new() } }
+test "a row's name and place come from its constructor" {
+    provide { std.tasks.PoolTasks } {
+        let program = registering([3, 5])?
+        let (scope, rows) = decode_registry(program, registry_of(2), INITIALIZER)?
+        assert scope.is_none() && rows == [("synthetic_property_0", 3), ("synthetic_property_1", 5)]
+        assert (try decode_registry(program, registry_of(3), INITIALIZER)).is_err()
+        let repeated = try decode_registry(registering([4, 4])?, registry_of(2), INITIALIZER)
+        assert (if repeated is .Err(refusal) { refusal.why.contains("repeats a handler ordinal") } else { false })
+    }
+}
+
+priv fn callbacks(all_named: bool) -> exe.program.Program needs { std.tasks.Tasks } fails { exe.Invalid } {
+    let image = exe.synthetic_program.Synthetic.new()
+    image.function(returning(READER))
+    let code = exe.synthetic_program.Code.new(CALLBACK_CODE)
+    for index in 0u32..2 {
+        let vtable = TABLES + index * 0x40
+        let name = TEXTS + 1 + index * 0x20
+        image.words(name, "synthetic_callback_$index")
+        image.pointer(vtable + CALLBACK_VALUE_READER, READER)
+        image.pointer(vtable + CALLBACK_INPUT_READER, READER)
+        if all_named || index == 0 { code.rip([0x0f, 0x10, 0x05], name) }
+        code.rip([0x48, 0x8d, 0x05], vtable)
+    }
+    code.ret()
+    image.function(code)
+    image.program()?
+}
+test "a callback's name is followed by its class" {
+    provide { std.tasks.PoolTasks } {
+        let program = callbacks(true)?
+        let tables: Vec<u32> = [TABLES, TABLES + 0x40]
+        let (start, end) = program.function_at(CALLBACK_CODE)?
+        let found: Vec<Property> = []
+        decode_callbacks(program, start, end, tables, mut found)?
+        assert found.len() == 2 && found[1].name == "synthetic_callback_1"
+        assert found[1].identity == .Callback { vtable_rva: TABLES + 0x40, value_reader_rva: READER, input_reader_rva: READER }
+        let none: Vec<Property> = []
+        let refused = try decode_callbacks(program, start, end, tables.view_of()[..1], mut none)
+        assert (if refused is .Err(refusal) { refusal.why.contains("not one callback type") } else { false })
+        let unnamed = try decode_callbacks(callbacks(false)?, start, end - 7, tables, mut none)
+        assert (if unnamed is .Err(refusal) { refusal.why.contains("has no name") } else { false })
+    }
+}

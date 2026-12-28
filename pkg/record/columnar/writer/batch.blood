@@ -1,0 +1,188 @@
+/// The rows that an hour gives of one table, column by column, before they are compared with the rows of the hour before.
+namespace record.columnar.writer
+
+/// What the rows of a batch say about the table.
+pub enum Coverage {
+    /// They are all its rows: any other row is gone.
+    Complete
+    /// They are the rows that could be read. Of the others nothing is known.
+    Partial
+    /// They are the rows that changed, and these keys are gone.
+    Changes { removed: Vec<uint.U128> }
+    /// The same, and the batch knows the slot of each row. The rows in these slots are gone.
+    Found { gone: Vec<u32> }
+    /// The same for a batch that somebody else has made: `slots` has the slot of each row, or `NEW`.
+    Placed { slots: Vec<u32>, gone: Vec<u32> }
+}
+
+/// One column of a batch.
+@derive(Eq)
+struct Given {
+    kind: record.rows.Kind
+    /// The rows that give this column, once a row has left it out. Without it every row gives it.
+    rows: Vec<u32>
+    sparse: bool
+    /// Empty as long as every cell holds a value.
+    states: Vec<record.file.State>
+    count: u64
+    numbers: Vec<i64>
+    /// Where the texts and lists end in `heap`.
+    ends: Vec<u32>
+    heap: Vec<u8>
+}
+
+/// A number that every row of a column gets, named or not.
+@derive(Copy, Eq)
+struct Fill { column: u64, value: Option<i32> }
+
+@derive(Eq)
+pub struct Batch {
+    keys: Vec<uint.U128>
+    /// The slot of each row, or `NEW`, where `push_at` told it.
+    slots: Vec<u32>
+    columns: Vec<Given>
+    /// Columns that narrower tables don't use.
+    spare: Vec<Given>
+    /// Whether texts are numbered column by column, not row by row. The Rust app does it where it was told which cells differ.
+    by_columns: bool
+    fill: Option<Fill>
+}
+
+pub fn Batch.new(kinds: [record.rows.Kind], by_columns: bool) -> Batch {
+    Batch {
+        keys: [], slots: [], by_columns, fill: .None, spare: []
+        columns: [Given.new(kind) for kind in kinds]
+    }
+}
+
+priv fn Given.new(kind: record.rows.Kind) -> Given { Given { kind, rows: [], sparse: false, states: [], count: 0, numbers: [], ends: [], heap: [] } }
+
+/// Empties the batch for a table with other columns, and keeps its room.
+pub fn Batch.begin(mut batch: Batch, kinds: [record.rows.Kind], by_columns: bool) {
+    batch.by_columns = by_columns
+    while batch.columns.len() > kinds.len() { if batch.columns.try_pop() is .Some(given) { batch.spare.push(given) } }
+    while batch.columns.len() < kinds.len() { batch.columns.push(batch.spare.try_pop() ?? Given.new(.U8)) }
+    for i in 0..kinds.len() { batch.columns[i].kind = kinds[i] }
+    batch.clear()
+}
+
+/// Empties the batch for the next hour of its table and keeps its room.
+pub fn Batch.clear(mut batch: Batch) {
+    batch.keys.clear()
+    batch.slots.clear()
+    batch.fill = .None
+    for given in mut batch.columns {
+        given.rows.clear()
+        given.sparse = false
+        given.states.clear()
+        given.count = 0
+        given.numbers.clear()
+        given.ends.clear()
+        given.heap.clear()
+    }
+}
+
+pub fn Batch.len(batch: Batch) -> u64 { batch.keys.len() }
+/// The keys of its rows, in their order.
+pub fn Batch.keys(batch: Batch) -> [uint.U128] from { batch } { batch.keys.view_of() }
+/// Whether a row gives every column.
+pub fn Batch.is_full(batch: Batch, row: u64) -> bool { !batch.columns.any({ given => given.sparse && given.entry(row) == record.columnar.table.NONE }) }
+/// The cells of a row, `Absent` where it gives none.
+pub fn Batch.put_cells(batch: Batch, row: u64, mut cells: record.rows.Cells) {
+    for given in batch.columns {
+        let entry = given.entry(row)
+        if entry == record.columnar.table.NONE { cells.push(.Absent, 0) } else if given.state(entry) != .Value { cells.push(given.state(entry), 0) } else if given.kind.is_number() { cells.push_number(given.numbers[entry]) } else { cells.push_bytes(given.bytes(entry)) }
+    }
+}
+
+/// Every row's number in this column becomes `value`, also of rows that the batch does not name. Rows that are new give it
+/// themselves.
+pub fn Batch.fill(mut batch: Batch, column: u64, value: Option<i32>) fails { record.Invalid } {
+    if column >= batch.columns.len() || batch.columns[column].kind != .OptionalI32 { fail record.Invalid { why: "A uniform fill targets another column kind" } }
+    batch.fill = .Some(Fill { column, value })
+}
+
+/// Adds a row whose slot is known, `record.rows.NEW_ROW` for one that is new.
+pub fn Batch.push_at(mut batch: Batch, slot: u32, key: uint.U128, cells: record.rows.Cells) fails { record.Invalid } {
+    batch.push(key, cells)?
+    batch.slots.push(slot)
+}
+
+/// Has room for so many rows more, as far as that can be told before they come.
+pub fn Batch.make_room(mut batch: Batch, rows: u64) {
+    batch.keys.reserve(rows)
+    batch.slots.reserve(rows)
+    for given in mut batch.columns { if given.kind.is_number() { given.numbers.reserve(rows) } else { given.ends.reserve(rows) } }
+}
+
+/// The memory it keeps.
+pub fn Batch.bytes(batch: Batch) -> u64 {
+    let bytes = batch.keys.cap() * 16 + batch.slots.cap() * 4
+    for given in batch.columns { bytes += given.bytes_kept() }
+    for given in batch.spare { bytes += given.bytes_kept() }
+    bytes
+}
+
+priv fn Given.bytes_kept(given: Given) -> u64 { given.rows.cap() * 4 + given.states.cap() + given.numbers.cap() * 8 + given.ends.cap() * 4 + given.heap.cap() }
+
+/// Adds a row. A cell that is `Absent` stays as it was, which a new row can't say.
+pub fn Batch.push(mut batch: Batch, key: uint.U128, cells: record.rows.Cells) fails { record.Invalid } {
+    let row = batch.keys.len()
+    if row >= std.u32.MAX.to_u64() { fail record.Invalid { why: "A batch holds more than 2^32 rows" } }
+    if cells.len() != batch.columns.len() { fail record.Invalid { why: "A batch row carries other than one cell per column" } }
+    batch.keys.push(key)
+    for i in 0..cells.len() { batch.columns[i].push(row, cells, i)? }
+}
+
+priv fn Given.push(mut given: Given, row: u64, cells: record.rows.Cells, column: u64) fails { record.Invalid } {
+    let state = cells.states[column]
+    if state == .Absent {
+        if !given.sparse {
+            given.sparse = true
+            for before in 0..row { given.rows.push(before.to_u32()) }
+        }
+        return
+    }
+    if given.sparse { given.rows.push(row.to_u32()) }
+    if state != .Value && given.states.is_empty() { for _ in 0..given.count { given.states.push(.Value) } }
+    if state != .Value || !given.states.is_empty() { given.states.push(state) }
+    given.count += 1
+    if given.kind.is_number() { given.numbers.push(cells.numbers[column]) } else {
+        if state == .Value { given.heap.push_bytes(cells.bytes(column)) }
+        if given.heap.len() > std.u32.MAX.to_u64() { fail record.Invalid { why: "Cell items exceed 32 bits" } }
+        given.ends.push(given.heap.len().to_u32())
+    }
+}
+
+@inline
+fn Given.state(given: Given, entry: u64) -> record.file.State { if given.states.is_empty() { .Value } else { given.states[entry] } }
+
+@inline
+fn Given.bytes(given: Given, entry: u64) -> [u8] from { given } {
+    let from = if entry == 0 { 0u64 } else { given.ends[entry - 1].to_u64() }
+    given.heap.view_of()[from..given.ends[entry].to_u64()]
+}
+
+@inline
+fn Given.row(given: Given, entry: u64) -> u64 { if given.sparse { given.rows[entry].to_u64() } else { entry } }
+
+/// The cell that a row gives, or `NONE`.
+fn Given.entry(given: Given, row: u64) -> u64 { if given.sparse { record.columnar.section.place_in(given.rows, row.to_u32()) } else { row } }
+
+/// Erases a build's unproved cells before comparison, interning or encoding.
+/// A fresh row carries explicit Unrecorded states. A sparse change that
+/// omitted the column already keeps the earlier Unrecorded state.
+pub fn Batch.withhold(mut batch: Batch, mask: u64) {
+    let left = mask
+    while left != 0 {
+        let column = left.trailing_zeros()
+        left &= left - 1
+        if column >= batch.columns.len() { break }
+        let count = batch.columns[column].count
+        batch.columns[column].states = Vec.filled(count, .Unrecorded)
+        batch.columns[column].heap.clear()
+        for number in mut batch.columns[column].numbers { number = 0 }
+        for end in mut batch.columns[column].ends { end = 0 }
+        if batch.fill is .Some(own) && own.column == column { batch.fill = .None }
+    }
+}

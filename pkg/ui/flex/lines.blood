@@ -1,0 +1,521 @@
+/// Rows and columns: how long each box in them becomes, where the next line begins, and how high the lines are. The numbers of the
+/// steps are those of the standard, https://www.w3.org/TR/css-flexbox-1/#layout-algorithm.
+namespace ui.flex
+
+/// A box of a row or column while that is worked out. The way the row or column runs is its length, main or `long`
+/// in names; the other one is `cross`.
+@derive(Copy)
+priv struct Item {
+    node: u64
+    size: Known, least: Known, most: Known
+    align: Align
+    margin: Edges<f32>, takes_rest: Edges<bool>, padding: Edges<f32>
+    shift: Size
+    grow: f32, shrink: f32
+    /// Whether it is as long as its style says, and not as what is in it.
+    is_settled: bool = false
+    smallest: f32 = 0.0f32
+    basis: f32 = 0.0f32, inner_basis: f32 = 0.0f32
+    violation: f32 = 0.0f32, is_frozen: bool = false
+    stretch: f32 = 0.0f32
+    /// Before and after room was shared out, without and with its margins.
+    wanted: Size = Size {}, wanted_outer: Size = Size {}
+    target: Size = Size {}, outer: Size = Size {}
+    baseline: f32 = 0.0f32
+    at_main: f32 = 0.0f32, at_cross: f32 = 0.0f32
+}
+@derive(Copy)
+priv struct Line { from: u64, to: u64, cross: f32 = 0.0f32, at: f32 = 0.0f32 }
+/// What all boxes of a container share. `inner` is its size without padding, as far as it is known. `is_main_settled` and its
+/// neighbour: that size does not come from what is in the container.
+@derive(Copy)
+priv struct Shared {
+    node: u64
+    style: Style, axis: Axis
+    known: Known, least: Known, most: Known
+    inner: Known
+    is_main_settled: bool, is_cross_settled: bool, has_main: bool, has_cross: bool
+    gap: f32, line_gap: f32
+    /// Of the whole container, and of what is inside of its padding.
+    size: Size = Size {}, inside: Size = Size {}
+}
+
+priv fn Item.spare(item: Item, axis: Axis) -> f32 { main_sum(item.margin, axis) }
+priv fn Item.has_loose_cross(item: Item, axis: Axis) -> bool { item.takes_rest.cross_start(axis) || item.takes_rest.cross_end(axis) }
+priv fn gaps(gap: f32, count: u64) -> f32 { if count <= 1 { 0.0 } else { gap * (count - 1).to_f32() } }
+/// As high as its line.
+priv fn Flex.is_stretched(flex: Flex, item: Item, axis: Axis) -> bool {
+    let style = flex.nodes[item.node].style
+    item.align is .Stretch && !item.has_loose_cross(axis) && is_auto(if axis is .Row { style.height } else { style.width })
+}
+priv fn Item.stands_on_line(item: Item, axis: Axis) -> bool { item.align is .Baseline && !item.has_loose_cross(axis) }
+priv fn Flex.is_high(flex: Flex, own: Shared, item: Item) -> bool { if own.axis is .Row { flex.is_stretched(item, .Row) || item.size.height is .Some(_) } else { own.has_main || item.is_settled } }
+priv fn is_normal(v: f32) -> bool { v.is_finite() && v.abs() >= std.f32.from_bits(0x0080_0000) }
+
+fn Flex.container(mut flex: Flex, node: u64, asked: Asked, measure: (u64, Known, Room) -> Size) -> Answer {
+    let style = flex.nodes[node].style
+    let axis = style.axis
+    let pad = Size { width: style.padding.left + style.padding.right, height: style.padding.top + style.padding.bottom }
+    let (least, most) = (least_of(style, asked.parent), most_of(style, asked.parent))
+    let named = if asked.is_root { Known { width: known_within(style.width.in(asked.parent.width), least.width, most.width), height: known_within(style.height.in(asked.parent.height), least.height, most.height) } } else { Known {} }
+    let forced = Known { width: only(least.width, most.width), height: only(least.height, most.height) }.or(named)
+    let known = asked.known.or(Known { width: known_no_less(forced.width, pad.width), height: known_no_less(forced.height, pad.height) })
+    if !asked.runs {
+        if known.width is .Some(width) {
+            if known.height is .Some(height) { return Answer { size: Size { width, height } } }
+            if asked.side is .Width { return Answer { size: Size { width } } }
+        }
+    }
+    let is_high = asked.is_high || asked.known.height is .None
+    let own = Shared {
+        node, style, axis, known, least, most
+        inner: Known { width: known_less(known.width, pad.width), height: known_less(known.height, pad.height) }
+        is_main_settled: axis is .Row || is_high, is_cross_settled: axis is .Column || is_high, has_main: false, has_cross: false
+        gap: if axis is .Row { style.gap_x } else { style.gap_y }, line_gap: if axis is .Row { style.gap_y } else { style.gap_x }
+    }
+    own.has_main = own.is_main_settled && known.long(axis) is .Some(_)
+    own.has_cross = own.is_cross_settled && known.cross(axis) is .Some(_)
+    let (first, line) = (flex.items.len(), flex.lines.len())
+    flex.collect_items(own)
+    let room = Room { width: if known.width is .Some(w) { .Room((w - pad.width).max(0.0)) } else { asked.room.width.less(pad.width) }, height: if known.height is .Some(h) { .Room((h - pad.height).max(0.0)) } else { asked.room.height.less(pad.height) } }
+    for i in first..flex.items.len() { flex.find_basis(own, i, room, measure) }
+    flex.break_lines(own, first, room)
+    if own.inner.long(axis) is .Some(inner) {
+        own.inside = own.inside.with_main(axis, inner)
+        own.size = own.size.with_main(axis, inner + pad.long(axis))
+    } else {
+        let whole = within(flex.main_size(own, line, room, measure), least.long(axis), most.long(axis)).max(pad.long(axis))
+        let inner = (whole - pad.long(axis)).max(0.0)
+        own.size = own.size.with_main(axis, whole)
+        own.inside = own.inside.with_main(axis, inner)
+        own.inner = own.inner.with_main(axis, .Some(inner))
+    }
+    if !asked.runs && asked.side == along(axis) { return flex.done(first, line, Answer { size: Size {}.with_main(axis, own.size.long(axis)) }) }
+    for l in line..flex.lines.len() { flex.share_room(own, flex.lines[l]) }
+    for i in first..flex.items.len() { flex.find_cross(own, i, room, measure) }
+    if axis is .Row { for l in line..flex.lines.len() { flex.find_baselines(own, flex.lines[l], room, measure) } }
+    flex.size_lines(own, line)
+    for l in line..flex.lines.len() { flex.stretch_items(own, flex.lines[l]) }
+    for l in line..flex.lines.len() { flex.justify(own, flex.lines[l]) }
+    for l in line..flex.lines.len() { flex.align(own, flex.lines[l]) }
+    // 15. How high all lines are together.
+    let total: f32 = 0.0
+    for l in line..flex.lines.len() { total += flex.lines[l].cross }
+    let cross = within(known.cross(axis) ?? total + gaps(own.line_gap, flex.lines.len() - line) + pad.cross(axis), least.cross(axis), most.cross(axis)).max(pad.cross(axis))
+    own.size = own.size.with_cross(axis, cross)
+    own.inside = own.inside.with_cross(axis, (cross - pad.cross(axis)).max(0.0))
+    if !asked.runs { return flex.done(first, line, Answer { size: own.size }) }
+    // 16. Lines stand one behind the other: where there was room left, they have taken it already.
+    for l in line..flex.lines.len() { flex.lines[l].at = if l == line { 0.0 } else { own.line_gap } }
+    let down = style.padding.cross_start(axis)
+    for l in line..flex.lines.len() {
+        flex.put_line(own, flex.lines[l], down, measure)
+        down += flex.lines[l].at + flex.lines[l].cross
+    }
+    flex.stand_loose(own)
+    let baseline: Option<f32> = .None
+    if line < flex.lines.len() { if flex.lines[line].from < flex.lines[line].to {
+        let shown = flex.lines[line].from
+        if axis is .Row { for i in flex.lines[line].from..flex.lines[line].to { if flex.items[i].stands_on_line(axis) { shown = i; break } } }
+        baseline = .Some(flex.items[shown].baseline)
+    } }
+    flex.done(first, line, Answer { size: own.size, baseline })
+}
+/// Takes this container's boxes and lines off the lists again.
+priv fn Flex.done(mut flex: Flex, first: u64, line: u64, answer: Answer) -> Answer {
+    flex.items.truncate(first)
+    flex.lines.truncate(line)
+    answer
+}
+/// A size that its two limits leave no choice about.
+priv fn only(least: Option<f32>, most: Option<f32>) -> Option<f32> {
+    if least is .Some(l) { if most is .Some(m) { if m <= l { return least } } }
+    .None
+}
+
+priv fn Flex.collect_items(mut flex: Flex, own: Shared) {
+    // A share counts only of a size that does not come from the boxes themselves.
+    let whole = own.inner
+    if !own.is_main_settled { whole = whole.with_main(own.axis, .None) }
+    if !own.is_cross_settled { whole = whole.with_cross(own.axis, .None) }
+    let child = flex.nodes[own.node].first
+    while child != NOTHING {
+        let node = child.to_u64()
+        child = flex.nodes[node].next
+        let style = flex.nodes[node].style
+        if style.position is .Loose { continue }
+        flex.items.push(Item {
+            node
+            size: Known { width: style.width.in(whole.width), height: style.height.in(whole.height) }, least: least_of(style, whole), most: most_of(style, whole)
+            align: style.align_self ?? own.style.align
+            margin: resolved(style.margin, own.inner.width), takes_rest: Edges { left: is_auto(style.margin.left), right: is_auto(style.margin.right), top: is_auto(style.margin.top), bottom: is_auto(style.margin.bottom) }, padding: style.padding
+            shift: shift_of(style, own.inner)
+            grow: style.grow, shrink: style.shrink
+        })
+    }
+}
+
+/// 3. How long a box is before room is shared out, and how short it can become.
+priv fn Flex.find_basis(mut flex: Flex, own: Shared, i: u64, room: Room, measure: (u64, Known, Room) -> Size) {
+    let axis = own.axis
+    let item = flex.items[i]
+    let style = flex.nodes[item.node].style
+    let parent = Known {}.with_cross(axis, own.inner.cross(axis))
+    let (least, most) = (item.least.cross(axis), item.most.cross(axis))
+    let beside: Space = match room.cross(axis) {
+        .Room(v) => .Room(within(((own.inner.cross(axis) ?? v) - cross_sum(item.margin, axis)).max(0.0), least, most))
+        .Least => if least is .Some(l) { .Room(l) } else { .Least }
+        .Most => if most is .Some(m) { .Room(m) } else { .Most }
+    }
+    let cross = known_within(item.size.cross(axis), least, most)
+    if cross is .None && item.align is .Stretch && !item.has_loose_cross(axis) { cross = beside.known() }
+    let known = Known {}.with_cross(axis, cross)
+    let whole: Option<f32> = if own.is_main_settled { own.inner.long(axis) } else { .None }
+    let named = style.basis.in(whole)
+    if named is .None && is_auto(style.basis) { named = item.size.long(axis) }
+    let basis: f32 = 0.0
+    if named is .Some(v) {
+        item.is_settled = true
+        basis = v
+    } else {
+        let open: Space = if room.long(axis) is .Least { .Least } else { .Most }
+        basis = flex.side_of(item.node, axis, known, parent, Room.of(axis, open, beside), measure)
+    }
+    let pad = main_sum(item.padding, axis)
+    item.basis = basis.max(pad)
+    item.inner_basis = item.basis - pad
+    let smallest = item.least.long(axis)
+    if smallest is .None && (if axis is .Row { style.overflow_x } else { style.overflow_y }).scrolls() { smallest = .Some(0.0) }
+    if smallest is .Some(v) { item.smallest = v } else {
+        let content = flex.side_of(item.node, axis, known, parent, Room.of(axis, .Least, beside), measure)
+        item.smallest = within(within(content, .None, item.size.long(axis)), .None, item.most.long(axis)).max(pad)
+    }
+    let wanted = within(item.basis, .Some(within(item.smallest, item.least.long(axis), .None).max(pad)), item.most.long(axis))
+    item.wanted = item.wanted.with_main(axis, wanted)
+    item.wanted_outer = item.wanted_outer.with_main(axis, wanted + item.spare(axis))
+    flex.items[i] = item
+}
+
+/// 5. Which boxes stand in which line.
+priv fn Flex.break_lines(mut flex: Flex, own: Shared, first: u64, room: Room) {
+    let end = flex.items.len()
+    let axis = own.axis
+    let limit = room.long(axis)
+    if own.most.long(axis) is .Some(m) {
+        let there = limit.known() ?? m
+        limit = .Room(within(if own.has_main { there } else { there.min(m) }, own.least.long(axis), .None))
+    } else { if axis is .Column && !own.has_main && limit is .Room(_) { limit = .Most } }
+    if !own.style.wraps || !own.is_main_settled || limit is .Most {
+        flex.lines.push(Line { from: first, to: end })
+        return
+    }
+    let from = first
+    while from < end {
+        let to = from + 1
+        if limit is .Room(most) {
+            let length = flex.items[from].wanted_outer.long(axis)
+            while to < end {
+                length += flex.items[to].wanted_outer.long(axis) + own.gap
+                if length > most { break }
+                to += 1
+            }
+        }
+        flex.lines.push(Line { from, to })
+        from = to
+    }
+}
+
+/// 4. How long the container is where nothing says so: as its longest line, its padding included.
+priv fn Flex.main_size(mut flex: Flex, own: Shared, line: u64, room: Room, measure: (u64, Known, Room) -> Size) -> f32 {
+    let axis = own.axis
+    let pad = main_sum(own.style.padding, axis)
+    let is_room = room.long(axis) is .Room(_)
+    if is_room || room.long(axis) is .Least && own.style.wraps {
+        let longest: Option<f32> = .None
+        for l in line..flex.lines.len() {
+            let length: f32 = 0.0
+            for i in flex.lines[l].from..flex.lines[l].to {
+                let item = flex.items[i]
+                length += (within(item.basis, item.least.long(axis), .None) + item.spare(axis)).max(main_sum(item.padding, axis))
+            }
+            length += gaps(own.gap, flex.lines[l].to - flex.lines[l].from)
+            longest = .Some(if longest is .Some(was) { was.max(length) } else { length })
+        }
+        let out = (longest ?? 0.0) + pad
+        // More than one line means that the first was full.
+        return if room.long(axis) is .Room(v) && flex.lines.len() - line > 1 { out.max(v) } else { out }
+    }
+    let most: f32 = 0.0
+    for l in line..flex.lines.len() {
+        for i in flex.lines[l].from..flex.lines[l].to {
+            let share = flex.content_share(own, i, room, measure)
+            flex.items[i].stretch = share
+        }
+        let (largest, sum): (f32, f32) = (0.0, 0.0)
+        for i in flex.lines[l].from..flex.lines[l].to {
+            let item = flex.items[i]
+            let more: f32 = 0.0
+            if item.stretch > 0.0 { more = item.grow.max(1.0) * item.stretch } else { if item.stretch < 0.0 {
+                let scaled = item.shrink.max(1.0) * item.inner_basis
+                if scaled != 0.0 { more = scaled * item.stretch }
+            } }
+            let size = item.basis + more + item.spare(axis)
+            if own.style.wraps && axis is .Row { largest = largest.max(size) }
+            sum += size
+        }
+        most = most.max(largest.max(sum + gaps(own.gap, flex.lines[l].to - flex.lines[l].from)))
+    }
+    most + pad
+}
+/// By how much of its share a box is longer or shorter than its basis when it is as long as its content wants.
+priv fn Flex.content_share(mut flex: Flex, own: Shared, i: u64, room: Room, measure: (u64, Known, Room) -> Size) -> f32 {
+    let axis = own.axis
+    let item = flex.items[i]
+    let style = flex.nodes[item.node].style
+    let (least, preferred, most) = (item.least.long(axis), item.size.long(axis), item.most.long(axis))
+    let spare = item.spare(axis)
+    let basis = if axis is .Row { within(item.basis, preferred, .None) } else { item.basis }
+    let low = least
+    if item.shrink == 0.0 { low = .Some(within(low ?? basis, .Some(basis), .None)) }
+    let smallest = (low ?? item.smallest).max(item.smallest)
+    let high = most
+    if item.grow == 0.0 { high = .Some(within(high ?? basis, .None, .Some(basis))) }
+    let largest = high ?? std.f32.INFINITY
+    let wanted: f32 = 0.0
+    if largest <= smallest || (if preferred is .Some(p) { largest <= p } else { false }) {
+        wanted = if preferred is .Some(p) { p.min(largest).max(smallest) + spare } else { smallest + spare }
+    } else { if style.overflow_x.scrolls() || style.overflow_y.scrolls() {
+        wanted = item.basis + spare
+    } else {
+        let inner: f32 = 0.0
+        if preferred is .Some(p) { inner = p.max(main_sum(item.padding, axis)) } else {
+            let beside = room.cross(axis)
+            if beside is .Room(v) { beside = .Room(((own.inner.cross(axis) ?? v) - cross_sum(item.margin, axis)).max(0.0)) }
+            beside = beside.limited(item.least.cross(axis), item.most.cross(axis))
+            let cross = known_within(item.size.cross(axis), item.least.cross(axis), item.most.cross(axis))
+            if cross is .None && item.align is .Stretch { cross = beside.known() }
+            inner = flex.side_of(item.node, axis, Known {}.with_cross(axis, cross), own.inner, Room.of(axis, room.long(axis), beside), measure)
+        }
+        wanted = within((if axis is .Row { inner } else { inner.max(item.basis) }) + spare, least, most)
+    } }
+    let more = wanted - spare - item.basis
+    if more > 0.0 { return more / item.grow.max(1.0) }
+    if more < 0.0 { return more / (item.shrink.max(1.0) * item.inner_basis) }
+    0.0
+}
+
+/// 6. Shares out what room is left in a line, or takes away what is missing.
+priv fn Flex.share_room(mut flex: Flex, own: Shared, line: Line) {
+    let axis = own.axis
+    let between = gaps(own.gap, line.to - line.from)
+    let inner = own.inner.long(axis) ?? 0.0
+    let wanted: f32 = 0.0
+    for i in line.from..line.to { wanted += flex.items[i].wanted_outer.long(axis) }
+    let used = between + wanted
+    let (grows, shrinks) = (used < inner, used > inner)
+    let is_exact = !grows && !shrinks
+    for i in line.from..line.to {
+        let item = flex.items[i]
+        let own_size = item.wanted.long(axis)
+        item.target = item.target.with_main(axis, own_size)
+        if is_exact || item.grow == 0.0 && item.shrink == 0.0 || grows && item.basis > own_size || shrinks && item.basis < own_size {
+            item.is_frozen = true
+            item.outer = item.outer.with_main(axis, own_size + item.spare(axis))
+        }
+        flex.items[i] = item
+    }
+    if is_exact { return }
+    let at_first: f32 = 0.0
+    for i in line.from..line.to { at_first += if flex.items[i].is_frozen { flex.items[i].outer.long(axis) } else { flex.items[i].basis + flex.items[i].spare(axis) } }
+    let initial = inner - (between + at_first)
+    loop {
+        let is_done = true
+        let (taken, grow, shrink): (f32, f32, f32) = (0.0, 0.0, 0.0)
+        for i in line.from..line.to {
+            let item = flex.items[i]
+            if item.is_frozen { taken += item.outer.long(axis) } else {
+                is_done = false
+                taken += item.basis + item.spare(axis)
+                grow += item.grow
+                shrink += item.shrink
+            }
+        }
+        if is_done { break }
+        let free = inner - (between + taken)
+        if grows && grow < 1.0 { free = (initial * grow - between).min(free) } else { if shrinks && shrink < 1.0 { free = (initial * shrink - between).max(free) } }
+        if is_normal(free) {
+            if grows && grow > 0.0 {
+                for i in line.from..line.to { if !flex.items[i].is_frozen { flex.items[i].target = flex.items[i].target.with_main(axis, flex.items[i].basis + free * (flex.items[i].grow / grow)) } }
+            } else { if shrinks && shrink > 0.0 {
+                let scaled: f32 = 0.0
+                for i in line.from..line.to { if !flex.items[i].is_frozen { scaled += flex.items[i].inner_basis * flex.items[i].shrink } }
+                if scaled > 0.0 { for i in line.from..line.to { if !flex.items[i].is_frozen { flex.items[i].target = flex.items[i].target.with_main(axis, flex.items[i].basis + free * (flex.items[i].inner_basis * flex.items[i].shrink / scaled)) } } }
+            } }
+        }
+        let over: f32 = 0.0
+        for i in line.from..line.to {
+            let item = flex.items[i]
+            if item.is_frozen { continue }
+            let held = within(item.target.long(axis), .Some(item.smallest), item.most.long(axis)).max(0.0)
+            item.violation = held - item.target.long(axis)
+            item.target = item.target.with_main(axis, held)
+            item.outer = item.outer.with_main(axis, held + item.spare(axis))
+            over += item.violation
+            flex.items[i] = item
+        }
+        for i in line.from..line.to {
+            if flex.items[i].is_frozen { continue }
+            flex.items[i].is_frozen = if over > 0.0 { flex.items[i].violation > 0.0 } else { if over < 0.0 { flex.items[i].violation < 0.0 } else { true } }
+        }
+    }
+}
+
+/// 7. How high a box in a row wants to be, or how wide one in a column.
+priv fn Flex.find_cross(mut flex: Flex, own: Shared, i: u64, room: Room, measure: (u64, Known, Room) -> Size) {
+    let axis = own.axis
+    let item = flex.items[i]
+    // The line is as high as the container then, and so is this box: nobody would look at what it wants.
+    if !own.style.wraps && own.known.cross(axis) is .Some(_) && flex.is_stretched(item, axis) { return }
+    let pad = cross_sum(item.padding, axis)
+    let (least, most) = (item.least.cross(axis), item.most.cross(axis))
+    let cross: f32 = 0.0
+    if known_within(item.size.cross(axis), least, most) is .Some(v) { cross = v.max(pad) } else {
+        let along_room: Space = .Room((own.size.long(axis) - item.spare(axis)).max(0.0))
+        let beside = room.cross(axis).less(cross_sum(item.margin, axis)).limited(least, most).no_less(pad)
+        let asked = Asked { runs: false, side: across(axis), known: Known {}.with_main(axis, .Some(item.target.long(axis))), is_high: flex.is_high(own, item), parent: own.inner, room: Room.of(axis, along_room, beside) }
+        cross = within(flex.compute(item.node, asked, measure).size.cross(axis), least, most).max(pad)
+    }
+    flex.items[i].wanted = flex.items[i].wanted.with_cross(axis, cross)
+    flex.items[i].wanted_outer = flex.items[i].wanted_outer.with_cross(axis, cross + cross_sum(item.margin, axis))
+}
+/// Where the first lines of text stand in those that are to stand on one line.
+priv fn Flex.find_baselines(mut flex: Flex, own: Shared, line: Line, room: Room, measure: (u64, Known, Room) -> Size) {
+    let count: u64 = 0
+    for i in line.from..line.to { if flex.items[i].stands_on_line(.Row) { count += 1 } }
+    if count <= 1 { return }
+    for i in line.from..line.to {
+        let item = flex.items[i]
+        if !item.stands_on_line(.Row) { continue }
+        let height: Space = if own.known.height is .Some(h) { .Room(h) } else { room.height }
+        let inside = Room { width: .Room((own.size.width - (item.margin.left + item.margin.right)).max(0.0)), height: height.less(item.margin.top + item.margin.bottom) }
+        let out = flex.compute(item.node, Asked { runs: true, side: .Both, known: Known { width: .Some(item.target.width), height: .Some(item.wanted.height) }, is_high: flex.is_high(own, item), parent: own.inner, room: inside }, measure)
+        flex.items[i].baseline = flex.first_line(item.node, out) + item.margin.top
+    }
+}
+/// The first line of text in a placed box; without one it stands on its lower edge.
+priv fn Flex.first_line(flex: Flex, node: u64, out: Answer) -> f32 {
+    let at = out.baseline ?? out.size.height
+    if flex.nodes[node].style.overflow_y.scrolls() { at.min(out.size.height).max(0.0) } else { at }
+}
+
+/// 8. and 9. How high each line is.
+priv fn Flex.size_lines(mut flex: Flex, own: Shared, line: u64) {
+    let axis = own.axis
+    let pad = cross_sum(own.style.padding, axis)
+    let (least, most) = (own.least.cross(axis), own.most.cross(axis))
+    if !own.style.wraps && own.known.cross(axis) is .Some(v) { flex.lines[line].cross = (within(v, least, most) - pad).max(0.0) } else {
+        for l in line..flex.lines.len() {
+            let (up, cross): (f32, f32) = (0.0, 0.0)
+            for i in flex.lines[l].from..flex.lines[l].to { up = up.max(flex.items[i].baseline) }
+            for i in flex.lines[l].from..flex.lines[l].to {
+                let outer = flex.items[i].wanted_outer.cross(axis)
+                cross = cross.max(if flex.items[i].stands_on_line(axis) { up - flex.items[i].baseline + outer } else { outer })
+            }
+            flex.lines[l].cross = cross
+        }
+        if !own.style.wraps { flex.lines[line].cross = within(flex.lines[line].cross, known_less(least, pad), known_less(most, pad)) }
+    }
+    let inner = known_less(known_within(first_of(own.known.cross(axis), least), least, most), pad)
+    let least_inner = (inner ?? 0.0).max(0.0)
+    let count = flex.lines.len() - line
+    let total: f32 = 0.0
+    for l in line..flex.lines.len() { total += flex.lines[l].cross }
+    total += gaps(own.line_gap, count)
+    if total < least_inner {
+        let more = (least_inner - total) / count.to_f32()
+        for l in line..flex.lines.len() { flex.lines[l].cross += more }
+    }
+}
+/// 11. Boxes that are stretched become as high as their line.
+priv fn Flex.stretch_items(mut flex: Flex, own: Shared, line: Line) {
+    let axis = own.axis
+    for i in line.from..line.to {
+        let item = flex.items[i]
+        let cross = item.wanted.cross(axis)
+        if flex.is_stretched(item, axis) {
+            let most = most_of(flex.nodes[item.node].style, own.inner).cross(axis)
+            cross = within((line.cross - cross_sum(item.margin, axis)).max(0.0), item.least.cross(axis), most)
+        }
+        flex.items[i].target = item.target.with_cross(axis, cross)
+        flex.items[i].outer = item.outer.with_cross(axis, cross + cross_sum(item.margin, axis))
+    }
+}
+/// 12. Where the boxes stand along their line.
+priv fn Flex.justify(mut flex: Flex, own: Shared, line: Line) {
+    let axis = own.axis
+    let count = line.to - line.from
+    let taken: f32 = 0.0
+    for i in line.from..line.to { taken += flex.items[i].outer.long(axis) }
+    let free = own.inside.long(axis) - (gaps(own.gap, count) + taken)
+    let takers: u32 = 0
+    for i in line.from..line.to {
+        if flex.items[i].takes_rest.main_start(axis) { takers += 1 }
+        if flex.items[i].takes_rest.main_end(axis) { takers += 1 }
+    }
+    if free > 0.0 && takers > 0 {
+        let each = free / takers.to_f32()
+        for i in line.from..line.to {
+            let rest = flex.items[i].takes_rest
+            if rest.main_start(axis) { if axis is .Row { flex.items[i].margin.left = each } else { flex.items[i].margin.top = each } }
+            if rest.main_end(axis) { if axis is .Row { flex.items[i].margin.right = each } else { flex.items[i].margin.bottom = each } }
+        }
+        free = 0.0
+    }
+    let (before, between): (f32, f32) = match own.style.justify {
+        .Start => (0.0, 0.0)
+        .End => (free, 0.0)
+        .Middle => (free / 2.0, 0.0)
+        .Between => (0.0, if count > 1 && free > 0.0 { free / (count - 1).to_f32() } else { 0.0 })
+    }
+    for i in line.from..line.to { flex.items[i].at_main = if i == line.from { before } else { own.gap + between } }
+}
+/// 13. and 14. Where the boxes stand across their line.
+priv fn Flex.align(mut flex: Flex, own: Shared, line: Line) {
+    let axis = own.axis
+    let up: f32 = 0.0
+    for i in line.from..line.to { up = up.max(flex.items[i].baseline) }
+    for i in line.from..line.to {
+        let item = flex.items[i]
+        let free = line.cross - item.outer.cross(axis)
+        let (starts, ends) = (item.takes_rest.cross_start(axis), item.takes_rest.cross_end(axis))
+        if starts || ends {
+            let each = if starts && ends { free / 2.0 } else { free }
+            if starts { if axis is .Row { flex.items[i].margin.top = each } else { flex.items[i].margin.left = each } }
+            if ends { if axis is .Row { flex.items[i].margin.bottom = each } else { flex.items[i].margin.right = each } }
+            continue
+        }
+        flex.items[i].at_cross = match item.align {
+            .Stretch | .Start => 0.0
+            .End => free
+            .Middle => free / 2.0
+            .Baseline => if axis is .Row { up - item.baseline } else { 0.0 }
+        }
+    }
+}
+/// Places the boxes of a line for good. `down`: how far the line lies below the upper edge of the container.
+priv fn Flex.put_line(mut flex: Flex, own: Shared, line: Line, down: f32, measure: (u64, Known, Room) -> Size) {
+    let axis = own.axis
+    let on = own.style.padding.main_start(axis)
+    for i in line.from..line.to {
+        let item = flex.items[i]
+        let room = Room { width: .Room((own.size.width - (item.margin.left + item.margin.right)).max(0.0)), height: .Room((own.size.height - (item.margin.top + item.margin.bottom)).max(0.0)) }
+        let out = flex.compute(item.node, Asked { runs: true, side: .Both, known: Known { width: .Some(item.target.width), height: .Some(item.target.height) }, is_high: flex.is_high(own, item), parent: own.inner, room }, measure)
+        let main = on + item.at_main + item.margin.main_start(axis) + item.shift.long(axis)
+        let cross = down + item.at_cross + line.at + item.margin.cross_start(axis) + item.shift.cross(axis)
+        let text = flex.first_line(item.node, out)
+        flex.items[i].baseline = (if axis is .Row { down + item.at_cross + line.at + item.margin.top } else { on + item.at_main + item.margin.top }) + text
+        flex.nodes[item.node].at = if axis is .Row { Point { x: main, y: cross } } else { Point { x: cross, y: main } }
+        flex.nodes[item.node].size = out.size
+        on += item.at_main + item.spare(axis) + out.size.long(axis)
+    }
+}

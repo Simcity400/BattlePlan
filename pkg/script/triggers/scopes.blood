@@ -1,0 +1,139 @@
+namespace script.triggers
+
+/// No state. The game writes it where a scope holds nothing.
+pub const NULL_STATE: u32 = 0
+
+/// Whom a trigger is asked about. Countries are named by their slot, everything else by the number the recording has for it.
+@derive(Copy, Eq)
+pub enum Scope {
+    Country(u32)
+    State(u32)
+    Province(u32)
+    /// A commander, by his full reference.
+    Leader(u64)
+    /// A commander in the roster of a country: some triggers ask the country, some the man.
+    CountryLeader { country: u32, leader: u64 }
+    Character(u32)
+    IndustrialOrganisation(u64)
+    Project { owner: u32, id: u32 }
+    Raid(u64)
+    Unit(u64)
+    /// One side of a battle.
+    Combat
+}
+
+/// Which links of a scope nobody here knows. A script that follows one of them is refused.
+@derive(Copy, Eq, Default)
+pub struct UnknownLinks { pub root: bool, pub r#from: bool, pub prev: bool }
+
+/// The scopes a trigger can name.
+@derive(Copy, Eq)
+pub struct Scopes {
+    pub root: Scope
+    pub this: Scope
+    pub prev: Option<Scope>
+    pub r#from: Option<Scope>
+    pub target_state: Option<u32>
+    pub target_province: Option<u32>
+    pub target_leader: Option<u64>
+    pub unknown: UnknownLinks
+    /// Whether the scope is only what `this` says, with nothing left over from the scopes before it.
+    pub bare: bool
+    /// The place in the evaluator's graph of scopes, if it has one.
+    pub cursor: Option<u64>
+}
+
+pub fn Scopes.of(scope: Scope) -> Scopes {
+    Scopes { root: scope, this: scope, prev: .None, r#from: .None, target_state: .None, target_province: .None, target_leader: .None, unknown: UnknownLinks.default(), bare: false, cursor: .None }
+}
+pub fn Scopes.empty() -> Scopes { Scopes { prev: .Some(.State(NULL_STATE)), r#from: .Some(.State(NULL_STATE)), ..Scopes.of(.State(NULL_STATE)) } }
+pub fn Scopes.combat() -> Scopes { Scopes { prev: .Some(.Combat), r#from: .Some(.Combat), ..Scopes.of(.Combat) } }
+
+pub fn Scopes.with_this(scopes: Scopes, this: Scope) -> Scopes {
+    Scopes { prev: .Some(scopes.this), this, unknown: UnknownLinks { prev: false, ..scopes.unknown }, bare: true, cursor: .None, ..scopes }
+}
+
+/// The scopes inside a block whose key names `target`.
+pub fn Scopes.entered(scopes: Scopes, target: content.script.scopes.Scope, this: Scope) -> Scopes {
+    let inner = scopes.with_this(this)
+    if relinks(target) && scopes.root != .Combat { inner.unknown.r#from = true }
+    inner.bare = match carried(target) {
+        .Kept => scopes.bare
+        .Retained => false
+        .Cleared => !(target is .Character(_)) || this != scopes.this
+    }
+    inner
+}
+
+/// The scope behind ROOT, FROM or PREV; none if the script set none.
+pub fn Scopes.link(scopes: Scopes, keyword: content.script.scopes.Keyword, mut notes: Notes) -> Option<Scope> fails { Failure } {
+    let (scope, unknown): (Option<Scope>, bool) = match keyword {
+        .Root => (.Some(scopes.root), scopes.unknown.root)
+        .From => (scopes.r#from, scopes.unknown.r#from)
+        _ => (scopes.prev, scopes.unknown.prev)
+    }
+    if unknown {
+        let name = std.text.ascii_upper_str(keyword.name())
+        fail notes.refuse("$name: this event scope's $name is not known here")
+    }
+    scope
+}
+
+/// What stays of the scope a script comes from when it names another one.
+@derive(Copy, Eq)
+priv enum Carried { Kept, Retained, Cleared }
+
+priv fn carried_by(keyword: content.script.scopes.Keyword) -> Carried {
+    match keyword {
+        .This => .Kept
+        .Root | .From | .Prev => .Retained
+        _ => .Cleared
+    }
+}
+// A view out of a box inside an enum has to be lent in two steps: first the box, then what is in it.
+priv fn chained(scope: content.script.scopes.Scope) -> Option<view Box<content.script.scopes.Scope>> from { scope } { match scope { .Chain { then, .. } => .Some(then), _ => .None } }
+priv fn behind_chain(scope: content.script.scopes.Scope) -> view content.script.scopes.Scope from { scope } { match chained(scope) { .Some(then) => then.view(), .None => scope } }
+priv fn boxed_behind_target(scope: content.script.scopes.Scope) -> Option<view Box<content.script.scopes.Scope>> from { scope } { match scope { .EventTarget { then, .. } => if then is .Some(inner) { .Some(inner) } else { .None }, _ => .None } }
+/// What an event target is asked for beside itself.
+priv fn behind_target(scope: content.script.scopes.Scope) -> Option<view content.script.scopes.Scope> from { scope } { match boxed_behind_target(scope) { .Some(then) => .Some(then.view()), .None => .None } }
+
+/// The keywords before the dots of a name, and what stands behind the last of them.
+fn parts_of(scope: content.script.scopes.Scope) -> (Vec<content.script.scopes.Keyword>, view content.script.scopes.Scope) from { scope } {
+    let heads: Vec<content.script.scopes.Keyword> = []
+    let last: view content.script.scopes.Scope = scope
+    while last is .Chain { head, .. } {
+        heads.push(head)
+        last = behind_chain(last)
+    }
+    (heads, last)
+}
+
+priv fn last_of(scope: content.script.scopes.Scope) -> view content.script.scopes.Scope from { scope } {
+    let last: view content.script.scopes.Scope = scope
+    while last is .Chain { .. } { last = behind_chain(last) }
+    last
+}
+/// What the name asks an event target for, if its last part is one.
+fn beyond(scope: content.script.scopes.Scope) -> Option<view content.script.scopes.Scope> from { scope } { behind_target(last_of(scope)) }
+
+priv fn carried_at_end(scope: content.script.scopes.Scope) -> Carried { match scope { .Keyword(keyword) => carried_by(keyword), _ => .Cleared } }
+/// The last part of a dotted name decides, unless it is THIS: then the part before it does.
+priv fn carried(target: content.script.scopes.Scope) -> Carried {
+    let steps: Vec<Carried> = []
+    let part: view content.script.scopes.Scope = target
+    loop () {
+        let (heads, last) = parts_of(part)
+        for head in heads { steps.push(carried_by(head)) }
+        steps.push(carried_at_end(last))
+        let .Some(rest) = beyond(part) else { break }
+        part = rest
+    }
+    while steps.len() > 1 && steps[steps.len() - 1] == .Kept { let _ = steps.try_pop() }
+    steps[steps.len() - 1]
+}
+/// Whether the name goes through ROOT, FROM or PREV, which gives the scope another FROM.
+priv fn relinks(target: content.script.scopes.Scope) -> bool {
+    let (heads, last) = parts_of(target)
+    heads.any({ head => moves_from(head) }) || (last is .Keyword(keyword) && moves_from(keyword))
+}
+priv fn moves_from(keyword: content.script.scopes.Keyword) -> bool { keyword is .Root | .From | .Prev }

@@ -1,0 +1,131 @@
+/// Tables of which a recording that has been running for a while keeps the parts of a number, and one that has just begun the number itself. They are held against each other by what the app reads out of them, so what our hooks have followed is
+/// held against what stands in the game.
+namespace parity_z4
+
+priv const WORKED_OUT: str = "kept in parts that give the same number"
+
+/// Columns that say nothing by themselves: all others have to be the same.
+priv const ACCOUNT_PARTS: [str; 21] = [
+    "statistic_raw", "initiative_raw", "initiative_product_raw", "initiative_steps", "influence_share_raw", "projection_share_raw", "projection_rank", "influence_numerator_raw", "influence_denominator_raw", "influence_refresh"
+    "projection_numerator_raw", "projection_denominator_raw", "projection_refresh", "projection_derived", "influence_faction", "rank_derived", "rank_faction", "rank_input_raw", "rank_input_order", "rank_members", "influence_supplied"
+]
+/// `FactionAccounts` keeps statistics of these kinds, the first for the account's terms and the others to work them out from.
+priv const TERMS: u32 = 2
+priv const WEIGHTS: u32 = 4
+
+priv fn judge_accounts(a: record.hour.TableRows, b: record.hour.TableRows, ctx: SharedContext) -> Judged fails { record.Invalid } {
+    let found: [Vec<Apart>; 3] = [[], [], []]
+    let cells = record.rows.Cells.new()
+    let cols = record.tables.Table.FactionAccounts.columns()
+    for place in a.rows {
+        let ha = place.to_u64()
+        let key = a.keys[ha]
+        let row: record.tables.domains.wars.FactionAccountRow = a.typed(ha, mut cells)?
+        let is_part = row.kind >= TERMS && row.kind <= WEIGHTS
+        let .Some(hb) = b.row_of(key) else {
+            add(mut found, "a row only in ending", ruled(is_part, "what the terms are worked out from"), told_key(key))
+            continue
+        }
+        for i in 0..cols.len() {
+            if a.columns[i].same_cell(ha, b.columns[i], hb) { continue }
+            let is_known = cols[i].name == "influence_total_raw" || ACCOUNT_PARTS.any({ one => one == cols[i].name })
+            let verdict: Verdict = if is_part || row.kind == 0 { ruled(is_known, WORKED_OUT) } else { .Wrong("") }
+            add(mut found, cols[i].name, verdict, "${told_key(key)}: ending ${told_cell(a.columns[i], ha, b.columns[i], hb)}, starting ${told_cell(b.columns[i], hb, a.columns[i], ha)}")
+        }
+        if row.kind != 0 { continue }
+        let there: record.tables.domains.wars.FactionAccountRow = b.typed(hb, mut cells)?
+        let (mine, theirs) = (said_of(row, ctx.accounts.0), said_of(there, ctx.accounts.1))
+        if mine != theirs { add(mut found, "what an account comes to", .Wrong(""), "${told_key(key)}: ending $mine, starting $theirs") }
+    }
+    for place in b.rows {
+        let key = b.keys[place.to_u64()]
+        if a.row_of(key).is_none() { add(mut found, "a row only in starting", .Wrong(""), told_key(key)) }
+    }
+    finish_judged(found)
+}
+/// Everything that the app reads out of an account.
+priv fn said_of(row: record.tables.domains.wars.FactionAccountRow, all: [record.tables.domains.wars.FactionAccountRow]) -> str {
+    let rank = match (try row.rank(all)) { .Ok(place) => "$place", .Err(refused) => refused.why.clone() }
+    let terms = match (try row.projection(all)) { .Ok(found) => std.text.join(["$one" for one in found], " "), .Err(refused) => refused.why.clone() }
+    "initiative ${row.initiative()}, influence ${row.influence_share()}, projection ${row.projection_share()}, rank $rank, terms $terms"
+}
+
+priv const PROJECTION_PARTS: [str; 9] = ["influence_raw", "influence_phase", "influence_members", "influence_awards_raw", "rank_phase", "rank_members", "projection_phase", "influence_share_phase", "influence_accounts"]
+
+priv fn judge_projections(a: record.hour.TableRows, b: record.hour.TableRows, ctx: SharedContext) -> Judged fails { record.Invalid } {
+    let found: [Vec<Apart>; 3] = [[], [], []]
+    let cells = record.rows.Cells.new()
+    let cols = record.tables.Table.FactionProjection.columns()
+    for place in a.rows {
+        let ha = place.to_u64()
+        let key = a.keys[ha]
+        let .Some(hb) = b.row_of(key) else {
+            add(mut found, "a row only in ending", .Wrong(""), told_key(key))
+            continue
+        }
+        for i in 0..cols.len() {
+            if a.columns[i].same_cell(ha, b.columns[i], hb) { continue }
+            add(mut found, cols[i].name, ruled(PROJECTION_PARTS.any({ one => one == cols[i].name }), WORKED_OUT), "${told_key(key)}: ending ${told_cell(a.columns[i], ha, b.columns[i], hb)}, starting ${told_cell(b.columns[i], hb, a.columns[i], ha)}")
+        }
+        let here: record.tables.domains.wars.FactionProjectionRow = a.typed(ha, mut cells)?
+        let there: record.tables.domains.wars.FactionProjectionRow = b.typed(hb, mut cells)?
+        let (mine, theirs) = (here.influence_total(ctx.accounts.0)?, there.influence_total(ctx.accounts.1)?)
+        if mine != theirs { add(mut found, "the influence of all", .Wrong(""), "${told_key(key)}: ending $mine, starting $theirs") }
+    }
+    for place in b.rows {
+        let key = b.keys[place.to_u64()]
+        if a.row_of(key).is_none() { add(mut found, "a row only in starting", .Wrong(""), told_key(key)) }
+    }
+    finish_judged(found)
+}
+
+priv fn judge_efforts(a: record.hour.TableRows, b: record.hour.TableRows) -> Judged fails { record.Invalid } {
+    let found: [Vec<Apart>; 3] = [[], [], []]
+    let (mine, theirs) = (efforts_of(a)?, efforts_of(b)?)
+    for i in 0..mine.len() {
+        let one = mine[i]
+        if theirs.find_index({ other => (other.slot, other.sequence) == (one.slot, one.sequence) }) is .Some(at) {
+            let is_head = one.sequence == std.u64.MAX
+            if one.country != theirs[at].country || (!is_head && one != theirs[at]) { add(mut found, "an effort", .Wrong(""), "country ${one.slot}") }
+            if !is_head { continue }
+            let (here, there) = (record.tables.domains.intelligence.PropagandaEffortRow.weekly_drift(mine, one.slot), record.tables.domains.intelligence.PropagandaEffortRow.weekly_drift(theirs, one.slot))
+            if one != theirs[at] || here != there { add(mut found, "what a week changes", ruled(here.is_some() && here == there, WORKED_OUT), "country ${one.slot}: ending ${told_drift(here)}, starting ${told_drift(there)}") }
+        } else {
+            add(mut found, "a row only in ending", .Wrong(""), "country ${one.slot}")
+        }
+    }
+    for other in theirs { if !mine.any({ one => (other.slot, other.sequence) == (one.slot, one.sequence) }) { add(mut found, "a row only in starting", .Wrong(""), "country ${other.slot}") } }
+    finish_judged(found)
+}
+priv fn efforts_of(table: record.hour.TableRows) -> Vec<record.tables.domains.intelligence.PropagandaEffortRow> fails { record.Invalid } {
+    let cells = record.rows.Cells.new()
+    let rows: Vec<record.tables.domains.intelligence.PropagandaEffortRow> = []
+    for place in table.rows { rows.push(table.typed(place.to_u64(), mut cells)?) }
+    rows
+}
+priv fn told_drift(drift: Option<(i64, i64)>) -> str { if drift is .Some((stability, war_support)) { "$stability and $war_support" } else { "none" } }
+
+/// The temperatures of all provinces, each worked out from its own rows as the app does it. Answers where they differ, in what the game keeps of a province; it never writes the staged temperature of number 0, which is none.
+priv fn other_temperatures(
+    a: Vec<record.tables.domains.weather.WeatherProvinceRow>, b: Vec<record.tables.domains.weather.WeatherProvinceRow>, content: [record.tables.domains.weather.TemperatureContentRow], hour: i32
+) -> Option<str> fails { game.Refused } {
+    if content.is_empty() { fail game.Refused { why: "ending has no TemperatureContent" } }
+    let .Value(kept) = content[0].content else { fail game.Refused { why: "ending has no TemperatureContent" } }
+    let plan: Result<record.tables.domains.weather.temperature.Plan, str> = .Ok(record.tables.domains.weather.temperature.Plan.new(record.tables.domains.weather.temperature.content_of(kept)))
+    let (one, other) = (record.tables.domains.weather.temperature.Memo.new(), record.tables.domains.weather.temperature.Memo.new())
+    let mine: Vec<record.tables.domains.weather.temperature.State> = one.states(1, hour, a, plan, .None)?.to_vec()
+    let theirs: Vec<record.tables.domains.weather.temperature.State> = other.states(1, hour, b, plan, .None)?.to_vec()
+    apart(mine, theirs)
+}
+priv fn apart(mine: [record.tables.domains.weather.temperature.State], theirs: [record.tables.domains.weather.temperature.State]) -> Option<str> {
+    if mine.len() != theirs.len() || mine.is_empty() { return .Some("${mine.len()} provinces in ending, ${theirs.len()} in starting") }
+    let count: u64 = 0
+    let first: u64 = 0
+    for i in 1..mine.len() {
+        if mine[i] == theirs[i] { continue }
+        if count == 0 { first = i }
+        count += 1
+    }
+    if count == 0 { return .None }
+    .Some("$count provinces differ, the first is $first: ${mine[first].temperature} in ending, ${theirs[first].temperature} in starting")
+}

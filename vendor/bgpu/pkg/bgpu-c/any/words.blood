@@ -1,0 +1,96 @@
+/// C's numbers as bgpu's words. The lists stand in the order of webgpu.h, and in the place of a word that names nothing stands the
+/// one that WebGPU takes then.
+namespace bgpu_c.any
+
+priv const FORMATS: [bgpu_types.TextureFormat; 64] = [
+    .R8Unorm, .R8Unorm, .R8Snorm, .R8Uint, .R8Sint, .R16Unorm, .R16Snorm, .R16Uint, .R16Sint, .R16Float, .Rg8Unorm, .Rg8Snorm, .Rg8Uint, .Rg8Sint
+    .R32Float, .R32Uint, .R32Sint, .Rg16Unorm, .Rg16Snorm, .Rg16Uint, .Rg16Sint, .Rg16Float, .Rgba8Unorm, .Rgba8UnormSrgb, .Rgba8Snorm, .Rgba8Uint
+    .Rgba8Sint, .Bgra8Unorm, .Bgra8UnormSrgb, .Rgb10a2Uint, .Rgb10a2Unorm, .Rg11b10Ufloat, .Rgb9e5Ufloat, .Rg32Float, .Rg32Uint, .Rg32Sint, .Rgba16Unorm
+    .Rgba16Snorm, .Rgba16Uint, .Rgba16Sint, .Rgba16Float, .Rgba32Float, .Rgba32Uint, .Rgba32Sint, .Stencil8, .Depth16Unorm, .Depth24Plus
+    .Depth24PlusStencil8, .Depth32Float, .Depth32FloatStencil8, .Bc1RgbaUnorm, .Bc1RgbaUnormSrgb, .Bc2RgbaUnorm, .Bc2RgbaUnormSrgb, .Bc3RgbaUnorm
+    .Bc3RgbaUnormSrgb, .Bc4RUnorm, .Bc4RSnorm, .Bc5RgUnorm, .Bc5RgSnorm, .Bc6hRgbUfloat, .Bc6hRgbFloat, .Bc7RgbaUnorm, .Bc7RgbaUnormSrgb
+]
+priv const VERTEX_FORMATS: [bgpu_types.VertexFormat; 40] = [
+    .Float32, .Uint8, .Uint8x2, .Uint8x4, .Sint8, .Sint8x2, .Sint8x4, .Unorm8, .Unorm8x2, .Unorm8x4, .Snorm8, .Snorm8x2, .Snorm8x4, .Uint16, .Uint16x2
+    .Uint16x4, .Sint16, .Sint16x2, .Sint16x4, .Unorm16, .Unorm16x2, .Unorm16x4, .Snorm16, .Snorm16x2, .Snorm16x4, .Float16, .Float16x2, .Float16x4
+    .Float32, .Float32x2, .Float32x3, .Float32x4, .Uint32, .Uint32x2, .Uint32x3, .Uint32x4, .Sint32, .Sint32x2, .Sint32x3, .Sint32x4
+]
+priv const COMPARES: [bgpu_types.CompareFunction; 9] = [
+    .Always, .Never, .Less, .Equal, .LessEqual, .Greater, .NotEqual, .GreaterEqual, .Always
+]
+priv const STENCILS: [bgpu_types.StencilOperation; 9] = [
+    .Keep, .Keep, .Zero, .Replace, .Invert, .IncrementClamp, .DecrementClamp, .IncrementWrap, .DecrementWrap
+]
+priv const BLENDS: [bgpu_types.BlendOperation; 6] = [
+    .Add, .Add, .Subtract, .ReverseSubtract, .Min, .Max
+]
+priv const FACTORS: [bgpu_types.BlendFactor; 18] = [
+    .One, .Zero, .One, .Src, .OneMinusSrc, .SrcAlpha, .OneMinusSrcAlpha, .Dst, .OneMinusDst, .DstAlpha, .OneMinusDstAlpha, .SrcAlphaSaturated, .Constant
+    .OneMinusConstant, .Src1, .OneMinusSrc1, .Src1Alpha, .OneMinusSrc1Alpha
+]
+priv const TOPOLOGIES: [bgpu_types.PrimitiveTopology; 6] = [
+    .TriangleList, .PointList, .LineList, .LineStrip, .TriangleList, .TriangleStrip
+]
+priv const VIEWS: [bgpu_types.TextureViewDimension; 7] = [
+    .D2, .D1, .D2, .D2Array, .Cube, .CubeArray, .D3
+]
+priv const SHAPES: [bgpu_types.TextureDimension; 4] = [
+    .D2, .D1, .D2, .D3
+]
+priv const ASPECTS: [bgpu_types.TextureAspect; 4] = [
+    .All, .All, .StencilOnly, .DepthOnly
+]
+priv const ADDRESSES: [bgpu_types.AddressMode; 5] = [
+    .ClampToEdge, .ClampToEdge, .Repeat, .MirrorRepeat, .ClampToBorder
+]
+priv const BORDERS: [bgpu_types.SamplerBorderColor; 5] = [
+    .TransparentBlack, .TransparentBlack, .OpaqueBlack, .OpaqueWhite, .Zero
+]
+
+/// The word at `number` of a list, or its first where the list has none. `known` hears of that.
+priv fn word<T: std.Copy>(list: [T], number: u32, first: u32, mut known: bool) -> T {
+    if number >= first && number.to_u64() < list.len() { return list[number.to_u64()] }
+    known = false
+    list[0]
+}
+
+/// The same where C may leave the word open.
+priv fn open_word<T: std.Copy>(list: [T], number: u32) -> Option<T> { if number != 0 && number.to_u64() < list.len() { .Some(list[number.to_u64()]) } else { .None } }
+
+fn format_of(number: u32, mut known: bool) -> bgpu_types.TextureFormat { word<bgpu_types.TextureFormat>(FORMATS, number, 1, mut known) }
+fn vertex_format_of(number: u32, mut known: bool) -> bgpu_types.VertexFormat { word<bgpu_types.VertexFormat>(VERTEX_FORMATS, number, 1, mut known) }
+fn view_of(number: u32, mut known: bool) -> bgpu_types.TextureViewDimension { word<bgpu_types.TextureViewDimension>(VIEWS, number, 1, mut known) }
+fn shape_of(number: u32, mut known: bool) -> bgpu_types.TextureDimension { word<bgpu_types.TextureDimension>(SHAPES, number, 0, mut known) }
+fn aspect_of(number: u32, mut known: bool) -> bgpu_types.TextureAspect { word<bgpu_types.TextureAspect>(ASPECTS, number, 0, mut known) }
+fn topology_of(number: u32, mut known: bool) -> bgpu_types.PrimitiveTopology { word<bgpu_types.PrimitiveTopology>(TOPOLOGIES, number, 0, mut known) }
+fn stencil_of(number: u32, mut known: bool) -> bgpu_types.StencilOperation { word<bgpu_types.StencilOperation>(STENCILS, number, 0, mut known) }
+fn blend_of(number: u32, mut known: bool) -> bgpu_types.BlendOperation { word<bgpu_types.BlendOperation>(BLENDS, number, 0, mut known) }
+fn address_of(number: u32, mut known: bool) -> bgpu_types.AddressMode { word<bgpu_types.AddressMode>(ADDRESSES, number, 0, mut known) }
+fn compare_of(number: u32) -> Option<bgpu_types.CompareFunction> { open_word<bgpu_types.CompareFunction>(COMPARES, number) }
+fn border_of(number: u32) -> Option<bgpu_types.SamplerBorderColor> { open_word<bgpu_types.SamplerBorderColor>(BORDERS, number) }
+
+fn factor_of(number: u32, usual: bgpu_types.BlendFactor, mut known: bool) -> bgpu_types.BlendFactor {
+    if number == 0 { usual } else { word<bgpu_types.BlendFactor>(FACTORS, number, 1, mut known) }
+}
+
+fn index_format_of(number: u32) -> Option<bgpu_types.IndexFormat> {
+    match number {
+        1 => .Some(.Uint16)
+        2 => .Some(.Uint32)
+        _ => .None
+    }
+}
+
+fn filter_of(number: u32) -> bgpu_types.FilterMode { if number == 2 { .Linear } else { .Nearest } }
+fn store_of(number: u32) -> bgpu_types.StoreOp { if number == 2 { .Discard } else { .Store } }
+
+/// C's number for a format of bgpu, or 0 where C has none.
+fn number_of(format: bgpu_types.TextureFormat) -> u32 {
+    for i in 1..FORMATS.len() { if FORMATS[i] == format { return i.to_u32() } }
+    0
+}
+
+/// `0` and `0xffff_ffff_ffff_ffff` mean different things for the length of a piece: nothing, and all there is.
+fn length_of(size: u64) -> Option<u64> { if size == 0xffff_ffff_ffff_ffff { .None } else { .Some(size) } }
+
+fn Extent.raw(size: Extent) -> bgpu_types.Extent3d { bgpu_types.Extent3d { width: size.width, height: size.height, depth_or_array_layers: size.layers } }

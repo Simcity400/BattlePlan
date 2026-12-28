@@ -1,0 +1,370 @@
+/// What can be shown over a window. Each is said in every turn in which it is there, between `Surfaces.begin` and `finish`. It costs a comparison
+/// of the stamp and of where it stands, 0.2 us, unless its build runs: 40 us for a menu of 20 rows, 0.3 ms for a dialog with 100 controls.
+namespace app.menus
+
+pub const CLOSE: str = "Close"
+
+/// A menu: it hangs on something, closes by a press beside it, by Escape or when Tab leaves it, and holds the keyboard.
+/// Its controls are packed closely (`draw.controls.Density.Menu`), as in every popover of the Rust app.
+///
+/// `label`: its name for screen readers. `most_height`: beyond that it scrolls. `padding`: around all of it, that of menus unless said. `origin`: what the
+/// anchor moves along with, such as the corner of its widget. `grows`: it becomes higher while it is open, and keeps its upper edge then. `opener`: what
+/// gets the keyboard back. `within`: the surface it was opened from. `goes_back`: Escape is heard as `Heard.Back` instead of closing it, to go
+/// back one step.
+pub struct Popover {
+    pub label: str
+    pub anchor: ui.popup.Anchor
+    pub align: ui.popup.Align = .End
+    pub width: Option<f32> = .None
+    pub least_width: Option<f32> = .None
+    pub most_height: Option<f32> = .None
+    pub padding: Option<f32> = .None
+    pub origin: Option<draw.marks.Point> = .None
+    pub grows: bool = false
+    pub opener: Option<draw.marks.Key> = .None
+    /// Tab goes from the opener through it and on, as if it stood right behind the opener. For a card that comes by itself; a menu that was opened goes around.
+    pub is_passed: bool = false
+    pub within: Option<draw.marks.Key> = .None
+    pub goes_back: bool = false
+}
+/// `stamp` stands for everything the build reads, but for what the surface keeps itself.
+///
+///     let anchor = ui.popup.Anchor { rect: bars.place_of(.History) ?? return }
+///     surfaces.menu(BRANCHES, Popover { label: "Branches", anchor, align: .Start }, draw.marks.Stamp.of(app.changes()), { mut m =>
+///         acts.clear()
+///         m.caption("Branches")
+///         m.walk({ mut m => for branch in branches { acts.on(m.choice(key_of(branch), names[branch.id], branch.id == shown), .Branch(branch.id)) } })
+///     })
+pub fn Surfaces.menu(mut s: Surfaces, key: draw.marks.Key, popover: Popover, stamp: draw.marks.Stamp, build: (mut Menu) -> ()) needs { draw.text.Measure, sys.maths.C64 } { let _ = s.menu_as(key, popover, stamp, { mut m => build(mut m) }) }
+/// Answers its place in `all`, or nothing when it was closed in this turn.
+fn Surfaces.menu_as(mut s: Surfaces, key: draw.marks.Key, popover: Popover, stamp: draw.marks.Stamp, build: (mut Menu) -> ()) -> Option<u64> needs { draw.text.Measure, sys.maths.C64 } {
+    if !s.ensure_open(key, popover.opener, popover.within, false) { return .None }
+    s.note_lists(key)
+    let kit = MENU_KIT
+    let origin = popover.origin ?? draw.marks.Point { x: popover.anchor.rect.x0, y: popover.anchor.rect.y0 }
+    let (anchor, least, most) = (popover.anchor, popover.least_width ?? s.kits[kit].c.widget_menu_min_width, popover.most_height)
+    let top: Option<f32> = .None
+    let kept: Option<ui.popup.Kept> = if s.find(key) is .Some(i) { s.all[i].kept } else { .None }
+    if kept is .Some(own) {
+        anchor = own.anchor_at(origin)
+        anchor.aside = popover.anchor.aside
+        least = least.max(own.least_width())
+        let (edge, room) = own.top(s.kits[kit].c, origin, s.window, popover.align)
+        top = .Some(edge)
+        most = .Some((most ?? room).min(room).max(0.0))
+    }
+    let pad = popover.padding ?? s.kits[kit].menu.popover_pad
+    let how = How { sort: .Menu, kit, label: popover.label.clone(), pad_x: pad, pad_y: pad, width: popover.width, least, most_height: most, radius: .Some(s.kits[kit].c.overlay_radius) }
+    let i = s.show(key, how, stamp, { mut m => build(mut m) })
+    s.all[i].goes_back = popover.goes_back
+    s.all[i].layer.opener = if popover.is_passed { popover.opener } else { .None }
+    if popover.within is .Some(_) { s.all[i].within = popover.within }
+    s.hang(i, popover.anchor.rect, anchor, popover.align, top)
+    if !popover.grows { s.all[i].kept = .None } else if kept is .None { s.all[i].kept = .Some(ui.popup.Kept.new(anchor.rect, s.all[i].extent(), origin)) }
+    s.show_lists(i)
+    .Some(i)
+}
+/// The entries of a list that `Menu.select` opened.
+fn Menu.list_of(mut m: Menu, select: Select, gap: f32) needs { draw.text.Measure } {
+    let find = m.surface.child("find")
+    let wanted: str = ""
+    if select.find is .Some(name) {
+        let _ = m.search(find, Search { name: name.clone(), placeholder: name.clone(), is_plain: true })
+        m.wants_keys(find)
+        m.space(gap)
+        wanted = game.text.lower("${game.text.trim(m.text_in(find))}")
+    }
+    let has_any = false
+    m.walk({ mut m =>
+        for at in 0..select.names.len() {
+            if !wanted.is_empty() && !game.text.lower(select.names[at]).contains(wanted) { continue }
+            has_any = true
+            let is_chosen = select.chosen == .Some(at)
+            let warn: Option<str> = .None
+            for own in select.warn { if own.0 == at { warn = .Some(own.1.clone()) } }
+            let availability: draw.controls.Availability = .Open
+            for own in select.held { if own.0 == at { availability = .Held(own.1.clone()) } }
+            let row = m.choice_as(m.surface.child(("option", at)), select.names[at], is_chosen, warn, availability, .Answer(at))
+            if is_chosen { m.wants_keys(row) }
+            if wanted.is_empty() && select.rules.contains(at) { m.rule() }
+        }
+    })
+    if !has_any && !wanted.is_empty() { m.note(NO_MATCHING_CHOICES) }
+}
+
+/// A list of things that can be done, the whole of it. What was chosen is heard as `Heard.Chose` with the key of the menu and the place in `items`. One
+/// with a `confirm` asks first, in the place of the list, and is heard after the answer.
+///
+///     surfaces.context_menu(MENU, anchor, "Page Actions", [Item { label: "Rename", icon: .Some(.Edit) }, Item { label: "Delete Page", is_danger: true, confirm: .Some(sure) }])
+pub fn Surfaces.context_menu(mut s: Surfaces, key: draw.marks.Key, anchor: draw.marks.Rect, label: str, items: [Item]) needs { draw.text.Measure, sys.maths.C64 } {
+    if items.is_empty() || s.kits.is_empty() { return }
+    // The question belongs to the entry that was there when it was asked.
+    let asks: u64 = if s.find(key) is .Some(i) { s.all[i].asks } else { 0 }
+    if asks > items.len() { asks = 0 }
+    let d = draw.marks.Digest.new()
+    for item in items { feed_item(item, mut d) }
+    d.u64(asks)
+    let popover = Popover { label: label.clone(), anchor: ui.popup.Anchor { rect: anchor }, align: .Start, padding: .Some(s.kits[MENU_KIT].c.widget_menu_pad) }
+    let _ = s.menu_as(key, popover, d.stamp(), { mut m => m.items_of(key, items, asks) })
+}
+/// The list, or the question about one of its entries.
+fn Menu.items_of(mut m: Menu, key: draw.marks.Key, items: [Item], asks: u64) needs { draw.text.Measure } {
+    if asks > 0 { if items[asks - 1].confirm is .Some(confirm) { return m.confirm_as(key, confirm, .Yes(asks - 1), .No) } }
+    m.walk({ mut m =>
+        for at in 0..items.len() {
+            if at > 0 && (items[at].is_ruled || items[at].is_danger && !items[at - 1].is_danger) { m.separator() }
+            let row = m.item_as(item_key(key, at), items[at], .Item { at, asks: items[at].confirm is .Some(_) })
+            if !items[at].is_off { m.wants_keys(row) }
+        }
+    })
+}
+priv fn feed_item(item: Item, mut d: draw.marks.Digest) {
+    d.text(item.label)
+    d.u64(if item.icon is .Some(icon) { icon.at() + 1 } else { 0 })
+    d.text(if item.flag is .Some(art) { art.handle } else { "" })
+    d.text(item.hint ?? "")
+    d.text(if item.shortcut is .Some(chord) { chord.text() } else { "" })
+    d.u8(if item.is_chosen is .Some(on) { if on { 2 } else { 1 } } else { 0 })
+    for flag in [item.is_danger, item.is_off, item.keeps_room, item.is_ruled] { d.u8(if flag { 1 } else { 0 }) }
+    if item.confirm is .Some(confirm) { d.text(confirm.title); d.text(confirm.action) }
+}
+/// A question with Cancel and one other answer, which hangs on what asked it. The answer is heard as `Heard.Confirmed` or `Heard.Closed`.
+pub fn Surfaces.confirm(mut s: Surfaces, key: draw.marks.Key, anchor: draw.marks.Rect, opener: Option<draw.marks.Key>, confirm: Confirm) needs { draw.text.Measure, sys.maths.C64 } {
+    let popover = Popover { label: confirm.title.clone(), anchor: ui.popup.Anchor { rect: anchor }, align: .Start, opener }
+    let _ = s.menu_as(key, popover, draw.marks.Stamp.of((confirm.title.clone(), confirm.action.clone())), { mut m => m.confirm_as(key, confirm, .Yes(WHOLE), .No) })
+}
+
+/// A dialog in the middle of the window, which it darkens. Nothing below it is reached. Escape and a press on the ground close it, Escape also out of a
+/// field in it, as in the Rust app. `goes_back`: Escape is heard as `Heard.Back` instead: whoever clears a search or goes back a page by it. `height`: as high as
+/// its content unless said.
+pub struct Dialog { pub label: str, pub width: f32, pub height: Option<f32> = .None, pub radius: Option<draw.style.RadiusRole> = .Some(.Overlay), pub goes_back: bool = false }
+/// Its controls stand as on a page. `m.boxed` with a padding is the first thing in it: a dialog has none of its own.
+pub fn Surfaces.dialog(mut s: Surfaces, key: draw.marks.Key, dialog: Dialog, stamp: draw.marks.Stamp, build: (mut Menu) -> ()) needs { draw.text.Measure, sys.maths.C64 } {
+    if s.kits.is_empty() || !s.ensure_open(key, .None, .None, true) { return }
+    s.note_lists(key)
+    let how = How { sort: .Dialog, kit: DIALOG_KIT, label: dialog.label.clone(), width: .Some(dialog.width), least: dialog.width, most_height: dialog.height, radius: dialog.radius, glass: .Dialog, elevation: .Some(s.kits[DIALOG_KIT].c.modal_elevation) }
+    let height: ui.flex.Length = if dialog.height is .Some(own) { .Px(own) } else { .Auto }
+    let i = s.show(key, how, stamp, { mut m => m.boxed(ui.flex.Style { height, ..ui.flex.column(0.0) }, { mut m => build(mut m) }) })
+    s.all[i].goes_back = dialog.goes_back
+    s.all[i].corner = ui.popup.dialog_at(ui.popup.Extent { width: dialog.width, height: dialog.height ?? s.all[i].extent().height }, s.window)
+    s.all[i].anchor = draw.marks.Rect {}
+    s.show_lists(i)
+}
+/// A small one with a title, padding and gaps, for a question or a field.
+pub fn Surfaces.small_dialog(mut s: Surfaces, key: draw.marks.Key, title: str, stamp: draw.marks.Stamp, build: (mut Menu) -> ()) needs { draw.text.Measure, sys.maths.C64 } {
+    if s.kits.is_empty() { return }
+    let width = s.dialog_room(ui.popup.Extent { width: s.kits[DIALOG_KIT].c.modal_width, height: s.kits[DIALOG_KIT].c.popover_min_size }).width
+    let radius = s.kits[DIALOG_KIT].c.overlay_radius
+    s.dialog(key, Dialog { label: title.clone(), width, radius: .Some(radius) }, stamp) { mut m =>
+        m.boxed(ui.flex.Style { padding: ui.flex.sides(m.kit.c.modal_pad_x, m.kit.c.modal_pad_y), ..ui.flex.column(m.kit.c.popover_gap) }) { mut m =>
+            m.wrapped(title, m.kit.c.heading_font, m.kit.c.overlay_ink)
+            build(mut m)
+        }
+    }
+}
+/// How large a dialog may be that wants to be `most`.
+pub fn Surfaces.dialog_room(s: Surfaces, most: ui.popup.Extent) -> ui.popup.Extent { if s.kits.is_empty() { most } else { ui.popup.dialog_room(s.kits[DIALOG_KIT].c, most, s.window) } }
+
+/// A page of controls in the place of the dashboard: a surface without glass, edge or shadow of its own, as large as `area`, under the bars and all
+/// menus. It neither closes nor counts as open, and what is typed and scrolled in it stays as long as it is said.
+pub fn Surfaces.page(mut s: Surfaces, key: draw.marks.Key, area: draw.marks.Rect, stamp: draw.marks.Stamp, build: (mut Menu) -> ()) needs { draw.text.Measure, sys.maths.C64 } { s.page_as(key, area, stamp, false, { mut m => build(mut m) }) }
+/// The same for one that fades in and rises a little when it is said first, as the welcome page does.
+pub fn Surfaces.rising_page(mut s: Surfaces, key: draw.marks.Key, area: draw.marks.Rect, stamp: draw.marks.Stamp, build: (mut Menu) -> ()) needs { draw.text.Measure, sys.maths.C64 } { s.page_as(key, area, stamp, true, { mut m => build(mut m) }) }
+fn Surfaces.page_as(mut s: Surfaces, key: draw.marks.Key, area: draw.marks.Rect, stamp: draw.marks.Stamp, rises: bool, build: (mut Menu) -> ()) needs { draw.text.Measure, sys.maths.C64 } {
+    if s.kits.is_empty() { return }
+    s.note_lists(key)
+    let how = How { sort: .Page, kit: PAGE_KIT, width: .Some(area.width()), least: area.width(), most_height: .Some(area.height()) }
+    let i = s.show(key, how, stamp, { mut m => m.boxed(ui.flex.Style { height: .Px(area.height()), ..ui.flex.column(0.0) }, { mut m => build(mut m) }) })
+    s.all[i].corner = draw.marks.Point { x: area.x0, y: area.y0 }
+    s.all[i].rises = rises
+    s.show_lists(i)
+}
+/// A sheet of its owner's over all of the window and under everything in the plane `.Over`, which takes no pointer: `Surfaces.build` asks for it with
+/// this key. For the lights that the theme editor puts on what a colour is used for.
+pub fn Surfaces.overlay(mut s: Surfaces, key: draw.marks.Key, stamp: draw.marks.Stamp) {
+    let i = s.hold(key, How { sort: .Overlay, kit: PAGE_KIT })
+    s.all[i].stamp = stamp
+}
+
+/// Takes the pointer from everything but panels, menus and dialogs, for as long as it is said. It draws nothing. A press is heard as `Heard.Pressed` with its own
+/// key; `Router.pointer` says where the pointer is.
+pub fn Surfaces.shield(mut s: Surfaces, key: draw.marks.Key) { let _ = s.hold(key, How { sort: .Shield, kit: PAGE_KIT }) }
+
+/// A window over the page that stays while something else is used, on the material of dialogs: nothing gets darker, a press beside it changes nothing and Escape is
+/// only heard, as `Heard.Back`. It does not count as open. `at`: its upper left corner. `height`: that of its content unless said.
+pub struct Panel { pub label: str, pub at: draw.marks.Point, pub width: f32, pub height: Option<f32> = .None, pub most_height: Option<f32> = .None }
+/// Its owner moves it and makes it larger: a `Hit` with `ui.route.Sense { drags: true }` in it is heard as `Heard.Gripped`, and `cursor` says how the pointer looks there.
+///
+///     let _ = m.hit(HEAD, Hit { said, sense: ui.route.Sense { drags: true } }, style, { mut m => m.text(title, .BodyStrong, ink) })
+///     // .Gripped { key, at, is_over } => if key == HEAD { panel.at = .. }
+pub fn Surfaces.panel(mut s: Surfaces, key: draw.marks.Key, panel: Panel, stamp: draw.marks.Stamp, build: (mut Menu) -> ()) needs { draw.text.Measure, sys.maths.C64 } {
+    if s.kits.is_empty() { return }
+    s.note_lists(key)
+    let how = How { sort: .Panel, kit: DIALOG_KIT, label: panel.label.clone(), width: .Some(panel.width), least: panel.width, most_height: panel.most_height, radius: .Some(s.kits[DIALOG_KIT].c.overlay_radius), glass: .Dialog, elevation: .Some(s.kits[DIALOG_KIT].c.modal_elevation) }
+    let height: ui.flex.Length = if panel.height is .Some(own) { .Px(own) } else { .Auto }
+    let i = s.show(key, how, stamp, { mut m => m.boxed(ui.flex.Style { height, ..ui.flex.column(0.0) }, { mut m => build(mut m) }) })
+    s.all[i].corner = panel.at
+    s.show_lists(i)
+}
+
+/// Controls in a room that the bars leave for them, in its middle from top to bottom: the field for another name of a recording.
+fn Surfaces.inlay(mut s: Surfaces, key: draw.marks.Key, room: draw.marks.Rect, stamp: draw.marks.Stamp, build: (mut Menu) -> ()) needs { draw.text.Measure } {
+    if s.kits.is_empty() { return }
+    let i = s.show(key, How { sort: .Inlay, kit: PAGE_KIT, width: .Some(room.width()), least: room.width() }, stamp, { mut m => build(mut m) })
+    s.all[i].corner = draw.marks.Point { x: room.x0, y: draw.marks.midpoint(room.y0, room.y1) - draw.marks.midpoint(s.all[i].extent().height, 0.0) }
+}
+
+/// A box that lies over a part of the window while something is so, and closes nothing: a map that still loads, an agent that has the window.
+/// `across` and `down`: where in `bounds` it stands. `is_low`: it belongs to the page, under the bars and every window.
+@derive(Copy, Eq)
+pub struct Note { pub bounds: draw.marks.Rect, pub across: ui.popup.Align = .Middle, pub down: ui.popup.Align = .Middle, pub is_low: bool = false }
+pub fn Surfaces.note(mut s: Surfaces, key: draw.marks.Key, note: Note, stamp: draw.marks.Stamp, build: (mut Menu) -> ()) needs { draw.text.Measure, sys.maths.C64 } {
+    if s.kits.is_empty() { return }
+    s.note_lists(key)
+    let (pad_x, pad_y) = ((s.kits[MENU_KIT].c.notice_pad_x - s.kits[MENU_KIT].menu.pad_x).max(0.0), (s.kits[MENU_KIT].c.notice_pad_y - s.kits[MENU_KIT].menu.pad_y).max(0.0))
+    let how = How { sort: .Note, kit: MENU_KIT, pad_x, pad_y, most_height: .Some(note.bounds.height()), radius: .Some(s.kits[MENU_KIT].c.overlay_radius) }
+    let width = (note.bounds.width().min(s.kits[MENU_KIT].c.modal_width) - pad_x - pad_x).max(0.0)
+    let whole = draw.marks.Stamp.of((stamp.bits, width))
+    let i = s.show(key, how, whole, { mut m => m.boxed(ui.flex.Style { max_width: .Px(width), ..ui.flex.column(m.kit.c.menu_item_gap) }, { mut m => build(mut m) }) })
+    let size = s.all[i].extent()
+    s.all[i].is_low = note.is_low
+    s.all[i].corner = draw.marks.Point { x: aligned(note.across, note.bounds.x0, note.bounds.x1, size.width), y: aligned(note.down, note.bounds.y0, note.bounds.y1, size.height) }
+    s.show_lists(i)
+}
+priv fn aligned(align: ui.popup.Align, from: f32, to: f32, size: f32) -> f32 { match align { .Start => from, .Middle => (from + to) * 0.5 - size * 0.5, .End => to - size } }
+/// A status box in the middle of `area`. Its buttons are heard as `Heard.Pressed` with `ui.controls.action_key(key)` and `toggle_key(key)`.
+pub fn Surfaces.status(mut s: Surfaces, key: draw.marks.Key, area: draw.marks.Rect, status: ui.controls.Status) needs { draw.text.Measure, sys.maths.C64 } {
+    if area.is_empty() { return }
+    s.note(key, Note { bounds: area }, status_stamp(status), { mut m => m.status(key, status, false) })
+}
+/// Of all that a status box shows.
+priv fn status_stamp(status: ui.controls.Status) -> draw.marks.Stamp {
+    let d = draw.marks.Digest.new()
+    d.u8(match status.tone { .Quiet => 0, .Busy => 1, .Warning => 2, .Error => 3 })
+    d.text(status.title)
+    draw.marks.Keyed.feed(status.quantity, mut d)
+    draw.marks.Keyed.feed(status.action, mut d)
+    draw.marks.Keyed.feed(status.reason, mut d)
+    draw.marks.Keyed.feed(status.details, mut d)
+    d.stamp()
+}
+
+/// How long something can still be done, in seconds.
+@derive(Copy, Eq)
+pub struct Countdown { pub left: f64, pub total: f64 }
+fn Countdown.seconds(c: Countdown) -> u32 { c.left.ceil().max(0.0).to_u32() }
+/// The part that is left; with less motion in whole seconds.
+fn Countdown.share(c: Countdown, is_reduced: bool) -> f32 { if c.total > 0.0 { ((if is_reduced { c.left.ceil() } else { c.left }) / c.total).clamp(0.0, 1.0).to_f32() } else { 0.0 } }
+/// A line at the lower edge that says what was done. `stays`: it goes only when its owner stops saying it; if not, it goes after a while, but not while
+/// the pointer is on it, and has a button to close it.
+pub struct Toast { pub icon: draw.icons.Icon, pub tone: draw.style.ColourRole, pub text: str, pub action: Option<str> = .None, pub countdown: Option<Countdown> = .None, pub stays: bool = false }
+/// Its button is heard as `Heard.Pressed` with `ui.controls.action_key(key)`, its end as `Heard.Closed`.
+pub fn Surfaces.toast(mut s: Surfaces, key: draw.marks.Key, toast: Toast) needs { draw.text.Measure, sys.maths.C64 } {
+    if s.kits.is_empty() { return }
+    let is_reduced = s.kits[MENU_KIT].is_reduced
+    let left: Option<f32> = if toast.countdown is .Some(own) { .Some(own.share(is_reduced)) } else { .None }
+    let stamp = draw.marks.Stamp.of((toast.text.clone(), toast.action.clone(), (toast.icon.at(), toast.tone.at(), left), toast.stays))
+    let how = How { sort: .Toast, kit: MENU_KIT, pad_x: s.kits[MENU_KIT].c.notice_pad_x, pad_y: s.kits[MENU_KIT].menu.compact_pad, radius: .Some(s.kits[MENU_KIT].c.overlay_radius) }
+    let i = s.show(key, how, stamp) { mut m =>
+        m.boxed(ui.flex.row(m.kit.c.notice_gap)) { mut m =>
+            m.icon(toast.icon, m.kit.menu.icon, toast.tone)
+            m.said(toast.text, .BodyStrong, m.kit.c.overlay_ink, .Status)
+            if toast.action is .Some(action) {
+                let button = m.button(ui.controls.action_key(key), Button { label: action.clone(), kind: .Quiet })
+                if toast.countdown is .Some(own) { m.describe(button, "${own.seconds()} seconds left") }
+            }
+            if left is .Some(share) { m.add(ui.flex.fixed(m.kit.c.menu_icon_size, m.kit.c.menu_icon_size), .Ring { left: share, role: m.kit.c.overlay_ink }) }
+            if !toast.stays { let _ = m.icon_button_as(HeadingButton.Close.key(key), IconButton { icon: .Close, label: CLOSE.clone() }, .No) }
+        }
+    }
+    let (size, window) = (s.all[i].extent(), s.window)
+    s.all[i].corner = ui.popup.notice_at(s.kits[MENU_KIT].c, size, window, s.lane)
+    s.all[i].rests_for = .None
+    if toast.stays { return }
+    let now = s.now
+    let notice = s.all[i].notice ?? ui.popup.Notice.new(now)
+    let is_over = if s.was_at is .Some(at) { s.all[i].rect().contains(at) } else { false }
+    let rests_for = notice.turn(now, is_over, s.kits[MENU_KIT].tokens.motion.overlay_in.seconds().to_f64(), s.kits[MENU_KIT].c.toast_ms.to_f64() / 1000.0)
+    s.all[i].notice = .Some(notice)
+    s.all[i].rests_for = .Some(rests_for)
+    // It ends once, also where its owner goes on saying it until he hears of it.
+    if rests_for <= 0.0 && !s.all[i].is_over {
+        s.all[i].is_over = true
+        s.push(key, .Closed(.Expired))
+    }
+}
+/// Keeps so many points free at the lower edge, for a bar that has a dialog there. For this turn: said before the toasts.
+pub fn Surfaces.hold_lane(mut s: Surfaces, height: f32) { s.lane = height }
+
+/// Where a tip stands. `Beside`: below what it belongs to, or beside the menu that this is in. `Over`: at the start of a title that is cut off.
+/// `Left`: to the left of a sign in a header.
+@derive(Copy, Eq)
+pub enum TipSide { Beside, Over, Left }
+/// `is_tight`: less room above and below. `with_keys`: it also shows while the keyboard is at its place.
+@derive(Eq)
+pub struct Tip { pub text: str, pub side: TipSide = .Beside, pub is_tight: bool = false, pub with_keys: bool = false }
+/// The tip of a place that lies in no surface, such as a button of the bars, while the pointer rests on it. Say it for every place that has one, or for
+/// `router.hovered` alone; an empty text is none. It goes with a press and comes back only after the pointer was elsewhere.
+///
+///     surfaces.tip(BarAct.Play.key(), bars.place_of(.Play) ?? return, Tip { text: "Play" })
+///
+/// 0.1 us when the pointer is elsewhere. While it shows its text is compared, not laid out.
+pub fn Surfaces.tip(mut s: Surfaces, key: draw.marks.Key, at: draw.marks.Rect, tip: Tip) needs { draw.text.Measure, sys.maths.C64 } { if s.tips.since(key, s.popups) is .Some(_) || tip.with_keys && s.is_led_by_keys && s.focused == .Some(key) { s.show_tip(key, at, tip) } }
+/// The same without looking whether the pointer rests there: whoever says it knows.
+pub fn Surfaces.show_tip(mut s: Surfaces, key: draw.marks.Key, at: draw.marks.Rect, tip: Tip) needs { draw.text.Measure, sys.maths.C64 } { s.put_tip(key, at, .None, tip, false) }
+/// `menu`: the one that the place is in.
+fn Surfaces.put_tip(mut s: Surfaces, key: draw.marks.Key, at: draw.marks.Rect, menu: Option<draw.marks.Rect>, tip: Tip, is_inner: bool) needs { draw.text.Measure } {
+    if tip.text.is_empty() || s.kits.is_empty() { return }
+    let own = key.child("hover tip")
+    let edge = s.kits[DIALOG_KIT].c.text_tooltip_edge
+    let pad_x = s.kits[DIALOG_KIT].c.text_tooltip_pad_x
+    let pad_y = if tip.is_tight { s.kits[DIALOG_KIT].c.text_tooltip_compact_pad_y } else { s.kits[DIALOG_KIT].c.text_tooltip_pad_y }
+    let most = s.kits[DIALOG_KIT].c.text_tooltip_max_width.min((s.window.width() - edge - edge).max(s.kits[DIALOG_KIT].c.text_tooltip_min_width))
+    let inner = (most - pad_x - pad_x).max(0.0)
+    let how = How { sort: .Tip, kit: DIALOG_KIT, pad_x, pad_y, radius: .Some(s.kits[DIALOG_KIT].c.overlay_radius), glass: .Hover, elevation: .Some(s.kits[DIALOG_KIT].c.tooltip_elevation) }
+    let i = s.show(own, how, draw.marks.Stamp.of((tip.text.clone(), inner)), { mut m => m.boxed(ui.flex.Style { max_width: .Px(inner), ..ui.flex.column(0.0) }, { mut m => m.wrapped(tip.text, .Label, m.kit.c.overlay_ink) }) })
+    s.all[i].is_inner = is_inner
+    let size = s.all[i].extent()
+    let c: view draw.style.ChromeStyle = s.kits[DIALOG_KIT].c
+    s.all[i].corner = match tip.side { .Beside => ui.popup.tip_at(c, at, menu, size, s.window), .Over => ui.popup.title_tip_at(c, at, size, s.window), .Left => ui.popup.sign_tip_at(c, at, size, s.window) }
+}
+/// The tips of the controls in the surfaces: of what the pointer rests on, and of what the keyboard is at.
+fn Surfaces.show_tips(mut s: Surfaces, router: ui.route.Router) needs { draw.text.Measure, sys.maths.C64 } {
+    for h in mut s.all { if h.is_inner { h.is_said = false } }
+    if !s.kits.is_empty() {
+        for key in router.hovered { if s.tips.since(key, s.popups) is .Some(_) { s.tip_of_control(key, false) } }
+        if router.focused is .Some(key) { if router.is_led_by_keys && !(router.hovered.contains(key)) { s.tip_of_control(key, true) } }
+    }
+    let i = s.all.len()
+    while i > 0 {
+        i -= 1
+        if !s.all[i].is_inner { continue }
+        if !s.all[i].is_said {
+            s.drop(i)
+            continue
+        }
+        // It is shown after `finish` has gone through the others.
+        let kit: view Kit = s.kits[DIALOG_KIT]
+        let fade = draw.style.Motion { duration_ms: kit.c.text_tooltip_fade_ms, easing: kit.tokens.motion.overlay_in.easing }
+        s.all[i].opacity = ui.motion.appeared(fade, s.now - s.all[i].since, kit.is_reduced)
+        s.all[i].left = 0.0
+        if s.all[i].opacity < 1.0 { s.is_moving = true }
+    }
+}
+fn Surfaces.tip_of_control(mut s: Surfaces, key: draw.marks.Key, by_keys: bool) needs { draw.text.Measure } {
+    for i in 0..s.all.len() {
+        if !s.all[i].is_said || s.all[i].sort is .Tip | .Card { continue }
+        let found: Option<Tip> = .None
+        if s.all[i].body.tip_of(key) is .Some(tip) {
+            if by_keys && !tip.with_keys { return }
+            found = .Some(tip)
+        } else if s.all[i].body.act(key) is .Some(act) { if act.reveals { if s.all[i].body.cut_in(act.node) is .Some(text) { found = .Some(Tip { text, with_keys: true }) } } } else if !by_keys {
+            // A line in no control that is cut off.
+            for node in s.all[i].body.cut { if s.all[i].body.form.key(node.to_u64()) == key { if s.all[i].body.form.text(node.to_u64()) is .Some(own) { found = .Some(Tip { text: "${own.0}", is_tight: true }) } } }
+        }
+        let .Some(tip) = found else { continue }
+        let at = s.all[i].place(key, false) ?? return
+        let menu: Option<draw.marks.Rect> = if s.all[i].sort is .Menu | .Toast | .Panel { .Some(s.all[i].rect()) } else { .None }
+        return s.put_tip(key, at, menu, tip, true)
+    }
+}

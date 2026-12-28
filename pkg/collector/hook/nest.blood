@@ -1,0 +1,155 @@
+/// The code of all hooks side by side, close to the game: a few pages for hundreds of them, so that a hooked call costs the processor no page of its own.
+///
+/// The nest is written while hooks are built, closed once when all are (`seal`), and given back when nobody can be in it any more (`leave`).
+namespace collector.hook
+
+pub struct Nest {
+    at: u64
+    size: u64
+    used: u64
+    /// Begin, end and unwind data of the instructions that may fault, as Windows wants them: in order.
+    faults: std.bytes.Bytes
+    count: u32
+    /// The processor keeps a record of return addresses of its own, and takes no thread that goes on somewhere else. Then no note takes a word.
+    is_shadowed: bool
+}
+/// Behind the way to whom Windows asks about a fault.
+priv const HEAD: u64 = 64
+priv const ASKED_AT: u64 = 16
+/// The most that one hook needs, and that its entry among the faults does.
+priv const MOST: u64 = 512
+priv const STEP: u64 = 32
+
+/// Room for so many hooks in reach of `site`.
+pub fn Nest.open(site: u64, hooks: u64, fault: u64) -> Nest needs { Machinery, std.Unsafe } fails { Refused } {
+    let size = size_of_nest(hooks)
+    let nest = Nest { at: alloc_near(site, size + PAGE_BYTES)?, size, used: HEAD, faults: std.bytes.Bytes.new(), count: 0, is_shadowed: (try check_shadow_stack()) is .Err(_) }
+    let asked = std.bytes.Bytes.new()
+    push_jump(mut asked, fault)
+    write_bytes(nest.at + ASKED_AT, asked)
+    nest
+}
+priv fn size_of_nest(hooks: u64) -> u64 { (HEAD + hooks * MOST + PAGE_BYTES - 1) / PAGE_BYTES * PAGE_BYTES }
+/// Where a nest for so many hooks lies, that is, everywhere a thread may stand in it.
+pub fn nest_code(at: u64, hooks: u64) -> Stretch { Stretch { begin: at, end: at + size_of_nest(hooks) } }
+/// Behind the code there is a page that stays open: a byte for each hook, which a pass sets when it comes by.
+pub fn Nest.flags(nest: Nest) -> u64 { nest.at + nest.size }
+priv fn Nest.next(nest: Nest) -> u64 { nest.at + nest.used }
+priv fn Nest.lay(mut nest: Nest, code: std.bytes.Bytes) needs { std.Unsafe } fails { Refused } {
+    if nest.used + code.len() > nest.size - PAGE_BYTES { fail Refused { why: "the hooks' code doesn't fit where it belongs" } }
+    write_bytes(nest.next(), code)
+    nest.used = (nest.used + code.len() + STEP - 1) / STEP * STEP
+}
+
+/// From now on it is code and nobody writes to it. Answers the table of functions that Windows was given, or 0.
+pub fn Nest.seal(mut nest: Nest) -> u64 needs { Machinery, std.Unsafe } fails { Refused } {
+    let table = nest.next()
+    if table + nest.faults.len() > nest.at + nest.size { fail Refused { why: "the hooks' code doesn't fit where it belongs" } }
+    write_bytes(table, nest.faults)
+    let previous: u32 = 0
+    if Windows.protect(nest.at, nest.size, EXECUTE_READ, mut previous) == 0 { fail refused_by_windows("the hooks' code can't be made executable") }
+    if Windows.flush(CURRENT_PROCESS, nest.at, nest.size) == 0 { fail refused_by_windows("the hooks' code can't be flushed") }
+    if nest.count == 0 { return 0 }
+    register_functions(table, nest.count, nest.at)?
+    table
+}
+pub fn Nest.place(nest: Nest) -> u64 { nest.at }
+/// Gives it back. Only when no thread can be in it or come back to it.
+pub fn leave_nest(at: u64, table: u64) needs { Machinery } {
+    if table != 0 && Windows.delete_functions(table) == 0 { return }
+    if at != 0 { free_pages(at) }
+}
+
+/// Whether what stood at the site calls somebody. Its way back would lie in our code then, and only the C frame can count who is on it.
+priv fn calls_somebody(original: [u8]) -> bool fails { Refused } {
+    let span = replaced_len(original)?
+    let at: u64 = 0
+    while at < span {
+        let i = decode(original, at)?
+        if i.tie is .Call { .. } { return true }
+        at += i.len
+    }
+    false
+}
+
+priv fn Nest.takes_note(nest: Nest, note: Note, kind: Kind, code: [u8]) -> bool fails { Refused } {
+    if note.plan.is_told != 0 && note.way.is_steady == 0 || note.plan.takes != 0 && nest.is_shadowed { return false }
+    comes_back_to_the_game(kind, code)?
+}
+/// Whoever goes on in the moved instructions without the C frame is counted by nobody. So none of these may leave a way back in our code.
+priv fn comes_back_to_the_game(kind: Kind, code: [u8]) -> bool fails { Refused } { kind == .Call || !calls_somebody(code)? }
+
+/// What stands before the C frame: the question whose the call is, the short way, the moved instructions behind it and the way to the frame. Answers where the moved instructions begin.
+priv fn Nest.lay_ahead(mut nest: Nest, note: Option<Note>, own: Option<Own>, kind: Kind, code: [u8; 16], checked: u64, site: u64, landing: Landing) -> (u64, u64) needs { std.Unsafe } fails { Refused } {
+    let at = nest.next()
+    let ahead = nothing_laid()
+    let passes: Option<u64> = if own is .Some(whose) { .Some(ahead.let_own_pass(whose)?) } else { .None }
+    if note is .Some(what) { ahead.write_down(what)? } else { push_jump(mut ahead.code, landing.entry) }
+    let Short { code: short, leaves, takes } = move ahead
+    let moved_at = at + short.len()
+    if passes is .Some(leave) { short.put_u32_le(leave, (short.len() - leave - 4).to_u32()) }
+    if kind == .Call { push_jump(mut short, call_target(site, code)) } else { short.push_bytes(moved(code[..checked], site, moved_at)?) }
+    let long = short.len()
+    for leave in leaves { short.put_u32_le(leave, (long - leave - 4).to_u32()) }
+    push_jump(mut short, landing.entry)
+    if takes.0 != takes.1 {
+        while short.len() % 4 != 0 { short.push_byte(0xcc) }
+        let begin = (at - nest.at).to_u32()
+        nest.faults.push_u32_le(begin + takes.0.to_u32())
+        nest.faults.push_u32_le(begin + takes.1.to_u32())
+        nest.faults.push_u32_le(begin + short.len().to_u32())
+        nest.count += 1
+        // Version 1 with somebody to ask, no prologue, whom, and where the thread goes on.
+        short.push_bytes([9, 0, 0, 0])
+        short.push_u32_le(ASKED_AT.to_u32())
+        short.push_u32_le(begin + long.to_u32())
+    }
+    let length = short.len()
+    nest.lay(short)?
+    (moved_at, length)
+}
+/// A function comes round for everybody, and at this one call of it our hook on it is left out: the call goes to the moved instructions at once. Only the byte
+/// of the pass is set. Whoever else calls the function still finds the hook.
+priv fn Nest.lay_pass(mut nest: Nest, number: u64, moved_at: u64) needs { std.Unsafe } fails { Refused } {
+    if number >= PAGE_BYTES { fail Refused { why: "there are more hooks than bytes for passes" } }
+    let at = nest.next()
+    let flag = nest.flags() + number
+    let code = std.bytes.Bytes.new()
+    code.push_bytes([0x80, 0x3d])
+    code.push_u32_le(near(at + 7, flag)?.to_u32())
+    code.push_bytes([0, 0x75, 7, 0xc6, 0x05])
+    code.push_u32_le(near(at + 16, flag)?.to_u32())
+    code.push_byte(1)
+    code.push_byte(0xe9)
+    code.push_u32_le(near(at + 21, moved_at)?.to_u32())
+    nest.lay(code)?
+}
+pub fn call_target(site: u64, code: [u8; 16]) -> u64 { ((site + PATCH_BYTES).to_i64() + std.bytes.load_i32_le(code, 1).to_i64()).to_u64() }
+
+/// Like `place`, with its code in the nest where the kind needs no page of its own. `note` is the note that the short way of the hook writes, `own` what passes it.
+pub fn place_in(mut nest: Nest, kind: Kind, site: u64, code: [u8; 16], checked: u64, landing: Landing, note: Option<Note>, own: Option<Own>) -> Hook needs { Machinery, std.Unsafe } fails { Refused } {
+    if kind != .Inline && kind != .Call && kind != .Skip { return build(kind, site, code, checked, landing)? }
+    if checked < PATCH_BYTES || checked > 16 || site > std.u64.MAX - checked { fail Refused { why: "a hook needs 5 to 16 checked bytes" } }
+    check_site(kind, code, landing)?
+    let page = nest.next()
+    let (patch, changed) = patch_for(kind, code, near(site + PATCH_BYTES, page)?)?
+    if changed > checked { fail Refused { why: "the patch covers bytes nobody checked" } }
+    let moved_at: u64 = page + MOVED
+    let length: u64 = 0
+    let written: Option<Note> = if note is .Some(what) && kind != .Skip && nest.takes_note(what, kind, code[..checked])? { .Some(what) } else { .None }
+    let passing: Option<Own> = if own is .Some(whose) && comes_back_to_the_game(kind, code[..checked])? { .Some(whose) } else { .None }
+    if kind == .Skip {
+        if landing.entry == 0 { fail Refused { why: "the hook that it leaves out isn't there" } }
+        nest.lay_pass(landing.tag, landing.entry)?
+        length = nest.next() - page
+    } else if passing.is_some() || written.is_some() {
+        let laid = nest.lay_ahead(written, passing, kind, code, checked, site, landing)?
+        moved_at = laid.0
+        length = laid.1
+    } else {
+        let relay = relay_page(kind, landing.entry, code, checked, site, page)?
+        length = relay.len()
+        nest.lay(relay)?
+    }
+    Hook { site, original: code, patch, changed, checked, page, length, moved_at, is_guest: true, table: 0, stub: landing.stub, stub_end: landing.stub_end, counter: landing.counter, published: false, was_published: false, unproved: false, protection: 0, kind, owner: landing.owner }
+}

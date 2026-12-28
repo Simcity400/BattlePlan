@@ -1,0 +1,32 @@
+/// What the rows say of single divisions, for whoever finds a figure in one program and none in the other.
+namespace parity_m3
+
+/// `status FILE HOUR DIVISION ..`: in every run that has the hour, whether each division has a row in Divisions and in DivisionStatus and what the figure is chosen by, and how many divisions have no status.
+fn tell_status(path: str, hour: i32, divisions: [u64]) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker) catch { refused => fail Failed { message: refused.text() } }
+    defer on.close()
+    let reads: Vec<record.derive.Reads> = [record.derive.Reads { table: .Divisions, columns: "*" }, record.derive.Reads { table: .DivisionStatus, columns: "*" }]
+    let out = std.bytes.Bytes.new()
+    for run in on.runs {
+        if hour < run.directory.first || hour > run.directory.through { continue }
+        let (frame, _) = record.derive.read_frame(on, record.hour.Kept.nothing(), reads, record.file.RunHour { run: run.directory.run, hour })
+        let held = frame.available<record.tables.domains.land.DivisionRow>() catch { why => fail Failed { message: "Divisions: ${why.why}" } }
+        let all: [record.tables.domains.land.DivisionRow] = held.rows
+        let missing: u64 = 0
+        for own in all { if (try frame.find_available<record.tables.domains.land.DivisionStatusRow>(own.id)) is .Ok(.Some(_)) { continue } else { missing += 1 } }
+        out.push_str("run ${run.directory.run} hour $hour: ${all.len()} divisions, $missing without a status\n")
+        for id in divisions {
+            let place = all.find_index({ own => own.id == id })
+            let stands = if place is .Some(at) { "province ${all[at].province} owner ${all[at].roster_owner}" } else { "no division" }
+            let told = match move (try frame.find_available<record.tables.domains.land.DivisionStatusRow>(id)) {
+                .Ok(.Some(row)) => "model ${row.model_number}, exercising ${row.exercising}, used to ${row.acclimatization.len()} climates of ${row.acclimatization_maximum ?? -1}"
+                .Ok(.None) => "no status"
+                .Err(why) => "status refused: ${why.why}"
+            }
+            out.push_str("  division $id: $stands; $told\n")
+        }
+    }
+    out
+}

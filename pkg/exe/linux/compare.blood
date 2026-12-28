@@ -1,0 +1,593 @@
+/// Own methods supply receiver-relative accesses and their widths. Other
+/// functions can warn about movement or challenge an enumeration, but never
+/// establish a layout. A known build skips this comparison.
+namespace exe.linux
+
+priv const MEMBER_BITS: u64 = 32
+priv const CONST_BITS: u64 = 32
+priv const ROOT_CLASS: str = "10CGameState"
+
+@overflow(wrap)
+priv fn mixed(hash: u64, word: u64) -> u64 {
+    let next = (hash ^ word) * 0x9e3779b97f4a7c15
+    next ^ (next >> 29)
+}
+
+priv fn class_hash(name: str) -> u64 {
+    let hash: u64 = 1
+    for byte in std.bytes.of_str(name) { hash = mixed(hash, byte.to_u64()) }
+    hash
+}
+
+@derive(Copy, Eq, Hash)
+priv struct ShapeKey { form: u64, members: u64, constants: u64, sum: u32 }
+
+@derive(Copy, Eq, Hash)
+priv struct FmsKey { form: u64, members: u64, sum: u32 }
+
+@derive(Copy, Eq, Hash)
+priv struct FcKey { form: u64, constants: u64 }
+
+priv struct MethodShape { form: u64, members: u64, constants: u64, accesses: Vec<Access> }
+
+priv struct Decoded { key: ShapeKey, accesses: Vec<Access> }
+
+/// The shape of a function, or nothing when it uses neither members nor constants.
+priv fn decode_shape(program: exe.program.Program, start: u32, end: u32, mut scratch: Vec<u32>, own: bool) -> Option<Decoded> {
+    let .Ok(code) = try program.bytes_at(start, (end - start).to_u64()) else { return .None }
+    let (from, to) = (program.address_of(start), program.address_of(end))
+    let decoder = x86.Decoder.new(code, from)
+    let form: u64 = 1
+    let members: u64 = 1
+    let constants: u64 = 1
+    let has_constants = false
+    scratch.clear()
+    while decoder.can_decode() {
+        let i = decoder.decode()
+        let does = i.mnemonic()
+        // It fills up to where a loop begins, so its length follows from the instructions in front.
+        if does == .Nop { continue }
+        form = mixed(form, std.arena.Ordinal.index(does))
+        let flow = i.flow_control()
+        // The number is a place in a method table then. A class that gets a method has not moved its members.
+        let is_method = flow == .IndirectCall || flow == .IndirectBranch
+        // The step to a member or to the next object of a list.
+        let is_step = (does == .Add || does == .Sub || does == .Imul) && i.op0_register().is_gpr64() && i.op0_register() != .RSP
+        for n in 0..i.op_count() {
+            match i.op_kind(n) {
+                .Register => { form = mixed(form, 0x100 + std.arena.Ordinal.index(i.op_register(n))) }
+                .NearBranch16 | .NearBranch32 | .NearBranch64 => {
+                    let target = i.near_branch_target()
+                    form = mixed(form, if target >= from && target < to { 2 } else { 3 })
+                }
+                .Memory => {
+                    let base = i.memory_base()
+                    form = mixed(form, 0x1000 + std.arena.Ordinal.index(base))
+                    form = mixed(form, std.arena.Ordinal.index(i.memory_index()) << 8 | i.memory_index_scale())
+                    form = mixed(form, std.arena.Ordinal.index(i.memory_size()) << 16 | std.arena.Ordinal.index(i.segment_prefix()))
+                    if i.is_ip_rel_memory_operand() { continue }
+                    let number = i.memory_displacement64()
+                    let is_local = base == .RSP || (base == .RBP && number.to_i64() < 0)
+                    if is_method || is_local { form = mixed(form, number) } else {
+                        members = mixed(members, number)
+                        scratch.push(number.to_u32())
+                    }
+                }
+                .Immediate8 | .Immediate8_2nd | .Immediate16 | .Immediate32 | .Immediate64 | .Immediate8to16 | .Immediate8to32 | .Immediate8to64 | .Immediate32to64 => {
+                    let number = i.immediate(n)
+                    if is_step {
+                        members = mixed(members, number)
+                        scratch.push(number.to_u32())
+                    } else {
+                        constants = mixed(constants, number)
+                        has_constants = true
+                    }
+                }
+                _ => { form = mixed(form, 4) }
+            }
+        }
+    }
+    if scratch.is_empty() && !has_constants { return .None }
+    let has_members = !scratch.is_empty()
+    let accesses: Vec<Access> = if own { own_accesses(program, start, end) } else { [] }
+    let sum: u32 = 0
+    if has_members {
+        scratch.sort()
+        scratch.dedup()
+        for off in scratch { sum = sum.wrapping_add(off) }
+    }
+    let member_hash: u64 = if !has_members { 0 } else {
+        let h = members >> (64 - MEMBER_BITS)
+        if h == 0 { 1 } else { h }
+    }
+    let const_hash: u64 = if !has_constants { 0 } else {
+        let h = constants >> (64 - CONST_BITS)
+        if h == 0 { 1 } else { h }
+    }
+    .Some(Decoded { key: ShapeKey { form, members: member_hash, constants: const_hash, sum }, accesses })
+}
+
+priv fn shape_of(program: exe.program.Program, start: u32, end: u32) -> Option<ShapeKey> {
+    let scratch: Vec<u32> = []
+    if decode_shape(program, start, end, mut scratch, false) is .Some(decoded) { .Some(decoded.key) } else { .None }
+}
+
+priv fn extra_classes() -> Vec<str> {
+    let extra: Vec<str> = [name.clone() for (_, name, _) in CLASSES]
+    extra.push(ROOT_CLASS.clone())
+    extra.push("14CStateManpower")
+    extra
+}
+
+priv struct OwnMethods {
+    by_class: Map<u32, Vec<u32>>
+    owned: Set<u32>
+}
+
+/// A primary entry inherited unchanged belongs to the base that defines
+/// it. Identical machine code shared by unrelated classes proves nothing.
+priv fn inherits_from(file: exe.elf.File, derived: u32, base: u32) -> bool {
+    let seen: Set<u32> = Set.new()
+    let current = derived
+    while seen.insert(current) {
+        if current == base { return true }
+        let .Some(next) = file.base_of(current) else { break }
+        current = next
+    }
+    false
+}
+
+/// Collects each tracked class's own virtual methods in deterministic `(table.offset, slot)` order.
+priv fn own_methods_of(file: exe.elf.File, tracked: Set<u32>) -> OwnMethods {
+    let tables_by_class: Map<u32, Vec<(u32, u32)>> = Map.new()
+    for table in file.tables() {
+        // A secondary entry receives a base subobject, not the complete receiver.
+        if table.offset != 0 || !tracked.contains(table.class) { continue }
+        let list = tables_by_class.remove(table.class) ?? []
+        list.push((table.offset, table.vtable))
+        tables_by_class.insert(table.class, move list)
+    }
+    let exposed: Map<u32, Vec<u32>> = Map.new()
+    for table in file.tables() {
+        let slot: u64 = 0
+        while (try file.slot(table.vtable, slot)) is .Ok(method) {
+            slot += 1
+            let classes = exposed.remove(method) ?? []
+            classes.push(table.class)
+            exposed.insert(method, move classes)
+        }
+    }
+    let by_class: Map<u32, Vec<u32>> = Map.new()
+    let owned: Set<u32> = Set.new()
+    for class in tracked.items_view() {
+        let seen: Set<u32> = Set.new()
+        let methods: Vec<u32> = []
+        let list = tables_by_class.remove(class) ?? []
+        list.sort()
+        for (_, vtable) in list {
+            let slot: u64 = 0
+            while (try file.slot(vtable, slot)) is .Ok(method) {
+                slot += 1
+                if !seen.insert(method) { continue }
+                let .Some(classes) = exposed.get_view(method) else { continue }
+                if classes.any({ other => other != class && !inherits_from(file, other, class) }) { continue }
+                methods.push(method)
+                let _ = owned.insert(method)
+            }
+        }
+        by_class.insert(class, move methods)
+    }
+    OwnMethods { by_class, owned }
+}
+
+priv fn known_classes() -> Map<u64, Vec<MethodShape>> { classes_in(std.bytes.of_str(KNOWN_CLASSES)) }
+priv fn known_shapes() -> Map<ShapeKey, u64> { shapes_in(std.bytes.of_str(KNOWN_SHAPES)) }
+
+/// Only direct, same-width uses by different, identifiable methods count.
+/// A missing, ambiguous, renumbered or contradictory user vetoes its member
+/// even if two other methods still refer to the old position.
+priv struct Evidence {
+    users: Map<(u64, Access), u64>
+    disputed: Set<(u64, Access)>
+    moved: Set<u64>
+    comparisons: Set<Access>
+}
+fn no_evidence() -> Evidence {
+    Evidence { users: Map.new(), disputed: Set.new(), moved: Set.new(), comparisons: Set.new() }
+}
+
+priv fn form_counts(methods: [MethodShape]) -> Map<u64, u64> {
+    let counts: Map<u64, u64> = Map.new()
+    for method in methods { counts.insert(method.form, (counts.lookup(method.form) ?? 0) + 1) }
+    counts
+}
+
+/// Which functions, independently of the order or names of their slots,
+/// read each member. Identical sets for two equally wide fields cannot tell
+/// which one the game meant after an exchange.
+priv fn signatures(methods: [MethodShape]) -> Map<Access, Vec<u64>> {
+    let users: Map<Access, Vec<u64>> = Map.new()
+    for method in methods {
+        let seen: Set<Access> = Set.new()
+        for field in method.accesses {
+            if !seen.insert(field) { continue }
+            let shapes = users.remove(field) ?? []
+            shapes.push(method.form)
+            users.insert(field, move shapes)
+        }
+    }
+    users
+}
+
+priv fn compare_class(class: u64, known: [MethodShape], live: [MethodShape], mut evidence: Evidence) -> (exe.sites.ClassVerdict, u64, u64) {
+    let users = signatures(known)
+    let was = form_counts(known)
+    let now = form_counts(live)
+    let positions: Map<u64, u64> = Map.new()
+    for i in 0..live.len() { positions.insert(live[i].form, i) }
+    let seen: Map<(Access, Access), Vec<u64>> = Map.new()
+    let (matched, changes, constants) = (0u64, 0u64, 0u64)
+    for i in 0..known.len() {
+        let old = known[i]
+        let unique = was.lookup(old.form) == .Some(1) && now.lookup(old.form) == .Some(1)
+        // Slot order can expose an exchange of two like getters. It cannot
+        // establish identity, so it never supplies a positive witness.
+        let at: Option<u64> = if unique { positions.lookup(old.form) } else if i < live.len() && live[i].form == old.form { .Some(i) } else { .None }
+        let .Some(j) = at else {
+            for field in old.accesses { let _ = evidence.disputed.insert((class, field)) }
+            continue
+        }
+        let new = live[j]
+        if old.members == new.members && old.constants != new.constants { constants += 1 }
+        if old.accesses.is_empty() { continue }
+        matched += 1
+        if !unique || old.constants != new.constants || old.accesses.len() != new.accesses.len() {
+            for field in old.accesses { let _ = evidence.disputed.insert((class, field)) }
+        }
+        if old.accesses.len() != new.accesses.len() { continue }
+        let changed = false
+        let pairs: Set<(Access, Access)> = Set.new()
+        for p in 0..old.accesses.len() {
+            let (a, b) = (old.accesses[p], new.accesses[p])
+            if a == b { continue }
+            changed = true
+            let _ = evidence.disputed.insert((class, a))
+            let _ = evidence.disputed.insert((class, b))
+            if !pairs.insert((a, b)) { continue }
+            let functions = seen.remove((a, b)) ?? []
+            functions.push(i)
+            seen.insert((a, b), move functions)
+        }
+        if changed { changes += 1 }
+    }
+    for field in users.keys_view() {
+        let .Some(shapes) = users.get_view(field) else { continue }
+        evidence.users.insert((class, field), shapes.len())
+        for other in users.keys_view() {
+            if other == field || other.width != field.width { continue }
+            if users.get_view(other) is .Some(also) && shapes.view_of() == also.view_of() {
+                let _ = evidence.disputed.insert((class, field))
+                break
+            }
+        }
+    }
+    if matched == 0 && (!users.is_empty() || (!known.is_empty() && !known.any({ method => now.contains(method.form) }))) {
+        return (.Edited, 0, constants)
+    }
+    let agreement: u64 = 0
+    for (a, b) in seen.keys_view() {
+        let .Some(first) = seen.get_view((a, b)) else { continue }
+        let count = first.len()
+        if seen.get_view((b, a)) is .Some(back) {
+            for i in back.view_of() { if !first.contains(i) { count += 1 } }
+        }
+        agreement = std.num.max(count, agreement)
+    }
+    if agreement >= 2 { return (.Moved(agreement), 0, constants) }
+    (.Same, changes, constants)
+}
+
+/// Compares an unknown build against the known build by tracked class and by whole-program non-owned functions.
+priv fn objects_in(file: exe.elf.File, tracked: Set<u32>, known_by_class: Map<u64, Vec<MethodShape>>, move known_nonowned: Map<ShapeKey, u64>) -> exe.sites.Objects {
+    let evidence = no_evidence()
+    compare_objects(file, tracked, known_by_class, move known_nonowned, mut evidence)
+}
+
+priv fn compare_objects(file: exe.elf.File, tracked: Set<u32>, known_by_class: Map<u64, Vec<MethodShape>>, move known_nonowned: Map<ShapeKey, u64>, mut evidence: Evidence) -> exe.sites.Objects {
+    let own = own_methods_of(file, tracked)
+    let live_owned: Map<u32, MethodShape> = Map.new()
+    let own_ends: Map<u32, u32> = Map.new()
+    let others: Vec<(ShapeKey, u32, u32)> = []
+    let scratch: Vec<u32> = []
+    for (start, end) in file.program.functions() {
+        if own.owned.contains(start) {
+            if decode_shape(file.program, start, end, mut scratch, true) is .Some(decoded) {
+                own_ends.insert(start, end)
+                live_owned.insert(start, MethodShape { form: decoded.key.form, members: decoded.key.members, constants: decoded.key.constants, accesses: decoded.accesses })
+            }
+            continue
+        }
+        let .Some(decoded) = decode_shape(file.program, start, end, mut scratch, false) else { continue }
+        let left = known_nonowned.lookup(decoded.key) ?? 0
+        if left == 0 {
+            others.push((decoded.key, start, end))
+            continue
+        }
+        known_nonowned.insert(decoded.key, left - 1)
+    }
+
+    // Layer 1: compare each tracked class against its recorded own virtual methods.
+    let class_verdicts: Map<u32, exe.sites.ClassVerdict> = Map.new()
+    let root_verdict = exe.sites.ClassVerdict.Same
+    let isolated_classes: u64 = 0
+    let constants_changed: u64 = 0
+    let root_hash = class_hash(ROOT_CLASS)
+    let saw_root = false
+    for class in tracked.items_view() {
+        let .Ok(name) = try file.class_name(class) else { continue }
+        let hash = class_hash(name)
+        let .Some(known_methods) = known_by_class.get_view(hash) else { continue }
+        let live_methods: Vec<MethodShape> = []
+        if own.by_class.get_view(class) is .Some(addrs) {
+            for addr in addrs.view_of() {
+                if live_owned.get_view(addr) is .Some(ms) {
+                    // A changed serialisation token is a dispute about the
+                    // member. Only a comparison challenges its enumeration.
+                    if known_methods.any({ old => old.form == ms.form && old.members == ms.members && old.constants != ms.constants })
+                        && !known_methods.any({ old => old.form == ms.form && old.members == ms.members && old.constants == ms.constants }) {
+                        challenge_comparisons(file.program, addr, own_ends.lookup(addr) ?? addr, mut evidence.comparisons)
+                    }
+                    live_methods.push(MethodShape { form: ms.form, members: ms.members, constants: ms.constants, accesses: ms.accesses.clone() })
+                }
+            }
+        }
+        let (verdict, iso, consts) = compare_class(hash, known_methods.view_of(), live_methods, mut evidence)
+        if verdict != .Same { let _ = evidence.moved.insert(hash) }
+        isolated_classes += iso
+        constants_changed += consts
+        if hash == root_hash {
+            saw_root = true
+            root_verdict = verdict
+        }
+        if verdict != .Same { class_verdicts.insert(class, verdict) }
+    }
+    if !saw_root && known_by_class.get_view(root_hash) is .Some(known_root) && !known_root.is_empty() {
+        root_verdict = .Edited
+    }
+
+    // Layer 2, Pass 1: match unmatched non-owned functions differing only in constants against gone ones.
+    let gone_keys: Vec<ShapeKey> = []
+    let gone_left: Vec<u64> = []
+    let gone_by_fms: Map<FmsKey, Vec<u64>> = Map.new()
+    for key in known_nonowned.keys_view() {
+        let left = known_nonowned.lookup(key) ?? 0
+        if left == 0 { continue }
+        let idx = gone_keys.len()
+        gone_keys.push(key)
+        gone_left.push(left)
+        let fms = FmsKey { form: key.form, members: key.members, sum: key.sum }
+        let list = gone_by_fms.remove(fms) ?? []
+        list.push(idx)
+        gone_by_fms.insert(fms, move list)
+    }
+
+    let remaining_others: Vec<ShapeKey> = []
+    for (key, start, end) in others {
+        let fms = FmsKey { form: key.form, members: key.members, sum: key.sum }
+        let matched_const = false
+        if gone_by_fms.get_view(fms) is .Some(indices) {
+            for idx in indices.view_of() {
+                if gone_left[idx] > 0 {
+                    gone_left[idx] -= 1
+                    constants_changed += 1
+                    challenge_comparisons(file.program, start, end, mut evidence.comparisons)
+                    matched_const = true
+                    break
+                }
+            }
+        }
+        if !matched_const && key.members != 0 { remaining_others.push(key) }
+    }
+
+    // Layer 2, Pass 2: pair remaining member-using unmatched functions against remaining gone ones by (form, constants).
+    let gone_by_fc: Map<FcKey, Vec<i32>> = Map.new()
+    for idx in 0..gone_keys.len() {
+        let left = gone_left[idx]
+        let key = gone_keys[idx]
+        if left == 0 || key.members == 0 { continue }
+        let fc = FcKey { form: key.form, constants: key.constants }
+        let sums = gone_by_fc.remove(fc) ?? []
+        for _ in 0..left { sums.push(key.sum.to_i32()) }
+        gone_by_fc.insert(fc, move sums)
+    }
+    let new_by_fc: Map<FcKey, Vec<i32>> = Map.new()
+    for key in remaining_others {
+        let fc = FcKey { form: key.form, constants: key.constants }
+        if !gone_by_fc.contains(fc) { continue }
+        let sums = new_by_fc.remove(fc) ?? []
+        sums.push(key.sum.to_i32())
+        new_by_fc.insert(fc, move sums)
+    }
+    let by_delta: Map<i32, u64> = Map.new()
+    let nonowned_moved: u64 = 0
+    let fcs: Vec<FcKey> = [fc for fc in new_by_fc.keys_view()]
+    for fc in fcs {
+        let g = gone_by_fc.remove(fc) ?? []
+        let n = new_by_fc.remove(fc) ?? []
+        g.sort()
+        n.sort()
+        let count = std.num.min(g.len(), n.len())
+        for i in 0..count {
+            let delta = n[i].to_u32().wrapping_sub(g[i].to_u32()).to_i32()
+            by_delta.insert(delta, (by_delta.lookup(delta) ?? 0) + 1)
+            nonowned_moved += 1
+        }
+    }
+    let max_agree: u64 = 0
+    for count in by_delta.values_view() { if count > max_agree { max_agree = count } }
+    let moved_agree: u64 = if max_agree >= 2 { max_agree } else { 0 }
+    let isolated_moved = isolated_classes + (if max_agree >= 2 { 0 } else { nonowned_moved })
+    .Compared { moved_agree, isolated_moved, constants_changed, classes: class_verdicts, root: root_verdict }
+}
+
+priv fn zigzag_encode(value: u32) -> u64 {
+    let s = value.to_i32()
+    if s >= 0 { s.to_u32().to_u64() << 1 } else { ((-1i64 - s.to_i64()).to_u64() << 1) | 1 }
+}
+priv fn zigzag_decode(value: u64) -> u32 {
+    if value & 1 == 0 { (value >> 1).to_u32() } else { (-1i64 - (value >> 1).to_i64()).to_u32() }
+}
+
+/// Decodes `KNOWN_CLASSES`: delta-encoded class-name hash, method count, and each method's `(form, members, constants, receiver accesses)`.
+priv fn classes_in(letters: [u8]) -> Map<u64, Vec<MethodShape>> {
+    let classes: Map<u64, Vec<MethodShape>> = Map.new()
+    let at: u64 = 0
+    let hash: u64 = 0
+    while at < letters.len() {
+        hash += take_number(letters, mut at)
+        let count = take_number(letters, mut at)
+        let methods: Vec<MethodShape> = []
+        for _ in 0..count {
+            let form = take_number(letters, mut at)
+            let members = take_number(letters, mut at)
+            let constants = take_number(letters, mut at)
+            let off_count = take_number(letters, mut at)
+            let accesses: Vec<Access> = []
+            for _ in 0..off_count {
+                let offset = take_number(letters, mut at).to_u32()
+                let width = take_number(letters, mut at).to_u32()
+                accesses.push(Access { offset, width })
+            }
+            methods.push(MethodShape { form, members, constants, accesses })
+        }
+        classes.insert(hash, move methods)
+    }
+    classes
+}
+
+/// Decodes `KNOWN_SHAPES`: delta-encoded form, members, constants, zigzag sum, and multiplicity.
+priv fn shapes_in(letters: [u8]) -> Map<ShapeKey, u64> {
+    let shapes: Map<ShapeKey, u64> = Map.new()
+    let at: u64 = 0
+    let form: u64 = 0
+    while at < letters.len() {
+        form += take_number(letters, mut at)
+        let members = take_number(letters, mut at)
+        let constants = take_number(letters, mut at)
+        let sum = zigzag_decode(take_number(letters, mut at))
+        let count = take_number(letters, mut at)
+        shapes.insert(ShapeKey { form, members, constants, sum }, count)
+    }
+    shapes
+}
+
+priv fn take_number(letters: [u8], mut at: u64) -> u64 {
+    let number: u64 = 0
+    let shift: u64 = 0
+    while at < letters.len() {
+        let letter = letters[at].to_u64()
+        at += 1
+        let digit = letter - (if letter > 0x5c { 0x31 } else { 0x30 })
+        number |= (digit & 31) << shift
+        shift += 5
+        if digit < 32 { break }
+    }
+    number
+}
+priv fn put_number(mut letters: Vec<u8>, number: u64) {
+    let left = number
+    while true {
+        let digit = (left & 31) + (if left > 31 { 32 } else { 0 })
+        letters.push((digit + (if digit >= 0x2c { 0x31 } else { 0x30 })).to_u8())
+        left = left >> 5
+        if left == 0 { break }
+    }
+}
+
+priv fn record_all(file: exe.elf.File, tracked: Set<u32>) -> (Vec<u8>, Vec<u8>) {
+    let own = own_methods_of(file, tracked)
+    let owned_shapes: Map<u32, MethodShape> = Map.new()
+    let nonowned: Vec<ShapeKey> = []
+    let scratch: Vec<u32> = []
+    for (start, end) in file.program.functions() {
+        if own.owned.contains(start) {
+            if decode_shape(file.program, start, end, mut scratch, true) is .Some(decoded) {
+                owned_shapes.insert(start, MethodShape { form: decoded.key.form, members: decoded.key.members, constants: decoded.key.constants, accesses: decoded.accesses })
+            }
+            continue
+        }
+        if decode_shape(file.program, start, end, mut scratch, false) is .Some(decoded) {
+            nonowned.push(decoded.key)
+        }
+    }
+
+    // Encode tracked classes sorted by class-name hash.
+    let class_rows: Vec<(u64, u32)> = []
+    let seen_hashes: Set<u64> = Set.new()
+    for class in tracked.items_view() {
+        let .Ok(name) = try file.class_name(class) else { continue }
+        let hash = class_hash(name)
+        if seen_hashes.insert(hash) { class_rows.push((hash, class)) }
+    }
+    class_rows.sort()
+    let class_letters: Vec<u8> = []
+    let prev_hash: u64 = 0
+    for (hash, class) in class_rows {
+        let methods: Vec<MethodShape> = []
+        if own.by_class.get_view(class) is .Some(addrs) {
+            for addr in addrs.view_of() {
+                if owned_shapes.get_view(addr) is .Some(ms) {
+                    methods.push(MethodShape { form: ms.form, members: ms.members, constants: ms.constants, accesses: ms.accesses.clone() })
+                }
+            }
+        }
+        if methods.is_empty() { continue }
+        put_number(mut class_letters, hash - prev_hash)
+        put_number(mut class_letters, methods.len())
+        for ms in methods {
+            put_number(mut class_letters, ms.form)
+            put_number(mut class_letters, ms.members)
+            put_number(mut class_letters, ms.constants)
+            put_number(mut class_letters, ms.accesses.len())
+            for field in ms.accesses {
+                put_number(mut class_letters, field.offset.to_u64())
+                put_number(mut class_letters, field.width.to_u64())
+            }
+        }
+        prev_hash = hash
+    }
+
+    // Encode non-owned shapes sorted by (form, members, constants, sum).
+    nonowned.sort_by { a, b =>
+        if a.form != b.form { a.form.cmp(b.form) }
+        else if a.members != b.members { a.members.cmp(b.members) }
+        else if a.constants != b.constants { a.constants.cmp(b.constants) }
+        else { a.sum.cmp(b.sum) }
+    }
+    let shape_letters: Vec<u8> = []
+    let prev_form: u64 = 0
+    let i: u64 = 0
+    while i < nonowned.len() {
+        let next = i + 1
+        while next < nonowned.len() && nonowned[next] == nonowned[i] { next += 1 }
+        let key = nonowned[i]
+        put_number(mut shape_letters, key.form - prev_form)
+        put_number(mut shape_letters, key.members)
+        put_number(mut shape_letters, key.constants)
+        put_number(mut shape_letters, zigzag_encode(key.sum))
+        put_number(mut shape_letters, next - i)
+        prev_form = key.form
+        i = next
+    }
+    (class_letters, shape_letters)
+}
+
+/// The text of `shapes.blood`, from the file of a known build. `parity_lx3 shapes` writes it.
+pub fn shapes_source(file: exe.elf.File, identity: exe.build.Identity) -> str fails { exe.Invalid } {
+    if Layout.of(identity).is_none() { fail invalid("only the code of a known build can be recorded") }
+    let tracked = exe.sites.tracked_classes(file, extra_classes())
+    let (class_bytes, shape_bytes) = record_all(file, tracked)
+    let class_letters = std.text.from_utf8_lossy(class_bytes)
+    let shape_letters = std.text.from_utf8_lossy(shape_bytes)
+    "/// Receiver accesses of tracked classes' primary methods and of all other functions with members or constants in the native game, see `classes_in` and `shapes_in`. `parity_lx3 shapes` writes this file from the game's own.\nnamespace exe.linux\n\npriv const KNOWN_CLASSES: str = \"$class_letters\"\npriv const KNOWN_SHAPES: str = \"$shape_letters\"\n"
+}

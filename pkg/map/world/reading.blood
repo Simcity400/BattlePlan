@@ -1,0 +1,697 @@
+/// Reads the basis: its readers side by side, and what builds on them behind.
+namespace map.world
+
+/// What one reader found. Each fills one of the lists, or says why not.
+struct Found {
+    rules: Vec<content.defines_values.Defines> = []
+    art_rules: Vec<content.defines_values.Defines> = []
+    names: Vec<content.names.key_name_products.KeyNameProducts> = []
+    ground: Vec<Provinces> = []
+    geometry: Vec<map.base.ProvinceGeometry> = []
+    regions: Vec<content.map.regions.StrategicRegions> = []
+    land: Vec<Land> = []
+    movement: Vec<Movement> = []
+    /// The ways of units before the rules are known, or why there are none.
+    ways: Vec<Result<content.map.movement.MovementGround, content.Failure>> = []
+    texts: Vec<content.texts.localisation.Localisation> = []
+    interface: Vec<map.gui.files.Interface> = []
+    adjacencies: Vec<Vec<content.map.adjacencies.Adjacency>> = []
+    states: Vec<content.map.states.States> = []
+    /// What the files of the states contradict each other in.
+    state_notes: Vec<str> = []
+    colors: Vec<content.map.CountryColors> = []
+    stacks: Vec<map.view.StackPlaces> = []
+    /// By province the box around its pixels.
+    boxes: Vec<Vec<Option<[f32; 4]>>> = []
+    /// As they are shown, and as the recording has them where a visual mod lies over it. Why there are none.
+    models: Vec<Models> = []
+    no_models: Option<str> = .None
+    /// How provinces lie beside each other, as raids, invasions and the tooltips ask it. The rules of straits come when the names are known.
+    paths: Vec<Result<content.map.province_graph.Ways, content.Failure>> = []
+    path_rules: Vec<Result<Vec<content.map.adjacency_rules.AdjacencyRule>, content.Failure>> = []
+    /// Where the file has units, ports and towns stand, where no earlier opening has kept what is made of it: taken apart beside the other readers, for that is the most of it.
+    stack_rows: Vec<Vec<content.map.positions.UnitStack>> = []
+    /// Why nobody knows how units find their way.
+    no_movement: Option<str> = .None
+    refused: Option<content.Failure> = .None
+    /// One, or none where the size of the map could not be told so soon.
+    shaders: Vec<EarlyShaders> = []
+    warnings: Vec<str> = []
+    costs: Vec<Cost> = []
+}
+
+/// The provinces before the names of the game's keys are known, which their countries' colours need.
+struct Provinces {
+    picture: content.map.raster.ProvincePicture
+    definitions: std.BTreeMap<u32, content.map.ProvinceDefinition>
+}
+
+/// The kinds of land and the pictures that `map/default.map` names.
+struct Land {
+    terrain_rules: content.layers.reach.Catalogue
+    province_rules: content.layers.reach.Catalogue
+    terrain: content.script.terrain.TerrainDefinitions
+    files: content.script.terrain.DefaultMap
+    bitmaps: Bitmaps
+}
+
+/// One reader. The order is that in which their failures count: of several the first is told, as in the Rust app.
+@derive(Copy, Eq, std.arena.Ordinal)
+enum Reader {
+    /// The words of the installed game's program, by which a recording's pieces are compared. The first, because whoever has read something waits for it.
+    Words
+    /// The provinces, and their borders behind them.
+    Provinces
+    Regions
+    Land
+    /// The rules, and the names of the game's keys behind them.
+    Rules
+    Texts
+    Interface
+    Adjacencies
+    /// What the game's descriptors say of its models. The map frame needs them for every picture.
+    Models
+    /// The graph of the provinces, which three parts ask for.
+    Paths
+    StackRows
+    /// The shaders of the first picture and the pictures of the ground (early.blood). Nothing of the basis is made of them.
+    Shaders
+    Paints
+}
+const READERS: u64 = 13
+/// Whether something of `Behind` is made of what this one reads. The others go on beside that.
+priv fn Reader.is_built_on(reader: Reader) -> bool { reader is .Provinces | .Land | .Rules | .StackRows }
+priv fn Reader.name(reader: Reader) -> str { match reader { .Words => "words of the installed program", .Provinces => "provinces", .Regions => "regions", .Land => "land", .Rules => "rules and names", .Texts => "texts", .Interface => "interface", .Adjacencies => "adjacencies", .Models => "models", .Paths => "ways between provinces", .StackRows => "file of stacks", .Shaders => "shaders of the first picture", .Paints => "files of the ground's pictures" } }
+
+/// Reads what needs nothing else, and what only that reader's own answer is needed for.
+fn read_first(given: BasisGiven, shaders: shade.Store, reader: Reader) -> Found needs { Loading } {
+    let out = Found {}
+    let (begun, from) = (sys.process.Native.thread_cycles(), std.perf.now_ns())
+    let done = try read_into(given, shaders, reader, mut out)
+    if done is .Err(failure) { out.refused = .Some(failure.clone()) }
+    out.costs.push(Cost { what: reader.name(), cycles: sys.process.Native.thread_cycles() - begun, begun: from, ended: std.perf.now_ns() })
+    out
+}
+
+priv fn read_into(given: BasisGiven, shaders: shade.Store, reader: Reader, mut out: Found) needs { Loading } fails { content.Failure } {
+    let layers = given.layers
+    // What no visual mod can change.
+    let facts = layers.recorded_only()
+    match reader {
+        // At a very first opening nobody waits for them: `Basis.keep` finds them.
+        .Words => if !layers.mount.is_deferred() { layers.mount.find_words() }
+        .Provinces => {
+            let (ground, geometry) = facts.kept("provinces", "3", { stack => try read_ground(stack) })?
+            out.geometry.push(geometry)
+            out.ground.push(ground)
+        }
+        .Regions => {
+            let regions = facts.kept("regions", "3", { stack => try content.map.regions.read(stack) })?
+            regions.hold_names(facts.unsure(["map/strategicregions"]))
+            out.regions.push(regions)
+        }
+        .Land => {
+            let land = read_land(layers, mut out.warnings)?
+            // At a first opening that is the longest of all, and it needs nothing but the land.
+            out.ways.push(try facts.kept_after("movement", "3", ["land"], { stack => try content.map.movement.MovementGround.read(stack, land.terrain) }))
+            out.land.push(land)
+        }
+        .Rules => {
+            let rules = layers.followed("rules", { stack => try content.defines.read(stack) })?
+            if layers.presentation_defines() is .Some(_) { out.art_rules.push(content.defines.graphics_for(rules, layers)) }
+            out.names.push(facts.kept_after("names", "2", ["rules"], { stack => try content.names.key_name_products.KeyNameProducts.read(stack, .Ok(rules.clone())) })?)
+            out.rules.push(rules)
+        }
+        .Texts => {
+            // A visual mod's texts are shown too.
+            let language = given.ask.language.clone()
+            let read = layers.artwork("map names") { own => try content.texts.localisation.kept(own, language) }
+            out.texts.push((move read)?)
+        }
+        .Interface => out.interface.push(map.gui.files.Interface.read(given)?)
+        .Adjacencies => out.adjacencies.push(content.map.adjacencies.read(layers)?)
+        // Whoever draws a model says what is missing without them.
+        .Models => {
+            let read = try read_models(layers)
+            match move read {
+                .Ok(models) => out.models = models
+                .Err(failure) => out.no_models = .Some(failure.why)
+            }
+        }
+        // Whoever asks for them says what is missing without them.
+        .Paths => out.paths.push(try content.map.province_graph.Ways.read(layers))
+        // One that can't be read is told by `Behind.Stacks`.
+        .StackRows => if layers.mount.is_deferred() && (try content.map.positions.read_unit_stacks(facts)) is .Ok(rows) { out.stack_rows.push(rows) }
+        .Shaders => if given.ahead is .Some(ahead) && early_shaders(given, ahead, shaders) is .Some(own) { out.shaders.push(own) }
+        .Paints => if given.ahead is .Some(ahead) { early_paints(given, ahead) }
+    }
+}
+
+priv fn read_models(layers: content.layers.Layers) -> Vec<Models> needs { Loading } fails { content.Failure } {
+    let shown = layers.presentation()
+    let models: Vec<Models> = []
+    models.push(models_of(shown)?)
+    if shown.without_overlays() is .Some(recorded) { models.push(models_of(recorded)?) }
+    models
+}
+/// The names of pictures belong to no file that is read, so their list is made every time.
+priv fn models_of(layers: content.layers.Layers) -> Models needs { Loading } fails { content.Failure } {
+    let roster = layers.kept_joined("models", "2", { stack => try content.map.mesh.descriptors.Roster.read(stack) })?
+    Models { roster, textures: content.map.mesh.descriptors.TextureIndex.read(layers)? }
+}
+
+priv fn read_ground(layers: content.layers.Layers) -> (Provinces, map.base.ProvinceGeometry) needs { Loading } fails { content.Failure } {
+    let (definitions, raster) = content.map.read_provinces(layers)?
+    let ground = Provinces { picture: raster.runs.picture(), definitions }
+    let geometry = map.base.ProvinceGeometry.build(map.base.ProvinceMap.over(ground.picture))?
+    (ground, geometry)
+}
+
+priv fn read_land(layers: content.layers.Layers, mut warnings: Vec<str>) -> Land needs { content.Reading } fails { content.Failure } {
+    let (terrain, files, pictures) = layers.followed("land", { stack => try read_pictures(stack) })?
+    for reason in terrain.skipped { warnings.push("Terrain content the game logs and reads past: $reason.") }
+    let LandMarks { atlas, permanent_snow, spawn_city, notes } = layers.recorded_only().kept_after("terrain-marks", "1", ["land"], { _ => .Ok(LandMarks.of(terrain, pictures[0])) })?
+    for note in move notes { warnings.push(note) }
+    let atlas_of_palette: [u8; 256] = [0u8; 256]
+    for at in 0..std.num.min(atlas.len(), 256u64) { atlas_of_palette[at] = atlas[at] }
+    let (no_heights, no_trees) = (empty_picture(), empty_picture())
+    let bitmaps = Bitmaps {
+        terrain: map.base.RunPicture.of(pictures[0]), heights: std.mem.replace(mut pictures[1], no_heights)
+        rivers: map.base.RunPicture.of(pictures[2]), trees: std.mem.replace(mut pictures[3], no_trees), atlas_of_palette, permanent_snow, spawn_city
+    }
+    let terrain_rules = layers.unsure(["common/terrain"])
+    let province_rules = layers.unsure([std.text.ascii_lower_str(files.file("definitions")?)])
+    Land { terrain, files, bitmaps, terrain_rules, province_rules }
+}
+
+/// The kinds of land, the names of the map's files, and the pictures of the terrain, the heights, the rivers and the trees.
+priv fn read_pictures(layers: content.layers.Layers) -> (content.script.terrain.TerrainDefinitions, content.script.terrain.DefaultMap, Vec<content.image.Indexed>) needs { content.Reading } fails { content.Failure } {
+    let (terrain, files) = content.map.terrain.read(layers)?
+    let paths: [str; 4] = ["map/${files.terrain}", "map/${files.heightmap}", "map/${files.rivers}", "map/${files.tree_definition}"]
+    let read = std.tasks.par_map(paths) { path => try content.map.terrain_images.read_indexed_image(layers, path) }
+    let pictures: Vec<content.image.Indexed> = []
+    for picture in move read {
+        match move picture {
+            .Ok(own) => pictures.push(own)
+            .Err(failure) => fail failure
+        }
+    }
+    (terrain, files, pictures)
+}
+
+/// What the picture of the terrain says of each pixel, which takes three walks through all of them.
+@derive(content.kept.Keep)
+priv struct LandMarks { atlas: Vec<u8>, permanent_snow: map.base.BitMask, spawn_city: map.base.BitMask, notes: Vec<str> }
+priv fn LandMarks.of(terrain: content.script.terrain.TerrainDefinitions, picture: content.image.Indexed) -> LandMarks {
+    let notes: Vec<str> = []
+    let atlas = map.base.atlas_lookup(terrain, picture, mut notes)
+    LandMarks { atlas: atlas.to_vec(), permanent_snow: map.base.terrain_mask(terrain, picture, { kind => kind.perm_snow }), spawn_city: map.base.terrain_mask(terrain, picture, { kind => kind.spawn_city }), notes }
+}
+priv fn empty_picture() -> content.image.Indexed { content.image.Indexed { width: 0, height: 0, indices: [], palette: [] } }
+
+/// What needs the answers of several readers.
+@derive(Copy, Eq, std.arena.Ordinal)
+enum Behind {
+    /// Which countries show the colour of their overlord.
+    Colors
+    States
+    Movement
+    /// Where units, ports and towns stand in a province.
+    Stacks
+    Boxes
+    PathRules
+}
+const BEHIND: u64 = 6
+priv fn Behind.name(behind: Behind) -> str { match behind { .Colors => "colours", .States => "states", .Movement => "movement", .Stacks => "places of stacks", .Boxes => "boxes of provinces", .PathRules => "rules of straits" } }
+
+/// `ways`: those of `first`, which are taken over and not copied.
+fn read_behind(given: BasisGiven, what: Behind, first: Found, ways: std.sync.Mutex<Vec<Result<content.map.movement.MovementGround, content.Failure>>>) -> Found needs { Loading } {
+    let out = Found {}
+    let (begun, from) = (sys.process.Native.thread_cycles(), std.perf.now_ns())
+    let done = try read_behind_into(given, what, first, ways, mut out)
+    if done is .Err(failure) { out.refused = .Some(failure.clone()) }
+    out.costs.push(Cost { what: what.name(), cycles: sys.process.Native.thread_cycles() - begun, begun: from, ended: std.perf.now_ns() })
+    out
+}
+
+priv fn read_behind_into(given: BasisGiven, what: Behind, first: Found, ways: std.sync.Mutex<Vec<Result<content.map.movement.MovementGround, content.Failure>>>, mut out: Found) needs { Loading } fails { content.Failure } {
+    let facts = given.layers.recorded_only()
+    match what {
+        .Colors => out.colors.push(facts.kept_after("colours", "1", ["names"], { stack => try content.map.read_country_colors(stack, first.names[0].names) })?)
+        .States => {
+            let (states, notes) = facts.kept_after("states", "2", ["rules", "provinces", "names"], { stack => try read_states(stack, first) })?
+            states.hold_names(facts.unsure(["history/states"]))
+            out.states.push(states)
+            out.state_notes = notes
+        }
+        // As in the Rust app the map is drawn without it.
+        .Movement => if (try settle_movement(first, ways, mut out)) is .Err(failure) { out.no_movement = .Some(failure.why.clone()) }
+        .Stacks => {
+            let heights: view content.image.Indexed = first.land[0].bitmaps.heights
+            let known: Vec<u32> = []
+            first.ground[0].definitions.for_each { province, _ => known.push(province) }
+            out.stacks.push(facts.kept_after("stacks", "1", ["provinces", "land"], { stack => try map.view.StackPlaces.read(stack, first.stack_rows, known, first.geometry[0], map.base.HeightField { width: heights.width, height: heights.height, values: heights.indices }) })?)
+        }
+        .PathRules => out.path_rules.push(try content.map.province_graph.read_rules(given.layers, first.names[0].names))
+        .Boxes => out.boxes.push(facts.kept_after("boxes", "1", ["provinces"], { _ => .Ok(map.base.province_boxes(map.base.ProvinceMap.over(first.ground[0].picture))) })?)
+    }
+}
+
+priv fn settle_movement(first: Found, ways: std.sync.Mutex<Vec<Result<content.map.movement.MovementGround, content.Failure>>>, mut out: Found) fails { content.Failure } {
+    let taken = ways.with { mut held => std.mem.replace(mut held, []) }
+    let read = std.Vec.pop(mut taken) ?? fail content.Failure.invalid("the ways of units were not read")
+    let ground = (move read)?
+    out.movement.push(Movement { map: ground.with_defines(first.rules[0])?, defines: content.map.movement.MovementDefines.read(first.rules[0])? })
+}
+/// With what their files contradict each other in.
+priv fn read_states(layers: content.layers.Layers, first: Found) -> (content.map.states.States, Vec<str>) needs { Loading } fails { content.Failure } {
+    let (states, notes) = content.map.states.read(layers, first.rules[0], first.ground[0].definitions, first.names[0].names)?
+    (states, [note.message.clone() for note in notes])
+}
+
+/// What a person should hear about the ways of units.
+fn Found.movement_note(found: Found) -> Option<str> {
+    if found.no_movement is .Some(why) { return .Some("Unit movement is unavailable for this content: $why. Moving units stand at their province, and no route point or ETA is drawn.") }
+    let edges = found.movement[0].map.unavailable_edges()
+    let (count, first): (u64, str) = (0, "")
+    edges.for_each { edge, reason =>
+        if count == 0 { first = "${edge.0}-${edge.1}: $reason" }
+        count += 1
+    }
+    if count == 0 { return .None }
+    .Some("$count neighbouring province pairs have no content movement distance, so routes over them have no progress or ETA; the first is $first")
+}
+
+/// Takes over what another reader found.
+fn Found.take(mut found: Found, move other: Found) {
+    let Found { rules, art_rules, names, ground, geometry, regions, land, movement, ways, texts, interface, adjacencies, states, state_notes, colors, stacks, boxes, models, no_models, paths, path_rules, stack_rows, shaders, no_movement, refused, warnings, costs } = move other
+    for own in move rules { found.rules.push(own) }
+    for own in move art_rules { found.art_rules.push(own) }
+    for own in move names { found.names.push(own) }
+    for own in move ground { found.ground.push(own) }
+    for own in move geometry { found.geometry.push(own) }
+    for own in move regions { found.regions.push(own) }
+    for own in move land { found.land.push(own) }
+    for own in move movement { found.movement.push(own) }
+    for own in move ways { found.ways.push(own) }
+    for own in move texts { found.texts.push(own) }
+    for own in move interface { found.interface.push(own) }
+    for own in move adjacencies { found.adjacencies.push(own) }
+    for own in move states { found.states.push(own) }
+    for line in move state_notes { found.state_notes.push(line) }
+    for own in move colors { found.colors.push(own) }
+    for own in move stacks { found.stacks.push(own) }
+    for own in move boxes { found.boxes.push(own) }
+    for own in move models { found.models.push(own) }
+    for own in move paths { found.paths.push(own) }
+    for own in move path_rules { found.path_rules.push(own) }
+    for own in move stack_rows { found.stack_rows.push(own) }
+    for own in move shaders { found.shaders.push(own) }
+    if no_models is .Some(_) { found.no_models = no_models }
+    if no_movement is .Some(_) { found.no_movement = no_movement }
+    for line in move warnings { found.warnings.push(line) }
+    for own in move costs { found.costs.push(own) }
+    if found.refused is .None { found.refused = refused }
+}
+
+/// The ways between provinces with the rules of their straits. Of several failures that of the rules is told, as where one reader does both.
+priv fn Found.take_paths(mut found: Found) -> content.map.province_graph.Ways fails { content.Failure } {
+    let (paths, rules) = (std.mem.replace(mut found.paths, []), std.mem.replace(mut found.path_rules, []))
+    let named = std.Vec.pop(mut rules) ?? fail content.Failure.invalid("the rules of straits were not read")
+    let list = (move named)?
+    let read = std.Vec.pop(mut paths) ?? fail content.Failure.invalid("the ways between provinces were not read")
+    let ways = (move read)?
+    ways.follow(move list)?
+    ways
+}
+
+/// The one thing that a reader found.
+priv fn only<T: std.Storable>(mut held: Vec<T>) -> T {
+    let last: Vec<T> = std.mem.replace(mut held, [])
+    for own in move last { return own }
+    assert false
+    only(mut held)
+}
+
+/// What the player's settings of the game say, with the settings' own refusals in the Rust app's words.
+priv fn GameSettings.read(ask: LoadAsk, keys: content.settings.SettingsKeys, layers: content.layers.Layers, mut warnings: Vec<str>) -> GameSettings needs { content.Reading } fails { content.Failure } {
+    let (options, unread) = content.settings.MapOptions.read(keys)
+    if keys.is_absent() { warnings.push("settings.txt is not in ${ask.user_dir}: the map uses the game's own starting settings, as the game does until it first saves them.") }
+    for line in unread { warnings.push("Map options: $line.") }
+    let display: Result<content.settings.Display, str> = match (try read_display(ask, keys)) { .Ok(own) => .Ok(own.clone()), .Err(failure) => .Err(failure.why.clone()) }
+    let keybinds: Result<content.settings.keybinds.Keybinds, str> = match (try content.settings.keybinds.read_layered(layers, ask.user_dir)) { .Ok(own) => .Ok(own.clone()), .Err(refused) => .Err(refused.why.clone()) }
+    GameSettings {
+        options, display, keybinds, audio: content.settings.map_settings.game_audio(keys), dev_master: content.settings.map_settings.game_dev_master(keys)
+        strategic_names: keys.bool_at(["strategic_regions"]) ?? false, full_resolution: keys.bool_at(["maprenderingoptions", "draw_map_full_res"]) ?? true
+        zoom_speed: number(keys, "zoom_speed", content.settings.constructed.ZOOM_SPEED)?, camera_speed: number(keys, "camera_speed", content.settings.constructed.CAMERA_SPEED)?
+        scroll_speed: number(keys, "scroll_speed", content.settings.constructed.SCROLL_SPEED)?
+        edge_scrolling: keys.bool_or_constructed(["corner_scrolling"], content.settings.constructed.CORNER_SCROLLING) ?? fail content.Failure.invalid("settings.txt corner_scrolling is not yes or no")
+    }
+}
+
+priv fn read_display(ask: LoadAsk, keys: content.settings.SettingsKeys) -> content.settings.Display needs { content.Reading } fails { content.Failure } {
+    let pdx = content.settings.read_pdx(ask.user_dir)?
+    let items: Option<Vec<content.parser.Item>> = if pdx is .Some(document) { .Some(document.items.clone()) } else { .None }
+    content.settings.Display.read(keys, items)?
+}
+
+priv fn number(keys: content.settings.SettingsKeys, key: str, constructed: f32) -> f32 fails { content.Failure } { keys.f32_or_constructed([key.clone()], constructed) ?? fail content.Failure.invalid("settings.txt $key is not a number") }
+
+/// The rules that say how high something is drawn: the visual mods', if any changes them, and the recording's.
+@derive(Copy)
+struct GraphicsRules {
+    shown: Option<view content.defines_values.Defines>
+    recorded: view content.defines_values.Defines
+}
+
+/// The heights at which the layers of the map stop, from the game's rules for graphics. They only bound what is read and built: whoever
+/// draws a layer reads its rules himself, falls back to the recording's, and says what is wrong with them.
+fn GraphicsRules.limits(rules: GraphicsRules, camera: map.base.MapDefines, snow_grade: f32) -> map.layers.run.Limits {
+    map.layers.run.Limits {
+        counters: rules.top(["UNITS_ICONS_DISTANCE_CUTOFF"]), units: rules.top(["UNITS_DISTANCE_CUTOFF"]), ships: rules.top(["SHIPS_DISTANCE_CUTOFF"]), unit_arrows: rules.top(["UNIT_ARROW_DISTANCE_CUTOFF"])
+        land_combats: rules.top(["LAND_COMBAT_DISTANCE_CUTOFF"]), naval_combats: rules.top(["NAVAL_COMBAT_DISTANCE_CUTOFF"]), naval_missions: rules.top(["NAVAL_MISSION_ICONS_DISTANCE_CUTOFF"])
+        bases: rules.top(["AIRBASE_ICON_DISTANCE_CUTOFF", "NAVALBASE_ICON_DISTANCE_CUTOFF", "RADAR_ICON_DISTANCE_CUTOFF", "FACILITY_DISTANCE_CUTOFF"])
+        map_objects: camera.map_objects_cutoff, buildings: rules.top(["MAP_BUILDINGS_SHRINK_DISTANCE"]), sprawl: camera.sprawl_cutoff, railways: camera.railway_cutoff
+        // Rain is gone at the first height; it fades below it. Near the ground it is thinned out below the second one, and that comes first.
+        weather: rules.top(["WEATHER_DISTANCE_CUTOFF", "WEATHER_ZOOM_IN_CUTOFF"])
+        // The same: from the cutoff up the picture of what lies in shadow, which carries the fog, is not drawn.
+        fog: camera.fog[0]
+        map_text: rules.top(["PROVINCE_ANIM_TEXT_DISTANCE_CUTOFF"])
+        labels: rules.top(["VICTORY_POINT_MAP_ICON_DOT_CUTOFF_MAX", "VICTORY_POINT_MAP_ICON_TEXT_CUTOFF_MAX", "CAPITAL_ICON_CUTOFF", "VICTORY_POINT_MAP_ICON_CAPITAL_CUTOFF_MAX"])
+        names: camera.country_names_cutoff
+        snow_grade
+    }
+}
+
+/// The highest of these cutoffs. One that nobody can read bounds nothing.
+fn GraphicsRules.top(rules: GraphicsRules, names: [str]) -> f32 {
+    let top = std.f32.MIN
+    for name in names { top = top.max(rules.cutoff(name) ?? std.f32.MAX) }
+    top
+}
+
+/// A cutoff by both rules. Which of them counts is decided for all the numbers of a layer together, by its reader: so the greater one.
+priv fn GraphicsRules.cutoff(rules: GraphicsRules, name: str) -> Option<f32> {
+    let recorded = cutoff_in(rules.recorded, name)
+    let .Some(visual) = rules.shown else { return recorded }
+    let shown = cutoff_in(visual, name)
+    if shown is .Some(one) && recorded is .Some(other) { return .Some(one.max(other)) }
+    if shown is .Some(_) { shown } else { recorded }
+}
+
+/// The cutoffs that the game keeps as whole numbers of a hundred thousandth.
+priv const IN_STEPS: [str; 2] = ["UNITS_ICONS_DISTANCE_CUTOFF", "PROVINCE_ANIM_TEXT_DISTANCE_CUTOFF"]
+
+priv fn cutoff_in(rules: content.defines_values.Defines, name: str) -> Option<f32> {
+    let read = if std.slice.any(IN_STEPS, { own => own == name }) { stepped_cutoff(rules, name) } else { plain_cutoff(rules, name) }
+    if read is .Some(own) && own.is_finite() { read } else { .None }
+}
+priv fn stepped_cutoff(rules: content.defines_values.Defines, name: str) -> Option<f32> {
+    let read = try rules.fixed5("NGraphics", name)
+    if read is .Ok(steps) { .Some(map.base.fixed5_camera_distance(steps)) } else { .None }
+}
+priv fn plain_cutoff(rules: content.defines_values.Defines, name: str) -> Option<f32> {
+    let read = try rules.number("NGraphics", name)
+    if read is .Ok(number) { .Some(number.to_f32()) } else { .None }
+}
+
+/// The interface and the defines are read side by side. Before publishing either, make the same
+/// choice of files for the windows, their counters, the flags and the signs of supply.
+fn check_icon_rules(visual: content.defines_values.Defines) fails { content.Failure } {
+    let _ = map.counters.land.CounterDefines.read(visual)?
+    let _ = map.counters.naval.place_offsets(visual)?
+    for set in [content.gui.flags.FlagSet.Small, .Medium, .Normal] { let _ = set.cell(visual)? }
+}
+
+priv fn Found.choose_interface(mut found: Found, given: BasisGiven) needs { Loading } fails { content.Failure } {
+    let layers = given.layers
+    if !found.art_rules.is_empty() && found.interface[0].stack(layers).shows_visual_mods() {
+        if (try check_icon_rules(found.art_rules[0])) is .Err(failure) {
+            if layers.strict { fail failure.clone() }
+            found.interface[0] = map.gui.files.Interface.read(BasisGiven { layers: layers.recorded_only(), ..given })?
+            layers.note_overlay_refusal("map icons and interface (${failure.why})")
+        }
+    }
+    for line in found.interface[0].warnings { found.warnings.push(line.clone()) }
+}
+
+/// Only the chosen interface can supply the thresholds. Combat rules always come from the recording.
+pub fn icon_looks(stack: content.layers.Layers, recorded: content.defines_values.Defines, visual: Option<view content.defines_values.Defines>) -> Result<record.looks.Rules, str> {
+    GraphicsRules { shown: if stack.shows_visual_mods() { visual } else { .None }, recorded }.look_rules()
+}
+
+fn GraphicsRules.look_rules(rules: GraphicsRules) -> Result<record.looks.Rules, str> {
+    if rules.shown is .Some(visual) {
+        let shown = try look_numbers(rules.recorded, visual)
+        if shown is .Ok(numbers) { return .Ok(record.looks.Rules.of(numbers)) }
+    }
+    let recorded = try look_numbers(rules.recorded, rules.recorded)
+    match recorded { .Ok(numbers) => .Ok(record.looks.Rules.of(numbers)), .Err(refused) => .Err(refused.why.clone()) }
+}
+
+priv fn look_numbers(rules: content.defines_values.Defines, graphics: content.defines_values.Defines) -> [i64; 6] fails { content.Failure } {
+    let numbers = [0i64; 6]
+    for at in 0..6u64 {
+        let one = record.looks.RULE_DEFINES[at]
+        numbers[at] = if one.section == "NGraphics" { graphics.fixed5(one.section, one.name)? } else if one.whole { rules.int32(one.section, one.name)?.to_i64() } else { rules.fixed5(one.section, one.name)? }
+    }
+    numbers
+}
+
+/// The top of the highest box in which the colours are graded by the snow around the eye. A file that cannot be read gives no bound: then
+/// the snow is always read.
+priv fn snow_grade_of(layers: content.layers.Layers) -> f32 needs { content.Reading } {
+    let read = try snow_grade_top(layers)
+    match read { .Ok(top) => top, .Err(_) => std.f32.MAX }
+}
+
+priv fn snow_grade_top(layers: content.layers.Layers) -> f32 needs { content.Reading } fails { content.Failure } {
+    let bytes = layers.read("gfx/posteffect_volumes.txt")?
+    let (document, _) = content.parser.parse_unclosed(bytes)?
+    let top = std.f32.MIN
+    for outer in document.items {
+        if !outer.has_key("posteffect_volumes") { continue }
+        let .Some(volumes) = outer.value.items() else { return std.f32.MAX }
+        for volume in volumes {
+            if !volume.has_key("posteffect_volume") { continue }
+            let .Some(fields) = volume.value.items() else { return std.f32.MAX }
+            let middle = middle_of(fields, "position") ?? return std.f32.MAX
+            let size = middle_of(fields, "size") ?? return std.f32.MAX
+            top = top.max(middle + size * 0.5f32)
+        }
+    }
+    top
+}
+
+/// The second of three numbers: how high.
+priv fn middle_of(fields: [content.parser.Item], key: str) -> Option<f32> {
+    for field in fields {
+        if !field.has_key(key) { continue }
+        let .Some(items) = field.value.items() else { return .None }
+        if items.len() != 3 { return .None }
+        let .Some(text) = items[1].value.scalar_str() else { return .None }
+        return (try std.num.parse_f32(game.text.trim(text))).ok()
+    }
+    .None
+}
+
+/// The defines that hold for every shader of the map.
+fn shader_globals(size: map.base.MapSize, decode: content.image.Decode) -> Vec<str> { shade.map_defines([size.width, size.height], decode.force_pow2_textures) }
+
+/// The shader files that the map always draws with, checked against the recording's own where a visual mod shows another.
+fn read_effects(layers: content.layers.Layers, size: map.base.MapSize, decode: content.image.Decode, shaders: shade.Store) -> Vec<Result<shade.Effect, str>> needs { Loading } {
+    let globals = shader_globals(size, decode)
+    let files = EFFECTS.to_vec()
+    let shown = layers.presentation()
+    std.tasks.par_map(files) { file => effect_or_why(shown, file, globals, shaders) }
+}
+
+/// Those that were read for a map of this size, or now.
+priv fn Found.take_effects(mut found: Found, layers: content.layers.Layers, size: map.base.MapSize, decode: content.image.Decode, shaders: shade.Store) -> Vec<Result<shade.Effect, str>> needs { Loading } {
+    for early in move std.mem.replace(mut found.shaders, []) {
+        let EarlyShaders { size: thought, effects } = move early
+        if thought == size { return effects }
+        for one in effects { if one is .Ok(effect) { shaders.release(effect) } }
+    }
+    read_effects(layers, size, decode, shaders)
+}
+priv fn effect_or_why(layers: content.layers.Layers, file: str, globals: Vec<str>, shaders: shade.Store) -> Result<shade.Effect, str> needs { Loading } {
+    let read = try shaders.effect(layers, std.bytes.of_str(file), globals, [])
+    match move read { .Ok(effect) => .Ok(effect), .Err(fault) => .Err(fault.why) }
+}
+
+/// Everything behind the mount, which stays with the caller.
+struct Contents {
+    decode: content.image.Decode
+    found: Found
+    effects: Vec<Result<shade.Effect, str>>
+    camera: map.base.MapDefines
+    mesh_limit: u32
+    limits: map.layers.run.Limits
+    look_rules: Result<record.looks.Rules, str>
+    settings: GameSettings
+}
+
+/// The readers that others build on, and behind them those. `refusals`: by the place of the reader. `behind`: why nothing could be built on them; `found.refused` says it of what was built.
+priv struct Built { found: Found, refusals: Vec<(u64, content.Failure)>, behind: Option<content.Failure> = .None }
+priv fn read_built(given: BasisGiven, shaders: shade.Store, readers: [Reader]) -> Built needs { Loading } {
+    let out = Built { found: Found {}, refusals: [] }
+    for line in given.layers.mount.words.warnings { out.found.warnings.push(line.clone()) }
+    let at: u64 = 0
+    let first = std.tasks.par_map_dynamic(readers, 1) { reader => read_first(given, shaders, reader) }
+    for own in move first {
+        if own.refused is .Some(failure) { out.refusals.push((std.arena.Ordinal.index(readers[at]), failure.clone())) }
+        own.refused = .None
+        out.found.take(move own)
+        at += 1
+    }
+    if !out.refusals.is_empty() { return out }
+    if (try check_sizes(given.layers, out.found)) is .Err(failure) {
+        out.behind = .Some(failure.clone())
+        return out
+    }
+    let behind = [std.arena.Ordinal.of<Behind>(at) for at in 0..BEHIND]
+    let ways = std.sync.Mutex.new(std.mem.replace(mut out.found.ways, []))
+    let second = std.tasks.par_map_dynamic(behind, 1) { what => read_behind(given, what, out.found, ways) }
+    let _ = ways.into_inner()
+    for own in move second { out.found.take(move own) }
+    out
+}
+priv fn check_sizes(layers: content.layers.Layers, found: Found) fails { content.Failure } {
+    layers.check_stop()?
+    let size = map.base.MapSize { width: found.ground[0].picture.width, height: found.ground[0].picture.height }
+    let bitmaps: view Bitmaps = found.land[0].bitmaps
+    map.base.expect_size("map/terrain.bmp", bitmaps.terrain.width, bitmaps.terrain.height, size)?
+    map.base.expect_size("map/heightmap.bmp", bitmaps.heights.width, bitmaps.heights.height, size)?
+    map.base.expect_size("map/rivers.bmp", bitmaps.rivers.width, bitmaps.rivers.height, size)?
+}
+
+fn read_contents(all: content.layers.Layers, ask: LoadAsk, shaders: shade.Store, ahead: Option<view Ahead>) -> Contents needs { Loading } fails { content.Failure } {
+    // Whoever loads asks behind the last part whether a file has changed since the mount was made.
+    let layers = all.for_load()
+    let keywords = match layers.grammar().keywords {
+        .Ok(tables) => tables.clone()
+        .Err(withheld) => fail content.Failure.invalid("The map is not drawn: its settings, counters and map icons are read from the game's files through the game's keyword table, which is unavailable: $withheld")
+    }
+    let keys = content.settings.read_keys(keywords, ask.user_dir)?
+    let decode = keys.texture_decode()
+    let given = BasisGiven { layers, ask, decode, ahead }
+    let readers = [std.arena.Ordinal.of<Reader>(at) for at in 0..READERS]
+    let built_on = [reader for reader in readers if reader.is_built_on()]
+    let apart = [reader for reader in readers if !reader.is_built_on()]
+    let (others, built) = beside({ => std.tasks.par_map_dynamic(apart, 1) { reader => read_first(given, shaders, reader) } }, { => read_built(given, shaders, built_on) })
+    let Built { found, refusals, behind } = move built
+    let at: u64 = 0
+    for own in move others {
+        if own.refused is .Some(failure) { refusals.push((std.arena.Ordinal.index(apart[at]), failure.clone())) }
+        own.refused = .None
+        found.take(move own)
+        at += 1
+    }
+    // Of several the one is told that comes first in the order of `Reader`, whichever was read first.
+    refusals.sort_by { a, b => a.0.cmp(b.0) }
+    if !refusals.is_empty() { fail refusals[0].1.clone() }
+    layers.check_stop()?
+    found.choose_interface(given)?
+    if behind is .Some(failure) { fail failure.clone() }
+    if found.refused is .Some(failure) { fail failure.clone() }
+    let size = map.base.MapSize { width: found.ground[0].picture.width, height: found.ground[0].picture.height }
+    let from = std.perf.now_ns()
+    let effects = found.take_effects(layers, size, decode, shaders)
+    found.costs.push(Cost { what: "shader files", cycles: 0, begun: from, ended: std.perf.now_ns() })
+    let tilt = map.base.stored_tilt(number(keys, "camera_tilt", content.settings.constructed.CAMERA_TILT)?)
+    let camera = camera_of(layers, found, tilt)?
+    let rules = GraphicsRules { shown: if found.art_rules.is_empty() { .None } else { .Some(found.art_rules[0]) }, recorded: found.rules[0] }
+    let mesh_limit = match move layers.graphics_define("mesh budget", rules.shown, rules.recorded, { own => try mesh_limit_of(own) }) {
+        .Ok(limit) => limit
+        .Err(failure) => fail failure
+    }
+    let limits = rules.limits(camera, snow_grade_of(layers.presentation()))
+    let look_rules = icon_looks(found.interface[0].stack(layers), rules.recorded, rules.shown)
+    match look_rules {
+        .Ok(own) => { limits.looks = .Some(own) }
+        .Err(why) => found.warnings.push("The colours of land battles, supply crates, signs of attrition and the countries of naval battles are not shown on the map: $why")
+    }
+    for note in found.regions[0].notes { found.warnings.push(note.clone()) }
+    for note in found.state_notes { found.warnings.push(note.clone()) }
+    if found.movement_note() is .Some(note) { found.warnings.push(note) }
+    let settings = GameSettings.read(ask, keys, layers, mut found.warnings)?
+    Contents { decode, found, effects, camera, mesh_limit, limits, look_rules, settings }
+}
+
+fn mesh_limit_of(rules: content.defines_values.Defines) -> u32 fails { content.Failure } {
+    let limit = rules.int32("NGraphics", "MAX_MESHES_LOADED_PER_FRAME")?
+    std.num.max(limit, 0).to_u32()
+}
+
+/// The camera's numbers from the visual mods' rules, or the recording's where those cannot be read.
+priv fn camera_of(layers: content.layers.Layers, found: Found, tilt: f32) -> map.base.MapDefines needs { Loading } fails { content.Failure } {
+    let shown: Option<view content.defines_values.Defines> = if found.art_rules.is_empty() { .None } else { .Some(found.art_rules[0]) }
+    match move layers.graphics_define("camera and map", shown, found.rules[0], { rules => try map.base.MapDefines.load(rules, tilt) }) {
+        .Ok(own) => own
+        .Err(failure) => fail failure
+    }
+}
+
+/// Puts the basis together.
+fn basis_of(move mount: content.layers.Mount, ask: LoadAsk, move contents: Contents) -> Basis {
+    let Contents { decode, found, effects, camera, mesh_limit, limits, look_rules, settings } = move contents
+    let Provinces { picture, definitions } = only(mut found.ground)
+    let (width, height) = (picture.width, picture.height)
+    let Land { terrain, files, bitmaps, terrain_rules, province_rules } = only(mut found.land)
+    let regions = only(mut found.regions)
+    let states = only(mut found.states)
+    let boxes = only(mut found.boxes)
+    let centers = map.base.StateCenters.of(states, boxes, width)
+    let read = try found.take_paths()
+    let (paths, no_paths): (Vec<content.map.province_graph.Ways>, Option<content.Failure>) = match move read { .Ok(own) => ([own], .None), .Err(failure) => ([], .Some(failure)) }
+    Basis {
+        mount, language: ask.language.clone(), game_version: ask.game_version.clone(), texture_quality: ask.texture_quality, decode
+        rules: only(mut found.rules), art_rules: found.art_rules, names: only(mut found.names)
+        provinces: content.map.MapData { width, height, picture, definitions, country_colors: only(mut found.colors) }
+        geometry: only(mut found.geometry), stacks: only(mut found.stacks), boxes, regions: regions.regions, states, centers, adjacencies: only(mut found.adjacencies)
+        terrain, files, bitmaps, terrain_rules, province_rules, paths, no_paths, ways: found.movement, no_ways: found.no_movement ?? "", models: found.models, no_models: found.no_models ?? "", texts: only(mut found.texts), interface: only(mut found.interface), effects
+        camera, mesh_limit, limits, look_rules, settings, warnings: found.warnings, costs: found.costs
+    }
+}
+
+/// What a reader costs when nothing else runs: ticks of the processor's counter from its first to its last work, and microseconds of
+/// processor time of the whole process, and how often its thread asked for memory.
+pub struct ApartCost {
+    pub what: str
+    pub ticks: u64
+    pub spent: u64
+    pub allocations: u64 = 0
+}
+priv fn apart(what: str, work: () -> ()) -> ApartCost needs { sys.process.Native } {
+    let (begun, before, pieces) = (sys.process.Native.cycle_counter(), sys.process.Native.process_ns(), std.perf.heap_allocs())
+    work()
+    ApartCost { what: what.clone(), ticks: sys.process.Native.cycle_counter() - begun, spent: (sys.process.Native.process_ns() - before) / 1000, allocations: std.perf.heap_allocs() - pieces }
+}
+
+/// What each reader costs, one after the other: for the report of what the load does, never for a load itself. With what `ask.cache`
+/// keeps if `with_kept`, and without it otherwise.
+pub fn costs_apart(all: content.layers.Layers, ask: LoadAsk, shaders: shade.Store, with_kept: bool) -> Vec<ApartCost> needs { Loading } fails { content.Failure } {
+    let layers = all.for_load()
+    let decode = content.image.Decode { force_pow2_textures: false }
+    let costs: Vec<ApartCost> = []
+    if with_kept && ask.cache is .Some(folder) { layers.mount.keep_in(folder, ask.program) }
+    let given = BasisGiven { layers, ask, decode }
+    let found = Found {}
+    for at in 0..READERS {
+        let reader = std.arena.Ordinal.of<Reader>(at)
+        costs.push(apart(reader.name(), { => found.take(read_first(given, shaders, reader)) }))
+    }
+    if found.refused is .Some(failure) { fail failure.clone() }
+    let ways = std.sync.Mutex.new(std.mem.replace(mut found.ways, []))
+    for at in 0..BEHIND {
+        let what = std.arena.Ordinal.of<Behind>(at)
+        let own: Vec<Found> = []
+        costs.push(apart(what.name(), { => own.push(read_behind(given, what, found, ways)) }))
+        for one in move own { found.take(move one) }
+    }
+    let _ = ways.into_inner()
+    let size = map.base.MapSize { width: found.ground[0].picture.width, height: found.ground[0].picture.height }
+    costs.push(apart("shader files", { => { let _ = read_effects(layers, size, decode, shaders) } }))
+    costs
+}

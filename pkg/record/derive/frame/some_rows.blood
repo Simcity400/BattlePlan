@@ -1,0 +1,190 @@
+/// Some rows of a table and none of the others, for a text that is about a few of them: whole tables of an hour take a hundred times as long.
+namespace record.derive
+
+/// Rows by their keys, from the first to the second of each pair, both included.
+/// `is_long`: a cell of it is long and another one in every hour, so nobody reads those of the hours ahead.
+pub struct RowsAsked { pub wanted: Wanted, pub keys: Vec<(record.file.Key, record.file.Key)>, pub is_long: bool = false }
+/// The row of each number. Name the columns in a constant (`wanted_of`): then a name that the table lacks does not compile, and nobody looks for the names again.
+pub fn RowsAsked.of(wanted: Wanted, numbers: [u64]) -> RowsAsked { RowsAsked { wanted, keys: [(record.file.Key { high: 0, low: number }, record.file.Key { high: 0, low: number }) for number in numbers] } }
+/// The row of each pair of numbers (`pair_key`), and the rows between two such pairs.
+pub fn RowsAsked.pairs(wanted: Wanted, pairs: [(u32, u32)]) -> RowsAsked { RowsAsked { wanted, keys: [(pair_key(first, second), pair_key(first, second)) for (first, second) in pairs] } }
+pub fn RowsAsked.all_of(wanted: Wanted, firsts: [u32]) -> RowsAsked { RowsAsked { wanted, keys: [(pair_key(first, 0), pair_key(first, 0xffff_ffff)) for first in firsts] } }
+/// No row, for a table that a rule asks for by name and mostly doesn't look into: if it does, it is refused.
+pub fn RowsAsked.nothing_of(wanted: Wanted) -> RowsAsked { RowsAsked { wanted, keys: [] } }
+
+/// Where the rows of the tables that somebody asks again and again stand: their keys, which stay the same as long as a run goes on. One for a thread and its recording.
+///
+/// ```blood
+/// for held in move book.read(on, kept, [RowsAsked.of(PROVINCE, [951])], at) { frame.put(move held) }
+/// ```
+///
+/// Whoever asks for the same rows at a later hour is told again what he was told as long as nothing in them changes. Behind the first change within an epoch he gets the changes of all its other hours in one read, and from there on an hour
+/// costs nothing: while a campaign plays quickly an epoch of a week is asked for ten times, and each time it would be unpacked for a few rows.
+pub struct RowBook { priv tables: Vec<BookedTable>, priv followed: Vec<FollowedRows> = [] }
+/// The rows that were asked for last of a table with these columns.
+priv struct FollowedRows {
+    wanted: Wanted
+    digest: (u64, u64)
+    run: u32
+    rows: Vec<u32>
+    /// The last answer, and nothing or one: what leads it on to the end of its epoch.
+    planes: record.hour.Planes
+    steps: Vec<record.hour.Steps> = []
+    /// Up to this hour something ahead is damaged, so each hour is read by itself.
+    unsteady: i32 = std.i32.MIN
+}
+/// Whoever goes on in longer steps than two epochs has no use for the changes in between.
+priv const LONGEST_STEP: i32 = 336
+priv struct BookedTable {
+    table: record.tables.Table
+    run: u32
+    /// Where the file has the keys, with their checksums: as long as these are the same, so are the keys.
+    blocks: Vec<record.file.KeyBlock>
+    /// By the number of the row.
+    keys: Vec<record.file.Key>
+    /// The numbers of the rows by their keys, or nothing where the keys rise already.
+    order: Vec<u32>
+}
+pub fn RowBook.new() -> RowBook { RowBook { tables: [] } }
+
+/// Each of these tables with the asked rows that are there at the hour. It stands as in a frame that has all of its rows, and says that it hasn't (`Held.is_part`): whoever asks a frame for all of them, or for one that nobody asked for here, is refused.
+pub fn RowBook.read(mut book: RowBook, on: record.file.Recording, kept: record.hour.Kept, asked: [RowsAsked], at: record.file.RunHour) -> Vec<Held> needs { record.file.Reading, std.tasks.Tasks } {
+    let (wanted, places, lists, are_long): (Vec<Wanted>, Vec<Result<u64, str>>, Vec<Vec<u32>>, Vec<bool>) = ([], [], [], [])
+    for own in asked {
+        let columns = own.wanted
+        let place = try book.place_of(on, kept, columns, at.run)
+        lists.push(if place is .Ok(found) { book.tables[found].rows_of(own.keys) } else { [] })
+        are_long.push(own.is_long)
+        wanted.push(columns)
+        places.push(match place { .Ok(found) => .Ok(found), .Err(refused) => .Err(refused.why.clone()) })
+    }
+    book.bring_all(on, kept, wanted, lists, are_long, at)
+    let out: Vec<Held> = []
+    for i in 0..wanted.len() {
+        let held = match places[i] {
+            .Ok(found) => held_at(wanted[i], book.tables[found].keys, .None, book.followed[book.followed_at(wanted[i])].planes)
+            .Err(why) => held_at(wanted[i], [], .Some(why.clone()), book.followed[book.followed_at(wanted[i])].planes)
+        }
+        held.is_part = true
+        held.asked = asked[i].keys.clone()
+        out.push(move held)
+    }
+    out
+}
+/// Where the last answer for a table with these columns lies. There is one behind `bring_all`.
+priv fn RowBook.followed_at(book: RowBook, wanted: Wanted) -> u64 { book.followed.find_index({ own => own.wanted.table == wanted.table && own.wanted.mask == wanted.mask }) ?? book.followed.len() }
+/// Brings the answer for each of the tables to the hour.
+priv fn RowBook.bring_all(mut book: RowBook, on: record.file.Recording, kept: record.hour.Kept, wanted: [Wanted], lists: [Vec<u32>], are_long: [bool], at: record.file.RunHour) needs { record.file.Reading, std.tasks.Tasks } {
+    let (alone, wishes): (Vec<u64>, Vec<record.hour.Wish>) = ([], [])
+    for i in 0..wanted.len() {
+        let place = book.followed_at(wanted[i])
+        // A table that lacks a column is refused as soon as it has a row, and whoever asks for one that isn't there has to hear it too.
+        let is_whole = lacks_columns(on, wanted[i], at.run)
+        let wish = if is_whole { wanted[i].wish() } else { record.hour.Wish { rows: .Rows(lists[i].clone()), ..wanted[i].wish() } }
+        let is_new = place == book.followed.len()
+        if is_new { book.followed.push(FollowedRows { wanted: wanted[i], digest: on.container.digest, run: at.run, rows: lists[i].clone(), planes: record.hour.Planes.nothing() }) }
+        let own_is_of = !is_new && book.followed[place].digest == on.container.digest && book.followed[place].run == at.run && book.followed[place].rows == lists[i]
+        if own_is_of && book.followed[place].go(at.hour) { continue }
+        if own_is_of && !is_whole && !are_long[i] && book.followed[place].look_ahead(on, kept, wish, at) { continue }
+        book.followed[place].digest = on.container.digest
+        book.followed[place].run = at.run
+        book.followed[place].rows = lists[i].clone()
+        book.followed[place].steps = []
+        if !own_is_of { book.followed[place].unsteady = std.i32.MIN }
+        alone.push(place)
+        wishes.push(move wish)
+    }
+    if alone.is_empty() { return }
+    let next: u64 = 0
+    for planes in move record.hour.read(on, kept, wishes, [at]) {
+        book.followed[alone[next]].planes = move planes
+        next += 1
+    }
+}
+/// Whether the last answer stands for the hour too, or steps lead there. Then `planes` are of it.
+priv fn FollowedRows.go(mut own: FollowedRows, hour: i32) -> bool {
+    if own.planes.standing.has_values() && own.planes.held.holds(hour) {
+        own.planes.at.hour = hour
+        return true
+    }
+    let steps = own.steps.pop() catch { _ => return false }
+    let moved = record.hour.Moved.nothing()
+    let is_there = own.planes.step(steps, hour, mut moved)
+    if is_there { own.steps.push(steps) }
+    is_there
+}
+/// Reads the hour and the changes up to the end of the epoch that it lies in, where something changed within the last epoch: what stays the same in all of one is read once for each. False: it isn't worth it, something there is damaged, or the
+/// table has no values, and the hour is read by itself.
+priv fn FollowedRows.look_ahead(mut own: FollowedRows, on: record.file.Recording, kept: record.hour.Kept, wish: record.hour.Wish, at: record.file.RunHour) -> bool needs { record.file.Reading, std.tasks.Tasks } {
+    let before = own.planes.at
+    if own.rows.is_empty() || at.hour <= own.unsteady || at.hour <= before.hour || at.hour.saturating_sub(before.hour) > LONGEST_STEP || own.planes.held.until > epoch_end(on, wish, before) { return false }
+    let through = epoch_end(on, wish, at)
+    if through <= at.hour { return false }
+    let made = record.hour.steps(on, kept, [wish.clone()], at.run, at.hour, through)
+    let steps = made.pop() catch { _ => return false }
+    if !steps.start.standing.has_values() {
+        own.unsteady = steps.through
+        return false
+    }
+    own.planes = steps.start.clone()
+    own.steps = [steps]
+    true
+}
+/// The last hour of the epoch that holds the first of the columns at this hour, or the hour itself where nobody knows.
+priv fn epoch_end(on: record.file.Recording, wish: record.hour.Wish, at: record.file.RunHour) -> i32 needs { record.file.Reading } {
+    let .Some(run) = on.run(at.run) else { return at.hour }
+    let .Some(table) = run.directory.table(wish.table) else { return at.hour }
+    let field: record.file.Field = if wish.fields.is_empty() { .Alive } else { wish.fields[0] }
+    let .Some(column) = table.column(field) else { return at.hour }
+    let unpacker = on.container.unpacker()
+    let found = try on.container.epoch_at(column, run.directory.first, at.hour, mut unpacker)
+    unpacker.close()
+    match found { .Ok(.Some(place)) => place.entry.last, _ => at.hour }
+}
+/// Whether the run doesn't have a column whose cells can't say so.
+priv fn lacks_columns(on: record.file.Recording, wanted: Wanted, run: u32) -> bool {
+    let .Some(own) = on.run(run) else { return false }
+    let .Some(directory) = own.directory.table(.Recorded(wanted.table.id())) else { return false }
+    let described = wanted.table.columns()
+    for column in 0..described.len() { if wanted.mask >> column & 1 == 1 && !described[column].may_lack && directory.column(.Value(column.to_u16())) is .None { return true } }
+    false
+}
+priv fn RowBook.place_of(mut book: RowBook, on: record.file.Recording, kept: record.hour.Kept, wanted: Wanted, run: u32) -> u64 needs { record.file.Reading, std.tasks.Tasks } fails { record.Invalid } {
+    let blocks: Vec<record.file.KeyBlock> = []
+    if on.run(run) is .Some(own) && own.directory.table(.Recorded(wanted.table.id())) is .Some(directory) {
+        if other_kind(wanted.table, wanted.table.columns(), directory, wanted.mask) is .Some(why) { fail record.Invalid { why } }
+        blocks = directory.key_blocks.clone()
+    }
+    let place = book.tables.find_index({ held => held.table == wanted.table })
+    if place is .Some(at) && book.tables[at].run == run && book.tables[at].blocks == blocks { return at }
+    let keys = table_keys(on, kept, wanted, run)?
+    let order: Vec<u32> = []
+    let rises = true
+    for row in 1..std.num.max(keys.len(), 1u64) { if keys[row] < keys[row - 1] { rises = false } }
+    if !rises {
+        order = [row.to_u32() for row in 0..keys.len()]
+        order.sort_by { a, b => keys[a.to_u64()].cmp(keys[b.to_u64()]).then(a.cmp(b)) }
+    }
+    let made = BookedTable { table: wanted.table, run, blocks, keys, order }
+    if place is .Some(at) {
+        book.tables[at] = move made
+        return at
+    }
+    book.tables.push(move made)
+    book.tables.len() - 1
+}
+/// Their numbers, rising. Several rows of a run may have had the same key, one behind the other.
+priv fn BookedTable.rows_of(held: BookedTable, asked: [(record.file.Key, record.file.Key)]) -> Vec<u32> {
+    let rows: Vec<u32> = []
+    for (first, last) in asked {
+        let (at, until) = if held.order.is_empty() {
+            (held.keys.view_of().partition_point({ key => key < first }), held.keys.view_of().partition_point({ key => !(last < key) }))
+        } else {
+            (held.order.view_of().partition_point({ row => held.keys[row.to_u64()] < first }), held.order.view_of().partition_point({ row => !(last < held.keys[row.to_u64()]) }))
+        }
+        for place in at..std.num.max(at, until) { rows.push(if held.order.is_empty() { place.to_u32() } else { held.order[place] }) }
+    }
+    rows.sort()
+    rows.dedup()
+    rows
+}

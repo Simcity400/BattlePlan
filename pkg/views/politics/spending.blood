@@ -1,0 +1,189 @@
+/// What a country spent its political or its command power on: as a tree of categories, kinds and items, and as a ring, bars or a mosaic.
+namespace views.politics
+
+const CURRENCY_OPTION: str = "currency"
+priv const COMMAND_CHOICE: str = "command"
+fn chosen_currency(options: views.shared.Options) -> facts.politics.Currency { if options.choice(CURRENCY_OPTION) == COMMAND_CHOICE { .Command } else { .Political } }
+priv const BREAKDOWN_TITLE: str = "Political Power Spending Breakdown"
+fn spending_breakdown_sheet(form: widget.breakdown.Form) -> views.shared.Sheet {
+    let currency = views.shared.Offer { name: CURRENCY_OPTION.clone(), label: views.shared.MEASURE_LABEL.clone(), kind: .Measure { choices: [("political", "Political Power"), (COMMAND_CHOICE.clone(), "Command Power")], default: "political" } }
+    let offers: Vec<views.shared.Offer> = [views.shared.country_option(), currency, views.shared.decimals_option()]
+    let label: str = match form {
+        .Parts => { offers.push(views.shared.labels_on_bar_option()); "Parts" }
+        .Ring => { offers.push(views.shared.labels_on_ring_option()); offers.push(views.shared.show_legend_option()); offers.push(views.shared.hidden_option()); "Ring" }
+        .Mosaic => { offers.push(views.shared.legend_option()); offers.push(views.shared.hidden_option()); "Mosaic" }
+    }
+    views.shared.Sheet { kind: "political-power-spending-breakdown", view: form.name(), title: BREAKDOWN_TITLE, label, family: .Breakdown, offers, prompt: country_prompt("Choose a country to see its political power spending.") }
+}
+/// Each part says in its title which power it is about.
+fn spending_breakdown(form: widget.breakdown.Form, options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.breakdown.Breakdown needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let is_command = chosen_currency(options) == .Command
+    let (unit, power): (str, str) = if is_command { ("CP", "Command Power") } else { ("PP", "Political Power") }
+    let country: str = if options.country(views.shared.COUNTRY) is .Some(tag) { tag.to_owned() } else { "" }
+    let look = views.shared.BreakdownLook {
+        title: BREAKDOWN_TITLE, label: "Spent", unit: .Some(unit), nothing: "No $power Spent", form, basis: "$country:${options.choice(CURRENCY_OPTION)}", hierarchy: "category"
+        scope: .Country { choose: "Choose a country to see its political power spending.", none: "The recording holds no political power spending for" }
+    }
+    let tree = views.shared.parts_tree(on, options, look, 0, SPENT_FIGURE, mut work)?
+    tree.format = views.shared.chosen_decimals(options, views.shared.DECIMALS)
+    tree.each({ mut own, _ => if own.part.name.measured() is .Some(name) { own.part.title = .Some("${name.text()} · $power") } })
+    views.shared.breakdown_of(on, options, look, move tree)?
+}
+
+/// The figures of `politics.power-spending`.
+priv const SPENT_FIGURE: u64 = 0
+priv const LAST_FIGURE: u64 = 1
+priv const GAINED_FIGURE: u64 = 2
+priv const LOST_FIGURE: u64 = 3
+/// What a row says it is a part of, for `facts.politics.word_at`.
+priv const OWN_PART: u64 = 1
+priv const PART_ABOVE: u64 = 2
+/// How the two tables differ. `none`: what is said of a country without any spending.
+priv struct PowerLook { unit: str, has_lost: bool, words: str, none: str, decimals: u8 }
+priv fn power_look(currency: facts.politics.Currency) -> PowerLook {
+    if currency == .Command {
+        return PowerLook { unit: "CP", has_lost: true, words: "Choose a country to see its command power spending.", none: "The recording holds no command power spending for", decimals: 1 }
+    }
+    PowerLook { unit: "PP", has_lost: false, words: "Choose a country to see its political power spending.", none: "The recording holds no political power spending for", decimals: 0 }
+}
+fn spending_table_sheet(currency: facts.politics.Currency) -> views.shared.Sheet {
+    let (kind, title): (str, str) = if currency == .Command { ("command-power-spending", "Command Power Spending") } else { ("political-power-spending", "Political Power Spending") }
+    views.shared.Sheet { kind, view: "default", title, label: "Table", family: .Table, offers: [views.shared.country_option()], prompt: country_prompt(power_look(currency).words) }
+}
+/// The rows of the country. `parts`, `above`: what each is and what it is a part of, "" for the whole and for a category. `below`: by part, the
+/// places of the rows that split it.
+priv struct SpentRows { rows: Vec<u64>, names: facts.kit.Names, parts: Vec<str>, above: Vec<str>, below: Map<str, Vec<u64>> }
+priv fn SpentRows.of(answer: facts.kit.Answer, move rows: Vec<u64>, move names: facts.kit.Names) -> SpentRows {
+    let parts: Vec<str> = [facts.politics.word_at(answer, row, OWN_PART) ?? "" for row in rows]
+    let above: Vec<str> = [facts.politics.word_at(answer, row, PART_ABOVE) ?? "" for row in rows]
+    let below: Map<str, Vec<u64>> = Map.new()
+    for at in 0..rows.len() {
+        if above[at].is_empty() || parts[at].is_empty() || parts[at] == above[at] { continue }
+        let own = below.remove(above[at]) ?? []
+        own.push(at)
+        below.insert(above[at].clone(), own)
+    }
+    SpentRows { rows, names, parts, above, below }
+}
+/// The largest first, with what each is of the whole. A category opens into its kinds, and a kind into what was bought.
+fn spending_table(currency: facts.politics.Currency, options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let look = power_look(currency)
+    let .Some(tag) = options.country(views.shared.COUNTRY) else { fail views.shared.choose_country() }
+    work.has_countries(on)
+    let slots = on.world.slots(tag)
+    let own = work.answer(0)?
+    let rows: Vec<u64> = [row for row in 0..own.keys.len() if slots.contains((own.keys[row].high >> 32).to_u32())]
+    if rows.is_empty() { fail views.shared.not_recorded("${look.none} $tag at this hour") }
+    if rows.any({ row => own.keys[row].high >> 32 != own.keys[rows[0]].high >> 32 }) { fail views.shared.shared_tag() }
+    let own_rows: Vec<u32> = [row.to_u32() for row in rows]
+    let names = views.shared.Work.names(on, mut work, 0, own_rows)?
+    let answer = work.answer(0)?
+    let spent = SpentRows.of(answer, move rows, move names)
+    let head = spent.parts.find_index({ part => part.is_empty() })
+    let whole: value.Value<value.number.Fixed> = if head is .Some(at) { views.shared.figure_at(answer, SPENT_FIGURE, spent.rows[at], "Spending was not recorded") } else { value.not_recorded(value.Reason.of("The recording holds no whole for this country at this hour.")) }
+    let (gained, lost) = (of_the_whole(answer, head, spent, GAINED_FIGURE), of_the_whole(answer, head, spent, LOST_FIGURE))
+    let table = widget.table.Builder.new(on.hour())
+    let columns = SpentColumns.of(mut table, look)
+    table.sort(columns.spent, .Descending)
+    table.spec.noun = .Some(("Category", "Categories"))
+    table.spec.title = .Some(spending_summary(whole, gained, lost, look))
+    if spending_withheld(answer.population) is .Some(why) { table.warn(why) }
+
+    let tops: Vec<u64> = [at for at in 0..spent.rows.len() if !spent.parts[at].is_empty() && spent.above[at].is_empty()]
+    if tops.is_empty() {
+        if whole is .Absent { gap: .NotRecorded, reason } { fail views.shared.not_recorded(reason.text().to_owned()) }
+        table.spec.empty = .Some(match whole {
+            .Absent { reason, .. } => widget.table.NoRows { message: reason.text().to_owned(), is_unavailable: true }
+            .Part { .. } => widget.table.NoRows { message: "No Spending Recorded" }
+            .Known(_) => widget.table.NoRows { message: "Nothing Spent Yet" }
+        })
+        return views.shared.built(move table)?
+    }
+    if whole.reason() is .Some(why) { table.warn(why.text().to_owned()) }
+    if gained is .Some(told) && told.reason() is .Some(why) { table.warn(why.text().to_owned()) }
+    if look.has_lost && lost is .Some(told) && told.reason() is .Some(why) { table.warn(why.text().to_owned()) }
+    for top in tops {
+        table.push(spent.line(answer, top, spent.parts[top], .None, columns, whole))
+        // What is still to be opened: a part, and the key of its row.
+        let open: Vec<(str, str)> = [(spent.parts[top].clone(), spent.parts[top].clone())]
+        while !open.is_empty() {
+            let (above, key) = open.pop() ?? ("", "")
+            for at in spent.below.get_cloned(above) ?? [] {
+                let own_key = "$key/${spent.parts[at]}"
+                table.push(spent.line(answer, at, own_key, .Some(key.clone()), columns, whole))
+                open.push((spent.parts[at].clone(), own_key))
+            }
+        }
+    }
+    table.spec.total = .Some(widget.core.Total { figure: whole, format: .Number(value.format.NumberFormat { decimals: look.decimals }), unit: .Some(look.unit.clone()) })
+    views.shared.built(move table)?
+}
+priv fn of_the_whole(answer: facts.kit.Answer, head: Option<u64>, spent: SpentRows, column: u64) -> Option<value.Value<value.number.Fixed>> {
+    let at = head?
+    if answer.is_nothing(column, spent.rows[at]) { .None } else { .Some(answer.figure(column, spent.rows[at])) }
+}
+priv struct SpentColumns { item: widget.table.Col<widget.table.Who>, spent: widget.table.Col<widget.table.Figure>, share: widget.table.Col<widget.table.Figure>, last: widget.table.Col<widget.table.Moment> }
+priv fn SpentColumns.of(mut table: widget.table.Builder, look: PowerLook) -> SpentColumns {
+    let item = table.names("item", "Spent On")
+    table.pin(item)
+    let spent = table.figures("spent", "Spent", .Number(value.format.NumberFormat { decimals: look.decimals }))
+    table.columns[spent.at].has_bars = true
+    let share = table.figures_as("share", "Share", .Share, .Share)
+    let last = table.dates("last", "Last")
+    SpentColumns { item, spent, share, last }
+}
+/// `at`: the place among the country's rows.
+priv fn SpentRows.line(rows: SpentRows, answer: facts.kit.Answer, at: u64, key: str, above: Option<str>, columns: SpentColumns, whole: value.Value<value.number.Fixed>) -> widget.table.Line {
+    let row = rows.rows[at]
+    let line = widget.table.Line.new(key)
+    line.info.parent = above.clone()
+    let who = widget.table.Who { name: text_or(rows.names, facts.politics.SPENDING_NAME, at, "The recording holds no name for this item."), art: rows.names.arts[0][at].clone() }
+    if rows.names.paints[0][at] is .Some(paint) { who.paint = .Some(views.shared.paint_of(paint)) }
+    line.put(columns.item, who)
+    let spent = views.shared.figure_at(answer, SPENT_FIGURE, row, "Spending was not recorded")
+    line.amount(columns.share, share_of_spending(spent, whole))
+    line.amount(columns.spent, spent)
+    let undated = (try value.Reason.label("Date not recorded")).ok() ?? value.Reason.of("Date not recorded")
+    line.put(columns.last, widget.table.Moment { hour: if answer.is_nothing(LAST_FIGURE, row) { value.not_recorded(undated) } else { answer.figure(LAST_FIGURE, row) } })
+    line
+}
+priv fn spending_withheld(population: value.missing.Population) -> Option<str> {
+    if population.refused is .Some(why) { return .Some(why.text().to_owned()) }
+    if population.unplaced == 0 { .None } else { .Some("${value.format.counted(population.unplaced.to_i64(), "country's", "countries'")} power spending is not placed.") }
+}
+/// "120 PP spent · 310 PP gained"
+fn spending_summary(whole: value.Value<value.number.Fixed>, gained: Option<value.Value<value.number.Fixed>>, lost: Option<value.Value<value.number.Fixed>>, look: PowerLook) -> str {
+    let words: Vec<str> = []
+    if whole.figure() is .Some(own) { words.push("${whole_points(own)} ${look.unit} spent") }
+    if gained is .Some(told) && told.figure() is .Some(own) { words.push("${whole_points(own)} ${look.unit} gained") }
+    if look.has_lost && lost is .Some(told) && told.figure() is .Some(own) && !own.is_negative() && !own.is_zero() { words.push("${whole_points(own)} ${look.unit} lost at the cap") }
+    std.text.join(words, " · ")
+}
+/// The nearest whole number, halves away from 0.
+priv fn whole_points(amount: value.number.Fixed) -> i64 {
+    let raw = raw_of(amount) ?? 0
+    if raw >= 0 { raw.saturating_add(50_000) / 100_000 } else { raw.saturating_sub(50_000) / 100_000 }
+}
+priv const NO_WHOLE: str = "No share where the whole is not known"
+/// What a part is of all that was spent, in millionths. Of a whole that is known in part it is a share of what was counted.
+fn share_of_spending(part: value.Value<value.number.Fixed>, whole: value.Value<value.number.Fixed>) -> value.Value<value.number.Fixed> {
+    if whole is .Absent { reason, .. } { return value.not_recorded(reason) }
+    if whole is .Known(own) && own.is_zero() { return value.not_applicable(value.Reason.of("Nothing was spent, so there is no share to take")) }
+    let all: i64 = if whole.figure() is .Some(own) { raw_of(own) ?? 0 } else { 0 }
+    if all <= 0 { return value.not_recorded(value.Reason.of(NO_WHOLE)) }
+    if part is .Absent { reason, .. } { return value.not_recorded(reason) }
+    let .Some(amount) = part.figure() else { return value.not_recorded(value.Reason.of(NO_WHOLE)) }
+    if amount.is_zero() { return .Known(value.number.Fixed.ZERO) }
+    if amount.is_negative() { return value.not_recorded(value.Reason.of("No share for a negative amount")) }
+    let .Some(own) = raw_of(amount) else { return value.not_recorded(value.Reason.of(NO_WHOLE)) }
+    let millionths: Option<i64> = try millionths_of(own, all)
+    let .Some(units) = millionths else { return value.not_recorded(value.Reason.of(NO_WHOLE)) }
+    let share: Option<value.number.Fixed> = try value.number.Fixed.from_i64(units, 6)
+    let .Some(told) = share else { return value.not_recorded(value.Reason.of(NO_WHOLE)) }
+    if whole.reason() is .Some(_) || part.reason() is .Some(_) { value.part(told, value.Reason.of("A share of the spending counted, not of all spending"), .Partial) } else { .Known(told) }
+}
+/// Rounded, in 128 bits: points times a million do not fit into 64.
+priv fn millionths_of(part: i64, whole: i64) -> i64 fails { std.Overflow } {
+    let raised = game.number.Wide.from_i64(part).checked_mul(game.number.Wide.from_i64(1_000_000))?.checked_add(game.number.Wide.from_i64(whole / 2))?
+    raised.checked_div(game.number.Wide.from_i64(whole))?.to_i64()?
+}

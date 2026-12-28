@@ -1,0 +1,66 @@
+unit = "spain-pages"
+folders = ["pkg/campaign/open", "pkg/dash/page", "pkg/facts/all", "pkg/facts/sweep", "pkg/facts/kit", "pkg/facts/research", "pkg/facts/naval", "pkg/facts/production", "apps/parity/spain-pages"]
+
+build = "python tools/blood.py build parity_spain_pages.main --final -o BIN/pages.exe"
+
+[[cost]]
+what = "every finding of LONG at once: ms on the clock and of processor time, 16 threads, six rounds. Before: all sweeps of a run one after the other on one thread (`f2 cost LONG 1 all`)"
+ours = "3,187 to 8,210 on the clock, 12,391 to 13,969 of processor; before 25,484 of processor and 27,323 on the clock (that one on a sandbox)"
+[[cost]]
+what = "processor time of the sweep of `projects` over LONG, ms, one round"
+ours = "828 (before 4,219)"
+[[cost]]
+what = "first look at each page of LONG, one after the other, HOUR 60811158: made beside the frames, then the turn that answers and makes all widgets, ms; smallest, largest and (median) of six rounds"
+ours = """
+overview 876-4,730 (1,822) and 141-272 (182); country-overview 1,351-9,524 (2,704) and 763-1,677 (1,228); politics 547-2,310 (694) and 220-421 (349); diplomacy 157-545 (245) and 778-1,503 (1,136)
+economy 465-2,572 (788) and 1,322-2,452 (1,553); research 419-1,137 (597) and 256-917 (303); army 1,560-3,871 (1,962) and 440-1,365 (552); air 68-283 (108) and 158-353 (230)
+navy 134-459 (186) and 561-1,192 (883); occupation 166-608 (348) and 74-155 (104); intelligence 75-329 (156) and 35-200 (58). Both together stay under a second for research, air, occupation and intelligence alone"""
+rust = """
+the app f9dbc16b06 in a hidden session, one round an hour earlier on the same computer. Empty cache folder: opening 68 s, going to the hour 82 s, overview 54 s, and then, in the order above, 4.1, 1.5, 0.95, 8.1, 0.42, 5.7, 2.8,
+0.5, 0.19, 0.52 s. The folder filled by that run: opening 3.4 s, to the hour 0.34, pages 0.55, 2.16, 1.14, 0.58, 0.47, 0.27, 0.50, 0.28, 0.14, 0.13, 0.20 s"""
+slower_than_rust = "with its cache folder filled Rust is quicker on every page but politics, where both take about as long, and intelligence"
+not_alike = "Rust's figure holds window, command line and drawing; ours holds none of them, nor what the page reads of the game's files (0.6 to 1.7 s for the country's page, mostly under 0.3 for the others)"
+[[cost]]
+what = "the same for the recording converted by `parity_spain convert` (281,880,616 bytes, 51 of its findings left out for want of room), in turn with LONG, three rounds on a computer two to three times slower than above: made beside, median, and processor time of the page"
+ours = "overview 1,291 against 6,260 and 2,656 against 4,641; country-overview 2,515 against 5,704 and 11,859 against 14,625; politics 132 against 2,100 and 1,281 against 2,750; research 47 against 1,680 and 906 against 1,735; army 1,286 against 3,871 and 3,485 against 5,484. The turn is the same work for both"
+[[cost]]
+what = "most private memory, MB, two rounds: all findings of LONG with the content beside them; the same program without them; the old sweep alone in a program without content"
+ours = "1,117 and 1,176; 567 and 575; 822 and 826. Whether the lanes take more than the old sweep did is not told by this"
+
+[[cost]]
+what = "the longest turn of the task that draws, ms of its thread, NEW and LONG: over the first look, a jump of half a year and back; while it plays"
+ours = """
+overview 29.3 and 19.3; 47.3 and 48.3; country-overview 19.5 and 22.4; 46.9 and 44.7; politics 31.4 and 31.0; 25.2 and 23.5; diplomacy 24.6 and 23.8; 38.4 and 30.6; economy 29.7 and 18.0; 37.0 and 30.3; research 16.7 and 10.5; 42.1 and 32.6
+army 48.5 and 40.5; 42.6 and 48.4; air 15.4 and 15.5; 21.6 and 20.2; navy 19.6 and 24.9; 32.2 and 31.2; occupation 19.1 and 17.4; 20.0 and 19.5; intelligence 15.7 and 13.6; 16.9 and 16.9. Before, the first turn of a page alone took 74 to 2,544 (clock)"""
+not_reached = "8 ms: 13 to 282 turns of a page take longer. What is left are single hours: tables of thousands of rows (generals, careers, scoreboard) that are worked out and named anew in every hour"
+[[cost]]
+what = "ms on the clock since a page was asked for, its part of the game's files and its findings included: the first pictures, and all of them, NEW and LONG"
+ours = """
+overview 1,063 and 1,097, all 2,664 and 5,444; country-overview 6,623 and 1,984, all 8,622 and 9,724; politics 41 and 38, all 619 and 2,126; diplomacy 70 and 71, all 1,286 and 1,667; economy 34 and 18, all 2,871 and 2,674
+research 20 and 12, all 420 and 811; army 1,252 and 709, all 1,816 and 3,410; air 205 and 165, all 417 and 534; navy 983 and 528, all 1,252 and 1,037; occupation 20 and 60, all 402 and 208; intelligence 15 and 24, all 189 and 142"""
+rust = "with its cache folder filled, all of a page: 546, 2,157, 1,140, 578, 469, 266, 500, 281, 141, 125, 203 (one round, 12:27, window and drawing in it)"
+slower_than_rust = "whole pages of NEW on nine of eleven: overview 4.9 times, country-overview 4.0, diplomacy 2.2, economy 6.1, research 1.6, army 3.6, air 1.5, navy 8.9, occupation 3.2. Quicker: politics, intelligence"
+
+[[case]]
+name = "lines"
+kind = "parts"
+recordings = ["long8"]
+blood = ["{recording}", "{game}", "{user}", "{cache}", "-", "lines", "naval.convoys", "production.stockpile"]
+
+[[case]]
+name = "same"
+kind = "parts"
+recordings = ["spain1"]
+blood = ["same", "{recording}", "{recording:long8}"]
+
+[[case]]
+name = "pages"
+kind = "parts"
+recordings = ["long8"]
+blood = ["{recording}", "{game}", "{user}", "{cache}", "60811158"]
+
+[[case]]
+name = "turns"
+kind = "parts"
+recordings = ["long8"]
+blood = ["{recording}", "{game}", "{user}", "{cache}", "60811158", "turns"]

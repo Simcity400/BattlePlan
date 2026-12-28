@@ -1,0 +1,424 @@
+/// One node or one ribbon laid out: its marks, its place, and what a hover card and a screen reader say of it.
+namespace widget.flow
+
+priv enum FlowMark {
+    Bar { rect: draw.marks.Tween<draw.marks.Rect>, radius: f32, ink: draw.marks.Rgba }
+    Band { x: (f32, f32), edges: draw.marks.Tween<draw.marks.BandEdges>, curvature: f32, ink: draw.marks.Rgba }
+    Stripes { x: (f32, f32), edges: draw.marks.Tween<draw.marks.BandEdges>, curvature: f32 }
+    /// How high the total of a node is, across its bar.
+    Total { x: (f32, f32), y: f32, width: f32, ink: draw.marks.Rgba }
+    Words { at: draw.marks.Point, line: draw.text.Line, ink: draw.marks.Rgba }
+    Picture { rect: draw.marks.Rect, art: value.Art, radius: f32 }
+    /// What comes after this goes along with a point, until `Halt`.
+    Follow(draw.marks.Tween<draw.marks.Point>)
+    Halt
+}
+/// A mark and its number among the marks and facts of its place.
+priv struct Numbered { at: u64, mark: FlowMark }
+
+/// Where something that was not there before comes from, and the colour it begins with.
+@derive(Copy, Eq)
+priv struct Enter { from: draw.marks.Rect, tint: Option<[f32; 3]> }
+/// A node or a ribbon. `twin`: whom it is about, for finding it again when a drill-down shows the same ones under other keys.
+/// `row`: the key of the node, or of the only edge of a ribbon. `lit`: marks above the others while it is pointed at.
+priv struct FlowPlaced {
+    target: Target
+    id: str
+    group: draw.marks.Key
+    marks: Vec<Numbered>
+    lit: Vec<Numbered> = []
+    area: Option<draw.marks.Rect> = .None
+    ring: Option<draw.marks.Rect> = .None
+    rect: draw.marks.Rect
+    name: str
+    printed: str
+    spoken: str
+    shows: Vec<widget.family.Drawn>
+    seen: widget.core.Seen
+    is_ribbon: bool
+    twin: Option<str>
+    row: Option<str>
+    /// All that is known of the node or of the only edge. The part is drawn again when it changes, even if nothing else shows
+    /// that: only then its marks take over at once that it fades.
+    made_of: draw.marks.Stamp
+    enter: Option<Enter> = .None
+    is_receded: bool = false
+}
+/// The colour of its bar or of its first band.
+priv fn placed_ink(p: FlowPlaced) -> Option<draw.marks.Rgba> {
+    for own in p.marks { match own.mark { .Bar { ink, .. } => return .Some(ink), .Band { ink, .. } => return .Some(ink), _ => {} } }
+    .None
+}
+
+priv fn node_stamp(node: Node) -> draw.marks.Stamp {
+    let d = draw.marks.Digest.new()
+    let art: Option<str> = if node.art is .Some(own) { .Some(own.handle.clone()) } else { .None }
+    widget.family.feed_name(node.name, mut d)
+    draw.marks.Keyed.feed((art, node.is_held, node.country.clone()), mut d)
+    draw.marks.Keyed.feed(node.unexplained.clone(), mut d)
+    widget.family.feed_paint(node.paint, mut d)
+    if node.total is .Some(own) { widget.family.feed_figure(own, mut d) }
+    d.stamp()
+}
+priv fn edge_stamp(edge: Edge) -> draw.marks.Stamp {
+    let d = draw.marks.Digest.new()
+    widget.family.feed_figure(edge.amount, mut d)
+    for part in edge.parts { if part is .Some(own) { widget.family.feed_figure(own, mut d) } else { d.u8(9) } }
+    d.stamp()
+}
+
+/// Marks on their way. `count`: how many marks and facts there are so far.
+priv struct FlowPen { id: str, marks: Vec<Numbered> = [], shows: Vec<widget.family.Drawn> = [], seen: widget.core.Seen, count: u64 = 0 }
+priv fn FlowPen.new(id: str) -> FlowPen { FlowPen { id: id.clone(), seen: widget.core.Seen.new() } }
+priv fn FlowPen.push(mut pen: FlowPen, move mark: FlowMark) {
+    pen.marks.push(Numbered { at: pen.count, mark })
+    pen.count += 1
+}
+priv fn FlowPen.shows(mut pen: FlowPen, fact: str, shown: widget.family.Shown) {
+    pen.shows.push(widget.family.Drawn { subject: pen.id.clone(), fact: fact.clone(), shown })
+    pen.count += 1
+}
+priv fn FlowPen.words(mut pen: FlowPen, x: f32, row: (f32, f32), move line: draw.text.Line, ink: draw.marks.Rgba) {
+    let y = widget.core.baseline(row.0, row.1, line)
+    pen.push(.Words { at: draw.marks.Point { x: x.round(), y }, line, ink })
+}
+/// The ground of what is not known.
+priv fn FlowPen.ground(mut pen: FlowPen, rect: draw.marks.Tween<draw.marks.Rect>, cx: widget.core.Cx) { pen.push(.Bar { rect, radius: 0.0, ink: cx.ink(cx.styles.missing.hatch_ground) }) }
+
+/// What the next hour looks like, with the entries and links of this one.
+priv struct Ahead { geo: FlowGeo, reading: Reading }
+/// What is looked at: the pointer is on it, or the keyboard.
+@derive(Copy, Eq)
+priv enum Lens { Entry(u64), Link(u64) }
+/// All that placing a node or a ribbon reads.
+priv struct FlowCx {
+    given: view Given
+    ix: view FlowIndex
+    next_ix: view Option<FlowIndex>
+    plan: view Plan
+    now: view Reading
+    geo: view FlowGeo
+    ahead: view Option<Ahead>
+    columns: view FlowColumns
+    parts: view widget.core.Dealt<str>
+    senders: view widget.core.Dealt<str>
+    /// Parts or senders whose recorded colour is too close to that of one before them.
+    alike: view Vec<str>
+    lens: Option<Lens>
+    focus: Option<Lens>
+    has_followed: bool
+    is_looked_at: bool
+}
+priv fn is_followed(c: FlowCx, entry: u64) -> bool { c.plan.entries[entry].end is .Node(_) && c.given.now.nodes[c.plan.entries[entry].members[0]].is_held }
+
+/// Where one node is now or at the next hour.
+priv fn accounted(g: NodeGeo, unexplained: Unexplained) -> f32 { if unexplained is .Amount(_) { g.known.min(g.solid) } else { g.solid } }
+/// The part of a bar that no flow explains, never too low to be seen.
+priv fn rest_rect(g: NodeGeo, unexplained: Unexplained, x: f32, w: f32, least: f32) -> draw.marks.Rect {
+    let top = g.bar.0 + accounted(g, unexplained)
+    let end = g.bar.0 + g.bar.1
+    let y0 = if end - top < least { (end - least).max(g.bar.0) } else { top }
+    draw.marks.Rect.of(x, y0, x + w, (y0 + least).max(end))
+}
+priv fn anchor_of(g: NodeGeo, side: Side) -> draw.marks.Point { draw.marks.Point { x: 0.0, y: if side is .Centre { g.bar.0 } else { g.bar.0 + draw.marks.midpoint(g.bar.1, 0.0) } } }
+priv fn ink_or_missing(text: value.format.Formatted, own: draw.marks.Rgba, cx: widget.core.Cx) -> draw.marks.Rgba { if text.look.is_missing() { cx.ink(cx.styles.flow.missing_ink) } else { own } }
+
+priv fn place_node(c: FlowCx, i: u64, cx: widget.core.Cx) -> FlowPlaced needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
+    let st = cx.styles.flow
+    let flow = c.given.now
+    let spec = flow.spec
+    let entry = c.plan.entries[i]
+    let g = c.geo.nodes[i]
+    let read = c.now.entries[i]
+    let (x, w) = (column_bar(c.columns, entry.side), bar_width(entry.side, cx))
+    let target = Target.Node(entry.end.clone())
+    let id = target.id()
+    let pen = FlowPen.new(id)
+    let is_others = entry.end is .Others(_)
+    let ink = if is_others { cx.ink(st.others_mark) } else if entry.side is .Centre { cx.ink(st.centre_mark) } else if entry.side is .Left && spec.tint is .Sender { band_ink(c, i, cx) } else { cx.ink(st.node_mark) }
+
+    let known = read.figure.figure()
+    let solid = accounted(g, read.unexplained)
+    let has_rest = read.unexplained is .Amount(_)
+    let bar = draw.marks.Rect.from_size(x, g.bar.0, w, solid)
+    let (bar_to, rest_to, follows) = (bar, rest_rect(g, read.unexplained, x, w, st.missing_ribbon_height), g)
+    if c.ahead is .Some(next) {
+        let own = next.reading.entries[i]
+        let there = next.geo.nodes[i]
+        if glides(read.figure, own.figure) && own.unexplained is .Amount(_) == has_rest {
+            rest_to = rest_rect(there, own.unexplained, x, w, st.missing_ribbon_height)
+            if solid > 0.0 {
+                bar_to = draw.marks.Rect.from_size(x, there.bar.0, w, accounted(there, own.unexplained))
+                follows = there
+            }
+        }
+    }
+    if known is .Some(_) { if solid > 0.0 { pen.push(.Bar { rect: draw.marks.Tween { from: bar, to: bar_to }, radius: cx.radius(.Mark).min(draw.marks.midpoint(w, 0.0)), ink }) } } else if shown_of(read.figure) is .Missing { pen.ground(draw.marks.still(draw.marks.Rect.from_size(x, g.bar.0, w, g.bar.1.max(st.missing_ribbon_height))), cx) }
+    pen.shows("bar", shown_of(read.figure))
+    match read.unexplained {
+        .Amount(left) => {
+            pen.ground(draw.marks.Tween { from: rest_rect(g, read.unexplained, x, w, st.missing_ribbon_height), to: rest_to }, cx)
+            pen.shows("unaccounted", shown_of(left))
+        }
+        .Unknown => {
+            if g.total is .Some(height) { pen.push(.Total { x: (x - st.label_gap, x + w + st.label_gap), y: (g.bar.0 + height).round(), width: st.total_mark_width, ink: cx.ink(st.total_mark) }) }
+            pen.shows("unaccounted", .Withheld)
+        }
+        .Nothing => {}
+    }
+
+    let figure = value.format.printed_to_magnitude(read.figure, spec.format)
+    let (name, spoken) = (plain_words(""), "")
+    let (is_strong, twin, row): (bool, Option<str>, Option<str>) = (false, .None, .None)
+    let art: Option<value.Art> = .None
+    if is_others {
+        name = plain_words(others_label(spec, entry.members.len()))
+        spoken = "${name.drawn}: ${figure.spoken}"
+        for at in entry.members { spoken = "$spoken, ${widget.family.name_text(flow.nodes[at].name).spoken}" }
+    } else {
+        let node = flow.nodes[entry.members[0]]
+        let own = widget.family.name_text(node.name)
+        spoken = node_speech(node_facts(flow, c.ix, entry.members[0]), spec, own.spoken)
+        name = value.format.name_or_tag(own, node.country)
+        is_strong = node.is_held
+        if !(entry.side is .Centre) { art = node.art.clone() }
+        twin = node.country.clone()
+        row = .Some(node.key.text.clone())
+    }
+    pen.push(.Follow(draw.marks.Tween { from: anchor_of(g, entry.side), to: anchor_of(follows, entry.side) }))
+    if entry.side is .Centre {
+        let line = cx.fit_whole(name.drawn, st.name_strong_font, (c.columns.right - c.columns.left - st.node_bar_width).max(0.0))
+        if !line.truncated && !line.glyphs.is_empty() { pen.seen.shows(widget.core.Of.name(), name.drawn) }
+        pen.words(x + draw.marks.midpoint(w, 0.0) - draw.marks.midpoint(line.width, 0.0), (g.bar.0 - st.centre_label_gap - st.centre_label_height, st.centre_label_height), line, ink_or_missing(name, cx.ink(st.name_ink), cx))
+        pen.shows("name", widget.family.Shown.of(name.look))
+    } else {
+        let k = side_number(entry.side)
+        let label = NodeLabel { side: entry.side, bar_x: x, row: g.bar, room: column_room(c.columns, entry.side), name: name.clone(), figure: figure.clone(), amount: known, format: spec.format.clone(), art, is_muted: is_others || name.look.is_missing(), is_strong, is_named: c.columns.is_named || is_others, names: c.columns.names[k], is_short: c.columns.is_short[k], counted: if is_others { .Some(entry.members.len()) } else { .None }, drills: drill_into(spec, entry.end) is .Some(_), has_cue: c.columns.cued[k] }
+        write_label(mut pen, label, cx)
+    }
+    pen.push(.Halt)
+    let slot = match entry.side {
+        .Left => draw.marks.Rect.of(c.columns.left - c.columns.left_label, g.slot.0, x + w, g.slot.0 + g.slot.1)
+        .Right => draw.marks.Rect.of(x, g.slot.0, x + w + c.columns.right_label, g.slot.0 + g.slot.1)
+        .Centre => draw.marks.Rect.of(x - st.label_gap, g.slot.0, x + w + st.label_gap, g.bar.0 + g.bar.1)
+    }
+    let made_of = if is_others { draw.marks.Stamp.of(0u8) } else { node_stamp(flow.nodes[entry.members[0]]) }
+    FlowPlaced { made_of, group: draw.marks.Key.of(("flow", "node", id.clone())), target, id, marks: pen.marks, area: .Some(slot), ring: if c.focus == .Some(.Entry(i)) { .Some(slot) } else { .None }, rect: slot, name: name.spoken, printed: figure.drawn, spoken, shows: pen.shows, seen: pen.seen, is_ribbon: false, twin, row }
+}
+
+/// A flag, a name, a cue that it can be opened, and a figure, beside the bar of a node.
+priv struct NodeLabel {
+    side: Side
+    bar_x: f32
+    row: (f32, f32)
+    room: f32
+    name: value.format.Formatted
+    figure: value.format.Formatted
+    amount: Option<value.number.Fixed>
+    format: value.format.Format
+    art: Option<value.Art>
+    is_muted: bool
+    is_strong: bool
+    is_named: bool
+    names: widget.core.FlagSet
+    is_short: bool
+    /// How many nodes it stands for, where it is several.
+    counted: Option<u64>
+    drills: bool
+    has_cue: bool
+}
+priv fn write_label(mut pen: FlowPen, l: NodeLabel, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas } {
+    let st = cx.styles.flow
+    let flag: f32 = if l.art is .Some(_) { st.flag_w + st.flag_gap } else { 0.0 }
+    let cue_w: f32 = if l.has_cue || l.drills { cx.drill_cue_width() } else { 0.0 }
+    let room = (l.room - flag - st.label_gap - st.label_gap - cue_w).max(0.0)
+    let most = (room - st.name_min_width.min(room)).max(0.0)
+    let of_figure = widget.core.Of.field(FACT_FIGURE)
+    let figure = cx.shape(l.figure.drawn, st.figure_font, .None)
+    if l.figure.look.is_missing() || !l.is_short && figure.width <= most { pen.seen.shows(of_figure, l.figure.drawn) } else {
+        let short = short_figure(l.figure, l.amount, l.format)
+        if short == l.figure.drawn { pen.seen.shows(of_figure, short) }
+        figure = cx.shape(short, st.figure_font, .None)
+    }
+    let name_room: f32 = if l.is_named { (room - figure.width).max(0.0) } else { 0.0 }
+    let font = if l.is_strong { st.name_strong_font } else { st.name_font }
+    let name: Option<draw.text.Line> = .None
+    if l.counted is .Some(n) {
+        name = cx.fit_entire(l.name.drawn, font, name_room)
+        if name is .None { name = cx.fit_entire("+$n", font, name_room) }
+    } else { name = cx.fit_beside(l.name.drawn, font, name_room, l.art is .Some(art) && art.is_flag(), l.names) }
+    let (start, end) = if l.side is .Left { (l.bar_x - l.room, l.bar_x - st.label_gap) } else { (l.bar_x + st.node_bar_width + st.label_gap, l.bar_x + st.node_bar_width + l.room) }
+    if l.art is .Some(art) {
+        pen.push(.Picture { rect: draw.marks.Rect.from_size(start, (draw.marks.midpoint(l.row.0, l.row.0 + l.row.1) - draw.marks.midpoint(st.flag_h, 0.0)).round(), st.flag_w, st.flag_h), art: art.clone(), radius: cx.flag_radius() })
+        if widget.core.unshown(art) is .Some(_) { pen.shows("art", .Missing) }
+    }
+    if name is .Some(line) { if line.width > 0.0 {
+        if !line.truncated && l.counted is .None { pen.seen.shows(widget.core.Of.name(), l.name.drawn) }
+        pen.words(start + flag, l.row, line, ink_or_missing(l.name, cx.ink(if l.is_muted { st.muted_ink } else { st.name_ink }), cx))
+    } }
+    if l.drills {
+        let cue = cx.shape(widget.core.DRILL_CUE, .Label, .None)
+        pen.words(end - cue.width, l.row, cue, cx.ink(cx.styles.legend.hidden_ink))
+    }
+    pen.words(end - cue_w - figure.width, l.row, figure, ink_or_missing(l.figure, cx.ink(st.figure_ink), cx))
+    pen.shows("name", widget.family.Shown.of(l.name.look))
+    pen.shows("figure", widget.family.Shown.of(l.figure.look))
+}
+
+/// The colour of a ribbon that comes from an entry.
+priv fn band_ink(c: FlowCx, entry: u64, cx: widget.core.Cx) -> draw.marks.Rgba needs { sys.maths.C64 } {
+    if c.plan.entries[entry].end is .Node(_) { if sender_paint(c.given.now, c.plan, c.senders, entry) is .Some(paint) { return widget.core.softened(paint, c.given.now.spec.tint is .Sender, cx) } }
+    cx.ink(cx.styles.flow.ribbon_mark)
+}
+priv fn sender_paint(flow: Flow, plan: Plan, senders: widget.core.Dealt<str>, entry: u64) -> Option<widget.core.Paint> {
+    if plan.entries[entry].end is .Others(_) { return .None }
+    let node = flow.nodes[plan.entries[entry].members[0]]
+    if node.paint is .Some(own) { senders.paint(node.key.text, own) } else { .None }
+}
+
+/// The two ends of a band: where it begins on each side, and how high it is.
+@derive(Copy, Eq)
+priv struct BandEnds { a: f32, b: f32, width: f32 }
+priv fn BandEnds.edges(e: BandEnds) -> draw.marks.BandEdges { draw.marks.BandEdges { a0: e.a, a1: e.a + e.width, b0: e.b, b1: e.b + e.width } }
+priv fn band_tween(now: BandEnds, then: Option<BandEnds>) -> draw.marks.Tween<draw.marks.BandEdges> { draw.marks.Tween { from: now.edges(), to: (then ?? now).edges() } }
+/// One of several bands below each other: `off` below the first, `share` of the whole.
+priv fn BandEnds.part(e: BandEnds, off: f32, share: f32) -> BandEnds { BandEnds { a: e.a + off, b: e.b + off, width: e.width * share } }
+priv fn share_of(x: f64, whole: f64) -> f32 { if whole > 0.0 { (x / whole).to_f32() } else { 0.0 } }
+
+/// What the parts of a ribbon are at the next hour: their lengths and the whole. `has_rest`: they are less than it.
+priv struct PartsAhead { whole: f64, parts: Vec<f64>, has_rest: bool }
+/// Nothing if it is not split into the same parts then.
+priv fn parts_ahead(c: FlowCx, e: u64, facts: EdgeFacts) -> Option<PartsAhead> needs { value.missing.Met } {
+    let .Some(next) = c.given.next else { return .None }
+    let .Some(ix) = c.next_ix else { return .None }
+    let edge = c.given.now.edges[e]
+    let found: Option<u64> = .None
+    if index_node(ix, edge.from) is .Some(from) { if index_node(ix, edge.to) is .Some(to) { for own in ix.leaving[from] { if ix.ends[own].1 == to { found = .Some(own) } } } }
+    let .Some(there) = found else { return .Some(PartsAhead { whole: 0.0, parts: Vec.filled(facts.parts.len(), 0.0), has_rest: false }) }
+    let own = edge_facts(next, there)
+    if !edge_is_split(own) || own.parts.len() != facts.parts.len() { return .None }
+    let parts: Vec<f64> = []
+    for i in 0..own.parts.len() {
+        let (a, b) = (part_length(own.parts[i]), part_length(facts.parts[i]))
+        if own.parts[i].at != facts.parts[i].at || (a is .Some(_)) != (b is .Some(_)) { return .None }
+        parts.push(a ?? 0.0)
+    }
+    .Some(PartsAhead { whole: approximate(own.amount.figure) ?? 0.0, parts, has_rest: edge_has_rest(own) })
+}
+
+priv fn end_name(flow: Flow, entry: Entry) -> str needs { value.missing.Met } { if entry.end is .Node(_) { widget.family.name_text(flow.nodes[entry.members[0]].name).drawn } else { others_label(flow.spec, entry.members.len()) } }
+
+priv fn place_link(c: FlowCx, l: u64, cx: widget.core.Cx) -> Option<FlowPlaced> needs { draw.text.Measure, value.missing.Met, sys.maths.C64 } {
+    let g = c.geo.links[l]
+    if g.band <= 0.0 && !g.is_stub { return .None }
+    let st = cx.styles.flow
+    let flow = c.given.now
+    let spec = flow.spec
+    let link = c.plan.links[l]
+    let figure = c.now.links[l]
+    let from = c.plan.entries[link.from]
+    let to = c.plan.entries[link.to]
+    let x = (column_bar(c.columns, from.side) + bar_width(from.side, cx), column_bar(c.columns, to.side))
+    let target = link_target(c.plan, link)
+    let id = target.id()
+    let pen = FlowPen.new(id)
+
+    let is_lit = match c.lens { .Some(.Link(own)) => own == l, .Some(.Entry(own)) => own == link.from || own == link.to, .None => false }
+    let has_others = from.end is .Others(_) || to.end is .Others(_)
+    let is_unfollowed = !c.is_looked_at && c.has_followed && !is_followed(c, link.from) && !is_followed(c, link.to)
+    // A thin ribbon is drawn stronger.
+    let opacity = if is_unfollowed { st.ribbon_opacity } else if has_others { st.ribbon_opacity * st.others_opacity } else { st.ribbon_opacity + (st.ribbon_hover_opacity - st.ribbon_opacity) * (1.0 - g.band / st.flag_h).clamp(0.0, 1.0) }
+    let lift: Option<f32> = if is_lit { .Some(((st.ribbon_hover_opacity - opacity) / (1.0 - opacity).max(std.f32.EPSILON)).clamp(0.0, 1.0)) } else { .None }
+    let lit: Vec<Numbered> = []
+
+    let now = BandEnds { a: g.a, b: g.b, width: g.band }
+    let then: Option<BandEnds> = .None
+    if c.ahead is .Some(next) { if glides(figure, next.reading.links[l]) { let there = next.geo.links[l]; then = .Some(BandEnds { a: there.a, b: there.b, width: there.band }) } }
+    let single: Option<u64> = if link.edges.len() == 1 && !has_others { .Some(link.edges[0]) } else { .None }
+    let facts: Option<EdgeFacts> = if single is .Some(e) { .Some(edge_facts(flow, e)) } else { .None }
+    let is_split = if facts is .Some(own) { edge_is_split(own) } else { false }
+    let later: Option<PartsAhead> = .None
+    if is_split && then is .Some(_) {
+        if facts is .Some(own) { later = parts_ahead(c, link.edges[0], own) }
+        if later is .None { then = .None }
+    }
+    let k = st.ribbon_curvature
+    if g.band > 0.0 {
+        if is_split { if facts is .Some(own) {
+            let whole = own.amount.amount() ?? 0.0
+            let (off, off_then): (f32, f32) = (0.0, 0.0)
+            for n in 0..own.parts.len() {
+                let .Some(length) = part_length(own.parts[n]) else { continue }
+                let part = flow.parts[own.parts[n].at]
+                let part_now = now.part(off, share_of(length, whole))
+                off += part_now.width
+                let part_then: Option<BandEnds> = .None
+                if then is .Some(there) { if later is .Some(ahead) {
+                    let own_then = there.part(off_then, share_of(ahead.parts[n], ahead.whole))
+                    off_then += own_then.width
+                    part_then = .Some(own_then)
+                } }
+                let edges = band_tween(part_now, part_then)
+                let ink = stripe_ink(c, link.from, part, n, cx)
+                pen.push(.Band { x, edges, curvature: k, ink: ink_at(ink, opacity) })
+                if lift is .Some(by) { lit.push(Numbered { at: lit.len(), mark: .Band { x, edges, curvature: k, ink: ink_at(ink, by) } }) }
+                if spec.tint is .Own && c.alike.contains(part.key) { pen.push(.Stripes { x, edges, curvature: k }) }
+            }
+            if edge_has_rest(own) || later is .Some(ahead) && ahead.has_rest {
+                let rest = BandEnds { a: now.a + off, b: now.b + off, width: (now.width - off).max(0.0) }
+                let rest_then: Option<BandEnds> = if then is .Some(there) { .Some(BandEnds { a: there.a + off_then, b: there.b + off_then, width: (there.width - off_then).max(0.0) }) } else { .None }
+                pen.push(.Band { x, edges: band_tween(rest, rest_then), curvature: k, ink: cx.ink(cx.styles.missing.hatch_ground) })
+                pen.shows("rest", .Exact)
+            }
+        } } else {
+            let (edges, ink) = (band_tween(now, then), band_ink(c, link.from, cx))
+            pen.push(.Band { x, edges, curvature: k, ink: ink_at(ink, opacity) })
+            if lift is .Some(by) { lit.push(Numbered { at: lit.len(), mark: .Band { x, edges, curvature: k, ink: ink_at(ink, by) } }) }
+        }
+        if spec.tint is .Sender { if from.end is .Node(key) { if c.alike.contains(key.text) { pen.push(.Stripes { x, edges: band_tween(now, then), curvature: k }) } } }
+        if c.lens == .Some(.Link(l)) {
+            let edge = cx.stroke(.SeriesFocus).min(draw.marks.midpoint(now.width, 0.0)).max(0.0)
+            for is_inner in [false, true] {
+                let along: Option<BandEnds> = if then is .Some(there) { .Some(edge_line(there, edge, is_inner)) } else { .None }
+                lit.push(Numbered { at: lit.len(), mark: .Band { x, edges: band_tween(edge_line(now, edge, is_inner), along), curvature: k, ink: cx.ink(st.lit_edge_mark) } })
+            }
+        }
+    }
+    let stub: f32 = if g.is_stub { st.missing_ribbon_height } else { 0.0 }
+    if g.is_stub { pen.push(.Band { x, edges: band_tween(BandEnds { a: now.a + now.width, b: now.b + now.width, width: stub }, .None), curvature: k, ink: cx.ink(cx.styles.missing.hatch_ground) }) }
+    let span = BandEnds { width: g.band + stub, ..now }.edges().span()
+    let rect = draw.marks.Rect.of(x.0.min(x.1), span.0, x.0.max(x.1), span.1)
+    pen.shows("amount", shown_of(figure))
+    if facts is .Some(own) { if own.is_over { pen.shows("split", .Withheld) } }
+
+    let title = "${end_name(flow, from)}${spec.joiner}${end_name(flow, to)}"
+    let printed = value.format.printed_to_magnitude(figure, spec.format)
+    // One ribbon alone says itself what the nodes have no room for.
+    let is_named = c.columns.is_named && c.columns.names[0] is .Named && c.columns.names[1] is .Named
+    if c.plan.links.len() == 1 && !is_named && g.band > 0.0 && !printed.look.is_missing() {
+        let unit = spec.unit ?? ""
+        let said = if unit.is_empty() { printed.drawn.clone() } else { "${printed.drawn} $unit" }
+        let (x0, x1) = (c.columns.left - c.columns.left_label, c.columns.right + st.node_bar_width + c.columns.right_label)
+        if cx.fit_entire("$title · $said", st.name_font, x1 - x0) is .Some(line) {
+            pen.seen.shows(widget.core.Of.name(), title)
+            pen.seen.shows(widget.core.Of.field(FACT_AMOUNT), said)
+            let at = (rect.centre().x - draw.marks.midpoint(line.width, 0.0)).clamp(x0, (x1 - line.width).max(x0))
+            pen.words(at, (rect.y1 + st.label_gap, cx.letters(st.name_font).line_height), line, cx.ink(st.figure_ink))
+        }
+    }
+    let spoken = if facts is .Some(own) { edge_speech(own, flow, title) } else { "$title, ${printed.spoken}" }
+    let twin: Option<str> = .None
+    if from.end is .Node(_) && to.end is .Node(_) { if flow.nodes[from.members[0]].country is .Some(a) { if flow.nodes[to.members[0]].country is .Some(b) { twin = .Some("$a\u{1f}$b") } } }
+    let row: Option<str> = if single is .Some(e) { .Some(edge_key(flow.edges[e])) } else { .None }
+    let made_of = if single is .Some(e) { edge_stamp(flow.edges[e]) } else { draw.marks.Stamp.of(0u8) }
+    .Some(FlowPlaced { made_of, group: draw.marks.Key.of(("flow", "ribbon", id.clone())), target, id, marks: pen.marks, lit, ring: if c.focus == .Some(.Link(l)) { .Some(rect) } else { .None }, rect, name: title, printed: printed.drawn, spoken, shows: pen.shows, seen: pen.seen, is_ribbon: true, twin, row })
+}
+/// A line along the upper or the lower edge of a band, inside it.
+priv fn edge_line(e: BandEnds, width: f32, is_lower: bool) -> BandEnds { if is_lower { BandEnds { a: e.a + e.width - width, b: e.b + e.width - width, width } } else { BandEnds { width, ..e } } }
+priv fn ink_at(c: draw.marks.Rgba, opacity: f32) -> draw.marks.Rgba { c.with_alpha(c.a().to_f32() / 255.0 * opacity) }
+/// The colour of a part of a ribbon: its own, or the sender's, every other one softer.
+priv fn stripe_ink(c: FlowCx, from: u64, part: Part, n: u64, cx: widget.core.Cx) -> draw.marks.Rgba needs { sys.maths.C64 } {
+    if c.given.now.spec.tint is .Own { return if part_paint(part, c.parts) is .Some(paint) { paint.colour(cx.tokens) } else { cx.ink(cx.styles.flow.ribbon_mark) } }
+    let base = band_ink(c, from, cx)
+    if n % 2 == 1 { widget.core.mix(base, cx.ink(cx.styles.time_chart.soft_tint), cx.styles.time_chart.soft_ratio) } else { base }
+}

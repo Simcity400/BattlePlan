@@ -1,0 +1,216 @@
+/// The controls over a map that has the whole screen, in a window of their own: on Windows whatever records the screen leaves that window out, so a film of the map shows the map alone. Elsewhere,
+/// and while there is no such window, they lie in the picture of the map's window as everything else does.
+///
+/// The desktop opens the window over the one that has the full screen (`window.Kind.Controls`) and blends bytes over it that lie in memory. So the controls are drawn on the card into a picture
+/// without a ground (`ControlsPicture`), in the same frame as the map; what changed of it is copied into a buffer there, a task beside the frames reads that (`ControlsRead`), and the desktop gets it
+/// (`Ask.Paint`). No turn waits for the card: while one part is on its way, whatever changes meanwhile is added up and goes with the next one. The Rust app waits for the bytes in its frame.
+///
+/// In a turn: `follow_controls` (step 3, behind both windows), `draw_controls` (11, for the window that has them), `read_controls` (behind the send). What is done in the window with the pointer
+/// counts for the window below: both cover the same screen, so a place in one is the same place in the other.
+namespace app.turn
+
+/// The window. `over`: which one has the full screen. `has_failed`: it couldn't be opened or painted, so the controls stay in the picture until the full screen is left.
+@derive(Copy, Eq)
+struct ControlsWindow { over: window.Id, is_open: bool = false, is_shown: bool = false, has_failed: bool = false }
+
+/// What of it lies on the card. `number`: no two pictures of a run share one, so an answer for the one before is known. `due`: what changed and was not copied yet. `away`: copied in the frame that is
+/// being recorded. `is_reading`: a part is on its way.
+linear struct ControlsPicture { number: u64, picture: draw.card.Picture, drawing: draw.card.Drawing, due: Option<draw.Area>, away: Option<CopiedPart>, is_reading: bool }
+/// Rows of `row` bytes in a buffer of the card.
+@derive(Copy)
+struct CopiedPart { buffer: wgpu.Buffer, row: u64, part: draw.Area }
+priv fn ControlsPicture.close(move own: ControlsPicture) needs { wgpu.Gpu } {
+    let ControlsPicture { picture, away, .. } = move own
+    if away is .Some(copied) { copied.buffer.release() }
+    picture.close()
+}
+
+/// A part on its way back, with a hand of its own on the card. `is_bgra`: in the order that the desktop wants.
+pub linear struct ControlsRead { number: u64, card: wgpu.Card, copied: CopiedPart, whole: window.Size, is_bgra: bool }
+/// What came of it.
+pub struct ControlsDone { number: u64, read: Result<window.Picture, str> }
+fn ControlsRead.close(move own: ControlsRead) needs { wgpu.Gpu } {
+    let ControlsRead { card, copied, .. } = move own
+    copied.buffer.release()
+    card.close()
+}
+/// Waits for the card, on a task beside the frames.
+fn ControlsRead.run(move own: ControlsRead) -> ControlsDone needs { wgpu.Gpu } {
+    let ControlsRead { number, card, copied, whole, is_bgra } = move own
+    let part = copied.part
+    let read = try card.read_buffer(copied.buffer, copied.row * part.height().to_u64())
+    copied.buffer.release()
+    card.close()
+    let area = window.Area { x: part.x0.to_i32(), y: part.y0.to_i32(), width: part.width().to_i32(), height: part.height().to_i32() }
+    ControlsDone { number, read: match read { .Ok(bytes) => .Ok(window.Picture { whole, part: area, bytes: rows_for_desktop(bytes, copied.row, part.width().to_u64() * 4, is_bgra) }), .Err(fault) => .Err(fault.why.clone()) } }
+}
+/// The rows without the room between them, blue first. `wide`: the bytes of a row that count.
+fn rows_for_desktop(bytes: [u8], row: u64, wide: u64, is_bgra: bool) -> Vec<u8> {
+    let rows = bytes.len() / row
+    let out: Vec<u8> = Vec.filled(wide * rows, 0u8)
+    for y in 0..rows { sys.bytes.copy(mut out[y * wide..(y + 1) * wide], bytes[y * row..y * row + wide]) }
+    if !is_bgra { for at in 0..out.len() / 4 { out.swap(at * 4, at * 4 + 2) } }
+    out
+}
+
+// The window.
+
+/// Over which window it belongs now, if anywhere.
+fn full_screen_window(is_map_full: bool, is_popped_full: bool) -> Option<window.Id> { if is_popped_full { .Some(POPOUT) } else if is_map_full { .Some(MAIN) } else { .None } }
+/// The controls window state for the current platform, window mode and full-screen flags.
+fn controls_state(is_windows: bool, is_windowed: bool, is_map_full: bool, is_popped_full: bool) -> Option<ControlsWindow> {
+    if !is_windows { return .None }
+    let .Some(over) = full_screen_window(is_map_full, is_popped_full) else { return .None }
+    .Some(ControlsWindow { over, is_open: !is_windowed })
+}
+/// Opens it when a map gets the whole screen and closes it when that ends. A comparison else.
+fn App.follow_controls(mut a: App) needs { Drawing } {
+    let is_map_full = a.shell.shape.full_screen && a.state.page() is .Map && a.state.map_place() == .Some(.Page)
+    let is_popped_full = !a.own.popped.is_empty() && a.own.popped[0].is_open && a.own.popped[0].shape.full_screen
+    let wanted = controls_state(std.os.target() is .Windows, a.is_windowed, is_map_full, is_popped_full)
+    if a.shell.controls is .Some(own) {
+        if wanted is .Some(next) && next.over == own.over { return }
+        a.shell.controls = .None
+        a.lose_controls()
+        a.clock.is_due = true
+        if a.is_windowed { Errands.ask(.Close(CONTROLS)) }
+    }
+    let .Some(next) = wanted else { return }
+    a.shell.controls = .Some(next)
+    if !a.is_windowed {
+        a.clock.is_due = true
+        return
+    }
+    let size = if next.over == POPOUT { a.own.popped[0].shape.size } else { a.shell.shape.size }
+    a.shell.unanswered_controls += 1
+    Errands.ask(.Open { window: CONTROLS, wish: window.Wish { title: app.base.POPOUT_TITLE, size, resizable: false, in_taskbar: false, kind: .Controls { over: next.over } } })
+}
+/// Whether the controls over this window are drawn apart from it.
+fn App.is_apart(a: App, over: window.Id) -> bool { if a.shell.controls is .Some(own) { own.over == over && own.is_open && !own.has_failed } else { false } }
+/// The desktop has answered once more. Only the answer for the last one counts: the others were asked to close meanwhile.
+priv fn App.is_last_for_controls(mut a: App) -> bool {
+    a.shell.unanswered_controls = a.shell.unanswered_controls.saturating_sub(1)
+    a.shell.unanswered_controls == 0
+}
+fn App.controls_have_opened(mut a: App) needs { Drawing } {
+    if !a.is_last_for_controls() { return }
+    let .Some(own) = a.shell.controls else { return }
+    a.shell.controls = .Some(ControlsWindow { is_open: true, ..own })
+    let cursor = if own.over == POPOUT && !a.own.popped.is_empty() { a.own.popped[0].cursor } else { a.shell.cursor }
+    a.point_window(CONTROLS, cursor)
+}
+fn App.controls_not_opened(mut a: App, why: str) needs { Drawing } { if a.is_last_for_controls() { a.keep_controls_in("The full-screen controls window couldn\u{2019}t open: $why") } }
+/// The system has closed it. A word about the one before comes while this one is still being opened.
+fn App.controls_are_gone(mut a: App) needs { Drawing } { if a.shell.controls is .Some(own) && own.is_open && !own.has_failed { a.keep_controls_in("The full-screen controls window was closed") } }
+/// They go back into the picture for as long as this full screen lasts: whoever can't see them could not leave it with the pointer.
+priv fn App.keep_controls_in(mut a: App, why: str) needs { Drawing } {
+    let .Some(own) = a.shell.controls else { return }
+    a.shell.controls = .Some(ControlsWindow { has_failed: true, ..own })
+    a.lose_controls()
+    a.clock.is_due = true
+    Errands.ask(.Hide(CONTROLS))
+    a.post(.Fact(app.bars.ABOUT_FRAME), why, .ByUser)
+}
+/// What was done in it goes to the window below. That the pointer left it says nothing: it is over the map then.
+fn App.hear_controls(a: App, event: window.input.Event, mut turn: Turn) {
+    let .Some(own) = a.shell.controls else { return }
+    if !counts_below(event) { return }
+    if own.over == POPOUT { turn.popped.push(event.clone()) } else { turn.input.push(event.clone()) }
+}
+fn counts_below(event: window.input.Event) -> bool { !(event is .Left | .Focused(_)) }
+/// The pointer's shape is that of the window below.
+fn App.point_controls(a: App, over: window.Id, cursor: window.Cursor) needs { Drawing } { if a.is_windowed && a.is_apart(over) { a.point_window(CONTROLS, cursor) } }
+/// What the desktop refused, in words for a person where it was about this window.
+fn refused_words(ask: str, why: str) -> str {
+    match ask {
+        "NotCaptured" => "Windows refused WDA_EXCLUDEFROMCAPTURE for the full-screen controls: $why"
+        "Paint" => "The full-screen controls couldn\u{2019}t be drawn: $why"
+        _ => "$ask: $why"
+    }
+}
+
+// The picture.
+
+/// What of it lies on the card goes; the next picture of them is drawn whole. It asks for none itself: behind a fault that stays, that would never end.
+fn App.lose_controls(mut a: App) needs { wgpu.Gpu } { if !a.own.screen.is_empty() { a.own.screen[0].close_apart() } }
+/// Whether the system may turn the screen off meanwhile.
+fn Screen.keep_awake(mut s: Screen, is_awake: bool) needs { wgpu.Gpu } { let _ = s.surface[0].keep_awake(s.card, is_awake) }
+fn Screen.close_apart(mut s: Screen) needs { wgpu.Gpu } { close_all_apart(std.mem.replace(mut s.apart, Vec.new_linear())) }
+fn close_all_apart(move all: Vec<ControlsPicture>) needs { wgpu.Gpu } { for one in move all { one.close() } }
+/// Draws them into their own picture and copies what changed, in the frame that has just drawn the map's window. All sheets have been told to the store before. `number`: for a picture that is opened
+/// now. The glass is solid, because the map behind it isn't in this picture.
+fn Screen.draw_controls(
+    mut s: Screen, mut steps: Vec<draw.card.Step>, mut news: Vec<draw.card.News>, bars: app.bars.Bars, surfaces: app.menus.Surfaces, mut maps: Maps, step: MapStep, size: window.Size, clock: f64, number: u64,
+) needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
+    if s.apart.is_empty() || s.apart[0].picture.target().width != size.width || s.apart[0].picture.target().height != size.height {
+        let picture = draw.card.Picture.open(s.card, s.store, size.width, size.height)?
+        s.close_apart()
+        let drawing = draw.card.Drawing { ground: draw.card.GroundLook.plain(draw.marks.Rgba.TRANSPARENT), glass: false, clock }
+        s.apart.push_linear(ControlsPicture { number, picture: move picture, drawing, due: .None, away: .None, is_reading: false })
+    }
+    s.apart[0].drawing.clock = clock
+    steps.clear()
+    news.clear()
+    if maps.words_area(step) is .Some(area) {
+        steps.push(.Other { number: MAP_STEP, area })
+        if maps.over[0].is_new { news.push(draw.card.News { number: MAP_STEP, area }) }
+    }
+    surfaces.steps(.Page, mut steps)
+    bars.steps(.Below, mut steps)
+    bars.steps(.Above, mut steps)
+    surfaces.steps(.Over, mut steps)
+    paint_apart(mut s.apart[0], s.card, mut s.ring, mut s.frame, mut s.store, steps, news, mut maps)?
+}
+priv fn paint_apart(mut own: ControlsPicture, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, mut store: draw.card.Store, steps: [draw.card.Step], news: [draw.card.News], mut maps: Maps) needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
+    let is_new = own.picture.draw(card, mut ring, mut frame, mut store, own.drawing, steps, news, { number, on, mut room, mut into => maps.over[0].draw(on, mut room, mut into)? })?
+    if is_new { own.due = with_all(own.due, own.picture.areas()) }
+    if own.is_reading { return }
+    let .Some(part) = own.due else { return }
+    let row = wgpu.rows_size(part.width().to_u64() * 4, 1)
+    let buffer = card.new_buffer(wgpu.BufferAsk { label: "Full-Screen Controls", size: row * part.height().to_u64(), usage: wgpu.BufferUsage.COPY_SRC | wgpu.BufferUsage.COPY_DST })?
+    let (from, size) = (wgpu.Texels { texture: own.picture.target().texture, x: part.x0, y: part.y0 }, wgpu.Extent { width: part.width(), height: part.height() })
+    frame.record(card) { mut encoder => encoder.copy_to_buffer(from, buffer, 0, row.to_u32(), size.height, size) }
+    own.away = .Some(CopiedPart { buffer, row, part })
+    own.due = .None
+    own.is_reading = true
+}
+/// One box around what was due and all of these.
+fn with_all(due: Option<draw.Area>, areas: [draw.Area]) -> Option<draw.Area> {
+    let out = due
+    for area in areas { out = .Some(if out is .Some(before) { before.around(area) } else { area }) }
+    out
+}
+/// Where the app's own words over the map stand, while they are drawn apart from it; nothing nearly always.
+fn Maps.words_area(maps: Maps, step: MapStep) -> Option<draw.Area> {
+    let .Some(map_area) = step.area else { return .None }
+    if maps.over.is_empty() { return .None }
+    let area = maps.over[0].area()?.cut(map_area)
+    if area.is_empty() { .None } else { .Some(area) }
+}
+/// The frame was sent: whoever reads the part can go.
+fn App.read_controls(mut a: App) needs { Drawing } {
+    if a.own.screen.is_empty() || a.own.screen[0].apart.is_empty() { return }
+    if move a.own.screen[0].next_read() is .Some(read) { Errands.read(move read) }
+}
+priv fn Screen.next_read(mut s: Screen) -> Option<ControlsRead> needs { wgpu.Gpu } {
+    let away = std.mem.replace(mut s.apart[0].away, .None)
+    let .Some(copied) = away else { return .None }
+    let target = s.apart[0].picture.target()
+    .Some(ControlsRead { number: s.apart[0].number, card: s.card.again(), copied, whole: window.Size { width: target.width, height: target.height }, is_bgra: s.format is .Bgra8Unorm })
+}
+/// A part is there. The window is shown with the first one; what changed meanwhile goes with the next turn's picture.
+fn App.take_controls(mut a: App, move done: ControlsDone) needs { Drawing } {
+    if a.own.screen.is_empty() || a.own.screen[0].apart.is_empty() || a.own.screen[0].apart[0].number != done.number { return }
+    a.own.screen[0].apart[0].is_reading = false
+    let ControlsDone { read, .. } = move done
+    match move read {
+        .Ok(picture) => if a.is_windowed {
+            Errands.ask(.Paint { window: CONTROLS, picture })
+            if a.shell.controls is .Some(own) && !own.is_shown {
+                a.shell.controls = .Some(ControlsWindow { is_shown: true, ..own })
+                Errands.ask(.ShowQuietly(CONTROLS))
+            }
+        }
+        .Err(why) => a.keep_controls_in("The full-screen controls couldn\u{2019}t be read back: $why")
+    }
+}

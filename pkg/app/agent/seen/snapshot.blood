@@ -1,0 +1,160 @@
+/// Everything for tests: what `app state --debug` and a script's `snapshot` write.
+namespace app.agent.seen
+
+/// `rest` are the groups that only the program knows, by the names and in the form that they have in the Rust app: `frames`, `files`, `resources`, `memory`, `library`, `map`,
+/// `appearanceInUse`, `exportPreview` and so on. `app`, `documents`, `dashboard`, `accessibility`, `popover`, `focus` and `tooltips` are made here. Some ms and a lot of memory: never without a
+/// script or `--debug`. The widgets need `Parts.marks` and `Parts.tallies` of all of them.
+///
+/// Of `dashboard`, `dropped` and `delivered` are left out: they counted answers that came too late or in time, and here every answer is that of its turn. So is `stats.patchBytes`, which nobody
+/// reads and nobody here counts.
+pub fn snapshot(parts: Parts, rest: [(str, std.json.Value)]) -> std.json.Value needs { draw.icons.Atlas, value.missing.Met, sys.maths.C } {
+    let app_: view settings.app.App = parts.app
+    let members: Vec<(str, std.json.Value)> = [
+        ("accessibility", accessibility(parts)), ("app", game.json.to_value<settings.app.Snapshot>(app_.snapshot())), ("dashboard", dashboard(parts))
+        ("documents", game.json.object([
+            ("layouts", game.json.to_value<settings.pages.PagesDocument>(app_.layouts().value())), ("notes", game.json.to_value<settings.campaigns.CampaignNotes>(app_.notes().value()))
+            ("settings", game.json.to_value<settings.choices.Settings>(app_.settings().value())),
+        ]))
+        ("focus", game.json.of_text(focus_name(app_.input().focus())))
+        ("hovered", if parts.hovered is .Some(surface) { game.json.of_text(focus_name(surface)) } else { .Null })
+        ("popover", if app_.frames().about() is .Some(id) { game.json.of_u64(id.number.to_u64()) } else { .Null }), ("tooltips", tooltips(parts)),
+    ]
+    for (name, value) in rest { members.push((name.clone(), value.clone())) }
+    game.json.object(move members)
+}
+priv fn text_or_null(text: Option<str>) -> std.json.Value { if text is .Some(own) { game.json.of_text(own) } else { .Null } }
+priv fn whole_or_null(number: Option<u64>) -> std.json.Value { if number is .Some(own) { game.json.of_u64(own) } else { .Null } }
+priv fn hour_or_null(hour: Option<i32>) -> std.json.Value { if hour is .Some(own) { game.json.of_i64(own.to_i64()) } else { .Null } }
+priv fn box_json(rect: draw.marks.Rect) -> std.json.Value { game.json.list([game.json.of_f32(edge) for edge in rect.to_list()]) }
+
+priv fn accessibility(parts: Parts) -> std.json.Value {
+    let tree = parts.spoken.whole()
+    let out: Vec<std.json.Value> = []
+    for said in in_order(tree, parts.pixels_per_point) {
+        let own: view window.access.Node = tree.nodes[said.at]
+        out.push(game.json.object([
+            ("actions", game.json.of_texts(actions_of(own))), ("bounds", if said.box is .Some(box) { game.json.list([game.json.of_f32(edge) for edge in box]) } else { .Null }), ("depth", game.json.of_u64(said.depth))
+            ("focused", game.json.of_bool(said.is_focused)), ("label", if own.label.is_empty() { .Null } else { game.json.of_text(own.label) }), ("role", game.json.of_text(role_name(own.role))), ("value", text_or_null(own.value)),
+        ]))
+    }
+    game.json.list(move out)
+}
+priv fn dashboard(parts: Parts) -> std.json.Value needs { draw.icons.Atlas, value.missing.Met, sys.maths.C } {
+    let (widgets, source_list): (Vec<std.json.Value>, Vec<std.json.Value>) = ([], [])
+    let visible: u64 = 0
+    if parts.page is .Some(page) {
+        for at in 0..page.widgets().len() {
+            if !page.widgets()[at].is_hidden { visible += 1 }
+            widgets.push(widget_json(parts, page, at))
+        }
+        for own in page.sources() {
+            source_list.push(game.json.object([("instance", game.json.of_text(own.instance)), ("rows", text_or_null(own.rows))]))
+        }
+    }
+    if source_list.is_empty() {
+        let sources: Vec<str> = []
+        for own in parts.tallies { if own.source is .Some(all) { for source in all.split(" ") { if !sources.contains(source) { sources.push(source.clone()) } } } }
+        for source in sources { source_list.push(game.json.object([("instance", game.json.of_text(source)), ("rows", .Null)])) }
+    }
+    let counts = parts.counts
+    game.json.object([
+        ("area", box_json(parts.page_area())), ("arranged", game.json.of_u64(counts.arranged)), ("generation", game.json.of_u64(counts.generation)), ("placed", game.json.of_u64(counts.placed))
+        ("sources", game.json.list(move source_list))
+        ("stats", game.json.object([("models", game.json.of_u64(counts.made)), ("rebuilt", game.json.of_u64(counts.built)), ("requests", game.json.of_u64(counts.asked))]))
+        ("turning", game.json.list([game.json.of_u64(counts.leaving), game.json.of_u64(counts.entering)])), ("visible", game.json.of_u64(visible)), ("widgets", game.json.list(move widgets)),
+    ])
+}
+/// `at`: its place in `Page.widgets`. Its boxes are pixels of the window.
+priv fn widget_json(parts: Parts, page: dash.page.Page, at: u64) -> std.json.Value needs { draw.icons.Atlas, value.missing.Met, sys.maths.C } {
+    let own: view dash.page.WidgetAt = page.widgets()[at]
+    let number = own.placement.number
+    let tally = Tally { number }
+    for held in parts.tallies { if held.number == number { tally = held.clone() } }
+    let (body, reason): (Option<str>, Option<str>) = (.None, .None)
+    if page.body(at) is .Some(now) {
+        body = .Some(now.kind().name())
+        reason = now.reason()
+    }
+    let drawn = [game.json.object([("fact", game.json.of_text(fact.fact)), ("shown", game.json.of_text(match fact.shown { .Exact => "exact", .Missing => "missing", .Withheld => "withheld" })), ("subject", game.json.of_text(fact.subject))]) for fact in page.drawn_facts(at)]
+    let marks: Vec<std.json.Value> = []
+    if parts.marks_of(number) is .Some(held) {
+        for mark in held.marks {
+            marks.push(game.json.object([
+                ("hour", hour_or_null(mark.hour)), ("name", game.json.of_text(mark.said.name)), ("role", game.json.of_text(mark_role(mark.said.role))), ("shown", box_json(mark.said.bounds.moved(own.rect.x0, own.rect.y0)))
+                ("value", text_or_null(value_of(mark.said))),
+            ]))
+        }
+    }
+    // As the page lies, before it is scrolled.
+    let laid = own.rect.moved(0.0f32, page.offset())
+    game.json.object([
+        ("body", text_or_null(body)), ("campaign", if own.role is .Some(role) { game.json.of_u64(role.number.to_u64()) } else { .Null }), ("counted", text_or_null(tally.counted)), ("country", text_or_null(tally.country))
+        ("drawn", game.json.list(move drawn)), ("excluded", game.json.of_bool(own.is_excluded)), ("faults", text_or_null(own.fault)), ("hidden", game.json.of_bool(own.is_hidden)), ("lookahead", hour_or_null(tally.next))
+        ("name", game.json.of_text(own.name)), ("patches", game.json.of_u64(tally.changed)), ("placement", game.json.of_u64(number.to_u64())), ("reason", text_or_null(reason)), ("rect", box_json(laid))
+        ("requests", whole_or_null(tally.asked)), ("resolved", tile_resolved(parts, page, at, own.placement)), ("semantics", game.json.list(move marks)), ("shown", box_json(own.rect)), ("source", text_or_null(tally.source))
+        ("title", game.json.of_text(own.title)),
+    ])
+}
+/// Three of the options as the widget's questions have them, every country named.
+priv fn tile_resolved(parts: Parts, page: dash.page.Page, at: u64, id: settings.pages.PlacementId) -> std.json.Value {
+    if page.has_effective(at) {
+        let out: Vec<(str, std.json.Value)> = []
+        for name in ["country", views.shared.HIGHLIGHT, views.shared.TOP] {
+            out.push((name.clone(), if page.effective_option(parts.kinds, at, name) is .Some(held) { game.json.to_value<settings.widgets.OptionValue>(held) } else { .Null }))
+        }
+        return game.json.object(move out)
+    }
+    resolved(parts, id)
+}
+/// Fallback for a widget whose tile has not yet resolved its own options.
+fn resolved(parts: Parts, id: settings.pages.PlacementId) -> std.json.Value {
+    let .Some(placed) = parts.app.pages().placement(id) else { return .Null }
+    let role = parts.app.role_for(placed.reads)
+    let options = if parts.countries is .Some(countries) && parts.app.campaigns().shown_role() == .Some(role) && parts.app.campaigns().shown() is .Some(shown) {
+        let follow: dash.countries.Follow = .Player
+        if parts.app.followed(role).selection() is .Some(pick) { follow = .Country(pick.to_owned()) }
+        let hour: i32 = if parts.app.sample() is .Some(sample) { dash.groups.shown_hour(placed.time, sample.hour(), shown.branch.extent) } else { shown.branch.extent.last }
+        let at = follow.at(shown.branch.player_slot, .Some(countries), hour)
+        let player: Option<str> = if at.player is .Some(tag) { .Some(tag.clone()) } else { parts.country.clone() }
+        parts.app.pages().catalogue().effective_options(placed, at.header.lent(), player)
+    } else {
+        parts.app.pages().catalogue().effective_options(placed, parts.app.followed(role), parts.country)
+    }
+    let out: Vec<(str, std.json.Value)> = []
+    for name in ["country", views.shared.HIGHLIGHT, views.shared.TOP] {
+        out.push((name.clone(), if options.get_view(name) is .Some(held) { game.json.to_value<settings.widgets.OptionValue>(held) } else { .Null }))
+    }
+    game.json.object(move out)
+}
+priv fn focus_name(on: settings.app.Surface) -> str {
+    match on {
+        .Chrome => "Chrome"
+        .Dashboard => "Dashboard"
+        .Map(part) => "Map($part)"
+        .Widget(id) => "Widget(PlacementId(${id.number}))"
+        .Text(.Search) => "Text(Search)"
+        .Text(.Other(number)) => "Text(Other($number))"
+        .Detail(id) => "Detail(DetailId(${id.number}))"
+    }
+}
+priv fn tooltips(parts: Parts) -> std.json.Value {
+    let .Some(own) = parts.tip else { return game.json.list([]) }
+    let tip: view widget.core.Tooltip = own.tip
+    if !tip.adds() { return game.json.list([]) }
+    let rows = [game.json.object([("label", game.json.of_text(row.label)), ("value", game.json.of_text(tip_value(row.tip)))]) for row in tip.rows]
+    game.json.list([game.json.object([("rows", game.json.list(move rows)), ("title", game.json.of_text(tip.title)), ("widget", game.json.of_u64(own.at))])])
+}
+/// What stands in a row of a card, with its kind: `Figure("12")`.
+priv fn tip_value(value: widget.core.TipValue) -> str {
+    match value {
+        .Figure(text) => "Figure(${game.text.quoted(text)})"
+        .WithCount { count, figure } => "WithCount { count: ${game.text.quoted(count)}, figure: ${game.text.quoted(figure)} }"
+        .NotRecorded => "NotRecorded"
+        .NotApplicable => "NotApplicable"
+        .Pending => "Pending"
+        .Text(text) => "Text(${game.text.quoted(text)})"
+        .List(listed) => "List(${std.text.join([game.text.quoted(item.0) for item in listed.items], ", ")})"
+        .Pair(pair) => "Pair(${game.text.quoted(pair.text())})"
+        .Comparison { figures, .. } => "Comparison(${game.text.quoted(figures.0)}, ${game.text.quoted(figures.1)})"
+    }
+}

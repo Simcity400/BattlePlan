@@ -1,0 +1,25 @@
+namespace update.session
+
+@target(os: "windows")
+test "the session may be cancelled, then ended with the same saving window" {
+    provide { Native, Callbacks, window.win32.Win32, sys.errors.Native } {
+        let done = Done.new()?
+        let told = std.sync.Channel.unbounded<Told>()
+        defer std.sync.Channel.release(move told)
+        let (at, follower) = watch("Saving", told.sink(), done)?
+        follower.saving("Saving a document")
+        let _ = window.win32.Win32.send(at, QUERY_END, 0, 0)
+        let asked = told.try_recv() is .Ok(.Drafts { query }) && query == 1
+        let _ = window.win32.Win32.send(at, END, 0, 0)
+        let cancelled = told.try_recv() is .Ok(.Retired) && !follower.is_awaited()
+        follower.saving("Starting the update")
+        let _ = window.win32.Win32.send(at, QUERY_END, 0, 0)
+        let again = told.try_recv() is .Ok(.Drafts { query }) && query == 3
+        done.set()
+        let _ = window.win32.Win32.send(at, END, 1, 0)
+        let ends = told.try_recv() is .Ok(.Retired) && told.try_recv() is .Ok(.Ends) && follower.is_awaited()
+        let _ = window.win32.Win32.destroy_window(at)
+        follower.release()
+        assert asked && cancelled && again && ends
+    }
+}

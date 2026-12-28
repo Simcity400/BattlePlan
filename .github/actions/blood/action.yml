@@ -1,0 +1,61 @@
+name: Blood
+description: Makes a runner ready for `python tools/blood.py`, with the pinned compiler, the C libraries, Clang, and what the asked target needs.
+inputs:
+  target:
+    description: "What is built: windows or linux. Each is built on a runner of its own system."
+    required: true
+  packages:
+    description: "What a Linux runner needs besides: build, test (a software graphics card and a virtual display) or pack (the tools for the .deb and the AppImage)."
+    default: build
+  store:
+    description: The name of the store of kept checks and tests to begin with. Empty for a release, which is always built from nothing.
+    default: ''
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+      run: |
+        here=$(echo "$RUNNER_OS" | tr '[:upper:]' '[:lower:]')
+        [[ $TARGET == "$here" ]] || { echo "::error::$TARGET is built on a runner of its own system, and this one is $here"; exit 1; }
+    - if: runner.os == 'Windows'
+      shell: powershell
+      run: |
+        try {
+          Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:TEMP
+        } catch {
+          Write-Host "Defender exclusion skipped: $_"
+        }
+    - if: runner.os == 'Linux'
+      shell: bash
+      env:
+        PACKAGES: ${{ inputs.packages }}
+      run: tools/linux-setup.sh "--$PACKAGES"
+    - id: tools
+      uses: actions/cache/restore@v6
+      with:
+        path: |
+          .git/blood/archives
+          .git/blood/toolchains
+          .git/blood/shader-compiler
+        key: blood-tools-${{ runner.os }}-${{ hashFiles('toolchain/pin.toml', 'libs/**', 'tools/blood/libs.py', 'tools/blood/linux_package.py', 'tools/ci.py') }}
+    - shell: bash
+      env:
+        BATTLEPLAN_LINUX_DXC_URL: ${{ vars.BATTLEPLAN_LINUX_DXC_URL }}
+      run: python tools/blood.py setup
+    - if: steps.tools.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: |
+          .git/blood/archives
+          .git/blood/toolchains
+          .git/blood/shader-compiler
+        key: ${{ steps.tools.outputs.cache-primary-key }}
+    - if: inputs.store != ''
+      uses: actions/cache/restore@v6
+      with:
+        path: .blood
+        key: blood-store-${{ inputs.store }}-${{ hashFiles('toolchain/pin.toml') }}-${{ github.sha }}
+        restore-keys: |
+          blood-store-${{ inputs.store }}-${{ hashFiles('toolchain/pin.toml') }}-

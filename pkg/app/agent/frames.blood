@@ -1,0 +1,625 @@
+/// How a command or a script drives the app that runs: in the user's window, in a hidden session, or without either.
+///
+/// A command has a task of its own and is written from top to bottom; only the task that draws ever touches the app. Between them stands a
+/// `Desk`: the command says what it wants (`Want`), the app does it in one turn and tells what is seen right after it (`Seen`). So no turn runs
+/// inside another one, and what a command judges by is always the state after the turn that it asked for.
+///
+///     let desk = Desk.new(Place { kind: .Window, session: agent.sessions.WINDOW, out })           // in `main`, lent to both tasks
+///     fork { work(desk) }
+///     // the task that draws, first thing in its loop
+///     while desk.next(if desk.is_held() { FRAME } else { 0 }) is .Some(want) { desk.answer(done(mut app, want)) }
+///
+/// While `is_held`, the app takes in nothing that the command didn't ask for, as in the Rust app: what the user does meanwhile comes with the next want. In a window what moves goes on in between. A question to the user's window (`Runs.Looking`)
+/// holds nothing: until 28 December the pictures stood still for up to 17 ms behind each.
+/// That is also how time stands still in a hidden session between two commands.
+namespace app.agent
+
+/// Where the app runs that is driven.
+@derive(Copy, Eq)
+pub enum Kind { Window, Session, Script }
+/// `session`: what replies call it. `out`: the folder for pictures, made when the first one is written. `data`: the data folder that was given.
+/// `cache`: the actual cache of this host, which can be shared across sessions or set with `--cache`.
+/// `is_own_data`: whether that one lies outside of the user's own profile, without which no script may make anything fail.
+@derive(Eq)
+pub struct Place { pub kind: Kind, pub session: str, pub out: str, pub data: Option<str> = .None, pub cache: Option<str> = .None, pub is_own_data: bool = false }
+
+/// What the app is to do.
+pub enum Want {
+    Turn(Box<Turn>)
+    Shoot(Shoot)
+    /// Only a session and a script ask for it: the size of the user's window is his.
+    Resize { size: agent.sessions.Size, scale: Option<f32> }
+    /// Waits until something of the app's own has come in that a turn would take, at most so many nanoseconds. A hidden session alone is asked for it: a window waits for its
+    /// next picture anyway, and whoever only looks at one waits by himself.
+    Rest { within: u64 }
+}
+/// One turn, in this order: `acts`, `events`, `input` and `reader`, the turn itself, `look`.
+///
+/// A turn ends behind a button that goes down or up (`turn_end` in the Rust app): what follows it in `input` gets another turn, which takes no time. So does what the app brings about
+/// itself meanwhile, such as a pop-out that was made. What is seen is what the last of them left.
+///
+/// `is_only_look`: no turn is taken. The acts are done all the same, right away; there are no events and no input then.
+///
+/// `seconds`: how much time passes; in a window it is the time that has passed. `is_clock_held`: what glides and fades goes on, the playhead doesn't; in a window it goes on
+/// all the same, for the user watches. `draws`: false saves a hidden session the drawing; a window draws all the same. `reader`: what a screen reader would ask for.
+///
+///     Turn { events: [.Go(.Map)], look: Look { is_app_wanted: true } }
+pub struct Turn {
+    pub seconds: f64 = 0.0
+    pub acts: Vec<Act> = []
+    pub events: Vec<settings.app.AppEvent> = []
+    pub input: Vec<window.input.Event> = []
+    pub reader: Vec<window.access.Request> = []
+    pub is_clock_held: bool = false
+    pub draws: bool = true
+    pub is_only_look: bool = false
+    pub look: Look = Look {}
+}
+
+/// What is done to the app beside its events. The app's task has one `match` for it (A7).
+pub enum Act {
+    // For agents.
+    /// Puts the map's camera there; the pictures of this place are waited for.
+    PlaceMap(settings.map.Place)
+    /// Brings something into the picture. What came of it stands in `Seen.framed`.
+    Frame(Ground)
+    /// What the next question for a file or a folder gets, instead of a window of the system. `.None` in `path`: it is refused and noted.
+    GiveFile { path: Option<str>, refusal: Option<agent.Failure> }
+    /// Ends that. A hidden session goes on noting questions, a window opens its own again. Closes the menus that the refused question came from.
+    TakeFile
+    /// The campaign at this path is opened for the command: its file is only brought up to date where `Protection` of both sides allows it.
+    GuardOpen { path: str }
+    /// The window is drawn in this turn, or in the next one if this is none, even if nothing changed: a click has to meet what is there.
+    Redraw
+    /// Lets go of whatever the pointer holds, without dropping it.
+    LetGo
+    ScrollTo(f32)
+    // For scripts alone, which ask for a data folder of one's own themselves where one is needed.
+    HoldFiles(bool)
+    HoldPool(bool)
+    HoldSaves(bool)
+    HoldPreviews
+    HoldMap { work: app.agent.script.MapWork, on: bool }
+    SlowMapReads { ms: u64 }
+    /// This file takes the place of the next recording that is opened, while it is opened.
+    ReplaceOnOpen { path: str, scratch: Option<str> }
+    FinishWithin { ms: u64 }
+    AnswerWithin { ms: u64 }
+    /// Everything that waits is done in an order that hangs on this number.
+    Scramble(u64)
+    LoseCard
+    /// The next so many turns get no picture of the window from the system.
+    MissPictures(u32)
+    RetryWidget(u64)
+    ReleaseCaches
+    /// Waits for everything that runs beside the frames, and gives memory back.
+    Settle
+    Hide(bool)
+    FullScreen(bool)
+    /// The pop-out's window is gone, as if the system had closed it: the app hears of it in the next turn.
+    LosePopout
+    /// The system itself clicks there, in pixels of the window, whether the pointer is there or not. Its release comes back as input of the window, which `Seen.released` tells.
+    /// `refused` where the system lets nobody do that (Wayland).
+    SystemClick(window.input.Point)
+    /// The app does what it does when it closes: it waits for what is still saved, as long as `FinishWithin` allows. `refused` says what went wrong, in one sentence. Its pictures and
+    /// its state can still be looked at.
+    Finish
+    /// A step that measures: T4's harness knows its name (that of the step) and what it is given (the step's fields). It takes its own turns; the events and the input of the same want go
+    /// into the first of them, and no turn follows it. `report`, at the end of a script, asks for all that was measured: it stands in `Seen.measured`, as one line of the output.
+    Measure { name: str, given: std.json.Value }
+}
+
+/// What `app map --frame` names.
+@derive(Eq)
+pub enum Ground {
+    Province(u32)
+    /// `tag`: another country than the one that is followed.
+    Territory { tag: Option<str> }
+    Front { tag: Option<str> }
+    Unit { id: u64, is_army: bool }
+}
+/// `is_without_front`: the country has none at this hour, and its territory was taken instead.
+@derive(Eq)
+pub struct Framed { pub place: Option<settings.map.Place>, pub is_without_front: bool = false }
+
+/// What is to be seen after a turn. Hours, standings and what moves are always there; the rest costs something and is asked for.
+@derive(Eq)
+pub struct Look {
+    /// The nodes of everything on the screen: some 1,000, 0.3 ms.
+    pub is_ui_wanted: bool = false
+    /// The state of the app, as `App.light` copies it: 0.1 ms, or more with a full simulator.
+    pub is_app_wanted: bool = false
+    /// The widgets of the page with what they show, 20 us; `spoken`: up to 200 nodes of the one with this number.
+    pub is_page_wanted: bool = false
+    pub spoken: Option<u32> = .None
+    /// The report of the map.
+    pub is_map_wanted: bool = false
+    /// Everything for `app state --debug` and scripts, as JSON: some ms.
+    pub is_snapshot_wanted: bool = false
+    /// The card under the pointer.
+    pub is_card_wanted: bool = false
+    /// Who has this tag at the hour shown, in the header's list of countries: `Seen.asked_country`.
+    pub country: Option<str> = .None
+    /// What the choices of this view's options are called (`dash.kinds.Kinds.labelled`), some texts.
+    pub words_of: Option<settings.pages.ViewRef> = .None
+    /// For scripts: what bears this name or value, a walk over the nodes; and what came of the map's work that a script holds back.
+    pub labelled: Option<str> = .None
+    pub map_work: Option<app.agent.script.MapWork> = .None
+    /// While time plays, the map counts as pictured with any hour from this one on: it may be a turn or two behind. `.None`: only with the one of the playhead.
+    pub since: Option<i32> = .None
+}
+/// What bears a name or a value on the screen: the last node that is no `Label`, `Group` or `TextRun`, else the last of them, and one without a place only if none has one. `at`: its middle, in
+/// points. `cover`: what lies over it there and would get a press instead, "an open dialog" or "an open menu or panel".
+@derive(Eq)
+pub struct Labelled { pub node: window.access.NodeId, pub at: Option<window.input.Point> = .None, pub is_on_screen: bool = false, pub cover: Option<str> = .None }
+/// The choices of an option, each as it is saved and as it is called: `("planes", "Aircraft")`.
+@derive(Eq)
+pub struct ChoiceWords { pub option: str, pub choices: Vec<(str, str)> }
+
+/// Something on the screen as agents are told of it. `rect` in points: left, top, right, bottom. `depth`: how far down in the tree.
+@derive(Eq)
+pub struct Node {
+    pub role: str
+    pub name: str
+    pub value: Option<str> = .None
+    pub rect: [f32; 4]
+    pub is_visible: bool
+    pub depth: u64
+    pub actions: Vec<str> = []
+    pub state: Vec<str> = []
+}
+/// What a widget says. `body`: `picture`, `loading`, `absent`, .. `standing`: whether its picture is that of the hour. `rect`: where it is drawn, also beyond the page's part of the window. `owner`:
+/// the widget whose further view it is, for one that shows several; 0 for a widget of its own.
+@derive(Eq)
+pub struct WidgetSeen {
+    pub number: u32
+    pub title: str
+    pub view: str
+    pub kind: str
+    pub rect: [f32; 4]
+    pub body: str
+    pub says: Option<str> = .None
+    pub control: Option<str> = .None
+    pub reason: Option<str> = .None
+    pub failure: Option<str> = .None
+    pub standing: Standing = .Current
+    pub is_hidden: bool = false
+    pub is_excluded: bool = false
+    pub owner: u32 = 0
+    pub spoken: Vec<Spoken> = []
+}
+@derive(Eq)
+pub struct Spoken { pub role: str, pub name: str, pub hour: Option<i32> = .None, pub value: Option<str> = .None }
+/// Whether something shows what it is to show. `Named`: it says why it shows no picture, which is an end as well. `Pending`: it will change by itself. The names are those of `measure.rs`: that
+/// of the body, or `absent`, `other-hour`, `unverified`, `map-loading`, ..
+@derive(Eq)
+pub enum Standing { Current, Named(str), Pending(str) }
+pub fn Standing.is_settled(standing: Standing) -> bool { !(standing is .Pending(_)) }
+pub fn Standing.name(standing: Standing) -> str {
+    match standing {
+        .Current => "current"
+        .Named(_) => "named"
+        .Pending(_) => "pending"
+    }
+}
+
+/// What the picture still waits for: `{"widget": 3, "title": "Army", "reason": ".."}`. 0 is no widget.
+@derive(Eq)
+pub struct Awaited { pub widget: u32 = 0, pub title: str, pub reason: Option<str> = .None }
+/// What moves by itself at the moment. `is_turning`: a widget goes over from its loading marks to what it shows. `map`: why the map does. `is_opening` and `is_turning` move nothing from its place: what fades in
+/// can be read and clicked already.
+@derive(Eq)
+pub struct Moving { pub is_scrolling: bool = false, pub is_expanding: bool = false, pub is_opening: bool = false, pub is_turning: bool = false, pub map: Option<str> = .None }
+/// What became of the file that was given. `is_asked`: somebody wanted one. `is_busy`: it is still worked with.
+@derive(Eq)
+pub struct FileUse { pub is_asked: bool = false, pub is_busy: bool = false, pub refused: Option<agent.Failure> = .None }
+/// The map. `is_on_page`: it is open and drawn on its own page, which is shown. `loading`: the parts that are still loaded, as far as they have names. `refused`: why there is none, from the
+/// app or from the map itself. `hour`: which hour of the open campaign it shows, nothing while it shows none; `is_stale`: that picture is out of date. `hour_wanted`: the one that it is to show
+/// where that isn't the playhead's: it is lent to the preview of a film, or its widget has a time of its own.
+@derive(Eq)
+pub struct MapSeen {
+    pub is_open: bool = false
+    pub is_on_page: bool = false
+    pub is_loading: bool = false
+    pub loading: Vec<str> = []
+    pub refused: Option<str> = .None
+    pub hour: Option<i32> = .None
+    pub hour_wanted: Option<i32> = .None
+    pub is_stale: bool = false
+    pub camera: Option<settings.map.Place> = .None
+    pub mode: Option<str> = .None
+    pub is_report_ready: bool = false
+    /// The picture was made without what only the report reads, and the next turns bring it: `app map --report` waits for that.
+    pub is_report_short: bool = false
+    /// `app map --report`, M23's words in the Rust app's form.
+    pub report: Option<std.json.Value> = .None
+}
+/// The card under the pointer. `is_of_map`: it is one of the map's own, cut into `lines`; one of a widget has `rows`. `is_whole`: nothing of it is still being written.
+/// `widget`: whose it is, 0 for none. `rect`: where the last turn has put it, drawn or not, in points; nothing before it has a place.
+@derive(Eq)
+pub struct CardSeen { pub title: str, pub hour: Option<i32> = .None, pub rows: Vec<(str, str)> = [], pub lines: Vec<str> = [], pub is_whole: bool = true, pub is_of_map: bool = false, pub widget: u32 = 0, pub rect: Option<[f32; 4]> = .None }
+/// What the header's list of countries says of a tag at the hour shown. `Unread`: the list of this hour isn't there yet.
+@derive(Eq)
+pub enum CountrySeen { Unread, Nobody, Held(settings.campaigns.Pick) }
+
+/// The app right after a turn. Lists of one or none stand for what may be missing and is large.
+pub struct Seen {
+    /// The playhead, and whether time plays. Nothing without an open campaign.
+    pub sample: Option<game.time.Sample> = .None
+    /// The whole window in pixels, the pixels of a point, and the page's part of it in points. `scale`: the pixels of a point before the app's own interface scale.
+    pub size: agent.sessions.Size
+    pub pixels_per_point: f32
+    pub scale: f32 = 1.0
+    /// The app's own interface scale. A turn is laid out with the one that the settings have then.
+    pub zoom: f32 = 1.0
+    pub page: [f32; 4]
+    /// So many pixels, no more, may a side of the frame have: what the card can hold in one picture.
+    pub longest_edge: u32 = 8192
+    /// Whether the system wants a dark look of every program.
+    pub is_dark: bool = true
+    /// The session's content folders that have answered their drive checks.
+    pub usable: Option<settings.choices.Folders> = .None
+    /// Where the user is, and the map or the pages, where the settings lead back to.
+    pub location: settings.app.Location = .Map
+    pub behind: settings.app.Location = .Map
+    /// Whether a window of the app's own stands over the page, and whether the campaign's analytics are being made: then a page may wait for a minute.
+    pub has_window: bool = false
+    pub is_updating: bool = false
+    /// What is on the screen and not settled yet.
+    pub awaited: Vec<Awaited> = []
+    /// A campaign is open and nothing on the screen could show it: its page isn't there yet, or holds no widget. Then it isn't pictured, though nobody is waited for by name.
+    pub is_blank: bool = false
+    pub moving: Moving = Moving {}
+    /// Nothing at all moves, fades or waits to be drawn, a page that is being turned included (`app.turn.App.is_moving`); and whether a task still works on something that a turn will take in.
+    pub is_still: bool = true
+    pub is_working: bool = false
+    /// The tag of the country in the header, the player's at the hour shown while none is picked. Nothing without a campaign, or while it isn't known: `is_country_late` says that it will be.
+    pub country: Option<str> = .None
+    pub is_country_late: bool = false
+    pub asked_country: CountrySeen = .Unread
+    pub map: MapSeen = MapSeen {}
+    pub file: FileUse = FileUse {}
+    pub framed: Option<Framed> = .None
+    /// The texts of the notices, from the oldest on.
+    pub notices: Vec<str> = []
+    /// Whether a text field has the keyboard, the user has touched the window in the last two seconds, or has the pointer's button down.
+    pub is_typing: bool = false
+    pub is_user_active: bool = false
+    /// Where the window heard in this turn that the pointer's first button went up, in points.
+    pub released: Option<window.input.Point> = .None
+    /// The app closes: it takes no turn after this one but for a script without a window.
+    pub is_leaving: bool = false
+    /// How many frames the app has drawn so far, for windowed script frame budgets.
+    pub frames_drawn: u64 = 0
+    /// Why something could not be done, by the first that failed. After an act nothing more was tried, nor the turn taken. An event that the app refuses is
+    /// `app.refused` with its words, and the others went on; so is a share code that can't be unpacked, which the app hears of as the answer to its own `Unpack`.
+    pub refused: Option<agent.Failure> = .None
+    pub ui: Vec<Node> = []
+    pub app: Vec<settings.app.App> = []
+    pub widgets: Vec<WidgetSeen> = []
+    pub card: Vec<CardSeen> = []
+    pub words: Vec<ChoiceWords> = []
+    pub labelled: Option<Labelled> = .None
+    pub map_work: Vec<app.agent.script.MapHeld> = []
+    pub snapshot: Vec<std.json.Value> = []
+    pub measured: Vec<std.json.Value> = []
+    /// Repeat this step after the app switches map rounds or a window gets its graphics device back.
+    pub is_settling: bool = false
+}
+/// Whether everything on the screen shows what it is to show, or says why it doesn't. So it is without a campaign.
+pub fn Seen.is_pictured(seen: Seen) -> bool { seen.awaited.is_empty() && !seen.is_blank }
+
+/// A picture of the app as it stands, without its turn. `clip`: x, y, width and height in pixels. `is_popout`: of the map in its own window.
+@derive(Copy, Eq)
+pub struct Shoot { pub is_popout: bool = false, pub clip: Option<[u32; 4]> = .None }
+
+/// What came of a want.
+pub enum Told {
+    Seen(Box<Seen>)
+    /// `pixels_per_point`: those of the window that was shot.
+    Picture { image: content.image.Rgba, pixels_per_point: f32 }
+    Resized
+    Rested
+    /// `gpu.lost`, `popout.none`, `window.resizeRefused`, `window.popoutUnsupported`, .. It ends the command.
+    Failed(agent.Failure)
+}
+
+/// What stands between the commands and the app. One for each app that runs, lent to its tasks. It has to be closed, but isn't marked `linear`: the compiler lends no value with
+/// that mark to a task.
+pub struct Desk {
+    priv place: Place
+    priv calls: std.sync.Channel<agent.channel.Call>
+    /// `.None` is no want: it wakes whoever waits for one.
+    priv wants: std.sync.Channel<Option<Want>>
+    priv told: std.sync.Channel<Told>
+    /// What wakes the task that draws: one or none. Several tasks ring it, and each waits here for its turn.
+    priv bell: Mutex<Vec<std.sync.Sink<bool>>>
+    priv course: Mutex<Course>
+    /// What runs was taken back by somebody else than whoever asked for it.
+    priv taken_back: Atomic<bool>
+    /// How often the user has closed the window, counted by the desktop at the click, and behind how many of them the app has stayed. While they differ nothing is taken: the app is closing, or
+    /// hasn't heard of it.
+    priv closings: std.sync.Shared<Atomic<u64>>
+    priv outlived: Atomic<u64>
+}
+/// `Command`: it drives the app. `Looking`: a window's agent asks how the app stands, and the app goes on by itself. `Beside`: a reading or a film of a window's agent, which doesn't touch the app.
+@derive(Copy, Eq)
+enum Runs { Nothing, Command, Looking, Beside }
+priv struct Course {
+    runs: Runs = .Nothing
+    /// Whose reading runs, and since when the app knows of it.
+    reader: str = ""
+    read_since: Option<u64> = .None
+    /// Who changed something in the window last, and when that command began. `""`: nobody.
+    holder: str = ""
+    since: u64 = 0
+    /// Calls that somebody waits for.
+    relays: u64 = 0
+    /// The user pressed Stop, once and for all, and while the command that runs did.
+    is_stopped: bool = false
+    is_stopped_now: bool = false
+    /// Calls are turned away for now: the app is about to close.
+    is_away: bool = false
+    is_shut: bool = false
+    /// Somebody who ended the session wants its folder kept.
+    keeps: bool = false
+    /// When the last command ended.
+    rested: u64 = 0
+}
+/// How long the window belongs to whoever changed something in it.
+priv const LEASE: u64 = 60_000_000_000
+/// So long a reading goes on before the chip names whose it is. A question that is answered at once would only make it flash, with two pictures that nobody asked for.
+const READS_LONG: u64 = 250_000_000
+
+pub fn Desk.new(place: Place) -> Desk {
+    Desk {
+        place: place.clone(), calls: std.sync.Channel.unbounded<agent.channel.Call>(), wants: std.sync.Channel.unbounded<Option<Want>>(), told: std.sync.Channel.unbounded<Told>()
+        bell: Mutex.new<Vec<std.sync.Sink<bool>>>(Vec.new_linear<std.sync.Sink<bool>>()), course: Mutex.new<Course>(Course {}), taken_back: Atomic.new(false)
+        closings: std.sync.Shared.new_atomic<u64>(0), outlived: Atomic.new(0u64)
+    }
+}
+
+// For whoever listens for calls.
+
+/// Lays a call down for `work`, which takes them one after the other. A call after `shut` is told that the app is closing.
+pub fn Desk.put(desk: Desk, move call: agent.channel.Call) {
+    match move desk.calls.send(move call) {
+        .Ok(_) => {}
+        .Err(.Full { item }) | .Err(.Closed { item }) => item.leave()
+    }
+}
+/// What wakes the task that draws when a command wants something for the first time and when it has ended, if that task sleeps somewhere else than in `next`: a window
+/// does. Once, before the tasks begin; a second bell is not kept.
+pub fn Desk.wake_with(desk: Desk, move bell: std.sync.Sink<bool>) {
+    desk.bell.with { mut bells => if bells.is_empty() { bells.push_linear(move bell) } else { bell.release() } }
+}
+/// Wakes the task that draws, wherever it sleeps.
+fn Desk.ring(desk: Desk) {
+    let _ = desk.wants.send(.None)
+    desk.wake_window()
+}
+priv fn Desk.wake_window(desk: Desk) {
+    desk.bell.with { mut bells => for bell in bells { let _ = bell.send(true) } }
+}
+
+/// Whether somebody's call may still be laid down. After every yes comes one `relayed`, when he has his answer.
+fn Desk.admits(desk: Desk) -> bool {
+    let is_closed = desk.is_closed_by_hand()
+    desk.course.with { mut course =>
+        let admits = !is_closed && !course.is_shut && !course.is_away
+        if admits { course.relays += 1 }
+        admits
+    }
+}
+fn Desk.relayed(desk: Desk) { desk.course.with { mut course => course.relays = course.relays.saturating_sub(1) } }
+/// Whether a call runs or waits.
+fn Desk.has_calls(desk: Desk) -> bool { desk.course.with { mut course => course.relays != 0 || course.runs != .Nothing } }
+/// Shuts the desk, but only if nobody waits for anything.
+fn Desk.shut_if_idle(desk: Desk) -> bool {
+    let shuts = desk.course.with { mut course =>
+        let idle = !course.is_shut && course.relays == 0 && course.runs == .Nothing
+        if idle { course.is_shut = true }
+        idle
+    }
+    if shuts { desk.shut() }
+    shuts
+}
+/// The run's folder stays.
+fn Desk.keep(desk: Desk) { desk.course.with { mut course => course.keeps = true } }
+fn Desk.keeps(desk: Desk) -> bool { desk.course.with { mut course => course.keeps } }
+/// When the last command ended.
+fn Desk.rested(desk: Desk) -> u64 { desk.course.with { mut course => course.rested } }
+fn Desk.rest(desk: Desk, now: u64) { desk.course.with { mut course => course.rested = now } }
+/// Whether calls are turned away, for now or for good.
+pub fn Desk.turns_away(desk: Desk) -> bool { desk.is_closed_by_hand() || desk.course.with { mut course => course.is_shut || course.is_away } }
+/// The user has closed the window, and nobody has said yet that the app stays.
+fn Desk.is_closed_by_hand(desk: Desk) -> bool { desk.closings.with({ count => count.load(std.sync.Ordering.Acquire) }) != desk.outlived.load(std.sync.Ordering.Acquire) }
+fn Desk.is_shut(desk: Desk) -> bool { desk.course.with { mut course => course.is_shut } }
+/// Takes back what runs, if something does.
+fn Desk.take_back(desk: Desk) { desk.course.with { mut course => if course.runs != .Nothing { desk.taken_back.store(true, std.sync.Ordering.Release) } } }
+fn Desk.is_taken_back(desk: Desk) -> bool { desk.taken_back.load(std.sync.Ordering.Acquire) }
+
+// For whoever answers them.
+
+/// The next call. Waits for it, and gives nothing once the desk is shut.
+fn Desk.take(desk: Desk) -> Option<agent.channel.Call> {
+    loop {
+        let .Some(call) = (try desk.calls.recv()).ok() else { return .None }
+        if !desk.is_shut() { return .Some(call) }
+        call.leave()
+    }
+}
+/// Something begins to run. False when the desk is shut, and then it must not.
+fn Desk.begin(desk: Desk, runs: Runs, who: str) -> bool {
+    let begun = desk.course.with { mut course =>
+        if !course.is_shut {
+            desk.taken_back.store(false, std.sync.Ordering.Release)
+            course.is_stopped_now = false
+            course.runs = runs
+            course.reader = who.clone()
+            course.read_since = .None
+        }
+        !course.is_shut
+    }
+    // For a question nothing changes: what it wants to see rings for itself.
+    if begun && runs != .Looking { desk.ring() }
+    begun
+}
+/// It has ended, at `now`. Wakes the task that draws only where it waits for that, or shows it.
+fn Desk.finish(desk: Desk, now: u64) {
+    let is_seen = desk.course.with { mut course =>
+        let is_seen = course.runs == .Command || course.is_reading_long(now)
+        course.runs = .Nothing
+        course.rested = now
+        is_seen
+    }
+    if is_seen { desk.ring() }
+}
+/// Lets an agent change the window, which is his for a minute then. Refused after the user has pressed Stop, and while the window is another one's.
+fn Desk.lease(desk: Desk, who: str, now: u64) fails { agent.Failure } {
+    let (stops, other) = desk.course.with { mut course =>
+        let other = if !course.is_stopped && course.is_held_at(now) && course.holder != who { course.holder.clone() } else { "" }
+        if !course.is_stopped && other == "" {
+            course.holder = who.clone()
+            course.since = now
+        }
+        (course.is_stopped, other)
+    }
+    if stops { fail stopped() }
+    if other != "" { fail agent.Failure.busy("window.otherAgent", "Another agent ($other) is driving the window.").with_hint("Try again in a minute, or use a headless session.") }
+}
+/// Whether the window is somebody's.
+fn Desk.is_leased(desk: Desk, now: u64) -> bool { desk.course.with { mut course => course.is_held_at(now) } }
+priv fn Course.is_reading_long(course: Course, now: u64) -> bool { course.runs == .Beside && course.read_since is .Some(since) && now.saturating_sub(since) >= READS_LONG }
+priv fn Course.is_held_at(course: Course, now: u64) -> bool { course.holder != "" && now.saturating_sub(course.since) < LEASE }
+/// What an agent hears after the user has pressed Stop.
+fn stopped() -> agent.Failure {
+    agent.Failure.refused("window.stoppedByUser", "The user pressed Stop on the Agent chip, so agents can't change this window until BattlePlan restarts.").with_hint("Don't retry. Use a headless session (--session default) instead.")
+}
+/// Hands a want to the task that draws and waits for what comes of it.
+priv fn Desk.want(desk: Desk, move want: Want) -> Told fails { agent.Failure } {
+    if desk.wants.send(.Some(move want)).is_err() { fail cancelled() }
+    // After a pause between requests the window may be waiting for desktop events again.
+    desk.wake_window()
+    // Without an answer the app has closed.
+    let told = desk.told.recv() catch { _ => fail cancelled() }
+    if told is .Failed(failure) { fail failure.clone() }
+    told
+}
+
+// For the task that draws. All but `next` with a time are a look at a number, 20 ns, no memory: they may be asked in every frame.
+
+/// Whether a command drives the app right now and it takes no turns of its own.
+pub fn Desk.is_held(desk: Desk) -> bool { desk.course.with { mut course => course.runs == .Command } }
+/// What is wanted. Waits up to so many nanoseconds, 0 for not at all, and comes back sooner when a command has ended or the desk is shut. Every want gets one `answer` before
+/// the next one is taken. A hidden session has nothing to do between two commands: there the task that draws sleeps in here.
+pub fn Desk.next(desk: Desk, within: u64) -> Option<Want> {
+    let waits = within
+    loop {
+        match move desk.wants.try_recv() {
+            .Ok(.Some(want)) => { return .Some(want) }
+            // A want may lie behind the bell.
+            .Ok(.None) => { waits = 0; continue }
+            .Err(_) => {}
+        }
+        if waits == 0 { return .None }
+        match move desk.wants.recv_timeout(waits) {
+            .Ok(.Some(want)) => { return .Some(want) }
+            .Ok(.None) | .Err(_) => waits = 0
+        }
+    }
+}
+/// Copies nothing: what was seen goes over as it is. 5 us with the wakening of the other task.
+pub fn Desk.answer(desk: Desk, move told: Told) { let _ = desk.told.send(move told) }
+/// Whether something runs for an agent, also a reading or a film that doesn't touch the app. The app asks before it closes.
+pub fn Desk.is_busy(desk: Desk) -> bool { desk.course.with { mut course => course.runs != .Nothing } }
+/// Who controls the window, for the chip: as long as his command runs and until a minute after it began, or whose reading runs for longer than a moment. `now` on the clock of `std.sys.Clock.now`.
+/// Makes a short text only while somebody does.
+pub fn Desk.agent(desk: Desk, now: u64) -> Option<str> {
+    if desk.place.kind != .Window { return .None }
+    desk.course.with { mut course =>
+        if course.runs == .Beside && course.read_since is .None { course.read_since = .Some(now) }
+        if course.is_reading_long(now) { Option<str>.Some(course.reader.clone()) } else if course.holder != "" && (course.runs == .Command || course.is_held_at(now)) { Option<str>.Some(course.holder.clone()) } else { Option<str>.None }
+    }
+}
+/// In how many seconds the chip has to name whose reading runs; nothing: it does so already, or none runs that the app knows of.
+pub fn Desk.names_in(desk: Desk, now: u64) -> Option<f64> {
+    desk.course.with { mut course =>
+        if course.runs == .Beside && course.read_since is .Some(since) && now < since + READS_LONG { Option<f64>.Some((since + READS_LONG - now).to_f64() / 1e9) } else { Option<f64>.None }
+    }
+}
+/// The user pressed Stop on the chip: what runs is taken back, and until the app ends nobody may change the window any more.
+pub fn Desk.stop(desk: Desk) {
+    desk.course.with { mut course =>
+        course.is_stopped = true
+        course.is_stopped_now = course.runs == .Command
+        course.holder = ""
+        if course.runs == .Beside { desk.taken_back.store(true, std.sync.Ordering.Release) }
+    }
+}
+/// For whoever counts how often the user closes the window (`window.Desk.count_closings`).
+pub fn Desk.closings(desk: Desk) -> std.sync.Shared<Atomic<u64>> { desk.closings.share() }
+/// The app has heard so many of them and stays, or asks the user first.
+pub fn Desk.outlives(desk: Desk, closings: u64) { desk.outlived.store(closings, std.sync.Ordering.Release) }
+/// Whether calls are turned away with the word that the app is closing: while the user is asked what becomes of his changes, or an update waits for it. It can be taken back.
+pub fn Desk.turn_away(desk: Desk, on: bool) { desk.course.with { mut course => course.is_away = on } }
+/// The app closes: the running command is taken back, every other call hears that the app is closing. `work` returns then.
+pub fn Desk.shut(desk: Desk) {
+    desk.course.with { mut course =>
+        course.is_shut = true
+        desk.taken_back.store(true, std.sync.Ordering.Release)
+    }
+    desk.calls.close()
+    desk.told.close()
+    desk.ring()
+}
+/// After `work` has returned.
+pub fn Desk.close(move desk: Desk) {
+    let Desk { calls, wants, told, bell, course, closings, .. } = move desk
+    std.sync.Shared.release_atomic(move closings)
+    calls.close_drain { move call => call.leave() }
+    wants.release()
+    told.release()
+    let bells = Mutex.into_inner(move bell)
+    for own in move bells { own.release() }
+    let _ = Mutex.into_inner(move course)
+}
+
+/// How long the task that draws may wait for the next want before it looks at the system's messages again.
+pub const FRAME: u64 = 16_666_667
+
+/// The app as commands and scripts see it. `Through` goes over a desk; a test has one of its own that makes up what is seen.
+pub service Frames {
+    fn place() -> Place
+    fn turn(move turn: Turn) -> Seen fails { agent.Failure }
+    fn shoot(shoot: Shoot) -> (content.image.Rgba, f32) fails { agent.Failure }
+    fn resize(size: agent.sessions.Size, scale: Option<f32>) fails { agent.Failure }
+    /// `Want.Rest`.
+    fn rest(within: u64) fails { agent.Failure }
+    /// Why the command has to end now, if it has to: the user pressed Stop, or the app closes. Whoever asked for it may take it back as well, which his `Asker` knows.
+    fn over() -> Option<agent.Failure>
+}
+/// The app behind a desk.
+layer Through(desk: view Desk): Frames {
+    fn place() -> Place { desk.place.clone() }
+    fn turn(move turn: Turn) -> Seen fails { agent.Failure } {
+        let told = desk.want(.Turn(Box.new(move turn)))?
+        match move told { .Seen(seen) => opened(move seen), _ => fail astray() }
+    }
+    fn shoot(shoot: Shoot) -> (content.image.Rgba, f32) fails { agent.Failure } {
+        let told = desk.want(.Shoot(shoot))?
+        match move told { .Picture { image, pixels_per_point } => (image, pixels_per_point), _ => fail astray() }
+    }
+    fn resize(size: agent.sessions.Size, scale: Option<f32>) fails { agent.Failure } { let _ = desk.want(.Resize { size, scale })? }
+    fn rest(within: u64) fails { agent.Failure } {
+        // Whoever only looks waits on his own task, and the one that draws isn't woken. Nothing is wanted now, so only the end of the app comes out of this list.
+        if desk.course.with({ mut course => course.runs == .Looking }) { let _ = desk.told.recv_timeout(within) } else { let _ = desk.want(.Rest { within })? }
+    }
+    fn over() -> Option<agent.Failure> {
+        let stops = desk.course.with { mut course => course.is_stopped_now }
+        if stops { return .Some(stopped()) }
+        if desk.is_taken_back() { .Some(cancelled()) } else { .None }
+    }
+}
+priv fn opened(move held: Box<Seen>) -> Seen { held.take() }
+fn astray() -> agent.Failure { agent.Failure.internal("the app answered something else than what was asked") }

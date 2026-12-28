@@ -1,0 +1,150 @@
+/// Which of the user's folders answer (#2113). A folder may lie on another computer that sleeps or is switched off, and Windows lets whoever asks wait for up to a minute. So the task that
+/// draws never asks: it reads here what a task beside it has heard. A folder on this computer is never asked and counts as there.
+///
+/// What a folder said counts for READING only. Whoever writes asks again, right before it (`dash.files.Protection.judge`).
+namespace app.base
+
+/// How a folder stands. `Near`: on this computer. `Asked`: nobody knows yet. `There`: its computer has answered, also if the folder itself is missing on it. `HoldsOwnData`: the app keeps its
+/// own data in it, and why that can't be. `Silent`: it doesn't answer; it counts as absent until it is asked again and does.
+@derive(Eq)
+pub enum Reach { Near, Asked, There, HoldsOwnData(str), Silent }
+/// Whether something may be read from it now.
+priv fn Reach.is_usable(reach: Reach) -> bool { !(reach is .Asked | .Silent) }
+
+/// After two seconds show the notice or partial listing. A late answer still counts.
+pub const PATIENCE: u64 = 2_000_000_000
+/// What an opening at the start waits for the folders of the game at most, on a task of its own beside the card's opening: 300 ms.
+pub const AT_THE_START: u64 = 300_000_000
+
+pub fn unanswered(folder: str) -> str { "$folder doesn\u{2019}t answer." }
+/// One that was given on the command line.
+pub fn not_connected(folder: str) -> NotBegun { NotBegun { why: "${unanswered(folder)} Connect its drive, or start BattlePlan without this folder." } }
+/// The notice about one that is used, and what it is about, so that it goes when the folder answers.
+pub fn silent_note(folder: str) -> str { "${unanswered(folder)} What BattlePlan reads from it stays missing. It is asked again when you open a campaign." }
+pub fn silent_about(folder: str) -> settings.machine.About { .Fact("folder that doesn\u{2019}t answer $folder") }
+
+/// Windows' own name of a drive, which tells one that lies on another computer.
+pub shareable extern service Drives {
+    @target(os = "windows") fn device_of(@ptr drive: [u16], @ptr mut into: [u16], room: u32) -> u32 = "QueryDosDeviceW"
+}
+/// Whether a path leads to another computer: `\\server\share`, or a drive that stands for one. Asks no other computer; some microseconds.
+pub fn is_over_network(path: str) -> bool needs { Drives } {
+    if !(std.os.target() is .Windows) { return false }
+    let own = path.replace("/", "\\")
+    if own.starts_with("\\\\?\\UNC\\") { return true }
+    let bare = if own.starts_with("\\\\?\\") { "${own[4..]}" } else { own }
+    if bare.starts_with("\\\\") {
+        let parts = bare.split("\\")
+        return parts.len() >= 4 && !parts[2].is_empty() && !parts[3].is_empty() && parts[2] != "."
+    }
+    if bare.len() < 2 || bare.byte(1) != ':' || !std.text.is_ascii_alpha(bare.byte(0)) { return false }
+    let device: [u16; 1024] = [0; 1024]
+    let length = Drives.device_of([bare.byte(0).to_u16(), ':', 0], mut device, 1024).to_u64()
+    is_network_device(game.text.from_utf16(device[..std.num.min(length, 1024)]))
+}
+/// `\Device\LanmanRedirector\;Z:0000..\server\share` is a drive that stands for a share, `\??\UNC\..` one that `subst` made for it.
+fn is_network_device(device: str) -> bool { device.contains("\\;") || device.starts_with("\\??\\UNC\\") }
+
+/// Whether the computer of a folder answers: also by saying that there is no such folder.
+priv fn has_answered(folder: str) -> bool needs { std.sys.Fs, sys.files.Native } {
+    if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(folder))) is .Ok(_) { return true }
+    // Of the kinds that Blood knows, "not found" is also said of a computer that is away: Windows' own number tells the two apart.
+    let code = sys.files.Native.refusal(folder)
+    if std.os.target() is .Windows { code == 2 || code == 3 } else { code == 2 }
+}
+/// Why the app's own data lies in this folder, if it does: the folder may be the game's, Paradox' or that of the recordings.
+pub fn holds_own_data(roots: [str], folder: str) -> Option<str> needs { std.sys.Fs, sys.files.Native } { dash.files.Protection { folders: [folder.clone()] }.holding(roots) }
+/// The same by the names alone, for a folder that can't be asked.
+fn named_over(roots: [str], folder: str) -> Option<str> {
+    for root in roots { if is_named_within(root, folder) { return .Some("${dash.files.DATA_INSIDE}: $root is inside one of them.") } }
+    .None
+}
+/// Whether a path lies in a folder, or is it, as far as their names say. No drive is asked.
+fn is_named_within(path: str, folder: str) -> bool {
+    let (own, above) = (settings.paths.Path.of(plain(path)), settings.paths.Path.of(plain(folder)))
+    if own == above { return true }
+    let sep: str = if std.os.target() is .Windows { "\\" } else { "/" }
+    own.text.starts_with(if above.text.ends_with(sep) { above.text.clone() } else { "${above.text}$sep" })
+}
+/// One spelling for each path: whole, without `.` and `..`, on Windows in small letters.
+priv fn plain(path: str) -> str {
+    let whole = std.path.normalize_in(std.path.host_flavor(), path)
+    if !(std.os.target() is .Windows) { return whole }
+    let own = whole.replace("/", "\\")
+    let bare = if own.starts_with("\\\\?\\UNC\\") { "\\\\${own[8..]}" } else if own.starts_with("\\\\?\\") { "${own[4..]}" } else { own }
+    game.text.lower(bare)
+}
+/// Asks one folder. On a task of its own and never on the one that draws: it takes as long as the other computer does. `roots`: the app's own folders.
+pub fn look(roots: [str], folder: str) -> Reach needs { std.sys.Fs, sys.files.Native, Drives } {
+    if is_over_network(folder) && !has_answered(folder) { return .Silent }
+    if holds_own_data(roots, folder) is .Some(why) { .HoldsOwnData(why) } else { .There }
+}
+
+priv struct Known { folder: str, reach: Reach }
+/// What is known of each folder. It belongs to the task that draws; a question in a frame costs 20 ns.
+pub struct Answering { priv known: Vec<Known>, priv edition: u64 }
+pub fn Answering.new() -> Answering { Answering { known: [], edition: 0 } }
+priv fn Answering.at(answering: Answering, folder: str) -> Option<u64> { answering.known.find_index({ one => one.folder == folder }) }
+/// Whether something may be read from it. One that nobody has asked about counts as there, as on this computer.
+pub fn Answering.is_in_reach(answering: Answering, folder: str) -> bool { if answering.at(folder) is .Some(at) { answering.known[at].reach.is_usable() } else { true } }
+/// Another number whenever a folder can be used or not used any more: then campaign and map are read again with what is there (`App.change_content`).
+pub fn Answering.edition(answering: Answering) -> u64 { answering.edition }
+priv fn answering_one(answering: Answering, folder: Option<settings.paths.Path>) -> Option<settings.paths.Path> {
+    let .Some(own) = folder else { return .None }
+    if answering.is_in_reach(own.text) { .Some(own.clone()) } else { .None }
+}
+/// The folders as far as the game's files may be read from them now. That of the recordings stays: whoever lists it has a task that may wait.
+///
+///     let usable = answering.usable(state.folders())
+pub fn Answering.usable(answering: Answering, folders: settings.choices.Folders) -> settings.choices.Folders {
+    settings.choices.Folders { game: answering_one(answering, folders.game), user: answering_one(answering, folders.user), recordings: folders.recordings.clone() }
+}
+/// Those of the folders that somebody has to ask now, each on a task of its own, for one that hangs holds up its task. `again`: also those that were silent the last time, as when a
+/// campaign is opened. Nothing when all are known: 0.1 us.
+pub fn Answering.to_ask(mut answering: Answering, folders: settings.choices.Folders, again: bool) -> Vec<str> needs { Drives } {
+    let out: Vec<str> = []
+    for item in folders.named() { if item.1 is .Some(folder) { answering.ask(folder.text, again, mut out) } }
+    out
+}
+/// The same for one path, such as a recording that is to be opened.
+pub fn Answering.ask(mut answering: Answering, folder: str, again: bool, mut out: Vec<str>) needs { Drives } {
+    if answering.at(folder) is .Some(at) {
+        if !again || !(answering.known[at].reach is .Silent) { return }
+        answering.known[at].reach = .Asked
+        out.push(folder.clone())
+        return
+    }
+    let is_far = is_over_network(folder)
+    answering.known.push(Known { folder: folder.clone(), reach: if is_far { .Asked } else { .Near } })
+    if !is_far { return }
+    answering.edition += 1
+    out.push(folder.clone())
+}
+/// What a task heard. False when nothing is other than before. A folder on this computer stays what it is, also when somebody has looked at it.
+pub fn Answering.heard(mut answering: Answering, folder: str, move reach: Reach) -> bool {
+    let .Some(at) = answering.at(folder) else {
+        answering.known.push(Known { folder: folder.clone(), reach })
+        answering.edition += 1
+        return true
+    }
+    if answering.known[at].reach is .Near || answering.known[at].reach == reach { return false }
+    if answering.known[at].reach.is_usable() != reach.is_usable() { answering.edition += 1 }
+    answering.known[at].reach = reach
+    true
+}
+/// Something below a folder couldn't be read, so its computer may have gone: it is asked again before it is used again.
+pub fn Answering.doubt(mut answering: Answering, path: str) {
+    for at in 0..answering.known.len() {
+        if !(answering.known[at].reach is .There) || !is_named_within(path, answering.known[at].folder) { continue }
+        answering.known[at].reach = .Silent
+        answering.edition += 1
+    }
+}
+/// Whether a path lies in a folder that doesn't answer or hasn't yet. Its job may take long, so nobody waits for it, also not at the end.
+pub fn Answering.holds_up(answering: Answering, path: str) -> bool { answering.known.any({ one => !one.reach.is_usable() && is_named_within(path, one.folder) }) }
+/// Those of the folders in which the app's own data turned out to lie: each is set aside for this run.
+pub fn Answering.holding(answering: Answering, folders: settings.choices.Folders) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in folders.named() { if item.1 is .Some(folder) && answering.at(folder.text) is .Some(at) && answering.known[at].reach is .HoldsOwnData(_) { out.push(folder.text.clone()) } }
+    out
+}

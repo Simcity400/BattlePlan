@@ -1,0 +1,65 @@
+/// The worth of armies, kept from hour to hour, against the same hours looked at alone.
+namespace facts.shared
+
+priv const SIDE: u64 = 1
+priv const EQUIPMENT_READS: [facts.kit.Field; 6] = [facts.kit.ARMY_TOTALS.field("host_battalions"), UNPOOLED, UNRESOLVED, HELD_ITEMS, PRICE, LITERAL]
+/// What a country holds of a design. `type_of`: the number of the type's word, or nothing for a design whose type is not known.
+priv struct HeldRow { slot: u32, type_of: Option<u32>, design: u32, items: Option<i64> }
+priv fn held(slot: u32, type_of: u32, design: u32, items: i64) -> HeldRow { HeldRow { slot, type_of: .Some(type_of), design, items: .Some(items) } }
+priv fn HeldRow.key(own: HeldRow) -> record.file.Key {
+    let kind: u64 = if own.type_of is .Some(word) { THERE | word.to_u64() } else { 0 }
+    facts.kit.key((own.slot.to_u64() << 10) | (SIDE << 2) | (kind >> 31), (kind << 33) | THERE | own.design.to_u64())
+}
+priv fn priced(design: u32, cost: i64) -> (record.file.Key, Vec<facts.kit.Made>) { (facts.kit.key(0, (design.to_u64() << 32) | game.values.native.equipment_variant.REFERENCE_TYPE.to_u64()), [.Number(cost)]) }
+/// `gone`: the designs, by their place among `rows`, that nobody holds in this hour.
+priv fn armed_world(hour: i32, rows: [HeldRow], gone: [u64], costs: [(record.file.Key, Vec<facts.kit.Made>)], unpooled: i64) -> facts.kit.Tables {
+    let cells: Vec<(record.file.Key, Vec<facts.kit.Made>)> = [(row.key(), [if row.items is .Some(units) { facts.kit.Made.Number(units) } else { .Unrecorded }]) for row in rows]
+    let designs = facts.kit.made_table([HELD_ITEMS], .Complete, cells)
+    for at in gone { designs = facts.kit.without(move designs, at) }
+    facts.kit.standing(hour, EQUIPMENT_READS, [
+        move designs, facts.kit.made_table([PRICE], .Complete, costs)
+        facts.kit.made_table([EQUIPMENT_READS[0]], .Complete, [(facts.kit.key(0, 5), [.Number(1)]), (facts.kit.key(0, 6), [.Number(1)])])
+        facts.kit.made_table([UNPOOLED, UNRESOLVED], .Complete, [(facts.kit.key(0, (5u64 << 8) | SIDE), [.Number(0), .Number(0)]), (facts.kit.key(0, (6u64 << 8) | SIDE), [.Number(unpooled), .Number(0)])])
+        facts.kit.made_table([LITERAL], .Complete, [(facts.kit.key(0, 70), [facts.kit.text("gun")]), (facts.kit.key(0, 71), [facts.kit.text("tank")])])
+    ])
+}
+
+test "the worth of an army that is kept from hour to hour is that of all its designs" {
+    let rows = [held(5, 70, 1, 300_000), held(5, 70, 2, 100_000), held(5, 71, 3, 50_000), held(6, 71, 3, 700_000), HeldRow { slot: 6, type_of: .None, design: 4, items: .Some(100_000) }]
+    let costs = [priced(1, 50_000), priced(2, 60_000), priced(3, 1_000_000), priced(4, 100_000)]
+    let unknown: Vec<HeldRow> = [held(5, 70, 1, 900_000), HeldRow { slot: 5, type_of: .Some(70), design: 2, items: .None }, held(5, 71, 3, 50_000), rows[3].clone(), rows[4].clone()]
+    let known: Vec<HeldRow> = [held(5, 70, 1, 900_000), held(5, 70, 2, 200_000), held(5, 71, 3, 50_000), rows[3].clone(), held(6, 71, 4, 100_000)]
+    known[4] = rows[4].clone()
+    // More of a design, the last of a type goes, it comes back, a count that nobody recorded, all known again, a division that was not read, a cost that is another one, and 64 bits are not enough.
+    let hours: Vec<facts.kit.Tables> = [
+        armed_world(11, [held(5, 70, 1, 310_000), rows[1].clone(), rows[2].clone(), rows[3].clone(), rows[4].clone()], [], costs, 0), armed_world(12, rows, [2], costs, 0), armed_world(13, rows, [0, 1, 2], costs, 0), armed_world(14, rows, [], costs, 0)
+        armed_world(15, unknown, [], costs, 0), armed_world(16, known, [], costs, 0), armed_world(17, known, [], costs, 2), armed_world(18, known, [], costs, 0), armed_world(19, known, [], [priced(1, 70_000), priced(2, 60_000), priced(3, 1_000_000), priced(4, 100_000)], 0)
+        armed_world(20, [held(5, 70, 1, std.i64.MAX / 2), rows[1].clone(), rows[2].clone(), rows[3].clone(), rows[4].clone()], [], costs, 0), armed_world(21, rows, [], costs, 0)
+    ]
+    provide { facts.kit.Plain(.Ok(12)) } {
+        for parts in [ArmyParts.Without, .Equipment] {
+            let begun = armed_world(10, rows, [], costs, 0)
+            let past = facts.sweep.Past.starting(begun.held_copy())
+            let (drawing, points) = (ArmyDrawing.of_measures(.Host, parts, [ArmyMeasure.Equipment.line()]), facts.kit.Points.new(10, 21, .None))
+            let (found, entry) = (facts.all.Found.nothing(0), facts.all.Entry { brought: .Nothing, lost: false })
+            let hour: i32 = 9
+            let kept: u64 = 0
+            for at in 0..=hours.len() {
+                hour += 1
+                let now = if at == 0 { begun.held_copy() } else { hours[at - 1].held_copy() }
+                past.becomes(hour, 10, now)
+                points.hour = hour
+                if at == 0 { points.start_over() }
+                facts.sweep.Drawing.put_lines(mut drawing, found, entry, mut past, mut points)
+                points.end_hour()
+                kept += drawing.book.kept.slots.len()
+                let (alone, told) = (ArmyDrawing.of_measures(.Host, parts, [ArmyMeasure.Equipment.line()]), points.rows([.Decimal(5)], record.file.RunHour { run: 0, hour }))
+                let fresh = facts.sweep.rows_of(if at == 0 { begun } else { hours[at - 1] }, found, entry, mut alone, [.Decimal(5)], record.file.RunHour { run: 0, hour })
+                assert told.keys == fresh.keys && told.figures == fresh.figures
+                assert told.keys.len() >= 2
+            }
+            // Both countries in most hours: what is not kept is not what this is about.
+            assert kept >= 18
+        }
+    }
+}

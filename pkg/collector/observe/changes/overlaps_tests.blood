@@ -1,0 +1,56 @@
+/// What the tests of calls that overlap share: a state with two buildings, and a second thread of the game.
+namespace collector.observe.changes
+
+const HIT_GAME: u64 = 0x10000
+priv const HIT_STATE: u64 = 0x20000
+/// Where the two buildings lie. Both are of country 5001, in state 1.
+const HIT: [u64; 2] = [0x30000, 0x31000]
+priv const HIT_KINDS: [u64; 2] = [0x40000, 0x41000]
+const HIT_TYPES: [u32; 2] = [0xaa01, 0xaa02]
+/// How much is left of the first level of each.
+fn hit_world(health: [i64; 2]) -> Made {
+    let made = Made.new()
+    let status = HIT_STATE + engine.world.State.BUILDING_STATUS.offset
+    made.put_64(engine.world.GameState.SINGLETON_RVA.at, HIT_GAME)
+    made.put_32(HIT_GAME + engine.world.GameState.CURRENT_HOUR.offset, 60_000)
+    made.put_list(HIT_GAME + engine.world.GameState.STATES.offset, 0x50000, [0, HIT_STATE])
+    made.put_64(HIT_STATE, engine.world.State.VTABLE_RVA.at)
+    made.put_32(HIT_STATE + engine.world.State.ID.offset, 1)
+    made.put_32(HIT_STATE + engine.world.State.CONTROLLER.offset, 5001)
+    made.put_64(status, engine.world.ProvinceBuildings.VTABLE_RVA.at)
+    made.put_32(status + engine.world.ProvinceBuildings.FLAGS.offset, 2)
+    made.put_32(status + engine.world.ProvinceBuildings.ID.offset, 1)
+    // The place of each kind among the buildings, four bytes each.
+    made.put_64(status + engine.world.ProvinceBuildings.BUILDING_INDICES.offset, 0x51000)
+    made.put_32(status + engine.world.ProvinceBuildings.BUILDING_INDICES.offset + 8, 2)
+    made.put_32(status + engine.world.ProvinceBuildings.BUILDING_INDICES.offset + 12, 2)
+    made.put_32(0x51000, 0)
+    made.put_32(0x51004, 1)
+    made.put_list(status + engine.world.ProvinceBuildings.BUILDINGS.offset, 0x52000, HIT)
+    for i in 0u64..2 {
+        made.put_64(HIT[i], engine.world.Building.VTABLE_RVA.at)
+        made.put_32(HIT[i] + engine.world.Building.TYPE_ID.offset, HIT_TYPES[i])
+        made.put_64(HIT[i] + engine.world.Building.BUILDING_STATUS.offset, status)
+        made.put_64(HIT[i] + engine.world.Building.TEMPLATE.offset, HIT_KINDS[i])
+        made.put_16(HIT[i] + engine.world.Building.LEVEL.offset, 1)
+        made.put_16(HIT[i] + engine.world.Building.HEALTHY_LEVEL.offset, 0)
+        made.put_64(HIT[i] + engine.world.Building.PARTIAL_HEALTH.offset, health[i].to_u64())
+        made.put_32(HIT_KINDS[i] + engine.parts.BuildingTemplate.TYPE_ID.offset, HIT_TYPES[i])
+        made.put_32(HIT_KINDS[i] + engine.parts.BuildingTemplate.DATABASE_ORDINAL.offset, i.to_u32())
+    }
+    made
+}
+/// Which of the two buildings has this address in it.
+fn hit_at(address: u64) -> Option<u64> { if address >= HIT[0] && address < HIT[0] + 0x1000 { .Some(HIT[0]) } else if address >= HIT[1] && address < HIT[1] + 0x1000 { .Some(HIT[1]) } else { .None } }
+
+/// What a thread of the game that isn't the running one has in its numbers. As many as slots.c has room for.
+struct OtherThread { numbers: Vec<u64> }
+fn OtherThread.new() -> OtherThread { OtherThread { numbers: Vec.filled(128, 0u64) } }
+/// The other thread runs from here on, and this one waits.
+fn OtherThread.turn(mut other: OtherThread) needs { collector.slots.Native } {
+    for i in 0u32..128 {
+        let own = collector.slots.Native.local_load(i)
+        collector.slots.Native.local_store(i, other.numbers[i.to_u64()])
+        other.numbers[i.to_u64()] = own
+    }
+}

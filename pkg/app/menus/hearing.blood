@@ -1,0 +1,558 @@
+/// What comes of what was done to a surface: what closes, scrolls, is typed, pulled and chosen, and what its owner hears of it.
+namespace app.menus
+
+/// In the place of a question that all of the surface is, and not one of its entries.
+priv const WHOLE: u64 = 0xffff_ffff_ffff_ffff
+
+/// Does what the router told, as far as it was meant for a surface: closes them, scrolls, moves carets, unfolds lists, moves sliders; and keeps for
+/// each owner what `heard` gives him. `layers` and `told` are those of `Router.turn`.
+///
+/// 1 us when nothing was meant for them.
+pub fn Surfaces.hear(mut s: Surfaces, told: [ui.route.Told], layers: [ui.route.Layer], mut router: ui.route.Router, now: f64) needs { draw.text.Measure, sys.maths.C64 } {
+    s.turn += 1
+    let turn = s.turn
+    s.queue.retain { one => one.turn + 1 >= turn }
+    s.now = now
+    s.last_key = .None
+    s.copied = .None
+    s.is_led_by_keys = router.is_led_by_keys
+    if !s.all.is_empty() {
+        for h in mut s.all { if !h.is_resting { for own in mut h.body.fields { if own.has_keys { own.field.turn(now) } } } }
+        for one in told { s.take(one, now) }
+        let closing = s.popups.hear(told)
+        let more: Vec<ui.route.Told> = []
+        for one in closing {
+            if one.1 is .Escape && s.has_above(one.0) { continue }
+            s.popups.close(one.0, one.1, mut router, layers, mut more)
+            s.push(one.0, .Closed(end_of(one.1)))
+        }
+        s.note_told(more, 0)
+    }
+    let at = router.pointer()
+    let has_moved = at is .Some(_) && at != s.was_at
+    s.was_at = at
+    s.tips.turn(router, has_moved, told, now)
+    s.focused = router.focused
+    if !s.calendars.is_empty() { s.hear_calendars() }
+}
+/// A notice above a dialog also shields it from Escape until the notice goes.
+fn Surfaces.has_above(s: Surfaces, key: draw.marks.Key) -> bool {
+    let .Some(i) = s.find(key) else { return false }
+    if !(s.all[i].sort is .Dialog) { return false }
+    for k in i + 1..s.all.len() {
+        if !s.all[k].is_said { continue }
+        if s.all[k].sort is .Toast || s.all[k].sort.is_popup() && s.popups.is_open(s.all[k].key) { return true }
+    }
+    false
+}
+fn Surfaces.take(mut s: Surfaces, one: ui.route.Told, now: f64) needs { draw.text.Measure } {
+    match one {
+        .Clicked { key, count, at, by_keys, .. } => s.click(key, count, at, by_keys)
+        .OtherClicked { key, button, .. } => if button is .Secondary { s.ask(key, false) }
+        .Pressed { key, button, at, mods } => if key is .Some(own) && button is .Primary { s.press(own, at, mods) }
+        .DragBegan { key, from, at } => {
+            s.grip_from = from
+            s.drag(key, at)
+        }
+        .Dragged { key, at } => s.drag(key, at)
+        .DragEnded { key, at, is_lost } => s.let_go(key, at, is_lost)
+        .Focused { from, to } => s.moved_keys(from, to)
+        .Chosen(key) => if s.find_act(key) is .Some(found) { if found.1.does is .Segment { row, at } { s.choose(found.0, row, at) } }
+        .Key { to, key, mods, repeat } => s.key(to, key, mods, repeat, now)
+        .Typed { to, what } => s.typed(to, what, now)
+        .Wheel { layer, at, by, unit, mods } => if layer is .Some(key) { s.wheel(key, at, by, unit, mods) }
+        .TabbedAway(_) | .Into { .. } => {}
+    }
+}
+/// The control with this key and the surface that it is in, unless that fades out.
+fn Surfaces.find_act(s: Surfaces, key: draw.marks.Key) -> Option<(u64, Acted)> {
+    let i = s.all.len()
+    while i > 0 {
+        i -= 1
+        if !s.all[i].is_said { continue }
+        if s.all[i].body.act(key) is .Some(act) { return .Some((i, act)) }
+    }
+    .None
+}
+
+// The pointer.
+
+fn Surfaces.click(mut s: Surfaces, key: draw.marks.Key, count: u32, at: draw.marks.Point, by_keys: bool) needs { draw.text.Measure } {
+    for h in mut s.all { h.rail = .None }
+    let .Some(found) = s.find_act(key) else {
+        if s.find(key) is .Some(i) { if s.all[i].sort is .Shield { s.push(key, .Pressed { key, by_keys }) } }
+        return
+    }
+    let (i, act) = found
+    if act.is_held { return }
+    let surface = s.all[i].key
+    match act.does {
+        .Press | .Grip => {
+            if act.does is .Press && !by_keys && s.all[i].sense_of(key).drags { s.push(surface, .Gripped { key, at, is_over: true }) }
+            s.push(surface, .Pressed { key, by_keys })
+        }
+        .Segment { row, at: place } => s.choose(i, row, place)
+        .Slide(range) => if !by_keys { s.slide_to(i, range, key, at) }
+        .Open(select) => s.toggle_list(i, select.to_u64())
+        .Write(field) => if !by_keys {
+            let f = field.to_u64()
+            let letter = s.letter_under(i, f, at)
+            s.all[i].body.fields[f].field.click(letter, count)
+            s.all[i].body.strokes += 1
+        }
+        .Enter(field) => s.wants = .Some(s.all[i].body.fields[field.to_u64()].key)
+        .Clear(field) => {
+            let f = field.to_u64()
+            s.all[i].body.fields[f].field.set_text("")
+            s.wrote(i, f)
+            s.wants = .Some(s.all[i].body.fields[f].key)
+        }
+        .Step { range, by } => {
+            let r: view RangeHeld = s.all[i].body.ranges[range.to_u64()]
+            let to = r.stepped(r.number + by * r.step)
+            s.set_range(i, range.to_u64(), to)
+        }
+        .Item { at: place, asks } => if asks { s.ask_first(i, place + 1) } else {
+            s.push(surface, .Chose { key: surface, at: place })
+            s.close_as(surface, .Asked)
+        }
+        .Yes(place) => {
+            s.push(surface, if place == WHOLE { .Confirmed } else { .Chose { key: surface, at: place } })
+            s.close_as(surface, .Asked)
+        }
+        // The cross of a notice says no as well; a notice is no popup, so nothing else closes it.
+        .No => if s.all[i].asks > 0 { s.stop_asking(i) } else if s.all[i].sort is .Toast { s.push(surface, .Closed(.Asked)) } else { s.close_as(surface, .Asked) }
+        .Answer(place) => {
+            if s.all[i].answers is .Some(asked) { if !s.is_chosen(asked, place) { s.push(asked.0, .Chose { key: asked.1, at: place }) } }
+            s.close_list(surface)
+        }
+        .Pick { picker, at: place } => s.pick(i, picker.to_u64(), place)
+        .Unpick(picker) => s.pick_nothing(i, picker.to_u64())
+        .Retry(picker) => {
+            let own = s.all[i].body.pickers[picker.to_u64()].key
+            s.push(surface, .Picked { key: own, what: .Again })
+        }
+        .Detail(picker) => s.pick_details(i, picker.to_u64())
+        .Nothing => {}
+    }
+}
+/// The second button, a finger that rested, or Shift+F10. The keys ask from every control, also from a field.
+fn Surfaces.ask(mut s: Surfaces, key: draw.marks.Key, by_keys: bool) {
+    let .Some(found) = s.find_act(key) else { return }
+    let (i, act) = found
+    if act.is_held || !by_keys && !(act.does is .Press | .Grip | .Pick { .. }) { return }
+    let surface = s.all[i].key
+    let at = s.all[i].place(key, false) ?? draw.marks.Rect {}
+    s.push(surface, .Asked { key, at })
+}
+/// Shift+F10 while nothing has the keyboard: the highest menu that is open is asked, with its own key.
+fn Surfaces.ask_menu(mut s: Surfaces) {
+    let i = s.all.len()
+    while i > 0 {
+        i -= 1
+        let (surface, at) = (s.all[i].key, s.all[i].rect())
+        if s.all[i].is_said && s.all[i].sort is .Menu && s.popups.is_open(surface) { return s.push(surface, .Asked { key: surface, at }) }
+    }
+}
+fn Surfaces.press(mut s: Surfaces, key: draw.marks.Key, at: draw.marks.Point, mods: window.input.Mods) needs { draw.text.Measure } {
+    // A rail goes with the pointer from the press on: beside its thumb the middle of that comes there.
+    if s.kits.is_empty() { return }
+    let f = s.kits[MENU_KIT].frame.clone()
+    for h in mut s.all {
+        if !h.is_said { continue }
+        let own = h.at()
+        let local = draw.marks.Point { x: at.x - own.x, y: at.y - own.y }
+        if h.body.form.grab(key, local, f) is .Some(held) {
+            h.rail = .Some(held)
+            h.body.form.drag(held, local)
+            return
+        }
+    }
+    let .Some(found) = s.find_act(key) else { return }
+    if found.1.is_held { return }
+    if found.1.does is .Write(field) {
+        let letter = s.letter_under(found.0, field.to_u64(), at)
+        s.all[found.0].body.fields[field.to_u64()].field.press(letter, mods.shift)
+        s.all[found.0].body.strokes += 1
+    }
+    // A reorder grip waits for DragBegan. Other draggable controls also accept a press in place.
+    if found.1.does is .Press && s.all[found.0].sense_of(key).drags {
+        s.grip_from = at
+        let surface = s.all[found.0].key
+        s.push(surface, .Gripped { key, at, is_over: false })
+    }
+}
+fn Surfaces.letter_under(s: Surfaces, i: u64, f: u64, at: draw.marks.Point) -> u64 needs { draw.text.Measure } {
+    let rect = s.all[i].place(s.all[i].body.fields[f].key, true) ?? draw.marks.Rect {}
+    s.all[i].body.letter_at(f, at.x - rect.x0 + s.all[i].body.fields[f].field.shift)
+}
+fn Surfaces.drag(mut s: Surfaces, key: draw.marks.Key, at: draw.marks.Point) needs { draw.text.Measure } {
+    for h in mut s.all { if h.rail is .Some(held) {
+        let own = h.at()
+        h.body.form.drag(held, draw.marks.Point { x: at.x - own.x, y: at.y - own.y })
+        return
+    } }
+    let .Some(found) = s.find_act(key) else { return }
+    let (i, act) = found
+    if act.is_held { return }
+    match act.does {
+        .Slide(range) => s.slide_to(i, range, key, at)
+        .Write(field) => {
+            let f = field.to_u64()
+            let letter = s.letter_under(i, f, at)
+            s.all[i].body.fields[f].field.drag(letter)
+            s.all[i].body.follow(f)
+        }
+        .Press | .Grip => {
+            let surface = s.all[i].key
+            s.push(surface, .Gripped { key, at, is_over: false })
+        }
+        _ => {}
+    }
+}
+/// When the system takes the pointer away, or with Escape, a grip is let go where it was taken: then nothing has moved.
+fn Surfaces.let_go(mut s: Surfaces, key: draw.marks.Key, at: draw.marks.Point, is_lost: bool) {
+    for h in mut s.all { h.rail = .None }
+    let .Some(found) = s.find_act(key) else { return }
+    if found.1.is_held || !(found.1.does is .Press | .Grip) { return }
+    let surface = s.all[found.0].key
+    let place = if is_lost { s.grip_from } else { at }
+    s.push(surface, .Gripped { key, at: place, is_over: true })
+}
+fn Surfaces.wheel(mut s: Surfaces, layer: draw.marks.Key, at: draw.marks.Point, by: draw.marks.Point, unit: window.input.WheelUnit, mods: window.input.Mods) {
+    let .Some(i) = s.find(layer) else { return }
+    if s.kits.is_empty() { return }
+    let own = s.all[i].at()
+    let (smooth, direct) = wheel_split(by, unit, mods, s.kits[s.all[i].kit].menu.row_height, s.all[i].body.form.size().1)
+    let _ = s.all[i].body.form.wheel(draw.marks.Point { x: at.x - own.x, y: at.y - own.y }, smooth, direct)
+}
+
+// Values.
+
+/// Another number for a slider or a field, if it is another one.
+fn Surfaces.set_range(mut s: Surfaces, i: u64, r: u64, to: f64) {
+    let (key, before) = (s.all[i].body.ranges[r].key, s.all[i].body.ranges[r].number)
+    if (to - before).abs() <= std.f64.EPSILON { return }
+    s.all[i].body.ranges[r].number = to
+    let surface = s.all[i].key
+    s.push(surface, .Moved { key, number: to })
+}
+/// The pointer holds a slider at this place, or was clicked there.
+fn Surfaces.slide_to(mut s: Surfaces, i: u64, range: u32, key: draw.marks.Key, at: draw.marks.Point) {
+    let rect = s.all[i].place(key, false) ?? return
+    let r: view RangeHeld = s.all[i].body.ranges[range.to_u64()]
+    let share = ((at.x - rect.x0 - draw.marks.midpoint(r.thumb, 0.0)) / (rect.width() - r.thumb).max(1.0)).clamp(0.0, 1.0).to_f64()
+    let to = r.stepped(r.low + share * (r.high - r.low).max(std.f64.EPSILON))
+    s.wants = .Some(key)
+    s.set_range(i, range.to_u64(), to)
+}
+fn Surfaces.choose(mut s: Surfaces, i: u64, row: u32, at: u64) {
+    let (key, chosen) = (s.all[i].body.rows[row.to_u64()].key, s.all[i].body.rows[row.to_u64()].chosen)
+    if chosen == .Some(at) { return }
+    let surface = s.all[i].key
+    s.push(surface, .Chose { key, at })
+}
+/// Whether the entry of a list is the one that counts already.
+fn Surfaces.is_chosen(s: Surfaces, asked: (draw.marks.Key, draw.marks.Key), at: u64) -> bool {
+    let .Some(i) = s.find(asked.0) else { return false }
+    for own in s.all[i].body.selects { if own.key == asked.1 { return own.select.chosen == .Some(at) } }
+    false
+}
+fn Surfaces.toggle_list(mut s: Surfaces, i: u64, k: u64) {
+    let (surface, key) = (s.all[i].key, s.all[i].body.selects[k].key)
+    let list = list_key(key)
+    if s.is_open(list) { s.close_list(list) } else { s.open(list, .Some(key), .Some(surface)) }
+}
+/// Nobody hears that a list closes.
+fn Surfaces.close_list(mut s: Surfaces, list: draw.marks.Key) {
+    if s.wanted is .Some(own) { if own.key == list { s.wanted = .None } }
+    if s.popups.is_open(list) && !(s.asked.any { one => one.0 == list }) { s.asked.push((list, ui.popup.Reason.Asked)) }
+}
+/// A thing of a list of things to do is asked about in its place, and then the list is there again with the keyboard where it was.
+fn Surfaces.ask_first(mut s: Surfaces, i: u64, asks: u64) {
+    s.all[i].asks = asks
+    s.all[i].body.revision += 1
+}
+fn Surfaces.stop_asking(mut s: Surfaces, i: u64) {
+    s.wants = .Some(item_key(s.all[i].key, s.all[i].asks - 1))
+    s.ask_first(i, 0)
+}
+priv fn item_key(menu: draw.marks.Key, at: u64) -> draw.marks.Key { menu.child(("row", at)) }
+
+// The keyboard.
+
+/// The keyboard went from one place to another. A field that it leaves is done.
+fn Surfaces.moved_keys(mut s: Surfaces, from: Option<draw.marks.Key>, to: Option<draw.marks.Key>) {
+    let how: Leaving = .Elsewhere
+    if s.last_key is .Some(key) { if key is .Enter { how = .Enter } else if key is .Escape { how = .Escape } }
+    for i in 0..s.all.len() {
+        if from is .Some(key) { if s.all[i].body.field_at(key) is .Some(f) { if s.all[i].body.fields[f].has_keys { s.left(i, f, how) } } }
+        let .Some(key) = to else { continue }
+        if !s.all[i].is_said { continue }
+        if s.all[i].body.field_at(key) is .Some(f) {
+            s.all[i].body.fields[f].has_keys = true
+            s.all[i].body.strokes += 1
+        }
+        if s.is_led_by_keys { if s.all[i].body.form.find(key) is .Some(at) {
+            let target = if s.all[i].body.form.mark(at).reveal is .Some(row) { row.to_u64() } else { at }
+            s.all[i].body.reveal(target, .Near)
+        } }
+    }
+}
+fn Surfaces.left(mut s: Surfaces, i: u64, f: u64, how: Leaving) {
+    let (surface, key, writing) = (s.all[i].key, s.all[i].body.fields[f].key, s.all[i].body.fields[f].writing)
+    let text = s.all[i].body.fields[f].field.text.clone()
+    s.all[i].body.fields[f].field.leave()
+    s.all[i].body.fields[f].has_keys = false
+    // It holds what its owner has saved again, or the number that came of it.
+    s.all[i].body.revision += 1
+    match writing {
+        .Search => {}
+        .Text => s.push(surface, .Left { key, text, how })
+        // A field stays when the last build no longer had it, but its number is then no longer in the list, or another one is in its place.
+        .Number(range) => if !(how is .Escape) && s.all[i].body.act(key) is .Some(_) { s.enter_number(i, range.to_u64(), text) }
+    }
+}
+/// Takes a number that was typed, with its unit or without.
+fn Surfaces.enter_number(mut s: Surfaces, i: u64, r: u64, text: str) {
+    let own: view RangeHeld = s.all[i].body.ranges[r]
+    let typed: str = "${game.text.trim(text)}"
+    while !own.unit.is_empty() && typed.ends_with(own.unit) { typed = "${typed[..typed.len() - own.unit.len()]}" }
+    let parsed: Option<f64> = try std.num.parse_f64(game.text.trim(typed))
+    let .Some(wanted) = parsed else { return }
+    if !wanted.is_finite() { return }
+    let to = own.entered(wanted)
+    s.set_range(i, r, to)
+}
+/// What stands in a field became another text.
+fn Surfaces.wrote(mut s: Surfaces, i: u64, f: u64) needs { draw.text.Measure } {
+    let (surface, key, writing) = (s.all[i].key, s.all[i].body.fields[f].key, s.all[i].body.fields[f].writing)
+    s.all[i].body.follow(f)
+    s.all[i].body.revision += 1
+    if writing is .Number(_) { return }
+    let text = s.all[i].body.fields[f].field.text.clone()
+    s.push(surface, .Wrote { key, text })
+}
+fn Surfaces.did(mut s: Surfaces, i: u64, f: u64, move did: ui.field.Did) needs { draw.text.Measure } {
+    match did {
+        .Changed => s.wrote(i, f)
+        .Moved => s.all[i].body.follow(f)
+        .Copies(text) => s.copied = .Some(text)
+        .Cuts(text) => {
+            s.copied = .Some(text)
+            s.wrote(i, f)
+        }
+        .Nothing | .Ends => {}
+    }
+    s.all[i].body.strokes += 1
+}
+fn Surfaces.typed(mut s: Surfaces, to: draw.marks.Key, what: window.input.Event, now: f64) needs { draw.text.Measure } {
+    for i in 0..s.all.len() {
+        let .Some(f) = s.all[i].body.field_at(to) else { continue }
+        let did = s.all[i].body.fields[f].field.typed(what, now)
+        s.did(i, f, did)
+        return
+    }
+}
+fn Surfaces.key(mut s: Surfaces, to: Option<draw.marks.Key>, key: window.input.Key, mods: window.input.Mods, repeat: bool, now: f64) needs { draw.text.Measure } {
+    s.last_key = .Some(key)
+    let is_recording = if to is .Some(own) { s.takes_all(own) } else { false }
+    if key is .Escape && !is_recording { s.step_back(to) }
+    s.calendar_key(to, key, mods)
+    let .Some(own) = to else {
+        if key is .F10 && mods.shift { s.ask_menu() }
+        return
+    }
+    let .Some(found) = s.find_act(own) else { return }
+    let (i, act) = found
+    if act.is_held { return }
+    let surface = s.all[i].key
+    if s.all[i].body.chords.contains(own) {
+        // One that is still held, from what opened the field, is no new shortcut.
+        if repeat { return }
+        let pressed: Option<settings.keys.Key> = if is_modifier(key) { .None } else { .Some(key_of(key)) }
+        let held = s.mods_of(mods)
+        s.push(surface, .Keys { key: own, pressed, mods: held })
+        if pressed is .Some(what) { if settings.keys.Chord.of(what, held) is .Some(chord) { s.push(surface, .Chord { key: own, chord }) } }
+        return
+    }
+    if key is .F10 && mods.shift { return s.ask(own, true) }
+    match act.does {
+        .Write(field) => {
+            let f = field.to_u64()
+            // What a search has found is walked from there; a picker does that for its own.
+            let walks = s.all[i].body.fields[f].writing is .Search && !(s.all[i].body.pickers.any { p => search_key(p.key) == own })
+            if walks && (key is .Up || key is .Down || key is .Enter) {
+                if chord_of(key, mods) is .Some(chord) { s.push(surface, .Chord { key: own, chord }) }
+                return
+            }
+            let did = s.all[i].body.fields[f].field.key(key, mods, now)
+            s.did(i, f, did)
+        }
+        .Slide(range) => {
+            let r: view RangeHeld = s.all[i].body.ranges[range.to_u64()]
+            let to: Option<f64> = match key {
+                .Left | .Down => .Some(r.stepped(r.number - r.step))
+                .Right | .Up => .Some(r.stepped(r.number + r.step))
+                .Home => .Some(r.low)
+                .End => .Some(r.high)
+                _ => .None
+            }
+            if to is .Some(number) { s.set_range(i, range.to_u64(), number) }
+        }
+        .Grip => if mods.alt && (key is .Up || key is .Down) { if chord_of(key, mods) is .Some(chord) { s.push(surface, .Chord { key: own, chord }) } }
+        .Press => {
+            let keeps = s.all[i].sense_of(own).keeps
+            if keeps.across && (key is .Left || key is .Right) || keeps.down && (key is .Up || key is .Down) { if chord_of(key, mods) is .Some(chord) { s.push(surface, .Chord { key: own, chord }) } }
+        }
+        _ => {}
+    }
+    s.picker_key(i, own, key)
+}
+/// Whether this control asked for every key, Escape among them.
+fn Surfaces.takes_all(s: Surfaces, key: draw.marks.Key) -> bool { s.all.any { h => h.is_said && h.body.chords.contains(key) } }
+/// Escape in the highest menu that goes back a step by it instead of closing, or in a panel while nobody writes. `to`: what had the keyboard.
+fn Surfaces.step_back(mut s: Surfaces, to: Option<draw.marks.Key>) {
+    let is_writing = if to is .Some(key) { s.all.any { h => h.body.field_at(key) is .Some(_) } } else { false }
+    let i = s.all.len()
+    while i > 0 {
+        i -= 1
+        if !s.all[i].is_said { continue }
+        if s.all[i].sort is .Panel {
+            let surface = s.all[i].key
+            if !is_writing { s.push(surface, .Back) }
+            return
+        }
+        if !s.all[i].sort.is_popup() || !s.popups.is_open(s.all[i].key) { continue }
+        if s.has_above(s.all[i].key) { return }
+        if s.all[i].asks > 0 { return s.stop_asking(i) }
+        if s.all[i].goes_back {
+            let surface = s.all[i].key
+            s.push(surface, .Back)
+        }
+        return
+    }
+}
+/// What the router tells nobody, right after `hear` with the events of its turn: a text that is pasted while no field has the keyboard, and which of Ctrl, Shift,
+/// Alt and the Windows key are down while a new shortcut is being pressed.
+pub fn Surfaces.overhear(mut s: Surfaces, events: [window.input.Event], router: ui.route.Router) {
+    if s.all.is_empty() { return }
+    for event in events {
+        match event {
+            .Key { key, pressed, .. } => if key is .SuperLeft | .SuperRight { s.is_logo = pressed }
+            .Mods(mods) => s.note_mods(mods, router)
+            .Paste(text) => if !s.is_typing(router) {
+                let i = s.all.len()
+                while i > 0 {
+                    i -= 1
+                    if !s.all[i].is_said || !(s.all[i].sort is .Menu | .Dialog | .Panel) { continue }
+                    let surface = s.all[i].key
+                    s.push(surface, .Pasted(text.clone()))
+                    break
+                }
+            }
+            _ => {}
+        }
+    }
+}
+fn Surfaces.note_mods(mut s: Surfaces, mods: window.input.Mods, router: ui.route.Router) {
+    let .Some(key) = router.focused else { return }
+    let held = s.mods_of(mods)
+    for i in 0..s.all.len() { if s.all[i].is_said && s.all[i].body.chords.contains(key) {
+        let surface = s.all[i].key
+        s.push(surface, .Keys { key, pressed: .None, mods: held })
+    } }
+}
+fn Surfaces.mods_of(s: Surfaces, mods: window.input.Mods) -> settings.keys.Mods { settings.keys.Mods { ctrl: mods.ctrl, shift: mods.shift, alt: mods.alt, logo: s.is_logo } }
+priv fn is_modifier(key: window.input.Key) -> bool { key is .ShiftLeft | .ShiftRight | .ControlLeft | .ControlRight | .AltLeft | .AltRight | .SuperLeft | .SuperRight }
+/// The chord of a key that goes down. The number block's plus and minus count as those of the letters: the router doesn't say where a key lies.
+pub fn chord_of(key: window.input.Key, mods: window.input.Mods) -> Option<settings.keys.Chord> { settings.keys.Chord.of(key_of(key), settings.keys.Mods { ctrl: mods.ctrl, shift: mods.shift, alt: mods.alt }) }
+priv fn key_of(key: window.input.Key) -> settings.keys.Key {
+    match key {
+        .Escape => .Escape
+        .Space => .Char(' ')
+        .Enter => .Enter
+        .Tab => .Tab
+        .Backspace => .Backspace
+        .Up => .Up
+        .Down => .Down
+        .Left => .Left
+        .Right => .Right
+        .PageUp => .PageUp
+        .PageDown => .PageDown
+        .Home => .Home
+        .End => .End
+        .Insert => .Insert
+        .Delete => .Delete
+        .Plus | .Equals => .Char('+')
+        .Minus => .Char('-')
+        .Slash => .Char('/')
+        _ => named_key(key)
+    }
+}
+/// Letters, digits, signs and `F1` to `F35` by their names.
+priv fn named_key(key: window.input.Key) -> settings.keys.Key {
+    let name: str = "${key.name()}"
+    if name.starts_with("F") && name.len() > 1 {
+        let number: Option<u8> = try std.num.parse_u8("${name[1..]}")
+        if number is .Some(n) { return .F(n) }
+    }
+    for text in [name, "${key.symbol()}"] {
+        let letters = [c for c in text.chars()]
+        if letters.len() == 1 { return .Char(if letters[0] >= 'A' && letters[0] <= 'Z' { letters[0] + 32 } else { letters[0] }) }
+    }
+    .Other(key.number())
+}
+
+// What a screen reader asks for that is no press.
+
+/// A screen reader moved a slider up or down, or wrote into a field, which `Router.asked` leaves to us. A box whose sense keeps the arrows hears of it as if one had been pressed.
+/// `false`: none of ours has this key.
+pub fn Surfaces.adjust(mut s: Surfaces, key: draw.marks.Key, by: i32) -> bool {
+    let .Some(found) = s.find_act(key) else { return false }
+    if found.1.does is .Press {
+        let keeps = s.all[found.0].sense_of(key).keeps
+        if !keeps.across && !keeps.down { return false }
+        if found.1.is_held || by == 0 { return true }
+        let arrow: window.input.Key = if keeps.across { if by > 0 { .Right } else { .Left } } else { if by > 0 { .Up } else { .Down } }
+        let surface = s.all[found.0].key
+        for _ in 0..by.unsigned_abs() { if chord_of(arrow, window.input.Mods {}) is .Some(chord) { s.push(surface, .Chord { key, chord }) } }
+        return true
+    }
+    let .Slide(range) = found.1.does else { return false }
+    if found.1.is_held { return true }
+    let r: view RangeHeld = s.all[found.0].body.ranges[range.to_u64()]
+    let to = r.stepped(r.number + by.to_f64() * r.step)
+    s.set_range(found.0, range.to_u64(), to)
+    true
+}
+/// A reader marks letters in a field, or puts the caret somewhere. `false`: this is no field of theirs.
+pub fn Surfaces.mark_in(mut s: Surfaces, key: draw.marks.Key, asked: window.access.TextSelection) -> bool {
+    let .Some(found) = s.find_act(key) else { return false }
+    let .Write(field) = found.1.does else { return false }
+    let (i, f) = (found.0, field.to_u64())
+    let marks = ui.spoken.marked_letters(key, s.all[i].body.fields[f].field.text, asked)
+    if found.1.is_held || marks is .None { return true }
+    let (anchor, caret) = marks ?? (0, 0)
+    s.all[i].body.fields[f].field.set_selection(anchor, caret)
+    s.all[i].body.strokes += 1
+    s.focus(key)
+    true
+}
+pub fn Surfaces.write_in(mut s: Surfaces, key: draw.marks.Key, text: str) -> bool {
+    let .Some(found) = s.find_act(key) else { return false }
+    let .Write(field) = found.1.does else { return false }
+    if found.1.is_held { return true }
+    let (i, f) = (found.0, field.to_u64())
+    let surface = s.all[i].key
+    s.all[i].body.fields[f].field.set_text(text)
+    s.all[i].body.revision += 1
+    if s.all[i].body.fields[f].writing is .Number(range) {
+        s.enter_number(i, range.to_u64(), text)
+        return true
+    }
+    s.push(surface, .Wrote { key, text: text.clone() })
+    // Nobody presses Enter for the reader: where the keyboard is not in it, the text counts at once.
+    if !s.all[i].body.fields[f].has_keys && s.all[i].body.fields[f].writing is .Text { s.push(surface, .Left { key, text: text.clone(), how: .Enter }) }
+    true
+}

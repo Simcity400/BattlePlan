@@ -1,0 +1,67 @@
+/// Lines with fewer points, for a camera so high that nobody can tell. The picture is another one all the same, so they are drawn from
+/// exactly the height on from which the Rust app draws them.
+namespace map.lines
+
+/// How far a line with fewer points may run beside the whole one, and how far above or below it, in units of the map.
+const TOLERANCE: f32 = 0.5f32
+const HEIGHT_TOLERANCE: f32 = 0.1f32
+/// How many pixels of the picture that may be.
+priv const MAX_SHIFT_PIXELS: f32 = 0.3f32
+
+/// Whether the lines with fewer points are drawn. `world_size` is the size that the world is drawn in.
+pub fn is_coarse(camera: map.base.Camera, world_size: [u32; 2]) -> bool needs { sys.maths.C } {
+    if camera.is_free() { return false }
+    let side = std.num.max(world_size[1], 1)
+    let tangent = sys.maths.C.tan(camera.lens_for([side, side]).fov_y * 0.5f32)
+    camera.height >= TOLERANCE / MAX_SHIFT_PIXELS * world_size[1].to_f32() / (2.0f32 * tangent)
+}
+
+/// How far a point lies from the straight stretch between two others, and at which share of it.
+fn beside(a: [f32; 2], b: [f32; 2], point: [f32; 2]) -> (f32, f32) {
+    let (dx, dz) = (b[0] - a[0], b[1] - a[1])
+    let (px, pz) = (point[0] - a[0], point[1] - a[1])
+    let length = dx * dx + dz * dz
+    let share = if length > 0.0f32 { ((px * dx + pz * dz) / length).clamp(0.0f32, 1.0f32) } else { 0.0f32 }
+    let (x, z) = (px - dx * share, pz - dz * share)
+    ((x * x + z * z).sqrt(), share)
+}
+
+@inline
+fn between(a: f32, b: f32, share: f32) -> f32 { a + (b - a) * share }
+
+/// The places of the points that stay: the ends, `anchors`, and as many others as it takes until `deviation(a, b, at)` is at most 1 for
+/// every point `at` that is left out between `a` and `b`.
+fn simplify(count: u64, anchors: [u64], deviation: (u64, u64, u64) -> f32) -> Vec<u64> {
+    if count <= 2 { return Vec.from_fn(count) { at => at } }
+    let keep = Vec.filled(count, false)
+    keep[0] = true
+    keep[count - 1] = true
+    for anchor in anchors { if anchor < count { keep[anchor] = true } }
+    let spans: Vec<(u64, u64)> = []
+    let start: u64 = 0
+    for at in 1..count {
+        if keep[at] {
+            spans.push((start, at))
+            start = at
+        }
+    }
+    while !spans.is_empty() {
+        let (a, b) = spans[spans.len() - 1]
+        spans.truncate(spans.len() - 1)
+        let (farthest, split) = (1.0f32, a)
+        for at in a + 1..b {
+            let off = deviation(a, b, at)
+            if off > farthest {
+                farthest = off
+                split = at
+            }
+        }
+        if split == a { continue }
+        keep[split] = true
+        spans.push((a, split))
+        spans.push((split, b))
+    }
+    let kept: Vec<u64> = []
+    for at in 0..count { if keep[at] { kept.push(at) } }
+    kept
+}

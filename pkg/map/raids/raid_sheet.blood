@@ -1,0 +1,277 @@
+/// The two windows of a raid that is recorded: how one's own is prepared and goes (`raid_instance_view`), and the report of one that is over (`raid_feedback_view`). The Rust app has neither.
+///
+/// Both follow the game's own windows in build 1.20.2.1. They stand in the
+/// window of `map.windows.land_combat.host`, which lays out, paints and answers the pointer, and they are told from the same `RaidDesk` as the cards.
+///
+/// The recording lacks what the player has chosen for a raid: how much risk he takes, and whether it starts by itself. What hangs on it says so.
+namespace map.raids
+
+/// What became of a window.
+pub enum RaidStands {
+    Shown
+    /// The raid is not there, or not as far as its window needs: it closes, for this reason.
+    Gone(str)
+    /// The hour cannot be read.
+    Refused(str)
+}
+
+/// What stands where the recording has nothing.
+const NOT_RECORDED: str = "Not recorded"
+
+/// What any card or window of a raid may read.
+fn all_reads() -> Vec<record.derive.Reads> {
+    let out = window_reads()
+    for ask in [RaidAsk.Offers([]), .Intel(IntelSubject.Shield(0))] { map.cards.join_reads(mut out, ask.reads()) }
+    out
+}
+/// The columns that the windows read: those of the card, and what the pictures of a unit need.
+priv fn window_reads() -> Vec<record.derive.Reads> {
+    let out = RaidAsk.Raid { id: 0, reference_type: 0, is_incoming: false }.reads()
+    map.cards.join_reads(mut out, [
+        record.derive.Reads { table: .Divisions, columns: "*" }, record.derive.Reads { table: .DivisionTemplateIcons, columns: "*" }, record.derive.Reads { table: .WingEquipment, columns: "*" }
+        record.derive.Reads { table: .VariantDefinitions, columns: "*" }
+    ])
+    out
+}
+
+/// Writes the window of a selection, which is one of the two kinds. Of a report `desk` has the scripts' world, and `speech` says afterwards what its effects lacked. It reads the file and asks scripts, milliseconds: for the thread beside the pictures, 0 in a frame. It never fails.
+pub fn bind_window(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, mut speech: map.windows.land_combat.host.Speech, mut room: map.cards.CardRoom, given: map.cards.CardGiven, selection: map.reads.combat.Selection) -> RaidStands needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
+    let _ = room.fill(given.on, given.kept, given.moment, window_reads())
+    room.scripts.tune(given)
+    let stands = written_window(mut out, desk, mut speech, mut room, given, selection)
+    // A text may ask for a part of the files that nobody has read: then it is read and the window written again.
+    while room.scripts.catch_up(mut room.voice, given) {
+        out = map.windows.land_combat.host.Bindings.new()
+        stands = written_window(mut out, desk, mut speech, mut room, given, selection)
+    }
+    stands
+}
+priv fn written_window(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, mut speech: map.windows.land_combat.host.Speech, mut room: map.cards.CardRoom, given: map.cards.CardGiven, selection: map.reads.combat.Selection) -> RaidStands needs { std.tasks.Tasks } {
+    let pen = RaidPen { e: script.triggers.Evaluator.new(), voice: std.mem.replace(mut room.voice, map.cards.Voice.new()) }
+    let told = try told_window(mut out, desk, mut speech, room, given, mut pen, selection)
+    let RaidPen { voice, .. } = move pen
+    room.voice = move voice
+    match move told { .Ok(stands) => stands, .Err(refusal) => .Refused(refusal.why) }
+}
+priv fn told_window(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, mut speech: map.windows.land_combat.host.Speech, room: map.cards.CardRoom, given: map.cards.CardGiven, mut pen: RaidPen, selection: map.reads.combat.Selection) -> RaidStands needs { std.tasks.Tasks } fails { content.Refused } {
+    let (key, is_report) = match selection { .Raid(own) => (own, false), .RaidReport(own) => (own, true), _ => return .Gone("it is no window of a raid") }
+    let cards = room.desk(given)?
+    let raids = raids_of(given.world)?
+    let basis = given.world.basis()
+    let nothing = content.names.buildings.Buildings.default()
+    let ways = map.cards.ways_of(given.world)?
+    let hour = RaidHour { raids, buildings: buildings_of(basis, nothing), equipment: basis.names.equipment, ways, given: cards.triggers()?, frame: cards.frame() }
+    let rules = TipRules.read(basis.rules)
+    let own = RaidDesk { desk: cards, hour, rules, ours: cards.ours() }
+    if hour.given.world.core_gap(mut pen.e.notes) is .Some(gap) { fail refused(gap.message) }
+    let found: Option<record.tables.domains.projects.RaidRow> = cards.maybe(key)?
+    let .Some(raid) = found else { return .Gone("the raid is not there") }
+    if stays_away(raid, own.ours, is_report) is .Some(why) { return .Gone(why) }
+    let target: record.tables.domains.projects.RaidTargetRow = cards.row(key, "the raid has no RaidTargets row")?
+    let place: u64 = 0
+    match hour.raid_type(mut pen.e, target.raid_type)? { .Known(at) => place = at.to_u64(), .Uncertain(at) => fail refused("raid type ${raids.catalog.uncertain[at.to_u64()].name} is refused") }
+    let sheet = RaidSheet { own, desk, raid, scope: target.scope(), kind: own.types()[place] }
+    if is_report { sheet.write_report(mut out, mut speech, mut pen) } else { sheet.write_state(mut out, mut pen) }
+    .Shown
+}
+/// Why the game would not show the window at this hour. It shows the first only to the country that raids, and a report of none that was cancelled.
+fn stays_away(raid: record.tables.domains.projects.RaidRow, ours: u32, is_report: bool) -> Option<str> {
+    if !is_report { return if raid.parent_slot == ours { .None } else { .Some("the raid is not one of the viewing country") } }
+    if raid.phase != ENDED { return .Some("the raid has not ended") }
+    if raid.outcome == game.values.raids.OUTCOME_CANCELED { .Some("the raid was cancelled, and the game reports none that was") } else { .None }
+}
+
+/// What both windows are written with. It holds only views: copy it freely.
+@derive(Copy)
+struct RaidSheet {
+    own: RaidDesk
+    desk: map.windows.land_combat.host.Desk
+    raid: view record.tables.domains.projects.RaidRow
+    scope: record.tables.domains.projects.RaidScope
+    kind: view content.raids.RaidType
+}
+
+/// Why something is missing, with the window's part before it.
+priv fn named(path: str, why: str) -> str { "Raid window: $path is hidden: $why." }
+/// Puts a text into the window, if all that stands in it can be drawn.
+fn RaidSheet.text(sheet: RaidSheet, mut out: map.windows.land_combat.host.Bindings, path: str, told: Result<str, content.Refused>) {
+    let shown: Result<str, content.Refused> = match told { .Ok(text) => try sheet.drawable(text), .Err(refusal) => .Err(refused(refusal.why)) }
+    out.bind(path, .Text((move shown).map_err({ move refusal => refused(named(path, refusal.why)) })))
+}
+/// The text as the window can draw it: a country's flag goes by its picture and not by the country's tag.
+priv fn RaidSheet.drawable(sheet: RaidSheet, text: str) -> str fails { content.Refused } {
+    let out = ""
+    for (tag, rest) in tagged_parts(text) {
+        if !tag.is_empty() {
+            out.push(map.windows.land_combat.host.flag_in_text(sheet.flag_key(tag)?))
+            if !rest.starts_with(" ") { out.push(" ") }
+        }
+        out.push(sheet.desk.words.checked(rest)?)
+    }
+    out
+}
+priv fn RaidSheet.flag_key(sheet: RaidSheet, tag: str) -> str fails { content.Refused } {
+    let countries: Vec<record.tables.domains.world.CountryRow> = sheet.own.desk.all()?
+    let .Some(at) = countries.find_index({ row => row.tag.view_of() == std.bytes.of_str(tag) }) else { fail content.Refused { why: "country $tag is not in the recording" } }
+    let raws = sheet.desk.links.raws_of(countries[at].canonical_slot)
+    if raws.is_empty() { fail content.Refused { why: "country $tag has no CountryLinks row" } }
+    sheet.desk.flags.key(raws[0])?
+}
+/// The parts of a text, each behind the tag of the flag that stands before it. The first one has none.
+fn tagged_parts(text: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for part in text.split("\u{12}") {
+        if out.is_empty() { out.push(("", part.clone())) } else if part.len() < 3 { out.push(("", part.clone())) } else { out.push((part[..3].clone(), part[3..].clone())) }
+    }
+    out
+}
+/// Says that the recording has nothing for it, and tells the report what is missing.
+fn RaidSheet.missing(_sheet: RaidSheet, mut out: map.windows.land_combat.host.Bindings, path: str, what: str) {
+    out.values.set_text(path, NOT_RECORDED)
+    out.refuse("Raid window: $what is not recorded.")
+}
+/// Puts a picture into the window, or leaves its place empty with the reason.
+fn RaidSheet.picture(_sheet: RaidSheet, mut out: map.windows.land_combat.host.Bindings, path: str, told: Result<Option<str>, content.Refused>) {
+    match told {
+        .Ok(.Some(sprite)) => out.bind(path, .Sprite(.Ok(sprite.clone())))
+        .Ok(.None) => out.values.hide(path)
+        .Err(refusal) => out.bind(path, .Sprite(.Err(refused(named(path, refusal.why)))))
+    }
+}
+/// A hover for each of these elements. What cannot be told goes to the report.
+fn RaidSheet.hover(sheet: RaidSheet, mut out: map.windows.land_combat.host.Bindings, paths: [str], text: Result<str, content.Refused>) { sheet.hover_with(mut out, paths, text, "") }
+/// The same with a longer text that comes later.
+fn RaidSheet.hover_with(sheet: RaidSheet, mut out: map.windows.land_combat.host.Bindings, paths: [str], text: Result<str, content.Refused>, later: str) {
+    match text {
+        .Ok(own) => for path in paths { out.bind_hover(path, try sheet.desk.words.checked(own), try sheet.desk.words.checked(later)) }
+        .Err(refusal) => {
+            out.refuse("Raid window: the hover of ${paths[0]}: ${refusal.why}.")
+            out.values.refuse_hovers(paths)
+        }
+    }
+}
+
+// What both have
+
+/// The names under which the game looks for a picture that a script names: with the country's tag before it, then as it is.
+fn sprite_names(name: str, tag: Option<str>) -> Vec<str> {
+    let head = if name.starts_with("GFX_") { "" } else { "GFX_" }
+    if tag is .Some(own) { ["$head${own}_$name", "$head$name"] } else { ["$head$name"] }
+}
+priv fn RaidSheet.sprite_of(sheet: RaidSheet, name: str, country: Option<u32>, instead: str) -> str {
+    let tag: Option<str> = if country is .Some(slot) { (try sheet.own.tag_of(slot, "")).ok() } else { .None }
+    for own in sprite_names(name, tag) { if sheet.desk.has_sprite(own) { return own.clone() } }
+    // Asked for, so that a window that opens waits for it.
+    let _ = sheet.desk.has_sprite(instead)
+    instead.clone()
+}
+priv const PLAINS: str = "GFX_raids_terrain_plains"
+priv const NO_TARGET_PICTURE: str = "GFX_other_target_icon"
+
+/// The pictures of the terrain, of the unit and of the target. `is_hit`: the target is shown as the raid has left it.
+fn RaidSheet.write_pictures(sheet: RaidSheet, mut out: map.windows.land_combat.host.Bindings, mut pen: RaidPen, is_hit: bool) {
+    let shown: view content.raids.shown.Definition = sheet.kind.shown
+    if shown.refused is .Some(why) { out.refuse("Raid window: the files of raid type ${sheet.kind.name}: $why.") }
+    let country = (try sheet.own.hour.target_country(mut pen.e, sheet.scope)).ok() ?? .None
+    match (try sheet.terrain_name(mut pen, shown.terrain)) {
+        .Ok(name) => sheet.picture(mut out, "terrain_picture", .Ok(.Some(sheet.sprite_of(name, country, PLAINS))))
+        .Err(refusal) => sheet.picture(mut out, "terrain_picture", .Err(refusal))
+    }
+    let target = if shown.target.is_empty() { NO_TARGET_PICTURE.clone() } else { sheet.sprite_of(shown.target, country, UNKNOWN_GLYPH) }
+    let _ = sheet.desk.has_sprite(target)
+    sheet.picture(mut out, "target_picture", .Ok(.Some(target)))
+    out.values.set_frame("target_picture", if is_hit { 1 } else { 0 })
+    let unit = try sheet.unit_picture(mut pen, mut out.designs, shown.unit)
+    sheet.picture(mut out, "unit_picture", unit)
+}
+priv fn RaidSheet.terrain_name(sheet: RaidSheet, mut pen: RaidPen, authored: str) -> str fails { content.Refused } {
+    if !authored.is_empty() { return authored.clone() }
+    let .Some(province) = sheet.shown_province()? else { return PLAINS.clone() }
+    "GFX_raids_terrain_${sheet.own.terrain_key(province)?}"
+}
+/// The province whose terrain stands for the target's: its own, that of its building or of the captured leader, or the most important one of its state.
+priv fn RaidSheet.shown_province(sheet: RaidSheet) -> Option<u32> fails { content.Refused } {
+    let scope = sheet.scope
+    if scope.province != 0 { return .Some(scope.province) }
+    if scope.building_type != 0 && scope.building_flags & 1 != 0 && scope.building_location != 0 { return .Some(scope.building_location) }
+    if scope.leader_province != 0 { return .Some(scope.leader_province) }
+    let .Some(state) = sheet.own.state_of(scope)? else { return .None }
+    let provinces = sheet.own.hour.state_order(state)?
+    let points: Vec<i32> = []
+    for province in provinces {
+        let .Some(row) = sheet.own.hour.province_row(province) else { fail content.Refused { why: "province $province is not recorded" } }
+        points.push(row.victory_points)
+    }
+    let at = best_place(points)
+    if at < provinces.len() { .Some(provinces[at]) } else { .None }
+}
+/// The first of those with the most victory points. Without any the first province.
+fn best_place(points: [i32]) -> u64 {
+    let (best, most) = (0u64, 0i32)
+    for at in 0..points.len() {
+        if points[at] <= most { continue }
+        best = at
+        most = points[at]
+    }
+    best
+}
+
+/// The picture of the unit: the one that the script names, the symbol of the division's template, or that of the design of most planes in the wing. None: the unit is not there any more.
+priv fn RaidSheet.unit_picture(sheet: RaidSheet, mut pen: RaidPen, mut lacking: Vec<facts.kit.DesignPicture>, authored: str) -> Option<str> fails { content.Refused } {
+    let (raid, desk) = (sheet.raid, sheet.own.desk)
+    if !authored.is_empty() { return .Some(sheet.sprite_of(authored, .Some(raid.parent_slot), UNKNOWN_GLYPH)) }
+    if raid.unit != 0 {
+        let found: Option<record.tables.domains.land.DivisionRow> = desk.maybe(raid.unit)?
+        if found is .Some(division) {
+            let icon = desk.template_icon(division.template)?
+            if map.base.custom_icon_index(map.base.counter_custom_icon(icon.custom_icon, icon.custom_icon_nato, sheet.desk.asked.nato)) is .Some(index) {
+                let symbol = "GFX_div_templ_${index}_large"
+                if sheet.desk.has_sprite(symbol) { return .Some(symbol) }
+            }
+            let sprite = "GFX_unit_${std.text.from_utf8_lossy(icon.priority_unit_name)}_icon_medium"
+            return if sheet.desk.has_sprite(sprite) { .Some(sprite) } else { .None }
+        }
+    }
+    if raid.air_wing == 0 { return .None }
+    let planes: Vec<record.tables.domains.air.WingEquipmentRow> = map.cards.told(try desk.frame().between(record.file.Key { high: raid.air_wing >> 32, low: raid.air_wing << 32 }, record.file.Key { high: raid.air_wing >> 32, low: raid.air_wing << 32 | 0xffff_ffff }))?
+    let .Some(design) = map.reads.air.primary_variant(planes, raid.air_wing) else { return .None }
+    let variant: record.tables.domains.economy.VariantDefinitionRow = desk.row(design, "the wing's design has no VariantDefinitions row")?
+    let key = sheet.own.hour.spelling(mut pen.e, variant.equipment_token, "equipment")?
+    sheet.desk.design_picture(mut lacking, variant, key)?
+}
+
+/// The names of the target and of the unit under their pictures.
+fn RaidSheet.write_names(sheet: RaidSheet, mut out: map.windows.land_combat.host.Bindings, mut pen: RaidPen, target: str, unit: str) {
+    sheet.text(mut out, target, try sheet.target_text(mut pen))
+    sheet.text(mut out, unit, try sheet.unit_text())
+}
+priv fn RaidSheet.target_text(sheet: RaidSheet, mut pen: RaidPen) -> str fails { content.Refused } {
+    let name = sheet.own.target_name(mut pen, sheet.scope, .Some(sheet.kind))?
+    sheet.own.say("raid_inst_target_desc", [("NAME", .Text(name))])?
+}
+fn RaidSheet.unit_text(sheet: RaidSheet) -> str fails { content.Refused } {
+    if sheet.raid.phase != ENDED { return sheet.own.names_of(sheet.raid)?.description(sheet.own)? }
+    let name = sheet.unit_now()?
+    sheet.own.say("raid_inst_unit_desc", [("NAME", .Text(name))])?
+}
+/// The recorder keeps the names of a raid's unit only until the raid ends. Afterwards the unit itself tells its name, as in the game, and one that is gone has none.
+priv fn RaidSheet.unit_now(sheet: RaidSheet) -> str fails { content.Refused } {
+    let (raid, desk) = (sheet.raid, sheet.own.desk)
+    if raid.unit != 0 {
+        let found: Option<record.tables.domains.land.DivisionStatusRow> = desk.maybe(raid.unit)?
+        if found is .Some(status) { return script.texts.units.army_name(status.division, status.name, status.naming, desk.words(), .None)? }
+    }
+    if raid.air_wing == 0 { return "" }
+    let found: Option<record.tables.domains.air.AirWingRow> = desk.maybe(raid.air_wing)?
+    let .Some(wing) = found else { return "" }
+    match wing.name {
+        .Value(.Some(bytes)) => desk.stored(bytes, "raid wing name")?
+        .Value(.None) => fail refused("AirWings stored wing name unavailable: guarded read or name arena refusal")
+        .NotRecorded => fail refused("raid wing name was not recorded")
+    }
+}
+/// The kind of raid as a line of its own.
+fn RaidSheet.type_text(sheet: RaidSheet) -> str fails { content.Refused } {
+    let name = sheet.own.type_name(sheet.kind)?
+    sheet.own.say("raid_inst_type_desc", [("NAME", .Text(name))])?
+}

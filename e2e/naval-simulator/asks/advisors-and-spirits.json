@@ -1,0 +1,26 @@
+{
+ "about": "Advisors and country spirits count from a start of the game and from a recording, there as strong as they were, and a design keeps the bonuses it was drawn up with",
+ "from": ["#2060 naval_simulator.rs advisors_and_country_spirits_count_from_a_start_and_from_a_recording"],
+ "recordings": {"navy": "navy"},
+ "stack": "navy",
+ "steps": [
+  {"fresh": "profile"},
+  {"settings": "$(changed(defaults.settings, 'folders.game', native(game)))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(user))"}},
+  [["simulator", "setup", "ZZA:1936 vs ZZB:1936", "--recording", "$(navy)", "--data", "$(run)/profile"],
+    "start = it.held.Battle.sides[0].nations[0]",
+    "'zz_harbour_master' in start.ideas",
+    "start.bonuses == {'zz_sea_spirit': {'naval_hit_chance': 15000, 'naval_defense_factor': 5000}}"],
+  [["simulator", "setup", "battle 0", "--recording", "$(navy)", "--data", "$(run)/profile"],
+    "recorded = it.held.Battle.sides[0].nations[0]",
+    "recorded.bonuses == {'zz_sea_spirit': {'naval_hit_chance': 20000, 'naval_defense_factor': 5000}, 'zz_harbour_master': {'naval_damage_factor': 25000}}",
+    "recorded.ideas == []",
+    "one(recorded.designs, name='Anvil').apart == {'build_cost_ic': 20000}",
+    "one(recorded.designs, name='Picket').apart is None"],
+  [["simulator", "run", "ZZA:1936 vs ZZB:1936", "--recording", "$(navy)", "--data", "$(run)/profile"],
+    "terms = it.report.sides[0].classes[0].terms",
+    "gives = lambda bonus, source: [held[2] for term in terms if term.key == bonus for held in term.sources if held[1] == source][:1]",
+    "gives('naval_damage_factor', 'zz_harbour_master') == [11000]",
+    "gives('naval_hit_chance', 'zz_sea_spirit') == [15000]"]
+ ]
+}

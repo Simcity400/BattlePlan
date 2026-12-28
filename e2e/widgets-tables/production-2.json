@@ -1,0 +1,27 @@
+{
+ "about": "The tables about production, each alone on a page: as a tile, expanded, and expanded at another hour",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "60801000", "--timeout", "600"],
+  ["app", "page", "--new", "ships-produced country", "--no-settle"],
+  ["app", "page", "ships-produced country", "--add", "ships-produced/country", "--timeout", "120"],
+  {"keep": "ships-produced-country-tile"},
+  ["app", "widget", "Ships Produced", "--expand", "--timeout", "120"],
+  {"keep": "ships-produced-country-expanded"},
+  ["app", "playback", "--seek", "60820000", "--timeout", "120"],
+  {"keep": "ships-produced-country-later"},
+  ["app", "widget", "Ships Produced", "--restore", "--timeout", "120"],
+  ["app", "playback", "--seek", "60801000", "--timeout", "120"],
+  ["app", "page", "--new", "ships-produced table", "--no-settle"],
+  ["app", "page", "ships-produced table", "--add", "ships-produced/table", "--timeout", "120"],
+  {"keep": "ships-produced-table-tile"},
+  ["app", "widget", "Ships Produced", "--expand", "--timeout", "120"],
+  {"keep": "ships-produced-table-expanded"},
+  ["app", "playback", "--seek", "60820000", "--timeout", "120"],
+  {"keep": "ships-produced-table-later"},
+  ["app", "widget", "Ships Produced", "--restore", "--timeout", "120"],
+  ["app", "playback", "--seek", "60801000", "--timeout", "120"]
+ ]
+}

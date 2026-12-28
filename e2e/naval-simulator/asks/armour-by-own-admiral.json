@@ -1,0 +1,32 @@
+{
+ "about": "A ship's armour follows its own admiral and not the battle's commander",
+ "from": ["#2060 naval_simulator.rs a_ships_armour_follows_its_own_admiral_and_not_the_battles_commander"],
+ "recordings": {"navy": "navy"},
+ "stack": "navy",
+ "steps": [
+  {"fresh": "profile"},
+  {"settings": "$(changed(defaults.settings, 'folders.game', native(game)))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(user))"}},
+  {"check": [
+    "designs = read_json(repository + '/e2e/naval-simulator/battles/designs.json')",
+    "kinds = [design.name for design in designs]",
+    "fleet = lambda tag, mission, risk, ships: {'nations': [{'tag': tag, 'technologies': ['zz_shipwrights'], 'designs': designs, 'forces': [{'name': tag + ' Line', 'mission': mission, 'risk': risk, 'ships': [{'design': kinds.index(name), 'count': count} for name, count in ships.items()]}]}]}",
+    "battle = lambda own, rival, opening: {'name': '', 'sides': [own, rival], 'conditions': {'terrain': 'zz_deeps', 'month': 6, 'day': 12, 'start_hour': 7, 'sunrise': 5, 'sunset': 20, 'opening': opening}}",
+    "versus = lambda own, rival: battle(fleet('ZZA', 'StrikeForce', 'AlwaysEngage', own), fleet('ZZB', 'StrikeForce', 'AlwaysEngage', rival), 'InBattle')",
+    "altered = lambda held, changes: ([held] + [held := changed(held, path, new) for path, new in changes.items()])[-1]",
+    "admiral = lambda level, defence: {'name': 'Level ' + str(level), 'level': level, 'attack': 0, 'defence': defence, 'maneuvering': 0, 'coordination': 0}",
+    "plain = versus({'Anvil': 3}, {'Picket': 1})",
+    "line = plain['sides'][1]['nations'][0]['forces'][0]",
+    "under = lambda own: altered(plain, {'sides.1.commander': admiral(3, 3), 'sides.1.nations.0.bonuses': {'own_bonuses': {'naval_defense_factor': 4000}}, 'sides.1.nations.0.forces': [line, {**line, 'ships': [{'design': kinds.index('Anvil'), 'count': 6}], 'admiral': own}]})",
+    "cases = {'led': under(admiral(3, 3)), 'elsewhere': under(admiral(1, 0))}",
+    "fights = {}"]},
+  {"for": "case", "in": "$(list(cases))", "do": [
+    {"write": "$(run)/battles/$(case).json", "json": "$(cases[case])"},
+    [["simulator", "run", "$(run)/battles/$(case).json", "--full", "--recording", "$(navy)", "--data", "$(run)/profile"],
+      "it.report.problems == []",
+      "fights = {**fights, case: it.report}"]]},
+  {"check": [
+    "struck = lambda case: sum(one(fights[case].sides[1].classes, role='Capital').received[:2])",
+    "struck('led') > 0 and struck('elsewhere') > struck('led') * 1.15"]}
+ ]
+}

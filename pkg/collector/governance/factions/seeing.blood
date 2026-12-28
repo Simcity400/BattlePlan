@@ -1,0 +1,169 @@
+/// What the hooks of `faction_goals` and `faction_companions` tell the reader (Rust: `faction_goal_changes.rs`, `faction_companion_changes.rs`, and the writing half of `faction_accounts/mirror.rs` and `faction_pools.rs`).
+///
+/// **What can be read again is only named.** The functions that change goals, rules, programmes, lists and advisers touch a watch, and the reader reads that object behind the gate.
+///
+/// **What passes by is told.** The game works a member's share, place and power projection out from numbers that are gone afterwards, and the recording keeps those numbers. Each hook copies what stands in the registers into one
+/// event and works nothing out; whose account it is, and what follows from it, is played by the reader (`accounts.blood`, `pools.blood`). The up to seven numbers behind a power projection stay on the thread until the
+/// function that stores a term comes by, so a term costs one event and not three.
+///
+/// **Waiting at the gate.** Every function that changes something is a writer. The places in the middle of a function look and nothing more: some of them lie in loops that the game deals out among its threads, where `INSIDE` would
+/// end the recording. They run within the hourly update, and no capture begins before that is over; and they touch no watch but tell an event, also where only an object is to be named (`Goals`, `Unlocks`).
+namespace collector.governance.factions
+
+/// What an event is about: the lowest byte of its first number. Whoever is named by an address is known to the reader, or else it is nobody of ours.
+///
+/// | | first, above that byte | second | third | fourth | fifth |
+/// |---|---|---|---|---|---|
+/// | `Goals` | | status of the goals | | | |
+/// | `Unlocks` | | faction | | | |
+/// | `Set`, `Added` | which `Amount`; above 32 bits the kind of influence | account | value | | |
+/// | `Passive` | | account | what a day adds | | |
+/// | `InfluenceShare`, `ProjectionShare` | | account | its part | the whole | |
+/// | `NoShare` | | account | | | |
+/// | `Term` | `IS_WHOLE`; above 32 bits which term | account | value | first number behind it | second |
+/// | `RankInput` | above 32 bits its place in the list | country | its part | | |
+/// | `Ranked` | | account | rank | | |
+/// | `Begins` | which `Phase` | faction | how many members, or less than 0 | | |
+/// | `Ends`, `Passed` | which `Phase` | faction | | | |
+/// | `Total`, `Awarded` | which total | faction | value | | |
+@derive(Copy, Eq, std.arena.Ordinal)
+enum What { Goals, Unlocks, Set, Added, Passive, InfluenceShare, ProjectionShare, NoShare, Term, RankInput, Ranked, Begins, Ends, Passed, Total, Awarded }
+/// What an account holds.
+@derive(Copy, Eq, std.arena.Ordinal)
+enum Amount { Initiative, Contribution, FirstGain, SecondGain, PreviousScore, Influence }
+/// The functions that work something out for all members of a faction, by the places of their numbers in `Pool.phases`.
+@derive(Copy, Eq, std.arena.Ordinal)
+enum Phase { Influence, Rank, Projection, InfluenceShare }
+
+/// Of a faction's totals, by their places.
+const PROJECTION: u64 = 0
+const INFLUENCE: u64 = 1
+const EFFECTS: u64 = 2
+
+/// The numbers behind a term were all there.
+const IS_WHOLE: u64 = 1 << 8
+
+@inline
+fn head(what: What, detail: u64) -> u64 { std.arena.Ordinal.index(what) | detail << 8 }
+/// The game leaves something behind in the upper half of a register that it uses for 32 bits.
+@inline
+fn above(word: u64) -> u64 { word.to_u32().to_u64() << 32 }
+fn told(hook: u32, fields: [u64; 6]) -> bool needs { collector.core.Words } {
+    collector.core.tell_event(hook, fields)
+    true
+}
+
+fn named(what: What, address: u64) -> [u64; 6] { [head(what, 0), address, 0, 0, 0, 0] }
+fn amount_seen(what: What, amount: Amount, account: u64, value: u64) -> [u64; 6] { [head(what, std.arena.Ordinal.index(amount)), account, value, 0, 0, 0] }
+fn influence_seen(what: What, account: u64, kind: u64, value: u64) -> [u64; 6] { [head(what, std.arena.Ordinal.index<Amount>(.Influence)) | above(kind), account, value, 0, 0, 0] }
+fn total_seen(what: What, faction: u64, total: u64, value: u64) -> [u64; 6] { [head(what, total), faction, value, 0, 0, 0] }
+
+/// What a member has of the whole. The whole lies in memory, and somebody else may change it as soon as the game goes on.
+fn share_seen(what: What, account: u64, part: u64, whole: Option<i64>) -> [u64; 6] {
+    let .Some(all) = whole else { return named(.NoShare, account) }
+    [head(what, 0), account, part, all.to_u64(), 0, 0]
+}
+/// A number whose address stands somewhere.
+fn number_behind(place: u64) -> Option<i64> needs { engine.memory.Memory } { engine.memory.read<i64>(engine.memory.read<u64>(place)?) }
+
+fn phase_begins(phase: Phase, faction: u64) -> [u64; 6] needs { engine.memory.Memory } {
+    let count = engine.memory.read<i32>(faction.wrapping_add(engine.country.Faction.MEMBER_COUNT.offset)) ?? -1
+    [head(.Begins, std.arena.Ordinal.index(phase)), faction, count.to_i64().to_u64(), 0, 0, 0]
+}
+fn phase_seen(what: What, phase: Phase, faction: u64) -> [u64; 6] { [head(what, std.arena.Ordinal.index(phase)), faction, 0, 0, 0, 0] }
+
+/// The numbers that a power projection is worked out from, in the order of the recording. Two each belong to the first, the third and the fourth term, and one to the second.
+@derive(Copy, Eq)
+enum Operand { Resource, Factories, Equipment, HeavyShips, OtherShips, CombatPlanes, OtherPlanes }
+/// The bits of a term's numbers in `FactionOperands`.
+priv const FIRST_TERM: u64 = 1 | 2
+priv const SECOND_TERM: u64 = 4
+priv const THIRD_TERM: u64 = 8 | 16
+priv const FOURTH_TERM: u64 = 32 | 64
+priv const LOW: u64 = 0xffff_ffff
+
+/// Keeps one of them on the thread. The first of a term begins that term anew.
+fn keep_operand(operand: Operand, value: u64) needs { collector.slots.Native } {
+    let has = collector.slots.Local.FactionOperands.load()
+    match operand {
+        .Resource => {
+            collector.slots.Local.FactionResource.store(value)
+            has = has & ~FIRST_TERM | 1
+        }
+        .Factories => {
+            collector.slots.Local.FactionFactories.store(value)
+            has |= 2
+        }
+        .Equipment => {
+            collector.slots.Local.FactionEquipment.store(value)
+            has |= 4
+        }
+        .HeavyShips => {
+            collector.slots.Local.FactionShips.store(value & LOW)
+            has = has & ~THIRD_TERM | 8
+        }
+        .OtherShips => {
+            collector.slots.Local.FactionShips.store(collector.slots.Local.FactionShips.load() & LOW | above(value))
+            has |= 16
+        }
+        .CombatPlanes => {
+            collector.slots.Local.FactionPlanes.store(value & LOW)
+            has = has & ~FOURTH_TERM | 32
+        }
+        .OtherPlanes => {
+            collector.slots.Local.FactionPlanes.store(collector.slots.Local.FactionPlanes.load() & LOW | above(value))
+            has |= 64
+        }
+    }
+    collector.slots.Local.FactionOperands.store(has)
+}
+/// The function answers where the sum of resources and factories lies.
+fn keep_factories(sum: Option<i64>) needs { collector.slots.Native } {
+    let has = collector.slots.Local.FactionOperands.load()
+    if sum is .Some(all) && has & 1 != 0 {
+        let resources = std.num.max(collector.slots.Local.FactionResource.load().to_i64() / 100_000, 0)
+        return keep_operand(.Factories, all.wrapping_sub(resources).to_u64())
+    }
+    collector.slots.Local.FactionOperands.store(has & ~2)
+}
+priv fn signed(word: u64) -> u64 { word.to_u32().to_i32().to_i64().to_u64() }
+
+/// A term is about to be stored, and its numbers are used up.
+fn term_seen(account: u64, term: u64, value: u64) -> [u64; 6] needs { collector.slots.Native } {
+    let which = term.to_u32()
+    let bits: u64 = 0
+    let (first, second): (u64, u64) = (0, 0)
+    if which == 0 {
+        bits = FIRST_TERM
+        first = collector.slots.Local.FactionResource.load()
+        second = collector.slots.Local.FactionFactories.load()
+    } else if which == 1 {
+        bits = SECOND_TERM
+        first = collector.slots.Local.FactionEquipment.load()
+    } else if which == 2 {
+        bits = THIRD_TERM
+        let ships = collector.slots.Local.FactionShips.load()
+        first = signed(ships)
+        second = signed(ships >> 32)
+    } else if which == 3 {
+        bits = FOURTH_TERM
+        let planes = collector.slots.Local.FactionPlanes.load()
+        first = signed(planes)
+        second = signed(planes >> 32)
+    }
+    let has = collector.slots.Local.FactionOperands.load()
+    collector.slots.Local.FactionOperands.store(has & ~bits)
+    let whole = if bits != 0 && has & bits == bits { IS_WHOLE } else { 0 }
+    [head(.Term, 0) | whole | above(term), account, value, first, second, 0]
+}
+
+/// The place of an adviser with this number. `.None` when the list can't be read.
+fn slot_at(status: u64, number: u64) -> Option<u64> needs { engine.memory.Memory } {
+    let first = engine.memory.read<u64>(status.wrapping_add(engine.politics.FactionUpgradeStatus.SLOTS.offset))?
+    .Some(first.wrapping_add(number.to_u32().to_u64() * engine.politics.FactionUpgradeStatus.SLOT_STRIDE))
+}
+/// Whether a goal is as far as the game is about to say. `progress` is the address by which its progress is known.
+fn is_as_far(progress: u64, now: u64) -> bool needs { engine.memory.Memory } {
+    let place = progress.wrapping_add(engine.country.FactionGoalStatus.GOAL_PROGRESS.offset - engine.country.FactionGoalStatus.GOAL_PROGRESS_STATUS.offset)
+    engine.memory.read<i64>(place) == .Some(now.to_i64())
+}

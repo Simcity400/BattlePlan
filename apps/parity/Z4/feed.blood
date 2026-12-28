@@ -1,0 +1,87 @@
+/// The events of a recorded hour of the feed, each with its words in place of where they lie.
+namespace parity_z4
+
+/// Why two feeds don't tell the same, or nothing. The instance of a decision and that of a country's coming event are numbers that the recorder gives out itself, each kind from 1 on: only what they tie together has to be the same. Any other
+/// instance is the game's own.
+priv fn other_event(ours: record.tables.domains.events.EventFeedHistoryRow, theirs: record.tables.domains.events.EventFeedHistoryRow) -> Option<str> fails { record.Invalid } {
+    if ours.events.list.len() != theirs.events.list.len() { return .Some("${ours.events.list.len()} events here, ${theirs.events.list.len()} there") }
+    let (decisions, coming) = (no_pairs(), no_pairs())
+    for i in 0..ours.events.list.len() {
+        let (mine, other) = (ours.events.list[i], theirs.events.list[i])
+        let (here, there) = (told_event(ours, mine)?, told_event(theirs, other)?)
+        if mine.sequence != other.sequence || here != there { return .Some("event ${mine.sequence} here $here, event ${other.sequence} there $there") }
+        let (own, their) = (instance_of(mine), instance_of(other))
+        let is_tied = own == their
+        if own is .Some(first) && their is .Some(second) {
+            match numbered(mine) {
+                .Decision => { is_tied = decisions.stand_for(first.to_i64(), second.to_i64()) }
+                .Coming => { is_tied = coming.stand_for(first.to_i64(), second.to_i64()) }
+                .Game => {}
+            }
+        }
+        if !is_tied { return .Some("event ${mine.sequence} is of ${told_number(own)} here and of ${told_number(their)} there, which stand for others elsewhere: $here") }
+    }
+    .None
+}
+priv fn instance_of(event: record.tables.domains.events.EventFeedEvent) -> Option<u32> { if event.script is .Some(script) { script.instance } else { .None } }
+
+/// Who gave an instance its number.
+priv enum Numbered { Decision, Coming, Game }
+priv fn numbered(event: record.tables.domains.events.EventFeedEvent) -> Numbered {
+    let .Some(script) = event.script else { return .Game }
+    let .Some(change) = script.change else { return .Game }
+    match change {
+        .Decision(_) => .Decision
+        .DelayedBaseline | .DelayedStored { .. } | .DelayedReady | .DelayedEmpty | .DelayedAdvance { .. } | .DelayedRemoved { .. } | .DelayedRefused => .Coming
+        _ => .Game
+    }
+}
+
+/// Everything an event says but its number and its instance. Its words and scopes stand in it, so it doesn't matter where the row keeps them.
+priv fn told_event(row: record.tables.domains.events.EventFeedHistoryRow, event: record.tables.domains.events.EventFeedEvent) -> str fails { record.Invalid } {
+    let cause = "-"
+    if event.cause is .Value(known) {
+        cause = "${known.route.code()} ${known.within.code()} ${told_wide(known.conference)} ${told_number(known.state)} ${if known.ally is .Some(ally) { told_country(ally) } else { "-" }} ${told_number(known.reason)} ${known.flags}"
+    }
+    let text = "${row.hour_of(event)} ${std.arena.Ordinal.index(event.source)} ${told_country(event.actor)} ${told_country(event.target)} $cause"
+    let .Some(script) = event.script else { return text }
+    let identity = if script.native_event is .Some(known) { known.text() } else { "-" }
+    let change = if script.change is .Some(known) { told_change(known) } else { "-" }
+    text.push(" $identity ${told_signed(script.option)} ${told_number(script.country_target)} ${told_signed(script.numeric_target)} $change ${told_signed(script.lifecycle)} ${told_signed(script.days)}")
+    text.push(" ${script.token_unrecorded} ${script.scope_unrecorded} '${std.text.from_utf8_lossy(row.token(script))}'")
+    for at in script.scope_start..script.scope_start + script.scope_len {
+        let scope = std.bytes.Bytes.new()
+        record.rows.Value.put(row.script_scopes[at.to_u64()], mut scope)?
+        text.push(" ${told_bytes(scope.view_of())}")
+    }
+    text
+}
+priv fn told_country(country: record.tables.domains.events.EventFeedCountry) -> str { "${country.reference}/${country.id}/${country.instance}" }
+priv fn told_number(number: Option<u32>) -> str { if number is .Some(known) { "$known" } else { "-" } }
+priv fn told_wide(number: Option<u64>) -> str { if number is .Some(known) { "$known" } else { "-" } }
+priv fn told_signed(number: Option<i32>) -> str { if number is .Some(known) { "$known" } else { "-" } }
+priv fn told_bytes(bytes: [u8]) -> str {
+    let text = ""
+    for byte in bytes { text.push(std.text.fmt_hex_u64(byte.to_u64(), 2)) }
+    text
+}
+priv fn told_change(change: record.tables.domains.events.EventFeedScriptChange) -> str {
+    match change {
+        .Decision(made) => "decision ${std.arena.Ordinal.index(made.operation)} ${made.container} ${made.flags} ${made.ordinal} ${if made.political_power is .Some(power) { "$power" } else { "-" }}"
+        .PendingBaseline => "pending baseline"
+        .PendingStored { due_hour } => "pending stored $due_hour"
+        .PendingReady => "pending ready"
+        .PendingRemoved => "pending removed"
+        .FiredBaseline => "fired baseline"
+        .FiredMember => "fired member"
+        .FiredRemoved => "fired removed"
+        .FiredReady => "fired ready"
+        .DelayedBaseline => "delayed baseline"
+        .DelayedStored { remaining } => "delayed stored $remaining"
+        .DelayedReady => "delayed ready"
+        .DelayedEmpty => "delayed empty"
+        .DelayedAdvance { count, finished } => "delayed advance $count $finished"
+        .DelayedRemoved { iteration, visited } => "delayed removed $iteration $visited"
+        .DelayedRefused => "delayed refused"
+    }
+}

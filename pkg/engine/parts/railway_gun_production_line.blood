@@ -1,0 +1,6 @@
+namespace engine.parts
+
+@derive(Copy)
+pub struct RailwayGunProductionLine {}
+
+pub const RailwayGunProductionLine.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29f8800 }

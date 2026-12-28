@@ -1,0 +1,238 @@
+/// `named RECORDING HISTORY HOURS OUT GAME USER CACHE DATASET ..`: the replies of some datasets as `replies.blood` writes them, told by
+/// `campaign.content.Recorded`: in one history (`-`: the one that the app opens), with the files that the recording carries and the installed game. DATASET is `NAME` or `NAME[CHOICES]`.
+namespace parity_charts
+
+/// What is asked with the names of the game: replies of datasets, written to a folder, every row of logs with its names, or views, drawn as
+/// `every` draws them.
+priv enum Asked { Replies { hours: Vec<(u32, i32)>, out: str, datasets: Vec<facts.all.Dataset>, is_whole: bool, is_early: bool }, Whole { hours: Vec<(u32, i32)>, datasets: Vec<facts.all.Dataset> }, Views { tag: str, share: Share }, Waits { hours: Vec<(u32, i32)>, datasets: Vec<facts.all.Dataset> }, Parts { tag: str, share: Share } }
+fn drawn_named(path: str, history: str, tag: str, places: content.layers.ResolveOptions, share: Share) needs { campaign.content.Reading, std.sys.Fs, record.file.Reading, std.tasks.Tasks, std.sys.Stdio, std.sys.Clock } fails { Failed } {
+    with_the_game(path, history, places, .Views { tag: tag.clone(), share })?
+}
+/// Which parts of the content the names of each dataset ask for, and of each view with the datasets that it rests on, at two hours: everything is read only when somebody has asked for it.
+fn parts_asked(path: str, history: str, tag: str, places: content.layers.ResolveOptions, share: Share) needs { campaign.content.Reading, std.sys.Fs, record.file.Reading, std.tasks.Tasks, std.sys.Stdio, std.sys.Clock } fails { Failed } {
+    with_the_game(path, history, places, .Parts { tag: tag.clone(), share })?
+}
+/// The same as `named`, and of logs as `rows`, but told while the game's scripts are still being read, as a page is that somebody opens at once (parity/names-early.py).
+fn named_early(path: str, history: str, hours: str, out: str, places: content.layers.ResolveOptions, names: [str]) needs { campaign.content.Reading, std.sys.Fs, record.file.Reading, std.tasks.Tasks, std.sys.Stdio, std.sys.Clock } fails { Failed } {
+    with_the_game(path, history, places, .Replies { hours: read_hours(hours)?, out: out.clone(), datasets: datasets_of(names)?, is_whole: true, is_early: true })?
+}
+fn named(path: str, history: str, hours: str, out: str, places: content.layers.ResolveOptions, names: [str]) needs { campaign.content.Reading, std.sys.Fs, record.file.Reading, std.tasks.Tasks, std.sys.Stdio, std.sys.Clock } fails { Failed } {
+    with_the_game(path, history, places, .Replies { hours: read_hours(hours)?, out: out.clone(), datasets: datasets_of(names)?, is_whole: false, is_early: false })?
+}
+/// The same with all rows of logs up to each hour, as `battleplan-cli data read LOG --from FIRST --to HOUR` gives them (parity/log-rows.py).
+fn written_logs(path: str, history: str, hours: str, out: str, places: content.layers.ResolveOptions, names: [str]) needs { campaign.content.Reading, std.sys.Fs, record.file.Reading, std.tasks.Tasks, std.sys.Stdio, std.sys.Clock } fails { Failed } {
+    with_the_game(path, history, places, .Replies { hours: read_hours(hours)?, out: out.clone(), datasets: datasets_of(names)?, is_whole: true, is_early: false })?
+}
+/// How long somebody waits for the texts of scripts who looks at the views of these datasets at once (handed.blood).
+fn waits(path: str, history: str, hours: str, places: content.layers.ResolveOptions, names: [str]) needs { campaign.content.Reading, std.sys.Fs, record.file.Reading, std.tasks.Tasks, std.sys.Stdio, std.sys.Clock } fails { Failed } {
+    with_the_game(path, history, places, .Waits { hours: read_hours(hours)?, datasets: datasets_of(names)? })?
+}
+/// All rows of a log at once, as `battleplan-cli data read` asks for them: more texts of the world than are kept from one question to the next.
+fn whole_named(path: str, history: str, hours: str, places: content.layers.ResolveOptions, names: [str]) needs { campaign.content.Reading, std.sys.Fs, record.file.Reading, std.tasks.Tasks, std.sys.Stdio, std.sys.Clock } fails { Failed } {
+    let datasets = datasets_of(names)?
+    if datasets.any({ dataset => dataset.descriptor().shape != .Log }) { fail failed("only logs are asked for whole") }
+    with_the_game(path, history, places, .Whole { hours: read_hours(hours)?, datasets })?
+}
+priv fn datasets_of(names: [str]) -> Vec<facts.all.Dataset> fails { Failed } {
+    let datasets: Vec<facts.all.Dataset> = []
+    for dataset in every_way() {
+        let (name, folder) = (dataset.descriptor().name, folder_of(dataset))
+        if std.slice.any(names, { asked => asked == name || asked == folder }) { datasets.push(dataset) }
+    }
+    for asked in names {
+        if !datasets.any({ dataset => asked == dataset.descriptor().name || asked == folder_of(dataset) }) {
+            fail failed("no dataset or choice named $asked")
+        }
+    }
+    datasets
+}
+/// The recording is opened twice: names rest on the one that stays as it is while the other makes its findings.
+priv fn with_the_game(path: str, history: str, places: content.layers.ResolveOptions, asked: Asked) needs { campaign.content.Reading, std.sys.Fs, record.file.Reading, std.tasks.Tasks, std.sys.Stdio, std.sys.Clock } fails { Failed } {
+    let clock = std.time.Timer.start()
+    let beside = opened(path)?
+    defer beside.close()
+    let own = opened(path)?
+    defer own.close()
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let .Some(records) = beside.records() else { fail failed("$path does not say what it was recorded with") }
+    let (stop, memory, book) = (content.layers.Stop.new(), content.layers.Memory.new(), campaign.content.NameBook.new())
+    say("opened after ${clock.elapsed_ms()} ms")?
+    let files = campaign.content.Files.open(beside.recording, records, places, stop, mut memory, mut unpacker)
+    defer files.close()
+    for line in files.told() { say("told: $line")? }
+    let known = campaign.content.Content.nothing(files)
+    defer known.close()
+    let named: Vec<facts.all.Dataset> = match asked { .Replies { datasets, .. } | .Whole { datasets, .. } | .Waits { datasets, .. } => datasets.clone(), .Views { .. } => facts.all.every_dataset(), .Parts { .. } => [] }
+    let parts = if named.is_empty() { [facts.kit.ContentPart.Texts].to_vec() } else { campaign.content.parts_of(named) }
+    let is_early = asked is .Replies { is_early: true, .. } | .Waits { .. }
+    if is_early { parts.retain({ part => part != .Scripts }) }
+    known.read(files, parts, stop) catch { failure => fail failed(failure.why) }
+    say("content read after ${clock.elapsed_ms()} ms")?
+    while files.settle(stop) catch { failure => fail failed(failure.why) } {}
+    let .Some(campaign.open.LineIndex { index: line }) = (if history == "-" { own.main_line() } else { own.line_of(record.hour.BranchId { number: number_of(history)? }) }) else { fail failed("$path holds no such history") }
+    let countries = campaign.content.Countries.read(mut known, files, mut book, beside.recording, beside.held_columns(), beside.lines[line], stop) catch { failure => fail failed(failure.why) }
+    say("history ${own.lines[line].branch.id}: ${countries.len()} tags after ${clock.elapsed_ms()} ms")?
+    let telling = campaign.content.Telling.new()
+    defer telling.close()
+    let (wanted, out, is_whole): (Vec<(u32, i32)>, str, bool) = match asked {
+        .Replies { hours, out, is_whole, .. } => (hours.clone(), out.clone(), is_whole)
+        .Waits { hours, .. } => return wait_for_views(mut own, line, beside, files, mut known, countries, stop, hours, named)?
+        .Whole { hours, .. } => {
+            for dataset in named {
+                provide { campaign.content.Recorded(known, countries, telling, beside.recording, beside.lines[line], false) } { own.prepare([dataset]) catch { why => fail failed(why.text()) } }
+                for (_, hour) in hours {
+                    let page = std.time.Timer.start()
+                    let told: (u64, u64) = (0, 0)
+                    loop {
+                        told = provide { campaign.content.Recorded(known, countries, telling, beside.recording, beside.lines[line], false) } { shown_page(own, line, hour, dataset, std.u32.MAX)? }
+                        let lacked = known.surprises()
+                        if lacked.is_empty() { break }
+                        known.read_lacked(files, lacked, stop) catch { failure => fail failed(failure.why) }
+                    }
+                    say("${folder_of(dataset)} at $hour: ${told.0} rows with their names, ${told.1} texts not told: ${page.elapsed_ms()} ms")?
+                }
+            }
+            return
+        }
+        .Views { tag, share } => {
+            let stretches: view Vec<record.hour.Stretch> = own.lines[line].stretches
+            let (first, last) = (stretches[0].first, stretches[stretches.len() - 1].last)
+            let all = views.all.every_view()
+            for at in 0..all.len() {
+                if !share.holds(at) { continue }
+                say("@$at ${all[at].sheet().kind}/${all[at].sheet().view}")?
+                for hour in [last, first + (last - first) / 2] {
+                    let told: Vec<str> = []
+                    loop {
+                        told = provide { campaign.content.Recorded(known, countries, telling, beside.recording, beside.lines[line], false) } { drawn(mut own, line, hour, tag, all[at])? }
+                        let lacked = known.surprises()
+                        if lacked.is_empty() { break }
+                        known.read_lacked(files, lacked, stop) catch { failure => fail failed(failure.why) }
+                    }
+                    for one in told { say(one)? }
+                }
+            }
+            say("part ${share.part} of ${share.parts}: all drawn after ${clock.elapsed_ms()} ms")?
+            return
+        }
+        .Parts { tag, share } => {
+            let stretches: view Vec<record.hour.Stretch> = own.lines[line].stretches
+            let (first, last) = (stretches[0].first, stretches[stretches.len() - 1].last)
+            let (datasets, all) = (facts.all.every_dataset(), views.all.every_view())
+            for at in 0..datasets.len() + all.len() {
+                if !share.holds(at) { continue }
+                let probe = campaign.content.Content.nothing(files)
+                defer probe.close()
+                let fresh = campaign.content.Telling.new()
+                defer fresh.close()
+                let asked: Vec<u64> = []
+                for hour in [last, first + (last - first) / 2] {
+                    loop {
+                        provide { campaign.content.Recorded(probe, countries, fresh, beside.recording, beside.lines[line], false) } {
+                            if at < datasets.len() {
+                                own.prepare([datasets[at]]) catch { why => fail failed(why.text()) }
+                                let _ = replied(own, line, hour, datasets[at], false)
+                            } else { let _ = drawn(mut own, line, hour, tag, all[at - datasets.len()])? }
+                        }
+                        let lacked = probe.surprises()
+                        if lacked.is_empty() { break }
+                        note_parts(lacked, mut asked)
+                        probe.read_lacked(files, lacked, stop) catch { failure => fail failed(failure.why) }
+                    }
+                }
+                asked.sort()
+                if at < datasets.len() { say("DATASET ${folder_of(datasets[at])}: $asked")? } else {
+                    let sheet = all[at - datasets.len()].sheet()
+                    say("VIEW ${sheet.kind}/${sheet.view}: $asked")?
+                }
+            }
+            say("part ${share.part} of ${share.parts}: all asked after ${clock.elapsed_ms()} ms")?
+            return
+        }
+    }
+    for (run, hour) in wanted {
+        if !own.lines[line].stretches.any({ held => held.run == run && held.first <= hour && hour <= held.last }) {
+            fail failed("history ${own.lines[line].branch.id} doesn't show hour $hour of run $run")
+        }
+    }
+    for dataset in named {
+        let is_first = true
+        provide { campaign.content.Recorded(known, countries, telling, beside.recording, beside.lines[line], false) } { own.prepare([dataset]) catch { why => fail failed(why.text()) } }
+        let folder = "$out/${folder_of(dataset)}@${own.lines[line].branch.id}"
+        for (run, hour) in wanted {
+            let bytes: Vec<u8> = []
+            // A part that nobody expected is read once somebody has asked for it.
+            loop {
+                bytes = provide { campaign.content.Recorded(known, countries, telling, beside.recording, beside.lines[line], false) } { replied(own, line, hour, dataset, is_whole) }
+                let lacked = known.surprises()
+                if is_early { lacked.parts.retain({ part => part != .Scripts }) }
+                if lacked.is_empty() { break }
+                known.read_lacked(files, lacked, stop) catch { failure => fail failed(failure.why) }
+            }
+            // Slow, and the same fault at every hour: once for each dataset.
+            if is_first && !is_early { provide { campaign.content.Recorded(known, countries, telling, beside.recording, beside.lines[line], false) } { check_names(own, line, hour, dataset)? } }
+            if is_first && !is_early && dataset.descriptor().shape == .Log {
+                // What a person waits for: the forty rows that a page shows, with nothing told before, and once more.
+                let fresh = campaign.content.Telling.new()
+                defer fresh.close()
+                for round in ["first", "again"] {
+                    let page = std.time.Timer.start()
+                    provide { campaign.content.Recorded(known, countries, fresh, beside.recording, beside.lines[line], false) } { shown_page(own, line, hour, dataset, 40)? }
+                    say("${folder_of(dataset)} at $hour: 40 rows with their names, $round: ${page.elapsed_ns() / 1000} us")?
+                }
+            }
+            is_first = false
+            std.sys.Fs.make_dir_all(folder) catch { _ => fail failed("$folder cannot be made") }
+            std.sys.Fs.write("$folder/$hour.json", bytes) catch { _ => fail failed("$folder cannot be written") }
+        }
+    }
+    if is_whole {
+        let all: Vec<Vec<HandedOn>> = []
+        for (_, hour) in wanted {
+            loop {
+                let handed = provide { campaign.content.Recorded(known, countries, telling, beside.recording, beside.lines[line], false) } { handed_on(mut own, line, hour, named)? }
+                let lacked = known.surprises()
+                if is_early { lacked.parts.retain({ part => part != .Scripts }) }
+                if lacked.is_empty() { all.push(handed); break }
+                known.read_lacked(files, lacked, stop) catch { failure => fail failed(failure.why) }
+            }
+        }
+        if is_early { known.read(files, [.Scripts], stop) catch { failure => fail failed(failure.why) } }
+        let folder = "$out/handed@${own.lines[line].branch.id}"
+        std.sys.Fs.make_dir_all(folder) catch { _ => fail failed("$folder cannot be made") }
+        for at in 0..wanted.len() {
+            loop {
+                provide { campaign.content.Recorded(known, countries, telling, beside.recording, beside.lines[line], false) } { ask_again(own, line, wanted[at].1, mut all[at])? }
+                let lacked = known.surprises()
+                if lacked.is_empty() { break }
+                known.read_lacked(files, lacked, stop) catch { failure => fail failed(failure.why) }
+            }
+            if is_early {
+                let renamed = provide { campaign.content.Recorded(known, countries, telling, beside.recording, beside.lines[line], false) } { ask_the_whole(path, line, wanted[at].1, named)? }
+                for one in move renamed { all[at].push(move one) }
+            }
+            std.sys.Fs.write("$folder/${wanted[at].1}.json", std.bytes.of_str(told_as_json(all[at]))) catch { _ => fail failed("$folder cannot be written") }
+        }
+    }
+    say("all written after ${clock.elapsed_ms()} ms")?
+}
+priv fn note_parts(lacked: campaign.content.Lacked, mut asked: Vec<u64>) {
+    let parts = lacked.parts.clone()
+    if !lacked.scripts.is_empty() { parts.push(.Scripts) }
+    if !lacked.events.is_empty() { parts.push(.Events) }
+    if !lacked.windows.is_empty() { parts.push(.Windows) }
+    if !lacked.modifiers.is_empty() { parts.push(.StaticModifiers) }
+    if !lacked.pictures.is_empty() || lacked.continents { parts.push(.Pictures) }
+    for part in parts { if !asked.contains(part.index()) { asked.push(part.index()) } }
+}
+/// Names a page of a log. How many rows it has, and how many of their texts say that something is still being read.
+priv fn shown_page(own: campaign.open.Campaign, line: u64, hour: i32, dataset: facts.all.Dataset, limit: u32) -> (u64, u64) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Failed } {
+    let given = facts.all.Answers.nothing()
+    own.answers(line, hour, facts.all.Questions { pages: [facts.all.PageQuestion { dataset, ask: facts.kit.PageAsk { limit } }] }, mut given) catch { why => fail failed(why.text()) }
+    let rows: Vec<u32> = [row.to_u32() for row in 0..given.pages[0].page.answer.keys.len()]
+    let names = own.page_names(line, mut given, 0, rows) catch { why => fail failed(why.text()) }
+    let untold: u64 = 0
+    for column in names.texts { for text in column { if text is .Some(.Absent { reason, .. }) && reason.text().contains(campaign.content.NOT_YET) { untold += 1 } } }
+    (rows.len(), untold)
+}

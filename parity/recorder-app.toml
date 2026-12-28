@@ -1,0 +1,160 @@
+how = """
+The recorder's program as a whole, without a game. parity/recorder-app holds what leads both programs; `made`, `session` and the Rust programs are laid beside it.
+
+  oracle/build.sh CHECKOUT OUT                     (apps/parity/recorder-app) the Rust recorder with `dev panel` and `dev content`; nothing else in it is changed
+  cases.py OURS.json RUST.json                     130 states of the panel; both programs draw theirs with `dev panel CASES --out FOLDER`
+  pictures.py OURS RUST                            holds the pictures, the controls and the words against each other; `--sheet` lays pairs side by side
+  scenes.py SCENE ours|rust                        under Wine with a screen of its own: first, settings, commands, listed, recovered, recovered-itself, rest
+  logs.py RUNS SCENE ..                            the two logs of a scene line by line
+  content.py OURS RUST GAME USER WORK [ROUNDS] [wine]   the check of the game's content before a recording may begin, both in turn; fails where ours is slower once the files are known
+  flag.py PROGRAM GAME USER                        on Windows: a flag through the recorder's helper against the game's file
+  pass.py PROGRAM RECORDING r3.exe                 on Windows: the pass after play by the recorder's helper over a copy of one recording
+
+  take_over.py PROGRAM GAME DLL OUT [STEPS]        on Windows, behind the ticket of the game: another version's collector is there, and the end is asked for at every tenth of a second
+  windows.py SCENE ours|rust PROGRAM OUT [CLI]     on Windows, behind `tools/blood.py ticket game`: look, settings, rest, commands, names; broken needs neither a recorder nor the ticket
+
+A recorder records whatever game runs, so none starts beside a game. Ours gets names of its own by BATTLEPLAN_RECORDER_PIPE: the pipe, the mutex, the class of the icon's window, setup's pipe and
+the autostart entry (tray.program.Identity). The Rust program has only the usual ones, so it runs only while no other recorder does, and its autostart entry is never asked for.
+"""
+
+folders = ["pkg/tray", "pkg/tray/answers", "pkg/tray/icon", "pkg/tray/panel", "pkg/tray/picture", "pkg/tray/program", "pkg/tray/state"]
+
+[[case]]
+name = "panel"
+kind = "vectors"
+what = "nine phases with everything and with nothing known, every question and its answers, notices, updates, settings, lists of 0, 2 and 40 recordings, refusals, light and dark, 1.5 times the size, larger letters, the keyboard and the pointer"
+
+[[case]]
+name = "first"
+kind = "bytes"
+what = "first use, a second start and one at sign-in, every word of the pipe and words that it doesn't know, what setup asks, the files that are left, the end"
+
+[[case]]
+name = "settings"
+kind = "bytes"
+what = "each setting on, off, true and wrong, folders, campaigns, and a file of settings that is broken"
+
+[[case]]
+name = "commands"
+kind = "bytes"
+what = "`battleplan-cli record ..` of the Rust app, asking either recorder"
+
+[[case]]
+name = "recovered"
+kind = "bytes"
+what = "a session whose recorder stopped is taken up, waits, and is saved from the pipe; every cell of the two recordings"
+
+[[case]]
+name = "listed"
+kind = "vectors"
+what = "a folder with six recordings and one file that is none: the list in the panel, and which files are left alone"
+
+[[case]]
+name = "pass"
+kind = "vectors"
+what = "the pass after play over a recording of ours: every cell as before, its date kept, nothing left beside it, and a second pass finds nothing to do"
+
+[[case]]
+name = "flag"
+kind = "bytes"
+what = "a flag out of a copy of the game: the first name that has one, none for a name that nobody has, none for a name that leads elsewhere; the second question takes a tenth of the first at most, and another start of the game mounts anew"
+
+[[case]]
+name = "windows"
+kind = "vectors"
+what = "on Windows itself: the icon's place and the panel at it, the menu, a click, a second start, a drag, the end of the session, the settings and the list, the pass in the running program, memory and time at rest, the Rust app's command line, two recorders beside each other"
+
+[[allowed]]
+case = "commands"
+line = "a request whose `data` names another folder than the recorder's is refused (`recorder.refused`), also `record status`"
+reason = "the Rust recorder passes over `--data`, so `record stop --discard --data B` discards what is being recorded into A (LX10-review-1, point 7)"
+approved = true
+
+[[case]]
+name = "content"
+kind = "vectors"
+what = "a recorder that looks while the game is still filling its lists of DLC, mods and mounts (`await_installation`, pkg/recorder/session/take_over_tests.blood): whole right after the first look, only at the campaign, after a first look that failed, and the same all the while"
+
+[[case]]
+name = "take-over"
+kind = "vectors"
+what = "take_over.py, on Windows behind the ticket of the game: a game of our own that another version's collector reads, and the end asked for at every tenth of a second after our recorder came. The collector that is there reads every hour until the wish, no other one comes into the game, and the recorder ends"
+
+[[allowed]]
+case = "take-over"
+line = "a session that another version of the recorder began is taken over as it is, with the collector that is in the game"
+reason = "the Rust recorder takes that collector out and puts its own in: 5 to 12 s that nobody reads, 150 to 300 hours at top speed, and the campaign goes on in a second file (`same process session has conflicting collector or content metadata`): open point 349, whole3/run08"
+approved = true
+
+[[allowed]]
+case = "take-over"
+line = "another recorder in the same game begins a session with a number of its own, where the Rust app takes the start of the game's process for each"
+reason = "the campaign then goes on in its file instead of a second one (`NAME (2)`), as after any other start of the game: open point 349"
+approved = true
+
+[[allowed]]
+case = "take-over"
+line = "`dev detach` ends the recorder also when the campaign could have gone on in another file, and `record stop` while the recorder connects waits for the recording and ends it"
+reason = "the Rust recorder begins anew after the wish and records until the game ends (whole3/run08, D1), or says that nothing is being recorded: open point 350"
+approved = true
+
+[[allowed]]
+case = "first"
+line = "`dev refresh` says \"the next hour's sample reads every scheduled table.\" and no longer when"
+reason = "our collector reads that hour like any other, when its update is over; the Rust app's waits until the next update begins: open point 88"
+approved = true
+
+[[case]]
+name = "content"
+kind = "bytes"
+what = "the check before a recording: how many files and bytes are covered, the mounts and descriptors that are expected, what map modes ask of the collector; the plain game and a large mod with map modes of its own. Not compared here: the digests of the layers (C1 does)"
+
+[[cost]]
+what = "Windows, the plain game, five rounds, before what map modes ask was kept (it asks nothing); a computer that others filled"
+table = "6,378 : 9,041, later 2,424 (867 to 4,577) : 1,579 (1,018 to 11,160). The check alone 234, 227, 2,334, 3,089 : 1,059, 11,159, 1,017, 2,099. NOT shown faster: the start of a program swings by seconds here"
+[[cost]]
+what = "Windows, the large mod, files known at first, what map modes ask not"
+table = "3,255 : 6,934, later 301 (288 to 810) : 4,676 (4,628 to 5,120)"
+[[cost]]
+what = "Wine 9 on Boat, the plain game"
+table = "84,788 : 181,709, later 2,924 (2,489 to 3,642) : 4,558 (2,187 to 7,037) on a full machine; one round of three was slower than Rust's. The state before on a quieter one: 20,228 : 46,430, later 1,337 (1,153 to 1,534) : 2,961 (2,346 to 3,076)"
+[[cost]]
+what = "Wine 9 on Boat, the large mod"
+table = "15,512 : 19,825, later 830 (771 to 868) : 5,233 (3,908 to 6,849)"
+
+[[allowed]]
+case = "first"
+line = "the panel stays 12 points from the edge of the screen when it grows after it was placed"
+reason = "the Rust app takes a place that Windows gives the window for one that a person dragged it to; ours only after a real drag (A8)"
+approved = true
+
+[[allowed]]
+case = "panel"
+line = "the title bar is no stop of the keyboard"
+reason = "in the Rust panel the first Tab lands on it, and nothing shows or happens (A8)"
+approved = true
+
+[[allowed]]
+case = "panel"
+line = "the list scrolls along when the keyboard or a screen reader goes to a recording out of sight"
+shown = "pkg/tray/panel/window.blood: the keyboard and a screen reader reach every recording in a long list, and it scrolls along"
+reason = "in the Rust panel Tab goes on to the rows below too, but the list stays where it is, so nobody sees which recording Enter would open (recorder-app/src/view.rs has no scroll_to; egui does not do it by itself)"
+approved = false
+
+[[allowed]]
+case = "recovered"
+line = "`session` in `record status` has no \\\\?\\ before it"
+reason = "the folder beside it has none in either program; both forms name the same folder, and `record stop --waiting` takes the one that was told"
+approved = true
+
+[[allowed]]
+case = "panel"
+line = "texts of the panel that begin a part of a pixel elsewhere, at 1.5 times the size above all, and a panel one point lower with larger letters"
+reason = "egui rounds each box to pixels while it lays out; ours lays out in points"
+approved = true
+
+[[allowed]]
+case = "content"
+line = "of a game that runs, the check goes by what that game has mounted (its own memory, in its order) and not by dlc_load.json and the descriptors as they are now; the difference is told once: in the log, the panel (`Launcher Settings Changed`), `record status` (`contentWarning`) and the recording"
+reason = "in the Rust app a DLC, a mod, an order or a descriptor that was changed after the game's start gives another stack than the game has, and the session is refused as a whole. As long as nothing was changed both name the same files, mounts and descriptors (pkg/content/layers/running_tests.blood, the lead's decision of 26 December, 22:19)"
+approved = true

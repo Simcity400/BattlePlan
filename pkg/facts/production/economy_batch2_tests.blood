@@ -1,0 +1,707 @@
+/// Failing-before-repair / passing-after-repair unit tests for job 23 points 112, 113, 114.
+namespace facts.production
+
+priv fn b2_num(units: i64) -> facts.kit.Made { .Number(units) }
+priv fn b2_piece<T: record.rows.Value>(own: T) -> facts.kit.Made {
+    let bytes = std.bytes.Bytes.new()
+    record.rows.Value.put(own, mut bytes) catch { _ => assert false }
+    .Bytes(bytes.into_vec())
+}
+priv fn b2_at(hour: i32) -> record.file.RunHour { record.file.RunHour { run: 0, hour } }
+priv fn b2_key(country: u32, variant: u64, purpose: u8) -> record.file.Key {
+    record.file.Key { high: (country.to_u64() << 8) | (variant >> 56), low: (variant << 8) | purpose.to_u64() }
+}
+priv fn b2_world(hour: i32, fields: [facts.kit.Field], extra: [facts.kit.TableAt]) -> facts.kit.Tables {
+    let links = facts.kit.made_table([facts.kit.COUNTRY_READS[0]], .Complete, [(facts.kit.key(0, 11), [b2_num(5)])])
+    let holders = facts.kit.made_table([facts.kit.HOLDING_READS[0]], .Complete, [(facts.kit.holder(1, 5, 11), [facts.kit.text("GER")])])
+    let countries = facts.kit.made_table([facts.kit.COUNTRY_READS[1]], .Complete, [(facts.kit.key(0, 11), [b2_num(9)])])
+    let cap = facts.kit.made_table([facts.kit.COUNTRY_READS[2]], .Complete, [(facts.kit.key(0, 0), [b2_num(300)])])
+    let all: Vec<facts.kit.TableAt> = [links, holders, countries, cap]
+    for t in extra { all.push(t.clone()) }
+    facts.kit.standing(hour, fields, all)
+}
+
+/// Point 112a (later/F5.md:5, Rust crates/native-production/src/months.rs:531-565):
+/// A design whose kind was unknown at the end of month M-1 and resolves to Land in month M
+/// must subtract its month M-1 baseline from Land in month M (0 spent in month M, not 500_000).
+test "point 112a: design unresolved at prior month end subtracts its baseline once resolved" {
+    let month = game.time.month_index(60_000_000)
+    let (m0_first, m0_last) = (game.time.month_first_hour(month - 1), game.time.month_last_hour(month - 1))
+    let m1_first = game.time.month_first_hour(month)
+    let cov_key = (record.tables.derived.ProductionCoverageRow.RUN.to_u64() << 8) | record.tables.derived.ProductionCoverageRow.LINES.to_u64()
+    let totals = facts.kit.made_table([TOTAL_SPENT, TOTAL_REASON], .Complete, [(b2_key(11, 100, NEW), [b2_num(500_000), .Unrecorded])])
+    let country_totals = facts.kit.made_table([facts.kit.PRODUCTION_COUNTRY_TOTALS.rows()], .Complete, [(facts.kit.key(0, 11), [])])
+    let coverage = facts.kit.made_table([OBSERVED_SINCE, SPENDING_UNKNOWN_FROM, SPENDING_REASON], .Complete, [(facts.kit.key(0, cov_key), [b2_num(m0_first.to_i64()), .Unrecorded, .Unrecorded])])
+    let defs_none = facts.kit.made_table([DESIGN_FLAGS], .Complete, [])
+    let defs_land = facts.kit.made_table([DESIGN_FLAGS], .Complete, [(facts.kit.key(0, 100), [b2_num(0)])])
+    let rates = facts.kit.made_table([REPAIR_RATE, REPAIR_SPLIT], .Complete, [])
+    let start = facts.kit.made_table([facts.kit.CAMPAIGN_START], .Complete, [(facts.kit.key(0, 0), [b2_num(m0_first.to_i64())])])
+    let fields = months_reads()
+    let t0 = b2_world(m0_last, fields, [totals.clone(), country_totals.clone(), coverage.clone(), defs_none, rates.clone(), start.clone()])
+    let t1 = b2_world(m1_first, fields, [totals, country_totals, coverage, defs_land, rates, start])
+    let sweep = MonthSweep.new()
+    let past = facts.sweep.Past.starting(t0.held_copy())
+    past.becomes(m0_last, m0_last, t0.held_copy())
+    facts.sweep.Sweep.hour(mut sweep, mut past)
+    past.becomes(m1_first, m0_last, t1.held_copy())
+    facts.sweep.Sweep.hour(mut sweep, mut past)
+    facts.sweep.Sweep.end(mut sweep, m1_first)
+    let found = sweep.found()
+    let answer = months_at(t1, b2_at(m1_first), found, MonthEntry.first(m0_last), .Land, .All)
+    assert answer.keys.len() == 1 && answer.figure(0, 0) == .Known(value.number.Fixed.ZERO)
+}
+
+/// Point 112b (later/F5.md:6, Rust crates/native-production/src/month_totals.rs:334-354):
+/// When the next run starts dark in the same open month, month_totals keeps showing the open month's rows.
+test "point 112b: month_totals keeps open month rows when next run starts dark" {
+    let month = game.time.month_index(60_000_000)
+    let first = game.time.month_first_hour(month)
+    let h1 = first + 10
+    let h2 = first + 12
+    let cov_key = (record.tables.derived.ProductionCoverageRow.RUN.to_u64() << 8) | record.tables.derived.ProductionCoverageRow.LINES.to_u64()
+    let totals = facts.kit.made_table([TOTAL_SPENT, TOTAL_REASON], .Complete, [(b2_key(11, 100, NEW), [b2_num(300_000), .Unrecorded])])
+    let country_totals = facts.kit.made_table([facts.kit.PRODUCTION_COUNTRY_TOTALS.rows()], .Complete, [(facts.kit.key(0, 11), [])])
+    let coverage = facts.kit.made_table([OBSERVED_SINCE, SPENDING_UNKNOWN_FROM, SPENDING_REASON], .Complete, [(facts.kit.key(0, cov_key), [b2_num(first.to_i64()), .Unrecorded, .Unrecorded])])
+    let defs_land = facts.kit.made_table([DESIGN_FLAGS], .Complete, [(facts.kit.key(0, 100), [b2_num(0)])])
+    let rates = facts.kit.made_table([REPAIR_RATE, REPAIR_SPLIT], .Complete, [])
+    let start = facts.kit.made_table([facts.kit.CAMPAIGN_START], .Complete, [(facts.kit.key(0, 0), [b2_num(first.to_i64())])])
+    let fields = months_reads()
+    let t1 = b2_world(h1, fields, [totals, country_totals, coverage, defs_land, rates.clone(), start.clone()])
+    let sweep1 = MonthSweep.new()
+    let past1 = facts.sweep.Past.starting(t1.held_copy())
+    past1.becomes(h1, h1, t1.held_copy())
+    facts.sweep.Sweep.hour(mut sweep1, mut past1)
+    facts.sweep.Sweep.end(mut sweep1, h1)
+    let found1 = sweep1.found()
+    let over = facts.kit.Handover { at: b2_at(h1), counted_from: h2, whole: true, joined: true, seam: .Some(facts.kit.Seam { last: h1, first: h2, handed: h1 }) }
+    let shown2 = provide { facts.kit.Plain(.Ok(12)) } { MonthsShown.first(h1).handed_on(t1, over, found1, .Land) }
+    // Run 2 is dark at h2 (PRODUCTION_TOTALS unavailable).
+    let dark_totals = facts.kit.made_table([TOTAL_SPENT, TOTAL_REASON], .Unavailable, [])
+    let t2 = b2_world(h2, fields, [dark_totals, facts.kit.made_table([facts.kit.PRODUCTION_COUNTRY_TOTALS.rows()], .Complete, []), facts.kit.made_table([OBSERVED_SINCE, SPENDING_UNKNOWN_FROM, SPENDING_REASON], .Complete, []), facts.kit.made_table([DESIGN_FLAGS], .Complete, []), rates, start])
+    let ans = provide { facts.kit.Plain(.Ok(12)) } { month_totals(t2, record.file.RunHour { run: 1, hour: h2 }, SpentMonths.nothing(), shown2, .Land, .All) }
+    assert ans.missing is .Some(_) && !ans.keys.is_empty()
+}
+
+/// Point 112c (later/F5.md:8, Rust crates/native-production/src/months.rs:791-806):
+/// Incomplete TAG_HOLDERS at an earlier hour must not darken MonthSweep's repair tracking when DOCKYARD_REPAIR_RATES is complete.
+test "point 112c: month repairs do not fail when TagHolders is briefly incomplete" {
+    let month = game.time.month_index(60_000_000)
+    let first = game.time.month_first_hour(month)
+    let h1 = first + 1
+    let cov_key = (record.tables.derived.ProductionCoverageRow.RUN.to_u64() << 8) | record.tables.derived.ProductionCoverageRow.LINES.to_u64()
+    let totals = facts.kit.made_table([TOTAL_SPENT, TOTAL_REASON], .Complete, [])
+    let country_totals = facts.kit.made_table([facts.kit.PRODUCTION_COUNTRY_TOTALS.rows()], .Complete, [(facts.kit.key(0, 11), [])])
+    let coverage = facts.kit.made_table([OBSERVED_SINCE, SPENDING_UNKNOWN_FROM, SPENDING_REASON], .Complete, [(facts.kit.key(0, cov_key), [b2_num(first.to_i64()), .Unrecorded, .Unrecorded])])
+    let defs = facts.kit.made_table([DESIGN_FLAGS], .Complete, [])
+    let rates = facts.kit.made_table([REPAIR_RATE, REPAIR_SPLIT], .Complete, [(facts.kit.key(0, 11u64 << 32), [b2_num(240_000), b2_num(0)])])
+    let start = facts.kit.made_table([facts.kit.CAMPAIGN_START], .Complete, [(facts.kit.key(0, 0), [b2_num(first.to_i64())])])
+    let fields = months_reads()
+    // Hour `first`: TAG_HOLDERS is Unavailable, DOCKYARD_REPAIR_RATES is Complete.
+    let bad_holders = facts.kit.made_table([facts.kit.HOLDING_READS[0]], .Unavailable, [])
+    let links = facts.kit.made_table([facts.kit.COUNTRY_READS[0]], .Complete, [(facts.kit.key(0, 11), [b2_num(5)])])
+    let countries = facts.kit.made_table([facts.kit.COUNTRY_READS[1]], .Complete, [(facts.kit.key(0, 11), [b2_num(9)])])
+    let cap = facts.kit.made_table([facts.kit.COUNTRY_READS[2]], .Complete, [(facts.kit.key(0, 0), [b2_num(300)])])
+    let t0 = facts.kit.standing(first, fields, [links, bad_holders, countries, cap, totals.clone(), country_totals.clone(), coverage.clone(), defs.clone(), rates.clone(), start.clone()])
+    let t1 = b2_world(h1, fields, [totals, country_totals, coverage, defs, rates, start])
+    let sweep = MonthSweep.new()
+    let past = facts.sweep.Past.starting(t0.held_copy())
+    past.becomes(first, first, t0.held_copy())
+    facts.sweep.Sweep.hour(mut sweep, mut past)
+    past.becomes(h1, first, t1.held_copy())
+    facts.sweep.Sweep.hour(mut sweep, mut past)
+    facts.sweep.Sweep.end(mut sweep, h1)
+    let found = sweep.found()
+    assert found.unrepaired.is_empty()
+}
+
+/// Point 113a (later/F5.md:10, Rust crates/native-production/src/detail/produced.rs:395-413):
+/// A design produced only in an earlier run keeps its design name and equipment type after a load
+/// even when the later run no longer holds that variant in VariantDefinitions.
+test "point 113a: produced_models keeps design name and type from earlier run" {
+    let fields = produced_models_reads()
+    for f in produced_models_name_reads() { fields.push(f) }
+    let totals1 = facts.kit.made_table([MODEL_UNITS, MODEL_INEXACT, TOTAL_SPENT, TOTAL_REASON, TOTAL_ARCHETYPE], .Complete, [
+        (b2_key(11, 77, NEW), [b2_num(10), b2_num(0), b2_num(100_000), b2_num(0), b2_num(8)])
+    ])
+    let wholes = facts.kit.made_table([facts.kit.PRODUCTION_COUNTRY_TOTALS.rows()], .Complete, [(facts.kit.key(0, 11), [])])
+    let cov = facts.kit.made_table([OBSERVED_SINCE, UNITS_UNKNOWN_FROM, SPENDING_UNKNOWN_FROM, SPENDING_REASON], .Complete, [])
+    let rockets = facts.kit.made_table([ROCKET_UNITS, ROCKET_EXACT, ROCKET_SPENT], .Complete, [(facts.kit.key(0, 0), [b2_num(0), b2_num(1), b2_num(0)])])
+    let words1 = facts.kit.made_table([facts.shared.LITERAL], .Complete, [(facts.kit.key(0, 8), [facts.kit.text("infantry_equipment_0")])])
+    let defs1 = facts.kit.made_table([
+        facts.kit.VARIANT_DEFINITIONS.field("equipment_token"), facts.kit.VARIANT_DEFINITIONS.field("display_name")
+        facts.kit.VARIANT_DEFINITIONS.field("variant_name"), facts.kit.VARIANT_DEFINITIONS.field("append_variant_name")
+        facts.kit.VARIANT_DEFINITIONS.field("creator_link"), facts.kit.VARIANT_DEFINITIONS.field("origin_link")
+        facts.kit.VARIANT_DEFINITIONS.field("icon_active"), facts.kit.VARIANT_DEFINITIONS.field("icon_kind"), facts.kit.VARIANT_DEFINITIONS.field("icon")
+        facts.kit.VARIANT_DEFINITIONS.field("classifier_flags"), ARCHETYPE
+    ], .Complete, [(facts.kit.key(0, 77), [b2_num(8), facts.kit.text("Kar 98k"), facts.kit.text(""), b2_num(0), b2_num(11), b2_num(0), b2_num(0), b2_num(0), facts.kit.text(""), b2_num(0), b2_num(8)])])
+    let appearance = facts.kit.made_table([
+        facts.kit.COUNTRY_APPEARANCE.field("name_tag"), facts.kit.COUNTRY_APPEARANCE.field("graphical_culture"), facts.kit.COUNTRY_APPEARANCE.field("graphical_culture_2d")
+        facts.kit.COUNTRY_APPEARANCE.field("original_tag"), facts.kit.COUNTRY_APPEARANCE.field("original_tag_reference")
+    ], .Complete, [(facts.kit.key(0, 11), [facts.kit.text("GER"), facts.kit.text("western_european_gfx"), facts.kit.text("western_european_2d"), b2_piece(Option<Vec<u8>>.None), b2_num(0)])])
+    let reserved = facts.kit.made_table([
+        facts.kit.RESERVED_COUNTRY_NAMING.field("original_tag"), facts.kit.RESERVED_COUNTRY_NAMING.field("original_tag_reference")
+        facts.kit.RESERVED_COUNTRY_NAMING.field("dynamic_tag_boundary")
+    ], .Complete, [(facts.kit.key(0, 11), [b2_piece(Option<Vec<u8>>.None), b2_num(0), b2_num(100)])])
+    let countries_extra = facts.kit.made_table([facts.kit.COUNTRY_READS[1], facts.kit.COUNTRIES.field("canonical_slot"), facts.kit.COUNTRIES.field("tag")], .Complete, [(facts.kit.key(0, 11), [b2_num(9), b2_num(5), facts.kit.text("GER")])])
+    let parties = facts.kit.made_table([facts.kit.POLITICAL_PARTIES.field("is_ruling"), facts.kit.POLITICAL_PARTIES.field("token")], .Complete, [])
+    let politics = facts.kit.made_table([facts.kit.POLITICS.field("capital"), facts.kit.POLITICS.field("original_capital")], .Complete, [(facts.kit.key(0, 11), [b2_num(10), b2_num(10)])])
+    let factions = facts.kit.made_table([facts.kit.FACTIONS.rows()], .Complete, [])
+    let members = facts.kit.made_table([facts.kit.FACTION_MEMBERS.field("faction"), facts.kit.FACTION_MEMBERS.field("ordinal")], .Complete, [])
+    let states = facts.kit.made_table([facts.kit.STATES.field("continent")], .Complete, [(facts.kit.key(0, 10), [b2_num(1)])])
+    let links_m = facts.kit.made_table([facts.kit.COUNTRY_READS[0]], .Complete, [(facts.kit.key(0, 11), [b2_num(5)])])
+    let holders_m = facts.kit.made_table([facts.kit.HOLDING_READS[0]], .Complete, [(facts.kit.holder(1, 5, 11), [facts.kit.text("GER")])])
+    let t1 = facts.kit.standing(10, fields, [links_m.clone(), holders_m.clone(), countries_extra.clone(), totals1, wholes.clone(), cov.clone(), rockets.clone(), words1, defs1, appearance.clone(), reserved.clone(), parties.clone(), politics.clone(), factions.clone(), members.clone(), states.clone()])
+    let over = facts.kit.Handover { at: b2_at(10), counted_from: 10, whole: true, joined: true, seam: .Some(facts.kit.Seam { last: 10, first: 10, handed: 10 }) }
+    let banked = ModelTotals.nothing().handed_on(t1, over)
+    // Run 2: variant 77 is NOT produced and NOT in VariantDefinitions or LexicalTokens.
+    let totals2 = facts.kit.made_table([MODEL_UNITS, MODEL_INEXACT, TOTAL_SPENT, TOTAL_REASON, TOTAL_ARCHETYPE], .Complete, [])
+    let words2 = facts.kit.made_table([facts.shared.LITERAL], .Complete, [])
+    let defs2 = facts.kit.made_table([
+        facts.kit.VARIANT_DEFINITIONS.field("equipment_token"), facts.kit.VARIANT_DEFINITIONS.field("display_name")
+        facts.kit.VARIANT_DEFINITIONS.field("variant_name"), facts.kit.VARIANT_DEFINITIONS.field("append_variant_name")
+        facts.kit.VARIANT_DEFINITIONS.field("creator_link"), facts.kit.VARIANT_DEFINITIONS.field("origin_link")
+        facts.kit.VARIANT_DEFINITIONS.field("icon_active"), facts.kit.VARIANT_DEFINITIONS.field("icon_kind"), facts.kit.VARIANT_DEFINITIONS.field("icon")
+        facts.kit.VARIANT_DEFINITIONS.field("classifier_flags"), ARCHETYPE
+    ], .Complete, [])
+    let t2 = facts.kit.standing(20, fields, [links_m, holders_m, countries_extra, totals2, wholes, cov, rockets, words2, defs2, appearance, reserved, parties, politics, factions, members, states])
+    let desk2 = facts.shared.Desk.of(t2, [.Holding, .Vacant, .Designs], record.file.RunHour { run: 1, hour: 20 })
+    provide { facts.kit.Plain(.Ok(12)) } {
+        let ans = produced_models(t2, desk2, record.file.RunHour { run: 1, hour: 20 }, banked, .All)
+        assert ans.keys.len() == 2
+        let names = produced_models_names(t2, desk2, ans, [1u32])
+        assert names.texts[MODEL_NAME][0] is .Some(.Known(n)) && n.text() == "Kar 98k"
+        assert names.texts[MODEL_TYPE_KEY][0] is .Some(.Known(k)) && k.text() == "infantry_equipment_0_type"
+    }
+}
+
+/// Point 113b (later/F5.md:11, Rust crates/native-production/src/produced_types.rs:230-234):
+/// Within one run, a type spelled at an earlier hour keeps its spelling when LexicalTokens later becomes unavailable.
+test "point 113b: produced_types retains within-run type spelling when LexicalTokens goes dark" {
+    let fields = produced_types_reads()
+    fields.push(ARCHETYPE)
+    let vals = facts.kit.made_table([VALUE_UNITS, VALUE_UNITS_REASON, VALUE_WITHOUT, VALUE_WITHOUT_REASON, VALUE_IC], .Complete, [
+        (facts.kit.key(0, (11u64 << 32) | 8), [b2_num(5), .Unrecorded, b2_num(5), .Unrecorded, b2_num(100_000)])
+    ])
+    let defs = facts.kit.made_table([ARCHETYPE], .Complete, [])
+    let good_lex = facts.kit.made_table([facts.shared.LITERAL], .Complete, [(facts.kit.key(0, 8), [facts.kit.text("infantry_equipment_0")])])
+    let bad_lex = facts.kit.made_table([facts.shared.LITERAL], .Unavailable, [])
+    let t10 = facts.kit.standing(10, fields, [vals.clone(), defs.clone(), good_lex])
+    let t20 = facts.kit.standing(20, fields, [vals, defs, bad_lex])
+    let sw = TypeNameSweep.new()
+    let p = facts.sweep.Past.starting(t10.held_copy())
+    p.becomes(10, 10, t10.held_copy())
+    facts.sweep.Sweep.hour(mut sw, mut p)
+    p.becomes(20, 10, t20.held_copy())
+    facts.sweep.Sweep.hour(mut sw, mut p)
+    facts.sweep.Sweep.end(mut sw, 20)
+    let found_names = sw.found()
+    let ans = produced_types(t20, b2_at(20), .Some(found_names), ProducedTypeTotals.nothing(), false)
+    provide { facts.kit.Plain(.Ok(12)) } {
+        let names = produced_types_names(ans, [0u32])
+        assert names.texts[TYPE_KEY][0] is .Some(.Known(k)) && k.text() == "infantry_equipment_0"
+    }
+}
+
+/// Point 114a & 114b (later/F5.md:3,4, Rust crates/native-production/src/construction_log.rs:334-343, 424):
+/// (a) Incomplete LexicalTokens uses the table's refusal text instead of generic NotNamed.
+/// (b) Refreshing a continued project in a later run replaces an earlier word with NotNamed when absent.
+test "point 114a and 114b: construction_log reports lexical refusal and refreshes building per run" {
+    let fields = with_holders(PROJECT_COLUMNS)
+    fields.push(facts.shared.LITERAL)
+    let proj_cells: Vec<facts.kit.Made> = [
+        b2_num(0), b2_num(0), b2_num(11), b2_num(5), b2_num(1), .Unrecorded, b2_num(10), b2_num(10), b2_num(5), b2_num(2)
+        b2_num(0), b2_num(0), b2_num(0), b2_num(0), b2_num(0), b2_num(0), b2_num(100_000), b2_num(0), b2_num(0), .Unrecorded
+        .Unrecorded, .Unrecorded, .Unrecorded, .Unrecorded, .Unrecorded, .Unrecorded, .Unrecorded
+    ]
+    let projs = facts.kit.made_table(PROJECT_COLUMNS, .Complete, [(facts.kit.key(0, 1), proj_cells)])
+    // Run 1: LexicalTokens is Unavailable -> refusal reason must appear on BUILDING_NAME.
+    let bad_lex = facts.kit.made_table([facts.shared.LITERAL], .Unavailable, [])
+    let t_dark = b2_world(10, fields, [projs.clone(), bad_lex])
+    let sw_dark = ProjectSweep.new()
+    let p_dark = facts.sweep.Past.starting(t_dark.held_copy())
+    p_dark.becomes(10, 10, t_dark.held_copy())
+    facts.sweep.Sweep.hour(mut sw_dark, mut p_dark)
+    facts.sweep.Sweep.end(mut sw_dark, 10)
+    let found_dark = sw_dark.found()
+    let span1 = ProjectSpan { run: 0, first: 10, last: 10, ends: true }
+    provide { facts.kit.Plain(.Ok(12)) } {
+        let log_dark = project_log(found_dark, span1, OpenProjects.nothing())
+        let now_dark = ProjectNow.of(found_dark, log_dark, 0, 10)
+        let ans = facts.kit.Answer.new(b2_at(10), [0, 0, 0, 0, 0, 5, 5, 5, 0, 0, 0])
+        let _ = now_dark.put(found_dark, log_dark, 0, mut ans)
+        let names = construction_log_names(ans, [0u32])
+        assert names.texts[BUILDING_NAME][0] is .Some(.Absent { reason, .. }) && reason.text() != "This building's name was not recorded"
+    }
+    // Run 1 has building 5 = "arms_factory"; Run 2 has complete LexicalTokens WITHOUT token 5 -> must become NotNamed.
+    let good_lex = facts.kit.made_table([facts.shared.LITERAL], .Complete, [(facts.kit.key(0, 5), [facts.kit.text("arms_factory")])])
+    let empty_lex = facts.kit.made_table([facts.shared.LITERAL], .Complete, [])
+    let t1 = b2_world(10, fields, [projs.clone(), good_lex])
+    let t2 = b2_world(11, fields, [projs, empty_lex])
+    let (sw1, sw2) = (ProjectSweep.new(), ProjectSweep.new())
+    let p1 = facts.sweep.Past.starting(t1.held_copy())
+    p1.becomes(10, 10, t1.held_copy())
+    facts.sweep.Sweep.hour(mut sw1, mut p1)
+    facts.sweep.Sweep.end(mut sw1, 10)
+    let f1 = sw1.found()
+    let p2 = facts.sweep.Past.starting(t2.held_copy())
+    p2.becomes(11, 11, t2.held_copy())
+    facts.sweep.Sweep.hour(mut sw2, mut p2)
+    facts.sweep.Sweep.end(mut sw2, 11)
+    let f2 = sw2.found()
+    provide { facts.kit.Plain(.Ok(12)) } {
+        let log1 = project_log(f1, span1, OpenProjects.nothing())
+        let open1 = projects_at(f1, log1, span1)
+        let log2 = project_log(f2, ProjectSpan { run: 1, first: 11, last: 11, ends: true }, open1)
+        let now = ProjectNow.of(f1, log1, 0, 11)
+        now.change(f2, log2, 0, 11)
+        assert now.building is .NotNamed
+    }
+}
+
+/// Point 114c (later/F5.md:13, Rust crates/native-production/src/construction_log.rs:373-384):
+/// A FIRST_READ reset within a single run must accumulate the earlier session's output into `earlier`.
+test "point 114c: construction_log accumulates output across a first_read reset within one run" {
+    let fields = with_holders(PROJECT_COLUMNS)
+    fields.push(facts.shared.LITERAL)
+    let lex = facts.kit.made_table([facts.shared.LITERAL], .Complete, [(facts.kit.key(0, 5), [facts.kit.text("arms_factory")])])
+    let cells_10: Vec<facts.kit.Made> = [
+        b2_num(0), b2_num(0), b2_num(11), b2_num(5), b2_num(1), .Unrecorded, b2_num(10), b2_num(10), b2_num(5), b2_num(2)
+        b2_num(0), b2_num(1), b2_num(0), b2_num(0), b2_num(0), b2_num(0), b2_num(100_000), b2_num(500_000), b2_num(0), .Unrecorded
+        .Unrecorded, .Unrecorded, .Unrecorded, .Unrecorded, .Unrecorded, .Unrecorded, .Unrecorded
+    ]
+    let cells_16: Vec<facts.kit.Made> = [
+        b2_num(0), b2_num(0), b2_num(11), b2_num(5), b2_num(1), .Unrecorded, b2_num(10), b2_num(16), b2_num(5), b2_num(1)
+        b2_num(0), b2_num(1), b2_num(0), b2_num(0), b2_num(0), b2_num(0), b2_num(100_000), b2_num(200_000), b2_num(0), .Unrecorded
+        .Unrecorded, .Unrecorded, .Unrecorded, .Unrecorded, .Unrecorded, .Unrecorded, .Unrecorded
+    ]
+    let t10 = b2_world(10, fields, [facts.kit.made_table(PROJECT_COLUMNS, .Complete, [(facts.kit.key(0, 1), cells_10)]), lex.clone()])
+    let t16 = b2_world(16, fields, [facts.kit.made_table(PROJECT_COLUMNS, .Complete, [(facts.kit.key(0, 1), cells_16)]), lex])
+    let sw = ProjectSweep.new()
+    let p = facts.sweep.Past.starting(t10.held_copy())
+    p.becomes(10, 10, t10.held_copy())
+    facts.sweep.Sweep.hour(mut sw, mut p)
+    p.becomes(16, 10, t16.held_copy())
+    facts.sweep.Sweep.hour(mut sw, mut p)
+    facts.sweep.Sweep.end(mut sw, 16)
+    let found = sw.found()
+    provide { facts.kit.Plain(.Ok(12)) } {
+        let log = project_log(found, ProjectSpan { run: 0, first: 10, last: 16, ends: true }, OpenProjects.nothing())
+        let now = ProjectNow.of(found, log, 0, 16)
+        assert now.earlier.construction == 500_000 && now.earlier.done == 1
+    }
+}
+
+/// Three projects of the country in slot 5: one that goes on at hour 16, one that stays as it is, and one that begins at hour 18. For whoever makes pages of them.
+pub fn three_projects() -> ProjectsFound needs { facts.kit.Content } {
+    let fields = with_holders(PROJECT_COLUMNS)
+    fields.push(facts.shared.LITERAL)
+    let lex = facts.kit.made_table([facts.shared.LITERAL], .Complete, [(facts.kit.key(0, 5), [facts.kit.text("arms_factory")])])
+    // The third one's row stands there from the first hour on, as rows do, and nobody has it before 18.
+    let early = facts.kit.without(projects_table(2, 500_000), 2)
+    let later = facts.kit.without(projects_table(1, 900_000), 2)
+    let worlds: Vec<(i32, facts.kit.Tables)> = [(10, b2_world(10, fields, [early, lex.clone()])), (16, b2_world(16, fields, [later, lex.clone()])), (18, b2_world(18, fields, [projects_table(1, 900_000), lex]))]
+    let sweep = ProjectSweep.new()
+    let past = facts.sweep.Past.starting(worlds[0].1.held_copy())
+    let before = 10i32
+    for (hour, tables) in worlds {
+        past.becomes(hour, before, tables.held_copy())
+        facts.sweep.Sweep.hour(mut sweep, mut past)
+        before = hour
+    }
+    facts.sweep.Sweep.end(mut sweep, 20)
+    sweep.found()
+}
+priv fn projects_table(left: i64, built: i64) -> facts.kit.TableAt {
+    facts.kit.made_table(PROJECT_COLUMNS, .Complete, [(facts.kit.key(0, 1), project_cells(10, left, built)), (facts.kit.key(0, 2), project_cells(10, 3, 700_000)), (facts.kit.key(0, 3), project_cells(18, 5, 0))])
+}
+priv fn project_cells(from: i64, left: i64, built: i64) -> Vec<facts.kit.Made> {
+    [
+        b2_num(0), b2_num(0), b2_num(11), b2_num(5), b2_num(1), .Unrecorded, b2_num(from), b2_num(from), b2_num(5), b2_num(left)
+        b2_num(0), b2_num(1), b2_num(0), b2_num(0), b2_num(0), b2_num(0), b2_num(100_000), b2_num(built), b2_num(0), .Unrecorded
+        .Unrecorded, .Unrecorded, .Unrecorded, .Unrecorded, .Unrecorded, .Unrecorded, .Unrecorded
+    ]
+}
+
+/// Point 114d (later/F5.md:7, Rust crates/native-production/src/civilian_use.rs:282-290, 402):
+/// An inactive building row in civilian_use keeps the building name from its last active hour when LexicalTokens is later missing.
+test "point 114d: inactive civilian_use building keeps name from last active hour" {
+    let fields = with_holders(CIVILIAN_READS)
+    fields.push(facts.shared.LITERAL)
+    let sink_active = record.tables.domains.economy.CivilianFactorySinks {
+        construction: [record.tables.domains.economy.ConstructionFactoryUse { kind: record.tables.domains.economy.CONSTRUCTION_BUILDING, repairing: false, building_type: 5, factories: 3 }]
+        construction_failure: [], projects: [], projects_failure: []
+    }
+    let sink_empty = record.tables.domains.economy.CivilianFactorySinks { construction: [], construction_failure: [], projects: [], projects_failure: [] }
+    let fact_10 = facts.kit.made_table(CIVILIAN_READS[..10], .Complete, [(facts.kit.key(0, 11), [b2_num(3), b2_num(0), b2_num(0), b2_num(0), b2_num(0), b2_num(0), b2_num(0), b2_num(0), b2_num(0), b2_piece(sink_active)])])
+    let fact_12 = facts.kit.made_table(CIVILIAN_READS[..10], .Complete, [(facts.kit.key(0, 11), [b2_num(0), b2_num(0), b2_num(0), b2_num(0), b2_num(0), b2_num(0), b2_num(0), b2_num(0), b2_num(0), b2_piece(sink_empty)])])
+    let trees: Vec<record.tables.domains.economy.ProductionModifierTree> = [record.tables.domains.economy.ProductionModifierTree { key: game.values.modifier_keys.OUT_OF_POWER_IMPACT_FACTOR, nodes: [], failure: [] }]
+    let mods = facts.kit.made_table([POWER_SHARE, POWER_TREES], .Complete, [(facts.kit.key(0, 11), [b2_num(100_000), b2_piece(trees)])])
+    let good_lex = facts.kit.made_table([facts.shared.LITERAL], .Complete, [(facts.kit.key(0, 5), [facts.kit.text("arms_factory")])])
+    let bad_lex = facts.kit.made_table([facts.shared.LITERAL], .Unavailable, [])
+    let t10 = b2_world(10, fields, [fact_10, mods.clone(), good_lex])
+    let t12 = b2_world(12, fields, [fact_12.clone(), mods.clone(), bad_lex.clone()])
+    let sw = CivilianSweep.new()
+    let p = facts.sweep.Past.starting(t10.held_copy())
+    p.becomes(10, 10, t10.held_copy())
+    facts.sweep.Sweep.hour(mut sw, mut p)
+    p.becomes(12, 10, t12.held_copy())
+    facts.sweep.Sweep.hour(mut sw, mut p)
+    facts.sweep.Sweep.end(mut sw, 12)
+    let found = sw.found()
+    provide { facts.kit.Plain(.Ok(12)) } {
+        let entry = CivilianEntry.first(10, .Some(found))
+        let ans = civilian_use(b2_at(12), found, entry, .All)
+        let b_low = ((record.tables.domains.economy.CONSTRUCTION_BUILDING.to_u64() + 1) << 32) | 5
+        let b_code = use_code(CONSTRUCTION_USE, NEW_BUILDINGS_USE, b_low)
+        let row = ans.keys.find_index({ k => k.low == b_code }) ?? ans.keys.len()
+        assert row < ans.keys.len()
+        let names = civilian_use_names(t12, ans, [row.to_u32()])
+        assert names.texts[USE_NAME][0] is .Some(.Known(n)) && n.text() == "The arms_factory"
+    }
+}
+
+priv layer PerTokenConvoy: facts.kit.Content {
+    fn unit_category_mask(category: str) -> Result<Option<u64>, str> { .Ok(if category == "convoy" { .Some(1) } else { .None }) }
+    fn archetypes_in_category(category: str) -> Result<Option<Vec<str>>, str> { let _ = category; .Ok(.None) }
+    fn equipment_logistics(archetype: str) -> Result<facts.rules.EquipmentLogistics, str> {
+        if archetype == "convoy_1" { .Ok(facts.rules.EquipmentLogistics { category: 1, supply_truck: false }) }
+        else if archetype == "infantry_1" { .Ok(facts.rules.EquipmentLogistics { category: 2, supply_truck: false }) }
+        else { .Err("unknown equipment $archetype") }
+    }
+    fn equipment_types() -> Result<facts.rules.EquipmentTypes, str> {
+        let kinds: std.BTreeMap<str, facts.rules.EquipmentLogistics> = std.BTreeMap.new()
+        kinds.insert("convoy_1", facts.rules.EquipmentLogistics { category: 1, supply_truck: false })
+        kinds.insert("infantry_1", facts.rules.EquipmentLogistics { category: 2, supply_truck: false })
+        .Ok(facts.rules.EquipmentTypes { kinds, withheld: std.BTreeMap.new() })
+    }
+}
+/// A game whose files have convoys for a category and not one type of equipment.
+priv layer EmptyCatalogue: facts.kit.Content {
+    fn unit_category_mask(category: str) -> Result<Option<u64>, str> { .Ok(if category == "convoy" { .Some(1) } else { .None }) }
+    fn archetypes_in_category(_category: str) -> Result<Option<Vec<str>>, str> { .Ok(.Some([])) }
+    fn equipment_types() -> Result<facts.rules.EquipmentTypes, str> { .Ok(facts.rules.EquipmentTypes { kinds: std.BTreeMap.new(), withheld: std.BTreeMap.new() }) }
+}
+/// Country 11 in slot 5 has five convoys in its pool and one gun in store.
+priv fn b2_stores(hour: i32) -> facts.kit.Tables {
+    let stock = facts.kit.made_table([STOCK_AMOUNT], .Complete, [(facts.kit.key(5, 200), [b2_num(100_000)])])
+    let defs = facts.kit.made_table([ARCHETYPE, REWORK_ORIGIN, DESIGN_CREATOR], .Complete, [(facts.kit.key(0, 200), [b2_num(2), b2_num(0), b2_num(11)])])
+    let lex = facts.kit.made_table([facts.shared.LITERAL], .Complete, [(facts.kit.key(0, 1), [facts.kit.text("convoy_1")]), (facts.kit.key(0, 2), [facts.kit.text("infantry_1")])])
+    let countries = facts.kit.made_table([facts.kit.COUNTRY_READS[1], CONVOY_POOL], .Complete, [(facts.kit.key(0, 11), [b2_num(9), b2_num(500_000)])])
+    let links = facts.kit.made_table([facts.kit.COUNTRY_READS[0]], .Complete, [(facts.kit.key(0, 11), [b2_num(5)])])
+    let holders = facts.kit.made_table([facts.kit.HOLDING_READS[0]], .Complete, [(facts.kit.holder(1, 5, 11), [facts.kit.text("GER")])])
+    let cap = facts.kit.made_table([facts.kit.COUNTRY_READS[2]], .Complete, [(facts.kit.key(0, 0), [b2_num(300)])])
+    facts.kit.standing(hour, stockpile_reads(), [links, holders, countries, cap, stock, defs, lex])
+}
+/// What the chart says of a type in store at hour 10: hundred-thousandths, or why nobody knows.
+priv fn b2_charted(rules: StockRules, token: u32) -> Result<i64, str> {
+    let drawing = StockpileDrawing.new(rules, .All)
+    let past = facts.sweep.Past.starting(b2_stores(10).held_copy())
+    past.becomes(10, 10, b2_stores(10).held_copy())
+    let out = facts.kit.Points.new(10, 12, .None)
+    facts.sweep.Drawing.put_lines(mut drawing, facts.all.Found.nothing(0), facts.all.Entry { brought: .Nothing, lost: false }, mut past, mut out)
+    out.end_hour()
+    let line = out.line(facts.shared.part_line(5, token))
+    match out.held_at(line, 10) { .Value(units) => .Ok(units), .Missing(why) => .Err(out.reasons[why.to_u64()].clone()), .AtLeast { units, .. } => .Ok(units), .Absent => .Err("no line") }
+}
+/// The same out of the table.
+priv fn b2_listed(token: u64) -> Result<i64, str> needs { facts.kit.Content } {
+    let tables = b2_stores(10)
+    let answer = stockpile(tables, facts.shared.Desk.of(tables, [.Holding, .Vacant, .Words], b2_at(10)), b2_at(10), .All)
+    let row = answer.keys.find_index({ key => key.low == 0 && (key.high & 0xffff_ffff) == token }) ?? answer.keys.len()
+    if row == answer.keys.len() { return .Err("no row") }
+    if answer.figure(IN_STORE, row) is .Absent { reason, .. } { .Err(reason.text().to_owned()) } else { .Ok(answer.figures[IN_STORE].units[row]) }
+}
+test "point 114e: the chart of the stockpile finds the convoys that the table finds, one type after the other" {
+    provide { PerTokenConvoy } {
+        assert b2_listed(1) == .Ok(500_000) && b2_charted(StockRules.all(), 1) == .Ok(500_000)
+        assert b2_listed(2) == .Ok(100_000) && b2_charted(StockRules.all(), 2) == .Ok(100_000)
+    }
+}
+test "point 114e: with an empty catalogue the pool may be that of any type, in the table and on the chart" {
+    provide { EmptyCatalogue } {
+        let why: Result<i64, str> = .Err("$POOL_UNCLASSIFIED: The recording's equipment definitions have no archetype named infantry_1")
+        assert b2_listed(2) == why && b2_charted(StockRules.all(), 2) == why
+    }
+}
+
+/// Countries 11 in slot 5 and 12 in slot 6: some stock of two designs, three production lines, and two needs of country 11. `lines`, `needs`: which of them are there. `owner`: whose the second
+/// line is, `speed`: how much the first one makes, `kind`: of which type the second design is.
+priv fn b2_busy(hour: i32, lines: [bool; 3], needs: [bool; 2], owner: i64, speed: i64, kind: i64) -> facts.kit.Tables {
+    let made = facts.kit.made_table([LINE_COUNTRY, LINE_VARIANT, LINE_COST, LINE_SPEED], .Complete, [
+        (facts.kit.key(0, 1), [b2_num(11), b2_num(200), b2_num(500), b2_num(speed)]), (facts.kit.key(0, 2), [b2_num(owner), b2_num(201), b2_num(500), b2_num(900)]), (facts.kit.key(0, 3), [b2_num(12), b2_num(200), b2_num(500), b2_num(700)])
+    ])
+    for at in 0u64..3 { if !lines[at] { made = facts.kit.without(move made, at) } }
+    let asked = facts.kit.made_table([NEED_TYPE, NEED_BALANCE, NEED_STOCK, NEED_AVAILABLE], .Complete, [
+        (facts.kit.key(0, (11u64 << 32) | 1), [b2_num(1), b2_num(-100_000), b2_num(0), b2_num(300_000)]), (facts.kit.key(0, (11u64 << 32) | 2), [b2_num(2), b2_num(200_000), b2_num(0), b2_num(800_000)])
+    ])
+    for at in 0u64..2 { if !needs[at] { asked = facts.kit.without(move asked, at) } }
+    let stock = facts.kit.made_table([STOCK_AMOUNT], .Complete, [(facts.kit.key(5, 201), [b2_num(100_000)]), (facts.kit.key(6, 200), [b2_num(400_000)])])
+    let defs = facts.kit.made_table([ARCHETYPE, REWORK_ORIGIN, DESIGN_CREATOR], .Complete, [(facts.kit.key(0, 200), [b2_num(1), b2_num(0), b2_num(11)]), (facts.kit.key(0, 201), [b2_num(kind), b2_num(0), b2_num(11)])])
+    let lex = facts.kit.made_table([facts.shared.LITERAL], .Complete, [(facts.kit.key(0, 1), [facts.kit.text("infantry_1")]), (facts.kit.key(0, 2), [facts.kit.text("infantry_2")])])
+    let countries = facts.kit.made_table([facts.kit.COUNTRY_READS[1], CONVOY_POOL], .Complete, [(facts.kit.key(0, 11), [b2_num(9), b2_num(0)]), (facts.kit.key(0, 12), [b2_num(9), b2_num(0)])])
+    let links = facts.kit.made_table([facts.kit.COUNTRY_READS[0]], .Complete, [(facts.kit.key(0, 11), [b2_num(5)]), (facts.kit.key(0, 12), [b2_num(6)])])
+    let holders = facts.kit.made_table([facts.kit.HOLDING_READS[0]], .Complete, [(facts.kit.holder(1, 5, 11), [facts.kit.text("GER")]), (facts.kit.holder(2, 6, 12), [facts.kit.text("ITA")])])
+    let cap = facts.kit.made_table([facts.kit.COUNTRY_READS[2]], .Complete, [(facts.kit.key(0, 0), [b2_num(300)])])
+    facts.kit.standing(hour, stockpile_reads(), [links, holders, countries, cap, stock, defs, lex, made, asked])
+}
+test "what the chart of the stock keeps of its rows from hour to hour comes to what a fresh look finds, for all countries and for one" {
+    // A line that is faster, one that ends, one that another country has now, needs that come and go, a design that is of another type, and all of it back.
+    let hours = [
+        b2_busy(10, [true, true, false], [true, false], 11, 800, 2), b2_busy(11, [true, true, false], [true, false], 11, 0, 2), b2_busy(12, [false, true, true], [true, true], 11, 800, 2)
+        b2_busy(13, [false, true, true], [false, true], 12, 800, 2), b2_busy(14, [false, true, true], [false, true], 12, 800, 1), b2_busy(15, [true, true, false], [true, false], 11, 800, 2)
+    ]
+    let (found, entry, rules) = (facts.all.Found.nothing(0), facts.all.Entry { brought: .Nothing, lost: false }, StockRules { convoys: .NoCategory, types: .Err("nobody asks"), carriers: [] })
+    for which in [facts.kit.Which.All, facts.kit.Which.countries([5u32]), facts.kit.Which.countries([6u32])] {
+        let drawing = StockpileDrawing.new(rules, which)
+        let past = facts.sweep.Past.starting(hours[0].held_copy())
+        let out = facts.kit.Points.new(10, 15, .None)
+        out.start_over()
+        let several: u64 = 0
+        for at in 0..hours.len() {
+            let hour = 10 + at.to_i32()
+            past.becomes(hour, 10, hours[at].held_copy())
+            out.hour = hour
+            facts.sweep.Drawing.put_lines(mut drawing, found, entry, mut past, mut out)
+            out.end_hour()
+            let anew = StockpileDrawing.new(rules, which)
+            let (kept, fresh) = (out.rows([.Decimal(5)], b2_at(hour)), facts.sweep.rows_of(hours[at], found, entry, mut anew, [.Decimal(5)], b2_at(hour)))
+            assert kept.keys == fresh.keys && kept.figures[0].units == fresh.figures[0].units && kept.shows_the_same(fresh)
+            assert which.is_all() || fresh.keys.all({ key => which.takes_country(key.high.to_u32()) })
+            several = std.num.max(several, fresh.keys.len())
+        }
+        assert several > 1
+    }
+}
+
+/// Point 114e (later/F5.md:12, Rust crates/native-production/src/stockpile.rs:474-530):
+/// When archetypes_in_category("convoy") returns None, stockpile classifies convoys per token via equipment_logistics.
+test "point 114e: stockpile falls back to equipment_logistics per token when archetypes_in_category is None" {
+    let fields = stockpile_reads()
+    let stock = facts.kit.made_table([STOCK_AMOUNT], .Complete, [(facts.kit.key(5, 200), [b2_num(100_000)])])
+    let defs = facts.kit.made_table([ARCHETYPE, REWORK_ORIGIN, DESIGN_CREATOR], .Complete, [(facts.kit.key(0, 200), [b2_num(2), b2_num(0), b2_num(11)])])
+    let lex = facts.kit.made_table([facts.shared.LITERAL], .Complete, [(facts.kit.key(0, 1), [facts.kit.text("convoy_1")]), (facts.kit.key(0, 2), [facts.kit.text("infantry_1")])])
+    let lines = facts.kit.made_table([LINE_COUNTRY, LINE_VARIANT, LINE_COST, LINE_SPEED], .Complete, [])
+    let needs = facts.kit.made_table([NEED_TYPE, NEED_BALANCE, NEED_STOCK, NEED_AVAILABLE], .Complete, [])
+    let countries = facts.kit.made_table([facts.kit.COUNTRY_READS[1], CONVOY_POOL], .Complete, [(facts.kit.key(0, 11), [b2_num(9), b2_num(500_000)])])
+    let links = facts.kit.made_table([facts.kit.COUNTRY_READS[0]], .Complete, [(facts.kit.key(0, 11), [b2_num(5)])])
+    let holders = facts.kit.made_table([facts.kit.HOLDING_READS[0]], .Complete, [(facts.kit.holder(1, 5, 11), [facts.kit.text("GER")])])
+    let cap = facts.kit.made_table([facts.kit.COUNTRY_READS[2]], .Complete, [(facts.kit.key(0, 0), [b2_num(300)])])
+    let tables = facts.kit.standing(10, fields, [links, holders, countries, cap, stock, defs, lex, lines, needs])
+    let desk = facts.shared.Desk.of(tables, [.Holding, .Vacant, .Words], b2_at(10))
+    provide { PerTokenConvoy } {
+        let ans = stockpile(tables, desk, b2_at(10), .All)
+        let convoy_row = ans.keys.find_index({ k => k.low == 0 && (k.high & 0xffff_ffff) == 1 }) ?? ans.keys.len()
+        assert convoy_row < ans.keys.len() && ans.figure(IN_STORE, convoy_row) is .Known(c) && "$c" == "5"
+    }
+}
+
+/// Country 11 spends five on one design in January, whose first hour is `first`, and nothing after it. `is_known`: the kind of the design is.
+priv fn b2_january(first: i32, hour: i32, is_known: bool) -> facts.kit.Tables {
+    b2_month(first, hour, is_known, true)
+}
+priv fn b2_month(first: i32, hour: i32, is_known: bool, spent: bool) -> facts.kit.Tables {
+    let cov_key = (record.tables.derived.ProductionCoverageRow.RUN.to_u64() << 8) | record.tables.derived.ProductionCoverageRow.LINES.to_u64()
+    let known = facts.kit.made_table([DESIGN_FLAGS], .Complete, [(facts.kit.key(0, 100), [b2_num(0)])])
+    let totals = facts.kit.made_table([TOTAL_SPENT, TOTAL_REASON], .Complete, [(b2_key(11, 100, NEW), [b2_num(500_000), .Unrecorded])])
+    b2_world(hour, months_reads(), [
+        if spent { totals } else { facts.kit.without(move totals, 0) }
+        facts.kit.made_table([facts.kit.PRODUCTION_COUNTRY_TOTALS.rows()], .Complete, [(facts.kit.key(0, 11), [])])
+        facts.kit.made_table([OBSERVED_SINCE, SPENDING_UNKNOWN_FROM, SPENDING_REASON], .Complete, [(facts.kit.key(0, cov_key), [b2_num(first.to_i64()), .Unrecorded, .Unrecorded])])
+        if is_known { known } else { facts.kit.without(move known, 0) }
+        facts.kit.made_table([REPAIR_RATE, REPAIR_SPLIT], .Complete, [])
+        facts.kit.made_table([facts.kit.CAMPAIGN_START], .Complete, [(facts.kit.key(0, 0), [b2_num(first.to_i64())])])
+    ])
+}
+test "a carried design counts in its own kind from the hour the next run learns it" {
+    carried_design(true, 1_000_000)
+    carried_design(false, 500_000)
+}
+priv fn carried_design(spent_again: bool, expected: i64) {
+    let month = game.time.month_index(60_000_000)
+    let (first, last) = (game.time.month_first_hour(month), game.time.month_last_hour(month))
+    let saved = first + 10
+    let over = facts.kit.Handover { at: b2_at(saved), counted_from: saved + 1, whole: true, joined: true, seam: .Some(facts.kit.Seam { last: saved, first: saved, handed: saved }) }
+    let before = b2_january(first, saved, false)
+    let then = SpentMonths.nothing()
+    then.counting.push(FoundCounting { hour: first, how: FROM_ZERO, since: .Some(first) })
+    let brought = provide { facts.kit.Plain(.Ok(12)) } { MonthsShown.first(first).handed_on(before, over, then, .Land) }
+    let past = facts.sweep.Past.starting(b2_month(saved, saved, false, spent_again).held_copy())
+    let sweep = MonthSweep.new()
+    for hour in [saved, saved + 2, last] {
+        past.becomes(hour, saved, b2_month(saved, hour, hour > saved, spent_again).held_copy())
+        facts.sweep.Sweep.hour(mut sweep, mut past)
+    }
+    facts.sweep.Sweep.end(mut sweep, last)
+    let found = sweep.found()
+    let drawing = MonthsDrawing.new(.Land, .All)
+    let chart = facts.kit.Points.new(saved + 1, last, .None)
+    let entry = facts.all.Entry { brought: .MonthSpent(Box.new(brought.running.clone())), lost: false }
+    let own = facts.all.Found.nothing(1)
+    own.spent_months = .Some(found.clone())
+    let drawn = facts.sweep.Past.starting(b2_month(saved, saved + 1, false, spent_again).held_copy())
+    for hour in [saved + 1, saved + 2, last] {
+        let tables = b2_month(saved, hour, hour >= saved + 2, spent_again)
+        let at = record.file.RunHour { run: 1, hour }
+        let live = months_at(tables, at, found, brought.running, .Land, .All)
+        assert live.keys.len() == 1
+        if hour == saved + 1 {
+            assert live.figure(0, 0) is .Absent { reason, .. } && reason.text() == MONTH_UNRESOLVED
+        } else {
+            assert live.figure(0, 0) is .Known(_) && live.figures[0].units[0] == expected
+            assert months_at(tables, at, found, brought.running, .Air, .All).keys.is_empty()
+        }
+        drawn.becomes(hour, saved + 1, tables.held_copy())
+        chart.hour = hour
+        facts.sweep.Drawing.put_lines(mut drawing, own, entry, mut drawn, mut chart)
+        chart.end_hour()
+    }
+    let place = chart.line(facts.shared.part_line(5, 0))
+    assert chart.held_at(place, saved + 1) is .Missing(_)
+    assert chart.held_at(place, saved + 2) == .Value(expected)
+    let end = provide { facts.kit.Plain(.Ok(12)) } { month_totals(b2_month(saved, last, true, spent_again), record.file.RunHour { run: 1, hour: last }, found, brought, .Land, .All) }
+    let .Some(row) = end.keys.find_index({ key => month_part(key) == .Some(.New) }) else { assert false; return }
+    assert end.figure(MONTH_AMOUNT, row) is .Known(_) && end.figures[MONTH_AMOUNT].units[row] == expected
+}
+
+/// Point 112a goes on: the month in which the kind of a design becomes known is closed with what was spent in it, and so is the next.
+test "point 112a: a design that gets its kind in February adds nothing to February and takes nothing from March" {
+    let month = game.time.month_index(60_000_000)
+    let (first, january, february, march) = (game.time.month_first_hour(month - 1), game.time.month_last_hour(month - 1), game.time.month_last_hour(month), game.time.month_first_hour(month + 1))
+    let sweep = MonthSweep.new()
+    let past = facts.sweep.Past.starting(b2_january(first, first, false).held_copy())
+    for (hour, is_known) in [(first, false), (january, false), (january + 1, false), (february, true), (march, true)] {
+        past.becomes(hour, first, b2_january(first, hour, is_known).held_copy())
+        facts.sweep.Sweep.hour(mut sweep, mut past)
+    }
+    facts.sweep.Sweep.end(mut sweep, march)
+    let found = sweep.found()
+    assert found.is_sound(first, march)
+    provide { facts.kit.Plain(.Ok(12)) } {
+        let shown = month_totals(b2_january(first, march, true), b2_at(march), found, MonthsShown.first(first), .Land, .All)
+        let told: Vec<i32> = []
+        for row in 0..shown.keys.len() {
+            if month_part(shown.keys[row]) != .Some(.New) { continue }
+            told.push(month_of_key(shown.keys[row]))
+            // Of January nobody can say what the five were spent on.
+            if told.len() == 1 { assert shown.figure(MONTH_AMOUNT, row) is .Absent { reason, .. } && reason.text() == MONTH_UNRESOLVED } else { assert shown.figure(MONTH_AMOUNT, row) == .Known(value.number.Fixed.ZERO) }
+        }
+        assert told == [month - 1, month, month + 1]
+    }
+    let live = months_at(b2_january(first, march, true), b2_at(march), found, MonthEntry.first(first), .Land, .All)
+    assert live.keys.len() == 1 && live.figure(0, 0) == .Known(value.number.Fixed.ZERO)
+    // The chart, from the first hour of March on.
+    let drawing = MonthsDrawing.new(.Land, .All)
+    let out = facts.kit.Points.new(march, march + 5, .None)
+    let drawn = facts.sweep.Past.starting(b2_january(first, march, true).held_copy())
+    drawn.becomes(march, first, b2_january(first, march, true).held_copy())
+    out.hour = march
+    let of_run = facts.all.Found.nothing(0)
+    of_run.spent_months = .Some(found)
+    facts.sweep.Drawing.put_lines(mut drawing, of_run, facts.all.Entry { brought: .Nothing, lost: false }, mut drawn, mut out)
+    out.end_hour()
+    let line = out.line(facts.shared.part_line(5, 0))
+    assert out.held_at(line, march) == .Value(0)
+}
+
+/// The spelling that comes with hour 11 is not known at hour 10, whose words could not be read.
+test "a building's word is told from the hour on in which the recording has it" {
+    let fields = with_holders(PROJECT_COLUMNS)
+    fields.push(facts.shared.LITERAL)
+    let cells: Vec<facts.kit.Made> = [
+        b2_num(0), b2_num(0), b2_num(11), b2_num(5), b2_num(1), .Unrecorded, b2_num(10), b2_num(10), b2_num(5), b2_num(2)
+        b2_num(0), b2_num(0), b2_num(0), b2_num(0), b2_num(0), b2_num(0), b2_num(100_000), b2_num(0), b2_num(0), .Unrecorded
+        .Unrecorded, .Unrecorded, .Unrecorded, .Unrecorded, .Unrecorded, .Unrecorded, .Unrecorded
+    ]
+    let projects = facts.kit.made_table(PROJECT_COLUMNS, .Complete, [(facts.kit.key(0, 1), cells)])
+    let dark = b2_world(10, fields, [projects.clone(), facts.kit.made_table([facts.shared.LITERAL], .Unavailable, [(facts.kit.key(0, 5), [facts.kit.text("arms_factory")])])])
+    let read = b2_world(11, fields, [projects, facts.kit.made_table([facts.shared.LITERAL], .Complete, [(facts.kit.key(0, 5), [facts.kit.text("arms_factory")])])])
+    let sweep = ProjectSweep.new()
+    let past = facts.sweep.Past.starting(dark.held_copy())
+    past.becomes(10, 10, dark.held_copy())
+    facts.sweep.Sweep.hour(mut sweep, mut past)
+    past.becomes(11, 10, read.held_copy())
+    facts.sweep.Sweep.hour(mut sweep, mut past)
+    facts.sweep.Sweep.end(mut sweep, 12)
+    let found = sweep.found()
+    assert found.is_sound(10, 12)
+    let log = provide { facts.kit.Plain(.Ok(12)) } { project_log(found, ProjectSpan { run: 0, first: 10, last: 12, ends: true }, OpenProjects.nothing()) }
+    let (before, after) = (ProjectNow.of(found, log, 0, 10), ProjectNow.of(found, log, 0, 11))
+    assert before.building is .Unread(_) && before.held().holds(10) && !before.held().holds(11)
+    assert after.building is .Word(word) && word == "arms_factory" && !after.held().holds(10) && after.held().holds(12)
+    // The same change of spelling across a load, with the first run's open project carried over.
+    let runs: Vec<ProjectsFound> = []
+    for tables in [dark, read] {
+        let separate = ProjectSweep.new()
+        let one = facts.sweep.Past.starting(tables.held_copy())
+        one.becomes(tables.hour, tables.hour, tables.held_copy())
+        facts.sweep.Sweep.hour(mut separate, mut one)
+        facts.sweep.Sweep.end(mut separate, tables.hour)
+        runs.push(separate.found())
+    }
+    provide { facts.kit.Plain(.Ok(12)) } {
+        let span = ProjectSpan { run: 0, first: 10, last: 10, ends: true }
+        let prior = project_log(runs[0], span, OpenProjects.nothing())
+        let open = projects_at(runs[0], prior, span)
+        let next = project_log(runs[1], ProjectSpan { run: 1, first: 11, last: 11, ends: true }, open)
+        let now = ProjectNow.of(runs[0], prior, 0, 10)
+        assert now.building is .Unread(_)
+        now.change(runs[1], next, 0, 11)
+        assert now.building is .Word(restored) && restored == "arms_factory"
+    }
+}
+
+test "main7: produced_models counts country zero rocket output except world sentinel (0,0)" {
+    let fields = produced_models_reads()
+    let empty_totals = facts.kit.made_table([MODEL_UNITS, MODEL_INEXACT, TOTAL_SPENT, TOTAL_REASON, TOTAL_ARCHETYPE], .Complete, [])
+    let empty_wholes = facts.kit.made_table([facts.kit.PRODUCTION_COUNTRY_TOTALS.rows()], .Complete, [])
+    let empty_cov = facts.kit.made_table([OBSERVED_SINCE, UNITS_UNKNOWN_FROM, SPENDING_UNKNOWN_FROM, SPENDING_REASON], .Complete, [])
+    let empty_links = facts.kit.made_table([facts.kit.COUNTRY_READS[0]], .Complete, [])
+    let empty_holders = facts.kit.made_table([facts.kit.HOLDING_READS[0]], .Complete, [])
+    let rockets_two = facts.kit.made_table([ROCKET_UNITS, ROCKET_EXACT, ROCKET_SPENT], .Complete, [
+        (facts.kit.key(0, 0), [b2_num(0), b2_num(1), b2_num(0)])
+        (facts.kit.key(0, 1), [b2_num(5), b2_num(1), b2_num(100)])
+        (facts.kit.key(std.u32.MAX.to_u64(), std.u64.MAX), [b2_num(3), b2_num(1), b2_num(50)])
+    ])
+    let rockets_one = facts.kit.made_table([ROCKET_UNITS, ROCKET_EXACT, ROCKET_SPENT], .Complete, [
+        (facts.kit.key(0, 0), [b2_num(0), b2_num(1), b2_num(0)])
+        (facts.kit.key(0, 1), [b2_num(5), b2_num(1), b2_num(100)])
+    ])
+    let rockets_world = facts.kit.made_table([ROCKET_UNITS, ROCKET_EXACT, ROCKET_SPENT], .Complete, [
+        (facts.kit.key(0, 0), [b2_num(0), b2_num(1), b2_num(0)])
+    ])
+    let t0 = facts.kit.standing(0, fields, [empty_links.clone(), empty_holders.clone(), empty_totals.clone(), empty_wholes.clone(), empty_cov.clone(), rockets_two])
+    let t8 = facts.kit.standing(8, fields, [empty_links.clone(), empty_holders.clone(), empty_totals.clone(), empty_wholes.clone(), empty_cov.clone(), rockets_one])
+    let tw = facts.kit.standing(16, fields, [empty_links, empty_holders, empty_totals, empty_wholes, empty_cov, rockets_world])
+    let over8 = facts.kit.Handover { at: b2_at(8), counted_from: 0, whole: true, joined: true, seam: .Some(facts.kit.Seam { last: 8, first: 8, handed: 8 }) }
+    let carried_one = ModelTotals.nothing().handed_on(t8, over8)
+    let carried_world = ModelTotals.nothing().handed_on(tw, over8)
+    let desk0 = facts.shared.Desk.of(t0, [.Holding, .Vacant, .Designs], b2_at(0))
+    let desk8 = facts.shared.Desk.of(t8, [.Holding, .Vacant, .Designs], b2_at(8))
+    let deskw = facts.shared.Desk.of(tw, [.Holding, .Vacant, .Designs], b2_at(16))
+    provide { facts.kit.Plain(.Ok(12)) } {
+        let a0 = produced_models(t0, desk0, b2_at(0), ModelTotals.nothing(), .All)
+        let a8 = produced_models(t8, desk8, b2_at(8), ModelTotals.nothing(), .All)
+        let aw = produced_models(tw, deskw, b2_at(16), ModelTotals.nothing(), .All)
+        let ac1 = produced_models(tw, deskw, b2_at(16), carried_one, .All)
+        let acw = produced_models(tw, deskw, b2_at(16), carried_world, .All)
+        assert a0.population.unplaced == 2
+        assert a8.population.unplaced == 1
+        assert aw.population.unplaced == 0
+        assert ac1.population.unplaced == 1
+        assert acw.population.unplaced == 0
+    }
+}
+
+priv fn named_at(hour: i32, token: u32, word: str) -> FoundTypeName { FoundTypeName { hour, token, word: std.bytes.of_str(word) } }
+test "a type that keeps its word over a cut of the run is not named again, and one that gets another is" {
+    let parts: Vec<TypeNameSweep> = []
+    let told: Vec<Vec<FoundTypeName>> = [[named_at(100, 8, "rifle")], [named_at(110, 8, "rifle"), named_at(112, 8, "gun"), named_at(112, 9, "tank")], [named_at(120, 8, "gun"), named_at(120, 9, "car")]]
+    for names in told {
+        let sweep = TypeNameSweep.new()
+        sweep.found = TypeNamesFound { names: names.clone(), produced_words: names.clone() }
+        parts.push(move sweep)
+    }
+    let led = facts.sweep.Parted.joined<TypeNameSweep>(move parts, [100, 110, 120])
+    let whole = led.found()
+    assert whole.names == [named_at(100, 8, "rifle"), named_at(112, 8, "gun"), named_at(112, 9, "tank"), named_at(120, 9, "car")] && whole.produced_words == whole.names
+}

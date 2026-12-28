@@ -1,0 +1,108 @@
+/// What the window of a battle has in it that others draw: the game's own window, the campaign's map in its pane, and the sea below a battle at sea.
+///
+/// The game's window is M23's (Rust's `viewer::battle::View`, with M19's `CombatWindow` in it), one for each open window of a battle. It lies in the package
+/// `map`, which doesn't know this one, so whoever runs the turn (A7) keeps those windows and hands the values over, both ways. This side says what one is to
+/// show, and takes what became of it. Nobody waits for anybody: while it has no picture, the reason stands in its place.
+///
+///     for at in 0..windows.battle_count() {
+///         let answer = shown_in_game(windows.battle_ask(at))              // A7: from `BattleAsk` to M23's window and back to `BattleAnswer`
+///         windows.battle_answered(at, move answer)
+///     }
+namespace app.details
+
+/// What the pointer did over the game's window since the last picture, in pixels from its upper left corner. `presses`: the first button went down (`true`)
+/// or up, and where. `wheel`: in steps.
+@derive(Eq)
+pub struct BattlePointer { pub at: Option<[f32; 2]> = .None, pub presses: Vec<(bool, [f32; 2])> = [], pub is_held: bool = false, pub wheel: f32 = 0.0f32, pub mods: window.input.Mods = window.input.Mods {} }
+
+/// What the game's window is to show in this picture.
+///
+/// `combat`: what is opened at this hour; in the hours after a battle at sea that is its result. `jumps` goes up with every jump in the battle's own time,
+/// `sequence` with everything that asks for another picture; the answer names the one that it shows. From `played_from` on the hours were played one after
+/// the other, so whatever runs by itself in the window starts there. `side`: it opens as that country. `live`: the hours that the recording holds
+/// of the battle; none: nothing is known of that. `size`: the room for it in pixels, and `scale` how many of them one pixel of the interface has.
+@derive(Eq)
+pub struct BattleAsk {
+    pub window: settings.details.DetailId
+    pub combat: game.model.battle_link.CombatSelection
+    pub branch: u64
+    pub hour: i32
+    pub jumps: u64
+    pub sequence: u64
+    pub played_from: i32
+    pub side: game.model.battle_link.Observer
+    pub live: Vec<game.model.battle_link.HourSpan>
+    pub size: [u32; 2]
+    pub scale: f32
+    pub pointer: Option<BattlePointer> = .None
+}
+
+/// A battle on land whose window has opened and of which nothing is known yet but what its row said: which it is, and the hour that it began in, which the window will show first.
+@derive(Copy, Eq)
+pub struct BattleOpening { pub window: settings.details.DetailId, pub combat: u64, pub first: i32 }
+/// Why the game's window has no picture. `Busy`: it is being read or made. `MapLoading`: the game's files are read with the map, which isn't there yet.
+@derive(Eq)
+pub enum BattleNote { Busy, MapLoading, Said(str) }
+/// What became of a `BattleAsk`.
+///
+/// `shown`: the hour and the `sequence` of the picture that is there now; none without a picture. `extent`: how large the window is when its pixels are
+/// those of the screen, which the whole window of details then fits itself to. `missing`: what the recording lacks of the hour. `warnings`: for the report.
+/// `has_failed`: it won't get better by itself. `closes`: somebody pressed its own Close. `tip_waits`: the game's delay before a tooltip is running.
+/// `next_turn`: in how many seconds it looks different by itself.
+@derive(Eq)
+pub struct BattleAnswer {
+    pub shown: Option<(i32, u64)> = .None
+    pub note: Option<BattleNote> = .None
+    pub extent: Option<[f32; 2]> = .None
+    pub missing: Option<str> = .None
+    pub warnings: Vec<str> = []
+    pub has_failed: bool = false
+    pub closes: bool = false
+    pub tip_waits: bool = false
+    pub next_turn: Option<f32> = .None
+}
+
+/// The campaign's map in the pane of a battle's window. Only the topmost window that shows it gets it; the others say where it is.
+///
+/// `area`: what is seen of the pane, in pixels of the window. `sample`: the battle's own time, for the map in the place of the campaign's. `province`: where
+/// the battle is, which the camera goes to. `combat`: 0 where only a result was recorded.
+@derive(Copy, Eq)
+pub struct Lend { pub window: settings.details.DetailId, pub area: draw.marks.Rect, pub sample: game.time.Sample, pub province: u32, pub combat: u64, pub is_at_sea: bool }
+
+/// A still of the sea at a province, straight from above, that lies below the game's window of a battle at sea. It is asked for once for a window, and again
+/// for another size or after a jump in its time. `height`: of the camera, as `settings.map.Place` has it. `wants`: how many numbers for pictures the answer has to bring along,
+/// `campaign.art.Shelf.reserve` for each; those of earlier stills are used again first.
+@derive(Copy, Eq)
+pub struct SeaAsk { pub window: settings.details.DetailId, pub province: u32, pub branch: u64, pub hour: i32, pub size: [u32; 2], pub height: f32, pub jumps: u64, pub wants: u32 }
+/// Whether both ask for the same still. Time that goes on asks for no other one.
+fn SeaAsk.is_for(ask: SeaAsk, other: SeaAsk) -> bool { ask.size == other.size && ask.jumps == other.jumps && ask.province == other.province }
+/// The still: four bytes a pixel, row by row, without room between the rows.
+pub struct SeaStill { pub size: [u32; 2], pub rgba: Vec<u8>, pub arts: Vec<draw.marks.ArtId> = [] }
+/// A piece of it, as large as a page of pictures on the card has room for. `at`: where it lies in the still.
+@derive(Copy, Eq)
+struct SeaPiece { at: [u32; 2], size: [u32; 2] }
+fn sea_pieces(size: [u32; 2]) -> Vec<SeaPiece> {
+    let out: Vec<SeaPiece> = []
+    let y: u32 = 0
+    while y < size[1] {
+        let high = std.num.min(draw.card.LARGEST_ART, size[1] - y)
+        let x: u32 = 0
+        while x < size[0] {
+            let wide = std.num.min(draw.card.LARGEST_ART, size[0] - x)
+            out.push(SeaPiece { at: [x, y], size: [wide, high] })
+            x += wide
+        }
+        y += high
+    }
+    out
+}
+/// The pixels of a piece alone.
+fn SeaStill.cut(still: SeaStill, piece: SeaPiece) -> Vec<u8> {
+    let wide = piece.size[0].to_u64() * 4
+    let out: Vec<u8> = Vec.filled(wide * piece.size[1].to_u64(), 0u8)
+    for row in 0..piece.size[1].to_u64() {
+        let from = ((piece.at[1].to_u64() + row) * still.size[0].to_u64() + piece.at[0].to_u64()) * 4
+        sys.bytes.copy(mut out.slice_mut(row * wide, (row + 1) * wide), still.rgba[from..from + wide])
+    }
+    out
+}

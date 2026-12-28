@@ -1,0 +1,31 @@
+/// How the commands, the panel and the recorder's own `main` use this folder. Nothing of it runs: it stands here so that the compiler refuses a
+/// signature that can't be used as it is meant.
+namespace recorder.native
+
+/// Launch, or continue the last save, from the panel or by `record start`. Who has the game.
+priv fn launched(setup: recorder.proton.Setup, resumes: bool) -> str needs { recorder.proton.System } fails { recorder.proton.Refused } {
+    let .Some(chosen) = Chosen.find(setup)? else { return "proton" }
+    start(.Launch { resumes }, setup)?
+    chosen.game
+}
+/// `battleplan-cli dev ..`: the native game's recorder is asked first.
+priv fn tool(name: str, args: [str], here: str, setup: recorder.proton.Setup) -> std.json.Value needs { recorder.proton.System } fails { recorder.proton.Refused } {
+    let answer = dev(name, args, here, setup)?
+    if move answer is .Some(own) { return own }
+    recorder.proton.dev(name, args, here, setup)?
+}
+/// The recorder's `main`, behind the helper and `dev`.
+priv fn launches(args: [str]) -> Option<bool> fails { recorder.proton.Refused } { match Errand.read(args)? { .Stand => .None, .Launch { resumes } => .Some(resumes) } }
+
+test "every call of the native game's recorder compiles" {
+    let is_run = false
+    if is_run {
+        provide { std.sys.Host, recorder.proton.Callbacks, publish.games.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native } {
+            let setup = recorder.proton.Setup.new(sys.process.Folders.from_env())
+            assert launched(setup, true)? != "" && FILES[0] == PROGRAM
+            assert game.json.bool_at(tool("record", ["--out", "run1", "--once"], "/home/a", setup)?, "ok") == .Some(true)
+            let errand: Errand = .Launch { resumes: true }
+            assert launches(errand.args())? == .Some(true) && Errand.read([])? == Errand.Stand
+        }
+    }
+}

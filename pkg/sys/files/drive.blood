@@ -1,0 +1,157 @@
+/// Drives that can go away or stop answering: a share, a stick. A call on one may wait for minutes, so it runs on a thread of its own and whoever
+/// asked waits `WAIT_NS` or `NAMED_WAIT_NS` at most. While a call hangs on a drive, every other question to it is refused at once, so nobody waits twice and no
+/// threads pile up; when the call comes back, the next question is asked anew, with less time unless the late answer was one. Each question has a
+/// reply of its own, so what comes too late reaches nobody.
+///
+/// `record.drives.Patient` puts this under `std.sys.Fs`. Here are the pieces, and the calls that do not go through that service.
+namespace sys.files
+
+@derive(Copy, Eq)
+pub enum DriveKind {
+    /// A disk of this computer, or its memory. Its files are read directly.
+    Kept
+    /// A stick or a disc.
+    Loose
+    Shared
+    /// Nobody can say, or a link leads there.
+    Other
+}
+/// `name`: the letter, the share, or the folder where it is mounted.
+@derive(Eq)
+pub struct Drive { pub kind: DriveKind, pub name: str }
+
+/// How long a question to a file that is open may take: pictures wait for those.
+pub const WAIT_NS: u64 = 2_000_000_000
+/// The same for everything that is asked by name. The first one signs in at the server or wakes a disk, which takes seconds where nothing is wrong,
+/// and no picture waits for it.
+pub const NAMED_WAIT_NS: u64 = 16_000_000_000
+/// The same for a drive that has not answered since it let somebody wait.
+const DOUBTED_NS: u64 = 250_000_000
+
+/// Which drive a path lies on by its own words. Never waits.
+pub fn Drive.of(path: str) -> Drive needs { Native } {
+    let (name, told): ([u8; 1024], [u64; 1]) = ([0; 1024], [0])
+    let kind: DriveKind = match Native.drive_of(path, mut name, mut told) { 1 => .Kept, 2 => .Loose, 3 => .Shared, _ => .Other }
+    Drive { kind, name: std.text.from_utf8_lossy(name[..told[0]]) }
+}
+/// The same for a recording or a folder of them. A folder on a disk of this computer may be a link to a share, which costs a look at each
+/// folder of the path.
+pub fn Drive.of_recording(path: str) -> Drive needs { Native } {
+    let own = Drive.of(path)
+    if own.is_kept() && Native.has_link(path) != 0 { Drive { kind: .Other, name: "$path" } } else { own }
+}
+pub fn Drive.is_kept(drive: Drive) -> bool { drive.kind == .Kept }
+/// Where everything on it lies.
+pub fn Drive.root(drive: Drive) -> str { if std.os.target() is .Windows { "${drive.name}\\" } else { "${drive.name}/" } }
+
+/// The refusal of a drive that does not answer.
+pub fn unanswered(path: str) -> std.sys.IoError { std.sys.io(.TimedOut, path) }
+
+@derive(Copy, Eq)
+priv enum Stage { Asked, GivenUp, Done }
+/// The thread's side of a question.
+pub linear struct Turn { priv drive: str, priv stage: Shared<Mutex<Stage>> }
+/// The thread is through with it, whether somebody still waits or not. `is_told`: the drive had an answer, if only that something is not there.
+pub fn Turn.end(move turn: Turn, is_told: bool) needs { Native } {
+    let Turn { drive, stage } = move turn
+    let is_late = Shared.with_mutex(stage) { mut now =>
+        let was = now
+        now = .Done
+        was == .GivenUp
+    }
+    Shared.release_mutex(move stage)
+    if is_late { let _ = Native.hanging(drive, -1) }
+    if is_told { Native.answers(drive) }
+}
+/// Whether a call got an answer from the drive, and no fault of the way there.
+pub fn is_told<T: ?Discard>(got: Result<T, std.sys.IoError>) -> bool { match got { .Ok(_) => true, .Err(why) => why.kind is .NotFound | .Denied | .NotDir | .IsDir } }
+
+/// Asks a drive that is not kept. `boxed` makes of the reply and the turn what `work` gets; `work` sends the reply, gives both back and answers
+/// nothing. `unused`: what becomes of an answer that comes too late.
+pub fn answer_of<T: std.Portable + ?Discard>(drive: Drive, path: str, wait_ns: u64, work: std.ffi.CFn<fn(u64) -> u64>, boxed: (move std.sync.Sink<T>, move Turn) -> Option<u64>, unused: (move T) -> ()) -> T needs { Native } fails { std.sys.IoError } {
+    let doubt = Native.hanging(drive.name, 0)
+    if doubt > 1 { fail unanswered(path) }
+    let replies = std.sync.Channel.new<T>(1)
+    let stage = Shared.new_mutex<Stage>(.Asked)
+    let given = boxed(replies.sink(), Turn { drive: drive.name.clone(), stage: stage.share() })
+    let is_sent = if given is .Some(own) { Native.send(work, own) != 0 } else { false }
+    let got: Option<T> = if is_sent { (reply_within(replies, if doubt == 0 { wait_ns } else { std.num.min(wait_ns, DOUBTED_NS) })) } else { .None }
+    if is_sent && got is .None {
+        // Counted before it is said, so the thread never takes off what is not there yet.
+        let _ = Native.hanging(drive.name, 1)
+        let is_done = Shared.with_mutex(stage) { mut now =>
+            let was = now
+            if was != .Done { now = .GivenUp }
+            was == .Done
+        }
+        if is_done { let _ = Native.hanging(drive.name, -1) }
+    }
+    Shared.release_mutex(move stage)
+    replies.close_drain(unused)
+    match move got { .Some(answer) => move answer, .None => fail unanswered(path) }
+}
+priv fn reply_within<T: std.Portable + ?Discard>(replies: std.sync.Channel<T>, wait_ns: u64) -> Option<T> {
+    match move replies.recv_timeout(wait_ns) { .Ok(answer) => .Some(move answer), .Err(_) => .None }
+}
+
+/// The questions that this package asks itself.
+priv linear enum Question {
+    Refusal { path: str, reply: std.sync.Sink<u32>, turn: Turn }
+    Listing { path: str, reply: std.sync.Sink<Result<Listing, std.sys.IoError>>, turn: Turn }
+    Name { path: str, own: Vec<u16>, reply: std.sync.Sink<Result<str, std.sys.IoError>>, turn: Turn }
+}
+priv fn boxed(move question: Question) -> Option<u64> {
+    match move std.hot.try_box_new_shared<Question>(move question) {
+        .Ok(own) => .Some(own)
+        // Whoever asked hears that nothing was sent.
+        .Err(back) => { give_back(move back); .None }
+    }
+}
+priv fn give_back(move question: Question) {
+    match move question {
+        .Refusal { reply, turn, .. } => { reply.release(); turn.drop_unsent() }
+        .Listing { reply, turn, .. } => { reply.release(); turn.drop_unsent() }
+        .Name { reply, turn, .. } => { reply.release(); turn.drop_unsent() }
+    }
+}
+/// For a question that no thread ever got.
+pub fn Turn.drop_unsent(move turn: Turn) {
+    let Turn { stage, .. } = move turn
+    Shared.release_mutex(move stage)
+}
+@c_fn("sys_files_ask")
+fn ask(given: u64) -> u64 {
+    provide { Native } {
+        match move std.hot.box_into_inner<Question>(given) {
+            .Refusal { path, reply, turn } => {
+                let code = Native.refusal(path)
+                let _ = reply.send(code)
+                reply.release()
+                turn.end(code == 0)
+            }
+            .Listing { path, reply, turn } => {
+                let found = try listing(path)
+                let told = is_told(found)
+                let _ = reply.send(move found)
+                reply.release()
+                turn.end(told)
+            }
+            .Name { path, own, reply, turn } => {
+                let found = try true_name(path, own)
+                let told = is_told(found)
+                let _ = reply.send(move found)
+                reply.release()
+                turn.end(told)
+            }
+        }
+    }
+    0
+}
+
+/// `listing` of a folder of recordings, wherever it lies.
+pub fn listing_of_recordings(path: str) -> Listing needs { Native } fails { std.sys.IoError } {
+    let drive = Drive.of_recording(path)
+    if drive.is_kept() { return listing(path)? }
+    let found = answer_of<Result<Listing, std.sys.IoError>>(drive, path, NAMED_WAIT_NS, Native.asker(), { move reply, move turn => boxed(Question.Listing { path: path.clone(), reply, turn }) }, { move _ => () })?
+    match move found { .Ok(own) => own, .Err(why) => fail why }
+}

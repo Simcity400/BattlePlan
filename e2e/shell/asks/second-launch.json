@@ -1,0 +1,33 @@
+{
+ "about": "A second start hands its recording to the program that runs and ends, whatever the path is called, however long it is and wherever it was started; without a recording it only calls the first",
+ "from": ["acceptance.rs a_second_battleplan_hands_its_recording_to_the_running_one_and_exits"],
+ "recordings": {"campaign": "two-days"},
+ "drawn": true,
+ "steps": [
+  {"copy": ["$(campaign)", "$(run)/戦役 Ünïcødé with spaces/the campaign ü.battleplan"]},
+  {"play": [2, {"say": "ready"}, {"until": {"label": "Play From Start", "frames": 6000}}, {"snapshot": "handed"}, {"app": {"Leave": "Close"}}, 2], "beside": "first", "window": true, "size": "640x400", "so": []},
+  {"hears": "first", "line": "ready"},
+  {"run": ["--data", "$(run)/data"],
+   "so": [
+    "exit == 0"]},
+  {"run": ["--data", "$(run)/data", "--recording", "the campaign ü.battleplan"], "in": "$(run)/戦役 Ünïcødé with spaces",
+   "so": [
+    "exit == 0"]},
+  {"played": "first",
+   "so": [
+    "same_path(handed.app.campaigns[0].path, run + '/戦役 Ünïcødé with spaces/the campaign ü.battleplan')"]},
+  {"fresh": "positional"},
+  {"check": [
+    "far = native(run + ''.join(f'/{depth} ' + 'a folder with spaces ' * 5 + '戦役' for depth in range(3)) + '/campaign.battleplan')",
+    "len(far) > 260"]},
+  {"play": [2, {"say": "ready"}, "wait-input", 5, {"snapshot": "asked_far"}, {"app": {"Leave": "Close"}}, 2], "beside": "first", "window": true, "size": "640x400", "so": []},
+  {"hears": "first", "line": "ready"},
+  {"run": ["--data", "$(run)/positional", "$(far)"],
+   "so": [
+    "exit == 0"]},
+  {"nudge": "first"},
+  {"played": "first",
+   "so": [
+    "same_path(asked_far.app.campaigns[0].path, far)"]}
+ ]
+}

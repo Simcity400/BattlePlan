@@ -1,0 +1,585 @@
+/// How a figure plays: which state each part of it is in, since when, and what happens on the way.
+namespace map.models
+
+/// A state that a figure is asked for at a time of its clock.
+@derive(Copy, Eq)
+pub struct Request {
+    pub time: f32
+    pub state: StateId
+}
+
+/// The clock of a figure that follows requests.
+@derive(Copy)
+pub struct Clock {
+    pub time: f32
+    pub requests: [Request]
+}
+
+/// Tells an event from every other one as long as it runs. The crowd is not in it.
+@derive(Copy, Eq, Ord, Hash)
+pub struct EventKey {
+    pub actor: ActorKey
+    pub node: u32
+    pub clip: u32
+    /// When its state began, as the bits of the number.
+    pub since: u32
+    pub event: u32
+}
+
+/// Something that a state brings with it: a sound, a light, smoke. It is there from its moment on until its state ends.
+@derive(Copy, Eq)
+pub struct Event {
+    pub key: EventKey
+    /// The state it belongs to and its place there: `Library.event`.
+    pub clip: u32
+    pub ordinal: u32
+    pub transform: content.map.mesh.Transform
+    /// Seconds since it began.
+    pub age: f32
+    pub seed: u32
+    /// When it brings forth nothing new any more, for one that outlives its state.
+    pub ends: Option<f32> = .None
+    /// Goes on, but is not seen.
+    pub hidden: bool = false
+    pub play: Play
+    /// For one that outlives its state its number, for `Crowd.finish`.
+    pub kept: Option<u32> = .None
+}
+
+/// Whether it belongs to a fight.
+pub fn Event.is_combat(event: Event) -> bool { event.play is .Attack | .Defend }
+
+/// What a part plays now. `clip` is `NO_CLIP` for one that plays nothing.
+@derive(Copy)
+priv struct Playing {
+    requested: StateId
+    clip: u32
+    start: f32
+    previous: Option<(u32, f32)>
+    random: Random
+    completed: bool
+}
+priv const NO_CLIP: u32 = std.u32.MAX
+priv fn Playing.none() -> Playing { Playing { requested: IDLE, clip: NO_CLIP, start: 0.0f32, previous: .None, random: Random.new(0), completed: false } }
+
+/// Smoke that lives on behind its state.
+@derive(Copy)
+priv struct Kept {
+    node: u32
+    clip: u32
+    ordinal: u32
+    start: f32
+    end: f32
+    seed: u32
+    key: EventKey
+    number: u32
+}
+
+/// An event whose place on the model could not be found.
+priv struct Lost { node: u32, clip: u32, ordinal: u32, why: str }
+
+/// What the parts that hang on a node hear of it.
+@derive(Copy)
+priv struct Heard { clip: u32, age: f32 }
+
+pub struct Player {
+    parts: Vec<Playing>
+    samples: Vec<Option<Sample>>
+    last: f32 = -1.0f32
+    requested: u64 = 0
+    direct: Option<Play> = .None
+    kept: Vec<Kept> = []
+    numbers: u32 = 0
+    lost: Vec<Lost> = []
+    /// Whether chance is drawn as the game does it for what entities begin with.
+    native_choice: bool = false
+    pending_event: bool = false
+    heard: Vec<Option<Heard>> = []
+    /// How it stands. Its parts are worked out by `stand` and `bend_part`, all of them by `bend`.
+    pub pose: Pose = Pose {}
+    /// Whether the pose has forgotten already what no longer holds since the last step.
+    is_begun: bool = false
+}
+
+pub fn Player.new(rig: Rig) -> Player { Player { parts: [Playing.none() for _ in 0..rig.nodes.len()], samples: Vec.filled(rig.nodes.len(), .None) } }
+pub fn Player.with_native_choice(rig: Rig) -> Player { Player { native_choice: true, ..Player.new(rig) } }
+
+/// As if it were new, but with its memory.
+priv fn Player.restart(mut player: Player, rig: Rig) {
+    let pose = std.mem.replace(mut player.pose, Pose {})
+    player = Player { pose: move pose, ..Player.new(rig) }
+}
+
+/// One of the states with a name, by chance.
+priv fn Node.pick(node: Node, name: StateId, mut random: Random, native: bool) -> Option<u32> {
+    let (count, first): (u64, Option<u32>) = (0, .None)
+    for at in 0..node.clips.len() {
+        if node.clips[at].name != name { continue }
+        if first is .None { first = .Some(at.to_u32()) }
+        count += 1
+    }
+    if native {
+        if count <= 1 { return first }
+        let word = random.next_word()
+        let fraction = word.to_f64() / 2147483648.0
+        let total: i64 = 0
+        for clip in node.clips { if clip.name == name { total += std.num.max(clip.weight, 0).to_i64() } }
+        if total > 0 {
+            let target = (fraction * total.to_f64()).to_i64()
+            let sum: i64 = 0
+            for at in 0..node.clips.len() {
+                if node.clips[at].name != name { continue }
+                sum += std.num.max(node.clips[at].weight, 0).to_i64()
+                if target < sum { return .Some(at.to_u32()) }
+            }
+        }
+        return node.nth(name, (fraction * count.to_f64()).to_u64())
+    }
+    let total = -0.0f32
+    for clip in node.clips { if clip.name == name { total += clip.chance.max(0.0f32) } }
+    if total <= 0.0f32 {
+        if count <= 1 { return first }
+        let word = random.next_word()
+        return node.nth(name, (word.to_f64() / 2147483648.0 * count.to_f64()).to_u64())
+    }
+    let drawn = random.fraction()
+    let left = drawn * total
+    for at in 0..node.clips.len() {
+        if node.clips[at].name != name { continue }
+        left -= node.clips[at].chance.max(0.0f32)
+        if left <= 0.0f32 { return .Some(at.to_u32()) }
+    }
+    .None
+}
+priv fn Node.nth(node: Node, name: StateId, wanted: u64) -> Option<u32> {
+    let seen: u64 = 0
+    for at in 0..node.clips.len() {
+        if node.clips[at].name != name { continue }
+        if seen == wanted { return .Some(at.to_u32()) }
+        seen += 1
+    }
+    .None
+}
+
+/// Where in its movement a state is.
+priv fn Clip.position(clip: Clip, age: f32) -> f32 {
+    let at = age * clip.speed + clip.start
+    if clip.movement is .None { return at }
+    if clip.looping { at.rem_euclid(clip.span) } else { std.f32.clamp(at, 0.0f32, clip.span) }
+}
+
+priv fn Node.advanced(node: Node, sample: Sample, time: f32) -> Sample {
+    let delta = time - sample.time
+    let previous = sample.previous
+    if sample.previous is .Some(before) {
+        let blend = node.clips[sample.clip.to_u64()].blend
+        let weight = if blend > 0.0f32 { before.weight + delta / blend } else { 1.0f32 }
+        previous = if weight < 1.0f32 { .Some(Leaving { clip: before.clip, age: before.age + delta, weight }) } else { .None }
+    }
+    Sample { clip: sample.clip, age: sample.age + delta, time, previous }
+}
+
+/// The sample of a node if a movement plays there.
+priv fn Player.played(player: Player, node: Node, at: u64) -> Option<Sample> {
+    let sample = player.samples[at]?
+    if node.plays(sample.clip) { .Some(sample) } else { .None }
+}
+
+priv fn Player.event_key(player: Player, actor: ActorKey, node: u64, event: u64) -> EventKey {
+    let playing: view Playing = player.parts[node]
+    if playing.clip == NO_CLIP { return EventKey { actor, node: node.to_u32(), clip: 0, since: 0, event: event.to_u32() } }
+    EventKey { actor, node: node.to_u32(), clip: playing.clip, since: playing.start.to_bits(), event: event.to_u32() }
+}
+priv fn Player.event_seed(player: Player, instance: Instance, node: u64, event: u64) -> u32 {
+    let state: u32 = 0
+    if instance.play.is_direct() {
+        if player.parts[node].clip != NO_CLIP { state = player.parts[node].clip.rotate_left(16) ^ player.parts[node].start.to_bits().rotate_left(3) }
+        state = state ^ instance.epoch.rotate_left(11)
+    }
+    instance.seed ^ node.to_u32().rotate_left(8) ^ event.to_u32() ^ state
+}
+
+/// Smoke of the state that ends now goes on without it.
+priv fn Player.keep_events(mut player: Player, node: Node, at: u64, time: f32, actor: ActorKey, instance: Instance) {
+    let number = player.parts[at].clip
+    if number == NO_CLIP { return }
+    let clip: view Clip = node.clips[number.to_u64()]
+    let elapsed = time - player.parts[at].start
+    for ordinal in 0..clip.events.len() {
+        let event: view content.map.mesh.descriptors.EntityEvent = clip.events[ordinal]
+        if !event.keep_particle || event.particle is .None { continue }
+        let clock = if !event.trigger_once && clip.looping && clip.duration > 0.0f32 { elapsed.rem_euclid(clip.duration) } else { elapsed }
+        let begins = (event.time - clip.start) / clip.speed
+        if clock >= begins {
+            let kept = Kept { node: at.to_u32(), clip: number, ordinal: ordinal.to_u32(), start: time - (clock - begins), end: clock - begins, seed: player.event_seed(instance, at, ordinal), key: player.event_key(actor, at, ordinal), number: player.numbers }
+            player.kept.push(kept)
+            player.numbers = player.numbers.wrapping_add(1)
+        }
+    }
+}
+
+/// Follows a clock: every request up to its time, one after the other, and then to now.
+pub fn Player.follow(mut player: Player, rig: Rig, movements: Vec<Movement>, actor: ActorKey, given: Instance, clock: Clock, mut events: Vec<Event>) needs { sys.maths.C } {
+    if clock.time < player.last { player.restart(rig) }
+    player.lost.clear()
+    if rig.nodes.is_empty() { return }
+    let root: view Node = rig.nodes[0]
+    let instance = Instance { phase_is_range: false, play: player.direct ?? Play.Direct(root.default), ..given }
+    let dropped: Vec<Event> = []
+    if player.direct is .None {
+        player.step(rig, movements, actor, instance, 0.0f32, mut dropped)
+        player.direct = .Some(instance.play)
+        dropped.clear()
+    }
+    while player.requested < clock.requests.len() {
+        let request = clock.requests[player.requested]
+        if request.time > clock.time { break }
+        player.step(rig, movements, actor, instance, request.time, mut dropped)
+        let current: Option<StateId> = if player.parts[0].clip != NO_CLIP { .Some(root.clips[player.parts[0].clip.to_u64()].name) } else { .None }
+        if root.has_state(request.state) && current != .Some(request.state) {
+            // The entity takes its next state anew, whatever it was asked for before.
+            player.parts[0].requested = StateId { at: std.u32.MAX }
+            instance.play = .Direct(request.state)
+            instance.phase_is_range = player.requested == 0 && given.phase_is_range
+            player.direct = .Some(instance.play)
+            player.step(rig, movements, actor, instance, request.time, mut dropped)
+        }
+        player.requested += 1
+        dropped.clear()
+    }
+    instance.phase_is_range = false
+    player.step(rig, movements, actor, instance, clock.time, mut events)
+}
+
+/// Plays on to `time` without a clock of its own.
+pub fn Player.play(mut player: Player, rig: Rig, movements: Vec<Movement>, actor: ActorKey, instance: Instance, time: f32, mut events: Vec<Event>) needs { sys.maths.C } {
+    player.lost.clear()
+    player.step(rig, movements, actor, instance, time, mut events)
+}
+
+/// Which state a node takes at a step, and whether it is another one than before.
+priv fn Player.choose(player: Player, rig: Rig, at: u64, instance: Instance) -> (bool, StateId) {
+    let node: view Node = rig.nodes[at]
+    // What the part it hangs on asks for.
+    let above: Option<StateId> = .None
+    if node.holder.parent != NO_NODE && player.heard[node.holder.parent.to_u64()] is .Some(parent) { above = .Some(node.asks[parent.clip.to_u64()]) }
+    let requested = node.default
+    if at == 0 { requested = instance.play.state() } else if node.follows_parent && above is .Some(own) { requested = own }
+    let exists = node.has_state(requested)
+    let chosen = if exists { requested } else { node.default }
+    let playing: view Playing = player.parts[at]
+    let is_idle = playing.clip == NO_CLIP
+    if !exists && at != 0 && !is_idle { chosen = playing.requested }
+    if at == 0 && instance.play is .Stage { intro, .. } {
+        if is_idle { return (true, chosen) }
+        let current = node.clips[playing.clip.to_u64()].name
+        if current == chosen || intro == .Some(current) { return (false, chosen) }
+        let .Some(first) = intro else { return (true, chosen) }
+        return if node.has_state(first) { (true, first) } else { (false, chosen) }
+    }
+    (is_idle || playing.requested != chosen, chosen)
+}
+
+/// Begins a state on a node.
+priv fn Player.enter(mut player: Player, node: Node, at: u64, chosen: StateId, instance: Instance, time: f32) {
+    let random = Random.new(SEED ^ instance.seed ^ at.to_u32().wrapping_mul(0x9e3779b9))
+    let previous: Option<(u32, f32)> = .None
+    if player.parts[at].clip != NO_CLIP {
+        random = player.parts[at].random
+        if !node.has_mesh { previous = .Some((player.parts[at].clip, time - player.parts[at].start)) }
+    }
+    if node.has_mesh && player.played(node, at) is .Some(sample) { previous = .Some((sample.clip, sample.age)) }
+    let picked = node.pick(chosen, mut random, player.native_choice)
+    let .Some(number) = picked else {
+        player.parts[at] = Playing.none()
+        return
+    }
+    let clip: view Clip = node.clips[number.to_u64()]
+    let range = clip.random_start
+    if at == 0 && instance.phase_is_range && instance.phase > 0.0f32 {
+        range = instance.phase
+    } else if at == 0 && instance.play is .Idle | .Defend {
+        range = 5.0f32
+    }
+    let drawn = random.fraction()
+    let phase = drawn * (if previous is .None && at == 0 && instance.play is .Attack | .Support { clip.duration } else { range })
+    let start = -phase
+    if previous is .Some(_) || instance.epoch != 0 || instance.play.is_place() || instance.play.is_named() { start = time - (if instance.play.is_direct() { phase / clip.speed } else { phase }) }
+    player.parts[at] = Playing { requested: chosen, clip: number, start, previous, random, completed: false }
+}
+priv const SEED: u32 = 0x414e494d
+
+/// How many states may follow one another in one step.
+priv const MOST_TURNS: u64 = 128
+
+/// Moves every part on to `time`.
+priv fn Player.step(mut player: Player, rig: Rig, movements: Vec<Movement>, actor: ActorKey, instance: Instance, time: f32, mut events: Vec<Event>) needs { sys.maths.C } {
+    player.pending_event = false
+    let first_event = events.len()
+    if time < player.last { for at in 0..player.parts.len() {
+        player.parts[at] = Playing.none()
+        player.samples[at] = .None
+    } }
+    player.last = time
+    player.is_begun = false
+    player.heard.clear()
+    for at in 0..rig.nodes.len() {
+        let node: view Node = rig.nodes[at]
+        if node.has_mesh && player.played(node, at) is .Some(sample) { player.samples[at] = .Some(node.advanced(sample, time)) }
+        let (changes, chosen) = player.choose(rig, at, instance)
+        if changes {
+            if instance.play.is_direct() { player.keep_events(node, at, time, actor, instance) }
+            player.enter(node, at, chosen, instance, time)
+        }
+        let heard = player.move_on(rig, at, actor, instance, time)
+        player.heard.push(heard)
+        if heard is .Some(own) { player.tell(node, at, own, actor, instance, time, mut events) }
+    }
+    if events.len() > first_event { player.settle(rig, movements, instance, first_event, mut events) }
+}
+
+/// Takes a part to `time` in its state, or into the ones that follow.
+priv fn Player.move_on(mut player: Player, rig: Rig, at: u64, actor: ActorKey, instance: Instance, time: f32) -> Option<Heard> {
+    let node: view Node = rig.nodes[at]
+    let number = player.parts[at].clip
+    if number == NO_CLIP {
+        player.samples[at] = .None
+        return .None
+    }
+    let age = time - player.parts[at].start
+    if at == 0 && instance.play == .Train { age = instance.phase + time }
+    if node.follows_parent && node.holder.parent != NO_NODE && player.heard[node.holder.parent.to_u64()] is .Some(parent) {
+        age = parent.age
+    } else {
+        let native = player.native_choice
+        for _ in 0..MOST_TURNS {
+            let clip: view Clip = node.clips[number.to_u64()]
+            let length = clip.duration
+            if clip.looping || length <= 0.0f32 || age < length { break }
+            let wanted = clip.next ?? player.parts[at].requested
+            let picked = node.pick(wanted, mut player.parts[at].random, native)
+            let .Some(next) = picked else { break }
+            let ends = player.parts[at].start + length
+            if instance.play.is_direct() { player.keep_events(node, at, ends, actor, instance) }
+            player.parts[at].previous = .Some((number, length))
+            number = next
+            player.parts[at].clip = next
+            player.parts[at].start = ends
+            player.parts[at].completed = true
+            age = time - ends
+        }
+    }
+    let clip: view Clip = node.clips[number.to_u64()]
+    let moves = clip.movement is .Some(_)
+    let local = age
+    if clip.looping && clip.duration > 0.0f32 { local = age.rem_euclid(clip.duration) }
+    let previous: Option<Leaving> = .None
+    if player.parts[at].previous is .Some(before) {
+        let weight = if clip.blend > 0.0f32 { (time - player.parts[at].start) / clip.blend } else { 1.0f32 }
+        if weight < 1.0f32 && node.clips[before.0.to_u64()].movement is .Some(_) && moves { previous = .Some(Leaving { clip: before.0, age: before.1, weight }) }
+    }
+    let sample = Sample { clip: number, age, time, previous }
+    // A state without a movement leaves the one before it running.
+    if !moves && node.has_mesh && player.played(node, at) is .Some(before) {
+        sample = node.advanced(before, time)
+        local = (node.clips[sample.clip.to_u64()].position(sample.age) - clip.start) / clip.speed
+    }
+    player.samples[at] = .Some(sample)
+    .Some(Heard { clip: number, age: local })
+}
+
+/// An event as `tell` finds it.
+@derive(Copy)
+priv struct Told { clip: u32, ordinal: u32, age: f32, kept: Option<Kept> }
+
+/// Adds what happens on a node now.
+priv fn Player.tell(mut player: Player, node: Node, at: u64, heard: Heard, actor: ActorKey, instance: Instance, time: f32, mut events: Vec<Event>) {
+    let own: view Clip = node.clips[heard.clip.to_u64()]
+    let place: u64 = 0
+    for ordinal in 0..own.events.len() {
+        player.tell_one(node, at, heard.clip, place, Told { clip: heard.clip, ordinal: ordinal.to_u32(), age: heard.age, kept: .None }, actor, instance, time, mut events)
+        place += 1
+    }
+    if at == 0 && instance.play == .Train {
+        // A train smokes as if it drove, also where it stands.
+        for clip in 0..node.clips.len() {
+            if node.clips[clip].name != Play.Move.state() { continue }
+            for ordinal in 0..node.clips[clip].events.len() {
+                if !node.clips[clip].events[ordinal].keep_particle { continue }
+                player.tell_one(node, at, heard.clip, place, Told { clip: clip.to_u32(), ordinal: ordinal.to_u32(), age: time + instance.phase, kept: .None }, actor, instance, time, mut events)
+                place += 1
+            }
+        }
+    }
+    for turn in 0..player.kept.len() {
+        let kept = player.kept[turn]
+        if kept.node.to_u64() != at { continue }
+        player.tell_one(node, at, heard.clip, place, Told { clip: kept.clip, ordinal: kept.ordinal, age: time - kept.start, kept: .Some(kept) }, actor, instance, time, mut events)
+        place += 1
+    }
+}
+
+/// `state` is the state that the node is in, `place` the event's among all that are told of the node.
+priv fn Player.tell_one(mut player: Player, node: Node, at: u64, state: u32, place: u64, told: Told, actor: ActorKey, instance: Instance, time: f32, mut events: Vec<Event>) {
+    let event: view content.map.mesh.descriptors.EntityEvent = node.clips[told.clip.to_u64()].events[told.ordinal.to_u64()]
+    let clip: view Clip = node.clips[state.to_u64()]
+    let is_kept = told.kept is .Some(_)
+    let once = event.trigger_once && !is_kept
+    let clock = told.age
+    if once {
+        if instance.epoch != 0 || instance.play.is_place() || instance.play.is_named() {
+            if player.parts[at].clip != NO_CLIP { clock = time - player.parts[at].start }
+        } else {
+            clock = time + instance.phase
+        }
+    }
+    let begins = if is_kept { 0.0f32 } else if instance.play.is_direct() { (event.time - clip.start) / clip.speed } else { event.time }
+    if clock < begins {
+        player.pending_event = true
+        return
+    }
+    let made = Event { key: player.event_key(actor, at, place), clip: told.clip, ordinal: told.ordinal, transform: content.map.mesh.Transform.IDENTITY, age: clock - begins, seed: player.event_seed(instance, at, place), play: instance.play }
+    if told.kept is .Some(kept) {
+        made.key = kept.key
+        made.seed = kept.seed
+        made.ends = .Some(kept.end)
+        made.kept = .Some(kept.number)
+    }
+    events.push(made)
+}
+
+/// Finds where on the model the events from `first` on happen. One whose place nobody can say is left out and counted.
+priv fn Player.settle(mut player: Player, rig: Rig, movements: Vec<Movement>, instance: Instance, first: u64, mut events: Vec<Event>) needs { sys.maths.C } {
+    let stands = instance.transform()
+    let count = first
+    for at in first..events.len() {
+        let event = events[at]
+        let number = event.key.node.to_u64()
+        match (try player.event_place(rig, movements, number, event)) {
+            .Ok(matrix) => {
+                let own = transform_of(matrix)
+                if own.is_finite() {
+                    event.transform = stands.compose(own)
+                    if event.transform.uniform_scale() > 0.000001f32 {
+                        events[count] = event
+                        count += 1
+                    }
+                } else {
+                    player.lost.push(Lost { node: event.key.node, clip: event.clip, ordinal: event.ordinal, why: "native event transform is nonfinite" })
+                }
+            }
+            .Err(refused) => player.lost.push(Lost { node: event.key.node, clip: event.clip, ordinal: event.ordinal, why: refused.why.clone() })
+        }
+    }
+    events.truncate(count)
+}
+
+/// Where an event happens on the model. Of the pose only what it hangs on is worked out.
+priv fn Player.event_place(mut player: Player, rig: Rig, movements: Vec<Movement>, at: u64, event: Event) -> [[f32; 4]; 4] needs { sys.maths.C } fails { content.Refused } {
+    let node: view Node = rig.nodes[at]
+    let binding = node.clips[event.clip.to_u64()].places[event.ordinal.to_u64()]
+    let local = IDENTITY
+    player.begin_pose(rig, movements)
+    let moment = Moment { rig, movements, loan: NO_LOAN, samples: player.samples }
+    if binding is .Some(own) { local = if player.played(node, at) is .Some(_) { player.pose.reach(moment, at, own)? } else { node.place(own, .None)? } }
+    // The entity itself stands where the figure does, whatever it plays.
+    if at == 0 { return multiply(multiply(IDENTITY, scaling(node.entity_scale)), local) }
+    player.pose.stand(moment, at, true)
+    multiply(player.pose.world(at)?, local)
+}
+
+/// Smoke that nobody sees any more ends.
+fn Player.finish(mut player: Player, number: u32) { player.kept = [kept for kept in player.kept if kept.number != number] }
+
+priv fn Player.begin_pose(mut player: Player, rig: Rig, movements: Vec<Movement>) {
+    if player.is_begun { return }
+    player.pose.begin(Moment { rig, movements, loan: NO_LOAN, samples: player.samples })
+    player.is_begun = true
+}
+/// Works out where a part of it stands now.
+pub fn Player.stand(mut player: Player, rig: Rig, movements: Vec<Movement>, node: u64) needs { sys.maths.C } {
+    player.begin_pose(rig, movements)
+    player.pose.stand(Moment { rig, movements, loan: NO_LOAN, samples: player.samples }, node, false)
+}
+/// Works out the joints of a part of it as they are now.
+pub fn Player.bend_part(mut player: Player, rig: Rig, movements: Vec<Movement>, node: u64) needs { sys.maths.C } {
+    player.begin_pose(rig, movements)
+    player.pose.bend(Moment { rig, movements, loan: NO_LOAN, samples: player.samples }, node)
+}
+/// Works out all of it.
+pub fn Player.bend(mut player: Player, rig: Rig, movements: Vec<Movement>) needs { sys.maths.C } {
+    player.begin_pose(rig, movements)
+    player.pose.make(Moment { rig, movements, loan: NO_LOAN, samples: player.samples })
+}
+
+/// What happens on it that has no place, each with how often, sorted.
+pub fn Player.told_lost(player: Player, library: Library, model: u32) -> Vec<str> {
+    let counts: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    player.count_lost(library, model, mut counts)
+    let out: Vec<str> = []
+    counts.for_each { why, count => out.push("$count $why") }
+    out
+}
+fn Player.count_lost(player: Player, library: Library, model: u32, mut counts: std.BTreeMap<str, u64>) {
+    for own in player.lost {
+        let event: view content.map.mesh.descriptors.EntityEvent = library.models[model.to_u64()].rig.event(own.node, own.clip, own.ordinal)
+        count_up(mut counts, "refused state event node ${game.text.quoted(event.node)}: ${own.why}", 1)
+    }
+}
+
+/// Whether anything of it still moves or is still to come.
+pub fn Player.is_moving(player: Player, rig: Rig) -> bool {
+    if player.pending_event { return true }
+    for at in 0..std.num.min(player.samples.len(), rig.nodes.len()) {
+        let node: view Node = rig.nodes[at]
+        let .Some(sample) = player.samples[at] else { continue }
+        let clip: view Clip = node.clips[sample.clip.to_u64()]
+        if node.plays(sample.clip) && clip.duration > 0.0f32 && clip.speed != 0.0f32 && (clip.looping || sample.age < clip.duration || sample.previous is .Some(_)) { return true }
+    }
+    false
+}
+
+/// How far the entity itself is in a movement, and how long that is. None when it plays none.
+pub fn Player.root_position(player: Player, rig: Rig) -> Option<(f32, f32)> {
+    let (timing, age, completed) = player.root_clip(rig)?
+    if completed { return .Some((timing.length, timing.length)) }
+    .Some((age * timing.speed + timing.start, timing.length))
+}
+
+/// How a state plays its movement.
+@derive(Copy, Eq)
+pub struct StateTiming {
+    pub start: f32
+    pub speed: f32
+    pub length: f32
+    pub looping: bool
+}
+
+/// What the entity itself plays, since when in seconds, and whether another state came before it by itself.
+pub fn Player.root_clip(player: Player, rig: Rig) -> Option<(StateTiming, f32, bool)> {
+    if rig.nodes.is_empty() || player.parts.is_empty() { return .None }
+    let node: view Node = rig.nodes[0]
+    let playing: view Playing = player.parts[0]
+    if playing.clip == NO_CLIP { return .None }
+    let (number, age) = (playing.clip, player.last - playing.start)
+    if player.samples[0] is .Some(sample) {
+        number = sample.clip
+        age = sample.age
+    }
+    if !node.plays(number) { return .None }
+    let clip: view Clip = node.clips[number.to_u64()]
+    .Some((StateTiming { start: clip.start, speed: clip.speed, length: clip.length, looping: clip.looping }, age.max(0.0f32), playing.completed))
+}
+
+/// From when on the movement has come as far as `threshold`, and until when it stands there.
+pub fn StateTiming.reads_at_least(timing: StateTiming, threshold: f32) -> Option<(f32, Option<f32>)> {
+    let ends = timing.speed > 0.0f32 && !timing.looping && timing.length > 0.0f32
+    let completes = timing.length / timing.speed
+    let until: Option<f32> = if ends && threshold > timing.length { .Some(completes) } else { .None }
+    if threshold <= timing.start { return .Some((0.0f32, until)) }
+    if timing.speed <= 0.0f32 { return .None }
+    let at = (threshold - timing.start) / timing.speed
+    if ends && at >= completes { return if threshold <= timing.length { .Some((completes, .None)) } else { .None } }
+    .Some((at, until))
+}
+pub fn StateTiming.reaches(timing: StateTiming, threshold: f32) -> Option<f32> { if timing.reads_at_least(threshold) is .Some(own) { .Some(own.0) } else { .None } }

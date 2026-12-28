@@ -1,0 +1,43 @@
+namespace ui.motion
+
+priv const QUICK: draw.style.Motion = draw.style.Motion { duration_ms: 100, easing: .CubicBezier(draw.style.CubicBezier { x1: 0.0f32, y1: 0.0f32, x2: 1.0f32, y2: 1.0f32 }) }
+
+test "a value goes its way, turns around in the middle of it, and rests" {
+    provide { sys.maths.C64 } {
+        let t = Tween.at(1.0)
+        t.aim(1.0, QUICK, false)
+        assert !t.is_moving()
+        t.aim(3.0, QUICK, false)
+        t.step(0.05)
+        assert t.is_moving() && (t.value() - 2.0).abs() < 0.001 && t.goal() == 3.0
+        t.aim(0.0, QUICK, false)
+        assert (t.value() - 2.0).abs() < 0.001
+        t.step(0.2)
+        assert !t.is_moving() && t.value() == 0.0
+        t.aim(5.0, QUICK, true)
+        assert t.value() == 5.0 && !t.is_moving()
+        assert eased(QUICK, 0.0, false) == 0.0 && eased(QUICK, 0.0, true) == 1.0 && eased(QUICK, 1.0, false) == 1.0
+    }
+}
+
+test "what comes in can be read in its first picture, and goes on from where it is when it was fading out" {
+    provide { sys.maths.C64 } {
+        let t = Tween.at(0.0)
+        t.appear(QUICK, false)
+        assert t.is_moving() && t.value() == draw.style.SEEN_FROM
+        t.step(0.05)
+        assert (t.value() - 0.8).abs() < 0.001
+        t.step(0.06)
+        assert !t.is_moving() && t.value() == 1.0
+        // It leaves, and is wanted again before it has gone.
+        t.aim(0.0, QUICK, false)
+        t.step(0.02)
+        assert (t.value() - 0.8).abs() < 0.001
+        t.appear(QUICK, false)
+        assert (t.value() - 0.8).abs() < 0.001 && t.goal() == 1.0
+        let still = Tween.at(0.0)
+        still.appear(QUICK, true)
+        assert still.value() == 1.0 && !still.is_moving()
+        assert appeared(QUICK, 0.0, false) == draw.style.SEEN_FROM && appeared(QUICK, 1.0, false) == 1.0
+    }
+}

@@ -1,0 +1,325 @@
+/// A sweep that names its rows decodes only the chunks of the table that hold them, and is told the same of them as one that looks at every row.
+namespace facts.sweep
+
+priv const FIRST: i32 = 60_000
+priv const HOURS: i32 = 60
+/// Rows in five chunks. Those behind `BORN_LATER` come in the middle of the run, behind the snapshot of the epoch.
+priv const ROWS: u64 = 5_000
+priv const BORN_LATER: u64 = 4_600
+
+priv fn declared(mut writer: record.write.Writer, at: u64, table: u16, column: u16) -> u64 fails { record.write.NotWritten } {
+    let .State(place) = writer.declare(at, record.write.table_of(.Recorded(table), .State, [(.Alive, .Number, 2), (.Value(column), .Number, 0)]))? else { assert false; return 0 }
+    writer.runs[at].states[place.to_u64()].stand(.Complete)
+    place.to_u64()
+}
+priv fn write_reads(path: str) needs { record.write.Writing } fails { record.write.NotWritten } {
+    let file = std.sys.Fs.open(path, .ReadWriteCreate) catch { error => fail .File(error) }
+    let writer = record.write.Writer.create(move file, record.write.LIVE_RULES)?
+    defer writer.close()
+    let at = writer.begin_run(0, record.file.RunStart { first: FIRST, ..record.file.RunStart.nowhere() })?
+    let table = declared(mut writer, at, facts.kit.SLICE_READS.id, 0)?
+    let names = declared(mut writer, at, facts.kit.FACTIONS.id, facts.kit.FACTIONS.field("template_token").column)?
+    for hour in FIRST..FIRST + HOURS {
+        for row in 0..ROWS {
+            if row >= BORN_LATER && hour < FIRST + 20 { continue }
+            if hour != FIRST && row < BORN_LATER && (row + hour.to_u64()) % 7 != 0 { continue }
+            let own = writer.runs[at].states[table].born(record.file.Key { high: 0, low: row })?
+            writer.runs[at].states[table].set(own, 0, .Number(hour.to_i64() * 10 + (row % 10).to_i64()))?
+        }
+        let own = writer.runs[at].states[names].born(record.file.Key { high: 0, low: 1 })?
+        writer.runs[at].states[names].set(own, facts.kit.FACTIONS.field("template_token").column, .Number(if hour < FIRST + 40 { 5 } else { 3_000 }))?
+        writer.end_hour(at, hour)?
+    }
+    writer.finish_run(0, [])?
+}
+
+priv const NAMED: [(u64, u64); 3] = [(3, 9), (2_050, 2_060), (4_590, 4_700)]
+/// Notes every row in `NAMED` that moves, with its number. `names`: whether it says that it looks at no others.
+priv struct Hearer { names: bool, heard: Vec<(i32, u64, i64)> }
+impl Sweep for Hearer {
+    fn reads(sweep: Hearer) -> Vec<facts.kit.Field> { let _ = sweep.names; [facts.kit.SLICE_READS.field("sample_hour")] }
+    fn only(sweep: Hearer) -> Vec<facts.kit.KeyRange> { if sweep.names { [facts.kit.SLICE_READS.between(facts.kit.key(0, own.0), facts.kit.key(0, own.1)) for own in NAMED] } else { [] } }
+    fn hour(mut sweep: Hearer, mut past: Past) {
+        let table: view facts.kit.TableAt = past.at(facts.kit.SLICE_READS)
+        for row in past.moves(facts.kit.SLICE_READS).touched {
+            let key = table.key(row).low
+            if NAMED.any({ own => own.0 <= key && key <= own.1 }) { sweep.heard.push((past.hour, key, table.number(facts.kit.SLICE_READS.field("sample_hour"), row) ?? -1)) }
+        }
+    }
+    fn wake(sweep: Hearer) -> i32 { let _ = sweep.names; std.i32.MAX }
+    fn remembers(sweep: Hearer) -> i32 { let _ = sweep.names; std.i32.MAX }
+    fn end(mut sweep: Hearer, through: i32) { let _ = (sweep.names, through) }
+}
+
+test "rows that a sweep names are told the same out of their chunks alone" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        write_reads("r")?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        let told: Vec<Vec<(i32, u64, i64)>> = []
+        for names in [true, false] {
+            let sweeps: Vec<Hearer> = [Hearer { names, heard: [] }]
+            assert sweep(on, on.runs[0], mut sweeps, record.write.Stop.new(), mut unpacker)?
+            told.push(sweeps[0].heard.clone())
+        }
+        for list in mut told { list.sort() }
+        assert told[0] == told[1] && told[0].len() > 500 && told[0].any({ one => one.1 == 4_650 && one.0 == FIRST + 20 })
+        let .Some(directory) = on.runs[0].directory.table(.Recorded(facts.kit.SLICE_READS.id)) else { assert false; return }
+        let table = facts.kit.TableAt.keyed(facts.kit.SLICE_READS.id, on.container.sections([block.section.extent for block in directory.key_blocks], mut unpacker).keys(directory.key_blocks)?)
+        table.only = facts.kit.ranges_in_order([facts.kit.SLICE_READS.between(facts.kit.key(0, own.0), facts.kit.key(0, own.1)) for own in NAMED])
+        // The last two lie in chunks that follow one another, and are read together.
+        assert Looks.at(table).chunks == [record.file.Chunks { from: 0, to: 1 }, record.file.Chunks { from: 2, to: 3 }, record.file.Chunks { from: 4, to: 5 }]
+        table.only = []
+        assert Looks.at(table).chunks == [record.file.EVERY_CHUNK]
+    }
+}
+
+/// Looks past the rows whose number ends in 3 to 9 in the hour they began, or says nothing of it.
+priv struct Passer { passes: bool, heard: Vec<(i32, u64)> }
+priv const BY_NUMBER: PastBy = PastBy { field: facts.kit.Field { table: 185, column: 0, letter: 'n' }, first: 600_003, last: 600_009 }
+impl Sweep for Passer {
+    fn reads(sweep: Passer) -> Vec<facts.kit.Field> { let _ = sweep.passes; [BY_NUMBER.field] }
+    fn looks_past(sweep: Passer) -> Option<PastBy> { if sweep.passes { .Some(BY_NUMBER) } else { .None } }
+    fn hour(mut sweep: Passer, mut past: Past) {
+        let table: view facts.kit.TableAt = past.at(facts.kit.SLICE_READS)
+        for row in past.moves(facts.kit.SLICE_READS).touched { sweep.heard.push((past.hour, table.key(row).low)) }
+    }
+    fn wake(sweep: Passer) -> i32 { let _ = sweep.passes; std.i32.MAX }
+    fn remembers(sweep: Passer) -> i32 { let _ = sweep.passes; std.i32.MAX }
+    fn end(mut sweep: Passer, through: i32) { let _ = (sweep.passes, through) }
+}
+test "rows that everybody looks past are never there, and those that one of two looks at are" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        write_reads("r")?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        let alone: Vec<Passer> = [Passer { passes: true, heard: [] }]
+        let both: Vec<Passer> = [Passer { passes: true, heard: [] }, Passer { passes: false, heard: [] }]
+        assert sweep(on, on.runs[0], mut alone, record.write.Stop.new(), mut unpacker)? && sweep(on, on.runs[0], mut both, record.write.Stop.new(), mut unpacker)?
+        assert both[0].heard == both[1].heard && both[0].heard.any({ one => one.1 == 14 })
+        // The rows that come later have other numbers, so nobody looks past them.
+        assert alone[0].heard == [one for one in both[0].heard if one.1 % 10 < 3 || one.1 >= BORN_LATER] && alone[0].heard.len() > 1_000
+    }
+}
+
+/// Looks up the rows whose key is a number that stands in the rows of a second table.
+priv struct Seeker { seeks: bool, heard: Vec<(i32, u64)> }
+impl Sweep for Seeker {
+    fn reads(sweep: Seeker) -> Vec<facts.kit.Field> { let _ = sweep.seeks; [BY_NUMBER.field, facts.kit.FACTIONS.field("template_token")] }
+    fn looks_up(sweep: Seeker) -> Vec<LookUp> { if sweep.seeks { [LookUp { table: facts.kit.SLICE_READS.clone(), by: [facts.kit.FACTIONS.field("template_token")], also: [77] }] } else { [] } }
+    fn hour(mut sweep: Seeker, mut past: Past) { for row in past.moves(facts.kit.SLICE_READS).touched { sweep.heard.push((past.hour, past.at(facts.kit.SLICE_READS).key(row).low)) } }
+    fn wake(sweep: Seeker) -> i32 { let _ = sweep.seeks; std.i32.MAX }
+    fn remembers(sweep: Seeker) -> i32 { let _ = sweep.seeks; std.i32.MAX }
+    fn end(mut sweep: Seeker, through: i32) { let _ = (sweep.seeks, through) }
+}
+test "rows that are looked up by numbers of another table are those that the numbers ever name, from the first hour on" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        write_reads("r")?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        let told: Vec<Vec<(i32, u64)>> = []
+        for seeks in [true, false] {
+            let sweeps: Vec<Seeker> = [Seeker { seeks, heard: [] }]
+            assert sweep(on, on.runs[0], mut sweeps, record.write.Stop.new(), mut unpacker)?
+            told.push(sweeps[0].heard.clone())
+        }
+        // The second table names row 5 at first and row 3,000 only in the 40th hour; that one is followed from the beginning all the same.
+        assert told[0] == [one for one in told[1] if one.1 == 5 || one.1 == 77 || one.1 == 3_000] && told[0].any({ one => one == (FIRST, 3_000) })
+    }
+}
+
+/// Reads the stock and asks how a table stands that it does not read.
+priv struct Onlooker { asks: bool, stood: Vec<(i32, bool)> }
+impl Sweep for Onlooker {
+    fn reads(sweep: Onlooker) -> Vec<facts.kit.Field> { if sweep.asks { [STOCK] } else { [STOCK, LATER] } }
+    fn stands(sweep: Onlooker) -> Vec<facts.kit.Table> { if sweep.asks { [facts.kit.Table { id: LATER.table, name: "Later", columns: "number:n" }] } else { [] } }
+    fn hour(mut sweep: Onlooker, mut past: Past) {
+        let is_whole = past.at(facts.kit.Table { id: LATER.table, name: "Later", columns: "number:n" }).complete()
+        if sweep.stood.is_empty() || sweep.stood[sweep.stood.len() - 1].1 != is_whole { sweep.stood.push((past.hour, is_whole)) }
+    }
+    fn wake(sweep: Onlooker) -> i32 { let _ = sweep.asks; std.i32.MAX }
+    fn remembers(sweep: Onlooker) -> i32 { let _ = sweep.asks; std.i32.MAX }
+    fn end(mut sweep: Onlooker, through: i32) { let _ = (sweep.asks, through) }
+}
+
+test "whoever only asks how a table stands is told what somebody is told who reads it" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        let told: Vec<Vec<(i32, bool)>> = []
+        for asks in [true, false] {
+            let sweeps: Vec<Onlooker> = [Onlooker { asks, stood: [] }]
+            sweep(on, on.runs[0], mut sweeps, record.write.Stop.new(), mut unpacker)?
+            told.push(sweeps[0].stood.clone())
+        }
+        let words: Vec<str> = [std.text.join(["${one.0} ${one.1}" for one in list], ", ") for list in told]
+        assert words[0] == words[1]
+        assert told[0].len() > 1
+    }
+}
+
+/// Notes when each row of a table begins and what it holds then, or lets itself be told every change and notes the same.
+priv struct Midwife { once: bool, seen: Set<u64>, born: Vec<(i32, u64, i64)>, told: u64 }
+fn Midwife.new(once: bool) -> Midwife { Midwife { once, seen: Set.new(), born: [], told: 0 } }
+impl Sweep for Midwife {
+    fn reads(sweep: Midwife) -> Vec<facts.kit.Field> { let _ = sweep.once; [BY_NUMBER.field] }
+    fn goes_back(sweep: Midwife) -> bool { !sweep.once }
+    fn looks_once(sweep: Midwife) -> Vec<facts.kit.Table> { if sweep.once { [facts.kit.SLICE_READS] } else { [] } }
+    fn hour(mut sweep: Midwife, mut past: Past) {
+        let table: view facts.kit.TableAt = past.at(facts.kit.SLICE_READS)
+        for row in past.moves(facts.kit.SLICE_READS).touched {
+            sweep.told += 1
+            let key = table.key(row).low
+            if sweep.seen.insert(key) { sweep.born.push((past.hour, key, table.number(BY_NUMBER.field, row) ?? -1)) }
+        }
+    }
+    fn wake(sweep: Midwife) -> i32 { let _ = sweep.once; std.i32.MAX }
+    fn remembers(sweep: Midwife) -> i32 { let _ = sweep.once; std.i32.MAX }
+    fn end(mut sweep: Midwife, through: i32) { let _ = (sweep.once, through) }
+}
+test "rows that everybody looks at once are told as they begin and never again, and beside another every change is told" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        write_reads("r")?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        let alone: Vec<Midwife> = [Midwife.new(true)]
+        let both: Vec<Midwife> = [Midwife.new(true), Midwife.new(false)]
+        assert sweep(on, on.runs[0], mut alone, record.write.Stop.new(), mut unpacker)? && sweep(on, on.runs[0], mut both, record.write.Stop.new(), mut unpacker)?
+        assert alone[0].born == both[1].born && both[0].born == both[1].born
+        // Those behind the first epoch's rows begin later, with what they hold then.
+        assert alone[0].born.len() == ROWS && alone[0].born.any({ one => one == (FIRST + 20, 4_650, (FIRST.to_i64() + 20) * 10) })
+        assert alone[0].told == ROWS && both[0].told == both[1].told && both[1].told > 2 * ROWS
+    }
+}
+
+/// Goes back an hour whenever a row moves, and notes what the row held then.
+priv struct Returner { held: Vec<(i32, u64, i64)> }
+impl Sweep for Returner {
+    fn reads(sweep: Returner) -> Vec<facts.kit.Field> { let _ = sweep.held.len(); [BY_NUMBER.field] }
+    fn hour(mut sweep: Returner, mut past: Past) {
+        if past.whole { return }
+        let hour = past.hour
+        let rows = past.moves(facts.kit.SLICE_READS).touched.clone()
+        past.go_to(hour - 1)
+        for row in rows { if past.at(facts.kit.SLICE_READS).holds(row) { sweep.held.push((hour, past.at(facts.kit.SLICE_READS).key(row).low, past.at(facts.kit.SLICE_READS).number(BY_NUMBER.field, row) ?? -1)) } }
+        past.go_to(hour)
+    }
+    fn wake(sweep: Returner) -> i32 { let _ = sweep.held.len(); std.i32.MAX }
+    fn remembers(sweep: Returner) -> i32 { let _ = sweep.held.len(); std.i32.MAX }
+    fn end(mut sweep: Returner, through: i32) { let _ = (sweep.held.len(), through) }
+}
+test "whoever goes back finds what a row held before, and a row that moves in all its columns stands in the list once" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        write_reads("r")?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        let sweeps: Vec<Returner> = [Returner { held: [] }]
+        assert sweep(on, on.runs[0], mut sweeps, record.write.Stop.new(), mut unpacker)?
+        // Row 3 changes when its number and the hour come to a multiple of 7: the last time before that was 7 hours ago, or in the first hour.
+        let own = [one for one in sweeps[0].held if one.1 == 3]
+        assert own.len() > 5
+        for at in 1..own.len() { assert own[at].0 == own[at - 1].0 + 7 && own[at].2 == own[at - 1].0.to_i64() * 10 + 3 }
+        assert own[0].2 == FIRST.to_i64() * 10 + 3
+    }
+}
+
+priv const NAME_OF: facts.kit.Field = facts.kit.FACTIONS.field("name")
+priv const TOKEN_OF: facts.kit.Field = facts.kit.FACTIONS.field("template_token")
+priv fn declared_with(mut writer: record.write.Writer, at: u64, table: u16, own: [(record.file.Field, record.file.ColumnKind, u8)]) -> u64 fails { record.write.NotWritten } {
+    let columns: Vec<(record.file.Field, record.file.ColumnKind, u8)> = [(.Alive, .Number, 2)]
+    for column in own { columns.push(column) }
+    let .State(place) = writer.declare(at, record.write.table_of(.Recorded(table), .State, columns))? else { assert false; return 0 }
+    writer.runs[at].states[place.to_u64()].stand(.Complete)
+    place.to_u64()
+}
+/// A table in which two rows begin in every hour. Its one epoch is written in three parts.
+priv fn write_arrivals(path: str) needs { record.write.Writing } fails { record.write.NotWritten } {
+    let file = std.sys.Fs.open(path, .ReadWriteCreate) catch { error => fail .File(error) }
+    let writer = record.write.Writer.create(move file, record.write.LIVE_RULES)?
+    defer writer.close()
+    let at = writer.begin_run(0, record.file.RunStart { first: FIRST, ..record.file.RunStart.nowhere() })?
+    let place = declared_with(mut writer, at, facts.kit.FACTIONS.id, [(.Value(NAME_OF.column), .Bytes, 2), (.Value(TOKEN_OF.column), .Number, 2)])?
+    for hour in FIRST..FIRST + HOURS {
+        for row in 0..2u64 {
+            let key = (hour - FIRST).to_u64() * 10 + row
+            let own = writer.runs[at].states[place].born(record.file.Key { high: 0, low: key })?
+            writer.runs[at].states[place].set(own, NAME_OF.column, .Bytes(std.bytes.of_str("row $key")))?
+            writer.runs[at].states[place].set(own, TOKEN_OF.column, .Number(key.to_i64() * 3))?
+        }
+        writer.end_hour(at, hour)?
+        if (hour - FIRST) % 20 == 19 { writer.commit()? }
+    }
+    writer.finish_run(0, [])?
+}
+/// Notes what each row of the table held when it began, and the hours in which the table is not there.
+priv struct Arrivals { once: bool, seen: Set<u64>, born: Vec<str>, dark: Vec<i32> }
+impl Sweep for Arrivals {
+    fn reads(sweep: Arrivals) -> Vec<facts.kit.Field> { let _ = sweep.once; [NAME_OF, TOKEN_OF] }
+    fn goes_back(sweep: Arrivals) -> bool { let _ = sweep.once; false }
+    fn looks_once(sweep: Arrivals) -> Vec<facts.kit.Table> { if sweep.once { [facts.kit.FACTIONS] } else { [] } }
+    fn hour(mut sweep: Arrivals, mut past: Past) {
+        let table: view facts.kit.TableAt = past.at(facts.kit.FACTIONS)
+        if !table.complete() { sweep.dark.push(past.hour); return }
+        let moves = past.moves(facts.kit.FACTIONS)
+        for row in if past.whole || moves.stood { table.rows() } else { moves.touched.clone() } {
+            let key = table.key(row).low
+            if sweep.seen.insert(key) { sweep.born.push("${past.hour} $key ${std.text.from_utf8_lossy(table.bytes(NAME_OF, row) ?? [])} ${table.number(TOKEN_OF, row) ?? -1}") }
+        }
+    }
+    fn wake(sweep: Arrivals) -> i32 { let _ = sweep.once; std.i32.MAX }
+    fn remembers(sweep: Arrivals) -> i32 { let _ = sweep.once; std.i32.MAX }
+    fn end(mut sweep: Arrivals, through: i32) { let _ = (sweep.once, through) }
+}
+priv fn arrivals(on: record.file.Recording, once: bool, mut unpacker: record.file.Unpacker) -> (Vec<str>, Vec<i32>, bool) needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
+    let sweeps: Vec<Arrivals> = [Arrivals { once, seen: Set.new(), born: [], dark: [] }]
+    let is_whole = sweep(on, on.runs[0], mut sweeps, record.write.Stop.new(), mut unpacker)?
+    (sweeps[0].born.clone(), sweeps[0].dark.clone(), is_whole)
+}
+test "a later part of an epoch that is damaged takes no row from the parts before it, also where each row is told once" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        write_arrivals("r")?
+        let file = std.sys.Fs.read("r")?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        let whole = arrivals(on, true, mut unpacker)?
+        assert whole.0.len() == 2 * HOURS.to_u64() && whole.1.is_empty() && whole.2 && arrivals(on, false, mut unpacker)?.0 == whole.0
+        let .Some(table) = on.runs[0].directory.table(.Recorded(facts.kit.FACTIONS.id)) else { assert false; return }
+        let tried: u64 = 0
+        for column in table.columns {
+            let list = on.container.epochs_of_year(column, FIRST, 0, mut unpacker)?
+            assert list.entries.len() == 1
+            let parts = list.parts_of(list.entries[0]).to_vec()
+            assert parts.len() == 3
+            for part in parts.view_of()[1..] {
+                let bytes = file.clone()
+                let place = part.section.extent.offset + part.section.extent.stored.to_u64() / 2
+                bytes[place] = bytes[place] ^ 1
+                write_over(bytes)?
+                let (once, all) = (arrivals(on, true, mut unpacker)?, arrivals(on, false, mut unpacker)?)
+                // Every row up to the damaged part, and none of it, with what it held; the hours behind say that they are not there.
+                assert !once.2 && once == all
+                assert once.0 == whole.0.slice(0, 2 * (part.after - FIRST + 1).to_u64())
+                assert once.1[0] == part.after + 1 && once.1[once.1.len() - 1] == FIRST + HOURS - 1
+                tried += 1
+            }
+        }
+        assert tried == 6
+        write_over(file)?
+    }
+}

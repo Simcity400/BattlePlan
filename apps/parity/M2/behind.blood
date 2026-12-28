@@ -1,0 +1,351 @@
+/// How many hours a playing map is behind its playhead, layer by layer, by the clock of the computer.
+///
+/// `behind .. RECORDING HOUR X,Z,HEIGHT;.. SPEED,.. SECONDS`: 60 pictures a second ask for the hour of the playhead while the steps of the hours go on beside them as in the app (`map.view.Held.due`). Nothing is
+/// drawn. For every layer that is shown: how many hours its result is behind the playhead at the moment when the picture is begun, and for every picture how many hours lie between its layers.
+///
+/// The hour of the next picture is worked out on a task of its own, as the app does it (`map.view.NextHour`). With `dealt` behind the seconds nobody does, and the layers are dealt out over the pictures as they were until
+/// 27 December 2026: what the comparison has to refuse. With `click` somebody marks a division when a third of the play is over, whose columns nobody has read, and the ground in view moves on. With `rounds` it plays nothing and measures the begin of a round by itself (`all_begins`). With `unready` the step of a round begins
+/// before those who work out the next hour, as in the app until 28 December: on four threads (`BLOOD_THREADS=4`) the map then stands for whole pieces of the step. It refuses whatever is more than one picture's hours behind in more than one picture of a hundred, and any picture whose layers are of two hours.
+namespace parity_m2
+
+priv const BEAT_NS: u64 = 16_666_667
+priv const PAST_NS: u64 = 250_000_000
+
+/// A hand that goes from an hour on, so fast.
+@derive(Copy)
+priv struct PlayedOn { from: i32, last: i32, speed: f64, began: u64, until: u64 }
+priv fn PlayedOn.hour(own: PlayedOn, now: u64) -> i32 { std.num.min(own.last, own.from + (now.saturating_sub(own.began).to_f64() / 1.0e9 * own.speed).to_i32()) }
+
+/// What the pictures of one play were like. `layers`: by layer the hours behind; `apart`: between the first and the last hour in one picture; `spent`: nanoseconds that the picture took on the clock.
+priv struct Lateness { count: u64 = 0, stood_from: u64 = 0, stood_at: i32 = std.i32.MIN, stands: Vec<i64> = [], layers: Vec<Vec<i64>> = [], apart: Vec<i64> = [], whole: Vec<i64> = [], spent: Vec<i64> = [], raids: Vec<i64> = [], begun: Vec<i64> = [], bare: u64 = 0, ahead: u64 = 0, missing: u64 = 0, was_seen: Vec<bool> = [] }
+priv fn Lateness.new() -> Lateness { Lateness { layers: [[] for _ in 0..map.layers.run.LAYER_COUNT], was_seen: Vec.filled(map.layers.run.LAYER_COUNT, false) } }
+priv fn Lateness.look(mut own: Lateness, slot: map.view.HourSlot, asked: i32, spent: u64) {
+    own.count += 1
+    own.spent.push(spent.to_i64())
+    // How long the picture stands at an hour that the hand has left.
+    let now = std.perf.now_ns()
+    if slot.shown is .Some(shown) && shown.hour != own.stood_at || slot.shown is .Some(there) && there.hour == asked {
+        if own.stood_from != 0 { own.stands.push((now - own.stood_from).to_i64() / 1_000_000) }
+        own.stood_from = now
+        own.stood_at = if slot.shown is .Some(shown) { shown.hour } else { std.i32.MIN }
+    }
+    if slot.shown is .Some(shown) { own.whole.push(asked.to_i64() - shown.hour.to_i64()) }
+    // The layer is of the shown hour, but the raids that it shows may be those of one before (`map.view.Held.raids_at`).
+    if slot.raids_shown() is .Some(at) { own.raids.push(asked.to_i64() - at.hour.to_i64()) } else { own.bare += 1 }
+    let (low, high): (i64, i64) = (std.i64.MAX, std.i64.MIN)
+    let is_there: Vec<bool> = Vec.filled(map.layers.run.LAYER_COUNT, false)
+    for (layer, hour) in slot.layers.hours() {
+        let behind = asked.to_i64() - hour.to_i64()
+        if behind < 0 { own.ahead += 1 }
+        own.layers[layer.index()].push(behind)
+        is_there[layer.index()] = true
+        low = std.num.min(low, behind)
+        high = std.num.max(high, behind)
+    }
+    for at in 0..is_there.len() {
+        if own.was_seen[at] && !is_there[at] { own.missing += 1 }
+        own.was_seen[at] = own.was_seen[at] || is_there[at]
+    }
+    if high >= low && slot.shown is .Some(shown) {
+        let behind = asked.to_i64() - shown.hour.to_i64()
+        own.apart.push(std.num.max(high, behind) - std.num.min(low, behind))
+    }
+}
+priv fn spread(values: [i64]) -> str {
+    if values.is_empty() { return "-" }
+    let all = values.to_vec()
+    all.sort()
+    let count = all.len()
+    "${all[count / 2]}\t${all[count * 95 / 100]}\t${all[count - 1]}"
+}
+
+/// What drawing a picture takes from the thread that takes the turns.
+priv const A_PICTURE_NS: u64 = 6_000_000
+priv fn keep_busy(ns: u64) {
+    let until = std.perf.now_ns() + ns
+    while std.perf.now_ns() < until {}
+}
+/// What the lanes of the app that have nothing to do with the hours are at while time plays: one writes the card under the pointer again and again, the others sleep until the round is over.
+priv const A_CARD_NS: u64 = 60_000_000
+priv fn stand_by(is_cards: bool, over: std.sync.Channel<bool>) {
+    while is_cards {
+        keep_busy(A_CARD_NS)
+        if !(over.recv_timeout(A_CARD_NS / 2) is .Err(.Timeout)) { return }
+    }
+    let _ = try over.recv()
+}
+/// Three tasks beside the pictures: `work` is done by two of them.
+fn beside_two(read: () -> (), work: () -> (), turns: () -> ()) needs { std.tasks.Tasks } {
+    scope {
+        let working = fork { work() }
+        let more = fork { work() }
+        let reading = fork { read() }
+        turns()
+        reading.join_ok()
+        working.join_ok()
+        more.join_ok()
+    }
+}
+/// Eight tasks beside the pictures, in the order in which a round of the app began them until 28 December: `work` is done by the last two.
+/// `is_ready`: `read` begins when these two stand ready, as `map.input.MapQueue.wait_for_hours` has it.
+fn beside_all(is_ready: bool, read: () -> (), work: () -> (), turns: () -> ()) needs { std.tasks.Tasks } {
+    let to_come = std.sync.Latch.new(if is_ready { 2 } else { 0 })
+    let over = std.sync.Channel.unbounded<bool>()
+    scope {
+        let reading = fork {
+            to_come.wait()
+            read()
+        }
+        let cards = fork {
+            to_come.wait()
+            stand_by(true, over)
+        }
+        let telling = fork {
+            to_come.wait()
+            stand_by(false, over)
+        }
+        let scripts = fork {
+            to_come.wait()
+            stand_by(false, over)
+        }
+        let making = fork {
+            to_come.wait()
+            stand_by(false, over)
+        }
+        let ahead = fork {
+            to_come.wait()
+            stand_by(false, over)
+        }
+        let working = fork {
+            to_come.count_down()
+            work()
+        }
+        let more = fork {
+            to_come.count_down()
+            work()
+        }
+        turns()
+        over.close()
+        reading.join_ok()
+        cards.join_ok()
+        telling.join_ok()
+        scripts.join_ok()
+        making.join_ok()
+        ahead.join_ok()
+        working.join_ok()
+        more.join_ok()
+    }
+    over.release()
+}
+/// The begin of a round by itself: a step that takes 150 ms in three parts, the raids on half of the threads (`Held.read_past`), a card that is written at once, and a turn that draws. How many ms pass until the first next hour is begun.
+priv fn round_begins(is_ready: bool) -> i64 needs { std.tasks.Tasks } {
+    let (asks, begun, is_over) = (std.sync.Channel.unbounded<u64>(), std.sync.Channel.unbounded<u64>(), std.sync.Atomic.new(false))
+    let from_ = std.perf.now_ns()
+    let _ = asks.send(1)
+    beside_all(is_ready, { =>
+        std.tasks.parallel_for(3) { part => if part == 0 { std.tasks.parallel_for(std.num.max(std.tasks.Tasks.width() / 2, 1)) { _ => keep_busy(150_000_000) } } else { keep_busy(150_000_000) } }
+        is_over.store(true, .Release)
+    }, { => while (try asks.recv()) is .Ok(_) { let _ = begun.send(std.perf.now_ns() - from_) } }, { =>
+        while !is_over.load(.Acquire) {
+            keep_busy(A_PICTURE_NS)
+            let _ = try std.tasks.sleep(std.time.Duration { ns: 4_000_000 })
+        }
+        asks.close()
+    })
+    let ms: i64 = if begun.try_recv() is .Ok(ns) { ns.to_i64() / 1_000_000 } else { 150 }
+    asks.release()
+    begun.release()
+    ms
+}
+/// `rounds`: a hundred such rounds in either order, by turns.
+priv fn all_begins() needs { std.tasks.Tasks, std.sys.Stdio } fails { Broken } {
+    let (before, now): (Vec<i64>, Vec<i64>) = ([], [])
+    for _ in 0..100u64 {
+        before.push(round_begins(false))
+        now.push(round_begins(true))
+    }
+    for (name, all) in [("as until 28 December", before), ("behind those who work out the next hour", now)] {
+        let late: u64 = 0
+        for own in all { if own > 40 { late += 1 } }
+        std.sys.Stdio.eprintln("ROUNDS\t$name\tms until the next hour is begun, more than 40: $late\t${spread(all)}\t${all.len()}\ton ${std.tasks.Tasks.width()} threads")
+        if name == "behind those who work out the next hour" && late > 2 { fail Broken { why: "VERDICT REFUSED: in $late of ${all.len()} rounds the next hour waits for other work" } }
+    }
+}
+
+/// The lane of a view, and whether somebody works for it.
+priv struct Ahead { lane: map.view.NextLane, is_dealt: bool, is_ready: bool }
+/// What the view reads for itself from a moment on: a division is marked.
+priv struct Marking { at: u64, own: map.view.OwnReads }
+
+priv fn round_behind(of: WholeHour, countries: [u32], mut held: map.view.Held, hand: PlayedOn, ask: map.view.HourAsk, mut owes: bool, mut slot: map.view.HourSlot, mut ahead: Ahead, mut seen: Lateness, passes: shade.Passes, marking: Marking) needs { All, std.sys.Clock } fails { Broken } {
+    let past = map.view.PastAsk { world: .Some(of.world), facts: .Some(of.asked.facts), countries, line: .Some(of.line), at: .Some(record.file.RunHour { run: of.moment.at.run, hour: hand.hour(std.perf.now_ns()) }), moves: .Plays, speed: hand.speed }
+    let due = held.due(of.on, [past], owes)
+    owes = due is .Some(.Past(_))
+    let is_over = std.sync.Atomic.new(false)
+    let news = std.sync.Channel.unbounded<map.view.HeldNews>()
+    let (asks, answers) = (std.sync.Channel.unbounded<map.view.NextHour>(), std.sync.Channel.unbounded<map.view.NextHour>())
+    let source = map.view.Source { on: of.on, held, line: of.line }
+    let given = map.view.MapGiven { world: of.world, passes, shaders: of.bench.shaders, facts: .Some(of.asked.facts) }
+    let refused: Option<str> = .None
+    let (from_, begun) = (std.perf.now_ns(), std.sync.Channel.unbounded<u64>())
+    beside_all(ahead.is_ready, { =>
+        match due {
+            .Some(.Step(step)) => { let _ = news.send(held.read(of.on, step)) }
+            .Some(.Past(_)) => { let _ = news.send(held.read_past(of.on, past, std.perf.now_ns() + PAST_NS)) }
+            .None => {}
+        }
+        is_over.store(true, .Release)
+    }, { =>
+        while move (try asks.recv()) is .Ok(next) {
+            let _ = begun.send(std.perf.now_ns() - from_)
+            next.work(source, given)
+            let _ = answers.send(move next)
+        }
+    }, { =>
+        let away: u64 = 0
+        loop {
+            let now = std.perf.now_ns()
+            let hour = hand.hour(now)
+            let seconds = now.saturating_sub(hand.began).to_f64() / 1.0e9
+            while move answers.try_recv() is .Ok(next) {
+                ahead.lane.receive(move next)
+                away -= 1
+            }
+            let turned = map.view.HourAsk { plays: if ahead.is_dealt { .None } else { .Some(map.view.Plays { speed: hand.speed, position: hand.from.to_f64() + seconds * hand.speed }) }, ..ask }
+            if now >= marking.at {
+                turned.own = .Some(marking.own)
+                turned.ground.east += (seconds * 3.0).to_f32()
+            }
+            if (try slot.turn_on(mut ahead.lane, source, hour, turned, .Every)) is .Err(why) {
+                refused = .Some(why.text())
+                break
+            }
+            seen.look(slot, hour, std.perf.now_ns() - now)
+            if !ahead.is_dealt && ahead.lane.asks(slot, source, turned, false, away) is .Some(next) {
+                let _ = asks.send(move next)
+                away += 1
+            }
+            keep_busy(A_PICTURE_NS)
+            let asked = map.view.PastAsk { at: .Some(record.file.RunHour { run: of.moment.at.run, hour }), ..past }
+            if !owes && held.lacks_first(of.on, [asked]) is .Some(_) { held.hurry() }
+            if is_over.load(.Acquire) && (due is .Some(_) || now >= hand.until || held.next() is .Some(_) || held.lacks_soon(of.on, asked)) { break }
+            let _ = try std.tasks.sleep(std.time.Duration { ns: BEAT_NS.saturating_sub(std.perf.now_ns() - now).to_i64() })
+        }
+        asks.close()
+    })
+    while move answers.try_recv() is .Ok(next) { ahead.lane.receive(move next) }
+    // How long nobody worked for the next hour, in a round that began with what the hours before tell.
+    if owes && begun.try_recv() is .Ok(ns) { seen.begun.push(ns.to_i64() / 1_000_000) }
+    begun.release()
+    asks.release()
+    answers.release()
+    while news.try_recv() is .Ok(one) { let _ = held.take(one) }
+    news.release()
+    // As the app does it between two rounds.
+    if std.perf.now_ns() >= marking.at { held.ask_own(marking.own) }
+    if refused is .Some(why) { fail Broken { why: why.clone() } }
+}
+
+/// What it takes to work out all layers of an hour at once, each of 120 hours that lie as far apart as those of two pictures.
+priv fn whole_hours(of: WholeHour, ask: map.view.HourAsk, held: map.view.Held, speed: f64) -> str needs { All, std.sys.Clock, std.sys.Stdio } fails { Broken } {
+    let slot = map.view.HourSlot.new(held.history)
+    let whole = map.view.HourAsk { later: false, ..ask }
+    let took: Vec<i64> = []
+    for at in 0..121u64 {
+        let begun = std.perf.now_ns()
+        slot.turn(map.view.Source { on: of.on, held, line: of.line }, std.num.min(of.line.stretches[0].last, of.moment.at.hour + (at.to_f64() * speed / 60.0).to_i32()), whole, .Every) catch { refused => fail Broken { why: refused.text() } }
+        if at > 0 { took.push((std.perf.now_ns() - begun).to_i64()) }
+    }
+    let dear: Vec<str> = []
+    for (layer, ns) in slot.layers.times() { if dear.len() < 12 { dear.push("${layer.name()} ${ns / 1000}") } }
+    std.sys.Stdio.eprintln("the dearest layers of the last hour, us: ${std.text.join(dear, ", ")}")
+    spread(took)
+}
+
+fn behind(of: WholeHour, mut out: Out) needs { All, std.sys.Clock, std.sys.Stdio } fails { Broken } {
+    let passes = shade.Passes.open()
+    let done = try behind_with(of, passes, mut out)
+    passes.close()
+    if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+}
+priv fn behind_with(of: WholeHour, passes: shade.Passes, mut out: Out) needs { All, std.sys.Clock, std.sys.Stdio } fails { Broken } {
+    let bench = of.bench
+    if bench.args.len() < 11 { fail Broken { why: "`behind` needs places, speeds and seconds" } }
+    if bench.args.len() > 11 && bench.args[11] == "rounds" { return all_begins()? }
+    let seconds = (content.parser.scan_f32(std.bytes.of_str(bench.args[10])) ?? 6.0f32).to_u64()
+    let stretch = of.line.stretches[0]
+    let wrong: Vec<str> = []
+    let lines: Vec<str> = ["place\thours a second\tlayer\tmiddle\t95 of 100\tmost\tpictures"]
+    for place in bench.args[8].split(";") {
+        let camera = camera_of(place, bench.basis)?
+        let (x, z, height) = (camera.center[0], camera.center[1], camera.height)
+        let heights = map.layers.run.Heights { height, target: .None }
+        let ground = map.layers.run.Ground { west: x - height, east: x + height, south: z - height * 0.6f32, north: z + height * 0.6f32 }
+        let own = map.view.OwnReads.of(of.options, of.marked, 1)
+        let (held, start) = map.view.Held.at_first_with(of.on, of.options, heights, bench.basis.limits, own, of.moment)
+        let slot = map.view.HourSlot.new(held.history)
+        slot.begin_with(start, held.history)
+        let ask = map.view.HourAsk { options: of.options, camera: heights, ground, world: of.world, own: .Some(own), later: true, is_served: true }
+        // Somebody has looked at the hour until all of it was there.
+        while held.next() is .Some(step) { let _ = held.take(held.read(of.on, step)) }
+        for _ in 0..200 { slot.turn(map.view.Source { on: of.on, held, line: of.line }, of.moment.at.hour, ask, .Every) catch { refused => fail Broken { why: refused.text() } } }
+        // Once, as the app does it at rest.
+        let word_of = if bench.args.len() > 11 { bench.args[11] } else { "" }
+        let ahead = Ahead { lane: map.view.NextLane.new(), is_dealt: word_of.contains("dealt"), is_ready: !word_of.contains("unready") }
+        let marked = map.view.OwnReads.of(of.options, map.view.Marked { units: [map.base.Unit.Division(7)], ..of.marked }, 2)
+        let source_ = map.view.Source { on: of.on, held, line: of.line }
+        let given = map.view.MapGiven { world: of.world, passes, shaders: bench.shaders, facts: .Some(of.asked.facts) }
+        let before = sys.process.memory().private
+        if !ahead.is_dealt && ahead.lane.asks(slot, source_, ask, true, 0) is .Some(first) {
+            let begun = std.perf.now_ns()
+            first.work(source_, given)
+            ahead.lane.receive(move first)
+            std.sys.Stdio.eprintln("the first hour that is worked out ahead: ${(std.perf.now_ns() - begun) / 1000} us, ${(sys.process.memory().private.saturating_sub(before)) / 1024} KB for it")
+        }
+        let countries: Vec<u32> = if slot.shown is .Some(own_) && own_.viewer is .Some(viewer) { [viewer] } else { [] }
+        for word in bench.args[9].split(",") {
+            let speed = (content.parser.scan_f32(std.bytes.of_str(word)) ?? 168.0f32).to_f64()
+            let owes = false
+            let rests = map.view.PastAsk { world: .Some(of.world), facts: .Some(of.asked.facts), countries, at: .Some(of.moment.at), moves: .Rests, speed }
+            let source = map.view.Source { on: of.on, held, line: of.line }
+            // Behind a play the lane has nothing to do with this.
+            for _ in 0..200 { slot.turn(source, of.moment.at.hour, ask, .Every) catch { refused => fail Broken { why: refused.text() } } }
+            while held.due(of.on, [rests], owes) is .Some(due) {
+                owes = due is .Past(_)
+                let news = match due { .Step(step) => held.read(of.on, step), .Past(_) => held.read_past(of.on, rests, std.perf.now_ns() + PAST_NS) }
+                let _ = held.take(news)
+            }
+            let now = std.perf.now_ns()
+            let (hand, seen) = (PlayedOn { from: of.moment.at.hour, last: stretch.last, speed, began: now, until: now + seconds * 1_000_000_000 }, Lateness.new())
+            let marking = Marking { at: if word_of.contains("click") { now + seconds * 333_333_333 } else { std.u64.MAX }, own: marked.clone() }
+            while std.perf.now_ns() < hand.until { round_behind(of, countries, mut held, hand, ask, mut owes, mut slot, mut ahead, mut seen, passes, marking)? }
+            lines.push("$place\t$word\tNS OF AN HOUR AS A WHOLE\t${whole_hours(of, ask, held, speed)?}\t120")
+            for at in 0..seen.layers.len() { if !seen.layers[at].is_empty() { lines.push("$place\t$word\t${map.layers.run.Layer.of(at).name()}\t${spread(seen.layers[at])}\t${seen.layers[at].len()}") } }
+            lines.push("$place\t$word\tTHE HOUR SHOWN\t${spread(seen.whole)}\t${seen.whole.len()}")
+            let long: u64 = 0
+            for own in seen.stands { if own >= 100 { long += 1 } }
+            lines.push("$place\t$word\tMS AT ONE HOUR, 100 and more: $long\t${spread(seen.stands)}\t${seen.stands.len()}")
+            let kept: u64 = 0
+            for own in seen.begun { if own > 40 { kept += 1 } }
+            lines.push("$place\t$word\tMS UNTIL A ROUND THAT BEGINS WITH THE PAST BEGINS THE NEXT HOUR, more than 40: $kept\t${spread(seen.begun)}\t${seen.begun.len()}")
+            if kept * 50 > seen.begun.len() { wrong.push("$place at $word: in $kept of ${seen.begun.len()} rounds the next hour waits for other work") }
+            lines.push("$place\t$word\tAPART IN ONE PICTURE\t${spread(seen.apart)}\t${seen.apart.len()}")
+            lines.push("$place\t$word\tTHE RAIDS THEMSELVES, without any in ${seen.bare}\t${spread(seen.raids)}\t${seen.raids.len()}")
+            lines.push("$place\t$word\tNS OF THE TURN\t${spread(seen.spent)}\t${seen.count}")
+            let most = (speed / 60.0).ceil().to_i64()
+            let late: u64 = 0
+            for own in seen.whole { if own > most { late += 1 } }
+            if seen.count == 0 || seen.apart.len() != seen.count { wrong.push("$place at $word: missing pictures or layer hours") }
+            if late * 100 > seen.count { wrong.push("$place at $word: $late of ${seen.count} pictures are more than $most hours behind the playhead") }
+            if seen.ahead != 0 || seen.whole.any({ own => own < 0 }) { wrong.push("$place at $word: ahead of the playhead") }
+            if seen.missing != 0 { wrong.push("$place at $word: a visible layer disappeared") }
+            if seen.apart.any({ own => own != 0 }) { wrong.push("$place at $word: pictures with layers of two hours") }
+            lines.push("$place\t$word\tahead of the playhead ${seen.ahead}, layers gone ${seen.missing}\t-\t-\t-\t${seen.count}")
+        }
+    }
+    out.lines("behind", lines)
+    std.sys.Stdio.eprintln(std.text.join(lines, "\n"))
+    let verdict = if wrong.is_empty() { "VERDICT HOLDS" } else { "VERDICT REFUSED: ${std.text.join(wrong, "; ")}" }
+    std.sys.Stdio.eprintln(verdict)
+    if !wrong.is_empty() { fail Broken { why: verdict } }
+}

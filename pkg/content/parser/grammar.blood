@@ -1,0 +1,342 @@
+/// The balanced grammar of the game's text files.
+namespace content.parser
+
+/// Deeper blocks are refused.
+priv const MAX_DEPTH: u64 = 128
+
+pub fn parse(bytes: [u8]) -> Document fails { content.Failure } {
+    let parser = Parser.new(bytes, false, false)
+    parser.document()?
+}
+/// The grammar of save files: a key may lack its value.
+pub fn parse_save(bytes: [u8]) -> Document fails { content.Failure } {
+    let parser = Parser.new(bytes, false, false)
+    parser.save = true
+    parser.document()?
+}
+/// Blocks and texts still open at the end of the file are closed there, and the answer says so.
+pub fn parse_unclosed(bytes: [u8]) -> (Document, bool) fails { content.Failure } {
+    let parser = Parser.new(bytes, true, false)
+    let document = parser.document()?
+    (document, parser.lexer.closed)
+}
+
+/// The lines of a block, counted from 1.
+@derive(Copy, Eq, Default)
+pub struct BlockLines { pub open: u32, pub first_token: u32, pub close: u32 }
+
+/// As `parse_unclosed`, with the lines of every block in the order the blocks open.
+pub fn parse_unclosed_lines(bytes: [u8]) -> (Document, Vec<BlockLines>, bool) fails { content.Failure } {
+    let parser = Parser.new(bytes, true, true)
+    let document = parser.document()?
+    (document, std.mem.replace(mut parser.blocks, []), parser.lexer.closed)
+}
+
+/// Every word and text of a file, whatever its shape, up to the first thing that is no token.
+pub fn scalars(bytes: [u8]) -> Vec<Vec<u8>> {
+    let lexer = Lexer { bytes, position: after_mark(bytes), closes: false, closed: false, lenient: true }
+    let found: Vec<Vec<u8>> = []
+    while (lexer.next() ?? .None) is .Some(lexed) {
+        if move lexed.what is .Scalar { bytes, .. } { found.push(bytes) }
+    }
+    found
+}
+
+priv enum Lexeme {
+    Scalar { bytes: Vec<u8>, quoted: bool }
+    Open
+    Close
+    Operator(Operator)
+}
+priv struct Lexed { offset: u64, what: Lexeme }
+
+/// What the next token is, without its text.
+@derive(Copy, Eq)
+priv enum Shape { Scalar, Open, Close, Operator(Operator) }
+@derive(Copy)
+priv struct Ahead { offset: u64, shape: Shape }
+priv fn Lexed.ahead(lexed: Lexed) -> Ahead {
+    let shape: Shape = match lexed.what { .Scalar { .. } => .Scalar, .Open => .Open, .Close => .Close, .Operator(operator) => .Operator(operator) }
+    Ahead { offset: lexed.offset, shape }
+}
+
+priv struct Lexer {
+    bytes: [u8]
+    position: u64
+    /// The end of the file closes what is open.
+    closes: bool
+    closed: bool
+    lenient: bool
+}
+
+/// The place behind a byte order mark.
+priv fn after_mark(bytes: [u8]) -> u64 { if std.bytes.starts_with(bytes, b"\xef\xbb\xbf") { 3 } else { 0 } }
+
+priv fn is_space(byte: u8) -> bool { byte is ' ' | '\t' | '\n' | '\r' | 12 }
+
+priv fn Lexer.next(mut lexer: Lexer) -> Option<Lexed> fails { content.Failure } {
+    let bytes = lexer.bytes
+    let end = bytes.len()
+    let at = lexer.position
+    while at < end {
+        let byte = bytes[at]
+        if is_space(byte) || lexer.lenient && byte == 0 {
+            at += 1
+        } else if byte == '#' {
+            while at < end && bytes[at] != '\n' && bytes[at] != '\r' {
+                if bytes[at] == 0 && !lexer.lenient {
+                    lexer.position = at
+                    fail invalid(at, "NUL byte in text")
+                }
+                at += 1
+            }
+        } else {
+            break
+        }
+    }
+    lexer.position = at
+    if at >= end { return .None }
+    let byte = bytes[at]
+    lexer.position = at + 1
+    let what: Lexeme = match byte {
+        0 => fail invalid(at, "NUL byte in text")
+        '{' => .Open
+        '}' => .Close
+        '=' => .Operator(.Equals)
+        '<' => .Operator(.Less)
+        '>' => .Operator(.Greater)
+        '"' => .Scalar { bytes: lexer.quoted(at)?, quoted: true }
+        _ => {
+            let to = at + 1
+            while to < end && !ends_word(bytes[to]) {
+                if bytes[to] == 0 {
+                    if lexer.lenient { break }
+                    lexer.position = to
+                    fail invalid(to, "NUL byte in text")
+                }
+                to += 1
+            }
+            lexer.position = to
+            .Scalar { bytes: bytes[at..to].to_vec(), quoted: false }
+        }
+    }
+    .Some(Lexed { offset: at, what })
+}
+priv fn ends_word(byte: u8) -> bool { is_space(byte) || byte is '{' | '}' | '=' | '<' | '>' | '"' | '#' }
+
+/// The text behind the quote at `start`.
+priv fn Lexer.quoted(mut lexer: Lexer, start: u64) -> Vec<u8> fails { content.Failure } {
+    let bytes = lexer.bytes
+    let out: Vec<u8> = []
+    while lexer.position < bytes.len() {
+        let offset = lexer.position
+        let byte = bytes[offset]
+        lexer.position = offset + 1
+        match byte {
+            0 => { if !lexer.lenient { fail invalid(offset, "NUL byte in quoted string") } }
+            '"' => return out
+            '\\' if offset + 1 < bytes.len() && bytes[offset + 1] is '"' | '\\' => {
+                out.push(bytes[offset + 1])
+                lexer.position = offset + 2
+            }
+            _ => out.push(byte)
+        }
+    }
+    if lexer.closes {
+        lexer.closed = true
+        return out
+    }
+    if lexer.lenient { return out }
+    fail invalid(start, "unterminated quoted string")
+}
+
+priv struct Parser {
+    lexer: Lexer
+    /// Read, but not taken yet.
+    ahead: Option<Lexed>
+    /// Put back; comes before `ahead`.
+    pushed: Option<Lexed>
+    lines: bool
+    newlines: Vec<u64>
+    blocks: Vec<BlockLines>
+    closed_at: u64
+    save: bool
+}
+
+priv fn Parser.new(bytes: [u8], closes: bool, lines: bool) -> Parser from { bytes } {
+    let newlines: Vec<u64> = []
+    if lines { for at in 0..bytes.len() { if bytes[at] == '\n' { newlines.push(at) } } }
+    Parser {
+        lexer: Lexer { bytes, position: after_mark(bytes), closes, closed: false, lenient: false }
+        ahead: .None
+        pushed: .None
+        lines
+        newlines
+        blocks: []
+        closed_at: 0
+        save: false
+    }
+}
+
+priv fn Parser.line(parser: Parser, offset: u64) -> u32 {
+    let before = std.slice.partition_point(parser.newlines, { newline => newline < offset })
+    if before >= std.u32.MAX.to_u64() { std.u32.MAX } else { before.to_u32() + 1 }
+}
+
+priv fn Parser.document(mut parser: Parser) -> Document fails { content.Failure } { Document { items: parser.items(0, false, false)? } }
+
+priv fn Parser.peek(mut parser: Parser) -> Option<Ahead> fails { content.Failure } {
+    if parser.pushed is .Some(lexed) { return .Some(lexed.ahead()) }
+    if parser.ahead is .None { parser.ahead = parser.lexer.next()? }
+    if parser.ahead is .Some(lexed) { .Some(lexed.ahead()) } else { .None }
+}
+priv fn Parser.next(mut parser: Parser) -> Option<Lexed> fails { content.Failure } {
+    if parser.pushed is .Some(_) { return std.mem.replace(mut parser.pushed, .None) }
+    if parser.ahead is .Some(_) { return std.mem.replace(mut parser.ahead, .None) }
+    parser.lexer.next()?
+}
+/// Takes the token that `peek` has shown.
+priv fn Parser.take(mut parser: Parser) -> Lexed fails { content.Failure } {
+    let .Some(lexed) = parser.next()? else { fail content.Failure.invalid("a token was seen and is gone") }
+    lexed
+}
+
+priv fn unnamed(move value: Value, kind: Kind) -> Item { Item { key: .None, key_quoted: false, operator: .Equals, value, kind } }
+/// An entry of a save whose key is empty.
+priv fn empty_key(move value: Value, kind: Kind) -> Item { Item { key: .Some([]), key_quoted: false, operator: .Equals, value, kind } }
+
+priv fn Parser.items(mut parser: Parser, depth: u64, in_block: bool, variable_map: bool) -> Vec<Item> fails { content.Failure } {
+    let items: Vec<Item> = []
+    while parser.next()? is .Some(lexed) {
+        let offset = lexed.offset
+        match move lexed.what {
+            .Close => {
+                if !in_block { fail invalid(offset, "unexpected closing brace") }
+                parser.closed_at = offset
+                return items
+            }
+            .Operator(operator) => {
+                if operator != .Equals {
+                    items.push(unnamed(.Scalar(std.bytes.of_str(operator.text())), .Bare))
+                } else if variable_map {
+                    items.push(empty_key(.Scalar(parser.empty_variable(offset)?), .Bare))
+                } else if parser.save {
+                    let (value, kind) = parser.save_value(depth, false, offset)?
+                    items.push(empty_key(value, kind))
+                } else {
+                    fail invalid(offset, "expected an item before '='")
+                }
+            }
+            .Open => {
+                let inside = parser.block(depth, offset, false)?
+                items.push(unnamed(.Block(inside), .Open))
+            }
+            .Scalar { bytes, quoted } => {
+                if parser.peek()? is .Some(ahead) && ahead.shape is .Operator(operator) {
+                    let operator_at = ahead.offset
+                    let _ = parser.take()?
+                    let equals = operator == .Equals
+                    let variables = parser.save && !quoted && equals && bytes.view_of() == b"variables"
+                    let (value, kind) = if parser.save && !variable_map && equals { parser.save_value(depth, variables, operator_at)? } else { parser.value(depth, variables)? }
+                    items.push(Item { key: .Some(bytes), key_quoted: quoted, operator, value, kind })
+                } else {
+                    let value = parser.scalar_or_tag(bytes, quoted, depth)?
+                    let kind = tree_kind(value, quoted)
+                    items.push(unnamed(value, kind))
+                }
+            }
+        }
+    }
+    if in_block {
+        if !parser.lexer.closes { fail invalid(parser.lexer.position, "expected closing brace before end of input") }
+        parser.lexer.closed = true
+        parser.closed_at = parser.lexer.bytes.len()
+    }
+    items
+}
+
+/// The value of a saved variable without a name, which must be one of the game's fixed numbers.
+priv fn Parser.empty_variable(mut parser: Parser, offset: u64) -> Vec<u8> fails { content.Failure } {
+    let .Some(lexed) = parser.next()? else { fail invalid(offset, "empty saved variable key lacks a value") }
+    let at = lexed.offset
+    if move lexed.what is .Scalar { bytes, quoted } && !quoted {
+        let decimal = Decimal.parse(bytes) catch { content.Failure { why, .. } => fail invalid(at, "empty saved variable: $why") }
+        if bytes.len() > 0 && bytes[0] == '+' || decimal.fractional_digits > 5 { fail invalid(at, "empty saved variable requires fixed5") }
+        return bytes
+    }
+    fail invalid(at, "empty saved variable requires fixed5")
+}
+
+priv fn Parser.value(mut parser: Parser, depth: u64, variable_map: bool) -> (Value, Kind) fails { content.Failure } {
+    let .Some(lexed) = parser.next()? else { fail invalid(parser.lexer.position, "expected a value before end of input") }
+    let offset = lexed.offset
+    match move lexed.what {
+        .Open => {
+            let inside = parser.block(depth, offset, variable_map)?
+            (Value.Block(inside), Kind.Open)
+        }
+        .Scalar { bytes, quoted } => {
+            let value = parser.scalar_or_tag(bytes, quoted, depth)?
+            let kind = tree_kind(value, quoted)
+            (value, kind)
+        }
+        .Operator(operator) => {
+            let kind: Kind = match operator { .Equals => .Equals, .Less => .Less, .Greater => .Greater }
+            (Value.Scalar(std.bytes.of_str(operator.text())), kind)
+        }
+        .Close => fail invalid(offset, "expected a value")
+    }
+}
+
+/// In a save a key may stand without a value: then the next line begins another entry.
+priv fn Parser.save_value(mut parser: Parser, depth: u64, variable_map: bool, operator: u64) -> (Value, Kind) fails { content.Failure } {
+    let .Some(ahead) = parser.peek()? else { return (Value.Scalar([]), Kind.Bare) }
+    let later_line = has_newline(parser.lexer.bytes, operator, ahead.offset)
+    if ahead.shape == .Close || later_line && ahead.shape is .Operator(.Equals) { return (Value.Scalar([]), Kind.Bare) }
+    if ahead.shape != .Scalar { return parser.value(depth, variable_map)? }
+    let lexed = parser.take()?
+    if later_line && parser.peek()? is .Some(next) && next.shape is .Operator(_) {
+        parser.pushed = .Some(lexed)
+        return (Value.Scalar([]), Kind.Bare)
+    }
+    if move lexed.what is .Scalar { bytes, quoted } {
+        let value = parser.scalar_or_tag(bytes, quoted, depth)?
+        let kind = tree_kind(value, quoted)
+        return (value, kind)
+    }
+    fail invalid(operator, "expected a value")
+}
+priv fn has_newline(bytes: [u8], from: u64, to: u64) -> bool { from <= to && to <= bytes.len() && std.bytes.find_byte(bytes, from, to, '\n') < to }
+
+/// `rgb { .. }` and `hsv { .. }` are one value.
+priv fn Parser.scalar_or_tag(mut parser: Parser, move bytes: Vec<u8>, quoted: bool, depth: u64) -> Value fails { content.Failure } {
+    if !quoted && (same_word(bytes, b"rgb") || same_word(bytes, b"hsv")) && parser.peek()? is .Some(ahead) && ahead.shape == .Open {
+        let _ = parser.take()?
+        let items = parser.block(depth, ahead.offset, false)?
+        return .Tagged { tag: bytes, items }
+    }
+    .Scalar(bytes)
+}
+
+priv fn Parser.block(mut parser: Parser, depth: u64, offset: u64, variable_map: bool) -> Vec<Item> fails { content.Failure } {
+    if depth == MAX_DEPTH { fail invalid(offset, "block nesting exceeds the depth limit of 128") }
+    let index = parser.blocks.len()
+    if parser.lines {
+        let first = if parser.peek()? is .Some(ahead) { ahead.offset } else { parser.lexer.position }
+        let open = parser.line(offset)
+        let first_token = parser.line(first)
+        parser.blocks.push(BlockLines { open, first_token, close: open })
+    }
+    let items = parser.items(depth + 1, true, variable_map)?
+    if parser.lines {
+        let close = parser.line(parser.closed_at)
+        parser.blocks[index].close = close
+    }
+    items
+}
+
+priv fn tree_kind(value: Value, quoted: bool) -> Kind {
+    match value { .Scalar(_) => if quoted { .Quoted } else { .Bare }, .Block(_) => .Open, .Tagged { .. } => .Open }
+}
+
+priv fn invalid(offset: u64, message: str) -> content.Failure { content.Failure.content("Clausewitz text at byte $offset: $message") }

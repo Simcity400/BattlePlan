@@ -1,0 +1,48 @@
+/// Sections on their way into the file.
+namespace record.write
+
+/// What a section is, for the directory of its run.
+@derive(Copy)
+enum Place {
+    /// The head of an epoch.
+    Epoch { column: u32, entry: record.file.EpochEntry }
+    /// More of an epoch that began at `first`.
+    More { column: u32, first: i32, after: i32, through: i32, changes: u32, closed: bool }
+    Keys { first: u32, count: u32 }
+    Rows(record.file.LogBlock)
+    Amendments(record.file.AmendmentBlock)
+    Words
+}
+
+struct Waiting {
+    /// Which table of the run it belongs to.
+    table: u32
+    place: Place
+    /// Nothing for the end of an epoch behind which nothing changed.
+    raw: Vec<u8>
+}
+
+fn Waiting.of(table: u32, column: u32, move piece: ColumnPiece) -> Waiting {
+    let ColumnPiece { first, after, through, rows, changes, is_head, closed, raw } = move piece
+    let place: Place = if is_head {
+        .Epoch { column, entry: new_entry(first, through, closed, rows, changes) }
+    } else {
+        .More { column, first, after, through, changes, closed }
+    }
+    Waiting { table, place, raw }
+}
+
+/// The entry of an epoch that no list has yet.
+fn new_entry(first: i32, last: i32, closed: bool, rows: u32, changes: u32) -> record.file.EpochEntry {
+    record.file.EpochEntry.new(first, last, closed, rows, changes)
+}
+
+/// Adds an epoch with one part, or with several, to the end of a list.
+fn add_epoch(mut epochs: record.file.EpochList, entry: record.file.EpochEntry, parts: [record.file.EpochPart]) {
+    epochs.add(entry, parts)
+}
+
+/// Goes on with the epoch that began at `first`, which is the last one of the list.
+fn continue_epoch(mut epochs: record.file.EpochList, first: i32, part: Option<record.file.EpochPart>, through: i32, closed: bool) fails { record.file.Refused } {
+    epochs.continue_open(first, part, through, closed)?
+}

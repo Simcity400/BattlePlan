@@ -1,0 +1,15 @@
+{
+ "about": "An older recording in format 6 needs nothing worked out beside it: its analytics are current as it is, a widget that the Rust program feeds from viewer/form-cache is there also when that place cannot be written, says the same after a restart, and no file of anything worked out from the recording is left in the profile (rule: nothing worked out from a recording but the recording)",
+ "from": [],
+ "recordings": {"six": "fixture6"},
+ "ours": true,
+ "steps": [
+  {"pages": {"fixture": ["land-battles/default"]}},
+  [["recording", "info", "$(six)", "--data", "$(run)/data"], "it.analytics.state == 'current'", "info_ = it.analytics", "held = raw(six)"],
+  {"write": "$(config)/viewer/form-cache", "text": "blocked"},
+  {"play": [{"opened": "$(six)"}, {"settled": "blocked"}], "so": ["body_ = widget(blocked, 1).body", "body_ in ('picture', 'empty') and widget(blocked, 1).reason is None", "values_ = values(blocked, 1)", "body_ != 'empty' or any('No Land Battles' in ((p.name or '') + ' ' + (p.value or '')) for p in parts(blocked, 1))"]},
+  {"delete": "$(config)/viewer/form-cache"},
+  {"play": [{"opened": "$(six)"}, {"settled": "again"}], "so": ["widget(again, 1).body == body_ and values(again, 1) == values_ and widget(again, 1).reason is None", "[p for p in below(config) if p.endswith('.form') or 'form-cache' in p] == []"]},
+  [["recording", "info", "$(six)", "--data", "$(run)/data"], "it.analytics == info_", "raw(six) == held"]
+ ]
+}

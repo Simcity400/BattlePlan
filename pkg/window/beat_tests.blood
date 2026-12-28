@@ -1,0 +1,8 @@
+namespace window
+
+test "the next beat is reckoned from one that was and from one that comes, and a length that no screen has is none" {
+    assert of_ticks(100_000, 1_000_000, 1_030_000) == .Some(Beat { left: 7_000_000, period: 10_000_000 })
+    assert of_ticks(100_000, 1_000_000, 970_000) == .Some(Beat { left: 3_000_000, period: 10_000_000 })
+    assert of_ticks(100_000, 1_000_000, 1_250_000) == .Some(Beat { left: 5_000_000, period: 10_000_000 }) && of_ticks(100_000, 1_000_000, 1_000_000) == .Some(Beat { left: 10_000_000, period: 10_000_000 })
+    assert of_ticks(0, 5, 9) is .None && of_ticks(4_999, 5, 9) is .None && of_ticks(1_000_001, 5, 9) is .None
+}

@@ -1,0 +1,46 @@
+/// The high and the low half, and the bits of the nearest float as Python rounds it. Every width has a number, one that
+/// lies exactly between two floats, and the next one above that.
+namespace game.number
+
+priv const NEAREST: [(u64, u64, u64); 35] = [
+    (0x0, 0x1, 0x3ff0000000000000),
+    (0x0, 0x17bcb84164d839, 0x4337bcb84164d839),
+    (0x0, 0x32e4735bc8fbbc, 0x43497239ade47dde),
+    (0x0, 0x78a235f5b0c11fde, 0x43de288d7d6c3048),
+    (0x0, 0x5eb4ff14d76d4200, 0x43d7ad3fc535db50),
+    (0x0, 0x760ebed0a6eb8e01, 0x43dd83afb429bae4),
+    (0x0, 0x876ce2ef87b0b125, 0x43e0ed9c5df0f616),
+    (0x0, 0xf7330bdbd7210c00, 0x43eee6617b7ae422),
+    (0x0, 0xf17fd374c6a53c01, 0x43ee2ffa6e98d4a8),
+    (0x1, 0xa62332553fc1ea36, 0x43fa62332553fc1f),
+    (0x1, 0x2827688de6a16800, 0x43f2827688de6a16),
+    (0x1, 0x7814e8a25f2dd801, 0x43f7814e8a25f2de),
+    (0x2, 0x617959ce3f1f65a8, 0x44030bcace71f8fb),
+    (0x2, 0x92edcf451a1af000, 0x4404976e7a28d0d8),
+    (0x2, 0xbb2edb20035b7001, 0x4405d976d9001adc),
+    (0xe2e9c82b1, 0x478c281d687c966c, 0x462c5d3905628f18),
+    (0xa63b229f1, 0xc406c00000000000, 0x4624c76453e3880e),
+    (0xa126a1e48, 0xcc11c00000000001, 0x462424d43c919824),
+    (0x140deb71e0c07e, 0x9e115e4b9e30691c, 0x47340deb71e0c07f),
+    (0x1be28cf8eb18b9, 0x8000000000000000, 0x473be28cf8eb18ba),
+    (0x16e538c60a3cab, 0x8000000000000001, 0x4736e538c60a3cac),
+    (0x37d5872a759159, 0xfb7ff337f5cae3bf, 0x474beac3953ac8ad),
+    (0x3d88da504b74bb, 0x0, 0x474ec46d2825ba5e),
+    (0x2b6193e049548f, 0x1, 0x4745b0c9f024aa48),
+    (0x7871e62e81d66d, 0x346c6e2ba02fdaa1, 0x475e1c798ba0759b),
+    (0x7bb8613266aa3a, 0x0, 0x475eee184c99aa8e),
+    (0x663eb6621aef56, 0x1, 0x47598fad9886bbd6),
+    (0x553e0c406a375391, 0x5c76f18a0585a01c, 0x47d54f83101a8dd5),
+    (0x48567f8043892e00, 0x0, 0x47d2159fe010e24c),
+    (0x4d32b557d1412600, 0x1, 0x47d34cad55f4504a),
+    (0xad8d194a98921396, 0xddb74d960d5a8f, 0x47e5b1a329531242),
+    (0xcf59672710e6dc00, 0x0, 0x47e9eb2ce4e21cdc),
+    (0xfb121dc54e5a3c00, 0x1, 0x47ef6243b8a9cb48),
+    (0xffffffffffffffff, 0xffffffffffffffff, 0x47f0000000000000),
+    (0x0, 0x0, 0x0)
+]
+test "the largest whole numbers become the nearest float" {
+    for (high, low, wanted) in NEAREST {
+        assert u128_to_f64(uint.U128.from_u64(high).shl(64).wrapping_add(uint.U128.from_u64(low))).to_bits() == wanted
+    }
+}

@@ -1,0 +1,120 @@
+namespace sys.files
+
+test "join_in handles POSIX paths, trailing slashes and absolute names" {
+    assert join_in(.Posix, "/work", "a.txt") == "/work/a.txt"
+    assert join_in(.Posix, "/work/", "a.txt") == "/work/a.txt"
+    assert join_in(.Posix, "/", "etc") == "/etc"
+    assert join_in(.Posix, "/work", "sub/a.txt") == "/work/sub/a.txt"
+    assert join_in(.Posix, "/work", "/etc/fonts") == "/etc/fonts"
+    assert join_in(.Posix, "", "a.txt") == "a.txt"
+    assert join_in(.Posix, "/work", "") == "/work"
+}
+
+test "join_in handles Windows plain, long-form, UNC, trailing separator and slash children" {
+    assert join_in(.Windows, "C:\\work", "a.txt") == "C:\\work\\a.txt"
+    assert join_in(.Windows, "C:\\work\\", "a.txt") == "C:\\work\\a.txt"
+    assert join_in(.Windows, "C:\\", "a.txt") == "C:\\a.txt"
+    assert join_in(.Windows, "C:", "a.txt") == "C:a.txt"
+    assert join_in(.Windows, "C:\\work", "sub/a.txt") == "C:\\work\\sub\\a.txt"
+    assert join_in(.Windows, "C:\\work", "sub//deep/a.txt") == "C:\\work\\sub\\deep\\a.txt"
+    assert join_in(.Windows, "C:\\work", "/root/a.txt") == "C:\\root\\a.txt"
+    assert join_in(.Windows, "C:\\work", "D:/other/a.txt") == "D:\\other\\a.txt"
+    assert join_in(.Windows, "", "sub/a.txt") == "sub\\a.txt"
+    assert join_in(.Windows, "C:\\work", "") == "C:\\work"
+    assert join_in(.Windows, "C:/Games/HOI4", "hoi4.exe") == "C:/Games/HOI4\\hoi4.exe"
+    assert join_in(.Windows, "C:/Games/HOI4/", "hoi4.exe") == "C:/Games/HOI4/hoi4.exe"
+    assert join_in(.Windows, "\\\\?\\C:\\work", "a.txt") == "\\\\?\\C:\\work\\a.txt"
+    assert join_in(.Windows, "\\\\?\\C:\\work\\", "a.txt") == "\\\\?\\C:\\work\\a.txt"
+    assert join_in(.Windows, "\\\\?\\C:\\work\\\\", "a.txt") == "\\\\?\\C:\\work\\a.txt"
+    assert join_in(.Windows, "\\\\?\\C:\\work/", "a.txt") == "\\\\?\\C:\\work\\a.txt"
+    assert join_in(.Windows, "\\\\?\\C:\\work", "sub/a.txt") == "\\\\?\\C:\\work\\sub\\a.txt"
+    assert join_in(.Windows, "\\\\?\\C:\\work", "/sub/a.txt") == "\\\\?\\C:\\sub\\a.txt"
+    assert join_in(.Windows, "\\\\?\\C:\\", "a.txt") == "\\\\?\\C:\\a.txt"
+    assert join_in(.Windows, "\\\\?\\C:", "a.txt") == "\\\\?\\C:\\a.txt"
+    assert join_in(.Windows, "\\\\server\\share", "a.txt") == "\\\\server\\share\\a.txt"
+    assert join_in(.Windows, "\\\\server\\share\\", "sub/a.txt") == "\\\\server\\share\\sub\\a.txt"
+    assert join_in(.Windows, "\\\\server\\share\\dir", "/root/a.txt") == "\\\\server\\share\\root\\a.txt"
+    assert join_in(.Windows, "\\\\?\\UNC\\server\\share", "a.txt") == "\\\\?\\UNC\\server\\share\\a.txt"
+    assert join_in(.Windows, "\\\\?\\UNC\\server\\share\\", "sub/a.txt") == "\\\\?\\UNC\\server\\share\\sub\\a.txt"
+    assert join_in(.Windows, "\\\\?\\UNC\\server\\share\\dir/", "sub/a.txt") == "\\\\?\\UNC\\server\\share\\dir\\sub\\a.txt"
+    assert join_in(.Windows, "\\\\?\\UNC\\server\\share\\dir", "/root/a.txt") == "\\\\?\\UNC\\server\\share\\root\\a.txt"
+    assert join_in(.Windows, "C:\\work", "//server/share/a.txt") == "\\\\server\\share\\a.txt"
+    assert join_in(.Windows, "\\\\?\\C:\\Mod", "Été/file.txt") == "\\\\?\\C:\\Mod\\Été\\file.txt"
+}
+
+test "join_in resolves dot and parent segments lexically inside Windows long forms without escaping root" {
+    assert join_in(.Windows, "\\\\?\\C:\\work\\sub", "../a.txt") == "\\\\?\\C:\\work\\a.txt"
+    assert join_in(.Windows, "\\\\?\\C:\\work", "../../../a.txt") == "\\\\?\\C:\\a.txt"
+    assert join_in(.Windows, "\\\\?\\C:\\work", "..") == "\\\\?\\C:\\"
+    assert join_in(.Windows, "\\\\?\\C:\\work", ".") == "\\\\?\\C:\\work"
+    assert join_in(.Windows, "\\\\?\\C:\\work", "./a/./b/../c.txt") == "\\\\?\\C:\\work\\a\\c.txt"
+    assert join_in(.Windows, "\\\\?\\C:\\work\\.\\sub\\..", "a.txt") == "\\\\?\\C:\\work\\a.txt"
+    assert join_in(.Windows, "\\\\?\\UNC\\server\\share\\sub", "../../a.txt") == "\\\\?\\UNC\\server\\share\\a.txt"
+    assert join_in(.Windows, "\\\\?\\UNC\\server\\share\\sub", "..") == "\\\\?\\UNC\\server\\share\\"
+    assert join_in(.Windows, "\\\\.\\C:\\work\\sub", "../a.txt") == "\\\\.\\C:\\work\\a.txt"
+    assert join_in(.Windows, "\\\\?\\D:\\Été", "a.txt") == "\\\\?\\D:\\Été\\a.txt"
+    assert join_in(.Windows, "\\\\?\\unc\\server\\share", "../a.txt") == "\\\\?\\unc\\server\\share\\a.txt"
+}
+
+test "join_inside_in refuses traversal, drive, UNC, NUL and trailing-dot names on both OSes" {
+    for bad in ["", "../x", "C:x", "\\\\server\\x", "a/../../b", "a\0b", ".", "..", "/etc", "a//b", "a/"] {
+        assert join_inside_in(.Windows, "C:\\work", bad) is .None
+        assert join_inside_in(.Windows, "\\\\?\\C:\\work", bad) is .None
+        assert join_inside_in(.Posix, "/work", bad) is .None
+    }
+    for bad in ["foo.", "a./b", "..."] {
+        assert join_inside_in(.Windows, "C:\\work", bad) is .None
+        assert join_inside_in(.Posix, "/work", bad) == .Some("/work/$bad")
+    }
+    assert join_inside_in(.Windows, "C:\\work", "sub/a.txt") == .Some("C:\\work\\sub\\a.txt")
+    assert join_inside_in(.Windows, "\\\\?\\C:\\work", "sub/a.txt") == .Some("\\\\?\\C:\\work\\sub\\a.txt")
+    assert join_inside_in(.Windows, "C:\\work", ".hidden") == .Some("C:\\work\\.hidden")
+    assert join_inside_in(.Windows, "C:\\work", "Été/file.txt") == .Some("C:\\work\\Été\\file.txt")
+    assert join_inside_in(.Posix, "/work", "sub/a.txt") == .Some("/work/sub/a.txt")
+    assert join_inside_in(.Posix, "/work", ".hidden") == .Some("/work/.hidden")
+}
+
+test "join opens files in plain, trailing-separator, long-form and over-260 folders on the host OS" {
+    provide { std.sys.Host, Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-join")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = canonical(folder.path())?
+        std.sys.Fs.make_dir_all(join(root, "sub"))?
+
+        let trailing = if std.os.target() is .Windows { "$root\\" } else { "$root/" }
+        let p1 = join(root, "sub/plain.txt")
+        let p2 = join(trailing, "sub/trailing.txt")
+        std.sys.Fs.write(p1, b"plain")?
+        std.sys.Fs.write(p2, b"trailing")?
+        assert std.sys.Fs.read(p1)? == b"plain"
+        assert std.sys.Fs.read(p2)? == b"trailing"
+
+        let deep = root.clone()
+        for _ in 0u64..10 { deep = join(deep, "a-folder-with-a-long-name-segment") }
+        assert deep.len() > 260
+        std.sys.Fs.make_dir_all(join(deep, "nested"))?
+        let deep_file = join(deep, "nested/deep.txt")
+        std.sys.Fs.write(deep_file, b"deep")?
+        assert std.sys.Fs.read(deep_file)? == b"deep"
+        assert why_unreadable(deep_file).is_none()
+
+        if std.os.target() is .Windows {
+            let verbatim = if root.starts_with("\\\\?\\") { root.clone() } else { "\\\\?\\$root" }
+            let v1 = join(verbatim, "v1.txt")
+            let v2 = join(verbatim, "sub/v2.txt")
+            let v3 = join("$verbatim\\", "sub/v3.txt")
+            let v4 = join("$verbatim/", "sub/v4.txt")
+            let v5 = join(verbatim, "./sub/../v5.txt")
+            for p in [v1, v2, v3, v4, v5] {
+                std.sys.Fs.write(p, b"verbatim")?
+                assert std.sys.Fs.read(p)? == b"verbatim"
+                assert why_unreadable(p).is_none()
+            }
+            let deep_v = if deep.starts_with("\\\\?\\") { deep.clone() } else { "\\\\?\\$deep" }
+            let dv = join(deep_v, "nested/deep_v.txt")
+            std.sys.Fs.write(dv, b"deep_v")?
+            assert std.sys.Fs.read(dv)? == b"deep_v"
+            assert why_unreadable(dv).is_none()
+        }
+    }
+}

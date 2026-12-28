@@ -1,0 +1,390 @@
+/// Every division that was raised, lost, handed over, or gone without a word: where it was, how it was called and looked,
+/// and who destroyed it.
+namespace derived.land
+
+/// What the game says of a division that went, so that the same is not told twice.
+@derive(Copy, Eq)
+priv struct Witness { country: u32, owner: u32, disposition: u8, cause: Option<u8> }
+
+/// A division that was destroyed, by its row in the game's list.
+@derive(Copy)
+priv struct Death { ordinal: u64, division: u64, hour: i32, province: u32, killer: u32, by: Option<u64> }
+
+pub struct DivisionLog {
+    /// The divisions that were told of.
+    seen: Set<u64>
+    witnesses: Map<u64, Witness>
+    /// When the divisions, their names and their icons were read last.
+    census: Option<i32>
+    names: Option<i32>
+    icons: Option<i32>
+    /// The deaths that may belong to a division that goes in a later hour.
+    deaths: Vec<Death>
+}
+
+pub fn DivisionLog.new() -> DivisionLog { DivisionLog { seen: Set.new(), witnesses: Map.new(), census: .None, names: .None, icons: .None, deaths: [] } }
+
+priv const EVENT_ROSTER: u64 = derived.kit.column(.Divisions, "roster_owner")
+priv const EVENT_SENDER: u64 = derived.kit.column(.Divisions, "expeditionary_owner")
+priv const EVENT_PROVINCE: u64 = derived.kit.column(.Divisions, "province")
+priv const EVENT_TEMPLATE: u64 = derived.kit.column(.Divisions, "template")
+priv const HIDDEN: u64 = derived.kit.column(.Divisions, "reveal_skip")
+priv const DIVISION_NAME: u64 = derived.kit.column(.DivisionStatus, "name")
+priv const DIVISION_NAMING: u64 = derived.kit.column(.DivisionStatus, "naming")
+priv const ICON_UNIT: u64 = derived.kit.column(.DivisionTemplateIcons, "priority_unit")
+priv const ICON_CUSTOM: u64 = derived.kit.column(.DivisionTemplateIcons, "custom_icon")
+priv const ICON_NAME: u64 = derived.kit.column(.DivisionTemplateIcons, "priority_unit_name")
+priv const TEMPLATE_NAMING: u64 = derived.kit.columns(.DivisionTemplateIcons, "display_name country")
+
+/// Where a row stands: in its table, or among the rows that the hour took away.
+@derive(Copy)
+priv enum Stands { Held(u64), Gone(u64) }
+
+priv fn cell_at(hour: derived.kit.Hour, table: record.tables.Table, place: Stands, column: u64) -> record.columnar.table.Value from { hour } {
+    match place {
+        .Held(slot) => hour.table(table).value(slot, column)
+        .Gone(at) => hour.changes(table).dropped_value(at, column, hour.table(table).columns.len())
+    }
+}
+
+priv fn number_at(hour: derived.kit.Hour, table: record.tables.Table, place: Stands, column: u64) -> Option<i64> { derived.kit.number_of(cell_at(hour, table, place, column)) }
+
+/// The rows that the hour took away, by their keys.
+priv struct GoneRows { divisions: Map<uint.U128, u64>, names: Map<uint.U128, u64>, icons: Map<uint.U128, u64> }
+
+priv fn gone_rows(hour: derived.kit.Hour, table: record.tables.Table) -> Map<uint.U128, u64> {
+    let gone: Map<uint.U128, u64> = Map.new()
+    let keys: view Vec<uint.U128> = hour.changes(table).dropped
+    for at in 0..keys.len() { let _ = gone.put(keys[at], at) }
+    gone
+}
+
+/// Where a division was and whose.
+@derive(Copy)
+priv struct Placed { owner: Option<u32>, province: Option<u32>, template: Option<u64> }
+
+priv const NOWHERE: Placed = Placed { owner: .None, province: .None, template: .None }
+
+priv fn placed_at(hour: derived.kit.Hour, place: Stands) -> Placed {
+    let own = NOWHERE
+    if number_at(hour, .Divisions, place, EVENT_ROSTER) is .Some(owner) { own.owner = .Some(owner.to_u32()) }
+    if number_at(hour, .Divisions, place, EVENT_SENDER) is .Some(sender) && sender.to_i32() > 0 { own.owner = .Some(sender.to_u32()) }
+    if number_at(hour, .Divisions, place, EVENT_PROVINCE) is .Some(province) { own.province = .Some(province.to_u32()) }
+    if number_at(hour, .Divisions, place, EVENT_TEMPLATE) is .Some(template) { own.template = .Some(template.to_u64()) }
+    own
+}
+
+/// Whether the game shows a division to the player who has it.
+priv fn is_shown(hour: derived.kit.Hour, place: Stands) -> bool { number_at(hour, .Divisions, place, HIDDEN) == .Some(0) }
+
+/// What the tables say of a division, each with the hour in which it was read.
+priv struct Copied {
+    placed: Placed
+    placed_hour: Option<i32>
+    names: Option<Stands>
+    names_hour: Option<i32>
+    icon: Option<Stands>
+    icon_hour: Option<i32>
+    /// Its template's own name, the key of the name and the country that made it.
+    template: Option<(Vec<u8>, Option<Vec<u8>>, i32)>
+}
+
+/// The place of a row in a table that is whole, or none.
+priv fn held_row(hour: derived.kit.Hour, table: record.tables.Table, id: u64) -> Option<Stands> {
+    if !hour.is_complete(table) { return .None }
+    let slot = hour.table(table).find(uint.U128.from_u64(id))
+    if slot == derived.kit.NONE { .None } else { .Some(.Held(slot)) }
+}
+
+priv fn template_name(hour: derived.kit.Hour, template: u64) -> Option<(Vec<u8>, Option<Vec<u8>>, i32)> {
+    let .Some(.Held(slot)) = held_row(hour, .DivisionTemplateIcons, template) else { return .None }
+    let icon = hour.row<record.tables.domains.presentation.DivisionTemplateIconRow>(hour.table(.DivisionTemplateIcons), slot, TEMPLATE_NAMING) catch { record.Invalid { .. } => return .None }
+    let daily: Option<record.tables.base.DivisionTemplateRow> = .None
+    if held_row(hour, .DivisionTemplates, template) is .Some(.Held(at)) && (try hour.row<record.tables.base.DivisionTemplateRow>(hour.table(.DivisionTemplates), at, derived.kit.EVERY_COLUMN)) is .Ok(row) { daily = .Some(row.clone()) }
+    let parts = icon.display_name_inputs(hour.hour, daily) catch { game.Refused { .. } => return .None }
+    .Some((parts.literal.clone(), parts.fallback_key.clone(), icon.country))
+}
+
+priv fn DivisionLog.copy_of(writer: DivisionLog, hour: derived.kit.Hour, division: u64, gone: GoneRows) -> Copied {
+    let key = uint.U128.from_u64(division)
+    let own = Copied { placed: NOWHERE, placed_hour: .None, names: .None, names_hour: .None, icon: .None, icon_hour: .None, template: .None }
+    if gone.divisions.lookup(key) is .Some(at) {
+        own.placed = placed_at(hour, .Gone(at))
+        if !hour.fresh { own.placed_hour = writer.census }
+    } else {
+        let slot = hour.table(.Divisions).find(key)
+        if slot != derived.kit.NONE {
+            own.placed = placed_at(hour, .Held(slot))
+            own.placed_hour = .Some(hour.hour)
+        }
+    }
+    if gone.names.lookup(key) is .Some(at) {
+        own.names = .Some(.Gone(at))
+        if !hour.fresh { own.names_hour = writer.names }
+    } else {
+        own.names = held_row(hour, .DivisionStatus, division)
+        if own.names.is_some() { own.names_hour = hour.held(.DivisionStatus).sampled }
+    }
+    let .Some(template) = own.placed.template else { return own }
+    if gone.icons.lookup(uint.U128.from_u64(template)) is .Some(at) {
+        own.icon = .Some(.Gone(at))
+        if !hour.fresh { own.icon_hour = writer.icons }
+    } else {
+        own.icon = held_row(hour, .DivisionTemplateIcons, template)
+        if own.icon.is_some() { own.icon_hour = hour.held(.DivisionTemplateIcons).sampled }
+    }
+    own.template = template_name(hour, template)
+    own
+}
+
+/// What is known of the end of a division: the row that says why it went, who destroyed it, and how many deaths fit.
+priv struct Ending { witness: Option<record.tables.domains.economy.DivisionEquipmentDeletionRow>, death: Option<Death>, matched: Option<u32> }
+
+priv fn wide(number: Option<u32>) -> Option<i64> { if number is .Some(own) { .Some(own.to_i64()) } else { .None } }
+priv fn wide_hour(hour: Option<i32>) -> Option<i64> { if hour is .Some(own) { .Some(own.to_i64()) } else { .None } }
+
+/// The bytes that a cell copies as they are.
+priv fn bytes_or_nothing(hour: derived.kit.Hour, place: Option<Stands>, column: u64) -> record.columnar.table.Value from { hour } {
+    if place is .Some(at) && cell_at(hour, .DivisionStatus, at, column) is .List(bytes) { .List(bytes) } else { .Unrecorded }
+}
+
+/// Appends an event. `after` is the last hour in which a new division was not there yet.
+priv fn tell_event(hour: derived.kit.Hour, mut out: derived.kit.Rows, kind: u8, division: u64, owner: Option<u32>, after: Option<i32>, copied: Copied, ending: Ending) {
+    let icon_name: Option<u32> = .None
+    if copied.icon is .Some(at) && cell_at(hour, .DivisionTemplateIcons, at, ICON_NAME) is .Text(id) && hour.text(id) is .Some(text) { icon_name = out.text_id(text) }
+    let (literal, name_key, maker): (Option<u32>, Option<u32>, Option<i64>) = (.None, .None, .None)
+    if copied.template is .Some((text, fallback, country)) {
+        literal = out.text_id(text)
+        if fallback is .Some(own) { name_key = out.text_id(own) }
+        maker = .Some(country.to_i64())
+    }
+    let (disposition, cause): (Option<i64>, Option<i64>) = (.None, .None)
+    if ending.witness is .Some(witness) {
+        disposition = .Some(std.arena.Ordinal.index(witness.disposition).to_i64())
+        if witness.cause is .Some(own) { cause = .Some(std.arena.Ordinal.index(own).to_i64()) }
+    }
+    let slot: Option<u32> = if owner is .Some(country) { .Some(linked_slot(hour, country) ?? record.tables.derived.TagHolderRow.NONE) } else { .None }
+    let (province, place_hour): (Option<i64>, Option<i64>) = (wide(copied.placed.province), if copied.placed.province.is_some() { wide_hour(copied.placed_hour) } else { .None })
+    let (native_hour, killer, killer_slot, killer_division): (i32, Option<u32>, Option<u32>, Option<i64>) = (hour.hour, .None, .None, .None)
+    if ending.death is .Some(death) {
+        province = .Some(death.province.to_i64())
+        place_hour = .Some(death.hour.to_i64())
+        native_hour = death.hour
+        killer = .Some(death.killer)
+        killer_slot = linked_slot(hour, death.killer)
+        if death.by is .Some(by) { killer_division = .Some(by.to_i64()) }
+    }
+    let (template, template_id): (Option<i64>, Option<i64>) = if copied.placed.template is .Some(own) { (.Some(own.to_i64()), .Some((own >> 32).to_i64())) } else { (.None, .None) }
+    let (icon_unit, icon_custom): (Option<i64>, Option<i64>) = if copied.icon is .Some(at) { (number_at(hour, .DivisionTemplateIcons, at, ICON_UNIT), number_at(hour, .DivisionTemplateIcons, at, ICON_CUSTOM)) } else { (.None, .None) }
+    out.append_row(.DivisionEvents, uint.U128.from_halves(kind.to_u64() << 32 | hour.hour.to_u32().to_u64(), division), [
+        derived.kit.optional(disposition), derived.kit.optional(cause), derived.kit.maybe(wide(owner)), derived.kit.maybe(wide(slot)), .Number(native_hour.to_i64()), .Number(if ending.death.is_some() { 1 } else { 0 }), derived.kit.optional(wide_hour(after))
+        derived.kit.maybe(province), derived.kit.maybe(place_hour), derived.kit.maybe(template), derived.kit.maybe(if template.is_some() { wide_hour(copied.placed_hour) } else { .None })
+        bytes_or_nothing(hour, copied.names, DIVISION_NAME), bytes_or_nothing(hour, copied.names, DIVISION_NAMING), derived.kit.maybe(wide_hour(copied.names_hour))
+        derived.kit.maybe(icon_unit), derived.kit.maybe(icon_custom), derived.kit.maybe_text(icon_name), derived.kit.maybe(wide_hour(copied.icon_hour))
+        derived.kit.optional(wide(killer)), derived.kit.optional(wide(killer_slot)), derived.kit.optional(killer_division), derived.kit.maybe(template_id), derived.kit.optional(wide(ending.matched))
+        derived.kit.maybe_text(literal), derived.kit.maybe_text(name_key), derived.kit.maybe(maker)
+    ])
+}
+
+/// The rows of DivisionEquipmentDeletions that say something new, by division.
+priv fn DivisionLog.read_witnesses(mut writer: DivisionLog, hour: derived.kit.Hour) -> Vec<record.tables.domains.economy.DivisionEquipmentDeletionRow> fails { record.Invalid } {
+    let rows = hour.table(.DivisionEquipmentDeletions)
+    let slots: Vec<u32> = []
+    if hour.fresh {
+        writer.witnesses.retain { division, _ => rows.find(uint.U128.from_u64(division)) != derived.kit.NONE }
+        slots = [slot.to_u32() for slot in derived.kit.slots_of(rows)]
+    } else {
+        for gone in hour.changes(.DivisionEquipmentDeletions).deleted { if rows.find(gone.key) == derived.kit.NONE { let _ = writer.witnesses.remove(gone.key.low_u64()) } }
+        slots = hour.written_rows(.DivisionEquipmentDeletions, derived.kit.EVERY_COLUMN)
+    }
+    let news: Vec<record.tables.domains.economy.DivisionEquipmentDeletionRow> = []
+    for slot in slots {
+        let row = hour.row<record.tables.domains.economy.DivisionEquipmentDeletionRow>(rows, slot.to_u64(), derived.kit.EVERY_COLUMN)?
+        let witness = Witness { country: row.country, owner: row.expeditionary_owner, disposition: std.arena.Ordinal.index(row.disposition).to_u8(), cause: if row.cause is .Some(cause) { .Some(std.arena.Ordinal.index(cause).to_u8()) } else { .None } }
+        if writer.witnesses.replace(row.division_handle, witness) != .Some(witness) { news.push(row) }
+    }
+    news.sort_by { a, b => a.division_handle.cmp(b.division_handle) }
+    news
+}
+
+/// Takes in the deaths that the game listed in this hour, and forgets those that it took from its list.
+priv fn DivisionLog.read_deaths(mut writer: DivisionLog, hour: derived.kit.Hour) fails { record.Invalid } {
+    let gone: view Vec<record.columnar.store.RowRun> = hour.changes(.DestroyedDivisions).forgotten
+    writer.deaths.retain { death => !gone.any({ run => run.first <= death.ordinal && death.ordinal < run.end }) }
+    if !hour.is_complete(.DestroyedDivisions) { return }
+    let rows = hour.table(.DestroyedDivisions)
+    for slot in derived.kit.slots_of(rows) {
+        let row = hour.row<record.tables.domains.land.DestroyedDivisionsRow>(rows, slot, derived.kit.EVERY_COLUMN)?
+        writer.deaths.push(Death { ordinal: hour.held(.DestroyedDivisions).appended_from() + slot, division: row.division, hour: row.hour, province: row.province, killer: row.killer_country, by: if row.killer_division == .Some(0) { .None } else { row.killer_division } })
+    }
+}
+
+/// The hours in which the recorder saw every event of the land war.
+priv fn read_covered(hour: derived.kit.Hour) -> Vec<(i32, i32)> fails { record.Invalid } {
+    let spans: Vec<(i32, i32)> = []
+    if !hour.is_complete(.LandEventCoverage) { return spans }
+    let rows = hour.table(.LandEventCoverage)
+    for slot in derived.kit.slots_of(rows) {
+        let row = hour.row<record.tables.domains.land.LandEventCoverageRow>(rows, slot, derived.kit.EVERY_COLUMN)?
+        if row.complete { spans.push((row.from_hour, row.to_hour)) }
+    }
+    spans
+}
+
+priv fn is_killed(witness: record.tables.domains.economy.DivisionEquipmentDeletionRow) -> bool { witness.cause == .Some(.DivisionDestroyed) || witness.cause == .Some(.DivisionOverrun) }
+
+/// Tells the divisions that a player sees for the first time.
+priv fn DivisionLog.tell_new(mut writer: DivisionLog, hour: derived.kit.Hour, gone: GoneRows, mut out: derived.kit.Rows) {
+    let rows = hour.table(.Divisions)
+    let slots = if hour.fresh { [slot.to_u32() for slot in derived.kit.slots_of(rows)] } else { hour.written_rows(.Divisions, 1u64 << HIDDEN) }
+    let is_baseline = writer.census.is_none()
+    let news: Vec<(u64, u32)> = []
+    for slot in slots {
+        if !is_shown(hour, .Held(slot.to_u64())) { continue }
+        let division = rows.key(slot.to_u64()).low_u64()
+        if writer.seen.insert(division) && !is_baseline { news.push((division, slot)) }
+    }
+    news.sort_unstable()
+    for (division, slot) in news {
+        let copied = writer.copy_of(hour, division, gone)
+        tell_event(hour, mut out, record.tables.derived.DivisionEventRow.CREATED, division, placed_at(hour, .Held(slot.to_u64())).owner, writer.census, copied, Ending { witness: .None, death: .None, matched: .None })
+    }
+}
+
+/// Tells the divisions that went and why.
+priv fn DivisionLog.tell_removed(writer: DivisionLog, hour: derived.kit.Hour, removed: [record.tables.domains.economy.DivisionEquipmentDeletionRow], gone: GoneRows, mut out: derived.kit.Rows) fails { record.Invalid } {
+    let destroyed: Set<u64> = Set.new()
+    for witness in removed { if is_killed(witness) { let _ = destroyed.insert(witness.division_handle) } }
+    let deaths = [death for death in writer.deaths if destroyed.contains(death.division)]
+    let spans: Vec<(i32, i32)> = if deaths.is_empty() { [] } else { read_covered(hour)? }
+    for witness in removed {
+        let division = witness.division_handle
+        let ending = Ending { witness: .Some(witness), death: .None, matched: .None }
+        if is_killed(witness) {
+            let fitting: Vec<Death> = []
+            for death in deaths {
+                let is_since = writer.census is .Some(last) && death.hour >= last
+                if death.division == division && death.hour <= hour.hour && is_since && spans.any({ span => span.0 <= death.hour && span.1 >= death.hour }) { fitting.push(death) }
+            }
+            if fitting.len() == 1 { ending.death = .Some(fitting[0]) }
+            ending.matched = .Some(fitting.len().to_u32())
+        }
+        let kind = if witness.disposition is .Loss | .Returned { record.tables.derived.DivisionEventRow.LOST } else { record.tables.derived.DivisionEventRow.TRANSFER }
+        let owner = if witness.expeditionary_owner.to_i32() > 0 { witness.expeditionary_owner } else { witness.country }
+        tell_event(hour, mut out, kind, division, .Some(owner), .None, writer.copy_of(hour, division, gone), ending)
+    }
+}
+
+/// Tells the divisions that went without a reason.
+priv fn DivisionLog.tell_vanished(writer: DivisionLog, hour: derived.kit.Hour, gone: GoneRows, mut out: derived.kit.Rows) {
+    let witnesses = hour.table(.DivisionEquipmentDeletions)
+    let vanished: Vec<(u64, u64)> = []
+    gone.divisions.for_each { key, at => if is_shown(hour, .Gone(at)) && witnesses.find(key) == derived.kit.NONE { vanished.push((key.low_u64(), at)) } }
+    vanished.sort_unstable()
+    for (division, at) in vanished {
+        tell_event(hour, mut out, record.tables.derived.DivisionEventRow.VANISHED, division, placed_at(hour, .Gone(at)).owner, .None, writer.copy_of(hour, division, gone), Ending { witness: .None, death: .None, matched: .None })
+    }
+}
+
+impl derived.kit.Writer for DivisionLog {
+    fn plan(_writer: DivisionLog) -> derived.kit.Plan {
+        derived.kit.Plan {
+            name: "DivisionLog"
+            tables: [.Log { table: .DivisionEvents, hour_at: 64 }]
+            reads: [
+                derived.kit.Read { table: .Divisions, columns: 1u64 << HIDDEN, watch: .Deleted, required: true }
+                derived.kit.Read { table: .DivisionEquipmentDeletions, columns: derived.kit.EVERY_COLUMN, watch: .Changed, required: true }
+                derived.kit.Read { table: .DivisionStatus, columns: 1u64 << DIVISION_NAME | 1u64 << DIVISION_NAMING, watch: .Deleted, required: false }
+                derived.kit.Read { table: .DivisionTemplateIcons, columns: 1u64 << ICON_UNIT | 1u64 << ICON_CUSTOM | 1u64 << ICON_NAME, watch: .Deleted, required: false }
+                derived.kit.Read { table: .DivisionTemplates, columns: derived.kit.EVERY_COLUMN, watch: .Changed, required: false }
+                derived.kit.Read { table: .DestroyedDivisions, columns: derived.kit.EVERY_COLUMN, watch: .Appended, required: false }
+                derived.kit.Read { table: .LandEventCoverage, columns: derived.kit.EVERY_COLUMN, watch: .Changed, required: false }
+                derived.kit.Read { table: .CountryLinks, columns: 1, watch: .Changed, required: false }
+            ]
+            is_hourly: true
+        }
+    }
+    fn start(mut writer: DivisionLog) { writer = DivisionLog.new() }
+    fn hour(mut writer: DivisionLog, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } {
+        // Deaths that were not read only leave events without their time.
+        out.set_status(.DivisionEvents, .Complete)
+        out.forget_listed(.DivisionEvents)
+        let is_baseline = writer.census.is_none()
+        let gone = GoneRows { divisions: gone_rows(hour, .Divisions), names: gone_rows(hour, .DivisionStatus), icons: gone_rows(hour, .DivisionTemplateIcons) }
+        writer.tell_new(hour, gone, mut out)
+        let removed = writer.read_witnesses(hour)?
+        writer.read_deaths(hour)?
+        if !is_baseline {
+            writer.tell_removed(hour, removed, gone, mut out)?
+            if !hour.fresh { writer.tell_vanished(hour, gone, mut out) }
+        }
+        writer.census = .Some(hour.hour)
+        writer.deaths.retain { death => death.hour >= hour.hour }
+        writer.names = hour.held(.DivisionStatus).sampled
+        writer.icons = hour.held(.DivisionTemplateIcons).sampled
+    }
+    fn save(writer: DivisionLog, mut out: std.bytes.Bytes) {
+        for read in [writer.census, writer.names, writer.icons] { derived.kit.put_hour(mut out, read) }
+        let divisions = writer.witnesses.keys_view().to_vec()
+        divisions.sort_unstable()
+        record.codec.push_varint_u64(mut out, divisions.len())
+        for division in divisions {
+            let .Some(own) = writer.witnesses.lookup(division) else { continue }
+            record.codec.push_varint_u64(mut out, division)
+            record.codec.push_varint_u64(mut out, own.country.to_u64())
+            record.codec.push_varint_u64(mut out, own.owner.to_u64())
+            out.push_byte(own.disposition)
+            out.push_byte(if own.cause is .Some(cause) { cause.saturating_add(1) } else { 0 })
+        }
+        let seen = writer.seen.items_view().to_vec()
+        seen.sort_unstable()
+        record.codec.push_varint_u64(mut out, seen.len())
+        let previous: u64 = 0
+        for division in seen {
+            record.codec.push_varint_u64(mut out, division - previous)
+            previous = division
+        }
+        record.codec.push_varint_u64(mut out, writer.deaths.len())
+        for death in writer.deaths {
+            record.codec.push_varint_u64(mut out, death.ordinal)
+            record.codec.push_varint_u64(mut out, death.division)
+            out.push_u32_le(death.hour.to_u32())
+            record.codec.push_varint_u64(mut out, death.province.to_u64())
+            record.codec.push_varint_u64(mut out, death.killer.to_u64())
+            record.codec.push_varint_u64(mut out, if death.by is .Some(by) { by.saturating_add(1) } else { 0 })
+        }
+    }
+    fn load(mut writer: DivisionLog, bytes: [u8]) fails { record.Invalid } {
+        writer = DivisionLog.new()
+        let at: u64 = 0
+        writer.census = derived.kit.take_hour(bytes, mut at)?
+        writer.names = derived.kit.take_hour(bytes, mut at)?
+        writer.icons = derived.kit.take_hour(bytes, mut at)?
+        for _ in 0..derived.kit.take_count(bytes, mut at, "DivisionLog's state counts more witnesses than it holds")? {
+            let division = record.columnar.leaf.take_varint(bytes, mut at)?
+            let country = record.columnar.leaf.take_varint_u32(bytes, mut at)?
+            let owner = record.columnar.leaf.take_varint_u32(bytes, mut at)?
+            let disposition = record.columnar.leaf.take_byte(bytes, mut at)?
+            let cause = record.columnar.leaf.take_byte(bytes, mut at)?
+            let _ = writer.witnesses.put(division, Witness { country, owner, disposition, cause: if cause == 0 { .None } else { .Some(cause - 1) } })
+        }
+        let division: u64 = 0
+        for _ in 0..derived.kit.take_count(bytes, mut at, "DivisionLog's state counts more divisions than it holds")? {
+            let step = record.columnar.leaf.take_varint(bytes, mut at)?
+            if step > std.u64.MAX - division { fail record.Invalid { why: "DivisionLog's state runs a division past its handles" } }
+            division += step
+            let _ = writer.seen.insert(division)
+        }
+        for _ in 0..derived.kit.take_count(bytes, mut at, "DivisionLog's state counts more deaths than it holds")? {
+            let ordinal = record.columnar.leaf.take_varint(bytes, mut at)?
+            let victim = record.columnar.leaf.take_varint(bytes, mut at)?
+            let hour = derived.kit.take_i32(bytes, mut at)?
+            let province = record.columnar.leaf.take_varint_u32(bytes, mut at)?
+            let killer = record.columnar.leaf.take_varint_u32(bytes, mut at)?
+            let by = record.columnar.leaf.take_varint(bytes, mut at)?
+            writer.deaths.push(Death { ordinal, division: victim, hour, province, killer, by: if by == 0 { .None } else { .Some(by - 1) } })
+        }
+        record.columnar.leaf.finish(bytes, at)?
+    }
+    fn prime(mut _writer: DivisionLog, _hour: derived.kit.Hour) {}
+}

@@ -1,0 +1,61 @@
+namespace sys.memory
+
+/// What the four words at `address` and the last word of a copy of 40 bytes answer.
+priv fn read_all(address: u64) -> Vec<Option<u64>> needs { Guarded } {
+    let word: u64 = 0
+    let answers: Vec<Option<u64>> = []
+    let read = Guarded.read_8(address, mut word) != 0
+    answers.push(if read { .Some(word) } else { .None })
+    read = Guarded.read_16(address, mut word) != 0
+    answers.push(if read { .Some(word) } else { .None })
+    read = Guarded.read_32(address, mut word) != 0
+    answers.push(if read { .Some(word) } else { .None })
+    read = Guarded.read_64(address, mut word) != 0
+    answers.push(if read { .Some(word) } else { .None })
+    let bytes: [u8; 40] = [9; 40]
+    read = Guarded.read_bytes(address, mut bytes) != 0
+    answers.push(if read { .Some(std.bytes.load_u64_le(bytes, 32)) } else { .None })
+    answers
+}
+priv fn refused(answers: Vec<Option<u64>>) -> bool { answers.len() == 5 && answers.all { answer => answer.is_none() } }
+
+test "a read answers what is there, whole or not at all" {
+    provide { Guarded } {
+        let page = Guarded.test_page(1)
+        assert page != 0
+        let ones = 0x0101_0101_0101_0101u64
+        assert read_all(page) == [.Some(1), .Some(0x0101), .Some(0x0101_0101), .Some(ones), .Some(ones)]
+        assert read_all(page + 4056) == [.Some(1), .Some(0x0101), .Some(0x0101_0101), .Some(ones), .Some(ones)]
+        assert read_all(page + 4092) == [.Some(1), .Some(0x0101), .Some(0x0101_0101), .None, .None]
+        assert read_all(page + 4095) == [.Some(1), .None, .None, .None, .None]
+        assert refused(read_all(page + 4096))
+    }
+}
+
+test "a page that nobody may read stays that way" {
+    provide { Guarded } {
+        for kind in [0u32, 2] {
+            let page = Guarded.test_page(kind)
+            assert page != 0
+            for _ in 0u64..3 { assert refused(read_all(page)) && refused(read_all(page + 100)) }
+        }
+        assert refused(read_all(8))
+    }
+}
+
+test "a plain load answers the same as the kernel, and goes back to it" {
+    if !(std.os.target() is .Linux) { return }
+    provide { Guarded, Caught } {
+        let page = Guarded.test_page(1)
+        let closed = Guarded.test_page(0)
+        assert page != 0 && closed != 0 && Caught.begin() != 0 && Caught.here(1) == 0
+        // The last one is an address that no processor takes, whose fault comes without its number.
+        for address in [page, page + 1, page + 4056, page + 4083, page + 4092, page + 4095, page + 4096, closed, 8, 0x8000_0000_0000_0000] {
+            let loaded = read_all(address)
+            assert Caught.here(0) == 1 && read_all(address) == loaded && Caught.here(1) == 0
+        }
+        let _ = Caught.here(0)
+        Caught.end()
+        assert refused(read_all(closed))
+    }
+}

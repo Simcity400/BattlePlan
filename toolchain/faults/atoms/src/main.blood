@@ -1,0 +1,116 @@
+/// Generated once. Atomic operations beside plain ones, and counting from eight threads at once.
+namespace atoms
+
+priv fn say(mut out: str, mut right: u64, name: str, same: bool) { if same { right += 1 } else { out.push("WRONG $name\n") } }
+priv fn of_u8(mut out: str, mut right: u64) {
+    let r = std.rand.seeded(5)
+    let a = std.sync.Atomic.new(0u8); let p: u8 = 0
+    for _ in 0..300u64 {
+        let x = r.next().to_u8(); let o = r.below(7); let got = p; let was = p
+        if o == 0 { got = a.fetch_add(x, .SeqCst); p = p.wrapping_add(x) } else if o == 1 { got = a.fetch_sub(x, .AcqRel); p = p.wrapping_sub(x) } else if o == 2 { got = a.fetch_and(x, .Relaxed); p = p & x } else if o == 3 { got = a.fetch_or(x, .Release); p = p | x } else if o == 4 { got = a.swap(x, .Acquire); p = x } else if o == 5 { let (seen, did) = a.compare_exchange(was, x, .SeqCst, .Relaxed); got = seen; if !did { got = seen.wrapping_add(1) }; p = x } else { let (seen, did) = a.compare_exchange(was.wrapping_add(1), x, .SeqCst, .Relaxed); got = seen; if did { got = seen.wrapping_add(1) } }
+        say(mut out, mut right, "u8 op $o", got == was && a.load(.SeqCst) == p)
+    }
+}
+priv fn many_u8() -> bool needs { std.tasks.Tasks } { let a = std.sync.Atomic.new(0u8); let near = [std.sync.Atomic.new(0u8), std.sync.Atomic.new(7u8)]; let v: Vec<u64> = [i for i in 0..200000u64]; std.tasks.par_for(v, { i => { let _ = a.fetch_add(1, .Relaxed); let _ = near[0].fetch_add(1, .Relaxed) } }); a.load(.SeqCst) == 200000u64.to_u8() && near[0].load(.SeqCst) == 200000u64.to_u8() && near[1].load(.SeqCst) == 7 }
+priv fn of_i8(mut out: str, mut right: u64) {
+    let r = std.rand.seeded(5)
+    let a = std.sync.Atomic.new(0i8); let p: i8 = 0
+    for _ in 0..300u64 {
+        let x = r.next().to_i8(); let o = r.below(7); let got = p; let was = p
+        if o == 0 { got = a.fetch_add(x, .SeqCst); p = p.wrapping_add(x) } else if o == 1 { got = a.fetch_sub(x, .AcqRel); p = p.wrapping_sub(x) } else if o == 2 { got = a.fetch_and(x, .Relaxed); p = p & x } else if o == 3 { got = a.fetch_or(x, .Release); p = p | x } else if o == 4 { got = a.swap(x, .Acquire); p = x } else if o == 5 { let (seen, did) = a.compare_exchange(was, x, .SeqCst, .Relaxed); got = seen; if !did { got = seen.wrapping_add(1) }; p = x } else { let (seen, did) = a.compare_exchange(was.wrapping_add(1), x, .SeqCst, .Relaxed); got = seen; if did { got = seen.wrapping_add(1) } }
+        say(mut out, mut right, "i8 op $o", got == was && a.load(.SeqCst) == p)
+    }
+}
+priv fn many_i8() -> bool needs { std.tasks.Tasks } { let a = std.sync.Atomic.new(0i8); let near = [std.sync.Atomic.new(0i8), std.sync.Atomic.new(7i8)]; let v: Vec<u64> = [i for i in 0..200000u64]; std.tasks.par_for(v, { i => { let _ = a.fetch_add(1, .Relaxed); let _ = near[0].fetch_add(1, .Relaxed) } }); a.load(.SeqCst) == 200000u64.to_i8() && near[0].load(.SeqCst) == 200000u64.to_i8() && near[1].load(.SeqCst) == 7 }
+priv fn of_u16(mut out: str, mut right: u64) {
+    let r = std.rand.seeded(5)
+    let a = std.sync.Atomic.new(0u16); let p: u16 = 0
+    for _ in 0..300u64 {
+        let x = r.next().to_u16(); let o = r.below(7); let got = p; let was = p
+        if o == 0 { got = a.fetch_add(x, .SeqCst); p = p.wrapping_add(x) } else if o == 1 { got = a.fetch_sub(x, .AcqRel); p = p.wrapping_sub(x) } else if o == 2 { got = a.fetch_and(x, .Relaxed); p = p & x } else if o == 3 { got = a.fetch_or(x, .Release); p = p | x } else if o == 4 { got = a.swap(x, .Acquire); p = x } else if o == 5 { let (seen, did) = a.compare_exchange(was, x, .SeqCst, .Relaxed); got = seen; if !did { got = seen.wrapping_add(1) }; p = x } else { let (seen, did) = a.compare_exchange(was.wrapping_add(1), x, .SeqCst, .Relaxed); got = seen; if did { got = seen.wrapping_add(1) } }
+        say(mut out, mut right, "u16 op $o", got == was && a.load(.SeqCst) == p)
+    }
+}
+priv fn many_u16() -> bool needs { std.tasks.Tasks } { let a = std.sync.Atomic.new(0u16); let near = [std.sync.Atomic.new(0u16), std.sync.Atomic.new(7u16)]; let v: Vec<u64> = [i for i in 0..200000u64]; std.tasks.par_for(v, { i => { let _ = a.fetch_add(1, .Relaxed); let _ = near[0].fetch_add(1, .Relaxed) } }); a.load(.SeqCst) == 200000u64.to_u16() && near[0].load(.SeqCst) == 200000u64.to_u16() && near[1].load(.SeqCst) == 7 }
+priv fn of_i16(mut out: str, mut right: u64) {
+    let r = std.rand.seeded(5)
+    let a = std.sync.Atomic.new(0i16); let p: i16 = 0
+    for _ in 0..300u64 {
+        let x = r.next().to_i16(); let o = r.below(7); let got = p; let was = p
+        if o == 0 { got = a.fetch_add(x, .SeqCst); p = p.wrapping_add(x) } else if o == 1 { got = a.fetch_sub(x, .AcqRel); p = p.wrapping_sub(x) } else if o == 2 { got = a.fetch_and(x, .Relaxed); p = p & x } else if o == 3 { got = a.fetch_or(x, .Release); p = p | x } else if o == 4 { got = a.swap(x, .Acquire); p = x } else if o == 5 { let (seen, did) = a.compare_exchange(was, x, .SeqCst, .Relaxed); got = seen; if !did { got = seen.wrapping_add(1) }; p = x } else { let (seen, did) = a.compare_exchange(was.wrapping_add(1), x, .SeqCst, .Relaxed); got = seen; if did { got = seen.wrapping_add(1) } }
+        say(mut out, mut right, "i16 op $o", got == was && a.load(.SeqCst) == p)
+    }
+}
+priv fn many_i16() -> bool needs { std.tasks.Tasks } { let a = std.sync.Atomic.new(0i16); let near = [std.sync.Atomic.new(0i16), std.sync.Atomic.new(7i16)]; let v: Vec<u64> = [i for i in 0..200000u64]; std.tasks.par_for(v, { i => { let _ = a.fetch_add(1, .Relaxed); let _ = near[0].fetch_add(1, .Relaxed) } }); a.load(.SeqCst) == 200000u64.to_i16() && near[0].load(.SeqCst) == 200000u64.to_i16() && near[1].load(.SeqCst) == 7 }
+priv fn of_u32(mut out: str, mut right: u64) {
+    let r = std.rand.seeded(5)
+    let a = std.sync.Atomic.new(0u32); let p: u32 = 0
+    for _ in 0..300u64 {
+        let x = r.next().to_u32(); let o = r.below(7); let got = p; let was = p
+        if o == 0 { got = a.fetch_add(x, .SeqCst); p = p.wrapping_add(x) } else if o == 1 { got = a.fetch_sub(x, .AcqRel); p = p.wrapping_sub(x) } else if o == 2 { got = a.fetch_and(x, .Relaxed); p = p & x } else if o == 3 { got = a.fetch_or(x, .Release); p = p | x } else if o == 4 { got = a.swap(x, .Acquire); p = x } else if o == 5 { let (seen, did) = a.compare_exchange(was, x, .SeqCst, .Relaxed); got = seen; if !did { got = seen.wrapping_add(1) }; p = x } else { let (seen, did) = a.compare_exchange(was.wrapping_add(1), x, .SeqCst, .Relaxed); got = seen; if did { got = seen.wrapping_add(1) } }
+        say(mut out, mut right, "u32 op $o", got == was && a.load(.SeqCst) == p)
+    }
+}
+priv fn many_u32() -> bool needs { std.tasks.Tasks } { let a = std.sync.Atomic.new(0u32); let near = [std.sync.Atomic.new(0u32), std.sync.Atomic.new(7u32)]; let v: Vec<u64> = [i for i in 0..200000u64]; std.tasks.par_for(v, { i => { let _ = a.fetch_add(1, .Relaxed); let _ = near[0].fetch_add(1, .Relaxed) } }); a.load(.SeqCst) == 200000u64.to_u32() && near[0].load(.SeqCst) == 200000u64.to_u32() && near[1].load(.SeqCst) == 7 }
+priv fn of_i32(mut out: str, mut right: u64) {
+    let r = std.rand.seeded(5)
+    let a = std.sync.Atomic.new(0i32); let p: i32 = 0
+    for _ in 0..300u64 {
+        let x = r.next().to_i32(); let o = r.below(7); let got = p; let was = p
+        if o == 0 { got = a.fetch_add(x, .SeqCst); p = p.wrapping_add(x) } else if o == 1 { got = a.fetch_sub(x, .AcqRel); p = p.wrapping_sub(x) } else if o == 2 { got = a.fetch_and(x, .Relaxed); p = p & x } else if o == 3 { got = a.fetch_or(x, .Release); p = p | x } else if o == 4 { got = a.swap(x, .Acquire); p = x } else if o == 5 { let (seen, did) = a.compare_exchange(was, x, .SeqCst, .Relaxed); got = seen; if !did { got = seen.wrapping_add(1) }; p = x } else { let (seen, did) = a.compare_exchange(was.wrapping_add(1), x, .SeqCst, .Relaxed); got = seen; if did { got = seen.wrapping_add(1) } }
+        say(mut out, mut right, "i32 op $o", got == was && a.load(.SeqCst) == p)
+    }
+}
+priv fn many_i32() -> bool needs { std.tasks.Tasks } { let a = std.sync.Atomic.new(0i32); let near = [std.sync.Atomic.new(0i32), std.sync.Atomic.new(7i32)]; let v: Vec<u64> = [i for i in 0..200000u64]; std.tasks.par_for(v, { i => { let _ = a.fetch_add(1, .Relaxed); let _ = near[0].fetch_add(1, .Relaxed) } }); a.load(.SeqCst) == 200000u64.to_i32() && near[0].load(.SeqCst) == 200000u64.to_i32() && near[1].load(.SeqCst) == 7 }
+priv fn of_u64(mut out: str, mut right: u64) {
+    let r = std.rand.seeded(5)
+    let a = std.sync.Atomic.new(0u64); let p: u64 = 0
+    for _ in 0..300u64 {
+        let x = r.next(); let o = r.below(7); let got = p; let was = p
+        if o == 0 { got = a.fetch_add(x, .SeqCst); p = p.wrapping_add(x) } else if o == 1 { got = a.fetch_sub(x, .AcqRel); p = p.wrapping_sub(x) } else if o == 2 { got = a.fetch_and(x, .Relaxed); p = p & x } else if o == 3 { got = a.fetch_or(x, .Release); p = p | x } else if o == 4 { got = a.swap(x, .Acquire); p = x } else if o == 5 { let (seen, did) = a.compare_exchange(was, x, .SeqCst, .Relaxed); got = seen; if !did { got = seen.wrapping_add(1) }; p = x } else { let (seen, did) = a.compare_exchange(was.wrapping_add(1), x, .SeqCst, .Relaxed); got = seen; if did { got = seen.wrapping_add(1) } }
+        say(mut out, mut right, "u64 op $o", got == was && a.load(.SeqCst) == p)
+    }
+}
+priv fn many_u64() -> bool needs { std.tasks.Tasks } { let a = std.sync.Atomic.new(0u64); let near = [std.sync.Atomic.new(0u64), std.sync.Atomic.new(7u64)]; let v: Vec<u64> = [i for i in 0..200000u64]; std.tasks.par_for(v, { i => { let _ = a.fetch_add(1, .Relaxed); let _ = near[0].fetch_add(1, .Relaxed) } }); a.load(.SeqCst) == 200000u64 && near[0].load(.SeqCst) == 200000u64 && near[1].load(.SeqCst) == 7 }
+priv fn of_i64(mut out: str, mut right: u64) {
+    let r = std.rand.seeded(5)
+    let a = std.sync.Atomic.new(0i64); let p: i64 = 0
+    for _ in 0..300u64 {
+        let x = r.next().to_i64(); let o = r.below(7); let got = p; let was = p
+        if o == 0 { got = a.fetch_add(x, .SeqCst); p = p.wrapping_add(x) } else if o == 1 { got = a.fetch_sub(x, .AcqRel); p = p.wrapping_sub(x) } else if o == 2 { got = a.fetch_and(x, .Relaxed); p = p & x } else if o == 3 { got = a.fetch_or(x, .Release); p = p | x } else if o == 4 { got = a.swap(x, .Acquire); p = x } else if o == 5 { let (seen, did) = a.compare_exchange(was, x, .SeqCst, .Relaxed); got = seen; if !did { got = seen.wrapping_add(1) }; p = x } else { let (seen, did) = a.compare_exchange(was.wrapping_add(1), x, .SeqCst, .Relaxed); got = seen; if did { got = seen.wrapping_add(1) } }
+        say(mut out, mut right, "i64 op $o", got == was && a.load(.SeqCst) == p)
+    }
+}
+priv fn many_i64() -> bool needs { std.tasks.Tasks } { let a = std.sync.Atomic.new(0i64); let near = [std.sync.Atomic.new(0i64), std.sync.Atomic.new(7i64)]; let v: Vec<u64> = [i for i in 0..200000u64]; std.tasks.par_for(v, { i => { let _ = a.fetch_add(1, .Relaxed); let _ = near[0].fetch_add(1, .Relaxed) } }); a.load(.SeqCst) == 200000u64.to_i64() && near[0].load(.SeqCst) == 200000u64.to_i64() && near[1].load(.SeqCst) == 7 }
+priv fn publish() -> bool needs { std.tasks.Tasks } {
+    let ready = std.sync.Atomic.new(0u64); let a = std.sync.Atomic.new(0u64); let b = std.sync.Atomic.new(0u64); let bad = std.sync.Atomic.new(0u64)
+    scope {
+        let w = fork { for i in 1..200000u64 { a.store(i, .Relaxed); b.store(i, .Relaxed); ready.store(i, .Release) } }
+        let r = fork { for _ in 0..200000u64 { let n = ready.load(.Acquire); if a.load(.Relaxed) < n || b.load(.Relaxed) < n { let _ = bad.fetch_add(1, .Relaxed) } } }
+        std.tasks.Task.join_ok(move w); std.tasks.Task.join_ok(move r)
+    }
+    bad.load(.SeqCst) == 0
+}
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    let out = ""
+    let right: u64 = 0
+    of_u8(mut out, mut right)
+    say(mut out, mut right, "u8 from many threads", provide { std.tasks.PoolTasks } { many_u8() })
+    of_i8(mut out, mut right)
+    say(mut out, mut right, "i8 from many threads", provide { std.tasks.PoolTasks } { many_i8() })
+    of_u16(mut out, mut right)
+    say(mut out, mut right, "u16 from many threads", provide { std.tasks.PoolTasks } { many_u16() })
+    of_i16(mut out, mut right)
+    say(mut out, mut right, "i16 from many threads", provide { std.tasks.PoolTasks } { many_i16() })
+    of_u32(mut out, mut right)
+    say(mut out, mut right, "u32 from many threads", provide { std.tasks.PoolTasks } { many_u32() })
+    of_i32(mut out, mut right)
+    say(mut out, mut right, "i32 from many threads", provide { std.tasks.PoolTasks } { many_i32() })
+    of_u64(mut out, mut right)
+    say(mut out, mut right, "u64 from many threads", provide { std.tasks.PoolTasks } { many_u64() })
+    of_i64(mut out, mut right)
+    say(mut out, mut right, "i64 from many threads", provide { std.tasks.PoolTasks } { many_i64() })
+    say(mut out, mut right, "publish", provide { std.tasks.PoolTasks } { publish() })
+    std.sys.Stdio.write_out("$out$right right of 2409\n") ?? ()
+    0
+}

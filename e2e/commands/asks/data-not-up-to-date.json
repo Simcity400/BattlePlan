@@ -1,0 +1,16 @@
+{
+ "about": "A dataset of an older recording that the Rust program answers only once it can write viewer/form-cache is answered at once, the same whether that folder can be written or not, and nothing is written there",
+ "from": [],
+ "recordings": {"six": "fixture6"},
+ "folders": {"world": "map-world"},
+ "ours": true,
+ "steps": [
+  {"settings": "$(changed(defaults.settings, 'folders.game', native(world + '/game')))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(world + '/user'))"}},
+  {"write": "$(run)/private/roaming/$('BattlePlan' if windows else 'battleplan')/content.json", "json": {"game_dir": "$(native(world + '/game'))", "user_dir": "$(native(world + '/user'))"}},
+  {"write": "$(run)/not-a-dir", "text": "blocked"},
+  [["recording", "info", "$(six)", "--data", "$(run)/data"], "last = it.span.last.hour"],
+  {"run": ["data", "read", "$(six)", "land.battles-log", "--hour", "$(last)"], "env": {"BATTLEPLAN_CLI_SHIM": "1", "BATTLEPLAN_FORM_CACHE": "$(run)/not-a-dir"}, "so": ["blocked_ = parsed(out)", "exit == 0 and blocked_.ok is True", "blocked_.result.asOf.hour == last and isinstance(blocked_.result.occurrences, list)"]},
+  {"run": ["data", "read", "$(six)", "land.battles-log", "--hour", "$(last)"], "env": {"BATTLEPLAN_CLI_SHIM": "1", "BATTLEPLAN_FORM_CACHE": "$(run)/cache"}, "so": ["reply_ = parsed(out)", "exit == 0 and reply_.result == blocked_.result", "not exists(run + '/cache') or below(run + '/cache') == []"]}
+ ]
+}

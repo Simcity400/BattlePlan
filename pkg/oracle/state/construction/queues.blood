@@ -1,0 +1,135 @@
+/// What countries are building: buildings and railways, and the men of a garrison, whom the save writes in the same way.
+namespace oracle.state.construction
+
+/// What every line of construction has.
+@derive(Copy)
+priv struct Queued { country: u32, queue_ordinal: u32, active_factories: i32, priority: i32, amount: i32, cost: i64, speed: i64, produced: i64, created_hour: i32 }
+priv fn compare_queued(row: Queued, saved: content.save.construction.Production, subject: str, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    report.equal({ => "$subject.country" }, countries.required_tag(row.country)?, saved.country)
+    report.equal({ => "$subject.queue_ordinal" }, row.queue_ordinal, saved.queue_ordinal)
+    report.equal({ => "$subject.active_factories" }, row.active_factories, saved.active_factories)
+    report.equal({ => "$subject.priority" }, row.priority, saved.priority)
+    report.equal({ => "$subject.amount" }, row.amount, saved.amount)
+    report.check({ => "$subject.cost" }, row.cost, saved.cost.raw)
+    report.check({ => "$subject.speed" }, row.speed, saved.speed.raw)
+    report.check({ => "$subject.produced" }, row.produced, saved.produced.raw)
+    let created = oracle.told_by_content(try saved.created_date.engine_hour())?
+    report.equal({ => "$subject.created_hour" }, row.created_hour, created)
+}
+
+fn compare_building_queue(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.economy.BuildingConstructionRow> = captured.frame.complete()?
+    let countries = captured.required_countries()?
+    let tokens = captured.required_tokens("lexical dictionary")?
+    let queue: view std.BTreeMap<u64, content.save.construction.BuildingConstruction> = save.construction.building_construction
+    let seen: std.BTreeSet<u64> = std.BTreeSet.new()
+    let matched: u64 = 0
+    for row in rows {
+        if !seen.insert(row.id) { fail oracle.invalid("duplicate full building construction handle") }
+        let subject = "building construction.${row.id}"
+        let .Some(expected) = queue.get_view(row.id) else {
+            report.difference(subject, "present", "missing row")
+            continue
+        }
+        matched += 1
+        compare_building_line(row, expected, subject, countries, tokens, mut report)?
+    }
+    queue.for_each { id, _ => if !seen.contains(id) { report.difference("building construction.$id", "missing row", "present") } }
+    report.compared("BuildingConstruction", matched)
+    report.limitation("construction target comparison uses the serializer's CBuildingReference projection; discarded status flag bits and unused location/country operands are not individually serialized", "BuildingConstruction")
+    note_gun_repairs(save.construction.railway_gun_repairs, mut report)
+}
+priv fn compare_building_line(row: record.tables.domains.economy.BuildingConstructionRow, saved: content.save.construction.BuildingConstruction, subject: str, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let queued = Queued {
+        country: row.country, queue_ordinal: row.queue_ordinal, active_factories: row.active_factories, priority: row.priority, amount: row.amount, cost: row.cost, speed: row.speed, produced: row.produced, created_hour: row.created_hour
+    }
+    compare_queued(queued, saved.production, subject, countries, mut report)?
+    let read = try known_word(tokens, row.building_type)
+    if read is .Err(refused) { report.limitation("construction building ${refused.why}; full-handle membership, numeric fields and target projection are still compared", "$subject.building_type token(${row.building_type})") }
+    if read is .Ok(name) { report.equal({ => "$subject.building_type" }, name, saved.building_type) }
+    // The game saves one number for the place: the province, the state, or -1 for a country.
+    let location: i32 = row.target_state.to_i32()
+    let country: Option<Vec<u8>> = .None
+    if row.target_flags & 1 != 0 { location = row.target_location.to_i32() } else if row.target_country.to_i32() > 0 {
+        location = -1
+        country = .Some(countries.required_tag(row.target_country)?.to_owned())
+    }
+    report.equal({ => "$subject.target_location" }, location, saved.target_location)
+    report.equal({ => "$subject.target_country" }, country, saved.target_country)
+    if saved.repair_levels is .Some(levels) { report.equal({ => "$subject.repair_levels" }, row.repair_levels, levels) } else if row.repair_levels > 0 {
+        report.difference("$subject.repair_levels", row.repair_levels, "omitted: nonpositive")
+    } else { report.limitation("building construction serializer omits every nonpositive repair count; its exact omitted raw value is not compared", "$subject.repair_levels") }
+}
+
+/// Notes the railway guns under repair, which nobody records. Both queues do so, but each gun is told once.
+priv const GUN_REPAIRS: str = "railway_gun repair queue rows are not recorded; they are omitted from comparison while preserving subsequent construction queue ordinals"
+priv fn note_gun_repairs(repairs: [content.save.construction.RailwayGunRepair], mut report: oracle.Report) {
+    for entry in repairs {
+        let subject = "${std.text.from_utf8_lossy(entry.country)}.general_lines[${entry.queue_ordinal}].railway_gun"
+        if entry.id is .Some(id) { subject.push(" id=$id") }
+        if entry.railway_gun is .Some(gun) { subject.push(" target=$gun") }
+        let is_told = report.limitations.get_view(GUN_REPAIRS) is .Some(subjects) && subjects.contains(subject)
+        if !is_told { report.limitation(GUN_REPAIRS, subject) }
+    }
+}
+
+fn compare_railway_queue(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.economy.RailwayConstructionRow> = captured.frame.complete()?
+    let countries = captured.required_countries()?
+    let queue: view std.BTreeMap<u64, content.save.construction.RailwayConstruction> = save.construction.railway_construction
+    let seen: std.BTreeSet<u64> = std.BTreeSet.new()
+    let matched: u64 = 0
+    for row in rows {
+        if !seen.insert(row.id) { fail oracle.invalid("duplicate full railway construction handle") }
+        let subject = "railway construction.${row.id}"
+        let .Some(expected) = queue.get_view(row.id) else {
+            report.difference(subject, "present", "missing row")
+            continue
+        }
+        matched += 1
+        let queued = Queued {
+            country: row.country, queue_ordinal: row.queue_ordinal, active_factories: row.active_factories, priority: row.priority, amount: row.amount, cost: row.cost, speed: row.speed, produced: row.produced, created_hour: row.created_hour
+        }
+        compare_queued(queued, expected.production, subject, countries, mut report)?
+        report.equal({ => "$subject.base_level" }, row.base_level, expected.base_level)
+        report.equal({ => "$subject.target_level" }, row.target_level, expected.target_level)
+        report.equal({ => "$subject.cancelled" }, row.cancelled != 0, expected.cancelled)
+        report.equal({ => "$subject.current_segment" }, row.current_segment, expected.current_segment)
+        report.equal({ => "$subject.route" }, row.route, expected.route)
+        report.check({ => "$subject.remaining_cost" }, row.remaining_cost, expected.remaining_cost.raw)
+    }
+    queue.for_each { id, _ => if !seen.contains(id) { report.difference("railway construction.$id", "missing row", "present") } }
+    report.compared("RailwayConstruction", matched)
+    note_gun_repairs(save.construction.railway_gun_repairs, mut report)
+}
+
+/// Men that a country gives.
+@derive(Copy)
+struct Men { ordinal: u32, source: u32, amount: i32 }
+/// The least of how many entries each side writes.
+fn matched_men(rows: [Men], saved: [content.save.construction.Manpower]) -> u64 {
+    let written: u64 = 0
+    for row in rows { if row.amount > 0 { written += 1 } }
+    std.num.min(written, saved.len())
+}
+/// The save leaves out entries that are not above 0.
+fn compare_men(move rows: Vec<Men>, saved: [content.save.construction.Manpower], subject: str, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    rows.sort_by { a, b => a.ordinal.cmp(b.ordinal) }
+    for at in 1..rows.len() { if rows[at - 1].ordinal == rows[at].ordinal { fail oracle.invalid("$subject has duplicate manpower ordinals") } }
+    let recorded: Vec<(Vec<u8>, i32)> = Vec.with_capacity(rows.len())
+    for row in rows {
+        if row.amount > 0 { recorded.push((countries.required_tag(row.source)?.to_owned(), row.amount)) } else {
+            report.limitation("manpower serializer omits nonpositive entries; their source, amount and native ordinal cannot be compared to the save", "$subject[${row.ordinal}]")
+        }
+    }
+    let expected: Vec<(Vec<u8>, i32)> = [(row.source_country.clone(), row.amount) for row in saved]
+    report.equal({ => subject.clone() }, recorded, expected)
+}
+
+test "a railway gun under repair is told once" {
+    let repairs = [content.save.construction.RailwayGunRepair { id: .Some(5), country: b"GER".to_vec(), queue_ordinal: 2, railway_gun: .None }]
+    let report = oracle.Report.new(.None)
+    note_gun_repairs(repairs, mut report)
+    note_gun_repairs(repairs, mut report)
+    assert report.limitations.get_cloned(GUN_REPAIRS) == .Some(["GER.general_lines[2].railway_gun id=5"])
+}

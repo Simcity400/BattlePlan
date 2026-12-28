@@ -1,0 +1,132 @@
+/// What divisions have been through: the battles they are remembered for and their medals.
+namespace oracle.rest.military
+
+impl oracle.Debug for record.tables.base.SunkShipEntry {
+    fn debug(value: Self, mut out: str) {
+        out.push("SunkShipEntry { ship_name: ${oracle.debugged(value.ship_name)}, attribution_name: ${oracle.debugged(value.attribution_name)}, class_name: ${oracle.debugged(value.class_name)}")
+        out.push(", attribution_class_name: ${oracle.debugged(value.attribution_class_name)}, victim_country: ${value.victim_country}, attacker_country: ${value.attacker_country}, sink_hour: ${value.sink_hour}")
+        out.push(", class_token: ${value.class_token}, attribution_class_token: ${value.attribution_class_token}, attribution_class_present: ${value.attribution_class_present}, model_level: ${value.model_level}")
+        out.push(", victim_equipment_variant: ${value.victim_equipment_variant}, damage_source_reference: ${value.damage_source_reference}, province: ${value.province}, province_present: ${value.province_present}")
+        out.push(", battle: ${value.battle}, cause_record: ${value.cause_record}, assisted_kill: ${value.assisted_kill} }")
+    }
+}
+impl oracle.Debug for content.save.naval_history.SunkShip {
+    fn debug(value: Self, mut out: str) {
+        out.push("SunkShip { ship_name: ${oracle.debugged(value.ship_name)}, attribution_name: ${oracle.debugged(value.attribution_name)}, victim_country: ${oracle.debugged(value.victim_country)}")
+        out.push(", attacker_country: ${oracle.debugged(value.attacker_country)}, sink_date: ${oracle.debugged(value.sink_date)}, class: ${oracle.debugged(value.class)}, attribution_class: ${oracle.debugged(value.attribution_class)}")
+        out.push(", model_level: ${value.model_level}, victim_equipment_variant: ${oracle.debugged(value.victim_equipment_variant)}, damage_source_reference: ${oracle.debugged(value.damage_source_reference)}")
+        out.push(", province: ${oracle.debugged(value.province)}, battle: ${value.battle}, cause_record: ${value.cause_record}, assisted_kill: ${value.assisted_kill} }")
+    }
+}
+
+/// Only for a save that has histories.
+fn compare_history(captured: oracle.Captured, save: content.save.Save, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let has_any = false
+    save.divisions.for_each { _, division => if oracle.there(division.presentation.history).is_some() { has_any = true } }
+    if !has_any { return }
+    let rows: Vec<record.tables.domains.land.DivisionHistoryRow> = captured.frame.complete()?
+    let countries = captured.countries()?
+    let groups = oracle.runs(rows.len(), { at => rows[at].division })
+    save.divisions.for_each { id, division =>
+        if oracle.there(division.presentation.history) is .Some(saved) {
+            let group = oracle.group_of(groups, id)
+            compare_memories("division history $id", rows.view_of()[group.from..group.to], saved, countries, tokens, mut report)?
+        }
+    }
+    for row in rows { if row.list == record.tables.domains.land.DivisionHistoryRow.SUMMARY && !save.divisions.contains(row.division) { report.difference("division history ${row.division}", "present", "absent") } }
+    report.compared("DivisionHistory", rows.len())
+}
+/// `rows` are those of the division: first the summary, then what it is remembered for, then its medals.
+priv fn compare_memories(label: str, rows: [record.tables.domains.land.DivisionHistoryRow], saved: content.save.units.DivisionHistory, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    if rows.is_empty() || rows[0].list != record.tables.domains.land.DivisionHistoryRow.SUMMARY || rows[0].ordinal != 0 {
+        report.difference(label, "missing summary", "saved history")
+        return
+    }
+    if rows[0].available == 0 {
+        report.difference(label, oracle.text_of(rows[0].reason), "available saved history")
+        return
+    }
+    let amount: Option<i32> = if rows[0].amount > 0 { .Some(rows[0].amount) } else { .None }
+    report.equal({ => "$label.amount" }, amount, saved.amount)
+    compare_list(label, record.tables.domains.land.DivisionHistoryRow.CAREER, rows, saved.career.view_of(), countries, tokens, mut report)?
+    compare_list(label, record.tables.domains.land.DivisionHistoryRow.AWARDS, rows, saved.awards.view_of(), countries, tokens, mut report)?
+}
+priv fn compare_list(label: str, list: u8, rows: [record.tables.domains.land.DivisionHistoryRow], saved: [content.save.units.DivisionHistoryEntry], countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let places: Vec<u64> = [at for at in 0..rows.len() if rows[at].list == list]
+    report.equal({ => "$label.${list}.count" }, places.len(), saved.len())
+    for ordinal in 0..saved.len() {
+        if ordinal >= places.len() { return }
+        compare_memory("$label.${list}[$ordinal]", ordinal, rows[places[ordinal]], saved[ordinal], countries, tokens, mut report)?
+    }
+}
+priv fn compare_memory(label: str, ordinal: u64, actual: record.tables.domains.land.DivisionHistoryRow, expected: content.save.units.DivisionHistoryEntry, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    report.equal({ => "$label.ordinal" }, actual.ordinal.to_u64(), ordinal)
+    let name: Option<Vec<u8>> = .Some(report.saved_text({ => "$label.army_names" }, actual.name).to_vec())
+    report.equal({ => "$label.army_names" }, name, expected.name)
+    let custom: Option<Vec<u8>> = .None
+    if actual.kind == 16 && !actual.custom_name.is_empty() { custom = .Some(report.saved_text({ => "$label.custom_lockey" }, actual.custom_name).to_vec()) }
+    report.equal({ => "$label.custom_lockey" }, custom, expected.custom_name)
+    report.equal({ => "$label.unique" }, actual.kind, expected.kind)
+    let target = written_tag(actual.target_country, countries)?
+    report.equal({ => "$label.target_country" }, target, expected.target_country)
+    report.equal({ => "$label.date" }, actual.hour, expected.hour)
+    report.equal({ => "$label.location" }, actual.provinces, expected.provinces)
+    report.equal({ => "$label.medal_count" }, actual.medal_count != 0, expected.medal_count)
+    report.equal({ => "$label.inherit" }, actual.inherit != 0, expected.inherit)
+    let orders: Option<i32> = if actual.orders != 0 { .Some(actual.orders) } else { .None }
+    report.equal({ => "$label.orders" }, orders, expected.orders)
+    let medal: Option<Vec<u8>> = .None
+    if actual.medal_enabled != 0 {
+        let .Some(token) = actual.medal_token else { fail oracle.invalid("enabled division medal lacks identity") }
+        let .Some(word) = tokens.word(token.to_u32()) else { fail oracle.invalid("division medal absent from lexical dictionary") }
+        medal = .Some(word.to_owned())
+    }
+    report.equal({ => "$label.unit_medals" }, medal, expected.medal)
+    if oracle.raw(expected.multiplier) is .Some(multiplier) { report.scalar(label, "multiplier", .Some(actual.multiplier), .Some(multiplier)) } else { report.equal({ => "$label.multiplier" }, actual.multiplier, 100_000i64) }
+    compare_sunk_ship(label, actual, expected, countries, tokens, mut report)?
+}
+priv fn compare_sunk_ship(label: str, actual: record.tables.domains.land.DivisionHistoryRow, expected: content.save.units.DivisionHistoryEntry, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let own = oracle.there(actual.sunk_ship)
+    let saved = oracle.there(expected.sunk_ship)
+    if own is .Some(ship) && saved is .Some(other) { oracle.rest.naval_history.compare_ship(ship, other, "$label.sunk_ship", countries, tokens, mut report)? } else if own.is_some() || saved.is_some() {
+        report.difference("$label.sunk_ship", actual.sunk_ship, expected.sunk_ship)
+    }
+}
+
+priv fn summary() -> record.tables.domains.land.DivisionHistoryRow {
+    let row: record.tables.domains.land.DivisionHistoryRow = record.rows.Row.blank(uint.U128.ZERO)
+    row.available = 1
+    row
+}
+test "a history begins with its summary" {
+    let (countries, tokens) = (oracle.Countries.of([(3, "GER")]), oracle.Tokens { rows: [] })
+    let saved = content.save.units.DivisionHistory { amount: .Some(2), career: [], awards: [] }
+    let report = oracle.Report.new(.None)
+    compare_memories("x", [], saved, countries, tokens, mut report)?
+    let row = summary()
+    row.amount = 2
+    compare_memories("x", [row.clone()], saved, countries, tokens, mut report)?
+    row.available = 0
+    row.reason = b"moved".to_vec()
+    compare_memories("x", [row], saved, countries, tokens, mut report)?
+    assert report.differences == ["x: replay \"missing summary\", save \"saved history\"", "x: replay \"moved\", save \"available saved history\""]
+}
+test "a memory is held against the save part by part" {
+    let (countries, tokens) = (oracle.Countries.of([(3, "GER")]), oracle.Tokens { rows: [] })
+    let row = summary()
+    row.list = record.tables.domains.land.DivisionHistoryRow.CAREER
+    row.name = b"Tobruk".to_vec()
+    row.multiplier = 100_000
+    row.hour = 7
+    let saved = content.save.units.DivisionHistoryEntry {
+        name: .Some(b"Tobruk".to_vec()), custom_name: .None, kind: 0, target_country: b"---".to_vec(), hour: 7, medal: .None, medal_count: false, inherit: false
+        multiplier: .None, orders: .None, provinces: [], sunk_ship: .None
+    }
+    let report = oracle.Report.new(.None)
+    compare_list("x", 1, [summary(), row.clone()], [saved.clone()], countries, tokens, mut report)?
+    assert report.differences.is_empty()
+    row.target_country = 3
+    row.medal_enabled = 1
+    assert (try compare_list("x", 1, [summary(), row], [saved], countries, tokens, mut report)) is .Err(refused) && refused.why == "enabled division medal lacks identity"
+    assert report.differences == ["x.1[0].target_country: replay [71, 69, 82], save [45, 45, 45]"]
+}

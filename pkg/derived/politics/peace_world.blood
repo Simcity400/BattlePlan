@@ -1,0 +1,408 @@
+/// The world as a peace finds it and leaves it, and how it is read from the tables.
+namespace derived.politics
+
+/// Countries by their tags. A tag has a number here, given as they come.
+@derive(Eq)
+struct PeaceCountries {
+    /// The tag that each number of a country leads to.
+    tags: std.BTreeMap<u32, u32>
+    /// The slot and the number of the country that has the tag.
+    identities: std.BTreeMap<u32, (u32, u32)>
+}
+
+fn PeaceCountries.new() -> PeaceCountries { PeaceCountries { tags: std.BTreeMap.new(), identities: std.BTreeMap.new() } }
+
+/// The slot and the number of a country, or `NOBODY`.
+fn PeaceCountries.identity(countries: PeaceCountries, tag: u32) -> (u32, u32) { countries.identities.get_cloned(tag) ?? NOBODY }
+
+const NOBODY: (u32, u32) = (std.u32.MAX, std.u32.MAX)
+
+struct PeaceWars {
+    /// The hours of start and end, by the tags of both sides as `war_pair` puts them.
+    pairs: std.BTreeMap<u64, (i32, i32)>
+    /// Wars that nobody can name, by the numbers of both countries.
+    unresolved: Vec<(u32, u32)>
+}
+
+fn PeaceWars.new() -> PeaceWars { PeaceWars { pairs: std.BTreeMap.new(), unresolved: [] } }
+
+struct PeaceGovernment { ruling: Option<u32>, party: Option<Vec<u8>>, ideology: Option<Vec<u8>> }
+
+fn pair_of(first: u32, second: u32) -> u64 { first.to_u64() << 32 | second.to_u64() }
+
+/// Two tags as one number, the lower first.
+fn war_pair(a: u32, b: u32) -> u64 { if a < b { pair_of(a, b) } else { pair_of(b, a) } }
+
+/// Parts of the world by their numbers. A part never changes; the snapshots that it is the same for share it.
+struct Shelf<T> { parts: Vec<(u32, T)>, next: u32 }
+
+fn Shelf.new<T>() -> Shelf<T> { Shelf { parts: [], next: 0 } }
+
+fn Shelf.put<T>(mut shelf: Shelf<T>, move part: T) -> u32 {
+    let number = shelf.next
+    shelf.next = number.wrapping_add(1)
+    shelf.parts.push((number, move part))
+    number
+}
+
+fn Shelf.at<T>(shelf: Shelf<T>, number: u32) -> view T from { shelf } { shelf.parts[shelf.parts.find_index({ part => part.0 == number }) ?? shelf.parts.len()].1 }
+
+/// Forgets every part that none of `named` has as its `part`.
+fn Shelf.sweep<T>(mut shelf: Shelf<T>, named: [WorldParts], part: (WorldParts) -> Option<u32>) {
+    if shelf.parts.len() < 2 { return }
+    shelf.parts.retain { own => named.any { one => part(one) == .Some(own.0) } }
+}
+
+/// The parts of the world at one hour, by their numbers.
+@derive(Copy, Eq)
+struct WorldParts {
+    countries: Option<u32>
+    owners: Option<u32>
+    wars: Option<u32>
+    points: Option<u32>
+    subjects: Option<u32>
+    governments: Option<u32>
+    exists: Option<u32>
+}
+
+const NO_PARTS: WorldParts = WorldParts { countries: .None, owners: .None, wars: .None, points: .None, subjects: .None, governments: .None, exists: .None }
+
+/// A world with countries, owners and wars. The other parts may be unknown.
+@derive(Copy, Eq)
+struct Snapshot {
+    hour: i32
+    /// All peace conferences of the hour were known.
+    has_roster: bool
+    countries: u32
+    owners: u32
+    wars: u32
+    rest: WorldParts
+}
+
+fn Snapshot.of(hour: i32, has_roster: bool, parts: WorldParts) -> Option<Snapshot> {
+    let (.Some(countries), .Some(owners), .Some(wars)) = (parts.countries, parts.owners, parts.wars) else { return .None }
+    .Some(Snapshot { hour, has_roster, countries, owners, wars, rest: parts })
+}
+
+struct World {
+    countries: Shelf<PeaceCountries>
+    /// The country that has each state.
+    owners: Shelf<std.BTreeMap<u32, u32>>
+    wars: Shelf<PeaceWars>
+    /// The victory points of each state.
+    points: Shelf<std.BTreeMap<u32, i64>>
+    /// The hour in which each pair of overlord and subject began.
+    subjects: Shelf<std.BTreeMap<u64, i32>>
+    governments: Shelf<std.BTreeMap<u32, PeaceGovernment>>
+    /// Whether each country has a state.
+    exists: Shelf<std.BTreeMap<u32, bool>>
+    now: WorldParts
+    /// When the next bond of a subject ends by itself.
+    next_expiry: Option<i32>
+}
+
+fn World.new() -> World {
+    World {
+        countries: Shelf.new(), owners: Shelf.new(), wars: Shelf.new(), points: Shelf.new(), subjects: Shelf.new(), governments: Shelf.new(), exists: Shelf.new()
+        now: NO_PARTS, next_expiry: .None
+    }
+}
+
+/// Whether some kind of part is there more than once.
+fn World.has_old_parts(world: World) -> bool {
+    world.countries.parts.len() > 1 || world.owners.parts.len() > 1 || world.wars.parts.len() > 1 || world.points.parts.len() > 1 || world.subjects.parts.len() > 1 || world.governments.parts.len() > 1 || world.exists.parts.len() > 1
+}
+
+/// Forgets the parts that neither the present nor one of the others names.
+fn World.sweep(mut world: World, move named: Vec<WorldParts>) {
+    named.push(world.now)
+    world.countries.sweep(named, { one => one.countries })
+    world.owners.sweep(named, { one => one.owners })
+    world.wars.sweep(named, { one => one.wars })
+    world.points.sweep(named, { one => one.points })
+    world.subjects.sweep(named, { one => one.subjects })
+    world.governments.sweep(named, { one => one.governments })
+    world.exists.sweep(named, { one => one.exists })
+}
+
+/// What an hour changed: the states that may have another owner (none are known without the table of the states), the
+/// countries that may have come into being, and whether the numbers or tags of countries moved.
+struct WorldMoves { states: Option<Vec<u32>>, countries: Vec<u32>, renamed: bool }
+
+const PEACE_COUNTRY: u64 = derived.kit.columns(.Countries, "canonical_slot tag")
+priv const PEACE_SLOT: u64 = derived.kit.column(.Countries, "canonical_slot")
+priv const PEACE_TAG: u64 = derived.kit.column(.Countries, "tag")
+priv const STATE_OWNER: u64 = derived.kit.column(.States, "owner")
+priv const WAR_START: u64 = derived.kit.column(.WarRelations, "start_hour")
+priv const WAR_END: u64 = derived.kit.column(.WarRelations, "end_hour")
+const WAR_READS: u64 = 1u64 << WAR_START | 1u64 << WAR_END
+priv const BOND_START: u64 = derived.kit.column(.Subjects, "start_hour")
+priv const BOND_END: u64 = derived.kit.column(.Subjects, "end_hour")
+priv const BOND_CANCEL: u64 = derived.kit.column(.Subjects, "cancel")
+const BOND_READS: u64 = 1u64 << BOND_START | 1u64 << BOND_END | 1u64 << BOND_CANCEL
+priv const RULING: u64 = derived.kit.column(.Politics, "ruling_party")
+priv const PARTY_TOKEN: u64 = derived.kit.column(.PoliticalParties, "token")
+priv const LEADER_IDEOLOGY: u64 = derived.kit.column(.CountryAppearance, "leader_ideology")
+priv const STATES_OWNED: u64 = derived.kit.column(.CountryCounterInputs, "owned_state_count")
+priv const PROVINCE_STATE: u64 = derived.kit.column(.Provinces, "state")
+priv const VICTORY_POINTS: u64 = derived.kit.column(.Provinces, "victory_points")
+
+/// What `World.advance` reads.
+fn world_reads() -> Vec<derived.kit.Read> {
+    [derived.kit.Read { table: read.0, columns: read.1, watch: .Changed, required: false } for read in [
+        (record.tables.Table.Countries, PEACE_COUNTRY), (.CountryLinks, 1), (.States, 1u64 << STATE_OWNER), (.WarRelations, WAR_READS), (.Subjects, BOND_READS), (.Politics, 1u64 << RULING)
+        (.PoliticalParties, 1u64 << PARTY_TOKEN), (.CountryAppearance, 1u64 << LEADER_IDEOLOGY), (.CountryCounterInputs, 1u64 << STATES_OWNED), (.Provinces, 1u64 << PROVINCE_STATE | 1u64 << VICTORY_POINTS)
+    ]]
+}
+
+fn low_key(key: uint.U128) -> u32 { key.low_u64().to_u32() }
+priv fn high_key(key: uint.U128) -> u32 { (key.low_u64() >> 32).to_u32() }
+
+priv fn has_moved(hour: derived.kit.Hour, table: record.tables.Table, columns: u64) -> bool { hour.changes(table).status_changed || hour.wrote(table, columns) }
+
+/// Reads what the hour changed, or with `whole` everything. `tags` gives a tag that it has not seen the next number.
+fn World.advance(mut world: World, hour: derived.kit.Hour, whole: bool, mut tags: Map<Vec<u8>, u32>) -> WorldMoves fails { record.Invalid } {
+    let renamed = false
+    if whole || has_moved(hour, .Countries, PEACE_COUNTRY) || has_moved(hour, .CountryLinks, 1) {
+        let read = read_countries(hour, mut tags)?
+        let is_same = match (world.now.countries, read) {
+            (.Some(held), .Some(countries)) => world.countries.at(held) == countries
+            (.None, .None) => true
+            _ => false
+        }
+        if !is_same {
+            world.now.countries = if move read is .Some(countries) { .Some(world.countries.put(move countries)) } else { .None }
+            renamed = true
+        }
+    }
+    let states = world.read_owners(hour, whole)
+    let countries = world.read_exists(hour, whole)
+    if whole || has_moved(hour, .Provinces, 1u64 << PROVINCE_STATE | 1u64 << VICTORY_POINTS) {
+        world.now.points = if read_points(hour) is .Some(points) { .Some(world.points.put(points)) } else { .None }
+    }
+    let .Some(held) = world.now.countries else {
+        world.now.wars = .None
+        world.now.subjects = .None
+        world.now.governments = .None
+        world.next_expiry = .None
+        return WorldMoves { states, countries, renamed }
+    }
+    let all = whole || renamed
+    if all || has_moved(hour, .WarRelations, WAR_READS) {
+        world.now.wars = .None
+        if hour.is_complete(.WarRelations) {
+            let wars = read_wars(hour, world.countries.at(held))
+            world.now.wars = .Some(world.wars.put(move wars))
+        }
+    }
+    let has_expired = world.next_expiry is .Some(due) && due <= hour.hour
+    if all || has_expired || has_moved(hour, .Subjects, BOND_READS) {
+        world.now.subjects = .None
+        world.next_expiry = .None
+        if hour.is_complete(.Subjects) {
+            let (subjects, expiry) = read_subjects(hour, world.countries.at(held))
+            if move subjects is .Some(known) { world.now.subjects = .Some(world.subjects.put(move known)) }
+            world.next_expiry = expiry
+        }
+    }
+    if all || has_moved(hour, .Politics, 1u64 << RULING) || has_moved(hour, .PoliticalParties, 1u64 << PARTY_TOKEN) || has_moved(hour, .CountryAppearance, 1u64 << LEADER_IDEOLOGY) {
+        world.now.governments = .None
+        if hour.is_complete(.Politics) && hour.is_complete(.PoliticalParties) && hour.is_complete(.CountryAppearance) {
+            let governments = read_governments(hour, world.countries.at(held))
+            if move governments is .Some(known) { world.now.governments = .Some(world.governments.put(move known)) }
+        }
+    }
+    WorldMoves { states, countries, renamed }
+}
+
+priv fn read_countries(hour: derived.kit.Hour, mut tags: Map<Vec<u8>, u32>) -> Option<PeaceCountries> fails { record.Invalid } {
+    if !hour.is_complete(.Countries) || !hour.is_complete(.CountryLinks) { return .None }
+    let rows = hour.table(.Countries)
+    let countries = PeaceCountries.new()
+    let slots: Map<u32, u32> = Map.new()
+    for slot in derived.kit.slots_of(rows) {
+        let .Some(canonical) = derived.kit.number(rows, slot, PEACE_SLOT) else { return .None }
+        let .Some(text) = hour.text_in(rows, slot, PEACE_TAG) else { fail record.Invalid { why: "A country names a tag its run never added" } }
+        if text.is_empty() || (try std.bytes.validate_utf8(text)).is_err() { return .None }
+        let next = tags.len().to_u32()
+        let place = tags.ensure(text.to_vec(), next)
+        let tag = tags.values_view()[place]
+        let id = low_key(rows.key(slot))
+        if countries.identities.contains(tag) || slots.contains(canonical.to_u32()) { return .None }
+        countries.identities.insert(tag, (canonical.to_u32(), id))
+        slots.insert(canonical.to_u32(), tag)
+        countries.tags.insert(id, tag)
+    }
+    let links = hour.table(.CountryLinks)
+    for slot in derived.kit.slots_of(links) {
+        let .Some(canonical) = derived.kit.number(links, slot, 0) else { continue }
+        let .Some(tag) = slots.lookup(canonical.to_u32()) else { continue }
+        let id = low_key(links.key(slot))
+        if countries.tags.get_cloned(id) is .Some(prior) && prior != tag { return .None }
+        countries.tags.insert(id, tag)
+    }
+    .Some(countries)
+}
+
+/// A part that can be changed, with everything that this one has.
+priv fn copy_of<V: std.Clone>(part: std.BTreeMap<u32, V>) -> std.BTreeMap<u32, V> {
+    let copy: std.BTreeMap<u32, V> = std.BTreeMap.new()
+    part.for_each { key, value => copy.insert(key, value.clone()) }
+    copy
+}
+
+/// Gives the states that may have another owner, rising.
+priv fn World.read_owners(mut world: World, hour: derived.kit.Hour, whole: bool) -> Option<Vec<u32>> {
+    let held = world.now.owners
+    world.now.owners = .None
+    if !hour.is_complete(.States) { return .None }
+    let rows = hour.table(.States)
+    let is_new = whole || held.is_none() || hour.changes(.States).status_changed
+    if !is_new && !hour.wrote(.States, 1u64 << STATE_OWNER) {
+        world.now.owners = held
+        return .Some([])
+    }
+    let owners = if is_new { std.BTreeMap.new() } else { copy_of(world.owners.at(held ?? 0)) }
+    let moved: Vec<u32> = []
+    let slots = if is_new { [slot.to_u32() for slot in derived.kit.slots_of(rows)] } else { hour.written_rows(.States, 1u64 << STATE_OWNER) }
+    for slot in slots {
+        let .Some(owner) = derived.kit.number(rows, slot.to_u64(), STATE_OWNER) else { continue }
+        let state = low_key(rows.key(slot.to_u64()))
+        owners.insert(state, owner.to_u32())
+        moved.push(state)
+    }
+    if !is_new {
+        for gone in hour.changes(.States).deleted {
+            let _ = owners.remove(low_key(gone.key))
+            moved.push(low_key(gone.key))
+        }
+    }
+    world.now.owners = .Some(world.owners.put(move owners))
+    moved.sort_unstable()
+    moved.dedup()
+    .Some(moved)
+}
+
+/// Gives the countries of which it may have changed whether they have a state.
+priv fn World.read_exists(mut world: World, hour: derived.kit.Hour, whole: bool) -> Vec<u32> {
+    let held = world.now.exists
+    world.now.exists = .None
+    if !hour.is_complete(.CountryCounterInputs) { return [] }
+    let rows = hour.table(.CountryCounterInputs)
+    let is_new = whole || held.is_none() || hour.changes(.CountryCounterInputs).status_changed
+    if !is_new && !hour.wrote(.CountryCounterInputs, 1u64 << STATES_OWNED) {
+        world.now.exists = held
+        return []
+    }
+    let exists = if is_new { std.BTreeMap.new() } else { copy_of(world.exists.at(held ?? 0)) }
+    let moved: Vec<u32> = []
+    let slots = if is_new { [slot.to_u32() for slot in derived.kit.slots_of(rows)] } else { hour.written_rows(.CountryCounterInputs, 1u64 << STATES_OWNED) }
+    for slot in slots {
+        let .Some(count) = derived.kit.number(rows, slot.to_u64(), STATES_OWNED) else { continue }
+        let country = low_key(rows.key(slot.to_u64()))
+        exists.insert(country, count > 0)
+        moved.push(country)
+    }
+    if !is_new { for gone in hour.changes(.CountryCounterInputs).deleted { let _ = exists.remove(low_key(gone.key)) } }
+    world.now.exists = .Some(world.exists.put(move exists))
+    moved
+}
+
+/// The victory points of the states of which they are known for every province.
+priv fn read_points(hour: derived.kit.Hour) -> Option<std.BTreeMap<u32, i64>> {
+    if !hour.is_complete(.Provinces) { return .None }
+    let rows = hour.table(.Provinces)
+    let totals: Map<u32, i64> = Map.new()
+    let unread: Set<u32> = Set.new()
+    for slot in derived.kit.slots_of(rows) {
+        match (derived.kit.number(rows, slot, PROVINCE_STATE), derived.kit.number(rows, slot, VICTORY_POINTS)) {
+            (.Some(state), .Some(points)) => { let _ = totals.put(state.to_u32(), (totals.lookup(state.to_u32()) ?? 0).wrapping_add(points)) }
+            (.Some(state), .None) => { let _ = unread.insert(state.to_u32()) }
+            (.None, .Some(points)) => if points != 0 { return .None }
+            (.None, .None) => return .None
+        }
+    }
+    let known: std.BTreeMap<u32, i64> = std.BTreeMap.new()
+    totals.for_each { state, points => if !unread.contains(state) { known.insert(state, points) } }
+    .Some(known)
+}
+
+priv fn read_wars(hour: derived.kit.Hour, countries: PeaceCountries) -> PeaceWars {
+    let rows = hour.table(.WarRelations)
+    let order: Vec<(u64, u64)> = []
+    for slot in derived.kit.slots_of(rows) { order.push((rows.key(slot).low_u64(), slot)) }
+    order.sort_unstable()
+    let wars = PeaceWars.new()
+    let ambiguous: Set<u64> = Set.new()
+    for (key, slot) in order {
+        let (a, b) = ((key >> 32).to_u32(), key.to_u32())
+        let (.Some(start), .Some(end)) = (derived.kit.number(rows, slot, WAR_START), derived.kit.number(rows, slot, WAR_END)) else {
+            wars.unresolved.push((a, b))
+            continue
+        }
+        let (.Some(first), .Some(second)) = (countries.tags.get_cloned(a), countries.tags.get_cloned(b)) else {
+            wars.unresolved.push((a, b))
+            continue
+        }
+        let pair = war_pair(first, second)
+        let hours = (start.to_i32(), end.to_i32())
+        if wars.pairs.get_cloned(pair) is .Some(prior) && prior != hours {
+            let _ = wars.pairs.remove(pair)
+            let _ = ambiguous.insert(pair)
+            wars.unresolved.push((a, b))
+        }
+        if !ambiguous.contains(pair) { wars.pairs.insert(pair, hours) }
+    }
+    wars
+}
+
+/// The bonds that hold at the hour, unless one of them can't be told, and when the next one ends by itself.
+priv fn read_subjects(hour: derived.kit.Hour, countries: PeaceCountries) -> (Option<std.BTreeMap<u64, i32>>, Option<i32>) {
+    let rows = hour.table(.Subjects)
+    let subjects: std.BTreeMap<u64, i32> = std.BTreeMap.new()
+    let expiry: Option<i32> = .None
+    let is_known = true
+    for slot in derived.kit.slots_of(rows) {
+        let (.Some(start), .Some(end), .Some(cancel)) = (derived.kit.number(rows, slot, BOND_START), derived.kit.number(rows, slot, BOND_END), derived.kit.number(rows, slot, BOND_CANCEL)) else {
+            is_known = false
+            continue
+        }
+        let ends = end.to_i32() > start.to_i32()
+        if cancel == 0 && ends && end.to_i32() > hour.hour { expiry = .Some(std.num.min(expiry ?? std.i32.MAX, end.to_i32())) }
+        if cancel != 0 || (ends && hour.hour >= end.to_i32()) { continue }
+        let key = rows.key(slot)
+        if countries.tags.get_cloned(high_key(key)) is .Some(overlord) && countries.tags.get_cloned(low_key(key)) is .Some(subject) { subjects.insert(pair_of(overlord, subject), start.to_i32()) } else { is_known = false }
+    }
+    (if is_known { .Some(subjects) } else { .None }, expiry)
+}
+
+/// The government of every country, unless a party or a leader can't be told.
+priv fn read_governments(hour: derived.kit.Hour, countries: PeaceCountries) -> Option<std.BTreeMap<u32, PeaceGovernment>> {
+    let parties = hour.table(.PoliticalParties)
+    let tokens: Map<u64, u64> = Map.with_capacity(parties.rows())
+    let leaders: Map<u32, u64> = Map.new()
+    for slot in derived.kit.slots_of(parties) {
+        if hour.text_in(parties, slot, PARTY_TOKEN).is_none() { return .None }
+        let .Some(tag) = countries.tags.get_cloned(high_key(parties.key(slot))) else { return .None }
+        tokens.insert(pair_of(tag, low_key(parties.key(slot))), slot)
+    }
+    let looks = hour.table(.CountryAppearance)
+    for slot in derived.kit.slots_of(looks) {
+        if hour.text_in(looks, slot, LEADER_IDEOLOGY).is_none() { return .None }
+        let .Some(tag) = countries.tags.get_cloned(low_key(looks.key(slot))) else { return .None }
+        leaders.insert(tag, slot)
+    }
+    let politics = hour.table(.Politics)
+    let governments: std.BTreeMap<u32, PeaceGovernment> = std.BTreeMap.new()
+    for slot in derived.kit.slots_of(politics) {
+        let .Some(tag) = countries.tags.get_cloned(low_key(politics.key(slot))) else { return .None }
+        let government = PeaceGovernment { ruling: .None, party: .None, ideology: .None }
+        if derived.kit.number(politics, slot, RULING) is .Some(ruling) {
+            government.ruling = .Some(ruling.to_u32())
+            if tokens.lookup(pair_of(tag, ruling.to_u32())) is .Some(row) && hour.text_in(parties, row, PARTY_TOKEN) is .Some(token) { government.party = .Some(token.to_vec()) }
+        }
+        if leaders.lookup(tag) is .Some(row) && hour.text_in(looks, row, LEADER_IDEOLOGY) is .Some(ideology) { government.ideology = .Some(ideology.to_vec()) }
+        governments.insert(tag, move government)
+    }
+    .Some(governments)
+}

@@ -1,0 +1,236 @@
+/// The small helpers of the folds. The folds themselves are compared with the rules (`Vision.check`) and with the Rust app in apps/parity/M4.
+namespace map.reads
+
+test "a room is filled anew and keeps its memory" {
+    let room: Vec<u32> = [1, 2, 3]
+    fill(mut room, 2, 7u32)
+    assert room == [7, 7]
+    fill(mut room, 4, 9u32)
+    assert room == [9, 9, 9, 9]
+}
+
+test "things by group keep the order in which they came" {
+    let buckets = Buckets.new()
+    for _ in 0..2 {
+        buckets.begin()
+        for (group, item) in [(2u32, 5u32), (0, 1), (2, 4), (2, 9)] { buckets.add(group, item) }
+        buckets.settle(4)
+        assert buckets.of(0) == [1] && buckets.of(1).is_empty() && buckets.of(2) == [5, 4, 9] && buckets.of(3).is_empty()
+    }
+    buckets.begin()
+    buckets.settle(0)
+    assert buckets.first == [0]
+}
+
+test "an answer about a pair is held until the hour is over, also when there are many" {
+    let memo = PairMemo.new()
+    for pair in 1..3_000u32 { memo.keep(pair * 65_537, pair.to_i32()) }
+    for pair in 1..3_000u32 { assert memo.held(pair * 65_537) == .Some(pair.to_i32()) }
+    assert memo.held(3_000 * 65_537) is .None
+    memo.clear()
+    assert memo.held(65_537) is .None
+    memo.keep(65_537, -4)
+    assert memo.held(65_537) == .Some(-4)
+}
+
+test "who is bound to whom" {
+    let ties = Ties.new()
+    assert !ties.at_war(1, 2) && ties.shared(1, 1) && !ties.shared(1, 2) && ties.faction_of(9) == 0
+    ties.slots = 70
+    ties.words = 2
+    fill(mut ties.faction, 70, 0i64)
+    fill(mut ties.wars, 140, 0u64)
+    fill(mut ties.subjects, 140, 0u64)
+    set_pair(mut ties.wars, 2, 3, 69)
+    set_pair(mut ties.subjects, 2, 3, 5)
+    ties.faction[3] = 8
+    ties.faction[69] = 8
+    assert ties.at_war(3, 69) && ties.at_war(69, 3) && !ties.at_war(3, 5) && ties.are_bound(5, 3)
+    // One faction shares nothing while its members fight each other.
+    assert ties.family(3, 69) && !ties.shared(3, 69) && ties.shared(5, 3) && !ties.family(5, 69)
+}
+
+/// Marks of a run in which `player` plays for these hours.
+priv fn marks_between(run: u32, first: i32, last: i32, player: u32) -> MarksNews {
+    let writer = record.derive.engaged.MarksWriter.new(run, first)
+    for hour in first..last + 1 { writer.note(hour, record.derive.engaged.MarksAtHour { land: [], naval: [], land_icons: [], naval_icons: [], player: .Some(player), borrowed: false }) }
+    MarksNews.of(writer.done())
+}
+
+test "marks come piece by piece, and a later piece stands in place of what it tells anew" {
+    let marks = BattleMarks.none()
+    marks.take(marks_between(4, 100, 109, 1))
+    let first = marks.version
+    marks.take(marks_between(4, 110, 129, 1))
+    marks.take(marks_between(5, 100, 104, 2))
+    assert marks.version > first && marks.spans.len() == 2
+    for hour in [100i32, 109, 110, 129] { assert marks.of(4, hour, 1) is .Some(piece) && piece.first <= hour && hour <= piece.last }
+    assert marks.of(4, 99, 1) is .None && marks.of(4, 130, 1) is .None && marks.of(4, 105, 2) is .None && marks.of(5, 105, 2) is .None && marks.of(6, 100, 1) is .None
+    // The recording holds the whole run now.
+    marks.take(marks_between(4, 100, 140, 3))
+    assert marks.spans.len() == 2 && marks.around(record.file.RunHour { run: 4, hour: 105 }) == .Some((100, 140)) && marks.of(4, 140, 3) is .Some(_) && marks.of(4, 105, 1) is .None && marks.of(5, 104, 2) is .Some(_)
+}
+
+test "a setting that cannot be read refuses whoever asks for it" {
+    let (known, unknown): (Result<i32, str>, Result<i32, str>) = (.Ok(7), .Err("NMilitary.COMBAT_MINIMUM_TIME is not there"))
+    assert map.reads.moves.setting(known)? == 7
+    assert (try map.reads.moves.setting(unknown)) is .Err(refused) && refused.why == "NMilitary.COMBAT_MINIMUM_TIME is not there"
+}
+
+priv fn write_row<R: record.rows.Row>(mut state: record.write.StateTable, key: record.file.Key, row: R, mut cells: record.rows.Cells) fails { record.write.NotWritten, record.Invalid } {
+    let place = state.born(key)?
+    cells.clear()
+    record.rows.Row.put_cells(row, record.rows.all_columns<R>(), mut cells)?
+    let cols = record.rows.Row.columns<R>()
+    for column in 0..cells.len() {
+        let is_number = cols[column].kind.is_number()
+        state.set(place, column.to_u16(), match cells.states[column] {
+            .Value => if is_number { .Number(cells.numbers[column]) } else { .Bytes(cells.bytes(column)) }
+            .Missing => .Missing(record.file.NO_REASON.to_u32())
+            .Unrecorded => .Unrecorded
+            .Absent => .Absent
+        })?
+    }
+}
+
+priv fn put_division(mut states: Vec<record.write.StateTable>, id: u64, owner: u32, province: u32, path: Vec<u32>, mut cells: record.rows.Cells) fails { record.write.NotWritten, record.Invalid } {
+    let key = record.file.Key { high: 0, low: id }
+    let div: record.tables.domains.land.DivisionRow = record.rows.Row.blank(uint.U128.from_halves(0, id))
+    div.roster_owner = owner
+    div.logical_owner = owner
+    div.province = province
+    write_row(mut states[14], key, div, mut cells)?
+    let mov: record.tables.domains.land.DivisionMovementRow = record.rows.Row.blank(uint.U128.from_halves(0, id))
+    mov.path_total = path.len().to_u32()
+    mov.path = path.clone()
+    write_row(mut states[15], key, mov, mut cells)?
+}
+
+priv fn kill_division(mut states: Vec<record.write.StateTable>, id: u64) fails { record.write.NotWritten } {
+    let key = record.file.Key { high: 0, low: id }
+    let d_place = states[14].born(key)?
+    states[14].died(d_place)?
+    let m_place = states[15].born(key)?
+    states[15].died(m_place)?
+}
+
+priv fn write_landing_recording(path: str) needs { record.write.Writing } fails { record.write.NotWritten, record.Invalid, std.sys.IoError } {
+    let tables: [record.tables.Table; 23] = [
+        .Countries, .CountryLinks, .LocalPlayer, .FactionMembers, .WarRelations, .Subjects
+        .RelationLinks, .UnitIntel, .CountryVisibility, .CountryIntel, .SimulationFeatures
+        .Provinces, .States, .StateVisibility, .Divisions, .DivisionMovement
+        .TaskForces, .Fleets, .LandTheatres, .TheatreAreas, .StationedUnits, .VolunteerHosts, .RadarCoverage
+    ]
+    let writer = record.write.Writer.create(std.sys.Fs.open(path, .ReadWriteCreate)?, record.write.LIVE_RULES)?
+    defer writer.close()
+    let run = writer.begin_run(0, record.file.RunStart { first: 0, ..record.file.RunStart.nowhere() })?
+    let declared = record.write.hours.recorded_tables(.Full)
+    for table in tables { let _ = writer.declare(run, declared[table.id().to_u64()].declared.clone())? }
+    let cells = record.rows.Cells.new()
+    // Hour 0: two countries at war (10 = slot 1 viewer, 20 = slot 2 enemy), 3 land provinces (1..3) held by 10, 1 sea province (4).
+    for (id, slot, tag) in [(10u32, 1u32, "AAA"), (20u32, 2u32, "BBB")] {
+        let c: record.tables.domains.world.CountryRow = record.rows.Row.blank(uint.U128.from_u32(id))
+        c.canonical_slot = slot
+        c.tag = std.bytes.of_str(tag)
+        write_row(mut writer.runs[run].states[0], record.file.Key { high: 0, low: id.to_u64() }, c, mut cells)?
+        write_row(mut writer.runs[run].states[1], record.file.Key { high: 0, low: id.to_u64() }, record.tables.domains.world.CountryLinkRow { id, canonical_slot: slot }, mut cells)?
+    }
+    write_row(mut writer.runs[run].states[2], record.file.Key { high: 0, low: 0 }, record.tables.domains.presentation.LocalPlayerRow { country: 10, observer_country: 0 }, mut cells)?
+    let war: record.tables.domains.world.WarRelationRow = record.rows.Row.blank(uint.U128.from_halves(0, (10u64 << 32) | 20u64))
+    write_row(mut writer.runs[run].states[4], record.file.Key { high: 0, low: (10u64 << 32) | 20u64 }, war, mut cells)?
+    let feat: record.tables.domains.presentation.SimulationFeatureRow = record.rows.Row.blank(uint.U128.from_u32(0))
+    write_row(mut writer.runs[run].states[10], record.file.Key { high: 0, low: 0 }, feat, mut cells)?
+    let st: record.tables.domains.world.StateRow = record.rows.Row.blank(uint.U128.from_u32(1))
+    st.owner = 10
+    st.controller = 10
+    write_row(mut writer.runs[run].states[12], record.file.Key { high: 0, low: 1 }, st, mut cells)?
+    for prov in 1u32..5 {
+        let p: record.tables.domains.world.ProvinceRow = record.rows.Row.blank(uint.U128.from_u32(prov))
+        p.state = if prov < 4 { 1 } else { 0 }
+        p.owner = if prov < 4 { 10 } else { 0 }
+        p.controller = if prov < 4 { 10 } else { 0 }
+        write_row(mut writer.runs[run].states[11], record.file.Key { high: 0, low: prov.to_u64() }, p, mut cells)?
+    }
+    // Sea divisions 10 (landing on 3) and 20 (landing on 2), plus 40 transient land divisions 100..139 that die at hour 2 to force a new chapter.
+    put_division(mut writer.runs[run].states, 10, 20, 4, [3], mut cells)?
+    put_division(mut writer.runs[run].states, 20, 20, 4, [2], mut cells)?
+    for id in 100u64..140 { put_division(mut writer.runs[run].states, id, 10, 1, [], mut cells)? }
+    writer.end_hour(run, 0)?
+    // Hour 1 (same chapter): remove sea division 10 while 20 stays.
+    kill_division(mut writer.runs[run].states, 10)?
+    writer.end_hour(run, 1)?
+    // Hour 2 (new chapter cut as 40 transient rows leave): reuse id 10 on shore 1, keep 20 on shore 2, add 30 on shore 3.
+    for id in 100u64..140 { kill_division(mut writer.runs[run].states, id)? }
+    put_division(mut writer.runs[run].states, 10, 20, 4, [1], mut cells)?
+    put_division(mut writer.runs[run].states, 30, 20, 4, [3], mut cells)?
+    writer.end_hour(run, 2)?
+    // Hour 3 (in new chapter): sea division 20 redirects its landing from 2 to 3.
+    put_division(mut writer.runs[run].states, 20, 20, 4, [3], mut cells)?
+    writer.end_hour(run, 3)?
+    writer.finish_run(0, [])?
+}
+
+test "sea-division landings match a fresh walk across removal, id reuse and a new chapter" {
+    provide { std.sys.Host, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-l067")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path()
+        let rec_path = "$root/landings"
+        write_landing_recording(rec_path)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs(rec_path, .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let wanted = map.hour.Wanted.nothing()
+        for table in [
+            record.tables.Table.Countries, .CountryLinks, .LocalPlayer, .FactionMembers, .WarRelations, .Subjects
+            .RelationLinks, .UnitIntel, .CountryVisibility, .CountryIntel, .SimulationFeatures
+            .Provinces, .States, .StateVisibility, .Divisions, .DivisionMovement
+            .TaskForces, .Fleets, .LandTheatres, .TheatreAreas, .StationedUnits, .VolunteerHosts, .RadarCoverage
+        ] { wanted.rows(table) }
+        let history = map.hour.History.fill(on, wanted, wanted, map.hour.FAR_SHARE)
+        assert history.chapters.len() >= 2
+        let shown = map.hour.HourColumns.of(history, wanted)
+        let chosen = shown.choose(wanted)
+        let defs: std.BTreeMap<u32, content.map.ProvinceDefinition> = std.BTreeMap.new()
+        let _ = defs.insert(0, content.map.ProvinceDefinition { id: 0, rgb: [0, 0, 0], kind: .Land, continent: 0 })
+        for prov in 1u32..5 {
+            let kind: content.map.ProvinceKind = if prov < 4 { .Land } else { .Sea }
+            let _ = defs.insert(prov, content.map.ProvinceDefinition { id: prov, rgb: [prov.to_u8(), 0, 0], kind, continent: 0 })
+        }
+        let land = content.map.MapData { width: 4, height: 1, picture: content.map.raster.ProvincePicture.of(4, 1, [1, 2, 3, 4]), definitions: defs, country_colors: content.map.CountryColors.default() }
+        let (game_dir, user_dir) = ("$root/game", "$root/user")
+        std.sys.Fs.make_dir_all("$game_dir/map")?
+        std.sys.Fs.make_dir_all("$game_dir/dlc")?
+        std.sys.Fs.make_dir_all(user_dir)?
+        std.sys.Fs.write("$game_dir/hoi4.exe", b"exe")?
+        std.sys.Fs.write("$game_dir/dlc/readme.txt", b"")?
+        std.sys.Fs.write("$game_dir/map/default.map", b"definitions = \"definition.csv\"\nprovinces = \"provinces.bmp\"\nterrain = \"terrain.bmp\"\nrivers = \"rivers.bmp\"\nheightmap = \"heightmap.bmp\"\ntree_definition = \"trees.bmp\"\nadjacencies = \"adjacencies.csv\"\n")?
+        std.sys.Fs.write("$game_dir/map/adjacencies.csv", b"From;To;Type;Through;start_x;start_y;stop_x;stop_y;adjacency_rule_name;Comment\n")?
+        std.sys.Fs.write("$user_dir/settings.txt", b"language=\"l_english\"\n")?
+        std.sys.Fs.write("$user_dir/dlc_load.json", b"{\"enabled_mods\":[],\"disabled_dlcs\":[]}")?
+        let (mount, _) = provide { sys.files.Native } { content.layers.gather(content.layers.GatherOptions { game_dir, user_dir, cache_dir: "", dlc_order: .None })? }
+        defer mount.close()
+        let adjacency = provide { sys.files.Native } { content.map.railways.RailwayAdjacency.read_with_map(mount.layers(), land)? }
+        let topology = map.base.sight.Topology.of(land, adjacency)?
+        let defines = map.base.sight.FogDefines { intel_maximums: [100, 200_000, 100, 200_000], radar_effect: 50, map_cutoffs: [], air_icon_threshold: 60_000, air_detail_thresholds: [0, 20_000, 50_000, 80_000], air_plane_fuzzy_range: 30_000, naval_detail_thresholds: [0, 1, 2, 3, 100_000] }
+        let rules = UnitRules.of(.Ok(map.base.sight.FogContent { topology, defines }))
+        let viewer = Viewer.nothing()
+        let folded = Vision.nothing()
+        let expected: [Vec<(u64, u32)>; 4] = [[(10, 3), (20, 2)], [(20, 2)], [(10, 1), (20, 2), (30, 3)], [(10, 1), (20, 3), (30, 3)]]
+        for hour_num in [0i32, 1, 2, 3, 1, 0, 2, 3] {
+            map.hour.show(on, history, map.hour.Near.nothing(), map.hour.Moment { at: record.file.RunHour { run: 0, hour: hour_num }, read_from: 0 }, chosen, mut shown)
+            let hour = shown.look(history)
+            viewer.read(hour, .Recorded, true)?
+            folded.read(hour, viewer, rules, 1, true)?
+            assert folded.is_plain
+            assert folded.check(hour, viewer, rules, true)? is .None
+            let fresh = Vision.nothing()
+            fresh.read(hour, viewer, rules, 1, true)?
+            assert fresh.is_plain
+            assert folded.seen.landing == expected[hour_num.to_u64()]
+            assert folded.seen.landing == fresh.seen.landing && folded.landing_at == fresh.landing_at
+        }
+    }
+}

@@ -1,0 +1,14 @@
+/// `parity_datasets mcp --groups data --data FOLDER`: the app's own answers to `data ..` over the Model Context Protocol, without its window, its map and its films. So the comparison
+/// of all datasets (parity/datasets.py) is built in minutes from the state that it judges.
+namespace parity_datasets
+
+layer NoFilms: app.agent.Films {
+    fn make(_film: app.agent.Film, _now: Option<view settings.app.App>, _asker: app.agent.Asker) -> app.agent.Filmed fails { app.agent.NotFilmed } { fail app.agent.NotFilmed { why: "this program makes no films" } }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, app.agent.Foreign } {
+        let (variables, words) = (std.sys.Env.snapshot(), std.os.args())
+        provide { std.sys.Env.Fixed(variables.clone()), app.agent.Taken(variables), NoFilms } { app.agent.cli(words, "0.0.0") }
+    }
+}

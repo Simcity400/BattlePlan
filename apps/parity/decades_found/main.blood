@@ -1,0 +1,194 @@
+/// `parity_decades_found lacking FILE | complete FILE | weigh FILE [FINDING ..] | agree FILE [FINDING ..]`: the findings that a program of the same source would have to make anew for a recording. Files
+/// of 22 years with findings of an older source were measured once as if they had all: each question swept the whole campaign again.
+namespace parity_decades_found
+
+struct Failed { why: str }
+
+const USAGE: str = "parity_decades_found lacking FILE
+    each finding that a run lacks, and the version that the file holds instead. Exit code 3 when there is one
+parity_decades_found complete FILE
+    puts them into FILE itself, as the recorder does behind a session
+parity_decades_found weigh FILE [FINDING ..]
+    what each finding of all runs takes in the file and unpacked, and how long a page waits until it is read and sound:
+    HELD|finding|runs that have it|of so many|stored bytes|unpacked bytes|ms to unpack|ms with taking apart|ms of processors|bytes in memory
+parity_decades_found agree FILE [FINDING ..]
+    whether each finding that a run holds, whoever wrote it and in how many parts, is byte for byte what this program's sweep makes of the run:
+    AGREES|run|finding, DIFFERS|run|finding|bytes in the file|bytes of the sweep, UNREAD|run|finding (named in this version and not taken), OTHER|run|finding|version. Exit code 3 for the second and third
+parity_decades_found pad FILE BYTES
+    lets FILE grow to so many bytes, with nothing in them that anybody reads: what is written next lies behind 2 or 4 GB"
+
+/// 0 when it went as it should, 1 when it did not, 2 when it was called wrongly, 3 when findings are lacking.
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Process } {
+    let args = std.os.args()
+    let is_known = (args.len() == 2 && (args[0] == "lacking" || args[0] == "complete")) || (args.len() >= 2 && (args[0] == "weigh" || args[0] == "agree")) || (args.len() == 3 && args[0] == "pad")
+    if !is_known {
+        std.sys.Stdio.eprintln(USAGE)
+        return 2
+    }
+    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native, lua.Native } {
+        let done = try asked(args)
+        match done {
+            .Ok(lacks) => if lacks == 0 { 0 } else { 3 }
+            .Err(Failed { why }) => {
+                std.sys.Stdio.eprintln(why)
+                1
+            }
+        }
+    }
+}
+
+priv fn asked(args: [str]) -> u64 needs { publish.Outside } fails { Failed } {
+    if args[0] == "weigh" {
+        weigh(args[1], args[2..])?
+        return 0
+    }
+    if args[0] == "agree" { return agree(args[1], args[2..])? }
+    if args[0] == "pad" { padded(args[1], std.num.parse_u64(args[2]) ?? 0)? } else { work(args[0] == "complete", args[1])? }
+}
+
+/// How many are lacking in the end.
+priv fn work(completes: bool, path: str) -> u64 needs { publish.Outside } fails { Failed } {
+    let lacks = lacking(path)?
+    if !completes || lacks == 0 { return lacks }
+    let worked = work_out(path)?
+    let revised = publish.live.revise(path, worked.added()) catch { why => fail Failed { why: why.text() } }
+    say("made; the file has ${revised.revision.length} bytes, ${revised.left_out} had no room")
+    lacking(path)?
+}
+
+priv fn work_out(path: str) -> recorder.after.WorkedOut needs { publish.Outside } fails { Failed } {
+    let on = opened(path)?
+    let worked = try recorder.after.work_out(on, .None, record.write.Stop.new())
+    on.close()
+    match move worked {
+        .Ok(made) => made
+        .Err(why) => fail Failed { why: why.text() }
+    }
+}
+
+/// Says each that is lacking and answers their number.
+priv fn lacking(path: str) -> u64 needs { publish.Outside } fails { Failed } {
+    let on = opened(path)?
+    defer on.close()
+    let lacks: u64 = 0
+    for run in on.runs {
+        if !run.directory.finished { say("run ${run.directory.run} is not finished, so none of its findings count") }
+        for finding in facts.all.lacking(on, run) {
+            let name = facts.all.name_of(finding)
+            let table = "${record.write.FINDING}$name"
+            let held = on.container.root.forms.find_index({ form => form.derived && form.name == table })
+            say("run ${run.directory.run} lacks $name; the file has ${if held is .Some(at) { "version ${on.container.root.forms[at].version}" } else { "none" }}")
+            lacks += 1
+        }
+    }
+    say("$lacks of ${facts.all.FINDINGS.len() * on.runs.len()} findings are lacking")
+    lacks
+}
+
+/// Each finding by itself, as `campaign.open.Missing.look` reads it: the runs side by side, twice, and the second time counts, so that no disk is in it.
+priv fn weigh(path: str, names: [str]) needs { publish.Outside } fails { Failed } {
+    let on = opened(path)?
+    defer on.close()
+    for finding in facts.all.FINDINGS {
+        let name = facts.all.name_of(finding)
+        if finding == .MapEngaged || (!names.is_empty() && !std.slice.any(names, { own => own == name })) { continue }
+        let extents: Vec<record.file.Extent> = []
+        let held: u64 = 0
+        for run in on.runs {
+            if !facts.all.is_held_in(on, run, finding) { continue }
+            held += 1
+            let table = "${record.write.FINDING}$name"
+            for own in run.directory.tables {
+                let .Form(number) = own.table else { continue }
+                if on.container.root.forms[number.to_u64()].name != table { continue }
+                for column in own.columns { on.container.sections_of(column, mut extents) }
+                for block in own.log_blocks { extents.push(block.section.extent) }
+            }
+        }
+        let (stored, raw): (u64, u64) = (0, 0)
+        for one in extents { stored += one.stored.to_u64(); raw += one.raw.to_u64() }
+        let _ = std.tasks.par_map(on.runs) { run => facts.sweep.held_in(on, run, [(name.clone(), facts.all.version_of(finding))]).len() }
+        let clock = std.time.Timer.start()
+        let _ = std.tasks.par_map(on.runs) { run => facts.sweep.held_in(on, run, [(name.clone(), facts.all.version_of(finding))]).len() }
+        let (unpacked, cpu) = (clock.elapsed_ns(), sys.process.process_ns())
+        let began = clock.elapsed_ns()
+        let bytes = std.tasks.par_map(on.runs) { run => facts.all.held_in(on, run, [finding]).memory() }
+        let (ended, spent) = (clock.elapsed_ns(), sys.process.process_ns())
+        let memory: u64 = 0
+        for one in bytes { memory += one }
+        say("HELD|$name|$held|${on.runs.len()}|$stored|$raw|${told(unpacked)}|${told(ended - began)}|${told(spent - cpu)}|$memory")
+    }
+}
+/// How many are read otherwise than a sweep makes them, or not at all.
+priv fn agree(path: str, names: [str]) -> u64 needs { publish.Outside } fails { Failed } {
+    let on = opened(path)?
+    defer on.close()
+    let unpacker = on.container.unpacker()
+    defer unpacker.close()
+    let wrong: u64 = 0
+    for run in on.runs {
+        let number = run.directory.run
+        for finding in facts.all.FINDINGS {
+            let name = facts.all.name_of(finding)
+            if finding == .MapEngaged || (!names.is_empty() && !std.slice.any(names, { own => own == name })) { continue }
+            if !facts.all.is_held_in(on, run, finding) {
+                let table = "${record.write.FINDING}$name"
+                if on.container.root.forms.find_index({ form => form.derived && form.name == table }) is .Some(at) { say("OTHER|$number|$name|${on.container.root.forms[at].version}") }
+                continue
+            }
+            let held = facts.all.held_in(on, run, [finding])
+            let .Some(there) = held.bytes_of(finding) else {
+                say("UNREAD|$number|$name")
+                wrong += 1
+                continue
+            }
+            let made = facts.all.find(on, run, [finding], record.write.Stop.new(), mut unpacker) catch { why => fail Failed { why: why.text() } }
+            let fresh = made.found.bytes_of(finding) ?? []
+            if there == fresh { say("AGREES|$number|$name") } else { say("DIFFERS|$number|$name|${there.len()}|${fresh.len()}"); wrong += 1 }
+        }
+    }
+    wrong
+}
+/// Milliseconds with a tenth.
+priv fn told(ns: u64) -> str { "${ns / 1_000_000}.${ns / 100_000 % 10}" }
+
+/// Writes a section of noise again and again, each in the place of the last one, and in the end one of a byte.
+priv fn padded(path: str, bytes: u64) -> u64 needs { publish.Outside } fails { Failed } {
+    let container = record.file.Container.open(path, .Today) catch { why => fail Failed { why: why.text() } }
+    defer container.close()
+    let file = std.sys.Fs.open(path, .ReadWrite) catch { error => fail Failed { why: "$error" } }
+    let writer = record.write.Writer.resume(move file, container, record.write.LIVE_RULES) catch { why => fail Failed { why: why.text() } }
+    let done = try grow(mut writer, bytes)
+    say("the file has ${writer.len()} bytes")
+    writer.close()
+    if done is .Err(why) { fail Failed { why: why.text() } }
+    0
+}
+priv const NOISE: u64 = 1 << 27
+
+priv fn grow(mut writer: record.write.Writer, bytes: u64) needs { record.write.Writing } fails { record.write.NotWritten } {
+    let noise = std.bytes.Bytes.new()
+    let last: u64 = 1
+    for _ in 0..NOISE / 8 {
+        last ^= last << 13
+        last ^= last >> 7
+        last ^= last << 17
+        noise.push_u64_le(last)
+    }
+    while writer.len() < bytes {
+        writer.put_named("noise", noise.view_of())?
+        writer.commit()?
+    }
+    writer.put_named("noise", [0u8])?
+    writer.commit()?
+}
+
+priv fn opened(path: str) -> record.file.Recording needs { publish.Outside } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    record.file.Recording.open_runs(path, .Today, mut unpacker) catch { why => fail Failed { why: why.text() } }
+}
+
+priv fn say(line: str) needs { std.sys.Stdio } {
+    let _ = try std.sys.Stdio.write_out(std.bytes.of_str("$line\n"))
+}

@@ -1,0 +1,176 @@
+/// `dev movement-oracle`: whether the neighbours, distances and crossings that we work out from the map's files are those of the running
+/// game. It reads the game and changes nothing in it.
+namespace recorder.tools
+
+const MOVEMENT_USAGE: str = "battleplan-cli dev movement-oracle [--user-dir <directory>] [--report <file.json>] [--show <n>]"
+
+struct OracleOptions { user: Option<str>, report: Option<str>, show: u64 }
+/// `.None` when only the help is wanted.
+fn OracleOptions.parse(args: [str]) -> Option<OracleOptions> fails { publish.Failed } {
+    let options = OracleOptions { user: .None, report: .None, show: 20 }
+    let arguments = Arguments.of(args)
+    while arguments.take() is .Some(option) {
+        if option == "--help" || option == "-h" { return .None }
+        let value = arguments.value(MOVEMENT_USAGE)?
+        match option {
+            "--user-dir" if options.user.is_none() => options.user = .Some(value)
+            "--report" if options.report.is_none() => options.report = .Some(value)
+            "--show" => options.show = number_in(value, "--show requires a count")?
+            _ => fail failed(MOVEMENT_USAGE)
+        }
+    }
+    .Some(options)
+}
+
+fn movement_oracle(args: [str], folders: sys.process.Folders) needs { recorder.session.Helping } fails { publish.Failed } {
+    let began = std.sys.Clock.now()
+    let .Some(options) = OracleOptions.parse(args)? else { return say(MOVEMENT_USAGE) }
+    let running = RunningGame.find("no hoi4.exe is running; load a save first", "the movement oracle")?
+    let ended = try check_movement(running, options, folders, began)
+    running.close()
+    ended?
+}
+priv fn check_movement(running: RunningGame, options: OracleOptions, folders: sys.process.Folders, began: u64) needs { recorder.session.Helping } fails { publish.Failed } {
+    let base = running.probe.process.image_base()?
+    let user = user_folder_of(options.user)?
+    let (mount, found) = running.content(user, folders)?
+    let compared = try compare_with(running, mount, found, user)
+    let _ = mount.close()
+    let report = compared?
+    for line in report.lines(options.show) { say(line) }
+    let path = if options.report is .Some(own) { own.clone() } else {
+        let folder = recorder.session.path_in(captures(folders)?, "movement_oracle")
+        recorder.session.path_in(folder, "movement-oracle-${std.sys.Clock.wall().ns / 1_000_000_000}.json")
+    }
+    let value = report.json()
+    let process = game.json.object([("pid", game.json.of_u64(running.probe.process.pid.to_u64())), ("path", game.json.of_text(running.probe.process.path)), ("module_base", game.json.of_u64(base))])
+    let _ = game.json.put(mut value, "process", process)
+    if game.text.parent_path(path) is .Some(folder) && !folder.is_empty() { std.sys.Fs.make_dir_all(folder) catch { refused => fail failed(recorder.session.words_for(folder, refused)) } }
+    std.sys.Fs.write(path, std.bytes.of_str(pretty(value))) catch { refused => fail recorder.session.refused_at(path, refused) }
+    say("Report: $path (${game.text.fixed(std.sys.Clock.now().saturating_sub(began).to_f64() / 1e9, 1)} s)")
+    report.outcome()?
+}
+/// The text of a value over several lines, its keys in order.
+priv fn pretty(value: std.json.Value) -> str {
+    let text = sys.json.text(value)
+    std.json.format_pretty(text) ?? text
+}
+
+priv fn compare_with(running: RunningGame, mount: content.layers.Mount, found: content.layers.Gathered, user: str) -> MovementReport needs { recorder.session.Helping } fails { publish.Failed } {
+    say("Content: ${mount.hashed.files} files, user $user, ${found.mods.len()} mods.")
+    check_order(try running.mounts(), found.unproven_note(mount), found.expected_mounts)?
+    let defines = content.defines.read(mount.layers()) catch { failure => fail failed(failure.why) }
+    let own = content.map.movement.MovementMap.read(mount.layers(), defines) catch { failure => fail failed("movement map refused: ${failure.why}") }
+    let counted = provide { recorder.session.GameMemory(running.probe.process), exe.sites.Sites.Installed(running.probe.located, running.words), engine.memory.Known.Nothing } { try engine.world.ProvinceDefinition.read_movement_census() }
+    match counted {
+        .Ok(census) => MovementReport.of(census, own)
+        .Err(refused) => fail failed("game province census: ${refused.why}")
+    }
+}
+/// Refuses content that isn't what the game has mounted, in the same order: a difference would then say nothing.
+priv fn check_order(observed: Result<Vec<Vec<u8>>, engine.memory.Refused>, note: Option<str>, expected: [str]) needs { std.sys.Fs } fails { publish.Failed } {
+    if note is .Some(why) { fail failed("content load order unverified: $why") }
+    match observed {
+        .Err(refused) => fail failed("content load order unverified: game search path ${refused.why}")
+        .Ok(mounts) => if !engine.deploy.are_same_mounts(mounts, expected) { fail failed("content load order unverified: the game's ${mounts.len()} successful mounts differ from the content stack's ${expected.len()} in membership or priority order") }
+    }
+}
+
+/// Something that the game has otherwise than we. `entry` is the place among a province's neighbours.
+struct MovementDifference { province: u32, entry: Option<u64>, field: str, in_game: str, in_content: str }
+struct MovementReport {
+    census_records: u32
+    content_records: u64
+    provinces: u64 = 0
+    entries: u64 = 0
+    unreadable: Vec<(u32, str)>
+    counts: std.BTreeMap<str, u64>
+    differences: Vec<MovementDifference>
+}
+fn MovementReport.new(census_records: u32, content_records: u64) -> MovementReport { MovementReport { census_records, content_records, unreadable: [], counts: std.BTreeMap.new(), differences: [] } }
+
+fn MovementReport.of(census: engine.world.MovementCensus, own: content.map.movement.MovementMap) -> MovementReport {
+    let report = MovementReport.new(census.records, own.records())
+    if census.records.to_u64() != own.records() { report.differ(0, .None, "record_count", "${census.records}", "${own.records()}") }
+    for index in 0..census.provinces.len() {
+        let province = index.to_u32() + 1
+        match census.provinces[index] {
+            .Ok(definition) => report.compare_province(province, definition, own)
+            .Err(refused) => report.unreadable.push((province, refused.why.clone()))
+        }
+    }
+    report
+}
+fn MovementReport.differ(mut report: MovementReport, province: u32, entry: Option<u64>, field: str, in_game: str, in_content: str) {
+    count_in(mut report.counts, field, 1)
+    report.differences.push(MovementDifference { province, entry, field: field.clone(), in_game: in_game.clone(), in_content: in_content.clone() })
+}
+priv fn MovementReport.compare_province(mut report: MovementReport, province: u32, definition: engine.world.MovementDefinition, own: content.map.movement.MovementMap) {
+    let .Some(neighbours) = own.neighbour_records(province) else {
+        report.differ(province, .None, "province", "present", "unknown")
+        return
+    }
+    report.provinces += 1
+    if own.terrain(province) is .Some(terrain) {
+        if terrain.flags != definition.terrain_flags { report.differ(province, .None, "terrain_flags", "${definition.terrain_flags}", "${terrain.flags}") }
+        if terrain.index != definition.terrain_index { report.differ(province, .None, "terrain_index", "${definition.terrain_index}", "${terrain.index}") }
+    } else {
+        report.differ(province, .None, "unclaimed_terrain", "flags ${definition.terrain_flags} ordinal ${definition.terrain_index}", "not derived: no definition row claims this record")
+    }
+    if definition.neighbours.len() != neighbours.len() { report.differ(province, .None, "neighbour_count", "${definition.neighbours.len()}", "${neighbours.len()}") }
+    for entry in 0..std.num.min(definition.neighbours.len(), neighbours.len()) { report.compare_neighbour(province, entry, definition.neighbours[entry], neighbours[entry], own) }
+}
+priv fn MovementReport.compare_neighbour(mut report: MovementReport, province: u32, entry: u64, native: engine.parts.ProvinceNeighbourRecord, derived: content.map.movement.NeighbourRecord, own: content.map.movement.MovementMap) {
+    report.entries += 1
+    let at: Option<u64> = .Some(entry)
+    if native.id != derived.to {
+        report.differ(province, at, "neighbour_id", "${native.id}", "${derived.to}")
+        return
+    }
+    if derived.kind != .Some(native.crossing_kind) { report.differ(province, at, "crossing_kind", "${native.crossing_kind}", if derived.kind is .Some(kind) { "$kind" } else { "unavailable" }) }
+    let flag: u8 = if derived.no_midpoint { 1 } else { 0 }
+    if native.flag != flag { report.differ(province, at, "midpoint_flag", "${native.flag}", "$flag") }
+    if derived.distance is .Some(distance) {
+        if distance != native.distance { report.differ(province, at, "distance", "${native.distance}", "$distance") }
+    } else {
+        let pair = (std.num.min(province, derived.to), std.num.max(province, derived.to))
+        report.differ(province, at, "distance", "${native.distance}", "unavailable: ${own.unavailable_edges().get_cloned(pair) ?? "no reason recorded"}")
+    }
+    if native.crossing != derived.crossing { report.differ(province, at, "crossing_point", shown_point(native.crossing), shown_point(derived.crossing)) }
+}
+priv fn shown_point(point: [i32; 2]) -> str { "[${point[0]}, ${point[1]}]" }
+
+/// What the console is told, with the first `show` unreadable provinces and differences.
+fn MovementReport.lines(report: MovementReport, show: u64) -> Vec<str> {
+    let lines: Vec<str> = [
+        "Movement oracle: ${report.census_records} game records, ${report.content_records} content records; ${report.provinces} provinces and ${report.entries} neighbour entries compared."
+        "Unreadable provinces: ${report.unreadable.len()}; differences: ${report.differences.len()}."
+    ]
+    report.counts.for_each { field, count => lines.push("  $field: $count") }
+    for at in 0..std.num.min(show, report.unreadable.len()) { lines.push("  unreadable province ${report.unreadable[at].0}: ${report.unreadable[at].1}") }
+    for at in 0..std.num.min(show, report.differences.len()) {
+        let own = report.differences[at].clone()
+        let place = if own.entry is .Some(entry) { " entry $entry" } else { "" }
+        lines.push("  province ${own.province}$place ${own.field}: game ${own.in_game} / content ${own.in_content}")
+    }
+    lines
+}
+fn MovementReport.json(report: MovementReport) -> std.json.Value {
+    let unreadable: Vec<std.json.Value> = []
+    for (province, reason) in report.unreadable { unreadable.push(game.json.object([("province", game.json.of_u64(province.to_u64())), ("reason", game.json.of_text(reason))])) }
+    let counts: Vec<(str, std.json.Value)> = []
+    report.counts.for_each { field, count => counts.push((field.clone(), game.json.of_u64(count))) }
+    let differences: Vec<std.json.Value> = []
+    for own in report.differences {
+        differences.push(game.json.object([
+            ("province", game.json.of_u64(own.province.to_u64())), ("entry", if own.entry is .Some(entry) { game.json.of_u64(entry) } else { std.json.Value.Null }), ("field", game.json.of_text(own.field)), ("game", game.json.of_text(own.in_game)), ("content", game.json.of_text(own.in_content))
+        ]))
+    }
+    game.json.object([
+        ("census_records", game.json.of_u64(report.census_records.to_u64())), ("content_records", game.json.of_u64(report.content_records)), ("provinces_compared", game.json.of_u64(report.provinces)), ("entries_compared", game.json.of_u64(report.entries))
+        ("unreadable", game.json.list(move unreadable)), ("difference_counts", game.json.object(move counts)), ("differences_total", game.json.of_u64(report.differences.len())), ("differences", game.json.list(move differences))
+    ])
+}
+fn MovementReport.outcome(report: MovementReport) fails { publish.Failed } {
+    if !report.differences.is_empty() || !report.unreadable.is_empty() { fail failed("movement oracle failed: ${report.differences.len()} differences, ${report.unreadable.len()} unreadable provinces") }
+}

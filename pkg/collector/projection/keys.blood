@@ -1,0 +1,166 @@
+/// Tables of which only the touched part was read: the hooks have named the countries, the contracts or the divisions that changed.
+namespace collector.projection
+
+/// The keys of all rows that a table has, by which the ones that are gone are found. The rows themselves need not be kept: what
+/// the hooks have not named is as it was.
+pub struct Keys { priv keys: Vec<uint.U128>, priv last: Last }
+
+pub fn Keys.new() -> Keys { Keys { keys: [], last: Last.never() } }
+pub fn Keys.forget(mut keys: Keys) {
+    keys.keys.clear()
+    keys.last = Last.never()
+}
+/// The reader could not even begin. In an hour in which it would have been read, the table has nothing then, and is told whole the next time.
+pub fn Keys.missed<R>(mut keys: Keys, table: record.tables.Table, at: Moment, is_forced: bool, why: str) -> Told<R> {
+    if table.should_walk(at.hour, is_forced) { keys.forget() }
+    whole_missed(table, at.hour, is_forced, why)
+}
+/// Whether a part will do. If not, the whole table is to be read and told with `tell_whole`.
+pub fn Keys.stands(keys: Keys, at: Moment) -> bool { keys.last.on(at).is_some() }
+/// All keys, rising.
+pub fn Keys.all(keys: Keys) -> [uint.U128] from { keys } { keys.keys.view_of() }
+
+/// Keys from the first to the last, both included.
+@derive(Copy, Eq)
+pub struct Range { pub first: uint.U128, pub last: uint.U128 }
+pub fn Range.one(key: uint.U128) -> Range { Range { first: key, last: key } }
+/// Every key of table `R` that begins with this owner, a country or a state, in its highest 32 bits.
+pub fn Range.from_owner<R: record.rows.Row>(owner: u32) -> Range {
+    let shift = record.rows.Row.key_bits<R>() - 32
+    let first = uint.U128.from_u64(owner.to_u64()).shl(shift)
+    Range { first, last: first.bit_or(uint.U128.ONE.shl(shift).wrapping_sub(uint.U128.ONE)) }
+}
+
+/// The whole table, in any order.
+pub fn Keys.tell_whole<R: record.rows.Row>(mut keys: Keys, at: Moment, outcome: engine.memory.Outcome, move rows: Vec<R>) -> Told<R> {
+    let told = whole(outcome, move rows)
+    keys.forget()
+    if told is .Whole(all) {
+        for row in all { keys.keys.push(record.rows.Row.key(row)) }
+        keys.last.is_told(at)
+    }
+    told
+}
+
+priv const NOT_CONTINUED: str = "certified update has no continuous complete baseline"
+priv const NOT_COVERED: str = "certified update has invalid rows, owners or keys"
+
+/// A part of the table: `rows` are all rows there are now with a key in one of `covers`. Every other row is as it was.
+pub fn Keys.tell<R: record.rows.Row>(mut keys: Keys, at: Moment, covers: [Range], move rows: Vec<R>) -> Told<R> { keys.tell_masked(at, covers, move rows, []) }
+
+/// Like `tell`, with a bit for each column of a row that is as it was; what the row says there means nothing. `kept` has one number for
+/// each row, or none at all. A row that is new must have all its columns.
+pub fn Keys.tell_masked<R: record.rows.Row>(mut keys: Keys, at: Moment, covers: [Range], move rows: Vec<R>, move kept: Vec<u64>) -> Told<R> {
+    let .Some(on) = keys.last.take(at) else {
+        keys.forget()
+        return .Unavailable(NOT_CONTINUED)
+    }
+    if !kept.is_empty() && kept.len() != rows.len() {
+        keys.forget()
+        return .Unavailable(NOT_COVERED)
+    }
+    record.rows.round_rows(mut rows)
+    let given: Vec<uint.U128> = Vec.with_capacity(rows.len())
+    for row in rows { given.push(record.rows.Row.key(row)) }
+    let is_covered = rises(given)
+    if !is_covered {
+        if kept.is_empty() { rows.sort_by { a, b => record.rows.Row.key(a).cmp(record.rows.Row.key(b)) } } else { sort_both(mut rows, mut kept) }
+        given.sort_by { a, b => a.cmp(b) }
+        is_covered = rises(given)
+    }
+    let gone: Vec<uint.U128> = []
+    let has_new = false
+    let row: u64 = 0
+    let old: u64 = 0
+    let parts: Vec<Range> = if are_apart(covers) { [] } else { joined(covers) }
+    let count = if parts.is_empty() { covers.len() } else { parts.len() }
+    for i in 0..count {
+        let part = if parts.is_empty() { covers[i] } else { parts[i] }
+        old = first_from(keys.keys, old, part.first)
+        if row < given.len() && given[row].lt(part.first) { is_covered = false }
+        // Both lists rise, and what only one of them has is new or gone.
+        while row < given.len() && !part.last.lt(given[row]) {
+            while old < keys.keys.len() && keys.keys[old].lt(given[row]) {
+                gone.push(keys.keys[old])
+                old += 1
+            }
+            if old < keys.keys.len() && keys.keys[old] == given[row] { old += 1 } else {
+                has_new = true
+                if !kept.is_empty() && kept[row] != 0 { is_covered = false }
+            }
+            row += 1
+        }
+        while old < keys.keys.len() && !part.last.lt(keys.keys[old]) {
+            gone.push(keys.keys[old])
+            old += 1
+        }
+    }
+    if !is_covered || row < given.len() {
+        keys.forget()
+        return .Unavailable(NOT_COVERED)
+    }
+    if has_new || !gone.is_empty() {
+        keys.replace(gone, given)
+    }
+    keys.last.is_told(at)
+    if rows.is_empty() && gone.is_empty() { return .Same { on } }
+    if !kept.any({ one => one != 0 }) { kept = [] }
+    .Changed { on, rows, gone, kept }
+}
+
+/// The first place from `from` on whose key is not below `key`. The parts rise, so the next one mostly lies near.
+priv fn first_from(keys: [uint.U128], from: u64, key: uint.U128) -> u64 {
+    let low = from
+    let step: u64 = 1
+    while low + step <= keys.len() && keys[low + step - 1].lt(key) {
+        low += step
+        step *= 2
+    }
+    let high = std.num.min(low + step - 1, keys.len())
+    while low < high {
+        let middle = low + (high - low) / 2
+        if keys[middle].lt(key) { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+
+/// Rising, and without two that touch the same key.
+priv fn joined(covers: [Range]) -> Vec<Range> {
+    let sorted = covers.to_vec()
+    if !are_apart(sorted) { sorted.sort_by { a, b => a.first.cmp(b.first) } }
+    let parts: Vec<Range> = Vec.with_capacity(sorted.len())
+    for cover in sorted {
+        if cover.last.lt(cover.first) { continue }
+        let count = parts.len()
+        if count > 0 && !parts[count - 1].last.lt(cover.first) {
+            if parts[count - 1].last.lt(cover.last) { parts[count - 1].last = cover.last }
+        } else {
+            parts.push(cover)
+        }
+    }
+    parts
+}
+/// Whether they are that already.
+priv fn are_apart(covers: [Range]) -> bool {
+    for i in 0..covers.len() { if covers[i].last.lt(covers[i].first) || (i > 0 && !covers[i - 1].last.lt(covers[i].first)) { return false } }
+    true
+}
+
+/// Takes out the keys that are gone and puts in those of `now` that are new. Both rise.
+priv fn Keys.replace(mut keys: Keys, gone: [uint.U128], now: [uint.U128]) {
+    let next: Vec<uint.U128> = Vec.with_capacity(keys.keys.len() + now.len())
+    let (out, more): (u64, u64) = (0, 0)
+    for key in keys.keys {
+        while more < now.len() && now[more].lt(key) {
+            next.push(now[more])
+            more += 1
+        }
+        if more < now.len() && now[more] == key { more += 1 }
+        if out < gone.len() && gone[out] == key { out += 1 } else { next.push(key) }
+    }
+    while more < now.len() {
+        next.push(now[more])
+        more += 1
+    }
+    keys.keys = move next
+}

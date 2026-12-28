@@ -1,0 +1,60 @@
+namespace app.start
+
+test "a run that ends sees a task that hangs, and none once it has returned" {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Live } {
+        let (awaited, drive) = (Awaited.new(), std.sync.Channel.unbounded<bool>())
+        let (hung, hangs) = scope {
+            let quick = awaited.one(fork { awaited.ended() })
+            let slow = awaited.one(fork { let _ = try drive.recv(); awaited.ended() })
+            let hung = awaited.hang(Patience { reads: 50_000_000, saves: 50_000_000 }, { => false })
+            let _ = drive.send(true)
+            let hangs = awaited.hang(Patience { reads: 10_000_000_000, saves: 10_000_000_000 }, { => false })
+            quick.join_ok()
+            slow.join_ok()
+            (hung, hangs)
+        }
+        drive.release()
+        assert hung && !hangs
+    }
+}
+
+/// Milliseconds until something that never ends is given up, while a save goes on for the first `saves_for` of them.
+priv fn given_up_after(patience: Patience, saves_for: u64) -> u64 needs { std.sys.Clock, std.tasks.Tasks } {
+    let began = std.sys.Clock.now()
+    assert patience.is_outlasted({ => false }, { => (std.sys.Clock.now() - began) / 1_000_000 < saves_for })
+    (std.sys.Clock.now() - began) / 1_000_000
+}
+test "a save that is late keeps the program longer than what is only being read, and no longer than itself" {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Live } {
+        let patience = Patience { reads: 50_000_000, saves: 600_000_000 }
+        let (reads, late, hangs) = scope {
+            let (reads, late, hangs) = (fork { given_up_after(patience, 0) }, fork { given_up_after(patience, 300) }, fork { given_up_after(patience, 1_000_000) })
+            (reads.join_ok(), late.join_ok(), hangs.join_ok())
+        }
+        assert reads >= 50 && reads < 300 && late >= 300 && late < 600 && hangs >= 600
+        assert Patience {}.saves >= 2_000_000_000 && Patience {}.reads <= 400_000_000
+    }
+}
+
+/// On a task, as the program does it: a test that sleeps by itself is run by neither engine.
+priv fn is_written_soon(exit: record.settings.Exit) -> bool needs { std.sys.Clock, std.tasks.Tasks } {
+    scope {
+        let waits = fork { is_written_within(20_000_000, { => exit.held() is .Some(_) }) }
+        waits.join_ok()
+    }
+}
+test "the end of the session waits for a save and for an update that has begun, and not for ever" {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Live } {
+        for what in [record.settings.What.Change, .Install] {
+            let exit = record.settings.Exit.new()
+            let blocked = false
+            if move (try exit.admit(what)) is .Ok(held) {
+                blocked = !is_written_soon(exit)
+                exit.finish(move held)
+            }
+            let written = is_written_soon(exit)
+            exit.close()
+            assert blocked && written
+        }
+    }
+}

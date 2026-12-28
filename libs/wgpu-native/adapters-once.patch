@@ -1,0 +1,75 @@
+diff --git a/ffi/wgpu.h b/ffi/wgpu.h
+index ad29343..fdadd86 100644
+--- a/ffi/wgpu.h
++++ b/ffi/wgpu.h
+@@ -1270,6 +1270,12 @@ typedef struct WGPUAllocationReport
+     uint64_t size;
+ } WGPUAllocationReport;
+ 
++typedef struct WGPUAdapterList
++{
++    size_t adapterCount;
++    WGPUAdapter const * adapters;
++} WGPUAdapterList;
++
+ /** The card's memory that this device holds. */
+ typedef struct WGPUAllocatorReport
+ {
+@@ -1579,6 +1585,14 @@ extern "C"
+      */
+     WGPUBool wgpuSurfaceKeepAwake(WGPUSurface surface, WGPUDevice device, WGPUBool on);
+ 
++    /**
++     * Every adapter there is, each to be released, in one look. @ref wgpuInstanceEnumerateAdapters takes one look for their
++     * number and another for themselves, and with Direct3D 12 every look makes a device on every card.
++     * Free the list with @ref wgpuAdapterListFreeMembers.
++     */
++    void wgpuInstanceTakeAdapters(WGPUInstance instance, WGPUAdapterList *list);
++    void wgpuAdapterListFreeMembers(WGPUAdapterList list);
++
+     /** False where the backend cannot say. Otherwise free the report with @ref wgpuAllocatorReportFreeMembers. */
+     WGPUBool wgpuDeviceGetAllocatorReport(WGPUDevice device, WGPUAllocatorReport *report);
+     void wgpuAllocatorReportFreeMembers(WGPUAllocatorReport report);
+diff --git a/src/lib.rs b/src/lib.rs
+index de84642..56adb0e 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -3188,6 +3188,38 @@ pub unsafe extern "C" fn wgpuInstanceEnumerateAdapters(
+     count
+ }
+ 
++#[no_mangle]
++pub unsafe extern "C" fn wgpuInstanceTakeAdapters(
++    instance: native::WGPUInstance,
++    list: Option<&mut native::WGPUAdapterList>,
++) {
++    let instance = instance.as_ref().expect("invalid instance");
++    let list = list.expect("invalid return pointer \"list\"");
++    let context = &instance.context;
++    let adapters: Box<[native::WGPUAdapter]> = context
++        .enumerate_adapters(wgt::Backends::all(), false)
++        .into_iter()
++        .map(|id| {
++            Arc::into_raw(Arc::new(WGPUAdapterImpl {
++                context: context.clone(),
++                id,
++            }))
++        })
++        .collect();
++    *list = native::WGPUAdapterList {
++        adapterCount: adapters.len(),
++        adapters: Box::into_raw(adapters).cast(),
++    };
++}
++
++#[no_mangle]
++pub unsafe extern "C" fn wgpuAdapterListFreeMembers(list: native::WGPUAdapterList) {
++    drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(
++        list.adapters.cast_mut(),
++        list.adapterCount,
++    )));
++}
++
+ #[no_mangle]
+ pub unsafe extern "C" fn wgpuInstanceAddRef(instance: native::WGPUInstance) {
+     assert!(!instance.is_null(), "invalid instance");

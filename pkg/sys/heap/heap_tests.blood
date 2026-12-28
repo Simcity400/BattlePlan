@@ -1,0 +1,109 @@
+namespace sys.heap
+
+test "freed memory goes back to the system" {
+    provide { Native, std.sys.Host } {
+        assert committed() != .Some(0)
+        // Guarded memory (`--guard`) does not come from the heap.
+        if std.sys.Env.var("BLOOD_RT_GUARD") is .Some(_) { return }
+        // Windows 10 can't say.
+        let .Some(before) = committed() else { return }
+        let held: Vec<Vec<u8>> = []
+        for at in 0u64..60_000 { held.push(Vec.filled(500 + at % 7 * 100, 1)) }
+        let .Some(during) = committed() else { assert false; return }
+        assert during >= before + 40_000_000
+        held.clear()
+        let .Some(freed) = committed() else { assert false; return }
+        return_freed()
+        let .Some(after) = committed() else { assert false; return }
+        // Windows' older heap keeps several MB of many small blocks until it is asked. glibc shrinks by itself.
+        assert after + (if std.os.target() is .Windows { 2_000_000 } else { 0 }) <= freed
+    }
+}
+
+test "the newer heap is recognised" { provide { Native } { assert !is_segmented() || std.os.target() is .Windows } }
+
+/// Makes and drops lists around the size where blocks begin to be kept, some of them held for a while, and looks whether each keeps what was put in.
+priv fn churn(seed: u64) -> bool {
+    let state = seed
+    let held: Vec<(Vec<u8>, u8)> = []
+    for round in 0..1_500u64 {
+        state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407)
+        let drawn = state >> 33
+        let kind = if round % 50 == 0 { 4 } else { drawn >> 20 & 3 }
+        let size = [100u64, 70_000, 1_023_000 + drawn % 2_000, 1_000_000 + drawn % 1_100_000, 3_000_000][kind]
+        let mark = (drawn ^ seed).to_u8()
+        held.push((Vec.filled(size, mark), mark))
+        if held.len() < 12 { continue }
+        let at = drawn % held.len()
+        let (list, was) = held.remove(at) catch { std.NotFound {} => return false }
+        if list[0] != was || list[list.len() / 2] != was || list[list.len() - 1] != was { return false }
+    }
+    std.slice.all(held.view_of()) { one => std.slice.all(one.0.view_of()) { byte => byte == one.1 } }
+}
+
+test "large blocks keep what is in them, whichever thread had them before" {
+    provide { std.tasks.PoolTasks } {
+        let whole = std.tasks.par_map([1u64, 2, 3, 4, 5, 6, 7, 8]) { seed => churn(seed) }
+        assert std.slice.all(whole.view_of()) { one => one }
+    }
+}
+
+test "little of what is given back stays, and nothing when it is asked for" {
+    provide { Native, std.sys.Host, std.tasks.PoolTasks } {
+        assert committed() != .Some(0)
+        if std.sys.Env.var("BLOOD_RT_GUARD") is .Some(_) || std.os.target() is .Linux { return }
+        let .Some(before) = committed() else { return }
+        for round in 0..3u64 {
+            let held: Vec<Vec<u8>> = []
+            for at in 0..40u64 { held.push(Vec.filled(1_030_000 + at * 5_000, 1)) }
+            let .Some(during) = committed() else { assert false; return }
+            assert during >= before + 40_000_000
+            held.clear()
+            let .Some(after) = committed() else { assert false; return }
+            assert after <= before + 3_000_000
+            assert after >= before + 1_000_000
+            // The kept blocks go as well when all freed memory is asked for, from any thread.
+            let _ = std.tasks.par_map([round]) { it => return_freed(); it }
+            let .Some(returned) = committed() else { assert false; return }
+            assert returned + 1_000_000 <= after
+        }
+    }
+}
+
+/// Makes some 16 MB of lists of all sizes from 1 to 30 KB, drops some of them meanwhile and all of them at the end.
+priv fn burst(mut state: u64) {
+    let held: Vec<Vec<u8>> = []
+    let bytes: u64 = 0
+    while bytes < 16_000_000 {
+        state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407)
+        let size = 1_000 + (state >> 33) % 29_000
+        bytes += size
+        held.push(Vec.filled(size, 1))
+        if state >> 60 < 5 {
+            let gone = held.swap_remove((state >> 20) % held.len()) catch { std.NotFound {} => return }
+            bytes -= gone.len()
+        }
+    }
+}
+
+/// After some openings of a large recording Windows' heap kept all that was freed, and to compact it changed nothing about that.
+test "freed memory goes back also when Windows' heap has begun to hold on to it" {
+    provide { Native, std.sys.Host } {
+        if std.sys.Env.var("BLOOD_RT_GUARD") is .Some(_) || std.os.target() is .Linux { return }
+        burst(mut 1)
+        return_freed()
+        let .Some(before) = committed() else { return }
+        let state: u64 = 88_172_645_463_325_252
+        for _ in 0..300u64 {
+            burst(mut state)
+            let _ = std.mem.trim_heap()
+            let .Some(kept) = committed() else { assert false; return }
+            if kept < before + 10_000_000 { continue }
+            return_freed()
+            let .Some(after) = committed() else { assert false; return }
+            // Some pages stay behind single blocks that outlive a burst; without the asking nearly all of them do.
+            assert after <= before + (kept - before) / 2
+            return
+        }
+    }
+}

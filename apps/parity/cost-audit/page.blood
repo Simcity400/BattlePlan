@@ -1,0 +1,340 @@
+/// Piece 7: a page of ten mixed dashboard widgets advancing to a new hour (and playing within an hour).
+/// Covers: 2 tables (40-row ranking, 40-row log), 2 bars (30-row race, 10-row paired), 2 charts (12 lines, 8-layer stack),
+/// 1 timeline (20 lanes), 1 breakdown (12 parts), 1 matrix (12x12), 1 meters (10 rows).
+namespace parity.cost_audit
+
+priv fn make_log_40(hour: i32, step: u64) -> widget.table.Model {
+    let b = widget.table.Builder.log(hour, .Some(40))
+    let c_date = b.dates("date", "Date")
+    let c_who = b.names("country", "Country")
+    let c_ev = b.words("event", "Event")
+    let c_v0 = b.figures("val", "Amount", .Integer)
+    let c_v1 = b.figures("cost", "Cost", .Integer)
+    for i in 0u64..40 {
+        let id = i + step
+        let line = widget.table.Line.new("E$id")
+        line.at_hour(c_date, hour - (40 - i).to_i32())
+        line.put(c_who, widget.table.Who.named("Nation ${id % 12}"))
+        line.put(c_ev, widget.table.Words { text: plain_words("Production event #$id completed") })
+        line.amount(c_v0, whole_figure((id % 50 + 1).to_i64() * 100))
+        line.amount(c_v1, whole_figure((id % 20 + 1).to_i64() * 25))
+        b.push(move line)
+    }
+    b.build() catch { _ => widget.table.Model.empty() }
+}
+
+priv fn make_bars(hour: i32, count: u64, paired: bool, step: u64, mode: u64) -> widget.bars.Bars {
+    let spec = widget.bars.Spec {
+        form: if paired { .Paired } else { .Race }
+        label: "Strength"
+        sides: ("Offense", "Defense")
+        ranks: !paired
+    }
+    let rows: Vec<widget.bars.BarRow> = []
+    for i in 0..count {
+        let changed = mode == 2 || (mode == 1 && (i + step) % 10 == 0)
+        let delta: i64 = if changed { (step % 19 + 1).to_i64() * 5 } else { 0 }
+        let base = (count - i).to_i64() * 120 + delta
+        let row = widget.bars.BarRow {
+            key: value.RowKey.of("B$i")
+            name: plain_words("Country $i")
+            figure: if paired { .None } else { .Some(whole_figure(base)) }
+            left: if paired { .Some(whole_figure(base)) } else { .None }
+            right: if paired { .Some(whole_figure(base * 3 / 4 + delta)) } else { .None }
+        }
+        rows.push(row)
+    }
+    widget.bars.Bars.of(hour, spec, rows, .None) catch { _ => widget.bars.Bars { hour, spec: widget.bars.Spec { form: .Race }, rows: [] } }
+}
+
+priv fn make_chart(form: widget.chart.Form, n_lines: u64, hours: i32) -> widget.chart.TimeChart {
+    let lines: Vec<widget.chart.DraftLine> = []
+    for i in 0..n_lines {
+        let readings: Vec<(i32, value.Value<value.number.Fixed>)> = []
+        let at: i32 = 0
+        let k: i64 = i.to_i64() * 7919
+        while at <= hours {
+            k = (k * 1103515245 + 12345) % 2147483648
+            readings.push((BEGIN + at, whole_figure(100 + i.to_i64() * 15 + k % 800)))
+            at += 24
+        }
+        lines.push(widget.chart.DraftLine { line: widget.chart.ChartLine { key: value.RowKey.of("L$i"), name: plain_words("Line $i"), paint: .Series((i % 9).to_u8()) }, readings })
+    }
+    let draft = widget.chart.ChartDraft { origin: BEGIN, hour: BEGIN + hours, spec: widget.chart.ChartSpec { form, measure: "Output", format: .Integer }, lines }
+    widget.chart.TimeChart.of(move draft, draw.marks.Stamp { bits: 1 }) catch { _ => widget.chart.TimeChart.of(widget.chart.ChartDraft { origin: BEGIN, hour: BEGIN, spec: widget.chart.ChartSpec { form: .Lines, measure: "x", format: .Integer }, lines: [] }, draw.marks.Stamp { bits: 1 }) catch { _ => { assert false; make_chart(form, 0, 0) } } }
+}
+
+priv fn make_timeline(hour: i32) -> widget.timeline.Timeline {
+    let lanes: Vec<widget.timeline.Lane> = []
+    let runs: Vec<widget.timeline.Run> = []
+    let first = hour - 4000
+    for i in 0u64..20 {
+        let key = value.RowKey.of("TL$i")
+        lanes.push(widget.timeline.Lane { key: key.clone(), name: plain_words("Campaign Lane $i") })
+        for r in 0u64..20 {
+            let s = first + (r * 190 + (i % 5) * 17).to_i32()
+            let e = s + 120
+            if s <= hour {
+                runs.push(widget.timeline.Run { lane: key.clone(), id: "r$r", start: s, end: if e <= hour { .Some(e) } else { .None }, label: .Some(plain_words("Phase $r")), paint: .Some(.Series((r % 6).to_u8())) })
+            }
+        }
+    }
+    let spec = widget.timeline.TimelineSpec { first }
+    widget.timeline.Timeline.of(hour, spec, move lanes, runs) catch { _ => { assert false; make_timeline(hour) } }
+}
+
+priv fn make_breakdown(hour: i32, step: u64, mode: u64) -> widget.breakdown.Breakdown {
+    let parts: Vec<widget.breakdown.Part> = []
+    let sum: i64 = 0
+    for i in 0u64..12 {
+        let delta: i64 = if mode == 2 || (mode == 1 && (i + step) % 6 == 0) { (step % 15 + 1).to_i64() * 10 } else { 0 }
+        let v = (12 - i).to_i64() * 100 + delta
+        sum += v
+        parts.push(widget.breakdown.Part { key: value.RowKey.of("P$i"), name: plain_words("Category $i"), figure: whole_figure(v), paint: .Some(.Series((i % 9).to_u8())) })
+    }
+    widget.breakdown.Breakdown { hour, spec: widget.breakdown.Spec { form: .Parts, title: "Equipment", label: "Units", whole: whole_figure(sum) }, parts }
+}
+
+priv fn make_matrix(hour: i32, step: u64, mode: u64) -> widget.matrix.Matrix {
+    let cols: Vec<widget.matrix.Column> = [widget.matrix.Column { key: "M$i", name: plain_words("Country $i"), short: .Some("C$i") } for i in 0u64..12]
+    let rows: Vec<widget.matrix.Row> = []
+    for r in 0u64..12 {
+        let cells: Vec<widget.matrix.Cell> = []
+        for c in 0u64..12 {
+            if r == c { continue }
+            let changed = mode == 2 || (mode == 1 && (r * 12 + c + step) % 20 == 0)
+            let delta: i64 = if changed { (step % 13 + 1).to_i64() } else { 0 }
+            cells.push(widget.matrix.Cell { at: c, entry: .Some(.Figure(whole_figure(((r + 1) * (c + 1) * 7).to_i64() + delta))) })
+        }
+        rows.push(widget.matrix.Row { key: "M$r", name: plain_words("Country $r"), short: .Some("C$r"), rest: .Figure(whole_figure(0)), cells })
+    }
+    widget.matrix.Matrix { hour, spec: widget.matrix.Spec { scale: widget.heat.Scale { format: .Integer } }, columns: cols, rows }
+}
+
+priv fn make_meters(hour: i32, step: u64, mode: u64) -> widget.meter.Meters {
+    let rows: Vec<widget.meter.Row> = []
+    for i in 0u64..10 {
+        let changed = mode == 2 || (mode == 1 && (i + step) % 5 == 0)
+        let v = 30 + (i.to_i64() * 6) + (if changed { (step % 11).to_i64() } else { 0 })
+        rows.push(widget.meter.Row { key: value.RowKey.of("MT$i"), who: widget.meter.Who { name: plain_words("Stockpile $i") }, of: .Meter { figure: whole_figure(v), max: whole_figure(100), ticks: [] } })
+    }
+    widget.meter.Meters.of(hour, widget.meter.Spec { label: "Fill" }, move rows) catch { _ => { assert false; make_meters(hour, step, mode) } }
+}
+
+priv fn wg(title: str, w: f32, h: f32) -> widget.core.WidgetGiven {
+    widget.core.WidgetGiven {
+        frame: widget.core.Frame { title: title.clone(), time: .Some(widget.core.TimeChip { time: .Campaign, is_static: false }) }
+        body: .Picture
+        subject: value.body.Subject { subject: title.clone(), things: "items", loading_label: .None, pinned: false }
+        width: w
+        height: h
+    }
+}
+
+/// Runs Piece 7: a page of 10 mixed widgets advancing to a new hour (and playing within an hour).
+pub fn bench_page_10(clock: Clock) needs { sys.process.Native, std.sys.Stdio, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Env, std.sys.Fs, sys.maths.C, sys.maths.C64 } {
+    let design = draw.style.Design.built_in()
+    let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE)
+    let styles = tokens.styles(design)
+    let drawings = draw.icons.Drawings.new()
+    let cx = widget.core.Cx { tokens, styles, drawings }
+    let text = glyph.Text.open(.BuiltIn)
+    defer glyph.Text.close(move text)
+
+    // Pre-build 8 hour snapshots of each widget model outside the timed loop so we measure widget update+layout+draw+step!
+    let base_h = BEGIN + 4000
+    let t1_few: Vec<widget.table.Model> = [make_table_40(base_h + i.to_i32(), i, 1) for i in 0u64..8]
+    let t2_few: Vec<widget.table.Model> = [make_log_40(base_h + i.to_i32(), i) for i in 0u64..8]
+    let b1_few: Vec<widget.bars.Bars> = [make_bars(base_h + i.to_i32(), 30, false, i, 1) for i in 0u64..8]
+    let b2_few: Vec<widget.bars.Bars> = [make_bars(base_h + i.to_i32(), 10, true, i, 1) for i in 0u64..8]
+    let c1_base = make_chart(.Lines, 12, 4000)
+    let c2_base = make_chart(.Stacked, 8, 4000)
+    let tl_base = make_timeline(base_h)
+    let bd_few: Vec<widget.breakdown.Breakdown> = [make_breakdown(base_h + i.to_i32(), i, 1) for i in 0u64..8]
+    let mx_few: Vec<widget.matrix.Matrix> = [make_matrix(base_h + i.to_i32(), i, 1) for i in 0u64..8]
+    let mt_few: Vec<widget.meter.Meters> = [make_meters(base_h + i.to_i32(), i, 1) for i in 0u64..8]
+
+    let t1_all: Vec<widget.table.Model> = [make_table_40(base_h + i.to_i32(), i, 2) for i in 0u64..8]
+    let b1_all: Vec<widget.bars.Bars> = [make_bars(base_h + i.to_i32(), 30, false, i, 2) for i in 0u64..8]
+    let b2_all: Vec<widget.bars.Bars> = [make_bars(base_h + i.to_i32(), 10, true, i, 2) for i in 0u64..8]
+    let bd_all: Vec<widget.breakdown.Breakdown> = [make_breakdown(base_h + i.to_i32(), i, 2) for i in 0u64..8]
+    let mx_all: Vec<widget.matrix.Matrix> = [make_matrix(base_h + i.to_i32(), i, 2) for i in 0u64..8]
+    let mt_all: Vec<widget.meter.Meters> = [make_meters(base_h + i.to_i32(), i, 2) for i in 0u64..8]
+
+    provide { draw.text.Plain.Glyphs(text, glyph.INTER), ReadyAtlas, value.missing.Met.Nowhere } {
+        run_page_10(clock, "real fonts", base_h, cx, design, t1_few, t2_few, b1_few, b2_few, c1_base, c2_base, tl_base, bd_few, mx_few, mt_few, t1_all, b1_all, b2_all, bd_all, mx_all, mt_all)
+    }
+    provide { Ruled, ReadyAtlas, value.missing.Met.Nowhere } {
+        run_page_10(clock, "Ruled", base_h, cx, design, t1_few, t2_few, b1_few, b2_few, c1_base, c2_base, tl_base, bd_few, mx_few, mt_few, t1_all, b1_all, b2_all, bd_all, mx_all, mt_all)
+    }
+}
+
+priv struct Page10 {
+    t1: widget.table.Table, g1: widget.core.WidgetGiven
+    t2: widget.table.Table, g2: widget.core.WidgetGiven
+    w3: widget.core.Widget, g3: widget.core.WidgetGiven, l3: Option<widget.bars.Layout>
+    w4: widget.core.Widget, g4: widget.core.WidgetGiven, l4: Option<widget.bars.Layout>
+    w5: widget.core.Widget, g5: widget.core.WidgetGiven, l5: Option<widget.chart.ChartLayout>, s5: widget.chart.ChartState
+    w6: widget.core.Widget, g6: widget.core.WidgetGiven, l6: Option<widget.chart.ChartLayout>, s6: widget.chart.ChartState
+    w7: widget.core.Widget, g7: widget.core.WidgetGiven, l7: Option<widget.timeline.TimelineLayout>, s7: widget.timeline.TimelineState
+    w8: widget.core.Widget, g8: widget.core.WidgetGiven, l8: Option<widget.breakdown.Layout>, o8: widget.breakdown.Opened
+    w9: widget.core.Widget, g9: widget.core.WidgetGiven, l9: Option<widget.matrix.Layout>, s9: widget.matrix.State
+    w10: widget.core.Widget, g10: widget.core.WidgetGiven, l10: Option<widget.meter.Layout>
+}
+
+priv fn Page10.new() -> Page10 {
+    Page10 {
+        t1: widget.table.Table.new(), g1: wg("Forces", 580.0, 340.0)
+        t2: widget.table.Table.new(), g2: wg("Events", 580.0, 340.0)
+        w3: widget.core.Widget.new(), g3: wg("Army Race", 460.0, 320.0), l3: .None
+        w4: widget.core.Widget.new(), g4: wg("Paired", 460.0, 260.0), l4: .None
+        w5: widget.core.Widget.new(), g5: wg("Lines 12", 580.0, 300.0), l5: .None, s5: widget.chart.ChartState {}
+        w6: widget.core.Widget.new(), g6: wg("Stack 8", 580.0, 300.0), l6: .None, s6: widget.chart.ChartState {}
+        w7: widget.core.Widget.new(), g7: wg("Timeline", 580.0, 300.0), l7: .None, s7: widget.timeline.TimelineState {}
+        w8: widget.core.Widget.new(), g8: wg("Breakdown", 460.0, 300.0), l8: .None, o8: widget.breakdown.Opened.new()
+        w9: widget.core.Widget.new(), g9: wg("Matrix 12", 520.0, 360.0), l9: .None, s9: widget.matrix.State.new()
+        w10: widget.core.Widget.new(), g10: wg("Stockpiles", 460.0, 280.0), l10: .None
+    }
+}
+
+priv fn Page10.advance(
+    mut p: Page10, turn: u64, mode: u64, base_h: i32, time: widget.core.FrameTime, cx: widget.core.Cx, design: draw.style.Design,
+    t1_few: [widget.table.Model], t2_few: [widget.table.Model], b1_few: [widget.bars.Bars], b2_few: [widget.bars.Bars],
+    c1_base: widget.chart.TimeChart, c2_base: widget.chart.TimeChart, tl_base: widget.timeline.Timeline,
+    bd_few: [widget.breakdown.Breakdown], mx_few: [widget.matrix.Matrix], mt_few: [widget.meter.Meters],
+    t1_all: [widget.table.Model], b1_all: [widget.bars.Bars], b2_all: [widget.bars.Bars],
+    bd_all: [widget.breakdown.Breakdown], mx_all: [widget.matrix.Matrix], mt_all: [widget.meter.Meters],
+) -> u64 needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let idx = turn % 8
+    let hour = base_h + (turn % 24).to_i32()
+    let stamp = draw.marks.Stamp { bits: if mode == 0 { 1 } else { turn + 2 } }
+    let marks: u64 = 0
+
+    // 1: Table ranking 40
+    let m1 = if mode == 2 { t1_all[idx].clone() } else if mode == 1 { t1_few[idx].clone() } else { t1_few[0].clone() }
+    m1.hour = hour
+    if mode != 0 || !p.t1.has_source() { p.t1.show(widget.table.Source { model: move m1 }) }
+    p.t1.tell(mut p.g1)
+    if !p.t1.keep(p.g1, hour, cx) { let gone = p.t1.build(p.g1, SOFT, cx, design); let _ = move gone }
+    let _ = p.t1.widget.step(p.g1, time, cx)
+    marks += p.t1.widget.kept.sheet.mark_count()
+
+    // 2: Table log 40
+    let m2 = if mode == 0 { t2_few[0].clone() } else { t2_few[idx].clone() }
+    m2.hour = hour
+    if mode != 0 || !p.t2.has_source() { p.t2.show(widget.table.Source { model: move m2 }) }
+    p.t2.tell(mut p.g2)
+    if !p.t2.keep(p.g2, hour, cx) { let gone = p.t2.build(p.g2, SOFT, cx, design); let _ = move gone }
+    let _ = p.t2.widget.step(p.g2, time, cx)
+    marks += p.t2.widget.kept.sheet.mark_count()
+
+    // 3: Bars 30
+    let b3 = if mode == 2 { b1_all[idx].clone() } else if mode == 1 { b1_few[idx].clone() } else { b1_few[0].clone() }
+    b3.hour = hour
+    let bg3 = widget.bars.Given { now: b3, stamp }
+    p.g3.data = .Some(bg3.picture())
+    if !p.w3.keep(p.g3, hour, cx) { widget.bars.build_bars(mut p.w3, p.g3, bg3, mut p.l3, SOFT, cx, design) }
+    let _ = p.w3.step(p.g3, time, cx)
+    marks += p.w3.kept.sheet.mark_count()
+
+    // 4: Paired bars 10
+    let b4 = if mode == 2 { b2_all[idx].clone() } else if mode == 1 { b2_few[idx].clone() } else { b2_few[0].clone() }
+    b4.hour = hour
+    let bg4 = widget.bars.Given { now: b4, stamp }
+    p.g4.data = .Some(bg4.picture())
+    if !p.w4.keep(p.g4, hour, cx) { widget.bars.build_bars(mut p.w4, p.g4, bg4, mut p.l4, SOFT, cx, design) }
+    let _ = p.w4.step(p.g4, time, cx)
+    marks += p.w4.kept.sheet.mark_count()
+
+    // 5: Time chart 12 lines
+    let cg5 = widget.chart.ChartGiven { now: c1_base.clone(), stamp }
+    p.g5.data = .Some(cg5.data(p.s5))
+    if !p.w5.keep(p.g5, hour, cx) {
+        let st = p.s5.clone()
+        p.w5.build(p.g5, mut p.l5, SOFT, cx, design, { room, move before, look => provide { draw.text.Measure.Pilled(draw.text.PillLook.of(look.tokens)) } { widget.chart.lay(cg5, st, room, move before, look) } }, { out, moves, _, laid, _, look => widget.chart.draw_chart(cg5, laid, mut out, mut moves, look) })
+    }
+    let _ = p.w5.step(p.g5, time, cx)
+    marks += p.w5.kept.sheet.mark_count()
+
+    // 6: Time chart 8 stack
+    let cg6 = widget.chart.ChartGiven { now: c2_base.clone(), stamp }
+    p.g6.data = .Some(cg6.data(p.s6))
+    if !p.w6.keep(p.g6, hour, cx) {
+        let st = p.s6.clone()
+        p.w6.build(p.g6, mut p.l6, SOFT, cx, design, { room, move before, look => provide { draw.text.Measure.Pilled(draw.text.PillLook.of(look.tokens)) } { widget.chart.lay(cg6, st, room, move before, look) } }, { out, moves, _, laid, _, look => widget.chart.draw_chart(cg6, laid, mut out, mut moves, look) })
+    }
+    let _ = p.w6.step(p.g6, time, cx)
+    marks += p.w6.kept.sheet.mark_count()
+
+    // 7: Timeline 20 lanes
+    let tg7 = widget.timeline.TimelineGiven { now: tl_base.clone(), stamp }
+    p.g7.data = .Some(tg7.data(p.s7))
+    if !p.w7.keep(p.g7, hour, cx) {
+        let st = p.s7.clone()
+        p.w7.build(p.g7, mut p.l7, SOFT, cx, design, { room, move before, look => provide { draw.text.Measure.Pilled(draw.text.PillLook.of(look.tokens)) } { widget.timeline.lay(tg7, st, room, move before, look) } }, { out, moves, rails, laid, _, look => widget.timeline.draw_timeline(tg7, laid, mut out, mut moves, mut rails, look) })
+    }
+    let _ = p.w7.step(p.g7, time, cx)
+    marks += p.w7.kept.sheet.mark_count()
+
+    // 8: Breakdown 12 parts
+    let bd8 = if mode == 2 { bd_all[idx].clone() } else if mode == 1 { bd_few[idx].clone() } else { bd_few[0].clone() }
+    bd8.hour = hour
+    let bdg8 = widget.breakdown.Given { now: bd8, stamp }
+    bdg8.tell(mut p.o8, mut p.w8, mut p.g8, cx)
+    if !p.w8.keep(p.g8, hour, cx) { widget.breakdown.build_breakdown(mut p.w8, p.g8, bdg8, mut p.o8, mut p.l8, SOFT, cx, design) }
+    let _ = p.w8.step(p.g8, time, cx)
+    marks += p.w8.kept.sheet.mark_count()
+
+    // 9: Matrix 12x12
+    let mx9 = if mode == 2 { mx_all[idx].clone() } else if mode == 1 { mx_few[idx].clone() } else { mx_few[0].clone() }
+    mx9.hour = hour
+    let mxg9 = widget.matrix.Given { now: mx9, stamp }
+    mxg9.tell(mut p.s9, mut p.w9, mut p.g9, cx)
+    if !p.w9.keep(p.g9, hour, cx) { widget.matrix.build_matrix(mut p.w9, p.g9, mxg9, mut p.s9, mut p.l9, SOFT, cx, design) }
+    let _ = p.w9.step(p.g9, time, cx)
+    marks += p.w9.kept.sheet.mark_count()
+
+    // 10: Meters 10
+    let mt10 = if mode == 2 { mt_all[idx].clone() } else if mode == 1 { mt_few[idx].clone() } else { mt_few[0].clone() }
+    mt10.hour = hour
+    let mtg10 = widget.meter.Given { now: mt10, stamp }
+    p.g10.data = .Some(mtg10.picture())
+    if !p.w10.keep(p.g10, hour, cx) { widget.meter.build_meters(mut p.w10, p.g10, mtg10, mut p.l10, SOFT, cx, design) }
+    let _ = p.w10.step(p.g10, time, cx)
+    marks += p.w10.kept.sheet.mark_count()
+
+    marks
+}
+
+priv fn run_page_10(
+    clock: Clock, tag: str, base_h: i32, cx: widget.core.Cx, design: draw.style.Design,
+    t1_few: [widget.table.Model], t2_few: [widget.table.Model], b1_few: [widget.bars.Bars], b2_few: [widget.bars.Bars],
+    c1_base: widget.chart.TimeChart, c2_base: widget.chart.TimeChart, tl_base: widget.timeline.Timeline,
+    bd_few: [widget.breakdown.Breakdown], mx_few: [widget.matrix.Matrix], mt_few: [widget.meter.Meters],
+    t1_all: [widget.table.Model], b1_all: [widget.bars.Bars], b2_all: [widget.bars.Bars],
+    bd_all: [widget.breakdown.Breakdown], mx_all: [widget.matrix.Matrix], mt_all: [widget.meter.Meters],
+) needs { sys.process.Native, std.sys.Stdio, draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let p = Page10.new()
+    let time = widget.core.FrameTime { dt: 0.016, fraction: 0.25, interval: 0.5, playing: true, reduced: false, reset: false }
+
+    // Initial build so all 10 widgets are populated
+    let _ = p.advance(0, 1, base_h, time, cx, design, t1_few, t2_few, b1_few, b2_few, c1_base, c2_base, tl_base, bd_few, mx_few, mt_few, t1_all, b1_all, b2_all, bd_all, mx_all, mt_all)
+
+    measure(clock, "7a page-10 new hour, few changed ($tag)", 2) { turn => p.advance(turn + 1, 1, base_h, time, cx, design, t1_few, t2_few, b1_few, b2_few, c1_base, c2_base, tl_base, bd_few, mx_few, mt_few, t1_all, b1_all, b2_all, bd_all, mx_all, mt_all) }
+    measure(clock, "7b page-10 new hour, unchanged ($tag)", 8) { turn => p.advance(turn + 1, 0, base_h, time, cx, design, t1_few, t2_few, b1_few, b2_few, c1_base, c2_base, tl_base, bd_few, mx_few, mt_few, t1_all, b1_all, b2_all, bd_all, mx_all, mt_all) }
+    measure(clock, "7c page-10 new hour, all changed ($tag)", 1) { turn => p.advance(turn + 1, 2, base_h, time, cx, design, t1_few, t2_few, b1_few, b2_few, c1_base, c2_base, tl_base, bd_few, mx_few, mt_few, t1_all, b1_all, b2_all, bd_all, mx_all, mt_all) }
+    measure(clock, "7d page-10 playing frame, no build ($tag)", 16) { _ =>
+        let m: u64 = 0
+        let _ = p.t1.widget.step(p.g1, time, cx); m += 1
+        let _ = p.t2.widget.step(p.g2, time, cx); m += 1
+        let _ = p.w3.step(p.g3, time, cx); m += 1
+        let _ = p.w4.step(p.g4, time, cx); m += 1
+        let _ = p.w5.step(p.g5, time, cx); m += 1
+        let _ = p.w6.step(p.g6, time, cx); m += 1
+        let _ = p.w7.step(p.g7, time, cx); m += 1
+        let _ = p.w8.step(p.g8, time, cx); m += 1
+        let _ = p.w9.step(p.g9, time, cx); m += 1
+        let _ = p.w10.step(p.g10, time, cx); m += 1
+        m
+    }
+}

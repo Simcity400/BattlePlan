@@ -1,0 +1,785 @@
+/// What the running app keeps beside `settings.app.App`: the parts of `App`, each with whoever uses it. None of it is known outside of this folder.
+///
+/// A function here calls the app `a`, because a local with the name of a package hides the package.
+namespace app.turn
+
+/// The time of the turns. `now`: seconds since the app began, by the turns' own count, so that a script can hold it. `rested`: what has passed since the last turn that did something, which the
+/// playhead still has to be told. `is_due`: a picture is wanted although no input came. `is_held`: the playhead stands, what glides goes on. `seen`: the system's clock at the last turn. `shown`, `position`: what the last picture was of.
+/// `is_undrawn`: something has changed since the last picture, but the turn made none on purpose (`Turn.draws`). `has_drawn`: the last turn made a picture, or tried to. `gave_back`: when freed memory went back to the system last.
+/// `due_at`: when something of the last picture looks different by itself, by `now`. Most owners count that from the picture that they made last, so what they say is right only then: a turn that rests
+/// would hear the same number of seconds again and rest for ever. `pace`: when the next picture has its turn (pacing.blood). `drawn_for`, `motions`: what the last turn made its picture for, by name only while
+/// `is_measured`.
+struct Clock { now: f64 = 0.0, rested: f64 = 0.0, passed: app.base.Passed = app.base.Passed { before: 0.0, after: 0.0 }, dt: f32 = 0.0f32, is_due: bool = true, is_held: bool = false, turns: u64 = 0, seen: Option<u64> = .None, shown: Option<HourStamp> = .None, position: f64 = -1.0, is_undrawn: bool = false, has_drawn: bool = false, gave_back: f64 = 0.0, due_at: Option<f64> = .None, pace: Pace = Pace {}, drawn_for: DrawnFor = .Nothing, is_measured: bool = false, laps: sys.marks.Laps = sys.marks.Laps.none(), motions: Vec<str> = [], settle_until: Option<u64> = .None, measures: MeasureBook = MeasureBook {} }
+
+/// The app's window as the desktop described it last. `is_reader_new`: a reader has come and wants the whole tree. `cursor`, `caret`: what the desktop was asked for last.
+struct Shell {
+    shape: window.Shape
+    /// Where the page was seen last, in points.
+    page_seen: draw.marks.Rect = draw.marks.Rect {}
+    screens: Vec<window.Screen> = []
+    is_visible: bool = true
+    has_reader: bool = false
+    is_reader_new: bool = false
+    cursor: window.Cursor = .Default
+    caret: Option<window.Area> = .None
+    caret_owner: Option<draw.marks.Key> = .None
+    /// What the state was told of `is_seen` last.
+    is_told_seen: bool = false
+    /// The user has touched the window last at this time of the clock.
+    by_hand: f64 = -1000.0
+    is_down: bool = false
+    released: Option<window.input.Point> = .None
+    /// The window with the controls over a full screen (apart.blood), and how many of them the desktop was asked to open and has not answered for.
+    controls: Option<ControlsWindow> = .None
+    unanswered_controls: u32 = 0
+    /// How many pictures of them there were or could have been, for their numbers.
+    apart_pictures: u64 = 0
+}
+/// A window of this size that nobody has moved, for a hidden session and until the desktop has said more.
+fn Shell.of(size: window.Size, scale: f32) -> Shell {
+    Shell { shape: window.Shape { size, scale, at: window.Place { x: 0, y: 0 }, minimised: false, maximised: false, full_screen: false, covered: false, focused: true, screen: .None, placeable: true } }
+}
+/// Whether a picture of it would be seen.
+fn Shell.is_seen(shell: Shell) -> bool { shell.is_visible && !shell.shape.minimised && !shell.shape.covered && shell.shape.size.width > 0 && shell.shape.size.height > 0 }
+/// How often the screen that it is on shows a picture.
+fn Shell.rate(shell: Shell) -> Option<f64> {
+    let at = (shell.shape.screen ?? 0).to_u64()
+    if at < shell.screens.len() && shell.screens[at].rate > 0.0 { .Some(shell.screens[at].rate) } else { .None }
+}
+
+/// A job that waits for its file (`app.base.Lane`).
+struct Queued { errand: app.base.Errand, work: Work }
+/// The folders that the recorder has in common with the app, as they were read or written last. `is_asked`: a job looks at the file now.
+struct Common { user: Option<settings.paths.Path>, recordings: Option<settings.paths.Path>, stamp: Option<record.settings.FolderStamp>, looked_at: f64 = -1000.0, is_asked: bool = false, saves: u64 = 0, asked_saves: u64 = 0 }
+fn Common.folders(common: Common) -> settings.choices.Folders { settings.choices.Folders { game: .None, user: common.user.clone(), recordings: common.recordings.clone() } }
+/// The file that an agent has given for the next question (`Act.GiveFile`). `opened`: the menus that were open then, for a command that is refused leaves them so. `folder`: which of the app's folders it was
+/// given for. `awaits_game`: a job looks whether the game is in it.
+struct GivenFile { path: Option<str>, refusal: Option<agent.Failure>, opened: Vec<app.menus.Wanted> = [], is_asked: bool = false, refused: Option<agent.Failure> = .None, has_job: bool = false, folder: Option<app.bars.FolderWish> = .None, awaits_game: bool = false }
+/// What the system's window for files was opened for.
+struct Picking { ticket: u64, then: Then }
+
+/// Files: what is written, in which order, and which folders answer. `unconfirmed`: documents that are written without the system's word for it. `reopen`: the version and the recording to be
+/// opened again behind an installation.
+struct Books {
+    lane: app.base.Lane
+    queued: Vec<Queued> = []
+    answering: app.base.Answering
+    /// The edition of `answering` and the folders that the open campaigns and the installed game are read with.
+    used: settings.choices.Folders
+    common: Common
+    sources: settings.files.Sources
+    unconfirmed: Vec<(str, str)> = []
+    /// Recovery copies already announced while their replacements are still being retried.
+    earlier: Vec<(str, str)> = []
+    given: Vec<GivenFile> = []
+    picking: Vec<Picking> = []
+    tickets: u64 = 0
+    reopen: Option<(str, str)> = .None
+    /// `App.changes` when folders were asked for last.
+    asked_at: Option<u64> = .None
+    finish_within: Option<f64> = .None
+    saves_held: bool = false
+    replacing: Option<(str, Option<str>)> = .None
+    /// The folder that is watched, and the one that couldn't be.
+    watched: Option<str> = .None
+    unwatched: Option<str> = .None
+    watch_ticket: u64 = 0
+    first_list: Option<settings.library.LibraryEffect> = .None
+}
+
+fn Books.new(shared: SharedNow, used: settings.choices.Folders, move sources: settings.files.Sources) -> Books {
+    let folders = shared.folders ?? settings.choices.Folders.none()
+    let common = Common { user: folders.user.clone(), recordings: folders.recordings.clone(), stamp: shared.stamp }
+    Books { lane: app.base.Lane.new(), answering: app.base.Answering.new(), used: used.clone(), common, sources: move sources }
+}
+
+/// What the latest measurement of the app's cache folders found, keyed by the visit to `Settings > About`.
+@derive(Eq)
+enum CacheMeasure {
+    Measuring
+    Measured { bytes: u64, unreadable: Vec<str>, visit: u64 }
+    Failed { why: str, visit: u64 }
+}
+
+/// What was asked of the installed game and of the computer, and what came.
+struct Asked {
+    game: app.pages.GameSettings
+    is_game_asked: bool = false
+    is_game_read: bool = false
+    keys: Vec<Result<content.settings.keybinds.Keybinds, str>> = []
+    is_keys_asked: bool = false
+    /// One list, or none while nobody has read them; or why they can't be read.
+    mods: Vec<Vec<content.layers.visual.InstalledMod>> = []
+    mods_failed: Option<str> = .None
+    is_mods_asked: bool = false
+    encoders: Vec<app.pages.Encoders> = []
+    encoders_of: Option<settings.choices.ExportBackend> = .None
+    are_fonts_asked: bool = false
+    families: Vec<glyph.InstalledFamily> = []
+    grounds: Vec<app.pages.GroundPicture> = []
+    grounds_asked: Vec<str> = []
+    /// Pictures that wait for the card.
+    pictures: Vec<campaign.art.Loaded> = []
+    /// The card has these pictures but the sheets were built before they arrived.
+    needs_art_frame: bool = false
+    /// How many samples the card can smooth edges with, one list or none.
+    samples: Vec<Vec<u32>> = []
+    diagnostics_shown: bool = false
+    diagnostics_visit: u64 = 0
+    cache: Option<CacheMeasure> = .None
+}
+
+/// Before anybody has looked the map is as the game is made.
+fn Asked.new() -> Asked { Asked { game: app.pages.GameSettings { read: .None, game: content.settings.map_settings.Game.constructed() } } }
+
+/// The list of aircraft of the map (`app.pages.AircraftList`). Its catalogue comes with the map.
+struct AircraftHeld { is_open: bool = false, query: str = "", origin: Option<content.aircraft.model.OriginFilter> = .None, has_installed: bool = false, catalogue: Vec<content.aircraft.model.CatalogueIndex> = [], is_loading: bool = false, failed: Option<str> = .None, tags: Vec<str> = [] }
+
+/// What the header and the menus say of the campaign that is shown, for the hours in which it stays so.
+struct Heading {
+    /// Of which campaign, history and hours `countries` is.
+    role: Option<settings.campaigns.Role> = .None
+    edition: u64 = 0
+    held: record.hour.Held = record.hour.Held { from: 1, until: 0 }
+    country: Vec<app.bars.HeadCountry> = []
+    is_pending: bool = false
+    flags: Vec<app.bars.Flag> = []
+    /// A digest of them, made when the list is read: the bars ask in every picture whether they are others.
+    flags_version: u64 = 0
+    choices: Vec<app.bars.CountryChoice> = []
+    entries: Vec<app.menus.Entry> = []
+    coloured: Vec<app.pages.ColouredCountry> = []
+    countries: Vec<dash.countries.Country> = []
+    failed: Option<str> = .None
+    recorded: Vec<app.bars.Recorded> = []
+    /// The lists for menus are made only when one can be open: some hundred texts.
+    has_choices: bool = false
+    /// Another number whenever `countries` are others.
+    stamp: u64 = 0
+    /// `App.changes` when it was made.
+    at: Option<u64> = .None
+}
+/// The countries that the open menu of a widget offers, when the widget reads another campaign than the one that is shown, or another hour.
+struct Choosable { placement: settings.pages.PlacementId, role: settings.campaigns.Role, hour: i32, countries: Vec<dash.countries.Country>, shown: Option<str>, is_pending: bool, failed: Option<str>, changes: u64, held: record.hour.Held = record.hour.Held.NEVER }
+
+/// What lies on the page and over it, and who hears the pointer and the keyboard.
+///
+/// `layers`: filled anew in each round. `told`: what the router has told and nobody has heard yet, `hearing`: what the owners hear now. `focus_told`: where the state of the app was told last that the keyboard is. `keys_into`: the keyboard goes into a widget or the map, `true` to its last
+/// stop. `wants_..`: a shortcut has asked for it. `typed_shortcut`: the letter that a shortcut was, which must not be typed as well. `wants_let_go`: the window has lost the keyboard, so nothing
+/// is held down any more. `wheel`: whom the wheel belongs to and since when. `zoom`: how much of a step of Ctrl and the wheel is left. `pressed_header`: for a double click.
+struct Ui {
+    bars: app.bars.Bars
+    bar_menus: app.bars.BarMenus
+    surfaces: app.menus.Surfaces
+    menus: app.menus.Menus
+    widget_menus: app.menus.widgets.WidgetMenus
+    own_pages: app.pages.OwnPages
+    dialogs: app.dialogs.Dialogs
+    /// The page of the naval simulator.
+    simulator: app.simulator.SimulatorPage
+    edit: app.dialogs.EditLayout
+    scrolls: app.bars.PageScrolls
+    page_bar: ui.controls.Bar = ui.controls.Bar {}
+    router: ui.route.Router
+    spoken: ui.spoken.Page
+    /// The same for the map's window of its own.
+    popped: PoppedUi
+    layers: Vec<ui.route.Layer> = []
+    told: Vec<ui.route.Told> = []
+    hearing: Vec<ui.route.Told> = []
+    wishes: Vec<app.bars.Wish> = []
+    focus_told: settings.app.Surface = .Chrome
+    keys_into: Option<(settings.app.Surface, bool)> = .None
+    wants_search: bool = false
+    wants_sidebar: bool = false
+    wants_agent_stop: bool = false
+    typed_shortcut: Option<u32> = .None
+    wants_let_go: bool = false
+    /// The windows that lie over the page, and whether they are others than when the pointer was last asked what it is on.
+    covers: draw.marks.Stamp = draw.marks.Stamp { bits: 0 }
+    is_covered_anew: bool = false
+    /// Something was open as this round began that Escape closes: then it does nothing else.
+    is_escape_kept: bool = false
+    announcement: Option<str> = .None
+    /// Whether the details of what didn't open stand below it.
+    is_plate_open: bool = false
+    copied: Option<str> = .None
+    wheel: Option<(Wheeling, f64)> = .None
+    zoom: Zooming = Zooming {}
+    pressed_header: Option<(settings.pages.PlacementId, f64, draw.marks.Point)> = .None
+    /// Of the picture, filled anew for each.
+    steps: Vec<draw.card.Step> = []
+    news: Vec<draw.card.News> = []
+}
+/// What is left of a step of Ctrl and the wheel, over which widget, and since when.
+struct Zooming { over: Option<settings.pages.PlacementId> = .None, left: f32 = 0.0f32, since: f64 = 0.0 }
+/// A turn of the wheel stays with whom it began: a list that has come to its end does not hand it on to the page in the middle of the movement.
+@derive(Copy, Eq)
+enum Wheeling { Page, Widget(settings.pages.PlacementId) }
+
+/// What the owners are told beside the state: made by the turn when something of it is another, and lent to all of them.
+///
+/// `lists`: the rows for the menu of a widget that is open, one or none. `card`: that of the widget under the pointer. `is_welcome`, `plate`: what stands in the place of the page.
+struct Said {
+    laid: Laid = Laid {}
+    around: widget.family.Around = widget.family.Around {}
+    lists: Vec<app.menus.widgets.Lists> = []
+    listed_for: Option<ListedFor> = .None
+    lists_held: record.hour.Held = record.hour.Held { from: 1, until: 0 }
+    previews: Vec<app.dialogs.WidgetPreview> = []
+    shown_previews: Vec<dash.page.Preview> = []
+    card: Vec<dash.page.HoverCard> = []
+    dividers: Vec<app.bars.Divider> = []
+    chip: Vec<app.bars.AircraftChip> = []
+    /// Which open window of the game has no room on the map: words for the button of the full screen on the map's page, and those that stand under a widget with the map.
+    map_cut: Option<str> = .None
+    map_widget: Option<dash.page.MapWidget> = .None
+    /// What the desktop was told last of whether it hides the windows by itself when the user closes them, nothing before the first judgement, and by which state of the app that was judged. `closings`: how often he did, as far as it was heard; `outlived`:
+    /// behind how many of them the app has stayed.
+    goes_at_once: Option<bool> = .None
+    goes_judged: Option<u64> = .None
+    closings: u64 = 0
+    outlived: u64 = 0
+    resumed_at: u64 = 0
+    /// How many seconds a windowed close has waited for an in-flight save (`settings.app.FINISH_SECONDS`).
+    finish_waited: f64 = 0.0
+    knocks: app.agent.instance.Knocks = app.agent.instance.Knocks.none()
+    agent: Option<str> = .None
+    report: Option<str> = .None
+    uses: Vec<app.pages.Use> = []
+    inspected: Option<app.pages.Inspected> = .None
+    spotlight: Spotlight = Spotlight {}
+    plate: Vec<app.bars.Plate> = []
+    is_page_gliding: bool = false
+    map_tile: Option<draw.marks.Rect> = .None
+    /// The control of the map that has the keyboard, in points of the window.
+    map_ring: Option<draw.marks.Rect> = .None
+    brand: Option<draw.marks.ArtId> = .None
+    /// What the page's bar stands for, and how it is drawn.
+    page_way: Option<ui.controls.Way> = .None
+    page_bar: Option<app.bars.PageBar> = .None
+    upgrades: Vec<app.bars.Upgrading> = []
+    choosable: Vec<Choosable> = []
+    mod_notes: Vec<str> = []
+    /// The views that no recording can show here, and why.
+    unavailable: Vec<(settings.pages.ViewRef, str)> = []
+    /// Widgets of the list whose previews were drilled into, as they would be added.
+    drilled: Vec<settings.pages.Placement> = []
+    expand_keys: dash.page.ExpandKeys = dash.page.ExpandKeys {}
+    /// `App.changes` when what follows from the state was worked out.
+    at: Option<u64> = .None
+}
+/// The page as it is laid out in the window, kept until the state, the room or a widget that is held is another. `rects`: in pixels, before the page is scrolled.
+struct Laid {
+    changes: Option<u64> = .None
+    area: draw.marks.Rect = draw.marks.Rect {}
+    scale: f32 = 0.0f32
+    lifted: Option<settings.pages.Cell> = .None
+    width: u32 = 0
+    height: f32 = 0.0f32
+    page: str = ""
+    placements: Vec<settings.pages.Placement> = []
+    /// Where they lie on the page, and where they are drawn: another place while the page is laid out.
+    boxes: Vec<draw.marks.Rect> = []
+    rects: Vec<draw.marks.Rect> = []
+    offset: f32 = 0.0f32
+    spots: Vec<app.dialogs.Spot> = []
+    /// While the page is laid out its widgets glide to their places. `is_gliding`: one of them, the one that is held, or the bar beside the page is on its way.
+    glides: Vec<Glide> = []
+    is_gliding: bool = false
+}
+/// A widget on its way to its place while the page is laid out. `drawn`: where it was drawn last. `held`: where it lay when it was taken hold of. `is_raised`: stays above its neighbours from press until its release glide ends.
+struct Glide { id: settings.pages.PlacementId, from: draw.marks.Rect, to: draw.marks.Rect, drawn: draw.marks.Rect, since: f64, held: Option<draw.marks.Rect>, is_raised: bool = false }
+fn Ui.new() -> Ui {
+    Ui {
+        bars: app.bars.Bars.new(false), bar_menus: app.bars.BarMenus.new(), surfaces: app.menus.Surfaces.new(), menus: app.menus.Menus.new(), widget_menus: app.menus.widgets.WidgetMenus.new(), own_pages: app.pages.OwnPages.new()
+        dialogs: app.dialogs.Dialogs.new(), simulator: app.simulator.SimulatorPage.new(), edit: app.dialogs.EditLayout.new(), scrolls: app.bars.PageScrolls.new(), router: ui.route.Router.new(), spoken: ui.spoken.Page.new(), popped: PoppedUi.new()
+    }
+}
+
+/// The card with everything of the window that lies on it. `next`: the window's picture that `make_room` has waited for. `is_set_up`: the surface fits the window.
+linear struct Screen {
+    card: wgpu.Card
+    surface: Vec<wgpu.Surface>
+    ring: wgpu.Ring
+    frame: draw.Frame
+    store: draw.card.Store
+    picture: draw.card.Picture
+    drawing: draw.card.Drawing
+    format: wgpu.TextureFormat
+    size: window.Size
+    health: SurfaceHealth
+    next: Option<wgpu.Texture>
+    is_set_up: bool
+    is_vsync: bool
+    has_drawn: bool
+    is_awake: bool
+    last_sent: Option<wgpu.Sent> = .None
+    /// The last picture's way from here to the card and the window, for whoever measures (`App.tell_hand_over`).
+    handed: Option<HandOver> = .None
+    laps: sys.marks.Laps = sys.marks.Laps.none()
+    /// The picture of the full screen's controls, one or none.
+    apart: Vec<ControlsPicture>
+}
+
+/// From when to when, by the clock of the marks, and the cycles that this thread itself worked meanwhile: the rest of the time it waited for the driver or for another thread that was sending.
+@derive(Copy, Eq)
+struct HandOver { from: u64, to: u64, cycles: u64 }
+
+/// Running peak of process memory across a measurement step.
+@derive(Copy, Eq, Default)
+struct PeakMemory { private: u64 = 0, working: u64 = 0, private_working: u64 = 0 }
+fn PeakMemory.of(sample: sys.process.Memory) -> PeakMemory { PeakMemory { private: sample.private, working: sample.working_set, private_working: sample.private_working_set } }
+fn PeakMemory.with_sample(peak: PeakMemory, sample: sys.process.Memory) -> PeakMemory {
+    PeakMemory { private: std.num.max(peak.private, sample.private), working: std.num.max(peak.working, sample.working_set), private_working: std.num.max(peak.private_working, sample.private_working_set) }
+}
+fn PeakMemory.observe(mut peak: PeakMemory, sample: sys.process.Memory) { peak = peak.with_sample(sample) }
+
+/// One named stopwatch with the peak memory observed since it started.
+struct MeasureWatch { name: str, at: u64, peak: PeakMemory }
+
+/// One turn's visibility and completion reading during `until-pictured`.
+struct PicturedLook {
+    page: Option<str> = .None
+    hour: Option<i32> = .None
+    visible: Option<u64> = .None
+    pending: Option<u64> = .None
+    failed: Option<str> = .None
+}
+/// Outcome of advancing one turn of `until-pictured`.
+@derive(Copy, Eq)
+enum PicturedStep { Done, TimedOut, Failed, Yield, Continue }
+
+/// An in-flight `until-pictured` step that yielded across map rounds.
+struct ActiveMeasure {
+    name: str
+    start: u64
+    limit_ms: f64
+    frames: u64 = 0
+    first_frame_ms: Option<f64> = .None
+    done_ms: Option<f64> = .None
+    failed: Option<str> = .None
+    page: Option<str> = .None
+    hour: Option<i32> = .None
+    visible: Option<u64> = .None
+    pending: Option<u64> = .None
+    peak: PeakMemory = PeakMemory {}
+}
+fn ActiveMeasure.begin(name: str, start: u64, limit_s: f64, peak: PeakMemory) -> ActiveMeasure {
+    ActiveMeasure { name: name.clone(), start, limit_ms: limit_s * 1000.0, peak }
+}
+fn ActiveMeasure.advance(mut active: ActiveMeasure, now: u64, sample: sys.process.Memory, look: PicturedLook, leaves_round: bool) -> PicturedStep {
+    active.frames += 1
+    active.peak.observe(sample)
+    active.page = look.page.clone()
+    active.hour = look.hour
+    active.visible = look.visible
+    active.pending = look.pending
+    let elapsed = round_measure_ms(now.saturating_sub(active.start))
+    if look.failed is .Some(why) {
+        active.failed = .Some(why.clone())
+        return .Failed
+    }
+    if look.visible is .Some(count) && count > 0 {
+        if active.first_frame_ms is .None { active.first_frame_ms = .Some(elapsed) }
+        if look.pending == .Some(0) {
+            active.done_ms = .Some(elapsed)
+            return .Done
+        }
+    }
+    if elapsed > active.limit_ms { return .TimedOut }
+    if leaves_round { return .Yield }
+    .Continue
+}
+priv const DRAG_FRAME_NS: u64 = 16_666_667
+priv const DRAG_FRAME_MS: f64 = 1000.0 / 60.0
+fn round_measure_ms(ns: u64) -> f64 { (ns.to_f64() / 1e6 * 100.0).round() / 100.0 }
+fn measure_round_f64(value: f64) -> f64 { (value * 100.0).round() / 100.0 }
+fn measure_round_fine(value: f64) -> f64 { (value * 1000.0).round() / 1000.0 }
+/// Real-time 60 Hz frame pacer matching Rust `measure.rs:Pace`.
+@derive(Copy, Eq)
+struct DragPace { next: u64, last: u64 }
+fn DragPace.new(now: u64) -> DragPace { DragPace { next: now, last: now } }
+fn DragPace.step(mut pace: DragPace, after: u64) -> f64 {
+    let stepped = pace.next.saturating_add(DRAG_FRAME_NS)
+    pace.next = if stepped > after { stepped } else { after }
+    let dt = after.saturating_sub(pace.last).to_f64() / 1e9
+    pace.last = after
+    dt
+}
+fn DragPace.wait(mut pace: DragPace) -> f64 needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if pace.next > now {
+        let sleep_ms = ((pace.next - now + 999_999) / 1_000_000).to_i64()
+        if sleep_ms > 0 { std.sys.Clock.sleep(std.time.millis(sleep_ms)) }
+    }
+    pace.step(std.sys.Clock.now())
+}
+fn DragPace.wait_woken(mut pace: DragPace, inbox: Inbox) -> f64 needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if pace.next > now { let _ = inbox.wait(.Some((pace.next - now).to_f64() / 1e9)) }
+    let after = std.sys.Clock.now()
+    pace.next = after.saturating_add(DRAG_FRAME_NS)
+    let dt = after.saturating_sub(pace.last).to_f64() / 1e9
+    pace.last = after
+    dt
+}
+/// Wall and CPU clock snapshot matching Rust `measure.rs:Reading`.
+@derive(Copy, Eq)
+struct CpuReading { at: u64, app_ns: u64, frame_ns: u64 }
+fn CpuReading.now() -> CpuReading needs { std.sys.Clock, sys.process.Native } {
+    CpuReading { at: std.sys.Clock.now(), app_ns: sys.process.process_ns(), frame_ns: sys.process.thread_ns() }
+}
+fn CpuReading.since(end: CpuReading, start: CpuReading) -> std.json.Value {
+    let wall = round_measure_ms(end.at.saturating_sub(start.at))
+    let app = end.app_ns.saturating_sub(start.app_ns)
+    let frame = end.frame_ns.saturating_sub(start.frame_ns)
+    game.json.object([
+        ("wallMs", game.json.of_f64(wall)),
+        ("appCpuMs", game.json.of_f64(round_measure_ms(app))),
+        ("frameThreadCpuMs", game.json.of_f64(round_measure_ms(frame))),
+        ("poolCpuMs", .Null),
+        ("otherThreadsCpuMs", .Null),
+        ("machineBusyOthers", .Null),
+    ])
+}
+/// Per-frame dashboard work counters matching Rust `measure.rs:Work`.
+struct DragWork {
+    requests: Vec<f64> = []
+    rebuilt: Vec<f64> = []
+    patch_bytes: Vec<f64> = []
+    rows_projected: Vec<f64> = []
+    model_ms: Vec<f64> = []
+    build_ms: Vec<f64> = []
+    chart_lines: Vec<f64> = []
+    chart_points: Vec<f64> = []
+}
+fn DragWork.add(mut work: DragWork, requests: u64, rebuilt: u64, model_ms: f64, build_ms: f64) {
+    work.requests.push(requests.to_f64())
+    work.rebuilt.push(rebuilt.to_f64())
+    work.model_ms.push(model_ms)
+    work.build_ms.push(build_ms)
+}
+fn DragWork.to_json(work: DragWork) -> std.json.Value {
+    let lines: std.json.Value = if work.chart_lines.is_empty() { .Null } else { measure_spread(work.chart_lines) }
+    let points: std.json.Value = if work.chart_points.is_empty() { .Null } else { measure_spread(work.chart_points) }
+    game.json.object([
+        ("requestsPerFrame", measure_spread(work.requests)),
+        ("modelsRebuiltPerFrame", measure_spread(work.rebuilt)),
+        ("patchBytesPerFrame", measure_spread(work.patch_bytes)),
+        ("rowsProjectedPerFrame", measure_spread(work.rows_projected)),
+        ("modelMsPerFrame", measure_spread(work.model_ms)),
+        ("buildMsPerFrame", measure_spread(work.build_ms)),
+        ("chartLinesDrawn", move lines),
+        ("chartPointsDrawn", move points),
+    ])
+}
+/// Per-frame pass timings matching Rust `measure.rs:Passes`.
+struct DragPasses { frame_cpu_ms: Vec<f64> = [], answer_wait_ms: Vec<f64> = [], rows: Vec<std.json.Value> = [], reads: u32 = 0 }
+fn DragPasses.add(mut passes: DragPasses, frame_cpu_ms: f64, answer_wait_ms: Option<f64>) {
+    let cpu = measure_round_fine(frame_cpu_ms)
+    passes.frame_cpu_ms.push(cpu)
+    let wait_val: std.json.Value = if answer_wait_ms is .Some(v) {
+        let rounded = measure_round_fine(v)
+        passes.answer_wait_ms.push(rounded)
+        game.json.of_f64(rounded)
+    } else { .Null }
+    passes.rows.push(game.json.list([game.json.of_f64(cpu), move wait_val]))
+    if passes.reads < 2 { passes.reads = 2 }
+}
+fn DragPasses.to_json(passes: DragPasses) -> std.json.Value {
+    let rows: Vec<std.json.Value> = [row.clone() for row in passes.rows]
+    game.json.object([
+        ("rowColumns", game.json.list([game.json.of_text("frameCpuMs"), game.json.of_text("answerWaitWallMs")])),
+        ("rows", game.json.list(move rows)),
+        ("spread", game.json.object([
+            ("frameCpuMs", measure_spread(passes.frame_cpu_ms)),
+            ("answerWaitWallMs", measure_spread(passes.answer_wait_ms)),
+        ])),
+        ("clockReadsPerFrame", game.json.of_u64(passes.reads.to_u64())),
+    ])
+}
+fn measure_share(part: u64, whole: u64) -> std.json.Value {
+    if whole == 0 { .Null } else { game.json.of_f64((part.to_f64() / whole.to_f64() * 10_000.0).round() / 10_000.0) }
+}
+fn measure_percentile(sorted: [f64], share: f64) -> Option<f64> {
+    if sorted.is_empty() { return .None }
+    let raw = (share * sorted.len().to_f64()).ceil().to_u64()
+    let rank = std.num.min(std.num.max(raw, 1), sorted.len())
+    .Some(sorted[rank - 1])
+}
+fn measure_spread(values: [f64]) -> std.json.Value {
+    let sorted = values.to_vec()
+    sorted.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    let p50: std.json.Value = if measure_percentile(sorted, 0.5) is .Some(v) { game.json.of_f64(measure_round_f64(v)) } else { .Null }
+    let p95: std.json.Value = if measure_percentile(sorted, 0.95) is .Some(v) { game.json.of_f64(measure_round_f64(v)) } else { .Null }
+    let p99: std.json.Value = if measure_percentile(sorted, 0.99) is .Some(v) { game.json.of_f64(measure_round_f64(v)) } else { .Null }
+    let max_v: std.json.Value = if !sorted.is_empty() { game.json.of_f64(measure_round_f64(sorted[sorted.len() - 1])) } else { .Null }
+    game.json.object([("p50", p50), ("p95", p95), ("p99", p99), ("max", max_v)])
+}
+priv fn within_share(lags: [Option<u64>], limit: u64) -> std.json.Value {
+    let hit: u64 = 0
+    for own in lags {
+        if own is .Some(v) && v <= limit { hit += 1 }
+    }
+    measure_share(hit, lags.len())
+}
+fn measure_within(lags: [Option<u64>]) -> std.json.Value {
+    game.json.object([
+        ("0", within_share(lags, 0)),
+        ("1", within_share(lags, 1)),
+        ("2", within_share(lags, 2)),
+        ("3", within_share(lags, 3)),
+        ("5", within_share(lags, 5)),
+    ])
+}
+fn drag_hour_at(first: i32, last: i32, share: f64) -> i32 {
+    let clamped = if share < 0.0 { 0.0 } else if share > 1.0 { 1.0 } else { share }
+    first + ((last - first).to_f64() * clamped).round().to_i32()
+}
+fn drag_sweep_hours(first: i32, last: i32, raw_frames: u32, forward: bool) -> Vec<i32> {
+    let frames = std.num.max(raw_frames, 2)
+    let denom = (frames - 1).to_f64()
+    let out: Vec<i32> = []
+    for i in 0..frames {
+        let step = if forward { i } else { frames - 1 - i }
+        out.push(drag_hour_at(first, last, step.to_f64() / denom))
+    }
+    out
+}
+fn drag_sweeps_from(given: std.json.Value) -> Vec<u32> {
+    let out: Vec<u32> = []
+    match given.get_view("sweeps") {
+        .Some(.List { items }) => for i in 0..items.len() { if items[i].as_u64() is .Some(n) { out.push(n.to_u32()) } }
+        .None => out.push(24)
+        _ => {}
+    }
+    out
+}
+/// One visible widget (or map) sampled on a drag frame.
+struct DragWidgetRead { at: u64, title: str, view_name: str, is_settled: bool, shown_hour: Option<i32> }
+/// Per-widget lag totals across one drag sweep.
+struct DragLag { at: u64, title: str, view_name: str, frames: u64 = 0, exact: u64 = 0, lag_frames: u64 = 0, lag_hours: i32 = 0 }
+/// Accumulated frame, exactness and lag statistics for one directional drag sweep.
+struct DragSweepStats {
+    direction: str
+    frames: u32
+    widget_frames: u64 = 0
+    exact: u64 = 0
+    exact_moving: u64 = 0
+    moving_widget_frames: u64 = 0
+    blank: u64 = 0
+    unknown: u64 = 0
+    over_budget: u64 = 0
+    over_120hz: u64 = 0
+    cur_streak: u64 = 0
+    longest_streak: u64 = 0
+    seen: Vec<(i32, u64)> = []
+    distinct_shown: Vec<i32> = []
+    frame_ms: Vec<f64> = []
+    gpu_ms: Vec<f64> = []
+    lag_frames: Vec<f64> = []
+    lag_hours: Vec<f64> = []
+    lags: Vec<Option<u64>> = []
+    per: Vec<DragLag> = []
+    work: DragWork = DragWork {}
+    passes: DragPasses = DragPasses {}
+}
+fn DragSweepStats.new(direction: str, frames: u32) -> DragSweepStats { DragSweepStats { direction: direction.clone(), frames } }
+priv fn has_hour(hours: [i32], target: i32) -> bool {
+    for own in hours { if own == target { return true } }
+    false
+}
+priv fn seen_hour_at(seen: [(i32, u64)], hour: i32) -> Option<u64> {
+    for i in 0..seen.len() {
+        let rev = seen.len() - 1 - i
+        if seen[rev].0 == hour { return .Some(seen[rev].1) }
+    }
+    .None
+}
+priv fn drag_lag_slot(mut per: Vec<DragLag>, read: DragWidgetRead) -> u64 {
+    for i in 0..per.len() { if per[i].at == read.at { return i } }
+    per.push(DragLag { at: read.at, title: read.title.clone(), view_name: read.view_name.clone() })
+    per.len() - 1
+}
+fn DragSweepStats.record_frame(mut stats: DragSweepStats, index: u64, hour: i32, wall_ms: f64, reads: [DragWidgetRead]) {
+    stats.frame_ms.push(wall_ms)
+    if wall_ms > DRAG_FRAME_MS {
+        stats.over_budget += 1
+        stats.cur_streak += 1
+        if stats.cur_streak > stats.longest_streak { stats.longest_streak = stats.cur_streak }
+    } else {
+        stats.cur_streak = 0
+    }
+    if wall_ms > DRAG_FRAME_MS * 0.5 { stats.over_120hz += 1 }
+    stats.seen.push((hour, index))
+    for read in reads {
+        stats.widget_frames += 1
+        if index > 0 { stats.moving_widget_frames += 1 }
+        let slot = drag_lag_slot(mut stats.per, read)
+        stats.per[slot].frames += 1
+        if read.is_settled {
+            stats.exact += 1
+            if index > 0 {
+                stats.exact_moving += 1
+                if !has_hour(stats.distinct_shown, hour) { stats.distinct_shown.push(hour) }
+            }
+            stats.per[slot].exact += 1
+            stats.lags.push(.Some(0))
+            continue
+        }
+        let .Some(shown_h) = read.shown_hour else {
+            stats.blank += 1
+            stats.lags.push(.None)
+            continue
+        }
+        if index > 0 && !has_hour(stats.distinct_shown, shown_h) { stats.distinct_shown.push(shown_h) }
+        let behind = if hour >= shown_h { hour - shown_h } else { shown_h - hour }
+        stats.lag_hours.push(behind.to_f64())
+        if behind > stats.per[slot].lag_hours { stats.per[slot].lag_hours = behind }
+        if seen_hour_at(stats.seen, shown_h) is .Some(then_idx) {
+            let lf = index.saturating_sub(then_idx)
+            stats.lag_frames.push(lf.to_f64())
+            if lf > stats.per[slot].lag_frames { stats.per[slot].lag_frames = lf }
+            stats.lags.push(.Some(lf))
+        } else {
+            stats.unknown += 1
+            stats.lags.push(.None)
+        }
+    }
+}
+fn DragSweepStats.to_json(stats: DragSweepStats, first_h: i32, last_h: i32, settled_after_ms: Option<f64>, cpu: std.json.Value) -> std.json.Value {
+    let widgets_json: Vec<std.json.Value> = []
+    for w in stats.per {
+        widgets_json.push(game.json.object([
+            ("widget", game.json.object([("title", game.json.of_text(w.title.clone())), ("view", game.json.of_text(w.view_name.clone()))])),
+            ("exactShare", measure_share(w.exact, w.frames)),
+            ("maxLagFrames", game.json.of_u64(w.lag_frames)),
+            ("maxLagHours", game.json.of_i64(w.lag_hours.to_i64())),
+        ]))
+    }
+    let denom = (std.num.max(stats.frames, 2) - 1).to_f64()
+    game.json.object([
+        ("direction", game.json.of_text(stats.direction.clone())),
+        ("frames", game.json.of_u64(stats.frames.to_u64())),
+        ("hoursPerFrame", game.json.of_f64(measure_round_f64((last_h - first_h).to_f64() / denom))),
+        ("widgetFrames", game.json.of_u64(stats.widget_frames)),
+        ("exact", game.json.of_u64(stats.exact)),
+        ("exactShare", measure_share(stats.exact, stats.widget_frames)),
+        ("exactMoving", game.json.of_u64(stats.exact_moving)),
+        ("exactMovingShare", measure_share(stats.exact_moving, stats.moving_widget_frames)),
+        ("distinctShownHours", game.json.of_u64(stats.distinct_shown.len())),
+        ("framesOverBudget", game.json.of_u64(stats.over_budget)),
+        ("framesOver120Hz", game.json.of_u64(stats.over_120hz)),
+        ("longestDroppedStreak", game.json.of_u64(stats.longest_streak)),
+        ("withinFrames", measure_within(stats.lags)),
+        ("blank", game.json.of_u64(stats.blank)),
+        ("lagFrames", measure_spread(stats.lag_frames)),
+        ("lagFramesUnknown", game.json.of_u64(stats.unknown)),
+        ("lagHours", measure_spread(stats.lag_hours)),
+        ("presentMs", measure_spread(stats.frame_ms)),
+        ("gpuMs", measure_spread(stats.gpu_ms)),
+        ("work", stats.work.to_json()),
+        ("passes", stats.passes.to_json()),
+        ("widgets", game.json.list(move widgets_json)),
+        ("settledAfterMs", opt_f64(settled_after_ms)),
+        ("cpu", cpu.clone()),
+    ])
+}
+/// Top-level JSON entry for a `drag` step, matching Rust `measure.rs:drag` + `Session::insert`.
+fn drag_entry(page: Option<str>, all_exact: u64, all_frames: u64, move sweeps: Vec<std.json.Value>, sample: sys.process.Memory, peak: PeakMemory, held: Holds, open_readers: u64) -> std.json.Value {
+    game.json.object([
+        ("page", opt_text(page)),
+        ("exactShare", measure_share(all_exact, all_frames)),
+        ("widgetFrames", game.json.of_u64(all_frames)),
+        ("sweeps", game.json.list(move sweeps)),
+        ("memory", measure_memory_json(sample, peak, held, open_readers)),
+    ])
+}
+priv fn opt_text(value: Option<str>) -> std.json.Value { if value is .Some(own) { game.json.of_text(own) } else { .Null } }
+priv fn opt_i32(value: Option<i32>) -> std.json.Value { if value is .Some(own) { game.json.of_i64(own.to_i64()) } else { .Null } }
+priv fn opt_u64(value: Option<u64>) -> std.json.Value { if value is .Some(own) { game.json.of_u64(own) } else { .Null } }
+priv fn opt_f64(value: Option<f64>) -> std.json.Value { if value is .Some(own) { game.json.of_f64(own) } else { .Null } }
+
+/// Rust `measure.rs:memory` JSON shape for every recorded measurement entry.
+fn measure_memory_json(now: sys.process.Memory, peak: PeakMemory, held: Holds, open_readers: u64) -> std.json.Value {
+    let by_owner = [(owner.0.clone(), game.json.of_u64(owner.1)) for owner in held.by_owner]
+    let owners = game.json.object([
+        ("process", game.json.of_u64(held.process)),
+        ("card", game.json.of_u64(held.card)),
+        ("openReaders", game.json.of_u64(open_readers)),
+        ("byOwner", game.json.object(move by_owner)),
+    ])
+    game.json.object([
+        ("privateBytes", game.json.of_u64(now.private)),
+        ("workingSetBytes", game.json.of_u64(now.working_set)),
+        ("privateWorkingSetBytes", game.json.of_u64(now.private_working_set)),
+        ("peakPrivateBytes", game.json.of_u64(std.num.max(peak.private, now.private))),
+        ("peakWorkingSetBytes", game.json.of_u64(std.num.max(peak.working, now.working_set))),
+        ("peakPrivateWorkingSetBytes", game.json.of_u64(std.num.max(peak.private_working, now.private_working_set))),
+        ("processPeakPrivateBytes", game.json.of_u64(now.peak_private)),
+        ("atPeak", .Null),
+        ("owners", move owners),
+    ])
+}
+/// JSON entry for a finished or timed-out `until-pictured` step, matching Rust `measure.rs:until_pictured`.
+fn pictured_entry(active: ActiveMeasure, now: u64, sample: sys.process.Memory, held: Holds, open_readers: u64) -> std.json.Value {
+    let ms = active.done_ms ?? round_measure_ms(now.saturating_sub(active.start))
+    game.json.object([
+        ("done", game.json.of_bool(active.done_ms.is_some())),
+        ("failed", opt_text(active.failed.clone())),
+        ("firstFrameMs", opt_f64(active.first_frame_ms)),
+        ("picturedMs", opt_f64(active.done_ms)),
+        ("ms", game.json.of_f64(ms)),
+        ("frames", game.json.of_u64(active.frames)),
+        ("page", opt_text(active.page.clone())),
+        ("hour", opt_i32(active.hour)),
+        ("visible", opt_u64(active.visible)),
+        ("pending", opt_u64(active.pending)),
+        ("memory", measure_memory_json(sample, active.peak, held, open_readers)),
+    ])
+}
+/// Script stopwatches and recorded measurement entries for `measure`, `lap`, `until-pictured`, and `report`.
+struct MeasureBook { watches: Vec<MeasureWatch> = [], entries: Vec<(str, std.json.Value)> = [], active: Option<ActiveMeasure> = .None, is_timing_drag: bool = false, drag_model_ns: u64 = 0, drag_build_ns: u64 = 0 }
+fn MeasureBook.start_watch(mut book: MeasureBook, name: str, now: u64, sample: sys.process.Memory) {
+    book.watches.retain({ own => own.name != name })
+    book.watches.push(MeasureWatch { name: name.clone(), at: now, peak: PeakMemory.of(sample) })
+}
+fn MeasureBook.observe(mut book: MeasureBook, sample: sys.process.Memory) {
+    for i in 0..book.watches.len() { book.watches[i].peak = book.watches[i].peak.with_sample(sample) }
+}
+fn MeasureBook.take_watch(mut book: MeasureBook, name: str, now: u64, sample: sys.process.Memory) -> (u64, PeakMemory) {
+    if book.watches.find_index({ own => own.name == name }) is .Some(at) {
+        let own = book.watches.remove(at) catch { std.NotFound {} => return (now, PeakMemory.of(sample)) }
+        return (own.at, own.peak.with_sample(sample))
+    }
+    (now, PeakMemory.of(sample))
+}
+fn MeasureBook.record(mut book: MeasureBook, name: str, value: std.json.Value) {
+    book.entries.retain({ own => own.0 != name })
+    book.entries.push((name.clone(), value.clone()))
+}
+fn MeasureBook.step(mut book: MeasureBook, name: str, given: std.json.Value, now: u64, sample: sys.process.Memory, page: Option<str>, held: Holds, open_readers: u64) -> Option<std.json.Value> {
+    if name == "measure" {
+        let key = game.json.text_at(given, "name") ?? ""
+        book.start_watch(key, now, sample)
+        return .Some(.Null)
+    }
+    if name == "lap" {
+        let key = game.json.text_at(given, "name") ?? ""
+        let (start, peak) = book.take_watch(key, now, sample)
+        let ms = round_measure_ms(now.saturating_sub(start))
+        book.record(key, game.json.object([
+            ("ms", game.json.of_f64(ms)),
+            ("page", opt_text(page)),
+            ("memory", measure_memory_json(sample, peak, held, open_readers)),
+        ]))
+        return .Some(.Null)
+    }
+    if name == "report" {
+        if book.entries.is_empty() { return .Some(.Null) }
+        let steps = [(entry.0.clone(), entry.1.clone()) for entry in book.entries]
+        return .Some(game.json.object([("measure", game.json.of_u64(1)), ("steps", game.json.object(move steps))]))
+    }
+    .None
+}

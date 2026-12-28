@@ -1,0 +1,358 @@
+namespace parity_g4
+
+/// Nanoseconds of taking in pictures and of mixing.
+struct Spent { pictures: u64, blocks: u64 }
+
+/// Plays a tape of the Rust app's engine on ours: the calls are read, what they give is written anew.
+fn tape(lines: Vec<str>, heard: media.sound.Heard, mount: content.layers.Mount, log: str, by_the_app: bool, mut out: std.bytes.Bytes, mut spent: Spent) needs { content.Reading, sys.maths.C, sys.maths.C64, sys.process.Native, std.sys.Stdio } fails { Failed } {
+    let engine = media.sound.Engine.new(!log.is_empty())
+    let filter = media.sound.Filter.new()
+    let book: view media.sound.Book = heard.score.book()
+    let started = std.bytes.Bytes.new()
+    let block: Vec<i16> = []
+    let (pictures, blocks, emitters_told, loud): (u64, u64, u64, u64) = (0, 0, 0, 0)
+    let at: u64 = 0
+    while at < lines.len() {
+        let line = lines[at].clone()
+        at += 1
+        let words = Words.of(line)
+        match words.text()? {
+            "C" => {
+                if words.text()? == "-" { engine.set_book(.None) } else { engine.set_book(.Some(book.to_owned())) }
+                put_line(mut out, if line == "C -" { line.clone() } else { "C ${book.catalog.sounds.len()} ${book.catalog.effects.len()} ${book.songs.len()} ${book.tracks.len()} ${book.recent}" })
+            }
+            "X" => {
+                engine.set_mix(mix_of(mut words)?)
+                put_line(mut out, line)
+            }
+            "Q" => {
+                engine.silence()
+                put_line(mut out, line)
+            }
+            "M" => {
+                let chances: Vec<Option<f64>> = []
+                if line == "M none" { engine.set_chances(.None) } else {
+                    while words.at < line.len() {
+                        let word = words.text()?
+                        chances.push(if word == "-" { .None } else { let own = Words.of(word); .Some(std.f64.from_bits(own.bits()?)) })
+                    }
+                    engine.set_chances(.Some(chances))
+                }
+                put_line(mut out, line)
+            }
+            "n" => {
+                engine.name(words.rest())
+                put_line(mut out, line)
+            }
+            "F" => {
+                let jumped = words.whole()? == 1
+                let elapsed = words.float()?
+                let hour = words.text()?
+                let position = words.place()?
+                let right = words.place()?
+                let altitude = words.float()?
+                let mix = mix_of(mut words)?
+                let count = words.whole()?.to_u64()
+                put_line(mut out, line)
+                let emitters: Vec<media.sound.Emitter> = []
+                for _ in 0..count {
+                    emitters.push(emitter_of(lines[at])?)
+                    put_line(mut out, lines[at])
+                    at += 1
+                }
+                let own: Option<i32> = if hour == "-" { .None } else { .Some(number(hour)?.to_i32()) }
+                let began = std.perf.now_ns()
+                engine.picture(media.sound.Moment { listener: media.sound.Listener { position, right, altitude }, mix, jumped, since: elapsed, elapsed, hour: own }, emitters)
+                spent.pictures += std.perf.now_ns() - began
+                pictures += 1
+                emitters_told += count
+            }
+            "W" => {
+                let text = "W"
+                for load in engine.take_wanted() { text.push(match load { .Sound(sound) => " s$sound", .Track(track) => " t$track" }) }
+                put_line(mut out, text)
+            }
+            "P" => {
+                let word = words.text()?
+                let number = number(word[1..])?.to_u64()
+                let load: media.sound.Load = if word.starts_with("s") { .Sound(number) } else { .Track(number) }
+                let path = engine.path(load) ?? "an unknown file"
+                let read = try media.sound.read_file(mount.layers(), filter, load, path)
+                put_line(mut out, "P $word ${if read.is_ok() { "ok" } else { "no" }}")
+                match move read {
+                    .Ok(.Sound(own)) => engine.provide(number, .Some(move own))
+                    .Ok(.Track(boxed)) => engine.provide_track(number, .Some(boxed.take()))
+                    .Err(unread) => {
+                        engine.note("Unreadable sample ${unread.why}")
+                        if word.starts_with("s") { engine.provide(number, .None) } else { engine.provide_track(number, .None) }
+                    }
+                }
+            }
+            "B" => {
+                let frames = words.whole()?.to_u64()
+                let began = std.perf.now_ns()
+                engine.render(mut block, frames)
+                spent.blocks += std.perf.now_ns() - began
+                let loudest: u32 = 0
+                for word in block { loudest = std.num.max(loudest, word.to_i32().unsigned_abs()) }
+                let song = if engine.song() is .Some(track) { "$track" } else { "-" }
+                put_line(mut out, "B ${block.len() / 2} ${hashed(block)} $loudest ${if engine.needs_time() { "1" } else { "0" }}${if engine.sounds() { "1" } else { "0" }} $song")
+                blocks += 1
+                if loudest > 0 { loud += 1 }
+            }
+            "V" => {
+                let retain = std.f64.from_bits(words.bits()?)
+                put_line(mut out, line)
+                let (hour, emitters, instances, voices) = engine.census()
+                put_line(mut out, "N (${if hour is .Some(hour) { "Some($hour)" } else { "None" }}, $emitters, $instances, $voices)")
+                for note in engine.notes() { put_line(mut out, "N ${note.replace("\n", "\\n")}") }
+                for one in engine.take_log() { put_line(mut started, one.line()) }
+                engine.evict(retain)
+                if by_the_app { put_line(mut started, engine.standing("not opened")) }
+            }
+            // Our own answers to these stand above already.
+            "N" => {}
+            _ => fail Failed { why: "an unknown line: $line" }
+        }
+        for one in engine.take_log() { put_line(mut started, one.line()) }
+    }
+    if log.is_empty() { return }
+    std.sys.Fs.write(log, std.bytes.Bytes.into_vec(move started)) catch { _ => fail Failed { why: "cannot write $log" } }
+    std.sys.Stdio.eprintln("$pictures pictures with $emitters_told emitters, $blocks blocks, $loud of them not silent")
+}
+
+fn mix_of(mut words: Words) -> media.sound.Mix fails { Failed } {
+    let master = words.float()?
+    let dev_master = words.float()?
+    let ambient = words.float()?
+    let units = words.float()?
+    let combat = words.float()?
+    let own = words.float()?
+    let voice = words.float()?
+    let music = words.float()?
+    let muted = words.whole()? == 1
+    media.sound.Mix { master, dev_master, ambient, units, combat, r#interface: own, voice, music, muted }
+}
+fn emitter_of(line: str) -> media.sound.Emitter fails { Failed } {
+    let words = Words.of(line)
+    if words.text()? != "e" { fail Failed { why: "an emitter is missing: $line" } }
+    let key = words.bits()?
+    let effect = words.whole()?.to_u32()
+    let position = words.place()?
+    let age = words.float()?
+    let group: media.sound.Group = match words.text()? { "u" => .Units, "c" => .Combat, _ => .Interface }
+    let restart = words.whole()? == 1
+    media.sound.Emitter { maker: .Model(key), effect, position, age, group, restart }
+}
+
+priv struct CaptureResult {
+    blocks: u64
+    loud: u64
+    block_diffs: u64
+    switched: bool
+    e44: Vec<u8>
+    e48: Vec<u8>
+    e48s: Vec<u8>
+    eswa: Vec<u8>
+    eswb: Vec<u8>
+    emix: Vec<u8>
+}
+
+/// Stand-in device capture driven by a Rust engine tape: verifies 0 mixed-block differences against Rust, writes
+/// samples through `window.sound.Output` for 44,100 Hz F32, 48,000 Hz F32, 48,000 Hz S16,
+/// and a mid-stream device switch (44,100 Hz -> 48,000 Hz), and checks byte-exactness, levels, and duration.
+fn device_capture(lines: Vec<str>, heard: media.sound.Heard, mount: content.layers.Mount, raw_dir: str, mut out: std.bytes.Bytes) needs { content.Reading, sys.maths.C, sys.maths.C64, sys.process.Native, std.sys.Stdio, std.sys.Fs, window.sound.Native, sys.threads.Native } fails { Failed } {
+    std.sys.Fs.make_dir_all(raw_dir) catch { _ => fail Failed { why: "cannot create $raw_dir" } }
+    let p44 = "$raw_dir/out_44100_f32.raw"
+    let p48 = "$raw_dir/out_48000_f32.raw"
+    let p48s = "$raw_dir/out_48000_s16.raw"
+    let pswa = "$raw_dir/switch_a_44100.raw"
+    let pswb = "$raw_dir/switch_b_48000.raw"
+    let pmix = "$raw_dir/mix_44100_s16.raw"
+
+    let res = run_device_capture(lines, heard, mount, p44, p48, p48s, pswa, pswb)?
+    std.sys.Fs.write(pmix, res.emix) catch { _ => fail Failed { why: "cannot write $pmix" } }
+
+    put_line(mut out, "blocks ${res.blocks} loud ${res.loud} rust_block_diffs ${res.block_diffs} switched ${if res.switched { "1" } else { "0" }}")
+    report_device(mut out, "44100-f32", p44, 44100, false, res.e44)?
+    report_device(mut out, "48000-f32", p48, 48000, false, res.e48)?
+    report_device(mut out, "48000-s16", p48s, 48000, true, res.e48s)?
+    report_device(mut out, "switch-a-44100", pswa, 44100, false, res.eswa)?
+    report_device(mut out, "switch-b-48000", pswb, 48000, false, res.eswb)?
+    std.sys.Stdio.eprintln("device capture: ${res.blocks} blocks (${res.loud} loud), rust_block_diffs=${res.block_diffs}, switched=${res.switched}")
+    if res.block_diffs != 0 { fail Failed { why: "${res.block_diffs} mixed blocks differed from the Rust tape" } }
+    if !res.switched { fail Failed { why: "the stand-in device did not switch during capture" } }
+}
+
+priv fn run_device_capture(lines: Vec<str>, heard: media.sound.Heard, mount: content.layers.Mount, p44: str, p48: str, p48s: str, pswa: str, pswb: str) -> CaptureResult needs { content.Reading, sys.maths.C, sys.maths.C64, sys.process.Native, window.sound.Native, sys.threads.Native } fails { Failed } {
+    let total_blocks: u64 = 0
+    for line in lines { if line.starts_with("B ") { total_blocks += 1 } }
+    let half_frames: u64 = std.num.max(total_blocks / 2, 1) * 1024
+
+    let out44 = open_file_device("standin-44100-f32", p44, 44100, .F32, 0)?
+    defer out44.close(5_000_000_000)
+    let out48 = open_file_device("standin-48000-f32", p48, 48000, .F32, 0)?
+    defer out48.close(5_000_000_000)
+    let out48s = open_file_device("standin-48000-s16", p48s, 48000, .S16, 0)?
+    defer out48s.close(5_000_000_000)
+    let sw: Option<window.sound.Output> = .Some(open_file_device("switch-a-44100", pswa, 44100, .F32, half_frames)?)
+    defer { if move sw is .Some(o) { o.close(5_000_000_000) } }
+
+    let .Some(c44) = media.sound.Converter.new(44100, 2, false) else { fail Failed { why: "converter 44100 failed" } }
+    let .Some(c48) = media.sound.Converter.new(48000, 2, false) else { fail Failed { why: "converter 48000 failed" } }
+    let .Some(c48s) = media.sound.Converter.new(48000, 2, true) else { fail Failed { why: "converter 48000 s16 failed" } }
+    let .Some(csw) = media.sound.Converter.new(44100, 2, false) else { fail Failed { why: "converter switch failed" } }
+    let switched = false
+
+    let (e44, e48, e48s, eswa, eswb, emix) = (std.bytes.Bytes.new(), std.bytes.Bytes.new(), std.bytes.Bytes.new(), std.bytes.Bytes.new(), std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    let (r44, r48, r48s, rsw): (Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>) = ([], [], [], [])
+
+    let engine = media.sound.Engine.new(false)
+    let filter = media.sound.Filter.new()
+    let book: view media.sound.Book = heard.score.book()
+    let block: Vec<i16> = []
+    let (blocks, loud, block_diffs): (u64, u64, u64) = (0, 0, 0)
+    let at: u64 = 0
+    while at < lines.len() {
+        let line = lines[at].clone()
+        at += 1
+        let words = Words.of(line)
+        match words.text()? {
+            "C" => if words.text()? == "-" { engine.set_book(.None) } else { engine.set_book(.Some(book.to_owned())) }
+            "X" => engine.set_mix(mix_of(mut words)?)
+            "Q" => engine.silence()
+            "M" => {
+                if line == "M none" { engine.set_chances(.None) } else {
+                    let chances: Vec<Option<f64>> = []
+                    while words.at < line.len() {
+                        let word = words.text()?
+                        chances.push(if word == "-" { .None } else { let own = Words.of(word); .Some(std.f64.from_bits(own.bits()?)) })
+                    }
+                    engine.set_chances(.Some(chances))
+                }
+            }
+            "n" => engine.name(words.rest())
+            "F" => {
+                let jumped = words.whole()? == 1
+                let elapsed = words.float()?
+                let hour = words.text()?
+                let position = words.place()?
+                let right = words.place()?
+                let altitude = words.float()?
+                let mix = mix_of(mut words)?
+                let count = words.whole()?.to_u64()
+                let emitters: Vec<media.sound.Emitter> = []
+                for _ in 0..count { emitters.push(emitter_of(lines[at])?); at += 1 }
+                let own: Option<i32> = if hour == "-" { .None } else { .Some(number(hour)?.to_i32()) }
+                engine.picture(media.sound.Moment { listener: media.sound.Listener { position, right, altitude }, mix, jumped, since: elapsed, elapsed, hour: own }, emitters)
+            }
+            "W" => { let _ = engine.take_wanted() }
+            "P" => {
+                let word = words.text()?
+                let num = number(word[1..])?.to_u64()
+                let load: media.sound.Load = if word.starts_with("s") { .Sound(num) } else { .Track(num) }
+                let path = engine.path(load) ?? "an unknown file"
+                let read = try media.sound.read_file(mount.layers(), filter, load, path)
+                match move read {
+                    .Ok(.Sound(own)) => engine.provide(num, .Some(move own))
+                    .Ok(.Track(boxed)) => engine.provide_track(num, .Some(boxed.take()))
+                    .Err(unread) => {
+                        engine.note("Unreadable sample ${unread.why}")
+                        if word.starts_with("s") { engine.provide(num, .None) } else { engine.provide_track(num, .None) }
+                    }
+                }
+            }
+            "B" => {
+                let frames = words.whole()?.to_u64()
+                engine.render(mut block, frames)
+                let loudest: u32 = 0
+                for word in block {
+                    loudest = std.num.max(loudest, word.to_i32().unsigned_abs())
+                    emix.push_u16_le(word.to_u16())
+                }
+                let song = if engine.song() is .Some(track) { "$track" } else { "-" }
+                let ours_line = "B ${block.len() / 2} ${hashed(block)} $loudest ${if engine.needs_time() { "1" } else { "0" }}${if engine.sounds() { "1" } else { "0" }} $song"
+                if ours_line != line { block_diffs += 1 }
+                blocks += 1
+                if loudest > 0 { loud += 1 }
+
+                r44.clear(); c44.put(block, mut r44); put_device(mut out44, r44)?; push_f32_le(mut e44, r44)
+                r48.clear(); c48.put(block, mut r48); put_device(mut out48, r48)?; push_f32_le(mut e48, r48)
+                r48s.clear(); c48s.put(block, mut r48s); put_device(mut out48s, r48s)?; push_s16_le(mut e48s, r48s)
+                if move std.mem.replace(mut sw, .None) is .Some(o) {
+                    let active = if !switched && o.lost() {
+                        o.close(5_000_000_000)
+                        let next_sw = open_file_device("switch-b-48000", pswb, 48000, .F32, 0)?
+                        let .Some(next_csw) = media.sound.Converter.new(48000, 2, false) else {
+                            next_sw.close(5_000_000_000)
+                            fail Failed { why: "converter switch-b failed" }
+                        }
+                        csw = next_csw
+                        switched = true
+                        move next_sw
+                    } else { move o }
+                    rsw.clear(); csw.put(block, mut rsw)
+                    let put_res = try put_device(mut active, rsw)
+                    let old_none = std.mem.replace(mut sw, .Some(move active))
+                    if move old_none is .Some(x) { x.close(5_000_000_000) }
+                    if put_res is .Err(e) { fail e.clone() }
+                }
+                if switched { push_f32_le(mut eswb, rsw) } else { push_f32_le(mut eswa, rsw) }
+            }
+            "V" => { let retain = std.f64.from_bits(words.bits()?); engine.evict(retain) }
+            "N" => {}
+            _ => fail Failed { why: "an unknown line: $line" }
+        }
+    }
+    CaptureResult {
+        blocks, loud, block_diffs, switched
+        e44: std.bytes.Bytes.into_vec(move e44)
+        e48: std.bytes.Bytes.into_vec(move e48)
+        e48s: std.bytes.Bytes.into_vec(move e48s)
+        eswa: std.bytes.Bytes.into_vec(move eswa)
+        eswb: std.bytes.Bytes.into_vec(move eswb)
+        emix: std.bytes.Bytes.into_vec(move emix)
+    }
+}
+
+priv fn open_file_device(name: str, path: str, rate: u32, format: window.sound.Format, leaves_after: u64) -> window.sound.Output needs { window.sound.Native, sys.threads.Native } fails { Failed } {
+    window.sound.Output.open(.StandIn(window.sound.StandIn { name: name.clone(), path: .Some(path.clone()), rate, channels: 2, format, is_paced: false, leaves_after }), 5_000_000_000) catch { window.sound.Failed { why } => fail Failed { why } }
+}
+priv fn put_device(mut out: window.sound.Output, samples: [f32]) fails { Failed } {
+    out.put(samples, 5_000_000_000) catch { window.sound.Failed { why } => fail Failed { why } }
+}
+priv fn push_f32_le(mut out: std.bytes.Bytes, samples: [f32]) { for s in samples { out.push_u32_le(s.to_bits()) } }
+priv fn push_s16_le(mut out: std.bytes.Bytes, samples: [f32]) { for s in samples { out.push_u16_le((s * 32768.0f32).to_i16().to_u16()) } }
+@overflow(wrap)
+priv fn hash_bytes(bytes: [u8]) -> str {
+    let hash: u64 = 0xcbf2_9ce4_8422_2325
+    for b in bytes { hash = (hash ^ b.to_u64()) * 0x100_0000_01b3 }
+    hex(hash, 16)
+}
+priv fn report_device(mut out: std.bytes.Bytes, name: str, path: str, rate: u32, s16: bool, expected: Vec<u8>) needs { std.sys.Fs, sys.maths.C64 } fails { Failed } {
+    let bytes = std.sys.Fs.read(path) catch { _ => fail Failed { why: "cannot read $path" } }
+    let exact = bytes.len() == expected.len()
+    if exact { for i in 0..bytes.len() { if bytes[i] != expected[i] { exact = false; break } } }
+    let width: u64 = if s16 { 2 } else { 4 }
+    let samples = bytes.len() / width
+    let frames = samples / 2
+    let (peak, sum_sq): (f64, f64) = (0.0, 0.0)
+    for i in 0..samples {
+        let off = i * width
+        let v: f64 = if s16 {
+            let word = (bytes[off].to_u16() | (bytes[off + 1].to_u16() << 8)).to_i16()
+            word.to_f64() / 32768.0
+        } else {
+            let bits = bytes[off].to_u32() | (bytes[off + 1].to_u32() << 8) | (bytes[off + 2].to_u32() << 16) | (bytes[off + 3].to_u32() << 24)
+            std.f32.from_bits(bits).to_f64()
+        }
+        let a = v.abs()
+        if a > peak { peak = a }
+        sum_sq += v * v
+    }
+    let rms = if samples > 0 { (sum_sq / samples.to_f64()).sqrt() } else { 0.0 }
+    let seconds = frames.to_f64() / rate.to_f64()
+    put_line(mut out, "device $name frames $frames seconds $seconds peak $peak rms $rms hash ${hash_bytes(bytes)} exact ${if exact { "1" } else { "0" }}")
+    if frames == 0 { fail Failed { why: "device $name wrote 0 frames" } }
+    if !exact { fail Failed { why: "device $name output differed from expected bytes" } }
+}

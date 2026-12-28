@@ -1,0 +1,267 @@
+/// What divisions are equipped with, by type and design and by template. The recorder has counted already; here it is put into rows.
+///
+/// The times named here are what a call may cost, not measurements.
+namespace facts.land
+
+const COUNT_UNKNOWN: facts.kit.Field = facts.kit.DIVISION_EQUIPMENT_COUNTS.field("unknown")
+const COUNT_UNRESOLVED: facts.kit.Field = facts.kit.DIVISION_EQUIPMENT_COUNTS.field("unresolved")
+const COUNT_STOCK_HOUR: facts.kit.Field = facts.kit.DIVISION_EQUIPMENT_COUNTS.field("stock_hour")
+const TYPE_HELD: facts.kit.Field = facts.kit.DIVISION_EQUIPMENT_BY_TYPE.field("held")
+const TYPE_NEEDED: facts.kit.Field = facts.kit.DIVISION_EQUIPMENT_BY_TYPE.field("needed")
+const TYPE_FILLED: facts.kit.Field = facts.kit.DIVISION_EQUIPMENT_BY_TYPE.field("filled")
+const TYPE_MISSING: facts.kit.Field = facts.kit.DIVISION_EQUIPMENT_BY_TYPE.field("missing")
+const TYPE_SHORT: facts.kit.Field = facts.kit.DIVISION_EQUIPMENT_BY_TYPE.field("short")
+const TYPE_STOCK: facts.kit.Field = facts.kit.DIVISION_EQUIPMENT_BY_TYPE.field("stock")
+const DESIGN_HELD: facts.kit.Field = facts.kit.DIVISION_EQUIPMENT_BY_DESIGN.field("held")
+const OF_DIVISIONS: facts.kit.Field = facts.kit.DIVISION_EQUIPMENT_BY_TEMPLATE.field("divisions")
+const OF_UNKNOWN: facts.kit.Field = facts.kit.DIVISION_EQUIPMENT_BY_TEMPLATE.field("unknown")
+const OF_SHORT: facts.kit.Field = facts.kit.DIVISION_EQUIPMENT_BY_TEMPLATE.field("types_short")
+const OF_MANPOWER: facts.kit.Field = facts.kit.DIVISION_EQUIPMENT_BY_TEMPLATE.field("manpower")
+const OF_REQUIRED: facts.kit.Field = facts.kit.DIVISION_EQUIPMENT_BY_TEMPLATE.field("required")
+const OF_HP: facts.kit.Field = facts.kit.DIVISION_EQUIPMENT_BY_TEMPLATE.field("hp")
+const OF_HP_MAX: facts.kit.Field = facts.kit.DIVISION_EQUIPMENT_BY_TEMPLATE.field("hp_max")
+const OF_NEEDED: facts.kit.Field = facts.kit.DIVISION_EQUIPMENT_BY_TEMPLATE.field("needed")
+const OF_HELD: facts.kit.Field = facts.kit.DIVISION_EQUIPMENT_BY_TEMPLATE.field("held")
+const OF_NEED_MISSING: facts.kit.Field = facts.kit.DIVISION_EQUIPMENT_BY_TEMPLATE.field("need_missing")
+
+const UNRESOLVED_DIVISION: str = "A division's country is not known at this hour, so this country's counts may miss its divisions"
+priv const NOT_NEEDED: str = "Need not recorded"
+priv const NO_UNREAD: str = "Divisions whose equipment was not read were not counted"
+priv const ON_TYPE: str = "Shown on the equipment type"
+
+const OWNER_SIDE: u8 = record.tables.derived.DivisionEquipmentCountRow.OWNER
+const HOST_SIDE: u8 = record.tables.derived.DivisionEquipmentCountRow.HOST
+/// The key of a country's counts, for one of the two sides that its divisions may be counted for.
+fn count_key(slot: u32, side: u8) -> u64 { (slot.to_u64() << 8) | side.to_u64() }
+
+/// Why counts of a country are not all: some of its divisions were not read. Nothing when they are.
+fn coverage(unread: Option<i64>) -> Option<str> {
+    let .Some(count) = unread else { return .Some("Divisions not recorded") }
+    if count == 0 { .None } else { .Some("${value.format.counted(count, "division", "divisions")} not recorded") }
+}
+
+/// What the key of a row of the recorder says: whose, for which side, of which type and which design.
+@derive(Copy, Eq)
+priv struct Counted { slot: u32, side: u8, archetype: Option<u32>, variant: Option<u32> }
+priv fn type_row(key: record.file.Key) -> Counted {
+    Counted { slot: ((key.high << 23) | (key.low >> 41)).to_u32(), side: (key.low >> 33).to_u8(), archetype: if (key.low >> 32) & 1 == 1 { .Some(key.low.to_u32()) } else { .None }, variant: .None }
+}
+priv fn design_row(key: record.file.Key) -> Counted {
+    let archetype: Option<u32> = if (key.high >> 1) & 1 == 1 { .Some(((key.high << 31) | (key.low >> 33)).to_u32()) } else { .None }
+    Counted { slot: (key.high >> 10).to_u32(), side: (key.high >> 2).to_u8(), archetype, variant: if (key.low >> 32) & 1 == 1 { .Some(key.low.to_u32()) } else { .None } }
+}
+/// By slot and then by type, those without a type first, as the recorder's keys are.
+priv fn Counted.group(own: Counted) -> (u32, u64) { (own.slot, if own.archetype is .Some(token) { token.to_u64() + 1 } else { 0 }) }
+
+priv const TYPE_DECIMALS: [u8; 8] = [0, 0, 0, 5, 0, 0, 0, 0]
+priv const TYPE_IDS: u64 = 4
+const PLACED_DESK: [facts.shared.DeskPart; 2] = [.Holding, .Vacant]
+const DESIGNS_DESK: [facts.shared.DeskPart; 3] = [.Holding, .Vacant, .Designs]
+
+priv fn equipment_refused(tables: facts.kit.Tables, desk: facts.shared.Desk, second: facts.kit.Table) -> Option<value.missing.Missing> {
+    if desk.holding().refused is .Some(why) { return .Some(why.clone()) }
+    for table in [facts.kit.DIVISION_EQUIPMENT_COUNTS, second.clone()] { if !tables.at(table).complete() { return .Some(tables.at(table).stand.refused("Division equipment was")) } }
+    .None
+}
+
+/// `land.division-equipment`: what the divisions of a country hold and need, a row for each type and below it one for each design. The
+/// slot is the upper half of `RowKey.high`, the type the lower one. `low` is 0 on the row of the type, 1 for a design that is not known,
+/// and else two more than the design's number.
+///
+/// The recorder has counted already: about 0.1 ms for all countries.
+pub fn division_equipment(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, which: facts.kit.Which) -> facts.kit.Answer {
+    if equipment_refused(tables, desk, facts.kit.DIVISION_EQUIPMENT_BY_TYPE) is .Some(why) { return facts.kit.Answer.refused(at, TYPE_DECIMALS, why) }
+    let answer = facts.kit.Answer.new(at, TYPE_DECIMALS)
+    let types: view facts.kit.TableAt = tables.at(facts.kit.DIVISION_EQUIPMENT_BY_TYPE)
+    let designs: view facts.kit.TableAt = tables.at(facts.kit.DIVISION_EQUIPMENT_BY_DESIGN)
+    let counts: view facts.kit.TableAt = tables.at(facts.kit.DIVISION_EQUIPMENT_COUNTS)
+    let designs_missing: facts.kit.NameId = .Nothing
+    if !designs.complete() { designs_missing = .Said(answer.say(.NotRecorded, value.Reason.of(designs.stand.refused("Designs held were").why))) }
+    let (type_rows, design_rows) = (types.rows(), designs.rows())
+    let nowhere: Vec<u32> = []
+    let next: u64 = 0
+    let country: Option<Country> = .None
+    for row in type_rows {
+        let own = type_row(types.key(row))
+        if own.side != OWNER_SIDE { continue }
+        // Designs of a type that has no row of its own are passed over, as in the Rust app.
+        while next < design_rows.len() && comes_before(design_row(designs.key(design_rows[next])), own, designs.complete(), desk, mut nowhere) { next += 1 }
+        if country is .None || (country is .Some(held) && held.slot != own.slot) { country = .Some(Country.of(counts, desk, own.slot)) }
+        let .Some(held) = country else { continue }
+        if !held.stands { note_slot(own.slot, mut nowhere); continue }
+        if !which.takes_country(own.slot) { continue }
+        put_type(types, row, own, held, designs_missing, mut answer)
+        if !designs.complete() { continue }
+        while next < design_rows.len() {
+            let of = design_row(designs.key(design_rows[next]))
+            if of.side != OWNER_SIDE || of.group() != own.group() { break }
+            put_design(own, of, designs.number(DESIGN_HELD, design_rows[next]), mut answer)
+            next += 1
+        }
+    }
+    while next < design_rows.len() {
+        let of = design_row(designs.key(design_rows[next]))
+        if of.side == OWNER_SIDE && !desk.shows(of.slot) { note_slot(of.slot, mut nowhere) }
+        next += 1
+    }
+    answer.population.unplaced = nowhere.len().to_u32()
+    if !nowhere.is_empty() { answer.population.refused = .Some(value.Reason.of("Some countries' division equipment is not listed because the countries are not known at this hour")) }
+    answer
+}
+priv fn note_slot(slot: u32, mut slots: Vec<u32>) { if !slots.contains(slot) { slots.push(slot) } }
+/// Whether a row of designs stands before the group of a type. Its country is noted when it does not stand anywhere; that of the type
+/// itself is looked at once, by the caller.
+priv fn comes_before(design: Counted, of: Counted, listed: bool, desk: facts.shared.Desk, mut nowhere: Vec<u32>) -> bool {
+    if design.side == OWNER_SIDE && design.slot != of.slot && !desk.shows(design.slot) { note_slot(design.slot, mut nowhere) }
+    if !listed || design.slot != of.slot { return !listed || design.slot < of.slot }
+    if design.side != OWNER_SIDE { return design.side < OWNER_SIDE }
+    design.group().1 < of.group().1
+}
+
+/// What is the same for all rows of a country: how many of its divisions were not read, and when its stockpile was.
+priv struct Country { slot: u32, stands: bool, unread: Option<i64>, why: Option<str>, stock_hour: Option<i64> }
+priv fn Country.of(counts: facts.kit.TableAt, desk: facts.shared.Desk, slot: u32) -> Country {
+    let row = counts.find(0, count_key(slot, OWNER_SIDE))
+    let unread: Option<i64> = if row is .Some(own) { counts.number(COUNT_UNKNOWN, own) } else { .Some(0) }
+    Country { slot, stands: desk.shows(slot), unread, why: why_partly(unread, unresolved_in(counts, slot, OWNER_SIDE)), stock_hour: if row is .Some(own) { counts.number(COUNT_STOCK_HOUR, own) } else { .None } }
+}
+/// Whether some division could not be given to a country, so that this one's counts may miss it.
+fn unresolved_in(counts: facts.kit.TableAt, slot: u32, side: u8) -> bool { if counts.find(0, count_key(slot, side)) is .Some(row) { (counts.number(COUNT_UNRESOLVED, row) ?? 0) != 0 } else { false } }
+priv fn why_partly(unread: Option<i64>, unresolved: bool) -> Option<str> {
+    if coverage(unread) is .Some(why) { return .Some(why) }
+    if unresolved { .Some(UNRESOLVED_DIVISION) } else { .None }
+}
+priv fn type_part(archetype: Option<u32>) -> u64 { if archetype is .Some(token) { token.to_u64() } else { 0 } }
+priv fn type_id(archetype: Option<u32>) -> facts.kit.NameId { if archetype is .Some(token) { .Number(token.to_u64()) } else { .Nothing } }
+
+priv fn put_type(types: facts.kit.TableAt, row: u32, own: Counted, held: Country, designs_missing: facts.kit.NameId, mut answer: facts.kit.Answer) {
+    let (needed, filled) = (types.number(TYPE_NEEDED, row), types.number(TYPE_FILLED, row))
+    let fill = if filled is .Some(_) && needed == .Some(0) { not_for("Nothing of this type is needed, so it has no fill") } else { share(filled, needed, unknown_label("Fill not recorded")) }
+    let short = if needed is .Some(_) { figure_or(types.number(TYPE_SHORT, row), unknown("Divisions short not recorded")) } else { unknown_label(NOT_NEEDED) }
+    answer.keys.push(facts.kit.RowKey { high: (own.slot.to_u64() << 32) | type_part(own.archetype), low: 0 })
+    answer.push(0, pieces(types.number(TYPE_HELD, row), unknown("Holdings were not recorded")))
+    answer.push(1, partly(pieces(needed, unknown_label(NOT_NEEDED)), held.why))
+    answer.push(2, partly(pieces_short(types.number(TYPE_MISSING, row), unknown_label("Shortfall not recorded")), held.why))
+    answer.push(3, partly(fill, held.why))
+    answer.push(4, partly(short, held.why))
+    answer.push(5, figure_or(held.unread, unknown(NO_UNREAD)))
+    answer.push(6, pieces(types.number(TYPE_STOCK, row), unknown("The stockpile of the type was not recorded")))
+    answer.push(7, figure_or(held.stock_hour, unknown("When the stockpile was read was not recorded")))
+    for id in [facts.kit.NameId.Number(own.slot.to_u64()), type_id(own.archetype), .Nothing, designs_missing] { answer.ids.push(id) }
+}
+priv fn put_design(own: Counted, of: Counted, held: Option<i64>, mut answer: facts.kit.Answer) {
+    let low: u64 = if of.variant is .Some(id) { id.to_u64() + 2 } else { 1 }
+    answer.keys.push(facts.kit.RowKey { high: (own.slot.to_u64() << 32) | type_part(own.archetype), low })
+    answer.push(0, pieces(held, unknown("Holdings were not recorded")))
+    for column in 1..8u64 { answer.push(column, not_for(ON_TYPE)) }
+    for id in [facts.kit.NameId.Number(own.slot.to_u64()), type_id(own.archetype), .Number(low - 1), .Nothing] { answer.ids.push(id) }
+}
+pub fn division_equipment_reads() -> Vec<facts.kit.Field> {
+    all_of([facts.shared.desk_reads(PLACED_DESK), [COUNT_UNKNOWN, COUNT_UNRESOLVED, COUNT_STOCK_HOUR, TYPE_HELD, TYPE_NEEDED, TYPE_FILLED, TYPE_MISSING, TYPE_SHORT, TYPE_STOCK, DESIGN_HELD]])
+}
+pub fn division_equipment_name_reads() -> Vec<facts.kit.Field> { facts.shared.desk_reads(DESIGNS_DESK) }
+
+/// Four texts: the country, the type above a design, the name, and why the designs are not told; the picture of the type or the design.
+pub fn division_equipment_names(tables: facts.kit.Tables, desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.of(4, 1)
+    for row in rows {
+        let at = row.to_u64() * TYPE_IDS
+        let slot = number_at(answer, at).to_u32()
+        let archetype: Option<u32> = if is_number_at(answer, at + 1) { .Some(number_at(answer, at + 1).to_u32()) } else { .None }
+        facts.shared.name_country(desk, .Some(slot), answer.at.hour, tag_spots(0, .None), mut names)
+        if is_number_at(answer, at + 2) {
+            names.texts[1].push(.Some(plain(type_key(slot, archetype))))
+            names.texts[3].push(.None)
+            let variant = number_at(answer, at + 2)
+            if variant == 0 {
+                names.texts[2].push(.Some(absent("A pool entry names no equipment design")))
+                names.arts[0].push(.None)
+                continue
+            }
+            let design = desk.designs().design(tables, desk.holding(), ((variant - 1) << 32) | record.tables.domains.economy.COMBAT_LOG_VARIANT_TYPE.to_u64())
+            names.texts[2].push(.Some(design.name))
+            names.arts[0].push(.Some(design.art))
+            continue
+        }
+        names.texts[1].push(.None)
+        names.texts[3].push(.Some(if said_at(answer, at + 3) is .Some(why) { absent(why) } else { inapplicable("The type's designs are the rows beneath it") }))
+        put_type_look(tables, archetype, tag_in(desk, slot), mut names)
+    }
+    names
+}
+priv fn put_type_look(tables: facts.kit.Tables, archetype: Option<u32>, tag: Option<str>, mut names: facts.kit.Names) needs { facts.kit.Content } {
+    let .Some(token) = archetype else {
+        names.texts[2].push(.Some(plain("Unclassified Equipment")))
+        names.arts[0].push(.None)
+        return
+    }
+    let .Ok(key) = template_word(tables, token) else {
+        names.texts[2].push(.Some(absent("This equipment type's name is not known")))
+        names.arts[0].push(.None)
+        return
+    }
+    let called = facts.kit.text_of(key)
+    let short: str = if called.measured() is .Some(text) { text.text().to_owned() } else { key.clone() }
+    names.texts[2].push(.Some(called))
+    names.arts[0].push(.Some(facts.shared.equipment_type(key, tag, short)))
+}
+priv fn type_key(slot: u32, archetype: Option<u32>) -> str { if archetype is .Some(token) { "s$slot/t$token" } else { "s$slot/unclassified" } }
+/// `s12/t1204`, `s12/unclassified`, `s12/t1204/v4010`, and `s12/t1204/vnone` for one whose design is not known.
+pub fn division_equipment_key(answer: facts.kit.Answer, row: u64) -> str {
+    let at = row * TYPE_IDS
+    let parent = type_key(number_at(answer, at).to_u32(), if is_number_at(answer, at + 1) { .Some(number_at(answer, at + 1).to_u32()) } else { .None })
+    if !is_number_at(answer, at + 2) { return parent }
+    let variant = number_at(answer, at + 2)
+    if variant == 0 { "$parent/vnone" } else { "$parent/v${variant - 1}" }
+}
+
+priv const OF_TEMPLATE_DECIMALS: [u8; 6] = [0, 5, 5, 5, 0, 0]
+/// `land.template-equipment`: the same summed up by template, keyed by the slot and the template.
+pub fn template_equipment(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, which: facts.kit.Which) -> facts.kit.Answer {
+    if equipment_refused(tables, desk, facts.kit.DIVISION_EQUIPMENT_BY_TEMPLATE) is .Some(why) { return facts.kit.Answer.refused(at, OF_TEMPLATE_DECIMALS, why) }
+    let answer = facts.kit.Answer.new(at, OF_TEMPLATE_DECIMALS)
+    let table: view facts.kit.TableAt = tables.at(facts.kit.DIVISION_EQUIPMENT_BY_TEMPLATE)
+    let counts: view facts.kit.TableAt = tables.at(facts.kit.DIVISION_EQUIPMENT_COUNTS)
+    let unplaced: u32 = 0
+    for row in table.rows() {
+        let key = table.key(row)
+        if key.high.to_u8() != OWNER_SIDE { continue }
+        let slot = (key.high >> 8).to_u32()
+        if !desk.shows(slot) { unplaced += 1; continue }
+        if !which.takes_country(slot) { continue }
+        let (unread, needed, unresolved) = (table.number(OF_UNKNOWN, row), table.number(OF_NEEDED, row), unresolved_in(counts, slot, OWNER_SIDE))
+        let why = why_partly(unread, unresolved)
+        let told = table.bytes(OF_NEED_MISSING, row) ?? []
+        let lacking: Option<str> = if told.is_empty() { .None } else { .Some(std.text.from_utf8_lossy(told)) }
+        let no_short = lacking.clone() ?? "Types short not recorded"
+        answer.keys.push(facts.kit.RowKey { high: slot.to_u64(), low: key.low })
+        answer.push(0, partly(figure_or(table.number(OF_DIVISIONS, row), unknown_label("Divisions not recorded")), if unresolved { .Some(UNRESOLVED_DIVISION) } else { .None }))
+        answer.push(1, share(table.number(OF_MANPOWER, row), table.number(OF_REQUIRED, row), unknown_label("Manpower not recorded")))
+        answer.push(2, share(table.number(OF_HP, row), table.number(OF_HP_MAX, row), unknown_label("Strength not recorded")))
+        answer.push(3, partly(share(table.number(OF_HELD, row), needed, unknown(lacking ?? "Equipment fill not recorded")), why))
+        answer.push(4, partly(if needed is .Some(_) { figure_or(table.number(OF_SHORT, row), unknown("Types short not recorded")) } else { unknown(no_short) }, why))
+        answer.push(5, figure_or(unread, unknown(NO_UNREAD)))
+        answer.ids.push(.Number(slot.to_u64()))
+        answer.ids.push(.Number(key.low))
+    }
+    answer.population.unplaced = unplaced
+    if unplaced > 0 { answer.population.refused = .Some(value.Reason.of("Some templates' division equipment is not listed because their country is not known at this hour")) }
+    answer
+}
+pub fn template_equipment_reads() -> Vec<facts.kit.Field> {
+    all_of([facts.shared.desk_reads(PLACED_DESK), [COUNT_UNRESOLVED, OF_DIVISIONS, OF_UNKNOWN, OF_SHORT, OF_MANPOWER, OF_REQUIRED, OF_HP, OF_HP_MAX, OF_NEEDED, OF_HELD, OF_NEED_MISSING]])
+}
+pub fn template_equipment_name_reads() -> Vec<facts.kit.Field> { all_of([facts.shared.desk_reads(PLACED_DESK), [field for field in TEMPLATE_LOOKS]]) }
+/// The country, the template and its counter.
+pub fn template_equipment_names(tables: facts.kit.Tables, desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.of(2, 1)
+    for row in rows {
+        let (slot, template) = (number_at(answer, row.to_u64() * 2).to_u32(), number_at(answer, row.to_u64() * 2 + 1))
+        facts.shared.name_country(desk, .Some(slot), answer.at.hour, tag_spots(0, .None), mut names)
+        names.texts[1].push(.Some(template_name(tables, tag_in(desk, slot), template)))
+        names.arts[0].push(template_counter(tables, template))
+    }
+    names
+}
+/// `s12/88`.
+pub fn template_equipment_key(answer: facts.kit.Answer, row: u64) -> str { "s${answer.keys[row].high}/${answer.keys[row].low}" }

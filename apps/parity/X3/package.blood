@@ -1,0 +1,7 @@
+/// The port's side of unit X3's comparison: writes what `glyph` makes of fonts and texts, in the reference program's words.
+Package {
+    name: "parity_x3"
+    entry: "parity_x3.main"
+    caps: [.Env, .Fs, .Stdio, .Scheduler]
+    deps: [Dep { name: "glyph", allow_ffi: true, caps: [.Env, .Fs, .Scheduler] }, Dep { name: "sys", allow_ffi: true }]
+}

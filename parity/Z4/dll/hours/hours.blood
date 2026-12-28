@@ -1,0 +1,146 @@
+/// Reads the test's game and tells it as the finished collector tells the real one: an hour with rows of the recording's own tables, handed to the real writer (`pkg/collector/spool`). This folder takes the place of `capture` in the
+/// build `written`, so that what comes out is a spool and a journal that today's recorder can finish.
+///
+/// A country of the made-up game is a row of `Countries`: its stock is the political power and the negative of it the command power. A fort is one as well, behind them. Whoever reads the recording can hold each row against the game.
+namespace collector.capture
+
+priv const WORLD_HOUR: u64 = 0
+priv const WORLD_COUNT: u64 = 4
+priv const WORLD_COUNTRIES: u64 = 8
+priv const WORLD_FORTS: u64 = 16
+priv const WORLD_FORT_COUNT: u64 = 24
+priv const WORLD_CAMPAIGN: u64 = 32
+priv const WORLD_LOAD: u64 = 40
+/// Behind the countries by so much.
+priv const FIRST_FORT: u32 = 1001
+priv const CAMPAIGNS: [str; 2] = ["21b7cc84-3028-4f65-8e0d-adf2f37ca1a6", "7a0c5f52-94c5-4a53-9a52-3a1b54fd9c10"]
+
+/// For the hook that hears of names. Nobody records them here.
+pub struct Name { pub row: u32, pub text: str }
+pub const NAMES: collector.slots.Root<Vec<Name>> = collector.slots.Root.at(.TestgameNames)
+
+@derive(Eq)
+priv struct Seen { hour: i32, load_signal: i64, campaign: u32, world: u64 }
+
+pub struct Reader {
+    at: u64
+    mode: record.file.CaptureMode
+    countries: collector.projection.Rows<record.tables.domains.world.CountryRow>
+    campaign: collector.projection.Rows<record.tables.domains.world.CampaignRow>
+    stretch: collector.projection.Stretch
+    number: u64
+    stands: Option<Seen>
+    told_last: i32
+}
+priv const READER: collector.slots.Root<Reader> = collector.slots.Root.at(.CollectorSmall)
+
+pub fn open(session: collector.core.Session) -> collector.core.Opened needs { collector.core.Opening } fails { collector.core.Failure } {
+    let at = collector.core.named(c"game_world")
+    if at == 0 { fail collector.core.Failure { why: "the game has no world" } }
+    let history = collector.spool.History.read(session, { campaign => collector.core.prepares(session, campaign) })?
+    let first_world = history.last.first_world
+    collector.spool.open(session, move history)?
+    let read: u64 = 0
+    let own = record.records.Session.take(session.config.session_start, mut read) catch { record.Invalid { why } => fail collector.core.Failure { why } }
+    if !collector.spool.verify(.Verified { launcher: own.identity.roster(), memory: own.identity.roster() }) { fail collector.core.Failure { why: "the made-up content can't be vouched for" } }
+    let reader = Reader { at, mode: session.start.mode, countries: collector.projection.Rows.new(), campaign: collector.projection.Rows.new(), stretch: collector.projection.Stretch.from_hour(0, 0), number: 0, stands: .None, told_last: std.i32.MIN }
+    if !READER.open(move reader) || !NAMES.open([]) { fail collector.core.Failure { why: "no memory for the reader" } }
+    collector.core.Opened { first_event: 0, first_world }
+}
+
+priv fn Reader.forget(mut r: Reader) {
+    r.countries.forget()
+    r.campaign.forget()
+    r.stands = .None
+}
+pub fn forget() needs { collector.slots.Native } { let _ = READER.with { mut r => r.forget() } }
+
+/// The rows as the game has them behind the closed gate.
+priv fn push_rows(table: u64, count: u64, first: u32, tag: str, mut rows: Vec<record.tables.domains.world.CountryRow>) needs { engine.memory.Memory } fails { collector.core.Unreadable, record.Invalid } {
+    for i in 0..count {
+        let id = first + i.to_u32()
+        let row: record.tables.domains.world.CountryRow = record.rows.blank_row(uint.U128.from_u64(id.to_u64()))?
+        row.id = id
+        row.canonical_slot = id
+        row.tag = std.bytes.of_str("$tag$i")
+        row.political_power_raw = .Some(collector.core.long_at(table + i * 64 + 8)?.to_i64())
+        row.command_power_raw = collector.core.long_at(table + i * 64 + 16)?.to_i64()
+        rows.push(move row)
+    }
+}
+
+priv struct Read { head: collector.spool.Head, seen: Seen, rows: Vec<record.tables.domains.world.CountryRow> }
+priv fn Reader.look(r: Reader, capture: collector.core.Capture) -> Read needs { engine.memory.Memory, collector.workers.Observing, collector.core.Core } fails { collector.core.Unreadable, record.Invalid } {
+    let hour = collector.core.word_at(r.at + WORLD_HOUR)?.to_i32()
+    if capture.loaded == 0 && hour.to_i64() != capture.hour { fail collector.core.Unreadable {} }
+    let campaign = collector.core.word_at(r.at + WORLD_CAMPAIGN)?
+    let load_signal = collector.core.long_at(r.at + WORLD_LOAD)?.to_i64()
+    let rows: Vec<record.tables.domains.world.CountryRow> = []
+    push_rows(collector.core.long_at(r.at + WORLD_COUNTRIES)?, collector.core.word_at(r.at + WORLD_COUNT)?.to_u64(), 1, "S", mut rows)?
+    push_rows(collector.core.long_at(r.at + WORLD_FORTS)?, collector.core.word_at(r.at + WORLD_FORT_COUNT)?.to_u64(), FIRST_FORT, "F", mut rows)?
+    if campaign.to_u64() >= CAMPAIGNS.len() { fail collector.core.Unreadable {} }
+    let head = collector.spool.Head { campaign: std.bytes.of_str(CAMPAIGNS[campaign.to_u64()]), hour, load_signal, world: capture.played, lost_before: capture.lost_before, lost: collector.core.lost_hours(capture), is_loaded: capture.loaded != 0, late: collector.spool.lateness_of(capture.late), qpc: collector.workers.Observing.ticks().to_u64(), stretch: 0 }
+    Read { head: move head, seen: Seen { hour, load_signal, campaign, world: capture.world }, rows: move rows }
+}
+
+/// As `collector.capture` does it in the finished collector: listen, read, let the game go on, tell, hand over.
+priv fn Reader.read(mut r: Reader, capture: collector.core.Capture) -> bool needs { collector.core.Capturing } fails { collector.core.Unreadable, record.Invalid } {
+    let said = collector.spool.heard()
+    for table in said.refused { r.stretch.refuse(table, r.told_last) }
+    if said.begins_anew { r.forget() }
+    let Read { head, seen, rows } = r.look(capture)?
+    let _ = collector.core.take_events(capture)
+    collector.core.reading_is_over()
+    let goes_on = if r.stands is .Some(before) { before.hour + 1 == seen.hour && before.load_signal == seen.load_signal && before.campaign == seen.campaign && before.world == seen.world } else { false }
+    if !goes_on {
+        r.forget()
+        r.number += 1
+        r.stretch = collector.projection.Stretch.from_hour(r.number, seen.hour)
+    }
+    head.stretch = r.number
+    r.told_last = seen.hour
+    let id = head.campaign.clone()
+    let hour = collector.spool.Hour.new(move head, r.mode)
+    let clock: record.tables.domains.world.ClockRow = record.rows.blank_row(uint.U128.ZERO)?
+    clock.hour = seen.hour
+    clock.play_session_started_at = seen.load_signal
+    let clocks: collector.projection.Told<record.tables.domains.world.ClockRow> = .Whole([clock])
+    hour.tell(.Clock, move clocks, { move rows => .Clock(rows) })
+    let own: record.tables.domains.world.CampaignRow = record.rows.blank_row(uint.U128.ZERO)?
+    own.id = move id
+    hour.tell(.Campaign, r.campaign.tell(r.stretch.at(.Campaign, seen.hour), .Rows(1), [own]), { move rows => .Campaign(rows) })
+    let count = rows.len()
+    hour.tell(.Countries, r.countries.tell(r.stretch.at(.Countries, seen.hour), .Rows(count), move rows), { move rows => .Countries(rows) })
+    hour.took(1, [])
+    if !collector.spool.hand_over(move hour) {
+        r.forget()
+        return false
+    }
+    r.stands = .Some(move seen)
+    true
+}
+pub fn read(capture: collector.core.Capture) -> collector.core.Answer needs { collector.core.Capturing } {
+    let _ = NAMES.with { mut names => names.clear() }
+    let ready = READER.with { mut r =>
+        let done: Option<bool> = try r.read(capture)
+        done ?? false
+    } ?? false
+    if ready { .Staged } else { .Unreadable }
+}
+/// Whoever tells something here is played in every recording.
+pub fn is_unheard(_family: collector.timing.Family, _mode: record.file.CaptureMode) -> bool { false }
+pub const HOUR_AT: u64 = WORLD_HOUR
+
+pub fn write(frame: [u8]) -> bool needs { collector.spool.Writing } { collector.spool.write(frame) }
+pub fn between() -> bool needs { collector.spool.Writing } { collector.spool.between() }
+pub fn finish(account: collector.core.Account, stopped: u32) -> bool needs { collector.spool.Writing } { collector.spool.finish(account, stopped) }
+pub fn close() needs { collector.slots.Native, std.sys.Fs } {
+    READER.close()
+    NAMES.close()
+    collector.spool.close()
+}
+pub fn status_fields(_account: collector.core.Account) -> str needs { collector.slots.Native } {
+    // As `capture` of the other builds says it: whether its reader is still there. The last status has what was true before it was closed.
+    let written = collector.spool.status_fields()
+    "\"test\":{\"is_open\":${READER.with { _ => true } ?? false}}${if written == "" { "" } else { "," }}$written"
+}

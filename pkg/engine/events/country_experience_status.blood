@@ -1,0 +1,65 @@
+/// The experience that a country's army, navy and air force have gathered, `CCountryExperienceStatus`.
+namespace engine.events
+
+@derive(Copy)
+pub struct CountryExperienceStatus {}
+
+pub const CountryExperienceStatus.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a234f0 }
+/// The country that it belongs to.
+pub const CountryExperienceStatus.COUNTRY: engine.memory.Field<CountryExperienceStatus, u64> = engine.memory.Field { offset: 0x8 }
+priv const CountryExperienceStatus.TABLE: engine.memory.Field<CountryExperienceStatus, u64> = engine.memory.Field { offset: 0 }
+priv const CountryExperienceStatus.ARMY: engine.memory.Field<CountryExperienceStatus, i64> = engine.memory.Field { offset: 0x10 }
+priv const CountryExperienceStatus.ARMY_DAILY: engine.memory.Field<CountryExperienceStatus, i64> = engine.memory.Field { offset: 0x18 }
+priv const CountryExperienceStatus.ARMY_DAILY_TRAINING: engine.memory.Field<CountryExperienceStatus, i64> = engine.memory.Field { offset: 0x20 }
+priv const CountryExperienceStatus.NAVY: engine.memory.Field<CountryExperienceStatus, i64> = engine.memory.Field { offset: 0x28 }
+priv const CountryExperienceStatus.NAVY_DAILY: engine.memory.Field<CountryExperienceStatus, i64> = engine.memory.Field { offset: 0x30 }
+priv const CountryExperienceStatus.NAVY_DAILY_TRAINING: engine.memory.Field<CountryExperienceStatus, i64> = engine.memory.Field { offset: 0x38 }
+priv const CountryExperienceStatus.AIR: engine.memory.Field<CountryExperienceStatus, i64> = engine.memory.Field { offset: 0x40 }
+priv const CountryExperienceStatus.AIR_DAILY: engine.memory.Field<CountryExperienceStatus, i64> = engine.memory.Field { offset: 0x48 }
+priv const CountryExperienceStatus.ARMIES_FOR_TRAINING: engine.memory.Field<CountryExperienceStatus, i64> = engine.memory.Field { offset: 0x50 }
+
+priv const EXPERIENCE_FIELDS: engine.memory.Part = CountryExperienceStatus.TABLE.through(CountryExperienceStatus.ARMIES_FOR_TRAINING.part())
+
+@derive(Copy, Eq, Default)
+pub struct CountryExperienceStatusRow {
+    pub country: u32
+    pub army_raw: i64
+    pub army_daily_raw: i64
+    pub army_daily_training_raw: i64
+    pub navy_raw: i64
+    pub navy_daily_raw: i64
+    pub navy_daily_training_raw: i64
+    pub air_raw: i64
+    pub air_daily_raw: i64
+    pub armies_for_training_raw: i64
+}
+
+/// Reads the experience of every country.
+pub fn CountryExperienceStatus.walk(game_state: u64, mut output: Vec<CountryExperienceStatusRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(game_state)?
+    let table = site(CountryExperienceStatus.VTABLE_RVA, "experience module address overflow")?
+    for slot in 1..countries.count() {
+        let .Some(country) = countries.at(slot)? else { continue }
+        output.push(read_experience(country, table)?)
+    }
+}
+priv fn read_experience(country: engine.memory.Country, table: u64) -> CountryExperienceStatusRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let status = object<engine.country.Country>(country.pointer).read(engine.country.Country.EXPERIENCE_STATUS) ?? 0
+    if status == 0 { return refused("experience status pointer unreadable or null")? }
+    let bytes: [u8; 128] = [0; 128]
+    if !object<CountryExperienceStatus>(status).fill(EXPERIENCE_FIELDS, mut bytes) { return refused("experience status scalar block unreadable")? }
+    if engine.memory.held(bytes, CountryExperienceStatus.TABLE) != table { return refused("experience status vtable mismatch")? }
+    if engine.memory.held(bytes, CountryExperienceStatus.COUNTRY) != country.pointer { return refused("experience status country mismatch")? }
+    CountryExperienceStatusRow {
+        country: country.id
+        army_raw: engine.memory.held(bytes, CountryExperienceStatus.ARMY)
+        army_daily_raw: engine.memory.held(bytes, CountryExperienceStatus.ARMY_DAILY)
+        army_daily_training_raw: engine.memory.held(bytes, CountryExperienceStatus.ARMY_DAILY_TRAINING)
+        navy_raw: engine.memory.held(bytes, CountryExperienceStatus.NAVY)
+        navy_daily_raw: engine.memory.held(bytes, CountryExperienceStatus.NAVY_DAILY)
+        navy_daily_training_raw: engine.memory.held(bytes, CountryExperienceStatus.NAVY_DAILY_TRAINING)
+        air_raw: engine.memory.held(bytes, CountryExperienceStatus.AIR)
+        air_daily_raw: engine.memory.held(bytes, CountryExperienceStatus.AIR_DAILY)
+        armies_for_training_raw: engine.memory.held(bytes, CountryExperienceStatus.ARMIES_FOR_TRAINING)
+    }
+}

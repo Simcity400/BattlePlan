@@ -1,0 +1,154 @@
+namespace collector.capture.extended
+
+/// All parts as they are before the first hour. What they tell without having read says that it wasn't read, and that is enough here: which tables an hour has, and that every part comes back.
+priv fn new_parts(mode: record.file.CaptureMode) -> collector.capture.sampling.Parts fails { engine.memory.Refused, std.json.Bad } {
+    let config: collector.core.Config = std.json.decode("{\"session_id\":1,\"output_dir\":\"\",\"replay_dir\":\"\",\"session_start\":[],\"ready_event\":\"\",\"detach_event\":\"\",\"done_event\":\"\",\"idle_event\":\"\",\"cancel_file\":\"\"}")?
+    collector.capture.sampling.Parts.new(mode, config, collector.capture.sampling.no_numbers())?
+}
+
+priv fn read_at(at: collector.projection.At, owed: collector.capture.sampling.Owed, mode: record.file.CaptureMode) -> collector.capture.sampling.HourRead fails { record.Invalid } {
+    let feed: Vec<record.tables.domains.events.EventFeedHistoryRow> = if mode == .Full { [record.rows.blank_row(uint.U128.ZERO)?] } else { [] }
+    let market: Vec<collector.observe.events.market.Tables> = if mode == .Full { [collector.observe.events.market.Tables { countries: .Same { on: 7 }, contracts: .Same { on: 7 }, agreements: .NotRead, events: .NotRead }] } else { [] }
+    collector.capture.sampling.HourRead {
+        at
+        owed
+        clock: engine.world.GameStateClock { game_state: at.game, hour: at.hour, start: .Some(0), play_time: 0, play_session_started_at: 1, seed: 0, campaign_id: b"one".to_vec(), speed: 1, tick_busy: 0 }
+        counters: engine.army.AllocationCounters {
+            debug_current_ref_id: .None, unit: .None, order_index: .None, front_index: .None, theatre_index: .None, theater_group_index: .None, military_deployment_line_index: .None, military_deployment_conveyor_index: .None
+            equipment_variant_index: .None, country_leader_index: .None, navy_id: .None, land_combat_id: .None, multiplayer_random_count: .None
+        }
+        events: []
+        launch: .Unavailable
+        transports: .Err(engine.memory.Refused { why: "no transports" })
+        new_divisions: .Same { on: 7 }
+        market: move market
+        feed: move feed
+    }
+}
+
+/// An hour of a recording that nobody has read anything for. Hour 8 is told whole.
+priv fn told_hour(mut telling: Telling, mut parts: collector.capture.sampling.Parts, stretch: collector.projection.Stretch, standing: collector.capture.sampling.Standing, number: i32, owed: collector.capture.sampling.Owed) -> collector.spool.Hour needs { collector.core.Afterwards } fails { record.Invalid } {
+    let at = collector.projection.At { game: 1, world: 1, hour: number, look: number.to_u32(), is_forced: number == 8 }
+    let hour = collector.spool.Hour.new(collector.spool.Head { campaign: b"one".to_vec(), hour: number, load_signal: 1, world: 1, lost_before: 0, qpc: 1, stretch: 1 }, telling.mode)
+    let costs = collector.capture.sampling.Costs.new()
+    telling.tell_alone(mut parts, read_at(at, owed, telling.mode)?, stretch, standing, mut costs, mut hour)
+    hour
+}
+
+test "each kind of recording has all its tables in every hour, and every part is there for the next one" {
+    provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, collector.slots.Native, collector.memory.Keeping, collector.raw.Comparing, std.sys.Clock.Live } {
+        for mode in [record.file.CaptureMode.Full, record.file.CaptureMode.Map] {
+            let parts = new_parts(mode)?
+            let telling = Telling.new(mode)
+            let stretch = collector.projection.Stretch.from_hour(1, 8)
+            // Two hours: a part that a job lost, or gave back in another's place, would be missed in the second.
+            for number in [8i32, 9] {
+                let hour = told_hour(mut telling, mut parts, stretch, collector.capture.sampling.Standing.all(), number, collector.capture.sampling.Owed.nothing())?
+                // What the recorder works out itself nobody can tell here.
+                assert hour.untold().all({ table => table.is_derived() })
+                assert hour.given(.Clock) is .Whole(_) && hour.given(.Campaign) is .Whole(_)
+                assert hour.given(.NewDivisionEquipment) is .Same { .. }
+                assert hour.given(.EventFeedHistory) is .Whole(_) == (mode == .Full) && hour.given(.CountryMarket) is .Same { .. } == (mode == .Full)
+                parts.settled()
+            }
+            telling.forget()
+        }
+    }
+}
+
+test "a table that was read before its time is told in that hour, and no other one with it" {
+    provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, collector.slots.Native, collector.memory.Keeping, std.sys.Clock.Live } {
+        // These ask once more in their `tell` whether they are due, and none of them is at 9 o'clock. Each belongs to a part of its own.
+        let daily: Vec<record.tables.Table> = [.CountryExperience, .CountryFuel, .PurchaseContracts, .HubMotorization]
+        for owed in daily {
+            let parts = new_parts(.Full)?
+            let telling = Telling.new(.Full)
+            let before = collector.capture.sampling.Owed.nothing()
+            before.add(owed)
+            let hour = told_hour(mut telling, mut parts, collector.projection.Stretch.from_hour(1, 9), collector.capture.sampling.Standing.all(), 9, before)?
+            for table in daily {
+                assert !table.should_walk(9, false)
+                assert (hour.given(table) is .NotRead) == (table != owed)
+            }
+        }
+    }
+}
+
+test "what is withheld for the whole recording is withheld in the hour, by the reason of its site before that of its hook" {
+    provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, collector.slots.Native, collector.memory.Keeping, std.sys.Clock.Live } {
+        let standing = collector.capture.sampling.Standing.all()
+        standing.withheld = [(.Ships, "a hook"), (.WeatherRegions, "a word")]
+        let parts = new_parts(.Full)?
+        let telling = Telling.new(.Full)
+        let hour = told_hour(mut telling, mut parts, collector.projection.Stretch.from_hour(1, 8), standing, 8, collector.capture.sampling.Owed.nothing())?
+        assert hour.given(.Ships) is .Unavailable { reason } && reason == "a hook"
+        assert hour.given(.WeatherRegions) is .Unavailable { reason } && reason == "a word"
+    }
+    let sites: Vec<(record.tables.Table, str)> = [(.Ships, "a site")]
+    let hooks: Vec<(record.tables.Table, str)> = [(.Ships, "a hook"), (.Fleets, "a hook"), (.Fleets, "another")]
+    let all = named(sites, hooks)
+    assert all.map.get_view("Ships") == .Some("a site") && all.map.get_view("Fleets") == .Some("a hook")
+}
+
+test "every table that is read owner by owner says once who was read" {
+    let wanted: Vec<u16> = []
+    for family in collector.workers.owners.sliced() { for table in family.tables { wanted.push(table.id()) } }
+    let asked: Vec<u16> = []
+    each_selection(new_parts(.Full)?, { table, _selection => asked.push(table.id()) })
+    wanted.sort()
+    asked.sort()
+    assert asked == wanted
+}
+
+test "in a map recording nobody asks what happened in battles" {
+    provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, collector.slots.Native, collector.memory.Keeping, std.sys.Clock.Live } {
+        for is_full in [true, false] {
+            let common = Common {
+                at: collector.projection.At { game: 1, world: 1, hour: 8, look: 1, is_forced: true }, owed: collector.capture.sampling.Owed.nothing(), stretch: collector.projection.Stretch.from_hour(1, 8), standing: collector.capture.sampling.Standing.all(), events: [], is_full
+            }
+            let work = FightsWork { progress: collector.combat.progress.Progress.new(), land: collector.combat.land.LandEvents.new(), log: collector.combat.log.CombatLog.new() }
+            let done = do_alone(Round { errands: [.Fights(Box.new(move work))], common: move common })
+            assert done.len() == 1 && done[0].errand is .Fights(_)
+            assert done[0].said is .Fights(told) && told.is_empty() == !is_full
+        }
+    }
+}
+
+test "the report is made for whoever has asked since the last one, and its fields go on in an object" {
+    provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), collector.slots.Native } {
+        open() catch { collector.core.Failure { .. } => assert false }
+        assert !is_report_wanted() && status_fields() == ""
+        assert is_report_wanted() && !is_report_wanted()
+        let spent = Spent {}
+        spent.count(5)
+        spent.count(3)
+        let balances = collector.workers.balance.Counts { stored: 1, overlapped: 2, refused: 3, unknown: 4, strange: 5 }
+        leave_report(report_of(new_parts(.Full)?, collector.capture.sampling.Standing.all(), spent, balances))
+        let fields = status_fields()
+        assert fields.starts_with("\"equipment_destruction\":{") && fields.ends_with("}")
+        for name in [
+            "propaganda_changes", "intel_sources", "combat_log_history", "combat_log_prune", "politics_changes", "variant_stat_witness", "supply_truck_demand_witness", "raid_completion", "land_combat_edges_withheld"
+            "division_damage_withheld", "production_output", "construction_output", "map_events", "weather", "visibility", "air", "event_feed_untold", "portraits_withheld", "relations", "withheld_tables"
+        ] { assert fields.contains(",\"$name\":") }
+        assert fields.contains("\"logistics_balance\":{\"stored\":1,\"overlapped\":2,\"refused\":3,\"unknown\":4,\"strange\":5}")
+        assert fields.contains("\"telling\":{\"hours\":2,\"helped\":0,\"last_ns\":3,\"longest_ns\":5}")
+        close()
+        close()
+        // Closed, it neither says anything nor keeps anybody.
+        assert status_fields() == ""
+    }
+}
+
+test "what this build withholds from the battles, the new divisions and the words is missing by name in the hour" {
+    let site = engine.equipment.PdxLexer.INITIALIZED_RVA
+    provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic { withheld: .Some(site) }) } {
+        let parts = new_parts(.Full)?
+        assert withheld_of(parts).told().is_empty()
+        let _ = parts.army.battles.withheld.reading(.LandCombatSides, { => exe.sites.at(site) })
+        let _ = parts.army.new_divisions.withheld.reading(.NewDivisionEquipment, { => exe.sites.at(site) })
+        let _ = parts.words.withheld.reading(.LexicalTokens, { => exe.sites.at(site) })
+        let told = [one.0 for one in withheld_of(parts).told()]
+        for table in [record.tables.Table.LandCombatSides, .NewDivisionEquipment, .LexicalTokens] { assert told.contains(table) }
+        assert told.len() == 3
+    }
+}

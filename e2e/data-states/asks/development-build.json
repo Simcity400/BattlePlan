@@ -1,0 +1,23 @@
+{
+ "about": "A recording of a development build is refused by that name wherever it is opened, and nothing is written beside it",
+ "from": ["export_job.rs an_old_format_recording_returns_its_named_refusal_before_any_gpu_or_worker_setup"],
+ "session": "default",
+ "steps": [
+  {"pages": {"alpha": [{"view": "factories/race", "cell": ["0", 0, "1/2", 8]}, {"view": "army-size/race", "cell": ["1/2", 0, "1/2", 8], "time": {"Pin": 2}}], "beta": [{"view": "army-size/table", "cell": ["0", 0, "1/2", 8]}]}},
+  {"write": "$(run)/old/old.battleplan", "hex": "4834434f4c554d4e13000000"},
+  [["recording", "info", "$(run)/old/old.battleplan"],
+    "fails recording.olderFormat",
+    "\"This recording was made by a development build of BattlePlan and can't be opened\" in error.message"],
+  [["data", "read", "$(run)/old/old.battleplan", "world.factories", "--hour", "1"],
+    "fails recording.olderFormat",
+    "\"This recording was made by a development build of BattlePlan and can't be opened\" in error.message"],
+  [["render", "$(run)/old/old.battleplan", "--target", "page:alpha", "--hour", "1", "--data", "$(run)/data", "--out", "$(run)/old/old.png"],
+    "fails export.failed",
+    "\"This recording was made by a development build of BattlePlan and can't be opened\" in error.message"],
+  [["export", "$(run)/old/old.battleplan", "--target", "page:alpha", "--from", "1", "--to", "9", "--data", "$(run)/data", "--out", "$(run)/old/old.mp4"],
+    "fails export.failed",
+    "\"This recording was made by a development build of BattlePlan and can't be opened\" in error.message"],
+  [["app", "open", "$(run)/old/old.battleplan"], "fails *", "\"This recording was made by a development build of BattlePlan and can't be opened\" in error.message"],
+  {"check": ["listing(run + '/old') == ['old.battleplan']"]}
+ ]
+}

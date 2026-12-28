@@ -1,0 +1,622 @@
+/// What a press, a key, a wheel and a pull do to the bars.
+namespace app.bars
+
+/// The key of the layer `above` in `Bars.put_places`: a wheel over it is the sidebar's.
+pub fn above_key() -> draw.marks.Key { draw.marks.Key.of("bars above the page") }
+fn Bars.act_of(bars: Bars, key: draw.marks.Key) -> Option<draw.acts.BarAct> {
+    if key == bars.keys.line { return .Some(.Timeline) }
+    if key == bars.keys.knob { return .Some(.Date) }
+    for stop in bars.stops { if stop.place.key == key { return .Some(stop.act) } }
+    .None
+}
+/// Does what the router told, as far as it was meant for the bars, and says in `wishes` what the rest of the app has to do. Also the keys that
+/// count everywhere in the window: F6 to the next part of it, and Escape for a sidebar that lies over the page.
+///
+/// 2 us when nothing was meant for them. A move of a drag adds one `Wish.Playback`, which takes no memory once the list has its room.
+pub fn Bars.hear(mut bars: Bars, told: [ui.route.Told], given: Given, look: Look, router: ui.route.Router, now: f64, mut wishes: Vec<Wish>) needs { draw.text.Measure, sys.maths.C64 } {
+    bars.now_at = now
+    bars.tips.turn(router, router.pointer() != bars.pointer, told, now)
+    bars.has_search_keys = router.has_keys(draw.acts.BarAct.Search.key())
+    if bars.is_alone() { return bars.hear_alone(told, given, look, mut wishes) }
+    bars.give_keys(mut wishes)
+    let is_naming = bars.is_naming
+    for one in told {
+        if is_key(one) { bars.has_typed = true }
+        match one {
+            .Clicked { key, count, at, mods, by_keys } => bars.click(key, count, at, mods, by_keys, given, look, mut wishes)
+            .OtherClicked { key, button, at, .. } => if button is .Secondary { if bars.act_of(key) is .Some(act) { bars.ask(act, draw.marks.Rect.of(at.x, at.y, at.x, at.y), mut wishes) } }
+            .Pressed { key, at, mods, .. } => {
+                bars.is_fresh = false
+                if key is .Some(own) { bars.press_field(own, at, mods, look) }
+            }
+            .DragBegan { key, from, at } => bars.begin_pull(key, from, at, look, mut wishes)
+            .Dragged { key, at } => bars.pull(key, at, look, mut wishes)
+            .DragEnded { key, at, is_lost } => bars.end_pull(key, at, is_lost, given, look, mut wishes)
+            .Key { to, key, mods, .. } => bars.key(to, key, mods, given, look, now, mut wishes)
+            .Typed { to, what } => bars.typed(to, what, given, look, now, mut wishes)
+            .Into { what, .. } => match what {
+                .Pressed { .. } => {
+                    bars.is_fresh = false
+                    bars.is_inner_held = true
+                }
+                .Released { .. } | .Left => bars.is_inner_held = false
+                _ => {}
+            }
+            .Wheel { layer, at, by, unit, mods } => bars.wheel(layer, at, by, unit, mods, look)
+            .Focused { from, .. } => {
+                if from == .Some(draw.acts.BarAct.Search.key()) { bars.search.leave() }
+                if from == .Some(draw.acts.BarAct.PageName.key()) { bars.name.leave() }
+            }
+            _ => {}
+        }
+        bars.pull_line(one, look, mut wishes)
+    }
+    // A name that is being typed keeps the keyboard until Enter or Escape.
+    if is_naming && bars.is_naming && bars.laid.room(.PageName) is .Some(_) && !router.has_keys(draw.acts.BarAct.PageName.key()) { wishes.push(.Focus(.Some(draw.acts.BarAct.PageName.key()))) }
+}
+/// Whether something was typed, wherever in the window.
+fn is_key(one: ui.route.Told) -> bool { match one { .Key { .. } | .Typed { .. } => true, .Into { what, .. } => what is .Key { .. } | .Typed(_), _ => false } }
+/// The keyboard goes where the bars wanted it, now that the place is there.
+fn Bars.give_keys(mut bars: Bars, mut wishes: Vec<Wish>) {
+    if bars.wants_search && bars.laid.room(.Search) is .Some(_) {
+        bars.wants_search = false
+        bars.wants_focus = false
+        wishes.push(.Focus(.Some(draw.acts.BarAct.Search.key())))
+        return
+    }
+    if !bars.wants_focus || bars.is_over != bars.laid.has_scrim() { return }
+    bars.wants_focus = false
+    if !bars.is_over { wishes.push(.Focus(.Some(draw.acts.BarAct.Collapse.key()))); return }
+    if bars.is_unfolded { wishes.push(.Focus(.Some(draw.acts.BarAct.Search.key()))); return }
+    for stop in bars.stops { if stop.zone is .Side && !(stop.act is .Scrim) && stop.place.sense.stops { wishes.push(.Focus(.Some(stop.place.key))); return } }
+}
+/// Lays the sidebar over the page or takes it away. The keyboard goes along.
+fn Bars.set_over(mut bars: Bars, is_over: bool) {
+    if bars.is_over == is_over { return }
+    bars.is_over = is_over
+    bars.wants_focus = true
+}
+/// What closes the search takes the keyboard from it, and from nothing else.
+fn Bars.leave_search(bars: Bars, mut wishes: Vec<Wish>) { if bars.has_search_keys { wishes.push(.Focus(.None)) } }
+
+// Presses.
+
+fn Bars.toggle(bars: Bars, move menu: BarMenu, act: draw.acts.BarAct, mut wishes: Vec<Wish>) { if bars.place_of(act) is .Some(anchor) { wishes.push(.Toggle { menu, opener: act.key(), anchor }) } }
+/// Whoever works with keys goes on where the next button is.
+fn hand_on(by_keys: bool, to: draw.acts.BarAct, mut wishes: Vec<Wish>) { if by_keys { wishes.push(.Focus(.Some(to.key()))) } }
+fn Bars.click(mut bars: Bars, key: draw.marks.Key, count: u32, at: draw.marks.Point, mods: window.input.Mods, by_keys: bool, given: Given, look: Look, mut wishes: Vec<Wish>) needs { draw.text.Measure } {
+    let state = given.app
+    if key == draw.marks.Key.of(CAPTION) {
+        if count == 2 { wishes.push(.Window(if bars.frame.is_maximised { .Restore } else { .Maximise })) }
+        return
+    }
+    let .Some(act) = bars.act_of(key) else { return }
+    if !bars.model.can(act, bars.now.is_on) { return }
+    let c = look.c()
+    match act {
+        .Campaign => bars.toggle(.Details, act, mut wishes)
+        .Map | .Simulator => {
+            wishes.push(.Focus(.None))
+            bars.set_over(false)
+            wishes.push(app_wish(.Go(if act is .Map { .Map } else { .Simulator })))
+        }
+        .Analytics => bars.is_analytics_open = !bars.is_analytics_open
+        .AddPage => wishes.push(app_wish(.Pages(.AddPage)))
+        .Page(i) => {
+            if i.to_u64() >= bars.model.pages.len() { return }
+            bars.stop_at(i.to_u64())
+            wishes.push(.Focus(.Some(key)))
+            bars.set_over(false)
+            wishes.push(app_wish(.Go(.Analytics)))
+            if bars.model.current != .Some(i.to_u64()) { wishes.push(app_wish(.Pages(.Show(bars.model.pages[i.to_u64()].id.clone())))) }
+        }
+        .Archive => bars.unfold(!bars.is_unfolded, mut wishes)
+        .AddRecording => wishes.push(.PickRecording { instead_of: .None })
+        .Search => if count > 1 { bars.search.click(letter_at(bars.search, at.x - (bars.laid.room(.Search) ?? draw.marks.Rect {}).x0, c.nav_font, look), count) }
+        .PageName => if count > 1 { bars.name.click(letter_at(bars.name, at.x - (bars.laid.room(.PageName) ?? draw.marks.Rect {}).x0, c.nav_child_current_font, look), count) }
+        .Line(i) => bars.press_line(i, mut wishes)
+        .Pin(i) => for row in bars.laid.rows { if row.line == i && row.is_pinned is .Some(is_pinned) { if row.recording is .Some(recording) { if row.path is .Some(path) { wishes.push(app_wish(.Note(.Pin(recording.clone(), path.clone(), !is_pinned)))) } } } }
+        .Close(i) => for row in bars.laid.rows { if row.line == i && row.role is .Some(role) { wishes.push(app_wish(.Campaign(role, .Close))) } }
+        .Settings => wishes.push(app_wish(to_folders()))
+        .Recorder => wishes.push(.OpenRecorder)
+        .Rail => {
+            wishes.push(.Focus(.Some(key)))
+            if count == 2 { set_width(settings.choices.Settings.new().sidebar.width.to_f32() * grown(state), state, mut wishes) }
+        }
+        .Collapse => if bars.frame.is_narrow || bars.is_over { bars.toggle_sidebar(mut wishes) } else {
+            let is_shown = state.settings().value().sidebar.shown
+            wishes.push(app_wish(with_settings(state, { mut own => own.sidebar.shown = !is_shown })))
+        }
+        .Scrim => bars.close_library(mut wishes)
+        .Country => bars.toggle(.Country, act, mut wishes)
+        .History => bars.toggle(.Branches, act, mut wishes)
+        .Play => wishes.push(.Playback(.Toggle))
+        .Steps => {
+            if !bars.is_alone() { wishes.push(.Focus(.Some(key))) }
+            if !by_keys && bars.place_of(act) is .Some(place) { wishes.push(app_wish(.Speeds(.Level(step_column(c, place, at.x))))) }
+        }
+        .Speed => bars.toggle(.Speed, act, mut wishes)
+        .Edit => {
+            wishes.push(app_wish(.Pages(.Edit)))
+            hand_on(by_keys, .Done, mut wishes)
+        }
+        .ExportPage => wishes.push(app_wish(.ExportOf(.Page(state.pages().shown().to_owned()))))
+        .AddWidget => wishes.push(app_wish(.Pages(.Picker)))
+        .ResetLayout => wishes.push(app_wish(.Pages(.Reset)))
+        .Discard | .Done => {
+            wishes.push(app_wish(.Pages(if act is .Done { .Done } else { .Discard })))
+            hand_on(by_keys, .Edit, mut wishes)
+        }
+        .DoneMenu => bars.toggle(.SaveOptions, act, mut wishes)
+        .More => bars.toggle(.MoreTools, act, mut wishes)
+        .Notices => bars.toggle(.Notices, act, mut wishes)
+        .Aircraft => wishes.push(.ToggleAircraft)
+        .Exporting => wishes.push(app_wish(.Export(.Show)))
+        .Agent => wishes.push(.StopAgent)
+        .Minimise => wishes.push(.Window(.Minimise))
+        .Maximise => wishes.push(.Window(if bars.frame.is_maximised { .Restore } else { .Maximise }))
+        .CloseWindow => wishes.push(app_wish(if bars.is_popped { .PopOut(.Close) } else { .Leave(.Close) }))
+        .Monitor => wishes.push(app_wish(.PopOut(.NextMonitor)))
+        .Date => bars.toggle(.Date, act, mut wishes)
+        .ZoomIn => bars.zoom.step(bars.model.line[0], bars.now, c.line_zoom_in_ratio.to_f64(), .None, c)
+        .ZoomOut => bars.zoom.step(bars.model.line[0], bars.now, c.line_zoom_out_ratio.to_f64(), .None, c)
+        .Tool(tool) => match tool {
+            .Settings => bars.toggle(.MapSettings, act, mut wishes)
+            .FullScreen => wishes.push(.Window(.FullScreen(!(bars.overlay.mode is .Controls))))
+            _ => run_tool(tool, state, if bars.is_popped { .PopOut } else { .Page }, mut wishes)
+        }
+        .ClearSearch => {
+            bars.search.set_text("")
+            wishes.push(.Focus(.Some(draw.acts.BarAct.Search.key())))
+        }
+        .Update => if !bars.update.is_empty() { if bars.update[0].step is .Some(step) { wishes.push(app_wish(step.event())) } }
+        .Upgrade(_) | .Timeline => {}
+    }
+}
+/// What a button of the map does, wherever it stands. `surface`: where the map is that it belongs to.
+fn run_tool(tool: draw.acts.MapTool, state: settings.app.App, surface: settings.map.MapSurface, mut wishes: Vec<Wish>) {
+    let camera = state.map().camera()
+    match tool {
+        .Settings => {}
+        .PopOut => wishes.push(app_wish(.PopOut(if state.popout().is_open() || state.popout().is_opening() { .Close } else { .Open })))
+        .FullScreen => wishes.push(.Window(.FullScreen(true)))
+        .Restart => wishes.push(app_wish(.Map(.PopOut, .Retry)))
+        .Camera(way) => {
+            let mode = CAMERAS[way.to_u64()].mode
+            if state.map().is_ready() && camera.mode != mode { wishes.push(app_wish(.Map(surface, .Camera(settings.map.Camera { mode, ..camera.to_owned() })))) }
+        }
+        .Overlays => if state.map().is_ready() { wishes.push(app_wish(.Map(surface, .Camera(settings.map.Camera { overlays: !camera.overlays, ..camera.to_owned() })))) }
+        .Export => wishes.push(app_wish(.ExportOf(.Map)))
+        .Mute => wishes.push(app_wish(with_settings(state, { mut own => own.map.muted = !own.map.muted })))
+    }
+}
+/// A line of the library: a recording is shown or opened, and the archive closes.
+fn Bars.press_line(mut bars: Bars, at: u32, mut wishes: Vec<Wish>) {
+    if at.to_u64() >= bars.model.shelf.lines.len() { return }
+    let enter: Enter = .Nothing
+    if bars.model.shelf.lines[at.to_u64()] is .Action { enter: own, .. } { enter = own.clone() }
+    for row in bars.laid.rows { if row.line == at { enter = row.enter.clone() } }
+    bars.enter(enter, mut wishes)
+}
+fn Bars.enter(mut bars: Bars, enter: Enter, mut wishes: Vec<Wish>) {
+    if enter is .Show(_) | .Open(_) { bars.close_library(mut wishes) }
+    match enter {
+        .Nothing => {}
+        .Show(role) => wishes.push(app_wish(.Show(role)))
+        .Open(path) => wishes.push(app_wish(.Open(path.clone())))
+        .ListAgain => wishes.push(app_wish(.Library(.Retry)))
+        .ReadAgain => wishes.push(app_wish(.Library(.Refresh)))
+        .PickFolder => wishes.push(.PickFolder(.Recordings))
+        .EditAgain => wishes.push(app_wish(.Edits(.Retry)))
+        .DropEdit => wishes.push(app_wish(.Edits(.Dismiss)))
+        .Recover(role) => wishes.push(.Recover(role))
+        .Detail(detail) => wishes.push(.ShowDetail(detail.clone()))
+    }
+}
+/// The second button or Shift+F10: the menu of an entry.
+fn Bars.ask(mut bars: Bars, act: draw.acts.BarAct, anchor: draw.marks.Rect, mut wishes: Vec<Wish>) {
+    let menu: Option<BarMenu> = match act {
+        .Map => .Some(.Icon(settings.look.MAP_ICON))
+        .Simulator => .Some(.Icon(settings.look.SIMULATOR_ICON))
+        .Analytics => .Some(.Icon(settings.look.ANALYTICS_ICON))
+        .Archive => .Some(.Icon(settings.look.LIBRARY_ICON))
+        .Page(at) => if at.to_u64() < bars.model.pages.len() { .Some(.Page(bars.model.pages[at.to_u64()].id.clone())) } else { .None }
+        .Line(at) => bars.menu_of_line(at)
+        _ => .None
+    }
+    let .Some(found) = menu else { return }
+    if act is .Page(at) { bars.menu_page = at }
+    wishes.push(.Toggle { menu: found, opener: act.key(), anchor })
+}
+fn Bars.menu_of_line(bars: Bars, at: u32) -> Option<BarMenu> {
+    for row in bars.laid.rows { if row.line == at && row.has_menu { if row.path is .Some(path) { return .Some(.Recording(path.clone())) } } }
+    .None
+}
+
+// The sidebar as a whole.
+
+/// Opens or folds the archive. An open one gives its search the keyboard, a folded one forgets what was searched.
+fn Bars.unfold(mut bars: Bars, is_open: bool, mut wishes: Vec<Wish>) {
+    bars.is_unfolded = is_open
+    bars.wants_search = is_open
+    if is_open { return }
+    bars.search.set_text("")
+    bars.leave_search(mut wishes)
+}
+/// Opens the library, also in a sidebar that is hidden, and gives its search the keyboard.
+pub fn Bars.find_campaign(mut bars: Bars, given: Given, mut wishes: Vec<Wish>) {
+    bars.unfold(true, mut wishes)
+    if !given.app.settings().value().sidebar.shown || given.app.is_reviewing_folders() || bars.frame.is_narrow { bars.set_over(true) }
+}
+/// Closes the library and a sidebar that lies over the page, and empties the search.
+pub fn Bars.close_library(mut bars: Bars, mut wishes: Vec<Wish>) {
+    bars.unfold(false, mut wishes)
+    bars.set_over(false)
+}
+/// Lays the sidebar over the page, or takes it away, where it is not docked.
+pub fn Bars.toggle_sidebar(mut bars: Bars, mut wishes: Vec<Wish>) { if bars.is_over { bars.close_library(mut wishes) } else { bars.set_over(true) } }
+/// Letters larger than usual make the sidebar wider by as much.
+fn grown(state: settings.app.App) -> f32 { state.settings().value().typography.factor().max(1.0) }
+/// Keeps another width, given in points of the window.
+fn set_width(wanted: f32, state: settings.app.App, mut wishes: Vec<Wish>) {
+    let width = (wanted / grown(state)).round().clamp(settings.choices.SIDEBAR_WIDTH_LEAST.to_f32(), settings.choices.SIDEBAR_WIDTH_MOST.to_f32()).to_u16()
+    if width != state.settings().value().sidebar.width { wishes.push(app_wish(with_settings(state, { mut own => own.sidebar.width = width }))) }
+}
+
+// Pulls.
+
+const PAGES_RAIL: str = "page list"
+const LIBRARY_RAIL: str = "campaign list"
+fn Bars.begin_pull(mut bars: Bars, key: draw.marks.Key, from: draw.marks.Point, at: draw.marks.Point, look: Look, mut wishes: Vec<Wish>) needs { draw.text.Measure } {
+    if key == draw.marks.Key.of(CAPTION) { wishes.push(.Window(.Drag)); return }
+    for own in edges_of(bars.frame.width, bars.frame.height, bars.edge) { if key == edge_key(own.0) {
+        bars.held = .Edge
+        wishes.push(.Window(.DragEdge(own.0)))
+        return
+    } }
+    for divider in bars.dividers { if key == divider_key(divider) { bars.held = .Divider { divider, y: at.y }; return } }
+    for own in bars.rails { if key == draw.marks.Key.of(if own.0 { LIBRARY_RAIL } else { PAGES_RAIL }) { bars.held = .List { is_library: own.0, drag: own.1.grab(from) } } }
+    if bars.act_of(key) is .Some(act) && act is .Page(i) { bars.held = .Page { at: i.to_u64(), y: at.y } }
+    bars.pull(key, at, look, mut wishes)
+}
+fn Bars.pull(mut bars: Bars, key: draw.marks.Key, at: draw.marks.Point, look: Look, mut wishes: Vec<Wish>) needs { draw.text.Measure } {
+    if key == draw.acts.BarAct.Rail.key() { if bars.laid.side is .Some(side) { bars.pulled_width = .Some(at.x - side.x0) } }
+    if key == draw.acts.BarAct.Search.key() { bars.search.drag(letter_at(bars.search, at.x - (bars.laid.room(.Search) ?? draw.marks.Rect {}).x0, look.c().nav_font, look)) }
+    if key == draw.acts.BarAct.PageName.key() { bars.name.drag(letter_at(bars.name, at.x - (bars.laid.room(.PageName) ?? draw.marks.Rect {}).x0, look.c().nav_child_current_font, look)) }
+    match bars.held {
+        .Page { at: page, .. } => bars.held = .Page { at: page, y: at.y }
+        .Divider { divider, .. } => bars.held = .Divider { divider, y: at.y }
+        .List { is_library, drag } => if is_library { bars.library_scroll = widget.core.PageScroll.resting(drag.offset(at)) } else { bars.pages_scroll = widget.core.PageScroll.resting(drag.offset(at)) }
+        _ => {}
+    }
+}
+fn Bars.end_pull(mut bars: Bars, key: draw.marks.Key, at: draw.marks.Point, is_lost: bool, given: Given, look: Look, mut wishes: Vec<Wish>) {
+    if key == draw.acts.BarAct.Rail.key() && bars.pulled_width is .Some(_) {
+        // The side has not gone from its place, so it is as wide as the pointer is far from it.
+        if bars.laid.side is .Some(side) { set_width(at.x - side.x0, given.app, mut wishes) }
+        bars.pulled_width = .None
+    }
+    let held = bars.held
+    bars.held = .Nothing
+    if is_lost { return }
+    match held {
+        .Page { at: from, .. } => if bars.moved_to(from, at.y, look.c()) is .Some(gap) && from < bars.model.pages.len() {
+            wishes.push(app_wish(.Pages(.MovePage(bars.model.pages[from].id.clone(), .To(settings.pages.PlaceAt { at: if gap > from { gap - 1 } else { gap } })))))
+        }
+        .Divider { divider, .. } => wishes.push(.MoveDivider { divider, to: at.y })
+        _ => {}
+    }
+}
+/// Between which pages a page would be put down at this height.
+fn Bars.drop_place(bars: Bars, y: f32, c: draw.style.ChromeStyle) -> Option<u64> {
+    let .Some(pages) = bars.laid.pages else { return .None }
+    let gap = ((y - pages.room.y0 + pages.offset - c.nav_children_pad_top) / (c.nav_child_height + c.side_nav_gap)).round().max(0.0).to_u64()
+    .Some(std.num.min(gap, bars.model.pages.len()))
+}
+/// The same for the page at the place `from`, unless it would stay where it is.
+fn Bars.moved_to(bars: Bars, from: u64, y: f32, c: draw.style.ChromeStyle) -> Option<u64> {
+    let place = bars.drop_place(y, c)
+    let .Some(gap) = place else { return .None }
+    if gap == from || gap == from + 1 { .None } else { .Some(gap) }
+}
+/// The timeline takes what is meant for it.
+fn Bars.pull_line(mut bars: Bars, one: ui.route.Told, look: Look, mut wishes: Vec<Wish>) needs { sys.maths.C64 } {
+    if !bars.is_line_shown() { return }
+    if one is .Wheel { layer, .. } { if layer is .Some(_) { return } }
+    let g = bars.line_geometry(look.c())
+    let pulled = bars.hold.hear(one, bars.model.line[0], bars.now, g, bars.keys, mut bars.zoom, look.c())
+    if one is .DragBegan { key, .. } { if !(pulled is .Nothing) { wishes.push(.Focus(.Some(key))) } }
+    match pulled {
+        .Began(hour) => wishes.push(.Playback(.ScrubBegin(hour)))
+        .Moved(hour) => wishes.push(.Playback(.ScrubMove(hour)))
+        .Ended(hour) => {
+            bars.is_let_go = true
+            if hour != bars.now.position { wishes.push(.Playback(.ScrubMove(hour))) }
+            wishes.push(.Playback(.ScrubEnd))
+        }
+        _ => {}
+    }
+}
+/// A wheel over one of the lists of the sidebar.
+fn Bars.wheel(mut bars: Bars, layer: Option<draw.marks.Key>, at: draw.marks.Point, by: draw.marks.Point, unit: window.input.WheelUnit, mods: window.input.Mods, look: Look) {
+    if layer is .Some(key) { if key != above_key() { return } }
+    let c = look.c()
+    let rail = look.styles.frame.rail_width + look.styles.frame.rail_gap
+    for area in [Region.Pages, Region.Library] {
+        let list = if area is .Pages { bars.laid.pages } else { bars.laid.library }
+        let .Some(own) = list else { continue }
+        if at.x < own.room.x0 || at.x > own.room.x1 + rail || at.y < own.room.y0 || at.y > own.room.y1 { continue }
+        let step = if area is .Pages { c.nav_child_height + c.side_nav_gap } else { c.lib_row_height + c.lib_list_gap }
+        let (smooth, direct) = app.menus.wheel_split(by, unit, mods, step, own.room.height())
+        let end = (own.extent - own.room.height()).max(0.0)
+        if area is .Pages {
+            bars.pages_scroll.glide_by(-smooth.y, end)
+            if direct.y != 0.0 { bars.pages_scroll.move_by(-direct.y, end) }
+        } else {
+            bars.library_scroll.glide_by(-smooth.y, end)
+            if direct.y != 0.0 { bars.library_scroll.move_by(-direct.y, end) }
+        }
+        return
+    }
+}
+
+// Keys.
+
+fn Bars.key(mut bars: Bars, to: Option<draw.marks.Key>, key: window.input.Key, mods: window.input.Mods, given: Given, look: Look, now: f64, mut wishes: Vec<Wish>) needs { draw.text.Measure } {
+    let state = given.app
+    let is_plain = !mods.ctrl && !mods.shift && !mods.alt
+    let is_open = given.popups.is_any_open()
+    let act: Option<draw.acts.BarAct> = if to is .Some(own) { bars.act_of(own) } else { .None }
+    if key is .F6 && !mods.alt { bars.next_region(to, mods.shift, state, mut wishes); return }
+    // What has the keyboard in the page gets its keys itself, so this one was pressed elsewhere.
+    if key is .Tab && is_plain && bars.is_fresh && !is_open {
+        let first = first_stop(state)
+        if first is .Some(into) {
+            bars.is_fresh = false
+            wishes.push(.KeysInto { into, back: false })
+        }
+        return
+    }
+    // The field for a recording's name, which is not ours, takes Escape for itself.
+    let is_named = act is .None && to is .Some(_) && given.renaming is .Some(_)
+    if key is .Escape && is_plain && bars.laid.has_scrim() && !is_open && !(is_named || act == .Some(.Search) || act == .Some(.PageName)) { bars.close_library(mut wishes); return }
+    let .Some(own) = act else { return }
+    if key is .F10 && mods.shift { if bars.place_of(own) is .Some(place) { bars.ask(own, place, mut wishes) }; return }
+    match own {
+        .Search | .PageName => bars.key_field(own, key, mods, given, look, now, mut wishes)
+        .Page(at) => bars.key_page(at, key, mods, look.c(), mut wishes)
+        .Line(at) => if key is .F2 && is_plain { for row in bars.laid.rows { if row.line == at && row.can_rename { if row.path is .Some(path) { wishes.push(.Rename(path.clone())) } } } }
+        .Steps => if speed_key(key) is .Some(wanted) { wishes.push(app_wish(.Speeds(wanted))) }
+        .Rail => if bars.laid.side is .Some(side) {
+            let step = if mods.shift { look.c().rail_step_large } else { look.c().rail_step }
+            let (least, most) = side_widths(state.settings().value().typography.factor())
+            let wanted: Option<f32> = match key { .Left => .Some(side.width() - step), .Right => .Some(side.width() + step), .Home => .Some(least), .End => .Some(most), _ => .None }
+            if wanted is .Some(width) { set_width(width, state, mut wishes) }
+        }
+        .Timeline => if bars.now.is_on {
+            let hours = bars.model.line[0].hours
+            let event: Option<settings.play.PlaybackEvent> = match key {
+                .Left | .Down => .Some(.Step(.HourBack))
+                .Right | .Up => .Some(.Step(.HourOn))
+                .PageDown => .Some(.Step(.DayBack))
+                .PageUp => .Some(.Step(.DayOn))
+                .Home => .Some(.Seek(hours.first.to_i32()))
+                .End => .Some(.Seek(hours.last.to_i32()))
+                _ => .None
+            }
+            if event is .Some(wanted) { wishes.push(.Playback(wanted)) }
+        }
+        _ => {}
+    }
+}
+/// What a key does to the steps of the speed.
+fn speed_key(key: window.input.Key) -> Option<settings.play.SpeedEvent> { match key { .Right => .Some(.Up), .Left => .Some(.Down), .Home => .Some(.Level(1)), .End => .Some(.Level(settings.play.LEVELS.to_u8())), _ => .None } }
+fn Bars.key_page(mut bars: Bars, at: u32, key: window.input.Key, mods: window.input.Mods, c: draw.style.ChromeStyle, mut wishes: Vec<Wish>) {
+    let count = bars.model.pages.len()
+    if at.to_u64() >= count { return }
+    let id = bars.model.pages[at.to_u64()].id.clone()
+    if mods.alt {
+        if key is .Up { wishes.push(app_wish(.Pages(.MovePage(id, .Up)))) } else if key is .Down { wishes.push(app_wish(.Pages(.MovePage(id, .Down)))) }
+        return
+    }
+    if mods.ctrl || mods.shift { return }
+    if key is .F2 { wishes.push(app_wish(.Pages(.BeginRename(id)))); return }
+    let to: Option<u64> = match key { .Up => .Some(at.to_u64().saturating_sub(1)), .Down => .Some(std.num.min(at.to_u64() + 1, count - 1)), .Home => .Some(0), .End => .Some(count - 1), _ => .None }
+    let .Some(next) = to else { return }
+    bars.reveal_page(next, c)
+    bars.stop_at(next)
+    wishes.push(.Focus(.Some(draw.acts.BarAct.Page(next.to_u32()).key())))
+}
+/// The first place of the page that takes the keyboard itself: the map, or the widget that stands highest and of those the one on the left.
+fn first_stop(state: settings.app.App) -> Option<settings.app.Surface> {
+    if state.location() is .Map { return if state.map_place() == .Some(.Page) { .Some(.Map(0)) } else { .None } }
+    if !(state.location() is .Analytics) || is_editing(state) || state.campaigns().shown() is .None { return .None }
+    if state.expanded() is .Some(id) { return .Some(.Widget(id)) }
+    let page = state.arrangement()
+    if page.widgets.is_empty() { return .None }
+    let first: u64 = 0
+    for at in 1..page.widgets.len() {
+        let (own, best) = (page.widgets[at].rect, page.widgets[first].rect)
+        if own.y < best.y || own.y == best.y && own.x < best.x { first = at }
+    }
+    .Some(.Widget(page.widgets[first].id))
+}
+/// F6: from the sidebar to the top bar, to the page and around again; with Shift the other way.
+fn Bars.next_region(bars: Bars, focused: Option<draw.marks.Key>, is_back: bool, state: settings.app.App, mut wishes: Vec<Wish>) {
+    let (side, title): (Option<draw.marks.Key>, Option<draw.marks.Key>) = (.None, .None)
+    let at: Option<u64> = if focused is .Some(_) { .Some(2) } else { .None }
+    let left = std.f32.INFINITY
+    for stop in bars.stops {
+        if !stop.place.sense.stops || stop.act is .Scrim | .Rail { continue }
+        let is_side = stop.zone is .Side
+        if focused == .Some(stop.place.key) { at = .Some(if is_side { 0 } else { 1 }) }
+        if is_side { if side is .None { side = .Some(stop.place.key) } } else if stop.place.rect.x0 < left && stop.place.rect.y1 <= bars.laid.bar.y1 {
+            left = stop.place.rect.x0
+            title = .Some(stop.place.key)
+        }
+    }
+    if focused == .Some(bars.keys.line) || focused == .Some(bars.keys.knob) { at = .Some(1) }
+    let page = first_stop(state)
+    for turn in 1..4u64 {
+        let next = if at is .Some(own) { if is_back { (own + 3 - turn) % 3 } else { (own + turn) % 3 } } else if is_back { 3 - turn } else { turn - 1 }
+        let key: Option<draw.marks.Key> = if next == 0 { side } else if next == 1 { title } else { .None }
+        if key is .Some(_) { wishes.push(.Focus(key)); return }
+        if next == 2 && page is .Some(into) { wishes.push(.KeysInto { into, back: false }); return }
+    }
+}
+
+// Fields.
+
+/// Which place between two letters is nearest to `x` points from the start of the room.
+fn letter_at(field: ui.field.Field, x: f32, role: draw.style.TypeRole, look: Look) -> u64 needs { draw.text.Measure } {
+    let style = look.tokens.type_scale.get(role)
+    let wanted = x + field.shift
+    let (low, high): (u64, u64) = (0, field.text.char_count())
+    while low < high {
+        let middle = (low + high) / 2
+        let border = (draw.text.Measure.width(letters_before(field.text, middle), style) + draw.text.Measure.width(letters_before(field.text, middle + 1), style)) * 0.5
+        if border <= wanted { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+/// Moves the text in its room so that the caret is seen.
+fn follow_caret(mut field: ui.field.Field, room: draw.marks.Rect, role: draw.style.TypeRole, look: Look) needs { draw.text.Measure } {
+    let style = look.tokens.type_scale.get(role)
+    let (caret, width) = (draw.text.Measure.width(letters_before(field.text, field.caret), style), draw.text.Measure.width(field.text, style))
+    field.follow(caret, width, room.width())
+}
+/// A reader marks letters in the search or in the name of a page. `false`: it means something else.
+pub fn Bars.mark_in(mut bars: Bars, key: draw.marks.Key, asked: window.access.TextSelection, mut wishes: Vec<Wish>) -> bool {
+    let is_search = key == draw.acts.BarAct.Search.key()
+    if !is_search && key != draw.acts.BarAct.PageName.key() { return false }
+    let text = if is_search { bars.search.text.clone() } else { bars.name.text.clone() }
+    if ui.spoken.marked_letters(key, text, asked) is .Some((anchor, caret)) {
+        if is_search { bars.search.set_selection(anchor, caret) } else { bars.name.set_selection(anchor, caret) }
+        wishes.push(.Focus(.Some(key)))
+    }
+    true
+}
+fn Bars.press_field(mut bars: Bars, key: draw.marks.Key, at: draw.marks.Point, mods: window.input.Mods, look: Look) needs { draw.text.Measure } {
+    if key == draw.acts.BarAct.Search.key() && bars.laid.room(.Search) is .Some(room) { bars.search.press(letter_at(bars.search, at.x - room.x0, look.c().nav_font, look), mods.shift) }
+    if key == draw.acts.BarAct.PageName.key() && bars.laid.room(.PageName) is .Some(room) { bars.name.press(letter_at(bars.name, at.x - room.x0, look.c().nav_child_current_font, look), mods.shift) }
+}
+fn Bars.key_field(mut bars: Bars, act: draw.acts.BarAct, key: window.input.Key, mods: window.input.Mods, given: Given, look: Look, now: f64, mut wishes: Vec<Wish>) needs { draw.text.Measure } {
+    if act is .PageName {
+        if key is .Escape {
+            bars.is_naming = false
+            wishes.push(app_wish(.Pages(.Back)))
+            return
+        }
+        let did = bars.name.key(key, mods, now)
+        bars.took(act, did, given, look, mut wishes)
+        return
+    }
+    if key is .Escape {
+        // First the text goes, then the archive.
+        if !bars.search.text.is_empty() { bars.search.set_text("") } else if bars.laid.has_scrim() { bars.close_library(mut wishes) } else {
+            bars.unfold(false, mut wishes)
+            wishes.push(.Focus(.Some(draw.acts.BarAct.Archive.key())))
+        }
+        return
+    }
+    let did = bars.search.key(key, mods, now)
+    bars.took(act, did, given, look, mut wishes)
+}
+fn Bars.typed(mut bars: Bars, to: draw.marks.Key, what: window.input.Event, given: Given, look: Look, now: f64, mut wishes: Vec<Wish>) needs { draw.text.Measure } {
+    if to == draw.acts.BarAct.Search.key() {
+        let did = bars.search.typed(what, now)
+        bars.took(.Search, did, given, look, mut wishes)
+    } else if to == draw.acts.BarAct.PageName.key() {
+        let did = bars.name.typed(what, now)
+        bars.took(.PageName, did, given, look, mut wishes)
+    }
+}
+/// What came of something typed.
+fn Bars.took(mut bars: Bars, act: draw.acts.BarAct, did: ui.field.Did, given: Given, look: Look, mut wishes: Vec<Wish>) needs { draw.text.Measure } {
+    let is_name = act is .PageName
+    let c = look.c()
+    if did is .Nothing { return }
+    if did is .Copies(text) { wishes.push(.CopyText(text.clone())); return }
+    if did is .Cuts(text) { wishes.push(.CopyText(text.clone())) }
+    if did is .Ends {
+        if is_name {
+            bars.is_naming = false
+            wishes.push(app_wish(.Pages(.Confirm)))
+            return
+        }
+        // Enter opens what the search finds, if that is one thing only. Asked anew, since a letter may have come in the same turn and the list be another one.
+        let found = find_campaigns(given.app, bars.search.text, true)
+        let enter: Enter = .Nothing
+        if found.sole is .Some(sole) { enter = match sole.enter { .Show(role) => .Show(role), .Open(path) => .Open(path.clone()) } }
+        bars.enter(enter, mut wishes)
+        return
+    }
+    if is_name {
+        if !(did is .Moved) { wishes.push(app_wish(.Pages(.Name(bars.name.text.clone())))) }
+        if bars.laid.room(.PageName) is .Some(room) { follow_caret(mut bars.name, room, c.nav_child_current_font, look) }
+    } else if bars.laid.room(.Search) is .Some(room) { follow_caret(mut bars.search, room, c.nav_font, look) }
+}
+
+// What the app asks.
+
+/// A screen reader moved a slider of the bars up or down, which `Router.asked` leaves to us. `false`: none of them has this key.
+pub fn Bars.adjust(mut bars: Bars, key: draw.marks.Key, by: i32, given: Given, look: Look, mut wishes: Vec<Wish>) -> bool {
+    let .Some(act) = bars.act_of(key) else { return false }
+    let is_slider = act is .Steps | .Timeline | .Rail
+    if is_slider && !bars.model.can(act, bars.now.is_on) { return true }
+    match act {
+        .Steps => wishes.push(app_wish(.Speeds(if by > 0 { .Up } else { .Down })))
+        .Timeline => wishes.push(.Playback(.Step(if by > 0 { .HourOn } else { .HourBack })))
+        .Rail => if bars.laid.side is .Some(side) { set_width(side.width() + by.to_f32() * look.c().rail_step, given.app, mut wishes) }
+        _ => return false
+    }
+    true
+}
+/// Which of their fields has the keyboard, for `InputEvent.Focus`.
+pub fn Bars.typing(bars: Bars, router: ui.route.Router) -> Option<settings.app.Field> {
+    if router.has_keys(draw.acts.BarAct.Search.key()) { return .Some(.Search) }
+    if bars.is_naming && router.has_keys(draw.acts.BarAct.PageName.key()) { .Some(.Other(0)) } else { .None }
+}
+/// Where the caret stands in a field of the bars that has the keyboard, so an input method can open beside it.
+pub fn Bars.caret(bars: Bars, look: Look, router: ui.route.Router) -> Option<draw.marks.Rect> needs { draw.text.Measure } {
+    let c = look.c()
+    if router.has_keys(draw.acts.BarAct.Search.key()) {
+        let .Some(room) = bars.laid.room(.Search) else { return .None }
+        return .Some(caret_rect(bars.search, room, c.nav_font, look))
+    }
+    if bars.is_naming && router.has_keys(draw.acts.BarAct.PageName.key()) {
+        let .Some(room) = bars.laid.room(.PageName) else { return .None }
+        return .Some(caret_rect(bars.name, room, c.nav_child_current_font, look))
+    }
+    .None
+}
+priv fn caret_rect(field: ui.field.Field, room: draw.marks.Rect, role: draw.style.TypeRole, look: Look) -> draw.marks.Rect needs { draw.text.Measure } {
+    let style = look.tokens.type_scale.get(role)
+    let x = room.x0 + draw.text.Measure.width(letters_before(field.text, field.caret), style) - field.shift
+    draw.marks.Rect { x0: x, y0: room.y0, x1: x, y1: room.y1 }
+}
+/// Whether the keys for the speed count: a campaign is shown, nothing is open over it and nothing that has the keyboard wants them itself.
+pub fn Bars.has_speed_keys(bars: Bars, given: Given, router: ui.route.Router) -> bool {
+    let state = given.app
+    if state.campaigns().shown() is .None || !(state.location() is .Map | .Analytics) || given.popups.is_any_open() { return false }
+    if state.pages().draft(state.pages().shown()) is .Some(draft) { if state.page() is .Analytics && !(draft.panel is .Closed) { return false } }
+    let .Some(key) = router.focused else { return true }
+    let .Some(act) = bars.act_of(key) else { return true }
+    act is .Timeline | .Date | .Steps | .ZoomIn | .ZoomOut | .Rail
+}
+/// The pointer over them: a hand, the arrows of an edge; nothing when it is not on them.
+pub fn Bars.cursor(bars: Bars, router: ui.route.Router, look: Look) -> Option<window.Cursor> {
+    for own in edges_of(bars.frame.width, bars.frame.height, bars.edge) { if router.is_hovered(edge_key(own.0)) || router.is_dragged(edge_key(own.0)) {
+        return .Some(match own.0 { .North => .ResizeNorth, .NorthEast => .ResizeNorthEast, .East => .ResizeEast, .SouthEast => .ResizeSouthEast, .South => .ResizeSouth, .SouthWest => .ResizeSouthWest, .West => .ResizeWest, .NorthWest => .ResizeNorthWest })
+    } }
+    if bars.is_alone() {
+        let plate = draw.marks.Key.of(PLATE)
+        return if router.is_dragged(plate) { .Some(.Grabbing) } else if router.is_hovered(plate) { .Some(.Move) } else { .None }
+    }
+    for divider in bars.dividers { if router.is_hovered(divider_key(divider)) || router.is_dragged(divider_key(divider)) { return .Some(.ResizeVertical) } }
+    let rail = draw.acts.BarAct.Rail.key()
+    if router.is_hovered(rail) || router.is_dragged(rail) { return .Some(.ResizeHorizontal) }
+    for act in [draw.acts.BarAct.Search, draw.acts.BarAct.PageName] { if router.is_hovered(act.key()) { return .Some(.Text) } }
+    if !bars.is_line_shown() { return .None }
+    bars.hold.cursor(router, bars.model.line[0], bars.now, bars.keys, bars.line_geometry(look.c()), look.c())
+}

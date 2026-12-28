@@ -1,0 +1,186 @@
+/// What a command reads out of a campaign.
+namespace app.data
+
+/// What a dataset gave before, so that the next hour reads only what has changed.
+priv struct Given { dataset: facts.all.Dataset, answers: facts.all.Answers }
+
+layer Told(asker: view app.agent.Asker): Heard needs { app.agent.Outside } {
+    fn progress(done: u64, of_: u64) { asker.progress(game.json.object([("done", game.json.of_u64(done)), ("of", game.json.of_u64(of_)), ("what", game.json.of_text("hours"))])) }
+}
+/// Answers out of a campaign. `line`: the history that is read, by its place. The datasets have to be ready (`OpenRecording.make_ready`).
+priv fn read_from(own: campaign.open.Campaign, line: u64, naming: Mutex<Naming>, asker: app.agent.Asker, mut kept: Vec<Given>, asked: ReadAsk) -> ReadAnswer needs { app.agent.Outside } fails { agent.Failure } {
+    if asker.is_cancelled() { fail app.agent.cancelled() }
+    match asked {
+        .Sheet { dataset, hour } => {
+            if dataset.refused is .Some(why) { return .Sheet(Sheet.untold(why)) }
+            if own.of_line(line).reached(dataset.dataset, hour) is .Some(through) { fail unreadable(facts.shared.hours_after(through)) }
+            let given = take_given(mut kept, dataset.dataset)
+            let sheet = naming.with { mut held => try sheet_from(own, line, dataset, hour, mut held, mut given.answers) }
+            kept.push(move given)
+            .Sheet(sheet?)
+        }
+        .Page { dataset, hour, offset, limit, is_bare } => {
+            if dataset.refused is .Some(why) { fail unreadable(why) }
+            // Before the history began there was nothing.
+            if own.lines[line].stretches.is_empty() || hour < own.lines[line].stretches[0].first { return .Page(LogPage { total: 0, gaps: [], rows: [] }) }
+            let given = take_given(mut kept, dataset.dataset)
+            let page = naming.with { mut held => try page_from(own, line, dataset, hour, facts.kit.PageAsk { offset, limit, tells_changes: true }, is_bare, mut held, mut given.answers) }
+            kept.push(move given)
+            .Page(page?)
+        }
+        .Spans { dataset, hour } => {
+            if dataset.refused is .Some(why) { fail unreadable(why) }
+            let answers = facts.all.Answers.nothing()
+            let done = naming.with { mut held => try spans_from(own, line, hour, dataset, mut held, mut answers) }
+            done?
+            if answers.spans[0].missing is .Some(missing) { fail unreadable(missing.why) }
+            .Spans(answers.spans[0].spans.clone())
+        }
+    }
+}
+priv fn take_given(mut all: Vec<Given>, dataset: facts.all.Dataset) -> Given {
+    let place = all.find_index({ held => held.dataset == dataset }) ?? all.len()
+    all.swap_remove(place) ?? Given { dataset, answers: facts.all.Answers.nothing() }
+}
+fn unreadable(why: str) -> agent.Failure { agent.Failure.failed("data.unreadable", why) }
+
+/// Asks once. An hour that no run answers for isn't a failure: the answer is why.
+priv fn ask(own: campaign.open.Campaign, line: u64, hour: i32, questions: facts.all.Questions, mut answers: facts.all.Answers) -> Option<str> needs { app.agent.Outside, facts.kit.Content } fails { agent.Failure } {
+    match (try own.answers(line, hour, questions, mut answers)) {
+        .Ok(_) => .None
+        .Err(why) => match why {
+            .Gap(gap) => .Some(gap.reason.clone())
+            .Rewritten(refused) => fail again(refused.text())
+        }
+    }
+}
+
+/// The keys and lanes of some histories are numbers for names of the game's files, so these are asked again as well when a part was lacking.
+priv fn spans_from(own: campaign.open.Campaign, line: u64, hour: i32, dataset: Chosen, mut naming: Naming, mut answers: facts.all.Answers) needs { app.agent.Outside } fails { agent.Failure } {
+    loop {
+        let _ = provide { campaign.content.Recorded(naming.read, naming.countries, naming.telling, own.recording, own.lines[line], naming.is_all_shown) } {
+            ask(own, line, hour, facts.all.Questions { spans: [facts.all.SpansQuestion { dataset: dataset.dataset }] }, mut answers)?
+        }
+        if !naming.read_lacking(own)? { return }
+        answers.start_anew(std.i32.MIN, { _ => .Nothing }, { _ => false })
+    }
+}
+/// Asks until every name is there. An answer never reads a file of the game itself: it says that a part is missing and notes it, and `naming` reads it.
+priv fn sheet_from(own: campaign.open.Campaign, line: u64, dataset: Chosen, hour: i32, mut naming: Naming, mut answers: facts.all.Answers) -> Sheet needs { app.agent.Outside } fails { agent.Failure } {
+    loop {
+        let sheet = provide { campaign.content.Recorded(naming.read, naming.countries, naming.telling, own.recording, own.lines[line], naming.is_all_shown) } { one_sheet(own, line, dataset, hour, mut answers)? }
+        if !naming.read_lacking(own)? { return sheet }
+        // The names that were given meanwhile say that something is missing.
+        answers.start_anew(std.i32.MIN, { _ => .Nothing }, { _ => false })
+    }
+}
+priv fn one_sheet(own: campaign.open.Campaign, line: u64, dataset: Chosen, hour: i32, mut answers: facts.all.Answers) -> Sheet needs { app.agent.Outside, facts.kit.Content } fails { agent.Failure } {
+    let questions = facts.all.Questions { rows: [facts.all.Question { dataset: dataset.dataset, which: .All, lists: dataset.lists.clone() }] }
+    if ask(own, line, hour, questions, mut answers)? is .Some(why) { return Sheet.untold(why) }
+    if dataset.descriptor.shape == .Series { return series_sheet(dataset.descriptor, answers.of[0].answer) }
+    let every = own.told_rows(line, mut answers, 0) catch { refused => fail unreadable(refused.text()) }
+    let names = own.names(line, mut answers, 0, every) catch { refused => fail unreadable(refused.text()) }
+    let keys = own.keys(line, mut answers, 0, every) catch { refused => fail unreadable(refused.text()) }
+    let parts = own.part_names(line, mut answers, 0) catch { refused => fail unreadable(refused.text()) }
+    sheet_of(dataset.descriptor, answers.of[0].answer, every, names, keys.spelled, parts)
+}
+
+priv fn page_from(own: campaign.open.Campaign, line: u64, dataset: Chosen, hour: i32, wanted: facts.kit.PageAsk, is_bare: bool, mut naming: Naming, mut answers: facts.all.Answers) -> LogPage needs { app.agent.Outside } fails { agent.Failure } {
+    loop {
+        let page = provide { campaign.content.Recorded(naming.read, naming.countries, naming.telling, own.recording, own.lines[line], naming.is_all_shown) } { one_page(own, line, dataset, hour, wanted, is_bare, mut answers)? }
+        if is_bare || !naming.read_lacking(own)? { return page }
+        answers.start_anew(std.i32.MIN, { _ => .Nothing }, { _ => false })
+    }
+}
+priv fn one_page(own: campaign.open.Campaign, line: u64, dataset: Chosen, hour: i32, wanted: facts.kit.PageAsk, is_bare: bool, mut answers: facts.all.Answers) -> LogPage needs { app.agent.Outside, facts.kit.Content } fails { agent.Failure } {
+    let _ = ask(own, line, hour, facts.all.Questions { pages: [facts.all.PageQuestion { dataset: dataset.dataset, ask: wanted.clone() }] }, mut answers)?
+    if answers.pages[0].page.answer.missing is .Some(missing) { fail unreadable(missing.why) }
+    if is_bare { return log_page(dataset.descriptor, answers.pages[0].page, .None) }
+    let every: Vec<u32> = [row.to_u32() for row in 0..answers.pages[0].page.answer.keys.len()]
+    let names = own.page_names(line, mut answers, 0, every) catch { refused => fail unreadable(refused.text()) }
+    log_page(dataset.descriptor, answers.pages[0].page, .Some(names))
+}
+/// A page as commands tell it. `names`: those of all of its rows, or nothing where only the counts are wanted.
+fn log_page(descriptor: facts.all.Descriptor, page: facts.kit.Page, names: Option<view facts.kit.Names>) -> LogPage {
+    let told = LogPage { total: page.total, gaps: [], rows: [] }
+    for gap in page.gaps {
+        let (is_gap, why): (bool, u32) = match gap.light {
+            .Gap(why) => (true, why)
+            .Blind(why) => (false, why)
+            .Lit => continue
+        }
+        told.gaps.push(LogGap { first: gap.first, last: gap.last, is_gap, why: page.reasons[why.to_u64()].clone() })
+    }
+    let .Some(named) = names else { return told }
+    let places = places_of(descriptor)
+    let dated = hour_column(descriptor, places)
+    let land = descriptor.name == "land.battle-details"
+    let naval = descriptor.name == "naval.battle-details"
+    for row in page.rows {
+        let below: Vec<Below> = []
+        for at in row.first.to_u64() + 1..row.first.to_u64() + row.count.to_u64() {
+            let hour = if land { facts.land.course_step_hour(page.answer, at) }
+            else if naval { facts.naval.detail_hour(page.answer, at) }
+            else if dated is .Some(column) { hour_in(page.answer, column, at) ?? row.born }
+            else { row.born }
+            below.push(Below { hour, cells: cells_of(places, page.answer, at, named, at) })
+        }
+        // The land detail reader extends one occurrence as steps arrive.
+        // Its internal refresh hours are not amendments to the public occurrence.
+        let amended: Option<i32> = if land { .None } else { row.amended }
+        told.rows.push(Occurrence { position: row.position, born: row.born, id: row.id, amended, cells: cells_of(places, page.answer, row.first.to_u64(), named, row.first.to_u64()), below })
+    }
+    told
+}
+/// Ordinary logs carry the hour in their date column.
+priv fn hour_column(descriptor: facts.all.Descriptor, places: [At]) -> Option<u64> {
+    for at in 0..places.len() {
+        if descriptor.columns[at].key == "date" && places[at] is .Figure(figure) { return .Some(figure) }
+    }
+    .None
+}
+priv fn hour_in(answer: facts.kit.Answer, column: u64, row: u64) -> Option<i32> {
+    if answer.is_nothing(column, row) { return .None }
+    let hour = Cell.Figure(answer.figure(column, row)).whole()?
+    .Some(hour.to_i32())
+}
+
+/// Tells what was asked out of a recording whose datasets are ready. The hours of it that were read late stand among the warnings.
+fn tell_from(own: campaign.open.Campaign, line: ReadLine, naming: view Mutex<Naming>, all: Prepared, asker: app.agent.Asker, command: str, mut out: Out, mut warnings: Vec<agent.Warning>) -> Summary needs { app.agent.Outside, Taking } fails { agent.Failure } {
+    let kept: Vec<Given> = []
+    let marked = marked_hours(own, line.place.index, all)
+    let (first, last): (i32, i32) = if marked.is_empty() { (0, std.i32.MIN) } else { (marked[0].hour, marked[marked.len() - 1].hour) }
+    // The envelope with the warnings goes out before the first hour.
+    let told = told_through(all, first, last, { asked => try read_from(own, line.place.index, naming, asker, mut kept, asked) })?
+    marked.retain { mark =>
+        let at = told.view_of().partition_point({ hour => hour < mark.hour })
+        at < told.len() && told[at] == mark.hour
+    }
+    if own.unread_marks() is .Some(why) { warnings.push(agent.Warning { code: UNCERTAIN, message: why }) }
+    for warning in mark_warnings(marked) { warnings.push(warning.clone()) }
+    let head = Head { recording: all.path.clone(), branch: line.branch.number, warnings: warnings.clone() }
+    if !command.is_empty() {
+        out.before = head.envelope(command)
+        if all.is_csv { out.before.push("{\"format\":\"csv\",\"csv\":\"") }
+    }
+    provide { Told(asker) } { tell(all, head, mut out, { asked => try read_from(own, line.place.index, naming, asker, mut kept, asked) })? }
+}
+
+/// The history that a request reads: that of `--branch`, or the main one, by its place and its number.
+struct ReadLine { place: campaign.open.LineIndex, branch: record.hour.BranchId }
+const NO_SUCH_BRANCH: str = "the recording holds no such branch"
+/// Only the branch belongs to the opening. Each reader checks its own hours.
+fn read_line(own: campaign.open.Campaign, all: Prepared) -> ReadLine fails { agent.Failure } {
+    let place = if all.branch is .Some(number) { own.line_of(record.hour.BranchId { number }) } else { own.main_line() }
+    let .Some(at) = place else {
+        if all.branch is .Some(_) { fail agent.Failure.usage("branch.unknown", NO_SUCH_BRANCH).with_hint("`recording branches` lists the history numbers.") }
+        fail agent.Failure.failed("recording.unreadable", "The recording ${all.path} $UNREADABLE: the recording holds no recorded hour")
+    }
+    let line: view record.hour.Line = own.lines[at.index]
+    ReadLine { place: at, branch: record.hour.BranchId { number: line.branch.id } }
+}
+fn check_hours(own: campaign.open.Campaign, chosen: ReadLine, all: Prepared) fails { agent.Failure } {
+    let line: view record.hour.Line = own.lines[chosen.place.index]
+    let extent = game.time.Extent { first: line.stretches[0].first, last: line.stretches[line.stretches.len() - 1].last }
+    for hour in [all.ask.from_, all.ask.to] { if hour < extent.first || hour > extent.last { fail outside(hour, line.branch.id, extent) } }
+}

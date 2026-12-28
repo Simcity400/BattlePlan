@@ -1,0 +1,31 @@
+/// The family `portrait_changes`: six functions of the game that change a character's list of portraits. Some are given the list, the others its holder, in which the list lies 8 bytes on.
+///
+/// Two of them make a holder: there is no list yet that a reader could be reading, so nothing is copied and no capture waits.
+namespace collector.characters.portraits
+
+priv const IN_HOLDER: u64 = 8
+
+priv fn begins(mut call: collector.core.Call, offset: u64) -> bool needs { collector.core.Hooked } {
+    let list = call.arguments[0].wrapping_add(offset)
+    change_begins(mut call, list, { => collector.core.reading_now() }, { closing => collector.core.wait_until_read(closing) })
+    true
+}
+priv fn ends(call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    change_ends(call)
+    true
+}
+priv fn made(call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    note_change(call.arguments[0].wrapping_add(IN_HOLDER))
+    true
+}
+
+pub fn portrait_assign_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { begins(mut call, 0) }
+pub fn portrait_assign_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { ends(call) }
+pub fn portrait_insert_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { begins(mut call, 0) }
+pub fn portrait_insert_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { ends(call) }
+pub fn portrait_copy_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { begins(mut call, IN_HOLDER) }
+pub fn portrait_copy_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { ends(call) }
+pub fn portrait_destroy_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { begins(mut call, IN_HOLDER) }
+pub fn portrait_destroy_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { ends(call) }
+pub fn portrait_construct_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { made(call) }
+pub fn portrait_copy_construct_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { made(call) }

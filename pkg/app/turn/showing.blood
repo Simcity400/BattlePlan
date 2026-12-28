@@ -1,0 +1,407 @@
+/// Steps 5 to 9: where all stands, what is read for it, what lies over it, and the sheets of what looks different now. The sheets go to the card in `drawing.blood`.
+///
+/// Every owner has a small function here that lends it what it needs. The text it measures with is the app's own and lent as well, so inside such a function nothing may take the whole app.
+namespace app.turn
+
+/// Steps 5 to 9 in one go. After it nothing changes the hour, and `App.draw` only has to send what was built.
+fn App.show_all(mut a: App, still: MapStill) needs { Drawing } {
+    a.follow_campaigns()
+    a.follow_head()
+    a.follow_state()
+    a.tell_map_cut()
+    a.show_bars()
+    a.show_popped()
+    a.lay_page()
+    if a.is_page_shown() {
+        a.page.set_map_body(a.map_body())
+        a.show_page()
+    }
+    a.clock.laps.lap(.Bars)
+    let map_built = a.prepare_map_widget()
+    // Behind the page, for the export of a widget is told where it lies in this turn.
+    a.follow_export(still)
+    // First of all that is drawn, for the card works on its first half while everything else is done here.
+    a.clock.laps.lap(.State)
+    a.map_first(still)
+    a.clock.laps.lap(.Told)
+    a.draw_preview(still)
+    a.timed_read_all()
+    a.tell_spots()
+    let wishes: Vec<app.bars.Wish> = []
+    a.show_windows(mut wishes)
+    a.turn_battles(still)
+    if !wishes.is_empty() {
+        a.carry_out(mut wishes)
+        a.clock.is_due = true
+    }
+    a.fill_windows(mut wishes)
+    // Apply sizes, handovers and focus before we build this picture.
+    if !wishes.is_empty() {
+        a.carry_out(mut wishes)
+        a.clock.is_due = true
+    }
+    a.clock.laps.lap(.Page)
+    a.show_plate()
+    a.turn_stage()
+    a.show_menus(still)
+    a.point_stage()
+    a.show_popped_menus(still)
+    a.follow_asks()
+    a.build_all()
+    a.build_popped()
+    a.timed_build_page(map_built)
+    if a.is_page_shown() && a.page.fit_rows(a.dress.styles.view().frame) {
+        a.timed_read_all()
+        // No time passes between the two, and both count.
+        let (dt, built) = (std.mem.replace(mut a.clock.dt, 0.0), a.counted.built)
+        a.timed_build_page(0)
+        a.clock.dt = dt
+        a.counted.built += built
+    }
+    a.follow_unheld()
+    a.follow_spotlight()
+    a.clock.laps.lap(.Menus)
+    a.map_second(still)
+    if a.own.windows.take_announcement() is .Some(text) { a.announce(text) }
+    a.send_window_jobs()
+    a.look_at_covers()
+}
+/// A pointer that rests may lie on something else now: a window opened or closed over the page, the sidebar went and the bar moved below it. Then the next turn comes without an event.
+priv fn App.look_at_covers(mut a: App) {
+    let into = draw.marks.Digest.new()
+    a.own.windows.feed_covers(mut into)
+    let covers = into.stamp()
+    let is_other = covers != a.ui.covers
+    a.ui.covers = covers
+    if a.ui.router.pointer() is .None { return }
+    if !is_other {
+        a.list_places()
+        if !a.ui.router.is_beside(a.ui.layers) { return }
+    }
+    a.ui.is_covered_anew = true
+    a.clock.is_due = true
+}
+
+fn App.show_bars(mut a: App) needs { Drawing } {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } { provide { draw.text.Plain.Glyphs(a.own.text, a.choice) } { provide { draw.text.Measure.Pilled(a.pill) } {
+        a.ui.bars.show(bars_given(a.state, a.ui.surfaces, a.ui.menus, a.shell, a.head, a.said), a.dress.look(a.design, a.drawings, .Full), a.ui.router, a.clock.now, a.clock.dt)
+    } } }
+    let span = a.ui.bars.timeline_span()
+    if span != a.state.timeline_span() { let _ = a.act(.TimelineSpan(span)) }
+}
+priv fn App.show_windows(mut a: App, mut wishes: Vec<app.bars.Wish>) needs { Drawing } {
+    let borrow = a.own.windows.borrow()
+    if borrow != a.state.map_borrowed() { let _ = a.act(.MapBorrowed(borrow)) }
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } { provide { draw.text.Plain.Glyphs(a.own.text, a.choice) } { provide { draw.text.Measure.Pilled(a.pill) } {
+        show_details(mut a.own.windows, a.own.held, a.state, a.ui.bars, a.shell, a.clock, a.head, a.dress.look(a.design, a.drawings, .Full), a.ui.router, mut wishes)
+    } } }
+}
+/// Standalone windows can open on a page before the map exists. Their panels use the same card and frame as the map.
+priv fn App.fill_windows(mut a: App, mut wishes: Vec<app.bars.Wish>) needs { Drawing } {
+    if a.own.screen.is_empty() { return }
+    a.own.windows.tidy_stage(a.state)
+    if !a.own.windows.has_games() { return }
+    for at in 0..a.own.held.len() {
+        let other = settings.pages.Reads.Role(a.own.held[at].role).other_role(a.state.campaigns().shown_role())
+        if a.own.windows.stage_for(other) is .Some(_) { a.fill_windows_of(at, other, mut wishes) }
+    }
+    a.own.windows.see_games(details_given(a.state, a.ui.bars, a.shell, a.clock, a.head), a.ui.router, a.clock.now, mut wishes)
+}
+priv fn App.fill_windows_of(mut a: App, at: u64, other: Option<settings.campaigns.Role>, mut wishes: Vec<app.bars.Wish>) needs { Drawing } {
+    let .Some(line) = a.line_shown(at) else { return }
+    let held: view Held = a.own.held[at]
+    let given = details_given(a.state, a.ui.bars, a.shell, a.clock, a.head)
+    let look = a.dress.look(a.design, a.drawings, .Full)
+    let done = if held.is_named(held.campaign.lines[line].id) {
+        provide { campaign.content.Recorded(held.own[0], held.names[0], held.telling[0], held.campaign.recording, held.campaign.lines[line], a.state.settings().value().show_hidden) } {
+            fill_windows_on(mut a.own.windows, given, other, look, a.ui.router, a.clock.now, mut a.own.screen[0], mut wishes)
+        }
+    } else {
+        provide { campaign.making.NothingRead } { fill_windows_on(mut a.own.windows, given, other, look, a.ui.router, a.clock.now, mut a.own.screen[0], mut wishes) }
+    }
+    if done is .Err(fault) {
+        if fault.lost { a.card_is_lost(fault.why) } else { a.post(.Fact(app.bars.ABOUT_FRAME), fault.why, .ByUser) }
+    }
+}
+priv fn fill_windows_on(mut windows: app.details.DetailWindows, given: app.details.Given, other: Option<settings.campaigns.Role>, look: app.bars.Look, router: ui.route.Router, now: f64, mut screen: Screen, mut wishes: Vec<app.bars.Wish>) -> Result<(), wgpu.CardFault> needs { wgpu.Gpu, sys.maths.C, sys.maths.C64, facts.kit.Content, value.missing.Met } {
+    try windows.fill_games(given, other, look, router, screen.card, screen.format, now, mut screen.ring, mut screen.frame, mut wishes)
+}
+priv fn show_details(
+    mut windows: app.details.DetailWindows, held: [Held], state: settings.app.App, bars: app.bars.Bars, shell: Shell, clock: Clock, head: Heading, look: app.bars.Look, router: ui.route.Router, mut wishes: Vec<app.bars.Wish>,
+) needs { draw.text.Measure, draw.text.Plain, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let shown = state.campaigns().shown_role()
+    windows.show(details_given(state, bars, shell, clock, head), look, router, clock.now, clock.dt, mut wishes) { other, hour, whom =>
+        named(held, other ?? (shown ?? settings.campaigns.Role { number: 0 }), hour, whom)
+    }
+}
+priv fn named(held: [Held], role: settings.campaigns.Role, hour: i32, whom: app.details.Whom) -> Option<app.details.CountryNamed> {
+    for own in held {
+        if own.role != role || own.listed.is_empty() || own.listed_of != own.line { continue }
+        let tag = match whom {
+            .Slot(slot) => own.listed[0].holder(slot, hour)?
+            .Tag(name) => name.clone()
+        }
+        let country = own.listed[0].by_tag(tag, hour)?
+        return .Some(app.details.CountryNamed { name: country.title(), art: country.art.clone() })
+    }
+    .None
+}
+
+/// The header of each widget reads its own campaign, even with its menu closed.
+fn widget_country(state: settings.app.App, held: [Held], placement: settings.pages.Placement, tag: str) -> str {
+    let .Some((branch, now)) = state.read_by(placement.reads) else { return tag.clone() }
+    let hour = dash.groups.shown_hour(placement.time, now ?? branch.extent.last, branch.extent)
+    let role = state.role_for(placement.reads)
+    if named(held, role, hour, .Tag(tag.clone())) is .Some(own) { own.name } else { tag.clone() }
+}
+
+/// What stands in the place of the page.
+priv fn App.show_plate(mut a: App) {
+    let plate = app.bars.plate_of(bars_given(a.state, a.ui.surfaces, a.ui.menus, a.shell, a.head, a.said))
+    a.said.plate = [plate]
+}
+fn plate_key() -> draw.marks.Key { draw.marks.Key.of("plate of the page") }
+/// A button of the plate was pressed.
+fn App.hear_plate(mut a: App, mut wishes: Vec<app.bars.Wish>) {
+    if a.said.plate.is_empty() { return }
+    for press in app.pages.plate_presses(mut a.ui.surfaces, plate_key()) { if hear_plate_press(press, a.said.plate[0], mut wishes) { a.ui.is_plate_open = !a.ui.is_plate_open } }
+    if !(a.said.plate[0] is .Status { .. }) { a.ui.is_plate_open = false }
+}
+/// What a press on a plate asks for. True: its details open or close.
+fn hear_plate_press(press: app.pages.PlatePress, plate: app.bars.Plate, mut wishes: Vec<app.bars.Wish>) -> bool {
+    if press is .Details { return true }
+    match plate {
+        .Status { box, retry } => {
+            if press is .Copy { if box.details is .Some(details) { wishes.push(.CopyText(details.clone())) } } else if retry is .Some(wish) { wishes.push(wish.clone()) }
+        }
+        .Elsewhere(at) => if app.bars.elsewhere_event(at, .None) is .Some(event) { wishes.push(.App(Box.new(event))) }
+        .Empty => wishes.push(.App(Box.new(settings.app.AppEvent.Pages(.Picker))))
+        .Nothing | .Welcome => {}
+    }
+    false
+}
+
+/// Menus, dialogs, pages of settings, cards and tips: whatever lies over the page.
+priv fn App.show_menus(mut a: App, still: MapStill) needs { Drawing } {
+    let (window, now, dt) = (a.window_in_points(), a.clock.now, a.clock.dt)
+    let map_at = a.map_in_window()
+    let loading: Option<ui.controls.Status> = if map_at is .Some(_) { loading_over(a.said.plate[0], a.map_loads(still)) } else { .None }
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } { provide { draw.text.Plain.Glyphs(a.own.text, a.choice) } { provide { draw.text.Measure.Pilled(a.pill) } { provide { campaign.art.Shelved(a.own.art) } {
+        let look = a.dress.look(a.design, a.drawings, .Full)
+        a.ui.surfaces.begin(look, window, now, dt)
+        app.pages.show_plate(mut a.ui.surfaces, plate_key(), a.ui.bars.page_area(), a.said.plate[0], a.ui.is_plate_open, a.state.settings().value().typography.word_wrap)
+        if map_at is .Some(area) && loading is .Some(box) { a.ui.surfaces.status(draw.marks.Key.of("map that loads"), area, box) }
+        a.ui.simulator.show(mut a.ui.surfaces, simulator_given(a.state, a.own.stage), look, a.ui.bars.page_area())
+        a.ui.menus.show(mut a.ui.surfaces, menus_given(a.state, a.ui.bars, a.head, a.page))
+        a.ui.bar_menus.show(mut a.ui.surfaces, bar_menus_given(a.state, a.ui.bars, a.asked, a.head), look)
+        a.ui.widget_menus.show(mut a.ui.surfaces, widgets_given(a.state, a.kinds, a.page, a.head, a.said))
+        a.ui.own_pages.show(mut a.ui.surfaces, pages_given(a.state, a.ui.bars, a.version, a.kinds, a.asked, a.head, a.said), look, a.ui.router, window, now, dt)
+        let adding = adding_given(a.said, a.own.films)
+        let film = film_lent(a.own.films, a.state, a.kinds, a.page, a.head, a.said)
+        a.ui.dialogs.show(mut a.ui.surfaces, dialogs_given(a.state, a.shelf, a.said, adding, film), look, a.ui.router, window, now, dt)
+        a.ui.own_pages.show_failure_dialog(mut a.ui.surfaces, look, a.state.settings().value().typography.word_wrap)
+        a.ui.bars.show_tips(mut a.ui.surfaces, a.state, look, a.ui.router)
+        // The card of the mark under the pointer. While something is scrolled or pulled nobody looks one up.
+        a.said.card = []
+        let is_quiet = a.is_page_shown() && !a.said.is_page_gliding && !(a.state.playback() is .Scrubbing(_)) && !is_arranging(a.state)
+        let pointer = a.ui.router.pointer()
+        let is_covered = pointer is .Some(at) && (a.own.windows.window_at(at) is .Some(_) || a.ui.surfaces.covers(at))
+        if is_quiet && !is_covered && a.page.hover_card(look.cx) is .Some(card) { a.said.card = [card] }
+        if !a.said.card.is_empty() {
+            let (tip, scale): (view widget.core.Tooltip, f32) = (a.said.card[0].tip, a.dress.scale)
+            let within = a.page.widgets()[a.said.card[0].at].rect
+            let at = ui.popup.Marked { mark: shrunk(tip.anchor, scale), within: shrunk(within, scale), hole: points_of(tip.hole, scale), label: points_of(tip.label, scale) }
+            a.ui.surfaces.card(card_key(), tip, at, a.dress.point_styles.view().frame.header_height, a.ui.router.pointer())
+        }
+        a.show_widget_tips(pointer, is_covered)
+        a.ui.surfaces.finish(a.ui.layers, mut a.ui.router, mut a.ui.told)
+        a.ui.edit.show(edit_given(a.state, a.ui.surfaces, a.said, a.dress.scale), look, a.ui.router, now, dt)
+    } } } }
+    a.follow_edit()
+    a.follow_previews()
+}
+/// The tips of the widgets' headers. What they are lent ends here, before anybody changes the app again.
+priv fn App.show_widget_tips(mut a: App, pointer: Option<draw.marks.Point>, is_covered: bool) needs { draw.text.Measure, sys.maths.C64 } {
+    let given = widgets_given(a.state, a.kinds, a.page, a.head, a.said)
+    let held: [Held] = a.own.held
+    a.ui.widget_menus.tips(mut a.ui.surfaces, given, pointer, is_covered, !a.said.card.is_empty(), a.clock.now) { placement, tag =>
+        widget_country(given.app, held, placement, tag)
+    }
+}
+fn card_key() -> draw.marks.Key { draw.marks.Key.of("card of the page") }
+priv fn points_of(rect: Option<draw.marks.Rect>, scale: f32) -> Option<draw.marks.Rect> { if rect is .Some(own) { .Some(shrunk(own, scale)) } else { .None } }
+
+/// A widget that is held near the edge scrolls the page, and one that was chosen by keys is brought into sight.
+priv fn App.follow_edit(mut a: App) {
+    let wanted = a.ui.edit.scroll()
+    if wanted.by == 0.0 && wanted.to is .None { return }
+    let (page, most, scale) = (a.state.pages().shown().clone(), a.page.most_offset(), a.dress.scale)
+    if wanted.by != 0.0 { a.ui.scrolls.wheel(page, 0.0, -wanted.by * scale, most) }
+    if wanted.to is .Some(box) {
+        let (offset, room) = (a.page.offset(), a.said.laid.area.height())
+        let (top, bottom) = (box.y0 * scale, box.y1 * scale)
+        if top < offset { a.ui.scrolls.jump(page, top, most) } else if bottom > offset + room { a.ui.scrolls.jump(page, (bottom - room).min(top), most) }
+    }
+    a.clock.is_due = true
+}
+/// The previews that the list of widgets shows now, for the page to draw: from the next turn on they stand among its widgets.
+priv fn App.follow_previews(mut a: App) needs { Drawing } {
+    let previews: Vec<app.dialogs.WidgetPreview> = []
+    if is_adding(a.state) || !a.said.shown_previews.is_empty() {
+        let adding = adding_given(a.said, a.own.films)
+        let film = film_lent(a.own.films, a.state, a.kinds, a.page, a.head, a.said)
+        a.ui.dialogs.put_previews(a.ui.surfaces, dialogs_given(a.state, a.shelf, a.said, adding, film), mut previews)
+    }
+    if a.ui.dialogs.added() is .Some(placement) { a.ui.edit.reveal(placement) }
+    if previews.is_empty() && a.said.shown_previews.is_empty() { return }
+    let catalogue = a.state.pages().catalogue()
+    let shown = [
+        dash.page.Preview { id: dash.stack.preview(one.slot.to_u32()), view: catalogue.views[one.slot].view.clone(), rect: grown(one.rect, a.dress.scale).rounded(), clip: grown(one.clip, a.dress.scale).rounded(), opacity: one.opacity } for one in previews
+    ]
+    if shown != a.said.shown_previews { a.clock.is_due = true }
+    a.said.shown_previews = shown
+    let drilled: Vec<settings.pages.Placement> = []
+    for one in a.said.shown_previews { if a.page.drilled_preview(catalogue, one.id) is .Some(placement) { drilled.push(placement) } }
+    a.said.drilled = drilled
+}
+
+/// What the pages of the settings, the menus and the windows have asked for and only jobs can say. Each is sent once.
+priv fn App.follow_asks(mut a: App) needs { Drawing } {
+    let is_settings = a.state.location() is .Settings(_)
+    if !a.asked.is_game_asked {
+        a.asked.is_game_asked = true
+        Errands.send(.GameSettings { folders: a.books.used.clone(), screens: a.shell.screens.clone(), version: a.version.clone() })
+    }
+    if !a.asked.is_keys_asked {
+        a.asked.is_keys_asked = true
+        Errands.send(.GameKeys(a.books.used.clone()))
+    }
+    if is_settings {
+        if !a.asked.is_mods_asked { a.ask_mods() }
+        if !a.asked.are_fonts_asked {
+            a.asked.are_fonts_asked = true
+            Errands.send(.Fonts)
+        }
+        let backend = a.state.settings().value().export_backend.clone()
+        if a.asked.encoders_of != .Some(backend.clone()) {
+            a.asked.encoders_of = .Some(backend.clone())
+            a.asked.encoders = []
+            Errands.send(.Encoders(backend.clone()))
+        }
+    }
+    if a.state.location() == .Settings(.About) {
+        if !a.asked.diagnostics_shown {
+            a.asked.diagnostics_shown = true
+            a.asked.diagnostics_visit += 1
+            a.asked.cache = .Some(.Measuring)
+            Errands.send(.MeasureCache { visit: a.asked.diagnostics_visit, folders: cache_folders(a.places) })
+        }
+    } else {
+        a.asked.diagnostics_shown = false
+    }
+    a.said.report = if a.ui.own_pages.wants_report() { .Some(a.told()) } else { .None }
+}
+fn cache_folders(places: app.base.Places) -> Vec<str> {
+    let out: Vec<str> = [places.config.clone()]
+    if places.data != places.config { out.push(places.data.clone()) }
+    out
+}
+fn App.ask_mods(mut a: App) needs { Drawing } {
+    a.asked.is_mods_asked = true
+    a.asked.mods = []
+    a.asked.mods_failed = .None
+    Errands.order(.Mods)
+}
+/// Each campaign worker receives only work for the history it holds.
+priv fn App.send_window_jobs(mut a: App) needs { wgpu.Gpu } {
+    let shows_hidden = a.state.settings().value().show_hidden
+    for at in 0..a.own.held.len() {
+        if a.own.held[at].reached.is_empty() { continue }
+        let role = a.own.held[at].role
+        let .Some(line) = a.line_shown(at) else { continue }
+        let other = settings.pages.Reads.Role(role).other_role(a.state.campaigns().shown_role())
+        while a.own.windows.next_job(other) is .Some(job) {
+            if job.question.is_of(a.own.held[at].campaign.lines[line]) && job.question.shown.matches(a.state.campaigns().shown_in(role)) {
+                a.own.held[at].ask(.Window { job, shows_hidden })
+            }
+        }
+    }
+}
+
+// Sheets.
+
+/// The sheets of everything but the page that looks different now.
+priv fn App.build_all(mut a: App) needs { Drawing } {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } { provide { draw.text.Plain.Glyphs(a.own.text, a.choice) } { provide { draw.text.Measure.Pilled(a.pill) } { provide { campaign.art.Shelved(a.own.art) } {
+        let look = a.dress.look(a.design, a.drawings, .Full)
+        a.ui.bars.build(bars_given(a.state, a.ui.surfaces, a.ui.menus, a.shell, a.head, a.said), look, a.ui.router)
+        a.own.windows.build(details_given(a.state, a.ui.bars, a.shell, a.clock, a.head), look, a.ui.router)
+        for held in a.own.held {
+            if a.state.campaigns().shown_role() == .Some(held.role) { continue }
+            provide { campaign.art.Compared(a.own.art, held.era) } {
+                a.own.windows.build_for(.Some(held.role), details_given(a.state, a.ui.bars, a.shell, a.clock, a.head), look, a.ui.router)
+            }
+        }
+        a.ui.edit.build(look, a.ui.router)
+        build_surfaces(mut a.ui.surfaces, mut a.ui.dialogs, a.ui.own_pages, look, a.ui.router)
+    } } } }
+}
+/// What a dialog or a page of the settings draws itself in its surface.
+priv fn build_surfaces(mut surfaces: app.menus.Surfaces, mut dialogs: app.dialogs.Dialogs, own_pages: app.pages.OwnPages, look: app.bars.Look, router: ui.route.Router) needs {
+    draw.text.Measure, draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64,
+} {
+    surfaces.build(look, router, { room, mut out => if !dialogs.draw(room, mut out, look) { let _ = own_pages.draw(room, mut out, look) } })
+}
+priv fn App.page_fades(a: App, moment: dash.page.Moment) -> draw.marks.Fades {
+    let interval: f32 = if moment.is_playing && moment.hours_per_second > 0.0 { (1.0 / moment.hours_per_second).to_f32() } else { std.f32.INFINITY }
+    if a.clock.dt > 0.0 && !a.dress.is_reduced && !moment.is_exact && !moment.is_reduced { draw.controls.played_fades(a.dress.tokens, interval) } else { draw.marks.Fades.NONE }
+}
+priv fn App.prepare_map_widget(mut a: App) -> u32 needs { Drawing } {
+    if !a.is_page_shown() || a.said.map_widget is .None { return 0 }
+    let .Some(sample) = a.state.sample() else { return 0 }
+    let fades = a.page_fades(a.moment_of(sample))
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } { provide { draw.text.Plain.Glyphs(a.own.text, a.choice) } { provide { campaign.art.Shelved(a.own.art) } {
+        a.page.prepare_map(fades, a.dress.look(a.design, a.drawings, .Full).cx, a.design)
+    } } }
+}
+priv fn App.timed_read_all(mut a: App) needs { Drawing } {
+    if !a.clock.measures.is_timing_drag { return a.read_all() }
+    let began = std.sys.Clock.now()
+    a.read_all()
+    a.clock.measures.drag_model_ns += std.sys.Clock.now().saturating_sub(began)
+}
+priv fn App.timed_build_page(mut a: App, map_built: u32) needs { Drawing } {
+    if !a.clock.measures.is_timing_drag { return a.build_page(map_built) }
+    let began = std.sys.Clock.now()
+    a.build_page(map_built)
+    a.clock.measures.drag_build_ns += std.sys.Clock.now().saturating_sub(began)
+}
+priv fn App.build_page(mut a: App, map_built: u32) needs { Drawing } {
+    let .Some(sample) = a.state.sample() else { return }
+    if !a.is_page_shown() { return }
+    let moment = a.moment_of(sample)
+    let fades = a.page_fades(moment)
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } { provide { draw.text.Plain.Glyphs(a.own.text, a.choice) } { provide { campaign.art.Shelved(a.own.art) } {
+        let did = a.page.build(moment, fades, a.dress.look(a.design, a.drawings, .Full).cx, a.design)
+        a.counted.built = did.built.to_u64() + map_built.to_u64()
+    } } }
+}
+/// What the shown recording was found not to hold while this picture was made, for the page about it.
+priv fn App.follow_unheld(mut a: App) needs { value.missing.Gathered } {
+    let met = value.missing.Gathered.taken()
+    if met.is_empty() { return }
+    let .Some(role) = a.state.campaigns().shown_role() else { return }
+    let .Some(at) = a.place_of(role) else { return }
+    a.join_unheld(at, met)
+}
+fn App.join_unheld(mut a: App, at: u64, met: game.values.unheld.Unheld) {
+    if met.is_empty() { return }
+    let before = size_of_unheld(a.own.held[at].unheld)
+    a.own.held[at].unheld.join(met)
+    if size_of_unheld(a.own.held[at].unheld) != before { a.head.at = .None }
+}
+priv fn size_of_unheld(own: game.values.unheld.Unheld) -> (u64, i64) {
+    let (count, hours): (u64, i64) = (0, 0)
+    for group in own.groups() { for datum in group.data { count += 1; hours += (datum.first_hour ?? 0).to_i64() } }
+    (count, hours)
+}

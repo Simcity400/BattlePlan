@@ -1,0 +1,19 @@
+/// The regions in which a fleet has a mission (Rust: `fleet_region_changes.rs`). A fleet is known by its address.
+namespace collector.observe.changes.fleets
+
+pub const FLEET_REGIONS: collector.timing.Watch = collector.timing.Watch.of(.FleetRegions)
+
+/// The functions that add a region or take one away are called for many fleets that they leave as they are, so only another number of them counts.
+priv fn regions_change(call: collector.core.Call) -> bool needs { collector.core.NotedReading } {
+    let fleet = call.arguments[0]
+    if !call.came_out_as_it_was(0, fleet.wrapping_add(engine.ship.Fleet.MISSION_REGION_COUNT.offset), 4) { FLEET_REGIONS.touch_also(fleet) }
+    true
+}
+
+pub fn append_mission_region_before(mut call: collector.core.Call) -> bool needs { collector.core.NotedReading } { regions_change(call) }
+pub fn clear_mission_regions_before(mut call: collector.core.Call) -> bool needs { collector.core.NotedReading } { regions_change(call) }
+pub fn remove_mission_region_before(mut call: collector.core.Call) -> bool needs { collector.core.NotedReading } { regions_change(call) }
+pub fn prune_mission_regions_before(mut call: collector.core.Call) -> bool needs { collector.core.NotedReading } { regions_change(call) }
+pub fn load_mission_regions_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { FLEET_REGIONS.touch_also(call.arguments[0]); true }
+pub fn construct_fleet_regions_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { FLEET_REGIONS.touch_also(call.arguments[0]); true }
+pub fn destroy_fleet_regions_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { FLEET_REGIONS.touch_also(call.arguments[0]); true }

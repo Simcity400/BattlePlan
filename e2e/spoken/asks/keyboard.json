@@ -1,0 +1,18 @@
+{
+ "about": "Every control has a name, Tab walks through them and shows where it is, and Space on Edit Layout edits",
+ "from": ["acceptance.rs the_chrome_is_keyboard_operable_with_every_control_named_and_focus_visible"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"fixture": "usual"}},
+  {"play": [{"opened": "$(campaign)"}, {"key": "Tab"}, 1, {"snapshot": "first"}, {"key": "F6"}, 1, {"key": "F6"}, 1, {"key": "Tab"}, 1, {"snapshot": "tab0"}, {"key": "Tab"}, 1, {"snapshot": "tab1"}, {"key": "Tab"}, 1, {"snapshot": "tab2"}, {"key": "Tab"}, 1, {"snapshot": "tab3"}, {"key": "Tab"}, 1, {"snapshot": "tab4"}, {"key": "Tab"}, 1, {"snapshot": "tab5"}, {"key": "Tab"}, 1, {"snapshot": "tab6"}, {"key": "Tab"}, 1, {"snapshot": "tab7"}, {"key": "Tab"}, 1, {"snapshot": "tab8"}, {"key": "Tab"}, 1, {"snapshot": "tab9"}, {"key": "Tab"}, 1, {"snapshot": "tab10"}, {"key": "Tab"}, 1, {"snapshot": "tab11"}, {"key": "Tab"}, 1, {"snapshot": "tab12"}, {"key": "Tab"}, 1, {"snapshot": "tab13"}, {"key": "Tab"}, 1, {"snapshot": "tab14"}, {"key": "Tab"}, 1, {"snapshot": "tab15"}, {"key": "Tab"}, 1, {"snapshot": "tab16"}, {"key": "Tab"}, 1, {"snapshot": "tab17"}, {"key": "Tab"}, 1, {"snapshot": "tab18"}, {"key": "Tab"}, 1, {"snapshot": "tab19"}, {"key": "Tab"}, 1, {"snapshot": "tab20"}, {"key": "Tab"}, 1, {"snapshot": "tab21"}, {"key": "Tab"}, 1, {"snapshot": "tab22"}, {"key": "Tab"}, 1, {"snapshot": "tab23"}, {"key": "Tab"}, 1, {"snapshot": "tab24"}, {"key": "Tab"}, 1, {"snapshot": "tab25"}, {"key": "Tab"}, 1, {"snapshot": "tab26"}, {"key": "Tab"}, 1, {"snapshot": "tab27"}, {"key": "Tab"}, 1, {"snapshot": "tab28"}, {"key": "Tab"}, 1, {"snapshot": "tab29"}, {"key": "Tab"}, 1, {"snapshot": "tab30"}, {"key": "Tab"}, 1, {"snapshot": "tab31"}, {"key": "Tab"}, 1, {"snapshot": "tab32"}, {"key": "Tab"}, 1, {"snapshot": "tab33"}, {"key": "Tab"}, 1, {"snapshot": "tab34"}, {"key": "Tab"}, 1, {"snapshot": "tab35"}, {"key": "Tab"}, 1, {"snapshot": "tab36"}, {"key": "Tab"}, 1, {"snapshot": "tab37"}, {"key": "Tab"}, 1, {"snapshot": "tab38"}, {"key": "Tab"}, 1, {"snapshot": "tab39"}],
+   "so": [
+    "all(part.label or part[\"value\"] for part in it.accessibility if part.role in ('Button', 'TextInput', 'CheckBox', 'Slider', 'ComboBox', 'Tab'))",
+    "' · ' in focused(first).label",
+    "walked = [(focused(read_json(f'{run}/tab{at}.json')) or {'label': None})['label'] for at in range(40)]",
+    "len([label for label in walked if label]) > 20",
+    "steps = walked.index('Edit Layout') + 1"]},
+  {"play": [{"opened": "$(campaign)"}, {"key": "Tab"}, 1, {"key": "F6"}, 1, {"key": "F6"}, 1, "$*([{'key': 'Tab'}, 1] * steps)", {"shot": "focus"}, {"key": "Space"}, 2],
+   "so": [
+    "it.app.page.state == 'editing'"]}
+ ]
+}

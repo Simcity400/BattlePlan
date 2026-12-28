@@ -1,0 +1,166 @@
+/// BehindCommand records a country, kind, category and count. It omits the
+/// unit, theatre, leader, order arguments and result. A possible order leaves
+/// the matching change open until the particular object and effect are known.
+namespace parity_z4
+
+@derive(Eq)
+struct OrderCount { kind: str, count: u64 }
+struct Ordered { countries: Map<u32, Vec<OrderCount>> }
+
+fn Ordered.has(ordered: Ordered, country: u32, kind: str) -> bool {
+    (ordered.countries.lookup(country) ?? []).any({ one => one.kind == kind })
+}
+
+priv fn ordered_of(text: str, hour: i32) -> Result<Ordered, str> fails { Problem } {
+    let parts = text.split(",")
+    let first = if parts.is_empty() { "" } else { parts[0].clone() }
+    let read = try whole_number(first)
+    let .Ok(began) = read else { return .Err("ending's collector doesn't say what was ordered behind its last hour ($text)") }
+    if began.to_i64() != hour.to_i64() { return .Err("the command list covers hour $began instead of $hour") }
+    let ordered = Ordered { countries: Map.new() }
+    for part in parts[1..] {
+        let words = part.split(":")
+        if words.len() < 4 { fail Problem { why: "a command is COUNTRY:CATEGORY:KIND:COUNT, got '$part'" } }
+        let country = whole_number(words[0])?
+        let category = whole_number(words[1])?
+        let count = whole_number(words[words.len() - 1])?
+        if country > 0xffff_ffff || category >= 32 || count == 0 { fail Problem { why: "invalid command '$part'" } }
+        let kind = std.text.join([word.clone() for word in words[2..words.len() - 1]], ":")
+        if kind == "" { return .Err("the collector could not name a command") }
+        let kinds = ordered.countries.lookup(country.to_u32()) ?? []
+        kinds.push(OrderCount { kind: move kind, count })
+        let _ = ordered.countries.insert(country.to_u32(), move kinds)
+    }
+    .Ok(ordered)
+}
+
+/// Which cells a command can write between two captures of the same hour.
+/// A neighbouring unit of the same country, or another order in the same menu, is insufficient.
+priv fn changes(table: record.tables.Table, column: str, kind: str) -> bool {
+    let assigned = kind is "COrderAssignCommand" | "COrderUnassignCommand" | "COrderGroupCommand" | "CArmyGroupCommand"
+        | "CSetTheatreCommand" | "COrderAddNewCompletePlanCommand" | "COrderInsertFrontCommand" | "COrderNewRootCommand"
+        | "COrderSetInvasionSourceCommand" | "COrderSetParadropSourceCommand" | "CRequestExpeditionariesCommand"
+    let deployed = kind is "CDeployConveyorCommand" | "CDeployConveyorLineCommand"
+    // SetMission writes the mask (1419d59a0). EnableMission can also call SetRegion (1419d06d0).
+    let retarget = kind == "CStratAirEnableMissionCommand"
+    let mission = kind == "CStratAirSetMissionCommand" || retarget
+    let transfer = kind is "CStratAirTransferCommand" | "CStratAirCancelTransferCommand"
+    let formed = kind is "CStratAirSplitCommand" | "CDeployAirWingCommand"
+    let trade = kind == "CCreateTradeCommand"
+    let row = column == "added" || column == "removed"
+    match table {
+        .Divisions => (column == "orders_group" && (assigned || deployed)) || (column == "added" && deployed)
+        .OrdersGroupMembers => (assigned || deployed) && (row || column == "unit")
+        .ArmyGroupMembers => assigned && (row || column == "child")
+        .OrdersGroups => (row && assigned) || (column == "leader" && kind == "CSetArmyLeaderCommand")
+        .ArmyOrderPlans => assigned && (row || column == "assigned_divisions")
+        .OrdersGroupPlans => assigned && (row || column == "primary_orders")
+        .DivisionCensus => (assigned || deployed) && (column == "grouped" || column == "ungrouped")
+        .DivisionStatus => assigned && (column == "has_order" || column == "panel_source")
+        .DivisionMovement => match column {
+            "strategic_redeployment" | "strategic_action" => kind == "CToggleStrategicDeploymentCommand"
+            "path" | "path_total" | "numerator" | "target" | "movement_priority" => kind is "CMoveCommand" | "CMassMoveCommand" | "CCancelMovementCommand" | "CMassCancelMovementCommand"
+            _ => false
+        }
+        .AirWings => match column {
+            "mission_mask" => mission || kind == "CStratAirTransferCommand" || formed
+            "mission_region" => retarget || transfer || formed
+            "base_override" => transfer
+            "pool_ordinal" | "planes" | "acquired_manpower" | "added" => formed
+            "removed" => kind == "CDeleteAirWingCommand"
+            _ => false
+        }
+        .AirRegionalMissions => (retarget || transfer || formed) && (row || column == "ordinal" || column == "active_order")
+        .AirTransferInputs => transfer && row
+        .AirMissionInputs => (retarget || transfer || formed) && (row || column == "reassignment_penalty_raw")
+        .States => (column == "manpower_available" || column == "manpower_locked") && (deployed || kind is "CRemoveConveyorLineCommand" | "CRemoveConveyorCommand" | "CAddConveyorLineCommand" | "CCreateConveyorCommand")
+        .ResourceExchanges => trade && (row || column == "export_ordinal" || column == "import_ordinal")
+        .TradeRoutes | .ConvoyClients => trade && row
+        .CountryResources => trade && column == "exported"
+        .CountryFactories => trade && (column is "civilian_used" | "civilian_unavailable" | "consumer_goods" | "sinks" | "civilian_total_raw" | "civilian_trade_exports" | "trade_imports")
+        .ResearchTechnologies => (column is "classifier" | "applied_bonus_count" | "progress_raw") && kind == "CSetResearchCommand"
+        .ResearchInputs | .ResearchModifiers | .ResearchAppliedBonuses => kind == "CSetResearchCommand"
+        _ => false
+    }
+}
+
+/// Who owns what: divisions, wings, army groups by their references, and the trades that only one of the two has, with both countries.
+struct Owners { objects: Map<u64, u32>, partners: Map<u32, Vec<u32>>, departures: Map<u64, Vec<u32>>, attackers: Map<u64, Vec<u64>>, left: Map<u64, u64>, missions: Map<u64, Option<u32>>, reassigned: Set<u64>, losses: Losses }
+fn Owners.nobody() -> Owners { Owners { objects: Map.new(), partners: Map.new(), departures: Map.new(), attackers: Map.new(), left: Map.new(), missions: Map.new(), reassigned: Set.new(), losses: Losses.new() } }
+/// `side` has all tables of one recording's hour, by number.
+fn Owners.add_objects(mut owners: Owners, side: [Result<record.hour.TableRows, record.hour.TableRefused>], hour: i32) fails { Problem } {
+    let (divisions, armies, wings) = (record.tables.Table.Divisions.id().to_u64(), record.tables.Table.OrdersGroups.id().to_u64(), record.tables.Table.AirWings.id().to_u64())
+    if side[divisions].is_ok() { for row in typed<record.tables.domains.land.DivisionRow>(side[divisions], hour)? { let _ = owners.objects.insert(row.id, row.roster_owner) } }
+    if side[armies].is_ok() { for row in typed<record.tables.domains.land.OrdersGroupRow>(side[armies], hour)? { let _ = owners.objects.insert(row.handle, row.country) } }
+    if side[wings].is_ok() {
+        for row in typed<record.tables.domains.air.AirWingRow>(side[wings], hour)? {
+            let _ = owners.objects.insert(row.id, row.owner)
+            if owners.missions.lookup(row.id) is .Some(old) && old != row.mission_region { let _ = owners.reassigned.insert(row.id) }
+            let _ = owners.missions.insert(row.id, row.mission_region)
+        }
+    }
+}
+fn Owners.add_trades(mut owners: Owners, here: [record.tables.domains.economy.ResourceExchangeRow], there: [record.tables.domains.economy.ResourceExchangeRow]) {
+    let known: Map<u64, bool> = Map.new()
+    for one in there { let _ = known.insert(one.id, true) }
+    for one in here {
+        if known.contains(one.id) { continue }
+        for (country, other) in [(one.importer, one.exporter), (one.exporter, one.importer)] {
+            let all = owners.partners.lookup(country) ?? []
+            all.push(other)
+            let _ = owners.partners.insert(country, all)
+        }
+    }
+}
+
+/// The columns that name a country.
+priv fn names_country(column: str) -> bool { column == "country" || column == "owner" || column == "roster_owner" || column == "logical_owner" || column == "importer" || column == "exporter" || column == "controller" || column == "other" }
+/// Where a key that begins with a country has it. The other tables name it in a column, or an object of it.
+priv fn country_shift(table: record.tables.Table) -> Option<u64> {
+    match table {
+        .Countries | .CountryFactories | .RaidCountryInputs | .Politics | .Capitulation | .CountryAppearance | .CountryCounterInputs | .CountryGameScoreInputs | .DivisionCensus => .Some(0)
+        .CountryResources | .PoliticalParties | .ActiveIdeas => .Some(32)
+        _ => .None
+    }
+}
+/// The countries that a row is about.
+priv fn owners_in(table: record.tables.Table, names: [record.rows.Column], rows: record.hour.TableRows, at: u64, owners: Owners) -> Vec<u32> {
+    let found: Vec<u32> = []
+    let key = rows.keys[at]
+    if country_shift(table) is .Some(shift) { found.push((key.low >> shift & 0xffff_ffff).to_u32()) }
+    if owner_of(table, key) is .Some(country) { found.push(country) }
+    // The row of a trade's route names the other one as well.
+    if table == .TradeRoutes { found.push((key.low & 0xffff_ffff).to_u32()) }
+    let reference: Option<u64> = match table {
+        .Divisions | .DivisionStatus | .DivisionMovement | .OrdersGroupPlans | .AirWings | .AirRegionalMissions | .AirMissionInputs | .AirTransferInputs => .Some(key.low)
+        .ArmyOrderPlans | .OrdersGroupMembers | .ArmyGroupMembers => .Some(key.high << 32 | key.low >> 32)
+        _ => .None
+    }
+    if reference is .Some(id) && owners.objects.lookup(id) is .Some(country) { found.push(country) }
+    for i in 0..names.len() {
+        if rows.columns[i].kind != .Number || rows.columns[i].state(at) != .Value { continue }
+        let number = rows.columns[i].numbers[at]
+        if names_country(names[i].name) && number > 0 && number <= 0xffff_ffff { found.push(number.to_u32()) }
+        if table == .ArmyGroupMembers && names[i].name == "child" && owners.objects.lookup(number.to_u64()) is .Some(country) { found.push(country) }
+    }
+    found
+}
+
+/// The trade partner may have placed the order, but only a changed trade links the two.
+priv fn command_for(ordered: Ordered, owners: Owners, countries: [u32], table: record.tables.Table, column: str) -> Option<Verdict> {
+    for country in countries {
+        if country == 0 { continue }
+        for one in ordered.countries.lookup(country) ?? [] {
+            if changes(table, column, one.kind) { return .Some(.Open("country $country issued ${one.count} ${one.kind}; need the target and effect on this row")) }
+        }
+        if !changes(table, column, "CCreateTradeCommand") { continue }
+        for partner in owners.partners.lookup(country) ?? [] {
+            if partner == 0 { continue }
+            if ordered.has(partner, "CCreateTradeCommand") { return .Some(.Open("country $partner ordered a trade; need the exchange with country $country and its amounts")) }
+        }
+    }
+    for one in ordered.countries.lookup(0) ?? [] {
+        if changes(table, column, one.kind) { return .Some(.Open("${one.kind} ran, country unknown")) }
+    }
+    .None
+}

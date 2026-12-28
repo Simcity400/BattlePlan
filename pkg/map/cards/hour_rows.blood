@@ -1,0 +1,85 @@
+/// The rows that one thread has in hand for its cards or its windows, from hour to hour.
+namespace map.cards
+
+/// The columns of a table that are there, and the hours in which nothing in them changes.
+@derive(Copy)
+priv struct ReadTable { wanted: record.derive.Wanted, held: record.hour.Held }
+
+/// A table is read again only at an hour at which something in it has changed, and while somebody plays the hours ahead are read with it.
+///
+/// ```blood
+/// let held = rows.fill(on, kept, at, asked)          // whatever is made of them stays as it is in these hours
+/// ```
+struct HourRows {
+    at: Option<record.file.RunHour> = .None
+    frame: record.derive.Frame
+    links: record.derive.Links
+    priv read: Vec<ReadTable> = []
+    priv following: record.hour.Following = record.hour.Following.nothing()
+    /// When the recorder read who rules the seas.
+    priv reads: record.hour.LastReads = record.hour.LastReads.nothing()
+}
+fn HourRows.new() -> HourRows { HourRows { frame: record.derive.Frame.empty(0), links: record.derive.Links.of([]) } }
+
+/// Goes to an hour. A table that no longer holds is taken out, so that nobody takes its rows for those of this hour. False: it is of another run, and nothing of before is left.
+fn HourRows.go_to(mut rows: HourRows, at: record.file.RunHour) -> bool {
+    let is_run = if rows.at is .Some(last) { last.run == at.run } else { false }
+    let stay: Vec<ReadTable> = []
+    for own in rows.read { if is_run && own.held.holds(at.hour) { stay.push(own) } else { rows.frame.put(record.derive.Held.without(own.wanted.table, .Unavailable { reason: record.derive.NOT_SELECTED })) } }
+    rows.read = stay
+    rows.frame.hour = at.hour
+    rows.at = .Some(at)
+    is_run
+}
+/// Which columns of a table are not there yet, together with those that are: a table is read whole again when one is missing. Nothing when all are there.
+fn missing_of(held: [record.derive.Wanted], wanted: [record.derive.Wanted]) -> Vec<record.derive.Wanted> {
+    let out: Vec<record.derive.Wanted> = []
+    for own in wanted {
+        let before: u64 = 0
+        for one in held { if one.table == own.table { before = one.mask } }
+        if own.mask & ~before != 0 || !held.any({ one => one.table == own.table }) { out.push(record.derive.Wanted { table: own.table, mask: before | own.mask }) }
+    }
+    out
+}
+/// Brings the rows to an hour, with at least these columns. The answer: the hours in which nothing in them changes.
+fn HourRows.fill(mut rows: HourRows, on: record.file.Recording, kept: record.hour.Kept, at: record.file.RunHour, reads: [record.derive.Reads]) -> record.hour.Held needs { record.file.Reading, std.tasks.Tasks } { rows.fill_wanted(on, kept, at, record.derive.gathered(reads)) }
+/// The same for whoever has it in a constant.
+fn HourRows.fill_wanted(mut rows: HourRows, on: record.file.Recording, kept: record.hour.Kept, at: record.file.RunHour, wanted: [record.derive.Wanted]) -> record.hour.Held needs { record.file.Reading, std.tasks.Tasks } {
+    if rows.at != .Some(at) { let _ = rows.go_to(at) }
+    let there = [own.wanted for own in rows.read if own.held.holds(at.hour)]
+    let missing = missing_of(there, wanted)
+    let wishes = [own.wish() for own in missing]
+    let next: u64 = 0
+    for table in move rows.following.tables_at(on, kept, wishes, at) {
+        let own = missing[next]
+        next += 1
+        // A refused page or key block cannot satisfy a second question at the same hour.
+        let lost_page = table.planes.standing is .Unreadable(damage) && damage.why is .Some(why) && !why.is_damage()
+        let lost_keys = table.keys is .Err(why) && !why.is_damage()
+        let now = ReadTable { wanted: own, held: if lost_page || lost_keys { record.hour.Held.NEVER } else { table.planes.held } }
+        rows.frame.put(record.derive.held_with(on, own, move table))
+        if rows.place_of(own.table) is .Some(place) { rows.read[place] = now } else { rows.read.push(now) }
+        if own.table == .CountryLinks { rows.links = (try record.derive.Links.read(rows.frame)).ok() ?? record.derive.Links.of([]) }
+    }
+    rows.span(wanted)
+}
+/// Notes when the recorder read who rules the seas: the game works it out once a day, and rows of another day do not count. No column tells it, and without it a sea region refuses to say who does. It
+/// belongs to the hour and not to the rows, so note it also when they stay. Notes that cannot be read leave it unsaid.
+fn HourRows.note_dominance(mut rows: HourRows, on: record.file.Recording, moment: map.hour.Moment) needs { record.file.Reading } {
+    let .Some(run) = on.run(moment.at.run) else { return }
+    if !rows.frame.is_complete(.NavalSupremacy) { return }
+    let last = rows.reads.last_read(on, run, .Recorded(record.tables.Table.NavalSupremacy.id()), moment.at.hour, moment.read_from) catch { _ => .None }
+    rows.frame.note_read(.NavalSupremacy, last)
+}
+priv fn HourRows.place_of(rows: HourRows, table: record.tables.Table) -> Option<u64> { rows.read.find_index({ own => own.wanted.table == table }) }
+/// The hours in which nothing in these tables changes.
+fn HourRows.span(rows: HourRows, wanted: [record.derive.Wanted]) -> record.hour.Held {
+    let held = record.hour.Held.EVER
+    for own in wanted { if rows.place_of(own.table) is .Some(place) { held = held.and(rows.read[place].held) } }
+    held
+}
+fn HourRows.span_of(rows: HourRows, tables: [record.tables.Table]) -> record.hour.Held {
+    let wanted: Vec<record.derive.Wanted> = []
+    for table in tables { wanted.push(record.derive.Wanted { table, mask: 0 }) }
+    rows.span(wanted)
+}

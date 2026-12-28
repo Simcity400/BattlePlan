@@ -1,0 +1,28 @@
+/// How the window of a battle comes and goes, as in the Rust app: it fades in while it rises by a few pixels, and fades out where it stood. Only what BattlePlan draws of it does; the game's
+/// picture and the map in it are there at once and gone at once.
+namespace app.details
+
+/// `since`: when it got its final size, in the seconds of the app; until then its time doesn't begin. `shade`: from 0 to 1. `below`: so many pixels under its place.
+@derive(Copy, Eq)
+struct Coming { since: Option<f64> = .None, is_over: bool = false, shade: f32 = 0.0, below: f32 = 0.0 }
+fn Coming.step(mut c: Coming, is_settled: bool, now: f64, is_reduced: bool, cx: widget.core.Cx) needs { sys.maths.C64 } {
+    if c.is_over { return }
+    let since = if is_settled { c.since ?? now } else { now }
+    c.since = if is_settled { .Some(since) } else { .None }
+    let done = ui.motion.eased(cx.tokens.motion.overlay_in, now - since, is_reduced)
+    c.is_over = done >= 1.0
+    c.shade = if c.is_over { 1.0 } else if is_settled { draw.style.seen_at(done) } else { 0.0 }
+    c.below = if c.is_over { 0.0 } else { cx.styles.chrome.modal_in_offset * (1.0 - done) }
+}
+fn Coming.is_moving(c: Coming) -> bool { c.since is .Some(_) && !c.is_over }
+
+/// What is left of a window that was closed: its last picture, above all that are open. `shade`: how much of it was there when it closed.
+struct Going { sheet: draw.marks.Sheet, id: draw.card.SheetId, rect: draw.marks.Rect, shade: f32, since: Option<f64> = .None }
+/// True: nothing of it is left.
+fn Going.step(mut g: Going, now: f64, is_reduced: bool, cx: widget.core.Cx) -> bool needs { sys.maths.C64 } {
+    let since = g.since ?? now
+    g.since = .Some(since)
+    let done = ui.motion.eased(cx.tokens.motion.overlay_out, now - since, is_reduced)
+    g.sheet.set_opacity(g.shade * (1.0 - done))
+    done >= 1.0
+}

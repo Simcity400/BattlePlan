@@ -1,0 +1,48 @@
+namespace parity_z4
+
+test "a line of hooks.def is read with its site and with as many bytes as belong to it" {
+    let (lines, unknown) = lines_of("""
+        /* Written by join.py. */
+        FAMILY(feed, "feed", OPTIONAL)
+        MARKS(rows, feed)
+        HOOK(begins, feed, NO_MARKS, WRITES, AFTER, 0x1e1650, u64, 2, (u64, u64))
+        NOTE(begins, TELLS)
+
+        CALL(first, feed, NO_MARKS, WRITES, AFTER, WITHIN(0x3606db, 10), u64, 3, (u64, u64, u64))
+        OWN(first, 1, 0x30, 0x3693a98)
+        CALL(second, feed, NO_MARKS, LOOKS, AFTER, 0x3606e5, u64, 3, (u64, u64, u64))
+        TAP(passes, feed, NO_MARKS, LOOKS, NOTICE, 0xa5b163)
+        TAP(short, feed, NO_MARKS, LOOKS, NOTICE, WITHIN(0x377989, 7))
+        PASS(round, feed, NO_MARKS, LOOKS, NEITHER, IN_LOOP, begins, TABLE(rows))
+        """)
+    assert (try lines.pop()) is .Ok(pass) && pass.kind == .Skip && pass.target == "begins" && pass.checked == 5
+    assert unknown.is_empty()
+    assert [line.name.clone() for line in lines] == ["begins", "first", "second", "passes", "short"]
+    assert [line.site for line in lines] == [0x1e1650, 0x3606db, 0x3606e5, 0xa5b163, 0x377989]
+    assert [line.checked for line in lines] == [16, 10, 16, 16, 7]
+    assert lines[1].kind == .Call && lines[1].duty == "WRITES" && lines[3].kind == .Tap
+}
+
+test "a line whose form nobody here knows is named and not dropped" {
+    let strange = [
+        "PASS(once, feed, NO_MARKS, LOOKS, NEITHER, 0x10, begins, TABLE(rows))"
+        "CALL(elsewhere, feed, NO_MARKS, WRITES, AFTER, BEHIND(0x10, 7), u64, 1, (u64))"
+        "CALL(decimal, feed, NO_MARKS, WRITES, AFTER, 1234, u64, 1, (u64))"
+        "CALL(open, feed, NO_MARKS, WRITES, AFTER, 0x12zz, u64, 1, (u64))"
+        "CALL(none, feed, NO_MARKS, WRITES, AFTER, WITHIN(0x10, 0), u64, 1, (u64))"
+        "CALL(many, feed, NO_MARKS, WRITES, AFTER, WITHIN(0x10, 17), u64, 1, (u64))"
+        "CALL(half, feed, NO_MARKS, WRITES, AFTER, WITHIN(0x10))"
+        "HOOK(short, feed)"
+        "a word"
+    ]
+    for row in strange {
+        let (lines, unknown) = lines_of("TAP(passes, feed, NO_MARKS, LOOKS, NOTICE, 0xa5b163)\n$row\n")
+        assert lines.len() == 1 && unknown.len() == 1 && unknown[0] == row
+    }
+}
+
+test "a hook may be missing only where its site is withheld, and only one that is known for it" {
+    assert why_without("apply_damage_step", "building_mutations::apply_damage_step withheld: no such code").is_some()
+    assert why_without("apply_damage_step", "it isn't the beginning of a function, nor a call of it").is_none()
+    assert why_without("set_owner", "state::set_owner withheld: no such code").is_none()
+}

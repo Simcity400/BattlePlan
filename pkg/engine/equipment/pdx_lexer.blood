@@ -1,0 +1,218 @@
+/// The game's words by their number, `CPdxLexer`. Scripts can add words while the game runs, so whoever reads the table
+/// looks at its state before and after.
+namespace engine.equipment
+
+@derive(Copy)
+pub struct PdxLexer {}
+
+pub const PdxLexer.INITIALIZED_RVA: exe.Rva = exe.Rva { at: 0x368f570 }
+pub const PdxLexer.MAX_TOKEN_ID_RVA: exe.Rva = exe.Rva { at: 0x368f574 }
+pub const PdxLexer.STATIC_MAX_TOKEN_ID_RVA: exe.Rva = exe.Rva { at: 0x368f57c }
+pub const PdxLexer.DYNAMIC_TOKENS_RVA: exe.Rva = exe.Rva { at: 0x368f580 }
+pub const PdxLexer.DYNAMIC_CAPACITY_RVA: exe.Rva = exe.Rva { at: 0x368f588 }
+pub const PdxLexer.DYNAMIC_COUNT_RVA: exe.Rva = exe.Rva { at: 0x368f58c }
+pub const PdxLexer.WRITER_FLAG_RVA: exe.Rva = exe.Rva { at: 0x368f59c }
+pub const PdxLexer.TOKEN_NAMES_RVA: exe.Rva = exe.Rva { at: 0x368f5a0 }
+pub const PdxLexer.TOKEN_ALLOCATION_RVA: exe.Rva = exe.Rva { at: 0x368f5a8 }
+pub const PdxLexer.TOKEN_CAPACITY_RVA: exe.Rva = exe.Rva { at: 0x368f5ac }
+pub const PdxLexer.TOKEN_NAME_STRIDE: u64 = 0x20
+
+/// The members of the lexer, which are read together: `LexerBlock.INITIALIZED` and the others are their places in this list.
+const LEXER_MEMBERS: [exe.Rva; 9] = [
+    PdxLexer.INITIALIZED_RVA, PdxLexer.MAX_TOKEN_ID_RVA, PdxLexer.STATIC_MAX_TOKEN_ID_RVA, PdxLexer.DYNAMIC_TOKENS_RVA, PdxLexer.DYNAMIC_CAPACITY_RVA, PdxLexer.DYNAMIC_COUNT_RVA
+    PdxLexer.WRITER_FLAG_RVA, PdxLexer.TOKEN_NAMES_RVA, PdxLexer.TOKEN_CAPACITY_RVA
+]
+const LexerBlock.INITIALIZED: u64 = 0
+const LexerBlock.MAXIMUM: u64 = 1
+const LexerBlock.STATIC_MAXIMUM: u64 = 2
+const LexerBlock.DYNAMIC_TOKENS: u64 = 3
+const LexerBlock.DYNAMIC_CAPACITY: u64 = 4
+const LexerBlock.DYNAMIC_COUNT: u64 = 5
+const LexerBlock.WRITER: u64 = 6
+const LexerBlock.NAMES: u64 = 7
+const LexerBlock.CAPACITY: u64 = 8
+/// Where they lie in the block, in the Windows game and in the native Linux game, and how long the block is.
+const LexerBlock.ORDERS: [([u32; 9], u32); 2] = [
+    ([0x0, 0x4, 0xc, 0x10, 0x18, 0x1c, 0x2c, 0x30, 0x3c], 0x40)
+    ([0x4c, 0x38, 0x18, 0x20, 0x28, 0x2c, 0x44, 0x0, 0xc], 0x50)
+]
+
+/// Where the members lie: in one block, and all of them as one of the two games has them, or nothing of it is read.
+@derive(Copy, Eq)
+pub struct LexerBlock { pub address: u64, pub length: u64, priv order: u64 }
+/// Room for the block of either game.
+pub const LexerBlock.ROOM: u64 = 80
+
+pub fn LexerBlock.find() -> LexerBlock needs { exe.sites.Sites } fails { engine.memory.Refused } {
+    let initialized = need(exe.sites.at(PdxLexer.INITIALIZED_RVA), "lexer witness withheld")?
+    for number in 0..LexerBlock.ORDERS.len() {
+        let (offsets, length) = LexerBlock.ORDERS[number]
+        let first = offsets[LexerBlock.INITIALIZED].to_u64()
+        if initialized < first { continue }
+        let block = LexerBlock { address: initialized - first, length: length.to_u64(), order: number }
+        if plus(block.address, block.length).is_none() { return refuse("lexer address overflow")? }
+        let is_whole = true
+        for i in 1..LEXER_MEMBERS.len() { if is_whole { is_whole = exe.sites.at(LEXER_MEMBERS[i]) == .Some(block.address + block.offset(i)) } }
+        if is_whole { return block }
+    }
+    refuse("lexer witness members withheld or not one block")?
+}
+priv fn LexerBlock.offset(block: LexerBlock, member: u64) -> u64 { LexerBlock.ORDERS[block.order].0[member].to_u64() }
+
+/// The state of the lexer. Two that are equal prove that nobody has added a word between them.
+@derive(Copy, Eq)
+pub struct PreparedWitness {
+    priv maximum: u32
+    priv static_maximum: u32
+    priv dynamic_pointer: u64
+    priv dynamic_capacity: u32
+    priv dynamic_count: u32
+    priv table: u64
+    priv allocation: u32
+    priv length: u32
+}
+
+priv fn read_witness() -> PreparedWitness needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let busy = "lexer writer active or unreadable"
+    let block = LexerBlock.find()?
+    let writer = block.address + block.offset(LexerBlock.WRITER)
+    if engine.memory.read<u32>(writer) != .Some(0) { return refuse(busy)? }
+    let header: [u8; 80] = [0; 80]
+    fill(block.address, mut header[..block.length], "lexer witness unreadable")?
+    if engine.memory.read<u32>(writer) != .Some(0) { return refuse(busy)? }
+    block.witness(header)?
+}
+
+/// The state from a copy of the block, once its numbers fit each other.
+pub fn LexerBlock.witness(block: LexerBlock, header: [u8]) -> PreparedWitness fails { engine.memory.Refused } {
+    if header[block.offset(LexerBlock.INITIALIZED)] != 1 { return refuse("lexer is not initialized")? }
+    if block.count_in(header, LexerBlock.WRITER)? != 0 { return refuse("lexer writer active during witness")? }
+    let names = block.offset(LexerBlock.NAMES)
+    let witness = PreparedWitness {
+        maximum: block.count_in(header, LexerBlock.MAXIMUM)?
+        static_maximum: block.count_in(header, LexerBlock.STATIC_MAXIMUM)?
+        dynamic_pointer: std.bytes.load_u64_le(header, block.offset(LexerBlock.DYNAMIC_TOKENS))
+        dynamic_capacity: block.count_in(header, LexerBlock.DYNAMIC_CAPACITY)?
+        dynamic_count: block.count_in(header, LexerBlock.DYNAMIC_COUNT)?
+        table: std.bytes.load_u64_le(header, names)
+        // The capacity of a list lies behind its pointer in both games.
+        allocation: count_at(header, names + 8)?
+        length: block.count_in(header, LexerBlock.CAPACITY)?
+    }
+    let sums = witness.static_maximum.to_u64() + witness.dynamic_count.to_u64() == witness.maximum.to_u64()
+    let has_added = witness.dynamic_count <= witness.dynamic_capacity && (witness.dynamic_count == 0 || witness.dynamic_pointer != 0)
+    if !sums || !has_added || witness.table == 0 || witness.maximum >= witness.length || witness.length > witness.allocation { return refuse("lexer witness has inconsistent extents")? }
+    if plus(witness.table, witness.length.to_u64() * PdxLexer.TOKEN_NAME_STRIDE).is_none() { return refuse("lexer token table extent overflow")? }
+    witness
+}
+priv fn LexerBlock.count_in(block: LexerBlock, header: [u8], member: u64) -> u32 fails { engine.memory.Refused } { count_at(header, block.offset(member))? }
+priv fn count_at(header: [u8], at: u64) -> u32 fails { engine.memory.Refused } {
+    let count = std.bytes.load_i32_le(header, at)
+    if count < 0 { return refuse("lexer witness has negative count")? }
+    count.to_u32()
+}
+
+/// The highest number of all words, and of those that the program itself has.
+pub fn PreparedWitness.maximum(witness: PreparedWitness) -> u32 { witness.maximum }
+pub fn PreparedWitness.static_maximum(witness: PreparedWitness) -> u32 { witness.static_maximum }
+pub fn PreparedWitness.table(witness: PreparedWitness) -> u64 { witness.table }
+
+/// Fails when somebody has added a word since `before`.
+pub fn PdxLexer.unchanged(before: PreparedWitness) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if read_witness()? != before { return refuse("lexer changed during lookup")? }
+}
+
+@derive(Copy, Eq, Default)
+pub struct PdxLexerRow { pub token: u32, pub text_start: u64, pub text_len: u64 }
+
+/// Pushes all words in the order of their numbers, and their letters onto `text`. After a failure neither has grown.
+pub fn PdxLexer.walk(mut rows: Vec<PdxLexerRow>, mut text: Vec<u8>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let rows_before = rows.len()
+    let text_before = text.len()
+    let done = try copy_words(mut rows, mut text)
+    if done.is_err() {
+        rows.truncate(rows_before)
+        text.truncate(text_before)
+    }
+    done?
+}
+priv fn copy_words(mut rows: Vec<PdxLexerRow>, mut text: Vec<u8>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let (names, before) = TokenNames.witnessed()?
+    for token in 0..=before.maximum {
+        let word = names.text(token)?
+        let text_start = text.len()
+        engine.memory.push_bytes(word.source, word.length, mut text, "lexer token bytes unreadable")?
+        rows.push(PdxLexerRow { token, text_start, text_len: word.length })
+    }
+    if read_witness()? != before { return refuse("lexer changed during copy")? }
+}
+
+/// How large a list of bytes with `used` of `capacity` has to become for a word, once the bytes it wins can be read.
+pub fn PdxLexer.probe_growth_prefix(address: u64, len: u64, used: u64, capacity: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let full = "lexer text arena extent overflow"
+    let end = need(plus(used, len), full)?
+    let target = std.num.min(end, std.num.max(capacity.saturating_mul(2), WORD_PIECE))
+    if target < used { return refuse(full)? }
+    let bytes: [u8; 4096] = [0; 4096]
+    let at: u64 = 0
+    while at < target - used {
+        let count = std.num.min(target - used - at, WORD_PIECE)
+        fill(need(plus(address, at), "lexer token extent overflow")?, mut bytes[..count], "lexer token bytes unreadable")?
+        at += count
+    }
+    target
+}
+priv const WORD_PIECE: u64 = 4096
+
+/// The table of the words.
+@derive(Copy, Eq)
+pub struct TokenNames { table: u64, maximum: u32 }
+
+/// The table and the state it is in. `PdxLexer.unchanged` has to follow what is read through it.
+pub fn TokenNames.witnessed() -> (TokenNames, PreparedWitness) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let witness = read_witness()?
+    (TokenNames { table: witness.table, maximum: witness.maximum }, witness)
+}
+
+pub fn TokenNames.text(names: TokenNames, token: u32) -> TokenText needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if token > names.maximum { return refuse("lexer token exceeds native maximum")? }
+    let address = need(plus(names.table, token.to_u64() * PdxLexer.TOKEN_NAME_STRIDE), "lexer token address overflow")?
+    let header: [u8; 32] = [0; 32]
+    fill(address, mut header, "lexer token string header unreadable")?
+    let word = TokenText.from_header(address, header)?
+    if engine.memory.read<u8>(word.source + word.length) != .Some(0) { return refuse("lexer token terminator unreadable or invalid")? }
+    word
+}
+
+/// Where the letters of a word lie.
+@derive(Copy, Eq)
+pub struct TokenText { priv source: u64, priv length: u64 }
+
+/// `header` is a copy of the 32 bytes at `address`.
+pub fn TokenText.from_header(address: u64, header: [u8; 32]) -> TokenText fails { engine.memory.Refused } {
+    let .Some(place) = engine.memory.TextPlace.of(address, header) else { return refuse("lexer token string header invalid")? }
+    let (source, length) = (place.source, place.length)
+    if source == 0 { return refuse("lexer token pointer invalid")? }
+    if plus(source, length).is_none() { return refuse("lexer token extent overflow")? }
+    TokenText { source, length }
+}
+pub fn TokenText.source(word: TokenText) -> u64 { word.source }
+pub fn TokenText.len(word: TokenText) -> u64 { word.length }
+pub fn TokenText.is_empty(word: TokenText) -> bool { word.length == 0 }
+
+/// Fills the start of `output` with the letters.
+pub fn TokenText.copy_to(word: TokenText, mut output: [u8]) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if output.len() < word.length { return refuse("lexer token destination too small")? }
+    fill(word.source, mut output[..word.length], "lexer token bytes unreadable")?
+}
+/// Pushes the letters.
+pub fn TokenText.push_onto(word: TokenText, mut to: Vec<u8>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    engine.memory.push_bytes(word.source, word.length, mut to, "lexer token bytes unreadable")?
+}
+/// Whether the word is this one. Its letters are read only when the length fits.
+pub fn TokenText.is_word(word: TokenText, name: [u8]) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if word.length != name.len() { return false }
+    let letters: Vec<u8> = []
+    word.push_onto(mut letters)?
+    letters.view_of() == name
+}

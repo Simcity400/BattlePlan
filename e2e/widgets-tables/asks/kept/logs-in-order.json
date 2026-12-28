@@ -1,0 +1,14 @@
+{
+ "decisions/default": "182f9e068449e7fa696857f4af46a9802feef563efea27944c609bf119df9992",
+ "division-log/default": "2a8cc982f5f32e53a4ade2ab380f0f9d96336d803b6f567dc0893f3cc1953eaa",
+ "espionage-log/default": "42e48868fb38018fcd2db660cb919f3ce464ddb0dd2d3340424e2eec3de82c57",
+ "event-choices/default": "8dec160445d4ac436a2fdaac517ca327ce3352c7635b51ce0a3314ac29cefd9a",
+ "event-feed/default": "3cd1fc24bbbad54ee83bde1f32565a505187666d24833f13c873b002d71f1570",
+ "land-battles/default": "fe80f4e59102f028283ddb2146ef28edaa90a6c35185890b831b186d4c060b41",
+ "market-ledger/default": "b5138ae638231f05e456221b3602b5f774c21d48adb70431992af7adc2c2deae",
+ "naval-battles/default": "6a08e60347ae8cc988a363bc246e19d2778ee39056db6393d949b79251eea8c9",
+ "peace-deals/default": "02e667fa999b92f822ee1de5076211d6a2c850f7ebe2d011997b1147e3bdd201",
+ "raid-log/default": "ac7cdc9978a1ff32ae100044025087e2b17df3f4a14c349cfe8107831b385935",
+ "ships-sunk/default": "3c188cf09392e4db787a759ef4d87cf1358af46680a28fe6d3f61d6d80fc37ff",
+ "world-tension/events": "97b7e52b01e74abd7250dec1e1e9f6830d591af855043c249dbe6ae5d58ff7dd"
+}

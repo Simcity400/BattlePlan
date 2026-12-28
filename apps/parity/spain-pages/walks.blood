@@ -1,0 +1,151 @@
+/// A reader's walk: what somebody does while a page plays, as the app calls the page, and at the end each word against a page that was never played.
+///
+///     RECORDING GAME USER CACHE HOUR walks SEEDS STEPS PAGE PAGE ..
+///
+///     STEP counts a turn. FLASH|seed|step|what|widgets that speak of another campaign     STUCK|seed|page|widget|turns without a picture     WALK|seed|pages|turns|jobs|jumps|pauses|turned|scrolled|countries|same
+namespace parity_spain_pages
+
+priv fn dice(mut seed: u64, sides: u64) -> u64 {
+    seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407)
+    (seed >> 33) % sides
+}
+priv fn flashes(page: dash.page.Page) -> u64 {
+    let count: u64 = 0
+    for at in 0..page.widgets().len() { if !page.widgets()[at].is_hidden && page.body(at) is .Some(body) && body is .Unavailable { message } && message == dash.page.ASSIGNED { count += 1 } }
+    count
+}
+fn walked(mut own: campaign.open.Campaign, mut known: campaign.content.Content, countries: campaign.content.Countries, on: record.file.Recording, given: Given, hour: i32, is_old: bool, seeds: u64, steps: u64, names: [str]) needs { Reads } fails { Failed } {
+    let anchor = sys.process.Anchor.now()
+    let (telling, drawing) = (campaign.content.Telling.new(), campaign.content.Telling.beside())
+    defer telling.close()
+    defer drawing.close()
+    let _ = made(mut own, known, countries, telling, on, given.line, "countries", [], [])?
+    let listed = dash.countries.Countries.of(countries.spans(own.of_line(given.line).tenures), campaign.content.without_states(on, own.held_columns(), own.lines[given.line]) catch { why => fail failed(why.text()) })
+    let beside = Beside { on, telling, drawing, countries, listed, given, meter: anchor.meter() }
+    let design = draw.style.Design.built_in()
+    let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE)
+    let (styles, drawings) = (tokens.styles(design), draw.icons.Drawings.new())
+    let (icons, around) = (std.BTreeMap.new<str, settings.look.IconStyle>(), widget.family.Around {})
+    let cx = widget.core.Cx { tokens, styles, drawings }
+    let pages: Vec<u64> = []
+    let datasets: Vec<facts.all.Dataset> = []
+    for name in names {
+        let .Some(at) = given.catalogue.pages.find_index({ held => held.id.text == name }) else { fail failed("no page $name") }
+        pages.push(at)
+        for dataset in dash.page.datasets_of(given.kinds, given.catalogue, given.catalogue.pages[at].placements, ROLE, ROLE) { if !datasets.contains(dataset) { datasets.push(dataset) } }
+    }
+    known.read(given.files, campaign.content.parts_of(datasets), given.stop) catch { failure => fail failed(failure.why) }
+    own.want(datasets, [])
+    let (is_wrong, ticket) = (false, 0u64)
+    // Everything that has to be worked out once is there before anybody walks.
+    {
+        let tally = Tally { name: "before", ticket }
+        tally.sent = [own.missing()]
+        for at in pages {
+            let placements: [settings.pages.Placement] = given.catalogue.pages[at].placements.view_of()
+            let rects: Vec<draw.marks.Rect> = [draw.marks.Rect.of(0.0, i.to_f32() * 420.0, 700.0, i.to_f32() * 420.0 + 400.0) for i in 0..placements.len()]
+            let height = placements.len().to_f32() * 420.0
+            let first = dash.page.Page.new()
+            first.show(dash.page.Shown { kinds: given.kinds, place: settings.pages.ShownPage { page: given.catalogue.pages[at].id.clone(), layout: settings.pages.LayoutId { number: 1 }, era: 0 }, catalogue: given.catalogue, role: ROLE, placements, rects, area: draw.marks.Rect.of(0.0, 0.0, 1440.0, height), height, icons, around, previews: [] }, cx)
+            let _ = settled(mut first, mut own, mut known, beside, mut tally, hour, std.time.Timer.start(), "before the walk")?
+        }
+        ticket = tally.ticket
+    }
+    for walk in 0..seeds {
+        let seed = walk * 7_919 + 17
+        let page = dash.page.Page.new()
+        let tally = Tally { name: "walk", ticket }
+        tally.sent = [own.missing()]
+        let lanes = Lanes { stop: record.write.Stop.new() }
+        let (now, free_at, jumps, at, scrolled): (u64, u64, u64, u64, f32) = (0, 0, 0, 0, 0.0)
+        let speed: f64 = 720.0
+        let position = hour.to_f64() - 20_000.0
+        let (n_jumps, n_pauses, n_turned, n_scrolled, n_countries, n_flash): (u64, u64, u64, u64, u64, u64) = (0, 0, 0, 0, 0, 0)
+        let pause: u64 = 0
+        let is_other_country = false
+        let jobs: u64 = 0
+        // Whoever the recording has beside the player; a world with nobody else is walked through without another country.
+        let picks: Vec<settings.campaigns.Pick> = [settings.campaigns.Pick { tag: other.tag.clone(), slot: other.slot } for other in listed.listed(hour).countries if given.branch.player_slot != .Some(other.slot)]
+        let pick = if picks.is_empty() { 0 } else { dice(mut seed, picks.len()) }
+        let blank: Vec<u64> = []
+        let (run, longest, episodes, since): (u64, u64, u64, str) = (0, 0, 0, "")
+        for step in 0..steps + 240 {
+            let is_ending = step >= steps
+            let doing = if is_ending { 99 } else { dice(mut seed, 160) }
+            let what = "play"
+            if doing == 0 { position = hour.to_f64() - 1_000.0 - dice(mut seed, 30_000).to_f64(); jumps += 1; n_jumps += 1; what = "jump" }
+            if doing == 1 { position = std.num.min(position + 24.0 * dice(mut seed, 200).to_f64(), hour.to_f64()); jumps += 1; n_jumps += 1; what = "jump on" }
+            if doing == 2 || doing == 3 { pause = 1 + dice(mut seed, 25); n_pauses += 1; what = "pause" }
+            if doing == 4 || doing == 5 { at = (at + 1) % pages.len(); n_turned += 1; blank = []; what = "page" }
+            if doing == 6 { scrolled = dice(mut seed, 8).to_f32() * 420.0; n_scrolled += 1; blank = [] }
+            if doing == 7 { speed = match dice(mut seed, 4) { 0 => 24.0, 1 => 168.0, 2 => 720.0, _ => 1_440.0 } }
+            if doing == 8 && !picks.is_empty() { is_other_country = !is_other_country; n_countries += 1 }
+            if doing == 9 { at = (at + 1) % pages.len(); n_turned += 1; blank = []; pause = 1 + dice(mut seed, 25); n_pauses += 1; what = "page and pause" }
+            if is_ending { if is_other_country { is_other_country = false }; pause = 0; scrolled = 0.0; speed = 168.0 }
+            let follow: dash.countries.Follow = if is_other_country { .Country(picks[pick].clone()) } else { .Player }
+            let placements: [settings.pages.Placement] = given.catalogue.pages[pages[at]].placements.view_of()
+            let rects: Vec<draw.marks.Rect> = [draw.marks.Rect.of((i % 2).to_f32() * 720.0, (i / 2).to_f32() * 420.0, (i % 2).to_f32() * 720.0 + 700.0, (i / 2).to_f32() * 420.0 + 400.0) for i in 0..placements.len()]
+            let height = (placements.len() / 2 + 1).to_f32() * 420.0
+            let place = settings.pages.ShownPage { page: given.catalogue.pages[pages[at]].id.clone(), layout: settings.pages.LayoutId { number: 1 }, era: 0 }
+            let shown = dash.page.Shown { kinds: given.kinds, place, catalogue: given.catalogue, role: ROLE, placements, rects, area: draw.marks.Rect.of(0.0, 0.0, 1440.0, if is_ending { height } else { 1_000.0 }), height, icons, around, previews: [] }
+            page.show(shown, cx)
+            page.scroll_to(scrolled)
+            page.show(shown, cx)
+            // The turn, as `App.read_one` goes through it.
+            let is_playing = pause == 0
+            let held = std.num.min(position, hour.to_f64() - 1.0)
+            let moment = if is_playing { dash.page.Moment { position: held, hours_per_second: speed, frame_rate: 60.0, is_playing: true, dt: 0.016666667f32, jumps } } else { dash.page.Moment { position: held, jumps } }
+            lanes.give_back(mut page, own, moment, now)
+            if lanes.jobs.is_empty() { lanes.bring(mut page, own, mut tally, now) }
+            let turn = std.time.Timer.start()
+            let job: Option<dash.page.PlayJob> = .None
+            if !lanes.jobs.is_empty() {
+                if is_playing && is_old { let _ = page.play(track_of(beside, tally, follow), moment, 0) } else { page.show_played(track_of(beside, tally, follow), moment) }
+            } else {
+                if !is_playing { let _ = turn_for(mut page, own, known, beside, mut tally, moment, follow, "while it rests")? }
+                lanes.send(mut page, own, known, beside, mut tally, now)?
+                if is_playing { tally.ticket += 1; job = page.play(track_of(beside, tally, follow), moment, tally.ticket) }
+            }
+            let _ = build_page(mut page, moment, cx, design)
+            let took = turn.elapsed_ns()
+            if move job is .Some(due) { jobs += 1; lanes.make(move due, own, known, beside, now + took) }
+            let said = flashes(page)
+            if said > 0 {
+                n_flash += 1
+                if run == 0 { since = "$step $what, plays $is_playing, away ${!lanes.jobs.is_empty()}, $said in sight"; episodes += 1 }
+                run += 1
+                longest = std.num.max(longest, run)
+            } else if run > 0 { say("FLASH|$walk|$since|for ${run * 17} ms, ended while it plays $is_playing")?; run = 0 }
+            // Somebody who sees no picture for two seconds of a play.
+            for i in 0..page.widgets().len() {
+                while blank.len() <= i { blank.push(0) }
+                let is_loading = if page.body(i) is .Some(body) { body is .Loading { .. } | .Waiting | .UpdatingAnalytics { .. } } else { false }
+                blank[i] = if is_loading && !page.widgets()[i].is_hidden { blank[i] + 1 } else { 0 }
+                if blank[i] == 180 { say("STUCK|$walk|$step|${given.catalogue.pages[pages[at]].id.text}|${page.widgets()[i].title}")? }
+            }
+            if is_playing { position = std.num.min(position + speed / 60.0, hour.to_f64() - 1.0) } else { pause -= 1 }
+            now += FRAME
+            if lanes.jobs.is_empty() && now >= free_at {
+                let work = std.time.Timer.start()
+                if work_with(mut page, mut own, mut known, beside, mut tally, false)? { free_at = now + work.elapsed_ns() }
+            }
+            if step + 1 < steps + 240 { continue }
+            let name = given.catalogue.pages[pages[at]].id.text.clone()
+            let is_same = same_as_at_rest(mut page, mut own, mut known, beside, mut tally, shown, cx, design, name, "walk $walk while it plays")?
+            lanes.give_back(mut page, own, moment, std.u64.MAX)
+            lanes.bring(mut page, own, mut tally, std.u64.MAX)
+            let end = moment.hour()
+            let _ = settled(mut page, mut own, mut known, beside, mut tally, end, std.time.Timer.start(), "after the walk")?
+            let _ = build_page(mut page, dash.page.Moment.resting(end), cx, design)
+            if !stands_at(page, name, end)? { is_same = false }
+            if !same_as_at_rest(mut page, mut own, mut known, beside, mut tally, shown, cx, design, name, "walk $walk at the end")? { is_same = false }
+            if !is_same { is_wrong = true }
+            let pictured: u64 = 0
+            for i in 0..page.widgets().len() { if page.hour_of(i) is .Some(_) { pictured += 1 } }
+            if pictured == 0 { is_wrong = true; say("NOTHING|$walk|$name|no widget has an hour, so nothing was compared")? }
+            say("WALK|$walk|$name|${steps + 240}|jobs $jobs|jumps $n_jumps|pauses $n_pauses|turned $n_turned|scrolled $n_scrolled|countries $n_countries|flashes $n_flash turns in $episodes, longest ${longest * 17} ms|pictured $pictured of ${page.widgets().len()}|same $is_same")?
+        }
+        ticket = tally.ticket
+    }
+    if is_wrong { fail failed("a word differs behind a walk") }
+}

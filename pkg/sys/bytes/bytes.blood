@@ -1,0 +1,18 @@
+/// Copies that do all of the work or stop. `std.slice.copy_from` and `copy_bytes` copy what fits and say so only in
+/// their result, so nothing else calls them. Numbers in bytes come from `std.bytes.load_u32_le` and its neighbours,
+/// which stop too; `std.ReadMap.read_le` answers 0 past the end, so read a mapped file through `view_of()`.
+namespace sys.bytes
+
+/// Rust's `to.copy_from_slice(from)`: traps unless both are equally long.
+@inline
+pub fn copy(mut to: [u8], from: [u8]) {
+    assert to.len() == from.len()
+    let _ = std.slice.copy_bytes(mut to, from)
+}
+
+/// `copy` for anything but bytes.
+@inline
+pub fn copy_items<T: std.Copy>(mut to: [T], from: [T]) {
+    assert to.len() == from.len()
+    let _ = std.slice.copy_from(mut to, from)
+}

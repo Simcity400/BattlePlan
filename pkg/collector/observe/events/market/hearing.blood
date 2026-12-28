@@ -1,0 +1,93 @@
+/// Takes the events of the market apart, in the order in which `saying.blood` puts them together.
+namespace collector.observe.events.market
+
+/// One entry of a schedule: which of the three, its place there, the design and the amount.
+@derive(Copy, Eq)
+struct Item { mode: u8, ordinal: u32, variant: u64, amount_raw: i64 }
+
+enum Heard {
+    Refused(str)
+    Amended { flags: u8, count: u32, date: i32, daily: i64, share: i64, items: Vec<Item> }
+    Totals { delivered: record.tables.domains.economy.MarketPool, sunk: record.tables.domains.economy.MarketPool }
+    AgreementGone
+    Fuel { amount: i64, is_lost: bool }
+    Stock
+    AgreementMarked { demand: u8, pointer: u64 }
+    ContractMarked { demand: u8, pointer: u64 }
+    Created { kind: u8, pointer: u64 }
+    RequestGone(Vec<record.tables.domains.economy.MarketEquipment>)
+    ContractGone { has_cost: bool, completed: u32, progress: i64, cost: i64 }
+    Delivery { demand: u8, pointer: u64 }
+    Paid { amount: i64, pointer: u64 }
+    Touched(u8)
+    Reset
+}
+/// How many of Rust's numbers the event takes: one for each time that a hook of the market said "this happened now".
+fn Heard.steps(heard: Heard) -> u64 {
+    match heard {
+        .Refused(_) | .Paid { .. } | .Touched(_) => 0
+        .Delivery { .. } => 2
+        _ => 1
+    }
+}
+
+priv fn take_pool(mut note: collector.observe.events.notes.Written) -> record.tables.domains.economy.MarketPool {
+    let allow_zero = note.flag()
+    let items: Vec<record.tables.domains.economy.MarketEquipment> = []
+    for _ in 0..note.word() {
+        let variant = note.long()
+        items.push(record.tables.domains.economy.MarketEquipment { variant, amount_raw: note.long().to_i64() })
+    }
+    record.tables.domains.economy.MarketPool { allow_zero, items: move items }
+}
+
+/// `pages` gets the pages of the note, to be let go once the frame is staged.
+fn hear(fields: [u64; 6], mut pages: Vec<u64>) -> (Root, Heard) needs { collector.memory.Keeping } {
+    let what: What = std.arena.Ordinal.of(fields[0] & 0xff)
+    let kind = (fields[0] >> 8).to_u8()
+    let flags = (fields[0] >> 16).to_u8()
+    let count = (fields[0] >> 32).to_u32()
+    let root = Root { id: fields[1], country: fields[2].to_u32(), partner: (fields[2] >> 32).to_u32(), hour: fields[3].to_u32().to_i32() }
+    let heard: Heard = match what {
+        .Refused => {
+            let note = collector.observe.events.notes.Written.open(fields[5], mut pages)
+            .Refused(note.words())
+        }
+        .Amended => {
+            let note = collector.observe.events.notes.Written.open(fields[5], mut pages)
+            let date = note.int()
+            let daily = note.long().to_i64()
+            let share = note.long().to_i64()
+            let items: Vec<Item> = []
+            while !note.is_over() {
+                let mode = note.byte()
+                let ordinal = note.word()
+                let variant = note.long()
+                items.push(Item { mode, ordinal, variant, amount_raw: note.long().to_i64() })
+            }
+            .Amended { flags, count, date, daily, share, items: move items }
+        }
+        .Totals => {
+            let note = collector.observe.events.notes.Written.open(fields[5], mut pages)
+            let delivered = take_pool(mut note)
+            .Totals { delivered: move delivered, sunk: take_pool(mut note) }
+        }
+        .AgreementGone => .AgreementGone
+        .Fuel => .Fuel { amount: fields[4].to_i64(), is_lost: kind == 1 }
+        .Stock => .Stock
+        .AgreementMarked => .AgreementMarked { demand: kind, pointer: fields[4] }
+        .ContractMarked => .ContractMarked { demand: kind, pointer: fields[4] }
+        .Created => .Created { kind, pointer: fields[4] }
+        .RequestGone => {
+            let note = collector.observe.events.notes.Written.open(fields[5], mut pages)
+            let pool = take_pool(mut note)
+            .RequestGone(move pool.items)
+        }
+        .ContractGone => .ContractGone { has_cost: flags & 1 != 0, completed: count, progress: fields[4].to_i64(), cost: fields[5].to_i64() }
+        .Delivery => .Delivery { demand: kind, pointer: fields[4] }
+        .Paid => .Paid { amount: fields[4].to_i64(), pointer: fields[5] }
+        .Touched => .Touched(kind)
+        .Reset => .Reset
+    }
+    (root, move heard)
+}

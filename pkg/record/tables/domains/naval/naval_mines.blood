@@ -1,0 +1,15 @@
+/// Mines by sea region.
+namespace record.tables.domains.naval
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 65, check: record.tables.domains.naval.check_naval_regional_mine)
+pub struct NavalRegionalMineRow {
+    @record.rows.Row(key_shift: 33) pub country: u32
+    @record.rows.Row(key_shift: 32) pub kind: u8
+    @record.rows.Row(key_shift: 0) pub area: u32
+    pub amount: i64
+}
+
+priv fn check_naval_regional_mine(row: NavalRegionalMineRow) fails { record.Invalid } {
+    if row.kind > 1 || (row.kind == 0) != (row.amount == 0) { fail record.Invalid { why: "invalid sparse regional mine row" } }
+}

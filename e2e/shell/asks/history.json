@@ -1,0 +1,34 @@
+{
+ "about": "The history chosen after a reload is the one that the page and the map show, and the app comes back to it",
+ "from": ["acceptance.rs a_fork_s_chosen_history_is_the_one_the_map_and_the_dashboard_show_and_reopening_restores_it"],
+ "recordings": {"campaign": "forked"},
+ "steps": [
+  {"pages": {"fixture": "usual"}},
+  {"play": [{"opened": "$(campaign)"}, [2, "settle", 2]],
+   "so": [
+    "held = it.app.campaigns[0].branches",
+    "len(held) == 2",
+    "main = one(held, main=True).id",
+    "left = one(held, main=False)",
+    "it.app.shown.branch == main",
+    "title = [text for text in words(it) if text.startswith('Branches')][0]",
+    "forked_at = [each.fork for each in held if each.fork is not None][0]",
+    "probe = it"]},
+  {"play": [{"opened": "$(campaign)"}, {"press": "$(title)"}, 2],
+   "so": [
+    "left_row = [text for text in words(it) if text.startswith(('Left Behind ', 'Separate From '))][0]",
+    "any(text.endswith(' · Loaded A Save') for text in words(probe))",
+    "left.fork is None or on(probe, left_row.removeprefix('Left Behind ') + ' · Loaded A Save')"]},
+  {"play": [{"opened": "$(campaign)"}, [{"seek": 30}, [2, "settle", 2]], "settle", 2, "settle", 2, {"snapshot": "on_main"}, {"press": "$(title)"}, 2, {"press": "$(left_row)"}, [2, "settle", 2], {"press": "$(title)"}, 2, {"press": "Jump To Divergence"}, 2, {"snapshot": "fork"}, [{"seek": 30}, [2, "settle", 2]], "settle", 2, "settle", 2, {"snapshot": "chosen"}, [{"app": {"Go": "Map"}}], 2, {"snapshot": "chosen_map"}, {"app": {"Go": "Analytics"}}, 2, {"app": {"Leave": "Close"}}, 2, "settle", 2],
+   "so": [
+    "fork.app.playback.hour == forked_at",
+    "chosen.app.shown.branch == left.id and chosen.app.playback.branch == left.id and chosen.map.opened == on_main.map.opened",
+    "chosen_map.map.given.branch == left.id and chosen_map.map.given.pieces == [[0, 0, 47]]",
+    "arms = lambda seen: [int(said.removeprefix('Arms Works ').split(' ')[0]) for drawn in seen.dashboard.widgets for part in drawn.semantics if part.name == 'Zedland' and part.hour == 30 and part['value'] for said in part['value'].split(', ') if said.startswith('Arms Works ')][:1]",
+    "arms(on_main) == [16] and arms(chosen) == [6]"]},
+  {"play": [2, "settle", 2, "settle", 2, "settle", 2, "settle", 2, {"snapshot": "again"}, [{"app": {"Go": "Map"}}], 2],
+   "so": [
+    "again.app.shown.branch == left.id and again.app.playback.hour == 30 and again.app.playback.playing is False",
+    "arms(again) == [6] and it.map.given.pieces == [[0, 0, 47]]"]}
+ ]
+}

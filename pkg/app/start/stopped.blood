@@ -1,0 +1,25 @@
+/// What the user is told when the program ends by itself (native/stopped.c).
+namespace app.start
+
+pub shareable extern service Stopped { fn tells(program: std.ffi.CStr, note: std.ffi.CStr) = "app_tells_a_stop" }
+
+/// Only a window owns the crash note. CLI and hidden sessions report to their caller.
+fn stop_note(config: str) -> str { game.text.join_path(config, "last-stop.txt") }
+fn tell_a_stop(program: str, note: str) needs { Stopped } {
+    provide { std.mem.Arena } {
+        let .Ok(own) = try std.ffi.CStr.from_str(program) else { return }
+        if (try std.ffi.CStr.from_str(note)) is .Ok(path) { Stopped.tells(own, path) }
+    }
+}
+/// The owner holds the profile lock. Leave anything at this name that we do not recognise alone.
+fn previous_stop(path: str) -> Option<str> needs { std.sys.Fs } {
+    let .Ok(stat) = try std.sys.Fs.stat(path) else { return .None }
+    if !(stat.kind is .File) || (stat.len != 16 && stat.len != 17) { return .None }
+    let .Ok(bytes) = try std.sys.Fs.read(path) else { return .None }
+    let why = if bytes == b"BattlePlan trap\n" { "an internal error" } else if bytes == b"BattlePlan fault\n" { "a system fault" } else { return .None }
+    let _ = try std.sys.Fs.remove(path)
+    .Some("BattlePlan closed unexpectedly after $why. Check your last changes. They may have been interrupted before they were saved.")
+}
+/// The one word that such a program is started with.
+const HAS_STOPPED: str = "--has-stopped"
+const STOPPED: str = "BattlePlan stopped unexpectedly, so it closed."

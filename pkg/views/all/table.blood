@@ -1,0 +1,73 @@
+/// All views with what they say of themselves, in the order of kind, then name, as agents are told them.
+///
+/// The table is made once when the app starts and lent from there on (`dash.kinds.Kinds` holds it): some 213 sheets, by estimate under a
+/// millisecond. A view is called by its place in it, which stays for as long as the program runs. Every question is then a look into a list.
+namespace views.all
+
+/// Tables that show a stretch of time and not one hour: the logs, and the histories of research. Charts, timelines and lanes always do.
+priv const HISTORIES: [(str, str); 17] = [
+    ("construction-log", "default"), ("decisions", "default"), ("division-log", "default"), ("division-service-record", "default"), ("espionage-log", "default")
+    ("event-choices", "default"), ("event-feed", "cards"), ("event-feed", "default"), ("land-battles", "default"), ("market-ledger", "default"), ("naval-battles", "default")
+    ("peace-deals", "default"), ("raid-log", "default"), ("research", "summary"), ("research", "technologies"), ("ships-sunk", "default"), ("world-tension", "events")
+]
+priv struct Listed { view: View, sheet: views.shared.Sheet, spans_time: bool }
+pub struct Views { priv rows: Vec<Listed> }
+
+priv fn spans(sheet: views.shared.Sheet) -> bool { sheet.family is .Chart | .Timeline | .Lanes || HISTORIES.any({ own => own.0 == sheet.kind && own.1 == sheet.view }) }
+/// The table of these views; those of the app are `every_view()`.
+pub fn Views.of(all: [View]) -> Views {
+    let rows: Vec<Listed> = Vec.with_capacity(all.len())
+    for view in all {
+        let sheet = view.sheet()
+        let spans_time = spans(sheet)
+        rows.push(Listed { view, sheet: move sheet, spans_time })
+    }
+    rows.sort_by({ a, b =>
+        let kinds = std.Ord.cmp(a.sheet.kind, b.sheet.kind)
+        if kinds is .Equal { std.Ord.cmp(a.sheet.view, b.sheet.view) } else { kinds }
+    })
+    Views { rows }
+}
+
+pub fn Views.len(table: Views) -> u64 { table.rows.len() }
+/// The places of a kind's views, which stand together: from the first to before the second.
+pub fn Views.of_kind(table: Views, kind: str) -> (u64, u64) {
+    let first = table.rows.view_of().partition_point({ row => std.Ord.cmp(row.sheet.kind, kind) is .Less })
+    let end = first
+    while end < table.rows.len() && table.rows[end].sheet.kind == kind { end += 1 }
+    (first, end)
+}
+/// The place of the view with these names, as saved pages and agents write them: `find("fuel", "day")`. Nothing for a name that no view
+/// has any more, and for the map. A search by halves over the kinds.
+pub fn Views.find(table: Views, kind: str, name: str) -> Option<u64> {
+    let (first, end) = table.of_kind(kind)
+    for at in first..end { if table.rows[at].sheet.view == name { return .Some(at) } }
+    .None
+}
+/// Which view stands at a place.
+pub fn Views.view(table: Views, at: u64) -> View { table.rows[at].view }
+pub fn Views.sheet(table: Views, at: u64) -> view views.shared.Sheet from { table } { table.rows[at].sheet }
+/// The kind in kebab case, as `equipment-produced`.
+pub fn Views.kind(table: Views, at: u64) -> view str from { table } { table.rows[at].sheet.kind }
+/// The name within its kind, as `mix` or `default`.
+pub fn Views.name(table: Views, at: u64) -> view str from { table } { table.rows[at].sheet.view }
+/// What the widget is called: `Aces`. Views of one kind may have titles of their own.
+pub fn Views.title(table: Views, at: u64) -> view str from { table } { table.rows[at].sheet.title }
+/// What the view is called among those of its kind: `Table`, `Over Time`. Empty where the title alone says it.
+pub fn Views.label(table: Views, at: u64) -> view str from { table } { table.rows[at].sheet.label }
+pub fn Views.family(table: Views, at: u64) -> views.shared.Family { table.rows[at].sheet.family }
+/// Whether it shows a stretch of time and not one hour: charts, timelines, lanes, logs and tables of a history.
+pub fn Views.spans_time(table: Views, at: u64) -> bool { table.rows[at].spans_time }
+/// Whether it ranks countries, so that its hours are those of the page or one that is pinned: races and mixes of bars.
+pub fn Views.is_ranked(table: Views, at: u64) -> bool { table.rows[at].sheet.is_ranked() }
+/// What was declared wrongly, names that two views have, and those of `HISTORIES` that no view has: for the test that wants none.
+pub fn Views.faults(table: Views) -> Vec<str> {
+    let out: Vec<str> = []
+    for at in 0..table.rows.len() {
+        let id = "${table.rows[at].sheet.kind}/${table.rows[at].sheet.view}"
+        if table.rows[at].sheet.fault() is .Some(why) { out.push("$id: $why") }
+        if at > 0 && table.rows[at - 1].sheet.kind == table.rows[at].sheet.kind && table.rows[at - 1].sheet.view == table.rows[at].sheet.view { out.push("$id is there twice") }
+    }
+    for own in HISTORIES { if table.find(own.0, own.1).is_none() { out.push("${own.0}/${own.1} is said to span time and is no view") } }
+    out
+}

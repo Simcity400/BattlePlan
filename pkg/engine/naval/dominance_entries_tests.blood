@@ -1,0 +1,23 @@
+/// The countries of a region as the Windows game keeps them, for the tests of both games, and what holds only for that one.
+/// `dominance_entries_tests.linux` has the same names for the native game.
+namespace engine.naval
+
+/// Where the region's container says how many countries it has.
+priv const RULER_COUNT: u64 = DOMINANCE + 0x4c
+/// Gives the region these countries. The entry of each lies at `FIGURES`, one behind the other.
+priv fn put_rulers(mut made: Made, countries: [u32]) {
+    made.header(DOMINANCE + 0x40, FIGURES, countries.len().to_u32())
+    for i in 0..countries.len() {
+        let entry = FIGURES + i * DominanceValues.STRIDE
+        made.zeros(entry, DominanceValues.STRIDE)
+        made.u32(entry, countries[i])
+        put_figures(mut made, entry + DominanceValues.IN_ENTRY, countries[i])
+    }
+}
+
+test "the countries of a region stay in the game's order" {
+    let made = ruled(0)
+    put_rulers(mut made, [std.u32.MAX, 1])
+    let rows = rulers(made, made_program())?
+    assert rows.len() == 2 && rows[0].country == std.u32.MAX && rows[1].country == 1
+}

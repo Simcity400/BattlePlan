@@ -1,0 +1,17 @@
+{
+ "about": "A setting has one name, each theme precedes its actions and notices have a readable value",
+ "from": [],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"fixture": "usual"}},
+  {"play": [{"opened": "$(campaign)"}, {"press": "Notices"}, 20, {"snapshot": "warnings"}, {"key": "Escape"}, 2, {"app": {"Go": {"Settings": "Widgets"}}}, 20, {"snapshot": "widgets"}, {"app": {"Go": {"Settings": "Appearance"}}}, 20],
+   "so": [
+    "names = ['Widget Footers', 'Always Show', 'Row Height']",
+    "all([p.role for p in widgets.accessibility if name in (p.label, p['value'])] == [role] for name, role in zip(names, ['Switch', 'RadioGroup', 'RadioGroup']))",
+    "buttons = [p.label for p in it.accessibility if p.role in ('Button', 'RadioButton')]",
+    "themes = [label[7:] for label in buttons if label.startswith('Theme: ')]",
+    "themes and all(buttons.index('Theme: ' + name) < buttons.index('Duplicate Theme: ' + name) < buttons.index('Copy Theme As JSON: ' + name) for name in themes)",
+    "notes = [p for p in warnings.accessibility if p.role == 'Status']",
+    "notes and all(p.label and p.label == p['value'] for p in notes)"]}
+ ]
+}

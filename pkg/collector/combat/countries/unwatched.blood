@@ -1,0 +1,53 @@
+/// What no hook tells of a country, as a kept picture: three pointers of its own, and what the reserved country holds against it.
+namespace collector.combat.countries
+
+/// Each country is a piece by the slot that is its own, 0 for the reserved country. All of them rest on the list of the countries and on the reserved country's diplomacy (`Cells.source`); whoever finds another one calls `forget`.
+struct Unwatched {
+    picture: collector.raw.Picture
+    /// By slot. `words`: its production, its diplomacy, its characters. `.None`: they can't be read, and then nobody carries the country over.
+    priv words: Vec<Option<[u64; 3]>>
+    /// The slots that are a country's own, and 0.
+    priv slots: Vec<u32>
+}
+fn Unwatched.new() -> Unwatched { Unwatched { picture: collector.raw.Picture.new("CountryCounterInputs"), words: [], slots: [] } }
+fn Unwatched.forget(mut unwatched: Unwatched) {
+    unwatched.picture.forget()
+    unwatched.words.clear()
+    unwatched.slots.clear()
+}
+fn Unwatched.words_of(unwatched: Unwatched, slot: u32) -> Option<[u64; 3]> { if slot.to_u64() < unwatched.words.len() { unwatched.words[slot.to_u64()] } else { .None } }
+
+/// Behind the closed gate: brings the words, and the cells of these countries, to the hour.
+fn Unwatched.look(mut unwatched: Unwatched, listed: Option<engine.country.CountryReader>, mut cells: Cells) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(countries) = listed else { return unwatched.forget() }
+    if !unwatched.slots.is_empty() {
+        if look_again(mut unwatched.picture, listed, mut unwatched.words, mut cells) { return }
+    }
+    unwatched.forget()
+    let slots: Vec<u32> = [0]
+    for slot in 1..countries.count() { if countries.at(slot)?.is_some() { slots.push(slot) } }
+    unwatched.words = Vec.filled(slots[slots.len() - 1].to_u64() + 1, .None)
+    look_at_each(mut unwatched.picture, slots, listed, mut unwatched.words, mut cells)
+    unwatched.slots = move slots
+}
+/// False: nothing was compared.
+priv fn look_again(mut picture: collector.raw.Picture, listed: Option<engine.country.CountryReader>, mut words: Vec<Option<[u64; 3]>>, mut cells: Cells) -> bool needs { engine.memory.Game } {
+    picture.again() { slot, mut log => walk_unwatched(mut log, listed, slot.to_u32(), mut words, mut cells) }.is_some()
+}
+priv fn look_at_each(mut picture: collector.raw.Picture, slots: [u32], listed: Option<engine.country.CountryReader>, mut words: Vec<Option<[u64; 3]>>, mut cells: Cells) needs { engine.memory.Game } {
+    for slot in slots { let _ = picture.piece(slot.to_u64()) { mut log => walk_unwatched(mut log, listed, slot, mut words, mut cells) } }
+}
+priv fn walk_unwatched(mut log: collector.raw.Log, listed: Option<engine.country.CountryReader>, slot: u32, mut words: Vec<Option<[u64; 3]>>, mut cells: Cells) needs { engine.memory.Game } {
+    // A cell lacks what can't be read, without a refusal. `Noting` sees to it that it is looked for again.
+    provide { engine.memory.Memory.Noting() } {
+        if slot != 0 { words[slot.to_u64()] = pointers_of(listed, slot) }
+        cells.look(listed, slot)
+        log.add(collector.raw.Noted.taken())
+    }
+}
+priv fn pointers_of(listed: Option<engine.country.CountryReader>, slot: u32) -> Option<[u64; 3]> needs { engine.memory.Game } {
+    let .Some(countries) = listed else { return .None }
+    let country = (try countries.at(slot)).ok() ?? .None
+    let object: engine.memory.Object<engine.country.Country> = engine.memory.Object { address: country?.pointer }
+    .Some([object.read(engine.country.Country.PRODUCTION_STATUS)?, object.read(engine.country.Country.DIPLOMACY_STATUS)?, object.read(engine.country.Country.CHARACTERS)?])
+}

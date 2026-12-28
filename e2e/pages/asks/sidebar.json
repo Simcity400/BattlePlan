@@ -1,0 +1,16 @@
+{
+ "about": "A page is added, named and deleted in the sidebar, which asks first; a built-in name is not saved as the user's own",
+ "from": ["acceptance.rs sidebar_pages_add_rename_and_delete_a_page_through_the_pages_machine"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"play": [{"opened": "$(campaign)"}, {"press": "Add Page"}, 2, {"key": "ctrl+A"}, {"text": "Logistics"}, 1, {"key": "Enter"}, 2, {"snapshot": "added"}, {"press": "Logistics"}, 2, {"key": "shift+F10"}, 2, {"press": "Delete Page"}, 2, {"snapshot": "asking"}, {"press": "Delete Page"}, 2, "settle", 1],
+   "so": [
+    "names = lambda seen: [each.label for each in seen.app.pages]",
+    "names(added) == [*names(it), 'Logistics'] and len(names(it)) == len(defaults.layouts.pages)",
+    "on(added, 'Logistics')",
+    "on(asking, 'Delete “Logistics”?')",
+    "saved = read_json(config + '/pages.json').document.pages",
+    "[each.id for each in saved] == [each.id for each in defaults.layouts.pages]",
+    "all(each.label is None for each in saved)"]}
+ ]
+}

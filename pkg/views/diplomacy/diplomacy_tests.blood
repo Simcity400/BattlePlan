@@ -1,0 +1,28 @@
+namespace views.diplomacy
+
+test "each of these views is declared as the page can use it" {
+    let known: Vec<str> = []
+    for view in DIPLOMACY_VIEWS {
+        let sheet = view.sheet()
+        assert sheet.fault() is .None
+        known.push("${sheet.kind}/${sheet.view}")
+    }
+    known.sort()
+    known.dedup()
+    assert known.len() == DIPLOMACY_VIEWS.len()
+}
+
+priv fn whole(number: i64) -> value.Value<value.number.Fixed> { .Known(value.number.Fixed.integer(number)) }
+test "a subject is as near to another level as to the closer end of its own" {
+    assert closeness(whole(90)) == .Some(value.number.Fixed.integer(10)) && closeness(whole(20)) == .Some(value.number.Fixed.integer(20)) && closeness(whole(130)) == .Some(value.number.Fixed.ZERO)
+    assert closeness(value.not_recorded(value.Reason.of("no score"))) is .None
+}
+test "a justification never shows more paid than it costs, and nothing without a price" {
+    let (paid, price) = paid_of(whole(70), whole(50))
+    assert paid.figure() == .Some(value.number.Fixed.integer(50)) && price.figure() == .Some(value.number.Fixed.integer(50))
+    let (free, none) = paid_of(whole(70), whole(0))
+    assert free.is_absent() && none.is_absent()
+}
+test "an overlord counts the subjects it has and those it had" {
+    assert [count_words(0, 0), count_words(0, 2), count_words(1, 0), count_words(3, 1)] == ["No Subjects", "2 Former", "1 Subject", "3 Current \u{b7} 1 Former"]
+}

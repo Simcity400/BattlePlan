@@ -1,0 +1,104 @@
+/// One finding, a run cut into stretches that go side by side.
+///
+/// A sweep goes through hour after hour on one thread, and of a long run that is what somebody waits for. Some folds need nothing of the hours before but how the last one stood: every stretch
+/// looks at its first hour as if the run began there (`Past.whole`), and what follows from the hour before it is put right when the stretches are joined. Cuts lie where the largest column begins
+/// an epoch, so hardly anything is unpacked twice.
+namespace facts.sweep
+
+/// A sweep that can do that.
+pub trait Parted {
+    /// One before its first hour.
+    fn begin() -> Self
+    /// What one sweep through all of the hours has, out of sweeps over stretches that follow each other, each led to its end. `firsts`: the first hour of each.
+    fn joined(move parts: Vec<Self>, firsts: [i32]) -> Self
+    /// Whether a stretch goes by how the hour before it stood. Then it is led from that hour on, and told so (`takes_over`): of that hour itself it tells nothing.
+    fn looks_behind() -> bool { false }
+    fn takes_over(mut _sweep: Self, _hour: i32) {}
+    /// Whether they are what one sweep would have come to: a stretch takes for granted what only the one before it knows. If not, one sweep goes through all of it.
+    fn fit(_parts: [Self]) -> bool { true }
+}
+
+/// Leads such a sweep through a run on all threads, for some countries alone where somebody asks for these. Nothing when it is no longer than one stretch, or when something is damaged: which hours that hides only a sweep through all of them can say.
+pub fn sweep_in_parts<S: Sweep + Parted + std.Storable + std.Portable>(recording: record.file.Recording, run: record.file.Run, asked: Option<CountriesAsked>, stop: record.write.Stop, mut unpacker: record.file.Unpacker) -> Option<S> needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
+    let cuts = cuts_of(recording.container, run, Sweep.reads(Parted.begin<S>()), std.tasks.Tasks.width(), mut unpacker) catch { why => fail .Held(why) }
+    let .Some(firsts) = move cuts else { return .None }
+    if firsts.len() < 2 { return .None }
+    // The epoch that begins at a cut tells the hour before the stretch, and none in front of it is unpacked.
+    let behind: i32 = if Parted.looks_behind<S>() { 1 } else { 0 }
+    for at in 1..firsts.len() { firsts[at] = std.num.min(firsts[at] + behind, run.directory.through) }
+    let hours: Vec<(i32, i32)> = [(if at == 0 { firsts[0] } else { firsts[at] - behind }, if at + 1 < firsts.len() { firsts[at + 1] - 1 } else { run.directory.through }) for at in 0..firsts.len()]
+    let told = std.tasks.par_map_dynamic(hours, 1) { own => try led_through<S>(recording, run, own, behind > 0 && own.0 != firsts[0], asked, stop) }
+    let parts: Vec<S> = []
+    for part in move told {
+        match move part {
+            .Ok(led) => {
+                let own = move led
+                if own.is_empty() { return .None }
+                for sweep in move own { parts.push(move sweep) }
+            }
+            .Err(why) => fail why
+        }
+    }
+    if !Parted.fit<S>(parts) { return .None }
+    .Some(Parted.joined<S>(move parts, firsts))
+}
+/// A sweep behind the last of these hours, or none where not all of them could be read. `takes_over`: the first of them is that before its stretch.
+priv fn led_through<S: Sweep + Parted + std.Storable + std.Portable>(recording: record.file.Recording, run: record.file.Run, hours: (i32, i32), takes_over: bool, asked: Option<CountriesAsked>, stop: record.write.Stop) -> Vec<S> needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
+    let unpacker = recording.container.unpacker()
+    defer unpacker.close()
+    let sweep = Parted.begin<S>()
+    if asked is .Some(own) { let _ = Sweep.about(mut sweep, own) }
+    if takes_over { Parted.takes_over(mut sweep, hours.0) }
+    let sweeps: Vec<S> = [move sweep]
+    if !sweep_between(recording, run, hours, mut sweeps, stop, mut unpacker)? { return [] }
+    sweeps
+}
+
+/// So many bytes, unpacked, are worth a stretch of their own.
+priv const WORTH_A_PART: u64 = 200_000
+/// The first hours of at most `most` stretches with about as many bytes each. Nothing when it can't be read where the epochs lie.
+priv fn cuts_of(container: record.file.Container, run: record.file.Run, fields: Vec<facts.kit.Field>, most: u64, mut unpacker: record.file.Unpacker) -> Option<Vec<i32>> needs { record.file.Reading } fails { record.file.Refused } {
+    let (began, years) = (run.directory.first, record.file.year_of(run.directory.first, run.directory.through))
+    // By column: when its epochs begin, and how many bytes they have. Columns of a bundle share a section.
+    let (all, largest): (Vec<(i32, record.file.Extent)>, (u64, Vec<i32>)) = ([], (0, []))
+    for wanted in facts.kit.wanted(fields) {
+        let .Some(table) = run.directory.table(.Recorded(wanted.table)) else { continue }
+        if table.shape == .Log { continue }
+        for column in table.columns {
+            let is_read = match column.field { .Alive => true, .Value(number) => wanted.fields.any({ field => field.column == number }), _ => false }
+            if !is_read { continue }
+            let (begins, bytes): (Vec<i32>, u64) = ([], 0)
+            for year in 0..=years {
+                let told = try container.epochs_of_year(column, began, year, mut unpacker)
+                match move told {
+                    .Ok(list) => for entry in list.entries {
+                        begins.push(entry.first)
+                        for part in list.parts_of(entry) { all.push((entry.first, part.section.extent)); bytes += part.section.extent.raw.to_u64() }
+                    }
+                    .Err(why) => if why.is_damage() { return .None } else { fail why }
+                }
+            }
+            if bytes > largest.0 { largest = (bytes, begins) }
+        }
+    }
+    .Some(cut_evenly(began, move all, largest.1, most))
+}
+/// `all`: the sections by the hour in which their epoch begins. `at`: the hours in which it can be cut, in their order.
+fn cut_evenly(began: i32, move all: Vec<(i32, record.file.Extent)>, at: [i32], most: u64) -> Vec<i32> {
+    all.sort_by { a, b => a.1.offset.cmp(b.1.offset).then(a.0.cmp(b.0)) }
+    let (due, whole): (Vec<(i32, u64)>, u64) = ([], 0)
+    for own in 0..all.len() {
+        if own > 0 && all[own].1 == all[own - 1].1 { continue }
+        due.push((all[own].0, all[own].1.raw.to_u64()))
+        whole += all[own].1.raw.to_u64()
+    }
+    due.sort_by_key { own => own.0 }
+    let count = std.num.min(std.num.max(most, 1), whole / WORTH_A_PART + 1)
+    let firsts: Vec<i32> = [began]
+    let (before, next): (u64, u64) = (0, 0)
+    for hour in at {
+        while next < due.len() && due[next].0 < hour { before += due[next].1; next += 1 }
+        if hour > firsts[firsts.len() - 1] && firsts.len() < count && before * count >= whole * firsts.len() { firsts.push(hour) }
+    }
+    firsts
+}

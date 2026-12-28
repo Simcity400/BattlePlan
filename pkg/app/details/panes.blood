@@ -1,0 +1,16 @@
+/// What lies in a window without being a sheet: the map, the game's windows and their tooltips. Each is a step of its own in the picture
+/// (`draw.card.Step.Other`), so the windows lie above each other as whole things, whatever is in them.
+///
+/// A tooltip of the game is such a pane as well and not a part of its window: it lies above everything in the window and may reach beyond its edges. Where it
+/// stands is a value, `map.gui.sprites.TooltipPosition`: at the pointer, below the control that has the keyboard, or beside a window.
+/// `map.windows.host.Tip.place` makes a corner of it. Whoever shows a window of the game somewhere else (NS12's battle on the page of the simulator) gives its
+/// tooltip a step of its own in the same way.
+namespace app.details
+
+/// `Map` and `Battle` are drawn by others: the campaign's map, and the game's window of a battle (`BattleAsk`). `Game` and `Tip` are a window of
+/// the game that stands by itself and its tooltip, which `DetailWindows.paint` draws.
+@derive(Copy, Eq)
+pub enum Pane { Map(settings.details.DetailId), Battle(settings.details.DetailId), Game(settings.details.DetailId), Tip(settings.details.DetailId) }
+/// `area`: what is seen of it, in pixels of the window; nothing may be drawn outside. `origin`: where its upper left corner lies, which can be out of sight.
+@derive(Copy, Eq)
+pub struct PaneAt { pub pane: Pane, pub area: draw.Area, pub origin: [i32; 2], pub scale: f32 }

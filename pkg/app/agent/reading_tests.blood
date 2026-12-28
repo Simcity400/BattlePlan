@@ -1,0 +1,225 @@
+/// What an MCP client gets while its commands run side by side, over made-up recordings in files.
+namespace app.agent
+
+priv fn tool(id: u64, name: str, args: Vec<(str, std.json.Value)>) -> str {
+    let meta = game.json.object([("io.modelcontextprotocol/protocolVersion", game.json.of_text("2026-07-28")), ("io.modelcontextprotocol/clientCapabilities", game.json.object([]))])
+    let params = game.json.object([("_meta", meta), ("name", game.json.of_text(name)), ("arguments", game.json.object(args.clone()))])
+    sys.json.text(game.json.object([("jsonrpc", game.json.of_text("2.0")), ("id", game.json.of_u64(id)), ("method", game.json.of_text("tools/call")), ("params", params)]))
+}
+priv fn read_at(id: u64, dataset: str, hour: i32) -> str {
+    tool(id, "data_read", [("recording", game.json.of_text("copy.battleplan")), ("dataset", game.json.of_text(dataset)), ("hour", game.json.of_text("$hour"))])
+}
+/// A client that says its next lines, all in one, only when everything before was answered.
+priv layer Client(steps: Vec<Vec<str>>, answers: std.sync.Channel<(u64, str)>, answered: std.sync.Channel<bool>): std.sys.Stdio needs { std.sys.Clock } {
+    let step: Atomic<u64> = Atomic.new(0u64)
+    fn read_in(mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        let at = step.fetch_add(1, std.sync.Ordering.AcqRel)
+        if at > 0 { for _ in 0..steps[at - 1].len() { if answered.recv_timeout(60_000_000_000) is .Err(_) { return 0 } } }
+        if at >= steps.len() { return 0 }
+        let input = std.text.join(steps[at], "\n")
+        input.push("\n")
+        into.push_str(input)
+        input.len()
+    }
+    fn write_out(bytes: [u8]) fails { std.sys.IoError } {
+        let _ = answers.send((std.sys.Clock.now(), std.text.from_utf8_lossy(bytes)))
+        let _ = answered.send(true)
+    }
+    fn write_err_bytes(_bytes: [u8]) fails { std.sys.IoError } {}
+    fn eprintln(_line: str) {}
+    fn is_tty(_number: i32) -> bool { false }
+}
+/// Serves such a client. Gives the answers in the order in which they came, each with its time, and how often a recording was opened.
+priv fn served(folder: str, steps: Vec<Vec<str>>) -> (Vec<(u64, str)>, u64) needs { Outside, Films } {
+    let (answers, answered) = (std.sync.Channel.unbounded<(u64, str)>(), std.sync.Channel.unbounded<bool>())
+    let (readings, labs) = (app.data.OpenRecordings.new(), app.agent.simulator.OpenLabs.new())
+    let opens = readings.opens()
+    let setup = agent.mcp.Setup { groups: ["data"], build: "1", folder: folder.clone(), data: .Some(game.text.join_path(folder, "data")) }
+    let ended = provide { Client(steps, answers, answered) } { provide { Commands("1", move readings, move labs) } { try agent.mcp.serve(setup) } }
+    let has_ended = ended.is_ok()
+    let told: Vec<(u64, str)> = []
+    while answers.try_recv() is .Ok(answer) { told.push(answer) }
+    answers.release()
+    answered.release()
+    let count = opens.with { count => count.load(std.sync.Ordering.Acquire) }
+    Shared.release_atomic(move opens)
+    assert has_ended
+    (told, count)
+}
+
+test "reads of an MCP client at the same time open a recording once, and a refused hour costs nobody else anything" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Foreign, Taken(std.sys.EnvMap.empty()), MadeUp } {
+        let folder = std.r#test.TempDir.with_prefix("agent-reader")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        std.sys.Fs.make_dir_all(game.text.join_path(folder.path(), "data"))?
+        std.sys.Fs.write(game.text.join_path(folder.path(), "copy.battleplan"), std.sys.Fs.read("pkg/record/vectors/saved.recording")?)?
+        let (told, opens) = served(folder.path(), [[read_at(id, "world.score", 20 + id.to_i32()) for id in 0..10u64], [read_at(10, "world.score", 1000)], [read_at(11, "world.score", 40)]])
+        assert told.len() == 12
+        for at in 0..12u64 {
+            if at == 10 { assert told[at].1.contains("hour.outside") } else { assert told[at].1.contains("\"isError\":false") && told[at].1.contains("world.score") }
+        }
+        assert opens == 1
+    }
+}
+
+/// The export is asked first, in one write with the reads. Each of them is answered before it, and all ten together open the recording once more, for the export has the first one.
+test "ten reads of an MCP client are answered while a long export of the same recording still runs" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Foreign, Taken(std.sys.EnvMap.empty()), MadeUp } {
+        let folder = std.r#test.TempDir.with_prefix("agent-beside")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let last = 6_000
+        std.sys.Fs.make_dir_all(game.text.join_path(folder.path(), "data"))?
+        long_war(game.text.join_path(folder.path(), "copy.battleplan"), last, 40)?
+        let export = tool(0, "data_export", [
+            ("recording", game.json.of_text("copy.battleplan")), ("dataset", game.json.of_text("air.bombing-totals")), ("from", game.json.of_text("0")), ("to", game.json.of_text("$last"))
+            ("out", game.json.of_text("all.csv"))
+        ])
+        let asked: Vec<str> = [export]
+        for id in 1..11u64 { asked.push(read_at(id, "air.bombing-totals", id.to_i32() * 100)) }
+        let began = std.sys.Clock.now()
+        let (told, opens) = served(folder.path(), [asked])
+        for answer in told { std.sys.Stdio.eprintln("${(answer.0 - began) / 1_000_000} ms: ${answer.1.len()} bytes, export ${answer.1.contains("all.csv")} ${if answer.1.contains("\"isError\":false") { "" } else { answer.1 }}") }
+        std.sys.Stdio.eprintln("$opens opens")
+        assert told.len() == 11
+        for answer in told { assert answer.1.contains("\"isError\":false") }
+        assert told[10].1.contains("all.csv") && told[10].1.contains("readings\\\":${last + 1}")
+        assert opens == 2
+    }
+}
+
+priv fn records_of_saved() -> (record.records.CampaignRecords, Vec<record.session.RunStarted>) needs { record.file.Reading } fails { record.write.NotWritten, std.sys.IoError, record.file.Refused, record.Invalid } {
+    let container = record.file.Container.open("pkg/record/vectors/saved.recording", .Today)?
+    defer container.close()
+    let unpacker = container.unpacker()
+    defer unpacker.close()
+    record.session.read_records(container, mut unpacker)?
+}
+/// A finished recording with everything but its runs.
+priv fn begun(path: str, records: record.records.CampaignRecords, runs: Vec<record.session.RunStarted>) -> record.write.Writer needs { record.write.Writing } fails { record.write.NotWritten, std.sys.IoError, record.file.Refused, record.Invalid } {
+    let file = std.sys.Fs.open(path, .ReadWriteCreate)?
+    let writer = record.write.Writer.create(move file, record.write.LIVE_RULES)?
+    errdefer writer.close()
+    writer.chain("recorder.records", record.session.encode_records(records, runs)?)?
+    let state = record.session.RecorderState.outside(b"made up")
+    state.saved = .Now
+    let bytes = state.encode()
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(1)
+    out.push_byte(0)
+    for length in [0u64, 0, bytes.len()] { out.push_u64_le(length) }
+    out.push_bytes(bytes)
+    writer.put_named("recorder.resume", out.view_of())?
+    writer
+}
+priv fn declare(mut writer: record.write.Writer, at: u64) needs { record.write.Writing } fails { record.write.NotWritten, std.sys.IoError, record.file.Refused, record.Invalid } {
+    for table in [facts.kit.TAG_HOLDERS, facts.kit.BOMBING_TOTALS] {
+        let columns: Vec<(record.file.Field, record.file.ColumnKind, u8)> = [(.Alive, .Number, 2)]
+        for field in table.every_field() { columns.push((.Value(field.column), field.kind(), 0)) }
+        let _ = writer.declare(at, record.write.table_of(.Recorded(table.id), .State, columns))?
+    }
+}
+/// The country number `own` of the recording and what its bombers have dealt.
+priv fn put_total(mut writer: record.write.Writer, at: u64, own: u64, tag: str, damage: i64) needs { record.write.Writing } fails { record.write.NotWritten, std.sys.IoError, record.file.Refused, record.Invalid } {
+    let holder = writer.runs[at].states[0].born(record.file.Key { high: 1u64 << 32, low: ((3 + own) << 32) | (4 + own) })?
+    writer.runs[at].states[0].set(holder, 0, .Bytes(std.bytes.of_str(tag)))?
+    let total = writer.runs[at].states[1].born(record.file.Key { high: 0, low: ((3 + own) << 40) | ((4 + own) << 8) | 1 })?
+    for (column, amount) in [(0u16, damage), (1, 0), (2, 0)] { writer.runs[at].states[1].set(total, column, .Number(amount))? }
+}
+/// So many countries over the hours 0 to `last`, long enough that an export takes a while.
+priv fn long_war(path: str, last: i32, countries: u64) needs { record.write.Writing } fails { record.write.NotWritten, std.sys.IoError, record.file.Refused, record.Invalid } {
+    let (records, runs) = records_of_saved()?
+    let writer = begun(path, records, runs)?
+    defer writer.close()
+    let at = writer.begin_run(1, record.file.RunStart { first: 0, branch: .Some(1), ..record.file.RunStart.nowhere() })?
+    declare(mut writer, at)?
+    for own in 0..countries { put_total(mut writer, at, own, "D${10 + own}", 10_000_000 * (own.to_i64() + 1))? }
+    for hour in 0..last + 1 {
+        writer.runs[at].states[0].stand(.Complete)
+        writer.runs[at].states[1].stand(.Complete)
+        writer.end_hour(at, hour)?
+    }
+    writer.finish_run(1, [])?
+}
+/// The save was loaded but this run did not inherit the counters at the join.
+/// It has the session and the identity of the saved vector, so that the command's own reader opens it.
+priv fn after_load(path: str) needs { record.write.Writing } fails { record.write.NotWritten, std.sys.IoError, record.file.Refused, record.Invalid } {
+    let (records, runs) = records_of_saved()?
+    records.branches.push(record.records.BranchStart { id: 7, session: 1, loaded_hour: .Some(1), first_hour: 1, parent: .Probable { branch: 1, hour: 1 }, reason: .LoadSignal })
+    runs.push(record.session.RunStarted { run: 7, branch: 7, why: 1, first_hour: 1 })
+    let writer = begun(path, records, runs)?
+    defer writer.close()
+    for (run, first, damage) in [(1u32, 0i32, 90_000_000i64), (7, 1, 12_500_000)] {
+        let start = record.file.RunStart { first, branch: .Some(run.to_u64()), ..record.file.RunStart.nowhere() }
+        if run == 7 {
+            start.reason = 1
+            start.loaded = .Some(1)
+            start.join = .Some(record.file.Parent { run: 1, hour: 1, evidence: 0 })
+            start.carried = false
+        }
+        let at = writer.begin_run(run, start)?
+        declare(mut writer, at)?
+        for hour in first..3 {
+            if hour == first { put_total(mut writer, at, 0, "GER", damage)? }
+            writer.runs[at].states[0].stand(.Complete)
+            writer.runs[at].states[1].stand(.Complete)
+            writer.end_hour(at, hour)?
+        }
+        writer.finish_run(run, [])?
+    }
+}
+
+test "a real load without carried totals reports the measured value and its partial history in both formats" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Foreign, Taken(std.sys.EnvMap.empty()), MadeUp } {
+        let folder = std.r#test.TempDir.with_prefix("agent-load")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = game.text.join_path(folder.path(), "load.battleplan")
+        after_load(path)?
+        let reason: str = "Bombing damage totals by country counts from the start of this session, not of the branch"
+        for format in ["json", "csv"] {
+            let request = agent.request.Request.new(command_of("data read"), game.json.object([
+                ("recording", game.json.of_text(path)), ("dataset", game.json.of_text("air.bombing-totals")), ("hour", game.json.of_text("2"))
+                ("columns", game.json.of_texts(["dealt"])), ("format", game.json.of_text(format))
+            ]))
+            let reply = app.data.run(request, Asker {})
+            let .Ok(result) = reply.result else { std.sys.Stdio.eprintln(sys.json.text(reply.envelope("data read"))); assert false; return }
+            let text = sys.json.text(result)
+            std.sys.Stdio.eprintln(text)
+            if format == "json" {
+                assert text.contains("\"branch\":7") && text.contains("1.25")
+                assert text.contains("\"missing\":{\"partial\":null,\"reason\":") && text.contains(reason)
+            } else {
+                let csv = game.json.text_at(result, "csv") ?? ""
+                assert csv.contains(",dealt,1.25,recorded") && csv.contains(",*,*,missing,,") && csv.contains("partial: $reason")
+            }
+        }
+    }
+}
+
+priv layer BrokenPipeOut(errors: std.sync.Channel<str>): std.sys.Stdio {
+    fn read_in(mut _into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { 0 }
+    fn write_out(_bytes: [u8]) fails { std.sys.IoError } { fail std.sys.IoError { kind: .BrokenPipe, path: "stdout" } }
+    fn write_err_bytes(bytes: [u8]) fails { std.sys.IoError } { let _ = errors.send(std.text.from_utf8_lossy(bytes)) }
+    fn eprintln(line: str) { let _ = errors.send(line.clone()) }
+    fn is_tty(_number: i32) -> bool { false }
+}
+
+test "E295: data read on a broken stdout pipe writes one diagnostic and exits 1" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Foreign, Taken(std.sys.EnvMap.empty()), MadeUp } {
+        let folder = std.r#test.TempDir.with_prefix("agent-e295")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = game.text.join_path(folder.path(), "load.battleplan")
+        after_load(path)?
+        let request = agent.request.Request.new(command_of("data read"), game.json.object([
+            ("recording", game.json.of_text(path)), ("dataset", game.json.of_text("air.bombing-totals")), ("hour", game.json.of_text("2"))
+            ("columns", game.json.of_texts(["dealt"]))
+        ]))
+        let errors = std.sync.Channel.unbounded<str>()
+        let exit = provide { BrokenPipeOut(errors) } { print_reading(request, "1") }
+        let lines: Vec<str> = []
+        while errors.try_recv() is .Ok(line) { lines.push(line) }
+        errors.release()
+        assert exit == 1
+        assert lines.len() == 1
+        assert lines[0] == "$CLI_NAME stdout: ${std.sys.IoKind.BrokenPipe.message()}"
+    }
+}

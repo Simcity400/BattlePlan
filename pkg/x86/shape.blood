@@ -1,0 +1,126 @@
+/// How `tables.blood` describes an instruction.
+///
+/// Opcodes come in 17 spaces of 256: the one-byte opcodes, 0F, 0F 38 and 0F 3A; VEX maps 1 to 3; XOP maps 8 to 10; EVEX
+/// maps 1 to 6; and 3DNow. In `OPCODES` each has a node. A node is the number of a code, 0 for none, or its two upper
+/// bits say in which table its row lies and the others which row that is.
+namespace x86
+
+priv const ROW_BITS: u16 = 0xc000
+priv const CONTEXT_ROW: u16 = 0x4000
+priv const RM_ROW: u16 = 0xc000
+
+priv const VEX_SPACE: u64 = 4
+priv const XOP_SPACE: u64 = 7
+priv const EVEX_SPACE: u64 = 10
+priv const NOW_SPACE: u64 = 16
+
+/// Where an operand comes from.
+@derive(Copy, Eq)
+@repr(u8)
+priv enum Place {
+    None
+    /// The middle bits of ModRM. A `RegPair` is that mask register and its neighbour.
+    Reg
+    RegPair
+    /// Its low bits: a register or memory, or always a register.
+    Rm
+    RmRegister
+    /// Memory with a vector as index, or whose SIB byte is never left out.
+    Vsib
+    Sibmem
+    /// The low bits of the opcode.
+    Opcode
+    Vvvv
+    /// Half of the last byte.
+    HighNibble
+    LowNibble
+    /// Always the same register.
+    Fixed
+    /// The number 1, which isn't in the bytes.
+    One
+    Imm8
+    Imm16
+    Imm32
+    Imm64
+    Imm8to16
+    Imm8to32
+    Imm8to64
+    Imm32to64
+    /// Memory at a full address.
+    Offset
+    SegRsi
+    EsRdi
+    SegRdi
+    /// The byte that `xlat` reads.
+    Table
+    Branch8
+    Branch32
+    Xbegin16
+    Xbegin32
+}
+
+@derive(Copy)
+priv struct Operand {
+    from: Place
+    /// The first register of its kind, or the fixed one.
+    bank: Register
+}
+
+priv const NONE: Operand = Operand { from: .None, bank: .None }
+priv fn o(from: Place, bank: Register) -> Operand { Operand { from, bank } }
+
+// What `Shape.rules` can hold.
+priv const HAS_MODRM: u16 = 1
+priv const HAS_MEMORY: u16 = 2
+priv const LOCKS: u16 = 4
+priv const MASKS: u16 = 8
+priv const NEEDS_MASK: u16 = 16
+priv const ZEROES: u16 = 32
+/// All registers it names must differ, or only the first from the others.
+priv const ALL_DIFFER: u16 = 64
+priv const FIRST_DIFFERS: u16 = 128
+priv const WRITES_MASK: u16 = 256
+/// With F3 or F2 in front it repeats and counts down RCX.
+priv const REPEATS: u16 = 512
+
+@derive(Copy)
+priv struct Shape {
+    operands: u16
+    count: u8
+    flow: FlowControl
+    memory: MemorySize
+    /// What memory holds when EVEX spreads one element over the vector.
+    broadcast: MemorySize
+    /// What a byte displacement counts in EVEX, without and with that.
+    unit: u8
+    broadcast_unit: u8
+    rules: u16
+    /// One bit for each operand that is written.
+    written: u8
+    implied: u8
+}
+
+/// What is written beyond the operands.
+@derive(Copy)
+priv struct Implied {
+    first: u8
+    count: u8
+    memory: ImpliedMemory
+}
+
+@derive(Copy)
+priv enum ImpliedMemory {
+    None
+    Push { times: u8, memory_size: MemorySize }
+    Enter(MemorySize)
+    /// `pop [rsp+8]` works out the address after it has moved RSP.
+    PopTo
+    /// Nobody says how much there.
+    At(Register)
+    AtBoth { first: Register, second: Register }
+    /// Where the register in operand 0 points.
+    AtFirst
+}
+
+priv fn shape_of(code: Code) -> Shape { SHAPES[SHAPE_OF[code.at.to_u64()].to_u64()] }
+priv fn has(shape: Shape, rule: u16) -> bool { shape.rules & rule != 0 }

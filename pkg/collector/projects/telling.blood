@@ -1,0 +1,121 @@
+/// What is known of each project, and what of the two tables an hour changes.
+namespace collector.projects
+
+/// A project as it was read last. `variables` is `.None` when they couldn't be read.
+struct KnownProject { row: engine.projects.ProjectRow, reward: Reward, variables: Option<Variables> }
+/// Both lists stand by their keys.
+struct KnownCountry { country: u32, projects: Vec<KnownProject>, history: Vec<engine.projects.ProjectHistoryRow> }
+
+/// What an hour changes in a table: the keys it speaks of, and the rows there are now with such a key. `kept` has a bit for each column of a row that is as it was. `is_idle`: the whole
+/// table is told, so nobody asks what the hour changes in it.
+struct Changes<R> { is_idle: bool, covers: Vec<collector.projection.Range>, rows: Vec<R>, kept: Vec<u64> }
+fn Changes.new<R>(is_idle: bool) -> Changes<R> { Changes { is_idle, covers: [], rows: [], kept: [] } }
+
+/// The bit of the column `runtime`, which holds the reward and the variables, and those of all columns.
+const RUNTIME: u64 = 1 << 14
+const ALL_COLUMNS: u64 = (1 << 15) - 1
+/// Which columns of a project are as they were, in the order of `ProjectRow`.
+fn kept_of(old: engine.projects.ProjectRow, new: engine.projects.ProjectRow, is_same_runtime: bool) -> u64 {
+    let same: [bool; 15] = [
+        old.definition_id == new.definition_id
+        old.program_reference == new.program_reference
+        old.started == new.started
+        old.completed == new.completed
+        old.state.current_offset == new.state.current_offset
+        old.state.state_enums[0] == new.state.state_enums[0]
+        old.state.state_enums[1] == new.state.state_enums[1]
+        old.state.state_enums[2] == new.state.state_enums[2]
+        old.state.state_enums[3] == new.state.state_enums[3]
+        old.state.not_completed == new.state.not_completed
+        old.state.phase_progress == new.state.phase_progress
+        old.state.phase_target == new.state.phase_target
+        old.state.prototype_progress == new.state.prototype_progress
+        old.state.iterations == new.state.iterations
+        is_same_runtime
+    ]
+    let kept: u64 = 0
+    for i in 0u32..15 { if same[i.to_u64()] { kept |= 1u64 << i } }
+    kept
+}
+
+priv fn key_of(row: engine.projects.ProjectRow) -> uint.U128 { uint.U128.from_u64(row.key()) }
+/// The project is new or has changed.
+fn Changes.push_project(mut changes: Changes<record.tables.domains.projects.ProjectRow>, project: KnownProject, kept: u64) {
+    if changes.is_idle { return }
+    changes.covers.push(collector.projection.Range.one(key_of(project.row)))
+    changes.rows.push(project.to_row(kept & RUNTIME == 0))
+    changes.kept.push(kept)
+}
+fn Changes.drop_project(mut changes: Changes<record.tables.domains.projects.ProjectRow>, row: engine.projects.ProjectRow) { if !changes.is_idle { changes.covers.push(collector.projection.Range.one(key_of(row))) } }
+/// A country's projects have finished something, or a number of the country has none any more: all of its rows are told.
+fn Changes.push_history(mut changes: Changes<record.tables.domains.projects.ProjectHistoryRow>, old: [engine.projects.ProjectHistoryRow], new: [engine.projects.ProjectHistoryRow]) {
+    if changes.is_idle || old == new { return }
+    changes.cover_owners(old)
+    changes.cover_owners(new)
+    for row in new { changes.rows.push(history_row(row)) }
+}
+priv fn Changes.cover_owners(mut changes: Changes<record.tables.domains.projects.ProjectHistoryRow>, rows: [engine.projects.ProjectHistoryRow]) {
+    for i in 0..rows.len() {
+        if i == 0 || rows[i].owner != rows[i - 1].owner { changes.covers.push(collector.projection.Range.from_owner<record.tables.domains.projects.ProjectHistoryRow>(rows[i].owner)) }
+    }
+}
+
+/// Without `has_runtime` the last column is empty, because it is as it was.
+fn KnownProject.to_row(project: KnownProject, has_runtime: bool) -> record.tables.domains.projects.ProjectRow {
+    let row = project.row
+    let runtime = record.tables.domains.projects.ProjectRuntime { pending_known: false, pending_reward: .None, pending_ordinal: .None, variables: .None }
+    if has_runtime {
+        runtime.pending_known = !(project.reward is .Unknown)
+        if project.reward is .Offered { token, ordinal } {
+            runtime.pending_reward = .Some(token)
+            runtime.pending_ordinal = .Some(ordinal)
+        }
+        if project.variables is .Some(variables) { runtime.variables = .Some(variables.to_store()) }
+    }
+    record.tables.domains.projects.ProjectRow {
+        owner: row.owner
+        local_id: row.local_id
+        definition_id: row.definition_id
+        program_reference: row.program_reference
+        started: row.started
+        completed: row.completed
+        state_current_offset: row.state.current_offset
+        state_state_enums_0: row.state.state_enums[0]
+        state_state_enums_1: row.state.state_enums[1]
+        state_state_enums_2: row.state.state_enums[2]
+        state_state_enums_3: row.state.state_enums[3]
+        state_not_completed: row.state.not_completed
+        state_phase_progress: row.state.phase_progress
+        state_phase_target: row.state.phase_target
+        state_prototype_progress: row.state.prototype_progress
+        state_iterations: row.state.iterations
+        runtime: .Value(move runtime)
+    }
+}
+priv fn Variables.to_store(variables: Variables) -> record.tables.domains.projects.ProjectVariableStore {
+    let entries: Vec<record.tables.domains.projects.ProjectVariable> = Vec.with_capacity(variables.entries.len())
+    for entry in variables.entries {
+        let start = entry.name_start.to_u64()
+        entries.push(record.tables.domains.projects.ProjectVariable { name: variables.names[start..start + entry.name_len.to_u64()].to_vec(), value_raw: entry.value_raw })
+    }
+    record.tables.domains.projects.ProjectVariableStore { seed: variables.seed, entries: move entries }
+}
+fn history_row(row: engine.projects.ProjectHistoryRow) -> record.tables.domains.projects.ProjectHistoryRow {
+    record.tables.domains.projects.ProjectHistoryRow {
+        owner: row.owner
+        project: row.project
+        ordinal: row.ordinal
+        prototype_reward_handle: row.prototype_reward_handle
+        option_handle: row.option_handle
+        date: row.date
+        context_province: row.context.province
+        context_progress: row.context.progress
+        context_character_reference: row.context.character_reference
+        context_country_present: row.context.country_present
+        context_country_reference: row.context.country_reference
+        context_scientist_present: row.context.scientist_present
+        context_scientist_reference: row.context.scientist_reference
+        context_state_present: row.context.state_present
+        context_state_reference: row.context.state_reference
+    }
+}

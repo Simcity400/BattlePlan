@@ -1,0 +1,36 @@
+/// How the end of a run waits for its tasks.
+namespace app.start
+
+/// The tasks of a run that have begun and not returned yet.
+///
+/// Whatever has to be saved is saved before they are stopped (`App.finish`). What still keeps one of them then is a drive that doesn't answer, a driver, or a program that doesn't end. A task
+/// can't be joined with a limit, so the look at this number comes before the first join: whoever is no longer in it is joined in no time, and with one left the process ends without its tasks.
+/// So every task that is joined at the end is counted here, not only those that seem able to hang.
+struct Awaited { priv left: Atomic<i64> }
+fn Awaited.new() -> Awaited { Awaited { left: Atomic.new(0i64) } }
+/// Counts a task whose last step is `ended`.
+///
+///     let watch = awaited.one(fork { app.turn.keep_watch(folders, inbox); awaited.ended() })
+fn Awaited.one(awaited: Awaited, move task: std.tasks.Task<(), std.tasks.NoError>) -> std.tasks.Task<(), std.tasks.NoError> {
+    let _ = awaited.left.fetch_add(1, std.sync.Ordering.AcqRel)
+    task
+}
+fn Awaited.ended(awaited: Awaited) { let _ = awaited.left.fetch_sub(1, std.sync.Ordering.AcqRel) }
+/// Whether one is left when `patience` is over.
+fn Awaited.hang(awaited: Awaited, patience: Patience, is_saving: () -> bool) -> bool needs { std.sys.Clock, std.tasks.Tasks } { patience.is_outlasted({ => awaited.left.load(std.sync.Ordering.Acquire) == 0 }, is_saving) }
+
+/// How long work that was told to stop is waited for, in nanoseconds. `reads`: when nothing is saved any more. What is left then is a map or the game's files that are being read, or a driver that
+/// still starts: nobody loses anything by it, and a program that was closed is to be gone within a second. `saves`: when something that the user has set is still on its way to the disk, although
+/// `App.finish` has given up on it. As soon as that is written too, `reads` counts again.
+@derive(Copy)
+struct Patience { reads: u64 = 250_000_000, saves: u64 = 2_000_000_000 }
+/// Waits until `has_ended`. True: it hasn't, and the program ends without it.
+fn Patience.is_outlasted(patience: Patience, has_ended: () -> bool, is_saving: () -> bool) -> bool needs { std.sys.Clock, std.tasks.Tasks } {
+    let began = std.sys.Clock.now()
+    loop {
+        if has_ended() { return false }
+        let passed = std.sys.Clock.now().saturating_sub(began)
+        if passed >= patience.saves || (passed >= patience.reads && !is_saving()) { return true }
+        let _ = try std.tasks.sleep(std.time.millis(5))
+    }
+}

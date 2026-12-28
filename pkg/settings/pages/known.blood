@@ -1,0 +1,65 @@
+/// What is worked out about a widget once, when the page, the settings or the presets change. Every frame asks for it, so it is only
+/// lent.
+namespace settings.pages
+
+@derive(Eq)
+pub struct Known {
+    /// What it was worked out from. The place and the size don't matter.
+    priv placement: Placement
+    priv is_map: bool
+    priv least_rows: u16
+    priv title: str
+    priv named_title: Option<str>
+    priv unavailable: Option<str>
+    priv follows_header: bool
+    /// With the defaults that the widget follows and with nobody in the header.
+    priv options: std.BTreeMap<str, settings.widgets.OptionValue>
+    priv country: Names
+    priv follow: Names
+}
+/// What a page says about a widget on it.
+pub fn Catalogue.know(catalogue: Catalogue, placement: Placement) -> Known {
+    let .Some(entry) = catalogue.entry(placement.view) else {
+        return Known {
+            placement: placement.clone(), is_map: false, least_rows: NO_VIEW_ROWS, title: catalogue.title(placement), named_title: catalogue.named_title(placement), unavailable: catalogue.unavailable(placement),
+            follows_header: false, options: placement.options.clone(), country: .Nobody, follow: .Nobody,
+        }
+    }
+    let options = catalogue.resolved_in(entry, placement)
+    let (country, follow) = (entry.country_names(placement), entry.follow_names(placement, options))
+    name_countries(mut options, country, follow, .Player, .None)
+    let (title, named_title) = catalogue.titles_in(entry, placement)
+    Known {
+        placement: placement.clone(), is_map: entry.is_map, least_rows: std.num.max(entry.least_rows, 1), title: move title, named_title: move named_title, unavailable: entry.unavailable(placement),
+        follows_header: follows_header(country, follow), options: move options, country: move country, follow: move follow,
+    }
+}
+fn Known.id(known: Known) -> PlacementId { known.placement.id }
+fn Known.is_of(known: Known, placement: Placement) -> bool { known.placement.id == placement.id && known.placement.is_set_like(placement) }
+pub fn Known.is_map(known: Known) -> bool { known.is_map }
+pub fn Known.least_rows(known: Known) -> u16 { known.least_rows }
+pub fn Known.title(known: Known) -> view str from { known } { known.title }
+/// A title that says more than the view does.
+pub fn Known.named_title(known: Known) -> Option<view str> from { known } { if known.named_title is .Some(title) { .Some(title) } else { .None } }
+/// Why it can't be drawn as it was saved.
+pub fn Known.unavailable(known: Known) -> Option<view str> from { known } { if known.unavailable is .Some(why) { .Some(why) } else { .None } }
+pub fn Known.follows_header(known: Known) -> bool { known.follows_header }
+/// The country that it shows, unless its view has none to choose at the moment.
+pub fn Known.country(known: Known, header: settings.campaigns.Followed, player: Option<str>) -> Option<BoundCountry> { known.country.bound(header, player) }
+
+/// The options as a dataset gets them, every country named: those of the widget, with the two that the header may change beside them.
+pub struct Effective { priv held: view std.BTreeMap<str, settings.widgets.OptionValue>, priv country: Option<settings.widgets.OptionValue>, priv follow: Option<settings.widgets.OptionValue> }
+pub fn Known.options(known: Known, header: settings.campaigns.Followed, player: Option<str>) -> Effective from { known } { Effective { held: known.options, country: known.country.value(header, player), follow: known.follow.value(header, player) } }
+pub fn Effective.len(options: Effective) -> u64 { options.held.len() }
+pub fn Effective.get(options: Effective, name: str) -> Option<view settings.widgets.OptionValue> from { options } {
+    if name == COUNTRY_OPTION && options.country is .Some(value) { return .Some(value) }
+    if name == FOLLOW_OPTION && options.follow is .Some(value) { return .Some(value) }
+    options.held.get_view(name)
+}
+/// A copy, for whoever keeps it longer than the page.
+pub fn Effective.to_map(options: Effective) -> std.BTreeMap<str, settings.widgets.OptionValue> {
+    let map = options.held.to_owned()
+    if options.country is .Some(value) { map.insert(COUNTRY_OPTION.clone(), value.clone()) }
+    if options.follow is .Some(value) { map.insert(FOLLOW_OPTION.clone(), value.clone()) }
+    map
+}

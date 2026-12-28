@@ -1,0 +1,91 @@
+/// Watching a folder from a task.
+///
+/// Opening a folder takes as long as its drive likes: a sleeping disk takes seconds, a computer that doesn't answer half a minute and more. So nobody waits for the thread that opens it. It is
+/// told that it is to end, whoever asked goes on at once, and it ends by itself when the system lets it go.
+namespace window.changes
+
+pub shareable extern service Callbacks { @c_symbol("window_changes") fn follows() -> std.ffi.CFn<fn(u64) -> u32> }
+/// What a task needs that watches a folder.
+pub bundle Following = { Callbacks, sys.threads.Native, Windows, Linux }
+
+/// What a watcher and its thread have in common, under one lock: whether the watch is to end, and what ends it while it is open. So a stop that comes while the folder is being opened is found
+/// by the thread, one that comes later wakes it, and none ever reaches an event that is closed, whose number the system may have given to somebody else by then.
+priv struct Hold { is_over: bool = false, stopper: Option<Stopper> = .None }
+priv fn end_watch(hold: Shared<Mutex<Hold>>) needs { Windows, Linux } {
+    Shared.with_mutex(hold) { mut held =>
+        held.is_over = true
+        if held.stopper is .Some(stopper) { stopper.stop() }
+    }
+}
+/// `false`: it was ended before it began.
+priv fn begins(hold: Shared<Mutex<Hold>>, stopper: Stopper) -> bool {
+    Shared.with_mutex(hold) { mut held =>
+        if !held.is_over { held.stopper = .Some(stopper) }
+        !held.is_over
+    }
+}
+/// Before the watch is closed.
+priv fn lets_go(hold: Shared<Mutex<Hold>>) { Shared.with_mutex(hold) { mut held => held.stopper = .None } }
+
+/// What a watcher tells: a change, that there is no such folder, or why it can't be watched. Nothing comes behind `Missing`, `Failed` and `Changed(.Lost)`.
+pub enum Heard { Missing, Changed(Change), Failed(Failed) }
+priv linear struct Job { folder: str, below: bool, after_list: bool, hold: Shared<Mutex<Hold>>, teller: sys.threads.Teller<Heard> }
+priv fn Job.close(move job: Job) {
+    let Job { hold, teller, .. } = move job
+    Shared.release_mutex(move hold)
+    teller.close()
+}
+/// A `Watch` belongs to one thread and waits in the system, so it has one of its own.
+@c_fn("window_changes")
+pub fn follows(key: u64) -> u32 {
+    let own = std.hot.box_into_inner<Job>(key)
+    provide { std.sys.SystemFs, Windows, Linux } {
+        if !(std.sys.Fs.exists(own.folder) ?? false) { let _ = own.teller.tell(.Missing) } else {
+            match move (try Watch.open(own.folder, own.below)) {
+                .Ok(watch) => {
+                    if begins(own.hold, watch.stopper()) {
+                        if own.after_list { let _ = own.teller.tell(.Changed(.Listing)) }
+                        while watch.next() is .Some(change) { if !own.teller.tell(.Changed(change)) || change is .Lost { break } }
+                        lets_go(own.hold)
+                    }
+                    watch.close()
+                }
+                .Err(refused) => { let _ = own.teller.tell(.Failed(refused)) }
+            }
+        }
+    }
+    own.close()
+    0
+}
+
+/// A folder that is watched from a task, which gives its place to others while it waits.
+///
+///     let watcher = window.changes.Watcher.of(folder, true)
+///     while watcher.next(.Some(stop)) is .Some(heard) { .. }
+///     watcher.close()
+pub linear struct Watcher { priv hold: Shared<Mutex<Hold>>, priv heard: sys.threads.Heard<Heard> }
+/// `below`: also what happens in the folders in it. Waits for nothing.
+pub fn Watcher.of(folder: str, below: bool) -> Watcher needs { Callbacks, sys.threads.Native } { watched_by(Callbacks.follows(), folder, below, false) }
+/// A listing may already have missed a change. Ask for one more only once the system is watching.
+pub fn Watcher.after_listing(folder: str) -> Watcher needs { Callbacks, sys.threads.Native } { watched_by(Callbacks.follows(), folder, true, true) }
+/// `entry`: what the thread runs, `follows` but in a test.
+priv fn watched_by(entry: std.ffi.CFn<fn(u64) -> u32>, folder: str, below: bool, after_list: bool) -> Watcher needs { sys.threads.Native } {
+    let (heard, teller) = sys.threads.line<Heard>(0)
+    let hold = Shared.new_mutex(Hold {})
+    if move sys.threads.alone(entry, Job { folder: folder.clone(), below, after_list, hold: hold.share(), teller }) is .Some(left) {
+        let _ = left.teller.tell(.Failed(Failed { why: "the system gives no thread" }))
+        left.close()
+    }
+    Watcher { hold, heard }
+}
+/// Waits for what comes next. `.None` once nothing more comes, or when `stop` was said, also while the folder is still being opened.
+pub fn Watcher.next(watcher: Watcher, stop: Option<view Mutex<sys.threads.Stop>>) -> Option<Heard> { watcher.heard.next(stop) }
+/// A slow watch must not hold up an independent first listing indefinitely.
+pub fn Watcher.first_within(watcher: Watcher, stop: Mutex<sys.threads.Stop>, within: u64) -> sys.threads.Word<Heard> { watcher.heard.next_within(.Some(stop), .Some(within)) }
+/// Ends the watch and waits for nobody.
+pub fn Watcher.close(move watcher: Watcher) needs { Windows, Linux } {
+    let Watcher { hold, heard } = move watcher
+    end_watch(hold)
+    Shared.release_mutex(move hold)
+    heard.close()
+}

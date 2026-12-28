@@ -1,0 +1,757 @@
+/// All that is kept for the window of one battle beside what every window has (`Held`): what the recording says of it and of its hours, its own time, what the game's window in it
+/// answered, how the pane is left, and where everything lies.
+///
+/// A turn: `follow` moves its time and what folds, finds out how large it has to be and lays out what is another; `ask` says what the game's window is to show; `answered` takes
+/// what became of that; `draw` puts it on the sheet. Each part of the drawing has a stamp of its own, so another hour draws the figures and the charts, and neither the header nor what is folded.
+namespace app.details
+
+const MAP_WAITS: str = "Campaign Map Loading"
+/// The steps in which the dots of something that is on its way move, so that not every picture is another one.
+priv const PULSES: f64 = 24.0
+
+/// Why the pane of this window can't show the map. `Unplaced`: the battle has no place in the recording.
+@derive(Copy, Eq, std.arena.Ordinal)
+enum MapNote { Free, Unplaced, Elsewhere, PoppedOut, Loading, Compared }
+priv fn MapNote.words(note: MapNote) -> Option<str> {
+    match note {
+        .Free => .None
+        .Compared => .Some("Show This Campaign To See Its Map")
+        .Unplaced => .Some(value.missing.BLANK)
+        .Elsewhere => .Some("Showing In Another Battle Window")
+        .PoppedOut => .Some("In The Pop-Out Window")
+        .Loading => .Some(MAP_WAITS)
+    }
+}
+
+/// The stills of the sea: which one was asked for, which one lies there, and what the next `send` has to bring to the card. `free`: numbers for pictures that no still has now.
+struct SeaHeld { asked: Option<SeaAsk> = .None, shown: Option<SeaAsk> = .None, has_failed: bool = false, tiles: Vec<(draw.marks.Rect, draw.marks.ArtId)> = [], came: Vec<SeaStill> = [], free: Vec<draw.marks.ArtId> = [], revision: u64 = 0 }
+
+struct BattleHeld {
+    is_at_sea: bool
+    is_sinking: bool
+
+    // What is known. `told`, `hours`: one or none. `version` goes up with everything that is known anew.
+    told: Vec<BattleTold>
+    hours: Vec<BattleHours>
+    state: HoursState
+    version: u64
+    // Its time, once the recording said which hours there are.
+    time: Option<BattleTime>
+    ending: Option<Ending>
+    gaps: Vec<game.model.battle_link.HourSpan>
+    /// Whether the game's window can't be opened at the hour, and of which state and hour that is.
+    is_refused: bool
+    refused_for: Option<(u64, i32)>
+
+    // How it is left.
+    left: PaneLeft
+    shows_map: bool
+    is_folded: bool
+    share: ui.motion.Tween
+    folds: [ui.motion.Tween; 12]
+
+    // The game's window: what it is asked and what it said.
+    asks: Vec<BattleAsk>
+    ask_for: Option<(u64, i32)>
+    pointer: BattlePointer
+    shown: Option<(i32, u64)>
+    note: Option<BattleNote>
+    extent: Option<[f32; 2]>
+    has_failed: bool
+    closes: bool
+    tip_waits: bool
+    next_turn: Option<f32>
+    has_news: bool
+    /// For the report: about what, why and at which hour.
+    unsaid: Vec<(str, str, Option<i32>)>
+
+    // How it is laid out, in pixels from its corner. `is_settled`: at its final size, so it can appear.
+    arranged: Option<Arranged>
+    sized_for: Option<[f32; 2]>
+    is_settled: bool
+    coming: Coming
+    map_note: MapNote
+    title: str
+    sides: BattleSides
+    sides_for: Option<(i32, u64, u64)>
+    pane: BattlePane
+    pane_version: u64
+    heads: Vec<BattleHead>
+    head_for: Option<draw.marks.Stamp>
+    heads_made: u64
+    lone: Plan
+    lone_height: f32
+    lone_for: Option<draw.marks.Stamp>
+    lones_made: u64
+    words: Vec<TransportWords>
+    date: str
+    words_for: Option<draw.marks.Stamp>
+    words_made: u64
+    revision: u64
+    phase: f32
+    over: Option<PaneOver>
+    card: Vec<BattleCard>
+    card_for: u64
+    sea: SeaHeld
+}
+fn BattleHeld.of(kind: Kind, saved: settings.choices.BattleView) -> BattleHeld {
+    let is_at_sea = !(kind is .LandBattle)
+    let left = PaneLeft.of(saved, is_at_sea)
+    let folds: [ui.motion.Tween; 12] = [ui.motion.Tween {}; 12]
+    for part in draw.acts.BattlePart.all(is_at_sea) { folds[std.arena.Ordinal.index(part)] = ui.motion.Tween.at(if left.is_open(part) { 1.0 } else { 0.0 }) }
+    let side = if is_at_sea { saved.naval } else { saved.land }
+    BattleHeld {
+        is_at_sea, is_sinking: kind is .Sinking, told: [], hours: [], state: .Wanted, version: 0, time: .None, ending: .None, gaps: [], is_refused: false, refused_for: .None
+        left, shows_map: side is .Map, is_folded: saved.collapsed, share: ui.motion.Tween.at(if saved.collapsed { 0.0 } else { 1.0 }), folds
+        asks: [], ask_for: .None, pointer: BattlePointer {}, shown: .None, note: .None, extent: .None, has_failed: false, closes: false, tip_waits: false, next_turn: .None, has_news: false, unsaid: []
+        arranged: .None, sized_for: .None, is_settled: false, coming: Coming {}, map_note: .Free, title: kind.title(), sides: BattleSides.nobody(), sides_for: .None, pane: BattlePane {}, pane_version: 0
+        heads: [], head_for: .None, heads_made: 0, lone: Plan {}, lone_height: 0.0, lone_for: .None, lones_made: 0, words: [], date: "", words_for: .None, words_made: 0, revision: 0, phase: 0.0, over: .None, card: [], card_for: 0, sea: SeaHeld {}
+    }
+}
+
+// What is known of it.
+
+fn BattleHeld.selection(b: BattleHeld) -> Option<view game.model.battle_link.BattleSelection> from { b } { if b.told.is_empty() { .None } else { b.told[0].linked() } }
+fn BattleTold.linked(told: BattleTold) -> Option<view game.model.battle_link.BattleSelection> from { told } { if told.link.is_empty() { .None } else { .Some(told.link[0]) } }
+/// A sinking that no battle is known of, or not yet: the window has only lines.
+fn BattleHeld.is_alone(b: BattleHeld) -> bool { b.is_sinking && b.selection() is .None }
+/// Takes in what the recording says of it. `area`: the strategic region of the battle. What was asked for once more keeps the time that it has.
+fn BattleHeld.take_told(mut b: BattleHeld, move told: BattleTold) {
+    b.told = [move told]
+    b.version += 1
+    let (is_there, span, has_hours): (bool, Option<game.model.battle_link.HourSpan>, bool) = if b.selection() is .Some(own) { (true, own.playback_span, own.playback_span is .Some(_) && own.link.combat is .Some(_)) } else { (false, .None, false) }
+    if is_there {
+        let (ending, dark, start): (Option<Ending>, Vec<game.model.battle_link.HourSpan>, i32) = if b.selection() is .Some(own) { (Ending.of(own), gaps(own), own.initial_hour) } else { (.None, [], 0) }
+        b.ending = ending
+        b.gaps = dark
+        if b.time is .None && span is .Some(hours) { b.time = .Some(BattleTime.of(hours, start)) }
+    }
+    if !has_hours { b.state = .Never } else if b.state is .Never { b.state = .Wanted }
+}
+fn BattleHeld.take_hours(mut b: BattleHeld, move piece: HoursPiece) {
+    if b.hours.is_empty() { b.hours.push(BattleHours.nothing()) }
+    let failed: Option<str> = piece.failed.clone()
+    b.hours[0].take(move piece)
+    b.state = if failed is .Some(why) { .Failed(why) } else { .There }
+    if b.state is .Failed(_) { b.hours = [] }
+    b.version += 1
+}
+/// The game's files were read again: names are looked up anew, and hours that were still on their way are asked for once more. Its time stays.
+fn BattleHeld.begin_anew(mut b: BattleHeld) {
+    b.hours = []
+    if !(b.state is .Never) { b.state = .Wanted }
+    b.version += 1
+}
+/// Whether "Try Again" has something to do.
+fn BattleHeld.can_retry_told(b: BattleHeld) -> bool {
+    if b.told.is_empty() { return false }
+    (if b.told[0].unlinked is .Some(own) { own.can_retry } else { false }) || (if b.told[0].untold is .Some(own) { own.can_retry } else { false })
+}
+
+/// The hour of its own time, which its figures are of.
+fn BattleHeld.hour(b: BattleHeld, otherwise: i32) -> i32 { if b.time is .Some(own) { own.hour() } else { otherwise } }
+/// The hour that the game's window shows: behind the last one of the battle that stays.
+fn BattleHeld.shown_hour(b: BattleHeld) -> Option<i32> {
+    let .Some(own) = b.time else { return .None }
+    let hour = own.hour()
+    .Some(if b.ending is .Some(ending) && hour >= ending.from { std.num.min(hour, ending.until) } else { hour })
+}
+/// Why the game's window can't be shown at its hour, whatever that says itself.
+priv fn BattleHeld.withheld_note(b: BattleHeld) -> Option<BattleNote> {
+    if b.map_note == .Compared { return .Some(.Said("Show this campaign to see its battle window on the map.")) }
+    if b.told.is_empty() { return .Some(.Busy) }
+    if b.selection() is .None || b.time is .None || b.is_refused { .Some(.Said(value.missing.BLANK)) } else { .None }
+}
+/// Asks once for each hour whether the game's window can be opened there.
+priv fn BattleHeld.look_at_hour(mut b: BattleHeld) {
+    let .Some(hour) = b.shown_hour() else { return }
+    if b.refused_for == .Some((b.version, hour)) { return }
+    b.refused_for = .Some((b.version, hour))
+    b.is_refused = if b.selection() is .Some(own) { own.battle_tab_refusal(hour) is .Some(_) } else { true }
+}
+fn BattleHeld.game_note(b: BattleHeld) -> Option<BattleNote> { if b.withheld_note() is .Some(own) { .Some(own) } else { b.note.clone() } }
+/// Whether its picture lies over the ground now. While an hour can't be shown the last picture stays.
+fn BattleHeld.shows_game(b: BattleHeld) -> bool { !b.is_alone() && b.shown is .Some(_) && b.note is .None }
+fn BattleHeld.is_game_busy(b: BattleHeld) -> bool { b.game_note() is .Some(.Busy) | .Some(.MapLoading) }
+fn BattleHeld.is_busy(b: BattleHeld) -> bool { b.is_game_busy() || b.state is .Wanted | .Coming }
+fn BattleHeld.is_moving(b: BattleHeld) -> bool {
+    if b.share.is_moving() || b.coming.is_moving() { return true }
+    for own in b.folds { if own.is_moving() { return true } }
+    false
+}
+fn BattleHeld.is_playing(b: BattleHeld) -> bool { if b.time is .Some(own) { own.is_playing } else { false } }
+
+// What is pressed.
+
+/// True: something that the settings keep is another now. Whatever is pressed closes an open menu.
+fn BattleHeld.press(mut b: BattleHeld, act: draw.acts.DetailAct) -> bool {
+    let menu = b.left.menu
+    b.left.menu = .None
+    match act {
+        .Overflow(part) => {
+            if menu != .Some(part) { b.left.menu = .Some(part) }
+            false
+        }
+        .More { part, side } => {
+            if b.left.more.find_index({ own => own.0 == part && own.1 == side }) is .Some(at) { let _ = try b.left.more.remove(at) } else { b.left.more.push((part, side)) }
+            false
+        }
+        .ShowDetails | .ShowMap => {
+            let shows_map = act is .ShowMap
+            let is_another = b.shows_map != shows_map
+            b.shows_map = shows_map
+            is_another
+        }
+        .Panel => {
+            b.is_folded = !b.is_folded
+            true
+        }
+        .Fold(part) => {
+            let at = std.arena.Ordinal.index(part)
+            b.left.open[at] = !b.left.open[at]
+            true
+        }
+        .Choice { part, at } => {
+            let own = std.arena.Ordinal.index(part)
+            let is_another = b.left.chosen[own] != at
+            b.left.chosen[own] = at
+            is_another
+        }
+        .Play => {
+            if b.time is .Some(own) {
+                let next = own
+                next.toggle()
+                b.time = .Some(next)
+            }
+            false
+        }
+        _ => false
+    }
+}
+/// How the settings keep what was pressed.
+fn BattleHeld.saved(b: BattleHeld, act: draw.acts.DetailAct, before: settings.choices.BattleView) -> settings.choices.BattleView {
+    let next: settings.choices.BattleView = before.clone()
+    match act {
+        .ShowDetails | .ShowMap => {
+            let side: settings.choices.BattleSide = if b.shows_map { .Map } else { .Details }
+            if b.is_at_sea { next.naval = side } else { next.land = side }
+        }
+        .Panel => next.collapsed = b.is_folded
+        .Fold(part) => next.folds.insert(part.saved(b.is_at_sea), b.left.is_open(part))
+        .Choice { part, at } => next.choices.insert(part.saved(b.is_at_sea), at)
+        _ => {}
+    }
+    next
+}
+fn BattleHeld.seek(mut b: BattleHeld, position: f64) {
+    if b.time is .Some(own) {
+        let next = own
+        next.seek(position)
+        b.time = .Some(next)
+    }
+}
+/// `x`: from the corner of the window.
+fn BattleHeld.scrub(mut b: BattleHeld, x: f32, cx: widget.core.Cx) {
+    let .Some(own) = b.time else { return }
+    let .Some(places) = b.transport_places(cx) else { return }
+    if places.hour_at(x, own.span) is .Some(position) { b.seek(position) }
+}
+/// Arrows, Home and End lead through its time. False: the key means nothing here.
+fn BattleHeld.time_key(mut b: BattleHeld, key: window.input.Key, is_wide: bool) -> bool {
+    let .Some(own) = b.time else { return false }
+    let next = own
+    match key {
+        .Left => next.step(if is_wide { -DAY } else { -1 })
+        .Right => next.step(if is_wide { DAY } else { 1 })
+        .Home => next.seek(own.span.first.to_f64())
+        .End => next.seek(own.span.last.to_f64())
+        _ => return false
+    }
+    b.time = .Some(next)
+    true
+}
+
+/// What the pointer did over the game's window since the last picture. `at`: from the window's corner, or nothing when it is elsewhere and holds nothing of it.
+fn BattleHeld.point(mut b: BattleHeld, at: Option<draw.marks.Point>, pressed: Option<bool>, wheel: f32, mods: window.input.Mods) {
+    let .Some(arranged) = b.arranged else { return }
+    if at is .Some(own) {
+        let inside: [f32; 2] = [own.x - arranged.game.x0, own.y - arranged.game.y0]
+        b.pointer.at = .Some(inside)
+        if pressed is .Some(down) {
+            b.pointer.presses.push((down, inside))
+            b.pointer.is_held = down
+        }
+    } else if pressed is .None { b.pointer.at = .None }
+    b.pointer.wheel += wheel
+    b.pointer.mods = mods
+}
+
+// How it lies.
+
+/// The shape of a turn's `follow`: what the window has to know beside its own.
+@derive(Copy)
+struct BattleGiven {
+    window: view settings.details.Window
+    /// In pixels of the main window.
+    rect: draw.marks.Rect
+    room: draw.marks.Rect
+    scale: f32
+    cx: widget.core.Cx
+    is_reduced: bool
+    is_clock_held: bool
+    dt: f32
+    now: f64
+    map_note: MapNote
+    countries: u64
+}
+/// Moves on its time and what folds, and lays out what is another. Answers where the window has to go, in pixels of the main window, or nothing when it stays.
+fn BattleHeld.follow(mut b: BattleHeld, given: BattleGiven, countries: (i32, u32) -> Option<CountryNamed>) -> Option<draw.marks.Rect> needs { draw.text.Measure, sys.maths.C, sys.maths.C64 } {
+    let cx = given.cx
+    if b.time is .Some(own) && own.is_playing && !given.is_clock_held {
+        let next = own
+        let _ = next.advance(given.dt.to_f64())
+        b.time = .Some(next)
+    }
+    b.look_at_hour()
+    b.move_folds(given)
+    let hour = b.hour(given.window.hour)
+    b.name_sides(given, { slot => countries(hour, slot) })
+    let room = (given.room.width(), given.room.height())
+    let sizes = BattleSizes.of(cx)
+    let is_alone = b.is_alone()
+    let arranged = if is_alone {
+        b.lay_lone(given, sizes, { slot => countries(hour, slot) })
+        arrange_lines(b.is_at_sea, b.lone_height, room, sizes)
+    } else {
+        let c = cx.styles.chrome
+        let usual = if b.is_at_sea { (c.battle_naval_width, c.battle_naval_height) } else { (c.battle_land_width, c.battle_land_height) }
+        arrange(b.is_at_sea, if b.extent is .Some(own) { (own[0] * given.scale, own[1] * given.scale) } else { usual }, room, b.share.value(), sizes)
+    }
+    // Nobody has seen it yet, so it goes into the middle at whatever size it comes to.
+    let before: Option<Arranged> = if given.window.seen || b.is_settled { b.arranged } else { .None }
+    let wanted = placed(before, arranged, given.rect, given.room)
+    if b.arranged != .Some(arranged) {
+        b.arranged = .Some(arranged)
+        b.revision += 1
+    }
+    b.sized_for = b.extent
+    b.map_note = if b.selection() is .None { .Free } else { given.map_note }
+    b.lay_head(given)
+    b.lay_words(given)
+    if !is_alone && arranged.pane is .Some(rect) && !b.is_map_shown() { b.lay_pane(given, rect) }
+    b.phase = if b.is_busy() && !given.is_reduced && (given.window.seen || b.is_settled) { ((given.now / period_of(cx) * PULSES).floor() % PULSES / PULSES).to_f32() } else { 0.0 }
+    wanted
+}
+/// How long the dots need for a round.
+priv fn period_of(cx: widget.core.Cx) -> f64 { std.num.max(cx.styles.frame.busy_period_ms, 1).to_f64() / 1000.0 }
+/// In how many seconds the dots are other ones.
+fn next_pulse(now: f64, cx: widget.core.Cx) -> f32 {
+    let step = period_of(cx) / PULSES
+    (step - now % step).max(0.001).to_f32()
+}
+/// Whether the pane shows the map and not the details.
+fn BattleHeld.is_map_shown(b: BattleHeld) -> bool { b.shows_map && b.map_note is .Free }
+priv fn BattleHeld.move_folds(mut b: BattleHeld, given: BattleGiven) needs { sys.maths.C64 } {
+    let motion = given.cx.tokens.motion
+    b.share.step(given.dt)
+    b.share.aim(if b.is_folded { 0.0 } else { 1.0 }, motion.get(.Layout), given.is_reduced)
+    for part in draw.acts.BattlePart.all(b.is_at_sea) {
+        let at = std.arena.Ordinal.index(part)
+        let goal: f32 = if b.left.is_open(part) { 1.0 } else { 0.0 }
+        b.folds[at].step(given.dt)
+        b.folds[at].aim(goal, motion.get(.Fold), given.is_reduced)
+    }
+}
+/// The countries of both sides at the hour, once for each hour and each state of the names.
+priv fn BattleHeld.name_sides(mut b: BattleHeld, given: BattleGiven, countries: u32 -> Option<CountryNamed>) {
+    let hour = b.hour(given.window.hour)
+    let now = (hour, b.version, given.countries)
+    if b.sides_for == .Some(now) || b.told.is_empty() { return }
+    b.sides_for = .Some(now)
+    let as_of = given.window.hour
+    let span: Option<game.model.battle_link.HourSpan> = if b.time is .Some(own) { .Some(own.span) } else { .None }
+    let asked: [Vec<u32>; 2] = if !b.told[0].course.is_empty() {
+        let course: view game.model.land_battle.LandBattleCourse = b.told[0].course[0]
+        let who = course.countries_at(hour, course.settled(hour, span, as_of))
+        [who[0].slots.clone(), who[1].slots.clone()]
+    } else if !b.told[0].detail.is_empty() {
+        let detail: view game.model.naval_battle.NavalBattleDetail = b.told[0].detail[0]
+        let who = detail.countries_at(hour, detail.settled(hour, span, as_of), as_of)
+        [who[0].slots.clone(), who[1].slots.clone()]
+    } else { [[], []] }
+    let named: [Vec<CountryNamed>; 2] = [[countries(slot) ?? CountryNamed { name: "" } for slot in asked[0]], [countries(slot) ?? CountryNamed { name: "" } for slot in asked[1]]]
+    if asked == b.sides.asked && named == b.sides.named { return }
+    b.sides = BattleSides { asked, named }
+    b.pane_version += 1
+}
+/// The lines of a sinking without a battle.
+priv fn BattleHeld.lay_lone(mut b: BattleHeld, given: BattleGiven, sizes: BattleSizes, countries: u32 -> Option<CountryNamed>) needs { draw.text.Measure } {
+    let width = (if b.is_at_sea { sizes.naval_pane } else { sizes.land_pane }).min(given.room.width())
+    let stamp = draw.marks.Stamp.of(((b.version, given.countries), (width, given.cx.look)))
+    if b.lone_for == .Some(stamp) { return }
+    b.lone_for = .Some(stamp)
+    b.lones_made += 1
+    b.revision += 1
+    b.lone = Plan {}
+    b.lone_height = 0.0
+    if b.told.is_empty() {
+        // It came late, so it is shown before anything is known.
+        let c = given.cx.styles.chrome
+        let rect = draw.marks.Rect.from_size(0.0, sizes.header, width, c.battle_pane_pad_top + c.battle_detail_row_height + c.battle_pane_pad_x)
+        b.lone.words_amid(draw.marks.Key.of("sinking loading"), value.missing.BUSY, .Body, .TextSecondary, rect, given.cx)
+        b.lone.say(.Body, .Status, value.missing.BUSY, .None, rect, false)
+        b.lone_height = rect.height()
+        return
+    }
+    let why: Option<str> = if b.told[0].unlinked is .Some(own) && own.can_retry { .Some(own.why.clone()) } else { .None }
+    let body = draw.marks.Rect.of(0.0, sizes.header, width, sizes.header)
+    let lines = Plan {}
+    let end: f32 = if b.told[0].sinking.is_empty() { put_sinking(mut lines, .None, why, (.None, .None), body, given.cx) } else {
+        let summary: view game.model.naval_battle.SinkingSummary = b.told[0].sinking[0]
+        let names = (called(summary.victim_slot, { slot => countries(slot) }), called(summary.killer_slot, { slot => countries(slot) }))
+        put_sinking(mut lines, .Some(summary), why, names, body, given.cx)
+    }
+    b.lone = move lines
+    b.lone_height = end - body.y0
+}
+priv fn called(slot: Option<u32>, countries: u32 -> Option<CountryNamed>) -> Option<str> {
+    let .Some(own) = slot else { return .None }
+    if countries(own) is .Some(named) { .Some(named.name) } else { .None }
+}
+priv fn BattleHeld.lay_head(mut b: BattleHeld, given: BattleGiven) needs { draw.text.Measure } {
+    let .Some(arranged) = b.arranged else { return }
+    let hour = b.hour(given.window.hour)
+    let is_alone = b.is_alone()
+    let stamp = draw.marks.Stamp.of(((b.version, hour, given.cx.look), (arranged.width, b.shows_map, b.is_folded), (is_alone, std.arena.Ordinal.index(b.map_note))))
+    if b.head_for == .Some(stamp) { return }
+    b.head_for = .Some(stamp)
+    b.heads_made += 1
+    b.revision += 1
+    let head = b.head_given(given.window, hour, is_alone)
+    b.title = head.title.clone()
+    b.heads = [BattleHead.of(head, arranged.width, arranged.header.height(), given.cx)]
+}
+/// What the header says at an hour.
+priv fn BattleHeld.head_given(b: BattleHeld, window: settings.details.Window, hour: i32, is_alone: bool) -> BattleHeadGiven {
+    let as_of = window.hour
+    let span: Option<game.model.battle_link.HourSpan> = if b.time is .Some(own) { .Some(own.span) } else { .None }
+    let out = BattleHeadGiven { is_at_sea: b.is_at_sea, title: window.title.clone(), summary: "", won: .None, shows_map: b.shows_map, is_folded: b.is_folded, is_alone, map_note: b.map_note.words() }
+    if b.told.is_empty() { return out }
+    let told: view BattleTold = b.told[0]
+    if !b.is_at_sea {
+        let parts: Vec<str> = []
+        if told.course.is_empty() { if land_span(.None, as_of, span) is .Some(when) { parts.push(when) } } else {
+            let course: view game.model.land_battle.LandBattleCourse = told.course[0]
+            if land_span(.Some(course), as_of, span) is .Some(when) { parts.push(when) }
+            if course.terrain is .Some(terrain) { parts.push(terrain.clone()) }
+            out.title = battle_title(course.place, .None, window.title)
+            if land_won(course, hour, span, as_of).0 is .Some(side) { out.won = .Some(BattleWon { side, hour: course.end_hour }) }
+        }
+        out.summary = std.text.join(parts, " · ")
+        return out
+    }
+    let ship: Option<str> = if told.sinking.is_empty() { .None } else { told.sinking[0].ship.clone() }
+    let summary: Option<view game.model.naval_battle.SinkingSummary> = if told.sinking.is_empty() { .None } else { .Some(told.sinking[0]) }
+    if told.detail.is_empty() {
+        out.title = battle_title(.None, ship, window.title)
+        out.summary = naval_span(.None, summary, as_of, span) ?? ""
+        return out
+    }
+    let detail: view game.model.naval_battle.NavalBattleDetail = told.detail[0]
+    out.title = battle_title(detail.place, ship, window.title)
+    out.summary = naval_span(.Some(detail), summary, as_of, span) ?? ""
+    if naval_won(detail, hour, span, as_of).0 is .Some(side) { out.won = .Some(BattleWon { side, hour: detail.result_hour }) }
+    out
+}
+priv fn BattleHeld.lay_words(mut b: BattleHeld, given: BattleGiven) needs { draw.text.Measure } {
+    let cx = given.cx
+    let hour = b.hour(given.window.hour)
+    let has_time = b.time is .Some(_)
+    let width: f32 = if b.arranged is .Some(own) { own.width } else { 0.0 }
+    let said: str = if has_time || b.is_game_busy() { "" } else { note_words(b.game_note()) }
+    let stamp = draw.marks.Stamp.of(((b.version, hour, cx.look), (has_time, width, said.clone())))
+    if b.words_for == .Some(stamp) { return }
+    b.words_for = .Some(stamp)
+    b.words_made += 1
+    b.revision += 1
+    let c = cx.styles.chrome
+    let .Some(own) = b.time else {
+        let from = cx.styles.frame.header_pad_left
+        let room = (width - from - from - c.battle_play_width - c.battle_track_gap).max(0.0)
+        b.date = ""
+        b.words = [TransportWords { date: cx.shape("", .FigureStrong, .None), first: cx.shape("", .Label, .None), last: cx.shape("", .Label, .None), unplayable: [cx.shape(said, .Label, .Some(room))] }]
+        return
+    }
+    let was_within = if b.selection() is .Some(link) { link.link.within_hour } else { false }
+    b.date = time_words(hour, is_in_gap(b.gaps, hour), was_within)
+    b.words = [TransportWords { date: cx.shape(b.date, .FigureStrong, .None), first: cx.shape(value.date.format_day(own.span.first), .Label, .None), last: cx.shape(value.date.format_day(own.span.last), .Label, .None), unplayable: [] }]
+}
+fn note_words(note: Option<BattleNote>) -> str {
+    match note {
+        .Some(.Said(why)) => why.clone()
+        .Some(.MapLoading) => MAP_WAITS
+        _ => ""
+    }
+}
+fn BattleHeld.transport_places(b: BattleHeld, cx: widget.core.Cx) -> Option<TransportPlaces> {
+    let .Some(arranged) = b.arranged else { return .None }
+    if b.words.is_empty() || b.is_alone() { return .None }
+    .Some(TransportPlaces.of(arranged.transport, b.words[0], arranged.is_narrow, cx))
+}
+/// What the pane is told at the hour of the window. Lent.
+priv fn BattleHeld.pane_given(b: BattleHeld, as_of: i32) -> PaneGiven from { b } {
+    PaneGiven { is_at_sea: b.is_at_sea, told: b.told, hours: b.hours, state: b.state, left: b.left, sides: b.sides, hour: b.hour(as_of), as_of, span: if b.time is .Some(own) { .Some(own.span) } else { .None } }
+}
+priv fn BattleHeld.lay_pane(mut b: BattleHeld, given: BattleGiven, rect: draw.marks.Rect) needs { draw.text.Measure, sys.maths.C64 } {
+    let shares: [f32; 12] = [0.0; 12]
+    for at in 0..shares.len() { shares[at] = b.folds[at].value() }
+    // It is laid out beside the rest, which it only looks at.
+    let pane = std.mem.replace(mut b.pane, BattlePane {})
+    let is_another = pane.lay(b.pane_given(given.window.hour), shares, rect.x0, rect.x1, b.version * 65_536 + b.pane_version, given.cx)
+    b.pane = move pane
+    if is_another { b.revision += 1 }
+}
+
+/// How high all lines of the pane are, 0 while it shows the map.
+fn BattleHeld.content(b: BattleHeld) -> f32 { if b.is_alone() { b.lone_height } else if b.is_map_shown() { 0.0 } else { b.pane.content } }
+/// Where they are seen, from the corner of the window.
+fn BattleHeld.body(b: BattleHeld) -> draw.marks.Rect {
+    let .Some(arranged) = b.arranged else { return draw.marks.Rect {} }
+    arranged.pane ?? draw.marks.Rect.of(arranged.width, arranged.header.y1, arranged.width, arranged.header.y1)
+}
+
+// The game's window.
+
+/// Fills in what the game's window is to show, or that there is nothing to ask. What names the battle is made once for an hour; the rest are numbers.
+fn BattleHeld.fill_ask(mut b: BattleHeld, id: settings.details.DetailId, scale: f32) {
+    let (.Some(hour), .Some(time), .Some(arranged)) = (b.shown_hour(), b.time, b.arranged) else {
+        b.asks.clear()
+        return
+    }
+    if b.is_alone() || b.withheld_note() is .Some(_) {
+        b.asks.clear()
+        b.note = .None
+        return
+    }
+    if b.asks.is_empty() || b.ask_for != .Some((b.version, hour)) {
+        b.asks.clear()
+        b.ask_for = .Some((b.version, hour))
+        let made: Vec<BattleAsk> = if b.selection() is .Some(own) { first_ask(own, id, hour) } else { [] }
+        b.asks = made
+    }
+    if b.asks.is_empty() { return }
+    b.asks[0].jumps = time.jumps
+    b.asks[0].sequence = time.sequence
+    b.asks[0].played_from = time.played_from()
+    b.asks[0].size = [arranged.game.width().max(1.0).to_u32(), arranged.game.height().max(1.0).to_u32()]
+    b.asks[0].scale = scale * arranged.scale
+    let pointer = std.mem.replace(mut b.pointer, BattlePointer {})
+    b.pointer = BattlePointer { at: pointer.at, is_held: pointer.is_held }
+    b.asks[0].pointer = .Some(pointer)
+}
+/// One or none: an hour that names no battle or no side was refused before (`look_at_hour`).
+priv fn first_ask(own: game.model.battle_link.BattleSelection, id: settings.details.DetailId, hour: i32) -> Vec<BattleAsk> {
+    let (.Ok(side), .Ok(combat)) = (try own.observer(), try own.selection_at(hour)) else { return [] }
+    [BattleAsk { window: id, combat, branch: own.link.scope.branch, hour, jumps: 0, sequence: 0, played_from: hour, side, live: own.link.live_spans.clone(), size: [1, 1], scale: 1.0 }]
+}
+/// What it is to show. There is one wherever `asks` isn't empty.
+fn BattleHeld.asked(b: BattleHeld) -> view BattleAsk from { b } { b.asks[0] }
+/// What became of it.
+fn BattleHeld.answered(mut b: BattleHeld, hour: i32, move answer: BattleAnswer) {
+    let BattleAnswer { shown, note, extent, missing, warnings, has_failed, closes, tip_waits, next_turn } = move answer
+    if shown is .Some(own) && b.time is .Some(time) {
+        let next = time
+        next.acknowledge(own.0, own.1)
+        b.time = .Some(next)
+    }
+    b.has_news = b.has_news || shown != b.shown || note != b.note || next_turn is .Some(_)
+    b.shown = shown
+    if extent is .Some(own) { b.extent = .Some(own) }
+    b.has_failed = has_failed
+    b.closes = b.closes || closes
+    b.tip_waits = tip_waits
+    b.next_turn = next_turn
+    b.note = note
+    for own in move warnings { b.unsaid.push(("battle window", own, .None)) }
+    if missing is .Some(why) { b.unsaid.push(("Battle window", why, .Some(hour))) }
+}
+/// Puts what the game's window lacked into the report.
+fn BattleHeld.report(mut b: BattleHeld) needs { value.missing.Met } {
+    if b.unsaid.is_empty() { return }
+    for own in std.mem.replace(mut b.unsaid, []) { skip(own.0, own.1, own.2) }
+}
+/// Whether it has nothing on its way that would change its size.
+fn BattleHeld.settle(mut b: BattleHeld, window: settings.details.Window, is_resizing: bool) { if (!b.told.is_empty() || window.late) && !is_resizing { b.is_settled = true } }
+
+/// Why a picture of it is not whole yet, in the words of the Rust app. With `runs_on`, only data reads of the battle itself count (not the game's window or tooltip delay).
+fn BattleHeld.put_waits(b: BattleHeld, is_resizing: bool, runs_on: bool, mut out: Vec<str>) {
+    if b.told.is_empty() {
+        out.push("a battle's link is being read")
+        return
+    }
+    if b.selection() is .None { return }
+    if b.state is .Wanted | .Coming { out.push("a battle's hours are being read") }
+    if !b.hours.is_empty() && !b.hours[0].is_whole { out.push("a battle's hours are still arriving") }
+    if runs_on { return }
+    if b.is_at_sea && b.sea.asked is .Some(asked) && !b.sea.has_failed && !(b.sea.shown is .Some(shown) && shown.is_for(asked)) { out.push("a naval battle's sea is being drawn") }
+    if b.has_failed || b.withheld_note() is .Some(_) { return }
+    let hour: Option<i32> = if b.shown is .Some(own) { .Some(own.0) } else { .None }
+    if hour != b.shown_hour() { out.push("a battle's game window has no picture") }
+    if is_resizing || b.sized_for != b.extent { out.push("a battle's game window is still taking its size") }
+    if b.tip_waits { out.push("the game's own delay before a tooltip") }
+}
+
+// The sea below a battle at sea.
+
+/// The height of the camera, as in the Rust app.
+priv const SEA_HEIGHT: f32 = 80.0
+/// `spare`: numbers for pictures that no window has now; it takes as many as it lacks.
+fn BattleHeld.next_sea(mut b: BattleHeld, id: settings.details.DetailId, mut spare: Vec<draw.marks.ArtId>) -> Option<SeaAsk> {
+    if !b.is_at_sea || b.is_alone() { return .None }
+    let (.Some(hour), .Some(time), .Some(arranged)) = (b.shown_hour(), b.time, b.arranged) else { return .None }
+    let (branch, where_to): (u64, Option<u32>) = if b.selection() is .Some(own) { (own.link.scope.branch, own.link.province) } else { (0, .None) }
+    let .Some(province) = where_to else { return .None }
+    let size: [u32; 2] = [arranged.game.width().round().max(1.0).to_u32(), arranged.game.height().round().max(1.0).to_u32()]
+    let pieces = sea_pieces(size).len()
+    let ask = SeaAsk { window: id, province, branch, hour, size, height: SEA_HEIGHT, jumps: time.jumps, wants: pieces.saturating_sub(b.sea.free.len() + spare.len()).to_u32() }
+    if b.sea.shown is .Some(own) && own.is_for(ask) { return .None }
+    if b.sea.asked is .Some(own) && own.is_for(ask) { return .None }
+    while b.sea.free.len() < pieces {
+        let .Ok(art) = try spare.pop() else { break }
+        b.sea.free.push(art)
+    }
+    b.sea.asked = .Some(ask)
+    b.sea.has_failed = false
+    .Some(ask)
+}
+/// A still that nobody waits for any more is thrown away, and its numbers are kept.
+fn BattleHeld.sea_drawn(mut b: BattleHeld, ask: SeaAsk, move still: Result<Option<SeaStill>, str>) {
+    let is_wanted = if b.sea.asked is .Some(own) { own.is_for(ask) } else { false }
+    match move still {
+        .Err(why) => {
+            if is_wanted { b.sea.has_failed = true }
+            b.unsaid.push(("Battle backdrop", why, .None))
+        }
+        // The map isn't there yet.
+        .Ok(.None) => if is_wanted { b.sea.asked = .None }
+        .Ok(.Some(own)) => {
+            for art in own.arts { b.sea.free.push(art) }
+            let pieces = sea_pieces(own.size)
+            if !is_wanted || own.size != ask.size || own.rgba.len() != own.size[0].to_u64() * own.size[1].to_u64() * 4 { return }
+            // The numbers of the still before it serve this one: both change in the same `send`.
+            for tile in b.sea.tiles { b.sea.free.push(tile.1) }
+            b.sea.tiles.clear()
+            if b.sea.free.len() < pieces.len() {
+                b.sea.has_failed = true
+                return
+            }
+            for piece in pieces {
+                let .Ok(art) = try b.sea.free.pop() else { return }
+                b.sea.tiles.push((draw.marks.Rect.from_size(piece.at[0].to_f32(), piece.at[1].to_f32(), piece.size[0].to_f32(), piece.size[1].to_f32()), art))
+            }
+            b.sea.shown = .Some(ask)
+            b.sea.came = [move own]
+            b.sea.revision += 1
+        }
+    }
+}
+/// Brings a new still to the card, before the sheet that shows it.
+fn BattleHeld.send_sea(mut b: BattleHeld, mut store: draw.card.Store, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    if b.sea.came.is_empty() { return }
+    let came = std.mem.replace(mut b.sea.came, [])
+    let pieces = sea_pieces(came[0].size)
+    for at in 0..std.num.min(pieces.len(), b.sea.tiles.len()) {
+        if put_piece(mut store, card, mut ring, mut frame, b.sea.tiles[at].1, pieces[at].size, came[0].cut(pieces[at]))? is .Some(fault) {
+            b.unsaid.push(("Battle backdrop", fault.text(), .None))
+            b.sea.has_failed = true
+        }
+    }
+}
+/// Nothing when it got its place.
+priv fn put_piece(mut store: draw.card.Store, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, id: draw.marks.ArtId, size: [u32; 2], rgba: [u8]) -> Option<draw.card.ArtFault> needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    store.set_art(card, mut ring, mut frame, id, size[0], size[1], rgba) catch {
+        draw.card.ArtFault.Empty { width, height } => return .Some(.Empty { width, height })
+        draw.card.ArtFault.Bytes { expected, got } => return .Some(.Bytes { expected, got })
+        draw.card.ArtFault.Larger { width, height } => return .Some(.Larger { width, height })
+        draw.card.ArtFault.Full => return .Some(.Full)
+        _ => ?
+    }
+    .None
+}
+
+// What is where.
+
+/// What can be pressed or is read out.
+fn BattleHeld.put_spots(b: BattleHeld, cx: widget.core.Cx, mut into: Vec<Spot>) {
+    let .Some(arranged) = b.arranged else { return }
+    if !b.heads.is_empty() { for spot in b.heads[0].plan.spots { into.push(spot.clone()) } }
+    if b.is_alone() {
+        for spot in b.lone.spots { into.push(Spot { scrolls: true, ..spot.clone() }) }
+        return
+    }
+    let note = b.game_note()
+    into.push(Spot { act: .Game, rect: arranged.game, role: .Group, name: "Battle Window", value: if note is .Some(.Busy) { .Some(value.missing.BUSY) } else if note is .Some(_) { .Some(note_words(note)) } else { .None } })
+    if arranged.pane is .Some(rect) { if b.is_map_shown() { into.push(Spot { act: .Map, rect, role: .Group, name: "Map" }) } else { b.pane.put_spots(rect, cx, mut into) } }
+    let .Some(places) = b.transport_places(cx) else { return }
+    let can_play = if b.time is .Some(own) { own.can_play() } else { false }
+    into.push(Spot { act: .Play, rect: places.play, role: .Button, name: if b.is_playing() { "Pause" } else { "Play" }, can_press: can_play })
+    if b.time is .Some(_) { into.push(Spot { act: .Scrub, rect: places.scrub, role: .Slider, name: "Battle Time", value: .Some(b.date.clone()), can_press: can_play }) }
+}
+
+// Drawing.
+
+/// `size`: of the window in pixels. `revision`: of what is laid out.
+fn BattleHeld.draw(mut b: BattleHeld, mut out: draw.marks.Out, scroll: f32, as_of: i32, pointed: Pointed, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let .Some(arranged) = b.arranged else { return }
+    if b.heads.is_empty() || b.words.is_empty() { return }
+    let is_alone = b.is_alone()
+    b.find_card(scroll, as_of, pointed, cx)
+    let whole = draw.marks.Rect.of(0.0, 0.0, arranged.width, arranged.height)
+    out.part(draw.marks.Key.of("battle ground"), draw.marks.Stamp.of(((arranged_numbers(arranged), cx.look), (arranged.is_narrow, arranged.is_stacked, is_alone), b.sea.revision))) { mut out => b.draw_ground(mut out, arranged, whole, cx) }
+    out.part(draw.marks.Key.of("battle head"), draw.marks.Stamp.of(((b.heads_made, cx.look), pointed_in(pointed, b.heads[0].plan.spots)))) { mut out => b.heads[0].draw(mut out, arranged.header, pointed, cx) }
+    if is_alone {
+        let clip = out.clip(b.body())
+        out.set_clip(clip)
+        out.part(draw.marks.Key.of("battle lone"), draw.marks.Stamp.of(((b.lones_made, cx.look), scroll, pointed_in(pointed, b.lone.spots)))) { mut out => b.lone.draw(mut out, -scroll, b.body(), pointed, cx) }
+        out.set_clip(draw.marks.ClipId.SHEET)
+        out.part(draw.marks.Key.of("battle lone rail"), draw.marks.Stamp.of((cx.look, (b.body(), scroll, b.lone_height)))) { mut out => draw_rail(mut out, b.body(), scroll, b.lone_height, cx) }
+        return
+    }
+    if !b.shows_game() {
+        if b.game_note() is .Some(note) {
+            let phase: f32 = if b.is_game_busy() { b.phase } else { 0.0 }
+            out.part(draw.marks.Key.of("battle note"), draw.marks.Stamp.of(((note_words(.Some(note.clone())), note is .Busy, cx.look), arranged.game, phase))) { mut out => draw_game_note(mut out, arranged.game, note, phase, cx) }
+        }
+    }
+    if arranged.pane is .Some(rect) && !b.is_map_shown() { b.pane.draw(mut out, rect, scroll, pointed, b.over, b.card, b.phase, cx) }
+    if b.transport_places(cx) is .Some(places) {
+        let position: f64 = if b.time is .Some(own) { own.position } else { 0.0 }
+        let acts = [pointed.live(.Play), pointed.live(.Scrub)]
+        out.part(draw.marks.Key.of("battle transport"), draw.marks.Stamp.of(((b.words_made, position.to_bits(), b.is_playing()), arranged.transport, ((acts[0].hovered, acts[0].ring), (acts[1].hovered, acts[1].ring))))) { mut out => draw_transport(mut out, arranged.transport, places, b.words[0], b.time, b.gaps, arranged.is_narrow, pointed, cx) }
+    }
+    let .Some(at) = pointed.at else { return }
+    let .Some(hint) = b.heads[0].plan.hint_at(at, 0.0) else { return }
+    let head: view BattleHead = b.heads[0]
+    out.part(draw.marks.Key.of("battle head tip"), draw.marks.Stamp.of(((b.heads_made, cx.look), hint, arranged.game))) { mut out => draw_battle_tip(mut out, head.plan.hints[hint].1, head.plan.hints[hint].0, arranged.width, arranged.game, cx) }
+}
+priv fn arranged_numbers(a: Arranged) -> (draw.marks.Rect, draw.marks.Rect, (f32, f32)) { (a.game, a.pane ?? draw.marks.Rect {}, (a.width, a.height)) }
+priv fn BattleHeld.draw_ground(b: BattleHeld, mut out: draw.marks.Out, arranged: Arranged, whole: draw.marks.Rect, cx: widget.core.Cx) {
+    let c = cx.styles.chrome
+    draw_plate(mut out, draw.marks.Key.of("battle plate"), whole, .Popup, if arranged.is_narrow { 0.0 } else { cx.radius(c.overlay_radius) }, !arranged.is_narrow, cx)
+    out.rect(draw.marks.Key.of("battle game ground"), draw.marks.Rect.of(0.0, arranged.header.y1, arranged.width, arranged.transport.y0), draw.marks.RectStyle.filled(cx.ink(.SurfaceCanvas)))
+    for at in 0..b.sea.tiles.len() { out.art(draw.marks.Key.of(("battle backdrop", at.to_u32())), b.sea.tiles[at].0.moved(arranged.game.x0, arranged.game.y0), b.sea.tiles[at].1, 0.0, draw.marks.Rgba.of(255, 255, 255, 255), 0.0, 0.0) }
+    let .Some(pane) = arranged.pane else { return }
+    out.rect(draw.marks.Key.of("battle pane ground"), pane, draw.marks.RectStyle.filled(cx.ink(.GlassPanelFlat)))
+    let edge = if arranged.is_stacked { pane.with_y(pane.y0, pane.y0 + c.control_stroke) } else { pane.with_x(pane.x0, pane.x0 + c.control_stroke) }
+    out.rect(draw.marks.Key.of("battle pane edge"), edge, draw.marks.RectStyle.filled(cx.ink(.Hairline)))
+}
+/// Makes the card of what the pointer is on, unless it is the one that is there.
+priv fn BattleHeld.find_card(mut b: BattleHeld, scroll: f32, as_of: i32, pointed: Pointed, cx: widget.core.Cx) needs { value.missing.Met } {
+    let over: Option<PaneOver> = .None
+    if pointed.at is .Some(at) && !b.is_alone() && !b.is_map_shown() { if b.arranged is .Some(arranged) && arranged.pane is .Some(rect) { over = b.pane.over(at, rect, scroll, cx) } }
+    let is_same = if over is .Some(own) && b.over is .Some(before) { own.section == before.section && own.of == before.of && own.hour == before.hour && b.card_for == b.pane.revisions && !b.card.is_empty() } else { over is .None && b.over is .None }
+    b.over = over
+    if is_same { return }
+    b.card = if over is .Some(own) { [b.pane.card(b.pane_given(as_of), own, cx)] } else { [] }
+    b.card_for = b.pane.revisions
+}

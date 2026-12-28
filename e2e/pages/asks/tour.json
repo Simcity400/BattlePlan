@@ -1,0 +1,38 @@
+{
+ "about": "A tour of every page, the map and the settings takes no more memory than the Rust app's, and doing it again takes none",
+ "from": [],
+ "recordings": {"campaign": "fixture8"},
+ "stack": "campaign",
+ "session": "tour",
+ "only": "windows",
+ "drawn": true,
+ "steps": [
+  {"check": [
+   "pages = ['overview', 'country-overview', 'politics', 'diplomacy', 'economy', 'research', 'army', 'air', 'navy', 'occupation', 'intelligence']",
+   "again = 200000000",
+   "rusts = 2100000000"]},
+  {"fresh": "profile"},
+  {"settings": "$(changed(changed(defaults.settings, 'folders.game', game), 'map.muted', True))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(user))"}},
+  [["session", "start", "tour", "--size", "1500x950", "--scale", "1", "--idle", "60", "--from-profile", "--data", "$(run)/profile"], "process = it.pid"],
+  [["app", "open", "$(campaign)", "--hour", "60760300"], "private_bytes(process)[1] < rusts"],
+  [["app", "show", "map"]],
+  {"until": ["app", "map", "--report", "--timeout", "5"], "between": ["app", "wait", "--seconds", "1"], "so": ["it.report.loaded is True"]},
+  {"for": "page", "in": ["$*(pages)"], "do": [[["app", "show", "page:$(page)", "--state", "--timeout", "180"]], [["app", "shot"]]]},
+  {"check": ["once = private_bytes(process)[0]"]},
+  {"for": "turn", "in": [1, 2], "do": [
+   {"for": "page", "in": ["$*(pages)"], "do": [[["app", "show", "page:$(page)", "--state", "--timeout", "180"]], [["app", "shot"]]]}]},
+  {"check": ["private_bytes(process)[0] < once + again"]},
+  [["app", "show", "map", "--timeout", "60"]],
+  [["app", "map", "--frame", "territory:GER", "--report", "--timeout", "20"]],
+  {"check": ["near = private_bytes(process)[0]"]},
+  [["app", "wait", "--seconds", "20"]],
+  {"check": ["private_bytes(process)[0] < near + again"]},
+  [["app", "map", "--move", "2900,1300,150", "--report", "--timeout", "20"]],
+  [["app", "wait", "--seconds", "20"]],
+  {"for": "section", "in": ["folders", "appearance", "map", "widgets", "keybindings", "about"], "do": [[["app", "show", "settings:$(section)"]], [["app", "shot"]]]},
+  [["app", "show", "page:politics", "--state", "--timeout", "180"]],
+  [["app", "wait", "--seconds", "5"]],
+  {"check": ["private_bytes(process)[0] < near + again", "private_bytes(process)[1] < rusts"]}
+ ]
+}

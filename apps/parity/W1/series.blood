@@ -1,0 +1,111 @@
+/// The twin of reference_series.rs: lines over time and what their stretches come to.
+namespace parity.w1
+
+priv fn reading_text(series: value.series.Series, x: Option<value.series.Reading>) -> str { if x is .Some(own) { "${v(series.value(own))}${p(own.drawn())}" } else { "-" } }
+priv fn point_text(series: value.series.Series, x: Option<value.series.Point>) -> str { if x is .Some(own) { "${own.at}=${reading_text(series, .Some(own.reading))}" } else { "-" } }
+priv fn sum_text(s: value.series.Summary) -> str {
+    let floats = [s.first, s.last, s.min, s.max, s.partial_min, s.partial_max, s.drawn_min(), s.drawn_max()]
+    "${s.flags}:${std.text.join([p(x) for x in floats], ",")}${if s.is_whole() { "w" } else { "" }}"
+}
+priv fn a_sum(mut d: Draws) -> value.series.Summary {
+    let base = d.below(1000).to_f32()
+    let one = value.series.Summary { first: base, last: base + 1.0, min: base - 1.0, max: base + 2.0, partial_min: 0.0, partial_max: 0.0, flags: value.series.VALUE | value.series.EXACT }
+    match d.below(5) {
+        0 => value.series.Summary { flags: value.series.MISSING | value.series.BREAK_BEFORE | value.series.BREAK_AFTER, ..value.series.Summary.EMPTY }
+        1 => value.series.Summary { partial_min: base - 3.0, partial_max: base, flags: value.series.VALUE | value.series.PARTIAL | value.series.EXACT | value.series.BREAK_BEFORE, ..one }
+        2 => value.series.Summary { flags: value.series.ABSENT | value.series.BREAK_BEFORE | value.series.BREAK_AFTER, ..value.series.Summary.EMPTY }
+        _ => one
+    }
+}
+priv fn made_text(x: Result<u64, value.series.Error>) -> str {
+    match x {
+        .Ok(at) => "$at"
+        .Err(why) => "!$why"
+    }
+}
+priv fn record_text(x: Result<(), value.series.Error>) -> str { if x is .Err(why) { "!$why" } else { "ok" } }
+
+priv fn ask_history(mut d: Draws, mut out: str, series: value.series.Series, line: u64) {
+    let covered = series.covered()
+    let history = series.lines()[line].history
+    out.push("holds ${history.filled()} ${history.len()} ${point_text(series, history.last())}\n")
+    for _ in 0..12 {
+        let hour = d.below(covered + 20)
+        out.push("at ${point_text(series, history.at(hour))} ${point_text(series, history.after(hour))} ${point_text(series, history.before(hour))}\n")
+        let shift = d.below(15)
+        let step = d.below((covered >> shift) + 2)
+        out.push("bucket ${sum_text(history.bucket(shift.to_u32(), step))}\n")
+        let from = d.below(covered + 5)
+        let length = d.below(covered + 5 - from)
+        let until = from + length + d.below(3)
+        // Rust is told how coarse to look; the answer does not depend on it.
+        let _ = d.below(6)
+        out.push("range ${sum_text(history.range(from, until))}\n")
+        let end = std.num.min(from + d.below(300), until)
+        out.push("runs")
+        history.runs(from, end, { run => out.push(" ${run.from}-${run.until}:${reading_text(series, run.reading)}") })
+        out.push("\n")
+    }
+}
+priv const KEYS: [str; 4] = ["a", "b\"", "c", "a"]
+priv fn all_series(mut d: Draws, mut out: str) {
+    for _ in 0..700 {
+        let origin = d.hour()
+        let .Ok(series) = try value.series.Series.new(origin, origin + d.below(9000).to_i32()) else { return }
+        let covered = series.covered()
+        let lines = d.below(3) + 1
+        for line in 0..lines {
+            let key = value.RowKey.of(KEYS[line + d.below(2)])
+            if !d.one_in(2) {
+                out.push("line ${made_text(try series.add_line(key))}\n")
+                continue
+            }
+            let shift = d.below(7)
+            let steps = d.below(std.num.min(covered >> shift, 200) + 1)
+            let sums: Vec<value.series.Summary> = []
+            for _ in 0..steps { sums.push(a_sum(mut d)) }
+            let units: Vec<(i64, i64)> = []
+            for _ in 0..steps {
+                let low = d.amount()
+                units.push((low, low + d.below(1000).to_i64()))
+            }
+            let exact: Option<value.series.Extents> = if d.one_in(2) { .Some(value.series.Extents { scale: .Binary(3), units }) } else { .None }
+            let before = if d.one_in(3) { d.below(70) } else { d.below(3) << shift }
+            let first = origin + before.to_i32()
+            let entering = d.one_in(2)
+            let held = recorded(mut d)
+            let at = first + d.below(steps + 3).to_i32()
+            let enter: Option<(i32, value.Value<value.number.Fixed>)> = if entering { .Some((at, held)) } else { .None }
+            out.push("window ${made_text(try series.add_window(key, shift.to_u32(), first, move sums, move exact, enter))}\n")
+        }
+        for line in 0..series.lines().len() {
+            let hour = origin + series.lines()[line].history.filled().to_i32()
+            let dense = d.one_in(3)
+            let count = d.below(60)
+            for _ in 0..count {
+                let x = recorded(mut d)
+                out.push("record ${record_text(try series.record(line, hour, x))}\n")
+                hour = hour.saturating_add(if d.one_in(20) { -1 } else { d.below(if dense { 3 } else { 400 }).to_i32() })
+            }
+        }
+        let zero: value.Value<value.number.Fixed> = .Known(value.number.Fixed.ZERO)
+        out.push("stray ${record_text(try series.record(9, origin, zero))[1..]}\n")
+        if series.lines().len() > 0 {
+            let key = series.lines()[0].key.clone()
+            out.push("early ${record_text(try series.record(0, origin - 1, zero))[1..]}\n")
+            if d.one_in(2) { series.finish() }
+            out.push("shift ${series.shift()} ${p(series.offset(origin - 1))} ${series.hour_of(d.below(100))} ${p(series.position(key))}\n")
+            let asked = series.value_at(key, origin + d.below(covered).to_i32())
+            out.push("value ${if asked is .Some(held) { "${held.0} ${v(held.1)}" } else { "-" }}\n")
+        }
+        for line in 0..series.lines().len() {
+            ask_history(mut d, mut out, series, line)
+            if series.lines()[line].history.window() is .Some(window) {
+                let at = d.below(window.sums().len() + 2)
+                let until = at + d.below(40)
+                out.push("fold ${window.start()} ${window.end()} ${sum_text(window.fold(at, until))} ${if window.extent(at) is .Some(ends) { "${ends.0} ${ends.1}" } else { "-" }}\n")
+            }
+        }
+    }
+    if (try value.series.Series.new(5, 4)) is .Err(why) { out.push("backwards $why\n") }
+}

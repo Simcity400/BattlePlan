@@ -1,0 +1,86 @@
+/// What each owner of a sheet is told, lent out of the parts of `App`: nothing here takes memory. Each function takes the parts it lends and not the app, so that the owner itself, which stands
+/// beside them, can be changed meanwhile.
+namespace app.turn
+
+fn first<T>(list: [T]) -> Option<view T> from { list } { if list.is_empty() { .None } else { .Some(list[0]) } }
+fn words(text: Option<str>) -> Option<view str> from { text } { if text is .Some(own) { .Some(own) } else { .None } }
+
+/// The map stands on the page now, or its plate does.
+fn has_map(state: settings.app.App) -> bool { state.page() is .Map && state.campaigns().shown() is .Some(_) }
+fn bars_given(state: settings.app.App, surfaces: app.menus.Surfaces, menus: app.menus.Menus, shell: Shell, head: Heading, said: Said) -> app.bars.Given from { state, surfaces, menus, head, said } {
+    app.bars.Given {
+        app: state, popups: surfaces.popups, shape: shell.shape, brand: said.brand,
+        page_bar: if state.page() is .Analytics && state.campaigns().shown() is .Some(_) { said.page_bar } else { .None }, country: first(head.country), is_country_pending: head.is_pending, flags: head.flags, flags_version: head.flags_version, upgrades: said.upgrades, recorded: first(head.recorded)
+        aircraft: first(said.chip), agent: words(said.agent), map_cut: words(said.map_cut), has_map: has_map(state), dividers: said.dividers, renaming: menus.renaming(), map_tile: said.map_tile, ring: said.map_ring
+    }
+}
+fn bar_menus_given(state: settings.app.App, bars: app.bars.Bars, asked: Asked, head: Heading) -> app.bars.MenuGiven from { state, bars, asked, head } {
+    app.bars.MenuGiven { app: state, bars, game: asked.game, recorded: first(head.recorded), country: first(head.country), countries: head.choices, is_countries_pending: head.is_pending, countries_failed: words(head.failed) }
+}
+fn menus_given(state: settings.app.App, bars: app.bars.Bars, head: Heading, page: dash.page.Page) -> app.menus.Given from { state, bars, head, page } {
+    app.menus.Given { app: state, bars, countries: head.entries, is_countries_pending: head.is_pending, countries_failed: words(head.failed), reset: name_of_reset(state, page) }
+}
+/// The widget whose reset can be taken back, as its frame is called: `Scoreboard · Table`.
+priv fn name_of_reset(state: settings.app.App, page: dash.page.Page) -> Option<view str> from { page } {
+    let .Undoable { placement, .. } = state.frames().state() else { return .None }
+    if page.at(placement) is .Some(at) { .Some(page.widgets()[at].name) } else { .None }
+}
+/// `choosable`: of the widget whose menu is open, when it reads another campaign than the one that is shown, or another hour.
+fn widgets_given(state: settings.app.App, kinds: dash.kinds.Kinds, page: dash.page.Page, head: Heading, said: Said) -> app.menus.widgets.Given from { state, kinds, page, head, said } {
+    let shown: Option<view str> = if head.country.is_empty() { .None } else { .Some(head.country[0].tag) }
+    let chooser = app.menus.widgets.Chooser { countries: head.countries, shown, is_pending: head.is_pending, failed: words(head.failed) }
+    if !said.choosable.is_empty() {
+        let own: view Choosable = said.choosable[0]
+        chooser = app.menus.widgets.Chooser { countries: own.countries, shown: words(own.shown), is_pending: own.is_pending, failed: words(own.failed) }
+    }
+    app.menus.widgets.Given { app: state, kinds, page, chooser, lists: first(said.lists) }
+}
+priv fn mods_of(asked: Asked) -> app.pages.Mods from { asked } {
+    if asked.mods_failed is .Some(why) { return .Failed(why) }
+    if asked.mods.is_empty() { return if asked.is_mods_asked { .Reading } else { .Unread } }
+    .Read(asked.mods[0])
+}
+fn pages_given(state: settings.app.App, bars: app.bars.Bars, version: str, kinds: dash.kinds.Kinds, asked: Asked, head: Heading, said: Said) -> app.pages.Given from { state, bars, version, kinds, asked, head, said } {
+
+    let is_welcome = !said.plate.is_empty() && said.plate[0] is .Welcome
+    // The list of aircraft comes with the map.
+    app.pages.Given {
+        app: state, bars, version, game: asked.game, kinds, is_welcome, brand: said.brand, mods: mods_of(asked), mod_notes: said.mod_notes, countries: head.coloured, is_countries_pending: head.is_pending, countries_failed: words(head.failed)
+        encoders: first(asked.encoders), report: words(said.report), samples: first(asked.samples), fonts: asked.families, uses: said.uses, inspected: said.inspected
+    }
+}
+/// The list of widgets beside its shelf. A line of its own at every caller, because `dialogs_given` lends it:
+///
+///     let adding = adding_given(a.said, a.own.films)
+///     let film = film_lent(a.own.films, a.state, a.kinds, a.page, a.head, a.said)
+///     .. dialogs_given(a.state, a.shelf, a.said, adding, film) ..
+fn adding_given(said: Said, films: Films) -> app.dialogs.AddingGiven from { said, films } { app.dialogs.AddingGiven { map: first(films.catalogue), drilled: said.drilled } }
+fn dialogs_given(state: settings.app.App, shelf: app.dialogs.Shelf, said: Said, adding: app.dialogs.AddingGiven, film: FilmLent) -> app.dialogs.Given from { state, shelf, said, adding, film } {
+    let playhead: Option<i32> = if state.sample() is .Some(sample) { .Some(sample.hour()) } else { .None }
+    app.dialogs.Given { app: state, shelf, unavailable: said.unavailable, adding: if is_adding(state) { .Some(adding) } else { .None }, film: if film.film is .Some(own) { .Some(own) } else { .None }, widgets: film.widgets, playhead }
+}
+/// `stage`: the game's window of the battle (stage.blood).
+fn simulator_given(state: settings.app.App, stage: StageKept) -> app.simulator.Given from { state, stage } {
+    app.simulator.Given { app: state, stage: stage.shown(), stage_version: stage.version(), is_on_order: !stage.theatre.is_empty() && stage.theatre[0].disengages() }
+}
+/// A page is laid out and its list of widgets is open.
+fn is_adding(state: settings.app.App) -> bool { is_arranging(state) && state.pages().draft(state.pages().shown()) is .Some(draft) && draft.panel is .Picker { .. } }
+/// The page that is shown is being laid out.
+fn is_arranging(state: settings.app.App) -> bool { state.page() is .Analytics && state.campaigns().shown() is .Some(_) && state.pages().draft(state.pages().shown()) is .Some(_) }
+fn edit_given(state: settings.app.App, surfaces: app.menus.Surfaces, said: Said, scale: f32) -> app.dialogs.EditGiven from { state, said } {
+    let (area, gap) = (shrunk(said.laid.area, scale), state.page_room().metrics.gap)
+    let origin = draw.marks.Point { x: area.x0 + gap, y: area.y0 - said.laid.offset / scale }
+    app.dialogs.EditGiven { app: state, grid: app.dialogs.PageGrid { room: state.page_room(), origin }, spots: said.laid.spots, area, is_covered: surfaces.is_any_open(.None) }
+}
+/// Where the map lies for the router.
+fn map_layer() -> draw.marks.Key { draw.marks.Key.of("map") }
+/// Where the campaign's map is, for the pane of a battle.
+priv fn map_stand(state: settings.app.App) -> app.details.MapStand { if state.map_place() == .Some(.PopOut) { .PoppedOut } else if state.map().is_ready() || state.map().is_closed() { .Here } else { .Loading } }
+/// Where windows with details stay: on a page inside its gaps, as the page itself is seen, over the map in all that the bars leave (Rust: `central`, chrome.rs). `seen`: of the last page, nothing before the first.
+fn windows_room(is_page: bool, seen: draw.marks.Rect, main: draw.marks.Rect) -> draw.marks.Rect { if is_page && !seen.is_empty() { seen } else { main } }
+fn has_page_widgets(state: settings.app.App) -> bool { state.page() is .Analytics && !state.pages().placements().is_empty() }
+fn details_room(state: settings.app.App, seen: draw.marks.Rect, main: draw.marks.Rect) -> draw.marks.Rect { windows_room(has_page_widgets(state), seen, main) }
+fn details_given(state: settings.app.App, bars: app.bars.Bars, shell: Shell, clock: Clock, head: Heading) -> app.details.Given from { state } {
+    let is_place = state.page() is .Map | .Analytics
+    app.details.Given { app: state, room: details_room(state, shell.page_seen, bars.page_area()), is_shown: is_place && state.campaigns().shown() is .Some(_) && !shell.shape.full_screen, map: map_layer(), map_stand: map_stand(state), countries: head.stamp, is_clock_held: clock.is_held }
+}

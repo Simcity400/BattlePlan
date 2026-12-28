@@ -1,0 +1,32 @@
+{
+ "about": "A stronger fleet wins clearly, the same way twice, and each side loses what its sunk ships cost",
+ "from": ["#2060 naval_simulator.rs a_stronger_fleet_wins_clearly_the_same_way_twice_and_loses_what_its_sunk_ships_cost"],
+ "recordings": {"navy": "navy"},
+ "stack": "navy",
+ "steps": [
+  {"fresh": "profile"},
+  {"settings": "$(changed(defaults.settings, 'folders.game', native(game)))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(user))"}},
+  {"check": [
+    "designs = read_json(repository + '/e2e/naval-simulator/battles/designs.json')",
+    "kinds = [design.name for design in designs]",
+    "fleet = lambda tag, mission, risk, ships: {'nations': [{'tag': tag, 'technologies': ['zz_shipwrights'], 'designs': designs, 'forces': [{'name': tag + ' Line', 'mission': mission, 'risk': risk, 'ships': [{'design': kinds.index(name), 'count': count} for name, count in ships.items()]}]}]}",
+    "battle = lambda own, rival, opening: {'name': '', 'sides': [own, rival], 'conditions': {'terrain': 'zz_deeps', 'month': 6, 'day': 12, 'start_hour': 7, 'sunrise': 5, 'sunset': 20, 'opening': opening}}",
+    "versus = lambda own, rival: battle(fleet('ZZA', 'StrikeForce', 'AlwaysEngage', own), fleet('ZZB', 'StrikeForce', 'AlwaysEngage', rival), 'InBattle')",
+    "fights = {}"]},
+  {"write": "$(run)/battles/lopsided.json", "json": "$(versus({'Anvil': 4, 'Rover': 2, 'Picket': 10}, {'Anvil': 1, 'Picket': 4, 'Eel': 2, 'Perch': 1}))"},
+  {"for": "case", "in": ["first", "again"], "do": [
+    [["simulator", "run", "$(run)/battles/lopsided.json", "--full", "--recording", "$(navy)", "--data", "$(run)/profile"],
+      "it.report.problems == []",
+      "fights = {**fights, case: it.report}"]]},
+  {"check": [
+    "first = fights['first']",
+    "first.wins[0] > 0.9 and first.wins[1] < 0.05",
+    "fights['again'] == first",
+    "first.finished is True",
+    "sunk = lambda side: sum([each.meanSunk * each.cost for each in first.sides[side].classes])",
+    "all([abs(first.sides[side].meanLost - sunk(side)) <= max(sunk(side), 1) * 0.01 for side in (0, 1)])",
+    "[sum([each.count for each in side.classes]) for side in first.sides] == [16, 8]",
+    "first.sides[1].meanLost > first.sides[0].meanLost"]}
+ ]
+}

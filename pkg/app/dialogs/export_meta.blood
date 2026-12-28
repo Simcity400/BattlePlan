@@ -1,0 +1,82 @@
+/// What an export is called, why it can't be made, and where everything lies in its frame. The dialog, the film and the commands ask the same functions, so that what is
+/// previewed is what is made. What a job is and how a board is laid out is `settings.export`; the job that is set up or runs is `app.export().state().job()`.
+namespace app.dialogs
+
+/// The titles of the system's window that asks for the file.
+pub const TITLE_VIDEO: str = "Export Video"
+pub const TITLE_PICTURE: str = "Export Picture"
+pub const TITLE_LOOP: str = "Export Loop"
+pub const CANCELLED: str = "The export was cancelled"
+// Why an export is refused, as the dialog and the commands say it.
+pub const NO_MAP_AUDIO: str = "Map audio is not in the app's export yet: the map's sound plays live and is not mixed into exported frames."
+pub const NO_AUDIO_SOURCE: str = "Page and widget exports are silent. Turn audio off to export the video."
+pub const CROP_MAP_ONLY: str = "Only a map export can be cropped"
+/// The name of a page or a widget that is gone.
+priv const GONE: str = "Missing"
+/// One of the three, or nothing. Next to nothing, no memory.
+pub fn refused(job: settings.export.Job) -> Option<str> {
+    let shows_map = job.shows_map()
+    if job.config.audio && job.config.output is .Video { return .Some(if shows_map { NO_MAP_AUDIO } else { NO_AUDIO_SOURCE }) }
+    if !shows_map && !job.config.crop.is_full() { .Some(CROP_MAP_ONLY) } else { .None }
+}
+
+/// What a board is laid out with, `settings.export.Sheet`: the grid of the pages, and the band below the widgets that the date takes. `theme`: the one that the frame is drawn in.
+///
+/// Resolves a theme when the date is shown, 0.1 ms: keep it until the theme, the size, the size of the texts or `date_stamp` is another. Not in a frame.
+pub fn sheet_of(job: settings.export.Job, design: draw.style.Design, theme: draw.style.Theme, drawings: draw.icons.Drawings) -> settings.export.Sheet needs { sys.maths.C64 } {
+    let unit = design.grid
+    let grid = settings.pages.GridMetrics { row: unit.row, gap: unit.gap, least: unit.least }
+    if !job.config.date_stamp { return settings.export.Sheet { grid, band: 0.0f32 } }
+    let scale: Option<draw.style.Scale> = try draw.style.Scale.from_factor(settings.export.stamp_scale(job.size(), job.config.interface))
+    let tokens = draw.style.Tokens.resolved(design, theme, scale ?? draw.style.Scale.ONE)
+    let styles = tokens.styles(design)
+    settings.export.Sheet { grid, band: widget.core.date_stamp_height(widget.core.Cx { tokens, styles, drawings }) }
+}
+/// Where the map and the widgets lie in the frame, in its pixels, and how large the widgets are drawn.
+///
+///     let sheet = sheet_of(job, design, theme, drawings)
+///     let laid = laid_out(job, app.pages().catalogue(), sheet)        // laid.map, laid.widgets, laid.scale
+///
+/// 5 us for a page of 21 widgets. When the job is another one; while a widget is pulled in the preview that is every frame.
+pub fn laid_out(job: settings.export.Job, catalogue: settings.pages.Catalogue, sheet: settings.export.Sheet) -> settings.export.Laid {
+    job.framed.board.laid(job.frame(), sheet, { placement => catalogue.least_rows(placement.view) })
+}
+/// How much smaller than on the screen the widgets' texts get, when that is too small to be read: `0.7`. Nothing when it is not, or when the user chose the size.
+pub fn small_text(job: settings.export.Job, laid: settings.export.Laid) -> Option<f32> {
+    let shown = laid.scale / (settings.export.auto_scale(job.size()) * job.config.interface.factor())
+    if !laid.widgets.is_empty() && job.config.interface is .Auto && shown < settings.export.READABLE { .Some(shown) } else { .None }
+}
+
+priv fn page_label(pages: settings.pages.Pages, page: settings.pages.PageId) -> str { if pages.document().page(page) is .Some(own) { pages.label(own).to_owned() } else { GONE } }
+/// The drill-down that is exported has its own title; else the widget as the frame has it, or as its page does.
+priv fn widget_title(pages: settings.pages.Pages, page: settings.pages.PageId, id: settings.pages.PlacementId, job: settings.export.Job) -> str {
+    if job.framed.drill is .Some(drill) { return drill.title.clone() }
+    if job.framed.board.tile(id) is .Some(tile) { return pages.title(tile.placement) }
+    if pages.placements_of(page) is .Some(placements) { for placement in placements { if placement.id == id { return pages.title(placement) } } }
+    GONE
+}
+/// What is exported, for the head of the dialog: `["Campaign Map"]`, `["Economy"]`, the title of a widget or of the drill-down that it shows. Makes texts, so when the job or the
+/// pages are others.
+pub fn crumbs(pages: settings.pages.Pages, job: settings.export.Job) -> Vec<str> {
+    match job.target {
+        .Map => [app.bars.CAMPAIGN_MAP.clone()]
+        .Page(page) => [page_label(pages, page)]
+        .Widget(page, id) => [widget_title(pages, page, id, job)]
+    }
+}
+/// What the name of a file can't have on Windows.
+priv const FORBIDDEN: [str; 9] = ["<", ">", ":", "\"", "/", "\\", "|", "?", "*"]
+/// The name that the file is offered under: `Economy - Factories.mp4`, without the letters that a file can't have. When the file is asked for.
+pub fn file_name(pages: settings.pages.Pages, job: settings.export.Job) -> str {
+    let stem = if job.target is .Widget(page, id) { "${page_label(pages, page)} - ${widget_title(pages, page, id, job)}" } else { std.text.join(crumbs(pages, job), " - ") }
+    for own in FORBIDDEN { stem = stem.replace(own, "") }
+    "${game.text.trim(stem)}.${job.config.output.extension()}"
+}
+
+/// How large the framed view is on the screen now, in pixels, for `ExportEvent.Viewport`: that of the widget when one is exported, else the room for the page or the map, `Bars.page_area`, which is in
+/// points. `widgets`: those of the page that is exported from, `dash.page.Page.widgets`; their boxes are pixels. None: the widget is not among them, and no other size may stand for it.
+pub fn viewport_of(target: settings.export.Target, main: draw.marks.Rect, widgets: [dash.page.WidgetAt], scale: f32) -> Option<[u32; 2]> {
+    let .Widget(_, id) = target else { return .Some([(main.width() * scale).round().to_u32(), (main.height() * scale).round().to_u32()]) }
+    let at = widgets.find_index({ own => own.placement == id })?
+    .Some([widgets[at].rect.width().round().to_u32(), widgets[at].rect.height().round().to_u32()])
+}

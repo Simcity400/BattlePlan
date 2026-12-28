@@ -1,0 +1,373 @@
+namespace record.journal
+
+priv fn a_capture() -> Capture {
+    Capture { campaign: b"campaign".to_vec(), content: [], capture_mode: 0, sessions: [b"a session".to_vec()], run_sessions: [0], stop: .None, format: 1, journaled: 2, controls: [b"left out".to_vec()] }
+}
+
+priv const WITNESSES: [Option<Witness>; 3] = [.Some(Witness { qpc: 18_446_744_073_709_551_615, load_signal: .Some(-9_223_372_036_854_775_808) }), .Some(Witness { qpc: 0, load_signal: .None }), .None]
+
+priv const SESSION: str = "/session"
+
+priv const STOP: JournalStop = JournalStop { branch: 7, last_hour: .Some(-3), reason: "the disk is full" }
+
+/// Two segments: the capture's beginning, and a run of three hours.
+priv fn write_two(folder: str, sections: [u8]) needs { std.sys.Fs } fails { Failed } {
+    let writer = JournalWriter.create(folder, 0, b"identity", a_capture())?
+    let done = try fill_two(mut writer, sections)
+    if done is .Err(why) {
+        writer.close()
+        fail why
+    }
+    writer.finish(.Some(STOP))?
+}
+
+priv fn fill_two(mut writer: JournalWriter, sections: [u8]) needs { std.sys.Fs } fails { Failed } {
+    writer.controls([])?
+    writer.controls([b"one".to_vec(), [], b"three".to_vec()])?
+    assert !is_none(writer.next_segment()?)
+    assert is_none(writer.next_segment()?)
+    writer.run(7, RUN_WHY, -3)?
+    for witness in WITNESSES { writer.hour(witness, b"manifest", sections)? }
+}
+
+priv const RUN_WHY: u8 = 3
+
+priv fn is_none(move file: Option<std.os.Fd>) -> bool needs { std.sys.Fs } {
+    if move file is .Some(file) {
+        std.sys.Fs.close_quiet(move file)
+        false
+    } else { true }
+}
+
+/// Everything that a capture tells, in words, until it has nothing more.
+priv fn told(folder: str, step: u64) -> Vec<str> needs { std.sys.Fs } fails { Failed } {
+    let journal = Journal.open(folder, 0, true)
+    let words = try tell(mut journal, step)
+    journal.close()
+    words?
+}
+
+priv fn tell(mut journal: Journal, step: u64) -> Vec<str> needs { std.sys.Fs } fails { Failed } {
+    let words: Vec<str> = []
+    tell_on(mut journal, step, mut words)?
+    if journal.damage()? is .Some((segment, good)) { words.push("damage $segment $good") }
+    words
+}
+
+/// Tells what there is by now.
+priv fn tell_on(mut journal: Journal, step: u64, mut words: Vec<str>) needs { std.sys.Fs } fails { Failed } {
+    loop {
+        let again = journal.record()?
+        let .Some(next) = journal.record()? else { break }
+        assert again.is_some()
+        words.push(match next {
+            .Begin { identity, capture } => "begin ${std.text.from_utf8_lossy(identity)} ${capture.len()}"
+            .Run { branch, why, first_hour } => "run $branch $why $first_hour"
+            .Hour { witness, manifest } => {
+                let sections = std.bytes.Bytes.new()
+                while journal.sections_left() > 0 { sections.push_bytes(journal.section(std.num.min(step, journal.sections_left()))?) }
+                let qpc = if witness is .Some(seen) { "${seen.qpc} ${seen.load_signal ?? 1}" } else { "unseen" }
+                "hour $qpc ${std.text.from_utf8_lossy(manifest)} ${sections.len()} ${std.hash.crc32(sections.view_of())}"
+            }
+            .Controls(controls) => {
+                let said = "controls"
+                for control in controls { said.push(" [${std.text.from_utf8_lossy(control)}]") }
+                said
+            }
+            .Next => "next"
+            .Finish { stop } => if stop is .Some(stop) { "finish ${stop.branch} ${stop.last_hour ?? 0} ${stop.reason}" } else { "finish" }
+        })
+        journal.advance()
+    }
+}
+
+test "a capture is read as it was written" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all(SESSION)?
+        write_two(SESSION, b"onetwo")?
+        let sum = std.hash.crc32(b"onetwo")
+        let about = std.bytes.Bytes.new()
+        a_capture().put([], mut about)
+        let whole = [
+            "begin identity ${about.len()}", "controls [one] [] [three]", "next", "run 7 3 -3", "hour 18446744073709551615 -9223372036854775808 manifest 6 $sum", "hour 0 1 manifest 6 $sum", "hour unseen manifest 6 $sum"
+            "finish 7 -3 the disk is full",
+        ]
+        assert told(SESSION, 4)? == whole
+        assert segments(SESSION)? == [SegmentName { capture: 0, segment: 0 }, SegmentName { capture: 0, segment: 1 }]
+        // Cut anywhere, it keeps every record before the cut and says where the rest was lost.
+        let last = std.path.join(SESSION, "columnar.0.1.h4j")
+        let bytes = std.sys.Fs.read(last)?
+        for length in 0..bytes.len() {
+            std.sys.Fs.write(last, bytes[..length].to_vec())?
+            let cut = told(SESSION, 100)?
+            let kept = cut.len()
+            if cut[kept - 1].starts_with("damage") { kept -= 1 }
+            assert kept >= 3 && kept < 8 && cut[..kept] == whole[..kept]
+            assert (kept == cut.len()) == cut_at_a_record(bytes, length)
+        }
+    }
+}
+
+priv fn cut_at_a_record(bytes: [u8], length: u64) -> bool {
+    let at = MAGIC.len()
+    while at < length { at += FRAMING + std.bytes.load_u32_le(bytes, at + 1).to_u64() }
+    at == length
+}
+
+/// A segment that its writer cuts back after somebody asked how long it is.
+priv layer StillLong(length: u64): std.sys.Fs needs { std.sys.Fs } {
+    fn size(_fd: std.os.Fd) -> u64 fails { std.sys.IoError } { length }
+    ..
+}
+
+test "a long hour is read piece by piece" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all(SESSION)?
+        let sections: Vec<u8> = Vec.from_fn(3_000_000) { i => (i * 31 >> 3).to_u8() }
+        write_two(SESSION, sections)?
+        let words = told(SESSION, 700_001)?
+        assert words.len() == 8 && words[5] == "hour 0 1 manifest 3000000 ${std.hash.crc32(sections)}"
+        let last = std.path.join(SESSION, "columnar.0.1.h4j")
+        let bytes = std.sys.Fs.read(last)?
+        // The third hour loses its sum, or half of it, while it is read. It is none then.
+        let third = MAGIC.len()
+        for _ in 0..3u8 { third += FRAMING + std.bytes.load_u32_le(bytes, third + 1).to_u64() }
+        let sum = third + HEAD + std.bytes.load_u32_le(bytes, third + 1).to_u64()
+        for left in [0u64, 2] {
+            std.sys.Fs.write(last, bytes[..sum + left].to_vec())?
+            provide { StillLong(bytes.len()) } {
+                let less = told(SESSION, 700_001)?
+                assert less.len() == 7 && less[..6] == words[..6] && less[6] == "damage 1 $third"
+            }
+        }
+        // A letter of the second hour is wrong, so nothing counts from there on.
+        bytes[4_500_000] ^= 1
+        std.sys.Fs.write(last, bytes)?
+        let cut = told(SESSION, 700_001)?
+        assert cut.len() == 6 && cut[5].starts_with("damage 1 300")
+    }
+}
+
+test "segments go when they are not needed any more" {
+    provide { std.sys.MemFs, sys.places.Native } {
+        std.sys.Fs.make_dir_all(SESSION)?
+        write_two(SESSION, b"")?
+        std.sys.Fs.write(std.path.join(SESSION, "columnar.1.0.h4j"), MAGIC.to_vec())?
+        std.sys.Fs.write(std.path.join(SESSION, "columnar.01.0.h4j"), [])?
+        assert captures(SESSION)? == [0, 1]
+        let journal = Journal.open(SESSION, 0, false)
+        defer journal.close()
+        journal.start(0)?
+        for _ in 0..3u8 {
+            let _ = journal.record()?
+            journal.advance()
+        }
+        assert journal.segment() == 1
+        journal.retire(1)?
+        assert segments(SESSION)?.len() == 2
+        let _ = journal.record()?
+        let left = journal.unread_bytes()?
+        journal.advance()
+        assert journal.unread_bytes()? < left
+        assert !journal.finish(2)?
+        assert segments(SESSION)? == [SegmentName { capture: 1, segment: 0 }]
+    }
+}
+
+test "a segment that nobody told of is damage, also when nothing of it is left" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all(SESSION)?
+        JournalWriter.create(SESSION, 0, b"identity", a_capture())?.close()
+        let next = std.path.join(SESSION, "columnar.0.1.h4j")
+        for length in 0..=MAGIC.len() {
+            std.sys.Fs.write(next, MAGIC[..length].to_vec())?
+            let words = told(SESSION, 100)?
+            assert words.len() == 2 && words[1].starts_with("damage 0 ")
+        }
+    }
+}
+
+test "a segment that was named and is gone is damage" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all(SESSION)?
+        write_two(SESSION, b"")?
+        std.sys.Fs.remove(std.path.join(SESSION, "columnar.0.1.h4j"))?
+        let words = told(SESSION, 100)?
+        assert words.len() == 4 && words[2] == "next" && words[3] == "damage 1 0"
+    }
+}
+
+test "a journal of another version is refused by name" {
+    let why = refusal(b"H4JRNL02")
+    assert why == "A columnar journal of version 02; this build reads version 01 only and has no upgrader for it"
+    assert was_never_written(b"\0\0\0\0\0\0\0\0") && was_never_written(b"H4JR\0\0\0\0") && !was_never_written(MAGIC) && !was_never_written(b"H4JR\0\0\0a")
+    assert refusal(b"H4JRNLxx") == "Not a columnar journal segment" && refusal(b"H4J") == "Not a columnar journal segment" && refusal(MAGIC) == ""
+}
+
+priv fn refusal(bytes: [u8]) -> str { if (try check_magic(bytes)) is .Err(record.Invalid { why }) { why.clone() } else { "" } }
+
+test "names of segments" {
+    assert SegmentName.of("columnar.4294967295.0.h4j") == .Some(SegmentName { capture: std.u32.MAX, segment: 0 })
+    for name in ["columnar.4294967296.0.h4j", "columnar.00.0.h4j", "columnar.1.h4j", "columnar..1.h4j", "columnar.1.2.3.h4j", "columnar.1.2.h4s", "columnar.+1.2.h4j", "columnar.h4j"] { assert SegmentName.of(name).is_none() }
+}
+
+test "a damaged capture record is refused and never asks for more than it has" {
+    let out = std.bytes.Bytes.new()
+    a_capture().put([b"kept".to_vec()], mut out)
+    let bytes = out.into_vec()
+    assert Capture.read(bytes)?.controls == [b"kept".to_vec()]
+    for length in 0..bytes.len() { assert (try Capture.read(bytes[..length])) is .Err(_) }
+    for at in 0..bytes.len() {
+        let wrong = bytes.clone()
+        wrong[at] = 255
+        let _ = (try Capture.read(wrong)).is_ok()
+    }
+}
+
+/// Whether somebody writes the capture, asked by a reader that lets segments go or one that keeps them.
+priv fn is_written(folder: str, keeps: bool) -> bool needs { std.sys.Fs, sys.places.Native } fails { Failed } {
+    let journal = Journal.open(folder, 0, keeps)
+    let answer = try journal.is_producing()
+    journal.close()
+    answer?
+}
+
+test "Windows tells whether a capture is still written" {
+    provide { std.sys.Host, sys.places.Native } {
+        let folder = std.r#test.TempDir.with_prefix("journal")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let writer = JournalWriter.create(folder.path(), 0, b"identity", a_capture())?
+        let (written, kept) = (try is_written(folder.path(), false), try is_written(folder.path(), true))
+        writer.close()
+        assert written? == (std.os.target() is .Windows) && !(kept?)
+        assert !is_written(folder.path(), false)?
+        assert !is_written(std.path.join(folder.path(), "nowhere"), true)?
+    }
+}
+
+/// The names in a folder, sorted.
+priv fn names_in(folder: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let names: Vec<str> = [entry.name.clone() for entry in std.sys.Fs.list(folder)?]
+    names.sort()
+    names
+}
+
+/// The recording has everything below `through`, and may lack hours of what lies below `doubted`.
+priv fn let_go_of(folder: str, doubted: u32, through: u32) -> bool needs { std.sys.Fs, sys.places.Native } fails { Failed } {
+    let journal = Journal.open(folder, 0, false)
+    defer journal.close()
+    journal.doubt(doubted)
+    journal.finish(through)?
+}
+
+test "a segment that may hold hours of its own is set apart and never deleted" {
+    provide { std.sys.Host, sys.places.Native } {
+        let made = std.r#test.TempDir.with_prefix("apart")?
+        defer std.r#test.TempDir.close_quiet(move made)
+        let folder = made.path().clone()
+        write_two(folder, b"")?
+        let bytes = [std.sys.Fs.read(sys.files.join(folder, "columnar.0.$segment.h4j"))? for segment in 0..2u8]
+        // The recording says that it has the first one only.
+        assert let_go_of(folder, 0, 1)?
+        assert names_in(folder)? == ["columnar.0.1.h4j.kept"] && segments(folder)?.is_empty()
+        assert std.sys.Fs.read(sys.files.join(folder, "columnar.0.1.h4j.kept"))? == bytes[1]
+        // Another capture with the same number, of which the recording may lack the first hours. Nothing takes the name of what lies there.
+        write_two(folder, b"")?
+        assert let_go_of(folder, 1, 2)?
+        assert names_in(folder)? == ["columnar.0.0.h4j.kept", "columnar.0.1.h4j.kept"]
+        std.sys.Fs.write(sys.files.join(folder, "columnar.0.1.h4j"), b"another")?
+        assert let_go_of(folder, 2, 2)?
+        assert std.sys.Fs.read(sys.files.join(folder, "columnar.0.1.h4j.1.kept"))? == b"another".to_vec() && std.sys.Fs.read(sys.files.join(folder, "columnar.0.1.h4j.kept"))? == bytes[1]
+    }
+}
+
+/// What is left behind the last readable record when the second segment holds these bytes.
+priv fn left_when(bytes: [u8]) -> Behind needs { std.sys.Fs } fails { Failed, std.sys.IoError } {
+    std.sys.Fs.write(std.path.join(SESSION, "columnar.0.1.h4j"), bytes.to_vec())?
+    let journal = Journal.open(SESSION, 0, true)
+    defer journal.close()
+    journal.seek(1)
+    while journal.record()?.is_some() { journal.advance() }
+    if journal.segment() != 1 { fail wrong("the segment was read to its end") }
+    journal.behind()?
+}
+
+test "what was never finished is told from what is damaged by the records behind it" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all(SESSION)?
+        let sections: Vec<u8> = [(at * 31 % 251).to_u8() for at in 0..5_000u64]
+        write_two(SESSION, sections)?
+        let whole = std.sys.Fs.read(std.path.join(SESSION, "columnar.0.1.h4j"))?
+        // Where each record begins, and the end.
+        let places: Vec<u64> = [8]
+        while places[places.len() - 1] < whole.len() { places.push(places[places.len() - 1] + FRAMING + std.bytes.load_u32_le(whole, places[places.len() - 1] + 1).to_u64()) }
+        let .Some(hour) = places.find_index({ at => whole[at] == HOUR }) else { assert false; return }
+        let (from, to) = (places[hour], places[hour + 1])
+        assert left_when(whole[..from])? == .Nothing
+        for cut in [from + 1, from + 4, from + 5, from + 700, to - 1] { assert left_when(whole[..cut])? == .Unfinished { is_hour: true } }
+        // Its length reached the disk and its pages didn't, all of them or some.
+        let zeros: Vec<u8> = whole[..to].to_vec()
+        for at in from..to { zeros[at] = 0 }
+        assert left_when(zeros)? == .Unfinished { is_hour: true }
+        let half: Vec<u8> = whole[..to].to_vec()
+        for at in from + 1_000..from + 2_000 { half[at] = 0 }
+        assert left_when(half)? == .Unfinished { is_hour: true }
+        // The same with whole records behind it.
+        let holed: Vec<u8> = whole.clone()
+        holed[from + 100] ^= 1
+        assert left_when(holed)? == .Unread
+        // A length that names more than there is hides nothing.
+        let longer: Vec<u8> = whole.clone()
+        longer[from + 3] = 200
+        assert left_when(longer)? == .Unread
+        // A segment that nobody had begun to fill, and one that follows and has something.
+        assert left_when(whole[..3])? == .Unfinished { is_hour: false }
+        std.sys.Fs.write(std.path.join(SESSION, "columnar.0.2.h4j"), MAGIC.to_vec())?
+        assert left_when(whole[..from])? == .Nothing
+        std.sys.Fs.write(std.path.join(SESSION, "columnar.0.2.h4j"), whole.clone())?
+        assert left_when(whole[..from])? == .Unread
+    }
+}
+
+/// Counts the bytes that are read of files.
+priv layer CountRead(count: Shared<Mutex<u64>>): std.sys.Fs needs { std.sys.Fs } {
+    fn read_at(fd: std.os.Fd, at: u64, most: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        let read = Shared.with_mutex(count) { mut count => {
+            count += most
+            count
+        } }
+        // Nobody waits for a search that has read this much.
+        if read > 1_000_000_000 { fail std.sys.IoError { kind: .Other { code: 5 }, path: "read far too much" } }
+        std.sys.Fs.read_at(fd, at, most, mut into)?
+    }
+    ..
+}
+
+/// So many bytes of rows of a table, eight each, which all look like the beginning of an hour of half a megabyte.
+priv fn like_hours(length: u64) -> Vec<u8> {
+    let row: [u8; 8] = [HOUR, 0, 0, 8, 0, 0, 8, 8]
+    Vec.from_fn(length) { at => row[at % 8] }
+}
+
+test "whole records behind a damaged first hour of real size are found without summing every place that looks like one" {
+    provide { std.sys.MemFs } {
+        for has_more in [false, true] {
+            std.sys.Fs.make_dir_all(SESSION)?
+            let sections = like_hours(3_000_000)
+            let writer = JournalWriter.create(SESSION, 0, b"identity", a_capture())?
+            defer writer.close()
+            let _ = is_none(writer.next_segment()?)
+            writer.run(7, RUN_WHY, -3)?
+            writer.hour(.None, b"manifest", sections)?
+            if has_more { writer.hour(.None, b"manifest", sections)? }
+            let bytes = std.sys.Fs.read(std.path.join(SESSION, "columnar.0.1.h4j"))?
+            bytes[1_000_000] ^= 1
+            let count: Shared<Mutex<u64>> = Shared.new_mutex<u64>(0)
+            defer Shared.release_mutex(move count)
+            let left = provide { CountRead(count) } { left_when(bytes)? }
+            assert left == if has_more { Behind.Unread } else { Behind.Unfinished { is_hour: true } }
+            assert Shared.with_mutex(count) { count => count } < 20 * bytes.len()
+            std.sys.Fs.remove_tree(SESSION)?
+        }
+    }
+}

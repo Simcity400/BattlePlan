@@ -1,0 +1,112 @@
+/// Check mode: whether the hour a view shows is the hour that the file holds.
+namespace map.hour
+
+/// Reads the chosen columns once more from the file, with every row that the run has, and names what differs, or gives nothing when every cell is
+/// the same and no row is lacking. Counts the cells it compared.
+pub fn HourColumns.differences(columns: HourColumns, history: History, on: record.file.Recording, chosen: Chosen, mut cells: u64) -> Vec<str> needs { record.file.Reading, std.tasks.Tasks } {
+    let .At(moment) = columns.shown else { return ["no hour is shown"] }
+    let wanted = Wanted.nothing()
+    for at in chosen.columns { wanted.add(columns.columns[at].column) }
+    let plain = History.nothing()
+    // Recompute looks from this hour's raw inputs with the same rules as the held history.
+    plain.looks = history.looks
+    let fresh = HourColumns.of(plain, wanted)
+    fresh.begin(moment)
+    let every = fresh.choose(wanted)
+    read_columns(on, record.hour.Kept.nothing(), plain, every.columns, mut fresh)
+    let found: Vec<str> = []
+    for place in 0..fresh.tables.len() { compare_table(columns.look(history), fresh.look(plain), place, mut cells, mut found) }
+    found
+}
+
+/// The table number `place` of `fresh` with the same one of `held`.
+fn compare_table(held: Hour, fresh: Hour, place: u64, mut cells: u64, mut found: Vec<str>) {
+    let table: view TableHour = fresh.columns.tables[place]
+    let hour = fresh.columns.hour() ?? 0
+    let place_there = try held.place_of(table.table)
+    let .Some(own) = place_there.ok() ?? .None else {
+        found.push("${name_of(table.table)} was not read for hour $hour")
+        return
+    }
+    if held.columns.tables[own].standing != table.standing || held.columns.tables[own].stands_from != table.stands_from { found.push("${name_of(table.table)} stands differently at hour $hour") }
+    if !table.standing.has_values() { return }
+    if held.columns.tables[own].log_keys != table.log_keys { found.push("${name_of(table.table)} has other rows at hour $hour") }
+    // The rows of a chapter by their numbers in the run, which `fresh` has.
+    let listed: Option<Vec<u32>> = if !table.is_log && !held.columns.tables[own].is_own && held.columns.moment() is .Some(moment) && held.history.chapter_at(moment.at) is .Some(chapter) {
+        held.history.rows.listed_in(table.table, chapter, moment.at.run)
+    } else { .None }
+    let is_listed = listed is .Some(_)
+    let rows: Vec<u32> = move listed ?? []
+    if is_listed {
+        let (there, is_held) = (fresh.numbers_of(table.from), Vec.filled(fresh.numbers_of(table.from).rows(), false))
+        for row in rows { if row.to_u64() < is_held.len() { is_held[row.to_u64()] = true } }
+        for row in 0..is_held.len() {
+            if is_held[row] || there.state(row) == .Absent { continue }
+            found.push("${name_of(table.table)} lacks the row $row of its run at hour $hour")
+            break
+        }
+    }
+    for at in table.from..table.to {
+        let column = fresh.columns.columns[at].column
+        // Which rows were read says nothing while all of them were.
+        if column.field == .Read && (table.standing == .Complete || !table.truncatable) { continue }
+        let .Some(same) = held.columns.columns.find_index({ one => one.column == column }) else { continue }
+        if !held.columns.columns[same].is_read {
+            found.push("a column of ${name_of(column.table)} was not read for hour $hour")
+            continue
+        }
+        let (one, other) = (held.numbers_of(same), fresh.numbers_of(at))
+        let count = if is_listed { std.num.max(one.rows(), rows.len()) } else { std.num.max(one.rows(), other.rows()) }
+        for row in 0..count {
+            cells += 1
+            let there = if !is_listed { row } else if row < rows.len() { rows[row].to_u64() } else { std.u64.MAX }
+            // A column that the run does not declare has no rows of its own to count.
+            if one.is_undeclared() || other.is_undeclared() {
+                if one.state(row) != .Unrecorded || !(other.state(there) is .Unrecorded | .Absent) { found.push("${name_of(column.table)} declares a column at hour $hour") }
+                break
+            }
+            if !one.same(row, other, there) {
+                found.push("${name_of(column.table)} column ${field_text(column)} row $row differs at hour $hour")
+                break
+            }
+        }
+    }
+}
+
+fn field_text(column: record.file.Column) -> str {
+    match column.field {
+        .Value(field) => field_name(column.table, field)
+        .Alive => "rows"
+        .Read => "read"
+        .Slot => "slot"
+    }
+}
+
+/// The table and the field of a column of this place.
+pub fn HourColumns.name_of_column(columns: HourColumns, at: u64) -> str { "${name_of(columns.columns[at].column.table)}.${field_text(columns.columns[at].column)}" }
+
+/// A fill may fall back to the file for a whole table of a run. Check its recorded reason against the sections of that same table.
+pub fn HourColumns.check_fill(columns: HourColumns, on: record.file.Recording, history: History, chosen: Chosen, mut verified: Vec<(u32, str, i32, i32)>, mut wrong: Vec<str>) needs { record.file.Reading } {
+    let .Some(moment) = columns.moment() else { wrong.push("no hour behind the fill"); return }
+    let run = moment.at.run
+    for at in chosen.tables {
+        let table: view TableHour = columns.tables[at]
+        if table.is_log || !chosen.columns.any({ field => columns.columns[field].table == at && columns.columns[field].form == .Plane }) { continue }
+        let name = name_of(table.table)
+        let left = history.leaves(on, run, table.table) && history.unheld.any({ one => one.run == run && one.table == name && one.why.starts_with("The recording is damaged: ") })
+        if left {
+            if verified.any({ own => own.0 == run && own.1 == name }) { continue }
+            if (try on.table_damage(run, table.table)) is .Ok(.Some(span)) {
+                verified.push((run, name, span.0, span.1))
+                continue
+            }
+        }
+        wrong.push("$name of session $run read from the file at hour ${moment.at.hour} without verified damage")
+    }
+}
+
+/// The chosen ones that make `has_what_comes` say no.
+fn HourColumns.awaited(columns: HourColumns, on: record.file.Recording, history: History, chosen: Chosen) -> Vec<str> {
+    let .At(moment) = columns.shown else { return [] }
+    [columns.name_of_column(at) for at in chosen.columns if !columns.columns[at].is_read && !history.has_hole(columns.columns[at], moment.at) && !history.leaves(on, moment.at.run, columns.columns[at].column.table)]
+}

@@ -1,0 +1,297 @@
+/// The rows of the readers, field by field in the order of the structs in Rust.
+namespace parity_e11
+
+impl E11Cells for engine.events.NukeRow {
+    fn e11_cells(value: engine.events.NukeRow, mut out: str) {
+        value.country.e11_cells(mut out)
+        value.nuke_type.e11_cells(mut out)
+        value.amount_raw.e11_cells(mut out)
+        value.ready.e11_cells(mut out)
+    }
+}
+impl E11Cells for engine.events.CountryExperienceStatusRow {
+    fn e11_cells(value: engine.events.CountryExperienceStatusRow, mut out: str) {
+        value.country.e11_cells(mut out)
+        value.army_raw.e11_cells(mut out)
+        value.army_daily_raw.e11_cells(mut out)
+        value.army_daily_training_raw.e11_cells(mut out)
+        value.navy_raw.e11_cells(mut out)
+        value.navy_daily_raw.e11_cells(mut out)
+        value.navy_daily_training_raw.e11_cells(mut out)
+        value.air_raw.e11_cells(mut out)
+        value.air_daily_raw.e11_cells(mut out)
+        value.armies_for_training_raw.e11_cells(mut out)
+    }
+}
+impl E11Cells for engine.events.IncomingDiplomaticActionQueueRow {
+    fn e11_cells(value: engine.events.IncomingDiplomaticActionQueueRow, mut out: str) {
+        value.country.e11_cells(mut out)
+        value.ordinal.e11_cells(mut out)
+        value.handle.e11_cells(mut out)
+        value.status.e11_cells(mut out)
+        value.action_type.e11_cells(mut out)
+        value.actor.e11_cells(mut out)
+        value.original_actor.e11_cells(mut out)
+        value.recipient.e11_cells(mut out)
+        value.original_recipient.e11_cells(mut out)
+        value.hour.e11_cells(mut out)
+        value.last_command_hour.e11_cells(mut out)
+    }
+}
+impl E11Cells for engine.events.PeaceConferenceRow {
+    fn e11_cells(value: engine.events.PeaceConferenceRow, mut out: str) {
+        value.id.e11_cells(mut out)
+        value.ordinal.e11_cells(mut out)
+        value.current_turn.e11_cells(mut out)
+        value.finalized.e11_cells(mut out)
+    }
+}
+impl E11Cells for engine.events.DecisionStatusCounts {
+    fn e11_cells(value: engine.events.DecisionStatusCounts, mut out: str) {
+        value.taken.e11_cells(mut out)
+        value.re_enable.e11_cells(mut out)
+        value.remove.e11_cells(mut out)
+        value.timed.e11_cells(mut out)
+        value.targeted_timed.e11_cells(mut out)
+        value.targeted.e11_cells(mut out)
+    }
+}
+impl E11Cells for engine.events.DecisionRuntimeRecord {
+    fn e11_cells(value: engine.events.DecisionRuntimeRecord, mut out: str) {
+        value.pointer.e11_cells(mut out)
+        value.definition.e11_cells(mut out)
+        value.days.e11_cells(mut out)
+        value.lifecycle.e11_cells(mut out)
+        value.flags.e11_cells(mut out)
+        value.country_target.e11_cells(mut out)
+        value.numeric_target.e11_cells(mut out)
+    }
+}
+impl E11Cells for engine.events.EventScopeOperands {
+    fn e11_cells(value: engine.events.EventScopeOperands, mut out: str) {
+        value.country.e11_cells(mut out)
+        all(mut out, value.random)
+        all(mut out, value.bindings)
+        value.state.e11_cells(mut out)
+        all(mut out, value.references)
+        value.strategic_region.e11_cells(mut out)
+        value.combat_context_unrecorded.e11_cells(mut out)
+        value.target_storage_unrecorded.e11_cells(mut out)
+        value.tooltip_storage_unrecorded.e11_cells(mut out)
+    }
+}
+impl E11Cells for engine.events.PoliticsSitesOwner {
+    fn e11_cells(value: engine.events.PoliticsSitesOwner, mut out: str) {
+        value.pointer.e11_cells(mut out)
+        value.country.e11_cells(mut out)
+        value.instance.e11_cells(mut out)
+        value.politics.e11_cells(mut out)
+    }
+}
+impl E11Cells for engine.events.CountryIdentity {
+    fn e11_cells(value: engine.events.CountryIdentity, mut out: str) {
+        value.reference.e11_cells(mut out)
+        value.id.e11_cells(mut out)
+        value.instance.e11_cells(mut out)
+    }
+}
+impl E11Cells for engine.events.EventFeedSitesOperands {
+    fn e11_cells(value: engine.events.EventFeedSitesOperands, mut out: str) {
+        value.source.e11_cells(mut out)
+        value.hour.e11_cells(mut out)
+        value.actor.e11_cells(mut out)
+        value.target.e11_cells(mut out)
+    }
+}
+impl E11Cells for engine.events.ScriptEventRegistryDelayed {
+    fn e11_cells(value: engine.events.ScriptEventRegistryDelayed, mut out: str) {
+        value.pointer.e11_cells(mut out)
+        value.definition.e11_cells(mut out)
+        value.scope.e11_cells(mut out)
+        value.originator.e11_cells(mut out)
+        value.remaining.e11_cells(mut out)
+    }
+}
+impl E11Cells for engine.events.ScriptEventRegistryPending {
+    fn e11_cells(value: engine.events.ScriptEventRegistryPending, mut out: str) {
+        value.instance.e11_cells(mut out)
+        value.definition.e11_cells(mut out)
+        value.scope.e11_cells(mut out)
+        value.originator.e11_cells(mut out)
+        value.due_hour.e11_cells(mut out)
+    }
+}
+impl E11Cells for engine.events.BuildingDamageSitesSnapshot {
+    fn e11_cells(value: engine.events.BuildingDamageSitesSnapshot, mut out: str) {
+        value.building.e11_cells(mut out)
+        value.health_raw.e11_cells(mut out)
+        value.attacker.e11_cells(mut out)
+        value.attribution_failed.e11_cells(mut out)
+        value.victim.e11_cells(mut out)
+        value.state.e11_cells(mut out)
+        value.province.e11_cells(mut out)
+        value.building_type.e11_cells(mut out)
+        value.native_cause.e11_cells(mut out)
+        value.cause.e11_cells(mut out)
+        value.game_hour.e11_cells(mut out)
+    }
+}
+impl E11Cells for engine.events.MapEventSitesResistance {
+    fn e11_cells(value: engine.events.MapEventSitesResistance, mut out: str) {
+        value.province.e11_cells(mut out)
+        value.controller.e11_cells(mut out)
+        value.overlord.e11_cells(mut out)
+    }
+}
+impl E11Cells for engine.events.MapEventSitesBuilding {
+    fn e11_cells(value: engine.events.MapEventSitesBuilding, mut out: str) {
+        value.building_type.e11_cells(mut out)
+        value.province.e11_cells(mut out)
+        value.controller.e11_cells(mut out)
+    }
+}
+impl E11Cells for engine.events.NuclearStrikeSitesStrike {
+    fn e11_cells(value: engine.events.NuclearStrikeSitesStrike, mut out: str) {
+        value.launcher.e11_cells(mut out)
+        value.nuke_type.e11_cells(mut out)
+        value.province.e11_cells(mut out)
+        value.state.e11_cells(mut out)
+        value.owner.e11_cells(mut out)
+        value.controller.e11_cells(mut out)
+    }
+}
+impl E11Cells for engine.events.NuclearStrikeSitesUnit {
+    fn e11_cells(value: engine.events.NuclearStrikeSitesUnit, mut out: str) {
+        value.handle.e11_cells(mut out)
+        value.class.e11_cells(mut out)
+        value.owner.e11_cells(mut out)
+        value.strength.e11_cells(mut out)
+        value.organisation.e11_cells(mut out)
+        value.manpower.e11_cells(mut out)
+    }
+}
+impl E11Cells for engine.events.OperationOutcomeSitesRow {
+    fn e11_cells(value: engine.events.OperationOutcomeSitesRow, mut out: str) {
+        value.owner.e11_cells(mut out)
+        value.id.e11_cells(mut out)
+        value.target.e11_cells(mut out)
+        value.definition_token.e11_cells(mut out)
+        value.completion_hour.e11_cells(mut out)
+        value.terminal.e11_cells(mut out)
+        value.bonus.e11_cells(mut out)
+        value.detected.e11_cells(mut out)
+    }
+}
+impl E11Cells for engine.events.ExperienceGainSitesOwner {
+    fn e11_cells(value: engine.events.ExperienceGainSitesOwner, mut out: str) {
+        value.pointer.e11_cells(mut out)
+        value.country.e11_cells(mut out)
+    }
+}
+impl E11Cells for engine.events.PeaceSettlementTransfer {
+    fn e11_cells(value: engine.events.PeaceSettlementTransfer, mut out: str) {
+        value.state.e11_cells(mut out)
+        value.taker.e11_cells(mut out)
+        value.automatic.e11_cells(mut out)
+    }
+}
+impl E11Cells for engine.events.PeaceSettlementSubject {
+    fn e11_cells(value: engine.events.PeaceSettlementSubject, mut out: str) {
+        value.overlord.e11_cells(mut out)
+        value.subject.e11_cells(mut out)
+    }
+}
+impl E11Cells for engine.events.PeaceActionRow {
+    fn e11_cells(value: engine.events.PeaceActionRow, mut out: str) {
+        value.token.e11_cells(mut out)
+        value.taker.e11_cells(mut out)
+        value.giver.e11_cells(mut out)
+        value.negotiator.e11_cells(mut out)
+        value.status.e11_cells(mut out)
+        value.cost.e11_cells(mut out)
+        value.form.e11_cells(mut out)
+        value.state.e11_cells(mut out)
+        if value.flags is .Some(bytes) { all(mut out, bytes) } else { out.push(" -") }
+        value.country_operand.e11_cells(mut out)
+        value.puppet_auxiliary.e11_cells(mut out)
+        value.ship.e11_cells(mut out)
+        value.ratio.e11_cells(mut out)
+        if value.name_key is .Some(bytes) { all(mut out, bytes) } else { out.push(" -") }
+    }
+}
+impl E11Cells for engine.events.PowerBalanceMemberRow {
+    fn e11_cells(value: engine.events.PowerBalanceMemberRow, mut out: str) {
+        value.record.e11_cells(mut out)
+        value.ordinal.e11_cells(mut out)
+        value.country.e11_cells(mut out)
+        value.daily_raw.e11_cells(mut out)
+        value.weekly_raw.e11_cells(mut out)
+        value.daily_present.e11_cells(mut out)
+        value.weekly_present.e11_cells(mut out)
+        value.daily_flags.e11_cells(mut out)
+        value.weekly_flags.e11_cells(mut out)
+    }
+}
+impl E11Cells for engine.equipment.EquipmentEntryRow {
+    fn e11_cells(value: engine.equipment.EquipmentEntryRow, mut out: str) {
+        value.source_ordinal.e11_cells(mut out)
+        value.variant_handle.e11_cells(mut out)
+        value.amount_raw.e11_cells(mut out)
+        value.variant_pointer.e11_cells(mut out)
+    }
+}
+impl E11Cells for engine.events.CountryInputMutationsTables {
+    fn e11_cells(value: engine.events.CountryInputMutationsTables, mut out: str) {
+        value.stability.e11_cells(mut out)
+        value.stability_lines.e11_cells(mut out)
+        value.research.e11_cells(mut out)
+        value.technologies.e11_cells(mut out)
+        value.focus.e11_cells(mut out)
+        value.intel_networks.e11_cells(mut out)
+        value.projects.e11_cells(mut out)
+        value.appearance.e11_cells(mut out)
+        value.counters.e11_cells(mut out)
+        value.visibility.e11_cells(mut out)
+        value.weather.e11_cells(mut out)
+    }
+}
+
+/// Values that Rust numbers.
+impl E11Cells for engine.events.DecisionStatusContainer { fn e11_cells(value: engine.events.DecisionStatusContainer, mut out: str) { out.push(" ${std.arena.Ordinal.index(value)}") } }
+impl E11Cells for engine.events.TargetKind { fn e11_cells(value: engine.events.TargetKind, mut out: str) { out.push(" ${std.arena.Ordinal.index(value)}") } }
+impl E11Cells for engine.events.PeaceActionForm { fn e11_cells(value: engine.events.PeaceActionForm, mut out: str) { out.push(" ${std.arena.Ordinal.index(value)}") } }
+impl E11Cells for engine.events.EventFeedSitesSource { fn e11_cells(value: engine.events.EventFeedSitesSource, mut out: str) { out.push(" ${std.arena.Ordinal.index(value)}") } }
+impl E11Cells for engine.events.EquipmentDestructionDisposition { fn e11_cells(value: engine.events.EquipmentDestructionDisposition, mut out: str) { out.push(" ${std.arena.Ordinal.index(value)}") } }
+impl E11Cells for game.values.building_damage.Cause { fn e11_cells(value: game.values.building_damage.Cause, mut out: str) { out.push(" ${std.arena.Ordinal.index(value)}") } }
+impl E11Cells for game.values.equipment_destruction.Cause { fn e11_cells(value: game.values.equipment_destruction.Cause, mut out: str) { out.push(" ${std.arena.Ordinal.index(value)}") } }
+impl E11Cells for engine.events.DeletionContext {
+    fn e11_cells(value: engine.events.DeletionContext, mut out: str) {
+        match value {
+            .Ignore => out.push(" ignore")
+            .Queue => out.push(" queue")
+            .Loss(cause) => {
+                out.push(" loss")
+                cause.e11_cells(mut out)
+            }
+            .Transfer(to) => {
+                out.push(" transfer")
+                to.e11_cells(mut out)
+            }
+        }
+    }
+}
+impl E11Cells for engine.events.QueuedContext {
+    fn e11_cells(value: engine.events.QueuedContext, mut out: str) {
+        match value {
+            .Ignore => out.push(" ignore")
+            .Loss(cause) => {
+                out.push(" loss")
+                cause.e11_cells(mut out)
+            }
+            .Transfer(to) => {
+                out.push(" transfer")
+                to.e11_cells(mut out)
+            }
+        }
+    }
+}

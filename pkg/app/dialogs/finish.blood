@@ -1,0 +1,84 @@
+/// What the export dialog shows once the export runs: the last picture of the preview, and beside it what is made, what became of it and what can be done with the file.
+namespace app.dialogs
+
+const FAILED: str = "Export Failed"
+const SHOW_IN_FOLDER: str = "Show In Folder"
+
+fn ExportHeld.finish_pane(mut e: ExportHeld, mut m: app.menus.Menu, fm: Form, width: f32, height: f32) needs { draw.text.Measure } {
+    let c = m.kit.c.clone()
+    let pads = c.export_preview_pad + c.export_preview_pad
+    m.boxed(ui.flex.Style { align: .Stretch, ..ui.flex.high(height) }) { mut m =>
+        e.still(mut m, fm, (width - c.export_result_width - c.control_stroke).max(1.0) - pads, height - pads)
+        hair(mut m, false)
+        m.boxed(ui.flex.Style { width: .Px(c.export_result_width), padding: ui.flex.sides(c.export_preview_pad, c.export_preview_pad), justify: .Middle, ..ui.flex.column(c.export_group_gap) }) { mut m =>
+            m.boxed(ui.flex.row(c.popover_gap)) { mut m =>
+                match fm.state() {
+                    .Done { .. } => result_title(mut m, "Exported", .Some((.Check, c.positive_ink)))
+                    .Failed { .. } => result_title(mut m, FAILED, .Some((.Alert, c.negative_ink)))
+                    .Cancelled { .. } => result_title(mut m, "Export Cancelled", .None)
+                    _ => {
+                        if fm.app.export().is_running() { spinner(mut m) }
+                        result_title(mut m, app.bars.EXPORTING, .None)
+                    }
+                }
+            }
+            fm.facts(mut m)
+            match fm.state() {
+                .Done { warnings, .. } => e.done(mut m, warnings)
+                .Failed { partial, .. } => m.wrapped(if partial.is_some() { "The export stopped early. You can save the part that finished, change the settings or try again." } else { "No file was saved. Details says why. Your settings are kept, so you can change them or try again." }, .Body, c.overlay_quiet_ink)
+                .Cancelled { .. } => m.wrapped("No file was saved. Your settings are kept.", .Body, c.overlay_quiet_ink)
+                _ => {}
+            }
+        }
+    }
+}
+priv fn result_title(mut m: app.menus.Menu, title: str, sign: Option<(draw.icons.Icon, draw.style.ColourRole)>) needs { draw.text.Measure } {
+    if sign is .Some(own) { m.icon(own.0, m.kit.menu.icon, own.1) }
+    m.text(title, m.kit.c.heading_font, m.kit.c.overlay_ink)
+}
+
+/// What is said of the file, or of what is made: a line for each.
+priv fn Form.facts(fm: Form, mut m: app.menus.Menu) needs { draw.text.Measure } {
+    let config = fm.job.config
+    let all: Vec<(str, str)> = []
+    let size = fm.job.size()
+    if fm.state() is .Done { output, bytes, size: made, .. } {
+        if output.name() is .Some(name) { all.push(("File", name.to_owned())) }
+        if bytes is .Some(count) { all.push(("File Size", settings.export.megabytes_estimate(count.to_f64() / app.film.MB))) }
+        if made is .Some(own) { size = own }
+    }
+    let format: str = match config.output {
+        .Video => "MP4 Video"
+        .Loop(kind) => kind.label()
+        .Picture => "PNG Picture"
+    }
+    all.push((FORMAT.clone(), format))
+    all.push((FRAME_SIZE.clone(), size_text(size)))
+    if config.output.is_moving() {
+        if fm.film.length is .Some(length) { all.push((LENGTH.clone(), settings.export.clock(length.seconds))) }
+        all.push(("Dates", value.date.format_date_range(config.from, config.to)))
+    } else { all.push(("Dates", value.date.format_date_time(config.first_hour()))) }
+    group(mut m, .None) { mut m =>
+        for at in 0..all.len() {
+            if at > 0 { hair(mut m, true) }
+            row(mut m, export_key("fact").child(at), all[at].0) { mut m =>
+                m.boxed(app.menus.grow(ui.flex.Style { justify: .End, ..ui.flex.row(0.0) }), { mut m => m.lines(all[at].1, .BodyStrong, m.kit.c.overlay_ink, .Wrapped(1), m.kit.c.overlay_ink) })
+            }
+        }
+    }
+}
+/// What can be done with the file, and what went wrong on the way.
+priv fn ExportHeld.done(mut e: ExportHeld, mut m: app.menus.Menu, warnings: Vec<str>) needs { draw.text.Measure } {
+    let gap = m.kit.c.button_gap
+    m.boxed(ui.flex.Style { wraps: true, gap_y: gap, ..ui.flex.row(gap) }) { mut m =>
+        e.press(mut m, "open", .Primary, "Open", .Tell(.OpenFile))
+        e.acts.on(m.button(export_key("copy"), app.menus.Button { label: "Copy File", size: .Regular, icon: .Some(.Copy) }), .Tell(.CopyFile))
+        m.tip(export_key("copy"), app.menus.Tip { text: "Paste it into Discord, a folder or an email" })
+        e.acts.on(m.button(export_key("reveal"), app.menus.Button { label: SHOW_IN_FOLDER, size: .Regular, icon: .Some(.Folder) }), .Tell(.Reveal))
+    }
+    if warnings.is_empty() { return }
+    let key = export_key("warnings")
+    let status = ui.controls.Status { tone: .Warning, title: "Exported With Warnings", quantity: .Some("${warnings.len()}"), details: .Some(std.text.join(warnings, "\n")) }
+    m.status(key, status, false)
+    if app.bars.FailureDetail.of(status) is .Some(detail) { e.acts.on(ui.controls.toggle_key(key), .Details(detail)) }
+}

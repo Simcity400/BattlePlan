@@ -1,0 +1,322 @@
+/// The game's books of losses: the equipment that each group of orders lost by month, how many divisions a country has, and what was lent.
+namespace oracle.rest.combat_log
+
+/// The kind of what was won back from the enemy; the kinds before it are the reasons of losses. Then the kinds of a lend-lease.
+priv const RECOVERED: u8 = 4
+priv const DELIVERED: u8 = 0
+priv const SUNK: u8 = 1
+
+/// Six groups, each under the name of a table.
+pub fn compare(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) {
+    let _ = report.attempt_table(.CombatLogEquipment) { mut report => try compare_equipment(captured, save, mut report) }
+    let _ = report.attempt_table(.CombatLogGroups) { mut report => try compare_retained(captured, save.combat_log, mut report) }
+    let _ = report.attempt_table(.CombatLogObservers) { mut report => try compare_observers(captured, save, mut report) }
+    let _ = report.attempt_table(.CombatLogState) { mut report => try check_state(captured, mut report) }
+    let _ = report.attempt_table(.DivisionCensus) { mut report => try compare_census(captured, save, mut report) }
+    let _ = report.attempt_table(.LendLeaseEquipment) { mut report => try compare_lend_lease(captured, save.economy, mut report) }
+}
+
+priv fn check_state(captured: oracle.Captured, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.economy.CombatLogStateRow> = captured.frame.complete()?
+    if rows.len() != 1 || rows[0].prune_observed > 1 { fail oracle.invalid("CombatLogState is not one row with a 0/1 flag") }
+    report.compared("CombatLogState", 0)
+    report.limitation("the local playing country has no proven save field, and prune observation is recorder state; the header's `player` is not shown to be written from it", "CombatLogState")
+}
+
+/// One amount of a book. `country` is the place of its tag among all tags, so that these numbers rise as the tags do.
+@derive(Copy, Eq, Ord)
+priv struct Key { country: u32, group: u32, kind: u8, month: u16, variant: u32 }
+@derive(Copy)
+priv struct Amount { date: i32, amount_raw: i64 }
+/// All tags of both sides, rising.
+priv struct Tags { all: Vec<Vec<u8>> }
+priv fn Tags.of(countries: oracle.Countries, saved: content.save.combat_log.Pack) -> Tags {
+    let known: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    for row in countries.rows { let _ = known.insert(row.tag.clone()) }
+    for country in saved.countries { let _ = known.insert(country.tag.clone()) }
+    Tags { all: known.to_vec_cloned() }
+}
+priv fn Tags.place(tags: Tags, tag: [u8]) -> u32 { tags.all.view_of().partition_point({ own => std.bytes.cmp(own, tag) == .Less }).to_u32() }
+priv fn Tags.label(tags: Tags, key: Key) -> str { "${oracle.text_of(tags.all[key.country.to_u64()])}.combat_log[group ${key.group}][kind ${key.kind}][month ${key.month}][variant ${key.variant}]" }
+
+/// What the save has: the amounts, the groups with a book, and the months that leave out amounts of nothing, with the date of each.
+priv struct Books { amounts: std.BTreeMap<Key, Amount>, groups: std.BTreeSet<(u32, u32)>, omits_zero: std.BTreeMap<Key, i32> }
+/// `read` are the countries whose books were read in this hour; nothing when all were.
+priv fn books_of(saved: content.save.combat_log.Pack, tags: Tags, read: Option<std.BTreeSet<u32>>) -> Books fails { record.Invalid } {
+    let books = Books { amounts: std.BTreeMap.new(), groups: std.BTreeSet.new(), omits_zero: std.BTreeMap.new() }
+    for country in saved.countries {
+        let place = tags.place(country.tag)
+        let is_read = if oracle.there(read) is .Some(own) { own.contains(place) } else { true }
+        for group in country.groups {
+            if group.group.to_u32() != game.values.native.orders_group.REFERENCE_TYPE { fail oracle.invalid("saved combat log group is not an orders group") }
+            let id = (group.group >> 32).to_u32()
+            let _ = books.groups.insert((place, id))
+            if !is_read { continue }
+            for month in group.losses {
+                if month.reason < 0 || month.reason >= RECOVERED.to_i32() { fail oracle.invalid("saved combat log loss reason outside 0 to 3") }
+                books.add(place, id, month.reason.to_u8(), month)?
+            }
+            for month in group.recovered { books.add(place, id, RECOVERED, month)? }
+        }
+    }
+    books
+}
+priv fn Books.add(mut books: Books, country: u32, group: u32, kind: u8, month: content.save.combat_log.Month) fails { record.Invalid } {
+    let bucket = game.time.month_bucket(month.date)
+    if bucket < 0 || bucket > std.u16.MAX.to_i32() { fail oracle.invalid("saved combat log month outside the recorded range") }
+    let key = Key { country, group, kind, month: bucket.to_u16(), variant: 0 }
+    if month.pool.allow_zero_entries != .Some(true) { books.omits_zero.insert(key, month.date) }
+    for entry in month.pool.equipment {
+        if entry.variant.to_u32() != game.values.native.equipment_variant.REFERENCE_TYPE { fail oracle.invalid("saved combat log pool names a non-variant") }
+        let own = Key { variant: (entry.variant >> 32).to_u32(), ..key }
+        if books.amounts.contains(own) { fail oracle.invalid("saved combat log repeats a variant within one group, kind and month") }
+        books.amounts.insert(own, Amount { date: month.date, amount_raw: entry.amount.raw })
+    }
+}
+
+priv fn compare_equipment(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let countries = captured.required_countries()?
+    let is_full = report.full_refresh()
+    let slices = captured.slices()?
+    let tags = Tags.of(countries, save.combat_log)
+    let read: std.BTreeSet<u32> = std.BTreeSet.new()
+    for owner in slices.owners_read_in(.CombatLogEquipment, captured.frame.hour) { let _ = read.insert(tags.place(countries.required_tag(owner)?.view_of())) }
+    let rows: Vec<record.tables.domains.economy.CombatLogEquipmentRow> = captured.frame.complete()?
+    let left: std.BTreeMap<Key, Amount> = std.BTreeMap.new()
+    let carried: u64 = 0
+    // The table rises by country, so its country is looked up once for all rows of it.
+    for group in oracle.runs(rows.len(), { at => rows[at].country.to_u64() }) {
+        let number = rows[group.from].country
+        let place = tags.place(countries.required_tag(number)?.view_of())
+        if !is_full && slices.read_hour(.CombatLogEquipment, number) != .Some(captured.frame.hour) {
+            carried += group.len()
+            continue
+        }
+        let _ = read.insert(place)
+        for at in group.from..group.to {
+            let row = rows[at]
+            let key = Key { country: place, group: row.group, kind: row.kind, month: row.month, variant: row.variant }
+            if left.contains(key) { fail oracle.invalid("duplicate resolved combat log row") }
+            left.insert(key, Amount { date: row.date, amount_raw: row.amount_raw })
+        }
+    }
+    let known: Option<std.BTreeSet<u32>> = if is_full { .None } else { .Some(read) }
+    let books = books_of(save.combat_log, tags, known)?
+    let count = compare_amounts(books, tags, mut left, mut report)
+    report.compared("CombatLogEquipment", count)
+    let (zeros, deleted) = compare_left(books, tags, left, save.naval_history, mut report)
+    note_equipment(zeros, deleted, carried, is_full, mut report)
+}
+/// Answers how many were there. What has a partner is taken out of `left`.
+priv fn compare_amounts(books: Books, tags: Tags, mut left: std.BTreeMap<Key, Amount>, mut report: oracle.Report) -> u64 {
+    let count: u64 = 0
+    books.amounts.for_each { key, saved =>
+        let known = left.remove(key)
+        if known is .Some(own) {
+            count += 1
+            report.equal({ => "${tags.label(key)}.date" }, own.date, saved.date)
+            report.equal({ => "${tags.label(key)}.amount_raw" }, own.amount_raw, saved.amount_raw)
+        } else { report.difference(tags.label(key), "absent", "saved amount present") }
+    }
+    count
+}
+/// The recorded amounts that the save doesn't have. Answers how many of them are nothing, and how many groups are gone.
+priv fn compare_left(books: Books, tags: Tags, left: std.BTreeMap<Key, Amount>, history: content.save.naval_history.Pack, mut report: oracle.Report) -> (u64, u64) {
+    let zeros: u64 = 0
+    let deleted: std.BTreeSet<(u32, u32)> = std.BTreeSet.new()
+    let groups: std.BTreeSet<u64> = std.BTreeSet.new()
+    if left.len() != 0 && oracle.there(history.theatre_countries) is .Some(countries) {
+        countries.for_each { _, country => for theatre in country.land { for group in theatre.definitions { let _ = groups.insert(group.id) } } }
+    }
+    left.for_each { key, own =>
+        if !books.groups.contains((key.country, key.group)) {
+            if history.theatre_countries.is_none() { report.difference(tags.label(key), "present", "combat log absent; missing theatre definitions cannot confirm deletion") } else if groups.contains(oracle.handle(game.values.native.orders_group.REFERENCE_TYPE, key.group)) {
+                report.difference(tags.label(key), "present", "combat log absent for existing orders group")
+            } else { let _ = deleted.insert((key.country, key.group)) }
+        } else if own.amount_raw == 0 && books.omits_zero.get_cloned(Key { variant: 0, ..key }) == .Some(own.date) { zeros += 1 } else { report.difference(tags.label(key), "present", "absent") }
+    }
+    (zeros, deleted.len())
+}
+priv fn note_equipment(zeros: u64, deleted: u64, carried: u64, is_full: bool, mut report: oracle.Report) {
+    if zeros != 0 { report.limitation("the pool serializer omits zero amounts unless allow_zero_entries is set; a recorded zero amount of a saved month entry is accepted as omitted", "CombatLogEquipment: $zeros zero rows") }
+    if deleted != 0 {
+        report.limitation(
+            "a recorded group log absent from both combat_log and all saved orders-group definitions is treated as final rows the daily prune deleted; this assumes every live orders group is listed under a land theatre's definitions, whose completeness is unproven",
+            "CombatLogEquipment: $deleted deleted group logs"
+        )
+    }
+    if carried != 0 { report.limitation("sliced by country: rows of countries not read at the compared hour are carried and not compared", "CombatLogEquipment: $carried carried rows") }
+    if !is_full { report.limitation("outside a full refresh the comparison covers every saved equipment month for countries with a current read", "CombatLogEquipment") }
+    report.limitation("combat log country tags compare resolved identity and cannot certify equivalent raw country-link aliases", "CombatLogEquipment")
+}
+
+/// How many divisions of a country are in an army, how many are in none, and how many of the latter are in an army that the save leaves out.
+@derive(Copy)
+priv struct Census { grouped: u32, ungrouped: u32, qualified: u32 }
+priv fn compare_census(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let countries = captured.required_countries()?
+    report.record_country_emissions(save)
+    let rows: Vec<record.tables.domains.land.DivisionCensusRow> = captured.frame.complete()?
+    let left: std.BTreeMap<Vec<u8>, Census> = std.BTreeMap.new()
+    for row in rows {
+        let tag = countries.required_tag(row.country)?
+        let known = left.remove(tag) ?? Census { grouped: 0, ungrouped: 0, qualified: 0 }
+        let grouped = known.grouped.checked_add(row.grouped) catch { std.Overflow {} => fail oracle.invalid("division grouped count overflow") }
+        let ungrouped = known.ungrouped.checked_add(row.ungrouped) catch { std.Overflow {} => fail oracle.invalid("division ungrouped count overflow") }
+        left.insert(tag.to_owned(), Census { grouped, ungrouped, qualified: 0 })
+    }
+    let omitted: std.BTreeSet<u64> = std.BTreeSet.new()
+    let _ = report.attempt("DivisionCensus omitted-group qualification") { _ => try find_omitted(captured, save, mut omitted) }
+    let expected = saved_census(save, omitted)?
+    let reserved: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    if oracle.there(save.country_emissions) is .Some(emissions) { for emission in emissions.view_of() { if emission.identity.actual == .Reserved { let _ = reserved.insert(emission.identity.tag.clone()) } } }
+    let compared: u64 = 0
+    expected.for_each { tag, own =>
+        if reserved.contains(tag) { report.failed_comparisons.insert("reserved country ${oracle.text_of(tag)} DivisionCensus", "admitted reserved country division totals have no canonical capture") } else {
+            let label = "${oracle.text_of(tag)}.division_census"
+            let known = left.remove(tag)
+            if known is .Some(recorded) {
+                compare_counts(recorded, own, label, mut report)
+                compared += 1
+            } else { report.difference(label, "absent country row", "saved country present") }
+        }
+    }
+    left.for_each { tag, _ => report.difference("${oracle.text_of(tag)}.division_census", "recorded country present", "absent saved country") }
+    report.compared("DivisionCensus", compared)
+    report.limitation(
+        "the army save writer omits the parent reference; the formation save writer saves member.unit instead. Only certified unsaved slot-zero regular-group members qualify that inference; any other missing membership remains a difference",
+        "DivisionCensus: total, grouped and ungrouped counts compared through saved army member vectors; only the named certified omitted members qualify the inferred split"
+    )
+}
+priv fn find_omitted(captured: oracle.Captured, save: content.save.Save, mut omitted: std.BTreeSet<u64>) fails { record.Invalid } { omitted = oracle.rest.naval_history.omitted_regular_group_units(captured, save.naval_history, save.country_emissions)? }
+priv fn compare_counts(recorded: Census, saved: Census, label: str, mut report: oracle.Report) {
+    let (total, expected) = (recorded.grouped.to_u64() + recorded.ungrouped.to_u64(), saved.grouped.to_u64() + saved.ungrouped.to_u64())
+    report.equal({ => "$label.total" }, total, expected)
+    if recorded.grouped >= saved.qualified { report.equal({ => "$label.grouped" }, recorded.grouped - saved.qualified, saved.grouped) } else {
+        report.difference("$label.grouped", recorded.grouped, "at least ${saved.qualified} certified omitted-group members")
+    }
+    report.equal({ => "$label.ungrouped" }, recorded.ungrouped, saved.ungrouped - saved.qualified)
+    if saved.qualified != 0 {
+        report.limitation(
+            "certified omitted slot-zero regular groups have no serialized parent membership; only their reciprocally joined saved divisions are excluded from the inferred grouping split, while totals and all remaining memberships stay exact",
+            "$label: ${saved.qualified} certified omitted-group members"
+        )
+    }
+}
+/// A division counts for the country that it was lent to.
+priv fn saved_census(save: content.save.Save, omitted: std.BTreeSet<u64>) -> std.BTreeMap<Vec<u8>, Census> fails { record.Invalid } {
+    let members: std.BTreeSet<u64> = std.BTreeSet.new()
+    if oracle.there(save.naval_history.theatre_countries) is .Some(countries) {
+        countries.for_each { _, country =>
+            for theatre in country.land {
+                for group in theatre.definitions {
+                    if group.is_army_group { continue }
+                    for member in group.members { if save.divisions.contains(member) && !members.insert(member) { fail oracle.invalid("saved division belongs to multiple orders groups") } }
+                }
+            }
+        }
+    }
+    let census: std.BTreeMap<Vec<u8>, Census> = std.BTreeMap.new()
+    save.countries.for_each { tag, _ => census.insert(tag.clone(), Census { grouped: 0, ungrouped: 0, qualified: 0 }) }
+    save.divisions.for_each { id, division =>
+        let owner: Vec<u8> = division.expeditionary_owner.clone() ?? division.roster_owner.clone()
+        let known = census.remove(owner)
+        let .Some(own) = known else { fail oracle.invalid("division census names an absent saved country") }
+        let is_grouped = members.contains(id)
+        let is_omitted = !is_grouped && omitted.contains(id)
+        census.insert(owner, Census { grouped: own.grouped + (if is_grouped { 1 } else { 0 }), ungrouped: own.ungrouped + (if is_grouped { 0 } else { 1 }), qualified: own.qualified + (if is_omitted { 1 } else { 0 }) })
+    }
+    census
+}
+
+/// What one country lent another: the exchange, whether it arrived or was sunk, and the design.
+@derive(Eq, Ord)
+priv struct Lent { giver: Vec<u8>, exchange: u32, kind: u8, variant: u32 }
+priv fn Lent.label(lent: Lent) -> str { "${oracle.text_of(lent.giver)}.lend_lease[${lent.exchange}][kind ${lent.kind}][variant ${lent.variant}]" }
+priv struct Received { receiver: Vec<u8>, amount_raw: i64 }
+priv fn compare_lend_lease(captured: oracle.Captured, saved: content.save.economy.Pack, mut report: oracle.Report) fails { record.Invalid } {
+    let countries = captured.required_countries()?
+    let rows: Vec<record.tables.domains.economy.LendLeaseEquipmentRow> = captured.frame.complete()?
+    let left: std.BTreeMap<Lent, Received> = std.BTreeMap.new()
+    for row in rows {
+        let giver = countries.required_tag(row.giver)?.to_owned()
+        let receiver = countries.required_tag(row.receiver)?.to_owned()
+        let key = Lent { giver, exchange: row.exchange, kind: row.kind, variant: row.variant }
+        if left.contains(key) { fail oracle.invalid("duplicate resolved lend-lease row") }
+        left.insert(key, Received { receiver, amount_raw: row.amount_raw })
+    }
+    let (count, zeros) = (0u64, 0u64)
+    let omits_zero: std.BTreeSet<(Vec<u8>, u32, u8)> = std.BTreeSet.new()
+    let receivers: std.BTreeMap<(Vec<u8>, u32), Vec<u8>> = std.BTreeMap.new()
+    saved.countries.for_each { tag, country =>
+        if report.is_canonical(tag) && oracle.there(country.lend_lease) is .Some(exchanges) {
+            for exchange in exchanges.view_of() {
+                let id = (exchange.id >> 32).to_u32()
+                receivers.insert((tag.clone(), id), exchange.receiver.clone())
+                for kind in [DELIVERED, SUNK] {
+                    let pool: view content.save.production.Pool = if kind == DELIVERED { exchange.delivered } else { exchange.sunk }
+                    if pool.allow_zero_entries != .Some(true) { let _ = omits_zero.insert((tag.clone(), id, kind)) }
+                    let own = compare_pool(Lent { giver: tag.clone(), exchange: id, kind, variant: 0 }, exchange.receiver, pool, mut left, mut report)?
+                    count += own
+                }
+            }
+        }
+    }
+    left.for_each { key, own =>
+        if own.amount_raw == 0 && omits_zero.contains((key.giver.clone(), key.exchange, key.kind)) {
+            if receivers.get_view((key.giver.clone(), key.exchange)) is .Some(receiver) && receiver != own.receiver { report.difference("${key.label()}.receiver", oracle.text_of(own.receiver), oracle.shown(receiver)) }
+            zeros += 1
+        } else { report.difference(key.label(), "present", "absent") }
+    }
+    report.compared("LendLeaseEquipment", count)
+    if zeros != 0 { report.limitation("the pool serializer omits zero amounts unless allow_zero_entries is set", "LendLeaseEquipment: $zeros zero rows") }
+}
+/// Answers how many were there. `about` names the exchange and the kind.
+priv fn compare_pool(about: Lent, receiver: Vec<u8>, pool: content.save.production.Pool, mut left: std.BTreeMap<Lent, Received>, mut report: oracle.Report) -> u64 fails { record.Invalid } {
+    let count: u64 = 0
+    for entry in pool.equipment {
+        if entry.variant.to_u32() != game.values.native.equipment_variant.REFERENCE_TYPE { fail oracle.invalid("saved lend-lease pool names a non-variant") }
+        let key = Lent { giver: about.giver.clone(), exchange: about.exchange, kind: about.kind, variant: (entry.variant >> 32).to_u32() }
+        let known = left.remove(key)
+        let .Some(own) = known else {
+            report.difference(key.label(), "absent", "saved amount present")
+            continue
+        }
+        if own.receiver != receiver { report.difference("${key.label()}.receiver", oracle.text_of(own.receiver), oracle.text_of(receiver)) }
+        report.equal({ => "${key.label()}.amount_raw" }, own.amount_raw, entry.amount.raw)
+        count += 1
+    }
+    count
+}
+
+priv fn month(date: i32, amount: i64) -> content.save.combat_log.Month {
+    let variant = oracle.handle(game.values.native.equipment_variant.REFERENCE_TYPE, 9)
+    content.save.combat_log.Month { reason: 1, date, pool: content.save.production.Pool { equipment: [content.save.production.Equipment { variant, amount: content.parser.Decimal { raw: amount, fractional_digits: 0, lexeme: [] } }], allow_zero_entries: .None } }
+}
+priv fn book(group: u32, losses: [content.save.combat_log.Month]) -> content.save.combat_log.Pack {
+    let log = content.save.combat_log.GroupLog { group: oracle.handle(game.values.native.orders_group.REFERENCE_TYPE, group), losses: losses.to_vec(), recovered: [], enemy: [], manpower: [], templates: [], battles: [] }
+    content.save.combat_log.Pack { countries: [content.save.combat_log.CountryLog { tag: b"GER".to_vec(), groups: [log] }], battles: [] }
+}
+test "amounts are held against the save, and zeros may be left out" {
+    let saved = book(5, [month(60_827_994, 700)])
+    let tags = Tags.of(oracle.Countries.of([(3, "GER"), (4, "ITA")]), saved)
+    let books = books_of(saved, tags, .None)?
+    let bucket = game.time.month_bucket(60_827_994).to_u16()
+    let (left, report): (std.BTreeMap<Key, Amount>, oracle.Report) = (std.BTreeMap.new(), oracle.Report.new(.None))
+    let key = Key { country: 0, group: 5, kind: 1, month: bucket, variant: 9 }
+    left.insert(key, Amount { date: 60_827_994, amount_raw: 701 })
+    left.insert(Key { variant: 10, ..key }, Amount { date: 60_827_994, amount_raw: 0 })
+    left.insert(Key { group: 6, ..key }, Amount { date: 60_827_994, amount_raw: 1 })
+    let there = compare_amounts(books, tags, mut left, mut report)
+    assert there == 1 && report.differences == ["GER.combat_log[group 5][kind 1][month $bucket][variant 9].amount_raw: replay 701, save 700"]
+    let history = content.save.naval_history.Pack { theatre_countries: .Some(std.BTreeMap.new()), ..content.save.naval_history.Pack.default() }
+    let gone = compare_left(books, tags, left, history, mut report)
+    assert gone == (1, 1) && report.differences.len() == 1
+}
+test "divisions in omitted armies are counted apart" {
+    let report = oracle.Report.new(.None)
+    compare_counts(Census { grouped: 5, ungrouped: 1, qualified: 0 }, Census { grouped: 3, ungrouped: 3, qualified: 2 }, "GER", mut report)
+    assert report.differences.is_empty() && report.limitations.len() == 1
+    compare_counts(Census { grouped: 1, ungrouped: 5, qualified: 0 }, Census { grouped: 3, ungrouped: 3, qualified: 2 }, "GER", mut report)
+    assert report.differences == ["GER.grouped: replay 1, save \"at least 2 certified omitted-group members\"", "GER.ungrouped: replay 5, save 1"]
+}

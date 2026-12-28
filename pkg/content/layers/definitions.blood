@@ -1,0 +1,171 @@
+/// The index keeps spellings, declaration order and a digest of what each definition says. It never keeps
+/// the text itself. Duplicate declarations count in their own order, even across an unrelated insertion.
+namespace content.layers
+
+@derive(Default, Eq, content.kept.Keep)
+struct Definitions { keys: Vec<str>, marks: Vec<u64> }
+
+fn Definitions.add(mut own: Definitions, name: str, mark: u64) {
+    if name.is_empty() { return }
+    own.keys.push(name.clone())
+    own.marks.push(mark)
+}
+fn text_mark(text: str) -> u64 { std.hash.xxh64(text, 0) }
+
+/// Returns the names whose declarations were added, lost or changed. A form 4 index has no marks:
+/// for those files we can only give the old answer.
+fn Definitions.changed(before: Definitions, after: Definitions) -> Vec<str> {
+    let was = before.by_key()
+    let now = after.by_key()
+    let changed: Vec<str> = []
+    for (name, marks) in move was.into_entries() {
+        if now.remove(name) != .Some(marks) { changed.push(name) }
+    }
+    for (name, _) in move now.into_entries() { changed.push(name) }
+    changed
+}
+priv fn Definitions.by_key(own: Definitions) -> Map<str, Vec<u64>> {
+    let out: Map<str, Vec<u64>> = Map.new()
+    for at in 0..own.keys.len() {
+        let name: view str = own.keys[at]
+        let marks: Vec<u64> = out.remove(name) ?? []
+        if at < own.marks.len() { marks.push(own.marks[at]) }
+        out.insert(name.to_owned(), marks)
+    }
+    out
+}
+
+/// A definition can be a top-level entry, an entry within a database or category, or a block named
+/// by a field of its own. In the last case the repeated word (e.g. country_event) is no name.
+@derive(Copy, Eq)
+priv enum Naming { List, Key, Children, Ideas, Focus, Id, Name, Alias, Mixed }
+priv fn naming_in(path: [u8]) -> Naming {
+    if below(path, "common/ideas") { return .Ideas }
+    if below(path, "common/national_focus") || below(path, "common/continuous_focus") { return .Focus }
+    if below(path, "common/autonomous_states") || below(path, "common/technology_sharing") || below(path, "events") || below(path, "history/states") || below(path, "map/strategicregions") { return .Id }
+    if below(path, "common/scripted_localisation") || below(path, "map/adjacency_rules.txt") { return .Name }
+    if below(path, "common/decisions") && !below(path, "common/decisions/categories") { return .Children }
+    for folder in [
+        "common/state_category", "common/raids", "common/intelligence_agency_upgrades", "common/on_actions"
+        "common/characters", "common/technologies", "common/abilities", "common/unit_medals"
+        "common/terrain", "common/buildings", "common/resources", "common/ideologies"
+    ] { if below(path, folder) { return .Children } }
+    for folder in [
+        "common/unit_tags", "common/unit_leader", "common/country_leader", "common/units"
+        "common/idea_tags", "common/wargoals", "common/technology_tags", "common/opinion_modifiers"
+    ] { if below(path, folder) { return .Mixed } }
+    .Key
+}
+/// A block on the way to a definition, or the definition itself. Its scope includes the enclosing keys:
+/// moving an idea or decision to another category changes it, moving a neighbour does not.
+priv struct BlockName {
+    word: str
+    from: u64
+    scope: u64
+    naming: Naming
+    names: Vec<str> = []
+}
+priv fn child_naming(parent: Naming, key: str) -> Naming {
+    match parent {
+        .Children => .Key
+        .Ideas => .Children
+        .Focus => .Id
+        // The one that asks for the word: a game has a million blocks, and small letters are a copy.
+        .Mixed => match std.text.ascii_lower_str(key) {
+            "leader_traits" | "traits" | "sub_units" | "equipments" | "upgrades" | "equipment_modules" | "module_categories" | "unit_categories" | "opinion_modifiers" | "wargoal_types" | "idea_categories" | "technology_folders" | "technology_tags" | "intelligence_agency_upgrades" => .Key
+            _ => .Alias
+        }
+        _ => .Alias
+    }
+}
+priv fn by_field(kind: Naming, key: [u8]) -> bool {
+    if kind == .Id && content.parser.same_word(key, "id") { return true }
+    if kind == .Name && content.parser.same_word(key, "name") { return true }
+    content.parser.same_word(key, "token") || content.parser.same_word(key, "alias") || content.parser.same_word(key, "idea_token")
+}
+priv fn complete(move block: BlockName, bytes: [u8], mut out: Definitions) {
+    if block.names.is_empty() { return }
+    let mark = std.hash.xxh64(bytes[block.from..], block.scope)
+    for name in block.names { out.add(name, mark) }
+}
+
+/// The game's lexer removes comments and white space and keeps quoted text intact. Frame the tokens
+/// so a single word, a quoted word and two shorter words can never give the same bytes. Walk with an
+/// explicit stack: a mod can have any depth, and a missing closing brace closes at the end of the file.
+fn script_definitions(path: [u8], bytes: [u8]) -> Definitions {
+    let lower = content.parser.lower(path)
+    if lower == b"map/default.map" { return map_roles(bytes) }
+    if lower == std.bytes.of_str("map/definition.csv") {
+        let provinces = Definitions.default()
+        let .Ok(rows) = try content.map.definition_rows(bytes) else { return provinces }
+        for row in rows {
+            let fields = std.bytes.Bytes.new()
+            fields.push_bytes(row.rgb)
+            push_framed(mut fields, row.kind)
+            fields.push_byte(if row.coastal { 1 } else { 0 })
+            push_framed(mut fields, row.terrain)
+            fields.push_byte(row.continent)
+            provinces.add("${row.id}", std.hash.xxh64(fields, 0))
+        }
+        return provinces
+    }
+    if below(lower, "common/script_constants") { return content.script.script_constants.marks(bytes) }
+    let kind = naming_in(lower)
+    let modifiers = below(lower, "common/modifiers")
+    let tokens = content.script.native.lex(bytes, .SkipMark).tokens
+    let variables: Map<u32, u64> = Map.new()
+    let body = std.bytes.Bytes.with_capacity(bytes.len())
+    let blocks: Vec<BlockName> = []
+    let out = Definitions.default()
+    let previous: u64 = 0
+    let start: u64 = 0
+    for at in 0..tokens.len() {
+        // A patch can edit a constant above the definition. Use the first value, as the game's
+        // variable reader does. Store an index into the tokens so resolving one needs no copy.
+        let value = at
+        if tokens[at].kind == .Bare && tokens[at].starts_with_at() {
+            let key = content.parser.variable_hash(tokens[at].text[1..])
+            if variables.get_cloned(key) is .Some(place) { value = place }
+        }
+        let token: view content.script.native.Token = tokens[value]
+        if at >= 2 && tokens[at - 1].kind == .Equals && tokens[at - 2].kind == .Bare && tokens[at - 2].starts_with_at() && token.kind is .Bare | .Quoted {
+            let key = content.parser.variable_hash(tokens[at - 2].text[1..])
+            if !variables.contains(key) { variables.insert(key, value) }
+        }
+        let offset = body.len()
+        body.push_byte(if token.quoted { 1u8 } else { 0u8 })
+        push_framed(mut body, token.text)
+        let depth = blocks.len()
+        if token.kind == .Close {
+            if (try blocks.pop()) is .Ok(block) { complete(move block, body, mut out) }
+        } else {
+            let assigned = at >= 2 && tokens[at - 1].kind is .Equals | .Less | .Greater && tokens[at - 2].kind is .Bare | .Quoted
+            if token.kind == .Open {
+                let key = if assigned { std.text.from_utf8_lossy(tokens[at - 2].text) } else { "" }
+                let naming: Naming = if depth == 0 && kind == .Mixed && std.text.ascii_lower_str(key) is "sub_unit_categories" | "technology_categories" { .List }
+                    else if depth > 0 { child_naming(blocks[depth - 1].naming, blocks[depth - 1].word) }
+                    else if kind == .Focus && !(std.text.ascii_lower_str(key) is "focus_tree" | "continuous_focus_palette") { .Id }
+                    else { kind }
+                let scope = if depth == 0 { 0u64 } else { std.hash.xxh64(blocks[depth - 1].word, blocks[depth - 1].scope) }
+                let block = BlockName { word: key.clone(), from: if assigned { start } else { offset }, scope, naming }
+                if naming == .Key || naming == .Mixed && child_naming(naming, key) != .Key { block.names.push(key) }
+                blocks.push(block)
+            } else if assigned && depth > 0 {
+                let key: [u8] = tokens[at - 2].text
+                let last = depth - 1
+                if by_field(blocks[last].naming, key) || modifiers && depth == 1 && (content.parser.same_word(key, "tag") || content.parser.same_word(key, "key")) {
+                    let owner = if blocks[last].naming == .Alias && last > 0 { last - 1 } else { last }
+                    blocks[owner].names.push(std.text.from_utf8_lossy(token.text))
+                }
+            } else if depth == 1 && blocks[0].naming == .List && token.kind is .Bare | .Quoted {
+                out.add(std.text.from_utf8_lossy(token.text), blocks[0].scope)
+            } else if depth > 1 && content.parser.same_word(blocks[depth - 1].word, "alias") {
+                blocks[depth - 2].names.push(std.text.from_utf8_lossy(token.text))
+            }
+        }
+        start = previous
+        previous = offset
+    }
+    while (try blocks.pop()) is .Ok(block) { complete(move block, body, mut out) }
+    out
+}

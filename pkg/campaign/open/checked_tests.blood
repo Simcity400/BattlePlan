@@ -1,0 +1,67 @@
+namespace campaign.open
+
+/// `p`: a damaged part. `o`: another one. `r`: a refusal. `w`: whole.
+priv fn finding(letter: u8) -> Checked {
+    match letter {
+        'p' => .Damaged([record.file.DamagedPart { what: "Provinces", hours: .Some((1, 2)) }])
+        'o' => .Damaged([record.file.DamagedPart { what: "Units", hours: .None }])
+        'r' => .Unreadable("The recording changed on disk")
+        _ => .Whole
+    }
+}
+/// What a check says of a file that was seen and read so, one after the other, and how often it waited. The last look stands for all behind it; when no reading is left it was stopped.
+priv fn settled(stands: [Stand], reads: str) -> (Option<Checked>, u64) {
+    let (seen, read, waited) = (std.sync.Atomic.new(0u64), std.sync.Atomic.new(0u64), std.sync.Atomic.new(0u64))
+    let letters = std.bytes.of_str(reads)
+    let result = certain(
+        { => stands[std.num.min(seen.fetch_add(1, .AcqRel), stands.len() - 1)] },
+        { =>
+            let at = read.fetch_add(1, .AcqRel)
+            if at < letters.len() { .Some(finding(letters[at])) } else { .None }
+        },
+        { _ =>
+            let _ = waited.fetch_add(1, .AcqRel)
+            true
+        },
+    )
+    (result, waited.load(.Acquire))
+}
+priv fn says(stands: [Stand], reads: str, letter: u8, waits: u64) -> bool { settled(stands, reads) == (.Some(finding(letter)), waits) }
+
+test "live recording: damage is told once the same file was found damaged twice, and never of one that the recorder is writing" {
+    let (one, grown) = (Stand.Still(Stood { length: 10, modified: 1 }), Stand.Still(Stood { length: 12, modified: 2 }))
+    // Damaged and standing still: the second time.
+    assert says([one], "pp", 'p', 1) && says([one], "rr", 'r', 1)
+    // Once is not enough, nor are two that say something else.
+    assert says([one], "pw", 'w', 1) && says([one], "poo", 'o', 2) && says([one], "rpw", 'w', 2)
+    // The recorder was at it during the first scan, or between the two.
+    assert says([one, grown], "ppw", 'w', 2) && says([one, one, grown], "ppw", 'w', 2)
+    // It has gone on to another state, or nobody wants to know any more.
+    assert settled([one, .Elsewhere], "r") == (.Some(.Elsewhere), 0) && settled([.Unsure], "rr") == (.None, 2)
+}
+
+test "live recording: a check reads the open state, and says when the file has gone on" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.PoolTasks } {
+        std.sys.Fs.write("a.battleplan", file.slice(0, 661))?
+        let stop = record.write.Stop.new()
+        let own = Campaign.start(Opening { path: "a.battleplan", joins: std.BTreeMap.new() }, stop)?
+        let known = own.known()
+        own.close()
+        let sound = record.file.Sound.nothing()
+        let whole = check(known, stop, mut sound, { _ => true })
+        let is_noted = sound.len() > 0
+        // Its first bytes are laid over by those of another place while its end stays: what a compaction looks like in the middle.
+        let hurt = file.slice(0, 661)
+        for at in 40..200u64 { hurt[at] = hurt[at] ^ 0xff }
+        std.sys.Fs.write("a.battleplan", hurt)?
+        sound = record.file.Sound.nothing()
+        let twice = check(known, stop, mut sound, { _ => true })
+        std.sys.Fs.write("a.battleplan", file.slice(0, 1_470))?
+        let later = stand_of(known)
+        stop.ask()
+        let stopped = check(known, stop, mut sound, { _ => true })
+        assert whole == .Some(.Whole) && is_noted && later is .Elsewhere && stopped is .None
+        assert twice is .Some(.Damaged(_) | .Unreadable(_))
+    }
+}

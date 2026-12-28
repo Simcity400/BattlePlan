@@ -1,0 +1,26 @@
+{
+ "about": "Damage from planes counts for the carrier and the side that sent them, and what one side dealt is what the other took, for each of the six causes",
+ "from": ["#2060 naval_simulator.rs damage_from_planes_counts_for_the_carrier_and_the_side_that_sent_them"],
+ "recordings": {"navy": "navy"},
+ "stack": "navy",
+ "steps": [
+  {"fresh": "profile"},
+  {"settings": "$(changed(defaults.settings, 'folders.game', native(game)))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(user))"}},
+  {"check": [
+    "designs = read_json(repository + '/e2e/naval-simulator/battles/designs.json')",
+    "kinds = [design.name for design in designs]",
+    "fleet = lambda tag, mission, risk, ships: {'nations': [{'tag': tag, 'technologies': ['zz_shipwrights'], 'designs': designs, 'forces': [{'name': tag + ' Line', 'mission': mission, 'risk': risk, 'ships': [{'design': kinds.index(name), 'count': count} for name, count in ships.items()]}]}]}",
+    "battle = lambda own, rival, opening: {'name': '', 'sides': [own, rival], 'conditions': {'terrain': 'zz_deeps', 'month': 6, 'day': 12, 'start_hour': 7, 'sunrise': 5, 'sunset': 20, 'opening': opening}}",
+    "versus = lambda own, rival: battle(fleet('ZZA', 'StrikeForce', 'AlwaysEngage', own), fleet('ZZB', 'StrikeForce', 'AlwaysEngage', rival), 'InBattle')",
+    "scale = 100000",
+    "wing = {'name': 'Kite', 'planes': 60, 'fighter': False, 'carrier': True, 'strike_attack': 20 * scale, 'strike_targeting': 20 * scale, 'air_attack': 0, 'air_defence': 10 * scale, 'agility': 30 * scale, 'speed': 300 * scale}"]},
+  {"write": "$(run)/battles/planes.json", "json": "$(changed(versus({'Perch': 2, 'Picket': 4}, {'Rover': 6}), 'sides.0.nations.0.planes', [wing]))"},
+  [["simulator", "run", "$(run)/battles/planes.json", "--full", "--recording", "$(navy)", "--data", "$(run)/profile"],
+    "it.report.problems == []",
+    "fight = it.report",
+    "one(fight.sides[0].classes, role='Carrier').dealt[4] > 0",
+    "taken = lambda side, cause: sum([each.received[cause] for each in fight.sides[1 - side].classes])",
+    "all([abs(fight.sides[side].dealt[cause] - taken(side, cause)) <= taken(side, cause) * 0.001 + 0.001 for side in (0, 1) for cause in range(6)])"]
+ ]
+}

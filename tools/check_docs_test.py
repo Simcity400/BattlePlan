@@ -44,9 +44,9 @@ class Check(unittest.TestCase):
 
     def test_markdown_outside_the_adrs_is_refused_except_the_named_few(self):
         files = {name: "" for name in ("README.md", "AGENTS.md", ".github/pull_request_template.md", "docs/adr/0001-a.md",
-                                        "vendor/x/README.md", "crates/a/notes.md")}
+                                        "vendor/x/README.md", "pkg/a/notes.md")}
         self.assertEqual([f.split(": ")[1] for f in run(files)], ["doc-file"])
-        self.assertTrue(run(files)[0].startswith("crates/a/notes.md"))
+        self.assertTrue(run(files)[0].startswith("pkg/a/notes.md"))
 
 
 if __name__ == "__main__":

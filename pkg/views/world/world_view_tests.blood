@@ -1,0 +1,288 @@
+namespace views.world
+
+priv fn whole_number(n: i64) -> value.number.Fixed { value.number.Fixed.integer(n) }
+priv fn whole_figure(n: i64) -> value.Value<value.number.Fixed> { .Known(whole_number(n)) }
+priv fn lost_figure(why: str) -> value.Value<value.number.Fixed> { value.not_recorded(value.Reason.of(why)) }
+priv fn spoken(text: str) -> value.Value<value.Text> { value.text_or(.Some(text.clone()), value.Reason.of("blank")) }
+priv fn words_of(own: value.Value<value.Text>) -> str { if own.measured() is .Some(text) { text.text().to_owned() } else if own.reason() is .Some(why) { "!${why.text()}" } else { "" } }
+
+test "a score that the campaign multiplies by nothing gives way to the first one that counts" {
+    let plain = score_ranking(.Army, [false, false, false, false, false, false])
+    assert plain == (ScoreRanking { by: .Army, zero: .None, live: .None }) && !plain.is_nothing()
+    let army = score_ranking(.Army, [false, true, false, false, false, false])
+    assert army.by == .Total && army.zero == .Some("Every Army Score Is 0") && army.live == .Some(.Total)
+    // The total is made of army, navy and air, so without them it is nothing either.
+    let total = score_ranking(.Total, [false, true, true, true, false, false])
+    assert total.by == .Industry && total.zero == .Some("Every Country Scores 0")
+    let none = score_ranking(.Land, [true, true, true, true, true, true])
+    assert none.is_nothing() && none.by == .Land
+}
+test "a multiplier is said unless it is 1 or not known" {
+    assert times_word(whole_figure(1)) is .None && times_word(lost_figure("gone")) is .None
+    assert times_word(whole_figure(2)) == .Some("\u{d7}2")
+}
+test "factions stand by their number, and what has none comes last" {
+    assert faction_order("faction#12") == 12 && faction_order("faction#3") < faction_order("faction#12")
+    assert faction_order("faction") > 1_000_000 && faction_order("faction#x") == faction_order("faction")
+}
+test "the table of scores asks who is in which faction" {
+    let options = views.shared.Options.of(WorldView.ScoreTable.sheet(), std.BTreeMap.new())?
+    let (world, tenures, asks) = (views.shared.World.nobody(), facts.shared.Tenures.none(""), views.shared.Asks.nothing())
+    WorldView.ScoreTable.ask(options, views.shared.Known { hour: 5, world, tenures, room: views.shared.Room { across: 400 } }, mut asks)
+    assert asks.questions.rows[FACTIONS_ASK].dataset == .Factions && asks.questions.rows[1].dataset == .GameScoreMultipliers
+}
+test "what several countries have together is only said when it is something" {
+    assert shared_sum([]) is .None && shared_sum([whole_figure(0), lost_figure("gone")]) is .None
+    assert shared_sum([whole_figure(1), whole_figure(2)]) == .Some(whole_figure(3))
+}
+
+priv fn land_part(key: str, n: Option<i64>, at: u64) -> LandPart { LandPart { key: key.clone(), exact: if n is .Some(own) { .Some(whole_number(own)) } else { .None }, at } }
+priv fn some_land() -> Vec<LandPart> { [land_part("ENG", .Some(20), 0), land_part("GER", .Some(50), 1), land_part("#77", .Some(30), 2), land_part("SWI", .Some(0), 3), land_part("ITA", .Some(20), 4), land_part("FRA#1", .Some(5), 5)] }
+test "territory rejects a sum that cannot fit, with or without a limit" {
+    let highest = game.number.Wide.parse("170141183460469231731687303715884105727")?
+    let whole = value.number.Fixed.from_wide(highest, 0)?
+    let parts = [LandPart { key: "GER", exact: .Some(whole), at: 0 }, land_part("ITA", .Some(1), 1)]
+    assert (try land_shown(parts, .Some(whole), .None, .None, false)).is_err()
+    assert (try land_shown(parts, .Some(whole), .Some(2), .None, false)).is_err()
+}
+
+test "the largest countries, the followed one and the rest of the world" {
+    let two = land_shown(some_land(), .Some(whole_number(200)), .Some(2), .Some("FRA"), false)?
+    assert two.order == [1, 0, 5]
+    assert two.rest == .Some(("~rest", "Rest Of The World", whole_number(125)))
+    let one = land_shown(some_land(), .Some(whole_number(70)), .Some(2), .Some("GER"), false)?
+    assert one.order == [1, 0] && one.rest is .None
+}
+test "without a limit all countries stand there, and what nobody holds" {
+    let all = land_shown(some_land(), .Some(whole_number(130)), .None, .None, false)?
+    assert all.order == [1, 2, 0, 4, 5]
+    assert all.rest == .Some(("unheld", "Held By No Country", whole_number(5)))
+    let chosen = land_shown([land_part("GER", .Some(50), 0)], .Some(whole_number(130)), .None, .None, true)?
+    assert chosen.rest == .Some(("~rest", "Rest Of The World", whole_number(80)))
+}
+test "a country whose land is not known comes last, and then nobody can say what is left" {
+    let parts = [land_part("ENG", .None, 0), land_part("GER", .Some(50), 1)]
+    let all = land_shown(parts, .Some(whole_number(130)), .None, .None, false)?
+    assert all.order == [1, 0] && all.rest is .None
+    let top = land_shown(parts, .None, .Some(5), .None, false)?
+    assert top.order == [1, 0] && top.rest is .None
+    assert land_shown(parts, .Some(whole_number(130)), .Some(5), .None, false)?.order == [1]
+}
+test "a part belongs to a tag with and without its number" {
+    assert is_of("GER#1", ["GER"]) && is_of("GER#1", ["GER#1"]) && is_of("GER", ["ITA", "GER"])
+    assert !is_of("GER#1", ["GER#2"]) && !is_of("GERX", ["GER"]) && !is_of("GER", [])
+}
+
+priv fn threat_at(hour: i32, delta: Option<i64>, id: u64, text: str) -> ThreatMark { ThreatMark { hour, delta, id, text: spoken(text), art: .None } }
+test "threats of one hour have one marker, named by the one that changed the most" {
+    let markers = threat_markers([threat_at(20, .Some(100_000), 1, "Guarantee"), threat_at(10, .Some(50_000), 4, "War"), threat_at(20, .Some(-300_000), 2, "Peace"), threat_at(20, .None, 3, "Unknown")])
+    assert markers.len() == 2 && markers[0].hour == 10 && markers[1].hour == 20
+    assert markers[0].key.text == "threat:10:4" && words_of(markers[0].title) == "War (+0.5%)" && markers[0].detail is .None
+    assert markers[1].key.text == "threat:20:2" && words_of(markers[1].title) == "Peace (\u{2212}3%)"
+    assert markers[1].detail is .Some(more) && words_of(more) == "+2 More"
+    assert markers[0].paint == .Some(.Role(.Negative)) && markers[1].paint == .Some(.Role(.Positive))
+}
+test "a threat whose cause is not known says so, and one without a change is only a warning" {
+    let mark = threat_at(5, .None, 9, "x")
+    mark.text = value.not_recorded(value.Reason.of("No cause"))
+    let markers = threat_markers([mark])
+    assert words_of(markers[0].title) == "!No cause" && markers[0].paint == .Some(.Role(.Warning))
+}
+test "a threat source is still listed, left on a day, or nobody knows when" {
+    assert words_of(until_words(whole_figure(0), true)) == "Still listed"
+    assert words_of(until_words(whole_figure(8760), false)) == value.date.format_day(8760)
+    assert words_of(until_words(lost_figure("a gap"), false)) == "!a gap"
+}
+
+test "every condition of the weather has a tile by its number, all of them different" {
+    let tiles = condition_tiles()
+    assert tiles.len() == facts.world.CONDITIONS.len()
+    for at in 0..tiles.len() {
+        assert tiles[at].units == at.to_i64() && tiles[at].category.key == facts.world.CONDITIONS[at].word()
+        for other in 0..at { assert tiles[other].category != tiles[at].category }
+    }
+    let categories: Vec<widget.heat.Category> = [tile.category.clone() for tile in tiles]
+    assert (try widget.heat.check_categories(categories)) is .Ok(_)
+}
+test "regions are called by their number with and without its sign, a modifier stands above it" {
+    assert bare_key("#16") == "16" && bare_key("16") == "16"
+    assert modifier_line(0, 16) == 16 && modifier_line(2, 16) == 8_589_934_608
+}
+
+test "point 118: single-country political power chart warns about power spend markers" {
+    let sheet = WorldView.PowerLines.sheet()
+    let many = views.shared.Options.of(sheet, std.BTreeMap.new())?
+    assert power_warnings(many, false).is_empty()
+    let one_map: std.BTreeMap<str, settings.widgets.OptionValue> = std.BTreeMap.new()
+    one_map.insert(views.shared.COUNTRIES.clone(), .Countries(["GER"]))
+    let one = views.shared.Options.of(sheet, one_map)?
+    assert power_warnings(one, false) == [game.model.chart_markers.POWER_SPEND_MARKERS.clone()]
+    assert power_warnings(many, true) == [game.model.chart_markers.POWER_SPEND_MARKERS.clone()]
+}
+
+test "point 117: tension_race ignores custom country colours and finds a chosen tag on a shared slot" {
+    let at = record.file.RunHour { run: 0, hour: 100 }
+    let holders = facts.kit.made_table([facts.kit.HOLDING_READS[0]], .Complete, [
+        (facts.kit.holder(1, 5, 11), [facts.kit.text("GER")])
+        (facts.kit.holder(2, 6, 12), [facts.kit.text("ITA")])
+        (facts.kit.holder(3, 6, 13), [facts.kit.text("RSI")])
+    ])
+    let links = facts.kit.made_table([facts.kit.COUNTRY_READS[0]], .Complete, [(facts.kit.key(0, 11), [.Number(5)]), (facts.kit.key(0, 12), [.Number(6)]), (facts.kit.key(0, 13), [.Number(6)])])
+    let countries = facts.kit.made_table([facts.kit.COUNTRY_READS[1]], .Complete, [(facts.kit.key(0, 11), [.Number(9)]), (facts.kit.key(0, 12), [.Number(9)]), (facts.kit.key(0, 13), [.Number(9)])])
+    let cap = facts.kit.made_table([facts.kit.COUNTRY_READS[2]], .Complete, [(facts.kit.key(0, 0), [.Number(300)])])
+    let tables = facts.kit.standing(100, facts.shared.desk_reads([.Holding, .Vacant]), [holders, links, countries, cap])
+    let desk = facts.shared.Desk.of(tables, [.Holding, .Vacant], at)
+    let world = provide { facts.kit.Plain(.Ok(12)) } { views.shared.World.from_desk(desk, at) }
+    let answer = facts.kit.Answer.new(at, [5])
+    answer.keys.push(facts.kit.RowKey { high: 5, low: 0 }); answer.push(0, .Known(500_000))
+    answer.keys.push(facts.kit.RowKey { high: 6, low: 0 }); answer.push(0, .Known(300_000))
+    let sheet = WorldView.TensionRace.sheet()
+    let custom: std.BTreeMap<str, [u8; 3]> = std.BTreeMap.new()
+    custom.insert("GER#5", [255u8, 0, 0])
+    let opts = views.shared.Options.of(sheet, std.BTreeMap.new())?
+    let custom_paint = widget.core.country_paint(custom, "GER#5")
+    opts.look.country_colours = .Some(custom)
+    let bars = tension_race_bars(opts, world, 100, answer)?
+    let ger = bars.rows.find_index({ row => row.key.text == "GER#5" }) ?? bars.rows.len()
+    assert ger < bars.rows.len() && bars.rows[ger].paint != custom_paint
+    // As in the Rust app none of its rows leads to the country's history.
+    assert bars.rows.all({ row => row.country is .None })
+    // Choosing ITA (which shares slot 6 with RSI) still gets slot 6's figure (3.0%).
+    let chosen_map: std.BTreeMap<str, settings.widgets.OptionValue> = std.BTreeMap.new()
+    chosen_map.insert(views.shared.COUNTRIES.clone(), .Countries(["ITA"]))
+    let chosen_opts = views.shared.Options.of(sheet, chosen_map)?
+    let chosen_bars = tension_race_bars(chosen_opts, world, 100, answer)?
+    assert chosen_bars.rows.len() == 1 && chosen_bars.rows[0].figure is .Some(.Known(x)) && x == value.number.Fixed.integer(3)
+}
+
+test "point 117: threat_paged uses page.offset even when a page has no rows" {
+    let page = facts.kit.Page {
+        answer: facts.kit.Answer.new(record.file.RunHour { run: 0, hour: 100 }, [0])
+        rows: [], offset: 10, total: 25, bounded: false, gaps: [], reasons: [], light: .Lit
+    }
+    assert threat_paged(page) == widget.table.Paged.of(10, 15)
+}
+
+/// The desk of an hour in which country 11 stands in slot 5 as GER, and 12 and 13 together in slot 6.
+priv fn made_desk(at: record.file.RunHour) -> facts.shared.Desk {
+    let holders = facts.kit.made_table([facts.kit.HOLDING_READS[0]], .Complete, [
+        (facts.kit.holder(1, 5, 11), [facts.kit.text("GER")]), (facts.kit.holder(2, 6, 12), [facts.kit.text("ITA")]), (facts.kit.holder(3, 6, 13), [facts.kit.text("RSI")])
+        (facts.kit.holder(4, 7, 14), [facts.kit.text("ENG")])
+    ])
+    let links = facts.kit.made_table([facts.kit.COUNTRY_READS[0]], .Complete, [(facts.kit.key(0, 11), [.Number(5)]), (facts.kit.key(0, 12), [.Number(6)]), (facts.kit.key(0, 13), [.Number(6)]), (facts.kit.key(0, 14), [.Number(7)])])
+    let countries = facts.kit.made_table([facts.kit.COUNTRY_READS[1]], .Complete, [(facts.kit.key(0, 11), [.Number(9)]), (facts.kit.key(0, 12), [.Number(9)]), (facts.kit.key(0, 13), [.Number(9)]), (facts.kit.key(0, 14), [.Number(9)])])
+    let cap = facts.kit.made_table([facts.kit.COUNTRY_READS[2]], .Complete, [(facts.kit.key(0, 0), [.Number(300)])])
+    let tables = facts.kit.standing(at.hour, facts.shared.desk_reads([.Holding, .Vacant]), [holders, links, countries, cap])
+    facts.shared.Desk.of(tables, [.Holding, .Vacant], at)
+}
+
+test "point 117e: the race of scores leaves out who has 0, unless he is followed" {
+    let at = record.file.RunHour { run: 0, hour: 100 }
+    let scores = facts.kit.Answer.new(at, [5, 5, 5, 5, 5, 5])
+    for (slot, units) in [(5u64, 700_000i64), (7, 0)] {
+        scores.keys.push(facts.kit.RowKey { high: slot, low: 0 })
+        for figure in 0..6u64 { scores.push(figure, .Known(units)) }
+    }
+    let times = facts.kit.Answer.new(at, [5, 5, 5, 5, 5, 5])
+    times.keys.push(facts.kit.RowKey { high: 0, low: 0 })
+    for figure in 0..6u64 { times.push(figure, .Known(100_000)) }
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let recording = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer recording.close()
+        let kept = record.hour.Kept.nothing()
+        let none: Vec<facts.all.Found> = []
+        let (world, tenures) = (views.shared.World.from_desk(made_desk(at), at), facts.shared.Tenures.none("not recorded"))
+        let on = views.shared.Ground { recording, kept, found: none.view_of(), world, tenures, at, began: 0, own_hours: record.hour.Held.EVER, naming: draw.marks.Stamp { bits: 0 } }
+        let work = views.shared.Work.nothing()
+        work.answers = facts.all.Answers.made_of([(.GameScores, scores), (.GameScoreMultipliers, times)])
+        work.stand_at(facts.all.Places { rows: [0, 1] })
+        for (followed, shown) in [("GER", 1u64), ("ENG", 2)] {
+            let chosen: std.BTreeMap<str, settings.widgets.OptionValue> = std.BTreeMap.new()
+            chosen.insert(views.shared.FOLLOW.clone(), .Country(.Some(followed.clone())))
+            // With a limit whoever has 0 is cut off anyway.
+            chosen.insert(views.shared.TOP.clone(), .Count(.None))
+            let options = views.shared.Options.of(WorldView.ScoreRace.sheet(), chosen)?
+            let picture = try WorldView.ScoreRace.make(options, on, mut work)
+            assert picture is .Ok(.Bars(bars)) && bars.view().rows.len() == shown
+        }
+    }
+}
+
+test "point 117f: a page of threats behind the last one still says how many are newer" {
+    let at = record.file.RunHour { run: 0, hour: 100 }
+    let page = facts.kit.Page { answer: facts.kit.Answer.new(at, facts.all.Dataset.ThreatEvents.decimals()), rows: [], offset: 50, total: 40, bounded: false, gaps: [], reasons: [], light: .Lit }
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let recording = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer recording.close()
+        let kept = record.hour.Kept.nothing()
+        let none: Vec<facts.all.Found> = []
+        let (world, tenures) = (views.shared.World.from_desk(made_desk(at), at), facts.shared.Tenures.none("not recorded"))
+        let on = views.shared.Ground { recording, kept, found: none.view_of(), world, tenures, at, began: 0, own_hours: record.hour.Held.EVER, naming: draw.marks.Stamp { bits: 0 } }
+        let work = views.shared.Work.nothing()
+        work.answers = facts.all.Answers.made_page(.ThreatEvents, page)
+        work.stand_at(facts.all.Places { pages: [0] })
+        let options = views.shared.Options.of(WorldView.TensionEvents.sheet(), std.BTreeMap.new())?
+        let picture = try WorldView.TensionEvents.make(options, on, mut work)
+        assert picture is .Ok(.Table(table)) && table.view().spec.paged == widget.table.Paged.of(50, 0)
+    }
+}
+
+test "point 118B: the picture of one country's political power says that spending is not marked" {
+    let at = record.file.RunHour { run: 0, hour: 100 }
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let recording = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer recording.close()
+        let kept = record.hour.Kept.nothing()
+        let none: Vec<facts.all.Found> = []
+        let (world, tenures) = (views.shared.World.from_desk(made_desk(at), at), facts.shared.Tenures.none("not recorded"))
+        let on = views.shared.Ground { recording, kept, found: none.view_of(), world, tenures, at, began: 0, own_hours: record.hour.Held.EVER, naming: draw.marks.Stamp { bits: 0 } }
+        let work = views.shared.Work.nothing()
+        work.answers = facts.all.Answers.made_lines(.PoliticalPower, facts.kit.Lines.nothing(100))
+        work.stand_at(facts.all.Places { lines: [0] })
+        let chosen: std.BTreeMap<str, settings.widgets.OptionValue> = std.BTreeMap.new()
+        chosen.insert(views.shared.COUNTRY.clone(), .Country(.Some("GER")))
+        let options = views.shared.Options.of(WorldView.PowerCountry.sheet(), chosen)?
+        let picture = try WorldView.PowerCountry.make(options, on, mut work)
+        assert picture is .Ok(.Chart(chart)) && chart.view().spec.warnings == [game.model.chart_markers.POWER_SPEND_MARKERS.clone()]
+    }
+}
+
+test "point 292: empty threat events table uses unfiltered message and clears search filter" {
+    let at = record.file.RunHour { run: 0, hour: 100 }
+    let page = facts.kit.Page { answer: facts.kit.Answer.new(at, facts.all.Dataset.ThreatEvents.decimals()), rows: [], offset: 0, total: 0, bounded: false, gaps: [], reasons: [], light: .Lit }
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let recording = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer recording.close()
+        let kept = record.hour.Kept.nothing()
+        let none: Vec<facts.all.Found> = []
+        let (world, tenures) = (views.shared.World.from_desk(made_desk(at), at), facts.shared.Tenures.none("not recorded"))
+        let on = views.shared.Ground { recording, kept, found: none.view_of(), world, tenures, at, began: 0, own_hours: record.hour.Held.EVER, naming: draw.marks.Stamp { bits: 0 } }
+        let work = views.shared.Work.nothing()
+        work.answers = facts.all.Answers.made_page(.ThreatEvents, page)
+        work.stand_at(facts.all.Places { pages: [0] })
+        let plain = views.shared.Options.of(WorldView.TensionEvents.sheet(), std.BTreeMap.new())?
+        let picture = try WorldView.TensionEvents.make(plain, on, mut work)
+        assert picture is .Ok(.Table(table)) && table.view().spec.empty == .Some(widget.table.NoRows { message: "No Threat Events" })
+        let searched: std.BTreeMap<str, settings.widgets.OptionValue> = std.BTreeMap.new()
+        searched.insert(views.shared.SEARCH.clone(), .Text("anschluss"))
+        let filtered = views.shared.Options.of(WorldView.TensionEvents.sheet(), searched)?
+        let blocked = try WorldView.TensionEvents.make(filtered, on, mut work)
+        assert blocked is .Err(views.shared.Fault.Blocked(.Asking { block: .NoMatch, ask })) && ask.title == .Some("No Matching Threat Events") && ask.control is .Some(.Pick(_))
+    }
+}

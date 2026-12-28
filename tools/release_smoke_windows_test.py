@@ -4,6 +4,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parent
@@ -46,12 +47,65 @@ class ReleaseSmokeWindowsTests(unittest.TestCase):
             require_gui_subsystem=True,
         )
         self.assertEqual(problems, [])
-        self.assertEqual(report["verified_payload_count"], 8)
+        self.assertEqual(report["verified_payload_count"], 10)
+
+    def test_release_checks_the_compiled_versions_even_with_matching_resources(self):
+        version = self.manifest["version"]
+        replies = {"battleplan-cli": f"battleplan-cli {version} (schema 3)",
+                   "battleplan": f"battleplan {version}", "battleplan-recorder": f"battleplan-recorder {version}"}
+
+        def answer(command, **options):
+            self.assertEqual(command[1:], ["--version"])
+            self.assertEqual(command[0].parent, self.stage)
+            return subprocess.CompletedProcess(command, 0, replies[command[0].stem], "")
+
+        with mock.patch.object(subprocess, "run", side_effect=answer):
+            self.assertEqual(rsw.compiled_versions(self.stage, version, self.root), replies)
+            for name, reply in replies.items():
+                with self.subTest(name=name), self.assertRaisesRegex(rsw.SmokeError, name):
+                    replies[name] = reply.replace(version, "0.1.0")
+                    try:
+                        rsw.compiled_versions(self.stage, version, self.root)
+                    finally:
+                        replies[name] = reply
+
+    def test_release_refuses_stale_numeric_versions_under_current_version_strings(self):
+        for name in ("battleplan.exe", "battleplan-cli.exe", "battleplan-recorder.exe", "collector.dll"):
+            path = self.stage / name
+            resources = rpw.inspect_pe(path)["resources"]
+            resources["version"]["fixed"]["product_version"] = "0.1.0.0"
+            spec = next(item for item in self.spec["entries"] if item["path"] == name)
+            issues = rsw.resource_problems(name, name, spec, resources, self.manifest)
+            self.assertTrue(any(name in issue and "0.1.0.0" in issue for issue in issues), issues)
+
+    def test_relisting_stale_libraries_does_not_override_the_release_pins(self):
+        self.manifest["fixture_mode"] = False
+        _, issues = rsw.verify_directory_layout(self.stage, self.manifest, self.spec, is_extracted_installer=False)
+        for name in ("SDL3.dll", "wgpu_native.dll", "dxcompiler.dll", "dxil.dll"):
+            self.assertTrue(any(name in issue and "pinned" in issue for issue in issues), issues)
+        for entry in self.spec["entries"]:
+            if entry["path"].endswith(".dll") and entry["origin"] != "blood":
+                entry["sha256"] = rpw.sha256_file(self.stage / entry["path"])
+        _, issues = rsw.verify_directory_layout(self.stage, self.manifest, self.spec, is_extracted_installer=False)
+        self.assertEqual(issues, [])
 
     def test_missing_file_is_named(self):
         (self.stage / "dxil.dll").unlink()
         _, problems = rsw.verify_directory_layout(self.stage, self.manifest, self.spec, is_extracted_installer=False)
         self.assertIn("missing W5 (dxil.dll)", problems)
+
+    def test_a_stale_collector_or_a_program_in_a_library_slot_fails_even_with_matching_hashes(self):
+        other = helpers.create_synthetic_prebuilt(self.root / "old", "0.1.1", "Alpha")
+        for name, source, problem in (("collector.dll", "collector.dll", "RT_VERSION ProductVersion"),
+                                      ("SDL3.dll", "battleplan.exe", "expected a DLL")):
+            with self.subTest(name):
+                data = (other / source).read_bytes()
+                (self.stage / name).write_bytes(data)
+                entry = next(item for item in self.manifest["entries"] if item["path"] == name)
+                entry.update(size=len(data), sha256=rpw.sha256_bytes(data))
+                _, problems = rsw.verify_directory_layout(self.stage, self.manifest, self.spec,
+                                                         is_extracted_installer=False, require_resources=True)
+                self.assertTrue(any(name in issue and problem in issue for issue in problems), problems)
 
     def test_extra_non_binary_file_and_legacy_licenses_are_refused(self):
         (self.stage / "notes.txt").write_text("extra", encoding="utf-8")

@@ -1,0 +1,40 @@
+/// Only the workers wait on the reader, and only outside the lock. The turn reserves a hand and returns.
+namespace app.simulator.host
+
+pub struct Loans { priv all: Mutex<campaign.navies.Loans<app.turn.Held>>, priv reader: std.sync.Semaphore }
+fn Loans.new() -> Loans {
+    Loans { all: Mutex.new<campaign.navies.Loans<app.turn.Held>>(campaign.navies.Loans.new<app.turn.Held>()), reader: std.sync.Semaphore.new(1) }
+}
+fn Loans.close(move loans: Loans) needs { std.sys.Fs } {
+    let Loans { all, .. } = move loans
+    let left = Mutex.into_inner(move all)
+    for hand in move left.close() { hand.close() }
+}
+fn history_of(own: app.turn.Held, branch: u64) -> campaign.navies.FleetHistory {
+    campaign.navies.FleetHistory { role: own.role.number, opening: own.token.number, branch }
+}
+fn Loans.lend(loans: Loans, history: campaign.navies.FleetHistory) -> (u64, bool) {
+    loans.all.with { mut all => all.lend(history) }
+}
+fn Loans.way_in(loans: Loans) -> std.sync.Sink<app.turn.Held> {
+    loans.all.with { mut all => all.way_in() }
+}
+fn Loans.borrow(loans: Loans, number: u64) -> Vec<app.turn.Held> {
+    loans.reader.acquire(1)
+    let sent = loans.all.with { mut all => all.take(number) }
+    campaign.navies.receive(move sent)
+}
+fn Loans.give_back(loans: Loans, number: u64, move held: Vec<app.turn.Held>) needs { std.sys.Fs } {
+    let old = loans.all.with { mut all => all.give_back(number, move held) }
+    loans.reader.release(1)
+    for hand in move old { hand.close() }
+}
+fn Loans.cancel(loans: Loans, number: u64) -> Vec<app.turn.Held> {
+    loans.all.with { mut all => all.cancel(number) }
+}
+fn Loans.forget(loans: Loans, number: u64) {
+    loans.all.with { mut all => all.forget(number) }
+}
+fn Loans.end(loans: Loans) -> Vec<app.turn.Held> {
+    loans.all.with { mut all => all.end() }
+}

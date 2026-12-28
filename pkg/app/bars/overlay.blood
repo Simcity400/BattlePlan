@@ -1,0 +1,641 @@
+/// A window in which the map has all the room: the controls that come when the pointer goes near them, over a map on the full screen, and the bar of
+/// the map's window of its own.
+///
+/// They are `Bars` like the others, and the same control has the same name (`BarAct`): a press, a key and a menu that hangs on one take the way they
+/// take from the top bar. Only where they stand and how they are drawn is told here. All of it lies on one plane, `Over`.
+namespace app.bars
+
+pub const FULL_SCREEN_CONTROLS: str = "Full Screen Controls"
+const POPOUT_BAR: str = "Pop-Out Map Bar"
+const POPOUT_TITLE: str = "BattlePlan Map"
+const NEXT_MONITOR: str = "Move To Next Monitor"
+const CAMERA: str = "Camera"
+/// What the controls are pulled by: the plate between them.
+const PLATE: str = "full screen overlay"
+
+/// `Controls`: a plate with controls over a map that has the whole screen. `Caption`: the bar on top of the map's window.
+@derive(Copy, Eq)
+enum Alone { No, Controls, Caption }
+const NO_SIZE: (f32, f32) = (0.0f32, 0.0f32)
+/// What the controls remember. `corner`: where the plate stands, `boxes` where its items stand from there. `left_at`: since when the pointer is away. `pulled`:
+/// where the plate is pulled to, and how far from its corner it was taken. `glide`: from where and since when it goes back. `is_sought`: a key moved
+/// the hour, so the playhead glides there. `scrubbed`: the hour that was told last. `left`: how much of its way in is left.
+struct Overlay {
+    mode: Alone = .No
+    size: (f32, f32) = NO_SIZE
+    boxes: Vec<draw.marks.Rect> = []
+    corner: draw.marks.Point = draw.marks.Point {}
+    is_shown: bool = false
+    left_at: Option<f64> = .None
+    pulled: Option<(draw.marks.Point, draw.marks.Point)> = .None
+    glide: Option<(draw.marks.Point, f64)> = .None
+    is_scrubbing: bool = false
+    is_other: bool = false
+    scrubbed: f64 = 0.0
+    is_sought: bool = false
+    fade: ui.motion.Tween = ui.motion.Tween.at(0.0f32)
+    left: f32 = 1.0f32
+    opacity: f32 = 0.0f32
+    is_gliding: bool = false
+    /// In the map's window: the flag of the campaign.
+    flag: Option<value.Art> = .None
+}
+
+// Where the plate stands.
+
+/// Where its corner may be, so far from the edges of the window.
+fn roam(screen: draw.marks.Rect, size: (f32, f32), edge: f32) -> draw.marks.Rect {
+    let (x, y) = (screen.x0 + edge, screen.y0 + edge)
+    draw.marks.Rect { x0: x, y0: y, x1: (screen.x1 - size.0 - edge).max(x), y1: (screen.y1 - size.1 - edge).max(y) }
+}
+fn held_in(room: draw.marks.Rect, at: draw.marks.Point) -> draw.marks.Point { draw.marks.Point { x: at.x.clamp(room.x0, room.x1), y: at.y.clamp(room.y0, room.y1) } }
+fn share_of(part: u16) -> f32 { std.num.min(part, settings.choices.PLACE_WHOLE).to_f32() / settings.choices.PLACE_WHOLE.to_f32() }
+fn part_of(offset: f32, span: f32) -> u16 {
+    let whole = settings.choices.PLACE_WHOLE.to_f32()
+    if span <= 0.0 { 0 } else { (offset / span * whole).round().clamp(0.0, whole).to_u16() }
+}
+/// The corner for a place that was kept, or in the middle of the upper edge, `top` below it.
+fn corner_at(place: Option<settings.choices.OverlayPlace>, screen: draw.marks.Rect, size: (f32, f32), edge: f32, top: f32) -> draw.marks.Point {
+    let room = roam(screen, size, edge)
+    let .Some(own) = place else { return held_in(room, draw.marks.Point { x: screen.centre().x - size.0 * 0.5, y: screen.y0 + top }) }
+    draw.marks.Point { x: room.x0 + room.width() * share_of(own.x), y: room.y0 + room.height() * share_of(own.y) }
+}
+/// The place to keep for a corner: shares of the room, so that it fits a window of any size.
+fn place_at(corner: draw.marks.Point, screen: draw.marks.Rect, size: (f32, f32), edge: f32) -> settings.choices.OverlayPlace {
+    let room = roam(screen, size, edge)
+    let at = held_in(room, corner)
+    settings.choices.OverlayPlace { x: part_of(at.x - room.x0, room.width()), y: part_of(at.y - room.y0, room.height()) }
+}
+/// Whether they are there: while something of them is held, and while the pointer is near them or at the upper edge; a while after that they go.
+fn Overlay.reveal(mut o: Overlay, now: f64, pointer: Option<draw.marks.Point>, plate: draw.marks.Rect, screen: draw.marks.Rect, is_held: bool, c: draw.style.ChromeStyle) {
+    let is_near = if pointer is .Some(at) { plate.inset(-c.overlay_reveal_margin).contains(at) || at.y <= screen.y0 + c.overlay_hot_edge && at.x >= screen.x0 && at.x <= screen.x1 } else { false }
+    if is_held || is_near {
+        o.is_shown = true
+        o.left_at = .None
+        return
+    }
+    if !o.is_shown { return }
+    let since = o.left_at ?? now
+    o.left_at = .Some(since)
+    if now - since >= c.overlay_hide_ms.to_f64() / 1000.0 {
+        o.is_shown = false
+        o.left_at = .None
+    }
+}
+fn is_menu_open(popups: ui.popup.Popups) -> bool { popups.is_open(BarMenu.Speed.key()) || popups.is_open(BarMenu.MapSettings.key()) }
+
+// What stands on it.
+
+/// An icon in a box that is pressed.
+fn Boxes.small(mut b: Boxes, act: draw.acts.BarAct, icon: draw.icons.Icon, glyph: Option<f32>) {
+    let size = draw.controls.icon_button_size(b.look.c(), .Menu)
+    b.open(centred(size.hit, size.hit), .Control(act, plain_skin(.None, 0.0)))
+    b.icon(icon, glyph ?? size.glyph, .Quiet)
+    b.end()
+}
+fn Boxes.bar_rule(mut b: Boxes) { b.leaf(ui.flex.fixed(b.hairline(), b.look.c().bar_sep_height), .Rule) }
+fn year_of(hour: f64) -> str { if game.time.game_date(hour.to_i32()) is .Some(date) { "${date.year}" } else { "" } }
+/// Play, speed and date, the whole of the timeline, and what can be done with the map.
+fn Boxes.map_controls(mut b: Boxes, model: Model, is_popped: bool) needs { draw.text.Measure } {
+    let c = b.look.c().to_owned()
+    let button = draw.controls.button_size(c, .Menu, .Small)
+    b.go_to(.Bar)
+    b.begin(ui.flex.Style { padding: ui.flex.sides(c.widget_menu_pad, c.widget_menu_pad), ..ui.flex.row(c.button_gap) }, .Region(.Bar))
+    b.small(.Play, if !model.transport.is_empty() && model.transport[0].is_playing { .Pause } else { .Play }, .None)
+    if !model.transport.is_empty() {
+        let levels = settings.play.LEVELS
+        b.open(ui.flex.Style { padding: ui.flex.sides(c.speed_group_pad_x, 0.0), ..ui.flex.row(0.0) }, .Control(.Steps, plain_skin(.None, 0.0)))
+        for k in 0..levels { b.leaf(ui.flex.fixed(c.speed_step_column, c.speed_group_height), .Step((k + 1).to_u8())) }
+        b.end()
+        b.open(ui.flex.Style { height: .Px(button.height), padding: ui.flex.sides(button.pad_x, 0.0), ..ui.flex.row(c.menu_item_gap) }, .Control(.Speed, plain_skin(.None, 0.0)))
+        b.text(model.transport[0].speed, .Data, .Text)
+        b.icon(.ChevronDown, draw.controls.icon_button_size(c, .Menu).glyph, .Quiet)
+        b.end()
+    }
+    if !model.line.is_empty() { b.leaf(ui.flex.fixed(c.line_knob_width, b.line_height(.BodyStrong).max(b.line_height(.Body))), .Room(.Date)) }
+    b.bar_rule()
+    if !model.line.is_empty() {
+        let hours = model.line[0].hours
+        b.open(ui.flex.row(c.menu_item_gap), .Box)
+        b.text(year_of(hours.first), .Label, .Quiet)
+        b.leaf(ui.flex.fixed(c.overlay_scrubber_width, button.height.max(c.overlay_knob_held_size + c.focus_stroke + c.focus_stroke)), .Control(.Timeline, plain_skin(.None, 0.0)))
+        b.text(year_of(hours.last), .Label, .Quiet)
+        b.end()
+    }
+    b.bar_rule()
+    let tools = if model.tools.is_empty() { Tools {} } else { model.tools[0] }
+    b.small(.Tool(.Settings), .Settings, .None)
+    if tools.way is .Some(_) {
+        for at in 0..CAMERAS.len() { b.small(.Tool(.Camera(at.to_u8())), CAMERAS[at].icon, .None) }
+        if tools.has_overlays { b.small(.Tool(.Overlays), tool_icon(.Overlays, tools), .None) }
+    }
+    b.small(.Tool(.Mute), tool_icon(.Mute, tools), .None)
+    b.bar_rule()
+    if is_popped { b.small(.Tool(.PopOut), tool_icon(.PopOut, tools), .None) }
+    b.small(.Tool(.FullScreen), .Shrink, .None)
+}
+/// The title bar of the map's window.
+fn Boxes.map_caption(mut b: Boxes, flag: Option<value.Art>, is_maximised: bool) needs { draw.text.Measure } {
+    let c = b.look.c().to_owned()
+    b.go_to(.Bar)
+    b.begin(ui.flex.Style { padding: ui.flex.sides(c.bar_pad_left, c.widget_menu_pad), ..ui.flex.row(c.button_gap) }, .Region(.Bar))
+    if flag is .Some(art) { b.art(art, c.campaign_flag_width, c.campaign_flag_height) }
+    b.text(POPOUT_TITLE, .BodyStrong, .Text)
+    b.leaf(growing(ui.flex.Style {}), .Box)
+    b.small(.Monitor, .Monitor, .None)
+    b.small(.Tool(.FullScreen), .Expand, .None)
+    b.small(.Tool(.PopOut), .External, .None)
+    b.leaf(ui.flex.Style { width: .Px(c.button_gap), shrink: 0.0 }, .Box)
+    b.small(.Minimise, .WindowMinimise, .Some(c.caption_glyph_size))
+    b.small(.Maximise, if is_maximised { .WindowRestore } else { .WindowMaximise }, .Some(c.caption_glyph_size))
+    b.small(.CloseWindow, .Close, .Some(c.caption_glyph_size))
+}
+/// Lays the items out from their own upper left corner on. The controls are as large as they need to be, the bar as wide as the window.
+fn Bars.lay_alone(mut bars: Bars, look: Look) needs { draw.text.Measure } {
+    let c = look.c()
+    let is_caption = bars.overlay.mode is .Caption
+    let b = Boxes.new(std.mem.replace(mut bars.laid.items, []), look)
+    b.items.clear()
+    if is_caption { b.map_caption(bars.overlay.flag, bars.frame.is_maximised) } else { b.map_controls(bars.model, bars.is_popped) }
+    let bounds = if is_caption { ui.form.Bounds { width: .Some(bars.frame.width), most_width: bars.frame.width, most_height: bars.frame.height } } else {
+        ui.form.Bounds { most_width: (bars.frame.width - c.popover_edge - c.popover_edge).max(c.popover_min_size), most_height: bars.frame.height }
+    }
+    b.form.lay_out(draw.marks.Stamp { bits: 0 }, bounds)
+    bars.overlay.size = b.form.size()
+    bars.overlay.boxes.clear()
+    for i in 0..b.items.len() { bars.overlay.boxes.push(b.form.rect(i)) }
+    bars.laid = Laid { items: std.mem.replace(mut b.items, []) }
+    bars.laid.shell = bars.laid.items.len()
+}
+/// Puts them where the plate stands now, and lists what can be pressed.
+fn Bars.stand_at(mut bars: Bars, corner: draw.marks.Point, look: Look) {
+    let stamp = draw.marks.Stamp.of((bars.revision, corner.x, corner.y, bars.overlay.is_shown))
+    if bars.listed == stamp { return }
+    bars.listed = stamp
+    bars.overlay.corner = corner
+    bars.laid.line = .None
+    for i in 0..bars.laid.items.len() {
+        bars.laid.items[i].rect = bars.overlay.boxes[i].moved(corner.x, corner.y)
+        if bars.laid.items[i].what is .Control(act, _) { if act is .Timeline { bars.laid.line = .Some(bars.laid.items[i].rect) } }
+    }
+    bars.laid.bar = draw.marks.Rect.from_size(corner.x, corner.y, bars.overlay.size.0, bars.overlay.size.1)
+    if bars.overlay.is_shown { bars.list_stops(look.c()) } else { bars.stops.clear() }
+}
+
+// A turn.
+
+/// The window shows the map alone, or its bars again. All of it is worked out anew then.
+fn Bars.set_alone(mut bars: Bars, alone: Alone) {
+    if bars.overlay.mode == alone { return }
+    let flag = bars.overlay.flag.clone()
+    bars.overlay = Overlay { mode: alone, flag }
+    bars.laid = Laid {}
+    bars.modelled = draw.marks.Stamp { bits: 0 }
+    bars.fitted = draw.marks.Stamp { bits: 0 }
+    bars.listed = draw.marks.Stamp { bits: 0 }
+    bars.revision += 1
+    bars.held = .Nothing
+    bars.hold = LineHold.new()
+    bars.stops.clear()
+    bars.rails.clear()
+    bars.line_places.clear()
+    bars.dividers.clear()
+}
+fn Bars.is_alone(bars: Bars) -> bool { bars.is_popped || !(bars.overlay.mode is .No) }
+/// `show` for a window that has nothing but the map. The plate is laid out again only when something else stands on it; pulled or coming in it is only moved.
+///
+/// 4 us when nothing changed, 60 us for a new layout.
+fn Bars.show_alone(mut bars: Bars, given: Given, look: Look, router: ui.route.Router, now: f64, dt: f32) needs { draw.text.Measure, sys.maths.C, sys.maths.C64 } {
+    let state = given.app
+    let c = look.c()
+    let alone: Alone = if given.shape.full_screen { .Controls } else { .Caption }
+    bars.set_alone(alone)
+    bars.note_turn(router, look, now)
+    bars.edge = if alone is .Caption { c.caption_resize_edge } else { 0.0 }
+    let (width, height) = window_size(given, look)
+    let stamp = bars.model_stamp(given, look)
+    let is_new = bars.modelled != stamp
+    if is_new {
+        bars.model = Model.of_map(given, bars.is_popped)
+        bars.modelled = stamp
+        bars.revision += 1
+    }
+    let frame = Frame { width, height, has_side: false, side_width: 0.0, shown: 0.0, float: .Docked, is_narrow: false, is_unfolded: bars.is_unfolded, is_analytics_open: bars.is_analytics_open, has_tint: false, is_maximised: given.shape.maximised }
+    if bars.frame != frame {
+        bars.frame = frame
+        bars.revision += 1
+    }
+    let sidebar = state.settings().value().sidebar
+    let is_docked = sidebar.shown && width >= c.shell_narrow_below && !state.is_reviewing_folders()
+    let is_moved = if state.sample() is .Some(sample) { bars.motion.position != .Some(sample.position) } else { false }
+    let goals = bars.goals(state, if is_docked { 1.0 } else { 0.0 }, 0.0)
+    bars.motion.turn(goals, look, dt)
+    bars.is_let_go = false
+    if is_new && !bars.model.transport.is_empty() { bars.motion.change_speed(bars.model.transport[0].speed.clone(), look) }
+    if is_moved { bars.overlay.is_sought = false }
+
+    if bars.fitted.bits != bars.revision {
+        bars.lay_alone(look)
+        bars.fitted = draw.marks.Stamp { bits: bars.revision }
+    }
+    let screen = draw.marks.Rect.of(0.0, 0.0, width, height)
+    if alone is .Caption {
+        bars.overlay.is_shown = true
+        bars.overlay.opacity = 1.0
+        bars.stand_at(draw.marks.Point {}, look)
+        bars.laid.main = draw.marks.Rect { y0: bars.overlay.size.1.min(height), ..screen }
+    } else {
+        let corner = bars.come_and_go(given, look, router, screen, now, dt)
+        bars.stand_at(corner, look)
+        bars.laid.main = screen
+    }
+    bars.take_scrubber(state)
+    bars.light(given, look, router, dt)
+    // In its own window the steps of the speed are there at once.
+    if bars.is_popped && !bars.model.transport.is_empty() { bars.going.filled = (bars.model.transport[0].level ?? 0).to_f32() }
+    bars.find_map_ring(given, router)
+}
+/// Whether the plate is there, how clearly it is seen and where its corner is.
+fn Bars.come_and_go(mut bars: Bars, given: Given, look: Look, router: ui.route.Router, screen: draw.marks.Rect, now: f64, dt: f32) -> draw.marks.Point needs { sys.maths.C64 } {
+    let c = look.c()
+    let size = bars.overlay.size
+    let place = given.app.settings().value().map.overlay
+    let corner = corner_at(place, screen, size, c.popover_edge, c.overlay_top_gap)
+    bars.overlay.is_gliding = false
+    if bars.overlay.pulled is .Some(pulled) { corner = held_in(roam(screen, size, c.popover_edge), pulled.0) } else if bars.overlay.glide is .Some(way) {
+        let share = ui.motion.eased(look.tokens.motion.control, now - way.1, look.is_reduced)
+        corner = draw.marks.Point { x: way.0.x + (corner.x - way.0.x) * share, y: way.0.y + (corner.y - way.0.y) * share }
+        if share >= 1.0 { bars.overlay.glide = .None } else { bars.overlay.is_gliding = true }
+    }
+    let is_held = is_menu_open(given.popups) || bars.overlay.is_scrubbing || bars.overlay.pulled is .Some(_)
+    bars.overlay.reveal(now, router.pointer(), draw.marks.Rect.from_size(corner.x, corner.y, size.0, size.1), screen, is_held, c)
+
+    let motions = look.tokens.motion
+    let goal: f32 = if bars.overlay.is_shown { 1.0 } else { 0.0 }
+    if bars.overlay.fade.goal() == goal { bars.overlay.fade.step(dt) }
+    if bars.overlay.is_shown { bars.overlay.fade.appear(motions.overlay_in, look.is_reduced) } else { bars.overlay.fade.aim(0.0, motions.overlay_out, look.is_reduced) }
+    bars.overlay.opacity = bars.overlay.fade.value()
+    // It comes from above, and goes where it is.
+    if bars.overlay.is_shown { bars.overlay.left = 1.0 - bars.overlay.opacity }
+    draw.marks.Point { x: corner.x, y: corner.y - c.overlay_drop * bars.overlay.left }
+}
+/// The hour, and the place of the line on the plate, which always shows all hours.
+fn Bars.take_scrubber(mut bars: Bars, state: settings.app.App) needs { sys.maths.C64 } {
+    bars.is_easing = false
+    bars.line_places.clear()
+    bars.take_hour(state)
+    if !bars.overlay.is_shown { return }
+    if bars.laid.line is .Some(rect) { bars.line_places.push(ui.route.Place { key: bars.keys.line, rect, sense: if bars.now.is_on { ui.route.Sense { drags: true, stops: true, keeps: ui.route.Keeps { across: true } } } else { ui.route.Sense.HOVER } }) }
+}
+/// Where things stand on the line of the plate, which always shows all hours.
+fn Bars.scrubber_geometry(bars: Bars, c: draw.style.ChromeStyle) -> Geometry {
+    let line: view Line = bars.model.line[0]
+    Geometry.of(bars.laid.line ?? draw.marks.Rect {}, line, View.whole(line.hours), bars.now.drawn, c)
+}
+/// The hour under a place of the line.
+fn Bars.scrubbed_at(bars: Bars, x: f32, c: draw.style.ChromeStyle) -> f64 {
+    let line: view Line = bars.model.line[0]
+    bars.scrubber_geometry(c).hour_at(x).clamp(line.hours.first, line.hours.last)
+}
+/// Pulls the hour along the line, or the plate over the screen.
+fn Bars.pull_alone(mut bars: Bars, one: ui.route.Told, given: Given, look: Look, mut wishes: Vec<Wish>) {
+    let c = look.c()
+    let plate = draw.marks.Key.of(PLATE)
+    match one {
+        .Pressed { button, .. } => if !bars.overlay.is_scrubbing && bars.overlay.pulled is .None { bars.overlay.is_other = !(button is .Primary) }
+        .DragBegan { key, at, .. } => {
+            if bars.overlay.is_other { return }
+            if key == plate {
+                bars.overlay.pulled = .Some((bars.overlay.corner, draw.marks.Point { x: at.x - bars.overlay.corner.x, y: at.y - bars.overlay.corner.y }))
+                bars.overlay.glide = .None
+            }
+            if key == bars.keys.line && !bars.model.line.is_empty() {
+                let hour = bars.scrubbed_at(at.x, c)
+                bars.overlay.is_scrubbing = true
+                bars.overlay.scrubbed = hour
+                wishes.push(.Focus(.Some(key)))
+                wishes.push(.Playback(.ScrubBegin(hour)))
+            }
+        }
+        .Dragged { at, .. } => {
+            if bars.overlay.pulled is .Some(pulled) { bars.overlay.pulled = .Some((draw.marks.Point { x: at.x - pulled.1.x, y: at.y - pulled.1.y }, pulled.1)) }
+            if bars.overlay.is_scrubbing && !bars.model.line.is_empty() {
+                let hour = bars.scrubbed_at(at.x, c)
+                if hour != bars.overlay.scrubbed { wishes.push(.Playback(.ScrubMove(hour))) }
+                bars.overlay.scrubbed = hour
+            }
+        }
+        .DragEnded { at, is_lost, .. } => {
+            if bars.overlay.pulled is .Some(pulled) {
+                bars.overlay.pulled = .None
+                let corner = draw.marks.Point { x: at.x - pulled.1.x, y: at.y - pulled.1.y }
+                let place = place_at(corner, draw.marks.Rect.of(0.0, 0.0, bars.frame.width, bars.frame.height), bars.overlay.size, c.popover_edge)
+                if !is_lost { wishes.push(app_wish(with_settings(given.app, { mut own => own.map.overlay = .Some(place) }))) }
+            }
+            if bars.overlay.is_scrubbing {
+                bars.overlay.is_scrubbing = false
+                if !bars.model.line.is_empty() {
+                    let hour = bars.scrubbed_at(at.x, c)
+                    if hour != bars.now.position { wishes.push(.Playback(.ScrubMove(hour))) }
+                }
+                wishes.push(.Playback(.ScrubEnd))
+            }
+        }
+        _ => {}
+    }
+}
+/// Two quick presses put the plate back to where it stands by itself.
+fn Bars.put_back(mut bars: Bars, state: settings.app.App, mut wishes: Vec<Wish>) {
+    bars.overlay.glide = .Some((bars.overlay.corner, bars.now_at))
+    wishes.push(app_wish(with_settings(state, { mut own => own.map.overlay = .None })))
+}
+/// `hear` for such a window: presses go the usual way, keys count only for the control that has the keyboard.
+fn Bars.hear_alone(mut bars: Bars, told: [ui.route.Told], given: Given, look: Look, mut wishes: Vec<Wish>) needs { draw.text.Measure } {
+    for one in told {
+        match one {
+            .Clicked { key, count, at, mods, by_keys } => if key == draw.marks.Key.of(PLATE) { if count == 2 { bars.put_back(given.app, mut wishes) } } else { bars.click(key, count, at, mods, by_keys, given, look, mut wishes) }
+            .DragBegan { key, from, at } => bars.begin_pull(key, from, at, look, mut wishes)
+            .DragEnded { .. } => bars.held = .Nothing
+            .Key { to, key, mods, .. } => if to is .Some(own) { if bars.act_of(own) is .Some(act) { bars.key_alone(act, key, mods, mut wishes) } }
+            _ => {}
+        }
+        bars.pull_alone(one, given, look, mut wishes)
+    }
+}
+fn Bars.key_alone(mut bars: Bars, act: draw.acts.BarAct, key: window.input.Key, mods: window.input.Mods, mut wishes: Vec<Wish>) {
+    if mods.ctrl || mods.alt { return }
+    // Only the arrows count here, not Home and End as in the top bar.
+    if act is .Steps && key is .Left | .Right { if speed_key(key) is .Some(wanted) { wishes.push(app_wish(.Speeds(wanted))) } }
+    if !(act is .Timeline) || !bars.now.is_on || bars.overlay.is_scrubbing { return }
+    let hours = bars.model.line[0].hours
+    let event: Option<settings.play.PlaybackEvent> = match key {
+        .Left => .Some(.Step(.HourBack))
+        .Right => .Some(.Step(.HourOn))
+        .Home => .Some(.Seek(hours.first.to_i32()))
+        .End => .Some(.Seek(hours.last.to_i32()))
+        _ => .None
+    }
+    let .Some(wanted) = event else { return }
+    bars.overlay.is_sought = true
+    wishes.push(.Playback(wanted))
+}
+
+// The picture.
+
+/// Builds the one sheet of such a window. An hour draws the line of time again, a day the date, and only what is pointed at or pressed the controls.
+///
+/// 1 us when nothing changed, 8 us in a drag frame, 40 us for all of it.
+fn Bars.build_alone(mut bars: Bars, given: Given, look: Look, router: ui.route.Router) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    let common = bars.alone_stamp(given, look)
+    let hover = bars.scrubber_hover(router)
+    let moving = common
+    for one in [bars.now.position, bars.now.drawn] { moving.u64(one.to_bits()) }
+    moving.f32(hover ?? -1.0f32)
+    moving.u8(if bars.overlay.is_scrubbing { 1 } else { 0 })
+    moving.u64(bars.ring_stamp().bits)
+    bars.has_over = bars.overlay.opacity > 0.0 || bars.map_ring is .Some(_)
+    let at = Plane.Over.at()
+    if bars.sheets[at].shows(moving.stamp()) { return }
+    let sheets = std.mem.replace(mut bars.sheets, [])
+    bars.draw_map_ring(mut sheets[at].sheet.out, look)
+    if bars.overlay.opacity > 0.0 { bars.draw_alone(mut sheets[at].sheet.out, given, look, common, moving.stamp(), hover) }
+    sheets[at].sheet.settle(draw.marks.Fades.NONE)
+    sheets[at].drawn = moving.stamp()
+    bars.sheets = sheets
+}
+fn Bars.draw_alone(bars: Bars, mut out: draw.marks.Out, given: Given, look: Look, common: draw.marks.Digest, moving: draw.marks.Stamp, hover: Option<f32>) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    let (o, scene, is_caption) = (bars.overlay.opacity, bars.scene(given, look), bars.overlay.mode is .Caption)
+    draw.controls.floating_surface(mut out, look.paint(o), draw.marks.Key.of(PLATE), scene.r(bars.laid.bar), .Menu, if is_caption { 0.0 } else { look.cx.radius(.Panel) }, if is_caption { .Some(.Chrome) } else { .None })
+    out.part(part_key("controls"), common.stamp()) { out => for at in 0..bars.laid.items.len() { scene.draw_over_map(mut out, at, is_caption, o) } }
+    let .Some(box) = bars.laid.line else { return }
+    let hour = shown_hour(bars.now.position)
+    if game.time.game_date(hour) is .Some(date) {
+        let day = common
+        day.u32((hour - date.hour.to_i32()).to_u32())
+        out.part(part_key("day"), day.stamp()) { out => scene.draw_day(mut out, hour, o) }
+    }
+    out.part(part_key("scrubber"), moving) { out => scene.draw_scrubber(mut out, box, bars.model.line[0], bars.now, hover, bars.overlay.is_scrubbing, o) }
+}
+/// A number for all but the hour.
+fn Bars.alone_stamp(bars: Bars, given: Given, look: Look) -> draw.marks.Digest {
+    let d = bars.picture_stamp(given, look)
+    d.u8(if given.popups.is_open(BarMenu.MapSettings.key()) { 1 } else { 0 })
+    for act in [bars.lit.hovered, bars.lit.pressed, bars.lit.focused] { feed_act(act, mut d) }
+    for one in [bars.going.filled, bars.overlay.opacity, bars.laid.bar.x0, bars.laid.bar.y0] { d.f32(one) }
+    d
+}
+/// How far from the left edge of the window the pointer is, while it is on the line of the plate or pulls it.
+fn Bars.scrubber_hover(bars: Bars, router: ui.route.Router) -> Option<f32> { if !(router.is_hovered(bars.keys.line) || router.is_dragged(bars.keys.line)) { .None } else if router.pointer() is .Some(at) { .Some(at.x) } else { .None } }
+/// Whether a button on it stays pressed.
+fn Scene.is_pressed_over(s: Scene, act: draw.acts.BarAct) -> bool {
+    let .Tool(tool) = act else { return false }
+    match tool {
+        .Settings => s.is_settings_open
+        .PopOut => true
+        .Camera(_) | .Overlays => if s.model.tools.is_empty() { false } else { s.model.tools[0].is_chosen(tool) }
+        _ => false
+    }
+}
+/// How a control on it is used now.
+fn Scene.live_over(s: Scene, act: draw.acts.BarAct) -> draw.controls.Live { draw.controls.Live { hovered: s.lit.hovered == .Some(act), pressed: s.lit.pressed == .Some(act), ring: s.lit.focused == .Some(act), held: !s.model.can(act, s.is_on) } }
+/// One item. These are controls of menus, on the same glass, and not those of the bars.
+fn Scene.draw_over_map(s: Scene, mut out: draw.marks.Out, at: u64, is_caption: bool, o: f32) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    let own: view Placed = s.laid.items[at]
+    let c = s.look.c()
+    let cx = s.look.cx
+    let key = draw.marks.Key.of(("over map", at))
+    let rect = s.r(own.rect)
+    let act: Option<draw.acts.BarAct> = .None
+    if own.owner is .Some(of) { if s.laid.items[of.to_u64()].what is .Control(found, _) { act = .Some(found) } }
+    let live = if act is .Some(of) { s.live_over(of) } else { draw.controls.Live {} }
+    let is_danger = act == .Some(.CloseWindow)
+    match own.what {
+        .Control(of, _) => {
+            if of is .Steps | .Timeline { return }
+            let paint = s.look.paint(o)
+            if of is .Speed { draw.controls.button(mut out, paint, key, rect, .Quiet, draw.controls.Live { hovered: live.hovered || s.is_speed_open, ..live }) } else if is_caption { draw.controls.icon_button(mut out, paint, key, rect, is_danger, live) } else { draw.controls.nav(mut out, paint, key, rect, s.is_pressed_over(of), live) }
+            if is_caption && s.has_cue(of) {
+                let size = c.speed_dot_size * s.look.scale
+                out.rect(key.child("dot"), draw.marks.Rect.of(rect.x1 - size, rect.y0, rect.x1, rect.y0 + size), filled(cx.ink(c.speed_dot_mark).faded(o)).with_radius(size * 0.5))
+            }
+        }
+        .Icon { icon, .. } => {
+            let is_used = !live.held && (live.hovered || live.ring || !is_caption && (if act is .Some(of) { s.is_pressed_over(of) } else { false }))
+            // The arrow of the speed stays pale.
+            let role = if act == .Some(.Speed) || !is_used { c.overlay_quiet_ink } else if is_danger { c.negative_ink } else { c.overlay_ink }
+            widget.core.draw_icon(mut out, key, rect, icon, cx.ink(role).faded(if live.held { o * c.disabled_opacity } else { o }), cx)
+        }
+        .Text { text, role, ink } => s.put_text(mut out, key, text, role, own.rect, cx.ink(if ink is .Text { c.overlay_ink } else { c.overlay_quiet_ink }).faded(o))
+        .Art(art) => widget.core.draw_flag(mut out, key, rect, art, cx)
+        .Rule => if c.show_menu_separators {
+            let (x1, thin) = (rect.x1.round(), cx.hairline())
+            out.rect(key, draw.marks.Rect.of(x1 - thin, rect.y0.round(), x1, rect.y1.round()), filled(cx.ink(c.divider_line).faded(o)))
+        }
+        .Step(k) => {
+            let bar = rect.centred(c.speed_step_width * s.look.scale, c.speed_step_height * s.look.scale)
+            let radius = c.speed_step_radius * s.look.scale
+            let on = (s.going.filled - (k - 1).to_f32()).clamp(0.0, 1.0)
+            out.rect(key.child("off"), bar, filled(cx.ink(c.speed_step_track).faded(o)).with_radius(radius))
+            if on > 0.0 { out.rect(key.child("on"), bar, filled(cx.ink(c.speed_step_on_mark).faded(on * o)).with_radius(radius)) }
+        }
+        _ => {}
+    }
+}
+/// The day that is shown, in the middle of its room.
+fn Scene.draw_day(s: Scene, mut out: draw.marks.Out, hour: i32, o: f32) needs { draw.text.Measure } {
+    let .Some(room) = s.laid.room(.Date) else { return }
+    let .Some(parts) = value.date.date_parts(hour) else { return }
+    let c = s.look.c()
+    let cx = s.look.cx
+    let r = s.r(room)
+    let (day, year) = (cx.shape(parts.day_month, .BodyStrong, .None), cx.shape(parts.year, .Body, .None))
+    let gap = c.menu_item_gap * s.look.scale
+    let left = r.centre().x - (day.width + gap + year.width) * 0.5
+    let middle = draw.marks.midpoint(r.y0, r.y1)
+    out.text(draw.marks.Key.of("over map day"), draw.marks.Point { x: left.round(), y: (middle + (day.ascent - day.descent) * 0.5).round() }, day, cx.ink(c.overlay_ink).faded(o))
+    out.text(draw.marks.Key.of("over map year"), draw.marks.Point { x: (left + day.width + gap).round(), y: (middle + (year.ascent - year.descent) * 0.5).round() }, year, cx.ink(c.overlay_quiet_ink).faded(o))
+}
+/// The line of all hours: what is played, the marked hours, the saves, where the pointer is and the knob.
+fn Scene.draw_scrubber(s: Scene, mut out: draw.marks.Out, box: draw.marks.Rect, line: Line, now: Playhead, hover: Option<f32>, is_held: bool, o: f32) {
+    let c = s.look.c()
+    let cx = s.look.cx
+    let g = Geometry.of(box, line, View.whole(line.hours), now.drawn, c)
+    let (y, thin) = (draw.marks.midpoint(box.y0, box.y1), c.line_track_height * 0.5)
+    let (x0, x1) = (box.x0 + g.left, box.x0 + g.right)
+    let x = (box.x0 + g.playhead).clamp(x0, x1)
+    let key = draw.marks.Key.of("over map line")
+    out.rect(key.child("track"), s.r(draw.marks.Rect.of(x0, y - thin, x1, y + thin)), filled(cx.ink(c.shell_track).faded(o)).with_radius(thin * s.look.scale))
+    if x > x0 { out.rect(key.child("played"), s.r(draw.marks.Rect.of(x0, y - thin, x, y + thin)), filled(cx.ink(c.shell_quiet_ink).faded(c.line_played_opacity * o)).with_radius(thin * s.look.scale)) }
+    line.draw_doubts(mut out, g, box.height() * 0.5, cx.ink(c.warning_mark).faded(o), s.look)
+    for k in 0..line.loads.len() { put_disc(mut out, key.child(("load", k)), s.r(square_at((box.x0 + g.x_of(line.loads[k].hour)).clamp(x0, x1), y, c.line_gap_height)), cx.ink(c.warning_mark).faded(o)) }
+    if hover is .Some(pointer) && !is_held {
+        let (at, wide) = (pointer.clamp(x0, x1), c.line_mark_width * 0.25)
+        out.rect(key.child("pointer"), s.r(draw.marks.Rect.of(at - wide, y - c.line_gap_height, at + wide, y + c.line_gap_height)), filled(cx.ink(c.shell_quiet_ink).faded(o)))
+    }
+    let size = if is_held { c.overlay_knob_held_size } else { c.overlay_knob_size }
+    let accent = cx.ink(c.primary_band)
+    let two = c.focus_stroke + c.focus_stroke
+    if is_held { put_disc(mut out, key.child("halo"), s.r(square_at(x, y, size + two + two)), accent.faded(c.overlay_knob_halo_opacity * o)) }
+    let knob = s.r(square_at(x, y, size))
+    out.rect(key.child("knob"), knob, filled(cx.ink(c.overlay_plate).faded(o)).with_radius(knob.width() * 0.5).with_stroke(c.focus_stroke * s.look.scale, accent.faded(o)))
+    if s.lit.focused == .Some(.Timeline) { draw.controls.ring(mut out, s.look.paint(o), key.child("knob"), knob, knob.width() * 0.5, false) }
+}
+/// A box of this size around a place.
+fn square_at(x: f32, y: f32, size: f32) -> draw.marks.Rect { draw.marks.Rect.of(x - size * 0.5, y - size * 0.5, x + size * 0.5, y + size * 0.5) }
+fn put_disc(mut out: draw.marks.Out, key: draw.marks.Key, rect: draw.marks.Rect, colour: draw.marks.Rgba) { out.rect(key, rect, filled(colour).with_radius(rect.width() * 0.5)) }
+
+// The map's window of its own. All other calls are those of the main window.
+
+/// The window's shortcuts are not heard here: whoever goes through the keymap for the main window does so for this one, where `Action.FullScreen` asks for
+/// `Wish.Window(.FullScreen(!shape.full_screen))`.
+pub fn Bars.hear_popped(mut bars: Bars, told: [ui.route.Told], given: PoppedGiven, look: Look, router: ui.route.Router, now: f64, mut wishes: Vec<Wish>) needs { draw.text.Measure, sys.maths.C64 } {
+    let none = Nothing {}
+    bars.hear(told, given.whole(none), look, router, now, mut wishes)
+}
+pub fn Bars.show_popped(mut bars: Bars, given: PoppedGiven, look: Look, router: ui.route.Router, now: f64, dt: f32) needs { draw.text.Measure, sys.maths.C, sys.maths.C64 } {
+    let is_same = if given.flag is .Some(flag) { if bars.overlay.flag is .Some(own) { own == flag } else { false } } else { bars.overlay.flag is .None }
+    if !is_same {
+        bars.overlay.flag = if given.flag is .Some(flag) { .Some(flag.to_owned()) } else { .None }
+        bars.revision += 1
+    }
+    let none = Nothing {}
+    bars.show_alone(given.whole(none), look, router, now, dt)
+}
+pub fn Bars.build_popped(mut bars: Bars, given: PoppedGiven, look: Look, router: ui.route.Router) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    let none = Nothing {}
+    bars.build(given.whole(none), look, router)
+}
+pub fn Bars.say_popped(mut bars: Bars, mut spoken: ui.spoken.Page, given: PoppedGiven, look: Look, router: ui.route.Router) needs { draw.text.Measure } {
+    let none = Nothing {}
+    bars.say(mut spoken, given.whole(none), look, router)
+}
+
+// What others ask.
+
+/// Whether Escape belongs to the controls of the full screen: something of them is open or held.
+pub fn Bars.holds_escape(bars: Bars, popups: ui.popup.Popups) -> bool { is_menu_open(popups) || bars.overlay.is_scrubbing || bars.overlay.pulled is .Some(_) }
+/// Which edge of its button a menu stands at in this window: over a full screen the speed begins at its button and the settings of the map hang in its middle.
+pub fn Bars.align_of(bars: Bars, menu: BarMenu) -> ui.popup.Align {
+    if bars.overlay.mode is .Controls {
+        if menu is .Speed { return .Start }
+        if menu is .MapSettings { return .Middle }
+    }
+    menu.align()
+}
+
+// Something that is said of them.
+
+/// The controls as a dialog of their own while they are there, the bar as a group.
+fn Bars.say_alone(bars: Bars, mut spoken: ui.spoken.Page, given: Given, look: Look) {
+    if !bars.overlay.is_shown { return }
+    let is_caption = bars.overlay.mode is .Caption
+    let d = draw.marks.Digest.new()
+    d.u64(bars.revision)
+    for one in [bars.laid.bar.x0, bars.laid.bar.y0] { d.f32(one) }
+    for menu in [BarMenu.Speed, BarMenu.MapSettings] { d.u8(if given.popups.is_open(menu.key()) { 1 } else { 0 }) }
+    d.u64(bars.now.position.floor().to_bits())
+    let holder = ui.spoken.holder(if is_caption { .Group } else { .Dialog }, if is_caption { POPOUT_BAR } else { FULL_SCREEN_CONTROLS })
+    spoken.group(draw.marks.Key.of(PLATE), d.stamp(), bars.laid.bar, holder) { mut group =>
+        if is_caption { let _ = group.say(ui.route.Place { key: draw.marks.Key.of("map window title"), rect: bars.laid.bar, sense: ui.route.Sense.HOVER }, ui.spoken.words(.Label, POPOUT_TITLE), .None) }
+        let (camera, is_line_said): (Option<window.access.NodeId>, bool) = (.None, is_caption)
+        for stop in bars.stops {
+            if !is_line_said && bars.is_after_line(stop) {
+                bars.say_scrubber(mut group, look.c())
+                is_line_said = true
+            }
+            let is_camera = if stop.act is .Tool(tool) { tool is .Camera(_) | .Overlays } else { false }
+            if is_camera && camera is .None { camera = .Some(group.say(ui.route.Place { key: draw.marks.Key.of("map camera"), rect: stop.place.rect, sense: ui.route.Sense.HOVER }, ui.spoken.holder(.Group, CAMERA), .None)) }
+            let node = bars.node_alone(stop.act, given, is_caption)
+            if !bars.model.can(stop.act, bars.now.is_on) { node.disabled = true }
+            let _ = group.say(stop.place, move node, if is_camera { camera } else { .None })
+        }
+    }
+}
+fn Bars.say_scrubber(bars: Bars, mut group: ui.spoken.Group, c: draw.style.ChromeStyle) {
+    if bars.model.line.is_empty() || bars.line_places.is_empty() { return }
+    let line: view Line = bars.model.line[0]
+    let said = line.mark_said(bars.now.position) ?? day_said(shown_hour(bars.now.position))
+    let node = ui.spoken.slider(TIMELINE, window.access.Range { value: bars.now.position, least: .Some(line.hours.first), most: .Some(line.hours.last) }, said, .Open)
+    node.disabled = !bars.now.is_on
+    let _ = group.say(bars.line_places[0], move node, .None)
+    let g = bars.scrubber_geometry(c)
+    line.say_doubts(mut group, g, bars.keys, g.box.height(), c)
+}
+fn day_said(hour: i32) -> str { if value.date.date_parts(hour) is .Some(parts) { parts.full.clone() } else { "" } }
+fn Bars.node_alone(bars: Bars, act: draw.acts.BarAct, given: Given, is_caption: bool) -> window.access.Node {
+    if act is .Steps | .Speed { return bars.node_of(act, given, "") }
+    let label = bars.name_of(act)
+    if is_caption { return ui.spoken.button(label, .Open) }
+    let is_on = if act is .Tool(tool) {
+        match tool {
+            .Settings => given.popups.is_open(BarMenu.MapSettings.key())
+            .PopOut => true
+            .Camera(_) | .Overlays => if bars.model.tools.is_empty() { false } else { bars.model.tools[0].is_chosen(tool) }
+            _ => false
+        }
+    } else { false }
+    ui.spoken.pressed(label, is_on, .Open)
+}
+/// What the card over the line of the plate says: the save the pointer is at, or the day; while it is pulled the hour as well. A marked hour says so in place of the day, or below the save.
+fn Bars.scrubber_tip(bars: Bars, x: f32, c: draw.style.ChromeStyle) -> (str, Option<str>) {
+    let line: view Line = bars.model.line[0]
+    if bars.overlay.is_scrubbing { return (line.mark_said(bars.now.position) ?? value.date.format_date_time(shown_hour(bars.now.position)), .None) }
+    let hour = bars.scrubbed_at(x, c)
+    let g = bars.scrubber_geometry(c)
+    let box = g.box
+    let marked: Option<str> = if line.mark_at(g, (x - box.x0).clamp(g.left, g.right), c.line_mark_width) is .Some((at, how)) { .Some(mark_text(at, at, how)) } else { .None }
+    let reach = (c.line_mark_width.max(c.overlay_knob_size) * 0.5).to_f64() / box.width().max(1.0).to_f64() * line.hours.span()
+    for load in line.loads { if (load.hour - hour).abs() <= reach && (box.x0 + g.x_of(load.hour) - x).abs() <= c.overlay_knob_size { return (load.text.clone(), marked) } }
+    (marked ?? day_said(shown_hour(hour)), .None)
+}
+/// The card beside the pointer while it is on that line.
+fn Bars.show_scrubber_tip(bars: Bars, mut surfaces: app.menus.Surfaces, look: Look, router: ui.route.Router) needs { draw.text.Measure, sys.maths.C, sys.maths.C64 } {
+    let .Some(x) = bars.scrubber_hover(router) else { return }
+    if bars.model.line.is_empty() || !bars.overlay.is_shown { return }
+    let box = bars.laid.line ?? draw.marks.Rect {}
+    let mark = draw.marks.Rect.of(x - 0.5, box.y0, x + 0.5, box.y1)
+    let (title, sub) = bars.scrubber_tip(x, look.c())
+    let tip = widget.core.Tooltip { title, sub, hour: .None, rows: [], anchor: mark }
+    let window = draw.marks.Rect.of(0.0, 0.0, bars.frame.width, bars.frame.height)
+    surfaces.card(bars.keys.line.child("tip"), tip, ui.popup.Marked { mark, within: window }, 0.0, .Some(draw.marks.Point { x, y: box.y1 }))
+}

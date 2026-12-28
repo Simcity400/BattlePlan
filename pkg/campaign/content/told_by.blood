@@ -1,0 +1,19 @@
+/// What the campaign's page tells about the game's files.
+namespace campaign.content
+
+/// The define that holds how long an hour takes at each of the game's five speeds.
+const GAME_SPEEDS: (str, str) = ("NGame", "GAME_SPEED_SECONDS")
+
+/// The worker hands this on as the parts arrive. Each handover carries the opening's build and verification notices.
+pub fn told_by(files: Files, own: Content, records: record.session.RecordedCampaign) -> campaign.open.ToldByContent needs { Reading } {
+    let sessions: Vec<record.identity.Identity> = [session.identity.clone() for session in records.records.sessions]
+    let builds = files.builds.clone()
+    if unverified(records.identity, sessions) is .Some(why) { builds.push(why) }
+    let levels: settings.play.MapLevels = match (try own.define_numbers(GAME_SPEEDS.0, GAME_SPEEDS.1)) { .Ok(seconds) => settings.play.MapLevels.from_define(seconds), .Err(refused) => .Missing(refused.why.clone()) }
+    let mods = partly_withheld(records.identity, sessions)
+    if !files.mounts.is_empty() && files.mounts[0].names_told() is .Some(why) {
+        let counts = if files.mounts[0].names_withheld is .Some(_) { own.withheld_counts() } else { "" }
+        mods = .Some(if mods is .Some(also) { "$also; $why$counts" } else { "$why$counts" })
+    }
+    campaign.open.ToldByContent { builds, mods, dlc: files.dlc_names(), levels }
+}

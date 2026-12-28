@@ -1,0 +1,10 @@
+/// Whether a battle that is read out of its own hours tells what the finding over the whole campaign tells of it, and how long both take.
+Package {
+    name: "parity_battle_open"
+    entry: "parity_battle_open.main"
+    caps: [.Env, .Fs, .Stdio, .Scheduler]
+    deps: [
+        Dep { name: "codec", allow_ffi: true }, Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "facts", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "campaign", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }, Dep { name: "game" }
+    ]
+}

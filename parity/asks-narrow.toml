@@ -1,0 +1,15 @@
+folders = ["pkg/facts/sweep", "pkg/facts/all", "pkg/facts/naval", "pkg/facts/politics", "pkg/facts/production", "pkg/facts/research", "pkg/facts/wars", "pkg/facts/land", "pkg/campaign/open", "apps/parity/asks-narrow"]
+
+
+[[cost]]
+what = "whole finding and its part for one country in an open campaign, runs put together, 22 years with loads, ms by the clock (of processors), one round on a sandbox of 8 threads with other work; the middle of three asks: two countries (slots 147, 293) and a slot that nobody holds"
+ours = "naval battles 2,591 (6,840) to 468 (510); research 2,297 (3,980) to 168 (400); spending months 2,854 (4,240) to 410 (490); civilian use 2,208 (5,100) to 243 (480); construction 893 (2,730) to 170 (290); equipment losses 977 (2,180) to 427 (800); repairs 497 (1,590) to 76 (160); conversions 383 (1,080) to 123 (130); men lost 346 (560) to 73 (110); focuses 404 (660) to 76 (150); ideas 370 (660) to 73 (130). LITTLE: power spending 3,281 (5,150) to 1,580 (3,440), its logs are everybody's; decisions 1,749 (4,120) to 1,019 (2,750), the list of each hour is still unpacked; casualty breakdown 3,705 (7,270) to 1,475 (3,700), it rests on two whole findings"
+[[cost]]
+what = "the same for two countries at once, one of them large (slots 1 and 220)"
+ours = "naval battles 2,110 (4,910); research 256 (610); spending months 504 (680); civilian use 491 (970); construction 488 (910); equipment losses 536 (920); repairs 135 (150); decisions 1,295 (3,300); power spending 1,435 (3,630); casualty breakdown 2,892 (4,450)"
+[[cost]]
+what = "the same, uk8"
+ours = "naval battles 2,241 to 117; research 747 to 72; spending months 550 to 54; civilian use 1,464 to 92; construction 496 to 39; repairs 724 to 19; conversions 389 to 40; equipment losses 583 to 96; decisions 486 to 432; power spending 1,122 to 789; casualty breakdown 610 to 537"
+[[cost]]
+what = "event choices of everybody, 22 years with loads, ms by the clock (of processors), middle of three rounds here beside other work, a build without lto"
+ours = "1 thread 12,335 (6,609); 4 threads 7,296 (9,125); 16 threads 3,329 (8,500)"

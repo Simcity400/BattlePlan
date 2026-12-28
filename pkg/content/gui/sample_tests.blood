@@ -1,0 +1,14 @@
+/// The game's words that the tests of the interface use: the interface's readers know only those the program lists.
+namespace content.gui
+
+const WORDS: str = "guitypes containerwindowtype windowtype icontype buttontype guibuttontype instanttextboxtype gridboxtype background name position show_position size width height x y orientation clipping spritetype quadtexturesprite frame pdx_tooltip clicksound oversound upsound font text maxwidth maxheight format fixedsize slotsize spritetypes objecttypes bitmapfonts bitmapfont bitmapfont_override fontfiles languages color texturefile noofframes corneredtilespritetype bordersize progressbartype includes pixelshader vertexshader samplers maincode code vertexstruct constantbuffer blendstate depthstencilstate rasterizerstate effect defines index magfilter minfilter mipfilter addressu addressv blendenable sourceblend destblend fullscreen parent verticalborder horizontalborder max_resolution"
+fn sample_words() -> content.script.Vocabulary {
+    let numbered: Vec<(u32, str)> = []
+    let number: u32 = 100
+    for word in WORDS.split(" ") {
+        numbered.push((number, word.clone()))
+        number += 1
+    }
+    let own = content.script.sample_words()
+    content.script.Vocabulary.new(.Ok(exe.keywords.KeywordTables.synthetic(numbered, [], true, [])), own.registries.clone(), .Ok(own.auxiliary.clone()), own.variables.clone())
+}

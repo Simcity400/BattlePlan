@@ -1,0 +1,218 @@
+/// The window with the career of a commander: who it is, what was learned, which battles were fought and which formations were led.
+///
+/// Its header stands still. What is below it is laid out once for the dossier, the width, one or two columns and what is folded (`career_body.blood`), and is drawn from
+/// that while it is scrolled or pointed at.
+namespace app.details
+
+const CAREER: str = "General Career"
+priv const NAVAL_CAREER: str = "Admiral Career"
+
+/// How far a window has come with what it shows. `Failed`: it can be tried again.
+@derive(Eq)
+enum CareerState { Busy, Missing(str), Failed(str), Ready }
+/// `dossier`: one or none; it is there with `Ready`.
+struct Career { state: CareerState, dossier: Vec<facts.land.CommanderDossier> }
+fn Career.title(career: Career) -> str {
+    if !career.dossier.is_empty() {
+        let name = text_known(.Some(career.dossier[0].name.clone()))
+        if !name.is_empty() { return name }
+    }
+    CAREER.clone()
+}
+/// Which career it is: a general's or an admiral's.
+priv fn Career.kind(career: Career) -> str { if !career.dossier.is_empty() && career.dossier[0].kind == .Some(game.model.leader_career.KIND_NAVY) { NAVAL_CAREER.clone() } else { CAREER.clone() } }
+
+/// A button of the header. `is_on`: it stays pressed, as while its menu is open. `is_off`: it can't be pressed now.
+struct HeadButton { act: draw.acts.DetailAct, key: draw.marks.Key, rect: draw.marks.Rect, icon: draw.icons.Icon, is_on: bool = false, is_off: bool = false }
+/// One of the two choices in the menu with the columns.
+struct ColumnChoice { act: draw.acts.DetailAct, rect: draw.marks.Rect, label: draw.text.Line, is_chosen: bool }
+/// That menu, below its button. `track`: around the choices.
+struct CareerMenu { rect: draw.marks.Rect, label: draw.text.Line, label_at: draw.marks.Point, track: draw.marks.Rect, choices: Vec<ColumnChoice>, spots: Vec<Spot> }
+/// `menu`: one or none. `content`: how high all of the lines are.
+struct CareerLaid { width: f32, header: f32, head: Plan, buttons: Vec<HeadButton>, menu: Vec<CareerMenu>, body: Plan, content: f32 }
+
+/// The names of the Rust app's marks.
+fn career_key(act: draw.acts.DetailAct) -> draw.marks.Key {
+    match act {
+        .Title => draw.marks.Key.of("leader dossier title")
+        .Previous => draw.marks.Key.of("leader dossier prev")
+        .Next => draw.marks.Key.of("leader dossier next")
+        .Pin => draw.marks.Key.of("leader dossier pin")
+        .Gear => draw.marks.Key.of("leader dossier gear")
+        .OneColumn => draw.marks.Key.of(("leader dossier columns", 0u8))
+        .TwoColumns => draw.marks.Key.of(("leader dossier columns", 1u8))
+        .Unfold(part) => draw.marks.Key.of(("leader dossier fold", std.arena.Ordinal.index(part).to_u8()))
+        .Close => draw.marks.Key.of("leader dossier close")
+        .Retry => draw.marks.Key.of("leader dossier retry")
+        _ => draw.marks.Key.of("leader dossier body")
+    }
+}
+
+// The header.
+
+/// `pin_refused`: why the career can't be put onto the page now.
+priv fn career_head(career: Career, hour: i32, is_menu_open: bool, pin_refused: Option<str>, width: f32, cx: widget.core.Cx) -> (Plan, Vec<HeadButton>) needs { draw.text.Measure } {
+    let f = cx.styles.frame
+    let height = f.header_height
+    let side = f.control_height
+    let top = half(height - side)
+    let step = side + f.control_gap
+    let plan = Plan {}
+    let buttons: Vec<HeadButton> = []
+    plan.rule(draw.marks.Key.of("leader dossier header rule"), 0.0, width, height - cx.space(.Hair), cx)
+    let closes = draw.marks.Rect.from_size(width - f.header_pad_right - side, top, side, side)
+    let gears = closes.moved(-step, 0.0)
+    let pins = gears.moved(-step, 0.0)
+    let pin_name: str = if pin_refused is .Some(why) { "Can’t pin: $why" } else { "Add Widget" }
+    buttons.push(HeadButton { act: .Close, key: career_key(.Close), rect: closes, icon: .Close })
+    buttons.push(HeadButton { act: .Gear, key: career_key(.Gear), rect: gears, icon: .Sliders, is_on: is_menu_open })
+    buttons.push(HeadButton { act: .Pin, key: career_key(.Pin), rect: pins, icon: .Plus, is_off: pin_refused is .Some(_) })
+    plan.hints.push((closes, "Close"))
+    plan.hints.push((gears, "Window Settings"))
+    plan.hints.push((pins, pin_name.clone()))
+    plan.say(.Close, .Button, "Close", .None, closes, true)
+    plan.spots.push(Spot { act: .Gear, rect: gears, role: .Button, name: "Window Settings", can_press: true, is_on: .Some(is_menu_open) })
+    // One that can't be pressed still says why, and a press on it says it as a notice.
+    plan.spots.push(Spot { act: .Pin, rect: pins, role: .Button, name: pin_name, value: pin_refused.clone(), can_press: true, is_held: pin_refused is .Some(_) })
+
+    let right = pins.x0 - f.control_gap - f.title_gap
+    let shown = if career.dossier.is_empty() { hour } else { career.dossier[0].hour }
+    let dated = plan.words_to(draw.marks.Key.of("leader dossier date"), value.date.format_day(shown), f.summary_font, f.summary_ink, right, 0.0, height, cx)
+    right -= dated + f.title_gap
+    if !career.dossier.is_empty() && career.dossier[0].choices.len() > 1 {
+        let next = draw.marks.Rect.from_size(right - side, top, side, side)
+        let before = next.moved(-step, 0.0)
+        buttons.push(HeadButton { act: .Previous, key: career_key(.Previous), rect: before, icon: .ChevronLeft })
+        buttons.push(HeadButton { act: .Next, key: career_key(.Next), rect: next, icon: .ChevronRight })
+        plan.hints.push((before, "Previous Commander"))
+        plan.hints.push((next, "Next Commander"))
+        plan.say(.Previous, .Button, "Previous Commander", .None, before, true)
+        plan.say(.Next, .Button, "Next Commander", .None, next, true)
+        right = before.x0 - f.title_gap
+    }
+    let x = f.header_pad_left
+    plan.icon(draw.marks.Key.of("leader dossier header icon"), draw.marks.Rect.of(x, half(height - f.icon_size), x + f.icon_size, half(height + f.icon_size)), .Medal, .TextSecondary)
+    x += f.icon_size + f.title_gap
+    let (title, kind) = (career.title(), career.kind())
+    let room = (right - x).max(0.0)
+    let used = plan.words(career_key(.Title), title, f.title_font, .TextPrimary, x, 0.0, height, .Some(room), cx)
+    if title != kind && used + f.title_gap + cx.width(kind, f.summary_font) <= room {
+        let after = x + used + f.title_gap
+        let _ = plan.words(draw.marks.Key.of("leader dossier career"), kind, f.summary_font, f.summary_ink, after, 0.0, height, .Some((right - after).max(0.0)), cx)
+    }
+    plan.say(.Title, .Label, title, .Some(value.date.format_date_time(shown)), draw.marks.Rect.of(0.0, 0.0, right, height), false)
+    (plan, buttons)
+}
+
+priv fn career_menu(columns: settings.choices.DossierColumns, width: f32, top: f32, cx: widget.core.Cx) -> CareerMenu needs { draw.text.Measure } {
+    let c = cx.styles.chrome
+    let (pad, row) = (c.widget_menu_pad, c.widget_menu_row_height)
+    let (one, two) = (cx.shape("One", c.tab_font, .None), cx.shape("Two", c.tab_font, .None))
+    let (one_wide, two_wide) = (one.width + c.tab_pad_x * 2.0, two.width + c.tab_pad_x * 2.0)
+    let total = one_wide + two_wide + c.tab_gap + c.tab_track_pad * 2.0
+    let x1 = width - cx.styles.frame.header_pad_right
+    let x0 = (x1 - (cx.width("Columns", c.button_font) + total + c.widget_menu_row_gap + (pad + c.widget_menu_row_pad_x) * 2.0)).max(0.0)
+    let rect = draw.marks.Rect.of(x0, top, x1, top + pad * 2.0 + row)
+    let (inner, end) = (x0 + pad + c.widget_menu_row_pad_x, x1 - pad - c.widget_menu_row_pad_x)
+    let y = top + pad
+    let label = cx.shape("Columns", c.button_font, .Some((end - inner - total).max(0.0)))
+    let label_at = draw.marks.Point { x: inner, y: widget.core.baseline(y, row, label) }
+    let track = draw.marks.Rect.of(end - total, y, end, y + row)
+    let first = draw.marks.Rect.from_size(track.x0 + c.tab_track_pad, track.y0 + c.tab_track_pad, one_wide, row - c.tab_track_pad * 2.0)
+    let second = draw.marks.Rect.from_size(first.x1 + c.tab_gap, first.y0, two_wide, first.height())
+    let choices: Vec<ColumnChoice> = [ColumnChoice { act: .OneColumn, rect: first, label: one, is_chosen: columns is .One }, ColumnChoice { act: .TwoColumns, rect: second, label: two, is_chosen: columns is .Two }]
+    let spots: Vec<Spot> = []
+    for own in choices { spots.push(Spot { act: own.act, rect: own.rect, role: .RadioButton, name: if own.act is .OneColumn { "One" } else { "Two" }, value: if own.is_chosen { .Some("selected") } else { .None }, can_press: true, is_on: .Some(own.is_chosen) }) }
+    CareerMenu { rect, label, label_at, track, choices, spots }
+}
+
+// All of it.
+
+/// `country`: what the commander's country is called now. `shut`: the sections that are folded away.
+fn CareerLaid.of(career: Career, hour: i32, country: Option<str>, shut: [draw.acts.DossierPart], columns: settings.choices.DossierColumns, is_menu_open: bool, pin_refused: Option<str>, width: f32, cx: widget.core.Cx) -> CareerLaid needs { draw.text.Measure, value.missing.Met } {
+    let c = cx.styles.chrome
+    let header = cx.styles.frame.header_height
+    let (head, buttons) = career_head(career, hour, is_menu_open, pin_refused, width, cx)
+    let x0 = c.dossier_pad
+    let x1 = (width - c.dossier_pad).max(x0)
+    let top = header + c.dossier_pad_top
+    let y = top
+    let plan = Plan {}
+    let high = c.dossier_fact_height
+    match career.state {
+        .Busy => {
+            let _ = plan.words(draw.marks.Key.of("leader dossier loading"), value.missing.BUSY, .Body, .TextSecondary, x0, y, high, .Some(x1 - x0), cx)
+            plan.say(.Body, .Label, value.missing.BUSY, .None, draw.marks.Rect.of(x0, y, x1, y + high), false)
+            y += high
+        }
+        .Missing(why) => {
+            skip("Commander Dossier", why, .None)
+            plan.say(.Body, .Label, value.missing.BLANK, .None, draw.marks.Rect.of(x0, y, x1, y + high), false)
+            y += high
+        }
+        .Failed(why) => {
+            let _ = plan.words(draw.marks.Key.of("leader dossier failed"), why, .Body, .TextNegative, x0, y, high, .Some(x1 - x0), cx)
+            plan.say(.Body, .Label, why, .None, draw.marks.Rect.of(x0, y, x1, y + high), false)
+            y += high + c.dossier_tile_row_gap
+            plan.press(career_key(.Retry), draw.marks.Rect.of(x0, y, (x0 + c.dossier_retry_width).min(x1), y + c.dossier_retry_height), "Try Again", cx)
+            y += c.dossier_retry_height
+        }
+        .Ready => if !career.dossier.is_empty() { y = put_career(mut plan, career.dossier[0], country, shut, columns, x0, x1, y, cx) }
+    }
+    CareerLaid { width, header, head, buttons, menu: if is_menu_open { [career_menu(columns, width, header, cx)] } else { [] }, body: plan, content: (y - top + c.dossier_pad_top * 2.0).max(0.0) }
+}
+
+/// What of the lines is seen in a window that may be `height` high. The window is no higher than they need.
+fn CareerLaid.body_at(laid: CareerLaid, height: f32) -> draw.marks.Rect { draw.marks.Rect.of(0.0, laid.header, laid.width, height.min(laid.header + laid.content)) }
+fn CareerLaid.most(laid: CareerLaid, height: f32) -> f32 { (laid.content - laid.body_at(height).height()).max(0.0) }
+/// What can be pressed or is read out: of the header, and of the lines below it, where those are before the window is scrolled. The menu has a list of its own.
+fn CareerLaid.put_spots(laid: CareerLaid, mut into: Vec<Spot>) {
+    for spot in laid.head.spots { into.push(spot.clone()) }
+    for spot in laid.body.spots { into.push(Spot { scrolls: true, ..spot.clone() }) }
+}
+/// The place in the hints of the header, or behind them in those of the body, for the pointer.
+fn CareerLaid.hint_at(laid: CareerLaid, at: draw.marks.Point, height: f32, scroll: f32) -> Option<u64> {
+    if !laid.menu.is_empty() { return .None }
+    if laid.head.hint_at(at, 0.0) is .Some(own) { return .Some(own) }
+    if !laid.body_at(height).contains(at) { return .None }
+    if laid.body.hint_at(at, -scroll) is .Some(own) { .Some(laid.head.hints.len() + own) } else { .None }
+}
+/// `revision`: another number for everything that was laid out anew.
+fn CareerLaid.draw(laid: CareerLaid, mut out: draw.marks.Out, height: f32, scroll: f32, pointed: Pointed, revision: u64, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    let f = cx.styles.frame
+    let body = laid.body_at(height)
+    out.part(draw.marks.Key.of("career head"), draw.marks.Stamp.of(((revision, cx.look), body.y1, pointed_in(pointed, laid.head.spots)))) { mut out =>
+        draw_plate(mut out, draw.marks.Key.of("leader dossier plate"), draw.marks.Rect.of(0.0, 0.0, laid.width, body.y1), .Popup, cx.radius(cx.styles.chrome.overlay_radius), true, cx)
+        for own in laid.buttons { draw_icon_button(mut out, own.key, own.rect, own.icon, draw.controls.Live { pressed: own.is_on, held: own.is_off, ..pointed.live(own.act) }, cx) }
+        laid.head.draw(mut out, 0.0, body.with_y(0.0, laid.header), pointed, cx)
+    }
+    let clip = out.clip(body.with_y(body.y0, (body.y1 - f.body_pad_bottom).max(body.y0)))
+    out.set_clip(clip)
+    let pictures: u64 = if laid.body.has_pictures { draw.icons.Atlas.revision() } else { 0 }
+    out.part(draw.marks.Key.of("career body"), draw.marks.Stamp.of(((revision, cx.look, pictures), (body.y1, scroll), pointed_in(pointed, laid.body.spots)))) { mut out => laid.body.draw(mut out, -scroll, body, pointed, cx) }
+    out.set_clip(draw.marks.ClipId.SHEET)
+    out.part(draw.marks.Key.of("career rail"), draw.marks.Stamp.of(((revision, cx.look), body.y1, scroll))) { mut out => draw_rail(mut out, body, scroll, laid.content, cx) }
+    if !laid.menu.is_empty() {
+        out.part(draw.marks.Key.of("career menu"), draw.marks.Stamp.of(((revision, cx.look), pointed_in(pointed, laid.menu[0].spots)))) { mut out => draw_career_menu(mut out, laid.menu[0], pointed, cx) }
+        return
+    }
+    let .Some(at) = pointed.at else { return }
+    let .Some(place) = laid.hint_at(at, height, scroll) else { return }
+    let count = laid.head.hints.len()
+    let is_above = place < count
+    let about = if is_above { laid.head.hints[place].0 } else {
+        let own = laid.body.hints[place - count].0.moved(0.0, -scroll)
+        own.with_y(own.y0.max(laid.header), own.y1.min(body.y1))
+    }
+    out.part(draw.marks.Key.of("career tip"), draw.marks.Stamp.of(((revision, cx.look, place), body.y1, scroll))) { mut out =>
+        let words: view str = if is_above { laid.head.hints[place].1 } else { laid.body.hints[place - count].1 }
+        Tip.of(words, about, draw.marks.Rect.of(0.0, 0.0, laid.width, body.y1), cx).draw(mut out, draw.marks.Key.of("game tooltip"), true, cx)
+    }
+}
+priv fn draw_career_menu(mut out: draw.marks.Out, menu: CareerMenu, pointed: Pointed, cx: widget.core.Cx) {
+    let c = cx.styles.chrome
+    draw_plate(mut out, draw.marks.Key.of("leader dossier menu"), menu.rect, .Menu, cx.radius(c.overlay_radius), true, cx)
+    out.text(draw.marks.Key.of("leader dossier columns label"), menu.label_at, menu.label, cx.ink(c.row_ink))
+    draw.controls.track(mut out, paint_of(cx), draw.marks.Key.of("leader dossier columns track"), menu.track)
+    for own in menu.choices { draw_segment(mut out, career_key(own.act), own.rect, own.label, own.is_chosen, pointed.live(own.act), cx) }
+}

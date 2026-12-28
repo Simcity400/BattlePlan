@@ -1,0 +1,11 @@
+/// The kept pictures of this folder, and what its parts do when an hour is over or nothing stands any more. `collector.capture.sampling` has the parts in `Events` and calls these three; whoever adds a part adds it here.
+namespace collector.observe.events
+
+/// Shows every kept picture of the folder, in the same order each time. One that is left out here is refused at its first `piece`.
+pub fn each_picture(mut _events: collector.capture.sampling.Events, _visit: (mut collector.raw.Picture) -> ()) { }
+
+/// The hour was handed over.
+pub fn settle_group(mut events: collector.capture.sampling.Events) needs { collector.memory.Keeping } {
+    events.feed.settled()
+    events.market.settled()
+}

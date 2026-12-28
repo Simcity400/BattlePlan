@@ -1,0 +1,198 @@
+/// The highest numbers that a recording gave to what its logs hold.
+///
+/// All of a recording is looked at: a log's keys, and every change of the few cells that count. The history of the event feed says its numbers within its rows, so
+/// each row that it ever had is read. As in Rust, but only the hours in which it changed.
+namespace collector.spool
+
+/// The highest numbers in any recording of the folder. Whoever numbers events goes on behind them, so that no number is given twice. `.None` where
+/// nothing was ever numbered.
+@derive(Copy, Eq)
+pub struct LastNumbers {
+    /// `Feed.new`.
+    pub feed: Option<u64>
+    pub feed_counts: record.tables.domains.events.EventFeedCounts
+    /// `Market.new`.
+    pub market: Option<u64>
+    /// `collector.world.ledgers.Numbers`.
+    pub air_losses: Option<u64>
+    pub bombing: Option<u64>
+    pub strikes: Option<u64>
+    /// `collector.naval.history.History.new`.
+    pub naval_results: Option<u64>
+    /// `Intel.new`.
+    pub completions: Option<u64>
+    /// `MapEvents.new`: the epoch and the number.
+    pub map_events: (u64, u64)
+    /// `Power.new`.
+    pub power_epoch: u64
+    /// `collector.core.Opened.first_world`: 1 at least. It is the last world that was seen and not the one after it, for the game may still be in it: a recorder
+    /// that was started again goes on with its branch.
+    pub first_world: u64
+}
+
+fn LastNumbers.none() -> LastNumbers {
+    LastNumbers {
+        feed: .None, feed_counts: record.tables.domains.events.EventFeedCounts { acquired: 0, settled: 0, failed: 0, rejected: 0 }, market: .None, air_losses: .None, bombing: .None, strikes: .None
+        naval_results: .None, completions: .None, map_events: (0, 0), power_epoch: 0, first_world: 1
+    }
+}
+
+priv fn highest(one: Option<u64>, other: Option<u64>) -> Option<u64> {
+    let .Some(a) = one else { return other }
+    let .Some(b) = other else { return one }
+    .Some(std.num.max(a, b))
+}
+priv fn highest_counts(a: record.tables.domains.events.EventFeedCounts, b: record.tables.domains.events.EventFeedCounts) -> record.tables.domains.events.EventFeedCounts {
+    record.tables.domains.events.EventFeedCounts { acquired: std.num.max(a.acquired, b.acquired), settled: std.num.max(a.settled, b.settled), failed: std.num.max(a.failed, b.failed), rejected: std.num.max(a.rejected, b.rejected) }
+}
+
+/// The higher one of each two.
+fn LastNumbers.and(a: LastNumbers, b: LastNumbers) -> LastNumbers {
+    LastNumbers {
+        feed: highest(a.feed, b.feed), feed_counts: highest_counts(a.feed_counts, b.feed_counts), market: highest(a.market, b.market), air_losses: highest(a.air_losses, b.air_losses)
+        bombing: highest(a.bombing, b.bombing), strikes: highest(a.strikes, b.strikes), naval_results: highest(a.naval_results, b.naval_results), completions: highest(a.completions, b.completions)
+        map_events: (std.num.max(a.map_events.0, b.map_events.0), std.num.max(a.map_events.1, b.map_events.1)), power_epoch: std.num.max(a.power_epoch, b.power_epoch)
+        first_world: std.num.max(a.first_world, b.first_world)
+    }
+}
+
+/// What one recording says. `world` is the last world of the game that it names.
+struct Numbers { last: LastNumbers, world: Option<u64> }
+
+/// The tables that `Numbers.of` reads. The spool holds them too: a recorder that is stopped before it has made a recording of them finds them there.
+priv const LOGS: [record.tables.Table; 6] = [record.tables.Table.OperationCompletions, .NavalResultSources, .AirLossEvents, .BuildingBombingDamage, .NuclearStrikes, .MarketEvents]
+priv const POWER: [record.tables.Table; 5] = [record.tables.Table.CountryPowerDaily, .CountryPowerChanges, .CountryPowerDailyCosts, .GovernmentChanges, .PoliticsCaptureCoverage]
+fn is_numbered(table: record.tables.Table) -> bool {
+    for log in LOGS { if log == table { return true } }
+    for power in POWER { if power == table { return true } }
+    table == .EventFeedHistory || table == .MapEvents
+}
+
+/// Columns whose value is a number, by their places in the tables.
+priv const POWER_EPOCH: u16 = 0
+priv const MAP_EVENTS_EPOCH: u16 = 0
+priv const MAP_EVENTS_NEXT: u16 = 4
+
+fn Numbers.of(on: record.file.Recording, mut unpacker: record.file.Unpacker) -> Numbers needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let numbers = Numbers { last: LastNumbers.none(), world: .None }
+    for run in on.runs {
+        if run.directory.through < run.directory.first { continue }
+        for log in LOGS { numbers.read_log(on, run, log, mut unpacker)? }
+        numbers.read_feed(on, run)?
+        let (epoch, number) = (highest_in(on, run, .MapEvents, MAP_EVENTS_EPOCH)?, highest_in(on, run, .MapEvents, MAP_EVENTS_NEXT)?)
+        let before = numbers.last.map_events
+        numbers.last.map_events = (std.num.max(before.0, epoch), std.num.max(before.1, number.saturating_sub(1)))
+        for table in POWER {
+            let found = highest_in(on, run, table, POWER_EPOCH)?
+            numbers.last.power_epoch = std.num.max(numbers.last.power_epoch, found)
+        }
+    }
+    numbers
+}
+
+/// The world of commands that no hour followed counts as well.
+fn Numbers.see_world(mut numbers: Numbers, world: u64) {
+    numbers.world = highest(numbers.world, .Some(world))
+    numbers.last.first_world = std.num.max(numbers.last.first_world, world)
+}
+
+priv fn Numbers.read_log(mut numbers: Numbers, on: record.file.Recording, run: record.file.Run, log: record.tables.Table, mut unpacker: record.file.Unpacker) needs { record.file.Reading } fails { record.file.Refused } {
+    let .Some(table) = run.directory.table(.Recorded(log.id())) else { return }
+    let last: Option<u64> = .None
+    for block in table.log_blocks {
+        let rows = on.container.log_rows(table, block, mut unpacker)?
+        for key in rows.keys { last = highest(last, .Some(key.low)) }
+    }
+    match log {
+        .OperationCompletions => { numbers.last.completions = highest(numbers.last.completions, last) }
+        .NavalResultSources => { numbers.last.naval_results = highest(numbers.last.naval_results, last) }
+        .AirLossEvents => { numbers.last.air_losses = highest(numbers.last.air_losses, last) }
+        .BuildingBombingDamage => { numbers.last.bombing = highest(numbers.last.bombing, last) }
+        .NuclearStrikes => { numbers.last.strikes = highest(numbers.last.strikes, last) }
+        _ => { numbers.last.market = highest(numbers.last.market, last) }
+    }
+}
+
+/// So many hours are gone through at once, for what they hold lies in memory meanwhile.
+priv const PIECE_HOURS: i64 = 8_760
+
+/// Hands the cells of some columns to `look`, a year at a time, wherever the table can be believed. `look` may name an hour of its stretch from which it wants to be
+/// shown the rest anew.
+priv fn walk(on: record.file.Recording, run: record.file.Run, table: record.tables.Table, columns: [u16], look: (record.hour.Steps) -> Result<Option<i32>, record.file.Refused>) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let id: record.file.TableId = .Recorded(table.id())
+    if run.directory.table(id).is_none() { return }
+    let kept = record.hour.Kept.nothing()
+    let fields: Vec<record.file.Field> = [.Value(column) for column in columns]
+    let wishes = [record.hour.Wish { table: id, fields, rows: .All }]
+    let through = run.directory.through.to_i64()
+    let from = run.directory.first.to_i64()
+    while from <= through {
+        let last = std.num.min(from + PIECE_HOURS - 1, through)
+        let found = record.hour.steps(on, kept, wishes, run.directory.run, from.to_i32(), last.to_i32())
+        let next = last + 1
+        if found[0].start.standing is .Unreadable(damage) {
+            let .Some(why) = damage.why else { fail record.file.damaged(table.name(), "has no cells for hour $from") }
+            fail why.clone()
+        }
+        if found[0].start.standing.has_values() {
+            let answer = look(found[0])?
+            if answer is .Some(again) && again.to_i64() > from { next = again.to_i64() }
+        } else {
+            // Always further on, whatever the file says.
+            for held in found[0].standings { if held.from.to_i64() > from && held.standing.has_values() { next = std.num.min(next, held.from.to_i64()) } }
+        }
+        from = next
+    }
+}
+
+/// The highest value that a column ever had in a run, or 0.
+priv fn highest_in(on: record.file.Recording, run: record.file.Run, table: record.tables.Table, column: u16) -> u64 needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let most: u64 = 0
+    walk(on, run, table, [column], { steps =>
+        most = std.num.max(most, highest_value(steps))
+        .Ok(.None)
+    })?
+    most
+}
+priv fn highest_value(steps: record.hour.Steps) -> u64 {
+    let most: u64 = 0
+    for column in steps.start.columns { for row in 0..column.len() { if column.state(row) == .Value { most = std.num.max(most, column.numbers[row].to_u64()) } } }
+    for column in steps.columns { for step in column.steps { if step.state == .Value { most = std.num.max(most, step.number.to_u64()) } } }
+    most
+}
+
+priv fn Numbers.read_feed(mut numbers: Numbers, on: record.file.Recording, run: record.file.Run) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let count = record.tables.Table.EventFeedHistory.columns().len()
+    let columns: Vec<u16> = [column.to_u16() for column in 0..count]
+    walk(on, run, .EventFeedHistory, columns, { steps => try numbers.see_feed(steps) })?
+}
+
+/// Reads the row at each hour in which something of it changed. From an hour on at which the table stands differently it is to be shown again.
+priv fn Numbers.see_feed(mut numbers: Numbers, steps: record.hour.Steps) -> Option<i32> fails { record.file.Refused } {
+    let hours: Vec<i32> = [step.hour for step in steps.alive.steps]
+    for column in steps.columns { for step in column.steps { hours.push(step.hour) } }
+    hours.sort()
+    hours.dedup()
+    let planes = steps.start.clone()
+    numbers.see_rows(planes)?
+    let moved = record.hour.Moved.nothing()
+    for hour in hours {
+        if !planes.step(steps, hour, mut moved) { return .Some(hour) }
+        numbers.see_rows(planes)?
+    }
+    .None
+}
+
+priv fn Numbers.see_rows(mut numbers: Numbers, planes: record.hour.Planes) fails { record.file.Refused } {
+    let cells = record.rows.Cells.new()
+    for place in 0..planes.len() {
+        if !planes.shows(place) { continue }
+        cells.clear()
+        for column in planes.columns { cells.push_from(column, place) }
+        // The table has one row, and its key says nothing.
+        let row = record.rows.row_from_cells<record.tables.domains.events.EventFeedHistoryRow>(uint.U128.ZERO, std.u64.MAX, cells) catch { record.Invalid { why } => fail record.file.Refused.Inconsistent { why } }
+        for event in row.events.list { numbers.last.feed = highest(numbers.last.feed, .Some(event.sequence)) }
+        if row.counts is .Some(counts) { numbers.last.feed_counts = highest_counts(numbers.last.feed_counts, counts) }
+        numbers.see_world(row.generation)
+    }
+}

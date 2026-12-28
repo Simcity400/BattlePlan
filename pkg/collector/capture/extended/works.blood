@@ -1,0 +1,255 @@
+/// The job of production and economy: K8 without the orders, K16, and the outputs of K15, which are summed up for the lines and queues that the other two have read.
+namespace collector.capture.extended
+
+struct WorksWork {
+    designs: collector.production.designs.Designs
+    equipment: collector.production.equipment.Equipment
+    industry: collector.production.industry.Industry
+    modifiers: collector.production.modifiers.Modifiers
+    organisations: collector.production.organisations.Organisations
+    economy: collector.capture.sampling.Economy
+    lines: collector.combat.output.Lines
+    output: collector.combat.output.Construction
+}
+struct WorksSaid { production: ProductionSaid, economy: EconomySaid, outputs: Option<OutputsSaid> }
+struct ProductionSaid {
+    designs: collector.production.designs.DesignTables
+    equipment: collector.production.equipment.EquipmentTables
+    industry: collector.production.industry.IndustryTables
+    modifiers: collector.production.modifiers.ModifierTables
+    organisations: collector.production.organisations.OrganisationTables
+}
+struct EconomySaid {
+    buildings: collector.economy.buildings.BuildingTables
+    construction: collector.economy.construction.ConstructionTables
+    names: collector.projection.Told<record.tables.domains.presentation.ProvinceNameRow>
+    plans: collector.economy.plans.PlanTables
+    resources: collector.economy.resources.ResourceTables
+    stability: collector.economy.stability.StabilityTables
+    supply: collector.economy.supply.SupplyTables
+    tension: collector.economy.tension.TensionTables
+    ledgers: Option<EconomyLedgers>
+}
+/// What a map recording leaves out.
+struct EconomyLedgers {
+    experience: collector.economy.experience.ExperienceTables
+    fuel: collector.economy.fuel.FuelTables
+    peace: collector.economy.peace.PeaceTables
+    wars: collector.economy.wars.WarTables
+}
+struct OutputsSaid { lines: collector.combat.output.LineTables, construction: collector.projection.Told<record.tables.domains.economy.ConstructionLineOutputRow> }
+
+fn WorksWork.tell(mut work: WorksWork, hour: Common, mut took: Took) -> WorksSaid needs { collector.core.Afterwards } {
+    let production = took.telling(.Production) { mut _times => work.tell_production(hour) }
+    let economy = took.telling(.Economy) { mut times => tell_economy(mut work.economy, hour, mut times) }
+    // Lines and queues can be had from their own `tell` on, so these two come last.
+    let outputs: Option<OutputsSaid> = if hour.is_full { .Some(took.telling(.Combat) { mut _times => work.tell_outputs(hour) }) } else { .None }
+    WorksSaid { production: move production, economy: move economy, outputs: move outputs }
+}
+priv fn WorksWork.tell_production(mut work: WorksWork, hour: Common) -> ProductionSaid needs { collector.core.Afterwards } {
+    ProductionSaid {
+        designs: work.designs.tell(hour.stretch, hour.at_of(.Designs))
+        equipment: work.equipment.tell(hour.stretch, hour.at_of(.Equipment))
+        industry: work.industry.tell(hour.stretch, hour.at_of(.Industry))
+        modifiers: work.modifiers.tell(hour.stretch, hour.at_of(.Modifiers))
+        organisations: work.organisations.tell(hour.stretch, hour.at_of(.Organisations))
+    }
+}
+priv fn tell_economy(mut economy: collector.capture.sampling.Economy, hour: Common, mut times: collector.timing.TableTimes) -> EconomySaid needs { collector.core.Afterwards } {
+    EconomySaid {
+        buildings: economy.buildings.tell(hour.at, hour.stretch, mut times)
+        construction: economy.construction.tell(hour.at_of(.Construction), hour.stretch, mut times)
+        names: economy.names.tell(hour.at, hour.stretch, mut times)
+        plans: economy.plans.tell(hour.at, hour.stretch, mut times)
+        resources: economy.resources.tell(hour.at_of(.Resources), hour.stretch, mut times)
+        stability: economy.stability.tell(hour.at, hour.stretch, mut times)
+        supply: economy.supply.tell(hour.at_of(.Supply), hour.stretch, mut times)
+        tension: economy.tension.tell(hour.at, hour.stretch, mut times)
+        ledgers: if hour.is_full { .Some(tell_economy_ledgers(mut economy, hour, mut times)) } else { .None }
+    }
+}
+priv fn tell_economy_ledgers(mut economy: collector.capture.sampling.Economy, hour: Common, mut times: collector.timing.TableTimes) -> EconomyLedgers needs { collector.core.Afterwards } {
+    EconomyLedgers {
+        experience: economy.experience.tell(hour.at_of(.Experience), hour.stretch, mut times)
+        fuel: economy.fuel.tell(hour.at_of(.Fuel), hour.stretch, mut times)
+        peace: economy.peace.tell(hour.at, hour.stretch, mut times)
+        wars: economy.wars.tell(hour.at, hour.stretch, mut times)
+    }
+}
+priv fn WorksWork.tell_outputs(mut work: WorksWork, hour: Common) -> OutputsSaid needs { collector.memory.Keeping } {
+    OutputsSaid { lines: tell_lines(mut work.lines, work.industry, hour), construction: tell_output(mut work.output, work.economy.construction, hour) }
+}
+priv fn tell_lines(mut lines: collector.combat.output.Lines, industry: collector.production.industry.Industry, hour: Common) -> collector.combat.output.LineTables needs { collector.memory.Keeping } {
+    let queue = collector.combat.output.queued_lines(industry.lines_outcome(), industry.lines())
+    lines.tell(hour.at_of(.Industry), hour.events, hour.stretch, hour.standing.no_line_output, queue)
+}
+priv fn tell_output(mut output: collector.combat.output.Construction, construction: collector.economy.construction.Construction, hour: Common) -> collector.projection.Told<record.tables.domains.economy.ConstructionLineOutputRow> needs { collector.memory.Keeping } {
+    let queue = collector.combat.output.queued_constructions(construction.queue_outcomes(), construction.buildings(), construction.railways())
+    output.tell(hour.at_of(.Construction), hour.events, hour.stretch, hour.standing.no_construction_output, queue)
+}
+
+fn hand_works(move said: WorksSaid, mut hour: collector.spool.Hour) {
+    let WorksSaid { production, economy, outputs } = move said
+    hand_production(move production, mut hour)
+    hand_economy(move economy, mut hour)
+    if move outputs is .Some(told) {
+        let OutputsSaid { lines, construction } = move told
+        hand_lines(move lines, mut hour)
+        hour.tell(.ConstructionLineOutput, move construction, { move rows => .ConstructionLineOutput(rows) })
+    }
+}
+priv fn hand_production(move said: ProductionSaid, mut hour: collector.spool.Hour) {
+    let ProductionSaid { designs, equipment, industry, modifiers, organisations } = move said
+    hand_design_rows(move designs, mut hour)
+    hand_equipment(move equipment, mut hour)
+    hand_industry(move industry, mut hour)
+    hand_modifiers(move modifiers, mut hour)
+    hand_organisations(move organisations, mut hour)
+}
+priv fn hand_economy(move said: EconomySaid, mut hour: collector.spool.Hour) {
+    let EconomySaid { buildings, construction, names, plans, resources, stability, supply, tension, ledgers } = move said
+    hour.tell(.ProvinceNames, move names, { move rows => .ProvinceNames(rows) })
+    hand_buildings(move buildings, mut hour)
+    hand_construction(move construction, mut hour)
+    hand_plans(move plans, mut hour)
+    hand_resources(move resources, mut hour)
+    hand_stability(move stability, mut hour)
+    hand_province_supply(move supply, mut hour)
+    hand_tension(move tension, mut hour)
+    if move ledgers is .Some(told) {
+        let EconomyLedgers { experience, fuel, peace, wars } = move told
+        hand_experience(move experience, mut hour)
+        hand_fuel(move fuel, mut hour)
+        hand_peace(move peace, mut hour)
+        hand_war_overview(move wars, mut hour)
+    }
+}
+priv fn hand_design_rows(move told: collector.production.designs.DesignTables, mut hour: collector.spool.Hour) {
+    let collector.production.designs.DesignTables { definitions, modules, stats, upgrades, changes, bonuses, country_modifiers, country_templates, observer, organisations } = move told
+    hour.tell(.VariantDefinitions, move definitions, { move rows => .VariantDefinitions(rows) })
+    hour.tell(.VariantModules, move modules, { move rows => .VariantModules(rows) })
+    hour.tell(.VariantStats, move stats, { move rows => .VariantStats(rows) })
+    hour.tell(.VariantUpgrades, move upgrades, { move rows => .VariantUpgrades(rows) })
+    hour.tell(.VariantChanges, move changes, { move rows => .VariantChanges(rows) })
+    hour.tell(.VariantBonusSnapshots, move bonuses, { move rows => .VariantBonusSnapshots(rows) })
+    hour.tell(.DesignCountryModifiers, move country_modifiers, { move rows => .DesignCountryModifiers(rows) })
+    hour.tell(.DesignCountryTemplates, move country_templates, { move rows => .DesignCountryTemplates(rows) })
+    hour.tell(.DesignObserverContext, move observer, { move rows => .DesignObserverContext(rows) })
+    hour.tell(.DesignOrganisationLiveness, move organisations, { move rows => .DesignOrganisationLiveness(rows) })
+}
+priv fn hand_equipment(move told: collector.production.equipment.EquipmentTables, mut hour: collector.spool.Hour) {
+    let collector.production.equipment.EquipmentTables { divisions, groups, requests, deliveries, produced } = move told
+    hour.tell(.DivisionEquipment, move divisions, { move rows => .DivisionEquipment(rows) })
+    hour.tell(.ArmyUpgradeGroups, move groups, { move rows => .ArmyUpgradeGroups(rows) })
+    hour.tell(.ArmyUpgradeRequests, move requests, { move rows => .ArmyUpgradeRequests(rows) })
+    hour.tell(.ArmyUpgradeDeliveries, move deliveries, { move rows => .ArmyUpgradeDeliveries(rows) })
+    hour.tell(.ArmyUpgradeProduced, move produced, { move rows => .ArmyUpgradeProduced(rows) })
+}
+priv fn hand_industry(move told: collector.production.industry.IndustryTables, mut hour: collector.spool.Hour) {
+    let collector.production.industry.IndustryTables { lines, stockpiles, licenses, license_records, conveyors, conveyor_lines, manpower, equipment } = move told
+    hour.tell(.ProductionLines, move lines, { move rows => .ProductionLines(rows) })
+    hour.tell(.Stockpiles, move stockpiles, { move rows => .Stockpiles(rows) })
+    hour.tell(.ProductionLicenses, move licenses, { move rows => .ProductionLicenses(rows) })
+    hour.tell(.ProductionLicenseRecords, move license_records, { move rows => .ProductionLicenseRecords(rows) })
+    hour.tell(.DeploymentConveyors, move conveyors, { move rows => .DeploymentConveyors(rows) })
+    hour.tell(.DeploymentLines, move conveyor_lines, { move rows => .DeploymentLines(rows) })
+    hour.tell(.DeploymentManpower, move manpower, { move rows => .DeploymentManpower(rows) })
+    hour.tell(.DeploymentEquipment, move equipment, { move rows => .DeploymentEquipment(rows) })
+}
+priv fn hand_modifiers(move told: collector.production.modifiers.ModifierTables, mut hour: collector.spool.Hour) {
+    let collector.production.modifiers.ModifierTables { countries, lines } = move told
+    hour.tell(.CountryProductionModifiers, move countries, { move rows => .CountryProductionModifiers(rows) })
+    hour.tell(.ProductionLineModifiers, move lines, { move rows => .ProductionLineModifiers(rows) })
+}
+priv fn hand_organisations(move told: collector.production.organisations.OrganisationTables, mut hour: collector.spool.Hour) {
+    let collector.production.organisations.OrganisationTables { organisations, history, details, policies } = move told
+    hour.tell(.IndustrialOrganisations, move organisations, { move rows => .IndustrialOrganisations(rows) })
+    hour.tell(.IndustrialOrganisationHistory, move history, { move rows => .IndustrialOrganisationHistory(rows) })
+    hour.tell(.IndustrialOrganisationDetails, move details, { move rows => .IndustrialOrganisationDetails(rows) })
+    hour.tell(.IndustrialOrganisationPolicies, move policies, { move rows => .IndustrialOrganisationPolicies(rows) })
+}
+priv fn hand_lines(move told: collector.combat.output.LineTables, mut hour: collector.spool.Hour) {
+    let collector.combat.output.LineTables { output, rockets, conversions } = move told
+    hour.tell(.ProductionLineOutput, move output, { move rows => .ProductionLineOutput(rows) })
+    hour.tell(.RocketProductionOutput, move rockets, { move rows => .RocketProductionOutput(rows) })
+    hour.tell(.ProductionLineConversions, move conversions, { move rows => .ProductionLineConversions(rows) })
+}
+priv fn hand_buildings(move told: collector.economy.buildings.BuildingTables, mut hour: collector.spool.Hour) {
+    let collector.economy.buildings.BuildingTables { states, provinces } = move told
+    hour.tell(.StateBuildings, move states, { move rows => .StateBuildings(rows) })
+    hour.tell(.ProvinceBuildings, move provinces, { move rows => .ProvinceBuildings(rows) })
+}
+priv fn hand_construction(move told: collector.economy.construction.ConstructionTables, mut hour: collector.spool.Hour) {
+    let collector.economy.construction.ConstructionTables { base_resources, buildings, railways, settings, laws, garrisons, assigned_manpower, reserve_manpower, collaboration } = move told
+    hour.tell(.StateBaseResources, move base_resources, { move rows => .StateBaseResources(rows) })
+    hour.tell(.BuildingConstruction, move buildings, { move rows => .BuildingConstruction(rows) })
+    hour.tell(.RailwayConstruction, move railways, { move rows => .RailwayConstruction(rows) })
+    hour.tell(.OccupationSettings, move settings, { move rows => .OccupationSettings(rows) })
+    hour.tell(.StateOccupationLaws, move laws, { move rows => .StateOccupationLaws(rows) })
+    hour.tell(.StateGarrisons, move garrisons, { move rows => .StateGarrisons(rows) })
+    hour.tell(.StateAssignedManpower, move assigned_manpower, { move rows => .StateAssignedManpower(rows) })
+    hour.tell(.CountryOccupationReserveManpower, move reserve_manpower, { move rows => .CountryOccupationReserveManpower(rows) })
+    hour.tell(.CountryCollaboration, move collaboration, { move rows => .CountryCollaboration(rows) })
+}
+priv fn hand_plans(move told: collector.economy.plans.PlanTables, mut hour: collector.spool.Hour) {
+    let collector.economy.plans.PlanTables { orders, groups, fronts, invasions } = move told
+    hour.tell(.ArmyOrderPlans, move orders, { move rows => .ArmyOrderPlans(rows) })
+    hour.tell(.OrdersGroupPlans, move groups, { move rows => .OrdersGroupPlans(rows) })
+    hour.tell(.Fronts, move fronts, { move rows => .Fronts(rows) })
+    hour.tell(.InvasionPreparations, move invasions, { move rows => .InvasionPreparations(rows) })
+}
+priv fn hand_resources(move told: collector.economy.resources.ResourceTables, mut hour: collector.spool.Hour) {
+    let collector.economy.resources.ResourceTables { definitions, countries, exchanges, purchases } = move told
+    hour.tell(.ResourceDefinitions, move definitions, { move rows => .ResourceDefinitions(rows) })
+    hour.tell(.CountryResources, move countries, { move rows => .CountryResources(rows) })
+    hour.tell(.ResourceExchanges, move exchanges, { move rows => .ResourceExchanges(rows) })
+    hour.tell(.PurchaseContracts, move purchases, { move rows => .PurchaseContracts(rows) })
+}
+priv fn hand_stability(move told: collector.economy.stability.StabilityTables, mut hour: collector.spool.Hour) {
+    let collector.economy.stability.StabilityTables { inputs, lines } = move told
+    hour.tell(.CountryStabilityInputs, move inputs, { move rows => .CountryStabilityInputs(rows) })
+    hour.tell(.CountryStabilityLines, move lines, { move rows => .CountryStabilityLines(rows) })
+}
+priv fn hand_province_supply(move told: collector.economy.supply.SupplyTables, mut hour: collector.spool.Hour) {
+    let collector.economy.supply.SupplyTables { provinces, hubs, disrupted, homebases } = move told
+    hour.tell(.ProvinceSupply, move provinces, { move rows => .ProvinceSupply(rows) })
+    hour.tell(.HubMotorization, move hubs, { move rows => .HubMotorization(rows) })
+    hour.tell(.DisruptedSupply, move disrupted, { move rows => .DisruptedSupply(rows) })
+    hour.tell(.ForeignHomebases, move homebases, { move rows => .ForeignHomebases(rows) })
+}
+priv fn hand_tension(move told: collector.economy.tension.TensionTables, mut hour: collector.spool.Hour) {
+    let collector.economy.tension.TensionTables { world, sources, countries } = move told
+    hour.tell(.WorldTension, move world, { move rows => .WorldTension(rows) })
+    hour.tell(.ThreatSources, move sources, { move rows => .ThreatSources(rows) })
+    hour.tell(.ThreatCountryAggregates, move countries, { move rows => .ThreatCountryAggregates(rows) })
+}
+priv fn hand_experience(move told: collector.economy.experience.ExperienceTables, mut hour: collector.spool.Hour) {
+    let collector.economy.experience.ExperienceTables { countries, gains } = move told
+    hour.tell(.CountryExperience, move countries, { move rows => .CountryExperience(rows) })
+    hour.tell(.CountryExperienceGains, move gains, { move rows => .CountryExperienceGains(rows) })
+}
+priv fn hand_fuel(move told: collector.economy.fuel.FuelTables, mut hour: collector.spool.Hour) {
+    let collector.economy.fuel.FuelTables { countries, consumers, demand, recipients } = move told
+    hour.tell(.CountryFuel, move countries, { move rows => .CountryFuel(rows) })
+    hour.tell(.CountryFuelConsumers, move consumers, { move rows => .CountryFuelConsumers(rows) })
+    hour.tell(.FuelDemandParts, move demand, { move rows => .FuelDemandParts(rows) })
+    hour.tell(.FuelAwardRecipients, move recipients, { move rows => .FuelAwardRecipients(rows) })
+}
+priv fn hand_peace(move told: collector.economy.peace.PeaceTables, mut hour: collector.spool.Hour) {
+    let collector.economy.peace.PeaceTables { settlements, bids } = move told
+    hour.tell(.PeaceSettlements, move settlements, { move rows => .PeaceSettlements(rows) })
+    hour.tell(.PeaceBids, move bids, { move rows => .PeaceBids(rows) })
+}
+priv fn hand_war_overview(move told: collector.economy.wars.WarTables, mut hour: collector.spool.Hour) {
+    let collector.economy.wars.WarTables { relations, goals, countries, naming, claims, claimed, justifications, participation, captured_provinces, lend_lease } = move told
+    hour.tell(.WarOwnedRelations, move relations, { move rows => .WarOwnedRelations(rows) })
+    hour.tell(.WarRelationGoals, move goals, { move rows => .WarRelationGoals(rows) })
+    hour.tell(.WarOverviewCountries, move countries, { move rows => .WarOverviewCountries(rows) })
+    hour.tell(.WarNameRules, move naming, { move rows => .WarNameRules(rows) })
+    hour.tell(.CountryWargoals, move claims, { move rows => .CountryWargoals(rows) })
+    hour.tell(.WargoalTargets, move claimed, { move rows => .WargoalTargets(rows) })
+    hour.tell(.WargoalJustifications, move justifications, { move rows => .WargoalJustifications(rows) })
+    hour.tell(.WarParticipation, move participation, { move rows => .WarParticipation(rows) })
+    hour.tell(.WarCapturedProvinces, move captured_provinces, { move rows => .WarCapturedProvinces(rows) })
+    hour.tell(.WarLendLeaseHistories, move lend_lease, { move rows => .WarLendLeaseHistories(rows) })
+}

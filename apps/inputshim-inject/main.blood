@@ -1,0 +1,167 @@
+/// Loads the input shim into a running game, so that a script can point, click and press keys there while the user works in another window:
+///
+///     inputshim-inject.exe attach PID inputshim.dll
+///
+/// On success it ends with 0 and prints `attached pid=PID installed_mask=0x7f`, also when this very file is loaded already. Otherwise it ends
+/// with 1 and says why on standard error; `tools/smoke.ps1` shows that sentence behind `failed: `. Another inputshim.dll in the game is refused.
+///
+/// # The shared memory
+///
+/// The DLL makes `NAME`, 4,096 bytes long, and fills it; whoever steers writes into it. All numbers are little-endian.
+///
+/// | At | Bytes | Who writes | What |
+/// |---|---|---|---|
+/// | `MAGIC_AT` 0 | 4 | DLL, last of all | `MAGIC` once every hook stands. Before that nothing below may be believed |
+/// | 4 | 4 | DLL | the version of this table, 1 |
+/// | `MASK_AT` 8 | 4 | both | which hooks answer, a bit each in the order of `HOOKS`; 0x7f at the start |
+/// | `FLAGS_AT` 12 | 4 | script | 1: the pointer is at `POINTER_AT`. 2: the window at `WINDOW_AT` has the focus and no key is down. 4: but the left button is |
+/// | `POINTER_AT` 16 | 4 + 4 | script | x and y on the screen, signed |
+/// | `WINDOW_AT` 24 | 8 | script | the game's window |
+/// | `CALLS_AT` 32 | 7 * 4 | DLL | how often the game asked each function; they begin again at 0 behind 2^32 |
+/// | 64, 68 | 4 + 4 | DLL | the key that GetAsyncKeyState and GetKeyState were asked for last |
+/// | `ERROR_AT` 72 | 4 | DLL | what Windows said when a hook could not be placed, else 0 |
+/// | `HOOKS_AT` 76 | 4 | DLL | which hooks stand, as in `MASK_AT` |
+/// | `PROCESS_AT` 80 | 4 | DLL | the game's process |
+///
+/// With `FLAGS_AT` 0 the game gets Windows' own answers, so a script puts it back when it is done.
+///
+/// # What it costs
+///
+/// The app never asks any of this. In the game, and only while a script has loaded the DLL, each of the seven functions costs one count and three
+/// reads of this memory more, some 10 ns (reckoned, not measured), and enters no Blood.
+namespace inputshim_inject
+
+pub const NAME: str = "Local\\hoi4_inputshim_v1"
+pub const MAGIC: u32 = 0x4d48_5348
+/// The functions of Windows that the game asks, in the order of their bits and counts.
+pub const HOOKS: [str; 7] = ["GetCursorPos", "GetAsyncKeyState", "GetKeyState", "GetKeyboardState", "GetForegroundWindow", "GetActiveWindow", "GetFocus"]
+
+pub const MAGIC_AT: u64 = 0
+pub const MASK_AT: u64 = 8
+pub const FLAGS_AT: u64 = 12
+pub const POINTER_AT: u64 = 16
+pub const WINDOW_AT: u64 = 24
+pub const CALLS_AT: u64 = 32
+pub const ERROR_AT: u64 = 72
+pub const HOOKS_AT: u64 = 76
+pub const PROCESS_AT: u64 = 80
+
+/// Which version of the table this program knows.
+const VERSION: u32 = 1
+const BYTES: u64 = 4_096
+priv const VERSION_AT: u64 = 4
+priv const LIBRARY: str = "inputshim.dll"
+priv const PATIENCE_NS: u64 = 120_000_000_000
+priv const BETWEEN_LOOKS_MS: i64 = 20
+
+shareable extern service Memory {
+    @target(os = "windows") fn open(rights: u32, inherits: i32, @ptr name: [u16]) -> u64 = "OpenFileMappingW"
+    @target(os = "windows") fn map(mapping: u64, rights: u32, high: u32, low: u32, bytes: u64) -> u64 = "MapViewOfFile"
+    @target(os = "windows") fn unmap(view: u64) -> i32 = "UnmapViewOfFile"
+    @target(os = "windows") fn close(handle: u64) -> i32 = "CloseHandle"
+    @target(os = "windows") fn copy(@ptr mut to: [u8], from: u64, bytes: u64) = "RtlMoveMemory"
+}
+priv const READ_IT: u32 = 0x4
+
+/// The whole sentence for standard error.
+@derive(Eq)
+pub struct Refused { pub why: str }
+
+@derive(Copy, Eq)
+pub struct Attached {
+    pub pid: u32
+    /// Which hooks stand, a bit each in the order of `HOOKS`.
+    pub hooks: u32
+}
+
+/// The shared memory as it is now, or none while nobody has made it.
+priv fn table() -> Option<Vec<u8>> needs { Memory } {
+    if !(std.os.target() is .Windows) { return .None }
+    let name = game.text.utf16(NAME)
+    name.push(0)
+    let mapping = Memory.open(READ_IT, 0, name)
+    if mapping == 0 { return .None }
+    let view = Memory.map(mapping, READ_IT, 0, 0, BYTES)
+    let _ = Memory.close(mapping)
+    if view == 0 { return .None }
+    let held: Vec<u8> = Vec.filled(BYTES, 0u8)
+    Memory.copy(mut held, view, BYTES)
+    let _ = Memory.unmap(view)
+    .Some(move held)
+}
+
+priv fn word(table: [u8], at: u64) -> u32 { std.bytes.load_u32_le(table, at) }
+
+/// What the table says about the shim in process `pid`: it stands, or it never will, or nothing yet.
+fn told(table: [u8], pid: u32) -> Option<Attached> fails { Refused } {
+    let (magic, owner, error) = (word(table, MAGIC_AT), word(table, PROCESS_AT), word(table, ERROR_AT))
+    if owner == pid && magic == MAGIC {
+        let version = word(table, VERSION_AT)
+        if version != VERSION { fail Refused { why: "The input shim for PID $pid keeps version $version of its table, and this program knows $VERSION" } }
+        return .Some(Attached { pid, hooks: word(table, HOOKS_AT) })
+    }
+    if error != 0 || owner != 0 && owner != pid {
+        fail Refused { why: "Input shim did not initialize for PID $pid; magic=${exe.build.hexadecimal(magic.to_u64())}, owner=$owner, error=$error" }
+    }
+    .None
+}
+
+/// Loads the DLL and waits until its hooks stand, two minutes at most. Asked again for the same file, it only looks.
+///
+///     let attached = attach(4711, "inputshim.dll")?
+///     attached.hooks == 0x7f
+pub fn attach(pid: u32, library: str) -> Attached needs { Memory, publish.games.Native, sys.files.Native, std.sys.Clock, std.sys.Fs } fails { Refused } {
+    let process = publish.games.Process.open(pid, .Inject) catch { publish.Failed { why } => fail Refused { why } }
+    let loaded = try load(process, library)
+    process.close()
+    loaded?
+    let deadline = std.sys.Clock.now() + PATIENCE_NS
+    loop {
+        if table() is .Some(held) { if told(held, pid)? is .Some(attached) { return attached } }
+        if std.sys.Clock.now() >= deadline { fail Refused { why: "Input shim did not initialize for PID $pid within two minutes" } }
+        std.sys.Clock.sleep(std.time.millis(BETWEEN_LOOKS_MS))
+    }
+}
+
+/// The library is in the process afterwards, whoever loaded it.
+priv fn load(process: publish.games.Process, library: str) needs { publish.games.Native, sys.files.Native, std.sys.Clock, std.sys.Fs } fails { Refused } {
+    try {
+        if process.has_module(library)? { return }
+        for held in process.modules()?.found {
+            if std.text.eq_ignore_ascii_case(game.text.path_name(held.path), LIBRARY) { fail Refused { why: "A different inputshim.dll is already loaded." } }
+        }
+        let loadings = publish.games.Loadings.new()
+        let injected = try process.inject(library, loadings, { => false })
+        loadings.close()
+        injected?
+    } catch {
+        publish.Failed { why } => fail Refused { why }
+        Refused { why } => fail Refused { why }
+    }
+}
+
+/// `attached pid=4711 installed_mask=0x7f`
+pub fn Attached.text(attached: Attached) -> str { "attached pid=${attached.pid} installed_mask=${exe.build.hexadecimal(attached.hooks.to_u64())}" }
+
+/// The process and the library that a command line names.
+fn asked(words: [str]) -> (u32, str) fails { Refused } {
+    if words.len() != 3 || words[0] != "attach" { fail Refused { why: "Usage: inputshim-inject attach <PID> <inputshim.dll>" } }
+    let pid = std.num.parse_u32(words[1]) catch { _ => fail Refused { why: "Invalid PID" } }
+    (pid, words[2].clone())
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let said = provide { Memory, publish.games.Native, sys.files.Native } {
+        try {
+            let (pid, library) = asked(std.os.args())?
+            attach(pid, library)?.text()
+        } catch {
+            Refused { why } => {
+                std.sys.Stdio.eprintln(why)
+                return 1
+            }
+        }
+    }
+    std.sys.Stdio.write_out("$said\n") catch { std.sys.IoError { .. } => return 1 }
+    0
+}

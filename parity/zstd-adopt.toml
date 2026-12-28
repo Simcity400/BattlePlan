@@ -1,0 +1,69 @@
+unit = "zstd-adopt"
+folders = ["pkg/codec/zstd", "pkg/codec/zstd/pack", "pkg/codec/zstd/unpack", "pkg/record/write (press, tighten)", "pkg/record/file/unpack.blood"]
+places = "IN holds what a recorder packed, piece for piece: 16 bytes of level, window, base and length in front of each (the C library's calls written into a file while parity_q5 encodes a journal). RECORDING is a recording of the reference inputs"
+build = "python tools/blood.py build parity_zstd.main --final -o BIN/z.exe"
+blood = ["z.exe made SEED 60000 IN", "z.exe whole RECORDING PART PARTS tight", "z.exe measure 3 1 IN", "r4.exe seeds OUT/s FROM TO", "q5.exe same OURS THEIRS"]
+rust = ["r4_script.exe seeds FROM TO OUT/s 600", "r4_script.exe dump RECORDING OUT/NAME.script 100000000"]
+cost = """
+Mcycles of one thread, 4,409 to a millisecond x 1,000; the C library is zstd 1.6.0 with the settings that the app gave it. Ours is with the proof, C's frames were not read back while
+recording. All on plain x86-64, on Windows 11.
+                                                 C packs   ours    ours : C   size       C reads   ours reads its own
+1936, 168 hours, 2,809 live pieces of 19 MB          566    445    0.79       -1.3 %      59        51
+1936, 94 settled pieces of 13 MB                   1,079    915    0.85       -2.3 %      29        25
+war, 145 hours, 3,929 live pieces of 32 MB         1,078    773    0.72       -0.6 %     110        91
+war, 170 settled pieces of 26 MB                   2,965  2,298    0.78       -2.0 %      70        59
+uk8, every 97th section, as small as it gets      13,753  8,924    0.65       -1.5 %
+long8, the same                                   11,357  7,424    0.65       -2.3 %
+The same with AVX2: live 1.00, settled 0.80, finished 0.85, reading 0.80 to 0.90 of the plain one.
+Whole programs in turn (processor seconds, new : old, the middle one and the outer ones; peak MB old and new):
+writing the 168 hours of 1936, five pairs     0.98 (0.97 to 1.03)   150   149      bytes -1.9 %
+writing the 145 hours of the war, five pairs  0.92 (0.88 to 1.06)   221   220      bytes -1.8 %
+finishing (tighten) long8, one pair           0.73                  335   299      253,792,000 to 250,492,456 bytes
+finishing (tighten) uk8, one pair             0.82                  600   560      275,545,652 to 272,519,453 bytes
+finishing (treat) loads8, one pair            0.79                  384   370      24,088,033 to 24,053,934 bytes
+finishing (treat) fixture8, two pairs         0.78 and 0.83         348   332      4,429,471 to 4,366,074 bytes
+unpacking every section, three pairs          long8 0.97, uk8 0.96
+reading all of a recording, four pairs        long8 1.00, uk8 1.02: unpacking is a small part of it
+"""
+inputs = "what our recorder packs of two real journals, all kept recordings, and pieces made up from a seed"
+
+[[case]]
+kind = "bytes"
+part = "made"
+what = "240,000 pieces of nine kinds (noise, one byte, few symbols, rows that count, a table and its next state with match lengths far apart, patchwork, skews that want their own trees, changed stretches of real sections), of 0 to 262,146 bytes, most below 300, many at the borders where tables change, one in six on a base: packed at all eight efforts and read by ours, the C library and the standard library; the C library's own frames of them read by ours. 2,137,128 frames, 0 differ"
+
+[[case]]
+kind = "bytes"
+part = "damaged"
+what = "476,148 cut, turned and lengthened copies of those frames: 327,941 refused, 148,207 read as the C library reads them; nothing is written behind the room, and the proof says of each what the reader says"
+
+[[case]]
+kind = "bytes"
+part = "whole"
+what = "all 53,371 zstd sections of fifteen recordings, 1,064 of them on another section, 5.4 GB: the stored frame and ours of the same bytes, read by all three"
+
+[[case]]
+kind = "sections"
+part = "writer"
+what = "20 scripts of unit R4 against the Rust writer's files: every section holds the same bytes, in the same slot. Two whole journals, written with the C library and with ours: the same 4,373 and 4,444 sections, and the Rust app's own reader tells the same of both, line for line (224 MB)"
+
+[[case]]
+kind = "cells"
+part = "finished"
+what = "fixture8 treated and loads8 tightened by ours: every cell the same at every hour, and the Rust app's reader reads the first"
+
+[[allowed]]
+what = "The bytes of a packed section, and so lengths, places and the hour in which enough bytes wait for a commit, are not the Rust app's. What a section holds is"
+approved = true
+
+[[allowed]]
+what = "A finished recording may begin its epochs at other hours than one that was finished with the C library, because the layout weighs packed lengths. The cells are the same"
+approved = true
+
+[[wrong]]
+what = "the packer writes an offset of 1,013 one too short"
+found = "made: all eight seeds, within 200 pieces, by the proof"
+
+[[wrong]]
+what = "the reader copies a match at offset 13 from one byte too far back when it lies near the end"
+found = "measure: a frame of the C library reads as other bytes"

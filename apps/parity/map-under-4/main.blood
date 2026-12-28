@@ -1,0 +1,8 @@
+/// `parity_map_under_4 flight|late|targets GAME USER CACHE OUT DXC RECORDING HOUR PLACES [over]`: what each picture costs while a camera flies, and what the first one behind new targets shows.
+namespace parity_map_under_4
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.maths.C64, sys.files.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, shade.Loader, std.Unsafe } { provide { shade.Com } { provide { map.world.PartReader.Own } {
+        if std.slice.any(std.os.args(), { word => word == "targets" }) { parity_m2.targets() } else { parity_m2.flights() }
+    } } }
+}

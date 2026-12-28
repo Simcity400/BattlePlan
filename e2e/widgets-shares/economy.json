@@ -1,0 +1,18 @@
+{
+ "about": "The breakdowns, matrices and lanes about economy, each alone on a page: as a tile, expanded, and expanded at another hour",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "60801000", "--timeout", "600"],
+  ["app", "page", "--new", "trade-flows matrix", "--no-settle"],
+  ["app", "page", "trade-flows matrix", "--add", "trade-flows/matrix", "--timeout", "120"],
+  {"keep": "trade-flows-matrix-tile"},
+  ["app", "widget", "Trade Flows", "--expand", "--timeout", "120"],
+  {"keep": "trade-flows-matrix-expanded"},
+  ["app", "playback", "--seek", "60820000", "--timeout", "120"],
+  {"keep": "trade-flows-matrix-later"},
+  ["app", "widget", "Trade Flows", "--restore", "--timeout", "120"],
+  ["app", "playback", "--seek", "60801000", "--timeout", "120"]
+ ]
+}

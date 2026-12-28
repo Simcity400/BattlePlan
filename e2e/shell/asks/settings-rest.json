@@ -1,0 +1,11 @@
+{
+ "about": "The settings rest once the page behind them has moved to its hour",
+ "from": ["acceptance.rs dashboard_delivery_while_in_settings_returns_to_idle"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"play": [{"opened": "$(campaign)"}], "so": ["first = it.app.playback.first"]},
+  {"play": [{"opened": "$(campaign)"}, {"seek": "$(first + 30)"}, 1, {"app": {"Go": {"Settings": "Folders"}}}, 1, "settle", 60, {"draw": true}, 3, {"snapshot": "settled"}, 15],
+   "so": [
+    "it.frames.drawn == settled.frames.drawn"]}
+ ]
+}

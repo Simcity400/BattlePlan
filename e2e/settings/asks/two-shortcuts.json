@@ -1,0 +1,90 @@
+{
+ "about": "Record two alternatives for Toggle Sidebar. Use both, reopen, clear just one, and restore the original shortcut. The removed keys must stop changing the sidebar.",
+ "from": [],
+ "steps": [
+  {
+   "play": [
+    1,
+    {"app":{"Go":{"Settings":"KeyBindings"}}},
+    5,
+    {"press":"Find An Action Or Key"},
+    1,
+    {"text":"Toggle Sidebar"},
+    4,
+    {"press":"Change Toggle Sidebar, Ctrl+B"},
+    2,
+    {"snapshot":"capturing"},
+    {"key":"ctrl+shift+F11"},
+    6,
+    {"snapshot":"first"},
+    {"press":"Add A Key"},
+    2,
+    {"key":"ctrl+shift+F12"},
+    6,
+    {"snapshot":"second"},
+    {"press":"Close Settings"},
+    3,
+    {"key":"ctrl+shift+F11"},
+    8,
+    {"snapshot":"hidden"},
+    {"key":"ctrl+shift+F12"},
+    8,
+    {"snapshot":"shown"},
+    "settle",
+    2
+   ],
+   "size": "1920x1200",
+   "so": [
+    "keys = lambda seen: seen.documents.settings.get('keys', {}).get('app.sidebar')",
+    "visible = lambda seen: seen.documents.settings.sidebar.shown",
+    "on(capturing, 'Press Keys') and keys(first) == ['Ctrl+Shift+F11']",
+    "keys(second) == ['Ctrl+Shift+F11', 'Ctrl+Shift+F12']",
+    "visible(second) and not visible(hidden) and visible(shown)",
+    "read_json(config + '/settings.json').document['keys']['app.sidebar'] == keys(second)"
+   ]
+  },
+  {
+   "play": [
+    1,
+    {"app":{"Go":{"Settings":"KeyBindings"}}},
+    5,
+    {"press":"Change Toggle Sidebar, Ctrl+Shift+F11"},
+    3,
+    {"press":"No Key"},
+    6,
+    {"snapshot":"cleared"},
+    {"press":"Close Settings"},
+    4,
+    {"key":"ctrl+shift+F11"},
+    6,
+    {"snapshot":"no_action"},
+    {"key":"ctrl+shift+F12"},
+    6,
+    {"snapshot":"only_second"},
+    {"key":"ctrl+shift+F12"},
+    6,
+    {"app":{"Go":{"Settings":"KeyBindings"}}},
+    5,
+    {"press":"Reset To Default Ctrl+B"},
+    6,
+    {"snapshot":"restored"},
+    {"press":"Close Settings"},
+    4,
+    {"key":"ctrl+shift+F12"},
+    6,
+    {"snapshot":"unused"},
+    {"key":"ctrl+B"},
+    6,
+    "settle",
+    2
+   ],
+   "size": "1920x1200",
+   "so": [
+    "keys(cleared) == ['Ctrl+Shift+F12'] and visible(no_action) and not visible(only_second)",
+    "keys(restored) is None and on(restored, 'Change Toggle Sidebar, Ctrl+B')",
+    "visible(unused) and not visible(it)",
+    "'app.sidebar' not in read_json(config + '/settings.json').document.get('keys', {})"
+   ]
+  }
+ ]
+}

@@ -1,0 +1,253 @@
+/// What `campaign.art` holds for long, packed: the declarations of all sprites (1.2 MiB for the whole game, a tenth of the parsed files),
+/// of which only those that a picture asks for are unpacked, and the finished pictures.
+namespace campaign.art
+
+priv const PACK_BLOCK: u64 = 64
+
+@derive(Copy, Eq, content.kept.Keep)
+struct CompactEntry {
+    file: u16
+    block: u32
+    off: u32
+    len: u32
+}
+
+@derive(content.kept.Keep)
+struct CompactBlock {
+    raw_len: u32
+    packed: Vec<u8>
+}
+
+/// All sprites of a layer stack stored as a sorted flat name table plus zstd-compressed blocks of `SpriteFacts`.
+@derive(content.kept.Keep)
+struct CompactSprites {
+    file_names: Vec<str>
+    names_data: Vec<u8>
+    names_off: Vec<u32>
+    entries: Vec<CompactEntry>
+    blocks: Vec<CompactBlock>
+    refusals: std.BTreeMap<str, str>
+    misses: Option<str>
+    overlay_fallbacks: Vec<str>
+}
+
+priv fn pack_bytes(mut packer: codec.zstd.Packer, raw: [u8]) -> Vec<u8> needs { codec.zstd.Library } fails { content.Failure } {
+    let out: Vec<u8> = []
+    packer.pack(raw, mut out) catch { codec.zstd.Refused { why } => fail content.Failure.invalid("sprite pack: $why") }
+    out
+}
+
+priv fn unpack_bytes(raw_len: u64, packed: [u8]) -> Option<Vec<u8>> needs { codec.zstd.Library } {
+    let unpacker = codec.zstd.Unpacker.new()
+    unpack_with(mut unpacker, raw_len, packed)
+}
+
+priv fn unpack_with(mut unpacker: codec.zstd.Unpacker, raw_len: u64, packed: [u8]) -> Option<Vec<u8>> needs { codec.zstd.Library } {
+    let out = Vec.filled(raw_len, 0u8)
+    let written = (try unpacker.unpack(packed, mut out)).ok()?
+    if written != raw_len { return .None }
+    .Some(out)
+}
+
+fn CompactSprites.from_files(files: [(str, content.gui.native.sprites.Sprites)]) -> CompactSprites needs { codec.zstd.Library } fails { content.Failure } {
+    let winners: std.BTreeMap<Vec<u8>, (u64, u64)> = std.BTreeMap.new()
+    let file_names: Vec<str> = Vec.with_capacity(files.len())
+    let overlay_fallbacks: Vec<str> = []
+    for file in 0..files.len() {
+        file_names.push(files[file].0.clone())
+        if files[file].1.overlay_fallback is .Some(refusal) { overlay_fallbacks.push(refusal.clone()) }
+        for at in 0..files[file].1.sprites.len() {
+            winners.insert(files[file].1.sprites[at].name.clone(), (file, at))
+        }
+    }
+    let refused = content.gui.native.sprites.Refused.of(files)
+    let ordered: Vec<(Vec<u8>, u64, u64)> = Vec.with_capacity(winners.len())
+    winners.for_each { name, place => ordered.push((name.clone(), place.0, place.1)) }
+    let names_data: Vec<u8> = []
+    let names_off: Vec<u32> = Vec.with_capacity(ordered.len() + 1)
+    let entries: Vec<CompactEntry> = Vec.with_capacity(ordered.len())
+    let blocks: Vec<CompactBlock> = []
+    let packer = codec.zstd.Packer.new(.Light)
+    let raw = std.bytes.Bytes.new()
+    let in_block: u64 = 0
+    for idx in 0..ordered.len() {
+        let name: view Vec<u8> = ordered[idx].0
+        let (file, at) = (ordered[idx].1, ordered[idx].2)
+        names_off.push(names_data.len().to_u32())
+        names_data.push_bytes(name.view_of())
+        let start = raw.len()
+        content.kept.Keep.put(files[file].1.sprites[at], mut raw)
+        let len = raw.len() - start
+        entries.push(CompactEntry { file: file.to_u16(), block: blocks.len().to_u32(), off: start.to_u32(), len: len.to_u32() })
+        in_block += 1
+        if in_block == PACK_BLOCK || idx + 1 == ordered.len() {
+            let raw_bytes = std.bytes.Bytes.into_vec(move raw)
+            let raw_len = raw_bytes.len().to_u32()
+            let packed = pack_bytes(mut packer, raw_bytes)?
+            blocks.push(CompactBlock { raw_len, packed })
+            raw = std.bytes.Bytes.new()
+            in_block = 0
+        }
+    }
+    names_off.push(names_data.len().to_u32())
+    CompactSprites { file_names, names_data, names_off, entries, blocks, refusals: refused.names, misses: .None, overlay_fallbacks }
+}
+
+fn CompactSprites.build_in(layers: content.layers.Layers) -> CompactSprites needs { campaign.content.Reading } fails { content.Failure } {
+    let files = content.gui.native.sprites.read_layers(layers)?
+    // A stop while a broken visual-mod file falls back to the recorded copy must never be cached or returned.
+    layers.check_stop()?
+    CompactSprites.from_files(files)?
+}
+
+fn CompactSprites.load(layers: content.layers.Layers) -> CompactSprites needs { campaign.content.Reading } fails { content.Failure } {
+    let reach = content.layers.reach.of(layers)
+    let compact = layers.kept("art-compact-sprites", "1", { stack => try CompactSprites.build_in(stack) })?
+    layers.check_stop()?
+    for refusal in compact.overlay_fallbacks { layers.note_overlay_refusal(refusal.clone()) }
+    if !reach.is_empty() { compact.withhold(reach.catalogue(["interface", "gfx"])) }
+    compact
+}
+
+priv fn CompactSprites.withhold(mut sprites: CompactSprites, catalogue: content.layers.reach.Catalogue) {
+    if catalogue.is_clear() { return }
+    for idx in 0..sprites.entries.len() {
+        let raw = sprites.name_bytes(idx)
+        if (try std.text.from_utf8_slice(raw)) is .Ok(name) {
+            if sprites.refusals.contains(name) { continue }
+            if (try catalogue.key(name)) is .Err(refused) { sprites.refusals.insert(name.clone(), refused.why) }
+        }
+    }
+    for (key, why) in catalogue.keys() { if !sprites.refusals.contains(key) { sprites.refusals.insert(key.clone(), "$key is withheld: $why") } }
+    if (try catalogue.miss()) is .Err(refused) { sprites.misses = .Some(refused.why) }
+}
+
+priv fn CompactSprites.name_bytes(sprites: CompactSprites, idx: u64) -> [u8] from { sprites } {
+    sprites.names_data.view_of()[sprites.names_off[idx].to_u64()..sprites.names_off[idx + 1].to_u64()]
+}
+
+priv fn compare_bytes(a: [u8], b: [u8]) -> std.Ordering {
+    let len = std.num.min(a.len(), b.len())
+    for i in 0..len { if a[i] != b[i] { return if a[i] < b[i] { .Less } else { .Greater } } }
+    a.len().cmp(b.len())
+}
+
+fn CompactSprites.find_index(sprites: CompactSprites, name: [u8]) -> Option<u64> {
+    let (low, high): (u64, u64) = (0, sprites.entries.len())
+    while low < high {
+        let mid = (low + high) / 2
+        match compare_bytes(sprites.name_bytes(mid), name) {
+            .Less => low = mid + 1
+            .Greater => high = mid
+            .Equal => return .Some(mid)
+        }
+    }
+    .None
+}
+
+priv fn CompactSprites.facts_index(sprites: CompactSprites, name: str) -> Option<u64> {
+    let bytes: [u8] = name
+    if std.bytes.find_byte(bytes, 0, bytes.len(), 0) < bytes.len() { return .None }
+    sprites.find_index(bytes)
+}
+
+priv fn CompactSprites.reason(sprites: CompactSprites, name: str) -> Option<str> {
+    if sprites.refusals.get_cloned(name) is .Some(why) { .Some(why) } else { sprites.refusals.get_cloned(std.text.ascii_lower_str(name)) }
+}
+
+fn CompactSprites.refusal(sprites: CompactSprites, name: str) -> Option<str> {
+    if sprites.reason(name) is .Some(why) { return .Some("sprite $name is refused: $why") }
+    if sprites.misses is .Some(why) && sprites.facts_index(name) is .None { return .Some("sprite $name is not recorded: $why") }
+    .None
+}
+
+fn CompactSprites.declared(sprites: CompactSprites, name: str) -> bool fails { content.Refused } {
+    if sprites.refusal(name) is .Some(why) { fail content.Refused { why } }
+    sprites.facts_index(name) is .Some(_)
+}
+
+fn CompactSprites.sprite_file(sprites: CompactSprites, name: str) -> Option<str> {
+    let idx = sprites.find_index(content.parser.c_string(std.bytes.of_str(name)))?
+    .Some(sprites.file_names[sprites.entries[idx].file.to_u64()].clone())
+}
+
+fn CompactSprites.decode_at(sprites: CompactSprites, idx: u64) -> Option<(content.gui.native.sprites.SpriteFacts, str)> needs { codec.zstd.Library } {
+    let entry = sprites.entries[idx]
+    let block: view CompactBlock = sprites.blocks[entry.block.to_u64()]
+    let raw = unpack_bytes(block.raw_len.to_u64(), block.packed)?
+    let at = entry.off.to_u64()
+    let end = at + entry.len.to_u64()
+    if end > raw.len() { return .None }
+    let read: Result<content.gui.native.sprites.SpriteFacts, std.Malformed> = try content.kept.Keep.take(raw.view_of()[..end], mut at)
+    let facts = read.ok()?
+    .Some((facts, sprites.file_names[entry.file.to_u64()].clone()))
+}
+
+fn CompactSprites.declaration(sprites: CompactSprites, name: str) -> Option<(content.gui.native.sprites.SpriteKind, str)> needs { codec.zstd.Library } fails { content.Refused } {
+    if !sprites.declared(name)? { return .None }
+    let .Some(idx) = sprites.facts_index(name) else { return .None }
+    let .Some((facts, path)) = sprites.decode_at(idx) else { return .None }
+    .Some((facts.kind, path))
+}
+
+fn CompactSprites.kind_of(sprites: CompactSprites, name: str) -> Option<content.gui.native.sprites.SpriteKind> needs { codec.zstd.Library } {
+    let idx = sprites.find_index(content.parser.c_string(std.bytes.of_str(name)))?
+    let (facts, _) = sprites.decode_at(idx)?
+    .Some(facts.kind)
+}
+
+fn CompactSprites.texture_of(sprites: CompactSprites, name: str) -> Option<(Result<Vec<u8>, str>, str)> needs { codec.zstd.Library } {
+    let idx = sprites.find_index(content.parser.c_string(std.bytes.of_str(name)))?
+    let (facts, path) = sprites.decode_at(idx)?
+    .Some((texture_of_kind(facts.kind), path))
+}
+
+// Finished pictures
+
+/// A finished picture as it waits for the next page that shows it. The Rust app holds its own as PNG.
+struct KeptImage {
+    name: str
+    width: u32
+    height: u32
+    fallback: Option<str>
+    is_packed: bool
+    bytes: Vec<u8>
+}
+
+/// How many pictures one thread packs or finishes with one packer.
+const PICTURES: u64 = 16
+/// Where each share of so many pictures begins.
+fn shares_of(count: u64) -> Vec<u64> { [at * PICTURES for at in 0..(count + PICTURES - 1) / PICTURES] }
+
+/// Packs pictures side by side.
+fn kept_images(images: [Result<Image, Unavailable>]) -> Vec<Result<KeptImage, Unavailable>> needs { codec.zstd.Library, std.tasks.Tasks } {
+    let made = std.tasks.par_map_dynamic(shares_of(images.len()), 1) { from => pack_share(images[from..std.num.min(from + PICTURES, images.len())]) }
+    let all: Vec<Result<KeptImage, Unavailable>> = Vec.with_capacity(images.len())
+    for share in move made { for one in move share { all.push(one) } }
+    all
+}
+priv fn pack_share(images: [Result<Image, Unavailable>]) -> Vec<Result<KeptImage, Unavailable>> needs { codec.zstd.Library } {
+    let packer = codec.zstd.Packer.new(.Light)
+    let out: Vec<Result<KeptImage, Unavailable>> = Vec.with_capacity(images.len())
+    for image in images { out.push(match image {
+        .Ok(own) => {
+            let packed: Vec<u8> = []
+            let done = try packer.pack(own.pixels.pixels, mut packed)
+            if done is .Ok(_) && packed.len() < own.pixels.pixels.len() { .Ok(own.kept(true, packed)) } else { .Ok(own.kept(false, own.pixels.pixels)) }
+        }
+        .Err(missing) => .Err(missing.clone())
+    }) }
+    out
+}
+/// Holds exactly the room of `bytes`.
+priv fn Image.kept(image: Image, is_packed: bool, bytes: [u8]) -> KeptImage {
+    KeptImage { name: image.name.clone(), width: image.pixels.width, height: image.pixels.height, fallback: image.fallback.clone(), is_packed, bytes: bytes.to_vec() }
+}
+
+/// The picture itself.
+fn KeptImage.image(kept: KeptImage, mut unpacker: codec.zstd.Unpacker) -> Result<Image, Unavailable> needs { codec.zstd.Library } {
+    let whole = kept.width.to_u64() * kept.height.to_u64() * 4
+    let found: Option<Vec<u8>> = if kept.is_packed { unpack_with(mut unpacker, whole, kept.bytes) } else { .Some(kept.bytes.clone()) }
+    let .Some(pixels) = found else { return later(NOT_READ) }
+    .Ok(Image { name: kept.name.clone(), pixels: content.image.Rgba { width: kept.width, height: kept.height, pixels }, fallback: kept.fallback.clone() })
+}

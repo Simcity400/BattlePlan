@@ -1,0 +1,52 @@
+# Input for drive.py: fingers and pens that Windows takes away. To the Rust program each of them goes up instead (compare.py).
+say one is taken away and its end comes all the same, then others tap
+finger 1 down 100 60
+finger 1 moved 110 70
+finger 1 lost
+finger 1 up 111 71
+finger 2 down 200 100
+finger 2 up 200 100
+finger 3 down 210 110
+finger 3 up 210 110
+say the first of two, then the other
+finger 4 down 50 50
+finger 5 down 150 50
+finger 4 lost
+finger 5 moved 160 60
+finger 5 lost
+finger 6 down 70 70
+finger 6 up 70 70
+say the second of two
+finger 7 down 100 100
+finger 8 down 200 100
+finger 8 lost
+finger 7 moved 110 100
+finger 7 up 110 100
+say a pen, first above the window and then on it
+pen moved 200 100
+pen lost
+pen moved 205 105
+pen down 210 110
+pen moved 220 120
+pen lost
+pen moved 230 130
+pen down 230 130
+pen up 230 130
+say one that breaks off
+finger 9 down 300 200
+finger 9 canceled 305 200
+finger 10 down 310 210
+finger 10 up 310 210
+say two that break off together
+finger 11 down 100 100
+finger 12 down 150 100
+frame 2
+finger 11 canceled 100 100
+finger 12 canceled 150 100
+frame end
+finger 13 down 80 80
+finger 13 up 80 80
+say the mouse after them
+move 50 60
+button left down 50 60
+button left up 50 60

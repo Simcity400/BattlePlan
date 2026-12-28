@@ -1,0 +1,329 @@
+/// Which countries belonged together: those that people play, the factions and who fought whom. Each fact has a row for as long
+/// as it holds. Beside them the hours in which wars began and countries capitulated.
+namespace derived.world
+
+/// The facts of one family that hold now, by their key without an epoch: the epoch and the ordinal of each.
+priv struct Facts { open: Map<uint.U128, (u32, u32)> }
+
+pub struct Groups {
+    rebuild: bool
+    links: Map<u32, u32>
+    has_links: bool
+    humans: Facts
+    factions: Facts
+    wars: Facts
+    epochs: u32
+    /// The number of each faction.
+    numbers: Map<u64, u32>
+    /// The number of each name of a faction: the number of its text, its template's token plus 1 or 0, and the number of the
+    /// token's text.
+    names: std.BTreeMap<(u32, u64, u32), u32>
+    /// The wars whose beginning was told: both countries and the hour.
+    starts: Set<(u32, u32, i32)>
+    capitulations: Set<(u32, i32)>
+    /// The rows of the last hour. They go in the next.
+    events: Vec<uint.U128>
+    /// When the next truce ends a war.
+    deadline: Option<i32>
+    /// How each table that is read stood in the last hour.
+    stands: Vec<record.columnar.section.Status>
+}
+
+pub fn Groups.new() -> Groups {
+    Groups {
+        rebuild: false, links: Map.new(), has_links: false, humans: Facts { open: Map.new() }, factions: Facts { open: Map.new() }, wars: Facts { open: Map.new() }, epochs: 0, numbers: Map.new()
+        names: std.BTreeMap.new(), starts: Set.new(), capitulations: Set.new(), events: [], deadline: .None, stands: []
+    }
+}
+
+priv const HUMAN_COUNT: u64 = derived.kit.column(.HumanControllers, "count")
+priv const FACTION_NAME: u64 = derived.kit.column(.Factions, "name")
+priv const FACTION_TOKEN: u64 = derived.kit.column(.Factions, "template_token")
+priv const MEMBER_FACTION: u64 = derived.kit.column(.FactionMembers, "faction")
+priv const MEMBER_ORDINAL: u64 = derived.kit.column(.FactionMembers, "ordinal")
+priv const WAR_START: u64 = derived.kit.column(.WarRelations, "start_hour")
+priv const WAR_END: u64 = derived.kit.column(.WarRelations, "end_hour")
+priv const WAR_INSTIGATOR: u64 = derived.kit.column(.WarRelations, "first_was_instigator")
+priv const SURRENDERED: u64 = derived.kit.column(.Capitulation, "capitulated")
+priv const SURRENDER_HOUR: u64 = derived.kit.column(.Capitulation, "capitulated_hour")
+
+priv const GROUP_READS: [derived.kit.Read; 7] = [
+    derived.kit.Read { table: .CountryLinks, columns: 1, watch: .Changed, required: false }
+    derived.kit.Read { table: .HumanControllers, columns: 1u64 << HUMAN_COUNT, watch: .Changed, required: false }
+    derived.kit.Read { table: .Factions, columns: 1u64 << FACTION_NAME | 1u64 << FACTION_TOKEN, watch: .Changed, required: false }
+    derived.kit.Read { table: .FactionMembers, columns: 1u64 << MEMBER_FACTION | 1u64 << MEMBER_ORDINAL, watch: .Changed, required: false }
+    derived.kit.Read { table: .WarRelations, columns: 1u64 << WAR_START | 1u64 << WAR_END | 1u64 << WAR_INSTIGATOR, watch: .Changed, required: false }
+    derived.kit.Read { table: .Capitulation, columns: 1u64 << SURRENDERED | 1u64 << SURRENDER_HOUR, watch: .Changed, required: false }
+    derived.kit.Read { table: .LexicalTokens, columns: 1, watch: .Changed, required: false }
+]
+
+priv fn fact(kind: u8, group: u32, value: u32) -> uint.U128 { uint.U128.from_halves(kind.to_u64() << 32 | group.to_u64(), value.to_u64() << 32) }
+priv fn span_of(fact: uint.U128, epoch: u32) -> uint.U128 { fact.bit_or(uint.U128.from_u64(epoch.to_u64())) }
+priv fn unobserved(group: u32) -> uint.U128 { fact(record.tables.derived.GroupSpanRow.UNOBSERVED, group, 0) }
+
+/// Ends the rows of facts that no longer hold, and begins those of new ones.
+priv fn Facts.settle(mut facts: Facts, now: std.BTreeMap<uint.U128, u32>, mut epochs: u32, mut out: derived.kit.Rows) fails { record.Invalid } {
+    facts.open.retain { own, held =>
+        let stays = now.contains(own)
+        if !stays { out.delete(.GroupSpans, span_of(own, held.0)) }
+        stays
+    }
+    for (own, ordinal) in now.entries_cloned() {
+        if facts.open.lookup(own) is .Some((epoch, held)) {
+            if held == ordinal { continue }
+            let _ = facts.open.put(own, (epoch, ordinal))
+            out.set(.GroupSpans, span_of(own, epoch), [.Number(ordinal.to_i64())])
+        } else {
+            let epoch = next_epoch(mut epochs, "Group")?
+            out.set(.GroupSpans, span_of(own, epoch), [.Number(ordinal.to_i64())])
+            let _ = facts.open.put(own, (epoch, ordinal))
+        }
+    }
+}
+
+priv fn Groups.humans_now(writer: Groups, hour: derived.kit.Hour) -> std.BTreeMap<uint.U128, u32> {
+    let now: std.BTreeMap<uint.U128, u32> = std.BTreeMap.new()
+    if !writer.has_links || !hour.is_complete(.HumanControllers) {
+        now.insert(unobserved(record.tables.derived.GroupSpanRow.HUMANS), 0)
+        return now
+    }
+    let rows = hour.table(.HumanControllers)
+    for slot in derived.kit.slots_of(rows) {
+        if (derived.kit.number(rows, slot, HUMAN_COUNT) ?? 0) <= 0 { continue }
+        let member = writer.links.lookup(rows.key(slot).low_u64().to_u32())
+        now.insert(if member is .Some(own) { fact(record.tables.derived.GroupSpanRow.MEMBER, record.tables.derived.GroupSpanRow.HUMANS, own) } else { unobserved(record.tables.derived.GroupSpanRow.HUMANS) }, 0)
+    }
+    now
+}
+
+/// The number of a text that stands in a cell.
+priv fn text_number(rows: record.columnar.table.Table, slot: u64, column: u64) -> Option<u32> { if rows.value(slot, column) is .Text(id) { .Some(id) } else { .None } }
+
+/// The number of a faction's name. A new one gets a row.
+priv fn Groups.name_of(mut writer: Groups, hour: derived.kit.Hour, slot: u64, mut out: derived.kit.Rows) -> u32 {
+    let factions = hour.table(.Factions)
+    let literal = text_number(factions, slot, FACTION_NAME) ?? 0
+    let token = derived.kit.number(factions, slot, FACTION_TOKEN)
+    let spelling: Option<u32> = .None
+    if token is .Some(own) && hour.is_complete(.LexicalTokens) {
+        let words = hour.table(.LexicalTokens)
+        let at = words.find(uint.U128.from_u64(own.to_u32().to_u64()))
+        if at != derived.kit.NONE { spelling = text_number(words, at, 0) }
+    }
+    let key = (literal, if token is .Some(own) { own.to_u32().to_u64() + 1 } else { 0u64 }, spelling ?? std.u32.MAX)
+    if writer.names.get_cloned(key) is .Some(number) { return number }
+    let next = writer.names.len().to_u32()
+    writer.names.insert(key, next)
+    out.set(.GroupNames, uint.U128.from_u64(next.to_u64()), [.Text(literal), derived.kit.optional(token), .Text(spelling ?? hour.strings[0])])
+    next
+}
+
+priv fn Groups.factions_now(mut writer: Groups, hour: derived.kit.Hour, mut out: derived.kit.Rows) -> std.BTreeMap<uint.U128, u32> {
+    let now: std.BTreeMap<uint.U128, u32> = std.BTreeMap.new()
+    if !writer.has_links || !hour.is_complete(.Factions) || !hour.is_complete(.FactionMembers) {
+        now.insert(unobserved(record.tables.derived.GroupSpanRow.FACTIONS), 0)
+        return now
+    }
+    let factions = hour.table(.Factions)
+    let present: Map<u64, u32> = Map.new()
+    for slot in derived.kit.slots_of(factions) {
+        let id = factions.key(slot).low_u64()
+        let number = writer.numbers.lookup(id) ?? (writer.numbers.len().to_u32() + 1)
+        if !writer.numbers.contains(id) {
+            writer.numbers.insert(id, number)
+            out.set(.Groups, uint.U128.from_u64(number.to_u64()), [.Number(id.to_i64())])
+        }
+        let _ = present.put(id, number)
+        now.insert(fact(record.tables.derived.GroupSpanRow.PRESENT, number, 0), 0)
+        let name = writer.name_of(hour, slot, mut out)
+        now.insert(fact(record.tables.derived.GroupSpanRow.NAME, number, name), 0)
+    }
+    let members = hour.table(.FactionMembers)
+    for slot in derived.kit.slots_of(members) {
+        let .Some(faction) = derived.kit.number(members, slot, MEMBER_FACTION) else { continue }
+        let .Some(ordinal) = derived.kit.number(members, slot, MEMBER_ORDINAL) else { continue }
+        let .Some(number) = present.lookup(faction.to_u64()) else { continue }
+        if writer.links.lookup(members.key(slot).low_u64().to_u32()) is .Some(member) {
+            now.insert(fact(record.tables.derived.GroupSpanRow.MEMBER, number, member), ordinal.to_u32())
+            if ordinal == 0 { now.insert(fact(record.tables.derived.GroupSpanRow.LEADER, number, member), 0) }
+        } else { now.insert(fact(record.tables.derived.GroupSpanRow.INCOMPLETE, number, 0), 0) }
+    }
+    now
+}
+
+priv fn Groups.tell_event(mut writer: Groups, kind: u8, hour: i32, first: u32, second: u32, mut out: derived.kit.Rows) {
+    let key = uint.U128.from_halves(kind.to_u64() << 32 | hour.to_u32().to_u64(), first.to_u64() << 32 | second.to_u64())
+    out.set(.WarEvents, key, [.Number(0)])
+    writer.events.push(key)
+}
+
+priv fn Groups.wars_now(mut writer: Groups, hour: derived.kit.Hour, mut out: derived.kit.Rows) -> std.BTreeMap<uint.U128, u32> {
+    writer.deadline = .None
+    let now: std.BTreeMap<uint.U128, u32> = std.BTreeMap.new()
+    if !writer.has_links || !hour.is_complete(.WarRelations) {
+        now.insert(unobserved(record.tables.derived.GroupSpanRow.WARS), 0)
+        return now
+    }
+    let rows = hour.table(.WarRelations)
+    for slot in derived.kit.slots_of(rows) {
+        let .Some(raw_start) = derived.kit.number(rows, slot, WAR_START) else { continue }
+        let .Some(raw_end) = derived.kit.number(rows, slot, WAR_END) else { continue }
+        let .Some(instigator) = derived.kit.number(rows, slot, WAR_INSTIGATOR) else { continue }
+        let (first, second) = derived.kit.identity_of(rows.key(slot))
+        let (start, end) = (raw_start.to_i32(), raw_end.to_i32())
+        let (a, b) = (writer.links.lookup(first), writer.links.lookup(second))
+        if writer.starts.insert((first, second, start)) {
+            let (attacking, defending) = if instigator != 0 { (a, b) } else { (b, a) }
+            writer.tell_event(record.tables.derived.WarEventRow.START, start, attacking ?? NOBODY, defending ?? NOBODY, mut out)
+        }
+        if end > start && end > hour.hour { writer.deadline = .Some(std.num.min(writer.deadline ?? end, end)) }
+        if end > start && hour.hour >= end { continue }
+        if a is .Some(own) && b is .Some(other) { now.insert(fact(record.tables.derived.GroupSpanRow.WAR, std.num.min(own, other), std.num.max(own, other)), 0) } else { now.insert(unobserved(record.tables.derived.GroupSpanRow.WARS), 0) }
+    }
+    now
+}
+
+priv fn Groups.tell_capitulations(mut writer: Groups, hour: derived.kit.Hour, mut out: derived.kit.Rows) {
+    if !writer.has_links || !hour.is_complete(.Capitulation) { return }
+    let rows = hour.table(.Capitulation)
+    for slot in derived.kit.slots_of(rows) {
+        let .Some(flag) = derived.kit.number(rows, slot, SURRENDERED) else { continue }
+        let .Some(when) = derived.kit.number(rows, slot, SURRENDER_HOUR) else { continue }
+        let country = rows.key(slot).low_u64().to_u32()
+        if flag == 0 || !writer.capitulations.insert((country, when.to_i32())) { continue }
+        writer.tell_event(record.tables.derived.WarEventRow.CAPITULATION, when.to_i32(), writer.links.lookup(country) ?? NOBODY, 0, mut out)
+    }
+}
+
+/// Which of the tables of `GROUP_READS` have moved or stand in another way than in the last hour.
+priv fn Groups.moved(mut writer: Groups, hour: derived.kit.Hour, whole: bool) -> [bool; 7] {
+    let moved: [bool; 7] = [whole; 7]
+    let stands: Vec<record.columnar.section.Status> = Vec.with_capacity(7)
+    for at in 0u64..7 {
+        let read = GROUP_READS[at]
+        let stand = hour.held(read.table).status
+        if writer.stands.is_empty() || writer.stands[at] != stand || hour.wrote(read.table, read.columns) { moved[at] = true }
+        stands.push(stand)
+    }
+    writer.stands = move stands
+    moved
+}
+
+impl derived.kit.Writer for Groups {
+    fn plan(_writer: Groups) -> derived.kit.Plan {
+        derived.kit.Plan { name: "Groups", tables: [.State(.GroupSpans), .State(.Groups), .State(.GroupNames), .State(.WarEvents)], reads: [read for read in GROUP_READS], is_hourly: true, strings: [""] }
+    }
+    fn start(mut writer: Groups) { writer = Groups.new() }
+    fn hour(mut writer: Groups, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } {
+        for key in writer.events { out.delete(.WarEvents, key) }
+        writer.events.clear()
+        let whole = hour.fresh || writer.rebuild
+        writer.rebuild = false
+        let moved = writer.moved(hour, whole)
+        let links = moved[0]
+        if links {
+            writer.has_links = hour.is_complete(.CountryLinks)
+            writer.links = derived.kit.country_links(hour)
+        }
+        if links || moved[1] {
+            let now = writer.humans_now(hour)
+            writer.humans.settle(now, mut writer.epochs, mut out)?
+        }
+        if links || moved[2] || moved[3] || moved[6] {
+            let now = writer.factions_now(hour, mut out)
+            writer.factions.settle(now, mut writer.epochs, mut out)?
+        }
+        if links || moved[4] || writer.deadline == .Some(hour.hour) {
+            let now = writer.wars_now(hour, mut out)
+            writer.wars.settle(now, mut writer.epochs, mut out)?
+        }
+        if links || moved[5] { writer.tell_capitulations(hour, mut out) }
+    }
+    fn save(writer: Groups, mut out: std.bytes.Bytes) {
+        record.codec.push_varint_u64(mut out, writer.epochs.to_u64())
+        put_facts(mut out, writer.humans)
+        put_facts(mut out, writer.factions)
+        put_facts(mut out, writer.wars)
+        let factions = writer.numbers.keys_view().to_vec()
+        factions.sort_unstable()
+        record.codec.push_varint_u64(mut out, factions.len())
+        for faction in factions {
+            record.codec.push_varint_u64(mut out, faction)
+            record.codec.push_varint_u64(mut out, (writer.numbers.lookup(faction) ?? 0).to_u64())
+        }
+        record.codec.push_varint_u64(mut out, writer.names.len())
+        writer.names.for_each { name, number => for part in [name.0.to_u64(), name.1, name.2.to_u64(), number.to_u64()] { record.codec.push_varint_u64(mut out, part) } }
+        let starts = writer.starts.items_view().to_vec()
+        starts.sort_unstable()
+        record.codec.push_varint_u64(mut out, starts.len())
+        for (first, second, start) in starts { for part in [first, second, start.to_u32()] { record.codec.push_varint_u64(mut out, part.to_u64()) } }
+        let capitulations = writer.capitulations.items_view().to_vec()
+        capitulations.sort_unstable()
+        record.codec.push_varint_u64(mut out, capitulations.len())
+        for (country, when) in capitulations { for part in [country, when.to_u32()] { record.codec.push_varint_u64(mut out, part.to_u64()) } }
+        record.codec.push_varint_u64(mut out, writer.events.len())
+        for key in writer.events {
+            record.codec.push_varint_u64(mut out, key.high_u64())
+            record.codec.push_varint_u64(mut out, key.low_u64())
+        }
+    }
+    fn load(mut writer: Groups, bytes: [u8]) fails { record.Invalid } {
+        writer = Groups.new()
+        let at: u64 = 0
+        writer.epochs = record.columnar.leaf.take_varint_u32(bytes, mut at)?
+        writer.humans = take_facts(bytes, mut at)?
+        writer.factions = take_facts(bytes, mut at)?
+        writer.wars = take_facts(bytes, mut at)?
+        for _ in 0..derived.kit.take_count(bytes, mut at, TOO_MANY)? {
+            let faction = record.columnar.leaf.take_varint(bytes, mut at)?
+            let _ = writer.numbers.put(faction, record.columnar.leaf.take_varint_u32(bytes, mut at)?)
+        }
+        for _ in 0..derived.kit.take_count(bytes, mut at, TOO_MANY)? {
+            let literal = record.columnar.leaf.take_varint_u32(bytes, mut at)?
+            let token = record.columnar.leaf.take_varint_u32(bytes, mut at)?.to_u64()
+            let spelling = record.columnar.leaf.take_varint_u32(bytes, mut at)?
+            writer.names.insert((literal, token, spelling), record.columnar.leaf.take_varint_u32(bytes, mut at)?)
+        }
+        for _ in 0..derived.kit.take_count(bytes, mut at, TOO_MANY)? {
+            let first = record.columnar.leaf.take_varint_u32(bytes, mut at)?
+            let second = record.columnar.leaf.take_varint_u32(bytes, mut at)?
+            let _ = writer.starts.insert((first, second, record.columnar.leaf.take_varint_u32(bytes, mut at)?.to_i32()))
+        }
+        for _ in 0..derived.kit.take_count(bytes, mut at, TOO_MANY)? {
+            let country = record.columnar.leaf.take_varint_u32(bytes, mut at)?
+            let _ = writer.capitulations.insert((country, record.columnar.leaf.take_varint_u32(bytes, mut at)?.to_i32()))
+        }
+        for _ in 0..derived.kit.take_count(bytes, mut at, TOO_MANY)? {
+            let high = record.columnar.leaf.take_varint(bytes, mut at)?
+            writer.events.push(uint.U128.from_halves(high, record.columnar.leaf.take_varint(bytes, mut at)?))
+        }
+        writer.rebuild = true
+        record.columnar.leaf.finish(bytes, at)?
+    }
+    fn prime(mut _writer: Groups, _hour: derived.kit.Hour) {}
+}
+
+priv const TOO_MANY: str = "Groups' state counts more than it holds"
+
+priv fn put_facts(mut out: std.bytes.Bytes, facts: Facts) {
+    let keys = facts.open.keys_view().to_vec()
+    keys.sort_unstable()
+    record.codec.push_varint_u64(mut out, keys.len())
+    for key in keys {
+        let (epoch, ordinal) = facts.open.lookup(key) ?? (0u32, 0u32)
+        out.push_byte((key.high_u64() >> 32).to_u8())
+        for part in [key.high_u64() & 0xffff_ffff, key.low_u64() >> 32, epoch.to_u64(), ordinal.to_u64()] { record.codec.push_varint_u64(mut out, part) }
+    }
+}
+
+priv fn take_facts(bytes: [u8], mut at: u64) -> Facts fails { record.Invalid } {
+    let facts = Facts { open: Map.new() }
+    for _ in 0..derived.kit.take_count(bytes, mut at, TOO_MANY)? {
+        let kind = record.columnar.leaf.take_byte(bytes, mut at)?
+        let group = record.columnar.leaf.take_varint_u32(bytes, mut at)?
+        let value = record.columnar.leaf.take_varint_u32(bytes, mut at)?
+        let epoch = record.columnar.leaf.take_varint_u32(bytes, mut at)?
+        let _ = facts.open.put(fact(kind, group, value), (epoch, record.columnar.leaf.take_varint_u32(bytes, mut at)?))
+    }
+    facts
+}

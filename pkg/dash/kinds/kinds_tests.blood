@@ -1,0 +1,105 @@
+namespace dash.kinds
+
+priv fn ref_of(kind: str, view: str) -> settings.pages.ViewRef { settings.pages.ViewRef { kind: kind.clone(), view: view.clone() } }
+priv fn none() -> std.BTreeMap<str, settings.widgets.OptionValue> { std.BTreeMap.new() }
+priv fn cells(page: settings.pages.DefaultPage) -> Vec<str> { ["${p.view.kind} ${p.cell.x.text()} ${p.cell.y} ${p.cell.h}" for p in page.placements] }
+
+test "the tables fit the views" {
+    let kinds = Kinds.new()
+    assert kinds.unplaced() == []
+    assert kinds.unavailable().is_empty()
+}
+test "every kind has a sentence and an icon of its own" {
+    let rows: u64 = 0
+    for category in CATEGORIES { for row in category.kinds { rows += 1; assert about(row.kind).is_some() } }
+    assert rows == 119 && about("nothing").is_none()
+    assert kind_icon("aces") == .Person && kind_icon("nothing") == .Grid && category_icon("Navy") == .Anchor && category_icon("") == .Layout
+    assert page_icon(settings.pages.PageId { text: "army" }) == .Helmet && page_icon(settings.pages.PageId { text: "page-1" }) == .Layout
+    assert icon(ref_of("eapm", "players")) == .Table && icon(ref_of("eapm", "graph")) == .ChartLine && icon(ref_of("eapm", "gone")) == .ChartLine
+    assert is_map(map_view()) && !is_map(ref_of("map", "other"))
+}
+test "views of a kind are offered in their order" {
+    let kinds = Kinds.new()
+    let views = [kinds.table.name(at).to_owned() for at in kinds.kin("army-size")]
+    // The table is offered though no list names it, behind the others.
+    assert views == ["race", "lines", "mix", "breakdown", "table"]
+    let .Some(menu) = kinds.switch(ref_of("factories", "mix"), "Factories") else { assert false; return }
+    assert menu.label == "Factories view" && menu.choices.len() == 5 && menu.current == 2 && menu.icon == .Layers
+    assert kinds.switch(ref_of("factories", "gone"), "").is_none() && kinds.kin("nothing").is_empty()
+    let .Some(over) = kinds.over_time(ref_of("factories", "race")) else { assert false; return }
+    assert kinds.table.name(over) == "lines" && kinds.over_time(ref_of("factories", "lines")).is_none()
+}
+test "the hours of a view follow from how it draws" {
+    let kinds = Kinds.new()
+    let .Some(race) = kinds.at(ref_of("army-size", "race")) else { assert false; return }
+    let .Some(lines) = kinds.at(ref_of("army-size", "lines")) else { assert false; return }
+    assert kinds.time_kinds(race) == [.Follow, .Pin] && kinds.time_kinds(lines) == [.Follow, .Campaign, .Pin, .Range]
+}
+test "the pages of the app are laid out three wide" {
+    let catalogue = Kinds.new().built()
+    assert catalogue.pages.len() == 11 && catalogue.presets.len() == 29 && catalogue.views[0].is_map && catalogue.views[0].category == "Campaign Overview"
+    let page = catalogue.pages[0]
+    assert page.id.text == "overview" && page.placements.len() == 22
+    let first = cells(page)
+    // The clock needs five rows and what changed it seven, so all three places are twelve high; the next ones have the usual eleven.
+    assert first[0] == "scoreboard 0 0 12" && first[1] == "factories 1/3 0 12" && first[2] == "campaign-clock 2/3 0 5" && first[3] == "clock-changes 2/3 5 7"
+    assert first[4] == "equipment-produced 0 12 11" && page.placements[4].id.number == 5
+    assert page.placements[5].time == .Campaign && page.placements[5].options.get_cloned("top") == .Some(.Count(.Some(5)))
+    // A widget that is what a preset is, is one; others keep the title of their own.
+    let occupation = catalogue.pages[9]
+    assert occupation.label == "Occupation" && occupation.placements[1].preset is .Some(preset) && preset.text == "occupation-trend:measure=both,view=mix"
+    assert occupation.placements[0].title == .Some("Resistance by State") && occupation.placements[2].root.len() == 2
+    assert occupation.placements[0].table.columns.get_cloned("owner") == .Some(settings.widgets.ColumnChoice { names: .Some(false) })
+}
+test "a category of ideas becomes a preset once" {
+    let presets = idea_presets([
+        IdeaCategory { token: " economy ", name: .Some(" Economy Law ") }, IdeaCategory { token: "economy" }, IdeaCategory { token: "spies", is_withheld: true }
+        IdeaCategory { token: "laws", name: .Some(" ") }, IdeaCategory { token: "" }
+    ])
+    assert [own.title.clone() for own in presets] == ["Economy Law", facts.shared.WITHHELD_LABEL.clone(), "laws"]
+    assert presets[0].id.text == "idea-timeline:economy" && presets[0].recorded && presets[0].options.get_cloned("categories") == .Some(.Rows(["economy"]))
+}
+test "the header says what is chosen" {
+    let kinds = Kinds.new()
+    let army = ref_of("army-size", "race")
+    assert kinds.measure(army) == .Some("measure") && kinds.measure_label(army, none()) == .Some("Fielded Manpower") && kinds.measure_label(ref_of("aces", "default"), none()).is_none()
+    assert unoffered(ref_of("air-force-size", "mix"), "wings").is_none() && unoffered(ref_of("air-force-size", "mix"), "strength") == .Some("No Parts") && unoffered(army, "strength").is_none()
+    let lines = ref_of("army-size", "lines")
+    let year = none()
+    year.insert("window", .Choice("year"))
+    assert kinds.window_label(lines, year, .Follow) == .Some("Year") && kinds.window_label(lines, year, .Pin(5)).is_none() && kinds.live_window(lines, year) == .Some("year")
+    year.insert("window", .Choice("start"))
+    assert kinds.window_label(lines, year, .Follow).is_none() && kinds.live_window(army, year).is_none()
+    assert short_title("Political Power Spending Breakdown") == .Some("PP Spending Breakdown") && short_title("Aces").is_none()
+}
+test "rows chosen in the header are named or counted" {
+    let kinds = Kinds.new()
+    let projects = ref_of("idea-timeline", "default")
+    let options = none()
+    options.insert("categories", .Rows(["economy", "trade"]))
+    assert kinds.header_rows(projects) == .Some(HeaderRows { option: "categories", many: "Categories" })
+    assert kinds.header_rows_label(projects, options, { _ => .None }, .None) == .Some("2 Categories")
+    options.insert("categories", .Rows(["economy"]))
+    assert kinds.header_rows_label(projects, options, { key => .Some("Law of $key") }, .None) == .Some("Law of economy") && kinds.header_rows_label(projects, options, { _ => .None }, .None) == .Some("economy")
+    assert !kinds.header_replaces_country(projects) && kinds.header_replaces_country(ref_of("faction-goals", "default"))
+}
+test "decimals are a matter of the chart in breakdowns only" {
+    let kinds = Kinds.new()
+    assert kinds.is_chart_option(ref_of("army-size", "race"), "highlight") && !kinds.is_chart_option(ref_of("fuel", "default"), "decimals")
+    assert kinds.is_chart_option(ref_of("construction-spending", "ring"), "icDecimals") && kinds.is_chart_option(ref_of("ships-produced", "race"), "split") && !kinds.is_chart_option(ref_of("factories", "race"), "split")
+    assert has_grouped_measures(ref_of("scoreboard", "default")) && !has_grouped_measures(ref_of("eapm", "table"))
+}
+test "a drill-down leads into another view with its country" {
+    let kinds = Kinds.new()
+    let catalogue = kinds.built()
+    let .Some(race) = catalogue.placement(ref_of("factories", "race"), settings.pages.PlacementId { number: 4 }, .None) else { assert false; return }
+    race.zoom = 120
+    let .Some(shown) = drawn(catalogue, race, widget.core.Sibling { view: "country", options: [("country", "GER")], hour: .Some(77) }) else { assert false; return }
+    assert shown.view.view == "country" && shown.options.get_cloned("country") == .Some(.Country(.Some("GER"))) && shown.time == .Pin(77) && shown.zoom == 120 && shown.id == race.id
+    assert shown.countries == .Follow && drawn(catalogue, race, widget.core.Sibling { view: "gone", options: [] }).is_none()
+    assert kinds.unused_below(race.view, "country").contains("top") && kinds.unused_below(race.view, "race").is_empty()
+}
+test "the search knows measures and figures of a kind" {
+    let .Some(names) = Kinds.new().names("army-size") else { assert false; return }
+    assert names.measures.contains("Fielded Manpower") && !names.figures.is_empty() && !names.figures.contains("")
+}

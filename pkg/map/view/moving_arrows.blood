@@ -1,0 +1,408 @@
+/// The arrows that show where selected units go. They grow along the way when a unit is picked, and fill as the unit gets on
+/// (Rust: `viewer-world/src/movement_arrows.rs`, `Player`, with `geometry.rs` and `draw.rs`).
+///
+/// Their ways are `map.cards.WayArrows`. A way that stays as it is keeps its corners and goes on growing where it was.
+namespace map.view
+
+/// A corner on its way to the card: a place, where in the picture, and the way of the arrow there. 32 bytes.
+priv const CORNER_WORDS: u64 = 8
+/// How finely a stretch between two points of the way is cut.
+priv const STRETCH_STEPS: u64 = 20
+
+/// The corners of an arrow along its way.
+struct ArrowStrip {
+    corners: Vec<f32> = []
+    low: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
+    high: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
+    /// How often the picture's width fits into its length.
+    length: f32 = 0.0f32
+}
+
+/// Two corners for each step of the way, on both sides of it, as high as the higher ground of the two.
+fn ArrowStrip.along(points: [[f32; 3]], size: f32, heights: map.base.HeightField) -> ArrowStrip fails { content.Refused } {
+    let out = ArrowStrip {}
+    if points.len() < 4 { return out }
+    let width = size * 2.0f32
+    if !size.is_finite() || size <= 0.0f32 || !width.is_finite() { fail content.Refused { why: "movement arrow size must be finite and positive" } }
+    if !all_finite(points) { fail content.Refused { why: "movement arrow controls contain a non-finite coordinate" } }
+    if heights.width == 0 || heights.height == 0 || heights.width.to_u64() * heights.height.to_u64() != heights.values.len() { fail content.Refused { why: "movement arrow heightmap has invalid dimensions" } }
+    let way = points.to_vec()
+    map.view.ribbons.smooth_sharp_turns(mut way, size)
+    if !all_finite(way) { fail content.Refused { why: "movement arrow smoothing produced a non-finite coordinate" } }
+    out.low = [std.f32.INFINITY, std.f32.INFINITY, std.f32.INFINITY]
+    out.high = [-std.f32.INFINITY, -std.f32.INFINITY, -std.f32.INFINITY]
+    for point in way { for axis in 0..3 {
+        out.low[axis] = out.low[axis].min(point[axis])
+        out.high[axis] = out.high[axis].max(point[axis])
+    } }
+    out.corners.reserve(((way.len() - 3) * STRETCH_STEPS + 1) * 2 * CORNER_WORDS)
+    let arc: f32 = 0.0f32
+    let side_before: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
+    let steps = STRETCH_STEPS.to_f32()
+    let step_long = 1.0f32 / steps
+    for stretch in 0..way.len() - 3 {
+        let is_last_stretch = stretch + 4 == way.len()
+        for step in 0..STRETCH_STEPS + (if is_last_stretch { 1 } else { 0 }) {
+            let t = step.to_f32() / steps
+            // Behind the very last step there is nothing to look ahead to, so it looks back.
+            let is_end = step == STRETCH_STEPS
+            let (from_, to) = if is_end { (t - step_long, t) } else { (t, t + step_long) }
+            let a = map.reads.routes.catmull_rom(way[stretch], way[stretch + 1], way[stretch + 2], way[stretch + 3], from_)
+            let b = map.reads.routes.catmull_rom(way[stretch], way[stretch + 1], way[stretch + 2], way[stretch + 3], to)
+            let delta: [f32; 3] = [b[0] - a[0], b[1] - a[1], b[2] - a[2]]
+            let chord = (delta[1] * delta[1] + delta[0] * delta[0] + delta[2] * delta[2]).sqrt()
+            let raw = unit_or_none([-delta[2], 0.0f32, delta[0]])
+            let side = if stretch == 0 { raw } else { unit_or_none([(side_before[0] + raw[0]) * 0.5f32, (side_before[1] + raw[1]) * 0.5f32, (side_before[2] + raw[2]) * 0.5f32]) }
+            side_before = raw
+            let ahead = unit_or_none(delta)
+            let advance = 2.0f32 * chord / width
+            if is_end { arc += advance }
+            let middle = if is_end { b } else { a }
+            let minus: [f32; 3] = [middle[0] - side[0] * width, 0.0f32, middle[2] - side[2] * width]
+            let plus: [f32; 3] = [middle[0] + side[0] * width, 0.0f32, middle[2] + side[2] * width]
+            let height = heights.native_height(plus[0], plus[2]).max(heights.native_height(minus[0], minus[2]))
+            for number in [minus[0], height, minus[2], 1.0f32, arc, ahead[0], ahead[1], ahead[2], plus[0], height, plus[2], 0.0f32, arc, ahead[0], ahead[1], ahead[2]] { out.corners.push(number) }
+            if !is_end { arc += advance }
+        }
+    }
+    for number in out.corners { if !number.is_finite() { fail content.Refused { why: "movement arrow tessellation produced a non-finite vertex" } } }
+    out.length = out.corners[out.corners.len() - CORNER_WORDS + 4]
+    out
+}
+
+priv fn all_finite(points: [[f32; 3]]) -> bool {
+    for point in points { for value in point { if !value.is_finite() { return false } } }
+    true
+}
+
+/// A way of length one, or none at all.
+priv fn unit_or_none(v: [f32; 3]) -> [f32; 3] {
+    let length = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
+    if length != 0.0f32 { [v[0] / length, v[1] / length, v[2] / length] } else { v }
+}
+
+/// How far an arrow has grown, and how much of it is filled.
+@derive(Copy, Eq)
+struct ArrowPhase { grown: f32 = 0.0f32, filled: f32 = 0.0f32, pace: f32 = 1.0f32 }
+
+/// Lets time pass. `rate` is how fast all arrows fill, which the first of them settles.
+fn ArrowPhase.step(mut phase: ArrowPhase, delta: f32, total: f32, target: f32, speed: f32, mut rate: Option<f32>, is_seen: bool) {
+    if !is_seen {
+        phase.grown = 0.0f32
+        return
+    }
+    phase.grown = (phase.grown + delta * total * speed).clamp(0.0f32, total)
+    if (target - phase.filled).abs() > 0.01f32 { phase.pace *= 5.0f32 }
+    let own = rate ?? phase.pace * 10.0f32
+    rate = .Some(own)
+    let filled = phase.filled + own * delta
+    phase.filled = if filled >= 0.0f32 { if target < filled { target } else { filled } } else { 0.0f32 }
+    if target - phase.filled > 0.01f32 { phase.pace = 1.0f32 }
+}
+
+/// Where it ends up: as a drag shows it.
+fn ArrowPhase.end(mut phase: ArrowPhase, total: f32, target: f32) { phase = ArrowPhase { grown: total, filled: target.max(0.0f32) } }
+
+/// An arrow of a view.
+struct MovingArrow {
+    way: map.cards.WayArrow
+    points: Vec<[f32; 3]>
+    strip: ArrowStrip
+    phase: ArrowPhase = ArrowPhase {}
+    /// Goes up with every arrow that is made: of one kind the older ones are drawn first.
+    serial: u64
+    is_seen: bool = false
+    /// Where its corners begin in the buffer, counted in corners.
+    first: u32 = 0
+}
+
+/// A draw of a picture: for which camera of `map.base.views`, which arrow, and where its constants stand.
+@derive(Copy, Eq)
+struct MovingDraw { view_: u32, arrow: u32, block: u32 }
+
+/// The passes of a kind, or why it is not drawn.
+priv struct MovingPass { tied: Vec<map.base.Tied>, stencil: u32, order: u32 }
+
+/// The arrows of moving units of one view.
+pub struct MovingArrows {
+    /// By `map.cards.WayStyle`.
+    passes: Vec<MovingPass> = []
+    /// In drawing order.
+    arrows: Vec<MovingArrow> = []
+    /// Room for those of the hour before while the new ones are put together. Empty otherwise.
+    had: Vec<MovingArrow> = []
+    /// What this picture draws, camera by camera, and what the one before drew.
+    draws: Vec<MovingDraw> = []
+    drawn: Vec<MovingDraw> = []
+    corners: map.base.Growing = map.base.Growing { label: "selected movement arrows", usage: wgpu.BufferUsage.VERTEX }
+    /// Corners that have to be written.
+    is_due: bool = false
+    next_serial: u64 = 0
+    /// The line, the hour and who looks: another country or an hour before begins all arrows anew.
+    epoch: Option<ShownHour> = .None
+    rate: Option<f32> = .None
+    pub refusals: Vec<map.base.Refusal> = []
+    /// Why single arrows are not drawn at this hour.
+    pub notes: Vec<str> = []
+}
+
+fn MovingArrows.open(looks: MovingLooks, opening: map.ground.Opening) -> MovingArrows needs { map.world.Loading } {
+    let out = MovingArrows {}
+    for at in 0..looks.styles.len() {
+        match looks.styles[at] {
+            .Err(_) => out.passes.push(MovingPass { tied: [], stencil: 0, order: 0 })
+            .Ok(style) => match move (try moving_pass(opening, style)) {
+                .Ok(own) => out.passes.push(own)
+                .Err(fault) => {
+                    let kind: map.cards.WayStyle = std.arena.Ordinal.of(at)
+                    out.passes.push(MovingPass { tied: [], stencil: 0, order: style.order })
+                    out.refusals.push(map.base.Refusal { pass: kind.name(), why: "Movement arrows: 1 refused draw: ${fault.why}" })
+                }
+            }
+        }
+    }
+    out
+}
+
+priv fn moving_pass(opening: map.ground.Opening, style: MovingStyle) -> MovingPass needs { map.world.Loading } fails { shade.ShaderFault } {
+    let .Some(effect) = style.effect else { fail shade.ShaderFault { why: "the arrow names no shader" } }
+    opening.shaders.with_fall_back(effect, opening.basis.layers(), { own => try moving_pass_of(opening, own, style) })?
+}
+
+priv fn moving_pass_of(opening: map.ground.Opening, effect: shade.Effect, style: MovingStyle) -> MovingPass needs { map.world.Loading } fails { shade.ShaderFault } {
+    let .Some(place) = effect.place("ArrowEffect") else { fail shade.ShaderFault { why: "missing ArrowEffect technique" } }
+    let compiled = opening.shaders.compiled(effect, "ArrowEffect")?
+    let state = effect.state("ArrowEffect")?
+    let attributes: Vec<wgpu.VertexAttribute> = []
+    for input in compiled.vertex.facts.inputs {
+        let (offset, most, format): (u64, u32, wgpu.VertexFormat) = match input.semantic {
+            "POSITION" | "POSITION0" => (0, 3, .Float32x3)
+            "TEXCOORD" | "TEXCOORD0" => (12, 2, .Float32x2)
+            "TEXCOORD1" => (20, 3, .Float32x3)
+            _ => (0, 0, .Float32x3)
+        }
+        if input.kind != .Real || input.components > most { fail shade.ShaderFault { why: "native 32-byte arrow vertex cannot supply ${map.base.told_input(input)}" } }
+        attributes.push(wgpu.VertexAttribute { format, offset, location: input.location })
+    }
+    // As many of the four pictures as the file has samplers for.
+    let count: u32 = 0
+    for own in state.samplers { if own.binding % 2 == 1 { count = std.num.max(count, own.binding / 2 + 1) } }
+    count = std.num.min(count, 4)
+    let technique: view content.gui.pdxshader.program.Technique = effect.program.techniques[place]
+    let (depth, stencil) = shade.depth_of(effect.program.depth_stencil(technique), content.gui.pdxshader.RasterizerState.new(), map.base.DEPTH_FORMAT)
+    let ask = shade.PassAsk {
+        streams: [wgpu.VertexStream { stride: CORNER_WORDS * 4, attributes }], topology: .TriangleStrip, depth: .Some(depth), samples: opening.quality.samples, targets: [map.base.target_of(state, map.base.SCENE_FORMAT)]
+    }
+    let formats = [wgpu.TextureFormat.Rgba8Unorm; 16]
+    for register in 0..count.to_u64() { if style.pictures[register] is .Ok(.Some(picture)) { formats[register] = picture.format } }
+    let known = [map.base.Known { register: 0, held: map.base.FRAME_BYTES, ranges: map.base.FRAME_KNOWN }, map.base.Known { register: 1, held: 112, ranges: [shade.ByteRange { start: 0, end: 100 }] }]
+    let tied = map.base.Tied.open(opening.passes, opening.card, compiled, state, ask, (1u32 << count) - 1, 0, known, formats)?
+    // The game's own file names a picture for shine and never reads it, so only what the shader reads has to be there.
+    for texture in tied.pass.textures {
+        let register = (texture.binding / 2).to_u64()
+        if style.pictures[register] is .Err(why) { fail shade.ShaderFault { why: "native texture slot $register has not been bound; texture slot $register: $why" } }
+    }
+    MovingPass { tied: [tied], stencil, order: style.order }
+}
+
+/// The ways of an hour. Whoever goes on along the same way keeps what he has, and an arrow that only looks another way goes on growing. With `jumps`,
+/// for another country or line and for an hour before all begin anew, one behind the other as the ways are: then the picture of an hour is the same
+/// whatever was shown before it. The corners of a way that stays are kept even then.
+fn MovingArrows.take(mut own: MovingArrows, looks: MovingLooks, ways: map.cards.WayArrows, now: ShownHour, jumps: bool, heights: map.base.HeightField) {
+    let is_anew = jumps
+    if own.epoch is .Some(before) && (before.line != now.line || before.viewer != now.viewer || now.hour < before.hour) { is_anew = true }
+    own.epoch = .Some(now)
+    own.notes.clear()
+    std.mem.swap(mut own.arrows, mut own.had)
+    own.arrows.clear()
+    for way in ways.arrows {
+        let points = ways.points[way.start.to_u64()..way.end.to_u64()]
+        let phase = ArrowPhase {}
+        let place = own.had.find_index({ old => old.way.unit == way.unit && old.points.view_of() == points })
+        if place is .Some(at) {
+            if own.had[at].way.style == way.style {
+                let kept = std.mem.replace(mut own.had[at], MovingArrow { way, points: [], strip: ArrowStrip {}, serial: 0 })
+                kept.way = way
+                if is_anew {
+                    own.next_serial += 1
+                    kept.serial = own.next_serial
+                    kept.phase = phase
+                }
+                own.arrows.push(kept)
+                continue
+            }
+            if !is_anew { phase = own.had[at].phase }
+        }
+        let style = std.arena.Ordinal.index(way.style)
+        let why: str = match looks.styles[style] {
+            .Err(fault) => fault.clone()
+            .Ok(look) => {
+                let made = try ArrowStrip.along(points, look.size, heights)
+                if made is .Ok(strip) {
+                    own.is_due = true
+                    if !strip.corners.is_empty() {
+                        own.next_serial += 1
+                        own.arrows.push(MovingArrow { way, points: points.to_vec(), strip: strip.clone(), phase, serial: own.next_serial })
+                    }
+                    continue
+                }
+                if made is .Err(refused) { refused.why.clone() } else { "" }
+            }
+        }
+        own.notes.push("selected movement arrow ${told_mover(way.unit)} (${way.style.name()}): $why")
+    }
+    if own.arrows.len() != own.had.len() { own.is_due = true }
+    own.had.clear()
+    let passes: view Vec<MovingPass> = own.passes
+    own.arrows.sort_by { a, b => passes[std.arena.Ordinal.index(a.way.style)].order.cmp(passes[std.arena.Ordinal.index(b.way.style)].order).then(a.serial.cmp(b.serial)) }
+}
+
+priv fn told_mover(unit: map.base.Unit) -> str { match unit { .Division(id) => "Division($id)", .RailwayGun(id) => "RailwayGun($id)", .TaskForce(id) => "TaskForce($id)" } }
+
+/// What one camera of `map.base.views` sees: its `view_projection` and its `map.base.side_planes`.
+@derive(Copy)
+struct MovingSight { matrix: [[f32; 4]; 4], sides: map.base.Sides }
+
+/// What decides where the arrows are drawn.
+@derive(Copy)
+struct MovingGiven {
+    camera: map.base.Camera
+    /// For each camera of `map.base.views`, in that order. Near an end of the map there are two or three: a unit beyond it stands on the map's other end.
+    views: [MovingSight]
+    /// The seconds since the picture before, and whether this one stands by itself.
+    delta: f32
+    jumps: bool
+    /// Whether the hour went back since: then all begin anew.
+    backwards: bool
+}
+
+/// Lets the arrows grow and fill, and adds the constants of those in view. Whether anything lies elsewhere than before.
+fn MovingArrows.prepare(mut own: MovingArrows, looks: MovingLooks, given: MovingGiven, in_view: |u32| -> bool, card: wgpu.Card, mut constants: map.base.Constants, mut writes: map.base.Writes) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let is_near = given.camera.height < looks.cutoff
+    let words_in_all: u64 = 0
+    let rate = own.rate
+    for arrow in mut own.arrows {
+        arrow.is_seen = is_near && in_view(arrow.way.province)
+        if given.backwards { arrow.phase = ArrowPhase {} }
+        let (length, filled, is_seen) = (arrow.way.length, arrow.way.filled, arrow.is_seen)
+        if given.jumps && is_seen { arrow.phase.end(length, filled) } else { arrow.phase.step(given.delta, length, filled, looks.speed, mut rate, is_seen) }
+        words_in_all += arrow.strip.corners.len()
+    }
+    own.rate = rate
+    let changed = own.lay(given, mut constants)
+    for pass in own.passes { for tied in pass.tied { constants.keep_behind(tied.widest_block()) } }
+    if own.is_due && words_in_all > 0 {
+        let _ = own.corners.fit(card, words_in_all * 4, 65536)?
+        let to = own.corners.buffer()
+        for arrow in own.arrows {
+            let words: Vec<u32> = Vec.with_capacity(arrow.strip.corners.len())
+            for number in arrow.strip.corners { words.push(number.to_bits()) }
+            writes.put(to, arrow.first.to_u64() * CORNER_WORDS * 4, words)
+        }
+    }
+    own.is_due = false
+    changed
+}
+
+/// Gives each arrow its place among the corners and adds the constants of those in view, camera by camera as they are drawn. Whether something else is
+/// drawn than in the picture before, or from other places.
+fn MovingArrows.lay(mut own: MovingArrows, given: MovingGiven, mut constants: map.base.Constants) -> bool {
+    let width = given.camera.map.x()
+    let first: u32 = 0
+    let is_moved = false
+    for arrow in mut own.arrows {
+        // In another order the corners lie elsewhere, though all of them are known.
+        if arrow.first != first { is_moved = true }
+        arrow.first = first
+        first += (arrow.strip.corners.len() / CORNER_WORDS).to_u32()
+    }
+    if is_moved { own.is_due = true }
+    std.mem.swap(mut own.draws, mut own.drawn)
+    own.draws.clear()
+    for view_ in 0..given.views.len() {
+        let sight = given.views[view_]
+        for at in 0..own.arrows.len() {
+            let arrow: view MovingArrow = own.arrows[at]
+            if !arrow.is_seen { continue }
+            // One that runs over an end of the map is drawn on the other side too.
+            let beside = if arrow.strip.low[0] < 0.0f32 { width } else if arrow.strip.high[0] > width { -width } else { 0.0f32 }
+            for copy in 0..2 {
+                if copy == 1 && beside == 0.0f32 { continue }
+                let offset = if copy == 0 { 0.0f32 } else { beside }
+                if !sight.sides.admits_box(arrow.strip.low, arrow.strip.high, offset) { continue }
+                let block = constants.add_floats(arrow_block(sight.matrix, arrow.phase, arrow.way, arrow.strip.length, offset))
+                own.draws.push(MovingDraw { view_: view_.to_u32(), arrow: at.to_u32(), block })
+            }
+        }
+    }
+    own.is_due || own.draws != own.drawn
+}
+
+/// The constants of an arrow. The first numbers count along the picture, which is longer than the way.
+fn arrow_block(matrix: [[f32; 4]; 4], phase: ArrowPhase, way: map.cards.WayArrow, length: f32, offset: f32) -> [f32; 28] {
+    let out: [f32; 28] = [0.0f32; 28]
+    for at in 0..16 { out[at] = matrix[at / 4][at % 4] }
+    let factor = if length > 0.0f32 { 2.0f32 - way.length / length } else { 1.0f32 }
+    out[16] = factor * phase.grown
+    out[17] = factor * phase.filled
+    out[18] = factor * way.free
+    out[19] = -100.0f32
+    out[20] = -1.0f32
+    out[21] = -1.0f32
+    out[24] = offset
+    out
+}
+
+/// Ties the buffers and pictures. `nothing` is an empty picture for what the game itself finds none for.
+fn MovingArrows.bind(mut own: MovingArrows, looks: MovingLooks, nothing: wgpu.TextureView, passes: shade.Passes, constants: map.base.Constants, card: wgpu.Card) needs { wgpu.Gpu } fails { shade.ShaderFault, wgpu.CardFault } {
+    if own.arrows.is_empty() { return }
+    let no_cube = passes.empty_cube(card)?
+    for at in 0..own.passes.len() {
+        let .Ok(style) = looks.styles[at] else { continue }
+        for tied in mut own.passes[at].tied {
+            let _ = tied.bind_constants(card, constants.at_card(), .None)?
+            let views = [nothing; 16]
+            for register in 0..4 { if style.pictures[register] is .Ok(.Some(picture)) { views[register] = picture.view_ } }
+            let _ = tied.bind_pictures(card, 0, views, no_cube)?
+        }
+    }
+}
+
+/// Draws those of camera `view_` of `map.base.views`, in the regular queue before the figures of the same camera.
+fn MovingArrows.draw(own: MovingArrows, view_: u32, constants: map.base.Constants, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } {
+    let begun: Option<u64> = .None
+    for one in own.draws {
+        if one.view_ != view_ { continue }
+        let arrow: view MovingArrow = own.arrows[one.arrow.to_u64()]
+        let style = std.arena.Ordinal.index(arrow.way.style)
+        if own.passes[style].tied.is_empty() { continue }
+        if begun != .Some(style) {
+            own.passes[style].tied[0].begin(mut pass)
+            own.passes[style].tied[0].set_pictures(mut pass, 0)
+            pass.set_stencil(own.passes[style].stencil)
+            pass.set_vertex(0, own.corners.buffer().whole())
+            begun = .Some(style)
+        }
+        own.passes[style].tied[0].set_constants(mut pass, [constants.actor_frame(view_), one.block, 0, 0], 0)
+        pass.draw((arrow.strip.corners.len() / CORNER_WORDS).to_u32(), 1, arrow.first, 0)
+    }
+}
+
+/// Whether one of them in view still grows or fills.
+fn MovingArrows.is_moving(own: MovingArrows, looks: MovingLooks) -> bool {
+    for one in own.draws {
+        // Behind `take` the draws are still those of the picture before.
+        if one.arrow.to_u64() >= own.arrows.len() { continue }
+        let arrow: view MovingArrow = own.arrows[one.arrow.to_u64()]
+        if (looks.speed > 0.0f32 && arrow.phase.grown < arrow.way.length) || arrow.phase.filled != arrow.way.filled { return true }
+    }
+    false
+}
+
+/// What was written never reached the card.
+fn MovingArrows.lost(mut own: MovingArrows) { own.is_due = true }
+
+fn MovingArrows.release(mut own: MovingArrows) needs { wgpu.Gpu } {
+    for pass in mut own.passes { for tied in mut pass.tied { tied.release() } }
+    own.corners.release()
+}

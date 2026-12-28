@@ -1,0 +1,133 @@
+/// `manifest.json` and `index.md` of a run: what every file shows, and what could not be pictured.
+namespace app.agent.widgets
+
+/// What a run is told with, beside its jobs. `seconds`: how long it took.
+struct Header { recording: str, branch: u64, size: [u32; 2], scale: f32, schemes: Vec<Scheme>, states: Vec<State>, seconds: f64 }
+
+/// A widget with its files. `place`: that of its page and its number, for the order.
+struct WidgetTold { place: (u64, u32), page: str, page_title: str, title: str, kind: str, view: str, folder: str, files: Vec<std.json.Value> = [] }
+/// A picture that shows not what it should, or isn't there. `widget`: `PAGE/N`; `file`: the name it has or would have.
+struct Unpictured { widget: str, title: str, file: str, reason: str, rest: Vec<(str, std.json.Value)> }
+/// Everything that was pictured, by widget.
+struct Told { widgets: Vec<WidgetTold>, unpictured: Vec<Unpictured> }
+
+priv fn text_or_null(text: Option<str>) -> std.json.Value { if text is .Some(own) { game.json.of_text(own) } else { .Null } }
+priv fn hour_json(hour: i32) -> std.json.Value {
+    let told = app.data.time(hour)
+    let _ = game.json.put(mut told, "shownDate", app.data.shown_date(hour))
+    told
+}
+/// With one place behind the point.
+fn seconds_json(seconds: f64) -> std.json.Value { game.json.of_f64((seconds * 10.0).round() / 10.0) }
+
+/// Puts what came of all jobs together. `done`: by the numbers of the jobs.
+fn told_of(jobs: [Job], pages: [PageInfo], views: [View], done: [Done]) -> Told {
+    let all = Told { widgets: [], unpictured: [] }
+    for own in done {
+        let job: view Job = jobs[own.job]
+        for placed in own.files { all.take(job, pages[job.page], views[job.view], own, placed) }
+    }
+    all.widgets.sort_by_key { own => own.place }
+    all
+}
+priv fn Told.take(mut all: Told, job: Job, page: PageInfo, view_: View, done: Done, placed: Placed) {
+    let known = page.widgets.find_index({ own => own.placement == placed.placement })
+    let seen = done.widgets.find_index({ own => own.placement == placed.placement })
+    let named: Named = if seen is .Some(at) { done.widgets[at].clone() } else if known is .Some(at) { page.widgets[at].clone() } else { Named { placement: placed.placement, title: "", kind: "", view: "" } }
+    let place = (job.page, placed.placement)
+    let at = all.widgets.find_index({ own => own.place == place }) ?? all.widgets.len()
+    if at == all.widgets.len() {
+        let folder = folder_name(page.id, placed.placement, if known is .Some(own) { page.widgets[own].title.clone() } else { named.title.clone() })
+        all.widgets.push(WidgetTold { place, page: page.id.clone(), page_title: page.title.clone(), title: named.title.clone(), kind: named.kind.clone(), view: named.view.clone(), folder })
+    }
+    // Of what nobody has looked at the country is the one that was wanted.
+    let country = if placed.body is .Some(_) { placed.country.clone() } else if view_.country is .Some(_) { view_.country.clone() } else { done.country.clone() }
+    let name: str = if placed.file is .Some(file) { game.text.path_name(file) } else { file_name(placed.state, placed.frame, view_.label, job.plan.scheme) }
+    let shared: Vec<(str, std.json.Value)> = [
+        ("country", text_or_null(country)), ("file", game.json.of_text(name)), ("frame", text_or_null(placed.frame)), ("hour", hour_json(placed.hour ?? view_.hour)), ("reason", text_or_null(placed.reason)), ("scheme", game.json.of_text(job.plan.scheme.name()))
+        ("state", game.json.of_text(placed.state.name())),
+    ]
+    if placed.reason is .Some(reason) { all.unpictured.push(Unpictured { widget: "${page.id}/${placed.placement}", title: named.title.clone(), file: name, reason: reason.clone(), rest: shared.clone() }) }
+    if placed.file is .None { return }
+    shared.push(("body", text_or_null(placed.body)))
+    shared.push(("card", if placed.card is .Some(own) { game.json.of_bool(own) } else { .Null }))
+    shared.push(("pictured", game.json.of_bool(placed.reason is .None)))
+    shared.push(("size", if placed.size is .Some(own) { app.agent.pixels_json(own[0], own[1]) } else { .Null }))
+    all.widgets[at].files.push(game.json.object(move shared))
+}
+fn Told.files(all: Told) -> u64 {
+    let count: u64 = 0
+    for widget in all.widgets { count += widget.files.len() }
+    count
+}
+fn Unpictured.brief(own: Unpictured) -> std.json.Value {
+    game.json.object([("file", game.json.of_text(own.file)), ("reason", game.json.of_text(own.reason)), ("title", game.json.of_text(own.title)), ("widget", game.json.of_text(own.widget))])
+}
+priv fn Unpictured.whole(own: Unpictured) -> std.json.Value {
+    let members = own.rest.clone()
+    members.push(("title", game.json.of_text(own.title)))
+    members.push(("widget", game.json.of_text(own.widget)))
+    game.json.object(move members)
+}
+
+fn manifest(header: Header, all: Told, jobs: [Job], pages: [PageInfo], views: [View], done: [Done]) -> std.json.Value {
+    let widgets = [game.json.object([
+        ("files", game.json.list(own.files.clone())), ("folder", game.json.of_text(own.folder)), ("kind", game.json.of_text(own.kind)), ("page", game.json.of_text(own.page)), ("pageTitle", game.json.of_text(own.page_title))
+        ("placement", game.json.of_u64(own.place.1.to_u64())), ("title", game.json.of_text(own.title)), ("view", game.json.of_text(own.view)),
+    ]) for own in all.widgets]
+    let told: Vec<std.json.Value> = []
+    for own in done {
+        let job: view Job = jobs[own.job]
+        told.push(game.json.object([
+            ("error", text_or_null(own.error)), ("page", game.json.of_text(pages[job.page].id)), ("scheme", game.json.of_text(job.plan.scheme.name())), ("seconds", seconds_json(own.seconds)), ("states", names_json(job.plan.states))
+            ("view", text_or_null(views[job.view].label)),
+        ]))
+    }
+    game.json.object([
+        ("branch", game.json.of_u64(header.branch)), ("command", game.json.of_text(COMMAND)), ("jobs", game.json.list(move told)), ("pictured", game.json.of_text(header.recording)), ("recording", game.json.of_text(header.recording))
+        ("scale", game.json.of_f32(header.scale)), ("schemes", game.json.list([game.json.of_text(scheme.name()) for scheme in header.schemes])), ("seconds", seconds_json(header.seconds)), ("size", app.agent.pixels_json(header.size[0], header.size[1]))
+        ("states", names_json(header.states)), ("unpictured", game.json.list([own.whole() for own in all.unpictured]))
+        ("views", game.json.list([game.json.object([("country", text_or_null(own.country)), ("hour", hour_json(own.hour)), ("label", text_or_null(own.label))]) for own in views])), ("widgets", game.json.list(move widgets)),
+    ])
+}
+priv fn names_json(states: [State]) -> std.json.Value { game.json.list([game.json.of_text(state.name()) for state in states]) }
+
+priv fn date_text(hour: i32) -> str { app.data.date(hour) ?? "$hour" }
+/// One line for each kind of file that the run has.
+fn legend(header: Header, views: [View]) -> Vec<str> {
+    let first = header.schemes[0].name()
+    let named: Vec<str> = [scheme.name() for scheme in header.schemes]
+    let all = std.text.join(named, ", ")
+    let lines: Vec<str> = []
+    for state in EVERY_STATE {
+        if !header.states.contains(state) { continue }
+        lines.push(match state {
+            .Default => "- `default-SCHEME.png` ($all): the widget as its page shows it, cropped from a frame tall enough for the whole page."
+            .Compact => "- `compact-SCHEME.png` ($all): every widget on the page at its least size, one grid column wide and its view's least rows tall."
+            .Hover => "- `hover-a-SCHEME.png`, `hover-b-SCHEME.png` ($all): the pointer at 40%,30% (a) and 50%,55% (b) of the widget, cropped to the widget and its hover card. A manifest `card: false` means no card showed there."
+            .Expanded => "- `expanded-$first.png`: the widget expanded, the whole ${header.size[0]}x${header.size[1]} frame."
+            .Playing => "- `playing-a-$first.png`, `playing-b-$first.png`: 2.5 s into playback from the hour and 0.7 s later (the manifest gives the playhead's hour)."
+        })
+    }
+    for own in views {
+        let .Some(label) = own.label else { continue }
+        let what = if own.country is .Some(tag) { "with the header country set to $tag" } else { "at ${date_text(own.hour)}" }
+        lines.push("- `STATE-\u{2026}-$label-$first.png`: default, hover-a and expanded $what.")
+    }
+    lines
+}
+fn index(header: Header, all: Told, views: [View]) -> str {
+    let scale: str = ""
+    game.text.push_display_f32(mut scale, header.scale)
+    let hour = views[0].hour
+    let shown = app.data.shown_date(hour).as_str() ?? ""
+    let out = "# Widget pictures\n\nRecording ${header.recording} (history ${header.branch}), pictured from ${header.recording}. Hour ${date_text(hour)} ($shown). Frame ${header.size[0]}x${header.size[1]} at scale $scale; pages grow taller until every widget shows.\n\nEach folder holds one widget's pictures:\n\n"
+    for line in legend(header, views) { out.push("$line\n") }
+    out.push("\nmanifest.json lists every file with its state, scheme, country and hour, and what the widget showed.\n\n| Page | # | Widget | Kind | View | Folder |\n|---|---|---|---|---|---|\n")
+    for own in all.widgets { out.push("| ${own.page} | ${own.place.1} | ${own.title} | ${own.kind} | ${own.view} | ${own.folder} |\n") }
+    if !all.unpictured.is_empty() {
+        out.push("\n## Not pictured (${all.unpictured.len()})\n\n")
+        for own in all.unpictured { out.push("- ${own.widget} ${own.title}, ${own.file}: ${own.reason}\n") }
+    }
+    out
+}

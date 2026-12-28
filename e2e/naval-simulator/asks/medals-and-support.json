@@ -1,0 +1,38 @@
+{
+ "about": "Medals, a headquarters and support ships each make a fleet fight better, each as far as it goes",
+ "from": ["#2060 naval_simulator.rs medals_headquarters_and_support_ships_each_make_a_fleet_fight_better"],
+ "recordings": {"navy": "navy"},
+ "stack": "navy",
+ "steps": [
+  {"fresh": "profile"},
+  {"settings": "$(changed(defaults.settings, 'folders.game', native(game)))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(user))"}},
+  {"check": [
+    "designs = read_json(repository + '/e2e/naval-simulator/battles/designs.json')",
+    "kinds = [design.name for design in designs]",
+    "fleet = lambda tag, mission, risk, ships: {'nations': [{'tag': tag, 'technologies': ['zz_shipwrights'], 'designs': designs, 'forces': [{'name': tag + ' Line', 'mission': mission, 'risk': risk, 'ships': [{'design': kinds.index(name), 'count': count} for name, count in ships.items()]}]}]}",
+    "battle = lambda own, rival, opening: {'name': '', 'sides': [own, rival], 'conditions': {'terrain': 'zz_deeps', 'month': 6, 'day': 12, 'start_hour': 7, 'sunrise': 5, 'sunset': 20, 'opening': opening}}",
+    "versus = lambda own, rival: battle(fleet('ZZA', 'StrikeForce', 'AlwaysEngage', own), fleet('ZZB', 'StrikeForce', 'AlwaysEngage', rival), 'InBattle')",
+    "altered = lambda held, changes: ([held] + [held := changed(held, path, new) for path, new in changes.items()])[-1]",
+    "even = versus({'Anvil': 4}, {'Anvil': 4})",
+    "groups = even['sides'][0]['nations'][0]['forces'][0]['ships']",
+    "medal = {'sides.0.nations.0.forces.0.ships.0.medals': ['zz_sea_cross']}",
+    "posts = lambda level: {'sides.0.nations.0.headquarters': [{'attack': 1, 'defence': 1, 'maneuvering': 1, 'coordination': level}]}",
+    "tender = {'name': 'Tender', 'hull': 'zz_tender_hull_1', 'modules': {'zz_engine_slot': 'zz_boilers'}, 'upgrades': {}, 'maker': None}",
+    "tenders = lambda count: {'sides.0.nations.0.designs': designs + [tender], 'sides.0.nations.0.forces.0.ships': groups + [{'design': len(designs), 'count': count}]}",
+    "changes = {'even': {}, 'decorated': medal, 'prized': {**medal, 'sides.0.nations.0.bonuses': {'own_bonuses': {'unit_medal_effectiveness': -25000}}}, 'remembered': {'sides.0.nations.0.forces.0.ships.0.medal_bonuses': {'naval_damage_factor': 52500}}, 'directed': posts(3), 'unskilled': posts(1), 'one-tender': tenders(1), 'four-tenders': tenders(4)}",
+    "fights = {}"]},
+  {"for": "case", "in": "$(list(changes))", "do": [
+    {"write": "$(run)/battles/$(case).json", "json": "$(altered(even, changes[case]))"},
+    [["simulator", "run", "$(run)/battles/$(case).json", "--full", "--recording", "$(navy)", "--data", "$(run)/profile"],
+      "it.report.problems == []",
+      "fights = {**fights, case: it.report}"]]},
+  {"check": [
+    "lead = lambda case: fights[case].wins[0] - fights[case].wins[1]",
+    "lead('decorated') > lead('even') + 0.2",
+    "lead('prized') < lead('decorated') and lead('prized') == lead('remembered')",
+    "lead('directed') > lead('even') + 0.2 and abs(lead('unskilled') - lead('even')) < 0.05",
+    "any([held[0] == 'headquarters' and held[2] == 70000 for term in fights['directed'].sides[0].classes[0].terms for held in term.sources])",
+    "lead('one-tender') > lead('even') and lead('four-tenders') > lead('one-tender') + 0.05"]}
+ ]
+}

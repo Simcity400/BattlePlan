@@ -1,0 +1,340 @@
+/// Before the battle: both sides look for each other, hour by hour, until somebody attacks or time is up. Side 0 comes first in every
+/// hour, its task forces in their order; mines come before all.
+namespace simulator.battle
+
+/// For how many hours after the meeting others may still find the battle.
+const FOLLOWED: i32 = 24 * 14
+
+/// How far a chase is: nobody seen, followed so far, or found.
+@derive(Copy, Eq)
+enum Trail { Cold, Warm(i64), Found }
+
+/// What the dice change in a hunt. Lists by chase, or for each side by the other's task forces and convoys.
+struct Search {
+    trails: Vec<Trail>
+    /// The task forces that answer when a chase has found somebody.
+    answers: Vec<Vec<u64>>
+    /// How many chases of a side are on the trail of a task force, or of a group of convoys.
+    followed: [Vec<u32>; 2], raided: [Vec<u32>; 2]
+    /// How many chases of a side have found somebody.
+    found: [u32; 2]
+    /// Who fights already, once the sides have met.
+    fighting: [Vec<u64>; 2]
+    called: Vec<u64>, groups: [Vec<u64>; 5]
+}
+fn Search.new() -> Search {
+    Search { trails: [], answers: [], followed: [[], []], raided: [[], []], found: [0; 2], fighting: [[], []], called: [], groups: [[], [], [], [], []] }
+}
+fn Search.clear(mut search: Search, trial: Trial) {
+    search.trails.clear()
+    for at in 0..trial.chases.len() {
+        search.trails.push(.Cold)
+        if at < search.answers.len() { search.answers[at].clear() } else { search.answers.push([]) }
+    }
+    for side in 0u64..2 {
+        search.followed[side].clear()
+        for _ in 0..trial.sides[1 - side].bands.len() { search.followed[side].push(0) }
+        search.raided[side].clear()
+        for _ in 0..trial.sides[1 - side].convoys.len() { search.raided[side].push(0) }
+        search.found[side] = 0
+        search.fighting[side].clear()
+    }
+}
+priv fn Search.moves(mut search: Search, trial: Trial, at: u64, trail: Trail) {
+    let chase = trial.chases[at]
+    let (was, is_on) = (search.trails[at] != .Cold, trail != .Cold)
+    if was != is_on {
+        if chase.prey == NOBODY {
+            if is_on { search.raided[chase.side][chase.group] += 1 } else { search.raided[chase.side][chase.group] -= 1 }
+        } else if is_on { search.followed[chase.side][chase.prey] += 1 } else { search.followed[chase.side][chase.prey] -= 1 }
+    }
+    if trail == .Found && search.trails[at] != .Found { search.found[chase.side] += 1 }
+    search.trails[at] = trail
+}
+
+/// 0 by day and 1 by night.
+@overflow(wrap)
+priv fn night_at(trial: Trial, hour: i32) -> u64 { if trial.dark(trial.start_hour + hour) > NIGHT_FROM { 1 } else { 0 } }
+
+/// Both sides look for each other for at most `limit` hours. What they find stands in `contact`.
+fn hunt(trial: Trial, limit: i32, mut search: Search, mut contact: Contact, mut dice: Dice) {
+    search.clear(trial)
+    let hour: i32 = 0
+    while hour < limit {
+        hour += 1
+        if hunts_an_hour(trial, hour, mut search, mut contact, mut dice) {
+            calls_others(trial, hour, mut search, mut contact, mut dice)
+            return
+        }
+    }
+}
+/// One hour of the hunt. Answers whether somebody attacks.
+fn hunts_an_hour(trial: Trial, hour: i32, mut search: Search, mut contact: Contact, mut dice: Dice) -> bool {
+    let stage = trial.stage_at(hour)
+    let night = night_at(trial, hour)
+    meets_mines(trial, stage, hour, mut contact.mined, mut dice)
+    for side in 0u64..2 {
+        if search.found[side] > 0 && attacks(trial, search, side, hour, mut contact) { return true }
+        for force in 0..trial.sides[side].bands.len() {
+            let chases = trial.sides[side].chases[force]
+            if chases.start == chases.end { continue }
+            if trial.sides[side].bands[force].mission == .ConvoyRaiding {
+                let at = raids(trial, stage, side, force, night, mut search, mut dice)
+                if at == NOBODY { continue }
+                raided(trial, stage, at, hour, mut contact, mut dice)
+                return true
+            }
+            picks_up(trial, stage, chases, night, mut search, mut dice)
+            for at in chases.start..chases.end {
+                if !follows(trial, stage, at, night, mut search, mut dice) { continue }
+                let choice: Choice = if search.answers[at].is_empty() { .Runs } else { .Fights }
+                contact.sightings.push(Sighting { side, force, quarry: .TaskForce(trial.chases[at].prey), hours: hour, choice })
+            }
+        }
+    }
+    false
+}
+
+/// Every task force at sea may meet a mine: which ship, whether it goes off, and how badly.
+@overflow(wrap)
+priv fn meets_mines(trial: Trial, stage: u64, hour: i32, mut mined: Vec<Mined>, mut dice: Dice) {
+    let mines = trial.rules.mines
+    for side in 0u64..2 {
+        for force in 0..trial.sides[side].bands.len() {
+            let band = trial.sides[side].bands[force]
+            let chance = trial.stages[stage].orders[side][force].mines
+            if chance <= 0 || !band.at_sea || band.posture != .OnMission { continue }
+            let picked = dice.roll()
+            let ship = picked.to_u64() * band.count() / 100_000
+            let pride = trial.ships[trial.first[side] + band.ships.start + ship].pride
+            let rolled = dice.roll()
+            if rolled > (if pride { scaled(chance, mines.pride_chance) } else { chance }) { continue }
+            let critical_chance = if pride { scaled(mines.critical_chance, mines.pride_critical) } else { mines.critical_chance }
+            let critical = false
+            if critical_chance > 0 {
+                let luck = dice.roll()
+                critical = luck <= critical_chance
+            }
+            let strength = scaled(mines.strength, trial.sides[side].mine_damage)
+            let organisation = scaled(mines.organisation, trial.sides[side].mine_damage)
+            mined.push(Mined {
+                hour, side, force, ship, strength: if critical { scaled(strength, mines.critical_scale) } else { strength }
+                organisation_factor: if critical { organisation * 2 } else { organisation }
+            })
+        }
+    }
+}
+
+/// Of all chases of a side that have found somebody and whose call was answered, the one whose ships are there first attacks.
+@overflow(wrap)
+priv fn attacks(trial: Trial, search: Search, side: u64, hour: i32, mut contact: Contact) -> bool {
+    let (best, soonest): (u64, i32) = (NOBODY, 0)
+    for at in 0..trial.chases.len() {
+        if trial.chases[at].side != side || search.trails[at] != .Found || search.answers[at].is_empty() { continue }
+        let hours = hour + first_travel(trial, side, search.answers[at])
+        if best == NOBODY || hours < soonest {
+            best = at
+            soonest = hours
+        }
+    }
+    if best == NOBODY { return false }
+    let might = Might.default()
+    for force in search.answers[best] { might.add(trial.sides[side].bands[force].might) }
+    let prey = trial.chases[best].prey
+    let choices: [Choice; 2] = [.Fights, .Fights]
+    choices[1 - side] = accepts(trial, 1 - side, prey, might)
+    contact.engagement = .Some(Engagement { hours: soonest, attacker: side, quarry: .TaskForce(prey), choices })
+    contact.called.append_copy(search.answers[best])
+    true
+}
+/// The hours until the first of these task forces is there.
+fn first_travel(trial: Trial, side: u64, forces: [u64]) -> i32 {
+    let first = std.i32.MAX
+    for force in forces { first = std.num.min(first, trial.sides[side].bands[force].travel) }
+    first
+}
+/// Whether a task force stands and fights against so much might.
+@overflow(wrap)
+priv fn accepts(trial: Trial, side: u64, force: u64, enemy: Might) -> Choice {
+    let band = trial.sides[side].bands[force]
+    if !band.eager { return .Runs }
+    let bold = scaled(trial.rules.risk_values[band.risk], trial.rules.risk_in_battle)
+    if band.risk == 4 || bold.saturating_mul(band.might.odds(enemy, trial.rules)) >= SCALE * SCALE { .Fights } else { .Runs }
+}
+
+/// A raider has found convoys: how many it catches, and whether an escort stands in its way.
+@overflow(wrap)
+priv fn raided(trial: Trial, stage: u64, at: u64, hour: i32, mut contact: Contact, mut dice: Dice) {
+    let chase = trial.chases[at]
+    let foe = 1 - chase.side
+    let hunting = trial.rules.hunting
+    let convoys = trial.sides[foe].convoys[chase.group].hunted
+    let caught = convoys.count
+    if convoys.cargo == .Trade {
+        let rolled = dice.roll()
+        let share = scaled(trial.stages[stage].orders[chase.side][chase.force].sees, hunting.convoys_found) + scaled(rolled - 50_000, hunting.convoys_found_luck)
+        let route = high(scaled(convoys.route_regions.to_i64() * SCALE, hunting.route_size), SCALE)
+        caught = fit(high(rounded(convoys.count.to_i64() * ratio(low(share, SCALE), route)), 1), convoys.count)
+    }
+    let might = trial.sides[chase.side].bands[chase.force].might
+    let escorted = false
+    for force in 0..trial.sides[foe].bands.len() {
+        let band = trial.sides[foe].bands[force]
+        if band.mission == .ConvoyEscort && band.efficiency > 0 && accepts(trial, foe, force, might) == .Fights { escorted = true }
+    }
+    let choices: [Choice; 2] = [.Fights, .Fights]
+    if !escorted { choices[foe] = .Runs }
+    let quarry: Quarry = .Convoys { group: chase.group, caught }
+    contact.engagement = .Some(Engagement { hours: hour, attacker: chase.side, quarry, choices })
+    contact.called.push(chase.force)
+    contact.sightings.push(Sighting { side: chase.side, force: chase.force, quarry, hours: hour, choice: .Fights })
+}
+
+/// A patrol that follows nobody looks for somebody whom none of its side follows. It rolls for all of them, also when it has found the first.
+priv fn picks_up(trial: Trial, stage: u64, chases: Span, night: u64, mut search: Search, mut dice: Dice) {
+    for at in chases.start..chases.end { if search.trails[at] != .Cold { return } }
+    let picked = NOBODY
+    for at in chases.start..chases.end {
+        let chase = trial.chases[at]
+        if search.followed[chase.side][chase.prey] > 0 { continue }
+        let noticed = true
+        if trial.stages[stage].spottings[at][night].opening is .Some(opening) { noticed = opening.looks(mut dice) && opening.sees(mut dice) }
+        if noticed && picked == NOBODY { picked = at }
+    }
+    if picked != NOBODY { search.moves(trial, picked, .Warm(0)) }
+}
+
+/// An hour of following. Answers whether the prey is found now; then those who answer the call stand in `answers`.
+@overflow(wrap)
+priv fn follows(trial: Trial, stage: u64, at: u64, night: u64, mut search: Search, mut dice: Dice) -> bool {
+    let .Warm(begun) = search.trails[at] else { return false }
+    let chase = trial.chases[at]
+    let seen = trial.stages[stage].spottings[at][night]
+    let rolled = dice.roll()
+    let lucky = rolled * 100 <= seen.hourly.total
+    let progress = high(begun + seen.hourly.total, seen.base.total)
+    if progress < FULLY_SPOTTED && !lucky {
+        search.moves(trial, at, .Warm(progress))
+        return false
+    }
+    search.moves(trial, at, .Found)
+    let answer = std.mem.take(mut search.answers[at])
+    volunteers(trial, chase.side, chase.force, trial.sides[1 - chase.side].bands[chase.prey].might, mut search, mut answer)
+    search.answers[at] = move answer
+    true
+}
+
+/// Who goes against so much might: strike forces and the patrol that called, from the careful to the bold. As soon as those of one kind of
+/// boldness are enough together, the heaviest of them go, as many as it takes.
+priv fn volunteers(trial: Trial, side: u64, spotter: u64, enemy: Might, mut search: Search, mut answer: Vec<u64>) {
+    let bands = trial.sides[side].bands
+    answer.clear()
+    for group in 0u64..5 { search.groups[group].clear() }
+    let sums: [Might; 5] = [Might.default(); 5]
+    for level in 1u64..5 {
+        search.called.clear()
+        for at in 0..bands.len() {
+            let summoned = bands[at].mission == .StrikeForce || (bands[at].mission == .Patrol && at == spotter)
+            if summoned && bands[at].eager && bands[at].risk == level { search.called.push(at) }
+        }
+        search.called.sort_by { a, b => bands[a].hours_away.cmp(bands[b].hours_away) }
+        for next in 0..search.called.len() {
+            let at = search.called[next]
+            let step = level
+            while step >= 1 {
+                sums[step].add(bands[at].might)
+                search.groups[step].push(at)
+                if bold(trial, step, enemy, sums[step]) {
+                    answer.append_copy(search.groups[step])
+                    answer.sort_by { a, b => bands[b].weight.cmp(bands[a].weight) }
+                    let sent = Might.default()
+                    let needed: u64 = 0
+                    for force in answer {
+                        sent.add(bands[force].might)
+                        needed += 1
+                        if bold(trial, step, enemy, sent) { break }
+                    }
+                    answer.truncate(needed)
+                    answer.retain { force => bands[force].repaired }
+                    return
+                }
+                step -= 1
+            }
+        }
+    }
+}
+priv fn bold(trial: Trial, level: u64, enemy: Might, own: Might) -> bool { level == 4 || enemy.odds(own, trial.rules) < trial.rules.risk_values[level] }
+
+/// An hour of a raider: it looks for something better than what it follows, and follows on. Answers the chase that has found its convoys, or `NOBODY`.
+@overflow(wrap)
+priv fn raids(trial: Trial, stage: u64, side: u64, force: u64, night: u64, mut search: Search, mut dice: Dice) -> u64 {
+    let chases = trial.sides[side].chases[force]
+    let current = NOBODY
+    for at in chases.start..chases.end { if current == NOBODY && search.trails[at] != .Cold { current = at } }
+    let found = finds_convoys(trial, stage, chases, current, night, search, mut dice)
+    if current == NOBODY {
+        if found != NOBODY { search.moves(trial, found, .Warm(0)) }
+        return NOBODY
+    }
+    let seen = trial.stages[stage].spottings[current][night]
+    let begun: i64 = 0
+    if found == NOBODY && search.trails[current] is .Warm(progress) { begun = progress }
+    let progress = high(begun, seen.base.total) + seen.hourly.total
+    if progress >= FULLY_SPOTTED { return current }
+    search.moves(trial, current, .Cold)
+    search.moves(trial, if found == NOBODY { current } else { found }, .Warm(progress))
+    NOBODY
+}
+/// Troops and invasions come before trade. For each of both it rolls once whether it looks at all, then for each group whether it sees them.
+priv fn finds_convoys(trial: Trial, stage: u64, chases: Span, current: u64, night: u64, search: Search, mut dice: Dice) -> u64 {
+    let least = if current == NOBODY { 0 } else { trial.chases[current].cargo + 1 }
+    for trade in [false, true] {
+        let (asked, looks) = (false, false)
+        for at in chases.start..chases.end {
+            let chase = trial.chases[at]
+            if (chase.cargo == 0) != trade || chase.cargo < least || search.raided[chase.side][chase.group] > 0 { continue }
+            let .Some(opening) = trial.stages[stage].spottings[at][night].opening else { continue }
+            if !asked {
+                asked = true
+                looks = opening.looks(mut dice)
+            }
+            if looks && opening.sees(mut dice) { return at }
+        }
+    }
+    NOBODY
+}
+
+/// Two weeks in which others may still find those who fight, and call more.
+priv fn calls_others(trial: Trial, from: i32, mut search: Search, mut contact: Contact, mut dice: Dice) {
+    let .Some(engagement) = contact.engagement else { return }
+    begins_to_call(engagement, contact, mut search)
+    for hour in from + 1..=from + FOLLOWED { calls_for_an_hour(trial, hour, engagement.hours, mut search, mut contact, mut dice) }
+}
+fn begins_to_call(engagement: Engagement, contact: Contact, mut search: Search) {
+    for force in contact.called { search.fighting[engagement.attacker].push(force) }
+    if engagement.quarry is .TaskForce(prey) { search.fighting[1 - engagement.attacker].push(prey) }
+}
+@overflow(wrap)
+fn calls_for_an_hour(trial: Trial, hour: i32, began: i32, mut search: Search, mut contact: Contact, mut dice: Dice) {
+    let stage = trial.stage_at(hour)
+    let night = night_at(trial, hour)
+    for side in 0u64..2 {
+        for force in 0..trial.sides[side].bands.len() {
+            let chases = trial.sides[side].chases[force]
+            if chases.start == chases.end || trial.sides[side].bands[force].mission == .ConvoyRaiding || search.fighting[side].contains(force) { continue }
+            picks_up(trial, stage, chases, night, mut search, mut dice)
+            for at in chases.start..chases.end {
+                if !search.fighting[1 - side].contains(trial.chases[at].prey) || !follows(trial, stage, at, night, mut search, mut dice) { continue }
+                let answer = std.mem.take(mut search.answers[at])
+                for called in answer {
+                    if search.fighting[side].contains(called) { continue }
+                    let hours = std.num.max(hour + 1 + trial.sides[side].bands[called].travel - began, 1)
+                    contact.reinforcements.push(Reinforcement { side, force: called, hours })
+                    search.fighting[side].push(called)
+                }
+                answer.clear()
+                search.answers[at] = move answer
+            }
+        }
+    }
+}

@@ -1,0 +1,103 @@
+/// The pictures of houses, buildings, bridges and trains. Their models come with a part of the still map, but the pictures of all of them take 100 MB of the
+/// card, and an hour shows a few in one place. So a part brings the vertices, and a view asks for the pictures of what stands on its map (`View.asks`), as it
+/// asks for units and planes. Until they are there a figure is left out.
+namespace map.view
+
+priv const IN_PARTS: [FigureKind; 4] = [FigureKind.Sprawl, .Buildings, .Bridges, .Trains]
+fn FigureKind.is_in_part(kind: FigureKind) -> bool { kind is .Sprawl | .Buildings | .Bridges | .Trains }
+
+/// What a view has of the models of a part.
+struct PartPictures {
+    /// The part's vertices, which belong to it, with the pictures that this view has read.
+    art: map.models.Art = map.models.Art {}
+    /// Those pictures, to give them back.
+    own: map.models.Art = map.models.Art {}
+    /// By model whether its pictures are there, or cannot be had.
+    is_painted: Vec<bool> = []
+}
+
+/// Models of a part whose pictures a view lacks, and by picture whether it has that one already.
+struct PicturesAsked { kind: FigureKind, models: Vec<u32>, known: Vec<bool> }
+struct PicturesRead { kind: FigureKind, models: Vec<u32>, art: map.models.Art }
+
+/// A part has come: nothing of it has pictures yet.
+fn PartPictures.begin(mut own: PartPictures, library: map.models.Library, art: map.models.Art) needs { wgpu.Gpu } {
+    own.own.release()
+    own = PartPictures { art: art.clone(), is_painted: Vec.filled(library.models.len(), false) }
+}
+
+fn PartPictures.take(mut own: PartPictures, read: PicturesRead) {
+    own.art.take_pictures(read.art)
+    own.own.take_pictures(read.art)
+    for model in read.models { if model.to_u64() < own.is_painted.len() { own.is_painted[model.to_u64()] = true } }
+}
+
+/// The models that have their pictures.
+fn PartPictures.painted(own: PartPictures) -> Vec<u32> { [at.to_u32() for at in 0..own.is_painted.len() if own.is_painted[at]] }
+
+/// The models on the map that lack their pictures. Without any it takes no memory.
+fn FiguresShown.unpainted(own: FiguresShown, lines: map.lines.LinesView) -> Vec<PicturesAsked> {
+    let out: Vec<PicturesAsked> = []
+    for kind in IN_PARTS {
+        if !own.is_on[kind.place()] { continue }
+        let held: view PartPictures = own.parts[kind.place()]
+        let models: Vec<u32> = []
+        for figure in own.crowd(lines, kind).placed {
+            if figure.model.to_u64() >= held.is_painted.len() || held.is_painted[figure.model.to_u64()] || models.contains(figure.model) { continue }
+            models.push(figure.model)
+        }
+        if !models.is_empty() { out.push(PicturesAsked { kind, models, known: held.art.known_pictures() }) }
+    }
+    out
+}
+
+/// Reads them on the thread of `ModelsAsked.read`. What a picture's file does wrong costs the models that show it, and is told when they are drawn.
+fn PicturesAsked.read(asked: PicturesAsked, load: map.world.LoadGiven, world: map.world.World, mut uploads: map.base.Uploads) -> Option<PicturesRead> needs { map.world.Loading } fails { wgpu.CardFault } {
+    let library: view map.models.Library = part_library(world, asked.kind)?
+    let art = library.pictures_of(asked.models, asked.known, load.basis.layers().presentation(), load.basis.decode, load.card, mut uploads, asked.kind.label())?
+    .Some(PicturesRead { kind: asked.kind, models: asked.models.clone(), art })
+}
+
+/// The models of a kind that come with a part. None while it is not there.
+fn part_library(world: map.world.World, kind: FigureKind) -> Option<view map.models.Library> from { world } {
+    match kind {
+        .Sprawl => if world.parts.sprawl.is_empty() { .None } else { .Some(world.parts.sprawl[0].library) }
+        .Buildings => if world.parts.buildings.is_empty() { .None } else { .Some(world.parts.buildings[0].library) }
+        .Bridges => if world.parts.rails.is_empty() { .None } else { .Some(world.parts.rails[0].library) }
+        .Trains => if world.parts.trains.is_empty() { .None } else { .Some(world.parts.trains[0].library) }
+        _ => .None
+    }
+}
+priv fn part_art(world: map.world.World, kind: FigureKind) -> Option<view map.models.Art> from { world } {
+    match kind {
+        .Sprawl => if world.parts.sprawl.is_empty() { .None } else { .Some(world.parts.sprawl[0].art) }
+        .Buildings => if world.parts.buildings.is_empty() { .None } else { .Some(world.parts.buildings[0].art) }
+        .Bridges => if world.parts.rails.is_empty() { .None } else { .Some(world.parts.rails[0].art) }
+        .Trains => if world.parts.trains.is_empty() { .None } else { .Some(world.parts.trains[0].art) }
+        _ => .None
+    }
+}
+
+/// A part that this view has not met yet, or that was read anew, begins without pictures and ways.
+fn FiguresShown.begin_part(mut own: FiguresShown, world: map.world.World, kind: FigureKind) needs { wgpu.Gpu } {
+    let at = kind.place()
+    let (.Some(library), .Some(art)) = (part_library(world, kind), part_art(world, kind)) else { return }
+    if own.parts[at].art.has_shapes_of(art) { return }
+    own.parts[at].begin(library, art)
+    own.ways[at] = map.models.Ways.new(kind.shaders())
+}
+
+/// Makes the ways of the models that have their pictures, for so many nanoseconds. Whether some are left.
+fn FiguresShown.open_part(mut own: FiguresShown, world: map.world.World, opening: map.ground.Opening, relief: map.world.Relief, kind: FigureKind, share: u64) -> bool needs { map.world.Loading } {
+    own.begin_part(world, kind)
+    let .Some(library) = part_library(world, kind) else { return false }
+    let at = kind.place()
+    let painted = own.parts[at].painted()
+    own.models.open_some(opening, relief, library, own.parts[at].art, mut own.ways[at], painted, share)
+}
+
+/// Takes in pictures that were read. Their models are still to be opened.
+fn FiguresShown.take_pictures(mut own: FiguresShown, read: PicturesRead) {
+    own.parts[read.kind.place()].take(read)
+    own.unopened[read.kind.place()] = true
+}

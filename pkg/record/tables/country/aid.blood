@@ -1,0 +1,43 @@
+/// Divisions that fight for somebody else.
+namespace record.tables.country
+
+/// Who a division belongs to: whoever sent it as an expeditionary, or the country that lists it.
+pub fn owner(division: record.tables.domains.land.DivisionRow) -> u32 { if division.expeditionary_owner.to_i32() > 0 { division.expeditionary_owner } else { division.roster_owner } }
+
+/// Who it fights for.
+pub fn volunteer_host(division: record.tables.domains.land.DivisionRow) -> u32 { division.logical_owner }
+
+/// The one list of volunteers a sender may have. `ordinals`: the numbers of each list's rows. Gives the place of the list,
+/// or none when nobody was sent.
+pub fn volunteer_list(ordinals: [Vec<u32>]) -> Option<u64> fails { record.Invalid } {
+    let found: Option<u64> = .None
+    for i in 0..ordinals.len() {
+        if ordinals[i].is_empty() { continue }
+        if found.is_some() { fail record.Invalid { why: "sent volunteers holds two lists for the sender" } }
+        found = .Some(i)
+    }
+    if found is .Some(i) {
+        for at in 0..ordinals[i].len() { if ordinals[i][at].to_u64() != at { fail record.Invalid { why: "sent volunteers ordinals are not contiguous" } } }
+    }
+    found
+}
+
+/// The place of a division that still exists. `divisions` are in key order.
+pub fn live_division(divisions: [record.tables.domains.land.DivisionRow], reference: u64) -> Option<u64> {
+    if reference == 0 { .None } else { (record.rows.find_row(divisions, uint.U128.from_u64(reference))).ok() }
+}
+
+/// The manpower of the ordinary divisions among `references`. `ordinary` answers for each reference that still exists
+/// whether it counts, and `contribution` how many men it has. None as soon as one of them can't say.
+@overflow(wrap)
+pub fn listed_manpower(references: [u64], is_live: u64 -> bool, ordinary: u64 -> Option<bool>, contribution: u64 -> Option<i32>) -> Option<i32> {
+    let total: i32 = 0
+    for reference in references {
+        if reference == 0 || !is_live(reference) { continue }
+        let .Some(counts) = ordinary(reference) else { return .None }
+        if !counts { continue }
+        let .Some(men) = contribution(reference) else { return .None }
+        total += men
+    }
+    .Some(total)
+}

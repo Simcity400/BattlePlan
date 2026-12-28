@@ -1,0 +1,372 @@
+namespace map.aircraft
+
+priv fn measured_way(start: [f32; 3], end: [f32; 3], back: [f32; 3], leaves: bool, field: map.base.HeightField, rules: WayRules) -> Way {
+    let way = Way.curve(start, end, back, leaves, rules)
+    way.measure(field)
+    way
+}
+
+test "equal aircraft paths are measured once even across scenes and phases" {
+    provide { sys.maths.C, std.tasks.Tasks.Deterministic } {
+        let scene = Scene {
+            key: "training", tracks: [SceneTrack { side: 0, poses: [at_height(0.0)], own: 0, among: 1, lands: true, is_rocket: false, unbound: .Some(5.0f32) }]
+            fps: 1.0, duration: 2.0, speed: 1.0, events: [], reach: 0.0, top: 0.0, tail: 1.0
+        }
+        let first = FlightAsk { at: 0, sortie: a_sortie(.None), models: [.Some(0), .None], generation: 0 }
+        let next = FlightAsk { at: 1, sortie: Sortie { phase: 0.75, ..first.sortie }, ..first }
+        let room = Vec.filled(16, 0u8)
+        let batch = paths_for([first, next], [scene], flat(room), some_rules())
+        assert batch.ways.len() == 2 && batch.scenes.len() == 2
+        let ways = Ways {}
+        let places = Vec.filled(batch.ways.len(), std.u64.MAX)
+        for item in mut batch.scenes { item.laid.take_ways(mut ways, mut batch.ways, mut places) }
+        assert ways.held.len() == 2 && ways.held[0].length() > 0.0f32
+        assert batch.scenes[0].laid.planes[0].out == batch.scenes[1].laid.planes[0].out
+        assert batch.scenes[0].laid.planes[0].home == batch.scenes[1].laid.planes[0].home
+        assert batch.scenes[0].laid.planes[0].travel == ways.held[0].length() / 5.0f32
+
+        let (shown, stock) = (FlightsShown.new(), map.units.Stock.new())
+        shown.take(Flights { sorties: [first.sortie, next.sortie] }, stock, false)
+        shown.ways = move ways
+        for answer in move batch.scenes {
+            let MeasuredScene { ask, laid } = move answer
+            shown.scenes[ask.at].laid.push(move laid)
+        }
+        // Losing one user keeps the shared pair, even when the surviving scene changes place.
+        shown.take(Flights { sorties: [next.sortie] }, stock, true)
+        assert shown.ways.held.len() == 2 && shown.scenes[0].laid.len() == 1
+        assert shown.ways.held[shown.scenes[0].laid[0].planes[0].out].length() > 0.0f32
+        shown.take(Flights {}, stock, false)
+        assert shown.ways.held.is_empty()
+    }
+}
+
+priv fn some_rules() -> FlightDefines {
+    let sizing = Family { factor: 10, triple: 3, limit: 4 }
+    let own = Stepped { sizing, single: 1 }
+    FlightDefines {
+        fighter: own, scout: own, bomber: sizing, bomber_single: 1, dogfight: own, fire_threshold: 50, carpet_threshold: 20, transport: own, training: own, missile: .Ok(Family { factor: 1, triple: 0, limit: 4 }), clock_speed: 2.0
+        ways: WayRules { density: 1.0, extrapolation: 5.0, elevation: 2.0, takeoff: 0.25, landing: 0.75, least_scale: 0.1, smooth_move: 0.5, smooth_turn: 0.5 }
+    }
+}
+priv fn a_wing(id: u64, side: u8, group: u64, mask: u32) -> FlyingWing {
+    FlyingWing { row: id, input: id, id, owner: 1, country: 1, mission_slot: 1, area: 5, side, group: group.to_u8(), base: 0, planes: 10, mask, flags: 0, last_target: 9, reached: map.units.Span { first: 0, count: 0 } }
+}
+/// The scenes of a region in which every wing sends as many planes.
+priv fn scenes_of(wings: [FlyingWing], planes: i32, history: Result<[i64; 8], str>, stat: Option<i64>, mut random: map.models.Random, mut told: Vec<str>) -> Scheduler {
+    let groups: [[Vec<u32>; 5]; 2] = [[[], [], [], [], []], [[], [], [], [], []]]
+    for at in 0..wings.len() { groups[wings[at].side.to_u64()][wings[at].group.to_u64()].push(at.to_u32()) }
+    let rules = some_rules()
+    let plan = Scheduler.new(5)
+    plan.generate(SceneGiven { wings, rules, has_patrols: false }, mut groups, history, mut random, mut told, { _ => .Ok(planes) }, { _, _ => .Err("nobody knows") }, { _ => stat }, { _ => .None })
+    plan
+}
+
+test "sixty planes of ours fly as two scenes of three, over one province" {
+    let told: Vec<str> = []
+    let random = map.models.Random { seed: 3, index: 1 }
+    let plan = scenes_of([a_wing(3, 0, FIGHTERS, 1)], 65, .Ok([0, 0, 0, 0, 0, 0, 0, 0]), .None, mut random, mut told)
+    assert plan.draws == [SceneDraw { batch: 0, attacker: 0, defender: .None, kind: 1, outcome: PLAIN, province: .None, count: 2 }] && told.is_empty()
+    // Which wing comes next was the only thing left to chance.
+    assert plan.counts[scene_place(1, PLAIN)] == 2 && random.index == 2
+}
+
+test "a region takes no more scenes of a kind than the settings allow" {
+    let told: Vec<str> = []
+    let random = map.models.Random { seed: 3, index: 1 }
+    let wings = [a_wing(at, 0, FIGHTERS, 1) for at in 0u64..6]
+    let plan = scenes_of(wings, 15, .Ok([0, 0, 0, 0, 0, 0, 0, 0]), .None, mut random, mut told)
+    assert plan.draws.len() == 4 && plan.counts[scene_place(0, PLAIN)] == 4
+}
+
+test "fighters of both sides meet, and who lost more in the last days loses" {
+    let told: Vec<str> = []
+    let random = map.models.Random { seed: 3, index: 1 }
+    let wings = [a_wing(3, 0, FIGHTERS, 1), a_wing(4, 1, FIGHTERS, 1)]
+    let plan = scenes_of(wings, 30, .Ok([0, 0, 10, 0, 0, 100, 0, 0]), .None, mut random, mut told)
+    assert plan.draws == [SceneDraw { batch: 0, attacker: 0, defender: .Some(1), kind: 14, outcome: SUCCESS, province: .None, count: 1 }]
+    let unknown = scenes_of(wings, 30, .Err("no census"), .None, mut random, mut told)
+    assert unknown.draws.is_empty() && told == ["region 5 opposing aircraft scenarios omitted: no census"]
+    assert dogfight_outcome(100, 105) == 1 && dogfight_outcome(100, 10) == 3
+}
+
+test "bombers drop what they are good at, on their last target" {
+    let told: Vec<str> = []
+    let random = map.models.Random { seed: 3, index: 1 }
+    let plan = scenes_of([a_wing(3, 0, BOMBERS, 8)], 10, .Ok([0, 0, 0, 0, 0, 0, 0, 0]), .Some(60), mut random, mut told)
+    assert plan.draws == [SceneDraw { batch: 0, attacker: 0, defender: .None, kind: 10, outcome: PLAIN, province: .Some(9), count: 1 }]
+    let unknown = scenes_of([a_wing(3, 0, BOMBERS, 8)], 10, .Ok([0, 0, 0, 0, 0, 0, 0, 0]), .None, mut random, mut told)
+    assert unknown.draws.is_empty() && told == ["wing 3 bombing scenario omitted: selected strategic-bombing stat is unavailable"]
+}
+
+test "missiles that a base launches at nobody known are seen only against somebody" {
+    let told: Vec<str> = []
+    let random = map.models.Random { seed: 3, index: 1 }
+    let calm = scenes_of([a_wing(3, 0, MISSILES, 1 << 17)], 10, .Ok([0, 0, 0, 0, 0, 0, 0, 0]), .None, mut random, mut told)
+    assert calm.launches.is_empty() && calm.draws.is_empty()
+    let war = scenes_of([a_wing(3, 0, MISSILES, 1 << 17), a_wing(4, 1, FIGHTERS, 1)], 10, .Ok([0, 0, 0, 0, 0, 0, 0, 0]), .None, mut random, mut told)
+    assert war.launches == [LaunchAsk { wing: 0, is_aimed: false }]
+}
+
+test "fifty wings of a kind find a place in a region, and launches always do" {
+    let crowding = Crowding {}
+    for _ in 0u64..50 { assert crowding.admit(5, 1, 0, FIGHTERS, 1, 0) }
+    assert !crowding.admit(5, 1, 0, FIGHTERS, 1, 0) && crowding.admit(5, 1, 0, BOMBERS, 8, 7) && crowding.admit(5, 1, 1, FIGHTERS, 1, 0)
+    for _ in 0u64..60 { assert crowding.admit(5, 1, 0, MISSILES, 1 << 17, 0) }
+    assert crowding.admit(6, 2, 0, FIGHTERS, 1, 0)
+}
+
+test "scenes have the names of the files, and those who fall do not fly home" {
+    assert scene_key(0, PLAIN) == "fighter_1_patrol" && scene_key(12, SUCCESS) == "fighter_1_vs_bomber_1_success"
+    assert !lands(16, SUCCESS, 0) && lands(16, PLAIN, 0) && !lands(13, FAILURE, 0) && lands(13, FAILURE, 1) && !lands(MISSILE_KIND, PLAIN, 0)
+    for kind in 0u8..SCENE_KINDS { assert !seats_of(kind).is_empty() && seats_of(kind).len() <= 6 }
+}
+
+priv fn flat(room: [u8]) -> map.base.HeightField from { room } { map.base.HeightField { width: 4, height: 4, values: room } }
+
+test "a mod can give a large wing closely spaced curve points" {
+    provide { lua.Native } {
+        let text = "NDefines = { NAirGfx = {
+            FIGHTERS_DIVISION_FACTOR=10, AIRPLANES_3_FIGHTER_PATROL_ANIM=7, AIRPLANES_1_FIGHTER_PATROL_ANIM=1, MAX_PATROL_SCENARIOS=17,
+            TRANSPORT_DIVISION_FACTOR=10, AIRPLANES_3_TRANSPORT_SUPPLY_ANIM=7, AIRPLANES_1_TRANSPORT_SUPPLY_ANIM=1, MAX_TRANSPORT_SCENARIOS=17, MAX_TRAINING_SCENARIOS=17,
+            SCOUT_PLANE_DIVISION_FACTOR=10, AIRPLANES_3_SCOUT_PLANE_PATROL_ANIM=7, AIRPLANES_1_SCOUT_PLANE_PATROL_ANIM=1, MAX_SCOUT_SCENARIOS=17,
+            BOMBERS_DIVISION_FACTOR=10, AIRPLANES_3_BOMBER_BOMBING_ANIM=7, AIRPLANES_1_BOMBER_BOMBING_ANIM=1, MAX_BOMBING_SCENARIOS=17,
+            AIRPLANES_3_FIGHTER_VS_3_FIGHTER_ANIM=7, AIRPLANES_1_FIGHTER_VS_1_FIGHTER_ANIM=1, MAX_DOGFIGHTS_SCENARIOS=17,
+            STRAT_BOMBER_FIREBOMB_THRESHOLD=0.5, STRAT_BOMBER_CARPETBOMB_THRESHOLD=0.2, AIRPLANES_ANIMATION_GLOBAL_SPEED_PER_GAMESPEED={1},
+            AIRPLANES_CURVE_POINT_DENSITY=0.00390625, AIRPLANES_CURVE_MAX_EXTRAPOLATION=5, AIRPLANES_CURVE_MIN_ELEVATION=2,
+            AIRPLANES_SCALE_TAKEOFF_DIST=0.25, AIRPLANES_SCALE_LANDING_DIST=0.75, AIRPLANES_SCALE_MIN=0.137,
+            AIRPLANES_SMOOTH_INTERPOLATION_MOVE=0.5, AIRPLANES_SMOOTH_INTERPOLATION_TURN=0.5 } }"
+        let defines = content.defines_values.Defines.load([("flight.lua", std.bytes.of_str(text))])?
+        let rules = FlightDefines.read(defines)?
+        assert rules.training.batches(rules.training.sizing.units(233380)) == .Some((3, 3334))
+        let room: Vec<u8> = Vec.filled(16, 0u8)
+        let way = measured_way([0.0, 10.0, 0.0], [1.0, 10.0, 0.0], [-1.0, 0.0, 0.0], true, flat(room), rules.ways)
+        assert way.count == 259 && way.blocks.len() < way.count / 8
+    }
+}
+
+test "a motionless aircraft track keeps the duration of all 131073 samples" {
+    let movement = content.map.mesh.animation.Animation { fps: 32.0, samples: 131073, joints: [], translations: [], rotations: [], scales: [] }
+    let node = map.models.Node {
+        has_mesh: true, skeleton: [], binds: [], entity_places: [], mesh_places: [], clips: [], default: map.models.IDLE
+        follows_parent: false, attached: .None, scale: 1.0, mesh_scale: 1.0, entity_scale: 1.0, frozen: .None, game_data: .None
+    }
+    let scene = Scene { key: "fighter", tracks: [], fps: movement.fps, duration: 0.0, speed: 1.0, events: [], reach: 0.0, top: 0.0, tail: 0.0 }
+    let speed: Result<f32, str> = .Ok(1.0f32)
+    let band: Result<GroundContact, str> = .Ok(GroundContact { offset: 0.0, explosion: 0.0 })
+    let notes: Vec<str> = []
+    scene.put_tracks(node, movement, "fighter", 0, PLAIN, SceneRules { rocket_speed: speed, band }, mut notes)?
+    assert scene.duration == 4096.0f32 && scene.tracks.len() == 1 && scene.tracks[0].poses.len() == 1
+}
+
+test "a way leads from the base to the scene, over the ground, and behind the plane that flies it" {
+    let room: Vec<u8> = Vec.filled(16, 0u8)
+    let rules = some_rules()
+    let (start, end): ([f32; 3], [f32; 3]) = ([0.0, 10.0, 0.0], [10.0, 10.0, 0.0])
+    let way = measured_way(start, end, [-1.0, 0.0, 0.0], true, flat(room), rules.ways)
+    assert way.count == 13 && way.point(flat(room), 0) == start && way.point(flat(room), 12) == end
+    // Ten is under the least height over the water, so the way climbs at once.
+    assert way.point(flat(room), 5)[1] == map.base.WATER_HEIGHT + 2.0f32
+    assert way.at(flat(room), 0.0).translation == start && long(minus(way.at(flat(room), 1.0).translation, end)) < 0.001
+    // It ends in the direction in which the scene begins.
+    assert way.at(flat(room), 1.0).basis[2][0] < -0.5f32
+    let sortie = a_sortie(.None)
+    let bounds = reach_of(sortie, 0.0, 0.0, 1.0, 0.0, rules.ways)
+    for i in 0..way.count {
+        let point = way.point(flat(room), i)
+        assert point[0] >= bounds[0] && point[2] >= bounds[1] && point[0] <= bounds[2] && point[2] <= bounds[3]
+    }
+    // In a scene of four times the size ways bend four times as far.
+    let large = measured_way(start, end, [0.0, 0.0, 4.0], true, flat(room), rules.ways)
+    let around_it = reach_of(sortie, 0.0, 0.0, 4.0, 0.0, rules.ways)
+    let is_beyond = false
+    for i in 0..large.count {
+        let point = large.point(flat(room), i)
+        assert point[0] >= around_it[0] && point[2] >= around_it[1] && point[0] <= around_it[2] && point[2] <= around_it[3]
+        if point[2].abs() > 10.0f32 { is_beyond = true }
+    }
+    assert is_beyond
+    assert rules.ways.takeoff_scale(0.0) == 0.1f32 && rules.ways.takeoff_scale(0.125) == 0.5f32 && rules.ways.takeoff_scale(0.5) == 1.0f32
+    assert rules.ways.landing_scale(0.5) == 1.0f32 && rules.ways.landing_scale(1.0) == 0.1f32
+}
+
+test "indexed aircraft paths match the full arc sum over hills in both directions" {
+    let room: Vec<u8> = [0, 80, 240, 0, 30, 120, 20, 70, 9, 155, 205, 50, 0, 40, 150, 80]
+    let field = flat(room)
+    let rules = some_rules()
+    rules.ways.density = 0.00390625f32
+    for leaves in [false, true] {
+        let way = measured_way([0.5, 12.0, 0.5], [3.0, 10.0, 2.0], [-1.0, 0.0, 0.0], leaves, field, rules.ways)
+        let points = [way.point(field, i) for i in 0..way.count]
+        let arcs: Vec<f32> = [0.0f32]
+        for i in 1..way.count {
+            let next = arcs[i - 1] + long(minus(points[i], points[i - 1]))
+            arcs.push(next)
+        }
+        assert way.length() == arcs[way.count - 1]
+        for i in 0..way.count {
+            let share = i.to_f32() / (way.count - 1).to_f32()
+            let arc = share * way.length()
+            let at = std.num.max(1u64, arcs.view_of().partition_point({ own => own < arc }))
+            let t = (arc - arcs[at - 1]) / (arcs[at] - arcs[at - 1]).max(0.0001f32)
+            let pose = way.at(field, share)
+            assert pose.translation == toward_at(points[at - 1], points[at], t)
+            assert pose.basis[2] == one_long(minus(points[at - 1], points[at]))
+        }
+    }
+}
+
+priv fn a_sortie(impact: Option<map.models.Impact>) -> Sortie {
+    Sortie { scene: 0, mission: .Missile, area: 5, province: 9, origin: [10.0, 10.0, 0.0], yaw: 0.0, phase: 0.0, actors: [.Some(Actor { entity: map.units.EntityId { at: 0 }, wing: 77, start: [0.0, 10.0, 0.0] }), .None], impact }
+}
+priv fn at_height(y: f32) -> content.map.mesh.Transform { content.map.mesh.Transform { basis: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], translation: [0.0, y, 0.0] } }
+
+test "a missile that hits the ground begins its next round there and then, and is told once" {
+    let room: Vec<u8> = Vec.filled(16, 0u8)
+    let (rules, stock, crowd) = (some_rules(), map.units.Stock.new(), map.models.Crowd {})
+    let scene = Scene {
+        key: "missile_1_bombing", tracks: [SceneTrack { side: 0, poses: [at_height(10.0), at_height(10.0), at_height(-15.0)], own: 0, among: 1, lands: false, is_rocket: true, unbound: .None }]
+        fps: 1.0, duration: 2.0, speed: 1.0, events: [], reach: 0.0, top: 10.0, tail: 1.0
+    }
+    let sortie = a_sortie(.Some(map.models.Impact { id: 0, province: 9, effect: .MissileExplosion, position: [0.0, 0.0, 0.0], bounds: [0.0, 0.0, 0.0, 0.0] }))
+    // Four seconds there, two of the scene, four that nobody flies home.
+    let laid = LaidScene { turned: Turned { sine: 0.0, cosine: 1.0 }, group_travel: 4.0, total: 10.0, planes: [Plane { track: 0, model: 0, wing: 77, out: 0, home: 0, travel: 4.0, delay: 0.0, explodes: false, requests: [] }] }
+    let round = Round {}
+    let finished: Vec<map.models.Impact> = []
+    let seeds: [u32; 6] = [5, 0, 0, 0, 0, 0]
+    let paths: Vec<Way> = []
+    let given = FlyGiven { rules, stock, heights: flat(room), paths, contact: .Some(GroundContact { offset: 1.0, explosion: 1.0 }), time: 0.0, frames: .None }
+    assert laid.advance(mut round, sortie, seeds, scene, given, crowd, mut finished) == .Some(0.0) && round.is_running
+    // The clock of the scenes runs twice as fast as that of the pictures.
+    assert laid.advance(mut round, sortie, seeds, scene, FlyGiven { time: 2.5, ..given }, crowd, mut finished) == .Some(5.0) && finished.is_empty()
+    assert laid.advance(mut round, sortie, seeds, scene, FlyGiven { time: 2.9375, ..given }, crowd, mut finished) == .Some(0.0)
+    assert round.cycle == 1 && round.start == 5.875f32 && finished.len() == 1 && finished[0].id == (5u64 << 32 | 1) && finished[0].province == 9
+    assert laid.advance(mut round, sortie, seeds, scene, FlyGiven { time: 3.0, ..given }, crowd, mut finished) == .Some(0.125) && finished.len() == 1
+    // A round that nobody saw is told once, however many there were.
+    assert laid.advance(mut round, sortie, seeds, scene, FlyGiven { time: 13.0, ..given }, crowd, mut finished) == .Some(0.125) && round.cycle == 3 && finished.len() == 2
+    // The clock went back.
+    assert laid.advance(mut round, sortie, seeds, scene, FlyGiven { time: 1.0, ..given }, crowd, mut finished) == .Some(2.0) && round.cycle == 0
+}
+
+test "a plane is drawn a little behind where it should be" {
+    let eased = Eased.at(0, at_height(0.0)).follow(at_height(10.0), 1.0, 0.5, 0.5)
+    assert eased.position == [0.0, 5.0, 0.0] && eased.heading == [0.0, 0.0, 1.0]
+    assert eased.follow(at_height(10.0), 100.0, 0.5, 0.5).position == [0.0, 10.0, 0.0]
+}
+
+test "behind a jump a plane that waits on the ground forgets where it was, and one that explodes is played until that is over" {
+    let room: Vec<u8> = Vec.filled(16, 0u8)
+    let (rules, stock) = (some_rules(), map.units.Stock.new())
+    let scene = Scene {
+        key: "fighter_1_patrol", tracks: [SceneTrack { side: 0, poses: [at_height(10.0), at_height(10.0)], own: 0, among: 1, lands: true, is_rocket: false, unbound: .None }]
+        fps: 1.0, duration: 1.0, speed: 1.0, events: [], reach: 0.0, top: 10.0, tail: 1.0
+    }
+    let laid = LaidScene { turned: Turned { sine: 0.0, cosine: 1.0 }, group_travel: 4.0, total: 9.0, planes: [Plane { track: 0, model: 0, wing: 77, out: 0, home: 0, travel: 2.0, delay: 2.0, explodes: true, requests: [], eased: .Some(Eased.at(0, at_height(50.0))) }] }
+    let seeds: [u32; 6] = [5, 0, 0, 0, 0, 0]
+    let paths: Vec<Way> = []
+    let given = FlyGiven { rules, stock, heights: flat(room), paths, contact: .None, time: 0.5, frames: .None }
+    let out = PictureRoom {}
+    laid.put(Round {}, a_sortie(.None), seeds, scene, given, 1.0, .Some(1.0), true, mut out)
+    assert laid.planes[0].eased.is_some() && out.placed.is_empty()
+    laid.put(Round {}, a_sortie(.None), seeds, scene, given, 1.0, .None, true, mut out)
+    assert laid.planes[0].eased is .None && out.placed.is_empty() && !laid.is_burning()
+    laid.planes[0].fallen = .Exploding { pose: at_height(9.0), entry: 1.0, is_over: false }
+    assert laid.is_burning()
+    laid.planes[0].fallen = .Exploding { pose: at_height(9.0), entry: 1.0, is_over: true }
+    assert !laid.is_burning()
+}
+
+test "missiles come down where the hour they are of says, whatever hour is asked with" {
+    provide { sys.maths.C } {
+        let (shown, stock) = (FlightsShown.new(), map.units.Stock.new())
+        let place = map.models.Impact { id: 0, province: 9, effect: .MissileExplosion, position: [1.0, 2.0, 3.0], bounds: [0.0, 0.0, 4.0, 4.0] }
+        let launch = Launch { entity: map.units.EntityId { at: 0 }, wing: 77, position: [0.0, 0.0, 0.0], leaves_after: 1.0, seed: 7, targets: .Some(map.units.Span { first: 0, count: 1 }) }
+        shown.take(Flights { launches: [launch], targets: [.Some(place)] }, stock, false)
+        // Its model stands here already: it plays for a second and leaves every four.
+        shown.launches[0].model = .Some(0)
+        shown.launches[0].length = 1.0
+        shown.launches[0].period = 4.0
+        let out: Vec<map.models.Impact> = []
+        shown.explosions(true, stock, 1.5, mut out)
+        assert out.is_empty() && shown.next_impact(Flights {}, 1.5, { _ => true }) == 0.5f32
+        shown.explosions(true, stock, 2.5, mut out)
+        assert out.len() == 1 && out[0].province == 9 && out[0].position == [1.0f32, 2.0f32, 3.0f32]
+    }
+}
+
+test "scene missiles wait while explosions are hidden but a base launch keeps its clock" {
+    provide { sys.maths.C } {
+        let (shown, stock) = (FlightsShown.new(), map.units.Stock.new())
+        let impact = map.models.Impact { id: 1, province: 9, effect: .MissileExplosion, position: [1.0, 2.0, 3.0], bounds: [0.0, 0.0, 4.0, 4.0] }
+        let launch = Launch { entity: map.units.EntityId { at: 0 }, wing: 77, position: [0.0, 0.0, 0.0], leaves_after: 1.0, seed: 7, targets: .Some(map.units.Span { first: 0, count: 1 }) }
+        let flights = Flights { launches: [launch], targets: [.Some(impact)] }
+        shown.take(flights, stock, false)
+        shown.launches[0].model = .Some(0)
+        shown.launches[0].length = 1.0
+        shown.launches[0].period = 4.0
+        let out: Vec<map.models.Impact> = []
+        shown.explosions(true, stock, 1.5, mut out)
+        shown.finished.push(impact)
+        shown.explosions(false, stock, 2.5, mut out)
+        assert out.is_empty()
+        shown.take(flights, stock, false)
+        shown.finished.push(map.models.Impact { id: 2, ..impact })
+        shown.explosions(true, stock, 3.0, mut out)
+        assert [one.id for one in out] == [1u64, 2]
+        out.clear()
+        shown.explosions(true, stock, 3.5, mut out)
+        assert out.is_empty()
+        shown.finished.push(impact)
+        shown.take(flights, stock, true)
+        shown.explosions(true, stock, 4.0, mut out)
+        assert out.is_empty()
+    }
+}
+
+test "one plane goes down out of sight while another flies home" {
+    provide { sys.maths.C } {
+        let room: Vec<u8> = Vec.filled(16, 0u8)
+        let (rules, stock, crowd) = (some_rules(), map.units.Stock.new(), map.models.Crowd {})
+        let falling = SceneTrack { side: 0, poses: [at_height(10.0), at_height(-15.0), at_height(-15.0)], own: 0, among: 2, lands: false, is_rocket: false, unbound: .None }
+        let other = SceneTrack { lands: true, own: 1, ..falling.clone() }
+        let scene = Scene { key: "fighter_1_patrol", tracks: [falling, other], fps: 1.0, duration: 2.0, speed: 1.0, events: [], reach: 0.0, top: 10.0, tail: 1.0 }
+        let plane = Plane { track: 0, model: 0, wing: 77, out: 0, home: 0, travel: 4.0, delay: 0.0, explodes: true, requests: [] }
+        let laid = LaidScene { turned: Turned { sine: 0.0, cosine: 1.0 }, group_travel: 4.0, total: 10.0, planes: [plane.clone(), Plane { track: 1, ..plane }] }
+        let own = SceneShown { sortie: a_sortie(.None), mark: 1, laid: [laid], is_measured: true, has_falling: scene.has_falling([.Some(0), .None]), bounds: [0.0, 0.0, 5.0, 5.0] }
+        let eyes = map.models.Eyes { eye: [0.0; 3], sides: [[0.0; 4]; 4], ground: .Some([10.0, 10.0, 20.0, 20.0]), copies: [0.0] }
+        let paths: Vec<Way> = [Way {}]
+        let given = FlyGiven { rules, stock, heights: flat(room), paths, contact: .Some(GroundContact { offset: 1.0, explosion: 1.0 }), time: 2.5, frames: .None }
+        let finished: Vec<map.models.Impact> = []
+        let out = PictureRoom {}
+        own.fly(scene, given, eyes, true, 1, crowd, mut finished, mut out)
+        assert own.laid[0].is_burning() && !out.placed.is_empty()
+        let near = map.models.Eyes { ground: .None, ..eyes }
+        own.fly(scene, FlyGiven { time: 2.75, ..given }, near, true, 2, crowd, mut finished, mut out)
+        assert own.laid[0].planes[0].fallen is .Exploding { entry, .. } && entry == 2.5f32
+    }
+}
+
+test "what a plane is asked for stays in order when it explodes" {
+    let library = map.models.Library.new()
+    let idle = library.state("idle")
+    let out: Vec<map.models.Request> = []
+    put_requests([map.models.Request { time: 1.0, state: idle }, map.models.Request { time: 3.0, state: idle }], .Some(2.0), library, mut out)
+    assert [own.time for own in out] == [1.0f32, 2.0f32, 3.0f32] && out[1].state != idle
+}
+
+test "chance for planes and missiles is the Rust app's" {
+    let sortie = Sortie { yaw: 0.5, origin: [10.0, 9.5, 20.0], ..a_sortie(.None) }
+    let hash = plane_hash(sortie, 77, 1, "fighter_3_patrol")
+    assert hash == 13469442084582892413
+    let taken: Set<u32> = Set.new()
+    assert claim(mut taken, hash) == 910336893 && claim(mut taken, hash) == 3593067394
+    assert (launch_heading(7, 0) - 2.423361f32).abs() < 0.0001 && (launch_heading(7, 1) - 1.962616f32).abs() < 0.0001
+    let leaves = launch_chance(7, 0, 2)
+    assert leaves.next_word() == 815383761
+}
+
+test "a base sends its missile off at even seconds, and each comes down once" {
+    assert period_of(1.0, 2.5) == 4.0f32 && period_of(0.0, 4.0) == 6.0f32
+    assert round_ended(3.5, 4.0, 3.0, 4.0) == .Some(0) && round_ended(3.5, 4.0, 3.5, 4.0) is .None && round_ended(3.5, 4.0, 3.5, 8.0) == .Some(1) && round_ended(3.5, 4.0, 5.0, 5.0) is .None
+    assert time_until(1.0, 3.0, 5.0, 10.0) == 2.0f32 && time_until(4.0, 3.0, 5.0, 10.0) == 0.0f32 && time_until(6.0, 3.0, 5.0, 10.0) == 7.0f32
+}

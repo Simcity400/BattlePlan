@@ -1,0 +1,63 @@
+/// What a country's planes do better over single strategic regions. The country keeps a hash map from the region to an
+/// object with modifiers, which also says whether ground crews are at work there. `country_map.blood` walks the map.
+namespace engine.raids
+
+@derive(Copy)
+pub struct MapAirCountryRegionModifier {}
+
+/// Where the game switches ground crews on and off, and makes the object.
+pub const MapAirCountryRegionModifier.GROUND_CREWS_ENABLE_RVA: exe.Rva = exe.Rva { at: 0x7313f0 }
+pub const MapAirCountryRegionModifier.GROUND_CREWS_DISABLE_RVA: exe.Rva = exe.Rva { at: 0x730e80 }
+pub const MapAirCountryRegionModifier.GROUND_CREWS_CONSTRUCTOR_RVA: exe.Rva = exe.Rva { at: 0x713070 }
+
+priv const COUNTRY_AREA_MAP: engine.memory.Field<engine.country.Country, engine.memory.Place> = engine.memory.Field { offset: 0x4d8 }
+
+@derive(Copy)
+priv struct AreaModifier {}
+priv const AREA_MODIFIER_TABLE: exe.Rva = exe.Rva { at: 0x28644f0 }
+priv const AREA_GROUND_CREWS: engine.memory.Field<AreaModifier, u8> = engine.memory.Field { offset: 0x38 }
+priv const AREA_ACCUMULATOR: engine.memory.Field<AreaModifier, engine.memory.Place> = engine.memory.Field { offset: 0x50 }
+
+/// The modifiers of a country over one region.
+@derive(Copy, Eq)
+pub struct MapAirCountryRegionModifierRegion { priv address: u64 }
+pub fn MapAirCountryRegionModifierRegion.object(area: MapAirCountryRegionModifierRegion) -> u64 { area.address }
+/// 1 when ground crews are at work.
+pub fn MapAirCountryRegionModifierRegion.ground_crews(area: MapAirCountryRegionModifierRegion) -> Option<u8> needs { engine.memory.Game } {
+    let raw = object<AreaModifier>(area.address).read(AREA_GROUND_CREWS)?
+    .Some(if raw != 0 { 1 } else { 0 })
+}
+/// How much better sorties are.
+pub fn MapAirCountryRegionModifierRegion.efficiency(area: MapAirCountryRegionModifierRegion) -> engine.memory.ModifierValue needs { engine.memory.Game } fails { engine.memory.Refused } {
+    engine.world.ModifierAccumulator.lookup_at(plus(area.address, AREA_ACCUMULATOR.offset, "air modifier accumulator address overflow")?, SORTIE_KEY)?
+}
+
+priv const NO_MAP: str = "air modifier map header unreadable"
+priv const NO_NODE: str = "air modifier node unreadable"
+priv const NO_KEY: str = "air modifier region key is null"
+priv const ENDED: str = "air modifier list ended before its count"
+priv const TOO_LONG: str = "air modifier list exceeds its count"
+
+/// Where a country's map lies.
+priv fn area_map_of(country: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let no_country = "air modifier country identity invalid"
+    check_class(country, engine.country.Country.VTABLE_RVA, ClassWords { withheld: no_country.clone(), mismatch: no_country.clone() })?
+    plus(country, COUNTRY_AREA_MAP.offset, "air modifier map address overflow")?
+}
+/// The object that a node of the map leads to.
+priv fn checked_area(address: u64) -> MapAirCountryRegionModifierRegion needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let no_object = "air modifier region object identity invalid"
+    check_class(address, AREA_MODIFIER_TABLE, ClassWords { withheld: no_object.clone(), mismatch: no_object.clone() })?
+    MapAirCountryRegionModifierRegion { address }
+}
+/// That a region is one, before the map is asked for it.
+priv fn check_area(area: u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let place = object<engine.world.StrategicRegion>(area)
+    let no_area = "air modifier region identity invalid"
+    let _ = plus(area, engine.world.StrategicRegion.SECONDARY.offset, "air modifier region address overflow")?
+    if area == 0 { return refused(no_area)? }
+    let table = engine.memory.read<u64>(area)
+    let secondary = engine.memory.read<u64>(place.address_of(engine.world.StrategicRegion.SECONDARY))
+    if table.is_none() || secondary.is_none() || table != exe.sites.at(engine.world.StrategicRegion.VTABLE_RVA) { return refused(no_area)? }
+    if secondary != exe.sites.at(engine.world.StrategicRegion.SECONDARY_VTABLE_RVA) { return refused("air modifier region secondary identity invalid")? }
+}

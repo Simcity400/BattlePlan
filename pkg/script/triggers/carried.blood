@@ -1,0 +1,137 @@
+/// The hour that an open window shows: the tables that it reads, and the world that its scripts are asked in.
+namespace script.triggers
+
+/// Which tables the scripts of a window can ask.
+@derive(Copy, Eq)
+pub enum Reach {
+    /// Those that the window reads. Any other is unavailable to them, as in the app.
+    OwnTables
+    /// All of `TABLES`. One that the window does not read is read once a script has looked at it.
+    AllTables
+}
+
+/// It goes on from hour to hour: tables are read again only where something may be another, and rows are made only of those tables that scripts have looked at. Most scripts look at a handful of
+/// the ninety, and making the rows of all took longer than all the rest of a window.
+///
+/// So the first answers of a new window may rest on tables whose rows nobody has made. `World.lacks_rows` says so, whatever came of it counts for nothing then, and `bring` at the same hour
+/// makes them. From then on they are made with each hour.
+///
+///     hour.bring(on, kept, gathered(reads), .OwnTables, at)
+///     loop {
+///         write(hour.tables.frame, hour.world)
+///         if !hour.world.lacks_rows() { break }
+///         hour.bring(on, kept, gathered(reads), .OwnTables, at)
+///     }
+pub struct HourWorld {
+    pub tables: record.derive.Carried
+    pub world: World
+    /// Of each of `TABLES`, whether a script has looked at it.
+    priv asked: Vec<bool>
+    priv made: Vec<Made>
+    priv marks: record.hour.LastReads
+}
+/// What the world has of a table.
+@derive(Copy, Eq)
+priv enum Made {
+    Nothing
+    /// The window's scripts can't ask it.
+    Unselected
+    /// Its rows are made when a script looks at it.
+    PutOff
+    /// The rows of this reading.
+    Of(u64)
+}
+/// Never shown: `World.lacks_rows` tells of it.
+priv const PUT_OFF: str = "nobody has looked at it"
+
+pub fn HourWorld.nothing() -> HourWorld { HourWorld { tables: record.derive.Carried.nothing(), world: World.of(Rows.empty(0)), asked: Vec.filled(TABLES.len(), false), made: Vec.filled(TABLES.len(), Made.Nothing), marks: record.hour.LastReads.nothing() } }
+
+/// Has the rows of these tables made with the next hour, for whoever knows that scripts will look at them.
+pub fn HourWorld.expect(mut own: HourWorld, tables: [record.tables.Table]) { for table in tables { if is_in_world(table) { own.asked[place_of(table)] = true } } }
+/// One that has read nothing and knows as much of what scripts look at.
+pub fn HourWorld.anew(own: HourWorld) -> HourWorld { HourWorld { asked: own.asked.clone(), ..HourWorld.nothing() } }
+
+/// Whether a script looked at a table whose rows nobody has made yet.
+pub fn World.lacks_rows(world: World) -> bool { std.slice.any(TABLES, { table => world.looked_in_vain(place_of(table)) }) }
+priv fn is_put_off(state: TableState) -> bool { if state is .Unavailable { reason } { reason == PUT_OFF } else { false } }
+priv fn World.looked_in_vain(world: World, place: u64) -> bool { world.has_looked(place) && is_put_off(world.rows.standings[place]) }
+
+/// Takes it to an hour, of this run or another, with these tables for the window. Which of them scripts can ask is up to `reach`.
+pub fn HourWorld.bring(mut own: HourWorld, on: record.file.Recording, kept: record.hour.Kept, reads: [record.derive.Wanted], reach: Reach, at: record.file.RunHour) needs { record.file.Reading, std.tasks.Tasks } {
+    for place in 0..TABLES.len() { if own.world.looked_in_vain(place) { own.asked[place] = true } }
+    let wanted: Vec<record.derive.Wanted> = reads.to_vec()
+    if reach == .AllTables {
+        for place in 0..TABLES.len() {
+            if !own.asked[place] { continue }
+            let whole = reads_of(TABLES[place])
+            if wanted.find_index({ held => held.table == whole.table }) is .Some(at) { wanted[at].mask = wanted[at].mask | whole.mask } else { wanted.push(whole) }
+        }
+    }
+    own.tables.bring(on, kept, wanted, at)
+    let before = std.mem.replace(mut own.world, World.of(Rows.empty(at.hour)))
+    let rows = std.mem.replace(mut before.rows, Rows.default())
+    rows.hour = at.hour
+    rows.source = if own.tables.source is .Some(source) { .Some(Source { run: source.0, directory: source.1 }) } else { .None }
+    let same = Unchanged { tables: Vec.filled(TABLES.len(), true), members: true }
+    for place in 0..TABLES.len() {
+        let table = TABLES[place]
+        let read_in = own.tables.read_in(table)
+        let is_there = own.tables.frame.table(table) is .Some(_)
+        let due: Made = if !is_there && reach == .OwnTables { .Unselected } else if own.asked[place] && is_there { .Of(read_in) } else { .PutOff }
+        rows.held[place] = own.tables.hours_of(table)
+        // One that could not be read for good has the number 0 each time.
+        if own.made[place] == due && due != .Of(0) { continue }
+        own.made[place] = due
+        same.tables[place] = false
+        let provinces: Vec<ProvinceRow> = if table == .Provinces { std.mem.take(mut rows.provinces) } else { [] }
+        if table == .LexicalTokens && due is .Of(_) && rows.is_complete(.LexicalTokens) && own.tables.frame.table(table) is .Some(held) && held.stand == .Complete {
+            let count = rows.lexical_tokens.len()
+            let stay = rows.take_tokens(held)
+            if stay is .Some(all) && all == rows.lexical_tokens.len() && all == count { same.tables[place] = true } else if stay == .Some(count) { same.tokens = stay }
+            if stay is .Some(_) { continue }
+        }
+        rows.put_table(own.tables, table, due)
+        if table == .Provinces { same.members = same_members(provinces, rows.provinces) }
+    }
+    if reach == .AllTables && own.made[place_of(.StateResistance)] is .Of(_) && rows.is_complete(.StateResistance) { own.note_resistance(on, mut rows, at) }
+    own.world = before.follow(move rows, same)
+    if same.tokens is .Some(count) { own.world.add_tokens(count) }
+}
+/// Takes the tokens of the table and leaves those as they are that were there before: answers how many of the first ones. Nothing: a row can't be taken so, and nothing was done.
+priv fn Rows.take_tokens(mut rows: Rows, held: record.derive.Held) -> Option<u64> {
+    let count = held.len()
+    let stay: u64 = 0
+    for at in 0..count { if held.bytes(LITERAL, at) is .None { return .None } }
+    while stay < count && stay < rows.lexical_tokens.len() && held.bytes(LITERAL, stay) is .Some(word) && rows.lexical_tokens.stands_at(stay, held.keys[stay].low, word) { stay += 1 }
+    rows.lexical_tokens.truncate(stay)
+    for at in stay..count { if held.bytes(LITERAL, at) is .Some(word) { rows.lexical_tokens.add(held.keys[at].low.to_u32(), word) } }
+    .Some(stay)
+}
+priv const LITERAL: u64 = record.derive.column_at(.LexicalTokens, "literal")
+/// Puts the rows of a table in the place of those that were there, or why there are none.
+priv fn Rows.put_table(mut rows: Rows, tables: record.derive.Carried, table: record.tables.Table, due: Made) {
+    let gone = Rows.default()
+    rows.hand_over(table, mut gone)
+    match due {
+        .Of(_) => if tables.frame.table(table) is .Some(held) { rows.hold(held) }
+        .PutOff => rows.set_state(table, .Unavailable { reason: PUT_OFF })
+        .Unselected | .Nothing => rows.set_state(table, .Unavailable { reason: record.derive.NOT_SELECTED })
+    }
+}
+/// When the resistance of the states was read last changes while its rows stay the same.
+priv fn HourWorld.note_resistance(mut own: HourWorld, on: record.file.Recording, mut rows: Rows, at: record.file.RunHour) needs { record.file.Reading } {
+    let .Some(run) = on.run(at.run) else { return }
+    match (try own.marks.last_read(on, run, RESISTANCE, at.hour, std.i32.MIN)) { .Ok(hour) => { rows.resistance_read = hour }, .Err(refused) => {
+        rows.set_state(.StateResistance, .Unavailable { reason: refused.text() })
+        own.made[place_of(.StateResistance)] = .Nothing
+    } }
+}
+
+/// Learns which roles commanders got while the game ran (`World.learn`), once a script has asked for commanders. `known`: what the campaign has read of the files that say so. Others are read.
+pub fn HourWorld.learn_roles(mut own: HourWorld, known: [RoleFiles], layers: content.layers.Layers) needs { content.Reading } {
+    if !(own.made[place_of(.UnitLeaders)] is .Of(_)) { return }
+    let missing: Vec<Vec<u8>> = if known.is_empty() { own.world.learn(RoleFiles.nothing()) } else { own.world.learn(known[0]) }
+    if !missing.is_empty() { let _ = own.world.learn(RoleFiles.read(layers, missing)) }
+}
+/// Everything that holds in the hours around this one in which nothing of the tables changes that were read. What scripts say may still name the hour.
+pub fn HourWorld.hours(own: HourWorld) -> record.hour.Held { own.tables.hours() }

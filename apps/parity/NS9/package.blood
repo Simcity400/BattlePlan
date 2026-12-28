@@ -1,0 +1,13 @@
+/// Parity and cost checks for the Naval Simulator's state (`pkg/settings/simulator`) and share codes (`pkg/naval/setup`).
+Package {
+    name: "parity_ns9"
+    entry: "parity_ns9.main"
+    caps: [.Clock, .Env, .Fs, .Stdio, .Scheduler]
+    deps: [
+        Dep { name: "settings", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "naval", allow_ffi: true }
+        Dep { name: "game" }
+        Dep { name: "codec", allow_ffi: true }
+        Dep { name: "sys", allow_ffi: true }
+    ]
+}

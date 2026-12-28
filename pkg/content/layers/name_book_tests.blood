@@ -1,0 +1,162 @@
+/// The index of names read by place, and the ways in which files are asked about many at a time.
+namespace content.layers
+
+priv fn some_names(names: [str], first: u64) -> Definitions { Definitions { keys: [name.clone() for name in names], marks: [first + at for at in 0..names.len()] } }
+
+test "an index gives the names of the files that are asked for, and a damaged one gives none" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-name-book")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (path, key): (str, [u8; 32]) = (folder.join("book.bin")?, [7u8; 32])
+        let rows = [
+            IndexedNames { path: b"common/a.txt".to_vec(), digest: (1, 2), definitions: some_names(["one", "two", "two"], 5) }
+            IndexedNames { path: b"common/empty.txt".to_vec(), digest: (3, 4), definitions: Definitions.default() }
+            IndexedNames { path: b"localisation/b.yml".to_vec(), digest: (5, std.u64.MAX), definitions: some_names(["KEY", "\u{e9}", "KEY"], 90) }
+        ]
+        NameBook.write(path, key, rows)?
+        assert NameBook.open(path, [8u8; 32]) is .None
+        let .Some(book) = NameBook.open(path, key) else { assert false; return }
+        assert [file.path.clone() for file in book.files] == [row.path.clone() for row in rows] && [file.digest for file in book.files] == [row.digest for row in rows]
+        assert book.names([2, 1]) == .Some([rows[2].definitions.clone(), Definitions.default()])
+        assert book.names([0]) == .Some([rows[0].definitions.clone()])
+        // Each byte of the head, the list and the names is under a checksum or decides which file it is.
+        let whole = std.sys.Fs.read(path)?
+        for at in 0..whole.len() {
+            let other = whole.clone()
+            other[at] = other[at] ^ 0x41
+            std.sys.Fs.write(path, other)?
+            if NameBook.open(path, key) is .Some(own) { assert own.names([0, 1, 2]) is .None }
+        }
+        for length in [0u64, 10, NAMES_HEAD, whole.len() - 1] {
+            std.sys.Fs.write(path, whole[..length].to_vec())?
+            assert NameBook.open(path, key) is .None
+        }
+    }
+}
+test "an index whose list names a place outside of the file is none, though its checksum is right" {
+    provide { std.sys.Host } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-far-names")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (path, key): (str, [u8; 32]) = (folder.join("book.bin")?, [7u8; 32])
+        // Behind the list lie 16 bytes.
+        for (from, stored, count, is_there) in [(0u64, 0u64, 2u64, true), (0, 8, 1, true), (16, 0, 0, true), (0, 8, 2, false), (17, 0, 0, false), (std.u64.MAX, 0, 1, false), (0, std.u64.MAX, 1, false), (8, 0, std.u64.MAX, false), (0, 0, std.u64.MAX / 8 + 2, false)] {
+            let list = std.bytes.Bytes.new()
+            let rows: Vec<ListedFile> = [ListedFile { path: b"common/a.txt".to_vec(), place: NamePlace { from, stored, raw: 1, count } }]
+            content.kept.Keep.put(rows, mut list)
+            list.push_bytes([0u8; 24])
+            let packed = codec.lz4.compress(list.view_of())
+            let out = std.bytes.of_str(NAMES_MARK)
+            out.push_bytes(key)
+            for word in [packed.view_of().len(), list.len(), std.hash.xxh64(packed.view_of(), 0)] { push_word(mut out, word) }
+            out.push_bytes(packed)
+            out.push_bytes([0u8; 16])
+            std.sys.Fs.write(path, out)?
+            assert (NameBook.open(path, key) is .Some(_)) == is_there
+        }
+    }
+}
+test "an index that cannot be read counts as one that nobody made" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-lost-names")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let (identity, packed) = remembered_in(root)?
+        put("$root/steamapps/workshop/content/394360/111/common/ideas/mod.txt", "ideas = { country = { b = { cost = 2 } } }")?
+        for is_damaged in [false, true] {
+            if is_damaged { for one in std.sys.Fs.list("$root/cache")? { if one.name.starts_with("name-sources-") {
+                let bytes = std.sys.Fs.read("$root/cache/${one.name}")?
+                bytes[bytes.len() - 1] = bytes[bytes.len() - 1] ^ 1
+                std.sys.Fs.write("$root/cache/${one.name}", bytes)?
+            } } }
+            let mount = mounted_again(root, identity, packed)?
+            defer { let _ = mount.close() }
+            // Losing the index cannot turn a changed cost into a recorded one.
+            let doubts = mount.layers().name_doubts()
+            assert (try doubts.catalogue(["common/ideas"]).key("b")) is .Err(why) && why.why.contains("withheld")
+            assert (try doubts.catalogue(["common/ideas"]).key("unchanged")).is_err() == is_damaged
+            assert (mount.names_told() ?? "").contains("today") == is_damaged
+        }
+    }
+}
+/// The way of an index before there were digests of what a definition says.
+test "an index of form 4 still says which names a changed file gave" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-form-4")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let file = "$root/steamapps/workshop/content/394360/111/common/ideas/mod.txt"
+        put(file, "ideas = { country = { one = { cost = 1 } two = { cost = 1 } } }")?
+        let unread = "localisation/english/names.yml"
+        put("$root/steamapps/workshop/content/394360/111/$unread", "\u{feff}l_english:\n NAMELESS: \"x\"\n")?
+        let (identity, packed) = recorded_in(root)?
+        {
+            let mount = mounted_again(root, identity, packed)?
+            defer { let _ = mount.close() }
+            for layer in mount.layers {
+                let .Some(hash) = layer.name_hash() else { continue }
+                for kind in [NameKind.Texts, NameKind.Scripts] {
+                    let rows: Vec<FileKeys> = []
+                    for path in name_paths(layer, kind, "english") { if member_of(layer.inventory, path) is .Some(at) { rows.push(FileKeys { path: path.clone(), digest: layer.inventory.members[at].digest, keys: definitions_in(kind, path, mount.layers().read(path)?, "english").keys }) } }
+                    // Programs of then named the texts of files that the game never reads.
+                    if kind == .Texts && member_of(layer.inventory, unread) is .Some(at) { rows.push(FileKeys { path: std.bytes.of_str(unread), digest: layer.inventory.members[at].digest, keys: ["NAMELESS"] }) }
+                    // Written out: recordings of then have files of these names.
+                    let digest = std.hash.Blake3.new()
+                    digest.update(b"installed name sources 4")
+                    digest.update(hash)
+                    digest.update(if kind == .Texts { "english" } else { "" })
+                    let key = digest.finish()
+                    content.kept.write("$root/cache/name-sources-${content.kept.tag(key)}.bin", key, content.kept.kept_bytes(rows))?
+                }
+            }
+        }
+        put(file, "ideas = { country = { one = { cost = 2 } two = { cost = 1 } } }")?
+        let mount = mounted_again(root, identity, packed)?
+        defer { let _ = mount.close() }
+        let doubts = mount.layers().name_doubts().catalogue(["common/ideas"])
+        // Nobody knows which of them changed.
+        for name in ["one", "two"] { assert (try doubts.key(name)) is .Err(_) }
+        assert (try doubts.key("a")).is_ok()
+        assert !mount.layers().name_sources(.Texts).files.any({ one => one.path == std.bytes.of_str(unread) })
+    }
+}
+
+/// More files than are asked about one by one.
+priv fn many_ideas(root: str) needs { std.sys.Fs } fails { std.sys.IoError } { for at in 0..ASKED_BY_FOLDER * 2 { put("$root/steamapps/common/Game/common/ideas/idea_$at.txt", "ideas = { idea_$at = 1 }")? } }
+test "of many files that a kept piece rests on each one that was written since is noticed, through whatever name" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        for is_alias in [false, true] {
+            let folder = std.r#test.TempDir.with_prefix("battleplan-many-files")?
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let root = folder.path().replace("\\", "/")
+            installation(root)?
+            many_ideas(root)?
+            let (path, alias) = ("$root/steamapps/common/Game/common/ideas/idea_3.txt", "$root/alias")
+            std.sys.Fs.link_os(std.path.OsPath.from_str(path), std.path.OsPath.from_str(alias))?
+            if !is_alias { std.sys.Fs.remove(alias)? }
+            assert opened(root, "app", 1, "1")?.1 && !opened(root, "app", 1, "1")?.1
+            let mount = keeping(root, "app", 1)?
+            defer { let _ = mount.close() }
+            write_into(if is_alias { alias } else { path }, "ideas = { idea_3 = 2 }")?
+            let found = try ideas_of(mount, "1")
+            assert found is .Err(_) || found is .Ok((text, made)) && made && text.contains("idea_3 = 2")
+        }
+    }
+}
+test "places that lie nearly in order are sorted as by any other way, and equal ones stay as they came" {
+    let seed: u64 = 7
+    for length in [0u64, 1, 2, 3, 17, 200] {
+        for spread in [1u64, 3, 1000] {
+            let values: Vec<u64> = []
+            for at in 0..length {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+                values.push(at / 3 + (seed >> 33) % spread)
+            }
+            let (order, plain) = ([at.to_u32() for at in 0..length], [at.to_u32() for at in 0..length])
+            put_in_order(mut order, { a, b => values[a.to_u64()].cmp(values[b.to_u64()]) })
+            plain.sort_by { a, b => values[a.to_u64()].cmp(values[b.to_u64()]).then(a.cmp(b)) }
+            assert order == plain
+        }
+    }
+}

@@ -1,0 +1,89 @@
+/// How the other units use this one: K17 reads and hands over, K20 passes on what the recorder asks. The examples are compiled with all calls that they make, and not
+/// run. Those that need the core can't be linked without the DLL, so no test calls them.
+namespace collector.spool
+
+/// What K17 keeps from hour to hour for the writer's sake.
+///
+/// `early` is the table that the next hour reads whole, whatever its time.
+struct Reader { stretch: collector.projection.Stretch, number: u64, told_last: i32, is_forced: bool, early: Option<record.tables.Table>, reads: OwnerReads, again: Again }
+
+/// K17, in `collector.capture.open`, before any hook stands. The units get their last numbers here: `Market.new(last.market)?` and so on.
+fn begin(session: collector.core.Session, kinds: [record.records.CommandKind]) -> collector.core.Opened needs { record.file.Reading, sys.files.Native, std.sys.Clock, collector.core.Core, collector.slots.Native } fails { collector.core.Failure } {
+    let history = History.read(session, { campaign => campaign != "" })?
+    let last = history.last
+    open(session, move history)?
+    name_commands(kinds)
+    collector.core.Opened { first_event: 0, first_world: last.first_world }
+}
+
+/// K17, first thing in a capture. True: every unit forgets, and everything is read.
+fn listen(mut reader: Reader, hour: i32) -> bool needs { collector.slots.Native } {
+    let said = heard()
+    for table in said.refused { reader.stretch.refuse(table, reader.told_last) }
+    if said.begins_anew {
+        reader.number += 1
+        reader.stretch = collector.projection.Stretch.from_hour(reader.number, hour)
+    }
+    said.begins_anew || reader.is_forced
+}
+
+/// What two units tell, and whom the second one read.
+struct ToldByUnits { clock: record.tables.domains.world.ClockRow, focuses: collector.projection.Told<record.tables.domains.politics.FocusRow>, withheld: Vec<(record.tables.Table, str)> }
+
+/// K17, behind the last `tell` of the units.
+fn fill(mut reader: Reader, move head: Head, move said: ToldByUnits, selection: collector.workers.owners.Selection, reading_ns: u64, mut times: collector.timing.TableTimes) -> Hour {
+    let number = head.hour
+    let hour = Hour.new(move head, .Full)
+    let ToldByUnits { clock, focuses, withheld } = move said
+    let clocks: collector.projection.Told<record.tables.domains.world.ClockRow> = .Whole([clock])
+    hour.tell(.Clock, move clocks, { move rows => .Clock(rows) })
+    hour.tell(.Focus, move focuses, { move rows => .Focus(rows) })
+    reader.reads.note(hour, .Focus, selection)
+    let read = reader.reads.tell(reader.stretch.at(.SliceReads, number))
+    hour.tell(.SliceReads, move read, { move rows => .SliceReads(rows) })
+    hour.withhold(withheld)
+    hour.took(reading_ns, times.take())
+    reader.early = reader.again.asks(hour)
+    reader.is_forced = false
+    hour
+}
+
+/// K17: the end of a capture. True: `settled()` on every unit. False: `forget()`, and the next hour is read whole.
+fn finish_capture(mut reader: Reader, move hour: Hour) -> bool needs { collector.core.Core, collector.slots.Native } {
+    let number = hour.head.hour
+    if hand_over(move hour) {
+        reader.told_last = number
+        return true
+    }
+    reader.reads.forget()
+    reader.number += 1
+    reader.stretch = collector.projection.Stretch.from_hour(reader.number, number.saturating_add(1))
+    reader.is_forced = true
+    false
+}
+
+/// K20: the recorder's request to end a campaign that was left. `.None` as long as it isn't done; ask again at the next turn.
+fn end_left(token: str, campaign: str, load_signal: Option<i64>) -> Option<str> needs { collector.core.Core, collector.slots.Native } {
+    match ask(token, campaign, .Close { load_signal }) {
+        .Waits => .None
+        .Done => .Some("$token ok")
+        .Refused(why) => .Some("$token refused $why")
+    }
+}
+
+/// The three calls that the core makes on the spool's thread and at the end (`collector.capture`).
+fn write_all(frame: [u8], account: collector.core.Account, stopped: u32) -> bool needs { Writing } { write(frame) && between() && finish(account, stopped) }
+
+test "the examples for the users of the spool are compiled" {
+    if std.u64.black_box(0) == 0 { return }
+    let reader = Reader { stretch: collector.projection.Stretch.from_hour(1, 8), number: 1, told_last: 7, is_forced: false, early: .None, reads: OwnerReads.new(), again: Again.new() }
+    let clock: record.tables.domains.world.ClockRow = record.rows.blank_row(uint.U128.ZERO)?
+    let times = collector.timing.TableTimes.new()
+    let head = Head { campaign: [], hour: 8, load_signal: 1, world: 1, lost_before: 0, qpc: 1, stretch: 1 }
+    let hour = fill(mut reader, move head, ToldByUnits { clock, focuses: .Same { on: 7 }, withheld: [(.Ships, "a site")] }, collector.workers.owners.Selection.staggered(8, false), 5, mut times)
+    assert hour.untold().is_empty() && hour.given(.Focus) is .Same { since } && since == 7
+    provide { collector.slots.Native, std.sys.MemFs } {
+        assert !listen(mut reader, 8) && verify(.Unchecked) == false && status_fields() == ""
+        close()
+    }
+}

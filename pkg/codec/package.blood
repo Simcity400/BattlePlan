@@ -1,0 +1,9 @@
+/// Packed bytes, pictures and sound exchanged with the Rust app.
+Package {
+    name: "codec"
+    caps: []
+    test_caps: [.Fs, .Scheduler]
+    // For the empty `codec.zstd.Library` alone, and gone with it.
+    ffi: Ffi { symbols: ["abs"] }
+    deps: [Dep { name: "sys", allow_ffi: true }]
+}

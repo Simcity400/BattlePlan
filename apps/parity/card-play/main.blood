@@ -1,0 +1,8 @@
+/// `parity_card_play played GAME USER CACHE OUT DXC RECORDING HOUR ASKS STEP,.. COUNT`: cards of a pointer that rests while the campaign plays (played.blood of unit M2's program).
+namespace parity_card_play
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.maths.C64, sys.files.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, shade.Loader, std.Unsafe } { provide { shade.Com } { provide { map.world.PartReader.Own } {
+        parity_m2.while_it_plays()
+    } } }
+}

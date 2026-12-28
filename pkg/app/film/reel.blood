@@ -1,0 +1,778 @@
+/// The half of a film that encodes and saves (film.blood has the other). Rust: `run`, `picture`, `looped`, `video`, `encode_video` in app-render/src/export.rs, export/limit.rs.
+///
+/// It decides what is drawn: samples to measure the need, then the film in the size and at the rate that fit, and the film once more where the file got too large. For each it sends the film a
+/// `Pass` and takes the pictures that come.
+namespace app.film
+
+/// What a reel tells while it runs. `Room`: the film can go on. `Note`: a line for the log, such as why it encodes a second time. `Picture`: what is given to the encoder, for comparisons: four
+/// bytes a pixel for loops and single pictures, brightness and colours (NV12) for videos.
+pub enum FilmNews { Room, Progress(settings.export.Progress), Note(str), Picture { frame: FilmFrame, row: u32, bytes: [u8] } }
+/// How it ended. `Failed`: `partial` holds one if some pictures were encoded and the file with them can be read. `Measured`: for `Recipe.measuring`.
+pub linear enum FilmEnd { Finished(app.agent.Filmed), Failed { why: app.agent.NotFilmed, partial: Vec<Partial> }, GivenUp, Measured(app.dialogs.Need) }
+
+priv const PROBE_EMPTY: str = "The size probe drew no frames to measure"
+priv const NO_CONSTANT_QUALITY: str = "The size probe needs a constant-quality H.264 encoder (Media Foundation's software encoder or FFmpeg's libx264)"
+priv const TOO_MANY: str = "The loop has too many frames for the encoder"
+priv const NO_PICTURE: str = "The export has no frame to draw"
+const FILM_GONE: str = "The export stopped drawing before its last picture"
+
+/// What a reel works with, lent to all that it does.
+@derive(Copy)
+priv struct Bench {
+    recipe: view Recipe
+    known: view campaign.open.Known
+    line: view record.hour.Line
+    said: view std.sync.Channel<ToReel>
+    tells: view std.sync.Sink<ToFilm>
+    halt: view Halt
+    worker: view app.film.encoder.Worker
+    exit: view record.settings.Exit
+}
+/// Why it ends before its time. None: it was given up.
+struct Ended { why: Option<app.agent.NotFilmed> }
+
+/// Finds an encoder, reads where a camera that follows has to be, with a hand of its own on the recording, takes the pictures, and gives the file its name when it was read back and is right;
+/// where it got larger than the user's limit it is made once more. Runs as long as the film: a task of its own, never the one that draws. `told` is called on it.
+///
+/// `worker`: `app.film.encoder.Worker.this_program`. `exit`: that of the program, which waits for a file that is just being named.
+pub fn Reel.run(move reel: Reel, worker: app.film.encoder.Worker, exit: record.settings.Exit, told: (FilmNews) -> ()) -> FilmEnd needs { app.film.encoder.Encoding, record.file.Reading, sys.places.Native, sys.files.Native, sys.maths.C64 } {
+    let Reel { recipe, known, line, said, tells, halt } = move reel
+    let partials = Vec.new_linear<Partial>()
+    let done = halt.with { held => made_of(recipe, known, line, said, tells, held, worker, exit, mut partials, told) }
+    // The film stops drawing, also where this end has failed.
+    let _ = tells.send(.Done)
+    told(.Room)
+    said.release()
+    tells.release()
+    drop_halt(move halt)
+    match move done {
+        .Ok(.File(film)) => {
+            drop_all(move partials)
+            .Finished(film)
+        }
+        .Ok(.Need(need)) => {
+            drop_all(move partials)
+            .Measured(need)
+        }
+        .Err(ended) => {
+            if ended.why is .Some(why) { return .Failed { why: why.clone(), partial: move partials } }
+            drop_all(move partials)
+            .GivenUp
+        }
+    }
+}
+priv fn made_of(
+    recipe: Recipe, known: campaign.open.Known, line: Option<record.hour.Line>, said: std.sync.Channel<ToReel>, tells: std.sync.Sink<ToFilm>, halt: Halt, worker: app.film.encoder.Worker, exit: record.settings.Exit, mut partials: Vec<Partial>
+    told: (FilmNews) -> (),
+) -> Result<Made, Ended> needs { app.film.encoder.Encoding, record.file.Reading, sys.places.Native, sys.files.Native, sys.maths.C64 } {
+    let .Some(own) = line else { return .Err(Ended { why: .Some(no_history(recipe.job.branch)) }) }
+    guarded(Bench { recipe, known, line: own, said, tells, halt, worker, exit }, mut partials, told)
+}
+/// It never ran: the film that belongs to it hears so and ends.
+fn Reel.drop(move reel: Reel) {
+    let Reel { said, tells, halt, .. } = move reel
+    said.release()
+    tells.release()
+    drop_halt(move halt)
+}
+/// How a film ended, for whoever may not take a `FilmEnd` apart: what is left of it goes into `partials`.
+pub enum FilmTold { Finished(app.agent.Filmed), Failed(app.agent.NotFilmed), GivenUp, Measured(app.dialogs.Need) }
+pub fn FilmEnd.told(move end: FilmEnd, mut partials: Vec<Partial>) -> FilmTold {
+    match move end {
+        .Finished(film) => .Finished(film)
+        .Failed { why, partial } => {
+            Vec.drain_with(move partial) { move own => partials.push_linear(move own) }
+            .Failed(why)
+        }
+        .GivenUp => .GivenUp
+        .Measured(need) => .Measured(need)
+    }
+}
+/// Of a reel that never ran.
+pub fn FilmEnd.never_ran(why: str) -> FilmEnd { .Failed { why: app.agent.NotFilmed { why: why.clone() }, partial: Vec.new_linear<Partial>() } }
+/// Where the finished file lies. None: there is none.
+pub fn FilmEnd.path(end: FilmEnd) -> Option<str> { if end is .Finished(film) { .Some(film.path.clone()) } else { .None } }
+/// Nobody wants to know.
+fn FilmEnd.drop(move end: FilmEnd) needs { std.sys.Fs } {
+    match move end {
+        .Failed { partial, .. } => drop_all(move partial)
+        .Finished(_) | .GivenUp | .Measured(_) => {}
+    }
+}
+priv enum Made { File(app.agent.Filmed), Need(app.dialogs.Need) }
+priv fn drop_all(move partials: Vec<Partial>) needs { std.sys.Fs } { Vec.drain_with(move partials) { move own => own.discard() } }
+/// The encoder's program is ended from beside, for this task may be writing to it when the user gives up.
+priv fn guarded(bench: Bench, mut partials: Vec<Partial>, told: (FilmNews) -> ()) -> Result<Made, Ended> needs { app.film.encoder.Encoding, record.file.Reading, sys.places.Native, sys.files.Native, sys.maths.C64 } {
+    scope {
+        let guard = fork { watch(bench.halt) }
+        let done = try made(bench, mut partials, told)
+        unwatch(bench.halt)
+        guard.join_ok()
+        done
+    }
+}
+priv fn watch(halt: Halt) needs { std.sys.Process, sys.process.Native } { halt.encoder.guard() }
+priv fn unwatch(halt: Halt) { halt.encoder.over() }
+
+// Talking with the film.
+
+priv fn is_given_up(halt: Halt) -> bool { halt.reading.is_asked() }
+/// Sleeps until the film says something. Once it was closed there is nothing more: either it was given up before, or something is wrong, and whoever waits for the file hears so.
+fn next_word(said: std.sync.Channel<ToReel>, halt: Halt) -> ToReel fails { Ended } {
+    let next = try said.recv()
+    match move next {
+        .Ok(word) => word
+        .Err(_) => fail Ended { why: if is_given_up(halt) { .None } else { .Some(app.agent.NotFilmed { why: FILM_GONE.clone() }) } }
+    }
+}
+/// Whoever steps the film sleeps until he is rung for, so nothing is said to it without that.
+priv fn Bench.say(bench: Bench, move word: ToFilm, told: (FilmNews) -> ()) {
+    let _ = bench.tells.send(move word)
+    told(.Room)
+}
+priv fn Bench.ended(bench: Bench, fault: app.agent.FilmFault, why: str) -> Ended { if is_given_up(bench.halt) { Ended { why: .None } } else { Ended { why: .Some(app.agent.NotFilmed { fault, why: why.clone() }) } } }
+priv fn Bench.failed(bench: Bench, why: str) -> Ended { bench.ended(.Export, why) }
+priv fn Bench.check(bench: Bench) fails { Ended } { if is_given_up(bench.halt) { fail Ended { why: .None } } }
+/// The next word that is about pictures. What a camera that follows wants to know is answered on the way.
+priv fn Bench.hear(bench: Bench, told: (FilmNews) -> ()) -> ToReel needs { record.file.Reading, std.tasks.Tasks } fails { Ended } {
+    loop {
+        bench.check()?
+        let word = next_word(bench.said, bench.halt)?
+        match move word {
+            .Hours { hours, land } => bench.find_grounds(hours, land, told)?
+            .Broke(why) => fail if is_given_up(bench.halt) { Ended { why: .None } } else { Ended { why: .Some(why.clone()) } }
+            .Began { memory, frames } => return .Began { memory, frames }
+            .Shot { shot, window } => return .Shot { shot, window }
+            .Through { notes } => return .Through { notes }
+        }
+    }
+}
+priv fn Bench.find_grounds(bench: Bench, hours: [i32], land: [map.input.LandProvince], told: (FilmNews) -> ()) needs { record.file.Reading, std.tasks.Tasks } fails { Ended } {
+    let hand = campaign.open.Hand.open(bench.known, bench.halt.reading) catch { why => fail bench.failed(why.text()) }
+    let seen = grounds_at(hand.recording, bench.line, hours, bench.recipe.job.framed.camera, land, bench.halt.reading)
+    hand.close()
+    bench.check()?
+    bench.say(.Grounds { hours: hours.to_vec(), seen }, told)
+}
+priv fn progress(frame: u64, frames: u64, hour: i32, phase: settings.export.Phase) -> FilmNews {
+    let most = std.u32.MAX.to_u64()
+    .Progress(settings.export.Progress { frame: std.num.min(frame, most).to_u32(), frames: std.num.min(frames, most).to_u32(), hour, phase })
+}
+
+// What is made.
+
+/// A film in the size and at the rate that it gets. `rate`: bits a second and megabytes, where the user has set a limit for a video. `loops`: how a loop is packed.
+priv struct Plan { size: [u32; 2], fps: u32, cap: Option<Cap>, loops: Option<app.film.encoder.LoopKind> }
+@derive(Copy)
+priv struct Cap { bps: u32, limit: f64 }
+
+priv fn made(bench: Bench, mut partials: Vec<Partial>, told: (FilmNews) -> ()) -> Made needs { app.film.encoder.Encoding, record.file.Reading, sys.places.Native, sys.files.Native, sys.maths.C64 } fails { Ended } {
+    bench.check()?
+    let config = bench.recipe.job.config
+    if bench.recipe.is_measure {
+        let folder = std.sys.temp_dir()
+        return .Need(bench.measure(game.text.join_path(folder, bench.recipe.job.name()), told)?)
+    }
+    let destination = bench.recipe.job.destination ?? settings.paths.Path.of("")
+    let own = Plan { size: bench.recipe.job.size(), fps: bench.recipe.asks.fps, cap: .None, loops: loop_kind(config, .None) }
+    let plan = if config.size_limit is .Some(_) && !(config.output is .Picture) { bench.planned(destination.text, told)? } else { own }
+    match config.output {
+        .Picture => .File(bench.picture(destination.text, plan, told)?)
+        .Video => .File(bench.video(destination.text, plan, mut partials, told)?)
+        .Loop(_) => .File(bench.looped(destination.text, plan, told)?)
+    }
+}
+/// How a loop is packed: as the quality asks, or as a limit wants it. None: it is no loop.
+fn loop_kind(config: settings.export.ExportConfig, packing: Option<app.dialogs.Packing>) -> Option<app.film.encoder.LoopKind> {
+    let .Loop(format) = config.output else { return .None }
+    let (colours, frame_bytes): (Option<u32>, Option<f64>) = if packing is .Some(own) { (own.colours, own.frame_bytes) } else { (.None, .None) }
+    match format {
+        .Webp => {
+            let most: Option<u64> = if frame_bytes is .Some(own) { .Some(own.to_u64()) } else { .None }
+            .Some(.WebP { quality: webp_quality(config.quality), frame_bytes: most })
+        }
+        .Gif => .Some(.Gif { colours: colours ?? palette_of(config.quality) })
+    }
+}
+/// Measures what the film needs and says in which size and at which rate it fits into the user's limit.
+priv fn Bench.planned(bench: Bench, destination: str, told: (FilmNews) -> ()) -> Plan needs { app.film.encoder.Encoding, record.file.Reading, sys.places.Native, sys.files.Native, sys.maths.C64 } fails { Ended } {
+    let config = bench.recipe.job.config
+    let need = bench.measure(destination, told)?
+    let schedule = Schedule.of(bench.line, ScheduleAsk.of(config, bench.recipe.by)) catch { NoSchedule { why } => fail bench.failed(why) }
+    let length = schedule.length(config)
+    let .Some(fits) = app.dialogs.estimate(config, length.seconds, length.frames, need) else { fail bench.failed(PROBE_EMPTY) }
+    // A size that the app chooses itself is one that has room in memory.
+    let size = if config.auto_size { fitting(bench.recipe.memory().at(fits.size)) } else { fits.size }
+    if size != fits.size {
+        let fixed = settings.export.ExportConfig { auto_size: false, width: size[0], height: size[1], ..config }
+        let .Some(again) = app.dialogs.estimate(fixed, length.seconds, length.frames, need) else { fail bench.failed(PROBE_EMPTY) }
+        fits = again
+    }
+    if fits.is_too_long { fail bench.failed(fits.too_long_reason()) }
+    told(.Note("Estimate ${fits.label()}"))
+    let is_video = config.output is .Video
+    let cap: Option<Cap> = if is_video { .Some(Cap { bps: fits.video_bps.round().max(1.0).to_u32(), limit: fits.limit }) } else { .None }
+    Plan { size: fits.size, fps: if is_video { fits.fps } else { config.loop_fps }, cap, loops: loop_kind(config, fits.packing) }
+}
+
+/// Files that this program makes on the way lie beside the film.
+priv fn Bench.stage(bench: Bench, destination: str) -> dash.files.Stage needs { std.sys.Fs, sys.places.Native, sys.files.Native } fails { Ended } {
+    dash.files.Stage.create(bench.recipe.writes.protection, destination) catch { dash.files.NotWritten { why } => fail bench.failed(why) }
+}
+/// Gives a finished file its name.
+priv fn Bench.publish(bench: Bench, move stage: dash.files.Stage, verify: str -> Option<str>) -> dash.files.Published needs { std.sys.Fs, sys.places.Native, sys.files.Native } fails { Ended } {
+    let halt = bench.halt
+    stage.publish(bench.exit, bench.recipe.writes.protection, bench.recipe.writes.overwrite, { => is_given_up(halt) }, verify) catch { dash.files.NotWritten { why } => fail bench.failed(why) }
+}
+/// A way of the film has begun: how many pictures it has, and which encoders have room beside it.
+priv struct Way { frames: u64, admitted: Admitted }
+priv fn Bench.begin(bench: Bench, move pass: Pass, told: (FilmNews) -> ()) -> Way needs { record.file.Reading, std.tasks.Tasks } fails { Ended } {
+    bench.say(.Draw(pass), told)
+    loop {
+        let word = bench.hear(told)?
+        // The end of the way before may still lie there.
+        let .Began { memory, frames } = move word else { continue }
+        told(progress(0, frames, bench.recipe.job.config.first_hour(), .Preparing))
+        let admitted = admit(memory) catch { why => fail Ended { why: .Some(why) } }
+        return Way { frames, admitted }
+    }
+}
+/// The picture was used: the film may draw another one.
+priv fn Bench.took(bench: Bench, told: (FilmNews) -> ()) { bench.say(.Taken, told) }
+priv fn with_notes(move warnings: Vec<str>, notes: [str]) -> Vec<str> {
+    for note in notes { if !warnings.contains(note) { warnings.push(note.clone()) } }
+    warnings
+}
+
+// A single picture.
+
+priv fn Bench.picture(bench: Bench, destination: str, plan: Plan, told: (FilmNews) -> ()) -> app.agent.Filmed needs { app.film.encoder.Encoding, record.file.Reading, sys.places.Native, sys.files.Native } fails { Ended } {
+    let _ = bench.begin(Pass { size: plan.size, fps: plan.fps, windows: [], as_video: false }, told)?
+    let word = bench.hear(told)?
+    let .Shot { shot, .. } = move word else { fail bench.failed(NO_PICTURE) }
+    let pixels = tight(shot, plan.size)
+    told(.Picture { frame: shot.frame, row: plan.size[0] * 4, bytes: pixels })
+    bench.took(told)
+    let notes: Vec<str> = []
+    let last = bench.hear(told)?
+    if last is .Through { notes: told_notes } { notes = told_notes.clone() }
+    let file = codec.png.write(plan.size[0], plan.size[1], .Rgba, pixels, .Balanced, false) catch { codec.Refused { why } => fail bench.failed("$destination could not be written: $why") }
+    let stage = bench.stage(destination)?
+    let path = stage.path()
+    let written = try std.sys.Fs.write(path, file)
+    if written is .Err(error) {
+        stage.discard()
+        fail bench.failed("$path could not be written: ${error.kind.message()}")
+    }
+    told(progress(1, 1, shot.frame.hour(), .Finalising))
+    let published = bench.publish(move stage, { path => wrong_picture(path, plan.size, pixels) })?
+    app.agent.Filmed { path: published.path, size: plan.size, frames: 1, fps: .None, backend: .None, left_out: [], warnings: with_notes(first_of(published.warning), notes) }
+}
+priv fn first_of(warning: Option<str>) -> Vec<str> { if warning is .Some(own) { [own.clone()] } else { [] } }
+/// Whether a picture reads back as it was drawn.
+fn wrong_picture(path: str, size: [u32; 2], pixels: [u8]) -> Option<str> needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(path) catch { error => return .Some("$path could not be read back: ${error.kind.message()}") }
+    let read = codec.png.read(bytes, codec.png.Reading { limit: pixels.len() + 1 }) catch { refused => return .Some("$path could not be read back: ${refused.text()}") }
+    if [read.width, read.height] == size && read.pixels.view_of() == pixels { .None } else { .Some("$path did not read back as the frame that was drawn") }
+}
+
+// A video.
+
+/// What an encoder made of a way: `accepted` pictures through `label`; `report`: why others were not used, or "".
+priv struct Encoded { accepted: u64, label: str, report: str, notes: Vec<str> }
+/// It broke off. `accepted`: how many pictures the file has that can be read all the same, or 0; `through`: its last hour.
+priv struct BrokeOff { ended: Ended, accepted: u64 = 0, through: i32 = 0 }
+
+priv fn Bench.video(bench: Bench, destination: str, plan: Plan, mut partials: Vec<Partial>, told: (FilmNews) -> ()) -> app.agent.Filmed needs { app.film.encoder.Encoding, record.file.Reading, sys.places.Native, sys.files.Native } fails { Ended } {
+    let config = bench.recipe.job.config
+    let stage = bench.stage(destination)?
+    let path = stage.path()
+    let good = bitrate(config.quality, plan.size, plan.fps)
+    let rate: app.film.encoder.Rate = if plan.cap is .Some(cap) { .Capped(cap.bps) } else { .Good { crf: crf_of(config.quality), bps: good } }
+    let ask = app.film.encoder.VideoAsk { size: plan.size, fps: plan.fps, rate }
+    let first = try bench.encode(path, ask, told)
+    let encoded = match move first {
+        .Ok(own) => own
+        .Err(broke) => {
+            let ended = keep_partial(move stage, broke, plan, mut partials)
+            fail ended
+        }
+    }
+    let was_retried = false
+    if plan.cap is .Some(cap) {
+        let size = file_bytes(path)
+        if size > cap.limit * MB {
+            let pictures = (try app.film.encoder.picture_bytes(path)).ok() ?? 0
+            let seconds = encoded.accepted.to_f64() / plan.fps.to_f64()
+            let again = retry_rate(cap.bps.to_f64(), cap.limit, size, seconds, app.dialogs.audio_bps(config), (size - pictures.to_f64()).max(0.0))
+            told(.Note("Retry: the first file was ${megabytes_of(size)}, over ${settings.export.megabytes_label(cap.limit)}; encoding again on the software encoder at ${game.text.fixed(again / 1e6, 2)} Mbps"))
+            let second = try bench.encode(path, app.film.encoder.VideoAsk { rate: .Capped(again.round().max(1.0).to_u32()), is_software: true, ..ask }, told)
+            match move second {
+                .Ok(own) => encoded = own
+                .Err(broke) => {
+                    let ended = keep_partial(move stage, broke, plan, mut partials)
+                    fail ended
+                }
+            }
+            if file_bytes(path) > cap.limit * MB {
+                stage.discard()
+                fail bench.failed("This video is over ${settings.export.megabytes_label(cap.limit)} at ${plan.size[0]} × ${plan.size[1]} even after its retry")
+            }
+            was_retried = true
+        }
+    }
+    let wanted = app.film.encoder.Wanted { frames: encoded.accepted, fps: plan.fps, size: plan.size }
+    let written = file_bytes(path)
+    let published = bench.publish(move stage, { path => app.film.encoder.check_video(path, wanted) })?
+    if plan.cap is .Some(_) { told(.Note("Final ${megabytes_of(written)}${if was_retried { " after one retry" } else { "" }}")) }
+    let warnings = first_of(published.warning)
+    if !encoded.report.is_empty() { warnings.push(encoded.report.clone()) }
+    app.agent.Filmed { path: published.path, size: plan.size, frames: encoded.accepted, fps: .Some(plan.fps), backend: .Some(encoded.label), left_out: [], warnings: with_notes(move warnings, encoded.notes) }
+}
+/// The quality that an encoder is told where it knows one, instead of a rate.
+priv fn crf_of(quality: settings.export.Quality) -> u32 { match quality { .Standard => 23, .High => 18, .Max => 14 } }
+fn megabytes_of(bytes: f64) -> str { "${game.text.fixed(bytes / MB, 1)} MB" }
+priv fn file_bytes(path: str) -> f64 needs { std.sys.Fs } { if (try std.sys.Fs.stat(path)) is .Ok(stat) { stat.len.to_f64() } else { 0.0 } }
+/// What there is of a film that broke off stays beside its place until the user has decided; else the file goes.
+priv fn keep_partial(move stage: dash.files.Stage, move broke: BrokeOff, plan: Plan, mut partials: Vec<Partial>) -> Ended needs { std.sys.Fs } {
+    if broke.accepted == 0 || broke.ended.why is .None { stage.discard() } else { partials.push_linear(Partial { through: broke.through, stage: move stage, wanted: app.film.encoder.Wanted { frames: broke.accepted, fps: plan.fps, size: plan.size } }) }
+    broke.ended
+}
+priv fn lost_before(move ended: Ended) -> BrokeOff { BrokeOff { ended } }
+
+/// One way of the film through an encoder that has made a trial first.
+priv fn Bench.encode(bench: Bench, path: str, ask: app.film.encoder.VideoAsk, told: (FilmNews) -> ()) -> Encoded needs { app.film.encoder.Encoding, record.file.Reading } fails { BrokeOff } {
+    // The film draws its first pictures while the encoder is tried out.
+    let way = bench.begin(Pass { size: ask.size, fps: ask.fps, windows: [], as_video: true }, told) catch { ended => fail lost_before(ended) }
+    let chosen = bench.choose(path, ask, way.admitted) catch { ended => fail lost_before(ended) }
+    let encoder = app.film.encoder.Encoder.open(ask, chosen, bench.worker, path, bench.halt.encoder) catch { refused => fail lost_before(bench.ended(.Encoder, refused.why)) }
+    let run = Run { accepted: 0, through: bench.recipe.job.config.from, last: [], row: 0, notes: [] }
+    let fed = try bench.feed(mut encoder, mut run, ask.size, way.frames, told)
+    if fed is .Err(ended) {
+        if run.accepted == 0 || ended.why is .None || is_given_up(bench.halt) {
+            encoder.abort()
+            fail lost_before(ended)
+        }
+        // Whatever it got makes a shorter film, if it can still be finished.
+        let finished = try encoder.finish()
+        let wanted = app.film.encoder.Wanted { frames: run.accepted, fps: ask.fps, size: ask.size }
+        let is_right = finished is .Ok(_) && app.film.encoder.check_video(path, wanted) is .None
+        fail BrokeOff { ended, accepted: if is_right { run.accepted } else { 0 }, through: run.through }
+    }
+    told(progress(way.frames, way.frames, run.through, .Finalising))
+    let label = encoder.finish() catch { refused => fail lost_before(bench.ended(.Encoder, refused.why)) }
+    Encoded { accepted: run.accepted, label, report: if chosen.skipped.is_empty() { "" } else { chosen.report() }, notes: run.notes }
+}
+/// The first encoder that has room in memory and makes a right file.
+priv fn Bench.choose(bench: Bench, path: str, ask: app.film.encoder.VideoAsk, admitted: Admitted) -> app.film.encoder.Chosen needs { app.film.encoder.Encoding } fails { Ended } {
+    let allowed = admitted.of(bench.recipe.allowed)
+    app.film.encoder.choose(ask, allowed, bench.worker, "$path.probe.mp4", bench.halt.encoder) catch { app.film.encoder.NoEncoder { tried } => {
+        let all = tried.clone()
+        for one in admitted.withheld { all.push(one.clone()) }
+        fail bench.ended(.Encoder, app.film.encoder.NoEncoder { tried: all }.text())
+    } }
+}
+/// How far a way has come. `last`: the picture before, for those that are the same.
+priv struct Run { accepted: u64, through: i32, last: Vec<u8>, row: u32, notes: Vec<str> }
+/// Takes a picture over; one that is the same as before has no bytes of its own.
+priv fn Run.take(mut run: Run, move shot: Shot) {
+    run.row = shot.row
+    if !shot.bytes.is_empty() { run.last = move shot.bytes }
+}
+priv fn Bench.feed(bench: Bench, mut encoder: app.film.encoder.Encoder, mut run: Run, size: [u32; 2], frames: u64, told: (FilmNews) -> ()) needs { app.film.encoder.Encoding, record.file.Reading } fails { Ended } {
+    loop {
+        let word = bench.hear(told)?
+        match move word {
+            .Shot { shot, .. } => {
+                let frame = shot.frame
+                run.take(move shot)
+                told(.Picture { frame, row: run.row, bytes: run.last })
+                encoder.add(app.film.encoder.Planes { size, row: run.row, bytes: run.last }) catch { refused => fail bench.ended(.Encoder, refused.why) }
+                run.accepted += 1
+                run.through = frame.hour()
+                bench.took(told)
+                told(progress(run.accepted, frames, run.through, .Rendering))
+            }
+            .Through { notes } => {
+                run.notes = notes.clone()
+                return
+            }
+            .Began { .. } | .Hours { .. } | .Broke(_) => {}
+        }
+    }
+}
+
+// A loop.
+
+/// A loop's own numbers. `total`: with the way back.
+@derive(Copy)
+priv struct LoopWay { fps: u32, goes_back: bool, drawn: u32, total: u32 }
+/// Where the pictures of a loop come from: out of the film, which are laid down for the way back and for a second try, or only from there.
+priv struct Source { file: Option<std.os.Fd>, path: str, size: [u32; 2], count: u32 }
+
+priv fn Bench.looped(bench: Bench, destination: str, plan: Plan, told: (FilmNews) -> ()) -> app.agent.Filmed needs { app.film.encoder.Encoding, record.file.Reading, sys.places.Native, sys.files.Native } fails { Ended } {
+    let config = bench.recipe.job.config
+    let .Some(kind) = plan.loops else { fail bench.failed(NO_PICTURE) }
+    let way = bench.begin(Pass { size: plan.size, fps: plan.fps, windows: [], as_video: false }, told)?
+    let total = app.dialogs.loop_frames(way.frames, config.seam)
+    if total > std.u32.MAX.to_u64() { fail bench.failed(TOO_MANY) }
+    let loops = LoopWay { fps: plan.fps, goes_back: config.seam is .PingPong, drawn: way.frames.to_u32(), total: total.to_u32() }
+    let stage = bench.stage(destination)?
+    let path = stage.path()
+    // Four bytes a pixel of every picture lie in a file of their own, not in memory: a loop of 20 s takes hundreds of megabytes.
+    let keeps = loops.goes_back || config.size_limit is .Some(_)
+    let done = try bench.packed_twice(destination, path, plan.size, kind, loops, keeps, way.frames, told)
+    match move done {
+        .Err(ended) => {
+            stage.discard()
+            fail ended
+        }
+        .Ok(packed) => {
+            let (magic, bytes) = (packed.kind.magic(), packed.bytes)
+            let published = bench.publish(move stage, { path => wrong_loop(path, magic, bytes) })?
+            app.agent.Filmed { path: published.path, size: packed.size, frames: total, fps: .Some(plan.fps), backend: .None, left_out: [], warnings: with_notes(first_of(published.warning), packed.notes) }
+        }
+    }
+}
+fn wrong_loop(path: str, magic: str, bytes: u64) -> Option<str> needs { std.sys.Fs } {
+    let file = std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(path)) catch { error => return .Some("$path could not be read back: ${error.kind.message()}") }
+    let own = file.view_of()
+    let begins = std.bytes.of_str(magic)
+    let is_right = own.len() == bytes && own.len() >= begins.len() && own[..begins.len()] == begins.view_of()
+    let _ = try file.close()
+    if is_right { .None } else { .Some("$path did not read back as the loop that was written") }
+}
+priv struct Packed { bytes: u64, size: [u32; 2], kind: app.film.encoder.LoopKind, notes: Vec<str> }
+/// Packs a loop, and once more from the pictures that were laid down where the file got larger than the limit.
+priv fn Bench.packed_twice(bench: Bench, destination: str, path: str, size: [u32; 2], kind: app.film.encoder.LoopKind, loops: LoopWay, keeps: bool, frames: u64, told: (FilmNews) -> ()) -> Packed needs { app.film.encoder.Encoding, record.file.Reading, sys.places.Native, sys.files.Native } fails { Ended } {
+    let scratch = Vec.new_linear<dash.files.Stage>()
+    if keeps {
+        let made = try bench.stage(destination)
+        match move made {
+            .Ok(stage) => scratch.push_linear(move stage)
+            .Err(ended) => {
+                Vec.drain_with(move scratch) { move stage => stage.discard() }
+                fail ended
+            }
+        }
+    }
+    let laid = if keeps { scratch[0].path() } else { "" }
+    let done = try bench.pack_all(path, laid, size, kind, loops, frames, told)
+    Vec.drain_with(move scratch) { move stage => stage.discard() }
+    match move done {
+        .Ok(packed) => packed
+        .Err(ended) => fail ended
+    }
+}
+priv fn Bench.pack_all(bench: Bench, path: str, laid: str, size: [u32; 2], kind: app.film.encoder.LoopKind, loops: LoopWay, frames: u64, told: (FilmNews) -> ()) -> Packed needs { app.film.encoder.Encoding, record.file.Reading } fails { Ended } {
+    let config = bench.recipe.job.config
+    let notes: Vec<str> = []
+    let first = bench.pack(LoopJob { path: path.clone(), laid: laid.clone(), size, kind, loops, from_film: true, drawn_size: size }, mut notes, told)?
+    let .Some(limit) = config.size_limit else { return Packed { bytes: first, size, kind, notes } }
+    if first.to_f64() <= limit * MB { return Packed { bytes: first, size, kind, notes } }
+    let (next_size, next): ([u32; 2], app.film.encoder.LoopKind) = match kind {
+        .WebP { quality, frame_bytes } => {
+            let budget = frame_bytes ?? first / loops.total.to_u64()
+            (size, .WebP { quality, frame_bytes: .Some(std.num.max((budget.to_f64() * limit * MB * HEADROOM / first.to_f64()).to_u64(), 1)) })
+        }
+        .Gif { colours } => {
+            let smaller: Option<[u32; 2]> = .None
+            for own in config.shape.loop_sizes() { if own[0] < size[0] && own[1] < size[1] { smaller = .Some(own) } }
+            if smaller is .Some(own) { (own, kind) } else {
+                if colours / 2 < SMALLEST_PALETTE { fail bench.failed(loop_over(limit, kind, size)) }
+                (size, .Gif { colours: colours / 2 })
+            }
+        }
+    }
+    bench.check()?
+    let second = bench.pack(LoopJob { path: path.clone(), laid: laid.clone(), size: next_size, kind: next, loops, from_film: false, drawn_size: size }, mut notes, told)?
+    if second.to_f64() > limit * MB { fail bench.failed(loop_over(limit, next, next_size)) }
+    Packed { bytes: second, size: next_size, kind: next, notes }
+}
+fn loop_over(limit: f64, kind: app.film.encoder.LoopKind, size: [u32; 2]) -> str { "This loop is over ${settings.export.megabytes_label(limit)} as a ${if kind is .Gif { .. } { "GIF" } else { "WebP" }} at ${size[0]} × ${size[1]}" }
+
+/// One packing. `laid`: the file with the drawn pictures, or "". `from_film`: they are only being drawn now. `drawn_size`: theirs.
+priv struct LoopJob { path: str, laid: str, size: [u32; 2], kind: app.film.encoder.LoopKind, loops: LoopWay, from_film: bool, drawn_size: [u32; 2] }
+/// Packs on all threads that have something to do and for which there is memory.
+priv fn Bench.pack(bench: Bench, job: LoopJob, mut notes: Vec<str>, told: (FilmNews) -> ()) -> u64 needs { app.film.encoder.Encoding, record.file.Reading } fails { Ended } {
+    let (gifs, gifs_done) = (std.sync.Channel.unbounded<app.film.encoder.GifJob>(), std.sync.Channel.unbounded<app.film.encoder.GifJob>())
+    let (webps, webps_done) = (std.sync.Channel.unbounded<codec.webp.Job>(), std.sync.Channel.unbounded<codec.webp.Job>())
+    let threads = loop_threads(bench.recipe.memory().at(job.drawn_size), [job.kind], job.size, std.num.min(std.tasks.Tasks.width(), job.loops.total.to_u64()))
+    let crew = app.film.encoder.LoopCrew { threads, gifs, gifs_done, webp: codec.webp.Crew { threads, jobs: webps, done: webps_done, stop: bench.halt.encoder.flag() }, stop: bench.halt.encoder.flag() }
+    let kind = job.kind
+    let made = scope {
+        let helping = fork { crew.help_on(kind, threads - 1) }
+        let bytes = try bench.fill(job, crew, mut notes, told)
+        crew.dismiss()
+        helping.join_ok()
+        bytes
+    }
+    gifs.release()
+    gifs_done.release()
+    webps.release()
+    webps_done.release()
+    match move made {
+        .Ok(bytes) => bytes
+        .Err(ended) => fail ended
+    }
+}
+priv fn Bench.fill(bench: Bench, job: LoopJob, crew: app.film.encoder.LoopCrew, mut notes: Vec<str>, told: (FilmNews) -> ()) -> u64 needs { app.film.encoder.Encoding, record.file.Reading } fails { Ended } {
+    let packer = app.film.encoder.LoopPacker.open(job.size, job.loops.fps, job.kind, .Some(job.path.clone()), crew) catch { refused => fail bench.failed(bench.not_encoded(refused.why)) }
+    let filled = try bench.fill_with(mut packer, job, mut notes, told)
+    if filled is .Err(ended) {
+        packer.close()
+        fail ended
+    }
+    packer.finish() catch { refused => fail bench.failed(bench.not_encoded(refused.why)) }
+}
+priv fn Bench.not_encoded(bench: Bench, why: str) -> str { "${if bench.recipe.job.destination is .Some(own) { own.text.clone() } else { "The loop" }} could not be encoded: $why" }
+priv fn Bench.fill_with(bench: Bench, mut packer: app.film.encoder.LoopPacker, job: LoopJob, mut notes: Vec<str>, told: (FilmNews) -> ()) needs { app.film.encoder.Encoding, record.file.Reading } fails { Ended } {
+    let order = app.film.encoder.loop_order(job.loops.total, job.loops.goes_back)
+    let next: u64 = 0
+    if job.from_film {
+        bench.take_drawn(mut packer, job, mut notes, told)?
+        next = job.loops.drawn.to_u64()
+    }
+    if next >= order.len() { return }
+    // Those that come again, out of the file with the drawn ones.
+    let file = std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(job.laid)) catch { error => fail bench.failed(bench.not_encoded(error.kind.message())) }
+    let read = try bench.replay(mut packer, job, file.view_of(), order[next..])
+    let _ = try file.close()
+    if read is .Err(ended) { fail ended }
+}
+priv fn Bench.replay(bench: Bench, mut packer: app.film.encoder.LoopPacker, job: LoopJob, laid: [u8], order: [u32]) needs { std.sys.Fs } fails { Ended } {
+    let bytes = job.drawn_size[0].to_u64() * job.drawn_size[1].to_u64() * 4
+    for at in order {
+        bench.check()?
+        let from = at.to_u64() * bytes
+        if from + bytes > laid.len() { fail bench.failed("The loop's frames are unavailable for the retry") }
+        let drawn = laid[from..from + bytes]
+        let picture: Vec<u8> = if job.size == job.drawn_size { drawn.to_vec() } else { app.film.encoder.shrunk(drawn, job.drawn_size, job.size) }
+        packer.add(move picture) catch { refused => fail bench.failed(bench.not_encoded(refused.why)) }
+    }
+}
+/// The pictures as the film draws them; each is laid down as well where it is wanted again.
+priv fn Bench.take_drawn(bench: Bench, mut packer: app.film.encoder.LoopPacker, job: LoopJob, mut notes: Vec<str>, told: (FilmNews) -> ()) needs { app.film.encoder.Encoding, record.file.Reading } fails { Ended } {
+    let files = Vec.new_linear<std.os.Fd>()
+    if !job.laid.is_empty() {
+        let opened = try std.sys.Fs.open(job.laid, .Truncate)
+        match move opened {
+            .Ok(file) => files.push_linear(move file)
+            .Err(error) => {
+                close_files(move files)
+                fail bench.failed(bench.not_encoded(error.kind.message()))
+            }
+        }
+    }
+    let done = try bench.take_each(mut packer, job, files, mut notes, told)
+    close_files(move files)
+    if done is .Err(ended) { fail ended }
+}
+priv fn close_files(move files: Vec<std.os.Fd>) needs { std.sys.Fs } { Vec.drain_with(move files) { move file => { let _ = try std.sys.Fs.close(move file) } } }
+priv fn Bench.take_each(bench: Bench, mut packer: app.film.encoder.LoopPacker, job: LoopJob, files: Vec<std.os.Fd>, mut notes: Vec<str>, told: (FilmNews) -> ()) needs { app.film.encoder.Encoding, record.file.Reading } fails { Ended } {
+    let (drawn, through, last): (u32, i32, Vec<u8>) = (0, bench.recipe.job.config.from, [])
+    let frames = job.loops.drawn.to_u64()
+    loop {
+        let word = bench.hear(told)?
+        match move word {
+            .Shot { shot, .. } => {
+                if !shot.bytes.is_empty() { last = tight(shot, job.size) }
+                told(.Picture { frame: shot.frame, row: job.size[0] * 4, bytes: last })
+                for file in files { std.sys.Fs.write_all(file, last) catch { error => fail bench.failed(bench.not_encoded(error.kind.message())) } }
+                packer.add(last.clone()) catch { refused => fail bench.failed(bench.not_encoded(refused.why)) }
+                drawn += 1
+                through = shot.frame.hour()
+                bench.took(told)
+                told(progress(drawn.to_u64(), frames, through, .Rendering))
+            }
+            .Through { notes: own } => {
+                notes = own.clone()
+                break
+            }
+            .Began { .. } | .Hours { .. } | .Broke(_) => {}
+        }
+    }
+    bench.check()?
+    if drawn != job.loops.drawn || drawn == 0 { fail bench.failed("The loop rendered $drawn of ${job.loops.drawn} frames") }
+    told(progress(frames, frames, through, .Finalising))
+}
+
+// How much a film needs.
+
+/// The stretches of a film that are measured: three of 2 s from places that lie evenly in it, or all of a short one.
+fn windows(total: u64, fps: u32) -> Vec<(u64, u64)> {
+    let length = (PROBE_SECONDS * fps.to_f64()).round().max(1.0).to_u64()
+    if total <= length * PROBE_SAMPLES { return [(0, total)] }
+    [window_at(total * (2 * sample + 1) / (2 * PROBE_SAMPLES), total, length) for sample in 0..PROBE_SAMPLES]
+}
+priv fn window_at(centre: u64, total: u64, length: u64) -> (u64, u64) {
+    let start = std.num.min(centre.saturating_sub(length / 2), total - length)
+    (start, start + length)
+}
+/// How many bits a pixel of a picture takes. `beside`: where files lie on the way.
+priv fn Bench.measure(bench: Bench, beside: str, told: (FilmNews) -> ()) -> app.dialogs.Need needs { app.film.encoder.Encoding, record.file.Reading, sys.places.Native, sys.files.Native } fails { Ended } {
+    let config = bench.recipe.job.config
+    let (size, fps) = (app.dialogs.probe_size(config), app.dialogs.probe_fps(config))
+    let schedule = Schedule.of(bench.line, ScheduleAsk { fps, ..ScheduleAsk.of(config, bench.recipe.by) }) catch { NoSchedule { why } => fail bench.failed(why) }
+    let samples = windows(schedule.frames, fps)
+    let wanted: u64 = 0
+    for own in samples { wanted += own.1 - own.0 }
+    let is_loop = config.output is .Loop(_)
+    let pass = Pass { size, fps, windows: samples, as_video: !is_loop }
+    let stage = bench.stage(beside)?
+    let path = stage.path()
+    let done = if is_loop { try bench.measure_loop(pass, wanted, told) } else { try bench.measure_video(path, pass, wanted, told) }
+    stage.discard()
+    match move done {
+        .Ok(need) => need
+        .Err(ended) => fail ended
+    }
+}
+priv fn share(bits: f64, pixels: f64) -> Option<f64> { if bits > 0.0 { .Some(bits / pixels) } else { .None } }
+/// Both kinds are packed while the pictures come, each sample for itself, and no picture is kept: 6 s of a large loop would be some hundred megabytes.
+priv fn Bench.measure_loop(bench: Bench, pass: Pass, wanted: u64, told: (FilmNews) -> ()) -> app.dialogs.Need needs { app.film.encoder.Encoding, record.file.Reading } fails { Ended } {
+    bench.say(.Draw(pass.clone()), told)
+    let (webp_bits, gif_bits, count): (f64, f64, u64) = (0.0, 0.0, 0)
+    let last: Vec<u8> = []
+    for own in pass.windows {
+        let (webp, gif) = bench.sample_bytes(pass, own.1 - own.0, mut last, mut count, wanted, told)?
+        webp_bits += webp.to_f64() * 8.0
+        gif_bits += gif.to_f64() * 8.0
+    }
+    if count == 0 { fail bench.failed(PROBE_EMPTY) }
+    let pixels = pass.size[0].to_f64() * pass.size[1].to_f64() * count.to_f64()
+    app.dialogs.Need { webp: share(webp_bits, pixels), gif: share(gif_bits, pixels) }
+}
+/// One sample as a WebP and as a GIF: how many bytes each has. `last`: the picture before, for those that are the same.
+priv fn Bench.sample_bytes(bench: Bench, pass: Pass, length: u64, mut last: Vec<u8>, mut count: u64, wanted: u64, told: (FilmNews) -> ()) -> (u64, u64) needs { app.film.encoder.Encoding, record.file.Reading } fails { Ended } {
+    let quality = bench.recipe.job.config.quality
+    let (webp, gif): (app.film.encoder.LoopKind, app.film.encoder.LoopKind) = (.WebP { quality: webp_quality(quality), frame_bytes: .None }, .Gif { colours: palette_of(quality) })
+    let (gifs, gifs_done) = (std.sync.Channel.unbounded<app.film.encoder.GifJob>(), std.sync.Channel.unbounded<app.film.encoder.GifJob>())
+    let (webps, webps_done) = (std.sync.Channel.unbounded<codec.webp.Job>(), std.sync.Channel.unbounded<codec.webp.Job>())
+    let threads = loop_threads(bench.recipe.memory().at(pass.size), [webp, gif], pass.size, std.num.min(std.tasks.Tasks.width(), length))
+    let crew = app.film.encoder.LoopCrew { threads, gifs, gifs_done, webp: codec.webp.Crew { threads, jobs: webps, done: webps_done, stop: bench.halt.encoder.flag() }, stop: bench.halt.encoder.flag() }
+    let made = scope {
+        let first = fork { crew.help_on(webp, threads - 1) }
+        let second = fork { crew.help_on(gif, threads - 1) }
+        let bytes = try bench.fill_both(pass, webp, gif, crew, length, mut last, mut count, wanted, told)
+        crew.dismiss()
+        first.join_ok()
+        second.join_ok()
+        bytes
+    }
+    gifs.release()
+    gifs_done.release()
+    webps.release()
+    webps_done.release()
+    match move made {
+        .Ok(bytes) => bytes
+        .Err(ended) => fail ended
+    }
+}
+priv fn Bench.fill_both(bench: Bench, pass: Pass, webp: app.film.encoder.LoopKind, gif: app.film.encoder.LoopKind, crew: app.film.encoder.LoopCrew, length: u64, mut last: Vec<u8>, mut count: u64, wanted: u64, told: (FilmNews) -> ()) -> (u64, u64) needs { app.film.encoder.Encoding, record.file.Reading } fails { Ended } {
+    let first = app.film.encoder.LoopPacker.open(pass.size, pass.fps, webp, .None, crew) catch { refused => fail bench.failed(refused.why) }
+    let opened = try app.film.encoder.LoopPacker.open(pass.size, pass.fps, gif, .None, crew)
+    match move opened {
+        .Err(refused) => {
+            first.close()
+            fail bench.failed(refused.why)
+        }
+        .Ok(second) => {
+            let fed = try bench.feed_both(mut first, mut second, pass.size, length, mut last, mut count, wanted, told)
+            if fed is .Err(ended) {
+                first.close()
+                second.close()
+                fail ended
+            }
+            let as_webp = try first.finish()
+            let as_gif = try second.finish()
+            match as_webp {
+                .Err(refused) => fail bench.failed(refused.why)
+                .Ok(own) => match as_gif {
+                    .Err(refused) => fail bench.failed(refused.why)
+                    .Ok(other) => (own, other)
+                }
+            }
+        }
+    }
+}
+priv fn Bench.feed_both(bench: Bench, mut first: app.film.encoder.LoopPacker, mut second: app.film.encoder.LoopPacker, size: [u32; 2], length: u64, mut last: Vec<u8>, mut count: u64, wanted: u64, told: (FilmNews) -> ()) needs { app.film.encoder.Encoding, record.file.Reading } fails { Ended } {
+    let left = length
+    while left > 0 {
+        let word = bench.hear(told)?
+        if word is .Through { .. } { fail bench.failed(PROBE_EMPTY) }
+        if move word is .Shot { shot, .. } {
+            if !shot.bytes.is_empty() { last = tight(shot, size) }
+            first.add(last.clone()) catch { refused => fail bench.failed(refused.why) }
+            second.add(last.clone()) catch { refused => fail bench.failed(refused.why) }
+            left -= 1
+            count += 1
+            bench.took(told)
+            told(progress(count, wanted, shot.frame.hour(), .Preparing))
+        }
+    }
+}
+/// Each sample is a film of its own, made on the processor with the same quality everywhere.
+priv fn Bench.measure_video(bench: Bench, path: str, pass: Pass, wanted: u64, told: (FilmNews) -> ()) -> app.dialogs.Need needs { app.film.encoder.Encoding, record.file.Reading } fails { Ended } {
+    let ask = app.film.encoder.VideoAsk { size: pass.size, fps: pass.fps, rate: .Even { bps: bitrate(.Standard, pass.size, pass.fps) }, is_software: true }
+    let chosen = app.film.encoder.choose(ask, bench.recipe.allowed, bench.worker, "$path.probe.mp4", bench.halt.encoder) catch { refused => fail bench.ended(.Encoder, "$NO_CONSTANT_QUALITY: ${refused.text()}") }
+    bench.say(.Draw(pass.clone()), told)
+    let sample = "$path.need.mp4"
+    let (bits, count): (f64, u64) = (0.0, 0)
+    let run = Run { accepted: 0, through: 0, last: [], row: 0, notes: [] }
+    for own in pass.windows {
+        let encoder = app.film.encoder.Encoder.open(ask, chosen, bench.worker, sample, bench.halt.encoder) catch { refused => fail bench.ended(.Encoder, refused.why) }
+        let fed = try bench.feed_sample(mut encoder, mut run, pass.size, own.1 - own.0, mut count, wanted, told)
+        if fed is .Err(ended) {
+            encoder.abort()
+            let _ = try std.sys.Fs.remove(sample)
+            fail ended
+        }
+        let finished = try encoder.finish()
+        let bytes = (try app.film.encoder.picture_bytes(sample)).ok()
+        let _ = try std.sys.Fs.remove(sample)
+        if finished is .Err(refused) { fail bench.ended(.Encoder, refused.why) }
+        let .Some(own_bytes) = bytes else { fail bench.failed(PROBE_EMPTY) }
+        bits += own_bytes.to_f64() * 8.0
+    }
+    if count == 0 { fail bench.failed(PROBE_EMPTY) }
+    app.dialogs.Need { h264: share(bits, pass.size[0].to_f64() * pass.size[1].to_f64() * count.to_f64()) }
+}
+priv fn Bench.feed_sample(bench: Bench, mut encoder: app.film.encoder.Encoder, mut run: Run, size: [u32; 2], length: u64, mut count: u64, wanted: u64, told: (FilmNews) -> ()) needs { app.film.encoder.Encoding, record.file.Reading } fails { Ended } {
+    let left = length
+    while left > 0 {
+        let word = bench.hear(told)?
+        if word is .Through { .. } { fail bench.failed(PROBE_EMPTY) }
+        if move word is .Shot { shot, .. } {
+            let frame = shot.frame
+            run.take(move shot)
+            encoder.add(app.film.encoder.Planes { size, row: run.row, bytes: run.last }) catch { refused => fail bench.ended(.Encoder, refused.why) }
+            left -= 1
+            count += 1
+            bench.took(told)
+            told(progress(count, wanted, frame.hour(), .Preparing))
+        }
+    }
+}
+
+// What is left of a film that failed.
+
+/// What there is of a film that failed. It lies beside its place under another name until somebody has decided. `through`: its last hour.
+pub linear struct Partial { pub through: i32, priv stage: dash.files.Stage, priv wanted: app.film.encoder.Wanted }
+/// Keeps it as `NAME (partial through hour N).mp4`, for the effect `SavePartial`. Some ms, more on a slow drive: beside the frames.
+pub fn Partial.save(move partial: Partial, exit: record.settings.Exit, protection: dash.files.Protection) -> dash.files.Published needs { std.sys.Fs, sys.places.Native, sys.files.Native } fails { dash.files.NotWritten } {
+    let Partial { through, stage, wanted } = move partial
+    let preferred = partial_name(stage.destination(), through)
+    stage.publish_partial(exit, protection, preferred, { path => app.film.encoder.check_video(path, wanted) })?
+}
+fn partial_name(destination: str, through: i32) -> str {
+    let own = settings.paths.Path.of(destination)
+    let stem = if own.stem() is .Some(name) { name.to_owned() } else { "" }
+    let name = "$stem (partial through hour $through).mp4"
+    if game.text.parent_path(destination) is .Some(folder) { game.text.join_path(folder, name) } else { name }
+}
+/// For the effect `Forget`.
+pub fn Partial.discard(move partial: Partial) needs { std.sys.Fs } {
+    let Partial { stage, .. } = move partial
+    stage.discard()
+}

@@ -1,0 +1,7 @@
+namespace shipped
+
+/// The version, where updates come from, and the first version with a setup of today's kind: the one place for both programs. A release build writes this file anew and puts it back
+/// (tools/blood/stamp.py), so nothing else may stand here. As it is in Git it says a version, which `tools/blood.py build` replaces by the last stable one, and no updates.
+///
+///     tray.program.run(std.os.args(), shipped.MADE)
+pub const MADE: update.Made = update.Made { version: "0.1.0", releases: .None, min_native: "0.1.1-nightly.20261202.0" }

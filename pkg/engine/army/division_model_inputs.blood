@@ -1,0 +1,48 @@
+/// What the model of a division on the map is chosen by.
+namespace engine.army
+
+/// Each of the three is missing where it is not known.
+@derive(Copy, Eq)
+pub struct ModelInputsRow { pub division: u64, pub model_number: Option<i32> = .None, pub camouflage: Option<ArmyCamouflage> = .None, pub exercising: Option<u8> = .None }
+
+/// Pushes a row for each division, and answers how many of them belong to an army in training.
+pub fn ModelInputsRow.capture(state: u64, seeds: [DivisionSeed], source: engine.memory.Outcome, mut output: Vec<ModelInputsRow>) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if source is .Unavailable(why) { return refused(why)? }
+    if source.count() > seeds.len() { return refused("division model input source count invalid")? }
+    // Without the countries only the training of a division is unknown.
+    match move (try engine.country.CountryReader.new(state)) {
+        .Ok(countries) => model_rows(state, .Some(countries), "", seeds[..source.count()], mut output)
+        .Err(refusal) => model_rows(state, .None, refusal.why, seeds[..source.count()], mut output)
+    }
+}
+priv fn model_rows(state: u64, countries: Option<view engine.country.CountryReader>, no_countries: str, seeds: [DivisionSeed], mut output: Vec<ModelInputsRow>) -> u32 needs { engine.memory.Game } {
+    let exercise = new_exercise_memo()
+    let climate = new_climate_memo()
+    let checked: Map<u64, Option<str>> = Map.new()
+    let training: u32 = 0
+    for seed in seeds {
+        let row = ModelInputsRow { division: seed.division }
+        if seed.primary_vtable.is_some() && seed.primary_vtable == exe.sites.at(Army.VTABLE_RVA) && seed.handle == .Some(seed.division) && seed.division != 0 {
+            row.model_number = seed.model_number
+            if (try climate_of(seed)) is .Ok(found) { row.camouflage = (try camouflage_of(found, mut climate)).ok() }
+            row.exercising = (try model_exercising(state, countries, no_countries, seed, mut checked, mut exercise, mut training)).ok()
+        }
+        output.push(row)
+    }
+    training
+}
+priv fn model_exercising(
+    state: u64, countries: Option<view engine.country.CountryReader>, no_countries: str, seed: DivisionSeed, mut checked: Map<u64, Option<str>>, mut exercise: ExerciseMemo, mut training: u32
+) -> u8 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let group = known(seed.orders_group, PRESENTATION)?
+    if group != 0 {
+        let kept = checked.lookup(group)
+        let fault: Option<str> = if kept is .Some(found) { found } else if (try check_group(group, MEMBERSHIP)) is .Err(refusal) { .Some(refusal.why.clone()) } else { .None }
+        if kept.is_none() { checked.insert(group, fault.clone()) }
+        if fault is .Some(why) { return refused(why)? }
+    }
+    if training_of(group, .None, mut exercise)? == 0 { return 0 }
+    training += 1
+    let .Some(reader) = countries else { return refused(no_countries)? }
+    flag(is_exercising(state, reader, seed, .None, .None, mut exercise)?)
+}

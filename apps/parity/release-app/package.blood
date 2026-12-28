@@ -1,0 +1,6 @@
+/// Forms that an optimised build has refused although their check and their --dev build were right.
+Package {
+    name: "parity_release_app"
+    entry: "parity_release_app.main"
+    caps: [.Stdio, .Scheduler]
+}

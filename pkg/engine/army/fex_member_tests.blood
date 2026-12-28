@@ -1,0 +1,51 @@
+namespace engine.army
+
+const HITS: u64 = 0x1000
+const HIT_OBJECTS: u64 = 0x4000
+
+/// 140 entries, one behind the other, and as many pointers to them in the opposite order.
+fn damage_scene() -> Scene {
+    let scene = Scene.new(HITS, 0x8000)
+    for i in 0..140u64 {
+        let at = HIT_OBJECTS + i * FexDamageEntry.STRIDE
+        scene.table(at, FexDamageEntry.VTABLE_RVA)
+        scene.u64(at + 0x08, ((i + 1) << 32) | 7)
+        scene.u32(at + 0x10, i.to_u32() % 9)
+        scene.i64(at + 0x18, -i.to_i64() * 1000)
+        scene.u64(HITS + (139 - i) * 8, at)
+    }
+    scene
+}
+fn damage_row(i: u64) -> FexDamageEntryRow { FexDamageEntryRow { source: ((i + 1) << 32) | 7, country: i.to_u32() % 9, damage: -i.to_i64() * 1000 } }
+
+test "entries are read in the list and behind pointers, in the game's order" {
+    provide { engine.memory.Memory.Recorded(damage_scene().image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        let rows: Vec<FexDamageEntryRow> = []
+        let list = engine.memory.List { data: HIT_OBJECTS, count: 140 }
+        assert FexMember.append_entries(list, FexDamageEntry.STRIDE, .Inline, mut rows) { at => FexDamageEntry.read(at)? }? == (0, 140)
+        let pointers = engine.memory.List { data: HITS, count: 140 }
+        assert FexMember.append_entries(pointers, 8, .Pointers { length: 0x20 }, mut rows) { at => FexDamageEntry.read(at)? }? == (140, 140)
+        for i in 0..140 { assert rows[i] == damage_row(i) && rows[279 - i] == damage_row(i) }
+        assert FexMember.append_entries(engine.memory.List {}, 8, .Pointers { length: 0x20 }, mut rows) { at => FexDamageEntry.read(at)? }? == (280, 0)
+    }
+}
+
+test "the first fault in a list decides why it is refused" {
+    let list = engine.memory.List { data: HITS, count: 140 }
+    let bad_entry = HIT_OBJECTS + 69 * FexDamageEntry.STRIDE
+    for (holes, reason) in [
+        ([HITS + 80 * 8, bad_entry + 0x18], "naval field unreadable")
+        ([HITS + 60 * 8, bad_entry + 0x18], "naval detail nested pointer unreadable")
+    ] {
+        provide { engine.memory.Memory.Recorded(damage_scene().torn(holes)), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+            let rows: Vec<FexDamageEntryRow> = []
+            assert why(try FexMember.append_entries(list, 8, .Pointers { length: 0x20 }, mut rows) { at => FexDamageEntry.read(at)? }) == reason
+        }
+    }
+    let scene = damage_scene()
+    scene.u64(bad_entry, 0)
+    provide { engine.memory.Memory.Recorded(scene.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        assert why(try FexDamageEntry.read(bad_entry)) == "naval damage entry vtable mismatch"
+        assert why(try FexDamageEntry.read(0)) == "null naval object pointer"
+    }
+}

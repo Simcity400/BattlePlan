@@ -1,0 +1,143 @@
+/// The rows of a table in the settings: its columns, which can be switched off and pulled to another place, how high its rows are, bars and ranks.
+namespace app.menus.widgets
+
+priv const ROW_HEIGHTS: [(draw.style.Density, str); 3] = [(.Compact, "Compact"), (.Normal, "Default"), (.Comfortable, "Comfortable")]
+priv const BARS_CHOICES: [(widget.table.BarsMode, str); 3] = [(.All, "Every Column"), (.Sorted, "Sorted Column"), (.Off, "Off")]
+
+priv fn column_switch(label: str, is_shown: bool) -> str { if is_shown { "Hide $label" } else { "Show $label" } }
+priv fn names_switch(label: str) -> str { "Show Names For $label" }
+priv fn drag_handle(label: str) -> str { "$MOVE_VIEW $label" }
+priv fn table_change(menu: widget.table.Menu, move choices: widget.table.Choices) -> settings.pages.Change { .Table(dash.tables.chosen(menu.with(choices))) }
+
+/// A measure of the widget that is a column while it is on. `label`: that of the column.
+struct Measured { label: str, option: str, is_on: bool }
+
+priv fn columns_key(root: draw.marks.Key) -> draw.marks.Key { root.child("table columns") }
+priv fn column_key(root: draw.marks.Key, column: str) -> draw.marks.Key { root.child(("table column", column.clone())) }
+fn WidgetMenus.columns(mut w: WidgetMenus, mut m: app.menus.Menu, of: Of, menu: widget.table.Menu, measures: [Measured]) needs { draw.text.Measure } {
+    let list = columns_key(of.key)
+    if menu.changes_order { padded(mut m, { mut m => w.on(m.button(list.child("reset order"), app.menus.Button { label: RESET_ORDER, kind: .Quiet, icon: .Some(.Undo) }), set_one(table_change(menu, menu.saved.choices.reset_order()))) }) }
+    m.keyed(list, ui.flex.column(0.0)) { mut m =>
+        for at in 0..menu.columns.len() { w.column(mut m, of, menu, at, measures) }
+        for one in measures { if !one.is_on {
+            let (key, hit) = (of.key.child(("table measure", one.option.clone())), draw.controls.icon_button_size(m.kit.c, m.kit.density).hit)
+            m.setting_row_with(key, app.menus.Row { label: one.label.clone() }, { mut m => m.space_x(hit) }, { mut m => { let _ = m.switch(key.child("shown"), .Off, column_switch(one.label, false), .Open) } })
+            w.on(key.child("shown"), set_one(set_option(one.option, .Toggle(true))))
+        } }
+        if w.lifted is .Some(lifted) { if lifted.list == list { m.marker(lifted.line, m.kit.c.focus_stroke, m.kit.c.focus_line) } }
+    }
+}
+priv fn WidgetMenus.column(mut w: WidgetMenus, mut m: app.menus.Menu, of: Of, menu: widget.table.Menu, at: u64, measures: [Measured]) needs { draw.text.Measure } {
+    let column: view widget.table.Arranged = menu.columns[at]
+    let key = column_key(of.key, column.key)
+    let (label, grip, shown) = (column.label.clone(), key.child("grip"), key.child("shown"))
+    let measured = measures.find_index({ one => one.is_on && one.label == label })
+    m.setting_row_with(key, app.menus.Row { label: label.clone() }, { mut m => if column.is_locked { m.sign(key.child("locked"), .Lock, ALWAYS) } else {
+        let _ = m.grip(grip, drag_handle(label), .Open)
+        m.tip(grip, app.menus.Tip { text: DRAG.clone() })
+    } }) { mut m =>
+        if column.is_none { m.state_word(key.child("none"), NONE) }
+        if column.is_unrecorded {
+            m.state_word(key.child("unrecorded"), value.missing.BLANK)
+            if measured is .Some(_) { let _ = m.switch(shown, .On, column_switch(label, true), .Open) }
+        } else if column.is_cramped { let _ = m.switch(key.child("kept"), .Off, column_switch(label, false), .Open) } else if !column.is_locked { let _ = m.switch(shown, .from_bool(column.is_shown), column_switch(label, column.is_shown), .Open) }
+    }
+    if !column.is_locked { w.on(grip, .Column(at)) }
+    if column.is_cramped { w.on(key.child("kept"), set_one(table_change(menu, menu.saved.choices.kept_as(column.key)))) }
+    // A measure that is a column goes with its option, and comes back with it.
+    if measured is .Some(i) && (column.is_unrecorded || column.is_shown) { w.on(shown, set_one(set_option(measures[i].option, .Toggle(false)))) } else if !column.is_unrecorded { w.on(shown, set_one(table_change(menu, menu.shown(column.key, !column.is_shown)))) }
+    if column.names is .Some(has_names) {
+        let (names, hit) = (key.child("names"), draw.controls.icon_button_size(m.kit.c, m.kit.density).hit)
+        m.setting_row_with(key.child("names row"), app.menus.Row { label: NAMES.clone(), is_part: true }, { mut m => m.space_x(hit) }, { mut m => { let _ = m.switch(names, .from_bool(has_names), names_switch(label), .Open) } })
+        w.on(names, set_one(table_change(menu, menu.saved.choices.named_as(column.key, !has_names))))
+    }
+}
+/// Which gap between rows the pointer is in, from the top: as many as have their middle above it.
+fn gap_under(rows: [draw.marks.Rect], y: f32) -> u64 {
+    let gap = 0u64
+    for row in rows { if draw.marks.midpoint(row.y0, row.y1) < y { gap += 1 } }
+    gap
+}
+/// Where a row comes that was taken from place `from` and let go in a gap.
+fn dropped_at(gap: u64, from: u64) -> u64 { if gap > from { gap - 1 } else { gap } }
+/// A column is held by its grip, or goes a place up or down by Alt and an arrow.
+fn WidgetMenus.pull_column(mut w: WidgetMenus, mut s: app.menus.Surfaces, surface: draw.marks.Key, at: u64, one: app.menus.Heard, of: Of, mut deeds: Vec<Deed>) {
+    let .Some(menu) = of.table() else { return }
+    if at >= menu.columns.len() { return }
+    let key = menu.columns[at].key.clone()
+    if one is .Chord { chord, .. } {
+        if chord.key is .Up { deeds.push(.Change(table_change(menu, menu.moved(key, -1)))) }
+        if chord.key is .Down { deeds.push(.Change(table_change(menu, menu.moved(key, 1)))) }
+    }
+    let .Gripped { at: point, is_over, .. } = one else { return }
+    let list = columns_key(of.key)
+    let .Some(whole) = s.whole_place_of(surface, list) else { return w.drop_line() }
+    let rows: Vec<draw.marks.Rect> = []
+    for column in menu.columns { if s.whole_place_of(surface, column_key(of.key, column.key)) is .Some(rect) { rows.push(rect) } }
+    if rows.is_empty() { return w.drop_line() }
+    let gap = gap_under(rows, point.y)
+    let to = dropped_at(gap, at)
+    if is_over {
+        w.drop_line()
+        if to != at { deeds.push(.Change(table_change(menu, menu.placed(key, to)))) }
+        return
+    }
+    let floor = 0u64
+    while floor < menu.columns.len() && menu.columns[floor].is_locked { floor += 1 }
+    if to == at || gap < floor { return w.drop_line() }
+    w.draw_line(Lifted { list, line: (if gap < rows.len() { rows[gap].y0 } else { rows[rows.len() - 1].y1 }) - whole.y0 })
+}
+/// The line that shows where a row would come, and none any more. The menu is built anew only when it moves.
+fn WidgetMenus.draw_line(mut w: WidgetMenus, line: Lifted) {
+    if w.lifted == .Some(line) { return }
+    w.lifted = .Some(line)
+    w.revision += 1
+}
+fn WidgetMenus.drop_line(mut w: WidgetMenus) {
+    if w.lifted is .None { return }
+    w.lifted = .None
+    w.revision += 1
+}
+
+// How a table looks.
+
+/// One of a few looks in a list that opens. `changes`: that of each, and `back` the one that takes the choice back, as long as there is one.
+struct Looked { label: str, names: Vec<str>, chosen: Option<u64>, usual: str, is_own: bool, changes: Vec<settings.pages.Change>, back: settings.pages.Change }
+priv fn WidgetMenus.look_row(mut w: WidgetMenus, mut m: app.menus.Menu, row: draw.marks.Key, own: Looked) needs { draw.text.Measure } {
+    let shape = app.menus.Row { label: own.label.clone(), edited: if own.is_own { .Some(use_default(own.usual)) } else { .None }, is_one_line: true }
+    m.setting_row(row, shape, { mut m => w.on(m.select(row.child("control"), app.menus.Select { label: own.label.clone(), names: own.names.clone(), chosen: own.chosen }), .Each(own.changes.clone())) })
+    if own.is_own { w.on(app.menus.undo_key(row), set_one(own.back.clone())) }
+}
+fn WidgetMenus.table_height_and_bars(mut w: WidgetMenus, mut m: app.menus.Menu, of: Of, menu: widget.table.Menu) needs { draw.text.Measure } {
+    m.separator()
+    let own = menu.saved.choices.clone()
+    let (height, bars, _) = menu.defaults
+    let heights: Vec<settings.pages.Change> = []
+    let usual: str = ""
+    for one in ROW_HEIGHTS {
+        if one.0 == height { usual = one.1.clone() }
+        heights.push(table_change(menu, widget.table.Choices { density: if one.0 == height { .None } else { .Some(one.0) }, ..own.clone() }))
+    }
+    let density = menu.density
+    w.look_row(mut m, of.key.child("row height"), Looked { label: ROW_HEIGHT, names: [one.1.clone() for one in ROW_HEIGHTS], chosen: ROW_HEIGHTS.find_index({ one => one.0 == density }), usual: usual.clone(), is_own: own.density is .Some(_), changes: heights, back: table_change(menu, widget.table.Choices { density: .None, ..own.clone() }) })
+    if !menu.offers_bars { return }
+    let modes: Vec<settings.pages.Change> = []
+    for one in BARS_CHOICES {
+        if one.0 == bars { usual = one.1.clone() }
+        modes.push(table_change(menu, widget.table.Choices { bars: if one.0 == bars { .None } else { .Some(one.0) }, ..own.clone() }))
+    }
+    let mode = menu.bars
+    w.look_row(mut m, of.key.child("table bars"), Looked { label: BARS, names: [one.1.clone() for one in BARS_CHOICES], chosen: BARS_CHOICES.find_index({ one => one.0 == mode }), usual, is_own: own.bars is .Some(_), changes: modes, back: table_change(menu, widget.table.Choices { bars: .None, ..own.clone() }) })
+}
+fn WidgetMenus.table_ranks(mut w: WidgetMenus, mut m: app.menus.Menu, of: Of, menu: widget.table.Menu) needs { draw.text.Measure } {
+    if !menu.is_ranked { return }
+    let own = menu.saved.choices.clone()
+    let (usual, next, row) = (menu.defaults.2, !menu.rank, of.key.child("table ranks"))
+    let shape = app.menus.Row { label: RANK_CHANGES.clone(), edited: if own.rank is .Some(_) { .Some(use_default(switch_label(usual))) } else { .None }, is_one_line: true }
+    m.setting_row(row, shape, { mut m => w.on(m.switch(row.child("control"), .from_bool(menu.rank), RANK_CHANGES, .Open), set_one(table_change(menu, widget.table.Choices { rank: if next == usual { .None } else { .Some(next) }, ..own.clone() }))) })
+    if own.rank is .Some(_) { w.on(app.menus.undo_key(row), set_one(table_change(menu, widget.table.Choices { rank: .None, ..own.clone() }))) }
+}
+fn WidgetMenus.table_widths(mut w: WidgetMenus, mut m: app.menus.Menu, of: Of, menu: widget.table.Menu) needs { draw.text.Measure } {
+    if !menu.has_widths { return }
+    padded(mut m, { mut m => m.boxed(ui.flex.row(0.0), { mut m => w.on(m.button(of.key.child("table widths"), app.menus.Button { label: RESET_WIDTHS }), set_one(table_change(menu, menu.saved.choices.fitted()))) }) })
+}

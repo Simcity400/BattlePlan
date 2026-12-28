@@ -1,0 +1,204 @@
+/// How many bits a film needs, what fits into a file of a given size, and how fast it has to run for a given length. Rust: video-export/src/size_plan.rs, `ScheduleSummary::speed_for_frames`.
+/// The dialog puts these into words (`app.dialogs.estimate`), the film keeps to them.
+///
+/// All of it is sums, a microsecond each, no memory but the lists that it is given.
+namespace app.film
+
+/// Bytes in a megabyte as the dialog counts them, and the share of a limit that an export may fill.
+pub const MB: f64 = 1_000_000.0
+pub const HEADROOM: f64 = 0.95
+/// Bits a second of a sound track. No film has one yet: the dialog refuses it, and the sums know what it would take.
+pub const AUDIO_BITRATE: u32 = 192_000
+/// How the samples for a need are drawn: the shorter side, and pictures a second.
+pub const PROBE_SHORT: u32 = 1080
+pub const PROBE_FPS: u32 = 30
+/// So many samples from places that lie evenly in the film, each this long.
+const PROBE_SAMPLES: u64 = 3
+const PROBE_SECONDS: f64 = 2.0
+/// The shares of its need at which a film looks good and fair.
+priv const GOOD_AT: f64 = 1.0
+priv const FAIR_AT: f64 = 0.5
+/// With fewer bits a second than these there is no use in a film.
+priv const MIN_VIDEO_BPS: f64 = 100_000.0
+/// The stretch over which an encoder has to keep to its rate.
+const RATE_SECONDS: f64 = 1.0
+/// A GIF never gets fewer colours, and with so few it is not dithered.
+const SMALLEST_PALETTE: u32 = 16
+
+/// What the dialog tries from the best on, the shorter side and pictures a second.
+priv const LADDER: [(u32, u32); 6] = [(2160, 60), (2160, 30), (1080, 60), (1080, 30), (720, 30), (540, 30)]
+priv const SHORT_SIDES: [u32; 4] = [2160, 1080, 720, 540]
+
+priv fn even_down(x: f64) -> u32 { ((x / 2.0).floor() * 2.0).max(2.0).to_u32() }
+/// The frame of a shape whose shorter side is `short`; nothing when a frame of its own size, `view`, is smaller than that.
+pub fn size_of(shape: settings.export.Shape, view: [u32; 2], short: u32) -> Option<[u32; 2]> {
+    let long = even_down(short.to_f64() * 16.0 / 9.0)
+    match shape {
+        .Wide => .Some([long, short])
+        .Tall => .Some([short, long])
+        .Square => .Some([short, short])
+        .View => {
+            let own = std.num.min(view[0], view[1])
+            if short > own { return .None }
+            let factor = short.to_f64() / std.num.max(own, 1).to_f64()
+            .Some([even_down(view[0].to_f64() * factor), even_down(view[1].to_f64() * factor)])
+        }
+    }
+}
+/// Bits a second for this quality when nobody has set a limit: for `Rate.Good`, and for the words beside Export.
+pub fn bitrate(quality: settings.export.Quality, size: [u32; 2], fps: u32) -> u32 {
+    let scale = (pixels(size) / (1920.0 * 1080.0)).max(0.25)
+    let pace = (fps.to_f64() / 60.0).clamp(0.5, 2.0)
+    let usual: f64 = match quality {
+        .Standard => 10_000_000.0
+        .High => 18_000_000.0
+        .Max => 32_000_000.0
+    }
+    (usual * scale * pace).clamp(1_000_000.0, 120_000_000.0).to_u32()
+}
+pub fn uncapped_bytes(quality: settings.export.Quality, size: [u32; 2], fps: u32, seconds: f64, audio_bps: f64) -> f64 { (bitrate(quality, size, fps).to_f64() + audio_bps) * seconds / 8.0 }
+
+priv fn pixels(size: [u32; 2]) -> f64 { size[0].to_f64() * size[1].to_f64() }
+priv fn level_of(share: f64) -> app.dialogs.Level { if share >= GOOD_AT { .Good } else if share >= FAIR_AT { .Fair } else { .Low } }
+
+/// What is to fit into `limit` megabytes. `size`: the shorter side when the user chose one, `fps` in the same way; what he left free goes down the ladder until it looks good. `need`: bits for
+/// a pixel of a frame (`app.dialogs.Need`).
+@derive(Copy, Eq)
+pub struct VideoAsk { pub limit: f64, pub seconds: f64, pub audio_bps: f64, pub quality: settings.export.Quality, pub shape: settings.export.Shape, pub view: [u32; 2], pub size: Option<u32>, pub fps: Option<u32>, pub need: f64 }
+@derive(Copy, Eq)
+pub struct VideoPlan { pub size: [u32; 2], pub fps: u32, pub video_bps: f64, pub bytes: f64, pub level: app.dialogs.Level, pub is_too_long: bool }
+priv fn VideoAsk.steps(ask: VideoAsk) -> Vec<(u32, u32)> {
+    if ask.size is .Some(short) { return if ask.fps is .Some(fps) { [(short, fps)] } else { [(short, 60), (short, 30)] } }
+    if ask.fps is .Some(fps) { [(short, fps) for short in SHORT_SIDES] } else { [step for step in LADDER] }
+}
+/// Nothing when the shape has none of the sizes.
+///
+///     let plan = video_plan(VideoAsk { limit: 20.0, seconds: 60.0, audio_bps: 0.0, quality: .High, shape: .Wide, view: [1920, 1080], size: .None, fps: .None, need: 0.05 })
+pub fn video_plan(ask: VideoAsk) -> Option<VideoPlan> {
+    let room = (ask.limit * MB * 8.0 * HEADROOM - ask.audio_bps * ask.seconds) / ask.seconds.max(std.f64.MIN_POSITIVE)
+    let best: Option<VideoPlan> = .None
+    for step in ask.steps() {
+        let (short, fps) = step
+        let .Some(size) = size_of(ask.shape, ask.view, short) else { continue }
+        let rate = room.min(bitrate(ask.quality, size, fps).to_f64())
+        let level = level_of(rate / (ask.need * pixels(size) * fps.to_f64()).max(std.f64.MIN_POSITIVE))
+        best = .Some(VideoPlan { size, fps, video_bps: rate, bytes: (rate + ask.audio_bps) * ask.seconds / 8.0, level, is_too_long: rate < MIN_VIDEO_BPS })
+        if level is .Good { break }
+    }
+    best
+}
+/// The rate for a second try, when the first file came out over the limit: as much lower as it was too large, and no more than fits with what the file takes besides.
+fn retry_rate(rate: f64, limit: f64, first_bytes: f64, seconds: f64, audio_bps: f64, overhead_bytes: f64) -> f64 {
+    let bytes = limit * MB
+    let bound = (bytes * 8.0 - audio_bps * seconds - overhead_bytes * 8.0) / (seconds + RATE_SECONDS)
+    (rate * bytes * HEADROOM / first_bytes.max(1.0)).min(bound)
+}
+
+/// `sizes`: those that may be used, the largest first.
+@derive(Eq)
+pub struct LoopAsk { pub limit: f64, pub frames: u32, pub format: settings.export.LoopFormat, pub quality: settings.export.Quality, pub sizes: Vec<[u32; 2]>, pub need: f64 }
+@derive(Copy, Eq)
+pub struct LoopPlan { pub size: [u32; 2], pub colours: Option<u32>, pub dithers: bool, pub frame_bytes: Option<f64>, pub bytes: f64, pub level: app.dialogs.Level, pub is_too_long: bool }
+/// The colours of a GIF of this quality that has room enough.
+fn palette_of(quality: settings.export.Quality) -> u32 {
+    match quality {
+        .Standard => 64
+        .High => 128
+        .Max => 256
+    }
+}
+/// How a WebP is asked for this quality.
+fn webp_quality(quality: settings.export.Quality) -> f32 {
+    match quality {
+        .Standard => 60.0f32
+        .High => 75.0f32
+        .Max => 90.0f32
+    }
+}
+/// How many bits name a colour. All palettes are powers of two.
+priv fn bits_of(colours: u32) -> f64 { colours.trailing_zeros().to_f64() }
+priv fn LoopAsk.gif(ask: LoopAsk, size: [u32; 2], room: f64, level: app.dialogs.Level) -> LoopPlan {
+    let full = palette_of(ask.quality)
+    let colours = full
+    loop {
+        let bytes = ask.need * pixels(size) * ask.frames.to_f64() / 8.0 * bits_of(colours) / bits_of(full)
+        if bytes <= room || colours <= SMALLEST_PALETTE {
+            return LoopPlan { size, colours: .Some(colours), dithers: colours > SMALLEST_PALETTE, frame_bytes: .None, bytes, level, is_too_long: bytes > room }
+        }
+        colours /= 2
+    }
+}
+pub fn loop_plan(ask: LoopAsk) -> Option<LoopPlan> {
+    let room = ask.limit * MB * HEADROOM
+    let best: Option<LoopPlan> = .None
+    for size in ask.sizes {
+        let wanted = ask.need * pixels(size) * ask.frames.to_f64() / 8.0
+        let level = level_of(room / wanted.max(std.f64.MIN_POSITIVE))
+        let plan = if ask.format is .Webp {
+            let budget: Option<f64> = if wanted > room { .Some(room / std.num.max(ask.frames, 1).to_f64()) } else { .None }
+            LoopPlan { size, colours: .None, dithers: false, frame_bytes: budget, bytes: wanted.min(room), level, is_too_long: false }
+        } else { ask.gif(size, room, level) }
+        best = .Some(plan)
+        if level is .Good && !plan.is_too_long { break }
+    }
+    best
+}
+
+/// How long a film may get at most, how long to look good, and the last hour or the speed that make it so.
+pub fn at_most_seconds(limit: f64, audio_bps: f64) -> f64 { limit * MB * 8.0 * HEADROOM / (MIN_VIDEO_BPS + audio_bps) }
+pub fn good_seconds(limit: f64, need: f64, size: [u32; 2], fps: u32, audio_bps: f64) -> f64 { limit * MB * 8.0 * HEADROOM / (need * pixels(size) * fps.to_f64() * GOOD_AT + audio_bps) }
+pub fn shortened_to(from: i32, seconds: f64, hours_per_second: f64) -> i32 { from.wrapping_add((seconds * hours_per_second).floor().to_i32()) }
+pub fn faster(from: i32, to: i32, seconds: f64) -> f64 { (to.wrapping_sub(from).to_f64() / seconds.max(std.f64.MIN_POSITIVE)).ceil().max(1.0) }
+
+/// `stretches`: the recorded hours that are played; `hours`: all of them, for a film that does not skip its gaps. `frames`: how many it is to have.
+@derive(Eq)
+pub struct SpeedAsk { pub hours: game.time.Extent, pub stretches: Vec<game.time.Extent>, pub gaps: u64, pub frames: u64, pub fps: u32, pub skips_gaps: bool, pub cut_card_seconds: f64 }
+/// Hours a second at which it gets that many; nothing when no speed does. Tries at most some sixty: 20 us.
+pub fn speed_for_frames(ask: SpeedAsk) -> Option<f64> {
+    let spans: Vec<game.time.Extent> = if ask.skips_gaps { ask.stretches.clone() } else { [ask.hours] }
+    let cards: u64 = 0
+    if ask.skips_gaps {
+        let card = card_frames_of(ask.cut_card_seconds, ask.fps)?
+        let all: Option<u64> = (try card.to_u64().checked_mul(ask.gaps)).ok()
+        cards = all?
+    }
+    if ask.frames < cards || ask.frames - cards < spans.len() || ask.fps == 0 { return .None }
+    let playing = ask.frames - cards
+    let intervals = playing - spans.len()
+    let (moving, all, longest): (u64, f64, f64) = (0, 0.0, 0.0)
+    for own in spans {
+        let length = own.last.to_f64() - own.first.to_f64()
+        if length > 0.0 { moving += 1 }
+        all += length
+        longest = longest.max(length)
+    }
+    if moving == 0 || intervals < moving { return .None }
+    let fps = ask.fps.to_f64()
+    let (slow, fast) = (all * fps / intervals.to_f64(), longest * fps)
+    let slower = frames_at(spans, slow / fps)?
+    if slower <= playing { return .Some(slow) }
+    let quicker = frames_at(spans, fast / fps)?
+    while quicker < playing {
+        let speed = (slow + fast) / 2.0
+        if speed == slow || speed == fast { break }
+        let count = frames_at(spans, speed / fps)?
+        if count > playing {
+            slow = speed
+            slower = count
+        } else {
+            fast = speed
+            quicker = count
+        }
+    }
+    .Some(if apart(slower, playing) < apart(quicker, playing) { slow } else { fast })
+}
+priv fn apart(a: u64, b: u64) -> u64 { if a > b { a - b } else { b - a } }
+priv fn frames_at(spans: [game.time.Extent], step: f64) -> Option<u64> {
+    let count: u64 = 0
+    for own in spans {
+        let more = pictures_of(own, step)?
+        let sum: Option<u64> = (try count.checked_add(more)).ok()
+        count = sum?
+    }
+    .Some(count)
+}

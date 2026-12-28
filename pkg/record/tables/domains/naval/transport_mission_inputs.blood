@@ -1,0 +1,44 @@
+/// What a mission against transports is worked out from.
+namespace record.tables.domains.naval
+
+@derive(Eq, record.rows.Value)
+pub struct TransportNavalRegion {
+    pub position: [i32; 2]
+    pub edges: Vec<TransportNavalEdge>
+}
+
+@derive(Eq, record.rows.Value)
+pub struct TransportNavalEdge {
+    pub to: u32
+    pub flags: u8
+    pub unrestricted: u8
+    pub rules: Vec<Option<u32>>
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct TransportTaskForceStats {
+    pub detection_138: Option<i64>
+    pub visibility_148: Option<i64>
+    pub visibility_150: Option<i64>
+    pub carrier_detection_160: Option<i64>
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct TransportReceiverRisk {
+    pub coordination: Option<i64>
+    pub spotting_chance: Option<i64>
+    pub night_spotting_chance: Option<i64>
+    pub visibility: Option<i64>
+    pub speed_base: Option<i64>
+    pub speed_modifier: Option<i64>
+    pub terrain_class: Option<i32>
+    pub stats: Option<TransportTaskForceStats>
+    pub roster_owner: Option<u32>
+    pub location: Option<u32>
+    pub area: Option<u32>
+    pub location_controller: Option<u32>
+    pub detached_activity: Option<i32>
+    pub ship_count: Option<i32>
+    pub targeted_spotting_modifier: Option<i64>
+    pub actual_terrain_speed: Option<i64>
+}

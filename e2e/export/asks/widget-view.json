@@ -1,0 +1,14 @@
+{
+ "about": "An export of one widget knows the size that the widget has on the screen, and one of its page the size of the page, while nobody lays out the page. No Rust test asks it",
+ "from": [],
+ "recordings": {"campaign": "two-days"},
+ "drawn": true,
+ "steps": [
+  {"pages": {"fixture": [{"view": "factories/race", "cell": ["0", 0, "1/2", 8]}, {"view": "army-size/race", "cell": ["1/2", 0, "1/2", 8]}]}},
+  {"play": [{"opened": "$(campaign)"}, 2, {"app": {"ExportOf": {"Page": "fixture"}}}, 20, {"snapshot": "whole"}, {"app": {"Export": "Dismiss"}}, 20, {"app": {"ExportOf": {"Widget": ["fixture", 2]}}}, 20, {"snapshot": "widget_view"}],
+   "so": [
+    "whole.app.export.viewport[0] > 700",
+    "whole.app.export.viewport[0] * 0.4 < widget_view.app.export.viewport[0] < whole.app.export.viewport[0] * 0.5",
+    "0 < widget_view.app.export.viewport[1] < whole.app.export.viewport[1]"]}
+ ]
+}

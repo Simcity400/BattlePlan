@@ -1,0 +1,7 @@
+/// What a release writes into BattlePlan's programs, and what they clear away behind the Rust app.
+Package {
+    name: "shipped"
+    caps: [.Clock, .Env, .Fs, .Net, .Scheduler, .Stdio]
+    ffi: Ffi {}
+    deps: [Dep { name: "sys", allow_ffi: true }, Dep { name: "update", caps: [.Clock, .Env, .Fs, .Net, .Scheduler, .Stdio], allow_ffi: true }]
+}

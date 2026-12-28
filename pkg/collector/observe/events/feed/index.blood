@@ -1,0 +1,230 @@
+/// Which decisions and coming events the recording knows, by the address of the game's object, and which countries it knows them all of.
+///
+/// An object gets a number the first time it is told, and keeps it as long as it is there: `EventFeedScript.instance`. A country is certified
+/// once all of its decisions were read at one moment; from then on every change is told, until something goes wrong with it.
+namespace collector.observe.events.feed
+
+/// A decision that was told. `epoch` is the owner's when it was: another one makes it void.
+@derive(Copy)
+struct DecisionSlot { id: u32, owner: u64, list: u8, epoch: u64 }
+struct DecisionOwner {
+    country: u64
+    identity: record.tables.domains.events.EventFeedCountry
+    epoch: u64
+    /// The number of the revocation it was certified after.
+    certified: Option<u64>
+    is_refused: bool
+    power: Option<i64>
+    power_epoch: u64
+    held: Vec<u64>
+}
+
+struct Decisions {
+    slots: Map<u64, DecisionSlot>
+    owners: Vec<DecisionOwner>
+    places: Map<u64, u64>
+    world: Option<u64>
+    is_invalid: bool
+    revoked: u64
+    next: u64
+    /// Goes up when a change of political power was missed. A balance of an older one says nothing.
+    power_epoch: u64
+}
+
+priv const IDS_ARE_OUT: str = "decision compact identity exhausted"
+
+fn Decisions.new() -> Decisions { Decisions { slots: Map.new(), owners: [], places: Map.new(), world: .None, is_invalid: false, revoked: 0, next: 0, power_epoch: 1 } }
+fn Decisions.matches(all: Decisions, world: u64) -> bool { all.world == .Some(world) && !all.is_invalid }
+/// Begins the hour. True when everything is to be read anew.
+fn Decisions.reset(mut all: Decisions, world: u64) -> bool {
+    let is_new = all.world != .Some(world)
+    if !is_new && !all.is_invalid { return false }
+    all.slots.clear()
+    all.owners.clear()
+    all.places.clear()
+    if is_new {
+        all.world = .Some(world)
+        all.next = 1
+    }
+    all.is_invalid = false
+    true
+}
+
+priv fn Decisions.place(all: Decisions, country: u64) -> Option<u64> { all.places.lookup(country) }
+fn Decisions.is_certified(all: Decisions, country: u64) -> bool {
+    let .Some(at) = all.place(country) else { return false }
+    all.owners[at].certified == .Some(all.revoked)
+}
+/// Another country lies at this address than the one that was certified.
+fn Decisions.census(mut all: Decisions, country: u64, id: u32) {
+    let .Some(at) = all.place(country) else { return }
+    if all.owners[at].identity.id == id { return }
+    all.owners[at].certified = .None
+    all.owners[at].is_refused = false
+    all.owners[at].power = .None
+    all.owners[at].power_epoch = 0
+}
+/// The place of the country, as it is named now. If another one lay there before, nothing that was known of it counts.
+fn Decisions.owner(mut all: Decisions, country: u64, identity: record.tables.domains.events.EventFeedCountry) -> u64 {
+    if all.place(country) is .Some(at) {
+        if all.owners[at].identity.id != identity.id {
+            all.owners[at].epoch += 1
+            all.owners[at].certified = .None
+            all.owners[at].is_refused = false
+            all.owners[at].power = .None
+            all.owners[at].power_epoch = 0
+        }
+        all.owners[at].identity = identity
+        return at
+    }
+    let at = all.owners.len()
+    all.owners.push(DecisionOwner { country, identity, epoch: 1, certified: .None, is_refused: false, power: .None, power_epoch: 0, held: [] })
+    let _ = all.places.insert(country, at)
+    at
+}
+fn Decisions.certify(mut all: Decisions, country: u64, identity: record.tables.domains.events.EventFeedCountry) {
+    let at = all.owner(country, identity)
+    all.owners[at].certified = .Some(all.revoked)
+    all.owners[at].is_refused = false
+}
+/// False when the country was refused already.
+fn Decisions.refuse(mut all: Decisions, country: u64) -> bool {
+    let .Some(at) = all.place(country) else { return true }
+    all.owners[at].certified = .None
+    let was = all.owners[at].is_refused
+    all.owners[at].is_refused = true
+    !was
+}
+
+/// A decision whose country is known whole, and one whose country isn't.
+fn Decisions.find(all: Decisions, decision: u64) -> Option<DecisionSlot> { all.standing_slot(decision, true) }
+fn Decisions.find_uncertified(all: Decisions, decision: u64) -> Option<DecisionSlot> { all.standing_slot(decision, false) }
+priv fn Decisions.standing_slot(all: Decisions, decision: u64, is_certified: bool) -> Option<DecisionSlot> {
+    if all.world.is_none() || all.is_invalid { return .None }
+    let slot = all.slots.lookup(decision)?
+    let at = all.place(slot.owner)?
+    if all.owners[at].epoch == slot.epoch && (all.owners[at].certified == .Some(all.revoked)) == is_certified { .Some(slot) } else { .None }
+}
+
+/// The decision's number, and whether it is a new one.
+fn Decisions.put(mut all: Decisions, decision: u64, country: u64, identity: record.tables.domains.events.EventFeedCountry, list: u8) -> (DecisionSlot, bool) fails { engine.memory.Refused } {
+    let at = all.owner(country, identity)
+    let epoch = all.owners[at].epoch
+    if all.slots.lookup(decision) is .Some(known) {
+        if known.owner == country && known.epoch == epoch { return (known, false) }
+        all.remove(decision)
+    }
+    let slot = DecisionSlot { id: all.fresh_id()?, owner: country, list, epoch }
+    let _ = all.slots.insert(decision, slot)
+    all.owners[at].held.push(decision)
+    (slot, true)
+}
+fn Decisions.move_to(mut all: Decisions, decision: u64, list: u8) {
+    if all.slots.lookup(decision) is .Some(known) { let _ = all.slots.insert(decision, DecisionSlot { id: known.id, owner: known.owner, list, epoch: known.epoch }) }
+}
+fn Decisions.remove(mut all: Decisions, decision: u64) {
+    let .Some(slot) = all.slots.lookup(decision) else { return }
+    let _ = all.slots.remove(decision)
+    let .Some(at) = all.place(slot.owner) else { return }
+    for i in 0..all.owners[at].held.len() {
+        if all.owners[at].held[i] != decision { continue }
+        let _ = try all.owners[at].held.swap_remove(i)
+        return
+    }
+}
+fn Decisions.clear_owner(mut all: Decisions, country: u64, identity: record.tables.domains.events.EventFeedCountry) {
+    let at = all.owner(country, identity)
+    let held = std.mem.take(mut all.owners[at].held)
+    for decision in held { let _ = all.slots.remove(decision) }
+}
+fn Decisions.fresh_id(mut all: Decisions) -> u32 fails { engine.memory.Refused } {
+    if all.next > std.u32.MAX.to_u64() { return refused(IDS_ARE_OUT)? }
+    all.next += 1
+    (all.next - 1).to_u32()
+}
+/// The game makes the country's decisions anew. Answers whether they were known whole.
+fn Decisions.void(mut all: Decisions, country: u64, identity: record.tables.domains.events.EventFeedCountry) -> bool {
+    let at = all.owner(country, identity)
+    all.owners[at].power = .None
+    all.owners[at].power_epoch = 0
+    all.owners[at].is_refused = false
+    all.owners[at].epoch += 1
+    let was = all.owners[at].certified == .Some(all.revoked)
+    all.owners[at].certified = .None
+    was
+}
+
+fn Decisions.change_power(mut all: Decisions, country: u64, number: u32, before: i64, after: i64) {
+    let .Some(at) = all.place(country) else { return }
+    if all.owners[at].identity.id != number { return }
+    if all.owners[at].power_epoch == all.power_epoch && all.owners[at].power == .Some(before) { all.owners[at].power = .Some(after) }
+    else {
+        all.owners[at].power = .None
+        all.owners[at].power_epoch = 0
+    }
+}
+fn Decisions.power(all: Decisions, country: u64) -> Option<i64> {
+    let at = all.place(country)?
+    if all.owners[at].certified == .Some(all.revoked) && all.owners[at].power_epoch == all.power_epoch { all.owners[at].power } else { .None }
+}
+/// Whether the balance is still known to this moment.
+fn Decisions.has_power(all: Decisions, country: u64) -> bool { if all.place(country) is .Some(at) { all.owners[at].power_epoch == all.power_epoch } else { false } }
+fn Decisions.keep_power(mut all: Decisions, country: u64, power: Option<i64>) {
+    if all.place(country) is .Some(at) {
+        all.owners[at].power = power
+        all.owners[at].power_epoch = all.power_epoch
+    }
+}
+
+/// The events that are to come to a country. `slot` is its place among the countries.
+@derive(Copy)
+struct DelayedSlot { id: u32, object: u64, country: u32 }
+@derive(Copy, Eq)
+struct DelayedOwner { country: u64, id: u32, is_ready: bool, is_refused: bool }
+priv const NO_OWNER: DelayedOwner = DelayedOwner { country: 0, id: 0, is_ready: false, is_refused: false }
+
+struct Delayed {
+    slots: Map<u64, DelayedSlot>
+    owners: Vec<DelayedOwner>
+    world: Option<u64>
+    is_invalid: bool
+    is_revoked: bool
+    next: u64
+}
+fn Delayed.new() -> Delayed { Delayed { slots: Map.new(), owners: [], world: .None, is_invalid: false, is_revoked: false, next: 0 } }
+/// Begins the hour. True when something is to be read anew.
+fn Delayed.reset(mut all: Delayed, world: u64) -> bool {
+    let is_new = all.world != .Some(world)
+    let is_open = is_new || all.is_invalid || all.is_revoked
+    if is_new || all.is_invalid {
+        all.slots.clear()
+        all.owners.clear()
+    } else if all.is_revoked {
+        all.slots.clear()
+        for owner in mut all.owners { if owner.is_ready { owner = NO_OWNER } }
+    }
+    if is_new {
+        all.world = .Some(world)
+        all.next = 1
+    }
+    all.is_invalid = false
+    all.is_revoked = false
+    is_open
+}
+fn Delayed.insert(mut all: Delayed, event: u64, object: u64, country: u32) -> u32 fails { engine.memory.Refused } {
+    if event == 0 { return refused("delayed-event certificate has a null object")? }
+    if all.slots.lookup(event) is .Some(known) {
+        if known.country != country { return refused("delayed-event native owner certificate differs")? }
+        return known.id
+    }
+    if all.next > std.u32.MAX.to_u64() { return refused("delayed-event compact identity exhausted")? }
+    let id = all.next.to_u32()
+    all.next += 1
+    let _ = all.slots.insert(event, DelayedSlot { id, object, country })
+    id
+}
+fn Delayed.owner(all: Delayed, slot: u32) -> DelayedOwner { if slot.to_u64() < all.owners.len() { all.owners[slot] } else { NO_OWNER } }
+fn Delayed.keep(mut all: Delayed, slot: u32, owner: DelayedOwner) {
+    while all.owners.len() <= slot.to_u64() { all.owners.push(NO_OWNER) }
+    all.owners[slot] = owner
+}

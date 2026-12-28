@@ -1,0 +1,46 @@
+/// Texts about what is there at the hour, as the Rust side wrote them down, and the laws for many pairs of countries.
+namespace parity_s2
+
+struct OfHour { country: u32, text: str }
+fn asked_of(lines: str) -> Vec<OfHour> {
+    let all: Vec<OfHour> = []
+    for line in lines.split("\n") {
+        let tab = line.find("\t") catch { std.NotFound {} => continue }
+        all.push(OfHour { country: std.num.parse_u32("${line[..tab]}") ?? 0, text: "${line[tab + 1..]}" })
+    }
+    all
+}
+fn of_hour_told(own: Ask, mut keep: Keep, texts: [OfHour], first: u64, last: u64) -> str {
+    let out = ""
+    for at in first..last {
+        let id = "y$at"
+        if !wanted(own.only, id) { continue }
+        let (country, raw) = (texts[at].country, texts[at].text.clone())
+        let here = own.texts.about(country)
+        let said = ""
+        let marks = told(mut said, try here.expand(mut keep.x, raw))
+        marks.push(told(mut said, try here.expand_in(mut keep.x, raw, graph(.State(own.hour.state(at)), .Country(country), .Country(own.hour.country(at))))))
+        out.push(line(own.only, id, marks, raw, said))
+    }
+    out
+}
+fn laws_told(own: Ask) -> str {
+    let out = ""
+    let .Ok(laws) = own.read.beside.laws else { return "" }
+    let hour = own.hour
+    laws.definitions.for_each { token, law =>
+        let id = "yl$token"
+        if wanted(own.only, id) {
+            let said = ""
+            let marks = ""
+            for at in 0u64..40 {
+                let e = script.triggers.Evaluator.new()
+                let other = hour.country(if at % 2 == 0 { at / 2 } else { at * 5 })
+                let answer: Result<str, content.Refused> = match (try script.texts.rules.law_admitted(own.texts.given, mut e, law, hour.country(at / 2), other)) { .Ok(held) => .Ok("$held"), .Err(why) => .Err(content.Refused { why: why.message.clone() }) }
+                marks.push(told(mut said, answer))
+            }
+            out.push(line(own.only, id, marks, "", said))
+        }
+    }
+    out
+}

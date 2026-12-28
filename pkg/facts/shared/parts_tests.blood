@@ -1,0 +1,54 @@
+namespace facts.shared
+
+test "the number of a part follows from its key alone, and is never that of all of them" {
+    // FNV-1a over 32 bits, with the highest bit set.
+    assert text_part("a") == 0xe40c292c && text_part("") == 0x811c9dc5
+    assert is_text_part(text_part("infantry_equipment")) && text_part("infantry_equipment") != UNSPLIT
+    assert split_line(part_line(300, 7)) == (300u32, 7u32)
+}
+
+test "counts of a total that do not come to it are not shown" {
+    let split = split_counts(.Some(8), [(0, .Some(4)), (2, .Some(1)), (0, .Some(3))], 3, "not counted")
+    let whole: Vec<Option<i64>> = [.Some(7), .Some(0), .Some(1)]
+    assert split.counts == whole && split.why is .None
+    let off = split_counts(.Some(9), [(0, .Some(4)), (2, .Some(1))], 3, "not counted")
+    assert off.why == .Some(NOT_RECONCILED) && off.counts.all({ count => count is .None })
+    // One that is missing says so, and leaves the others.
+    let lacks = split_counts(.Some(8), [(0, .Some(4)), (2, .None)], 3, "not counted")
+    assert lacks.why == .Some("not counted") && lacks.counts[0] == .Some(4) && lacks.counts[2] is .None
+    assert split_counts(.Some(2), [], 1, "not counted").why == .Some(NOT_SPLIT) && split_counts(.Some(0), [], 1, "not counted").why is .None
+    // Without a total there is nothing that they could miss.
+    assert split_counts(.None, [(0, .Some(4))], 1, "not counted").why is .None
+}
+
+test "an area has a line for each side that looks at it" {
+    let .Some(line) = side_line(5, 301, .Enemy) else { assert false; return }
+    assert split_side_line(line) == (5u32, 301u32, .Some(SideMeasure.Enemy)) && side_line(5, 536_870_912, .Main) is .None
+    let (slot, _, measure) = split_side_line(part_line(5, 3_000_000_000))
+    assert slot == 5 && measure is .None
+}
+
+test "classes come in the order of the content, and the app's own last" {
+    let parts: Vec<ClassPart> = [ClassPart { key: ":unnamed", label: "", order: .None }, ClassPart { key: "b", label: "", order: .None }, ClassPart { key: "a", label: "", order: .None }, ClassPart { key: "z", label: "", order: .Some(1) }, ClassPart { key: ":outside", label: "", order: .Some(0) }]
+    sort_class_parts(mut parts)
+    assert [part.key.clone() for part in parts] == ["z", "a", "b", ":outside", ":unnamed"]
+}
+
+test "the lines of parts that are gone end, and two parts of one number are not told" {
+    let out = facts.kit.Points.new(10, 40, .None)
+    let lines = PartLines.new()
+    lines.put(3, .Ok([("a", .Known(5)), ("b", .Known(1))]), mut out)
+    out.hour = 20
+    lines.put(3, .Ok([("b", .Known(2))]), mut out)
+    out.hour = 30
+    lines.put(3, .Err("Nobody knows"), mut out)
+    let why = out.why("Nobody knows")
+    let (a, b, whole) = (out.line(part_line(3, text_part("a"))), out.line(part_line(3, text_part("b"))), out.line(part_line(3, UNSPLIT)))
+    assert out.held_at(a, 10) == .Value(5) && out.held_at(a, 20) == .Absent && out.held_at(b, 20) == .Value(2)
+    assert out.held_at(b, 30) == .Absent && out.held_at(whole, 20) == .Absent && out.held_at(whole, 30) == .Missing(why)
+}
+
+test "a part's key names its owner and what stands above it" {
+    assert PartKey { owner: "GER#1", parent: .Some("air/t5031"), part: .Some("v7") }.spelled() == "GER#1/air/t5031/v7"
+    assert PartKey { owner: "GER#1", parent: .None, part: .None }.spelled() == "GER#1"
+}

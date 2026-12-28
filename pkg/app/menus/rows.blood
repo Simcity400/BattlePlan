@@ -1,0 +1,262 @@
+/// Rows of menus and of settings, headings, questions and status boxes.
+namespace app.menus
+
+// Rows of a menu.
+
+/// `flag` or `icon` stand before the label; without either, their room stays free unless `keeps_room` is off. `hint`: more words behind it, or why it can't be chosen
+/// when `is_off`. `shortcut`: its keys. `is_chosen`: one of several that count, with a hook. `confirm`: asks first; only in a `Surfaces.context_menu`. `is_ruled`: a line
+/// above it, only there too.
+@derive(Eq)
+pub struct Item {
+    pub label: str
+    pub icon: Option<draw.icons.Icon> = .None
+    pub flag: Option<value.Art> = .None
+    pub hint: Option<str> = .None
+    pub shortcut: Option<settings.keys.Chord> = .None
+    pub is_chosen: Option<bool> = .None
+    pub is_danger: bool = false
+    pub is_off: bool = false
+    pub keeps_room: bool = true
+    pub confirm: Option<Confirm> = .None
+    pub is_ruled: bool = false
+}
+/// A question, and the word of the button that says yes: `Confirm { title: "Delete “Army”?", action: "Delete Page" }`.
+@derive(Eq)
+pub struct Confirm { pub title: str, pub action: str }
+
+/// The box of a row of a menu.
+fn Menu.menu_style(m: Menu) -> ui.flex.Style { ui.flex.Style { min_height: .Px(m.kit.menu.row_height), padding: ui.flex.sides(m.kit.menu.pad_x, m.kit.menu.pad_y), ..ui.flex.row(m.kit.menu.gap) } }
+///     acts.on(m.item(KEY.child("rename"), Item { label: "Rename", icon: .Some(.Edit), shortcut: .Some(chord) }), .Rename)
+pub fn Menu.item(mut m: Menu, key: draw.marks.Key, item: Item) -> draw.marks.Key needs { draw.text.Measure } { m.item_as(key, item, .Press) }
+fn Menu.item_as(mut m: Menu, key: draw.marks.Key, item: Item, does: Does) -> draw.marks.Key needs { draw.text.Measure } {
+    let (hint, is_on): (str, bool) = (item.hint.clone() ?? "", item.is_chosen == .Some(true))
+    let why: str = if item.is_off { hint.clone() } else { "" }
+    let availability = draw.controls.Availability.held_if(item.is_off, why)
+    let icon = m.kit.menu.icon
+    let node = m.open_hit(key, .Face(.Row { is_chosen: is_on, is_danger: item.is_danger }), false, !item.is_off, ui.route.Sense.CLICK, m.menu_style())
+    if item.flag is .Some(art) { m.flag(art, m.kit.c.picker_row_flag_width, m.kit.c.picker_row_flag_height) } else if item.icon is .Some(own) { m.icon_as(own, icon, plain(if item.is_danger { m.kit.c.negative_ink } else { m.kit.c.overlay_quiet_ink }), item.is_off) } else if item.keeps_room { let _ = m.put(ui.flex.fixed(icon, icon), blank()) }
+    m.label_as(item.label, draw.controls.row_font(is_on), plain(if item.is_danger { m.kit.c.negative_ink } else { m.kit.c.row_ink }), item.is_off)
+    if !item.is_off && !hint.is_empty() { m.text(hint, .Label, m.kit.c.overlay_quiet_ink) }
+    if !item.is_off { if item.shortcut is .Some(chord) { m.keycaps(chord, .Menu, []) } }
+    if item.is_chosen is .Some(on) { m.check(on) }
+    m.close_hit()
+    let said = ui.spoken.option(item.label, is_on, availability)
+    if !item.is_off { if item.shortcut is .Some(chord) { add_to(mut said.description, chord.text()) } else if !hint.is_empty() { add_to(mut said.description, hint) } }
+    m.done(key, node, does, !item.is_off, said, held_tip(availability), why.is_empty())
+}
+/// A row of which one or some are chosen. `choice_row` for one that is odd or can't be chosen now, and says why.
+pub fn Menu.choice(mut m: Menu, key: draw.marks.Key, label: str, is_chosen: bool) -> draw.marks.Key needs { draw.text.Measure } { m.choice_as(key, label, is_chosen, .None, .Open, .Press) }
+pub fn Menu.choice_row(mut m: Menu, key: draw.marks.Key, label: str, is_chosen: bool, warn: Option<str>, availability: draw.controls.Availability) -> draw.marks.Key needs { draw.text.Measure } { m.choice_as(key, label, is_chosen, warn, availability, .Press) }
+fn Menu.choice_as(mut m: Menu, key: draw.marks.Key, label: str, is_chosen: bool, warn: Option<str>, availability: draw.controls.Availability, does: Does) -> draw.marks.Key {
+    let is_open = availability.is_open()
+    let node = m.open_hit(key, .Face(.Row { is_chosen, is_danger: false }), false, is_open, ui.route.Sense.CLICK, m.menu_style())
+    m.label_as(label, draw.controls.row_font(is_chosen), plain(m.kit.c.row_ink), !is_open)
+    if warn is .Some(_) {
+        let size = m.kit.c.calendar_dot_size
+        m.add(centred(ui.flex.fixed(size, size)), round_dot(m.kit.c.warning_ink, size))
+    }
+    m.check(is_chosen)
+    m.close_hit()
+    let said = ui.spoken.option(label, is_chosen, availability)
+    if warn is .Some(why) {
+        add_to(mut said.description, why)
+        return m.done(key, node, does, is_open, said, .Some(Tip { text: why.clone() }), false)
+    }
+    let tip = held_tip(availability)
+    m.done(key, node, does, is_open, said, tip, tip is .None)
+}
+/// A row with anything in it. `has_check`: a hook at its end when it is chosen.
+pub struct RowState { pub said: window.access.Node, pub is_chosen: bool = false, pub is_danger: bool = false, pub has_check: bool = false, pub availability: draw.controls.Availability = .Open }
+pub fn Menu.menu_row(mut m: Menu, key: draw.marks.Key, state: RowState, style: ui.flex.Style, build: (mut Menu) -> ()) -> draw.marks.Key {
+    let is_open = state.availability.is_open()
+    let node = m.open_hit(key, .Face(.Row { is_chosen: state.is_chosen, is_danger: state.is_danger }), false, is_open, ui.route.Sense.CLICK, style)
+    build(mut m)
+    if state.has_check { m.check(state.is_chosen) }
+    m.close_hit()
+    let tip = held_tip(state.availability)
+    m.done(key, node, .Press, is_open, state.said.clone(), tip, tip is .None)
+}
+
+/// The buttons at the right of a heading, those that are named. Their keys are `heading.export(key)` and so on.
+pub struct Heading { pub title: str = "", pub export: Option<str> = .None, pub add: Option<str> = .None, pub reset: Option<str> = .None, pub delete: Option<str> = .None, pub close: str = "Close" }
+@derive(Copy, Eq)
+pub enum HeadingButton { Export, Add, Reset, Delete, Close }
+/// The key under which a button of the heading `key` is heard.
+pub fn HeadingButton.key(button: HeadingButton, key: draw.marks.Key) -> draw.marks.Key { key.child(match button { .Export => "export", .Add => "add", .Reset => "reset", .Delete => "delete", .Close => "close" }) }
+/// The upper row of a menu. `head`: what stands there instead of the title, such as a field for it.
+pub fn Menu.heading(mut m: Menu, key: draw.marks.Key, heading: Heading) needs { draw.text.Measure } {
+    m.heading_with(key, heading, { mut m =>
+        let padding = ui.flex.Edges { left: m.kit.menu.pad_x, right: 0.0f32, top: 0.0f32, bottom: 0.0f32 }
+        m.boxed(grow(ui.flex.Style { padding, ..ui.flex.row(0.0) }), { mut m => m.label(heading.title, m.kit.c.heading_font, m.kit.c.overlay_ink) })
+    })
+}
+pub fn Menu.heading_with(mut m: Menu, key: draw.marks.Key, heading: Heading, head: (mut Menu) -> ()) needs { draw.text.Measure } {
+    m.boxed(ui.flex.Style { height: .Px(m.kit.menu.heading_height), ..ui.flex.row(m.kit.c.menu_item_gap) }) { mut m =>
+        head(mut m)
+        if heading.add is .Some(label) { let _ = m.icon_button(HeadingButton.Add.key(key), IconButton { icon: .Plus, label: label.clone() }) }
+        if heading.export is .Some(label) { let _ = m.icon_button(HeadingButton.Export.key(key), IconButton { icon: .Upload, label: label.clone() }) }
+        if heading.reset is .Some(label) { let _ = m.icon_button(HeadingButton.Reset.key(key), IconButton { icon: .Undo, label: label.clone() }) }
+        if heading.delete is .Some(label) { let _ = m.icon_button(HeadingButton.Delete.key(key), IconButton { icon: .Trash, label: label.clone(), is_danger: true }) }
+        let _ = m.icon_button(HeadingButton.Close.key(key), IconButton { icon: .Close, label: heading.close.clone() })
+    }
+}
+
+// Rows of settings.
+
+/// How high a row is: that of settings, a lower one, or one of a form such as the export dialog.
+@derive(Copy, Eq)
+pub enum Height { Row, Tight, Form }
+/// `sub`: smaller words below the label. `is_part`: the row belongs to the one above it. `edited`: it holds another value than the default, and what the button that
+/// takes it back says; that is heard under `undo_key` of the row's key. `is_one_line`: the label is cut where there is no room, as it is in every row whose value can be
+/// taken back, whether it was changed or not; else it goes on below.
+pub struct Row { pub label: str, pub sub: Option<str> = .None, pub height: Height = .Row, pub is_part: bool = false, pub edited: Option<str> = .None, pub is_one_line: bool = false }
+pub fn undo_key(key: draw.marks.Key) -> draw.marks.Key { key.child("undo") }
+fn Menu.row_size(m: Menu) -> draw.controls.RowSize { draw.controls.row_size(m.kit.c, m.kit.density) }
+/// Its controls, side by side at the right.
+fn Menu.at_right(mut m: Menu, controls: (mut Menu) -> ()) { m.boxed(ui.flex.Style { justify: .End, ..ui.flex.row(m.kit.c.button_gap) }, { mut m => controls(mut m) }) }
+/// A label on the left and its controls on the right, which go below it when there is no room.
+///
+///     m.setting_row(KEY.child("fog"), Row { label: "Fog Of War", edited: if is_default { .None } else { .Some("Use Default (On)") } }, { mut m => acts.on(m.switch(..), ..) })
+///     acts.on(undo_key(KEY.child("fog")), .Default)
+pub fn Menu.setting_row(mut m: Menu, key: draw.marks.Key, row: Row, controls: (mut Menu) -> ()) needs { draw.text.Measure } {
+    let (role, ink) = m.row_words(row.is_part, row.height)
+    m.row_box(key, m.row_style(row.height)) { mut m =>
+        if row.edited is .Some(_) || row.is_one_line {
+            m.row(m.row_size().gap) { mut m =>
+                m.label_edited(key, row.label, role, ink, row.edited)
+                m.at_right({ mut m => controls(mut m) })
+            }
+        } else { m.labelled_as(row.label, row.sub, role, ink, { mut m => controls(mut m) }) }
+    }
+}
+/// The type and the ink of the label of a row.
+fn Menu.row_words(m: Menu, is_part: bool, height: Height) -> (draw.style.TypeRole, draw.style.ColourRole) {
+    if is_part { return (.Body, m.kit.c.quiet_ink) }
+    (if height is .Form { .Body } else { m.row_size().label }, m.kit.c.overlay_ink)
+}
+/// The same with something before the label, in one line that is never broken.
+pub fn Menu.setting_row_with(mut m: Menu, key: draw.marks.Key, row: Row, lead: (mut Menu) -> (), controls: (mut Menu) -> ()) needs { draw.text.Measure } {
+    let size = m.row_size()
+    let (role, ink) = m.row_words(row.is_part, .Row)
+    m.row_box(key, ui.flex.Style { min_height: .Px(size.height), padding: ui.flex.sides(size.pad_x, 0.0), ..ui.flex.row(size.gap) }) { mut m =>
+        lead(mut m)
+        if row.edited is .Some(_) { m.label_edited(key, row.label, role, ink, row.edited) } else { m.wide_label(row.label, role, ink) }
+        m.at_right({ mut m => controls(mut m) })
+    }
+}
+priv fn Menu.wide_label(mut m: Menu, label: str, role: draw.style.TypeRole, ink: draw.style.ColourRole) needs { draw.text.Measure } {
+    m.boxed(grow(ui.flex.row(0.0)), { mut m => m.label(label, role, ink) })
+}
+/// Only the label and the controls, without the padding and the height of a row, for a page that has its own.
+pub fn Menu.labelled(mut m: Menu, label: str, sub: Option<str>, controls: (mut Menu) -> ()) needs { draw.text.Measure } {
+    let (role, ink) = (m.row_size().label, m.kit.c.overlay_ink)
+    m.labelled_as(label, sub, role, ink, { mut m => controls(mut m) })
+}
+pub fn Menu.labelled_part(mut m: Menu, label: str, controls: (mut Menu) -> ()) needs { draw.text.Measure } {
+    let ink = m.kit.c.quiet_ink
+    m.labelled_as(label, .None, .Body, ink, { mut m => controls(mut m) })
+}
+fn Menu.labelled_as(mut m: Menu, label: str, sub: Option<str>, role: draw.style.TypeRole, ink: draw.style.ColourRole, controls: (mut Menu) -> ()) needs { draw.text.Measure } {
+    m.boxed(ui.flex.Style { wraps: true, gap_y: m.kit.menu.compact_pad, ..ui.flex.row(m.row_size().gap) }) { mut m =>
+        m.boxed(ui.flex.Style { grow: 1.0, shrink: 1.0, ..ui.flex.column(m.kit.c.menu_item_gap) }) { mut m =>
+            m.wrapped(label, role, ink)
+            if sub is .Some(words) { m.wrapped(words, .Label, m.kit.c.overlay_quiet_ink) }
+        }
+        m.boxed(ui.flex.Style { grow: 1.0, shrink: 1.0, min_width: .Px(0.0), justify: .End, ..ui.flex.row(m.kit.c.button_gap) }, { mut m => controls(mut m) })
+    }
+}
+/// The caption of a group, and a label by itself, of a value that may have been changed. `undo_key(key)` as above.
+pub fn Menu.caption_edited(mut m: Menu, key: draw.marks.Key, text: str, edited: Option<str>) needs { draw.text.Measure } {
+    if edited is .None { return m.caption(text) }
+    let padding = ui.flex.Edges { left: m.kit.c.menu_row_pad_x, right: m.kit.c.menu_row_pad_x, top: m.kit.c.menu_separator_pad_y, bottom: m.kit.c.menu_item_gap }
+    let (role, ink) = (m.kit.c.group_font, m.kit.c.group_ink)
+    m.boxed(ui.flex.Style { padding, ..ui.flex.row(0.0) }, { mut m => m.label_edited(key, text, role, ink, edited) })
+}
+pub fn Menu.label_edited(mut m: Menu, key: draw.marks.Key, text: str, role: draw.style.TypeRole, ink: draw.style.ColourRole, edited: Option<str>) needs { draw.text.Measure } {
+    m.boxed(grow(ui.flex.row(m.kit.c.button_gap))) { mut m =>
+        if edited is .Some(_) { m.edited_dot() }
+        m.boxed(ui.flex.Style { min_width: .Px(0.0), shrink: 1.0, ..ui.flex.row(0.0) }, { mut m => m.label(text, role, ink) })
+        if edited is .Some(tip) { let _ = m.icon_button(undo_key(key), IconButton { icon: .Undo, label: tip.clone() }) }
+    }
+}
+/// The box that a row of this height has, for rows of its owner's.
+pub fn Menu.row_style(m: Menu, height: Height) -> ui.flex.Style {
+    let size = m.row_size()
+    let (least, pad): (f32, f32) = match height {
+        .Row => (size.height, size.pad_y)
+        .Tight => (size.tight, size.pad_y.min(m.kit.space(.Xs)))
+        .Form => (m.kit.c.export_row_min_height, m.kit.menu.pad_y)
+    }
+    ui.flex.Style { min_height: .Px(least), padding: ui.flex.sides(size.pad_x, pad), justify: .Middle, ..ui.flex.column(m.kit.menu.compact_pad) }
+}
+
+// Questions and boxes.
+
+/// A question in the place of what asked it. `Heard.Pressed` with `yes_key(key)` or `no_key(key)`. Cancel gets the keyboard.
+pub fn Menu.confirm(mut m: Menu, key: draw.marks.Key, confirm: Confirm) needs { draw.text.Measure } { m.confirm_as(key, confirm, .Press, .Press) }
+fn Menu.confirm_as(mut m: Menu, key: draw.marks.Key, confirm: Confirm, yes: Does, no: Does) needs { draw.text.Measure } {
+    // It has the keyboard as soon as it is there, also when it was opened with the pointer.
+    if m.was(no_key(key)) is .None { m.b.grabs = .Some(no_key(key)) }
+    m.boxed(ui.flex.Style { width: .Px(m.kit.c.confirm_width), ..ui.flex.column(m.kit.menu.compact_pad) }) { mut m =>
+        m.wrapped(confirm.title, .BodyStrong, m.kit.c.overlay_ink)
+        let margin: ui.flex.Edges<ui.flex.Length> = ui.flex.Edges { left: .Px(0.0f32), right: .Px(0.0f32), top: .Px(m.kit.menu.compact_pad), bottom: .Px(0.0f32) }
+        m.boxed(ui.flex.Style { justify: .End, margin, ..ui.flex.row(m.kit.c.popover_gap) }) { mut m =>
+            let _ = m.button_as(no_key(key), Button { label: app.bars.CANCEL.clone(), kind: .Quiet }, no)
+            let _ = m.button_as(yes_key(key), Button { label: confirm.action.clone(), kind: .Danger }, yes)
+        }
+    }
+}
+pub fn yes_key(key: draw.marks.Key) -> draw.marks.Key { key.child("yes") }
+pub fn no_key(key: draw.marks.Key) -> draw.marks.Key { key.child("no") }
+/// What is being done or went wrong, as a row. Its buttons are heard under `ui.controls.action_key(key)`, `ui.controls.toggle_key(key)` for the details and, when it can be sent
+/// away, `dismiss_key(key)`. The title of one whose reason is not in sight is a stop of the keyboard, and has the reason as its tip.
+pub fn Menu.status(mut m: Menu, key: draw.marks.Key, status: ui.controls.Status, can_go: bool) needs { draw.text.Measure } { m.status_as(key, status, can_go, .Press, .Press) }
+fn Menu.status_as(mut m: Menu, key: draw.marks.Key, status: ui.controls.Status, can_go: bool, act: Does, more: Does) needs { draw.text.Measure } {
+    let is_busy = status.tone is .Busy
+    let gap = m.kit.menu.gap
+    let style = ui.flex.Style { padding: ui.flex.sides(m.kit.menu.pad_x, m.kit.menu.pad_y), align: if is_busy { .Middle } else { .Start }, ..ui.flex.row(gap) }
+    m.boxed(style) { mut m =>
+        match status.tone {
+            .Error => m.icon(.Alert, m.kit.menu.icon, m.kit.c.negative_ink)
+            .Warning => m.icon(.Alert, m.kit.menu.icon, m.kit.c.warning_mark)
+            .Busy => m.add(ui.flex.fixed(m.kit.c.menu_icon_size, m.kit.c.menu_icon_size), .Spinner)
+            .Quiet => {}
+        }
+        m.boxed(grow(ui.flex.column(m.kit.c.menu_item_gap))) { mut m =>
+            let title = key.child("title")
+            let node = m.open_hit(title, .Face(.Bare), false, true, ui.route.Sense { stops: status.reason is .Some(_) }, ui.flex.Style { align: .Baseline, ..ui.flex.row(gap) })
+            m.label_as(status.title, .BodyStrong, plain(m.kit.c.overlay_ink), false)
+            if status.quantity is .Some(quantity) { m.text(quantity, .Label, m.kit.c.overlay_quiet_ink) }
+            m.close_hit()
+            let said = ui.spoken.words(status.role(), status.spoken())
+            let tip: Option<Tip> = .None
+            if status.reason is .Some(reason) {
+                said.description = reason.clone()
+                if !(status.tone is .Error) { tip = .Some(Tip { text: reason.clone(), with_keys: true }) }
+            }
+            let _ = m.done(title, node, .Nothing, true, said, tip, false)
+            if status.tone is .Error { if status.reason is .Some(reason) { m.wrapped(reason, .Label, m.kit.c.overlay_quiet_ink) } }
+            if status.action is .Some(_) || status.details is .Some(_) {
+                m.boxed(ui.flex.Style { align_self: .Some(.Start), ..ui.flex.row(m.kit.c.button_gap) }) { mut m =>
+                    if status.action is .Some(action) { let _ = m.button_as(ui.controls.action_key(key), Button { label: action.clone() }, act) }
+                    if status.details is .Some(_) { let _ = m.button_as(ui.controls.toggle_key(key), Button { label: "Details", kind: .Quiet }, more) }
+                }
+            }
+        }
+        if can_go { let _ = m.icon_button(dismiss_key(key), IconButton { icon: .Close, label: app.bars.DISMISS.clone() }) }
+    }
+}
+pub fn dismiss_key(key: draw.marks.Key) -> draw.marks.Key { key.child("dismiss") }
+/// A coloured box with a warning or an error, and perhaps a button, heard under `ui.controls.action_key(key)`.
+pub fn Menu.warning(mut m: Menu, key: draw.marks.Key, text: str, is_error: bool, action: Option<str>) needs { draw.text.Measure } {
+    let (band, ink) = if is_error { (m.kit.c.error_band, m.kit.c.error_ink) } else { (m.kit.c.notice_band, m.kit.c.notice_ink) }
+    let plate: Mark = .Plate(Plate { fill: .Some(Tint { role: band, opacity: m.kit.c.notice_opacity }), radius: m.kit.tokens.radius.get(m.kit.c.control_radius) })
+    let style = ui.flex.Style { padding: ui.flex.sides(m.kit.c.notice_pad_x, m.kit.c.notice_pad_y), align: .Start, ..ui.flex.row(m.kit.c.notice_gap) }
+    m.marked(style, plate) { mut m =>
+        m.icon(.Alert, m.kit.menu.icon, ink)
+        m.boxed(grow(ui.flex.column(m.kit.menu.compact_pad))) { mut m =>
+            m.said(text, .Body, ink, .Alert)
+            if action is .Some(label) { m.boxed(ui.flex.Style { align_self: .Some(.Start), ..ui.flex.row(0.0) }, { mut m => { let _ = m.button(ui.controls.action_key(key), Button { label: label.clone() }) } }) }
+        }
+    }
+}

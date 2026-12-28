@@ -1,0 +1,91 @@
+namespace parity_g4
+
+/// The battles of each hour, what is heard of them, and the songs' chances out of what the Rust app's scripts said.
+fn hours(lines: Vec<str>, heard: media.sound.Heard, path: str, mut out: std.bytes.Bytes) needs { content.Reading, record.file.Reading, std.tasks.Tasks, std.sys.Stdio } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let recording = record.file.Recording.open(path, mut unpacker) catch { _ => fail Failed { why: "cannot open $path" } }
+    defer recording.close()
+    let kept = record.hour.Kept.nothing()
+    let cues: view media.sound.Cues = heard.cues
+    let reads: Vec<record.derive.Reads> = []
+    for read in media.sound.BATTLE_READS { reads.push(read.clone()) }
+    if cues.has_battle_layers() { for read in media.sound.BATTLE_LAYER_READS { reads.push(read.clone()) } }
+    let battles: Option<media.sound.Battles> = .None
+    let effects = cues.battle_effects()
+    let counts: [u64; 4] = [0, 0, 0, 0]
+    let at: u64 = 0
+    while at < lines.len() {
+        let line = lines[at].clone()
+        at += 1
+        let words = Words.of(line)
+        match words.text()? {
+            "none" => put_line(mut out, line)
+            "hour" => {
+                let run = words.whole()?.to_u32()
+                let hour = words.whole()?.to_i32()
+                put_line(mut out, line)
+                let (frame, _) = record.derive.read_frame(recording, kept, reads, record.file.RunHour { run, hour })
+                battles = media.sound.read_battles(frame, cues) catch { refused => fail Failed { why: refused.why.clone() } }
+                counts[0] += 1
+                if battles is .Some(own) {
+                    counts[1] += own.rows.len()
+                    for row in 0..own.rows.len() { put_battle(mut out, own, cues.kinds(), row) }
+                    for refusal in own.refusals { put_line(mut out, "refusal $refusal") }
+                }
+            }
+            "from" => {
+                let place = words.place()?
+                let own: Vec<(u64, media.sound.Maker, [f32; 3])> = []
+                if battles is .Some(all) { all.heard(cues, place, { effect, maker, position => own.push((effect, maker, position)) }) }
+                let keys: Vec<media.sound.Maker> = []
+                let count = own.len()
+                counts[2] += count
+                put_line(mut out, "from ${hex(place[0].to_bits().to_u64(), 8)} ${hex(place[1].to_bits().to_u64(), 8)} ${hex(place[2].to_bits().to_u64(), 8)} heard $count")
+                for (effect, maker, position) in own {
+                    let key = keys.find_index({ known => known == maker }) ?? keys.len()
+                    if key == keys.len() { keys.push(maker) }
+                    put_line(mut out, "emitter $key ${effects[effect]} ${hex(position[0].to_bits().to_u64(), 8)} ${hex(position[1].to_bits().to_u64(), 8)} ${hex(position[2].to_bits().to_u64(), 8)} Combat true")
+                }
+            }
+            "songs" => {
+                let country = words.text()?
+                let values: Vec<Option<f64>> = []
+                while words.at < line.len() {
+                    let word = words.text()?
+                    values.push(if word == "-" { .None } else { let own = Words.of(word); .Some(std.f64.from_bits(own.bits()?)) })
+                }
+                // What the scripts could not answer, in the order of the songs.
+                let unknown: Vec<str> = []
+                while at < lines.len() && lines[at].starts_with("unknown song ") {
+                    let why = lines[at]
+                    let cut = why.find_from(": ", 0) ?? 0
+                    unknown.push("${why[cut + 2..]}")
+                    at += 1
+                }
+                let next: u64 = 0
+                let chances = cues.chances({ song, _ =>
+                    if song < values.len() && values[song] is .Some(value) { Result<i64, str>.Ok((value * 100000.0).round().to_i64()) } else {
+                        next += 1
+                        Result<i64, str>.Err(if next <= unknown.len() { unknown[next - 1].clone() } else { "nobody said why" })
+                    }
+                })
+                let text = "songs $country"
+                for weight in chances.weights { text.push(if weight is .Some(weight) { " ${hex(weight.to_bits(), 16)}" } else { " -" }) }
+                put_line(mut out, text)
+                for refusal in chances.refusals { put_line(mut out, "unknown ${refusal.replace("\n", "\\n")}") }
+                counts[3] += 1
+            }
+            // Answers: ours stand behind the hour already.
+            _ => {}
+        }
+    }
+    std.sys.Stdio.eprintln("${counts[0]} hours, ${counts[1]} battles, ${counts[2]} emitters, ${counts[3]} lists of songs")
+}
+
+fn put_battle(mut out: std.bytes.Bytes, battles: media.sound.Battles, kinds: u64, at: u64) {
+    let row = battles.rows[at]
+    let text = "battle ${hex(row.key, 16)} ${hex(row.center[0].to_bits().to_u64(), 8)} ${hex(row.center[1].to_bits().to_u64(), 8)} ${hex(row.radius.to_bits().to_u64(), 8)} ${row.divisions}"
+    for kind in 0..kinds { text.push(" ${battles.counts[at * kinds + kind]}") }
+    put_line(mut out, text)
+}

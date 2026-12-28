@@ -1,0 +1,25 @@
+{
+ "about": "The battle window at the first hour, in the middle, an hour later and at the end, with the ships that sank until then below it",
+ "stack": "vanilla",
+ "steps": [
+  ["app", "show", "simulator", "--timeout", "900"],
+  ["app", "click", "New Battle"],
+  {"click": "Choose A Fleet: No Fleet"},
+  ["app", "click", "Search Countries"],
+  ["app", "type", "Italy"],
+  ["app", "click", "Italy", "--role", "button", "--timeout", "900"],
+  ["app", "click", "Choose A Fleet: No Fleet"],
+  ["app", "click", "Search Countries"],
+  ["app", "type", "France"],
+  ["app", "click", "France", "--role", "button", "--timeout", "900"],
+  {"keep": "first-hour"},
+  ["app", "click", "Hour Of The Battle"],
+  {"keep": "middle"},
+  ["app", "key", "ArrowRight"],
+  {"keep": "next-hour"},
+  ["app", "key", "End"],
+  {"keep": "last-hour"},
+  ["app", "key", "Home"],
+  {"keep": "first-hour-again"}
+ ]
+}

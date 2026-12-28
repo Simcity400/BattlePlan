@@ -1,0 +1,318 @@
+/// The rules of the menus of widgets, and the settings of one as the export dialog has them, pressed and heard.
+namespace app.menus.widgets
+
+// Rules without a menu.
+
+test "the range shows its gap dates together or gives every date in the reason" {
+    let short = gap_note(["First", "Second"], 2)
+    assert short.title == "${value.missing.RECORDING_GAP} · First, Second" && short.reason.is_none()
+    let long = gap_note(["First", "Second", "Third"], 2)
+    assert long.title == value.missing.RECORDING_GAP && long.quantity == .Some("3")
+    assert long.reason == .Some("First, Second, Third")
+}
+
+test "a number that is typed counts only between its ends, and an empty field takes it away" {
+    assert typed_number(" 12 ", 0, 20) == .Some(.Some(12)) && typed_number("", 0, 20) == .Some(.None)
+    assert typed_number("21", 0, 20) is .None && typed_number("-1", 0, 20) is .None && typed_number("many", 0, 20) is .None
+}
+test "a name of spaces is none, and a text is cut by its letters" {
+    assert given_name("  ") is .None && given_name(" Army ") == .Some("Army")
+    assert cut_to("Öäü", 2) == "Öä" && cut_to("ab", 5) == "ab"
+}
+test "a second press on a row takes it away again" {
+    assert toggled(["a", "b"], "c") == ["a", "b", "c"] && toggled(["a", "b"], "a") == ["b"] && without(["a", "b"], "c") == ["a", "b"]
+}
+test "a row lands in the gap that its line showed" {
+    let rows = [draw.marks.Rect.of(0.0, 0.0, 10.0, 20.0), draw.marks.Rect.of(0.0, 20.0, 10.0, 40.0), draw.marks.Rect.of(0.0, 40.0, 10.0, 60.0)]
+    assert gap_under(rows, -5.0) == 0 && gap_under(rows, 11.0) == 1 && gap_under(rows, 99.0) == 3
+    // Its own place counts as one of the gaps, before it and behind it.
+    assert dropped_at(1, 1) == 1 && dropped_at(2, 1) == 1 && dropped_at(3, 1) == 2 && dropped_at(0, 1) == 0
+}
+test "a stretch goes on from the moment that was held" {
+    let whole = settings.pages.Hours { from: 10, to: 90 }
+    assert carried_range(.Follow, 10, 90) == whole && carried_range(.Pin(50), 10, 90) == settings.pages.Hours { from: 10, to: 50 } && carried_range(.Pin(95), 10, 90) == whole
+    assert carried_range(.Range(settings.pages.Hours { from: 1, to: 2 }), 10, 90) == settings.pages.Hours { from: 1, to: 2 }
+}
+test "only one group of options is unfolded in a widget" {
+    let w = WidgetMenus.new()
+    let (one, other) = (settings.pages.PlacementId { number: 1 }, settings.pages.PlacementId { number: 2 })
+    w.unfold(one, COLUMNS)
+    w.unfold(other, MEASURES)
+    w.unfold(one, MEASURES)
+    assert w.groups.len() == 2 && w.groups[0] == (other, MEASURES) && w.groups[1] == (one, MEASURES)
+    w.unfold(one, MEASURES)
+    assert w.groups.len() == 1
+}
+
+// What the views offer.
+
+test "no option stands in two menus" {
+    let kinds = dash.kinds.Kinds.new()
+    let catalogue = kinds.built()
+    for entry in catalogue.views {
+        for option in entry.options {
+            let in_settings = is_in_settings(kinds, entry.view, option)
+            if option.kind is .Country | .Countries { assert !in_settings && dash.page.is_of_countries(kinds, entry.view, option) }
+            if dash.page.is_in_header(kinds, entry.view, option.name) { assert !in_settings && !dash.page.is_of_countries(kinds, entry.view, option) }
+        }
+    }
+}
+test "rows are wanted for the menu that lists them, and for nothing else" {
+    let kinds = dash.kinds.Kinds.new()
+    let catalogue = kinds.built()
+    for entry in catalogue.views {
+        let .Some(placement) = catalogue.placement(entry.view, settings.pages.PlacementId { number: 1 }, .None) else { continue }
+        let headed = wanted_lists(kinds, catalogue, placement, .Measure)
+        if kinds.measure(entry.view) is .None && kinds.header_rows(entry.view) is .Some(rows) { assert headed == [rows.option] } else { assert headed.is_empty() }
+        assert wanted_lists(kinds, catalogue, placement, .Time).is_empty() && wanted_lists(kinds, catalogue, placement, .View).is_empty()
+        assert !wants_factions(kinds, catalogue, placement, .Settings)
+        let all = wanted_by_tile(kinds, catalogue, placement)
+        for name in headed { assert all.contains(name) }
+    }
+}
+test "the views of a stack stand first in the menu, in their order" {
+    let kinds = dash.kinds.Kinds.new()
+    let kin = kinds.kin("army-size")
+    assert kin.len() > 2
+    let (first, last) = (kinds.sheet(kin[0]).view.clone(), kinds.sheet(kin[kin.len() - 1]).view.clone())
+    let .Some(placement) = kinds.built().placement(kinds.view_ref(kin[0]), settings.pages.PlacementId { number: 1 }, .None) else { assert false; return }
+    let facts = dash.page.WidgetFacts {}
+    let of = Of { key: draw.marks.Key.of("test"), id: placement.id, placement, facts, lists: .None }
+    let rows = view_rows(of, kinds)
+    assert rows.len() == kin.len() && rows[0].at == kin[0] && rows[0].rank == .Some(0) && rows[1].rank is .None
+    placement.stack = [settings.pages.Stacked { view: last, weight: 1000 }, settings.pages.Stacked { view: first, weight: 1000 }]
+    let stacked = Of { key: draw.marks.Key.of("test"), id: placement.id, placement, facts, lists: .None }
+    let both = view_rows(stacked, kinds)
+    assert both[0].at == kin[kin.len() - 1] && both[1].at == kin[0] && both[2].rank is .None
+}
+
+test "an empty field changes nothing in a widget that never held its number or its text" {
+    let kinds = dash.kinds.Kinds.new()
+    let .Some(placement) = kinds.built().placement(kinds.view_ref(kinds.kin("army-size")[0]), settings.pages.PlacementId { number: 1 }, .None) else { assert false; return }
+    let facts = dash.page.WidgetFacts {}
+    let of = Of { key: draw.marks.Key.of("test"), id: placement.id, placement, facts, lists: .None }
+    let deeds: Vec<Deed> = []
+    take_value(of, "of a newer version", .Number(.None), mut deeds)
+    take_value(of, "of a newer version", .Text(""), mut deeds)
+    assert deeds.is_empty()
+    take_value(of, "of a newer version", .Number(.Some(3)), mut deeds)
+    assert deeds.len() == 1
+}
+
+// The rows of a widget in the export dialog.
+
+/// Every letter is as wide as half its size.
+priv layer Ruled: draw.text.Measure {
+    fn shape(words: str, style: glyph.TypeStyle, max_width: Option<f32>) -> draw.text.Line { draw.text.Line {} }
+    fn width(words: str, style: glyph.TypeStyle) -> f32 { words.char_count().to_f32() * style.size * 0.5 }
+    fn widest(words: [str], style: glyph.TypeStyle) -> f32 { 0.0 }
+}
+priv const WINDOW: draw.marks.Rect = draw.marks.Rect { x0: 0.0f32, y0: 0.0f32, x1: 1200.0f32, y1: 1600.0f32 }
+priv const DIALOG: str = "test dialog"
+priv struct Stage { s: app.menus.Surfaces, router: ui.route.Router, menus: WidgetMenus, now: f64 }
+/// One turn of the dialog in which this happens. Answers what is to be changed about the widget.
+priv fn Stage.turn(mut stage: Stage, look: app.bars.Look, given: Given, placement: settings.pages.Placement, move event: window.input.Event) -> Vec<settings.pages.Change> needs { draw.text.Measure, sys.maths.C, sys.maths.C64 } {
+    let (layers, told, wishes): (Vec<ui.route.Layer>, Vec<ui.route.Told>, Vec<app.bars.Wish>) = ([], [], [])
+    let (dialog, tile) = (draw.marks.Key.of(DIALOG), Tile { placement, hour: 60_000_000, lists: given.lists })
+    stage.now += 0.1
+    stage.s.put_layers(.Over, mut layers)
+    stage.router.turn(layers, [move event], stage.now, mut told)
+    stage.s.hear(told, layers, mut stage.router, stage.now)
+    let heard = stage.s.heard(dialog)
+    let changes = stage.menus.hear_tile(mut stage.s, dialog, heard, tile, given, mut wishes)
+    stage.s.begin(look, WINDOW, stage.now, 1.0)
+    let stamp = draw.marks.Stamp { bits: stage.menus.tile_stamp(tile, given) }
+    let menus = std.mem.replace(mut stage.menus, WidgetMenus.new())
+    stage.s.dialog(dialog, app.menus.Dialog { label: "Export", width: 500.0 }, stamp, { mut m => menus.rows(mut m, tile, given) })
+    menus.show_tile(mut stage.s, dialog, tile, given)
+    stage.menus = menus
+    stage.s.finish(layers, mut stage.router, mut told)
+    changes
+}
+/// Presses a control and lets it go. Answers what came of both.
+priv fn Stage.press(mut stage: Stage, look: app.bars.Look, given: Given, placement: settings.pages.Placement, surface: draw.marks.Key, control: draw.marks.Key) -> Vec<settings.pages.Change> needs { draw.text.Measure, sys.maths.C, sys.maths.C64 } {
+    let .Some(rect) = stage.s.place_of(surface, control) else { assert false; return [] }
+    let at = window.input.Point { x: rect.centre().x, y: rect.centre().y }
+    let out: Vec<settings.pages.Change> = []
+    for pressed in [true, false] { for change in move stage.turn(look, given, placement, .Button { at, button: .Primary, pressed, mods: window.input.Mods {} }) { out.push(change) } }
+    out
+}
+priv fn started(catalogue: settings.pages.Catalogue) -> settings.app.App {
+    let (app, _) = settings.app.App.new(settings.app.Start {
+        catalogue: catalogue.clone(), pages: .Missing, settings: .Missing, notes: .Missing, simulator: .Missing, updates_off: .None, content_ready: true, launch: .None, session: settings.choices.Folders.none(),
+        set_aside: settings.choices.Folders.none(), paths: .Windows, grid: settings.pages.GridMetrics { row: 24.0f32, gap: 12.0f32, least: 260.0f32 }, channel: .None,
+    })
+    app
+}
+test "a widget of the export dialog is changed by its rows and by the menus that they open" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        let design = draw.style.Design.built_in()
+        let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE)
+        let styles = tokens.styles(design)
+        let drawings = draw.icons.Drawings.new()
+        let look = app.bars.Look { design, tokens, styles, cx: widget.core.Cx { tokens, styles, drawings }, scale: 1.0, tier: draw.style.GlassTier.Flat }
+        let kinds = dash.kinds.Kinds.new()
+        let catalogue = kinds.built()
+        let state = started(catalogue)
+        let page = dash.page.Page.new()
+        let countries = [dash.countries.Country { tag: "GER", slot: 1, name: .Some("German Reich") }, dash.countries.Country { tag: "FRA", slot: 2, name: .Some("France") }]
+        let given = Given { app: state, kinds, page, chooser: Chooser { countries, shown: .Some("GER") } }
+        let .Some(placement) = catalogue.placement(settings.pages.ViewRef { kind: "army-size", view: "race" }, settings.pages.PlacementId { number: 7 }, .None) else { assert false; return }
+        let stage = Stage { s: app.menus.Surfaces.new(), router: ui.route.Router.new(), menus: WidgetMenus.new(), now: 0.0 }
+        let _ = stage.turn(look, given, placement, .Left)
+        let (dialog, root) = (draw.marks.Key.of(DIALOG), draw.marks.Key.of(("export tile", 7u32)))
+
+        // A switch in a row.
+        let row = option_key(root, views.shared.HIGHLIGHT)
+        assert stage.press(look, given, placement, dialog, row.child("control")) == [set_option(views.shared.HIGHLIGHT, .Toggle(false))]
+        assert stage.s.place_of(dialog, app.menus.undo_key(row)) is .None
+        placement.options.insert(views.shared.HIGHLIGHT.clone(), .Toggle(false))
+        // What `App.step` would have done to the stamp of the dialog.
+        stage.menus.revision += 1
+        let _ = stage.turn(look, given, placement, .Left)
+        assert stage.press(look, given, placement, dialog, app.menus.undo_key(row)) == [set_option(views.shared.HIGHLIGHT, .Toggle(true))]
+
+        // The menu of countries opens from its row, and all of them are asked for in it.
+        let what: SubOf = .Offer(.Countries)
+        assert stage.press(look, given, placement, dialog, what.button(root)).is_empty()
+        let _ = stage.turn(look, given, placement, .Left)
+        let menu = what.key(root)
+        assert stage.s.is_open(menu)
+        let all = menu.child("top countries").child("control").child(kinds.top_choices(placement.view).len())
+        assert stage.press(look, given, placement, menu, all) == [set_option(views.shared.TOP, .Count(.None))]
+        // The human players instead of the first few.
+        let _ = stage.press(look, given, placement, menu, menu.child("choose by").child(2u64))
+        let _ = stage.turn(look, given, placement, .Left)
+        assert stage.press(look, given, placement, menu, menu.child("country groups").child(0u64)) == [settings.pages.Change.Countries(.Group(.Humans))]
+
+        // The keyboard came to a widget of the page below: its reading is not shown, and nothing keeps the window awake for it.
+        stage.menus.arrived(placement.id, stage.now)
+        stage.menus.tips(mut stage.s, given, .None, false, false, stage.now, { _, tag => tag.clone() })
+        assert stage.menus.next_turn() is .None
+    }
+}
+
+test "a choice removed from the list shows its saved identifier" {
+    let choice = Choosing { names: ["current"], labels: ["Current View"], idle: [], current: .None, saved: "old_view" }
+    assert choice.shown() == "old_view"
+    choice.current = .Some(0)
+    assert choice.shown() == "Current View"
+}
+
+test "the picker of factions shows the leader's flag and rebuilds when flag art arrives" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        let design = draw.style.Design.built_in()
+        let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE)
+        let styles = tokens.styles(design)
+        let drawings = draw.icons.Drawings.new()
+        let look = app.bars.Look { design, tokens, styles, cx: widget.core.Cx { tokens, styles, drawings }, scale: 1.0, tier: draw.style.GlassTier.Flat }
+        let kinds = dash.kinds.Kinds.new()
+        let catalogue = kinds.built()
+        let state = started(catalogue)
+        let page = dash.page.Page.new()
+        let bare = [dash.countries.Country { tag: "GER", slot: 1, name: .Some("German Reich"), art: .None }]
+        let flagged = [dash.countries.Country { tag: "GER", slot: 1, name: .Some("German Reich"), art: .Some("flag/1/GER") }]
+        let (d0, d1) = (draw.marks.Digest.new(), draw.marks.Digest.new())
+        feed_chooser(Chooser { countries: bare, shown: .Some("GER") }, mut d0)
+        feed_chooser(Chooser { countries: flagged, shown: .Some("GER") }, mut d1)
+        assert d0.finish() != d1.finish()
+        assert flag_of(Chooser { countries: flagged, shown: .Some("GER") }, "GER") == .Some(app.menus.flag_art(.Some("flag/1/GER"), "GER"))
+        assert flag_of(Chooser { countries: flagged, shown: .Some("GER") }, "FRA") is .None
+        let factions: Vec<dash.groups.Faction> = [dash.groups.Faction { id: "77", name: "Axis", leader: .Some("GER") }, dash.groups.Faction { id: "88", name: "Allies", leader: .None }]
+        let .Some(placement) = catalogue.placement(settings.pages.ViewRef { kind: "army-size", view: "race" }, settings.pages.PlacementId { number: 8 }, .None) else { assert false; return }
+        let lists = Lists { placement: placement.id, hour: 60_000_000, version: 1, factions: .Some(.Ok(factions)) }
+        let given = Given { app: state, kinds, page, chooser: Chooser { countries: flagged, shown: .Some("GER") }, lists: .Some(lists) }
+        let stage = Stage { s: app.menus.Surfaces.new(), router: ui.route.Router.new(), menus: WidgetMenus.new(), now: 0.0 }
+        let _ = stage.turn(look, given, placement, .Left)
+        let (dialog, root) = (draw.marks.Key.of(DIALOG), draw.marks.Key.of(("export tile", 8u32)))
+        let what: SubOf = .Offer(.Countries)
+        let _ = stage.press(look, given, placement, dialog, what.button(root))
+        let _ = stage.turn(look, given, placement, .Left)
+        let menu = what.key(root)
+        let _ = stage.press(look, given, placement, menu, menu.child("choose by").child(2u64))
+        let _ = stage.turn(look, given, placement, .Left)
+        assert stage.press(look, given, placement, menu, menu.child("country groups").child(1u64)) == [settings.pages.Change.Countries(.Group(.Faction("77")))]
+    }
+}
+
+/// One turn of the dialog driven by a screen-reader action or input event, updating `spoken`.
+priv fn Stage.ask_reader(mut stage: Stage, mut spoken: ui.spoken.Page, look: app.bars.Look, given: Given, placement: settings.pages.Placement, ask: Option<(draw.marks.Key, window.access.Action)>, move event: window.input.Event) -> Option<window.access.Tree> needs { draw.text.Measure, sys.maths.C, sys.maths.C64 } {
+    let (layers, told, wishes): (Vec<ui.route.Layer>, Vec<ui.route.Told>, Vec<app.bars.Wish>) = ([], [], [])
+    let (dialog, tile) = (draw.marks.Key.of(DIALOG), Tile { placement, hour: 60_000_000 })
+    stage.now += 0.1
+    stage.s.put_layers(.Over, mut layers)
+    if ask is .Some((control, action)) {
+        let .Some(id) = spoken.node_of(control) else { assert false; return .None }
+        assert stage.router.asked(layers, control, action, mut told, spoken.expanded(id))
+    } else {
+        stage.router.turn(layers, [move event], stage.now, mut told)
+    }
+    stage.s.hear(told, layers, mut stage.router, stage.now)
+    let heard = stage.s.heard(dialog)
+    let _ = stage.menus.hear_tile(mut stage.s, dialog, heard, tile, given, mut wishes)
+    stage.s.begin(look, WINDOW, stage.now, 1.0)
+    let stamp = draw.marks.Stamp { bits: stage.menus.tile_stamp(tile, given) }
+    let menus = std.mem.replace(mut stage.menus, WidgetMenus.new())
+    stage.s.dialog(dialog, app.menus.Dialog { label: "Export", width: 500.0 }, stamp, { mut m => menus.rows(mut m, tile, given) })
+    menus.show_tile(mut stage.s, dialog, tile, given)
+    stage.menus = menus
+    stage.s.finish(layers, mut stage.router, mut told)
+    spoken.begin("BattlePlan", WINDOW.width(), WINDOW.height(), 1.0)
+    stage.s.say(mut spoken, stage.router)
+    spoken.finish(stage.router.focused)
+}
+priv fn spoken_state(spoken: ui.spoken.Page, control: draw.marks.Key) -> Option<bool> {
+    let .Some(id) = spoken.node_of(control) else { return .None }
+    spoken.expanded(id)
+}
+test "a widget menu trigger and option group disclosure tell their open state and obey Expand and Collapse in both states" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        let design = draw.style.Design.built_in()
+        let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE)
+        let styles = tokens.styles(design)
+        let drawings = draw.icons.Drawings.new()
+        let look = app.bars.Look { design, tokens, styles, cx: widget.core.Cx { tokens, styles, drawings }, scale: 1.0, tier: draw.style.GlassTier.Flat }
+        let kinds = dash.kinds.Kinds.new()
+        let catalogue = kinds.built()
+        let state = started(catalogue)
+        let page = dash.page.Page.new()
+        let countries = [dash.countries.Country { tag: "GER", slot: 1, name: .Some("German Reich") }]
+        let given = Given { app: state, kinds, page, chooser: Chooser { countries, shown: .Some("GER") } }
+        let .Some(placement) = catalogue.placement(settings.pages.ViewRef { kind: "scoreboard", view: "default" }, settings.pages.PlacementId { number: 9 }, .None) else { assert false; return }
+        let (stage, spoken) = (Stage { s: app.menus.Surfaces.new(), router: ui.route.Router.new(), menus: WidgetMenus.new(), now: 0.0 }, ui.spoken.Page.new())
+        let _ = stage.ask_reader(mut spoken, look, given, placement, .None, .Left)
+        let root = draw.marks.Key.of(("export tile", 9u32))
+
+        // Sub-menu trigger (Offer Countries): closed -> Collapse no-op -> Expand opens -> Expand no-op -> Collapse closes -> Escape closes on same turn.
+        let what: SubOf = .Offer(.Countries)
+        let button = what.button(root)
+        let sub = what.key(root)
+        assert spoken_state(spoken, button) == .Some(false) && !stage.s.is_open(sub)
+        let _ = stage.ask_reader(mut spoken, look, given, placement, .Some((button, .Collapse)), .Left)
+        assert spoken_state(spoken, button) == .Some(false) && !stage.s.is_open(sub)
+        assert stage.ask_reader(mut spoken, look, given, placement, .Some((button, .Expand)), .Left).is_some()
+        assert spoken_state(spoken, button) == .Some(true) && stage.s.is_open(sub)
+        let _ = stage.ask_reader(mut spoken, look, given, placement, .Some((button, .Expand)), .Left)
+        assert spoken_state(spoken, button) == .Some(true) && stage.s.is_open(sub)
+        assert stage.ask_reader(mut spoken, look, given, placement, .Some((button, .Collapse)), .Left).is_some()
+        assert spoken_state(spoken, button) == .Some(false) && !stage.s.is_open(sub)
+        // Re-open then close with Escape: spoken state updates to collapsed on that same turn.
+        let _ = stage.ask_reader(mut spoken, look, given, placement, .Some((button, .Expand)), .Left)
+        assert spoken_state(spoken, button) == .Some(true) && stage.s.is_open(sub)
+        let esc = window.input.Event.Key { key: .Escape, physical: .None, pad: false, pressed: true, repeat: false, mods: window.input.Mods {} }
+        let _ = stage.ask_reader(mut spoken, look, given, placement, .None, esc)
+        assert spoken_state(spoken, button) == .Some(false) && !stage.s.is_open(sub)
+
+        // Option-group disclosure (Measures): same round trip in both states.
+        let group = group_key(root, MEASURES)
+        assert spoken_state(spoken, group) == .Some(false)
+        let _ = stage.ask_reader(mut spoken, look, given, placement, .Some((group, .Collapse)), .Left)
+        assert spoken_state(spoken, group) == .Some(false)
+        assert stage.ask_reader(mut spoken, look, given, placement, .Some((group, .Expand)), .Left).is_some()
+        assert spoken_state(spoken, group) == .Some(true)
+        let _ = stage.ask_reader(mut spoken, look, given, placement, .Some((group, .Expand)), .Left)
+        assert spoken_state(spoken, group) == .Some(true)
+        assert stage.ask_reader(mut spoken, look, given, placement, .Some((group, .Collapse)), .Left).is_some()
+        assert spoken_state(spoken, group) == .Some(false)
+    }
+}

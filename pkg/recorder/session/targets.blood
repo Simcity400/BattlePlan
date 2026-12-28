@@ -1,0 +1,41 @@
+/// Which folder a campaign is recorded into.
+namespace recorder.session
+
+/// The first name of the form `CAMPAIGN (2)` that is free below `root`.
+pub fn new_folder_name(root: str, campaign: str) -> str needs { std.sys.Fs } {
+    let number: u64 = 2
+    loop {
+        let name = "$campaign ($number)"
+        if !is_there(path_in(root, name)) { return name }
+        number += 1
+    }
+}
+
+@derive(Eq)
+pub struct GoesOn {
+    pub folder: str
+    /// A new folder was chosen and written into the settings.
+    pub new_file: bool
+}
+/// Where a campaign goes on whose recording in `refused_in` can't be continued: in a new folder, or in the one that the settings at `settings`
+/// name by now if that is another. Changes the settings under their lock.
+///
+///     let goes_on = recorder.session.goes_on_in(exit, settings_path, root, refused.folder, refused.campaign)?
+pub fn goes_on_in(exit: record.settings.Exit, settings: str, root: str, refused_in: str, campaign: str) -> GoesOn needs { Files, std.sys.Stdio } fails { publish.Failed } {
+    let goes_on = GoesOn { folder: refused_in.clone(), new_file: false }
+    let applied = record.settings.update_settings(exit, settings, { mut held =>
+        let choice = held.campaigns.map.remove(campaign) ?? record.settings.CampaignChoice.nothing()
+        let current = record.settings.folder_in(root, choice.folder)
+        if record.settings.same_path(current, refused_in) {
+            let name = new_folder_name(root, campaign)
+            goes_on = GoesOn { folder: path_in(root, name), new_file: true }
+            choice.folder = .Some(name)
+            choice.next = .Continue
+        } else {
+            goes_on = GoesOn { folder: current, new_file: false }
+        }
+        held.campaigns.map.insert(campaign.clone(), move choice)
+    }) catch { refused => fail failed("BattlePlan Recorder settings couldn\u{2019}t be saved: ${refused.why}") }
+    if applied.warning is .Some(warning) { std.sys.Stdio.eprintln("The recording\u{2019}s folder choice: $warning") }
+    goes_on
+}

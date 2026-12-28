@@ -1,0 +1,60 @@
+/// `parity_map_memory memory GAME USER CACHE OUT DXC RECORDING HOUR X,Z,HEIGHT;.. [TURNS]`: what our map holds in memory at each stage and who holds it.
+/// `parity_map_memory asked SECONDS`: whether somebody may ask how far the card is while other threads load.
+/// `parity_map_memory shots ..`: still pictures of the same build, as `parity_m2 shots`.
+namespace parity_map_memory
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.maths.C64, sys.files.Native, sys.process.Native, sys.heap.Native, lua.Native, wgpu.Calls, wgpu.Memory, shade.Loader, std.Unsafe } { provide { shade.Com } { provide { map.world.PartReader.Own } {
+        let args = std.os.args()
+        if args.is_empty() || args[0] == "memory" { return parity_m2.memory() }
+        if args[0] != "asked" { return parity_m2.pictures() }
+        let seconds: Option<u64> = if args.len() > 1 { try std.num.parse_u64(args[1]) } else { .None }
+        match (try asked(seconds ?? 20)) {
+            .Ok(good) => if good { 0 } else { 1 }
+            .Err(fault) => {
+                std.sys.Stdio.eprintln("refused: ${fault.why}")
+                2
+            }
+        }
+    } } }
+}
+
+/// One thread sends work and asks until it is done, as whoever reads a film's picture back does; four others load meanwhile, and so send and wait for
+/// the card themselves. Up to 26 December 2026 the graphics library ended the program within seconds.
+priv fn asked(seconds: u64) -> bool needs { wgpu.Gpu, std.tasks.Tasks, std.sys.Stdio, std.sys.Env } fails { wgpu.CardFault } {
+    let card = wgpu.Card.open(wgpu.CardAsk.told(std.sys.Env.var("WGPU_ADAPTER_NAME"), std.sys.Env.var("WGPU_BACKEND"), .None))?
+    let bytes = Vec.filled(9u64 << 20, 7u8)
+    let (questions, sent, loads, faults) = (std.sync.Atomic.new(0u64), std.sync.Atomic.new(0u64), std.sync.Atomic.new(0u64), std.sync.Atomic.new(0u64))
+    let end = std.perf.now_ns() + seconds * 1_000_000_000
+    std.tasks.par_for([0u64, 1, 2, 3, 4]) { who =>
+        let hand = card.again()
+        while std.perf.now_ns() < end && faults.load(.Relaxed) == 0 {
+            let done: Result<(), wgpu.CardFault> = try {
+                if who == 0 {
+                    let encoder = hand.encoder()
+                    let work = hand.send_one(encoder.finish()?)?
+                    while !hand.done(work)? { let _ = questions.fetch_add(1u64, .Relaxed) }
+                    let _ = sent.fetch_add(1u64, .Relaxed)
+                } else {
+                    load_once(hand, bytes)?
+                    let _ = loads.fetch_add(1u64, .Relaxed)
+                }
+            }
+            if done is .Err(_) { let _ = faults.fetch_add(1u64, .Relaxed) }
+        }
+        hand.close()
+    }
+    card.close()
+    let good = faults.load(.Relaxed) == 0 && sent.load(.Relaxed) > 0 && loads.load(.Relaxed) > 0
+    std.sys.Stdio.eprintln("${if good { "PASS" } else { "FAIL" }} asked: ${sent.load(.Relaxed)} pieces of work, ${questions.load(.Relaxed)} times not done yet, ${loads.load(.Relaxed)} loads beside them, ${faults.load(.Relaxed)} faults")
+    good
+}
+priv fn load_once(card: wgpu.Card, bytes: [u8]) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let uploads = map.base.Uploads.new(card)
+    let made = try uploads.buffer(card, "load", bytes, wgpu.BufferUsage.STORAGE)
+    uploads.close()?
+    match made {
+        .Ok(buffer) => buffer.release()
+        .Err(fault) => fail fault.clone()
+    }
+}

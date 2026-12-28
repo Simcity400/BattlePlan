@@ -1,0 +1,143 @@
+/// The loop that whoever draws the map runs over the marks of battles, over recordings that grow and over marks in the file that end early.
+/// What a battle's marks are is tested in `record.derive.engaged`; here it counts who is told of an hour, and out of which source.
+namespace map.reads
+
+priv const FIRST: i32 = 1_000
+/// Who played by the marks in the file. By the rows nobody ever plays this country, so an answer shows where it came from.
+priv const STORED: u32 = 7
+
+/// Who plays by the rows of the recording.
+priv fn played(hour: i32) -> u32 { if hour < 1_500 || hour >= 3_000 { 1 } else { 3 } }
+
+priv fn put_row<T: record.rows.Row + record.derive.Tabled>(mut table: record.write.StateTable, move row: T) fails { record.write.NotWritten, record.Invalid } {
+    let held = record.derive.Held.of_rows([move row], .Complete, .None)?
+    let at = table.born(held.keys[0])?
+    for column in 0..held.columns.len() { table.set(at, column.to_u16(), record.write.Cell.in_plane(held.columns[column], 0))? }
+}
+priv fn rows_table<T: record.rows.Row + record.derive.Tabled>() -> record.file.TableDirectory {
+    let fields: Vec<(record.file.Field, record.file.ColumnKind, u8)> = [(.Alive, .Number, 2)]
+    for column in record.rows.Row.columns<T>() { fields.push((.Value((fields.len() - 1).to_u16()), if column.kind.is_number() { .Number } else { .Bytes }, 2)) }
+    record.write.table_of(.Recorded(record.derive.Tabled.table<T>().id()), .State, fields)
+}
+
+/// Runs that a recorder has written up to the hour `through`. With `stored` the app's table of marks is there too, up to that hour.
+priv fn write_runs(path: str, runs: [u32], through: i32, stored: Option<i32>) needs { record.write.Writing } fails { record.write.NotWritten, record.Invalid, std.sys.IoError } {
+    let writer = record.write.Writer.create(std.sys.Fs.open(path, .ReadWriteCreate)?, record.write.LIVE_RULES)?
+    defer writer.close()
+    for number in runs {
+        let run = writer.begin_run(number, record.file.RunStart { first: FIRST, loaded: .Some(FIRST), ..record.file.RunStart.nowhere() })?
+        let _ = writer.declare(run, rows_table<record.tables.domains.world.CountryLinkRow>())?
+        let _ = writer.declare(run, rows_table<record.tables.domains.presentation.LocalPlayerRow>())?
+        if stored is .Some(_) {
+            let form = writer.form(record.file.Form { name: record.derive.engaged.NAME, kind: 0, carry: 0, seed: 1, carry_table: false, version: record.derive.engaged.VERSION, derived: true })
+            let _ = writer.declare(run, record.write.table_of(.Form(form), .State, [(.Alive, .Number, 2), (.Value(0), .Number, 2)]))?
+        }
+        for hour in FIRST..through + 1 {
+            if hour == FIRST { for id in [1u32, 3] { put_row(mut writer.runs[run].states[0], record.tables.domains.world.CountryLinkRow { id, canonical_slot: id })? } }
+            if hour == FIRST || played(hour) != played(hour - 1) { put_row(mut writer.runs[run].states[1], record.tables.domains.presentation.LocalPlayerRow { country: played(hour), observer_country: 0 })? }
+            if stored is .Some(last) {
+                if hour == FIRST {
+                    let at = writer.runs[run].states[2].born(record.derive.engaged.PLAYER_KEY)?
+                    writer.runs[run].states[2].set(at, 0, .Number(STORED.to_i64()))?
+                }
+                if hour > last { writer.runs[run].states[2].stand(.Withheld { reason: 0 }) }
+            }
+            writer.end_hour(run, hour)?
+            if hour % 500 == 0 { writer.commit()? }
+        }
+        writer.commit()?
+    }
+}
+
+priv const TOO_MANY: u64 = 50
+
+/// The loop from this hour on, with a pause wherever one may be made. How many steps it took, or `TOO_MANY` when it does not end.
+priv fn follow_all(mut marks: BattleMarks, on: record.file.Recording, at: record.file.RunHour, through: i32) -> u64 needs { record.file.Reading, std.tasks.Tasks } {
+    let steps: u64 = 0
+    while steps < TOO_MANY {
+        let .Some(due) = marks.next(on, at, through) else { break }
+        let news = marks.follow(on, due, { => false })
+        marks.take(move news)
+        steps += 1
+    }
+    steps
+}
+
+/// Whether the marks tell of every hour between, that this country was played and no other.
+priv fn tells(marks: BattleMarks, run: u32, first: i32, last: i32, player: i32 -> u32) -> bool {
+    for hour in first..last + 1 {
+        for slot in [1u32, 3, STORED] { if marks.of(run, hour, slot).is_some() != (slot == player(hour)) { return false } }
+    }
+    true
+}
+
+priv fn at(hour: i32) -> record.file.RunHour { record.file.RunHour { run: 4, hour } }
+
+test "an hour's marks are found out by themselves, then those behind it, and further when the recording has grown" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        write_runs("before", [4], 1_600, .None)?
+        write_runs("after", [4], 3_500, .None)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let before = record.file.Recording.open_runs("before", .Today, mut unpacker)?
+        defer before.close()
+        let after = record.file.Recording.open_runs("after", .Today, mut unpacker)?
+        defer after.close()
+        let marks = BattleMarks.none()
+        marks.show_first(before, at(1_200))
+        assert marks.version == 0 && marks.of(4, 1_200, 1) is .None && marks.without(at(1_200)) == .Pending && marks.stands(at(1_200)) == marks.version
+        // One step, and nothing else is known.
+        assert follow_all(mut marks, before, at(1_550), 1_550) == 1 && tells(marks, 4, 1_550, 1_550, played) && marks.of(4, 1_549, 3) is .None && marks.of(4, 1_551, 3) is .None
+        // Of an hour that is known another country is never told of anything. Behind it somebody still comes.
+        assert marks.without(at(1_550)) == .Unindexed && marks.without(at(1_551)) == .Pending && marks.around(at(1_550)) == .Some((1_550, 1_550))
+        let known = marks.stands(at(1_550))
+        assert follow_all(mut marks, before, at(1_550), 9_999) == 1 && tells(marks, 4, 1_550, 1_600, played) && marks.next(before, at(1_601), 9_999) is .None
+        // It goes on behind the last hour that it knows, a thousand hours at a time. What stood for a known hour stands.
+        assert follow_all(mut marks, after, at(1_550), 9_999) == 2 && tells(marks, 4, 1_550, 3_500, played) && marks.stands(at(1_550)) == known && marks.stands(at(3_500)) == known
+        // Somewhere before it, up to what is known there.
+        assert follow_all(mut marks, after, at(1_100), 3_500) == 2 && tells(marks, 4, 1_100, 3_500, played) && marks.next(after, at(1_100), 9_999) is .None && marks.of(4, 1_099, 1) is .None
+    }
+}
+
+test "ahead of a playing hand the marks go on from shortly before, or begin where it will be" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        write_runs("r", [4], 3_500, .None)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        let marks = BattleMarks.none()
+        assert follow_all(mut marks, on, at(1_200), 1_210) == 2
+        // Not far behind it: the hours between come with it.
+        assert marks.next_ahead(on, at(1_400), 1_900) == .Some(MarksDue { at: at(1_211), through: 1_900, goes_on: true })
+        // Too far: from there on, and as much of what follows as there is time for.
+        let .Some(far) = marks.next_ahead(on, at(2_500), 2_900) else { return assert false }
+        assert far == MarksDue { at: at(2_500), through: 2_900, goes_on: false }
+        let news = marks.follow(on, far, { => true })
+        marks.take(news)
+        assert tells(marks, 4, 2_500, 2_900, played) && marks.around(at(2_500)) == .Some((2_500, 2_900)) && marks.next_ahead(on, at(2_600), 2_900) is .None
+        // Up to what is known, and never beyond the run.
+        assert marks.next_ahead(on, at(1_400), 3_000) == .Some(MarksDue { at: at(1_211), through: 2_499, goes_on: true })
+        assert marks.next_ahead(on, at(2_700), 9_999) == .Some(MarksDue { at: at(2_901), through: 3_500, goes_on: true })
+    }
+}
+
+test "marks in the file are there at once, and where they end early the rest is followed" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        write_runs("before", [4], 1_600, .Some(1_600))?
+        write_runs("after", [4], 3_500, .Some(2_400))?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let before = record.file.Recording.open_runs("before", .Today, mut unpacker)?
+        defer before.close()
+        let after = record.file.Recording.open_runs("after", .Today, mut unpacker)?
+        defer after.close()
+        let marks = BattleMarks.none()
+        marks.show_first(before, at(1_200))
+        assert marks.version > 0 && marks.of(4, 1_200, STORED) is .Some(_) && marks.of(4, 1_201, STORED) is .None && marks.of(5, 1_200, STORED) is .None
+        assert marks.without(at(1_200)) == .Unindexed && marks.without(at(1_201)) == .Pending
+        assert follow_all(mut marks, before, at(1_200), 1_600) == 1 && tells(marks, 4, 1_200, 1_600, { _ => STORED })
+        // One step for what the file has more, then what it hasn't.
+        assert follow_all(mut marks, after, at(1_200), 3_500) < TOO_MANY && tells(marks, 4, 1_200, 3_500, { hour => if hour <= 2_400 { STORED } else { played(hour) } })
+    }
+}

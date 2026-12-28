@@ -1,0 +1,493 @@
+/// What a surface consists of: its boxes as they were built last, what each control is there for, and what stays from build to build.
+namespace app.menus
+
+/// What a press on a control does. Numbers name a place in the lists of the `Body`. `Press`: its owner hears of it. `Enter`: the box of a field gives the
+/// keyboard to it. `Item`, `Yes`, `No`: in a list of things to do and its question. `Answer`: an entry of a list that `select` opened.
+@derive(Copy, Eq)
+enum Does {
+    Press
+    Segment { row: u32, at: u64 }
+    Slide(u32)
+    Open(u32)
+    Write(u32)
+    Enter(u32)
+    Clear(u32)
+    Step { range: u32, by: f64 }
+    Grip
+    Item { at: u64, asks: bool }
+    Yes(u64)
+    No
+    Answer(u64)
+    Pick { picker: u32, at: u64 }
+    Unpick(u32)
+    Retry(u32)
+    Detail(u32)
+    Nothing
+}
+/// `reveals`: without a tip of its own it shows the whole of a text in it that is cut off.
+@derive(Copy)
+struct Acted { key: draw.marks.Key, node: u32, does: Does, is_held: bool, reveals: bool, cursor: Option<window.Cursor> = .None }
+
+@derive(Copy, Eq)
+enum Writing { Text, Search, Number(u32) }
+/// A field and its box. `slot`: the room for its letters, in the form; `style`: that of its letters, in points.
+struct FieldHeld { key: draw.marks.Key, box: draw.marks.Key, slot: u32, field: ui.field.Field, style: glyph.TypeStyle, writing: Writing, placeholder: str = "", is_title: bool = false, has_keys: bool = false }
+/// A slider or a number. `snaps`: what is typed goes to a step as well.
+struct RangeHeld { key: draw.marks.Key, number: f64, low: f64, high: f64, step: f64, unit: str, snaps: bool, thumb: f32 }
+fn RangeHeld.stepped(r: RangeHeld, v: f64) -> f64 { (r.low + ((v - r.low) / r.step).round() * r.step).clamp(r.low, r.high) }
+fn RangeHeld.entered(r: RangeHeld, v: f64) -> f64 { if r.snaps { r.stepped(v) } else { v.clamp(r.low, r.high) } }
+/// As it is written in its field: as Rust prints it.
+priv fn number_text(v: f64) -> str {
+    let out: str = ""
+    game.text.push_display(mut out, v)
+    out
+}
+/// A row of segments: those that can be chosen, with their places. `track`: its box in the form.
+struct RowHeld { key: draw.marks.Key, open: Vec<(draw.marks.Key, u64)>, chosen: Option<u64>, track: u32 }
+/// Its mark on the way to another one, from one box to where it is now, both as they lie in the track.
+@derive(Copy)
+struct Slide { key: draw.marks.Key, from: draw.marks.Rect, at: draw.marks.Rect, since: f64 }
+struct SelectHeld { key: draw.marks.Key, select: Select }
+
+/// Something on its way since a switch or a group changed. `is_laid`: its place in the layout changes with it.
+@derive(Copy)
+struct Moving { key: draw.marks.Key, goal: f32, motion: draw.style.Motion, tween: ui.motion.Tween, is_laid: bool }
+struct Fade { key: draw.marks.Key, text: str, before: Option<str>, since: f64 }
+/// How far the hover of a control has come, from 0 to 1. `field`: the one in its box.
+@derive(Copy)
+struct Phase { key: draw.marks.Key, field: Option<draw.marks.Key>, is_held: bool, at: f32 = 0.0f32, was: bool = false }
+/// `within`: the one before it that holds it, by its place in the list.
+struct SaidHere { key: draw.marks.Key, node: u32, own: window.access.Node, within: Option<u32> }
+@derive(Copy)
+struct WasBox { key: draw.marks.Key, rect: draw.marks.Rect }
+@derive(Copy)
+struct WasScroll { key: draw.marks.Key, down: f32, height: f32, view: f32 }
+
+struct Body {
+    form: ui.form.Form<Piece>
+    // Of the last build.
+    acts: Vec<Acted>
+    said: Vec<SaidHere>
+    tips: Vec<(draw.marks.Key, Tip)>
+    walk: Vec<draw.marks.Key>
+    rows: Vec<RowHeld>
+    ranges: Vec<RangeHeld>
+    selects: Vec<SelectHeld>
+    pickers: Vec<PickerHeld>
+    chords: Vec<draw.marks.Key>
+    /// What gets the keyboard when the surface opens, and what gets it now.
+    wants: Option<draw.marks.Key>
+    grabs: Option<draw.marks.Key>
+    /// Lines that can be cut off, those that are and lie in no control, and what each box says of itself.
+    labels: Vec<u32>
+    cut: Vec<u32>
+    prints: Vec<u64>
+    builds: u64
+    /// How often `Surfaces.tell` changed what is read out since the surface opened.
+    told: u64 = 0
+    has_spinner: bool
+    // What stays.
+    fields: Vec<FieldHeld>
+    numbers: Vec<(draw.marks.Key, u64)>
+    movings: Vec<Moving>
+    slides: Vec<Slide>
+    fades: Vec<Fade>
+    phases: Vec<Phase>
+    reveals: Vec<(draw.marks.Key, Reveal)>
+    was: Vec<WasBox>
+    was_scrolled: Vec<WasScroll>
+    /// The control whose list is open.
+    opened: Option<draw.marks.Key>
+    /// Rises when it has to be built again although its owner says nothing new, and when it only looks different.
+    revision: u64
+    strokes: u64
+    is_new: bool
+    is_moving: bool
+    now: f64
+}
+fn Body.new() -> Body {
+    Body {
+        form: ui.form.Form.new<Piece>(), acts: [], said: [], tips: [], walk: [], rows: [], ranges: [], selects: [], pickers: [], chords: [], wants: .None, grabs: .None, labels: [], cut: [], prints: [], builds: 0, has_spinner: false,
+        fields: [], numbers: [], movings: [], slides: [], fades: [], phases: [], reveals: [], was: [], was_scrolled: [], opened: .None, revision: 0, strokes: 0, is_new: true, is_moving: false, now: 0.0,
+    }
+}
+
+// Building.
+
+/// Notes where everything lay and empties the lists of the last build.
+fn Body.begin(mut b: Body, now: f64) {
+    b.now = now
+    b.was.clear()
+    for i in 0..b.form.len() { b.was.push(WasBox { key: b.form.key(i), rect: b.form.rect(i) }) }
+    b.was_scrolled.clear()
+    for s in b.form.scrolled() { b.was_scrolled.push(WasScroll { key: s.key, down: s.down, height: s.height, view: s.view.height() }) }
+    b.acts.clear()
+    b.said.clear()
+    b.tips.clear()
+    b.walk.clear()
+    b.rows.clear()
+    b.ranges.clear()
+    b.selects.clear()
+    b.chords.clear()
+    b.labels.clear()
+    b.wants = .None
+}
+/// Lays out what was built.
+fn Body.end(mut b: Body, stamp: draw.marks.Stamp, bounds: ui.form.Bounds) needs { draw.text.Measure } {
+    b.form.lay_out(stamp, bounds)
+    b.prints.clear()
+    b.has_spinner = false
+    for i in 0..b.form.len() {
+        let piece: view Piece = b.form.mark(i)
+        b.prints.push(print_of(piece, b.form.text(i)))
+        if piece.what is .Drawing(mark) { if mark is .Spinner { b.has_spinner = true } }
+    }
+    b.cut.clear()
+    for k in 0..b.labels.len() {
+        let i = b.labels[k]
+        if b.form.mark(i.to_u64()).within is .None { if b.is_cut(i) { b.cut.push(i) } }
+    }
+    for f in 0..b.fields.len() { b.follow(f) }
+    b.reveal_asked()
+    b.builds += 1
+    b.is_new = false
+}
+/// Whether a line has less room than it needs.
+fn Body.is_cut(b: Body, node: u32) -> bool needs { draw.text.Measure } {
+    b.form.text_width(node.to_u64()).ceil() > b.form.rect(node.to_u64()).width().ceil()
+}
+fn Body.reveal_asked(mut b: Body) {
+    if b.reveals.is_empty() { return }
+    let asked = std.mem.replace(mut b.reveals, [])
+    for one in asked { if b.form.find(one.0) is .Some(i) { b.reveal(i, one.1) } else { b.reveals.push(one) } }
+}
+fn Body.reveal(mut b: Body, i: u64, to: Reveal) { match to { .Near => b.form.reveal(i), .Middle => b.form.reveal_in_middle(i), .Top => b.form.reveal_at_top(i) } }
+
+// What is found by its key.
+
+fn Body.act(b: Body, key: draw.marks.Key) -> Option<Acted> {
+    for own in b.acts { if own.key == key { return .Some(own) } }
+    .None
+}
+fn Body.field_at(b: Body, key: draw.marks.Key) -> Option<u64> { b.fields.find_index { own => own.key == key } }
+fn Body.field_in(b: Body, box: draw.marks.Key) -> Option<u64> { b.fields.find_index { own => own.box == box } }
+fn Body.number(b: Body, key: draw.marks.Key) -> u64 {
+    for own in b.numbers { if own.0 == key { return own.1 } }
+    0
+}
+/// Answers whether it was another one.
+fn Body.set_number(mut b: Body, key: draw.marks.Key, number: u64) -> bool {
+    let at = b.numbers.find_index { own => own.0 == key }
+    if at is .Some(i) {
+        if b.numbers[i].1 == number { return false }
+        b.numbers[i] = (key, number)
+        return true
+    }
+    b.numbers.push((key, number))
+    number != 0
+}
+fn Body.tip_of(b: Body, key: draw.marks.Key) -> Option<Tip> {
+    let i = b.tips.len()
+    while i > 0 {
+        i -= 1
+        if b.tips[i].0 == key { return .Some(b.tips[i].1.clone()) }
+    }
+    .None
+}
+/// The text in a control that is cut off, the last one: its tip where it has none of its own.
+fn Body.cut_in(b: Body, node: u32) -> Option<str> needs { draw.text.Measure } {
+    let k = b.labels.len()
+    while k > 0 {
+        k -= 1
+        let i = b.labels[k]
+        if b.form.mark(i.to_u64()).within != .Some(node) || !b.is_cut(i) { continue }
+        if b.form.text(i.to_u64()) is .Some(own) { return .Some("${own.0}") }
+    }
+    .None
+}
+
+// Fields.
+
+/// How far the letter with this number stands from the start of the text, in points.
+fn Body.letter_x(b: Body, f: u64, count: u64) -> f32 needs { draw.text.Measure } { draw.text.Measure.width(first_letters(b.fields[f].field.text, count), b.fields[f].style) }
+/// Which place between two letters is nearest to `x`, counted from the start of the text.
+fn Body.letter_at(b: Body, f: u64, x: f32) -> u64 needs { draw.text.Measure } {
+    let (low, high): (u64, u64) = (0, b.fields[f].field.text.char_count())
+    while low < high {
+        let middle = (low + high) / 2
+        // The border between two places lies in the middle of the letter between them.
+        if (b.letter_x(f, middle) + b.letter_x(f, middle + 1)) * 0.5 <= x { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+/// Moves the text in its box so that the caret is seen.
+fn Body.follow(mut b: Body, f: u64) needs { draw.text.Measure } {
+    let slot = b.fields[f].slot.to_u64()
+    if slot >= b.form.len() || !b.fields[f].has_keys { return }
+    let (caret, width) = (b.letter_x(f, b.fields[f].field.caret), b.letter_x(f, b.fields[f].field.text.char_count()))
+    let room = b.form.rect(slot).width()
+    b.fields[f].field.follow(caret, width, room)
+    b.strokes += 1
+}
+
+// Time.
+
+/// How far something is on its way to `is_on`.
+fn Body.toward(mut b: Body, key: draw.marks.Key, is_on: bool, motion: draw.style.Motion, is_laid: bool) -> u32 {
+    let goal: f32 = if is_on { 1.0 } else { 0.0 }
+    let at = b.movings.find_index { own => own.key == key }
+    if at is .Some(i) {
+        b.movings[i].goal = goal
+        b.movings[i].motion = motion
+        if b.is_new { b.movings[i].tween = ui.motion.Tween.at(goal) }
+        return i.to_u32()
+    }
+    b.movings.push(Moving { key, goal, motion, tween: ui.motion.Tween.at(goal), is_laid })
+    (b.movings.len() - 1).to_u32()
+}
+/// Moves on by one frame everything that glides, turns or fades in it.
+fn Body.step(mut b: Body, router: ui.route.Router, dt: f32, now: f64, kit: Kit, eps: f32) needs { sys.maths.C, sys.maths.C64 } {
+    let motions = kit.tokens.motion
+    let is_reduced = kit.is_reduced
+    b.now = now
+    let is_moving = false
+    let grown = 0u64
+    for own in mut b.movings {
+        let before = own.tween.value()
+        if own.tween.goal() == own.goal { own.tween.step(dt) }
+        own.tween.aim(own.goal, own.motion, is_reduced)
+        // One that is laid out is built once more when it arrives, and when it goes there at once.
+        if own.is_laid && own.tween.value() != before { grown += 1 }
+        is_moving = is_moving || own.tween.is_moving()
+    }
+    if grown > 0 {
+        b.revision += grown
+        is_moving = true
+    }
+    let lasts = if is_reduced { 0.0f64 } else { motions.control.seconds().to_f64() }
+    b.slides.retain { own => now - own.since < lasts }
+    for own in b.fades { if own.before is .Some(_) && now - own.since < lasts { is_moving = true } }
+    for i in 0..b.slides.len() {
+        is_moving = true
+        let row = b.rows.find_index { own => own.key == b.slides[i].key }
+        if row is .Some(r) { if b.slide_of(r.to_u32(), motions.control, is_reduced) is .Some(at) {
+            let track = b.form.rect(b.rows[r].track.to_u64())
+            b.slides[i].at = at.moved(-track.x0, -track.y0)
+        } }
+    }
+    if b.step_hovers(router, dt, motions, is_reduced) { is_moving = true }
+    if b.form.step(dt, is_reduced, eps, kit.tokens) { is_moving = true }
+    if is_moving || b.is_moving { b.strokes += 1 }
+    b.is_moving = is_moving
+}
+/// The hover of a control comes and goes in a moment, that of a pressed one is there at once.
+fn Body.step_hovers(mut b: Body, router: ui.route.Router, dt: f32, motions: draw.style.Motions, is_reduced: bool) -> bool {
+    for key in router.hovered {
+        let .Some(own) = b.act(key) else { continue }
+        let (box, is_held) = (key, own.is_held)
+        let field: Option<draw.marks.Key> = .None
+        if b.field_at(key) is .Some(f) {
+            field = .Some(key)
+            box = b.fields[f].box
+        } else if b.field_in(key) is .Some(f) { field = .Some(b.fields[f].key) }
+        if !(b.phases.any { p => p.key == box }) { b.phases.push(Phase { key: box, field, is_held }) }
+    }
+    let snaps = is_reduced || motions.hover.duration_ms == 0 || motions.hover_out.duration_ms == 0
+    let (rise, fall): (f32, f32) = if snaps { (1.0, 1.0) } else { (dt / motions.hover.seconds(), dt / motions.hover_out.seconds()) }
+    let is_moving = false
+    for p in mut b.phases {
+        let is_over = router.is_hovered(p.key) || (if p.field is .Some(field) { router.is_hovered(field) } else { false })
+        let target: f32 = if is_over && !p.is_held { 1.0 } else { 0.0 }
+        // In the frame in which it begins or ends nothing moves yet.
+        if p.is_held || router.is_held(p.key) || snaps { p.at = target } else if is_over == p.was { p.at = target.clamp(p.at - fall, p.at + rise) }
+        p.was = is_over
+        is_moving = is_moving || p.at != target
+    }
+    b.phases.retain { p => p.at > 0.0 || p.was }
+    is_moving
+}
+/// Where the mark of a row of segments is now, while it glides: from the upper left corner of the surface.
+fn Body.slide_of(b: Body, row: u32, motion: draw.style.Motion, is_reduced: bool) -> Option<draw.marks.Rect> needs { sys.maths.C64 } {
+    let own: view RowHeld = b.rows[row.to_u64()]
+    let .Some(to) = own.chosen else { return .None }
+    for slide in b.slides {
+        if slide.key != own.key { continue }
+        let .Some(i) = b.form.find(own.key.child(to)) else { return .None }
+        let (track, target) = (b.form.rect(own.track.to_u64()), b.form.rect(i))
+        let from = slide.from.moved(track.x0, track.y0)
+        // Into another row it doesn't glide.
+        if (from.y0 - target.y0).abs() > 0.01f32 || (from.height() - target.height()).abs() > 0.01f32 { return .None }
+        let t = ui.motion.eased(motion, b.now - slide.since, is_reduced)
+        if t >= 1.0 { return .None }
+        return .Some(draw.marks.Rect { x0: draw.marks.between(from.x0, target.x0, t), y0: target.y0, x1: draw.marks.between(from.x1, target.x1, t), y1: target.y1 })
+    }
+    .None
+}
+
+// Drawing.
+
+/// How a control is being used now.
+fn Body.live(b: Body, i: u64, router: ui.route.Router, motion: draw.style.Motion) -> draw.controls.Live needs { sys.maths.C64 } {
+    let .Hit { skin, is_held, is_lit: is_built_lit } = b.form.mark(i).what else { return draw.controls.Live {} }
+    let key = b.form.key(i)
+    // The row of a picker that has the keyboard looks as if it were pointed at.
+    let is_lit = is_built_lit || router.has_keys(key) && (if b.act(key) is .Some(own) { own.does is .Pick { .. } } else { false })
+    let (is_over, has_ring) = (router.is_hovered(key), router.has_ring(key))
+    if b.field_in(key) is .Some(f) {
+        let own = b.fields[f].key
+        is_over = is_over || router.is_hovered(own)
+        has_ring = match skin {
+            .Search { is_plain, .. } => router.has_ring(own) || is_plain && router.has_keys(own) && !b.fields[f].field.text.is_empty()
+            _ => router.has_keys(own)
+        }
+    }
+    let at: f32 = 0.0
+    for p in b.phases { if p.key == key { at = p.at } }
+    let amount: Option<f32> = if is_lit { .None } else { .Some(if at > 0.0 && at < 1.0 { motion.progress(at * motion.seconds()) } else { at }) }
+    draw.controls.Live { hovered: is_over || is_lit, hover_amount: amount, pressed: router.is_held(key), ring: has_ring && !is_held, held: is_held }
+}
+/// Whether the control around a box is pointed at or has the ring.
+fn Body.is_active(b: Body, node: u32, router: ui.route.Router) -> bool {
+    let i = node.to_u64()
+    if b.form.mark(i).what is .Hit { is_held, .. } { if is_held { return false } }
+    let key = b.form.key(i)
+    if router.is_hovered(key) || router.has_ring(key) { return true }
+    if b.field_in(key) is .Some(f) { router.is_hovered(b.fields[f].key) } else { false }
+}
+fn Body.role_of(b: Body, piece: Piece, router: ui.route.Router) -> draw.style.ColourRole {
+    let .Some(node) = piece.within else { return piece.ink.usual }
+    if piece.ink.typed is .Some(role) { if b.field_in(b.form.key(node.to_u64())) is .Some(f) { if router.has_keys(b.fields[f].key) { return role } } }
+    if piece.ink.lit is .Some(role) { if b.is_active(node, router) { return role } }
+    piece.ink.usual
+}
+
+@derive(Copy)
+struct Scene { brush: Brush, surface: draw.marks.Key, is_reduced: bool }
+/// How far beyond its box a control draws its ring.
+priv const REACH: f32 = 8.0f32
+
+/// Draws all its boxes but the outermost, each as a part.
+fn Body.paint(b: Body, mut out: draw.marks.Out, scene: Scene, router: ui.route.Router, own: (Room, mut draw.marks.Out) -> ()) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    let brush = scene.brush
+    for i in 1..b.form.len() {
+        let piece: view Piece = b.form.mark(i)
+        if piece.what is .Nothing { continue }
+        let (rect, clip) = (b.form.rect(i), b.form.clip(i))
+        if clip is .Some(cut) { if !rect.inset(-REACH).intersects(cut) { continue } }
+        let edge: Option<draw.marks.Rect> = if clip is .Some(cut) { .Some(brush.box(cut)) } else { .None }
+        if is_own(piece) {
+            // It has parts of its own, and parts do not nest.
+            if edge is .Some(cut) {
+                let cut_at = out.clip(cut)
+                out.set_clip(cut_at)
+            }
+            own(Room { surface: scene.surface, key: b.form.key(i), rect: rect.moved(brush.origin.x, brush.origin.y), clip: b.form.shown(i).moved(brush.origin.x, brush.origin.y), opacity: brush.opacity }, mut out)
+            out.set_clip(draw.marks.ClipId.SHEET)
+            continue
+        }
+        b.paint_part(i, edge, mut out, scene, router)
+    }
+}
+/// One box as a part. `edge`: what cuts it.
+priv fn Body.paint_part(b: Body, i: u64, edge: Option<draw.marks.Rect>, mut out: draw.marks.Out, scene: Scene, router: ui.route.Router) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    let brush = scene.brush
+    let motions = brush.look.tokens.motion
+    let piece: view Piece = b.form.mark(i)
+    let rect = b.form.rect(i)
+    let d = draw.marks.Digest.new()
+    d.u64(b.prints[i])
+    d.u64(brush.look.cx.look)
+    d.f32(brush.opacity)
+    let place = brush.box(rect)
+    draw.marks.Keyed.feed(place, mut d)
+    draw.marks.Keyed.feed(edge, mut d)
+    let role = b.role_of(piece, router)
+    d.u64(role.at())
+    // Controls of which the box around them says how they are used.
+    let from: Option<u64> = match piece.what { .Hit { .. } => .Some(i), .Switch { .. } | .Thumb(_) | .Cap { .. } | .Focus(_) => if piece.within is .Some(node) { .Some(node.to_u64()) } else { .None }, _ => .None }
+    let live = if from is .Some(node) { b.live(node, router, motions.hover) } else { draw.controls.Live {} }
+    d.f32(live.hover_amount ?? 2.0f32)
+    for flag in [live.hovered, live.pressed, live.ring, live.held] { d.u8(if flag { 1 } else { 0 }) }
+    let moved = b.moved_part(piece, router, motions.control, scene.is_reduced, mut d)
+    let key = draw.marks.Key.of(("menu", i))
+    let clip: Option<draw.marks.Rect> = if piece.what is .Typing(_) { .Some(place.clipped(edge)) } else { edge }
+    out.part(key, d.stamp()) { out =>
+        if clip is .Some(cut) {
+            let cut_at = out.clip(cut)
+            out.set_clip(cut_at)
+        }
+        b.paint_piece(i, mut out, key, place, role, live, moved, scene, router)
+    }
+}
+priv fn is_own(piece: Piece) -> bool { if piece.what is .Drawing(mark) { mark is .Own(_) } else { false } }
+/// What of a box changes without a build, beside how it is used.
+@derive(Copy)
+struct Moved { slide: Option<draw.marks.Rect> = .None, at: f32 = 1.0f32, has_keys: bool = false }
+fn Body.moved_part(b: Body, piece: Piece, router: ui.route.Router, motion: draw.style.Motion, is_reduced: bool, mut d: draw.marks.Digest) -> Moved needs { sys.maths.C64 } {
+    let out = Moved {}
+    match piece.what {
+        .Track(row) => out.slide = b.slide_of(row, motion, is_reduced)
+        .Hit { skin: .Segment { row, .. }, .. } => out.slide = b.slide_of(row, motion, is_reduced)
+        .Switch { value, knob } => out.at = if value is .Unknown { 0.5 } else { b.movings[knob.to_u64()].tween.value() }
+        .Fading { fade, is_old, .. } => {
+            let own: view Fade = b.fades[fade.to_u64()]
+            let shown = if own.before is .Some(_) { ui.motion.appeared(motion, b.now - own.since, is_reduced) } else { 1.0f32 }
+            out.at = if is_old { 1.0 - shown } else { shown }
+        }
+        .Typing(f) => {
+            let own: view FieldHeld = b.fields[f.to_u64()]
+            out.has_keys = router.has_keys(own.key)
+            d.text(own.field.text)
+            d.text(own.placeholder)
+            d.f32(own.field.shift)
+            if out.has_keys {
+                d.u64(own.field.caret)
+                d.u64(own.field.anchor)
+                d.u8(if own.field.is_composing { 2 } else { 1 })
+                if own.field.active is .Some(part) { d.u64(part.0); d.u64(part.1) }
+            }
+        }
+        _ => {}
+    }
+    d.f32(out.at)
+    draw.marks.Keyed.feed(out.slide, mut d)
+    out
+}
+fn Body.paint_piece(b: Body, i: u64, mut out: draw.marks.Out, key: draw.marks.Key, rect: draw.marks.Rect, role: draw.style.ColourRole, live: draw.controls.Live, moved: Moved, scene: Scene, router: ui.route.Router) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    let brush = scene.brush
+    let c = brush.look.styles.chrome
+    let piece: view Piece = b.form.mark(i)
+    let colour = brush.ink(role).faded(piece.opacity)
+    if piece.is_dim { colour = colour.faded(c.disabled_opacity) }
+    match piece.what {
+        .Nothing => {}
+        .Hit { skin, is_lit, .. } => draw_hit(mut out, key, rect, skin, live, live.ring || is_lit, moved.slide is .Some(_), brush)
+        .Words { role: own, counts } => if b.form.text(i) is .Some(text) { draw_text(mut out, key, text.0, own, text.2, counts, rect, colour, brush) }
+        .Technical => if b.form.text(i) is .Some(text) { if text.2 is .Raw { wraps } { draw_raw(mut out, key, text.0, wraps, rect, colour, brush) } }
+        .Fading { role: own, .. } => if moved.at > 0.0 { if b.form.text(i) is .Some(text) { draw_words(mut out, key, text.0, own, rect, colour.faded(moved.at), brush) } }
+        .Icon(icon) => widget.core.draw_icon(mut out, key, rect, icon, colour, brush.look.cx)
+        .Art { art, radius } => widget.core.draw_art(mut out, key, rect, art, widget.core.ArtStyle { radius: radius * brush.look.scale, opacity: brush.opacity }, brush.look.cx)
+        .InlineArt(art) => { let _ = widget.core.draw_trimmed(mut out, key, rect, art, brush.opacity, brush.look.cx) }
+        .Track(_) => {
+            draw.controls.track(mut out, brush.paint(), key, rect)
+            if moved.slide is .Some(at) { draw.controls.segment(mut out, brush.paint(), key.child("slider"), brush.box(at), true, draw.controls.Live {}) }
+        }
+        .Switch { value, .. } => draw.controls.switch(mut out, brush.paint(), key, rect, value, moved.at, live)
+        .Thumb(at) => draw.controls.slider(mut out, brush.paint(), key, rect, at, live)
+        .Typing(f) => draw_field(mut out, key, rect, b.fields[f.to_u64()], moved.has_keys, brush)
+        .Cap { is_lit } => draw.controls.keycap_face(mut out, draw.controls.Paint { opacity: brush.opacity * piece.opacity, ..brush.paint() }, key, rect, is_lit && (live.hovered || live.ring))
+        .Focus(radius) => if live.ring { draw.controls.ring(mut out, brush.paint(), key, rect, radius * brush.look.scale, false) }
+        .Drawing(mark) => draw_mark(mut out, key, rect, mark, scene.is_reduced, brush)
+    }
+}
+/// A number for the colours of the marks that a box is drawn with in this look.
+fn Body.print_with(b: Body, i: u64, look: app.bars.Look, at: draw.marks.Point, router: ui.route.Router) -> u64 needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    let out = draw.marks.Out.new()
+    let brush = Brush { look, origin: at, opacity: 1.0 }
+    let piece: view Piece = b.form.mark(i)
+    let live = if piece.what is .Hit { .. } { b.live(i, router, look.tokens.motion.hover) } else { draw.controls.Live {} }
+    b.paint_piece(i, mut out, draw.marks.Key.of(("probe", i)), brush.box(b.form.rect(i)), b.role_of(piece, router), live, Moved {}, Scene { brush, surface: draw.marks.Key {}, is_reduced: true }, router)
+    let d = draw.marks.Digest.new()
+    for mark in out.records { d.u32(mark.color); d.u32(mark.color2) }
+    d.finish()
+}

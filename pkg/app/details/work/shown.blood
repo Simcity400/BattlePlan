@@ -1,0 +1,84 @@
+/// The lines of the windows of technologies and special projects, and what some of the lines open.
+namespace app.details.work
+
+/// The heading over what something does, and the line that says why nothing of it can be told.
+priv const EFFECTS: str = "Effects"
+/// One effect that can't be told.
+priv const EFFECT: str = "Effect"
+
+/// `about`: under which name the reasons for blanks go into the report.
+struct Shown { about: str, rows: Vec<widget.core.TipRow> = [], links: Vec<(u64, app.details.Link)> = [] }
+fn Shown.about(about: str) -> Shown { Shown { about: about.clone() } }
+/// The finished window.
+fn Shown.told(move shown: Shown, title: str, hour: i32) -> app.details.Told {
+    let Shown { rows, links, .. } = move shown
+    let told = app.details.told_facts(title, hour, move rows, .None)
+    told.links = move links
+    told
+}
+
+/// A blank, whose reason goes into the report.
+fn Shown.blank(shown: Shown, why: str) -> widget.core.TipValue needs { value.missing.Met } {
+    app.details.skip(shown.about, why, .None)
+    .NotRecorded
+}
+fn Shown.line(mut shown: Shown, label: str, move tip: widget.core.TipValue) { shown.rows.push(widget.core.TipRow { label: label.clone(), tip }) }
+/// A line that stands over others.
+fn Shown.head(mut shown: Shown, label: str, move tip: widget.core.TipValue) { shown.rows.push(widget.core.TipRow { label: label.clone(), tip, strong: true }) }
+/// A line that belongs to the one above.
+fn Shown.below(mut shown: Shown, label: str, move tip: widget.core.TipValue) { shown.rows.push(widget.core.TipRow { label: label.clone(), tip, indent: true }) }
+/// The same without a value, for a reason.
+fn Shown.lost(mut shown: Shown, label: str, why: str) needs { value.missing.Met } {
+    let tip = shown.blank(why)
+    shown.below(label, move tip)
+}
+
+/// The words of a value that stands in a sentence or in a title: nothing where there is none.
+fn plain(tip: widget.core.TipValue) -> str { match tip { .Text(words) | .Figure(words) => words.clone(), _ => value.missing.BLANK.clone() } }
+/// The one line of a window at an hour that has no tables: a gap of the recording is called one, anything else is a blank.
+fn unshown(title: str, lost: campaign.content.NoFrame, hour: i32) -> app.details.Told needs { value.missing.Met } {
+    if lost is .Gap(_) { return app.details.told_facts(title, hour, [app.details.line(value.missing.NOT_RECORDED, "")], .None) }
+    nothing(title, why_none(lost), hour)
+}
+
+/// Whether there is more in a piece of text than signs.
+priv fn has_words(text: str) -> bool {
+    for letter in text.chars() { if std.text.is_alphanumeric(letter) { return true } }
+    false
+}
+/// The gathered text as lines, without those that say nothing.
+priv fn Shown.flush(mut shown: Shown, mut gathered: str) {
+    for piece in gathered.split("\n") {
+        let own = "${game.text.trim(piece)}"
+        if has_words(own) { shown.below(own, .Text("")) }
+    }
+    gathered = ""
+}
+/// What a description says, a line each. The name of a thing ends its line, and the line below opens its window. `slot`: the country that it is told for.
+fn Shown.effects(mut shown: Shown, described: Described, slot: u32, hour: i32) needs { value.missing.Met } {
+    let gathered: str = ""
+    for run in described.runs {
+        match run {
+            .Text { text, .. } => gathered.push(text)
+            .Icon { .. } => {}
+            .Flag { tag } => gathered.push(tag)
+            .Link { entity, token, database_index, text, .. } => {
+                gathered.push(text)
+                shown.flush(mut gathered)
+                let title = "${game.text.trim(text)}"
+                let link = if entity == .Technology { app.details.Link { kind: .Technology, subject: technology_subject(slot, token, database_index), title: title.clone(), hour } } else { app.details.Link { kind: .Entity, subject: entity_subject(entity, token), title: title.clone(), hour } }
+                shown.links.push((shown.rows.len(), link))
+                shown.below(entity_label(entity), .Text(title))
+            }
+        }
+    }
+    shown.flush(mut gathered)
+    described.withheld.for_each { why, _ => shown.lost(EFFECT, why) }
+}
+/// Takes a line out. What the lines behind it open moves up with them.
+fn Shown.take_out(mut shown: Shown, at: u64) {
+    if shown.rows.try_remove(at) is .None { return }
+    let links: Vec<(u64, app.details.Link)> = []
+    for own in shown.links { if own.0 != at { links.push((if own.0 > at { own.0 - 1 } else { own.0 }, own.1.clone())) } }
+    shown.links = links
+}

@@ -1,0 +1,89 @@
+/// Lists of modifiers, stats, categories and kinds of units: each test stands for one rule.
+namespace content.script
+
+test "of two equal names the later value takes the earlier place" {
+    let read = content.script.modifiers.values(sample_items("Made_One = 0.5 made_two = 1 made_one = 2 hidden_modifier = { made_three = 3 } custom_modifier_tooltip = made_text"))
+    let told: Vec<str> = []
+    for one in read.values { told.push("${one.key} ${one.name} ${one.value}") }
+    assert told == ["made_one made_one 200000", "made_two made_two 100000", "made_three made_three 300000"]
+    assert read.listed().len() == 2
+    assert read.tooltips() == ["made_text"] && read.tooltip_table().keys() == read.tooltips()
+}
+test "a value that is a block counts as zero until a number takes its place" {
+    let read = content.script.modifiers.values(sample_items("made_one = { a = 1 } made_two = { b = 1 } made_two = 4"))
+    assert read.values[0].text == "{" && read.values[0].value == 0
+    read.retain_values({ _, is_number => is_number })
+    assert read.values.len() == 1 && read.values[0].name == "made_two" && read.values[0].value == 400_000
+}
+test "bonuses for equipment add up" {
+    let unheld = content.parser.Unheld.default()
+    let bonuses = content.script.modifiers.equipment_bonuses(sample_items("made_rifle = { instant = yes made_speed = 0.1 made_speed = 0.2 }"), mut unheld)
+    assert bonuses.len() == 1 && bonuses[0].instant && bonuses[0].values.len() == 1 && bonuses[0].values[0].value == 30_000
+}
+test "a modifier is known from the game, from the content, or not at all" {
+    let (words, names) = (sample_words(), sample_names())
+    let _ = names.effects.modifiers.insert(std.bytes.of_str("made_bonus"))
+    assert content.script.modifiers.registered(words, "Fixed_Bonus", .None) == .Some(true)
+    assert content.script.modifiers.registered(words, "made_bonus", .None) is .None
+    assert content.script.modifiers.registered(words, "Made_Bonus", .Some(names)) == .Some(true) && content.script.modifiers.registered(words, "nothing", .Some(names)) == .Some(false)
+    names.effects.modifiers_gap = .Some("a file")
+    assert content.script.modifiers.registered(words, "nothing", .Some(names)) is .None
+}
+test "values that are no numbers are told with the first five by name" {
+    let failures = content.script.modifiers.ScanFailures.new()
+    assert failures.warning() is .None
+    for at in 0..7 { failures.note("made", "key$at", "x") }
+    let told = failures.warning() ?? ""
+    assert told.starts_with("7 content values failed") && told.contains("made: key4 = x; and 2 more") && !told.contains("key5")
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn found_without_a_copy(words: Vocabulary, keyword: [u8]) -> u64 { (content.script.equipment_stats.unit_bonus_stat_index(words, keyword) ?? .None) ?? 99 }
+test "a stat is found by its name without a copy" {
+    let words = sample_words()
+    assert found_without_a_copy(words, "made_armor") == 1 && found_without_a_copy(words, "made_armo") == 99
+    assert content.script.equipment_stats.stat_index(words, "made_speed")? == .Some(0) && content.script.equipment_stats.stat_index(words, "Made_Speed")? is .None
+}
+test "categories by name and by bit" {
+    let words = sample_words()
+    assert content.script.equipment_stats.category_mask(words, "ARMOR")? == .Some(4) && content.script.equipment_stats.category_mask(words, "nothing")? is .None
+    assert content.script.equipment_stats.category_names(words, 6)? == ["support", "armor"]
+    assert (try content.script.equipment_stats.category_names(words, 12)) == .Err(content.script.equipment_stats.Unnamed.Bits(8))
+    assert (try content.script.equipment_stats.category_mask(Vocabulary.none(), "armor")) is .Err(_)
+}
+test "every missing table is told apart" {
+    assert content.script.availability(sample_words()) == [1, 1, 1, 1, 1] && content.script.availability(Vocabulary.none()) == [0, 0, 0, 0, 0]
+}
+
+test "counts know what a word stands for" {
+    let words = sample_words()
+    let counts = content.script.trigger_keys.CountTriggerNames.default()
+    let _ = counts.buildings.insert(std.bytes.of_str("made_fort"))
+    counts.provincial.insert(std.bytes.of_str("made_fort"), .Some(true))
+    let _ = counts.resources.insert(std.bytes.of_str("made_ore"))
+    let _ = counts.ideologies.insert(std.bytes.of_str("made_idea"))
+    assert counts.count_kind(words, "Made_Fort")? == .Some(.Building) && counts.count_kind(words, "made_ore")? == .Some(.Resource) && counts.count_kind(words, "made_idea")? == .Some(.Ideology)
+    assert counts.count_kind(words, "support")? == .Some(.Equipment) && counts.count_kind(words, "nothing")? is .None
+    assert counts.is_provincial("MADE_FORT") == .Some(true) && counts.is_provincial("nothing") is .None
+    counts.resources_gap = .Some("a file")
+    assert counts.count_kind(words, "made_fort")? == .Some(.Building) && (try counts.count_kind(words, "made_idea")) is .Err(_)
+}
+
+test "kinds of units keep their first spelling, number and group" {
+    let (words, units) = (sample_words(), content.script.sub_units.SubUnits.default())
+    units.read(words, "sub_unit_categories = { made_line } sub_units = { Made_Foot = { group = made_group type = { infantry support } land_air_wing_size = 3 need = { made_rifle = 10 } } }", "a.txt")
+    units.read(words, "sub_units = { made_foot = { special_forces = yes } made_horse = { type = armor } }", "b.txt")
+    assert units.get("MADE_FOOT") == .Index(1) && units.get("made_horse") == .Index(2) && units.get("nothing") == .Unknown
+    assert units.registered() == [std.bytes.of_str("Made_Foot"), std.bytes.of_str("made_horse")]
+    assert units.group("made_foot")? == .Some("made_group") && units.group("made_horse")? is .None
+    assert units.special_forces("made_foot")? && !units.support("made_foot")? && units.category("made_horse")? == 4
+    assert units.air_wing("made_foot")?.sizes[0] == 0
+}
+test "a file that cannot be read on makes every kind of unit unsure" {
+    let (words, units) = (sample_words(), content.script.sub_units.SubUnits.default())
+    units.read(words, "sub_units = { made_foot = { type = support } }", "a.txt")
+    assert units.support("made_foot")?
+    units.read(words, "sub_units = { made_odd = { odd b = 1 } }", "b.txt")
+    assert units.get("made_foot") == .Index(1) && units.get("nothing") is .Uncertain(_)
+    assert (try units.support("made_foot")) is .Err(_) && units.gap() is .Some(_)
+}

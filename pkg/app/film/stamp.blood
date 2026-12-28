@@ -1,0 +1,112 @@
+/// The date in the corner of a picture, and the cards that stand for hours without a record. Rust: app-render/src/export/stamp.rs.
+namespace app.film
+
+priv const SKIPPED: str = "Recording Gap Skipped"
+
+/// A sheet over the whole picture. It holds a card that is not shown any more until the next one.
+struct Stamp {
+    priv styled: Styled
+    priv sheet: draw.marks.Sheet
+    priv id: Option<draw.card.SheetId> = .None
+    priv says: Option<FilmShows> = .None
+    priv at_left: bool
+}
+/// Nothing is drawn until `say`.
+fn Stamp.new(recipe: Recipe, design: draw.style.Design) -> Stamp needs { sys.maths.C64 } fails { app.agent.NotFilmed } {
+    let size = recipe.job.size()
+    Stamp { styled: Styled.of(recipe.theme, design, settings.export.stamp_scale(size, recipe.job.config.interface))?, sheet: draw.marks.Sheet.new(), at_left: recipe.sheet.stamp_left }
+}
+/// What a picture says of its hour, by the hour alone.
+priv fn same_words(a: Option<FilmShows>, b: FilmShows) -> bool {
+    let .Some(own) = a else { return false }
+    if own is .Hour { hour, .. } && b is .Hour { hour: other, .. } { return hour == other }
+    own == b
+}
+/// Writes the date of an hour, or the card of one without a record. A comparison when it says so already.
+fn Stamp.say(mut stamp: Stamp, shows: FilmShows, picture: draw.marks.Rect, drawings: draw.icons.Drawings) needs { draw.text.Plain, sys.maths.C, sys.maths.C64 } {
+    if same_words(stamp.says, shows) { return }
+    stamp.says = .Some(shows)
+    let sheet = std.mem.replace(mut stamp.sheet, draw.marks.Sheet.new())
+    let cx = widget.core.Cx { tokens: stamp.styled.tokens, styles: stamp.styled.styles, drawings }
+    let at_left = stamp.at_left
+    provide { draw.text.Measure.Pilled(draw.text.PillLook.of(stamp.styled.tokens)) } {
+        match shows {
+            .Hour { hour, .. } => widget.core.draw_date_stamp(mut sheet.out, hour, picture, at_left, cx)
+            .Gap { hour, gap, crossed } => {
+                let (body, title) = if gap.is_outside { (value.body.Body.OutsideRecording { covers: .None }, value.body.OUTSIDE_MESSAGE) } else { (value.body.Body.NotRecorded { reason: .None, span: .Some(value.body.Span { first: gap.first, last: gap.last }) }, value.missing.RECORDING_GAP) }
+                card(mut sheet.out, body, title, gap_detail(hour, gap, crossed), picture, cx)
+            }
+            .Cut(cut) => {
+                let span = value.body.Span { first: cut.from.saturating_add(1), last: cut.to.saturating_sub(1) }
+                card(mut sheet.out, .NotRecorded { reason: .None, span: .Some(span) }, SKIPPED, value.date.format_hour_span(cut.from, cut.to), picture, cx)
+            }
+        }
+    }
+    sheet.settle(draw.marks.Fades.NONE)
+    stamp.sheet = sheet
+}
+/// The words below a gap's title: the hour, and what was crossed or how far the gap goes.
+fn gap_detail(hour: i32, gap: FilmGap, crossed: Option<Cut>) -> str {
+    let date = value.date.format_date_time(hour)
+    if crossed is .Some(cut) { return "$date · $SKIPPED · ${value.date.format_hour_span(cut.from, cut.to)}" }
+    if gap.first != gap.last { "$date · ${value.date.format_hour_span(gap.first, gap.last)}" } else { date }
+}
+priv fn card(mut out: draw.marks.Out, body: value.body.Body, title: str, detail: str, picture: draw.marks.Rect, cx: widget.core.Cx) needs { draw.text.Measure, sys.maths.C, sys.maths.C64 } {
+    let pulses: Vec<widget.core.Pulse> = []
+    widget.core.draw_state(mut out, mut pulses, body, value.body.StateText { title: .Some(title.clone()), detail: .Some(detail.clone()), actions: [], alert: false }, widget.core.StateLook {}, picture, cx)
+}
+/// Tells the card of it and adds it above everything that is in the list.
+fn Stamp.send(mut stamp: Stamp, picture: draw.marks.Rect, mut store: draw.card.Store, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, text: glyph.Text, mut steps: Vec<draw.card.Step>) needs { wgpu.Gpu, std.tasks.Tasks, sys.maths.C, sys.maths.C64 } fails { draw.card.Refused, wgpu.CardFault } {
+    send_sheet(mut stamp.id, mut stamp.sheet, picture, mut store, card, mut ring, mut frame, text, mut steps)?
+}
+priv fn send_sheet(mut kept: Option<draw.card.SheetId>, mut sheet: draw.marks.Sheet, rect: draw.marks.Rect, mut store: draw.card.Store, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, text: glyph.Text, mut steps: Vec<draw.card.Step>) needs { wgpu.Gpu, std.tasks.Tasks, sys.maths.C, sys.maths.C64 } fails { draw.card.Refused, wgpu.CardFault } {
+    if kept is .None { kept = .Some(store.add(draw.card.Placement { rect })?) }
+    let .Some(id) = kept else { return }
+    store.update(card, mut ring, mut frame, id, mut sheet, text)?
+    steps.push(.Sheet { id, cut: draw.Area.touched(rect), behind: .Ground })
+}
+/// Another picture is drawn, or the store is closed: its sheet goes.
+fn Stamp.leave(mut stamp: Stamp, mut store: draw.card.Store) {
+    if stamp.id is .Some(id) { store.remove(id) }
+    stamp.id = .None
+    stamp.sheet.resend()
+}
+
+/// The card in the place of the film's map, for an hour that was not recorded: what a widget says there, in the size that the letters of a window have. Rust: `Map.card` in export/map.rs.
+///
+/// `drawing`: how the picture is drawn while it is there. Where the map takes all of it (`is_whole`), the card lies on the ground of the page and not on the plain one below a map.
+struct MapCard {
+    is_whole: bool
+    drawing: draw.card.Drawing
+    priv styled: Styled
+    priv sheet: draw.marks.Sheet
+    priv id: Option<draw.card.SheetId> = .None
+    priv says: Option<value.body.Body> = .None
+}
+fn MapCard.new(recipe: Recipe, design: draw.style.Design, is_whole: bool) -> MapCard needs { sys.maths.C64 } fails { app.agent.NotFilmed } {
+    let styled = Styled.of(recipe.theme, design, 1.0)?
+    let ground = app.pages.page_ground(recipe.look, styled.tokens, recipe.grounds)
+    MapCard { is_whole, drawing: draw.card.Drawing { ground, glass: true, clock: 0.0 }, styled, sheet: draw.marks.Sheet.new() }
+}
+/// `rect`: that of the map. A comparison when it says so already.
+fn MapCard.say(mut own: MapCard, body: value.body.Body, rect: draw.marks.Rect, drawings: draw.icons.Drawings) needs { draw.text.Plain, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let is_same = if own.says is .Some(before) { before == body } else { false }
+    if is_same { return }
+    own.says = .Some(body.clone())
+    let text = body.text(value.body.Subject { subject: "", things: "", loading_label: .None, pinned: false })
+    let sheet = std.mem.replace(mut own.sheet, draw.marks.Sheet.new())
+    let cx = widget.core.Cx { tokens: own.styled.tokens, styles: own.styled.styles, drawings }
+    let pulses: Vec<widget.core.Pulse> = []
+    provide { draw.text.Measure.Pilled(draw.text.PillLook.of(own.styled.tokens)) } { widget.core.draw_state(mut sheet.out, mut pulses, body, text, widget.core.StateLook {}, draw.marks.Rect.of(0.0, 0.0, rect.width(), rect.height()), cx) }
+    sheet.settle(draw.marks.Fades.NONE)
+    own.sheet = sheet
+}
+/// As `Stamp` has it.
+fn MapCard.send(mut own: MapCard, rect: draw.marks.Rect, mut store: draw.card.Store, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, text: glyph.Text, mut steps: Vec<draw.card.Step>) needs { wgpu.Gpu, std.tasks.Tasks, sys.maths.C, sys.maths.C64 } fails { draw.card.Refused, wgpu.CardFault } {
+    send_sheet(mut own.id, mut own.sheet, rect, mut store, card, mut ring, mut frame, text, mut steps)?
+}
+fn MapCard.leave(mut own: MapCard, mut store: draw.card.Store) {
+    if own.id is .Some(id) { store.remove(id) }
+    own.id = .None
+    own.sheet.resend()
+}

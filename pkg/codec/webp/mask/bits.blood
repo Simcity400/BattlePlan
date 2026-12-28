@@ -1,0 +1,60 @@
+namespace codec.webp.mask
+
+/// Bits in the order of the file: the first one is the lowest of the first byte.
+struct Bits {
+    /// The whole words written so far; `at` bytes of it count.
+    bytes: Vec<u8>
+    at: u64
+    /// Fewer than 32 bits that don't fill a word yet.
+    waiting: u64
+    used: u32
+}
+
+fn Bits.new() -> Bits { Bits { bytes: [], at: 0, waiting: 0, used: 0 } }
+
+fn Bits.clear(mut b: Bits) {
+    b.at = 0
+    b.waiting = 0
+    b.used = 0
+}
+
+/// `value` has nothing above its `count` lowest bits, and `count` is at most 32.
+@inline @overflow(wrap)
+fn Bits.put(mut b: Bits, value: u32, count: u32) {
+    b.waiting |= value.to_u64() << b.used
+    b.used += count
+    if b.used >= 32 { b.store_word() }
+}
+
+@inline(never)
+priv fn Bits.store_word(mut b: Bits) {
+    if b.at + 8 > b.bytes.len() { b.grow() }
+    std.bytes.store_u64_le_slice(mut b.bytes, b.at, b.waiting)
+    b.at += 4
+    b.waiting >>= 32
+    b.used -= 32
+}
+
+@cold
+priv fn Bits.grow(mut b: Bits) {
+    let longer = Vec.zeroed_u8(b.bytes.len() * 2 + 4096)
+    sys.bytes.copy(mut longer.slice_mut(0, b.at), b.bytes.view_of()[..b.at])
+    b.bytes = move longer
+}
+
+/// How many bytes the bits fill, the last one perhaps in part.
+fn Bits.size(b: Bits) -> u64 { b.at + ((b.used + 7) / 8).to_u64() }
+
+/// Goes on where `other` stands.
+fn Bits.follow(mut b: Bits, other: Bits) {
+    while b.bytes.len() < other.at { b.grow() }
+    sys.bytes.copy(mut b.bytes.slice_mut(0, other.at), other.bytes.view_of()[..other.at])
+    b.at = other.at
+    b.waiting = other.waiting
+    b.used = other.used
+}
+
+fn Bits.append_to(b: Bits, mut out: Vec<u8>) {
+    out.push_bytes(b.bytes.view_of()[..b.at])
+    for k in 0..b.size() - b.at { out.push((b.waiting >> (8 * k)).to_u8()) }
+}

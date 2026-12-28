@@ -1,0 +1,128 @@
+/// The job of the governments: K9, with the countries, provinces and factions of K17 and the words of K2, which power is told by.
+namespace collector.capture.extended
+
+struct GovernmentWork {
+    government: collector.capture.sampling.Government
+    countries: collector.capture.sampling.Countries
+    provinces: collector.capture.sampling.Provinces
+    factions: collector.capture.sampling.Factions
+    words: collector.workers.words.Words
+}
+struct GovernmentSaid {
+    countries: collector.capture.sampling.CountryTables
+    provinces: collector.capture.sampling.ProvinceTables
+    factions: collector.capture.sampling.FactionTables
+    words: collector.projection.Told<record.tables.domains.politics.LexicalTokenRow>
+    politics: collector.governance.politics.Tables
+    ledgers: Option<GovernmentLedgers>
+}
+/// What a map recording leaves out.
+struct GovernmentLedgers { power: collector.governance.power.Tables, research: collector.governance.research.Tables, companions: collector.governance.factions.Tables }
+
+fn GovernmentWork.tell(mut work: GovernmentWork, hour: Common, mut took: Took) -> GovernmentSaid needs { collector.core.Afterwards } {
+    let countries = took.telling(.Sampling) { mut times => work.countries.tell(hour.at, hour.stretch, mut times) }
+    let provinces = took.telling(.Sampling) { mut times => work.provinces.tell(hour.at, hour.stretch, mut times) }
+    let factions = took.telling(.Sampling) { mut times => work.factions.tell(hour.at, hour.stretch, mut times) }
+    let words = took.telling(.Workers) { mut _times => work.words.tell(hour.stretch.at(.LexicalTokens, hour.at.hour)) }
+    let politics = took.telling(.Government) { mut times => work.government.politics.tell(hour.stretch, mut times) }
+    let ledgers: Option<GovernmentLedgers> = if hour.is_full {
+        .Some(took.telling(.Government) { mut times => tell_government_ledgers(mut work.government, work.countries, work.words, hour, mut times) })
+    } else { .None }
+    GovernmentSaid { countries: move countries, provinces: move provinces, factions: move factions, words: move words, politics: move politics, ledgers: move ledgers }
+}
+/// Power names what was bought by the words as they have just been told.
+priv fn tell_government_ledgers(
+    mut government: collector.capture.sampling.Government, countries: collector.capture.sampling.Countries, words: collector.workers.words.Words, hour: Common, mut times: collector.timing.TableTimes
+) -> GovernmentLedgers needs { collector.core.Afterwards } {
+    GovernmentLedgers {
+        power: government.power.tell(hour.at_of(.Power), hour.stretch, hour.events, countries.rows(), countries.is_whole(), words, hour.standing.no_politics, mut times)
+        research: government.research.tell(hour.stretch, mut times)
+        companions: government.factions.tell(hour.stretch, mut times)
+    }
+}
+
+fn hand_government(move said: GovernmentSaid, mut hour: collector.spool.Hour) {
+    let GovernmentSaid { countries, provinces, factions, words, politics, ledgers } = move said
+    hour.tell(.LexicalTokens, move words, { move rows => .LexicalTokens(rows) })
+    hand_countries(move countries, mut hour)
+    hand_provinces(move provinces, mut hour)
+    hand_factions(move factions, mut hour)
+    hand_politics(move politics, mut hour)
+    if move ledgers is .Some(told) {
+        let GovernmentLedgers { power, research, companions } = move told
+        hand_power(move power, mut hour)
+        hand_research(move research, mut hour)
+        hand_companions(move companions, mut hour)
+    }
+}
+priv fn hand_countries(move told: collector.capture.sampling.CountryTables, mut hour: collector.spool.Hour) {
+    let collector.capture.sampling.CountryTables { countries, links } = move told
+    hour.tell(.Countries, move countries, { move rows => .Countries(rows) })
+    hour.tell(.CountryLinks, move links, { move rows => .CountryLinks(rows) })
+}
+priv fn hand_provinces(move told: collector.capture.sampling.ProvinceTables, mut hour: collector.spool.Hour) {
+    let collector.capture.sampling.ProvinceTables { provinces, conflicts } = move told
+    hour.tell(.Provinces, move provinces, { move rows => .Provinces(rows) })
+    hour.tell(.BorderConflicts, move conflicts, { move rows => .BorderConflicts(rows) })
+}
+priv fn hand_factions(move told: collector.capture.sampling.FactionTables, mut hour: collector.spool.Hour) {
+    let collector.capture.sampling.FactionTables { factions, members } = move told
+    hour.tell(.Factions, move factions, { move rows => .Factions(rows) })
+    hour.tell(.FactionMembers, move members, { move rows => .FactionMembers(rows) })
+}
+priv fn hand_politics(move told: collector.governance.politics.Tables, mut hour: collector.spool.Hour) {
+    let collector.governance.politics.Tables { focuses, completed_focuses, politics, parties, party_leaders, ideas, timed_ideas, decision_counts, decisions, random_items, modifiers, tactics, balances, balance_members, balance_ranges, balance_overrides, balance_sources } = move told
+    hour.tell(.Focus, move focuses, { move rows => .Focus(rows) })
+    hour.tell(.CompletedFocuses, move completed_focuses, { move rows => .CompletedFocuses(rows) })
+    hour.tell(.Politics, move politics, { move rows => .Politics(rows) })
+    hour.tell(.PoliticalParties, move parties, { move rows => .PoliticalParties(rows) })
+    hour.tell(.PartyLeaders, move party_leaders, { move rows => .PartyLeaders(rows) })
+    hour.tell(.ActiveIdeas, move ideas, { move rows => .ActiveIdeas(rows) })
+    hour.tell(.TimedIdeas, move timed_ideas, { move rows => .TimedIdeas(rows) })
+    hour.tell(.DecisionCounts, move decision_counts, { move rows => .DecisionCounts(rows) })
+    hour.tell(.Decisions, move decisions, { move rows => .Decisions(rows) })
+    hour.tell(.DecisionRandomItems, move random_items, { move rows => .DecisionRandomItems(rows) })
+    hour.tell(.DynamicModifiers, move modifiers, { move rows => .DynamicModifiers(rows) })
+    hour.tell(.PreferredTactics, move tactics, { move rows => .PreferredTactics(rows) })
+    hour.tell(.PowerBalances, move balances, { move rows => .PowerBalances(rows) })
+    hour.tell(.PowerBalanceMembers, move balance_members, { move rows => .PowerBalanceMembers(rows) })
+    hour.tell(.PowerBalanceRanges, move balance_ranges, { move rows => .PowerBalanceRanges(rows) })
+    hour.tell(.PowerBalanceOverrides, move balance_overrides, { move rows => .PowerBalanceOverrides(rows) })
+    hour.tell(.PowerBalanceModifierBreakdowns, move balance_sources, { move rows => .PowerBalanceModifierBreakdowns(rows) })
+}
+priv fn hand_power(move told: collector.governance.power.Tables, mut hour: collector.spool.Hour) {
+    let collector.governance.power.Tables { daily, daily_costs, changes, governments, coverage } = move told
+    hour.tell(.CountryPowerDaily, move daily, { move rows => .CountryPowerDaily(rows) })
+    hour.tell(.CountryPowerDailyCosts, move daily_costs, { move rows => .CountryPowerDailyCosts(rows) })
+    hour.tell(.CountryPowerChanges, move changes, { move rows => .CountryPowerChanges(rows) })
+    hour.tell(.GovernmentChanges, move governments, { move rows => .GovernmentChanges(rows) })
+    hour.tell(.PoliticsCaptureCoverage, move coverage, { move rows => .PoliticsCaptureCoverage(rows) })
+}
+priv fn hand_research(move told: collector.governance.research.Tables, mut hour: collector.spool.Hour) {
+    let collector.governance.research.Tables { technologies, definitions, slots, inputs, bonuses, modifiers, groups, members } = move told
+    hour.tell(.ResearchTechnologies, move technologies, { move rows => .ResearchTechnologies(rows) })
+    hour.tell(.TechnologyDefinitions, move definitions, { move rows => .TechnologyDefinitions(rows) })
+    hour.tell(.ResearchSlots, move slots, { move rows => .ResearchSlots(rows) })
+    hour.tell(.ResearchInputs, move inputs, { move rows => .ResearchInputs(rows) })
+    hour.tell(.ResearchAppliedBonuses, move bonuses, { move rows => .ResearchAppliedBonuses(rows) })
+    hour.tell(.ResearchModifiers, move modifiers, { move rows => .ResearchModifiers(rows) })
+    hour.tell(.TechSharingGroups, move groups, { move rows => .TechSharingGroups(rows) })
+    hour.tell(.TechSharingMembers, move members, { move rows => .TechSharingMembers(rows) })
+}
+priv fn hand_companions(move told: collector.governance.factions.Tables, mut hour: collector.spool.Hour) {
+    let collector.governance.factions.Tables { goal_states, goals, rules, programmes, manpower, unlocks, accounts, variables, research, minimum_upgrades, doctrines, projections, resources, adviser_modifiers } = move told
+    hour.tell(.FactionGoalStatus, move goal_states, { move rows => .FactionGoalStatus(rows) })
+    hour.tell(.FactionGoalEntries, move goals, { move rows => .FactionGoalEntries(rows) })
+    hour.tell(.FactionRules, move rules, { move rows => .FactionRules(rows) })
+    hour.tell(.FactionPrograms, move programmes, { move rows => .FactionPrograms(rows) })
+    hour.tell(.FactionManpower, move manpower, { move rows => .FactionManpower(rows) })
+    hour.tell(.FactionUnlocks, move unlocks, { move rows => .FactionUnlocks(rows) })
+    hour.tell(.FactionAccounts, move accounts, { move rows => .FactionAccounts(rows) })
+    hour.tell(.FactionVariables, move variables, { move rows => .FactionVariables(rows) })
+    hour.tell(.FactionResearch, move research, { move rows => .FactionResearch(rows) })
+    hour.tell(.FactionMinimumUpgrades, move minimum_upgrades, { move rows => .FactionMinimumUpgrades(rows) })
+    hour.tell(.FactionDoctrine, move doctrines, { move rows => .FactionDoctrine(rows) })
+    hour.tell(.FactionProjection, move projections, { move rows => .FactionProjection(rows) })
+    hour.tell(.FactionResources, move resources, { move rows => .FactionResources(rows) })
+    hour.tell(.FactionAdvisorModifiers, move adviser_modifiers, { move rows => .FactionAdvisorModifiers(rows) })
+}

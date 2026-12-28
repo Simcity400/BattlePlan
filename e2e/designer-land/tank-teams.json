@@ -1,0 +1,19 @@
+{
+ "about": "A tank with its design team hovered, and the teams it could have",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "60820000", "--timeout", "600"],
+  ["app", "page", "--new", "Windows", "--no-settle"],
+  ["app", "page", "Windows", "--add", "equipment-designs/default"],
+  ["app", "widget", "Equipment Designs", "--option", "country=GER"],
+  ["app", "widget", "Equipment Designs", "--expand"],
+  {"row": "Improved Heavy Tank", "in": "Equipment Designs"},
+  {"keep": "design"},
+  {"hover": "Skoda Works-Prague", "in": "Equipment Designer"},
+  {"keep": "team-hovered"},
+  {"click": "Skoda Works-Prague", "in": "Equipment Designer"},
+  {"keep": "teams"}
+ ]
+}

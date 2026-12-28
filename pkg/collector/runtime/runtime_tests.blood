@@ -1,0 +1,87 @@
+/// How the other units use this folder.
+namespace collector.runtime
+
+@derive(std.Json)
+priv struct Reads { due_tables: u64, last_reason: Option<str> }
+@derive(std.Json)
+priv struct Silent { @std.Json(omit_empty: true) note: Option<str> = .None }
+
+test "the parts of the status stand in one object" {
+    let reads = fields_of(Reads { due_tables: 3, last_reason: .None })
+    assert reads == "\"due_tables\":3,\"last_reason\":null"
+    assert joined([reads, fields_of(Silent {}), "\"spool_bytes\":7"]) == "\"due_tables\":3,\"last_reason\":null,\"spool_bytes\":7"
+    assert joined([]) == "" && joined(["", ""]) == ""
+}
+
+priv const PLACE: str = "/session"
+priv fn wish(token: str) needs { std.sys.Fs } fails { Trouble } {
+    std.sys.Fs.make_dir_all(path_in(PLACE, REFRESHES)) catch { error => fail Trouble.of(error) }
+    put(path_in(path_in(PLACE, REFRESHES), "$token.request"), token)?
+}
+priv fn refresh_file(name: str) -> str { path_in(path_in(PLACE, REFRESHES), name) }
+
+test "a refresh is noted once, answered with its token and taken away" {
+    provide { std.sys.MemFs } {
+        let refreshes = Refreshes.none()
+        let noted: u64 = 0
+        refreshes.look(PLACE, { => noted += 1 })?
+        assert noted == 0
+        wish("12-7")?
+        refreshes.look(PLACE, { => noted += 1 })?
+        assert noted == 1 && read_text(refresh_file("12-7.ack"))? == "12-7" && !is_there(refresh_file("12-7.request"))
+        // The recorder takes the answer away. Its next wish has another token, and one whose file stays longer counts only once.
+        std.sys.Fs.remove(refresh_file("12-7.ack"))?
+        refreshes.look(PLACE, { => noted += 1 })?
+        assert noted == 1 && refreshes.noted.is_empty()
+        wish("12-8")?
+        put(refresh_file("12-9.tmp"), "12-9")?
+        refreshes.look(PLACE, { => noted += 1 })?
+        assert noted == 2 && !is_there(refresh_file("12-9.ack"))
+    }
+}
+
+test "a refresh that was noted is taken once" {
+    provide { collector.slots.Native } {
+        assert !take_refresh()
+        collector.slots.Slot.CollectorRefresh.store(1)
+        assert take_refresh() && !take_refresh()
+    }
+}
+
+/// The session that the recorder writes into `collector.json`, with these DLC.
+priv fn session_start(dlc: [str]) -> Vec<u8> fails { record.Invalid } {
+    let identity = record.identity.Identity {
+        game_version: "v1.20.2", exe_hash: [1; 32], exe_size: 7, vanilla_hash: [2; 32], dlc: [record.identity.Dlc { id: id.clone(), hash: [3; 32], declared_checksum: .None } for id in dlc]
+        mods: [], coverage_policy: record.identity.COVERAGE_POLICY_VERSION, language: "l_english", recorder_version: "1", collector_hash: [4; 32], verification: .Unchecked
+    }
+    let session = record.records.Session { id: 1, process_id: 2, process_start_time: 3, qpc_frequency: 10_000_000, sample_boundary: .AfterHourlyUpdate, capture_mode: .Full, identity }
+    let bytes = std.bytes.Bytes.new()
+    session.put(mut bytes)?
+    bytes.into_vec()
+}
+priv fn config(layers: str, notes: str, start: Vec<u8>) -> collector.core.Config fails { std.json.Bad } {
+    collector.core.Config {
+        session_id: 1, output_dir: "", replay_dir: "", session_start: start.clone(), ready_event: "", detach_event: "", done_event: "", idle_event: "", cancel_file: ""
+        expected_mounts: ["F:/game/dlc/dlc001_first", "F:/game"], mount_layers: std.json.decode(layers)?, content_order_notes: std.json.decode(notes)?
+    }
+}
+
+test "what the recorder expects is read as it writes it" {
+    let expectation = expected_of(config("[{\"dlc\":\"dlc001_first\"},null]", "[{\"text\":\"an odd file\",\"mods\":[\"a.mod\"]}]", session_start(["dlc001_first"])?)?)?
+    assert expectation.launcher.dlc == ["dlc001_first"] && expectation.launcher.mods.is_empty()
+    assert expectation.expected.layers == [.Some(.Dlc("dlc001_first")), .None] && expectation.expected.mounts.len() == 2
+    assert expectation.expected.notes == [collector.workers.content.OrderNote { text: "an odd file", mods: ["a.mod"] }]
+}
+
+test "a session whose configuration can't be understood has no expectation" {
+    let start = session_start([])?
+    assert is_understood("[]", "[]", start)?
+    assert !is_understood("[{\"name\":\"a mod\"}]", "[]", start)? && !is_understood("[]", "[7]", start)?
+    assert !is_understood("[]", "[]", start[..start.len() - 1].to_vec())?
+    start.push(0)
+    assert !is_understood("[]", "[]", start)?
+}
+priv fn is_understood(layers: str, notes: str, start: Vec<u8>) -> bool fails { std.json.Bad } {
+    let made = config(layers, notes, start)?
+    (try expected_of(made)).is_ok()
+}

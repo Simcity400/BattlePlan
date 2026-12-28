@@ -1,0 +1,47 @@
+namespace parity_t1_made
+
+test "the three impacts use different provinces and the bombardment log is continuous" {
+    assert impact("NuclearStrikes", 0)? is .None
+    let .Some(bombs) = impact("NuclearStrikes", 1)? else { assert false }
+    let nuclear: Option<record.tables.domains.events.NuclearStrikeRow> = bombs.first(1)?
+    let .Some(bomb) = move nuclear else { assert false }
+    assert bomb.hour == 1 && bomb.province == 1
+    assert impact("NuclearStrikes", 2)? is .None
+
+    let .Some(first) = impact("MapEvents", 1)? else { assert false }
+    let .Some(next) = impact("MapEvents", 2)? else { assert false }
+    let start: Option<record.tables.domains.events.MapEventsRow> = first.first(1)?
+    let end: Option<record.tables.domains.events.MapEventsRow> = next.first(2)?
+    let .Some(hits) = move start else { assert false }
+    let .Some(after) = move end else { assert false }
+    assert hits.events.len() == 1 && hits.events[0].hour == 1
+    let .CriticalShoreBombardment(hit) = hits.events[0].payload else { assert false }
+    assert hit.province == 2
+    assert after.events.is_empty() && after.continues(hits)
+
+    let .Some(inputs) = impact("AirMissionInputs", 0)? else { assert false }
+    let target: Option<record.tables.domains.air.AirMissionInputRow> = inputs.first(0)?
+    let .Some(missile) = move target else { assert false }
+    assert missile.last_target_province == 3 && missile.definition_map_flags == 1u64 << 33
+    let .Some(bases) = impact("AirBases", 0)? else { assert false }
+    let first_base: Option<record.tables.domains.air.AirBaseRow> = bases.first(0)?
+    let .Some(base) = move first_base else { assert false }
+    assert base.id == ROCKET_SITE && base.state == .Some(1) && base.kind == 1
+    let .Some(witnesses) = impact("AirReferenceWitnesses", 0)? else { assert false }
+    let first_witness: Option<record.tables.domains.air.AirReferenceWitnessRow> = witnesses.first(0)?
+    let .Some(witness) = move first_witness else { assert false }
+    assert witness.handle == base.id && witness.base_kind is .None
+    let .Some(wings) = impact("AirWings", 0)? else { assert false }
+    let first_wing: Option<record.tables.domains.air.AirWingRow> = wings.first(0)?
+    let .Some(wing) = move first_wing else { assert false }
+    assert wing.air_base == base.id && wing.owner == 701 && wing.mission_mask == 64
+    let .Some(countries) = impact("AirSortieBaseCountries", 0)? else { assert false }
+    let first_country: Option<record.tables.domains.air.AirSortieBaseCountryRow> = countries.first(0)?
+    let .Some(country) = move first_country else { assert false }
+    assert country.base == base.id && country.country == 7
+    for table in ["AirRegionalMissions", "AirSortieSpecialBases", "WingEquipment", "VariantDefinitions", "LexicalTokens"] {
+        let .Some(rows) = impact(table, 0)? else { assert false }
+        assert rows.keys.len() == 1
+        assert impact(table, 1)? is .None
+    }
+}

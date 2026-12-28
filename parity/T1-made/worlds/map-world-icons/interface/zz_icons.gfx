@@ -1,0 +1,37 @@
+spriteTypes = {
+	spriteType = {
+		name = "GFX_zz_icon"
+		texturefile = "gfx/interface/zz_icon.dds"
+		noOfFrames = 12
+	}
+	spriteType = {
+		name = "GFX_mapicon_facility_zz_land"
+		texturefile = "gfx/interface/zz_icon.dds"
+		noOfFrames = 12
+	}
+	spriteType = {
+		name = "GFX_strategic_location_zz_harbour"
+		texturefile = "gfx/interface/zz_icon.dds"
+		noOfFrames = 12
+	}
+	spriteType = {
+		name = "GFX_naval_combat_result_navalstrikes"
+		texturefile = "gfx/interface/zz_icon.dds"
+		noOfFrames = 12
+	}
+	spriteType = {
+		name = "GFX_naval_combat_result_portstrikes"
+		texturefile = "gfx/interface/zz_icon.dds"
+		noOfFrames = 12
+	}
+	spriteType = {
+		name = "GFX_naval_combat_result"
+		texturefile = "gfx/interface/zz_icon.dds"
+		noOfFrames = 12
+	}
+	spriteType = {
+		name = "GFX_naval_combat_result_convoys"
+		texturefile = "gfx/interface/zz_icon.dds"
+		noOfFrames = 12
+	}
+}

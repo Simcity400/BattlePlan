@@ -1,0 +1,442 @@
+/// What the host does without a game and without a recording: stops, loans, answers that are there already, and which of a job's news stays.
+namespace app.simulator.host
+
+priv fn token(number: u64) -> settings.machine.Token { settings.machine.Token { number } }
+priv fn nothing_given() -> Given { Given { places: .None, held: .None } }
+/// The sentence that stands in place of an answer.
+priv fn why_of(steps: [Step]) -> str {
+    if steps.len() != 1 { return "${steps.len()} steps" }
+    let .Answer(answer) = steps[0] else { return "a job" }
+    match answer {
+        .Read { result: .Err(why), .. } => why.clone()
+        .Sailed { result: .Err(why), .. } => why.clone()
+        .Listed { result: .Err(why), .. } => why.clone()
+        .Taken { result: .Err(why), .. } => why.clone()
+        .Ended { failed: .Some(why), .. } => why.clone()
+        _ => "an answer"
+    }
+}
+
+test "without folders, ships or a recording the answer says so at once" {
+    provide { std.sys.SystemFs, wgpu.Calls, wgpu.Memory } {
+        let host = Host.new()
+        let whys: Vec<str> = []
+        let request = naval.setup.Request {
+            setup: naval.setup.Setup.usual(), side: 0, goal: .Trade, free: naval.setup.Free.usual(), limits: naval.setup.Limits { production: 0, year: 1936, navy_experience: 0, rewards: 0, admiral_level: 1 }, enemies: [], admirals: [], fleets: 1
+        }
+        let effects: Vec<settings.simulator.SimulatorEffect> = [
+            .Read { token: token(1), recording: .None }, .Sail { token: token(2), side: 0, ally: false, tag: "GER", year: 1936 }, .List { token: token(3), branch: 0, hour: 5 }
+            .TakeFleets { token: token(4), side: 0, ally: false, ids: [7], branch: 0, hour: 5 }, .TakeBattle { token: token(5), battle: 0, branch: 0, hour: 5 }
+            .Fight { token: token(6), setup: naval.setup.Setup.usual() }, .Search { token: token(7), request }
+        ]
+        for effect in move effects { whys.push(why_of(host.begin(move effect, nothing_given()))) }
+        let none = host.begin(.Stop { token: token(6) }, nothing_given())
+        host.close()
+        // A recorded battle is asked for by its place in the list, and there is no list.
+        assert whys == [NO_FOLDERS, NOT_LOADED, NO_RECORDING, NOT_LOADED, NO_RECORDING, NOT_LOADED, NOT_LOADED] && none.is_empty()
+    }
+}
+test "the installed game's ships are read by whoever has it mounted" {
+    provide { std.sys.SystemFs, wgpu.Calls, wgpu.Memory } {
+        let host = Host.new()
+        let places = content.layers.ResolveOptions { game_dir: "C:/game", user_dir: "C:/user", cache_dir: "" }
+        // A recording that is wanted and isn't open is no reason to refuse.
+        let steps = host.begin(.Read { token: token(1), recording: .Some(settings.campaigns.RecordingId { text: "ab" }) }, Given { places: .Some(places), held: .None })
+        let is_order = steps.len() == 1 && steps[0] is .Files { role: .None, job: .Read { token: whose } } && whose == token(1)
+        host.close()
+        assert is_order
+    }
+}
+
+/// Whether a battle of this token would be fought now, and whether it was asked to stop.
+priv fn is_going(host: Host, number: u64) -> Option<bool> {
+    let .Some(stop) = move host.stop_of_fight(token(number)) else { return .None }
+    let is_asked = stop.with { own => own.load(std.sync.Ordering.Acquire) }
+    std.sync.Shared.release_atomic(move stop)
+    .Some(!is_asked)
+}
+test "a stop is heard by a job that hasn't begun yet, by one that has, and by no other" {
+    provide { std.sys.SystemFs, wgpu.Calls, wgpu.Memory } {
+        let host = Host.new()
+        for number in 1u64..4 { host.has_begun(token(number), .Fights(std.sync.Shared.new_atomic<bool>(false))) }
+        let before = [is_going(host, 1), is_going(host, 2), is_going(host, 9)]
+        // One that runs has its own share.
+        let .Some(running) = move host.stop_of_fight(token(2)) else { return host.close() }
+        host.stop(.Some(token(1)))
+        host.stop(.Some(token(2)))
+        let is_heard = running.with { own => own.load(std.sync.Ordering.Acquire) }
+        std.sync.Shared.release_atomic(move running)
+        let after = [is_going(host, 1), is_going(host, 2), is_going(host, 3)]
+        host.has_ended(token(3))
+        let ended = is_going(host, 3)
+        host.close()
+        assert before == [.Some(true), .Some(true), .None] && is_heard && after == [.None, .None, .Some(true)] && ended is .None
+    }
+}
+test "a new reading stops all that runs, and so does the end of the app, after which nothing begins" {
+    provide { std.sys.SystemFs, wgpu.Calls, wgpu.Memory } {
+        let host = Host.new()
+        host.has_begun(token(1), .Fights(std.sync.Shared.new_atomic<bool>(false)))
+        let _ = host.begin(.Read { token: token(2), recording: .None }, nothing_given())
+        let is_stopped = is_going(host, 1) is .None
+        host.has_begun(token(3), .Files(Shared.new(content.layers.Stop.new())))
+        // A battle doesn't take the stop of a reading.
+        let is_other = is_going(host, 3) is .None
+        host.end()
+        let is_over = move host.stop_of_reading(token(3))
+        let is_gone = if move is_over is .Some(stop) { stop.release(); false } else { true }
+        host.has_begun(token(4), .Fights(std.sync.Shared.new_atomic<bool>(false)))
+        let is_late = is_going(host, 4) is .None
+        host.close()
+        assert is_stopped && is_other && is_gone && is_late
+    }
+}
+
+test "one campaign is lent for all jobs, and asked for again when none came" {
+    provide { std.sys.SystemFs } {
+        let loans = Loans.new()
+        let history = campaign.navies.FleetHistory { role: 0, opening: 1, branch: 0 }
+        let first = loans.lend(history)
+        let second = loans.lend(history)
+        // The app has no campaign to lend: it lets go of the sink.
+        let way = loans.way_in()
+        way.release()
+        let held = loans.borrow(first.0)
+        let is_nothing = held.is_empty()
+        loans.give_back(first.0, move held)
+        let third = loans.lend(history)
+        // The second job was begun for the loan that brought nothing.
+        let late = loans.borrow(second.0)
+        let is_late_nothing = late.is_empty()
+        loans.give_back(second.0, move late)
+        let left = loans.end()
+        let is_left = left.is_empty()
+        for one in move left { one.close() }
+        let fourth = loans.lend(history)
+        // Another history has other names, so it has a campaign of its own.
+        let seventh = campaign.navies.FleetHistory { branch: 7, ..history }
+        let other = loans.lend(seventh)
+        let same = loans.lend(seventh)
+        loans.forget(other.0)
+        let after = loans.lend(seventh)
+        for number in [other.0, same.0] { loans.give_back(number, loans.borrow(number)) }
+        loans.close()
+        assert first.1 && !second.1 && second.0 == first.0 && is_nothing && third.1 && third.0 != first.0 && is_late_nothing && is_left && fourth.1 && fourth.0 != third.0
+        assert other.1 && !same.1 && same.0 == other.0 && after.1 && after.0 != other.0
+    }
+}
+
+/// What the state would hear of a job, and what the host would keep, each as a word.
+priv fn told(move news: News) -> (str, str) {
+    let (first, answer, kept) = news.apart()
+    let early = word_of(first)
+    first.release()
+    let said = match answer {
+        .Some(.Listed { result, .. }) => if result.is_ok() { "a list" } else { "no list" }
+        .Some(.Fought { report, .. }) => "${report.battles} battles"
+        .Some(.Ended { failed, .. }) => failed ?? "ended"
+        .Some(_) => "another answer"
+        .None => "nothing"
+    }
+    let stays = word_of(kept)
+    kept.release()
+    // Only a lab is kept before the state has heard, and nobody here has one.
+    assert early == "nothing"
+    (said, stays)
+}
+priv fn word_of(kept: Kept) -> str {
+    match kept {
+        .Nothing => "nothing"
+        .Bench(_) => "a lab"
+        .Keys(own) => "${own.keys.len()} keys"
+        .Report(_) => "a report"
+        .Staged { .. } => "an hour"
+        .Pictures { .. } => "pictures"
+    }
+}
+priv fn a_report(battles: u32) -> naval.setup.Report { naval.setup.Report { battles, ..game.json.Serde.blank<naval.setup.Report>() } }
+priv fn a_scene(hour: u64) -> map.windows.simulated.Scene { map.windows.simulated.Scene { title: "Denmark Strait", hour, report: 3, art: 1 } }
+test "a job's news are for the state and for the host, and a refused job is answered like any other" {
+    let keys: Vec<campaign.navies.BattleKey> = [campaign.navies.BattleKey { combat: 4, first_hour: 9 }]
+    assert told(.Listed { token: token(1), recorded: naval.setup.Recorded.usual(), keys }) == ("a list", "1 keys")
+    let report = a_report(256)
+    let copy = Shared.new(report.clone())
+    assert told(.Fought { token: token(1), report, copy }) == ("256 battles", "a report")
+    assert told(.Staged { scene: a_scene(0), made: .Err(map.windows.host.Unshown.Refused("x")), setup: naval.setup.Setup.usual() }) == ("nothing", "an hour")
+    provide { std.sys.SystemFs, wgpu.Calls, wgpu.Memory } {
+        let host = Host.new()
+        let history = campaign.navies.FleetHistory { role: 0, opening: 1, branch: 0 }
+        let (loan, _) = host.loans.lend(history)
+        let job: Job = .List { token: token(1), branch: 0, hour: 1, loan }
+        let reply = told(job.cancelled(host, "the script made this job fail"))
+        let retry = host.loans.lend(history)
+        host.close()
+        assert reply == ("no list", "nothing") && retry.1 && retry.0 != loan
+    }
+    let battle: Job = .Fight { token: token(1), setup: naval.setup.Setup.usual() }
+    assert told(battle.refused("no")) == ("no", "nothing")
+    let hour: Job = .Stage { scene: a_scene(0), setup: naval.setup.Setup.usual() }
+    assert told(hour.refused("no")) == ("nothing", "an hour")
+    let pictures: FilesJob = .Pictures { scene: a_scene(0), asks: [] }
+    assert told(pictures.refused("no")) == ("nothing", "pictures")
+}
+
+priv fn a_state() -> settings.simulator.Simulator { settings.simulator.Simulator.new(settings.simulator.Shelf.new()) }
+test "a scene that can't be made is answered all the same, once" {
+    provide { std.sys.SystemFs, wgpu.Calls, wgpu.Memory } {
+        let host = Host.new()
+        let is_empty = host.whole_hour() is .None
+        let steps = host.begin_hour(a_state(), a_scene(2), [])
+        let whole = host.whole_hour()
+        let is_refused = whole is .Some(staged) && staged.scene == a_scene(2) && staged.made == .Err(map.windows.host.Unshown.Refused(NOT_LOADED))
+        let is_once = host.whole_hour() is .None
+        host.close()
+        assert is_empty && steps.is_empty() && is_refused && is_once
+    }
+}
+/// An hour on its way without a lab, as the two jobs find it.
+priv fn on_its_way(host: Host, waits_for_pictures: bool) {
+    let next = Vec.new_linear<Staging>()
+    next.push_linear(Staging { scene: a_scene(1), bench: Vec.new_linear(), report: Vec.new_linear(), arrived: [], read: [], waits_for_pictures })
+    let before = host.stages.with { mut all => std.mem.replace(mut all, move next) }
+    for one in move before { one.release() }
+}
+/// All that the window shows, of a battle in which nobody fights.
+priv fn a_window() -> map.windows.simulated.Shown {
+    let hover = map.windows.land_combat.texts.HoverTexts { text: "", later: "" }
+    let side = map.windows.simulated.SideShown { admiral: [], flag: .None, figures: map.windows.simulated.Figures.default(), is_crowded: false, ships: [], planes: [] }
+    map.windows.simulated.Shown { title: "Denmark Strait", terrain: "ocean", night: false, weather: [], balance: 50, sides: [side.clone(), side], hovers: [], pride: hover, pride_color: .None, is_fleeing: false }
+}
+priv fn an_hour(hour: u64) -> Kept { .Staged { scene: a_scene(hour), made: .Ok(a_window()), setup: naval.setup.Setup.usual() } }
+test "a window is handed over when both its texts and its pictures are there, and not for another hour" {
+    provide { std.sys.SystemFs, wgpu.Calls, wgpu.Memory } {
+        let host = Host.new()
+        on_its_way(host, true)
+        host.keep(an_hour(5), 0).release()
+        host.keep(an_hour(1), 0).release()
+        let is_waiting = host.whole_hour() is .None
+        host.keep(.Pictures { scene: a_scene(1), read: [(map.windows.simulated.PictureAsk { handle: "x", of: .Portrait }, .None)] }, 0).release()
+        let whole = host.whole_hour()
+        let is_whole = whole is .Some(staged) && staged.made == .Ok(a_window()) && staged.read.len() == 1
+        // Its campaign was closed, so nobody reads the pictures any more.
+        on_its_way(host, true)
+        host.keep(an_hour(1), 0).release()
+        host.forgo_pictures()
+        let alone = host.whole_hour()
+        let is_alone = alone is .Some(staged) && staged.read.is_empty()
+        host.close()
+        assert is_waiting && is_whole && is_alone
+    }
+}
+test "installed words and rules fill in missing tables but a foreign pack withholds the fleet" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native, sys.heap.Native, sys.maths.C } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-foreign-navy")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        simulator.loadout.close_sample(simulator.loadout.sample_mount(root, simulator.lab.added_files())?)
+        let places = content.layers.ResolveOptions { game_dir: "$root/game", user_dir: "$root/user", cache_dir: "$root/cache", program: "ships" }
+        let (rule, vocabulary) = simulator.lab.sample_program(root, places)?
+        let (recorded, bytes) = campaign.content.recorded(root)?
+        for foreign in [true, false] {
+            let identity = recorded.clone()
+            if foreign { identity.exe_hash = std.crypto.sha256("another build") }
+            let pack = content.layers.Pack.open(.Held(bytes.clone()), bytes.len())?
+            let (stop, memory) = (content.layers.Stop.new(), content.layers.Memory.new())
+            let files = campaign.content.Files.of_pack(.Some(move pack), identity, places, stop, mut memory)
+            let mounts = Mounts.of_recorded_files(move files, places, stop, mut memory)
+            defer mounts.close()
+            assert mounts.files.rules() is .Ok(rules) && rules == [rule.clone()]
+            assert mounts.files.art_layers()?.words().identity == vocabulary
+            if foreign {
+                let .Some(why) = mounts.files.refusal() else { assert false; return }
+                assert why.contains("another game build")
+                assert (try Bench.of(mounts, stop)) is .Err(failure) && failure.why.contains(why)
+                continue
+            }
+            assert mounts.files.refusal() is .None
+            let bench = Bench.of(mounts, stop) catch { content.Failure { why, .. } => { std.sys.Stdio.eprintln("bench $why"); assert false; return } }
+            let navy = bench.lab.navy("ZZA", 1936) catch { content.Failure { why, .. } => { std.sys.Stdio.eprintln("navy $why"); assert false; return } }
+            assert navy.side.nations[0].forces[0].name == "Main Line"
+            assert navy.side.nations[0].forces[0].ships[0].names == ["Zed Hammer"]
+        }
+    }
+}
+
+test "a queued battle cannot use a later campaign's lab after waiting for its loan" {
+    provide { std.sys.Host, std.tasks.PoolTasks, app.agent.Foreign, app.agent.Taken(std.sys.EnvMap.empty()), std.Unsafe, wgpu.Calls, wgpu.Memory, shade.Loader } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-queued-navy")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let mount = simulator.loadout.sample_mount(folder.join("game")?, [])?
+        defer simulator.loadout.close_sample(move mount)
+        let (lab, catalogue) = simulator.lab.Lab.open(mount.layers(), .Own, .Ok([]))?
+        let path = folder.join("campaign.battleplan")?
+        std.sys.Fs.write(path, std.sys.Fs.read("pkg/record/vectors/saved.recording")?)?
+        let opening = campaign.open.Opening { path, joins: std.BTreeMap.new<str, str>() }
+        let campaign_ = campaign.open.Campaign.start(opening, record.write.Stop.new())?
+        let branch = campaign_.lines[0].branch.id
+        let hour = campaign_.lines[0].through()
+        let held = app.turn.Held.of(settings.campaigns.Role { number: 0 }, token(1), move campaign_, Vec.new_linear(), 1)
+        let host = Host.new()
+        defer host.close()
+        let first = KeptBench { token: token(1), role: .Some(settings.campaigns.Role { number: 0 }), bench: Shared.new(Bench { lab, catalogue }) }
+        let next = first.share()
+        next.token = token(2)
+        next.role = .Some(settings.campaigns.Role { number: 1 })
+        host.keep(.Bench(move first), 0).release()
+        host.keep(.Keys(KeptKeys { token: token(1), keys: [campaign.navies.BattleKey { combat: 7, first_hour: hour }] }), 0).release()
+        let steps = host.begin(.TakeBattle { token: token(3), battle: 0, branch, hour }, Given { places: .None, held: .Some(held) })
+        // The second campaign opens before the first campaign's reader is handed to the waiting job.
+        host.keep(.Bench(move next), 0).release()
+        let .Reading { job, lends: true, .. } = steps[0] else { held.close(); assert false; return }
+        let way = host.loans.way_in()
+        defer way.release()
+        match move way.send(move held) {
+            .Ok(_) => {}
+            .Err(.Closed { item }) | .Err(.Full { item }) => { item.close(); assert false; return }
+        }
+        let inbox = app.turn.Inbox.new()
+        defer inbox.close()
+        provide { shade.Com } { job.view().run(host, inbox) }
+        let refused = false
+        if move inbox.next_simulated() is .Some(news) {
+            match move news {
+                .Answer(answer) => refused = answer is .Taken { token: asked, result: .Err(why) } && asked == token(3) && why == NOT_LOADED
+                other => other.discard()
+            }
+        }
+        assert refused && host.lab_number() == .Some(2)
+    }
+}
+
+/// The numbers of what a keeper takes for this order.
+priv fn taken(host: Host, ticket: Option<u64>) -> Vec<u64> needs { wgpu.Gpu } {
+    let out: Vec<u64> = []
+    for one in move host.window_work(ticket) {
+        out.push(one.ticket)
+        one.close()
+    }
+    out
+}
+test "a keeper takes the window that he was asked for, also when he comes before the keeper of the ships before" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native, sys.heap.Native, wgpu.Calls, wgpu.Memory } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-two-keepers")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let mount = simulator.loadout.sample_mount(folder.join("game")?, [])?
+        defer simulator.loadout.close_sample(move mount)
+        let (lab, catalogue) = simulator.lab.Lab.open(mount.layers(), .Own, .Ok([]))?
+        let host = Host.new()
+        // The installed game's ships, and its keeper is busy when the user goes over to those of a recording.
+        let installed = KeptBench { token: token(1), role: .None, bench: Shared.new(Bench { lab, catalogue }) }
+        let recorded = installed.share()
+        recorded.token = token(2)
+        recorded.role = .Some(settings.campaigns.Role { number: 0 })
+        host.keep(.Bench(move installed), 0).release()
+        let first = host.begin_window(WindowWork.open(7, 1, wgpu.Card.on_paper(), .Bgra8Unorm))
+        host.keep(.Bench(move recorded), 0).release()
+        let second = host.begin_window(WindowWork.open(8, 2, wgpu.Card.on_paper(), .Bgra8Unorm))
+        let are_told = first is .Window { role: nobody, ticket: one } && nobody is .None && one == 7 && second is .Window { role: whose, ticket: other } && whose == .Some(settings.campaigns.Role { number: 0 }) && other == 8
+        // Both lie there, and the keeper of the recording comes first.
+        let (of_recorded, of_installed, again) = (taken(host, .Some(8)), taken(host, .Some(7)), taken(host, .Some(8)))
+        let _ = host.begin_window(WindowWork.open(9, 2, wgpu.Card.on_paper(), .Bgra8Unorm))
+        let _ = host.begin_window(WindowWork.open(10, 2, wgpu.Card.on_paper(), .Bgra8Unorm))
+        let (back, left) = (taken(host, .None), taken(host, .Some(10)))
+        host.close()
+        assert are_told && of_installed == [7u64] && of_recorded == [8u64] && again.is_empty()
+        assert back == [9u64, 10] && left.is_empty()
+    }
+}
+test "a report is kept by its number, and the one before it goes" {
+    provide { std.sys.SystemFs, wgpu.Calls, wgpu.Memory } {
+        let host = Host.new()
+        host.keep(.Report(Shared.new(a_report(256))), 3).release()
+        let gone = host.keep(.Report(Shared.new(a_report(1024))), 4)
+        let is_one_gone = gone.reports.len() == 1 && !gone.is_empty()
+        gone.release()
+        let found = host.report_of(a_state(), 4)
+        let count: u32 = 0
+        for one in move found {
+            count = one.with { own => own.battles }
+            one.release()
+        }
+        // The state has none, so there is none under another number.
+        let none = host.report_of(a_state(), 3)
+        let is_none = none.is_empty()
+        for one in move none { one.release() }
+        host.close()
+        assert is_one_gone && count == 1024 && is_none
+    }
+}
+
+test "a script waits for the ships, a navy, the battles and the search, in this order" { assert waits(a_state()) == ["the game\u{2019}s ships are still being read"] }
+test "a flag is lit by so much and no further, and its cover stays" {
+    let flag = content.image.Rgba { width: 1, height: 2, pixels: [0, 100, 250, 77, 10, 26, 255, 0] }
+    assert campaign.art.lighter(flag, 26).pixels == [26u8, 126, 255, 77, 36, 52, 255, 0] && campaign.art.lighter(flag, -26).pixels == [0u8, 74, 224, 77, 0, 0, 229, 0] && campaign.art.lighter(flag, 0) == flag
+}
+
+test "the texts of a lab are there for its window, or the reason why they are not, and those of the lab before it go" {
+    provide { std.sys.SystemFs, wgpu.Calls, wgpu.Memory } {
+        let host = Host.new()
+        let texts = Texts { room: [], why: "a file is broken" }
+        host.keep_texts(token(3), move texts, [])
+        let (none, why) = host.words_of(3)
+        let (other, not_loaded) = host.words_of(4)
+        let is_none = none.is_empty() && other.is_empty()
+        for one in move none { one.release() }
+        for one in move other { one.release() }
+        let back = host.window_work(.None)
+        let is_idle = back.is_empty()
+        for one in move back { one.close() }
+        host.close()
+        assert is_none && why == "a file is broken" && not_loaded == NOT_LOADED && is_idle
+    }
+}
+
+test "a failed recorded-fleet job returns its loan so the recording file closes immediately" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C, sys.maths.C64, wgpu.Calls, wgpu.Memory } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-loan-fail")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let bytes = std.sys.Fs.read("pkg/record/vectors/saved.recording")?
+        let path = folder.join("camp.battleplan")?
+        std.sys.Fs.write(path, bytes)?
+        let opening = campaign.open.Opening { path: path.clone(), joins: std.BTreeMap.new() }
+        let camp = campaign.open.Campaign.start(opening.clone(), record.write.Stop.new())?
+        let first_branch = camp.lines[0].branch.id
+        let first_hour = camp.lines[0].stretches[0].first
+        let held = app.turn.bare_held(settings.campaigns.Role { number: 0 }, token(1), move camp)
+        let history = campaign.navies.FleetHistory { role: 0, opening: 1, branch: first_branch }
+        let host = Host.new()
+        defer host.close()
+
+        // Fail during a read (unknown branch -> is_late == false): loan must retire and close the recording immediately.
+        let (loan_list, asks_list) = host.loans.lend(history)
+        assert asks_list
+        let way = host.loans.way_in()
+        match move way.send(move held) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => { item.close(); assert false } }
+        way.release()
+        let failed = told(list(token(2), 99_999, first_hour, loan_list, host))
+        assert failed == ("no list", "nothing")
+        let retry_list = host.loans.lend(history)
+        assert retry_list.1 && retry_list.0 != loan_list
+        std.sys.Fs.remove(path)?
+        std.sys.Fs.write(path, bytes)?
+
+        // Retry with a fresh file on the real branch succeeds and caches the loan for the next job.
+        let camp2 = campaign.open.Campaign.start(opening.clone(), record.write.Stop.new())?
+        let held2 = app.turn.bare_held(settings.campaigns.Role { number: 0 }, token(1), move camp2)
+        let way2 = host.loans.way_in()
+        match move way2.send(move held2) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => { item.close(); assert false } }
+        way2.release()
+        let ok_reply = told(list(token(3), first_branch, first_hour, retry_list.0, host))
+        assert ok_reply.0 == "a list"
+
+        // Fail during take_fleets (lab not loaded -> is_late == false): cached loan must retire and close the file too.
+        let (loan_fleets, asks_fleets) = host.loans.lend(history)
+        assert !asks_fleets && loan_fleets == retry_list.0
+        let taken = try take_fleets(99, first_branch, first_hour, [1], loan_fleets, host)
+        assert taken is .Err(_)
+        let retry_fleets = host.loans.lend(history)
+        assert retry_fleets.1 && retry_fleets.0 != loan_fleets
+        for hand in move host.loans.cancel(retry_fleets.0) { hand.close() }
+        std.sys.Fs.remove(path)?
+    }
+}

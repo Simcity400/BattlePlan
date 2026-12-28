@@ -1,0 +1,630 @@
+/// Lines from air bases to the regions of their missions and to other bases, and how far chosen planes reach.
+namespace map.aircraft
+
+/// The colours of the lines (NDefines.NMapMode). One that cannot be read takes only its own lines away, and says why.
+pub struct AirLineDefines {
+    /// Missions under way, waiting, and those of a chosen base.
+    pub missions: Result<[[f32; 4]; 3], str>
+    pub transfers: Result<[f32; 4], str>
+}
+pub fn AirLineDefines.read(defines: content.defines_values.Defines) -> AirLineDefines {
+    let missions = try mission_colors(defines)
+    let transfers = try mode_color(defines, "AIR_TRANSFER_ARROW_COLOR", "NMapMode.AIR_TRANSFER_ARROW_COLOR requires four components")
+    AirLineDefines {
+        missions: match missions { .Ok(own) => .Ok(own), .Err(failure) => .Err(failure.why.clone()) }
+        transfers: match transfers { .Ok(own) => .Ok(own), .Err(failure) => .Err(failure.why.clone()) }
+    }
+}
+priv fn mode_color(defines: content.defines_values.Defines, name: str, refusal: str) -> [f32; 4] fails { content.Failure } {
+    let values = defines.numbers("NMapMode", name)?
+    if values.len() < 4 { fail content.Failure.invalid(refusal.clone()) }
+    [values[0].to_f32(), values[1].to_f32(), values[2].to_f32(), values[3].to_f32()]
+}
+priv fn mission_colors(defines: content.defines_values.Defines) -> [[f32; 4]; 3] fails { content.Failure } {
+    let out: [[f32; 4]; 3] = [[0.0f32; 4]; 3]
+    let names = ["AIR_MISSION_ARROW_ACTIVE_COLOR", "AIR_MISSION_ARROW_NONACTIVE_COLOR", "AIR_MISSION_ARROW_SELECTED_COLOR"]
+    for at in 0u64..3 { out[at] = mode_color(defines, names[at], "NMapMode.${names[at]} requires four colour components")? }
+    out
+}
+
+/// What all of them ask of the map. `topology` as M4's part has it: its geometry tells where the middle of a province lies.
+@derive(Copy)
+pub struct AirPlaces {
+    pub basis: view map.world.Basis
+    pub sites: view map.base.SiteSlots
+    pub centers: view map.base.StateCenters
+    pub topology: map.units.TradeTopology
+}
+
+/// What the recording says of a base: the state it stands in, or the ship that carries it.
+@derive(Copy)
+priv struct BaseRow { state: Option<u32>, host: u64, kind: i32 }
+
+const WING_OWNER: map.hour.NumberColumn = map.hour.number(.AirWings, "owner")
+const WING_BASE: map.hour.NumberColumn = map.hour.number(.AirWings, "air_base")
+const WING_TARGET: map.hour.NumberColumn = map.hour.number(.AirWings, "base_override")
+const WING_REGION: map.hour.NumberColumn = map.hour.number(.AirWings, "mission_region")
+const WING_ACTIVE: map.hour.NumberColumn = map.hour.number(.AirWings, "mission_active")
+const WING_VETO: map.hour.NumberColumn = map.hour.number(.AirWings, "eligibility_veto")
+const WING_COUNTER: map.hour.NumberColumn = map.hour.number(.AirWings, "eligibility_counter")
+const WING_LIMIT: map.hour.NumberColumn = map.hour.number(.AirWings, "eligibility_limit")
+priv const WING_FLAGS: map.hour.NumberColumn = map.hour.number(.AirWings, "map_flags")
+priv const WING_RAID: map.hour.ByteColumn = map.hour.bytes(.AirWings, "raid_reference")
+priv const MISSION_ORDER: map.hour.NumberColumn = map.hour.number(.AirRegionalMissions, "active_order")
+const WITNESS_KIND: map.hour.NumberColumn = map.hour.number(.AirReferenceWitnesses, "base_kind")
+const WITNESS_STATE: map.hour.NumberColumn = map.hour.number(.AirReferenceWitnesses, "state")
+const WITNESS_HOST: map.hour.NumberColumn = map.hour.number(.AirReferenceWitnesses, "host")
+const BASE_STATE: map.hour.NumberColumn = map.hour.number(.AirBases, "state")
+const BASE_HOST: map.hour.NumberColumn = map.hour.number(.AirBases, "host")
+const BASE_KIND: map.hour.NumberColumn = map.hour.number(.AirBases, "kind")
+const SHIP_FORCE: map.hour.NumberColumn = map.hour.number(.Ships, "task_force")
+const FORCE_PROVINCE: map.hour.NumberColumn = map.hour.number(.TaskForces, "province")
+priv const TRANSFER_BASE: map.hour.NumberColumn = map.hour.number(.AirTransferInputs, "base")
+priv const TRANSFER_ORDINAL: map.hour.NumberColumn = map.hour.number(.AirTransferInputs, "ordinal")
+priv const TRANSFER_PROGRESS: map.hour.NumberColumn = map.hour.number(.AirTransferInputs, "progress_raw")
+priv const TRANSFER_DISTANCE: map.hour.NumberColumn = map.hour.number(.AirTransferInputs, "distance_raw")
+priv const SITE_LIST: map.hour.NumberColumn = map.hour.number(.RaidAirSites, "list")
+priv const SITE_BASE: map.hour.NumberColumn = map.hour.number(.RaidAirSites, "base")
+
+fn by_id(id: u64) -> record.file.Key { record.file.Key { high: 0, low: id } }
+
+/// The bases that something in the hour points at (Rust: `AirRegistrySources`): a look by number instead of a map of all of them. None when
+/// the hour has no whole table of them.
+@derive(Copy)
+struct BaseBook { witnesses: view map.hour.TableAt, hour: map.hour.Hour }
+fn BaseBook.has(book: BaseBook, base: u64) -> bool { book.witnesses.find(by_id(base)) is .Some(_) }
+priv fn BaseBook.row(book: BaseBook, base: u64) -> Option<BaseRow> fails { map.hour.Withheld } {
+    let .Some(row) = book.witnesses.find(by_id(base)) else { return .None }
+    if book.witnesses.numbers(WITNESS_KIND)?.value(row) is .Some(kind) {
+        let state = book.witnesses.numbers(WITNESS_STATE)?.value(row)
+        return .Some(BaseRow { state: if state is .Some(own) { .Some(own.to_u32()) } else { .None }, host: (book.witnesses.numbers(WITNESS_HOST)?.value(row) ?? 0).to_u64(), kind: kind.to_i32() })
+    }
+    // It names the base only; the table of bases has the rest.
+    let bases = book.hour.whole(.AirBases) catch { _ => fail withheld("handle-only air base witness has no AirBases row") }
+    let .Some(listed) = bases.find(by_id(base)) else { fail withheld("handle-only air base witness has no AirBases row") }
+    let state = bases.numbers(BASE_STATE)?.value(listed)
+    .Some(BaseRow { state: if state is .Some(own) { .Some(own.to_u32()) } else { .None }, host: (bases.numbers(BASE_HOST)?.value(listed) ?? 0).to_u64(), kind: (bases.numbers(BASE_KIND)?.value(listed) ?? 0).to_i32() })
+}
+/// Refuses the hour when a base is only named and nothing else is known of it, as the Rust app's register does.
+fn BaseBook.check(book: BaseBook) fails { map.hour.Withheld } {
+    let kinds = book.witnesses.numbers(WITNESS_KIND)?
+    for row in 0..book.witnesses.count { if book.witnesses.holds(row) && kinds.value(row) is .None { let _ = book.row(book.witnesses.key(row).low)? } }
+}
+
+/// The province of the force to which a ship belongs. None when one of them is not there.
+priv fn force_province(hour: map.hour.Hour, ship: u64) -> Option<u32> fails { map.hour.Withheld } {
+    let ships = hour.whole(.Ships)?
+    let .Some(row) = ships.find(by_id(ship)) else { return .None }
+    let forces = hour.whole(.TaskForces)?
+    let .Some(force) = forces.find(by_id((ships.numbers(SHIP_FORCE)?.value(row) ?? 0).to_u64())) else { return .None }
+    .Some((forces.numbers(FORCE_PROVINCE)?.value(force) ?? 0).to_u32())
+}
+
+/// Where the lines of a base begin (Rust: `air_order_position`). None where it has no place.
+priv fn AirPlaces.base_place(places: AirPlaces, hour: map.hour.Hour, base: BaseRow) -> Option<[f32; 3]> fails { map.hour.Withheld } {
+    let province: u32 = 0
+    if base.state is .Some(state) {
+        let kind: map.base.SiteKind = if base.kind == 1 { .RocketSite } else if base.kind == 2 { .GunEmplacement } else { .AirBase }
+        let .Some(first) = places.sites.first_province(state, kind) else { return .None }
+        let .Some(own) = first else { fail map.hour.Withheld { why: map.base.SITE_UNDECIDED } }
+        province = own
+        let is_land = if places.basis.provinces.definitions.get_view(province) is .Some(definition) { definition.kind == .Land } else { false }
+        if is_land && places.sites.icons(.AirBase).get_view(province) is .Some(icon) {
+            match icon.anchor {
+                .Ok(.Record(position)) => return .Some(position)
+                .Ok(.Province) => {}
+                .Err(why) => fail map.hour.Withheld { why: why.clone() }
+            }
+        }
+    } else {
+        let .Some(own) = force_province(hour, base.host)? else { return .None }
+        province = own
+    }
+    let .Some(at) = places.topology.geometry.centroids.get_cloned(province) else { fail map.hour.Withheld { why: "Air arrow province $province has no content centroid" } }
+    let (x, z) = (at[0].to_f32(), at[1].to_f32())
+    .Some([x, places.basis.heights().native_height(x, z), z])
+}
+
+/// The two ends of a line, the shorter way round (Rust: `controls`): the western one is moved behind the seam where that is nearer.
+@overflow(wrap)
+priv fn over_the_seam(from_: [i64; 2], to: [i64; 2], width: u32) -> [[i64; 2]; 2] {
+    let ends = [from_, to]
+    if (width.to_i32() / 2).to_i64() * 100000 < (from_[0] - to[0]).unsigned_abs().to_i64() {
+        let west: u64 = if to[0] < from_[0] { 1 } else { 0 }
+        ends[west][0] = ends[west][0] + width.to_i64() * 100000
+    }
+    ends
+}
+
+/// The missions of the country that looks (Rust: `air_orders::Prepared`).
+pub struct AirOrders {
+    pub ribbons: map.view.ribbons.Ribbons = map.view.ribbons.Ribbons {}
+    /// By ribbon the base that it begins at.
+    pub bases: Vec<u64> = []
+    pub refused: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    /// By ribbon whether its mission is under way.
+    priv active: Vec<bool> = []
+    priv ordered: Vec<(u64, u64)> = []
+    priv missions: Vec<Mission> = []
+    priv rows: Vec<u32> = []
+}
+pub fn AirOrders.new() -> AirOrders { AirOrders {} }
+/// All wings of a base that fly over one region.
+@derive(Copy)
+priv struct Mission { base: u64, area: u32, is_active: bool }
+
+pub const MISSION_ARROW: str = "air_mission_direction"
+
+/// Makes them from the start. `region_place` is where a region's icon stands. Columns: AirWings, AirRegionalMissions, AirBases,
+/// AirReferenceWitnesses, CountryLinks, Ships, TaskForces. Limit: 50 us.
+pub fn AirOrders.read(mut orders: AirOrders, hour: map.hour.Hour, viewer: map.reads.Viewer, defines: AirLineDefines, types: map.view.ribbons.ArrowTypes, places: AirPlaces, region_place: u32 -> Option<[f32; 3]>) fails { map.hour.Withheld } {
+    orders.ribbons.clear()
+    orders.bases.clear()
+    orders.active.clear()
+    if !orders.refused.is_empty() { orders.refused = std.BTreeMap.new() }
+    if (try orders.read_all(hour, viewer, defines, types, places, region_place)) is .Err(withheld) { orders.refused.insert(withheld.why.clone(), 1) }
+}
+
+fn withheld(why: str) -> map.hour.Withheld { map.hour.Withheld { why: why.clone() } }
+
+/// Whether a wing flies in a raid. None where the recording does not tell.
+priv fn in_raid(flags: map.hour.Numbers, raids: map.hour.Bytes, row: u64) -> Option<bool> {
+    if flags.value(row) is .Some(own) && own >> 4 & 1 != 0 { return .Some(own >> 5 & 1 != 0) }
+    let room: Vec<u8> = []
+    let .Some(bytes) = raids.value(row, mut room) else { return .None }
+    let at: u64 = 0
+    let read: Result<Option<record.tables.domains.air.AirWingRaidReference>, record.Invalid> = try record.rows.Value.take(bytes, mut at)
+    if read is .Ok(.Some(reference)) { .Some(reference.resolves) } else { .None }
+}
+
+/// The wings of the country that looks which have a mission, in the order of the game.
+priv fn AirOrders.gather(mut orders: AirOrders, hour: map.hour.Hour, viewer: map.reads.Viewer) fails { map.hour.Withheld } {
+    orders.ordered.clear()
+    let wings = hour.whole(.AirWings)?
+    let registered = hour.whole(.AirRegionalMissions)?
+    let _ = hour.whole(.CountryLinks)?
+    let witnesses = registry_of(hour, "Air mission-arrow base registry is unavailable")?
+    let book = BaseBook { witnesses, hour }
+    book.check()?
+    let (owners, vetoes, counters, limits, bases) = (wings.numbers(WING_OWNER)?, wings.numbers(WING_VETO)?, wings.numbers(WING_COUNTER)?, wings.numbers(WING_LIMIT)?, wings.numbers(WING_BASE)?)
+    let (flags, raids, order) = (wings.numbers(WING_FLAGS)?, wings.bytes(WING_RAID)?, registered.numbers(MISSION_ORDER)?)
+    for row in registered.there(mut orders.rows) {
+        let .Some(wing) = wings.find(by_id(registered.key(row.to_u64()).low)) else { fail withheld("Air mission-arrow registration has no wing") }
+        let .Some(slot) = viewer.slot((owners.value(wing) ?? 0).to_u32()) else { fail withheld("Air mission-arrow pool owner is absent from CountryLinks") }
+        if slot != viewer.ours { continue }
+        if (vetoes.value(wing) ?? 0) != 0 || (counters.value(wing) ?? 0) > (limits.value(wing) ?? 0) || !book.has((bases.value(wing) ?? 0).to_u64()) { continue }
+        let .Some(raids_now) = in_raid(flags, raids, wing) else { fail withheld("Air mission-arrow raid-reference resolution is unavailable") }
+        if raids_now { continue }
+        let .Some(place) = order.value(row.to_u64()) else { fail withheld("Air mission-arrow all-active ordering is unavailable") }
+        orders.ordered.push((place.to_u64(), wing))
+    }
+    orders.ordered.sort_unstable()
+    for at in 1..std.num.max(orders.ordered.len(), 1) { if orders.ordered[at].0 == orders.ordered[at - 1].0 { fail withheld("Air mission-arrow all-active order labels are not unique") } }
+}
+
+/// The table of what the hour points at. Refuses in these words when it is not whole.
+priv fn registry_of(hour: map.hour.Hour, why: str) -> map.hour.TableAt from { hour } fails { map.hour.Withheld } {
+    if hour.seen(.AirReferenceWitnesses)? != .Complete { fail withheld(why) }
+    hour.whole(.AirReferenceWitnesses)?
+}
+
+priv fn AirOrders.read_all(mut orders: AirOrders, hour: map.hour.Hour, viewer: map.reads.Viewer, defines: AirLineDefines, types: map.view.ribbons.ArrowTypes, places: AirPlaces, region_place: u32 -> Option<[f32; 3]>) fails { map.hour.Withheld } {
+    orders.gather(hour, viewer)?
+    if orders.ordered.is_empty() { return }
+    let colors = match defines.missions { .Ok(own) => own, .Err(why) => fail withheld(why) }
+    let .Some(arrow) = types.find(MISSION_ARROW) else { fail withheld("maparrows declares no arrowType $MISSION_ARROW") }
+    let wings = hour.whole(.AirWings)?
+    let (areas, active, bases) = (wings.numbers(WING_REGION)?, wings.numbers(WING_ACTIVE)?, wings.numbers(WING_BASE)?)
+    orders.missions.clear()
+    for (_, wing) in orders.ordered {
+        let .Some(area) = areas.value(wing) else { continue }
+        let mission = Mission { base: (bases.value(wing) ?? 0).to_u64(), area: area.to_u32(), is_active: (active.value(wing) ?? 0) != 0 }
+        let same = orders.missions.find_index({ held => held.base == mission.base && held.area == mission.area })
+        if same is .Some(at) { if mission.is_active { orders.missions[at].is_active = true } } else { orders.missions.push(mission) }
+    }
+    let witnesses = registry_of(hour, "Air mission-arrow base registry is unavailable")?
+    let book = BaseBook { witnesses, hour }
+    for at in 0..orders.missions.len() {
+        let mission = orders.missions[at]
+        let added = try orders.add(hour, mission, book, colors, arrow, types, places, region_place)
+        if added is .Err(refused) { map.units.tally(mut orders.refused, refused.why, 1) }
+    }
+}
+
+priv fn AirOrders.add(mut orders: AirOrders, hour: map.hour.Hour, mission: Mission, book: BaseBook, colors: [[f32; 4]; 3], arrow: u32, types: map.view.ribbons.ArrowTypes, places: AirPlaces, region_place: u32 -> Option<[f32; 3]>) fails { map.hour.Withheld } {
+    let .Some(base) = book.row(mission.base)? else { return }
+    let .Some(from_) = places.base_place(hour, base)? else { return }
+    let .Some(to) = region_place(mission.area) else { fail withheld("Air mission-arrow region has no content position") }
+    let color = colors[if mission.is_active { 0u64 } else { 1u64 }]
+    if put_line(mut orders.ribbons, types, arrow, over_the_seam(map.view.ribbons.from_place(from_), map.view.ribbons.from_place(to), places.basis.heights().width), color) {
+        orders.bases.push(mission.base)
+        orders.active.push(mission.is_active)
+    }
+}
+
+/// Adds a straight line of the air map mode. No for one without a length.
+priv fn put_line(mut ribbons: map.view.ribbons.Ribbons, types: map.view.ribbons.ArrowTypes, arrow: u32, ends: [[i64; 2]; 2], color: [f32; 4]) -> bool {
+    let first = ribbons.points.len()
+    for end in ends { ribbons.points.push(end) }
+    // They belong to no kind of plan. Rust gives them the first one.
+    let ribbon = map.view.ribbons.Ribbon.plain(arrow, .Front, 1.0f32, color)
+    ribbon.is_air = true
+    ribbons.add(types, first, ribbon) is .Some(_)
+}
+
+/// Colours the lines of these bases as chosen and all others as they are (Rust: `Prepared::highlighted`). Reads no row: for a pointer.
+pub fn AirOrders.choose(mut orders: AirOrders, defines: AirLineDefines, bases: [u64]) {
+    let .Ok(colors) = defines.missions else { return }
+    for at in 0..orders.ribbons.rows.len() {
+        let color = if bases.any({ base => base == orders.bases[at] }) { colors[2] } else if orders.active[at] { colors[0] } else { colors[1] }
+        orders.ribbons.rows[at].color = color
+        orders.ribbons.rows[at].second = color
+        orders.ribbons.rows[at].outer[3] = color[3]
+    }
+}
+pub fn AirOrders.told(orders: AirOrders) -> Vec<str> {
+    let out: Vec<str> = []
+    orders.refused.for_each { why, count => out.push("Air mission arrows: $count refused, $why.") }
+    out
+}
+
+/// Chosen wings on their way to another base: the line, and a sign where they are.
+pub struct AirTransfers {
+    pub ribbons: map.view.ribbons.Ribbons = map.view.ribbons.Ribbons {}
+    pub signs: Symbols = Symbols {}
+    pub refused: std.BTreeMap<str, u64> = std.BTreeMap.new()
+}
+pub const TRANSFER_ARROW: str = "air_transfer"
+
+/// A wing that comes to a base.
+@derive(Copy)
+priv struct Arrival { target: u64, from_base: u64, ordinal: Option<u32>, progress: Option<i64>, distance: Option<i64> }
+
+/// Reads nothing while no wing is chosen. Columns besides those of `AirOrders`: AirTransferInputs, RaidAirSites.
+pub fn AirTransfers.read(mut transfers: AirTransfers, hour: map.hour.Hour, viewer: map.reads.Viewer, wings: [u64], defines: AirLineDefines, types: map.view.ribbons.ArrowTypes, places: AirPlaces) needs { sys.maths.C } fails { map.hour.Withheld } {
+    transfers.ribbons.clear()
+    transfers.signs.clear()
+    if !transfers.refused.is_empty() { transfers.refused = std.BTreeMap.new() }
+    if wings.is_empty() { return }
+    if (try transfers.read_all(hour, viewer, wings, defines, types, places)) is .Err(refused) { map.units.tally(mut transfers.refused, refused.why, 1) }
+}
+
+/// The chosen wings of the country that looks which are under way, in the order of the recording.
+priv fn arrivals_of(hour: map.hour.Hour, viewer: map.reads.Viewer, chosen: [u64]) -> Vec<Arrival> fails { map.hour.Withheld } {
+    let out: Vec<Arrival> = []
+    let wings = hour.whole(.AirWings)?
+    let (targets, counters, limits) = (wings.numbers(WING_TARGET)?, wings.numbers(WING_COUNTER)?, wings.numbers(WING_LIMIT)?)
+    let (owners, bases) = (wings.numbers(WING_OWNER)?, wings.numbers(WING_BASE)?)
+    let going: Vec<(u64, u64)> = []
+    for id in chosen {
+        let .Some(row) = wings.find(by_id(id)) else { continue }
+        if (targets.value(row) ?? 0) == 0 || (counters.value(row) ?? 0) > (limits.value(row) ?? 0) { continue }
+        if !going.contains((id, row)) { going.push((id, row)) }
+    }
+    if going.is_empty() { return out }
+    let _ = hour.whole(.CountryLinks)?
+    let rows = hour.whole(.AirTransferInputs)?
+    let (ends, ordinals, progresses, distances) = (rows.numbers(TRANSFER_BASE)?, rows.numbers(TRANSFER_ORDINAL)?, rows.numbers(TRANSFER_PROGRESS)?, rows.numbers(TRANSFER_DISTANCE)?)
+    going.sort()
+    for (id, wing) in going {
+        let .Some(row) = rows.find(by_id(id)) else { continue }
+        let .Some(slot) = viewer.slot((owners.value(wing) ?? 0).to_u32()) else { fail withheld("Air transfer pool owner is unresolved") }
+        if slot != viewer.ours { continue }
+        out.push(Arrival {
+            target: (ends.value(row) ?? 0).to_u64(), from_base: (bases.value(wing) ?? 0).to_u64(), ordinal: if ordinals.value(row) is .Some(own) { .Some(own.to_u32()) } else { .None }
+            progress: progresses.value(row), distance: distances.value(row)
+        })
+    }
+    out
+}
+
+/// The bases of the country that looks, in the order of the game's list.
+priv fn sites_of(hour: map.hour.Hour, viewer: u32) -> Vec<u64> fails { map.hour.Withheld } {
+    let sites = hour.whole(.RaidAirSites)?
+    let (lists, bases) = (sites.numbers(SITE_LIST)?, sites.numbers(SITE_BASE)?)
+    let found: Vec<(u32, u64)> = []
+    for row in 0..sites.count {
+        let key = sites.key(row).low
+        if (key >> 32).to_u32() != viewer || !sites.holds(row) || (lists.value(row) ?? 0) != 0 { continue }
+        found.push((key.to_u32(), (bases.value(row) ?? 0).to_u64()))
+    }
+    found.sort()
+    [own.1 for own in found]
+}
+
+priv fn AirTransfers.read_all(mut transfers: AirTransfers, hour: map.hour.Hour, viewer: map.reads.Viewer, wings: [u64], defines: AirLineDefines, types: map.view.ribbons.ArrowTypes, places: AirPlaces) needs { sys.maths.C } fails { map.hour.Withheld } {
+    let arrivals = arrivals_of(hour, viewer, wings)?
+    if arrivals.is_empty() { return }
+    let witnesses = registry_of(hour, "Air transfer base registry is unavailable")?
+    let book = BaseBook { witnesses, hour }
+    book.check()?
+    let sites = sites_of(hour, viewer.ours)?
+    let color = match defines.transfers { .Ok(own) => own, .Err(why) => fail withheld(why) }
+    let .Some(arrow) = types.find(TRANSFER_ARROW) else { fail withheld("maparrows declares no air_transfer arrowType") }
+    let drawn: Vec<(u64, u64)> = []
+    for site in sites {
+        let own: Vec<Arrival> = []
+        for arrival in arrivals { if arrival.target == site { own.push(arrival) } }
+        if own.is_empty() { continue }
+        if own.any({ arrival => arrival.ordinal is .None }) {
+            map.units.tally(mut transfers.refused, "Air transfer incoming order is uncertified or unreadable", 1)
+            continue
+        }
+        own.sort_by { a, b => (a.ordinal ?? 0).cmp(b.ordinal ?? 0) }
+        // All that come to one base come to the same side of the seam as the first.
+        let end: Option<[i64; 2]> = .None
+        for arrival in own {
+            let added = try transfers.add(hour, arrival, book, color, arrow, types, places, mut end, mut drawn)
+            if added is .Err(refused) { map.units.tally(mut transfers.refused, refused.why, 1) }
+        }
+    }
+}
+
+priv fn AirTransfers.add(mut transfers: AirTransfers, hour: map.hour.Hour, arrival: Arrival, book: BaseBook, color: [f32; 4], arrow: u32, types: map.view.ribbons.ArrowTypes, places: AirPlaces, mut end: Option<[i64; 2]>, mut drawn: Vec<(u64, u64)>) needs { sys.maths.C } fails { map.hour.Withheld } {
+    let .Some(leaves) = book.row(arrival.from_base)? else { fail withheld("Air transfer base does not resolve") }
+    let from_ = places.base_place(hour, leaves)?
+    let .Some(comes) = book.row(arrival.target)? else { fail withheld("Air transfer base does not resolve") }
+    let to = places.base_place(hour, comes)?
+    let (.Some(begin), .Some(goal)) = (from_, to) else { return }
+    let .Some(progress) = arrival.progress else { fail withheld("Air transfer progress was not captured") }
+    let .Some(distance) = arrival.distance else { fail withheld("Air transfer total distance was not captured") }
+    let heights = places.basis.heights()
+    let ends = over_the_seam(map.view.ribbons.from_place(begin), end ?? map.view.ribbons.from_place(goal), heights.width)
+    let (at, angle) = located(ends, progress, distance)?
+    end = .Some(ends[1])
+    transfers.signs.rows.push(Symbol { country: 0, state: 0, is_ours: true, is_listed: true, position: [at[0], heights.native_height(at[0], at[1]), at[1]], diameter: 2.0, angle: .Some(angle) })
+    let pair = (arrival.from_base, arrival.target)
+    if drawn.contains(pair) { return }
+    drawn.push(pair)
+    let _ = put_line(mut transfers.ribbons, types, arrow, ends, color)
+}
+
+/// The game's way to a whole number of hundred thousandths.
+priv fn rounded_fixed(value: f32) -> i64 { ((if value >= 0.0f32 { 1.0f32 } else { 0.0f32 }) + value * 100000.0f32 - 0.5f32).to_i64() }
+
+/// Where a wing is between two bases, and how its sign is turned (Rust: `locate`).
+@overflow(wrap)
+priv fn located(ends: [[i64; 2]; 2], progress: i64, distance: i64) -> ([f32; 2], i64) needs { sys.maths.C } fails { map.hour.Withheld } {
+    let ratio: i64 = 0
+    if distance > 0 { ratio = if map.reads.air.is_finite(progress) { progress * 100000 / distance } else { 0xffff_ffff } }
+    let from_: [f32; 2] = [ends[0][0].to_f32() / 100000.0f32, ends[0][1].to_f32() / 100000.0f32]
+    let to: [f32; 2] = [ends[1][0].to_f32() / 100000.0f32, ends[1][1].to_f32() / 100000.0f32]
+    let delta: [f32; 2] = [to[0] - from_[0], to[1] - from_[1]]
+    let at: [f32; 2] = [0.0, 0.0]
+    for axis in 0u64..2 { at[axis] = rounded_fixed(from_[axis] + delta[axis] * (ratio.to_f32() / 100000.0f32)).to_f32() / 100000.0f32 }
+    (at, rounded_fixed(sys.maths.C.atan2(delta[0], -delta[1])) - 157080)
+}
+pub fn AirTransfers.told(transfers: AirTransfers) -> Vec<str> {
+    let out: Vec<str> = []
+    transfers.refused.for_each { why, count => out.push("Air transfers: $count refused, $why.") }
+    out
+}
+
+/// Rings of how far planes reach, and the bases that they belong to.
+pub struct RangeRings {
+    pub signs: Symbols = Symbols {}
+    pub bases: Vec<u64> = []
+}
+pub fn RangeRings.clear(mut rings: RangeRings) {
+    rings.signs.clear()
+    rings.bases.clear()
+}
+
+/// What the rings are asked with. The Rust app makes those of all bases and all task forces at every hour; here only what is asked for is made.
+@derive(Copy)
+pub struct RangeGiven {
+    pub hour: map.hour.Hour
+    pub viewer: u32
+    pub defines: map.reads.air.RangeDefines
+    pub places: AirPlaces
+}
+
+/// What the rows of wings and countries are read with. They are put together from their columns, a few ms: for a click or a pointer that rests.
+/// Besides these the rings look at AirReferenceWitnesses (base_kind, state, host), AirBases (state, host, kind), AirBaseRegistrations (wings),
+/// Ships (task_force) and TaskForces (province).
+pub const RING_READS: [record.derive.Reads; 5] = [
+    record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }
+    record.derive.Reads { table: .RaidCountryInputs, columns: "*" }
+    record.derive.Reads { table: .CountryCommandPower, columns: "*" }
+    record.derive.Reads { table: .AirWings, columns: "*" }
+    record.derive.Reads { table: .AceRangeInputs, columns: "*" }
+]
+
+/// A ring before it is drawn: the same place and reach are one ring. The game shows no more than so many.
+@derive(Copy)
+priv struct RingSpot { origin: [i32; 2], range: i64, is_empty: bool }
+priv const MOST_RINGS: u64 = 128
+priv fn add_spot(mut spots: Vec<RingSpot>, origin: [i32; 2], range: i64, is_empty: bool) {
+    if spots.find_index({ held => held.origin == origin && held.range == range }) is .Some(at) {
+        if is_empty { spots[at].is_empty = true }
+        return
+    }
+    if spots.len() < MOST_RINGS { spots.push(RingSpot { origin, range, is_empty }) }
+}
+priv fn RangeRings.put(mut rings: RangeRings, spots: [RingSpot], heights: map.base.HeightField) {
+    for at in 0..spots.len() {
+        let (x, z) = (spots[at].origin[0].to_f32(), spots[at].origin[1].to_f32())
+        rings.signs.rows.push(Symbol { country: 0, state: at.to_u32(), is_ours: !spots[at].is_empty, is_listed: true, position: [x, heights.native_height(x, z), z], diameter: spots[at].range.wrapping_mul(2).to_f32() / 100000.0f32, angle: .None })
+    }
+}
+priv fn put_once(mut bases: Vec<u64>, base: u64) { if !bases.contains(base) { bases.push(base) } }
+
+priv fn from_record(why: record.Invalid) -> map.hour.Withheld { map.hour.Withheld { why: why.why.clone() } }
+priv fn from_content(why: content.Refused) -> map.hour.Withheld { map.hour.Withheld { why: why.why.clone() } }
+priv fn AirPlaces.middle(places: AirPlaces, state: u32) -> [i32; 2] fails { map.hour.Withheld } { places.centers.get(state) catch { refused => fail from_content(refused) } }
+priv fn wing_of(frame: record.derive.Frame, wing: u64) -> Option<record.tables.domains.air.AirWingRow> fails { map.hour.Withheld } { frame.find_by<record.tables.domains.air.AirWingRow>(wing) catch { refused => fail from_record(refused) } }
+priv fn reach_of_wing(frame: record.derive.Frame, sources: map.reads.air.FrameSources, wing: record.tables.domains.air.AirWingRow, defines: map.reads.air.RangeDefines) -> i64 fails { map.hour.Withheld } { map.reads.air.wing_range(wing, defines, sources) catch { refused => fail from_record(refused) } }
+
+/// The rings of chosen wings. Without any it reads nothing. Columns: `RING_READS` and AirReferenceWitnesses.
+pub fn RangeRings.of_wings(mut rings: RangeRings, given: RangeGiven, wings: [u64]) fails { map.hour.Withheld } {
+    rings.clear()
+    if wings.is_empty() { return }
+    if (try rings.add_wings(given, wings, .None)) is .Err(refused) {
+        rings.signs.rows.clear()
+        rings.signs.refused.insert(refused.why.clone(), 1)
+    }
+}
+
+/// `state` is where all of them stand; without one each wing's own base tells.
+priv fn RangeRings.add_wings(mut rings: RangeRings, given: RangeGiven, wings: [u64], state: Option<u32>) fails { map.hour.Withheld } {
+    let frame = map.reads.frame_of(given.hour, RING_READS)?
+    let sources = map.reads.air.FrameSources.read(frame) catch { refused => fail from_record(refused) }
+    let known = try registry_of(given.hour, "air range base registry is incomplete")
+    if state is .None && known is .Err(refused) { fail refused.clone() }
+    let spots: Vec<RingSpot> = []
+    for id in wings {
+        let .Some(wing) = wing_of(frame, id)? else { continue }
+        let origin: Option<[i32; 2]> = .None
+        if state is .Some(own) { origin = .Some(given.places.middle(own)?) } else if known is .Ok(table) {
+            let book = BaseBook { witnesses: table, hour: given.hour }
+            let .Some(base) = book.row(wing.air_base)? else { continue }
+            if base.state is .Some(own) { origin = .Some(given.places.middle(own)?) } else {
+                let .Some(province) = force_province(given.hour, base.host)? else { continue }
+                let .Some(at) = given.places.topology.geometry.centroids.get_cloned(province) else { fail withheld("air range carrier province is absent from content") }
+                origin = .Some(at)
+            }
+        }
+        let .Some(at) = origin else { continue }
+        add_spot(mut spots, at, reach_of_wing(frame, sources, wing, given.defines)?, wing.planes == 0)
+        put_once(mut rings.bases, wing.air_base)
+    }
+    rings.put(spots, given.places.basis.heights())
+}
+
+/// The rings of the base that a pointer rests on, by its state and kind, or those of the chosen wings where it has none.
+pub fn RangeRings.of_base(mut rings: RangeRings, given: RangeGiven, state: u32, kind: i32, wings: [u64]) fails { map.hour.Withheld } {
+    rings.clear()
+    let found = try based_wings(given, state, kind)
+    if found is .Err(refused) {
+        rings.of_wings(given, wings)?
+        rings.signs.refused.insert("hovered air-base ranges: ${refused.why}", 1)
+        return
+    }
+    let .Ok(.Some((base, own))) = found else {
+        rings.of_wings(given, wings)?
+        return
+    }
+    if !own.is_empty() && (try rings.add_wings(given, own, .Some(state))) is .Err(refused) {
+        rings.signs.rows.clear()
+        rings.signs.refused.insert(refused.why.clone(), 1)
+    }
+    put_once(mut rings.bases, base)
+    if !rings.signs.rows.is_empty() || !rings.signs.refused.is_empty() { return }
+    rings.stand_in(given, wings)?
+}
+/// Shows the rings of the chosen wings, and keeps the bases that are there already.
+priv fn RangeRings.stand_in(mut rings: RangeRings, given: RangeGiven, wings: [u64]) fails { map.hour.Withheld } {
+    let chosen = RangeRings {}
+    chosen.of_wings(given, wings)?
+    for base in chosen.bases { put_once(mut rings.bases, base) }
+    rings.signs = chosen.signs
+}
+/// The last base of a kind in a state at which the country that looks has wings, and those.
+priv fn based_wings(given: RangeGiven, state: u32, kind: i32) -> Option<(u64, Vec<u64>)> fails { map.hour.Withheld } {
+    if kind != 0 && kind != 1 { return .None }
+    let bases = given.hour.whole(.AirBases)?
+    let registrations = given.hour.whole(.AirBaseRegistrations)?
+    let (states, kinds, lists) = (bases.numbers(BASE_STATE)?, bases.numbers(BASE_KIND)?, registrations.bytes(REGISTERED_WINGS)?)
+    let found: Option<(u64, u64)> = .None
+    for row in 0..registrations.count {
+        let key = registrations.key(row)
+        if key.low.to_u32() != given.viewer || !registrations.holds(row) { continue }
+        let base = key.high << 32 | key.low >> 32
+        let .Some(own) = bases.find(by_id(base)) else { continue }
+        if states.value(own) != .Some(state.to_i64()) || (kinds.value(own) ?? 0) != kind.to_i64() { continue }
+        if found is .Some(held) && held.0 > base { continue }
+        found = .Some((base, row))
+    }
+    let .Some((base, row)) = found else { return .None }
+    .Some((base, wings_in(lists, row)))
+}
+priv const REGISTERED_WINGS: map.hour.ByteColumn = map.hour.bytes(.AirBaseRegistrations, "wings")
+priv fn wings_in(lists: map.hour.Bytes, row: u64) -> Vec<u64> {
+    let room: Vec<u8> = []
+    let bytes: [u8] = lists.value(row, mut room) ?? []
+    [std.bytes.load_u64_le(bytes, at * 8) for at in 0..bytes.len() / 8]
+}
+
+/// What the rings of carriers are read with: the same, and the ships' own rows.
+pub const CARRIER_READS: [record.derive.Reads; 6] = [
+    record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }
+    record.derive.Reads { table: .RaidCountryInputs, columns: "*" }
+    record.derive.Reads { table: .CountryCommandPower, columns: "*" }
+    record.derive.Reads { table: .AirWings, columns: "*" }
+    record.derive.Reads { table: .AceRangeInputs, columns: "*" }
+    record.derive.Reads { table: .ShipModels, columns: "*" }
+]
+
+/// The rings of the carriers of these task forces, or those of the chosen wings where they carry none.
+pub fn RangeRings.of_forces(mut rings: RangeRings, given: RangeGiven, forces: [u64], wings: [u64]) fails { map.hour.Withheld } {
+    rings.clear()
+    let spots: Vec<RingSpot> = []
+    let failed = false
+    let asked = try CarrierBook.read(given.hour)
+    for force in forces {
+        let found: Result<Option<u64>, map.hour.Withheld> = match asked { .Ok(book) => try book.spots(given, force, mut spots), .Err(refused) => .Err(withheld("hovered carrier ranges: ${refused.why}")) }
+        match found {
+            .Ok(base) => if base is .Some(own) { put_once(mut rings.bases, own) }
+            .Err(refused) => {
+                failed = true
+                rings.signs.refused.insert(refused.why.clone(), 1)
+            }
+        }
+    }
+    if failed { return }
+    if spots.is_empty() {
+        rings.stand_in(given, wings)?
+        return
+    }
+    rings.put(spots, given.places.basis.heights())
+}
+
+/// What tells of the carriers in task forces: the rows of an hour.
+priv struct CarrierBook { frame: record.derive.Frame }
+priv fn CarrierBook.read(hour: map.hour.Hour) -> CarrierBook fails { map.hour.Withheld } {
+    for table in [record.tables.Table.TaskForces, .Ships, .ShipModels, .AirBases, .AirBaseRegistrations] { let _ = hour.whole(table)? }
+    CarrierBook { frame: map.reads.frame_of(hour, CARRIER_READS)? }
+}
+/// Adds the rings of the first carrier of a force and answers its base. None for a force without one, or without wings of the country that looks.
+priv fn CarrierBook.spots(book: CarrierBook, given: RangeGiven, force: u64, mut spots: Vec<RingSpot>) -> Option<u64> fails { map.hour.Withheld } {
+    let hour = given.hour
+    if hour.whole(.TaskForces)?.find(by_id(force)) is .None { fail withheld("hovered task force is absent from the carrier census") }
+    let ships = hour.whole(.Ships)?
+    let of = ships.numbers(SHIP_FORCE)?
+    let roster: Vec<record.tables.domains.presentation.ShipModelRow> = []
+    for row in 0..ships.count {
+        if (of.value(row) ?? 0).to_u64() != force || !ships.holds(row) { continue }
+        let model: Option<record.tables.domains.presentation.ShipModelRow> = book.frame.find_by(ships.key(row).low) catch { refused => fail from_record(refused) }
+        let .Some(own) = model else { fail withheld("hovered task force's ordered ship operands are incomplete") }
+        if own.counter is .None { fail withheld("hovered task force's ordered ship operands are incomplete") }
+        roster.push(own)
+    }
+    roster.sort_by { a, b => roster_ordinal(a).cmp(roster_ordinal(b)) }
+    let carrier: u64 = 0
+    for model in roster { if map.reads.counters.is_carrier(model) == .Some(true) {
+        if model.counter is .Some(counter) { carrier = counter.carrier_air_base }
+        break
+    } }
+    if carrier == 0 { return .None }
+    let registrations = hour.whole(.AirBaseRegistrations)?
+    let .Some(registered) = registrations.find(record.file.Key { high: carrier >> 32, low: carrier << 32 | given.viewer.to_u64() }) else { return .None }
+    let bases = hour.whole(.AirBases)?
+    let .Some(base) = bases.find(by_id(carrier)) else { fail withheld("hovered carrier air base is absent from AirBases") }
+    let origin: [i32; 2] = [0, 0]
+    if bases.numbers(BASE_STATE)?.value(base) is .Some(state) { origin = given.places.middle(state.to_u32())? } else {
+        let host = (bases.numbers(BASE_HOST)?.value(base) ?? 0).to_u64()
+        let .Some(ship) = ships.find(by_id(host)) else { fail withheld("hovered air base's host ship is absent") }
+        let forces = hour.whole(.TaskForces)?
+        let .Some(own) = forces.find(by_id((of.value(ship) ?? 0).to_u64())) else { fail withheld("hovered air base's host task force is absent") }
+        let province = (forces.numbers(FORCE_PROVINCE)?.value(own) ?? 0).to_u32()
+        let .Some(at) = given.places.topology.geometry.centroids.get_cloned(province) else { fail withheld("hovered carrier province is absent from content") }
+        origin = at
+    }
+    let sources = map.reads.air.FrameSources.read(book.frame) catch { refused => fail from_record(refused) }
+    for id in wings_in(registrations.bytes(REGISTERED_WINGS)?, registered) {
+        let .Some(wing) = wing_of(book.frame, id)? else { continue }
+        add_spot(mut spots, origin, reach_of_wing(book.frame, sources, wing, given.defines)?, wing.planes == 0)
+    }
+    .Some(carrier)
+}
+priv fn roster_ordinal(model: record.tables.domains.presentation.ShipModelRow) -> u32 { if model.counter is .Some(counter) { counter.roster_ordinal } else { 0 } }

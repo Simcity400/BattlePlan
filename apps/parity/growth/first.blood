@@ -1,0 +1,94 @@
+/// The first thirty rows of a log as the app gets them out of a recording that holds no findings, beside the same rows of the whole log.
+///
+///     FIRST|name|hour|verdict|rows|how many the first page counts|first page: clock ms|ms of all processors|reads|bytes read|whole log: clock ms|ms|reads|bytes read
+///
+/// `EQUAL`: the whole page with its count and gaps. `ROWS`: every row in every cell, with its names, its birth and its last change, but the page says itself that it doesn't know all of the log yet.
+/// `awaited`: no first page at this hour. `whole`: only the whole log could tell it.
+namespace parity_growth
+
+priv struct Spent { clock: u64, worked: u64, read: Read }
+priv fn now(read: Shared<Mutex<Read>>) -> Spent needs { std.sys.Clock, sys.process.Native } { Spent { clock: std.sys.Clock.now(), worked: sys.process.process_ns(), read: read_so_far(read) } }
+priv fn Spent.told(since: Spent, read: Shared<Mutex<Read>>) -> str needs { std.sys.Clock, sys.process.Native } {
+    let end = now(read)
+    "${ms(end.clock - since.clock)}|${ms(end.worked - since.worked)}|${end.read.count - since.read.count}|${end.read.bytes - since.read.bytes}"
+}
+priv fn first_of(own: campaign.open.Campaign, line: u64, hour: i32, dataset: facts.all.Dataset) -> facts.all.Answers needs { Reads } fails { Failed } {
+    let out = facts.all.Answers.nothing()
+    if (try own.answers(line, hour, facts.all.Questions { pages: [facts.all.PageQuestion { dataset, ask: facts.kit.PageAsk { limit: 30, moments: if dataset is .FeedMoments { .Some(facts.politics.FeedKinds.usual().bits) } else { .None } } }] }, mut out)) is .Err(why) { fail failed(why.text()) }
+    out
+}
+/// What is another in one row than in the other, or nothing. Both are called by places in lists of their own, so what stands there is compared and not the places.
+priv const NUMBER_OF_PLACE: u64 = 8
+priv fn row_differs(dataset: facts.all.Dataset, mut early: facts.all.Answers, mut whole: facts.all.Answers, own: campaign.open.Campaign, all: campaign.open.Campaign, line: u64) -> Option<str> needs { Reads } fails { Failed } {
+    let count = early.pages[0].page.rows.len()
+    if count != std.num.min(whole.pages[0].page.rows.len(), 30) { return .Some("$count rows") }
+    for at in 0..count {
+        let (a, b) = (early.pages[0].page.rows[at], whole.pages[0].page.rows[at])
+        // A log that numbers its rows from the first on can't know the numbers of the newest alone; what keeps a row its place on the screen is its name.
+        if (a.name(), a.first, a.count) != (b.name(), b.first, b.count) { return .Some("row $at: ${a.name()} for ${b.name()}") }
+        if a.amended != b.amended { return .Some("row $at: last change ${a.amended ?? 0} for ${b.amended ?? 0}") }
+    }
+    let (a, b): (view facts.kit.Answer, view facts.kit.Answer) = (early.pages[0].page.answer, whole.pages[0].page.answer)
+    if a.figures.len() != b.figures.len() || a.keys.len() != b.keys.len() { return .Some("columns") }
+    for column in 0..a.figures.len() {
+        // Which battle of its place it is rests on all battles before: the first page says that it isn't known yet (`facts.land.BattleJoin.is_end`).
+        if dataset is .LandBattlesLog && column == NUMBER_OF_PLACE && [row for row in 0..a.keys.len()].all({ row => !a.is_nothing(column, row) && a.figure(column, row) is .Absent }) { continue }
+        for row in 0..a.keys.len() {
+            if a.is_nothing(column, row) != b.is_nothing(column, row) || (!a.is_nothing(column, row) && a.figure(column, row) != b.figure(column, row)) { return .Some("figure $column of row $row") }
+        }
+    }
+    let rows: Vec<u32> = [row.to_u32() for row in 0..a.keys.len()]
+    let mine = own.page_names(line, mut early, 0, rows) catch { why => fail failed(why.text()) }
+    let theirs = all.page_names(line, mut whole, 0, rows) catch { why => fail failed(why.text()) }
+    for column in 0..std.num.min(mine.texts.len(), theirs.texts.len()) { for row in 0..rows.len() { if mine.texts[column][row] != theirs.texts[column][row] { return .Some("text $column of row $row") } } }
+    if mine.texts.len() != theirs.texts.len() || mine.arts != theirs.arts || mine.paints != theirs.paints || mine.lists != theirs.lists { return .Some("names") }
+    .None
+}
+/// `at`: hours with commas between them, or `-`. `names`: only these logs. Fails when a page differs.
+fn first_told(path: str, at: str, names: [str], read: Shared<Mutex<Read>>) needs { Reads, std.sys.Clock } fails { Failed } {
+    let never = record.write.Stop.new()
+    let whole = campaign.open.Campaign.start(campaign.open.Opening { path: path.clone(), joins: std.BTreeMap.new() }, never) catch { why => fail failed(why.text()) }
+    defer whole.close()
+    let line = (whole.main_line() ?? campaign.open.LineIndex { index: 0 }).index
+    let hours: Vec<i32> = []
+    if at == "-" { hours.push(whole.lines[line].through()) } else { for part in at.split(",") { hours.push(number_of(part)?.to_i32()) } }
+    let is_wrong = false
+    for dataset in facts.all.every_dataset() {
+        let name = dataset.descriptor().name.clone()
+        if !dataset.has_newest_page() || !(names.is_empty() || std.slice.any(names, { wanted => wanted == name })) { continue }
+        whole.release(false)
+        let began = now(read)
+        whole.show([dataset]) catch { why => fail failed(why.text()) }
+        let of_whole = began.told(read)
+        for hour in hours {
+            let own = campaign.open.Campaign.start(campaign.open.Opening { path: path.clone(), joins: std.BTreeMap.new() }, never) catch { why => fail failed(why.text()) }
+            defer own.close()
+            let since = now(read)
+            own.begins_at(line, hour)
+            own.want([dataset], [])
+            let missing = own.missing()
+            while own.readiness(dataset) != .Ready {
+                let made = campaign.open.make(own.recording, mut missing, never) catch { why => fail failed(why.text()) }
+                let .Some(piece) = move made else { break }
+                let _ = own.take(move piece)
+            }
+            let early = first_of(own, line, hour, dataset)?
+            let spent = since.told(read)
+            // What it still tells at hours before, also on the other side of each load.
+            let backs: Vec<i32> = [0, 1, 24, 200]
+            for stretch in whole.lines[line].stretches { for before in [stretch.first, stretch.first - 1] { if before >= whole.lines[line].stretches[0].first && before < hour && !backs.contains(hour - before) { backs.push(hour - before) } } }
+            for back in backs {
+                if back > 0 { early = first_of(own, line, hour - back, dataset)? }
+                let all = first_of(whole, line, hour - back, dataset)?
+                let (total, count) = (all.pages[0].page.total, early.pages[0].page.total)
+                let verdict: str = if early.pages[0].is_awaited { "awaited" } else if !facts.all.has_newest(own.held_findings(), dataset) { "whole" } else if row_differs(dataset, mut early, mut all, own, whole, line)? is .Some(what) { "WRONG $what" } else {
+                    let (a, b): (view facts.kit.Page, view facts.kit.Page) = (early.pages[0].page, all.pages[0].page)
+                    if a.total == b.total && a.gaps == b.gaps && a.bounded == b.bounded && a.reasons == b.reasons && a.light == b.light { "EQUAL" } else if !a.bounded { "WRONG not all of it, and it doesn't say so" } else { "ROWS" }
+                }
+                if verdict.starts_with("WRONG") { is_wrong = true }
+                say("FIRST|$name|${hour - back}|$verdict|$total|$count${if back == 0 { "|$spent|$of_whole" } else { "" }}")?
+            }
+        }
+    }
+    if is_wrong { fail failed("a first page has other rows than the whole log") }
+}

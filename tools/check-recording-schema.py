@@ -2,8 +2,7 @@
 
 usage: python tools/check-recording-schema.py --against REF
 
-crates/recording-format/schema-v1.json is written from the table registry by recording-format's
-schema_tests, which also refuse any change to a table or column the file already lists. A pull request can still edit the file and the registry together, so this check
+pkg/record/schema-v1.json lists the tables and columns as they were released. A pull request can still edit the file and the registry together, so this check
 compares the file with its copy at the merge base with REF: no table removed, renamed, re-shaped
 or given another key width, and no column removed or reordered, and no column fact the base
 records (name, kind, storage, the step its numbers are stored in) changed or no longer recorded.
@@ -16,7 +15,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SCHEMA_REL = "crates/recording-format/schema-v1.json"
+SCHEMA_REL = "pkg/record/schema-v1.json"
 SCHEMA = ROOT / SCHEMA_REL
 FIRST_FACTS = ["kind", "name", "stored"]
 

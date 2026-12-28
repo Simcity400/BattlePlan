@@ -1,0 +1,18 @@
+{
+ "about": "Two dozen changes at random, each timed to its finished picture",
+ "from": ["acceptance.rs a_storm_times_every_seeded_change_to_its_finished_picture"],
+ "recordings": {"campaign": "two-days"},
+ "drawn": true,
+ "steps": [
+  {"pages": {"overview": "$([view for view in defaults.categories['Campaign Overview'] if view != 'map/default'])", "politics": "$(defaults.categories.Politics)"}},
+  {"play": [{"draw": true}, {"measure": {"name": "opened"}}, {"app": {"Go": "Analytics"}}, {"app": {"Pages": {"Show": "overview"}}}, {"until-pictured": {"name": "pictured", "seconds": 60}}, {"lap": {"name": "opened"}}, {"storm": {"name": "storm", "seed": 7, "transitions": 24, "pages": ["overview", "politics"], "mix": {"seek-near": 2, "seek-far": 1, "page": 1}, "seconds": 30}}], "with": ["--recording", "$(campaign)"],
+   "so": [
+    "report.opened.ms > 0",
+    "report.storm.transitions == 24 and report.storm.timedOut == 0",
+    "report.storm.perSecond > 0",
+    "sorted(report.storm.changes) == ['page', 'seek-far', 'seek-near']",
+    "sum(report.storm.changes[kind].transitions for kind in report.storm.changes) == 24",
+    "all(report.storm.changes[kind].wallMs.p50 > 0 and report.storm.changes[kind].frames['max'] >= 1 for kind in report.storm.changes)",
+    "it.app.location == 'Analytics' and it.app.playback.playing is False"]}
+ ]
+}

@@ -1,0 +1,214 @@
+/// Compare definitions in the same order as their readers. A layer wins an entire
+/// path first. Distinct paths then contribute to one database, even across mods.
+namespace content.layers
+
+@derive(Copy, Eq)
+priv enum Writes { First, Last, All, Pools }
+
+/// Scripted effects append bodies, and project and reward blocks amend earlier
+/// blocks. Preserve all of them unless the reader replaces an entire entry.
+priv fn writes(folder: str) -> Writes {
+    match folder {
+        "common/script_constants" | "common/scripted_triggers" | "common/modifiers" | "common/dynamic_modifiers" | "common/national_focus" | "common/continuous_focus" => .Last
+        "common/military_industrial_organization/organizations" | "common/abilities" | "common/ideas" => .First
+        "common/names" => .Pools
+        _ => .All
+    }
+}
+
+priv fn database(path: [u8]) -> str {
+    let lower = content.parser.lower(path)
+    // These readers visit all subdirectories in the same database.
+    for root in ["common/scripted_triggers", "common/scripted_effects", "common/national_focus", "common/continuous_focus"] { if below(lower, root) { return root.clone() } }
+    let folder = folder_text(lower) ?? ""
+    if folder == "map" { return display(lower) }
+    folder
+}
+
+/// Script listings retain spellings. database_paths matches a folded
+/// suffix on the winner, and focus files are sorted by layer and full path.
+@derive(Copy, Eq)
+priv enum Listing { Literal, Any, Winner, Focus }
+priv fn script_listing(folder: str) -> Listing {
+    match folder {
+        "common/abilities" | "common/buildings" | "common" => .Winner
+        "common/national_focus" | "common/continuous_focus" => .Focus
+        "common/ideologies" => .Any
+        _ => if folder.starts_with("map/") && folder != "map/strategicregions" { .Winner } else { .Literal }
+    }
+}
+
+priv fn script_positions(mut positions: Vec<(Vec<u8>, u64)>, path: Vec<u8>, aliases: [Vec<u8>], file: u64, literal: bool) {
+    if !literal || std.bytes.ends_with(path, ".txt") { positions.push((path.clone(), file)) }
+    for other in aliases {
+        if !literal || std.bytes.ends_with(other, ".txt") { positions.push((other.clone(), file)) }
+    }
+}
+priv fn order_positions(mut positions: Vec<(Vec<u8>, u64)>, from: u64) {
+    if positions.len() > 1 {
+        positions.sort_by { a, b => by_folder(a.0[from..], b.0[from..]).then(std.slice.cmp(a.0, b.0)) }
+    }
+}
+
+struct ScriptChange {
+    path: Vec<u8>
+    now: Vec<u8>
+    layer: u64
+    now_layer: u64
+    was_listed: Vec<Vec<u8>> = []
+    now_listed: Vec<Vec<u8>> = []
+    before: Option<Definitions>
+    after: Option<Definitions>
+    why: str
+}
+
+priv struct EntrySource { file: u64, marks: Vec<u64> }
+@derive(Default)
+priv struct Effective { order: Vec<str>, entries: Map<str, EntrySource> }
+
+/// The supplying file is kept for the explanation alone. In particular it does
+/// not distinguish two identical definitions on either side of a rename.
+priv fn Effective.include(mut own: Effective, definitions: Definitions, file: u64, writes: Writes, folded: bool) {
+    for at in 0..definitions.keys.len() {
+        // Only the default pool is a keyword. Country tags are literal bytes.
+        let general = writes == .Pools && content.parser.same_word(definitions.keys[at], "default")
+        let name = if folded || general { content.parser.fold_token(definitions.keys[at]) } else { definitions.keys[at].clone() }
+        let rule: Writes = if writes != .Pools { writes } else if general { .All } else { .Last }
+        let present = own.entries.contains(name)
+        if !present || rule == .All { own.order.push(name.clone()) }
+        if present && rule == .First { continue }
+        let marks: Vec<u64> = []
+        if rule == .All && own.entries.remove(name) is .Some(prior) { marks = prior.marks.clone() }
+        // The key-only index predates marks. It cannot prove equality to a live entry.
+        if at < definitions.marks.len() { marks.push(definitions.marks[at]) }
+        own.entries.insert(name, EntrySource { file, marks })
+    }
+}
+
+priv fn effective(files: [ScriptChange], places: [u64], folder: str, earlier: bool) -> Effective {
+    let out = Effective.default()
+    let order: Vec<(Vec<u8>, u64)> = []
+    let rule = writes(folder)
+    let folded = folder is "common/scripted_triggers" | "common/scripted_effects" | "common/script_constants" | "common/ideas" | "common/military_industrial_organization/organizations"
+    let how = script_listing(folder)
+    let literal = how is .Literal | .Focus
+    for at in places {
+        let file: view ScriptChange = files[at]
+        if earlier { script_positions(mut order, file.path, file.was_listed, at, literal) }
+        else { script_positions(mut order, file.now, file.now_listed, at, literal) }
+    }
+    if how == .Focus {
+        order.sort_by { a, b =>
+            let left = if earlier { files[a.1].layer } else { files[a.1].now_layer }
+            let right = if earlier { files[b.1].layer } else { files[b.1].now_layer }
+            left.cmp(right).then(std.slice.cmp(a.0, b.0))
+        }
+    } else { order_positions(mut order, folder.len() + 1) }
+    for (_, at) in order {
+        let file: view ScriptChange = files[at]
+        let entries = if earlier { file.before } else { file.after }
+        if entries is .Some(known) { out.include(known, at, rule, folded) }
+    }
+    out
+}
+
+fn NameDoubts.compare(mut out: NameDoubts, files: [ScriptChange], places: [u64], folder: str) {
+    let before = effective(files, places, folder, true)
+    let after = effective(files, places, folder, false)
+    let moved = before.order != after.order
+    // A valid selector's marks say where to look. The selected tables themselves
+    // decide whether a change of path changed the graph.
+    if folder == "map/default.map" && !moved && before.order != ["map/default.map"] { return }
+    let changed: Map<u64, Vec<str>> = Map.new()
+    for (name, was) in move before.entries.into_entries() {
+        let now = after.entries.remove(name)
+        if now is .Some(found) && found.marks == was.marks { continue }
+        let at = if now is .Some(found) && files[was.file].why == "" { found.file } else { was.file }
+        let names = changed.remove(at) ?? []
+        names.push(name)
+        changed.insert(at, names)
+    }
+    for (name, now) in move after.entries.into_entries() {
+        let names = changed.remove(now.file) ?? []
+        names.push(name)
+        changed.insert(now.file, names)
+    }
+    if moved && changed.is_empty() { changed.insert(places[0], []) }
+    for (at, names) in move changed.into_entries() {
+        let file: view ScriptChange = files[at]
+        let why = if file.why == "" { files[places[0]].why.clone() } else { file.why.clone() }
+        out.add_file(file.path, move why, move names, moved)
+    }
+}
+
+/// A file with unchanged bytes can still supply the winning definition or
+/// stand between two declarations which changed places. Only read peers of
+/// affected databases, and skip them for in-place edits to cumulative bodies.
+fn Layers.compare_scripts(layers: Layers, mut out: NameDoubts, move changes: Vec<ScriptChange>, move same: Vec<(Vec<u8>, u64)>) needs { content.Reading } {
+    if changes.is_empty() { return }
+    let groups: Map<str, Vec<u64>> = Map.new()
+    let need: Set<str> = Set.new()
+    for at in 0..changes.len() {
+        let file: view ScriptChange = changes[at]
+        let folder = database(file.path)
+        let .Some(before) = file.before else { out.unread(file.path); continue }
+        let .Some(after) = file.after else { out.unread(file.path); continue }
+        if writes(folder) != .All || file.path != file.now || file.was_listed != file.now_listed || before.keys != after.keys { let _ = need.insert(folder.clone()) }
+        let places = groups.remove(folder) ?? []
+        places.push(at)
+        groups.insert(folder, places)
+    }
+    if !need.is_empty() {
+        same.retain { item => need.contains(database(item.0)) }
+        let peers = layers.peers(same)
+        for at in 0..peers.len() {
+            let path = same[at].0
+            if peers[at] is .None { out.unread(path); continue }
+            let folder = database(path)
+            let places = groups.remove(folder) ?? []
+            places.push(changes.len())
+            groups.insert(folder, places)
+            changes.push(ScriptChange { path: path.clone(), now: path.clone(), layer: same[at].1, now_layer: same[at].1, why: "", before: peers[at].clone(), after: peers[at].clone() })
+        }
+    }
+    for (folder, places) in move groups.into_entries() { out.compare(changes, places, folder) }
+}
+
+/// The keeper already scanned the siblings of a changed file. Read the requested
+/// places in one pass per layer. A changed layer can still have an earlier index
+/// for those exact bytes. With no such index, scan just those files.
+priv fn Layers.peers(layers: Layers, same: [(Vec<u8>, u64)]) -> Vec<Option<Definitions>> needs { content.Reading } {
+    let which: Map<u64, Vec<u64>> = Map.new()
+    for at in 0..same.len() {
+        let places = which.remove(same[at].1) ?? []
+        places.push(at)
+        which.insert(same[at].1, places)
+    }
+    let out: Vec<Option<Definitions>> = [.None for _ in 0..same.len()]
+    let missing: Vec<u64> = []
+    for (layer, wanted) in move which.into_entries() {
+        let held: view Layer = layers.layer(layer)
+        let cached: Option<NameBook> = if held.recorded is .Some(original) { index_of(layers.mount.name_caches, original.hash, .Scripts, "") } else { .None }
+        if cached is .Some(book) && !book.book.is_empty() {
+            let index: Map<Vec<u8>, u64> = Map.new()
+            for at in wanted { index.insert(same[at].0.clone(), at) }
+            let places: Vec<u64> = []
+            let targets: Vec<u64> = []
+            for at in 0..book.files.len() {
+                let file: view BookedFile = book.files[at]
+                if index.get_cloned(file.path) is .Some(target) && layers.digest_at(layer, file.path) is .Some(digest) && half_of(digest) == file.digest {
+                    places.push(at)
+                    targets.push(target)
+                }
+            }
+            if targets.len() == wanted.len() && book.names(places) is .Some(rows) {
+                for at in 0..rows.len() { out[targets[at]] = .Some(rows[at].clone()) }
+                continue
+            }
+        }
+        for at in wanted { missing.push(at) }
+    }
+    let scanned = std.tasks.par_map_dynamic(missing, 1) { at => layers.names_at(same[at].1, same[at].0) }
+    for at in 0..missing.len() { out[missing[at]] = scanned[at].clone() }
+    out
+}

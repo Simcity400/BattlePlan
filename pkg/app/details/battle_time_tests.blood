@@ -1,0 +1,137 @@
+namespace app.details
+
+priv fn span(first: i32, last: i32) -> game.model.battle_link.HourSpan { game.model.battle_link.HourSpan { first, last } }
+priv fn selection(kind: game.model.battle_link.BattleKind, hours: game.model.battle_link.HourSpan, live: [game.model.battle_link.HourSpan]) -> game.model.battle_link.BattleSelection {
+    game.model.battle_link.BattleSelection {
+        link: game.model.battle_link.BattleLink {
+            scope: game.model.battle_link.Scope { revision: "a", branch: 1 }, occurrence: game.model.battle_link.OccurrenceId { born: hours.first, id: 7 }, kind, combat: .Some(12), live_spans: live.to_vec(), province: .Some(3),
+            lead_slot: .Some(1), lead_tag: .Some("GER"), lead_missing: .None, result: .None, start_hour: hours.first, end_hour: .None, end_seen: false, within_hour: false,
+        }
+        as_of_hour: hours.last
+        playback_span: .Some(hours)
+        initial_hour: hours.first
+    }
+}
+
+test "a battle plays from its first hour to its last and stops there" {
+    let time = BattleTime.of(span(100, 340), 100)
+    assert time.rate == 20.0
+    assert !time.advance(1.0)
+    time.play()
+    assert time.is_playing && time.sequence == 2 && time.jumps == 0
+    assert !time.advance(0.01) && time.hour() == 100
+    assert time.advance(1.0) && time.hour() == 120 && time.sequence == 3
+    assert !time.advance(std.f64.NAN) && !time.advance(-1.0)
+    assert time.advance(1000.0) && time.hour() == 340 && !time.is_playing
+    // Once more: that is a jump back to the first hour.
+    time.toggle()
+    assert time.is_playing && time.hour() == 100 && time.jumps == 1 && time.played_from() == 100
+}
+test "short battles play an hour a second, long ones a day" {
+    assert BattleTime.of(span(0, 3), 0).rate == 1.0
+    assert BattleTime.of(span(0, 9000), 0).rate == 24.0
+    let one = BattleTime.of(span(5, 5), 9)
+    assert one.hour() == 5 && !one.can_play()
+    one.play()
+    assert !one.is_playing && one.sequence == 1
+}
+test "a jump forgets what the game's window has shown, playing does not" {
+    let time = BattleTime.of(span(0, 100), 10)
+    time.acknowledge(10, 1)
+    time.play()
+    let _ = time.advance(5.0)
+    time.acknowledge(12, 2)
+    assert time.played_from() == 12
+    time.seek(50.0)
+    assert time.jumps == 1 && time.played_from() == 50 && time.moved == time.sequence
+    // This picture was asked for before the jump.
+    time.acknowledge(12, time.sequence - 1)
+    assert time.seen == .None
+    time.acknowledge(51, time.sequence)
+    assert time.seen == .None
+    time.acknowledge(50, time.sequence)
+    assert time.seen == .Some(50)
+    let before = time
+    time.seek(std.f64.NAN)
+    time.seek(50.0)
+    assert time == before
+    time.step(-1000)
+    assert time.hour() == 0
+    time.step(std.i32.MAX)
+    assert time.hour() == 100
+}
+
+test "after the end of a battle on land its last hour stays" {
+    let own = selection(.Land, span(10, 40), [span(10, 39)])
+    assert Ending.of(own) == .None
+    own.link.end_seen = true
+    assert Ending.of(own) == .Some(Ending { until: 39, from: 40 })
+    own.link.live_spans = [span(10, 20)]
+    assert Ending.of(own) == .Some(Ending { until: 20, from: 40 })
+    own.link.live_spans = []
+    assert Ending.of(own) == .Some(Ending { until: 39, from: 40 })
+}
+test "a battle at sea ends with its result, or with its last hour" {
+    let own = selection(.Naval, span(10, 40), [span(10, 30)])
+    assert Ending.of(own) == .Some(Ending { until: 30, from: 40 })
+    own.link.live_spans = [span(10, 40)]
+    assert Ending.of(own) == .None
+    own.link.live_spans = [span(10, 30)]
+    own.link.result = .Some(game.model.battle_link.ResultRef { id: 5, from_hour: 40, result_hour: 40 })
+    assert Ending.of(own) == .None
+}
+test "the hours that the recording lacks lie between those that it has" {
+    let own = selection(.Land, span(10, 40), [span(12, 15), span(20, 40)])
+    assert gaps(own) == [span(10, 11), span(16, 19)]
+    own.link.live_spans = [span(10, 30)]
+    assert gaps(own) == [span(31, 40)]
+    // The hour in which it ended is none.
+    own.link.end_hour = .Some(40)
+    assert gaps(own) == [span(31, 39)]
+    let sea = selection(.Naval, span(10, 40), [span(10, 30)])
+    sea.link.end_seen = true
+    assert gaps(sea) == [span(31, 39)]
+    sea.link.result = .Some(game.model.battle_link.ResultRef { id: 5, from_hour: 31, result_hour: 31 })
+    assert gaps(sea).is_empty()
+    sea.link.combat = .None
+    sea.link.live_spans = []
+    assert gaps(sea).is_empty()
+    assert is_in_gap(gaps(own), 35) && !is_in_gap(gaps(own), 40)
+}
+
+priv const SIZES: BattleSizes = BattleSizes { header: 40.0, transport: 50.0, land_pane: 300.0, naval_pane: 400.0, narrow_at: 900.0, narrow_scale: 0.75, margin: 10.0 }
+test "a battle's window is as large as the game's window in it wants, and smaller where that has no room" {
+    let whole = arrange(false, (800.0, 600.0), (1400.0, 900.0), 1.0, SIZES)
+    assert !whole.is_narrow && whole.scale == 1.0 && whole.width == 1100.0 && whole.height == 690.0
+    assert whole.pane == .Some(draw.marks.Rect.of(800.0, 40.0, 1100.0, 640.0))
+    assert whole.transport == draw.marks.Rect.of(0.0, 640.0, 1100.0, 690.0)
+    let half = arrange(false, (800.0, 600.0), (1400.0, 900.0), 0.5, SIZES)
+    assert half.width == 950.0 && half.game == whole.game
+    assert arrange(false, (800.0, 600.0), (1400.0, 900.0), 0.0, SIZES).pane == .None
+    assert arrange(false, (800.0, 600.0), (1000.0, 900.0), 1.0, SIZES).scale == 0.75
+    // On land the pane stays beside it, at sea it goes below.
+    let small = arrange(false, (800.0, 600.0), (850.0, 700.0), 1.0, SIZES)
+    assert small.is_narrow && !small.is_stacked && small.pane == .Some(draw.marks.Rect.of(600.0, 40.0, 850.0, 650.0))
+    let sea = arrange(true, (800.0, 600.0), (850.0, 700.0), 1.0, SIZES)
+    assert sea.is_stacked && sea.game.x0 == 125.0 && sea.pane == .Some(draw.marks.Rect.of(0.0, 490.0, 850.0, 650.0))
+    // Without its pane the one on land is whole again, if it can be.
+    let alone = arrange(false, (800.0, 600.0), (850.0, 700.0), 0.0, SIZES)
+    assert alone.scale == 1.0 && alone.pane == .None && alone.game.x0 == 25.0
+}
+test "a window with its pane folded away keeps the game's window where it was" {
+    let room = draw.marks.Rect.of(0.0, 0.0, 1400.0, 900.0)
+    let open = arrange(false, (800.0, 600.0), (1400.0, 900.0), 1.0, SIZES)
+    let first = placed(.None, open, draw.marks.Rect {}, room)
+    assert first == .Some(draw.marks.Rect.of(150.0, 105.0, 1250.0, 795.0))
+    let rect = draw.marks.Rect.of(200.0, 60.0, 1300.0, 750.0)
+    assert placed(.Some(open), open, rect, room) == .None
+    let closed = arrange(false, (800.0, 600.0), (1400.0, 900.0), 0.0, SIZES)
+    assert placed(.Some(open), closed, rect, room) == .Some(draw.marks.Rect.of(200.0, 60.0, 1000.0, 750.0))
+    let narrow = arrange(false, (800.0, 600.0), (850.0, 700.0), 1.0, SIZES)
+    let less = draw.marks.Rect.of(0.0, 0.0, 850.0, 700.0)
+    assert placed(.Some(open), narrow, rect, less) == .Some(less)
+    // It never leaves the room.
+    assert placed(.Some(closed), open, draw.marks.Rect.of(600.0, 300.0, 1400.0, 990.0), room) == .Some(draw.marks.Rect.of(300.0, 210.0, 1400.0, 900.0))
+    let lines = arrange_lines(true, 120.2, (1400.0, 900.0), SIZES)
+    assert lines.width == 400.0 && lines.height == 161.0 && lines.transport.height() == 0.0
+}

@@ -1,0 +1,25 @@
+namespace codec.webp.vp8
+
+test "odds change where that pays, and only those are told" {
+    let odds = Odds.new()
+    let (nothing, unusual) = odds.settle()
+    assert !unusual && odds.now == Odds.USUAL
+    // Place 34 has the odds 136: half and half of many bits is close to that. Three quarters of ones is far from 254, and one bit is too few.
+    odds.counts[34] = (1000 << 16) | 500
+    odds.counts[35] = (1000 << 16) | 750
+    odds.counts[36] = (1 << 16) | 1
+    let (cost, changed) = odds.settle()
+    assert changed && odds.now[34] == 136 && odds.now[35] == 64 && odds.now[36] == Odds.USUAL[36]
+    assert cost > nothing + 8 * 256
+    let head = Head.new()
+    odds.tell(mut head)
+    assert head.tokens.len() == 1056 + 8
+    odds.clear()
+    assert odds.now == Odds.USUAL && odds.counts[35] == 0
+}
+
+test "a count is halved before its total leaves sixteen bits" {
+    assert counted(0xfffd_0003, 1) == 0xfffe_0004
+    assert counted(0xfffe_0003, 1) == 0x8000_0003
+    assert counted(0xfffe_0004, 0) == 0x8000_0002
+}

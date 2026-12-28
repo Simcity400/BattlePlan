@@ -1,0 +1,71 @@
+/// What the dialogs are told by whoever runs the turn. All of it is lent, so filling it takes no memory. A list that is lent has no default: write `[]` where there is none.
+namespace app.dialogs
+
+/// What both show beside the state of the app. `shelf`: the widgets that there are. `unavailable`: the views that this recording can't show, and why.
+///
+/// `film`: nothing while `app.export()` is idle. `adding`: nothing while no page has its list of widgets open.
+/// `playhead`: the hour of the page, which calendars mark.
+pub struct Given {
+    pub app: view settings.app.App
+    pub shelf: view Shelf
+    pub unavailable: [(settings.pages.ViewRef, str)]
+    pub film: Option<view FilmGiven> = .None
+    /// What the menus of a chosen widget are told, while there is a `film`. It is copied, some addresses, and stands here and not in `film`: the compiler gives up on a view that reaches more than 4,096 types.
+    pub widgets: Option<app.menus.widgets.Given> = .None
+    pub adding: Option<view AddingGiven> = .None
+    pub playhead: Option<i32> = .None
+}
+
+/// What is laid out now: the draft of the shown page while that page, with a campaign, is what the window shows. A page keeps its draft while the user looks at the map or at another place, and
+/// nothing of it may lie over that.
+fn open_draft(state: settings.app.App) -> Option<view settings.pages.Draft> from { state } {
+    if state.page() is .Analytics && state.campaigns().shown().is_some() { state.pages().draft(state.pages().shown()) } else { .None }
+}
+
+/// The picture of the preview, date and all, in the shape of the job. `art`: its number on the card, which stays while other hours are drawn into it, so that a pull on the line builds
+/// nothing for it. `hour`: the one that it shows.
+@derive(Copy, Eq)
+pub struct PreviewPicture { pub art: draw.marks.ArtId, pub size: [u32; 2], pub hour: i32 }
+/// The small picture of a framing of the camera.
+@derive(Copy, Eq)
+pub struct Thumb { pub framing: settings.export.KeyFraming, pub art: draw.marks.ArtId }
+/// A country that the camera can follow. `title`: its name as the header has it (`dash.countries.Country.title`). `entry`: as pickers list it, `Entry.country(..)`; whether it is chosen is
+/// for the dialog to say.
+pub struct FollowCountry { pub slot: u32, pub title: str, pub entry: app.menus.Entry }
+/// An army or a division that the camera can follow. `ended`: why it is not there for all of the hours.
+@derive(Eq)
+pub struct FollowUnit { pub unit: settings.export.UnitRef, pub name: str, pub commander: Option<str> = .None, pub ended: Option<str> = .None }
+/// A stretch of the line in which the camera follows a front, or stands still because it has none. `said`: its tip.
+@derive(Copy, Eq)
+pub enum BandKind { Front, Held }
+@derive(Eq)
+pub struct FollowBand { pub first: i32, pub last: i32, pub kind: BandKind, pub said: str }
+
+/// What the export dialog shows beside its job. `preview`: nothing until the first is drawn, and after one failed. `bounds`: the hours of the job's history with its gaps and loads, for the
+/// line and the calendars; keep it until the history is another. `length`: nothing for a picture and while it is counted. `encoder`: what is said below Quality, why none can be used.
+/// `need`: once it is measured, or `no_need`, why it can't be. `units`: those of the followed country. `theme`: the one that the frame is drawn in, for where things lie in it.
+///
+/// `facts` and `lists`, and `Given.widgets`: for the settings of the widget that is selected (`app.export().selected()`), as `app.menus.widgets.Tile` takes them. `facts`: what its picture in the
+/// preview knows of it. `lists`: read with `wanted_lists` for the preview's own page, when the widget is selected and when the hour leaves what they hold for.
+pub struct FilmGiven {
+    pub facts: Option<view dash.page.WidgetFacts> = .None
+    pub lists: Option<view app.menus.widgets.Lists> = .None
+    pub theme: view draw.style.Theme
+    pub bounds: view app.menus.Bounds
+    pub preview: Option<PreviewPicture> = .None
+    pub length: Option<view FilmLength> = .None
+    pub encoder: Option<view str> = .None
+    pub need: Option<Need> = .None
+    pub no_need: Option<view str> = .None
+    pub countries: [FollowCountry]
+    pub units: [FollowUnit]
+    pub are_units_pending: bool = false
+    pub bands: [FollowBand]
+    pub thumbs: [Thumb]
+}
+
+/// The map in the list of widgets: a picture of it as it looks now.
+@derive(Eq)
+pub enum MapStill { Drawing, Shown { art: draw.marks.ArtId, size: [u32; 2] }, Failed(str) }
+/// What the list of widgets shows beside its shelf. `drilled`: the widgets into whose previews the user went down, as they would be added.
+pub struct AddingGiven { pub map: Option<view MapStill> = .None, pub drilled: [settings.pages.Placement] }

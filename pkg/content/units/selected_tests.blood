@@ -1,0 +1,213 @@
+/// Whether a selected unit may be sent somewhere and what the game says when it may not, a rule a line.
+namespace content.units.unit_path
+
+/// Units have the numbers of their provinces: the army of province 2 is unit 2. A country as the game stores it is its slot.
+impl content.units.unit_path.selected.CommonMoveWorld for Made {
+    fn canonical_country(world: Made, raw: u32) -> u32 fails { content.Refused } { world.value("canonical $raw", raw.to_i64())?.to_u32() }
+    fn actual_country_raw(world: Made, country: u32) -> u32 fails { content.Refused } { country }
+    fn current_subject_access(world: Made, receiver: u32, target: u32) -> bool fails { content.Refused } { world.between("tie", receiver, target)? }
+    fn controller_raw(world: Made, province: u32) -> u32 fails { content.Refused } { world.ruler(province)? }
+    fn state_owner_raw(world: Made, province: u32) -> u32 fails { content.Refused } { world.lord(province)? }
+    fn province_state(world: Made, province: u32) -> Option<u32> fails { content.Refused } { .Some(100 + province) }
+    fn controller_area_equal(world: Made, from: u32, to: u32) -> bool fails { content.Refused } { world.controller_area(from)? == world.controller_area(to)? }
+    fn directed_war(world: Made, receiver: u32, target: u32) -> bool fails { content.Refused } { world.between("war", receiver, target)? }
+    fn owner_area_equal(world: Made, from: u32, to: u32) -> bool fails { content.Refused } { !world.holds("apart $to")? }
+    fn controller_area(world: Made, province: u32) -> u32 fails { content.Refused } { world.value("area $province", 1)?.to_u32() }
+    fn area_node(world: Made, label: u32) -> content.units.unit_path.selected.area.AreaNode fails { content.Refused } {
+        content.units.unit_path.selected.area.AreaNode { label, first_land_province: .Ok(label), nonsea_index: .Ok(label.to_i32()), land_count: .Ok(1), neighbors: .Ok(if label == 1 { [2u32] } else { [label - 1, label + 1] }) }
+    }
+    fn area_nonsea_count(world: Made, label: u32) -> u32 fails { content.Refused } { 9 }
+    fn unit_exiled_raw(world: Made, unit: content.units.unit_path.selected.CommonUnit) -> u8 fails { content.Refused } { world.value("exiled", 0)?.to_u8() }
+    fn railway_path_owner_admits(world: Made, owner_raw: u32, controller_raw: u32, exiled: u8) -> bool fails { content.Refused } { owner_raw == controller_raw }
+    fn full_unit_combats(world: Made, unit: content.units.unit_path.selected.CommonUnit) -> Vec<content.units.unit_path.selected.CommonCombat> fails { content.Refused } { [content.units.unit_path.selected.CommonCombat { combat: 1, kind: 0 }] }
+    fn combat_has_unit(world: Made, combat: content.units.unit_path.selected.CommonCombat, unit: u64, attacking: bool) -> bool fails { content.Refused } { attacking == world.holds("attacks")? }
+    fn combat_minimum_duration(world: Made, combat: content.units.unit_path.selected.CommonCombat) -> bool fails { content.Refused } { world.holds("long")? }
+    fn unit_route_first(world: Made, unit: content.units.unit_path.selected.CommonUnit) -> Option<u32> fails { content.Refused } { .None }
+    fn primary_path_combat(world: Made, unit: content.units.unit_path.selected.CommonUnit, province: u32) -> bool fails { content.Refused } { false }
+    fn province_units(world: Made, province: u32) -> Vec<u64> fails { content.Refused } { if world.value("army $province", 0)? == 0 { [] } else { [province.to_u64()] } }
+    fn army_occupant(world: Made, handle: u64, province: u32) -> Option<content.units.unit_path.selected.NativeArmyOccupant> fails { content.Refused } {
+        .Some(content.units.unit_path.selected.NativeArmyOccupant { handle, logical_owner_raw: world.value("army $province", 0)?.to_u32() })
+    }
+    fn occupant_retreating(world: Made, handle: u64) -> bool fails { content.Refused } { world.holds("fleeing $handle")? }
+    fn occupant_strength(world: Made, handle: u64) -> i64 fails { content.Refused } { 500_000 }
+    fn unit_orders_group(world: Made, unit: content.units.unit_path.selected.CommonUnit) -> u64 fails { content.Refused } { 5 }
+    fn ordered_enemy_raws(world: Made, country: u32) -> Vec<u32> fails { content.Refused } { world.enemies(country)? }
+    fn move_strength_threshold(world: Made) -> i64 fails { content.Refused } { 10_000 }
+    fn move_organisation_threshold(world: Made) -> i64 fails { content.Refused } { 100_000 }
+    fn maximum_organisation(world: Made, unit: content.units.unit_path.selected.CommonUnit) -> i64 fails { content.Refused } { 4_000_000 }
+    fn unit_exiled(world: Made, unit: content.units.unit_path.selected.CommonUnit) -> bool fails { content.Refused } { world.holds("exiled")? }
+    fn unit_exfiltrates(world: Made, unit: content.units.unit_path.selected.CommonUnit) -> bool fails { content.Refused } { unit.army.exfiltrates }
+    fn unit_retreat_ban(world: Made, unit: content.units.unit_path.selected.CommonUnit, attacking: bool) -> bool fails { content.Refused } { !attacking && world.holds("holds out")? }
+    fn railway_retreat_edge(world: Made, source: u32, target: u32) -> bool fails { content.Refused } { world.between("rail", source, target)? }
+    fn combat_attacker_at(world: Made, combat: content.units.unit_path.selected.CommonCombat, target: u32) -> bool fails { content.Refused } { world.holds("attacked from $target")? }
+    fn railway_cooldown(world: Made, province: u32) -> Option<i32> fails { content.Refused } { .Some(world.value("cooldown $province", 0)?.to_i32()) }
+    fn railway_accessible(world: Made, province: u32) -> bool fails { content.Refused } { world.holds("rails $province")? }
+}
+priv fn unit_of(army: Army, class: content.units.unit_path.selected.CommonClass, fights: u32) -> content.units.unit_path.selected.CommonUnit from { army } {
+    content.units.unit_path.selected.CommonUnit { class, handle: 77, logical_owner_raw: army.owner, combat_count: fights, army }
+}
+/// `yes`, or `no` with the sentence, or why it is not known. A way over land is found with `path=1`, by sea with `sea=1`.
+priv fn sent(facts: str, army: Army, class: content.units.unit_path.selected.CommonClass, fights: u32, to: u32, options: content.units.unit_path.selected.MoveOptions) -> str {
+    let world = made(facts)
+    let text = ""
+    let answer = try content.units.unit_path.selected.selected_move(made_graph(), world, unit_of(army, class, fights), to, options, mut text, Words {}, { _ => world.value("path", 1)? != 0 }, { mut said => {
+        said.push("by sea")
+        world.holds("sea")?
+    } })
+    let said = told(answer)
+    if text == "" { said } else { "$said $text" }
+}
+const PLAINLY: content.units.unit_path.selected.MoveOptions = content.units.unit_path.selected.MoveOptions { transport_fallback: false, retreat_bypass: false, avoid_enemy: false }
+
+test "an army that is sent somewhere, and what the game says when it may not go" {
+    let wrong: Vec<str> = []
+    for (facts, fights, to, answer) in [
+        ("", 0u32, 2u32, "yes")
+        ("path=0", 0, 2, "no")
+        ("controller 2=2", 0, 2, "yes")
+        ("area 2=3; controller 2=2", 0, 2, "no NO_ACCESS_TO_TARGET")
+        ("area 2=3; controller 2=2; access 1 2=1", 0, 2, "yes")
+        ("missing 2=1", 0, 2, "no NO_ACCESS_TO_TARGET")
+        ("army 2=2; war 1 2=1", 0, 2, "yes")
+        ("conflict 2=1", 0, 2, "no NO_ACCESS_TO_TARGET")
+        ("controller 2=2; owner 2=3; war 1 2=1", 0, 2, "no UNIT_CANT_MOVE_TO_OCCUPIED_NEUTRAL 3")
+        ("controller 2=2; owner 2=3; war 1 2=1; access 1 3=1", 0, 2, "yes")
+        ("controller 2=2; owner 2=3; war 1 2=1; tie 1 3=1", 0, 2, "yes")
+        ("controller 2=2; owner 2=3; war 1 2=1; war 2 3=1; occupies 1=1", 0, 2, "yes")
+        // Out of a fight only when it has gone on long enough, unless into the enemy.
+        ("", 1, 2, "no NO_RETREAT_ALLOWED")
+        ("long=1", 1, 2, "yes")
+        ("long=1", 1, 3, "no NO_RETREAT_ALLOWED")
+        ("long=1; holds out=1", 1, 2, "no NO_RETREAT_ALLOWED")
+        ("long=1; holds out=1; attacks=1", 1, 2, "yes")
+        ("long=1; attacked from 2=1", 1, 2, "no NO_COUNTER_ATTACK_IN_COMBAT")
+        ("controller 2=2; war 1 2=1", 1, 2, "yes")
+        ("", 2, 2, "selected full combat reference count differs")
+        ("combat 2=?; controller 2=?", 0, 2, "controller 2 is unknown")
+    ] {
+        let said = sent(facts, made_army(1), .Army, fights, to, PLAINLY)
+        if said != answer { wrong.push("$facts, $fights fights, to $to: $said") }
+    }
+    assert std.text.join(wrong, " / ") == ""
+    // The strait's rule lets friends pass: here the two ends are held by another country.
+    let strait = "controller 8=2; access 1 2=1; controller 3=1"
+    assert sent(strait, made_army(3), .Army, 0, 8, PLAINLY) == "yes" && sent("controller 8=2; war 1 2=1; controller 3=1", made_army(3), .Army, 0, 8, PLAINLY) == "no UNIT_ADJECENCY_RULE_BLOCKED CANAL"
+}
+
+test "weakness, flight, ships, and the enemy one would rather not meet" {
+    let enemy = "army 2=2; war 1 2=1"
+    let tired = made_army(1)
+    tired.organisation = 99_999
+    assert sent(enemy, tired, .Army, 0, 2, PLAINLY) == "no NO_ORG_TO_FIGHT 250000" && sent("$enemy; fleeing 2=1", tired, .Army, 0, 2, PLAINLY) == "yes NO_ORG_TO_FIGHT 250000"
+    let weak = made_army(1)
+    weak.strength = 9_999
+    assert sent(enemy, weak, .Army, 0, 2, PLAINLY) == "no NO_STRENGTH_TO_FIGHT 10000"
+    let fleeing = made_army(1)
+    fleeing.retreating = true
+    let bypass = content.units.unit_path.selected.MoveOptions { retreat_bypass: true, ..PLAINLY }
+    assert sent("", fleeing, .Army, 0, 2, PLAINLY) == "no NO_MOVE_RETREAT" && sent("", fleeing, .Army, 0, 2, bypass) == "yes"
+    let sailing = made_army(1)
+    sailing.naval_transfer = true
+    assert sent("", sailing, .Army, 0, 2, PLAINLY) == "no TRANSPORT_ACTIVE_CANT_MOVE"
+    // From the sea only onto a shore beside it.
+    assert sent("area 4=1", made_army(4), .Army, 0, 5, PLAINLY) == "yes" && sent("", made_army(4), .Army, 0, 1, PLAINLY) == "no"
+    let ships = content.units.unit_path.selected.MoveOptions { transport_fallback: true, ..PLAINLY }
+    assert sent("path=0; sea=1", made_army(1), .Army, 0, 2, ships) == "yes by sea" && sent("path=0", made_army(1), .Army, 0, 2, ships) == "no by sea" && sent("sea=1", made_army(1), .Army, 0, 2, ships) == "yes"
+    let careful = content.units.unit_path.selected.MoveOptions { avoid_enemy: true, ..PLAINLY }
+    assert sent("controller 2=2; war 1 2=1", made_army(1), .Army, 0, 2, careful) == "no" && sent("controller 2=2; war 1 2=1", made_army(1), .Army, 0, 2, PLAINLY) == "yes"
+}
+
+test "a railway gun needs rails, waits out a cooldown and never attacks" {
+    let gun = made_army(1)
+    for (facts, answer) in [
+        ("rails 2=1", "yes")
+        ("", "no NO_RAILWAY_ACCESS_TO_TARGET")
+        ("cooldown 2=4", "no NO_RAILWAY_ACCESS_TO_TARGET_COOLDOWN 4")
+        ("rails 2=1; cooldown 1=3", "no NO_RAILWAY_ACCESS_STANDING_COOLDOWN 3")
+        ("rails 2=1; controller 2=2; war 1 2=1", "no NO_ADVANCE_ALLOWED")
+        ("rails 2=1; army 2=2; war 1 2=1", "no NO_SAFE_RAILWAY_ACCESS")
+        ("base 2=1", "yes")
+    ] { assert sent(facts, gun, .RailwayGun, 0, 2, PLAINLY) == answer }
+    let graph = made_graph()
+    let own = unit_of(gun, .RailwayGun, 0)
+    for (facts, answer) in [("rail 1 2=1; rail 2 3=1", "yes"), ("rail 1 2=1", "no"), ("rail 1 2=1; rail 2 3=1; controller 2=2", "no"), ("rail 1 2=1; rail 2 3=1; demilitarized 2=1", "no")] {
+        assert told(try content.units.unit_path.selected.railway_path(graph, made(facts), own, 3)) == answer
+    }
+    assert told(try content.units.unit_path.selected.railway_path(graph, made(""), own, 4)) == "selected railway route endpoints require land provinces"
+}
+
+test "an army's way over land goes by areas" {
+    let graph = made_graph()
+    let army = made_army(1)
+    for (facts, answer) in [
+        ("", "yes")
+        ("apart 3=1", "yes")
+        ("apart 3=1; area 3=3; controller 2=2; controller 3=2", "yes")
+        ("apart 3=1; area 3=0", "no")
+        ("apart 3=1; area 1=0", "no")
+        ("apart 3=1; exiled=1; controller 2=2; owner 2=2", "no")
+    ] { assert told(try content.units.unit_path.selected.army_path(graph, made(facts), unit_of(army, .Army, 0), 3)) == answer }
+    assert content.units.unit_path.selected.organisation_warning_value(100_000, 0)? == 0xffff_ffff && content.units.unit_path.selected.organisation_warning_value(100_000, 4_000_000)? == 250_000
+}
+
+/// `theatre=1` holds every area, `end 1` is where the kept order ends, `end` where the shown one does.
+impl content.units.unit_path.selected.cursor.CursorFacts for Made {
+    fn queued_actions(facts: Made, unit: content.units.unit_path.selected.CommonUnit) -> bool fails { content.Refused } { facts.holds("queued")? }
+    fn route_end(facts: Made, unit: content.units.unit_path.selected.CommonUnit, alternate: bool) -> Option<u32> fails { content.Refused } {
+        let end = facts.value(if alternate { "end 1" } else { "end" }, 0)?
+        if end == 0 { .None } else { .Some(end.to_u32()) }
+    }
+    fn theatre_holds_area(facts: Made, owner_raw: u32, area: u32) -> bool fails { content.Refused } { facts.holds("theatre")? }
+    fn truce(facts: Made, receiver: u32, target: u32) -> bool fails { content.Refused } { facts.between("truce", receiver, target)? }
+    fn roster_owner(facts: Made, handle: u64, province: u32) -> u32 fails { content.Refused } { facts.value("army $province", 0)?.to_u32() }
+    fn state_provinces(facts: Made, province: u32) -> Vec<u32> fails { content.Refused } { [province, province + 1] }
+    fn reveal_skip(facts: Made, unit: content.units.unit_path.selected.CommonUnit) -> bool fails { content.Refused } { facts.holds("hidden")? }
+    fn finds_path(facts: Made, unit: content.units.unit_path.selected.CommonUnit, target: u32) -> bool fails { content.Refused } { facts.value("path", 1)? != 0 }
+    fn finds_transport(facts: Made, unit: content.units.unit_path.selected.CommonUnit, target: u32) -> bool fails { content.Refused } { facts.holds("sea")? }
+}
+test "the pointer over land" {
+    let wrong: Vec<str> = []
+    let army = made_army(1)
+    for (facts, shift, pointer) in [
+        ("", false, content.units.unit_path.selected.cursor.OrderCursor.FriendlyMove)
+        ("path=0", false, .NoMove)
+        ("path=0; sea=1", false, .FriendlyMove)
+        ("impassable 2=1", false, .NoMove)
+        ("controller 2=2; war 1 2=1", false, .AttackMove)
+        ("controller 2=2; access 1 2=1; owner 2=3", false, .FriendlyMove)
+        ("controller 2=2; access 1 2=1; owner 2=0", false, .MoveToEnemyProvince)
+        ("controller 2=2; access 1 2=1; owner 2=0; truce 1 0=1", false, .FriendlyMove)
+        // Areas apart: a harbour at both ends, or a theatre that holds the target.
+        ("area 2=2", false, .NoMove)
+        ("area 2=2; theatre=1", false, .FriendlyMove)
+        ("area 2=2; exiled=1", false, .FriendlyMove)
+        ("area 2=2; base 1=1; base 2=1", false, .FriendlyMove)
+        // A chain of orders goes on from the last one.
+        ("base 1=1; base 2=1", true, .ChainMoveNaval)
+        ("", true, .ChainMove)
+        ("queued=1; end 1=3", true, .ChainMove)
+        ("queued=1; end=3; area 3=2", true, .NoMove)
+        ("queued=1; end=3; area 3=2; base 3=1; base 2=1", true, .ChainMoveNaval)
+        ("queued=1", true, .NoMove)
+        ("area 2=2; theatre=1", true, .FriendlyMove)
+    ] {
+        let request = content.units.unit_path.selected.cursor.CursorRequest { viewer_raw: 1, target: 2, shift }
+        let shown = try content.units.unit_path.selected.cursor.land_cursor(made_graph(), made(facts), request, unit_of(army, .Army, 0), made(facts))
+        if shown != .Ok(pointer) { wrong.push(facts.clone()) }
+    }
+    assert std.text.join(wrong, " / ") == ""
+    let at_sea = made_army(4)
+    let request = content.units.unit_path.selected.cursor.CursorRequest { viewer_raw: 1, target: 5, shift: false }
+    assert content.units.unit_path.selected.cursor.land_cursor(made_graph(), made(""), request, unit_of(at_sea, .Army, 0), made(""))? == .AddUnits
+    let hostile = made("controller 5=2; war 1 2=1; hidden=1")
+    assert content.units.unit_path.selected.cursor.land_cursor(made_graph(), hostile, request, unit_of(at_sea, .Army, 0), hostile)? == .NoMove
+}
+priv fn at_sea(facts: str, target: u32) -> Result<content.units.unit_path.selected.cursor.OrderCursor, content.Refused> {
+    try content.units.unit_path.selected.cursor.naval_cursor(made_graph(), made(facts), content.units.unit_path.selected.cursor.CursorRequest { viewer_raw: 1, target, shift: false }, made(facts))
+}
+test "the pointer while a fleet is selected" {
+    assert at_sea("", 7) == .Ok(.FriendlyMove) && at_sea("army 7=2; war 1 2=1", 7) == .Ok(.AttackMove) && at_sea("", 6) == .Ok(.NoMove)
+    // Any harbour of the state will do.
+    assert at_sea("", 2) == .Ok(.NoMove) && at_sea("base 2=1", 2) == .Ok(.FriendlyMove) && at_sea("base 3=1", 2) == .Ok(.FriendlyMove)
+    assert at_sea("base 2=1; owner 2=2", 2) == .Err(content.Refused { why: "order cursor: a task force's province-entry inputs (fleet base, mission, navy range and theatres) are not recorded" })
+}

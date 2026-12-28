@@ -1,0 +1,81 @@
+/// Focuses from files of a line or two, a rule a test.
+namespace content.focus
+
+priv fn focuses(folder: str, files: [(str, str)]) -> (Focuses, Vec<content.parser.Diagnostic>) needs { content.Reading } fails { content.Failure, std.sys.IoError } {
+    let mount = content.script.sample_mount(folder, files)?
+    defer content.script.close_sample(move mount)
+    read(mount.layers(), content.script.sample_names())?
+}
+priv fn icon_of(own: FocusDefinition, alternate: Option<bool>, holds: bool) -> str {
+    match (try own.icon(alternate, { items => items.len() == 0 || holds })) { .Ok(icon) => if icon is .Some(icon) { icon.to_owned() } else { "-" }, .Err(refused) => refused.why.clone() }
+}
+priv fn there(found: Option<view FocusDefinition>) -> view FocusDefinition from { found } fails { content.Refused } {
+    let .Some(own) = found else { fail content.Refused { why: "no focus" } }
+    own
+}
+
+test "a focus has its texts, its cost and its picture; a later file takes the place of an earlier one" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-focus")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (all, notes) = focuses(folder.path(), [
+            ("common/national_focus/a.txt", "focus_tree = { id = made focus = { id = one icon = GFX_one cost = 10 cost = x } focus = { id = two text = other cost = -1 } } shared_focus = { id = shared icon = GFX_a }")
+            ("common/national_focus/b.txt", "focus_tree = { focus = { id = one icon = GFX_later } }")
+            ("common/continuous_focus/a.txt", "continuous_focus_palette = { focus = { id = lasting icon = GFX_b } focus = { id = shared icon = GFX_c } focus = { id = two text = other } }")
+        ])?
+        assert notes.is_empty() && all.ids().to_vec_cloned() == ["lasting", "one", "shared", "two"] && all.ids_in(.Continuous) == ["lasting", "shared", "two"]
+        let one = there(all.get("one")?)?
+        assert one.icon == .Some("GFX_later") && one.cost is .None && one.localisation == "one" && one.description == "one_desc" && one.icon_present && !one.scripted_icon
+        let two = there(all.get_in(.National, "two")?)?
+        assert two.localisation == "other" && two.description == "other_desc" && two.cost is .None && !two.icon_present && two.button_sprite_overrides("two", .Some("GER")).is_empty()
+        assert one.button_sprite_overrides("one", .Some("GER")) == ["GFX_GER_one", "GFX_one"] && one.button_sprite_overrides("one", .None) == ["GFX_one"]
+        // Both databases have it: that is fine only if they say the same.
+        assert there(all.get("two")?)?.localisation == "other" && (try all.get("shared")) is .Err(.Ambiguous) && all.get("nothing")? is .None
+        assert all.known_in(.National).len() == 3
+        let still = all.to_static_lookup(.National)
+        let .Some(own) = still.get("one")? else { fail content.Refused { why: "no focus" } }
+        assert own.icon == .Chosen(.Some("GFX_later")) && own.localisation("one") == "one"
+    }
+}
+
+test "the last cost that is a number counts" {
+    let words = content.script.Vocabulary.none()
+    for (text, cost) in [("cost = 10", Option<f64>.Some(10.0)), ("cost = 10 cost = 2.5", .Some(2.5)), ("cost = 10 cost = x", .Some(10.0)), ("cost = 10 cost = -1", .None), ("", .None)] {
+        let (all, _) = parse(words, "focus_tree = { focus = { id = one $text } }", .National, content.script.sample_names()) catch { Unread { why, .. } => fail content.Refused { why } }
+        assert there(all.get_view("one"))?.cost == cost
+    }
+}
+
+test "a picture that hangs on a condition, and the other set of the focus window" {
+    let words = content.script.sample_words()
+    let text = "focus_tree = { focus = { id = one icon = { GFX_if = { always = yes } } icon = GFX_else } focus = { id = two icon = GFX_a alternate_icon = GFX_b } focus = { id = three alternate_icon = GFX_goal_unknown } }"
+    let (all, _) = parse(words, text, .National, content.script.sample_names()) catch { Unread { why, .. } => fail content.Refused { why } }
+    let one = there(all.get_view("one"))?
+    assert one.scripted_icon && icon_of(one, .None, true) == "GFX_if" && icon_of(one, .None, false) == "GFX_else"
+    let two = there(all.get_view("two"))?
+    assert icon_of(two, .Some(false), true) == "GFX_a" && icon_of(two, .Some(true), true) == "GFX_b" && icon_of(two, .None, true) == "focus alternate icon: focus-window mode is not recorded"
+    // Nothing is shown as the unknown picture, so both sets agree here.
+    assert icon_of(there(all.get_view("three"))?, .None, true) == "-"
+}
+
+test "a file that can't be read leaves in doubt what it may define, and a later file settles its own names" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-focus")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (all, notes) = focuses(folder.path(), [
+            ("common/national_focus/a.txt", "focus_tree = { focus = { id = one } focus = { id = two } }")
+            ("common/national_focus/b.txt", "focus_tree = { focus = { icon = GFX_x } }")
+            ("common/national_focus/c.txt", "focus_tree = { focus = { id = two } }")
+        ])?
+        assert notes.len() == 1 && notes[0].text == "Focus definitions unavailable in common/national_focus/b.txt: focus definition has no id"
+        assert (try all.get_in(.National, "one")) is .Err(_) && (try all.get_in(.National, "three")) is .Err(_) && there(all.get_in(.National, "two")?)?.localisation == "two" && all.known_in(.National).len() == 1
+    }
+    for (text, why) in [
+        ("focus_tree = { continuous_focus_position = { 1 } }", "focus continuous_focus_position: unsupported vector form")
+        ("style = { odd = 1 }", "focus style field odd: unsupported native nonterminating dispatch")
+        ("search_filter_prios = { a = { } }", "focus search_filter_prios a: block value")
+    ] {
+        let read = try parse(content.script.Vocabulary.none(), text, .National, content.script.sample_names())
+        assert read is .Err(unread) && unread.why == why
+    }
+}

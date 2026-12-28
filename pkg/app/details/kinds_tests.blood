@@ -1,0 +1,29 @@
+namespace app.details
+
+test "every window has a name of its own, and is found by it" {
+    let names: Set<str> = Set.new()
+    for kind in Kind.ALL {
+        assert names.insert(kind.window())
+        assert Kind.named(kind.window()) == .Some(kind)
+        assert kind.size().0 > 0.0 && kind.size().1 > 0.0
+        assert !kind.title().is_empty()
+        // It is one of three sorts, or the commander's.
+        let sorts: Vec<bool> = [kind.is_battle(), kind.is_facts(), kind.is_of_game(), kind is .Dossier]
+        assert [own for own in sorts if own].len() == 1
+    }
+    assert Kind.named("battle:air") == .None
+    assert Kind.named("") == .None
+}
+
+test "battles stop the clock and stay at their hour, organisations go with it" {
+    assert Kind.LandBattle.stops_clock() && Kind.Sinking.stops_clock()
+    assert !Kind.Faction.stops_clock() && !Kind.Event.stops_clock()
+    for kind in Kind.ALL { assert kind.clock(.Fixed) is .Fixed }
+    let stay: Vec<Kind> = [.LandBattle, .NavalBattle, .Sinking, .Event, .Division, .Designer]
+    for kind in Kind.ALL { assert (kind.clock(.Playhead) is .Fixed) == stay.contains(kind) }
+}
+
+test "without a campaign to read from the windows that need one are not offered" {
+    assert withheld(true).is_empty()
+    assert withheld(false) == ["game:equipment-designer", "game:industrial-organisation", "game:event", "game:division-designer", "wars:faction", "naval:management", "research:special-project"]
+}

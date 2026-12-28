@@ -1,0 +1,49 @@
+/// The pictures of plane designs in the window of an air region. Which picture a design has rests on the pools of pictures that countries, factions and continents have, and on technologies: that rule
+/// is the campaign's (`facts.kit.Content.design_picture`), which the map does not know. So a window says which designs it lacks a picture for, whoever has the campaign's content answers, and the
+/// window is read once more. Nobody shows it meanwhile (`WindowHour.designs`).
+namespace map.windows.land_combat.host
+
+/// What was answered so far, for one campaign and one state of its files. `is_answered`: somebody answers at all. As long as nobody does, a window waits for nothing and says that the pictures are
+/// not there.
+@derive(Default)
+pub struct DesignPictures { is_answered: bool = false, known: Vec<DesignTold> = [] }
+priv const NOBODY_ANSWERS: str = "air combat equipment artwork was not prepared"
+/// `picture`: the name of a sprite. None: the game shows none.
+struct DesignTold { query: facts.kit.DesignPicture, picture: Result<Option<str>, str> }
+
+/// For somebody who answers.
+pub fn DesignPictures.answered() -> DesignPictures { DesignPictures { is_answered: true } }
+/// Takes the answer of `facts.kit.Content.design_picture`. One that only says that the files are not read yet is none: ask again later.
+pub fn DesignPictures.tell(mut own: DesignPictures, query: facts.kit.DesignPicture, answer: Result<Option<facts.kit.Picture>, str>) {
+    let picture: Result<Option<str>, str> = match answer { .Ok(.Some(found)) => .Ok(.Some(sprite_of(found))), .Ok(.None) => .Ok(.None), .Err(why) => .Err(why.clone()) }
+    if std.slice.find_index(own.known, { told => told.query == query }) is .Some(at) { own.known[at].picture = picture } else { own.known.push(DesignTold { query: query.clone(), picture }) }
+}
+fn DesignPictures.of(own: DesignPictures, query: facts.kit.DesignPicture) -> Option<view Result<Option<str>, str>> from { own } {
+    for at in 0..own.known.len() { if own.known[at].query == query { return .Some(own.known[at].picture) } }
+    .None
+}
+/// A file goes by a name of its own among the sprites (`map.gui.sprites.file_behind`).
+priv fn sprite_of(picture: facts.kit.Picture) -> str { match picture { .Sprite(name) => name.clone(), .Path(file) => "${map.gui.sprites.PLANE_FILE}$file" } }
+/// Asks for the files among them that nobody has read. Whether there are any.
+pub fn DesignPictures.want_files(own: DesignPictures, art: map.gui.sprites.Art, mut wanted: map.gui.sprites.Wanted) -> bool {
+    let lacks = false
+    for told in own.known {
+        let .Ok(.Some(name)) = told.picture else { continue }
+        if !name.starts_with(map.gui.sprites.PLANE_FILE) || art.find(name) is .Some(_) { continue }
+        let _ = wanted.sprites.insert(std.bytes.of_str(name))
+        lacks = true
+    }
+    lacks
+}
+
+/// The picture that the game gives a design of planes, for the sprite of a widget. None: it has none, or nobody has answered yet, and then the design stands in `lacking`.
+pub fn Desk.design_picture(desk: Desk, mut lacking: Vec<facts.kit.DesignPicture>, variant: record.tables.domains.economy.VariantDefinitionRow, key: str) -> Option<str> fails { content.Refused } {
+    let at = map.windows.land_combat.texts.known(desk.designers)?
+    let query = at.query(variant, key)
+    let .Some(told) = desk.pictures.of(query) else {
+        if !desk.pictures.is_answered { fail content.Refused { why: NOBODY_ANSWERS.clone() } }
+        if !lacking.contains(query) { lacking.push(query) }
+        return .None
+    }
+    match told { .Ok(name) => name.clone(), .Err(why) => fail content.Refused { why: why.clone() } }
+}

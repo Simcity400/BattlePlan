@@ -1,0 +1,125 @@
+/// The opinions of a real recording, hour by hour, put into made memory for the reader's own looks. What changed by day a hook has told; at midnight the game goes over all of them, and only the look can tell.
+/// A reader who keeps each opinion until somebody names it has to have the recorded ones at every hour.
+namespace parity_k4
+
+priv const WORLD: u64 = 0x10_0000
+/// Each country has its own megabyte: itself, its diplomacy, its matrix, and its opinions, eight bytes from one to the next.
+priv fn home(slot: u64) -> u64 { 0x1_0000_0000 + slot * 0x10_0000 }
+priv fn status_of(owner: u64, target: u64) -> u64 { home(owner) + 0x2_0000 + target * 8 }
+
+priv fn stretch(address: u64, words: [u64]) -> engine.memory.Stretch {
+    let bytes = Vec.zeroed_u8(words.len() * 8)
+    for i in 0..words.len() { std.bytes.store_u64_le_slice(mut bytes, i * 8, words[i]) }
+    engine.memory.Stretch { address, bytes }
+}
+priv fn number(address: u64, value: u64) -> engine.memory.Stretch {
+    let bytes = Vec.zeroed_u8(4)
+    std.bytes.store_u32_le_slice(mut bytes, 0, value.to_u32())
+    engine.memory.Stretch { address, bytes }
+}
+priv fn lay_list(mut made: Vec<engine.memory.Stretch>, at: u64, data: u64, elements: [u64]) {
+    made.push(stretch(at, [data]))
+    for count in [8u64, engine.memory.List.COUNT.offset] { made.push(number(at + count, elements.len())) }
+    made.push(stretch(data, elements))
+}
+/// The world with these countries, whose number is their slot, and what each thinks of each.
+priv fn image_of(slots: u64, game: [i32]) -> engine.memory.Image {
+    let made: Vec<engine.memory.Stretch> = []
+    let countries: Vec<u64> = [if slot == 0 { 0u64 } else { home(slot) } for slot in 0..slots]
+    lay_list(mut made, WORLD + engine.world.GameState.COUNTRIES.offset, 0x11_0000, countries)
+    made.push(stretch(WORLD + engine.world.GameState.COUNTRY_LINKS.offset, [0x12_0000]))
+    for slot in 0..slots { made.push(number(0x12_0000 + slot * 4, slot)) }
+    for at in [8u64, 12] { made.push(number(WORLD + engine.world.GameState.COUNTRY_LINKS.offset + at, slots)) }
+    for owner in 1..slots {
+        let diplomacy = home(owner) + 0x1_0000
+        made.push(stretch(home(owner), [engine.country.Country.VTABLE_RVA.at]))
+        made.push(number(home(owner) + engine.country.Country.ID.offset, owner))
+        made.push(number(home(owner) + engine.country.Country.OWNED_STATE_COUNT.offset, 1))
+        made.push(stretch(home(owner) + engine.country.Country.DIPLOMACY_STATUS.offset, [diplomacy]))
+        let statuses: Vec<u64> = [if target == 0 { 0u64 } else { status_of(owner, target) } for target in 0..slots]
+        lay_list(mut made, diplomacy + engine.parts.DiplomacyStatus.RELATIONS.offset, home(owner) + 0x1_8000, statuses)
+        let thought: Vec<u64> = [game[owner * slots + target].to_u32().to_u64() for target in 0..slots]
+        made.push(stretch(status_of(owner, 0) + engine.country.RelationStatus.OPINION.offset, thought))
+    }
+    engine.memory.Image.joined(made)
+}
+
+fn opinions(path: str, hours: u64) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, sys.files.Native, codec.zstd.Library, collector.timing.Marking } fails { Failure } {
+    for (_, table) in watches() { assert collector.timing.Marking.open(std.arena.Ordinal.index(table).to_u32(), 16384) != 0 }
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let recording = record.file.Recording.open_newest(path, mut unpacker) catch { refused => fail Failure { text: refused.text() } }
+    defer recording.close()
+    let wrong: u64 = 0
+    for run in 0..recording.runs.len() { if !opinions_of(recording, run, hours)? { wrong += 1 } }
+    if wrong != 0 || recording.runs.is_empty() { fail Failure { text: "$wrong runs of ${recording.runs.len()} would have kept a wrong opinion" } }
+}
+
+/// One run, from its first hour. False when an opinion would have been wrong.
+priv fn opinions_of(recording: record.file.Recording, number: u64, hours: u64) -> bool needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, codec.zstd.Library, collector.timing.Marking } fails { Failure } {
+    let .Some(run) = recording.runs.get_view(number) else { return false }
+    let first = run.directory.first
+    // The recorded numbers of the countries, in the order in which they come. Their place is their slot.
+    let countries: Vec<u32> = [0]
+    let read: Vec<(i32, Vec<record.tables.domains.politics.RelationOpinionRow>)> = []
+    for hour in first..first + hours.to_i32() {
+        if !run.directory.holds(hour) { break }
+        let tables = record.hour.rows(recording, record.hour.Kept.nothing(), run, [.RelationOpinions], hour)
+        let table = match tables[0] {
+            .Ok(rows) => rows
+            .Err(refused) => fail Failure { text: refused.told_at(hour) }
+        }
+        let rows: Vec<record.tables.domains.politics.RelationOpinionRow> = []
+        let cells = record.rows.Cells.new()
+        for live in table.rows {
+            let row: record.tables.domains.politics.RelationOpinionRow = table.typed(live.to_u64(), mut cells) catch { record.Invalid { why } => fail Failure { text: "hour $hour: $why" } }
+            for country in [row.owner_country, row.target_country] { if !countries.any({ one => one == country }) { countries.push(country) } }
+            rows.push(row)
+        }
+        read.push((hour, move rows))
+    }
+    let slots = countries.len()
+    let places: Map<u32, u64> = Map.new()
+    for slot in 1..slots { places.insert(countries[slot], slot) }
+    let watch = collector.observe.changes.relations.OPINIONS
+    let looks = collector.observe.changes.looks.Looks.new()
+    let since = collector.timing.Marking.look()
+    let kept: Vec<i32> = Vec.filled(slots * slots, 0)
+    let last: Vec<i32> = Vec.filled(slots * slots, 0)
+    let (by_day, by_night, named, wrong, wrong_hours): (u64, u64, u64, u64, u64) = (0, 0, 0, 0, 0)
+    for at in 0..read.len() {
+        let hour = read[at].0
+        let game: Vec<i32> = Vec.filled(slots * slots, 0)
+        for row in read[at].1 { game[(places.lookup(row.owner_country) ?? 0) * slots + (places.lookup(row.target_country) ?? 0)] = row.opinion }
+        let is_round = hour % 24 == 0
+        for i in 0..game.len() {
+            if at == 0 || game[i] == last[i] { continue }
+            if is_round { by_night += 1 } else {
+                by_day += 1
+                watch.touch_also(status_of(i / slots, i % slots))
+            }
+        }
+        provide { engine.memory.Memory.Recorded(image_of(slots, game)), exe.sites.Sites.Synthetic(exe.sites.Synthetic { base: 0 }), engine.memory.Known.Nothing } { looks.look(WORLD, 1, is_round, false) }
+        if looks.refused[0] != 0 { fail Failure { text: "hour $hour: the opinions can't be read" } }
+        let keys: Vec<u64> = []
+        if watch.touched(since, mut keys) {
+            for key in keys {
+                let owner = (key - home(0)) / 0x10_0000
+                let i = owner * slots + (key - status_of(owner, 0)) / 8
+                kept[i] = game[i]
+            }
+            named += keys.len()
+        } else { kept = game.clone() }
+        since = collector.timing.Marking.look()
+        let stale: u64 = 0
+        for i in 0..game.len() { if kept[i] != game[i] { stale += 1 } }
+        if stale != 0 {
+            if wrong_hours == 0 { std.sys.Stdio.eprintln("hour $hour: the first $stale that are wrong") }
+            wrong_hours += 1
+            wrong = std.num.max(wrong, stale)
+        }
+        last = move game
+    }
+    std.sys.Stdio.eprintln("run ${run.directory.run}: ${read.len()} hours from $first, ${slots - 1} countries, $by_day changes by day, $by_night at midnight, $named named; wrong in $wrong_hours hours, at most $wrong at once")
+    wrong_hours == 0
+}

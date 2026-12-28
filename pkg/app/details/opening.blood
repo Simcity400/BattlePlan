@@ -1,0 +1,162 @@
+/// Which window opens for a row, a line or a script, at which hour, and what becomes of one that is still on its way. They only say what the app has to do
+/// (`app.bars.Wish`); whether a window is open is known to `settings.details` alone.
+namespace app.details
+
+/// Under a name of its own, because most who ask for something here have the app at hand as `app`.
+fn wish_app(move event: settings.app.AppEvent) -> app.bars.Wish { app.bars.app_wish(move event) }
+fn wish_of(event: settings.details.DetailsEvent) -> app.bars.Wish { wish_app(.Details(event.clone())) }
+fn wish_notice(what: str, text: str) -> app.bars.Wish { app.bars.app_wish(.Notice(.Post(settings.machine.Notice.fact(what, text)))) }
+fn wish_not_built(window: str, subject: str) -> app.bars.Wish {
+    app.bars.app_wish(.Notice(.Post(settings.machine.Notice { about: .NotBuilt("detail:$window"), text: "The detail view “$window” for “$subject” isn’t built in the native app yet.", dismissal: .ByUser })))
+}
+
+/// Apply the widget's alignment only to the campaign it compares.
+fn playhead_for(app: settings.app.App, bound: settings.details.Shown) -> Option<i32> {
+    if bound.other is .None { return .Some((app.sample()?).hour()) }
+    (app.read_by(bound.reads())?).1
+}
+/// The hour and the clock that a window gets from where it was asked for.
+///
+/// `time`: that of the widget, nothing for the map and the menus. `asked`: the hour that the row names. `playhead`: of the campaign.
+fn hour_for(kind: Kind, time: Option<settings.pages.TimeMode>, asked: Option<i32>, playhead: Option<i32>, extent: game.time.Extent) -> (i32, settings.details.Clock) {
+    let follows = if time is .Some(own) { own is .Follow } else { true }
+    let clock = kind.clock(if follows { .Playhead } else { .Fixed })
+    if clock is .Playhead { return (playhead ?? extent.first, clock) }
+    let pinned: Option<i32> = .None
+    if time is .Some(own) { match own {
+        .Follow => {}
+        .Pin(hour) => pinned = .Some(hour)
+        .Campaign => pinned = .Some(extent.last)
+        .Range(hours) => pinned = .Some(hours.to)
+    } }
+    (asked ?? (pinned ?? (playhead ?? extent.first)), clock)
+}
+
+/// An open window that a row turns to another thing instead of opening one of its own: a commander's that this widget has opened.
+priv fn window_of_widget(details: settings.details.Details, placement: settings.pages.PlacementId, shown: settings.details.Shown, hour: i32, clock: settings.details.Clock) -> Option<settings.details.DetailId> {
+    let found: Option<settings.details.DetailId> = .None
+    for window in details.windows() { if window.endpoint == Kind.Dossier.window() && window.from is .Widget(from) { if from.placement == placement && window.shown == shown && window.hour == hour && window.clock == clock { found = .Some(window.id) } } }
+    found
+}
+/// The number of the template in the subject of a division: `template:4294967350`, then more behind a separator.
+fn template_of(subject: str) -> Option<u64> {
+    let mark = "template:"
+    if !subject.starts_with(mark) { return .None }
+    let end = std.bytes.find_byte(subject, mark.len(), subject.len(), 0x1f)
+    let number: Option<u64> = try std.num.parse_u64(subject[mark.len()..end])
+    number
+}
+/// The window with the same division, whatever figures its row had.
+priv fn window_of_template(details: settings.details.Details, subject: str, shown: settings.details.Shown, hour: i32) -> Option<settings.details.DetailId> {
+    let .Some(template) = template_of(subject) else { return .None }
+    let found: Option<settings.details.DetailId> = .None
+    for window in details.windows() { if window.endpoint == Kind.Division.window() && window.shown == shown && window.hour == hour && template_of(window.subject) == .Some(template) { found = .Some(window.id) } }
+    found
+}
+
+/// Something else was opened, so one that is still on its way isn't wanted any more.
+fn give_up_waiting(app: settings.app.App, but: Option<settings.details.DetailId>, mut wishes: Vec<app.bars.Wish>) {
+    let .Some(window) = app.details().waiting() else { return }
+    if but != .Some(window.id) { wishes.push(wish_of(.Close(window.id))) }
+}
+fn return_to(app: settings.app.App, id: settings.details.DetailId, mut wishes: Vec<app.bars.Wish>) {
+    give_up_waiting(app, .Some(id), mut wishes)
+    wishes.push(wish_of(.Raise(id)))
+}
+/// An open one of the same thing at the same hour comes to the front instead.
+fn ask_for(app: settings.app.App, opening: settings.details.Opening, mut wishes: Vec<app.bars.Wish>) {
+    if app.details().find(opening) is .Some(window) { return return_to(app, window.id, mut wishes) }
+    give_up_waiting(app, .None, mut wishes)
+    wishes.push(wish_of(.Open(opening.clone())))
+}
+
+/// What came of asking for a window: another commander for one that is open, or nothing more to do here.
+@derive(Eq)
+enum Opened { Asked, Turned { id: settings.details.DetailId, subject: str } }
+fn open_window(open: widget.family.Open, from: OpenedFrom, app: settings.app.App, mut wishes: Vec<app.bars.Wish>) -> Opened {
+    let .Some(kind) = Kind.named(open.window) else {
+        wishes.push(wish_not_built(open.window, open.subject))
+        return .Asked
+    }
+    let time: Option<settings.pages.TimeMode> = .None
+    let reads: settings.pages.Reads = .Shown
+    if from.placement is .Some(id) && app.pages().placement(id) is .Some(widget) {
+        time = .Some(widget.time)
+        reads = widget.reads
+    }
+    let .Some(now) = app.campaigns().shown_in(app.role_for(reads)) else {
+        if withheld(false).contains(open.window) { wishes.push(wish_not_built(open.window, open.subject)) }
+        return .Asked
+    }
+    let shown = settings.details.Shown.of(now)
+    shown.other = reads.other_role(app.campaigns().shown_role())
+    let playhead = playhead_for(app, shown)
+    // The picture on a following widget usually shows the playhead itself. Only an older picture overrides its clock.
+    if from.left_at is .Some(hour) && from.left_at != playhead { time = .Some(.Pin(hour)) }
+    let (hour, clock) = hour_for(kind, time, open.hour, playhead, now.branch.extent)
+    if kind is .Division { if window_of_template(app.details(), open.subject, shown, hour) is .Some(id) {
+        return_to(app, id, mut wishes)
+        return .Asked
+    } }
+    if kind is .Dossier && from.placement is .Some(placement) { if window_of_widget(app.details(), placement, shown, hour, clock) is .Some(id) {
+        return_to(app, id, mut wishes)
+        return .Turned { id, subject: open.subject.clone() }
+    } }
+    let source: Option<settings.details.Area> = if from.at is .Some(rect) { .Some(settings.details.Area { x: rect.x0, y: rect.y0, w: rect.width(), h: rect.height() }) } else { .None }
+    let origin: settings.details.Origin = if from.placement is .Some(placement) { .Widget(settings.details.FromWidget { placement, key: draw.marks.Key.of(open.subject).bits }) } else { .Chrome }
+    ask_for(app, settings.details.Opening {
+        endpoint: kind.window(), subject: open.subject.clone(), title: kind.title(), from: origin, source, size: kind.size(), fit: kind.fit(), shown, hour, stamp: from.stamp, parent: .None, pauses: kind.stops_clock(), clock
+    }, mut wishes)
+    .Asked
+}
+/// A line of a window opens another one, which stands beside it and closes with it.
+fn open_link(link: Link, from: settings.details.Window, key: draw.marks.Key, app: settings.app.App, mut wishes: Vec<app.bars.Wish>) {
+    let shown = from.shown.clone()
+    let clock = link.kind.clock(from.clock)
+    ask_for(app, settings.details.Opening {
+        endpoint: link.kind.window(), subject: link.subject.clone(), title: link.title.clone(), from: .Detail(settings.details.FromDetail { id: from.id, key: key.bits }), source: .None, size: link.kind.size(), fit: link.kind.fit(), shown
+        hour: if clock is .Playhead { from.hour } else { link.hour }, stamp: from.stamp, parent: .Some(from.id), pauses: false, clock
+    }, mut wishes)
+}
+
+// A career on the page.
+
+const PINNED: str = "Pinned General career below the table."
+priv const CAREER_VIEW: settings.pages.ViewRef = settings.pages.ViewRef { kind: "general-career", view: "timeline" }
+/// The widget with a career, as it is to be made. It takes its countries, its size of letters and its recording from the widget that the window was opened from.
+@derive(Eq)
+struct PinPlan { leader: str, time: settings.pages.TimeMode, countries: settings.pages.Countries, zoom: u16, reads: settings.pages.Reads }
+/// Up to the hour that the window shows. Fails with the reason, which stands in the tip of the button.
+fn plan_pin(subject: str, window: settings.details.Window, app: settings.app.App) -> Result<PinPlan, str> {
+    let leader = "${game.text.trim(subject)}"
+    let number: Option<u64> = try std.num.parse_u64(leader)
+    if number is .None { return .Err("That commander has no recorded reference to pin.") }
+    let .Some(now) = app.campaigns().shown_in(app.role_for(window.shown.reads())) else { return .Err("Open a campaign first: there is no recorded history to pin.") }
+    if !window.shown.matches(.Some(now)) { return .Err("The campaign history changed, so this commander cannot be pinned.") }
+    let (extent, hour) = (now.branch.extent, hour_of(window, app))
+    if extent.first > extent.last { return .Err("This history holds no recorded hours, so there is nothing to pin.") }
+    if hour < extent.first || hour > extent.last { return .Err("This time is outside the recorded history, so there is nothing to pin.") }
+    for gap in now.branch.gaps { if gap.first <= hour && hour <= gap.last { return .Err("This time is not recorded, so there is nothing to pin.") } }
+    let .Widget(source) = window.from else { return .Err("Open this dossier from a Generals or Admirals widget to pin it to the layout.") }
+    let .Some(widget) = app.pages().placement(source.placement) else { return .Err("The source widget is no longer on this layout, so this commander cannot be pinned below it.") }
+    if app.pages().catalogue().entry(CAREER_VIEW) is .None { return .Err(settings.pages.not_installed(CAREER_VIEW.kind)) }
+    .Ok(PinPlan { leader, time: if window.clock is .Playhead { .Follow } else { .Range(settings.pages.Hours { from: extent.first, to: hour }) }, countries: widget.countries.clone(), zoom: widget.zoom, reads: window.shown.reads() })
+}
+/// The widget comes onto the page first; the answer is its number, under which it gets what it shows once it is there (`finish_pin`).
+fn begin_pin(app: settings.app.App, mut wishes: Vec<app.bars.Wish>) -> settings.pages.PlacementId {
+    let id = settings.pages.fresh_placement(app.pages().placements())
+    wishes.push(wish_app(.Pages(.Add(CAREER_VIEW.clone()))))
+    id
+}
+/// Whether it is on the page now.
+fn finish_pin(id: settings.pages.PlacementId, plan: PinPlan, app: settings.app.App, mut wishes: Vec<app.bars.Wish>) -> bool {
+    let .Some(added) = app.pages().placement(id) else { return false }
+    let next: settings.pages.Placement = added.to_owned()
+    next.options.insert("leader", .Row(.Some(plan.leader.clone())))
+    next.time = plan.time
+    next.countries = plan.countries.clone()
+    next.zoom = plan.zoom
+    next.reads = plan.reads
+    wishes.push(wish_app(.Frames(.Set(id, .Settings(next)))))
+    true
+}

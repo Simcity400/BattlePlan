@@ -1,0 +1,17 @@
+{
+ "about": "A world news event: its picture and its text. A screen reader is told who saw it; the pointer over the picture shows no card",
+ "recording": "long8",
+ "stack": "campaign",
+ "looks": ["dark@1", "light@1.5"],
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "60820000", "--timeout", "600"],
+  ["app", "page", "--new", "Windows", "--no-settle"],
+  ["app", "page", "Windows", "--add", "event-feed/default"],
+  ["app", "widget", "Event Feed", "--expand"],
+  {"row": "The Fall of Moscow", "in": "Event Feed"},
+  {"keep": "news"},
+  {"hover": "Seen By 47 Countries", "in": "Event"},
+  {"keep": "seen-by", "same": true}
+ ]
+}

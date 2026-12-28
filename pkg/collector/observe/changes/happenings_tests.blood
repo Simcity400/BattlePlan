@@ -1,0 +1,22 @@
+/// What the numbers of events come to when a recording's last one is at the end of all numbers.
+namespace collector.observe.changes
+
+priv fn numbered(first: u64, count: u64) -> Heard<u64> needs { collector.memory.Keeping } {
+    let event = collector.core.Event { number: 1, hook: std.arena.Ordinal.index<collector.timing.Hook>(.OwnAirLoss).to_u32(), thread: 1, fields: [1, 0, 0, 0, 0, 0], world: 3 }
+    let events: Vec<collector.core.Event> = Vec.filled(count, event)
+    // As a strike does whose other families are missing.
+    hear<u64>(events, .AirLosses, HourOfEvents { world: 3, is_unbroken: true, is_hooked: true }, "unhooked", first, { move _event, id, mut rows => for more in 0u64..4 { rows.push(id + more) } })
+}
+
+test "an event gets no number behind the last one, and its hour says why" {
+    provide { collector.memory.Keeping } {
+        assert numbered(7, 2).rows == .Ok([7u64, 8, 9, 10, 11, 12, 13, 14])
+        assert numbered(0, 0).rows == .Ok([])
+        for first in [std.u64.MAX, std.u64.MAX - 1, std.u64.MAX - 3] {
+            let heard = numbered(first, 1)
+            assert heard.rows == .Err(NO_NUMBER) && heard.numbered == 0
+        }
+        let heard = numbered(std.u64.MAX - 8, 3)
+        assert heard.rows == .Err(NO_NUMBER) && heard.numbered == 8
+    }
+}

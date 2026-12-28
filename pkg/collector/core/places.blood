@@ -1,0 +1,158 @@
+/// Where the sites of hooks.def lie in the game that runs: by the site table, and only what passes all its checks. A
+/// function is found by its whole code, so an update of the game that changes one is noticed here and not in the
+/// recording.
+namespace collector.core
+
+/// A site and its bytes, as the program's own table of sites and the running game both have them.
+@derive(Copy)
+pub struct Place {
+    pub address: u64
+    pub code: [u8; 16]
+    /// How many of them were checked. The rest may belong to the next function.
+    pub checked: u64
+}
+
+/// What was found out about the running game before the first hook: where its parts lie, which fixed keywords it spells as the
+/// reference build does, and all of its keywords.
+pub struct Found {
+    pub sites: exe.sites.Located
+    pub words: exe.sites.FixedWords
+    /// None at all where the game's file couldn't be read. Such tables prove no word.
+    pub keywords: exe.keywords.KeywordTables
+    /// The commands that players give, for `collector.workers.commands.Commands.new`. `.None` when the game's file doesn't tell them: then the core keeps the family
+    /// `player_commands` out, with the reason. What `new` refuses is for whoever calls it to keep out (`leave_out`).
+    pub commands: Option<exe.commands.CommandTables> = .None
+    /// Where the game's program lies in its memory: the `module` of `Commands.new`.
+    pub base: u64 = 0
+}
+
+/// It stands from the first look at the game until the last hook is gone. Any number of threads read it at once, and nobody waits
+/// for a lock. The capture has it provided as `exe.sites.Sites`. A thread that helps to read and a callback that needs a site do the same as
+/// `read_located` below:
+///
+///     let seen = collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words) } { .. } }
+pub const LOCATED: collector.slots.Fixed<Found> = collector.slots.Fixed.at(.CollectorSites)
+
+/// The hour's capture, with everything that a reader may ask.
+priv fn read_located(capture: Capture) -> Answer needs { Inside } {
+    LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words), engine.memory.Known.Nothing } { collector.capture.read(capture) } } ?? .Failed
+}
+priv fn open_located(session: Session) -> Opened needs { Inside, Win, codec.zstd.Library, sys.files.Native, std.Unsafe } fails { Failure } {
+    let opened = LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words), engine.memory.Known.Nothing, std.mem.Arena } { try collector.capture.open(session) } }
+    match opened {
+        .Some(.Ok(done)) => done
+        .Some(.Err(refused)) => fail Failure { why: refused.why.clone() }
+        .None => fail Failure { why: "the executable has not been located yet" }
+    }
+}
+
+/// Reads the running image as `exe.sites` wants it.
+priv layer Running(base: u64): exe.sites.Source needs { engine.memory.Memory } {
+    fn copy(rva: u64, mut to: [u8]) -> bool { engine.memory.Memory.copy(base + rva, mut to) }
+}
+
+/// The base of the running program.
+priv fn game_base() -> u64 needs { Win } { Win.module(0) }
+
+/// The keywords of a game's file.
+pub fn keywords_of(move file: Vec<u8>, identity: exe.build.Identity) -> exe.keywords.KeywordTables fails { exe.Invalid } {
+    let program = parsed(move file)?
+    keywords_in(program, identity)?
+}
+// Blood's own threads can't be shut down in a DLL, so all of it happens on this one.
+priv fn parsed(move file: Vec<u8>) -> exe.program.Program fails { exe.Invalid } { provide { std.tasks.Tasks.Deterministic } { exe.program.Program.parse(move file)? } }
+priv fn keywords_in(program: exe.program.Program, identity: exe.build.Identity) -> exe.keywords.KeywordTables fails { exe.Invalid } {
+    provide { std.tasks.Tasks.Deterministic } { exe.keywords.KeywordTables.decode(program, identity)? }
+}
+
+/// The words of the game's file, as the status names them when they are withheld.
+priv const KEYWORDS: str = "fixed keywords"
+priv struct FileTables { words: exe.sites.FixedWords, keywords: exe.keywords.KeywordTables, commands: Option<exe.commands.CommandTables> }
+/// Reads the game's file once for both. A part that can't be read is withheld by name, and the other one stays.
+priv fn read_tables(session: Session, mut withheld: Vec<WithheldPart>) -> FileTables needs { Win, Core, std.sys.Fs } {
+    let tables = FileTables { words: .Unknown, keywords: exe.keywords.KeywordTables.recorded([], [], .None), commands: .None }
+    let read = try read_program()
+    match move read {
+        .Err(refused) => {
+            withhold(KEYWORDS, refused.why, mut withheld)
+            withhold(COMMANDS, refused.why, mut withheld)
+        }
+        .Ok(program) => {
+            let keywords = try keywords_in(program, session.start.exe)
+            match move keywords {
+                .Ok(known) => {
+                    tables.words = known.fixed_words()
+                    tables.keywords = move known
+                }
+                .Err(refused) => withhold(KEYWORDS, refused.why, mut withheld)
+            }
+            let commands = try exe.commands.CommandTables.decode(program)
+            match move commands {
+                .Ok(known) => tables.commands = .Some(move known)
+                .Err(refused) => withhold(COMMANDS, refused.why, mut withheld)
+            }
+        }
+    }
+    tables
+}
+priv fn read_program() -> exe.program.Program needs { Win, std.sys.Fs } fails { Failure } {
+    let file = read_file(module_path(0)?, "game executable")?
+    parsed(move file) catch { exe.Invalid { why } => fail Failure { why: why.clone() } }
+}
+priv fn withhold(part: str, reason: str, mut withheld: Vec<WithheldPart>) needs { Core } {
+    step("$part: $reason", .None)
+    withheld.push(WithheldPart { part: part.clone(), reason: reason.clone() })
+}
+
+/// Finds every site of this build. What can't be found is withheld by name, and costs only what stands on it.
+priv fn find_sites(session: Session) -> Build needs { Win, Core, std.sys.Fs, engine.memory.Memory, collector.slots.Native } fails { Failure } {
+    let base = game_base()
+    let located = provide { Running(base) } {
+        let image = exe.sites.Image.running(base) catch { exe.Withheld { .. } => fail Failure { why: "game executable headers unreadable" } }
+        exe.sites.Located.locate_build(image, session.start.exe.sha256)
+    }
+    let found = located.summary()
+    step("sites_located verified=${found.keys_verified} withheld=${found.code_withheld + found.vtables_withheld + found.data_withheld}", .None)
+    let withheld: Vec<WithheldPart> = []
+    for (_, refusal) in located.withheld() {
+        step("site ${refusal.part}: ${refusal.reason}", .None)
+        withheld.push(WithheldPart { part: refusal.part.clone(), reason: refusal.reason.clone() })
+    }
+    step("sites_moved ${located.moved().len()}", .None)
+    let FileTables { words, keywords, commands } = read_tables(session, mut withheld)
+    let warning = session.start.exe.warning(.Some(session.start.game_version.clone()))
+    if !LOCATED.open(Found { sites: move located, words: move words, keywords: move keywords, commands: move commands, base }) { fail Failure { why: "no memory for the sites" } }
+    Build { recognised: warning is .None, warning, withheld }
+}
+
+/// The place of one line of hooks.def. `is_entry`: its hook replaces the first bytes of a function.
+priv fn find_place(_name: str, site: u64, _is_entry: bool) -> Place needs { Win, engine.memory.Memory, collector.slots.Native } fails { Withheld } {
+    let found = LOCATED.look { found => try place_of(found.sites, site) }
+    match found {
+        .Some(.Ok(place)) => place
+        .Some(.Err(withheld)) => fail Withheld { stage: withheld.stage.clone(), cause: withheld.cause.clone() }
+        .None => fail Withheld { stage: "sentinel", cause: "site withheld: the executable has not been located yet" }
+    }
+}
+
+priv fn place_of(located: exe.sites.Located, site: u64) -> Place fails { Withheld } {
+    let key = exe.Rva { at: site & 0xffff_ffff }
+    let checked: u64 = if site >> 32 == 0 { 16 } else { site >> 32 }
+    if checked > 16 { fail Withheld { stage: "sentinel", cause: "site asks for $checked verified bytes, more than 16" } }
+    let found = located.code(key) catch { exe.Withheld { part, reason } => fail Withheld { stage: "sentinel", cause: "site withheld: $part: $reason" } }
+    let bytes = found.sentinel(checked) catch { exe.Withheld { part, reason } => fail Withheld { stage: "sentinel", cause: "$part withheld: $reason" } }
+    if bytes.len() != checked { fail Withheld { stage: "sentinel", cause: "site returned ${bytes.len()} verified bytes, expected $checked" } }
+    let code: [u8; 16] = [0; 16]
+    sys.bytes.copy(mut code[..checked], bytes)
+    Place { address: found.address, code, checked }
+}
+
+/// The number under which the game's threads find their own blocks, which the game keeps at this site, and 0: a rule's offset begins with the block.
+priv fn find_own(index_site: u64) -> Option<(u32, u32)> needs { Win, engine.memory.Memory, collector.slots.Native } {
+    let place = LOCATED.look { found => found.sites.find(exe.Rva { at: index_site }) } ?? .None
+    let index = engine.memory.read<u32>(place?)?
+    .Some((index, 0))
+}
+
+/// Gives back what `find_sites` keeps.
+priv fn forget_sites() needs { collector.slots.Native } { LOCATED.close() }

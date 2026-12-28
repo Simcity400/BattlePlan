@@ -1,0 +1,131 @@
+/// How figures become colours: the scale a matrix or lanes are coloured by, the categories that stand in for figures, and the
+/// range that the drawn figures span.
+namespace widget.heat
+
+/// `Sequential` goes from nothing to much, `Diverging` both ways from a middle, `Status` from bad to good.
+@derive(Copy, Eq)
+pub enum Ramp { Sequential, Diverging, Status }
+/// Which figures the two ends of a ramp stand for: those of the data, or always the same ones.
+@derive(Copy, Eq)
+pub enum Range { Data, Fixed { low: value.number.Fixed, high: value.number.Fixed } }
+/// `midpoint`: the middle of a diverging ramp. `reversed`: much is drawn as little.
+@derive(Eq)
+pub struct Scale { pub ramp: Ramp = .Sequential, pub range: Range = .Data, pub midpoint: value.number.Fixed = value.number.Fixed.ZERO, pub format: value.format.Format, pub unit: Option<str> = .None, pub reversed: bool = false }
+/// Something that stands in a cell or a lane in place of a figure. It has a paint or a place on a ramp, from 0 to 1. `short`:
+/// how it is printed where there is little room.
+@derive(Eq)
+pub struct Category { pub key: str, pub label: str, pub paint: Option<widget.core.Paint> = .None, pub on: Option<(Ramp, value.number.Fixed)> = .None, pub short: Option<str> = .None, pub art: Option<value.Art> = .None }
+pub fn Category.on_ramp(key: str, label: str, ramp: Ramp, at: value.number.Fixed) -> Category {
+    let one = value.number.Fixed.integer(1)
+    let held = if at < value.number.Fixed.ZERO { value.number.Fixed.ZERO } else if at > one { one } else { at }
+    Category { key: key.clone(), label: label.clone(), on: .Some((ramp, held)) }
+}
+pub fn Category.printed(category: Category) -> str { if category.short is .Some(own) { own.clone() } else { category.label.clone() } }
+priv fn category_place(category: Category) -> Option<(Ramp, f32)> { if category.on is .Some(own) { .Some((own.0, own.1.approx_f64().clamp(0.0, 1.0).to_f32())) } else { .None } }
+pub fn category_named(all: [Category], key: str) -> Option<u64> {
+    for i in 0..all.len() { if all[i].key == key { return .Some(i) } }
+    .None
+}
+
+/// Why something cannot be a matrix or lanes. `row` and `column` say where.
+@derive(Eq)
+pub struct Refused { pub why: str, pub row: Option<str> = .None, pub column: Option<str> = .None }
+pub const OUTSIDE_RANGE: str = "a cell lies outside the range the view declares, so its colour would not show its figure"
+pub const NEGATIVE_SEQUENTIAL: str = "a sequential ramp drawn from the data starts at zero, so a figure below zero cannot be coloured"
+pub const EMPTY_RANGE: str = "the declared range is empty: its low end is not below its high end"
+pub const MIDPOINT_OUTSIDE: str = "the diverging ramp's midpoint lies outside its declared range"
+pub const ROLE_PAINT: str = "a model holds data colours only; a colour role is chosen by the presentation"
+pub const DUPLICATE_CATEGORY: str = "two categories share one key"
+pub const BLANK_CATEGORY: str = "a category has a blank key or label"
+pub fn is_blank(text: str) -> bool { game.text.trim(text).is_empty() }
+
+pub fn Scale.check(scale: Scale) fails { Refused } {
+    if scale.range is .Fixed { low, high } {
+        if low >= high { fail Refused { why: EMPTY_RANGE.clone() } }
+        if scale.ramp is .Diverging && (scale.midpoint < low || scale.midpoint > high) { fail Refused { why: MIDPOINT_OUTSIDE.clone() } }
+    }
+}
+/// Why a figure has no colour on this scale.
+pub fn Scale.refusal(scale: Scale, figure: value.Value<value.number.Fixed>) -> Option<str> {
+    let .Some(x) = figure.figure() else { return .None }
+    match scale.range {
+        .Fixed { low, high } => if x < low || x > high { .Some(OUTSIDE_RANGE.clone()) } else { .None }
+        .Data => if scale.ramp is .Sequential && x.is_negative() { .Some(NEGATIVE_SEQUENTIAL.clone()) } else { .None }
+    }
+}
+pub fn check_categories(all: [Category]) fails { Refused } {
+    let seen: Set<str> = Set.new()
+    for own in all {
+        let column: Option<str> = .Some(own.key.clone())
+        if is_blank(own.key) || is_blank(own.label) { fail Refused { why: BLANK_CATEGORY.clone(), column } }
+        if !seen.insert(own.key.clone()) { fail Refused { why: DUPLICATE_CATEGORY.clone(), column } }
+        if own.paint is .Some(paint) { if paint is .Role(_) { fail Refused { why: ROLE_PAINT.clone(), column } } }
+    }
+}
+
+pub const NO_RANGE: str = "No cell holds a recorded figure, so the colour range is unknown."
+/// The figures at both ends of a ramp, as far as they are known.
+@derive(Eq)
+pub struct Span { pub low: value.Value<value.number.Fixed>, pub high: value.Value<value.number.Fixed>, pub midpoint: value.number.Fixed, pub ramp: Ramp, pub reversed: bool }
+/// What else was met among the figures, for the legend.
+@derive(Copy, Eq, Default)
+pub struct Met { pub is_missing: bool = false, pub has_gap: bool = false, pub is_unaccounted: bool = false, pub is_partial: bool = false, pub is_idle: bool = false }
+pub fn Met.note(mut met: Met, figure: value.Value<value.number.Fixed>) {
+    match figure {
+        .Known(_) => {}
+        .Part { .. } => met.is_partial = true
+        .Absent { gap, .. } => if gap is .NotApplicable { met.is_idle = true } else { met.is_missing = true }
+    }
+}
+
+priv fn unknown_end() -> value.Value<value.number.Fixed> { value.not_recorded(value.Reason.of(NO_RANGE)) }
+priv fn no_figure() -> value.Value<value.number.Fixed> { .Known(value.number.Fixed.ZERO) }
+/// Both ends for a scale and what was measured on it: for a diverging ramp how far the figures are from its middle, else the
+/// largest of them; nothing where no figure is known.
+pub fn Span.reaching(scale: Scale, most: Option<value.Value<value.number.Fixed>>) -> Span {
+    let span = Span { low: no_figure(), high: unknown_end(), midpoint: scale.midpoint, ramp: scale.ramp, reversed: scale.reversed }
+    if scale.range is .Fixed { low, high } {
+        span.low = .Known(low)
+        span.high = .Known(high)
+    } else if scale.ramp is .Diverging {
+        span.low = unknown_end()
+        if most is .Some(reach) {
+            let middle: value.Value<value.number.Fixed> = .Known(scale.midpoint)
+            span.low = value.difference(middle, reach) catch { std.Overflow {} => unknown_end() }
+            span.high = value.sum([middle, reach.clone()]) catch { std.Overflow {} => unknown_end() }
+        }
+    } else if most is .Some(reach) { span.high = reach.clone() }
+    span
+}
+priv fn lower_bound(figure: value.Value<value.number.Fixed>) -> value.Value<value.number.Fixed> { if figure is .Part { value: x, reason, .. } { .Part { value: x, reason: reason.clone(), bound: .AtLeast } } else { figure.clone() } }
+/// The range of these figures. A figure below the middle that is only partly known says nothing of how far the others reach.
+pub fn Span.of(scale: Scale, figures: [value.Value<value.number.Fixed>]) -> Span {
+    if scale.range is .Fixed { .. } { return Span.reaching(scale, .None) }
+    let reaches: Vec<value.Value<value.number.Fixed>> = []
+    let unbounded: Option<value.Reason> = .None
+    for figure in figures {
+        if figure is .Absent { .. } { continue }
+        if !(scale.ramp is .Diverging) { reaches.push(figure.clone()); continue }
+        let far = value.difference(figure, .Known(scale.midpoint)) catch { std.Overflow {} => continue }
+        let .Some(x) = far.figure() else { continue }
+        if !x.is_negative() { reaches.push(far) } else if far is .Part { reason, .. } { if unbounded is .None { unbounded = .Some(reason.clone()) } } else { reaches.push(.Known(x.checked_neg() catch { std.Overflow {} => x })) }
+    }
+    let most = value.largest(reaches)
+    if most is .Some(own) {
+        let bounded = lower_bound(own)
+        if unbounded is .Some(reason) { if own.figure() is .Some(x) { bounded = .Part { value: x, reason: reason.clone(), bound: .Partial } } }
+        most = .Some(bounded)
+    }
+    Span.reaching(scale, most)
+}
+pub fn Span.is_known(span: Span) -> bool { !span.low.is_absent() && !span.high.is_absent() }
+/// Where a figure lies on the ramp, from 0 to 1.
+pub fn Span.place(span: Span, figure: value.number.Fixed) -> Option<f32> {
+    let .Some(low) = span.low.figure() else { return .None }
+    let .Some(high) = span.high.figure() else { return .None }
+    let (x, bottom, top, middle) = (figure.approx_f64(), low.approx_f64(), high.approx_f64(), span.midpoint.approx_f64())
+    let t: f64 = 0.5
+    if !(span.ramp is .Diverging) { t = if high > low { (x - bottom) / (top - bottom) } else { 0.0 } } else if figure > span.midpoint && high > span.midpoint { t = 0.5 + 0.5 * (x - middle) / (top - middle) } else if figure < span.midpoint && low < span.midpoint { t = 0.5 - 0.5 * (middle - x) / (middle - bottom) }
+    let held = t.clamp(0.0, 1.0)
+    .Some((if span.reversed { 1.0 - held } else { held }).to_f32())
+}

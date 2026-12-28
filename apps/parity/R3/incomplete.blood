@@ -1,0 +1,54 @@
+/// Lists where a recording says that a table is not whole.
+namespace parity_r3
+
+struct Shortfall {
+    label: str
+    why: str
+    hours: u64
+    stretches: u64
+    runs: Vec<u32>
+}
+
+/// What `incomplete` prints: for each table and reason, the hours at which the table is not complete.
+pub fn incomplete(path: str) -> std.bytes.Bytes needs { record.file.Reading } fails { record.file.Refused } {
+    let container = record.file.Container.open(path, .Today)?
+    defer container.close()
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let found: Vec<Shortfall> = []
+    for run in container.runs {
+        let directory = container.run_directory(run, mut unpacker)?
+        let words = container.lexicon(directory, mut unpacker)?
+        for table in directory.tables {
+            for i in 0..table.standings.len() {
+                let standing = table.standings[i]
+                let why = match standing.standing {
+                    .Complete => continue
+                    .Truncated { .. } => "truncated"
+                    .Unavailable { reason } => "unavailable: ${words.get_cloned(reason.to_u64()) ?? ""}"
+                    .NotRecorded { reason } => "not recorded: ${words.get_cloned(reason.to_u64()) ?? ""}"
+                    .Withheld { reason } => "withheld: ${words.get_cloned(reason.to_u64()) ?? ""}"
+                }
+                let until = if i + 1 < table.standings.len() { table.standings[i + 1].from } else { directory.through + 1 }
+                add_shortfall(mut found, container.root.table_name(table.table), why, (until - standing.from).to_u64(), run.run)
+            }
+        }
+    }
+    found.sort_by { a, b => a.label.cmp(b.label).then(a.why.cmp(b.why)) }
+    let out = std.bytes.Bytes.new()
+    for held in found {
+        out.push_str("${held.label}: ${held.hours} hours in ${held.stretches} stretches, runs ${std.text.join(["$run" for run in held.runs], ",")}, ${held.why}\n")
+    }
+    out
+}
+
+priv fn add_shortfall(mut found: Vec<Shortfall>, label: str, why: str, hours: u64, run: u32) {
+    for held in mut found {
+        if held.label != label || held.why != why { continue }
+        held.hours += hours
+        held.stretches += 1
+        if !held.runs.contains(run) { held.runs.push(run) }
+        return
+    }
+    found.push(Shortfall { label: label.clone(), why: why.clone(), hours, stretches: 1, runs: [run] })
+}

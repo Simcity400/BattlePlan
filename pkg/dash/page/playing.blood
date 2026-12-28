@@ -1,0 +1,459 @@
+/// A page while its campaign plays: what its widgets are answered and the pictures that are made of it come from somebody beside the frames, and the turn takes them in whole.
+///
+/// An hour of a page with large tables takes a thread 50 to 150 ms, and a turn has four. So a turn that asks and makes the pictures itself is either late or leaves most widgets behind. Here it hands
+/// over everything that thinks about the page (`PlayJob`), goes on drawing what stands, and gets it back with the pictures of a later hour, which it lays into the widgets when the clock is there:
+///
+///     page.played(move job, campaign, moment)                                       // what came back, if something did: first of all
+///     if page.play(track, moment, ticket) is .Some(job) { sends job }               // instead of `read`, where the campaign is there; else page.show_played(track, moment)
+///     job.run(kinds, campaign)                                                      // the worker, inside `campaign.content.Recorded`
+///
+/// `read` is right at any time once the job is back: it takes over what was thought meanwhile and goes on in the turn, as if nobody else had been there. While a job is away it does nothing.
+///
+/// The two halves of a widget. What it thinks (its options, questions, the board's answers, what was made of them) is a `Tile` without a body and stands in `Field.minds`; it travels with the job. What
+/// is drawn and touched (`Bodies`, the sheet, the frame) stays with the page. The one tells the other what to do by `Deed`s, which are the very calls that `read` makes on the body, one after the other, so
+/// both ways come to the same picture. Whatever the user changes on a widget meanwhile, a step into it, a sort of its options, begins its half that thinks anew from what the page has (`Tile.is_touched`).
+namespace dash.page
+
+/// What a turn may spend on laying out widgets that got another picture, in nanoseconds: those that find no room keep the one they have until the next turn, the one that has waited longest first.
+priv const LAYING_OUT: u64 = 2_500_000
+
+/// Something that `read` does to a body.
+enum Deed {
+    Anew, Take { picture: views.shared.Picture, is_next: bool }, StepOn, DropNext, GoTo(i32), Glide(Option<i32>), Beside(Option<(str, str)>), Stamp(draw.marks.Stamp), Exact(widget.chart.Exactly), ForgetExact
+}
+/// What is asked about a picture once it has gone into the body. `glides`: its body ends at its hour.
+@derive(Eq)
+struct Essence { refused: Option<value.body.Body> = .None, kept: Option<widget.core.Kept> = .None, lanes: Option<u64> = .None, is_breakdown: bool = false, glides: bool = false }
+/// In place of a body for the half that thinks. `page_from`, `zoom`, `wanted`: what the body would say, as the turn has written it down.
+struct Apart { deeds: Vec<Deed> = [], now: Option<Essence> = .None, next: Option<Essence> = .None, page_from: u64 = 0, zoom: Option<(i32, i32)> = .None, wanted: Option<i32> = .None }
+
+priv fn table_refuses(model: widget.table.Model) -> Option<value.body.Body> {
+    let body = model.body()
+    if body is .Some(.Empty(_)) { .None } else { body }
+}
+fn essence_of(picture: views.shared.Picture) -> Option<Essence> {
+    match picture {
+        .Blocked(_) => .None
+        .Bars(held) => .Some(Essence { kept: held.view().spec.kept.clone() })
+        .Table(held) => .Some(Essence { refused: table_refuses(held.view()) })
+        .Lanes(held) => .Some(Essence { lanes: .Some(held.view().lanes.len()), glides: true })
+        .Timeline(_) => .Some(Essence { glides: true })
+        .Breakdown(_) => .Some(Essence { is_breakdown: true })
+        .Meters(_) | .Card(_) | .Flow(_) | .Matrix(_) | .Chart(_) | .Upgrades(_) => .Some(Essence {})
+    }
+}
+/// The same for what a body has already: this hour's, and the one's behind it if there is one of its own.
+priv fn Bodies.essences(bodies: Bodies) -> (Option<Essence>, Option<Essence>) {
+    for own in bodies.bars { return (.Some(Essence { kept: own.given.now.spec.kept.clone() }), if lent(own.given.next) is .Some(next) { .Some(Essence { kept: next.spec.kept.clone() }) } else { .None }) }
+    for table in bodies.tables {
+        if !table.has_source() { return (.None, .None) }
+        return (.Some(Essence { refused: table_refuses(table.source().model) }), if lent(table.source().next) is .Some(next) { .Some(Essence { refused: table_refuses(next) }) } else { .None })
+    }
+    for own in bodies.lanes { return (.Some(Essence { lanes: .Some(own.given.now.lanes.len()), glides: true }), if own.then is .None && !own.given.next.is_empty() { .Some(Essence { lanes: .Some(own.given.next[0].lanes.len()), glides: true }) } else { .None }) }
+    for own in bodies.timelines { return (.Some(Essence { glides: true }), if own.then is .None && own.given.next is .Some(_) { .Some(Essence { glides: true }) } else { .None }) }
+    if !bodies.breakdowns.is_empty() { return (.Some(Essence { is_breakdown: true }), .None) }
+    let has_next = false
+    for own in bodies.meters { has_next = own.given.next is .Some(_) }
+    for own in bodies.cards { has_next = own.given.next is .Some(_) }
+    for own in bodies.flows { has_next = own.given.next is .Some(_) }
+    for own in bodies.matrices { has_next = !own.given.next.is_empty() }
+    for own in bodies.charts { has_next = own.given.next is .Some(_) }
+    for own in bodies.upgrades { has_next = own.given.next is .Some(_) }
+    let is_there = !bodies.meters.is_empty() || !bodies.cards.is_empty() || !bodies.flows.is_empty() || !bodies.matrices.is_empty() || !bodies.charts.is_empty() || !bodies.upgrades.is_empty()
+    (if is_there { .Some(Essence {}) } else { .None }, if has_next { .Some(Essence {}) } else { .None })
+}
+/// `Bodies.take` for a half that thinks: a next picture without one of the hour goes nowhere, and a breakdown takes none.
+fn Apart.take(mut own: Apart, move picture: views.shared.Picture, is_next: bool) {
+    let .Some(what) = essence_of(picture) else { return }
+    if is_next {
+        if own.now is .None || what.is_breakdown { return }
+        own.next = .Some(what)
+    } else { own.now = .Some(what) }
+    own.deeds.push(.Take { picture, is_next })
+}
+fn Apart.step_on(mut own: Apart) -> bool {
+    let .Some(next) = std.mem.replace(mut own.next, .None) else { return false }
+    own.now = .Some(next)
+    own.deeds.push(.StepOn)
+    true
+}
+/// Another view or another subject: what the body showed goes with all that was chosen on it.
+fn Apart.begin_anew(mut own: Apart) {
+    own.deeds.push(.Anew)
+    own.now = .None
+    own.next = .None
+    own.page_from = 0
+    own.zoom = .None
+    own.wanted = .None
+}
+fn Apart.drop_next(mut own: Apart) {
+    own.next = .None
+    own.deeds.push(.DropNext)
+}
+fn Apart.glide(mut own: Apart, then: Option<i32>) -> bool {
+    own.deeds.push(.Glide(then))
+    then is .Some(_) && own.now is .Some(what) && what.glides
+}
+
+/// What the turn is told of a widget along with its deeds. `hour`: that of the picture. `options`: only where they are others.
+priv struct Thought {
+    hour: i32, body: value.body.Body, is_told: bool, is_head_due: bool, shown_hour: Option<i32>, next_hour: Option<i32>, is_next_same: bool, glides: bool, time: Option<widget.core.ShownTime>, is_playing: bool, version: u64
+    country: Option<widget.core.CountryChip>, campaign: Option<str>, header_row: Option<(str, Option<value.Art>)>, header_key: Option<str>, hour_note: Option<(str, str)>, came_from: Option<value.body.Pick>
+    absent: Option<value.body.Body>, is_absent: bool, is_asking: bool, names: bool, drilling: widget.core.Drilling, stamp: draw.marks.Stamp, subject: draw.marks.Stamp, options: Option<views.shared.Options>, questions: facts.all.Questions
+}
+/// A picture that is there and not yet on the widget: the clock is not at its hour, or no turn had time for it.
+struct Coming { deeds: Vec<Deed>, told: Thought }
+
+/// All that a `Track` lends, for a job that lends nothing. `edition`: that of the track.
+struct TrackKept {
+    catalogue: settings.pages.Catalogue, role: settings.campaigns.Role, era: u64, line: u64, branch: u64, extent: game.time.Extent, offset: Option<i32>, name: Option<str>, follow: dash.countries.Follow, player: Option<u32>, is_choosing: bool
+    countries: Vec<dash.countries.Countries>, groups: Vec<dash.groups.Known>, colours: Vec<std.BTreeMap<str, [u8; 3]>>, naming: u64, edition: u64
+}
+priv fn TrackKept.of(track: Track) -> TrackKept {
+    TrackKept {
+        catalogue: track.catalogue.to_owned(), role: track.role, era: track.era, line: track.line, branch: track.branch, extent: track.extent, offset: track.offset, name: track.name.clone(), follow: track.follow.to_owned(), player: track.player, is_choosing: track.is_choosing
+        countries: if track.countries is .Some(own) { [own.to_owned()] } else { [] }, groups: track.groups.to_vec(), colours: if track.colours is .Some(own) { [own.to_owned()] } else { [] }, naming: track.naming, edition: track.edition
+    }
+}
+priv fn TrackKept.track(own: TrackKept, kinds: dash.kinds.Kinds) -> Track from { own, kinds } {
+    Track {
+        kinds, catalogue: own.catalogue, role: own.role, era: own.era, line: own.line, branch: own.branch, extent: own.extent, offset: own.offset, name: own.name.clone(), follow: own.follow, player: own.player, is_choosing: own.is_choosing
+        countries: if own.countries.is_empty() { .None } else { .Some(own.countries[0]) }, groups: own.groups.view_of(), colours: if own.colours.is_empty() { .None } else { .Some(own.colours[0]) }, naming: own.naming, edition: own.edition
+    }
+}
+
+/// Everything that thinks about the widgets of a campaign on a page. It borrows nothing. `hour`: whose pictures are to be made.
+pub struct PlayJob { priv field: Field, priv around: widget.family.Around, priv nobody: views.shared.World, priv ticket: u64, priv role: settings.campaigns.Role, priv is_rewritten: bool, pub hour: campaign.open.PageHour, pub line: u64 }
+/// For reports: how many widgets it is about.
+pub fn PlayJob.count(job: PlayJob) -> u64 { job.field.minds.len() }
+/// Asks the campaign for all of these widgets at the hour and makes their pictures, on a worker. `campaign`: the one that the page was read from last, or as it stands by now. The charts and pages of logs that are drawn
+/// or looked for by others are noted as in a turn, and asked for when the job is back (`Page.lines_job`, `Page.search_job`).
+pub fn PlayJob.run(mut job: PlayJob, kinds: dash.kinds.Kinds, campaign: campaign.open.Campaign) needs { std.sys.Clock, record.file.Reading, std.tasks.Tasks, facts.kit.Content, value.missing.Met } {
+    let given = std.mem.replace(mut job.field.given, [])
+    if given.is_empty() || given[0].line >= campaign.lines.len() { job.field.given = given; return }
+    let tiles = std.mem.replace(mut job.field.minds, [])
+    let stands = std.mem.replace(mut job.field.stands, [])
+    let done = try read_leaf(mut tiles, mut job.field, mut stands, job.nobody, job.around, given[0].track(kinds), campaign, job.hour, false)
+    job.is_rewritten = if done is .Ok(turned) { turned is .Rewritten } else { true }
+    job.field.minds = tiles
+    job.field.stands = stands
+    job.field.given = given
+}
+
+/// Whether something has changed on it since its other half set out, or because of what the page is told: its options, its place, its names.
+fn Tile.is_touched(tile: Tile) -> bool { tile.is_ask_due || tile.is_make_due || tile.wants_options }
+/// The half that thinks sets out, with everything that was made. What the page needs of it to draw and to be asked stays as a copy.
+fn Tile.think(mut tile: Tile) -> Tile {
+    let (now, next) = tile.chosen().essences()
+    let bodies = Bodies.new(tile.chosen().forms)
+    bodies.folds = tile.bodies.folds.clone()
+    bodies.set_root(tile.saved.root)
+    bodies.apart = [Apart { now, next }]
+    let given = widget.core.WidgetGiven { frame: widget.core.Frame { title: "" }, body: tile.given.body.clone(), subject: tile.given.subject.clone(), width: 0.0, height: 0.0, names: tile.given.names }
+    let mind = Tile {
+        id: tile.id, saved: tile.saved.clone(), drawn: tile.drawn.clone(), drilling: tile.drilling.clone(), held_place: tile.held_place.clone(), is_breakdown: tile.is_breakdown, view: tile.view, role: tile.role, is_map: tile.is_map, is_pane: tile.is_pane, is_preview: tile.is_preview
+        lone: tile.lone.clone(), absent: tile.absent.clone(), is_absent: tile.is_absent, has_one_time: tile.has_one_time, head: widget.core.Frame { title: tile.head.title.clone(), hour_note: tile.head.hour_note.clone() }, measure: tile.measure.clone(), country: tile.country.clone(), campaign: tile.campaign.clone()
+        header_row: tile.header_row.clone(), header_key: tile.header_key.clone(), time: tile.time.clone(), is_playing: tile.is_playing, history: tile.history.clone(), is_head_due: false, spot: tile.spot, is_hidden: false
+        options: tile.options.clone(), stamp: tile.stamp, subject: tile.subject, questions: tile.questions.clone(), room: tile.room, rows_room: tile.rows_room, page_from: tile.page_from, asked_for: tile.asked_for, asked_at: tile.asked_at, counts_back: tile.counts_back, waits: tile.waits
+        led: std.mem.replace(mut tile.led, std.BTreeMap.new()), is_ask_due: tile.is_ask_due, made: std.mem.replace(mut tile.made, .None), is_ahead: tile.is_ahead, shown_hour: tile.shown_hour, next_hour: tile.next_hour, is_next_same: tile.is_next_same, glides: tile.glides
+        blocked: tile.blocked.clone(), blocked_next: tile.blocked_next.clone(), version: tile.version, is_make_due: tile.is_make_due, is_told: tile.is_told, exact: tile.exact, bodies, given, is_asking: tile.is_asking, wants_options: tile.wants_options, came_from: tile.came_from.clone()
+    }
+    tile.coming = []
+    tile.is_ask_due = false
+    tile.is_make_due = false
+    tile.wants_options = false
+    mind
+}
+/// What the turn knows by now of the body, before the job sets out.
+priv fn Tile.listen(mut mind: Tile, mut tile: Tile) {
+    mind.spot = tile.spot
+    for own in mut mind.bodies.apart {
+        own.page_from = tile.chosen().page_from()
+        own.zoom = tile.chosen().zoom()
+        own.wanted = tile.chosen().wanted_hour()
+    }
+    for model in move std.mem.replace(mut tile.bodies.spare, []) { mind.bodies.spare.push(move model) }
+}
+/// What it has done, for the widget. `hour`: that of the job.
+fn Tile.tell_deeds(mut mind: Tile, tile: Tile, hour: i32) -> Coming {
+    let deeds: Vec<Deed> = []
+    for own in mut mind.bodies.apart { deeds = std.mem.replace(mut own.deeds, []) }
+    let told = Thought {
+        hour, body: mind.given.body.clone(), is_told: mind.is_told, is_head_due: mind.is_head_due, shown_hour: mind.shown_hour, next_hour: mind.next_hour, is_next_same: mind.is_next_same, glides: mind.glides, time: mind.time.clone(), is_playing: mind.is_playing, version: mind.version
+        country: mind.country.clone(), campaign: mind.campaign.clone(), header_row: mind.header_row.clone(), header_key: mind.header_key.clone(), hour_note: mind.head.hour_note.clone(), came_from: mind.came_from.clone(), absent: mind.absent.clone(), is_absent: mind.is_absent, is_asking: mind.is_asking
+        names: mind.given.names, drilling: mind.drilling.clone(), stamp: mind.stamp, subject: mind.subject, options: if mind.stamp != tile.stamp || !tile.coming.is_empty() { mind.options.clone() } else { .None }, questions: mind.questions.clone()
+    }
+    mind.is_head_due = false
+    Coming { deeds, told }
+}
+/// Lays a picture into the widget: the calls that `read` would have made, and what it would have written down.
+fn Tile.take_coming(mut tile: Tile, move coming: Coming, around: widget.family.Around, kinds: dash.kinds.Kinds, catalogue: settings.pages.Catalogue) {
+    let Coming { deeds, told } = move coming
+    // Something else was chosen on it, and the answer is not there yet: what is on the screen stays, and its header says what it changes to (`Tile.before`).
+    let since: Option<i32> = if !tile.before.is_empty() && told.body is .Loading { .. } | .UpdatingAnalytics { .. } | .Waiting { tile.shown_hour } else { .None }
+    if since is .None { tile.use_chosen() }
+    for deed in move deeds {
+        match move deed {
+            .Anew => tile.begin_anew(kinds, catalogue)
+            .Take { picture, is_next } => tile.bodies.take(move picture, is_next)
+            .StepOn => { let _ = tile.bodies.step_on() }
+            .DropNext => tile.bodies.drop_next()
+            .GoTo(hour) => tile.bodies.go_to(hour)
+            .Glide(then) => { let _ = tile.bodies.glide(then) }
+            .Beside(history) => tile.bodies.set_beside(Beside { around, history })
+            .Stamp(stamp) => tile.bodies.set_stamp(stamp)
+            .Exact(exact) => tile.bodies.set_exact(move exact)
+            .ForgetExact => tile.bodies.forget_exact()
+        }
+    }
+    let Thought { body, is_told, is_head_due, shown_hour, next_hour, is_next_same, glides, time, is_playing, version, country, campaign, header_row, header_key, hour_note, came_from, absent, is_absent, is_asking, names, drilling, stamp, subject, options, questions, .. } = move told
+    tile.say_body(if since is .Some(hour) { .Held { since: hour } } else { body })
+    tile.say_time(time)
+    tile.is_told = is_told
+    tile.shown_hour = if since is .Some(_) { since } else { shown_hour }
+    tile.next_hour = next_hour
+    tile.is_next_same = is_next_same
+    tile.glides = glides
+    tile.is_playing = is_playing
+    tile.version = version
+    tile.country = country
+    tile.campaign = campaign
+    tile.header_row = header_row
+    tile.header_key = header_key
+    tile.head.hour_note = hour_note
+    tile.came_from = came_from
+    tile.absent = absent
+    tile.is_absent = is_absent
+    tile.is_asking = is_asking
+    tile.given.names = names
+    if tile.drilling != drilling { tile.drilling = drilling }
+    tile.stamp = stamp
+    tile.subject = subject
+    if options is .Some(_) { tile.options = options }
+    tile.questions = questions
+    if is_head_due { tile.is_head_due = true }
+    // `begin_anew` says that something is due, and all of that is done.
+    tile.is_ask_due = false
+    tile.is_make_due = false
+    if since is .Some(_) {
+        let changes = changes_on(tile.before[0], tile.drawn, tile.head, tile.country, tile.followed(), kinds, catalogue)
+        tile.before[0].changes = move changes
+        tile.is_head_due = true
+    }
+}
+/// Those of the pictures that wait whose hour has come, all of them (`come_by`). Whether there was one.
+priv fn Tile.take_all(mut tile: Tile, hour: i32, around: widget.family.Around, kinds: dash.kinds.Kinds, catalogue: settings.pages.Catalogue) -> bool {
+    let (count, left): (u64, Vec<Coming>) = (tile.come_by(hour), [])
+    let at: u64 = 0
+    for one in move std.mem.replace(mut tile.coming, []) {
+        if at < count { tile.take_coming(move one, around, kinds, catalogue) } else { left.push(move one) }
+        at += 1
+    }
+    tile.coming = left
+    count > 0
+}
+/// How many of the pictures that wait are to be laid in at an hour: up to the last one whose hour has come, for each goes on from the one before it. A job behind a slow one is sent for a nearer hour than that, and what the slow one
+/// made for later must not hold it up.
+priv fn Tile.come_by(tile: Tile, hour: i32) -> u64 {
+    let count: u64 = 0
+    for at in 0..tile.coming.len() { if tile.coming[at].told.hour <= hour { count = at + 1 } }
+    count
+}
+/// The half that thinks comes home: from here on `read` thinks for the widget in the turn.
+fn Tile.come_home(mut tile: Tile, move mind: Tile) {
+    let Tile { options, stamp, subject, questions, room, rows_room, page_from, asked_for, asked_at, counts_back, waits, led, is_ask_due, made, is_ahead, blocked, blocked_next, version, is_make_due, exact, wants_options, .. } = move mind
+    tile.options = options
+    tile.stamp = stamp
+    tile.subject = subject
+    tile.questions = questions
+    tile.room = room
+    tile.rows_room = rows_room
+    tile.page_from = page_from
+    tile.asked_for = asked_for
+    tile.asked_at = asked_at
+    tile.counts_back = counts_back
+    tile.waits = waits
+    tile.led = led
+    tile.made = made
+    tile.is_ahead = is_ahead
+    tile.blocked = blocked
+    tile.blocked_next = blocked_next
+    tile.version = version
+    tile.exact = exact
+    tile.is_ask_due = is_ask_due
+    tile.is_make_due = is_make_due
+    tile.wants_options = wants_options
+}
+/// Nobody knows any more what its body holds, because a picture of it was thrown away: the next one is made from nothing, and the one that is seen stays until then.
+priv fn Tile.think_anew(mut tile: Tile) {
+    tile.coming = []
+    tile.made = .None
+    tile.is_ahead = false
+    tile.blocked_next = .None
+    tile.led = std.BTreeMap.new()
+    tile.asked_for = record.hour.Held { from: 1, until: 0 }
+    tile.is_ask_due = true
+    tile.is_make_due = true
+    tile.wants_options = true
+    tile.exact = .Idle
+}
+
+/// Instead of `Page.read`, while the campaign plays and somebody is there who does the job: brings the pictures that are ready onto the widgets, as many as this turn has time for, and says what is to be made next. Nothing
+/// while a job is away, where nothing plays, and for a film. Whoever gets a job does it and brings it back (`Page.played`): until then the page waits for it. Where nobody could do one, because the campaign itself is away, for this page
+/// or for the one before it, it is `Page.show_played`.
+pub fn Page.play(mut page: Page, track: Track, moment: Moment, ticket: u64) -> Option<PlayJob> needs { std.sys.Clock } {
+    let (at, by, hour) = page.go_on_with(track, moment)?
+    let own = page.at
+    if page.leaves[own].fields[at].away is .Some(_) { return .None }
+    let field = std.mem.replace(mut page.leaves[own].fields[at], Field.new(track.role, track.era, track.line))
+    let minds: Vec<Tile> = []
+    let before = std.mem.replace(mut field.minds, [])
+    for tile in mut page.leaves[own].tiles {
+        if tile.role != .Some(track.role) || tile.is_hidden { continue }
+        let known: Option<Tile> = .None
+        let held = before.find_index({ mind => mind.id == tile.id })
+        if held is .Some(i) && !tile.is_touched() { if before.try_remove(i) is .Some(mind) { known = .Some(mind) } }
+        // What was made is with the half that is thrown away here. One that comes into sight may be one that nobody has thought about yet, and the others are not looked through for it (`Tile.present`).
+        if known is .None { if held is .Some(_) { tile.think_anew() } else { tile.wants_options = true } }
+        let mind = move known ?? tile.think()
+        mind.listen(mut tile)
+        minds.push(move mind)
+    }
+    // Those that went out of sight take their pictures up where they stand when they come back.
+    for mind in move before { if page.leaves[own].tiles.find_index({ tile => tile.id == mind.id }) is .Some(i) { page.leaves[own].tiles[i].think_anew() } }
+    field.minds = minds
+    if field.given.is_empty() || !field.has_seen(track) || field.given[0].edition != track.edition || field.given[0].naming != track.naming || field.is_due { field.given = [TrackKept.of(track)]; field.is_due = true }
+    let pace = moment.hours_per_second
+    // The hour at which it will be back, so that what comes is of the hour that is shown then.
+    let position = std.num.min(moment.position + by.to_f64() + field.takes * pace, track.extent.last.to_f64())
+    let aimed = std.num.max(position.floor().to_i32(), hour)
+    let next: Option<i32> = if moment.next() is .Some(_) && aimed < track.extent.last { .Some(aimed + 1) } else { .None }
+    let shell = Field.new(track.role, track.era, track.line)
+    shell.branch = field.branch
+    shell.naming = field.naming
+    shell.is_read = true
+    shell.is_due = false
+    shell.is_open = field.is_open
+    shell.did = field.did
+    if field.search is .Busy(held) { shell.search = .Busy(held) }
+    shell.drawing = field.drawing
+    shell.asked_hour = field.asked_hour
+    shell.laid = field.laid
+    shell.away = .Some(ticket)
+    shell.sent = moment.position
+    shell.jumps = moment.jumps
+    shell.board = field.board.counts_alone()
+    page.leaves[own].fields[at] = move shell
+    .Some(PlayJob { field, around: page.leaves[own].around.clone(), nobody: views.shared.World.nobody(), ticket, role: track.role, is_rewritten: false, hour: campaign.open.PageHour { hour: aimed, next, is_playing: true, pace, jumps: moment.jumps, has_time: true }, line: track.line })
+}
+/// The same without a job: what was made before is laid in, and nothing is asked for.
+pub fn Page.show_played(mut page: Page, track: Track, moment: Moment) { let _ = page.go_on_with(track, moment) }
+/// Lays in what is ready. The place of the field, how many hours it is ahead of the page and its hour; nothing where nothing plays.
+priv fn Page.go_on_with(mut page: Page, track: Track, moment: Moment) -> Option<(u64, i32, i32)> {
+    if page.is_blank() || (moment.is_playing && moment.is_exact) { return .None }
+    let (own, at) = (page.at, page.field_of(track))
+    page.leaves[own].fields[at].is_read = true
+    // Time stands: the widgets keep what they show, also those of a page that was opened while the job of the one before it is away.
+    if !moment.is_playing { return .None }
+    // One whose beginning is not set, or that is over before the page is, has nothing to play.
+    let by = track.offset?
+    let hour = moment.hour().saturating_add(by)
+    page.leaves[own].fields[at].asked_hour = .Some(hour)
+    page.leaves[own].lay_in(at, hour, track)
+    .Some((at, by, hour))
+}
+/// Lays in what is ready: first the widgets that have waited longest, for as long as the turn has time to lay them out, one in any case.
+fn Leaf.lay_in(mut leaf: Leaf, at: u64, hour: i32, track: Track) {
+    let count = leaf.tiles.len()
+    let (first, spent, is_first): (u64, u64, bool) = (leaf.fields[at].laid, 0, true)
+    for step in 0..count {
+        let i = (first + step) % count
+        if leaf.tiles[i].role != .Some(track.role) || leaf.tiles[i].come_by(hour) == 0 { continue }
+        if leaf.tiles[i].is_touched() { leaf.tiles[i].coming = []; continue }
+        if !is_first && spent + leaf.tiles[i].cost > LAYING_OUT { leaf.fields[at].laid = i; return }
+        is_first = false
+        spent += leaf.tiles[i].cost
+        let _ = leaf.tiles[i].take_all(hour, leaf.around, track.kinds, track.catalogue)
+    }
+}
+
+/// Takes a job back, done or not. Its pictures go onto the widgets with the next `play` or `read`. No when its page or its campaign is another one by now. `campaign`: for the charts and pages of logs that came meanwhile.
+pub fn Page.played(mut page: Page, move job: PlayJob, campaign: campaign.open.Campaign, moment: Moment) -> campaign.open.Turned {
+    let PlayJob { field: came, ticket, role, is_rewritten, hour: made_for, .. } = move job
+    for n in 0..page.leaves.len() {
+        let .Some(at) = page.leaves[n].fields.find_index({ field => field.role == role && field.away == .Some(ticket) }) else { continue }
+        let shell = std.mem.replace(mut page.leaves[n].fields[at], move came)
+        page.leaves[n].fields[at].away = .None
+        page.leaves[n].fields[at].is_read = shell.is_read
+        page.leaves[n].fields[at].is_open = shell.is_open
+        page.leaves[n].fields[at].branch = shell.branch
+        page.leaves[n].fields[at].asked_hour = shell.asked_hour
+        page.leaves[n].fields[at].laid = shell.laid
+        // The page was arranged anew meanwhile, or has another catalogue.
+        if shell.is_due { page.leaves[n].fields[at].is_due = true }
+        if moment.is_playing && moment.hours_per_second > 0.0 && moment.jumps == shell.jumps && moment.position > shell.sent { page.leaves[n].fields[at].takes = (moment.position - shell.sent) / moment.hours_per_second }
+        if page.leaves[n].fields[at].naming != shell.naming {
+            page.leaves[n].fields[at].name_anew(shell.naming)
+            page.leaves[n].forget_minds(at)
+        } else { page.leaves[n].tell_deeds(at, made_for.hour) }
+        for late in move shell.late {
+            match move late {
+                .Drew { ticket: of, drawn } => page.drew(role, of, campaign, move drawn)
+                .Searched { ticket: of, found } => page.searched(role, of, campaign, move found)
+                .SearchedInPart { ticket: of, found } => page.searched_in_part(role, of, campaign, move found)
+            }
+        }
+        // Its page was left meanwhile: nobody looks at it.
+        if n != page.at {
+            page.leaves[n].forget_minds(at)
+            page.leaves[n].fields[at].rest()
+        }
+        return if is_rewritten { .Rewritten } else { .Answered }
+    }
+    .Rested
+}
+priv fn Leaf.tell_deeds(mut leaf: Leaf, at: u64, hour: i32) {
+    let minds = std.mem.replace(mut leaf.fields[at].minds, [])
+    for mind in mut minds {
+        let .Some(i) = leaf.tiles.find_index({ tile => tile.id == mind.id }) else { continue }
+        let coming = mind.tell_deeds(leaf.tiles[i], hour)
+        if !leaf.tiles[i].is_touched() { leaf.tiles[i].coming.push(move coming) }
+    }
+    leaf.fields[at].minds = minds
+}
+/// The halves that think are thrown away with what they have made.
+fn Leaf.forget_minds(mut leaf: Leaf, at: u64) {
+    for mind in move std.mem.replace(mut leaf.fields[at].minds, []) { if leaf.tiles.find_index({ tile => tile.id == mind.id }) is .Some(i) { leaf.tiles[i].think_anew() } }
+    leaf.fields[at].stands = []
+    leaf.fields[at].given = []
+}
+/// The page is left. Whoever comes back to it makes its pictures anew where they were made beside the frames.
+fn Leaf.leave_play(mut leaf: Leaf) {
+    for at in 0..leaf.fields.len() {
+        if leaf.fields[at].away is .None && leaf.fields[at].minds.is_empty() { continue }
+        for tile in mut leaf.tiles { if tile.role == .Some(leaf.fields[at].role) { tile.think_anew() } }
+        leaf.forget_minds(at)
+    }
+}
+/// Before a turn reads for itself: every widget gets its other half back, with all pictures up to the hour. `hour`: that of the turn. A picture of a later hour is not for it, and is made once more when its time comes.
+fn Leaf.end_play(mut leaf: Leaf, at: u64, hour: i32, track: Track) {
+    if leaf.fields[at].minds.is_empty() { return }
+    for mind in move std.mem.replace(mut leaf.fields[at].minds, []) {
+        let .Some(i) = leaf.tiles.find_index({ tile => tile.id == mind.id }) else { continue }
+        if leaf.tiles[i].is_touched() { leaf.tiles[i].think_anew(); continue }
+        let _ = leaf.tiles[i].take_all(hour, leaf.around, track.kinds, track.catalogue)
+        if !leaf.tiles[i].coming.is_empty() { leaf.tiles[i].think_anew(); continue }
+        leaf.tiles[i].come_home(move mind)
+    }
+    leaf.fields[at].stands = []
+    leaf.fields[at].given = []
+    leaf.fields[at].is_due = true
+}
+/// Whether what it shows is of another hour than the page has, because its pictures are made beside the frames.
+fn Tile.is_behind_clock(tile: Tile, fields: [Field]) -> bool {
+    if !tile.is_asking || !(tile.drawn.time is .Follow) { return false }
+    for field in fields { if tile.role == .Some(field.role) && (field.away is .Some(_) || !field.minds.is_empty()) { return field.asked_hour is .Some(hour) && tile.shown_hour != .Some(hour) } }
+    false
+}
+/// Whether a job of this campaign is under way for the page that is shown.
+pub fn Page.is_played_beside(page: Page, role: settings.campaigns.Role) -> bool { !page.is_blank() && page.leaves[page.at].fields.any({ field => field.role == role && field.away is .Some(_) }) }

@@ -1,0 +1,15 @@
+{
+ "about": "A design shows a picture that only the installed game holds, and without the game no other in its place",
+ "from": ["mod_stack.rs a_design_shows_a_picture_that_only_the_installed_game_holds"],
+ "folders": {"stack": "mod-stack-picture"},
+ "steps": [
+  {"fresh": "with"},
+  {"settings": "$(changed(defaults.settings, 'folders.game', native(stack + '/game')))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(stack + '/game' + '/user'))"}},
+  {"fresh": "without"},
+  {"settings": "$(changed(defaults.settings, 'folders.game', native(run + '/away')))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(run + '/away' + '/user'))"}},
+  [["data", "read", "$(stack)/pictures.battleplan", "production.designs", "--hour", "1", "--data", "$(run)/with"], "'/path/gfx/interface/zz_kestrel.dds' in compact(it.readings[0].rows)"],
+  [["data", "read", "$(stack)/pictures.battleplan", "production.designs", "--hour", "1", "--data", "$(run)/without"], "'Kestrel' in compact(it.readings[0].rows) and '/path/gfx/interface/zz_kestrel.dds' not in compact(it.readings[0].rows)"]
+ ]
+}

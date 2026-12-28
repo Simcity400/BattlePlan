@@ -1,0 +1,67 @@
+/// Which wings fly over which region, and how many planes do what there.
+namespace record.derive.air
+
+pub const MISSIONS: u64 = 18
+pub const MISSION_ENTRY_TEMPLATE: str = "air_mission_mapicon_entry"
+/// The columns of both lists of rows that this file is handed.
+pub const MISSION_READS: [record.derive.Reads; 2] = [
+    record.derive.Reads { table: .AirRegionalMissions, columns: "ordinal" }
+    record.derive.Reads { table: .AirWings, columns: "owner planes mission_mask mission_region" }
+]
+
+/// One region with the wings of a country there.
+@derive(Eq)
+pub struct RegionAir {
+    pub area: u32
+    /// The planes for each mission, -1 where no wing flies it.
+    pub counts: [i32; 18]
+    /// Places in the list of wings, in the order of the game's register.
+    pub wings: Vec<u64>
+}
+@derive(Eq)
+pub struct OwnerAir { pub owner: u32, pub areas: Vec<RegionAir> }
+
+/// Adds a wing's planes to every mission it flies.
+pub fn count_mission(mut counts: [i32; 18], planes: i32, mission_mask: u32) { record.tables.derived.AirMissionCountRow.count(mut counts, mission_mask, planes) }
+
+priv fn by_ordinal(registrations: [record.tables.domains.air.AirRegionalMissionRow]) -> Vec<u64> {
+    let wings: Vec<(u32, u64)> = [(row.ordinal, row.wing) for row in registrations]
+    wings.sort_by { a, b => a.0.cmp(b.0) }
+    [pair.1 for pair in wings]
+}
+/// The region of a registered wing when `ours` owns it. `wings` rise by id.
+priv fn registered(wings: [record.tables.domains.air.AirWingRow], wing: u64, links: record.derive.Links, ours: Option<u32>) -> Option<(u64, u32, u32)> fails { record.Invalid } {
+    let at = wings.partition_point({ row => row.id < wing })
+    if at == wings.len() || wings[at].id != wing { fail record.Invalid { why: "registered wing $wing has no AirWings row" } }
+    let .Some(owner) = links.slot(wings[at].owner) else { fail record.Invalid { why: "registered wing $wing has an unresolved owner" } }
+    if ours is .Some(wanted) && wanted != owner { return .None }
+    let .Some(area) = wings[at].mission_region else { fail record.Invalid { why: "registered wing $wing has no mission region" } }
+    .Some((at, owner, area))
+}
+priv fn enter(mut areas: Vec<RegionAir>, area: u32, at: u64, wing: record.tables.domains.air.AirWingRow) {
+    let place = areas.find_index({ held => held.area == area }) ?? areas.len()
+    if place == areas.len() { areas.push(RegionAir { area, counts: [-1; 18], wings: [] }) }
+    count_mission(mut areas[place].counts, wing.planes, wing.mission_mask)
+    areas[place].wings.push(at)
+}
+
+/// Every country with registered wings, by slot, and its regions by number.
+pub fn owners_air(registrations: [record.tables.domains.air.AirRegionalMissionRow], wings: [record.tables.domains.air.AirWingRow], links: record.derive.Links) -> Vec<OwnerAir> fails { record.Invalid } {
+    let owners: Vec<OwnerAir> = []
+    for wing in by_ordinal(registrations) {
+        let .Some(found) = registered(wings, wing, links, .None)? else { continue }
+        let place = owners.find_index({ held => held.owner == found.1 }) ?? owners.len()
+        if place == owners.len() { owners.push(OwnerAir { owner: found.1, areas: [] }) }
+        enter(mut owners[place].areas, found.2, found.0, wings[found.0])
+    }
+    for owner in mut owners { owner.areas.sort_by_key { held => held.area } }
+    owners.sort_by_key { held => held.owner }
+    owners
+}
+/// The regions of one country, a slot.
+pub fn regional_air(registrations: [record.tables.domains.air.AirRegionalMissionRow], wings: [record.tables.domains.air.AirWingRow], ours: u32, links: record.derive.Links) -> Vec<RegionAir> fails { record.Invalid } {
+    let areas: Vec<RegionAir> = []
+    for wing in by_ordinal(registrations) { if registered(wings, wing, links, .Some(ours))? is .Some(found) { enter(mut areas, found.2, found.0, wings[found.0]) } }
+    areas.sort_by_key { held => held.area }
+    areas
+}

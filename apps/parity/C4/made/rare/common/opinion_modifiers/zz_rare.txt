@@ -1,0 +1,1 @@
+opinion_modifiers = { zz_low = { value = -9000 min_trust = -5 } zz_high = { value = 9000 max_trust = 5 trade = yes } zz_target = { value = 3 target = yes } zz_no_target = { target = no value = 0x10 }  }

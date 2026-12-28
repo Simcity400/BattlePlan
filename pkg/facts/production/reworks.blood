@@ -1,0 +1,139 @@
+/// Whether a type of equipment can be converted or refitted into another. The game's files often say it by themselves. Where they do not, it
+/// follows from the designs of the recording: whether one of the type was made out of another, by the same country or on the same hull.
+namespace facts.production
+
+/// The designs of a type, as far as it matters here: designs that are alike stand here once.
+@derive(Copy, Eq, Ord)
+struct Lineage { archetype: u32, equipment: u32, parent: Tri, shared_hull: Tri, domestic: Tri }
+/// Nobody knows, no, yes: in this order they come in the Rust app, and the last reason it meets is the one it tells.
+@derive(Copy, Eq, Ord)
+enum Tri { Unknown, No, Yes }
+priv fn Tri.of(answer: Option<bool>) -> Tri { if answer is .Some(yes) { if yes { .Yes } else { .No } } else { .Unknown } }
+priv fn Tri.told(tri: Tri) -> Option<bool> { match tri { .Unknown => .None, .No => .Some(false), .Yes => .Some(true) } }
+
+/// It rests on `VariantDefinitions` and `LexicalTokens` alone and costs a pass over all designs, some 300 us late in a campaign. A desk
+/// that keeps it (F3, `DeskPart.Reworks`) works it out only when a design was made.
+pub struct ReworkTargets {
+    /// By type, then as `Lineage` orders them.
+    designs: Vec<Lineage>
+    /// Some design is of a type whose word was not recorded, so it may belong to any type.
+    has_unknown: bool
+}
+pub const REWORK_READS: [facts.kit.Field; 6] = [ARCHETYPE, DESIGN_TOKEN, DESIGN_FLAGS, REWORK_ORIGIN, DESIGN_RECORD, facts.shared.LITERAL]
+priv const REWORK_ORIGIN: facts.kit.Field = facts.kit.VARIANT_DEFINITIONS.field("origin_link")
+
+/// `parent`: nothing where it was not recorded, otherwise the design it was made from, 0 for none.
+@derive(Copy)
+priv struct Hull { variant: u64, parent: Option<u64>, naval: Tri }
+
+pub fn ReworkTargets.at(tables: facts.kit.Tables) -> ReworkTargets {
+    let targets = ReworkTargets { designs: [], has_unknown: false }
+    let definitions: view facts.kit.TableAt = tables.at(facts.kit.VARIANT_DEFINITIONS)
+    if !definitions.complete() { return targets }
+    let rows = definitions.rows()
+    // By the number of the design, as the table has them.
+    let hulls: Vec<Hull> = Vec.with_capacity(rows.len())
+    for row in rows {
+        let flags = definitions.number(DESIGN_FLAGS, row)
+        let naval: Option<bool> = if flags is .Some(own) { .Some(record.tables.domains.economy.EquipmentDomain.of(own.to_u64()) == .Naval) } else { .None }
+        hulls.push(Hull { variant: definitions.key(row).low, parent: parent_of(definitions, row), naval: Tri.of(naval) })
+    }
+    let (roots, shared, uncertain) = roots_of(hulls)
+    for at in 0..rows.len() {
+        let row = rows[at]
+        let hull = hulls[at]
+        let relative: Tri = if roots[at] == NO_ROOT { .Unknown } else {
+            let is_shared = shared[roots[at].to_u64()] > 1
+            if is_shared || !uncertain { Tri.of(.Some(is_shared)) } else { .Unknown }
+        }
+        let origin = definitions.number(REWORK_ORIGIN, row)
+        targets.designs.push(Lineage {
+            archetype: (definitions.number(ARCHETYPE, row) ?? 0).to_u32(), equipment: (definitions.number(DESIGN_TOKEN, row) ?? 0).to_u32()
+            parent: if hull.parent is .Some(parent) { Tri.of(.Some(parent != 0)) } else { .Unknown }, shared_hull: relative
+            domestic: if origin is .Some(link) { Tri.of(.Some(link.to_i32() <= 0)) } else { .Unknown }
+        })
+    }
+    targets.designs.sort()
+    targets.designs.dedup()
+    let last: Option<u32> = .None
+    for one in targets.designs {
+        if last == .Some(one.archetype) { continue }
+        last = .Some(one.archetype)
+        if !(facts.shared.spelling(tables, one.archetype) is .Ok(.Some(_))) { targets.has_unknown = true }
+    }
+    targets
+}
+/// The design that a design was made from, 0 for none. It is the first thing in the design's record, so no more of it is read.
+priv fn parent_of(definitions: facts.kit.TableAt, row: u32) -> Option<u64> {
+    let bytes = definitions.bytes(DESIGN_RECORD, row)?
+    let at: u64 = 0
+    let .Ok(held) = try record.rows.take_mask(bytes, mut at, 27) else { return .None }
+    let read: Result<Option<u64>, record.Invalid> = try record.rows.take_field(held, 0, bytes, mut at)
+    let .Ok(parent) = read else { return .None }
+    .Some(parent ?? 0)
+}
+priv const NO_ROOT: u32 = std.u32.MAX
+priv const NOT_YET: u32 = std.u32.MAX - 1
+/// By design: the place of the one that its line of parents begins with, or `NO_ROOT` where that is not known, also because the line goes
+/// round. By place: how many ships begin with it. And whether anything about a ship was not known.
+priv fn roots_of(hulls: [Hull]) -> (Vec<u32>, Vec<u32>, bool) {
+    let roots: Vec<u32> = [NOT_YET for _ in hulls]
+    let shared: Vec<u32> = [0u32 for _ in hulls]
+    let uncertain = false
+    for at in 0..hulls.len() {
+        if hulls[at].naval == .No { continue }
+        let path: Vec<u32> = []
+        let (next, root) = (at.to_u32(), NOT_YET)
+        while root == NOT_YET {
+            if roots[next.to_u64()] != NOT_YET { root = roots[next.to_u64()]; break }
+            if path.contains(next) { root = NO_ROOT; break }
+            path.push(next)
+            if hulls[next.to_u64()].parent is .Some(parent) {
+                if parent == 0 { root = next } else {
+                    let place = hulls.partition_point({ hull => hull.variant < parent })
+                    if place < hulls.len() && hulls[place].variant == parent { next = place.to_u32() } else { root = NO_ROOT }
+                }
+            } else { root = NO_ROOT }
+        }
+        for one in path { roots[one.to_u64()] = root }
+        if root == NO_ROOT || hulls[at].naval == .Unknown { uncertain = true }
+        if root != NO_ROOT && hulls[at].naval == .Yes { shared[root.to_u64()] += 1 }
+    }
+    // Designs that are no ships were not looked at, unless one stands in a ship's line.
+    for root in mut roots { if root == NOT_YET { root = NO_ROOT } }
+    (roots, shared, uncertain)
+}
+
+/// 1 or 0 for a type by the number of its word, or why it is not known. Nothing for a type that the recording does not spell.
+fn can_be_reworked(tables: facts.kit.Tables, token: u32, mut targets: Vec<ReworkTargets>) -> facts.kit.Figure needs { facts.kit.Content } {
+    let .Ok(kind) = facts.shared.spelled(tables, token) else { return .Nothing }
+    word_can_be_reworked(tables, kind, token, mut targets)
+}
+/// The same for a word that is known. `targets`: a list that is empty until somebody needs them.
+fn word_can_be_reworked(tables: facts.kit.Tables, kind: str, token: u32, mut targets: Vec<ReworkTargets>) -> facts.kit.Figure needs { facts.kit.Content } {
+    match facts.kit.Content.equipment_reworkable(kind, .Archetype) {
+        .Err(why) => return facts.kit.Figure.missing(why)
+        .Ok(.Some(yes)) => return .Known(if yes { 1 } else { 0 })
+        .Ok(.None) => ()
+    }
+    if targets.is_empty() { targets.push(ReworkTargets.at(tables)) }
+    let unknown = "The recording lacks the design lineage for equipment type $kind"
+    let first = targets[0].designs.view_of().partition_point({ one => one.archetype < token })
+    if first == targets[0].designs.len() || targets[0].designs[first].archetype != token { return facts.kit.Figure.missing(unknown) }
+    let lacking: Option<str> = .None
+    let at = first
+    while at < targets[0].designs.len() && targets[0].designs[at].archetype == token {
+        let one = targets[0].designs[at]
+        at += 1
+        let .Ok(.Some(own)) = facts.shared.spelling(tables, one.equipment) else { lacking = .Some(unknown.clone()); continue }
+        let target = game.values.equipment.ReworkTarget.Design { parent: one.parent.told(), shared_ship_root: one.shared_hull.told(), domestic: one.domestic.told() }
+        let told: Result<Option<bool>, str> = facts.kit.Content.equipment_reworkable(own, target)
+        match told {
+            .Ok(.Some(yes)) => if yes { return .Known(1) }
+            .Ok(.None) => lacking = .Some(unknown.clone())
+            .Err(why) => lacking = .Some(why.clone())
+        }
+    }
+    if targets[0].has_unknown { lacking = .Some(unknown.clone()) }
+    if lacking is .Some(why) { facts.kit.Figure.missing(why) } else { .Known(0) }
+}

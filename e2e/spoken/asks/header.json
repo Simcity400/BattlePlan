@@ -1,0 +1,12 @@
+{
+ "about": "When Tab reaches a widget the reading says the selected countries, including a limit like Top 10",
+ "from": [],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"fixture": "tall"}},
+  {"play": [{"opened": "$(campaign)"}, {"key": "Tab"}, 10],
+   "so": [
+    "focused(it).label == 'Army Size · Lines'",
+    "[p['value'] for p in it.accessibility if p.role == 'Label' and 'data through' in (p['value'] or '')] == ['Fielded Manpower · Top 10 · Live · data through Hour 47']"]}
+ ]
+}

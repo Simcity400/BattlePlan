@@ -1,0 +1,412 @@
+/// The battle window in the simulator's page: which hour is wanted, which one is shown, the pointer over it, and how it comes on the card (Rust: `Theatre` in shell/stage.rs).
+///
+/// The page plays the battle: it moves the hour of the simulator's state (`SimulatorEvent.Hour`). This only follows it, one hour at a time. An hour that is passed over while another one is on its
+/// way is never made, and the last window stays until the next one is whole.
+namespace map.windows.simulated
+
+/// What the page shows now.
+@derive(Copy)
+pub struct Play {
+    /// `setup.name`
+    pub name: view str
+    /// `report.hours.len()`
+    pub hours: u64
+    /// The hour in the simulator's view. None is the first; one behind the last counts as the last.
+    pub hour: Option<u64>
+    /// `simulator.editions().report`
+    pub report: u64
+    /// Another number for other files of the game or another recording: portraits and flags can be others then.
+    pub art: u64
+}
+/// A window that is wanted. The job gets it and hands it back with what it made.
+@derive(Eq)
+pub struct Scene { pub title: str, pub hour: u64, pub report: u64, pub art: u64 }
+
+/// Where the page has left room for the window. All in pixels of the screen.
+@derive(Copy, Eq)
+pub struct StagePlace {
+    pub corner: [f32; 2]
+    /// The height follows from `OnStage.size`.
+    pub width: f32
+    /// The part that can be seen: left, top, width, height. Without any, nothing is drawn, the tooltip neither.
+    pub seen: [u32; 4]
+    /// None: it is somewhere else, or something lies over the window there.
+    pub pointer: Option<[f32; 2]>
+    /// A button was pressed on the window and is still held.
+    pub is_down: bool
+}
+
+/// What stands in the page now (Rust: app-base `Stage`).
+@derive(Copy)
+pub enum Stage {
+    /// No window yet: the page turns its wheel.
+    Setting
+    /// Why there is none, in words for a person.
+    Failed(view str)
+    Shown(OnStage)
+}
+@derive(Copy)
+pub struct OnStage {
+    /// In pixels of the interface. The page scales it into its room, up to its own size.
+    pub size: [f32; 2]
+    /// Its rows, a line each, for a screen reader.
+    pub said: view str
+    /// The words of the tooltip that is shown.
+    pub tip: Option<view str>
+}
+
+pub linear struct Theatre {
+    pub window: BattleWindow
+    pointing: map.windows.host.Pointing
+    panel: map.windows.host.Panel
+    tip_panel: map.windows.host.Panel
+    pages: Pages
+    /// Of the page at the last `point`, with the size of the screen.
+    place: Option<StagePlace>
+    screen: [u32; 2]
+    /// Why the tooltip that `pointing` has can't be drawn. Empty: it can.
+    tip_fault: str
+}
+/// All of a theatre that is not on the card: what is asked for, what came, and what the page is told of it.
+struct Pages {
+    /// One, or none.
+    asked: Vec<Scene>
+    on_stage: Vec<Scene>
+    shown: Vec<Shown>
+    /// It has to be written into the window, which has the pictures and the scale of `written` at best.
+    is_due: bool
+    written: (u64, f32)
+    /// The window lacks pictures, which were not taken yet, or are on their way.
+    waits: bool
+    has_wanted: bool
+    /// The window's last composition is what the page shows.
+    is_on: bool
+    /// Why there is no window. Empty: nothing went wrong.
+    failed: str
+    said: str
+    /// The words of the tooltip: with their marks, by which another one is known, and without. None is there unless `has_tip`.
+    has_tip: bool
+    marked: str
+    tip: str
+    /// The pointer is on the button that orders the user's side out, and the button is not dead.
+    is_on_order: bool
+    version: u64
+}
+fn Pages.new() -> Pages {
+    Pages { asked: [], on_stage: [], shown: [], is_due: false, written: (0, 0.0), waits: false, has_wanted: false, is_on: false, failed: "", said: "", has_tip: false, marked: "", tip: "", is_on_order: false, version: 0 }
+}
+
+/// Makes the pipelines, so with the host and beside the pictures. `format` is that of the picture it is drawn into.
+pub fn Theatre.open(card: wgpu.Card, passes: shade.Passes, art: map.gui.sprites.Art, format: wgpu.TextureFormat) -> Theatre needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
+    let panel = map.windows.host.Panel.open(card, passes, art, format)?
+    errdefer panel.close()
+    let tip_panel = map.windows.host.Panel.open(card, passes, art, format)?
+    Theatre { window: BattleWindow.new(), pointing: map.windows.host.Pointing.new(), panel, tip_panel, pages: Pages.new(), place: .None, screen: [0, 0], tip_fault: "" }
+}
+pub fn Theatre.close(move theatre: Theatre) needs { wgpu.Gpu } {
+    let Theatre { panel, tip_panel, .. } = move theatre
+    panel.close()
+    tip_panel.close()
+}
+
+// Which hour. Whoever runs the jobs (NS12).
+
+/// Whether a window has to be made now, and which. In each picture while the battle's tab is open and there is a report. None while one is on its way, for the one that is shown, and for a report
+/// without hours.
+///
+///     if theatre.ask(Play { name: setup.name, hours: report.hours.len(), hour: view_.hour, report: editions.report, art }) is .Some(scene) { begin(scene) }
+///
+/// Four comparisons and one of the name, no memory. A `Scene` is made only for a new window.
+pub fn Theatre.ask(mut theatre: Theatre, play: Play) -> Option<Scene> { theatre.pages.ask(play) }
+fn Pages.ask(mut pages: Pages, play: Play) -> Option<Scene> {
+    if pages.asked.len() > 0 || play.hours == 0 { return .None }
+    let hour = std.num.min(play.hour ?? 0, play.hours - 1)
+    if pages.on_stage.len() > 0 && pages.on_stage[0].is_of(play, hour) { return .None }
+    let scene = Scene { title: title_or_unnamed(play.name.to_owned()), hour, report: play.report, art: play.art }
+    pages.asked.push(scene.clone())
+    .Some(scene)
+}
+priv fn Scene.is_of(scene: Scene, play: Play, hour: u64) -> bool {
+    if scene.hour != hour || scene.report != play.report || scene.art != play.art { return false }
+    if play.name.is_empty() { scene.title == UNNAMED } else { scene.title == play.name }
+}
+/// What became of it: `try room.stage(..)`, or `.Err(.Failed(why))` when the room could not be read or the job broke off. Between two pictures, behind `Pictures.arrive`. False: nobody waits for this
+/// one any more. Some ns.
+pub fn Theatre.arrive(mut theatre: Theatre, scene: Scene, move made: Result<Shown, map.windows.host.Unshown>) -> bool { theatre.pages.arrive(scene, made) }
+fn Pages.arrive(mut pages: Pages, scene: Scene, move made: Result<Shown, map.windows.host.Unshown>) -> bool {
+    if pages.asked.is_empty() || pages.asked[0] != scene { return false }
+    pages.asked.clear()
+    pages.on_stage = [scene.clone()]
+    pages.shown.clear()
+    match move made {
+        .Ok(shown) => {
+            pages.shown.push(shown)
+            pages.is_due = true
+            if !pages.failed.is_empty() {
+                pages.failed = ""
+                pages.version += 1
+            }
+        }
+        .Err(why) => {
+            pages.is_due = false
+            pages.fail(why.why())
+        }
+    }
+    true
+}
+/// The window goes, and the page says why.
+fn Pages.fail(mut pages: Pages, why: str) {
+    pages.failed = if why.is_empty() { "The battle window can't be shown." } else { why.clone() }
+    pages.is_on = false
+    pages.waits = false
+    pages.is_on_order = false
+    pages.version += 1
+}
+/// Another page is open: the window goes, and what is on its way is no longer wanted. Call it in each picture there; it costs nothing once it is empty.
+pub fn Theatre.leave(mut theatre: Theatre) {
+    theatre.rest()
+    if theatre.pages.asked.is_empty() && theatre.pages.on_stage.is_empty() { return }
+    let version = theatre.pages.version + 1
+    theatre.pages = Pages { version, ..Pages.new() }
+}
+/// The pointer is nowhere on the window.
+priv fn Theatre.rest(mut theatre: Theatre) {
+    if theatre.place is .None { return }
+    theatre.place = .None
+    theatre.pointing = map.windows.host.Pointing.new()
+    theatre.panel.light(.None)
+    theatre.pages.is_on_order = false
+    let _ = theatre.pages.take_tip(.None)
+}
+
+// In each picture
+
+/// Writes what has come into the window: a new hour, another scale, pictures that were missing. True: the window is another one. `scale` is the number of pixels for a point of the page, and `given`
+/// is made with the same one; how large the window is drawn is said by `StagePlace.width` alone.
+///
+///     let art = host.window_art(pictures.flags(), scale)
+///     let given = host.given(texts, art)
+///     if theatre.turn(given, pictures, scale) { asks for a picture }
+///     if theatre.take_wanted() is .Some(wanted) { a job: host.read(host_given, card, wanted), then host.arrive between two pictures }
+///
+/// Nothing new: some ns, no memory. A new hour: budget 0.15 ms, see `BattleWindow.show`. A window that can't be shown becomes `Stage.Failed`.
+pub fn Theatre.turn(mut theatre: Theatre, given: map.gui.files.Given<map.gui.sprites.WindowArt>, pictures: Pictures, scale: f32) -> bool needs { sys.maths.C, sys.maths.C64 } {
+    let now = (given.pictures.art.version, scale)
+    if theatre.pages.shown.is_empty() || !theatre.pages.is_due && theatre.pages.written == now { return false }
+    theatre.pages.is_due = false
+    theatre.pages.written = now
+    let done = try theatre.window.show(given, theatre.pages.shown[0], pictures, map.windows.host.WindowView { scale })
+    match move done {
+        .Ok(.Waits) => {
+            theatre.pages.waits = true
+            theatre.pages.has_wanted = true
+            false
+        }
+        .Ok(how) => {
+            let is_new = how == .New || !theatre.pages.is_on
+            theatre.panel.show(theatre.window.form)
+            if theatre.window.form.composition() is .Some(own) { theatre.pages.take_window(own.texts, is_new) }
+            is_new
+        }
+        .Err(why) => {
+            theatre.pages.fail(why.why())
+            true
+        }
+    }
+}
+/// A whole window stands there. `texts` are its rows.
+fn Pages.take_window(mut pages: Pages, texts: Vec<map.windows.host.Said>, is_new: bool) {
+    pages.waits = false
+    pages.has_wanted = false
+    pages.is_on = true
+    pages.failed = ""
+    if !is_new { return }
+    pages.said.clear()
+    let count: u64 = 0
+    for own in texts {
+        if own.value is .Ok(words) {
+            if count > 0 { pages.said.push("\n") }
+            pages.said.push(words)
+            count += 1
+        }
+    }
+    // The next `point` says whether the pointer is on the button of this window.
+    pages.is_on_order = false
+    pages.version += 1
+}
+/// Pictures and letters that the last `turn` lacked, once. The window before stays until they are there; nobody has to call for another `turn`, it sees that the art has changed.
+pub fn Theatre.take_wanted(mut theatre: Theatre) -> Option<map.gui.sprites.Wanted> {
+    if !theatre.pages.has_wanted { return .None }
+    theatre.pages.has_wanted = false
+    .Some(theatre.window.form.take_wanted())
+}
+
+/// Where the window lies: its corner in whole pixels, and how many pixels one of the interface has. None if it has no width.
+fn framed(place: StagePlace, size: [u32; 2]) -> Option<([i32; 2], f32)> {
+    let scale = place.width / std.num.max(size[0], 1).to_f32()
+    if !(scale > 0.0f32) { return .None }
+    .Some(([place.corner[0].round().to_i32(), place.corner[1].round().to_i32()], scale))
+}
+/// What the pointer does. True: the picture is another one. `place` is that of the last layout of the page, none while the page has no room for the window; `screen` is the size of the app's window
+/// in pixels, `now` nanoseconds of a clock that never goes back.
+///
+///     let is_moved = theatre.point(host, given, .Some(StagePlace { corner: [320.0, 96.0], width: 1100.0, seen: [320, 96, 1100, 700], pointer: .Some([500.0, 200.0]), is_down: false }), screen, now)
+///
+/// Budget: 1 us and no memory while nothing changes; a new tooltip 1 to 6 us.
+pub fn Theatre.point(mut theatre: Theatre, host: map.windows.host.Host, given: map.gui.files.Given<map.gui.sprites.WindowArt>, place: Option<StagePlace>, screen: [u32; 2], now: u64) -> bool needs { sys.maths.C } {
+    let had_tip = theatre.pages.has_tip
+    let frame: Option<([i32; 2], f32)> = .None
+    if theatre.pages.is_on && place is .Some(own) && theatre.window.form.composition() is .Some(shown) { frame = framed(own, shown.size) }
+    let (.Some(own), .Some((corner, scale))) = (place, frame) else {
+        theatre.rest()
+        return had_tip
+    }
+    theatre.place = place
+    theatre.screen = screen
+    let origin = [corner[0].to_f32() / scale, corner[1].to_f32() / scale]
+    let at: Option<[f32; 2]> = if own.pointer is .Some(pointer) { .Some([pointer[0] / scale - origin[0], pointer[1] / scale - origin[1]]) } else { .None }
+    let pointer = map.windows.host.PointerNow { at, is_down: own.is_down, origin, screen: [screen[0].to_f32() / scale, screen[1].to_f32() / scale], now }
+    let .Some(shown) = theatre.window.form.composition() else { return had_tip }
+    let is_moved = theatre.pointing.step(host, given, shown, pointer)
+    let light = theatre.pointing.light(now)
+    theatre.panel.light(light)
+    theatre.pages.is_on_order = if light is .Some(lit) { lit.which.to_u64() < shown.lights.len() && is_order(shown.lights[lit.which.to_u64()]) } else { false }
+    if !is_moved { return false }
+    let words: Option<view str> = if theatre.pointing.tip() is .Some(tip) { .Some(tip.text) } else if theatre.pointing.tip_refusal() is .Some(_) { .Some(theatre.pointing.tip_text) } else { .None }
+    let _ = theatre.pages.take_tip(words)
+    if theatre.pointing.tip() is .Some(tip) {
+        // One that can't be drawn is still told to whoever hears the page.
+        match move (try theatre.tip_panel.show_tip(tip, given)) { .Ok(_) => theatre.tip_fault.clear(), .Err(why) => { theatre.tip_fault = why.why() } }
+    }
+    true
+}
+/// Whether a path is that of the button that orders the user's side out.
+fn is_order(path: str) -> bool {
+    let name = "disengage"
+    path.ends_with(name) && (path.len() == name.len() || path.byte(path.len() - name.len() - 1) is '/' | '.')
+}
+/// The words of the tooltip that is shown now, with the game's marks in them. True if they are others.
+fn Pages.take_tip(mut pages: Pages, words: Option<view str>) -> bool {
+    match words {
+        .Some(own) => {
+            if pages.has_tip && pages.marked == own { return false }
+            pages.has_tip = true
+            pages.marked = own.to_owned()
+            pages.tip = map.gui.sprites.strip_markup(pages.marked)
+        }
+        .None => {
+            if !pages.has_tip { return false }
+            pages.has_tip = false
+            pages.marked.clear()
+            pages.tip.clear()
+        }
+    }
+    pages.version += 1
+    true
+}
+
+/// What the page (NS11) puts into its layout and tells a screen reader. Views, nothing is copied: some ns.
+///
+///     match theatre.stage() { .Setting => wheel(mut m), .Failed(why) => m.status(..), .Shown(own) => m.hit(STAGE, .., own.size, own.said, own.tip) }
+pub fn Theatre.stage(theatre: Theatre) -> Stage from { theatre } {
+    let own: view Pages = theatre.pages
+    if !own.failed.is_empty() { return .Failed(own.failed) }
+    if !own.is_on { return .Setting }
+    let .Some(shown) = theatre.window.form.composition() else { return .Setting }
+    .Shown(OnStage { size: [shown.size[0].to_f32(), shown.size[1].to_f32()], said: own.said, tip: if own.has_tip { .Some(own.tip) } else { .None } })
+}
+/// Another number whenever `stage` answers something else, for the page's stamp.
+pub fn Theatre.version(theatre: Theatre) -> u64 { theatre.pages.version }
+/// Whether a click now orders the user's side out: the pointer is on the button and the button is not dead. The page asks it when it hears the click, and then changes the setup itself.
+pub fn Theatre.disengages(theatre: Theatre) -> bool { theatre.pages.is_on_order }
+/// Why the tooltip that should be there is not drawn, for the log. None in nearly every picture.
+pub fn Theatre.tip_refusal(theatre: Theatre) -> Option<str> {
+    if theatre.pointing.tip_refusal() is .Some((_, why)) { return .Some(why) }
+    if theatre.pointing.tip() is .Some(_) && !theatre.tip_fault.is_empty() { .Some(theatre.tip_fault.clone()) } else { .None }
+}
+/// Nanoseconds until something changes by itself: a tooltip that comes or goes, a button that still glows.
+pub fn Theatre.next_change(theatre: Theatre, now: u64) -> Option<u64> { theatre.pointing.next_change(now) }
+/// What a script or an agent still has to wait for, in the words that the app uses: `the battle window is still being drawn`, `the game’s own delay before a tooltip`.
+pub fn Theatre.awaits(theatre: Theatre) -> Vec<str> {
+    let out: Vec<str> = []
+    if theatre.pages.is_drawing() { out.push("the battle window is still being drawn") }
+    if theatre.pointing.waits() { out.push("the game’s own delay before a tooltip") }
+    out
+}
+fn Pages.is_drawing(pages: Pages) -> bool { pages.asked.len() > 0 || pages.is_due || pages.waits }
+
+// On the card, as `map.windows.host.Panel`. The window lies in the page, below the popups; its tooltip above everything.
+
+/// After `Host.arrive`: pipelines for what came. Otherwise nothing.
+pub fn Theatre.follow(mut theatre: Theatre, card: wgpu.Card, passes: shade.Passes, art: map.gui.sprites.Art) needs { wgpu.Gpu, sys.maths.C } {
+    theatre.panel.follow(card, passes, art)
+    theatre.tip_panel.follow(card, passes, art)
+}
+/// Where the window is drawn, in the picture of a size. None while there is none, and where nothing of it can be seen.
+priv fn Theatre.placed(theatre: Theatre, target: [u32; 2]) -> Option<(map.gui.sprites.Placed, f32)> {
+    if !theatre.pages.is_on { return .None }
+    let place = theatre.place?
+    let shown = theatre.window.form.composition()?
+    let (origin, scale) = framed(place, shown.size)?
+    let clip = seen_in(place.seen, target)?
+    .Some((map.gui.sprites.Placed { origin, size: theatre.panel.pixels(), clip, target }, scale))
+}
+/// The part of a rectangle that lies in the picture: left, top, width, height.
+fn seen_in(seen: [u32; 4], target: [u32; 2]) -> Option<[u32; 4]> {
+    let (right, bottom) = (std.num.min(seen[0].saturating_add(seen[2]), target[0]), std.num.min(seen[1].saturating_add(seen[3]), target[1]))
+    if right > seen[0] && bottom > seen[1] { .Some([seen[0], seen[1], right - seen[0], bottom - seen[1]]) } else { .None }
+}
+/// Works out what the card needs for the place of the last `point`. The same window again 5 us; a new one 1,800 cycles a sprite, some 0.1 ms. What can't be drawn as the game draws it becomes
+/// `Stage.Failed`.
+pub fn Theatre.fill(mut theatre: Theatre, card: wgpu.Card, passes: shade.Passes, given: map.gui.files.Given<map.gui.sprites.WindowArt>) needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
+    let .Some((_, scale)) = theatre.placed(theatre.screen) else { return }
+    let filled = fill_panel(mut theatre.panel, card, passes, given, scale)?
+    if filled is .Err(why) {
+        theatre.pages.fail(why.why())
+        return
+    }
+    if !theatre.draws_tip() { return }
+    let tip_filled = fill_panel(mut theatre.tip_panel, card, passes, given, scale)?
+    if tip_filled is .Err(why) { theatre.tip_fault = why.why() }
+}
+/// Whether there is a tooltip that can be drawn.
+priv fn Theatre.draws_tip(theatre: Theatre) -> bool { theatre.pages.is_on && theatre.tip_fault.is_empty() && theatre.pointing.tip() is .Some(_) }
+/// Whether the panel can be drawn; only a lost card is a failure of the picture.
+priv fn fill_panel(mut panel: map.windows.host.Panel, card: wgpu.Card, passes: shade.Passes, given: map.gui.files.Given<map.gui.sprites.WindowArt>, scale: f32) -> Result<(), map.windows.host.Unshown> needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
+    panel.fill(card, passes, given, scale) catch {
+        map.windows.host.Unshown.Refused(why) => return .Err(.Refused(why))
+        map.windows.host.Unshown.Failed(why) => return .Err(.Failed(why))
+        _ => ?
+    }
+    .Ok(())
+}
+pub fn Theatre.is_sent(theatre: Theatre) -> bool { !theatre.pages.is_on || theatre.panel.is_sent() && (!theatre.draws_tip() || theatre.tip_panel.is_sent()) }
+/// At the head of the picture's commands, unless `is_sent`.
+pub fn Theatre.write(mut theatre: Theatre, card: wgpu.Card, mut ring: wgpu.Ring, mut pieces: Vec<wgpu.Piece>, mut encoder: wgpu.Encoder) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    if !theatre.pages.is_on { return }
+    theatre.panel.write(card, mut ring, mut pieces, mut encoder)?
+    if theatre.draws_tip() { theatre.tip_panel.write(card, mut ring, mut pieces, mut encoder)? }
+}
+/// Before the pass. Nothing in most pictures.
+pub fn Theatre.draw_ahead(theatre: Theatre, mut encoder: wgpu.Encoder) needs { wgpu.Gpu } {
+    if !theatre.pages.is_on { return }
+    theatre.panel.draw_ahead(mut encoder)
+    if theatre.draws_tip() { theatre.tip_panel.draw_ahead(mut encoder) }
+}
+/// The window, above the page and below its popups. It leaves the pass with the viewport of the whole picture, whose size is `target`.
+pub fn Theatre.paint(theatre: Theatre, mut pass: wgpu.RenderPass, target: [u32; 2]) needs { wgpu.Gpu } { if theatre.placed(target) is .Some((placed, _)) { theatre.panel.paint(mut pass, placed) } }
+/// Its tooltip, above everything else.
+pub fn Theatre.paint_tip(theatre: Theatre, mut pass: wgpu.RenderPass, target: [u32; 2]) needs { wgpu.Gpu } {
+    if !theatre.draws_tip() { return }
+    let .Some((placed, scale)) = theatre.placed(target) else { return }
+    let at = theatre.pointing.tip_at()
+    let origin = [tip_edge(at[0], placed.origin[0], scale), tip_edge(at[1], placed.origin[1], scale)]
+    theatre.tip_panel.paint(mut pass, map.gui.sprites.Placed { origin, size: theatre.tip_panel.pixels(), clip: [0, 0, target[0], target[1]], target })
+}
+/// Where the tooltip begins on the screen. `at` is counted from the window's corner, in pixels of the interface.
+fn tip_edge(at: f32, corner: i32, scale: f32) -> i32 { ((at + corner.to_f32() / scale) * scale).round().to_i32() }
+/// The commands of `write` were thrown away.
+pub fn Theatre.lost(mut theatre: Theatre) {
+    theatre.panel.lost()
+    theatre.tip_panel.lost()
+}

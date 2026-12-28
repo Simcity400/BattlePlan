@@ -1,0 +1,24 @@
+namespace record.journal
+
+test "a stretch of a file has the sum that its bytes have" {
+    provide { std.sys.MemFs } {
+        // Longer than what is read at once, and not a whole number of pages.
+        let bytes: Vec<u8> = Vec.from_fn(PIECE + 3 * PAGE + 77) { at => (at * at % 251 + (at >> 9)).to_u8() }
+        std.sys.Fs.write("/file", bytes)?
+        let file = std.sys.Fs.open("/file", .Read)?
+        defer std.sys.Fs.close_quiet(move file)
+        let start: u64 = 5
+        let sums = Sums.new(start)
+        let end = bytes.len()
+        let places: [u64; 12] = [start, start + 1, 700, start + PAGE - 1, start + PAGE, start + PAGE + 1, 2 * PAGE, PIECE, start + PIECE, start + PIECE + 1, end - 1, end]
+        for from in places { for to in places {
+            let told = sums.of(file, from, to)?
+            assert told == if to < from { .None } else { .Some(std.hash.crc32(bytes[from..to])) }
+        } }
+        assert sums.of(file, 700, end + 1)?.is_none() && sums.of(file, start - 1, 700)?.is_none() && sums.of(file, 700, end + 9 * PAGE)?.is_none()
+        let summed = std.bytes.Bytes.new()
+        summed.push_bytes(bytes[..100])
+        summed.push_u32_le(std.hash.crc32(bytes[..100]))
+        assert std.hash.crc32(summed.view_of()) == WITH_ITS_SUM
+    }
+}

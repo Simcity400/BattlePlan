@@ -1,0 +1,100 @@
+/// Tables that are short or seldom due: read whole behind the gate each time they are due (`read`), or kept as a picture of one piece and read when a byte of it is another (`keep`), and told once it is open.
+namespace collector.projects
+
+/// `T` is the row that a reader of `pkg/engine` gives, `R` that of the recording. Also for the folders below this one.
+struct Listed<T, R> {
+    picture: collector.raw.Picture
+    priv game: u64
+    priv roster: collector.economy.Roster
+    /// Counts the hours in which the table was read. With `keep` the rows that were told last are still right when it is what it was.
+    priv changes: u64
+    priv end: Result<(), engine.memory.Refused>
+    priv rows: Vec<T>
+    priv outcome: Option<engine.memory.Outcome>
+    priv held: collector.projection.Rows<R>
+}
+/// The name of the table, for its picture. One that isn't kept shows none.
+fn Listed.new<T, R>(name: str) -> Listed<T, R> { Listed { picture: collector.raw.Picture.new(name), game: 0, roster: collector.economy.Roster.nobody(), changes: 0, end: .Ok(()), rows: [], outcome: .None, held: collector.projection.Rows.new() } }
+fn Listed.forget<T, R>(mut listed: Listed<T, R>) {
+    listed.held.forget()
+    listed.picture.forget()
+    listed.outcome = .None
+}
+/// `walk` pushes all rows there are, or says why it can't. It isn't called in an hour in which the table isn't due.
+///
+///     arsenal.nukes.read(.Nukes, at, mut arsenal.withheld) { mut rows => try engine.events.Nuke.walk(at.game, mut rows) }
+fn Listed.read<T: std.Storable, R>(mut listed: Listed<T, R>, table: record.tables.Table, at: collector.projection.At, mut withheld: collector.memory.Withheld, walk: (mut Vec<T>) -> Result<(), engine.memory.Refused>) needs { exe.sites.Sites } {
+    listed.rows.clear()
+    listed.outcome = .None
+    if !table.should_walk(at.hour, at.is_forced) { return }
+    let rows: Vec<T> = std.mem.take(mut listed.rows)
+    let read = withheld.reading(table) { => walk(mut rows) }
+    listed.changes += 1
+    listed.outcome = .Some(if read is .Err(refused) { .Unavailable(refused.why.clone()) } else { .Rows(rows.len()) })
+    listed.rows = move rows
+}
+/// The same for a table that is a kept picture of one piece. `walk` is given its log and notes there all that the reader reads.
+///
+///     arsenal.nukes.keep(.Nukes, at, mut arsenal.withheld) { mut log, mut rows =>
+///         provide { engine.memory.Memory.Noting() } {
+///             let read = try engine.events.Nuke.walk(at.game, mut rows)
+///             keep_noted(mut log, collector.raw.Noted.taken())
+///             read
+///         }
+///     }
+fn Listed.keep<T: std.Storable, R>(mut listed: Listed<T, R>, table: record.tables.Table, at: collector.projection.At, mut withheld: collector.memory.Withheld, walk: (mut collector.raw.Log, mut Vec<T>) -> Result<(), engine.memory.Refused> from {}) needs { engine.memory.Game } {
+    listed.outcome = .None
+    if !table.should_walk(at.hour, at.is_forced) { return listed.picture.forget() }
+    if is_other(mut listed.roster, at.game) || listed.game != at.game { listed.picture.forget() }
+    listed.game = at.game
+    let rows: Vec<T> = std.mem.take(mut listed.rows)
+    let end = listed.end.clone()
+    let seen = withheld.reading(table) { => look_at_table(mut listed.picture, mut rows, mut end, { mut log, mut into => walk(mut log, mut into) }) }
+    if seen != .Same { listed.changes += 1 }
+    listed.outcome = .Some(if end is .Err(refused) { .Unavailable(refused.why.clone()) } else { .Rows(rows.len()) })
+    listed.end = move end
+    listed.rows = move rows
+}
+/// The one piece of such a picture.
+priv const TABLE: u64 = 1
+priv fn look_at_table<T: std.Storable>(mut picture: collector.raw.Picture, mut rows: Vec<T>, mut end: Result<(), engine.memory.Refused>, walk: (mut collector.raw.Log, mut Vec<T>) -> Result<(), engine.memory.Refused> from {}) -> collector.raw.Seen needs { engine.memory.Memory } {
+    picture.piece(TABLE) { mut log =>
+        rows.clear()
+        end = walk(mut log, mut rows)
+        if end.is_err() { log.fail_tables(1) }
+    }
+}
+fn Listed.tell<T, R: record.rows.Row + std.Eq + std.Clone + std.Storable>(mut listed: Listed<T, R>, table: record.tables.Table, at: collector.projection.At, stretch: collector.projection.Stretch, row: T -> R) -> collector.projection.Told<R> {
+    let ended = std.mem.replace(mut listed.outcome, .None)
+    let .Some(outcome) = ended else { return .NotRead }
+    tell_kept(mut listed.held, listed.changes, table, at, stretch, outcome, listed.rows, row)
+}
+
+/// Tells a table that was read whole in this hour. `row` makes one out of each that the reader gave. The same for tables that come out of a common walk.
+fn tell_each<T, R: record.rows.Row + std.Eq + std.Clone + std.Storable>(mut held: collector.projection.Rows<R>, table: record.tables.Table, at: collector.projection.At, stretch: collector.projection.Stretch, outcome: engine.memory.Outcome, source: [T], row: T -> R) -> collector.projection.Told<R> {
+    let moment = stretch.at(table, at.hour)
+    if outcome is .Unavailable(why) { return held.missed(table, moment, at.is_forced, why) }
+    let rows: Vec<R> = Vec.with_capacity(source.len())
+    for one in source { rows.push(row(one)) }
+    held.tell(moment, outcome, move rows)
+}
+/// The same for a table whose rows come out of kept pictures. `changes` counts the hours in which anything there was another, so with the same number the rows are those of the last time, and nobody makes them.
+fn tell_kept<T, R: record.rows.Row + std.Eq + std.Clone + std.Storable>(mut held: collector.projection.Rows<R>, changes: u64, table: record.tables.Table, at: collector.projection.At, stretch: collector.projection.Stretch, outcome: engine.memory.Outcome, source: [T], row: T -> R) -> collector.projection.Told<R> {
+    if outcome is .Rows(_) { if held.carried(stretch.at(table, at.hour), [changes]) is .Some(on) { return .Same { on } } }
+    let told = tell_each(mut held, table, at, stretch, outcome, source, row)
+    held.vouch([changes])
+    told
+}
+/// Whether the countries are others than in the hour before. The pieces of this unit's pictures are read with what the capture knows of them (`engine.memory.Known`), so that not each reads and checks them again, and that stands in no log. So all pieces rest on it, and are forgotten when this says yes. Once an
+/// hour, before the first piece. Where the capture knows nobody, the readers look for themselves, and then it is in their logs.
+fn is_other(mut roster: collector.economy.Roster, game: u64) -> bool needs { engine.memory.Known } {
+    let goes_on = roster.goes_on(game)
+    !goes_on && engine.memory.Known.countries(game).is_some()
+}
+/// All countries, in the order of their slots.
+fn list_countries(game: u64) -> Vec<engine.memory.Country> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(game)?
+    let listed: Vec<engine.memory.Country> = []
+    for slot in 1..countries.count() { if countries.at(slot)? is .Some(country) { listed.push(country) } }
+    listed
+}

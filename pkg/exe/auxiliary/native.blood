@@ -1,0 +1,162 @@
+/// The same tables of the native Linux game. Its code is read at known places of 1.20.2.0, each no longer than what it has to show.
+namespace exe.auxiliary
+
+priv const NATIVE_CATEGORIES: (u32, u32) = (0xc80b30, 0xc80d80)
+/// The number of the word for no category, inside of an instruction.
+priv const NATIVE_NO_CATEGORY: u32 = 0xc80e16
+priv const NATIVE_FAMILIES: (u32, u32) = (0x2798349, 0x2798534)
+priv const NATIVE_DESIGNERS: (u32, u32) = (0xc830a0, 0xc830fc)
+priv const NATIVE_EQUIPMENT_MISSIONS: (u32, u32) = (0x880c70, 0x880db0)
+priv const NATIVE_STATS: (u32, u32) = (0x143ca80, 0x143cfe0)
+priv const NATIVE_STAT_LABELS: (u32, u32) = (0x143c56b, 0x143c572)
+priv const NATIVE_STAT_POLARITY: (u32, u32) = (0x143c2e6, 0x143c2ed)
+priv const NATIVE_STRATEGIES: (u32, u32) = (0x854a50, 0x855483)
+priv const NATIVE_MISSIONS: (u32, u32) = (0xe5f260, 0xe5f30a)
+priv const NATIVE_EXECUTIONS: (u32, u32) = (0x22eb390, 0x22eb3e8)
+priv const NATIVE_ORDERS: (u32, u32) = (0x84be46, 0x84be56)
+priv const NATIVE_SELECTORS: (u32, u32) = (0xb5c0b9, 0xb5c161)
+
+pub fn Tables.decode_native(program: exe.program.Program, keywords: exe.keywords.KeywordTables, layout: exe.linux.Layout) -> Tables {
+    let categories = try native_categories(program, keywords, layout)
+    Tables {
+        equipment_categories: category_rows(categories)
+        category_names: category_names(categories)
+        stat_metadata: exe.Part.decoded(STATS, try native_stats(program, keywords, layout))
+        ai_strategy_types: exe.Part.decoded(AI_STRATEGY_TYPES, try native_strategies(program, keywords, layout))
+        missions: exe.Part.decoded(AI_MISSIONS, try native_missions(program, keywords, layout))
+        equipment_missions: exe.Part.decoded(EQUIPMENT_MISSIONS, try native_equipment_missions(program, keywords, layout))
+        execution_types: exe.Part.decoded(AI_EXECUTION_TYPES, try native_executions(program, layout.span(NATIVE_EXECUTIONS.0, NATIVE_EXECUTIONS.1), keywords))
+        order_types: exe.Part.decoded(AI_ORDER_TYPES, try native_orders(program, layout.span(NATIVE_ORDERS.0, NATIVE_ORDERS.1), keywords))
+        selectors: exe.Part.decoded(AI_SELECTORS, try native_selectors(program, layout.span(NATIVE_SELECTORS.0, NATIVE_SELECTORS.1), keywords))
+        rules: exe.Part.decoded(RULES, try native_rules(program, keywords, layout))
+        air_graph_channels: exe.Part.decoded(AIR_GRAPH_CHANNELS, try native_channels(program, layout))
+        air_graph_colors: exe.Part.decoded(AIR_GRAPH_COLORS, try native_colors(program, layout))
+        air_graph_scale: exe.Part.decoded(AIR_GRAPH_SCALE, try native_scale(program, layout))
+        air_detection_override_prefix: exe.Part.decoded(AIR_DETECTION_PREFIX, try native_prefix(program, layout.span(NATIVE_PREFIX.0, NATIVE_PREFIX.1)))
+        category_families: exe.Part.decoded(CATEGORY_FAMILIES, try native_families(program, keywords, layout))
+    }
+}
+
+priv fn code_between(program: exe.program.Program, bounds: (u32, u32)) -> Vec<x86.Instruction> fails { exe.Invalid } { program.instructions(bounds.0, bounds.1)? }
+priv fn behind(rva: u32, by: u64) -> u32 fails { exe.Invalid } {
+    if rva.to_u64() + by > std.u32.MAX.to_u64() { fail invalid("a native table leaves the program") }
+    rva + by.to_u32()
+}
+/// Where the data lies that the one instruction here loads.
+priv fn loaded_from(program: exe.program.Program, bounds: (u32, u32), mnemonic: x86.Mnemonic) -> u32 fails { exe.Invalid } {
+    let code = code_between(program, bounds)?
+    if code.len() != 1 { fail invalid("the native game loads this table in another way") }
+    data_of(code[0], mnemonic)?
+}
+priv fn data_of(i: x86.Instruction, mnemonic: x86.Mnemonic) -> u32 fails { exe.Invalid } {
+    if i.mnemonic() != mnemonic || !i.is_ip_rel_memory_operand() { fail invalid("the native game loads this table in another way") }
+    i.ip_rel_memory_address().to_u32()
+}
+/// Where the code goes on if the comparison in front of this jump was equal.
+priv fn if_equal(jump: x86.Instruction) -> Option<u64> {
+    if jump.mnemonic() == .Je { .Some(jump.near_branch_target()) } else if jump.mnemonic() == .Jne { .Some(jump.next_ip()) } else { .None }
+}
+
+priv fn native_categories(program: exe.program.Program, keywords: exe.keywords.KeywordTables, layout: exe.linux.Layout) -> Categories fails { exe.Invalid } {
+    let dispatch = native_dispatch(program, layout.span(NATIVE_CATEGORIES.0, NATIVE_CATEGORIES.1))?
+    let nothing = program.u32_at(layout.address(NATIVE_NO_CATEGORY))?
+    categories_from(program, mut dispatch, .EDI, keywords, .Some(nothing))?
+}
+
+priv fn native_families(program: exe.program.Program, keywords: exe.keywords.KeywordTables, layout: exe.linux.Layout) -> CategoryFamilies fails { exe.Invalid } {
+    let cases = native_family_cases(code_between(program, layout.span(NATIVE_FAMILIES.0, NATIVE_FAMILIES.1))?)?
+    let designers: Vec<u64> = []
+    for i in code_between(program, layout.span(NATIVE_DESIGNERS.0, NATIVE_DESIGNERS.1))? {
+        if i.code() == x86.Code.MOV_R64_IMM64 { designers.push(i.immediate64()) }
+        // The second mask is made of the first, which RBX still holds.
+        else if i.mnemonic() == .Lea && i.op0_register().size() == 8 && i.memory_base() == .RBX { designers.push(i.memory_displacement64()) }
+    }
+    checked_families(cases, designers, keywords)?
+}
+/// Every word that is compared with, and the mask that is loaded if it is that one.
+priv fn native_family_cases(code: [x86.Instruction]) -> Vec<(u32, u64)> fails { exe.Invalid } {
+    let cases: Vec<(u32, u64)> = []
+    for at in 1..code.len() {
+        let compared = code[at - 1]
+        if compared.mnemonic() != .Cmp || compared.op0_register() != .EAX { continue }
+        let .Some(address) = if_equal(code[at]) else { continue }
+        let .Some(load) = index_of(code, address) else { continue }
+        if code[load].code() == x86.Code.MOV_R64_IMM64 { cases.push((number_of(compared, 1)?.to_u32(), code[load].immediate64())) }
+    }
+    cases
+}
+
+priv fn native_stats(program: exe.program.Program, keywords: exe.keywords.KeywordTables, layout: exe.linux.Layout) -> Vec<(str, str, bool)> fails { exe.Invalid } {
+    let dispatch = native_dispatch(program, layout.span(NATIVE_STATS.0, NATIVE_STATS.1))?
+    let names = stat_names(program, mut dispatch, .EDI, keywords)?
+    if names.len() != game.values.native.equipment_variant.MAX_STAT_COUNT { fail invalid("native stat count differs") }
+    let labels = loaded_from(program, layout.span(NATIVE_STAT_LABELS.0, NATIVE_STAT_LABELS.1), .Lea)?
+    let polarity = loaded_from(program, layout.span(NATIVE_STAT_POLARITY.0, NATIVE_STAT_POLARITY.1), .Lea)?
+    let rows: Vec<(str, str, bool)> = []
+    for (index, name) in names.entries_cloned() {
+        let label = program.text(exe.elf.pointer(program, behind(labels, index * 8)?)?)?
+        let positive = program.u8_at(behind(polarity, index)?)?
+        if positive > 1 { fail invalid("invalid native stat polarity") }
+        rows.push((name.clone(), label, positive != 0))
+    }
+    exe.build.verify_digest(STATS, stat_text(rows), STAT_METADATA_DIGEST_1_20_2)?
+    recorded_stats(rows)
+}
+
+priv fn native_strategies(program: exe.program.Program, keywords: exe.keywords.KeywordTables, layout: exe.linux.Layout) -> Vec<(str, u32)> fails { exe.Invalid } {
+    let dispatch = native_dispatch(program, layout.span(NATIVE_STRATEGIES.0, NATIVE_STRATEGIES.1))?
+    let rows = projection_from(program, mut dispatch, keywords, .ESI)?
+    exe.build.verify_digest(AI_STRATEGY_TYPES, enum_text(rows), AI_STRATEGY_DIGEST_1_20_2)?
+    rows
+}
+priv fn native_missions(program: exe.program.Program, keywords: exe.keywords.KeywordTables, layout: exe.linux.Layout) -> Vec<(str, u32)> fails { exe.Invalid } {
+    let dispatch = native_dispatch(program, layout.span(NATIVE_MISSIONS.0, NATIVE_MISSIONS.1))?
+    let rows = projection_from(program, mut dispatch, keywords, .ESI)?
+    distinct_values(rows)?
+    rows
+}
+priv fn native_equipment_missions(program: exe.program.Program, keywords: exe.keywords.KeywordTables, layout: exe.linux.Layout) -> Vec<(str, u32)> fails { exe.Invalid } {
+    let dispatch = native_dispatch(program, layout.span(NATIVE_EQUIPMENT_MISSIONS.0, NATIVE_EQUIPMENT_MISSIONS.1))?
+    missions_from(program, mut dispatch, .EDI, keywords)?
+}
+/// This lookup hands out its number in the lower half of the answer and in the upper whether there is one.
+priv fn native_executions(program: exe.program.Program, bounds: (u32, u32), keywords: exe.keywords.KeywordTables) -> Vec<(str, u32)> fails { exe.Invalid } {
+    let dispatch = native_dispatch(program, bounds)?
+    let rows: Vec<(str, u32)> = []
+    for (token, name) in keywords.names {
+        let result = select(program, mut dispatch, .EDI, token, false)?.result
+        if result >> 32 == 1 { rows.push((name.clone(), result.to_u32())) }
+        else if result >> 32 != 0 { fail invalid("invalid native execution type flag") }
+    }
+    by_name(mut rows)
+    distinct_values(rows)?
+    rows
+}
+priv fn native_orders(program: exe.program.Program, bounds: (u32, u32), keywords: exe.keywords.KeywordTables) -> Vec<(str, u32)> fails { exe.Invalid } {
+    let run = exe.machine.sole(keyword_runs(code_between(program, bounds)?), "native order type comparisons")?
+    order_projection(keywords, run)?
+}
+
+/// Each word sets a bit of its own in the answer, and all of them a further one that says that there is an answer.
+priv fn native_selectors(program: exe.program.Program, bounds: (u32, u32), keywords: exe.keywords.KeywordTables) -> Vec<(str, u32)> fails { exe.Invalid } {
+    let code = code_between(program, bounds)?
+    if code.is_empty() { fail invalid("empty native AI selector reader") }
+    if code[0].mnemonic() != .Or || code[0].op0_register() != .ECX { fail invalid("native AI selector presence flag missing") }
+    let present = number_of(code[0], 1)?.to_u32()
+    let rows: Vec<(str, u32)> = []
+    for at in 1..code.len() {
+        let compared = code[at - 1]
+        if compared.mnemonic() != .Cmp || compared.op0_register() != .EAX || code[at].mnemonic() is .Jg | .Jle { continue }
+        let .Some(target) = if_equal(code[at]) else { fail invalid("unexpected native AI selector branch") }
+        let .Some(update) = index_of(code, target) else { fail invalid("native AI selector comparison has no result") }
+        if code[update].mnemonic() != .Or || code[update].op0_register() != .EBX { fail invalid("native AI selector comparison has no result") }
+        let bits = number_of(code[update], 1)?.to_u32()
+        let mask = bits & ~present
+        if bits & present != present || !is_one_bit(mask.to_u64()) { fail invalid("invalid native AI selector mask") }
+        let .Some(name) = keywords.by_id(number_of(compared, 1)?.to_u32()) else { fail invalid("missing native AI selector keyword") }
+        rows.push((name.to_owned(), mask))
+    }
+    by_name(mut rows)
+    distinct_values(rows)?
+    rows
+}

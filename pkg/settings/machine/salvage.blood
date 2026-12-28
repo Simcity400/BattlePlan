@@ -1,0 +1,234 @@
+/// What can still be read of a damaged document: every entry of its lists and every field that is whole. What isn't takes its
+/// default, and what is behind the end of a file that was cut off is gone.
+namespace settings.machine
+
+/// A part of the document that is kept or left out: a field, or one entry of a field that is a list or a map. `start..end` is its text in the file.
+priv struct Unit { field: u64, start: u64, end: u64, is_kept: bool }
+/// A field is kept whole, by its entries, or by its own fields when a named list lies inside it.
+@derive(Copy)
+priv enum Shape { Whole, Entries(u8), Fields }
+priv struct Field { key: str, parent: Option<u64>, shape: Shape }
+priv struct Pieces { version: u32, fields: Vec<Field>, entries: Vec<Unit>, wholes: Vec<Unit> }
+
+/// The place of the next byte that is no white space, or the end.
+priv fn behind_space(bytes: [u8], from: u64) -> u64 {
+    let at = from
+    while at < bytes.len() && (bytes[at] == ' ' || bytes[at] == '\n' || bytes[at] == '\r' || bytes[at] == '\t') { at += 1 }
+    at
+}
+/// Behind the text whose quote stands at `from`, or none when the file ends in it.
+priv fn behind_text(bytes: [u8], from: u64) -> Option<u64> {
+    let at = from + 1
+    while at < bytes.len() {
+        if bytes[at] == '"' { return .Some(at + 1) }
+        at += if bytes[at] == '\\' { 2 } else { 1 }
+    }
+    .None
+}
+/// Behind the value at `from`, or none when the file ends in it. A number or a word at the very end counts as cut off.
+priv fn behind_value(bytes: [u8], from: u64) -> Option<u64> {
+    let (at, depth): (u64, u64) = (from, 0)
+    while at < bytes.len() {
+        let mark = bytes[at]
+        if mark == '"' {
+            at = behind_text(bytes, at)?
+            if depth == 0 { return .Some(at) }
+            continue
+        }
+        if mark == '[' || mark == '{' { depth += 1 } else if mark == ']' || mark == '}' {
+            if depth <= 1 { return .Some(if depth == 1 { at + 1 } else { at }) }
+            depth -= 1
+        } else if depth == 0 && (mark == ',' || mark == ' ' || mark == '\n' || mark == '\r' || mark == '\t') { return .Some(at) }
+        at += 1
+    }
+    .None
+}
+/// A key and its colon at `from`: the key's text with its quotes ends at the first answer, the value begins at the second.
+priv fn behind_key(bytes: [u8], from: u64) -> Option<(u64, u64)> {
+    if from >= bytes.len() || bytes[from] != '"' { return .None }
+    let end = behind_text(bytes, from)?
+    let colon = behind_space(bytes, end)
+    if colon >= bytes.len() || bytes[colon] != ':' { return .None }
+    .Some((end, behind_space(bytes, colon + 1)))
+}
+/// The value of the first key that is expected at `from`: where it begins and ends.
+priv fn first_value(bytes: [u8], from: u64, key: str) -> Option<(u64, u64)> {
+    let at = behind_space(bytes, from)
+    let (end, value) = behind_key(bytes, at)?
+    let quoted: [u8] = "\"$key\""
+    if bytes[at..end] != quoted { return .None }
+    .Some((value, behind_value(bytes, value) ?? bytes.len()))
+}
+
+/// A complete version at the head of a file, even when the following document is cut short.
+fn version_at_start(bytes: [u8]) -> Option<(u32, u64)> {
+    let at = behind_space(bytes, 0)
+    if at >= bytes.len() || bytes[at] != '{' { return .None }
+    let (from, end) = first_value(bytes, at + 1, "version")?
+    let version = std.num.parse_u64(std.text.from_utf8_lossy(bytes[from..end])) ?? return .None
+    if version > std.u32.MAX.to_u64() { return .None }
+    let comma = behind_space(bytes, end)
+    .Some((version.to_u32(), comma))
+}
+
+/// Cuts a file into its pieces, as far as it goes. `lists` are the fields that are kept by their entries. None when not even the document begins.
+priv fn pieces_of(bytes: [u8], lists: Vec<str>) -> Option<Pieces> {
+    let (version, comma) = version_at_start(bytes)?
+    if comma >= bytes.len() || bytes[comma] != ',' { return .None }
+    let (document, _) = first_value(bytes, comma + 1, "document")?
+    if document >= bytes.len() || bytes[document] != '{' { return .None }
+    let pieces = Pieces { version, fields: [], entries: [], wholes: [] }
+    let _ = gather(bytes, document + 1, lists, .None, mut pieces)
+    .Some(pieces)
+}
+/// The fields from `from` on. None where the file ends or makes no sense any more; what came before is in `pieces`.
+priv fn gather(bytes: [u8], from: u64, lists: Vec<str>, parent: Option<u64>, mut pieces: Pieces) -> Option<u64> {
+    let at = behind_space(bytes, from)
+    while at < bytes.len() && bytes[at] == '"' {
+        let (end, value) = behind_key(bytes, at)?
+        if value >= bytes.len() { return .None }
+        let key = std.text.from_utf8_lossy(bytes[at + 1..end - 1])
+        let field = pieces.fields.len()
+        let inside: Vec<str> = []
+        if bytes[value] == '{' {
+            let prefix = "$key."
+            for name in lists { if name.starts_with(prefix) { inside.push(name[prefix.len()..].clone()) } }
+        }
+        let shape: Shape = if !inside.is_empty() { .Fields } else if lists.contains(key) && (bytes[value] == '[' || bytes[value] == '{') { .Entries(bytes[value]) } else { .Whole }
+        pieces.fields.push(Field { key, parent, shape })
+        let behind = match shape {
+            .Fields => gather(bytes, value + 1, inside, .Some(field), mut pieces)?
+            .Entries(_) => gather_entries(bytes, value, field, mut pieces.entries)?
+            .Whole => {
+                let end = behind_value(bytes, value)?
+                pieces.wholes.push(Unit { field, start: value, end, is_kept: false })
+                end
+            }
+        }
+        at = behind_space(bytes, behind)
+        if at >= bytes.len() || bytes[at] != ',' { break }
+        at = behind_space(bytes, at + 1)
+    }
+    if at < bytes.len() && bytes[at] == '}' { .Some(at + 1) } else { .None }
+}
+/// The entries of the list or map whose bracket stands at `from`. Answers the place behind it.
+priv fn gather_entries(bytes: [u8], from: u64, field: u64, mut entries: Vec<Unit>) -> Option<u64> {
+    let is_map = bytes[from] == '{'
+    let at = behind_space(bytes, from + 1)
+    while at < bytes.len() && bytes[at] != ']' && bytes[at] != '}' {
+        let value = if is_map { behind_key(bytes, at)?.1 } else { at }
+        let end = behind_value(bytes, value)?
+        entries.push(Unit { field, start: at, end, is_kept: false })
+        at = behind_space(bytes, end)
+        if at < bytes.len() && bytes[at] == ',' { at = behind_space(bytes, at + 1) }
+    }
+    if at < bytes.len() { .Some(at + 1) } else { .None }
+}
+
+/// The document of the pieces that are kept, as a file. `usual` are the fields of a new document, for those that are left out or missing.
+priv fn Pieces.text(pieces: Pieces, bytes: [u8], usual: Pieces, usual_text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_bytes("{\"version\":${pieces.version},\"document\":{")
+    let is_first = true
+    pieces.write_fields(.None, bytes, mut is_first, mut out)
+    let fresh_bytes: [u8] = usual_text
+    for whole in usual.wholes {
+        let key: view str = usual.fields[whole.field].key
+        if pieces.has_field(key) { continue }
+        open_field(key, mut is_first, mut out)
+        out.push_bytes(fresh_bytes[whole.start..whole.end])
+    }
+    out.push_bytes("}}")
+    out
+}
+/// A list written as a map (or the reverse) is still unreadable when emptied.
+/// Omit a collection without a good entry and let its ordinary default supply the right shape.
+priv fn Pieces.has_field(pieces: Pieces, key: str) -> bool {
+    for at in 0..pieces.fields.len() {
+        let field: view Field = pieces.fields[at]
+        if field.parent.is_some() || field.key != key { continue }
+        match field.shape {
+            .Fields => return true
+            .Entries(_) => if pieces.entries.any({ entry => entry.field == at && entry.is_kept }) { return true }
+            .Whole => if pieces.wholes.any({ whole => whole.field == at && whole.is_kept }) { return true }
+        }
+    }
+    false
+}
+priv fn Pieces.write_fields(pieces: Pieces, parent: Option<u64>, bytes: [u8], mut is_first: bool, mut out: Vec<u8>) {
+    for at in 0..pieces.fields.len() {
+        let field: view Field = pieces.fields[at]
+        if field.parent != parent { continue }
+        if field.shape is .Fields {
+            open_field(field.key, mut is_first, mut out)
+            out.push('{')
+            let first_child = true
+            pieces.write_fields(.Some(at), bytes, mut first_child, mut out)
+            out.push('}')
+            continue
+        }
+        if field.shape is .Entries(open) {
+            if !pieces.entries.any({ entry => entry.field == at && entry.is_kept }) { continue }
+            open_field(field.key, mut is_first, mut out)
+            out.push(open)
+            let is_first_entry = true
+            for entry in pieces.entries {
+                if entry.field != at || !entry.is_kept { continue }
+                if !is_first_entry { out.push(',') }
+                is_first_entry = false
+                out.push_bytes(bytes[entry.start..entry.end])
+            }
+            out.push(if open == '[' { ']' } else { '}' })
+            continue
+        }
+        if pieces.wholes.find_index({ whole => whole.field == at && whole.is_kept }) is .Some(place) {
+            open_field(field.key, mut is_first, mut out)
+            out.push_bytes(bytes[pieces.wholes[place].start..pieces.wholes[place].end])
+        }
+    }
+}
+priv fn open_field(key: str, mut is_first: bool, mut out: Vec<u8>) {
+    if !is_first { out.push(',') }
+    is_first = false
+    out.push_bytes("\"$key\":")
+}
+
+/// The good part of a damaged file. Even an older version needs defaults while entries are tried one at a time:
+/// a whole page can be read before we know which page was shown. The original version still selects its conversion.
+pub fn salvaged<T: Document + game.json.Serde>(bytes: [u8]) -> Option<T> {
+    let lists = Document.lists<T>()
+    let pieces = pieces_of(bytes, lists)?
+    if !is_known<T>(pieces.version) { return .None }
+    let usual_text = "{\"version\":${Document.version<T>()},\"document\":"
+    game.json.Serde.write<T>(game.json.Serde.blank<T>(), mut usual_text)
+    usual_text.push("}")
+    let nothing_listed: Vec<str> = []
+    // Every field of a new document is a whole one here, its empty lists too.
+    let usual = pieces_of(usual_text, nothing_listed)?
+    let (entries, wholes) = (pieces.entries.len(), pieces.wholes.len())
+    grow<T>(mut pieces, true, 0, entries, bytes, usual, usual_text)
+    grow<T>(mut pieces, false, 0, wholes, bytes, usual, usual_text)
+    if !pieces.entries.any({ unit => unit.is_kept }) && !pieces.wholes.any({ unit => unit.is_kept }) { return .None }
+    pieces.read<T>(bytes, usual, usual_text)
+}
+/// Takes in those of the units that the document can be read with: all at once, else each half by itself.
+priv fn grow<T: Document + game.json.Serde>(mut pieces: Pieces, of_entries: bool, first: u64, end: u64, bytes: [u8], usual: Pieces, usual_text: str) {
+    if first >= end { return }
+    pieces.keep(of_entries, first, end, true)
+    if pieces.read<T>(bytes, usual, usual_text).is_some() { return }
+    pieces.keep(of_entries, first, end, false)
+    if end - first == 1 { return }
+    let middle = first + (end - first) / 2
+    grow<T>(mut pieces, of_entries, first, middle, bytes, usual, usual_text)
+    grow<T>(mut pieces, of_entries, middle, end, bytes, usual, usual_text)
+}
+priv fn Pieces.keep(mut pieces: Pieces, of_entries: bool, first: u64, end: u64, is_kept: bool) {
+    for at in first..end { if of_entries { pieces.entries[at].is_kept = is_kept } else { pieces.wholes[at].is_kept = is_kept } }
+}
+priv fn Pieces.read<T: Document + game.json.Serde>(pieces: Pieces, bytes: [u8], usual: Pieces, usual_text: str) -> Option<T> {
+    let text = pieces.text(bytes, usual, usual_text)
+    let document: T = read_document<T>(text) catch { game.json.Unread { .. } => return .None }
+    Document.mend<T>(mut document)
+    if (try Document.check<T>(document)) is .Err(_) { return .None }
+    .Some(document)
+}

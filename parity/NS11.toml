@@ -1,0 +1,29 @@
+unit = "NS11"
+folders = ["pkg/app/simulator"]
+note = "The page beside pull request #2060's program (5cab099c3a), 26 December. The program compared was app-whole's first and second one (42e070aceb, b951da6770); what is mended since (pictures without a recording, traits, shields, small flags, playback) has not run in a program yet"
+
+[[case]]
+name = "page"
+kind = "nodes"
+compares = "four tabs, eight editors, the menus for fleets, saved battles and codes, and a battle played to its end, by the same clicks in both programs: every node a reader hears, and the picture (parity/NS11/page.py)"
+
+[[allowed]]
+case = "page"
+line = "Details in the four failure boxes opens the dialog with the details"
+reason = "In #2060 the button does nothing (app-ui/src/simulator/mod.rs:142, board.rs:37 and 464, search.rs:155)"
+approved = true
+agreed = "the lead, 2026-12-25, 14:52"
+
+[[allowed]]
+case = "page"
+line = "two changes in one turn both count; the first frame is settled at once; two numbers of one label under Advanced are two fields; no place for the window out of sight; the enemy's name is heard before his chance"
+reason = "egui's second pass and its ids by label (notes of the unit)"
+approved = true
+agreed = "the lead, 2026-12-25, 16:04"
+
+[[allowed]]
+case = "page"
+line = "carriers of a country that has more than a list of rows can tell apart are counted and not listed"
+reason = "A share code can hold billions of carriers; #2060 makes a name for each and hangs (app-ui/src/simulator/support.rs:28). Behind 2 to the 24 points two rows of a list lie at one place, so such a list could not be used"
+approved = true
+agreed = "the lead, 2026-12-26, 14:02"

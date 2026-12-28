@@ -1,0 +1,15 @@
+namespace collector.air
+
+/// Shows every kept picture of the folder, in the same order each time. One that is left out here is refused at its first `piece`.
+pub fn Air.each_picture(mut air: Air, visit: (mut collector.raw.Picture) -> ()) {
+    air.flights.wings.each_picture({ mut picture => visit(mut picture) })
+    air.flights.missions.each_picture({ mut picture => visit(mut picture) })
+    air.bases.each_picture({ mut picture => visit(mut picture) })
+    air.supply.each_picture({ mut picture => visit(mut picture) })
+    air.raids.each_picture({ mut picture => visit(mut picture) })
+    air.countries.each_picture({ mut picture => visit(mut picture) })
+    air.radars.each_picture({ mut picture => visit(mut picture) })
+    air.volunteers.each_picture({ mut picture => visit(mut picture) })
+    air.theatres.each_picture({ mut picture => visit(mut picture) })
+    air.viewers.each_picture({ mut picture => visit(mut picture) })
+}

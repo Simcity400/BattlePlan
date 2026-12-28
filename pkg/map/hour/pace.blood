@@ -1,0 +1,40 @@
+/// How much a piece of a fill reads and on how many threads, found by what the pieces before it took. A disk that turns wants one reader, a fast one
+/// many, and nobody can tell from the processor which of them it is.
+namespace map.hour
+
+@derive(Copy)
+struct FillPace {
+    /// How many threads read the next piece.
+    readers: u64
+    /// One is left to the picture.
+    most: u64
+    /// How many raw bytes the next piece has.
+    bytes: u64
+    /// How many raw bytes the last whole piece brought in a millisecond, and whether it had more readers than the one before.
+    rate: u64
+    is_rising: bool
+}
+
+/// How long a piece should take: what it read can be shown behind it, and only then the next one is picked by the hour that is asked by now.
+priv const PIECE_NS: u64 = 25_000_000
+priv const FIRST_BYTES: u64 = 4_194_304
+const LEAST_BYTES: u64 = 65_536
+
+fn FillPace.of(readers: u64, width: u64) -> FillPace {
+    let most = std.num.max(width, 2) - 1
+    FillPace { readers: std.num.min(std.num.max(readers, 1), most), most, bytes: FIRST_BYTES, rate: 0, is_rising: true }
+}
+
+/// Learns from a piece that nobody stopped. More readers have to be worth it, fewer only have to do.
+fn FillPace.learn(mut pace: FillPace, raw: u64, took_ns: u64) {
+    if raw == 0 || took_ns == 0 { return }
+    let us = std.num.max(took_ns / 1_000, 1)
+    let fits = (raw.to_f64() * PIECE_NS.to_f64() / took_ns.to_f64()).to_u64()
+    pace.bytes = std.num.max(std.num.min(std.num.max(fits, pace.bytes / 2), pace.bytes * 2), LEAST_BYTES)
+    let (now, before) = (raw.saturating_mul(1_000) / us, pace.rate)
+    let is_worth = if pace.is_rising { now / 21 > before / 20 } else { now / 20 > before / 21 }
+    if before > 0 && !is_worth { pace.is_rising = !pace.is_rising }
+    pace.rate = now
+    let step = std.num.max(pace.readers / 4, 1)
+    pace.readers = if pace.is_rising { std.num.min(pace.readers + step, pace.most) } else { std.num.max(pace.readers, step + 1) - step }
+}

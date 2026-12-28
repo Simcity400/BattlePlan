@@ -1,0 +1,104 @@
+/// The preview of the export dialog beside the map of the page behind it, in the order of the app's turns: what a lane has answered is taken in, the preview is drawn, then the page's map, and
+/// the page's map asks for its jobs first, so it takes along the flags that the preview looked for in vain. What belongs into the still map waits for the end of the round. Once the preview passed for
+/// whole nobody draws it again, so it has to be as it is when nothing is left to be done for it.
+///
+/// `.. HOUR preview WIDTH HEIGHT CAMERA COUNTRY HOUR ..`: the page stands at the first hour, the preview goes to each of the others.
+namespace parity_map_windows
+
+/// So many turns without a whole picture: it will never be one.
+const TURNS: u64 = 600
+
+fn every_preview(of: Scene, move start: Vec<map.view.FirstHour>, held: map.view.Held, mut parts: map.world.Parts, mut eye: Eye, mut card: wgpu.Card, mut ring: wgpu.Ring) needs { All } fails { Broken } {
+    let page = opened(of, of.files(held), of.files(held).map(parts), of.now, move start, card)?
+    let done = try beside_page(of, held, mut page, mut parts, mut eye, mut card, mut ring)
+    page.close(mut ring)
+    if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+}
+priv fn beside_page(of: Scene, held: map.view.Held, mut page: map.input.LiveMap, mut parts: map.world.Parts, mut eye: Eye, mut card: wgpu.Card, mut ring: wgpu.Ring) needs { All } fails { Broken } {
+    let jobs = map.input.MapBench.new()
+    let lacks = page.settle(mut parts, of.files(held), of.now, of.wants, mut jobs, mut card, mut ring) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+    eye.show(mut page, of.files(held).map(parts), mut card, mut ring)?
+    if !lacks.is_empty() || !page.stands().is_whole { fail Broken { why: "the page's own map is not whole: ${std.text.join(lacks, "; ")}" } }
+    let first = (number_of(of.bench.args[12]) ?? 0).to_i32()
+    let preview = opened(of, of.files(held), of.files(held).map(parts), film_at(of, first, first), [], card)?
+    let done = try through_previews(of, of.files(held), mut preview, mut page, mut parts, mut jobs, mut eye, mut card, mut ring)
+    preview.close(mut ring)
+    if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+}
+priv fn through_previews(of: Scene, files: map.input.MapFiles, mut preview: map.input.LiveMap, mut page: map.input.LiveMap, mut parts: map.world.Parts, mut jobs: map.input.MapBench, mut eye: Eye, mut card: wgpu.Card, mut ring: wgpu.Ring) needs { All } fails { Broken } {
+    let (wrong, waited): (u64, u64) = (0, 0)
+    for at in 12..of.bench.args.len() {
+        let hour = (number_of(of.bench.args[at]) ?? 0).to_i32()
+        let now = film_at(of, hour, hour)
+        // Each hour that the dialog goes to is a jump.
+        now.sample.generation = at
+        let round = Round { answers: Vec.new_linear<map.input.MapDone>(), kept: Vec.new_linear<map.input.MapDone>() }
+        let drawn = try round.until_whole(of, files, now, mut preview, mut page, mut parts, mut jobs, mut eye, mut card, mut ring)
+        let ended = try round.end(files, mut preview, mut page, mut parts, mut card)
+        let Round { answers, kept } = move round
+        answers.drain_with { move one => one.discard() }
+        kept.drain_with { move one => one.discard() }
+        if ended is .Err(broken) { fail Broken { why: broken.why.clone() } }
+        let taken = match move drawn { .Ok(own) => own, .Err(broken) => fail Broken { why: broken.why.clone() } }
+        for _ in 0..TURNS {
+            while one_job(files, mut preview, mut parts, mut jobs, mut card)? {}
+            if film_step(of, files, now, mut preview, parts, mut eye, mut card, mut ring)? { break }
+        }
+        let last = eye.look(mut preview, files.map(parts), mut card, mut ring)?
+        let other = differing(taken.texels, last)
+        std.sys.Stdio.eprintln("preview of hour $hour: whole in turn ${taken.turns}, ${taken.shared} answers for the still map before it, $other texels other than in the end")
+        if other > 0 { wrong += 1 }
+        waited += taken.shared
+    }
+    if wrong > 0 { fail Broken { why: "$wrong previews passed for whole and lacked something" } }
+    if waited == 0 { fail Broken { why: "no preview lacked a flag, so nothing was tried" } }
+    std.sys.Stdio.eprintln("every preview's first whole picture is its last one")
+}
+
+/// The preview when it first passed for whole, in which turn, and how many answers went into the still map before.
+priv struct Preview { texels: Vec<u8>, turns: u64, shared: u64 }
+/// `answers`: what the lanes have done and nobody has taken yet. `kept`: what waits for the end of the round.
+priv linear struct Round { answers: Vec<map.input.MapDone>, kept: Vec<map.input.MapDone> }
+priv fn Round.until_whole(
+    mut round: Round, of: Scene, files: map.input.MapFiles, now: map.input.MapNow, mut preview: map.input.LiveMap, mut page: map.input.LiveMap, mut parts: map.world.Parts, mut jobs: map.input.MapBench, mut eye: Eye, mut card: wgpu.Card, mut ring: wgpu.Ring,
+) -> Preview needs { All } fails { Broken } {
+    let shared: u64 = 0
+    for turn in 1..TURNS {
+        round.take_answers(files.map(parts), mut preview, mut page, mut card)?
+        if film_step(of, files, now, mut preview, parts, mut eye, mut card, mut ring)? { return Preview { texels: eye.look(mut preview, files.map(parts), mut card, mut ring)?, turns: turn, shared } }
+        let _ = film_step(of, files, of.now, mut page, parts, mut eye, mut card, mut ring)?
+        // A lane begins with a job as soon as it is there, so the marks are gone before the preview asks.
+        while move page.next_job(files.map(parts), files.source) is .Some(job) { round.answers.push_linear(job.run(mut jobs, files.map(parts), files)) }
+        while move preview.next_job(files.map(parts), files.source) is .Some(job) { round.answers.push_linear(job.run(mut jobs, files.map(parts), files)) }
+        if !round.kept.is_empty() {
+            shared += round.kept.len()
+            round.end(files, mut preview, mut page, mut parts, mut card)?
+        }
+    }
+    fail Broken { why: "the preview of hour ${now.sample.position} never was whole: ${std.text.join(preview.waits(files.map(parts)), "; ")}" }
+}
+priv fn Round.take_answers(mut round: Round, given: map.view.MapGiven, mut preview: map.input.LiveMap, mut page: map.input.LiveMap, mut card: wgpu.Card) needs { All } fails { Broken } {
+    while true {
+        let done = round.answers.pop_linear() catch { std.NotFound {} => return }
+        if done.is_for_still {
+            round.kept.push_linear(move done)
+            continue
+        }
+        let taken = if preview.wants(done.ticket) { try preview.take(given, move done, mut card) } else { try page.take(given, move done, mut card) }
+        if taken is .Err(fault) { fail Broken { why: fault.why.clone() } }
+    }
+}
+/// Everything that was read goes to where it belongs, and nobody is lent the still map.
+priv fn Round.end(mut round: Round, files: map.input.MapFiles, mut preview: map.input.LiveMap, mut page: map.input.LiveMap, mut parts: map.world.Parts, mut card: wgpu.Card) needs { All } fails { Broken } {
+    round.take_answers(files.map(parts), mut preview, mut page, mut card)?
+    while true {
+        let done = round.kept.pop_linear() catch { std.NotFound {} => return }
+        page.has_arrived(done.ticket)
+        if preview.wants(done.ticket) { preview.has_arrived(done.ticket) }
+        let notes: Vec<str> = []
+        done.arrive(mut parts, mut card, mut notes) catch {
+            content.Failure { why, .. } => fail Broken { why }
+            wgpu.CardFault { why, .. } => fail Broken { why }
+        }
+    }
+}

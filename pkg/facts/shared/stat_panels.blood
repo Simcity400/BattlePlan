@@ -1,0 +1,85 @@
+/// `production.stat-panels`: every figure of the game's designers, in the order of their panels.
+namespace facts.shared
+
+/// How the keys of figures of equipment and of divisions begin.
+pub const EQUIPMENT_STATS: str = "equipment/"
+pub const DIVISION_STATS: str = "division/"
+/// The places in one panel, so that a panel and a place in it are one number.
+priv const PANEL_SPAN: i64 = 100_000
+
+/// It follows from the content alone and is made once a recording. Figures: the place, whether more is better, whether it is a percentage.
+/// Ids: the row's word, the key of its name, and its panel.
+pub fn stat_panels(at: record.file.RunHour) -> facts.kit.Answer needs { facts.kit.Content } {
+    let stats = match designer_stats() {
+        .Ok(found) => found
+        .Err(why) => return facts.kit.Answer.refused(at, [0, 0, 0], value.missing.Missing.whole(why))
+    }
+    let answer = facts.kit.Answer.new(at, [0, 0, 0])
+    for index in 0..stats.len() {
+        let (panel, place) = game.values.designer_panels.equipment_panel(stats[index].label_key)
+        push_stat(mut answer, "$EQUIPMENT_STATS${stats[index].keyword}", stats[index].label_key, panel)
+        answer.push(0, .Known(std.arena.Ordinal.index(panel).to_i64() * PANEL_SPAN + place.to_i64() * 100 + index.to_i64()))
+        answer.push(1, .Known(one_if(stats[index].higher_is_better)))
+        answer.push(2, .Known(one_if(game.values.designer_panels.percent(stats[index].keyword))))
+    }
+    for index in 0..game.values.designer_panels.DIVISION.len() {
+        let line = game.values.designer_panels.DIVISION[index].clone()
+        push_stat(mut answer, "$DIVISION_STATS${line.key}", line.label_key, line.panel)
+        answer.push(0, .Known(index.to_i64()))
+        let known = stats.find_index({ stat => stat.label_key == line.label_key })
+        answer.push(1, if known is .Some(own) { .Known(one_if(stats[own].higher_is_better)) } else { .None { remark: .NotApplicable, why: "The game's designers give this stat no better direction" } })
+        answer.push(2, .Known(one_if(line.percent)))
+    }
+    answer
+}
+priv fn one_if(yes: bool) -> i64 { if yes { 1 } else { 0 } }
+priv fn push_stat(mut answer: facts.kit.Answer, key: str, label_key: str, panel: game.values.designer_panels.Panel) {
+    answer.keys.push(facts.kit.RowKey { high: 0, low: answer.keys.len() })
+    let word = answer.word(key)
+    answer.ids.push(word)
+    let name = answer.word(label_key)
+    answer.ids.push(name)
+    answer.ids.push(.Number(std.arena.Ordinal.index(panel)))
+}
+/// The stats of the recording's game: those that every version has, and the later ones that this one names.
+priv fn designer_stats() -> Result<Vec<facts.rules.EquipmentStat>, str> needs { facts.kit.Content } {
+    let stats: Vec<facts.rules.EquipmentStat> = []
+    for index in 0..game.values.native.equipment_variant.MAX_STAT_COUNT {
+        let is_basic = index < game.values.native.equipment_variant.STAT_COUNT
+        match facts.kit.Content.equipment_stat(index.to_u32()) {
+            .Ok(.Some(stat)) => stats.push(stat)
+            .Ok(.None) => if is_basic { return .Err("This stat is not one the recording names") }
+            .Err(why) => if is_basic { return .Err(why) }
+        }
+    }
+    .Ok(stats)
+}
+/// Its key is the row's word.
+pub fn stat_panels_key(answer: facts.kit.Answer, row: u64) -> str { word_of_id(answer, row * 3) ?? "" }
+/// The name of the stat and of its panel.
+pub fn stat_panels_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.of(2, 0)
+    for row in rows {
+        let at = row.to_u64() * 3
+        let panel: game.values.designer_panels.Panel = if answer.ids[at + 2] is .Number(place) { std.arena.Ordinal.of(place) } else { .Misc }
+        names.texts[0].push(.Some(stat_name(word_of_id(answer, at + 1) ?? "")))
+        names.texts[1].push(.Some(stat_name(panel.title_key())))
+    }
+    names
+}
+/// The game's text without the colon behind it, or the key where it has none.
+priv fn stat_name(key: str) -> value.Value<value.Text> needs { facts.kit.Content } {
+    match text_found(key, []) {
+        .Ok(found) => {
+            let text = without_colon(found ?? "")
+            known_text(if text.is_empty() { key.clone() } else { text }) ?? absent("This name is not in the recording's game content")
+        }
+        .Err(why) => absent(why)
+    }
+}
+/// Rust: `stat_label`.
+pub fn without_colon(text: str) -> str {
+    let left: str = game.text.trim_end(text).to_owned()
+    while left.ends_with(":") { left = game.text.trim_end(left[..left.len() - 1]).to_owned() }
+    game.text.trim_start(left).to_owned()
+}

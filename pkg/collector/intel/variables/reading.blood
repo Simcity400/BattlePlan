@@ -1,0 +1,72 @@
+/// How a store of variables is read again, alone or by several threads.
+namespace collector.intel.variables
+
+/// A store that is to be read. `place` is its place among the stores.
+struct Wanted {
+    place: u32
+    head: engine.equipment.VariablesHead
+    /// What it held. Where a variable has a place among the names, that stands there and not the number.
+    before: Vec<engine.equipment.VariablesRow>
+    /// Its names are those it had, so that only the values are looked at.
+    has_names: bool
+}
+/// What came of it. `rows` name their places in `names`, or, when `has_names`, still have the numbers that they had.
+struct Got {
+    place: u32
+    before: Vec<engine.equipment.VariablesRow>
+    rows: Vec<engine.equipment.VariablesRow>
+    names: Vec<u8>
+    has_names: bool
+    refusal: Option<str>
+}
+
+priv fn read_store(move wanted: Wanted) -> Got needs { engine.memory.Game } {
+    let Wanted { place, head, before, has_names } = move wanted
+    if has_names {
+        let rows: Vec<engine.equipment.VariablesRow> = Vec.filled(before.len(), engine.equipment.VariablesRow { name_start: 0, name_len: 0, value_raw: 0 })
+        // When the names are others after all, the whole store is read.
+        if (try engine.equipment.Variables.walk_values_only(head, before, mut rows)).is_ok() { return Got { place, before: move before, rows: move rows, names: [], has_names: true, refusal: .None } }
+    }
+    let rows: Vec<engine.equipment.VariablesRow> = []
+    let names: Vec<u8> = []
+    let walk = engine.equipment.Variables.walk_head_buffer(head, mut rows, mut names)
+    let refusal: Option<str> = if walk.outcome is .Unavailable(why) { .Some(why.clone()) } else { .None }
+    Got { place, before: move before, rows: move rows, names: move names, has_names: false, refusal: move refusal }
+}
+
+/// So many variables are worth a thread of their own. Rust's number.
+priv const SHARE: u64 = 2048
+
+@c_fn("collector_intel_stores")
+fn read_stores_part(job: u64) -> u32 {
+    provide { engine.memory.Native, engine.memory.Memory.Live, engine.memory.Known.Nothing, collector.slots.Native } {
+        collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words) } { collector.workers.work<Vec<Wanted>, Vec<Got>>(job, { move wanted => read_all(move wanted) }) } } ?? 0
+    }
+}
+priv fn read_all(move wanted: Vec<Wanted>) -> Vec<Got> needs { engine.memory.Game } {
+    let got: Vec<Got> = Vec.with_capacity(wanted.len())
+    for one in move wanted { got.push(read_store(move one)) }
+    got
+}
+
+/// Reads all of them, in any order. `.None` when a thread that helped has trapped.
+fn read_stores(move wanted: Vec<Wanted>) -> Option<Vec<Got>> needs { engine.memory.Game, collector.workers.Crews } {
+    let total: u64 = 0
+    for one in wanted { total += one.before.len() }
+    let shares = std.num.min(std.num.min(collector.intel.hands(), wanted.len()), (total + SHARE - 1) / SHARE)
+    if shares <= 1 { return .Some(read_all(move wanted)) }
+    let parts: Vec<Vec<Wanted>> = []
+    let sizes: Vec<u64> = Vec.filled(shares, 0u64)
+    for _ in 0..shares { parts.push([]) }
+    for one in move wanted {
+        let least: u64 = 0
+        for i in 1..shares { if sizes[i] < sizes[least] { least = i } }
+        sizes[least] += std.num.max(one.before.len(), 1)
+        parts[least].push(move one)
+    }
+    let done = collector.workers.Crew.Readers.map<Vec<Wanted>, Vec<Got>>(collector.workers.Crews.intel_stores(), move parts)
+    let .Some(parts_read) = move done else { return .None }
+    let all: Vec<Got> = []
+    for part in move parts_read { all.append_move(move part) }
+    .Some(move all)
+}

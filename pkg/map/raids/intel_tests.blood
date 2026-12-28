@@ -1,0 +1,93 @@
+namespace map.raids
+
+priv const RULES: CounterRules = CounterRules { base: 500_000, operative_base: 100_000, stacking: 50_000, foreign_agent: 0, log_factor: 0, divisor: 0 }
+priv fn guard(handle: u64, defense: i64) -> record.tables.domains.projects.RaidCounterOperative { record.tables.domains.projects.RaidCounterOperative { handle, defense, context: 0 } }
+
+test "every further operative adds half of what the one before him did" {
+    let own = [guard(1, 0), guard(2, 100_000), guard(3, 300_000)]
+    assert counter_contributions(own, RULES)? == [(3, 400_000), (2, 100_000), (1, 25_000)]
+    // One that comes twice counts once, and must say the same both times.
+    assert counter_contributions([guard(1, 0), guard(1, 0)], RULES)? == [(1, 100_000)]
+    assert (try counter_contributions([guard(1, 0), guard(1, 5)], RULES)) is .Err(_)
+    // Of two alike the one with the higher lower half comes first.
+    assert counter_contributions([guard(1u64 << 32 | 2, 0), guard(9u64 << 32 | 1, 0)], RULES)? == [(1u64 << 32 | 2, 100_000), (9u64 << 32 | 1, 50_000)]
+    assert counter_contributions([guard(1, 0)], CounterRules { foreign_agent: 50_000, ..RULES })? == [(1, 150_000)]
+}
+
+test "the rating of a country's agency" {
+    let row: record.tables.domains.projects.RaidIntelInputRow = record.rows.Row.blank(uint.U128.ZERO)
+    row.country_defense = 20_000
+    row.operatives = [guard(1, 0)]
+    assert counter_rating(row, RULES)? == 0
+    row.strategic_present = 1
+    assert counter_rating(row, RULES)? == 620_000
+    row.strategic_present = 2
+    assert (try counter_rating(row, RULES)) is .Err(_)
+    provide { sys.maths.C64 } {
+        assert agency_defense(620_000, CounterRules { divisor: 200_000, ..RULES })? == 310_000
+        // The logarithm of one is nothing, and of nothing there is none.
+        assert agency_defense(0, CounterRules { log_factor: 100_000, ..RULES })? == 0 && (try agency_defense(-100_000, CounterRules { log_factor: 100_000, ..RULES })) is .Err(_)
+    }
+    assert round_whole(149_999) == 1 && round_whole(150_000) == 2 && round_whole(-150_000) == -2
+}
+
+test "the colour of a shield, and one that is missing" {
+    let (calm, busy): ([f32; 4], [f32; 4]) = ([0.0f32, 1.0f32, 0.0f32, 1.0f32], [1.0f32, 0.0f32, 0.0f32, 1.0f32])
+    assert activity_color(9, [10, 20], [calm, busy]) == calm && activity_color(10, [10, 20], [calm, busy]) == busy
+    assert activity_color(20, [10, 20], [calm, busy]) == [1.0f32, 0.0f32, 1.0f32, 1.0f32]
+}
+
+test "several who root out resistance together" {
+    assert root_out_alone(20_000, 50_000, 0, 50_000) == 40_000 && root_out_alone(20_000, -300_000, 0, 0) == 0
+    assert root_out_together([(1, 40_000), (2, 60_000), (1, 40_000)], 50_000) == [(2, 60_000), (1, 20_000)]
+}
+
+priv fn an_operation() -> record.tables.domains.intelligence.OperationRow {
+    let row: record.tables.domains.intelligence.OperationRow = record.rows.Row.blank(uint.U128.ZERO)
+    row.start_hour = game.time.HOUR_EPOCH + 24 * 100 + 5
+    row.phase_count = 4
+    row
+}
+
+test "where an operation stands" {
+    let row = an_operation()
+    let day = row.start_hour - 5
+    assert operation_state(row, day) == .Preparing && current_phase(row, day) == .None
+    row.duration_days = 40
+    assert operation_state(row, day + 24 * 10) == .Running { elapsed: 10, remaining: 30 } && current_phase(row, day + 24 * 10) == .Some(1)
+    // A day counts from midnight.
+    assert operation_state(row, day + 23) == .Running { elapsed: 0, remaining: 40 }
+    assert current_phase(row, day + 24 * 40) == .None && current_phase(row, day - 1) == .None && current_phase(row, day + 24 * 41) == .None
+    assert phase_progress(10, 40) == 25 && phase_progress(1, 0) == 0
+    row.terminal = 1
+    assert operation_state(row, day) == .Finished
+}
+
+test "how far an operation is prepared" {
+    let row = an_operation()
+    assert preparation(row)? == ONE
+    let need = record.tables.domains.intelligence.OperationRequirement { amount: 400, days: 0, archetype: 7, equipment: 1, uses_time: 0 }
+    row.requirements = [need, record.tables.domains.intelligence.OperationRequirement { uses_time: 1, ..need }]
+    row.equipment_totals = [record.tables.domains.intelligence.OperationEquipmentTotal { archetype: 7, amount: 100 }]
+    assert preparation(row)? == 25_000
+    // Half of the time is left for one of its two needs: a quarter of the ratio is missing.
+    row.equipment_totals = [record.tables.domains.intelligence.OperationEquipmentTotal { archetype: 7, amount: 400 }]
+    row.preparation_required = 10
+    row.preparation_current = 5
+    assert preparation(row)? == 75_000
+}
+
+test "the share of an ideology" { assert ideology_share(30, 120) == 25_000 && ideology_share(30, 0) == 0 && ideology_share(std.i64.MAX, 1) == 0xffff_ffff }
+
+test "the texts of entries" {
+    let texts = content.texts.localisation.Localisation.from_pairs("english", [("ABILITY_DUR_DAYS", "$$num$$ days"), ("DAY_UNIT_SHORT", "d"), ("HOUR_UNIT_SHORT", "h"), ("PREPARED", "Prepared"), ("FINISHED", "Finished")])?
+    assert IntelText.Whole(250_000).told(texts)? == "3" && IntelText.Days(4).told(texts)? == "4 days" && IntelText.DaysLeft(4).told(texts)? == "\u{11}G4\u{11}! days"
+    assert IntelText.Rest(47).told(texts)? == "\u{11}Y1d\u{11}!" && IntelText.Rest(23).told(texts)? == "23h" && IntelText.Prepared.told(texts)? == "\u{11}YPrepared\u{11}!"
+    assert IntelText.Nothing.told(texts)? == "" && (try IntelText.Finished.told(content.texts.localisation.Localisation.from_pairs("english", [("A", "a")])?)) is .Ok(_)
+}
+
+test "a name and a reason stand in the list once" {
+    let icons = IntelIcons.nothing()
+    let (one, two) = (icons.why("a"), icons.why("b"))
+    assert one == 1 && two == 2 && icons.why("a") == 1 && icons.why("") == 0 && icons.words.len() == 3
+}

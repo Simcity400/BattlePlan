@@ -1,0 +1,1225 @@
+/// What stands in the pane beside the game's window of a battle: who fought and what it cost, and below that the sections that can be folded.
+///
+/// Each section is a drawing of its own (`Plan`) that begins at its own upper edge. It is made anew only for another hour, other facts or another width, and only as
+/// far as it is unfolded. Where it stands, how much of it is out while it folds, how far the pane is scrolled and what the pointer is on, is added when it is drawn; the
+/// Rust app works out all sections again for each of these.
+namespace app.details
+
+const CASUALTIES: str = "Casualties"
+const PER_DAY: str = "Per Day"
+const IC_LOST: str = "IC Lost"
+const MEN: str = "Men"
+const PROGRESS: str = "Progress"
+const ORGANISATION: str = "Organisation"
+const STRENGTH: str = "Strength"
+const SHIPS_SUNK: str = "Ships Sunk"
+const SHIPS_ENGAGED: str = "Ships Engaged"
+const EQUIPMENT_LOST: str = "Equipment Lost"
+const HIT_POINTS: str = "Hit Points"
+const DAMAGE_TO: str = "Damage To"
+const SIDE_WORDS: [str; 2] = ["Attacker", "Defender"]
+priv const COURSE_UNREAD: str = "The battle’s course couldn’t be read."
+priv const DETAIL_UNREAD: str = "The naval battle’s details couldn’t be read."
+priv const HOURS_UNREAD: str = "The battle's hours couldn't be read"
+/// So many rows of a list are shown before "More" is pressed.
+priv const SHIP_ROWS: u64 = 4
+priv const LOSS_ROWS: u64 = 3
+priv const TACTIC_ROWS: u64 = 4
+/// The items of the defender are counted from here on.
+priv const ITEMS_A_SIDE: u64 = 16_384
+
+// How it is left.
+
+/// What the user folded, chose and unfolded. The first two are kept in the settings, each by the name of its section. `more`: lists that are shown whole. `menu`: the section
+/// whose choices without room are open.
+struct PaneLeft { open: [bool; 12], chosen: [u8; 12], more: Vec<(draw.acts.BattlePart, u8)> = [], menu: Option<draw.acts.BattlePart> = .None }
+fn PaneLeft.of(saved: settings.choices.BattleView, is_at_sea: bool) -> PaneLeft {
+    let left = PaneLeft { open: [false; 12], chosen: [0; 12] }
+    for part in draw.acts.BattlePart.all(is_at_sea) {
+        let (at, name) = (std.arena.Ordinal.index(part), part.saved(is_at_sea))
+        left.open[at] = saved.folds.get_cloned(name) ?? part.is_open_at_first()
+        left.chosen[at] = saved.choices.get_cloned(name) ?? 0
+    }
+    left
+}
+fn PaneLeft.is_open(left: PaneLeft, part: draw.acts.BattlePart) -> bool { left.open[std.arena.Ordinal.index(part)] }
+/// Which of its choices a section shows. A number that no choice has stands for the last one.
+fn PaneLeft.choice(left: PaneLeft, part: draw.acts.BattlePart) -> u8 { std.num.min(left.chosen[std.arena.Ordinal.index(part)], if part is .Course { 4 } else { 1 }) }
+fn PaneLeft.shows_all(left: PaneLeft, part: draw.acts.BattlePart, side: u8) -> bool { left.more.any({ own => own.0 == part && own.1 == side }) }
+
+/// The countries of both sides as they are called now. `asked`: their slots.
+struct BattleSides { asked: [Vec<u32>; 2], named: [Vec<CountryNamed>; 2] }
+fn BattleSides.nobody() -> BattleSides { BattleSides { asked: [[], []], named: [[], []] } }
+
+/// What the pane tells at one hour. `told`: one or none, what the recording says of the battle. `hours`: one or none, and `state` how far they have come.
+/// `span`: the hours that can be played.
+@derive(Copy)
+struct PaneGiven {
+    is_at_sea: bool
+    told: view Vec<BattleTold>
+    hours: view Vec<BattleHours>
+    state: view HoursState
+    left: view PaneLeft
+    sides: view BattleSides
+    hour: i32
+    as_of: i32
+    span: Option<game.model.battle_link.HourSpan>
+}
+/// Whether there is a battle to tell of, and not only that it is on its way or why it isn't there.
+priv fn PaneGiven.is_known(given: PaneGiven) -> bool { !given.told.is_empty() && (if given.is_at_sea { !given.told[0].detail.is_empty() } else { !given.told[0].course.is_empty() }) }
+/// Whether something in the pane is still on its way.
+fn PaneGiven.is_busy(given: PaneGiven) -> bool { given.told.is_empty() || given.state is .Wanted | .Coming }
+
+// What it is laid out as.
+
+/// What says more when the pointer is on it. `Loss`, `Day`, `Ship`: by their place in the lists of the section.
+@derive(Copy, Eq)
+enum CardOf { Side(u64), Unshown(u64), Chart, Loss(u64), Day(u64), Ship { place: u32, side: u64 } }
+struct CardSpot { rect: draw.marks.Rect, of: CardOf }
+/// A design that was lost, for its card.
+struct LossSaid { side: u64, name: str, units: str, ic: str, share: Option<f32> }
+/// The choices of a section that have no room, below the button that opens them.
+struct PaneMenu { part: draw.acts.BattlePart, about: draw.marks.Rect, rows: Vec<(u8, str)>, chosen: u8, width: f32 }
+
+/// `part`: none for what stands above the folds. `head`: its heading, `body`: what can be folded away, each from its own upper edge. `plots`, `menu`: one or none.
+/// `dots`: where it says that something is on its way. `y`: where it stands below the first section, `shown`: how much of the `height` of its body is out.
+struct PaneSection {
+    part: Option<draw.acts.BattlePart>
+    head: Plan = Plan {}
+    track: Option<draw.marks.Rect> = .None
+    choices: Vec<PaneChoice> = []
+    menu: Vec<PaneMenu> = []
+    body: Plan = Plan {}
+    plots: Vec<Plot> = []
+    cards: Vec<CardSpot> = []
+    losses: Vec<LossSaid> = []
+    dots: Vec<draw.marks.Rect> = []
+    head_height: f32 = 0.0
+    height: f32 = 0.0
+    y: f32 = 0.0
+    shown: f32 = 0.0
+    laid_for: Option<draw.marks.Stamp> = .None
+    revision: u64 = 0
+}
+/// `content`: how high all of it is, with the room above and below.
+struct BattlePane { sections: Vec<PaneSection> = [], x0: f32 = 0.0, x1: f32 = 0.0, content: f32 = 0.0, revisions: u64 = 0 }
+
+/// Brings all sections to what is known and chosen now. `shares`: how much of each section is out, by its number. `x0`, `x1`: the edges of the pane. `version`: another number whenever
+/// facts, hours or names of countries are others. True: something is another, so its places are too.
+fn BattlePane.lay(mut pane: BattlePane, given: PaneGiven, shares: [f32; 12], x0: f32, x1: f32, version: u64, cx: widget.core.Cx) -> bool needs { draw.text.Measure, sys.maths.C64 } {
+    let c = cx.styles.chrome
+    if pane.sections.is_empty() {
+        pane.sections.push(PaneSection { part: .None })
+        for part in draw.acts.BattlePart.all(given.is_at_sea) { pane.sections.push(PaneSection { part: .Some(part) }) }
+    }
+    let is_known = given.is_known()
+    let is_another = pane.x0 != x0 || pane.x1 != x1
+    pane.x0 = x0
+    pane.x1 = x1
+    let y: f32 = 0.0
+    let revisions = pane.revisions
+    for section in mut pane.sections {
+        let share: f32 = if section.part is .Some(part) { shares[std.arena.Ordinal.index(part)] } else { 1.0 }
+        let stamp = section_stamp(given, section.part, is_known, share > 0.0, (x0, x1), version, cx)
+        if section.laid_for != .Some(stamp) {
+            revisions += 1
+            section.lay(given, is_known, share > 0.0, x0 + c.battle_pane_pad_x, x1 - c.battle_pane_pad_x, cx)
+            section.laid_for = .Some(stamp)
+            section.revision = revisions
+            is_another = true
+        }
+        let shown = section.height * share.clamp(0.0, 1.0)
+        if section.y != y || section.shown != shown { is_another = true }
+        section.y = y
+        section.shown = shown
+        y += section.head_height + shown
+    }
+    pane.revisions = revisions
+    pane.content = y + c.battle_pane_pad_top + c.battle_pane_pad_bottom
+    is_another
+}
+/// Everything that a section depends on. A folded one that counts nothing in its heading stays as it is in every hour.
+priv fn section_stamp(given: PaneGiven, part: Option<draw.acts.BattlePart>, is_known: bool, is_out: bool, edges: (f32, f32), version: u64, cx: widget.core.Cx) -> draw.marks.Stamp {
+    let d = draw.marks.Digest.new()
+    draw.marks.Keyed.feed((edges, cx.look, (is_known, is_out)), mut d)
+    let .Some(own) = part else {
+        draw.marks.Keyed.feed((version, given.hour), mut d)
+        return d.stamp()
+    }
+    if !is_known { return d.stamp() }
+    let left = given.left
+    draw.marks.Keyed.feed(((left.is_open(own), left.choice(own)), (left.shows_all(own, 0), left.shows_all(own, 1)), left.menu == .Some(own)), mut d)
+    // The choices of the damage have the names of the countries.
+    if is_out || !(own is .Course | .Forces | .Reinforcements | .Tactics | .Ships | .Sources | .Fleet) { draw.marks.Keyed.feed((version, given.hour), mut d) }
+    d.stamp()
+}
+
+/// A section while it is laid out: what it has already, and where its next line goes.
+priv struct PanePen { plan: Plan = Plan {}, x0: f32, x1: f32, y: f32 = 0.0, plots: Vec<Plot> = [], cards: Vec<CardSpot> = [], losses: Vec<LossSaid> = [], dots: Vec<draw.marks.Rect> = [] }
+priv fn PanePen.width(pen: PanePen) -> f32 { (pen.x1 - pen.x0).max(0.0) }
+priv fn PanePen.gap(mut pen: PanePen, cx: widget.core.Cx) { pen.y += cx.styles.chrome.battle_dot_size }
+/// A quiet line of its own.
+priv fn PanePen.note(mut pen: PanePen, key: draw.marks.Key, words: str, cx: widget.core.Cx) needs { draw.text.Measure } {
+    let high = cx.styles.chrome.battle_row_height
+    let _ = pen.plan.put(key, words, .Body, .TextTertiary, pen.x0, pen.y, high, .Start, .Some(pen.width()), cx)
+    pen.y += high
+}
+/// What it is about in the middle, and both sides beside it.
+priv fn PanePen.row(mut pen: PanePen, key: draw.marks.Key, label: str, figures: [str; 2], cx: widget.core.Cx) needs { draw.text.Measure } {
+    let c = cx.styles.chrome
+    let (high, top, wide) = (c.battle_row_height, pen.y, pen.width())
+    let room = half((wide - c.battle_row_label_width).max(0.0))
+    let left = pen.plan.put(key.child("a"), figures[0], c.battle_row_font, .TextPrimary, pen.x0, top, high, .Start, .Some(room), cx)
+    let right = pen.plan.put(key.child("b"), figures[1], c.battle_row_font, .TextPrimary, pen.x1, top, high, .End, .Some(room), cx)
+    let widest = left.max(right) + c.battle_tile_gap
+    let _ = pen.plan.put(key.child("l"), label, .Body, .TextSecondary, half(pen.x0 + pen.x1), top, high, .Middle, .Some((wide - widest - widest).max(0.0)), cx)
+    pen.plan.say(.Body, .Row, label, .Some(both_said(figures)), draw.marks.Rect.of(pen.x0, top, pen.x1, top + high), false)
+    pen.y += high
+}
+priv fn both_said(figures: [str; 2]) -> str { "$ATTACKER ${figures[0]}, $DEFENDER ${figures[1]}" }
+/// The name of a side with its colour.
+priv fn PanePen.side(mut pen: PanePen, key: draw.marks.Key, side: u64, cx: widget.core.Cx) needs { draw.text.Measure } {
+    let c = cx.styles.chrome
+    let (high, mark, top) = (c.battle_row_height, c.battle_mark_size, pen.y)
+    pen.plan.box(key.child("mark"), draw.marks.Rect.of(pen.x0, top + half(high - mark), pen.x0 + mark, top + half(high + mark)), side_inks(cx)[side], c.battle_mark_radius)
+    let _ = pen.plan.put(key, SIDE_WORDS[side], .Body, .TextSecondary, pen.x0 + mark + c.battle_dot_size, top, high, .Start, .None, cx)
+    pen.y += high
+}
+/// A bar that is full from the left or from the right.
+priv fn PanePen.bar(mut pen: PanePen, key: draw.marks.Key, rect: draw.marks.Rect, share: f32, ink: draw.marks.Rgba, is_from_right: bool, cx: widget.core.Cx) {
+    let radius = half(rect.height())
+    pen.plan.box(key.child("track"), rect, cx.ink(.FillControl), radius)
+    let filled = rect.width() * share.clamp(0.0, 1.0)
+    if filled > 0.0 { pen.plan.box(key.child("fill"), if is_from_right { rect.with_x(rect.x1 - filled, rect.x1) } else { rect.with_x(rect.x0, rect.x0 + filled) }, ink, radius) }
+}
+/// The button that shows the rest of a list, or takes it away again.
+priv fn PanePen.more(mut pen: PanePen, part: draw.acts.BattlePart, side: u64, hidden: u64, left: PaneLeft, cx: widget.core.Cx) needs { draw.text.Measure } {
+    let c = cx.styles.chrome
+    let high = c.battle_row_height
+    let is_open = left.shows_all(part, side.to_u8())
+    let label: str = if is_open { "Fewer" } else { "+${whole_words(hidden.to_i64())} More" }
+    let act: draw.acts.DetailAct = .More { part, side: side.to_u8() }
+    let wide = cx.width(label, .Body)
+    let rect = draw.marks.Rect.of(pen.x0, pen.y, pen.x0 + wide + c.tab_pad_x, pen.y + high)
+    pen.plan.items.push(Item { key: battle_key(act), rect, form: .Words(.TextTertiary), when: .Away(act), line: [cx.shape(label, .Body, .None)] })
+    pen.plan.items.push(Item { key: battle_key(act), rect, form: .Words(.TextPrimary), when: .Over(act), line: [cx.shape(label, .Body, .None)] })
+    pen.plan.say(act, .Button, label, .Some(if is_open { "expanded" } else { "collapsed" }), rect, true, .Some(is_open))
+    pen.y += high
+}
+/// Dots while something is on its way, or why it isn't there, with a button where it can be tried again.
+priv fn PanePen.wait(mut pen: PanePen, why: Option<str>, can_retry: bool, cx: widget.core.Cx) needs { draw.text.Measure } {
+    let c = cx.styles.chrome
+    let .Some(words) = why else {
+        let area = draw.marks.Rect.of(pen.x0, pen.y, pen.x1, pen.y + c.battle_fold_height)
+        pen.dots.push(area)
+        pen.y = area.y1
+        return
+    }
+    pen.note(draw.marks.Key.of("battle pane note"), words, cx)
+    if !can_retry { return }
+    let rect = draw.marks.Rect.from_size(pen.x0, pen.y, c.battle_retry_width, c.battle_retry_height)
+    pen.plan.box(draw.marks.Key.of("battle retry band"), rect, cx.ink(c.button_band), cx.radius(c.control_radius))
+    let _ = pen.plan.put(draw.marks.Key.of("battle retry label"), "Try Again", c.button_font, c.button_ink, rect.x0 + half(rect.width()), rect.y0, rect.height(), .Middle, .None, cx)
+    pen.plan.say(.Retry, .Button, "Try Again", .None, rect, true)
+    pen.y += rect.height()
+}
+/// The same for a section that needs the hours of the battle.
+priv fn PanePen.wait_for_hours(mut pen: PanePen, state: HoursState, can_retry: bool, cx: widget.core.Cx) needs { draw.text.Measure } {
+    match state {
+        .Failed(why) => pen.wait(.Some("$HOURS_UNREAD $why"), can_retry, cx)
+        // The Rust app shows dots for ever here.
+        .Never => pen.wait(.Some(value.missing.BLANK), false, cx)
+        _ => pen.wait(.None, false, cx)
+    }
+}
+
+// The whole of a section.
+
+priv fn PaneSection.lay(mut section: PaneSection, given: PaneGiven, is_known: bool, is_out: bool, x0: f32, x1: f32, cx: widget.core.Cx) needs { draw.text.Measure, sys.maths.C64 } {
+    section.head = Plan {}
+    section.track = .None
+    section.choices = []
+    section.menu = []
+    section.head_height = 0.0
+    let pen = PanePen { x0, x1 }
+    if section.part is .Some(part) {
+        if is_known {
+            section.lay_head(part, given, x0, x1, cx)
+            if is_out { put_section(mut pen, part, given, cx) }
+        }
+    } else if is_known { if given.is_at_sea { put_naval(mut pen, given, cx) } else { put_land(mut pen, given, cx) } } else if given.told.is_empty() { pen.wait(.None, false, cx) } else {
+        let (why, can_retry): (str, bool) = if given.told[0].untold is .Some(own) { (own.why.clone(), own.can_retry) } else { ("", false) }
+        // Why there is nothing goes into the report; that it could not be read stands here.
+        pen.wait(.Some(if can_retry { "${if given.is_at_sea { DETAIL_UNREAD } else { COURSE_UNREAD }} $why" } else { value.missing.BLANK.clone() }), can_retry, cx)
+    }
+    let PanePen { plan, y, plots, cards, losses, dots, .. } = move pen
+    section.body = move plan
+    section.plots = move plots
+    section.cards = move cards
+    section.losses = move losses
+    section.dots = move dots
+    section.height = y
+}
+priv fn put_section(mut pen: PanePen, part: draw.acts.BattlePart, given: PaneGiven, cx: widget.core.Cx) needs { draw.text.Measure, sys.maths.C64 } {
+    match part {
+        .Course => put_course(mut pen, given, cx)
+        .Equipment => put_equipment(mut pen, given, cx)
+        .Forces => put_forces(mut pen, given, cx)
+        .Reinforcements => put_reinforcements(mut pen, given, cx)
+        .Tactics => put_tactics(mut pen, given, cx)
+        .Ships => put_ships(mut pen, given, cx)
+        .Damage => put_damage(mut pen, given, cx)
+        .Sources => put_sources(mut pen, given, cx)
+        .Sunk | .Damaged => put_ship_list(mut pen, part, given, cx)
+        .Fleet => put_fleet(mut pen, given, cx)
+        .Weather => put_weather(mut pen, given, cx)
+    }
+}
+
+// The headings.
+
+priv fn heading_of(part: draw.acts.BattlePart) -> str {
+    match part {
+        .Course => CASUALTIES
+        .Equipment => EQUIPMENT_LOST
+        .Forces | .Fleet => ORGANISATION
+        .Reinforcements => "Reinforcements"
+        .Tactics => "Tactics"
+        .Ships => SHIPS_ENGAGED
+        .Damage => DAMAGE_TO
+        .Sources => "Damage By Source"
+        .Sunk => SHIPS_SUNK
+        .Damaged => "Ships Damaged"
+        .Weather => "Weather"
+    }
+}
+/// The words of its choices, in their order.
+priv fn labels_of(part: draw.acts.BattlePart, given: PaneGiven) -> Vec<str> {
+    match part {
+        .Course => [CASUALTIES, PER_DAY, MEN, "Divisions", PROGRESS]
+        .Forces | .Fleet => [ORGANISATION, STRENGTH]
+        .Ships => [SHIPS_ENGAGED, SHIPS_SUNK]
+        .Damage => ["$DAMAGE_TO ${side_called(given.sides, 0)}", "$DAMAGE_TO ${side_called(given.sides, 1)}"]
+        _ => []
+    }
+}
+/// The country that leads a side, or the side itself when none is known.
+priv fn side_called(sides: BattleSides, side: u64) -> str { if sides.named[side].is_empty() { SIDE_WORDS[side].clone() } else { sides.named[side][0].name.clone() } }
+/// How many things a section has, where its heading says so.
+priv fn count_of(part: draw.acts.BattlePart, given: PaneGiven) -> Option<str> {
+    if part is .Equipment {
+        let .Some(lost) = lost_at(given) else { return .None }
+        let count: u64 = 0
+        for side in 0..2u64 { if lost.sides[side] is .Ok(own) { count += own.len() } }
+        return .Some(whole_words(count.to_i64()))
+    }
+    if given.hours.is_empty() { return .None }
+    match part {
+        .Sunk | .Damaged => .Some(whole_words((ships_of(part, given, 0).len() + ships_of(part, given, 1).len()).to_i64()))
+        .Weather => {
+            let days = given.hours[0].weather.days(given.hour).len()
+            if days == 0 { .None } else { .Some("${whole_words(days.to_i64())} ${if days == 1 { "Day" } else { "Days" }}") }
+        }
+        _ => .None
+    }
+}
+priv fn PaneSection.lay_head(mut section: PaneSection, part: draw.acts.BattlePart, given: PaneGiven, x0: f32, x1: f32, cx: widget.core.Cx) needs { draw.text.Measure } {
+    let c = cx.styles.chrome
+    let high = c.battle_fold_height
+    let number = part_number(part)
+    let is_open = given.left.is_open(part)
+    let labels = labels_of(part, given)
+    let chosen = given.left.choice(part)
+    let title: str = if labels.is_empty() || is_open { heading_of(part) } else { labels[chosen.to_u64()].clone() }
+    let from = x0
+    if is_open && !labels.is_empty() { from = section.lay_choices(part, labels, chosen, given.left.menu == .Some(part), x0, x1, cx) } else {
+        let wide = section.head.put(draw.marks.Key.of(("battle fold title", number)), title, c.battle_fold_font, .TextPrimary, x0, 0.0, high, .Start, .None, cx)
+        if count_of(part, given) is .Some(count) { let _ = section.head.put(draw.marks.Key.of(("battle fold count", number)), count, .Data, .TextTertiary, x0 + wide + c.battle_dot_size, 0.0, high, .Start, .None, cx) }
+    }
+    let side = c.battle_chevron_size
+    section.head.icon(draw.marks.Key.of(("battle fold chevron", number)), draw.marks.Rect.of(x1 - side, half(high - side), x1, half(high + side)), if is_open { .ChevronDown } else { .ChevronRight }, .TextTertiary)
+    let act: draw.acts.DetailAct = .Fold(part)
+    let rect = draw.marks.Rect.of(from.max(x0), 0.0, x1, high)
+    section.head.items.push(Item { key: draw.marks.Key.of(("battle fold hover", number)), rect, form: .Box { ink: cx.ink(c.row_hover_band), radius: cx.radius(c.control_radius), corners: .Round }, when: .Over(act) })
+    section.head.ring(battle_key(act).child("ring"), rect, act)
+    section.head.say(act, .Button, title, .Some(if is_open { "Open" } else { "Closed" }), rect, true, .Some(is_open))
+    section.head_height = high
+}
+/// The choices beside each other; those without room go into a menu behind the last button, which has the name of the one that is chosen if that is among them. Answers where they end.
+priv fn PaneSection.lay_choices(mut section: PaneSection, part: draw.acts.BattlePart, labels: [str], chosen: u8, is_menu_open: bool, x0: f32, x1: f32, cx: widget.core.Cx) -> f32 needs { draw.text.Measure } {
+    let c = cx.styles.chrome
+    let (high, pad, chevron) = (c.battle_fold_height, c.tab_track_pad, c.battle_chevron_size)
+    let face = c.tab_height.min(high - pad - pad)
+    let widths: Vec<f32> = [cx.width(label, c.tab_font) + c.tab_pad_x + c.tab_pad_x for label in labels]
+    let room = ((x1 - x0).max(0.0) - chevron - c.battle_dot_size - c.battle_dot_size - pad - pad).max(0.0)
+    let kept = labels.len()
+    if span_of(widths, kept, c.tab_gap) > room {
+        kept -= 1
+        while kept > 0 && span_of(widths, kept, c.tab_gap) + c.tab_gap + tail_width(tail_label(labels, chosen, kept), cx) > room { kept -= 1 }
+    }
+    let has_tail = kept < labels.len()
+    let tail: str = if has_tail { tail_label(labels, chosen, kept) } else { "" }
+    let tail_wide: f32 = if has_tail { tail_width(tail, cx) } else { 0.0 }
+    let total = span_of(widths, kept, c.tab_gap) + (if has_tail && kept > 0 { c.tab_gap } else { 0.0 }) + tail_wide
+    let track = draw.marks.Rect.of(x0, half(high - face) - pad, x0 + total + pad + pad, half(high + face) + pad)
+    section.track = .Some(track)
+    let x = track.x0 + pad
+    for at in 0..kept {
+        let rect = draw.marks.Rect.of(x, track.y0 + pad, x + widths[at], track.y1 - pad)
+        let act: draw.acts.DetailAct = .Choice { part, at: at.to_u8() }
+        let is_chosen = at == chosen.to_u64()
+        section.choices.push(PaneChoice { act, rect, label: cx.shape(labels[at], c.tab_font, .Some(rect.width())), is_chosen })
+        section.head.spots.push(Spot { act, rect, role: .Tab, name: labels[at].clone(), value: if is_chosen { .Some("selected") } else { .None }, can_press: true, is_on: .Some(is_chosen) })
+        x += widths[at] + c.tab_gap
+    }
+    if !has_tail { return track.x1 }
+    let number = part_number(part)
+    let rect = draw.marks.Rect.of(x, track.y0 + pad, x + tail_wide, track.y1 - pad)
+    let act: draw.acts.DetailAct = .Overflow(part)
+    let is_chosen = chosen.to_u64() >= kept
+    let ink = if is_chosen { c.tab_selected_ink } else { c.tab_ink }
+    section.choices.push(PaneChoice { act, rect, label: cx.shape("", c.tab_font, .None), is_chosen, is_lifted: is_menu_open })
+    let words = rect.width() - chevron
+    let _ = section.head.put(draw.marks.Key.of(("battle seg tail label", number)), tail, c.tab_font, ink, rect.x0 + half(words), rect.y0, rect.height(), .Middle, .Some(words), cx)
+    let middle = rect.x1 - c.tab_pad_x - half(chevron)
+    section.head.icon(draw.marks.Key.of(("battle seg chevron", number)), draw.marks.Rect.of(middle - half(chevron), rect.y0 + half(rect.height() - chevron), middle + half(chevron), rect.y0 + half(rect.height() + chevron)), .ChevronDown, ink)
+    section.head.say(act, .ComboBox, tail, .Some(if is_menu_open { "expanded" } else { "collapsed" }), rect, true, .Some(is_menu_open))
+    if is_menu_open {
+        let rows: Vec<(u8, str)> = [(at.to_u8(), labels[at].clone()) for at in kept..labels.len()]
+        let widest: f32 = 0.0
+        for row in rows { widest = widest.max(cx.width(row.1, draw.controls.row_font(true))) }
+        let inset = c.widget_menu_pad + c.widget_menu_row_pad_x
+        section.menu = [PaneMenu { part, about: rect, rows, chosen, width: widest + inset + inset + c.widget_menu_icon_size + c.widget_menu_row_gap }]
+    }
+    track.x1
+}
+priv fn span_of(widths: [f32], count: u64, gap: f32) -> f32 {
+    let sum: f32 = 0.0
+    for at in 0..count { sum += widths[at] }
+    sum + gap * count.saturating_sub(1).to_f32()
+}
+priv fn tail_label(labels: [str], chosen: u8, kept: u64) -> str { if chosen.to_u64() >= kept { labels[chosen.to_u64()].clone() } else { "More" } }
+priv fn tail_width(label: str, cx: widget.core.Cx) -> f32 needs { draw.text.Measure } {
+    let c = cx.styles.chrome
+    cx.width(label, c.tab_font) + c.tab_pad_x + c.tab_pad_x + c.battle_chevron_size
+}
+
+// Who fought, and the figures that are always there.
+
+/// How many countries stand for themselves only as a number: `+2 More`.
+priv fn uncounted(sides: BattleSides, side: u64, cx: widget.core.Cx) -> Option<str> {
+    let named: view Vec<CountryNamed> = sides.named[side]
+    let more = named.len().saturating_sub(1)
+    let flags: u64 = 0
+    for at in 0..std.num.min(named.len(), cx.styles.chrome.battle_flags_count.to_u64()) { if named[at].art is .Some(_) { flags += 1 } }
+    if more > 0 && flags <= more { .Some(widget.core.more_label(more)) } else { .None }
+}
+priv fn put_sides(mut pen: PanePen, sides: BattleSides, won: Option<u64>, cx: widget.core.Cx) needs { draw.text.Measure } {
+    let c = cx.styles.chrome
+    let (line, dot, top) = (c.battle_row_height, c.battle_dot_size, pen.y)
+    let small = half(dot)
+    let needs_room: [f32; 2] = [0.0, 0.0]
+    for side in 0..2u64 {
+        let named: view Vec<CountryNamed> = sides.named[side]
+        let flags = std.num.min(named.len(), c.battle_flags_count.to_u64()).to_f32()
+        let more: f32 = if uncounted(sides, side, cx) is .Some(words) { cx.width(words, .Data) + small } else { 0.0 }
+        let name: f32 = if named.is_empty() { 0.0 } else { cx.width(named[0].name, .BodyStrong) }
+        needs_room[side] = flags * (c.battle_flag_width + small) + small + name.ceil() + more
+    }
+    let both = (pen.width() - dot - dot).max(0.0)
+    let middle = half(pen.x0 + pen.x1)
+    for side in 0..2u64 {
+        let named: view Vec<CountryNamed> = sides.named[side]
+        let is_right = side == 1
+        let (way, align): (f32, Align) = if is_right { (-1.0, .End) } else { (1.0, .Start) }
+        let edge = if is_right { pen.x1 } else { pen.x0 }
+        let number = side.to_u8()
+        let share = if needs_room[1 - side] < half(both) { both - needs_room[1 - side] } else { half(both) }
+        let x = edge
+        let flags = std.num.min(named.len(), c.battle_flags_count.to_u64())
+        for at in 0..flags {
+            let flag: Option<str> = named[at].art.clone()
+            if flag is .Some(art) {
+                let left = if is_right { x - c.battle_flag_width } else { x }
+                pen.plan.sprite(draw.marks.Key.of(("battle flag", number, at.to_u8())), draw.marks.Rect.from_size(left, top + half(line - c.battle_flag_height), c.battle_flag_width, c.battle_flag_height), value.Art.of(art, named[at].name), false)
+            }
+            x += way * (c.battle_flag_width + small)
+        }
+        if flags > 0 { x += way * small }
+        let name: str = if named.is_empty() { value.missing.BLANK.clone() } else { named[0].name.clone() }
+        let more = uncounted(sides, side, cx)
+        let more_wide: f32 = if more is .Some(words) { cx.width(words, .Data) + small } else { 0.0 }
+        let room = (share - (x - edge).abs() - more_wide).max(0.0)
+        let wide = pen.plan.put(draw.marks.Key.of(("battle side name", number)), name, .BodyStrong, .TextPrimary, x, top, line, align, .Some(room), cx)
+        x += way * (wide + small)
+        if more is .Some(words) { let _ = pen.plan.put(draw.marks.Key.of(("battle side more", number)), words, .Data, .TextTertiary, x, top, line, align, .None, cx) }
+
+        let under = top + line
+        let mark = c.battle_mark_size
+        x = edge
+        pen.plan.box(draw.marks.Key.of(("battle side mark", number)), draw.marks.Rect.from_size(if is_right { x - mark } else { x }, under + half(line - mark), mark, mark), side_inks(cx)[side], c.battle_mark_radius)
+        x += way * (mark + small)
+        let called = pen.plan.put(draw.marks.Key.of(("battle side role", number)), SIDE_WORDS[side], .Body, .TextSecondary, x, under, line, align, .None, cx)
+        x += way * (called + dot)
+        let has_won = won == .Some(side)
+        if has_won { let _ = pen.plan.put(draw.marks.Key.of(("battle side won", number)), "Won", .DataStrong, .TextPrimary, x, under, line, align, .None, cx) }
+        let rect = if is_right { draw.marks.Rect.of(middle, top, pen.x1, under + line) } else { draw.marks.Rect.of(pen.x0, top, middle, under + line) }
+        let all = std.text.join([own.name.clone() for own in sides.named[side]], ", ")
+        pen.plan.say(.Body, .Group, SIDE_WORDS[side], .Some(if has_won { "$all; Won" } else { all }), rect, false)
+        if named.len() > 1 || cx.width(name, .BodyStrong) > room { pen.cards.push(CardSpot { rect, of: .Side(side) }) }
+    }
+    pen.y += line + line + small
+}
+/// The figure that matters most, large, with what each side has of it.
+priv fn put_total(mut pen: PanePen, label: str, figures: [Option<i64>; 2], cx: widget.core.Cx) needs { draw.text.Measure } {
+    let c = cx.styles.chrome
+    let (high, top, dot) = (c.battle_hero_height, pen.y, c.battle_dot_size)
+    let room = pen.width() * c.battle_hero_room_ratio
+    let shown: [str; 2] = [count_words(figures[0]), count_words(figures[1])]
+    let left = pen.plan.put(draw.marks.Key.of("battle hero a"), shown[0], c.battle_hero_font, .TextPrimary, pen.x0, top, high, .Start, .Some(room), cx)
+    let right = pen.plan.put(draw.marks.Key.of("battle hero b"), shown[1], c.battle_hero_font, .TextPrimary, pen.x1, top, high, .End, .Some(room), cx)
+    let (x0, x1) = (pen.x0 + left + dot + dot, pen.x1 - right - dot - dot)
+    let share: Option<f64> = .None
+    if figures[0] is .Some(a) && figures[1] is .Some(b) { if a.saturating_add(b) > 0 { share = .Some(a.to_f64() / (a.to_f64() + b.to_f64())) } }
+    let line = if share is .Some(_) { half(high) } else { high }
+    let _ = pen.plan.put(draw.marks.Key.of("battle hero label"), label, .Body, .TextSecondary, half(x0 + x1), top, line, .Middle, .Some(x1 - x0), cx)
+    if share is .Some(own) {
+        let under = top + line
+        let wide = c.battle_split_label_width
+        let (first, second) = split_words(own)
+        let _ = pen.plan.put(draw.marks.Key.of("battle hero pa"), first, .LabelStrong, .TextSecondary, x0, under, line, .Start, .Some(wide), cx)
+        let _ = pen.plan.put(draw.marks.Key.of("battle hero pb"), second, .LabelStrong, .TextSecondary, x1, under, line, .End, .Some(wide), cx)
+        let bar = draw.marks.Rect.of(x0 + wide, under + half(line - c.battle_split_height), (x1 - wide).max(x0 + wide), under + half(line + c.battle_split_height))
+        let cut = bar.x0 + bar.width() * own.to_f32()
+        let inks = side_inks(cx)
+        if cut > bar.x0 { pen.plan.box_with(draw.marks.Key.of("battle hero split a"), bar.with_x(bar.x0, cut), inks[0], c.battle_split_radius, .RoundLeft) }
+        if cut < bar.x1 { pen.plan.box_with(draw.marks.Key.of("battle hero split b"), bar.with_x(cut, bar.x1), inks[1], c.battle_split_radius, .RoundRight) }
+    }
+    pen.plan.say(.Body, .Row, label, .Some(both_said(shown)), draw.marks.Rect.of(pen.x0, top, pen.x1, top + high), false)
+    pen.y += high + half(dot)
+}
+priv fn PanePen.rule(mut pen: PanePen, key: draw.marks.Key, cx: widget.core.Cx) {
+    let c = cx.styles.chrome
+    pen.plan.box(key, draw.marks.Rect.of(pen.x0, pen.y, pen.x1, pen.y + c.control_stroke), cx.ink(.Hairline), 0.0)
+    pen.y += half(c.battle_dot_size)
+}
+
+fn known_of<T: std.Copy>(figure: game.model.land_battle.Figure<T>) -> Option<T> {
+    match figure {
+        .Known { value: own, .. } => .Some(own.clone())
+        .Missing(_) => .None
+    }
+}
+priv fn fixed5_or_blank(raw: Option<i64>) -> str { if raw is .Some(own) { fixed5_words(own) } else { value.missing.BLANK.clone() } }
+priv fn long_of(count: Option<u32>) -> Option<i64> { if count is .Some(own) { .Some(own.to_i64()) } else { .None } }
+priv fn longer_of(count: Option<u64>) -> Option<i64> { if count is .Some(own) { .Some(own.to_i64()) } else { .None } }
+fn figure_or_blank(figure: Option<f64>, is_share: bool) -> str {
+    let .Some(own) = figure else { return value.missing.BLANK.clone() }
+    let whole = own.round().to_i64()
+    if is_share { value.format.percent_text(whole) } else { whole_words(whole) }
+}
+
+/// Who won at the hour, and whether the battle is over there.
+fn land_won(course: game.model.land_battle.LandBattleCourse, hour: i32, span: Option<game.model.battle_link.HourSpan>, as_of: i32) -> (Option<u64>, bool) {
+    let settled = course.settled(hour, span, as_of)
+    (match course.result_at(hour, settled) { .AttackerWon => .Some(0), .DefenderWon => .Some(1), _ => .None }, settled)
+}
+fn naval_won(detail: game.model.naval_battle.NavalBattleDetail, hour: i32, span: Option<game.model.battle_link.HourSpan>, as_of: i32) -> (Option<u64>, bool) {
+    let settled = detail.settled(hour, span, as_of)
+    (match detail.result_at(hour, settled, as_of) { .AttackerWon => .Some(0), .DefenderWon => .Some(1), _ => .None }, settled)
+}
+priv fn put_land(mut pen: PanePen, given: PaneGiven, cx: widget.core.Cx) needs { draw.text.Measure } {
+    let course: view game.model.land_battle.LandBattleCourse = given.told[0].course[0]
+    let (won, settled) = land_won(course, given.hour, given.span, given.as_of)
+    put_sides(mut pen, given.sides, won, cx)
+    let figures = course.figures_at(given.hour, settled, given.as_of, { hour => value.date.format_date_time(hour) })
+    let lost: [Option<i64>; 2] = [known_of(figures[0].casualties), known_of(figures[1].casualties)]
+    put_total(mut pen, CASUALTIES, lost, cx)
+    let days = days_since(given.hour, course.start_hour).max(1.0)
+    pen.rule(draw.marks.Key.of("battle numbers rule 1"), cx)
+    pen.row(draw.marks.Key.of("battle row per day"), PER_DAY, [a_day(lost[0], days), a_day(lost[1], days)], cx)
+    pen.row(draw.marks.Key.of("battle row ic"), IC_LOST, [fixed5_or_blank(known_of(figures[0].ic_fixed5)), fixed5_or_blank(known_of(figures[1].ic_fixed5))], cx)
+    pen.rule(draw.marks.Key.of("battle numbers rule 2"), cx)
+    pen.row(draw.marks.Key.of("battle row men"), MEN, [count_words(known_of(figures[0].men)), count_words(known_of(figures[1].men))], cx)
+    let joined: [Option<i64>; 2] = if given.hours.is_empty() { [.None, .None] } else { [longer_of(given.hours[0].forces.joined(given.hour, 0)), longer_of(given.hours[0].forces.joined(given.hour, 1))] }
+    pen.row(draw.marks.Key.of("battle row joined"), "Divisions Joined", [count_words(joined[0]), count_words(joined[1])], cx)
+    pen.gap(cx)
+}
+priv fn a_day(count: Option<i64>, days: f64) -> str { if count is .Some(own) { whole_words((own.to_f64() / days).round().to_i64()) } else { value.missing.BLANK.clone() } }
+priv fn put_naval(mut pen: PanePen, given: PaneGiven, cx: widget.core.Cx) needs { draw.text.Measure } {
+    let detail: view game.model.naval_battle.NavalBattleDetail = given.told[0].detail[0]
+    let (won, settled) = naval_won(detail, given.hour, given.span, given.as_of)
+    put_sides(mut pen, given.sides, won, cx)
+    let figures = detail.figures_at(given.hour, settled, given.as_of)
+    put_total(mut pen, SHIPS_SUNK, [long_of(known_of(figures[0].ships_sunk)), long_of(known_of(figures[1].ships_sunk))], cx)
+    pen.rule(draw.marks.Key.of("battle numbers rule 1"), cx)
+    pen.row(draw.marks.Key.of("battle row ic"), IC_LOST, [fixed5_or_blank(known_of(figures[0].ic_fixed5)), fixed5_or_blank(known_of(figures[1].ic_fixed5))], cx)
+    pen.row(draw.marks.Key.of("battle row engaged"), SHIPS_ENGAGED, [count_words(long_of(known_of(figures[0].ships))), count_words(long_of(known_of(figures[1].ships)))], cx)
+    let convoys: [Option<i64>; 2] = [long_of(known_of(figures[0].convoys)), long_of(known_of(figures[1].convoys))]
+    if (convoys[0] ?? 0) > 0 || (convoys[1] ?? 0) > 0 { pen.row(draw.marks.Key.of("battle row convoys"), "Convoys", [count_words(convoys[0]), count_words(convoys[1])], cx) }
+    pen.gap(cx)
+}
+
+// A battle on land.
+
+/// Until when a chart goes: the last hour that can be played, and at least one hour behind the first.
+priv fn chart_end(given: PaneGiven, start: i32) -> i32 { std.num.max(if given.span is .Some(own) { own.last } else { given.hour }, start.saturating_add(1)) }
+/// Puts a chart below the last line, with a card for the hour under the pointer.
+priv fn PanePen.chart(mut pen: PanePen, move plot: Plot, only: Option<f64>, cx: widget.core.Cx) needs { draw.text.Measure } {
+    let labels = value_labels(plot.most, plot.is_share, only)
+    let own = move plot
+    let (x0, x1) = (pen.x0, pen.x1)
+    own.area = put_axes(mut pen.plan, mut pen.y, x0, x1, own.part, (own.start, own.end), labels, cx)
+    for at in 0..own.unshown.len() { pen.cards.push(CardSpot { rect: own.unshown_at(at, cx), of: .Unshown(at) }) }
+    // The edges belong to it.
+    pen.cards.push(CardSpot { rect: own.area.with_x(own.area.x0, own.area.x1 + 1.0).with_y(own.area.y0, own.area.y1 + 1.0), of: .Chart })
+    pen.plots.push(move own)
+}
+priv fn both_series(inks: [draw.marks.Rgba; 2], move first: Vec<(i32, Option<f64>)>, move second: Vec<(i32, Option<f64>)>) -> Vec<Series> { [Series { ink: inks[0], points: move first }, Series { ink: inks[1], points: move second }] }
+priv fn put_course(mut pen: PanePen, given: PaneGiven, cx: widget.core.Cx) needs { draw.text.Measure, sys.maths.C64 } {
+    let course: view game.model.land_battle.LandBattleCourse = given.told[0].course[0]
+    let upto = given.hour
+    let inks = side_inks(cx)
+    let chosen = given.left.choice(.Course)
+    let is_progress = chosen == 4
+    let series: Vec<Series> = if chosen == 0 {
+        let runs = course.casualty_series(upto)
+        both_series(inks, steps_of(runs[0]), steps_of(runs[1]))
+    } else if chosen == 1 { both_series(inks, daily_points(course, 0, upto), daily_points(course, 1, upto)) } else if chosen == 2 { both_series(inks, men_points(course, 0, upto), men_points(course, 1, upto)) } else if chosen == 3 {
+        let runs = course.division_series(upto)
+        both_series(inks, steps_of(runs[0]), steps_of(runs[1]))
+    } else { [Series { ink: inks[0], points: progress_points(given) }] }
+    let most: f64 = if is_progress { 100.0 } else { nice_end(most_in(series)) }
+    let only = only_in(series)
+    let end = std.num.max(std.num.max(course.end_hour ?? upto, upto), course.start_hour.saturating_add(1))
+    let plot = Plot {
+        part: .Course, title: labels_of(.Course, given)[chosen.to_u64()].clone(), area: draw.marks.Rect {}, start: course.start_hour, end, most, is_share: is_progress, upto, series: move series
+        unshown: if is_progress { unshown_progress(given) } else { [] }
+    }
+    pen.chart(move plot, only, cx)
+}
+priv fn daily_points(course: game.model.land_battle.LandBattleCourse, side: u64, upto: i32) -> Vec<(i32, Option<f64>)> { [(own.0, .Some(own.1)) for own in daily_losses(course, side, upto)] }
+priv fn men_points(course: game.model.land_battle.LandBattleCourse, side: u64, upto: i32) -> Vec<(i32, Option<f64>)> {
+    let out: Vec<(i32, Option<f64>)> = []
+    for run in course.runs {
+        if run.first_hour > upto { continue }
+        let men: Option<f64> = if run.men[side] is .Ok(own) { .Some(own.to_f64()) } else { .None }
+        out.push((run.first_hour, men))
+        out.push((std.num.min(run.last_hour, upto), men))
+    }
+    out
+}
+/// In percent.
+priv fn progress_points(given: PaneGiven) -> Vec<(i32, Option<f64>)> {
+    if given.hours.is_empty() { return [] }
+    let out: Vec<(i32, Option<f64>)> = []
+    for own in given.hours[0].forces.upto(given.hour) { out.push((own.hour, if own.progress is .Ok(progress) { .Some(progress.to_f64() / 1_000.0) } else { .None })) }
+    out
+}
+priv fn unshown_progress(given: PaneGiven) -> Vec<Unshown> {
+    let out: Vec<Unshown> = []
+    if given.hours.is_empty() { return out }
+    let is_open = false
+    for own in given.hours[0].forces.upto(given.hour) {
+        if own.progress is .Err(why) {
+            if is_open { out[out.len() - 1].last = own.hour } else { out.push(Unshown { first: own.hour, last: own.hour, why: why.clone() }) }
+            is_open = true
+        } else { is_open = false }
+    }
+    out
+}
+
+/// What was lost by the hour. A design is called as it was when it was lost; the Rust app gives it the name that it has at the end of the battle.
+priv fn lost_at(given: PaneGiven) -> Option<game.model.land_battle.EquipmentAt> {
+    let course: view game.model.land_battle.LandBattleCourse = given.told[0].course[0]
+    let settled = course.settled(given.hour, given.span, given.as_of)
+    course.equipment_at(given.hour, settled, given.as_of, { _ => .None })
+}
+priv fn put_equipment(mut pen: PanePen, given: PaneGiven, cx: widget.core.Cx) needs { draw.text.Measure } {
+    let c = cx.styles.chrome
+    let line = c.battle_row_height
+    let .Some(lost) = lost_at(given) else { return pen.note(draw.marks.Key.of("battle eq none"), value.missing.BLANK, cx) }
+    let inks = side_inks(cx)
+    for side in 0..2u64 {
+        let number = side.to_u8()
+        pen.side(draw.marks.Key.of(("battle eq side", number)), side, cx)
+        let designs: Vec<game.model.land_battle.MergedDesignLoss> = match lost.sides[side] {
+            .Ok(own) => own.clone()
+            .Err(_) => {
+                pen.note(draw.marks.Key.of(("battle eq missing", number)), value.missing.BLANK, cx)
+                continue
+            }
+        }
+        designs.sort_by { a, b => (b.ic_fixed5 ?? 0).cmp(a.ic_fixed5 ?? 0).then(b.amount_raw.cmp(a.amount_raw)) }
+        let total: i64 = 0
+        for own in designs { total = total.saturating_add(own.ic_fixed5 ?? 0) }
+        if total > 0 {
+            let bar = draw.marks.Rect.of(pen.x0, pen.y + half(line - c.battle_bar_height), pen.x1, pen.y + half(line + c.battle_bar_height))
+            let x = bar.x0
+            for at in 0..std.num.min(designs.len(), LOSS_ROWS) {
+                let wide = bar.width() * (designs[at].ic_fixed5 ?? 0).to_f32() / total.to_f32()
+                pen.plan.box(draw.marks.Key.of(("battle eq share", number, at.to_u8())), bar.with_x(x, x + wide), inks[side].with_alpha(1.0 - at.to_f32() * c.battle_equipment_shade_opacity), 0.0)
+                x += wide
+            }
+            pen.plan.box(draw.marks.Key.of(("battle eq share rest", number)), bar.with_x(x, bar.x1), cx.ink(.FillControl), 0.0)
+        }
+        pen.y += line
+        let figure_wide = c.battle_axis_width + c.battle_axis_width
+        let shown = if given.left.shows_all(.Equipment, number) { designs.len() } else { std.num.min(designs.len(), LOSS_ROWS) }
+        for at in 0..shown {
+            let top = pen.y
+            let rect = draw.marks.Rect.of(pen.x0, top, pen.x1, top + line)
+            let units = fixed5_words(designs[at].amount_raw)
+            let ic = fixed5_or_blank(designs[at].ic_fixed5)
+            let key = draw.marks.Key.of(("battle eq row", number, at))
+            let _ = pen.plan.put(key.child("ic"), ic, .FigureStrong, .TextPrimary, pen.x1, top, line, .End, .Some(figure_wide), cx)
+            let _ = pen.plan.put(key.child("units"), units, .Figure, .TextSecondary, pen.x1 - figure_wide, top, line, .End, .Some(figure_wide), cx)
+            let _ = pen.plan.put(key.child("name"), designs[at].name, .Body, .TextPrimary, pen.x0, top, line, .Start, .Some((pen.width() - figure_wide - figure_wide).max(0.0)), cx)
+            pen.plan.say(item_of(.Equipment, side, at), .Row, designs[at].name, .Some("Units Lost $units, $IC_LOST $ic"), rect, false)
+            pen.cards.push(CardSpot { rect, of: .Loss(pen.losses.len()) })
+            let share: Option<f32> = if designs[at].ic_fixed5 is .Some(own) && total > 0 { .Some(own.to_f32() / total.to_f32()) } else { .None }
+            pen.losses.push(LossSaid { side, name: designs[at].name.clone(), units, ic, share })
+            pen.y += line
+        }
+        if designs.len() > LOSS_ROWS { pen.more(.Equipment, side, designs.len() - LOSS_ROWS, given.left, cx) }
+    }
+    pen.gap(cx)
+}
+priv fn item_of(part: draw.acts.BattlePart, side: u64, at: u64) -> draw.acts.DetailAct { .Item { part, at: (side * ITEMS_A_SIDE + std.num.min(at, ITEMS_A_SIDE - 1)).to_u16() } }
+
+/// A figure of the forces of one side, or a blank.
+fn force_words(hour: Option<view facts.land.ForcesHour>, side: u64, is_strength: bool) -> str {
+    let .Some(own) = hour else { return value.missing.BLANK.clone() }
+    if force_at(own, side, is_strength) is .Some(figure) { fixed5_words(figure) } else { value.missing.BLANK.clone() }
+}
+priv fn force_at(hour: facts.land.ForcesHour, side: u64, is_strength: bool) -> Option<i64> {
+    let .Some(both) = both_sides(hour) else { return .None }
+    if is_strength { if both[side].strength is .Ok(own) { return .Some(own) } } else if both[side].organisation is .Ok(own) { return .Some(own) }
+    .None
+}
+priv fn put_forces(mut pen: PanePen, given: PaneGiven, cx: widget.core.Cx) needs { draw.text.Measure, sys.maths.C64 } {
+    if given.hours.is_empty() { return pen.wait_for_hours(given.state, true, cx) }
+    let forces: view facts.land.LandForces = given.hours[0].forces
+    let start = given.told[0].course[0].start_hour
+    let is_strength = given.left.choice(.Forces) == 1
+    let (first, second): (Vec<(i32, Option<f64>)>, Vec<(i32, Option<f64>)>) = ([], [])
+    for own in forces.upto(given.hour) {
+        first.push((own.hour, scaled_down(force_at(own, 0, is_strength))))
+        second.push((own.hour, scaled_down(force_at(own, 1, is_strength))))
+    }
+    let series = both_series(side_inks(cx), move first, move second)
+    let only = only_in(series)
+    pen.chart(Plot { part: .Forces, title: if is_strength { STRENGTH } else { ORGANISATION }, area: draw.marks.Rect {}, start, end: chart_end(given, start), most: nice_end(most_in(series)), is_share: false, upto: given.hour, series: move series }, only, cx)
+    let now = forces.last_at(given.hour)
+    pen.row(draw.marks.Key.of("battle row org now"), "Organisation Now", [force_words(now, 0, false), force_words(now, 1, false)], cx)
+    pen.row(draw.marks.Key.of("battle row str now"), "Strength Now", [force_words(now, 0, true), force_words(now, 1, true)], cx)
+    pen.row(draw.marks.Key.of("battle row org low"), "Lowest Organisation", [low_words(forces, given.hour, 0), low_words(forces, given.hour, 1)], cx)
+    pen.gap(cx)
+}
+priv fn scaled_down(raw: Option<i64>) -> Option<f64> { if raw is .Some(own) { .Some(fixed5_of(own)) } else { .None } }
+priv fn low_words(forces: facts.land.LandForces, hour: i32, side: u64) -> str { if forces.lowest_organisation(hour, side) is .Some(low) { "${fixed5_words(low.figure)} · ${short_day(low.hour)}" } else { value.missing.BLANK.clone() } }
+
+priv fn put_reinforcements(mut pen: PanePen, given: PaneGiven, cx: widget.core.Cx) needs { draw.text.Measure } {
+    if given.hours.is_empty() { return pen.wait_for_hours(given.state, false, cx) }
+    let c = cx.styles.chrome
+    let forces: view facts.land.LandForces = given.hours[0].forces
+    let hour = given.hour
+    pen.row(draw.marks.Key.of("battle row committed"), "Divisions Committed", [count_words(longer_of(forces.committed_ever(hour, 0))), count_words(longer_of(forces.committed_ever(hour, 1)))], cx)
+    pen.row(draw.marks.Key.of("battle row reserve"), "Most In Reserve", [reserve_words(forces, hour, 0), reserve_words(forces, hour, 1)], cx)
+    let start = given.told[0].course[0].start_hour
+    let length = std.num.max(chart_end(given, start) - start, 1).to_f64()
+    let line = c.battle_row_height
+    let label = half(c.battle_row_label_width)
+    let inks = side_inks(cx)
+    for side in 0..2u64 {
+        let (top, number) = (pen.y, side.to_u8())
+        let _ = pen.plan.put(draw.marks.Key.of(("battle arrival label", number)), SIDE_WORDS[side], .Label, .TextSecondary, pen.x0, top, line, .Start, .Some(label), cx)
+        let track = draw.marks.Rect.of(pen.x0 + label, top + line * c.battle_arrival_top_ratio, pen.x1, top + line * c.battle_arrival_bottom_ratio)
+        pen.plan.box(draw.marks.Key.of(("battle arrival base", number)), track.with_y(track.y1 - c.control_stroke, track.y1), cx.ink(.Hairline), 0.0)
+        let (most, sum): (u32, i64) = (1, 0)
+        for own in forces.arrivals(hour, side) {
+            most = std.num.max(most, own.divisions)
+            sum += own.divisions.to_i64()
+        }
+        let at: u32 = 0
+        for own in forces.arrivals(hour, side) {
+            let x = track.x0 + ((own.hour - start).to_f64() / length).clamp(0.0, 1.0).to_f32() * track.width()
+            let high = track.height() * (c.battle_arrival_min_ratio + (1.0 - c.battle_arrival_min_ratio) * own.divisions.to_f32() / most.to_f32())
+            let wide = c.battle_arrival_width
+            pen.plan.box(draw.marks.Key.of(("battle arrival", number, at)), draw.marks.Rect.of(x - half(wide), track.y1 - high, x + half(wide), track.y1), inks[side], half(wide))
+            at += 1
+        }
+        pen.plan.say(.Body, .Group, "Arrivals", .Some("${SIDE_WORDS[side]} ${whole_words(sum)}"), draw.marks.Rect.of(pen.x0, top, pen.x1, top + line), false)
+        pen.y += line
+    }
+    pen.gap(cx)
+}
+priv fn reserve_words(forces: facts.land.LandForces, hour: i32, side: u64) -> str { if forces.most_in_reserve(hour, side) is .Some(own) { whole_words(own.divisions.to_i64()) } else { value.missing.BLANK.clone() } }
+
+priv fn put_tactics(mut pen: PanePen, given: PaneGiven, cx: widget.core.Cx) needs { draw.text.Measure } {
+    if given.hours.is_empty() { return pen.wait_for_hours(given.state, false, cx) }
+    let c = cx.styles.chrome
+    let line = c.battle_row_height
+    for side in 0..2u64 {
+        let number = side.to_u8()
+        pen.side(draw.marks.Key.of(("battle tactic side", number)), side, cx)
+        let shares = given.hours[0].forces.tactic_shares(given.hour, side)
+        if shares.is_empty() { pen.note(draw.marks.Key.of(("battle tactic none", number)), value.missing.BLANK, cx) }
+        let total: u32 = 0
+        for own in shares { total += own.hours }
+        let shown = if given.left.shows_all(.Tactics, number) { shares.len() } else { std.num.min(shares.len(), TACTIC_ROWS) }
+        for at in 0..shown {
+            let top = pen.y
+            let part = shares[at].hours.to_f32() / std.num.max(total, 1).to_f32()
+            let key = draw.marks.Key.of(("battle tactic", number, at))
+            let words = share_words(part)
+            let _ = pen.plan.put(key.child("pct"), words, .FigureStrong, .TextPrimary, pen.x1, top, line, .End, .None, cx)
+            let bar = draw.marks.Rect.of(pen.x1 - c.battle_axis_width - c.battle_tactic_bar_width, top + half(line - c.battle_bar_height), pen.x1 - c.battle_axis_width, top + half(line + c.battle_bar_height))
+            pen.bar(key.child("bar"), bar, part, side_inks(cx)[side], false, cx)
+            let name = given.hours[0].tactic(shares[at].tactic)
+            let _ = pen.plan.put(key.child("name"), name, .Body, .TextPrimary, pen.x0, top, line, .Start, .Some((bar.x0 - pen.x0 - c.battle_dot_size).max(0.0)), cx)
+            pen.plan.say(.Body, .Row, name, .Some(words), draw.marks.Rect.of(pen.x0, top, pen.x1, top + line), false)
+            pen.y += line
+        }
+        if shares.len() > TACTIC_ROWS { pen.more(.Tactics, side, shares.len() - TACTIC_ROWS, given.left, cx) }
+    }
+    pen.gap(cx)
+}
+
+// The weather, in both kinds of battles.
+
+/// The box of a day or in the legend, in the colour that the conditions have everywhere.
+priv fn weather_form(category: widget.heat.Category, radius: f32, cx: widget.core.Cx) -> Form {
+    if category.on is .Some(own) { return .Shade { ramp: widget.core.ramp_of(if own.0 is .Diverging { .Diverging } else { .Sequential }), at: own.1.approx_f64().to_f32(), radius } }
+    let ink = if category.paint is .Some(.Series(slot)) { slot_ink(slot.to_u64(), cx) } else { cx.ink(.FillControl) }
+    .Box { ink, radius, corners: .Round }
+}
+priv fn put_weather(mut pen: PanePen, given: PaneGiven, cx: widget.core.Cx) needs { draw.text.Measure } {
+    if given.hours.is_empty() { return pen.wait_for_hours(given.state, false, cx) }
+    let c = cx.styles.chrome
+    let days = given.hours[0].weather.days(given.hour)
+    let tiles = views.world.condition_tiles()
+    let (gap, high) = (c.battle_tile_gap, c.battle_tile_height)
+    let across = std.num.clamp(days.len(), 1, std.num.max(c.battle_weather_days_count.to_u64(), 1))
+    let wide = ((pen.width() - gap * (across.to_f32() - 1.0)) / across.to_f32()).max(gap)
+    let top = pen.y + gap
+    let counts: [u64; 7] = [0; 7]
+    for at in 0..days.len() {
+        let rect = draw.marks.Rect.from_size(pen.x0 + (at % across).to_f32() * (wide + gap), top + (at / across).to_f32() * (high + gap), wide, high)
+        let key = draw.marks.Key.of(("battle weather day", at.to_u32()))
+        match days[at].condition {
+            .Ok(condition) => {
+                let own = std.arena.Ordinal.index(condition)
+                counts[own] += 1
+                pen.plan.items.push(Item { key, rect, form: weather_form(tiles[own].category, gap, cx) })
+            }
+            .Err(_) => pen.plan.framed(key, rect, draw.marks.Rgba.TRANSPARENT, gap, c.control_stroke, cx.ink(.Hairline))
+        }
+        pen.cards.push(CardSpot { rect, of: .Day(at) })
+    }
+    let rows = std.num.max((days.len() + across - 1) / across, 1)
+    let line = c.battle_row_height
+    let (x, y) = (pen.x0, top + rows.to_f32() * (high + gap) + gap)
+    let mark = c.battle_mark_size
+    let said: Vec<str> = []
+    for own in 0..counts.len() {
+        if counts[own] == 0 { continue }
+        let label = "${tiles[own].category.label} ${counts[own]}"
+        let room = cx.width(label, .Body) + mark + c.battle_legend_gap
+        if x + room > pen.x1 {
+            x = pen.x0
+            y += line
+        }
+        pen.plan.items.push(Item { key: draw.marks.Key.of(("battle weather key", own.to_u8())), rect: draw.marks.Rect.of(x, y + half(line - mark), x + mark, y + half(line + mark)), form: weather_form(tiles[own].category, c.battle_mark_radius, cx) })
+        let _ = pen.plan.put(draw.marks.Key.of(("battle weather label", own.to_u8())), label, .Body, .TextSecondary, x + mark + c.battle_dot_size, y, line, .Start, .None, cx)
+        x += room
+        said.push(label)
+    }
+    pen.y = y + line
+    pen.plan.say(.Body, .Group, "Weather", .Some(std.text.join(said, ", ")), draw.marks.Rect.of(pen.x0, top, pen.x1, pen.y), false)
+    pen.gap(cx)
+}
+
+// A battle at sea.
+
+priv fn put_ships(mut pen: PanePen, given: PaneGiven, cx: widget.core.Cx) needs { draw.text.Measure, sys.maths.C64 } {
+    let detail: view game.model.naval_battle.NavalBattleDetail = given.told[0].detail[0]
+    let are_sunk = given.left.choice(.Ships) == 1
+    let (first, second): (Vec<(i32, Option<f64>)>, Vec<(i32, Option<f64>)>) = ([], [])
+    for read in detail.reads {
+        if read.hour > given.hour { continue }
+        let both: [Option<u32>; 2] = if are_sunk { read.ships_sunk } else { read.ships }
+        first.push((read.hour, if both[0] is .Some(own) { .Some(own.to_f64()) } else { .None }))
+        second.push((read.hour, if both[1] is .Some(own) { .Some(own.to_f64()) } else { .None }))
+    }
+    let series = both_series(side_inks(cx), move first, move second)
+    let only = only_in(series)
+    let start = detail.start_hour
+    pen.chart(Plot { part: .Ships, title: if are_sunk { SHIPS_SUNK } else { SHIPS_ENGAGED }, area: draw.marks.Rect {}, start, end: chart_end(given, start), most: nice_end(most_in(series)), is_share: false, upto: given.hour, series: move series }, only, cx)
+    pen.gap(cx)
+}
+
+/// The game's own sign for a kind of damage. How wide and how high it is, is up to the design.
+priv const LANE_FRAMES: [u32; 4] = [1, 2, 3, 5]
+fn lane_sign(lane: u64, cx: widget.core.Cx) -> CardSign {
+    let c = cx.styles.chrome
+    if lane < LANE_FRAMES.len() { return CardSign { art: facts.shared.sprite_frame("GFX_navalcombat_stats", LANE_FRAMES[lane], ""), width: c.battle_lane_icon_size, height: c.battle_lane_icon_size } }
+    CardSign { art: facts.shared.sprite("GFX_navalcombat_air_icon_small_plane_naval_bomber_airframe", ""), width: c.battle_lane_wide_width, height: c.battle_lane_icon_size }
+}
+priv fn PanePen.sign(mut pen: PanePen, key: draw.marks.Key, sign: CardSign, x: f32, top: f32, height: f32) { pen.plan.sprite(key, draw.marks.Rect.of(x, top + half(height - sign.height), x + sign.width, top + half(height + sign.height)), sign.art, sign.is_tinted) }
+
+priv fn put_damage(mut pen: PanePen, given: PaneGiven, cx: widget.core.Cx) needs { draw.text.Measure, sys.maths.C64 } {
+    if given.hours.is_empty() { return pen.wait_for_hours(given.state, true, cx) }
+    let c = cx.styles.chrome
+    let chosen = given.left.choice(.Damage).to_u64()
+    let start = given.told[0].detail[0].start_hour
+    let stacks: Vec<(i32, [i64; 6])> = []
+    let most: f64 = 0.0
+    let only: Option<f64> = .None
+    let is_even = true
+    for own in given.hours[0].ships.hours_to(given.hour) {
+        let .Ok(sides) = own.sides else { continue }
+        let lanes: [i64; 6] = sides[chosen].received
+        let sum: i64 = 0
+        for lane in lanes { sum = sum.saturating_add(lane) }
+        let figure = fixed5_of(sum)
+        most = most.max(figure)
+        if only is .None { only = .Some(figure) } else if only != .Some(figure) { is_even = false }
+        stacks.push((own.hour, lanes))
+    }
+    let last: [i64; 6] = if stacks.is_empty() { [0; 6] } else { stacks[stacks.len() - 1].1 }
+    pen.chart(Plot { part: .Damage, title: labels_of(.Damage, given)[chosen].clone(), area: draw.marks.Rect {}, start, end: chart_end(given, start), most: nice_end(most), is_share: false, upto: given.hour, stacks: move stacks }, if is_even { only } else { .None }, cx)
+    let line = c.battle_row_height
+    let mark = c.battle_mark_size
+    let column = half(pen.width())
+    let columns = std.num.max(c.battle_legend_columns_count.to_u64(), 1)
+    let x = pen.x0
+    let shown: u64 = 0
+    for lane in 0..LANE_SLOTS.len() {
+        if last[lane] <= 0 { continue }
+        if shown > 0 && shown % columns == 0 {
+            pen.y += line
+            x = pen.x0
+        }
+        let (top, number) = (pen.y, lane.to_u8())
+        pen.plan.box(draw.marks.Key.of(("battle damage key", number)), draw.marks.Rect.of(x, top + half(line - mark), x + mark, top + half(line + mark)), lane_ink(lane, cx), c.battle_mark_radius)
+        let sign = lane_sign(lane, cx)
+        let from = x + mark + c.battle_dot_size
+        pen.sign(draw.marks.Key.of(("battle damage icon", number)), sign, from, top, line)
+        from += sign.width + half(c.battle_dot_size)
+        let wide = pen.plan.put(draw.marks.Key.of(("battle damage name", number)), given.hours[0].lane(lane), .Body, .TextSecondary, from, top, line, .Start, .None, cx)
+        let _ = pen.plan.put(draw.marks.Key.of(("battle damage total", number)), fixed5_words(last[lane]), .DataStrong, .TextPrimary, from + wide + half(c.battle_dot_size), top, line, .Start, .None, cx)
+        x += column
+        shown += 1
+    }
+    let has_any = false
+    for own in last { if own > 0 { has_any = true } }
+    if has_any { pen.y += line }
+    pen.gap(cx)
+}
+
+priv fn put_sources(mut pen: PanePen, given: PaneGiven, cx: widget.core.Cx) needs { draw.text.Measure } {
+    if given.hours.is_empty() { return pen.wait_for_hours(given.state, false, cx) }
+    let c = cx.styles.chrome
+    let latest: Option<[facts.naval.FleetSide; 2]> = .None
+    let hours = given.hours[0].ships.hours_to(given.hour)
+    for back in 0..hours.len() {
+        if hours[hours.len() - 1 - back].sides is .Ok(sides) {
+            latest = .Some(sides)
+            break
+        }
+    }
+    let .Some(sides) = latest else { return pen.note(draw.marks.Key.of("battle sources none"), value.missing.BLANK, cx) }
+    let (most, widest): (i64, f32) = (1, 0.0)
+    for side in sides {
+        for lane in 0..LANE_SLOTS.len() { most = std.num.max(most, side.received[lane]) }
+        for own in side.received { widest = widest.max(cx.width(fixed5_words(own), .FigureStrong).ceil()) }
+    }
+    let line = c.battle_row_height
+    let label_wide = c.battle_row_label_width + c.battle_lane_wide_width
+    let figure_wide = c.battle_source_value_width.max(widest + c.battle_dot_size)
+    let middle = half(pen.x0 + pen.x1)
+    for lane in 0..LANE_SLOTS.len() {
+        if sides[0].received[lane] <= 0 && sides[1].received[lane] <= 0 { continue }
+        let top = pen.y
+        let key = draw.marks.Key.of(("battle source", lane.to_u8()))
+        let ink = lane_ink(lane, cx)
+        let figures: [str; 2] = [fixed5_words(sides[0].received[lane]), fixed5_words(sides[1].received[lane])]
+        let _ = pen.plan.put(key.child("a"), figures[0], .FigureStrong, .TextPrimary, pen.x0, top, line, .Start, .None, cx)
+        let _ = pen.plan.put(key.child("b"), figures[1], .FigureStrong, .TextPrimary, pen.x1, top, line, .End, .None, cx)
+        let left = draw.marks.Rect.of(pen.x0 + figure_wide, top + half(line - c.battle_bar_height), middle - half(label_wide), top + half(line + c.battle_bar_height))
+        pen.bar(key.child("bar a"), left, sides[0].received[lane].to_f32() / most.to_f32(), ink, true, cx)
+        pen.bar(key.child("bar b"), left.with_x(middle + half(label_wide), pen.x1 - figure_wide), sides[1].received[lane].to_f32() / most.to_f32(), ink, false, cx)
+        let name = given.hours[0].lane(lane)
+        let sign = lane_sign(lane, cx)
+        let x = middle - half(cx.width(name, .Body) + sign.width + half(c.battle_dot_size))
+        pen.sign(key.child("icon"), sign, x, top, line)
+        let _ = pen.plan.put(key.child("name"), name, .Body, .TextSecondary, x + sign.width + half(c.battle_dot_size), top, line, .Start, .None, cx)
+        pen.plan.say(.Body, .Row, name, .Some(both_said(figures)), draw.marks.Rect.of(pen.x0, top, pen.x1, top + line), false)
+        pen.y += line
+    }
+    pen.gap(cx)
+}
+
+/// The places of the ships of a list among all ships of the battle.
+priv fn ships_of(part: draw.acts.BattlePart, given: PaneGiven, side: u8) -> Vec<u32> { if part is .Sunk { given.hours[0].ships.sunk(given.hour, side) } else { given.hours[0].ships.damaged(side) } }
+/// The outline of its hull, as the game draws it in its own window. One or none.
+fn hull_sign(ship: facts.naval.BattleShip, is_large: bool, cx: widget.core.Cx) -> Option<CardSign> {
+    let c = cx.styles.chrome
+    let .Some(sprite) = ship.sprite else { return .None }
+    let art = facts.shared.sprite("GFX_navalcombat_ship_icon_$sprite", "")
+    .Some(if is_large { CardSign { art, width: c.battle_hull_large_width, height: c.battle_hull_large_height, is_tinted: true } } else { CardSign { art, width: c.battle_hull_width, height: c.battle_hull_height, is_tinted: true } })
+}
+fn ship_called(ship: facts.naval.BattleShip) -> str { if ship.name is .Some(name) { name.clone() } else if ship.is_convoy { "Convoy" } else { value.missing.BLANK.clone() } }
+priv fn put_ship_list(mut pen: PanePen, part: draw.acts.BattlePart, given: PaneGiven, cx: widget.core.Cx) needs { draw.text.Measure } {
+    if given.hours.is_empty() { return pen.wait_for_hours(given.state, false, cx) }
+    let number = part_number(part)
+    for side in 0..2u64 {
+        let ships = ships_of(part, given, side.to_u8())
+        if ships.is_empty() { continue }
+        pen.side(draw.marks.Key.of(("battle ships side", number, side.to_u8())), side, cx)
+        let shown = if given.left.shows_all(part, side.to_u8()) { ships.len() } else { std.num.min(ships.len(), SHIP_ROWS) }
+        for at in 0..shown { put_ship(mut pen, part, side, at, ships[at], given.hours[0].ships.ships()[ships[at].to_u64()], cx) }
+        if ships.len() > SHIP_ROWS { pen.more(part, side, ships.len() - SHIP_ROWS, given.left, cx) }
+    }
+    pen.gap(cx)
+}
+priv fn put_ship(mut pen: PanePen, part: draw.acts.BattlePart, side: u64, at: u64, place: u32, ship: facts.naval.BattleShip, cx: widget.core.Cx) needs { draw.text.Measure } {
+    let c = cx.styles.chrome
+    let (line, top) = (c.battle_list_row_height, pen.y)
+    let rect = draw.marks.Rect.of(pen.x0, top, pen.x1, top + line)
+    let key = draw.marks.Key.of(("battle ship", part_number(part), side.to_u8(), at))
+    let act = item_of(part, side, at)
+    pen.plan.items.push(Item { key: key.child("hover"), rect, form: .Box { ink: cx.ink(c.row_hover_band), radius: c.battle_dot_size, corners: .Round }, when: .Over(act) })
+    if hull_sign(ship, false, cx) is .Some(sign) { pen.sign(key.child("hull"), sign, pen.x0, top, line) }
+    let x = pen.x0 + c.battle_hull_width + c.battle_dot_size
+    let name = ship_called(ship)
+    let under: str = if part is .Sunk {
+        let parts: Vec<str> = []
+        if ship.sunk is .Some(hour) { parts.push(short_hour(hour)) }
+        if ship.sunk_by is .Some(by) { parts.push(by.clone()) }
+        std.text.join(parts, " · ")
+    } else { ship.class.clone() ?? value.missing.BLANK }
+    let right = c.battle_ship_right_width
+    let room = (pen.x1 - right - x).max(0.0)
+    let _ = pen.plan.put(key.child("name"), name, .DataStrong, .TextPrimary, x, top + line * c.battle_list_name_top_ratio, line * c.battle_list_name_ratio, .Start, .Some(room), cx)
+    let _ = pen.plan.put(key.child("sub"), under, .Label, .TextSecondary, x, top + half(line), line * c.battle_list_sub_ratio, .Start, .Some(room), cx)
+    let bar_from = pen.x1 - right + c.battle_dot_size
+    if part is .Sunk {
+        // What it was hit by, as shares of all damage.
+        let bar = draw.marks.Rect.of(bar_from, top + half(line - c.battle_bar_height), pen.x1, top + half(line + c.battle_bar_height))
+        let mix = key.child("mix")
+        pen.plan.box(mix.child("track"), bar, cx.ink(.FillControl), half(bar.height()))
+        let total = std.num.max(ship.damage_taken(), 1).to_f32()
+        let from = bar.x0
+        for lane in 0..LANE_SLOTS.len() {
+            let wide = bar.width() * ship.received[lane].to_f32() / total
+            if wide <= 0.0 { continue }
+            pen.plan.box(mix.child(("lane", lane.to_u8())), bar.with_x(from, from + wide), lane_ink(lane, cx), 0.0)
+            from += wide
+        }
+    } else {
+        let _ = pen.plan.put(key.child("hp"), "${fixed5_words(ship.hit_points)} / ${fixed5_words(ship.maximum)}", .LabelStrong, .TextPrimary, pen.x1, top + line * c.battle_list_name_top_ratio, line * c.battle_list_name_ratio, .End, .None, cx)
+        let bar = draw.marks.Rect.from_size(bar_from, top + line * c.battle_list_bar_ratio, pen.x1 - bar_from, c.battle_bar_height - 1.0)
+        pen.bar(key.child("hpbar"), bar, ship.hit_points.to_f32() / std.num.max(ship.maximum, 1).to_f32(), side_inks(cx)[side], false, cx)
+    }
+    pen.plan.box(key.child("rule"), rect.with_y(rect.y1 - c.control_stroke, rect.y1), cx.ink(.Hairline), 0.0)
+    pen.plan.say(act, .Row, name, .Some(under), rect, false)
+    pen.cards.push(CardSpot { rect, of: .Ship { place, side } })
+    pen.y += line
+}
+
+/// In hundred-thousandths, as `FleetSide` tells it.
+priv fn fleet_share(side: facts.naval.FleetSide, is_strength: bool) -> Option<i64> { if is_strength { side.strength() } else { side.organisation_share() } }
+priv fn from_to(first: Option<[facts.naval.FleetSide; 2]>, last: Option<[facts.naval.FleetSide; 2]>, side: u64, is_strength: bool) -> str {
+    let (.Some(before), .Some(after)) = (first, last) else { return value.missing.BLANK.clone() }
+    let (.Some(from), .Some(to)) = (fleet_share(before[side], is_strength), fleet_share(after[side], is_strength)) else { return value.missing.BLANK.clone() }
+    "${percent_words(from)} → ${percent_words(to)}"
+}
+priv fn put_fleet(mut pen: PanePen, given: PaneGiven, cx: widget.core.Cx) needs { draw.text.Measure } {
+    if given.hours.is_empty() { return pen.wait_for_hours(given.state, false, cx) }
+    let start = given.told[0].detail[0].start_hour
+    let is_strength = given.left.choice(.Fleet) == 1
+    let (first, second): (Vec<(i32, Option<f64>)>, Vec<(i32, Option<f64>)>) = ([], [])
+    let (before, after): (Option<[facts.naval.FleetSide; 2]>, Option<[facts.naval.FleetSide; 2]>) = (.None, .None)
+    for own in given.hours[0].ships.hours_to(given.hour) {
+        // Hours in which nobody is afloat any more are left out.
+        let .Ok(sides) = own.sides else { continue }
+        if sides[0].ships + sides[1].ships == 0 { continue }
+        first.push((own.hour, share_figure(fleet_share(sides[0], is_strength))))
+        second.push((own.hour, share_figure(fleet_share(sides[1], is_strength))))
+        if before is .None { before = .Some(sides) }
+        after = .Some(sides)
+    }
+    let series = both_series(side_inks(cx), move first, move second)
+    let only = only_in(series)
+    pen.chart(Plot { part: .Fleet, title: if is_strength { STRENGTH } else { ORGANISATION }, area: draw.marks.Rect {}, start, end: chart_end(given, start), most: 100.0, is_share: true, upto: given.hour, series: move series }, only, cx)
+    pen.row(draw.marks.Key.of("battle row fleet org"), ORGANISATION, [from_to(before, after, 0, false), from_to(before, after, 1, false)], cx)
+    pen.row(draw.marks.Key.of("battle row fleet str"), STRENGTH, [from_to(before, after, 0, true), from_to(before, after, 1, true)], cx)
+    pen.row(draw.marks.Key.of("battle row fleet hp"), HIT_POINTS, [points_left(after, 0), points_left(after, 1)], cx)
+    pen.gap(cx)
+}
+priv fn share_figure(share: Option<i64>) -> Option<f64> { if share is .Some(own) { .Some(own.to_f64() / 1_000.0) } else { .None } }
+priv fn points_left(sides: Option<[facts.naval.FleetSide; 2]>, side: u64) -> str { if sides is .Some(own) { "${fixed5_words(own[side].hit_points)} / ${fixed5_words(own[side].maximum)}" } else { value.missing.BLANK.clone() } }
+
+// What is where, and drawing.
+
+/// Where the sections begin in a window whose pane is `rect`, while it is not scrolled.
+priv fn first_line(rect: draw.marks.Rect, cx: widget.core.Cx) -> f32 { rect.y0 + cx.styles.chrome.battle_pane_pad_top }
+/// What can be pressed or is read out, where it is before the pane is scrolled. What is folded away is left out, and so are the rows of an open menu.
+fn BattlePane.put_spots(pane: BattlePane, rect: draw.marks.Rect, cx: widget.core.Cx, mut into: Vec<Spot>) {
+    let top = first_line(rect, cx)
+    for section in pane.sections {
+        for spot in section.head.spots { into.push(Spot { rect: spot.rect.moved(0.0, top + section.y), scrolls: true, ..spot.clone() }) }
+        let from = top + section.y + section.head_height
+        for spot in section.body.spots { if spot.rect.y0 < section.shown { into.push(Spot { rect: spot.rect.moved(0.0, from), scrolls: true, ..spot.clone() }) } }
+    }
+}
+/// The open menu, if there is one: where it lies in the pane as that is scrolled now, and which section has it.
+fn BattlePane.menu_at(pane: BattlePane, rect: draw.marks.Rect, scroll: f32, cx: widget.core.Cx) -> Option<(draw.marks.Rect, u64)> {
+    let c = cx.styles.chrome
+    for at in 0..pane.sections.len() {
+        if pane.sections[at].menu.is_empty() { continue }
+        let menu: view PaneMenu = pane.sections[at].menu[0]
+        let about = menu.about.moved(0.0, first_line(rect, cx) + pane.sections[at].y - scroll)
+        let (wide, high) = (menu.width.min(rect.width()), c.widget_menu_pad + c.widget_menu_pad + c.widget_menu_row_height * menu.rows.len().to_f32())
+        let x = about.x0.min(rect.x1 - wide).max(rect.x0)
+        let below = about.y1 + c.tab_track_pad
+        let y = if below + high <= rect.y1 { below } else { (about.y0 - c.tab_track_pad - high).max(rect.y0) }
+        return .Some((draw.marks.Rect.from_size(x, y, wide, high), at))
+    }
+    .None
+}
+/// Its rows, from the corner of the window.
+fn BattlePane.put_menu_spots(pane: BattlePane, menu: (draw.marks.Rect, u64), cx: widget.core.Cx, mut into: Vec<Spot>) {
+    let c = cx.styles.chrome
+    let own: view PaneMenu = pane.sections[menu.1].menu[0]
+    for at in 0..own.rows.len() {
+        let is_chosen = own.rows[at].0 == own.chosen
+        let rect = draw.marks.Rect.from_size(menu.0.x0 + c.widget_menu_pad, menu.0.y0 + c.widget_menu_pad + c.widget_menu_row_height * at.to_f32(), menu.0.width() - c.widget_menu_pad - c.widget_menu_pad, c.widget_menu_row_height)
+        into.push(Spot { act: .Choice { part: own.part, at: own.rows[at].0 }, rect, role: .MenuItemRadio, name: own.rows[at].1.clone(), value: if is_chosen { .Some("selected") } else { .None }, can_press: true, is_on: .Some(is_chosen) })
+    }
+}
+
+/// What the pointer is on: a thing of a section that has a card, and of a chart the hour. `about`: where it is in the window, for the card to stand beside.
+@derive(Copy, Eq)
+struct PaneOver { section: u64, of: CardOf, hour: Option<i32>, about: draw.marks.Rect }
+/// `at`: from the corner of the window. The last thing at a place counts.
+fn BattlePane.over(pane: BattlePane, at: draw.marks.Point, rect: draw.marks.Rect, scroll: f32, cx: widget.core.Cx) -> Option<PaneOver> {
+    if !rect.contains(at) { return .None }
+    let found: Option<PaneOver> = .None
+    for number in 0..pane.sections.len() {
+        let section: view PaneSection = pane.sections[number]
+        let dy = first_line(rect, cx) + section.y + section.head_height - scroll
+        let inside = draw.marks.Point { x: at.x, y: at.y - dy }
+        if inside.y < 0.0 || inside.y > section.shown { continue }
+        for card in section.cards {
+            if !card.rect.contains(inside) { continue }
+            if !(card.of is .Chart) {
+                found = .Some(PaneOver { section: number, of: card.of, hour: .None, about: card.rect.moved(0.0, dy) })
+                continue
+            }
+            if section.plots[0].hour_at(inside) is .Some(hour) {
+                let x = section.plots[0].x(hour.to_f64())
+                found = .Some(PaneOver { section: number, of: .Chart, hour: .Some(hour), about: section.plots[0].area.with_x(x, x + 1.0).moved(0.0, dy) })
+            }
+        }
+    }
+    found
+}
+
+/// Draws it in its box. `phase`: of the dots. `card`: one or none, for `over`.
+fn BattlePane.draw(pane: BattlePane, mut out: draw.marks.Out, rect: draw.marks.Rect, scroll: f32, pointed: Pointed, over: Option<PaneOver>, card: [BattleCard], phase: f32, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    let whole = out.clip(rect)
+    for number in 0..pane.sections.len() {
+        let section: view PaneSection = pane.sections[number]
+        let top = first_line(rect, cx) + section.y - scroll
+        let under = top + section.head_height
+        out.set_clip(whole)
+        if section.head_height > 0.0 && under >= rect.y0 && top <= rect.y1 {
+            out.part(draw.marks.Key.of(("battle pane head", number)), draw.marks.Stamp.of(((section.revision, cx.look), top, pointed_in(pointed, section.head.spots)))) { mut out => section.draw_head(mut out, top, pane.x0, pane.x1, rect, pointed, cx) }
+        }
+        let bottom = under + section.shown
+        if section.shown <= 0.0 || bottom < rect.y0 || under > rect.y1 { continue }
+        if section.shown < section.height {
+            // Cut while it folds.
+            let cut = out.clip(rect.with_y(under.max(rect.y0), bottom.min(rect.y1).max(under.max(rect.y0))))
+            out.set_clip(cut)
+        }
+        let pictures: u64 = if section.body.has_pictures { draw.icons.Atlas.revision() } else { 0 }
+        out.part(draw.marks.Key.of(("battle pane body", number)), draw.marks.Stamp.of(((section.revision, cx.look, pictures), (under, rect.y0, rect.y1), pointed_items(pointed, section.body.spots)))) { mut out =>
+            // The axes and the grid lie below the lines.
+            section.body.draw(mut out, under, rect, pointed, cx)
+            for plot in section.plots { if plot.area.y1 + under > rect.y0 && plot.area.y0 + under < rect.y1 { plot.draw(mut out, under, cx) } }
+        }
+        if !section.dots.is_empty() {
+            out.part(draw.marks.Key.of(("battle pane dots", number)), draw.marks.Stamp.of(((section.revision, cx.look), under, phase))) { mut out => for area in section.dots { draw_dots(mut out, draw.marks.Key.of(("battle pane busy", number)), area.moved(0.0, under), phase, cx) } }
+        }
+    }
+    out.set_clip(whole)
+    if over is .Some(own) && own.hour is .Some(hour) {
+        let section: view PaneSection = pane.sections[own.section]
+        let dy = first_line(rect, cx) + section.y + section.head_height - scroll
+        out.part(draw.marks.Key.of("battle pane pointed"), draw.marks.Stamp.of(((section.revision, cx.look), hour, dy))) { mut out => section.plots[0].draw_pointed(mut out, hour, dy, cx) }
+    }
+    out.part(draw.marks.Key.of("battle pane rail"), draw.marks.Stamp.of((cx.look, (rect, scroll, pane.content)))) { mut out => draw_rail(mut out, rect, scroll, pane.content, cx) }
+    if over is .Some(own) { for shown in card { out.part(draw.marks.Key.of("battle pane card"), draw.marks.Stamp.of(((pane.revisions, cx.look, draw.icons.Atlas.revision()), (own.about, rect), (own.section, card_number(own.of), own.hour)))) { mut out => shown.draw(mut out, own.about, rect, cx) } } }
+    if pane.menu_at(rect, scroll, cx) is .Some(menu) {
+        let spots: Vec<Spot> = []
+        pane.put_menu_spots(menu, cx, mut spots)
+        out.part(draw.marks.Key.of("battle pane menu"), draw.marks.Stamp.of(((pane.sections[menu.1].revision, cx.look), menu.0, pointed_in(pointed, spots)))) { mut out => pane.draw_menu(mut out, menu, spots, pointed, cx) }
+    }
+    out.set_clip(draw.marks.ClipId.SHEET)
+}
+priv fn card_number(of: CardOf) -> (u8, u64) {
+    match of {
+        .Side(side) => (0, side)
+        .Unshown(at) => (1, at)
+        .Chart => (2, 0)
+        .Loss(at) => (3, at)
+        .Day(at) => (4, at)
+        .Ship { place, side } => (5, place.to_u64() * 2 + side)
+    }
+}
+/// The same as `pointed_in`, also for lines that only show that they are pointed at.
+priv fn pointed_items(pointed: Pointed, spots: [Spot]) -> (u64, u64) {
+    let (over, ring): (u64, u64) = (0, 0)
+    for at in 0..spots.len() {
+        if spots[at].act is .Body { continue }
+        if pointed.over == .Some(spots[at].act) { over = at + 1 }
+        if pointed.ring == .Some(spots[at].act) { ring = at + 1 }
+    }
+    (over, ring)
+}
+priv fn PaneSection.draw_head(section: PaneSection, mut out: draw.marks.Out, top: f32, x0: f32, x1: f32, rect: draw.marks.Rect, pointed: Pointed, cx: widget.core.Cx) needs { draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    let c = cx.styles.chrome
+    let .Some(part) = section.part else { return }
+    let number = part_number(part)
+    out.rect(draw.marks.Key.of(("battle fold rule", number)), draw.marks.Rect.of(x0 + c.battle_pane_pad_x, top, x1 - c.battle_pane_pad_x, top + c.control_stroke), draw.marks.RectStyle.filled(cx.ink(.Hairline)))
+    if section.track is .Some(track) { draw.controls.track(mut out, paint_of(cx), draw.marks.Key.of(("battle seg track", number)), track.moved(0.0, top)) }
+    for own in section.choices {
+        let live = pointed.live(own.act)
+        let key = if own.act is .Overflow(_) { draw.marks.Key.of(("battle seg tail", number)) } else { battle_key(own.act) }
+        draw_segment(mut out, key, own.rect.moved(0.0, top), own.label, own.is_chosen, draw.controls.Live { hovered: live.hovered || own.is_lifted, ..live }, cx)
+    }
+    section.head.draw(mut out, top, rect, pointed, cx)
+}
+priv fn BattlePane.draw_menu(pane: BattlePane, mut out: draw.marks.Out, menu: (draw.marks.Rect, u64), spots: [Spot], pointed: Pointed, cx: widget.core.Cx) needs { draw.text.Measure, sys.maths.C } {
+    let c = cx.styles.chrome
+    let own: view PaneMenu = pane.sections[menu.1].menu[0]
+    let number = part_number(own.part)
+    draw_plate(mut out, draw.marks.Key.of(("battle overflow menu", number)), menu.0, .Menu, cx.radius(c.overlay_radius), true, cx)
+    let (pad, glyph) = (c.widget_menu_row_pad_x, c.widget_menu_icon_size)
+    for at in 0..own.rows.len() {
+        let rect = spots[at].rect
+        let is_chosen = own.rows[at].0 == own.chosen
+        let key = draw.marks.Key.of(("battle overflow row", number, own.rows[at].0))
+        draw.controls.row(mut out, paint_of(cx), key.child("face"), rect, is_chosen, false, pointed.live(spots[at].act))
+        let label = cx.shape(own.rows[at].1, draw.controls.row_font(is_chosen), .Some((rect.width() - pad - pad - glyph - c.widget_menu_row_gap).max(0.0)))
+        put_line(mut out, key, rect.x0 + pad, rect.y0, rect.height(), label, c.row_ink, cx)
+        if is_chosen {
+            let middle = half(rect.y0 + rect.y1)
+            widget.core.draw_icon(mut out, key.child("check"), draw.marks.Rect.of(rect.x1 - pad - glyph, middle - half(glyph), rect.x1 - pad, middle + half(glyph)), .Check, cx.ink(c.shell_tint_ink), cx)
+        }
+    }
+}

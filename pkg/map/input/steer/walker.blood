@@ -1,0 +1,315 @@
+/// Walking over the map as large as a division, seen from its eyes or from behind, and the camera that flies freely (Rust: crates/viewer/src/controls/walker.rs, app/walk.rs). Lengths are those of
+/// the map, or shares of the walker's height where the name says so.
+namespace map.input.steer
+
+/// Heights a second.
+priv const WALK_PACE: f32 = 1.0f32
+priv const FLY_PACE: f32 = 2.5f32
+/// How many times faster with Ctrl.
+priv const WALK_BOOST: f32 = 3.0f32
+priv const GRAVITY: f32 = 5.4f32
+priv const JUMP_HEIGHT: f32 = 0.6f32
+priv const TERMINAL_SPEED: f32 = 30.0f32
+/// In how many seconds the pace is reached: on foot, in the air seen from behind, and in the air from its own eyes.
+priv const WALK_EASE: f32 = 0.15f32
+priv const FLY_EASE: f32 = 0.3f32
+priv const CREATIVE_EASE: f32 = 0.08f32
+priv const TURN_EASE: f32 = 0.1f32
+/// Slower than this share of its pace it stands.
+priv const STANDING: f32 = 0.2f32
+/// In how many seconds it doubles its size.
+priv const DOUBLING: f32 = 1.0f32
+/// How far a pulled pixel turns, in radians.
+priv const WALK_LOOK: f32 = 0.0022f32
+priv const VIEW_PITCH: [f32; 2] = [-1.45f32, 0.6f32]
+priv const FIRST_PITCH: [f32; 2] = [-1.4835298f32, 1.4835298f32]
+priv const VIEW_PITCH_START: f32 = -0.25f32
+priv const VIEW_DISTANCE: [f32; 2] = [1.5f32, 12.0f32]
+priv const VIEW_DISTANCE_START: f32 = 4.0f32
+priv const WHEEL_ZOOM: f32 = 0.002f32
+priv const WHEEL_SPEED: f32 = 0.002f32
+priv const LOOK_AT: f32 = 0.75f32
+priv const EYE_HEIGHT: f32 = 0.92f32
+priv const NEAR_SHARE: f32 = 0.25f32
+priv const FREE_NEAR_SHARE: f32 = 0.15f32
+priv const LEAST_NEAR: f32 = 0.005f32
+priv const FREE_SPEED_LEAST: f32 = 0.2f32
+priv const NEAREST_SHARE: f32 = 0.1f32
+/// How many times the lens's near end the eye stays above the ground.
+priv const EYE_CLEARANCE: f32 = 2.0f32
+priv const SIGHT_FAR: f32 = 20000.0f32
+/// How tall a figure is that nobody knows yet.
+pub const FALLBACK_FIGURE: f32 = 1.0f32
+priv const WALKER_SEED: u32 = 0x5741_4c4b
+
+@derive(Copy, Eq)
+pub enum WalkView { First, Third }
+@derive(Copy, Eq)
+pub enum Gait { Ground, Flying, Falling }
+
+/// The least and the greatest size, so that nobody grows out of the map's height or can't be drawn.
+priv fn scale_limits(figure: f32, floor: f32, ceiling: f32) -> [f32; 2] {
+    let height = figure.max(std.f32.EPSILON)
+    let least = map.base.HEIGHT_SCALE / height
+    [least, ((ceiling - floor.max(map.base.WATER_HEIGHT)).max(0.0f32) / height).max(least)]
+}
+priv fn free_speed_limits(ceiling: f32) -> [f32; 2] { [FREE_SPEED_LEAST, ((ceiling - map.base.WATER_HEIGHT) / 4.0f32).max(FREE_SPEED_LEAST)] }
+/// How fast the free camera begins: a quarter of its height above the ground a second.
+pub fn default_free_speed(height: f32, ground: f32, ceiling: f32) -> f32 {
+    let limits = free_speed_limits(ceiling)
+    ((height - ground).max(4.0f32) * 0.25f32 / FLY_PACE).clamp(limits[0], limits[1])
+}
+
+/// Whoever walks, or the free camera (`is_free`), which has no body. `feet` is where it stands, and for the free camera its eye.
+@derive(Copy, Eq)
+pub struct Walker {
+    pub feet: [f32; 3]
+    pub facing: f32
+    pub yaw: f32
+    pub pitch: f32
+    /// Of the camera behind it, in heights.
+    pub distance: f32
+    pub scale: f32
+    /// The size that "Reset Size" goes back to; of a free camera the pace.
+    pub usual_scale: f32
+    pub view_: WalkView
+    pub gait: Gait
+    pub is_free: bool
+    pace: [f32; 2]
+    climb: f32
+}
+
+pub fn Walker.standing(at: [f32; 2], yaw: f32, scale: f32, on: Footing) -> Walker {
+    Walker {
+        feet: [at[0], on.floor(at[0], at[1]), at[1]], facing: yaw, yaw, pitch: 0.0f32, distance: VIEW_DISTANCE_START, scale, usual_scale: 1.0f32, view_: .First, gait: .Ground, is_free: false
+        pace: [0.0f32, 0.0f32], climb: 0.0f32
+    }
+}
+pub fn Walker.free_camera(eye: [f32; 3], yaw: f32, pitch: f32, usual: f32, speed: f32, on: Footing) -> Walker {
+    let limits = free_speed_limits(on.ceiling)
+    let x = eye[0].rem_euclid(on.width())
+    let z_ = eye[2].clamp(0.0f32, on.map[1])
+    let low = on.floor(x, z_) + LEAST_NEAR * EYE_CLEARANCE
+    Walker {
+        feet: [x, eye[1].clamp(low, on.ceiling.max(low)), z_], facing: wrap_angle(yaw), yaw: wrap_angle(yaw), pitch: pitch.clamp(FIRST_PITCH[0], FIRST_PITCH[1]), distance: VIEW_DISTANCE_START
+        scale: speed.clamp(limits[0], limits[1]), usual_scale: usual.clamp(limits[0], limits[1]), view_: .First, gait: .Flying, is_free: true, pace: [0.0f32, 0.0f32], climb: 0.0f32
+    }
+}
+fn Walker.look_as(mut own: Walker, view_: WalkView) {
+    if own.is_free { return }
+    own.view_ = view_
+    own.pitch = match view_ {
+        .First => own.pitch.clamp(FIRST_PITCH[0], FIRST_PITCH[1])
+        .Third => if own.pitch == 0.0f32 { VIEW_PITCH_START } else { own.pitch.clamp(VIEW_PITCH[0], VIEW_PITCH[1]) }
+    }
+}
+/// How many times as fast as usual.
+pub fn Walker.speed_factor(own: Walker) -> f32 { own.scale / own.usual_scale.max(std.f32.EPSILON) }
+/// True: it can't grow any more, or get faster; false: it can't shrink.
+pub fn Walker.at_limit(own: Walker, figure: f32, floor: f32, ceiling: f32) -> Option<bool> {
+    let limits = if own.is_free { free_speed_limits(ceiling) } else { scale_limits(figure, floor, ceiling) }
+    if own.scale <= limits[0] * (1.0f32 + 0.0001f32) { .Some(false) } else if own.scale >= limits[1] * (1.0f32 - 0.0001f32) { .Some(true) } else { .None }
+}
+priv fn Walker.height(own: Walker, figure: f32) -> f32 { figure * own.scale }
+fn Walker.eye(own: Walker, figure: f32) -> [f32; 3] { if own.is_free { own.feet } else { [own.feet[0], own.feet[1] + EYE_HEIGHT * own.height(figure), own.feet[2]] } }
+
+/// One picture on. `wheel`: in points, above 0 upwards. `figure`: how tall its model is at a scale of 1.
+pub fn Walker.update(mut own: Walker, by: Steering, keys: settings.keys.Keymap, wheel: f32, figure: f32, on: Footing) needs { sys.maths.C } {
+    let passed = by.passed
+    if !own.is_free {
+        if by.has_pressed(keys, .WalkPerson) {
+            own.view_ = if own.view_ == .First { .Third } else { .First }
+            let limits = if own.view_ == .First { FIRST_PITCH } else { VIEW_PITCH }
+            own.pitch = own.pitch.clamp(limits[0], limits[1])
+        }
+        if by.has_pressed_twice(keys, .WalkJump) {
+            own.gait = if own.gait == .Flying { .Falling } else { .Flying }
+            own.climb = 0.0f32
+        }
+    }
+    own.resize(by, keys, wheel, figure, on)
+    let pitches = if own.is_free || own.view_ == .First { FIRST_PITCH } else { VIEW_PITCH }
+    own.yaw = wrap_angle(own.yaw + by.look[0] * WALK_LOOK)
+    own.pitch = (own.pitch - by.look[1] * WALK_LOOK).clamp(pitches[0], pitches[1])
+    if !own.is_free && own.view_ == .Third { own.distance = (own.distance * sys.maths.C.exp(-wheel * WHEEL_ZOOM)).clamp(VIEW_DISTANCE[0], VIEW_DISTANCE[1]) }
+
+    let across = by.axis(keys, .WalkLeft, .WalkRight)
+    let ahead = by.axis(keys, .WalkBack, .WalkForward)
+    let fastest = if own.is_free { FLY_PACE * own.scale } else { (if own.gait == .Flying { FLY_PACE } else { WALK_PACE }) * own.height(figure) }
+    if by.modifiers().ctrl { fastest *= WALK_BOOST }
+    let ease = if own.gait != .Flying { WALK_EASE } else if own.view_ == .First { CREATIVE_EASE } else { FLY_EASE }
+    let (sin, cos) = (sys.maths.C.sin(own.yaw), sys.maths.C.cos(own.yaw))
+    let target: [f32; 2] = [(across * cos + ahead * sin) * fastest, (-across * sin + ahead * cos) * fastest]
+    // Slower than a thousandth of its size it stands, or it would never come to rest.
+    let rest = 0.001f32 * (if own.is_free { own.scale } else { own.height(figure) })
+    for axis in 0u64..2 {
+        let next = approach(own.pace[axis], target[axis], ease, passed)
+        own.pace[axis] = if next.abs() < rest { 0.0f32 } else { next }
+    }
+    if own.is_free || own.view_ == .First {
+        own.facing = own.yaw
+    } else if across != 0.0f32 || ahead != 0.0f32 {
+        let toward = sys.maths.C.atan2(target[0], target[1])
+        own.facing = wrap_angle(own.facing + approach(0.0f32, wrap_angle(toward - own.facing), TURN_EASE, passed))
+    }
+    own.feet[0] = (own.feet[0] + own.pace[0] * passed).rem_euclid(on.width())
+    own.feet[2] = (own.feet[2] + own.pace[1] * passed).clamp(0.0f32, on.map[1])
+    let floor = on.floor(own.feet[0], own.feet[2])
+    if !own.is_free {
+        let limits = scale_limits(figure, floor, on.ceiling)
+        own.scale = own.scale.clamp(limits[0], limits[1])
+    }
+    own.rise(by, keys, floor, fastest, ease, rest, figure)
+    let top = if own.is_free { on.ceiling.max(floor + LEAST_NEAR * EYE_CLEARANCE) } else { (on.ceiling - own.height(figure)).max(floor) }
+    if own.feet[1] > top {
+        own.feet[1] = top
+        own.climb = own.climb.min(0.0f32)
+    }
+}
+/// Grows, or for the free camera gets faster.
+priv fn Walker.resize(mut own: Walker, by: Steering, keys: settings.keys.Keymap, wheel: f32, figure: f32, on: Footing) needs { sys.maths.C } {
+    let grow = if own.is_free { by.axis(keys, .FlyThrottleDown, .FlyThrottleUp) } else { by.axis(keys, .WalkShrink, .WalkGrow) }
+    let limits = if own.is_free { free_speed_limits(on.ceiling) } else { scale_limits(figure, on.floor(own.feet[0], own.feet[2]), on.ceiling) }
+    if by.has_pressed(keys, .WalkResetSize) {
+        own.scale = own.usual_scale.clamp(limits[0], limits[1])
+        return
+    }
+    let factor = if own.is_free { sys.maths.C.exp(wheel * WHEEL_SPEED) } else { 1.0f32 }
+    own.scale = (own.scale * sys.maths.C.exp2(grow * by.passed / DOUBLING) * factor).clamp(limits[0], limits[1])
+}
+/// Up and down: it jumps, flies or falls.
+priv fn Walker.rise(mut own: Walker, by: Steering, keys: settings.keys.Keymap, floor: f32, fastest: f32, ease: f32, rest: f32, figure: f32) needs { sys.maths.C } {
+    let (passed, height) = (by.passed, own.height(figure))
+    match own.gait {
+        .Ground => {
+            own.climb = 0.0f32
+            own.feet[1] = floor
+            if by.holds(keys, .WalkJump) || by.has_pressed(keys, .WalkJump) {
+                own.climb = height * (2.0f32 * GRAVITY * JUMP_HEIGHT).sqrt()
+                own.gait = .Falling
+                own.feet[1] = (floor + own.climb * passed).max(floor)
+            }
+        }
+        .Flying => {
+            let up = (if by.holds(keys, .WalkJump) { 1.0f32 } else { 0.0f32 }) - (if by.modifiers().shift { 1.0f32 } else { 0.0f32 })
+            own.climb = approach(own.climb, up * fastest, ease, passed)
+            if up == 0.0f32 && own.climb.abs() < rest { own.climb = 0.0f32 }
+            own.feet[1] += own.climb * passed
+            if own.is_free {
+                let low = floor + LEAST_NEAR * EYE_CLEARANCE
+                if own.feet[1] < low {
+                    own.feet[1] = low
+                    own.climb = own.climb.max(0.0f32)
+                }
+            } else if own.feet[1] <= floor {
+                own.feet[1] = floor
+                if up < 0.0f32 {
+                    own.gait = .Ground
+                    own.climb = 0.0f32
+                }
+            }
+        }
+        .Falling => {
+            own.climb = (own.climb - GRAVITY * height * passed).max(-TERMINAL_SPEED * height)
+            own.feet[1] += own.climb * passed
+            if own.feet[1] <= floor {
+                own.feet[1] = floor
+                own.gait = .Ground
+                own.climb = 0.0f32
+            }
+        }
+    }
+}
+
+pub fn Walker.walks(own: Walker, figure: f32) -> bool { !own.is_free && own.gait == .Ground && own.pace[0].hypot(own.pace[1]) > STANDING * WALK_PACE * own.height(figure) }
+/// Its body, for `map.view.PersonFigure`.
+pub fn Walker.instance(own: Walker, figure: f32) -> map.models.Instance needs { sys.maths.C } {
+    let walks = own.walks(figure)
+    map.models.Instance {
+        position: own.feet, rotation: sys.maths.C.atan2(sys.maths.C.cos(own.facing), sys.maths.C.sin(own.facing)) + map.units.MESH_FORWARD, scale: own.scale, play: if walks { .Move } else { .Idle }
+        seed: WALKER_SEED, identity: WALKER_SEED, has_looks: true, looks_move: walks
+    }
+}
+
+/// Where it is seen from. `base`: a camera of this map, for its size and its limits.
+pub fn Walker.camera(own: Walker, base: map.base.Camera, figure: f32, on: Footing) -> map.base.Camera needs { sys.maths.C } {
+    let height = own.height(figure)
+    if own.is_free || own.view_ == .First {
+        let eye = own.eye(figure)
+        let above = eye[1] - on.floor(eye[0], eye[2])
+        let near = if own.is_free { (FREE_NEAR_SHARE * above.max(0.05f32)).clamp(LEAST_NEAR, 2.0f32) } else {
+            let most = (0.35f32 * height).min(2.0f32).max(LEAST_NEAR)
+            (NEAR_SHARE * above.max(0.0f32)).clamp((0.05f32 * height).max(LEAST_NEAR).min(most), most)
+        }
+        let lens = map.base.Lens { fov_y: map.base.FOV_Y, near, far: SIGHT_FAR }
+        return placed_eye(eye, map.base.Free.new(own.yaw, own.pitch, lens), base, near * EYE_CLEARANCE, on)
+    }
+    let target: [f32; 3] = [own.feet[0], own.feet[1] + LOOK_AT * height, own.feet[2]]
+    let reach = own.distance * height
+    let forward = map.base.Free.new(own.yaw, own.pitch, map.base.Lens.MAP).forward()
+    if -forward[1] > 0.0001f32 && target[1] - forward[1] * reach > on.ceiling { reach = ((on.ceiling - target[1]).max(0.0f32) / -forward[1]).min(reach) }
+    let eye: [f32; 3] = [target[0] - forward[0] * reach, target[1] - forward[1] * reach, target[2] - forward[2] * reach]
+    // At the end of the map it goes up or down instead of beyond.
+    let edge = eye[2].clamp(0.0f32, on.map[1])
+    if edge != eye[2] {
+        eye[2] = edge
+        let across = (eye[0] - target[0]).hypot(eye[2] - target[2])
+        let up = (reach * reach - across * across).max(0.0f32).sqrt()
+        eye[1] = target[1] + (if forward[1] > 0.0f32 { -up } else { up })
+    }
+    let ground = on.floor(eye[0], eye[2])
+    let near = NEAR_SHARE * (eye[1] - ground).clamp(NEAREST_SHARE * reach.max(height), reach.max(height))
+    let low = ground + near * EYE_CLEARANCE
+    eye[1] = eye[1].max(low).min(on.ceiling.max(low))
+    let lens = map.base.Lens { fov_y: map.base.FOV_Y, near, far: SIGHT_FAR }
+    placed_eye(eye, map.base.Free.looking_at(eye, target, lens), base, near * EYE_CLEARANCE, on)
+}
+/// A free camera at a place, held above the ground and below the ceiling.
+priv fn placed_eye(at: [f32; 3], pose: map.base.Free, base: map.base.Camera, clearance: f32, on: Footing) -> map.base.Camera {
+    let low = on.floor(at[0], at[2]) + clearance
+    let camera = map.base.Camera { center: [at[0], at[2]], height: at[1].max(low).min(on.ceiling.max(low)), pose: .Free(pose), ..base }
+    camera.hold_free({ x, z_ => on.floor(x, z_) }, clearance)
+    camera
+}
+
+/// What is walked with, kept while the map's other cameras are used.
+pub struct Walk {
+    /// None, or one.
+    pub walker: Vec<Walker> = []
+    pub scale: f32 = 1.0f32
+    pub view_: WalkView = .First
+    pub eye: Option<map.base.Placement> = .None
+}
+pub fn Walk.leave(mut own: Walk) {
+    own.walker.clear()
+    own.eye = .None
+}
+pub fn Walk.reset(mut own: Walk) { own = Walk { scale: own.scale, view_: own.view_ } }
+/// Where it looks from, with its direction, for the camera that comes after it.
+pub fn Walk.eye_pose(own: Walk, figure: f32) -> Option<EyePose> {
+    if own.eye is .Some(eye) && eye.pose is .Free(free) { return .Some(EyePose { at: [eye.center[0], eye.height, eye.center[1]], yaw: free.yaw, pitch: free.pitch }) }
+    if own.walker.is_empty() { return .None }
+    let walker = own.walker[0]
+    .Some(EyePose { at: walker.eye(figure), yaw: walker.yaw, pitch: walker.pitch })
+}
+@derive(Copy, Eq)
+pub struct EyePose { pub at: [f32; 3], pub yaw: f32, pub pitch: f32 }
+
+/// One picture on. `from_map`: the map's camera, whose direction the walker first looks in; `at`: where he begins.
+pub fn Walk.step(mut own: Walk, by: Steering, keys: settings.keys.Keymap, wheel: f32, from_map: map.base.Camera, at: [f32; 2], figure: f32, on: Footing) -> map.base.Camera needs { sys.maths.C } {
+    if own.walker.is_empty() {
+        let forward = from_map.look_direction()
+        let begun = Walker.standing(at, sys.maths.C.atan2(forward[0], forward[2]), own.scale, on)
+        begun.look_as(own.view_)
+        if own.view_ == .First { begun.pitch = VIEW_PITCH_START }
+        own.walker.push(begun)
+    }
+    let walker = own.walker[0]
+    walker.update(by, keys, wheel, figure, on)
+    own.walker[0] = walker
+    own.scale = walker.scale
+    own.view_ = walker.view_
+    let camera = walker.camera(from_map, figure, on)
+    own.eye = .Some(camera.placement())
+    camera
+}

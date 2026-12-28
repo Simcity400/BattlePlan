@@ -1,0 +1,20 @@
+/// The search for a design's picture where files have to be looked for.
+namespace campaign.content
+
+test "files that nobody has looked for yet are noted all at once" {
+    let own = Content { language: "english", grounds: std.sync.Shared.new(Grounds.without("")), parts: Parts.none(), roles: std.sync.Shared.new([]), asked: std.sync.Mutex.new(Lacked.nothing()) }
+    let units = content.names.equipment.Database.new()
+    let graphics = DesignPictures { enablers: .Err(""), pools: content.graphics.equipment_graphics.Content.empty(), dlc: std.BTreeSet.new(), warnings: [], geography: .None, files: [], is_listed: false, asked: std.BTreeMap.new() }
+    let probes: [Probe] = [.File("gfx/a.dds"), .File("gfx/b.dds"), .File("gfx/c.dds")]
+    let first = walked(Sources { own, units, graphics: .Some(graphics), lacking: "" }, probes, .Ok(()))
+    let noted = own.surprises().pictures
+    // One is not there, one is, and the last is of no interest behind it.
+    graphics.asked.insert("gfx/a.dds", .Ok(false))
+    graphics.asked.insert("gfx/b.dds", .Ok(true))
+    let second = walked(Sources { own, units, graphics: .Some(graphics), lacking: "" }, probes, .Ok(()))
+    let more = own.surprises().pictures
+    own.close()
+    assert first is .Err(why) && why == NOT_YET
+    assert noted == ["gfx/a.dds", "gfx/b.dds", "gfx/c.dds"]
+    assert second is .Ok(.Some(.Path(path))) && path == "gfx/b.dds" && more.is_empty()
+}

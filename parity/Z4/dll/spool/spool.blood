@@ -1,0 +1,32 @@
+/// Stands for the spool in the test's build: only the recorder's questions come here (`collector.runtime`). It answers as the real one does, once the capture that was under way when it was asked is over
+/// and the spool's thread has had a turn since. One question at a time.
+namespace collector.spool
+
+/// As in `pkg/collector/spool`: the core names it.
+pub bundle Writing = { collector.core.Win, collector.core.Core, collector.core.Rehearsal, collector.slots.Native, record.file.Reading, sys.files.Native, std.sys.Clock }
+
+@derive(Copy, Eq)
+pub enum Asked { Close { load_signal: Option<i64> }, Lend, Release, TakeBack }
+@derive(Eq)
+pub enum Answered { Waits, Done, Refused(str) }
+
+/// Nobody gives commands here.
+pub fn is_wanted() -> bool { false }
+pub fn is_whole() -> bool { true }
+
+pub fn ask(_token: str, _campaign: str, asked: Asked) -> Answered needs { collector.core.Core, collector.slots.Native } {
+    let turns = collector.slots.Slot.TestgameTurns.load()
+    let since = collector.slots.Slot.TestgameAsked.load()
+    if since == 0 {
+        collector.slots.Slot.TestgameAskedAtTurn.store(turns)
+        collector.slots.Slot.TestgameAsked.store(collector.core.captures().begun + 1)
+        collector.core.wake_spool()
+        return .Waits
+    }
+    if collector.core.captures().over + 1 < since || turns == collector.slots.Slot.TestgameAskedAtTurn.load() {
+        collector.core.wake_spool()
+        return .Waits
+    }
+    collector.slots.Slot.TestgameAsked.store(0)
+    if asked == .Release { .Refused("the campaign is recording") } else { .Done }
+}

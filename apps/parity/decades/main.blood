@@ -1,0 +1,53 @@
+/// `parity_decades`: a campaign of decades out of a real one of some years. parity/decades/decades.py calls it.
+namespace parity_decades
+
+struct Failed { why: str }
+
+const USAGE: str = "parity_decades survey LAYOUTS FROM OUT
+parity_decades make LAYOUTS PLAN FROM INTO HOURS RUNS [RHYTHM [same-name|other-name [UNTIL]]]
+    UNTIL: ends at the first commit behind so many hours; the same line goes on from there
+parity_decades readback LAYOUTS PLAN FROM MADE HOURS SEED"
+
+fn unread(why: record.file.Refused) -> Failed { Failed { why: why.text() } }
+fn refused(why: record.write.NotWritten) -> Failed { Failed { why: why.text() } }
+
+fn open(path: str) -> record.file.Container needs { record.file.Reading } fails { Failed } { record.file.Container.open(path, .Today) catch { why => fail unread(why) } }
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    let args = std.os.args()
+    if args.is_empty() {
+        std.sys.Stdio.eprintln(USAGE)
+        return 2
+    }
+    provide { std.tasks.PoolTasks, codec.zstd.Library } {
+        let done = try work(args)
+        if done is .Err(Failed { why }) {
+            std.sys.Stdio.eprintln(why)
+            return 1
+        }
+    }
+    0
+}
+
+priv fn work(args: [str]) needs { record.write.Writing, std.sys.Stdio, std.sys.Clock } fails { Failed } {
+    match args[0] {
+        "survey" => {
+            if args.len() != 4 { fail Failed { why: USAGE } }
+            let told = survey(read_layouts(args[1])?, args[2])?
+            std.sys.Fs.write(args[3], std.bytes.of_str(told)) catch { _ => fail Failed { why: "${args[3]} can't be written" } }
+        }
+        "make" => {
+            if args.len() < 7 || args.len() > 10 { fail Failed { why: USAGE } }
+            let layouts = read_layouts(args[1])?
+            let plan = read_plan(args[2], layouts)?
+            make(layouts, plan, args[3], args[4], read_u64(args[5])?, read_u64(args[6])?, if args.len() > 7 { read_u64(args[7])? } else { record.write.COMPACTED_HOURS }, args.len() > 8 && args[8] == "same-name", if args.len() > 9 { read_u64(args[9])? } else { 0 })?
+        }
+        "readback" => {
+            if args.len() != 7 { fail Failed { why: USAGE } }
+            let layouts = read_layouts(args[1])?
+            let plan = read_plan(args[2], layouts)?
+            readback(layouts, plan, args[3], args[4], read_u64(args[5])?, read_u64(args[6])?)?
+        }
+        other => fail Failed { why: "nobody knows $other" }
+    }
+}

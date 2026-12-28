@@ -1,0 +1,74 @@
+/// Where the camera of a film stands from framing to framing, and what a hand over the preview makes of it. Rust: video-export/src/camera.rs, `CameraPath` in app-render/src/export/map.rs,
+/// `reframed` in app-runtime/src/shell.rs. One that follows a country or a unit: follow.blood.
+namespace app.film
+
+/// Where it is at an hour between two framings, which lie by their hours: it glides, slowly at both ends. Before the first and behind the last it stands. 0.2 us.
+pub fn scripted(framings: [settings.export.KeyFraming], hour: i32) -> Option<settings.map.Place> needs { sys.maths.C64 } { scripted_at(framings, hour.to_f64()) }
+/// The same between two hours.
+fn scripted_at(framings: [settings.export.KeyFraming], at: f64) -> Option<settings.map.Place> needs { sys.maths.C64 } {
+    if framings.is_empty() { return .None }
+    if at <= framings[0].hour.to_f64() { return .Some(framings[0].place) }
+    for next in 1..framings.len() {
+        if at >= framings[next].hour.to_f64() { continue }
+        let (from, to) = (framings[next - 1], framings[next])
+        let span = to.hour.wrapping_sub(from.hour).to_f64()
+        return .Some(blend(from.place, to.place, smoothstep((at - from.hour.to_f64()) / span)))
+    }
+    .Some(framings[framings.len() - 1].place)
+}
+fn smoothstep(t: f64) -> f64 {
+    let own = t.clamp(0.0, 1.0)
+    own * own * (3.0 - 2.0 * own)
+}
+priv fn between(a: f32, b: f32, share: f64) -> f32 { (a.to_f64() + (b.to_f64() - a.to_f64()) * share).to_f32() }
+/// How high a camera is as the eye takes it: a step from 100 to 200 is as wide as one from 200 to 400.
+fn height_log(height: f32) -> f64 needs { sys.maths.C64 } { sys.maths.C64.ln(height.max(std.f32.MIN_POSITIVE).to_f64()) }
+priv fn blend(from: settings.map.Place, to: settings.map.Place, share: f64) -> settings.map.Place needs { sys.maths.C64 } {
+    let (low, high) = (height_log(from.height), height_log(to.height))
+    settings.map.Place { x: between(from.x, to.x, share), z: between(from.z, to.z, share), height: sys.maths.C64.exp(low + (high - low) * share).to_f32() }
+}
+
+/// So long before its end a loop that jumps to its start glides back to its first framing.
+const CLOSING_SECONDS: f64 = 1.0
+/// The way of a camera with framings through a film: `at` is the hour and how far behind it, `seconds` when the picture comes. None without framings.
+fn camera_on_its_way(job: settings.export.Job, at: f64, seconds: f64) -> Option<settings.map.Place> needs { sys.maths.C64 } {
+    let camera: view settings.export.CameraSpec = job.framed.camera
+    if !(camera.mode is .Scripted) { return .None }
+    let place = scripted_at(camera.framings, at)?
+    if !(job.config.output is .Loop(_) && job.config.seam is .StartEqualsEnd && camera.framings.len() > 1) { return .Some(place) }
+    let begins = job.config.seconds() - CLOSING_SECONDS
+    if seconds > begins { .Some(blend(place, camera.framings[0].place, smoothstep((seconds - begins) / CLOSING_SECONDS))) } else { .Some(place) }
+}
+
+/// How far the user may go with a camera that follows, as a share of the height at which it sees all that it follows.
+priv const FOLLOW_ZOOM: [f32; 2] = [0.05f32, 20.0f32]
+/// What a drag or a turn of the wheel over the preview makes of the job, for the effect `Reframe`: another part of the same view, another framing, or another zoom. Nothing when the camera has
+/// no place yet. 20 us, in the turn: the next picture shows it.
+///
+///     if reframed(gesture, job, given.world.basis()) is .Some(event) { app.act(.Export(event)) }
+pub fn reframed(gesture: settings.export.Gesture, job: settings.export.Job, basis: map.world.Basis) -> Option<settings.export.ExportEvent> needs { sys.maths.C } {
+    let scale = job.framed.projection_scale
+    match job.framed.camera.mode {
+        .Fixed => {
+            let (reference, seen) = (job.framed.place?, job.framed.viewport?)
+            let whole = map.input.camera_at(basis, reference, map.input.film_projection(scale))
+            let crop = job.config.crop.normalized()
+            let from = map.input.place_of(map.view.cropped(whole, seen, [crop.x, crop.y, crop.width, crop.height]))?
+            let to = moved(basis, from, scale, gesture, gesture.drag)?
+            let part = map.view.part_shown(whole, seen, map.base.Placement.over([to.x, to.z], to.height), gesture.frame)?
+            .Some(job.fixed_framing(settings.export.Crop { x: part[0], y: part[1], width: part[2], height: part[3] }, to, job.default_crop().height))
+        }
+        .Scripted => .Some(.Frame(moved(basis, gesture.from, scale, gesture, gesture.drag)?))
+        .Follow => {
+            let to = moved(basis, gesture.from, .None, gesture, .None)?
+            let camera = job.framed.camera.clone()
+            camera.zoom = (camera.zoom * (to.height / gesture.from.height.max(std.f32.MIN_POSITIVE))).clamp(FOLLOW_ZOOM[0], FOLLOW_ZOOM[1])
+            .Some(.Camera(camera))
+        }
+    }
+}
+/// Where a camera ends that was dragged and zoomed. Nothing when this campaign's files have no law for it.
+priv fn moved(basis: map.world.Basis, from: settings.map.Place, scale: Option<f32>, gesture: settings.export.Gesture, drag: Option<([f32; 2], [f32; 2])>) -> Option<settings.map.Place> needs { sys.maths.C } {
+    let law: Option<map.view.steering.CameraLaw> = (try map.view.steering.CameraLaw.of(basis)).ok()
+    map.input.place_of(map.view.reframed(map.input.camera_at(basis, from, map.input.film_projection(scale)), gesture.frame, drag, gesture.notches, gesture.at, law?, basis.picked_land()))
+}

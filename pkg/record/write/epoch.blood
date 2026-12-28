@@ -1,0 +1,87 @@
+/// An epoch in the file: a snapshot with the changes behind it, or a part with later changes.
+namespace record.write
+
+@inline
+fn section(kind: record.file.SectionKind) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(section_tag(kind))
+    out
+}
+
+/// The first byte of a section. Kinds count from 1.
+fn section_tag(kind: record.file.SectionKind) -> u8 {
+    for i in 0..record.file.SECTION_KINDS.len() {
+        if record.file.SECTION_KINDS[i].0 == kind { return i.to_u8() + 1 }
+    }
+    0
+}
+
+@inline
+fn push_hour(mut out: std.bytes.Bytes, hour: i32) { record.codec.push_zigzag(mut out, hour.to_i64()) }
+
+/// The hours from `from` up to `to`, which is not before it.
+@inline
+fn push_span(mut out: std.bytes.Bytes, from: i32, to: i32) { record.codec.push_varint_u64(mut out, (to.to_i64() - from.to_i64()).to_u64()) }
+
+@inline
+fn push_flag(mut out: std.bytes.Bytes, flag: bool) { out.push_byte(if flag { 1 } else { 0 }) }
+
+fn kind_tag(kind: record.file.ColumnKind) -> u8 { if kind == .Number { 0 } else { 1 } }
+
+/// The hours and rows that an epoch's first section covers.
+@derive(Copy)
+pub struct Opening {
+    pub first: i32
+    pub through: i32
+    pub rows: u32
+}
+
+/// The first section of an epoch: its snapshot and the changes behind it. `through` is the last hour they cover.
+pub fn encode_epoch(kind: record.file.ColumnKind, opening: Opening, snapshot: [u8], run: ChangeRun) -> Vec<u8> {
+    let (head, changes) = epoch_parts(kind, opening, snapshot, run)
+    let out = std.bytes.Bytes.with_capacity(head.len() + snapshot.len() + changes.len())
+    out.push_bytes(head)
+    out.push_bytes(snapshot)
+    out.push_bytes(changes)
+    out.into_vec()
+}
+
+/// What stands before and behind the snapshot in that section.
+fn epoch_parts(kind: record.file.ColumnKind, opening: Opening, snapshot: [u8], run: ChangeRun) -> (Vec<u8>, Vec<u8>) {
+    let head = section(.Epoch)
+    head.push_byte(kind_tag(kind))
+    push_hour(mut head, opening.first)
+    push_span(mut head, opening.first, opening.through)
+    record.codec.push_varint_u64(mut head, opening.rows.to_u64())
+    record.codec.push_varint_u64(mut head, run.len())
+    record.codec.push_varint_u64(mut head, snapshot.len())
+    let changes = std.bytes.Bytes.new()
+    run.encode(kind, opened(kind, snapshot, opening.rows, run), mut changes)
+    (head.into_vec(), changes.into_vec())
+}
+
+/// The cells of a snapshot that this package wrote, where the changes behind it can refer to them.
+priv fn opened(kind: record.file.ColumnKind, snapshot: [u8], rows: u32, run: ChangeRun) -> Option<record.file.Plane> {
+    if kind == .Number || run.len() < SORTED_BYTES { return .None }
+    (try record.file.decode_snapshot(snapshot, .Bytes, rows.to_u64(), record.file.EVERY_CHUNK)).ok()
+}
+
+/// A later part of an epoch: the changes behind `run.after` up to `through`.
+pub fn encode_part(kind: record.file.ColumnKind, through: i32, run: ChangeRun) -> Vec<u8> {
+    let out = section(.EpochPart)
+    out.push_byte(kind_tag(kind))
+    push_hour(mut out, run.after)
+    push_span(mut out, run.after, through)
+    record.codec.push_varint_u64(mut out, run.len())
+    run.encode(kind, .None, mut out)
+    out.into_vec()
+}
+
+/// Several sections in one.
+pub fn encode_pack(items: [Vec<u8>]) -> Vec<u8> {
+    let out = section(.Pack)
+    record.codec.push_varint_u64(mut out, items.len())
+    for item in items { record.codec.push_varint_u64(mut out, item.len()) }
+    for item in items { out.push_bytes(item) }
+    out.into_vec()
+}

@@ -1,0 +1,263 @@
+/// A recorded column of one run, row by row in as few bytes as it takes: the cell a row begins an epoch with, then for each change the hours
+/// since the one before and the difference to it. A row is followed from hour to hour with a `Pen`.
+namespace record.looks
+
+struct Held {
+    /// In the order of their hours.
+    stretches: Vec<Stretch>
+    /// What one of its numbers stands for (`Pen.amount`).
+    step: i64
+}
+
+/// One epoch.
+struct Stretch {
+    first: i32
+    last: i32
+    /// The rows that are there at some hour, or nothing when that is most of them: then each row has the place of its own number.
+    rows: Vec<u32>
+    /// Where the bytes of each place begin, and at the end where the last ones end.
+    from: Vec<u32>
+    /// First the cell that the row begins with, then its changes. A number that is another one in the very next hour, by a small difference, takes one
+    /// byte: twice the difference. Everything else begins with an odd number: the hours since the change before, times four and what the
+    /// cell is; then follows the difference to the last number, or the reason of a missing cell. All of them with seven bits a byte.
+    bytes: Vec<u8>
+    /// Of a column of bytes the values: the number of a cell is its place here.
+    texts: Texts
+}
+
+struct Texts { heap: Vec<u8>, ends: Vec<u32> }
+
+fn Texts.nothing() -> Texts { Texts { heap: [], ends: [] } }
+
+fn Texts.get(texts: Texts, at: u64) -> [u8] { texts.heap.view_of()[if at == 0 { 0 } else { texts.ends[at - 1].to_u64() }..texts.ends[at].to_u64()] }
+
+@derive(Copy, Eq)
+struct Cell { state: record.file.State, number: i64 }
+
+const GONE: Cell = Cell { state: .Absent, number: 0 }
+
+const STATES: [record.file.State; 4] = [record.file.State.Value, record.file.State.Missing, record.file.State.Unrecorded, record.file.State.Absent]
+
+fn tag_of(state: record.file.State) -> u64 { match state { .Value => 0, .Missing => 1, .Unrecorded => 2, .Absent => 3 } }
+
+@inline
+fn push_varint(mut out: Vec<u8>, number: u64) {
+    let left = number
+    while left >= 0x80 {
+        out.push((left & 0x7f | 0x80).to_u8())
+        left = left >> 7
+    }
+    out.push(left.to_u8())
+}
+
+@inline @overflow(wrap)
+fn zigzag(number: i64) -> u64 { (number << 1 ^ number >> 63).to_u64() }
+
+/// Only for bytes that were written here.
+@inline
+priv fn varint_at(bytes: [u8], mut at: u32) -> u64 {
+    let (number, shift): (u64, u64) = (0, 0)
+    loop {
+        let byte = bytes[at.to_u64()]
+        at += 1
+        number |= (byte & 0x7f).to_u64() << shift
+        if byte < 0x80 { return number }
+        shift += 7
+    }
+}
+
+@inline
+priv fn push_cell(mut out: Vec<u8>, hours: u64, cell: Cell, before: Cell) {
+    let step = zigzag(if cell.state == .Value { cell.number.wrapping_sub(if before.state == .Value { before.number } else { 0 }) } else { cell.number })
+    if hours == 1 && cell.state == .Value && step < 0x40 { return out.push((step << 1).to_u8()) }
+    push_varint(mut out, (hours << 2 | tag_of(cell.state)) << 1 | 1)
+    if cell.state.carries() { push_varint(mut out, step) }
+}
+
+/// Room to lay epochs out in. One thread keeps it from one to the next.
+struct Room { cells: Vec<Cell>, order: Vec<(u32, u64, u32)>, rows: Vec<u32>, from: Vec<u32>, bytes: Vec<u8> }
+
+fn Room.new() -> Room { Room { cells: [], order: [], rows: [], from: [], bytes: [] } }
+
+/// A list of just these items, copied in one piece.
+priv fn exactly<T: std.Copy>(items: [T]) -> Vec<T> {
+    let out: Vec<T> = Vec.with_capacity(items.len())
+    out.items.copy_from_slice(0, items, 0, items.len())
+    out
+}
+
+/// A trace row by row, each of its cells held as the one that `room.cells` has for it.
+fn Room.stretch(mut room: Room, trace: record.file.Trace, move texts: Texts) -> Stretch fails { record.file.Refused } {
+    let changes = trace.changes()
+    room.order.clear()
+    room.rows.clear()
+    room.from.clear()
+    room.bytes.clear()
+    let (at, rising): (u64, bool) = (0, true)
+    for run in trace.runs {
+        if !room.order.is_empty() && room.order[room.order.len() - 1].0 > run.row { rising = false }
+        room.order.push((run.row, at, run.changes))
+        at += run.changes.to_u64()
+    }
+    // Those of one row stay in the order of their hours.
+    if !rising { room.order.sort_by { a, b => a.0.cmp(b.0) } }
+    let next: u64 = 0
+    for row in 0..trace.rows() {
+        let before = if row < trace.start.len() { room.cells[trace.start[row].to_u64()] } else { GONE }
+        let changed = next < room.order.len() && room.order[next].0.to_u64() == row
+        if !changed && before.state == .Absent { continue }
+        room.rows.push(row.to_u32())
+        room.from.push(room.bytes.len().to_u32())
+        push_cell(mut room.bytes, 0, before, GONE)
+        let hour: u64 = 0
+        while next < room.order.len() && room.order[next].0.to_u64() == row {
+            for change in changes[room.order[next].1..room.order[next].1 + room.order[next].2.to_u64()] {
+                let cell = room.cells[change & 0xffff_ffff]
+                if cell == before { continue }
+                push_cell(mut room.bytes, (change >> 32) - hour, cell, before)
+                before = cell
+                hour = change >> 32
+            }
+            next += 1
+        }
+        if room.bytes.len() > std.u32.MAX.to_u64() { fail record.file.damaged("a column", "holds more changes than 4 GiB can take") }
+    }
+    room.from.push(room.bytes.len().to_u32())
+    let stretch = Stretch { first: trace.first, last: trace.last, rows: [], from: [], bytes: exactly(room.bytes), texts }
+    if 2 * room.rows.len() < trace.rows() {
+        stretch.rows = exactly(room.rows)
+        stretch.from = exactly(room.from)
+        return stretch
+    }
+    // Rows that are not there have no bytes.
+    let place: u64 = 0
+    stretch.from = Vec.with_capacity(trace.rows() + 1)
+    for row in 0..trace.rows() {
+        stretch.from.push(room.from[place])
+        if place < room.rows.len() && room.rows[place].to_u64() == row { place += 1 }
+    }
+    stretch.from.push(room.from[place])
+    stretch
+}
+
+/// Where the bytes of a row lie; nowhere when it is not there in any hour.
+@inline
+priv fn Stretch.span(own: Stretch, row: u32) -> (u32, u32) {
+    let place = row.to_u64()
+    if !own.rows.is_empty() || own.from.len() == 1 {
+        let (low, high) = (0u64, own.rows.len())
+        while low < high {
+            let middle = (low + high) / 2
+            if own.rows[middle] < row { low = middle + 1 } else { high = middle }
+        }
+        if low == own.rows.len() || own.rows[low] != row { return (0, 0) }
+        place = low
+    }
+    if place + 1 < own.from.len() { (own.from[place], own.from[place + 1]) } else { (0, 0) }
+}
+
+/// Where a row stands in one hour, and when it changes next.
+@derive(Copy)
+struct Pen {
+    row: u32
+    stretch: u32
+    at: u32
+    end: u32
+    cell: Cell
+    /// The hour of the last change that was read, or the first one of the epoch.
+    hour: i32
+    /// Nothing changes before this hour.
+    next: i32
+}
+
+/// For a row that the table does not have.
+const NOWHERE: Pen = Pen { row: 0, stretch: std.u32.MAX, at: 0, end: 0, cell: GONE, hour: 0, next: std.i32.MAX }
+
+/// The row as it stands at `hour`.
+fn Held.pen(held: Held, row: u32, hour: i32) -> Pen {
+    let (low, high) = (0u64, held.stretches.len())
+    while low < high {
+        let middle = (low + high) / 2
+        // Where one epoch closes and the next opens, it is the one that closes.
+        if held.stretches[middle].last < hour { low = middle + 1 } else { high = middle }
+    }
+    let pen = Pen { row, ..NOWHERE }
+    pen.open(held, low)
+    pen.go(held, hour)
+    pen
+}
+
+fn Held.pen_of(held: Held, row: Option<u32>, hour: i32) -> Pen { if row is .Some(known) { held.pen(known, hour) } else { NOWHERE } }
+
+priv fn Pen.open(mut pen: Pen, held: Held, stretch: u64) {
+    pen.stretch = stretch.to_u32()
+    pen.cell = GONE
+    pen.at = 0
+    pen.end = 0
+    pen.next = std.i32.MAX
+    if stretch >= held.stretches.len() { return }
+    let own: view Stretch = held.stretches[stretch]
+    pen.hour = own.first
+    let (from, to) = own.span(pen.row)
+    pen.at = from
+    pen.end = to
+    if from < to { pen.take(own.bytes) }
+    pen.look_ahead(own)
+}
+
+@inline
+priv fn Pen.take(mut pen: Pen, bytes: [u8]) {
+    let quick = bytes[pen.at.to_u64()]
+    if quick & 1 == 0 {
+        pen.at += 1
+        pen.hour += 1
+        pen.cell = Cell { state: .Value, number: record.file.unzig((quick >> 1).to_u64()).wrapping_add(if pen.cell.state == .Value { pen.cell.number } else { 0 }) }
+        return
+    }
+    let head = varint_at(bytes, mut pen.at) >> 1
+    let state = STATES[head & 3]
+    let number: i64 = 0
+    if state == .Value {
+        number = record.file.unzig(varint_at(bytes, mut pen.at))
+        if pen.cell.state == .Value { number = number.wrapping_add(pen.cell.number) }
+    } else if state == .Missing { number = record.file.unzig(varint_at(bytes, mut pen.at)) }
+    pen.hour += (head >> 2).to_i32()
+    pen.cell = Cell { state, number }
+}
+
+@inline
+priv fn Pen.look_ahead(mut pen: Pen, own: Stretch) {
+    if pen.at < pen.end {
+        let at = pen.at
+        pen.next = pen.hour + (if own.bytes[at.to_u64()] & 1 == 0 { 1 } else { (varint_at(own.bytes, mut at) >> 3).to_i32() })
+    } else { pen.next = own.last.saturating_add(1) }
+}
+
+/// Goes on to a later hour.
+@inline
+fn Pen.go(mut pen: Pen, held: Held, hour: i32) {
+    while pen.next <= hour {
+        if pen.at < pen.end {
+            let own: view Stretch = held.stretches[pen.stretch.to_u64()]
+            pen.take(own.bytes)
+            pen.look_ahead(own)
+        } else if pen.next == std.i32.MAX { return } else { pen.open(held, pen.stretch.to_u64() + 1) }
+    }
+}
+
+@inline
+fn Pen.is_there(pen: Pen) -> bool { pen.cell.state == .Value }
+
+/// The amount that the row holds.
+@inline
+fn Pen.amount(pen: Pen, held: Held) -> i64 { amount_of(pen.cell.number, held.step) }
+
+/// What a stored number stands for. The marks that stand for no amount are stored as they are.
+@inline
+fn amount_of(units: i64, step: i64) -> i64 { if step == 1 || units <= std.i64.MIN + 1 || units == std.i64.MAX { units } else { units.wrapping_mul(step) } }
+
+/// The bytes of a value in a column of bytes, none for a cell without one.
+fn Pen.text(pen: Pen, held: Held) -> [u8] from { held } {
+    if pen.cell.state != .Value { return [] }
+    held.stretches[pen.stretch.to_u64()].texts.get(pen.cell.number.to_u64())
+}

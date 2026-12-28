@@ -1,0 +1,46 @@
+{
+ "about": "Move over a known province and pan the loaded test map. Inspect the camera through app state and compare the card at the same spot with app hover.",
+ "from": [],
+ "folders": {
+  "world": "map-world-find"
+ },
+ "session": "tools",
+ "drawn": true,
+ "steps": [
+  {"fresh": "profile"},
+  {"settings": "$(changed(defaults.settings, 'folders.game', native(world + '/game')))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(world + '/user'))"}},
+  [["session", "start", "tools", "--size", "1280x720", "--scale", "1", "--from-profile", "--data", "$(run)/profile"]],
+  [["app", "open", "$(world)/map.battleplan", "--hour", "0", "--timeout", "180"], "it.playhead.hour == 0"],
+  [["app", "show", "map", "--timeout", "60"], "it.location == 'map'"],
+  {"until": ["app", "map", "--report"], "between": ["app", "wait", "--seconds", "1"], "so": [
+   "it.report.loaded is True and it.report.shown.hour.hour == 0 and it.report.shown.stale is False and it.report.layersHour == 0",
+   "not any('not read by the map\\'s layers here' in warning for warning in it.report.warnings) and not any(layer.refused for layer in it.report.layers)",
+   "now = it.report"]},
+  [["app", "map", "--report"], "it.report.loaded is True and it.report.warnings == now.warnings"],
+  {"serve": "mcp", "words": ["--groups", "app,session"]},
+  {"tell": "mcp", "message": {"id": "app_map", "method": "tools/call", "params": {"name": "app_map", "arguments": {"session": "tools", "move": "16,16,60"}}}},
+  {"answer": "mcp", "so": [
+   "it.jsonrpc == '2.0' and it.id == 'app_map' and it.result.resultType == 'complete'",
+   "told.error is None and it.result.isError is False and told.ok is True and told.command == 'app map'",
+   "told.result.open is True"]},
+  [["app", "state", "--fields", "map"], "abs(it.map.camera.x - 16) < 0.5 and abs(it.map.camera.z - 16) < 0.5"],
+  {"tell": "mcp", "message": {"id": "app_hover", "method": "tools/call", "params": {"name": "app_hover", "arguments": {"session": "tools", "target": "map:16,16"}}}},
+  {"answer": "mcp", "so": [
+   "it.jsonrpc == '2.0' and it.id == 'app_hover' and it.result.resultType == 'complete'",
+   "told.error is None and it.result.isError is False and told.ok is True and told.command == 'app hover'",
+   "told.result.target.map == [16, 16] and told.result.target.cameraMoved is True",
+   "card = told.result.tooltip",
+   "len(card.title) > 0 and len(card.lines) == 2 and card.rows == []"]},
+  [["app", "state", "--fields", "map"], "abs(it.map.camera.x - 16) < 0.5 and abs(it.map.camera.z - 16) < 0.5"],
+  [["app", "hover", "map:16,16"], "it.tooltip == card"],
+  [["app", "map", "--move", "32,32,60"], "before = it.camera.x", "abs(before - 32) < 0.5"],
+  {"tell": "mcp", "message": {"id": "app_drag", "method": "tools/call", "params": {"name": "app_drag", "arguments": {"session": "tools", "target": "map:32,32", "by": "150,0", "button": "middle"}}}},
+  {"answer": "mcp", "so": [
+   "it.jsonrpc == '2.0' and it.id == 'app_drag' and it.result.resultType == 'complete'",
+   "told.error is None and it.result.isError is False and told.ok is True and told.command == 'app drag'",
+   "told.result.settled is True"]},
+  [["app", "state", "--fields", "map"], "it.map.camera.x < before - 0.5"],
+  {"close": "mcp"}
+ ]
+}

@@ -1,0 +1,22 @@
+{
+ "about": "A shared widget keeps its source and reading as the next page appears immediately or crossfades",
+ "from": ["acceptance.rs a_page_switch_arranges_by_placement_and_a_shared_source_keeps_its_readings"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"fixture": "usual", "second": ["army-size/lines", {"view": "factories/race", "id": 90, "cell": ["1/2", 0, "1/2", 10]}, {"view": "factories/mix", "id": 2, "cell": ["0", 10, "1/2", 10]}]}},
+  {"settings": "$(changed(defaults.settings, 'appearance.motion', 'Full'))"},
+  {"play": [{"opened": "$(campaign)"}, [2, "settle", 2], {"snapshot": "before"}, {"app": {"Pages": {"Show": "second"}}}, 2, {"snapshot": "turning"}, "settle", 12],
+   "so": [
+    "it.app.page.id == 'second'",
+    "turning.app.page.id == 'second'",
+    "immediate = turning.dashboard.turning == [0, 0]",
+    "immediate or turning.dashboard.turning == [len(before.dashboard.widgets) - 1, 2]",
+    "not immediate or [drawn.placement for drawn in turning.dashboard.widgets if not drawn.hidden and not drawn.excluded] == [1, 90, 2]",
+    "not immediate or all(widget(turning, number).shown == widget(it, number).shown for number in (1, 90, 2))",
+    "not immediate or all(widget(turning, 1)[part] == widget(before, 1)[part] for part in ('source', 'body', 'requests'))",
+    "it.dashboard.turning == [0, 0]",
+    "it.dashboard.generation == before.dashboard.generation and it.dashboard.arranged > before.dashboard.arranged",
+    "all(widget(it, 1)[part] == widget(before, 1)[part] for part in ('source', 'body', 'requests'))",
+    "widget(it, 90).body is not None"]}
+ ]
+}

@@ -1,0 +1,174 @@
+/// Ways of units. The whole rules are compared with the Rust app's in apps/parity/M4.
+namespace map.reads.routes
+
+test "the picture of a unit that stands, fights or goes" {
+    let plain = StackKindInputs.plain(.Division, 0)
+    assert stack_kind(plain) == 0
+    plain.display_moving = true
+    plain.terrain_flags = 1
+    plain.direction = .Some(3)
+    assert stack_kind(plain) == 4
+    plain.direction = .Some(9)
+    assert stack_kind(plain) == 1
+    plain.naval_transfer = true
+    assert stack_kind(plain) == 20
+    assert stack_kind(StackKindInputs.plain(.Division, 2)) == map.base.DEFENDING && stack_kind(StackKindInputs.plain(.TaskForce, 1)) == map.base.ATTACKING
+    let port = StackKindInputs.plain(.TaskForce, 0)
+    port.terrain_flags = 1
+    assert stack_kind(port) == map.base.SHIP_IN_PORT
+}
+
+test "a unit in battle stands at the place of its picture" { assert stands_in_battle(.Division, 9, 0, 0) && !stands_in_battle(.RailwayGun, 9, 0, 0) && stands_in_battle(.Division, 3, 1, 1) && !stands_in_battle(.Division, 3, 1, 0) }
+
+test "a curve goes through its points and never back" {
+    let samples: Vec<Sample> = []
+    spline([[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [20.0, 0.0, 0.0], [30.0, 0.0, 0.0], [40.0, 0.0, 0.0]], 4, mut samples)
+    assert samples.len() == 9 && samples[0].at == [10.0, 0.0, 0.0] && samples[4].at == [20.0, 0.0, 0.0] && samples[8].at == [30.0, 0.0, 0.0]
+    for at in 1..samples.len() { assert samples[at].arc >= samples[at - 1].arc }
+    spline([[0.0, 0.0, 0.0], [3.0, 4.0, 0.0]], 4, mut samples)
+    assert samples.len() == 2 && samples[1].arc == 5.0f32
+}
+
+test "the seam of the map is no way around the world" { assert unwrapped(100.0, [98.0, 0.0, 0.0], [1.0, 0.0, 0.0])[0] == -2.0f32 && unwrapped(100.0, [3.0, 0.0, 0.0], [99.0, 0.0, 0.0])[0] == 103.0f32 }
+
+test "between the places of two hours" {
+    let track = Track.new(100.0)
+    let (early, late) = (Head { hour: 9, fraction: 0.0 }, Head { hour: 13, fraction: 0.0 })
+    track.note(Place { hour: 10, at: [98.0, 0.0, 0.0] }, early)
+    // Nobody knows where it was before.
+    assert track.between(early) is .None
+    track.note(Place { hour: 12, at: [2.0, 0.0, 4.0] }, early)
+    // The way leads over the seam of the map.
+    assert track.between(early) is .Some(one) && one.at == [98.0, 0.0, 0.0] && track.between(Head { hour: 11, fraction: 0.0 }) is .Some(two) && two.at == [0.0, 0.0, 2.0] && track.between(late) is .Some(three) && three.at == [2.0, 0.0, 4.0]
+    // An hour may come again, and one that stands is between no places.
+    track.note(Place { hour: 10, at: [2.0, 0.0, 4.0] }, early)
+    assert track.between(early) is .None
+}
+
+test "a still picture has no unit between two places" {
+    provide { sys.maths.C } {
+        let glides = Glides.new()
+        let unit = map.base.Unit.Division(4)
+        let frame = GlideFrame { time: 1.0, hour: 11, head: Head { hour: 11, fraction: 0.5 }, clock_speed: .Some(2), speeds: [1.0, 1.0], still: false, starts: false }
+        assert glides.knows(unit, 11) && glides.spot(unit, true) is .None
+        glides.begin(frame)
+        assert !glides.knows(unit, 11)
+        glides.follow(unit, 11, 5, 0, .None, [0.0, 0.0, 0.0], .None, .None, 100.0)
+        assert glides.knows(unit, 11) && !glides.knows(unit, 12) && glides.spot(unit, true) == .Some(Spot { at: [0.0, 0.0, 0.0], counter: [0.0, 0.0, 0.0], drawn: .None, is_between: false })
+        glides.begin(GlideFrame { hour: 12, ..frame })
+        glides.follow(unit, 12, 6, 0, .None, [4.0, 0.0, 0.0], .None, .None, 100.0)
+        assert glides.spot(unit, true) == .Some(Spot { at: [2.0, 0.0, 0.0], counter: [2.0, 0.0, 0.0], drawn: .None, is_between: true })
+        // Without the speed of the game's clock nothing glides, but all stand at one hour.
+        glides.begin(GlideFrame { hour: 12, clock_speed: .None, ..frame })
+        assert glides.spot(unit, true) == .Some(Spot { at: [4.0, 0.0, 0.0], counter: [4.0, 0.0, 0.0], drawn: .None, is_between: false })
+        glides.begin(GlideFrame { still: true, ..frame })
+        assert glides.spot(unit, true) is .None && glides.knows(unit, 12) && !glides.are_running()
+    }
+}
+
+test "an absent unit loses its track and the first port after a gap stands at the new berth" {
+    provide { sys.maths.C } {
+        let glides = Glides.new()
+        let unit = map.base.Unit.TaskForce(4)
+        let frame = GlideFrame { time: 1.0, hour: 11, head: Head { hour: 11, fraction: 0.0 }, clock_speed: .Some(2), speeds: [1.0, 1.0], still: false, starts: false }
+        glides.begin(frame)
+        glides.follow(unit, 11, 5, 0, .None, [2.0, 0.0, 0.0], .Some([3.0, 0.0, 0.0]), .None, 100.0)
+        assert glides.spot(unit, true) is .Some(spot) && spot.counter[0] == 3.0f32
+        glides.begin(GlideFrame { hour: 12, ..frame })
+        glides.spot_all([unit], { _ => true })
+        assert glides.spot(unit, true) is .None
+        glides.begin(GlideFrame { hour: 13, ..frame })
+        assert !glides.knows(unit, 11)
+        glides.follow(unit, 13, 6, 0, .None, [7.0, 0.0, 0.0], .Some([8.0, 0.0, 0.0]), .None, 100.0)
+        assert glides.spot(unit, true) is .Some(spot) && spot.counter[0] == 8.0f32
+        glides.begin(GlideFrame { starts: true, ..frame })
+        assert glides.spot(unit, true) is .None && !glides.knows(unit, 13)
+    }
+}
+
+test "many units are looked up and moved on in one go, and a gun that the camera does not see waits" {
+    let samples: Vec<Sample> = []
+    spline([[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [20.0, 0.0, 0.0], [30.0, 0.0, 0.0], [40.0, 0.0, 0.0]], 4, mut samples)
+    let course = Course { province: 5, path: [6, 7], class: .RailwayGun, in_battle: false, snapped: false, ends: [[10.0, 0.0, 0.0], [30.0, 0.0, 0.0]], samples, next: 8, scales: [1.0, 1.0], width: 100.0 }
+    let frame = GlideFrame { time: 1.0, hour: 11, head: Head { hour: 11, fraction: 0.0 }, clock_speed: .Some(2), speeds: [1.0, 1.0], still: false, starts: false }
+    // One may be asked for twice, and between them are some that nobody asks for.
+    let units: Vec<map.base.Unit> = [.Division(2), .Division(2), .Division(7), .RailwayGun(1), .RailwayGun(3)]
+    let unknown: Vec<map.base.Unit> = []
+    provide { sys.maths.C } {
+        let glides = Glides.new()
+        glides.list_unknown(units, 11, mut unknown)
+        assert unknown.is_empty()
+        glides.begin(frame)
+        for id in 1u64..7 { glides.follow(.Division(id), 11, 5, 0, .None, [1.0, 0.0, 0.0], .None, .None, 100.0) }
+        glides.follow(.RailwayGun(1), 11, 5, 0, .None, [11.0, 0.0, 0.0], .None, .Some(course.clone()), 100.0)
+        glides.follow(.RailwayGun(3), 11, 8, 0, .None, [11.0, 0.0, 0.0], .None, .Some(course.clone()), 100.0)
+        glides.list_unknown(units, 11, mut unknown)
+        assert unknown.view_of() == [map.base.Unit.Division(7)]
+        glides.list_unknown(units, 12, mut unknown)
+        assert unknown == units
+        for picture in 0..5u64 {
+            glides.begin(GlideFrame { time: 1.0f32 + picture.to_f32() * 0.1f32, ..frame })
+            glides.spot_all(units, { province => province == 5 })
+        }
+        let (seen, unseen) = (glides.spot(.RailwayGun(1), true), glides.spot(.RailwayGun(3), true))
+        assert seen is .Some(one) && unseen is .Some(other) && one.at[0] > other.at[0] && glides.spot(.Division(7), true) is .None
+        glides.begin(GlideFrame { still: true, ..frame })
+        glides.list_unknown(units, 13, mut unknown)
+        assert unknown.is_empty()
+    }
+}
+
+test "only a unit with another province or way is worked out anew" {
+    let samples: Vec<Sample> = []
+    spline([[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [20.0, 0.0, 0.0], [30.0, 0.0, 0.0], [40.0, 0.0, 0.0]], 4, mut samples)
+    let course = Course { province: 5, path: [6, 7], class: .Division, in_battle: false, snapped: false, ends: [[10.0, 0.0, 0.0], [30.0, 0.0, 0.0]], samples, next: 8, scales: [1.0, 1.0], width: 100.0 }
+    let (path, other): ([u32], [u32]) = ([6, 7], [6, 8])
+    let route = UnitRoute { class: .Division, combat_role: 0, combat_count: 0, combat_province: 0, target: 7, naval_transfer: false, path_total: 2, path, alternate_total: 0, alternate_path: path[0..0] }
+    let unit = map.base.Unit.Division(4)
+    let frame = GlideFrame { time: 1.0, hour: 11, head: Head { hour: 11, fraction: 0.0 }, clock_speed: .Some(2), speeds: [1.0, 1.0], still: false, starts: false }
+    provide { sys.maths.C } {
+        assert course.at_hour() is .Some(own) && own[0] > 10.5f32 && Course { snapped: true, ..course.clone() }.at_hour() is .None
+        let glides = Glides.new()
+        glides.begin(frame)
+        assert !glides.goes_on(unit, 11, 5, .Some(route))
+        glides.follow(unit, 11, 5, 0, .Some(route), [11.0, 0.0, 0.0], .None, .Some(course.clone()), 100.0)
+        let far: f32 = 0.0
+        for hour in 12..15i32 {
+            glides.begin(GlideFrame { time: 1.0f32 + (hour - 11).to_f32() * 0.1f32, hour, head: Head { hour, fraction: 0.0 }, ..frame })
+            assert glides.goes_on(unit, hour, 5, .Some(route)) && glides.knows(unit, hour)
+            // It goes on along the same curve.
+            assert glides.spot(unit, true) is .Some(spot) && spot.at[0] > far
+            far = if glides.spot(unit, true) is .Some(spot) { spot.at[0] } else { 0.0 }
+        }
+        assert !glides.goes_on(unit, 15, 6, .Some(route)) && !glides.goes_on(unit, 15, 5, .Some(UnitRoute { path: other, ..route })) && !glides.goes_on(unit, 15, 5, .Some(UnitRoute { combat_role: 2, ..route })) && !glides.goes_on(unit, 15, 5, .None)
+        // Where playing begins each needs its curve once more, in the same hour too.
+        glides.begin(GlideFrame { time: 9.0, hour: 14, starts: true, ..frame })
+        assert !glides.knows(unit, 14) && !glides.goes_on(unit, 14, 5, .Some(route))
+    }
+}
+
+test "a unit at the end of its way is where its hour has it" {
+    let samples: Vec<Sample> = []
+    spline([[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [20.0, 0.0, 0.0], [30.0, 0.0, 0.0], [40.0, 0.0, 0.0]], 4, mut samples)
+    let course = Course { province: 5, path: [6], class: .Division, in_battle: false, snapped: false, ends: [[10.0, 0.0, 0.0], [30.0, 0.0, 0.0]], samples, next: 8, scales: [1.0, 1.0], width: 100.0 }
+    // The head runs an hour ahead of the picture.
+    let frame = GlideFrame { time: 1.0, hour: 11, head: Head { hour: 12, fraction: 0.5 }, clock_speed: .Some(2), speeds: [1.0, 1.0], still: false, starts: false }
+    provide { sys.maths.C } {
+        let glides = Glides.new()
+        glides.begin(frame)
+        glides.offer(.Division(4), course.clone())
+        assert glides.drawn(.Division(4), true) is .Some(first) && first.at[0] < 10.5f32 && glides.are_running()
+        // The next hour has the same way: the unit goes on from where it is.
+        for turn in 1..4 { glides.begin(GlideFrame { time: 1.0f32 + turn.to_f32() * 0.1f32, ..frame }); let _ = glides.drawn(.Division(4), true) }
+        glides.begin(GlideFrame { time: 1.4, hour: 12, head: Head { hour: 13, fraction: 0.0 }, ..frame })
+        glides.offer(.Division(4), course.clone())
+        assert glides.drawn(.Division(4), true) is .Some(later) && later.at[0] > 10.0f32
+        for turn in 1..60 { glides.begin(GlideFrame { time: 1.4f32 + turn.to_f32() * 0.5f32, hour: 12, head: Head { hour: 13, fraction: 0.0 }, ..frame }); let _ = glides.drawn(.Division(4), true) }
+        assert glides.drawn(.Division(4), true) is .None && !glides.are_running()
+        // Where playing begins it stands there at once.
+        let begun = Glides.new()
+        begun.begin(GlideFrame { starts: true, ..frame })
+        begun.offer(.Division(4), course)
+        assert begun.drawn(.Division(4), true) is .None
+    }
+}

@@ -1,0 +1,296 @@
+/// The names beside the bands of battle plans: their words, and their letters along the curve.
+namespace map.cards.plans
+
+/// How large a pixel of the font is on the map, for a text of size 1.
+priv const FONT_PIXEL: f32 = 0.05f32
+priv const FAR: f32 = 9999.0f32
+/// A stretch of the curve that is this much shorter than its neighbour counts with it.
+priv const SHORT_STRETCH: f32 = 0.25f32
+
+/// The three texts that are tried, one after the other, until one fits.
+@derive(Copy, Eq)
+enum Wording { Full, Middle, Short }
+
+/// What a name is made of.
+@derive(Copy)
+struct Naming {
+    texts: view content.texts.localisation.Localisation
+    order_type: i32
+    /// None for a section of an army group's front, which has no name of its own.
+    plan: Option<view record.tables.domains.land.ArmyOrderPlanRow>
+    group_name: [u8]
+    army_group: bool
+    /// How many divisions follow the order.
+    count: u64
+}
+
+priv fn said(texts: content.texts.localisation.Localisation, key: [u8], arguments: [(str, content.texts.localisation.Argument)]) -> str fails { content.Refused } { texts.localise_with(key, arguments) catch { refusal => fail map.cards.refused(refusal.why()) } }
+/// The name of an order, out of the parts that the game keeps of it.
+fn order_name(texts: content.texts.localisation.Localisation, plan: record.tables.domains.land.ArmyOrderPlanRow) -> str fails { content.Refused } {
+    let out = if plan.name_prefix.is_empty() { "" } else { "${said(texts, plan.name_prefix, [])?} " }
+    if !plan.name_unique.is_empty() {
+        out.push(std.text.from_utf8_slice(plan.name_unique) catch { std.Malformed { .. } => fail map.cards.refused("the order's unique name is not UTF-8") })
+    } else if !plan.name.is_empty() { out.push(said(texts, plan.name, [])?) } else { out = "$out${said(texts, plan.name_first, [])?} ${said(texts, plan.name_second, [])?}" }
+    if plan.name_postfix.is_empty() { out } else { "$out ${said(texts, plan.name_postfix, [])?}" }
+}
+priv fn Naming.counted(own: Naming, key: str) -> str fails { content.Refused } { said(own.texts, key, [("DIV", .Int32(own.count.to_i32()))])? }
+/// Before the name of the group, for arrows only.
+priv fn Naming.own_name(own: Naming) -> str fails { content.Refused } {
+    if own.order_type != TYPE_MOVE && own.order_type != TYPE_INVASION && own.order_type != TYPE_PARADROP { return "" }
+    let .Some(plan) = own.plan else { return "" }
+    "${order_name(own.texts, plan)?} - "
+}
+priv fn Naming.group(own: Naming) -> str fails { content.Refused } { std.text.from_utf8_slice(own.group_name) catch { std.Malformed { .. } => fail map.cards.refused("the order's display group name is not UTF-8") } }
+fn Naming.text(own: Naming, wording: Wording) -> str fails { content.Refused } {
+    let counting = own.count > 0
+    match wording {
+        .Middle => own.counted(if counting { "MAP_ARROWS_DIVISIONS_COUNT" } else { "MAP_ARROWS_LOCALIZATION_EMPTY" })?
+        .Short => own.counted(if counting { "MAP_ARROWS_DIVISIONS_COUNT_SHORT" } else { "MAP_ARROWS_LOCALIZATION_EMPTY_SHORT" })?
+        .Full => {
+            if !counting {
+                if own.army_group { return "${own.own_name()?}${own.group()?}" }
+                return said(own.texts, "MAP_ARROWS_LOCALIZATION_EMPTY", [])?
+            }
+            let divisions = own.counted(if own.order_type == TYPE_PARADROP { "MAP_ARROWS_PARATROOPERS_COUNT" } else { "MAP_ARROWS_DIVISIONS_COUNT" })?
+            let group = own.group()?
+            let name = own.own_name()?
+            said(own.texts, "MAP_ARROWS_LOCALIZATION", [("DIVISIONS", .Text(divisions)), ("GROUP", .Text(group)), ("ORDERNAME", .Text(name))])?
+        }
+    }
+}
+/// The text as it is drawn. A long arrow over the sea or through the air also tells of its transports.
+fn Naming.drawn(own: Naming, wording: Wording, points: u64, limit: i32, transports: Result<i32, str>) -> str fails { content.Refused } {
+    let text = own.text(wording)?
+    if wording == .Full && points.to_i64() > limit.to_i64() && own.plan is .Some(_) && (own.order_type == TYPE_INVASION || own.order_type == TYPE_PARADROP) {
+        let planes = map.cards.lent(transports)?.to_owned()
+        text = "$text${said(own.texts, if own.order_type == TYPE_INVASION { "MAP_ARROWS_INVASION_TRANSPORTS_COUNT" } else { "MAP_ARROWS_PARADROP_TRANSPORTS_COUNT" }, [("TR", .Int32(planes))])?}"
+    }
+    for piece in content.texts.localisation.pieces(text) {
+        if !(piece is .Text(_) | .Colour(_) | .Control14) { fail map.cards.refused("it holds ${piece.describe()}, which map text does not draw") }
+    }
+    text
+}
+
+/// A letter of a text before it lies along the curve: its box around the text's middle, and its picture.
+@derive(Copy)
+priv struct RunLetter { left: f32, right: f32, bottom: f32, top: f32, uv: [f32; 4], picture: map.gui.files.PictureId, color: [f32; 4] }
+
+/// A part of the curve that goes to one side only: a stretch of its points.
+@derive(Copy)
+priv struct Run { first: u64, count: u64, rising: bool }
+
+/// Memory for laying out names. Keep it from hour to hour.
+struct LabelRoom {
+    priv sprites: map.gui.sprites.LabelRoom
+    priv styled: Vec<map.gui.sprites.StyledLetter>
+    priv letters: Vec<RunLetter>
+    priv runs: Vec<Run>
+    /// Where the text runs, and the numbers of its points among those of the curve.
+    priv path: Vec<[f32; 2]>
+    priv numbers: Vec<u32>
+    priv lengths: Vec<f32>
+}
+fn LabelRoom.new() -> LabelRoom { LabelRoom { sprites: map.gui.sprites.LabelRoom.new(), styled: [], letters: [], runs: [], path: [], numbers: [], lengths: [] } }
+
+/// Puts the letters of a text side by side, with its middle at 0.
+priv fn LabelRoom.lay_out(mut room: LabelRoom, font: map.gui.files.Font, text: str, size: f32) {
+    map.gui.sprites.color_runs(text, { code => font.text_colors.get_cloned(code.to_u8()) }, mut room.sprites, mut room.styled)
+    room.letters.clear()
+    let width = 0.0f32
+    let before: Option<u32> = .None
+    for own in room.styled {
+        if own.breaks_pair { before = .None }
+        let .Some(glyph) = map.gui.sprites.map_glyph(font, own.letter) else {
+            before = .None
+            continue
+        }
+        if before is .Some(letter) { width += font.kerning(letter, own.letter).to_f32() }
+        width += glyph.advance.to_f32()
+        before = .Some(own.letter)
+    }
+    let (scale, line) = (FONT_PIXEL * size, font.line_height.to_f32())
+    let pen = 0.0f32 - (width.to_i32() / 2).to_f32()
+    before = .None
+    for own in room.styled {
+        if own.breaks_pair { before = .None }
+        let .Some(glyph) = map.gui.sprites.map_glyph(font, own.letter) else {
+            before = .None
+            continue
+        }
+        if before is .Some(letter) { pen += font.kerning(letter, own.letter).to_f32() }
+        before = .Some(own.letter)
+        let left = pen + glyph.xoffset.to_f32()
+        pen += glyph.advance.to_f32()
+        // A letter of a page that did not load takes its room and has no picture.
+        if glyph.height <= 0 || font.missing_page(glyph) is .Some(_) { continue }
+        let quad = font.quad(glyph)
+        let low = line - glyph.yoffset.to_f32()
+        room.letters.push(RunLetter { left: left * scale, right: (left + glyph.width.to_f32()) * scale, bottom: (low - glyph.height.to_f32()) * scale, top: low * scale, uv: quad.uv, picture: quad.picture, color: own.color ?? [1.0f32, 1.0f32, 1.0f32, 1.0f32] })
+    }
+}
+
+/// Finds the longest part of the curve that goes to one side, so that the text reads from left to right.
+priv fn LabelRoom.take_path(mut room: LabelRoom, points: [[i64; 2]]) {
+    room.path.clear()
+    room.numbers.clear()
+    if points.len() < 2 { return }
+    room.runs.clear()
+    for at in 0..points.len() - 1 {
+        let rising = points[at + 1][0] > points[at][0]
+        let last = room.runs.len()
+        if last == 0 || room.runs[last - 1].rising != rising { room.runs.push(Run { first: at, count: 1, rising }) } else { room.runs[last - 1].count += 1 }
+    }
+    loop {
+        let merged = false
+        let at: u64 = 0
+        while at < room.runs.len() {
+            let own = room.runs[at]
+            let length = own.count.to_f32()
+            let stays = at < 1 || (room.runs[at - 1].rising != own.rising && room.runs[at - 1].count.to_f32() * SHORT_STRETCH <= length)
+            if stays {
+                if at + 1 < room.runs.len() && (room.runs[at + 1].rising == own.rising || length < room.runs[at + 1].count.to_f32() * SHORT_STRETCH) {
+                    room.runs[at + 1] = Run { first: own.first, count: own.count + room.runs[at + 1].count, rising: room.runs[at + 1].rising }
+                    let _ = room.runs.remove(at) catch { std.NotFound {} => own }
+                    merged = true
+                    continue
+                }
+            } else {
+                room.runs[at - 1].count += own.count
+                let _ = room.runs.remove(at) catch { std.NotFound {} => own }
+                merged = true
+                continue
+            }
+            at += 1
+        }
+        if !merged { break }
+    }
+    let best: Option<Run> = .None
+    let longest = 0.0f32
+    for own in room.runs {
+        let length = 0.0f32
+        for at in own.first + 1..own.first + own.count { length += map.view.ribbons.span(map.view.ribbons.to_world(points[at - 1]), map.view.ribbons.to_world(points[at])) }
+        if length > longest {
+            longest = length
+            best = .Some(own)
+        }
+    }
+    if best is .Some(own) { room.put_path(points, own.first, own.count, own.rising) }
+}
+priv fn LabelRoom.put_path(mut room: LabelRoom, points: [[i64; 2]], first: u64, count: u64, rising: bool) {
+    room.path.clear()
+    room.numbers.clear()
+    for at in 0..count {
+        let own = first + (if rising { at } else { count - 1 - at })
+        room.path.push(map.view.ribbons.to_world(points[own]))
+        room.numbers.push(own.to_u32())
+    }
+}
+/// The whole curve but its last point, turned so that it ends to the right of its beginning.
+priv fn LabelRoom.take_whole_path(mut room: LabelRoom, points: [[i64; 2]]) {
+    let across = 0.0f32
+    for at in 1..points.len() { across += (points[at][0].wrapping_sub(points[at - 1][0])).to_f32() / 100000.0f32 }
+    room.put_path(points, 0, points.len() - 1, !(across < 0.0f32))
+}
+
+@derive(Copy, Eq)
+priv enum Fit { Placed, TooWide, PastEnd }
+
+priv fn straight(way: [f32; 2]) -> [f32; 2] {
+    let length = (way[0] * way[0] + way[1] * way[1]).sqrt()
+    if length > 0.0f32 { [way[0] / length, way[1] / length] } else { way }
+}
+/// Lays the letters along the path, in its middle. What does not fit leaves nothing behind.
+priv fn LabelRoom.fit(mut room: LabelRoom, points: u64, offset: f32, heights: map.base.HeightField, arch: Option<map.view.ribbons.Arch>, mut out: map.names.GroundTexts) -> Fit needs { sys.maths.C } {
+    let (left, right, low, high) = (FAR, -FAR, FAR, -FAR)
+    for own in room.letters {
+        left = left.min(own.left).min(own.right)
+        right = right.max(own.left).max(own.right)
+        low = low.min(own.bottom).min(own.top)
+        high = high.max(own.bottom).max(own.top)
+    }
+    room.lengths.clear()
+    let whole = 0.0f32
+    for at in 1..std.num.max(room.path.len(), 1) {
+        let length = map.view.ribbons.span(room.path[at - 1], room.path[at])
+        room.lengths.push(length)
+        whole += length
+    }
+    let (half, width) = ((high - low) * 0.5f32, right - left)
+    if whole < width { return .TooWide }
+    let along = whole * 0.5f32 - width * 0.5f32 + offset
+    let before = 0.0f32
+    for index in 0..room.letters.len() {
+        let own = room.letters[index]
+        let center = (own.right - own.left) * 0.5f32 + own.left
+        if index > 0 { along += center - before }
+        before = center
+        let sum = 0.0f32
+        let found: Option<u64> = .None
+        for at in 0..room.lengths.len() {
+            if room.lengths[at] <= 0.0f32 { continue }
+            sum += room.lengths[at]
+            if sum >= along {
+                found = .Some(at)
+                break
+            }
+        }
+        let .Some(at) = found else {
+            out.take_back()
+            return .PastEnd
+        }
+        let way: [f32; 2] = [room.path[at + 1][0] - room.path[at][0], room.path[at + 1][1] - room.path[at][1]]
+        if at > 0 { way = [(way[0] + room.path[at][0] - room.path[at - 1][0]) * 0.5f32, (way[1] + room.path[at][1] - room.path[at - 1][1]) * 0.5f32] }
+        let ahead = straight(way)
+        let into = along - (sum - room.lengths[at])
+        let anchor: [f32; 2] = [room.path[at][0] + ahead[0] * into, room.path[at][1] + ahead[1] * into]
+        let normal = straight([0.0f32 - ahead[1], ahead[0]])
+        let share = room.numbers[at].to_f32() / std.num.max(points, 1).to_f32()
+        let corners: [[f32; 3]; 4] = [[0.0f32; 3]; 4]
+        let ends: [[f32; 2]; 4] = [[own.left, own.top], [own.right, own.top], [own.right, own.bottom], [own.left, own.bottom]]
+        for corner in 0..4u64 {
+            let (across, further) = ((ends[corner][1] - low) - half, ends[corner][0] - center)
+            let (x, z) = (normal[0] * across + anchor[0] + ahead[0] * further, normal[1] * across + anchor[1] + ahead[1] * further)
+            corners[corner] = [x, if arch is .Some(flight) { flight.at(share) } else { heights.native_height(x, z) }, z]
+        }
+        out.letter(map.names.GroundLetter { corners, uv: own.uv, color: own.color, page: own.picture })
+    }
+    .Placed
+}
+
+/// Where a name lies, and what it is drawn with.
+@derive(Copy)
+struct LabelGiven {
+    font: view map.gui.files.Font
+    size: f32
+    offset: f32
+    heights: map.base.HeightField
+    arch: Option<map.view.ribbons.Arch>
+    alpha: f32
+}
+
+/// Lays the first of the three texts that fits along a curve. None when nothing fits. `text` gives each text.
+fn LabelRoom.place(mut room: LabelRoom, given: LabelGiven, points: [[i64; 2]], mut out: map.names.GroundTexts, text: Wording -> Result<str, str>) -> Option<u32> needs { sys.maths.C } fails { content.Refused } {
+    room.take_path(points)
+    if room.path.len() < 2 { return .None }
+    let first = text(.Full)
+    let full = map.cards.answered(first)?
+    if full.is_empty() { return .None }
+    for wording in [Wording.Full, Wording.Middle, Wording.Short] {
+        let shown = full.clone()
+        if wording != .Full {
+            let other = text(wording)
+            shown = map.cards.answered(other)?
+            if shown == full { continue }
+        }
+        room.lay_out(given.font, shown, given.size)
+        if room.letters.is_empty() { continue }
+        room.take_path(points)
+        let fit = room.fit(points.len(), given.offset, given.heights, given.arch, mut out)
+        if fit == .PastEnd {
+            room.take_whole_path(points)
+            fit = room.fit(points.len(), given.offset, given.heights, given.arch, mut out)
+        }
+        if fit == .Placed { return out.end(given.alpha) }
+    }
+    .None
+}

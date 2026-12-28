@@ -1,0 +1,174 @@
+{
+  "components": [
+    {
+      "name": "Microsoft DirectX Shader Compiler",
+      "use": "Compiles the map's shaders. The Microsoft binary terms apply to dxcompiler.dll and dxil.dll on Windows. Linux uses libdxcompiler.so built from DXC v1.9.2607 source on Ubuntu 22.04, including LLVM, SPIRV-Tools and SPIRV-Headers.",
+      "files": ["LICENSES/DirectXShaderCompiler-LICENSE-MS.txt", "LICENSES/DirectXShaderCompiler-LICENSE-MIT.txt", "LICENSES/DirectXShaderCompiler-LICENSE-LLVM.txt", "LICENSES/SPIRV-Tools-LICENSE.txt", "LICENSES/SPIRV-Headers-LICENSE.txt"]
+    },
+    {
+      "name": "SDL 3",
+      "use": "Opens windows, reads the keyboard and the pointer, and plays sound. SDL3.dll on Windows, shipped unmodified; part of the program on Linux.",
+      "files": ["LICENSES/SDL3-LICENSE.txt"]
+    },
+    {
+      "name": "wgpu-native, with wgpu and naga",
+      "use": "Speaks to the graphics card. wgpu_native.dll on Windows, libwgpu_native.so on Linux, included in modified form.",
+      "files": ["LICENSES/wgpu-native-LICENSE-MIT.txt", "LICENSES/wgpu-native-LICENSE-APACHE.txt"]
+    },
+    {
+      "name": "bgpu, with its third-party notices",
+      "use": "Optional Blood graphics library in place of wgpu-native, with what it carries from wgpu, naga, ash, codespan-reporting, glow, khronos-egl, gpu-allocator, range-alloc, windows and Unicode.",
+      "files": ["LICENSES/bgpu-LICENSE-MIT.txt", "LICENSES/bgpu-THIRD-PARTY-NOTICES.txt"]
+    },
+    {
+      "name": "AccessKit",
+      "use": "Tells screen readers what the windows show.",
+      "files": ["LICENSES/AccessKit-LICENSE-MIT.txt", "LICENSES/AccessKit-LICENSE-APACHE.txt"]
+    },
+    {
+      "name": "HarfBuzz",
+      "use": "Places the letters of a text.",
+      "files": ["LICENSES/HarfBuzz-COPYING.txt"]
+    },
+    {
+      "name": "Lua 5.1",
+      "use": "Runs the game's script defines.",
+      "files": ["LICENSES/Lua-LICENSE.txt"]
+    },
+    {
+      "name": "Zstandard",
+      "use": "Packs and unpacks recordings.",
+      "files": ["LICENSES/zstd-LICENSE-BSD.txt"]
+    },
+    {
+      "name": "Blood's standard library",
+      "use": "The library of the language that BattlePlan is written in, with what it carries from others.",
+      "files": ["LICENSES/Blood-LICENSE-MIT.txt", "LICENSES/Blood-THIRD-PARTY-NOTICES.txt", "LICENSES/Blood-UNICODE-LICENSE.txt"]
+    },
+    {
+      "name": "Independent JPEG Group's libjpeg 9a",
+      "use": "The JPEG texture reader is a modified Blood adaptation. This software is based in part on the work of the Independent JPEG Group.",
+      "files": ["LICENSES/IJG-libjpeg-README.txt"]
+    },
+    {
+      "name": "PhysicsFS",
+      "use": "The archive reader is a modified Blood adaptation.",
+      "files": ["LICENSES/PhysFS-LICENSE.txt"]
+    },
+    {
+      "name": "SDL 2.0.20",
+      "use": "The map audio's sample conversion is altered from SDL's and rewritten in Blood.",
+      "files": ["LICENSES/SDL-LICENSE.txt"]
+    },
+    {
+      "name": "Symphonia",
+      "use": "The readers of the game's sounds are ported from Symphonia 0.6.1. Their source, under the Mozilla Public License 2.0, is in pkg/codec/sound of BattlePlan's repository.",
+      "files": ["LICENSES/Symphonia-LICENSE-MPL.txt"]
+    },
+    {
+      "name": "image (Rust library)",
+      "use": "The readers of BMP, ICO and Targa textures are Blood adaptations.",
+      "files": ["LICENSES/image-LICENSE-MIT.txt"]
+    },
+    {
+      "name": "png (Rust library)",
+      "use": "The reader and writer of PNG pictures are Blood adaptations.",
+      "files": ["LICENSES/png-LICENSE-MIT.txt"]
+    },
+    {
+      "name": "fdeflate",
+      "use": "The packing inside PNG pictures is a Blood adaptation.",
+      "files": ["LICENSES/fdeflate-LICENSE-MIT.txt"]
+    },
+    {
+      "name": "miniz_oxide",
+      "use": "The packing of archives is a Blood adaptation.",
+      "files": ["LICENSES/miniz_oxide-LICENSE-MIT.txt"]
+    },
+    {
+      "name": "lz4_flex",
+      "use": "The packing of the blocks inside recordings is a Blood adaptation.",
+      "files": ["LICENSES/lz4_flex-LICENSE-MIT.txt"]
+    },
+    {
+      "name": "gif (Rust library)",
+      "use": "The writer of exported GIF loops is a Blood adaptation.",
+      "files": ["LICENSES/gif-LICENSE-MIT.txt"]
+    },
+    {
+      "name": "weezl",
+      "use": "The packing inside exported GIF loops is a Blood adaptation.",
+      "files": ["LICENSES/weezl-LICENSE-MIT.txt"]
+    },
+    {
+      "name": "color_quant",
+      "use": "The choice of each exported GIF frame's palette is ported to Blood.",
+      "files": ["LICENSES/color_quant-LICENSE-MIT.txt"]
+    },
+    {
+      "name": "libwebp",
+      "use": "The writer of exported WebP loops is ported to Blood from libwebp 1.5.0.",
+      "files": ["LICENSES/libwebp-COPYING.txt", "LICENSES/libwebp-PATENTS.txt"]
+    },
+    {
+      "name": "webp-animation",
+      "use": "Exported WebP loops are put together as this library does it.",
+      "files": ["LICENSES/webp-animation-LICENSE-MIT.txt"]
+    },
+    {
+      "name": "vello_cpu",
+      "use": "The filling of letters and shapes is a Blood adaptation.",
+      "files": ["LICENSES/vello_cpu-LICENSE-MIT.txt"]
+    },
+    {
+      "name": "kurbo",
+      "use": "The arithmetic of curves and outlines is a Blood adaptation.",
+      "files": ["LICENSES/kurbo-LICENSE-MIT.txt"]
+    },
+    {
+      "name": "skrifa",
+      "use": "The fitting of letters to the pixels is a Blood adaptation.",
+      "files": ["LICENSES/skrifa-LICENSE-MIT.txt"]
+    },
+    {
+      "name": "fontdb",
+      "use": "The choice among the fonts of the computer is a Blood adaptation.",
+      "files": ["LICENSES/fontdb-LICENSE-MIT.txt"]
+    },
+    {
+      "name": "unicode-bidi",
+      "use": "The order of texts that run from right to left is a Blood adaptation.",
+      "files": ["LICENSES/unicode-bidi-LICENSE-MIT.txt"]
+    },
+    {
+      "name": "taffy",
+      "use": "The rules by which dialogs are laid out are a Blood adaptation.",
+      "files": ["LICENSES/taffy-LICENSE-MIT.txt"]
+    },
+    {
+      "name": "egui and eframe",
+      "use": "The interface's controls and the shapes they are drawn with are Blood adaptations.",
+      "files": ["LICENSES/eframe-LICENSE-MIT.txt", "LICENSES/eframe-LICENSE-APACHE.txt"]
+    },
+    {
+      "name": "Inter font",
+      "use": "Interface typeface, embedded in the program.",
+      "files": ["pkg/glyph/fonts/files/LICENSE-Inter.txt"]
+    },
+    {
+      "name": "Theme fonts: Fraunces, Source Serif 4, IBM Plex Mono, IBM Plex Sans Condensed, Space Grotesk, Space Mono and Manrope",
+      "use": "Typefaces of the signature themes, subset to Latin and embedded in the program, under the SIL Open Font License 1.1.",
+      "files": ["pkg/glyph/fonts/files/LICENSE-Fraunces.txt", "pkg/glyph/fonts/files/LICENSE-SourceSerif4.txt", "pkg/glyph/fonts/files/LICENSE-IBMPlexMono.txt", "pkg/glyph/fonts/files/LICENSE-IBMPlexSansCondensed.txt", "pkg/glyph/fonts/files/LICENSE-SpaceGrotesk.txt", "pkg/glyph/fonts/files/LICENSE-SpaceMono.txt", "pkg/glyph/fonts/files/LICENSE-Manrope.txt"]
+    },
+    {
+      "name": "Hack, Noto Emoji, Ubuntu Light and emoji-icon-font",
+      "use": "Typefaces for signs that the others lack, embedded in the program.",
+      "files": ["pkg/draw/shapes/fonts/LICENSE-Hack.txt", "pkg/draw/shapes/fonts/LICENSE-NotoEmoji.txt", "pkg/draw/shapes/fonts/LICENSE-UbuntuLight.txt", "pkg/draw/shapes/fonts/LICENSE-EmojiIcons.txt"]
+    },
+    {
+      "name": "Lucide",
+      "use": "The refresh icon follows Lucide's refresh-cw design.",
+      "files": ["LICENSES/Lucide-LICENSE.txt"]
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+{
+ "about": "A click counts where it happened, also when the pointer has moved on in the same moment, and a press let go over another control clicks neither",
+ "from": ["acceptance.rs a_click_counts_where_it_happened_when_the_pointer_moves_on_in_the_same_batch", "acceptance.rs a_press_dragged_off_a_control_and_released_on_another_in_one_batch_clicks_neither"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"play": [{"opened": "$(campaign)"}, [{"app": {"Go": "Map"}}], 2], "so": ["gear = middle(box(it, 'Settings'))", "map_row = middle(box(it, 'Campaign Map'))"]},
+  {"play": [{"opened": "$(campaign)"}, [{"app": {"Go": "Map"}}], 2, {"click": "$(gear)"}, {"move": "$(map_row)"}, 2], "so": ["'Settings' in str(it.app.location)"]},
+  {"play": [{"opened": "$(campaign)"}, [{"app": {"Go": "Map"}}], 2, {"down": "$(map_row)"}, {"up": "$(gear)"}, 2], "so": ["it.app.location == 'Map'"]}
+ ]
+}

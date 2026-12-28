@@ -1,0 +1,169 @@
+/// What each country's counters and views are worked out from.
+namespace oracle.rest.pass_inputs
+
+fn compare_countries(captured: oracle.Captured, save: content.save.Save, read: Result<Vec<record.tables.domains.presentation.CountryCounterInputRow>, record.Invalid>, mut report: oracle.Report) fails { record.Invalid } {
+    let rows = record.derive.kept(read)?.view_of()
+    let ships: Result<Vec<record.tables.domains.naval.ShipRow>, record.Invalid> = try captured.frame.complete()
+    let countries: Vec<record.tables.domains.world.CountryRow> = captured.frame.complete()?
+    report.check_set("CountryCounterInputs Countries census", oracle.numbers_of(rows.len(), { at => rows[at].country.to_u64() }), oracle.numbers_of(countries.len(), { at => countries[at].id.to_u64() }))
+    oracle.rest.country_rosters.compare_lists(rows, save, countries, mut report)?
+    let (owned, controlled): (std.BTreeMap<Vec<u8>, u64>, std.BTreeMap<Vec<u8>, u64>) = (std.BTreeMap.new(), std.BTreeMap.new())
+    // Unlike the lists above, a state without an owner counts for nobody here.
+    save.states.for_each { _, state =>
+        if state.owner is .Some(owner) {
+            let one_more = (owned.remove(owner) ?? 0) + 1
+            owned.insert(owner.clone(), one_more)
+            let holder = if state.controller is .Some(controller) { controller.clone() } else { owner.clone() }
+            let more = (controlled.remove(holder) ?? 0) + 1
+            controlled.insert(holder, more)
+        }
+    }
+    for row in rows {
+        let .Some(at) = oracle.found(countries.len(), { place => countries[place].id.to_u64() }, row.country.to_u64()) else { fail oracle.invalid("CountryCounterInputs country missing") }
+        let tag: view Vec<u8> = countries[at].tag
+        let label = "CountryCounterInputs ${oracle.shown(tag)}"
+        note_pride_name(row, ships, "$label.pride_name", mut report)
+        note_roster(row.mio_policies, "mio_policies", "Production status rebuilds the allowed-policy roster on load; saved organisation policy choices cannot certify this cache or its order", label, mut report)
+        note_roster(row.neighbors, "neighbors", "the game rebuilds the neighbor roster on load; saved borders cannot certify its order, repetitions or raw references", label, mut report)
+        let pride = save.counter_inputs.prides.get_cloned(tag)
+        if pride.is_none() {
+            report.difference(label, "present", "absent")
+            continue
+        }
+        if pride is .Some(.Some(handle)) { report.check({ => "$label.pride_of_the_fleet" }, row.pride_of_the_fleet, handle) } else { report.check({ => "$label.pride_of_the_fleet (omitted)" }, row.pride_of_the_fleet, 0) }
+        report.check({ => "$label.owned_state_count" }, row.owned_state_count.to_u64(), owned.get_cloned(tag) ?? 0)
+        report.check({ => "$label.controlled_state_count" }, row.controlled_state_count.to_u64(), controlled.get_cloned(tag) ?? 0)
+        report.check({ => "$label.first_division" }, row.first_division, save.counter_inputs.first_divisions.get_cloned(tag) ?? 0)
+    }
+    report.compared("CountryCounterInputs", rows.len())
+    report.limitation(
+        "controlled_state_count is compared with the saved states whose controller (their owner when omitted) is the country; controller updates add only states with provinces (the state province roster), and every saved state is assumed to have them, as owned_state_count assumes",
+        "CountryCounterInputs.controlled_state_count"
+    )
+}
+/// The name that the game keeps of the pride of the fleet, for a ship that it has.
+priv fn note_pride_name(row: record.tables.domains.presentation.CountryCounterInputRow, ships: Result<Vec<record.tables.domains.naval.ShipRow>, record.Invalid>, label: str, mut report: oracle.Report) {
+    let .Some(name) = report.recorded(row.pride_name, "CountryCounterInputs.pride_name", { => label.clone() }) else { return }
+    if row.pride_of_the_fleet == 0 { return }
+    let .Ok(own) = ships else {
+        report.limitation("complete Ships is required to admit the registered pride ship's current cached-name operand; country prefix and raw pride save comparisons remain available", label.clone())
+        return
+    }
+    if oracle.found(own.len(), { at => own[at].id }, row.pride_of_the_fleet).is_none() { return }
+    if name.is_none() {
+        report.difference(label, "capture refused", "registered pride ship cached name")
+        return
+    }
+    report.limitation(
+        "the ship-name lookup returns the retained name bytes; the name member save writer omits that cache, so saved name-generator operands do not certify its text, including a known empty name",
+        label.clone()
+    )
+}
+priv fn note_roster(list: record.rows.Recorded<Option<Vec<u32>>>, field: str, why: str, label: str, mut report: oracle.Report) {
+    let .Some(kept) = report.recorded(list, "CountryCounterInputs.$field", { => "$label.$field" }) else { return }
+    report.limitation(if kept.is_some() { why } else { "country input roster unavailable from native capture" }, "$label.$field")
+}
+
+fn compare_directed_wars(read: Result<Vec<record.tables.domains.presentation.CountryCounterInputRow>, record.Invalid>, mut report: oracle.Report) fails { record.Invalid } {
+    let derived: u64 = 0
+    for row in record.derive.kept(read)?.view_of() {
+        let kept = report.recorded(row.directed_wars, "CountryCounterInputs.directed_wars", { => "CountryCounterInputs ${row.country}.directed_wars" })
+        if kept is .Some(packet) && packet.is_none() { derived += 1 }
+    }
+    if derived == 0 { return }
+    report.limitation(
+        "no direct-war packet: playback derives these receivers' cells from the hour's WarRelations (current recordings store none; an older recording's None was a refused capture)",
+        "CountryCounterInputs.directed_wars ($derived receivers)"
+    )
+}
+
+/// What the game asked to know whether the country with number 0 sees another. Nothing of it is saved, so only its shape is checked; each
+/// check is a group of its own.
+fn compare_forward_visibility(captured: oracle.Captured, read: Result<Vec<record.tables.domains.presentation.CountryCounterInputRow>, record.Invalid>, mut report: oracle.Report) fails { record.Invalid } {
+    let rows = record.derive.kept(read)?.view_of()
+    let countries: Result<Vec<record.tables.domains.world.CountryRow>, record.Invalid> = try captured.frame.complete()
+    for row in rows {
+        let label = "CountryCounterInputs ${row.country}.forward_visibility"
+        let .Some(kept) = report.recorded(row.forward_visibility, "CountryCounterInputs.forward_visibility", { => label.clone() }) else { continue }
+        let .Some(packet) = oracle.there(kept) else {
+            report.limitation("forward status0 visibility packet was unavailable at capture; no clear war, null military access, null subject or false visibility is inferred", label)
+            continue
+        }
+        let _ = report.attempt("$label.receiver", { _ => try check_receiver(row.country, countries) })
+        report.limitation(
+            "forward status0 raw target association has no proved text-save counterpart; a matched same-hour native witness must distinguish literal0 from exact positive aliases to canonical0; this structural self-check resolves no target link",
+            if packet.target is .Some(number) { "$label.target raw $number" } else { "$label.target" }
+        )
+        if packet.target.is_none() { report.limitation("forward raw target was unreached or unavailable; native early war/military arms need not reach it and no literal0 or alias is inferred", "$label.target") }
+        note_war(packet.war, "$label.war", mut report)
+        note_access(packet.military_access, "$label.military_access", mut report)
+        note_subject(packet.subject, "$label.subject", mut report)
+    }
+}
+priv fn check_receiver(number: u32, read: Result<Vec<record.tables.domains.world.CountryRow>, record.Invalid>) fails { record.Invalid } {
+    if number == 0 { fail oracle.invalid("forward visibility receiver is not a positive country") }
+    let countries = record.derive.kept(read)?
+    let .Some(at) = oracle.found(countries.len(), { place => countries[place].id.to_u64() }, number.to_u64()) else { fail oracle.invalid("forward visibility receiver is absent from Countries") }
+    if countries[at].canonical_slot == 0 { fail oracle.invalid("forward visibility receiver has no unique positive canonical country") }
+}
+priv fn check_that(is_right: bool, why: str) fails { record.Invalid } { if !is_right { fail oracle.invalid(why.clone()) } }
+/// Whether there is a war, and the byte that says it is over.
+priv fn note_war(war: Option<[u8; 2]>, label: str, mut report: oracle.Report) {
+    report.limitation(
+        "forward status0 war-pointer presence and pointed raw retired byte have no proved text-save counterpart; saved WarRelations equality does not certify this cell association, so a matched same-hour full-width pointer/retired-byte native witness is required",
+        label.clone()
+    )
+    let .Some(bytes) = war else {
+        report.limitation("forward war-pointer presence/retired byte was unreached or unavailable; faction equality does not certify a clear war", label.clone())
+        return
+    }
+    let _ = report.attempt(label, { _ => try check_that(bytes[0] == 1 || (bytes[0] == 0 && bytes[1] == 0), "forward visibility war is not native null or nonnull presence with an exact retired byte") })
+}
+priv fn note_access(access: Option<u8>, label: str, mut report: oracle.Report) {
+    report.limitation(
+        "forward status0 military-access presence has no proved text-save counterpart; saved relation equality cannot certify its exact eight-byte pointer presence, so a matched same-hour full-width native witness is required",
+        label.clone()
+    )
+    let .Some(presence) = access else {
+        report.limitation("forward military-access pointer was unreached or unavailable; a known war or flag-zero arm may bypass it, but absence does not prove null access", label.clone())
+        return
+    }
+    let _ = report.attempt(label, { _ => try check_that(presence <= 1, "forward visibility military access is not a native pointer presence") })
+}
+priv fn note_subject(subject: Option<record.tables.base.ZeroSubjectInputs>, label: str, mut report: oracle.Report) {
+    report.limitation(
+        "forward status0 subject pointer/type and ordered raw first/second-party OR operands have no proved text-save counterpart; saved Subjects equality cannot certify their association or short-circuits, so a matched same-hour native witness is required; no target or party alias is resolved here",
+        label.clone()
+    )
+    let .Some(own) = oracle.there(subject) else {
+        report.limitation("forward subject operands were unreached or unavailable; known early arms may bypass them, but their absence does not prove a null subject", label.clone())
+        return
+    }
+    let _ = report.attempt(label, { _ => try check_that(own.relation_type.is_some() || own.parties.is_none(), "forward visibility native-null subject cannot contain pointed party operands") })
+    if own.relation_type.is_none() { return }
+    let .Some(parties) = own.parties else {
+        report.limitation("forward subject parties were unreached or unavailable; a recorded non-subject type can skip both reads and no missing party becomes zero", "$label.parties")
+        return
+    }
+    for at in 0..2u64 {
+        if parties[at].is_none() { report.limitation("forward subject party was unreached or unavailable; native ordered OR may skip a later party and no missing word becomes zero", "$label.parties[$at]") }
+    }
+}
+
+test "the parts of a view are checked for their shape" {
+    let report = oracle.Report.new(.None)
+    note_war(.Some([1, 9]), "a.war", mut report)
+    note_war(.Some([0, 0]), "a.war", mut report)
+    assert report.failed_comparisons.len() == 0
+    note_war(.Some([0, 1]), "b.war", mut report)
+    note_war(.Some([2, 0]), "c.war", mut report)
+    note_access(.Some(2), "d.military_access", mut report)
+    note_subject(.Some(record.tables.base.ZeroSubjectInputs { relation_type: .None, parties: .Some([.None, .Some(5)]) }), "e.subject", mut report)
+    assert report.failed_comparisons.len() == 4
+    note_subject(.Some(record.tables.base.ZeroSubjectInputs { relation_type: .Some(3), parties: .Some([.None, .Some(5)]) }), "f.subject", mut report)
+    assert report.failed_comparisons.len() == 4 && report.limitations.get_cloned("forward subject party was unreached or unavailable; native ordered OR may skip a later party and no missing word becomes zero") is .Some(places) && places == ["f.subject.parties[0]"]
+}
+test "a receiver is a country of its own" {
+    assert (try check_receiver(0, .Ok([]))) is .Err(nobody) && nobody.why == "forward visibility receiver is not a positive country"
+    assert (try check_receiver(5, .Ok([]))) is .Err(unknown) && unknown.why == "forward visibility receiver is absent from Countries"
+}

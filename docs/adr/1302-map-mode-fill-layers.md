@@ -16,8 +16,6 @@ Resistance and compliance match controlled states, including occupied ones, to r
 
 Terrain is content-static and maps each province to its own region. Land uses its definition category. Sea and lakes can use their strategic region's naval category or the ocean fallback. A missing or refused prerequisite withholds the affected region by reason. The terrain pass keeps its distinct land and water alpha and channel constants.
 
-[Mode contracts](../../crates/viewer-map-modes/src/map_mode.rs) · [State fold](../../crates/viewer-map-modes/src/map_mode/state_fold.rs) · [Strategic colours](../../crates/viewer-map-modes/src/map_mode/strategic.rs) · [Terrain](../../crates/viewer-map-modes/src/map_mode/terrain.rs) · [Visibility](../../crates/viewer-map-modes/src/map_mode/visibility.rs)
-
 ## Keep political map layers tied to certified recording inputs
 
 Political fill uses two independent layers. Static sea geometry comes from the recorded strategic regions and the content's navy colour and thickness. Its ordinary opacity is zero, and separate control and gaining-side bytes drive the water effect. Land, including assigned lakes, uses canonical controller slots plus one and a recorded appearance colour. This leaves slot zero available without confusing it with the empty region key. Border owner keys resolve through the same country links. Unassigned provinces stay outside the layer. Map modes decide which country channel to draw. A missing core province or country fact is a frame error. If a colour or inherited source alone is undecidable, the affected country retains its region with the viewer's unavailable marker and a named reason.
@@ -27,8 +25,6 @@ Inheritance follows the current autonomy definition through overlords. A missing
 Naval control uses raw directed relations before resolving their exact certified operands. A viewer's family takes precedence over a directed war. Installed blockades retain direction and membership with no added retired or date filter. Faction, subject and visibility endpoints for the reserved country slot use the appropriate hourly visibility records when positive-owner tables cannot certify them. Read supremacy only for sea regions and use the ocean category when the region's category cannot resolve. Regions with less than one percent sea use constant control. Carry certified daily samples only within the native cache epoch. Do not interpolate across midnight. Match fixed-point wrapping and truncation. Select the gaining side from the top or second-ranked candidate according to control, and withhold an equal-rank choice when equally ranked candidates would write different bytes.
 
 The naval selection overlay counts authored valid occurrences rather than unique region pixels. Repeated registrations contribute, empty sources leave the denominator and ratios clamp before blending. A selected task force does not implicitly select its fleet. The occupation overlay draws badges from captured active-source order, stably sorted by authored threshold, so it does not infer badges from aggregate level or effects. Preserve the native percentage sign and use gradient RGB independently of fill alpha. The existing map icon manager owns grouped admission, slot reuse and rounding. Occupation stripes use inherited country colour for the exact controlled occupied roster, regardless of the resistance percentage. The caller clears them in modes that do not show them.
-
-[Political inputs](../../crates/viewer-map-modes/src/political.rs) · [Colour relations](../../crates/viewer-map-modes/src/political/relations.rs) · [Naval control](../../crates/viewer-map-modes/src/naval_dominance.rs) · [Occupation icons](../../crates/viewer-map-icons/src/occupation_icons.rs)
 
 ## Pack political borders from region fields
 
@@ -40,8 +36,6 @@ Country thickness interpolates from region area using the configured bounds dire
 
 Resolve each key into a dense index and evaluate its colour once on the calling thread so per-pixel work needs neither a hash lookup nor a caller closure. Grid cells hold four-neighbour boundaries, wrap at the horizontal seam, and have no neighbours beyond the poles. The distance to nonempty cells skips empty interior work. Keep the original bucket scan order and close-distance early exit even when using a lower-bound test to skip a bucket. The CPU oracle writes disjoint, top-down row bands without materialising a full-resolution plane. Production uses the GPU path.
 
-[Field and CPU oracle](../../crates/viewer-scene-base/src/gradient.rs) · [GPU field](../../crates/viewer-map-modes/src/political_gpu.rs) · Parity fixtures
-
 ## Publish exact political fill updates on encoder submission
 
 The GPU field follows an independent CPU oracle, including both channels and delayed and incremental updates. Map IDs, geometry and the compiled kernel belong to a weak, device-specific shared owner. Each distinct displayed fill has its own tables, boundary masks and textures. Equal tables can share a state across views. One view can update a state it alone shows. If another view still shows it, take an unused state from the pool or allocate. Keep at most one spare per live view and reuse its retained tables to make the next update incremental.
@@ -51,8 +45,6 @@ Loader, display and teardown can run on different threads. A single registry cri
 Dirty province boxes cover the full search halo, including wrapped cells and candidates crossing another shape. A changed region style invalidates all member provinces. Exact membership includes nonzero keys with no bitmap pixels. CPU region lists let a partial update mark members without scanning the full map. Plan allocation and validate limits before mutating state so a refusal preserves the current fill. A new state begins with a copy of warmed strategic output. Its first update only redraws differences. Region or lookup growth can require a whole update with all pending modifications included.
 
 Dispatch and copy each state's output together in command order. The distance and output buffers can be shared because copies read only the rectangles recomputed by that dispatch. Boundary masks cannot be shared because an incremental update reads retained cells. One compute pass records the ordered steps to avoid repeatedly opening passes on the display thread. Texture copies preserve exact bytes in both channels. A pending update is finished only after its encoder submits. Dropping an unsubmitted frame releases its recording token without clearing the pending update, allowing the next frame to record it again. Regression cases exercise the registry interleavings and shared scratch across views as well as aborted frames.
-
-[GPU fill](../../crates/viewer-map-modes/src/political_gpu.rs) · [Membership](../../crates/viewer-map-modes/src/political_gpu/membership.rs) · Independent oracle
 
 ## Rebuild scripted borders with explicit evidence of refresh state
 
@@ -64,4 +56,4 @@ Refresh on a first presentation, a mode's scheduled daily boundary, or a witness
 
 Alpha gates the other outputs. A proved zero alpha needs no RGB or highlight evidence and leaves a retained style alone when membership still matches. A failed callback can likewise retain the style of an unchanged border, with its refusal reported again between refreshes. Changed memberships and untrustworthy refresh evidence cannot borrow earlier paint to fill the gap. Untickled inputs and stable float bits can reuse exact fill results. Without a thick outline the callback uses the flat gradient, with a thick outline it uses the scripted width.
 
-[Scripted colour evaluator](../../crates/viewer-map-modes/src/map_mode/colour_script.rs) · Colour oracle · [Retained fold](../../crates/viewer-map-modes/src/map_mode/colour_script/fold.rs) · Parity fixtures
+[Modes](../../pkg/map/modes/modes.blood) · [Shaders](../../pkg/map/modes/shaders.blood)

@@ -1,0 +1,281 @@
+/// What the bars say and offer, worked out of the state of the app. Made anew only when something of that changed; an hour, a hover and whatever
+/// glides are not in it.
+namespace app.bars
+
+/// What stands before an entry of the sidebar.
+@derive(Eq)
+enum Sign { Glyph { icon: draw.icons.Icon, colour: Option<draw.marks.Rgba> }, Image(value.Art) }
+fn sign_of(of: app.menus.IconOf, own: settings.choices.Settings, usual: draw.icons.Icon) -> Sign {
+    match app.menus.icon_of(of.style(own), usual) {
+        .Glyph { icon, colour } => .Glyph { icon, colour }
+        .Image(art) => .Image(art.clone())
+    }
+}
+@derive(Eq)
+struct PageRow { id: settings.pages.PageId, sign: Sign, label: str, count: u64, is_unsaved: bool, is_renaming: bool }
+@derive(Eq)
+struct CampaignHead { title: str, mods: str, flag: Option<value.Art> }
+@derive(Eq)
+struct CountryChip { title: str, note: str, flag: Option<value.Art>, said: str }
+/// `is_again`: play begins at the start, because the end is reached. `is_on`: there is an hour. `hovers`: what each level of speed says; `missing`: why
+/// there are none.
+@derive(Eq)
+struct Transport { is_playing: bool, can_play: bool, is_again: bool, is_on: bool, speed: str, speed_name: str, level: Option<u8>, hovers: Vec<str>, missing: Option<str>, said: str }
+fn Transport.play_label(t: Transport) -> str { if t.is_playing { PAUSE } else if t.is_again { PLAY_AGAIN } else { PLAY } }
+/// `1` and `Hour/s` of a speed.
+fn speed_parts(label: str) -> (str, str) {
+    for i in 0..label.len() { if label.byte(i) == ' ' { return ("${label[..i]}", "${label[i + 1..]}") } }
+    (label.clone(), "")
+}
+@derive(Copy, Eq)
+enum PageActions { None, View, Arranging { can_reset: bool, is_dirty: bool } }
+fn PageActions.is_arranging(actions: PageActions) -> bool { actions is .Arranging { .. } }
+/// `popout`: the map is in a window of its own, or could be. `way`: the camera, by its place in `CAMERAS`.
+@derive(Copy, Eq)
+struct Tools { has_restart: bool = false, popout: Option<bool> = .None, has_full_screen: bool = false, way: Option<u8> = .None, has_overlays: bool = false, overlays: bool = false, has_export: bool = false, is_muted: bool = false }
+@derive(Eq)
+struct ExportChip { title: str, progress: Option<f32> }
+
+/// Lists with one element or none, where a value is more than a few numbers.
+@derive(Eq)
+struct Model {
+    page: settings.app.Location = .Map
+    is_settings: bool = false
+    is_open: bool = false
+    is_editing: bool = false
+    campaign: Vec<CampaignHead> = []
+    /// Of the map, the simulator, analytics and the archive.
+    signs: Vec<Sign> = []
+    pages: Vec<PageRow> = []
+    /// The page that is shown, or would be if a campaign were open. Its plate glides only while one is (`Bars.gliding_page`).
+    current: Option<u64> = .None
+    /// The caps of the shortcut that leads to the search, and whether something is written there.
+    search_keys: Vec<str> = []
+    is_searching: bool = false
+    shelf: Shelf = Shelf {}
+    /// Where the user is, for a window without a sidebar.
+    part_name: str = ""
+    place_name: str = ""
+    country: Vec<CountryChip> = []
+    history: str = ""
+    transport: Vec<Transport> = []
+    actions: PageActions = .None
+    aircraft: Vec<AircraftChip> = []
+    exporting: Vec<ExportChip> = []
+    agent: str = ""
+    tools: Vec<Tools> = []
+    /// Why the full screen would cut the map.
+    cut: str = ""
+    list: Vec<draw.acts.MapTool> = []
+    /// How many notices there are, and whether one is an error.
+    notice_count: u64 = 0
+    has_error: bool = false
+    line: Vec<Line> = []
+    has_brand: bool = false
+}
+
+/// Whether the shown page is being laid out.
+fn is_editing(state: settings.app.App) -> bool { state.page() is .Analytics && state.pages().draft(state.pages().shown()) is .Some(_) }
+fn Model.of(given: Given, search: str, is_unfolded: bool, still: Still) -> Model {
+    let state = given.app
+    let own = state.settings().value()
+    let page = state.page()
+    let model = Model { page, is_settings: state.location() is .Settings(_), is_editing: is_editing(state), has_brand: given.brand is .Some(_), is_searching: !search.is_empty() }
+    let shortcut = state.keymap().first(.Search)
+    if shortcut is .Some(chord) { model.search_keys = chord.parts() }
+    model.shelf = Shelf.of(given, if is_unfolded { search } else { "" }, is_unfolded, still)
+    model.signs = [sign_of(.Sidebar(settings.look.MAP_ICON), own, .Map), sign_of(.Sidebar(settings.look.SIMULATOR_ICON), own, .Ship), sign_of(.Sidebar(settings.look.ANALYTICS_ICON), own, .Grid), sign_of(.Sidebar(settings.look.LIBRARY_ICON), own, if is_unfolded { .FolderOpen } else { .Folder })]
+    let names = place_names(state)
+    model.part_name = names.0
+    model.place_name = names.1
+    let pages = state.pages()
+    for at in 0..pages.document().pages.len() {
+        let own_page = pages.document().pages[at]
+        let count: u64 = if pages.placements_of(own_page.id) is .Some(placements) { placements.len() } else { 0 }
+        let is_renaming = if pages.task() is .Renaming { page: renamed, .. } { renamed == own_page.id } else { false }
+        model.pages.push(PageRow { id: own_page.id.clone(), sign: sign_of(.Sidebar(settings.choices.page_icon(own_page.id)), own, page_icon(own_page.id)), label: pages.label(own_page).to_owned(), count, is_unsaved: is_unsaved(state, own_page), is_renaming })
+    }
+    // Also without a campaign: the page that will be there is marked behind the welcome.
+    if page is .Analytics { model.current = pages.document().pages.find_index { one => one.id == pages.shown() } }
+    let notices = notice_lines(state)
+    if !notices.is_empty() {
+        model.notice_count = notices.len()
+        model.has_error = notices[0].status.tone is .Error
+    }
+    model.put_export(state)
+    if given.agent is .Some(agent) { model.agent = agent.to_owned() }
+
+    let campaigns = state.campaigns()
+    let .Some(role) = campaigns.shown_role() else { return model }
+    let .Some(shown) = campaigns.shown() else { return model }
+    model.is_open = true
+    let slot = campaigns.shown_slot()
+    model.campaign.push(CampaignHead {
+        title: if slot is .Some(held) { campaign_name(state, held) } else { "" }, mods: if given.recorded is .Some(recorded) { mods_label(recorded.mods.len()) } else { "" }, flag: shown_flag(given, .Some(shown.recording.id))
+    })
+    if page is .Analytics {
+        model.actions = if pages.draft(pages.shown()) is .Some(draft) { PageActions.Arranging { can_reset: draft.placements != pages.catalogue().defaults(pages.shown()), is_dirty: pages.is_dirty(pages.shown()) } } else { PageActions.View }
+    }
+    model.put_country(given)
+    model.history = history_shown(shown.recording, shown.branch)
+    model.put_play(state)
+    if page is .Map { model.put_tools(given) }
+    model
+}
+/// What a map needs that has the window to itself, and nothing else. In its own window play is there only with an hour.
+fn Model.of_map(given: Given, is_popped: bool) -> Model {
+    let model = Model { page: .Map }
+    if !is_popped || given.app.sample() is .Some(_) { model.put_play(given.app) }
+    model.put_tools(given)
+    if is_popped && given.map_cut is .Some(cut) { model.cut = cut.to_owned() }
+    model
+}
+/// Play, speed and the line of time of the campaign that is shown.
+fn Model.put_play(mut model: Model, state: settings.app.App) {
+    let campaigns = state.campaigns()
+    let .Some(role) = campaigns.shown_role() else { return }
+    let .Some(shown) = campaigns.shown() else { return }
+    let playback = state.playback()
+    let sample = state.sample()
+    let scale = state.speed_scale()
+    let chosen = state.chosen_speed()
+    let hovers: Vec<str> = []
+    for n in 0..settings.play.LEVELS { hovers.push(scale.hover((n + 1).to_u8())) }
+    model.transport.push(Transport {
+        is_playing: if sample is .Some(now) { now.playing } else { false }, can_play: playback.can_play(), is_again: playback.replays_from() is .Some(_), is_on: sample is .Some(_), speed: playback.speed().label(), speed_name: state.speed_surface().speed_name()
+        level: scale.level_of(chosen), hovers, missing: scale.missing(), said: scale.spoken(chosen)
+    })
+    if playback.extent() is .Some(extent) { model.line.push(Line.of_history(role, shown.branch, extent)) }
+}
+fn mods_label(count: u64) -> str { if count == 0 { "No Mods" } else if count == 1 { "1 Mod" } else { "$count Mods" } }
+/// The part of the app and the place in it.
+fn place_names(state: settings.app.App) -> (str, str) {
+    if state.location() is .Simulator { return ("", NAVAL_SIMULATOR) }
+    if state.campaigns().shown() is .None { return ("", APP_NAME) }
+    match state.location() {
+        .Map => ("", CAMPAIGN_MAP)
+        .Simulator => ("", NAVAL_SIMULATOR)
+        .Settings(section) => (SETTINGS, section_label(section))
+        .Analytics => {
+            let pages = state.pages()
+            for page in pages.document().pages { if page.id == pages.shown() { return (ANALYTICS, pages.label(page).to_owned()) } }
+            ("", "")
+        }
+    }
+}
+fn Model.put_country(mut model: Model, given: Given) {
+    let .Some(country) = given.country else {
+        model.country.push(CountryChip { title: CHOOSE_COUNTRY, note: "", flag: .None, said: "$ABOUT_COUNTRY: $CHOOSE_COUNTRY" })
+        return
+    }
+    // While it is looked up the flag of the one before would be a wrong one.
+    let flag: Option<value.Art> = if given.is_country_pending { .None } else if country.art is .Some(art) { .Some(value.Art.of(art, country.tag)) } else { .Some(value.Art.missing(country.tag, if country.no_art.is_empty() { value.FLAG_NOT_RECORDED } else { country.no_art })) }
+    model.country.push(CountryChip { title: if country.is_gone { country.tag.clone() } else { country.title.clone() }, note: if country.is_gone { NOT_AT_THIS_DATE } else { "" }, flag, said: "$ABOUT_COUNTRY: ${country.label}" })
+}
+/// The name of the shown history; nothing when there is only one and nothing is to be said of it.
+fn history_shown(recording: settings.campaigns.Recording, branch: settings.campaigns.Branch) -> str {
+    let has_notes = branch.joins.any { join => !(join.evidence is .Confirmed) }
+    if recording.branches.len() <= 1 && !has_notes { return "" }
+    let labels = history_labels(recording.branches)
+    if recording.branch_index(record.hour.BranchId { number: branch.id }) is .Some(at) { labels[at.index].clone() } else { "" }
+}
+fn Model.put_export(mut model: Model, state: settings.app.App) {
+    if !state.export().is_behind() { return }
+    match state.export().state() {
+        .Running { progress, .. } => model.exporting.push(ExportChip { title: app.dialogs.chip_text(progress), progress: app.dialogs.fraction(progress) })
+        .Saving { .. } => model.exporting.push(ExportChip { title: EXPORTING, progress: .None })
+        _ => {}
+    }
+}
+fn Model.put_tools(mut model: Model, given: Given) {
+    let state = given.app
+    let place = state.map_place()
+    let (is_here, is_popped) = (place == .Some(.Page), place == .Some(.PopOut))
+    let map = state.map()
+    let tools = Tools { is_muted: state.settings().value().map.muted }
+    if (is_here || is_popped) && !map.is_closed() {
+        match state.popout().state() {
+            .Open { .. } => {
+                tools.has_restart = map.is_failed() && is_popped
+                tools.popout = .Some(true)
+            }
+            .Opening { .. } => tools.popout = .Some(true)
+            _ => if is_here { tools.popout = .Some(false) }
+        }
+        if map.is_ready() {
+            let camera = map.camera()
+            let way = CAMERAS.find_index { one => one.mode == camera.mode } ?? 0
+            tools.way = .Some(way.to_u8())
+            tools.has_overlays = !(camera.mode is .Map)
+            tools.overlays = camera.overlays
+            tools.has_export = true
+            tools.has_full_screen = is_here
+            if is_here && given.map_cut is .Some(cut) { model.cut = cut.to_owned() }
+            if camera.mode is .Fly && given.aircraft is .Some(chip) { model.aircraft.push(chip.to_owned()) }
+        }
+    }
+    model.list.push(.Settings)
+    if tools.has_restart { model.list.push(.Restart) }
+    if tools.popout is .Some(_) { model.list.push(.PopOut) }
+    if tools.has_full_screen { model.list.push(.FullScreen) }
+    if tools.way is .Some(_) {
+        for at in 0..CAMERAS.len() { model.list.push(.Camera(at.to_u8())) }
+        if tools.has_overlays { model.list.push(.Overlays) }
+    }
+    if tools.has_export { model.list.push(.Export) }
+    model.list.push(.Mute)
+    model.tools.push(tools)
+}
+/// Tools that belong together stand together, with a line before the next ones.
+fn group_of(tool: draw.acts.MapTool) -> u8 {
+    match tool {
+        .Settings | .Restart | .PopOut | .FullScreen => 0
+        .Camera(_) | .Overlays => 1
+        .Export | .Mute => 2
+    }
+}
+fn tool_icon(tool: draw.acts.MapTool, tools: Tools) -> draw.icons.Icon {
+    match tool {
+        .Settings => .Settings
+        .PopOut => .External
+        .FullScreen => .Expand
+        .Restart => .Refresh
+        .Camera(way) => CAMERAS[way.to_u64()].icon
+        .Overlays => .Eye
+        .Export => .Download
+        .Mute => if tools.is_muted { .VolumeOff } else { .Volume }
+    }
+}
+fn tool_word(tool: draw.acts.MapTool, tools: Tools) -> str {
+    match tool {
+        .Settings => MAP_SETTINGS
+        .PopOut => if tools.popout == .Some(true) { BRING_BACK } else { POP_OUT }
+        .FullScreen => FULL_SCREEN
+        .Restart => "Restart Map"
+        .Camera(way) => CAMERAS[way.to_u64()].label.clone()
+        .Overlays => "Overlays"
+        .Export => "Export Map"
+        .Mute => if tools.is_muted { UNMUTE } else { MUTE }
+    }
+}
+fn Tools.is_chosen(tools: Tools, tool: draw.acts.MapTool) -> bool {
+    match tool {
+        .PopOut => tools.popout == .Some(true)
+        .Camera(way) => tools.way == .Some(way)
+        .Overlays => tools.overlays
+        .Mute => tools.is_muted
+        _ => false
+    }
+}
+/// Whether a control can be used. What opens a part of a campaign can't without one; the simulator can.
+fn Model.can(model: Model, act: draw.acts.BarAct, is_on: bool) -> bool {
+    match act {
+        .Campaign | .Map | .Analytics | .AddPage | .Page(_) | .Country | .History => !model.line.is_empty()
+        .Play => !model.transport.is_empty() && model.transport[0].can_play
+        .Speed | .Steps => !model.transport.is_empty() && model.transport[0].is_on
+        .ZoomIn | .ZoomOut | .Timeline | .Date => is_on
+        _ => true
+    }
+}
+/// The words of a button of the page in the top bar.
+fn action_word(act: draw.acts.BarAct) -> str { match act { .Edit => EDIT, .ExportPage => EXPORT_PAGE, .AddWidget => ADD_WIDGET, .ResetLayout => RESET_LAYOUT, _ => "" } }

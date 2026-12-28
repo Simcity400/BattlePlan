@@ -1,0 +1,43 @@
+{
+ "about": "Every log about Germany in its first order in December 1942, the newest or largest row on top, and what stands in its rows, equal to the Rust app's.",
+ "from": [],
+ "recordings": {"campaign":"long8"},
+ "steps": [
+  {
+   "check": [
+    "logs = [\"naval-battles/default\",\"ships-sunk/default\",\"peace-deals/default\",\"market-ledger/default\",\"event-feed/default\",\"world-tension/events\",\"decisions/default\",\"event-choices/default\",\"espionage-log/default\",\"raid-log/default\",\"division-log/default\",\"land-battles/default\"]"
+   ]
+  },
+  {
+   "pages": {
+    "fixture": "$([{'view': view, 'cell': [('0', '1/3', '2/3')[at % 3], 12 * (at // 3), '1/3', 12]} for at, view in enumerate(logs)])"
+   }
+  },
+  {
+   "play": [
+    {"app":{"Load":"$(campaign)"}},
+    "settle",
+    1,
+    {"seek":60820000},
+    1,
+    {"app":{"Go":"Analytics"}},
+    2,
+    {"app":{"Header":[0,{"Pick":{"tag":"GER","slot":1}}]}},
+    3,
+    "settle",
+    1,
+    {"until-snapshot":{"at":"/dashboard/widgets/0/body","is":"picture","seconds":600}},
+    {"until-snapshot":{"at":"/dashboard/widgets/3/body","is":"picture","seconds":600}},
+    {"settled":"shown"}
+   ],
+   "size": "1920x1800",
+   "so": [
+    "it.app.playback.hour == 60820000 and [each.kind + '/' + each.view for each in it.app.page.widgets] == logs",
+    "rows = lambda n: [[part.role, part.name, part.value] for part in widget(it, n).semantics if part.role in ('Row', 'Cell', 'ListItem') and (part.name or part.value)]",
+    "shown_rows = {view: rows(n) for n, view in enumerate(logs, 1)}",
+    "[view for view in logs if len(shown_rows[view]) < 6] == []"
+   ]
+  },
+  {"kept":"logs-in-order","is":"$(shown_rows)","digest":true}
+ ]
+}

@@ -1,0 +1,90 @@
+# Days of fuel that may be added up, and those that may not: read twice, of a country without a state, or of one that nobody can tell.
+writers FuelDays
+run 1 60000000
+hour
+unread CountryFuel
+Campaign 0 start=60000000
+Countries 9 canonical_slot=3 tag="GER"
+CountryLinks 9 canonical_slot=3
+Countries 8 canonical_slot=5 tag="FRA"
+CountryLinks 8 canonical_slot=5
+Countries 7 canonical_slot=6 tag="ITA"
+CountryLinks 7 canonical_slot=6
+States 11 owner=9
+States 12 owner=8
+hour 60000001
+CountryFuel 9 ring_gain_raw=100 ring_consumed_raw=50 ring_other_raw=3 ring_received_0_raw=4 ring_received_1_raw=5 ring_received_2_raw=6
+CountryFuel 8 ring_gain_raw=10 ring_consumed_raw=5 ring_other_raw=3 ring_received_0_raw=4 ring_received_1_raw=5 ring_received_2_raw=6
+CountryFuel 7 ring_gain_raw=1 ring_consumed_raw=1 ring_other_raw=3 ring_received_0_raw=4 ring_received_1_raw=5 ring_received_2_raw=6
+hour  # the next hour shares its day with the one before
+hour
+unread CountryFuel
+States 12 owner=9
+hour
+unread CountryFuel
+States 13 owner=77
+hour
+unread CountryFuel
+States 13 gone
+CountryFuel 7 gone
+hour
+unread CountryFuel
+hour
+unread CountryFuel
+hour
+unread CountryFuel
+hour
+unread CountryFuel
+hour
+unread CountryFuel
+hour
+unread CountryFuel
+hour
+unread CountryFuel
+hour
+unread CountryFuel
+hour
+unread CountryFuel
+hour
+unread CountryFuel
+hour
+unread CountryFuel
+hour
+unread CountryFuel
+hour
+unread CountryFuel
+hour
+unread CountryFuel
+hour
+unread CountryFuel
+hour
+unread CountryFuel
+hour
+unread CountryFuel
+hour
+unread CountryFuel
+hour
+unread CountryFuel
+hour
+unread CountryFuel
+hour
+unread CountryFuel
+hour
+unread CountryFuel
+hour
+unread CountryFuel
+hour
+unread CountryFuel
+hour  # a day later: 8 had no state for some of it
+CountryFuel 9 ring_gain_raw=110 ring_consumed_raw=50 ring_other_raw=3 ring_received_0_raw=4 ring_received_1_raw=5 ring_received_2_raw=6
+CountryFuel 8 ring_gain_raw=11 ring_consumed_raw=5 ring_other_raw=3 ring_received_0_raw=4 ring_received_1_raw=5 ring_received_2_raw=6
+hour  # what the recorder itself added up counts for more
+CountryFuel 9 award_day=[fe 03 01 82 9c 9c 39 00 02 04 06 08 14 18 10 12 14 16 28 0a 0c 0e]
+CountryFuel 8 award_day=[de 03 01 b2 9c 9c 39 00 02 00 00 00 02 00 00 00 02 02 00 00 02]
+hour
+CountryFuel 9 award_day=[de 0b 01 82 9c 9c 39 00 02 00 00 00 02 00 00 00 02 02 00 00 02 04 6c 6f 73 74]
+CountryFuel 8 award_day=[de 03 01 82 9c 9c 39 01 01 87 93 03 02 00 00 00 02 00 00 00 02 02 00 00 02]
+resume
+hour
+unread CountryFuel
+States is unavailable "a test"

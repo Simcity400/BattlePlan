@@ -1,0 +1,20 @@
+namespace script.triggers
+
+priv fn cut_of(words: [(u32, str)]) -> Cut {
+    let rows = [record.tables.domains.politics.LexicalTokenRow { token: own.0, literal: std.bytes.of_str(own.1) } for own in words]
+    let held = record.derive.Held.of_rows(rows, .Complete, .None) catch { record.Invalid { .. } => record.derive.Held.without(.LexicalTokens, .Complete) }
+    let (places, columns) = held.cells_of(every_part(.LexicalTokens).columns)
+    Cut { keys: held.keys.clone(), rows: places, columns, mask: 1 }
+}
+test "words that came behind the others are put behind them, and one that is another one ends what stays" {
+    let words = Tokens.default()
+    assert words.follow(cut_of([(1, "alpha"), (2, ""), (5, "gamma")])) == .Some(0) && words.len() == 3
+    assert words.place(5) == .Some(2) && words.place(3) is .None && words.place(0) is .None && words.place(6) is .None && words.number(1) == 2
+    assert words.literal(0) == b"alpha" && words.literal(1) == b"" && words.literal(2) == b"gamma"
+    assert words.follow(cut_of([(1, "alpha"), (2, ""), (5, "gamma"), (6, "delta")])) == .Some(3) && words.literal(3) == b"delta"
+    // An hour before has fewer of them.
+    assert words.follow(cut_of([(1, "alpha"), (2, "")])) == .Some(2) && words.len() == 2 && words.place(5) is .None
+    // The same place with another word or another number: from there on everything is put in anew.
+    assert words.follow(cut_of([(1, "alpha"), (2, "beta"), (3, "c")])) == .Some(1) && words.literal(1) == b"beta" && words.literal(2) == b"c"
+    assert words.follow(cut_of([(1, "alpha"), (3, "beta")])) == .Some(1) && words == Tokens.of(words.rows()) && words.place(3) == .Some(1)
+}

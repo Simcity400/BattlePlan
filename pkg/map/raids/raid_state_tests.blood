@@ -1,0 +1,95 @@
+/// The rules of the two windows of a raid on plain numbers. Whole windows are written down by apps/parity/map-windows (`raid` and `report`).
+namespace map.raids
+
+test "how long something takes, in the game's words" {
+    assert Length.Hours(0).told() == ("DURATION_HOURS", LengthNumber.Whole(0)) && Length.Hours(23).told() == ("DURATION_HOURS", LengthNumber.Whole(23))
+    // A day that has begun counts as one.
+    assert Length.Hours(24).told() == ("DURATION_DAYS", LengthNumber.Whole(1)) && Length.Hours(25).told() == ("DURATION_DAYS", LengthNumber.Whole(2)) && Length.Days(30).told() == ("DURATION_DAYS", LengthNumber.Whole(30))
+    assert Length.Days(45).told() == ("DURATION_MONTHS", LengthNumber.Fixed(150_000)) && Length.Days(359).told() == ("DURATION_MONTHS", LengthNumber.Fixed(1_196_666))
+    // The first five days of a year are no less than one.
+    assert Length.Days(360).told() == ("DURATION_YEARS", LengthNumber.Fixed(100_000)) && Length.Days(730).told() == ("DURATION_YEARS", LengthNumber.Fixed(200_000))
+}
+
+test "the distance to the start wraps at the map edge and uses the game's scale" {
+    let geometry = content.map.province_geometry.ProvinceGeometry.default()
+    geometry.width = 100
+    geometry.centroids.insert(1, [98, 4])
+    geometry.centroids.insert(2, [1, 8])
+    // The game's fixed square root of 25 is 500002. Its scale here is 1.5 km per pixel.
+    assert kilometres_to_start(geometry, 1, 2, 150_000)? == 750_003
+    assert (try kilometres_to_start(geometry, 1, 3, 150_000)) is .Err(_)
+}
+
+test "the chances of a raid for each risk" {
+    let risks: [[i64; 2]; 3] = [[0, 0], [10_000, 10_000], [25_000, 25_000]]
+    let odds = RaidOdds.of(65_000, 0, risks)
+    assert odds.success == [65_000, 75_000, 75_000] && odds.disaster == [0, 10_000, 25_000]
+    assert odds.capped == [false, false, true]
+    assert RaidOdds.of(50_000, 0, risks).capped == [false, false, false]
+    // A chance never reaches into the risk, and what is below nothing counts as nothing before the risk adds to it.
+    assert RaidOdds.of(-20_000, 30_000, risks) == (RaidOdds { success: [0, 10_000, 25_000], disaster: [30_000, 40_000, 55_000] })
+    assert RaidOdds.of(300_000, 0, risks).success == [100_000, 90_000, 75_000]
+    assert known_of(odds.success) is .None && known_of([5, 5, 5]) == .Some(5)
+    assert level_of(0) == 0 && level_of(19_999) == 0 && level_of(20_000) == 1 && level_of(79_999) == 3 && level_of(100_000) == 4
+}
+
+test "what a raid has gathered, a part of one counted as one" { assert rounded_up(0) == 0 && rounded_up(100_000) == 1 && rounded_up(100_001) == 2 && rounded_up(99_999) == 1 }
+
+test "the names under which a picture is looked for, and the province that stands for a state" {
+    assert sprite_names("GFX_dam_icon", .Some("GER")) == ["GER_GFX_dam_icon", "GFX_dam_icon"] && sprite_names("made", .Some("GER")) == ["GFX_GER_made", "GFX_made"] && sprite_names("GFX_x", .None) == ["GFX_x"]
+    assert best_place([0, 5, 9, 9]) == 2 && best_place([0, 0]) == 0 && best_place([-3, -1]) == 0 && best_place([]) == 0
+}
+
+test "what is known of a target adds up to the sum of its sources" {
+    let rules = TargetIntelRules { lanes: [50_000; 4], network: 50_000, neighbour: 1_500_000, air: 50_000, decryption: 2_500_000, counter: 500_000, required: 0, code: script.texts.rules.CodeStrength { base: 0, upgrade: 0 } }
+    let terms = IntelTerms { lane: 2_000_000, network: 1_000_000, neighbour: true, air: 70_000, is_decrypted: false, counter: 100_000 }
+    let amounts = intel_amounts(terms, 1, rules)
+    assert amounts == [1_000_000, 500_000, 1_500_000, 1_000_000, 0, -500_000] && intel_total(terms, 1, rules) == 3_500_000
+}
+
+priv fn raid_of(phase: i32, outcome: i32) -> record.tables.domains.projects.RaidRow {
+    let row: record.tables.domains.projects.RaidRow = record.rows.Row.blank(uint.U128.ZERO)
+    row.parent_slot = 7
+    row.phase = phase
+    row.outcome = outcome
+    row
+}
+test "when the game shows no window of a raid" {
+    assert stays_away(raid_of(2, 0), 7, false) is .None && stays_away(raid_of(5, 3), 7, false) is .None && stays_away(raid_of(2, 0), 8, false) is .Some(_)
+    // A report is everybody's who hears of the raid, and there is none before the end and none of a raid that was cancelled.
+    assert stays_away(raid_of(5, 1), 8, true) is .None && stays_away(raid_of(4, 0), 7, true) is .Some(_) && stays_away(raid_of(5, 5), 7, true) is .Some(_)
+    assert outcome_sign(1) == .Some("GFX_raid_outcome_failure") && outcome_sign(5) is .None && !is_success(2) && is_success(3)
+}
+
+priv fn hit_of(subject: RaidSubject, is_over: bool) -> RaidHit { RaidHit { part: .Icon(subject), province: 9, rect: [0.0f32, 0.0f32, 1.0f32, 1.0f32], layer: 0, is_supported: true, is_over } }
+test "a click on a raid opens its window, or its report when it is over" {
+    let own = RaidSubject.Raid { id: 3, reference_type: 79, is_incoming: false }
+    let theirs = RaidSubject.Raid { id: 3, reference_type: 79, is_incoming: true }
+    let key: u64 = 3 << 32 | 79
+    assert hit_of(own, false).click(.None) == .Window(.Raid(key)) && hit_of(own, true).click(.None) == .Window(.RaidReport(key))
+    // One that is still on its way to us has a card and nothing more.
+    assert hit_of(theirs, false).click(.None) == .Nothing && hit_of(theirs, true).click(.None) == .Window(.RaidReport(key))
+    let blocked = hit_of(own, false)
+    blocked.is_supported = false
+    assert blocked.click(.None) == .Nothing
+    let icon = RaidIcon { group: 1, province: 1, frame: 3, is_enabled: true, glyph: 0, has_plus: false, subject: own }
+    assert is_over(icon) && !is_over(RaidIcon { frame: 4, subject: theirs, ..icon }) && is_over(RaidIcon { frame: 5, subject: theirs, ..icon }) && !is_over(RaidIcon { frame: 1, subject: .Offer(0), ..icon })
+}
+
+test "the flags in a text, by the tags that the game marks them with" {
+    assert tagged_parts("no flag") == [("", "no flag")] && tagged_parts("\u{12}GER German Reich\n\u{12}ENG") == [("", ""), ("GER", " German Reich\n"), ("ENG", "")]
+    // A mark at the end of a text that was cut stands for no country.
+    assert tagged_parts("a\u{12}GE") == [("", "a"), ("", "GE")]
+}
+
+test "whose hands the modifiers of a chance lie in" {
+    assert [name.clone() for name in content.raids.tooltips.STANDARD if both_change(name)] == ["air_superiority", "resistance"]
+    assert [name.clone() for name in content.raids.tooltips.STANDARD if actor_changes(name)] == ["intel", "air_superiority", "resistance"]
+}
+
+test "a side of the report says how many effects are not known" {
+    let known = ToldEffects { text: "Depots damaged\n" }
+    assert known.shown() == "Depots damaged\n"
+    assert known.then(ToldEffects { lost: 1 }).shown() == "Depots damaged\nNot known: 1 effect"
+    assert ToldEffects { lost: 2 }.shown() == "Not known: 2 effects" && ToldEffects {}.shown() == ""
+}

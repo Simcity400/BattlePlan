@@ -1,0 +1,26 @@
+{
+ "about": "What the sidebar offers for a recording that can't be opened: one of a newer version, an older one, a damaged one. A session without a window never looks for updates, so a newer version's row leads to the settings. No Rust test looks at these rows",
+ "from": [],
+ "recordings": {"campaign": "two-days"},
+ "session": "default",
+ "steps": [
+  {"copy": ["$(campaign)", "$(run)/library/good.battleplan"]},
+  {"copy": ["$(campaign)", "$(run)/library/newer.battleplan"]},
+  {"patch": "$(run)/library/newer.battleplan", "at": 8, "hex": "ffffffff"},
+  {"copy": ["$(campaign)", "$(run)/library/older.battleplan"]},
+  {"patch": "$(run)/library/older.battleplan", "at": 8, "hex": "05000000"},
+  {"copy": ["$(campaign)", "$(run)/library/torn.battleplan"]},
+  {"cut": "$(run)/library/torn.battleplan", "to": 20},
+  [["app", "settings", "--set", "folders.recordings=$(run)/library"]],
+  [["app", "show", "analytics"]],
+  [["app", "click", "newer"]],
+  [["app", "wait", "--shown", "Newer Replay Format"]],
+  [["app", "ui", "--all", "--limit", "0"], "has(it.nodes, name='View updates')", "has(it.nodes, name='2 Recordings Unreadable')"],
+  [["app", "click", "Details"]],
+  [["app", "ui", "--all", "--limit", "0"], "any('0.1.1-nightly.20261217.5470' in node.name + (node.value or '') for node in it.nodes)"],
+  [["app", "key", "Escape"]],
+  [["app", "click", "good"]],
+  [["app", "wait", "--gone", "Opening The Campaign"]],
+  [["app", "state", "--fields", "recording"], "same_path(it.recording.path, run + '/library/good.battleplan')"]
+ ]
+}

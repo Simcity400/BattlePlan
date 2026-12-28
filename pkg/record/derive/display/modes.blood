@@ -1,0 +1,208 @@
+/// What a map mode paints, worked out from what its two layers say this hour and what they had painted before.
+namespace record.derive
+
+/// How a border is filled. Two are the same only when every bit of `fill` is.
+@derive(Copy)
+pub struct Style { pub color: [u8; 4], pub pulse: bool, pub fill: f32 }
+impl std.Eq for Style { fn eq(a: Style, b: Style) -> bool { a.color == b.color && a.pulse == b.pulse && std.f32.to_bits(a.fill) == std.f32.to_bits(b.fill) } }
+
+@derive(Eq)
+pub struct StyleOf { pub key: u32, pub style: Style }
+/// One plane of the map: which region each province belongs to, and how each region is filled.
+pub struct ModeLayer {
+    /// By province; 0 for none.
+    pub region_of: Vec<u32>
+    /// By key.
+    pub styles: Vec<StyleOf>
+    pub thickness: Option<f32>
+    pub gradient: Option<u8>
+    pub channel: [f32; 2]
+}
+impl std.Eq for ModeLayer {
+    fn eq(a: ModeLayer, b: ModeLayer) -> bool {
+        a.region_of == b.region_of && a.styles == b.styles && a.gradient == b.gradient && same_bits(a.channel, b.channel) && a.thickness.is_some() == b.thickness.is_some() && std.f32.to_bits(a.thickness ?? 0.0) == std.f32.to_bits(b.thickness ?? 0.0)
+    }
+}
+priv fn same_bits(a: [f32; 2], b: [f32; 2]) -> bool { std.f32.to_bits(a[0]) == std.f32.to_bits(b[0]) && std.f32.to_bits(a[1]) == std.f32.to_bits(b[1]) }
+
+/// Where one of the two channels of the picture takes its colours from.
+@derive(Copy, Eq)
+pub enum Source { Strategic, Country, Mode, Second, Empty }
+
+@derive(Eq)
+pub struct StrategicLayer { pub region_of: Vec<u32>, pub styles: Vec<StyleOf>, pub naval_fx: bool }
+pub struct Draw {
+    pub channels: [Source; 2]
+    pub strategic: Option<StrategicLayer>
+    pub country: Option<ModeLayer>
+    pub layer: Option<ModeLayer>
+    pub second: Option<ModeLayer>
+    pub political: [f32; 2]
+}
+impl std.Eq for Draw {
+    fn eq(a: Draw, b: Draw) -> bool { a.channels == b.channels && a.strategic == b.strategic && a.country == b.country && a.layer == b.layer && a.second == b.second && same_bits(a.political, b.political) }
+}
+pub fn Draw.of(channels: [Source; 2], political: [f32; 2]) -> Draw { Draw { channels, strategic: .None, country: .None, layer: .None, second: .None, political } }
+/// The two numbers that each channel is mixed with.
+pub fn Draw.channel_constants(draw: Draw) -> [Option<[f32; 2]>; 2] { [draw.constants_of(draw.channels[0]), draw.constants_of(draw.channels[1])] }
+priv fn Draw.constants_of(draw: Draw, source: Source) -> Option<[f32; 2]> {
+    match source {
+        .Country => if draw.country is .Some(layer) { .Some(layer.channel) } else { .Some(draw.political) }
+        .Mode => if draw.layer is .Some(layer) { .Some(layer.channel) } else { .None }
+        .Second => if draw.second is .Some(layer) { .Some(layer.channel) } else { .None }
+        .Strategic | .Empty => .None
+    }
+}
+
+/// What a script colours. In this order they are painted, a later one over an earlier one.
+@derive(Copy, Eq, Ord)
+pub enum TargetId {
+    Country(u32)
+    State(u32)
+    Portion { state: u32, controller: u32 }
+}
+@derive(Eq)
+pub struct Border { pub id: TargetId, pub provinces: Vec<u32>, pub style: Option<Style> }
+/// What one layer has painted.
+@derive(Eq)
+pub struct LayerState {
+    /// By target.
+    pub borders: Vec<Border> = []
+    pub refusals: Vec<str> = []
+    pub refused: bool = false
+}
+@derive(Eq)
+pub struct ColourState { pub mode: str, pub layers: [LayerState; 2] }
+/// The provinces of a target, given only where the target takes part.
+@derive(Copy, Eq)
+pub enum ColourOp { Keep, Set(Style), Clear }
+@derive(Eq)
+pub struct TargetOp { pub id: TargetId, pub provinces: Vec<u32>, pub operation: ColourOp }
+/// What a script says for one layer, by target.
+@derive(Eq)
+pub struct LayerProgram { pub targets: Vec<TargetOp> = [], pub refusals: Vec<str> = [], pub refused: bool = false }
+@derive(Eq)
+pub enum RefreshDecision { Value(bool), Refused(str) }
+@derive(Copy, Eq)
+pub enum NativeLayer { Country, States, Diplomacy }
+pub struct ColourSettings { pub thickness: Option<f32>, pub gradient: Option<u8>, pub channel: [f32; 2], pub province_count: u64 }
+pub enum ClosedLayer {
+    Empty
+    Game { kind: NativeLayer, layer: Option<ModeLayer>, warnings: Vec<str> }
+    Colour { program: LayerProgram, settings: ColourSettings }
+}
+pub struct ScriptedProjection {
+    pub mode: str
+    pub hour: i32
+    pub update_daily: bool
+    pub forced: RefreshDecision
+    pub political: [f32; 2]
+    pub layers: [ClosedLayer; 2]
+}
+pub struct ModeFill { pub draw: Draw, pub warnings: Vec<str>, pub colour: Option<ColourState> }
+
+fn border_of(borders: [Border], id: TargetId) -> Option<view Border> {
+    let at = borders.partition_point({ border => border.id < id })
+    if at < borders.len() && borders[at].id == id { .Some(borders[at]) } else { .None }
+}
+/// Paints a layer. What a script only says to keep stays as it was as long as its provinces are the same.
+fn apply_layer(program: LayerProgram, previous: Option<view LayerState>) -> LayerState {
+    if program.refused { return LayerState { borders: [], refusals: program.refusals.clone(), refused: true } }
+    let borders: Vec<Border> = []
+    for target in program.targets {
+        let style: Option<Style> = match target.operation {
+            .Set(own) => .Some(own)
+            .Clear => .None
+            .Keep => kept_style(previous, target)
+        }
+        borders.push(Border { id: target.id, provinces: target.provinces.clone(), style })
+    }
+    LayerState { borders, refusals: program.refusals.clone(), refused: false }
+}
+priv fn kept_style(previous: Option<view LayerState>, target: TargetOp) -> Option<Style> {
+    let .Some(before) = previous else { return .None }
+    let .Some(border) = border_of(before.borders, target.id) else { return .None }
+    if border.provinces == target.provinces { border.style } else { .None }
+}
+/// The plane that shows the borders. Of two on one province the later one shows.
+fn materialize(settings: ColourSettings, borders: [Border]) -> ModeLayer {
+    let count = settings.province_count
+    for border in borders { for province in border.provinces { count = std.num.max(count, province.to_u64() + 1) } }
+    let region_of: Vec<u32> = Vec.filled(count, 0)
+    let styles: Vec<StyleOf> = []
+    for at in 0..borders.len() {
+        let .Some(style) = borders[at].style else { continue }
+        let key = at.to_u32() + 1
+        for province in borders[at].provinces { region_of[province.to_u64()] = key }
+        styles.push(StyleOf { key, style })
+    }
+    ModeLayer { region_of, styles, thickness: settings.thickness, gradient: settings.gradient, channel: settings.channel }
+}
+
+/// What a scripted map mode paints at its hour. `previous` is what was painted before, which counts only for the same mode.
+/// A mode that the game paints itself needs none of this.
+pub fn ScriptedProjection.apply(program: ScriptedProjection, previous: Option<view ColourState>) -> ModeFill {
+    let before: Option<view ColourState> = if previous is .Some(old) && old.mode == program.mode { previous } else { .None }
+    let scheduled = before.is_none() || (program.update_daily && program.hour % 24 == 0)
+    let (forced, refusal): (bool, Option<str>) = (false, .None)
+    if !scheduled { match program.forced { .Value(own) => forced = own, .Refused(why) => refusal = .Some(why.clone()) } }
+    let draw = Draw.of([Source.Empty; 2], program.political)
+    let warnings: Vec<str> = []
+    let kept: [LayerState; 2] = [LayerState {}, LayerState {}]
+    let coloured = false
+    let held: Vec<(NativeLayer, Source)> = []
+    for channel in 0..2 {
+        match program.layers[channel] {
+            .Empty => {}
+            .Game { kind, layer, warnings: notes } => {
+                if kind == .Country {
+                    for note in notes { warnings.push(note.clone()) }
+                    let source: Source = if layer.is_some() { .Country } else { .Empty }
+                    if channel == 1 && draw.channels[0] == .Country { draw.channels[0] = source }
+                    draw.country = layer.clone()
+                    draw.channels[channel] = source
+                } else if held.find_index({ old => old.0 == kind }) is .Some(at) {
+                    draw.channels[channel] = held[at].1
+                } else {
+                    for note in notes { warnings.push(note.clone()) }
+                    let source = draw.put(layer.clone())
+                    held.push((kind, source))
+                    draw.channels[channel] = source
+                }
+            }
+            .Colour { program: colours, settings } => {
+                coloured = true
+                let state = LayerState {}
+                if refusal is .Some(why) {
+                    state = LayerState { borders: [], refusals: [why.clone()], refused: true }
+                } else if scheduled || forced {
+                    state = if before is .Some(old) { apply_layer(colours, .Some(old.layers[channel])) } else { apply_layer(colours, .None) }
+                } else if before is .Some(old) { state = old.layers[channel].clone() }
+                for why in state.refusals { warnings.push(why.clone()) }
+                let layer: Option<ModeLayer> = if state.refused { .None } else { .Some(materialize(settings, state.borders)) }
+                kept[channel] = state
+                draw.channels[channel] = draw.put(move layer)
+            }
+        }
+    }
+    let colour: Option<ColourState> = if coloured { .Some(ColourState { mode: program.mode.clone(), layers: kept }) } else { .None }
+    ModeFill { draw, warnings, colour }
+}
+/// Puts a plane into the first place that is free, and says from where the channel takes it.
+priv fn Draw.put(mut draw: Draw, move layer: Option<ModeLayer>) -> Source {
+    let is_there = layer.is_some()
+    if draw.layer.is_none() {
+        draw.layer = move layer
+        return if is_there { .Mode } else { .Empty }
+    }
+    draw.second = move layer
+    if is_there { .Second } else { .Empty }
+}
+
+/// How a strategic region is painted, in one number for the shader.
+@derive(Copy, Eq)
+pub struct Attributes { pub control: u8, pub contested: u8, pub gradient: Option<u8> }
+pub fn Attributes.packed(own: Attributes) -> u32 {
+    let gradient: u32 = if own.gradient is .Some(value) { (1u32 << 24) | (value.to_u32() << 16) } else { 0 }
+    own.control.to_u32() | (own.contested.to_u32() << 8) | gradient
+}

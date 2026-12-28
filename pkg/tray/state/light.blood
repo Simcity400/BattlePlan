@@ -1,0 +1,109 @@
+/// The sign of a recorder, drawn into pixels: a ring with a dot, red while it records, an arc while it saves, and a badge at the lower right for
+/// a question or an error. It is laid out on 16 by 16 units, whatever its size.
+namespace tray.state
+
+priv const RED: [u8; 3] = [0xe5, 0x48, 0x4d]
+priv const AMBER: [u8; 3] = [0xf2, 0xa5, 0x16]
+priv const DARK: [u8; 3] = [0x1b, 0x1b, 0x1b]
+priv const WHITE: [u8; 3] = [0xff, 0xff, 0xff]
+/// Middle and radius of the badge, and of the hole around it.
+priv const BADGE: f64 = 12.0
+priv const BADGE_RADIUS: f64 = 4.1
+priv const KNOCKOUT: f64 = 5.4
+priv const MIDDLE: f64 = 8.0
+priv const RING: f64 = 6.4
+priv const RING_HALF: f64 = 0.75
+priv const DOT: f64 = 2.6
+/// Samples of a pixel, across and down.
+priv const SAMPLES: u64 = 6
+
+/// Whether a point is no farther than `radius` from a middle that lies `dx` and `dy` away. The root is asked only at the very edge, where the
+/// last digit counts.
+priv fn is_within(dx: f64, dy: f64, radius: f64) -> bool needs { sys.maths.C64 } {
+    let beyond = dx * dx + dy * dy - radius * radius
+    if beyond.abs() > 1e-6 { return beyond < 0.0 }
+    sys.maths.C64.hypot(dx, dy) <= radius
+}
+priv fn is_on_ring(x: f64, y: f64) -> bool needs { sys.maths.C64 } {
+    let (dx, dy) = (x - MIDDLE, y - MIDDLE)
+    let inner = RING - RING_HALF
+    let beyond = dx * dx + dy * dy - inner * inner
+    let is_outside = if beyond.abs() > 1e-6 { beyond > 0.0 } else { sys.maths.C64.hypot(dx, dy) >= inner }
+    is_outside && is_within(dx, dy, RING + RING_HALF)
+}
+/// The quarter of the ring from the top to the right.
+priv fn is_on_arc(x: f64, y: f64) -> bool needs { sys.maths.C64 } { is_on_ring(x, y) && sys.maths.to_degrees_f64(sys.maths.C64.atan2(x - MIDDLE, MIDDLE - y)).rem_euclid(360.0) <= 90.0 }
+/// Whether a point lies in a line with round ends.
+priv fn is_in_line(x: f64, y: f64, from: (f64, f64), to: (f64, f64), width: f64) -> bool needs { sys.maths.C64 } {
+    let (dx, dy) = (to.0 - from.0, to.1 - from.1)
+    let along = (((x - from.0) * dx + (y - from.1) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0)
+    is_within(x - (from.0 + along * dx), y - (from.1 + along * dy), width / 2.0)
+}
+
+/// What a sample shows. Without cover it shows nothing.
+@derive(Copy)
+priv struct Dab { ink: [u8; 3], cover: f64 }
+priv const NOTHING: Dab = Dab { ink: [0, 0, 0], cover: 0.0 }
+
+priv fn Light.badge(light: Light) -> Option<[u8; 3]> {
+    match light {
+        .Attention | .RecordingAttention => .Some(AMBER)
+        .Error => .Some(RED)
+        _ => .None
+    }
+}
+/// The sign on the badge: "!" for a question, a cross for an error, or a bar where a cross would be too small.
+priv fn Light.badge_mark(light: Light, side: u32, x: f64, y: f64) -> Option<[u8; 3]> needs { sys.maths.C64 } {
+    if light is .Error {
+        let is_marked = if side <= 16 { is_in_line(x, y, (10.4, 12.0), (13.6, 12.0), 1.3) } else { is_in_line(x, y, (10.65, 10.65), (13.35, 13.35), 1.15) || is_in_line(x, y, (13.35, 10.65), (10.65, 13.35), 1.15) }
+        return if is_marked { .Some(WHITE) } else { .None }
+    }
+    if is_in_line(x, y, (12.0, 10.25), (12.0, 12.05), 1.1) || is_within(x - 12.0, y - 13.8, 0.62) { .Some(DARK) } else { .None }
+}
+priv fn Light.ground(light: Light, ink: [u8; 3], x: f64, y: f64) -> Dab needs { sys.maths.C64 } {
+    let (dx, dy) = (x - MIDDLE, y - MIDDLE)
+    if light is .Saving {
+        if is_on_arc(x, y) || is_within(dx, dy, DOT) { return Dab { ink, cover: 1.0 } }
+        return if is_on_ring(x, y) { Dab { ink, cover: 0.3 } } else { NOTHING }
+    }
+    if light is .Recording | .RecordingAttention { if is_within(dx, dy, RING - RING_HALF) { return Dab { ink: RED, cover: 1.0 } } } else if is_within(dx, dy, DOT) { return Dab { ink, cover: 1.0 } }
+    if is_on_ring(x, y) { Dab { ink, cover: 1.0 } } else { NOTHING }
+}
+priv fn Light.sample(light: Light, side: u32, ink: [u8; 3], x: f64, y: f64) -> Dab needs { sys.maths.C64 } {
+    let .Some(badge) = light.badge() else { return light.ground(ink, x, y) }
+    let (dx, dy) = (x - BADGE, y - BADGE)
+    if is_within(dx, dy, BADGE_RADIUS) { return Dab { ink: light.badge_mark(side, x, y) ?? badge, cover: 1.0 } }
+    if is_within(dx, dy, KNOCKOUT) { NOTHING } else { light.ground(ink, x, y) }
+}
+
+/// The sign as red, green, blue and opacity, `side` pixels wide and high. `is_dark`: dark lines, for a light ground. Drawn from 36 samples a
+/// pixel: 32 x 32 about 0.3 ms, so whoever shows it keeps it for each light, side and ground.
+pub fn Light.pixels(light: Light, side: u32, is_dark: bool) -> Vec<u8> needs { sys.maths.C64 } {
+    let ink = if is_dark { DARK } else { WHITE }
+    let scale = 16.0 / side.to_f64()
+    let wide = side.to_u64()
+    let samples = SAMPLES.to_f64()
+    let pixels: Vec<u8> = Vec.with_capacity(wide * wide * 4)
+    for row in 0..wide {
+        for column in 0..wide {
+            let sum: [f64; 4] = [0.0; 4]
+            for down in 0..SAMPLES {
+                for across in 0..SAMPLES {
+                    let x = (column.to_f64() + (across.to_f64() + 0.5) / samples) * scale
+                    let y = (row.to_f64() + (down.to_f64() + 0.5) / samples) * scale
+                    let dab = light.sample(side, ink, x, y)
+                    if dab.cover == 0.0 { continue }
+                    for channel in 0..3u64 { sum[channel] += dab.ink[channel].to_f64() * dab.cover }
+                    sum[3] += dab.cover
+                }
+            }
+            if sum[3] <= 0.0 {
+                for _ in 0..4u64 { pixels.push(0) }
+                continue
+            }
+            for channel in 0..3u64 { pixels.push((sum[channel] / sum[3]).to_u8()) }
+            pixels.push((255.0 * sum[3] / (samples * samples)).to_u8())
+        }
+    }
+    pixels
+}

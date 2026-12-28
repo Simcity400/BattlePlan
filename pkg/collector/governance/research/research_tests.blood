@@ -1,0 +1,98 @@
+namespace collector.governance.research
+
+priv const AT: collector.projection.At = collector.projection.At { game: 0x1000, world: 1, hour: 10, look: 1, is_forced: false }
+priv fn technology(country: u32, index: i32, progress: i64) -> engine.research.TechnologyRow {
+    engine.research.TechnologyRow { country, technology_handle: 0x8000_0000 + index.to_u32(), database_index: index, applied_bonus_count: 0, classifier: 1, level: 0, researched: 0, progress_raw: progress, ahead_reduction_years_raw: 0 }
+}
+/// Country 5 has three technologies, the second in a slot with its progress at 0x9000. Country 7 has one, and none in a slot.
+priv fn first_hour() -> TechnologiesFound {
+    TechnologiesFound {
+        countries: [
+            ReadTechnologies { country: 5, first: 0, last: 3, why: .None, running: .Some(Running { identity: [1, 2, 3, 4], rows: [1], places: [0x9000] }) }
+            ReadTechnologies { country: 7, first: 3, last: 4, why: .None, running: .None }
+        ]
+        rows: [technology(5, 1, 0), technology(5, 2, 30), technology(5, 3, 0), technology(7, 1, 0)], admissions: [], withheld: collector.memory.Withheld.nothing()
+    }
+}
+
+test "at a country's turn only what runs on is told, and a country that is gone loses its rows" {
+    let own = Technologies.new()
+    let stretch = collector.projection.Stretch.from_hour(1, 10)
+    own.begin([engine.memory.Country { pointer: 0x100, canonical_slot: 1, id: 5 }, engine.memory.Country { pointer: 0x200, canonical_slot: 2, id: 7 }])
+    own.selection = collector.workers.owners.Selection.staggered(10, true)
+    own.found.push(first_hour())
+    let (told, definitions) = own.tell(stretch, AT)
+    let .Whole(all) = told else { return assert false }
+    assert all.len() == 4 && all[1].progress_raw == 30
+    // No country has named one.
+    assert definitions is .NotRead
+    assert own.drift.has(5) && !own.drift.has(7)
+
+    own.begin([engine.memory.Country { pointer: 0x100, canonical_slot: 1, id: 5 }])
+    own.selection = collector.workers.owners.Selection.staggered(11, false)
+    let bytes: [u8; 8] = [0; 8]
+    std.bytes.store_u64_le_slice(mut bytes, 0, 31)
+    let is_read = provide { engine.memory.Memory.Recorded(engine.memory.Image.at(0x9000, bytes[..].to_vec())) } { own.drift.read(5, [1, 2, 3, 4]) { mut row, _place, number => row.progress_raw = number }? }
+    assert is_read
+    own.carried.push(5)
+    let (later, _) = own.tell(stretch, collector.projection.At { hour: 11, ..AT })
+    let .Changed { rows, gone, .. } = later else { return assert false }
+    assert rows.len() == 1 && rows[0].database_index == 2 && rows[0].progress_raw == 31
+    assert gone == [record.rows.Row.key(technology_row(technology(7, 1, 0)))]
+}
+
+test "a country that can't be read costs its table the hour, and then everybody is read" {
+    let own = Technologies.new()
+    let stretch = collector.projection.Stretch.from_hour(1, 10)
+    let found = first_hour()
+    found.countries[1].why = .Some("torn")
+    own.selection = collector.workers.owners.Selection.staggered(10, true)
+    own.found.push(move found)
+    let (told, definitions) = own.tell(stretch, AT)
+    assert told == .Unavailable("torn") && definitions == .Unavailable("technology definition source census incomplete")
+    assert own.is_lost
+}
+
+priv fn input(country: u32, slot: u32, progress: i64) -> engine.research.ResearchInputsRow {
+    engine.research.ResearchInputsRow {
+        technology_pointer: 0x100, template_pointer: 0x200, status_pointer: 0x300, template_year: 1936, template_index: 4, template_max_level: 1
+        slot: engine.research.ResearchSlotRow { country, index: slot, technology_handle: 9, database_index: 4, technology_present: 1, research_speed_raw: 0, banked_days_raw: 5, applied_days_raw: 0 }
+        token: [97], classifier: 0, level: 0, progress_raw: progress, cost_raw: 1, cost_scale_raw: 1, cost_debug: 0, ahead_reduction_raw: 0, speed_bonus_raw: 0, bonus_count: 0
+    }
+}
+test "the three tables of research stand and fall together" {
+    let own = Costs.new()
+    let stretch = collector.projection.Stretch.from_hour(1, 10)
+    own.selection = collector.workers.owners.Selection.staggered(10, true)
+    own.found.push(CostsFound {
+        countries: [ReadCosts { country: 5, ends: [2, 0, 0], whys: [.None, .None, .None], running: .Some(Running { identity: [1, 2, 3, 4], rows: [1, 0], places: [0x9000, 0, 0x9010, 0x9020] }) }]
+        inputs: [input(5, 0, 1), input(5, 1, 2)], bonuses: [], modifiers: [], withheld: collector.memory.Withheld.nothing()
+    })
+    let told = own.tell(stretch, AT)
+    let .Whole(inputs) = told.inputs else { return assert false }
+    assert inputs.len() == 2 && inputs[1].token == [97u8] && inputs[1].database_index == .Value(4) && told.bonuses == .Whole([])
+    // The rows that run on stand in the order of the slots.
+    assert [row.index for row in own.drift.rows(5)] == [1u32, 0]
+
+    own.whys = [.None, .Some("torn"), .None]
+    own.selection = collector.workers.owners.Selection.staggered(11, false)
+    let later = own.tell(stretch, collector.projection.At { hour: 11, ..AT })
+    assert later.inputs == .Same { on: 10 } && later.bonuses == .Unavailable("torn") && own.is_lost
+}
+
+test "the kinds of modifiers have the numbers of the recording" {
+    let all: Vec<engine.research.ResearchModifiersKind> = [
+        .Technology, .CountrySpeed, .CategorySpeed, .DesignTeam, .Experience, .Sharing, .License, .Scientist, .Year, .AheadFactor, .MinimumSpeed, .CountrySource, .IdeaSource, .ScriptSource, .ScientistSource, .SharingMultiplier
+        .SharingMaximum, .ModifierMetadata, .ScientistCategory, .SharingMember, .SharingPredecessor, .SharingFilter, .SharingCategory, .SharingDoctrine, .SharingMissingMember, .GrantCounter, .SpeedGrant, .CostGrant, .GrantUses
+        .GrantTechnology, .GrantCategory, .SharingRoster
+    ]
+    for i in 0..all.len() { assert number_of(all[i]).to_u64() == i }
+    assert all.len() == 32
+}
+
+test "countries are dealt round, so that each part gets some that research much" {
+    let all: Vec<engine.memory.Country> = [engine.memory.Country { pointer: 0x100, canonical_slot: slot, id: slot } for slot in 1u32..8]
+    let jobs = dealt(0x1000, all, 3, true, false)
+    assert [country.id for country in jobs[0].countries] == [1u32, 4, 7] && [country.id for country in jobs[2].countries] == [3u32, 6]
+    assert jobs[1].has_roster && !jobs[1].has_grants
+}

@@ -1,0 +1,39 @@
+{
+ "about": "Switch day and night off and back on with Export Map open, with the map in the window and with the map popped out. Compare only the image inside the dialog at the same camera and hour. A picture and not a film, for at a film's speed the game shows no night.",
+ "from": [],
+ "recordings": {"campaign": "fixture8"},
+ "stack": "campaign",
+ "drawn": true,
+ "session": "preview",
+ "steps": [
+  {"fresh": "profile"},
+  {"settings": "$(changed(defaults.settings, 'folders.game', game))"},
+  {"folder": "$(run)/player"},
+  {"write": "$(run)/player/dlc_load.json", "json": {"enabled_mods": [], "disabled_dlcs": []}},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(run + '/player'))"}},
+  [["session", "start", "preview", "--size", "1500x1500", "--scale", "1.1111112", "--from-profile", "--data", "$(run)/profile"]],
+  [["app", "open", "$(campaign)", "--hour", "60759821", "--camera", "2900,1500,600", "--timeout", "60"]],
+  [["app", "show", "map", "--timeout", "60"]],
+  [["app", "settings", "--set", "map.dayNight=on", "--timeout", "60"]],
+  {"for": "place", "in": ["Main", "PopOut"], "do": [
+    {"for": "popped", "in": [1], "when": "$(place == 'PopOut')", "do": [
+      [["app", "key", "Escape", "--timeout", "60"]],
+      [["app", "click", "Pop Out Map", "--timeout", "60"]],
+      [["app", "state", "--debug"], "read_json(it.path).map.place == 'PopOut'"]]},
+    [["app", "click", "Export Map", "--timeout", "60"]],
+    [["app", "click", "Picture", "--timeout", "60"]],
+    {"check": ["images = []"]},
+    {"for": "stage", "in": ["first", "off", "on"], "do": [
+      {"for": "change", "in": [1], "when": "$(stage != 'first')", "do": [
+        [["app", "settings", "--set", "map.dayNight=$(stage)", "--match", "map.dayNight", "--timeout", "60"], "one(it.settings, name='map.dayNight')['value'] == stage"]]},
+      [["app", "wait", "--pictured", "--timeout", "60"]],
+      {"until": ["app", "state", "--debug"], "between": ["app", "wait", "--seconds", "0.2"],
+       "so": [
+        "seen = read_json(it.path)",
+        "seen.exportPreview.state == 'shown' and seen.exportPreview.shownHour == 60759821",
+        "area = box(seen, 'Preview', 'Image')"]},
+      [["app", "shot"], "images = [*images, picture(it.path).part(area, 2)]", "path = it.path"],
+      {"copy": ["$(path)", "$(run)/$(place)-$(stage).png"]}]},
+    {"check": ["apart(images[0], images[1]) > 0", "apart(images[2], images[1]) > 0", "apart(images[0], images[2]) == 0"]}]}
+ ]
+}

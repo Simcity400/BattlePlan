@@ -1,0 +1,144 @@
+/// The job of the world: what K14 has read, and the armies' orders, which K8 has walked.
+namespace collector.capture.extended
+
+struct WorldWork { world: collector.capture.sampling.World, orders: collector.production.orders.Orders }
+struct WorldSaid {
+    definitions: collector.projection.Told<record.tables.domains.politics.ModifierDefinitionRow>
+    doctrines: collector.world.doctrines.Tables
+    events: collector.projection.Told<record.tables.domains.events.MapEventsRow>
+    factories: collector.world.factories.Tables
+    ledgers: collector.world.ledgers.Tables
+    battles: collector.world.map.CombatTables
+    forces: collector.world.map.ForceTables
+    players: collector.world.map.PlayerTables
+    icons: collector.projection.Told<record.tables.domains.presentation.ArmyIconInputRow>
+    army_orders: collector.projection.Told<record.tables.domains.land.ArmyOrderRow>
+    places: collector.world.places.Tables
+    states: collector.world.states.Tables
+    theatres: collector.world.theatres.Tables
+    visibility: collector.world.visibility.Tables
+    wars: collector.projection.Told<record.tables.domains.world.WarRelationRow>
+    weather: collector.world.weather.Tables
+}
+
+fn WorldWork.tell(mut work: WorldWork, hour: Common, mut took: Took) -> WorldSaid needs { collector.core.Afterwards } {
+    took.telling(.World) { mut times => tell_world(mut work.world, work.orders, hour, mut times) }
+}
+priv fn tell_world(mut world: collector.capture.sampling.World, orders: collector.production.orders.Orders, hour: Common, mut times: collector.timing.TableTimes) -> WorldSaid needs { collector.core.Afterwards } {
+    WorldSaid {
+        definitions: world.definitions.tell(hour.stretch, mut times)
+        doctrines: world.doctrines.tell(hour.stretch, mut times)
+        events: world.events.tell(hour.stretch, hour.at, hour.events, hour.standing.map_events, mut times)
+        factories: world.factories.tell(hour.stretch, mut times)
+        ledgers: world.ledgers.tell(hour.stretch, hour.at, hour.events, hour.standing.ledgers, mut times)
+        battles: world.combats.tell(hour.stretch, mut times)
+        forces: world.forces.tell(hour.stretch, mut times)
+        players: world.players.tell(hour.stretch, mut times)
+        icons: world.icons.tell(hour.stretch, mut times)
+        army_orders: world.army_orders.tell(hour.stretch, hour.at, orders.outcome(), orders.rows(), orders.geometry(), mut times)
+        places: world.places.tell(hour.stretch, mut times)
+        states: world.states.tell(hour.stretch, mut times)
+        theatres: world.theatres.tell(hour.stretch, mut times)
+        visibility: world.visibility.tell(hour.stretch, mut times)
+        wars: world.wars.tell(hour.stretch, mut times)
+        weather: world.weather.tell(hour.stretch, mut times)
+    }
+}
+
+fn hand_world(move said: WorldSaid, mut hour: collector.spool.Hour) {
+    let WorldSaid { definitions, doctrines, events, factories, ledgers, battles, forces, players, icons, army_orders, places, states, theatres, visibility, wars, weather } = move said
+    hour.tell(.ModifierDefinitions, move definitions, { move rows => .ModifierDefinitions(rows) })
+    hour.tell(.MapEvents, move events, { move rows => .MapEvents(rows) })
+    hour.tell(.ArmyIconInputs, move icons, { move rows => .ArmyIconInputs(rows) })
+    hour.tell(.ArmyOrders, move army_orders, { move rows => .ArmyOrders(rows) })
+    hour.tell(.WarRelations, move wars, { move rows => .WarRelations(rows) })
+    hand_doctrines(move doctrines, mut hour)
+    hand_factories(move factories, mut hour)
+    hand_ledgers(move ledgers, mut hour)
+    hand_battles(move battles, mut hour)
+    hand_forces(move forces, mut hour)
+    hand_players(move players, mut hour)
+    hand_places(move places, mut hour)
+    hand_states(move states, mut hour)
+    hand_faction_theatres(move theatres, mut hour)
+    hand_visibility(move visibility, mut hour)
+    hand_weather(move weather, mut hour)
+}
+priv fn hand_doctrines(move told: collector.world.doctrines.Tables, mut hour: collector.spool.Hour) {
+    let collector.world.doctrines.Tables { tactics, countries, folders, tracks, leaders, costs, grants, equipment } = move told
+    hour.tell(.CountryTacticUnlocks, move tactics, { move rows => .CountryTacticUnlocks(rows) })
+    hour.tell(.DoctrineCountries, move countries, { move rows => .DoctrineCountries(rows) })
+    hour.tell(.DoctrineFolders, move folders, { move rows => .DoctrineFolders(rows) })
+    hour.tell(.DoctrineTracks, move tracks, { move rows => .DoctrineTracks(rows) })
+    hour.tell(.DoctrineLeaderMastery, move leaders, { move rows => .DoctrineLeaderMastery(rows) })
+    hour.tell(.DoctrineCostReductions, move costs, { move rows => .DoctrineCostReductions(rows) })
+    hour.tell(.DoctrineMasteryGrants, move grants, { move rows => .DoctrineMasteryGrants(rows) })
+    hour.tell(.DoctrineEquipmentBonuses, move equipment, { move rows => .DoctrineEquipmentBonuses(rows) })
+}
+priv fn hand_factories(move told: collector.world.factories.Tables, mut hour: collector.spool.Hour) {
+    let collector.world.factories.Tables { factories, building_inputs, logistics, availability } = move told
+    hour.tell(.CountryFactories, move factories, { move rows => .CountryFactories(rows) })
+    hour.tell(.StateBuildingInputs, move building_inputs, { move rows => .StateBuildingInputs(rows) })
+    hour.tell(.LogisticsEquipment, move logistics, { move rows => .LogisticsEquipment(rows) })
+    hour.tell(.EquipmentAvailability, move availability, { move rows => .EquipmentAvailability(rows) })
+}
+priv fn hand_ledgers(move told: collector.world.ledgers.Tables, mut hour: collector.spool.Hour) {
+    let collector.world.ledgers.Tables { air_losses, roster, bombing, strikes, engagements } = move told
+    hour.tell(.AirLossEvents, move air_losses, { move rows => .AirLossEvents(rows) })
+    hour.tell(.AirDailyRoster, move roster, { move rows => .AirDailyRoster(rows) })
+    hour.tell(.BuildingBombingDamage, move bombing, { move rows => .BuildingBombingDamage(rows) })
+    hour.tell(.NuclearStrikes, move strikes, { move rows => .NuclearStrikes(rows) })
+    hour.tell(.CombatEngagementRefreshes, move engagements, { move rows => .CombatEngagementRefreshes(rows) })
+}
+priv fn hand_battles(move told: collector.world.map.CombatTables, mut hour: collector.spool.Hour) {
+    let collector.world.map.CombatTables { land, naval, participants } = move told
+    hour.tell(.LandCombats, move land, { move rows => .LandCombats(rows) })
+    hour.tell(.NavalCombats, move naval, { move rows => .NavalCombats(rows) })
+    hour.tell(.NavalCombatParticipants, move participants, { move rows => .NavalCombatParticipants(rows) })
+}
+priv fn hand_forces(move told: collector.world.map.ForceTables, mut hour: collector.spool.Hour) {
+    let collector.world.map.ForceTables { fleets, task_forces, ships } = move told
+    hour.tell(.Fleets, move fleets, { move rows => .Fleets(rows) })
+    hour.tell(.TaskForces, move task_forces, { move rows => .TaskForces(rows) })
+    hour.tell(.Ships, move ships, { move rows => .Ships(rows) })
+}
+priv fn hand_players(move told: collector.world.map.PlayerTables, mut hour: collector.spool.Hour) {
+    let collector.world.map.PlayerTables { players, controllers } = move told
+    hour.tell(.Players, move players, { move rows => .Players(rows) })
+    hour.tell(.HumanControllers, move controllers, { move rows => .HumanControllers(rows) })
+}
+priv fn hand_places(move told: collector.world.places.Tables, mut hour: collector.spool.Hour) {
+    let collector.world.places.Tables { bases, harbours, facilities, event_targets, battle_sounds } = move told
+    hour.tell(.NavalBases, move bases, { move rows => .NavalBases(rows) })
+    hour.tell(.FloatingHarborDeployments, move harbours, { move rows => .FloatingHarborDeployments(rows) })
+    hour.tell(.FacilityMapFlags, move facilities, { move rows => .FacilityMapFlags(rows) })
+    hour.tell(.GlobalSavedEventTargets, move event_targets, { move rows => .GlobalSavedEventTargets(rows) })
+    hour.tell(.BattleSounds, move battle_sounds, { move rows => .BattleSounds(rows) })
+}
+priv fn hand_states(move told: collector.world.states.Tables, mut hour: collector.spool.Hour) {
+    let collector.world.states.Tables { states, flags, resistance } = move told
+    hour.tell(.States, move states, { move rows => .States(rows) })
+    hour.tell(.StateFlags, move flags, { move rows => .StateFlags(rows) })
+    hour.tell(.StateResistance, move resistance, { move rows => .StateResistance(rows) })
+}
+priv fn hand_faction_theatres(move told: collector.world.theatres.Tables, mut hour: collector.spool.Hour) {
+    let collector.world.theatres.Tables { theatres, advisers } = move told
+    hour.tell(.FactionTheatres, move theatres, { move rows => .FactionTheatres(rows) })
+    hour.tell(.FactionAdvisors, move advisers, { move rows => .FactionAdvisors(rows) })
+}
+priv fn hand_visibility(move told: collector.world.visibility.Tables, mut hour: collector.spool.Hour) {
+    let collector.world.visibility.Tables { features, countries, states, links, wars, naval_access, local_player, land_units } = move told
+    hour.tell(.SimulationFeatures, move features, { move rows => .SimulationFeatures(rows) })
+    hour.tell(.CountryVisibility, move countries, { move rows => .CountryVisibility(rows) })
+    hour.tell(.StateVisibility, move states, { move rows => .StateVisibility(rows) })
+    hour.tell(.RelationLinks, move links, { move rows => .RelationLinks(rows) })
+    hour.tell(.CountryWars, move wars, { move rows => .CountryWars(rows) })
+    hour.tell(.NavalRegionAccess, move naval_access, { move rows => .NavalRegionAccess(rows) })
+    hour.tell(.LocalPlayer, move local_player, { move rows => .LocalPlayer(rows) })
+    hour.tell(.LandUnitOrder, move land_units, { move rows => .LandUnitOrder(rows) })
+}
+priv fn hand_weather(move told: collector.world.weather.Tables, mut hour: collector.spool.Hour) {
+    let collector.world.weather.Tables { regions, provinces } = move told
+    hour.tell(.WeatherRegions, move regions, { move rows => .WeatherRegions(rows) })
+    hour.tell(.WeatherProvinces, move provinces, { move rows => .WeatherProvinces(rows) })
+}

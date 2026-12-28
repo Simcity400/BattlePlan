@@ -1,0 +1,422 @@
+/// The settings of an export beside its preview: what is in the frame, the hours and the speed, how large and how good the file is, and what is written on the picture. For the widget that is
+/// chosen in the preview its own settings stand there.
+namespace app.dialogs
+
+const IN_FRAME: str = "In This Export"
+const TIME: str = "Time"
+const FROM: str = "From"
+const TO: str = "To"
+const DATE: str = "Date"
+const SPEED: str = "Speed"
+const DAYS_A_SECOND: str = "days/s"
+const HOURS_A_SECOND: str = "hours/s"
+const LENGTH: str = "Length"
+const REPEAT: str = "Repeat"
+const JUMP_TIP: str = "The camera returns to its first framing; the date jumps back"
+const BACK_AND_FORTH_TIP: str = "Plays forward, then back to the start"
+const QUALITY: str = "Quality"
+const RESOLUTION: str = "Resolution"
+const CUSTOM: str = "Custom"
+const FRAME_SIZE: str = "Frame Size"
+const FORMAT: str = "Format"
+const FRAME_RATE: str = "Frame Rate"
+const SIZE_LIMIT: str = "File Size Limit"
+const NO_LIMIT: str = "None"
+const AUTO: str = "Auto"
+const TEXT_SIZE: str = "All Text Size"
+const HEADER_PATH: str = "Drill-Down Path"
+const SKIP_GAPS: str = "Skip Recording Gaps"
+const GAP_NOTICE: str = "Gap Notice Length"
+const FOLLOW_PINNED: str = "Play Pinned Widgets"
+const PINNED: str = "Some widgets are pinned to one date. On, they follow the video instead."
+const SEAMS: [settings.export.Seam; 2] = [.StartEqualsEnd, .PingPong]
+const LOOP_FORMATS: [settings.export.LoopFormat; 2] = [.Gif, .Webp]
+const QUALITIES: [settings.export.Quality; 3] = [.Standard, .High, .Max]
+
+/// The row of a widget in the list of what is in the frame.
+fn content_key(id: settings.pages.PlacementId) -> draw.marks.Key { export_key("content").child(id.number) }
+
+fn ExportHeld.settings(mut e: ExportHeld, mut m: app.menus.Menu, fm: Form) needs { draw.text.Measure } {
+    if e.is_narrow {
+        e.outputs(mut m, fm.job, true)
+        e.shapes(mut m, fm.job, true)
+    }
+    e.small_text_note(mut m, fm)
+    e.contents(mut m, fm)
+    if fm.job.config.output.is_moving() { e.time(mut m, fm) } else { e.moment(mut m, fm) }
+    e.quality(mut m, fm)
+    e.on_screen(mut m, fm)
+}
+
+/// The box of a row that leads further, or that stands for a framing.
+fn row_box(m: app.menus.Menu) -> ui.flex.Style { ui.flex.Style { min_height: .Px(m.kit.c.export_row_min_height), padding: row_pad(m), ..ui.flex.row(m.kit.c.menu_row_gap) } }
+priv fn ExportHeld.contents(mut e: ExportHeld, mut m: app.menus.Menu, fm: Form) needs { draw.text.Measure } {
+    let c = m.kit.c.clone()
+    let ids: Vec<settings.pages.PlacementId> = if e.laid[0].map.is_some() { [settings.export.MAP_TILE] } else { [] }
+    for own in e.laid[0].widgets { ids.push(own.0) }
+    // Many of them are folded away until they are asked for.
+    let folds = ids.len() > c.export_list_open_count.to_u64()
+    group(mut m, .Some(IN_FRAME)) { mut m =>
+        if folds { e.fold_row(mut m, ids.len()) }
+        if !folds || e.is_unfolded {
+            for at in 0..ids.len() {
+                if at > 0 || folds { hair(mut m, true) }
+                e.content_row(mut m, fm, ids[at])
+            }
+        }
+    }
+}
+priv fn ExportHeld.fold_row(mut e: ExportHeld, mut m: app.menus.Menu, count: u64) needs { draw.text.Measure } {
+    e.acts.on(m.disclosure(export_key("fold"), value.format.counted(count.to_i64(), "Widget", "Widgets"), e.is_unfolded, .Form, { mut m => {} }), .Fold)
+}
+priv fn ExportHeld.content_row(mut e: ExportHeld, mut m: app.menus.Menu, fm: Form, id: settings.pages.PlacementId) needs { draw.text.Measure } {
+    let c = m.kit.c.clone()
+    let title = tile_title(fm, id)
+    let (icon, is_edited): (draw.icons.Icon, bool) = if fm.job.framed.board.tile(id) is .Some(tile) { (fm.shelf.icon(fm.app.pages().catalogue(), tile.placement.view), tile.is_edited()) } else { (.Map, false) }
+    let label = draw.controls.row_size(c, m.kit.density).label
+    let row = m.menu_row(content_key(id), app.menus.RowState { said: ui.spoken.button("$title Settings", .Open) }, row_box(m)) { mut m =>
+        m.icon(icon, m.kit.menu.icon, c.overlay_quiet_ink)
+        m.boxed(app.menus.grow(ui.flex.row(c.menu_item_gap))) { mut m =>
+            m.label(title, label, c.overlay_ink)
+            if is_edited { m.edited_dot() }
+        }
+        m.icon(.ChevronRight, c.chevron_icon_size, c.overlay_quiet_ink)
+    }
+    e.acts.on(row, .Tell(.Select(.Some(id))))
+}
+
+// The hours.
+
+/// The hour of a picture.
+priv fn ExportHeld.moment(mut e: ExportHeld, mut m: app.menus.Menu, fm: Form) needs { draw.text.Measure } {
+    let key = range_key().child("at")
+    let width: Option<f32> = .Some(m.kit.c.export_date_width)
+    group(mut m, .Some(TIME), { mut m => row(mut m, key, DATE, { mut m => e.acts.on(m.date(key, DATE, value.date.format_date_time(fm.job.config.at.floor().to_i32()), width, e.is_dating), .Dates(.From)) }) })
+}
+/// A button that is only words, as far to the left as what stands above it.
+priv fn ExportHeld.link(mut e: ExportHeld, mut m: app.menus.Menu, key: draw.marks.Key, label: str, move deed: Deed) needs { draw.text.Measure } {
+    let pad: ui.flex.Length = .Px(-draw.controls.button_size(m.kit.c, m.kit.density, .Small).pad_x)
+    m.boxed(ui.flex.Style { margin: ui.flex.Edges { left: pad, right: pad, top: .Px(0.0f32), bottom: .Px(0.0f32) }, ..ui.flex.row(0.0) }, { mut m => let _ = m.link(key, label) })
+    e.acts.on(key, deed)
+}
+/// The first or the last hour of a film.
+priv fn ExportHeld.end_row(mut e: ExportHeld, mut m: app.menus.Menu, config: settings.export.ExportConfig, is_end: bool) needs { draw.text.Measure } {
+    let name = if is_end { TO } else { FROM }
+    let key = range_key().child(name)
+    let width = m.kit.c.export_date_width
+    row(mut m, key, name, { mut m => e.acts.on(m.date(key, name, value.date.format_date_time(if is_end { config.to } else { config.from }), .Some(width), e.is_dating), .Dates(if is_end { .To } else { .From })) })
+    hair(mut m, true)
+}
+priv fn ExportHeld.seam_row(mut e: ExportHeld, mut m: app.menus.Menu, config: settings.export.ExportConfig) needs { draw.text.Measure } {
+    hair(mut m, true)
+    let key = export_key("seam")
+    let segments = app.menus.Segments { name: REPEAT, labels: [seam.label() for seam in SEAMS], chosen: SEAMS.find_index({ seam => seam == config.seam }), tips: [JUMP_TIP, BACK_AND_FORTH_TIP] }
+    row(mut m, key, REPEAT, { mut m => e.acts.on(m.segments(key, segments), .Seam) })
+}
+priv fn ExportHeld.time(mut e: ExportHeld, mut m: app.menus.Menu, fm: Form) needs { draw.text.Measure } {
+    let c = m.kit.c.clone()
+    let (job, config) = (fm.job, fm.job.config)
+    group(mut m, .Some(TIME)) { mut m =>
+        for is_end in [false, true] { e.end_row(mut m, config, is_end) }
+        e.speed(mut m, fm)
+        if config.output is .Loop(_) { e.seam_row(mut m, config) }
+        hair(mut m, true)
+        m.boxed(ui.flex.Style { padding: row_pad(m), ..ui.flex.column(c.menu_item_gap) }) { mut m =>
+            m.wrapped(fm.recorded(), .Label, c.overlay_quiet_ink)
+            let apart = draw.controls.button_size(c, m.kit.density, .Small).pad_x + c.menu_item_gap
+            m.boxed(ui.flex.Style { wraps: true, gap_y: apart + apart, ..ui.flex.row(apart + apart) }) { mut m =>
+                if config.from != job.extent.first || config.to != job.extent.last { e.link(mut m, export_key("whole history"), "Whole History", .Edit(settings.export.ExportConfig { from: job.extent.first, to: job.extent.last, ..config })) }
+                // Which hour that is, is asked when it is pressed: another one builds nothing here.
+                let hour = job.preview_hour()
+                if hour > config.from && hour < config.to {
+                    e.link(mut m, export_key("from now"), "Start At This Date", .EndHere(false))
+                    e.link(mut m, export_key("to now"), "End At This Date", .EndHere(true))
+                }
+            }
+        }
+    }
+}
+/// `2 years 3 months · 5 days missing in 2 gaps`
+priv fn Form.recorded(fm: Form) -> str {
+    let span = settings.export.span_text(fm.job.config.to.to_i64() - fm.job.config.from.to_i64())
+    let length = fm.film.length ?? return span
+    if length.gaps == 0 { return "$span · no gaps" }
+    "$span · ${settings.export.span_text(std.num.min(length.missing_hours, std.i64.MAX.to_u64()).to_i64())} missing in ${value.format.counted(length.gaps.to_i64(), "gap", "gaps")}"
+}
+/// A speed as a figure and its unit.
+fn speed_text(hours_per_second: f64) -> (str, str) {
+    if hours_per_second >= settings.export.HOURS_A_DAY { (trimmed(hours_per_second / settings.export.HOURS_A_DAY), DAYS_A_SECOND.clone()) } else { (trimmed(hours_per_second), HOURS_A_SECOND.clone()) }
+}
+priv fn ExportHeld.speed(mut e: ExportHeld, mut m: app.menus.Menu, fm: Form) needs { draw.text.Measure } {
+    let c = m.kit.c.clone()
+    let config = fm.job.config
+    let even: Option<f64> = if fm.film.length is .Some(own) { own.even_speed } else { .None }
+    let length: str = if fm.film.length is .Some(own) { settings.export.clock(own.seconds) } else { NO_FIGURE.clone() }
+    row(mut m, export_key("duration"), LENGTH, { mut m => e.number(mut m, export_key("duration"), LENGTH, length, c.export_number_width, .None, .Length) })
+    hair(mut m, true)
+    let (shown, unit) = speed_text(config.hours_per_second)
+    row(mut m, export_key("speed"), SPEED, { mut m => e.number(mut m, export_key("speed"), SPEED, shown, c.export_date_width, .Some(unit.clone()), .Speed) })
+    if even is .Some(speed) && speed != config.hours_per_second {
+        let (figure, of) = speed_text(speed)
+        m.boxed(ui.flex.Style { padding: row_pad(m), justify: .End, ..ui.flex.row(0.0) }, { mut m => e.link(mut m, export_key("snap"), "Round To $figure $of", .Edit(settings.export.ExportConfig { hours_per_second: speed, ..config })) })
+    }
+}
+
+// The file.
+
+priv fn ExportHeld.size_row(mut e: ExportHeld, mut m: app.menus.Menu, fm: Form) needs { draw.text.Measure } {
+    let fits = fm.weighed()
+    row(mut m, export_key("size"), RESOLUTION, { mut m => e.size_choice(mut m, fm, fits) })
+}
+priv fn ExportHeld.sides_row(mut e: ExportHeld, mut m: app.menus.Menu, config: settings.export.ExportConfig, c: draw.style.ChromeStyle) needs { draw.text.Measure } {
+    hair(mut m, true)
+    row(mut m, export_key("frame size"), FRAME_SIZE) { mut m =>
+        e.number(mut m, export_key("width"), "Width", "${config.width}", c.export_number_width, .None, .Side(true))
+        m.text("×", .Body, c.overlay_quiet_ink)
+        e.number(mut m, export_key("height"), "Height", "${config.height}", c.export_number_width, .None, .Side(false))
+    }
+}
+/// The row that only a loop has.
+priv fn ExportHeld.format_row(mut e: ExportHeld, mut m: app.menus.Menu, config: settings.export.ExportConfig) needs { draw.text.Measure } {
+    let .Loop(format) = config.output else { return }
+    let chosen = LOOP_FORMATS.find_index({ own => own == format })
+    hair(mut m, true)
+    let key = export_key("loop format")
+    let segments = app.menus.Segments { name: FORMAT, labels: [own.label() for own in LOOP_FORMATS], chosen }
+    row(mut m, key, FORMAT, { mut m => e.acts.on(m.segments(key, segments), .LoopFormat) })
+}
+priv fn ExportHeld.quality(mut e: ExportHeld, mut m: app.menus.Menu, fm: Form) needs { draw.text.Measure } {
+    let c = m.kit.c.clone()
+    let config = fm.job.config
+    group(mut m, .Some(QUALITY)) { mut m =>
+        e.size_row(mut m, fm)
+        if config.shape is .View && !(config.size_limit.is_some() && config.auto_size) { e.sides_row(mut m, config, c) }
+        e.format_row(mut m, config)
+        e.film_rows(mut m, fm)
+    }
+}
+/// The rows that only a film has.
+priv fn ExportHeld.film_rows(mut e: ExportHeld, mut m: app.menus.Menu, fm: Form) needs { draw.text.Measure } {
+    if !fm.job.config.output.is_moving() { return }
+    e.rate_row(mut m, fm)
+    e.quality_row(mut m, fm)
+    hair(mut m, true)
+    e.size_limit(mut m, fm, fm.weighed())
+}
+priv fn ExportHeld.rate_row(mut e: ExportHeld, mut m: app.menus.Menu, fm: Form) needs { draw.text.Measure } {
+    hair(mut m, true)
+    row(mut m, export_key("rate"), FRAME_RATE, { mut m => e.frame_rate(mut m, fm) })
+}
+priv fn ExportHeld.quality_row(mut e: ExportHeld, mut m: app.menus.Menu, fm: Form) needs { draw.text.Measure } {
+    hair(mut m, true)
+    let key = export_key("quality")
+    let sub: Option<str> = if fm.film.encoder is .Some(why) { .Some(why.to_owned()) } else { .None }
+    let segments = app.menus.Segments { name: QUALITY, labels: ["Standard", "High", "Maximum"], chosen: QUALITIES.find_index({ own => own == fm.job.config.quality }) }
+    m.setting_row(key.child("row"), app.menus.Row { label: QUALITY, sub, height: .Form }, { mut m => e.acts.on(m.segments(key, segments), .Quality) })
+}
+/// The sizes that this shape is offered in. For a shape of its own that is the size of the view, if anybody knows it.
+priv fn Form.sizes(fm: Form) -> Vec<(str, [u32; 2])> {
+    let config = fm.job.config
+    if config.shape is .View {
+        let seen = fm.job.framed.viewport ?? return []
+        let size = settings.export.within(seen, [settings.export.LONG_SIDE, settings.export.SHORT_SIDE])
+        return [("Match The View · ${size_text(size)}", size)]
+    }
+    if config.output is .Loop(_) { return [(size_text(size), size) for size in config.shape.loop_sizes()] }
+    [(if own.0 == size_text(own.1) { own.0.clone() } else { "${own.0} · ${size_text(own.1)}" }, own.1) for own in config.shape.sizes()]
+}
+/// The export in the size at this place of the list, whose first one is `Auto` while the file has a limit.
+fn Form.with_size(fm: Form, at: u64) -> settings.export.ExportConfig {
+    let config = fm.job.config
+    let first: u64 = if config.size_limit.is_some() { 1 } else { 0 }
+    if at < first { return settings.export.ExportConfig { auto_size: true, ..config } }
+    let sizes = fm.sizes()
+    if at - first >= sizes.len() { return config }
+    let size = sizes[at - first].1
+    settings.export.ExportConfig { width: size[0], height: size[1], auto_size: false, ..config }
+}
+priv fn ExportHeld.size_choice(mut e: ExportHeld, mut m: app.menus.Menu, fm: Form, fits: Weighed) needs { draw.text.Measure } {
+    let config = fm.job.config
+    let is_limited = config.size_limit.is_some()
+    let sizes = fm.sizes()
+    let own = [config.width, config.height]
+    let names: Vec<str> = if is_limited { [AUTO.clone()] } else { [] }
+    for size in sizes { names.push(size.0.clone()) }
+    let place = sizes.find_index({ size => size.1 == own })
+    let is_auto = is_limited && config.auto_size
+    let shown: str = if is_auto { if fits is .Fits(estimate) { "$AUTO · ${size_text(estimate.size)}" } else { AUTO.clone() } } else if place is .Some(at) { sizes[at].0.clone() } else { "$CUSTOM · ${size_text(own)}" }
+    let chosen: Option<u64> = if is_auto { .Some(0) } else if place is .Some(at) { .Some(at + (if is_limited { 1u64 } else { 0u64 })) } else { .None }
+    e.acts.on(m.select(export_key("size"), app.menus.Select { label: RESOLUTION, names, chosen, width: m.kit.c.settings_select_width, shown: .Some(shown) }), .Size)
+}
+priv fn ExportHeld.frame_rate(mut e: ExportHeld, mut m: app.menus.Menu, fm: Form) needs { draw.text.Measure } {
+    let config = fm.job.config
+    if config.output is .Loop(_) {
+        let segments = app.menus.Segments { name: FRAME_RATE, labels: ["$own" for own in settings.export.LOOP_FPS], chosen: settings.export.LOOP_FPS.find_index({ own => own == config.loop_fps }) }
+        e.acts.on(m.segments(export_key("loop rate"), segments), .LoopRate)
+        return
+    }
+    let is_limited = config.size_limit.is_some()
+    let labels: Vec<str> = if is_limited { [AUTO.clone()] } else { [] }
+    for own in settings.export.Fps.ALL { labels.push("${own.per_second()}") }
+    let place = settings.export.Fps.ALL.find_index({ own => own == config.fps }) ?? 0
+    let chosen: u64 = if !is_limited { place } else if config.auto_fps { 0 } else { place + 1 }
+    e.acts.on(m.segments(export_key("rate"), app.menus.Segments { name: FRAME_RATE, labels, chosen: .Some(chosen) }), .Rate)
+}
+
+/// Whether the export fits into its limit. `Unknown`: it has none, or what it needs is still being measured.
+enum Weighed { Unknown, Estimating, Refused(str), Fits(Estimate) }
+fn Form.weighed(fm: Form) -> Weighed {
+    let config = fm.job.config
+    if config.size_limit.is_none() { return .Unknown }
+    let length = fm.film.length ?? return .Unknown
+    if fm.film.no_need is .Some(why) { return .Refused(why.to_owned()) }
+    let need = fm.film.need ?? return .Unknown
+    if estimate(config, length.seconds, length.frames, need) is .Some(fits) { .Fits(fits) } else { .Estimating }
+}
+/// Why the export does not fit, or why nobody can tell.
+fn Form.held_reason(fm: Form) -> Option<str> {
+    match fm.weighed() {
+        .Fits(fits) => if fits.is_too_long { .Some(fits.too_long_reason()) } else { .None }
+        .Refused(why) => .Some(why)
+        _ => .None
+    }
+}
+priv fn ExportHeld.size_limit(mut e: ExportHeld, mut m: app.menus.Menu, fm: Form, fits: Weighed) needs { draw.text.Measure } {
+    e.limit_row(mut m, if fm.job.config.size_limit is .Some(limit) { settings.export.megabytes_label(limit) } else { NO_LIMIT.clone() })
+    if fm.job.config.size_limit.is_none() { return }
+    fits_row(mut m, fits)
+    if fits is .Fits(own) && own.wants_help() && fm.film.need is .Some(need) { e.help_row(mut m, fm.job.config, own, need) }
+}
+priv fn ExportHeld.limit_row(mut e: ExportHeld, mut m: app.menus.Menu, text: str) needs { draw.text.Measure } {
+    row(mut m, export_key("limit"), SIZE_LIMIT, { mut m => e.chip(mut m, .Limit, text, SIZE_LIMIT, e.view.open_menu == .Some(.Limit), .None) })
+}
+/// How good it looks below the limit.
+priv fn fits_row(mut m: app.menus.Menu, fits: Weighed) needs { draw.text.Measure } {
+    let c = m.kit.c.clone()
+    hair(mut m, true)
+    let key = export_key("estimate")
+    row(mut m, key, "Fits As") { mut m =>
+        match fits {
+            .Unknown => m.text(ESTIMATING, .Label, c.shell_faint_ink)
+            .Estimating => no_estimate(mut m, key, ESTIMATING)
+            .Refused(why) => no_estimate(mut m, key, why)
+            .Fits(own) => {
+                let ink = if own.is_too_long { c.negative_ink } else { match own.level { .Good => c.positive_ink, .Fair => c.warning_ink, .Low => c.negative_ink } }
+                let hit = app.menus.Hit { said: ui.spoken.words(.Label, own.label()), sense: ui.route.Sense.HOVER, tip: .Some(app.menus.Tip { text: own.hover() }) }
+                let _ = m.hit(key, hit, ui.flex.row(0.0), { mut m => m.crossfade(key.child("text"), own.label(), .LabelStrong, ink) })
+            }
+        }
+    }
+}
+/// What would make it look good: a shorter film, or a faster one.
+priv fn ExportHeld.help_row(mut e: ExportHeld, mut m: app.menus.Menu, config: settings.export.ExportConfig, own: Estimate, need: Need) needs { draw.text.Measure } {
+    let c = m.kit.c.clone()
+    m.boxed(ui.flex.Style { padding: row_pad(m), justify: .End, ..ui.flex.row(c.menu_item_gap) }) { mut m =>
+        if own.shortened(config, need) is .Some(shorter) {
+            e.link(mut m, export_key("shorten"), "Shorten", .Edit(shorter))
+            m.tip(export_key("shorten"), app.menus.Tip { text: shorten_tip(shorter) })
+        }
+        if own.faster(config, need) is .Some(speed) {
+            e.link(mut m, export_key("faster"), "Play Faster", .Edit(settings.export.ExportConfig { hours_per_second: speed, speed_kept: true, ..config }))
+            m.tip(export_key("faster"), app.menus.Tip { text: faster_tip(speed, (config.to.to_i64() - config.from.to_i64()).to_f64() / speed) })
+        }
+    }
+}
+priv fn no_estimate(mut m: app.menus.Menu, key: draw.marks.Key, why: str) needs { draw.text.Measure } {
+    let hit = app.menus.Hit { said: ui.spoken.words(.Label, NO_FIGURE), sense: ui.route.Sense.HOVER, tip: .Some(app.menus.Tip { text: why.clone() }) }
+    let _ = m.hit(key, hit, ui.flex.row(0.0), { mut m => m.text(NO_FIGURE, .Label, m.kit.c.negative_ink) })
+}
+
+/// What the foot says of the export: `MP4 Video · 1:00 · 1920 × 1080 · About 48 MB`.
+fn Form.summary(fm: Form) -> str {
+    let config = fm.job.config
+    let size = size_text(fm.job.size())
+    if config.output is .Picture { return "PNG Picture · $size" }
+    let length = fm.film.length ?? return size
+    let lasts = settings.export.clock(length.seconds)
+    if config.output is .Loop(format) { return "${format.label()} Loop · $lasts · $size" }
+    let bytes = app.film.uncapped_bytes(config.quality, fm.job.size(), config.fps.per_second(), length.seconds, audio_bps(config))
+    if config.size_limit is .Some(limit) { bytes = bytes.min(limit * app.film.MB * app.film.HEADROOM) }
+    "MP4 Video · $lasts · $size · About ${settings.export.megabytes_estimate(bytes / app.film.MB)}"
+}
+
+// What is written on the picture.
+
+/// The sizes of its texts that the map can follow.
+fn Form.text_sizes(fm: Form) -> Vec<settings.export.InterfaceScale> {
+    let all: Vec<settings.export.InterfaceScale> = [.Auto]
+    for step in settings.export.INTERFACE_STEPS { all.push(.Percent(step)) }
+    [own for own in all if settings.export.interface_held(fm.job.size(), own, fm.job.shows_map()).is_none()]
+}
+priv fn ExportHeld.toggle(mut e: ExportHeld, mut m: app.menus.Menu, name: str, label: str, is_on: bool, next: settings.export.ExportConfig) needs { draw.text.Measure } {
+    hair(mut m, true)
+    let key = export_key(name)
+    row(mut m, key, label, { mut m => e.acts.on(m.switch(key, draw.controls.Toggle.from_bool(is_on), label, .Open), .Edit(next)) })
+}
+priv fn ExportHeld.on_screen(mut e: ExportHeld, mut m: app.menus.Menu, fm: Form) needs { draw.text.Measure } {
+    let c = m.kit.c.clone()
+    let config = fm.job.config
+    let board: view settings.export.Board = fm.job.framed.board
+    let drawn = fm.job.drawn()
+    let has_pinned = drawn.any({ at => board.tiles[at].placement.time is .Pin(_) })
+    let sizes = fm.text_sizes()
+    let key = export_key("interface")
+    let select = app.menus.Select { label: TEXT_SIZE, names: [own.label() for own in sizes], chosen: sizes.find_index({ own => own == config.interface }), width: c.export_number_width }
+    group(mut m, .Some("On Screen")) { mut m =>
+        row(mut m, key, TEXT_SIZE, { mut m => e.acts.on(m.select(key, select), .TextSize) })
+        e.toggle(mut m, "date stamp", DATE, config.date_stamp, settings.export.ExportConfig { date_stamp: !config.date_stamp, ..config })
+        if !drawn.is_empty() {
+            let h = config.header
+            e.toggle(mut m, "header title", "Widget Titles", h.title, settings.export.ExportConfig { header: settings.export.Header { title: !h.title, ..h }, ..config })
+            e.toggle(mut m, "header country", "Widget Countries", h.country, settings.export.ExportConfig { header: settings.export.Header { country: !h.country, ..h }, ..config })
+            e.toggle(mut m, "header total", "Widget Totals", h.total, settings.export.ExportConfig { header: settings.export.Header { total: !h.total, ..h }, ..config })
+            if fm.job.framed.drill.is_some() { e.toggle(mut m, "header path", HEADER_PATH, h.path, settings.export.ExportConfig { header: settings.export.Header { path: !h.path, ..h }, ..config }) }
+        }
+        if config.output.is_moving() && has_pinned {
+            e.toggle(mut m, "follow", FOLLOW_PINNED, config.follow_pinned, settings.export.ExportConfig { follow_pinned: !config.follow_pinned, ..config })
+            m.describe(export_key("follow"), PINNED)
+            m.tip(export_key("follow"), app.menus.Tip { text: PINNED, with_keys: true })
+        }
+        let gaps: u64 = if fm.film.length is .Some(own) { own.gaps } else { 0 }
+        if config.output.is_moving() && gaps > 0 {
+            e.toggle(mut m, "skip gaps", SKIP_GAPS, config.skip_gaps, settings.export.ExportConfig { skip_gaps: !config.skip_gaps, ..config })
+            if config.skip_gaps {
+                hair(mut m, true)
+                row(mut m, export_key("cut card"), GAP_NOTICE, { mut m => e.number(mut m, export_key("cut card"), GAP_NOTICE, trimmed(config.cut_card_seconds), c.export_number_width, .Some("s"), .Notice) })
+            }
+        }
+    }
+}
+
+// The settings of one widget, or of the map: a head that leads back, the settings, and what can be done with the changes.
+
+fn ExportHeld.back_row(mut e: ExportHeld, mut m: app.menus.Menu, title: (mut ExportHeld, mut app.menus.Menu) -> ()) needs { draw.text.Measure } {
+    m.boxed(ui.flex.row(m.kit.c.menu_item_gap)) { mut m =>
+        e.acts.on(m.icon_button(export_key("tile back"), app.menus.IconButton { icon: .ChevronLeft, label: "Back To Export Settings" }), .Tell(.Select(.None)))
+        title(mut e, mut m)
+    }
+}
+fn ExportHeld.widget_settings(mut e: ExportHeld, mut m: app.menus.Menu, fm: Form, id: settings.pages.PlacementId) needs { draw.text.Measure } {
+    let c = m.kit.c.clone()
+    let tile = fm.job.framed.board.tile(id) ?? return
+    e.back_row(mut m) { mut e, mut m =>
+        let saved: str = if tile.placement.title is .Some(own) { own.clone() } else { "" }
+        let placeholder = fm.app.pages().catalogue().built_in_title(tile.placement)
+        e.acts.on(m.field(title_key(id), app.menus.Field { name: "Title", saved, placeholder, is_title: true }), .Title(id))
+        e.acts.on(m.icon_button(export_key("remove tile"), app.menus.IconButton { icon: .Trash, label: "Remove From Export", is_danger: true }), .Tell(.Board(fm.job.framed.board.without(fm.job.size(), id))))
+    }
+    let pad = m.kit.menu.pad_y
+    group(mut m, .None, { mut m => m.boxed(ui.flex.Style { padding: ui.flex.sides(0.0, pad), ..ui.flex.column(0.0) }, { mut m => e.tile.rows(mut m, fm) }) })
+    m.boxed(ui.flex.Style { padding: row_pad(m), ..ui.flex.column(c.popover_gap) }) { mut m =>
+        m.wrapped("Changes Here Stay In This Export", .Label, c.overlay_quiet_ink)
+        if tile.is_edited() {
+            m.boxed(ui.flex.row(c.button_gap)) { mut m =>
+                e.acts.on(m.button(export_key("tile reset"), app.menus.Button { label: "Undo Changes", icon: .Some(.Undo) }), .Tell(.Board(fm.job.framed.board.changed(id, tile.opened))))
+                // Only the page that is shown can take it.
+                let is_here = if tile.from is .Some(own) { own.0 == fm.app.pages().shown() } else { false }
+                if is_here { e.acts.on(m.button(export_key("tile save"), app.menus.Button { label: "Save To Page" }), .ToPage(id)) }
+            }
+        }
+    }
+}
+fn title_key(id: settings.pages.PlacementId) -> draw.marks.Key { export_key("tile title").child(id.number) }

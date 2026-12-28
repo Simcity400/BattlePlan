@@ -1,0 +1,42 @@
+/// The kept pictures of this folder, and what its parts do when an hour is over or nothing stands any more. `collector.capture.sampling` has the parts in `Economy` and calls these three; whoever adds a part adds it here.
+namespace collector.economy
+
+/// Shows every kept picture of the folder, in the same order each time. One that is left out here is refused at its first `piece`.
+pub fn each_picture(mut economy: collector.capture.sampling.Economy, visit: (mut collector.raw.Picture) -> ()) {
+    economy.plans.each_picture(visit)
+    economy.resources.each_picture(visit)
+    economy.wars.each_picture(visit)
+}
+
+/// The hour was handed over.
+pub fn settle_group(mut economy: collector.capture.sampling.Economy, is_full: bool) needs { collector.memory.Keeping } {
+    economy.buildings.settled()
+    economy.construction.settled()
+    economy.names.settled()
+    economy.plans.settled()
+    economy.resources.settled()
+    economy.stability.settled()
+    economy.supply.settled()
+    economy.tension.settled()
+    if !is_full { return }
+    economy.experience.settled()
+    economy.fuel.settled()
+    economy.peace.settled()
+    economy.wars.settled()
+}
+
+/// Nothing that was kept stands.
+pub fn forget_group(mut economy: collector.capture.sampling.Economy) {
+    economy.buildings.forget()
+    economy.construction.forget()
+    economy.experience.forget()
+    economy.fuel.forget()
+    economy.peace.forget()
+    economy.names.forget()
+    economy.plans.forget()
+    economy.resources.forget()
+    economy.stability.forget()
+    economy.supply.forget()
+    economy.tension.forget()
+    economy.wars.forget()
+}

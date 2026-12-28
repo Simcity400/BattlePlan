@@ -1,0 +1,15 @@
+/// The game's own fixed-point maths: whole numbers of 1/100,000. The game lets them wrap, so every
+/// function here says so.
+namespace game.number
+
+pub const SCALE: i64 = 100_000
+
+/// Why the game would have stopped on these numbers.
+@derive(Copy)
+pub struct Trapped {}
+
+@overflow(wrap)
+pub fn fraction(numerator: i64, denominator: i64) -> i64 fails { Trapped } {
+    if denominator == 0 || numerator.to_u64() + 0x7fff_ffff_ffff_fffe > 0xffff_ffff_ffff_fffc { return 0xffff_ffff }
+    (numerator * SCALE).checked_div(denominator) catch { std.Overflow {} => fail Trapped {}, std.DivByZero {} => fail Trapped {} }
+}

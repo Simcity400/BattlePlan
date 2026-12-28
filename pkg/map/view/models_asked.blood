@@ -1,0 +1,197 @@
+/// Models of units, ships and planes that an hour shows for the first time, and pictures of buildings and trains (part_pictures.blood). A view holds only those that it has met, and reads others beside its
+/// pictures:
+///
+/// ```blood
+/// if view_.asks() is .Some(asked) {
+///     let read = asked.read(load, given)                   // on another thread
+///     let _ = read.send(mut hand)                          // there as well, with a second hand on the card (`Card.again`)
+///     view_.receive(given, move read, mut card, mut notes)?       // between two pictures
+/// }
+/// ```
+///
+/// The other thread runs in `map.world.beside`, for no `fork` is lent a card. It gets `asked` through a channel and sends `read` back through another one.
+///
+/// A single picture and a film do this until nothing is asked for, and draw then. On the screen a figure without its model is left out until it is there,
+/// as in the Rust app. A view asks for nothing that its hour does not show: all planes of the game together take 400 MB of the card. Whoever asked waits for the
+/// answer before he asks again.
+namespace map.view
+
+/// A plain value: it borrows nothing of the view.
+pub struct ModelsAsked {
+    flights: Vec<map.aircraft.FlightAsk>
+    /// Units with ships, and planes.
+    figures: Vec<map.units.EntityId>
+    planes: Vec<map.units.EntityId>
+    /// Planes of which the report only wants to know what is wrong with them.
+    judged: Vec<map.units.EntityId>
+    /// Houses, buildings, bridges and trains that lack their pictures.
+    pictures: Vec<PicturesAsked>
+    /// Where they are read into: what goes on where the view's own models end. Nothing else can be joined with those, and only while nobody else has added to them.
+    figure_shard: map.units.Shard
+    plane_shard: map.units.Shard
+    quality: map.ground.Quality
+    /// Whether the view needs to know which hills hide what from a free camera.
+    wants_sight: bool
+}
+
+pub linear struct ModelsRead {
+    flights: Option<map.aircraft.FlightRead> = .None
+    /// One each, or none.
+    figures: Vec<map.units.Fetched>
+    planes: Vec<map.units.Fetched>
+    judged: Vec<map.units.Judged>
+    pictures: Vec<PicturesRead>
+    /// What could not be read at all, so that nobody asks for it again.
+    given_up: Vec<map.units.EntityId>
+    notes: Vec<str>
+    effects: Vec<map.models.KnownEffects>
+    /// One, or none when nobody asked.
+    sight: Vec<map.gui.sprites.TerrainSight>
+    /// One, or none once they were sent.
+    uploads: Vec<map.base.Uploads>
+}
+
+/// Which models the view lacks for what it was last asked to show. None: the picture is whole, which takes two looks. Until the answer has come or was dropped
+/// nobody may ask again.
+pub fn View.asks(view_: View) -> Option<ModelsAsked> {
+    let lacking: view [Vec<map.units.EntityId>; 2] = view_.figures.lacking
+    let pictures = view_.figures.unpainted(view_.passes.lines)
+    let judged = view_.figures.unjudged.clone()
+    let wants_sight = view_.camera.is_free() && view_.terrain.is_empty()
+    let flights: [map.aircraft.FlightAsk] = view_.figures.flights.pending
+    if lacking[0].is_empty() && lacking[1].is_empty() {
+        if view_.figures.is_opened() && !wants_sight && pictures.is_empty() && judged.is_empty() && flights.is_empty() { return .None }
+        // No model has to be read, for flight paths and terrain sight neither. Without anything else the answer only lets the view open more of what has come.
+        let nothing = map.units.Stock.new()
+        return .Some(ModelsAsked { flights: flights.to_vec(), figures: [], planes: [], judged, pictures, figure_shard: nothing.shard(), plane_shard: nothing.shard(), quality: view_.passes.quality, wants_sight })
+    }
+    .Some(ModelsAsked { flights: flights.to_vec(), figures: lacking[0].clone(), planes: lacking[1].clone(), judged, pictures, figure_shard: view_.figures.unit_stock.shard(), plane_shard: view_.figures.plane_stock.shard(), quality: view_.passes.quality, wants_sight })
+}
+
+/// Reads them, brings them to the card and makes their pipelines, several side by side: 5 to 50 ms for each. What cannot be read is told when the view receives it,
+/// and is not asked for again.
+pub fn ModelsAsked.read(move asked: ModelsAsked, load: map.world.LoadGiven, given: MapGiven) -> ModelsRead needs { map.world.Loading, std.tasks.Tasks } {
+    let ModelsAsked { figures, planes, judged, pictures, figure_shard, plane_shard, quality, wants_sight, flights } = move asked
+    let read = ModelsRead { figures: [], planes: [], judged: [], pictures: [], given_up: [], notes: [], effects: [], sight: [], uploads: Vec.new_linear<map.base.Uploads>() }
+    if wants_sight { read.sight.push(map.gui.sprites.TerrainSight.new(load.basis.heights())) }
+    if !flights.is_empty() && !given.world.parts.aircraft.is_empty() {
+        read.flights = .Some(map.aircraft.measure_flights(flights, given.world.parts.aircraft[0], load.basis.heights()))
+    }
+    let uploads = map.base.Uploads.new(load.card)
+    read.fetch_all(load, given, figures, planes, move figure_shard, move plane_shard, quality, mut uploads)
+    // These need nothing of the units' part, which may come later than theirs.
+    for own in pictures {
+        match move (try own.read(load, given.world, mut uploads)) {
+            .Ok(.Some(made)) => read.pictures.push(made)
+            .Ok(.None) => {}
+            .Err(fault) => {
+                read.notes.push("Unit models: ${fault.why}")
+                // Nobody asks for them again: the models that show them say what is missing.
+                read.pictures.push(PicturesRead { kind: own.kind, models: own.models.clone(), art: map.models.Art {} })
+            }
+        }
+    }
+    if !judged.is_empty() && !given.world.parts.figures.is_empty() { read.judged.push(map.units.judge(load, given.world.parts.figures[0], judged)) }
+    read.uploads.push_linear(move uploads)
+    read
+}
+
+/// Sends pictures and vertices to the card, from the thread that has read them: hundreds of small pieces, which would hold up a picture. `hand` is that thread's
+/// own. Whoever has none leaves it to `View.receive`. A failure comes back with `View.receive` as one of the card.
+pub fn ModelsRead.send(mut read: ModelsRead, mut hand: wgpu.Card) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    while true {
+        let uploads = read.uploads.pop_linear() catch { std.NotFound {} => return }
+        uploads.send(mut hand)?
+    }
+}
+
+priv fn ModelsRead.fetch_all(mut read: ModelsRead, load: map.world.LoadGiven, given: MapGiven, figures: Vec<map.units.EntityId>, planes: Vec<map.units.EntityId>, move figure_shard: map.units.Shard, move plane_shard: map.units.Shard, quality: map.ground.Quality, mut uploads: map.base.Uploads) needs { map.world.Loading, std.tasks.Tasks } {
+    if given.world.parts.figures.is_empty() || given.world.parts.relief.is_empty() { return }
+    let opening = map.ground.Opening { card: load.card, passes: given.passes, shaders: load.shaders, basis: load.basis, quality }
+    if read.fetch(load, given, opening, figures, move figure_shard, .Units, mut uploads) is .Some(own) { read.figures.push(move own) }
+    if read.fetch(load, given, opening, planes, move plane_shard, .Aircraft, mut uploads) is .Some(own) { read.planes.push(move own) }
+}
+
+priv fn ModelsRead.fetch(mut read: ModelsRead, load: map.world.LoadGiven, given: MapGiven, opening: map.ground.Opening, entities: Vec<map.units.EntityId>, move shard: map.units.Shard, kind: FigureKind, mut uploads: map.base.Uploads) -> Option<map.units.Fetched> needs { map.world.Loading } {
+    if entities.is_empty() { return .None }
+    let made = map.units.fetch(load, given.world.parts.figures[0], move shard, entities, kind.label(), mut uploads) catch {
+        content.Failure { why, .. } => {
+            read.give_up(entities, why)
+            return .None
+        }
+        wgpu.CardFault { why, .. } => {
+            read.give_up(entities, why)
+            return .None
+        }
+    }
+    // The view makes them once more when it receives them, and finds all of them there.
+    read.effects.push(kept_library(given.world.parts.relief[0], opening, made.library, made.art, kind))
+    .Some(made)
+}
+priv fn ModelsRead.give_up(mut read: ModelsRead, entities: Vec<map.units.EntityId>, why: str) {
+    for entity in entities { read.given_up.push(entity) }
+    read.notes.push("Unit models: $why")
+}
+
+/// How long the pipelines of models that have come are looked up between two pictures of a camera that moves, and how long their pictures are tied in one: a quarter of what 95 of 100 pictures
+/// may take.
+const OPENING_SHARE: u64 = 1_000_000
+
+/// Takes them in. The next picture shows them, or while a camera moves as many as can be opened in a short time: `View.asks` goes on asking until all are.
+pub fn View.receive(mut view_: View, given: MapGiven, move read: ModelsRead, mut card: wgpu.Card, mut notes: Vec<str>) needs { map.world.Loading } fails { wgpu.CardFault } {
+    let sent = try read.send(mut card)
+    let ModelsRead { figures, planes, judged, pictures, given_up, notes: told, effects, sight, uploads, flights } = move read
+    uploads.drain_with { move left => left.discard() }
+    if sent is .Err(fault) {
+        for own in figures { own.art.release() }
+        for own in planes { own.art.release() }
+        for own in pictures { own.art.release() }
+        fail fault.clone()
+    }
+    for line in told { notes.push(line.clone()) }
+    for entity in given_up { view_.figures.given_up.push(entity) }
+    let opening = map.ground.Opening { card, passes: given.passes, shaders: given.shaders, basis: given.world.basis(), quality: view_.passes.quality }
+    for own in move figures {
+        for line in own.notes { notes.push(line.clone()) }
+        view_.figures.unit_stock.take(move own)
+        view_.figures.unopened[FigureKind.Units.place()] = true
+    }
+    for own in move planes {
+        for line in own.notes { notes.push(line.clone()) }
+        view_.figures.plane_stock.take(move own)
+        view_.figures.unopened[FigureKind.Aircraft.place()] = true
+    }
+    for own in pictures { view_.figures.take_pictures(own) }
+    for own in judged {
+        view_.figures.plane_stock.learn(own)
+        view_.figures.is_judged = true
+    }
+    view_.figures.unjudged.clear()
+    if !sight.is_empty() { view_.terrain = move sight }
+    if move flights is .Some(measured) && !given.world.parts.aircraft.is_empty() {
+        view_.figures.flights.receive(move measured, given.world.parts.aircraft[0], view_.figures.plane_stock)
+    }
+    for own in move effects { view_.figures.models.learn(move own) }
+    // Who stands where stays as it is, so the shadows that are held would go on without those that are drawn from now on.
+    if !view_.figures.is_opened() { view_.cast_held.lost() }
+    if view_.now is .Some(now) && now.later { view_.figures.open_some(given.world, opening, OPENING_SHARE) } else { while !view_.figures.is_opened() { view_.figures.open_some(given.world, opening, std.u64.MAX) } }
+    view_.figures.forget_lacking()
+    view_.asked.clear()
+    // Newly available models can cast shadows at the same hour and camera.
+    view_.cast_held.lost()
+}
+
+/// Nobody wants them any more.
+pub fn ModelsRead.discard(move read: ModelsRead) needs { wgpu.Gpu } {
+    let ModelsRead { figures, planes, pictures, uploads, .. } = move read
+    for own in figures { own.art.release() }
+    for own in planes { own.art.release() }
+    for own in pictures { own.art.release() }
+    uploads.drain_with { move left => left.discard() }
+}
+
+/// Until the hour is taken again nothing is asked for: what was asked for has come, and what is still missing is found out then.
+priv fn FiguresShown.forget_lacking(mut own: FiguresShown) {
+    own.lacking = [[], []]
+    own.lacks_for = [std.u64.MAX, std.u64.MAX]
+}

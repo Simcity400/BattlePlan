@@ -1,0 +1,25 @@
+{
+ "about": "Stop after a brood has results. The last figures stay still, then a fresh search replaces them and completes.",
+ "from": [],
+ "recordings": {"navy": "navy"},
+ "stack": "navy",
+ "steps": [
+  {"fresh": "page"},
+  {"play": ["settle", 2, {"press": "Naval Simulator"}, {"until": {"label": "Add To Compare", "frames": 6000}}, "settle",
+            {"press": "Find Best Fleet"}, 2, {"fill": ["Fleets To Try", "10000"]}, 2, {"press": "Start Search"},
+            {"until": {"label": "Use Fleet 1", "frames": 6000}}, {"snapshot": "running"},
+            {"press": "Stop"}, {"until": {"label": "Start Search", "frames": 6000}}, {"snapshot": "stopped"},
+            {"settled": "quiet"}, {"fill": ["Fleets To Try", "100"]}, 2, {"press": "Start Search"},
+            {"until": {"label": "Stop", "frames": 6000}}, {"until": {"label": "Start Search", "frames": 6000}}, "settle", 2],
+   "with": ["--recording", "$(navy)", "--game", "$(game)", "--user", "$(user)"], "size": "1600x1000", "points": true,
+   "so": [
+    "progress = lambda seen: [line for line in words(seen) if ' fleets · ' in line and line.endswith(' battles')]",
+    "tried = lambda seen: int(progress(seen)[0].split(' of ')[0].replace(',', ''))",
+    "on(running, 'Stop') and on(running, 'Use Fleet 1')",
+    "0 < tried(running) <= tried(stopped) < 10000",
+    "' of 10,000 fleets' in progress(stopped)[0] and progress(quiet) == progress(stopped)",
+    "on(quiet, 'Start Search') and not on(quiet, 'Stop') and on(quiet, 'Use Fleet 1')",
+    "tried(it) == 100 and ' of 100 fleets' in progress(it)[0]",
+    "on(it, 'Use Fleet 1') and not on(it, 'Stop') and notices(it) == []"]}
+ ]
+}

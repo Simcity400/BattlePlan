@@ -1,0 +1,165 @@
+/// What the players did, on its way into the spool and the journal. It comes every few seconds, also while no hour ends, so a world's first packet may be older than its first
+/// hour; then the world gets its branch from the commands. A batch that was taken is nowhere else: it stays here until it is written.
+namespace collector.spool
+
+/// Whose world it is, and its branch.
+struct WorldPlace { campaign: str, branch: u64 }
+/// When a world stood at which hour.
+@derive(Copy)
+struct Anchor { qpc: u64, hour: i32, load_signal: i64 }
+/// A packet that isn't written yet.
+struct Packed { campaign: str, record: record.spool.SpoolRecord, is_tried: bool }
+
+struct CommandLine {
+    /// The room for the observer's lists. It is lent out while the lists are exchanged.
+    taken: Option<collector.workers.commands.Taken>
+    drain: collector.workers.commands.Drain
+    /// The kinds of commands of this build, for each world's first packet.
+    kinds: Vec<record.records.CommandKind>
+    /// Batches whose world nobody knows yet.
+    drained: Vec<collector.workers.commands.Drained>
+    /// Written in this order.
+    packed: Vec<Packed>
+    places: Map<u64, WorldPlace>
+    /// Worlds of a campaign that can't be gone on with.
+    refused: Set<u64>
+    /// By world and branch: the last hour, and whether a packet has told how the branch began.
+    anchors: Map<(u64, u64), Anchor>
+    phased: Set<(u64, u64)>
+    /// How many packets a world has.
+    ordinals: Map<u64, u64>
+}
+
+fn CommandLine.new() -> CommandLine {
+    CommandLine { taken: .None, drain: collector.workers.commands.Drain.new(), kinds: [], drained: [], packed: [], places: Map.new(), refused: Set.new(), anchors: Map.new(), phased: Set.new(), ordinals: Map.new() }
+}
+
+/// An hour tells where its world stands.
+fn CommandLine.see(mut line: CommandLine, world: u64, campaign: str, branch: u64, anchor: Anchor) {
+    line.places.insert(world, WorldPlace { campaign: campaign.clone(), branch })
+    if anchor.qpc != 0 { line.anchors.insert((world, branch), anchor) }
+}
+
+/// The observer's room, for `collector.workers.commands.take`. `Writer.take_commands` takes it back.
+fn CommandLine.lend(mut line: CommandLine) -> collector.workers.commands.Taken { std.mem.replace(mut line.taken, .None) ?? collector.workers.commands.Taken.new() }
+
+/// Takes the observer's room back, with what is new in it.
+fn Writer.take_commands(mut writer: Writer, mut given: Option<collector.workers.commands.Taken>, is_new: bool) {
+    let .Some(taken) = std.mem.replace(mut given, .None) else { return }
+    writer.progress.commands = .Some(taken.status())
+    if is_new { for one in writer.line.drain.add(taken) { writer.line.drained.push(one.clone()) } }
+    writer.line.taken = .Some(taken)
+}
+
+/// Writes what the players did since the last time. False when nobody can record into this folder, and at the end when something is left. What the disk refuses is tried again the next time.
+///
+/// `next_world` is that of the hours that still wait to be written. Its commands and those of later worlds wait with them, for an hour knows better which branch its world is.
+fn Writer.write_commands(mut writer: Writer, next_world: Option<u64>, is_end: bool) -> bool needs { record.file.Reading, sys.files.Native, std.sys.Clock } {
+    if !writer.is_verified {
+        if !is_end || writer.line.drained.is_empty() { return true }
+        writer.progress.failed(.Invalid("command capture session content was not verified"))
+        return false
+    }
+    let at: u64 = 0
+    while at < writer.line.drained.len() {
+        let world = writer.line.drained[at].world
+        if writer.line.refused.contains(world) {
+            let _ = writer.line.drained.try_remove(at)
+            continue
+        }
+        let is_early = next_world is .Some(own) && own <= world
+        if !is_early && !writer.line.places.contains(world) && writer.line.drained[at].context is .Some(context) {
+            let found = try writer.place_world(world, context)
+            match found {
+                .Ok(_) => ()
+                .Err(.Refused(_)) => { let _ = writer.line.refused.insert(world) }
+                .Err(.Never { why }) => {
+                    writer.progress.failed(.Invalid(why.clone()))
+                    return false
+                }
+                .Err(.Failed { why }) => writer.progress.failed(.Invalid(why.clone()))
+            }
+        }
+        if writer.line.refused.contains(world) { continue }
+        if !writer.line.places.contains(world) {
+            at += 1
+            continue
+        }
+        if (try writer.pack(at)) is .Err(record.Invalid { why }) {
+            // It costs these commands and not the recording. The end says that they are missing, as in Rust.
+            writer.progress.failed(.Invalid(why.clone()))
+            at += 1
+        }
+    }
+    writer.write_packed()
+    if !is_end || (writer.line.drained.is_empty() && writer.line.packed.is_empty()) { return true }
+    writer.progress.failed(.Invalid("command capture could not publish every packet before detach"))
+    false
+}
+
+/// Gives a world its branch before any hour of it has come: the one at hand when the game goes on in it, and one of its own when it is gone already.
+priv fn Writer.place_world(mut writer: Writer, world: u64, context: collector.workers.commands.WorldContext) needs { record.file.Reading, sys.files.Native } fails { NotBegun } {
+    let .Some(name) = campaign_name(context.campaign) else { fail .Failed { why: NO_UUID } }
+    let at = writer.begin(name)?
+    let current = writer.campaigns[at].world
+    let branch: u64 = 0
+    if current is .Some(later) && later > world {
+        branch = writer.campaigns[at].tracker.past_commands(context.hour) catch { record.Invalid { why } => fail .Failed { why } }
+    } else {
+        if current is .Some(before) && before != world { writer.campaigns[at].tracker.note_other_world() }
+        let seen = writer.campaigns[at].tracker.observe_commands(context.hour, record.records.load_marker(context.load_signal)) catch { record.Invalid { why } => fail .Failed { why } }
+        writer.campaigns[at].world = .Some(world)
+        branch = seen.branch
+    }
+    writer.line.see(world, name, branch, Anchor { qpc: context.qpc, hour: context.hour, load_signal: context.load_signal })
+}
+
+/// Makes a packet of a batch whose world has its branch. A world's first one names the kinds of commands, and a branch's first one tells how the branch began.
+priv fn Writer.pack(mut writer: Writer, at: u64) needs { codec.zstd.Library } fails { record.Invalid } {
+    let world = writer.line.drained[at].world
+    let .Some(place) = writer.line.places.lookup(world) else { fail record.Invalid { why: "command campaign context disappeared" } }
+    let ordinal = writer.line.ordinals.lookup(world) ?? 0
+    if ordinal == 0 { writer.line.drained[at].batch.kinds = writer.line.kinds.clone() }
+    let head = record.records.PacketHead {
+        branch: place.branch, capture: writer.line.drained[at].capture, world, ordinal, from_qpc: writer.line.drained[at].from, to_qpc: writer.line.drained[at].to, lost: writer.line.drained[at].lost
+    }
+    let packet = record.records.Packet.pack(head, writer.line.drained[at].batch)?
+    if !writer.line.phased.contains((world, place.branch)) && writer.line.drained[at].context is .Some(context) {
+        let own = Anchor { qpc: context.qpc, hour: context.hour, load_signal: context.load_signal }
+        let anchor = writer.line.anchors.lookup((world, place.branch)) ?? own
+        let .Some(start) = writer.start_of(place.campaign, place.branch) else { fail record.Invalid { why: "command branch context is missing" } }
+        packet.phase = .Some(Box.new(record.records.Phase { start, campaign: context.campaign, qpc: anchor.qpc, hour: anchor.hour, load_signal: anchor.load_signal }))
+    }
+    writer.line.packed.push(Packed { campaign: place.campaign.clone(), record: .Control(.PlayerCommands { session: writer.session.id, packet }), is_tried: false })
+    writer.line.ordinals.insert(world, ordinal + 1)
+    let _ = writer.line.phased.insert((world, place.branch))
+    let _ = writer.line.drained.try_remove(at)
+}
+
+fn Writer.start_of(writer: Writer, campaign: str, branch: u64) -> Option<record.records.BranchStart> {
+    let .Some(at) = writer.find(campaign) else { return .None }
+    writer.campaigns[at].tracker.start_of(branch)
+}
+
+/// Writes the packets that wait, as far as the disk goes along.
+priv fn Writer.write_packed(mut writer: Writer) needs { record.file.Reading, std.sys.Clock } {
+    while !writer.line.packed.is_empty() {
+        let .Some(at) = writer.find(writer.line.packed[0].campaign) else { return }
+        // Where a loaded game came from may have become clear since the packet was made. Behind the first try it stays as it is, for that may be in the file.
+        if !writer.line.packed[0].is_tried {
+            if writer.line.packed[0].record is .Control(.PlayerCommands { session, packet }) && packet.phase is .Some(held) && writer.campaigns[at].tracker.start_of(packet.head.branch) is .Some(start) {
+                let renewed = packet.clone()
+                let phase: view record.records.Phase = held.view()
+                renewed.phase = .Some(Box.new(record.records.Phase { start, campaign: phase.campaign, qpc: phase.qpc, hour: phase.hour, load_signal: phase.load_signal }))
+                writer.line.packed[0].record = .Control(.PlayerCommands { session, packet: renewed })
+            }
+            writer.line.packed[0].is_tried = true
+        }
+        let told = writer.line.packed[0].record.clone()
+        if (try writer.campaigns[at].write_packet(told)) is .Err(trouble) {
+            writer.progress.failed(trouble)
+            return
+        }
+        let _ = writer.line.packed.try_remove(0)
+    }
+}

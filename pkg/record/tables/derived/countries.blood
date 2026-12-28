@@ -1,0 +1,446 @@
+/// Countries over a campaign: who held a tag, groups of countries, names, territory, stability, scores and threat. Worked out from the recorded tables.
+namespace record.tables.derived
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 128)
+pub struct TagHolderRow {
+    @record.rows.Row(key_shift: 96) pub number: u32
+    @record.rows.Row(key_shift: 64) pub epoch: u32
+    @record.rows.Row(key_shift: 32) pub slot: u32
+    @record.rows.Row(key_shift: 0) pub id: u32
+    pub tag: Vec<u8>
+}
+
+pub const TagHolderRow.UNKNOWN: u32 = std.u32.MAX
+pub const TagHolderRow.NONE: u32 = std.u32.MAX
+pub const TagHolderRow.REASONS: [str; 3] = [
+    "Countries was not complete at these hours"
+    "CountryLinks was not complete at these hours"
+    "Countries and CountryLinks were not complete at these hours"
+]
+
+/// Some keys have only 24 bits for a country's slot or number. This stands for none in them.
+pub const KEY_FIELD_NONE: u32 = 0xff_ffff
+
+pub fn key_field(value: u32) -> uint.U128 { uint.U128.from_u64((if value == TagHolderRow.NONE { KEY_FIELD_NONE } else { value & KEY_FIELD_NONE }).to_u64()) }
+
+pub fn field_of_key(key: uint.U128, shift: u64) -> u32 {
+    let value = key.shr(shift).low_u64().to_u32() & KEY_FIELD_NONE
+    if value == KEY_FIELD_NONE { TagHolderRow.NONE } else { value }
+}
+
+pub fn fits_key_field(value: u32) -> bool { value < KEY_FIELD_NONE || value == TagHolderRow.NONE }
+
+/// Two numbers of 32 bits as one key, the first above the second.
+priv fn pair_key(high: u32, low: u32) -> uint.U128 { uint.U128.from_u64((high.to_u64() << 32) | low.to_u64()) }
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct TagNameRow {
+    @record.rows.Row(key_shift: 0) pub number: u32
+    pub tag: Vec<u8>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 104)
+pub struct GroupSpanRow {
+    @record.rows.Row(key_shift: 96) pub kind: u8
+    @record.rows.Row(key_shift: 64) pub group: u32
+    @record.rows.Row(key_shift: 32) pub value: u32
+    @record.rows.Row(key_shift: 0) pub epoch: u32
+    pub ordinal: u32
+}
+
+pub const GroupSpanRow.MEMBER: u8 = 0
+pub const GroupSpanRow.LEADER: u8 = 1
+pub const GroupSpanRow.NAME: u8 = 2
+pub const GroupSpanRow.PRESENT: u8 = 3
+pub const GroupSpanRow.INCOMPLETE: u8 = 4
+pub const GroupSpanRow.WAR: u8 = 5
+pub const GroupSpanRow.UNOBSERVED: u8 = 6
+pub const GroupSpanRow.HUMANS: u32 = 0
+pub const GroupSpanRow.FACTIONS: u32 = 1
+pub const GroupSpanRow.WARS: u32 = 2
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct GroupRow {
+    @record.rows.Row(key_shift: 0) pub number: u32
+    pub faction: u64
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct GroupNameRow {
+    @record.rows.Row(key_shift: 0) pub number: u32
+    pub literal: Vec<u8>
+    pub template_token: Option<u32>
+    pub spelling: Vec<u8>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 96)
+pub struct LookSpanRow {
+    @record.rows.Row(key_shift: 64) pub number: u32
+    @record.rows.Row(key_shift: 32) pub fact: u32
+    @record.rows.Row(key_shift: 0) pub epoch: u32
+    pub read: u8
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct LookFactRow {
+    @record.rows.Row(key_shift: 0) pub number: u32
+    pub look: Vec<u8>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 72)
+pub struct BalanceDropRow {
+    @record.rows.Row(key_shift: 64) pub kind: u8
+    @record.rows.Row(key_shift: 32) pub country: u32
+    @record.rows.Row(key_shift: 0) pub hour: i32
+    pub before: i64
+    pub after: i64
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 104)
+pub struct WarEventRow {
+    @record.rows.Row(key_shift: 96) pub kind: u8
+    @record.rows.Row(key_shift: 64) pub hour: i32
+    @record.rows.Row(key_shift: 32) pub first: u32
+    @record.rows.Row(key_shift: 0) pub second: u32
+    pub read: u8
+}
+
+pub const WarEventRow.START: u8 = 0
+pub const WarEventRow.CAPITULATION: u8 = 1
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct TerritoryTotalRow {
+    @record.rows.Row(key_shift: 0) pub slot: u32
+    pub owned_states: record.rows.Recorded<i64>
+    pub controlled_states: record.rows.Recorded<i64>
+    pub occupied_states: record.rows.Recorded<i64>
+    pub owned_provinces: record.rows.Recorded<i64>
+    pub controlled_provinces: record.rows.Recorded<i64>
+    pub occupied_provinces: record.rows.Recorded<i64>
+    pub owned_victory_points: record.rows.Recorded<i64>
+    pub controlled_victory_points: record.rows.Recorded<i64>
+    pub occupied_victory_points: record.rows.Recorded<i64>
+    pub owned_area: record.rows.Recorded<i64>
+    pub controlled_area: record.rows.Recorded<i64>
+    pub occupied_area: record.rows.Recorded<i64>
+}
+
+pub const TerritoryTotalRow.WORLD: u32 = std.u32.MAX
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct TerritoryRegionTotalRow {
+    @record.rows.Row(key_shift: 32) pub holder: u32
+    @record.rows.Row(key_shift: 0) pub area: u32
+    pub controlled_provinces: record.rows.Recorded<i64>
+    pub controlled_victory_points: record.rows.Recorded<i64>
+    pub controlled_area: record.rows.Recorded<i64>
+    pub controlled_states: record.rows.Recorded<i64>
+    pub controlled_states_denominator: record.rows.Recorded<i64>
+    pub owned_provinces: record.rows.Recorded<i64>
+    pub owned_victory_points: record.rows.Recorded<i64>
+    pub owned_area: record.rows.Recorded<i64>
+    pub owned_states: record.rows.Recorded<i64>
+    pub owned_states_denominator: record.rows.Recorded<i64>
+}
+
+pub const TerritoryRegionTotalRow.NO_COUNTRY: u32 = std.u32.MAX
+pub const TerritoryRegionTotalRow.NO_REGION: u32 = std.u32.MAX
+
+pub fn TerritoryRegionTotalRow.key_of(holder: u32, area: u32) -> uint.U128 { pair_key(holder, area) }
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct FactionTotalRow {
+    @record.rows.Row(key_shift: 0) pub faction: u64
+    pub owned_states: record.rows.Recorded<i64>
+    pub controlled_states: record.rows.Recorded<i64>
+    pub occupied_states: record.rows.Recorded<i64>
+    pub owned_provinces: record.rows.Recorded<i64>
+    pub controlled_provinces: record.rows.Recorded<i64>
+    pub occupied_provinces: record.rows.Recorded<i64>
+    pub owned_victory_points: record.rows.Recorded<i64>
+    pub controlled_victory_points: record.rows.Recorded<i64>
+    pub occupied_victory_points: record.rows.Recorded<i64>
+    pub owned_area: record.rows.Recorded<i64>
+    pub controlled_area: record.rows.Recorded<i64>
+    pub occupied_area: record.rows.Recorded<i64>
+    pub free1: record.rows.Recorded<i64>
+    pub free2: record.rows.Recorded<i64>
+    pub free3: record.rows.Recorded<i64>
+    pub free4: record.rows.Recorded<i64>
+    pub free5: record.rows.Recorded<i64>
+    pub free6: record.rows.Recorded<i64>
+    pub free7: record.rows.Recorded<i64>
+    pub built1: record.rows.Recorded<i64>
+    pub built2: record.rows.Recorded<i64>
+    pub built3: record.rows.Recorded<i64>
+    pub built4: record.rows.Recorded<i64>
+    pub built5: record.rows.Recorded<i64>
+    pub built6: record.rows.Recorded<i64>
+    pub built7: record.rows.Recorded<i64>
+    pub top_bar1: record.rows.Recorded<i64>
+    pub top_bar2: record.rows.Recorded<i64>
+    pub top_bar3: record.rows.Recorded<i64>
+    pub top_bar4: record.rows.Recorded<i64>
+    pub top_bar5: record.rows.Recorded<i64>
+    pub top_bar6: record.rows.Recorded<i64>
+    pub top_bar7: record.rows.Recorded<i64>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct FactionAccountOwnerRow {
+    @record.rows.Row(key_shift: 0) pub account: u32
+    pub faction: u64
+    pub slot: u32
+    pub id: u32
+    pub member: u8
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct CountryStabilityRow {
+    @record.rows.Row(key_shift: 0) pub country: u32
+    pub stability: record.rows.Recorded<i64>
+    pub war_support: record.rows.Recorded<i64>
+    pub max_command_power: record.rows.Recorded<i64>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 72, check: record.tables.derived.check_stability_part)
+pub struct StabilityPartRow {
+    @record.rows.Row(key_shift: 40) pub country: u32
+    @record.rows.Row(key_shift: 32) pub measure: u8
+    @record.rows.Row(key_shift: 0) pub handle: u32
+    pub value: record.rows.Recorded<i64>
+}
+
+pub const StabilityPartRow.STABILITY: u8 = 0
+pub const StabilityPartRow.WAR_SUPPORT: u8 = 1
+
+priv fn check_stability_part(row: StabilityPartRow) fails { record.Invalid } {
+    if row.measure > StabilityPartRow.WAR_SUPPORT { fail record.Invalid { why: "a stability part's measure is past war support" } }
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 32, check: record.tables.derived.check_stability_part_key)
+pub struct StabilityPartKeyRow {
+    @record.rows.Row(key_shift: 0) pub handle: u32
+    pub kind: u8
+    pub identity: Vec<u8>
+    pub identity_id: u32
+    pub secondary: i64
+    pub script: record.rows.Recorded<Vec<u8>>
+    pub saved: record.rows.Recorded<Vec<u8>>
+    pub template_present: record.rows.Recorded<u8>
+    pub template_tag: record.rows.Recorded<Vec<u8>>
+    pub template_file: record.rows.Recorded<Vec<u8>>
+    pub template_line: record.rows.Recorded<i32>
+    pub template_generated: record.rows.Recorded<u8>
+}
+
+pub const StabilityPartKeyRow.TERM: u8 = 9
+pub const StabilityPartKeyRow.REMAINDER: u8 = 10
+pub const StabilityPartKeyRow.CLAMP: u8 = 11
+pub const StabilityPartKeyRow.TOTAL: u8 = 12
+pub const StabilityPartKeyRow.REFUSED_LABEL: u8 = 13
+
+priv fn check_stability_part_key(row: StabilityPartKeyRow) fails { record.Invalid } {
+    if row.kind > StabilityPartKeyRow.REFUSED_LABEL { fail record.Invalid { why: "a stability part's kind is past a refused label" } }
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct CountryGameScoreRow {
+    @record.rows.Row(key_shift: 0) pub country: u32
+    pub army: record.rows.Recorded<i64>
+    pub navy: record.rows.Recorded<i64>
+    pub air: record.rows.Recorded<i64>
+    pub industry: record.rows.Recorded<i64>
+    pub land: record.rows.Recorded<i64>
+    pub total: record.rows.Recorded<i64>
+    pub army_reason: u8
+    pub navy_reason: u8
+    pub air_reason: u8
+    pub industry_reason: u8
+    pub land_reason: u8
+    pub total_reason: u8
+}
+
+pub const CountryGameScoreRow.KNOWN: u8 = 0
+pub const CountryGameScoreRow.INPUTS_INCOMPLETE: u8 = 1
+pub const CountryGameScoreRow.NO_INPUT_ROW: u8 = 2
+pub const CountryGameScoreRow.COUNT_UNREAD: u8 = 3
+pub const CountryGameScoreRow.MULTIPLIER: u8 = 4
+pub const CountryGameScoreRow.AIR_ENTRY: u8 = 5
+pub const CountryGameScoreRow.BASE_ACCESS: u8 = 6
+pub const CountryGameScoreRow.NO_LINK: u8 = 7
+pub const CountryGameScoreRow.REGISTRATIONS_INCOMPLETE: u8 = 8
+pub const CountryGameScoreRow.NO_REGISTRATION: u8 = 9
+pub const CountryGameScoreRow.WINGS_INCOMPLETE: u8 = 10
+pub const CountryGameScoreRow.NO_WING: u8 = 11
+pub const CountryGameScoreRow.PLANES: u8 = 12
+pub const CountryGameScoreRow.STAT: u8 = 13
+pub const CountryGameScoreRow.TOTAL_PARTS: u8 = 14
+pub const CountryGameScoreRow.FACTORIES_INCOMPLETE: u8 = 15
+pub const CountryGameScoreRow.NO_FACTORIES_ROW: u8 = 16
+pub const CountryGameScoreRow.REASONS: [str; 17] = [
+    ""
+    "CountryGameScoreInputs was not complete"
+    "CountryGameScoreInputs held no row for this country"
+    "the game's count was not read (the country's CountryGameScoreInputs row names why)"
+    "the score multiplier was not read (GameScoreMultipliers names why)"
+    "the strategic-air entry was not read (the country's CountryGameScoreInputs row names why)"
+    "an air base's access was not read (the country's CountryGameScoreInputs row names why)"
+    "no link resolves the country, so its air bases' registrations cannot be joined"
+    "AirBaseRegistrations was not complete"
+    "an accessible air base holds no registration for the country"
+    "AirWingGameScoreStats was not complete"
+    "a registered air wing has no AirWingGameScoreStats row"
+    "an air wing's plane count was not read (its AirWingGameScoreStats row names why)"
+    "an air wing's mission stat was not read (its AirWingGameScoreStats row names why)"
+    "the total needs army, navy, air and the total multiplier"
+    "CountryFactories was not complete"
+    "CountryFactories held no row for this country"
+]
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct CountryExperienceDailyRow {
+    @record.rows.Row(key_shift: 0) pub country: u32
+    pub army_change: record.rows.Recorded<i64>
+    pub navy_change: record.rows.Recorded<i64>
+    pub air_change: record.rows.Recorded<i64>
+    pub army_gain: record.rows.Recorded<i64>
+    pub navy_gain: record.rows.Recorded<i64>
+    pub air_gain: record.rows.Recorded<i64>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 104)
+pub struct ThreatEventRow {
+    @record.rows.Row(key_shift: 96) pub kind: u8
+    @record.rows.Row(key_shift: 64) pub slot: u32
+    @record.rows.Row(key_shift: 32) pub hour: i32
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub country: u32
+    pub second_country: u32
+    pub date: i32
+    pub reason: Vec<u8>
+    pub final_raw: i64
+    pub place: u32
+}
+
+pub const ThreatEventRow.LISTED: u8 = 0
+pub const ThreatEventRow.CHANGED: u8 = 1
+pub const ThreatEventRow.DROPPED: u8 = 2
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 0)
+pub struct ThreatTotalRow {
+    pub sum: record.rows.Recorded<i64>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct OccupierTotalRow {
+    @record.rows.Row(key_shift: 32) pub slot: u32
+    @record.rows.Row(key_shift: 0) pub id: u32
+    pub resistance_sum: record.rows.Recorded<i64>
+    pub compliance_sum: record.rows.Recorded<i64>
+    pub states: record.rows.Recorded<i64>
+    pub held_states: record.rows.Recorded<i64>
+    pub held_complete: u8
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct GarrisonStrengthRow {
+    @record.rows.Row(key_shift: 32) pub controller: u32
+    @record.rows.Row(key_shift: 0) pub state: u32
+    pub strength: record.rows.Recorded<i64>
+    pub reason: u8
+}
+
+pub const GarrisonStrengthRow.KNOWN: u8 = 0
+pub const GarrisonStrengthRow.UNRESOLVED: u8 = 1
+pub const GarrisonStrengthRow.ASSIGNED: u8 = 2
+pub const GarrisonStrengthRow.OPERANDS: u8 = 3
+pub const GarrisonStrengthRow.FAILED: u8 = 4
+
+pub fn GarrisonStrengthRow.key_of(controller: u32, state: u32) -> uint.U128 { pair_key(controller, state) }
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct CountryNukeTotalRow {
+    @record.rows.Row(key_shift: 0) pub country: u32
+    pub total: record.rows.Recorded<i64>
+    pub ready: record.rows.Recorded<i64>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64, check: record.tables.derived.check_peace_outcome)
+pub struct PeaceOutcomeRow {
+    @record.rows.Row(key_shift: 32) pub after_hour: i32
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub observation: u8
+    pub conference: Option<u64>
+    pub before_hour: i32
+    pub change: u8
+    pub group: u32
+    pub state: u32
+    pub from_slot: u32
+    pub from_id: u32
+    pub to_slot: u32
+    pub to_id: u32
+    pub victory_points: Option<i64>
+}
+
+pub const PeaceOutcomeRow.RECORDED: u8 = 0
+pub const PeaceOutcomeRow.NOT_RECORDED: u8 = 1
+pub const PeaceOutcomeRow.UNKNOWN: u8 = 2
+pub const PeaceOutcomeRow.TRANSFER: u8 = 0
+pub const PeaceOutcomeRow.NEW_SUBJECT: u8 = 1
+pub const PeaceOutcomeRow.GOVERNMENT: u8 = 2
+pub const PeaceOutcomeRow.RELEASED: u8 = 3
+pub const PeaceOutcomeRow.NONE: u32 = std.u32.MAX
+
+priv fn check_peace_outcome(row: PeaceOutcomeRow) fails { record.Invalid } {
+    if row.observation > PeaceOutcomeRow.UNKNOWN || row.change > PeaceOutcomeRow.RELEASED { fail record.Invalid { why: "a peace outcome's observation or change is past the last" } }
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 96, check: record.tables.derived.check_peace_conference_span)
+pub struct PeaceConferenceSpanRow {
+    @record.rows.Row(key_shift: 32) pub conference: u64
+    @record.rows.Row(key_shift: 0) pub hour: i32
+    pub first_observed_hour: i32
+    pub last_observed_hour: i32
+    pub current_turn: i32
+    pub finalized: u8
+    pub first_finalized_hour: Option<i32>
+    pub first_absent_hour: Option<i32>
+    pub comparison: u8
+    pub before_hour: Option<i32>
+    pub compared_hour: Option<i32>
+}
+
+pub const PeaceConferenceSpanRow.WAITING: u8 = 0
+pub const PeaceConferenceSpanRow.COMPARED: u8 = 1
+pub const PeaceConferenceSpanRow.NO_BEFORE: u8 = 2
+pub const PeaceConferenceSpanRow.OVERLAPPED: u8 = 3
+
+priv fn check_peace_conference_span(row: PeaceConferenceSpanRow) fails { record.Invalid } {
+    if row.comparison > PeaceConferenceSpanRow.OVERLAPPED { fail record.Invalid { why: "a peace conference's comparison is past overlapped" } }
+}

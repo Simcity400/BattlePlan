@@ -1,0 +1,112 @@
+/// What was delivered since the last time, and what of a contract has arrived so far: the game keeps only totals, and of a contract only how much of its cost
+/// has been worked off.
+namespace collector.observe.events.market
+
+/// A design's amount before and now.
+@derive(Copy)
+priv struct Change { variant: u64, before: i64, now: i64 }
+
+/// An event for each design whose total has changed, by the design's number. A pool names each design once.
+@overflow(wrap)
+fn increments(before: [record.tables.domains.economy.MarketEquipment], now: [record.tables.domains.economy.MarketEquipment], event: record.tables.domains.economy.MarketEventRow, kind: u8, mut events: Vec<record.tables.domains.economy.MarketEventRow>) {
+    let changes: Vec<Change> = []
+    let shared = std.num.min(before.len(), now.len())
+    for i in 0..shared {
+        let (old, new) = (before[i], now[i])
+        if old.variant != new.variant {
+            changes.push(Change { variant: old.variant, before: old.amount_raw, now: 0 })
+            changes.push(Change { variant: new.variant, before: 0, now: new.amount_raw })
+        } else if old.amount_raw != new.amount_raw { changes.push(Change { variant: old.variant, before: old.amount_raw, now: new.amount_raw }) }
+    }
+    for old in before[shared..] { changes.push(Change { variant: old.variant, before: old.amount_raw, now: 0 }) }
+    for new in now[shared..] { changes.push(Change { variant: new.variant, before: 0, now: new.amount_raw }) }
+    changes.sort_by_key { one => one.variant }
+    let i: u64 = 0
+    while i < changes.len() {
+        let sum = changes[i]
+        i += 1
+        while i < changes.len() && changes[i].variant == sum.variant {
+            sum.before += changes[i].before
+            sum.now += changes[i].now
+            i += 1
+        }
+        if sum.now == sum.before { continue }
+        events.push(record.tables.domains.economy.MarketEventRow {
+            kind, mode: 0, ordinal: 0, variant: sum.variant, amount_raw: sum.now - sum.before, auxiliary_raw: 0, date: 0, flags: DERIVED_TOTAL
+            total_raw: sum.now, lost_total_raw: if kind == LOST { sum.now } else { 0 }, ..event
+        })
+    }
+}
+
+/// How much of a contract has been delivered, as the game itself works it out: whole pieces, in proportion to what of the cost is worked off.
+fn contract_total(equipment: record.tables.domains.economy.MarketPool, progress: i64, cost: i64) -> record.tables.domains.economy.MarketPool {
+    let done = record.tables.base.fixed5_to_q15(progress)
+    let all = record.tables.base.fixed5_to_q15(cost)
+    let items: Vec<record.tables.domains.economy.MarketEquipment> = Vec.with_capacity(equipment.items.len())
+    for item in equipment.items {
+        let amount = item.amount_raw
+        if done != all {
+            if amount == 0 || all == 0 { continue }
+            let product = record.tables.base.fixed5_to_q15(amount).wrapping_mul(done) & ~0x7fff
+            amount = record.tables.base.q15_to_fixed5(if all == -1 { (0i64).wrapping_sub(product) } else { product / all })
+            if amount == 0 { continue }
+        }
+        items.push(record.tables.domains.economy.MarketEquipment { variant: item.variant, amount_raw: (amount / 100_000).to_i32().to_i64() * 100_000 })
+    }
+    record.tables.domains.economy.MarketPool { allow_zero: done == all && equipment.allow_zero, items: move items }
+}
+
+priv fn global(place: exe.Rva) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(at) = exe.sites.at(place) else { return refused("market global withheld")? }
+    value(at, 0)?
+}
+
+/// What the reader of a pool says when the pool has no such design. The game reckons with nothing then.
+priv const ABSENT: [str; 4] = ["market selected group absent", "market selected group differs", "market selected destination variant absent", "market selected destination variant differs"]
+priv const LIST_STRIDE: u64 = 24
+priv const LIST_TOTAL: u64 = 16
+
+/// What a contract costs in all. The game works that out when it is asked for, and until then it is worked out here from the same numbers: the prices agreed
+/// on, or the market's if none were, and the price level of each design.
+fn read_cost(contract: u64, levels: [record.tables.domains.economy.MarketPriceLevel]) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let draft = contract.wrapping_add(engine.production.MarketLedger.DRAFT.offset)
+    if value<u8>(draft, engine.production.MarketLedger.DEFINITION_COST_VALID.offset)? != 0 { return value(draft, engine.production.MarketLedger.DEFINITION_TOTAL_COST.offset)? }
+    let groups = engine.equipment.EquipmentVariantPool.allocation_entries(draft)?
+    let is_agreed = false
+    for i in 0..groups.count {
+        let .Some(group) = groups.element(i, LIST_STRIDE) else { return refused("market quote group address overflow")? }
+        if value<i64>(group, LIST_TOTAL)? != 0 {
+            is_agreed = true
+            break
+        }
+    }
+    let factor = global(engine.production.MarketLedger.MARKET_PRICE_FACTOR_RVA)?
+    let items = engine.equipment.EquipmentVariantPool.entries(draft.wrapping_add(engine.production.MarketLedger.DRAFT_EQUIPMENT.offset))?
+    let total: i64 = 0
+    for i in 0..items.count {
+        let .Some(at) = items.element(i, engine.equipment.EquipmentEntry.STRIDE) else { return refused("market cost item address overflow")? }
+        let item = engine.equipment.EquipmentEntry.read(at, i)?
+        if item.amount_raw <= 0 { continue }
+        let quote: i64 = 0
+        if is_agreed {
+            quote = match (try engine.production.MarketLedger.selected_item(draft, item.variant_pointer)) {
+                .Ok(found) => found.amount_raw
+                .Err(refusal) => {
+                    if !ABSENT.any({ words => words == refusal.why }) { return refused(refusal.why)? }
+                    0
+                }
+            }
+        } else { quote = field(item.variant_pointer, engine.production.MarketLedger.VARIANT_MARKET_PRICE.now())? }
+        let level: i32 = 1
+        for one in levels { if one.variant == item.variant_handle { level = one.level } }
+        let share = match level {
+            0 => global(engine.production.MarketLedger.LOW_PRICE_FACTOR_RVA)?
+            1 => 100_000
+            2 => global(engine.production.MarketLedger.HIGH_PRICE_FACTOR_RVA)?
+            _ => return refused("market cost price level unsupported")?
+        }
+        let price = (quote.wrapping_mul(share) / 100_000).wrapping_mul(factor) / 100_000
+        total = total.wrapping_add(item.amount_raw.wrapping_mul(price) / 100_000)
+    }
+    total
+}

@@ -1,0 +1,207 @@
+namespace campaign.content
+
+test "opening with a changed name file keeps the reason through every handover" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-name-notice")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        let places = content.layers.ResolveOptions { game_dir: "$root/game", user_dir: "$root/user", cache_dir: "$root/cache" }
+        let path = "$root/game/localisation/english/names_l_english.yml"
+        std.sys.Fs.make_dir_all("$root/game/localisation/english")?
+        std.sys.Fs.make_dir_all("$root/game/dlc")?
+        std.sys.Fs.make_dir_all("$root/user")?
+        std.sys.Fs.write("$root/user/settings.txt", b"language=\"l_english\"\n")?
+        std.sys.Fs.write("$root/user/dlc_load.json", b"{\"disabled_dlcs\": [], \"enabled_mods\": []}")?
+        std.sys.Fs.write("$root/game/hoi4.exe", b"exe")?
+        std.sys.Fs.write(path, std.bytes.of_str("\u{feff}l_english:\n NAME: \"Recorded\"\n"))?
+        let (mount, found) = content.layers.gather(content.layers.GatherOptions {
+            game_dir: places.game_dir.clone(), user_dir: places.user_dir.clone(), cache_dir: places.cache_dir.clone(), dlc_order: .None
+        })?
+        let identity = record.identity.Identity {
+            game_version: "1", exe_hash: std.crypto.sha256("exe"), exe_size: 3, vanilla_hash: found.vanilla_hash
+            dlc: [], mods: [], coverage_policy: 1, language: "l_english", recorder_version: "0.2", collector_hash: [3; 32]
+            verification: .Verified { launcher: record.identity.Roster.empty(), memory: record.identity.Roster.empty() }
+        }
+        let written = try content.layers.write_pack(mount, mounted_as(identity), identity.language, [], .Err("no tables"), "no equipment")
+        let _ = mount.close()
+        let bytes = written?
+        let records = record.session.RecordedCampaign {
+            identity, campaign: [], capture_mode: .Full, records: record.records.CampaignRecords.none(), spans: [], warnings: [], damaged_parts: 0
+        }
+        let memory = content.layers.Memory.new()
+        let stop = content.layers.Stop.new()
+        for step in 0..3 {
+            if step == 1 { std.sys.Fs.write(path, std.bytes.of_str("\u{feff}l_english:\n NAME: \"Today\"\n"))? }
+            let pack = content.layers.Pack.open(.Held(bytes.clone()), bytes.len())?
+            let files = Files.of_pack(.Some(move pack), records.identity, places, stop, mut memory)
+            defer files.close()
+            let own = Content.nothing(files)
+            defer own.close()
+            let notice = told_by(files, own, records).mods
+            own.read(files, [.Texts], stop)?
+            assert told_by(files, own, records).mods == notice
+            if step == 0 {
+                assert notice is .None && own.text("NAME", []) is .Text(word) && word == "Recorded"
+                let unpacker = record.file.Unpacker.open()
+                defer unpacker.close()
+                let on = record.file.Recording.open_runs("pkg/record/vectors/following.recording", .Today, mut unpacker)?
+                defer on.close()
+                let telling = Telling.new()
+                defer telling.close()
+                let line = record.hour.Line {
+                    id: 1, branch: record.hour.Branch { id: 1, tip: 1 }, joins: [], gaps: [], live: false
+                    stretches: [record.hour.Stretch { run: 1, first: 4000, last: 4001, read_from: 4000, began: 4000 }]
+                }
+                let why = "The recording's scripts are unreadable: bad keys"
+                let unread: Result<content.defines_values.Defines, str> = .Err("bad graphics file")
+                own.parts.put(HeldPart { part: .Defines, piece: std.sync.Shared.new(Piece.Defines(Box.new(unread))) })
+                let flag = try own.read_defines(true, { defines => try content.gui.flags.FlagSet.Normal.cell(defines) })
+                let figure = try own.with_defines({ defines => try defines.int32("NGraphics", "COUNTRY_FLAG_TEX_WIDTH") })
+                assert flag is .Err(art) && art.why == "bad graphics file"
+                assert figure is .Err(fact) && fact.why == "The recording's defines are unreadable: bad graphics file"
+                own.parts.put(HeldPart { part: .Keys, piece: std.sync.Shared.new(Piece.Refused(why.clone())) })
+                // A failed script load has the same reason inside and just outside the recording.
+                for hour in [4000i32, 4002] {
+                    assert own.tell(telling, on, line, hour, .About(.Country(1)), "NAME", "[ROOT.GetName]") == .Err("localisation NAME: $why")
+                    assert own.tell(telling, on, line, hour, .About(.Country(1)), "NAME", "Recorded") == .Ok("Recorded")
+                }
+                // While time goes on a name that a script writes stays as it was until it is told for the hour that the page shows now. Nobody else gets it, nor does the page for another hour, another country or another text.
+                own.parts.put(HeldPart { part: .Keys, piece: std.sync.Shared.new(Piece.Refused(NOT_YET.clone())) })
+                let page = Telling.beside()
+                defer page.close()
+                page.stand_at(4000)
+                let country: Asked = .About(.Country(1))
+                let waits = own.tell(page, on, line, 4000, country, "NAME", "[ROOT.GetName]")
+                assert waits is .Err(own_why) && facts.rules.is_not_yet(own_why)
+                // The first reply comes back after a switch at exactly the same hour and slot.
+                let other = record.hour.Line {
+                    id: 2, branch: record.hour.Branch { id: 2, tip: 2 }
+                    stretches: [record.hour.Stretch { run: 2, first: 4000, last: 4001, read_from: 4000, began: 4000 }], ..line.clone()
+                }
+                assert own.tell(page, on, other, 4000, country, "NAME", "[ROOT.GetName]") == waits
+                let revision = on.container.revision()
+                let (first_at, first_floor) = place_in(line, 4000)?
+                let first = Waiting {
+                    at: first_at, floor: first_floor, asked: country.clone(), key: "NAME", text: "[ROOT.GetName]"
+                    name: country.key(first_at, first_floor, "NAME", "[ROOT.GetName]"), is_shown: true, tables: script.triggers.TableSet {}
+                }
+                let stood = Stood { held: record.hour.Held.at(4000), answer: .Ok("Bavaria") }
+                assert page.take(TextsTold { mount: 0, revision, order: 1, is_last: true, texts: [(first.clone(), stood.clone())] }) == .Some(true)
+                assert own.tell(page, on, other, 4000, country, "NAME", "[ROOT.GetName]") == waits
+                assert own.tell(page, on, line, 4000, country, "NAME", "[ROOT.GetName]") == .Ok("Bavaria")
+                let (other_at, other_floor) = place_in(other, 4000)?
+                let second = Waiting { at: other_at, floor: other_floor, name: country.key(other_at, other_floor, first.key, first.text), ..first.clone() }
+                let here = Stood { held: record.hour.Held.at(4000), answer: .Ok("Prussia") }
+                assert page.take(TextsTold { mount: 0, revision, order: 2, is_last: true, texts: [(second, here)] }) == .Some(true)
+                assert own.tell(page, on, other, 4000, country, "NAME", "[ROOT.GetName]") == .Ok("Prussia")
+                page.stand_at(4001)
+                assert own.tell(page, on, line, 4001, country, "NAME", "[ROOT.GetName]") == .Ok("Bavaria")
+                assert own.tell(page, on, other, 4001, country, "NAME", "[ROOT.GetName]") == .Ok("Prussia")
+                let later = record.hour.Line {
+                    stretches: [record.hour.Stretch { run: 2, first: 4001, last: 4001, read_from: 4001, began: 4000 }], ..other
+                }
+                assert own.tell(page, on, later, 4001, country, "NAME", "[ROOT.GetName]") == waits
+                // An occurrence needs its own pending marker so a popup can ask for the new title.
+                let event: Asked = .About(.Occurrence(facts.rules.Occurrence { scopes: [] }))
+                let title = Waiting { asked: event.clone(), name: event.key(first_at, first_floor, first.key, first.text), ..first }
+                assert page.take(TextsTold { mount: 0, revision, order: 3, is_last: true, texts: [(title, stood)] }) == .Some(true)
+                assert own.tell(page, on, line, 4001, event, "NAME", "[ROOT.GetName]") == waits
+                assert own.tell(page, on, line, 4000, event, "NAME", "[ROOT.GetName]") == .Ok("Bavaria")
+                assert own.tell(page, on, line, 4000, .About(.Country(2)), "NAME", "[ROOT.GetName]") is .Err(_) && own.tell(page, on, line, 4000, country, "NAME", "[ROOT.GetAdjective]") is .Err(_)
+                assert own.tell(telling, on, line, 4000, country, "NAME", "[ROOT.GetName]") is .Err(_)
+                // So does the reason why nobody can tell one, and what somebody else has told for the page while the campaign played, each thing once.
+                page.stand_at(4000)
+                let play = page.apart()
+                defer play.close()
+                play.stand_at(4000)
+                own.parts.put(HeldPart { part: .Keys, piece: std.sync.Shared.new(Piece.Refused(why.clone())) })
+                let refused = own.tell(page, on, line, 4000, country, "TITLE", "[ROOT.GetName]")
+                for _ in 0..2 { assert own.tell(play, on, line, 4000, country, "RANK", "[ROOT.GetName]") == .Err("localisation RANK: $why") }
+                assert play.kept.with({ mut held => held.page.news.len() }) == 1
+                own.parts.put(HeldPart { part: .Keys, piece: std.sync.Shared.new(Piece.Refused(NOT_YET.clone())) })
+                assert refused == .Err("localisation TITLE: $why") && own.tell(page, on, line, 4000, country, "TITLE", "[ROOT.GetName]") == refused
+                assert own.tell(page, on, line, 4000, country, "RANK", "[ROOT.GetName]") is .Err(early) && facts.rules.is_not_yet(early)
+                page.learn(play)
+                assert own.tell(page, on, line, 4000, country, "RANK", "[ROOT.GetName]") == .Err("localisation RANK: $why") && play.kept.with({ mut held => held.page.news.is_empty() })
+                page.stand_at(3999)
+                assert own.tell(page, on, line, 4001, country, "NAME", "[ROOT.GetName]") == waits
+                page.stand_at(4001)
+                let changed = record.file.RevisionPlace { number: revision.number + 1, ..revision }
+                page.kept.with { mut held => { let _ = held.find(changed, "", 4001) } }
+                assert own.tell(page, on, line, 4001, country, "NAME", "[ROOT.GetName]") == waits
+            } else {
+                // No program of ours kept what the files said before.
+                assert notice is .Some(line) && line.starts_with("Names come from today's game files: ") && line.contains("changed since the recording") && own.text("NAME", []) is .Text(word) && word == "Today"
+            }
+        }
+    }
+}
+
+test "opening a campaign reports another installed build alongside verification notices" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-build-notice")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let places = content.layers.ResolveOptions { game_dir: folder.path().clone(), user_dir: "", cache_dir: folder.join("cache")?, program: "1" }
+        let program = folder.join("hoi4.exe")?
+        std.sys.Fs.write(program, b"another build")?
+        let identity = record.identity.Identity {
+            game_version: "1.19.5.0", exe_hash: [1; 32], exe_size: 5, vanilla_hash: [2; 32], dlc: [], mods: [], coverage_policy: 1
+            language: "l_english", recorder_version: "0.2", collector_hash: [3; 32], verification: .Unchecked
+        }
+        let records = record.session.RecordedCampaign {
+            identity, campaign: [], capture_mode: .Full, records: record.records.CampaignRecords.none(), spans: [], warnings: [], damaged_parts: 0
+        }
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let recording = record.file.Recording.open_runs("pkg/record/vectors/following.recording", .Today, mut unpacker)?
+        defer recording.close()
+        let memory = content.layers.Memory.new()
+        let files = Files.open(recording, records, places, content.layers.Stop.new(), mut memory, mut unpacker)
+        defer files.close()
+        let own = Content.nothing(files)
+        defer own.close()
+        let warnings = told_by(files, own, records).builds
+        assert warnings.contains(unverified(records.identity, []) ?? "")
+        assert warnings.any({ line => line.starts_with("This recording was made with game 1.19.5.0 (") && line.contains("executable of 13 bytes") })
+        // The desktop app asks again as each part arrives. One opening has one comparison.
+        std.sys.Fs.write(program, b"changed later")?
+        assert told_by(files, own, records).builds == warnings
+    }
+}
+
+test "matched, changed and restored game builds report one mismatch notice per change" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-build-cycle")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let places = content.layers.ResolveOptions { game_dir: folder.path().clone(), user_dir: "", cache_dir: folder.join("cache")?, program: "1" }
+        let program = folder.join("hoi4.exe")?
+        let matched = b"matched build".to_vec()
+        std.sys.Fs.write(program, matched)?
+        let identity = record.identity.Identity {
+            game_version: "1.19.5.0", exe_hash: std.crypto.sha256(matched), exe_size: matched.len(), vanilla_hash: [2; 32], dlc: [], mods: [], coverage_policy: 1
+            language: "l_english", recorder_version: "0.2", collector_hash: [3; 32]
+            verification: .Verified { launcher: record.identity.Roster.empty(), memory: record.identity.Roster.empty() }
+        }
+        let records = record.session.RecordedCampaign {
+            identity, campaign: [], capture_mode: .Full, records: record.records.CampaignRecords.none(), spans: [], warnings: [], damaged_parts: 0
+        }
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let recording = record.file.Recording.open_runs("pkg/record/vectors/following.recording", .Today, mut unpacker)?
+        defer recording.close()
+        let memory = content.layers.Memory.new()
+        let mismatch_lines: Vec<Vec<str>> = []
+        for exe in [matched.clone(), b"another installed build".to_vec(), matched.clone()] {
+            std.sys.Fs.write(program, exe)?
+            let files = Files.open(recording, records, places, content.layers.Stop.new(), mut memory, mut unpacker)
+            let own = Content.nothing(files)
+            let builds = told_by(files, own, records).builds
+            own.close()
+            files.close()
+            mismatch_lines.push([line.clone() for line in builds if line.starts_with("This recording was made with game 1.19.5.0 (")])
+        }
+        assert mismatch_lines[0].is_empty()
+        assert mismatch_lines[1].len() == 1 && mismatch_lines[1][0].contains("executable of 23 bytes")
+        assert mismatch_lines[2].is_empty()
+    }
+}

@@ -1,0 +1,21 @@
+ideas = {
+	political_advisor = {
+		zz_unnamed_minister = { allowed = { tag = GER } traits = { war_industrialist } level = 2 ledger = army }
+		zz_other_minister = { name = "" cost = 5 removal_cost = -1 ledger = navy ledger = hidden }
+		zz_named_minister = { name = "zz_name" picture = zz_picture }
+	}
+	country = {
+		zz_rules = {
+			rule = { can_declare_war_on_same_ideology = yes can_create_factions = maybe desc = X override = { 1 = YES_KEY 2 = NO_KEY 1 = AGAIN } no_such_rule = yes }
+			modifier = { hidden_modifier = { stability_factor = 0.1 } custom_modifier_tooltip = zz_tt added_modifier = { war_support_factor = 0.2 } stability_factor = zz no_such_modifier = x }
+			targeted_modifier = { tag = FRA cic_to_target_factor = 0.1 valid_relation_trigger = { always = yes } }
+			equipment_bonus = { infantry_equipment = { build_cost_ic = 0.1 instant = yes build_cost_ic = 0.2 } }
+			research_bonus = { electronics = 0.05 }
+		}
+	}
+	zz_group = { law = yes designer = no use_list_view = yes zz_law = { level = 3 cost = zz } zz_law_two = { default = yes } }
+	country = { law = maybe zz_rules = { level = 5 } zz_again = { } }
+	1_group = { zz_in_number_group = { level = 1 } }
+	"quoted group" = { zz_in_quoted_group = { } }
+	zz_empty = { }
+}

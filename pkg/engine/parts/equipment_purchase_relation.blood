@@ -1,0 +1,7 @@
+namespace engine.parts
+
+@derive(Copy)
+pub struct EquipmentPurchaseRelation {}
+
+pub const EquipmentPurchaseRelation.CONSTRUCTOR_RVA: exe.Rva = exe.Rva { at: 0x1a149f0 }
+pub const EquipmentPurchaseRelation.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a9ad50 }

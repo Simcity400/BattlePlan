@@ -1,0 +1,180 @@
+/// What the game's files say about temperatures, as a recording holds it.
+namespace record.tables.domains.weather
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct TemperatureContentRow {
+    @record.rows.Row(key_shift: 0) pub slot: u32
+    @record.rows.Row(nested: true) pub content: record.rows.Recorded<TemperatureFacts>
+}
+
+@derive(Eq)
+pub struct TemperatureFacts {
+    pub provinces: Vec<TemperatureFactProvince>
+    pub regions: Vec<TemperatureFactRegion>
+    pub settings: TemperatureFactSettings
+}
+
+impl record.rows.Value for TemperatureFacts {
+    fn zero() -> TemperatureFacts { TemperatureFacts { provinces: record.rows.Value.zero(), regions: record.rows.Value.zero(), settings: record.rows.Value.zero() } }
+    fn least() -> u64 { 8 }
+    fn put(x: TemperatureFacts, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        record.rows.Value.put(x.provinces, mut out)?
+        record.rows.Value.put(x.regions, mut out)?
+        record.rows.Value.put(x.settings, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> TemperatureFacts fails { record.Invalid } {
+        let provinces: Vec<TemperatureFactProvince> = record.rows.Value.take(bytes, mut at)?
+        let regions: Vec<TemperatureFactRegion> = record.rows.Value.take(bytes, mut at)?
+        let settings: TemperatureFactSettings = record.rows.Value.take(bytes, mut at)?
+        TemperatureFacts { provinces, regions, settings }
+    }
+}
+
+@derive(Eq)
+pub struct TemperatureFactProvince {
+    pub active: bool
+    pub neighbours: Vec<u32>
+    pub area: Option<u32>
+    pub terrain: Option<i32>
+    pub terrain_refusal: Vec<u8>
+}
+
+priv const TEMPERATURE_FACT_PROVINCE_EMPTY: str = "noncanonical empty part of a temperature province"
+
+impl record.rows.Value for TemperatureFactProvince {
+    fn zero() -> TemperatureFactProvince { TemperatureFactProvince { active: record.rows.Value.zero(), neighbours: record.rows.Value.zero(), area: record.rows.Value.zero(), terrain: record.rows.Value.zero(), terrain_refusal: record.rows.Value.zero() } }
+    fn least() -> u64 { 1 }
+    fn put(x: TemperatureFactProvince, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        let flags = record.rows.flag(x.active, 0) | record.rows.flag(!x.neighbours.is_empty(), 1) | record.rows.flag(x.area.is_some(), 2)
+            | record.rows.flag(x.terrain.is_some(), 3) | record.rows.flag_of(x.terrain_refusal, 4)
+        out.push_byte(flags.to_u8())
+        if !x.neighbours.is_empty() { record.codec.push_rising(mut out, x.neighbours)? }
+        record.rows.put_maybe(x.area, mut out)?
+        record.rows.put_maybe(x.terrain, mut out)?
+        record.rows.put_held(x.terrain_refusal, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> TemperatureFactProvince fails { record.Invalid } {
+        let flags = record.codec.take_byte(bytes, mut at)?.to_u64()
+        if flags >> 5 != 0 { fail record.Invalid { why: "invalid temperature province flags" } }
+        let active = (flags >> 0) & 1 != 0
+        let neighbours: Vec<u32> = if (flags >> 1) & 1 == 0 { [] } else { record.codec.take_rising(bytes, mut at)? }
+        if neighbours.is_empty() && (flags >> 1) & 1 != 0 { fail record.Invalid { why: TEMPERATURE_FACT_PROVINCE_EMPTY } }
+        let area: Option<u32> = record.rows.take_maybe(flags, 2, bytes, mut at)?
+        let terrain: Option<i32> = record.rows.take_maybe(flags, 3, bytes, mut at)?
+        let terrain_refusal: Vec<u8> = record.rows.take_held(flags, 4, bytes, mut at, TEMPERATURE_FACT_PROVINCE_EMPTY)?
+        TemperatureFactProvince { active, neighbours, area, terrain, terrain_refusal }
+    }
+}
+
+@derive(Eq)
+pub struct TemperatureFactRegion {
+    pub area: u32
+    pub periods: Vec<TemperatureFactPeriod>
+    pub refusal: Vec<u8>
+}
+
+priv const TEMPERATURE_FACT_REGION_EMPTY: str = "noncanonical empty part of a temperature region"
+
+impl record.rows.Value for TemperatureFactRegion {
+    fn zero() -> TemperatureFactRegion { TemperatureFactRegion { area: record.rows.Value.zero(), periods: record.rows.Value.zero(), refusal: record.rows.Value.zero() } }
+    fn least() -> u64 { 2 }
+    fn put(x: TemperatureFactRegion, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        let flags = record.rows.flag_of(x.periods, 0) | record.rows.flag_of(x.refusal, 1)
+        out.push_byte(flags.to_u8())
+        record.rows.Value.put(x.area, mut out)?
+        record.rows.put_held(x.periods, mut out)?
+        record.rows.put_held(x.refusal, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> TemperatureFactRegion fails { record.Invalid } {
+        let flags = record.codec.take_byte(bytes, mut at)?.to_u64()
+        if flags >> 2 != 0 { fail record.Invalid { why: "invalid temperature region flags" } }
+        let area: u32 = record.rows.Value.take(bytes, mut at)?
+        let periods: Vec<TemperatureFactPeriod> = record.rows.take_held(flags, 0, bytes, mut at, TEMPERATURE_FACT_REGION_EMPTY)?
+        let refusal: Vec<u8> = record.rows.take_held(flags, 1, bytes, mut at, TEMPERATURE_FACT_REGION_EMPTY)?
+        TemperatureFactRegion { area, periods, refusal }
+    }
+}
+
+@derive(Eq, Copy)
+pub struct TemperatureFactPeriod {
+    pub start: i32
+    pub end: i32
+    pub minimum: i64
+    pub maximum: i64
+}
+
+@derive(Eq)
+pub struct TemperatureFactSettings {
+    pub variation: i64
+    pub max_change: i64
+    pub smoothing: i64
+    pub change_smoothing: i64
+    pub provinces_per_update: i32
+    pub terrain: Vec<TemperatureFactTerrain>
+}
+
+impl record.rows.Value for TemperatureFactSettings {
+    fn zero() -> TemperatureFactSettings { TemperatureFactSettings { variation: record.rows.Value.zero(), max_change: record.rows.Value.zero(), smoothing: record.rows.Value.zero(), change_smoothing: record.rows.Value.zero(), provinces_per_update: record.rows.Value.zero(), terrain: record.rows.Value.zero() } }
+    fn least() -> u64 { 6 }
+    fn put(x: TemperatureFactSettings, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        record.rows.Value.put(x.variation, mut out)?
+        record.rows.Value.put(x.max_change, mut out)?
+        record.rows.Value.put(x.smoothing, mut out)?
+        record.rows.Value.put(x.change_smoothing, mut out)?
+        record.rows.Value.put(x.provinces_per_update, mut out)?
+        record.rows.Value.put(x.terrain, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> TemperatureFactSettings fails { record.Invalid } {
+        let variation: i64 = record.rows.Value.take(bytes, mut at)?
+        let max_change: i64 = record.rows.Value.take(bytes, mut at)?
+        let smoothing: i64 = record.rows.Value.take(bytes, mut at)?
+        let change_smoothing: i64 = record.rows.Value.take(bytes, mut at)?
+        let provinces_per_update: i32 = record.rows.Value.take(bytes, mut at)?
+        let terrain: Vec<TemperatureFactTerrain> = record.rows.Value.take(bytes, mut at)?
+        TemperatureFactSettings { variation, max_change, smoothing, change_smoothing, provinces_per_update, terrain }
+    }
+}
+
+@derive(Eq, Copy)
+pub struct TemperatureFactTerrain {
+    pub terrain: i32
+    pub value: i64
+}
+
+impl record.rows.Value for TemperatureFactTerrain {
+    fn zero() -> TemperatureFactTerrain { TemperatureFactTerrain { terrain: record.rows.Value.zero(), value: record.rows.Value.zero() } }
+    fn least() -> u64 { 2 }
+    fn put(x: TemperatureFactTerrain, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        record.rows.Value.put(x.terrain, mut out)?
+        record.rows.Value.put(x.value, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> TemperatureFactTerrain fails { record.Invalid } {
+        let terrain: i32 = record.rows.Value.take(bytes, mut at)?
+        let value: i64 = record.rows.Value.take(bytes, mut at)?
+        TemperatureFactTerrain { terrain, value }
+    }
+}
+
+/// The end is kept as its distance from the start, and the maximum from the minimum.
+impl record.rows.Value for TemperatureFactPeriod {
+    fn zero() -> TemperatureFactPeriod { TemperatureFactPeriod { start: 0, end: 0, minimum: 0, maximum: 0 } }
+    fn least() -> u64 { 4 }
+    fn put(x: TemperatureFactPeriod, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        record.codec.push_zigzag(mut out, x.start.to_i64())
+        record.codec.push_zigzag(mut out, x.end.to_i64() - x.start.to_i64())
+        record.codec.push_zigzag(mut out, x.minimum)
+        record.codec.push_zigzag(mut out, x.maximum.wrapping_sub(x.minimum))
+    }
+    fn take(bytes: [u8], mut at: u64) -> TemperatureFactPeriod fails { record.Invalid } {
+        let start = record.codec.take_zigzag_i32(bytes, mut at)?
+        let length = record.codec.take_zigzag(bytes, mut at)?
+        // A length beyond 33 bits can't be right, and the sum below has room for any other.
+        if length > 0xffff_ffff || length < -0xffff_ffff { fail record.Invalid { why: "temperature period end out of range" } }
+        let end = start.to_i64() + length
+        if end < std.i32.MIN.to_i64() || end > std.i32.MAX.to_i64() { fail record.Invalid { why: "temperature period end out of range" } }
+        let minimum = record.codec.take_zigzag(bytes, mut at)?
+        let span = record.codec.take_zigzag(bytes, mut at)?
+        TemperatureFactPeriod { start, end: end.to_i32(), minimum, maximum: minimum.wrapping_add(span) }
+    }
+}

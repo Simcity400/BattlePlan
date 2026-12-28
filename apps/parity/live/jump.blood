@@ -1,0 +1,89 @@
+/// How long somebody waits for an hour that he jumps to while the map still loads: `parity_live jump RECORDING COPY.battleplan PERCENT,PERCENT..`. The hours lie at so many percent of the last run.
+///
+/// Once in the recording itself, where nothing moves any more, and once in a copy whose last run goes on: the recorder has saved it and laid its end anew. There the hour may wait for a few pieces more and no longer.
+namespace parity_live
+
+/// So many pieces of the plan are there before the jump, and so many more the hour may take where the recorder still moves something.
+priv const PIECES_BEFORE: u64 = 3
+priv const MORE_PIECES: u64 = 6
+
+@derive(Copy)
+priv struct Jumped { wait_ms: i64, pieces: u64, whole_ms: i64 }
+
+fn jump(path: str, copy: str, percents: [i64]) needs { publish.Outside, facts.kit.Content } fails { publish.Failed } {
+    copy_to_go_on(path, copy)?
+    resave(copy, 2, 0, true)?
+    let wrong: Vec<str> = []
+    for percent in percents {
+        let (least_still, least_live): (u64, u64) = (std.u64.MAX, std.u64.MAX)
+        for round in 0..3u64 {
+            let (still, live) = (jumped(path, percent)?, jumped(copy, percent)?)
+            say("round $round, $percent %: nothing moves ${still.wait_ms} ms, ${still.pieces} pieces, whole after ${still.whole_ms} ms; the end may move ${live.wait_ms} ms, ${live.pieces} pieces, whole after ${live.whole_ms} ms")
+            least_still = std.num.min(least_still, still.pieces)
+            least_live = std.num.min(least_live, live.pieces)
+        }
+        // How much a piece brings follows the clock, so one round says little.
+        if least_live > least_still + MORE_PIECES { wrong.push("$percent %: $least_live pieces for $least_still") }
+    }
+    if !wrong.is_empty() { fail failed("an hour waits for what others need: ${wrong[0]}") }
+}
+
+/// Not `copy_file`: a recording that is for reading only would give a copy that nobody can go on with.
+priv fn copy_to_go_on(path: str, copy: str) needs { std.sys.Fs } fails { publish.Failed } {
+    let file = std.sys.Fs.read(path) catch { why => fail failed("$why") }
+    std.sys.Fs.write(copy, file) catch { why => fail failed("$why") }
+}
+
+priv fn jumped(path: str, percent: i64) -> Jumped needs { publish.Outside, facts.kit.Content } fails { publish.Failed } {
+    let own = campaign.open.Campaign.start(campaign.open.Opening { path: path.clone(), joins: std.BTreeMap.new() }, record.write.Stop.new()) catch { why => fail failed(why.text()) }
+    defer own.close()
+    let kept = MapKept.open_slowly(own)?
+    defer kept.close()
+    let .Some(campaign.open.LineIndex { index }) = own.main_line() else { fail failed("no history") }
+    let line: view record.hour.Line = own.lines[index]
+    let own_run: view record.hour.Stretch = line.stretches[line.stretches.len() - 1]
+    let (first, last) = (own_run.first.to_i64(), own_run.last.to_i64())
+    let hour = (first + (last - first) * percent / 100).to_i32()
+    let moment = map.hour.Moment.of(line, hour) catch { _ => fail failed("a gap at hour $hour") }
+    let began = std.sys.Clock.now()
+    let pair = map.hour.Pair.of(kept.held.history, kept.wanted)
+    let chosen = pair.shown.choose(kept.wanted)
+    let out = Jumped { wait_ms: -1, pieces: 0, whole_ms: 0 }
+    let (pieces, jumped_at): (u64, Option<u64>) = (0, .None)
+    while kept.held.next() is .Some(step) {
+        if jumped_at is .None && pieces >= PIECES_BEFORE {
+            kept.held.tell(moment.at, kept.at, map.layers.run.Heights { height: 100.0f32, target: .None }, true, false)
+            jumped_at = .Some(std.sys.Clock.now())
+        }
+        let news = kept.held.read(kept.hand.recording, step)
+        if news.is_nothing() { fail failed("a step was not read: ${kept.held.why_unread() ?? "no memory"}") }
+        let _ = kept.held.take(news)
+        if step == .Columns { pieces += 1 }
+        let .Some(since) = jumped_at else { continue }
+        if out.wait_ms >= 0 { continue }
+        out.pieces += 1
+        if !pair.go_held(kept.hand.recording, kept.held.history, moment, chosen) { continue }
+        out.wait_ms = ms_of(since)
+        let cells: u64 = 0
+        map.hour.show(kept.hand.recording, kept.held.history, kept.held.near, moment, chosen, mut pair.shown)
+        let differs = pair.shown.differences(kept.held.history, kept.hand.recording, chosen, mut cells)
+        if !differs.is_empty() || cells == 0 { fail failed("the map differs from the file at hour $hour behind the jump") }
+        say("  $hour of $first to $last, ${kept.told_of_moves()}, ${looks_that_move(kept.hand.recording)}")
+    }
+    out.whole_ms = ms_of(began)
+    if out.wait_ms < 0 { fail failed("the hour never came, or everything was there before the jump") }
+    let _ = kept.check(own)?
+    out
+}
+priv fn looks_that_move(on: record.file.Recording) -> str needs { publish.Outside } {
+    let unpacker = on.container.unpacker()
+    defer unpacker.close()
+    let from = on.container.moves_from(mut unpacker)
+    let (hours, moving): (i64, i64) = (0, 0)
+    for run in 0..on.runs.len() {
+        let (first, through) = (on.runs[run].directory.first.to_i64(), on.runs[run].directory.through.to_i64())
+        hours += through - first + 1
+        if record.looks.moves_since(on, run, from) is .Some(hour) { moving += through - hour.to_i64() + 1 }
+    }
+    "looks of $moving of $hours hours may move"
+}

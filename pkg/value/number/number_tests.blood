@@ -1,0 +1,29 @@
+namespace value.number
+
+test "equal figures are equal values" {
+    assert Fixed.from_i64(1500, 3)? == Fixed.from_i64(15, 1)?
+    assert Fixed.parse("0010.50")? == Fixed.from_i64(105, 1)?
+    assert Fixed.from_i64(0, 9)? == Fixed.ZERO
+}
+test "a figure is refused, never rounded" {
+    assert (try Fixed.from_i64(1, 31)) == .Err(.ScaleTooLarge)
+    assert (try Fixed.parse("1.")) == .Err(.NotADecimal)
+    assert (try Fixed.parse("+1")) == .Err(.NotADecimal)
+    assert (try Fixed.from_f64(1e-40)) == .Err(.TooPrecise)
+    assert (try Fixed.from_f64(1e39)) == .Err(.OutOfRange)
+}
+test "figures of any scale compare by what they are" {
+    assert Fixed.parse("-1.5")? < Fixed.parse("-1.25")?
+    assert Fixed.parse("0.000000000000000000000000000001")? < Fixed.parse("99999999999999999999999999999")?
+    assert Fixed.parse("2")?.checked_sub(Fixed.parse("0.75")?)? == Fixed.parse("1.25")?
+    assert "${Fixed.parse("-0.05")?}" == "-0.05"
+}
+test "a quotient ends or does not" {
+    assert Fixed.from_ratio(game.number.Wide.from_i64(1), game.number.Wide.from_i64(-8)) == .Some(Fixed.parse("-0.125")?)
+    assert Fixed.from_ratio(game.number.Wide.from_i64(1), game.number.Wide.from_i64(3)) is .None
+    assert Scale.fixed(.Binary(3), 5)? == Fixed.parse("0.625")?
+}
+test "the ends of each power of ten" {
+    let rising = [Fixed.integer(-20), Fixed.integer(-12), Fixed.integer(-11), Fixed.integer(1), Fixed.integer(2), Fixed.integer(9), Fixed.integer(10)]
+    assert decade_ends(rising) == [Fixed.integer(-20), Fixed.integer(-11), Fixed.integer(1), Fixed.integer(9), Fixed.integer(10)]
+}

@@ -1,0 +1,161 @@
+/// The cells of what is read, as JSON, as CSV and in the order of `--sort`. Memory only.
+namespace app.data
+
+/// `Word`: a text that always is there, such as a key, a colour or the name of a picture. `Whole`: a number that is no figure of the game, such as an hour or a slot.
+@derive(Eq)
+enum Cell { Empty, Figure(value.Value<value.number.Fixed>), Text(value.Value<value.Text>), Word(str), Whole(i64), List(Vec<value.Value<value.Text>>) }
+
+fn colour(paint: facts.kit.PartPaint) -> str {
+    match paint {
+        // The recording holds no transparency.
+        .Recorded(rgb) => "#${two_digits(rgb.red)}${two_digits(rgb.green)}${two_digits(rgb.blue)}ff"
+        .Series(number) => "series $number"
+    }
+}
+priv const DIGITS: str = "0123456789abcdef"
+priv fn two_digits(byte: u8) -> str {
+    let (high, low) = ((byte >> 4).to_u64(), (byte & 15).to_u64())
+    "${DIGITS[high..high + 1]}${DIGITS[low..low + 1]}"
+}
+/// The whole number in a cell, if there is one.
+fn Cell.whole(cell: Cell) -> Option<i64> {
+    match cell {
+        .Whole(number) => .Some(number)
+        .Figure(figure) => {
+            let measured = figure.figure()?
+            (try measured.trunc().to_i64()).ok()
+        }
+        _ => .None
+    }
+}
+
+priv fn state_of_bound(bound: value.Bound) -> agent.State { if bound == .AtLeast { .AtLeast } else { .Partial } }
+priv fn state_of_gap(gap: value.Gap) -> agent.State {
+    match gap {
+        .NotRecorded => .NotRecorded
+        .NotApplicable => .NotApplicable
+        .Pending => .Pending
+    }
+}
+
+/// The figure with all of its digits: numbers of JSON keep their text here, as in the Rust app.
+priv fn number_json(figure: value.number.Fixed) -> std.json.Value { .Number { value: std.json.Number { text: "$figure" } } }
+/// A known cell as it is, one that is not known whole as `{"partial": 5, "reason": 2}` or `{"notRecorded": 2}`, with the place of the reason in `reasons`.
+fn cell_json(cell: Cell, mut reasons: agent.Reasons) -> std.json.Value {
+    match cell {
+        .Empty => .Null
+        .Figure(figure) => match figure {
+            .Known(own) => number_json(own)
+            .Part { value: own, reason, bound } => part_json(bound, number_json(own), reason, mut reasons)
+            .Absent { gap, reason } => gap_json(gap, reason, mut reasons)
+        }
+        .Text(text) => text_json(text, mut reasons)
+        .Word(text) => game.json.of_text(text)
+        .Whole(number) => game.json.of_i64(number)
+        .List(texts) => {
+            let items: Vec<std.json.Value> = []
+            for text in texts { items.push(text_json(text, mut reasons)) }
+            game.json.list(move items)
+        }
+    }
+}
+priv fn text_json(text: value.Value<value.Text>, mut reasons: agent.Reasons) -> std.json.Value {
+    match text {
+        .Known(own) => game.json.of_text(own.text().to_owned())
+        .Part { value: own, reason, bound } => part_json(bound, game.json.of_text(own.text().to_owned()), reason, mut reasons)
+        .Absent { gap, reason } => gap_json(gap, reason, mut reasons)
+    }
+}
+priv fn part_json(bound: value.Bound, move known: std.json.Value, reason: value.Reason, mut reasons: agent.Reasons) -> std.json.Value {
+    let place = reasons.index(reason.text().to_owned())
+    agent.cell(state_of_bound(bound), .Some(known), place)
+}
+priv fn gap_json(gap: value.Gap, reason: value.Reason, mut reasons: agent.Reasons) -> std.json.Value {
+    let place = reasons.index(reason.text().to_owned())
+    agent.cell(state_of_gap(gap), .None, place)
+}
+
+/// What stands in CSV for a cell: its text, and `recorded`, `empty` or a state with its reason.
+struct Written { shown: str, state: str }
+const RECORDED: str = "recorded"
+/// Between the texts of a list.
+priv const LISTED: str = "; "
+fn cell_csv(cell: Cell) -> Written {
+    match cell {
+        .Empty => Written { shown: "", state: "empty" }
+        .Figure(figure) => match figure {
+            .Known(own) => written("$own")
+            .Part { value: own, reason, bound } => Written { shown: "$own", state: state_text(state_of_bound(bound), reason) }
+            .Absent { gap, reason } => gap_csv(gap, reason)
+        }
+        .Text(text) => text_csv(text)
+        .Word(text) => written(text)
+        .Whole(number) => written("$number")
+        .List(texts) => {
+            let (shown, state): (Vec<str>, str) = ([], RECORDED.clone())
+            for text in texts {
+                let own = text_csv(text)
+                shown.push(own.shown.clone())
+                if state == RECORDED { state = own.state.clone() }
+            }
+            Written { shown: std.text.join(shown, LISTED), state }
+        }
+    }
+}
+priv fn written(shown: str) -> Written { Written { shown: shown.clone(), state: RECORDED.clone() } }
+priv fn text_csv(text: value.Value<value.Text>) -> Written {
+    match text {
+        .Known(own) => written(own.text().to_owned())
+        .Part { value: own, reason, bound } => Written { shown: own.text().to_owned(), state: state_text(state_of_bound(bound), reason) }
+        .Absent { gap, reason } => gap_csv(gap, reason)
+    }
+}
+priv fn gap_csv(gap: value.Gap, reason: value.Reason) -> Written { Written { shown: state_of_gap(gap).name().clone(), state: state_text(state_of_gap(gap), reason) } }
+priv fn state_text(state: agent.State, reason: value.Reason) -> str { "${state.name()}: ${reason.text()}" }
+/// A field of a line of CSV, in quotes where it needs them.
+fn csv_field(text: str) -> str {
+    if !text.contains(",") && !text.contains("\"") && !text.contains("\n") && !text.contains("\r") { return text.clone() }
+    let doubled = text.replace("\"", "\"\"")
+    "\"$doubled\""
+}
+
+/// What `--sort` goes by. `rank`: 0 for what is known, then the states in the order of `agent.State.rank`, and last where nothing stands.
+struct SortKey { rank: u8, by: SortBy }
+enum SortBy { Number(value.number.Fixed), Words(str), Nothing }
+fn sort_key(cell: Cell) -> SortKey {
+    match cell {
+        .Empty => SortKey { rank: 255, by: .Nothing }
+        .Figure(figure) => match figure {
+            .Known(own) => SortKey { rank: 0, by: .Number(own) }
+            .Part { value: own, bound, .. } => SortKey { rank: state_of_bound(bound).rank(), by: .Number(own) }
+            .Absent { gap, .. } => SortKey { rank: state_of_gap(gap).rank(), by: .Nothing }
+        }
+        .Text(text) => text_sort_key(text)
+        .Word(text) => SortKey { rank: 0, by: .Words(text.clone()) }
+        .Whole(number) => SortKey { rank: 0, by: .Number(value.number.Fixed.integer(number)) }
+        .List(texts) => if texts.is_empty() { SortKey { rank: 255, by: .Nothing } } else { text_sort_key(texts[0]) }
+    }
+}
+priv fn text_sort_key(text: value.Value<value.Text>) -> SortKey {
+    match text {
+        .Known(own) => SortKey { rank: 0, by: .Words(own.text().to_owned()) }
+        .Part { value: own, bound, .. } => SortKey { rank: state_of_bound(bound).rank(), by: .Words(own.text().to_owned()) }
+        .Absent { gap, .. } => SortKey { rank: state_of_gap(gap).rank(), by: .Nothing }
+    }
+}
+/// `descending` turns the numbers and the texts around, never the ranks: what is not known stays behind.
+fn SortKey.compare(a: SortKey, b: SortKey, descending: bool) -> Ordering {
+    let by: Ordering = match a.by {
+        .Number(x) => match b.by {
+            .Number(y) => std.Ord.cmp(x, y)
+            _ => .Less
+        }
+        .Words(x) => match b.by {
+            .Number(_) => .Greater
+            .Words(y) => std.Ord.cmp(x, y)
+            .Nothing => .Less
+        }
+        .Nothing => if b.by is .Nothing { .Equal } else { .Greater }
+    }
+    a.rank.cmp(b.rank).then(if descending { by.reverse() } else { by })
+}

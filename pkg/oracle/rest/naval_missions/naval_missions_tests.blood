@@ -1,0 +1,52 @@
+namespace oracle.rest.naval_missions
+
+test "presence counts the hours the game looks at" {
+    assert presence_of([5, 0, -1, 7]) == (2, 3)
+    let long: Vec<i32> = Vec.filled(800, 1)
+    assert presence_of(long) == (720, 720) && presence_of([]) == (0, 0)
+}
+
+test "a raider follows its second target when the first is gone" {
+    assert is_after_convoys(.Some([.Some(true), .None])) && is_after_convoys(.Some([.Some(false), .Some(true)]))
+    assert !is_after_convoys(.None) && !is_after_convoys(.Some([.None, .Some(true)])) && !is_after_convoys(.Some([.Some(false), .Some(false)]))
+}
+
+test "only four missions have rows of their own" {
+    assert is_own_kind(2) && is_own_kind(3) && is_own_kind(4) && is_own_kind(9) && !is_own_kind(0) && !is_own_kind(-1) && !is_own_kind(5)
+}
+
+test "a word of the save is the one we mean" {
+    assert (try key_of(.None, .RaidingRegion, "gone")) is .Err(missing) && missing.why == "gone"
+    let other = b"something_else".to_vec()
+    assert (try key_of(oracle.present(other), .RaidingRegion, "gone")) is .Err(wrong) && wrong.why == game.values.fixed_tokens.FixedToken.RaidingRegion.mismatch()
+}
+
+test "values at or below zero are not saved" {
+    let report = oracle.Report.new(.None)
+    compare_cache(.Some(5), .Some(5), "x", "radar_cache", mut report)?
+    assert report.differences.is_empty() && report.limitations.len() == 0 && report.scalar_checks == 1
+    compare_cache(.Some(-5), .None, "x", "radar_cache", mut report)?
+    assert report.differences.is_empty() && report.limitations.len() == 1
+    compare_cache(.Some(5), .None, "x", "air_cache", mut report)?
+    assert report.differences == ["x.air_cache positive serializer projection: replay Some(5), save None"]
+    assert (try compare_cache(.None, .None, "x", "air_cache", mut report)) is .Err(refused) && refused.why == "x.air_cache: demanded native read unavailable"
+}
+
+test "a row is held against its task force and its fleet" {
+    let row: record.tables.domains.naval.NavalMissionTaskForceRow = record.rows.Row.blank(record.rows.Row.key(record.tables.domains.world.CountryLinkRow { id: 7, canonical_slot: 0 }))
+    row.fuel = 9
+    row.convoys = -2
+    row.leader = 4
+    let saved = content.save.naval_missions.TaskForce { fleet: 1, mission: 3, underway_replenishment: .Some(false), fuel: .None, requested: .None, headquarters: 0, convoys: .None }
+    let pack = content.save.naval_missions.Pack.default()
+    let unsaved = Unsaved { leaders: 0, negative_convoys: 0 }
+    let report = oracle.Report.new(.None)
+    compare_row(row, saved, pack, "x", mut unsaved, mut report)
+    assert report.differences == ["x.fuel: replay 9, save 0", "x fleet: replay \"present\", save \"absent\""] && report.scalar_checks == 5 && unsaved.negative_convoys == 1
+    pack.fleet_leaders.insert(1, .None)
+    compare_row(row, saved, pack, "x", mut unsaved, mut report)
+    assert unsaved.leaders == 1 && unsaved.negative_convoys == 2 && report.differences.len() == 3
+    pack.fleet_leaders.insert(1, .Some(5))
+    compare_row(row, saved, pack, "x", mut unsaved, mut report)
+    assert report.differences[4] == "x.leader: replay 4, save 5"
+}

@@ -1,0 +1,959 @@
+/// A line of time, as the top bar and the export dialog have one: what lies on it, which stretch of it is seen, where an hour stands, how
+/// it is pulled, drawn and read out.
+///
+/// What an hour does not change is a `Line`, made when the history or the export changes. What it does change is a `Playhead`, which is
+/// copied. So a drag makes no list and shapes only the parts of a date that it has not shown before.
+///
+///     let g = Geometry.of(box, line, zoom.view(line), now.drawn, look.c())
+///     hold.put_places(line, now, g, keys, look.c(), mut layer.places)               // before `Router.turn`
+///     for one in told { if hold.hear(one, line, now, g, keys, mut zoom, look.c()) is .Moved(hour) { .. } }
+///     ruler.draw_track(mut out, line, now, zoom.view(line), hold.look(router, line, now, keys, g, look.c()), box, look, 1.0)
+///
+/// Places are points of the window, as everywhere; only what `Geometry` says of the line itself counts from the left edge of its box, so
+/// that the sums are those of the Rust app. Times here are what a call may cost, nobody has measured one.
+namespace app.bars
+
+/// The smallest numbers above 0, so that nothing is divided by it.
+const LEAST_SPAN: f64 = 2.2250738585072014e-308
+const LEAST_WIDTH: f32 = 1.1754944e-38f32
+
+/// The hours of a line, from the first to the last.
+@derive(Copy, Eq)
+pub struct Hours { pub first: f64, pub last: f64 }
+pub fn Hours.of(extent: game.time.Extent) -> Hours { Hours { first: extent.first.to_f64(), last: extent.last.to_f64() } }
+/// How many they are, never less than one.
+pub fn Hours.span(hours: Hours) -> f64 { (hours.last - hours.first).max(1.0) }
+
+/// The stretch of a line that is seen.
+@derive(Copy, Eq)
+pub struct View { pub from: f64, pub to: f64 }
+pub fn View.whole(hours: Hours) -> View { View { from: hours.first, to: hours.first + hours.span() } }
+pub fn View.span(view: View) -> f64 { (view.to - view.from).max(LEAST_SPAN) }
+/// Whether an hour is in it, both ends included.
+pub fn View.shows(view: View, hour: f64) -> bool { hour >= view.from && hour <= view.to }
+/// The same stretch, no shorter than `least` hours and inside of the line.
+fn View.within(view: View, hours: Hours, least: f64) -> View {
+    let span = view.span().clamp(least.min(hours.span()), hours.span())
+    let from = view.from.clamp(hours.first, hours.first + hours.span() - span)
+    View { from, to: from + span }
+}
+fn View.zoomed_at(view: View, hour: f64, fraction: f64, factor: f64, hours: Hours, least: f64) -> View {
+    let span = (view.span() * factor).clamp(least.min(hours.span()), hours.span())
+    let from = hour - fraction.clamp(0.0, 1.0) * span
+    View { from, to: from + span }.within(hours, least)
+}
+fn View.eased(view: View, goal: View, keep: f64, snap: f64) -> View {
+    let k = keep.clamp(0.0, 1.0)
+    let next = View { from: goal.from + (view.from - goal.from) * k, to: goal.to + (view.to - goal.to) * k }
+    if (next.from - goal.from).abs().max((next.to - goal.to).abs()) < goal.span() * snap { goal } else { next }
+}
+
+/// Where a save was loaded or another history begins, and what is said of it: `12 Mar 1938 · Loaded A Save`.
+@derive(Eq)
+pub struct Load { pub hour: f64, pub text: str }
+/// A stretch in a colour of its own, such as the time in which an export follows a front.
+@derive(Copy, Eq)
+pub struct Band { pub first: f64, pub last: f64, pub colour: draw.style.ColourRole }
+
+/// What lies on a line. `key`: another one for another history; a zoom belongs to it. `gaps`: hours that nobody recorded, as `gaps_of` has
+/// them. `framings`: hours for which the camera of an export was set. `says_hour`: the plate says the hour of the day as well.
+@derive(Eq)
+pub struct Line {
+    pub key: draw.marks.Key
+    pub hours: Hours
+    pub gaps: Vec<(f64, f64)> = []
+    pub loads: Vec<Load> = []
+    pub doubts: Vec<record.records.Doubt> = []
+    pub bands: Vec<Band> = []
+    pub framings: Vec<f64> = []
+    pub says_hour: bool = false
+}
+/// The line of a history, for the top bar. When the history changes, never in a frame.
+pub fn Line.of_history(role: settings.campaigns.Role, branch: settings.campaigns.Branch, extent: game.time.Extent) -> Line {
+    let hours = Hours.of(extent)
+    let loaded: Vec<i32> = []
+    if branch.fork is .Some(hour) { loaded.push(hour) }
+    for join in branch.joins { loaded.push(join.at) }
+    Line { key: draw.marks.Key.of(("timeline", role.number, branch.id)), hours, gaps: gaps_of(branch.gaps, hours), loads: loads_of(loaded), doubts: branch.doubts.clone() }
+}
+/// Gaps as a line draws them: half an hour wider on both sides, and none beyond its ends.
+pub fn gaps_of(gaps: [game.time.Extent], hours: Hours) -> Vec<(f64, f64)> { [((gap.first.to_f64() - 0.5).max(hours.first), (gap.last.to_f64() + 0.5).min(hours.last)) for gap in gaps] }
+/// The words for each hour in which a save was loaded.
+pub fn loads_of(hours: [i32]) -> Vec<Load> { [Load { hour: hour.to_f64(), text: "${value.date.format_day(hour)} · $LOADED_A_SAVE" } for hour in hours] }
+/// `Recording Gap · 3 Sep 1939 · 04:00–5 Sep 1939 · 11:00`
+fn gap_text(gap: (f64, f64)) -> str { "${value.missing.RECORDING_GAP} · ${value.date.format_date_time(gap.0.ceil().to_i32())}–${value.date.format_date_time(gap.1.floor().to_i32())}" }
+/// The hour that a place on a line shows: the one that has begun, as playback has it. Dates, tips, marks and speech of every line go by it.
+fn shown_hour(position: f64) -> i32 { position.floor().to_i32() }
+/// What is said of marked hours, in tips and to a screen reader: `3 Sep 1939 · 04:00 · Read late. Some values may be too new.`
+fn mark_text(first: i32, last: i32, how: record.records.Lateness) -> str {
+    let date = value.date.format_date_time(first)
+    if last != first { date.push("–${value.date.format_date_time(last)}") }
+    "$date · ${how.words()}"
+}
+/// `mark_text` of the hour at a place on the line, if it is marked.
+fn Line.mark_said(line: Line, position: f64) -> Option<str> {
+    let hour = shown_hour(position)
+    .Some(mark_text(hour, hour, record.records.doubt_at(line.doubts, hour).how?))
+}
+/// What a screen reader hears of an hour on it: `3 Sep 1939 · 04:00`, and in a gap that nothing was recorded and from when to when.
+/// Makes a text, so ask when the hour is another one.
+pub fn Line.said(line: Line, position: f64) -> str {
+    let hour = shown_hour(position)
+    let date = value.date.format_date_time(hour)
+    for gap in line.gaps { if gap.0.ceil().to_i32() <= hour && hour <= gap.1.floor().to_i32() { return "$date · ${gap_text(gap)}" } }
+    line.mark_said(position) ?? date
+}
+fn Line.is_in_gap(line: Line, hour: f64) -> bool {
+    for gap in line.gaps { if hour > gap.0 && hour < gap.1 { return true } }
+    false
+}
+/// All of it that is drawn. The words of the saves are not.
+fn Line.feed(line: Line, mut d: draw.marks.Digest) {
+    d.u64(line.key.bits)
+    d.u64(line.hours.first.to_bits())
+    d.u64(line.hours.last.to_bits())
+    d.u64(line.gaps.len())
+    for gap in line.gaps {
+        d.u64(gap.0.to_bits())
+        d.u64(gap.1.to_bits())
+    }
+    d.u64(line.loads.len())
+    for load in line.loads { d.u64(load.hour.to_bits()) }
+    d.u64(line.doubts.len())
+    for mark in line.doubts {
+        d.u32(mark.first.to_u32())
+        d.u32(mark.last.to_u32())
+    }
+    d.u64(line.bands.len())
+    for band in line.bands {
+        d.u64(band.first.to_bits())
+        d.u64(band.last.to_bits())
+        d.u64(band.colour.at())
+    }
+    d.u64(line.framings.len())
+    for hour in line.framings { d.u64(hour.to_bits()) }
+}
+
+/// The hour of a turn on a line. `position`: the hour that counts, with its fraction; `drawn`: where the playhead stands while it glides
+/// there. `is_on`: there is an hour to be moved. `dim`: how far the line steps back while a page is laid out, from 0 to 1. `trim`: the
+/// first and the last hour of a film; outside of them the line is dimmed.
+@derive(Copy, Eq)
+pub struct Playhead { pub position: f64, pub drawn: f64, pub is_on: bool, pub is_playing: bool = false, pub dim: f32 = 0.0f32, pub trim: Option<(f64, f64)> = .None }
+
+/// Which stretch of a line is seen, and which one it is on its way to. For a line with another key it begins with all of it. Nothing here
+/// takes memory, and every question costs a few sums.
+@derive(Copy, Eq)
+pub struct Zoom { priv held: Option<(draw.marks.Key, View, View)> = .None }
+pub fn Zoom.new() -> Zoom { Zoom {} }
+pub fn Zoom.view(zoom: Zoom, line: Line) -> View { if zoom.held is .Some(held) { if held.0 == line.key { return held.2 } }; View.whole(line.hours) }
+pub fn Zoom.goal(zoom: Zoom, line: Line) -> View { if zoom.held is .Some(held) { if held.0 == line.key { return held.1 } }; View.whole(line.hours) }
+fn Zoom.aim(mut zoom: Zoom, line: Line, goal: View, c: draw.style.ChromeStyle) {
+    let shown = zoom.view(line)
+    zoom.held = .Some((line.key, goal.within(line.hours, least_hours(c)), shown))
+}
+fn least_hours(c: draw.style.ChromeStyle) -> f64 { c.line_zoom_min_hours_count.to_f64() }
+/// Shows more or less of it: `factor` times as many hours. `around`: an hour, and where in the stretch it stands from 0 to 1, that stays in
+/// its place, as the one under the pointer does. Without it that is the playhead, or the middle when the playhead is out of sight.
+///
+/// `zoom.step(line, now, c.line_zoom_in_ratio.to_f64(), .None, c)` is the button with the plus.
+pub fn Zoom.step(mut zoom: Zoom, line: Line, now: Playhead, factor: f64, around: Option<(f64, f64)>, c: draw.style.ChromeStyle) {
+    let goal = zoom.goal(line)
+    let (hour, fraction): (f64, f64) = (0.0, 0.0)
+    if around is .Some(own) {
+        hour = own.0
+        fraction = own.1
+    } else {
+        hour = if goal.shows(now.position) { now.position } else { (goal.from + goal.to) * 0.5 }
+        fraction = (hour - goal.from) / goal.span()
+    }
+    zoom.aim(line, goal.zoomed_at(hour, fraction, factor, line.hours, least_hours(c)), c)
+}
+/// Moves the stretch just as far as an hour needs to be seen.
+pub fn Zoom.reveal(mut zoom: Zoom, line: Line, hour: f64, c: draw.style.ChromeStyle) {
+    let goal = zoom.goal(line)
+    let by = (hour - goal.to).max(0.0) + (hour - goal.from).min(0.0)
+    if by != 0.0 { zoom.aim(line, View { from: goal.from + by, to: goal.to + by }, c) }
+}
+/// Goes on by one frame, and along with a playhead that plays out of sight. Answers whether it still moves.
+pub fn Zoom.ease(mut zoom: Zoom, line: Line, now: Playhead, dt: f64, is_reduced: bool, c: draw.style.ChromeStyle) -> bool needs { sys.maths.C64 } {
+    let keep: f64 = if is_reduced || dt <= 0.0 { 0.0 } else { sys.maths.C64.exp(-dt * c.line_ease_ratio.to_f64()) }
+    let least = least_hours(c)
+    let goal = zoom.goal(line).within(line.hours, least)
+    let is_ahead = now.position > goal.from + goal.span() * c.line_follow_ahead_ratio.to_f64() && goal.to < line.hours.last
+    if now.is_on && now.is_playing && (!goal.shows(now.position) || is_ahead) {
+        let from = now.position - goal.span() * c.line_follow_behind_ratio.to_f64()
+        goal = View { from, to: from + goal.span() }.within(line.hours, least)
+    }
+    let shown = zoom.view(line).within(line.hours, least).eased(goal, keep, c.line_snap_ratio.to_f64())
+    zoom.held = .Some((line.key, goal, shown))
+    shown != goal
+}
+
+/// Where things stand on a line that lies in `box`. `left`, `right`, `playhead` and `knob` count from the left edge of the box. `knob`: the
+/// middle of the plate with the date, which stays on the line when the playhead has left what is seen; `is_on`: it has not. Copied; some
+/// twenty sums.
+@derive(Copy, Eq)
+pub struct Geometry { pub box: draw.marks.Rect, pub left: f32, pub right: f32, pub playhead: f32, pub knob: f32, pub knob_width: f32, pub is_on: bool, pub view: View }
+/// `position`: `now.drawn` for what is drawn, `now.position` for what is pulled.
+pub fn Geometry.of(box: draw.marks.Rect, line: Line, view: View, position: f64, c: draw.style.ChromeStyle) -> Geometry {
+    let width = box.width()
+    let knob_width = c.line_knob_width + (if line.says_hour { c.line_knob_clock_width } else { 0.0f32 })
+    let g = Geometry { box, left: c.line_pad, right: (width - c.line_pad).max(c.line_pad), playhead: 0.0, knob: 0.0, knob_width, is_on: false, view }
+    g.playhead = g.x_of(position)
+    g.is_on = g.playhead >= g.left - 0.5 && g.playhead <= g.right + 0.5
+    let reach = knob_width * 0.5 + c.line_knob_inset
+    g.knob = g.playhead.clamp(reach, (width - reach).max(reach))
+    g
+}
+/// How far from the left edge of the box an hour stands, also one that is not seen.
+pub fn Geometry.x_of(g: Geometry, hour: f64) -> f32 { g.left + ((hour - g.view.from) / g.view.span()).to_f32() * (g.right - g.left) }
+/// The hour at a place of the window, also beyond the ends of the line.
+pub fn Geometry.hour_at(g: Geometry, x: f32) -> f64 { g.hour_of(x - g.box.x0) }
+fn Geometry.hour_of(g: Geometry, x: f32) -> f64 { g.view.from + ((x - g.left) / (g.right - g.left).max(LEAST_WIDTH)).to_f64() * g.view.span() }
+/// The same on the overview, which always shows all of the line.
+fn Geometry.on_whole(g: Geometry, hours: Hours) -> Geometry { Geometry { view: View.whole(hours), ..g } }
+/// The plate with the date, in the window: what a calendar hangs on.
+pub fn Geometry.knob_box(g: Geometry, c: draw.style.ChromeStyle) -> draw.marks.Rect {
+    let x = g.box.x0 + g.knob
+    draw.marks.Rect.of(x - g.knob_width * 0.5, g.box.y0 + c.line_knob_top, x + g.knob_width * 0.5, g.box.y0 + c.line_knob_top + c.line_knob_height)
+}
+/// The grip at one end of a film, in the window.
+pub fn Geometry.grip_box(g: Geometry, hour: f64, is_end: bool, c: draw.style.ChromeStyle) -> draw.marks.Rect {
+    let x = g.box.x0 + g.x_of(hour) - (if is_end { 0.0f32 } else { c.export_trim_width })
+    let y = g.box.y0 + c.line_base_y - c.export_trim_height * 0.5
+    draw.marks.Rect.of(x, y, x + c.export_trim_width, y + c.export_trim_height)
+}
+/// Whether a height of the window belongs to the overview below the line, which is there while less than all of the line is seen.
+fn Geometry.is_overview(g: Geometry, line: Line, y: f32, c: draw.style.ChromeStyle) -> bool {
+    let top = g.box.y0 + c.line_height - c.line_strip_inset - c.line_strip_height - c.line_strip_inset
+    c.show_timeline_strip && g.view.span() < line.hours.span() * (1.0 - c.line_edge_ratio.to_f64()) && y >= top
+}
+
+/// The keys of a line's places: the whole of it, and the plate with the date.
+@derive(Copy, Eq)
+pub struct LineKeys { pub line: draw.marks.Key, pub knob: draw.marks.Key }
+/// The key of a grip, and of the mark of the save at place `at`.
+pub fn LineKeys.grip(keys: LineKeys, is_end: bool) -> draw.marks.Key { keys.line.child(("grip", is_end)) }
+pub fn LineKeys.load(keys: LineKeys, at: u64) -> draw.marks.Key { keys.line.child(("load", at)) }
+
+/// What the pointer did to a line. `Began`, `Moved` and `Ended` are a playhead that is taken along: `Moved` comes only for another place, and
+/// `Ended` says where it was let go, which may be another place than the last `Moved`. `Trimming`: a grip is held at this hour, a whole one;
+/// `Trimmed`: it was let go there. `Shown`: only what is seen of the line changed.
+///
+/// With `Began`, `Trimming` and the first `Shown` of a drag the line should get the keyboard.
+@derive(Copy, Eq)
+pub enum Pulled { Nothing, Began(f64), Moved(f64), Ended(f64), Trimming { is_end: bool, hour: i32 }, Trimmed { is_end: bool, hour: i32 }, Shown }
+/// How a line is pointed at. `hover`: how far from its left edge the pointer is, while it is on the line and not on the plate or the
+/// overview.
+@derive(Copy, Eq)
+pub struct LineLook { pub hover: Option<f32> = .None, pub is_scrubbing: bool = false, pub is_knob_hovered: bool = false, pub is_knob_pressed: bool = false, pub has_ring: bool = false, pub trimming: Option<bool> = .None }
+
+/// `Playhead`: so many hours beside the pointer. `Overview`: the stretch in the overview goes along with it. `Grip`: that end of the film.
+@derive(Copy, Eq)
+enum Grab { Nothing, Playhead { offset: f64 }, Overview, Grip { is_end: bool } }
+/// What of a line is held, from the press to the release. One for each line; it is copied and takes no memory.
+@derive(Copy, Eq)
+pub struct LineHold {
+    priv grab: Grab = .Nothing
+    /// The line it belongs to: with another history nothing comes of it.
+    priv line: draw.marks.Key = draw.marks.Key {}
+    /// The hour that was told last.
+    priv last: f64 = 0.0
+    /// The button that went down last was another one than the first, which pulls nothing.
+    priv is_other: bool = false
+}
+pub fn LineHold.new() -> LineHold { LineHold {} }
+/// Lists the places of a line, the lowest first: the line, the plate, the grips of a film and the marks of saves. For the layer of
+/// whoever shows the line, before `Router.turn`. No memory once the list has its room.
+pub fn LineHold.put_places(hold: LineHold, line: Line, now: Playhead, g: Geometry, keys: LineKeys, c: draw.style.ChromeStyle, mut places: Vec<ui.route.Place>) {
+    places.push(line_place(now, g, keys))
+    places.push(knob_place(now, g, keys, c))
+    if now.is_on && now.trim is .Some(trim) {
+        places.push(hold.grip_place(trim, false, g, keys, c))
+        places.push(hold.grip_place(trim, true, g, keys, c))
+    }
+    for at in 0..line.loads.len() { if load_box(line.loads[at].hour, g, c) is .Some(rect) { places.push(ui.route.Place { key: keys.load(at), rect, sense: ui.route.Sense.HOVER }) } }
+}
+/// The arrows, up and down as well, belong to the line while it has the keyboard.
+const STEPS: ui.route.Keeps = ui.route.Keeps { across: true, down: true }
+fn line_place(now: Playhead, g: Geometry, keys: LineKeys) -> ui.route.Place {
+    ui.route.Place { key: keys.line, rect: g.box, sense: if now.is_on { ui.route.Sense { drags: true, stops: true, keeps: STEPS } } else { ui.route.Sense.HOVER } }
+}
+fn knob_place(now: Playhead, g: Geometry, keys: LineKeys, c: draw.style.ChromeStyle) -> ui.route.Place {
+    ui.route.Place { key: keys.knob, rect: g.knob_box(c), sense: if now.is_on { ui.route.Sense.BOTH } else { ui.route.Sense.HOVER } }
+}
+/// A grip can be taken beside it as well, away from the film. One that is out of sight is no more than a stop of the keyboard.
+fn LineHold.grip_place(hold: LineHold, trim: (f64, f64), is_end: bool, g: Geometry, keys: LineKeys, c: draw.style.ChromeStyle) -> ui.route.Place {
+    let hour = if is_end { trim.1 } else { trim.0 }
+    let grip = g.grip_box(hour, is_end, c)
+    let is_held = hold.grab == .Grip { is_end }
+    if g.view.shows(hour) || is_held {
+        let away = if is_end { c.export_trim_width } else { -c.export_trim_width }
+        return ui.route.Place { key: keys.grip(is_end), rect: grip.union(grip.moved(away, 0.0)), sense: ui.route.Sense { clicks: true, drags: true, stops: true, keeps: STEPS } }
+    }
+    let middle = grip.centre()
+    let (x, y) = (middle.x.clamp(g.box.x0, g.box.x1), middle.y.clamp(g.box.y0, g.box.y1))
+    ui.route.Place { key: keys.grip(is_end), rect: draw.marks.Rect.of(x, y, x, y), sense: ui.route.Sense { stops: true, keeps: STEPS } }
+}
+/// Where a save is pointed at, if its mark is seen.
+fn load_box(hour: f64, g: Geometry, c: draw.style.ChromeStyle) -> Option<draw.marks.Rect> {
+    let x = g.x_of(hour)
+    if x < g.left || x > g.right { return .None }
+    let (middle, y, reach) = (g.box.x0 + x, g.box.y0 + c.line_base_y - c.line_load_dot_rise, c.line_load_dot_size)
+    .Some(draw.marks.Rect.of(middle - reach, y - reach, middle + reach, y + reach))
+}
+/// Takes one thing that the router told. The first button pulls, on the line, on the plate or in the overview below it; a wheel shows more
+/// or less around the pointer and moves the stretch sideways. What is not meant for the line is `.Nothing`. A few sums, no memory.
+///
+/// A wheel is meant for the line wherever it is over its box: whoever shows the line passes on only those of its own layer.
+///
+/// `hold.hear(.Dragged { key: keys.knob, at }, line, now, g, keys, mut zoom, c)` is `.Moved(10_300.4)`.
+pub fn LineHold.hear(mut hold: LineHold, one: ui.route.Told, line: Line, now: Playhead, g: Geometry, keys: LineKeys, mut zoom: Zoom, c: draw.style.ChromeStyle) -> Pulled needs { sys.maths.C64 } {
+    if !now.is_on || !(hold.grab is .Nothing) && hold.line != line.key { hold = LineHold { is_other: hold.is_other } }
+    if !now.is_on { return .Nothing }
+    match one {
+        .Pressed { button, .. } => {
+            if hold.grab is .Nothing { hold.is_other = !(button is .Primary) }
+            .Nothing
+        }
+        .DragBegan { key, from, at } => {
+            if hold.is_other || !hold.takes(key, from, line, now, g, keys, c) { return .Nothing }
+            hold.line = line.key
+            match hold.follow(at, line, now, g, mut zoom, c) {
+                .Moved(hour) => .Began(hour)
+                told => told
+            }
+        }
+        .Dragged { at, .. } => {
+            let before = hold.last
+            let told = hold.follow(at, line, now, g, mut zoom, c)
+            if told is .Moved(hour) { if hour == before { return .Nothing } }
+            told
+        }
+        .DragEnded { at, .. } => {
+            let told = hold.follow(at, line, now, g, mut zoom, c)
+            hold.grab = .Nothing
+            match told {
+                .Moved(hour) => .Ended(hour)
+                .Trimming { is_end, hour } => .Trimmed { is_end, hour }
+                other => other
+            }
+        }
+        .Wheel { at, by, unit, mods, .. } => {
+            if !(at.x >= g.box.x0 && at.x <= g.box.x1 && at.y >= g.box.y0 && at.y <= g.box.y1) { return .Nothing }
+            turn_wheel(at, by, unit, mods, line, now, g, mut zoom, c)
+        }
+        _ => .Nothing
+    }
+}
+/// Whether a drag from here holds something of the line, and what.
+fn LineHold.takes(mut hold: LineHold, key: draw.marks.Key, from: draw.marks.Point, line: Line, now: Playhead, g: Geometry, keys: LineKeys, c: draw.style.ChromeStyle) -> bool {
+    if key == keys.knob { hold.grab = .Playhead { offset: g.hour_at(from.x) - now.drawn } } else if key == keys.line { hold.grab = if g.is_overview(line, from.y, c) { .Overview } else { .Playhead { offset: 0.0 } } } else {
+        let is_end = key == keys.grip(true)
+        if now.trim is .None || !is_end && key != keys.grip(false) { return false }
+        hold.grab = .Grip { is_end }
+    }
+    true
+}
+/// Takes what is held to the pointer.
+fn LineHold.follow(mut hold: LineHold, at: draw.marks.Point, line: Line, now: Playhead, g: Geometry, mut zoom: Zoom, c: draw.style.ChromeStyle) -> Pulled {
+    match hold.grab {
+        .Nothing => .Nothing
+        .Playhead { offset } => {
+            let hour = (g.hour_at(at.x) - offset).clamp(line.hours.first, line.hours.last)
+            hold.last = hour
+            .Moved(hour)
+        }
+        .Overview => {
+            let centre = g.on_whole(line.hours).hour_at(at.x)
+            let reach = zoom.goal(line).span() * 0.5
+            zoom.aim(line, View { from: centre - reach, to: centre + reach }, c)
+            // It lies under the pointer, so it does not glide.
+            let goal = zoom.goal(line)
+            zoom.held = .Some((line.key, goal, goal))
+            .Shown
+        }
+        .Grip { is_end } => {
+            let trim = now.trim ?? (line.hours.first, line.hours.last)
+            let (low, high) = if is_end { (trim.0 + 1.0, line.hours.last) } else { (line.hours.first, trim.1 - 1.0) }
+            let hour = g.hour_at(at.x).round().clamp(low, high)
+            zoom.reveal(line, hour, c)
+            .Trimming { is_end, hour: hour.to_i32() }
+        }
+    }
+}
+/// How far a line of a wheel goes, and how much a point of it zooms with Ctrl, as egui has it.
+const WHEEL_LINE: f32 = 40.0f32
+const PINCH_SPEED: f32 = 0.005f32
+/// egui spreads a turn of the wheel over some frames and the stretch glides besides. Here it glides once; where it comes to rest is the same,
+/// since the hour under the pointer stays under it all the way.
+fn turn_wheel(at: draw.marks.Point, by: draw.marks.Point, unit: window.input.WheelUnit, mods: window.input.Mods, line: Line, now: Playhead, g: Geometry, mut zoom: Zoom, c: draw.style.ChromeStyle) -> Pulled needs { sys.maths.C64 } {
+    let step: f32 = if unit is .Lines { WHEEL_LINE } else { 1.0 }
+    let (x, y) = (by.x * step, by.y * step)
+    if mods.shift && !mods.alt {
+        x = x + y
+        y = 0.0
+    } else if mods.alt && !mods.shift {
+        y = x + y
+        x = 0.0
+    }
+    let across = (g.right - g.left).max(1.0)
+    let is_told = false
+    let factor = if mods.ctrl { sys.maths.C64.exp(-((x + y) * PINCH_SPEED).to_f64()) } else { sys.maths.C64.exp(-y.to_f64() / c.line_wheel_span.to_f64()) }
+    if (factor - 1.0).abs() > std.f32.EPSILON.to_f64() {
+        zoom.step(line, now, factor, .Some((g.hour_at(at.x), ((at.x - g.box.x0 - g.left) / across).to_f64())), c)
+        is_told = true
+    }
+    if !mods.ctrl && x.abs() > std.f32.EPSILON {
+        let goal = zoom.goal(line)
+        let shift = -(x / across).to_f64() * goal.span()
+        zoom.aim(line, View { from: goal.from + shift, to: goal.to + shift }, c)
+        is_told = true
+    }
+    if is_told { .Shown } else { .Nothing }
+}
+pub fn LineHold.look(hold: LineHold, router: ui.route.Router, line: Line, now: Playhead, keys: LineKeys, g: Geometry, c: draw.style.ChromeStyle) -> LineLook {
+    let look = LineLook { has_ring: router.has_ring(keys.line) || router.has_ring(keys.knob) }
+    if !now.is_on {
+        if line.hours.first == line.hours.last && !line.doubts.is_empty() && (router.is_hovered(keys.line) || router.is_hovered(keys.knob)) { look.hover = .Some(g.left) }
+        return look
+    }
+    look.is_knob_hovered = router.is_hovered(keys.knob)
+    look.is_knob_pressed = router.is_held(keys.knob)
+    match hold.grab {
+        .Playhead { .. } => look.is_scrubbing = true
+        .Grip { is_end } => look.trimming = .Some(is_end)
+        _ => {}
+    }
+    if router.is_hovered(keys.line) && !router.is_dragged(keys.line) && router.pointer() is .Some(at) { if !g.is_overview(line, at.y, c) { look.hover = .Some(at.x - g.box.x0) } }
+    look
+}
+/// What the pointer looks like on it: a hand on the overview, a closed one while something is pulled, arrows on a grip.
+pub fn LineHold.cursor(hold: LineHold, router: ui.route.Router, line: Line, now: Playhead, keys: LineKeys, g: Geometry, c: draw.style.ChromeStyle) -> Option<window.Cursor> {
+    if !now.is_on { return .None }
+    for is_end in [false, true] { if now.trim is .Some(_) && (router.is_dragged(keys.grip(is_end)) || router.is_hovered(keys.grip(is_end))) { return .Some(.ResizeHorizontal) } }
+    if router.is_dragged(keys.line) || router.is_dragged(keys.knob) { return .Some(.Grabbing) }
+    if router.is_hovered(keys.line) && router.pointer() is .Some(at) { if g.is_overview(line, at.y, c) { return .Some(.Grab) } }
+    .None
+}
+
+/// The words of a date that stands for many below the line, and those above them.
+fn minor_label(step: widget.core.DateStep, hour: f64) -> str {
+    let .Some(date) = game.time.game_date(hour.floor().to_i32()) else { return "" }
+    match step.unit {
+        .Year => "${date.year}"
+        .Month => game.time.month_abbreviation(date.month)
+        .Day => "${date.day}"
+        .Hour => value.date.format_time(date.hour)
+    }
+}
+fn major_label(step: widget.core.DateStep, hour: f64) -> str {
+    let .Some(date) = game.time.game_date(hour.floor().to_i32()) else { return "" }
+    match step.unit {
+        .Year | .Month => "${date.year}"
+        .Day => "${game.time.month_abbreviation(date.month)} ${date.year}"
+        .Hour => value.date.format_date(date)
+    }
+}
+fn widest(step: widget.core.DateStep) -> str { match step.unit { .Year => "1940", .Month => "May", .Day => "28", .Hour => "18:00" } }
+
+@derive(Copy, Eq)
+enum TickKind { Minor, Mid, Major }
+@derive(Copy)
+struct Tick { x: f32, kind: TickKind, is_in_gap: bool }
+/// `at`: in pixels of the window.
+struct Word { text: draw.text.Line, at: draw.marks.Point, x: f32, is_major: bool }
+/// The dates below a line: which ticks and words there are, where they stand, and the shaped parts of the date on the plate. They are
+/// worked out for a stretch, a width and a design, and kept as long as all three stay.
+///
+/// Draws into parts of the sheet that it is given: the line, its gaps, its ticks, its words and the overview each have a stamp of their
+/// own. In a drag the ticks are drawn again only when the playhead passes one, the words only when it passes the date of a major one.
+pub struct Ruler {
+    /// What these stand for: the line, the stretch, its box and the design.
+    priv fitted: draw.marks.Stamp = draw.marks.Stamp { bits: 0 }
+    /// Gaps that are seen, from the left to the right.
+    priv holes: Vec<(f32, f32)> = []
+    priv ticks: Vec<Tick> = []
+    priv words: Vec<Word> = []
+    /// The design the letters below are of.
+    priv design: draw.marks.Stamp = draw.marks.Stamp { bits: 0 }
+    priv space: f32 = 0.0f32
+    priv rooms: value.date.SlotWidths = value.date.SlotWidths { day: 0.0f32, month: 0.0f32, gap: 0.0f32 }
+    priv days: Vec<draw.text.Line> = []
+    priv months: Vec<draw.text.Line> = []
+    priv years: Vec<(i32, draw.text.Line)> = []
+    priv times: Vec<draw.text.Line> = []
+    /// The date where the pointer is, and which one it is; a gap is `IN_GAP`.
+    priv tip: draw.text.Line = draw.text.Line {}
+    priv tip_says: Option<(i64, Option<record.records.Lateness>, f32)> = .None
+}
+pub fn Ruler.new() -> Ruler { Ruler {} }
+const IN_GAP: i64 = 1 << 40
+
+fn part_key(name: str) -> draw.marks.Key { draw.marks.Key.of(("line of time", name.clone())) }
+/// A colour of the line. `dim`: how much of it is left.
+fn shade(with: Look, role: draw.style.ColourRole, opacity: f32, dim: f32) -> draw.marks.Rgba { with.cx.ink(role).faded(opacity).faded(dim) }
+fn pixels(r: draw.marks.Rect, scale: f32) -> draw.marks.Rect { draw.marks.Rect.of(r.x0 * scale, r.y0 * scale, r.x1 * scale, r.y1 * scale) }
+/// A box on the line, given from the upper left corner of the line, in pixels of the window.
+fn on_line(g: Geometry, x0: f32, y0: f32, x1: f32, y1: f32, scale: f32) -> draw.marks.Rect { pixels(draw.marks.Rect.of(g.box.x0 + x0, g.box.y0 + y0, g.box.x0 + x1, g.box.y0 + y1), scale) }
+fn filled(colour: draw.marks.Rgba) -> draw.marks.RectStyle { draw.marks.RectStyle.filled(colour) }
+
+/// Which part of the line a film takes, from the left edge of its box. `is_cut`: there is one.
+@derive(Copy)
+struct Film { start: f32, stop: f32, is_cut: bool }
+fn Film.holds(film: Film, x: f32) -> bool { x >= film.start - 1.0 && x <= film.stop + 1.0 }
+
+/// The line without its plate. `opacity`: for a dialog that fades in.
+///
+/// Its share of a drag frame: 8 us and no memory. After a zoom or in a window of another width it counts the dates anew: 60 us.
+pub fn Ruler.draw_track(mut ruler: Ruler, mut out: draw.marks.Out, line: Line, now: Playhead, view: View, look: LineLook, box: draw.marks.Rect, with: Look, opacity: f32) needs { draw.text.Measure, sys.maths.C64 } {
+    let c = with.c()
+    let g = Geometry.of(box, line, view, now.drawn, c)
+    ruler.fit(line, g, with)
+    let dim = 1.0 - (1.0 - c.line_edit_opacity) * now.dim
+    let film = if now.trim is .Some(trim) { Film { start: g.x_of(trim.0), stop: g.x_of(trim.1), is_cut: true } } else { Film { start: std.f32.NEG_INFINITY, stop: std.f32.INFINITY, is_cut: false } }
+    let resting = draw.marks.Digest.new()
+    resting.u64(ruler.fitted.bits)
+    for one in [film.start, film.stop, dim, opacity] { resting.f32(one) }
+    let moving = resting
+    moving.f32(g.playhead)
+    out.part(part_key("bars"), moving.stamp()) { out => ruler.draw_bars(mut out, g, film, dim, opacity, with) }
+
+    let on = line.framings.find_index({ hour => hour == now.position })
+    let marks = resting
+    marks.u64(if on is .Some(at) { at } else { line.framings.len() })
+    out.part(part_key("marks"), marks.stamp()) { out => ruler.draw_marks(mut out, line, on, g, dim, opacity, with) }
+    if now.trim is .Some(trim) {
+        let grips = resting
+        grips.u64(if look.trimming is .Some(is_end) { if is_end { 2 } else { 1 } } else { 0 })
+        out.part(part_key("grips"), grips.stamp()) { out => draw_grips(mut out, trim, look.trimming, g, opacity, with) }
+    }
+
+    // Passing one changes its colour, so how many are passed says which they are.
+    let (ticks, words) = (resting, resting)
+    let (passed, passed_words): (u64, u64) = (0, 0)
+    for tick in ruler.ticks { if tick.x <= g.playhead { passed += 1 } }
+    for i in 0..ruler.words.len() { if ruler.words[i].is_major && ruler.words[i].x <= g.playhead { passed_words += 1 } }
+    ticks.u64(passed)
+    words.u64(passed_words)
+    out.part(part_key("ticks"), ticks.stamp()) { out => ruler.draw_ticks(mut out, g, film, dim, opacity, with) }
+    out.part(part_key("words"), words.stamp()) { out => ruler.draw_words(mut out, g, film, dim, opacity, with) }
+
+    let zoomed = ((1.0 - view.span() / line.hours.span()) * c.line_strip_fade_ratio.to_f64()).clamp(0.0, 1.0).to_f32()
+    if c.show_timeline_strip && zoomed > std.f32.EPSILON {
+        moving.u64(now.drawn.to_bits())
+        out.part(part_key("overview"), moving.stamp()) { out => draw_overview(mut out, line, now, g, zoomed, dim, opacity, with) }
+    }
+}
+/// Works out what stands where, if anything it depends on is another.
+fn Ruler.fit(mut ruler: Ruler, line: Line, g: Geometry, with: Look) needs { draw.text.Measure } {
+    let c = with.c()
+    let d = draw.marks.Digest.new()
+    line.feed(mut d)
+    d.u64(g.view.from.to_bits())
+    d.u64(g.view.to.to_bits())
+    for one in g.box.to_list() { d.f32(one) }
+    d.f32(with.scale)
+    d.u64(with.cx.look)
+    if ruler.fitted == d.stamp() { return }
+    ruler.fitted = d.stamp()
+    ruler.holes.clear()
+    ruler.ticks.clear()
+    ruler.words.clear()
+    for gap in line.gaps {
+        let (from, to) = (g.x_of(gap.0), g.x_of(gap.1))
+        if to >= g.left && from <= g.right { ruler.holes.push((from, to)) }
+    }
+    ruler.holes.sort_by({ a, b => game.number.total_cmp_f32(a.0, b.0) })
+
+    let axis = with.cx.styles.date_axis
+    let steps = widget.core.date_steps(axis)
+    let width = (g.right - g.left).to_f64()
+    let per_hour = width / g.view.span()
+    let level = widget.core.label_step(per_hour, .Hour, steps, axis.tick_gap, { step => with.cx.width(widest(step), c.line_tick_font) / with.scale })
+    let parent = level.parent(steps)
+    if parent is .None && level.unit is .Day {
+        let month = widget.core.DateStep { unit: .Month, every: 1 }
+        let wide = with.cx.width(major_label(level, g.view.from), c.line_tick_major_font) / with.scale
+        if month.hours() * width / g.view.span() >= (wide + axis.tick_gap).to_f64() { parent = .Some(month) } else {
+            level = month
+            parent = month.parent(steps)
+        }
+    }
+    let margin = g.view.span() * c.line_edge_ratio.to_f64()
+    let (from, to) = (g.view.from - margin, g.view.to + margin)
+    let majors: Vec<f64> = if parent is .Some(own) { widget.core.boundaries(own, from, to) } else { [] }
+    let labels = widget.core.boundaries(level, from, to)
+    let minors: Vec<f64> = if widget.core.mark_step(level, per_hour, steps, axis.min_mark_spacing) is .Some(own) { widget.core.boundaries(own, from, to) } else { [] }
+    for hour in minors { if !stands_in(labels, hour) && !stands_in(majors, hour) { ruler.ticks.push(Tick { x: g.x_of(hour), kind: .Minor, is_in_gap: line.is_in_gap(hour) }) } }
+    for hour in labels { if !stands_in(majors, hour) { ruler.ticks.push(Tick { x: g.x_of(hour), kind: .Mid, is_in_gap: line.is_in_gap(hour) }) } }
+    for hour in majors { ruler.ticks.push(Tick { x: g.x_of(hour), kind: .Major, is_in_gap: line.is_in_gap(hour) }) }
+
+    let taken: Vec<(f32, f32)> = []
+    for hour in majors { ruler.put_word(mut taken, major_label(level, hour), g.x_of(hour), true, false, g, with) }
+    if parent is .Some(own) {
+        // What the left edge belongs to is said there, unless its own beginning is seen.
+        let before = widget.core.boundaries(own, (g.view.from - own.hours() * c.line_label_reach_ratio.to_f64()).max(line.hours.first), g.view.from)
+        let hour = if before.is_empty() { line.hours.first } else { before[before.len() - 1] }
+        if g.x_of(hour) < g.left + c.line_gap_clear { ruler.put_word(mut taken, major_label(level, hour), g.left, true, true, g, with) }
+    }
+    for hour in labels { if !stands_in(majors, hour) { ruler.put_word(mut taken, minor_label(level, hour), g.x_of(hour), false, false, g, with) } }
+}
+/// Whether an hour is one of these, which go up.
+fn stands_in(hours: [f64], hour: f64) -> bool {
+    let wanted = hour.round()
+    let (from, to): (u64, u64) = (0, hours.len())
+    while from < to {
+        let middle = (from + to) / 2
+        if hours[middle].round() < wanted { from = middle + 1 } else { to = middle }
+    }
+    if from < hours.len() { hours[from].round() == wanted } else { false }
+}
+/// Puts a word below the line, around `x` or from there on, if no earlier one stands in its way.
+fn Ruler.put_word(mut ruler: Ruler, mut taken: Vec<(f32, f32)>, words: str, x: f32, is_major: bool, begins_there: bool, g: Geometry, with: Look) needs { draw.text.Measure } {
+    let c = with.c()
+    let text = with.cx.shape(words, if is_major { c.line_tick_major_font } else { c.line_tick_font }, .None)
+    let width = text.width / with.scale
+    let from = (if begins_there { x } else { x - width * 0.5 }).clamp(g.left, (g.right - width).max(g.left))
+    for other in taken { if !(from + width < other.0 - c.line_label_spacing || from > other.1 + c.line_label_spacing) { return } }
+    taken.push((from, from + width))
+    let at = draw.marks.Point { x: ((g.box.x0 + from) * with.scale).round(), y: ((g.box.y0 + c.line_label_y) * with.scale).round() }
+    ruler.words.push(Word { text, at, x, is_major })
+}
+/// The line itself, cut where there are gaps: all of it, over it what a film takes, and over that what is played.
+fn Ruler.draw_bars(ruler: Ruler, mut out: draw.marks.Out, g: Geometry, film: Film, dim: f32, opacity: f32, with: Look) {
+    let c = with.c()
+    let thin = c.line_track_height * 0.5
+    let colours = [shade(with, c.shell_track, opacity, dim), shade(with, c.shell_accent_tint, opacity, c.export_dim_opacity * dim), shade(with, c.shell_accent_tint, opacity, c.line_played_opacity * dim)]
+    let from = g.left
+    for k in 0..=ruler.holes.len() {
+        let to = if k < ruler.holes.len() { ruler.holes[k].0 - c.line_gap_clear } else { g.right }
+        let spans = [(from, to), (from.max(film.start), if film.is_cut { to.min(film.stop) } else { from }), (from.max(film.start), to.min(g.playhead))]
+        for layer in 0..spans.len() {
+            let (x0, x1) = (spans[layer].0.max(g.left), spans[layer].1.min(g.right))
+            if x1 - x0 > 0.0 { out.rect(draw.marks.Key.of(("bar", k, layer)), on_line(g, x0, c.line_base_y - thin, x1, c.line_base_y + thin, with.scale), filled(colours[layer]).with_radius(thin * with.scale)) }
+        }
+        if k < ruler.holes.len() { from = ruler.holes[k].1 + c.line_gap_clear }
+    }
+}
+/// Where marked hours are painted, from the left edge of the box. An hour goes from its beginning to that of the next one (`shown_hour`). `is_widened`: they are much narrower than a
+/// pixel, or cut off by an end of the line, and painted as wide as `width`.
+@derive(Copy)
+struct MarkSpan { left: f32, right: f32, is_widened: bool }
+fn Geometry.mark_span(g: Geometry, mark: record.records.Doubt, width: f32) -> Option<MarkSpan> {
+    let (begin, end) = (g.x_of(mark.first.to_f64()), g.x_of(mark.last.to_f64() + 1.0))
+    if end <= g.left || begin > g.right { return .None }
+    let (from, to) = (begin.max(g.left), end.min(g.right))
+    if to - from >= width { return .Some(MarkSpan { left: from, right: to, is_widened: false }) }
+    let right = (from + width).min(g.right)
+    .Some(MarkSpan { left: (right - width).max(g.left), right, is_widened: true })
+}
+/// The marked hour under the pointer, and how it was read. `x`: from the left edge of the box. All that is painted of a widened mark takes the pointer; beside any other the hour itself counts.
+fn Line.mark_at(line: Line, g: Geometry, x: f32, width: f32) -> Option<(i32, record.records.Lateness)> {
+    if line.doubts.is_empty() { return .None }
+    let pointed = g.hour_of(x)
+    let own = shown_hour(pointed)
+    if record.records.doubt_at(line.doubts, own).how is .Some(how) { return .Some((own, how)) }
+    let best = std.f64.INFINITY
+    let found: Option<(i32, record.records.Lateness)> = .None
+    for mark in line.doubts {
+        let .Some(span) = g.mark_span(mark, width) else { continue }
+        if !span.is_widened || x < span.left || x > span.right { continue }
+        let hour = std.num.clamp(own, mark.first, mark.last)
+        let distance = (pointed - hour.to_f64()).abs()
+        if distance < best || distance == best && mark.how == .HalfDone {
+            best = distance
+            found = .Some((hour, mark.how))
+        }
+    }
+    found
+}
+
+/// Paints the marked hours. `y`: the middle of the bar below the upper edge of the box.
+fn Line.draw_doubts(line: Line, mut out: draw.marks.Out, g: Geometry, y: f32, colour: draw.marks.Rgba, with: Look) {
+    let c = with.c()
+    let high = c.line_gap_height * 0.5
+    for k in 0..line.doubts.len() {
+        let .Some(span) = g.mark_span(line.doubts[k], c.line_mark_width) else { continue }
+        out.rect(draw.marks.Key.of(("doubt", k)), on_line(g, span.left, y - high, span.right, y + high, with.scale), filled(colour))
+    }
+}
+
+/// The gaps, the stretches in a colour of their own, the saves, and the hours for which a camera was set. The one at the place `on` is full.
+fn Ruler.draw_marks(ruler: Ruler, mut out: draw.marks.Out, line: Line, on: Option<u64>, g: Geometry, dim: f32, opacity: f32, with: Look) {
+    let c = with.c()
+    let s = with.scale
+    let high = c.line_gap_height * 0.5
+    for k in 0..ruler.holes.len() {
+        let hole = ruler.holes[k]
+        let from = hole.0.max(g.left)
+        let to = hole.1.min(g.right).max(from + c.line_mark_width)
+        out.hatch(draw.marks.Key.of(("gap", k)), on_line(g, from, c.line_base_y - high, to, c.line_base_y + high, s), draw.marks.Hatch { pitch: c.line_hatch_pitch * s, width: c.line_hatch_stroke * s, radius: c.line_hatch_radius * s, line: with.cx.ink(c.shell_hatch).faded(opacity), ground: draw.marks.Rgba.TRANSPARENT })
+    }
+    line.draw_doubts(mut out, g, c.line_base_y, shade(with, c.warning_mark, opacity, dim), with)
+    for k in 0..line.bands.len() {
+        let band = line.bands[k]
+        let (from, to) = (g.x_of(band.first).max(g.left), g.x_of(band.last).min(g.right))
+        if to > from { out.rect(draw.marks.Key.of(("band", k)), on_line(g, from, c.line_base_y - high, to, c.line_base_y + high, s), filled(shade(with, band.colour, opacity, c.export_band_opacity))) }
+    }
+    let dot = c.line_load_dot_size * 0.5
+    for k in 0..line.loads.len() {
+        let x = (g.x_of(line.loads[k].hour) * s).round() / s
+        if x < g.left || x > g.right { continue }
+        let y = c.line_base_y - c.line_load_dot_rise
+        out.rect(draw.marks.Key.of(("load", k)), on_line(g, x - dot, y - dot, x + dot, y + dot, s), filled(shade(with, c.line_load_dot_ink, opacity, dim)).with_radius(dot * s))
+    }
+    let reach = c.export_diamond_ratio * c.line_knob_height
+    for k in 0..line.framings.len() {
+        let x = g.x_of(line.framings[k])
+        if x < g.left || x > g.right { continue }
+        let middle = draw.marks.Point { x: (g.box.x0 + x) * s, y: (g.box.y0 + c.line_base_y) * s }
+        put_diamond(mut out, k, "edge", middle, reach * s, with.cx.ink(c.primary_band).faded(opacity))
+        if on != .Some(k) { put_diamond(mut out, k, "face", middle, (reach - c.focus_stroke) * s, with.cx.ink(c.overlay_ground).faded(opacity)) }
+    }
+}
+fn put_diamond(mut out: draw.marks.Out, k: u64, part: str, middle: draw.marks.Point, reach: f32, colour: draw.marks.Rgba) {
+    let sides = [((middle.x - reach, middle.x), (0.0f32, reach)), ((middle.x, middle.x + reach), (reach, 0.0f32))]
+    for side in 0..sides.len() {
+        let (across, tall) = sides[side]
+        out.band(draw.marks.Key.of(("framing", k, part.clone(), side)), across, draw.marks.BandEdges { a0: middle.y - tall.0, a1: middle.y + tall.0, b0: middle.y - tall.1, b1: middle.y + tall.1 }, draw.marks.BandStyle { paint: .Solid(colour) })
+    }
+}
+fn draw_grips(mut out: draw.marks.Out, trim: (f64, f64), held: Option<bool>, g: Geometry, opacity: f32, with: Look) {
+    let c = with.c()
+    for is_end in [false, true] {
+        let hour = if is_end { trim.1 } else { trim.0 }
+        if !g.view.shows(hour) && held != .Some(is_end) { continue }
+        let grip = g.grip_box(hour.clamp(g.view.from, g.view.to), is_end, c)
+        out.rect(draw.marks.Key.of(("trim", is_end)), pixels(grip, with.scale), filled(with.cx.ink(c.shell_ink).faded(opacity)).with_radius(c.line_hatch_radius * with.scale))
+    }
+}
+/// Ticks and words end at the edges of the line.
+fn cut_to_line(mut out: draw.marks.Out, g: Geometry, with: Look) {
+    let c = with.c()
+    let clip = out.clip(on_line(g, g.left - 1.0, 0.0, g.right + 1.0, c.line_height - c.line_strip_inset - c.line_strip_height, with.scale))
+    out.set_clip(clip)
+}
+fn Ruler.draw_ticks(ruler: Ruler, mut out: draw.marks.Out, g: Geometry, film: Film, dim: f32, opacity: f32, with: Look) {
+    let c = with.c()
+    let s = with.scale
+    cut_to_line(mut out, g, with)
+    let (quiet, faint) = (shade(with, c.shell_quiet_ink, opacity, dim), shade(with, c.shell_faint_ink, opacity, dim))
+    for n in 0..ruler.ticks.len() {
+        let tick = ruler.ticks[n]
+        let (length, width, on, off) = match tick.kind {
+            .Minor => (c.line_minor_tick, c.line_tick_width, c.line_minor_played_opacity, c.line_minor_opacity)
+            .Mid => (c.line_mid_tick, c.line_tick_width, c.line_mid_played_opacity, c.line_mid_opacity)
+            .Major => (c.line_major_tick, c.line_major_tick_width, c.line_major_played_opacity, c.line_major_opacity)
+        }
+        let is_inside = film.holds(tick.x)
+        let is_played = tick.x <= g.playhead && is_inside
+        let alpha = (if is_played { on } else { off }) * (if tick.is_in_gap { c.line_gap_tick_opacity } else { 1.0f32 }) * (if is_inside { 1.0f32 } else { c.export_dim_opacity })
+        let x = (tick.x * s).round() / s - width * 0.5
+        out.rect(draw.marks.Key.of(("tick", n)), on_line(g, x, c.line_base_y - c.line_tick_inset - length, x + width, c.line_base_y - c.line_tick_inset, s), filled((if is_played { quiet } else { faint }).faded(alpha)))
+    }
+}
+fn Ruler.draw_words(ruler: Ruler, mut out: draw.marks.Out, g: Geometry, film: Film, dim: f32, opacity: f32, with: Look) {
+    let c = with.c()
+    cut_to_line(mut out, g, with)
+    let (quiet, faint) = (shade(with, c.shell_quiet_ink, opacity, dim), shade(with, c.shell_faint_ink, opacity, dim))
+    for i in 0..ruler.words.len() {
+        let x = ruler.words[i].x
+        let is_played = ruler.words[i].is_major && x <= g.playhead && film.holds(x)
+        out.text(draw.marks.Key.of(("label", i + 1)), ruler.words[i].at, ruler.words[i].text, if is_played { quiet } else { faint })
+    }
+}
+/// The thin line below, which always shows all hours, with the stretch that is seen above.
+fn draw_overview(mut out: draw.marks.Out, line: Line, now: Playhead, g: Geometry, zoomed: f32, dim: f32, opacity: f32, with: Look) {
+    let c = with.c()
+    let s = with.scale
+    let y = c.line_height - c.line_strip_inset
+    let whole = g.on_whole(line.hours)
+    out.rect(draw.marks.Key.of("strip"), on_line(g, g.left, y, g.right, y + c.line_strip_height, s), filled(shade(with, c.shell_track, opacity, dim).faded(zoomed)).with_radius(c.line_strip_radius * s))
+    let from = whole.x_of(g.view.from)
+    let to = whole.x_of(g.view.to).max(from + c.line_strip_min_width)
+    let reach = c.line_head_reach * 0.5
+    out.rect(draw.marks.Key.of("strip-view"), on_line(g, from, y - reach, to, y + c.line_strip_height + reach, s), filled(shade(with, c.shell_faint_ink, opacity, dim).faded(zoomed)).with_radius((c.line_strip_height * 0.5 + reach) * s))
+    let x = whole.x_of(now.drawn)
+    let wide = c.line_head_width * 0.5
+    out.rect(draw.marks.Key.of("strip-head"), on_line(g, x - wide, y - c.line_head_reach, x + wide, y + c.line_strip_height + c.line_head_reach, s), filled(shade(with, c.shell_accent_tint, opacity, zoomed)))
+}
+
+/// The plate with the date, its stem and, where the pointer is on the line, the date there. Apart from the line, because glass lies between
+/// the two in the top bar. 6 us in a drag frame; a day, a month or a year that was never shown is shaped once.
+pub fn Ruler.draw_knob(mut ruler: Ruler, mut out: draw.marks.Out, line: Line, now: Playhead, view: View, look: LineLook, box: draw.marks.Rect, with: Look, opacity: f32) needs { draw.text.Measure, sys.maths.C64 } {
+    let c = with.c()
+    let s = with.scale
+    let g = Geometry.of(box, line, view, now.drawn, c)
+    let dim = 1.0 - (1.0 - c.line_edit_opacity) * now.dim
+    let rect = pixels(g.knob_box(c), s)
+    let d = draw.marks.Digest.new()
+    d.u64(with.cx.look)
+    for one in rect.to_list() { d.f32(one) }
+    for one in [s, dim, opacity] { d.f32(one) }
+    let plate = d
+    plate.f32(if g.is_on { g.playhead } else { -1.0f32 })
+    plate.u8((if look.is_knob_hovered { 1u8 } else { 0u8 }) | (if look.is_knob_pressed { 2u8 } else { 0u8 }) | (if look.has_ring { 4u8 } else { 0u8 }))
+    out.part(part_key("plate"), plate.stamp()) { out => draw_plate(mut out, g, rect, look, dim, opacity, with) }
+
+    let hour = shown_hour(now.position)
+    let .Some(date) = game.time.game_date(hour) else { return }
+    ruler.learn(line.says_hour, with)
+    let year = ruler.year_at(date.year, with)
+    let is_sliding = g.knob == g.playhead && (now.is_playing || now.drawn != now.position)
+    // Without the hour of the day the plate says the same all day.
+    d.u32((if line.says_hour { hour } else { hour - date.hour.to_i32() }).to_u32())
+    d.u8((if is_sliding { 1u8 } else { 0u8 }) | (if line.says_hour { 2u8 } else { 0u8 }))
+    out.part(part_key("date"), d.stamp()) { out => ruler.draw_date(mut out, date, year, line.says_hour, is_sliding, rect, dim, opacity, with) }
+
+    if look.is_scrubbing { return }
+    let .Some(hover) = look.hover else { return }
+    let x = hover.clamp(g.left, g.right)
+    let pointed = g.hour_of(x)
+    let is_gap = line.is_in_gap(pointed)
+    let mark: Option<(i32, record.records.Lateness)> = if is_gap { .None } else { line.mark_at(g, x, c.line_mark_width) }
+    let doubt: Option<record.records.Lateness> = if mark is .Some((_, how)) { .Some(how) } else { .None }
+    let says: i64 = if is_gap { IN_GAP } else if mark is .Some((at, _)) { at.to_i64() } else { shown_hour(pointed).to_i64() }
+    let tip_key = (says, doubt, g.box.width())
+    if ruler.tip_says != .Some(tip_key) {
+        let words = if doubt is .Some(how) { mark_text(says.to_i32(), says.to_i32(), how) } else if is_gap { value.missing.RECORDING_GAP.clone() } else { value.date.format_date_time(says.to_i32()) }
+        let room = (g.box.width() - 2.0 * c.line_tip_pad_x).max(0.0) * s
+        ruler.tip = with.cx.shape(words, c.line_tick_major_font, .Some(room))
+        ruler.tip_says = .Some(tip_key)
+    }
+    d.f32(x)
+    d.u64(says.to_u64())
+    d.u8(match doubt { .None => 0, .Some(.Newer) => 1, .Some(.HalfDone) => 2 })
+    d.f32(g.box.x0)
+    d.f32(g.box.x1)
+    out.part(part_key("tip"), d.stamp()) { out => ruler.draw_tip(mut out, g, x, dim, opacity, with) }
+}
+fn draw_plate(mut out: draw.marks.Out, g: Geometry, rect: draw.marks.Rect, look: LineLook, dim: f32, opacity: f32, with: Look) needs { sys.maths.C64 } {
+    let c = with.c()
+    let s = with.scale
+    let radius = c.line_knob_radius * s
+    if g.is_on {
+        let x = g.box.x0 + g.playhead
+        let stem = draw.marks.Rect.of(x - c.line_head_width * 0.5, g.knob_box(c).y1, x + c.line_head_width * 0.5, g.box.y0 + c.line_base_y + c.line_track_height * 0.5 + c.line_head_reach)
+        out.rect(draw.marks.Key.of("knob-stem"), pixels(stem, s), filled(shade(with, c.shell_accent_tint, opacity, dim)))
+    }
+    let paint = with.paint(opacity)
+    draw.controls.button_face(mut out, paint, draw.marks.Key.of("knob"), rect, radius, .Primary, draw.controls.Live { hovered: look.is_knob_hovered, pressed: look.is_knob_pressed })
+    if look.has_ring { draw.controls.ring(mut out, paint, draw.marks.Key.of("knob"), rect, radius, false) }
+    if dim < 1.0 { out.rect(draw.marks.Key.of("knob-dim"), rect, filled(shade(with, .GlassChromeFlat, opacity, 1.0 - dim)).with_radius(radius)) }
+}
+/// Shapes the days and the months of this design, and the hours of the day once somebody shows them.
+fn Ruler.learn(mut ruler: Ruler, has_hours: bool, with: Look) needs { draw.text.Measure } {
+    let font = with.c().line_day_font
+    let design = draw.marks.Stamp.of((with.cx.look, with.scale))
+    if ruler.design != design || ruler.days.is_empty() {
+        ruler.design = design
+        ruler.days.clear()
+        ruler.months.clear()
+        ruler.years.clear()
+        ruler.times.clear()
+        ruler.tip_says = .None
+        ruler.space = with.cx.width("0 0", font) - with.cx.width("00", font)
+        ruler.rooms = value.date.SlotWidths { day: 0.0, month: 0.0, gap: ruler.space }
+        for day in 1..32i32 {
+            let text = with.cx.shape("$day", font, .None)
+            ruler.rooms.day = ruler.rooms.day.max(text.width)
+            ruler.days.push(text)
+        }
+        for month in 1..13u8 {
+            let text = with.cx.shape(game.time.month_abbreviation(month), font, .None)
+            ruler.rooms.month = ruler.rooms.month.max(text.width)
+            ruler.months.push(text)
+        }
+    }
+    if has_hours && ruler.times.is_empty() { for hour in 0..25u8 { ruler.times.push(with.cx.shape("· ${value.date.format_time(hour)}", font, .None)) } }
+}
+/// The place of a year among those that were shown.
+fn Ruler.year_at(mut ruler: Ruler, year: i32, with: Look) -> u64 needs { draw.text.Measure } {
+    for i in 0..ruler.years.len() { if ruler.years[i].0 == year { return i } }
+    ruler.years.push((year, with.cx.shape("$year", with.c().line_year_font, .None)))
+    ruler.years.len() - 1
+}
+/// The date on the plate. Its parts stand where `value.date.place_slots` puts them; the year keeps a little more distance.
+fn Ruler.draw_date(ruler: Ruler, mut out: draw.marks.Out, date: game.time.GameDate, year: u64, says_hour: bool, is_sliding: bool, rect: draw.marks.Rect, dim: f32, opacity: f32, with: Look) {
+    let c = with.c()
+    let rooms = ruler.rooms
+    let apart = c.line_date_gap * with.scale - ruler.space
+    let (day, month) = (date.day.to_u64() - 1, date.month.to_u64() - 1)
+    let year_x = rooms.day + rooms.gap + rooms.month + rooms.gap
+    let end = year_x + ruler.years[year].1.width
+    let time_x = end + rooms.gap
+    if says_hour { end = time_x + ruler.times[date.hour.to_u64()].width }
+    let middle = rect.centre().x
+    let pen = Pen { x: if is_sliding { middle } else { middle.round() }, half: (end + apart) * 0.5, rect, is_sliding }
+    let ink = shade(with, c.primary_ink, opacity, dim)
+    pen.put(mut out, .Day, rooms.day - ruler.days[day].width, ruler.days[day], ink)
+    pen.put(mut out, .Month, rooms.day + rooms.gap, ruler.months[month], ink)
+    pen.put(mut out, .Year, year_x + apart, ruler.years[year].1, ink.faded(c.line_year_opacity))
+    if says_hour { pen.put(mut out, .Time, time_x, ruler.times[date.hour.to_u64()], ink) }
+}
+/// Where the parts of a date go: around `x`, on the middle of a box. While it slides it does not jump from pixel to pixel.
+@derive(Copy)
+struct Pen { x: f32, half: f32, rect: draw.marks.Rect, is_sliding: bool }
+fn Pen.put(pen: Pen, mut out: draw.marks.Out, part: value.date.Part, at: f32, text: draw.text.Line, ink: draw.marks.Rgba) {
+    let key = draw.marks.Key.of(("knob-date", std.arena.Ordinal.index(part).to_u8()))
+    let origin = draw.marks.Point { x: pen.x + (at - pen.half).round(), y: (draw.marks.midpoint(pen.rect.y0, pen.rect.y1) + (text.ascent - text.descent) * 0.5).round() }
+    if pen.is_sliding { out.sliding_text(key, origin, text, ink) } else { out.text(key, origin, text, ink) }
+}
+/// The date under the pointer, beside the plate where the two would meet.
+fn Ruler.draw_tip(ruler: Ruler, mut out: draw.marks.Out, g: Geometry, x: f32, dim: f32, opacity: f32, with: Look) needs { sys.maths.C64 } {
+    let c = with.c()
+    let s = with.scale
+    let on = ((g.box.x0 + x) * s).round() / s
+    let ghost = draw.marks.Rect.of(on - c.line_ghost_width * 0.5, g.box.y0 + c.line_base_y - c.line_major_tick - c.line_tick_inset, on + c.line_ghost_width * 0.5, g.box.y0 + c.line_base_y + c.line_major_tick)
+    out.rect(draw.marks.Key.of("ghost"), pixels(ghost, s), filled(shade(with, c.shell_faint_ink, opacity, dim)))
+    let knob = g.knob_box(c)
+    let width = ruler.tip.width / s + c.line_tip_pad_x + c.line_tip_pad_x
+    let from = (g.box.x0 + x - width * 0.5).clamp(g.box.x0, (g.box.x1 - width).max(g.box.x0))
+    let (before, after) = (knob.x0 - c.line_tip_gap - width, knob.x1 + c.line_tip_gap)
+    if from > before && from < after && (before >= g.box.x0 || after + width <= g.box.x1) {
+        let is_ahead = g.box.x0 + x >= draw.marks.midpoint(knob.x0, knob.x1)
+        from = if is_ahead && after + width <= g.box.x1 || before < g.box.x0 { after } else { before }
+    }
+    let tip = pixels(draw.marks.Rect.of(from, knob.y0, from + width, knob.y1), s)
+    draw.controls.button_face(mut out, with.paint(opacity), draw.marks.Key.of("tip"), tip, c.line_knob_radius * s, .Secondary, draw.controls.Live {})
+    let baseline = (draw.marks.midpoint(tip.y0, tip.y1) + (ruler.tip.ascent - ruler.tip.descent) * 0.5).round()
+    out.text(draw.marks.Key.of("tip-text"), draw.marks.Point { x: (tip.x0 + c.line_tip_pad_x * s).round(), y: baseline }, ruler.tip, with.cx.ink(c.shell_ink).faded(opacity))
+}
+
+/// Says a line to screen readers and scripts: the line itself with `label` as a slider, its plate, its saves and its gaps as a list. Inside
+/// `ui.spoken.Page.group`, whose stamp should hold the whole hour: then a frame within the hour says nothing.
+pub fn say_line(mut group: ui.spoken.Group, label: str, line: Line, now: Playhead, g: Geometry, keys: LineKeys, c: draw.style.ChromeStyle) {
+    let whole = ui.spoken.slider(label, window.access.Range { value: now.position, least: .Some(line.hours.first), most: .Some(line.hours.last) }, line.said(now.position), .Open)
+    whole.disabled = !now.is_on
+    let _ = group.say(line_place(now, g, keys), move whole, .None)
+    let plate = ui.spoken.button(GO_TO_DATE, .Open)
+    plate.disabled = !now.is_on
+    let hour = shown_hour(now.position)
+    if game.time.game_date(hour) is .Some(date) { plate.value = .Some(if line.says_hour { value.date.format_date_time(hour) } else { value.date.format_date(date) }) }
+    let _ = group.say(knob_place(now, g, keys, c), move plate, .None)
+    for at in 0..line.loads.len() {
+        let .Some(rect) = load_box(line.loads[at].hour, g, c) else { continue }
+        let _ = group.say(ui.route.Place { key: keys.load(at), rect, sense: ui.route.Sense.HOVER }, ui.spoken.holder(.Label, line.loads[at].text), .None)
+    }
+    line.say_doubts(mut group, g, keys, c.line_base_y + c.line_base_y, c)
+    if line.gaps.is_empty() || !now.is_on { return }
+    let list = group.say(ui.route.Place { key: keys.line.child("gaps"), rect: g.box, sense: ui.route.Sense.HOVER }, ui.spoken.holder(.List, RECORDING_GAPS), .None)
+    for at in 0..line.gaps.len() {
+        let gap = line.gaps[at]
+        let (from, to) = (g.box.x0 + g.x_of(gap.0), g.box.x0 + g.x_of(gap.1))
+        let rect = draw.marks.Rect.of(from.min(to - c.line_mark_width), g.box.y0, to.max(from + c.line_mark_width), g.box.y0 + c.line_base_y + c.line_base_y)
+        let _ = group.say(ui.route.Place { key: keys.line.child(("gap", at)), rect, sense: ui.route.Sense.HOVER }, ui.spoken.holder(.ListItem, gap_text(gap)), .Some(list))
+    }
+}
+/// Says the marked hours as a list. `height`: that of the bar's part of the box.
+fn Line.say_doubts(line: Line, mut group: ui.spoken.Group, g: Geometry, keys: LineKeys, height: f32, c: draw.style.ChromeStyle) {
+    if line.doubts.is_empty() { return }
+    let list = group.say(ui.route.Place { key: keys.line.child("doubts"), rect: g.box, sense: ui.route.Sense.HOVER }, ui.spoken.holder(.List, UNCERTAIN_HOURS), .None)
+    for at in 0..line.doubts.len() {
+        let mark = line.doubts[at]
+        let .Some(span) = g.mark_span(mark, c.line_mark_width) else { continue }
+        let rect = draw.marks.Rect.of(g.box.x0 + span.left, g.box.y0, g.box.x0 + span.right, g.box.y0 + height)
+        let _ = group.say(ui.route.Place { key: keys.line.child(("doubt", at)), rect, sense: ui.route.Sense.HOVER }, ui.spoken.holder(.ListItem, mark_text(mark.first, mark.last, mark.how)), .Some(list))
+    }
+}

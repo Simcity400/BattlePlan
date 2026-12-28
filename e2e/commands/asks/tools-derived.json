@@ -1,0 +1,28 @@
+{
+ "about": "Recompute the recorded clocks from the verified content. Both clients must account for every recorded hour and give the complete report that the Rust app gave.",
+ "from": [],
+ "only": "windows",
+ "stack": "vanilla",
+ "recordings": {
+  "campaign": "fixture8"
+ },
+ "steps": [
+  [["recording", "branches", "$(campaign)"], "hours = sum(branch.recordedHours for branch in it.branches)", "hours > 0"],
+  {"serve": "mcp", "words": ["--groups", "dev"]},
+  {"tell": "mcp", "message": {"id": "dev_derived", "method": "tools/call", "params": {"name": "dev_derived", "arguments": {"args": ["$(campaign)", "--game-dir", "$(game)", "--user-dir", "$(user)"]}}}},
+  {"answer": "mcp", "so": [
+   "it.jsonrpc == '2.0' and it.id == 'dev_derived' and it.result.resultType == 'complete'",
+   "told.error is None and it.result.isError is False and told.ok is True and told.command == 'dev derived'",
+   "told.result.exitCode == 0",
+   "lines = told.result.output.splitlines()",
+   "'hours: ' + str(hours) in lines",
+   "any(line.startswith('WeatherProvinces clocks: ' + str(hours) + ' hours') for line in lines)"]},
+  {"run": ["dev", "derived", "$(campaign)", "--game-dir", "$(game)", "--user-dir", "$(user)"], "of": "battleplan-cli", "so": [
+   "exit == 0",
+   "envelope = parsed(out.splitlines()[-1])",
+   "envelope.command == 'dev derived' and envelope.ok is True and envelope.unstable is True",
+   "out.splitlines()[:-1] == lines"]},
+  {"kept": "tools-derived", "is": {"report": "$(lines)"}, "digest": true},
+  {"close": "mcp"}
+ ]
+}

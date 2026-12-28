@@ -1,0 +1,31 @@
+/// What raids show at an hour (crates/viewer-layers-political/src/scripts.rs). How likely each song is hangs on the same scripts in the app; here the view has it worked out beside the pictures
+/// (`map.view.View.songs`).
+namespace map.layers.political
+
+pub struct Scripts {
+    /// Icons, arrows and units of raids, whatever the sound does.
+    pub raid_icons: map.raids.RaidIcons
+    /// Why there are none at all.
+    pub raids_refused: Option<str>
+}
+
+pub fn Scripts.nothing() -> Scripts { Scripts { raid_icons: map.raids.RaidIcons.nothing(), raids_refused: .None } }
+
+/// Works the hour out from the start. It is asked about raids only while their icons or their arrows are shown.
+///
+/// A frame: two looks at every raid of the run.
+pub fn Scripts.build(mut out: Scripts, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } {
+    let _ = given.viewer()?
+    out.raids_refused = .None
+    if !map.layers.run.raids_in(given.graphics()) { out.raid_icons = map.raids.RaidIcons.nothing() } else if (try out.raid_icons.build(given)) is .Err(refusal) {
+        out.raid_icons = map.raids.RaidIcons.nothing()
+        out.raids_refused = .Some(refusal.why.clone())
+    }
+}
+
+/// What the report of the map says about raids.
+pub fn Scripts.notes(made: Scripts, hour: map.hour.Hour) -> map.layers.run.Notes {
+    let notes = made.raid_icons.notes(hour)
+    if made.raids_refused is .Some(why) { notes.last.push("Raids: $why") }
+    notes
+}

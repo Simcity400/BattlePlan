@@ -1,0 +1,97 @@
+/// From what the window heard to what the app is told. `ui.route.Router` finds out where the pointer is and who has the keyboard (its `next_turn` says how many events belong to one round of
+/// hearing); `settings.app.Input` decides which shortcut it is. Here is what lies between the two.
+namespace app.base
+
+/// The one pointer that the app knows.
+pub const POINTER: settings.app.PointerId = settings.app.PointerId { number: 0 }
+
+/// What the plus and the minus of the number block are held down as, since the Rust app kept these numbers.
+priv const PAD_PLUS: window.input.Key = .F34
+priv const PAD_MINUS: window.input.Key = .F35
+priv fn pad_key(physical: Option<window.input.Key>, pad: bool) -> Option<window.input.Key> {
+    if !pad { return .None }
+    if physical == .Some(window.input.Key.Plus) { .Some(PAD_PLUS) } else if physical == .Some(window.input.Key.Minus) { .Some(PAD_MINUS) } else { .None }
+}
+/// A key as shortcuts are kept: letters small, plus and minus of the number block for themselves. `physical`, `pad`: from `window.input.Event.Key`. A `match`, for a letter some small texts.
+pub fn key_of(key: window.input.Key, physical: Option<window.input.Key>, pad: bool) -> settings.keys.Key {
+    if pad_key(physical, pad) is .Some(own) { return if own == PAD_PLUS { .NumPlus } else { .NumMinus } }
+    match key {
+        .Escape => .Escape
+        .Space => .Char(' ')
+        .Enter => .Enter
+        .Tab => .Tab
+        .Backspace => .Backspace
+        .Up => .Up
+        .Down => .Down
+        .Left => .Left
+        .Right => .Right
+        .PageUp => .PageUp
+        .PageDown => .PageDown
+        .Home => .Home
+        .End => .End
+        .Insert => .Insert
+        .Delete => .Delete
+        .Plus | .Equals => .Char('+')
+        .Minus => .Char('-')
+        .Slash => .Char('/')
+        _ => named_key(key)
+    }
+}
+/// Letters, digits and `F1` to `F35` by their names, and signs by themselves: a comma that is pressed is the comma that somebody bound (`app.menus`, which hears the key of a new shortcut).
+priv fn named_key(key: window.input.Key) -> settings.keys.Key {
+    let name = "${key.name()}"
+    if name.len() > 1 && name.starts_with("F") {
+        let number: Option<u8> = try std.num.parse_u8("${name[1..]}")
+        if number is .Some(n) { return .F(n) }
+    }
+    for text in [name, "${key.symbol()}"] {
+        let letters = [c for c in text.chars()]
+        if letters.len() == 1 { return .Char(if letters[0] >= 'A' && letters[0] <= 'Z' { letters[0] + 32 } else { letters[0] }) }
+    }
+    .Other(key.number())
+}
+/// The number under which it is held down: that of its place on the keyboard, so that a key goes up as what it went down, also when Shift has changed meanwhile.
+pub fn code_of(key: window.input.Key, physical: Option<window.input.Key>, pad: bool) -> u32 { (pad_key(physical, pad) ?? (physical ?? key)).number() }
+pub fn mods_of(mods: window.input.Mods) -> settings.keys.Mods { settings.keys.Mods { ctrl: mods.ctrl, shift: mods.shift, alt: mods.alt } }
+pub fn button_of(button: window.input.Button) -> settings.app.Button {
+    match button {
+        .Primary => .Primary
+        .Secondary => .Secondary
+        .Middle => .Middle
+        .Back => .Other(3)
+        .Forward => .Other(4)
+    }
+}
+/// The other way round, for what is let go when the window loses the keyboard.
+pub fn native_button(button: settings.app.Button) -> Option<window.input.Button> {
+    match button {
+        .Primary => .Some(.Primary)
+        .Secondary => .Some(.Secondary)
+        .Middle => .Some(.Middle)
+        .Other(number) => if number == 3 { .Some(.Back) } else if number == 4 { .Some(.Forward) } else { .None }
+    }
+}
+
+/// Before anybody hears them. Moves of the pointer that follow each other become the last one of them: what is drawn is where it is. A wheel and a key are never left out. The key that opens
+/// menus is Shift with F10, which is what menus know. No memory: it moves within the list.
+pub fn tidy(mut events: Vec<window.input.Event>) {
+    let kept: u64 = 0
+    for at in 0..events.len() {
+        if kept > 0 && events[at] is .Moved(_) && events[kept - 1] is .Moved(_) { kept -= 1 }
+        if kept != at { events.swap(kept, at) }
+        kept += 1
+    }
+    events.truncate(kept)
+    for at in 0..kept {
+        if !is_menu_key(events[at]) { continue }
+        let as_menus_know_it = as_menu_key(events[at])
+        events[at] = as_menus_know_it
+    }
+}
+priv fn is_menu_key(event: window.input.Event) -> bool { event is .Key { key, .. } && key is .Menu }
+priv fn as_menu_key(event: window.input.Event) -> window.input.Event {
+    let is_pressed = event is .Key { pressed, .. } && pressed
+    .Key { key: .F10, physical: .None, pad: false, pressed: is_pressed, repeat: false, mods: window.input.Mods { shift: true } }
+}
+/// Whether somebody at the computer did this, and not the system: then the window is his for two seconds (`app.agent.Seen.is_user_active`).
+pub fn is_by_hand(event: window.input.Event) -> bool { event is .Moved(_) | .Button { .. } | .Wheel { .. } | .Key { .. } | .Text(_) }

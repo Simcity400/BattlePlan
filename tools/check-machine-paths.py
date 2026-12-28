@@ -33,7 +33,7 @@ HOME = re.compile(
 )
 FAST_BYTES = re.compile(rb"hoi4_(?:mp_stats|build)\b|users[\\/]", re.IGNORECASE)
 KINDS = (("checkout", CHECKOUT), ("home", HOME))
-SKIPPED = ("Cargo.lock",)
+
 
 
 def allowed(text):
@@ -61,9 +61,9 @@ def scan(name, text, rules):
 def tracked():
     snapshot = check_support.load_ci_snapshot(ROOT)
     if snapshot and "tracked" in snapshot:
-        return [n for n in snapshot["tracked"] if Path(n).name not in SKIPPED]
+        return list(snapshot["tracked"])
     listed = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=True)
-    return [n for n in listed.stdout.decode("utf-8").split("\0") if n and Path(n).name not in SKIPPED]
+    return [n for n in listed.stdout.decode("utf-8").split("\0") if n]
 
 
 def main():

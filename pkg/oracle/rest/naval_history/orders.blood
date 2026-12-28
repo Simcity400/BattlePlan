@@ -1,0 +1,209 @@
+/// The order of battle: armies and army groups, who leads them and which divisions are in them.
+namespace oracle.rest.naval_history
+
+/// A group of orders of the save, with the country and the theatre it stands in.
+priv struct Defined { country: Vec<u8>, theatre: u64, group: content.save.naval_history.OrdersGroup }
+/// The groups by their handles, and to whom each belongs: the theatre group, the army group, and the army of each division.
+priv struct Battle { definitions: std.BTreeMap<u64, Defined>, theater_group: std.BTreeMap<u64, u64>, parent: std.BTreeMap<u64, u64>, unit_parent: std.BTreeMap<u64, u64> }
+priv fn put_once(mut map: std.BTreeMap<u64, u64>, key: u64, value: u64, why: str) fails { record.Invalid } {
+    if map.contains(key) { fail oracle.invalid(why.clone()) }
+    map.insert(key, value)
+}
+priv fn battle_of(saved: content.save.naval_history.Pack, omitted: std.BTreeSet<u64>) -> Battle fails { record.Invalid } {
+    let battle = Battle { definitions: std.BTreeMap.new(), theater_group: std.BTreeMap.new(), parent: std.BTreeMap.new(), unit_parent: std.BTreeMap.new() }
+    theatre_countries(saved)?.for_each { tag, country =>
+        for theatre in country.land {
+            for group in theatre.groups { for member in group.members { put_once(mut battle.theater_group, member, group.id, "a saved orders group belongs to more than one theatre group")? } }
+            for group in theatre.definitions {
+                if battle.definitions.contains(group.id) { fail oracle.invalid("duplicate saved orders group definition") }
+                battle.definitions.insert(group.id, Defined { country: tag.clone(), theatre: theatre.id, group: group.clone() })
+                for child in group.children { put_once(mut battle.parent, child, group.id, "a saved orders group is a child of more than one army group")? }
+                for unit in group.members { put_once(mut battle.unit_parent, unit, group.id, "a saved unit belongs to more than one orders group")? }
+            }
+        }
+    }
+    battle.parent.for_each { child, parent =>
+        if !battle.definitions.contains(child) && !omitted.contains(child) { fail oracle.invalid("a saved army group lists a child with no definition block") }
+        if !battle.definitions.contains(parent) { fail oracle.invalid("a saved army group child lists an undefined parent") }
+    }
+    battle
+}
+
+fn compare_order_of_battle(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let countries = captured.required_countries()?
+    let saved: view content.save.naval_history.Pack = save.naval_history
+    let theatres: std.BTreeSet<u64> = std.BTreeSet.new()
+    let passed = note_omitted(captured, saved, false, mut theatres, mut report)
+    let omitted = omitted_groups(captured, saved, theatres)
+    if !check_reserved(captured, countries, theatres, omitted, mut report) { passed = false }
+    // Four groups ask for it; the Rust app makes it for each of them.
+    let battle = try battle_of(saved, omitted)
+    if !report.attempt("army OrdersGroups", { mut report => try compare_groups(captured, battle, countries, omitted, mut report) }) { passed = false }
+    if !report.attempt("army OrdersGroupMembers", { mut report => try compare_group_members(captured, battle, omitted, mut report) }) { passed = false }
+    if !report.attempt("army ArmyGroupMembers", { mut report => try compare_children(captured, battle, omitted, mut report) }) { passed = false }
+    if !report.attempt("army division orders group parents", { mut report => try compare_parents(captured, battle, save, omitted, mut report) }) { passed = false }
+    report.limitation(
+        "the formation writer does not serialize the group's raw country reference; enclosing saved country tags certify theatre roster placement, not raw group-country identity",
+        "OrdersGroups.country"
+    )
+    if !passed { fail oracle.invalid("an order-of-battle comparison group failed") }
+}
+
+/// The groups in the omitted theatres are held against each other, because the save has nothing of them. Answers whether that went through.
+priv fn check_reserved(captured: oracle.Captured, countries: oracle.Countries, theatres: std.BTreeSet<u64>, omitted: std.BTreeSet<u64>, mut report: oracle.Report) -> bool {
+    let passed = report.attempt("reserved OrdersGroups") { _ => try check_reserved_groups(captured, countries, theatres) }
+    if !report.attempt("reserved OrdersGroupMembers", { _ => try check_reserved_members(captured, omitted) }) { passed = false }
+    if !report.attempt("reserved ArmyGroupMembers", { mut report => try check_reserved_children(captured, omitted, mut report) }) { passed = false }
+    passed
+}
+priv fn check_reserved_groups(captured: oracle.Captured, countries: oracle.Countries, theatres: std.BTreeSet<u64>) fails { record.Invalid } {
+    if theatres.len() == 0 { return }
+    let groups: Vec<record.tables.domains.land.OrdersGroupRow> = captured.frame.complete()?
+    check_theatre_ordinals(groups, theatres)?
+    for group in groups { if theatres.contains(group.theatre) && group.country != 0 { let _ = written_tag(group.country, countries)? } }
+}
+priv fn check_reserved_members(captured: oracle.Captured, omitted: std.BTreeSet<u64>) fails { record.Invalid } {
+    if omitted.len() == 0 { return }
+    let members: Vec<record.tables.domains.land.OrdersGroupMemberRow> = captured.frame.complete()?
+    check_omitted_ordinals("OrdersGroupMembers", members.len(), { at => (members[at].group, members[at].ordinal) }, omitted)?
+    check_member_units(captured, members, omitted)?
+}
+priv fn check_reserved_children(captured: oracle.Captured, omitted: std.BTreeSet<u64>, mut report: oracle.Report) fails { record.Invalid } {
+    if omitted.len() == 0 { return }
+    let members: Vec<record.tables.domains.land.ArmyGroupMemberRow> = captured.frame.complete()?
+    check_omitted_ordinals("ArmyGroupMembers", members.len(), { at => (members[at].group, members[at].ordinal) }, omitted)?
+    let groups: Vec<record.tables.domains.land.OrdersGroupRow> = captured.frame.complete()?
+    compare_reserved_parents(groups, members, omitted, mut report)?
+}
+priv fn compare_reserved_parents(groups: [record.tables.domains.land.OrdersGroupRow], members: [record.tables.domains.land.ArmyGroupMemberRow], omitted: std.BTreeSet<u64>, mut report: oracle.Report) fails { record.Invalid } {
+    let parents: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    for member in members {
+        if !omitted.contains(member.group) && !omitted.contains(member.child) { continue }
+        let .Some(at) = oracle.found(groups.len(), { at => groups[at].handle }, member.group) else { fail oracle.invalid("reserved army-group child joins an absent parent") }
+        if oracle.found(groups.len(), { place => groups[place].handle }, member.child).is_none() { fail oracle.invalid("reserved army-group child joins an absent child") }
+        if groups[at].is_army_group == 0 || member.group == member.child { fail oracle.invalid("reserved army-group child has an invalid parent kind or self-reference") }
+        put_once(mut parents, member.child, member.group, "reserved army-group child has duplicate parent membership")?
+    }
+    for group in groups {
+        if !omitted.contains(group.handle) && !omitted.contains(group.parent) && !parents.contains(group.handle) { continue }
+        report.equal({ => "orders group ${group.handle}.parent recorded child vector" }, group.parent, parents.get_cloned(group.handle) ?? 0)
+    }
+}
+
+priv fn compare_groups(captured: oracle.Captured, given: Result<Battle, record.Invalid>, countries: oracle.Countries, omitted: std.BTreeSet<u64>, mut report: oracle.Report) fails { record.Invalid } {
+    let battle = record.derive.kept(given)?
+    let rows: Vec<record.tables.domains.land.OrdersGroupRow> = captured.frame.complete()?
+    let waiting = Waiting.of("OrdersGroups", rows.len(), { at => rows[at].handle })?
+    battle.definitions.for_each { id, defined =>
+        let place = waiting.take(id, mut report)?
+        if place is .Some(at) { compare_group(rows[at], defined, battle, countries, omitted, mut report)? }
+    }
+    waiting.finish({ at => omitted.contains(rows[at].handle) }, mut report)
+}
+priv fn compare_group(row: record.tables.domains.land.OrdersGroupRow, defined: Defined, battle: Battle, countries: oracle.Countries, omitted: std.BTreeSet<u64>, mut report: oracle.Report) fails { record.Invalid } {
+    let expected: view content.save.naval_history.OrdersGroup = defined.group
+    let label = "orders group ${expected.id}"
+    if row.country == 0 { report.limitation("the formation writer does not serialize the orders group's raw reserved-country reference", "$label.country") } else {
+        let country = written_tag(row.country, countries)?
+        if country != defined.country { report.limitation("the formation writer does not serialize the orders group's raw country; a cross-country reference needs an independent native witness", "$label.country") }
+    }
+    compare_command_name(row.name, expected.name, "$label.name", mut report)?
+    report.equal({ => "$label.theatre" }, row.theatre, defined.theatre)
+    report.equal({ => "$label.theatre_ordinal" }, row.theatre_ordinal, Option.Some(expected.theatre_ordinal))
+    report.equal({ => "$label.field_marshal_group" }, row.is_army_group != 0, expected.is_army_group)
+    if row.is_army_group > 1 {
+        report.limitation("the formation writer writes the raw discriminator through the boolean writer; a nonzero byte other than one cannot be distinguished from one in the save", label.clone())
+    }
+    report.equal({ => "$label.motorization_level" }, row.motorization_level.to_i32(), expected.motorization_level)
+    report.equal({ => "$label.theater_group" }, row.theater_group, battle.theater_group.get_cloned(expected.id) ?? 0)
+    if !battle.parent.contains(expected.id) && omitted.contains(row.parent) {
+        report.limitation("the parent pointer is inferred from serialized army-group children; the actual reserved parent's child payload is omitted", "$label.parent")
+    } else { report.equal({ => "$label.parent" }, row.parent, battle.parent.get_cloned(expected.id) ?? 0) }
+    report.equal({ => "$label.leader" }, row.leader, expected.leader ?? 0)
+    report.equal({ => "$label.leader_unit" }, row.hq_provider, expected.leader_unit ?? 0)
+}
+priv fn compare_command_name(field: record.rows.Recorded<Option<Vec<u8>>>, saved: Option<Vec<u8>>, label: str, mut report: oracle.Report) fails { record.Invalid } {
+    let .Some(kept) = oracle.read_of(field) else {
+        report.limitation("stored command name not in this recording", label.clone())
+        return
+    }
+    let .Some(bytes) = oracle.there(kept) else { fail oracle.invalid("stored command name capture refused") }
+    let name: Option<Vec<u8>> = if bytes.is_empty() { .None } else { .Some(report.saved_text({ => label.clone() }, bytes.view_of()).to_vec()) }
+    report.equal({ => label.clone() }, name, saved)
+}
+
+priv fn compare_group_members(captured: oracle.Captured, given: Result<Battle, record.Invalid>, omitted: std.BTreeSet<u64>, mut report: oracle.Report) fails { record.Invalid } {
+    let battle = record.derive.kept(given)?
+    let rows: Vec<record.tables.domains.land.OrdersGroupMemberRow> = captured.frame.complete()?
+    let waiting = Waiting.of("OrdersGroupMembers", rows.len(), { at => (rows[at].group, rows[at].ordinal) })?
+    battle.definitions.for_each { id, defined =>
+        for ordinal in 0..defined.group.members.len() {
+            let place = waiting.take((id, ordinal.to_u32()), mut report)?
+            if place is .Some(at) { report.equal({ => "orders group $id member $ordinal" }, rows[at].unit, defined.group.members[ordinal]) }
+        }
+    }
+    waiting.finish({ at => omitted.contains(rows[at].group) }, mut report)
+}
+priv fn compare_children(captured: oracle.Captured, given: Result<Battle, record.Invalid>, omitted: std.BTreeSet<u64>, mut report: oracle.Report) fails { record.Invalid } {
+    let battle = record.derive.kept(given)?
+    let rows: Vec<record.tables.domains.land.ArmyGroupMemberRow> = captured.frame.complete()?
+    let waiting = Waiting.of("ArmyGroupMembers", rows.len(), { at => (rows[at].group, rows[at].ordinal) })?
+    battle.definitions.for_each { id, defined =>
+        for ordinal in 0..defined.group.children.len() {
+            let place = waiting.take((id, ordinal.to_u32()), mut report)?
+            if place is .Some(at) { report.equal({ => "army group $id child $ordinal" }, rows[at].child, defined.group.children[ordinal]) }
+        }
+    }
+    waiting.finish({ at => omitted.contains(rows[at].group) }, mut report)
+}
+
+/// The army that each division names is the one that has it among its members, in the recording and in the save.
+priv fn compare_parents(captured: oracle.Captured, given: Result<Battle, record.Invalid>, save: content.save.Save, omitted: std.BTreeSet<u64>, mut report: oracle.Report) fails { record.Invalid } {
+    let battle = record.derive.kept(given)?
+    let rows: Vec<record.tables.domains.land.OrdersGroupMemberRow> = captured.frame.complete()?
+    let members: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    for row in rows { put_once(mut members, row.unit, row.group, "a unit occurs in more than one recorded orders group member vector")? }
+    let compared: u64 = 0
+    let divisions: Vec<record.tables.domains.land.DivisionRow> = captured.frame.complete()?
+    for division in divisions {
+        let recorded = members.get_cloned(division.id) ?? 0
+        report.equal({ => "division type=${division.id.to_u32()} id=${division.id >> 32}.orders_group recorded member vector" }, division.orders_group, recorded)
+        if !save.divisions.contains(division.id) { continue }
+        if !battle.unit_parent.contains(division.id) && omitted.contains(division.orders_group) && recorded == division.orders_group {
+            report.limitation(
+                "CArmy does not serialize its parent pointer and the actual reserved group's member payload is omitted; this saved division's inferred parent is not comparable",
+                "division type=${division.id.to_u32()} id=${division.id >> 32}.orders_group"
+            )
+            continue
+        }
+        report.equal({ => "division type=${division.id.to_u32()} id=${division.id >> 32}.orders_group" }, division.orders_group, battle.unit_parent.get_cloned(division.id) ?? 0)
+        compared += 1
+    }
+    report.compared("Divisions.orders_group", compared)
+    report.compared("OrdersGroupMembers against division parent pointers", divisions.len())
+}
+
+priv fn army(id: u64, members: [u64], children: [u64]) -> content.save.naval_history.OrdersGroup {
+    let group = content.save.naval_history.OrdersGroup.default()
+    group.id = id
+    group.members = members.to_vec()
+    group.children = children.to_vec()
+    group
+}
+priv fn with_groups(groups: [content.save.naval_history.OrdersGroup]) -> content.save.naval_history.Pack {
+    let theatre = content.save.naval_history.LandTheatre { id: 1, volunteers_country: .None, groups: [], units: [], area_representatives: [], definitions: groups.to_vec() }
+    let countries: std.BTreeMap<Vec<u8>, content.save.naval_history.TheatreCountry> = std.BTreeMap.new()
+    countries.insert(b"GER".to_vec(), content.save.naval_history.TheatreCountry { land: [theatre], air: [] })
+    let pack = content.save.naval_history.Pack.default()
+    pack.theatre_countries = .Some(countries)
+    pack
+}
+test "each division has one army and each army one group" {
+    let nothing: std.BTreeSet<u64> = std.BTreeSet.new()
+    let battle = battle_of(with_groups([army(5, [50, 51], []), army(9, [], [5])]), nothing)?
+    assert battle.parent.get_cloned(5) == .Some(9) && battle.unit_parent.get_cloned(51) == .Some(5) && battle.definitions.len() == 2
+    assert (try battle_of(with_groups([army(5, [50], []), army(6, [50], [])]), nothing)) is .Err(twice) && twice.why == "a saved unit belongs to more than one orders group"
+    assert (try battle_of(with_groups([army(9, [], [5])]), nothing)) is .Err(lost) && lost.why == "a saved army group lists a child with no definition block"
+    let _ = nothing.insert(5)
+    assert (try battle_of(with_groups([army(9, [], [5])]), nothing)).is_ok()
+}

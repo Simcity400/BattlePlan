@@ -1,0 +1,248 @@
+/// The section of one table: what one hour changed in it. First the slots that change, go and come, then the cells of the new
+/// rows, then the changes column by column, the cells nobody knows any more, and rows that were only touched.
+namespace record.columnar.section
+
+/// How the changes of one column are written.
+const SET: u8 = 0
+const ADD: u8 = 1
+/// The cell was written with the value it had.
+const AGAIN: u8 = 2
+/// One value for every row but some.
+const FILL: u8 = 3
+const PATCH: u8 = 4
+
+/// One place where a list differs: how many items stay before it, how many go and how many come.
+@derive(Copy, Eq)
+pub struct Hunk { pub skip: u32, pub removed: u32, pub inserted: u32 }
+
+/// What a section is handed to, part by part, in the order in which the parts take effect.
+pub trait Taker {
+    fn delete(mut to: Self, slot: u32) fails { record.Invalid }
+    fn insert(mut to: Self, slot: u32, key: uint.U128) fails { record.Invalid }
+    /// A cell of the new row number `at` of this section.
+    fn new_cell(mut to: Self, at: u64, slot: u32, column: u64, value: record.columnar.table.Value) fails { record.Invalid }
+    /// Asked before the changes of a column with the first slot they name. False: read them, but hand none over.
+    fn takes_changes(mut to: Self, slot: u32, column: u64) -> bool
+    /// What a change of this cell starts from.
+    fn held(to: Self, slot: u32, column: u64) -> record.columnar.table.Value from { to } fails { record.Invalid }
+    fn change(mut to: Self, slot: u32, column: u64, value: record.columnar.table.Value) fails { record.Invalid }
+    fn change_again(mut to: Self, slot: u32, column: u64) fails { record.Invalid }
+    fn fill(mut to: Self, column: u64, value: record.columnar.table.Value, except: [u32]) fails { record.Invalid }
+    /// `at` is the row's number among the new ones, or `NONE`.
+    fn unrecord(mut to: Self, slot: u32, column: u64, at: u64) fails { record.Invalid }
+    fn touch(mut to: Self, slot: u32) fails { record.Invalid }
+}
+
+/// The slots a section names, and where its cells begin.
+pub struct Parts {
+    /// The rows that were read, of a table that was read in part.
+    pub read: Vec<u32>
+    pub changed: Vec<u32>
+    pub deleted: Vec<u32>
+    pub inserted: Vec<u32>
+    at: u64
+}
+
+pub fn Parts.new() -> Parts { Parts { read: [], changed: [], deleted: [], inserted: [], at: 0 } }
+
+pub fn Parts.open(mut parts: Parts, bytes: [u8], truncated: bool) fails { record.Invalid } {
+    let at: u64 = 0
+    parts.read.clear()
+    if truncated { record.columnar.leaf.take_slots(bytes, mut at, record.columnar.leaf.SLOT_LIMIT, mut parts.read)? }
+    record.columnar.leaf.take_slots(bytes, mut at, record.columnar.leaf.SLOT_LIMIT, mut parts.changed)?
+    record.columnar.leaf.take_slots(bytes, mut at, record.columnar.leaf.SLOT_LIMIT, mut parts.deleted)?
+    record.columnar.leaf.take_slots(bytes, mut at, record.columnar.leaf.SLOT_LIMIT, mut parts.inserted)?
+    parts.at = at
+}
+
+/// A table that was read in part can only change rows that it read.
+pub fn Parts.check_read(parts: Parts) fails { record.Invalid } {
+    if !lies_in(parts.changed, parts.read) || !lies_in(parts.deleted, parts.read) { fail record.Invalid { why: "A partly read table changes a slot it did not read" } }
+}
+
+/// Whether every one of `slots` is among `all`. Both rise.
+priv fn lies_in(slots: [u32], all: [u32]) -> bool {
+    let at: u64 = 0
+    for slot in slots {
+        while at < all.len() && all[at] < slot { at += 1 }
+        if at == all.len() || all[at] != slot { return false }
+        at += 1
+    }
+    true
+}
+
+/// Where `slot` stands among slots that rise, or `NONE`.
+pub fn place_in(slots: [u32], slot: u32) -> u64 {
+    let (low, high) = (0u64, slots.len())
+    while low < high {
+        let middle = low + (high - low) / 2
+        if slots[middle] < slot { low = middle + 1 } else { high = middle }
+    }
+    if low < slots.len() && slots[low] == slot { low } else { record.columnar.table.NONE }
+}
+
+/// Hands over everything behind the slots.
+pub fn Parts.run<T: Taker>(parts: Parts, bytes: [u8], kinds: [record.rows.Kind], mut scratch: Scratch, mut to: T) fails { record.Invalid } {
+    let at = parts.at
+    for slot in parts.deleted { Taker.delete(mut to, slot)? }
+    let keys: Vec<uint.U128> = []
+    record.columnar.leaf.take_keys(bytes, mut at, parts.inserted.len(), mut keys)?
+    for i in 0..keys.len() { Taker.insert(mut to, parts.inserted[i], keys[i])? }
+    if !keys.is_empty() {
+        for column in 0..kinds.len() {
+            each_value(bytes, mut at, kinds[column], keys.len(), mut scratch) { i, value => Taker.new_cell(mut to, i, parts.inserted[i], column, value)? }?
+        }
+    }
+    let run = Run { positions: [], except: [], counts: [], hunks: [], cell: [] }
+    for _ in 0..record.columnar.leaf.take_varint(bytes, mut at)? { run.take(parts, bytes, mut at, kinds, mut scratch, mut to)? }
+    take_unrecorded(parts, bytes, mut at, kinds, mut to)?
+    let touched: Vec<u32> = []
+    record.columnar.leaf.take_slots(bytes, mut at, record.columnar.leaf.SLOT_LIMIT, mut touched)?
+    for slot in touched { Taker.touch(mut to, slot)? }
+    record.columnar.leaf.finish(bytes, at)?
+}
+
+priv fn take_unrecorded<T: Taker>(parts: Parts, bytes: [u8], mut at: u64, kinds: [record.rows.Kind], mut to: T) fails { record.Invalid } {
+    let slots: Vec<u32> = []
+    let next: u64 = 0
+    for _ in 0..record.columnar.leaf.take_varint(bytes, mut at)? {
+        let column = record.columnar.leaf.take_varint(bytes, mut at)?
+        if column >= kinds.len() || column < next { fail record.Invalid { why: "Unrecorded cells name columns out of order" } }
+        next = column + 1
+        record.columnar.leaf.take_slots(bytes, mut at, record.columnar.leaf.SLOT_LIMIT, mut slots)?
+        for slot in slots {
+            let new = place_in(parts.inserted, slot)
+            if new == record.columnar.table.NONE && place_in(parts.changed, slot) == record.columnar.table.NONE {
+                fail record.Invalid { why: "Unrecorded cells name a slot the hour did not change" }
+            }
+            Taker.unrecord(mut to, slot, column, new)?
+        }
+    }
+}
+
+/// The lists that one run after the other uses.
+priv struct Run { positions: Vec<u32>, except: Vec<u32>, counts: Vec<i64>, hunks: Vec<Hunk>, cell: Vec<u8> }
+
+priv fn Run.take<T: Taker>(mut run: Run, parts: Parts, bytes: [u8], mut at: u64, kinds: [record.rows.Kind], mut scratch: Scratch, mut to: T) fails { record.Invalid } {
+    let column = record.columnar.leaf.take_varint(bytes, mut at)?
+    if column >= kinds.len() { fail record.Invalid { why: "Run names a column past the schema" } }
+    let kind = kinds[column]
+    let op = record.columnar.leaf.take_byte(bytes, mut at)?
+    if op == FILL {
+        record.columnar.leaf.take_slots(bytes, mut at, record.columnar.leaf.SLOT_LIMIT, mut run.except)?
+        each_value(bytes, mut at, kind, 1, mut scratch) { _, value => Taker.fill(mut to, column, value, run.except)? }?
+        return
+    }
+    if op > PATCH { fail record.Invalid { why: "Column run op $op" } }
+    record.columnar.leaf.take_positions(bytes, mut at, parts.changed.len(), mut run.positions)?
+    let taken = run.positions.len() != 0 && Taker.takes_changes(mut to, parts.changed[run.positions[0].to_u64()], column)
+    match op {
+        AGAIN => if taken { for position in run.positions { Taker.change_again(mut to, parts.changed[position.to_u64()], column)? } }
+        PATCH => run.patch(parts, bytes, mut at, column, kind, taken, mut to)?
+        ADD => {
+            let carried = difference_kind(kind)?
+            each_value(bytes, mut at, carried, run.positions.len(), mut scratch) { i, value =>
+                if taken {
+                    let slot = parts.changed[run.positions[i].to_u64()]
+                    let sum = added(kind, slot, Taker.held(to, slot, column)?, value)?
+                    Taker.change(mut to, slot, column, .Number(sum))?
+                }
+            }?
+        }
+        _ => each_value(bytes, mut at, kind, run.positions.len(), mut scratch) { i, value => if taken { Taker.change(mut to, parts.changed[run.positions[i].to_u64()], column, value)? } }?
+    }
+}
+
+/// `held` moved by a difference, in the width of its column.
+priv fn added(kind: record.rows.Kind, slot: u32, held: record.columnar.table.Value, by: record.columnar.table.Value) -> i64 fails { record.Invalid } {
+    let .Number(before) = held else { fail record.Invalid { why: "ADD to a Missing cell at slot $slot" } }
+    let sum = before.wrapping_add(if by is .Number(difference) { difference } else { 0 })
+    match kind {
+        .U8 => sum & 0xff
+        .I8 => sum.to_i8().to_i64()
+        .U16 => sum & 0xffff
+        .I16 => sum.to_i16().to_i64()
+        .U32 | .OptionalU32 => sum & 0xffff_ffff
+        .I32 | .OptionalI32 => sum.to_i32().to_i64()
+        _ => sum
+    }
+}
+
+priv fn Run.patch<T: Taker>(mut run: Run, parts: Parts, bytes: [u8], mut at: u64, column: u64, kind: record.rows.Kind, taken: bool, mut to: T) fails { record.Invalid } {
+    take_numbers(bytes, mut at, .U32, run.positions.len(), mut run.counts)?
+    let total: u64 = 0
+    for count in run.counts { total += count.to_u64() }
+    run.hunks.clear()
+    run.hunks.reserve(std.num.min(total, (bytes.len() - at) / 3))
+    let inserted: u64 = 0
+    for _ in 0..total {
+        let skip = number_of(.U32, record.columnar.leaf.take_varint(bytes, mut at)?)?
+        let removed = number_of(.U32, record.columnar.leaf.take_varint(bytes, mut at)?)?
+        let added = number_of(.U32, record.columnar.leaf.take_varint(bytes, mut at)?)?
+        run.hunks.push(Hunk { skip: skip.to_u32(), removed: removed.to_u32(), inserted: added.to_u32() })
+        inserted += added.to_u64()
+    }
+    if !record.columnar.table.is_list(kind) { fail record.Invalid { why: "PATCH to a ${kind.name()} column" } }
+    let items: Vec<u8> = []
+    take_items(bytes, mut at, kind, inserted, mut items)?
+    if !taken { return }
+    let (hunk, item) = (0u64, 0u64)
+    for i in 0..run.positions.len() {
+        let slot = parts.changed[run.positions[i].to_u64()]
+        let count = run.counts[i].to_u64()
+        let .List(held) = Taker.held(to, slot, column)? else { fail record.Invalid { why: "PATCH to a cell that is not a list" } }
+        item += patched(held, run.hunks.view_of()[hunk..hunk + count], items.view_of()[item..], item_width(kind), mut run.cell)?
+        Taker.change(mut to, slot, column, .List(run.cell))?
+        hunk += count
+    }
+}
+
+/// Leaves `held` with its changes in `cell` and returns how many bytes of `items` came in.
+pub fn patched(held: [u8], hunks: [Hunk], items: [u8], width: u64, mut cell: Vec<u8>) -> u64 fails { record.Invalid } {
+    cell.clear()
+    let (from, item) = (0u64, 0u64)
+    for hunk in hunks {
+        let kept = from + hunk.skip.to_u64() * width
+        if kept > held.len() { fail record.Invalid { why: "PATCH keeps items past its cell" } }
+        cell.push_bytes(held[from..kept])
+        from = kept + hunk.removed.to_u64() * width
+        if from > held.len() { fail record.Invalid { why: "PATCH removes items past its cell" } }
+        let end = item + hunk.inserted.to_u64() * width
+        if end > items.len() { fail record.Invalid { why: "PATCH ends inside its items" } }
+        cell.push_bytes(items[item..end])
+        item = end
+    }
+    cell.push_bytes(held[from..])
+    item
+}
+
+// The writer keeps its table up to date with the sections it wrote, so both sides read them in the same way.
+impl Taker for record.columnar.table.Table {
+    fn delete(mut to: record.columnar.table.Table, slot: u32) fails { record.Invalid } { let _ = to.delete(slot.to_u64())? }
+    fn insert(mut to: record.columnar.table.Table, slot: u32, key: uint.U128) fails { record.Invalid } { to.insert(slot.to_u64(), key)? }
+    fn new_cell(mut to: record.columnar.table.Table, _at: u64, slot: u32, column: u64, value: record.columnar.table.Value) fails { record.Invalid } { to.set(slot.to_u64(), column, value)? }
+    fn takes_changes(mut _to: record.columnar.table.Table, _slot: u32, _column: u64) -> bool { true }
+    fn held(to: record.columnar.table.Table, slot: u32, column: u64) -> record.columnar.table.Value fails { record.Invalid } {
+        to.check_holds(slot.to_u64())?
+        to.columns[column].held(slot.to_u64())
+    }
+    fn change(mut to: record.columnar.table.Table, slot: u32, column: u64, value: record.columnar.table.Value) fails { record.Invalid } {
+        to.check_holds(slot.to_u64())?
+        to.set(slot.to_u64(), column, value)?
+    }
+    fn change_again(mut _to: record.columnar.table.Table, _slot: u32, _column: u64) fails { record.Invalid } {}
+    fn fill(mut to: record.columnar.table.Table, column: u64, value: record.columnar.table.Value, except: [u32]) fails { record.Invalid } {
+        let next: u64 = 0
+        let slot = to.next(0)
+        while slot != record.columnar.table.NONE {
+            while next < except.len() && except[next].to_u64() < slot { next += 1 }
+            if next == except.len() || except[next].to_u64() != slot { to.set(slot, column, value)? }
+            slot = to.next(slot + 1)
+        }
+    }
+    fn unrecord(mut to: record.columnar.table.Table, slot: u32, column: u64, _at: u64) fails { record.Invalid } {
+        to.check_holds(slot.to_u64())?
+        to.set(slot.to_u64(), column, .Unrecorded)?
+    }
+    fn touch(mut _to: record.columnar.table.Table, _slot: u32) fails { record.Invalid } {}
+}

@@ -1,0 +1,431 @@
+/// What a surface is built with: boxes in boxes, texts and drawings in them, and the controls of `controls.blood`, `rows.blood`, `picker.blood` and
+/// `calendar.blood`. Everything here is called in a build and nowhere else, so none of it costs anything in a frame in which nothing changed. In a
+/// build a box costs about 1 us with its share of the layout, a text that was measured before 1 us more.
+namespace app.menus
+
+/// The sizes and colours of a surface, in points. `c` holds the colours of controls on glass where the surface is one. `density`: whether controls
+/// are packed closely, as in menus; `menu` are the sizes that follow from it, and `draw.controls` has all others: `row_size(m.kit.c, m.kit.density)`.
+pub struct Kit { pub c: draw.style.ChromeStyle, pub frame: draw.style.FrameStyle, pub tokens: draw.style.Tokens, pub density: draw.controls.Density, pub menu: draw.controls.MenuSize, pub is_reduced: bool }
+pub fn Kit.space(kit: Kit, role: draw.style.SpaceRole) -> f32 { kit.tokens.space.get(role) }
+
+/// A surface that is being built.
+///
+/// `boxes`: the boxes that are open, from the outermost to the innermost. `hits`: the controls among them. `lit`, `off`, `groups`: what is said by `lit`,
+/// `dimmed` and `named` around the next box. `rule`: the line that was drawn last, with the box it is in, as long as nothing came after it.
+pub struct Menu {
+    pub kit: Kit
+    priv b: Body
+    priv surface: draw.marks.Key
+    priv is_first: bool
+    priv boxes: Vec<u32> = []
+    priv hits: Vec<u32> = []
+    priv rows: Vec<u32> = []
+    priv groups: Vec<u32> = []
+    priv lit: Vec<draw.style.ColourRole> = []
+    priv off: u32 = 0
+    priv walks: bool = false
+    priv rule: Option<u32> = .None
+}
+/// Whether this is the first build since the surface opened.
+pub fn Menu.is_new(m: Menu) -> bool { m.is_first }
+
+priv fn last_of(list: Vec<u32>) -> Option<u32> { if list.is_empty() { .None } else { .Some(list[list.len() - 1]) } }
+fn Menu.ink(m: Menu, role: draw.style.ColourRole) -> Ink { Ink { usual: role, lit: if m.lit.is_empty() { .None } else { .Some(m.lit[m.lit.len() - 1]) } } }
+fn Menu.piece(m: Menu, move what: What, ink: Ink) -> Piece { Piece { what, ink, is_dim: m.off > 0, within: last_of(m.hits), reveal: last_of(m.rows) } }
+fn Menu.enter(mut m: Menu, node: u32) {
+    m.b.form.enter(node)
+    m.boxes.push(node)
+}
+fn Menu.leave(mut m: Menu) {
+    m.b.form.leave()
+    m.boxes.truncate(m.boxes.len() - 1)
+}
+fn Menu.put(mut m: Menu, style: ui.flex.Style, move piece: Piece) -> u32 {
+    m.rule = .None
+    m.b.form.add(style, piece)
+}
+
+// Boxes. `ui.flex` has the styles: `row`, `column`, `fixed`, `high`, `sides`.
+
+/// Takes the room that is left in its row or column, and no less than nothing.
+pub fn grow(style: ui.flex.Style) -> ui.flex.Style { ui.flex.Style { grow: 1.0, shrink: 1.0, basis: .Px(0.0), min_width: .Px(0.0), ..style } }
+/// Puts what is in it in its middle, both ways.
+pub fn centred(style: ui.flex.Style) -> ui.flex.Style { ui.flex.Style { align: .Middle, justify: .Middle, ..style } }
+/// A box over all of the one it is in.
+priv const ALL_OVER: ui.flex.Style = ui.flex.Style { position: .Loose, inset: ui.flex.NO_MARGIN }
+
+pub fn Menu.boxed(mut m: Menu, style: ui.flex.Style, build: (mut Menu) -> ()) {
+    let node = m.put(style, blank())
+    m.enter(node)
+    build(mut m)
+    m.leave()
+}
+/// A row and a column, `gap` apart.
+pub fn Menu.row(mut m: Menu, gap: f32, build: (mut Menu) -> ()) {
+    let node = m.put(ui.flex.row(gap), blank())
+    m.enter(node)
+    build(mut m)
+    m.leave()
+}
+pub fn Menu.column(mut m: Menu, gap: f32, build: (mut Menu) -> ()) {
+    let node = m.put(ui.flex.column(gap), blank())
+    m.enter(node)
+    build(mut m)
+    m.leave()
+}
+/// A box that is found again by its key: `Surfaces.place_of`, `Menu.was`.
+pub fn Menu.keyed(mut m: Menu, key: draw.marks.Key, style: ui.flex.Style, build: (mut Menu) -> ()) {
+    m.rule = .None
+    let node = m.b.form.add_as(key, style, blank())
+    m.enter(node)
+    build(mut m)
+    m.leave()
+}
+/// A setting row whose whole box is revealed when a control inside it receives keyboard focus.
+fn Menu.row_box(mut m: Menu, key: draw.marks.Key, style: ui.flex.Style, build: (mut Menu) -> ()) {
+    m.rule = .None
+    let node = m.b.form.add_as(key, style, blank())
+    m.enter(node)
+    m.rows.push(node)
+    build(mut m)
+    m.rows.truncate(m.rows.len() - 1)
+    m.leave()
+}
+/// A box with a drawing of its own under what is in it.
+pub fn Menu.marked(mut m: Menu, style: ui.flex.Style, mark: Mark, build: (mut Menu) -> ()) {
+    let piece = m.piece(.Drawing(mark.clone()), plain(.TextPrimary))
+    let node = m.put(style, piece)
+    m.enter(node)
+    build(mut m)
+    m.leave()
+}
+/// A drawing by itself.
+pub fn Menu.add(mut m: Menu, style: ui.flex.Style, mark: Mark) {
+    let piece = m.piece(.Drawing(mark.clone()), plain(.TextPrimary))
+    if mark is .Span { .. } {
+        // It is a share of the box that it is in.
+        m.rule = .None
+        let _ = m.b.form.over(piece)
+        return
+    }
+    let _ = m.put(style, piece)
+}
+/// A box over all of the one it is in, which takes no room there.
+pub fn Menu.over(mut m: Menu, build: (mut Menu) -> ()) {
+    let node = m.put(ALL_OVER, blank())
+    m.enter(node)
+    build(mut m)
+    m.leave()
+}
+pub fn Menu.space(mut m: Menu, height: f32) { let _ = m.put(ui.flex.high(height), blank()) }
+pub fn Menu.space_x(mut m: Menu, width: f32) { let _ = m.put(ui.flex.Style { width: .Px(width), shrink: 0.0 }, blank()) }
+/// Pushes what comes next to the other end.
+pub fn Menu.filler(mut m: Menu) { let _ = m.put(grow(ui.flex.Style {}), blank()) }
+/// A line between two groups. `separator` leaves it out right below another one.
+pub fn Menu.rule(mut m: Menu) {
+    let (stroke, pad, inset) = (m.kit.tokens.stroke.get(.Hairline), m.kit.c.menu_separator_pad_y, m.kit.c.menu_separator_inset_x)
+    let margin: ui.flex.Edges<ui.flex.Length> = ui.flex.Edges { left: .Px(inset), right: .Px(inset), top: .Px(pad), bottom: .Px(pad) }
+    let piece = m.piece(.Drawing(.Rule), plain(.TextPrimary))
+    let _ = m.put(ui.flex.Style { margin, ..ui.flex.high(stroke) }, piece)
+    m.rule = last_of(m.boxes)
+}
+pub fn Menu.separator(mut m: Menu) { if m.rule is .None || m.rule != last_of(m.boxes) { m.rule() } }
+/// A line across the box, `top` points from its upper edge, that takes no room: where a row that is held would go.
+pub fn Menu.marker(mut m: Menu, top: f32, height: f32, role: draw.style.ColourRole) {
+    let inset: ui.flex.Edges<ui.flex.Length> = ui.flex.Edges { left: .Px(0.0f32), right: .Px(0.0f32), top: .Px(top), bottom: .Auto }
+    m.add(ui.flex.Style { position: .Loose, inset, height: .Px(height) }, .Plate(Plate { fill: tint(role) }))
+}
+/// What is in it belongs together for a screen reader: `m.named(.RadioGroup, "Layout", ..)`.
+pub fn Menu.named(mut m: Menu, key: draw.marks.Key, role: window.access.Role, label: str, build: (mut Menu) -> ()) {
+    let node = last_of(m.boxes) ?? 0
+    let within = last_of(m.groups)
+    m.b.said.push(SaidHere { key: key.child("group"), node, own: ui.spoken.holder(role, label), within })
+    m.groups.push((m.b.said.len() - 1).to_u32())
+    build(mut m)
+    m.groups.truncate(m.groups.len() - 1)
+}
+/// Everything in it is off and pale when `is_off`.
+pub fn Menu.dimmed(mut m: Menu, is_off: bool, build: (mut Menu) -> ()) {
+    let more: u32 = if is_off { 1 } else { 0 }
+    m.off += more
+    build(mut m)
+    m.off -= more
+}
+/// Up, Down, Home and End go through the rows in it, from the last to the first again. One such group for a surface.
+pub fn Menu.walk(mut m: Menu, build: (mut Menu) -> ()) {
+    let before = m.walks
+    m.walks = true
+    build(mut m)
+    m.walks = before
+}
+
+/// Puts one more control into the walk of the menu, for a switch or a field that is no row.
+pub fn Menu.walks_to(mut m: Menu, key: draw.marks.Key) { if !m.b.walk.contains(key) { m.b.walk.push(key) } }
+
+// Lists.
+
+/// A list begins this far down in the first build of its surface; `Surfaces.scrolled` told it when the last one closed.
+pub fn Menu.begins_at(mut m: Menu, key: draw.marks.Key, down: f32) { if m.is_first { m.b.form.scroll_to(key, down) } }
+fn Menu.scroller(mut m: Menu, key: draw.marks.Key, style: ui.flex.Style, build: (mut Menu) -> ()) {
+    m.rule = .None
+    let node = m.b.form.scroll_box(key, style, blank())
+    m.enter(node)
+    let content = m.put(ui.flex.column(0.0), blank())
+    m.enter(content)
+    build(mut m)
+    m.leave()
+    m.leave()
+}
+/// A box that is at most so high and scrolls what does not fit; `scroll_both` to the side as well. How far, is kept under its key.
+pub fn Menu.scroll(mut m: Menu, key: draw.marks.Key, most_height: f32, build: (mut Menu) -> ()) {
+    m.scroller(key, ui.flex.Style { axis: .Column, max_height: .Px(most_height), overflow_y: .Scroll }, { mut own => build(mut own) })
+}
+pub fn Menu.scroll_both(mut m: Menu, key: draw.marks.Key, most_height: f32, build: (mut Menu) -> ()) {
+    m.scroller(key, ui.flex.Style { axis: .Column, max_height: .Px(most_height), align: .Start, overflow_x: .Scroll, overflow_y: .Scroll }, { mut own => build(mut own) })
+}
+/// `count` rows of one height, of which only those in sight are built. Scrolling builds the surface anew when another row comes into sight.
+///
+///     m.list(FILES, files.len(), m.kit.menu.row_height, 300.0, { mut m, i => acts.on(m.choice(FILES.child(i), files[i].name, i == shown), .Open(i)) })
+pub fn Menu.list(mut m: Menu, key: draw.marks.Key, count: u64, height: f32, most_height: f32, build: (mut Menu, u64) -> ()) {
+    m.rule = .None
+    let rail = m.kit.frame.rail_width + m.kit.frame.rail_gap
+    // The rows are built into the form that the list lies in, so for that long it is not in `m`.
+    let form = std.mem.replace(mut m.b.form, ui.form.Form.new<Piece>())
+    form.rows(key, count, height, most_height, rail, blank(), blank()) { mut own, i =>
+        std.mem.swap(mut m.b.form, mut own)
+        build(mut m, i)
+        std.mem.swap(mut m.b.form, mut own)
+    }
+    m.b.form = form
+}
+
+// What the surface keeps.
+
+/// What `Surfaces.keep` was told last, 0 if nothing.
+pub fn Menu.kept(m: Menu, key: draw.marks.Key) -> u64 { m.b.number(key) }
+/// Keeps it from within a build, for the next one. It does not build anew.
+pub fn Menu.keep(mut m: Menu, key: draw.marks.Key, number: u64) { let _ = m.b.set_number(key, number) }
+/// What is typed in a field or a search now, empty if there is none yet. A build that asks this runs again when it changes.
+pub fn Menu.text_in(m: Menu, key: draw.marks.Key) -> str { if m.b.field_at(key) is .Some(f) { m.b.fields[f].field.text.clone() } else { "" } }
+/// Where a box lay when the surface was laid out last, from the upper left corner of the surface.
+pub fn Menu.was(m: Menu, key: draw.marks.Key) -> Option<draw.marks.Rect> {
+    let i = m.b.was.len()
+    while i > 0 {
+        i -= 1
+        if m.b.was[i].key == key { return .Some(m.b.was[i].rect) }
+    }
+    .None
+}
+/// How far a list was scrolled, how high its content was and how much of it was seen.
+pub fn Menu.scroll_was(m: Menu, key: draw.marks.Key) -> Option<(f32, f32, f32)> {
+    for own in m.b.was_scrolled { if own.key == key { return .Some((own.down, own.height, own.view)) } }
+    .None
+}
+/// From 0 to 1, how far something is on its way since `is_on` changed; at once 0 or 1 when the surface has just opened. While it moves the surface is
+/// built in every frame, so it is for what changes a size. Colours and places that glide are better drawn by a `Mark.Own`.
+pub fn Menu.toward(mut m: Menu, key: draw.marks.Key, is_on: bool, motion: draw.style.Motion) -> f32 needs { sys.maths.C64 } {
+    let i = m.b.toward(key, is_on, motion, true).to_u64()
+    let value = m.b.movings[i].tween.value()
+    value
+}
+
+// The keyboard.
+
+/// This one gets the keyboard when the surface opens: a field always, anything else when it was opened with keys. Without it that is the first one
+/// that is no field.
+pub fn Menu.wants_keys(mut m: Menu, key: draw.marks.Key) { if m.b.wants is .None { m.b.wants = .Some(key) } }
+/// While it has the keyboard every key is heard as `Heard.Chord` and does nothing else: a new shortcut is being pressed.
+pub fn Menu.takes_chords(mut m: Menu, key: draw.marks.Key) { m.b.chords.push(key) }
+
+// Texts. Those that lie in no control are said to a screen reader.
+
+fn Menu.words(mut m: Menu, style: ui.flex.Style, text: str, lines: ui.form.Lines, move piece: Piece, as_: window.access.Role) -> u32 {
+    m.rule = .None
+    let own = match piece.what {
+        .Words { role, .. } => m.kit.tokens.type_scale.get(role)
+        .Fading { role, .. } => m.kit.tokens.type_scale.get(role)
+        _ => m.kit.tokens.diagnostics
+    }
+    let node = m.b.form.words(style, text, own, lines, piece)
+    if m.hits.is_empty() && !text.is_empty() {
+        let within = last_of(m.groups)
+        m.b.said.push(SaidHere { key: draw.marks.Key.of(("text", node)), node, own: ui.spoken.words(as_, text), within })
+    }
+    node
+}
+priv const ANY_WIDTH: ui.flex.Style = ui.flex.Style { shrink: 1.0, min_width: .Px(0.0f32) }
+/// One line, as wide as it is.
+pub fn Menu.text(mut m: Menu, text: str, role: draw.style.TypeRole, ink: draw.style.ColourRole) needs { draw.text.Measure } {
+    let piece = m.piece(.Words { role, counts: .None }, m.ink(ink))
+    let _ = m.words(ui.flex.Style { shrink: 0.0 }, text, .One, piece, .Label)
+}
+/// The same, `opacity` clear: for a text that comes or goes with `toward`.
+pub fn Menu.faint(mut m: Menu, text: str, role: draw.style.TypeRole, ink: draw.style.ColourRole, opacity: f32) needs { draw.text.Measure } {
+    let piece = m.piece(.Words { role, counts: .None }, m.ink(ink))
+    piece.opacity = opacity
+    let _ = m.words(ui.flex.Style { shrink: 0.0 }, text, .One, piece, .Label)
+}
+/// One line that takes the room there is. What does not fit is cut, and the whole of it is a tip then.
+pub fn Menu.label(mut m: Menu, text: str, role: draw.style.TypeRole, ink: draw.style.ColourRole) needs { draw.text.Measure } { m.label_as(text, role, m.ink(ink), false) }
+fn Menu.label_as(mut m: Menu, text: str, role: draw.style.TypeRole, ink: Ink, is_dim: bool) {
+    let piece = m.piece(.Words { role, counts: .None }, ink)
+    piece.is_dim = piece.is_dim || is_dim
+    let node = m.words(ui.flex.Style { grow: 1.0, ..ANY_WIDTH }, text, .One, piece, .Label)
+    m.b.labels.push(node)
+}
+/// In as many lines as `lines` allows: `.Wrapped(std.u32.MAX)`, `.Wrapped(2)`, `.Path`, `.Raw { wraps: true }` for technical words. In `.Counted(2)` the
+/// numbers behind a `×` have the colour `mark`.
+pub fn Menu.lines(mut m: Menu, text: str, role: draw.style.TypeRole, ink: draw.style.ColourRole, lines: ui.form.Lines, mark: draw.style.ColourRole) needs { draw.text.Measure } {
+    let what: What = match lines { .Raw { .. } => .Technical, .Counted(_) => .Words { role, counts: .Some(mark) }, _ => .Words { role, counts: .None } }
+    let piece = m.piece(what, m.ink(ink))
+    let _ = m.words(ANY_WIDTH, text, lines, piece, .Label)
+}
+/// In as many lines as it takes.
+pub fn Menu.wrapped(mut m: Menu, text: str, role: draw.style.TypeRole, ink: draw.style.ColourRole) needs { draw.text.Measure } { m.lines(text, role, ink, .Wrapped(std.u32.MAX), ink) }
+/// The same, said as something else than a text: `.Alert`, `.Status`, `.Heading`.
+pub fn Menu.said(mut m: Menu, text: str, role: draw.style.TypeRole, ink: draw.style.ColourRole, as_: window.access.Role) needs { draw.text.Measure } {
+    let piece = Piece { what: .Words { role, counts: .None }, ink: m.ink(ink), within: last_of(m.hits) }
+    let _ = m.words(ANY_WIDTH, text, .Wrapped(std.u32.MAX), piece, as_)
+}
+/// A small pale remark, and the small title of a group: by itself, and with the padding it has in a menu.
+pub fn Menu.note(mut m: Menu, text: str) needs { draw.text.Measure } { m.wrapped(text, .Label, m.kit.c.overlay_quiet_ink) }
+pub fn Menu.group(mut m: Menu, text: str) needs { draw.text.Measure } { m.text(text, m.kit.c.group_font, m.kit.c.group_ink) }
+pub fn Menu.caption(mut m: Menu, text: str) needs { draw.text.Measure } {
+    let padding = ui.flex.Edges { left: m.kit.menu.pad_x, right: m.kit.menu.pad_x, top: m.kit.c.menu_separator_pad_y, bottom: m.kit.c.menu_item_gap }
+    m.boxed(ui.flex.Style { padding, ..ui.flex.row(0.0) }, { mut m => m.group(text) })
+}
+/// A text that fades over into the next one when it is another. The surface is laid out once for it.
+pub fn Menu.crossfade(mut m: Menu, key: draw.marks.Key, text: str, role: draw.style.TypeRole, ink: draw.style.ColourRole) needs { draw.text.Measure } {
+    let now = m.b.now
+    let held = m.b.fades.find_index { own => own.key == key }
+    let at = held ?? m.b.fades.len()
+    if held is .None { m.b.fades.push(Fade { key, text: text.clone(), before: .None, since: now }) } else if m.b.fades[at].text != text {
+        let was = std.mem.replace(mut m.b.fades[at].text, text.clone())
+        m.b.fades[at].before = .Some(was)
+        m.b.fades[at].since = now
+    }
+    let fade = at.to_u32()
+    let before: Option<str> = if now - m.b.fades[at].since < m.kit.tokens.motion.control.seconds().to_f64() { m.b.fades[at].before.clone() } else { .None }
+    let own = m.ink(ink)
+    m.boxed(ui.flex.row(0.0)) { mut m =>
+        let piece = m.piece(.Fading { role, fade, is_old: false }, own)
+        let _ = m.words(ui.flex.Style { shrink: 0.0 }, text, .One, piece, .Label)
+        if before is .Some(was) {
+            let inset: ui.flex.Edges<ui.flex.Length> = ui.flex.Edges { left: .Px(0.0f32), right: .Auto, top: .Px(0.0f32), bottom: .Auto }
+            let old = m.piece(.Fading { role, fade, is_old: true }, own)
+            let style = m.kit.tokens.type_scale.get(role)
+            let _ = m.b.form.words(ui.flex.Style { position: .Loose, inset, shrink: 0.0 }, was, style, .One, old)
+        }
+    }
+}
+/// How wide a line is, on whole points. `row_fits`: whether a label and a row of segments go side by side into `room`.
+pub fn Menu.width(m: Menu, text: str, role: draw.style.TypeRole) -> f32 needs { draw.text.Measure } { ui.form.width_of(text, m.kit.tokens.type_scale.get(role)) }
+pub fn Menu.row_fits(m: Menu, room: f32, label: str, segments: [str]) -> bool needs { draw.text.Measure } {
+    let face = draw.controls.segment_size(m.kit.c, m.kit.density)
+    let row = draw.controls.row_size(m.kit.c, m.kit.density)
+    let wide: f32 = 0.0
+    for text in segments { wide += m.width(text, m.kit.c.tab_font) + face.pad_x + face.pad_x }
+    let track = face.track_pad + face.track_pad + face.gap * segments.len().saturating_sub(1).to_f32()
+    m.width(label, row.label) + row.gap + wide + track <= room
+}
+
+// Drawings.
+
+pub fn Menu.icon(mut m: Menu, icon: draw.icons.Icon, size: f32, ink: draw.style.ColourRole) { m.icon_as(icon, size, m.ink(ink), false) }
+fn Menu.icon_as(mut m: Menu, icon: draw.icons.Icon, size: f32, ink: Ink, is_dim: bool) {
+    let piece = m.piece(.Icon(icon), ink)
+    piece.is_dim = piece.is_dim || is_dim
+    let _ = m.put(ui.flex.fixed(size, size), piece)
+}
+/// A picture by its name; a flag has the corners of flags. `inline_art` cuts away what is empty around it and puts it in the middle.
+pub fn Menu.art(mut m: Menu, art: value.Art, width: f32, height: f32, radius: f32) {
+    let piece = m.piece(.Art { art: art.clone(), radius }, plain(.TextPrimary))
+    let _ = m.put(ui.flex.fixed(width, height), piece)
+}
+pub fn Menu.flag(mut m: Menu, art: value.Art, width: f32, height: f32) { m.art(art, width, height, m.kit.c.flag_radius) }
+pub fn Menu.inline_art(mut m: Menu, art: value.Art, width: f32, height: f32) {
+    let piece = m.piece(.InlineArt(art.clone()), plain(.TextPrimary))
+    let _ = m.put(ui.flex.fixed(width, height), piece)
+}
+priv fn cap_style(caps: draw.controls.KeycapSize) -> ui.flex.Style {
+    centred(ui.flex.Style { height: .Px(caps.height), min_width: .Px(caps.min_width), min_height: .Px(caps.height), padding: ui.flex.sides(caps.pad_x, 0.0), ..ui.flex.row(0.0) })
+}
+/// The keys of a shortcut, each on its cap. The caps at the places that are true in `lit` are those that were typed already.
+pub fn Menu.keycaps(mut m: Menu, chord: settings.keys.Chord, density: draw.controls.Density, lit: [bool]) needs { draw.text.Measure } {
+    let caps = draw.controls.keycap_size(m.kit.c, density)
+    let parts = chord.parts()
+    m.boxed(ui.flex.row(caps.gap)) { mut m => for at in 0..parts.len() { m.cap(parts[at], density, at < lit.len() && lit[at], false, 1.0) } }
+}
+/// One key on its cap. `is_group`: it lights up with the control around it.
+fn Menu.cap(mut m: Menu, part: str, density: draw.controls.Density, is_typed: bool, is_group: bool, opacity: f32) {
+    let caps = draw.controls.keycap_size(m.kit.c, density)
+    let face = m.piece(.Cap { is_lit: is_group }, plain(.TextPrimary))
+    face.opacity = opacity
+    let node = m.put(cap_style(caps), face)
+    m.enter(node)
+    let word = m.piece(.Words { role: draw.controls.keycap_font(m.kit.c, density, part), counts: .None }, plain(draw.controls.keycap_ink(m.kit.c, is_typed)))
+    word.opacity = opacity
+    let _ = m.words(ui.flex.Style { shrink: 0.0 }, part, .One, word, .Label)
+    m.leave()
+}
+priv fn round_dot(role: draw.style.ColourRole, size: f32) -> Mark { .Plate(Plate { fill: tint(role), radius: draw.marks.midpoint(size, 0.0) }) }
+/// The dot of a value that was changed.
+pub fn Menu.edited_dot(mut m: Menu) {
+    let size = m.kit.c.calendar_dot_size
+    m.add(centred(ui.flex.fixed(size, size)), round_dot(m.kit.c.guide_line, size))
+}
+/// The hook of a chosen row, or the room for it.
+pub fn Menu.check(mut m: Menu, is_chosen: bool) {
+    let size = m.kit.menu.icon
+    if is_chosen { m.icon_as(.Check, size, plain(m.kit.c.shell_tint_ink), false) } else { let _ = m.put(ui.flex.fixed(size, size), blank()) }
+}
+/// Inside a control: texts and icons have this colour while it is pointed at or has the ring.
+///
+///     let _ = m.hit(KEY, Hit { face: .Tile { is_chosen: false, is_filled: true }, said: ui.spoken.button("Fog", .Open) }, style, { mut m => m.lit(c.overlay_ink, { mut m => m.icon(.Eye, 16.0, c.overlay_quiet_ink) }) })
+pub fn Menu.lit(mut m: Menu, ink: draw.style.ColourRole, build: (mut Menu) -> ()) {
+    m.lit.push(ink)
+    build(mut m)
+    m.lit.truncate(m.lit.len() - 1)
+}
+
+/// A colour of the look and how much of it: `tint(c.guide_line)`, `Tint { role: c.notice_band, opacity: c.notice_opacity }`.
+@derive(Copy, Eq)
+pub struct Tint { pub role: draw.style.ColourRole, pub opacity: f32 = 1.0f32 }
+pub fn tint(role: draw.style.ColourRole) -> Option<Tint> { .Some(Tint { role }) }
+/// A plain box. `width` is that of its line, that of controls unless said.
+@derive(Copy, Eq)
+pub struct Plate { pub fill: Option<Tint> = .None, pub line: Option<Tint> = .None, pub width: Option<f32> = .None, pub radius: f32 = 0.0f32, pub corners: draw.marks.Corners = .Round }
+/// A small picture of the app in the colours of a theme, and a ball in them.
+@derive(Copy, Eq)
+pub struct Wire { pub canvas: draw.marks.Rgba, pub side: draw.marks.Rgba, pub panel: draw.marks.Rgba, pub line: draw.marks.Rgba, pub accent: draw.marks.Rgba }
+@derive(Copy, Eq)
+pub struct Orb { pub base: draw.marks.Rgba, pub glow: draw.marks.Rgba, pub tint: draw.marks.Rgba, pub is_dark: bool }
+/// What fills a box. Radii and widths are points.
+@derive(Eq)
+pub enum Mark {
+    Plate(Plate)
+    /// From nothing at the upper edge to the colour at the lower one: what scrolls goes away under it.
+    Fade { role: draw.style.ColourRole, radius: f32 }
+    /// Hatched: something is missing here.
+    Hatch { radius: f32 }
+    /// A thin line at the lower edge of its box, or at the right one of a high box.
+    Rule
+    /// A bar from one share of the width to another, both from 0 to 1, over the box that it is in. It has no box of its own.
+    Span { from: f32, to: f32, height: f32, role: draw.style.ColourRole, is_round: bool }
+    /// Turns as long as it is there, unless motion is reduced.
+    Spinner
+    /// A ring of which the part from 0 to 1 is left.
+    Ring { left: f32, role: draw.style.ColourRole }
+    Swatch { sample: widget.core.Swatch, radius: f32 }
+    /// Colours side by side.
+    Samples(Vec<draw.marks.Rgba>)
+    /// A picture that is on the card already, such as the still of a map, as large as the box.
+    Picture { art: draw.marks.ArtId, radius: f32 }
+    Wire(Wire)
+    Orb(Orb)
+    /// All hues from left to right, or one hue in all its strengths.
+    Hues
+    Shades { hue: f32 }
+    /// Its owner draws it, in the parts he likes, when the stamp is another one (`Surfaces.build`). The box has to have a key.
+    Own(draw.marks.Stamp)
+}

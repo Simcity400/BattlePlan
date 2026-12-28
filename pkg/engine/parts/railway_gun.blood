@@ -1,0 +1,13 @@
+namespace engine.parts
+
+@derive(Copy)
+pub struct RailwayGun {}
+
+pub const RailwayGun.ASSIGNEE: engine.memory.Field<RailwayGun, engine.memory.Place> = engine.memory.Field { offset: 0x440 }
+pub const RailwayGun.ASSIGNEE_BASE: engine.memory.Field<RailwayGun, engine.memory.Place> = engine.memory.Field { offset: 0x18 }
+pub const RailwayGun.CURRENT_STRENGTH: engine.memory.Field<RailwayGun, i64> = engine.memory.Field { offset: 0x3f0 }
+pub const RailwayGun.MANPOWER: engine.memory.Field<RailwayGun, i32> = engine.memory.Field { offset: 0x3f8 }
+pub const RailwayGun.ORDERS_GROUP_ASSIGNEE_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29cee38 }
+pub const RailwayGun.REFERENCE_ENTRY_COUNT: engine.memory.Field<RailwayGun, i32> = engine.memory.Field { offset: 0x42c }
+pub const RailwayGun.SECONDARY_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29eebe0 }
+pub const RailwayGun.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29eea08 }

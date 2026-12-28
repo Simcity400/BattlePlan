@@ -1,0 +1,145 @@
+namespace derived.politics.power
+
+test "days join into runs and come apart again" {
+    let days = DayRuns.new()
+    for day in [48i32, 96, 72, 240, 0, 24] { assert days.insert(day) }
+    assert !days.insert(72)
+    assert days.runs == [(0, 96), (240, 240)]
+    assert days.contains(96)
+    assert !days.contains(120)
+    days.remove(48)
+    assert days.runs == [(0, 24), (72, 96), (240, 240)]
+    days.remove(72)
+    days.remove(24)
+    days.remove(240)
+    days.remove(500)
+    assert days.runs == [(0, 0), (96, 96)]
+    let part = DayRuns.new()
+    let _ = part.insert(96)
+    assert part.is_within(days)
+    assert !days.is_within(part)
+    let _ = part.insert(120)
+    assert !part.is_within(days)
+}
+
+test "a random list of days is the set of them" {
+    let days = DayRuns.new()
+    let plain: std.BTreeSet<i32> = std.BTreeSet.new()
+    let random = std.rand.seeded(11)
+    for _ in 0..4_000 {
+        let day = random.below(60).to_i32() * 24
+        if random.below(3) == 0 {
+            days.remove(day)
+            let _ = plain.remove(day)
+        } else { assert days.insert(day) == plain.insert(day) }
+        assert days.contains(day) == plain.contains(day)
+    }
+    let told: Vec<i32> = []
+    for (first, last) in days.runs {
+        let day = first
+        while day <= last {
+            told.push(day)
+            day += 24
+        }
+    }
+    assert told == plain.to_vec_cloned()
+}
+
+test "a gain past 64 bits takes several rows, and what isn't known stays so" {
+    let events: Vec<GainEvent> = []
+    let most = std.i64.MAX
+    push_gain(mut events, Gain { gained: .Some(wide(most)), capped: .Some(wide(0)), days: 1, unknown_days: 0, unmatched: 0 })
+    push_gain(mut events, Gain { gained: .Some(wide(most).wrapping_add(wide(most))), capped: .Some(wide(3)), days: 1, unknown_days: 0, unmatched: 0 })
+    assert events.len() == 3
+    assert events[1].gained == .Value(most)
+    assert events[1].capped == .Value(3)
+    assert events[2].gained == .Value(most)
+    assert events[2].days == 0
+    push_gain(mut events, Gain { gained: .None, capped: .Some(wide(1)), days: 0, unknown_days: 1, unmatched: 0 })
+    assert events.len() == 3
+    assert events[2].gained == .NotRecorded
+    push_gain(mut events, Gain { gained: .Some(wide(5)), capped: .Some(wide(1)), days: 0, unknown_days: 0, unmatched: 2 })
+    assert events[2].gained == .NotRecorded
+    assert events[2].capped == .Value(2)
+    assert events[2].unmatched == 2
+    let none: Vec<GainEvent> = []
+    push_gain(mut none, Gain { gained: .Some(wide(0)), capped: .Some(wide(0)), days: 0, unknown_days: 0, unmatched: 0 })
+    assert none.is_empty()
+}
+
+test "a midnight is the first hour of its day, before the calendar's first too" {
+    assert midnight(0) == 0
+    assert midnight(23) == 0
+    assert midnight(24) == 24
+    assert midnight(-1) == -24
+    assert midnight(-24) == -24
+}
+
+priv fn part(spent: i64, payments: i64, first: u32) -> CostPart { CostPart { spent: .Value(spent), payments, covered: true, first, read: 30 } }
+
+priv fn batch_with(ordinal: u32, own: CostPart) -> CostBatch {
+    let batch = CostBatch { holder: 3, is_unmatched: ordinal == UNNAMED, parts: std.BTreeMap.new() }
+    batch.parts.insert(ordinal, own)
+    batch
+}
+
+test "a ledger is read as it was saved, and refused when it is cut or can't be" {
+    let ledger = PowerLedger.new()
+    ledger.last = .Some(100)
+    ledger.run_first = .Some(-7)
+    ledger.recovers = true
+    ledger.links.insert(9, 3)
+    ledger.links.insert(4, 1)
+    let _ = ledger.mismatched.insert(9)
+    ledger.settle_day(9, 48)
+    ledger.settle_day(9, 72)
+    let days = ItemDays.new()
+    let _ = days.counted.insert(24)
+    let _ = days.uncovered.insert(24)
+    ledger.item_days.insert(part_key(3, 1, 6), move days)
+    ledger.batches.put(BatchKey { country: 9, epoch: 1, day: 96, sequence: 5 }, batch_with(2, part(-40, 2, 0)))
+    ledger.batches.put(BatchKey { country: 9, epoch: 1, day: 96, sequence: 6 }, batch_with(UNNAMED, part(7, 1, 4)))
+    ledger.seen.insert(9, (1, 5))
+    let saved = std.bytes.Bytes.new()
+    save_ledger(ledger, mut saved)
+    let again = load_ledger(saved)?
+    assert again.last == .Some(100)
+    assert again.run_first == .Some(-7)
+    assert again.is_settled(9, 72)
+    assert again.batches.of_country(9).len() == 2
+    assert again.batches.of_holder(3).len() == 2
+    let twice = std.bytes.Bytes.new()
+    save_ledger(again, mut twice)
+    assert twice.view_of() == saved.view_of()
+    for length in 0..saved.len() { assert (try load_ledger(saved.view_of()[..length])).is_err() }
+    for (ordinal, own) in [(2u32, CostPart { spent: .NotRecorded, ..part(0, 1, 0) }), (UNNAMED, part(1, 1, std.u32.MAX)), (2, part(1, 1, 0))] {
+        let odd = PowerLedger.new()
+        odd.batches.put(BatchKey { country: 9, epoch: 1, day: if own.first == 0 && ordinal == 2 && own.spent != .NotRecorded { 97 } else { 96 }, sequence: 5 }, batch_with(ordinal, own))
+        let bytes = std.bytes.Bytes.new()
+        save_ledger(odd, mut bytes)
+        assert (try load_ledger(bytes)).is_err() == (own.first != std.u32.MAX)
+    }
+}
+
+test "the row of an item adds its parts of all batches" {
+    let batches = Batches.new()
+    let (early, late) = (BatchKey { country: 9, epoch: 1, day: 96, sequence: 5 }, BatchKey { country: 8, epoch: 1, day: 96, sequence: 6 })
+    batches.put(late, batch_with(2, part(10, 1, 3)))
+    batches.put(early, batch_with(2, CostPart { covered: false, ..part(5, 2, 9) }))
+    let (rows, gone) = batches.take_changes()
+    assert rows.len() == 1
+    assert gone.is_empty()
+    assert rows[0].spent == .Value(15)
+    assert rows[0].payments == 3
+    assert !rows[0].covered
+    assert rows[0].sequence == .Some(6)
+    assert rows[0].cost_ordinal == .Some(3)
+    batches.lose(early)
+    assert batches.take_changes().0[0].spent == .NotRecorded
+    let _ = batches.remove(early)
+    batches.put(late, CostBatch { holder: 3, is_unmatched: false, parts: std.BTreeMap.new() })
+    let (left, dropped) = batches.take_changes()
+    assert left.is_empty()
+    assert dropped == [part_key(3, POLITICAL, 2)]
+    assert !batches.has_day(9, 96)
+}

@@ -1,0 +1,53 @@
+/// The job of what happened in battles: K15 without the outputs and the looks of the countries. Only in a full recording.
+namespace collector.capture.extended
+
+struct FightsWork { progress: collector.combat.progress.Progress, land: collector.combat.land.LandEvents, log: collector.combat.log.CombatLog }
+struct FightsSaid { progress: collector.combat.progress.Tables, land: collector.combat.land.Tables, log: collector.combat.log.Tables }
+
+fn FightsWork.tell(mut work: FightsWork, hour: Common, mut took: Took) -> FightsSaid needs { collector.core.Afterwards } {
+    took.telling(.Combat) { mut _times => work.tell_parts(hour) }
+}
+/// Battles whose losses couldn't be read count among the events that are lost.
+priv fn FightsWork.tell_parts(mut work: FightsWork, hour: Common) -> FightsSaid needs { collector.memory.Keeping } {
+    let progress = work.progress.tell(hour.at, hour.stretch)
+    let land = work.land.tell(hour.at, hour.events, hour.stretch, hour.standing.land, work.progress.lost_reads())
+    FightsSaid { progress: move progress, land: move land, log: work.log.tell(hour.at_of(.CombatLog), hour.stretch) }
+}
+
+fn hand_fights(move said: FightsSaid, mut hour: collector.spool.Hour) {
+    let FightsSaid { progress, land, log } = move said
+    hand_progress(move progress, mut hour)
+    hand_land_events(move land, mut hour)
+    hand_combat_log(move log, mut hour)
+}
+priv fn hand_progress(move told: collector.combat.progress.Tables, mut hour: collector.spool.Hour) {
+    let collector.combat.progress.Tables { progress, observers } = move told
+    hour.tell(.LandCombatProgress, move progress, { move rows => .LandCombatProgress(rows) })
+    hour.tell(.CombatLogObservers, move observers, { move rows => .CombatLogObservers(rows) })
+}
+priv fn hand_land_events(move told: collector.combat.land.Tables, mut hour: collector.spool.Hour) {
+    let collector.combat.land.Tables { results, destroyed, coverage, edges, observers, damage } = move told
+    hour.tell(.LandCombatResults, move results, { move rows => .LandCombatResults(rows) })
+    hour.tell(.DestroyedDivisions, move destroyed, { move rows => .DestroyedDivisions(rows) })
+    hour.tell(.LandEventCoverage, move coverage, { move rows => .LandEventCoverage(rows) })
+    hour.tell(.LandCombatEdges, move edges, { move rows => .LandCombatEdges(rows) })
+    hour.tell(.LandCombatResultObservers, move observers, { move rows => .LandCombatResultObservers(rows) })
+    hour.tell(.LandDivisionDamage, move damage, { move rows => .LandDivisionDamage(rows) })
+}
+priv fn hand_combat_log(move told: collector.combat.log.Tables, mut hour: collector.spool.Hour) {
+    let collector.combat.log.Tables { equipment, state, lend_lease, groups, months, manpower, templates, references, battles, enemy_equipment, battle_sides, battle_equipment, battle_modifiers, battle_countries } = move told
+    hour.tell(.CombatLogEquipment, move equipment, { move rows => .CombatLogEquipment(rows) })
+    hour.tell(.CombatLogState, move state, { move rows => .CombatLogState(rows) })
+    hour.tell(.LendLeaseEquipment, move lend_lease, { move rows => .LendLeaseEquipment(rows) })
+    hour.tell(.CombatLogGroups, move groups, { move rows => .CombatLogGroups(rows) })
+    hour.tell(.CombatLogMonths, move months, { move rows => .CombatLogMonths(rows) })
+    hour.tell(.CombatLogManpower, move manpower, { move rows => .CombatLogManpower(rows) })
+    hour.tell(.CombatLogTemplates, move templates, { move rows => .CombatLogTemplates(rows) })
+    hour.tell(.CombatLogReferences, move references, { move rows => .CombatLogReferences(rows) })
+    hour.tell(.CombatLogBattles, move battles, { move rows => .CombatLogBattles(rows) })
+    hour.tell(.CombatLogEnemyEquipment, move enemy_equipment, { move rows => .CombatLogEnemyEquipment(rows) })
+    hour.tell(.CombatLogBattleSides, move battle_sides, { move rows => .CombatLogBattleSides(rows) })
+    hour.tell(.CombatLogBattleEquipment, move battle_equipment, { move rows => .CombatLogBattleEquipment(rows) })
+    hour.tell(.CombatLogBattleModifiers, move battle_modifiers, { move rows => .CombatLogBattleModifiers(rows) })
+    hour.tell(.CombatLogBattleCountries, move battle_countries, { move rows => .CombatLogBattleCountries(rows) })
+}

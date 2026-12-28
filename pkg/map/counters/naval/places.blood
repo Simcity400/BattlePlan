@@ -1,0 +1,204 @@
+/// Which buildings are naval headquarters and facilities, and where the files put their icons (bases.rs: `BuildingIconContent`). Read once, while
+/// the map loads.
+namespace map.counters.naval
+
+/// A building with an icon of its own.
+@derive(Eq)
+struct PlaceTemplate {
+    name: str
+    /// The place on the map that it borrows from another building, and how far from there its icon stands.
+    bucket: Option<str>
+    offset: [f32; 3]
+    /// Whether the files declare something about that place twice in different ways.
+    is_ambiguous: bool
+}
+
+/// A building of which nobody can tell which declaration a recorded token means.
+@derive(Eq)
+struct RefusedPlace { name: str, why: str }
+
+struct BuildingPlaces {
+    /// In the order of the files.
+    headquarters: Vec<PlaceTemplate>
+    /// By name. `specialties` has the first specialization of each, which names its picture.
+    facilities: Vec<PlaceTemplate>
+    specialties: Vec<str>
+    refused_headquarters: Vec<RefusedPlace>
+    refused_facilities: Vec<RefusedPlace>
+    keys: content.tables.table_access.TokenKeys
+    /// The names of all of them, rising. Tokens of an hour are kept side by side with these.
+    names: Vec<str>
+    /// By province and borrowed place where the first building stands.
+    records: std.BTreeMap<(u32, str), [f32; 3]>
+}
+
+/// How far the icons of headquarters and of facilities stand from the place on a coast.
+fn place_offsets(rules: content.defines_values.Defines) -> [[f32; 3]; 2] fails { content.Failure } { [offset_of(rules, "NAVAL_HEADQUARTER_OFFSET")?, offset_of(rules, "COASTAL_FACILITY_OFFSET")?] }
+priv fn offset_of(rules: content.defines_values.Defines, name: str) -> [f32; 3] fails { content.Failure } {
+    let values = rules.numbers("NMapMode", name)?
+    if values.len() != 3 { fail content.Failure.invalid("NDefines.NMapMode.$name must hold three values") }
+    [values[0].to_f32(), values[1].to_f32(), values[2].to_f32()]
+}
+
+/// `province_at` tells the province at a place, `admitted` whether the game takes a place of its list at all.
+fn BuildingPlaces.of(buildings: content.names.buildings.Buildings, positions: [content.map.positions.BuildingPosition], province_at: (f32, f32) -> Option<u32>, admitted: (content.names.buildings.SpawnPoint, content.map.positions.BuildingPosition, Option<u32>) -> bool, offsets: [[f32; 3]; 2]) -> BuildingPlaces {
+    let spelled: Vec<str> = []
+    buildings.types.for_each { name, _ => spelled.push(name.clone()) }
+    let keys = content.tables.table_access.TokenKeys.new(spelled)
+    let ports = borrowed_places(buildings, { kind => kind.is_port })
+    let special = borrowed_places(buildings, { kind => !kind.specialization.is_empty() })
+    let refused_headquarters = refused_among(buildings, keys, spelled, { kind => kind.naval_headquarter })
+    let refused_facilities = refused_among(buildings, keys, spelled, { kind => !kind.specialization.is_empty() })
+    let headquarters: Vec<PlaceTemplate> = []
+    for name in buildings.declaration_order {
+        let .Some(kind) = buildings.types.get_view(name) else { continue }
+        if !kind.naval_headquarter || refused_headquarters.any({ one => one.name == name }) || headquarters.any({ one => one.name == name }) { continue }
+        headquarters.push(template_of(kind, ports, offsets[0]))
+    }
+    let (facilities, specialties): (Vec<PlaceTemplate>, Vec<str>) = ([], [])
+    for name in spelled {
+        let .Some(kind) = buildings.types.get_view(name) else { continue }
+        if kind.specialization.is_empty() || refused_facilities.any({ one => one.name == name }) { continue }
+        specialties.push(kind.specialization[0].clone())
+        facilities.push(template_of(kind, special, offsets[1]))
+    }
+    let names: std.BTreeSet<str> = std.BTreeSet.new()
+    for own in headquarters { let _ = names.insert(own.name.clone()) }
+    for own in facilities { let _ = names.insert(own.name.clone()) }
+    for own in refused_headquarters { let _ = names.insert(own.name.clone()) }
+    for own in refused_facilities { let _ = names.insert(own.name.clone()) }
+    let places = BuildingPlaces { headquarters, facilities, specialties, refused_headquarters, refused_facilities, keys, names: names.to_vec_cloned(), records: std.BTreeMap.new() }
+    places.find_records(buildings, positions, { x, z => province_at(x, z) }, { spawn, position, province => admitted(spawn, position, province) })
+    places
+}
+
+/// The places that buildings of a kind borrow, and whether the files contradict themselves about each.
+priv fn borrowed_places(buildings: content.names.buildings.Buildings, is_one: (content.names.buildings.BuildingType) -> bool) -> std.BTreeMap<str, bool> {
+    let found: Vec<(str, bool)> = []
+    buildings.types.for_each { _, kind => if kind.spawn_point is .Some(bucket) && is_one(kind) { found.push((bucket.clone(), buildings.repeated_types.contains(kind.name) || buildings.ambiguous_slots.contains(bucket))) } }
+    buildings.repeated_types.for_each { _, repeats =>
+        for kind in repeats {
+            let .Some(named) = kind.spawn_point else { continue }
+            let .Some(slot) = buildings.slot(named) else { continue }
+            let bucket = slot.spawn().name.clone()
+            if !buildings.types.contains(bucket) && is_one(kind) { found.push((bucket, true)) }
+        }
+    }
+    let places: std.BTreeMap<str, bool> = std.BTreeMap.new()
+    for one in found {
+        let before = places.remove(one.0) ?? false
+        places.insert(one.0.clone(), before || one.1)
+    }
+    places
+}
+
+priv fn template_of(kind: content.names.buildings.BuildingType, places: std.BTreeMap<str, bool>, offset: [f32; 3]) -> PlaceTemplate {
+    let nowhere = PlaceTemplate { name: kind.name.clone(), bucket: .None, offset: [0.0f32, 0.0, 0.0], is_ambiguous: false }
+    let .Some(bucket) = kind.spawn_point else { return nowhere }
+    let .Some(is_ambiguous) = places.get_cloned(bucket) else { return nowhere }
+    PlaceTemplate { name: kind.name.clone(), bucket: .Some(bucket.clone()), offset: if kind.only_costal { offset } else { [0.0f32, 0.0, 0.0] }, is_ambiguous }
+}
+
+/// The buildings of a kind whose token may mean several things, by name. One of several declarations of a name is enough to be of the kind.
+priv fn refused_among(buildings: content.names.buildings.Buildings, keys: content.tables.table_access.TokenKeys, names: Vec<str>, is_one: (content.names.buildings.BuildingType) -> bool) -> Vec<RefusedPlace> {
+    let refused: Vec<RefusedPlace> = []
+    for name in names {
+        let repeats = buildings.repeated_types.get_view(name)
+        let belongs = false
+        if buildings.types.get_view(name) is .Some(kind) && is_one(kind) { belongs = true }
+        if repeats is .Some(all) { for kind in all.view_of() { if is_one(kind) { belongs = true } } }
+        if !belongs { continue }
+        if repeats is .Some(_) {
+            refused.push(RefusedPlace { name: name.clone(), why: "is declared more than once, differently" })
+            continue
+        }
+        let others = [other.clone() for other in keys.keys(name) if other != name]
+        if !others.is_empty() { refused.push(RefusedPlace { name: name.clone(), why: "shares its lexer token with building type ${std.text.join(others, ", ")}" }) }
+    }
+    refused
+}
+
+/// Looks up where the borrowed places lie: in each province the first one of the game's list counts.
+priv fn BuildingPlaces.find_records(mut places: BuildingPlaces, buildings: content.names.buildings.Buildings, positions: [content.map.positions.BuildingPosition], province_at: (f32, f32) -> Option<u32>, admitted: (content.names.buildings.SpawnPoint, content.map.positions.BuildingPosition, Option<u32>) -> bool) {
+    let wanted: std.BTreeSet<str> = std.BTreeSet.new()
+    for own in places.headquarters { if own.bucket is .Some(bucket) { let _ = wanted.insert(bucket.clone()) } }
+    for own in places.facilities { if own.bucket is .Some(bucket) { let _ = wanted.insert(bucket.clone()) } }
+    if wanted.is_empty() { return }
+    // The list names the same few buildings over and over: what a name leads to is looked up once.
+    let known: std.BTreeMap<str, Option<str>> = std.BTreeMap.new()
+    for position in positions {
+        if map.base.is_floating_harbor_slot(position.kind) { continue }
+        if !known.contains(position.kind) {
+            let target: Option<str> = .None
+            if buildings.slot(position.kind) is .Some(slot) {
+                let bucket = slot.spawn().name.clone()
+                if wanted.contains(bucket) && buildings.spawn_points.contains(bucket) { target = .Some(bucket) }
+            }
+            known.insert(position.kind.clone(), target)
+        }
+        let .Some(.Some(bucket)) = known.get_cloned(position.kind) else { continue }
+        let .Some(spawn) = buildings.spawn_points.get_view(bucket) else { continue }
+        let province = province_at(position.x, position.z)
+        let .Some(own) = province else { continue }
+        let key = (own, bucket)
+        if !admitted(spawn, position, province) || places.records.contains(key) { continue }
+        places.records.insert(key, [position.x, position.y, position.z])
+    }
+}
+
+/// Where the icon of a building stands in a province. `standing` is the place of a standing unit there, for one without a place of its own.
+fn BuildingPlaces.place(places: BuildingPlaces, province: u32, own: PlaceTemplate, standing: Option<[f32; 3]>) -> [f32; 3] fails { record.Invalid } {
+    if own.bucket is .Some(bucket) {
+        if own.is_ambiguous { fail record.Invalid { why: "spawn bucket $bucket of ${own.name} is reached by a building or bucket declared more than once, differently" } }
+        if places.records.get_cloned((province, bucket.clone())) is .Some(at) { return [at[0] + own.offset[0], at[1] + own.offset[1], at[2] + own.offset[2]] }
+    }
+    let .Some(at) = standing else { fail record.Invalid { why: "the province has no unit-stack slot 0" } }
+    at
+}
+
+/// The place of a name among `names`.
+fn BuildingPlaces.index(places: BuildingPlaces, name: str) -> Option<u64> {
+    let at = std.slice.partition_point(places.names, { own => own < name })
+    if at < places.names.len() && places.names[at] == name { .Some(at) } else { .None }
+}
+
+/// The tokens that these buildings have in an hour.
+struct PlaceTokens {
+    /// Side by side with `BuildingPlaces.names`. None for a name without a token, or with several.
+    held: Vec<Option<u32>>
+    /// The lines `Counters: refused token: ..` of the report, rising.
+    refused: Vec<str>
+}
+fn PlaceTokens.nothing() -> PlaceTokens { PlaceTokens { held: [], refused: [] } }
+
+/// Finds them among the words of an hour. `names` hands on each token that may be one of them with its spelling, by number.
+fn PlaceTokens.find(places: BuildingPlaces, spelled: [(u32, str)]) -> PlaceTokens {
+    let found: Vec<Vec<u32>> = []
+    for _ in places.names { found.push([]) }
+    let refused: std.BTreeSet<str> = std.BTreeSet.new()
+    for one in spelled {
+        let group = places.keys.keys(one.1)
+        let is_asked = false
+        for key in group {
+            let .Some(at) = places.index(key) else { continue }
+            is_asked = true
+            if !found[at].contains(one.0) { found[at].push(one.0) }
+        }
+        if is_asked && group.len() > 1 { let _ = refused.insert("building token ${one.0} (${one.1}) names several building types: ${std.text.join(group, ", ")}") }
+    }
+    let held: Vec<Option<u32>> = []
+    for at in 0..found.len() {
+        if found[at].len() > 1 {
+            found[at].sort()
+            let numbers = ["$token" for token in found[at]]
+            let _ = refused.insert("building ${places.names[at]} folds to several tokens: [${std.text.join(numbers, ", ")}]")
+        }
+        held.push(if found[at].len() == 1 { .Some(found[at][0]) } else { .None })
+    }
+    PlaceTokens { held, refused: refused.to_vec_cloned() }
+}
+
+fn PlaceTokens.of(tokens: PlaceTokens, places: BuildingPlaces, name: str) -> Option<u32> {
+    let .Some(at) = places.index(name) else { return .None }
+    if at < tokens.held.len() { tokens.held[at] } else { .None }
+}

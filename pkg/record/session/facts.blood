@@ -1,0 +1,53 @@
+/// The game facts that a session's recorder packed, in a file beside its spool until the recording holds them.
+namespace record.session
+
+pub const FACTS_FILE: str = "facts.bin"
+const FACTS_MAGIC: [u8; 4] = b"H4SF"
+
+/// What stands in the file before the pack: whose content the facts are of.
+pub fn facts_head(identity: record.identity.Identity) -> Vec<u8> fails { record.Invalid } {
+    let body = std.bytes.Bytes.new()
+    record.records.put_identity(mut body, identity)?
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(FACTS_MAGIC)
+    out.push_u32_le(record.codec.count_u32(body.len())?)
+    out.push_bytes(body.view_of())
+    out.into_vec()
+}
+
+/// The whole file.
+pub fn encode_facts(identity: record.identity.Identity, pack: [u8]) -> Vec<u8> fails { record.Invalid } {
+    if pack.is_empty() { fail invalid("A session's game facts pack is empty") }
+    let out = facts_head(identity)?
+    out.push_bytes(pack)
+    out
+}
+
+/// Where the pack begins in a file of `total` bytes that begins with `head`, if it is one.
+priv fn pack_at(head: [u8], total: u64) -> Option<u64> {
+    if head.len() < 8 || !head.starts_with(FACTS_MAGIC) { return .None }
+    let at = 8 + std.bytes.load_u32_le(head, 4).to_u64()
+    if at < total { .Some(at) } else { .None }
+}
+
+priv fn is_of(encoded: [u8], identity: record.identity.Identity) -> bool {
+    let at: u64 = 0
+    if (try record.records.take_identity(encoded, mut at)) is .Ok(held) { at == encoded.len() && record.identity.Identity.same_content(held, identity) } else { false }
+}
+
+/// The pack in the bytes of such a file, or nothing when it is of other content or no such file.
+pub fn facts_for(bytes: [u8], identity: record.identity.Identity) -> Option<Vec<u8>> {
+    let .Some(at) = pack_at(bytes, bytes.len()) else { return .None }
+    if is_of(bytes[8..at], identity) { .Some(bytes[at..].to_vec()) } else { .None }
+}
+
+/// Where the pack lies in an open file, and how long it is, without reading it.
+pub fn facts_place(file: std.os.Fd, identity: record.identity.Identity) -> Option<(u64, u64)> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let total = std.sys.Fs.size(file)?
+    let head = std.bytes.Bytes.new()
+    let _ = std.sys.Fs.read_at(file, 0, std.num.min(total, 8), mut head)?
+    let .Some(at) = pack_at(head.view_of(), total) else { return .None }
+    let encoded = std.bytes.Bytes.new()
+    let _ = std.sys.Fs.read_at(file, 8, at - 8, mut encoded)?
+    if is_of(encoded.view_of(), identity) { .Some((at, total - at)) } else { .None }
+}

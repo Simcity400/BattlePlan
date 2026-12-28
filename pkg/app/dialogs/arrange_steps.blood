@@ -1,0 +1,152 @@
+/// Where a widget goes that is moved or made larger on its page: by one step with the keyboard, or after the pointer; and what is said of it.
+namespace app.dialogs
+
+@derive(Copy, Eq)
+enum Way { Left, Right, Up, Down }
+@derive(Copy, Eq)
+enum EditStep { Move(Way), Resize(Way), Start, End }
+/// The step that a key stands for; with Shift the widget gets larger or smaller.
+fn step_of(key: window.input.Key, is_shifted: bool) -> Option<EditStep> {
+    let way: Way = match key {
+        .Left => .Left
+        .Right => .Right
+        .Up => .Up
+        .Down => .Down
+        .Home => return .Some(.Start)
+        .End => return .Some(.End)
+        _ => return .None
+    }
+    .Some(if is_shifted { .Resize(way) } else { .Move(way) })
+}
+
+fn placed_at(cell: settings.pages.Cell) -> str { "${cell.x.text()} across, row ${cell.y.to_u32() + 1}, ${cell.w.text()} wide by ${cell.h} rows" }
+fn moved_to(cell: settings.pages.Cell) -> str { "Moved to ${cell.x.text()} across, row ${cell.y.to_u32() + 1}" }
+fn now_sized(cell: settings.pages.Cell) -> str { "Now ${cell.w.text()} wide by ${cell.h} rows" }
+/// Why a step does nothing. `least`: how many rows the widget needs.
+fn no_step(title: str, step: EditStep, least: u16) -> str {
+    match step {
+        .Start => "“$title” is at the left edge"
+        .End => "“$title” is at the right edge"
+        .Move(way) => match way {
+            .Left => "“$title” is at the left edge"
+            .Right => "“$title” is at the right edge"
+            .Up => "“$title” is at the top"
+            .Down => "“$title” is at the bottom"
+        }
+        .Resize(way) => match way {
+            .Left => "“$title” is at its narrowest"
+            .Right => "“$title” already reaches the right edge"
+            .Up => "“$title” is at its shortest, $least rows"
+            .Down => "“$title” can’t get taller"
+        }
+    }
+}
+
+/// The page as it is laid out in this window, for a step in it.
+struct Ground { pages: view settings.pages.Pages, room: settings.pages.Room, visible: [settings.pages.Placement], stops: [settings.pages.Share] }
+/// The cell that is asked for, and the page with it. Nothing when that changes nothing.
+priv fn Ground.with(g: Ground, id: settings.pages.PlacementId, cell: settings.pages.Cell) -> Option<(settings.pages.Cell, Vec<settings.pages.Placement>)> {
+    let next = g.pages.preview(g.room, g.visible, id, cell)?
+    .Some((cell, next))
+}
+/// The nearest place of a left edge before or after `x`, no further to the right than `last`.
+priv fn Ground.left_edge(g: Ground, x: settings.pages.Share, last: settings.pages.Share, is_after: bool) -> Option<settings.pages.Share> {
+    let best: Option<settings.pages.Share> = if (if is_after { last > x } else { last < x }) { .Some(last) } else { .None }
+    for stop in g.stops {
+        if stop > last || !(if is_after { stop > x } else { stop < x }) { continue }
+        if best is .Some(own) && (if is_after { own <= stop } else { own >= stop }) { continue }
+        best = .Some(stop)
+    }
+    best
+}
+fn Ground.step(g: Ground, placement: settings.pages.Placement, step: EditStep) -> Option<(settings.pages.Cell, Vec<settings.pages.Placement>)> {
+    let (id, cell) = (placement.id, placement.cell)
+    let last = settings.pages.Share.WHOLE.minus(cell.w)
+    let right = cell.right()
+    match step {
+        .Start => if cell.x > settings.pages.Share.ZERO { g.with(id, settings.pages.Cell { x: settings.pages.Share.ZERO, ..cell }) } else { .None }
+        .End => if cell.x < last { g.with(id, settings.pages.Cell { x: last, ..cell }) } else { .None }
+        .Move(way) => match way {
+            .Left => g.with(id, settings.pages.Cell { x: g.left_edge(cell.x, last, false)?, ..cell })
+            .Right => g.with(id, settings.pages.Cell { x: g.left_edge(cell.x, last, true)?, ..cell })
+            .Up => if cell.y > 0 { g.with(id, settings.pages.Cell { y: cell.y - 1, ..cell }) } else { .None }
+            .Down => {
+                // The next row that changes something: right below it a widget may lie that goes on top again.
+                let floor: u16 = 0
+                for own in g.visible { floor = std.num.max(floor, own.cell.y.saturating_add(own.cell.h)) }
+                let y = cell.y.saturating_add(1)
+                while y <= floor {
+                    let found = g.with(id, settings.pages.Cell { y, ..cell })
+                    if found.is_some() { return found }
+                    if y == std.u16.MAX { break }
+                    y += 1
+                }
+                .None
+            }
+        }
+        .Resize(way) => match way {
+            .Left => {
+                let best: Option<settings.pages.Share> = .None
+                for stop in g.stops {
+                    if !(stop > cell.x && stop < right) { continue }
+                    let w = stop.minus(cell.x)
+                    if g.room.holds(w) && !(best is .Some(own) && own >= w) { best = .Some(w) }
+                }
+                g.with(id, settings.pages.Cell { w: best?, ..cell })
+            }
+            .Right => {
+                for stop in g.stops { if stop > right && stop <= settings.pages.Share.WHOLE { return g.with(id, settings.pages.Cell { w: stop.minus(cell.x), ..cell }) } }
+                .None
+            }
+            .Up => if cell.h > 1 { g.with(id, settings.pages.Cell { h: cell.h - 1, ..cell }) } else { .None }
+            .Down => if cell.h < std.u16.MAX { g.with(id, settings.pages.Cell { h: cell.h + 1, ..cell }) } else { .None }
+        }
+    }
+}
+
+/// Whether two boxes meet, also when only their edges touch.
+fn meets(a: draw.marks.Rect, b: draw.marks.Rect) -> bool { a.x0 <= b.x1 && b.x0 <= a.x1 && a.y0 <= b.y1 && b.y0 <= a.y1 }
+/// Whether a point lies in a box or on its edge.
+fn is_in(r: draw.marks.Rect, p: draw.marks.Point) -> bool { r.x0 <= p.x && p.x <= r.x1 && r.y0 <= p.y && p.y <= r.y1 }
+priv fn far(a: draw.marks.Rect, at: draw.marks.Point) -> f32 { (a.x0 - at.x) * (a.x0 - at.x) + (a.y0 - at.y) * (a.y0 - at.y) }
+
+/// How far a widget was pulled that is held, and the cell that it would get. It stays inside the page, and goes over to another cell only when that is nearer by more than the gap: on the
+/// border between two it does not tremble. `target`: the cell it had before this frame; `rows`: how many it needs.
+fn PageGrid.pulled(grid: PageGrid, cells: [settings.pages.Cell], cell: settings.pages.Cell, target: settings.pages.Cell, moved: draw.marks.Point, is_resizing: bool, rows: u16) -> (draw.marks.Point, settings.pages.Cell) {
+    let (base, before) = (grid.box_of(cell), grid.box_of(target))
+    let (right, gap) = (grid.origin.x + grid.room.width, grid.room.metrics.gap)
+    if is_resizing {
+        let least = grid.box_of(settings.pages.Cell { w: grid.room.reach(cells, cell.x, 0.0f32), h: rows, ..cell })
+        let corner = draw.marks.Point { x: (base.x1 + moved.x).max(least.x1).min(right), y: (base.y1 + moved.y).max(least.y1) }
+        let next = settings.pages.Cell { w: grid.room.reach(cells, cell.x, grid.right_share_at(corner.x)), h: std.num.max(grid.room.rows_in(corner.y - base.y0), rows), ..cell }
+        let box = grid.box_of(next)
+        let own = settings.pages.Cell { w: if stays(corner.x, before.x1, box.x1, gap) { target.w } else { next.w }, h: if stays(corner.y, before.y1, box.y1, gap) { target.h } else { next.h }, ..cell }
+        return (draw.marks.Point { x: corner.x - base.x1, y: corner.y - base.y1 }, own)
+    }
+    let at = draw.marks.Point { x: (base.x0 + moved.x).max(grid.origin.x).min((right - base.width()).max(grid.origin.x)), y: (base.y0 + moved.y).max(grid.origin.y) }
+    let nearest = settings.pages.Cell { x: grid.room.landing(cells, cell.w, grid.share_at(at.x)), y: grid.row_at(at.y), ..cell }
+    let next = grid.swapped(cells, cell, nearest, at)
+    let box = grid.box_of(next)
+    let own = settings.pages.Cell { x: if stays(at.x, before.x0, box.x0, gap) { target.x } else { next.x }, y: if stays(at.y, before.y0, box.y0, gap) { target.y } else { next.y }, ..next }
+    (draw.marks.Point { x: at.x - base.x0, y: at.y - base.y0 }, own)
+}
+priv fn stays(at: f32, old: f32, new: f32, gap: f32) -> bool { (at - old).abs() <= (at - new).abs() + gap }
+/// The place of another widget of the same size, when the held one lies over it: both change places then. Else the nearest one.
+priv fn PageGrid.swapped(grid: PageGrid, cells: [settings.pages.Cell], from: settings.pages.Cell, nearest: settings.pages.Cell, at: draw.marks.Point) -> settings.pages.Cell {
+    let rect = grid.box_of(nearest)
+    let (best, is_taken) = (from, false)
+    for other in cells {
+        if other == from || other.w != from.w || other.h != from.h { continue }
+        let slot = grid.box_of(other)
+        if !meets(rect, slot) { continue }
+        is_taken = true
+        if far(slot, at) < far(grid.box_of(best), at) { best = other }
+    }
+    let centre = draw.marks.Point { x: at.x + rect.width() * 0.5, y: at.y + rect.height() * 0.5 }
+    if is_taken && is_in(grid.box_of(best).inset(-grid.room.metrics.gap), centre) { best } else { nearest }
+}
+/// How fast the page scrolls while a widget is held near its upper or lower edge, in points a second and as a wheel counts it: above 0 towards its beginning.
+fn scroll_speed(at: draw.marks.Point, area: draw.marks.Rect, edge: f32, rate: f32) -> f32 {
+    let speed = (edge - (at.y - area.y0)).clamp(0.0, edge) / edge - (edge - (area.y1 - at.y)).clamp(0.0, edge) / edge
+    speed * speed.abs() * rate
+}

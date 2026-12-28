@@ -1,0 +1,373 @@
+/// The same picture painted by the processor, for as long as there is no card: from the same sheets, the same store and the same records. What `marks.wgsl` and `backdrop.wgsl` say of a pixel
+/// stands in paper_marks.blood once more, so whoever changes one of them changes both; the comparison is `parity_d2 TAPE --paper`.
+///
+/// It is there because a graphics driver takes a third of a second to start in peace and up to eight on a computer at work, and a window that shows nothing until then is no app. A whole
+/// window of 1500 by 950 takes some milliseconds on all processors. The map, the game's windows and pictures of a theme wait for the card: a step that others draw shows what lies below it.
+namespace draw.card
+
+/// So many rows are painted by one task.
+priv const BAND: u32 = 32
+priv const MOST_AREAS: u64 = 6
+
+/// What is kept from picture to picture. `bands`: rows of blue, green, red and alpha.
+struct Paper {
+    bands: Vec<Vec<u8>> = []
+    seen: Option<SeenGround> = .None
+    lights: Lights = Lights { page: [1.0, 1.0], count: 0, sigma: 0.0, canvas: [0.0, 0.0, 0.0, 0.0] }
+    /// The ground, half as large, and blurred for the glass of the page.
+    sharp: Soft = Soft {}
+    blurred: Option<Soft> = .None
+    glass_blur: f32 = 0.0
+    /// The pages with pictures, and how often something was put there when they were read.
+    art: Vec<u8> = []
+    art_written: u64 = 0
+    /// The lent full-size picture, its dimensions, channel order, and version when it was last lifted.
+    lent: Vec<u8> = []
+    lent_size: [u32; 2] = [0, 0]
+    lent_bgra: bool = false
+    lent_written: u64 = 0
+}
+/// A picture of red, green and blue that is looked at between its texels.
+struct Soft { width: u64 = 0, height: u64 = 0, texels: Vec<f32> = [] }
+@derive(Copy) struct Rgb { r: f32, g: f32, b: f32 }
+@inline fn Soft.texel(s: Soft, x: u64, y: u64) -> Rgb {
+    let at = (y * s.width + x) * 3
+    Rgb { r: s.texels[at], g: s.texels[at + 1], b: s.texels[at + 2] }
+}
+@inline fn between(a: Rgb, b: Rgb, share: f32) -> Rgb { Rgb { r: a.r + (b.r - a.r) * share, g: a.g + (b.g - a.g) * share, b: a.b + (b.b - a.b) * share } }
+/// Which two texels lie around a place, and the share of the second.
+@inline fn around(at: f32, side: u64) -> (u64, u64, f32) {
+    let x = at * side.to_f32() - 0.5
+    let low = x.floor()
+    let last = side - 1
+    if low < 0.0 { return (0, 0, 0.0) }
+    let first = std.num.min(low.to_u64(), last)
+    (first, std.num.min(first + 1, last), x - low)
+}
+fn Soft.at(s: Soft, u: f32, v: f32) -> Rgb {
+    let ((x0, x1, x), (y0, y1, y)) = (around(u, s.width), around(v, s.height))
+    between(between(s.texel(x0, y0), s.texel(x1, y0), x), between(s.texel(x0, y1), s.texel(x1, y1), x), y)
+}
+
+/// So many rows of a small picture are worked out by one task.
+priv const SOFT_ROWS: u64 = 16
+priv fn soft_stripes(height: u64) -> Vec<u64> { [y for y in 0..(height + SOFT_ROWS - 1) / SOFT_ROWS] }
+priv fn joined(width: u64, height: u64, stripes: Vec<Vec<f32>>) -> Soft {
+    let texels: Vec<f32> = Vec.with_capacity(width * height * 3)
+    for one in stripes { for x in one { texels.push(x) } }
+    Soft { width, height, texels }
+}
+@inline fn put(mut out: Vec<f32>, c: Rgb) { out.push(c.r); out.push(c.g); out.push(c.b) }
+
+/// Blurred as `Blur.run` does it: halved a few times, then across and down.
+priv fn Soft.blurred_by(source: Soft, shape: BlurShape) -> Soft needs { std.tasks.Tasks, sys.maths.C } {
+    let from = source.clone()
+    for k in 1..=shape.octaves {
+        let (width, height) = (std.num.max(source.width >> k, 1), std.num.max(source.height >> k, 1))
+        let made = std.tasks.par_map(soft_stripes(height)) { at => from.halved(width, height, at) }
+        from = joined(width, height, made)
+    }
+    for pass in shape.passes() {
+        let made = std.tasks.par_map(soft_stripes(from.height)) { at => from.spread(pass, at) }
+        from = joined(from.width, from.height, made)
+    }
+    from
+}
+/// `down` of backdrop.wgsl for one stripe.
+priv fn Soft.halved(from: Soft, width: u64, height: u64, at: u64) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(width * SOFT_ROWS * 3)
+    let (hx, hy) = (0.5 / from.width.to_f32(), 0.5 / from.height.to_f32())
+    for y in at * SOFT_ROWS..std.num.min((at + 1) * SOFT_ROWS, height) {
+        let v = (y.to_f32() + 0.5) / height.to_f32()
+        for x in 0..width {
+            let u = (x.to_f32() + 0.5) / width.to_f32()
+            let (m, a, b, c, d) = (from.at(u, v), from.at(u - hx, v - hy), from.at(u + hx, v - hy), from.at(u - hx, v + hy), from.at(u + hx, v + hy))
+            put(mut out, Rgb { r: (m.r * 4.0 + a.r + b.r + c.r + d.r) / 8.0, g: (m.g * 4.0 + a.g + b.g + c.g + d.g) / 8.0, b: (m.b * 4.0 + a.b + b.b + c.b + d.b) / 8.0 })
+        }
+    }
+    out
+}
+/// `gauss` of backdrop.wgsl for one stripe.
+priv fn Soft.spread(from: Soft, pass: BlurPass, at: u64) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(from.width * SOFT_ROWS * 3)
+    let (tx, ty) = (pass.dir[0] / from.width.to_f32(), pass.dir[1] / from.height.to_f32())
+    for y in at * SOFT_ROWS..std.num.min((at + 1) * SOFT_ROWS, from.height) {
+        let v = (y.to_f32() + 0.5) / from.height.to_f32()
+        for x in 0..from.width {
+            let u = (x.to_f32() + 0.5) / from.width.to_f32()
+            let (here, first) = (from.at(u, v), pass.weights[0][0])
+            let sum = Rgb { r: here.r * first, g: here.g * first, b: here.b * first }
+            for i in 1..pass.count.to_u64() {
+                let (step, weight) = (pass.offsets[i / 4][i % 4], pass.weights[i / 4][i % 4])
+                let (a, b) = (from.at(u + tx * step, v + ty * step), from.at(u - tx * step, v - ty * step))
+                sum = Rgb { r: sum.r + (a.r + b.r) * weight, g: sum.g + (a.g + b.g) * weight, b: sum.b + (a.b + b.b) * weight }
+            }
+            put(mut out, sum)
+        }
+    }
+    out
+}
+
+/// The ground of the page without its pattern, in the steps of colour that the card keeps it in. `true` when it is another one than before.
+priv fn Paper.bake(mut paper: Paper, look: GroundLook, has_glass: bool, width: u32, height: u32) -> bool needs { std.tasks.Tasks, sys.maths.C } {
+    let page = [std.num.max(width, 1).to_f32(), std.num.max(height, 1).to_f32()]
+    let is_new = if paper.seen is .Some(seen) { paper.lights.page[0] != page[0] || paper.lights.page[1] != page[1] || !seen.is(look) } else { true }
+    if is_new {
+        let lights = lights_of(look, page)
+        // Its pictures come with the card.
+        lights.image[0] = 0.0
+        lights.main[2] = 0.0
+        paper.lights = lights
+        paper.blurred = .None
+        let canvas = Rgb { r: lights.canvas[0], g: lights.canvas[1], b: lights.canvas[2] }
+        paper.sharp = if look.is_plain() { Soft { width: 1, height: 1, texels: [canvas.r, canvas.g, canvas.b] } } else {
+            let (w, h) = (half(width).to_u64(), half(height).to_u64())
+            joined(w, h, std.tasks.par_map(soft_stripes(h)) { at => lit_rows(lights, canvas, w, h, at) })
+        }
+        paper.seen = .Some(seen_ground(look))
+    }
+    let is_blurred = paper.blurred is .Some(_) && paper.glass_blur == look.glass_blur
+    if has_glass && !is_blurred {
+        paper.blurred = .Some(paper.sharp.blurred_by(BlurShape.of(look.glass_blur, 2.0)))
+        paper.glass_blur = look.glass_blur
+        return true
+    }
+    is_new
+}
+priv fn lit_rows(lights: Lights, canvas: Rgb, w: u64, h: u64, at: u64) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(w * SOFT_ROWS * 3)
+    for y in at * SOFT_ROWS..std.num.min((at + 1) * SOFT_ROWS, h) {
+        let v = (y.to_f32() + 0.5) / h.to_f32()
+        for x in 0..w { put(mut out, stepped(ground_at(lights, canvas, (x.to_f32() + 0.5) / w.to_f32(), v))) }
+    }
+    out
+}
+/// `generate` of backdrop.wgsl, but for pictures.
+priv fn ground_at(lights: Lights, canvas: Rgb, u: f32, v: f32) -> Rgb {
+    let r = lights.main_rect
+    let is_main = lights.main[0] > 0.5 && u >= r[0] && u < r[2] && v >= r[1] && v < r[3]
+    let lit = if is_main { lights.main[0] >= 1.5 } else { lights.image[3] >= 0.5 }
+    let col = canvas
+    if !lit { return col }
+    let (px, py) = (u * lights.page[0], v * lights.page[1])
+    for i in 0..lights.count.to_u64() {
+        let (b, c) = (lights.rects[i], lights.colours[i])
+        let (cx, cy) = ((b[0] + b[2]) * 0.5 * lights.page[0], (b[1] + b[3]) * 0.5 * lights.page[1])
+        let (rx, ry) = (((b[2] - b[0]) * 0.5 * lights.page[0]).max(1.0), ((b[3] - b[1]) * 0.5 * lights.page[1]).max(1.0))
+        let (qx, qy) = ((px - cx) / rx, (py - cy) / ry)
+        let d = ((qx * qx + qy * qy).sqrt() - 1.0) * rx.min(ry)
+        let a = 0.5 - 0.5 * erf_of(d / (lights.sigma.max(0.5) * 1.41421356))
+        col = between(col, Rgb { r: c[0], g: c[1], b: c[2] }, c[3] * a)
+    }
+    col
+}
+priv fn stepped(c: Rgb) -> Rgb { Rgb { r: step_of(c.r), g: step_of(c.g), b: step_of(c.b) } }
+priv fn step_of(x: f32) -> f32 { (x.clamp(0.0, 1.0) * 255.0 + 0.5).floor() / 255.0 }
+
+/// What the tasks that paint are lent.
+struct PaperGiven {
+    paper: view Paper
+    width: u32
+    height: u32
+    look: Look
+    areas: view Vec<draw.Area>
+    drawn: Vec<Drawn>
+    /// Below the sheets of this pass lies the ground.
+    has_ground: bool
+    letters: view Vec<u8>
+    band: Band
+    copies: Vec<Soft>
+    ink: [f32; 4]
+}
+
+/// Paints what changed since the last time into memory and answers whether anything did. As `Picture.draw`, but that steps of others are left out. `Picture.rows` has it then.
+pub fn Picture.draw_on_paper(mut picture: Picture, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, mut store: Store, with: Drawing, steps: [Step], news: [News]) -> bool needs { wgpu.Gpu, std.tasks.Tasks, sys.maths.C } fails { wgpu.CardFault } {
+    assert card.is_paper()
+    if picture.target.whole().is_empty() { return false }
+    if picture.paper.is_empty() { picture.paper.push(Paper {}) }
+    let desk = std.mem.replace(mut picture.desk, PictureDesk {})
+    let (width, height) = (picture.target.width, picture.target.height)
+    let paper = std.mem.replace(mut picture.paper[0], Paper {})
+    let ground_changed = paper.bake(with.ground, with.glass && shows_ground(store, steps), width, height)
+    let look = picture.new_look(store, with, steps)
+    let is_whole = !picture.is_drawn || ground_changed || picture.looks != store.looks || picture.looks_other(look) || paper.bands.is_empty()
+    let _ = picture.find_changes(store, steps, news, with.clock, mut desk)
+    // Live glass shows what lies below it, so with it everything is painted again. It is rare, and this picture is there for a moment.
+    let has_lines = with.glass && steps.any({ step => step == .Line })
+    picture.join_changes(is_whole || (has_lines && !desk.changes.is_empty()), mut desk)
+    // Many small places cost more to look through than the box around them costs to paint.
+    if desk.areas.len() > MOST_AREAS {
+        let all = desk.areas[0]
+        for area in desk.areas { all = all.around(area) }
+        desk.areas.clear()
+        desk.areas.push(all)
+    }
+    std.mem.swap(mut picture.shown, mut desk.shown)
+    settle_sheets(mut store, desk.shown, steps)
+    picture.clock = with.clock
+    picture.looks = store.looks
+    picture.look = .Some(look)
+    picture.is_drawn = true
+    if desk.areas.is_empty() {
+        picture.paper[0] = move paper
+        picture.desk = move desk
+        return false
+    }
+    store.write_rows(card, mut ring, mut frame, steps)?
+    let count = ((height + BAND - 1) / BAND).to_u64()
+    if paper.bands.len() != count || paper.bands[0].len() != width.to_u64() * BAND.to_u64() * 4 && height >= BAND { paper.bands = [Vec.filled(width.to_u64() * std.num.min(BAND, height - y.to_u32() * BAND).to_u64() * 4, 255u8) for y in 0..count] }
+    if paper.art_written != store.art_written { paper.art = store.art_pages.texture.lifted(); paper.art_written = store.art_written }
+    if paper.lent_written != store.lent_written {
+        if !store.lent.is_empty() {
+            paper.lent = store.lent[0].texture.lifted()
+            paper.lent_size = [store.lent[0].width, store.lent[0].height]
+            paper.lent_bgra = store.lent[0].format is .Bgra8Unorm | .Bgra8UnormSrgb
+        } else {
+            paper.lent.clear()
+            paper.lent_size = [0, 0]
+            paper.lent_bgra = false
+        }
+        paper.lent_written = store.lent_written
+    }
+    let records = Records.of(store)
+    let letters = store.letter_pages.texture.lifted()
+    let (from, is_first): (u64, bool) = (0, true)
+    let (band, copies): (Band, Vec<Soft>) = (Band {}, [])
+    loop {
+        let to = from
+        while to < steps.len() && steps[to] != .Line { to += 1 }
+        let drawn: Vec<Drawn> = []
+        for s in from..to { if steps[s] is .Sheet { id, cut, .. } && !picture.shown[s].box.is_empty() && store.find(id) is .Some(h) { records.put_drawn(store.held[h].order.first, store.held[h].order_len, cut.cut(picture.target.whole()), look, mut drawn) } }
+        if is_first || !drawn.is_empty() {
+            let numbers: Vec<u64> = [i for i in 0..count]
+            let made: Vec<Vec<u8>> = []
+            {
+                let given = PaperGiven { paper, width, height, look, areas: desk.areas, drawn: move drawn, has_ground: is_first, letters, band, copies: std.mem.take(mut copies), ink: paper.lights.ink }
+                made = std.tasks.par_map(numbers) { at => paint_band(given, at) }
+            }
+            for at in 0..count { if !made[at].is_empty() { paper.bands[at] = std.mem.take(mut made[at]) } }
+        }
+        if to == steps.len() { break }
+        // The line: what its glass shows is copied and blurred, as `plan_glass` finds it.
+        desk.panes.clear()
+        for s in to + 1..steps.len() {
+            if steps[s] == .Line || !with.glass { break }
+            if steps[s] is .Sheet { id, behind, .. } && behind == .Line && store.find(id) is .Some(h) {
+                if !(store.held[h].opacity * store.held[h].placement.fade > 0.0) { continue }
+                let (org, shown) = (store.held[h].placement.rect, store.held[h].placement.shown())
+                for pane in store.held[h].panes { if seen_pane(pane, org, shown, width, height) is .Some(seen) { desk.panes.push(seen) } }
+            }
+        }
+        plan_regions(desk.panes, width, height, mut desk.clusters, mut desk.regions)
+        band = band_of(desk.regions)
+        copies = [paper.copied(spot.area, width.to_u64()).blurred_by(BlurShape.of(spot.most, 1.0)) for spot in desk.regions]
+        from = to + 1
+        is_first = false
+    }
+    picture.paper[0] = move paper
+    picture.desk = move desk
+    true
+}
+/// A part of the picture as it is by now.
+priv fn Paper.copied(paper: Paper, area: draw.Area, width: u64) -> Soft {
+    let texels: Vec<f32> = Vec.with_capacity(area.width().to_u64() * area.height().to_u64() * 3)
+    for y in area.y0..area.y1 {
+        let row: view Vec<u8> = paper.bands[(y / BAND).to_u64()]
+        let first = (y % BAND).to_u64() * width * 4
+        for x in area.x0.to_u64()..area.x1.to_u64() { for part in [2u64, 1, 0] { texels.push(row[first + x * 4 + part].to_f32() / 255.0) } }
+    }
+    Soft { width: area.width().to_u64(), height: area.height().to_u64(), texels }
+}
+
+/// All rows of the picture that was painted last, from the upper one down: blue, green, red and alpha, as a window of Windows takes them. Empty before the first.
+pub fn Picture.rows(picture: Picture) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity_u8(picture.target.width.to_u64() * picture.target.height.to_u64() * 4)
+    if picture.paper.is_empty() { return out }
+    let paper: view Paper = picture.paper[0]
+    for band in paper.bands { out.push_bytes(band) }
+    out
+}
+
+/// One stripe: what of the areas lies in it, from the ground up. Empty when nothing does.
+priv fn paint_band(given: PaperGiven, at: u64) -> Vec<u8> needs { sys.maths.C } {
+    let y0 = at.to_u32() * BAND
+    let stripe = draw.Area.of(0, y0, given.width, std.num.min(y0 + BAND, given.height))
+    if !given.areas.view_of().any({ area => area.meets(stripe) }) { return [] }
+    let out = given.paper.bands[at].clone()
+    let ways = Ways.new(given)
+    for area in given.areas.view_of() {
+        let part = area.cut(stripe)
+        if part.is_empty() { continue }
+        if given.has_ground { given.paint_ground(part, y0, mut out) }
+        for one in given.drawn {
+            let box = one.box.cut(part)
+            if !box.is_empty() { given.paint_mark(one, box, y0, mut ways, mut out) }
+        }
+    }
+    out
+}
+/// `blit` of backdrop.wgsl.
+priv fn PaperGiven.paint_ground(g: PaperGiven, part: draw.Area, y0: u32, mut out: Vec<u8>) needs { sys.maths.C } {
+    let sharp: view Soft = g.paper.sharp
+    let lights: view Lights = g.paper.lights
+    let (is_plain, has_pattern) = (sharp.width == 1 && sharp.height == 1, lights.pattern[0] > 0.5 && g.ink[3] > 0.0)
+    let whole = lights.canvas[3]
+    let width = g.width.to_u64()
+    let across: Vec<(u64, u64, f32)> = []
+    if !is_plain { for x in part.x0..part.x1 { across.push(around((x.to_f32() + 0.5) / lights.page[0], sharp.width)) } }
+    for y in part.y0..part.y1 {
+        let at = ((y - y0).to_u64() * width + part.x0.to_u64()) * 4
+        let (r0, r1, down) = around((y.to_f32() + 0.5) / lights.page[1], sharp.height)
+        for x in 0..(part.x1 - part.x0).to_u64() {
+            let c = if is_plain { sharp.texel(0, 0) } else {
+                let (x0, x1, share) = across[x]
+                between(between(sharp.texel(x0, r0), sharp.texel(x1, r0), share), between(sharp.texel(x0, r1), sharp.texel(x1, r1), share), down)
+            }
+            if has_pattern { c = between(c, Rgb { r: g.ink[0], g: g.ink[1], b: g.ink[2] }, pattern_cover(lights, part.x0.to_f32() + x.to_f32() + 0.5, y.to_f32() + 0.5) * g.ink[3]) }
+            out[at + x * 4] = byte_of(c.b)
+            out[at + x * 4 + 1] = byte_of(c.g)
+            out[at + x * 4 + 2] = byte_of(c.r)
+            out[at + x * 4 + 3] = if is_plain { byte_of(whole) } else { 255 }
+        }
+    }
+}
+@inline fn byte_of(x: f32) -> u8 { (x.clamp(0.0, 1.0) * 255.0 + 0.5).to_u8() }
+
+priv fn shown_line(at: f32, cell: f32, width: f32) -> f32 {
+    let q = (fract_up(at / cell + 0.5) - 0.5).abs() * cell
+    1.0 - smooth(0.0, width, q)
+}
+priv fn grid(x: f32, y: f32, cell: f32, width: f32) -> f32 {
+    let (a, b) = ((fract_up(x / cell + 0.5) - 0.5).abs() * cell, (fract_up(y / cell + 0.5) - 0.5).abs() * cell)
+    1.0 - smooth(0.0, width, a.min(b))
+}
+/// `pattern_cover` of backdrop.wgsl.
+priv fn pattern_cover(lights: Lights, x: f32, y: f32) -> f32 needs { sys.maths.C } {
+    let s = lights.pattern[1].max(0.5)
+    match (lights.pattern[0] + 0.5).to_u32() {
+        1 => (grid(x, y, 24.0 * s, s) * 0.6).max(grid(x, y, 120.0 * s, s))
+        2 => {
+            let (cx, cy) = ((x / (1.5 * s)).floor(), (y / (1.5 * s)).floor())
+            fract_up(sys.maths.C.sin(cx * 127.1 + cy * 311.7) * 43758.5453)
+        }
+        3 => {
+            let (dx, dy) = (x - 0.78 * lights.page[0], y - 0.30 * lights.page[1])
+            shown_line((dx * dx + dy * dy).sqrt(), 38.0 * s, s)
+        }
+        4 => (shown_line(y, 3.0 * s, s * 0.5) * 0.35).max(grid(x, y, 48.0 * s, s))
+        _ => 0.0
+    }
+}
+/// WGSL's `fract`: from the whole number below.
+@inline fn fract_up(x: f32) -> f32 { x - x.floor() }
+fn smooth(low: f32, high: f32, x: f32) -> f32 {
+    let t = ((x - low) / (high - low)).clamp(0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+fn erf_of(x: f32) -> f32 {
+    let a = x.abs()
+    let t = 1.0 + (0.278393 + (0.230389 + 0.078108 * (a * a)) * a) * a
+    let r = t * t
+    let y = 1.0 - 1.0 / (r * r)
+    if x < 0.0 { - y } else { y }
+}

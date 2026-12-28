@@ -1,0 +1,206 @@
+/// How the settings become the look of a window: its theme in the mode and at the scale that count now, its fonts, and what lies behind everything. A window, the map
+/// in its own and a film use the same. The times are what a call may cost; nobody has measured one.
+namespace app.pages
+
+/// What the system wants of every program: a dark look, no motion, no glass.
+@derive(Copy, Eq)
+pub struct SystemLook { pub is_dark: bool = true, pub is_reduced: bool = false, pub has_glass: bool = true }
+/// Reads the last one; whether it is dark comes from the window (`window.desk`), and `has_animations` is what Windows says to `SPI_GETCLIENTAREAANIMATION`, `true` where it
+/// can't be asked. Asks the system once, some 10 us: at the start and when the system says that its look is another, not in a frame.
+pub fn SystemLook.read(is_dark: bool, has_animations: bool) -> SystemLook needs { window.win32.Win32 } {
+    if !(std.os.target() is .Windows) { return SystemLook { is_dark } }
+    let glass = window.win32.setting_number(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "EnableTransparency")
+    SystemLook { is_dark, is_reduced: !has_animations, has_glass: glass != .Some(0) }
+}
+
+/// What the user wants, whatever the theme has.
+priv fn wanted_mode(s: settings.choices.Settings, system: SystemLook) -> draw.style.Mode {
+    match s.appearance.scheme {
+        .Light => .Light
+        .Dark => .Dark
+        .System => if system.is_dark { .Dark } else { .Light }
+    }
+}
+/// The mode that is drawn: the one that the user wants, unless the theme has only the other.
+pub fn mode_of(s: settings.choices.Settings, system: SystemLook) -> draw.style.Mode { s.shown_mode(wanted_mode(s, system)) }
+pub fn is_reduced(s: settings.choices.Settings, system: SystemLook) -> bool {
+    match s.appearance.motion { .Reduced => true, .Full => false, .System => system.is_reduced }
+}
+pub fn has_glass(s: settings.choices.Settings, system: SystemLook) -> bool {
+    match s.appearance.transparency { .On => true, .Off => false, .System => system.has_glass }
+}
+/// The settings with the theme that is being edited as the chosen one, in the mode that is edited; the settings as they are if none is. Copies all of them: when
+/// `App.changes` is another one.
+pub fn previewed(app: settings.app.App) -> settings.choices.Settings {
+    let next = app.settings().value().to_owned()
+    if app.theme().editing() is .Some(editing) {
+        let id = editing.draft.id.clone()
+        next.themes.retain({ theme => theme.id != id })
+        next.themes.push(editing.draft.clone())
+        next.appearance.theme = id
+        next.appearance.scheme = if editing.half is .Dark { .Dark } else { .Light }
+    }
+    next
+}
+
+/// The families that a theme sets its texts in, for `glyph.Text.choose`, and how large each kind of text is then.
+pub fn families_of(theme: settings.look.Theme) -> glyph.Families {
+    // For titles, texts and figures.
+    let fonts = settings.look.fonts(theme)
+    glyph.Families { interface: fonts[1].clone(), display: fonts[0].clone(), tables: fonts[1].clone(), diagnostics: .None, figures: fonts[2].clone() }
+}
+pub fn typography_of(s: settings.choices.Settings, families: glyph.Families) -> draw.style.Typography {
+    let size = s.typography.factor()
+    let own = [families.interface.is_some(), families.display.is_some(), families.tables.is_some(), families.diagnostics.is_some(), families.figures.is_some()]
+    draw.style.Typography { interface: size, display: size, diagnostics: size, own }
+}
+/// The chosen theme in this mode with everything else that the user set about colours, numbers and widgets. One that can't be drawn is replaced by the app's own, and `refused` says
+/// why. Works out some 100 colours: 0.1 ms.
+pub struct DrawnTheme { pub theme: draw.style.Theme, pub refused: Option<str> = .None }
+pub fn DrawnTheme.of(s: settings.choices.Settings, design: draw.style.Design, mode: draw.style.Mode) -> DrawnTheme needs { sys.maths.C64 } {
+    let refused: Option<str> = .None
+    let theme = s.drawn(design, mode) catch {
+        settings.look.NoLook { why } => {
+            refused = .Some(why.clone())
+            settings.choices.fallback(design, mode, s.appearance.chart_motion)
+        }
+    }
+    let own = s.appearance
+    let appearance = draw.style.Appearance {
+        smooth_numbers: own.smooth_numbers, raw_recorded: own.country_colours is .Raw, centred: own.expanded_align is .TopCentre, saturation: own.saturation(), ..theme.appearance
+    }
+    DrawnTheme { theme: theme.with_appearance(design, appearance), refused }
+}
+
+/// What a dress was made of, to notice that it doesn't fit any more. `own`: the user's theme, none or one; a built-in one is told by the appearance.
+priv struct MadeOf { mode: draw.style.Mode, appearance: settings.choices.Appearance, own: Vec<settings.look.Theme>, size: u8 }
+/// The user's theme that is chosen, if it is one of his.
+priv fn own_theme(s: settings.choices.Settings) -> Option<u64> { s.themes.find_index({ theme => theme.id == s.appearance.theme }) }
+
+/// Everything that a window is drawn with, made of the settings. `tokens` and `styles` in pixels, `point_tokens` and `point_styles` in points. The styles lie in boxes: a struct that holds both of them is too wide for the compiler to
+/// take apart. `tier`: `.Solid` when there is to be no
+/// glass, else the best one. `refused`: why the chosen theme isn't the one that is drawn.
+pub struct Dress {
+    pub tokens: draw.style.Tokens
+    pub styles: std.Box<draw.style.FamilyStyles>
+    pub point_tokens: draw.style.Tokens
+    pub point_styles: std.Box<draw.style.FamilyStyles>
+    pub families: glyph.Families
+    pub scale: f32
+    pub is_reduced: bool
+    pub tier: draw.style.GlassTier
+    pub refused: Option<str> = .None
+    pub look: u64 = 0
+    priv of: MadeOf
+}
+/// A digest of everything in `Dress` that changes how a widget is laid out or drawn.
+priv fn dress_look(tokens: draw.style.Tokens, families: glyph.Families, is_reduced: bool, tier: draw.style.GlassTier) -> u64 {
+    let d = draw.marks.Digest.new()
+    d.f32(tokens.scale.factor())
+    d.u8(tokens.mode.index().to_u8())
+    d.u8(if is_reduced { 1 } else { 0 })
+    d.u8(if tier is .Solid { 1 } else { 0 })
+    d.f32(tokens.type_min_size)
+    d.f32(tokens.typography.interface)
+    d.f32(tokens.typography.display)
+    d.f32(tokens.typography.diagnostics)
+    for family in draw.style.FAMILIES {
+        if families.of(family) is .Some(name) { d.u8(1); d.text(name) } else { d.u8(0) }
+    }
+    d.f32(tokens.appearance.glass)
+    d.f32(tokens.appearance.chrome_glass)
+    for opacity in tokens.appearance.opacity { d.u8(opacity) }
+    d.f32(tokens.appearance.saturation)
+    d.u8(if tokens.appearance.smooth_numbers { 1 } else { 0 })
+    d.u8(if tokens.appearance.raw_recorded { 1 } else { 0 })
+    d.u8(if tokens.appearance.centred { 1 } else { 0 })
+    d.f32(tokens.blur.panel)
+    for role in draw.style.ColourRole.ALL {
+        let c = tokens.colour.get(role)
+        d.u8(c.srgb.r); d.u8(c.srgb.g); d.u8(c.srgb.b); d.f32(c.alpha)
+    }
+    for c in tokens.series.colours() {
+        d.u8(c.srgb.r); d.u8(c.srgb.g); d.u8(c.srgb.b); d.f32(c.alpha)
+    }
+    for role in draw.style.TypeRole.ALL {
+        let t = tokens.type_scale.get(role)
+        d.f32(t.size); d.f32(t.line_height); d.u16(t.weight); d.f32(t.tracking)
+    }
+    for role in draw.style.SpaceRole.ALL { d.f32(tokens.space.get(role)) }
+    for role in draw.style.RadiusRole.ALL { d.f32(tokens.radius.get(role)) }
+    for role in draw.style.StrokeRole.ALL { d.f32(tokens.stroke.get(role)) }
+    let digest = d.finish()
+    if digest == 0 { 1 } else { digest }
+}
+/// `s`: the settings of `previewed(app)`. `scale`: the pixels of a point, with the scale of the interface in it. 0.3 ms, and everything on the screen is built anew
+/// after it. So only when `fits` says no.
+pub fn Dress.of(s: settings.choices.Settings, design: draw.style.Design, system: SystemLook, scale: f32) -> Dress needs { sys.maths.C64 } fails { draw.style.NotAScale } {
+    let size = draw.style.Scale.from_factor(scale)?
+    let drawn = DrawnTheme.of(s, design, mode_of(s, system))
+    let families = families_of(s.theme())
+    let typography = typography_of(s, families)
+    // The colours are worked out once; the points take them over.
+    let tokens = draw.style.Tokens.resolved(design, drawn.theme, size)
+    let point_tokens = tokens.rescaled(design, draw.style.Scale.ONE)
+    let (styles, point_styles) = (std.Box.new(tokens.styles(design)), std.Box.new(point_tokens.styles(design)))
+    tokens.set_typography(design, typography)
+    point_tokens.set_typography(design, typography)
+    let own: Vec<settings.look.Theme> = if own_theme(s) is .Some(at) { [s.themes[at].clone()] } else { [] }
+    let of = MadeOf { mode: wanted_mode(s, system), appearance: s.appearance.clone(), own, size: s.typography.size }
+    let reduced = is_reduced(s, system)
+    let tier: draw.style.GlassTier = if has_glass(s, system) { .Full } else { .Solid }
+    let look = dress_look(tokens, families, reduced, tier)
+    Dress { tokens, styles, point_tokens, point_styles, families, scale, is_reduced: reduced, tier, refused: drawn.refused, look, of }
+}
+/// Whether it is still the right one. Most changes of the settings change nothing that is seen, so this saves the building.
+///
+///     if app.changes() != changes || system != seen || scale != dress.scale {
+///         let own = previewed(app)
+///         if !dress.fits(own, system, scale) { dress = Dress.of(own, design, system, scale)? }
+///     }
+///
+/// Compares the theme and some numbers, 1 us: when one of those three is another, not in each frame. It doesn't know the design: whoever reads that anew (`draw/style/live`) makes a new one without asking.
+pub fn Dress.fits(dress: Dress, s: settings.choices.Settings, system: SystemLook, scale: f32) -> bool {
+    if dress.scale.to_bits() != scale.to_bits() || dress.of.mode != wanted_mode(s, system) || dress.of.size != s.typography.size { return false }
+    if dress.is_reduced != is_reduced(s, system) || (dress.tier is .Solid) == has_glass(s, system) { return false }
+    if dress.of.appearance != s.appearance { return false }
+    let .Some(at) = own_theme(s) else { return dress.of.own.is_empty() }
+    !dress.of.own.is_empty() && dress.of.own[0] == s.themes[at]
+}
+/// What the bars, the menus and these pages take. `most`: the best glass that the card can draw. Copies some addresses, so ask it in every frame.
+pub fn Dress.look(dress: Dress, design: draw.style.Design, drawings: draw.icons.Drawings, most: draw.style.GlassTier) -> app.bars.Look from { dress, design, drawings } {
+    let cx = widget.core.Cx { tokens: dress.tokens, styles: dress.styles.view(), drawings, look: dress.look }
+    app.bars.Look { design, tokens: dress.point_tokens, styles: dress.point_styles.view(), cx, scale: dress.scale, tier: if dress.tier is .Solid { .Solid } else { most }, is_reduced: dress.is_reduced }
+}
+
+/// How wide the strip is by which the window is made larger, in points: the page keeps clear of it.
+pub fn Dress.window_strip(dress: Dress) -> f32 { dress.point_styles.view().chrome.caption_resize_edge }
+
+/// A picture behind everything, read by `read_ground`: rows of RGBA whose colours are multiplied by how opaque they are.
+pub struct GroundPicture { pub name: str, pub size: [u32; 2], pub rgba: Vec<u8> }
+/// The picture of a ground if it has one that was read. It is copied.
+priv fn ground_image(ground: settings.look.Ground, pictures: [GroundPicture], scale: f32) -> Option<draw.card.GroundImage> {
+    let .Image(name) = ground.backdrop else { return .None }
+    for i in 0..pictures.len() {
+        if pictures[i].name != name { continue }
+        return .Some(draw.card.GroundImage { name: name.clone(), size: pictures[i].size, rgba: pictures[i].rgba.clone(), dim: settings.look.dim_share(ground.image.dim), blur: ground.image.blur.to_f32() * scale })
+    }
+    .None
+}
+priv fn ground_look(ground: settings.look.Ground, tokens: draw.style.Tokens, pictures: [GroundPicture]) -> draw.card.GroundLook {
+    let look = draw.card.GroundLook.ambient(tokens.backdrop_lit(true), tokens.glass_saturation, tokens.blur.panel)
+    look.lit = ground.backdrop is .Ambient
+    look.image = ground_image(ground, pictures, tokens.scale.factor())
+    look
+}
+/// What lies behind everything in the window. `pictures`: those that are read by now; one that isn't there leaves the ground plain. `main`: the part beside the bars in pixels, which
+/// may have a ground of its own. The scale is that of the tokens.
+///
+/// It holds a copy of the pictures, up to 64 MB for a large one: make it when the theme, a picture, the scale or `main` is another, not in a frame.
+pub fn window_ground(theme: settings.look.Theme, tokens: draw.style.Tokens, pictures: [GroundPicture], main: Option<draw.marks.Rect>) -> draw.card.GroundLook {
+    let look = ground_look(settings.look.ground(theme), tokens, pictures)
+    if theme.style.main is .Some(own) { if main is .Some(rect) { look.main = .Some(draw.card.MainGround { box: rect.to_list(), lit: own.backdrop is .Ambient, image: ground_image(own, pictures, tokens.scale.factor()) }) } }
+    look
+}
+/// The ground of a page by itself, as a film of it has: that of the part beside the bars, or of the window if it has none of its own.
+pub fn page_ground(theme: settings.look.Theme, tokens: draw.style.Tokens, pictures: [GroundPicture]) -> draw.card.GroundLook { ground_look(settings.look.main_ground(theme), tokens, pictures) }

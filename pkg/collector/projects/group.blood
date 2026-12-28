@@ -1,0 +1,53 @@
+/// The kept pictures of this folder, and what its parts do when an hour is over or nothing stands any more. `collector.capture.sampling` has the parts in `Projects` and calls these three; whoever adds a part adds it here.
+namespace collector.projects
+
+/// Shows every kept picture of the folder, in the same order each time. One that is left out here is refused at its first `piece`.
+pub fn each_picture(mut projects: collector.capture.sampling.Projects, visit: (mut collector.raw.Picture) -> ()) {
+    projects.scientists.each_picture(visit)
+    projects.arsenal.each_picture(visit)
+    projects.projects.each_picture(visit)
+    projects.forces.each_picture(visit)
+    projects.sights.each_picture(visit)
+    projects.paths.each_picture(visit)
+    projects.intel.each_picture(visit)
+    projects.launch.each_picture(visit)
+    projects.raids.each_picture(visit)
+    projects.states.each_picture(visit)
+    projects.trade.each_picture(visit)
+}
+
+/// The hour was handed over.
+pub fn settle_group(mut projects: collector.capture.sampling.Projects) {
+    projects.programs.settled()
+    projects.scientists.settled()
+    projects.arsenal.settled()
+    projects.projects.settled()
+    projects.guns.settled()
+    projects.forces.settled()
+    projects.sights.settled()
+    projects.paths.settled()
+    projects.intel.settled()
+    projects.launch.settled()
+    projects.raids.settled()
+    projects.states.settled()
+    projects.trade.settled()
+    projects.supply.settled()
+}
+
+/// Nothing that was kept stands.
+pub fn forget_group(mut projects: collector.capture.sampling.Projects) {
+    projects.programs.forget()
+    projects.scientists.forget()
+    projects.arsenal.forget()
+    projects.projects.forget()
+    projects.guns.forget()
+    projects.forces.forget()
+    projects.sights.forget()
+    projects.paths.forget()
+    projects.intel.forget()
+    projects.launch.forget()
+    projects.raids.forget()
+    projects.states.forget()
+    projects.trade.forget()
+    projects.supply.forget()
+}

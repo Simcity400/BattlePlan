@@ -1,0 +1,177 @@
+/// What can be raided, and who has found it.
+namespace collector.projects.raids
+
+/// The table `RaidTargetStatuses`.
+///
+/// **A kept picture.** One piece is the game's list of the targets, each target is another. What a target is decides where its bytes lie, so all of that is looked at; the bytes that say who has found it, one for each country, are only copied. When the list is what it was, only
+/// the targets that differ are gone through.
+struct Targets {
+    priv picture: collector.raw.Picture
+    priv game: u64
+    priv listed: Vec<u64>
+    /// By the address.
+    priv targets: Map<u64, Result<Target, engine.memory.Refused>>
+    /// Counts the hours in which anything was another. The rows that were told last are still right when it is what it was.
+    priv changes: u64
+    /// How the reading of the hour went. `.None`: there was none.
+    priv went: Option<Result<(), engine.memory.Refused>>
+    priv held: collector.projection.Held<TargetNote>
+}
+/// `at` is where the bytes of the countries lie in its piece.
+@derive(Copy)
+priv struct Target { found: engine.raids.RaidTargetFound, at: u64 }
+@derive(Copy)
+priv struct Listed { ordinal: u32, address: u64, target: Target }
+@derive(Copy, Eq)
+priv struct TargetNote { valid: u8, scope: engine.world.RaidTargetRow }
+/// The key of the list, which is no address of the game.
+priv const LIST: u64 = 1
+priv const TARGETS: u32 = 1
+
+fn Targets.new() -> Targets { Targets { picture: collector.raw.Picture.new("RaidTargetStatuses"), game: 0, listed: [], targets: Map.new(), changes: 0, went: .None, held: collector.projection.Held.new() } }
+fn Targets.each_picture(mut targets: Targets, visit: (mut collector.raw.Picture) -> ()) { visit(mut targets.picture) }
+fn Targets.forget(mut targets: Targets) {
+    targets.held.forget()
+    targets.drop_all()
+}
+priv fn Targets.drop_all(mut targets: Targets) {
+    targets.picture.forget()
+    targets.listed.clear()
+    targets.targets.clear()
+}
+
+/// Behind the closed gate, and behind the pass.
+fn Targets.read(mut targets: Targets, at: collector.projection.At) needs { engine.memory.Game } {
+    targets.went = .None
+    let table: record.tables.Table = .RaidTargetStatuses
+    if !table.should_walk(at.hour, at.is_forced) { return targets.drop_all() }
+    if targets.game != at.game { targets.drop_all() }
+    targets.game = at.game
+    let went = try targets.look()
+    if went is .Err(_) { targets.drop_all() }
+    targets.went = .Some(move went)
+}
+priv fn Targets.look(mut targets: Targets) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let listed = look_at_list(mut targets.picture, targets.game)?
+    let first: u64 = 0
+    if move listed is .Some(now) {
+        let known = targets.listed.len()
+        // The game puts new targets behind the others.
+        if known > 0 && now.len() >= known && now[..known].eq(targets.listed.view_of()) { first = known }
+        targets.listed = move now
+        targets.changes += 1
+    } else { first = targets.listed.len() }
+    if first > 0 {
+        if look_again(mut targets.picture, mut targets.targets) is .Some(differ) { targets.changes += differ } else { first = 0 }
+    }
+    for address in targets.listed[first..] { if look_at_target(mut targets.picture, address, mut targets.targets) != .Same { targets.changes += 1 } }
+    for address in targets.picture.gone() { let _ = targets.targets.remove(address) }
+}
+/// `.None`: it is what it was.
+priv fn look_at_list(mut picture: collector.raw.Picture, game: u64) -> Option<Vec<u64>> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let read: Vec<Result<Vec<u64>, engine.memory.Refused>> = []
+    let seen = picture.piece(LIST) { mut log =>
+        provide { engine.memory.Memory.Noting() } {
+            read.push(try engine.raids.RaidTargetStatuses.listed(game))
+            collector.projects.keep_noted(mut log, collector.raw.Noted.taken())
+        }
+        if read[read.len() - 1] is .Err(_) { log.fail_tables(TARGETS) }
+    }
+    if seen == .Same { return .None }
+    for one in move read { return .Some((move one)?) }
+    .None
+}
+/// How many targets differ, when it is known which there are. `.None`: nothing is kept.
+priv fn look_again(mut picture: collector.raw.Picture, mut targets: Map<u64, Result<Target, engine.memory.Refused>>) -> Option<u64> needs { engine.memory.Game } {
+    let others = picture.again({ address, mut log => walk_target(address, mut log, mut targets) })?
+    .Some(others.len())
+}
+priv fn look_at_target(mut picture: collector.raw.Picture, address: u64, mut targets: Map<u64, Result<Target, engine.memory.Refused>>) -> collector.raw.Seen needs { engine.memory.Game } {
+    picture.piece(address) { mut log => walk_target(address, mut log, mut targets) }
+}
+priv fn walk_target(address: u64, mut log: collector.raw.Log, mut targets: Map<u64, Result<Target, engine.memory.Refused>>) needs { engine.memory.Game } {
+    let read: Vec<Result<engine.raids.RaidTargetFound, engine.memory.Refused>> = []
+    provide { engine.memory.Memory.Noting() } {
+        read.push(try engine.raids.RaidTargetStatuses.read_target(address))
+        collector.projects.keep_noted(mut log, collector.raw.Noted.taken())
+    }
+    for one in read {
+        match one {
+            .Ok(found) => {
+                if log.take(found.detected.data, found.detected.count.to_u64(), TARGETS) is .Some(at) { targets.insert(address, .Ok(Target { found, at })) }
+                else { targets.insert(address, .Err(engine.memory.Refused { why: engine.raids.RaidTargetStatuses.NO_DETECTION })) }
+            }
+            .Err(refused) => {
+                log.fail_tables(TARGETS)
+                targets.insert(address, .Err(refused.clone()))
+            }
+        }
+    }
+}
+
+/// The targets that have a row, and how many have none because their leader can't be read.
+priv fn Targets.take(targets: Targets) -> (Vec<Listed>, u32) fails { engine.memory.Refused } {
+    let rows: Vec<Listed> = Vec.with_capacity(targets.listed.len())
+    let left_out: u32 = 0
+    for i in 0..targets.listed.len() {
+        let address = targets.listed[i]
+        let .Some(known) = targets.targets.get_view(address) else { fail engine.memory.Refused { why: "RaidTargetStatuses: nobody has kept 0x${std.text.fmt_hex_u64(address, 0)}" } }
+        match known {
+            .Ok(target) => { if target.found.is_left_out { left_out += 1 } else { rows.push(Listed { ordinal: i.to_u32(), address, target }) } }
+            .Err(refused) => fail engine.memory.Refused { why: refused.why.clone() }
+        }
+    }
+    (rows, left_out)
+}
+/// Which countries have found a target.
+priv fn Targets.detected(targets: Targets, one: Listed) -> Vec<u8> fails { engine.memory.Refused } {
+    let bytes = targets.picture.bytes(one.address)?
+    bytes[one.target.at..one.target.at + one.target.found.detected.count.to_u64()].to_vec()
+}
+fn Targets.tell(mut targets: Targets, at: collector.projection.At, stretch: collector.projection.Stretch) -> collector.projection.Told<record.tables.domains.projects.RaidTargetStatusRow> {
+    let moment = stretch.at(.RaidTargetStatuses, at.hour)
+    let ended = std.mem.replace(mut targets.went, .None)
+    let .Some(went) = ended else { return .NotRead }
+    if went is .Ok(_) { if targets.held.carried(moment, [targets.changes]) is .Some(on) { return .Same { on } } }
+    let held = std.mem.replace(mut targets.held, collector.projection.Held.new())
+    let read = try {
+        if went is .Err(refused) { fail engine.memory.Refused { why: refused.why.clone() } }
+        let (rows, left_out) = targets.take()?
+        let detected: Vec<Vec<u8>> = [targets.detected(one)? for one in rows]
+        (rows, left_out, detected)
+    }
+    let told: collector.projection.Told<record.tables.domains.projects.RaidTargetStatusRow> = match read {
+        .Ok((rows, left_out, detected)) => {
+            let places: Vec<u64> = [i for i in 0..rows.len()]
+            let now = held.tell_noted(moment, engine.memory.Outcome.counted(rows.len(), left_out), places, { place, mut lists =>
+                lists.text(detected[place])
+                (uint.U128.from_u64(rows[place].ordinal.to_u64()), .Some(TargetNote { valid: rows[place].target.found.valid, scope: rows[place].target.found.scope }))
+            }, { place => status_row(rows[place], detected[place]) })
+            held.vouch([targets.changes])
+            now
+        }
+        .Err(refused) => {
+            targets.drop_all()
+            held.missed(.RaidTargetStatuses, moment, at.is_forced, refused.why)
+        }
+    }
+    targets.held = move held
+    told
+}
+priv fn status_row(one: Listed, detected: Vec<u8>) -> record.tables.domains.projects.RaidTargetStatusRow {
+    let scope = one.target.found.scope
+    record.tables.domains.projects.RaidTargetStatusRow {
+        ordinal: one.ordinal
+        valid: one.target.found.valid
+        scope_province: scope.province
+        scope_state: scope.state
+        scope_leader_reference: scope.leader_reference
+        scope_leader_province: scope.leader_province
+        scope_building_type: scope.building_type
+        scope_building_location: scope.building_location
+        scope_building_flags: scope.building_flags
+        scope_building_country: scope.building_country
+        scope_leader_country: scope.leader_country
+        detected: detected.clone()
+    }
+}

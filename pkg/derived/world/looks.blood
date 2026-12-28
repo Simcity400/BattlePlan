@@ -1,0 +1,163 @@
+/// How each country looked: its colour, and what its name and its flag are made from. A look gets a number when it is first
+/// seen, and a row stands as long as the holder of a tag has it.
+namespace derived.world
+
+pub struct Looks {
+    rebuild: bool
+    /// The epoch of each row that stands, by the number of the tag above that of the look.
+    open: Map<u64, u32>
+    /// The number of each look.
+    numbers: Map<Vec<u8>, u32>
+    epochs: u32
+    /// The tables that names are made from, as the last hour that changed them left them.
+    frame: record.derive.Frame
+}
+
+pub fn Looks.new() -> Looks { Looks { rebuild: false, open: Map.new(), numbers: Map.new(), epochs: 0, frame: record.derive.Frame.empty(0) } }
+
+priv const NAMES_FROM: Vec<record.derive.Wanted> = record.derive.gathered(record.derive.names.READS)
+/// Without the whole of these nobody knows how countries look.
+priv const NEEDED_WHOLE: [record.tables.Table; 4] = [.Countries, .CountryLinks, .CountryAppearance, .ReservedCountryNaming]
+
+priv const APPEARANCE: u64 = derived.kit.columns(.CountryAppearance, "red green blue cosmetic_tag name_tag leader_ideology overlord original_tag original_tag_reference")
+priv const RULING: u64 = derived.kit.columns(.Politics, "ruling_party")
+priv const PARTY_TOKEN: u64 = derived.kit.columns(.PoliticalParties, "token")
+priv const LOOK_READS: [derived.kit.Read; 8] = [
+    derived.kit.Read { table: .Countries, columns: derived.kit.columns(.Countries, "canonical_slot tag"), watch: .Changed, required: false }
+    derived.kit.Read { table: .CountryLinks, columns: 1, watch: .Changed, required: false }
+    derived.kit.Read { table: .CountryAppearance, columns: APPEARANCE, watch: .Changed, required: false }
+    derived.kit.Read { table: .Politics, columns: RULING, watch: .Changed, required: false }
+    derived.kit.Read { table: .PoliticalParties, columns: PARTY_TOKEN, watch: .Changed, required: false }
+    derived.kit.Read { table: .Autonomy, columns: derived.kit.columns(.Autonomy, "state"), watch: .Changed, required: false }
+    derived.kit.Read { table: .ReservedCountryNaming, columns: derived.kit.columns(.ReservedCountryNaming, "tag name_tag cosmetic_tag leader_ideology group overlord autonomy built"), watch: .Changed, required: false }
+    derived.kit.Read { table: .TagHolders, columns: derived.kit.EVERY_COLUMN, watch: .Changed, required: false }
+]
+
+/// Reads the tables anew that the hour touched.
+priv fn Looks.read_frame(mut writer: Looks, hour: derived.kit.Hour, whole: bool) fails { record.Invalid } {
+    writer.frame.hour = hour.hour
+    for wanted in NAMES_FROM {
+        let changes = hour.changes(wanted.table)
+        if whole || changes.present || changes.whole || writer.frame.table(wanted.table).is_none() { writer.frame.put(hour.stored(wanted)?) }
+    }
+}
+
+/// The colour of a country and what its flag is looked for by.
+priv fn read_flag(hour: derived.kit.Hour, mut look: record.derive.names.Look) fails { record.Invalid } {
+    let key = look.id.to_u64()
+    if hour.row_of<record.tables.domains.presentation.CountryAppearanceRow>(hour.table(.CountryAppearance), uint.U128.from_u64(key), APPEARANCE)? is .Some(row) {
+        look.colour = .Some(row.map_color())
+        look.flag.appearance = .Some(record.derive.names.FlagAppearance { cosmetic: row.cosmetic_tag.clone(), reference: row.original_tag_reference, original: row.original_tag.clone() })
+    }
+    let .Some(politics) = hour.row_of<record.tables.domains.politics.PoliticsRow>(hour.table(.Politics), uint.U128.from_u64(key), RULING)? else { return }
+    look.flag.ruling = .Some(politics.ruling_party)
+    let .Some(party) = politics.ruling_party else { return }
+    let ruling = hour.row_of<record.tables.domains.politics.PoliticalPartyRow>(hour.table(.PoliticalParties), uint.U128.from_u64(key << 32 | party.to_u64()), PARTY_TOKEN)?
+    if ruling is .Some(row) { look.flag.group = .Some(row.token.clone()) }
+}
+
+/// The look of the country that holds a tag, with all its overlords.
+priv fn look_of(hour: derived.kit.Hour, naming: record.derive.names.NamingOperands, slot: u32, id: u32) -> record.derive.names.Look fails { record.Invalid } {
+    let look = record.derive.names.Look { slot, id, colour: .None, chain: [], built: .None, flag: record.derive.names.FlagInputs { appearance: .None, ruling: .None, group: .None } }
+    let reached: Vec<u32> = []
+    let next: Option<u32> = .Some(slot)
+    while next is .Some(at) {
+        if reached.contains(at) { break }
+        reached.push(at)
+        next = .None
+        let .Some(operands) = naming.by_slot.get_cloned(at) else { break }
+        if operands is .Ok(own) { next = own.overlord }
+        look.chain.push(record.derive.names.ChainLink { slot: at, operands })
+    }
+    if reached.contains(0) { look.built = naming.reserved_built }
+    read_flag(hour, mut look)?
+    look
+}
+
+/// The number of a look. A new one gets a row.
+priv fn Looks.number_of(mut writer: Looks, look: record.derive.names.Look, mut out: derived.kit.Rows) -> u32 {
+    let encoded = look.encode()
+    if writer.numbers.index_of_slice_opt(encoded) is .Some(at) { return writer.numbers.values_view()[at] }
+    let number = writer.numbers.len().to_u32()
+    out.put(.LookFacts, record.tables.derived.LookFactRow { number, look: encoded.clone() })
+    writer.numbers.insert(encoded, number)
+    number
+}
+
+/// What holds now: the number of each tag above that of its holder's look.
+priv fn Looks.read(mut writer: Looks, hour: derived.kit.Hour, whole: bool, mut out: derived.kit.Rows) -> Vec<u64> fails { record.Invalid } {
+    let now: Vec<u64> = []
+    if !NEEDED_WHOLE[..].all({ table => hour.is_complete(table) }) {
+        now.push(record.tables.derived.TagHolderRow.UNKNOWN.to_u64() << 32)
+        return now
+    }
+    writer.read_frame(hour, whole)?
+    let naming = record.derive.names.NamingOperands.read(writer.frame)?
+    let looks: Vec<(u32, record.derive.names.Look)> = []
+    let holders = hour.table(.TagHolders)
+    for at in derived.kit.slots_of(holders) {
+        let key = holders.key(at)
+        let (tag, (slot, id)) = ((key.high_u64() >> 32).to_u32(), derived.kit.identity_of(key))
+        if tag == record.tables.derived.TagHolderRow.UNKNOWN || slot == NOBODY { continue }
+        looks.push((tag, look_of(hour, naming, slot, id)?))
+    }
+    for (tag, look) in looks {
+        let number = writer.number_of(look, mut out)
+        now.push(tag.to_u64() << 32 | number.to_u64())
+    }
+    now.sort_unstable()
+    now.dedup()
+    now
+}
+
+impl derived.kit.Writer for Looks {
+    fn plan(_writer: Looks) -> derived.kit.Plan { derived.kit.Plan { name: "Looks", tables: [.State(.LookSpans), .State(.LookFacts)], reads: [read for read in LOOK_READS] } }
+    fn start(mut writer: Looks) { writer = Looks.new() }
+    fn hour(mut writer: Looks, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } {
+        let whole = hour.fresh || writer.rebuild
+        writer.rebuild = false
+        if !whole && !LOOK_READS[..].any({ read => hour.wrote(read.table, read.columns) }) { return }
+        let now = writer.read(hour, whole, mut out)?
+        writer.open.retain { key, epoch =>
+            let stays = (try now.binary_search(key)).is_ok()
+            if !stays { out.delete(.LookSpans, uint.U128.from_halves(key >> 32, key << 32 | epoch.to_u64())) }
+            stays
+        }
+        for key in now {
+            if writer.open.contains(key) { continue }
+            let epoch = next_epoch(mut writer.epochs, "Look")?
+            out.set(.LookSpans, uint.U128.from_halves(key >> 32, key << 32 | epoch.to_u64()), [.Number(0)])
+            let _ = writer.open.put(key, epoch)
+        }
+    }
+    fn save(writer: Looks, mut out: std.bytes.Bytes) {
+        record.codec.push_varint_u64(mut out, writer.epochs.to_u64())
+        let keys = writer.open.keys_view().to_vec()
+        keys.sort_unstable()
+        record.codec.push_varint_u64(mut out, keys.len())
+        for key in keys { for part in [key >> 32, key & 0xffff_ffff, (writer.open.lookup(key) ?? 0).to_u64()] { record.codec.push_varint_u64(mut out, part) } }
+        let looks: Vec<(u32, Vec<u8>)> = []
+        writer.numbers.for_each { look, number => looks.push((number, look.clone())) }
+        looks.sort_by { a, b => a.0.cmp(b.0) }
+        record.codec.push_varint_u64(mut out, looks.len())
+        for (_, look) in looks { derived.kit.put_framed(mut out, look) }
+    }
+    fn load(mut writer: Looks, bytes: [u8]) fails { record.Invalid } {
+        writer = Looks.new()
+        let at: u64 = 0
+        writer.epochs = record.columnar.leaf.take_varint_u32(bytes, mut at)?
+        for _ in 0..derived.kit.take_count(bytes, mut at, "Looks' state counts more spans than it holds")? {
+            let tag = record.columnar.leaf.take_varint_u32(bytes, mut at)?
+            let look = record.columnar.leaf.take_varint_u32(bytes, mut at)?
+            let _ = writer.open.put(tag.to_u64() << 32 | look.to_u64(), record.columnar.leaf.take_varint_u32(bytes, mut at)?)
+        }
+        let count = derived.kit.take_count(bytes, mut at, "Looks' state counts more facts than it holds")?
+        for number in 0..count {
+            let look = derived.kit.take_framed(bytes, mut at)?.to_vec()
+            let _ = writer.numbers.put(look, number.to_u32())
+        }
+        writer.rebuild = true
+        record.columnar.leaf.finish(bytes, at)?
+    }
+    fn prime(mut _writer: Looks, _hour: derived.kit.Hour) {}
+}

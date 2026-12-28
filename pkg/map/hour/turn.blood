@@ -1,0 +1,117 @@
+/// A view of the map goes to another hour.
+namespace map.hour
+
+/// Writes all chosen columns as they stand at `moment`: those that the history holds, then the ones of a camera near the ground
+/// and whatever else the history leaves to the file. After it every chosen table can be asked, or is refused by name.
+pub fn show(on: record.file.Recording, history: History, near: Near, moment: Moment, chosen: Chosen, mut out: HourColumns) needs { record.file.Reading, std.tasks.Tasks } {
+    out.begin(moment)
+    if chosen.columns.len() > COLUMNS_ON_ONE_THREAD { history.at_beside(chosen, mut out) } else { history.at(chosen, mut out) }
+    out.finish(on, history, near, chosen)
+}
+
+/// Reads what the history left, for whoever asked it in parts, and what it does not know of the run and of the tables' rows. So every hour
+/// is exact from the first moment on, whatever the history has by then, and only slower.
+pub fn HourColumns.finish(mut out: HourColumns, on: record.file.Recording, history: History, near: Near, chosen: Chosen) needs { record.file.Reading, std.tasks.Tasks } {
+    let left = out.left(chosen)
+    let lacks = out.lacks(on, history, left)
+    if left.is_empty() && lacks.is_empty() { return }
+    near.at(on, history, left, lacks, mut out)
+    for at in left { out.look_up_rows(history, out.columns[at].table) }
+}
+
+/// The same out of the state of this very hour, which lies decoded in the memory: for a picture that must not wait for the file. False: the state lacks some of them, and nothing was read.
+pub fn HourColumns.finish_by_state(mut out: HourColumns, on: record.file.Recording, kept: record.hour.Kept, history: History, chosen: Chosen) -> bool needs { record.file.Reading, std.tasks.Tasks } {
+    let .At(moment) = out.shown else { return false }
+    let left = out.left(chosen)
+    if left.is_empty() { return true }
+    let columns: Vec<record.file.Column> = [out.columns[at].column for at in left]
+    // How a unit looks on the map is worked out of texts, and the notes of a run that the history doesn't hold are long.
+    if history.run_reaching(moment.at) is .None || columns.any({ column => record.looks.Look.of(column) is .Some(_) }) || !kept.has_hour(on, moment.at, columns) { return false }
+    let lacks = out.lacks(on, history, left)
+    read_pieces(on, kept, history, left, lacks, mut out)
+    for at in left {
+        out.columns[at].is_of_state = true
+        out.look_up_rows(history, out.columns[at].table)
+    }
+    true
+}
+
+/// So few columns are read before another thread would have begun.
+priv const COLUMNS_ON_ONE_THREAD: u64 = 128
+
+/// The hour that was begun out of the memory: on this thread where it lies open, and on all where its eras have to be opened first.
+priv fn History.at_once(history: History, chosen: Chosen, mut out: HourColumns) needs { record.file.Reading, std.tasks.Tasks } {
+    let is_open = if out.moment() is .Some(moment) { history.lies_open(moment.at) } else { true }
+    if is_open || chosen.columns.len() <= COLUMNS_ON_ONE_THREAD { history.at(chosen, mut out) } else { history.at_beside(chosen, mut out) }
+}
+
+/// The values of the hour that is shown and room for the next one.
+pub struct Pair {
+    pub shown: HourColumns
+    pub spare: HourColumns
+}
+
+pub fn Pair.of(history: History, wanted: Wanted) -> Pair { Pair { shown: HourColumns.of(history, wanted), spare: HourColumns.of(history, wanted) } }
+
+/// Room for more columns in both hours, which stay as they were read (`HourColumns.grow`).
+pub fn Pair.grow(mut pair: Pair, history: History, wanted: Wanted) {
+    pair.shown.grow(history, wanted)
+    pair.spare.grow(history, wanted)
+}
+
+/// Goes to the hour that `line` has for `hour`. When nothing was recorded then, every table is refused as a gap. Outside of the line
+/// nothing changes. What is different there `Pair.differ` tells whoever wants to know.
+pub fn Pair.go(mut pair: Pair, on: record.file.Recording, history: History, near: Near, line: record.hour.Line, hour: i32, chosen: Chosen) needs { record.file.Reading, std.tasks.Tasks } fails { NoHour } {
+    let moment = Moment.of(line, hour) catch { refused => {
+        if refused is .Gap(_) {
+            pair.spare.begin_gap(hour)
+            pair.swap()
+            return
+        }
+        fail refused
+    } }
+    pair.spare.learn(pair.shown, moment.at.run)
+    show(on, history, near, moment, chosen, mut pair.spare)
+    pair.swap()
+}
+
+/// The same out of the memory alone, for a picture that must not wait for the file. Answers whether it went: it stays where it is as long as the memory lacks one of the chosen columns at that hour
+/// that is still to come (`HourColumns.has_what_comes`). Of the hour that is shown it reads what the memory has got since, and what is lacking is left (`HourColumns.has`).
+pub fn Pair.go_held(mut pair: Pair, on: record.file.Recording, history: History, moment: Moment, chosen: Chosen) -> bool needs { record.file.Reading, std.tasks.Tasks } {
+    if pair.shown.moment() == .Some(moment) {
+        if !pair.shown.has_all(history, chosen) {
+            history.at_once(chosen, mut pair.shown)
+            pair.shown.take_held_logs(on, history, chosen)
+        }
+        return true
+    }
+    pair.spare.learn(pair.shown, moment.at.run)
+    pair.spare.begin(moment)
+    history.at_once(chosen, mut pair.spare)
+    pair.spare.take_held_logs(on, history, chosen)
+    if !pair.spare.has_what_comes(on, history, chosen) { return false }
+    pair.swap()
+    true
+}
+
+/// Whether rows of the hour that is shown have other numbers than those of the hour before.
+pub fn Pair.turned_page(pair: Pair, history: History) -> bool {
+    let (.Some(before), .Some(now)) = (pair.spare.moment(), pair.shown.moment()) else { return true }
+    history.chapter_at(before.at) != history.chapter_at(now.at)
+}
+
+/// What of the chosen columns is different since the hour before. Choose only those by which something is repainted in part: in the
+/// same stretch of a column this costs next to nothing, behind a far jump a look at each of its rows.
+pub fn Pair.differ(pair: Pair, history: History, chosen: Chosen, mut differs: Vec<Differs>) { map.hour.differ(pair.spare.look(history), pair.shown.look(history), chosen, mut differs) }
+
+/// Goes to the hour that somebody has read into another pair beside this one: with the same room, and out of the same recording. That one gets the room which is free here.
+pub fn Pair.take_ahead(mut pair: Pair, mut other: Pair) {
+    let came = std.mem.replace(mut other.shown, HourColumns.nothing())
+    let before = std.mem.replace(mut pair.shown, came)
+    other.shown = std.mem.replace(mut pair.spare, before)
+}
+
+priv fn Pair.swap(mut pair: Pair) {
+    let shown = std.mem.replace(mut pair.shown, HourColumns.nothing())
+    pair.shown = std.mem.replace(mut pair.spare, shown)
+}

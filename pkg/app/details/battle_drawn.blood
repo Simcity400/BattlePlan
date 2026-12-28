@@ -1,0 +1,263 @@
+/// The frame of a battle's window: its header with the result and the buttons, the ground of the game's window with what stands there while there is no picture, the line of
+/// time, and the window of a sinking that no battle is known of. What stands in the pane beside the game's window is not here.
+namespace app.details
+
+/// The names of the Rust app's marks.
+fn battle_key(act: draw.acts.DetailAct) -> draw.marks.Key {
+    match act {
+        .Title => draw.marks.Key.of("battle title")
+        .Result => draw.marks.Key.of("battle result")
+        .ShowDetails => draw.marks.Key.of(("battle side", 0u8))
+        .ShowMap => draw.marks.Key.of(("battle side", 1u8))
+        .Panel => draw.marks.Key.of("battle panel")
+        .Close => draw.marks.Key.of("battle close")
+        .Play => draw.marks.Key.of("battle play")
+        .Scrub => draw.marks.Key.of("battle scrub")
+        .Retry => draw.marks.Key.of("battle retry")
+        .Game => draw.marks.Key.of("battle game")
+        .Fold(part) => draw.marks.Key.of(("battle fold", std.arena.Ordinal.index(part).to_u8()))
+        .Choice { part, at } => draw.marks.Key.of(("battle segment", std.arena.Ordinal.index(part).to_u8(), at))
+        .Overflow(part) => draw.marks.Key.of(("battle overflow", std.arena.Ordinal.index(part).to_u8()))
+        .More { part, side } => draw.marks.Key.of(("battle more", std.arena.Ordinal.index(part).to_u8(), side))
+        .Item { part, at } => draw.marks.Key.of(("battle item", std.arena.Ordinal.index(part).to_u8(), at))
+        _ => draw.marks.Key.of("battle body")
+    }
+}
+/// The colours of both sides, the attacker's first.
+fn side_inks(cx: widget.core.Cx) -> [draw.marks.Rgba; 2] {
+    let attacker = if cx.tokens.series.slot(1) is .Some(own) { draw.marks.Rgba.from_colour(own) } else { cx.ink(.Warning) }
+    let defender = if cx.tokens.series.slot(0) is .Some(own) { draw.marks.Rgba.from_colour(own) } else { cx.ink(.Accent) }
+    [attacker, defender]
+}
+
+/// Who won, 0 for the attacker, and when.
+@derive(Copy, Eq)
+struct BattleWon { side: u64, hour: Option<i32> }
+priv const WON: [str; 2] = ["Attacker Won", "Defender Won"]
+
+/// What the header says. `is_alone`: a sinking without a battle, which has neither a pane to choose nor to fold away. `map_note`: why the map can't be shown.
+@derive(Eq)
+struct BattleHeadGiven { is_at_sea: bool, title: str, summary: str, won: Option<BattleWon>, shows_map: bool, is_folded: bool, is_alone: bool, map_note: Option<str> }
+/// One of the two things that the pane can show, or one of a section's segments. `is_lifted`: its menu is open.
+struct PaneChoice { act: draw.acts.DetailAct, rect: draw.marks.Rect, label: draw.text.Line, is_chosen: bool, is_held: bool = false, is_lifted: bool = false }
+/// `track`: around the choices, empty without them.
+struct BattleHead { plan: Plan, buttons: Vec<HeadButton>, track: draw.marks.Rect, choices: Vec<PaneChoice> }
+
+fn BattleHead.of(given: BattleHeadGiven, width: f32, height: f32, cx: widget.core.Cx) -> BattleHead needs { draw.text.Measure } {
+    let f = cx.styles.frame
+    let c = cx.styles.chrome
+    let side = f.control_height
+    let top = half(height - side)
+    let plan = Plan {}
+    let buttons: Vec<HeadButton> = []
+    plan.box(draw.marks.Key.of("battle header rule"), draw.marks.Rect.of(0.0, height - c.control_stroke, width, height), cx.ink(.HairlineStrong), 0.0)
+    let closes = draw.marks.Rect.from_size(width - f.header_pad_right - side, top, side, side)
+    buttons.push(HeadButton { act: .Close, key: battle_key(.Close), rect: closes, icon: .Close })
+    plan.say(.Close, .Button, "Close", .None, closes, true)
+    let right = closes.x0 - f.control_gap
+    if !given.is_alone {
+        let panel = draw.marks.Rect.from_size(right - side, top, side, side)
+        buttons.push(HeadButton { act: .Panel, key: battle_key(.Panel), rect: panel, icon: .Sidebar, is_on: !given.is_folded })
+        plan.spots.push(Spot { act: .Panel, rect: panel, role: .Button, name: if given.is_folded { "Show Panel" } else { "Hide Panel" }, can_press: true, is_on: .Some(!given.is_folded) })
+        right = panel.x0 - f.control_gap
+    }
+    let track = draw.marks.Rect {}
+    let choices: Vec<PaneChoice> = []
+    if !given.is_folded && !given.is_alone {
+        let (details, map) = (cx.shape("Details", c.tab_font, .None), cx.shape("Map", c.tab_font, .None))
+        let (first, second) = (details.width + c.tab_pad_x * 2.0, map.width + c.tab_pad_x * 2.0)
+        track = draw.marks.Rect.of(right - (first + second + c.tab_gap + c.tab_track_pad * 2.0), top, right, top + side)
+        let left = draw.marks.Rect.from_size(track.x0 + c.tab_track_pad, track.y0 + c.tab_track_pad, first, side - c.tab_track_pad * 2.0)
+        let beside = draw.marks.Rect.from_size(left.x1 + c.tab_gap, left.y0, second, left.height())
+        let is_held = given.map_note is .Some(_)
+        // Without a map the pane shows the details, whatever was chosen last.
+        let shows_map = given.shows_map && !is_held
+        plan.spots.push(Spot { act: .ShowDetails, rect: left, role: .Tab, name: "Details", value: if shows_map { .None } else { .Some("selected") }, can_press: true, is_on: .Some(!shows_map) })
+        plan.spots.push(Spot { act: .ShowMap, rect: beside, role: .Tab, name: "Map", value: if is_held { given.map_note.clone() } else if shows_map { .Some("selected") } else { .None }, can_press: !is_held, is_on: .Some(shows_map) })
+        if given.map_note is .Some(why) { if !why.is_empty() { plan.hints.push((beside, why.clone())) } }
+        choices.push(PaneChoice { act: .ShowDetails, rect: left, label: details, is_chosen: !shows_map, is_held: false })
+        choices.push(PaneChoice { act: .ShowMap, rect: beside, label: map, is_chosen: shows_map, is_held })
+        right = track.x0 - f.control_gap
+    }
+    if given.won is .Some(won) {
+        let label = WON[won.side].clone()
+        let dot = c.battle_dot_size
+        let wide = c.tab_pad_x * 2.0 + dot + dot + cx.shape(label, .Ui, .None).width
+        let rect = draw.marks.Rect.of(right - wide, top, right, top + side)
+        plan.framed(draw.marks.Key.of("battle result band"), rect, cx.ink(c.button_band), cx.radius(c.round_radius), c.control_stroke, cx.ink(c.control_line))
+        let x = rect.x0 + c.tab_pad_x
+        let inks = side_inks(cx)
+        plan.box(draw.marks.Key.of("battle result dot"), draw.marks.Rect.of(x, rect.y0 + half(side - dot), x + dot, rect.y0 + half(side + dot)), inks[won.side], half(dot))
+        let _ = plan.words(battle_key(.Result), label, .Ui, .TextPrimary, x + dot + dot, rect.y0, side, .None, cx)
+        let when: Option<str> = if won.hour is .Some(hour) { .Some(value.date.format_date_time(hour)) } else { .None }
+        plan.hints.push((rect, if when is .Some(date) { "$label · $date" } else { label.clone() }))
+        plan.say(.Result, .Label, label, when, rect, false)
+        right = rect.x0 - f.control_gap
+    }
+    let x = f.header_pad_left
+    draw_into_glyph(mut plan, draw.marks.Key.of("battle header icon"), draw.marks.Rect.of(x, half(height - f.icon_size), x + f.icon_size, half(height + f.icon_size)), if given.is_at_sea { .Anchor } else { .Swords }, .TextSecondary, cx)
+    x += f.icon_size + f.title_gap
+    let used = plan.put(battle_key(.Title), given.title, f.title_font, f.title_ink, x, 0.0, height, .Start, .Some((right - x).max(0.0)), cx)
+    plan.say(.Title, .Label, given.title, if given.summary.is_empty() { .None } else { .Some(given.summary.clone()) }, draw.marks.Rect.of(0.0, 0.0, right, height), false)
+    let after = x + used + f.title_gap
+    if !given.summary.is_empty() && after < right { let _ = plan.put(draw.marks.Key.of("battle header summary"), given.summary, f.summary_font, f.summary_ink, after, 0.0, height, .Start, .Some(right - after), cx) }
+    BattleHead { plan, buttons, track, choices }
+}
+/// The icon in the size that buttons have.
+priv fn draw_into_glyph(mut plan: Plan, key: draw.marks.Key, rect: draw.marks.Rect, icon: draw.icons.Icon, ink: draw.style.ColourRole, cx: widget.core.Cx) {
+    let reach = half(draw.controls.icon_button_size(cx.styles.chrome, .Regular).glyph)
+    let (x, y) = (draw.marks.midpoint(rect.x0, rect.x1), draw.marks.midpoint(rect.y0, rect.y1))
+    plan.icon(key.child("glyph"), draw.marks.Rect.of(x - reach, y - reach, x + reach, y + reach), icon, ink)
+}
+fn BattleHead.draw(head: BattleHead, mut out: draw.marks.Out, seen: draw.marks.Rect, pointed: Pointed, cx: widget.core.Cx) needs { draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    for own in head.buttons { draw_icon_button(mut out, own.key, own.rect, own.icon, draw.controls.Live { pressed: own.is_on, ..pointed.live(own.act) }, cx) }
+    if !head.choices.is_empty() { draw.controls.track(mut out, paint_of(cx), draw.marks.Key.of("battle side track"), head.track) }
+    for own in head.choices { draw_segment(mut out, battle_key(own.act), own.rect, own.label, own.is_chosen, draw.controls.Live { held: own.is_held, ..pointed.live(own.act) }, cx) }
+    head.plan.draw(mut out, 0.0, seen, pointed, cx)
+}
+/// A tip of one line below something in the header, or left of it where the game's window would lie over the tip.
+fn draw_battle_tip(mut out: draw.marks.Out, words: str, about: draw.marks.Rect, width: f32, game: draw.marks.Rect, cx: widget.core.Cx) needs { draw.text.Measure } {
+    let c = cx.styles.chrome
+    let line = cx.shape(words, c.tooltip_font, .Some(c.tooltip_max_width))
+    let (w, h) = (line.width + c.tooltip_pad_x * 2.0, line.ascent + line.descent + c.tooltip_pad_y * 2.0)
+    let rect = draw.marks.Rect.from_size((about.x0 + half(about.width() - w)).clamp(0.0, (width - w).max(0.0)), about.y1 + c.tooltip_offset, w, h)
+    if rect.intersects(game) { rect = draw.marks.Rect.from_size((about.x0 - c.tooltip_offset - w).max(0.0), about.y0 + half(about.height() - h), w, h) }
+    let key = draw.marks.Key.of("battle tip")
+    draw_plate(mut out, key.child("plate"), rect, .Hover, cx.radius(c.tooltip_radius), false, cx)
+    out.text(key, draw.marks.Point { x: rect.x0 + c.tooltip_pad_x, y: rect.y0 + c.tooltip_pad_y + line.ascent }, line, cx.ink(c.overlay_ink))
+}
+
+// Below the header.
+
+/// What stands where the game's window has no picture: dots while it is on its way, or why there is none. `phase`: of the dots.
+fn draw_game_note(mut out: draw.marks.Out, game: draw.marks.Rect, note: BattleNote, phase: f32, cx: widget.core.Cx) needs { draw.text.Measure, sys.maths.C } {
+    let words: str = match note { .Busy => "", .MapLoading => "Campaign Map Loading", .Said(why) => why.clone() }
+    let width = game.width() - cx.styles.frame.header_pad_left * 2.0
+    if note is .Said(_) {
+        // The reason is said whole, over as many lines as it takes.
+        let height = cx.letters(.Body).line_height
+        let lines = cx.wrap_clamped(words, .Body, width, (game.height() / height).to_u64())
+        let top = (game.centre().y - half(height * lines.len().to_f32())).round()
+        for at in 0..lines.len() { put_line(mut out, draw.marks.Key.of(("battle game note", at)), game.x0 + half(game.width() - lines[at].width), top + height * at.to_f32(), height, lines[at], .TextSecondary, cx) }
+        return
+    }
+    let said = cx.shape(words, .Body, .Some(width))
+    let line = said.ascent + said.descent
+    let lower: f32 = 0.0
+    if note is .Busy | .MapLoading {
+        draw_dots(mut out, draw.marks.Key.of("battle game busy"), game.with_y(game.y0, game.y1 - (if said.width > 0.0 { line * 2.0 } else { 0.0 })), phase, cx)
+        lower = half(line)
+    }
+    if !words.is_empty() { put_line(mut out, draw.marks.Key.of("battle game note"), game.x0 + half(game.width() - said.width), game.y0 + lower, game.height(), said, .TextSecondary, cx) }
+}
+
+/// Where the line of time lies: `track` is what is dragged on, `scrub` where it can be hit, `play` the button.
+@derive(Copy, Eq)
+struct TransportPlaces { play: draw.marks.Rect, track: draw.marks.Rect, scrub: draw.marks.Rect }
+/// The words on it. They are shaped when the hour is another one, the two days only once.
+struct TransportWords { date: draw.text.Line, first: draw.text.Line, last: draw.text.Line, unplayable: Vec<draw.text.Line> }
+fn TransportPlaces.of(rect: draw.marks.Rect, words: TransportWords, is_narrow: bool, cx: widget.core.Cx) -> TransportPlaces {
+    let f = cx.styles.frame
+    let c = cx.styles.chrome
+    let side = c.battle_play_width
+    let play = draw.marks.Rect.of(f.header_pad_left, rect.y0 + half(rect.height() - side), f.header_pad_left + side, rect.y0 + half(rect.height() + side))
+    let whole = draw.marks.Rect.of(play.x1 + c.battle_track_gap, rect.y0, rect.x1 - f.header_pad_left, rect.y1)
+    if !words.unplayable.is_empty() { return TransportPlaces { play, track: whole, scrub: draw.marks.Rect {} } }
+    let knob = half(draw.controls.slider_size(c, .Regular).thumb)
+    let track = if is_narrow { draw.marks.Rect.of(whole.x0 + knob, rect.y0 + rect.height() * c.battle_narrow_date_ratio, whole.x1 - knob, rect.y1) } else {
+        let left = whole.x0 + words.date.width.max(c.battle_date_width) + f.title_gap
+        draw.marks.Rect.of(left + words.first.width + f.title_gap + knob, rect.y0, whole.x1 - words.last.width - f.title_gap - knob, rect.y1)
+    }
+    TransportPlaces { play, track, scrub: draw.marks.Rect.of(track.x0 - knob, rect.y0, track.x1 + knob, rect.y1) }
+}
+/// The place in time under a point of the line, on a whole hour.
+fn TransportPlaces.hour_at(places: TransportPlaces, x: f32, span: game.model.battle_link.HourSpan) -> Option<f64> {
+    if places.track.width() <= 0.0 { return .None }
+    let share = ((x - places.track.x0) / places.track.width()).clamp(0.0, 1.0)
+    .Some((span.first.to_f64() + share.to_f64() * (span.last.to_f64() - span.first.to_f64())).round())
+}
+/// `time`: nothing while no hours are known; then `words.unplayable` says why.
+fn draw_transport(mut out: draw.marks.Out, rect: draw.marks.Rect, places: TransportPlaces, words: TransportWords, time: Option<BattleTime>, gaps: [game.model.battle_link.HourSpan], is_narrow: bool, pointed: Pointed, cx: widget.core.Cx) needs { sys.maths.C, sys.maths.C64 } {
+    let f = cx.styles.frame
+    let c = cx.styles.chrome
+    let rule = c.control_stroke
+    out.rect(draw.marks.Key.of("battle transport rule"), draw.marks.Rect.of(0.0, rect.y0, rect.x1, rect.y0 + rule), draw.marks.RectStyle.filled(cx.ink(.Hairline)))
+    let (is_playing, can_play) = if time is .Some(own) { (own.is_playing, own.can_play()) } else { (false, false) }
+    let key = battle_key(.Play)
+    draw.controls.button(mut out, paint_of(cx), key.child("face"), places.play, if can_play { .Primary } else { .Secondary }, draw.controls.Live { held: !can_play, ..pointed.live(.Play) })
+    draw_glyph(mut out, key, places.play, if is_playing { .Pause } else { .Play }, if can_play { c.primary_ink } else { .TextTertiary }, cx)
+    let left = places.play.x1 + c.battle_track_gap
+    let right = rect.x1 - f.header_pad_left
+    let .Some(own) = time else {
+        for line in words.unplayable { put_line(mut out, draw.marks.Key.of("battle unplayable"), left, rect.y0, rect.height(), line, .TextSecondary, cx) }
+        return
+    }
+    let track = places.track
+    if !is_narrow {
+        put_line(mut out, draw.marks.Key.of("battle date"), left, rect.y0, rect.height(), words.date, .TextPrimary, cx)
+        put_line(mut out, draw.marks.Key.of("battle first day"), left + words.date.width.max(c.battle_date_width) + f.title_gap, rect.y0, rect.height(), words.first, .TextTertiary, cx)
+        put_line(mut out, draw.marks.Key.of("battle last day"), right - words.last.width, rect.y0, rect.height(), words.last, .TextTertiary, cx)
+    }
+    let middle = half(track.y0 + track.y1)
+    let from = own.span.first.to_f64()
+    let length = (own.span.last.to_f64() - from).max(1.0)
+    for at in 0..gaps.len() {
+        let (first, last) = hour_edges(gaps[at].first, gaps[at].last)
+        let x0 = track.x0 + ((first - from) / length).clamp(0.0, 1.0).to_f32() * track.width()
+        let x1 = track.x0 + ((last - from) / length).clamp(0.0, 1.0).to_f32() * track.width()
+        out.rect(draw.marks.Key.of(("battle gap", at)), draw.marks.Rect.of(x0, middle - c.battle_gap_band_half, x1.max(x0 + rule), middle + c.battle_gap_band_half), draw.marks.RectStyle.filled(cx.ink(.TextTertiary).with_alpha(c.disabled_opacity)))
+    }
+    let share: f32 = if can_play { ((own.position - from) / length).clamp(0.0, 1.0).to_f32() } else { 1.0 }
+    let knob = track.x0 - places.scrub.x0
+    draw.controls.slider(mut out, paint_of(cx), draw.marks.Key.of("battle slider"), draw.marks.Rect.of(places.scrub.x0, middle - knob, places.scrub.x1, middle + knob), share, draw.controls.Live { held: !can_play, ..pointed.live(.Scrub) })
+    if is_narrow {
+        // The date goes along above the knob.
+        let least = places.play.x1 + f.title_gap
+        let x = (track.x0 + track.width() * share - half(words.date.width)).clamp(least, (right - words.date.width).max(least))
+        put_line(mut out, draw.marks.Key.of("battle date"), x, rect.y0, half(rect.height()), words.date, .TextPrimary, cx)
+    }
+}
+
+// A sinking without a battle.
+
+/// What the recording says of a ship that was sunk, when no battle is known of it. `why`: it is there when it can be tried again. `names`: what the countries of the victim and
+/// of the killer are called. The lines begin at `top`, and it answers where they end.
+fn put_sinking(mut plan: Plan, summary: Option<view game.model.naval_battle.SinkingSummary>, why: Option<str>, names: (Option<str>, Option<str>), body: draw.marks.Rect, cx: widget.core.Cx) -> f32 needs { draw.text.Measure } {
+    let c = cx.styles.chrome
+    let (gap, high) = (cx.space(.Xs), c.battle_detail_row_height)
+    let x0 = body.x0 + c.battle_pane_pad_x
+    let wide = (body.width() - c.battle_pane_pad_x * 2.0).max(0.0)
+    let y = body.y0 + c.battle_pane_pad_top
+    let missing = "Battle not available"
+    let _ = plan.words(draw.marks.Key.of("sinking unlinked title"), missing, .BodyStrong, .TextPrimary, x0, y, high, .Some(wide), cx)
+    let banner: f32 = high
+    if why is .Some(reason) {
+        let _ = plan.words(draw.marks.Key.of("sinking unlinked reason"), reason, .Body, .TextSecondary, x0, y + high, high, .Some(wide), cx)
+        let button = draw.marks.Rect.from_size(x0, y + high + high + gap, c.battle_retry_width, c.battle_retry_height)
+        plan.framed(draw.marks.Key.of("naval details retry fill"), button, cx.ink(.FillControlHover), half(c.battle_pane_pad_x), c.control_stroke, cx.ink(.HairlineStrong))
+        plan.words_amid(draw.marks.Key.of("naval details retry"), "Try Again", .BodyStrong, .TextPrimary, button, cx)
+        plan.say(.Retry, .Button, "Try Again", .None, button, true)
+        banner = high + high + c.battle_retry_height + gap
+    }
+    plan.say(.Body, .Status, missing, why, draw.marks.Rect.from_size(x0, y, wide, banner), false)
+    y += banner + c.battle_section_gap
+    if summary is .Some(own) {
+        let _ = plan.words(draw.marks.Key.of("sinking facts head"), "Sinking", .BodyStrong, .TextPrimary, x0, y, high, .None, cx)
+        y += high + gap
+        let victim: Option<str> = if own.victim_slot is .Some(slot) { .Some(names.0.clone() ?? "Slot $slot") } else { .None }
+        let killer: Option<str> = if own.killer_slot is .Some(slot) { .Some(names.1.clone() ?? "Slot $slot") } else { .None }
+        let lines: [(str, Option<str>); 7] = [("Ship", own.ship.clone()), ("Class", own.class_name.clone()), ("Date", .Some(value.date.format_date_time(own.sink_hour))), ("Sea Zone", own.sea_zone.clone()), ("Cause", own.cause.clone()), ("Victim", victim), ("Killer", killer)]
+        for at in 0..lines.len() {
+            let label = plan.words(draw.marks.Key.of(("sinking fact lbl", at)), lines[at].0, .Label, .TextSecondary, x0, y, high, .None, cx)
+            let words = lines[at].1.clone() ?? value.missing.BLANK
+            if !words.is_empty() {
+                let room = (wide - label - c.tooltip_value_gap).max(0.0)
+                let used = cx.width(words, .Body).min(room)
+                let _ = plan.words(draw.marks.Key.of(("sinking fact val", at)), words, .Body, .TextPrimary, x0 + wide - used, y, high, .Some(room), cx)
+            }
+            plan.say(.Body, .ListItem, lines[at].0, .Some(words), draw.marks.Rect.from_size(x0, y, wide, high), false)
+            y += high
+        }
+    }
+    y + c.battle_pane_pad_bottom
+}

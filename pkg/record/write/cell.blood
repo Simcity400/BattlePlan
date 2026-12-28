@@ -1,0 +1,47 @@
+/// One cell as the recorder hands it over.
+namespace record.write
+
+@derive(Copy)
+pub enum Cell {
+    Number(i64)
+    Bytes([u8])
+    /// The game had no value. The reason is a word of the run, or `record.file.NO_REASON`.
+    Missing(u32)
+    /// The recorder does not know.
+    Unrecorded
+    /// The row is not there.
+    Absent
+}
+
+@inline
+pub fn Cell.state(cell: Cell) -> record.file.State {
+    match cell {
+        .Number(_) | .Bytes(_) => .Value
+        .Missing(_) => .Missing
+        .Unrecorded => .Unrecorded
+        .Absent => .Absent
+    }
+}
+
+/// The cell of a row that a plane holds.
+@inline
+pub fn Cell.in_plane(plane: record.file.Plane, row: u64) -> Cell from { plane } {
+    match plane.state(row) {
+        .Value => if plane.kind == .Bytes { .Bytes(plane.bytes(row)) } else { .Number(plane.numbers[row]) }
+        .Missing => .Missing(plane.numbers[row].to_u32())
+        .Unrecorded => .Unrecorded
+        .Absent => .Absent
+    }
+}
+
+/// Whether two cells of one column say the same.
+@inline
+pub fn Cell.same(cell: Cell, other: Cell) -> bool {
+    match cell {
+        .Number(number) => other is .Number(held) && held == number
+        .Bytes(bytes) => other is .Bytes(held) && held == bytes
+        .Missing(reason) => other is .Missing(held) && held == reason
+        .Unrecorded => other is .Unrecorded
+        .Absent => other is .Absent
+    }
+}

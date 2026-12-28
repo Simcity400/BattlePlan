@@ -1,165 +1,84 @@
 """Tests for tools/check-ui-copy.py: python tools/check_ui_copy_test.py"""
 
 import importlib.util
-import os
+import json
+from pathlib import Path
 import tempfile
 import unittest
-from pathlib import Path
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SPEC = importlib.util.spec_from_file_location("check_ui_copy", os.path.join(ROOT, "tools", "check-ui-copy.py"))
+SPEC = importlib.util.spec_from_file_location("check_ui_copy", Path(__file__).with_name("check-ui-copy.py"))
 uc = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(uc)
 
-FIXTURE = """fn notices(m: &mut Menu, why: &str, path: &Path, names: &[String]) {
-    m.wrapped(&format!("Couldn’t save your settings: {why}"), TypeRole::Body, ink);
-    m.label(&format!("{:?}", scope), TypeRole::Body, ink, false);
-    ui.colored_label(warn, format!("{} couldn’t be read: {}", name, error));
-    lines.push(LibLine::Note(format!("Saved to {}", path.display())));
-    hud.show_pill(names.join(", "), false, now);
-    m.note("TODO wording");
-    let shown = Status::failed(SETTINGS_NOT_SAVED).reason(why).details(&format!("{why} at {}", path.display()));
-    m.text(&format!("{title} · {}", lines.len()), TypeRole::Label, ink);
-    m.wrapped(&crate::chrome::shown_names(names, 3).join(", "), TypeRole::Body, ink);
-    m.wrapped(why, TypeRole::Label, c.negative_ink);
+LABELS = """fn notices(mut m: Menu, why: str, d: Digest) {
+    m.wrapped("Couldn\\u{2019}t save your settings: $why", .Body)
+    m.label("${row.names.len()} couldn\\u{2019}t be read: ${own.error}", .Body)
+    m.note("Saved to ${job.path}")
+    m.note("Gaps: ${std.text.join(gaps, ", ")}")
+    m.note("TODO wording")
+    m.status(KEY, ui.controls.Status { tone: .Error, title: own.why.clone(), reason: .Some(why) }, false)
+    m.text(why, .Label)
+    let shown = Status { title: NOT_SAVED, reason: .Some(why), details: "$why at $path" }
+    m.text("$title \\u{00b7} ${lines.len()}", .Label)
+    m.wrapped(std.text.join(shown_names(names, 3), ", "), .Body)
+    m.text(title_of(why), .Label)
+    d.text(why)
 }
-#[cfg(test)]
-mod tests {
-    fn t(m: &mut Menu) { m.label(&format!("{why}"), TypeRole::Body, ink, false); }
-}
+test "a menu" { m.label("$why", .Body) }
+"""
+REASONS = """const ABSENT: str = "AirLossTotals holds no air losses for this country"
+const KEPT: str = "Air losses were not recorded for this country"
+const COLUMNS: [Column; 1] = [Column { key: "taken", meaning: "Own losses read from AirLossTotals" }]
+fn f() { assert ready, "The AirLossTotals are there" }
+fn g() -> str { "${name} waits for holder_slot" }
+fn h() { fail Refused { why: "AirLossTotals slots are not dense" } }
+fn i() { taken_column("taken", "Losses from AirLossTotals") }
+const OURS: str = "Open BattlePlan first"
 """
 
 
-class Refusals(unittest.TestCase):
-    def test_causes_debug_paths_lists_and_placeholders_at_label_sinks_are_refused_and_reasons_details_and_tests_are_not(self):
-        found = [(line, sink, problem) for line, sink, problem in uc.refusals(FIXTURE)]
-        self.assertEqual(found, [
-            (2, "wrapped", "the cause 'why'"),
-            (3, "label", "Debug formatting"),
-            (4, "colored_label", "the cause 'error'"),
-            (5, "Note", "a path"),
-            (6, "show_pill", "an unbounded joined list"),
-            (7, "note", "the placeholder 'TODO wording'"),
-            (11, "wrapped", "the cause 'why'"),
-        ])
+class Copy(unittest.TestCase):
+    def root(self, **files):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        for name, text in {"workspace__blood": "", **files}.items():
+            path = root / name.replace("__", "." if name == "workspace__blood" else "/")
+            path = path if path.suffix else path.with_suffix(".blood")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        return root
 
-    def test_a_refusal_names_file_line_and_sink(self):
-        with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
-            source = root / "crates" / "app-ui" / "src" / "notices.rs"
-            source.parent.mkdir(parents=True)
-            source.write_text(FIXTURE, encoding="utf-8")
-            lines = uc.scan(root)
+    def test_causes_paths_lists_and_placeholders_at_labels_are_refused_and_reasons_details_and_tests_are_not(self):
+        self.assertEqual(uc.refusals(LABELS), [(2, "wrapped", "the cause 'why'"), (3, "label", "the cause 'error'"), (4, "note", "the path 'path'"), (5, "note", "an unbounded joined list"),
+                                               (6, "note", "the placeholder 'TODO wording'"), (7, "Status", "the cause 'why'"), (8, "text", "the cause 'why'")])
+        lines = uc.scan(self.root(pkg__app__menus__notices=LABELS, pkg__facts__notices=LABELS))
         self.assertEqual(len(lines), 7)
-        self.assertTrue(lines[0].startswith("crates/app-ui/src/notices.rs:2: wrapped is handed the cause 'why'"), lines[0])
+        self.assertTrue(lines[0].startswith("pkg/app/menus/notices.blood:2: wrapped is handed the cause 'why'"), lines[0])
 
+    def test_a_reason_that_names_an_identifier_is_refused_and_documentation_is_not(self):
+        lines = uc.reason_scan(self.root(pkg__facts__air__losses=REASONS, pkg__facts__all__air=REASONS, pkg__app__start=REASONS))
+        self.assertEqual([line.split(";")[0] for line in lines], ["pkg/facts/air/losses.blood:1: a reason names 'AirLossTotals'", "pkg/facts/air/losses.blood:5: a reason names 'holder_slot'"])
 
-REASONS = """pub const ABSENT: &str = "AirLossTotals holds no air losses for this country at this hour";
-pub const KEPT: &str = "Air losses were not recorded for this country at this hour";
-pub const COLUMN: ColumnSpec = ColumnSpec::new("taken", CellKind::Value, "Own losses read from AirLossTotals");
-pub static LOSSES: Descriptor = Descriptor { name: "air.losses", missing: "The hour is refused while TagHolders is not complete" };
-fn read(table: &In<'_>) -> Value {
-    let trait_type = reason("The trait's definition gives no trait_type");
-    let ok = reason(&format!("Air losses for {country} were not recorded"));
-    debug_assert!(table.complete(), "TagHolders must be complete here");
-    Value::NotRecorded(reason(&format!("{name} has no row in CountryLinks")))
-}
-#[cfg(test)]
-mod tests {
-    const PINNED: &str = "ArmyTotals holds no row for this slot at this hour";
-}
-"""
+    def test_the_recordings_own_words_are_refused_unless_they_are_listed(self):
+        said = 'const A: str = "Nobody recorded this stretch"\nconst B: str = "Only partly read"\nconst C: str = "No strategic bombing"\n'
+        root = self.root(pkg__views__air__air=said)
+        self.assertEqual([line.split(",")[0] for line in uc.vocabulary_scan(root)], ["pkg/views/air/air.blood:1: user text says 'stretch'", "pkg/views/air/air.blood:2: user text says 'only partly read'"])
+        (root / "tools").mkdir()
+        (root / uc.ALLOW).write_text("pkg/views/air/air.blood stretch\npkg/views/air/air.blood read\npkg/views/gone.blood dataset\n", encoding="utf-8")
+        self.assertEqual(uc.vocabulary_scan(root), ["tools/ui-copy.allow: stale entry pkg/views/gone.blood dataset matches no sentence"])
 
-
-class Reasons(unittest.TestCase):
-    def test_a_sentence_naming_an_identifier_is_refused_and_documentation_panics_placeholders_and_tests_are_not(self):
-        found = [(line, word) for line, word, _ in uc.reason_refusals(REASONS)]
-        self.assertEqual(found, [(1, "AirLossTotals"), (6, "trait_type"), (9, "CountryLinks")])
-
-    def test_a_reason_crate_is_scanned_by_name(self):
-        with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
-            source = root / "crates" / "native-air" / "src" / "losses.rs"
-            source.parent.mkdir(parents=True)
-            source.write_text(REASONS, encoding="utf-8")
-            lines = uc.reason_scan(root)
-        self.assertEqual(len(lines), 3)
-        self.assertTrue(lines[0].startswith("crates/native-air/src/losses.rs:1: a reason names 'AirLossTotals'"), lines[0])
-
-
-VOCABULARY = """pub const READ_IN_PART: &str = "Read In Part";
-pub const SINCE: &str = "Since The Stretch Began";
-pub const BETWEEN: &str = "Between reads";
-pub const PART: &str = "Part Not Recorded";
-pub const REASON: &str = "Air losses were read only in part at this hour";
-pub const OLD: &str = "Scores were only partly read";
-pub const NOW: &str = "Air losses were only partly recorded at this hour";
-pub static D: Descriptor = Descriptor { name: "air.losses", missing: "The dataset holds no row while the stretch is open" };
-#[cfg(test)]
-mod tests {
-    const SAID: &str = "Read In Part 4 Times";
-}
-"""
-
-WIDGET = """fn tip(m: &Model, anchor: Rect) -> Tooltip {
-    let why = "Bombing in hours the recording missed is not counted";
-    Tooltip::new("Damage", None, Vec::new(), anchor).note(Some(why.to_owned()))
-}
-fn foot(b: &mut Builder) {
-    b.empty_because("No Bombing", "Nothing was read");
-    let key = "Part Not Recorded";
-    let fine = "No Bombing Damage";
-    panic!("the table was not recorded");
-}
-#[cfg(test)]
-mod tests {
-    const SAID: &str = "Counted Since 14 Aug 1939";
-}
-"""
-
-
-class Vocabulary(unittest.TestCase):
-    def test_the_recording_s_own_words_are_refused_in_user_text_and_its_documentation_and_tests_are_not(self):
-        found = [(line, word) for line, word, _ in uc.vocabulary_refusals(VOCABULARY)]
-        self.assertEqual(found, [(1, "read in part"), (2, "stretch"), (3, "between reads"), (5, "read only in part"), (6, "only partly read")], "the app's own words, partly recorded, pass")
-
-    def test_a_listed_sentence_passes_and_a_listed_sentence_that_is_gone_is_stale(self):
-        with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
-            source = root / "crates" / "widget-data" / "src" / "missing.rs"
-            source.parent.mkdir(parents=True)
-            source.write_text(VOCABULARY, encoding="utf-8")
-            (root / "tools").mkdir()
-            (root / uc.ALLOW).write_text("# a comment\ncrates/widget-data/src/missing.rs stretch\ncrates/widget-data/src/gone.rs dataset\n", encoding="utf-8")
-            lines = uc.vocabulary_scan(root)
-        self.assertEqual(len(lines), 5, lines)
-        self.assertTrue(lines[0].startswith("crates/widget-data/src/missing.rs:1: user text says 'read in part'"), lines[0])
-        self.assertTrue(lines[1].startswith("crates/widget-data/src/missing.rs:3: user text says 'between reads'"), lines[1])
-        self.assertTrue(lines[2].startswith("crates/widget-data/src/missing.rs:5: user text says 'read only in part'"), lines[2])
-        self.assertTrue(lines[3].startswith("crates/widget-data/src/missing.rs:6: user text says 'only partly read'"), lines[3])
-        self.assertEqual(lines[4], "tools/ui-copy.allow: stale entry crates/widget-data/src/gone.rs dataset matches no sentence")
-
-class Disclaimers(unittest.TestCase):
-    def test_a_mechanism_or_label_that_says_what_is_missing_is_refused_and_other_disclaimer_strings_are_counted(self):
-        banned, counted = uc.disclaimers(WIDGET)
-        self.assertEqual(banned, [(3, "Tooltip::new(\"Damage\", None, Vec::new(), anchor).note("), (6, "empty_because"), (7, "Part Not Recorded")])
-        self.assertEqual(counted, 1, "the reason is counted, the panic and the test are not")
-
-    def test_a_bare_dash_as_a_missing_value_is_refused(self):
-        banned, _ = uc.disclaimers(r'const MISSING: &str = "\u{2014}";' + '\nconst SEP: &str = " \u2014 ";\nfn f() -> String { "\u2014".to_owned() }\nconst OK: &str = "A \u2014 B";\n')
-        self.assertEqual([line for line, _ in banned], [1, 3], "a dash on its own is refused; a dash between words is a separator")
-
-    def test_a_widget_file_may_hold_no_more_disclaimer_strings_than_its_allowance(self):
-        with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
-            source = root / "crates" / "widget-bars" / "src" / "facts.rs"
-            source.parent.mkdir(parents=True)
-            source.write_text('const A: &str = "This figure was not recorded";\nconst B: &str = "Read only in part at this hour";\n', encoding="utf-8")
-            over = uc.disclaimer_scan(root, {"crates/widget-bars/src/facts.rs": 1})
-            within = uc.disclaimer_scan(root, {"crates/widget-bars/src/facts.rs": 2})
-        self.assertEqual(len(over), 1)
-        self.assertTrue(over[0].startswith("crates/widget-bars/src/facts.rs: 2 string(s)"), over[0])
-        self.assertEqual(within, [])
+    def test_a_widget_never_says_what_is_missing(self):
+        text = 'const A: str = "Parts Not Recorded"\nconst B: str = "\u2014"\nconst C: str = "The month was not recorded"\nconst D: str = "At Least Two"\nconst E: str = "at least 3"\n'
+        self.assertEqual(uc.disclaimers(text), ([(1, "Parts Not Recorded"), (2, "a dash as a missing value")], 3))
+        root = self.root(pkg__widget__bars__bars='const C: str = "The month was not recorded"\n', pkg__facts__a='const C: str = "The month was not recorded"\n')
+        self.assertEqual(len(uc.disclaimer_scan(root, {})), 1)
+        self.assertEqual(uc.disclaimer_scan(root, {"pkg/widget/bars/bars.blood": 1}), [])
+        (root / "tools").mkdir()
+        self.assertEqual(uc.main(["--root", str(root)]), 1)
+        self.assertEqual(uc.main(["--root", str(root), "--write-baseline"]), 0)
+        self.assertEqual(json.loads((root / uc.BASELINE).read_text(encoding="utf-8")), {"pkg/widget/bars/bars.blood": 1})
+        self.assertEqual(uc.main(["--root", str(root)]), 0)
 
 
 if __name__ == "__main__":

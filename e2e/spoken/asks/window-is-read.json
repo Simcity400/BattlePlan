@@ -1,0 +1,13 @@
+{
+ "about": "A program that begins to read the window while the campaign plays gets its answer, and BattlePlan goes on and closes as always",
+ "from": ["acceptance.rs a_program_that_starts_reading_the_window_during_playback_does_not_end_battleplan"],
+ "recordings": {"campaign": "two-days"},
+ "only": "windows",
+ "steps": [
+  {"play": [2, {"app": {"Open": "$(campaign)"}}, {"until": {"label": "Play From Start", "frames": 600}}, {"app": {"Go": "Analytics"}}, {"app": {"Playback": "Toggle"}}, 4, {"say": "playing"}, "wait-input", 30, {"app": {"Leave": "Close"}}, 2], "window": true, "beside": "open", "so": []},
+  {"hears": "open", "line": "playing"},
+  {"read": "open", "so": ["it == 1"]},
+  {"nudge": "open"},
+  {"played": "open", "so": []}
+ ]
+}

@@ -1,0 +1,49 @@
+/// `politics.political-power` and `world.score`: figures of countries that stand in columns.
+namespace facts.world
+
+/// The country's political power, by the slot that holds its number.
+pub fn political_power_lines() -> facts.kit.ColumnLines {
+    facts.kit.ColumnLines { key: .Object, parts: [facts.kit.LinePart { units: facts.kit.COUNTRIES.field("political_power_raw"), missing: "Political power was not recorded" }] }
+}
+
+/// The game score of a country and its five parts, each with a column that tells why it is missing.
+pub fn score_lines() -> facts.kit.ColumnLines {
+    let texts: Vec<str> = [text.clone() for text in SCORE_REASONS]
+    let part = [
+        (TOTAL, TOTAL_REASON, "The total score was not recorded"), (ARMY, ARMY_REASON, "The army score was not recorded"), (NAVY, NAVY_REASON, "The navy score was not recorded")
+        (AIR, AIR_REASON, "The air score was not recorded"), (INDUSTRY, INDUSTRY_REASON, "The industry score was not recorded"), (LAND, LAND_REASON, "The land score was not recorded")
+    ]
+    facts.kit.ColumnLines { key: .Object, parts: [facts.kit.LinePart { units, missing: missing.clone(), reasons: .Some((why, texts.clone())) } for (units, why, missing) in part] }
+}
+const TOTAL: facts.kit.Field = facts.kit.COUNTRY_GAME_SCORES.field("total")
+const TOTAL_REASON: facts.kit.Field = facts.kit.COUNTRY_GAME_SCORES.field("total_reason")
+const ARMY: facts.kit.Field = facts.kit.COUNTRY_GAME_SCORES.field("army")
+const ARMY_REASON: facts.kit.Field = facts.kit.COUNTRY_GAME_SCORES.field("army_reason")
+const NAVY: facts.kit.Field = facts.kit.COUNTRY_GAME_SCORES.field("navy")
+const NAVY_REASON: facts.kit.Field = facts.kit.COUNTRY_GAME_SCORES.field("navy_reason")
+const AIR: facts.kit.Field = facts.kit.COUNTRY_GAME_SCORES.field("air")
+const AIR_REASON: facts.kit.Field = facts.kit.COUNTRY_GAME_SCORES.field("air_reason")
+const INDUSTRY: facts.kit.Field = facts.kit.COUNTRY_GAME_SCORES.field("industry")
+const INDUSTRY_REASON: facts.kit.Field = facts.kit.COUNTRY_GAME_SCORES.field("industry_reason")
+const LAND: facts.kit.Field = facts.kit.COUNTRY_GAME_SCORES.field("land")
+const LAND_REASON: facts.kit.Field = facts.kit.COUNTRY_GAME_SCORES.field("land_reason")
+/// By the number that the recorder writes.
+const SCORE_REASONS: [str; 17] = [
+    ""
+    "CountryGameScoreInputs was not complete"
+    "CountryGameScoreInputs held no row for this country"
+    "the game's count was not read (the country's CountryGameScoreInputs row names why)"
+    "the score multiplier was not read (GameScoreMultipliers names why)"
+    "the strategic-air entry was not read (the country's CountryGameScoreInputs row names why)"
+    "an air base's access was not read (the country's CountryGameScoreInputs row names why)"
+    "no link resolves the country, so its air bases' registrations cannot be joined"
+    "AirBaseRegistrations was not complete"
+    "an accessible air base holds no registration for the country"
+    "AirWingGameScoreStats was not complete"
+    "a registered air wing has no AirWingGameScoreStats row"
+    "an air wing's plane count was not read (its AirWingGameScoreStats row names why)"
+    "an air wing's mission stat was not read (its AirWingGameScoreStats row names why)"
+    "the total needs army, navy, air and the total multiplier"
+    "CountryFactories was not complete"
+    "CountryFactories held no row for this country"
+]

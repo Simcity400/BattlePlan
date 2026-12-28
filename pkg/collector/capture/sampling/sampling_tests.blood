@@ -1,0 +1,20 @@
+/// The two rows that every hour has.
+namespace collector.capture.sampling
+
+priv fn clock_at(hour: i32) -> engine.world.GameStateClock<Vec<u8>> {
+    engine.world.GameStateClock { game_state: 1, hour, start: .Some(-5), play_time: 30, play_session_started_at: 77, seed: 9, campaign_id: b"abc".to_vec(), speed: 4, tick_busy: 1 }
+}
+
+test "the clock is told whole in every hour, with the samples of the outputs" {
+    provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let counters = engine.army.SaveAllocationCounters.read_counters(1)
+        assert tell_clock(clock_at(8), counters, .Some(6), .None) is .Whole(rows) && rows.len() == 1 && rows[0].hour == 8 && rows[0].play_session_started_at == 77 && rows[0].speed == 4 && rows[0].unit == counters.unit
+            && rows[0].production_sample == .Value(.Some(6)) && rows[0].construction_sample == .Value(.None)
+    }
+    assert tell_campaign(clock_at(8)) is .Whole(rows) && rows.len() == 1 && rows[0].id == b"abc" && rows[0].start == .Value(.Some(-5))
+}
+
+test "the hook where a decision against somebody is taken needs neither the feed nor politics" {
+    let hook: collector.timing.Hook = .TargetedSelection
+    assert hook.family() == .TargetedDecisions && collector.observe.events.feed.HEARS.any({ family => family == .TargetedDecisions })
+}

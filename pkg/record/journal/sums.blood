@@ -1,0 +1,91 @@
+/// The checksum of any stretch of a file. The file is read once and each question costs two pages at most, however long its stretch is: behind
+/// damage a hundred thousand places can look like a record of many megabytes.
+namespace record.journal
+
+/// The sum so far is noted at the beginning of each page.
+priv const PAGE: u64 = 4_096
+priv const POLYNOMIAL: u32 = 0xedb8_8320
+
+/// What bytes and their own checksum behind them sum up to, and nothing else does.
+const WITH_ITS_SUM: u32 = 0x2144_df1c
+
+struct Sums {
+    /// Where the first page begins. Nothing before it can be asked for.
+    start: u64
+    /// The sum of everything from `start` to the beginning of each page, as far as anybody asked.
+    pages: Vec<u32>
+    /// By how much a sum changes when 2^n bits follow, for each n.
+    powers: Vec<u32>
+    piece: std.bytes.Bytes
+    /// The pages where the last stretch began and ended. Places that follow each other mostly lie in the same ones.
+    first: Page
+    last: Page
+}
+
+priv struct Page { number: Option<u64>, bytes: std.bytes.Bytes }
+
+fn Sums.new(start: u64) -> Sums {
+    let powers: Vec<u32> = [0x4000_0000]
+    while powers.len() < 32 {
+        let half = powers[powers.len() - 1]
+        powers.push(times(half, half))
+    }
+    let empty = std.hash.crc32([])
+    Sums {
+        start, pages: [empty], powers, piece: std.bytes.Bytes.new(), first: Page { number: .None, bytes: std.bytes.Bytes.new() }
+        last: Page { number: .None, bytes: std.bytes.Bytes.new() }
+    }
+}
+
+/// The sum of the bytes from `from` to `to`, or nothing when the file ends before that.
+fn Sums.of(mut sums: Sums, file: std.os.Fd, from: u64, to: u64) -> Option<u32> needs { std.sys.Fs } fails { Failed } {
+    if from < sums.start || to < from || !sums.reach(file, to)? { return .None }
+    let .Some(before) = sum_to(sums.pages, sums.start, file, from, mut sums.first)? else { return .None }
+    let .Some(all) = sum_to(sums.pages, sums.start, file, to, mut sums.last)? else { return .None }
+    // The sum of two stretches is that of the first, moved on by the length of the second, against that of the second.
+    let (moved, place, left) = (before, 3u64, to - from)
+    while left != 0 {
+        if left & 1 != 0 { moved = times(sums.powers[place % 32], moved) }
+        left >>= 1
+        place += 1
+    }
+    .Some(all ^ moved)
+}
+
+/// Notes the sums up to the page where `to` lies.
+priv fn Sums.reach(mut sums: Sums, file: std.os.Fd, to: u64) -> bool needs { std.sys.Fs } fails { Failed } {
+    while sums.pages.len() <= (to - sums.start) / PAGE {
+        sums.piece.clear()
+        read_into(file, sums.start + (sums.pages.len() - 1) * PAGE, PIECE, mut sums.piece)?
+        let whole = sums.piece.len() / PAGE
+        if whole == 0 { return false }
+        for page in 0..whole {
+            let sum = std.hash.crc32_from(sums.pages[sums.pages.len() - 1], sums.piece.view_of()[page * PAGE..(page + 1) * PAGE])
+            sums.pages.push(sum)
+        }
+    }
+    true
+}
+
+priv fn sum_to(pages: [u32], start: u64, file: std.os.Fd, at: u64, mut page: Page) -> Option<u32> needs { std.sys.Fs } fails { Failed } {
+    let (number, within) = ((at - start) / PAGE, (at - start) % PAGE)
+    if page.number != .Some(number) {
+        page.number = .None
+        page.bytes.clear()
+        read_into(file, start + number * PAGE, PAGE, mut page.bytes)?
+        page.number = .Some(number)
+    }
+    if page.bytes.len() < within { return .None }
+    .Some(std.hash.crc32_from(pages[number], page.bytes.view_of()[..within]))
+}
+
+/// Multiplies in the field of the checksum, whose highest bit stands for one.
+priv fn times(one: u32, other: u32) -> u32 {
+    let (product, left, moved) = (0u32, one, other)
+    while left != 0 {
+        if left & 0x8000_0000 != 0 { product ^= moved }
+        left <<= 1
+        moved = if moved & 1 != 0 { (moved >> 1) ^ POLYNOMIAL } else { moved >> 1 }
+    }
+    product
+}

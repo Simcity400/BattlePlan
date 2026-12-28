@@ -1,0 +1,236 @@
+/// How many ships every country has and how strong they are, in all and by class: once for the country that lists their task
+/// force and once for the one that commands it.
+namespace derived.naval
+
+/// The two ways to count a ship: for the country that lists its task force, and for the one that commands it.
+priv const SIDE_COUNT: u64 = 2
+
+priv const SHIP: u64 = derived.kit.columns(.Ships, "task_force strength class_id")
+priv const SHIP_FORCE: u64 = derived.kit.column(.Ships, "task_force")
+priv const SHIP_STRENGTH: u64 = derived.kit.column(.Ships, "strength")
+priv const SHIP_CLASS: u64 = derived.kit.column(.Ships, "class_id")
+priv const FORCE: u64 = derived.kit.columns(.TaskForces, "roster_owner logical_owner")
+priv const FORCE_ROSTER: u64 = derived.kit.column(.TaskForces, "roster_owner")
+priv const FORCE_OWNER: u64 = derived.kit.column(.TaskForces, "logical_owner")
+priv const COUNTER: u64 = derived.kit.columns(.ShipModels, "counter")
+
+/// The least that the game takes for a ship's full strength.
+priv const LEAST_MAXIMUM: i64 = 100
+
+/// A ship as it is counted. Nothing stands for a strength below zero, and for a full strength that isn't known.
+@derive(Copy, Eq)
+priv struct CountedShip { force: u64, slots: [Option<u32>; 2], strength: Option<i64>, maximum: Option<i64>, class: u32 }
+
+@derive(Copy)
+priv struct FleetSum { ships: i64, strength: game.number.Wide, broken: i64, maximum: game.number.Wide, missing: i64 }
+
+priv const NOTHING: game.number.Wide = game.number.Wide.from_i64(0)
+priv const NO_SHIPS: FleetSum = FleetSum { ships: 0, strength: NOTHING, broken: 0, maximum: NOTHING, missing: 0 }
+
+@derive(Copy)
+priv struct ClassSum { ships: i64, strength: game.number.Wide, broken: i64 }
+
+priv fn signed(sum: game.number.Wide, amount: i64, sign: i64) -> game.number.Wide {
+    let own = game.number.Wide.from_i64(amount)
+    if sign > 0 { sum.wrapping_add(own) } else { sum.wrapping_sub(own) }
+}
+
+pub struct Navy {
+    rebuild: bool
+    links: Map<u32, u32>
+    /// The slots of the countries that there are.
+    countries: Set<u32>
+    /// The numbers of the two countries of every task force.
+    forces: Map<u64, [u32; 2]>
+    /// The ships of every task force that has some.
+    fleets: Map<u64, Vec<u64>>
+    /// The full strength of every ship. Nothing without the table.
+    maxima: Option<Map<u64, Option<i64>>>
+    ships: Map<u64, CountedShip>
+    /// By slot and way to count, as `fleet_key` has them.
+    sums: Map<u64, FleetSum>
+    /// By the keys of the table's rows.
+    classes: Map<uint.U128, ClassSum>
+    unresolved: [i64; 2]
+}
+
+pub fn Navy.new() -> Navy { Navy { rebuild: false, links: Map.new(), countries: Set.new(), forces: Map.new(), fleets: Map.new(), maxima: .None, ships: Map.new(), sums: Map.new(), classes: Map.new(), unresolved: [0; 2] } }
+
+priv struct NavyEdits { slots: Vec<uint.U128>, classes: Vec<uint.U128> }
+
+priv fn fleet_key(slot: u32, side: u64) -> u64 { slot.to_u64() << 1 | side }
+priv fn class_key(slot: u32, side: u64, class: u32) -> uint.U128 { uint.U128.from_halves(slot.to_u64() >> 24, slot.to_u64() << 40 | side << 32 | class.to_u64()) }
+
+/// Counts a ship for both its countries, or with -1 takes it away.
+priv fn Navy.count(mut writer: Navy, ship: CountedShip, sign: i64, mut edits: NavyEdits) {
+    for side in 0u64..SIDE_COUNT {
+        let .Some(slot) = ship.slots[side] else {
+            writer.unresolved[side] += sign
+            continue
+        }
+        let sum = writer.sums.lookup(fleet_key(slot, side)) ?? NO_SHIPS
+        let class = class_key(slot, side, ship.class)
+        let own = writer.classes.lookup(class) ?? ClassSum { ships: 0, strength: NOTHING, broken: 0 }
+        sum.ships += sign
+        own.ships += sign
+        if ship.strength is .Some(strength) {
+            sum.strength = signed(sum.strength, strength, sign)
+            own.strength = signed(own.strength, strength, sign)
+        } else {
+            sum.broken += sign
+            own.broken += sign
+        }
+        if ship.maximum is .Some(maximum) { sum.maximum = signed(sum.maximum, maximum, sign) } else { sum.missing += sign }
+        if sum.ships == 0 { let _ = writer.sums.remove(fleet_key(slot, side)) } else { let _ = writer.sums.put(fleet_key(slot, side), sum) }
+        if own.ships == 0 { let _ = writer.classes.remove(class) } else { let _ = writer.classes.put(class, own) }
+        edits.slots.push(uint.U128.from_u64(slot.to_u64()))
+        edits.classes.push(class)
+    }
+}
+
+priv fn drop_ship(mut held: Vec<u64>, id: u64) { if held.find_index({ one => one == id }) is .Some(at) { let _ = held.try_remove(at) } }
+
+/// Puts a ship in the place of what it was, or with nothing takes it away.
+priv fn Navy.set(mut writer: Navy, id: u64, ship: Option<CountedShip>, mut edits: NavyEdits) {
+    let old = if ship is .Some(now) { writer.ships.replace(id, now) } else { writer.ships.remove(id) }
+    if old == ship { return }
+    if old is .Some(before) { writer.count(before, -1, mut edits) }
+    if ship is .Some(now) { writer.count(now, 1, mut edits) }
+    if old is .Some(before) && ship is .Some(now) && before.force == now.force { return }
+    if old is .Some(before) && writer.fleets.index_of_opt(before.force) is .Some(at) {
+        let is_empty = false
+        writer.fleets.with_value_mut(at, { mut held =>
+            drop_ship(mut held, id)
+            is_empty = held.is_empty()
+        })
+        if is_empty { let _ = writer.fleets.remove(before.force) }
+    }
+    if ship is .Some(now) { writer.fleets.push_entry(now.force, id) }
+}
+
+priv fn Navy.read_ship(writer: Navy, ships: record.columnar.table.Table, slot: u64) -> CountedShip fails { record.Invalid } {
+    let id = ships.key(slot).low_u64()
+    let force = derived.kit.needed(ships, .Ships, slot, SHIP_FORCE)?.to_u64()
+    let strength = derived.kit.needed(ships, .Ships, slot, SHIP_STRENGTH)?
+    let class = derived.kit.needed(ships, .Ships, slot, SHIP_CLASS)?.to_u32()
+    let slots: [Option<u32>; 2] = [.None; 2]
+    if writer.forces.lookup(force) is .Some(raw) { slots = [derived.kit.slot_in(writer.links, raw[0]), derived.kit.slot_in(writer.links, raw[1])] }
+    let maximum: Option<i64> = if writer.maxima is .Some(maxima) { maxima.lookup(id) ?? .None } else { .None }
+    CountedShip { force, slots, strength: if strength >= 0 { .Some(strength) } else { .None }, maximum, class }
+}
+
+priv fn read_force(forces: record.columnar.table.Table, slot: u64) -> [u32; 2] fails { record.Invalid } {
+    [derived.kit.needed(forces, .TaskForces, slot, FORCE_ROSTER)?.to_u32(), derived.kit.needed(forces, .TaskForces, slot, FORCE_OWNER)?.to_u32()]
+}
+
+/// The full strength of a ship, or nothing when its row has none.
+priv fn read_full_strength(hour: derived.kit.Hour, slot: u64) -> Option<i64> fails { record.Invalid } {
+    let row = hour.row<record.tables.domains.presentation.ShipModelRow>(hour.table(.ShipModels), slot, COUNTER)?
+    if row.counter is .Some(counter) { .Some(std.num.max(counter.maximum_strength, LEAST_MAXIMUM)) } else { .None }
+}
+
+priv fn Navy.read_all(mut writer: Navy, hour: derived.kit.Hour, mut edits: NavyEdits) fails { record.Invalid } {
+    writer = Navy { links: derived.kit.country_links(hour), countries: derived.kit.country_slots(hour), ..Navy.new() }
+    let forces = hour.table(.TaskForces)
+    for slot in derived.kit.slots_of(forces) { let _ = writer.forces.put(forces.key(slot).low_u64(), read_force(forces, slot)?) }
+    if hour.is_complete(.ShipModels) {
+        let maxima: Map<u64, Option<i64>> = Map.new()
+        let models = hour.table(.ShipModels)
+        for slot in derived.kit.slots_of(models) { let _ = maxima.put(models.key(slot).low_u64(), read_full_strength(hour, slot)?) }
+        writer.maxima = .Some(move maxima)
+    }
+    let ships = hour.table(.Ships)
+    for slot in derived.kit.slots_of(ships) { writer.set(ships.key(slot).low_u64(), .Some(writer.read_ship(ships, slot)?), mut edits) }
+}
+
+/// Counts the ships anew that the hour changed.
+priv fn Navy.apply(mut writer: Navy, hour: derived.kit.Hour, mut edits: NavyEdits) fails { record.Invalid } {
+    let moved: Vec<u64> = []
+    for gone in hour.changes(.TaskForces).deleted { if writer.forces.remove(gone.key.low_u64()).is_some() { moved.push(gone.key.low_u64()) } }
+    let forces = hour.table(.TaskForces)
+    for slot in hour.written_once(.TaskForces, FORCE) {
+        let id = forces.key(slot.to_u64()).low_u64()
+        let raw = read_force(forces, slot.to_u64())?
+        if writer.forces.replace(id, raw) != .Some(raw) { moved.push(id) }
+    }
+    let changed: Vec<u64> = []
+    for force in moved { if writer.fleets.get_view(force) is .Some(ships) { changed.append_copy(ships) } }
+    if writer.maxima.take() is .Some(held) {
+        let maxima = held
+        for gone in hour.changes(.ShipModels).deleted { if maxima.remove(gone.key.low_u64()).is_some() { changed.push(gone.key.low_u64()) } }
+        let models = hour.table(.ShipModels)
+        for slot in hour.written_once(.ShipModels, COUNTER) {
+            let id = models.key(slot.to_u64()).low_u64()
+            let maximum = read_full_strength(hour, slot.to_u64())?
+            if maxima.replace(id, maximum) != .Some(maximum) { changed.push(id) }
+        }
+        writer.maxima = .Some(move maxima)
+    }
+    for gone in hour.changes(.Ships).deleted { writer.set(gone.key.low_u64(), .None, mut edits) }
+    let ships = hour.table(.Ships)
+    for slot in hour.written_rows(.Ships, SHIP) { changed.push(ships.key(slot.to_u64()).low_u64()) }
+    changed.sort_unstable()
+    changed.dedup()
+    for id in changed {
+        let slot = ships.find(uint.U128.from_u64(id))
+        if slot != derived.kit.NONE { writer.set(id, .Some(writer.read_ship(ships, slot)?), mut edits) }
+    }
+}
+
+/// The row of a country: ships, their strength and their full strength, for each way to count.
+priv fn Navy.totals_row(writer: Navy, slot: u32) -> Option<Vec<record.columnar.table.Value>> from {} {
+    let cells: Vec<record.columnar.table.Value> = []
+    let has_ships = false
+    for side in 0u64..SIDE_COUNT {
+        let sum = writer.sums.lookup(fleet_key(slot, side)) ?? NO_SHIPS
+        if sum.ships != 0 { has_ships = true }
+        let knows = writer.unresolved[side] == 0
+        cells.push(if knows { .Number(sum.ships) } else { .Unrecorded })
+        cells.push(if knows && sum.broken == 0 { derived.kit.exact(sum.strength) } else { .Unrecorded })
+        cells.push(if knows && writer.maxima.is_some() && sum.missing == 0 { derived.kit.exact(sum.maximum) } else { .Unrecorded })
+    }
+    if has_ships || writer.countries.contains(slot) { .Some(cells) } else { .None }
+}
+
+priv fn Navy.class_row(writer: Navy, key: uint.U128) -> Option<Vec<record.columnar.table.Value>> from {} {
+    if writer.unresolved[key.low_u64() >> 32 & 0xff] != 0 { return .None }
+    let .Some(sum) = writer.classes.lookup(key) else { return .None }
+    .Some([.Number(sum.ships), if sum.broken == 0 { derived.kit.exact(sum.strength) } else { .Unrecorded }])
+}
+
+impl derived.kit.Writer for Navy {
+    fn plan(_writer: Navy) -> derived.kit.Plan {
+        derived.kit.Plan {
+            name: "Navy"
+            tables: [.State(.NavyTotals), .State(.NavyClasses)]
+            reads: [
+                derived.kit.Read { table: .Ships, columns: SHIP, watch: .Changed, required: true }
+                derived.kit.Read { table: .TaskForces, columns: FORCE, watch: .Changed, required: true }
+                derived.kit.Read { table: .ShipModels, columns: COUNTER, watch: .Changed, required: false }
+                derived.kit.Read { table: .Countries, columns: 1, watch: .Changed, required: true }
+                derived.kit.Read { table: .CountryLinks, columns: 1, watch: .Changed, required: true }
+            ]
+        }
+    }
+    fn start(mut writer: Navy) { writer = Navy.new() }
+    fn hour(mut writer: Navy, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } {
+        let before = writer.unresolved
+        let is_whole = hour.fresh || writer.rebuild || derived.kit.countries_moved(hour) || hour.is_complete(.ShipModels) != writer.maxima.is_some()
+        let edits = NavyEdits { slots: [], classes: [] }
+        if is_whole { writer.read_all(hour, mut edits)? } else { writer.apply(hour, mut edits)? }
+        let all = is_whole || (before[0] == 0) != (writer.unresolved[0] == 0) || (before[1] == 0) != (writer.unresolved[1] == 0)
+        if all {
+            edits = NavyEdits { slots: [uint.U128.from_u64(key >> 1) for key in writer.sums.keys_view()], classes: writer.classes.keys() }
+            for slot in writer.countries.items_view() { edits.slots.push(uint.U128.from_u64(slot.to_u64())) }
+        }
+        let NavyEdits { slots, classes } = move edits
+        for key in out.asked(.NavyTotals, move slots, all) { out.tell(.NavyTotals, key, writer.totals_row(key.low_u64().to_u32())) }
+        for key in out.asked(.NavyClasses, move classes, all) { out.tell(.NavyClasses, key, writer.class_row(key)) }
+    }
+    fn save(_writer: Navy, mut _out: std.bytes.Bytes) {}
+    fn load(mut writer: Navy, bytes: [u8]) fails { record.Invalid } {
+        derived.kit.check_nothing_saved(bytes, "Navy's")?
+        writer.rebuild = true
+    }
+    fn prime(mut _writer: Navy, _hour: derived.kit.Hour) {}
+}

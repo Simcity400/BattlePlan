@@ -1,0 +1,638 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Simcity400 <64632025+Simcity400@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 17:17:07 +1100
+Subject: [PATCH 65/85] perf(query): one page a type lists its impls with their
+ traits; the temp plan of a huge op is linear
+
+---
+ compiler/cfg/reg_plan.blood                 | 66 ++++++++++++++-------
+ compiler/drive/test_run/graph.blood         | 13 +++-
+ compiler/query/close/c_symbol_tests.blood   |  1 +
+ compiler/query/close_finish_tests.blood     |  1 +
+ compiler/query/ingest.blood                 |  4 +-
+ compiler/query/reach/dirty.blood            | 18 +++++-
+ compiler/query/recorder.blood               | 29 ++++++++-
+ compiler/query/schema.blood                 |  3 +
+ compiler/query/stage/expand.blood           |  5 +-
+ compiler/query/stage/host_reach_tests.blood |  1 +
+ compiler/query/stage/types/closure.blood    | 49 ++++++++++++---
+ compiler/query/wave.blood                   |  2 +-
+ compiler/store_v2/disk/admit.blood          |  3 +-
+ compiler/store_v2/history.blood             |  3 +-
+ compiler/store_v2/model.blood               | 35 +++++++++++
+ compiler/store_v2/source.blood              |  4 +-
+ compiler/store_v2/validate.blood            | 35 +++++++++--
+ 17 files changed, 225 insertions(+), 47 deletions(-)
+
+diff --git a/compiler/cfg/reg_plan.blood b/compiler/cfg/reg_plan.blood
+index c221f0c3..f134e389 100644
+--- a/compiler/cfg/reg_plan.blood
++++ b/compiler/cfg/reg_plan.blood
+@@ -435,17 +435,25 @@ priv fn temp_kills_csr(csr: TempCsr, si: u64, tracked: Vec<bool>, mut after: Vec
+         }
+         return row
+     }
++    // One op can read hundreds of thousands of temps (the bytes of a font). `after` holds no dying
++    // temp yet, so its bits tell a first read from a repeated one: first by listing each once, then,
++    // with those bits cleared again, by marking whatever comes back.
+     for ri in rlo..rhi {
+         let i = csr.read_ids[ri].to_u64()
+         if tracked[i] && !temp_bit(after, 0, i) {
+-            let tid: TempId = blood.Ordinal.of(i)
+-            if !row.dead_uses.contains(tid) {
+-                row.dead_uses.push(tid)
+-                let dup = for rj in (ri + 1)..rhi { if csr.read_ids[rj].to_u64() == i { break true } } else { false }
+-                if !dup { row.single_use_dead.push(tid) }
+-            }
++            row.dead_uses.push(blood.Ordinal.of(i))
++            after[i / 64] = after[i / 64] | (1u64 << (i % 64))
+         }
+     }
++    for id in row.dead_uses { let i = blood.Ordinal.index(id); after[i / 64] = after[i / 64] & ~(1u64 << (i % 64)) }
++    let next: u64 = 0
++    for ri in rlo..rhi {
++        let i = csr.read_ids[ri].to_u64()
++        if !tracked[i] || temp_bit(after, 0, i) { continue }
++        if next < row.dead_uses.len() && blood.Ordinal.index(row.dead_uses[next]) == i { next += 1 }
++        else { after[i / 64] = after[i / 64] | (1u64 << (i % 64)) }
++    }
++    for id in row.dead_uses { if !temp_bit(after, 0, blood.Ordinal.index(id)) { row.single_use_dead.push(id) } }
+     for ri in rlo..rhi {
+         let i = csr.read_ids[ri].to_u64()
+         if tracked[i] { after[i / 64] = after[i / 64] | (1u64 << (i % 64)) }
+@@ -782,31 +790,47 @@ priv fn temp_touches_valid(g: Cfg, op: Op) -> bool {
+     true
+ }
+
+-priv fn temp_expansion_valid(g: Cfg, e: TempExpansion, count: u64) -> bool {
++/// Which temps the expansion at hand lets its steps read (`asked`: the op's own operands), has read
++/// and has made. One table serves a whole layout: a mark holds only under the stamp of its expansion,
++/// so neither many operands of one op nor many expansions cost more than one look an operand.
++priv struct TempMarks {
++    stamp: u32 = 0
++    asked: Vec<u32>
++    read: Vec<u32>
++    made: Vec<u32>
++}
++
++priv fn TempMarks.of(count: u64) -> TempMarks {
++    TempMarks { asked: Vec.filled(count, 0u32), read: Vec.filled(count, 0u32), made: Vec.filled(count, 0u32) }
++}
++
++priv fn temp_expansion_valid(g: Cfg, e: TempExpansion, count: u64, mut marks: TempMarks) -> bool {
+     if blood.Ordinal.index(e.op) >= g.ops.rows.len() || e.steps.len() == 0 { return false }
+     let is_assert = g.op_view(e.op) is Op.Assert
+     let base = temp_operands(g, g.op_view(e.op))
+-    let reads: Vec<TempId> = []
+-    let defs: Vec<TempId> = []
++    if !temp_ids_valid(base, count) { return false }
++    marks.stamp += 1
++    let now = marks.stamp
++    for id in base.reads { marks.asked[blood.Ordinal.index(id)] = now }
++    let nt = g.temps.rows.len()
+     let valid: bool = for step in e.steps {
+         if !temp_ids_valid(step, count) { break false }
+         let available: bool = for id in step.reads {
+-            if !base.reads.contains(id) && !defs.contains(id) && !(is_assert && temp_in(g, id)) { break false }
++            let i = blood.Ordinal.index(id)
++            if marks.asked[i] != now && marks.made[i] != now && !(is_assert && i < nt) { break false }
+         } else { true }
+         if !available { break false }
+-        reads.append_copy(step.reads)
++        for id in step.reads { marks.read[blood.Ordinal.index(id)] = now }
+         if step.def is .Some(value) {
+-            if defs.contains(value) { break false }
+-            defs.push(value)
++            let i = blood.Ordinal.index(value)
++            // A step makes a temp of its own or the op's result, and makes it once.
++            if marks.made[i] == now || (i < nt && base.def != .Some(value)) { break false }
++            marks.made[i] = now
+         }
+     } else { true }
+     if !valid { return false }
+-    if base.def is .Some(value) && temp_occurrences(defs, value) != 1 { return false }
+-    let uses: bool = for id in base.reads { if !reads.contains(id) { break false } } else { true }
+-    let defines: bool = for id in defs {
+-        if blood.Ordinal.index(id) < g.temps.rows.len() && !(base.def is .Some(value) && value == id) { break false }
+-    } else { true }
+-    uses && defines
++    if base.def is .Some(value) && marks.made[blood.Ordinal.index(value)] != now { return false }
++    for id in base.reads { if marks.read[blood.Ordinal.index(id)] != now { break false } } else { true }
+ }
+
+ /// `extra[i].ty` indexes `WriteEnv.types` (not `g.types.nodes`; `lower_env_ty` / `lower_ty_of_bir`
+@@ -847,11 +871,11 @@ priv fn temp_layout_valid_core(g: Cfg, layout: TempLayout) -> bool {
+     let nexp = layout.expansions.len()
+     let count = layout.kinds.len() + layout.extra.len()
+     if nexp == 0 { return true }
+-    if nexp == 1 { return temp_expansion_valid(g, layout.expansions[0], count) }
++    let marks = TempMarks.of(count)
+     let seen = Vec.filled(no, false)
+     for ei in 0..nexp {
+         let oi = blood.Ordinal.index(layout.expansions[ei].op)
+-        if oi >= no || seen[oi] || !temp_expansion_valid(g, layout.expansions[ei], count) { return false }
++        if oi >= no || seen[oi] || !temp_expansion_valid(g, layout.expansions[ei], count, mut marks) { return false }
+         seen[oi] = true
+     }
+     true
+diff --git a/compiler/drive/test_run/graph.blood b/compiler/drive/test_run/graph.blood
+index a432a2b3..bc9968bc 100644
+--- a/compiler/drive/test_run/graph.blood
++++ b/compiler/drive/test_run/graph.blood
+@@ -435,6 +435,8 @@ struct K2Graph {
+     impls: Set<blood_core.DefId> = Set.new()
+     derives: Set<blood_core.DefId> = Set.new()
+     offers: Map<blood_core.InputKey, Vec<blood_core.DefId>> = Map.new()
++    /// Every `(id, row)` by which an impl joins a type's page: the row says the trait, the page's key doesn't.
++    page_rows: Set<(blood_core.DefId, blood_core.ContentDigest)> = Set.new()
+     lookups: Vec<K2Lookup> = []
+     names: Map<blood_core.DefId, blood_core.DefName> = Map.new()
+     slots: Map<blood_core.DefId, Vec<blood_core.DefId>> = Map.new()
+@@ -476,7 +478,10 @@ fn k2_decode_member(mut owner: blood.store_v2.Session, e: blood_core.DefEntry) -
+ priv fn k2_add_member_parts(mut g: K2Graph, id: blood_core.DefId, move name: blood_core.DefName, move slots: Vec<blood_core.DefId>, kind: K2FormKind, buckets: [blood_core.ContentDigest], want_offers: bool) {
+     if want_offers {
+         g.offers.push_entry<blood_core.InputKey, blood_core.DefId>(blood.store_v2.candidate(name), id)
+-        for key in buckets { g.offers.push_entry<blood_core.InputKey, blood_core.DefId>(blood.store_v2.bucket_key(key), id) }
++        for key in buckets {
++            g.offers.push_entry<blood_core.InputKey, blood_core.DefId>(blood.store_v2.bucket_key(key), id)
++            if key.a == blood.store_v2.PAGE_MARK { let _ = g.page_rows.insert((id, key)) }
++        }
+     }
+     g.names.insert(id, move name)
+     g.slots.insert(id, move slots)
+@@ -718,6 +723,12 @@ fn k2_changes(mut here: K2Graph, other: K2Graph) {
+             for id in providers.view_of() { added.push_entry<blood_core.InputKey, blood_core.DefId>(key, id) }
+         }
+     }
++    // An impl that took another trait stands on its type's page as before, with another row.
++    for (id, row) in other.page_rows.items_view() {
++        let key = blood.store_v2.bucket_key(row)
++        if here.page_rows.contains((id, row)) || (added.get_view(key) is .Some(ids) && ids.contains(id)) { continue }
++        added.push_entry<blood_core.InputKey, blood_core.DefId>(key, id)
++    }
+     for r in here.lookups {
+         let .Some(providers) = added.get_view(r.key) else { continue }
+         for id in providers.view_of() {
+diff --git a/compiler/query/close/c_symbol_tests.blood b/compiler/query/close/c_symbol_tests.blood
+index 32b15985..4c3ab4f5 100644
+--- a/compiler/query/close/c_symbol_tests.blood
++++ b/compiler/query/close/c_symbol_tests.blood
+@@ -1142,6 +1142,7 @@ impl FrontReads for CsymRowTape {
+     fn fields(mut ctx: Self, id: blood_core.DefId) -> FrontSigRow fails { blood_core.ReadFault } { let _ = id; fail blood_core.ReadFault.Inconsistent }
+     fn shared_row(mut ctx: Self, id: blood_core.DefId, want: SharedRowUse) -> Option<SharedSigRow> fails { blood_core.ReadFault } { let _ = id; let _ = want; .None }
+     fn head_key(mut ctx: Self, head: ImplHead) -> blood_core.ContentDigest { qt_head_digest(head) }
++    fn page(mut ctx: Self, head: ImplHead) -> Vec<blood.store_v2.PageEntry> fails { blood_core.ReadFault } { let _ = head; fail blood_core.ReadFault.Inconsistent }
+     fn candidates(mut ctx: Self, bucket: CandidateBucket) -> Vec<blood_core.DefId> fails { blood_core.ReadFault } { let _ = bucket; fail blood_core.ReadFault.Inconsistent }
+     fn binding(mut ctx: Self, id: blood_core.DefId) -> Option<blood_core.DefName> fails { blood_core.ReadFault } { let _ = id; fail blood_core.ReadFault.Inconsistent }
+     fn loan(mut ctx: Self, id: blood_core.DefId) -> LoanRow fails { blood_core.ReadFault } { let _ = id; fail blood_core.ReadFault.Inconsistent }
+diff --git a/compiler/query/close_finish_tests.blood b/compiler/query/close_finish_tests.blood
+index e66df4b8..000bcc34 100644
+--- a/compiler/query/close_finish_tests.blood
++++ b/compiler/query/close_finish_tests.blood
+@@ -797,6 +797,7 @@ impl FrontReads for CftNameTape {
+     fn fields(mut ctx: Self, id: blood_core.DefId) -> FrontSigRow fails { blood_core.ReadFault } { let _ = id; fail blood_core.ReadFault.Inconsistent }
+     fn shared_row(mut ctx: Self, id: blood_core.DefId, want: SharedRowUse) -> Option<SharedSigRow> fails { blood_core.ReadFault } { let _ = id; let _ = want; .None }
+     fn head_key(mut ctx: Self, head: ImplHead) -> blood_core.ContentDigest { qt_head_digest(head) }
++    fn page(mut ctx: Self, head: ImplHead) -> Vec<blood.store_v2.PageEntry> fails { blood_core.ReadFault } { let _ = head; fail blood_core.ReadFault.Inconsistent }
+     fn candidates(mut ctx: Self, bucket: CandidateBucket) -> Vec<blood_core.DefId> fails { blood_core.ReadFault } { let _ = bucket; fail blood_core.ReadFault.Inconsistent }
+     fn binding(mut ctx: Self, id: blood_core.DefId) -> Option<blood_core.DefName> fails { blood_core.ReadFault } {
+         let _ = id
+diff --git a/compiler/query/ingest.blood b/compiler/query/ingest.blood
+index c26ea951..c04326b9 100644
+--- a/compiler/query/ingest.blood
++++ b/compiler/query/ingest.blood
+@@ -264,11 +264,13 @@ pub fn MethodIndex.contribution(ix: MethodIndex, name: blood_core.DefName, form:
+     if self_type.id >= d.types.len() { fail QueryFault.Invalid }
+     let lin = method_ref(d, target) ?? fail QueryFault.Invalid
+     let trait_origin = ix.origin(lin) ?? fail QueryFault.Invalid
+-    let head = qt_head_digest(method_head(ix, d, d.types[self_type.id]))
++    let self_head = method_head(ix, d, d.types[self_type.id])
++    let head = qt_head_digest(self_head)
+     let claim = CandidateBucket.id(.Impl { trait_origin, head })
+     // Only a blanket impl asks for the entire family. Concrete checks
+     // continue to observe their own head plus the wildcard bucket.
+     let buckets: Vec<blood_core.ContentDigest> = [claim, CandidateBucket.id(.ImplFamily { trait_origin })]
++    if self_head is .Nominal { .. } { buckets.push(blood.store_v2.page_row(head, trait_origin.a, trait_origin.b)) }
+     let names: Vec<str> = if derive_site is .Some(_) { ix.operations.get_cloned(lin) ?? ix.library.operations.probe(lin) ?? [] }
+         else { [op.name.clone() for op in ops] }
+     for op in names { buckets.push(method_bucket(op, head).id()) }
+diff --git a/compiler/query/reach/dirty.blood b/compiler/query/reach/dirty.blood
+index 60ea0010..d07f3624 100644
+--- a/compiler/query/reach/dirty.blood
++++ b/compiler/query/reach/dirty.blood
+@@ -75,6 +75,16 @@ priv struct ReachMember {
+     kind: ReachMemberKind
+     slots: Vec<blood_core.DefId>
+     keys: Set<blood_core.InputKey> = Set.new()
++    /// The rows by which it joins types' pages. A page's key says no trait, so an impl that takes
++    /// another trait keeps its key and changes its row.
++    pages: Vec<blood_core.ContentDigest> = []
++}
++
++/// The keys under which `next` still answers what `prior` answered.
++priv fn reach_kept_keys(prior: ReachMember, next: ReachMember) -> Set<blood_core.InputKey> {
++    let kept = next.keys.clone()
++    for row in prior.pages { if !next.pages.contains(row) { let _ = kept.remove(blood.store_v2.bucket_key(row)) } }
++    kept
+ }
+
+ priv struct ReachSlotPair { priv before: Vec<blood_core.DefId>, priv after: Vec<blood_core.DefId> }
+@@ -103,7 +113,9 @@ priv fn reach_decode_member(
+     let keys = reach_offer_keys(m.name, body)?
+     let kind: ReachMemberKind = if !(tag is .Impl) { .Other }
+         else if attached_target(m) is .Some { .Derive } else { .Impl }
+-    let member = ReachMember { kind, slots: move body.slots }
++    let (_, rows) = blood.store_v2.form_buckets(body.form.view_of()) ?? fail .Miss
++    let pages = [row for row in rows if row.a == blood.store_v2.PAGE_MARK]
++    let member = ReachMember { kind, slots: move body.slots, pages }
+     for k in keys { let _ = member.keys.insert(k) }
+     member
+ }
+@@ -140,8 +152,8 @@ priv fn reach_edits(
+     for id in changes.modified.items_view() {
+         let old = reach_decode_member(mut base, before, id)?
+         let fresh = reach_decode_member(mut owner, now, id)?
+-        edits.withdrawn.record(id, old, fresh.keys, touched)?
+-        edits.introduced.record(id, fresh, old.keys, touched)?
++        edits.withdrawn.record(id, old, reach_kept_keys(old, fresh), touched)?
++        edits.introduced.record(id, fresh, reach_kept_keys(fresh, old), touched)?
+         edits.extra.add(id, fresh.slots)
+         edits.changed_slots.insert(id, ReachSlotPair { before: move old.slots, after: move fresh.slots })
+     }
+diff --git a/compiler/query/recorder.blood b/compiler/query/recorder.blood
+index 0b9fc93a..dd3b7499 100644
+--- a/compiler/query/recorder.blood
++++ b/compiler/query/recorder.blood
+@@ -262,6 +262,8 @@ pub trait FrontReads {
+     fn shared_row(mut ctx: Self, id: blood_core.DefId, want: SharedRowUse) -> Option<SharedSigRow> from {} fails { blood_core.ReadFault }
+     fn head_key(mut ctx: Self, head: ImplHead) -> blood_core.ContentDigest
+     fn candidates(mut ctx: Self, bucket: CandidateBucket) -> Vec<blood_core.DefId> from {} fails { blood_core.ReadFault }
++    /// Every impl of the nominal type `head`, each with its trait: one read, whatever is asked of it.
++    fn page(mut ctx: Self, head: ImplHead) -> Vec<blood.store_v2.PageEntry> from {} fails { blood_core.ReadFault }
+     fn binding(mut ctx: Self, id: blood_core.DefId) -> Option<blood_core.DefName> from {} fails { blood_core.ReadFault }
+     /// One callee's `ControlFlowLoan` facet, decoded, as `body_loan` reads it.
+     fn loan(mut ctx: Self, id: blood_core.DefId) -> LoanRow from {} fails { blood_core.ReadFault }
+@@ -339,7 +341,8 @@ struct DecodedProgramStore {
+
+ struct HotSignature { read: blood_core.Read, row: SigShellRow, verified: u64 = 0 }
+ struct HotFields { read: blood_core.Read, row: FrontSigRow, verified: u64 = 0 }
+-struct HotCandidates { read: blood_core.Read, ids: Vec<blood_core.DefId> }
++/// A bucket's answer: `ids`, or `page` where the bucket is a type's page.
++struct HotCandidates { read: blood_core.Read, ids: Vec<blood_core.DefId>, page: Vec<blood.store_v2.PageEntry> = [] }
+ struct HotBinding { read: blood_core.Read, name: Option<blood_core.DefName> }
+ struct HotInput { seen: blood_core.Presence, bytes: Option<Vec<u8>> }
+
+@@ -1230,6 +1233,30 @@ impl FrontReads for WaveRecorder {
+         ids
+     }
+
++    fn page(mut r: Self, head: ImplHead) -> Vec<blood.store_v2.PageEntry> fails { blood_core.ReadFault } {
++        if r.invalid { fail blood_core.ReadFault.Inconsistent }
++        let bucket = CandidateBucket.Page { head: FrontReads.head_key(mut r, head) }
++        if r.memo.buckets.get_view(bucket) is .Some(hit) {
++            r.reads.push(hit.read)
++            return hit.page.clone()
++        }
++        if r.lent() && horizon_candidates(r.horizon, r.dag, bucket) is .Some(hit) {
++            r.reads.push(hit.read)
++            return move hit.page
++        }
++        let key = bucket.key()
++        let page: Vec<blood.store_v2.PageEntry> = match qt_input(mut r, key)? {
++            .Some(bytes) => decode_answer<Vec<blood.store_v2.PageEntry>>(bytes)?
++            .None => []
++        }
++        // Only admitted, sealed inputs can outlive an attempt.
++        if (r.lent() && r.gap is .None) || r.memo.inputs.contains(key) {
++            let read = r.reads[r.reads.len() - 1]
++            r.memo.buckets.insert(bucket, HotCandidates { read, ids: [], page: page.clone() })
++        }
++        page
++    }
++
+     fn binding(mut r: Self, id: blood_core.DefId) -> Option<blood_core.DefName> fails { blood_core.ReadFault } {
+         if r.invalid { fail blood_core.ReadFault.Inconsistent }
+         let own_expand = r.product.phase is .Expand && r.product.subject == .Member(id)
+diff --git a/compiler/query/schema.blood b/compiler/query/schema.blood
+index 29045a9b..1d040493 100644
+--- a/compiler/query/schema.blood
++++ b/compiler/query/schema.blood
+@@ -89,6 +89,8 @@ pub enum CandidateBucket {
+     ImplFamily { trait_origin: blood.NominalOrigin }
+     /// `@export`/`@c_fn` functions (including private callbacks) indexed by C symbol name.
+     CExport { name: str }
++    /// Every impl of a nominal type, each with its trait (`store_v2.PAGE_MARK`).
++    Page { head: blood_core.ContentDigest }
+ }
+
+ /// Ingest contributes this bucket's id; lookup observes its key, even on a miss.
+@@ -97,6 +99,7 @@ pub fn method_bucket(op: str, head: blood_core.ContentDigest) -> CandidateBucket
+ }
+
+ pub fn CandidateBucket.id(b: CandidateBucket) -> blood_core.ContentDigest {
++    if b is .Page { head } { return blood.store_v2.page_id(head) }
+     blood_core.digest("b2.query.candidates.v3", blood_core.packed(b))
+ }
+
+diff --git a/compiler/query/stage/expand.blood b/compiler/query/stage/expand.blood
+index 3e8f65fa..70a83783 100644
+--- a/compiler/query/stage/expand.blood
++++ b/compiler/query/stage/expand.blood
+@@ -757,8 +757,5 @@ priv fn expand_member_bucket<R: blood_core.Reads>(mut ctx: R, product: blood_cor
+
+ /// The packed member list a membership or candidate page returns, in its own order.
+ priv fn expand_ids(bytes: [u8]) -> Vec<blood_core.DefId> fails { blood_core.ReadFault } {
+-    let .Some(ids) = (try blood_core.unpacked<Vec<blood_core.DefId>>(bytes)).ok() else {
+-        fail blood_core.ReadFault.Inconsistent
+-    }
+-    ids
++    blood.store_v2.bucket_ids(bytes) ?? fail blood_core.ReadFault.Inconsistent
+ }
+diff --git a/compiler/query/stage/host_reach_tests.blood b/compiler/query/stage/host_reach_tests.blood
+index 005a03da..d5cadc3f 100644
+--- a/compiler/query/stage/host_reach_tests.blood
++++ b/compiler/query/stage/host_reach_tests.blood
+@@ -2083,6 +2083,7 @@ impl FrontReads for HrNoBindTape {
+     fn fields(mut ctx: Self, id: blood_core.DefId) -> FrontSigRow fails { blood_core.ReadFault } { let _ = id; fail blood_core.ReadFault.Unavailable }
+     fn shared_row(mut ctx: Self, id: blood_core.DefId, want: SharedRowUse) -> Option<SharedSigRow> fails { blood_core.ReadFault } { let _ = id; let _ = want; .None }
+     fn head_key(mut ctx: Self, head: ImplHead) -> blood_core.ContentDigest { qt_head_digest(head) }
++    fn page(mut ctx: Self, head: ImplHead) -> Vec<blood.store_v2.PageEntry> fails { blood_core.ReadFault } { let _ = head; fail blood_core.ReadFault.Unavailable }
+     fn candidates(mut ctx: Self, bucket: CandidateBucket) -> Vec<blood_core.DefId> fails { blood_core.ReadFault } { let _ = bucket; fail blood_core.ReadFault.Unavailable }
+     fn binding(mut ctx: Self, id: blood_core.DefId) -> Option<blood_core.DefName> fails { blood_core.ReadFault } { let _ = id; .None }
+     fn loan(mut ctx: Self, id: blood_core.DefId) -> LoanRow fails { blood_core.ReadFault } { let _ = id; fail blood_core.ReadFault.Unavailable }
+diff --git a/compiler/query/stage/types/closure.blood b/compiler/query/stage/types/closure.blood
+index bf950ae7..e943f2dc 100644
+--- a/compiler/query/stage/types/closure.blood
++++ b/compiler/query/stage/types/closure.blood
+@@ -167,6 +167,14 @@ priv struct QtClosure {
+     traits: Set<blood.NominalOrigin> = Set.new()
+     probed_traits: u64 = 0
+     probed_heads: u64 = 0
++    /// Heads this workspace declares. One look at such a type's page tells every trait it has impls
++    /// of. A type of the library is asked trait by trait, as a plain type is: an impl of one more
++    /// trait for `u64` or `std.Vec` must not wake everything that reaches it.
++    own: Set<ImplHead> = Set.new()
++    /// By trait: the impls the pages asked so far list, each with its head's place in `heads`, in order.
++    paged: Map<blood.NominalOrigin, Vec<(u64, blood_core.DefId)>> = Map.new()
++    /// The places in `heads` of every head asked trait by trait, in order.
++    wide: Vec<u64> = []
+     methods: Map<CandidateBucket, Vec<blood_core.DefId>> = Map.new()
+     /// Prefix length of `heads` already probed (after `OpenDot` and `Wildcard`) for each open member.
+     open_spellings: Map<str, u64> = Map.new()
+@@ -257,8 +265,8 @@ priv fn qt_value_row<R: blood_core.Reads + FrontReads>(mut v: SigsView, mut ctx:
+ }
+
+ /// One sweep of the loaded rows: collect their heads and traits, follow their nominal hops and
+-/// signature values, ask every (trait, head) bucket and each trait's wildcard bucket. Answers the
+-/// cursor the next sweep continues from.
++/// signature values, ask each own type's page, every (trait, head) bucket of the other heads and each
++/// trait's wildcard bucket. Answers the cursor the next sweep continues from.
+ ///
+ /// Heads come only from what this definition's own body, signature and nominal closure name,
+ /// never from the Self type of an impl a bucket brought in: a closing impl answers the heads that
+@@ -270,8 +278,9 @@ priv fn qt_sweep<R: blood_core.Reads + FrontReads>(mut v: SigsView, mut ctx: R,
+     while cursor < v.edges.len() {
+         let sig = v.env.sig_view(cursor)
+         collect_sig_heads(sig, mut w.heads)
+-        if sig.node is .Trait { origin, .. } && qt_lineage(v.env.lineages[cursor]) is .Some(_) {
+-            let _ = w.traits.insert(origin)
++        if qt_lineage(v.env.lineages[cursor]) is .Some(lin) {
++            if sig.node is .Trait { origin, .. } { let _ = w.traits.insert(origin) }
++            if lin.hi != LIBRARY_WRITER && ImplHead.declaration(sig.node) is .Some(h) { let _ = w.own.insert(h) }
+         }
+         let n = v.edges[cursor].len()
+         for j in 0..n {
+@@ -297,15 +306,41 @@ priv fn qt_sweep<R: blood_core.Reads + FrontReads>(mut v: SigsView, mut ctx: R,
+     // heads, then its wildcard, in exactly the original encounter order.
+     let heads = w.heads.len()
+     let traits = w.traits.len()
++    let probed_wide = w.wide.len()
++    for hi in w.probed_heads..heads {
++        let h = w.heads.items_view()[hi]
++        if !w.own.contains(h) { w.wide.push(hi); continue }
++        try {
++            for e in FrontReads.page(mut ctx, h)? {
++                w.paged.push_entry<blood.NominalOrigin, (u64, blood_core.DefId)>(blood.NominalOrigin { a: e.a, b: e.b }, (hi, e.id))
++            }
++        } catch { fault => record_need(mut ctx, mut waiting, fault)? }
++    }
+     for ti in 0..traits {
+         let origin = w.traits.items_view()[ti]
+         let old = ti < w.probed_traits
+         let start = if old { w.probed_heads } else { 0u64 }
+-        let end = if old { heads } else { heads + 1 }
+-        for hi in start..end {
+-            let h = if hi == heads { ImplHead.Wildcard } else { w.heads.items_view()[hi] }
++        let listed: Vec<(u64, blood_core.DefId)> = []
++        if w.paged.get_view(origin) is .Some(all) {
++            for row in all { if row.0 >= start { listed.push(row) } }
++        }
++        let next: u64 = 0
++        for wi in (if old { probed_wide } else { 0u64 })..w.wide.len() {
++            let hi = w.wide[wi]
++            while next < listed.len() && listed[next].0 < hi {
++                try { qt_take_row(mut v, mut ctx, listed[next].1, mut w)? } catch { fault => record_need(mut ctx, mut waiting, fault)? }
++                next += 1
++            }
++            let h = w.heads.items_view()[hi]
+             try { qt_probe(mut v, mut ctx, origin, h, mut w)? } catch { fault => record_need(mut ctx, mut waiting, fault)? }
+         }
++        while next < listed.len() {
++            try { qt_take_row(mut v, mut ctx, listed[next].1, mut w)? } catch { fault => record_need(mut ctx, mut waiting, fault)? }
++            next += 1
++        }
++        if !old {
++            try { qt_probe(mut v, mut ctx, origin, .Wildcard, mut w)? } catch { fault => record_need(mut ctx, mut waiting, fault)? }
++        }
+     }
+     w.probed_heads = heads
+     w.probed_traits = traits
+diff --git a/compiler/query/wave.blood b/compiler/query/wave.blood
+index f9473172..b58d6a9b 100644
+--- a/compiler/query/wave.blood
++++ b/compiler/query/wave.blood
+@@ -2240,7 +2240,7 @@ priv fn library_changed(mut cache: Cache, mut owner: blood.store_v2.Session, req
+             let names: Vec<str> = []
+             let value = fetch_input(mut owner, view.fence, key)?
+             if value.bytes is .Some(bytes) {
+-                for id in decode_answer<Vec<blood_core.DefId>>(bytes) ?? fail QueryFault.Invalid {
++                for id in blood.store_v2.bucket_ids(bytes) ?? fail QueryFault.Invalid {
+                     let binding = fetch_input(mut owner, view.fence, blood.store_v2.member(id, .Binding))?
+                     if binding.bytes is .Some(raw) { names.push(display_name(decode_answer<blood_core.DefName>(raw) ?? fail QueryFault.Invalid)) }
+                 }
+diff --git a/compiler/store_v2/disk/admit.blood b/compiler/store_v2/disk/admit.blood
+index 4bf1f70b..990bf41c 100644
+--- a/compiler/store_v2/disk/admit.blood
++++ b/compiler/store_v2/disk/admit.blood
+@@ -207,7 +207,8 @@ priv fn admit_name(mut s: Session, mut pa: PrepareAdmit, fd: std.os.Fd, mut bfd:
+ priv fn admit_buckets(mut s: Session, mut pa: PrepareAdmit, fd: std.os.Fd, mut bfd: Option<std.os.Fd>, root: blood_core.ContentDigest, form: [u8]) -> bool needs { std.sys.Fs } fails { DiskFault, std.sys.IoError } {
+     if root.is_zero() { return true }
+     let (_, buckets) = form_buckets(form) ?? return true
+-    for bucket in buckets {
++    for row in buckets {
++        let bucket = row_bucket(row)
+         if pa.seen_buckets.insert(bucket) {
+             let bk = blood_core.packed(bucket)
+             if !(admit_tree_key(mut s, mut pa, fd, mut bfd, root, bk.view_of())?) { return false }
+diff --git a/compiler/store_v2/history.blood b/compiler/store_v2/history.blood
+index 1b54b851..e4870150 100644
+--- a/compiler/store_v2/history.blood
++++ b/compiler/store_v2/history.blood
+@@ -403,7 +403,8 @@ pub fn scrub_map(f: Forest, root: blood_core.ContentDigest, bindings: Option<blo
+             }
+             .Candidates => {
+                 let _ = unpack<blood_core.ContentDigest>(row.key)?
+-                if unpack<Vec<blood_core.DefId>>(row.value)?.len() == 0 { fail damaged() }
++                let ids = bucket_ids(row.value) ?? fail damaged()
++                if ids.len() == 0 { fail damaged() }
+             }
+             .References => {
+                 let _ = unpack<blood_core.DefId>(row.key)?
+diff --git a/compiler/store_v2/model.blood b/compiler/store_v2/model.blood
+index 0b439044..bde1068f 100644
+--- a/compiler/store_v2/model.blood
++++ b/compiler/store_v2/model.blood
+@@ -271,6 +271,41 @@ pub fn normalize(mut f: Forest, s: blood_core.Snapshot, edits: Vec<blood_core.Ed
+ /// The opaque compiler payload precedes a packed digest list, u32 LE length and tag.
+ pub const BUCKET_TAG: u32 = 0x314b5542
+
++/// A type's page lists every impl whose Self is that type, each with the trait it answers, so a
++/// reader asks one question a type and not one a (trait, type). A form contributes to a page by a
++/// row of its bucket list: this mark, 64 bits of the type, the trait's origin. The store groups such
++/// rows by the first two words and keeps the last two beside the id, so an impl that takes another
++/// trait under its old id changes the page. Two types that share their 64 bits share a page: the
++/// readers of either then see, and wait on, impls of both.
++pub const PAGE_MARK: u64 = 0x6c70_6d69_5f65_7079
++
++/// One impl on a type's page.
++@derive(Eq, bind.Pack, Copy)
++pub struct PageEntry { id: blood_core.DefId, a: u64, b: u64 }
++
++/// The page of a type, by the digest its impl buckets key it by.
++pub fn page_id(head: blood_core.ContentDigest) -> blood_core.ContentDigest {
++    blood_core.ContentDigest { a: PAGE_MARK, b: head.a, c: 0, d: 0 }
++}
++
++/// The row by which an impl of the trait with origin `(a, b)` joins the page of `head`.
++pub fn page_row(head: blood_core.ContentDigest, a: u64, b: u64) -> blood_core.ContentDigest {
++    blood_core.ContentDigest { a: PAGE_MARK, b: head.a, c: a, d: b }
++}
++
++/// The bucket a row of a form contributes to: a page row's page, any other row itself.
++pub fn row_bucket(row: blood_core.ContentDigest) -> blood_core.ContentDigest {
++    if row.a == PAGE_MARK { blood_core.ContentDigest { a: PAGE_MARK, b: row.b, c: 0, d: 0 } } else { row }
++}
++
++/// The ids a candidate answer lists, whether it is a page or an ordinary bucket. The two never
++/// read as each other: an entry has six numbers where an id has two.
++pub fn bucket_ids(raw: [u8]) -> Option<Vec<blood_core.DefId>> {
++    if (try blood_core.unpacked<Vec<blood_core.DefId>>(raw)).ok() is .Some(ids) { return .Some(ids) }
++    let entries = (try blood_core.unpacked<Vec<PageEntry>>(raw)).ok() ?? return .None
++    .Some([e.id for e in entries])
++}
++
+ /// Index one opaque form with the semantic buckets it contributes. Sorting and
+ /// deduplicating here is what makes the contribution canonical: two imports of
+ /// the same declaration must produce identical bytes.
+diff --git a/compiler/store_v2/source.blood b/compiler/store_v2/source.blood
+index b60b65f6..c98d6d37 100644
+--- a/compiler/store_v2/source.blood
++++ b/compiler/store_v2/source.blood
+@@ -124,9 +124,9 @@ pub fn Forest.changes(f: Forest, a: blood_core.Snapshot, b: blood_core.Snapshot)
+     c
+ }
+
+-/// Distinguish impl and method buckets from ordinary DefName lookups.
++/// Distinguish impl and method buckets from ordinary DefName lookups. A page row names its page.
+ pub fn bucket_key(id: blood_core.ContentDigest) -> blood_core.InputKey {
+-    blood_core.InputKey { subject: .Bucket(id), kind: .Candidates, argument: .Some(CANDIDATE_BUCKET_TAG) }
++    blood_core.InputKey { subject: .Bucket(row_bucket(id)), kind: .Candidates, argument: .Some(CANDIDATE_BUCKET_TAG) }
+ }
+
+ /// Forms borrow the one packed DefContent. Bindings and candidates borrow
+diff --git a/compiler/store_v2/validate.blood b/compiler/store_v2/validate.blood
+index caf54aeb..a5d7a637 100644
+--- a/compiler/store_v2/validate.blood
++++ b/compiler/store_v2/validate.blood
+@@ -17,6 +17,9 @@ struct Build {
+     paths: Map<str, Counts>
+     joined: Map<blood_core.ContentDigest, Vec<blood_core.DefId>>
+     parted: Map<blood_core.ContentDigest, Vec<blood_core.DefId>>
++    /// `joined` and `parted` of the types' pages ([[PAGE_MARK]]).
++    pages_joined: Map<blood_core.ContentDigest, Vec<PageEntry>>
++    pages_parted: Map<blood_core.ContentDigest, Vec<PageEntry>>
+     incoming: Map<blood_core.DefId, i64>
+     run: Option<PathRun>
+     run_amount: i64
+@@ -110,7 +113,7 @@ priv fn build_cells(rows: u64) -> Build {
+         bindings: Vec.with_capacity<Change>(rows),
+         assets: [], members: [], releases: [],
+         claims: Map.with_capacity<blood_core.DefName, blood_core.DefId>(rows),
+-        paths: [], joined: [], parted: [],
++        paths: [], joined: [], parted: [], pages_joined: [], pages_parted: [],
+         incoming: Map.with_capacity<blood_core.DefId, i64>(rows),
+         run: .None, run_amount: 0
+     }
+@@ -209,11 +212,13 @@ priv fn buckets_of(form: [u8]) -> Vec<blood_core.ContentDigest> fails { blood_co
+ /// id joins (or parts) a bucket at most once per batch. `push_entry` appends in place in one
+ /// probe (an existing bucket keeps its first-insertion position), never cloned per member.
+ priv fn bucket_join(mut b: Build, bucket: blood_core.ContentDigest, id: blood_core.DefId) {
+-    b.joined.push_entry(bucket, id)
++    if bucket.a == PAGE_MARK { b.pages_joined.push_entry(row_bucket(bucket), PageEntry { id, a: bucket.c, b: bucket.d }) }
++    else { b.joined.push_entry(bucket, id) }
+ }
+
+ priv fn bucket_part(mut b: Build, bucket: blood_core.ContentDigest, id: blood_core.DefId) {
+-    b.parted.push_entry(bucket, id)
++    if bucket.a == PAGE_MARK { b.pages_parted.push_entry(row_bucket(bucket), PageEntry { id, a: bucket.c, b: bucket.d }) }
++    else { b.parted.push_entry(bucket, id) }
+ }
+
+ priv fn add_incoming(mut b: Build, slots: [blood_core.DefId], delta: i64) {
+@@ -455,6 +460,25 @@ priv fn names_writes(f: Forest, root: blood_core.ContentDigest, b: Build, par_mi
+     flatten_changes(move chunks)
+ }
+
++priv fn page_order(x: PageEntry, y: PageEntry) -> Ordering {
++    if x.id.hi != y.id.hi { x.id.hi.cmp(y.id.hi) } else if x.id.lo != y.id.lo { x.id.lo.cmp(y.id.lo) }
++    else if x.a != y.a { x.a.cmp(y.a) } else { x.b.cmp(y.b) }
++}
++
++/// A page's entries, in canonical order. An entry parts and joins as a whole, so an impl of
++/// another trait under the same id leaves its old entry and brings a new one.
++priv fn page_change(f: Forest, root: blood_core.ContentDigest, b: Build, page: blood_core.ContentDigest) -> Change fails { Demand } {
++    let key = blood_core.packed(page)
++    let r = route(key.view_of())
++    let entries = f.find_at<Vec<PageEntry>>(root, key.view_of(), r)? ?? []
++    if b.pages_parted.get_view(page) is .Some(drops) { entries = [e for e in entries if !drops.contains(e)] }
++    if b.pages_joined.get_view(page) is .Some(adds) { entries.append_copy(adds) }
++    entries.sort_unstable_by(|x: PageEntry, y: PageEntry| -> Ordering { page_order(x, y) })
++    entries.dedup()
++    let value: Option<Vec<u8>> = if entries.len() == 0 { .None } else { .Some(blood_core.packed(entries)) }
++    change_at(move key, move value, r)
++}
++
+ /// A bucket's members are packed in canonical (hi, lo) order, so two importers
+ /// of one declaration converge. An empty bucket is absent, a recorded negative.
+ priv fn candidate_change(f: Forest, root: blood_core.ContentDigest, b: Build, bucket: blood_core.ContentDigest) -> Change fails { Demand } {
+@@ -497,7 +521,8 @@ priv fn candidate_change(f: Forest, root: blood_core.ContentDigest, b: Build, bu
+ priv fn candidates_span(f: Forest, root: blood_core.ContentDigest, b: Build, buckets: [blood_core.ContentDigest], span: Span) -> Result<Vec<Change>, MatErr> {
+     let out: Vec<Change> = Vec.with_capacity(span.end - span.start)
+     for i in span.start..span.end {
+-        let ch = match (try candidate_change(f, root, b, buckets[i])) { .Ok(v) => v, .Err(e) => return .Err(.Need(e)) }
++        let page = buckets[i].a == PAGE_MARK
++        let ch = match (try { if page { page_change(f, root, b, buckets[i])? } else { candidate_change(f, root, b, buckets[i])? } }) { .Ok(v) => v, .Err(e) => return .Err(.Need(e)) }
+         out.push(move ch)
+     }
+     .Ok(move out)
+@@ -509,6 +534,8 @@ priv fn candidates_writes(f: Forest, root: blood_core.ContentDigest, b: Build, p
+     let buckets: Vec<blood_core.ContentDigest> = Vec.with_capacity(joined.len + parted.len)
+     for bucket in joined { buckets.push(bucket) }
+     for bucket in parted { if !b.joined.contains(bucket) { buckets.push(bucket) } }
++    for page in b.pages_joined.keys_view() { buckets.push(page) }
++    for page in b.pages_parted.keys_view() { if !b.pages_joined.contains(page) { buckets.push(page) } }
+     let view = buckets.view_of()
+     if width <= 1u64 || view.len < par_min {
+         return candidates_span(f, root, b, view, Span { start: 0u64, end: view.len })
+--
+2.52.0.windows.1

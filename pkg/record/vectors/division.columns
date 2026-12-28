@@ -1,0 +1,10 @@
+roster_owner	U32	-
+logical_owner	U32	-
+expeditionary_owner	U32	-
+province	U32	-
+template	U64	-
+hit_points	I64	10000 TowardZeroNonzero
+organisation	I64	10000 TowardZero
+orders_group	U64	-
+reveal_skip	U8	-
+theatre	OptionalU64	-

@@ -1,0 +1,8 @@
+/// Small examples that exercise the language features used by our packages.
+Package {
+    name: "guide"
+    caps: []
+    test_caps: [.Fs]
+    ffi: Ffi {}
+    deps: [Dep { name: "sys", allow_ffi: true }, Dep { name: "game" }]
+}

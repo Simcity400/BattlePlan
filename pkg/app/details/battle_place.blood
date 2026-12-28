@@ -1,0 +1,78 @@
+/// How the parts of a battle's window lie: the header, the game's own window, the pane beside it or below it, and the line of time. All of it in pixels, from
+/// the window's upper left corner.
+///
+/// The window is as large as the game's window in it wants. When the room is too small for that, first the game's window is made smaller, then the whole
+/// takes all the room there is (`is_narrow`).
+namespace app.details
+
+/// Sizes of the design, in pixels.
+@derive(Copy, Eq)
+struct BattleSizes { header: f32, transport: f32, land_pane: f32, naval_pane: f32, narrow_at: f32, narrow_scale: f32, margin: f32 }
+fn BattleSizes.of(cx: widget.core.Cx) -> BattleSizes {
+    let c = cx.styles.chrome
+    BattleSizes { header: cx.styles.frame.header_height, transport: c.battle_transport_height, land_pane: c.battle_pane_land_width, naval_pane: c.battle_pane_naval_width, narrow_at: c.battle_narrow_width, narrow_scale: c.battle_narrow_ratio, margin: c.battle_window_margin }
+}
+priv fn BattleSizes.pane(m: BattleSizes, is_at_sea: bool) -> f32 { if is_at_sea { m.naval_pane } else { m.land_pane } }
+
+/// `scale`: of the game's window. `is_stacked`: the pane lies below it and not beside it.
+@derive(Copy, Eq)
+struct Arranged { width: f32, height: f32, is_narrow: bool, header: draw.marks.Rect, game: draw.marks.Rect, scale: f32, pane: Option<draw.marks.Rect>, is_stacked: bool, transport: draw.marks.Rect }
+
+/// `share`: how much of the pane is out, from 0 to 1.
+priv fn wide(is_at_sea: bool, game: (f32, f32), scale: f32, share: f32, m: BattleSizes) -> Arranged {
+    let (game_width, game_height) = (game.0 * scale, game.1 * scale)
+    let width = game_width + m.pane(is_at_sea) * share.clamp(0.0, 1.0)
+    let height = m.header + game_height + m.transport
+    let bottom = m.header + game_height
+    Arranged {
+        width, height, is_narrow: false, header: draw.marks.Rect.of(0.0, 0.0, width, m.header), game: draw.marks.Rect.of(0.0, m.header, game_width, bottom), scale,
+        pane: if share <= 0.0 { .None } else { .Some(draw.marks.Rect.of(game_width, m.header, width, bottom)) }, is_stacked: false, transport: draw.marks.Rect.of(0.0, bottom, width, height),
+    }
+}
+priv fn narrow(is_at_sea: bool, game: (f32, f32), room: (f32, f32), is_collapsed: bool, m: BattleSizes) -> Arranged {
+    let (width, height) = room
+    let (top, bottom) = (m.header, (height - m.transport).max(m.header))
+    let fits_whole = game.0 <= width && game.1 <= bottom - top
+    let scale = if is_collapsed && !is_at_sea && fits_whole { 1.0 } else { m.narrow_scale }
+    let (game_width, game_height) = (game.0 * scale, game.1 * scale)
+    let header = draw.marks.Rect.of(0.0, 0.0, width, m.header)
+    let transport = draw.marks.Rect.of(0.0, bottom, width, height)
+    let left: f32 = if is_at_sea || is_collapsed { ((width - game_width) / 2.0).max(0.0) } else { 0.0 }
+    let own = draw.marks.Rect.of(left, top, left + game_width, top + game_height)
+    let pane: Option<draw.marks.Rect> = if is_collapsed { .None } else if is_at_sea { .Some(draw.marks.Rect.of(0.0, own.y1.min(bottom), width, bottom)) } else { .Some(draw.marks.Rect.of(game_width.min(width), top, width, bottom)) }
+    Arranged { width, height, is_narrow: true, header, game: own, scale, pane, is_stacked: is_at_sea, transport }
+}
+/// `game`: how large the game's window is by itself, `room`: where all windows may stand.
+fn arrange(is_at_sea: bool, game: (f32, f32), room: (f32, f32), share: f32, m: BattleSizes) -> Arranged {
+    let (width, height) = (room.0 - m.margin * 2.0, room.1 - m.margin * 2.0)
+    if room.0 > m.narrow_at {
+        for scale in [1.0f32, m.narrow_scale] {
+            // It is chosen for the pane all out, so that nothing changes its size while the pane moves.
+            let opened = wide(is_at_sea, game, scale, 1.0, m)
+            if opened.width <= width && opened.height <= height { return wide(is_at_sea, game, scale, share, m) }
+        }
+    }
+    narrow(is_at_sea, game, room, share < 1.0, m)
+}
+/// A window without the game's window in it, which is as high as its lines: a sinking that no battle is known of.
+fn arrange_lines(is_at_sea: bool, content: f32, room: (f32, f32), m: BattleSizes) -> Arranged {
+    let (width, height) = (m.pane(is_at_sea).min(room.0), (m.header + content.ceil()).min(room.1))
+    Arranged {
+        width, height, is_narrow: false, header: draw.marks.Rect.of(0.0, 0.0, width, m.header), game: draw.marks.Rect.of(0.0, m.header, 0.0, m.header), scale: 1.0,
+        pane: .Some(draw.marks.Rect.of(0.0, m.header, width, height.max(m.header))), is_stacked: false, transport: draw.marks.Rect.of(0.0, height, width, height),
+    }
+}
+
+/// Where the window goes when its parts lie as in `after` now, or nothing when it stays. `rect`: where it is, `room`: where it may be. What the user looks at stays
+/// where it was: the game's window keeps its middle.
+fn placed(before: Option<Arranged>, after: Arranged, rect: draw.marks.Rect, room: draw.marks.Rect) -> Option<draw.marks.Rect> {
+    if after.is_narrow { return .Some(room) }
+    let centred = draw.marks.Rect.from_size(room.x0 + ((room.width() - after.width) / 2.0).max(0.0), room.y0 + ((room.height() - after.height) / 2.0).max(0.0), after.width, after.height)
+    let .Some(was) = before else { return .Some(centred) }
+    if was == after && (rect.width() - after.width).abs() < 0.5 && (rect.height() - after.height).abs() < 0.5 { return .None }
+    if was.is_narrow { return .Some(centred) }
+    let middle = rect.x0 + (was.game.x0 + was.game.x1) / 2.0
+    let x = (middle - (after.game.x0 + after.game.x1) / 2.0).clamp(room.x0, (room.x1 - after.width).max(room.x0))
+    let y = rect.y0.clamp(room.y0, (room.y1 - after.height).max(room.y0))
+    .Some(draw.marks.Rect.from_size(x, y, after.width, after.height))
+}

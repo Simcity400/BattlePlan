@@ -1,0 +1,199 @@
+/// What the reader looks at for itself, behind the closed gate, in place of hooks that came round for everybody. A hooked call costs the game's thread up to a quarter of a microsecond, whether anything changed or not.
+/// A look costs it a nanosecond for each line of 64 bytes, which its caches lose, and us some more beside it. So a look touches the same watches as the hooks did, and whoever asks a watch doesn't notice.
+///
+///     looks.look(game_state, world, has_round, is_half_done)         // after the notes were played, before `collector.timing.begin_look`
+///
+/// **Why it finds what the hooks found.** Each of these watches vouches for values that a reader keeps from one look to the next. A look reads exactly those values, compares them with the ones of the look before,
+/// byte by byte, and touches whom another one belongs to. What changed and changed back within the hour is the same for the reader too, for he only ever sees the end of an hour: none of these watches has events.
+/// That holds because three of them are looked at in every hour that is read: what the look saw last is what a reader has. The opinions aren't, see below.
+/// When something can't be read, everybody counts as touched, and the next look begins anew. So does the first one, and one in another world.
+///
+/// | Watch | What is looked at | Hooks that went, and their calls on the recorded day |
+/// |---|---|---|
+/// | `world_inputs.DYNAMIC_MODIFIERS` | the entries in the list of every country, with their values | `dynamic_modifier_daily_update` 2,072 |
+/// | `countries.COUNTERS` | how many commanders a country has on land and at sea | `remove_unit_leader` 5,200 |
+/// | `war_goals.WAR_GOALS` | the goals in both lists of a country | `destroy_war_goal` 534 |
+/// | `relations.OPINIONS` | once a day, what every country thinks of each living one | `recompute_opinion`, but only at the call in the daily round: 8,100 of 8,183 |
+///
+/// **The opinions** stand in a matrix of all countries that could be, 439 by 440, and most of them never live. To read all of it every hour would cost the game more than the hook. So the hook stays for whoever works out one opinion,
+/// the game's daily round over the living leaves it out (a PASS line), and only in the hour of a round are the opinions of the living compared. The round takes a country as living that owns a state or hosts somebody (0x7314b8 and 0x7314c8 in 1.20.2.1), and
+/// so do we, with those who lived an hour ago: a country may go in the same hour behind the round.
+///
+/// Between two rounds a reader has read again whom the hooks named, and the look hasn't. When the round puts the old value back, it is the same for the look and another one for the reader: in a campaign of the United Kingdom 89 opinions
+/// went to 0 at 23:00, and at midnight they were what they had been. So a round also names everybody who was touched since the round before.
+///
+/// **An hour that was read in the middle of a change** (`Capture.late` is 2) may hold a value that never stood at an hour's end. Kept, it would be taken for unchanged when a later round puts exactly that one there. So nothing is kept of such
+/// an hour, and at the next everybody counts as touched.
+namespace collector.observe.changes.looks
+
+/// Opinions, modifiers, commanders and war goals, in the order of `refused`.
+priv const WATCHES: [collector.timing.Watch; 4] = [collector.observe.changes.relations.OPINIONS, collector.observe.changes.world_inputs.DYNAMIC_MODIFIERS, collector.observe.changes.countries.COUNTERS, collector.observe.changes.war_goals.WAR_GOALS]
+
+pub struct Looks {
+    /// The world whose values these are. 0 is none.
+    priv world: u64
+    priv opinions: Opinions
+    priv modifiers: Pieces
+    priv commanders: Pieces
+    priv goals: Pieces
+    /// How often each of them couldn't be read, for the status.
+    pub refused: [u64; 4]
+}
+pub fn Looks.new() -> Looks { Looks { world: 0, opinions: Opinions.new(), modifiers: Pieces.new(), commanders: Pieces.new(), goals: Pieces.new(), refused: [0; 4] } }
+
+/// `world`: the number of the world that is read (`Capture.world`). `has_round`: the game may have gone over all opinions since the last look (the marks of `opinion_rounds`). `is_half_done`: somebody was in the middle of a change.
+pub fn Looks.look(mut looks: Looks, game_state: u64, world: u64, has_round: bool, is_half_done: bool) needs { engine.memory.Game, collector.timing.Marking } {
+    looks.look_for(game_state, world, has_round, is_half_done, WATCHES)
+}
+/// The same for any four watches: a test has its own.
+fn Looks.look_for(mut looks: Looks, game_state: u64, world: u64, has_round: bool, is_half_done: bool, watches: [collector.timing.Watch; 4]) needs { engine.memory.Game, collector.timing.Marking } {
+    if world != looks.world {
+        looks.forget()
+        looks.world = world
+    }
+    let countries: Vec<engine.memory.Country> = []
+    let is_listed = (try push_countries(game_state, mut countries)).is_ok()
+    if !looks.opinions.look(countries, is_listed, has_round, watches[0]) { looks.refused[0] += 1 }
+    looks.modifiers.begin_look()
+    let is_read = is_listed && (try push_modifiers(countries, mut looks.modifiers)).is_ok()
+    if !looks.modifiers.tell(watches[1], is_read) { looks.refused[1] += 1 }
+    looks.commanders.begin_look()
+    is_read = is_listed && (try push_commanders(countries, mut looks.commanders)).is_ok()
+    if !looks.commanders.tell(watches[2], is_read) { looks.refused[2] += 1 }
+    looks.goals.begin_look()
+    is_read = is_listed && (try push_goals(countries, mut looks.goals)).is_ok()
+    if !looks.goals.tell(watches[3], is_read) { looks.refused[3] += 1 }
+    if is_half_done { looks.forget() }
+}
+priv fn Looks.forget(mut looks: Looks) {
+    looks.opinions.pieces.forget()
+    looks.modifiers.forget()
+    looks.commanders.forget()
+    looks.goals.forget()
+}
+
+struct Opinions {
+    /// As they were at the last round.
+    priv pieces: Pieces
+    /// The addresses of the countries that lived when it was looked last.
+    priv living: Vec<u64>
+    /// The newest touch that was there when the pieces were read. Of later ones they know nothing.
+    priv told: u32
+}
+fn Opinions.new() -> Opinions { Opinions { pieces: Pieces.new(), living: [], told: 0 } }
+
+/// Reads and compares them if there was a round, or if nothing stands that the next one could be held against. False when they couldn't be read.
+fn Opinions.look(mut opinions: Opinions, countries: [engine.memory.Country], is_listed: bool, has_round: bool, watch: collector.timing.Watch) -> bool needs { engine.memory.Game, collector.timing.Marking } {
+    let before = std.mem.take(mut opinions.living)
+    let is_read = is_listed && (try push_living(countries, mut opinions.living)).is_ok()
+    if is_read && !has_round && opinions.pieces.stands { return true }
+    let touched: Vec<u64> = []
+    let is_known = watch.touched(opinions.told, mut touched)
+    opinions.pieces.begin_look()
+    is_read = is_read && (try push_opinions(countries, before, opinions.living, mut opinions.pieces)).is_ok()
+    is_read = opinions.pieces.tell(watch, is_read)
+    if is_known { for status in touched { watch.touch_also(status) } } else { watch.touch_every() }
+    // What we touch ourselves belongs to this look, so the next round doesn't name it again.
+    opinions.told = (watch.stamp_of_all() ?? (0, 0)).0.to_u32()
+    is_read
+}
+
+priv fn refuse(why: str) fails { engine.memory.Refused } { fail engine.memory.Refused { why: why.clone() } }
+priv fn some<T>(move found: Option<T>, why: str) -> T fails { engine.memory.Refused } {
+    let .Some(value) = move found else { fail engine.memory.Refused { why: why.clone() } }
+    value
+}
+
+priv fn push_countries(game_state: u64, mut countries: Vec<engine.memory.Country>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let reader = engine.country.CountryReader.new(game_state)?
+    for slot in 1..reader.count() { if reader.at(slot)? is .Some(country) { countries.push(country) } }
+}
+priv fn diplomacy_of(country: engine.memory.Country) -> engine.memory.Object<engine.parts.DiplomacyStatus> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let object: engine.memory.Object<engine.country.Country> = engine.memory.Object { address: country.pointer }
+    let address = object.expect(engine.country.Country.DIPLOMACY_STATUS, "a country's diplomacy")?
+    if address == 0 { refuse("a country without diplomacy")? }
+    engine.memory.Object { address }
+}
+/// The bytes of a list, whatever its elements are.
+priv fn push_elements(list: engine.memory.List, stride: u64, mut to: Pieces) needs { engine.memory.Game } fails { engine.memory.Refused } { to.read(list.data, list.count.to_u64() * stride)? }
+
+/// How many it hosts, behind its diplomacy, as the daily round asks.
+priv const HOSTED: engine.memory.Field<engine.parts.DiplomacyStatus, i32> = engine.memory.Field { offset: 0x1f0 }
+priv fn push_living(countries: [engine.memory.Country], mut to: Vec<u64>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    for country in countries {
+        let object: engine.memory.Object<engine.country.Country> = engine.memory.Object { address: country.pointer }
+        let is_living = object.expect(engine.country.Country.OWNED_STATE_COUNT, "a country's states")? > 0 || diplomacy_of(country)?.expect(HOSTED, "whom a country hosts")? > 0
+        if is_living { to.push(country.pointer) }
+    }
+}
+priv const OPINION: engine.memory.Shape<engine.country.RelationStatus> = engine.memory.Shape.new([engine.country.RelationStatus.OPINION.part()])
+/// One piece for each status of a country towards one that lives or lived an hour ago, by its address.
+priv fn push_opinions(countries: [engine.memory.Country], before: [u64], now: [u64], mut to: Pieces) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let slots: Vec<u32> = [country.canonical_slot for country in countries if now.any({ one => one == country.pointer }) || before.any({ one => one == country.pointer })]
+    for country in countries {
+        let matrix = some(diplomacy_of(country)?.list(engine.parts.DiplomacyStatus.RELATIONS, 8), "a country's relations")?
+        let statuses: Vec<u64> = Vec.with_capacity(slots.len())
+        for slot in slots {
+            let status = some(engine.memory.read<u64>(some(matrix.element(slot, 8), "a country's relations")?), "a country's relations")?
+            if status != 0 { statuses.push(status) }
+        }
+        let rows = engine.memory.gather(move statuses, OPINION)
+        for i in 0..rows.len() {
+            to.begin(rows.object(i).address)
+            to.push_u32(some(rows.get(i, engine.country.RelationStatus.OPINION), "an opinion")?.to_u32())
+        }
+    }
+}
+
+/// One piece for each country, by its address, as the notes had it.
+priv fn push_modifiers(countries: [engine.memory.Country], mut to: Pieces) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    for country in countries {
+        let object: engine.memory.Object<engine.country.Country> = engine.memory.Object { address: country.pointer }
+        let container = object.address_of(engine.country.Country.DYNAMIC_MODIFIERS)
+        let entries = some(engine.memory.List.read(container.wrapping_add(engine.world.DynamicModifierContainer.ENTRIES), engine.world.DynamicModifierEntry.STRIDE), "a country's modifiers")?
+        to.begin(country.pointer)
+        for ordinal in 0..entries.count {
+            let entry = engine.world.DynamicModifierEntry.header(entries.element(ordinal, engine.world.DynamicModifierEntry.STRIDE) ?? 0)?
+            for number in [entry.scope_country, entry.scope_state.to_u32(), entry.days_remaining.to_u32(), entry.enabled.to_u32(), entry.values.count] { to.push_u32(number) }
+            to.push_u64(entry.definition)
+            push_elements(entry.values, 8, mut to)?
+        }
+    }
+}
+
+/// One piece for each country: how many commanders it has. Who they are the hook of `insert_unit_leader` tells.
+priv fn push_commanders(countries: [engine.memory.Country], mut to: Pieces) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    for country in countries {
+        let object: engine.memory.Object<engine.country.Country> = engine.memory.Object { address: country.pointer }
+        let rosters: engine.memory.Object<engine.country.CountryRosters> = engine.memory.Object { address: object.expect(engine.country.Country.CHARACTERS, "a country's characters")? }
+        to.begin(country.id.to_u64())
+        // A country may have nobody at all.
+        if rosters.address == 0 { continue }
+        for field in [engine.country.CountryRosters.ARMY_LEADERS, engine.country.CountryRosters.NAVY_LEADERS] {
+            to.push_u32(some(engine.memory.read<u32>(rosters.address_of(field).wrapping_add(engine.memory.List.COUNT.offset)), "how many commanders a country has")?)
+        }
+    }
+}
+
+/// What is read of a goal, but for its three lists.
+priv const GOAL_PARTS: engine.memory.Shape<engine.country.WarRelationGoals> = engine.memory.Shape.new([engine.country.WarRelationGoals.HANDLE.part(), engine.country.WarRelationGoals.EXPIRES.part(), engine.country.WarRelationGoals.NAME_TOKEN.part(), engine.country.WarRelationGoals.ACTOR.part(), engine.country.WarRelationGoals.RECIPIENT.part(), engine.country.WarRelationGoals.TYPE.part()])
+/// One piece for each country, by its number.
+priv fn push_goals(countries: [engine.memory.Country], mut to: Pieces) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    for country in countries {
+        let diplomacy = diplomacy_of(country)?
+        to.begin(country.id.to_u64())
+        let unused = some(diplomacy.list(engine.parts.DiplomacyStatus.OWNED_WARGOALS, 8), "a country's war goals")?
+        push_elements(unused, 8, mut to)?
+        let goals: Vec<u64> = []
+        let all = some(diplomacy.list(engine.country.WarRelationGoalsInventory.ALL_GOALS, 8), "a country's war goals")?
+        all.pointers("a country's war goals") { _, goal => goals.push(goal) }?
+        for goal in goals {
+            to.push_u64(goal)
+            if goal == 0 { continue }
+            for part in GOAL_PARTS.parts() { to.read(goal + part.from, part.length)? }
+            let object: engine.memory.Object<engine.country.WarRelationGoals> = engine.memory.Object { address: goal }
+            push_elements(some(object.list(engine.country.WarRelationGoals.STATES, 8), "the states of a war goal")?, 8, mut to)?
+            for field in [engine.country.WarRelationGoals.LIBERATE, engine.country.WarRelationGoals.PUPPETS] { push_elements(some(object.list(field, 4), "the countries of a war goal")?, 4, mut to)? }
+        }
+    }
+}

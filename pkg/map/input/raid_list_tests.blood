@@ -1,0 +1,323 @@
+/// Which targets a list of raids gets while hours, countries and histories go by (the reader's case of 27 December and what hangs together with it).
+namespace map.input
+
+priv const RAID_CUTOFFS: map.layers.run.Limits = map.layers.run.Limits {
+    counters: 900.0f32, units: 120.0f32, ships: 240.0f32, unit_arrows: 875.0f32, land_combats: 1500.0f32, naval_combats: 1500.0f32, naval_missions: 1600.0f32
+    bases: 900.0f32, map_objects: 1100.0f32, sprawl: 220.0f32, railways: 300.0f32, weather: 1500.0f32, fog: 400.0f32, map_text: 500.0f32, labels: 1100.0f32
+    names: 260.0f32, snow_grade: 700.0f32
+}
+priv fn target(building: u32) -> map.raids.OfferTarget {
+    map.raids.OfferTarget {
+        scope: record.tables.domains.projects.RaidScope { province: 5, state: 2, leader_reference: 0, leader_province: 0, building_type: building, building_location: 0, building_flags: 0, building_country: 0, leader_country: .None }, kinds: [1]
+    }
+}
+/// The targets lie in province 5, and the icon stands over province 6. There is another offer before it in the list, over province 5.
+priv const PLACE: map.raids.OfferPlace = map.raids.OfferPlace { group: 5, icon: 6 }
+priv fn at_hour(hour: i32) -> map.raids.OffersFor { map.raids.OffersFor { at: record.file.RunHour { run: 3, hour }, country: 1 } }
+/// What may be struck in province 5 at an hour. 0: nothing.
+priv fn offers(hour: i32, building: u32) -> map.raids.RaidOffers {
+    let places: Vec<(map.raids.OfferPlace, Vec<map.raids.OfferTarget>)> = [(map.raids.OfferPlace { group: 4, icon: 5 }, [target(44)])]
+    if building != 0 { places.push((PLACE, [target(building)])) }
+    map.raids.RaidOffers.of(at_hour(hour), places)
+}
+/// The picture of an hour, with who looks and what he sees.
+priv fn look_at(mut live: LiveMap, hour: i32, recording: u64) {
+    let moment = map.hour.Moment { at: record.file.RunHour { run: 3, hour }, read_from: 1_000 }
+    live.view_[0].slot.shown = .Some(map.view.ShownHour { line: 1, hour, viewer: .Some(1) })
+    live.view_[0].slot.pair.shown.shown = .At(moment)
+    let viewer = map.reads.Viewer.nothing()
+    viewer.ours = 1
+    let (first, second) = (map.layers.run.LayerOut.nothing(), map.layers.run.LayerOut.nothing())
+    first.viewer.push(viewer)
+    second.vision.push(map.reads.Vision.nothing())
+    let one = map.layers.run.LayerSlot.of(.Viewer, move first, 0)
+    let two = map.layers.run.LayerSlot.of(.Vision, move second, 0)
+    one.stands = .Some(live.view_[0].slot.pair.shown.shown)
+    two.stands = .Some(live.view_[0].slot.pair.shown.shown)
+    one.version = 1
+    two.version = 1
+    let layers = map.layers.run.Layers.nothing()
+    let (a, b) = (map.layers.run.Layer.Viewer.wave(), map.layers.run.Layer.Vision.wave())
+    layers.waves[a].push(one)
+    layers.waves[b].push(two)
+    layers.options = .Some(live.choices.options.clone())
+    live.view_[0].slot.layers = move layers
+    live.show_input(.Some(shown_at(hour, recording)))
+}
+priv fn shown_at(hour: i32, recording: u64) -> Shown { Shown { recording, branch: 1, at: record.file.RunHour { run: 3, hour }, seek: 1, viewer: .Some(1) } }
+priv fn list_of(hour: i32) -> map.raids.RaidDetails { map.raids.RaidDetails { number: 1, province: PLACE.icon, group: PLACE.group, at: record.file.RunHour { run: 3, hour }, header: .Ok("targets"), entries: [] } }
+/// The ticket and the building that a raid job was given as its only target, 0 without a job or of another kind, and the hour that it is read at.
+priv fn given_to(move job: Option<MapJob>) -> (u64, u32, i32) {
+    let .Some(own) = move job else { return (0, 0, 0) }
+    let MapJob { ticket, what, .. } = move own
+    match move what { .Targets { targets, seen, .. } => (ticket, if targets.len() == 1 { targets[0].scope.building_type } else { 0 }, seen.moment.at.hour), _ => (ticket, 0, 0) }
+}
+priv fn open_list(mut live: LiveMap, source: map.view.Source) -> (u64, u32, i32) { if live.question() is .Some(ask) { given_to(live.ask_for_raid(source, ask)) } else { (0, 0, 0) } }
+priv fn arrives(mut live: LiveMap, ticket: u64, asked: Option<Question>, hour: i32) {
+    let (told, rows) = JobTold.Targets(list_of(hour)).with_rows()
+    if live.take_ticket(ticket, asked, .Some(rows), false) is .Some(_) { live.take_told_job(ticket, move told) }
+}
+priv fn quiet_run(mut writer: record.write.Writer, run: u64) needs { record.write.Writing } fails { record.write.NotWritten, record.Invalid } {
+    for hour in 1_000i32..1_040i32 {
+        let _ = writer.runs[run].states[0].born(record.file.Key { high: 0, low: 1 })?
+        writer.end_hour(run, hour)?
+    }
+    writer.commit()?
+}
+test "a raid icon opens a list while the previous hour's list is hidden and closes a visible list" {
+    provide { wgpu.Calls, wgpu.Memory } {
+        let live = without_card()
+        let hit = map.raids.RaidHit { part: .Icon(.Offer(PLACE.group)), province: PLACE.icon, rect: [0.0f32, 0.0f32, 1.0f32, 1.0f32], layer: 0, is_supported: true }
+        live.show_input(.Some(shown_at(1_010, 7)))
+        live.details.push(list_of(1_010))
+        live.show_input(.Some(shown_at(1_011, 7)))
+        live.view_[0].scripts.offers = offers(1_011, 9)
+        live.new_click()
+        live.click_raid(hit, [0.0f32, 0.0f32], window.input.Mods {})
+        assert live.clicked is .Some(held) && held.place == .Some(PLACE)
+        let ticket = live.ticket(.Click)
+        let asked = live.question()
+        arrives(mut live, ticket, asked, 1_011)
+        assert live.has_list()
+        live.new_click()
+        live.click_raid(hit, [0.0f32, 0.0f32], window.input.Mods {})
+        assert live.details.is_empty() && live.clicked is .None
+        let ring = wgpu.Ring.new()
+        live.close(mut ring)
+        ring.close()
+    }
+}
+test "map question: a list of raid targets, open or clicked, has all targets of the shown hour or none" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        let writer = record.write.Writer.create(std.sys.Fs.open("r", .ReadWriteCreate)?, record.write.LIVE_RULES)?
+        defer writer.close()
+        let run = writer.begin_run(3, record.file.RunStart { first: 1_000, ..record.file.RunStart.nowhere() })?
+        let _ = writer.declare(run, record.write.hours.recorded_tables(.Full)[record.tables.Table.LandCombats.id().to_u64()].declared.clone())?
+        quiet_run(mut writer, run)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let line = record.hour.Line { id: 1, branch: record.hour.Branch { id: 3, tip: 3 }, stretches: [], joins: [], gaps: [], live: false }
+        provide { wgpu.Calls, wgpu.Memory } {
+            let live = without_card()
+            let options = live.choices.options.clone()
+            let (held, _) = map.view.Held.at_first(on, options, map.layers.run.Heights { height: 1800.0f32, target: .None }, RAID_CUTOFFS, map.hour.Moment { at: record.file.RunHour { run: 3, hour: 1_010 }, read_from: 1_000 })
+            let source = map.view.Source { on, held, line }
+            let recording = held.history.recording
+
+            // Hour 1010 stands: building 7 may be struck, and its list is open.
+            live.view_[0].scripts.offers = offers(1_010, 7)
+            look_at(mut live, 1_010, recording)
+            live.details.push(list_of(1_010))
+            assert live.has_list() && !live.awaits_offers() && open_list(mut live, source) == (0, 0, 0)
+            let sees = map.layers.run.Layer.Vision.wave()
+            for at in 0..live.view_[0].slot.layers.waves[sees].len() { if live.view_[0].slot.layers.waves[sees][at].layer == .Vision {
+                live.view_[0].slot.layers.waves[sees][at].stands = .Some(.At(map.hour.Moment { at: record.file.RunHour { run: 3, hour: 1_009 }, read_from: 1_000 }))
+                live.view_[0].slot.layers.waves[sees][at].late = 1
+            } }
+            assert live.seen(source) is .None
+            look_at(mut live, 1_010, recording)
+            assert live.seen(source) is .Some(_)
+            // What was chosen since the layers were made is not in them: nothing is read with them.
+            assert live.seen(source) is .Some(_)
+            live.choices.options.fog = !live.choices.options.fog
+            assert live.seen(source) is .None
+            live.choices.options.fog = !live.choices.options.fog
+            live.choices.options.country = .Slot { slot: 2, tag: "ENG" }
+            assert live.seen(source) is .None
+            live.choices.options.country = options.country.clone()
+            // Nor with a layer that is still of the hour before.
+            let of_battles = map.layers.run.Layer.Engagements.wave()
+            live.view_[0].slot.layers.waves[of_battles].push(map.layers.run.LayerSlot.of(.Engagements, map.layers.run.LayerOut.nothing(), 0))
+            assert live.seen(source) is .None
+
+            // One hour on, before anybody has worked out what may be struck then: no list, and none is asked for with the targets of the hour before.
+            look_at(mut live, 1_011, recording)
+            assert open_list(mut live, source) == (0, 0, 0) && !live.has_list() && live.awaits_offers() && live.under_way.is_empty()
+            // The same for those of another country.
+            live.view_[0].scripts.offers = offers(1_011, 8)
+            live.view_[0].scripts.offers.country = 2
+            assert open_list(mut live, source) == (0, 0, 0) && live.awaits_offers()
+            // Now the offers of hour 1011 are there: building 9.
+            live.view_[0].scripts.offers = offers(1_011, 9)
+            let (ticket, building, hour) = open_list(mut live, source)
+            assert building == 9 && hour == 1_011 && live.is_asked(.Raid)
+            let asked = live.question()
+            arrives(mut live, ticket, asked, 1_011)
+            assert live.has_list() && live.details[0].at.hour == 1_011 && !live.awaits_offers()
+
+            // Nothing may be struck there for an hour: the list goes with its icon and comes back with it.
+            look_at(mut live, 1_012, recording)
+            live.view_[0].scripts.offers = offers(1_012, 0)
+            assert open_list(mut live, source) == (0, 0, 0) && !live.has_list() && !live.awaits_offers() && live.details.len() == 1
+            assert !live.needs_raid_vision()
+            live.show_input(.None)
+            assert !live.has_list() && live.details.len() == 1
+            assert !live.awaits_offers()
+            look_at(mut live, 1_013, recording)
+            live.view_[0].scripts.offers = offers(1_013, 10)
+            assert live.needs_raid_vision()
+            assert open_list(mut live, source).1 == 10
+
+            // A click whose answer an hour passes by waits for what may be struck in the new one.
+            live.new_click()
+            live.details.clear()
+            live.hold_click(.Raid, window.input.Mods {}, .Some(PLACE))
+            let first = given_to(live.ask_for_click(source))
+            let before = live.question()
+            assert first.1 == 10 && first.2 == 1_013
+            look_at(mut live, 1_014, recording)
+            arrives(mut live, first.0, before, 1_013)
+            assert live.details.is_empty() && live.clicked is .Some(_) && live.awaits_offers()
+            assert given_to(live.ask_for_click(source)) == (0, 0, 0) && live.clicked is .Some(_)
+            live.view_[0].scripts.offers = offers(1_014, 11)
+            let second = given_to(live.ask_for_click(source))
+            assert second.1 == 11 && second.2 == 1_014
+            let now = live.question()
+            arrives(mut live, second.0, now, 1_014)
+            assert live.has_list() && live.clicked is .None && live.refused.is_empty()
+            // Where nothing is offered any more it says so and is over.
+            live.new_click()
+            live.hold_click(.Raid, window.input.Mods {}, .Some(PLACE))
+            look_at(mut live, 1_015, recording)
+            live.view_[0].scripts.offers = offers(1_015, 0)
+            assert given_to(live.ask_for_click(source)) == (0, 0, 0) && live.clicked is .None && live.refused.len() == 1
+
+            // A failed read is different from a province with no offers.
+            live.refused = std.BTreeMap.new()
+            live.view_[0].scripts.offers.withheld.push("the raid table is absent")
+            live.hold_click(.Raid, window.input.Mods {}, .Some(PLACE))
+            assert given_to(live.ask_for_click(source)) == (0, 0, 0) && live.clicked is .None
+            assert live.refused.get_cloned("${click_name(.Raid)}: the raid table is absent") == .Some(1)
+
+            let ring = wgpu.Ring.new()
+            live.close(mut ring)
+            ring.close()
+        }
+    }
+}
+test "a jump invalidates raid offers" {
+    provide { wgpu.Calls, wgpu.Memory } { assert stale_offer(Shown { seek: 2, ..shown_at(1_021, 7) }) }
+}
+test "another run at the same hour invalidates raid offers" {
+    provide { wgpu.Calls, wgpu.Memory } { assert stale_offer(Shown { at: record.file.RunHour { run: 4, hour: 1_010 }, ..shown_at(1_010, 7) }) }
+}
+test "a change of viewer invalidates raid offers" {
+    provide { wgpu.Calls, wgpu.Memory } { assert stale_offer(Shown { viewer: .Some(2), ..shown_at(1_010, 7) }) }
+}
+priv fn stale_offer(other: Shown) -> bool needs { wgpu.Gpu } {
+    let live = without_card()
+    live.show_input(.Some(shown_at(1_010, 7)))
+    live.view_[0].scripts.offers = offers(1_010, 7)
+    let began = live.offered(PLACE.group) is .Some(targets) && targets.len() == 1
+    live.hold_click(.Raid, window.input.Mods {}, .Some(PLACE))
+    let ticket = live.ticket(.Click)
+    let asked = live.question()
+    live.show_input(.Some(other))
+    arrives(mut live, ticket, asked, 1_010)
+    let ended = live.details.is_empty() && live.under_way.is_empty() && live.offered(PLACE.group) is .None
+    let ring = wgpu.Ring.new()
+    live.close(mut ring)
+    ring.close()
+    began && ended
+}
+test "map question: an open list of raid targets outlasts a gap and closes with another history or country" {
+    provide { wgpu.Calls, wgpu.Memory } {
+        let live = without_card()
+        for other in [Shown { branch: 2, ..shown_at(1_011, 7) }, Shown { recording: 8, ..shown_at(1_011, 7) }, Shown { viewer: .Some(2), ..shown_at(1_011, 7) }] {
+            live.details.clear()
+            live.show_input(.Some(shown_at(1_010, 7)))
+            live.details.push(list_of(1_010))
+            live.show_input(.None)
+            live.show_input(.Some(shown_at(1_011, 7)))
+            assert live.details.len() == 1
+            live.show_input(.None)
+            live.show_input(.Some(other))
+            assert live.details.is_empty()
+        }
+        // A click that only another country has made void doesn't blame the hour.
+        live.show_input(.Some(shown_at(1_010, 7)))
+        live.refused = std.BTreeMap.new()
+        live.ask_click(.SeaBase(5), window.input.Mods {})
+        live.show_input(.Some(Shown { viewer: .Some(2), ..shown_at(1_010, 7) }))
+        assert live.clicked is .None && live.refused.get_cloned("the naval base's task forces: another country has looked at the map since the click") == .Some(1)
+        let ring = wgpu.Ring.new()
+        live.close(mut ring)
+        ring.close()
+    }
+}
+test "an unknown viewer suspends a raid list without giving it to the next country" {
+    provide { wgpu.Calls, wgpu.Memory } {
+        let live = without_card()
+        live.show_input(.Some(shown_at(1_010, 7)))
+        live.details.push(list_of(1_010))
+        live.show_input(.Some(Shown { viewer: .None, ..shown_at(1_011, 7) }))
+        assert !live.details.is_empty() && !live.has_list() && !live.awaits_offers()
+        live.show_input(.Some(shown_at(1_010, 7)))
+        assert live.has_list()
+        live.show_input(.Some(Shown { viewer: .None, ..shown_at(1_010, 7) }))
+        assert !live.has_list()
+        live.show_input(.Some(Shown { viewer: .Some(2), ..shown_at(1_010, 7) }))
+        assert live.details.is_empty()
+        let ring = wgpu.Ring.new()
+        live.close(mut ring)
+        ring.close()
+    }
+}
+test "map question: the picture is whole while a click on a raid waits for the raids of its hour" {
+    provide { wgpu.Calls, wgpu.Memory } {
+        let parts = map.world.Parts.nothing()
+        for at in 0..map.world.STEPS { parts.faults[at] = .Some("no file") }
+        let live = without_card()
+        live.view_[0].scripts.offers = offers(1_010, 7)
+        live.show_input(.Some(shown_at(1_010, 7)))
+        assert live.has_all(parts.bare(), [])
+        live.hold_click(.Raid, window.input.Mods {}, .Some(PLACE))
+        assert !live.has_all(parts.bare(), [])
+        for hour in 1_011i32..1_014i32 {
+            live.show_input(.Some(shown_at(hour, 7)))
+            assert live.has_all(parts.bare(), []) && live.clicked is .Some(_)
+            assert !live.needs_raid_vision()
+        }
+        let ring = wgpu.Ring.new()
+        live.close(mut ring)
+        ring.close()
+    }
+}
+test "a font request survives another battle layout and an earlier sprite delivery" {
+    provide { wgpu.Calls, wgpu.Memory } {
+        let battle = BattleWindow { painters: Vec.new_linear<map.gui.sprites.Painter>(), format: .Bgra8Unorm, window: map.windows.land_combat.host.CombatWindow.new(), walk: map.gui.files.Walk.new() }
+        battle.parts.push(map.gui.sprites.Wanted.nothing())
+        battle.lacks_pictures = false
+        let ticket: u64 = 0
+        if move battle.next_job() is .Some(job) { ticket = job.ticket }
+        assert ticket != 0 && battle.parts.is_empty()
+        battle.parts.push(map.gui.sprites.Wanted.nothing())
+        assert battle.next_job() is .None
+        battle.has_arrived(ticket)
+        assert battle.next_job() is .Some(_) && battle.parts.is_empty()
+        battle.close()
+    }
+}
+test "map question: a battle whose time is dragged has one read in the lane" {
+    provide { wgpu.Calls, wgpu.Memory } {
+        let battle = BattleWindow { painters: Vec.new_linear<map.gui.sprites.Painter>(), format: .Bgra8Unorm, window: map.windows.land_combat.host.CombatWindow.new(), walk: map.gui.files.Walk.new() }
+        let question = Question { map_number: battle.number, shown: shown_at(99, 7), click: 0, through: 100 }
+        battle.asked = .Some((11, question))
+        battle.next = .Some(101)
+        for hour in [50i32, 60, 70] {
+            battle.void_read()
+            battle.next = .Some(hour)
+        }
+        assert battle.wants(11) && battle.asked is .Some(_)
+        // Its answer is thrown away, and the hour that is wanted now is asked for.
+        let late = MapDone.with(11, .Battle([BattleHour { hour: 99, at: .None, read: .Err("late"), flags: [] }]))
+        late.question = .Some(question)
+        battle.take(move late)
+        let is_free = battle.asked is .None && !battle.is_void && battle.queue.is_empty() && battle.next == .Some(70)
+        battle.close()
+        assert is_free
+    }
+}

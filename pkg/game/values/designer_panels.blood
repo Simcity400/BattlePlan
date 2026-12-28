@@ -1,0 +1,90 @@
+/// Where the game's equipment and division designers put each value.
+namespace game.values.designer_panels
+
+@derive(Copy, Eq, Ord, Hash, std.arena.Ordinal)
+pub enum Panel { Cost, Base, Combat, Misc }
+
+pub fn Panel.title_key(panel: Panel) -> str {
+    match panel {
+        .Cost => "DESIGNER_EQUIPMENT_STATS_LABEL"
+        .Base => "DESIGNER_BASE_STATS_LABEL"
+        .Combat => "DESIGNER_COMBAT_STATS_LABEL"
+        .Misc => "FE_MISC_STATS"
+    }
+}
+
+priv const PRODUCTION_COST: str = "STAT_COMMON_BUILD_COST_IC"
+
+/// The base values of the tank, the plane and the ship designer, one after the other.
+priv const BASE: [str; 15] = [
+    "STAT_COMMON_MAXIMUM_SPEED", "STAT_COMMON_RELIABILITY", "STAT_COMMON_MAX_STRENGTH", "STAT_ARMY_SUPPLY_CONSUMPTION",
+    "STAT_COMMON_MAXIMUM_SPEED", "STAT_AIR_RANGE", "STAT_ARMY_SUPPLY_CONSUMPTION", "STAT_COMMON_WEIGHT", "STAT_COMMON_THRUST",
+    "STAT_NAVY_MAXIMUM_SPEED", "STAT_NAVY_RANGE", "STAT_COMMON_MAX_ORG", "STAT_COMMON_MAX_STRENGTH", "STAT_COMMON_RELIABILITY", "STAT_ARMY_SUPPLY_CONSUMPTION",
+]
+priv const COMBAT: [str; 24] = [
+    "STAT_ARMY_SOFT_ATTACK", "STAT_ARMY_HARD_ATTACK", "STAT_COMMON_PIERCING", "STAT_ARMY_HARDNESS", "STAT_COMMON_ARMOR", "STAT_ARMY_BREAKTHROUGH", "STAT_ARMY_DEFENSE", "STAT_AIR_ATTACK",
+    "STAT_AIR_DEFENCE", "STAT_AIR_ATTACK", "STAT_AIR_AGILITY", "STAT_AIR_SUPERIORITY", "STAT_AIR_NAVAL_STRIKE_ATTACK", "STAT_AIR_NAVAL_STRIKE_TARGETTING", "STAT_AIR_GROUND_ATTACK", "STAT_AIR_BOMBING",
+    "STAT_NAVY_LG_ATTACK", "STAT_NAVY_LG_ARMOR_PIERCING", "STAT_NAVY_HG_ATTACK", "STAT_NAVY_HG_ARMOR_PIERCING", "STAT_NAVY_TORPEDO_ATTACK", "STAT_NAVY_SUB_ATTACK", "STAT_COMMON_ARMOR", "STAT_NAVY_ANTI_AIR_ATTACK",
+]
+priv const MISC: [str; 21] = [
+    "STAT_ARMY_FUEL_CAPACITY", "STAT_COMMON_FUEL_CONSUMPTION", "STAT_ARMY_SUPRESSION", "STAT_ARMY_RECON", "STAT_ARMY_ENTRENCHMENT",
+    "STAT_COMMON_RELIABILITY", "STAT_COMMON_FUEL_CONSUMPTION", "STAT_NAVY_SURFACE_DETECTION", "STAT_NAVY_SUB_DETECTION", "STAT_COMMON_NIGHT_PENALTY", "STAT_NAVY_MINES_PLANTING", "STAT_NAVY_MINES_SWEEPING",
+    "STAT_COMMON_FUEL_CONSUMPTION", "STAT_NAVY_SURFACE_VISIBILITY", "STAT_NAVY_SURFACE_DETECTION", "STAT_NAVY_SUB_VISIBILITY", "STAT_NAVY_SUB_DETECTION", "STAT_NAVY_MINES_PLANTING", "STAT_NAVY_MINES_SWEEPING", "STAT_NAVY_WEATHER_PENALTY", "STAT_NAVY_HIT_PROFILE",
+]
+
+/// The panel of a value and its place, counted through all panels. An unknown value comes last.
+pub fn equipment_panel(label_key: str) -> (Panel, u64) {
+    if label_key == PRODUCTION_COST { return (.Cost, 0) }
+    for at in 0..BASE.len() { if BASE[at] == label_key { return (.Base, at) } }
+    for at in 0..COMBAT.len() { if COMBAT[at] == label_key { return (.Combat, BASE.len() + at) } }
+    for at in 0..MISC.len() { if MISC[at] == label_key { return (.Misc, BASE.len() + COMBAT.len() + at) } }
+    (.Misc, BASE.len() + COMBAT.len() + MISC.len())
+}
+
+/// Whether the game shows an equipment value as a percentage.
+pub fn percent(keyword: str) -> bool { keyword.ends_with("_factor") || keyword == "reliability" || keyword == "hardness" || keyword == "night_penalty" }
+pub fn division_percent(key: str) -> bool {
+    for line in DIVISION { if line.key == key && line.percent { return true } }
+    false
+}
+
+/// Where a division's value comes from.
+@derive(Copy, Eq)
+pub enum DivisionSource { Listed, Headline, Production, Manpower, Training, Width }
+@derive(Eq)
+pub struct DivisionStat { pub key: str, pub label_key: str, pub panel: Panel, pub source: DivisionSource = .Listed, pub percent: bool = false }
+
+pub fn DivisionStat.listed(line: DivisionStat) -> bool { !(line.source is .Headline | .Production) }
+pub fn DivisionStat.designer(line: DivisionStat) -> bool { line.source is .Listed | .Headline | .Production }
+
+pub const DIVISION: [DivisionStat; 29] = [
+    DivisionStat { key: "speed", label_key: "STAT_COMMON_MAXIMUM_SPEED", panel: .Base }
+    DivisionStat { key: "hp", label_key: "STAT_COMMON_MAX_STRENGTH", panel: .Base }
+    DivisionStat { key: "organisation", label_key: "STAT_COMMON_MAX_ORG", panel: .Base }
+    DivisionStat { key: "recovery-rate", label_key: "STAT_ARMY_DEFAULT_MORALE", panel: .Base }
+    DivisionStat { key: "reconnaissance", label_key: "STAT_ARMY_RECON", panel: .Base }
+    DivisionStat { key: "suppression", label_key: "STAT_ARMY_SUPRESSION", panel: .Base }
+    DivisionStat { key: "weight", label_key: "STAT_COMMON_WEIGHT", panel: .Base }
+    DivisionStat { key: "supply-use", label_key: "STAT_ARMY_SUPPLY_CONSUMPTION", panel: .Base }
+    DivisionStat { key: "reliability", label_key: "STAT_COMMON_RELIABILITY", panel: .Base, percent: true }
+    DivisionStat { key: "reliability-factor", label_key: "STAT_COMMON_RELIABILITY_FACTOR", panel: .Base, percent: true }
+    DivisionStat { key: "trickleback", label_key: "STAT_ARMY_CASUALTY_TRICKLEBACK", panel: .Base, percent: true }
+    DivisionStat { key: "experience-loss", label_key: "STAT_ARMY_EXPERIENCE_LOSS_FACTOR", panel: .Base, percent: true }
+    DivisionStat { key: "hardness", label_key: "STAT_ARMY_HARDNESS", panel: .Combat, source: .Headline, percent: true }
+    DivisionStat { key: "soft-attack", label_key: "STAT_ARMY_SOFT_ATTACK", panel: .Combat }
+    DivisionStat { key: "hard-attack", label_key: "STAT_ARMY_HARD_ATTACK", panel: .Combat }
+    DivisionStat { key: "air-attack", label_key: "STAT_AIR_ATTACK", panel: .Combat }
+    DivisionStat { key: "defense", label_key: "STAT_ARMY_DEFENSE", panel: .Combat }
+    DivisionStat { key: "breakthrough", label_key: "STAT_ARMY_BREAKTHROUGH", panel: .Combat }
+    DivisionStat { key: "armor", label_key: "STAT_COMMON_ARMOR", panel: .Combat }
+    DivisionStat { key: "piercing", label_key: "STAT_COMMON_PIERCING", panel: .Combat }
+    DivisionStat { key: "initiative", label_key: "STAT_ARMY_INITIATIVE", panel: .Combat, percent: true }
+    DivisionStat { key: "entrenchment", label_key: "STAT_ARMY_ENTRENCHMENT", panel: .Combat }
+    DivisionStat { key: "equipment-capture", label_key: "STAT_ARMY_EQUIPMENT_CAPTURE_FACTOR", panel: .Combat, percent: true }
+    DivisionStat { key: "width", label_key: "DESIGNER_COMBATWIDTH", panel: .Combat, source: .Width }
+    DivisionStat { key: "production-cost", label_key: PRODUCTION_COST, panel: .Cost, source: .Production }
+    DivisionStat { key: "manpower", label_key: "DESIGNER_MANPOWER", panel: .Cost, source: .Manpower }
+    DivisionStat { key: "training-time", label_key: "DESIGNER_TRAINING_TIME", panel: .Cost, source: .Training }
+    DivisionStat { key: "fuel-capacity", label_key: "STAT_ARMY_FUEL_CAPACITY", panel: .Cost }
+    DivisionStat { key: "fuel-usage", label_key: "STAT_COMMON_FUEL_CONSUMPTION", panel: .Cost }
+]

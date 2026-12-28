@@ -1,0 +1,14 @@
+{
+ "about": "A half-written file of a program that has ended is cleared away at the next start, and no other file",
+ "from": ["acceptance.rs what_an_ended_program_left_half_written_in_the_app_s_folder_is_gone_after_the_next_start"],
+ "recordings": {"alpha": "campaign-alpha"},
+ "steps": [
+  {"copy": ["$(alpha)", "$(run)/library/alpha.battleplan"]},
+  {"run": ["--help"], "so": ["ended = pid"]},
+  {"write": "$(config)/.tmp.$(ended).3", "text": "cut off"},
+  {"write": "$(config)/.tmp.$(ended).3.txt", "text": "not ours"},
+  {"play": [1, "settle", 1], "with": ["--library", "$(run)/library"],
+   "so": [
+    "it.app.library.state == 'listed' and len(it.app.library.entries) == 1 and not exists(f'{config}/.tmp.{ended}.3') and exists(f'{config}/.tmp.{ended}.3.txt')"]}
+ ]
+}

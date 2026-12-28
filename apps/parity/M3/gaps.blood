@@ -1,0 +1,70 @@
+/// What the look of a battle's colour says of every battle, against the rows of its hour, which another port of the same Rust function rates
+/// (`map.reads.combat.side_scores`, whose words the battle's window shows).
+namespace parity_m3
+
+/// `gaps FILE 0`: all hours of all runs. Counts how often each kind of row was missing, so that one can see what a recording asks.
+fn check_gaps(path: str) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker) catch { refused => fail Failed { message: refused.text() } }
+    defer on.close()
+    let reads: Vec<record.derive.Reads> = [record.derive.Reads { table: .LandCombats, columns: "*" }, record.derive.Reads { table: .LandCombatDetails, columns: "*" }]
+    for one in map.reads.combat.MEMBER_READS { reads.push(one.clone()) }
+    let out = std.bytes.Bytes.new()
+    // By kind: known, no details, Divisions, DivisionPanelStats, LandCombatDivisions, numbers, something else.
+    let (counts, wrong): ([u64; 7], u64) = ([0; 7], 0)
+    for run in 0..on.runs.len() {
+        let looks = record.looks.work_out(on, run, RULES, record.write.Stop.new()) catch { why => fail Failed { message: why.text() } }
+        let .Some(table) = on.runs[run].directory.table(.Recorded(record.tables.Table.LandCombats.id())) else { continue }
+        let keys = on.keys_of(record.hour.Kept.nothing(), table) catch { why => fail Failed { message: why.text() } }
+        let trace = looks.trace(.Colour)
+        let now = unrolled(trace, keys.len())
+        for hour in looks.first..looks.through + 1 {
+            now.go_to((hour - looks.first).to_u64())
+            let (frame, _) = record.derive.read_frame(on, record.hour.Kept.nothing(), reads, record.file.RunHour { run: looks.run, hour })
+            for row in 0..keys.len() {
+                let found = try frame.find_available<record.tables.domains.land.LandCombatRow>(keys[row].low)
+                let .Ok(.Some(battle)) = move found else { continue }
+                let told = trace.cells.numbers[now.cells[row].to_u64()]
+                let (kind, right) = rated(frame, battle)?
+                counts[kind] += 1
+                if told == right { continue }
+                wrong += 1
+                if wrong <= 6 { out.push_str("run ${looks.run} hour $hour battle ${battle.id}: the look says $told, the rows $right\n") }
+            }
+        }
+    }
+    out.push_str("known ${counts[0]}, without details ${counts[1]}, Divisions ${counts[2]}, DivisionPanelStats ${counts[3]}, LandCombatDivisions ${counts[4]}, numbers ${counts[5]}, other ${counts[6]}: $wrong wrong\n")
+    if wrong > 0 { fail Failed { message: out.to_str() ?? "wrong" } }
+    out
+}
+
+/// The look that the rows of the hour ask for, and its kind.
+priv fn rated(frame: record.derive.Frame, battle: record.tables.domains.land.LandCombatRow) -> (u64, i64) fails { Failed } {
+    let read = try frame.find_available<record.tables.domains.land.LandCombatDetailsRow>(battle.id)
+    let detail = match move read {
+        .Ok(.Some(row)) => row
+        .Ok(.None) => return (1, 15)
+        .Err(why) => fail Failed { message: "battle ${battle.id}: ${why.why}" }
+    }
+    let members = map.reads.combat.Members.read(frame, battle.id) catch { why => fail Failed { message: "battle ${battle.id}: ${why.why}" } }
+    let defines = map.reads.combat.ScoreDefines { avoid_with_defence: RULES.avoid_with_defence, avoid_without_defence: RULES.avoid_without_defence, organisation_die: RULES.organisation_die }
+    let scores = try map.reads.combat.side_scores(
+        [side_of(detail.sides[0], detail.attacker_bonus), side_of(detail.sides[1], detail.defender_bonus)], [battle.attackers, battle.defenders], defines
+        { side, division => members.fighter(side, division) }, { division => (try map.reads.combat.condition_of(frame, division)).ok() ?? .None }
+    )
+    match scores {
+        .Ok(both) => (0, seen_by(both[1], both[0]) << 2 | seen_by(both[0], both[1]))
+        .Err(.Division(id)) => (2, 15 | 1 << 4 | id.to_i64() << 8)
+        .Err(.MaximumStrength(id)) => (3, 15 | 2 << 4 | id.to_i64() << 8)
+        .Err(.Member { side, division }) => (4, 15 | 3 << 4 | side.to_i64() << 7 | division.to_i64() << 8)
+        .Err(.Numbers { side, division }) => (5, 15 | 4 << 4 | side.to_i64() << 7 | division.to_i64() << 8)
+    }
+}
+
+priv fn side_of(own: record.tables.domains.land.LandCombatSideDetails, bonus: i64) -> map.reads.combat.ScoreSide from { own } {
+    map.reads.combat.ScoreSide { committed: own.committed, organisation_loss_sum: own.organisation_loss_sum, organisation_loss_count: own.organisation_loss_count, bonus }
+}
+
+/// Rust: `combat_tint`.
+priv fn seen_by(own: i64, other: i64) -> i64 { if own > other.wrapping_mul(110_000) / 100_000 { record.looks.AHEAD } else if other > own.wrapping_mul(110_000) / 100_000 { record.looks.BEHIND } else { record.looks.EVEN } }

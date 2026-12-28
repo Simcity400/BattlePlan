@@ -1,0 +1,281 @@
+/// `window`: a window that the processor paints and shows before any driver is asked, and that the card then draws in, on a red ground; until it is closed. start.py looks at it from outside.
+/// `window busy`: the same, but it listens only every three seconds. Closed, it has to be gone at once all the same (`Ask.GoAtOnce`).
+/// `card [vulkan|warp|paper] [OUT]`: opens the card, makes the interface's programs, draws a window full of marks twice and reads it back. A line of milliseconds for each step.
+/// `line`: how long a save waits for its turn while every processor reads files, forked anew and by a task that stands ready for it (`app.turn.Beside.run`): milliseconds, the longest of ten.
+namespace parity_app_start
+
+priv const WIDTH: u32 = 1500
+priv const HEIGHT: u32 = 950
+
+priv fn step(name: str, mut last: u64) needs { std.sys.Clock, std.sys.Stdio } {
+    let now = std.sys.Clock.now()
+    let _ = try std.sys.Stdio.write_out("$name ${((now - last) / 10_000).to_f64() / 100.0}\n")
+    last = now
+}
+
+/// Panels of glass with rectangles on them, over the ground that the app has.
+priv fn build(mut sheet: draw.marks.Sheet, turn: u64) needs { sys.maths.C } {
+    let ink = draw.marks.Rgba { bits: 0xffd0_d0d0 }
+    for p in 0u64..24 {
+        let key = draw.marks.Key { bits: 10 + p }
+        let _ = sheet.out.slot(key, draw.marks.Transform.moving((p % 6).to_f32() * 245.0 + 12.0, (p / 6).to_f32() * 230.0 + 12.0))
+        sheet.out.part(key.child(1u8), draw.marks.Stamp { bits: turn + 1 }) { out =>
+            let _ = out.select_slot(key)
+            out.glass(key.child(20u64), draw.marks.Rect.from_size(0.0, 0.0, 235.0, 220.0), 6.0, draw.marks.Glass { tint: ink.with_alpha(0.1), flat_tint: ink, highlight: ink, edge: ink, edge_width: 1.0, blur: 18.0, source: .Backdrop })
+            for i in 0u64..40 {
+                let box = draw.marks.Rect.from_size((i % 4).to_f32() * 56.0 + 6.0, (i / 4).to_f32() * 21.0 + 6.0, 50.0, 15.0)
+                out.moving_rect(key.child(40 + i), draw.marks.Tween { from: box, to: box }, draw.marks.RectStyle.filled(ink.with_alpha(0.4)).with_radius(4.0))
+            }
+        }
+    }
+    sheet.settle(draw.marks.Fades { enter: 0.0, exit: 0.0 })
+}
+
+priv fn drawn(ask: wgpu.CardAsk, on_paper: bool, to: Option<str>) needs { wgpu.Gpu, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.tasks.Tasks, std.Unsafe, glyph.fill.Processor, glyph.fonts.Folders, glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } fails { wgpu.CardFault, draw.card.Refused } {
+    let last = std.sys.Clock.now()
+    let card = if on_paper { wgpu.Card.on_paper() } else { wgpu.Card.open(ask)? }
+    defer wgpu.Card.close(move card)
+    step("open ${card.about.name}", mut last)
+    let store = draw.card.Store.open(card, .Bgra8Unorm)?
+    defer draw.card.Store.close(move store)
+    step("programs", mut last)
+    let picture = draw.card.Picture.open(card, store, WIDTH, HEIGHT)?
+    defer draw.card.Picture.close(move picture)
+    let ring = wgpu.Ring.new()
+    defer wgpu.Ring.close(move ring)
+    let frame = draw.Frame.new()
+    defer draw.Frame.close(move frame, mut ring)
+    let text = glyph.Text.open(.BuiltIn)
+    defer glyph.Text.close(move text)
+    let sheet = draw.marks.Sheet.new()
+    let id = store.add(draw.card.Placement { rect: draw.marks.Rect.from_size(0.0, 0.0, WIDTH.to_f32(), HEIGHT.to_f32()) })?
+    let ground = draw.card.GroundLook { lights: [draw.card.Light { box: [0.1, 0.2, 0.8, 0.9], color: draw.marks.Rgba { bits: 0xa030_80f0 } }], lit: true, light_blur: 60.0, saturation: 1.3, glass_blur: 12.0, ..draw.card.GroundLook.plain(draw.marks.Rgba.from_hex(0x203040)) }
+    let with = draw.card.Drawing { ground, glass: true, clock: 0.0 }
+    last = std.sys.Clock.now()
+    for turn in 0u64..(if on_paper { 6 } else { 3 }) {
+        build(mut sheet, turn)
+        store.update(card, mut ring, mut frame, id, mut sheet, text)?
+        if on_paper {
+            let _ = picture.draw_on_paper(card, mut ring, mut frame, mut store, with, [.Sheet { id, cut: draw.Area.of(0, 0, WIDTH, HEIGHT), behind: .Ground }], [])?
+            step("painted $turn", mut last)
+            if turn == 0 && to is .Some(path) { let _ = try std.sys.Fs.write(path, picture.rows()) }
+            continue
+        }
+        let _ = picture.draw(card, mut ring, mut frame, mut store, with, [.Sheet { id, cut: draw.Area.of(0, 0, WIDTH, HEIGHT), behind: .Ground }], []) { _, _, _, _ => {} }?
+        let _ = frame.send(mut card, mut ring)?
+        let texels = card.read_texture(picture.target().texture, .Bgra8Unorm, WIDTH, HEIGHT)?
+        step("picture $turn", mut last)
+        if turn == 0 && to is .Some(path) { let _ = try std.sys.Fs.write(path, texels) }
+    }
+}
+
+priv const OWN: window.Id = window.Id { number: 1 }
+priv bundle Painting = { wgpu.Gpu, window.System, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 }
+priv fn ground(of: u32) -> draw.card.GroundLook { draw.card.GroundLook { lights: [draw.card.Light { box: [0.1, 0.2, 0.8, 0.9], color: draw.marks.Rgba { bits: 0xa030_80f0 } }], lit: true, light_blur: 60.0, saturation: 1.3, glass_blur: 12.0, ..draw.card.GroundLook.plain(draw.marks.Rgba.from_hex(of)) } }
+/// Until somebody closes it.
+priv fn in_window(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window.Told>, bell: window.Bell, texts: std.sync.Channel<glyph.Text>, is_busy: bool) needs { Painting } fails { wgpu.CardFault, draw.card.Refused } {
+    defer bell.ask(asks, .Leave)
+    let text = match move (try texts.recv()) { .Ok(own) => own, .Err(_) => return }
+    defer glyph.Text.close(move text)
+    let last = std.sys.Clock.now()
+    let native: Option<window.Native> = .None
+    while native is .None { if (try told.recv()).ok() is .Some(.Opened { native: own, .. }) { native = .Some(own) } }
+    step("window opened", mut last)
+    let whole = draw.Area.of(0, 0, WIDTH, HEIGHT)
+    let ring = wgpu.Ring.new()
+    defer wgpu.Ring.close(move ring)
+    let frame = draw.Frame.new()
+    defer draw.Frame.close(move frame, mut ring)
+    let sheet = draw.marks.Sheet.new()
+    {
+        let card = wgpu.Card.on_paper()
+        defer wgpu.Card.close(move card)
+        let store = draw.card.Store.open(card, .Bgra8Unorm)?
+        defer draw.card.Store.close(move store)
+        let picture = draw.card.Picture.open(card, store, WIDTH, HEIGHT)?
+        defer draw.card.Picture.close(move picture)
+        let id = store.add(draw.card.Placement { rect: draw.marks.Rect.from_size(0.0, 0.0, WIDTH.to_f32(), HEIGHT.to_f32()) })?
+        build(mut sheet, 0)
+        store.update(card, mut ring, mut frame, id, mut sheet, text)?
+        let _ = picture.draw_on_paper(card, mut ring, mut frame, mut store, draw.card.Drawing { ground: ground(0x203040), glass: true, clock: 0.0 }, [.Sheet { id, cut: whole, behind: .Ground }], [])?
+        step("painted", mut last)
+        let size = window.Size { width: WIDTH, height: HEIGHT }
+        bell.ask(asks, .Lay { window: OWN, picture: window.Picture { whole: size, part: window.Area { x: 0, y: 0, width: WIDTH.to_i32(), height: HEIGHT.to_i32() }, bytes: picture.rows() }, shows: true })
+        while !((try told.recv()).ok() is .Some(.Laid(_))) {}
+        step("in the window", mut last)
+    }
+    let .Some(.Windows { instance, window: address }) = native else { return }
+    let (card, surface) = wgpu.Card.open_for(wgpu.CardAsk {}, .Windows { instance, window: address })?
+    defer wgpu.Card.close(move card)
+    defer wgpu.Surface.close(move surface)
+    step("card opened", mut last)
+    let offer = surface.offer(card)?
+    let format = offer.format() ?? .Bgra8Unorm
+    let store = draw.card.Store.open(card, format)?
+    defer draw.card.Store.close(move store)
+    let picture = draw.card.Picture.open(card, store, WIDTH, HEIGHT)?
+    defer draw.card.Picture.close(move picture)
+    surface.configure(card, wgpu.SurfaceAsk { width: WIDTH, height: HEIGHT, format, usage: wgpu.TextureUsage.RENDER_ATTACHMENT | wgpu.TextureUsage.COPY_DST, present: offer.present(true), latency: 1 })?
+    let id = store.add(draw.card.Placement { rect: draw.marks.Rect.from_size(0.0, 0.0, WIDTH.to_f32(), HEIGHT.to_f32()) })?
+    sheet.resend()
+    store.update(card, mut ring, mut frame, id, mut sheet, text)?
+    let _ = picture.draw(card, mut ring, mut frame, mut store, draw.card.Drawing { ground: ground(0x802020), glass: true, clock: 0.0 }, [.Sheet { id, cut: whole, behind: .Ground }], []) { _, _, _, _ => {} }?
+    if surface.acquire(card)? is .Ready { texture, .. } {
+        picture.show(card, mut frame, texture)
+        let _ = frame.send(mut card, mut ring)?
+        surface.present(card)?
+        texture.release()
+    }
+    step("shown by the card", mut last)
+    if is_busy { bell.ask(asks, .GoAtOnce { window: OWN, on: true }) }
+    loop {
+        // As the app's task is while it takes a card over.
+        if is_busy { std.sys.Clock.sleep(std.time.millis(3000)) }
+        if (try told.recv()).ok() is .Some(.CloseAsked(_)) { return }
+        while is_busy && told.len() != 0 { if (try told.recv()).ok() is .Some(.CloseAsked(_)) { return } }
+    }
+}
+priv fn window_trial(is_busy: bool) -> u8 needs { Painting, std.sys.Env, std.sys.Fs, glyph.fill.Processor, glyph.fonts.Folders } {
+    // A task is lent no letters, but it may have them.
+    let texts = std.sync.Channel.unbounded<glyph.Text>()
+    match move texts.send(glyph.Text.open(.BuiltIn)) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() }
+    let (asks, told) = (std.sync.Channel.unbounded<window.Ask>(), std.sync.Channel.unbounded<window.Told>())
+    let last = std.sys.Clock.now()
+    let desk = match move (try window.Desk.open(window.About { name: "Start", identifier: "org.battleplan.start" }, asks, told)) { .Ok(own) => own, .Err(refused) => { std.sys.Stdio.eprintln(refused.why); asks.release(); told.release(); texts.close_drain { move one => one.close() }; return 1 } }
+    step("desktop", mut last)
+    let bell = desk.bell
+    let _ = asks.send(.Open { window: OWN, wish: window.Wish { title: "Start", size: window.Size { width: WIDTH, height: HEIGHT } } })
+    let why: Option<str> = scope {
+        let draws = fork { trial(asks, told, bell, texts, is_busy) }
+        let _ = try desk.run()
+        draws.join_ok()
+    }
+    desk.close()
+    asks.release()
+    told.release()
+    texts.close_drain { move one => one.close() }
+    if why is .Some(said) { std.sys.Stdio.eprintln(said); return 1 }
+    0
+}
+priv fn trial(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window.Told>, bell: window.Bell, texts: std.sync.Channel<glyph.Text>, is_busy: bool) -> Option<str> needs { Painting } {
+    in_window(asks, told, bell, texts, is_busy) catch {
+        wgpu.CardFault { why, .. } => return .Some(why)
+        draw.card.Refused { why } => return .Some(why)
+    }
+    .None
+}
+
+priv fn longer(one: u64, other: u64) -> u64 { if one > other { one } else { other } }
+priv const READS: u64 = 60_000
+/// As long as a look at one of the game's files takes.
+priv fn read_one(at: u64) -> u64 needs { std.sys.Clock } {
+    let (end, sum) = (std.sys.Clock.now() + 500_000, at)
+    while std.sys.Clock.now() < end { sum = sum.wrapping_mul(31).wrapping_add(7) }
+    sum
+}
+priv fn answer_all(asked: std.sync.Channel<u64>, told: std.sync.Channel<u64>) needs { std.sys.Clock } {
+    loop {
+        let .Ok(sent) = try asked.recv() else { return }
+        let _ = told.send(std.sys.Clock.now() - sent)
+    }
+}
+/// As `Beside.run` hands jobs out: from a task that sleeps on a list itself.
+priv fn fork_each(asked: std.sync.Channel<u64>, told: std.sync.Channel<u64>) needs { std.sys.Clock, std.tasks.Tasks } {
+    scope {
+        let all = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        loop {
+            let .Ok(sent) = try asked.recv() else { break }
+            all.push_linear(fork { let _ = told.send(std.sys.Clock.now() - sent) })
+        }
+        for one in move all { std.tasks.Task.join_ok(move one) }
+    }
+}
+priv fn wait_in_line() -> u8 needs { std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
+    let (ready, forked, told) = (std.sync.Channel.unbounded<u64>(), std.sync.Channel.unbounded<u64>(), std.sync.Channel.unbounded<u64>())
+    let (longest, longest_forked): (u64, u64) = (0, 0)
+    let files: Vec<u64> = [at for at in 0u64..READS]
+    scope {
+        let writer = fork { answer_all(ready, told) }
+        let hands_out = fork { fork_each(forked, told) }
+        std.sys.Clock.sleep(std.time.millis(50))
+        let reads = fork { let _ = std.tasks.par_map_dynamic(files, 1) { at => read_one(at) }.len() }
+        std.sys.Clock.sleep(std.time.millis(100))
+        for _ in 0u64..10 {
+            let _ = ready.send(std.sys.Clock.now())
+            longest = longer(longest, (try told.recv()).ok() ?? 0)
+            let _ = forked.send(std.sys.Clock.now())
+            longest_forked = longer(longest_forked, (try told.recv()).ok() ?? 0)
+        }
+        ready.close()
+        forked.close()
+        writer.join_ok()
+        hands_out.join_ok()
+        reads.join_ok()
+    }
+    ready.release()
+    forked.release()
+    told.release()
+    let _ = try std.sys.Stdio.write_out("standing ready ${longest / 1000} us, forked anew ${longest_forked / 1000} us\n")
+    // A save that waits for a tenth of a second waits for what is being read.
+    if longest < 100_000_000 { 0 } else { 1 }
+}
+
+/// Microseconds for as much work as the bands of one picture are: 64 of half a millisecond.
+priv fn paint_once() -> u64 needs { std.sys.Clock, std.tasks.Tasks } {
+    let (bands, began): (Vec<u64>, u64) = ([at for at in 0u64..64], std.sys.Clock.now())
+    let _ = std.tasks.par_map(bands) { at => read_one(at) }.len()
+    (std.sys.Clock.now() - began) / 1000
+}
+priv fn paint_some(asked: std.sync.Channel<u64>, told: std.sync.Channel<u64>) needs { std.sys.Clock, std.tasks.Tasks } {
+    loop {
+        if (try asked.recv()) is .Err(_) { return }
+        let _ = told.send(paint_once())
+    }
+}
+/// `share`: ten such pictures on a quiet pool, then while it reads files side by side, then while it reads parts that have files of their own, as the content of a recording is read.
+priv fn share_out() -> u8 needs { std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
+    let (asked, told) = (std.sync.Channel.unbounded<u64>(), std.sync.Channel.unbounded<u64>())
+    let files: Vec<u64> = [at for at in 0u64..READS / 2]
+    let parts: Vec<u64> = [at for at in 0u64..30]
+    let lines: Vec<str> = []
+    scope {
+        let painter = fork { paint_some(asked, told) }
+        for (name, way) in [("quiet", 0u64), ("files", 1), ("parts", 2)] {
+            scope {
+                let reads = fork {
+                    if way == 1 { let _ = std.tasks.par_map_dynamic(files, 1) { at => read_one(at) }.len() }
+                    if way == 2 { let _ = std.tasks.par_map_dynamic(parts, 1) { part => { let own: Vec<u64> = [at for at in 0u64..1000]; std.tasks.par_map_dynamic(own, 1) { at => read_one(at + part) }.len() } }.len() }
+                }
+                std.sys.Clock.sleep(std.time.millis(100))
+                let line = "$name:"
+                for _ in 0u64..10 {
+                    let _ = asked.send(0)
+                    line = "$line ${(try told.recv()).ok() ?? 0}"
+                }
+                lines.push(line)
+                reads.join_ok()
+            }
+        }
+        asked.close()
+        painter.join_ok()
+    }
+    asked.release()
+    told.release()
+    for line in lines { let _ = try std.sys.Stdio.write_out("$line us\n") }
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    provide { std.tasks.PoolTasks, sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, wgpu.Calls, wgpu.Memory, std.Unsafe, window.sdl.Sdl, window.win32.Win32, window.access.Kit, window.clipboard.Files, window.sound.Native, window.Callbacks } {
+        let words = std.os.args()
+        if !words.is_empty() && words[0] == "window" { return window_trial(words.len() > 1 && words[1] == "busy") }
+        if !words.is_empty() && words[0] == "line" { return wait_in_line() }
+        if !words.is_empty() && words[0] == "share" { return share_out() }
+        let ask = if words.len() > 1 && words[1] == "warp" { wgpu.CardAsk { adapter: "Basic Render", backends: .Some(wgpu.Backends.DX12) } } else { wgpu.CardAsk {} }
+        drawn(ask, words.len() > 1 && words[1] == "paper", if words.len() > 2 { .Some(words[2].clone()) } else { .None }) catch {
+            wgpu.CardFault { why, .. } => { std.sys.Stdio.eprintln(why); return 1 }
+            draw.card.Refused { why } => { std.sys.Stdio.eprintln(why); return 1 }
+        }
+        0
+    }
+}

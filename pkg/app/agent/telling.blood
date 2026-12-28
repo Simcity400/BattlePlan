@@ -1,0 +1,558 @@
+/// What `app ..` tells of the app: its state, the nodes on the screen, a widget with its options, and pictures.
+namespace app.agent
+
+fn pixels_json(width: u32, height: u32) -> std.json.Value { game.json.list([game.json.of_u64(width.to_u64()), game.json.of_u64(height.to_u64())]) }
+/// `KeyBindings` as `key-bindings`.
+fn dashed(name: str) -> str {
+    let out: str = ""
+    for letter in name.chars() {
+        if letter >= 'A' && letter <= 'Z' && !out.is_empty() { out.push("-") }
+        out.push_char(letter)
+    }
+    std.text.ascii_lower_str(out)
+}
+priv fn text_or_null(text: Option<str>) -> std.json.Value { if text is .Some(own) { game.json.of_text(own) } else { .Null } }
+
+// `app state`.
+
+priv fn section_name(section: settings.app.Section) -> str {
+    match section {
+        .Folders => "folders"
+        .Appearance => "appearance"
+        .Map(_) => "map"
+        .Widgets => "widgets"
+        .KeyBindings => "key-bindings"
+        .About => "about"
+    }
+}
+fn popover_name(popover: settings.app.Popover) -> str {
+    match popover {
+        .Settings => "settings"
+        .Countries => "countries"
+        .Time => "time"
+        .View => "view"
+        .Measure => "measure"
+    }
+}
+/// What a widget says of its picture: `body`, and what else there is of `says`, `control` and `reason`.
+priv fn body_json(widget: WidgetSeen) -> Vec<(str, std.json.Value)> {
+    let out: Vec<(str, std.json.Value)> = [("body", game.json.of_text(widget.body))]
+    if widget.says is .Some(says) { out.push(("says", game.json.of_text(says))) }
+    if widget.control is .Some(control) { out.push(("control", game.json.of_text(control))) }
+    if widget.reason is .Some(reason) { out.push(("reason", game.json.of_text(reason))) }
+    out
+}
+priv fn brief_json(widget: WidgetSeen) -> std.json.Value {
+    let out = body_json(widget)
+    out.push(("n", game.json.of_u64(widget.number.to_u64())))
+    out.push(("title", game.json.of_text(widget.title)))
+    game.json.object(move out)
+}
+/// Whether a widget still loads: `loading`, `loading-labelled`, `waiting`, or nothing is known of it yet.
+priv fn WidgetSeen.is_loading(widget: WidgetSeen) -> bool { widget.body == "loading" || widget.body == "loading-labelled" || widget.body == "waiting" || widget.body == "absent" }
+
+/// The state in short, or only these fields of it.
+fn Operator.state(mut own: Operator, fields: [str]) -> std.json.Value needs { Frames } fails { agent.Failure } {
+    own.look(Look { is_app_wanted: true, is_page_wanted: true })?
+    let now = own.seen.app.pop() catch { _ => fail astray() }
+    let all = state_members(now, now.snapshot(), own.seen, own.place, own.is_leased)
+    let out: Vec<(str, std.json.Value)> = []
+    for (key, value) in all { if fields.is_empty() || fields.any({ own_key => own_key == key }) { out.push((key.clone(), value.clone())) } }
+    game.json.object(move out)
+}
+priv fn state_members(now: settings.app.App, told: settings.app.Snapshot, seen: Seen, place: Place, is_leased: bool) -> Vec<(str, std.json.Value)> {
+    let recording: std.json.Value = .Null
+    if told.shown is .Some(shown) {
+        recording = game.json.object([
+            ("branch", game.json.of_u64(shown.branch)), ("first", app.data.time(shown.first)), ("last", app.data.time(shown.last)), ("name", game.json.of_text(shown.name)), ("path", game.json.of_text(shown.path.text)),
+        ])
+    }
+    let playhead: std.json.Value = .Null
+    if told.playback.hour is .Some(hour) { playhead = game.json.object([("date", app.data.date_json(hour)), ("hour", game.json.of_i64(hour.to_i64())), ("shownDate", app.data.shown_date(hour))]) }
+    let level: std.json.Value = if now.chosen_speed() is .Level(number) { game.json.of_u64(number.to_u64()) } else { .Null }
+    let widgets = [brief_json(widget) for widget in seen.widgets if !widget.is_hidden]
+    let page: std.json.Value = .Null
+    if now.location() is .Analytics { page = game.json.object([("id", game.json.of_text(told.page.id.text)), ("title", game.json.of_text(told.page.label)), ("widgets", game.json.list(move widgets))]) }
+    let loading: Vec<str> = if seen.map.is_loading { ["map"] } else { [] }
+    for widget in seen.widgets { if !widget.is_hidden && widget.is_loading() { loading.push(widget.title.clone()) } }
+    let (where_, section): (str, std.json.Value) = match now.location() {
+        .Map => ("map", .Null)
+        .Analytics => ("analytics", .Null)
+        .Simulator => ("simulator", .Null)
+        .Settings(own) => ("settings", game.json.of_text(section_name(own)))
+    }
+    [
+        ("agent", game.json.object([("lease", game.json.of_bool(is_leased))]))
+        ("details", game.json.list([game.json.object([("id", game.json.of_u64(window.id.number)), ("subject", game.json.of_text(window.subject)), ("title", game.json.of_text(window.title))]) for window in now.details().windows()]))
+        ("dialog", if told.leaving.prompt is .Some(prompt) { game.json.object([("detail", game.json.of_text(prompt.detail)), ("title", game.json.of_text(prompt.title))]) } else { .Null })
+        ("expanded", if told.page.expanded is .Some(id) { game.json.of_u64(id.number.to_u64()) } else { .Null }), ("kind", game.json.of_text(if place.kind == .Window { "window" } else { "headless" })), ("loading", game.json.of_texts(loading))
+        ("location", game.json.of_text(where_)), ("map", state_map(now, told, seen)), ("menu", state_menu(told)), ("notices", state_notices(told)), ("page", page)
+        ("pages", game.json.list([game.json.object([("id", game.json.of_text(entry.id.text)), ("title", game.json.of_text(entry.label))]) for entry in told.pages])), ("playhead", playhead)
+        ("playing", game.json.of_bool(told.playback.playing)), ("recording", recording), ("session", game.json.of_text(place.session)), ("settingsSection", section)
+        ("speed", game.json.object([("hoursPerSecond", game.json.of_f64(told.playback.hours_per_second ?? 0.0)), ("level", level)])),
+    ]
+}
+priv fn state_map(now: settings.app.App, told: settings.app.Snapshot, seen: Seen) -> std.json.Value {
+    if !(now.location() is .Map) && !seen.map.is_open { return .Null }
+    let out: Vec<(str, std.json.Value)> = [("camera", camera_json(seen.map.camera)), ("open", game.json.of_bool(seen.map.is_open))]
+    let failed: Option<str> = .None
+    if told.map is .Some(map) { failed = map.why.clone() }
+    if failed is .None { failed = seen.map.refused.clone() }
+    if failed is .Some(why) { out.push(("failed", game.json.of_text(why))) }
+    game.json.object(move out)
+}
+/// The menu that is open on a widget.
+priv fn state_menu(told: settings.app.Snapshot) -> std.json.Value {
+    for widget in told.page.widgets { if widget.popover is .Some(popover) { return game.json.object([("menu", game.json.of_text(popover_name(popover))), ("widget", game.json.of_u64(widget.placement.number.to_u64()))]) } }
+    .Null
+}
+priv fn state_notices(told: settings.app.Snapshot) -> std.json.Value {
+    let out: Vec<std.json.Value> = []
+    for notice in told.notices {
+        let kind = match notice.about {
+            .Document(_) => "Document"
+            .Refusal(_) => "Refusal"
+            .NotBuilt(_) => "NotBuilt"
+            .Fact(_) => "Fact"
+        }
+        out.push(game.json.object([("kind", game.json.of_text(kind)), ("text", game.json.of_text(notice.text))]))
+    }
+    game.json.list(move out)
+}
+/// Writes everything there is into a file beside the pictures: `app state --debug`.
+fn Operator.debug_state(mut own: Operator) -> std.json.Value needs { Outside, Frames } fails { agent.Failure } {
+    own.look(Look { is_snapshot_wanted: true })?
+    if own.seen.snapshot.is_empty() { fail astray() }
+    let text = sys.json.text(own.seen.snapshot[0])
+    let path = game.text.join_path(own.place.out, "snapshot-${std.os.current_pid()}.json")
+    std.sys.Fs.make_dir_all(own.place.out) catch { refused => fail not_written(refused.kind.message()) }
+    std.sys.Fs.write(path, std.bytes.of_str(std.json.format_pretty(text) ?? text)) catch { refused => fail not_written(refused.kind.message()) }
+    game.json.object([("path", game.json.of_text(path)), ("unstable", game.json.of_bool(true))])
+}
+fn not_written(why: str) -> agent.Failure { agent.Failure.failed("write.failed", why) }
+
+// `app ui`.
+
+fn Node.takes_clicks(node: Node) -> bool { is_clickable(node.role, node.actions) }
+/// Whether something of this role with these actions can be clicked. A group that takes the focus can't.
+fn is_clickable(role: str, actions: [str]) -> bool { actions.any({ action => action == "click" || (action == "focus" && role != "group") }) }
+/// Whether it lies in another one, up to half a point.
+fn Node.is_inside(node: Node, outer: Node) -> bool {
+    node.rect[0] >= outer.rect[0] - 0.5f32 && node.rect[1] >= outer.rect[1] - 0.5f32 && node.rect[2] <= outer.rect[2] + 0.5f32 && node.rect[3] <= outer.rect[3] + 0.5f32 && node != outer
+}
+/// `at`: its number among all that were ever listed, from 0.
+fn node_json(node: Node, at: u64) -> std.json.Value {
+    let out: Vec<(str, std.json.Value)> = [
+        ("box", game.json.list([game.json.of_f32((edge * 10.0f32).round() / 10.0f32) for edge in node.rect])), ("depth", game.json.of_u64(node.depth)), ("name", game.json.of_text(node.name)), ("ref", game.json.of_text("e${at + 1}")), ("role", game.json.of_text(node.role)),
+    ]
+    if node.value is .Some(value) { out.push(("value", game.json.of_text(value))) }
+    if !node.actions.is_empty() { out.push(("actions", game.json.of_texts(node.actions))) }
+    if !node.state.is_empty() { out.push(("state", game.json.of_texts(node.state))) }
+    game.json.object(move out)
+}
+const LISTED_NODES: u64 = 150
+/// What of the nodes is wanted. `limit`: 0 for all.
+struct Listing { within: Option<str> = .None, role: Option<str> = .None, matching: Option<str> = .None, depth: Option<u64> = .None, is_all: bool = false, limit: u64 = LISTED_NODES, after: u64 = 0 }
+/// Brings `memory.nodes` up to what is on the screen. The refs go on counting when something changed, so that an old one is known as old.
+fn Operator.list_nodes(mut own: Operator) needs { Frames } fails { agent.Failure } {
+    own.look(Look { is_ui_wanted: true })?
+    let fresh = std.mem.take(mut own.seen.ui)
+    if fresh == own.memory.nodes { return }
+    own.memory.generation += 1
+    own.memory.ref_offset += own.memory.nodes.len()
+    own.memory.is_published = false
+    own.memory.nodes = move fresh
+}
+/// The window in points.
+fn Seen.points(seen: Seen) -> [f32; 2] { [seen.size.width.to_f32() / seen.pixels_per_point, seen.size.height.to_f32() / seen.pixels_per_point] }
+/// The places of the nodes with this name. `ui.notFound` when there is none to look in.
+fn named_outer(nodes: [Node], name: str) -> Vec<u64> fails { agent.Failure } {
+    let found: Vec<u64> = [at for at in 0..nodes.len() if nodes[at].name == name]
+    if found.is_empty() { fail agent.Failure.usage("ui.notFound", "Nothing is named ${game.text.quoted(name)} to look within.") }
+    found
+}
+fn Operator.ui(mut own: Operator, wanted: Listing) -> std.json.Value needs { Frames } fails { agent.Failure } {
+    own.list_nodes()?
+    let nodes = own.memory.nodes.view_of()
+    let outer: Vec<u64> = if wanted.within is .Some(name) { named_outer(nodes, name)? } else { [] }
+    let needle: Option<str> = if wanted.matching is .Some(text) { .Some(game.text.lower(text)) } else { .None }
+    let kept: Vec<u64> = []
+    for at in 0..nodes.len() {
+        let node: view Node = nodes[at]
+        if !wanted.is_all && !node.is_visible { continue }
+        if wanted.role is .Some(role) && node.role != role { continue }
+        if wanted.depth is .Some(depth) && node.depth > depth { continue }
+        if needle is .Some(text) && !node.says(text) { continue }
+        if !outer.is_empty() && !outer.any({ place => node.is_inside(nodes[place]) }) { continue }
+        kept.push(at)
+    }
+    let end = if wanted.limit == 0 { kept.len() } else { std.num.min(wanted.after.saturating_add(wanted.limit), kept.len()) }
+    let listed = [node_json(nodes[kept[i]], own.memory.ref_offset + kept[i]) for i in std.num.min(wanted.after, end)..end]
+    let size = own.seen.points()
+    let out: Vec<(str, std.json.Value)> = [("generation", game.json.of_u64(own.memory.generation)), ("nodes", game.json.list(move listed)), ("size", game.json.list([game.json.of_f32(size[0]), game.json.of_f32(size[1])])), ("truncated", game.json.of_bool(end < kept.len()))]
+    if end < kept.len() { out.push(("next", game.json.of_text("r$end"))) }
+    game.json.object(move out)
+}
+/// Whether its name or its value has this text in it, which is in small letters.
+priv fn Node.says(node: Node, text: str) -> bool { game.text.lower(node.name).contains(text) || (node.value is .Some(value) && game.text.lower(value).contains(text)) }
+
+// `app widget`.
+
+/// A widget by its page and number, `economy/3`; nothing when the text is no such thing.
+struct Numbered { page: settings.pages.PageId, placed: settings.pages.Placement }
+fn numbered(now: settings.app.App, text: str) -> Option<Numbered> fails { agent.Failure } {
+    let parts = text.split("/")
+    if parts.len() < 2 { return .None }
+    let last = parts[parts.len() - 1].clone()
+    let number: Option<u32> = try std.num.parse_u32(last)
+    let .Some(wanted) = number else { return .None }
+    let page = settings.pages.PageId { text: "${text[..text.len() - last.len() - 1]}" }
+    if now.pages().placements_of(page) is .Some(placements) { for placed in placements { if placed.id.number == wanted { return .Some(Numbered { page, placed: placed.clone() }) } } }
+    fail no_widget(text)
+}
+fn no_widget(text: str) -> agent.Failure { agent.Failure.usage("widget.unknown", "No widget is ${game.text.quoted(text)}.") }
+priv fn no_page(why: str, hint: str) -> agent.Failure { agent.Failure.usage("widget.unknown", why).with_hint(hint) }
+/// The place of a widget among `seen.widgets`: by number, by page and number, or by title. `may_go`: its page may be opened for it.
+fn Operator.find_widget(mut own: Operator, asker: Asker, text: str, may_go: bool) -> u64 needs { Outside, Frames } fails { agent.Failure } {
+    let wanted = text.clone()
+    let now = own.app()?
+    if numbered(now, text)? is .Some(found) {
+        if may_go && (!(now.location() is .Analytics) || now.pages().shown() != found.page) {
+            own.turn(asker, Turn { events: [.Go(.Analytics), .Pages(.Show(found.page.clone()))] })?
+            own.turn(asker, Turn {})?
+            now = own.app()?
+        }
+        if now.pages().shown() != found.page { fail no_page("Page ${game.text.quoted(found.page.text)} isn't showing.", "Run `app show page:${found.page.text}` first.") }
+        wanted = "${found.placed.id.number}"
+    }
+    if !(now.location() is .Analytics) { fail no_page("The requested analytics page isn't showing.", "Run `app show page:PAGE` first.") }
+    own.look(Look { is_page_wanted: true })?
+    let number: Option<u32> = try std.num.parse_u32(wanted)
+    let widgets = own.seen.widgets.view_of()
+    let found: Vec<u64> = []
+    for at in 0..widgets.len() {
+        let is_meant = if number is .Some(asked) { widgets[at].number == asked } else { widgets[at].title == wanted }
+        if is_meant && !widgets[at].is_hidden { found.push(at) }
+    }
+    if found.len() == 1 { return found[0] }
+    if !found.is_empty() { fail agent.Failure.usage("widget.ambiguous", "Several widgets are titled ${game.text.quoted(text)}; use the number.") }
+    let all = [game.json.object([("n", game.json.of_u64(widget.number.to_u64())), ("title", game.json.of_text(widget.title))]) for widget in widgets if !widget.is_hidden]
+    fail agent.Failure.usage("widget.unknown", "No widget on the shown page is ${game.text.quoted(text)}.").with_hint("`app state --fields page` lists the widgets.").with_details(game.json.object([("widgets", game.json.list(move all))]))
+}
+/// What an option can be set to, as agents are told it.
+fn choices_json(kind: settings.widgets.OptionKind) -> std.json.Value {
+    match kind {
+        .Choice { choices, .. } => game.json.of_texts(choices)
+        .Toggle { .. } => game.json.of_texts(["on", "off"])
+        .Count { min, max, .. } => game.json.of_texts(["$min..$max", "none"])
+        .Number { min, max } => game.json.of_texts(["$min..$max", "none"])
+        .Country => game.json.of_texts(["TAG", "none"])
+        .Countries => game.json.of_texts(["TAG,TAG,…"])
+        .Row { .. } => game.json.of_texts(["a row key", "none"])
+        .Text { max } => game.json.of_texts(["text of up to $max characters", "none"])
+        .Rows { .. } | .Keys => game.json.of_texts(["set through the widget's menu"])
+    }
+}
+/// `ger, eng` as `GER` and `ENG`.
+priv fn tags_in(text: str) -> Vec<str> {
+    let tags: Vec<str> = []
+    for part in text.split(",") {
+        let own = game.text.trim(part).to_owned()
+        let tag = game.text.upper(own).clone()
+        if !tag.is_empty() { tags.push(tag) }
+    }
+    tags
+}
+/// What a text sets an option to, or nothing. `words`: what its choices are called, for a choice may be given by its name too.
+fn option_value(kind: settings.widgets.OptionKind, words: [(str, str)], text: str) -> Option<settings.widgets.OptionValue> {
+    let is_none = text == "none" || text.is_empty()
+    match kind {
+        .Choice { choices, .. } => {
+            for choice in choices {
+                if choice == text || words.any({ word => word.0 == choice && std.text.eq_ignore_ascii_case(word.1, text) }) { return .Some(.Choice(choice.clone())) }
+            }
+            .None
+        }
+        .Toggle { .. } => match text {
+            "on" | "true" | "yes" => .Some(.Toggle(true))
+            "off" | "false" | "no" => .Some(.Toggle(false))
+            _ => .None
+        }
+        .Count { min, max, .. } => {
+            if is_none { return .Some(.Count(.None)) }
+            let number: Option<u32> = try std.num.parse_u32(text)
+            if number is .Some(own) && own >= min && own <= max { .Some(.Count(.Some(own))) } else { .None }
+        }
+        .Number { min, max } => {
+            if is_none { return .Some(.Number(.None)) }
+            let number: Option<i64> = try std.num.parse_i64(text)
+            if number is .Some(own) && own >= min && own <= max { .Some(.Number(.Some(own))) } else { .None }
+        }
+        .Country => .Some(if is_none { .NoCountry } else { .Country(.Some(game.text.upper(text))) })
+        .Countries => .Some(.Countries(tags_in(text)))
+        .Row { .. } => .Some(.Row(if is_none { .None } else { .Some(text.clone()) }))
+        .Text { max } => {
+            if is_none { return .Some(.Text("")) }
+            if std.text.char_count(text) <= max.to_u64() { .Some(.Text(text.clone())) } else { .None }
+        }
+        .Rows { .. } | .Keys => .None
+    }
+}
+priv fn no_option(why: str) -> agent.Failure { agent.Failure.usage("widget.option", why) }
+/// Pages also keep the three appearance settings added by Sheet.looks(). The command and
+/// script catalogue expose the view's own options, just as the Rust view does.
+fn is_view_option(name: str) -> bool {
+    name != views.shared.HIGHLIGHT && name != views.shared.RANK_CHANGES && name != views.shared.COUNTRY_NAMES
+}
+/// The changes that `--option` asks for.
+priv fn Operator.option_changes(mut own: Operator, request: agent.request.Request, now: settings.app.App, placed: settings.pages.Placement) -> Vec<settings.pages.Change> needs { Frames } fails { agent.Failure } {
+    let asked = request.pairs("option")
+    if asked.is_empty() { return [] }
+    let .Some(entry) = now.pages().catalogue().entry(placed.view) else { fail no_option("This widget's view isn't known.") }
+    own.look(Look { words_of: .Some(placed.view.clone()) })?
+    let changes: Vec<settings.pages.Change> = []
+    for (name, text) in asked {
+        let .Some(at) = entry.options.find_index({ option => option.name == name && is_view_option(option.name) }) else {
+            let known: Vec<str> = [option.name.clone() for option in entry.options if is_view_option(option.name)]
+            fail no_option("The widget has no option $name.").with_details(game.json.object([("options", game.json.of_texts(known))]))
+        }
+        let words: Vec<(str, str)> = []
+        for held in own.seen.words { if held.option == name { words = held.choices.clone() } }
+        let .Some(value) = option_value(entry.options[at].kind, words, text) else {
+            fail no_option("$name can't be ${game.text.quoted(text)}.").with_details(game.json.object([("choices", choices_json(entry.options[at].kind))]))
+        }
+        changes.push(.Option(name.clone(), value))
+    }
+    changes
+}
+/// A widget with its options. `at`: its place among `seen.widgets`, which stay as they are.
+priv fn Operator.widget_json(mut own: Operator, at: u64, has_values: bool) -> Vec<(str, std.json.Value)> needs { Frames } fails { agent.Failure } {
+    let number = own.seen.widgets[at].number
+    own.look(Look { is_app_wanted: true, is_page_wanted: true, spoken: if has_values { .Some(number) } else { .None } })?
+    let now = own.seen.app.pop() catch { _ => fail astray() }
+    let .Some(place) = own.seen.widgets.find_index({ widget => widget.number == number }) else { fail no_widget("$number") }
+    let widget: view WidgetSeen = own.seen.widgets[place]
+    let id = settings.pages.PlacementId { number }
+    let out = body_json(widget)
+    out.push(("page", game.json.of_text(now.pages().shown().text)))
+    out.push(("n", game.json.of_u64(number.to_u64())))
+    out.push(("title", game.json.of_text(widget.title)))
+    out.push(("view", game.json.of_text(widget.view)))
+    out.push(("expanded", game.json.of_bool(now.expanded() == .Some(id))))
+    out.push(("menu", if now.frames().state() is .Open { placement, popover } && placement == id { game.json.of_text(popover_name(popover)) } else { .Null }))
+    let (options, campaign): (Vec<std.json.Value>, std.json.Value) = ([], .Null)
+    if now.pages().placement(id) is .Some(placed) {
+        options = options_json(now, placed)
+        if placed.reads is .Role(role) && now.campaigns().slot(role) is .Some(slot) && slot.path() is .Some(path) { campaign = game.json.of_text(path.text) }
+    }
+    out.push(("options", game.json.list(move options)))
+    out.push(("campaign", campaign))
+    if has_values { out.push(("values", game.json.list([spoken_json(node) for node in widget.spoken]))) }
+    out
+}
+priv fn options_json(now: settings.app.App, placed: settings.pages.Placement) -> Vec<std.json.Value> {
+    let .Some(entry) = now.pages().catalogue().entry(placed.view) else { return [] }
+    let out: Vec<std.json.Value> = []
+    for option in entry.options {
+        if !is_view_option(option.name) { continue }
+        let value: std.json.Value = if placed.options.get_view(option.name) is .Some(held) { game.json.to_value<settings.widgets.OptionValue>(held) } else { game.json.of_text("default") }
+        out.push(game.json.object([("choices", choices_json(option.kind)), ("label", game.json.of_text(option.label)), ("name", game.json.of_text(option.name)), ("value", value)]))
+    }
+    out
+}
+priv fn spoken_json(node: Spoken) -> std.json.Value {
+    game.json.object([("hour", if node.hour is .Some(hour) { game.json.of_i64(hour.to_i64()) } else { .Null }), ("name", game.json.of_text(node.name)), ("role", game.json.of_text(dashed(node.role))), ("value", text_or_null(node.value.clone()))])
+}
+priv fn popover_named(name: str) -> settings.app.Popover fails { agent.Failure } {
+    match name {
+        "settings" => .Settings
+        "countries" => .Countries
+        "time" => .Time
+        "view" => .View
+        "measure" => .Measure
+        _ => fail agent.Failure.usage("args.invalid", "$name isn't a widget menu.")
+    }
+}
+fn Operator.widget_command(mut own: Operator, request: agent.request.Request, asker: Asker) -> std.json.Value needs { Outside, Frames } fails { agent.Failure } {
+    let may_go = own.place.kind != .Window || request.command.changes_the_app(request.args)
+    let text = request.text("widget") ?? ""
+    let before = own.app()?
+    // What can't be set is refused before its page is opened.
+    if numbered(before, text)? is .Some(found) { let _ = own.option_changes(request, before, found.placed)? }
+    let beside: Option<str> = .None
+    if request.text("campaign") is .Some(campaign) && campaign != "shown" {
+        let path = app.data.recording_path(campaign)?
+        let _ = own.checked_to_open(asker, path, std.BTreeMap.new<str, str>(), .None, .None)?
+        own.acts.push(.GuardOpen { path: path.clone() })
+        beside = .Some(path)
+    }
+    let at = own.find_widget(asker, text, may_go)?
+    let id = settings.pages.PlacementId { number: own.seen.widgets[at].number }
+    let now = own.app()?
+    let page = now.pages().shown().to_owned()
+    let events: Vec<settings.app.AppEvent> = []
+    if now.pages().placement(id) is .Some(placed) {
+        for change in own.option_changes(request, now, placed)? { events.push(.Frames(.Set(id, change.clone()))) }
+    } else if !request.pairs("option").is_empty() { fail no_option("This widget takes no options.") }
+    if request.text("title") is .Some(title) { events.push(.Frames(.Set(id, .Title(.Some(title))))) }
+    if request.flag("noTitle") { events.push(.Frames(.Set(id, .Title(.None)))) }
+    if request.whole("zoom") is .Some(zoom) { events.push(.Frames(.Set(id, .Zoom(std.num.clamp(zoom, 0, 65535).to_u16())))) }
+    if beside is .Some(path) { own.compare(asker, id, path, until(request.number("timeout") ?? 60.0))? } else if request.text("campaign").is_some() { events.push(.Frames(.Set(id, .Reads(.Shown)))) }
+    if request.flag("expand") || request.flag("restore") {
+        let is_expanded = own.app()?.expanded() == .Some(id)
+        if request.flag("expand") != is_expanded { events.push(.Expand(if request.flag("restore") { .Restore } else { .Toggle(id) })) }
+    }
+    if request.text("menu") is .Some(menu) { events.push(.Frames(if menu == "close" { .Close } else { .Open(id, popover_named(menu)?) })) }
+    if request.flag("reset") { events.push(.ResetWidget(id)) }
+    if request.flag("undo") { events.push(.Frames(.Undo)) }
+    if events.is_empty() && beside.is_none() {
+        let again = own.find_widget(asker, "${page.text}/${id.number}", false)?
+        let told = own.widget_json(again, request.flag("values"))?
+        told.push(("settled", game.json.of_bool(true)))
+        told.push(("pictured", game.json.of_bool(own.seen.is_pictured())))
+        return game.json.object(move told)
+    }
+    own.turn(asker, Turn { events: move events })?
+    let settled = own.observed(request, asker, [])?
+    let again = own.find_widget(asker, "${page.text}/${id.number}", false)?
+    let told = own.widget_json(again, request.flag("values"))?
+    for (key, value) in settled { told.push((key.clone(), value.clone())) }
+    game.json.object(move told)
+}
+
+// `app shot`.
+
+/// A part of a picture in pixels, x, y, width and height, out of one in points: left, top, right, bottom.
+fn crop_of(width: u32, height: u32, part: [f32; 4], pixels_per_point: f32) -> [u32; 4] fails { agent.Failure } {
+    if !part.all({ edge => edge.is_finite() }) { fail agent.Failure.usage("region.invalid", "The region needs finite coordinates.") }
+    let (left, top) = (pixel(part[0], pixels_per_point, width), pixel(part[1], pixels_per_point, height))
+    let (right, bottom) = (pixel(part[2], pixels_per_point, width), pixel(part[3], pixels_per_point, height))
+    let (wide, high) = (right.saturating_sub(left), bottom.saturating_sub(top))
+    if wide == 0 || high == 0 { fail agent.Failure.usage("region.invalid", "crop $left,$top,$wide,$high is not inside the ${width}x$height picture") }
+    [left, top, wide, high]
+}
+priv fn pixel(at: f32, pixels_per_point: f32, most: u32) -> u32 { std.num.min((at * pixels_per_point).round().to_u32(), most) }
+/// Cuts a picture; `clip` lies inside it.
+fn cut(image: content.image.Rgba, clip: [u32; 4]) -> content.image.Rgba {
+    let (row, wide) = (image.width.to_u64() * 4, clip[2].to_u64() * 4)
+    let pixels: Vec<u8> = Vec.with_capacity(wide * clip[3].to_u64())
+    for y in clip[1].to_u64()..clip[1].to_u64() + clip[3].to_u64() {
+        let from = y * row + clip[0].to_u64() * 4
+        pixels.push_bytes(image.pixels.view_of()[from..from + wide])
+    }
+    content.image.Rgba { width: clip[2], height: clip[3], pixels }
+}
+/// Makes a picture smaller until its longer edge has at most so many pixels, 0 for never. A pixel is the mean of those that it covers.
+fn shrunk(move image: content.image.Rgba, edge: u32) -> content.image.Rgba {
+    let longest = std.num.max(image.width, image.height)
+    if edge == 0 || longest <= edge { return image }
+    let scale = edge.to_f64() / longest.to_f64()
+    let width = std.num.max((image.width.to_f64() * scale).round().to_u32(), 1)
+    let height = std.num.max((image.height.to_f64() * scale).round().to_u32(), 1)
+    let columns: Vec<(u64, u64)> = [covered(x, scale, image.width) for x in 0..width]
+    let pixels: Vec<u8> = Vec.with_capacity(width.to_u64() * height.to_u64() * 4)
+    for y in 0..height {
+        let (top, bottom) = covered(y, scale, image.height)
+        for (left, right) in columns {
+            let sum = [0u64, 0u64, 0u64, 0u64]
+            for row in top..bottom {
+                for column in left..right {
+                    let at = (row * image.width.to_u64() + column) * 4
+                    for c in 0..4u64 { sum[c] += image.pixels[at + c].to_u64() }
+                }
+            }
+            let count = (bottom - top) * (right - left)
+            for c in 0..4u64 { pixels.push((sum[c] / count).to_u8()) }
+        }
+    }
+    content.image.Rgba { width, height, pixels }
+}
+/// Which pixels one of the smaller picture stands for: from, and up to but without. One at least.
+priv fn covered(at: u32, scale: f64, most: u32) -> (u64, u64) {
+    let from = std.num.min((at.to_f64() / scale).to_u64(), most.to_u64() - 1)
+    (from, std.num.clamp(((at.to_f64() + 1.0) / scale).to_u64(), from + 1, most.to_u64()))
+}
+priv const LETTERS: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+fn base64(bytes: [u8]) -> str {
+    let out: Vec<u8> = Vec.with_capacity((bytes.len() + 2) / 3 * 4)
+    let at: u64 = 0
+    while at < bytes.len() {
+        let count = std.num.min(bytes.len() - at, 3)
+        let three = bytes[at].to_u32() << 16 | (if count > 1 { bytes[at + 1].to_u32() << 8 } else { 0u32 }) | (if count > 2 { bytes[at + 2].to_u32() } else { 0u32 })
+        out.push(LETTERS.byte((three >> 18).to_u64() & 63))
+        out.push(LETTERS.byte((three >> 12).to_u64() & 63))
+        out.push(if count > 1 { LETTERS.byte((three >> 6).to_u64() & 63) } else { '=' })
+        out.push(if count > 2 { LETTERS.byte(three.to_u64() & 63) } else { '=' })
+        at += 3
+    }
+    std.text.from_utf8_lossy(out)
+}
+/// So long, in seconds, a picture waits at most for what fades or glides.
+priv const STANDS_WITHIN: f64 = 0.5
+/// Shoots the app, or a part of it in points, into the next file of its folder.
+fn Operator.shot_of(mut own: Operator, asker: Asker, wanted: Option<[f32; 4]>, edge: u32, is_popout: bool, inline: bool) -> std.json.Value needs { Outside, Frames } fails { agent.Failure } {
+    let was_undrawn = own.is_undrawn
+    own.is_undrawn = false
+    own.acts.push(.Redraw)
+    own.turn(asker, Turn {})?
+    own.is_undrawn = was_undrawn
+    // Whoever keeps a picture wants it without a menu that is still half there; everybody else has gone on already.
+    if own.place.kind == .Window {
+        let end = until(STANDS_WITHIN)
+        while own.seen.moving.is_any() && !is_past(end) {
+            own.breathe()?
+            own.turn(asker, Turn { seconds: FRAME_SECONDS })?
+        }
+    }
+    // Of the window itself only the part that is wanted is read back.
+    let clip: Option<[u32; 4]> = .None
+    if wanted is .Some(part) && !is_popout { clip = .Some(crop_of(own.seen.size.width, own.seen.size.height, part, own.seen.pixels_per_point)?) }
+    let (image, pixels_per_point) = Frames.shoot(Shoot { is_popout, clip })?
+    if wanted is .Some(part) && is_popout {
+        let inside = crop_of(image.width, image.height, part, pixels_per_point)?
+        image = cut(image, inside)
+    }
+    let picture = shrunk(move image, edge)
+    std.sys.Fs.make_dir_all(own.place.out) catch { refused => fail not_written(refused.kind.message()) }
+    own.memory.shots += 1
+    let path = game.text.join_path(own.place.out, "shot-${four_digits(own.memory.shots)}.png")
+    let file = png_of(picture)?
+    let bytes = file.len()
+    std.sys.Fs.write_atomic(path, file) catch { refused => fail not_written(at_path(path, refused)) }
+    let shot = game.json.object([("bytes", game.json.of_u64(bytes)), ("generation", game.json.of_u64(own.memory.generation)), ("path", game.json.of_text(path)), ("size", pixels_json(picture.width, picture.height))])
+    if inline { let _ = game.json.put(mut shot, "png", game.json.of_text(base64(file))) }
+    shot
+}
+fn png_of(picture: content.image.Rgba) -> Vec<u8> fails { agent.Failure } { codec.png.write(picture.width, picture.height, .Rgba, picture.pixels, .Fast, false) catch { refused => fail not_written(refused.why) } }
+priv fn four_digits(number: u64) -> str {
+    let digits = "$number"
+    while digits.len() < 4 { digits = "0$digits" }
+    digits
+}
+priv fn overlap(a: [f32; 4], b: [f32; 4]) -> [f32; 4] { [std.num.max(a[0], b[0]), std.num.max(a[1], b[1]), std.num.min(a[2], b[2]), std.num.min(a[3], b[3])] }
+/// `X,Y,W,H` as left, top, right and bottom.
+fn region_of(text: str) -> [f32; 4] fails { agent.Failure } {
+    let own: Vec<f32> = []
+    let is_read = true
+    for part in text.split(",") {
+        let number: Option<f32> = try std.num.parse_f32(game.text.trim(part))
+        if number is .Some(edge) { own.push(edge) } else { is_read = false }
+    }
+    if is_read && own.len() == 4 && own[2] > 0.0f32 && own[3] > 0.0f32 { return [own[0], own[1], own[0] + own[2], own[1] + own[3]] }
+    fail agent.Failure.usage("region.invalid", "--region takes X,Y,W,H, not ${game.text.quoted(text)}.")
+}
+fn Operator.shot_command(mut own: Operator, request: agent.request.Request, asker: Asker) -> std.json.Value needs { Outside, Frames } fails { agent.Failure } {
+    let (is_popout, widget, target) = (request.flag("popout"), request.text("widget"), request.text("target"))
+    let part: Option<[f32; 4]> = .None
+    if is_popout && (widget.is_some() || target.is_some()) { fail agent.Failure.usage("region.invalid", "Widgets and UI targets belong to the main window. Use --region to crop the popped-out map.") }
+    if widget is .Some(text) {
+        let at = own.find_widget(asker, text, own.place.kind != .Window)?
+        part = .Some(overlap(own.seen.widgets[at].rect, own.seen.page))
+    } else if target is .Some(text) {
+        if text.starts_with("map:") || text.starts_with("at:") { fail agent.Failure.usage("region.invalid", "That target has no box to shoot.") }
+        let node = own.memory_node(request, text)?
+        part = .Some(node.rect)
+    } else if request.text("region") is .Some(text) { part = .Some(region_of(text)?) }
+    let edge = request.whole("maxEdge") ?? 0
+    own.shot_of(asker, part, std.num.clamp(edge, 0, 4294967295).to_u32(), is_popout, request.flag("inline"))?
+}

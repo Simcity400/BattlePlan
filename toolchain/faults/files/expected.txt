@@ -1,0 +1,11 @@
+run .
+ok    write then read
+ok    line ends and 1A
+ok    append in pieces
+ok    write_at and read_at, got 250000
+ok    truncate
+ok    beyond 4 GiB
+ok    read while written
+ok    shorter over longer
+ok    rename over
+exit 0

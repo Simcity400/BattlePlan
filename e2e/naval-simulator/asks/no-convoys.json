@@ -1,0 +1,24 @@
+{
+ "about": "Convoys that are taken away again leave raiders nothing to hunt",
+ "from": ["#2060 naval_simulator.rs convoys_taken_away_again_leave_nothing_to_hunt"],
+ "recordings": {"navy": "navy"},
+ "stack": "navy",
+ "steps": [
+  {"fresh": "profile"},
+  {"settings": "$(changed(defaults.settings, 'folders.game', native(game)))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(user))"}},
+  {"check": [
+    "designs = read_json(repository + '/e2e/naval-simulator/battles/designs.json')",
+    "kinds = [design.name for design in designs]",
+    "fleet = lambda tag, mission, risk, ships: {'nations': [{'tag': tag, 'technologies': ['zz_shipwrights'], 'designs': designs, 'forces': [{'name': tag + ' Line', 'mission': mission, 'risk': risk, 'ships': [{'design': kinds.index(name), 'count': count} for name, count in ships.items()]}]}]}",
+    "battle = lambda own, rival, opening: {'name': '', 'sides': [own, rival], 'conditions': {'terrain': 'zz_deeps', 'month': 6, 'day': 12, 'start_hour': 7, 'sunrise': 5, 'sunset': 20, 'opening': opening}}",
+    "raid = battle(fleet('ZZA', 'ConvoyRaiding', 'AlwaysEngage', {'Eel': 2}), fleet('ZZB', 'ConvoyEscort', 'AlwaysEngage', {'Picket': 1}), 'Hunting')",
+    "spotted = {}"]},
+  {"for": "count", "in": [30, 0], "do": [
+    {"write": "$(run)/battles/convoys-$(count).json", "json": "$(changed(raid, 'sides.1.nations.0.convoys', [{'count': count}]))"},
+    [["simulator", "run", "$(run)/battles/convoys-$(count).json", "--full", "--recording", "$(navy)", "--data", "$(run)/profile"],
+      "it.report.problems == []",
+      "spotted = {**spotted, count: it.report.meeting.spotting[0]}"]]},
+  {"check": ["spotted[30] != [] and spotted[0] == []"]}
+ ]
+}

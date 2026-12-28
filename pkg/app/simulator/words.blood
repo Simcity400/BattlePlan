@@ -1,0 +1,53 @@
+/// The words of the page that others name: a script finds a control by what a screen reader hears of it. Those that only the page says stand where they are used.
+///
+/// Some controls are named after what they are about: an editor's row is the name of the side and `Panel.name` (`Denmark Task Forces`), a side's fleet `$CHANGE_FLEET: Denmark`, a fleet that was found `$USE_FLEET 1`,
+/// a saved battle's button `$DELETE Denmark Strait`. The tabs are `Tab.name`, the button of a failure is `app.bars.TRY_AGAIN`.
+namespace app.simulator
+
+// The toolbar and its menus.
+pub const UNDO: str = "Undo"
+const REDO: str = "Redo"
+const NEW_BATTLE: str = "New Battle"
+pub const RECORDED_BATTLES: str = "Recorded Battles"
+pub const NO_BATTLES: str = "This recording has no naval battles."
+const FLEET_BATTLES: str = "Fleet Battles"
+const ALL_BATTLES: str = "All Battles"
+pub const SAVED: str = "Saved Battles"
+pub const BATTLE_NAME: str = "Battle Name"
+pub const SAVE: str = "Save"
+pub const LOAD: str = "Open"
+pub const DELETE: str = "Delete"
+const NONE_SAVED: str = "Battles you save appear here."
+pub const SHARE: str = "Share"
+pub const COPY_BATTLE: str = "Copy Battle Code"
+pub const PASTE_CODE: str = "Paste A Code"
+pub const USE_CODE: str = "Use Code"
+
+// In place of the page.
+pub const READING: str = "Reading the game\u{2019}s ships\u{2026}"
+const READING_FIRST: str = "The first time takes longest."
+pub const COULD_NOT_READ: str = "The Game\u{2019}s Ships Could Not Be Read"
+
+// The sides and their editors.
+pub const CHANGE_FLEET: str = "Choose A Fleet"
+pub const ADD_ALLY: str = "Add An Ally"
+pub const STARTING_NAVIES: str = "Starting Navies"
+pub const BACK: str = "Back To The Battle"
+
+// The board.
+pub const START_IN_BATTLE: str = "Start In Battle"
+pub const WHOLE_ENCOUNTER: str = "Whole Encounter"
+pub const NOBODY_LOOKING: str = "Nobody is looking for the enemy. Strike forces wait in port until a patrol finds something."
+pub const SEND_PATROLS: str = "Send Patrols Out"
+pub const SOME_LEFT_OUT: str = "Something Was Left Out"
+pub const PLAY: str = "Play The Battle"
+pub const PAUSE: str = "Pause"
+pub const NOT_DRAWN: str = "The Battle Window Could Not Be Drawn"
+pub const COMPARE_THIS: str = "Add To Compare"
+
+// Find Best Fleet, and Compare.
+pub const FIND: str = "Start Search"
+pub const FLEETS_TO_TRY: str = "Fleets To Try"
+pub const NOTHING_YET: str = "Pick a goal and press Start Search. Every fleet it tries is fought against the enemy."
+pub const USE_FLEET: str = "Use Fleet"
+pub const ALIKE: str = "These battles are set up the same way."

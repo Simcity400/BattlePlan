@@ -1,0 +1,20 @@
+{
+ "about": "A slash typed in a field stays there, also after a second click into it; on a button it goes to the search",
+ "from": ["acceptance.rs typing_a_slash_in_a_folder_or_popover_field_keeps_keyboard_focus", "acceptance.rs shortcuts_follow_the_actual_text_field_after_a_caret_click_or_button_focus"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"play": [[1, {"app": {"Go": "Map"}}, 1], [{"press": "Settings"}, 2, {"press": "Recordings Folder"}, 2], [{"text": "/"}, {"key": "Slash"}, 2]],
+   "so": [
+    "focused(it).label == 'Recordings Folder'"]},
+  {"play": [[1, {"app": {"Go": "Map"}}, 1], [{"press": "Settings"}, 2, {"press": "Recordings Folder"}, 2], {"press": "Recordings Folder"}, 2, [{"text": "/"}, {"key": "Slash"}, 2]],
+   "so": [
+    "focused(it).label == 'Recordings Folder'"]},
+  {"play": [[1, {"app": {"Go": "Map"}}, 1], {"key": "Tab"}, 2, {"snapshot": "button"}, {"key": "Slash"}, 2],
+   "so": [
+    "focused(button).role == 'Button' and it.app.input.focus == {'Text': 'Search'}"]},
+  {"pages": {"fixture": "usual"}},
+  {"play": [{"opened": "$(campaign)"}, {"app": {"Frames": {"Open": [1, "Settings"]}}}, 2, {"press": "Title"}, 2, [{"text": "/"}, {"key": "Slash"}, 2]],
+   "so": [
+    "focused(it).label == 'Title'"]}
+ ]
+}

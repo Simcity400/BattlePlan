@@ -1,0 +1,184 @@
+/// A free camera, its matrices and the part of the map it sees. Every sum keeps the Rust viewer's order
+/// of operations, and sines, cosines and tangents come from the C library Rust calls, so the bits match.
+namespace z5
+
+pub extern service CMath {
+    fn sin(x: f32) -> f32 = "sinf";
+    fn cos(x: f32) -> f32 = "cosf";
+    fn tan(x: f32) -> f32 = "tanf";
+    fn pow(x: f32, y: f32) -> f32 = "powf";
+}
+
+
+/// Where the camera stands and looks. Angles are radians, clockwise from north and up from level.
+@derive(Copy)
+pub struct Camera {
+    eye: [f32; 3]
+    yaw: f32
+    pitch: f32
+    roll: f32 = 0.0
+    fov: f32
+    near: f32 = 1.0
+    far: f32 = 20_000.0
+}
+
+const RADIANS_PER_DEGREE: f32 = std.f32.PI / 180.0
+const DEGREES_PER_RADIAN: f32 = 57.295_78
+const MAP_FOV: f32 = 0.785
+const PITCH_LIMIT: f32 = 1.569_050_9
+
+/// The camera `--free-camera x,y,z,yaw,pitch` makes, angles in degrees.
+pub fn Camera.free(eye: [f32; 3], yaw: f32, pitch: f32) -> Camera {
+    Camera {
+        eye, yaw: yaw * RADIANS_PER_DEGREE, pitch: (pitch * RADIANS_PER_DEGREE).clamp(-PITCH_LIMIT, PITCH_LIMIT)
+        fov: MAP_FOV * DEGREES_PER_RADIAN * RADIANS_PER_DEGREE
+    }
+}
+
+/// The same camera rolled, with a lens that spans `fov` degrees from bottom to top.
+pub fn Camera.through(camera: Camera, roll: f32, fov: f32) -> Camera { Camera { roll: roll * RADIANS_PER_DEGREE, fov: fov * RADIANS_PER_DEGREE, ..camera } }
+
+priv fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+priv fn dot(a: [f32; 3], b: [f32; 3]) -> f32 { a[0] * b[0] + a[1] * b[1] + a[2] * b[2] }
+
+pub fn Camera.forward(camera: Camera) -> [f32; 3] needs { CMath } {
+    let level = CMath.cos(camera.pitch)
+    [CMath.sin(camera.yaw) * level, CMath.sin(camera.pitch), CMath.cos(camera.yaw) * level]
+}
+
+@derive(Copy)
+priv struct Axes {
+    right: [f32; 3]
+    up: [f32; 3]
+    forward: [f32; 3]
+}
+
+priv fn axes(camera: Camera) -> Axes needs { CMath } {
+    let forward = camera.forward()
+    let level: [f32; 3] = [CMath.cos(camera.yaw), 0.0, -CMath.sin(camera.yaw)]
+    let upright = cross(forward, level)
+    let (sin, cos) = (CMath.sin(camera.roll), CMath.cos(camera.roll))
+    let right: [f32; 3] = [0.0, 0.0, 0.0]
+    let up: [f32; 3] = [0.0, 0.0, 0.0]
+    for i in 0..3 {
+        right[i] = level[i] * cos - upright[i] * sin
+        up[i] = upright[i] * cos + level[i] * sin
+    }
+    Axes { right, up, forward }
+}
+
+priv fn view(camera: Camera) -> [[f32; 4]; 4] needs { CMath } {
+    let Axes { right, up, forward } = axes(camera)
+    [
+        [right[0], up[0], forward[0], 0.0]
+        [right[1], up[1], forward[1], 0.0]
+        [right[2], up[2], forward[2], 0.0]
+        [-dot(right, camera.eye), -dot(up, camera.eye), -dot(forward, camera.eye), 1.0]
+    ]
+}
+
+priv fn shape_of(size: [u32; 2]) -> f32 { size[0].to_f32() / size[1].to_f32() }
+
+priv fn projection(camera: Camera, size: [u32; 2]) -> [[f32; 4]; 4] needs { CMath } {
+    let tall = 1.0 / CMath.tan(camera.fov * 0.5)
+    [
+        [tall / shape_of(size), 0.0, 0.0, 0.0]
+        [0.0, tall, 0.0, 0.0]
+        [0.0, 0.0, camera.far / (camera.far - camera.near), 1.0]
+        [0.0, 0.0, -camera.near * camera.far / (camera.far - camera.near), 0.0]
+    ]
+}
+
+priv fn multiply(a: [[f32; 4]; 4], b: [[f32; 4]; 4]) -> [[f32; 4]; 4] {
+    let out: [[f32; 4]; 4] = [[0.0; 4]; 4]
+    for row in 0..4 {
+        for column in 0..4 {
+            out[row][column] = a[row][0] * b[0][column] + a[row][1] * b[1][column] + a[row][2] * b[2][column] + a[row][3] * b[3][column]
+        }
+    }
+    out
+}
+
+pub fn Camera.view_projection(camera: Camera, size: [u32; 2]) -> [[f32; 4]; 4] needs { CMath } { multiply(view(camera), projection(camera, size)) }
+
+/// The three indices of 0 to 3 without `skipped`.
+priv fn others(skipped: u64) -> [u64; 3] {
+    [if skipped == 0 { 1 } else { 0 }, if skipped <= 1 { 2 } else { 1 }, if skipped <= 2 { 3 } else { 2 }]
+}
+
+priv fn cofactor(m: [[f64; 4]; 4], row: u64, column: u64) -> f64 {
+    let r = others(row)
+    let c = others(column)
+    let minor = m[r[0]][c[0]] * (m[r[1]][c[1]] * m[r[2]][c[2]] - m[r[1]][c[2]] * m[r[2]][c[1]])
+        - m[r[0]][c[1]] * (m[r[1]][c[0]] * m[r[2]][c[2]] - m[r[1]][c[2]] * m[r[2]][c[0]])
+        + m[r[0]][c[2]] * (m[r[1]][c[0]] * m[r[2]][c[1]] - m[r[1]][c[1]] * m[r[2]][c[0]])
+    if (row + column) % 2 == 0 { minor } else { -minor }
+}
+
+/// The inverse, worked out in double precision. The caller's matrix is one a camera makes, so it has one.
+pub fn invert(m: [[f32; 4]; 4]) -> [[f32; 4]; 4] {
+    let wide: [[f64; 4]; 4] = [[0.0; 4]; 4]
+    for row in 0..4 { for column in 0..4 { wide[row][column] = m[row][column].to_f64() } }
+    let determinant = wide[0][0] * cofactor(wide, 0, 0) + wide[0][1] * cofactor(wide, 0, 1) + wide[0][2] * cofactor(wide, 0, 2) + wide[0][3] * cofactor(wide, 0, 3)
+    let out: [[f32; 4]; 4] = [[0.0; 4]; 4]
+    for row in 0..4 { for column in 0..4 { out[row][column] = (cofactor(wide, column, row) / determinant).to_f32() } }
+    out
+}
+
+/// The six planes a point must be on the inner side of to be in the picture.
+pub fn planes(m: [[f32; 4]; 4]) -> [[f32; 4]; 6] {
+    let out: [[f32; 4]; 6] = [[0.0; 4]; 6]
+    for i in 0..4 {
+        let (x, y, z, w) = (m[i][0], m[i][1], m[i][2], m[i][3])
+        out[0][i] = w + x
+        out[1][i] = w - x
+        out[2][i] = w - y
+        out[3][i] = w + y
+        out[4][i] = z
+        out[5][i] = w - z
+    }
+    out
+}
+
+/// The eight corners of what the camera sees between two depths, the near four first.
+priv fn corners(camera: Camera, size: [u32; 2], near: f32, far: f32) -> Vec<[f32; 3]> needs { CMath } {
+    let Axes { right, up, forward } = axes(camera)
+    let tall = CMath.tan(camera.fov * 0.5)
+    let wide = tall * size[0].to_f32() / size[1].to_f32()
+    let out: Vec<[f32; 3]> = []
+    for depth in [near, far] {
+        for side in [[-1.0f32, 1.0], [1.0, 1.0], [-1.0, -1.0], [1.0, -1.0]] {
+            let corner: [f32; 3] = [0.0, 0.0, 0.0]
+            for i in 0..3 { corner[i] = camera.eye[i] + forward[i] * depth + right[i] * side[0] * wide * depth + up[i] * side[1] * tall * depth }
+            out.push(corner)
+        }
+    }
+    out
+}
+
+const EDGES: [[u64; 2]; 12] = [[0, 1], [1, 3], [3, 2], [2, 0], [4, 5], [5, 7], [7, 6], [6, 4], [0, 4], [1, 5], [2, 6], [3, 7]]
+
+/// From west to east, how much of the band between two heights the camera sees. `None` when it sees none of it.
+pub fn Camera.reach(camera: Camera, size: [u32; 2], low: f32, high: f32) -> Option<[f32; 2]> needs { CMath } {
+    let points = corners(camera, size, camera.near, camera.far)
+    let across: Vec<f32> = []
+    for point in points { if point[1] >= low && point[1] <= high { across.push(point[0]) } }
+    for edge in EDGES {
+        let (a, b) = (points[edge[0]], points[edge[1]])
+        for plane in [low, high] {
+            let (from, to) = (a[1] - plane, b[1] - plane)
+            if (from < 0.0) != (to < 0.0) && from != to { across.push(a[0] + (b[0] - a[0]) * (from / (from - to))) }
+        }
+    }
+    if across.is_empty() { return .None }
+    let west = across[0]
+    let east = across[0]
+    for x in across {
+        west = west.min(x)
+        east = east.max(x)
+    }
+    .Some([west, east])
+}

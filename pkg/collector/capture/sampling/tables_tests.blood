@@ -1,0 +1,165 @@
+/// Countries, factions and provinces of a small made-up game, read and told hour after hour.
+namespace collector.capture.sampling
+
+priv const GAME: u64 = 0x1000
+priv const FIRST: u64 = 0x5000
+priv const SECOND: u64 = 0x8000
+priv const FIRST_DIPLOMACY: u64 = 0xb000
+priv const SECOND_DIPLOMACY: u64 = 0xc000
+priv const ALLIES: u64 = 0xd000
+priv const ALLIES_ID: u64 = 0x4_0000_0058
+priv const TAGS: u64 = 0x2400
+priv const HERE: exe.sites.Synthetic = exe.sites.Synthetic {}
+
+/// Two countries with the numbers 1 and 2, `GER` and `ITA`. The second leads the one faction, and the first is in it. The slot 0 belongs to nobody.
+priv fn two_countries() -> engine.country.Made {
+    let made = engine.country.Made.new(0, 0xe000)
+    made.put_list(GAME + engine.world.GameState.COUNTRIES.offset, 0x2000, 3)
+    made.put_list(GAME + engine.world.GameState.COUNTRY_LINKS.offset, 0x2100, 3)
+    made.put_list(GAME + engine.world.GameState.COUNTRY_TAGS.offset, TAGS, 3)
+    for (slot, pointer, tag, diplomacy) in [(1u64, FIRST, b"GER", FIRST_DIPLOMACY), (2, SECOND, b"ITA", SECOND_DIPLOMACY)] {
+        made.put_64(0x2000 + slot * 8, pointer)
+        made.put_32(0x2100 + slot * 4, slot.to_u32())
+        made.put_text(TAGS + slot * engine.memory.Text.STRIDE, tag)
+        made.put_table(pointer, engine.country.Country.VTABLE_RVA)
+        made.put_32(pointer + engine.country.Country.ID.offset, slot.to_u32())
+        made.put_64(pointer + engine.country.Country.COMMAND_POWER.offset, slot * 100)
+        made.put_64(pointer + engine.country.Country.DIPLOMACY_STATUS.offset, diplomacy)
+        made.put_table(diplomacy, engine.parts.DiplomacyStatus.VTABLE_RVA)
+        made.put_64(diplomacy + engine.parts.DiplomacyStatus.COUNTRY.offset, pointer)
+        made.put_64(diplomacy + engine.parts.DiplomacyStatus.FACTION.offset, ALLIES)
+    }
+    made.put_64(GAME + engine.world.GameState.FACTION_SYSTEM.offset, 0x2200)
+    made.put_table(0x2200, engine.country.FactionSystem.VTABLE_RVA)
+    made.put_list(0x2200 + engine.country.FactionSystem.FACTIONS.offset, 0x2300, 1)
+    made.put_64(0x2300, ALLIES)
+    made.put_table(ALLIES, engine.country.Faction.VTABLE_RVA)
+    made.put_64(ALLIES + engine.country.Faction.REFERENCE.offset, ALLIES_ID)
+    made.put_text(ALLIES + engine.country.Faction.NAME.offset, b"Axis")
+    made.put_table(ALLIES + engine.country.Faction.COLOR.offset, engine.country.FactionColor.VTABLE_RVA)
+    made.put_list(ALLIES + engine.country.Faction.MEMBERS.offset, 0x2380, 2)
+    made.put_64(0x2380, SECOND)
+    made.put_64(0x2388, FIRST)
+    made
+}
+priv bundle Around = { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock }
+priv fn hour(number: i32) -> collector.projection.At { collector.projection.At { game: GAME, world: 1, hour: number, look: number.to_u32(), is_forced: false } }
+priv fn since(number: i32) -> collector.projection.Stretch { collector.projection.Stretch.from_hour(1, number) }
+
+priv fn countries_at(mut countries: Countries, made: engine.country.Made, number: i32) -> CountryTables needs { Around } {
+    let times = collector.timing.TableTimes.new()
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(HERE), engine.memory.Known.Nothing } {
+        countries.each_picture() { mut picture => picture.compare_by_reading() }
+        countries.read(hour(number), mut times)
+        countries.each_picture() { mut picture => picture.settled() }
+        countries.tell(hour(number), since(10), mut times)
+    }
+}
+
+test "countries are told whole at first, and then only those whose numbers differ" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let countries = Countries.new()
+        let made = two_countries()
+        let first = countries_at(mut countries, made, 10)
+        assert first.countries is .Whole(rows) && rows.len() == 2 && rows[0].tag == b"GER" && rows[1].id == 2 && rows[1].command_power_raw == 200 && rows[0].border_land_doctrine_level == .Value(.None)
+        assert first.links is .Whole(links) && links.len() == 2 && links[1].canonical_slot == 2
+        assert countries.is_whole() && countries.rows().len() == 2 && [one.pointer for one in countries.listed().all] == [FIRST, SECOND]
+
+        let second = countries_at(mut countries, made, 11)
+        assert second.countries is .Same { on } && on == 10 && second.links is .Same { .. }
+
+        made.put_64(SECOND + engine.country.Country.COMMAND_POWER.offset, 7)
+        made.put_text(TAGS + engine.memory.Text.STRIDE, b"D01")
+        let third = countries_at(mut countries, made, 12)
+        // One has another number, the other another tag, which lies in the record of its note.
+        assert third.countries is .Changed { on, rows, gone, .. } && on == 11 && gone.is_empty() && [row.id for row in rows] == [1, 2] && rows[0].tag == b"D01" && rows[1].command_power_raw == 7
+    }
+}
+
+test "countries that can't be read leave their reason and nothing to go by, and are told whole after that" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let countries = Countries.new()
+        let made = two_countries()
+        let _ = countries_at(mut countries, made, 10)
+        let broken = countries_at(mut countries, made.without(GAME + engine.world.GameState.COUNTRIES.offset, 16), 11)
+        assert broken.countries is .Unavailable(why) && why == "country array unreadable or invalid" && broken.links is .Unavailable(_)
+        assert !countries.is_whole() && countries.listed().all.is_empty() && countries.listed().refused.is_some() && countries.rows().len() == 0
+        let after = countries_at(mut countries, made, 12)
+        assert after.countries is .Whole(rows) && rows.len() == 2 && after.links is .Whole(_)
+        countries.forget()
+        assert countries_at(mut countries, made, 13).countries is .Whole(_)
+    }
+}
+
+priv fn factions_at(mut factions: Factions, made: engine.country.Made, number: i32) -> FactionTables needs { Around } {
+    let times = collector.timing.TableTimes.new()
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(HERE), engine.memory.Known.Nothing } {
+        factions.each_picture() { mut picture => picture.compare_by_reading() }
+        factions.read(hour(number), mut times)
+        factions.each_picture() { mut picture => picture.settled() }
+        factions.tell(hour(number), since(10), mut times)
+    }
+}
+
+test "factions are lent to the government with their addresses, also one whose name can't be read" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let factions = Factions.new()
+        let made = two_countries()
+        let first = factions_at(mut factions, made, 10)
+        assert first.factions is .Whole(rows) && rows.len() == 1 && rows[0].name == b"Axis" && rows[0].id == ALLIES_ID && rows[0].template_token.is_none()
+        assert first.members is .Whole(members) && [(one.country, one.ordinal) for one in members] == [(1u32, 1u32), (2, 0)]
+        assert factions.known() == [collector.governance.factions.KnownFaction { address: ALLIES, id: ALLIES_ID }] && factions.is_whole() && factions.members().len() == 2
+        assert factions_at(mut factions, made, 11).factions is .Same { .. }
+
+        let nameless = factions_at(mut factions, made.without(ALLIES + engine.country.Faction.NAME.offset + engine.memory.Text.LENGTH.offset, 8), 12)
+        assert nameless.factions is .Unavailable(why) && why == "faction name length unreadable" && nameless.members is .Same { .. }
+        assert factions.known().len() == 1 && factions.is_whole()
+
+        let gone = factions_at(mut factions, made.without(GAME + engine.world.GameState.FACTION_SYSTEM.offset, 8), 13)
+        assert gone.factions is .Unavailable(_) && gone.members is .Unavailable(_) && !factions.is_whole() && factions.members().len() == 0 && factions.known().len() == 0
+    }
+}
+
+priv fn province(id: u32, controller: u32, node: Option<u32>) -> engine.world.ProvinceRow {
+    engine.world.ProvinceRow { id, state: 1, owner: 1, controller, victory_points: 0, fort_positive: 0, move_gate: 0, port_sea: 0, controller_area: .Some(id), owner_area: .Some(1), area_node: node }
+}
+priv fn nodes(labels: [u32]) -> engine.world.ProvinceControllerAreasOutput {
+    let own = engine.world.ProvinceControllerAreasNode { label: 1, first_land: .Some(1), neighbours: .Some((0, labels.len())) }
+    engine.world.ProvinceControllerAreasOutput { nodes: [own, engine.world.ProvinceControllerAreasNode { label: 2, first_land: .None, neighbours: .None }], neighbours: labels.to_vec() }
+}
+
+test "a province is told again when its area touches others, and not when the area only stands at another place" {
+    let held: collector.projection.Held<engine.world.ProvinceRow> = collector.projection.Held.new()
+    let stretch = since(10)
+    let rows = [province(1, 1, .Some(0)), province(2, 1, .Some(1)), province(3, 1, .None)]
+    let first = tell_provinces(mut held, stretch.at(.Provinces, 10), .Rows(3), rows, nodes([2]))
+    assert first is .Whole(all) && all.len() == 3 && all[0].area_node == .Value(.Some(record.tables.base.ControllerAreaNode { first_land: .Some(1), neighbours: .Some([2]) }))
+    assert first is .Whole(all) && all[1].area_node == .Value(.Some(record.tables.base.ControllerAreaNode { first_land: .None, neighbours: .None })) && all[2].area_node == .Value(.None) && all[2].attack == .Value(record.rows.Witnessed { value: .None })
+
+    // The same two nodes the other way round.
+    let turned = nodes([2])
+    turned.nodes.reverse()
+    let same = [province(1, 1, .Some(1)), province(2, 1, .Some(0)), province(3, 1, .None)]
+    assert tell_provinces(mut held, stretch.at(.Provinces, 11), .Rows(3), same, turned) == .Same { on: 10 }
+
+    let third = tell_provinces(mut held, stretch.at(.Provinces, 12), .Rows(3), rows, nodes([2, 3]))
+    assert third is .Changed { rows: changed, .. } && [row.id for row in changed] == [1]
+    let fourth = tell_provinces(mut held, stretch.at(.Provinces, 13), .Rows(3), [province(1, 1, .Some(0)), province(2, 4, .Some(1)), province(3, 1, .None)], nodes([2, 3]))
+    assert fourth is .Changed { rows: changed, .. } && [(row.id, row.controller) for row in changed] == [(2u32, 4u32)]
+}
+
+test "provinces that can't be read take the border conflicts with them" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let provinces = Provinces.new()
+        let times = collector.timing.TableTimes.new()
+        provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(HERE), engine.memory.Known.Nothing } {
+            provinces.read(hour(10), mut times)
+            assert provinces.rows().len() == 0 && provinces.outcome() is .Unavailable(_)
+            let told = provinces.tell(hour(10), since(10), mut times)
+            assert told.provinces is .Unavailable(why) && why == "province array unreadable or invalid" && told.conflicts is .Unavailable(again) && again == why
+        }
+        provinces.settled()
+        provinces.forget()
+        assert provinces.outcome() is .Unavailable(_)
+    }
+}

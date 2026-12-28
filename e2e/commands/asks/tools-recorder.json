@@ -1,0 +1,36 @@
+{
+ "about": "The isolated recorder sees the start timeout, settings and specific waiting campaign that MCP submitted. Finishing a waiting campaign reaches record finish.",
+ "from": [],
+ "ours": true,
+ "only": "windows",
+ "steps": [
+  {"recorder": {"record status": {"recorder": "running", "phase": "notRecording"}, "record start": {"recorder": "running", "phase": "recording", "recording": {"state": "recording", "campaign": "c", "name": null, "first": {"hour": 1, "date": null}, "last": {"hour": 2, "date": null}, "spoolBytes": 10, "session": "s", "stopping": false}}, "record finish": {"recorder": "running", "phase": "saved", "campaign": "old", "discarded": false}, "record settings": {"recorder": "running", "settings": {"recordEveryCampaign": false, "autoSave": true, "saveFolder": null}, "campaigns": [{"campaign": "old", "record": false, "nextLoad": "newFile"}]}}, "times": 4},
+  {"serve": "mcp", "words": ["--groups", "record"]},
+  {"tell": "mcp", "message": {"id": "record_status", "method": "tools/call", "params": {"name": "record_status", "arguments": {}}}},
+  {"answer": "mcp", "so": [
+   "it.jsonrpc == '2.0' and it.id == 'record_status' and it.result.resultType == 'complete'",
+   "told.error is None and it.result.isError is False and told.ok is True and told.command == 'record status'",
+   "told.result.phase == 'notRecording'",
+   "recorder_requests[-1]['command'] == 'record status' and recorder_requests[-1]['args'] == {}"]},
+  {"tell": "mcp", "message": {"id": "record_settings", "method": "tools/call", "params": {"name": "record_settings", "arguments": {"set": {"autoSave": "on"}, "campaign": {"old": "off,new-file"}}}}},
+  {"answer": "mcp", "so": [
+   "it.jsonrpc == '2.0' and it.id == 'record_settings' and it.result.resultType == 'complete'",
+   "told.error is None and it.result.isError is False and told.ok is True and told.command == 'record settings'",
+   "told.result.settings.autoSave is True and told.result.campaigns[0].nextLoad == 'newFile'",
+   "recorder_requests[-1]['command'] == 'record settings' and recorder_requests[-1]['args'] == {'set':{'autoSave':'on'},'campaign':{'old':'off,new-file'}}"]},
+  {"tell": "mcp", "message": {"id": "record_start", "method": "tools/call", "params": {"name": "record_start", "arguments": {"timeout": 5}}}},
+  {"answer": "mcp", "so": [
+   "it.jsonrpc == '2.0' and it.id == 'record_start' and it.result.resultType == 'complete'",
+   "told.error is None and it.result.isError is False and told.ok is True and told.command == 'record start'",
+   "told.result.recording.session == 's' and told.result.recording.last.hour == 2",
+   "recorder_requests[-1]['command'] == 'record start' and recorder_requests[-1]['args'] == {'timeout':5}"]},
+  {"tell": "mcp", "message": {"id": "record_stop", "method": "tools/call", "params": {"name": "record_stop", "arguments": {"waiting": "old"}}}},
+  {"answer": "mcp", "so": [
+   "it.jsonrpc == '2.0' and it.id == 'record_stop' and it.result.resultType == 'complete'",
+   "told.error is None and it.result.isError is False and told.ok is True and told.command == 'record stop'",
+   "told.result.phase == 'saved' and told.result.campaign == 'old' and told.result.discarded is False",
+   "recorder_requests[-1]['command'] == 'record finish' and recorder_requests[-1]['args'] == {'waiting':'old'}"]},
+  {"check": ["len(recorder_requests) == 4"]},
+  {"close": "mcp"}
+ ]
+}

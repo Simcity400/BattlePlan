@@ -1,0 +1,742 @@
+/// The strand that plays, with made devices that nobody hears.
+namespace media.sound
+
+/// All that a trial needs of the system.
+priv bundle Rehearsal = { std.sys.Env, content.Reading, sys.maths.C, sys.maths.C64, sys.process.Native, lua.Native, window.sound.Native, sys.threads.Native, std.sys.Clock }
+/// A made device for a trial.
+priv fn on(made: window.sound.StandIn, folder: str) -> How { How { silent: false, log: .Some("$folder/sound.log"), driver: .StandIn(made.clone()), reopen_ns: 300_000_000 } }
+/// What the map's side does in a trial, while `play` and `Files.serve` run on tasks of their own.
+priv fn trial(folder: str, silent: bool, draw: (mut Line) -> ()) -> (str, Vec<str>) needs { Rehearsal } fails { content.Failure, std.sys.IoError } {
+    trial_on(folder, How { silent, log: .Some("$folder/sound.log"), driver: .StandIn(window.sound.StandIn {}) }, draw)?
+}
+priv fn trial_on(folder: str, how: How, draw: (mut Line) -> ()) -> (str, Vec<str>) needs { Rehearsal } fails { content.Failure, std.sys.IoError } {
+    let mount = made_mount(folder, EFFECTS, two_songs())?
+    let notes: Vec<str> = []
+    let read = try made_heard(mount, folder, mut notes)
+    let heard = match move read {
+        .Ok(.Some(heard)) => move heard
+        .Ok(.None) => {
+            let _ = mount.close()
+            fail content.Failure.content(std.text.join(notes, "; "))
+        }
+        .Err(failure) => {
+            let _ = mount.close()
+            fail failure.clone()
+        }
+    }
+    let Heard { score, files, .. } = move heard
+    let scores: std.sync.Channel<Score> = std.sync.Channel.unbounded()
+    match move scores.send(move score) {
+        .Ok(_) => {}
+        .Err(.Full { item }) => item.close()
+        .Err(.Closed { item }) => item.close()
+    }
+    let told: Vec<str> = []
+    during(how, { mut line =>
+        let next = scores.try_recv()
+        if move next is .Ok(score) { line.play_from(move score) }
+        beside({ => files.serve(mount.layers()) }, { =>
+            draw(mut line)
+            line.status().lines([], .None, .None, .None, mut told)
+            line.forget()
+        })
+    })
+    files.close()
+    scores.close_drain({ move score => score.close() })
+    let _ = mount.close()
+    (log_of(folder), told)
+}
+priv fn log_of(folder: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text("$folder/sound.log") catch { _ => "" } }
+/// How often an effect or a song began, as the player has written it down by now.
+priv fn began(folder: str, name: str) -> u64 needs { std.sys.Fs } { log_of(folder).split("\n").count({ line => line.contains("\t$name\t") }) }
+
+/// Draws pictures, one every 16 milliseconds, until `done` says so. A busy computer gets 20 seconds.
+priv fn draw_until(mut line: Line, done: (mut Line) -> bool) -> bool needs { std.sys.Clock } {
+    for _ in 0..1250u64 {
+        line.picture(listened(1, .None))
+        if done(mut line) { return true }
+        std.sys.Clock.sleep(std.time.millis(16))
+    }
+    false
+}
+
+test "a click is read, decoded, mixed and written down, and a silent player opens no device" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.process.Native, sys.maths.C, sys.maths.C64, lua.Native, window.sound.Native, sys.threads.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-play")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (first, ended, second) = (false, false, false)
+        let (log, told) = trial(folder.path(), true, { mut line =>
+            line.tap("brief", .Some(1))
+            line.tap("gone", .None)
+            first = draw_until(mut line, { _ => began(folder.path(), "gone") == 1 })
+            ended = draw_until(mut line, { mut line => !line.is_heard() })
+            std.sys.Clock.sleep(std.time.millis(400))
+            line.tap("brief", .None)
+            second = draw_until(mut line, { _ => began(folder.path(), "brief") == 2 })
+        })?
+        assert first && ended && second && !told.any({ line => line.starts_with("Map audio is silent") })
+        let lines = log.split("\n")
+        assert lines[0].ends_with("\t7\tbrief\tshort\t0.0,0.0,0.0\t1.000") && lines[1].ends_with("\t7\tgone\tlost\t0.0,0.0,0.0\t1.000")
+        // What came later stands later, although nothing was mixed in between. The times go by whole pieces of sound.
+        let last = lines.find({ line => line.contains("\tbrief\t") && line != lines[0] }) ?? ""
+        assert std.num.parse_f64(last.split("\t")[0])? > 0.3
+    }
+}
+test "without a device it says so and goes on" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.process.Native, sys.maths.C, sys.maths.C64, lua.Native, window.sound.Native, sys.threads.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-play")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (heard, ended) = (false, false)
+        let (_, told) = trial_on(folder.path(), on(window.sound.StandIn { refuses: .Some("no such thing") }, folder.path()), { mut line =>
+            line.tap("brief", .Some(1))
+            heard = draw_until(mut line, { _ => began(folder.path(), "brief") == 1 })
+            ended = draw_until(mut line, { mut line => !line.is_heard() })
+        })?
+        assert heard && ended
+        assert told.len() == 1 && told[0] == "Map audio is silent: no such thing."
+    }
+}
+test "with a device that nobody hears it plays in real time and gives the device back" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.process.Native, sys.maths.C, sys.maths.C64, lua.Native, window.sound.Native, sys.threads.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-play")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (heard, ended, again) = (false, false, false)
+        let (log, told) = trial(folder.path(), false, { mut line =>
+            line.tap("middle", .Some(1))
+            heard = draw_until(mut line, { _ => began(folder.path(), "middle") == 1 })
+            ended = draw_until(mut line, { mut line => !line.is_heard() })
+            line.quiet()
+            std.sys.Clock.sleep(std.time.millis(50))
+            line.tap("middle", .Some(1))
+            again = draw_until(mut line, { _ => began(folder.path(), "middle") == 2 })
+        })?
+        assert std.text.join(told, "; ") == ""
+        assert heard
+        assert ended && again
+        assert log.split("\n").count({ line => line.contains("\tmiddle\t") }) == 2
+    }
+}
+test "what fades does so without pictures, and nothing wakes a map that plays nothing" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.process.Native, sys.maths.C, sys.maths.C64, lua.Native, window.sound.Native, sys.threads.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-play")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (heard, ended) = (false, false)
+        let (_, told) = trial(folder.path(), true, { mut line =>
+            line.event("slow", .Model(1), [0.0, 0.0, 0.0], 0.0, .Units)
+            heard = draw_until(mut line, { mut line =>
+                line.event("slow", .Model(1), [0.0, 0.0, 0.0], 0.0, .Units)
+                line.is_heard()
+            })
+            // One picture without it, and no more: half a second later it has faded.
+            line.picture(listened(1, .None))
+            line.picture(listened(1, .None))
+            for _ in 0..1000 {
+                std.sys.Clock.sleep(std.time.millis(20))
+                if !line.is_heard() { ended = true; break }
+            }
+        })?
+        assert heard && ended && told.is_empty()
+    }
+}
+test "after a song that cannot be opened another one is tried, although no picture tells anything new" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.process.Native, sys.maths.C, sys.maths.C64, lua.Native, window.sound.Native, sys.threads.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-play")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let chances = Chances { weights: [.Some(1.0), .Some(1.0)], refusals: [] }
+        let (log, _) = trial(folder.path(), true, { mut line =>
+            line.picture(listened(1, .Some(chances)))
+            for _ in 0..1000 {
+                if began(folder.path(), "march") > 0 && began(folder.path(), "waltz") > 0 { break }
+                std.sys.Clock.sleep(std.time.millis(20))
+            }
+        })?
+        assert log.contains("\tmusic\tmarch\t") && log.contains("\tmusic\twaltz\t")
+    }
+}
+
+/// The player's turn, taken by hand: with the test's clock nothing here depends on how fast a computer is.
+priv fn turn(player: Player, mut strand: Strand) needs { window.sound.Native, sys.threads.Native, std.sys.Clock, std.sys.Fs, sys.maths.C, sys.maths.C64 } {
+    loop {
+        let next = player.told.try_recv()
+        let .Ok(one) = move next else { break }
+        strand.take(move one)
+    }
+    strand.step()
+}
+priv fn tiny_silent_player() -> (Line, Player) { open(How { silent: true, log: .None }) }
+
+test "what was told of a map is forgotten with it" {
+    provide { std.sys.Host, sys.maths.C, sys.maths.C64, window.sound.Native, sys.threads.Native } {
+        let (line, player) = tiny_silent_player()
+        let strand = Strand.new(player)
+        strand.engine.note("a damaged file")
+        strand.tidied = 0
+        strand.step()
+        assert line.status().notes == ["a damaged file"]
+        strand.take(Told { what: .NoBook, score: .None })
+        assert line.status().notes.is_empty()
+        strand.tidied = 0
+        strand.step()
+        assert line.status().notes.is_empty()
+        strand.end()
+        put_away(move line, move player)
+    }
+}
+test "the player may sleep for days and for years" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.maths.C, sys.maths.C64, lua.Native } {
+        let book = made_book([])?
+        provide { std.sys.Clock.Test } {
+            for days in [4i64, 5, 400, 36500] {
+                let (line, player) = tiny_silent_player()
+                let strand = Strand.new(player)
+                strand.engine.set_book(.Some(book.clone()))
+                std.sys.Clock.Test.advance(std.time.seconds(days * 86400))
+                strand.take(Told { what: .Quiet, score: .None })
+                let now = std.sys.Clock.now()
+                assert strand.mixed_to <= now && now - strand.mixed_to < blocks_ns(1)
+                assert (strand.engine.run.time / (days * 86400).to_f64() - 1.0).abs() < 0.000001
+                strand.end()
+                put_away(move line, move player)
+            }
+        }
+    }
+}
+test "the songs of a new book wait for its own chances, also when they are the same as before" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.maths.C, sys.maths.C64, lua.Native, window.sound.Native, sys.threads.Native } {
+        let book = made_book(two_songs())?
+        let (march, waltz) = (Chances { weights: [.Some(1.0), .Some(0.0)], refusals: [] }, Chances { weights: [.Some(0.0), .Some(1.0)], refusals: [] })
+        let (line, player) = tiny_silent_player()
+        let strand = Strand.new(player)
+        let (first, first_files) = book.wires()
+        line.play_from(move first)
+        line.picture(listened(1, .Some(march)))
+        turn(player, mut strand)
+        assert strand.engine.song() == .Some(0)
+        assert line.status().playing_song
+        let (second, second_files) = book.wires()
+        line.play_from(move second)
+        turn(player, mut strand)
+        assert strand.engine.song() is .None
+        assert !line.status().playing_song
+        line.picture(listened(1, .Some(march)))
+        turn(player, mut strand)
+        assert strand.engine.song() == .Some(0)
+        line.forget()
+        let (third, third_files) = book.wires()
+        line.play_from(move third)
+        turn(player, mut strand)
+        assert strand.engine.song() is .None
+        line.picture(listened(1, .Some(waltz)))
+        turn(player, mut strand)
+        assert strand.engine.song() == .Some(1)
+        strand.end()
+        put_away(move line, move player)
+        first_files.close()
+        second_files.close()
+        third_files.close()
+    }
+}
+test "a map closes although the player is stuck, and reads no more files" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.process.Native, sys.maths.C, sys.maths.C64, lua.Native, window.sound.Native, sys.threads.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-play")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let book = made_book([])?
+        let mount = made_mount(folder.path(), EFFECTS, [])?
+        let (score, files) = book.wires()
+        let asks = score.wants.share()
+        // Nobody takes what is told: the player stands in the device's driver.
+        let (line, player) = tiny_silent_player()
+        line.play_from(move score)
+        for sound in 0..3u64 { let _ = asks.send(Want { load: .Sound(sound), path: "sound/long.wav" }) }
+        line.forget()
+        files.serve(mount.layers())
+        let read: Option<u64> = .None
+        let next = player.told.try_recv()
+        if move next is .Ok(told) {
+            let Told { score, .. } = move told
+            if move score is .Some(score) {
+                read = .Some(score.loaded.len())
+                score.close()
+            }
+        }
+        asks.release()
+        files.close()
+        put_away(move line, move player)
+        let _ = mount.close()
+        assert read == .Some(0)
+    }
+}
+test "pictures with sounds use the lists that came back and ask for no memory" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.maths.C, sys.maths.C64, lua.Native, window.sound.Native, sys.threads.Native } {
+        let book = made_book([])?
+        provide { std.sys.Clock.Test } {
+            let (line, player) = tiny_silent_player()
+            let strand = Strand.new(player)
+            let (score, files) = book.wires()
+            line.play_from(move score)
+            let before: u64 = 0
+            for picture in 0..100 {
+                if picture == 50 { before = std.perf.heap_allocs() }
+                for maker in 0..3u64 { line.event("round", .Model(maker), [0.0, 0.0, 0.0], 9.0, .Units) }
+                line.picture(listened(1, .None))
+                std.sys.Clock.Test.advance(std.time.millis(16))
+                turn(player, mut strand)
+            }
+            let asked = std.perf.heap_allocs() - before
+            let sounding = line.is_heard()
+            strand.end()
+            put_away(move line, move player)
+            files.close()
+            assert sounding && asked == 0
+        }
+    }
+}
+
+/// How many frames of the left side a device got that are `short.wav` at the usual loudness: 1000 by a half.
+priv fn frames_heard(path: str) -> u64 needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(path) ?? []
+    let frames: u64 = 0
+    for frame in 0..bytes.len() / 8 { if (std.f32.from_bits(std.bytes.load_u32_le(bytes, frame * 8)) - 500.0f32 / 32768.0f32).abs() < 0.001f32 { frames += 1 } }
+    frames
+}
+/// Until a made device was asked for a step.
+priv fn until_asked(path: str, step: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    for _ in 0..1000u64 {
+        if (std.sys.Fs.read_text(path) catch { _ => "" }).ends_with(step) { return true }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    false
+}
+
+test "a driver that hangs at any step costs the sound and nothing else, and the app closes within two seconds" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.process.Native, sys.maths.C, sys.maths.C64, lua.Native, window.sound.Native, sys.threads.Native } {
+        for (at, last) in [(window.sound.HangsAt.Open, "open"), (.Put, "put"), (.Close, "close"), (.Playing, "close")] {
+            let folder = std.r#test.TempDir.with_prefix("battleplan-hung")?
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let asked = "${folder.path()}/asked"
+            let (reached, ended): (bool, u64) = (false, 0)
+            let (_, told) = trial_on(folder.path(), on(window.sound.StandIn { hangs: .Some(at), asked: .Some(asked.clone()) }, folder.path()), { mut line =>
+                line.event("round", .Model(1), [0.0, 0.0, 0.0], 0.0, .Units)
+                reached = draw_until(mut line, { mut line =>
+                    line.event("round", .Model(1), [0.0, 0.0, 0.0], 0.0, .Units)
+                    match at {
+                        .Open => line.status().device == .Some(.Err("The audio driver does not answer"))
+                        .Close => line.is_heard() && line.status().device == .Some(.Ok("dummy"))
+                        _ => line.status().device is .Some(.Err(_))
+                    }
+                })
+                ended = std.sys.Clock.now()
+            })?
+            let took = std.sys.Clock.now() - ended
+            assert reached
+            assert until_asked(asked, last)
+            assert took < 2_000_000_000
+            assert (at == .Close) == told.is_empty()
+        }
+    }
+}
+
+test "a thread that was left behind asks its driver nothing more and gives the device back" {
+    provide { std.sys.Host, window.sound.Native, sys.threads.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-left")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (opened, put) = ("${folder.path()}/opened", "${folder.path()}/put")
+        let opening = window.sound.Output.start(.StandIn(window.sound.StandIn { hangs: .Some(.Open), hangs_for: 200_000_000, asked: .Some(opened.clone()) }))?
+        assert until_asked(opened, "open")
+        opening.leave()
+        assert until_asked(opened, "close")
+        assert std.sys.Fs.read_text(opened)? == "open close"
+
+        let output = window.sound.Output.open(.StandIn(window.sound.StandIn { hangs: .Some(.Put), hangs_for: 200_000_000, asked: .Some(put.clone()) }), SECOND)?
+        let samples = [0.25f32; 4]
+        assert (try output.put(samples, 40_000_000)).is_err()
+        // The second one does not wait.
+        let since = std.sys.Clock.now()
+        assert (try output.put(samples, SECOND)).is_err() && std.sys.Clock.now() - since < 40_000_000
+        output.close(SECOND)
+        assert until_asked(put, "close")
+        assert std.sys.Fs.read_text(put)? == "open start name put close"
+    }
+}
+
+test "a click while the device opens slowly is heard whole and once" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.process.Native, sys.maths.C, sys.maths.C64, lua.Native, window.sound.Native, sys.threads.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-slow")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = "${folder.path()}/slow.f32"
+        // `short.wav` lasts 34 ms, the opening ten times as long.
+        let made = window.sound.StandIn { path: .Some(path.clone()), is_paced: false, hangs: .Some(.Open), hangs_for: 350_000_000 }
+        let done = false
+        let _ = trial_on(folder.path(), on(made, folder.path()), { mut line =>
+            line.tap("brief", .Some(1))
+            done = draw_until(mut line, { mut line => began(folder.path(), "brief") == 1 && !line.is_heard() && line.status().device == .Some(.Ok("dummy")) })
+            std.sys.Clock.sleep(std.time.millis(100))
+        })?
+        assert done && frames_heard(path) >= 1490 && frames_heard(path) <= 1500
+    }
+}
+
+test "what passed before a very late device came is not heard later, and the device is used from then on" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.process.Native, sys.maths.C, sys.maths.C64, lua.Native, window.sound.Native, sys.threads.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-late")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = "${folder.path()}/late.f32"
+        let made = window.sound.StandIn { path: .Some(path.clone()), is_paced: false, hangs: .Some(.Open), hangs_for: 2_600_000_000 }
+        let (came, before, again) = (false, 1u64, false)
+        let _ = trial_on(folder.path(), on(made, folder.path()), { mut line =>
+            line.tap("brief", .Some(1))
+            came = draw_until(mut line, { mut line => line.status().device == .Some(.Ok("dummy")) })
+            std.sys.Clock.sleep(std.time.millis(200))
+            before = frames_heard(path)
+            line.tap("brief", .Some(1))
+            again = draw_until(mut line, { mut line => began(folder.path(), "brief") == 2 && !line.is_heard() })
+            std.sys.Clock.sleep(std.time.millis(100))
+        })?
+        assert came && again && before == 0
+        assert frames_heard(path) >= 1490 && frames_heard(path) <= 1500
+    }
+}
+
+test "a device is tried again after a refusal, and only one is opened at a time" {
+    provide { std.sys.Host, sys.maths.C, sys.maths.C64, window.sound.Native, sys.threads.Native } {
+        let refused = window.sound.StandIn { refuses: .Some("busy") }
+        let hung = window.sound.StandIn { hangs: .Some(.Open) }
+        for (first, opened, says) in [(refused, 2u64, Option<Result<str, str>>.Some(.Ok("dummy"))), (hung, 1, .None)] {
+            let (line, player) = open(How { silent: false, log: .None, driver: .Turns([first.clone(), window.sound.StandIn {}]), reopen_ns: 10_000_000 })
+            let strand = Strand.new(player)
+            line.picture(listened(1, .None))
+            for _ in 0..50u64 {
+                turn(player, mut strand)
+                std.sys.Clock.sleep(std.time.millis(5))
+                if strand.speakers is .Some(_) { break }
+            }
+            assert strand.opened == opened && line.status().device == says
+            strand.end()
+            put_away(move line, move player)
+        }
+    }
+}
+
+test "a device that went away is given up at once and the next one plays" {
+    provide { std.sys.Host, sys.maths.C, sys.maths.C64, window.sound.Native, sys.threads.Native } {
+        let output = window.sound.Output.open(.StandIn(window.sound.StandIn { leaves_after: 4, is_paced: false }), SECOND)?
+        let samples = [0.0f32; 4]
+        assert (try output.put(samples, SECOND)).is_ok()
+        assert !output.lost()
+        assert (try output.put(samples, SECOND)).is_ok()
+        assert output.lost() && output.waiting() == 0
+        output.close(SECOND)
+    }
+}
+
+priv fn first_valid_ogg() -> Vec<u8> needs { std.sys.Fs, sys.maths.C, sys.maths.C64 } fails { std.sys.IoError, std.Malformed } {
+    for line in std.sys.Fs.read_text("pkg/codec/vectors/small.tsv")?.lines() {
+        let cells = line.split("\t")
+        if cells.len() < 4 || cells[0] != "ogg" { continue }
+        let bytes: Vec<u8> = []
+        for group in cells[2].split(" ") { let _ = try bytes.push_hex_decoded(group) }
+        let opened = try codec.sound.Stream.open(bytes.clone())
+        if move opened is .Ok(stream) {
+            let first = try stream.next()
+            if first is .Ok(.Some(_)) { return bytes }
+        }
+    }
+    []
+}
+
+priv fn f32_peak_and_rms(bytes: [u8]) -> (f32, f32) needs { sys.maths.C64 } {
+    let count = bytes.len() / 4
+    if count == 0 { return (0.0f32, 0.0f32) }
+    let (peak, sum_sq): (f32, f64) = (0.0f32, 0.0)
+    for i in 0..count {
+        let off = i * 4
+        let bits = bytes[off].to_u32() | (bytes[off + 1].to_u32() << 8) | (bytes[off + 2].to_u32() << 16) | (bytes[off + 3].to_u32() << 24)
+        let v = std.f32.from_bits(bits)
+        assert v.is_finite()
+        let a = v.abs()
+        if a > peak { peak = a }
+        sum_sq += v.to_f64() * v.to_f64()
+    }
+    (peak, (sum_sq / count.to_f64()).sqrt().to_f32())
+}
+
+test "a stand-in device captures battle, click, song end and device change" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.process.Native, sys.maths.C, sys.maths.C64, lua.Native, window.sound.Native, sys.threads.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-device")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let ogg = first_valid_ogg()?
+        assert !ogg.is_empty()
+        let initial = made_mount(folder.path(), EFFECTS, two_songs())?
+        let _ = initial.close()
+        std.sys.Fs.write("${folder.path()}/game/music/march.ogg", ogg.clone())?
+        std.sys.Fs.write("${folder.path()}/game/music/waltz.ogg", ogg)?
+        let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: "${folder.path()}/game", user_dir: "${folder.path()}/user", cache_dir: "", dlc_order: .None })?
+        defer { let _ = mount.close() }
+        let notes: Vec<str> = []
+        let read = try made_heard(mount, folder.path(), mut notes)
+        let heard = match move read {
+            .Ok(.Some(heard)) => move heard
+            .Ok(.None) => { assert false; return }
+            .Err(failure) => fail failure.clone()
+        }
+        let Heard { cues, score, files, .. } = move heard
+        let scores: std.sync.Channel<Score> = std.sync.Channel.unbounded()
+        match move scores.send(move score) { .Ok(_) => {}, .Err(.Full { item }) => item.close(), .Err(.Closed { item }) => item.close() }
+        let dev0 = "${folder.path()}/dev-44100.f32"
+        let dev1 = "${folder.path()}/dev-48000.f32"
+        let driver = window.sound.Driver.Turns([
+            window.sound.StandIn { name: "dev-44100", path: .Some(dev0.clone()), rate: 44100, channels: 2, format: .F32, is_paced: false, leaves_after: 12288 }
+            window.sound.StandIn { name: "dev-48000", path: .Some(dev1.clone()), rate: 48000, channels: 2, format: .F32, is_paced: false }
+        ])
+        let counts = Vec.filled(cues.kinds(), 0u64)
+        if !counts.is_empty() { counts[0] = 4 }
+        let battles = Battles { rows: [Battle { key: 1, center: [0.0, 0.0], radius: 0.0, divisions: 4 }], counts, unknown: 0, refusals: [] }
+        let chances = Chances { weights: [.Some(1.0), .Some(1.0)], refusals: [] }
+        let all_done = false
+        during(How { silent: false, log: .Some("${folder.path()}/sound.log"), driver, reopen_ns: 20_000_000 }, { mut line =>
+            if move scores.try_recv() is .Ok(score) { line.play_from(move score) }
+            beside({ => files.serve(mount.layers()) }, { =>
+                line.tap("brief", .Some(1))
+                for _ in 0..1250u64 {
+                    line.picture(Shown {
+                        view_id: 1, listener: Listener { position: [0.0, 20.0, 0.0], right: [1.0, 0.0, 0.0], altitude: 20.0 }
+                        mix: Mix.usual(), hour: 7, battles: .Some((cues, battles)), chances: .Some(chances), jumped: false, moves: true
+                    })
+                    let has_battle = began(folder.path(), "rumble") > 0 && began(folder.path(), "marching") > 0
+                    let has_click = began(folder.path(), "brief") > 0
+                    let has_song_end = began(folder.path(), "march") > 0 && began(folder.path(), "waltz") > 0
+                    let switched = line.status().device == .Some(.Ok("dev-48000")) && (std.sys.Fs.read(dev1) ?? []).len() > 0
+                    if has_battle && has_click && has_song_end && switched { all_done = true; break }
+                    std.sys.Clock.sleep(std.time.millis(16))
+                }
+                line.forget()
+            })
+        })
+        files.close()
+        scores.close_drain({ move score => score.close() })
+        let bytes0 = std.sys.Fs.read(dev0) ?? []
+        let bytes1 = std.sys.Fs.read(dev1) ?? []
+        let (peak0, rms0) = f32_peak_and_rms(bytes0)
+        let (peak1, rms1) = f32_peak_and_rms(bytes1)
+        assert all_done
+        assert bytes0.len() >= 12288 * 8 && bytes0.len() % 8 == 0 && peak0 > 0.0f32 && rms0 > 0.0f32
+        assert bytes1.len() > 0 && bytes1.len() % 8 == 0 && peak1 > 0.0f32 && rms1 > 0.0f32
+    }
+}
+
+priv fn s16_peak_and_rms(bytes: [u8]) -> (f32, f32) needs { sys.maths.C64 } {
+    let count = bytes.len() / 2
+    if count == 0 { return (0.0f32, 0.0f32) }
+    let (peak, sum_sq): (f32, f64) = (0.0f32, 0.0)
+    for i in 0..count {
+        let word = std.bytes.load_u16_le(bytes, i * 2).to_i16()
+        let v = word.to_f32() / 32768.0f32
+        let a = v.abs()
+        if a > peak { peak = a }
+        sum_sq += v.to_f64() * v.to_f64()
+    }
+    (peak, (sum_sq / count.to_f64()).sqrt().to_f32())
+}
+
+test "default device switch reports stream invalidated and unplug reports unavailable, with device names and samples" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.process.Native, sys.maths.C, sys.maths.C64, lua.Native, window.sound.Native, sys.threads.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-switch-status")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let ogg = first_valid_ogg()?
+        let initial = made_mount(folder.path(), EFFECTS, two_songs())?
+        let _ = initial.close()
+        std.sys.Fs.write("${folder.path()}/game/music/march.ogg", ogg.clone())?
+        std.sys.Fs.write("${folder.path()}/game/music/waltz.ogg", ogg)?
+        let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: "${folder.path()}/game", user_dir: "${folder.path()}/user", cache_dir: "", dlc_order: .None })?
+        defer { let _ = mount.close() }
+        let notes: Vec<str> = []
+        let read = try made_heard(mount, folder.path(), mut notes)
+        let heard = match move read { .Ok(.Some(heard)) => move heard, .Ok(.None) => { assert false; return }, .Err(failure) => fail failure.clone() }
+        let Heard { cues, score, files, .. } = move heard
+        let scores: std.sync.Channel<Score> = std.sync.Channel.unbounded()
+        match move scores.send(move score) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() }
+        let (p0, p1, p2) = ("${folder.path()}/d0.f32", "${folder.path()}/d1.f32", "${folder.path()}/d2.s16")
+        let driver = window.sound.Driver.Turns([
+            window.sound.StandIn { name: "Headphones", path: .Some(p0.clone()), rate: 44100, channels: 2, format: .F32, is_paced: true, leaves_after: 4096, lost_kind: .Invalidated }
+            window.sound.StandIn { name: "Speakers", path: .Some(p1.clone()), rate: 48000, channels: 2, format: .F32, is_paced: true, leaves_after: 4096, lost_kind: .Unavailable }
+            window.sound.StandIn { name: "USB DAC", path: .Some(p2.clone()), rate: 48000, channels: 2, format: .S16, is_paced: false }
+        ])
+        let counts = Vec.filled(cues.kinds(), 0u64)
+        if !counts.is_empty() { counts[0] = 4 }
+        let battles = Battles { rows: [Battle { key: 1, center: [0.0, 0.0], radius: 0.0, divisions: 4 }], counts, unknown: 0, refusals: [] }
+        let chances = Chances { weights: [.Some(1.0), .Some(1.0)], refusals: [] }
+        let (saw_d0, saw_inv, saw_d1, saw_unavail, saw_d2) = (false, false, false, false, false)
+        during(How { silent: false, log: .Some("${folder.path()}/sound.log"), driver, reopen_ns: 150_000_000 }, { mut line =>
+            if move scores.try_recv() is .Ok(score) { line.play_from(move score) }
+            beside({ => files.serve(mount.layers()) }, { =>
+                line.tap("brief", .Some(1))
+                for _ in 0..1250u64 {
+                    line.picture(Shown {
+                        view_id: 1, listener: Listener { position: [0.0, 20.0, 0.0], right: [1.0, 0.0, 0.0], altitude: 20.0 }
+                        mix: Mix.usual(), hour: 7, battles: .Some((cues, battles)), chances: .Some(chances), jumped: false, moves: true
+                    })
+                    let st = line.status()
+                    let lines: Vec<str> = []
+                    st.lines([], .None, .None, .None, mut lines)
+                    if st.device == .Some(.Ok("Headphones")) { saw_d0 = true }
+                    if lines.contains("Map audio is silent: The audio output was lost (The stream configuration is no longer valid and must be rebuilt.).") { saw_inv = true }
+                    if st.device == .Some(.Ok("Speakers")) { saw_d1 = true }
+                    if lines.contains("Map audio is silent: The audio output was lost (The requested audio device is not available. It may have been disconnected.).") { saw_unavail = true }
+                    if st.device == .Some(.Ok("USB DAC")) && (std.sys.Fs.read(p2) ?? []).len() >= 8192 { saw_d2 = true; break }
+                    std.sys.Clock.sleep(std.time.millis(10))
+                }
+                line.forget()
+            })
+        })
+        files.close()
+        scores.close_drain({ move score => score.close() })
+        let (pk0, rms0) = f32_peak_and_rms(std.sys.Fs.read(p0) ?? [])
+        let (pk1, rms1) = f32_peak_and_rms(std.sys.Fs.read(p1) ?? [])
+        let (pk2, rms2) = s16_peak_and_rms(std.sys.Fs.read(p2) ?? [])
+        assert saw_d0
+        assert saw_inv
+        assert saw_d1
+        assert saw_unavail
+        assert saw_d2
+        assert pk0 > 0.0f32 && rms0 > 0.0f32 && pk1 > 0.0f32 && rms1 > 0.0f32 && pk2 > 0.0f32 && rms2 > 0.0f32
+    }
+}
+
+test "a held write loses the device with status, recovers on the next device, and shuts down cleanly" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.process.Native, sys.maths.C, sys.maths.C64, lua.Native, window.sound.Native, sys.threads.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-held-write")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let asked = "${folder.path()}/asked"
+        let backup = "${folder.path()}/backup.f32"
+        let driver = window.sound.Driver.Turns([
+            window.sound.StandIn { name: "Held DAC", hangs: .Some(.Put), hangs_for: 1_500_000_000, asked: .Some(asked.clone()) }
+            window.sound.StandIn { name: "Backup DAC", path: .Some(backup.clone()), rate: 44100, channels: 2, format: .F32, is_paced: false }
+        ])
+        let (saw_first, saw_lost, recovered, closed_at) = (false, false, false, 0u64)
+        let _ = trial_on(folder.path(), How { silent: false, log: .Some("${folder.path()}/sound.log"), driver, reopen_ns: 50_000_000 }, { mut line =>
+            for _ in 0..1250u64 {
+                line.event("round", .Model(1), [0.0, 0.0, 0.0], 0.0, .Units)
+                line.picture(listened(1, .None))
+                let st = line.status()
+                let lines: Vec<str> = []
+                st.lines([], .None, .None, .None, mut lines)
+                if st.device == .Some(.Ok("Held DAC")) { saw_first = true }
+                if lines.contains("Map audio is silent: The audio output was lost (The audio driver does not answer).") { saw_lost = true }
+                if st.device == .Some(.Ok("Backup DAC")) && frames_heard(backup) >= 1024 { recovered = true; break }
+                std.sys.Clock.sleep(std.time.millis(16))
+            }
+            closed_at = std.sys.Clock.now()
+        })?
+        let shutdown_ns = std.sys.Clock.now() - closed_at
+        assert saw_first && saw_lost && recovered && shutdown_ns < 2_000_000_000
+        assert until_asked(asked, "close")
+        assert std.sys.Fs.read_text(asked)? == "open start name put close"
+    }
+}
+
+test "mixed device samples follow click cutoff, loop, fade while paused, jump, and campaign switch" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.process.Native, sys.maths.C, sys.maths.C64, lua.Native, window.sound.Native, sys.threads.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-lifecycle")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let ogg = first_valid_ogg()?
+        let initial = made_mount(folder.path(), EFFECTS, two_songs())?
+        let _ = initial.close()
+        std.sys.Fs.write("${folder.path()}/game/music/march.ogg", ogg.clone())?
+        std.sys.Fs.write("${folder.path()}/game/music/waltz.ogg", ogg)?
+        let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: "${folder.path()}/game", user_dir: "${folder.path()}/user", cache_dir: "", dlc_order: .None })?
+        defer { let _ = mount.close() }
+        let notes: Vec<str> = []
+        let read = try made_heard(mount, folder.path(), mut notes)
+        let heard = match move read { .Ok(.Some(heard)) => move heard, .Ok(.None) => { assert false; return }, .Err(failure) => fail failure.clone() }
+        let Heard { score, files, .. } = move heard
+        let (score2, files2) = score.book().wires()
+        let scores: std.sync.Channel<Score> = std.sync.Channel.unbounded()
+        match move scores.send(move score) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() }
+        match move scores.send(move score2) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() }
+        let (p0, p1) = ("${folder.path()}/c1.f32", "${folder.path()}/c2.f32")
+        let driver = window.sound.Driver.Turns([
+            window.sound.StandIn { name: "Camp1", path: .Some(p0.clone()), rate: 44100, channels: 2, format: .F32, is_paced: false }
+            window.sound.StandIn { name: "Camp2", path: .Some(p1.clone()), rate: 44100, channels: 2, format: .F32, is_paced: false }
+        ])
+        let chances = Chances { weights: [.Some(1.0), .Some(0.0)], refusals: [] }
+        let (click_once, faded_paused, music_and_loop, jumped_clean, music_after_jump, brief_once, switched_camp) = (false, false, false, false, false, false, false)
+        during(How { silent: false, log: .Some("${folder.path()}/sound.log"), driver, reopen_ns: 20_000_000 }, { mut line =>
+            if move scores.try_recv() is .Ok(first) { line.play_from(move first) }
+            beside({ => files.serve(mount.layers()) }, { =>
+                // Double click on the same control: cut off to a single click (~1500 frames).
+                line.tap("brief", .Some(5))
+                line.tap("brief", .Some(5))
+                click_once = draw_until(mut line, { mut line => began(folder.path(), "brief") == 1 && !line.is_heard() && frames_heard(p0) >= 1490 && frames_heard(p0) <= 1500 })
+                // Looped fading sound fades out while paused (no pictures sent).
+                line.event("slow", .Model(1), [0.0, 0.0, 0.0], 0.0, .Units)
+                let _ = draw_until(mut line, { mut line =>
+                    line.event("slow", .Model(1), [0.0, 0.0, 0.0], 0.0, .Units)
+                    line.is_heard()
+                })
+                line.picture(listened(1, .None))
+                line.picture(listened(1, .None))
+                for _ in 0..1000u64 {
+                    std.sys.Clock.sleep(std.time.millis(15))
+                    if !line.is_heard() { faded_paused = true; break }
+                }
+                // Start a looping effect AND music, then jump: effects stop while music keeps writing samples.
+                for _ in 0..1250u64 {
+                    line.event("round", .Model(2), [0.0, 0.0, 0.0], 0.0, .Units)
+                    line.picture(listened(1, .Some(chances)))
+                    if line.is_heard() && began(folder.path(), "march") > 0 { music_and_loop = true; break }
+                    std.sys.Clock.sleep(std.time.millis(16))
+                }
+                let jumped_shown = listened(1, .Some(chances))
+                jumped_shown.jumped = true
+                line.picture(jumped_shown)
+                for _ in 0..500u64 {
+                    if !line.is_heard() { jumped_clean = true; break }
+                    std.sys.Clock.sleep(std.time.millis(10))
+                }
+                let at_jump = (std.sys.Fs.read(p0) ?? []).len()
+                for _ in 0..200u64 {
+                    if (std.sys.Fs.read(p0) ?? []).len() > at_jump + 8192 { music_after_jump = true; break }
+                    std.sys.Clock.sleep(std.time.millis(10))
+                }
+                brief_once = began(folder.path(), "brief") == 1
+                // Switch to another campaign: forget ends old Files.serve and closes device; new book plays on reopened device.
+                line.forget()
+            })
+            if move scores.try_recv() is .Ok(second) { line.play_from(move second) }
+            beside({ => files2.serve(mount.layers()) }, { =>
+                line.tap("brief", .Some(9))
+                switched_camp = draw_until(mut line, { mut line => line.status().device == .Some(.Ok("Camp2")) && frames_heard(p1) >= 1490 })
+                line.forget()
+            })
+        })
+        files.close()
+        files2.close()
+        scores.close_drain({ move score => score.close() })
+        assert click_once
+        assert faded_paused
+        assert music_and_loop
+        assert jumped_clean
+        assert music_after_jump
+        assert brief_once
+        assert switched_camp
+        let (pk0, _) = f32_peak_and_rms(std.sys.Fs.read(p0) ?? [])
+        let (pk1, _) = f32_peak_and_rms(std.sys.Fs.read(p1) ?? [])
+        assert pk0 > 0.0f32 && pk1 > 0.0f32
+    }
+}
+
+test "a player that runs beside a loop of somebody's own comes back once the line is closed" {
+    provide { std.sys.Host, std.tasks.PoolTasks, window.sound.Native, sys.threads.Native, sys.maths.C, sys.maths.C64 } {
+        let (line, player) = open(How { silent: true, log: .None })
+        let lines: std.sync.Channel<Line> = std.sync.Channel.unbounded()
+        match move lines.send(move line) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() }
+        beside({ => play(player) }, { =>
+            if move lines.try_recv() is .Ok(own) {
+                own.picture(listened(1, .None))
+                own.close()
+            }
+        })
+        lines.close_drain { move left => left.close() }
+        player.close()
+    }
+}

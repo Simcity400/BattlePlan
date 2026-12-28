@@ -1,0 +1,112 @@
+/// Allocation and timing measurements for slider drags with 0 and 20 saved battles (open point 238).
+namespace parity_ns9
+
+priv const ROUNDS: u64 = 15
+
+priv fn rich_setup(tag: str, ships: u32) -> naval.setup.Setup {
+    let setup = naval.setup.Setup.usual()
+    setup.name = "Battle $tag"
+    for side: u64 in 0..2 {
+        let nation = game.json.Serde.blank<naval.setup.Nation>()
+        nation.tag = if side == 0 { tag.clone() } else { "ENG" }
+        for k: u32 in 0..4 {
+            let d = game.json.Serde.blank<naval.setup.Design>()
+            d.name = "Class $k"
+            d.hull = "ship_hull_heavy_3"
+            d.modules.insert("fixed_ship_battery_slot", "ship_heavy_battery_3")
+            d.modules.insert("fixed_ship_fire_control_system_slot", "ship_fire_control_system_2")
+            d.modules.insert("fixed_ship_radar_slot", "ship_radar_3")
+            d.modules.insert("fixed_ship_engine_slot", "heavy_ship_engine_3")
+            d.modules.insert("fixed_ship_armor_slot", "ship_armor_bb_3")
+            nation.designs.push(d)
+        }
+        for f: u32 in 0..2 {
+            let groups: Vec<naval.setup.Group> = []
+            for g: u64 in 0..4 { groups.push(naval.setup.Group.fresh(g, ships + f, naval.setup.TRAINED)) }
+            nation.forces.push(naval.setup.TaskForce { name: "Task Force $f", ships: groups, ..naval.setup.TaskForce.usual() })
+        }
+        setup.sides[side].nations.push(nation)
+    }
+    setup
+}
+
+priv fn make_simulator(saved_count: u64) -> settings.simulator.Simulator fails { Failed } {
+    let saved: Vec<settings.simulator.Saved> = []
+    for i in 0..saved_count {
+        saved.push(settings.simulator.Saved { name: "Saved $i", held: .Battle(rich_setup("USA", (i + 1).to_u32())) })
+    }
+    let shelf = settings.simulator.Shelf.with_current(rich_setup("GER", 5), move saved)
+    let sim = settings.simulator.Simulator.new(move shelf)
+    let _ = sim.follow(.None)
+    let hull = game.json.Serde.blank<naval.setup.Hull>()
+    hull.item.key = "ship_hull_heavy_3"
+    let cat = naval.setup.Catalogue { years: [1939], hulls: [hull], ..naval.setup.Catalogue.usual() }.finish()
+    let _ = sim.answer(.Read { token: settings.machine.Token { number: 1 }, result: .Ok(cat) }) catch { _ => fail Failed { message: "read failed" } }
+    sim
+}
+
+priv fn measure(name: str, count: u64, mut sim: settings.simulator.Simulator, run: (mut settings.simulator.Simulator, u64) -> u64) needs { std.sys.Stdio, std.sys.Clock } {
+    let (least_ns, least_allocs, sum, at) = (std.u64.MAX, std.u64.MAX, 0u64, 0u64)
+    for _ in 0..ROUNDS {
+        let a0 = std.perf.heap_allocs()
+        let t0 = std.sys.Clock.now()
+        sum = 0
+        for _ in 0..count {
+            sum = sum.wrapping_add(run(mut sim, at))
+            at += 1
+        }
+        let t1 = std.sys.Clock.now()
+        let a1 = std.perf.heap_allocs()
+        least_ns = std.num.min(least_ns, t1 - t0)
+        least_allocs = std.num.min(least_allocs, a1 - a0)
+    }
+    outln("COST\t$name\t${least_allocs / count}\t${least_ns / count}\t$sum")
+}
+
+fn run_cost() needs { std.sys.Stdio, std.sys.Clock } fails { Failed } {
+    // Prepare incoming Change events outside the timed region so we measure Simulator.step itself.
+    let frames: Vec<settings.simulator.SimulatorEvent> = [
+        settings.simulator.SimulatorEvent.Change(settings.simulator.NewSetup { setup: rich_setup("GER", (10 + i).to_u32()), step: .Some("slider") })
+        for i: u64 in 0..100
+    ]
+
+    for saved_count in [0u64, 20u64] {
+        // 1. Write in flight (frames 3..100 of a continuous slider drag).
+        let sim = make_simulator(saved_count)?
+        let _ = sim.step(frames[0]) catch { _ => [] }
+        let _ = sim.step(frames[1]) catch { _ => [] }
+        measure("drag_inflight_$saved_count", 50, mut sim, { mut s, at =>
+            let ev: view settings.simulator.SimulatorEvent = frames[(at + 2) % frames.len()]
+            let effs = s.step(ev) catch { _ => [] }
+            effs.len()
+        })
+
+        // 2. Write completed after every step (worst case: disk flush catches up every frame).
+        let sim2 = make_simulator(saved_count)?
+        measure("drag_flushed_$saved_count", 20, mut sim2, { mut s, at =>
+            let ev: view settings.simulator.SimulatorEvent = frames[at % frames.len()]
+            let effs = s.step(ev) catch { _ => [] }
+            let count = effs.len()
+            for eff in move effs {
+                if eff is .Write(w) { let _ = s.step(.Write(.Written(w.token))) catch { _ => [] } }
+            }
+            count
+        })
+    }
+
+    // 3. Reading simulator.setup() must allocate 0 times.
+    let sim_read = make_simulator(20)?
+    measure("setup_read", 1000, mut sim_read, { mut s, _ =>
+        let setup: view naval.setup.Setup = s.setup()
+        setup.sides[0].nations.len()
+    })
+
+    // 4. Save with 20 saved battles (write in flight).
+    let sim_sd = make_simulator(20)?
+    let _ = sim_sd.step(frames[0]) catch { _ => [] }
+    let _ = sim_sd.step(frames[1]) catch { _ => [] }
+    measure("save_inflight_20", 20, mut sim_sd, { mut s, _ =>
+        let effs = s.step(.Save("Saved 0")) catch { _ => [] }
+        effs.len() + s.editions().saved
+    })
+}

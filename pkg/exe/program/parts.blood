@@ -1,0 +1,72 @@
+/// Making a `Program` out of a file with other headers than those of Windows. `exe.elf` reads such headers.
+namespace exe.program
+
+/// What headers say of one section.
+@derive(Copy)
+pub struct Headed {
+    pub rva: u32
+    pub size: u32
+    /// Where its bytes lie in the file and how many there are. In memory the rest is zero.
+    pub file_offset: u64
+    pub file_size: u32
+    pub is_executable: bool
+    pub is_writable: bool
+}
+
+/// The program with these sections, which must lie in the file and apart from one another. It has no functions, loaded addresses or
+/// classes until somebody finds them.
+pub fn Program.from_sections(move bytes: Vec<u8>, headed: [Headed], base: u64) -> Program fails { exe.Invalid } {
+    let sections: Vec<Section> = []
+    let image_size: u32 = 0
+    for one in headed {
+        let end = one.rva.to_u64() + std.num.max(one.size, one.file_size).to_u64()
+        if end > std.u32.MAX.to_u64() { fail invalid("a section lies behind the last address of a program") }
+        let _ = file_bytes(bytes, one.file_offset, one.file_size.to_u64())?
+        sections.push(Section {
+            rva: one.rva
+            raw_size: one.file_size
+            raw_offset: one.file_offset
+            virtual_end: end.to_u32()
+            is_executable: one.is_executable
+            is_writable: one.is_writable
+        })
+        image_size = std.num.max(image_size, end.to_u32())
+    }
+    sections.sort_by { a, b => a.rva.cmp(b.rva) }
+    for i in 1..sections.len() { if sections[i - 1].virtual_end > sections[i].rva { fail invalid("two sections lie over one another") } }
+    let executable_ranges: Vec<(u32, u32)> = [(section.rva, section.rva + section.raw_size) for section in sections if section.is_executable && section.raw_size != 0]
+    Program { bytes: move bytes, sections, functions: [], executable_ranges, image_size, leas: [], classes: [], base }
+}
+
+/// Gives the program its functions as (start, end), in order. One that lies outside the code or over the one before it is left out.
+pub fn Program.set_functions(mut program: Program, functions: [(u32, u32)]) {
+    let kept: Vec<(u32, u32)> = Vec.with_capacity(functions.len())
+    for (start, end) in functions {
+        if start >= end || !program.is_executable_range(start, end) { continue }
+        if !kept.is_empty() && kept[kept.len() - 1].1 > start { continue }
+        kept.push((start, end))
+    }
+    program.functions = kept
+}
+
+/// Finds every address that code loads with a `lea`. `Program.parse` has done it already.
+pub fn Program.find_loads(mut program: Program) needs { std.tasks.Tasks } {
+    let leas = find_leas(program)
+    program.leas = leas
+}
+
+/// The stretch of code that holds `rva`: a function, or what lies between two of them. Nothing outside the code.
+pub fn Program.stretch_at(program: Program, rva: u32) -> Option<(u32, u32)> {
+    for (from, to) in program.executable_ranges {
+        if rva < from || rva >= to { continue }
+        let next = program.functions_until(rva)
+        let start = from
+        if next > 0 {
+            let before = program.functions[next - 1]
+            if rva < before.1 { return .Some(before) }
+            start = std.num.max(from, before.1)
+        }
+        return .Some((start, if next < program.functions.len() { std.num.min(to, program.functions[next].0) } else { to }))
+    }
+    .None
+}

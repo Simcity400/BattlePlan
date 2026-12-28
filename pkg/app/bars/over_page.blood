@@ -1,0 +1,89 @@
+/// What the bars draw over the page: the lines between views that stand below each other in one widget, and the ring around the map while the
+/// keyboard is in it.
+namespace app.bars
+
+/// `control`: what of the map has the keyboard. Without one the ring goes around all of `area`, which cuts it otherwise.
+@derive(Copy, Eq)
+struct MapRing { control: Option<draw.marks.Rect>, area: draw.marks.Rect }
+/// Finds it, once everything stands where it stands now. Only whoever works with keys sees one.
+fn Bars.find_map_ring(mut bars: Bars, given: Given, router: ui.route.Router) {
+    bars.map_ring = .None
+    if !router.is_led_by_keys { return }
+    if bars.is_alone() {
+        if bars.is_popped && given.ring is .Some(_) && given.app.map().is_ready() { bars.map_ring = .Some(MapRing { control: given.ring, area: bars.laid.main }) }
+        return
+    }
+    let .Some(place) = given.app.map_place() else { return }
+    let is_held = match given.app.input().focus() {
+        .Map(_) => place is .Page | .Widget(_)
+        .Widget(id) => place == .Widget(id)
+        _ => false
+    }
+    if !is_held { return }
+    let area = if place is .Widget(_) { given.map_tile ?? bars.laid.main } else { bars.laid.main }
+    if given.ring is .Some(_) || place is .Page { bars.map_ring = .Some(MapRing { control: given.ring, area }) }
+}
+fn Bars.ring_stamp(bars: Bars) -> draw.marks.Stamp {
+    let .Some(ring) = bars.map_ring else { return draw.marks.Stamp { bits: 0 } }
+    let d = draw.marks.Digest.new()
+    for one in ring.area.to_list() { d.f32(one) }
+    if ring.control is .Some(control) { for one in control.to_list() { d.f32(one) } }
+    d.stamp()
+}
+fn Bars.draw_map_ring(bars: Bars, mut out: draw.marks.Out, look: Look) {
+    let .Some(ring) = bars.map_ring else { return }
+    let (key, paint, area) = (draw.marks.Key.of("map ring"), look.paint(1.0), pixels(ring.area, look.scale))
+    let .Some(control) = ring.control else { return draw.controls.ring(mut out, paint, key, area, 0.0, true) }
+    let rect = pixels(control, look.scale)
+    // One that would be cut goes inside.
+    let bands = draw.controls.ring_bands(look.cx.tokens, rect, 0.0, 1.0, false)
+    let outer = bands[1].rect
+    let is_whole = outer.x0 >= area.x0 && outer.y0 >= area.y0 && outer.x1 <= area.x1 && outer.y1 <= area.y1
+    let cut = out.clip(area)
+    out.set_clip(cut)
+    draw.controls.ring(mut out, paint, key, rect, 0.0, !is_whole)
+    out.set_clip(draw.marks.ClipId.SHEET)
+}
+/// The lines, and the one that is pulled where the pointer is.
+fn Bars.draw_dividers(bars: Bars, mut out: draw.marks.Out, look: Look, router: ui.route.Router) {
+    if bars.dividers.is_empty() { return }
+    let c = look.c()
+    let cut = out.clip(pixels(bars.laid.main, look.scale))
+    out.set_clip(cut)
+    let strong = c.control_stroke * look.scale
+    for divider in bars.dividers {
+        let key = divider_key(divider)
+        if router.is_hovered(key) || router.is_dragged(key) { put_line(mut out, key, divider, divider.from.y, strong, look.cx.ink(c.primary_band), look.scale) } else { put_line(mut out, key, divider, divider.from.y, look.cx.hairline(), look.cx.ink(c.divider_line), look.scale) }
+    }
+    if bars.held is .Divider { divider, y } { put_line(mut out, divider_key(divider).child("held"), divider, y, strong, look.cx.ink(c.primary_band), look.scale) }
+    out.set_clip(draw.marks.ClipId.SHEET)
+}
+fn put_line(mut out: draw.marks.Out, key: draw.marks.Key, divider: Divider, y: f32, thick: f32, colour: draw.marks.Rgba, scale: f32) {
+    let middle = y * scale
+    out.rect(key, draw.marks.Rect.of(divider.from.x * scale, middle - thick * 0.5, (divider.from.x + divider.width) * scale, middle + thick * 0.5), filled(colour))
+}
+/// Builds that sheet for a window with all its bars. 0.2 us while there is nothing of the kind.
+fn Bars.build_over_page(mut bars: Bars, look: Look, router: ui.route.Router) {
+    bars.has_over = !bars.dividers.is_empty() || bars.map_ring is .Some(_)
+    let d = draw.marks.Digest.new()
+    d.u64(look.cx.look)
+    d.f32(look.scale)
+    d.u64(bars.ring_stamp().bits)
+    d.u64(bars.dividers.len())
+    for divider in bars.dividers {
+        let key = divider_key(divider)
+        d.u64(key.bits)
+        for one in [divider.from.x, divider.from.y, divider.width] { d.f32(one) }
+        d.u8(if router.is_hovered(key) || router.is_dragged(key) { 1 } else { 0 })
+    }
+    if !bars.dividers.is_empty() { for one in bars.laid.main.to_list() { d.f32(one) } }
+    if bars.held is .Divider { y, .. } { d.f32(y) }
+    let at = Plane.Over.at()
+    if bars.sheets[at].drawn == d.stamp() { return }
+    let sheets = std.mem.replace(mut bars.sheets, [])
+    bars.draw_dividers(mut sheets[at].sheet.out, look, router)
+    bars.draw_map_ring(mut sheets[at].sheet.out, look)
+    sheets[at].sheet.settle(draw.marks.Fades.NONE)
+    sheets[at].drawn = d.stamp()
+    bars.sheets = sheets
+}

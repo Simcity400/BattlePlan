@@ -1,0 +1,92 @@
+/// Prove which register still holds the receiver of a primary SysV method. At
+/// a join only facts true on every incoming path survive. A load of a pointer
+/// from this, a call's result, address arithmetic and array steps lose identity.
+namespace exe.linux
+
+@derive(Copy, Eq, Hash)
+priv struct Access { offset: u32, width: u32 }
+
+priv fn bit_of(register: x86.Register) -> u64 {
+    if register.is_gpr64() { 1u64 << register.number() } else { 0 }
+}
+
+priv fn aliases_after(i: x86.Instruction, before: u64) -> u64 {
+    let mask = before
+    for register in i.written_registers() { mask &= ~bit_of(register) }
+    if i.flow_control() is .Call | .IndirectCall {
+        for register in [x86.Register.RAX, .RCX, .RDX, .RSI, .RDI, .R8, .R9, .R10, .R11] {
+            mask &= ~bit_of(register)
+        }
+    }
+    if i.mnemonic() == .Mov && before & bit_of(i.op1_register()) != 0 {
+        mask |= bit_of(i.op0_register())
+    }
+    mask
+}
+
+priv fn arrive(at: u64, mask: u64, mut before: [u64], mut pending: Vec<u64>) {
+    if at >= before.len() || before[at] & mask == before[at] { return }
+    before[at] &= mask
+    pending.push(at)
+}
+
+priv fn own_accesses(program: exe.program.Program, start: u32, end: u32) -> Vec<Access> {
+    let .Ok(code) = try program.bytes_at(start, (end - start).to_u64()) else { return [] }
+    let decoder = x86.Decoder.new(code, program.address_of(start))
+    let instructions: Vec<x86.Instruction> = []
+    let indexes: Map<u64, u64> = Map.new()
+    while decoder.can_decode() {
+        let i = decoder.decode()
+        if i.is_invalid() { return [] }
+        indexes.insert(i.ip(), instructions.len())
+        instructions.push(i)
+    }
+    let before: Vec<u64> = Vec.filled(instructions.len(), std.u64.MAX)
+    let pending: Vec<u64> = []
+    arrive(0, bit_of(.RDI), mut before, mut pending)
+    while !pending.is_empty() {
+        let at = pending.pop() catch { NotFound {} => break }
+        let i = instructions[at]
+        let after = aliases_after(i, before[at])
+        let flow = i.flow_control()
+        if flow is .ConditionalBranch | .UnconditionalBranch {
+            if indexes.lookup(i.near_branch_target()) is .Some(target) { arrive(target, after, mut before, mut pending) }
+        }
+        if flow is .Next | .Call | .IndirectCall | .ConditionalBranch { arrive(at + 1, after, mut before, mut pending) }
+    }
+    let reads: Vec<Access> = []
+    for at in 0..instructions.len() {
+        let i = instructions[at]
+        if before[at] == std.u64.MAX || before[at] & bit_of(i.memory_base()) == 0 { continue }
+        if i.memory_index() != .None || i.mnemonic() is .Lea | .Nop || i.flow_control() is .IndirectCall | .IndirectBranch { continue }
+        let width = i.memory_size().size()
+        let offset = i.memory_displacement64()
+        if width == 0 || offset > std.u32.MAX.to_u64() { continue }
+        reads.push(Access { offset: offset.to_u32(), width: width.to_u32() })
+    }
+    reads
+}
+
+/// A comparison in a non-member function can contradict an enumeration.
+/// It can never establish an object's layout. When the constants change,
+/// challenge both direct comparisons and loads feeding register comparisons.
+priv fn challenge_comparisons(program: exe.program.Program, start: u32, end: u32, mut changed: Set<Access>) {
+    let .Ok(code) = try program.bytes_at(start, (end - start).to_u64()) else { return }
+    let decoder = x86.Decoder.new(code, program.address_of(start))
+    let loads: [Option<Access>; 16] = [.None; 16]
+    while decoder.can_decode() {
+        let i = decoder.decode()
+        let base = i.memory_base()
+        let field: Option<Access> = .None
+        if base.is_gpr64() && base != .RSP && i.memory_displacement64() <= std.u32.MAX.to_u64() && i.memory_size().size() > 0 {
+            field = .Some(Access { offset: i.memory_displacement64().to_u32(), width: i.memory_size().size().to_u32() })
+        }
+        let target = i.op0_register().full_register()
+        if i.mnemonic() is .Cmp | .Test {
+            if field is .Some(value) { let _ = changed.insert(value) }
+            if target.is_gpr64() && loads[target.number()] is .Some(value) { let _ = changed.insert(value) }
+        }
+        for written in i.written_registers() { if written.is_gpr64() { loads[written.number()] = .None } }
+        if target.is_gpr64() && i.mnemonic() is .Mov | .Movzx | .Movsx | .Movsxd { loads[target.number()] = field }
+    }
+}

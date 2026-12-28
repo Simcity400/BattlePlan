@@ -1,0 +1,165 @@
+namespace engine.memory
+
+@derive(Copy)
+struct Army {}
+priv const Army.HANDLE: Field<Army, u64> = Field { offset: 0 }
+priv const Army.OWNER: Field<Army, u32> = Field { offset: 0x10 }
+priv const Army.BLOCK: u64 = 0x20
+priv const ARMIES: Shape<Army> = Shape.new([Army.HANDLE.part(), Army.OWNER.part(), Part { from: Army.BLOCK, length: 16 }])
+
+priv fn at<T>(offset: u64) -> Field<Army, T> { Field { offset } }
+
+test "gathered values come only from the bytes of whole rows" {
+    let object = [i.to_u8() for i in 0u64..0x30]
+    provide { Memory.Recorded(Image.at(0x1000, object.clone())) } {
+        let rows = gather([0x1000, 0, 0x1000], ARMIES)
+        assert rows.len() == 3 && rows.is_whole(0) && !rows.is_whole(1) && rows.is_whole(2)
+        assert ARMIES.stride() == 28
+        for offset in [0u64, 4, 0x10, 0x20, 0x2c] { assert rows.get(0, at<u32>(offset)) == .Some(std.bytes.load_u32_le(object, offset)) }
+        for offset in [5u64, 8, 0xe, 0x11, 0x1e, 0x2d, 0x30] { assert rows.get(0, at<u32>(offset)).is_none() }
+        assert rows.get(0, at<u64>(0x10)).is_none()
+        assert rows.get(1, at<u32>(0)).is_none() && rows.bytes(1, 0, 4).is_none()
+        assert rows.get(2, Army.HANDLE) == .Some(0x0706_0504_0302_0100)
+        let .Some(block) = rows.bytes(0, Army.BLOCK, 16) else { fail Refused { why: "no block" } }
+        assert block == object[0x20..0x30]
+        assert rows.bytes(0, Army.BLOCK, 17).is_none()
+    }
+}
+
+test "a row that is not whole is read field by field" {
+    // The second army ends behind its owner.
+    provide { Memory.Recorded(Image.at(0x1000, [i.to_u8() for i in 0u64..0x44])) } {
+        let rows = gather_table(0x1000, 0x30, 2, ARMIES)
+        assert rows.is_whole(0) && !rows.is_whole(1) && rows.object(1).address == 0x1030
+        assert rows.get(1, Army.OWNER).is_none()
+        assert rows.read(1, Army.OWNER) == .Some(0x4342_4140)
+        assert rows.read(1, at<u64>(0x20)).is_none()
+        // A whole row answers from the copy: here the game is gone.
+        provide { Memory.Recorded(Image.new([])) } { assert rows.read(0, Army.OWNER) == .Some(0x1312_1110) && rows.read(1, Army.OWNER).is_none() }
+    }
+}
+
+/// A field as the engine of the native game has it when nobody found it there.
+priv const Army.LOST: Field<Army, u32> = Field { offset: OUT_OF_REACH + 0x20 }
+
+test "a field that nobody found leaves no row whole, and the others are still read" {
+    let lost: Shape<Army> = Shape.new([Army.HANDLE.part(), Army.LOST.part()])
+    let fuel: Moved<Wing, i64> = Moved { original: OUT_OF_REACH + 0x10 }
+    assert Army.OWNER.is_known() && !Army.LOST.is_known() && Wing.FUEL.is_known() && !fuel.is_known()
+    provide { Memory.Recorded(Image.at(0x1000, [i.to_u8() for i in 0u64..0x44])) } {
+        let rows = gather([0x1000], lost)
+        assert !rows.is_whole(0) && rows.get(0, Army.HANDLE).is_none() && rows.bytes(0, 0, 8).is_none()
+        assert rows.read(0, Army.HANDLE) == .Some(0x0706_0504_0302_0100) && rows.read(0, Army.LOST).is_none()
+    }
+}
+
+@derive(Copy)
+struct Wing {}
+priv const Wing.POOL: Field<Wing, u32> = Field { offset: 4 }
+priv const Wing.FUEL: Moved<Wing, i64> = Moved { original: 0x10 }
+priv const Wing.WINGS: Moved<Wing, List> = Moved { original: 0x18 }
+priv const WINGS: MovedShape<Wing> = MovedShape.new([Wing.POOL.part()], [Wing.WINGS.span(List.HEADER), Wing.FUEL.part()])
+
+/// A wing at 0x1000. Postern 1.20.2 has the number 77 in front of its fuel.
+priv fn made_wing(is_postern: bool) -> Image {
+    let bytes: Vec<u8> = []
+    for word in [5u64 << 32, 0] { bytes.push_u64_le(word) }
+    if is_postern { bytes.push_u64_le(77) }
+    bytes.push_u64_le(-125_003i64.to_u64())
+    for word in [0x4000u64, 2 << 32 | 3, 0] { bytes.push_u64_le(word) }
+    Image.at(0x1000, bytes)
+}
+
+test "moved fields are read where the game at hand keeps them" {
+    let wing: Object<Wing> = Object { address: 0x1000 }
+    for is_postern in [false, true] {
+        provide { Memory.Recorded(made_wing(is_postern)), exe.sites.Sites.Synthetic(exe.sites.Synthetic { is_postern_1_20_2: is_postern }) } {
+            assert Wing.FUEL.now().offset == (if is_postern { 0x18u64 } else { 0x10 })
+            assert wing.read(Wing.FUEL.now()) == .Some(-125_003)
+            assert wing.list(Wing.WINGS.now(), 8) == .Some(List { data: 0x4000, count: 2 })
+            let rows = gather([0x1000, 0x2000], WINGS.now())
+            assert rows.is_whole(0) && !rows.is_whole(1)
+            assert rows.get(0, Wing.POOL) == .Some(5) && rows.get(0, Wing.FUEL.now()) == .Some(-125_003)
+            let .Some(header) = rows.bytes(0, Wing.WINGS.now().offset, List.HEADER) else { fail Refused { why: "no list" } }
+            assert List.from_header(header, 8) == .Some(List { data: 0x4000, count: 2 })
+        }
+    }
+    // On the wrong build the same reader finds its neighbours.
+    provide { Memory.Recorded(made_wing(true)), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}) } {
+        assert wing.read(Wing.FUEL.now()) == .Some(77)
+    }
+}
+
+test "parts of both kinds keep their order" {
+    let mixed: MovedShape<Wing> = MovedShape.ordered([Wing.FUEL.part().moved(), Wing.POOL.part().kept(), Part { from: 0x18, length: 16 }.moved()])
+    provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic {}) } { assert mixed.now().parts() == [Part { from: 0x10, length: 8 }, Part { from: 4, length: 4 }, Part { from: 0x18, length: 16 }] }
+    provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic { is_postern_1_20_2: true }) } { assert mixed.now().parts() == [Part { from: 0x18, length: 8 }, Part { from: 4, length: 4 }, Part { from: 0x20, length: 16 }] }
+}
+
+test "both rows of a moved shape are equally long unless a part grew" {
+    let grown: MovedShape<Wing> = MovedShape.ordered([Part { from: 0, length: 0x18 }.grown()])
+    provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic {}) } { assert WINGS.now().stride() == 28 && grown.now().stride() == 0x18 }
+    provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic { is_postern_1_20_2: true }) } { assert WINGS.now().stride() == 28 && grown.now().stride() == 0x20 }
+}
+
+test "a gather room keeps its lists over repeated batches without allocating" {
+    let object = [i.to_u8() for i in 0u64..0x44]
+    provide { Memory.Recorded(Image.at(0x1000, object.clone())) } {
+        let room = GatherRoom.new()
+        let addresses: [u64; 3] = [0x1000, 0, 0x1000]
+        // Warm both the whole and partial paths.
+        {
+            let rows = room.gather(addresses, ARMIES)
+            assert rows.len() == 3 && rows.is_whole(0) && !rows.is_whole(1) && rows.is_whole(2)
+            assert rows.get(0, Army.HANDLE) == .Some(0x0706_0504_0302_0100)
+            assert rows.get(1, Army.HANDLE).is_none()
+        }
+        {
+            let rows = room.gather_table(0x1000, 0x30, 2, ARMIES)
+            assert rows.is_whole(0) && !rows.is_whole(1)
+            assert rows.read(1, Army.OWNER) == .Some(0x4342_4140)
+        }
+        let before = std.perf.heap_allocs()
+        for _ in 0..8u64 {
+            {
+                let whole = room.gather([0x1000u64, 0x1000], ARMIES)
+                assert whole.is_whole(0) && whole.is_whole(1) && whole.get(1, Army.OWNER) == .Some(0x1312_1110)
+            }
+            {
+                let partial = room.gather(addresses, ARMIES)
+                assert partial.is_whole(0) && !partial.is_whole(1) && partial.is_whole(2)
+                assert partial.bytes(0, Army.BLOCK, 16) == .Some(object[0x20..0x30])
+            }
+            {
+                let table = room.gather_table(0x1000, 0x30, 2, ARMIES)
+                assert table.is_whole(0) && !table.is_whole(1) && table.read(1, Army.OWNER) == .Some(0x4342_4140)
+            }
+        }
+        assert std.perf.heap_allocs() == before
+    }
+}
+
+test "an empty gather or an index past the end is never whole" {
+    let object = [i.to_u8() for i in 0u64..0x44]
+    provide { Memory.Recorded(Image.at(0x1000, object.clone())) } {
+        let empty = gather([], ARMIES)
+        assert empty.len() == 0 && !empty.is_whole(0) && empty.get(0, Army.HANDLE).is_none() && empty.bytes(0, Army.BLOCK, 16).is_none()
+        let empty_table = gather_table(0x1000, 0x30, 0, ARMIES)
+        assert empty_table.len() == 0 && !empty_table.is_whole(0) && empty_table.get(0, Army.HANDLE).is_none()
+        let two = gather([0x1000u64, 0x1000], ARMIES)
+        assert two.is_whole(0) && two.is_whole(1) && !two.is_whole(2) && two.get(2, Army.HANDLE).is_none() && two.bytes(2, Army.BLOCK, 16).is_none()
+        let room = GatherRoom.new()
+        {
+            let rows = room.gather([], ARMIES)
+            assert rows.len() == 0 && !rows.is_whole(0) && rows.get(0, Army.HANDLE).is_none() && rows.bytes(0, Army.BLOCK, 16).is_none()
+        }
+        {
+            let rows = room.gather_table(0x1000, 0x30, 0, ARMIES)
+            assert rows.len() == 0 && !rows.is_whole(0) && rows.get(0, Army.HANDLE).is_none() && rows.bytes(0, Army.BLOCK, 16).is_none()
+        }
+        {
+            let rows = room.gather([0x1000u64, 0x1000], ARMIES)
+            assert rows.is_whole(0) && rows.is_whole(1) && !rows.is_whole(2) && rows.get(2, Army.HANDLE).is_none() && rows.bytes(2, Army.BLOCK, 16).is_none()
+        }
+    }
+}

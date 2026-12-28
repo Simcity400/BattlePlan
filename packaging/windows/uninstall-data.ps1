@@ -49,10 +49,12 @@ function Clear-Folder([IO.DirectoryInfo]$Folder, [hashtable]$Rules) {
     }
 }
 
-$cutOff = '\.tmp\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'
-$contentFiles = "$cutOff|" + 'content-hashes-v1\.json|content-hashes\.lock|content-hashes-v[234]\.bin(\.[0-9]+\.[0-9]+\.tmp)?|localisation-[\w-]+-(battleplan(-recorder|-cli)?|viewer|replay-desktop)\.(bin|[0-9]+-[0-9]+\.tmp)'
+$cutOff = '\.tmp\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)|\..+\.blood-tmp-[0-9]+-[0-9]+'
+$contentFiles = "$cutOff|" + 'content-hashes-v1\.json|content-hashes\.lock|content-hashes-v[2-4]\.bin(\.[0-9]+\.[0-9]+\.tmp)?|localisation-[\w-]+-(battleplan(-recorder|-cli)?|viewer|replay-desktop)\.(bin|[0-9]+-[0-9]+\.tmp)|(provinces|regions|texts|states|movement)-[a-f0-9]{16}\.bin|stages\.bin'
 $savedMapData = @{ '[\w-]+' = @{ MapEntries = "$cutOff|" + '.+\.bin' } }
+$ourPieces = @{ Files = "$cutOff|" + '[\w-]+\.bin' }
 $contentFolders = @{
+    'layers|shaders|map' = $ourPieces
     'fact-chunks' = @{ Files = "$cutOff|" + '[a-f0-9]{64}(\.[0-9]+\.tmp)?' }
     'form-cache' = @{ Children = @{
         '[a-f0-9]{32}' = @{ Files = '\.active|\.used|\.bp-form-cache|[\w-]+\.(form|rows|bin)(\.[0-9]+\.[0-9]+\.tmp)?' }
@@ -67,9 +69,10 @@ $contentFolders = @{
         } }
     } }
 }
-$desktopFiles = "$cutOff|" + 'instance\.lock|library-index\.json|gpu-startup\.json|scene-pipeline-cache\.bin|(library-index|gpu-startup|scene-pipeline-cache)\.tmp\.[0-9]+'
+$desktopFiles = "$cutOff|" + 'instance\.lock|library-index\.json|gpu-startup\.json|scene-pipeline-cache\.bin|pipelines\.bin|(library-index|gpu-startup|scene-pipeline-cache)\.tmp\.[0-9]+'
 $desktopFolders = @{
     'viewer' = @{ Files = $contentFiles; Children = $contentFolders }
+    'shaders|map' = $ourPieces
     'artwork' = @{ Files = "$cutOff|" + '[a-f0-9]{32}\.png(\.[0-9]+-[0-9]+\.part)?' }
     'shader-cache' = @{ Children = @{
         'v[12]' = @{ Files = "$cutOff|" + '[a-f0-9]{64}\.bin' }
@@ -100,9 +103,10 @@ Clear-Folder (Join-Path $Local 'BattlePlan') @{
         'captures' = @{ Filter = 'recording-names.lock'; Files = 'recording-names\.lock' }
     }
 }
+$documents = 'settings|pages|campaign-notes|content|export|video'
 Clear-Folder (Join-Path $Roaming 'BattlePlan') @{
-    Files = '(instance|settings|pages|campaign-notes|content|export|video)\.lock'
-    Settings = 'settings|pages|campaign-notes|content|export|video'
+    Files = "(instance|$documents)\.lock|\.($documents)\.json\.blood-tmp-[0-9]+-[0-9]+"
+    Settings = $documents
     Children = @{ 'export-stages' = @{ Files = 'job-[0-9]+-[0-9]+\.stage' } }
 }
 

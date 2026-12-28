@@ -1,0 +1,50 @@
+/// Which DLC, mods and folders the game that runs was started with, read once in a recording.
+namespace collector.capture.sampling
+
+/// The game's lists, and how many ticks reading them took: for `collector.runtime.Expectation.check`.
+pub struct Sampled { pub roster: collector.workers.content.Roster, pub took: i64 }
+
+/// Empty until they were read, and again once somebody has taken them.
+priv const SAMPLED: collector.slots.Root<Vec<Sampled>> = collector.slots.Root.at(.CaptureRoster)
+/// `Slot.CaptureRosterRead`: nobody has read them, somebody is at it, or they were read.
+priv const UNREAD: u64 = 0
+priv const READING: u64 = 1
+priv const READ: u64 = 2
+
+/// Reads them the first time that the game has an hour, and does nothing ever after. In the callback of the players' commands (Rust: `sample_command_roster`): somebody who gives orders in a paused game has a recording with
+/// commands before its first hour, and that has to say what the game was started with.
+///
+/// **Cost.** One look at a slot, 8 to 25 ns. The one time that it reads: five lists with their texts, on the game's own thread if a command comes first; in Rust it is the same.
+pub fn sample_roster(hour: Option<i32>) needs { engine.memory.Game, collector.slots.Native, collector.workers.Observing } {
+    if hour.is_none() || collector.slots.Slot.CaptureRosterRead.load() != UNREAD { return }
+    // Two threads may come at once, and one of them reads. If it traps the commands' family is gone and nobody comes here again, but `need_roster`.
+    if !collector.slots.Slot.CaptureRosterRead.replace(UNREAD, READING) { return }
+    read_roster(hour)
+}
+/// The same in each capture. No hour may be handed over without them, so it reads them itself unless somebody has: a command may be reading them this very moment on a thread of the game, or have trapped there. Both read the same, so it does no harm if both come to
+/// the end.
+pub fn need_roster(hour: Option<i32>) needs { engine.memory.Game, collector.slots.Native, collector.workers.Observing } { if hour.is_some() && collector.slots.Slot.CaptureRosterRead.load() != READ { read_roster(hour) } }
+priv fn read_roster(hour: Option<i32>) needs { engine.memory.Game, collector.slots.Native, collector.workers.Observing } {
+    let begun = collector.workers.Observing.ticks()
+    let roster = collector.workers.content.Roster.read(hour)
+    let took = collector.workers.Observing.ticks() - begun
+    let read: Vec<Sampled> = [Sampled { roster: move roster, took }]
+    let _ = SAMPLED.with { mut kept => kept = std.mem.take(mut read) }
+    collector.slots.Slot.CaptureRosterRead.store(READ)
+}
+/// Whether nobody has to begin to read them any more, for whoever would have to provide something first.
+pub fn has_roster() -> bool needs { collector.slots.Native } { collector.slots.Slot.CaptureRosterRead.load() != UNREAD }
+/// Hands them over, once. `.None`: nobody has read them yet, or they were taken already.
+pub fn take_roster() -> Option<Sampled> needs { collector.slots.Native } {
+    let taken = SAMPLED.with { mut kept => std.mem.take(mut kept) } ?? []
+    for one in move taken { return .Some(move one) }
+    .None
+}
+
+/// Before any hook stands. False: no memory.
+fn open_roster() -> bool needs { collector.slots.Native } {
+    collector.slots.Slot.CaptureRosterRead.store(UNREAD)
+    let nothing: Vec<Sampled> = []
+    SAMPLED.open(move nothing)
+}
+fn close_roster() needs { collector.slots.Native } { SAMPLED.close() }

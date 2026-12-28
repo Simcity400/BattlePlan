@@ -1,0 +1,67 @@
+/// How strong the countries at war are, as a kept picture: whether each is a major, and of those that the player sees its divisions and factories.
+namespace collector.economy.wars
+
+/// A country is a piece, by the address of its object. It holds as long as the same countries are at war and seen from the same one (`rated`, `view_of`), and the game's list of countries is the same.
+struct Strengths {
+    picture: collector.raw.Picture
+    priv roster: collector.economy.Roster
+    priv view_of: Option<engine.memory.Country>
+    /// Each with whether it is seen.
+    priv rated: Vec<(engine.memory.Country, bool)>
+    priv rows: Vec<engine.country.WarRelationOverviewCountryRow>
+}
+fn Strengths.new() -> Strengths { Strengths { picture: collector.raw.Picture.new("WarOverviewCountries"), roster: collector.economy.Roster.nobody(), view_of: .None, rated: [], rows: [] } }
+fn Strengths.forget(mut strengths: Strengths) {
+    strengths.picture.forget()
+    strengths.rated.clear()
+    strengths.rows.clear()
+}
+priv const HERE: u32 = 1
+
+/// Stands in for `engine.country.WarRelationOverview.rate`. What a country refuses is told in the words of that one, which then reads them all.
+fn Strengths.rate(mut strengths: Strengths, game: u64, countries: engine.country.CountryReader, view_of: Option<engine.memory.Country>, is_seen: [bool], mut scores: [engine.country.WarRelationOverviewCountryRow]) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let rated: Vec<(engine.memory.Country, bool)> = []
+    for score in scores {
+        let country = countries.resolve(score.country)?
+        rated.push((country, view_of.is_some() && is_seen[country.canonical_slot.to_u64()]))
+    }
+    // Without the capture's own list nobody says when a country becomes another one.
+    let goes_on = strengths.roster.goes_on(game)
+    // An hour in which nobody came this far has dropped the pieces, and the rows are older than that.
+    let has_all = strengths.picture.len() == rated.len()
+    if !goes_on || !has_all || strengths.view_of != view_of || strengths.rated != rated { strengths.forget() }
+    strengths.view_of = view_of
+    if !look_at_strengths(mut strengths.picture, countries, view_of, rated, mut strengths.rows)? {
+        strengths.forget()
+        return engine.country.WarRelationOverview.rate(countries, view_of, is_seen, mut scores)?
+    }
+    strengths.rated = move rated
+    for i in 0..scores.len() { scores[i] = engine.country.WarRelationOverviewCountryRow { country: scores[i].country, ..strengths.rows[i] } }
+}
+/// Whether every row stands.
+priv fn look_at_strengths(
+    mut picture: collector.raw.Picture, countries: engine.country.CountryReader, view_of: Option<engine.memory.Country>, rated: [(engine.memory.Country, bool)], mut rows: Vec<engine.country.WarRelationOverviewCountryRow>
+) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if rows.len() == rated.len() {
+        let differing = picture.again() { pointer, mut log => for i in 0..rated.len() { if rated[i].0.pointer == pointer { walk_strength(mut log, countries, view_of, rated[i], mut rows[i]) } } }
+        if move differing is .Some(others) {
+            for (pointer, _) in others { if picture.has_failed(pointer, HERE)? { return false } }
+            return true
+        }
+    }
+    picture.forget()
+    rows = Vec.filled(rated.len(), engine.country.WarRelationOverviewCountryRow { country: 0 })
+    let is_whole = true
+    for i in 0..rated.len() {
+        let _ = picture.piece(rated[i].0.pointer) { mut log => walk_strength(mut log, countries, view_of, rated[i], mut rows[i]) }
+        if picture.has_failed(rated[i].0.pointer, HERE)? { is_whole = false }
+    }
+    is_whole
+}
+priv fn walk_strength(mut log: collector.raw.Log, countries: engine.country.CountryReader, view_of: Option<engine.memory.Country>, one: (engine.memory.Country, bool), mut row: engine.country.WarRelationOverviewCountryRow) needs { engine.memory.Game } {
+    provide { engine.memory.Memory.Noting() } {
+        let read = try engine.country.WarRelationOverview.strength(countries, one.0, if one.1 { view_of } else { .None })
+        log.add(collector.raw.Noted.taken())
+        if read is .Ok(found) { row = found } else { log.fail_tables(HERE) }
+    }
+}

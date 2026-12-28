@@ -1,0 +1,418 @@
+/// Lists that are kept, on a device that only writes down what it is told.
+namespace bgpu_core
+
+priv struct Seen { target: BufferId, view: TextureViewId, group: BindGroupId, pipeline: RenderPipelineId }
+
+priv fn quiet() -> bgpu_types.InstanceDescriptor {
+    // Without names the driver's calls are noted first, as in the app.
+    noop_desc(bgpu_types.InstanceFlags.DISCARD_HAL_LABELS)
+}
+
+priv fn seen(d: Device) -> Seen needs { bgpu_hal.Gpu, std.Log } {
+    let uniform = bgpu_types.BindingType.Buffer { ty: .Uniform, has_dynamic_offset: false, min_binding_size: .None }
+    let entry = bgpu_types.BindGroupLayoutEntry { binding: 0, visibility: bgpu_types.ShaderStages.VERTEX | bgpu_types.ShaderStages.FRAGMENT, ty: uniform }
+    let layout = d.create_bind_group_layout(BindGroupLayoutDescriptor { label: "", entries: [entry] })
+    let pipeline_layout = d.create_pipeline_layout(PipelineLayoutDescriptor { label: "", bind_group_layouts: [.Some(layout)] })
+    let target = new_buffer(d)
+    Seen { target, view: new_view(d), group: new_group(d, layout, target), pipeline: new_pipeline(d, pipeline_layout) }
+}
+
+/// Two passes, in the second of which what the first one has set must be set again.
+priv fn record_seen(d: Device, x: Seen) -> CommandEncoder needs { bgpu_hal.Gpu, std.Log } {
+    let e = d.create_command_encoder("")
+    for turn in 0u32..2 {
+        let pass = e.begin_render_pass(RenderPassDescriptor { label: "", color_attachments: attachment(x.view) })
+        pass.set_pipeline(x.pipeline)
+        pass.set_bind_group(0, .Some(x.group), [])
+        pass.set_vertex_buffer(0, .Some(x.target), 0, .None)
+        pass.set_viewport(0.0, 0.0, 2.0 + turn.to_f32(), 2.0, 0.0, 1.0)
+        pass.set_scissor_rect(turn, 0, 2, 2)
+        pass.set_blend_constant(bgpu_types.Color { r: 0.5, g: turn.to_f64(), b: 0.0, a: 1.0 })
+        pass.draw(3, 1, 0, 0)
+        pass.set_scissor_rect(0, turn, 1, 1)
+        pass.draw(3, 1, 0, 0)
+        pass.end(mut e)
+        RenderPass.close(move pass)
+    }
+    e
+}
+
+/// For each draw all that is set then. Nothing is set where a command buffer begins, and a pass sets its viewport and its scissor to
+/// the whole picture.
+priv fn draws_of(calls: Vec<str>) -> Vec<str> {
+    let (keys, values, out): (Vec<str>, Vec<str>, Vec<str>) = ([], [], [])
+    for call in calls {
+        let words = [w.clone() for w in call.split(" ")]
+        if words.len() < 2 { continue }
+        let key = words[1].clone()
+        if key == "begin" || key == "render" {
+            for i in 0..keys.len() { if key == "begin" || keys[i] == "viewport" || keys[i] == "scissor" { values[i] = "" } }
+        }
+        if key == "draw" {
+            // Without the name of the encoder, which is another one for a kept list.
+            out.push("${std.text.join(values, "; ")}; ${std.text.join([words[i].clone() for i in 1..words.len()], " ")}")
+            continue
+        }
+        if key == "group" || key == "vertex" { key = "$key ${words[2]}" }
+        let value = std.text.join([words[i].clone() for i in 2..words.len()], " ")
+        let place = keys.len()
+        for i in 0..keys.len() { if keys[i] == key { place = i } }
+        if place == keys.len() {
+            keys.push(key)
+            values.push(value)
+        } else { values[place] = value }
+    }
+    out
+}
+
+priv fn kept_of(finished: Finished) -> KeptId { match finished { .Kept(id) => id, .Once(_) => KeptId {} } }
+
+test "every copy of a kept list sets all that a draw needs, as the same commands do that are recorded anew" {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null } {
+        let (i, d) = open_first(quiet(), bgpu_types.DeviceDescriptor {})?
+        let x = seen(d)
+        let _ = d.take_hal_calls()
+        let e = record_seen(d, x)
+        let anew = e.finish("")
+        CommandEncoder.close(move e)
+        let first = draws_of(d.take_hal_calls())
+        let k = record_seen(d, x)
+        let list = kept_of(k.finish_to_keep(""))
+        CommandEncoder.close(move k)
+        let second = draws_of(d.take_hal_calls())
+        let one = d.lend(list)
+        let nothing = d.take_hal_calls()
+        // One copy is as good for several runs at once, unless the back end cannot do that: then there is another one.
+        std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| { l.state[0].copies_run_at_once = false })
+        let other = d.lend(list)
+        let third = draws_of(d.take_hal_calls())
+        let sent = d.submit([one ?? CommandBufferId {}, other ?? CommandBufferId {}, anew])
+        d.drop_command_buffer(anew)
+        d.drop_kept(list)
+        let went_well = d.take_uncaptured_errors().is_empty()
+        Device.close(move d)
+        Instance.close(move i)
+        assert went_well && sent is .Some
+        assert first.len() == 4 && first == second && first == third
+        assert !nothing.any(|call: str| -> bool { call.contains("begin") })
+    } }
+}
+
+test "a kept list that nobody disturbs is submitted alone, and takes no memory" {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null } {
+        let (i, d) = open_first(quiet(), bgpu_types.DeviceDescriptor {})?
+        let x = seen(d)
+        let k = record_seen(d, x)
+        let list = kept_of(k.finish_to_keep(""))
+        CommandEncoder.close(move k)
+        for _ in 0..4 {
+            let _ = d.submit([d.lend(list) ?? CommandBufferId {}])
+            let _ = d.poll(bgpu_types.PollType.wait_indefinitely()) ?? bgpu_types.PollStatus.Poll
+        }
+        let _ = d.take_hal_calls()
+        let _ = d.submit([d.lend(list) ?? CommandBufferId {}])
+        let calls = [call.clone() for call in d.take_hal_calls() if call.contains("submit") || call.contains("begin")]
+        d.drop_kept(list)
+        let went_well = d.take_uncaptured_errors().is_empty()
+        Device.close(move d)
+        Instance.close(move i)
+        assert went_well
+        assert calls.len() == 1 && !calls[0].contains(",")
+    } }
+}
+
+test "a list without commands is kept like any other, and the driver hears nothing of it" {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null } {
+        let (i, d) = open_first(quiet(), bgpu_types.DeviceDescriptor {})?
+        let x = seen(d)
+        let drawn = record_seen(d, x)
+        let full = kept_of(drawn.finish_to_keep(""))
+        CommandEncoder.close(move drawn)
+        // The first time brings clears and barriers of its own.
+        let _ = d.submit([d.lend(full) ?? CommandBufferId {}])
+        let _ = d.take_hal_calls()
+        let e = d.create_command_encoder("")
+        let list = kept_of(e.finish_to_keep(""))
+        CommandEncoder.close(move e)
+        let went = true
+        for at_once in [true, false] {
+            std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| { l.state[0].copies_run_at_once = at_once })
+            let orders: Vec<Vec<KeptId>> = [[list], [list, full, list], [full, list, list]]
+            for order in orders {
+                let work = [d.lend(id) ?? CommandBufferId {} for id in order]
+                went = went && d.submit(work) is .Some
+            }
+        }
+        let sent = [call.clone() for call in d.take_hal_calls() if call.contains("submit")]
+        d.drop_kept(list)
+        d.drop_kept(full)
+        // The device still takes work.
+        let more = record_seen(d, x)
+        let last = more.finish("")
+        CommandEncoder.close(move more)
+        went = went && d.submit([last]) is .Some
+        d.drop_command_buffer(last)
+        let went_well = d.take_uncaptured_errors().is_empty()
+        Device.close(move d)
+        Instance.close(move i)
+        assert went && went_well
+        assert sent.len() == 6 && !sent.any(|call: str| -> bool { call.contains(",") })
+    } }
+}
+
+test "a list that uses a buffer which is still mapped is not kept, and refused as long as it is" {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null } {
+        let (i, d) = open_first(quiet(), bgpu_types.DeviceDescriptor {})?
+        let went: Vec<bool> = []
+        for is_mapped in [true, false] {
+            let target = d.create_buffer(bgpu_types.BufferDescriptor { label: "", size: 16, usage: bgpu_types.BufferUsages.COPY_DST, mapped_at_creation: is_mapped })
+            let e = d.create_command_encoder("")
+            e.clear_buffer(target, 0, .None)
+            let finished = e.finish_to_keep("")
+            CommandEncoder.close(move e)
+            match finished {
+                .Once(id) => {
+                    went.push(is_mapped && d.submit([id]) is .None)
+                    d.drop_command_buffer(id)
+                }
+                .Kept(id) => {
+                    went.push(!is_mapped && d.submit([d.lend(id) ?? CommandBufferId {}]) is .Some)
+                    d.drop_kept(id)
+                }
+            }
+            d.drop_buffer(target)
+        }
+        let errors = d.take_uncaptured_errors().len()
+        Device.close(move d)
+        Instance.close(move i)
+        assert went == [true, true]
+        assert errors == 1
+    } }
+}
+
+test "a list that draws into a window's picture is not kept" {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null } {
+        let (i, d) = open_first(quiet(), bgpu_types.DeviceDescriptor {})?
+        let picture = d.create_texture(bgpu_types.TextureDescriptor { size: bgpu_types.Extent3d { width: 4, height: 4 }, mip_level_count: 1, sample_count: 1, dimension: .D2, format: .Rgba8Unorm, usage: bgpu_types.TextureUsages.RENDER_ATTACHMENT })
+        let view = d.create_view(picture, bgpu_types.TextureViewDescriptor {})
+        let went: Vec<bool> = []
+        for is_shown in [true, false] {
+            // This back end has no windows.
+            std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| {
+                if l.state[0].textures.find(picture.at, l.state[0].facts.tag, l.state[0].clock.now) is .Some(at) { l.state[0].textures.items[at.to_u64()].surface = if is_shown { .Some(bgpu_hal.SurfaceTexture {}) } else { .None } }
+            })
+            let e = d.create_command_encoder("")
+            let pass = e.begin_render_pass(RenderPassDescriptor { label: "", color_attachments: attachment(view) })
+            pass.end(mut e)
+            RenderPass.close(move pass)
+            let finished = e.finish_to_keep("")
+            CommandEncoder.close(move e)
+            match finished {
+                .Once(id) => {
+                    went.push(is_shown)
+                    d.drop_command_buffer(id)
+                }
+                .Kept(id) => {
+                    went.push(!is_shown)
+                    d.drop_kept(id)
+                }
+            }
+        }
+        let went_well = d.take_uncaptured_errors().is_empty()
+        Device.close(move d)
+        Instance.close(move i)
+        assert went == [true, true]
+        assert went_well
+    } }
+}
+
+priv fn buffers_of(d: Device) -> u64 { std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> u64 { l.state[0].buffers.count() }) }
+
+test "what is lent and never runs is given back, and goes with its list" {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null } {
+        let went: Vec<bool> = []
+        for is_lost in [false, true] {
+            let (i, d) = open_first(quiet(), bgpu_types.DeviceDescriptor {})?
+            // Then there is another copy for each that is out.
+            std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| { l.state[0].copies_run_at_once = false })
+            let target = d.create_buffer(bgpu_types.BufferDescriptor { label: "", size: 16, usage: bgpu_types.BufferUsages.COPY_DST, mapped_at_creation: false })
+            let e = d.create_command_encoder("")
+            e.clear_buffer(target, 0, .None)
+            let list = kept_of(e.finish_to_keep(""))
+            CommandEncoder.close(move e)
+            let first = d.lend(list)
+            if is_lost {
+                d.destroy()
+                went.push(first is .Some && d.submit([first ?? CommandBufferId {}]) is .None)
+            } else {
+                d.take_back(first ?? CommandBufferId {})
+                let second = d.lend(list)
+                went.push(first is .Some && first == second)
+                d.take_back(second ?? CommandBufferId {})
+                // Once is enough.
+                d.take_back(second ?? CommandBufferId {})
+            }
+            let all = buffers_of(d)
+            // Nothing runs, and nobody has a copy any more, so the list lets go of its buffer at once.
+            d.drop_buffer(target)
+            went.push(buffers_of(d) + 1 == all)
+            d.drop_kept(list)
+            went.push(d.take_uncaptured_errors().is_empty())
+            Device.close(move d)
+            Instance.close(move i)
+        }
+        assert went == [true, true, true, true, true, true]
+    } }
+}
+
+test "a thousand frames of a kept list take no memory" {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null } {
+        let how = quiet()
+        how.backend_options.noop.record_calls = false
+        let (i, d) = open_first(how, bgpu_types.DeviceDescriptor {})?
+        let x = seen(d)
+        let k = record_seen(d, x)
+        let list = kept_of(k.finish_to_keep(""))
+        CommandEncoder.close(move k)
+        let (before, taken): (u64, bool) = (0, true)
+        for n in 0..1010 {
+            if n == 10 { before = std.perf.heap_allocs() }
+            if d.lend(list) is .Some(commands) { let _ = d.submit([commands]) } else { taken = false }
+            let _ = d.poll(bgpu_types.PollType.wait_indefinitely()) ?? bgpu_types.PollStatus.Poll
+        }
+        let took = std.perf.heap_allocs() - before
+        d.drop_kept(list)
+        let went_well = d.take_uncaptured_errors().is_empty()
+        Device.close(move d)
+        Instance.close(move i)
+        assert went_well && taken
+        assert took == 0
+    } }
+}
+
+test "whoever releases, maps or destroys what a kept list uses ends it, and what was lent before still runs" {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null } {
+        let (i, d) = open_first(quiet(), bgpu_types.DeviceDescriptor {})?
+        let went: Vec<bool> = []
+        for which in 0u64..4 {
+            let x = seen(d)
+            let k = record_seen(d, x)
+            let list = kept_of(k.finish_to_keep(""))
+            CommandEncoder.close(move k)
+            let early = d.lend(list)
+            match which {
+                0 => d.drop_view(x.view),
+                1 => d.drop_bind_group(x.group),
+                2 => d.drop_render_pipeline(x.pipeline),
+                _ => d.drop_buffer(x.target),
+            }
+            went.push(early is .Some && d.lend(list) is .None)
+            went.push(d.submit([early ?? CommandBufferId {}]) is .Some)
+            d.drop_kept(list)
+            let _ = d.poll(bgpu_types.PollType.wait_indefinitely()) ?? bgpu_types.PollStatus.Poll
+        }
+        let y = seen(d)
+        let k = record_seen(d, y)
+        let list = kept_of(k.finish_to_keep(""))
+        CommandEncoder.close(move k)
+        let early = d.lend(list)
+        d.destroy_buffer(y.target)
+        went.push(d.lend(list) is .None)
+        // What was destroyed is a mistake for whoever submits it, as with commands of any kind.
+        went.push(d.submit([early ?? CommandBufferId {}]) is .None)
+        let errors = d.take_uncaptured_errors().len()
+        d.drop_kept(list)
+        Device.close(move d)
+        Instance.close(move i)
+        assert went.all(|w: bool| -> bool { w })
+        assert errors == 1
+    } }
+}
+
+/// Goes through the textures' barriers in the order in which the command buffers were submitted, and says where one does not begin with
+/// the state that the texture is in, or where a pass draws while one of them is not a target.
+priv fn broken_chains(calls: Vec<str>) -> Vec<str> {
+    let (names, lists, open): (Vec<str>, Vec<Vec<str>>, Vec<str>) = ([], [], [])
+    let (textures, states, out): (Vec<str>, Vec<str>, Vec<str>) = ([], [], [])
+    for call in calls {
+        let words = [w.clone() for w in call.split(" ")]
+        if words.len() < 2 { continue }
+        if words[1] == "begin" { open = [] }
+        if words[1] == "render" { open.push("render") }
+        if words[1] == "textures" { for i in 2..words.len() { open.push(words[i].clone()) } }
+        if words[1] == "end" {
+            names.push(words[2].clone())
+            lists.push(std.mem.take(mut open))
+        }
+        if words[0] != "submit" { continue }
+        for name in words[1].split(",") {
+            for k in 0..names.len() {
+                if names[k] != name { continue }
+                for barrier in lists[k] {
+                    if barrier == "render" {
+                        if states.is_empty() || states[0] != "${bgpu_types.TextureUses.COLOR_TARGET}" { out.push("$name draws on what is no target") }
+                        continue
+                    }
+                    let parts = [x.clone() for x in barrier.split(":")]
+                    let ways = [x.clone() for x in parts[parts.len() - 1].split(">")]
+                    if ways.len() != 2 {
+                        out.push("not read: $barrier")
+                        continue
+                    }
+                    let at = textures.len()
+                    for i in 0..textures.len() { if textures[i] == parts[0] { at = i } }
+                    if at == textures.len() {
+                        textures.push(parts[0].clone())
+                        states.push(ways[0].clone())
+                    }
+                    if states[at] != ways[0] { out.push("$name: $barrier, but it is in ${states[at]}") }
+                    states[at] = ways[1].clone()
+                }
+            }
+        }
+    }
+    out
+}
+
+test "each barrier begins where the one before it ended, whatever stands between two kept lists" {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null } {
+        let (i, d) = open_first(quiet(), bgpu_types.DeviceDescriptor {})?
+        let size = bgpu_types.Extent3d { width: 64, height: 64 }
+        let usage = bgpu_types.TextureUsages.RENDER_ATTACHMENT | bgpu_types.TextureUsages.TEXTURE_BINDING | bgpu_types.TextureUsages.COPY_SRC
+        let picture = d.create_texture(bgpu_types.TextureDescriptor { size, mip_level_count: 1, sample_count: 1, dimension: .D2, format: .Rgba8Unorm, usage })
+        let shown = d.create_view(picture, bgpu_types.TextureViewDescriptor {})
+        let bytes = d.create_buffer(bgpu_types.BufferDescriptor { label: "", size: 64 * 256, usage: bgpu_types.BufferUsages.COPY_DST, mapped_at_creation: false })
+        let ids: Vec<CommandBufferId> = []
+        let lists: Vec<KeptId> = []
+        // Twice the same: drawn on, and copied from. The first two are kept.
+        for n in 0u64..4 {
+            let e = d.create_command_encoder("")
+            if n % 2 == 0 {
+                let pass = e.begin_render_pass(RenderPassDescriptor { label: "", color_attachments: attachment(shown) })
+                pass.end(mut e)
+                RenderPass.close(move pass)
+            } else {
+                e.copy_texture_to_buffer(bgpu_types.TexelCopyTextureInfo { texture: picture }, bgpu_types.TexelCopyBufferInfo { buffer: bytes, layout: bgpu_types.TexelCopyBufferLayout { bytes_per_row: .Some(256) } }, size)
+            }
+            if n < 2 { lists.push(kept_of(e.finish_to_keep(""))) } else { ids.push(e.finish("")) }
+            CommandEncoder.close(move e)
+        }
+        let orders: Vec<Vec<u64>> = [[0, 1], [0, 3, 1, 0], [1, 2, 0], [0, 1, 1]]
+        let went = true
+        for order in orders {
+            let work: Vec<CommandBufferId> = []
+            for n in order {
+                if n < 2 { work.push(d.lend(lists[n]) ?? CommandBufferId {}) } else { work.push(ids[n - 2]) }
+            }
+            went = went && d.submit(work) is .Some
+        }
+        let broken = broken_chains(d.take_hal_calls())
+        for id in ids { d.drop_command_buffer(id) }
+        for id in lists { d.drop_kept(id) }
+        let went_well = d.take_uncaptured_errors().is_empty()
+        Device.close(move d)
+        Instance.close(move i)
+        assert went_well && went
+        assert broken.is_empty()
+    } }
+}

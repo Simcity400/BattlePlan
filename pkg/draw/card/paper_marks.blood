@@ -1,0 +1,635 @@
+/// `marks.wgsl` for the processor: `Records.put_drawn` is its `vs`, `PaperGiven.paint_mark` its `fs`, with the same names and the same order, so that both can be read side by side. A mark is
+/// painted row by row; where it is one colour throughout, as in the middle of a box, a row is filled without asking for each pixel.
+///
+/// Not here: the lens, which nobody draws.
+namespace draw.card
+
+@derive(Copy) struct Rgba { r: f32, g: f32, b: f32, a: f32 }
+const CLEAR: Rgba = Rgba { r: 0.0f32, g: 0.0f32, b: 0.0f32, a: 0.0f32 }
+@inline fn unpacked(c: u32) -> Rgba { Rgba { r: (c & 255).to_f32() / 255.0, g: (c >> 8 & 255).to_f32() / 255.0, b: (c >> 16 & 255).to_f32() / 255.0, a: (c >> 24).to_f32() / 255.0 } }
+@inline fn Rgba.premul(c: Rgba) -> Rgba { Rgba { r: c.r * c.a, g: c.g * c.a, b: c.b * c.a, a: c.a } }
+@inline fn Rgba.times(c: Rgba, x: f32) -> Rgba { Rgba { r: c.r * x, g: c.g * x, b: c.b * x, a: c.a * x } }
+@inline fn Rgba.over(top: Rgba, bottom: Rgba) -> Rgba {
+    let left = 1.0 - top.a
+    Rgba { r: top.r + bottom.r * left, g: top.g + bottom.g * left, b: top.b + bottom.b * left, a: top.a + bottom.a * left }
+}
+@inline fn blend(a: Rgba, b: Rgba, share: f32) -> Rgba { Rgba { r: a.r + (b.r - a.r) * share, g: a.g + (b.g - a.g) * share, b: a.b + (b.b - a.b) * share, a: a.a + (b.a - a.a) * share } }
+@inline fn lum(r: f32, g: f32, b: f32) -> f32 { r * 0.2126 + g * 0.7152 + b * 0.0722 }
+@inline fn share(x: f32) -> f32 { x.clamp(0.0, 1.0) }
+
+/// What `vs` gives on for all corners of a mark, and the pixels that it covers.
+@derive(Copy)
+struct Drawn {
+    box: draw.Area
+    kind: u32
+    flags: u32
+    g0: [f32; 4] = [0.0f32; 4]
+    g1: [f32; 4] = [0.0f32; 4]
+    g2: [f32; 4] = [0.0f32; 4]
+    c0: Rgba
+    c1: Rgba
+    z: u32
+    w: u32
+}
+
+/// The tables of a store as they lie in memory.
+struct Records { marks: Vec<u8>, order: Vec<u8>, rows: Vec<u8>, slots: Vec<u8>, clips: Vec<u8>, letters: Vec<u8>, arts: Vec<u8>, ramps: Vec<u8> }
+fn Records.of(store: Store) -> Records needs { wgpu.Gpu } {
+    // Nothing past the last sheet's blocks is ever looked at.
+    let (marks, order, slots, clips): (u64, u64, u64, u64) = (0, 0, 0, 0)
+    for held in store.held {
+        if !held.is_live { continue }
+        marks = std.num.max(marks, (held.marks.first + held.marks.len).to_u64())
+        order = std.num.max(order, (held.order.first + held.order.len).to_u64())
+        slots = std.num.max(slots, (held.slots.first + held.slots.len).to_u64())
+        clips = std.num.max(clips, (held.clips.first + held.clips.len).to_u64())
+    }
+    Records {
+        marks: store.marks.buffer.lifted(0, marks * 64), order: store.order.buffer.lifted(0, order * 4), rows: store.rows.buffer.lifted(0, store.held.len() * 64), slots: store.slots.buffer.lifted(0, slots * 80)
+        clips: store.clips.buffer.lifted(0, clips * 16), letters: store.letter_table.buffer.lifted(0, std.num.min(store.letters.len() * 16, store.letter_table.bytes)), arts: store.art_table.buffer.lifted(0, std.num.min(store.shelves.arts.len() * 32, store.art_table.bytes)), ramps: store.ramps.lifted(0, RAMPS * RAMP_STRIDE * 16)
+    }
+}
+@inline priv fn word(bytes: [u8], at: u64) -> u32 { std.bytes.load_u32_le(bytes, at) }
+@inline priv fn real(bytes: [u8], at: u64) -> f32 { std.f32.from_bits(std.bytes.load_u32_le(bytes, at)) }
+@inline priv fn four_of(bytes: [u8], at: u64) -> [f32; 4] { [real(bytes, at), real(bytes, at + 4), real(bytes, at + 8), real(bytes, at + 12)] }
+
+/// A slot, as far as `vs` asks for it.
+@derive(Copy)
+priv struct Way { tx: f32 = 0.0f32, ty: f32 = 0.0f32, sx: f32 = 1.0f32, sy: f32 = 1.0f32, opacity: f32 = 1.0f32, low: f32 = 0.0f32, period: f32 = 0.0f32, phase: f32 = 0.0f32, nudge: [f32; 4] = [0.0f32; 4], shade: f32 = 0.0f32, tint: [f32; 3] = [0.0f32; 3] }
+@inline priv fn Way.x(s: Way, x: f32) -> f32 { x * s.sx + s.tx }
+@inline priv fn Way.y(s: Way, y: f32) -> f32 { y * s.sy + s.ty }
+priv fn Records.way(r: Records, base: u32, index: u32, count: u32) -> Way {
+    if index >= count { return Way {} }
+    let at = (base + index).to_u64() * 80
+    let s = r.slots.view_of()
+    let own = Way { tx: real(s, at), ty: real(s, at + 4), sx: real(s, at + 8), sy: real(s, at + 12), opacity: real(s, at + 16), low: real(s, at + 20), period: real(s, at + 24), phase: real(s, at + 28), nudge: four_of(s, at + 32), shade: real(s, at + 48), tint: [real(s, at + 52), real(s, at + 56), real(s, at + 60)] }
+    let parent = word(s, at + 64)
+    if parent != 0 && parent < count {
+        let p = (base + parent).to_u64() * 80
+        let (px, py) = (real(s, p + 8), real(s, p + 12))
+        own.tx = own.tx * px + real(s, p)
+        own.ty = own.ty * py + real(s, p + 4)
+        own.sx *= px
+        own.sy *= py
+        own.opacity *= real(s, p + 16)
+    }
+    own
+}
+priv fn sorted(x0: f32, y0: f32, x1: f32, y1: f32) -> [f32; 4] { [x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)] }
+priv fn grown_by(r: [f32; 4], by: f32) -> [f32; 4] { [r[0] - by, r[1] - by, r[2] + by, r[3] + by] }
+/// Sixteen bits with a sign.
+priv fn signed(x: u32) -> f32 { let low = (x & 0xffff).to_i32(); (if low >= 32768 { low - 65536 } else { low }).to_f32() }
+/// WGSL rounds halves to the even one.
+priv fn rounded(x: f32) -> f32 {
+    let r = x.round()
+    if (x - x.trunc()).abs() == 0.5 { 2.0 * (x / 2.0).round() } else { r }
+}
+
+priv fn joint(code: u32, sx: f32, sy: f32) -> (f32, f32) needs { sys.maths.C } {
+    let angle = (code - 1).to_f32() / 65534.0 * 6.2831853 - 3.1415927
+    let (x, y) = (sys.maths.C.cos(angle) * sx, sys.maths.C.sin(angle) * sy)
+    let l = (x * x + y * y).sqrt()
+    if l > 1e-6 { (x / l, y / l) } else { (0.0, 0.0) }
+}
+priv fn joint_cuts(packed: u32, x: f32, y: f32, sx: f32, sy: f32) -> [f32; 4] needs { sys.maths.C } {
+    let l = (x * x + y * y).sqrt()
+    let cuts: [f32; 4] = [0.0f32; 4]
+    if l <= 1e-6 { return cuts }
+    let (dx, dy) = (x / l, y / l)
+    let codes = [packed & 0xffff, packed >> 16]
+    for i in 0u64..2 {
+        if codes[i] == 0 { continue }
+        let (jx, jy) = joint(codes[i], sx, sy)
+        let (nx, ny) = (jx + dx, jy + dy)
+        let n = (nx * nx + ny * ny).sqrt()
+        if n > 1e-3 {
+            cuts[i * 2] = nx / n
+            cuts[i * 2 + 1] = ny / n
+        }
+    }
+    cuts
+}
+
+/// The whole pixels whose middles lie between two edges.
+priv fn middles(from: f32, to: f32, low: u32, high: u32) -> (u32, u32) { (std.num.max((from - 0.5).ceil().to_u32(), low), std.num.min((to - 0.5).ceil().to_u32(), high)) }
+
+/// Adds what the marks of one sheet look like, from the lowest to the highest. Those that cover no pixel inside `cut` are left out.
+fn Records.put_drawn(r: Records, first: u32, count: u32, cut: draw.Area, look: Look, mut into: Vec<Drawn>) needs { sys.maths.C } {
+    for i in first.to_u64()..(first + count).to_u64() {
+        let place = word(r.order, i * 4)
+        if place == std.u32.MAX { continue }
+        if r.drawn(place.to_u64() * 64, cut, look) is .Some(one) { into.push(one) }
+    }
+}
+priv fn Records.drawn(r: Records, at: u64, cut: draw.Area, look: Look) -> Option<Drawn> needs { sys.maths.C } {
+    let m = r.marks.view_of()
+    let (info_a, info_b) = (word(m, at + 56), word(m, at + 60))
+    let (kind, flags, slot_i, clip_i) = (info_a & 0xff, info_a >> 8 & 0xff, info_a >> 16, info_b & 0xffff)
+    let row = (info_b >> 16).to_u64() * 64
+    let (rect, shown) = (four_of(r.rows, row), four_of(r.rows, row + 16))
+    let (fraction, sheet_opacity, slot_base, clip_base, clip_count, slot_count, overlay) = (real(r.rows, row + 32), real(r.rows, row + 36), word(r.rows, row + 40), word(r.rows, row + 44), word(r.rows, row + 48), word(r.rows, row + 52), word(r.rows, row + 56))
+    let s = r.way(slot_base, slot_i, slot_count)
+    let (ox, oy) = (rect[0], rect[1])
+    let (a, f, b) = (four_of(m, at), four_of(m, at + 16), four_of(m, at + 32))
+    if flags & 1 != 0 { for i in 0u64..4 { a[i] = f[i] * (1.0 - fraction) + a[i] * fraction } }
+    for i in 0u64..4 { a[i] = a[i] + s.nudge[i] }
+    let clip = shown
+    if clip_i > clip_count { clip = [0.0f32; 4] } else if clip_i != 0 {
+        let c = four_of(r.clips, (clip_base + clip_i - 1).to_u64() * 16)
+        clip = [clip[0].max(ox + c[0]), clip[1].max(oy + c[1]), clip[2].min(ox + c[2]), clip[3].min(oy + c[3])]
+    }
+    let (color, color2) = (word(m, at + 48), word(m, at + 52))
+    let opacity = s.opacity * sheet_opacity
+    if s.period > 0.0 {
+        let dip = sys.maths.C.sin(fract_up(look.clock / s.period + s.phase) * 3.1415927)
+        opacity = s.opacity * (1.0 - (1.0 - s.low) * dip * dip) * sheet_opacity
+    }
+    if opacity <= 0.0 { return .None }
+    let c0 = unpacked(color)
+    c0 = Rgba { r: share(c0.r + s.tint[0]), g: share(c0.g + s.tint[1]), b: share(c0.b + s.tint[2]), a: c0.a }
+    let o = Drawn { box: draw.Area {}, kind, flags, g2: b, c0, c1: unpacked(color2), z: color, w: color2 }
+    let quad: [f32; 4] = [0.0f32; 4]
+    match kind {
+        1 => {
+            let is_light = 2126 * (color & 0xff) + 7152 * (color >> 8 & 0xff) + 722 * (color >> 16 & 0xff) > 1275000
+            let l = color2.to_u64() * 32 + (if is_light { 16 } else { 0 })
+            let (xy, wh, lt, page): (u32, u32, u32, u32) = if l + 16 <= r.letters.len() { (word(r.letters, l), word(r.letters, l + 4), word(r.letters, l + 8), word(r.letters, l + 12)) } else { (0, 0, 0, 0) }
+            let is_sliding = flags & 2 != 0
+            let (x, y) = (ox + s.x(a[0]), oy + s.y(a[1]))
+            let (wide, high) = ((wh & 0xffff).to_f32(), (wh >> 16).to_f32())
+            let (x0, y0) = ((if is_sliding { x } else { rounded(x) }) + a[2] + signed(lt), rounded(y) + a[3] + signed(lt >> 16))
+            quad = [x0, y0, x0 + wide, y0 + high]
+            o.g0 = [x0, y0, (xy & 0xffff).to_f32(), (xy >> 16).to_f32()]
+            if is_sliding && wide > 0.0 {
+                quad[0] = quad[0].floor()
+                quad[2] = quad[2].ceil()
+                o.g1[0] = wide
+            }
+            if page & MISSING != 0 { o.g0 = [x0, y0, x0 + wide, y0 + high] }
+            o.w = page
+        }
+        3 => {
+            let (x0, y0, x1, y1) = (ox + s.x(a[0]), oy + s.y(a[1]), ox + s.x(a[2]), oy + s.y(a[3]))
+            quad = grown_by(sorted(x0, y0, x1, y1), b[0] + 1.0)
+            o.g0 = [x0, y0, x1, y1]
+            let cuts = joint_cuts(color2, x1 - x0, y1 - y0, s.sx, s.sy)
+            o.g1 = [ox + s.tx - b[3] * s.sx, b[1], b[2], cuts[3]]
+            o.g2 = [b[0], cuts[0], cuts[1], cuts[2]]
+        }
+        4 => {
+            let (x0, x1, t0, t1) = (ox + s.x(a[0]), ox + s.x(a[1]), oy + s.y(a[2]), oy + s.y(a[3]))
+            let (bot, g0, g1) = (oy + s.y(b[0]), oy + s.y(b[1]), oy + s.y(b[2]))
+            quad = [x0.min(x1), t0.min(t1).min(bot) - 1.0, x0.max(x1), t0.max(t1).max(bot) + 1.0]
+            if flags & 16 != 0 { quad[0] -= 1.0; quad[2] += 1.0 }
+            o.g0 = [x0, x1, t0, t1]
+            o.g1 = [bot, g0, g1, 0.0]
+        }
+        9 => {
+            let (x0, x1) = (ox + s.x(b[0]), ox + s.x(b[1]))
+            let ys = [oy + s.y(a[0]), oy + s.y(a[1]), oy + s.y(a[2]), oy + s.y(a[3])]
+            quad = [x0.min(x1), ys[0].min(ys[1]).min(ys[2].min(ys[3])) - 1.0, x0.max(x1), ys[0].max(ys[1]).max(ys[2].max(ys[3])) + 1.0]
+            if flags & 16 != 0 { quad[0] -= 1.0; quad[2] += 1.0 }
+            let hatch = (b[3].max(0.0) + 0.5).to_u32()
+            o.g0 = ys
+            o.g1 = [x0, x1, b[2], 1.0]
+            o.g2 = [(hatch >> 8).to_f32() / 16.0, (hatch & 255).to_f32() / 16.0, ox, oy]
+        }
+        5 => {
+            let (x, y) = (ox + s.x(b[0]), oy + s.y(b[1]))
+            o.c0.a = share(o.c0.a + s.shade)
+            quad = [x - (a[1] + 1.0), y - (a[1] + 1.0), x + (a[1] + 1.0), y + (a[1] + 1.0)]
+            o.g0 = [x, y, a[0], a[1]]
+            let turned: f32 = if b[3] > 0.0 { fract_up(look.clock / b[3]) * 6.2831853 } else { 0.0 }
+            o.g1 = [a[2] + turned, a[3] + turned, b[2], 0.0]
+        }
+        8 => {
+            let rr = sorted(ox + s.x(a[0]), oy + s.y(a[1]), ox + s.x(a[2]), oy + s.y(a[3]))
+            quad = grown_by(rr, 1.0)
+            o.g0 = rr
+            o.g1 = f
+            o.z = b[3].to_bits()
+            if overlay == 0 { o.g1[2] = 0.0 }
+            o.g1[3] = opacity
+        }
+        7 => {
+            let rs = sorted(ox + s.x(a[0]), oy + s.y(a[1]), ox + s.x(a[2]), oy + s.y(a[3]))
+            let sigma = b[1].max(0.5)
+            quad = grown_by(rs, 3.0 * sigma)
+            o.g0 = rs
+            o.g1 = sorted(ox + s.x(f[0]), oy + s.y(f[1]), ox + s.x(f[2]), oy + s.y(f[3]))
+            o.g2 = [b[0], sigma, b[2], 0.0]
+        }
+        _ => {
+            let rr = sorted(ox + s.x(a[0]), oy + s.y(a[1]), ox + s.x(a[2]), oy + s.y(a[3]))
+            quad = grown_by(rr, 1.0)
+            o.g0 = rr
+            o.g2 = [b[0], b[1], b[2] * (1.0 - fraction) + b[3] * fraction + s.shade, b[3]]
+            o.g1 = f
+            if kind == 0 && flags & 2 != 0 { o.g2 = b }
+            if kind == 6 {
+                o.g2 = [b[0], b[1], b[2], 0.0]
+                o.g1 = [ox, oy, opacity, 0.0]
+            }
+            if kind == 2 {
+                let l = color2.to_u64() * 32
+                if l + 32 > r.arts.len() { return .None }
+                o.g1 = four_of(r.arts, l)
+                o.w = word(r.arts, l + 16)
+            }
+            if kind == 0 && flags & 8 != 0 {
+                let c = r.ramp(color & 0xff, o.g2[2])
+                o.c0 = Rgba { a: o.c0.a * c.a, ..c }
+            }
+        }
+    }
+    if kind == 9 && flags & 2 != 0 { o.g1[3] = opacity } else if kind != 6 && kind != 8 {
+        o.c0.a *= opacity
+        o.c1.a *= opacity
+    }
+    let ((x0, x1), (y0, y1)) = (middles(quad[0].max(clip[0]), quad[2].min(clip[2]), cut.x0, cut.x1), middles(quad[1].max(clip[1]), quad[3].min(clip[3]), cut.y0, cut.y1))
+    if x1 <= x0 || y1 <= y0 { return .None }
+    o.box = draw.Area.of(x0, y0, x1, y1)
+    .Some(o)
+}
+
+priv fn to_srgb(c: f32) -> f32 needs { sys.maths.C } { if c <= 0.0031308 { c * 12.92 } else { 1.055 * sys.maths.C.pow(c, 1.0 / 2.4) - 0.055 } }
+priv fn to_linear(c: f32) -> f32 needs { sys.maths.C } { if c <= 0.04045 { c / 12.92 } else { sys.maths.C.pow((c + 0.055) / 1.055, 2.4) } }
+priv fn of_oklab(x: f32, y: f32, z: f32) -> Rgba needs { sys.maths.C } {
+    let (l, m, s) = (x + 0.39633778 * y + 0.21580376 * z, x - 0.105561346 * y - 0.06385417 * z, x - 0.08948418 * y - 1.2914855 * z)
+    let (l3, m3, s3) = (l * l * l, m * m * m, s * s * s)
+    Rgba { r: to_srgb(share(4.0767417 * l3 - 3.3077116 * m3 + 0.23096994 * s3)), g: to_srgb(share(-1.268438 * l3 + 2.6097574 * m3 - 0.34131938 * s3)), b: to_srgb(share(-0.0041960863 * l3 - 0.7034186 * m3 + 1.7076147 * s3)), a: 1.0 }
+}
+priv fn Records.ramp(r: Records, id: u32, t: f32) -> Rgba needs { sys.maths.C } {
+    let base = id.to_u64() * RAMP_STRIDE * 16
+    let n = real(r.ramps, base).to_u64()
+    if n == 0 { return CLEAR }
+    let x = share(t) * (n - 1).to_f32()
+    let i = if n == 1 { 0 } else { std.num.min(x.floor().to_u64(), n - 2) }
+    let (low, high, part) = (four_of(r.ramps, base + 16 + i * 16), four_of(r.ramps, base + 16 + std.num.min(i + 1, n - 1) * 16), x - i.to_f32())
+    of_oklab(low[0] + (high[0] - low[0]) * part, low[1] + (high[1] - low[1]) * part, low[2] + (high[2] - low[2]) * part)
+}
+
+// `fs`.
+
+/// What a task remembers from mark to mark: how strongly each step of a mask shows in the ink it was asked for last.
+struct Ways { ink: f32, steps: Vec<f32> }
+fn Ways.new(_given: PaperGiven) -> Ways { Ways { ink: -1.0, steps: Vec.filled(256, 0.0f32) } }
+priv fn Ways.turn_to(mut w: Ways, ink: f32) needs { sys.maths.C } {
+    if w.ink.to_bits() == ink.to_bits() { return }
+    w.ink = ink
+    let power = 1.1 + (1.0 - 1.1) * ink
+    for i in 0u64..256 { w.steps[i] = sys.maths.C.pow(i.to_f32() / 255.0, power) }
+}
+
+/// Lays a colour that is multiplied by its share already over a pixel, in the card's steps of colour.
+@inline priv fn lay(mut out: Vec<u8>, at: u64, c: Rgba) {
+    if c.a <= 0.0 && c.r <= 0.0 && c.g <= 0.0 && c.b <= 0.0 { return }
+    let left = 1.0 - c.a
+    out[at] = byte_of(c.b + out[at].to_f32() / 255.0 * left)
+    out[at + 1] = byte_of(c.g + out[at + 1].to_f32() / 255.0 * left)
+    out[at + 2] = byte_of(c.r + out[at + 2].to_f32() / 255.0 * left)
+    out[at + 3] = byte_of(c.a + out[at + 3].to_f32() / 255.0 * left)
+}
+/// The same colour over a row.
+priv fn fill(mut out: Vec<u8>, at: u64, count: u64, c: Rgba) {
+    if c.a >= 1.0 {
+        let (r, g, b) = (byte_of(c.r), byte_of(c.g), byte_of(c.b))
+        for i in 0..count {
+            out[at + i * 4] = b
+            out[at + i * 4 + 1] = g
+            out[at + i * 4 + 2] = r
+            out[at + i * 4 + 3] = 255
+        }
+        return
+    }
+    for i in 0..count { lay(mut out, at + i * 4, c) }
+}
+
+@inline priv fn rounded_box(px: f32, py: f32, hx: f32, hy: f32, r: [f32; 4]) -> f32 {
+    let rad = if px < 0.0 { if py < 0.0 { r[0] } else { r[1] } } else if py < 0.0 { r[2] } else { r[3] }
+    let (qx, qy) = (px.abs() - hx + rad, py.abs() - hy + rad)
+    let (mx, my) = (qx.max(0.0), qy.max(0.0))
+    (if mx > 0.0 && my > 0.0 { (mx * mx + my * my).sqrt() } else { mx + my }) + qx.max(qy).min(0.0) - rad
+}
+/// The box of a mark ready for `BoxOf.away`.
+@derive(Copy) priv struct BoxOf { cx: f32, cy: f32, hx: f32, hy: f32, r: [f32; 4], most: f32 }
+priv fn box_with(rr: [f32; 4], radius: f32, flags: u32) -> BoxOf {
+    let (hx, hy) = ((rr[2] - rr[0]) * 0.5, (rr[3] - rr[1]) * 0.5)
+    let r = radius.min(hx.min(hy))
+    // As `corner_radii`: left above, left below, right above, right below.
+    BoxOf { cx: (rr[0] + rr[2]) * 0.5, cy: (rr[1] + rr[3]) * 0.5, hx, hy, r: [if flags & 16 != 0 { 0.0 } else { r }, if flags & 128 != 0 { 0.0 } else { r }, if flags & 32 != 0 { 0.0 } else { r }, if flags & 64 != 0 { 0.0 } else { r }], most: r.max(0.0) }
+}
+@inline priv fn BoxOf.away(b: BoxOf, x: f32, y: f32) -> f32 { rounded_box(x - b.cx, y - b.cy, b.hx, b.hy, b.r) }
+/// The pixels of row `y` that lie further inside than `depth` and away from the corners: from, to; none when `to` isn't larger.
+priv fn BoxOf.inner(b: BoxOf, y: f32, depth: f32, x0: u32, x1: u32) -> (u32, u32) {
+    let far = depth.max(b.most)
+    if (y - b.cy).abs() > b.hy - far { return (x1, x1) }
+    let (from, to) = middles(b.cx - b.hx + far, b.cx + b.hx - far, x0, x1)
+    if to <= from { (x1, x1) } else { (from, to) }
+}
+
+@overflow(wrap) priv fn noise(x: f32, y: f32, seed: u32) -> f32 {
+    let (qx, qy) = ((x.floor().to_i32() + 65536).to_u32(), (y.floor().to_i32() + 65536).to_u32())
+    let h = qx * 1664525 + qy * 1013904223 + seed * 2654435769
+    h = (h ^ (h >> 16)) * 2246822519
+    h = (h ^ (h >> 13)) * 3266489917
+    h = h ^ (h >> 16)
+    (h & 0xffff).to_f32() / 65535.0
+}
+priv fn dithered(c: Rgba, x: f32, y: f32) -> Rgba {
+    if c.r == 0.0 && c.g == 0.0 && c.b == 0.0 { return c }
+    let by = (noise(x, y, 1) + noise(x, y, 2) - 1.0) / 255.0 * c.a
+    Rgba { r: c.r + by, g: c.g + by, b: c.b + by, a: c.a }
+}
+priv fn saturated(c: Rgb, amount: f32) -> Rgb {
+    let l = lum(c.r, c.g, c.b)
+    Rgb { r: share(l + (c.r - l) * amount), g: share(l + (c.g - l) * amount), b: share(l + (c.b - l) * amount) }
+}
+/// `held`: keeps how light it is within a window.
+priv fn kept_within(c: Rgb, low: f32, high: f32) -> Rgb needs { sys.maths.C } {
+    let (r, g, b) = (to_linear(share(c.r)), to_linear(share(c.g)), to_linear(share(c.b)))
+    let y = lum(r, g, b)
+    if y > high && y > 0.0 {
+        let by = high / y
+        return Rgb { r: to_srgb(r * by), g: to_srgb(g * by), b: to_srgb(b * by) }
+    }
+    if y < low && y < 1.0 {
+        let by = (low - y) / (1.0 - y)
+        return Rgb { r: to_srgb(r + (1.0 - r) * by), g: to_srgb(g + (1.0 - g) * by), b: to_srgb(b + (1.0 - b) * by) }
+    }
+    Rgb { r: share(c.r), g: share(c.g), b: share(c.b) }
+}
+/// What glass shows at a place, if anything is known of it.
+priv fn PaperGiven.behind(g: PaperGiven, x: f32, y: f32, is_live: bool) -> Option<Rgb> {
+    if !is_live { return if g.paper.blurred is .Some(soft) { .Some(soft.at(x / g.look.page[0], y / g.look.page[1])) } else { .Some(Rgb { r: 0.0, g: 0.0, b: 0.0 }) } }
+    for i in 0..std.num.min(g.band.count.to_u64(), g.copies.len()) {
+        let r = g.band.rects[i]
+        if x >= r[0] && y >= r[1] && x < r[2] && y < r[3] { return .Some(g.copies[i].at((x - r[0]) / (r[2] - r[0]).max(1.0), (y - r[1]) / (r[3] - r[1]).max(1.0))) }
+    }
+    .None
+}
+/// How strongly lines at 45 degrees show at a place.
+priv fn hatched(x: f32, y: f32, pitch: f32, thick: f32) -> f32 {
+    let step = pitch.max(1.0) * 0.70710678
+    let dist = (fract_up((x + y) * 0.70710678 / step + 0.5) - 0.5).abs() * step
+    share(thick * 0.5 - dist + 0.5)
+}
+priv fn radial_stop(u: f32, x: f32, y: f32) -> f32 {
+    let t = share(u)
+    if t < x { y * t / x } else { y + (1.0 - y) * ((t - x) / (1.0 - x)) }
+}
+priv fn radial_along(u: f32, x: f32, y: f32, blur: f32) -> f32 {
+    let near = 0.60653066 * (radial_stop(u - blur, x, y) + radial_stop(u + blur, x, y))
+    let far = 0.13533528 * (radial_stop(u - 2.0 * blur, x, y) + radial_stop(u + 2.0 * blur, x, y))
+    (radial_stop(u, x, y) + near + far) / 2.48373188
+}
+
+/// Paints the pixels `box` of a mark. `y0`: the first row of the stripe.
+fn PaperGiven.paint_mark(g: PaperGiven, d: Drawn, box: draw.Area, y0: u32, mut ways: Ways, mut out: Vec<u8>) needs { sys.maths.C } {
+    let width = g.width.to_u64()
+    if d.kind == 1 { ways.turn_to(lum(d.c0.r, d.c0.g, d.c0.b)) }
+    let is_boxed = d.kind == 0 || d.kind == 8 || d.kind == 2 || d.kind == 6 || d.kind == 7
+    let edge = if is_boxed { box_with(d.g0, if d.kind == 6 { d.g2[2] } else { d.g2[0] }, if d.kind == 0 { d.flags } else { 0 }) } else { BoxOf { cx: 0.0, cy: 0.0, hx: 0.0, hy: 0.0, r: [0.0f32; 4], most: 0.0 } }
+    let (is_plain_box, is_solid_glass) = (d.kind == 0 && d.flags & 2 == 0, d.kind == 8 && !g.is_seen_through(d))
+    let depth = if d.kind == 0 { d.g2[1].max(0.0) + 0.5 } else { d.g2[1].max(0.0) + 1.5 }
+    for y in box.y0..box.y1 {
+        let row = (y - y0).to_u64() * width
+        let py = y.to_f32() + 0.5
+        // The middle of a box in one colour, and what of the row lies to its left and right.
+        let (from, to) = if is_plain_box || is_solid_glass { edge.inner(py, depth, box.x0, box.x1) } else { (box.x1, box.x1) }
+        for x in box.x0..from { lay(mut out, (row + x.to_u64()) * 4, g.shade(d, edge, ways, x.to_f32() + 0.5, py)) }
+        if to > from { fill(mut out, (row + from.to_u64()) * 4, (to - from).to_u64(), if is_plain_box { d.c0.premul() } else { Rgba { r: d.c1.r, g: d.c1.g, b: d.c1.b, a: 1.0 }.times(d.g1[3]) }) }
+        for x in to..box.x1 { lay(mut out, (row + x.to_u64()) * 4, g.shade(d, edge, ways, x.to_f32() + 0.5, py)) }
+    }
+}
+/// Whether a glass is more than one colour in its middle.
+priv fn PaperGiven.is_seen_through(g: PaperGiven, d: Drawn) -> bool {
+    let is_material = d.z & 0x8000_0000 != 0
+    is_material || g.look.tier != 3
+}
+
+priv fn PaperGiven.shade(g: PaperGiven, d: Drawn, edge: BoxOf, ways: Ways, x: f32, y: f32) -> Rgba needs { sys.maths.C } {
+    match d.kind {
+        0 => {
+            let far = edge.away(x, y)
+            let cov = share(0.5 - far)
+            if cov <= 0.0 { return CLEAR }
+            if d.flags & 2 != 0 {
+                let along = if d.flags & 4 != 0 { (x - d.g0[0]) / (d.g0[2] - d.g0[0]).max(1e-3) } else { (y - d.g0[1]) / (d.g0[3] - d.g0[1]).max(1e-3) }
+                if d.g2[3] > 0.0 {
+                    let (mx, my) = (x - (d.g0[0] + (d.g0[2] - d.g0[0]) * d.g2[1]), y - (d.g0[1] + (d.g0[3] - d.g0[1]) * d.g2[2]))
+                    along = radial_along((mx * mx + my * my).sqrt() / d.g2[3], d.g1[0], d.g1[1], d.g1[2])
+                }
+                return blend(d.c0.premul(), d.c1.premul(), share(along)).times(cov)
+            }
+            let col = d.c0.premul()
+            if d.g2[1] > 0.0 { col = blend(d.c1.premul(), col, share(0.5 - (far + d.g2[1]))) }
+            col.times(cov)
+        }
+        1 => g.letter(d, ways, x, y)
+        2 => g.pictured(d, edge, x, y)
+        3 => capsule(d, x, y)
+        4 => trapezoid(d, x, y)
+        9 => banded(d, x, y)
+        5 => {
+            let (vx, vy) = (x - d.g0[0], y - d.g0[1])
+            let r = (vx * vx + vy * vy).sqrt()
+            let (mid, half_way) = ((d.g1[0] + d.g1[1]) * 0.5, (d.g1[1] - d.g1[0]).abs() * 0.5)
+            if half_way <= 0.0 { return CLEAR }
+            let da = sys.maths.C.atan2(vy, vx) - mid
+            da = da - 6.2831853 * rounded(da / 6.2831853)
+            let far = (d.g0[2] - r).max(r - d.g0[3]).max((da.abs() - half_way) * r + d.g1[2] * 0.5)
+            d.c0.premul().times(share(0.5 - far))
+        }
+        6 => {
+            let cov = share(0.5 - edge.away(x, y))
+            d.c0.premul().times(hatched(x - d.g1[0], y - d.g1[1], d.g2[0], d.g2[1])).over(d.c1.premul()).times(cov * d.g1[2])
+        }
+        7 => {
+            let a = 0.5 - 0.5 * erf_of(edge.away(x, y) / (d.g2[1] * 1.41421356))
+            let hole = box_with(d.g1, d.g2[2], 0)
+            d.c0.premul().times(a * share(0.5 + hole.away(x, y)))
+        }
+        8 => g.glass(d, edge, x, y)
+        _ => CLEAR
+    }
+}
+priv fn PaperGiven.letter(g: PaperGiven, d: Drawn, ways: Ways, x: f32, y: f32) -> Rgba needs { sys.maths.C } {
+    if d.w & MISSING != 0 { return d.c0.premul().times(share(1.0 - (box_with(d.g0, 0.0, 0).away(x, y) + 0.5).abs())) }
+    let page = d.w.to_u64() * LETTER_PAGE.to_u64() * LETTER_PAGE.to_u64()
+    let (lx, ly) = (x - d.g0[0], y - d.g0[1])
+    let row = page + (d.g0[3] + ly).floor().to_u64() * LETTER_PAGE.to_u64()
+    if d.flags & 2 == 0 {
+        let at = row + (d.g0[2] + lx).floor().to_u64()
+        return if at < g.letters.len() { d.c0.premul().times(ways.steps[g.letters[at].to_u64()]) } else { CLEAR }
+    }
+    let inside = lx.max(0.5).min(d.g1[0] - 0.5)
+    let across = d.g0[2] + inside - 0.5
+    let (at, part) = (row + across.floor().max(0.0).to_u64(), across - across.floor())
+    if at + 1 >= g.letters.len() { return CLEAR }
+    let raw = (g.letters[at].to_f32() * (1.0 - part) + g.letters[at + 1].to_f32() * part) / 255.0 * (1.0 - (lx - inside).abs())
+    d.c0.premul().times(sys.maths.C.pow(raw, 1.1 + (1.0 - 1.1) * ways.ink))
+}
+priv fn PaperGiven.lent_texel(g: PaperGiven, x: u64, y: u64) -> Rgba {
+    let (w, h) = (g.paper.lent_size[0].to_u64(), g.paper.lent_size[1].to_u64())
+    if w == 0 || h == 0 { return CLEAR }
+    let at = (std.num.min(y, h - 1) * w + std.num.min(x, w - 1)) * 4
+    if at + 4 > g.paper.lent.len() { return CLEAR }
+    let c = unpacked(std.bytes.load_u32_le(g.paper.lent, at))
+    if g.paper.lent_bgra { Rgba { r: c.b, g: c.g, b: c.r, a: c.a } } else { c }
+}
+priv fn PaperGiven.art_texel(g: PaperGiven, x: u64, y: u64, layer: u64) -> Rgba {
+    let at = ((layer * ART_PAGE.to_u64() + std.num.min(y, ART_PAGE.to_u64() - 1)) * ART_PAGE.to_u64() + std.num.min(x, ART_PAGE.to_u64() - 1)) * 4
+    if at + 4 > g.paper.art.len() { return CLEAR }
+    unpacked(std.bytes.load_u32_le(g.paper.art, at))
+}
+priv fn PaperGiven.pictured(g: PaperGiven, d: Drawn, edge: BoxOf, x: f32, y: f32) -> Rgba {
+    let (wide, high) = (d.g0[2] - d.g0[0], d.g0[3] - d.g0[1])
+    let cov = share(0.5 - edge.away(x, y))
+    if d.w & MISSING != 0 {
+        let cell = (0.5 * wide.min(high)).min(4.0).max(1e-3)
+        let is_light = (((x - d.g0[0]) / cell).floor().to_i32() + ((y - d.g0[1]) / cell).floor().to_i32()) % 2 == 0
+        return (if is_light { Rgba { r: 0.80, g: 0.80, b: 0.84, a: d.c0.a } } else { Rgba { r: 0.29, g: 0.29, b: 0.33, a: d.c0.a } }).premul().times(cov)
+    }
+    if d.g1[2] <= d.g1[0] || cov <= 0.0 { return CLEAR }
+    let u = d.g1[0] + (d.g1[2] - d.g1[0]) * share((x - d.g0[0]) / wide.max(1e-3)) - 0.5
+    let v = d.g1[1] + (d.g1[3] - d.g1[1]) * share((y - d.g0[1]) / high.max(1e-3)) - 0.5
+    let (fx, fy) = (u.floor(), v.floor())
+    let (ax, ay, layer) = (fx.max(0.0).to_u64(), fy.max(0.0).to_u64(), d.w.to_u64())
+    let raw = if d.w & LENT != 0 {
+        blend(blend(g.lent_texel(ax, ay), g.lent_texel(ax + 1, ay), u - fx), blend(g.lent_texel(ax, ay + 1), g.lent_texel(ax + 1, ay + 1), u - fx), v - fy)
+    } else {
+        blend(blend(g.art_texel(ax, ay, layer), g.art_texel(ax + 1, ay, layer), u - fx), blend(g.art_texel(ax, ay + 1, layer), g.art_texel(ax + 1, ay + 1, layer), u - fx), v - fy)
+    }
+    let lift = if d.g2[1] > 0.0 { d.g2[1] } else { 1.0 }
+    let l = lum(raw.r, raw.g, raw.b)
+    let grey = d.g2[3]
+    Rgba { r: ((raw.r + (l - raw.r) * grey) * lift).min(1.0) * d.c0.r, g: ((raw.g + (l - raw.g) * grey) * lift).min(1.0) * d.c0.g, b: ((raw.b + (l - raw.b) * grey) * lift).min(1.0) * d.c0.b, a: raw.a * d.c0.a }.premul().times(cov)
+}
+/// A pixel that lies on the line between two pieces belongs to one of them. Rounding can put it outside of both, so the second takes a little more.
+priv const ON_THE_CUT: f32 = 0.001
+priv fn capsule(d: Drawn, x: f32, y: f32) -> Rgba {
+    let (pax, pay, bax, bay) = (x - d.g0[0], y - d.g0[1], d.g0[2] - d.g0[0], d.g0[3] - d.g0[1])
+    let (ax, ay) = (d.g2[3], d.g1[3])
+    if pax * d.g2[1] + pay * d.g2[2] < - ON_THE_CUT || ((ax != 0.0 || ay != 0.0) && (x - d.g0[2]) * ax + (y - d.g0[3]) * ay >= 0.0) { return CLEAR }
+    let h = share((pax * bax + pay * bay) / (bax * bax + bay * bay).max(1e-6))
+    let (dx, dy) = (pax - bax * h, pay - bay * h)
+    let cov = share(0.5 - ((dx * dx + dy * dy).sqrt() - d.g2[0]))
+    let on = d.g1[1]
+    if on > 0.0 && d.g1[2] > 0.0 {
+        let period = on + d.g1[2]
+        let along = if bax.abs() >= bay.abs() { x - d.g1[0] } else { y }
+        let m = along - period * (along / period).floor()
+        let within = if m < on { m.min(on - m) } else { - (m - on).min(period - m) }
+        cov = cov * share(within + 0.5)
+    }
+    d.c0.premul().times(cov)
+}
+/// How much of a column between two edges a pixel covers. `tiled`: all or nothing.
+priv fn column(x: f32, x0: f32, x1: f32, tiled: bool) -> f32 {
+    let (low, high) = (x0.min(x1), x0.max(x1))
+    if tiled { return if x >= low && x < high { 1.0 } else { 0.0 } }
+    share(x - low + 0.5) * share(high - x + 0.5)
+}
+priv fn not_none(x: f32) -> f32 { if x.abs() < 1e-6 { 1e-6 } else { x } }
+priv fn trapezoid(d: Drawn, x: f32, y: f32) -> Rgba {
+    let (x0, x1) = (d.g0[0], d.g0[1])
+    let w = not_none(x1 - x0)
+    let t = share((x - x0) / w)
+    let (top, slope, bot) = (d.g0[2] + (d.g0[3] - d.g0[2]) * t, (d.g0[3] - d.g0[2]) / w, d.g1[0])
+    let dir: f32 = if bot >= top { 1.0 } else { -1.0 }
+    let cov = share(0.5 - (dir * (top - y) / (1.0 + slope * slope).sqrt()).max(dir * (y - bot))) * column(x, x0, x1, d.flags & 16 != 0)
+    if cov <= 0.0 { return CLEAR }
+    let col = d.c0.premul()
+    if d.flags & 2 != 0 {
+        let high = d.g1[2] - d.g1[1]
+        col = blend(col, d.c1.premul(), share((y - d.g1[1]) / (if high.abs() < 1e-3 { 1e-3 } else { high })))
+    }
+    col.times(cov)
+}
+priv fn band_ease(at: f32, curvature: f32) -> (f32, f32) {
+    let u = share(at)
+    if curvature <= 0.0 { return (u, 1.0) }
+    let c = curvature.min(0.99)
+    let t = u
+    for _ in 0u64..8 {
+        let s = 1.0 - t
+        let x = 3.0 * c * t * s * s + 3.0 * (1.0 - c) * t * t * s + t * t * t
+        let d = ease_slope(t, c)
+        if d > 1e-6 { t = share(t - (x - u) / d) }
+    }
+    let d = ease_slope(t, c)
+    (t * t * (3.0 - 2.0 * t), if d > 1e-6 { 6.0 * t * (1.0 - t) / d } else { 0.0 })
+}
+priv fn ease_slope(t: f32, c: f32) -> f32 {
+    let s = 1.0 - t
+    3.0 * c * s * s - 6.0 * c * t * s + 6.0 * (1.0 - c) * t * s - 3.0 * (1.0 - c) * t * t + 3.0 * t * t
+}
+priv fn banded(d: Drawn, x: f32, y: f32) -> Rgba {
+    let (x0, x1) = (d.g1[0], d.g1[1])
+    let w = not_none(x1 - x0)
+    let (at, slope) = band_ease((x - x0) / w, d.g1[2])
+    let (ya, yb) = (d.g0[0] + (d.g0[2] - d.g0[0]) * at, d.g0[1] + (d.g0[3] - d.g0[1]) * at)
+    let (sa, sb) = ((d.g0[2] - d.g0[0]) * slope / w, (d.g0[3] - d.g0[1]) * slope / w)
+    let (top, bot, st, sbt) = if ya > yb { (yb, ya, sb, sa) } else { (ya, yb, sa, sb) }
+    let is_tiled = d.flags & 16 != 0
+    let (low, high) = if is_tiled { (rounded(x0.min(x1) * 256.0) / 256.0, rounded(x0.max(x1) * 256.0) / 256.0) } else { (x0, x1) }
+    let cov = share(share(0.5 - (top - y) / (1.0 + st * st).sqrt()) + share(0.5 - (y - bot) / (1.0 + sbt * sbt).sqrt()) - 1.0) * column(x, low, high, is_tiled)
+    if d.flags & 2 != 0 { return d.c0.premul().times(hatched(x - d.g2[2], y - d.g2[3], d.g2[0], d.g2[1])).over(d.c1.premul()).times(cov * d.g1[3]) }
+    d.c0.premul().times(cov)
+}
+/// Which way the nearest edge of a box looks.
+priv fn rim_normal(e: BoxOf, x: f32, y: f32) -> (f32, f32) {
+    let (qx, qy) = (x - e.cx, y - e.cy)
+    let (kx, ky) = (qx.abs() - e.hx + e.most, qy.abs() - e.hy + e.most)
+    let (sx, sy): (f32, f32) = (if qx > 0.0 { 1.0 } else if qx < 0.0 { -1.0 } else { 0.0 }, if qy > 0.0 { 1.0 } else if qy < 0.0 { -1.0 } else { 0.0 })
+    if kx > 0.0 && ky > 0.0 {
+        let l = (kx * kx + ky * ky).sqrt()
+        return (kx / l * sx, ky / l * sy)
+    }
+    if kx > ky { (sx, 0.0) } else { (0.0, sy) }
+}
+priv fn PaperGiven.glass(g: PaperGiven, d: Drawn, edge: BoxOf, x: f32, y: f32) -> Rgba needs { sys.maths.C } {
+    let far = edge.away(x, y)
+    let cov = share(0.5 - far)
+    let packed = d.z
+    if cov <= 0.0 || packed & 0xc000_0000 == 0xc000_0000 { return CLEAR }
+    let is_material = packed & 0x8000_0000 != 0
+    let is_solid = g.look.tier == 3 || (is_material && packed & 0x80_0000 != 0)
+    let rim = (packed >> 16 & 0x7f).to_f32() / 127.0
+    let radius = d.g2[0].min((d.g0[2] - d.g0[0]).min(d.g0[3] - d.g0[1]) * 0.5)
+    let bevel = share(1.0 + far / radius.max(1.0))
+    let (nx, ny): (f32, f32) = if is_material && rim > 0.0 && bevel > 0.0 { rim_normal(edge, x, y) } else { (0.0, 0.0) }
+    let base = d.c1.premul()
+    if is_solid { base = Rgba { a: 1.0, ..d.c1 } } else {
+        let by = radius * rim * bevel * bevel
+        if g.behind(x - nx * by, y - ny * by, d.g1[2] > 0.5) is .Some(found) {
+            let bg = saturated(found, if is_material { d.g2[2] } else { g.look.saturation })
+            if is_material {
+                bg = kept_within(bg, (packed & 0xff).to_f32() / 255.0, (packed >> 8 & 0xff).to_f32() / 255.0)
+                if bg.r > 0.0 || bg.g > 0.0 || bg.b > 0.0 {
+                    let grain = (noise(x - d.g0[0], y - d.g0[1], 7) - 0.5) * ((packed >> 24 & 0x3f).to_f32() / 16.0) / 255.0
+                    bg = Rgb { r: bg.r + grain, g: bg.g + grain, b: bg.b + grain }
+                }
+            }
+            let tinted = between(bg, Rgb { r: d.c0.r, g: d.c0.g, b: d.c0.b }, d.c0.a)
+            base = Rgba { r: tinted.r, g: tinted.g, b: tinted.b, a: 1.0 }
+        }
+    }
+    let (high, line) = (unpacked(d.g1[0].to_bits()), unpacked(d.g1[1].to_bits()))
+    if is_material {
+        // The light comes from above and a little from the left: (-1, -2), one long.
+        let light = nx * -0.4472136 + ny * -0.8944272
+        line.a *= if lum(line.r, line.g, line.b) > 0.5 { 1.0 + rim * light } else { 1.0 - rim * light * 0.5 }
+        if !is_solid && bevel > 0.0 {
+            let corner = smooth(0.0, 0.5, nx * ny)
+            line.a *= 1.0 + rim * corner * 2.0
+            base = high.premul().times(rim * (bevel * bevel * (light * light + corner))).over(base)
+        }
+        line.a = share(line.a)
+    }
+    let col = high.premul().times(share(0.5 + edge.away(x, y - 1.0))).over(base)
+    col = line.premul().times(share(far + d.g2[1] + 0.5)).over(col)
+    if is_material { col = dithered(col, x, y) }
+    col.times(cov * d.g1[3])
+}

@@ -1,0 +1,115 @@
+/// What the hour made of a table, in the words of the Rust side.
+namespace parity_v1
+
+fn status_text(store: record.columnar.store.Store, held: record.columnar.store.Held) -> str {
+    match held.status {
+        .NotRecorded => "not-recorded"
+        .Complete => "complete"
+        .Truncated { missing } => "truncated:$missing"
+        .Unavailable { reason } => "unavailable:${if store.strings.get(reason) is .Some(text) { std.text.from_utf8_lossy(text) } else { "" }}"
+    }
+}
+
+fn age_text(held: record.columnar.store.Held, hour: i32) -> str { if held.sampled is .Some(sampled) { "${hour - sampled}" } else { "never" } }
+
+/// The bytes that both sides make of a cell.
+priv fn put_value(mut bytes: std.bytes.Bytes, store: record.columnar.store.Store, value: record.columnar.table.Value) {
+    match value {
+        .Unrecorded => bytes.push_byte(0)
+        .Missing => bytes.push_byte(1)
+        .Number(number) => {
+            bytes.push_byte(2)
+            bytes.push_u64_le(number.to_u64())
+        }
+        .Text(id) => {
+            bytes.push_byte(3)
+            let text = store.strings.get(id) ?? []
+            bytes.push_u32_le(text.len().to_u32())
+            bytes.push_bytes(text)
+        }
+        .List(list) => {
+            bytes.push_byte(4)
+            bytes.push_u32_le(list.len().to_u32())
+            bytes.push_bytes(list)
+        }
+    }
+}
+
+priv fn shown_value(store: record.columnar.store.Store, value: record.columnar.table.Value) -> str {
+    match value {
+        .Unrecorded => "?"
+        .Missing => "-"
+        .Number(number) => "$number"
+        .Text(id) => "'${std.text.from_utf8_lossy(store.strings.get(id) ?? [])}'"
+        .List(list) => {
+            let text = "["
+            for byte in list { content.push_hex_byte(mut text, byte) }
+            "$text]"
+        }
+    }
+}
+
+priv fn put_key(mut bytes: std.bytes.Bytes, key: uint.U128) {
+    bytes.push_u64_le(key.low_u64())
+    bytes.push_u64_le(key.high_u64())
+}
+
+priv fn key_hex(key: uint.U128) -> str { "${record.columnar.table.key_text(key)[2..]}" }
+
+/// Slots in the order of their keys. The rows of a log stay in theirs.
+priv fn by_key(rows: record.columnar.table.Table, move slots: Vec<u32>, is_log: bool) -> Vec<u32> {
+    if !is_log { slots.sort_by { a, b => rows.key(a.to_u64()).cmp(rows.key(b.to_u64())) } }
+    slots
+}
+
+fn tell(mut out: std.bytes.Bytes, store: record.columnar.store.Store, table: record.tables.Table, hour: i32, whole: bool, show: bool) {
+    let index = table.id().to_u64()
+    let held: view record.columnar.store.Held = store.tables[index]
+    let changes: view record.columnar.store.Changes = held.changes
+    let rows = store.rows(index)
+    let bytes = std.bytes.Bytes.new()
+    let lines = std.bytes.Bytes.new()
+    let slots: Vec<u32> = []
+    if whole || changes.whole || table.is_log() { for slot in derived.kit.slots_of(rows) { slots.push(slot.to_u32()) } } else { slots = changes.inserted.clone() }
+    slots = by_key(rows, move slots, table.is_log())
+    for slot in slots {
+        let key = rows.key(slot.to_u64())
+        put_key(mut bytes, key)
+        for column in 0..rows.columns.len() { put_value(mut bytes, store, rows.value(slot.to_u64(), column)) }
+        if show {
+            lines.push_str("  + ${key_hex(key)}")
+            for column in 0..rows.columns.len() { lines.push_str(" ${shown_value(store, rows.value(slot.to_u64(), column))}") }
+            lines.push_str("\n")
+        }
+    }
+    let deleted: Vec<uint.U128> = []
+    let written: Vec<(uint.U128, u32, u32)> = []
+    let forgotten: u64 = 0
+    if !whole {
+        for gone in changes.deleted { deleted.push(gone.key) }
+        deleted.sort_unstable()
+        for key in deleted {
+            put_key(mut bytes, key)
+            if show { lines.push_str("  - ${key_hex(key)}\n") }
+        }
+        if !changes.whole {
+            for column in changes.columns { for slot in changes.written(column.to_u64()) { if rows.holds(slot.to_u64()) { written.push((rows.key(slot.to_u64()), column, slot)) } } }
+            written.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)) }
+        }
+        for (key, column, slot) in written {
+            put_key(mut bytes, key)
+            bytes.push_u32_le(column)
+            put_value(mut bytes, store, rows.value(slot.to_u64(), column.to_u64()))
+            if show { lines.push_str("  ~ ${key_hex(key)} $column ${shown_value(store, rows.value(slot.to_u64(), column.to_u64()))}\n") }
+        }
+        for run in changes.forgotten {
+            bytes.push_u64_le(run.first)
+            bytes.push_u64_le(run.end)
+            if show { lines.push_str("  x ${run.first} ${run.end}\n") }
+        }
+        forgotten = changes.forgotten.len()
+        if table.is_log() && changes.appended != 0 { bytes.push_u64_le(changes.appended_from) }
+    }
+    out.push_str("${if whole { "all " } else { "" }}$hour ${table.name()} ${status_text(store, held)} ${age_text(held, hour)} +${slots.len()} -${deleted.len()} ~${written.len()} x$forgotten ${hex16(digest(bytes))}\n")
+    out.push_bytes(lines)
+}

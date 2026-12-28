@@ -1,0 +1,15 @@
+{
+ "about": "Started from a console the program tells its use, a wrong argument and data there, also when nobody hands it that console's handles, and it belongs to that console while its output goes elsewhere",
+ "from": ["acceptance.rs help_a_bad_argument_and_data_reach_the_console_they_were_started_from"],
+ "only": "windows",
+ "steps": [
+  {"console": [["--help"], ["--no-such-flag"], ["data", "datasets", "--json"]],
+   "so": [
+    "[(each.words[0], each.inherited, each.exit) for each in it.said] == [(word, inherited, status) for word, status in (('--help', 0), ('--no-such-flag', 2), ('data', 0)) for inherited in (True, False)]",
+    "bare_of = lambda said: ''.join(said.split())",
+    "all(bare_of('battleplan [RECORDING] [--data DIR] [--recording FILE] [--library DIR] [--game DIR] [--user DIR] [--size WxH] [--scale S]') in each.screen for each in it.said[:2])",
+    "all('battleplan:unknownargument--no-such-flag' in each.screen for each in it.said[2:4])",
+    "all('\"world.factories\"' in each.screen for each in it.said[4:])",
+    "it.attached is True"]}
+ ]
+}

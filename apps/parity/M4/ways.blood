@@ -1,0 +1,136 @@
+/// Whether units may go somewhere, asked as reference/ways.rs asks it: some divisions and guns, some provinces near and far.
+namespace parity_m4
+
+/// Says the key and what is put into it, so that the comparison sees which sentence was chosen.
+struct Keys {}
+impl content.units.unit_path.selected.CommonMoveText for Keys {
+    fn plain(texts: Keys, key: str) -> str fails { content.Refused } { "[$key]" }
+    fn state(texts: Keys, key: str, state: u32) -> str fails { content.Refused } { "[$key $state]" }
+    fn owner(texts: Keys, key: str, raw_owner: u32) -> str fails { content.Refused } { "[$key $raw_owner]" }
+    fn rule(texts: Keys, key: str, rule: content.map.adjacency_rules.AdjacencyRule) -> str fails { content.Refused } { "[$key ${rule.name}]" }
+    fn warning(texts: Keys, key: str, raw: i64) -> str fails { content.Refused } { "[$key $raw]" }
+    fn days(texts: Keys, key: str, days: i32) -> str fails { content.Refused } { "[$key $days]" }
+    fn transport_stock(texts: Keys, available: i32, required: i32) -> str fails { content.Refused } { "[stock $available $required]" }
+    fn transport_risk(texts: Keys, risk: i64) -> str fails { content.Refused } { "[risk $risk]" }
+    fn transport_description(texts: Keys, convoys: i32, icon: bool) -> str fails { content.Refused } { "[convoys $convoys $icon]" }
+}
+
+priv fn yes(told: Result<bool, content.Refused>) -> str { match told { .Ok(own) => "$own", .Err(refused) => "!${refused.why}" } }
+priv fn way(told: Result<Vec<u32>, content.Refused>) -> str { match told { .Ok(own) => std.text.join(["$id" for id in own], " "), .Err(refused) => "!${refused.why}" } }
+
+fn move_reads() -> Vec<record.derive.Reads> {
+    let reads: Vec<record.derive.Reads> = []
+    for read in map.reads.moves.MOVE_READS { reads.push(read.clone()) }
+    for read in map.base.sight.NATIVE_READS { reads.push(read.clone()) }
+    for read in map.base.sight.COUNTRY_READS { reads.push(read.clone()) }
+    for read in record.derive.wars.READS { reads.push(read.clone()) }
+    for read in record.derive.visibility.SHARED_READS { reads.push(read.clone()) }
+    reads
+}
+
+/// Reads the files of the commanders' roles that the world does not know yet, as in S1.
+fn learn(mut world: script.triggers.World, layers: content.layers.Layers) needs { content.Reading } {
+    let missing = world.learn(script.triggers.RoleFiles.read(layers, []))
+    if !missing.is_empty() { let _ = world.learn(script.triggers.RoleFiles.read(layers, missing)) }
+}
+
+fn moves(basis: map.world.Basis, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>, names: record.derive.modifiers.ModifierNames, on: record.file.Recording, hours: Vec<record.file.RunHour>, mut out: Out) needs { All, lua.Native } fails { Broken } {
+    let read = rules_of(basis)
+    let own = read.moves() catch { map.hour.Withheld { why } => fail Broken { why } }
+    let facts = script.triggers.Facts.read(basis.layers(), script.triggers.ReadBefore {}, rules) catch { content.Failure { why, .. } => fail Broken { why } }
+    let kept = record.hour.Kept.nothing()
+    let reads = move_reads()
+    for at in hours {
+        let name = "${at.run} ${at.hour}"
+        let (frame, _) = record.derive.read_frame(on, kept, reads, at)
+        let world = script.triggers.World.read(on, kept, at, at.hour)
+        learn(mut world, basis.layers())
+        let code = script.triggers.Code.new(.Caller)
+        let given = script.triggers.Given { world, facts, words: basis.layers().words(), battle: .None, code, texts: .Some(basis.texts) }
+        let index = map.base.sight.CountryIndex.read(frame) catch { record.Invalid { why } => {
+            out.lines("$name refused", ["!$why"])
+            continue
+        } }
+        let all = map.reads.moves.Moves.read(frame, index.links, given, own) catch { record.Invalid { why } => {
+            out.lines("$name moves refused", ["!$why"])
+            continue
+        } }
+        asked_moves(all, frame, index, own, at, name, mut out)
+    }
+}
+
+priv fn asked_moves(all: map.reads.moves.Moves, frame: record.derive.Frame, index: map.base.sight.CountryIndex, land: map.reads.moves.MoveContent, at: record.file.RunHour, name: str, mut out: Out) {
+    let turn = (if at.hour < 0 { -at.hour } else { at.hour }).to_u64()
+    let slots = index.tags.keys_cloned()
+    let places = land.geometry.centroids.keys_cloned()
+    let divisions = rows_of<record.tables.domains.land.DivisionRow>(frame)
+    let viewer: u32 = if slots.is_empty() { 0 } else { slots[turn % slots.len()] }
+    let searches = map.reads.moves.Searches.new()
+    let (lines, cursors, messages, routes): (Vec<str>, Vec<str>, Vec<str>, Vec<str>) = ([], [], [], [])
+    for i in 0..60u64 {
+        if divisions.is_empty() { break }
+        let row: view record.tables.domains.land.DivisionRow = divisions[mixed(turn * 100 + i) % divisions.len()]
+        for j in 0..6u64 {
+            let key = mixed(turn + i * 10 + j)
+            // Another division's place, somewhere on the map, or its own.
+            let target: u32 = if j < 3 { divisions[key % divisions.len()].province } else if j < 5 { places[key % places.len()] } else { row.province }
+            lines.push("${row.id} $target ${yes(try all.reaches(row.id, target, mut searches))}")
+            cursors.push("${row.id} $target ${match (try all.order_cursor(.Division(row.id), target, viewer, bit(key, 3))) { .Ok(own) => "${cursor_number(own)}", .Err(refused) => "!${refused.why}" }}")
+            let said = ""
+            let goes = try all.move_message(.Division(row.id), target, mut said, Keys {})
+            messages.push("${row.id} $target ${yes(goes)} $said")
+            if j < 2 {
+                let request = content.units.unit_path.CounterRequest { class: .Army, strategic: bit(key, 4), local_option: bit(key, 5) }
+                routes.push(way(try all.counter_route(all, row.id, target, request)))
+                routes.push(way(try all.invasion_route(row.id, if bit(key, 6) { .Some(row.logical_owner) } else { .None }, 0, row.province, target)))
+                routes.push(match (try all.invasion_seas(row.province, target)) { .Ok(.None) => "-", .Ok(.Some((a, b))) => "$a $b", .Err(refused) => "!${refused.why}" })
+            }
+        }
+    }
+    let guns = rows_of<record.tables.domains.presentation.RailwayGunCounterInputRow>(frame)
+    for at in 0..std.num.min(guns.len(), 12) {
+        let row: view record.tables.domains.presentation.RailwayGunCounterInputRow = guns[at]
+        for j in 0..4u64 {
+            let key = mixed(turn + at * 100 + j)
+            let target: u32 = if j < 2 && !divisions.is_empty() { divisions[key % divisions.len()].province } else { places[key % places.len()] }
+            cursors.push("${row.gun} $target ${match (try all.order_cursor(.RailwayGun(row.gun), target, viewer, bit(key, 3))) { .Ok(own) => "${cursor_number(own)}", .Err(refused) => "!${refused.why}" }}")
+            let said = ""
+            let goes = try all.move_message(.RailwayGun(row.gun), target, mut said, Keys {})
+            messages.push("${row.gun} $target ${yes(goes)} $said")
+            let units: Vec<map.base.Unit> = [.RailwayGun(row.gun)]
+            if !divisions.is_empty() { units.push(.Division(divisions[key % divisions.len()].id)) }
+            messages.push(match (try all.transport_message(units, target, Keys {})) { .Ok(own) => "${std.text.from_utf8_lossy(own.primary)}|${std.text.from_utf8_lossy(own.secondary)}", .Err(refused) => "!${refused.why}" })
+        }
+    }
+    for at in 0..std.num.min(places.len(), 200) { cursors.push(match (try all.order_cursor(.TaskForce(1), places[mixed(turn + at) % places.len()], viewer, false)) { .Ok(own) => "${cursor_number(own)}", .Err(refused) => "!${refused.why}" }) }
+    out.lines("$name reaches", lines)
+    out.lines("$name cursors", cursors)
+    out.lines("$name messages", messages)
+    out.lines("$name routes", routes)
+    lines.clear()
+    for rule in land.graph.rules() {
+        for i in 0..6u64 {
+            let slot: u32 = if slots.is_empty() { 0 } else { slots[mixed(turn + i) % slots.len()] }
+            lines.push("${rule.name} $slot ${match (try all.rule_relation(rule, slot)) { .Ok(own) => "${reason_told(own)}", .Err(refused) => "!${refused.why}" }}")
+            let raw = index.ids.get_cloned(slot) ?? 0
+            lines.push(yes(try all.naval_rule(rule, raw, i % 2 == 0)))
+        }
+    }
+    out.lines("$name rules", lines)
+}
+priv fn cursor_number(cursor: content.units.unit_path.selected.cursor.OrderCursor) -> u32 { match cursor { .NoMove => 0, .FriendlyMove => 1, .AttackMove => 2, .MoveToEnemyProvince => 3, .AddUnits => 4, .ChainMove => 5, .ChainMoveNaval => 6 } }
+priv fn verdict_told(verdict: content.map.adjacency_rules.Verdict) -> str { match verdict { .Contested => "contested", .Enemy => "enemy", .Friend => "friend", .Neutral => "neutral" } }
+priv fn reason_told(reason: content.units.unit_path.RuleReason) -> str {
+    match reason {
+        .Disabled => "disabled"
+        .Contested(a, b) => "contested $a $b"
+        .Held(own) => "held ${verdict_told(own)}"
+        .Excluded(own) => "excluded ${verdict_told(own)}"
+        .Enemy(slot) => "enemy $slot"
+        .NotEnemy => "not enemy"
+        .Friend(slot) => "friend $slot"
+        .NotFriendly => "not friendly"
+        .Neutral => "neutral"
+        .NotNeutral => "not neutral"
+    }
+}

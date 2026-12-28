@@ -1,0 +1,149 @@
+/// The air view and the rules of power balances of the native Linux game.
+namespace exe.auxiliary
+
+priv const NATIVE_CHANNELS: (u32, u32) = (0x191833e, 0x1918345)
+priv const NATIVE_SCALE: (u32, u32) = (0x1918bf2, 0x1918bfa)
+priv const NATIVE_PREFIX: (u32, u32) = (0x1b0df45, 0x1b0df52)
+priv const NATIVE_COLORS: (u32, u32) = (0x191765f, 0x1917a45)
+priv const NATIVE_COLOR_CONSTRUCTOR: u32 = 0x2eea580
+/// Where in the air view the first line's colour lies, and how far one lies behind another.
+priv const NATIVE_FIRST_COLOR: u64 = 0xc30
+priv const NATIVE_COLOR_STRIDE: u64 = 0x20
+/// The place of the object, four loads for the parts of the colour, the call, and the answer's way into the view.
+priv const NATIVE_COLOR_STEPS: u64 = 8
+
+priv fn native_channels(program: exe.program.Program, layout: exe.linux.Layout) -> Vec<u32> fails { exe.Invalid } {
+    let table = loaded_from(program, layout.span(NATIVE_CHANNELS.0, NATIVE_CHANNELS.1), .Lea)?
+    let channels: Vec<u32> = []
+    for display in 0..AIR_GRAPH_DISPLAYS { channels.push(program.u32_at(behind(table, display * 4)?)?) }
+    exe.build.verify_digest(AIR_GRAPH_CHANNELS, channel_text(channels), AIR_GRAPH_CHANNEL_DIGEST)?
+    channels
+}
+priv fn native_scale(program: exe.program.Program, layout: exe.linux.Layout) -> f32 fails { exe.Invalid } {
+    let scale = std.f32.from_bits(program.u32_at(loaded_from(program, layout.span(NATIVE_SCALE.0, NATIVE_SCALE.1), .Movss)?)?)
+    if !scale.is_finite() || scale <= 0.0f32 { fail invalid("the air graph scale is not a positive number") }
+    scale
+}
+/// `lea rcx, [text]` and `mov r8d, length`
+priv fn native_prefix(program: exe.program.Program, bounds: (u32, u32)) -> str fails { exe.Invalid } {
+    let code = code_between(program, bounds)?
+    if code.len() != 2 { fail invalid("native air detection prefix load differs") }
+    let start = data_of(code[0], .Lea)?
+    if code[1].mnemonic() != .Mov || code[1].op0_register() != .R8D || code[1].op1_kind() != .Immediate32 { fail invalid("native air detection prefix has no length") }
+    let len = code[1].immediate32().to_u64()
+    let text = program.bytes_at(start, len + 1)?
+    let is_plain = len > 0 && text[len] == 0
+    for byte in text[..len] { if byte < 0x20 || byte > 0x7e { is_plain = false } }
+    if !is_plain { fail invalid("invalid native air detection prefix") }
+    std.bytes.to_str(text[..len]) catch { std.Malformed { .. } => fail invalid("invalid native air detection prefix") }
+}
+
+priv fn native_colors(program: exe.program.Program, layout: exe.linux.Layout) -> Vec<[f32; 4]> fails { exe.Invalid } {
+    let code = code_between(program, layout.span(NATIVE_COLORS.0, NATIVE_COLORS.1))?
+    if code.len() != AIR_GRAPH_DISPLAYS * NATIVE_COLOR_STEPS { fail invalid("native air graph colour count differs") }
+    let constructor = layout.address(NATIVE_COLOR_CONSTRUCTOR).to_u64()
+    let colors: Vec<[f32; 4]> = []
+    for index in 0..AIR_GRAPH_DISPLAYS {
+        let steps = code.view_of()[index * NATIVE_COLOR_STEPS..(index + 1) * NATIVE_COLOR_STEPS]
+        let (object, call, load, store) = (steps[0], steps[5], steps[6], steps[7])
+        let is_assignment = object.mnemonic() == .Lea && object.op0_register() == .RDI && call.mnemonic() == .Call && call.near_branch_target() == constructor
+            && load.mnemonic() == .Movaps && load.memory_base() == .RBP && store.mnemonic() == .Movaps && store.memory_base() == .RBX
+            && store.op1_register() == load.op0_register() && store.memory_displacement64() == NATIVE_FIRST_COLOR + index * NATIVE_COLOR_STRIDE
+        if !is_assignment { fail invalid("native air graph colour assignment differs") }
+        colors.push(native_color(program, steps[1..5])?)
+    }
+    colors
+}
+/// The four parts of a colour, which are handed over in XMM0 to XMM3 and loaded in any order.
+priv fn native_color(program: exe.program.Program, loads: [x86.Instruction]) -> [f32; 4] fails { exe.Invalid } {
+    let parts: [Option<f32>; 4] = [Option<f32>.None; 4]
+    for i in loads {
+        let place = native_part(i.op0_register())?
+        let value: Option<f32> = .None
+        if i.mnemonic() == .Movss { value = .Some(std.f32.from_bits(program.u32_at(data_of(i, .Movss)?)?)) }
+        else if i.mnemonic() == .Xorps && i.op0_register() == i.op1_register() { value = .Some(0.0f32) }
+        else if i.mnemonic() == .Movaps { value = parts[native_part(i.op1_register())?] }
+        else { fail invalid("unexpected air graph colour argument") }
+        parts[place] = value
+    }
+    let color = [0.0f32; 4]
+    for n in 0..color.len() {
+        let .Some(part) = parts[n] else { fail invalid("unresolved or out of range air graph colour") }
+        if !(part >= 0.0f32 && part <= 1.0f32) { fail invalid("unresolved or out of range air graph colour") }
+        color[n] = part
+    }
+    color
+}
+priv fn native_part(register: x86.Register) -> u64 fails { exe.Invalid } {
+    if !register.is_xmm() || register.number() >= 4 { fail invalid("unexpected register in air graph colour") }
+    register.number()
+}
+
+/// The code that fills the list of rules on its stack, and the count it hands over with it.
+priv const NATIVE_RULES: (u32, u32) = (0x23ab2c3, 0x23ac5fb)
+priv const NATIVE_RULE_COUNT: u32 = 0x23ac61b
+/// The first label is so short that it stands in the code itself. The others lie side by side among the texts, in the order of the rules.
+priv const NATIVE_FIRST_LABEL: (u32, u32) = (0x23ab2ad, 0x23ab2b1)
+priv const NATIVE_LABELS: (u32, u32) = (0x3977b04, 0x3977db5)
+priv const NATIVE_RULE_STRIDE: u64 = 0x38
+/// How far behind a rule's word its two flags lie, and whether it is on by default.
+priv const NATIVE_RULE_FLAGS: u64 = 8
+priv const NATIVE_RULE_DEFAULT: u64 = 10
+priv const NATIVE_RULE_DIGEST: str = "1b72c6a717f7942fa0de6a3f12bec1986fa0c83c0246f634beed95fede545ac2"
+
+priv fn native_rules(program: exe.program.Program, keywords: exe.keywords.KeywordTables, layout: exe.linux.Layout) -> Vec<Rule> fails { exe.Invalid } {
+    let made = native_definitions(code_between(program, layout.span(NATIVE_RULES.0, NATIVE_RULES.1))?)?
+    let (first, end) = layout.span(NATIVE_FIRST_LABEL.0, NATIVE_FIRST_LABEL.1)
+    let labels: Vec<str> = [label_in(program.bytes_at(first, (end - first).to_u64())?)?]
+    let texts = program.bytes_at(NATIVE_LABELS.0, (NATIVE_LABELS.1 - NATIVE_LABELS.0).to_u64())?
+    let from: u64 = 0
+    while from < texts.len() {
+        let to = std.bytes.find_byte(texts, from, texts.len(), 0)
+        labels.push(label_in(texts[from..to])?)
+        from = to + 1
+    }
+    if labels.len() != made.len() || made.len() != program.u32_at(layout.address(NATIVE_RULE_COUNT))?.to_u64() { fail invalid("native rule and label counts differ") }
+    let rules: Vec<Rule> = []
+    for i in 0..made.len() {
+        let .Some(name) = keywords.by_id(made[i].token) else { fail invalid("unknown native rule keyword") }
+        rules.push(Rule { name: name.to_owned(), label: labels[i].clone(), is_default: made[i].is_default, fulfilled: made[i].fulfilled })
+    }
+    exe.build.verify_digest(RULES, rules_text(rules), NATIVE_RULE_DIGEST)?
+    rules
+}
+priv fn label_in(bytes: [u8]) -> str fails { exe.Invalid } { std.bytes.to_str(bytes) catch { std.Malformed { .. } => fail invalid("unreadable native rule labels") } }
+
+@derive(Copy, Eq)
+priv struct NativeRule { token: u32, is_default: bool, fulfilled: bool }
+
+/// Each rule is three stores: its word together with its number, its two flags, and whether it is on by default. The first rule's word is a
+/// number in the store itself, the others come through RAX.
+@overflow(wrap)
+priv fn native_definitions(code: [x86.Instruction]) -> Vec<NativeRule> fails { exe.Invalid } {
+    let rules: Vec<NativeRule> = []
+    if code.is_empty() { fail invalid("empty rule initializer") }
+    let place = code[0].memory_displacement64()
+    for at in 0..code.len() - std.num.min(code.len(), 2) {
+        let word = code[at]
+        if word.memory_base() != .RBP || word.memory_displacement64() != place { continue }
+        if !is_store(word, 8) { fail invalid("unexpected rule token store") }
+        let packed: u64 = 0
+        if at == 0 && word.op1_kind() == .Immediate32to64 { packed = word.immediate32().to_u64() }
+        else if at > 0 && word.op1_kind() == .Register && word.op1_register() == .RAX {
+            let load = code[at - 1]
+            if load.code() != x86.Code.MOV_R64_IMM64 || load.op0_register() != .RAX { fail invalid("missing rule token and index") }
+            packed = load.immediate64()
+        } else { fail invalid("unexpected rule token store") }
+        let flags = code[at + 1]
+        let usual = code[at + 2]
+        let holds = packed >> 32 == rules.len() && is_store(flags, 2) && flags.op1_kind() == .Immediate16 && is_store(usual, 1) && usual.op1_kind() == .Immediate8
+            && flags.memory_base() == .RBP && flags.memory_displacement64() == place + NATIVE_RULE_FLAGS
+            && usual.memory_base() == .RBP && usual.memory_displacement64() == place + NATIVE_RULE_DEFAULT
+        if !holds || flags.immediate(1) & 0xfefe != 0 || usual.immediate(1) > 1 { fail invalid("inconsistent native rule index or flags") }
+        rules.push(NativeRule { token: packed.to_u32(), is_default: usual.immediate(1) != 0, fulfilled: flags.immediate(1) & 1 != 0 })
+        place += NATIVE_RULE_STRIDE
+    }
+    rules
+}
+/// `mov [..], ..` of so many bytes.
+priv fn is_store(i: x86.Instruction, size: u64) -> bool { i.mnemonic() == .Mov && i.op0_kind() == .Memory && i.memory_size().size() == size }

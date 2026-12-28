@@ -1,0 +1,117 @@
+/// The words of the installed game's program, kept from one start to the next: finding them in the program takes a third of a second.
+namespace content.script
+
+/// Raised with every change of how the tables are found or written.
+priv const FORM: str = "tables of the installed program 2"
+
+/// The decoded tables of the installed game's program, kept from one start to the next.
+pub fn installed_tables(game_dir: str, cache_dir: str, program: str) -> exe.tables.Tables needs { content.Reading } fails { content.Failure } {
+    read_installed_with(game_dir, cache_dir, program, { dir => try exe.tables.Tables.from_game(dir) })?
+}
+/// The same for whoever says himself why the program can't be read. One that is written meanwhile, again and again, reads as `EIO`.
+pub fn installed_or_error(game_dir: str, cache_dir: str, program: str) -> exe.tables.Tables needs { content.Reading } fails { std.sys.IoError } {
+    kept_or_read(game_dir, cache_dir, program, { dir => try exe.tables.Tables.from_game(dir) }) catch {
+        StillWritten {} => fail std.sys.io_of(std.os.EIO, exe.linux.program_in(game_dir))
+        _ => ?
+    }
+}
+priv fn read_installed_with(game_dir: str, cache_dir: str, program: str, read_game: (str) -> Result<exe.tables.Installed, std.sys.IoError>) -> exe.tables.Tables needs { content.Reading } fails { content.Failure } {
+    kept_or_read(game_dir, cache_dir, program, read_game) catch {
+        std.sys.IoError { kind, path } => fail content.Failure { cause: if kind is .NotFound { .NotFound } else { .System }, why: "$path: ${kind.message()}" }
+        StillWritten {} => fail content.Failure { cause: .System, why: "$game_dir: game executable changed while reading" }
+    }
+}
+/// The program was another one behind each of two readings.
+priv struct StillWritten {}
+priv fn kept_or_read(game_dir: str, cache_dir: str, program: str, read_game: (str) -> Result<exe.tables.Installed, std.sys.IoError>) -> exe.tables.Tables needs { content.Reading } fails { std.sys.IoError, StillWritten } {
+    let can_cache = cache_dir != "" && program != ""
+    let folder = sys.files.join(cache_dir, "layers")
+    let path = sys.files.join(folder, "words-${content.kept.tag(std.hash.blake3(std.bytes.of_str(game_dir)))}.bin")
+    // An update can finish during either a cache hit or a fresh read. Start over on
+    // the new files once. A second change means there is no stable installation.
+    for _ in 0..2 {
+        let before = files_stamp(game_dir)
+        let key: Option<[u8; 32]> = if can_cache && before is .Some(own) { .Some(key_of_stamp(game_dir, program, own)) } else { .None }
+        if key is .Some(own) && content.kept.read(path, own) is .Some(bytes) && (try exe.tables.Tables.from_recorded(bytes[content.kept.HEAD..])) is .Ok(tables) {
+            if files_stamp(game_dir) == before { return tables }
+            continue
+        }
+        let read = read_game(game_dir)
+        if files_stamp(game_dir) != before { continue }
+        let found = (move read)?
+        // Only if the files are those whose dates stand in the key.
+        if key is .Some(own) && found.read_whole {
+            let bytes = content.kept.begin(1 << 20)
+            bytes.push_bytes(found.tables.encode())
+            let _ = try std.sys.Fs.make_dir_all(folder)
+            let _ = try content.kept.write(path, own, bytes)
+        }
+        return found.tables
+    }
+    fail StillWritten {}
+}
+/// The words of the installed game's program alone. Where all of its tables are not kept yet nobody waits for the others: whoever keeps them (`campaign.content.Files.settle`) finds them once
+/// something is shown.
+pub fn installed_words(game_dir: str, cache_dir: str, program: str) -> exe.Part<exe.keywords.KeywordTables> needs { content.Reading } fails { std.sys.IoError } {
+    if kept_tables(game_dir, cache_dir, program) is .Some(own) { return own.keywords.clone() }
+    if exe.tables.words_from_game(game_dir) is .Some(words) { return exe.Part.of(words) }
+    installed_or_error(game_dir, cache_dir, program)?.keywords.clone()
+}
+/// The kept tables of the installed game's program, once it has been read and while its files stay unchanged.
+pub fn kept_tables(game_dir: str, cache_dir: str, program: str) -> Option<exe.tables.Tables> needs { content.Files } {
+    if game_dir == "" || cache_dir == "" || program == "" { return .None }
+    let folder = sys.files.join(cache_dir, "layers")
+    let path = sys.files.join(folder, "words-${content.kept.tag(std.hash.blake3(std.bytes.of_str(game_dir)))}.bin")
+    let before = files_stamp(game_dir)?
+    let key = key_of_stamp(game_dir, program, before)
+    let bytes = content.kept.read(path, key)?
+    let tables = (try exe.tables.Tables.from_recorded(bytes[content.kept.HEAD..])).ok()?
+    if files_stamp(game_dir) != .Some(before) { return .None }
+    .Some(tables)
+}
+/// Use the installed tables when warm. For a known executable its digest and the documentation suffice.
+pub fn build_warnings(game_dir: str, cache_dir: str, program: str, recorded: exe.build.Recorded) -> Vec<str> needs { content.Reading } {
+    if game_dir == "" { return [] }
+    if kept_tables(game_dir, cache_dir, program) is .Some(own) { return own.warnings_for(recorded) }
+    if exe.tables.known_build_warnings(game_dir, recorded) is .Some(warnings) { return warnings }
+    match (try installed_tables(game_dir, cache_dir, program)) {
+        .Ok(own) => own.warnings_for(recorded)
+        .Err(failure) => ["The installed game build could not be compared: ${failure.why}"]
+    }
+}
+/// What the game's program in `game_dir` says. `cache_dir` is the app's folder for what is worked out from the game, or empty; `program` the
+/// app's own version, for another one may find more.
+pub fn Vocabulary.installed(game_dir: str, cache_dir: str, program: str) -> Vocabulary needs { content.Reading } fails { content.Failure } {
+    Vocabulary.of(installed_tables(game_dir, cache_dir, program)?)
+}
+/// The states of the files that the tables come from. Nothing where the program cannot be read.
+priv fn files_stamp(game_dir: str) -> Option<Vec<Option<sys.files.State>>> needs { content.Files } {
+    let states: Vec<Option<sys.files.State>> = []
+    let first = true
+    for path in exe.tables.files_of(game_dir) {
+        let opened = try sys.files.open_dated(path)
+        match move opened {
+            .Ok(file) => {
+                states.push(.Some(file.state))
+                file.shut()
+            }
+            .Err(error) => {
+                if first || !(error.kind is .NotFound) { return .None }
+                states.push(.None)
+            }
+        }
+        first = false
+    }
+    .Some(states)
+}
+priv fn key_of_stamp(game_dir: str, program: str, states: [Option<sys.files.State>]) -> [u8; 32] {
+    let all = std.bytes.Bytes.new()
+    all.push_str("$FORM\0$program\0$game_dir\0")
+    for state in states {
+        match state {
+            .Some(own) => for word in [own.length, own.volume, own.identity, own.modified, own.changed] { all.push_u64_le(word) }
+            .None => all.push_str("none")
+        }
+    }
+    std.hash.blake3(all)
+}

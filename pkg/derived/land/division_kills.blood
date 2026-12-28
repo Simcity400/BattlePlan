@@ -1,0 +1,138 @@
+/// How many men every division killed in the run: its share of the losses of each division that it fought when that one left
+/// a battle.
+namespace derived.land
+
+pub struct DivisionKills {}
+
+pub fn DivisionKills.new() -> DivisionKills { DivisionKills {} }
+
+priv const TARGET: u64 = derived.kit.column(.LandDivisionDamage, "target")
+priv const ATTACKER: u64 = derived.kit.column(.LandDivisionDamage, "attacker")
+priv const STRENGTH: u64 = derived.kit.column(.LandDivisionDamage, "strength_raw")
+priv const EDGE_KIND: u64 = derived.kit.column(.LandCombatEdges, "kind")
+priv const EDGE_DIVISION: u64 = derived.kit.column(.LandCombatEdges, "division")
+priv const LOST_BEFORE: u64 = derived.kit.column(.LandCombatEdges, "casualties_before")
+priv const LOST_AFTER: u64 = derived.kit.column(.LandCombatEdges, "casualties_after")
+priv const PENDING: u64 = derived.kit.column(.LandCombatEdges, "pending_strength_raw")
+
+/// The texts of the writer: the damage was not recorded yet, or it went unrecorded.
+priv const NOT_YET: u64 = 0
+priv const DAMAGE_LOST: u64 = 1
+
+/// The rows that the hour added.
+priv fn new_rows(hour: derived.kit.Hour, table: record.tables.Table) -> Vec<u64> {
+    if hour.changes(table).whole { return [slot for slot in derived.kit.slots_of(hour.table(table))] }
+    [slot.to_u64() for slot in hour.changes(table).inserted]
+}
+
+/// A division that left a battle: its losses there, and the strength that the damage of the last hours took from it.
+@derive(Copy)
+priv struct Exit { division: u64, losses: Option<i64>, pool: Option<i64> }
+
+/// The divisions that left a battle in this hour, by the number of the edge.
+priv fn read_exits(hour: derived.kit.Hour) -> Map<u64, Exit> {
+    let rows = hour.table(.LandCombatEdges)
+    let exits: Map<u64, Exit> = Map.new()
+    for slot in new_rows(hour, .LandCombatEdges) {
+        if derived.kit.number(rows, slot, EDGE_KIND) != .Some(record.tables.domains.land.LandCombatEdgesRow.EXITED.to_i64()) { continue }
+        let .Some(division) = derived.kit.number(rows, slot, EDGE_DIVISION) else { continue }
+        let losses: Option<i64> = .None
+        if derived.kit.number(rows, slot, LOST_BEFORE) is .Some(before) && derived.kit.number(rows, slot, LOST_AFTER) is .Some(after) { losses = .Some(after.wrapping_sub(before)) }
+        let _ = exits.put(rows.key(slot).low_u64(), Exit { division: division.to_u64(), losses, pool: derived.kit.number(rows, slot, PENDING) })
+    }
+    exits
+}
+
+/// The damage that one division got in one exit, by who did it.
+priv struct Wounds { edge: u64, target: u64, dealt: Vec<(u64, i64)> }
+
+priv fn Wounds.add(mut own: Wounds, attacker: u64, strength: i64) {
+    let at = own.dealt.find_index({ one => one.0 == attacker })
+    if at is .Some(held) { own.dealt[held] = (attacker, own.dealt[held].1.saturating_add(strength)) } else { own.dealt.push((attacker, strength)) }
+}
+
+/// The men that each division killed in this hour, in steps. Nothing for one of which it can't be told.
+priv fn read_kills(hour: derived.kit.Hour) -> Map<u64, Option<i64>> {
+    let exits = read_exits(hour)
+    let rows = hour.table(.LandDivisionDamage)
+    let wounds: Map<(u64, u64), Wounds> = Map.new()
+    for slot in new_rows(hour, .LandDivisionDamage) {
+        let .Some(target) = derived.kit.number(rows, slot, TARGET) else { continue }
+        let .Some(attacker) = derived.kit.number(rows, slot, ATTACKER) else { continue }
+        let .Some(strength) = derived.kit.number(rows, slot, STRENGTH) else { continue }
+        let edge = rows.key(slot).low_u64() >> 16
+        let at = wounds.ensure((edge, target.to_u64()), Wounds { edge, target: target.to_u64(), dealt: [] })
+        wounds.with_value_mut(at, { mut own => own.add(attacker.to_u64(), strength) })
+    }
+    let killed: Map<u64, Option<i64>> = Map.new()
+    for own in wounds.values_view() {
+        let split = split_of(own, exits.lookup(own.edge))
+        for (attacker, strength) in own.dealt {
+            let sum = killed.lookup(attacker) ?? .Some(0)
+            let next: Option<i64> = .None
+            if sum is .Some(before) && split is .Some((losses, pool)) && share_of(losses, strength, pool) is .Some(share) { next = (try before.checked_add(share)).ok() }
+            let _ = killed.put(attacker, next)
+        }
+    }
+    killed
+}
+
+/// The losses that the attackers of a division share, and the damage that they count by. Nothing when they aren't known.
+priv fn split_of(own: Wounds, exit: Option<Exit>) -> Option<(i64, game.number.Wide)> {
+    let .Some(left) = exit else { return .None }
+    let .Some(losses) = left.losses else { return .None }
+    let .Some(pool) = left.pool else { return .None }
+    if left.division != own.target || losses < 0 || pool <= 0 { return .None }
+    let dealt = game.number.Wide.from_i64(0)
+    for (_, strength) in own.dealt { dealt = dealt.wrapping_add(game.number.Wide.from_i64(strength)) }
+    let floor = game.number.Wide.from_i64(pool)
+    .Some((losses, if dealt.cmp(floor) == .Less { floor } else { dealt }))
+}
+
+/// The part of the losses that this damage stands for, in steps.
+priv fn share_of(losses: i64, strength: i64, pool: game.number.Wide) -> Option<i64> {
+    let share = try { game.number.Wide.from_i64(losses).wrapping_mul(game.number.Wide.from_i64(strength)).wrapping_mul(game.number.Wide.from_i64(100_000)).checked_div(pool)?.to_i64()? }
+    share.ok()
+}
+
+impl derived.kit.Writer for DivisionKills {
+    fn plan(_writer: DivisionKills) -> derived.kit.Plan {
+        derived.kit.Plan {
+            name: "DivisionKills"
+            tables: [.State(.DivisionKills)]
+            reads: [
+                derived.kit.Read { table: .LandDivisionDamage, columns: 1u64 << TARGET | 1u64 << ATTACKER | 1u64 << STRENGTH, watch: .Changed, required: false }
+                derived.kit.Read { table: .LandCombatEdges, columns: 1u64 << EDGE_KIND | 1u64 << EDGE_DIVISION | 1u64 << LOST_BEFORE | 1u64 << LOST_AFTER | 1u64 << PENDING, watch: .Changed, required: false }
+            ]
+            is_hourly: true
+            strings: ["Division damage has not been recorded yet in this branch", "Division damage went unrecorded for an hour of this branch, so kills from then on are not known"]
+        }
+    }
+    fn start(mut _writer: DivisionKills) {}
+    fn hour(mut _writer: DivisionKills, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } {
+        let lost: record.columnar.section.Status = .Unavailable { reason: hour.strings[DAMAGE_LOST] }
+        let stood = out.status(.DivisionKills)
+        let is_recorded = hour.is_complete(.LandDivisionDamage) && hour.is_complete(.LandCombatEdges)
+        if stood == lost || (stood == .Complete && !is_recorded) {
+            out.set_status(.DivisionKills, lost)
+            return
+        }
+        if !is_recorded {
+            out.set_status(.DivisionKills, .Unavailable { reason: hour.strings[NOT_YET] })
+            return
+        }
+        for (division, share) in read_kills(hour).entries() {
+            let key = uint.U128.from_u64(division)
+            let kills = out.table(.DivisionKills)
+            let slot = kills.find(key)
+            let is_held = slot != derived.kit.NONE
+            let before: i64 = if is_held { derived.kit.number(kills, slot, 0) ?? 0 } else { 0 }
+            let since: Option<i64> = if is_held { derived.kit.number(kills, slot, 1) } else { .None }
+            let sum: Option<i64> = if share is .Some(more) { (try before.checked_add(more)).ok() } else { .None }
+            if since.is_none() && sum is .Some(killed) { out.set(.DivisionKills, key, [.Number(killed), .Missing]) } else { out.set(.DivisionKills, key, [.Number(before), .Number(since ?? hour.hour.to_i64())]) }
+        }
+    }
+    fn save(_writer: DivisionKills, mut _out: std.bytes.Bytes) {}
+    fn load(mut _writer: DivisionKills, bytes: [u8]) fails { record.Invalid } { derived.kit.check_nothing_saved(bytes, "DivisionKills'")? }
+    fn prime(mut _writer: DivisionKills, _hour: derived.kit.Hour) {}
+}

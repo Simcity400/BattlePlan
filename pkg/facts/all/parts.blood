@@ -1,0 +1,161 @@
+/// The part of a finding that a widget shows first. A finding tells of everybody and all, and to make it every change of its tables is gone through; a widget shows one country or one division, whose
+/// rows are few, or counts opponents and asks for no figure. What it is about the part says as the whole does, of the rest nothing or not all, and nobody may ask it about that.
+///
+/// One rule for every finding: whether it can be made for some countries alone its sweep says itself (`facts.sweep.Sweep.about`), and which countries a question is about stands in the question, whatever dataset, view or page
+/// asks it. No list of names decides here.
+namespace facts.all
+
+/// What a widget shows. `Slots`: these countries, in rising order. `Division`: this one. `Opponents`: of every battle who fought it, from when to when.
+@derive(Eq)
+pub enum Focus { Slots(Vec<u32>), Division(u64), Opponents }
+/// Whether a part for one tells all that the other asks.
+pub fn Focus.covers(held: Focus, asked: Focus) -> bool {
+    if asked is .Slots(slots) && held is .Slots(own) { return slots.all({ slot => is_in_order(own, slot) }) }
+    held == asked
+}
+/// One for all that both ask, or nothing where no part tells both.
+pub fn Focus.with(own: Focus, other: Focus) -> Option<Focus> {
+    if own is .Slots(slots) && other is .Slots(more) {
+        let all = slots.clone()
+        all.append_copy(more)
+        all.sort()
+        all.dedup()
+        return .Some(.Slots(all))
+    }
+    if own == other { .Some(own.clone()) } else { .None }
+}
+priv fn is_in_order(slots: [u32], slot: u32) -> bool {
+    let at = slots.partition_point({ own => own < slot })
+    at < slots.len() && slots[at] == slot
+}
+/// Whether a finding can be made for some alone.
+pub fn Finding.has_part(finding: Finding, focus: Focus) -> bool {
+    match focus {
+        .Slots(slots) => !slots.is_empty() && finding.comes_by_country()
+        .Division(_) => finding is .ServiceRecords
+        .Opponents => finding is .LandBattles
+    }
+}
+/// Whether it can be made for some countries. No sweep finds the temperatures and the marks of battles.
+pub fn Finding.comes_by_country(finding: Finding) -> bool {
+    if finding is .Temperatures | .MapEngaged { return false }
+    let sweep = finding.begin(0)
+    facts.sweep.Sweep.about(mut sweep, facts.sweep.CountriesAsked.nobody())
+}
+/// Those findings of a dataset of which a part is enough for whoever asks about these alone. The others are made whole.
+pub fn Dataset.part_findings(dataset: Dataset, focus: Focus) -> Vec<Finding> { [finding for finding in dataset.findings() if finding.has_part(focus)] }
+/// Whom a part is about, found once for all runs of a line.
+priv enum About { Fighters, Countries(facts.sweep.CountriesAsked), Division(facts.land.DivisionAbout) }
+/// Makes the parts of some findings for some runs, those of a line: one for each. Nothing when only the whole can say it: something is damaged, or a finding has no such part.
+///
+/// The rows that the part is about are found first, in the few columns that name them; then the runs are gone through side by side for those rows alone, each once for all of the findings.
+pub fn find_part(on: record.file.Recording, runs: [u32], findings: [Finding], focus: Focus, stop: record.write.Stop, mut unpacker: record.file.Unpacker) -> Option<Vec<Found>> needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
+    if findings.is_empty() || !findings.all({ finding => finding.has_part(focus) }) { return .None }
+    let held: Vec<u32> = [number for number in runs if on.run(number) is .Some(_)]
+    let about: About = match focus {
+        .Slots(slots) => {
+            let reads: Vec<facts.kit.Field> = []
+            for finding in findings { reads.append_copy(reads_of(finding)) }
+            let .Some(asked) = facts.sweep.CountriesAsked.in_runs(on, held, slots, reads, mut unpacker) catch { why => fail .Held(why) } else { return .None }
+            .Countries(asked)
+        }
+        .Opponents => .Fighters
+        .Division(division) => {
+            let .Some(own) = facts.land.DivisionAbout.in_runs(on, held, division, mut unpacker) catch { why => fail .Held(why) } else { return .None }
+            .Division(own)
+        }
+    }
+    let swept = std.tasks.for_n_bounded(held.len(), std.num.max(std.tasks.Tasks.width(), 1)) { at => try part_of_run(on, held[at], findings, about, stop) }
+    let parts: Vec<Found> = []
+    for own in move swept {
+        match move own {
+            .Ok(.Some(found)) => parts.push(move found)
+            .Ok(.None) => return .None
+            .Err(why) => fail why
+        }
+    }
+    .Some(move parts)
+}
+priv fn part_of_run(on: record.file.Recording, number: u32, findings: [Finding], about: About, stop: record.write.Stop) -> Option<Found> needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
+    let .Some(run) = on.run(number) else { return .None }
+    let unpacker = on.container.unpacker()
+    defer unpacker.close()
+    if about is .Countries(asked) && findings.len() == 1 && find_in_parts(on, run, findings[0], .Some(asked.clone()), stop, mut unpacker)? is .Some(own) { return .Some(move own) }
+    let sweeps: Vec<AnySweep> = []
+    for finding in findings {
+        sweeps.push(match about {
+            .Fighters => .LandBattles(Box.new(facts.land.BattleSweep.brief(number)))
+            .Division(own) => .ServiceRecords(Box.new(facts.land.ServiceSweep.about(own.clone())))
+            .Countries(asked) => {
+                let sweep = finding.begin(number)
+                let _ = facts.sweep.Sweep.about(mut sweep, asked)
+                move sweep
+            }
+        })
+    }
+    let hours = (run.directory.first, run.directory.through)
+    let narrow = if on.is_holding_epochs() { run.to_owned() } else { facts.sweep.narrowed(on.container, run, sweeps, hours, mut unpacker) }
+    if !facts.sweep.sweep_between(on, narrow, hours, mut sweeps, stop, mut unpacker)? { return .None }
+    let found = Found.nothing(run.directory.run)
+    for one in move sweeps { found.take_swept(move one) }
+    .Some(move found)
+}
+
+/// A part that is told by now, with what the line brings into each of its runs for the datasets that rest on it. `of_run`: by dataset and run the place in `entries`. `histories`: those of the datasets that are told as
+/// one, over the line.
+pub struct PartHeld { findings: Vec<Finding>, line: u64, focus: Focus, found: Vec<Found>, entries: Vec<Entry>, of_run: Vec<(Dataset, u32, u64)>, histories: Vec<LineHistory> }
+/// `found`: one for each run of the line, its logs put together (`Dataset.join_log`).
+pub fn PartHeld.new(findings: [Finding], line: u64, move focus: Focus, move found: Vec<Found>, move entries: Vec<Entry>, move of_run: Vec<(Dataset, u32, u64)>, move histories: Vec<LineHistory>) -> PartHeld { PartHeld { findings: findings.to_vec(), line, focus, found, entries, of_run, histories } }
+fn PartHeld.tells(part: PartHeld, dataset: Dataset, line: u64, focus: Focus) -> bool { part.line == line && part.of_run.any({ own => own.0 == dataset }) && part.focus.covers(focus) }
+/// Whether it tells all that the other does. Another dataset of the same finding, or another country, asked by a second widget puts nothing out.
+fn PartHeld.replaces(part: PartHeld, other: PartHeld) -> bool { other.of_run.all({ own => part.tells(own.0, other.line, other.focus) }) }
+fn PartHeld.memory(part: PartHeld) -> u64 {
+    let bytes: u64 = facts.sweep.list_bytes(part.entries) + facts.sweep.list_bytes(part.of_run)
+    for own in part.found { bytes += own.memory() }
+    for own in part.histories { bytes += own.memory() }
+    bytes
+}
+fn PartHeld.entry(part: PartHeld, dataset: Dataset, run: u32) -> Option<u64> {
+    let at = part.of_run.find_index({ own => own.0 == dataset && own.1 == run })?
+    .Some(part.of_run[at].2)
+}
+/// Whom the rows are about that a question asks for, where it says so. Whether a part can tell them is another question (`Dataset.part_findings`).
+pub fn Question.focus(question: Question) -> Option<Focus> { focus_of(question.which) }
+pub fn SpansQuestion.focus(question: SpansQuestion) -> Option<Focus> { focus_of(question.which) }
+priv fn focus_of(which: facts.kit.Which) -> Option<Focus> { if which is .Of(slots) && !slots.is_empty() { .Some(.Slots(slots.clone())) } else { .None } }
+/// The same for a page. Of the battles for whoever takes all of a country's, to count its opponents: a table shows its newest rows (`NewestLog`).
+pub fn PageQuestion.focus(question: PageQuestion) -> Option<Focus> {
+    let .Some(filter) = question.ask.filter else { return .None }
+    if filter.values.is_empty() { return .None }
+    let is_plain = question.ask.sift.is_plain()
+    // Figures can be sorted and sifted in a turn. Where words are looked for every row has to be named first, and that is done beside the frames, once for the whole log.
+    if !is_plain && facts.kit.wants_words(question.ask.sift, question.dataset.sift_columns()) { return .None }
+    match question.dataset {
+        .LandBattlesLog => if is_plain && question.ask.limit == std.u32.MAX && filter.column == facts.land.BATTLES_COUNTRY { .Some(.Opponents) } else { .None }
+        .ServiceRecord => if is_plain && filter.values.len() == 1 { .Some(.Division(filter.values[0])) } else { .None }
+        _ => if filter.countries() is .Some(slots) { .Some(.Slots(slots)) } else { .None }
+    }
+}
+/// The part that tells a dataset for them, if it is there.
+fn part_for(found: [Found], dataset: Dataset, line: u64, focus: Focus) -> Option<view PartHeld> from { found } {
+    for run in 0..found.len() { for at in 0..found[run].parts.len() { if found[run].parts[at].tells(dataset, line, focus) { return .Some(found[run].parts[at]) } } }
+    .None
+}
+pub fn has_part_for(found: [Found], dataset: Dataset, line: u64, focus: Focus) -> bool { part_for(found, dataset, line, focus) is .Some(_) }
+/// Whether there is any part at all. It is asked in every hour, before a question is looked at.
+fn has_parts(found: [Found]) -> bool { found.any({ own => !own.parts.is_empty() }) }
+/// The part that a question for rows has to be answered from, because the whole is not there.
+fn part_of_ask(found: [Found], ask: Ask) -> Option<view PartHeld> from { found } {
+    if ask.entry is .Some(_) { return .None }
+    part_of_which(found, ask.dataset, ask.which, ask.line)
+}
+fn part_of_which(found: [Found], dataset: Dataset, which: facts.kit.Which, line: u64) -> Option<view PartHeld> from { found } {
+    if !has_parts(found) { return .None }
+    let .Some(focus) = focus_of(which) else { return .None }
+    part_for(found, dataset, line, focus)
+}
+fn part_of_spans(found: [Found], question: SpansQuestion, line: u64) -> Option<view PartHeld> from { found } { part_of_which(found, question.dataset, question.which, line) }
+fn PartHeld.history(part: PartHeld, dataset: Dataset) -> Option<view LineHistory> from { part } {
+    for at in 0..part.histories.len() { if part.histories[at].dataset == dataset { return .Some(part.histories[at]) } }
+    .None
+}

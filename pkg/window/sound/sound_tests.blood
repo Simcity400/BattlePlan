@@ -1,0 +1,24 @@
+namespace window.sound
+
+test "only the words of a made device keep the system's device from playing" {
+    for name in ["", "wasapi", "pipewire", "pulseaudio"] { assert Driver.named(.Some(name.clone())) is .System }
+    assert Driver.named(.None) is .System
+    assert Driver.named(.Some("dummy")) is .StandIn(quiet) && quiet.hangs is .None && quiet.refuses is .None
+    assert Driver.named(.Some("hung")) is .StandIn(stuck) && stuck.hangs is .Some(_)
+    assert Driver.named(.Some("none")) is .StandIn(lost) && lost.refuses is .Some(_)
+}
+
+test "a stand-in distinguishes a disconnected device from an invalidated default switch" {
+    provide { std.sys.Host, Native, sys.threads.Native } {
+        let samples = [0.0f32; 8]
+        let unplugged = Output.open(.StandIn(StandIn { leaves_after: 4, is_paced: false, lost_kind: .Unavailable }), 1_000_000_000)?
+        assert (try unplugged.put(samples, 1_000_000_000)).is_ok()
+        assert unplugged.lost() && unplugged.lost_kind() == .Some(.Unavailable)
+        unplugged.close(1_000_000_000)
+
+        let switched = Output.open(.StandIn(StandIn { leaves_after: 4, is_paced: false, lost_kind: .Invalidated }), 1_000_000_000)?
+        assert (try switched.put(samples, 1_000_000_000)).is_ok()
+        assert switched.lost() && switched.lost_kind() == .Some(.Invalidated)
+        switched.close(1_000_000_000)
+    }
+}

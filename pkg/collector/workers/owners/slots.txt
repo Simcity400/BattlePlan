@@ -1,0 +1,1 @@
+CollectorStamps the last stamp that was given to a list of numbers

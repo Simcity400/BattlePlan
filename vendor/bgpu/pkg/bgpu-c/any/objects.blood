@@ -1,0 +1,428 @@
+/// The card's objects. Each maker answers a handle also where bgpu refuses, as wgpu-native does: the refusal waits for
+/// `wgpuDeviceTakeFault`, and the handle names nothing good.
+namespace bgpu_c.any
+
+/// A handle of something that was never made, with the reason noted for this thread.
+priv fn nothing(kind: Kind, device: u64, call: str, why: str) -> u64 needs { Native } {
+    refuse(device, call, why)
+    placed(kind, device, bgpu_core.RawId {})
+}
+priv const NO_WORD: str = "A word of it names nothing"
+
+priv fn create_buffer(device: u64, ask: CBufferDescriptor) -> u64 needs { Library } {
+    let .Some(core) = device_at(device) else { return 0 }
+    defer bgpu_core.Device.close(move core)
+    placed(.Buffer, device, core.create_buffer(bgpu_types.BufferDescriptor { label: ask.label.read(), size: ask.size, usage: ask.usage, mapped_at_creation: ask.mapped != 0 }).raw())
+}
+
+priv fn map_buffer(buffer: u64, mode: u64, offset: u64, size: u64) needs { Library } {
+    let .Some(core) = device_at(Native.device_of(buffer)) else { return }
+    defer bgpu_core.Device.close(move core)
+    let _ = core.map_async(bgpu_core.BufferId.from_raw(named(buffer, .Buffer)), mode.to_u32(), offset, length_of(size))
+}
+
+priv fn map_state(buffer: u64) -> u32 needs { Library } {
+    let .Some(core) = device_at(Native.device_of(buffer)) else { return 1 }
+    defer bgpu_core.Device.close(move core)
+    match core.map_status(bgpu_core.BufferId.from_raw(named(buffer, .Buffer))) {
+        .Pending => PENDING
+        .Mapped(_) => MAPPED
+        .Unmapped | .Failed(_) => 1
+    }
+}
+
+/// Where the processor finds `size` bytes of what is mapped, or 0.
+priv fn mapped(buffer: u64, offset: u64, size: u64, reads: bool) -> u64 needs { Library } {
+    let device = Native.device_of(buffer)
+    let .Some(core) = device_at(device) else { return 0 }
+    defer bgpu_core.Device.close(move core)
+    let id = bgpu_core.BufferId.from_raw(named(buffer, .Buffer))
+    let answer = if reads { try core.mapped_to_read(id, offset, length_of(size)) } else { try core.mapped_address(id, offset, length_of(size)) }
+    match answer {
+        .Ok(at) => at
+        .Err(e) => {
+            refuse(device, "Buffer::get_mapped_range", e.text())
+            0
+        }
+    }
+}
+
+priv fn unmap(buffer: u64) needs { Library } {
+    let .Some(core) = device_at(Native.device_of(buffer)) else { return }
+    core.unmap_buffer(bgpu_core.BufferId.from_raw(named(buffer, .Buffer)))
+    bgpu_core.Device.close(move core)
+}
+
+priv fn create_texture(device: u64, ask: CTextureDescriptor) -> u64 needs { Library } {
+    let (known, view_formats): (bool, Vec<bgpu_types.TextureFormat>) = (true, [])
+    for number in list_at<u32>(ask.view_formats, ask.view_format_count) { view_formats.push(format_of(number, mut known)) }
+    let (format, dimension) = (format_of(ask.format, mut known), shape_of(ask.dimension, mut known))
+    if !known { return nothing(.Texture, device, "Device::create_texture", NO_WORD) }
+    let .Some(core) = device_at(device) else { return 0 }
+    defer bgpu_core.Device.close(move core)
+    placed(.Texture, device, core.create_texture(bgpu_types.TextureDescriptor {
+        label: ask.label.read(), usage: ask.usage.to_u32(), dimension, size: ask.size.raw(), format, mip_level_count: ask.mips, sample_count: ask.samples, view_formats
+    }).raw())
+}
+
+priv fn create_view(texture: u64, ask: CTextureViewDescriptor) -> u64 needs { Library } {
+    let (known, device) = (true, Native.device_of(texture))
+    let (format, dimension, aspect) = (format_of(ask.format, mut known), view_of(ask.dimension, mut known), aspect_of(ask.aspect, mut known))
+    if !known { return nothing(.View, device, "Texture::create_view", NO_WORD) }
+    let .Some(core) = device_at(device) else { return 0 }
+    defer bgpu_core.Device.close(move core)
+    placed(.View, device, core.create_view(bgpu_core.TextureId.from_raw(named(texture, .Texture)), bgpu_types.TextureViewDescriptor {
+        usage: if ask.usage == 0 { .None } else { .Some(ask.usage.to_u32()) }
+        format: .Some(format), dimension: .Some(dimension), aspect
+        base_mip_level: ask.base_mip, mip_level_count: .Some(ask.mips), base_array_layer: ask.base_layer, array_layer_count: .Some(ask.layers)
+    }).raw())
+}
+
+priv fn create_sampler(device: u64, ask: CSamplerDescriptor) -> u64 needs { Library } {
+    let known = true
+    let (u, v, w) = (address_of(ask.address_u, mut known), address_of(ask.address_v, mut known), address_of(ask.address_w, mut known))
+    if !known { return nothing(.Sampler, device, "Device::create_sampler", NO_WORD) }
+    let border: Option<bgpu_types.SamplerBorderColor> = .None
+    if linked<CSamplerExtras>(ask.next, SAMPLER_EXTRAS) is .Some(extras) { border = border_of(extras.border) }
+    let .Some(core) = device_at(device) else { return 0 }
+    defer bgpu_core.Device.close(move core)
+    placed(.Sampler, device, core.create_sampler(bgpu_types.SamplerDescriptor {
+        address_mode_u: u, address_mode_v: v, address_mode_w: w, mag_filter: filter_of(ask.mag), min_filter: filter_of(ask.min)
+        mipmap_filter: if ask.mip == 2 { .Linear } else { .Nearest }, lod_min_clamp: ask.lod_min, lod_max_clamp: ask.lod_max
+        compare: compare_of(ask.compare), anisotropy_clamp: ask.anisotropy, border_color: border
+    }).raw())
+}
+
+priv fn buffer_type(ty: bgpu_types.BufferBindingType, buffer: CBufferLayout) -> bgpu_types.BindingType {
+    .Buffer { ty, has_dynamic_offset: buffer.dynamic != 0, min_binding_size: if buffer.min_size == 0 { .None } else { .Some(buffer.min_size) } }
+}
+
+/// The one of its four records that says something.
+priv fn CLayoutEntry.raw(entry: CLayoutEntry, mut known: bool) -> bgpu_types.BindGroupLayoutEntry {
+    let ty: bgpu_types.BindingType = .Sampler(.Filtering)
+    let (buffer, sampler, texture, storage) = (entry.buffer.kind, entry.sampler.kind, entry.texture.sample, entry.storage_texture.access)
+    if buffer != 0 {
+        match buffer {
+            2 => ty = buffer_type(.Uniform, entry.buffer)
+            3 => ty = buffer_type(.Storage { read_only: false }, entry.buffer)
+            4 => ty = buffer_type(.Storage { read_only: true }, entry.buffer)
+            _ => known = false
+        }
+    } else if sampler != 0 {
+        match sampler {
+            2 => ty = .Sampler(.Filtering)
+            3 => ty = .Sampler(.NonFiltering)
+            4 => ty = .Sampler(.Comparison)
+            _ => known = false
+        }
+    } else if texture != 0 {
+        let sample_type: bgpu_types.TextureSampleType = .Depth
+        match texture {
+            2 => sample_type = .Float { filterable: true }
+            3 => sample_type = .Float { filterable: false }
+            4 => ()
+            5 => sample_type = .Sint
+            6 => sample_type = .Uint
+            _ => known = false
+        }
+        ty = .Texture { sample_type, view_dimension: view_of(entry.texture.dimension, mut known), multisampled: entry.texture.multisampled != 0 }
+    } else {
+        let access: bgpu_types.StorageTextureAccess = .WriteOnly
+        match storage {
+            2 => ()
+            3 => access = .ReadOnly
+            4 => access = .ReadWrite
+            _ => known = false
+        }
+        let format = format_of(entry.storage_texture.format, mut known)
+        ty = .StorageTexture { access, format, view_dimension: view_of(entry.storage_texture.dimension, mut known) }
+    }
+    bgpu_types.BindGroupLayoutEntry { binding: entry.binding, visibility: entry.visibility, ty }
+}
+
+priv fn create_group_layout(device: u64, ask: CBindGroupLayoutDescriptor) -> u64 needs { Library } {
+    let (known, entries): (bool, Vec<bgpu_types.BindGroupLayoutEntry>) = (true, [])
+    for entry in list_at<CLayoutEntry>(ask.entries, ask.count) { entries.push(entry.raw(mut known)) }
+    if !known { return nothing(.GroupLayout, device, "Device::create_bind_group_layout", NO_WORD) }
+    let .Some(core) = device_at(device) else { return 0 }
+    defer bgpu_core.Device.close(move core)
+    let label = ask.label.read()
+    placed(.GroupLayout, device, core.create_bind_group_layout(bgpu_core.BindGroupLayoutDescriptor { label, entries }).raw())
+}
+
+priv fn create_layout(device: u64, ask: CPipelineLayoutDescriptor) -> u64 needs { Library } {
+    let groups: Vec<Option<bgpu_core.BindGroupLayoutId>> = []
+    for group in list_at<u64>(ask.groups, ask.count) { groups.push(if group == 0 { .None } else { .Some(bgpu_core.BindGroupLayoutId.from_raw(named(group, .GroupLayout))) }) }
+    let .Some(core) = device_at(device) else { return 0 }
+    defer bgpu_core.Device.close(move core)
+    let label = ask.label.read()
+    placed(.Layout, device, core.create_pipeline_layout(bgpu_core.PipelineLayoutDescriptor { label, bind_group_layouts: groups, immediate_size: ask.immediate_size }).raw())
+}
+
+priv fn create_group(device: u64, ask: CBindGroupDescriptor) -> u64 needs { Library } {
+    let entries: Vec<bgpu_core.BindGroupEntry> = []
+    for entry in list_at<CBindGroupEntry>(ask.entries, ask.count) {
+        let resource: bgpu_core.BindingResource = if entry.buffer != 0 {
+            .Buffer(bgpu_core.BufferBinding { buffer: bgpu_core.BufferId.from_raw(named(entry.buffer, .Buffer)), offset: entry.offset, size: length_of(entry.size) })
+        } else if entry.sampler != 0 {
+            .Sampler(bgpu_core.SamplerId.from_raw(named(entry.sampler, .Sampler)))
+        } else {
+            .TextureView(bgpu_core.TextureViewId.from_raw(named(entry.view, .View)))
+        }
+        entries.push(bgpu_core.BindGroupEntry { binding: entry.binding, resource })
+    }
+    let .Some(core) = device_at(device) else { return 0 }
+    defer bgpu_core.Device.close(move core)
+    let label = ask.label.read()
+    let layout = bgpu_core.BindGroupLayoutId.from_raw(named(ask.layout, .GroupLayout))
+    placed(.Group, device, core.create_bind_group(bgpu_core.BindGroupDescriptor { label, layout, entries }).raw())
+}
+
+/// bgpu's refusal names the shader alone; what is wrong with it is told apart, and C hears both in one.
+priv fn told_shader(device: u64, core: bgpu_core.Device, id: bgpu_core.ShaderModuleId) -> u64 needs { Library } {
+    let (error, _) = core.take_own_error()
+    if error is .Some(e) {
+        let lines: Vec<str> = [e.text()]
+        for message in core.compilation_info(id).messages { lines.push(message.message.clone()) }
+        let why = std.text.join(lines, "\n")
+        let _ = with<Made, ()>(device, DEVICES, |mut m: Made| { m.faults.push((std.perf.thread_id(), why.clone())) })
+    }
+    placed(.Shader, device, id.raw())
+}
+
+/// From WGSL, or from SPIR-V that bgpu reads and writes anew. Our shaders count Y upwards already, as WebGPU does.
+priv fn create_shader(device: u64, ask: CNamed) -> u64 needs { Library } {
+    let (label, source): (str, Option<bgpu_core.ShaderSource>) = (ask.label.read(), .None)
+    if linked<CShaderSourceWgsl>(ask.next, SHADER_SOURCE_WGSL) is .Some(wgsl) {
+        source = .Some(.Wgsl(wgsl.code.read()))
+    } else if linked<CShaderSourceSpirv>(ask.next, SHADER_SOURCE_SPIRV) is .Some(spirv) {
+        source = .Some(.SpirV(list_at<u32>(spirv.words, spirv.word_count.to_u64()), bnaga.spv_in.Options { adjust_coordinate_space: false }))
+    }
+    let .Some(given) = move source else { return nothing(.Shader, device, "Device::create_shader_module", "It has no source") }
+    let .Some(core) = device_at(device) else { return 0 }
+    defer bgpu_core.Device.close(move core)
+    told_shader(device, core, core.create_shader_module(bgpu_core.ShaderModuleDescriptor { label }, move given))
+}
+
+/// The text that begins at word `at`: four letters a word, up to a zero.
+priv fn literal(words: [u32], at: u64) -> str {
+    let (letters, i): (Vec<u8>, u64) = ([], at * 4)
+    while i / 4 < words.len() {
+        let letter = (words[i / 4] >> (i % 4 * 8).to_u32()).to_u8()
+        if letter == 0 { break }
+        letters.push(letter)
+        i += 1
+    }
+    std.text.from_utf8_lossy(letters)
+}
+
+/// The entry points of a SPIR-V module, by name. None if `words` don't hold together as one.
+priv fn entry_points(words: [u32]) -> Vec<bgpu_types.PassthroughShaderEntryPoint> {
+    if words.len() < 5 || words[0] != 0x0723_0203 { return [] }
+    let (at, found): (u64, Vec<bgpu_types.PassthroughShaderEntryPoint>) = (5, [])
+    while at < words.len() {
+        let count = (words[at] >> 16).to_u64()
+        if count == 0 || count > words.len() - at { return [] }
+        // `OpEntryPoint`, whose name stands behind the stage and the function. Only Metal is told how large workgroups are.
+        if words[at] & 0xffff == 15 && count > 3 { found.push(bgpu_types.PassthroughShaderEntryPoint { name: literal(words[at..at + count], 3), workgroup_size: (0, 0, 0) }) }
+        at += count
+    }
+    found
+}
+
+/// Finished SPIR-V, which the driver gets as it is.
+priv fn create_own_shader(device: u64, ask: COwnSpirv) -> u64 needs { Library } {
+    let words = list_at<u32>(ask.words, ask.word_count.to_u64())
+    let entries = entry_points(words)
+    if entries.is_empty() { return nothing(.Shader, device, "Device::create_shader_module_passthrough", "Its SPIR-V does not hold together") }
+    let .Some(core) = device_at(device) else { return 0 }
+    defer bgpu_core.Device.close(move core)
+    told_shader(device, core, core.create_shader_module_passthrough(bgpu_types.CreateShaderModuleDescriptorPassthrough { label: ask.label.read(), entry_points: move entries, spirv: .Some(move words) }))
+}
+
+/// The parts of a pipeline, which bgpu is only lent.
+priv struct Parts {
+    label: str = ""
+    entry: str = ""
+    fragment_entry: str = ""
+    attributes: Vec<Vec<bgpu_types.VertexAttribute>> = []
+    steps: Vec<bgpu_types.VertexStepMode> = []
+    strides: Vec<u64> = []
+    targets: Vec<Option<bgpu_types.ColorTargetState>> = []
+    fragment: Option<bgpu_core.ShaderModuleId> = .None
+    depth: Option<bgpu_types.DepthStencilState> = .None
+    cache: Option<bgpu_core.PipelineCacheId> = .None
+    known: bool = true
+}
+
+priv fn cache_of(next: u64) -> Option<bgpu_core.PipelineCacheId> needs { Library } {
+    let .Some(extras) = linked<CPipelineExtras>(next, PIPELINE_EXTRAS) else { return .None }
+    if extras.cache == 0 { .None } else { .Some(bgpu_core.PipelineCacheId.from_raw(named(extras.cache, .Cache))) }
+}
+
+priv fn CBlendComponent.raw(part: CBlendComponent, mut known: bool) -> bgpu_types.BlendComponent {
+    let operation = blend_of(part.operation, mut known)
+    let (source, target) = (factor_of(part.source, .One, mut known), factor_of(part.destination, .Zero, mut known))
+    bgpu_types.BlendComponent { operation, src_factor: source, dst_factor: target }
+}
+
+priv fn CStencilFace.raw(face: CStencilFace, mut known: bool) -> bgpu_types.StencilFaceState {
+    let (fail_op, depth_fail_op, pass_op) = (stencil_of(face.fail, mut known), stencil_of(face.depth_fail, mut known), stencil_of(face.pass, mut known))
+    bgpu_types.StencilFaceState { compare: compare_of(face.compare) ?? .Always, fail_op, depth_fail_op, pass_op }
+}
+
+priv fn CDepthStencilState.raw(depth: CDepthStencilState, mut known: bool) -> bgpu_types.DepthStencilState {
+    let (format, front, back) = (format_of(depth.format, mut known), depth.front.raw(mut known), depth.back.raw(mut known))
+    bgpu_types.DepthStencilState {
+        format, depth_write_enabled: if depth.write == 2 { .None } else { .Some(depth.write == 1) }, depth_compare: compare_of(depth.compare)
+        stencil: bgpu_types.StencilState { front, back, read_mask: depth.read_mask, write_mask: depth.write_mask }
+        bias: bgpu_types.DepthBiasState { constant: depth.bias, slope_scale: depth.bias_slope, clamp: depth.bias_clamp }
+    }
+}
+
+priv fn Parts.add_stream(mut parts: Parts, stream: CVertexBufferLayout) needs { std.Unsafe } {
+    let attributes: Vec<bgpu_types.VertexAttribute> = []
+    for a in list_at<CVertexAttribute>(stream.attributes, stream.count) {
+        let format = vertex_format_of(a.format, mut parts.known)
+        attributes.push(bgpu_types.VertexAttribute { format, offset: a.offset, shader_location: a.location })
+    }
+    parts.attributes.push(attributes)
+    parts.strides.push(stream.stride)
+    if stream.step == 0 || stream.step > 2 { parts.known = false }
+    parts.steps.push(if stream.step == 2 { .Instance } else { .Vertex })
+}
+
+priv fn Parts.add_target(mut parts: Parts, target: CColorTarget) needs { std.Unsafe } {
+    let blend: Option<bgpu_types.BlendState> = .None
+    for state in list_at<CBlendState>(target.blend, 1) {
+        let (color, alpha) = (state.color.raw(mut parts.known), state.alpha.raw(mut parts.known))
+        blend = .Some(bgpu_types.BlendState { color, alpha })
+    }
+    if target.format == 0 { parts.targets.push(.None) } else {
+        let format = format_of(target.format, mut parts.known)
+        parts.targets.push(.Some(bgpu_types.ColorTargetState { format, blend, write_mask: target.mask.to_u32() }))
+    }
+}
+
+priv fn CRenderPipelineDescriptor.parts(ask: CRenderPipelineDescriptor) -> Parts needs { Library } {
+    let parts = Parts { label: ask.label.read(), entry: ask.vertex.entry.read(), cache: cache_of(ask.next) }
+    for stream in list_at<CVertexBufferLayout>(ask.vertex.buffers, ask.vertex.buffer_count) { parts.add_stream(stream) }
+    for stage in list_at<CFragmentState>(ask.fragment, 1) {
+        parts.fragment = .Some(bgpu_core.ShaderModuleId.from_raw(named(stage.module, .Shader)))
+        parts.fragment_entry = stage.entry.read()
+        for target in list_at<CColorTarget>(stage.targets, stage.target_count) { parts.add_target(target) }
+    }
+    for depth in list_at<CDepthStencilState>(ask.depth, 1) {
+        let state = depth.raw(mut parts.known)
+        parts.depth = .Some(state)
+    }
+    parts
+}
+
+/// Our shaders have no constants, and bgpu asks for a list of them that lives as long as the stage.
+priv fn stage_of(module: bgpu_core.ShaderModuleId, entry: str, constants: [bnaga.PipelineConstant]) -> bgpu_core.ProgrammableStage from { entry, constants } {
+    bgpu_core.ProgrammableStage { module, entry_point: .Some(entry), constants }
+}
+
+priv fn pipeline_of(core: bgpu_core.Device, ask: CRenderPipelineDescriptor, parts: Parts, topology: bgpu_types.PrimitiveTopology, none: [bnaga.PipelineConstant]) -> bgpu_core.RenderPipelineId needs { Library } {
+    let buffers: Vec<Option<bgpu_core.VertexBufferLayout>> = []
+    for i in 0..parts.steps.len() { buffers.push(.Some(bgpu_core.VertexBufferLayout { array_stride: parts.strides[i], step_mode: parts.steps[i], attributes: parts.attributes[i].view_of() })) }
+    let fragment: Option<bgpu_core.FragmentState> = .None
+    if parts.fragment is .Some(module) { fragment = .Some(bgpu_core.FragmentState { stage: stage_of(module, parts.fragment_entry, none), targets: parts.targets }) }
+    let cull: Option<bgpu_types.Face> = match ask.primitive.cull {
+        2 => .Some(.Front)
+        3 => .Some(.Back)
+        _ => .None
+    }
+    core.create_render_pipeline(bgpu_core.RenderPipelineDescriptor {
+        label: parts.label, layout: .Some(bgpu_core.PipelineLayoutId.from_raw(named(ask.layout, .Layout))), cache: parts.cache
+        vertex: .Vertex(bgpu_core.VertexState { stage: stage_of(bgpu_core.ShaderModuleId.from_raw(named(ask.vertex.module, .Shader)), parts.entry, none), buffers })
+        primitive: bgpu_types.PrimitiveState {
+            topology, strip_index_format: index_format_of(ask.primitive.strip_index), front_face: if ask.primitive.front_face == 2 { .Cw } else { .Ccw }
+            cull_mode: cull, unclipped_depth: ask.primitive.unclipped_depth != 0
+        }
+        depth_stencil: parts.depth, fragment
+        multisample: bgpu_types.MultisampleState { count: ask.multisample.count, mask: ask.multisample.mask.to_u64(), alpha_to_coverage_enabled: ask.multisample.alpha_to_coverage != 0 }
+    })
+}
+
+priv fn create_render_pipeline(device: u64, ask: CRenderPipelineDescriptor) -> u64 needs { Library } {
+    let parts = ask.parts()
+    let topology = topology_of(ask.primitive.topology, mut parts.known)
+    if !parts.known { return nothing(.RenderPipeline, device, "Device::create_render_pipeline", NO_WORD) }
+    let .Some(core) = device_at(device) else { return 0 }
+    defer bgpu_core.Device.close(move core)
+    placed(.RenderPipeline, device, pipeline_of(core, ask, parts, topology, []).raw())
+}
+
+priv fn create_compute_pipeline(device: u64, ask: CComputePipelineDescriptor) -> u64 needs { Library } {
+    let .Some(core) = device_at(device) else { return 0 }
+    defer bgpu_core.Device.close(move core)
+    let none: [bnaga.PipelineConstant; 0] = []
+    let (label, entry, cache) = (ask.label.read(), ask.entry.read(), cache_of(ask.next))
+    let stage = stage_of(bgpu_core.ShaderModuleId.from_raw(named(ask.module, .Shader)), entry, none)
+    placed(.ComputePipeline, device, core.create_compute_pipeline(bgpu_core.ComputePipelineDescriptor {
+        label, layout: .Some(bgpu_core.PipelineLayoutId.from_raw(named(ask.layout, .Layout))), stage, cache
+    }).raw())
+}
+
+priv fn create_cache(device: u64, ask: CPipelineCacheDescriptor) -> u64 needs { Library } {
+    let .Some(core) = device_at(device) else { return 0 }
+    defer bgpu_core.Device.close(move core)
+    let held = bytes_at(ask.data, ask.size)
+    placed(.Cache, device, made_cache(core, held).raw())
+}
+priv fn made_cache(core: bgpu_core.Device, held: [u8]) -> bgpu_core.PipelineCacheId needs { Library } {
+    if held.is_empty() { return core.create_pipeline_cache(bgpu_core.PipelineCacheDescriptor { label: "", data: .None, fallback: true }) }
+    core.create_pipeline_cache(bgpu_core.PipelineCacheDescriptor { label: "", data: .Some(held), fallback: true })
+}
+
+/// The size of what it holds, which is copied to `to` if it fits.
+priv fn cache_data(cache: u64, room: u64, to: u64) -> u64 needs { Library } {
+    let .Some(core) = device_at(Native.device_of(cache)) else { return 0 }
+    defer bgpu_core.Device.close(move core)
+    let held = core.pipeline_cache_data(bgpu_core.PipelineCacheId.from_raw(named(cache, .Cache))) ?? []
+    if held.len() <= room && to != 0 { Native.copy(to, held, std.ffi.CSize.from_u64(held.len())) }
+    held.len()
+}
+
+priv fn create_queries(device: u64, ask: CQuerySetDescriptor) -> u64 needs { Library } {
+    if ask.kind != 1 && ask.kind != 2 { return nothing(.Queries, device, "Device::create_query_set", NO_WORD) }
+    let ty: bgpu_types.QueryType = if ask.kind == 1 { .Occlusion } else { .Timestamp }
+    let .Some(core) = device_at(device) else { return 0 }
+    defer bgpu_core.Device.close(move core)
+    placed(.Queries, device, core.create_query_set(bgpu_types.QuerySetDescriptor { ty, count: ask.count }).raw())
+}
+
+@export("wgpuDeviceCreateBuffer") pub fn c_create_buffer(device: u64, ask: CBufferDescriptor) -> u64 { provide { Native, std.Unsafe } { provide { Driver } { during<u64>(c"wgpuDeviceCreateBuffer", || create_buffer(device, ask)) } } }
+@export("wgpuBufferRelease") pub fn c_release_buffer(buffer: u64) { provide { Native, std.Unsafe } { provide { Driver } { during<()>(c"wgpuBufferRelease", || release(buffer, .Buffer)) } } }
+@export("wgpuBufferMapAsync") pub fn c_map(buffer: u64, mode: u64, offset: std.ffi.CSize, size: std.ffi.CSize, move _done: CCallbackInfo) -> u64 { provide { Native, std.Unsafe } { provide { Driver } { during<()>(c"wgpuBufferMapAsync", || map_buffer(buffer, mode, offset.to_u64(), size.to_u64())) } }; 0 }
+@export("wgpuBufferGetMapState") pub fn c_map_state(buffer: u64) -> u32 { provide { Native, std.Unsafe } { provide { Driver } { during<u32>(c"wgpuBufferGetMapState", || map_state(buffer)) } } }
+@export("wgpuBufferGetConstMappedRange") pub fn c_mapped_to_read(buffer: u64, offset: std.ffi.CSize, size: std.ffi.CSize) -> u64 { provide { Native, std.Unsafe } { provide { Driver } { during<u64>(c"wgpuBufferGetConstMappedRange", || mapped(buffer, offset.to_u64(), size.to_u64(), true)) } } }
+@export("wgpuBufferGetMappedRange") pub fn c_mapped_to_write(buffer: u64, offset: std.ffi.CSize, size: std.ffi.CSize) -> u64 { provide { Native, std.Unsafe } { provide { Driver } { during<u64>(c"wgpuBufferGetMappedRange", || mapped(buffer, offset.to_u64(), size.to_u64(), false)) } } }
+@export("wgpuBufferUnmap") pub fn c_unmap(buffer: u64) { provide { Native, std.Unsafe } { provide { Driver } { during<()>(c"wgpuBufferUnmap", || unmap(buffer)) } } }
+@export("wgpuDeviceCreateTexture") pub fn c_create_texture(device: u64, ask: CTextureDescriptor) -> u64 { provide { Native, std.Unsafe } { provide { Driver } { during<u64>(c"wgpuDeviceCreateTexture", || create_texture(device, ask)) } } }
+@export("wgpuTextureRelease") pub fn c_release_texture(texture: u64) { provide { Native, std.Unsafe } { provide { Driver } { during<()>(c"wgpuTextureRelease", || release(texture, .Texture)) } } }
+@export("wgpuTextureCreateView") pub fn c_create_view(texture: u64, ask: CTextureViewDescriptor) -> u64 { provide { Native, std.Unsafe } { provide { Driver } { during<u64>(c"wgpuTextureCreateView", || create_view(texture, ask)) } } }
+@export("wgpuTextureViewRelease") pub fn c_release_view(view_: u64) { provide { Native, std.Unsafe } { provide { Driver } { during<()>(c"wgpuTextureViewRelease", || release(view_, .View)) } } }
+@export("wgpuDeviceCreateSampler") pub fn c_create_sampler(device: u64, ask: CSamplerDescriptor) -> u64 { provide { Native, std.Unsafe } { provide { Driver } { during<u64>(c"wgpuDeviceCreateSampler", || create_sampler(device, ask)) } } }
+@export("wgpuSamplerRelease") pub fn c_release_sampler(sampler: u64) { provide { Native, std.Unsafe } { provide { Driver } { during<()>(c"wgpuSamplerRelease", || release(sampler, .Sampler)) } } }
+@export("wgpuDeviceCreateBindGroupLayout") pub fn c_create_group_layout(device: u64, ask: CBindGroupLayoutDescriptor) -> u64 { provide { Native, std.Unsafe } { provide { Driver } { during<u64>(c"wgpuDeviceCreateBindGroupLayout", || create_group_layout(device, ask)) } } }
+@export("wgpuBindGroupLayoutRelease") pub fn c_release_group_layout(layout: u64) { provide { Native, std.Unsafe } { provide { Driver } { during<()>(c"wgpuBindGroupLayoutRelease", || release(layout, .GroupLayout)) } } }
+@export("wgpuDeviceCreatePipelineLayout") pub fn c_create_layout(device: u64, ask: CPipelineLayoutDescriptor) -> u64 { provide { Native, std.Unsafe } { provide { Driver } { during<u64>(c"wgpuDeviceCreatePipelineLayout", || create_layout(device, ask)) } } }
+@export("wgpuPipelineLayoutRelease") pub fn c_release_layout(layout: u64) { provide { Native, std.Unsafe } { provide { Driver } { during<()>(c"wgpuPipelineLayoutRelease", || release(layout, .Layout)) } } }
+@export("wgpuDeviceCreateBindGroup") pub fn c_create_group(device: u64, ask: CBindGroupDescriptor) -> u64 { provide { Native, std.Unsafe } { provide { Driver } { during<u64>(c"wgpuDeviceCreateBindGroup", || create_group(device, ask)) } } }
+@export("wgpuBindGroupRelease") pub fn c_release_group(group: u64) { provide { Native, std.Unsafe } { provide { Driver } { during<()>(c"wgpuBindGroupRelease", || release(group, .Group)) } } }
+@export("wgpuDeviceCreateShaderModule") pub fn c_create_shader(device: u64, ask: CNamed) -> u64 { provide { Native, std.Unsafe } { provide { Driver } { during<u64>(c"wgpuDeviceCreateShaderModule", || create_shader(device, ask)) } } }
+@export("wgpuDeviceCreateShaderModuleSpirV") pub fn c_create_own_shader(device: u64, ask: COwnSpirv) -> u64 { provide { Native, std.Unsafe } { provide { Driver } { during<u64>(c"wgpuDeviceCreateShaderModuleSpirV", || create_own_shader(device, ask)) } } }
+@export("wgpuShaderModuleRelease") pub fn c_release_shader(module: u64) { provide { Native, std.Unsafe } { provide { Driver } { during<()>(c"wgpuShaderModuleRelease", || release(module, .Shader)) } } }
+@export("wgpuDeviceCreateRenderPipeline") pub fn c_create_render_pipeline(device: u64, ask: CRenderPipelineDescriptor) -> u64 { provide { Native, std.Unsafe } { provide { Driver } { during<u64>(c"wgpuDeviceCreateRenderPipeline", || create_render_pipeline(device, ask)) } } }
+@export("wgpuRenderPipelineRelease") pub fn c_release_render_pipeline(pipeline: u64) { provide { Native, std.Unsafe } { provide { Driver } { during<()>(c"wgpuRenderPipelineRelease", || release(pipeline, .RenderPipeline)) } } }
+@export("wgpuDeviceCreateComputePipeline") pub fn c_create_compute_pipeline(device: u64, ask: CComputePipelineDescriptor) -> u64 { provide { Native, std.Unsafe } { provide { Driver } { during<u64>(c"wgpuDeviceCreateComputePipeline", || create_compute_pipeline(device, ask)) } } }
+@export("wgpuComputePipelineRelease") pub fn c_release_compute_pipeline(pipeline: u64) { provide { Native, std.Unsafe } { provide { Driver } { during<()>(c"wgpuComputePipelineRelease", || release(pipeline, .ComputePipeline)) } } }
+@export("wgpuDeviceCreatePipelineCache") pub fn c_create_cache(device: u64, ask: CPipelineCacheDescriptor) -> u64 { provide { Native, std.Unsafe } { provide { Driver } { during<u64>(c"wgpuDeviceCreatePipelineCache", || create_cache(device, ask)) } } }
+@export("wgpuPipelineCacheAddRef") pub fn c_keep_cache(cache: u64) { provide { Native } { Native.keep(cache, Kind.Cache.number()) } }
+@export("wgpuPipelineCacheRelease") pub fn c_release_cache(cache: u64) { provide { Native, std.Unsafe } { provide { Driver } { during<()>(c"wgpuPipelineCacheRelease", || release(cache, .Cache)) } } }
+@export("wgpuPipelineCacheGetData") pub fn c_cache_data(cache: u64, room: std.ffi.CSize, to: u64) -> std.ffi.CSize { std.ffi.CSize.from_u64(provide { Native, std.Unsafe } { provide { Driver } { during<u64>(c"wgpuPipelineCacheGetData", || cache_data(cache, room.to_u64(), to)) } }) }
+@export("wgpuDeviceCreateQuerySet") pub fn c_create_queries(device: u64, ask: CQuerySetDescriptor) -> u64 { provide { Native, std.Unsafe } { provide { Driver } { during<u64>(c"wgpuDeviceCreateQuerySet", || create_queries(device, ask)) } } }
+@export("wgpuQuerySetRelease") pub fn c_release_queries(set: u64) { provide { Native, std.Unsafe } { provide { Driver } { during<()>(c"wgpuQuerySetRelease", || release(set, .Queries)) } } }

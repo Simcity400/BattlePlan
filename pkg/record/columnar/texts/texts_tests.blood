@@ -1,0 +1,13 @@
+namespace record.columnar.texts
+
+test "texts keep their numbers, and equal ones are found by the first" {
+    let texts = Texts.new()
+    for i in 0..500u64 { assert texts.push("text number ${i / 2}")? == i.to_u32() }
+    for i in 0..250u64 { assert texts.find("text number $i") == .Some((i * 2).to_u32()) }
+    assert texts.find("text number 250") is .None && texts.find("") is .None
+    assert texts.intern("")? == 500 && texts.intern("")? == 500 && texts.intern("text number 7")? == 14
+    texts.drop_index()
+    assert texts.push("text number 9")? == 501 && texts.find("text number 9") == .Some(18)
+    for i in 0..900u64 { assert texts.intern("later $i")? == (502 + i).to_u32() }
+    assert texts.get(3) is .Some(text) && text == b"text number 1" && texts.get(1_402) is .None && texts.len() == 1_402
+}

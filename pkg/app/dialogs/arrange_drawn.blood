@@ -1,0 +1,171 @@
+/// How a page looks that is being laid out: the dots of its grid, a frame around each widget with a mark at the corner that makes it larger, and for one that is held its shadow and the
+/// outline of where it would lie. In pixels of the window.
+namespace app.dialogs
+
+/// What everything is drawn with. `view`: the page, a little higher than it is seen.
+@derive(Copy)
+priv struct Pen { look: app.bars.Look, radius: f32, view: draw.marks.Rect }
+priv fn scaled(r: draw.marks.Rect, s: f32) -> draw.marks.Rect { draw.marks.Rect { x0: r.x0 * s, y0: r.y0 * s, x1: r.x1 * s, y1: r.y1 * s } }
+/// What of `view` lies outside of a box: above, below, left and right of it.
+priv fn around(rect: draw.marks.Rect, view: draw.marks.Rect) -> [draw.marks.Rect; 4] {
+    let (left, right) = (rect.x0.clamp(view.x0, view.x1), rect.x1.clamp(view.x0, view.x1))
+    [
+        draw.marks.Rect.of(view.x0, view.y0, view.x1, rect.y0.max(view.y0)),
+        draw.marks.Rect.of(view.x0, rect.y1.min(view.y1), view.x1, view.y1),
+        draw.marks.Rect.of(view.x0, rect.y0, left, rect.y1),
+        draw.marks.Rect.of(right, rect.y0, view.x1, rect.y1),
+    ]
+}
+/// A line around a box, inside of its edge or outside.
+priv fn Pen.line(pen: Pen, mut out: draw.marks.Out, key: draw.marks.Key, rect: draw.marks.Rect, width: f32, colour: draw.marks.Rgba, is_outside: bool) {
+    let w = width * pen.look.scale
+    let more: f32 = if is_outside { w } else { 0.0 }
+    out.rect(key, rect.inset(-more), draw.marks.RectStyle.filled(draw.marks.Rgba.TRANSPARENT).with_radius(pen.radius + more).with_stroke(w, colour))
+}
+/// The mark at the lower right corner: a line up, one to the left, and round where they meet. It is the corner of a larger box, of which only this is seen.
+priv fn Pen.corner(pen: Pen, mut out: draw.marks.Out, key: draw.marks.Key, rect: draw.marks.Rect, is_active: bool, seen: draw.marks.Rect) {
+    let c = pen.look.c()
+    let s = pen.look.scale
+    let (size, half) = (c.resize_mark_size * s, c.resize_mark_stroke * s * 0.5)
+    let edge = draw.marks.Point { x: rect.x1 - c.resize_mark_inset * s, y: rect.y1 - c.resize_mark_inset * s }
+    let bend = c.resize_mark_radius.min(c.resize_mark_size) * s
+    let colour = pen.look.cx.ink(c.guide_line).faded(if is_active { c.resize_mark_opacity } else { c.edit_line_opacity })
+    let mark = draw.marks.Rect.of(edge.x - size, edge.y - size, edge.x + half, edge.y + half)
+    let clip = out.clip(mark.clipped(.Some(seen)))
+    out.set_clip(clip)
+    let whole = draw.marks.Rect.of(edge.x - size * 3.0, edge.y - size * 3.0, edge.x + half, edge.y + half)
+    out.rect(key, whole, draw.marks.RectStyle.filled(draw.marks.Rgba.TRANSPARENT).with_radius(bend + half).with_stroke(half + half, colour))
+}
+/// Dashes around a box with round corners, which go on around each of them. They begin at the lower end of the right side and go down, as in the Rust app.
+priv fn Pen.dashes(pen: Pen, mut out: draw.marks.Out, key: draw.marks.Key, rect: draw.marks.Rect, width: f32, colour: draw.marks.Rgba) needs { sys.maths.C } {
+    let c = pen.look.c()
+    let s = pen.look.scale
+    let (dash, gap) = (c.dash_length * s, c.dash_gap * s)
+    let step = dash + gap
+    if !(step > 0.0) { return }
+    let r = pen.radius.min(rect.width() * 0.5).min(rect.height() * 0.5).max(0.0)
+    let turn = std.f32.PI * 0.5
+    let centres = [
+        draw.marks.Point { x: rect.x1 - r, y: rect.y1 - r }, draw.marks.Point { x: rect.x0 + r, y: rect.y1 - r },
+        draw.marks.Point { x: rect.x0 + r, y: rect.y0 + r }, draw.marks.Point { x: rect.x1 - r, y: rect.y0 + r },
+    ]
+    let sides = [
+        (draw.marks.Point { x: rect.x1 - r, y: rect.y1 }, draw.marks.Point { x: rect.x0 + r, y: rect.y1 }), (draw.marks.Point { x: rect.x0, y: rect.y1 - r }, draw.marks.Point { x: rect.x0, y: rect.y0 + r }),
+        (draw.marks.Point { x: rect.x0 + r, y: rect.y0 }, draw.marks.Point { x: rect.x1 - r, y: rect.y0 }), (draw.marks.Point { x: rect.x1, y: rect.y0 + r }, draw.marks.Point { x: rect.x1, y: rect.y1 - r }),
+    ]
+    let gone: f32 = 0.0
+    for n in 0..4u64 {
+        if r > 0.0 {
+            // The pieces of this quarter that belong to a dash.
+            let length = r * turn
+            let at = (gone / step).floor() * step
+            let piece: u64 = 0
+            while at < gone + length {
+                let (from, to) = (at.max(gone), (at + dash).min(gone + length))
+                if to > from { out.sector(key.child(("bend", n, piece)), centres[n], ((r - width * 0.5).max(0.0), r + width * 0.5), (turn * n.to_f32() + (from - gone) / r, turn * n.to_f32() + (to - gone) / r), 0.0, colour) }
+                at += step
+                piece += 1
+            }
+            gone += length
+        }
+        let (from, to) = sides[n]
+        let length = (to.x - from.x).abs() + (to.y - from.y).abs()
+        if length > 0.0 { out.dashed(key.child(("side", n)), from, to, width, colour, (dash, gap), gone - (gone / step).floor() * step) }
+        gone += length
+    }
+}
+
+fn EditLayout.draw(e: EditLayout, mut out: draw.marks.Out, look: app.bars.Look, router: ui.route.Router) needs { sys.maths.C, sys.maths.C64 } {
+    let grid = e.grid ?? return
+    let c = look.c()
+    let s = look.scale
+    let accent = look.cx.ink(c.guide_line)
+    let more = grid.room.metrics.gap
+    let pen = Pen { look, radius: look.cx.radius(.Panel), view: scaled(draw.marks.Rect { y0: e.area.y0 - more, y1: e.area.y1 + more, ..e.area }, s) }
+    let live = e.live_box()
+    e.draw_dots(mut out, pen, grid, live)
+    // What lies over the others: the one that is held, or the one that has the keyboard.
+    let (front, cover): (Option<settings.pages.PlacementId>, draw.marks.Rect) = (.None, draw.marks.Rect {})
+    if live is .Some(box) && e.held is .Some(hold) {
+        front = .Some(hold.id)
+        cover = scaled(box, s)
+    } else {
+        for card in e.cards { if front.is_none() && router.has_keys(part_key(card.id, .Card)) {
+            front = .Some(card.id)
+            cover = scaled(card.rect, s)
+        } }
+    }
+    for card in e.cards {
+        if e.held is .Some(hold) && hold.id == card.id { continue }
+        let rect = scaled(card.rect, s)
+        if front.is_some() && front != .Some(card.id) && meets(cover, rect) {
+            let pieces = around(cover, pen.view)
+            for n in 0..pieces.len() { if meets(pieces[n], rect) && !pieces[n].is_empty() { e.draw_card(mut out, pen, card, rect, pieces[n], n, router) } }
+        } else { e.draw_card(mut out, pen, card, rect, pen.view, 9, router) }
+    }
+    let .Some(box) = live else { return }
+    let own = scaled(box, s)
+    let target = scaled(e.shown_glide, s)
+    let key = EditLayout.layer_key().child("held")
+    let whole = out.clip(pen.view)
+    out.set_clip(whole)
+    let layers = look.cx.tokens.elevation.get(.Lifted)
+    for n in 0..layers.len() {
+        let one = layers[n]
+        out.shadow(key.child(("shadow", n)), own, pen.radius, draw.marks.Shadow { dx: one.x, dy: one.y, blur: one.blur, spread: one.spread, color: draw.marks.Rgba.from_colour(one.colour) })
+    }
+    let pieces = around(own, pen.view)
+    for n in 0..pieces.len() {
+        if pieces[n].is_empty() { continue }
+        let clip = out.clip(pieces[n].clipped(.Some(pen.view)))
+        out.set_clip(clip)
+        out.rect(key.child(("target", n)), target, draw.marks.RectStyle.filled(look.cx.ink(c.placeholder_band)).with_radius(pen.radius))
+        pen.dashes(mut out, key.child(("dashes", n)), target, c.guide_stroke * s, accent)
+    }
+    out.set_clip(whole)
+    pen.line(mut out, key, own, c.guide_stroke, accent, true)
+    pen.corner(mut out, key.child("corner"), own, true, pen.view)
+}
+priv fn EditLayout.draw_card(e: EditLayout, mut out: draw.marks.Out, pen: Pen, card: EditCard, rect: draw.marks.Rect, seen: draw.marks.Rect, piece: u64, router: ui.route.Router) {
+    let c = pen.look.c()
+    let accent = pen.look.cx.ink(c.guide_line)
+    let key = part_key(card.id, .Card).child(piece)
+    let is_free = e.held.is_none()
+    let (is_hot, has_keys) = (is_free && router.under.contains(part_key(card.id, .Card)), router.has_keys(part_key(card.id, .Card)))
+    let clip = out.clip(seen)
+    out.set_clip(clip)
+    if e.pointed is .Some(own) && own.id == card.id { pen.line(mut out, key.child("pointed"), rect, c.catalogue_reveal_stroke, accent, true) }
+    if has_keys { draw.controls.ring(mut out, pen.look.paint(1.0), key, rect, pen.radius, false) } else { pen.line(mut out, key, rect, c.control_stroke, if is_hot { accent } else { accent.faded(c.edit_line_opacity) }, false) }
+    if is_free { pen.corner(mut out, key.child("corner"), rect, is_hot || has_keys, seen) }
+}
+/// A dot where the edges of widgets may come to rest, on every row that is seen, except below a widget.
+priv fn EditLayout.draw_dots(e: EditLayout, mut out: draw.marks.Out, pen: Pen, grid: PageGrid, live: Option<draw.marks.Rect>) {
+    let c = pen.look.c()
+    let s = pen.look.scale
+    let gap = grid.room.metrics.gap
+    let pitch = grid.room.metrics.row + gap
+    if !pitch.is_finite() || pitch <= 0.0 { return }
+    let clip = out.clip(scaled(e.area, s))
+    out.set_clip(clip)
+    let ink = pen.look.cx.ink(c.dot_band).faded(c.dot_opacity)
+    let origin = draw.marks.Point { x: grid.origin.x - gap * 0.5, y: grid.origin.y - gap * 0.5 }
+    let (first, last) = (((e.area.y0 - origin.y) / pitch).ceil().to_i32(), ((e.area.y1 - origin.y) / pitch).floor().to_i32())
+    let r = c.dot_size * s
+    let style = draw.marks.RectStyle.filled(ink).with_radius(r)
+    let key = EditLayout.layer_key().child("dots")
+    for n in 0..e.stops.len() {
+        let x = origin.x + e.stops[n].of(grid.room.width + gap)
+        for row in first..last + 1 {
+            let at = draw.marks.Point { x, y: origin.y + pitch * row.to_f32() }
+            if e.covers(at, live) { continue }
+            out.rect(key.child((n, row)), draw.marks.Rect.of(at.x * s - r, at.y * s - r, at.x * s + r, at.y * s + r), style)
+        }
+    }
+}
+priv fn EditLayout.covers(e: EditLayout, at: draw.marks.Point, live: Option<draw.marks.Rect>) -> bool {
+    for card in e.cards {
+        let rect = if live is .Some(box) && e.held is .Some(hold) && hold.id == card.id { box } else { card.rect }
+        if is_in(rect, at) { return true }
+    }
+    false
+}

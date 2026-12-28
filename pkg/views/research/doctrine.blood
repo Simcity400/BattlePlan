@@ -1,0 +1,116 @@
+/// How far a country has mastered its doctrines, as meters: a heading for each folder, and below it a track for each subdoctrine.
+namespace views.research
+
+fn doctrine_sheet() -> views.shared.Sheet {
+    views.shared.Sheet {
+        kind: "doctrine-mastery", view: "default", title: "Doctrine Mastery", label: "Meters", family: .Meter, offers: [views.shared.country_option(), doctrine_folders_option()]
+        prompt: .Some(views.shared.Prompt { option: views.shared.COUNTRY.clone(), words: "Choose a country to see its doctrines." })
+    }
+}
+
+/// A folder with the places of its rows among those that are shown. `rewards`: track, number of the reward, and place.
+struct DoctrineFolder { ordinal: u32, first: u64, tracks: Vec<(u32, u64)>, rewards: Vec<(u32, u32, u64)> }
+/// Puts the rows of a country together by folder, in the order of the folders and of their tracks. A reward of a folder that has no other row
+/// is left out.
+fn folders_of(keys: [facts.kit.RowKey]) -> Vec<DoctrineFolder> {
+    let folders: Vec<DoctrineFolder> = []
+    for place in 0..keys.len() {
+        let ordinal = keys[place].high.to_u32()
+        let own = facts.research.doctrine_row(keys[place])
+        let at = folders.find_index({ folder => folder.ordinal == ordinal }) ?? folders.len()
+        if own is .Reward { track, reward } {
+            if at < folders.len() { folders[at].rewards.push((track, reward, place)) }
+            continue
+        }
+        if at == folders.len() { folders.push(DoctrineFolder { ordinal, first: place, tracks: [], rewards: [] }) }
+        if own is .Track(track) { folders[at].tracks.push((track, place)) }
+    }
+    for folder in mut folders {
+        folder.tracks.sort()
+        folder.rewards.sort()
+    }
+    folders.sort_by_key { folder => folder.ordinal }
+    folders
+}
+
+/// The heading of a folder: its name, and the grand doctrine that was chosen for it.
+fn folder_title(folder: value.Value<value.Text>, grand: Option<value.Value<value.Text>>) -> value.Value<value.Text> {
+    let .Some(own) = grand else { return folder.clone() }
+    let .Some(chosen) = own.measured() else { return folder.clone() }
+    let why: Option<value.Reason> = if folder.reason() is .Some(first) { .Some(first.to_owned()) } else if own.reason() is .Some(second) { .Some(second.to_owned()) } else { .None }
+    let words: str = if folder.measured() is .Some(name) { "${name.text()} \u{b7} ${chosen.text()}" } else { chosen.text().to_owned() }
+    if why is .Some(reason) { facts.shared.partial_text(words, reason.text().to_owned()) } else { plain_words(words) }
+}
+/// "+1.25/Day", or nothing where it is not known.
+fn daily_note(gain: value.Value<value.number.Fixed>) -> Option<value.Value<value.Text>> {
+    let shown = (try value.format.format_shown(gain.figure()?, .Number(value.format.NumberFormat { decimals: 2, signed: true }))).ok()?
+    .Some(plain_words("$shown/Day"))
+}
+/// What a track without a subdoctrine has saved.
+fn banked_note(banked: value.Value<value.number.Fixed>) -> value.Value<value.Text> {
+    if banked.reason() is .Some(why) { return value.not_recorded(why) }
+    if banked.figure() is .Some(own) { if (try value.format.format_shown(own, .Amount)) is .Ok(text) { return plain_words("$text Banked") } }
+    no_words("This figure could not be formatted")
+}
+
+/// In a frame: nothing while the doctrines stand; then a meter for each track of the country.
+fn doctrine_mastery(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.meter.Meters needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let slots = country_here(options, on, work)?
+    work.has_countries(on)
+    let picks = chosen_folders(on, options, doctrine_folders_option(), FOLDERS_ASK, mut work)?
+    let rows = rows_with(work.answer(0)?, slots, 32)
+    let names = views.shared.Work.names(on, mut work, 0, rows)?
+    let keys = views.shared.Work.keys(on, mut work, 0, rows)?
+    let answer = work.answer(0)?
+    let own_keys: Vec<facts.kit.RowKey> = [answer.keys[row.to_u64()] for row in rows]
+    let every = folders_of(own_keys)
+    let spec = widget.meter.Spec { label: "Mastery", format: .Amount, note_label: "Status", figure: .OfMax, media: .Picture }
+    let gone: Option<str> = if picks is .Some(own) { own.gone.clone() } else { .None }
+    let meters: Vec<widget.meter.Row> = []
+    for folder in every {
+        if !is_in_folders(picks, names.texts[facts.research.DOCTRINE_FOLDER_KEY][folder.first]) { continue }
+        meters.push(folder_heading(folder, names, if meters.is_empty() { gone.clone() } else { .None }))
+        for (track, place) in folder.tracks { meters.push(track_meter(answer, rows, keys[place], names, folder, track, place)) }
+    }
+    if every.is_empty() { meters.push(heading("doctrines", plain_words("No Doctrine Chosen"), .None, .None)) } else if meters.is_empty() { meters.push(heading("doctrines", plain_words("Doctrine Mastery"), gone, .Some("No doctrine folders selected."))) }
+    widget.meter.Meters.of(on.hour(), move spec, meters) catch { refused => fail views.shared.not_built(refused.why) }
+}
+priv fn heading(key: str, title: value.Value<value.Text>, count: Option<str>, caption: Option<str>) -> widget.meter.Row {
+    widget.meter.Row { key: value.RowKey.of(key), who: widget.meter.Who { name: title.clone() }, of: .Heading { count: if count is .Some(words) { .Some(plain_words(words)) } else { .None }, caption: if caption is .Some(words) { .Some(plain_words(words)) } else { .None } } }
+}
+/// `gone`: what is said of chosen folders that are not there, above the first one that is.
+priv fn folder_heading(folder: DoctrineFolder, names: facts.kit.Names, gone: Option<str>) -> widget.meter.Row {
+    let grand: Option<value.Value<value.Text>> = names.texts[facts.research.DOCTRINE_GRAND_NAME][folder.first].clone()
+    let title = folder_title(views.shared.text_at(names, facts.research.DOCTRINE_FOLDER_NAME, folder.first, "Doctrine folder name was not recorded"), grand)
+    let key = "folder:${folder.ordinal}"
+    if names.texts[facts.research.DOCTRINE_FOLDER_KEY][folder.first] is .Some(word) { if word.measured() is .Some(text) { key = "$key:${text.text()}" } }
+    let active: u64 = 0
+    for track in folder.tracks { if names.texts[facts.research.DOCTRINE_SUB_NAME][track.1] is .Some(_) { active += 1 } }
+    let count: Option<str> = if folder.tracks.is_empty() { .None } else { .Some("$active/${folder.tracks.len()}") }
+    heading(key, title, count, if gone is .Some(_) { gone } else if folder.tracks.is_empty() && grand is .None { .Some("Not Chosen") } else { .None })
+}
+priv fn track_meter(answer: facts.kit.Answer, rows: [u32], key: str, names: facts.kit.Names, folder: DoctrineFolder, track: u32, place: u64) -> widget.meter.Row {
+    let row = rows[place].to_u64()
+    let .Some(sub) = names.texts[facts.research.DOCTRINE_SUB_NAME][place] else {
+        // Nothing was chosen for it: it can only have saved something.
+        let none: value.Value<value.number.Fixed> = value.not_applicable(label_of("No subdoctrine chosen"))
+        let name = if names.texts[facts.research.DOCTRINE_TRACK_NAME][place] is .Some(own) { own.clone() } else { facts.shared.partial_text("Track ${track.to_u64() + 1}", "Doctrine track name was not recorded") }
+        let banked = answer.figure(facts.research.DOCTRINE_BANKED, row)
+        let empty = widget.meter.Row { key: value.RowKey.of(key), who: widget.meter.Who { name }, of: .Meter { figure: none.clone(), max: none.clone(), ticks: [] } }
+        if banked.is_zero() { empty.note = .Some(plain_words("Not Chosen")) } else {
+            empty.sub = .Some(plain_words("Not Chosen"))
+            empty.note = .Some(banked_note(banked))
+        }
+        return empty
+    }
+    let ticks: Vec<widget.meter.Threshold> = []
+    for (own, _, at) in folder.rewards { if own == track { ticks.push(widget.meter.Threshold { at: answer.figure(facts.research.DOCTRINE_MASTERY, rows[at].to_u64()), label: names.texts[facts.research.DOCTRINE_SUB_NAME][at].clone() }) } }
+    let gain = answer.figure(facts.research.DOCTRINE_DAILY, row)
+    let is_complete = if count_in(answer, facts.research.DOCTRINE_STEPS, row) is .Some(steps) { steps > 0 && (count_in(answer, facts.research.DOCTRINE_UNLOCKED, row) ?? 0) >= steps } else { false }
+    let is_gaining = if gain.figure() is .Some(own) { !own.is_zero() } else { false }
+    widget.meter.Row {
+        key: value.RowKey.of(key), who: widget.meter.Who { name: sub.clone(), art: names.arts[0][place].clone() }
+        of: .Meter { figure: answer.figure(facts.research.DOCTRINE_MASTERY, row), max: answer.figure(facts.research.DOCTRINE_FULL, row), ticks }
+        note: if is_complete && !is_gaining { .Some(plain_words("Complete")) } else { daily_note(gain) }
+    }
+}

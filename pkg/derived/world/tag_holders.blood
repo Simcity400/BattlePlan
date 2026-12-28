@@ -1,0 +1,180 @@
+/// Which country held which tag. A tag gets a number when it is first seen, and a row stands as long as the same country
+/// holds it.
+namespace derived.world
+
+/// `tag` is the number of the text, `found` the slot and the number of the country that the tag leads to.
+@derive(Copy, Eq)
+priv struct TagHolder { tag: u32, found: Option<(u32, u32)> }
+
+@derive(Copy)
+priv struct OpenTag { epoch: u32, holder: TagHolder, first: i32 }
+
+/// The time in which nobody can tell, and which of the reasons is why.
+@derive(Copy)
+priv struct UnknownTags { epoch: u32, reason: u32, first: i32 }
+
+pub struct TagHolders {
+    /// The number of each tag.
+    numbers: Map<Vec<u8>, u32>
+    /// By the number of the tag above the slot.
+    open: Map<u64, OpenTag>
+    unknown: Option<UnknownTags>
+    epochs: u32
+    is_whole: bool
+}
+
+pub fn TagHolders.new() -> TagHolders { TagHolders { numbers: Map.new(), open: Map.new(), unknown: .None, epochs: 0, is_whole: false } }
+
+priv const HOLDER_COLUMNS: u64 = derived.kit.columns(.Countries, "canonical_slot tag")
+priv const HOLDER_SLOT: u64 = derived.kit.column(.Countries, "canonical_slot")
+priv const HOLDER_TAG: u64 = derived.kit.column(.Countries, "tag")
+const NOBODY: u32 = record.tables.derived.TagHolderRow.NONE
+
+priv fn holder_key(number: u32, epoch: u32, found: Option<(u32, u32)>) -> uint.U128 {
+    let (slot, id) = found ?? (NOBODY, NOBODY)
+    uint.U128.from_halves(number.to_u64() << 32 | epoch.to_u64(), slot.to_u64() << 32 | id.to_u64())
+}
+
+/// The number of the next row of a table that numbers its rows through a run.
+fn next_epoch(mut epochs: u32, what: str) -> u32 fails { record.Invalid } {
+    let epoch = epochs
+    if epoch == std.u32.MAX { fail record.Invalid { why: "$what rows pass 2^32 in one run" } }
+    epochs = epoch + 1
+    epoch
+}
+
+priv struct CountryTag { id: u32, slot: u32, tag: u32 }
+
+/// The holders of the hour by the number of their tag above their slot, and the tags that have a number since now.
+priv fn TagHolders.read(mut writer: TagHolders, hour: derived.kit.Hour, mut named: Vec<(u32, u32)>) -> std.BTreeMap<u64, TagHolder> fails { record.Invalid } {
+    let countries = hour.table(.Countries)
+    let links = hour.table(.CountryLinks)
+    let by_id: Vec<CountryTag> = Vec.with_capacity(countries.rows())
+    for slot in derived.kit.slots_of(countries) {
+        if derived.kit.number(countries, slot, HOLDER_SLOT) is .Some(canonical) && countries.value(slot, HOLDER_TAG) is .Text(tag) { by_id.push(CountryTag { id: countries.key(slot).low_u64().to_u32(), slot: canonical.to_u32(), tag }) }
+    }
+    by_id.sort_by { a, b => a.id.cmp(b.id) }
+    let holders: std.BTreeMap<u64, TagHolder> = std.BTreeMap.new()
+    for country in by_id {
+        let .Some(text) = hour.text(country.tag) else { fail record.Invalid { why: "A country names a tag its run never added" } }
+        let number = writer.numbers.len().to_u32()
+        if writer.numbers.index_of_slice_opt(text) is .Some(at) { number = writer.numbers.values_view()[at] } else {
+            writer.numbers.insert(text.to_vec(), number)
+            named.push((number, country.tag))
+        }
+        let link = links.find(uint.U128.from_u64(country.id.to_u64()))
+        let is_resolved = link != derived.kit.NONE && derived.kit.number(links, link, 0) == .Some(country.slot.to_i64())
+        let key = number.to_u64() << 32 | country.slot.to_u64()
+        let held = holders.get_cloned(key)
+        let is_found = held is .Some(known) && known.found.is_some()
+        if held.is_none() || (!is_found && is_resolved) { holders.insert(key, TagHolder { tag: country.tag, found: if is_resolved { .Some((country.slot, country.id)) } else { .None } }) }
+    }
+    holders
+}
+
+/// Nobody can tell who holds the tags: the rows end, and one says why.
+priv fn TagHolders.lose(mut writer: TagHolders, hour: derived.kit.Hour, mut out: derived.kit.Rows, reason: u32) fails { record.Invalid } {
+    writer.is_whole = false
+    if writer.unknown.is_some() { return }
+    writer.open.for_each { key, open => out.delete(.TagHolders, holder_key((key >> 32).to_u32(), open.epoch, open.holder.found)) }
+    writer.open.clear()
+    let epoch = next_epoch(mut writer.epochs, "TagHolders'")?
+    out.set(.TagHolders, holder_key(record.tables.derived.TagHolderRow.UNKNOWN, epoch, .Some((reason, NOBODY))), [.Text(hour.strings[reason.to_u64()])])
+    writer.unknown = .Some(UnknownTags { epoch, reason, first: hour.hour })
+}
+
+impl derived.kit.Writer for TagHolders {
+    fn plan(_writer: TagHolders) -> derived.kit.Plan {
+        derived.kit.Plan {
+            name: "TagHolders"
+            tables: [.State(.TagHolders), .State(.TagNames)]
+            reads: [
+                derived.kit.Read { table: .Countries, columns: HOLDER_COLUMNS, watch: .Changed, required: false }
+                derived.kit.Read { table: .CountryLinks, columns: 1, watch: .Changed, required: false }
+            ]
+            strings: [reason.clone() for reason in record.tables.derived.TagHolderRow.REASONS]
+        }
+    }
+    fn start(mut writer: TagHolders) { writer = TagHolders.new() }
+    fn hour(mut writer: TagHolders, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } {
+        let (has_countries, has_links) = (hour.is_complete(.Countries), hour.is_complete(.CountryLinks))
+        if !has_countries || !has_links {
+            writer.lose(hour, mut out, if has_links { 0 } else if has_countries { 1 } else { 2 })?
+            return
+        }
+        if writer.unknown.take() is .Some(gap) { out.delete(.TagHolders, holder_key(record.tables.derived.TagHolderRow.UNKNOWN, gap.epoch, .Some((gap.reason, NOBODY)))) }
+        if writer.is_whole && !hour.fresh && !hour.wrote(.Countries, HOLDER_COLUMNS) && !hour.wrote(.CountryLinks, 1) { return }
+        let named: Vec<(u32, u32)> = []
+        let holders = writer.read(hour, mut named)?
+        for (number, tag) in named { out.set(.TagNames, uint.U128.from_u64(number.to_u64()), [.Text(tag)]) }
+        let gone: Vec<u64> = []
+        for key in writer.open.keys_view() { if !holders.contains(key) { gone.push(key) } }
+        for key in gone { if writer.open.remove(key) is .Some(open) { out.delete(.TagHolders, holder_key((key >> 32).to_u32(), open.epoch, open.holder.found)) } }
+        for (key, holder) in holders.entries_cloned() {
+            let number = (key >> 32).to_u32()
+            if writer.open.lookup(key) is .Some(open) {
+                if open.holder == holder { continue }
+                out.delete(.TagHolders, holder_key(number, open.epoch, open.holder.found))
+            }
+            let epoch = next_epoch(mut writer.epochs, "TagHolders'")?
+            out.set(.TagHolders, holder_key(number, epoch, holder.found), [.Text(holder.tag)])
+            let _ = writer.open.put(key, OpenTag { epoch, holder, first: hour.hour })
+        }
+        writer.is_whole = true
+    }
+    fn save(writer: TagHolders, mut out: std.bytes.Bytes) {
+        let numbers: Vec<(u32, Vec<u8>)> = []
+        writer.numbers.for_each { text, number => numbers.push((number, text.clone())) }
+        numbers.sort_by { a, b => a.0.cmp(b.0) }
+        record.codec.push_varint_u64(mut out, numbers.len())
+        for (_, text) in numbers { derived.kit.put_framed(mut out, text) }
+        let keys = writer.open.keys_view().to_vec()
+        keys.sort_unstable()
+        record.codec.push_varint_u64(mut out, keys.len())
+        for key in keys {
+            let .Some(open) = writer.open.lookup(key) else { continue }
+            for number in [key >> 32, key & 0xffff_ffff, open.epoch.to_u64(), open.holder.tag.to_u64(), open.first.to_u32().to_u64()] { record.codec.push_varint_u64(mut out, number) }
+            out.push_byte(if open.holder.found.is_some() { 1 } else { 0 })
+            if open.holder.found is .Some((slot, id)) {
+                record.codec.push_varint_u64(mut out, slot.to_u64())
+                record.codec.push_varint_u64(mut out, id.to_u64())
+            }
+        }
+        out.push_byte(if writer.unknown.is_some() { 1 } else { 0 })
+        if writer.unknown is .Some(gap) { for number in [gap.epoch, gap.reason, gap.first.to_u32()] { record.codec.push_varint_u64(mut out, number.to_u64()) } }
+        record.codec.push_varint_u64(mut out, writer.epochs.to_u64())
+        out.push_byte(if writer.is_whole { 1 } else { 0 })
+    }
+    fn load(mut writer: TagHolders, bytes: [u8]) fails { record.Invalid } {
+        writer = TagHolders.new()
+        let at: u64 = 0
+        let tags = derived.kit.take_count(bytes, mut at, "TagHolders' state counts more tags than it holds")?
+        for number in 0..tags {
+            let text = derived.kit.take_framed(bytes, mut at)?.to_vec()
+            let _ = writer.numbers.put(text, number.to_u32())
+        }
+        let holders = derived.kit.take_count(bytes, mut at, "TagHolders' state counts more holders than it holds")?
+        for _ in 0..holders {
+            let number = record.columnar.leaf.take_varint_u32(bytes, mut at)?
+            let slot = record.columnar.leaf.take_varint_u32(bytes, mut at)?
+            let epoch = record.columnar.leaf.take_varint_u32(bytes, mut at)?
+            let tag = record.columnar.leaf.take_varint_u32(bytes, mut at)?
+            let first = record.columnar.leaf.take_varint_u32(bytes, mut at)?.to_i32()
+            let found: Option<(u32, u32)> = .None
+            if record.columnar.leaf.take_byte(bytes, mut at)? != 0 {
+                let own = record.columnar.leaf.take_varint_u32(bytes, mut at)?
+                found = .Some((own, record.columnar.leaf.take_varint_u32(bytes, mut at)?))
+            }
+            let _ = writer.open.put(number.to_u64() << 32 | slot.to_u64(), OpenTag { epoch, holder: TagHolder { tag, found }, first })
+        }
+        if record.columnar.leaf.take_byte(bytes, mut at)? != 0 {
+            let epoch = record.columnar.leaf.take_varint_u32(bytes, mut at)?
+            let reason = record.columnar.leaf.take_varint_u32(bytes, mut at)?
+            writer.unknown = .Some(UnknownTags { epoch, reason, first: record.columnar.leaf.take_varint_u32(bytes, mut at)?.to_i32() })
+        }
+        writer.epochs = record.columnar.leaf.take_varint_u32(bytes, mut at)?
+        writer.is_whole = record.columnar.leaf.take_byte(bytes, mut at)? != 0
+        record.columnar.leaf.finish(bytes, at)?
+    }
+    fn prime(mut _writer: TagHolders, _hour: derived.kit.Hour) {}
+}

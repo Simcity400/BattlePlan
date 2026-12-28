@@ -1,0 +1,137 @@
+/// The doors into the library, as `apps/collector/doors.blood` has them for the DLL: C calls them, each behind its own back stop, and a door answers 0 when it
+/// trapped, and also when the code behind it failed and has said why. The doors of the hooks' callbacks are in `callbacks.blood`, which `tools/blood/join.py` writes.
+///
+/// # Why the C in `native/` is as it is
+///
+/// What stands at the head of `apps/collector/doors.blood` and of `pkg/collector/core/native.blood` holds here too, because most of the C is the same:
+/// `shells.c`, `gate.c`, `ledger.c`, `marks.c`, `notes.c`, `times.c`, `crews.c` and `progress.c` take the DLL's file of that name in and only add what follows.
+///
+/// **system.c: the words of Windows that those files say, answered by Linux.** An event is a futex, a lock and a signal are those of pthreads, a handle says in its two
+/// lowest bits whether it is a thread, a file or an event. `FlushProcessWriteBuffers` is `membarrier`; a Linux without it gets no hooks. It keeps
+/// its promise by its own description, so nobody measures here whether a flush is felt, and the game's threads go without a fence of their own. Nobody's priority is changed, for a
+/// user may not raise a thread, and Linux shares the processors out by itself: so the gate is told that raising works, and keeps its reader. No thread is kept off a core either, because
+/// affinity is an order on Linux and not a wish.
+///
+/// **library.c: from the load to the end of the game.** The constructor runs before the game's `main`, on the only thread there is. It places the hooks, starts our
+/// own thread, which takes no signal but those of its own faults, and says `stands`. From there on that thread does what the recorder says, one recording at a time (native_session.blood).
+/// While the last hour of a recording is waited for, no new one is counted (`core_hours_close`), for the hourly hook can't be taken out. A process that the game forks has none of
+/// our threads, so its gate stands open.
+///
+/// **shells.c: which way a value comes.** A function that is entered (SAME and its sisters in linux.def) has a frame like the DLL's, in C's order of arguments; `arrives.h` puts them into that of Windows. An exception
+/// passes it as on Windows: a clean-up tells of it. Every other line leads to `core_native_watched`, and Blood works out what the callback gets (`arrive_at`). Where the function is over
+/// is a second visit there, so the call lies in a list of its thread until then (`Open`). Two visits belong together when the stack stands in the same place, but for the
+/// arguments of a call (`PUSHED`); a call from the function's entry on may stand higher. Who comes by from higher up than that shows that a call has ended without its END, and it is dropped.
+/// Between the two visits the thread isn't counted as inside: if the END never came, nobody could read again. So a line inside a function never vouches for a table; its marks are set at both.
+/// - `asks_of` says that a thread is in a callback. It is written before `core_watching` is read, as `inside` before the gate, so whoever ends a recording can wait for the last one.
+///
+/// **stubs.S:** `core_native_watch` and `core_native_over_call` are what `collector.hook`, crossing.blood, leads to. The first keeps every register of the game, with the upper
+/// halves where there are any.
+///
+/// **gate.c: reads by plain loads.** While an hour is read, `sys.memory.Caught` is in, for the thread that reads and for its crew. A thread of the game that helps to compare pictures goes
+/// on by the kernel's copies, for it may still be at it when the gate opens and the handler goes.
+///
+/// **marks.c** never gives its memory back, for a hook may be setting a mark at any time.
+namespace collector_linux
+
+priv fn yes(done: bool) -> u32 { if done { 1 } else { 0 } }
+
+@repr(C)
+pub struct Start {
+    link: i32
+    library: i32
+    /// Where in `LD_PRELOAD` the others begin.
+    others: u64
+}
+/// 1 also when we weren't started by the recorder; then `link` stays below 0.
+@export("core_native_inherited")
+pub fn inherited(variable: [u8], preload: [u8], mut out: Start) -> u32 {
+    if collector.core.Inherited.read(variable, preload) is .Some(found) { out = Start { link: found.link, library: found.library, others: preload.len() - found.others.len() } }
+    1
+}
+
+@export("core_native_load")
+pub fn load(library: i32) -> u32 {
+    provide { std.Unsafe, std.sys.SystemFs, collector.slots.Native, collector.core.Core, collector.core.NativeCore, collector.hook.Linux } { yes(collector.core.load_library(library)) }
+}
+
+/// What our own thread does next, by the numbers of library.c.
+priv fn number_of(order: collector.core.Order) -> u32 {
+    match order {
+        .Nothing => 1
+        .Look => 2
+        .Begin(_) => 3
+    }
+}
+@export("core_native_hear")
+pub fn hear(packet: [u8]) -> u32 { provide { collector.slots.Native, collector.core.NativeCore } { number_of(collector.core.hear(packet)) } }
+
+@export("core_native_ended")
+pub fn ended() -> u32 { provide { collector.slots.Native, collector.core.NativeCore } { number_of(collector.core.session_ended()) } }
+
+@export("core_native_is_called_off")
+pub fn is_called_off() -> u32 { provide { collector.slots.Native, std.sys.SystemFs } { if collector.core.is_called_off() { 2 } else { 1 } } }
+
+@export("core_native_begin")
+pub fn begin() -> u32 {
+    provide { std.Unsafe, std.mem.Arena, std.sys.SystemFs, codec.zstd.Library, sys.files.Native, std.sys.Clock.Live, engine.memory.Native, engine.memory.Memory.Live, collector.raw.Comparing, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, collector.workers.Observing, collector.workers.balance.Balances, collector.core.Win, collector.core.Core, collector.core.NativeCore, collector.core.Words, collector.core.Rehearsal } {
+        yes(collector.core.begin_native())
+    }
+}
+
+@export("core_tell")
+pub fn tell(has_ended: u32) -> u32 {
+    provide { std.sys.Clock.Live, collector.slots.Native, collector.workers.Crews, collector.workers.balance.Balances, collector.core.Win, collector.core.Core, collector.core.Rehearsal } { yes(collector.core.tell(has_ended != 0)) }
+}
+
+@export("core_write_end")
+pub fn write_end() -> u32 { provide { std.sys.SystemFs, codec.zstd.Library, sys.files.Native, std.sys.Clock.Live, collector.slots.Native, collector.core.Win, collector.core.Core, collector.core.Rehearsal } { yes(collector.core.write_end()) } }
+
+/// 1 when nothing waits, 2 when an answer is on its way.
+@export("core_look_for_requests")
+pub fn look_for_requests() -> u32 {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, collector.slots.Native, collector.core.Core, collector.core.Rehearsal } { if collector.runtime.look_for_requests() == .Waits { 2 } else { 1 } }
+}
+
+@export("core_keep_last_fields")
+pub fn keep_last_fields() -> u32 { provide { collector.slots.Native, collector.core.Core } { yes(collector.core.keep_last_fields()) } }
+
+@export("core_native_release")
+pub fn release() -> u32 { provide { std.sys.SystemFs, collector.raw.Comparing, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.balance.Balances, collector.core.Core, collector.core.Rehearsal } { yes(collector.core.release_native()) } }
+
+@export("core_native_forget")
+pub fn forget() -> u32 {
+    provide { collector.slots.Native, collector.core.NativeCore } { collector.core.forget_native() }
+    1
+}
+
+/// One hour, behind the closed gate.
+@export("core_read")
+pub fn read(capture: collector.core.Capture) -> u32 {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, engine.memory.Native, engine.memory.Memory.Live, collector.raw.Comparing, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, collector.workers.Observing, collector.workers.balance.Balances, collector.core.Core, collector.core.Words, collector.core.Rehearsal } {
+        match collector.core.read(capture) {
+            .Failed => 0
+            .Staged => 1
+            .Unreadable => 2
+            .Nothing => 3
+        }
+    }
+}
+
+@export("core_write")
+pub fn write(frame: [u8]) -> u32 { provide { std.sys.SystemFs, codec.zstd.Library, sys.files.Native, std.sys.Clock.Live, collector.slots.Native, collector.core.Win, collector.core.Core, collector.core.Rehearsal } { yes(collector.core.write(frame)) } }
+
+/// The writer's turn without an hour.
+@export("core_between")
+pub fn between() -> u32 { provide { std.sys.SystemFs, codec.zstd.Library, sys.files.Native, std.sys.Clock.Live, collector.slots.Native, collector.core.Win, collector.core.Core, collector.core.Rehearsal } { yes(collector.core.between()) } }
+
+@export("core_escaped")
+pub fn escaped(call: collector.core.Call) -> u32 { provide { collector.core.Core, collector.core.Rehearsal } { yes(collector.core.escaped(call)) } }
+
+@export("core_native_arrive")
+pub fn arrive(line: u32, hook: u32, registers: collector.core.Registers, mut given: collector.core.NativeGiven) -> collector.core.NativeAnswer {
+    provide { engine.memory.Native, engine.memory.Memory.Live } { collector.core.arrive_at(line, hook, registers, mut given) }
+}
+@export("core_native_finish")
+pub fn finish(line: u32, hook: u32, registers: collector.core.Registers, mut result: u64) -> collector.core.NativeAnswer {
+    provide { engine.memory.Native, engine.memory.Memory.Live } { collector.core.finish_at(line, hook, registers, mut result) }
+}

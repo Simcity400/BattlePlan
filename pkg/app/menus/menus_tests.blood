@@ -1,0 +1,74 @@
+/// The examples of the signatures, as an owner writes them. They hold when the bodies are there.
+namespace app.menus
+
+/// Every letter is as wide as half its size.
+priv layer Ruled: draw.text.Measure {
+    fn shape(words: str, style: glyph.TypeStyle, max_width: Option<f32>) -> draw.text.Line { draw.text.Line {} }
+    fn width(words: str, style: glyph.TypeStyle) -> f32 { words.char_count().to_f32() * style.size * 0.5 }
+    fn widest(words: [str], style: glyph.TypeStyle) -> f32 { 0.0 }
+}
+priv fn key(name: str) -> draw.marks.Key { draw.marks.Key.of(name) }
+priv const WINDOW: draw.marks.Rect = draw.marks.Rect { x0: 0.0f32, y0: 0.0f32, x1: 800.0f32, y1: 600.0f32 }
+
+/// What the owner of a small dialog wants from its controls.
+@derive(Eq)
+priv enum Act { Fog(bool), Volume, Scheme, Name, Save }
+priv struct State { fog: bool, volume: f64, scheme: u64, name: str }
+
+priv fn build(mut m: Menu, state: State, mut acts: Acts<Act>) needs { draw.text.Measure } {
+    acts.clear()
+    m.setting_row(key("fog row"), Row { label: "Fog Of War", edited: if state.fog { .None } else { .Some("Use Default (On)") } }, { mut m =>
+        acts.on(m.switch(key("fog"), draw.controls.Toggle.from_bool(state.fog), "Fog Of War", .Open), .Fog(!state.fog))
+    })
+    acts.on(undo_key(key("fog row")), .Fog(true))
+    acts.on(m.range(key("volume"), Range { label: "Volume", number: state.volume, low: 0.0, high: 100.0, step: 5.0 }, { x => "${x.to_i32()}%" }), .Volume)
+    acts.on(m.segments(key("scheme"), Segments { name: "Scheme", labels: ["Dark", "Light"], chosen: .Some(state.scheme) }), .Scheme)
+    acts.on(m.field(key("name"), Field { name: "Name", saved: state.name.clone() }), .Name)
+    m.wants_keys(key("name"))
+    m.buttons({ mut m => acts.on(m.button(key("save"), Button { label: "Save", kind: .Primary, size: .Regular }), .Save) })
+}
+/// Takes what was heard and answers whether to save.
+priv fn take(heard: Vec<Heard>, acts: Acts<Act>, mut state: State) -> bool {
+    let is_saved = false
+    for one in heard {
+        let .Some(act) = acts.of(one) else { continue }
+        match act {
+            .Fog(on) => state.fog = on
+            .Volume => if one is .Moved { number, .. } { state.volume = number }
+            .Scheme => if one is .Chose { at, .. } { state.scheme = at }
+            .Name => if one is .Left { text, how, .. } { if !(how is .Escape) { state.name = text.clone() } }
+            .Save => is_saved = true
+        }
+    }
+    is_saved
+}
+/// One turn in which this event happens to the dialog.
+priv fn turn(mut s: Surfaces, mut router: ui.route.Router, mut state: State, mut acts: Acts<Act>, look: app.bars.Look, move event: window.input.Event) -> bool needs { draw.text.Measure, sys.maths.C, sys.maths.C64 } {
+    let layers: Vec<ui.route.Layer> = []
+    let told: Vec<ui.route.Told> = []
+    s.put_layers(.Over, mut layers)
+    router.turn(layers, [move event], 1.0, mut told)
+    s.hear(told, layers, mut router, 1.0)
+    let is_saved = take(s.heard(key("dialog")), acts, mut state)
+    s.begin(look, WINDOW, 1.0, 0.016)
+    s.small_dialog(key("dialog"), "Map", draw.marks.Stamp.of((state.fog, state.volume, state.scheme, state.name.clone())), { mut m => build(mut m, state, mut acts) })
+    s.finish(layers, mut router, mut told)
+    is_saved
+}
+test "a press on a control gives the act that its owner gave it" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        let design = draw.style.Design.built_in()
+        let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE)
+        let styles = tokens.styles(design)
+        let drawings = draw.icons.Drawings.new()
+        let look = app.bars.Look { design, tokens, styles, cx: widget.core.Cx { tokens, styles, drawings }, scale: 1.0, tier: draw.style.GlassTier.Flat }
+        let (s, router, state, acts) = (Surfaces.new(), ui.route.Router.new(), State { fog: true, volume: 50.0, scheme: 0, name: "Map" }, Acts.new<Act>())
+        let _ = turn(mut s, mut router, mut state, mut acts, look, .Left)
+        assert s.is_any_open(.None) && !s.is_any_open(.Some(key("dialog")))
+        let at = (s.place_of(key("dialog"), key("fog")) ?? { assert false; return }).centre()
+        for pressed in [true, false] { let _ = turn(mut s, mut router, mut state, mut acts, look, .Button { at: window.input.Point { x: at.x, y: at.y }, button: .Primary, pressed, mods: window.input.Mods {} }) }
+        assert !state.fog
+        // The surface was built anew, and now offers to take it back.
+        assert s.place_of(key("dialog"), undo_key(key("fog row"))) is .Some(_)
+    }
+}

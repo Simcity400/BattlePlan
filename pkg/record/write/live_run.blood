@@ -1,0 +1,104 @@
+/// The changes of an open epoch that the file doesn't hold yet. They wait for the next commit, an hour or hundreds, in each of thousands of columns, so
+/// they lie packed: some three bytes a change where a `ChangeRun` has eight, and eight more for each hour.
+namespace record.write
+
+struct LiveRun {
+    /// The hour that they all come after.
+    after: i32
+    /// The hour and the row of the last change.
+    hour: i32
+    row: u32
+    hours: u32
+    changes: u32
+    /// For each change how far its row lies behind the one before it, twice, and one more where an hour begins, whose distance to the last one follows. Then
+    /// its step, as in a `ChangeRun`.
+    packed: Vec<u8>
+    /// Empty as long as all changes are values.
+    states: Vec<record.file.State>
+    /// How many steps don't fit into 32 bits, for `bytes`.
+    far: u32
+    edits: std.bytes.Bytes
+}
+
+fn LiveRun.after(hour: i32) -> LiveRun { LiveRun { after: hour, hour, row: 0, hours: 0, changes: 0, packed: [], states: [], far: 0, edits: std.bytes.Bytes.new() } }
+
+fn LiveRun.is_empty(run: LiveRun) -> bool { run.changes == 0 }
+
+/// What the changes count for when it is decided whether to commit: what they take in a `ChangeRun`.
+fn LiveRun.bytes(run: LiveRun) -> u64 { 8 * run.hours.to_u64() + 8 * run.changes.to_u64() + run.states.len() + 8 * run.far.to_u64() + run.edits.len() }
+
+/// Takes a change that comes in a later hour than the last one, or in the same hour in a later row. Returns what it counts for
+/// when an epoch's end is decided.
+fn LiveRun.push(mut run: LiveRun, hour: i32, row: u32, cell: Cell, before: Cell) -> u64 {
+    let step = match cell {
+        .Number(number) => if before is .Number(was) { number.wrapping_sub(was) } else { number }
+        .Missing(reason) => reason.to_i64()
+        .Bytes(_) | .Unrecorded | .Absent => 0
+    }
+    run.take(hour, row, cell.state(), step)
+    let .Bytes(bytes) = cell else { return VALUE_BYTES }
+    if before is .Bytes(was) { VALUE_BYTES + push_edit(mut run.edits, bytes, was) } else { VALUE_BYTES + push_edit(mut run.edits, bytes, []) }
+}
+
+fn LiveRun.take(mut run: LiveRun, hour: i32, row: u32, state: record.file.State, step: i64) {
+    if run.packed.cap() - run.packed.len() < MOST_OF_A_CHANGE { run.make_room() }
+    if run.changes == 0 || hour != run.hour {
+        assert hour > run.hour
+        pack_varint(mut run.packed, row.to_u64() << 1 | 1)
+        pack_varint(mut run.packed, (hour.to_i64() - run.hour.to_i64()).to_u64())
+        run.hours += 1
+        run.hour = hour
+    } else {
+        assert row > run.row
+        pack_varint(mut run.packed, (row - run.row).to_u64() << 1)
+    }
+    run.row = row
+    pack_varint(mut run.packed, record.codec.zigzag(step))
+    if step <= FAR.to_i64() || step > std.i32.MAX.to_i64() { run.far += 1 }
+    if state != .Value && run.states.is_empty() { run.states = Vec.filled(run.changes.to_u64(), record.file.State.Value) }
+    if state != .Value || !run.states.is_empty() { run.states.push(state) }
+    run.changes += 1
+}
+
+/// The most bytes that a change is packed into.
+priv const MOST_OF_A_CHANGE: u64 = 20
+/// Room for a quarter more, not for as much again: long runs of many columns wait for a commit at the same time.
+priv fn LiveRun.make_room(mut run: LiveRun) {
+    let longer: Vec<u8> = Vec.with_capacity(run.packed.len() + run.packed.len() / 4 + MOST_OF_A_CHANGE)
+    longer.push_bytes(run.packed)
+    run.packed = longer
+}
+@inline
+priv fn pack_varint(mut out: Vec<u8>, value: u64) {
+    let left = value
+    while left >= 0x80 {
+        out.push(left.to_u8() | 0x80)
+        left >>= 7
+    }
+    out.push(left.to_u8())
+}
+
+/// The same changes, for writing them out.
+fn LiveRun.opened(move run: LiveRun) -> ChangeRun {
+    let LiveRun { after, hours: hour_count, changes, packed, states, edits, .. } = move run
+    let out = ChangeRun.with_room(after, changes.to_u64(), 0)
+    out.hours = Vec.with_capacity(hour_count.to_u64())
+    out.ends = Vec.with_capacity(hour_count.to_u64())
+    let (at, hour, row) = (0u64, after, 0u32)
+    while at < packed.len() {
+        let place = own_varint(packed, mut at)
+        if place & 1 == 1 {
+            hour = (hour.to_i64() + own_varint(packed, mut at).to_i64()).to_i32()
+            row = 0
+            if !out.rows.is_empty() { out.ends.push(out.rows.len().to_u32()) }
+            out.hours.push(hour)
+        }
+        row += (place >> 1).to_u32()
+        out.rows.push(row)
+        out.steps.push(record.columnar.leaf.unzigzag(own_varint(packed, mut at)))
+    }
+    if !out.rows.is_empty() { out.ends.push(out.rows.len().to_u32()) }
+    out.states = states
+    out.edits = edits
+    out
+}

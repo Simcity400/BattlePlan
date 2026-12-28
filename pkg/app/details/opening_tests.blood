@@ -1,0 +1,20 @@
+namespace app.details
+
+test "a window opens at the hour of its row, of its widget or of the clock" {
+    let extent = game.time.Extent { first: 100, last: 900 }
+    // Beside a widget that goes with the clock a faction does so too, whatever hour its row names.
+    assert hour_for(.Faction, .Some(.Follow), .Some(300), .Some(500), extent) == (500, settings.details.Clock.Playhead)
+    assert hour_for(.Faction, .None, .None, .Some(500), extent) == (500, settings.details.Clock.Playhead)
+    assert hour_for(.Faction, .Some(.Pin(250)), .None, .Some(500), extent) == (250, settings.details.Clock.Fixed)
+    assert hour_for(.Faction, .Some(.Campaign), .None, .Some(500), extent) == (900, settings.details.Clock.Fixed)
+    assert hour_for(.Dossier, .Some(.Range(settings.pages.Hours { from: 200, to: 400 })), .None, .Some(500), extent) == (400, settings.details.Clock.Fixed)
+    // A battle stays where it is opened.
+    assert hour_for(.LandBattle, .Some(.Follow), .Some(300), .Some(500), extent) == (300, settings.details.Clock.Fixed)
+    assert hour_for(.LandBattle, .Some(.Follow), .None, .Some(500), extent) == (500, settings.details.Clock.Fixed)
+    assert hour_for(.Event, .Some(.Pin(250)), .Some(300), .None, extent) == (300, settings.details.Clock.Fixed)
+    assert hour_for(.Navy, .None, .None, .None, extent) == (100, settings.details.Clock.Playhead)
+}
+test "a division is known by the number of its template" {
+    assert template_of("template:42\u{1f}5000\u{1f}soft=+12") == .Some(42) && template_of("template:42") == .Some(42)
+    assert template_of("template:") == .None && template_of("division:42") == .None && template_of("template:x\u{1f}5") == .None
+}

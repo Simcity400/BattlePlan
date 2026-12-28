@@ -1,0 +1,115 @@
+namespace collector.projects.raids
+
+priv const SYSTEM: u64 = 0x600_0000
+priv const AIM: u64 = 0x610_0000
+priv const GROUND: u64 = 0x620_0000
+priv const FINDERS: u64 = 0x630_0000
+priv const AIMS: u64 = 12
+/// Where a target has what it is, whether it counts, and the bytes of the countries; and where the system has the list.
+priv const AIM_SCOPE: u64 = 0x08
+priv const AIM_VALID: u64 = 0x31
+priv const AIM_DETECTED: u64 = 0x38
+priv const SYSTEM_AIMS: u64 = 0x08
+
+priv fn aimed() -> collector.sorties.Made {
+    let made = collector.sorties.Made.new()
+    made.zeros(collector.sorties.GAME, 0x1000)
+    made.u64(collector.sorties.GAME + engine.world.GameState.RAID_SYSTEM.offset, SYSTEM)
+    made.object(SYSTEM, 0x100, engine.parts.RaidSystem.VTABLE_RVA)
+    for i in 0..AIMS {
+        made.object(GROUND + i * 0x200, 0x200, engine.world.Province.VTABLE_RVA)
+        made.u32(GROUND + i * 0x200 + engine.world.Province.ID.offset, 900 + i.to_u32())
+        made.zeros(AIM + i * 0x80, 0x80)
+        made.u64(AIM + i * 0x80 + AIM_SCOPE + engine.world.RaidTarget.PROVINCE_ARM.offset, GROUND + i * 0x200)
+        made.header(AIM + i * 0x80 + AIM_DETECTED, FINDERS + i * 0x100, 20)
+        made.zeros(FINDERS + i * 0x100, 0x100)
+    }
+    let places: Vec<u64> = [AIM + i * 0x80 for i in 0u64..8]
+    made.longs(SYSTEM + SYSTEM_AIMS, SYSTEM + 0x1000, places)
+    made
+}
+priv fn seen(told: collector.projection.Told<record.tables.domains.projects.RaidTargetStatusRow>, mut table: Map<u32, record.tables.domains.projects.RaidTargetStatusRow>) {
+    match told {
+        .Whole(rows) => {
+            table.clear()
+            for row in rows { table.insert(row.ordinal, row.clone()) }
+        }
+        .Changed { rows, .. } => { for row in rows { table.insert(row.ordinal, row.clone()) } }
+        _ => {}
+    }
+}
+
+test "the targets that are told are those of a walk through the game, and only what differs is copied" {
+    let targets = Targets.new()
+    let made = aimed()
+    let stretch = collector.sorties.since(5)
+    let table: Map<u32, record.tables.domains.projects.RaidTargetStatusRow> = Map.new()
+    let seed: u64 = 3
+    let count: u64 = 8
+    let (same, copied, walked): (u64, u64, u64) = (0, 0, 0)
+    for hour in 5i32..205 {
+        seed = seed.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f)
+        let i = (seed >> 40) % AIMS
+        match (seed >> 30) % 6 {
+            0 => made.u8(FINDERS + i * 0x100 + (seed >> 50) % 20, (seed >> 55).to_u8())
+            1 => made.u8(AIM + i * 0x80 + AIM_VALID, ((seed >> 50) % 2).to_u8())
+            2 => made.u32(GROUND + i * 0x200 + engine.world.Province.ID.offset, 1_000 + i.to_u32())
+            // The bytes lie elsewhere, and they are more.
+            3 => made.header(AIM + i * 0x80 + AIM_DETECTED, FINDERS + i * 0x100 + (seed >> 50) % 8, 20 + ((seed >> 55) % 4).to_u32())
+            4 => {
+                count = std.num.min(AIMS, count + (seed >> 50) % 2)
+                let places: Vec<u64> = [AIM + nth * 0x80 for nth in 0..count]
+                made.longs(SYSTEM + SYSTEM_AIMS, SYSTEM + 0x1000, places)
+            }
+            _ => {}
+        }
+        // A frame was lost.
+        let is_forced = hour == 5 || hour % 67 == 0
+        if is_forced { targets.forget() }
+        let at = collector.sorties.hour_of(hour)
+        at.is_forced = is_forced
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing } {
+            targets.picture.compare_by_reading()
+            targets.read(at)
+            let told = targets.tell(at, stretch)
+            if told is .Same { .. } { same += 1 }
+            seen(told, mut table)
+            let rows: Vec<engine.raids.RaidTargetStatusesRow> = []
+            let detected: Vec<u8> = []
+            assert engine.raids.RaidTargetStatuses.walk(collector.sorties.GAME, mut rows, mut detected)? == 0
+            assert rows.len() == table.len()
+            for row in rows {
+                let .Some(own) = table.get_view(row.ordinal) else { fail engine.memory.Refused { why: "a target is missing" } }
+                assert own.valid == row.valid && own.scope_province == row.scope.province && own.detected == detected[row.detected_start..row.detected_start + row.detected_len]
+            }
+        }
+        if !is_forced {
+            copied += targets.picture.cost().copied
+            walked += targets.picture.cost().walked
+        }
+        targets.picture.settled()
+    }
+    // Who has found a target is copied and never walked for.
+    assert same > 30 && copied > 15 && walked > 30
+    // The leader who is the target can't be read, so the target has no row until he can, though nothing that was read is another.
+    made.u64(AIM + AIM_SCOPE + engine.world.RaidTarget.PROVINCE_ARM.offset, 0)
+    made.u64(AIM + AIM_SCOPE + 0x18, 9 << 32 | 70)
+    for (hour, is_there) in [(290i32, false), (291, true)] {
+        if is_there { made.zeros(collector.sorties.PROGRAM + engine.equipment.ReferenceRegistry.LOW_ROOTS_RVA.at - 0x100, 0x1000) }
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing } {
+            targets.picture.compare_by_reading()
+            targets.read(collector.sorties.hour_of(hour))
+        }
+        assert targets.targets.get_view(AIM) is .Some(.Ok(one)) && one.found.is_left_out == !is_there
+        let _ = targets.tell(collector.sorties.hour_of(hour), stretch)
+        targets.picture.settled()
+    }
+    // What can't be read is said, and the next hour begins with nothing.
+    made.u64(GROUND + 0x200, 3)
+    let at = collector.sorties.hour_of(300)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing } {
+        targets.picture.compare_by_reading()
+        targets.read(at)
+    }
+    assert collector.sorties.why_of(targets.tell(at, stretch)) == "raid target province arm is not a province" && targets.picture.len() == 0
+}

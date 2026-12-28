@@ -1,0 +1,27 @@
+{
+ "about": "The tables about air, each alone on a page: as a tile, expanded, and expanded at another hour",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "60801000", "--timeout", "600"],
+  ["app", "page", "--new", "aces default", "--no-settle"],
+  ["app", "page", "aces default", "--add", "aces/default", "--timeout", "120"],
+  {"keep": "aces-default-tile"},
+  ["app", "widget", "Aces", "--expand", "--timeout", "120"],
+  {"keep": "aces-default-expanded"},
+  ["app", "playback", "--seek", "60820000", "--timeout", "120"],
+  {"keep": "aces-default-later"},
+  ["app", "widget", "Aces", "--restore", "--timeout", "120"],
+  ["app", "playback", "--seek", "60801000", "--timeout", "120"],
+  ["app", "page", "--new", "air-missions default", "--no-settle"],
+  ["app", "page", "air-missions default", "--add", "air-missions/default", "--timeout", "120"],
+  {"keep": "air-missions-default-tile"},
+  ["app", "widget", "Air Missions", "--expand", "--timeout", "120"],
+  {"keep": "air-missions-default-expanded"},
+  ["app", "playback", "--seek", "60820000", "--timeout", "120"],
+  {"keep": "air-missions-default-later"},
+  ["app", "widget", "Air Missions", "--restore", "--timeout", "120"],
+  ["app", "playback", "--seek", "60801000", "--timeout", "120"]
+ ]
+}

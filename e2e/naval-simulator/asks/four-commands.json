@@ -1,0 +1,38 @@
+{
+ "about": "All four simulator tools on one connection use the same recorded fleets as the command line, down to the last hour and the code of the best fleet.",
+ "from": [],
+ "recordings": {"navy": "navy"},
+ "stack": "navy",
+ "steps": [
+  {"fresh": "profile"},
+  {"settings": "$(changed(defaults.settings, 'folders.game', native(game)))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(user))"}},
+  {"serve": "mcp", "words": ["--groups", "simulator", "--data", "$(run)/profile"]},
+  {"tell": "mcp", "message": {"id": 1, "method": "tools/call", "params": {"name": "simulator_catalogue", "arguments": {"recording": "$(navy)", "fields": ["recorded"]}}}},
+  {"answer": "mcp", "so": [
+    "catalogue = told",
+    "catalogue.result.recorded.battles[0].ships == [3, 2]",
+    "catalogue.result.recorded.battles[0].sunk == [0, 1]"]},
+  [["simulator", "catalogue", "--fields", "recorded", "--recording", "$(navy)", "--data", "$(run)/profile"], "reply == catalogue"],
+  {"tell": "mcp", "message": {"id": 2, "method": "tools/call", "params": {"name": "simulator_setup", "arguments": {"setup": "battle 0", "recording": "$(navy)"}}}},
+  {"answer": "mcp", "so": [
+    "setup = told",
+    "setup.result.held.Battle.sides[0].commander.name == 'Aldo Marsk'",
+    "setup.result.held.Battle.conditions.weather_changes[0] == [4, 'HeavyRain']"]},
+  [["simulator", "setup", "battle 0", "--recording", "$(navy)", "--data", "$(run)/profile"], "reply == setup"],
+  {"tell": "mcp", "message": {"id": 3, "method": "tools/call", "params": {"name": "simulator_run", "arguments": {"setup": "battle 0", "recording": "$(navy)", "full": true, "battles": 32}}}},
+  {"answer": "mcp", "so": [
+    "fought = told",
+    "fought.result.report.battles == 32 and len(fought.result.report.hours) == 51",
+    "fought.result.report.wins == [0.875, 0.09375] and fought.result.report.meanHours == 44.53125"]},
+  [["simulator", "run", "battle 0", "--full", "--battles", "32", "--recording", "$(navy)", "--data", "$(run)/profile"], "reply == fought"],
+  {"tell": "mcp", "message": {"id": 4, "method": "tools/call", "params": {"name": "simulator_search", "arguments": {"setup": "battle 0", "recording": "$(navy)", "change": ["numbers"], "fleets": 100}}}},
+  {"answer": "mcp", "so": [
+    "search = told",
+    "len(search.result.best) > 0 and search.result.best[0].code.startswith('BPN1.')",
+    "search.result.tried == 100 and search.result.battles == 9200",
+    "search.result.best[0].changes[1].what == 'Picket' and search.result.best[0].changes[1].after == '8'"]},
+  [["simulator", "search", "battle 0", "--change", "numbers", "--fleets", "100", "--recording", "$(navy)", "--data", "$(run)/profile"], "reply == search"],
+  {"close": "mcp"}
+ ]
+}

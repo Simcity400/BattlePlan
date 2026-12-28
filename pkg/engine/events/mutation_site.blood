@@ -1,0 +1,7 @@
+/// The places in the program where hooks notice that something of the game changes. Each `.._mutations` file lists those of
+/// one subject, and the places of a list are its numbers: a mark of the collector names the change by them.
+namespace engine.events
+
+pub struct MutationSite { pub name: str, pub rva: exe.Rva }
+
+priv fn change_at(name: str, at: u64) -> MutationSite { MutationSite { name: name.clone(), rva: exe.Rva { at } } }

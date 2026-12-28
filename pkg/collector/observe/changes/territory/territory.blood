@@ -1,0 +1,73 @@
+/// Who owns and controls states and provinces, what they are worth and called (Rust: `territory_changes.rs`; `province_changes.rs` and `area_changes.rs` are
+/// `provinces.blood`). A row is the number of a state or a province.
+namespace collector.observe.changes.territory
+
+pub const STATES: collector.timing.Watch = collector.timing.Watch.of(.States)
+/// Provinces for what doesn't hang on their buildings.
+pub const PROVINCES: collector.timing.Watch = collector.timing.Watch.of(.Provinces)
+/// Provinces whose buildings changed.
+pub const BUILDING_PROVINCES: collector.timing.Watch = collector.timing.Watch.of(.BuildingProvinces)
+/// States whose change is one of all their provinces.
+pub const PROVINCE_STATES: collector.timing.Watch = collector.timing.Watch.of(.ProvinceStates)
+/// States whose modifiers changed.
+pub const MODIFIER_STATES: collector.timing.Watch = collector.timing.Watch.of(.ModifierStates)
+
+/// A building of this status changes (construction, K16). `flags` and `location` are the status's own: what it stands in, and the number of that. 0 is no number.
+pub fn building_changed(flags: u32, location: u32) needs { collector.timing.Marking } {
+    let number: Option<u32> = if location == 0 { .None } else { .Some(location) }
+    if flags & game.values.native.province_buildings.PROVINCE_FLAG != 0 { collector.observe.changes.touch_row(BUILDING_PROVINCES, number) }
+    if flags & game.values.native.province_buildings.STATE_FLAG != 0 { collector.observe.changes.touch_row(STATES, number) }
+}
+/// Somebody can't tell which building changes.
+pub fn any_building_changed() needs { collector.timing.Marking } {
+    BUILDING_PROVINCES.touch_every()
+    STATES.touch_every()
+}
+/// The map is being edited (`enter_nudge_mode`): nothing of it holds.
+pub fn map_is_edited() needs { collector.timing.Marking } {
+    for watch in [STATES, PROVINCES, BUILDING_PROVINCES, PROVINCE_STATES, MODIFIER_STATES] { watch.touch_every() }
+}
+
+/// All of these by the number of the province or the state, as the note took it.
+priv fn province_changed(taken: Option<u64>) -> bool needs { collector.core.Noted } { collector.observe.changes.touch_row(PROVINCES, collector.observe.changes.number_of(taken)); true }
+priv fn row_changed(taken: Option<u64>) -> bool needs { collector.core.Noted } { collector.observe.changes.touch_row(STATES, collector.observe.changes.number_of(taken)); true }
+priv fn borders_changed(taken: Option<u64>) -> bool needs { collector.core.Noted } { collector.observe.changes.touch_row(PROVINCE_STATES, collector.observe.changes.number_of(taken)); true }
+/// The state itself, its provinces and its occupation.
+priv fn state_changed(state: u64, number: Option<u64>) -> bool needs { collector.core.Noted } {
+    collector.observe.changes.occupation.state_changed(state)
+    row_changed(number) && borders_changed(number)
+}
+
+pub fn set_province_controller_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { province_changed(call.taken(0)) }
+pub fn set_victory_points_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { province_changed(call.taken(0)) }
+pub fn read_province_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { province_changed(call.taken(0)) }
+pub fn insert_border_conflict_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { borders_changed(call.taken(0)) }
+pub fn erase_border_conflict_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { borders_changed(call.taken(0)) }
+pub fn rebuild_owner_areas_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { PROVINCES.touch_every(); true }
+pub fn initialize_provinces_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { PROVINCES.touch_every(); true }
+/// Whom it belonged to and why it goes is also an event.
+pub fn set_state_owner_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    let _ = state_changed(call.arguments[0], engine.memory.Memory.word(call.arguments[0].wrapping_add(engine.world.State.ID.offset), 4))
+    collector.observe.changes.countries.state_owner_changed(call.arguments[0], call.arguments[1])
+    provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(collector.observe.events.feed.teller()) } {
+        let _ = collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } { collector.observe.changes.causes.state_owner_begins(mut call) } }
+    }
+    true
+}
+pub fn set_state_owner_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    collector.observe.changes.countries.state_owner_changed(call.arguments[0], call.arguments[1])
+    provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(collector.observe.events.feed.teller()) } {
+        let _ = collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } { collector.observe.changes.causes.state_owner_ends(call) } }
+    }
+    true
+}
+/// It has had one controller and gets another, by their numbers.
+pub fn set_state_controller_before(mut call: collector.core.Call) -> bool needs { collector.core.NotedReading } { collector.observe.changes.occupation.state_changed(call.arguments[0]); collector.observe.changes.countries.state_controller_changed(call.taken(1), call.arguments[1]); row_changed(call.taken(0)) }
+pub fn reset_state_before(mut call: collector.core.Call) -> bool needs { collector.core.NotedReading } { collector.observe.changes.countries.state_reset(); state_changed(call.arguments[0], call.taken(0)) }
+pub fn read_state_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { state_changed(call.arguments[0], call.taken(0)) }
+pub fn state_name_effect_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { STATES.touch_every(); collector.observe.changes.occupation.state_changed(call.arguments[0]); true }
+/// This and the next belong to families of their own, which stand only where a mod's scripted map shows what they change (`is_needless` in core/hookup.blood).
+pub fn recount_controller_groups_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { row_changed(call.taken(0)) }
+pub fn refresh_cached_victory_point_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { row_changed(call.taken(0)) }
+pub fn add_contested_owner_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { row_changed(call.taken(0)) }
+pub fn remove_contested_owner_before(mut call: collector.core.Call) -> bool needs { collector.core.Noted } { row_changed(call.taken(0)) }

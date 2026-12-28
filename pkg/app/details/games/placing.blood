@@ -1,0 +1,29 @@
+/// How large one of the game's windows is on the screen and where, in the app's own window around it.
+namespace app.details.games
+
+/// A window of the game has a size of its own, in pixels of the interface. The app's window around it takes that size, or as much of it as there is room for, and stays in the
+/// middle of where it was. Nothing while it has that size already.
+fn snug(size: [u32; 2], rect: settings.details.Area, room: Option<settings.details.Area>) -> Option<settings.details.Area> {
+    let (w, h) = (std.num.max(size[0], 1).to_f32(), std.num.max(size[1], 1).to_f32())
+    let shrink: f32 = if room is .Some(own) { (own.w / w).min(own.h / h).min(1.0) } else { 1.0 }
+    let (wide, high) = ((w * shrink).floor().max(1.0), (h * shrink).floor().max(1.0))
+    if (rect.w - wide).abs() < 1.0 && (rect.h - high).abs() < 1.0 { return .None }
+    .Some(settings.details.Area { x: (rect.x + (rect.w - wide) / 2.0).round(), y: (rect.y + (rect.h - high) / 2.0).round(), w: wide, h: high })
+}
+/// How many pixels of the screen one of the interface has. `density`: those of a point.
+fn scale_in(size: [u32; 2], rect: settings.details.Area, density: f32) -> f32 {
+    let (w, h) = (std.num.max(size[0], 1).to_f32(), std.num.max(size[1], 1).to_f32())
+    density * (rect.w / w).min(rect.h / h).min(1.0)
+}
+/// The upper left corner of the game's window in a body, both in pixels of the screen: in the middle, on whole pixels.
+fn corner_in(body: draw.marks.Rect, size: [u32; 2], scale: f32) -> draw.marks.Point {
+    let width = size[0].to_f32() * scale
+    draw.marks.Point { x: (body.x0 + ((body.width() - width) / 2.0).max(0.0)).round(), y: body.y0.round() }
+}
+/// A place of the game's window on the screen, and a point of the screen in it.
+@derive(Copy, Eq)
+struct Spread { corner: draw.marks.Point, scale: f32 }
+fn Spread.rect(own: Spread, rect: [f32; 4]) -> draw.marks.Rect {
+    draw.marks.Rect.of(own.corner.x + rect[0] * own.scale, own.corner.y + rect[1] * own.scale, own.corner.x + (rect[0] + rect[2]) * own.scale, own.corner.y + (rect[1] + rect[3]) * own.scale)
+}
+fn Spread.inside(own: Spread, at: draw.marks.Point) -> [f32; 2] { [(at.x - own.corner.x) / own.scale, (at.y - own.corner.y) / own.scale] }

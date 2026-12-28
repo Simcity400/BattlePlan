@@ -1,0 +1,43 @@
+namespace map.view
+
+test "every pipeline that follows from the settings alone is made beside the basis, and none that the settings leave out" {
+    let options = map.layers.run.MapOptions {
+        mode: .Stock(.Default), country: .Recorded, fog: true, graphics: content.settings.map_display.MapGraphics.default(), sound: false, audio: content.settings.map_display.MapAudio.default()
+        overlay: map.layers.run.Overlay.shown(content.settings.map_display.MapGraphics.default(), .None), player_counters: false, selected: .None
+    }
+    let asks = map.ground.Ground.asks(options)
+    for own in [map.lines.Borders.asks(), map.lines.Rivers.asks(options), map.names.Letters.asks(), Finish.asks()] { for one in own { asks.push(one.clone()) } }
+    let jobs = early_jobs(asks, .None, { _, _ => true })
+    for wanted in [EarlyJob.Land(0), .Land(1), .Land(2), .Water, .Sky, .Border, .Strait, .River, .Names, .Floating] { assert jobs.contains(wanted) }
+    for at in 0..FINISH_JOBS { assert jobs.contains(.Finish(at)) }
+    assert jobs.len() == 10 + FINISH_JOBS
+
+    // Neither water nor sky, and nothing that would lay a shadow on the land.
+    let few = options.clone()
+    few.fog = false
+    few.graphics.water = false
+    few.graphics.sky = false
+    few.graphics.shadows = false
+    assert early_jobs(map.ground.Ground.asks(few), .None, { _, _ => true }) == [EarlyJob.Land(0), EarlyJob.Land(1)]
+
+    // A file of the finish that can't be read leaves all of it to the part, which says why.
+    let _ = try asks.pop()
+    let without = early_jobs(asks, .None, { _, _ => true })
+    assert without.len() == 10 && !without.any({ job => job is .Finish(_) })
+}
+
+test "of the arrows only what their file declares is made, and nothing where it can't be read" {
+    let arrows = ArrowPasses { files: ["a.shader", "b.shader"], bands: [("Plan", map.aircraft.BandMode.Main), ("PlanSeethrough", map.aircraft.BandMode.Seethrough)], signs: ["Radar"], label: "Words" }
+    let asks = [map.world.ProgramAsk { file: "a.shader", techniques: [] }, map.world.ProgramAsk { file: "b.shader", techniques: [] }]
+    let jobs = early_jobs(asks, .Some(arrows), { file, technique => file == "a.shader" && technique == "Plan" })
+    assert jobs == [EarlyJob.Band("Plan", .Main), EarlyJob.Sign("Radar"), EarlyJob.Label("Words")]
+    assert early_jobs([], .Some(arrows), { _, _ => true }).is_empty() && early_jobs(asks, .None, { _, _ => true }).is_empty()
+}
+
+priv fn arrow_named(name: str) -> str { "arrowType = { name = \"$name\" technique = \"Arrow\" draw_last = no }\n" }
+test "the arrows' pipelines are those of the types that are drawn, each technique once in each of its ways" {
+    let types = map.view.ribbons.ArrowTypes.parse(std.bytes.of_str("${arrow_named(drawn_types()[0])}${arrow_named(drawn_types()[1])}${arrow_named("nobody draws this")}"))?
+    let passes = arrow_ways(types)
+    assert !passes.is_empty() && passes.len() == map.aircraft.passes_of(types.rows[0]).len()
+    assert passes.contains(("Arrow", map.aircraft.BandMode.Main)) && !passes.contains(("Arrow", map.aircraft.BandMode.Late))
+}

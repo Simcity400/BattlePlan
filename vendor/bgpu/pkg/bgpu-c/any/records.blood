@@ -1,0 +1,518 @@
+/// The records of webgpu.h and wgpu.h that the calls take and fill, as blood/pkg/wgpu/calls.blood has them on the other side:
+/// blood/apps/parity/X1/abi.py holds both against the header. A word is the number it arrives as, because C may send any.
+namespace bgpu_c.any
+
+@repr(C) @derive(Copy) pub struct Extent { width: u32, height: u32, layers: u32 }
+@repr(C) @derive(Copy) pub struct Color { r: f64, g: f64, b: f64, a: f64 }
+
+@repr(C) @derive(Copy) pub struct CFault {
+    kind: u32
+    lost: u32
+    message: CText
+}
+
+@repr(C) @derive(Copy) pub struct CAdapterList {
+    count: u64
+    adapters: u64
+}
+
+@repr(C) @derive(Copy) pub struct CInstanceDescriptor {
+    next: u64
+    feature_count: u64
+    features: u64
+    limits: u64
+}
+
+@repr(C) @derive(Copy) pub struct CInstanceExtras {
+    chain: CChain
+    backends: u64
+    flags: u64
+    dx12_compiler: u32
+    gles3_minor: u32
+    gl_fence: u32
+    dxc_path: CText
+    dxc_shader_model: u32
+    dx12_swapchain: u32
+    creation_budget: u64
+    loss_budget: u64
+    display_kind: u32
+    display: [u64; 2]
+}
+
+@repr(C) @derive(Copy) pub struct CAdapterInfo {
+    next: u64
+    vendor: CText
+    architecture: CText
+    device: CText
+    description: CText
+    backend: u32
+    kind: u32
+    vendor_id: u32
+    device_id: u32
+    subgroup_min: u32
+    subgroup_max: u32
+}
+
+@repr(C) @derive(Copy) pub struct CLimits {
+    next: u64
+    texture_1d: u32
+    texture_2d: u32
+    texture_3d: u32
+    texture_layers: u32
+    bind_groups: u32
+    bind_groups_and_vertex_buffers: u32
+    bindings_per_group: u32
+    dynamic_uniform_buffers: u32
+    dynamic_storage_buffers: u32
+    sampled_textures: u32
+    samplers: u32
+    storage_buffers: u32
+    storage_textures: u32
+    uniform_buffers: u32
+    uniform_binding_size: u64
+    storage_binding_size: u64
+    uniform_offset_alignment: u32
+    storage_offset_alignment: u32
+    vertex_buffers: u32
+    buffer_size: u64
+    vertex_attributes: u32
+    vertex_stride: u32
+    inter_stage_variables: u32
+    color_attachments: u32
+    color_bytes_per_sample: u32
+    workgroup_storage: u32
+    workgroup_invocations: u32
+    workgroup_x: u32
+    workgroup_y: u32
+    workgroup_z: u32
+    workgroups_per_dimension: u32
+    immediate_size: u32
+}
+
+@repr(C) @derive(Copy) pub struct CCallbackInfo {
+    next: u64
+    mode: u32
+    callback: u64
+    user1: u64
+    user2: u64
+}
+
+@repr(C) @derive(Copy) pub struct CErrorCallbackInfo {
+    next: u64
+    callback: u64
+    user1: u64
+    user2: u64
+}
+
+@repr(C) @derive(Copy) pub struct CDeviceDescriptor {
+    next: u64
+    label: CText
+    feature_count: u64
+    features: u64
+    limits: u64
+    queue_next: u64
+    queue_label: CText
+    lost: CCallbackInfo
+    error: CErrorCallbackInfo
+}
+
+@repr(C) @derive(Copy) pub struct CPipelineCacheDescriptor {
+    next: u64
+    label: CText
+    size: u64
+    data: u64
+}
+
+@repr(C) @derive(Copy) pub struct CPipelineExtras {
+    chain: CChain
+    cache: u64
+}
+
+@repr(C) @derive(Copy) pub struct CQuerySetDescriptor {
+    next: u64
+    label: CText
+    kind: u32
+    count: u32
+}
+
+@repr(C) @derive(Copy) pub struct CAllocatorReport {
+    allocated: u64
+    reserved: u64
+    count: u64
+    allocations: u64
+}
+
+@repr(C) @derive(Copy) pub struct CNamed {
+    next: u64
+    label: CText
+}
+
+@repr(C) @derive(Copy) pub struct CShaderSourceWgsl {
+    chain: CChain
+    code: CText
+}
+
+@repr(C) @derive(Copy) pub struct CShaderSourceSpirv {
+    chain: CChain
+    word_count: u32
+    words: u64
+}
+
+@repr(C) @derive(Copy) pub struct COwnSpirv {
+    label: CText
+    word_count: u32
+    words: u64
+}
+
+@repr(C) @derive(Copy) pub struct CBufferDescriptor {
+    next: u64
+    label: CText
+    usage: u64
+    size: u64
+    mapped: u32
+}
+
+@repr(C) @derive(Copy) pub struct CTextureDescriptor {
+    next: u64
+    label: CText
+    usage: u64
+    dimension: u32
+    size: Extent
+    format: u32
+    mips: u32
+    samples: u32
+    view_format_count: u64
+    view_formats: u64
+}
+
+@repr(C) @derive(Copy) pub struct CTextureViewDescriptor {
+    next: u64
+    label: CText
+    format: u32
+    dimension: u32
+    base_mip: u32
+    mips: u32
+    base_layer: u32
+    layers: u32
+    aspect: u32
+    usage: u64
+}
+
+@repr(C) @derive(Copy) pub struct CSamplerDescriptor {
+    next: u64
+    label: CText
+    address_u: u32
+    address_v: u32
+    address_w: u32
+    mag: u32
+    min: u32
+    mip: u32
+    lod_min: f32
+    lod_max: f32
+    compare: u32
+    anisotropy: u16
+}
+
+@repr(C) @derive(Copy) pub struct CSamplerExtras {
+    chain: CChain
+    border: u32
+}
+
+@repr(C) @derive(Copy) pub struct CLayoutEntry {
+    next: u64
+    binding: u32
+    visibility: u64
+    array_size: u32
+    buffer: CBufferLayout
+    sampler: CSamplerLayout
+    texture: CTextureLayout
+    storage_texture: CStorageTextureLayout
+}
+
+@repr(C) @derive(Copy) pub struct CBufferLayout {
+    next: u64
+    kind: u32
+    dynamic: u32
+    min_size: u64
+}
+
+@repr(C) @derive(Copy) pub struct CSamplerLayout {
+    next: u64
+    kind: u32
+}
+
+@repr(C) @derive(Copy) pub struct CTextureLayout {
+    next: u64
+    sample: u32
+    dimension: u32
+    multisampled: u32
+}
+
+@repr(C) @derive(Copy) pub struct CStorageTextureLayout {
+    next: u64
+    access: u32
+    format: u32
+    dimension: u32
+}
+
+@repr(C) @derive(Copy) pub struct CBindGroupLayoutDescriptor {
+    next: u64
+    label: CText
+    count: u64
+    entries: u64
+}
+
+@repr(C) @derive(Copy) pub struct CPipelineLayoutDescriptor {
+    next: u64
+    label: CText
+    count: u64
+    groups: u64
+    immediate_size: u32
+}
+
+@repr(C) @derive(Copy) pub struct CBindGroupEntry {
+    next: u64
+    binding: u32
+    buffer: u64
+    offset: u64
+    size: u64
+    sampler: u64
+    view: u64
+}
+
+@repr(C) @derive(Copy) pub struct CBindGroupDescriptor {
+    next: u64
+    label: CText
+    layout: u64
+    count: u64
+    entries: u64
+}
+
+@repr(C) @derive(Copy) pub struct CVertexAttribute {
+    next: u64
+    format: u32
+    offset: u64
+    location: u32
+}
+
+@repr(C) @derive(Copy) pub struct CVertexBufferLayout {
+    next: u64
+    step: u32
+    stride: u64
+    count: u64
+    attributes: u64
+}
+
+@repr(C) @derive(Copy) pub struct CVertexState {
+    next: u64
+    module: u64
+    entry: CText
+    constant_count: u64
+    constants: u64
+    buffer_count: u64
+    buffers: u64
+}
+
+@repr(C) @derive(Copy) pub struct CPrimitiveState {
+    next: u64
+    topology: u32
+    strip_index: u32
+    front_face: u32
+    cull: u32
+    unclipped_depth: u32
+}
+
+@repr(C) @derive(Copy) pub struct CStencilFace {
+    compare: u32
+    fail: u32
+    depth_fail: u32
+    pass: u32
+}
+
+@repr(C) @derive(Copy) pub struct CDepthStencilState {
+    next: u64
+    format: u32
+    write: u32
+    compare: u32
+    front: CStencilFace
+    back: CStencilFace
+    read_mask: u32
+    write_mask: u32
+    bias: i32
+    bias_slope: f32
+    bias_clamp: f32
+}
+
+@repr(C) @derive(Copy) pub struct CMultisampleState {
+    next: u64
+    count: u32
+    mask: u32
+    alpha_to_coverage: u32
+}
+
+@repr(C) @derive(Copy) pub struct CBlendComponent {
+    operation: u32
+    source: u32
+    destination: u32
+}
+
+@repr(C) @derive(Copy) pub struct CBlendState {
+    color: CBlendComponent
+    alpha: CBlendComponent
+}
+
+@repr(C) @derive(Copy) pub struct CColorTarget {
+    next: u64
+    format: u32
+    blend: u64
+    mask: u64
+}
+
+@repr(C) @derive(Copy) pub struct CFragmentState {
+    next: u64
+    module: u64
+    entry: CText
+    constant_count: u64
+    constants: u64
+    target_count: u64
+    targets: u64
+}
+
+@repr(C) @derive(Copy) pub struct CRenderPipelineDescriptor {
+    next: u64
+    label: CText
+    layout: u64
+    vertex: CVertexState
+    primitive: CPrimitiveState
+    depth: u64
+    multisample: CMultisampleState
+    fragment: u64
+}
+
+@repr(C) @derive(Copy) pub struct CColorAttachment {
+    next: u64
+    view: u64
+    depth_slice: u32
+    resolve: u64
+    load: u32
+    store: u32
+    clear: Color
+}
+
+@repr(C) @derive(Copy) pub struct CDepthAttachment {
+    next: u64
+    view: u64
+    depth_load: u32
+    depth_store: u32
+    depth_clear: f32
+    depth_read_only: u32
+    stencil_load: u32
+    stencil_store: u32
+    stencil_clear: u32
+    stencil_read_only: u32
+}
+
+@repr(C) @derive(Copy) pub struct CRenderPassDescriptor {
+    next: u64
+    label: CText
+    color_count: u64
+    colors: u64
+    depth: u64
+    occlusion: u64
+    timestamps: u64
+}
+
+@repr(C) @derive(Copy) pub struct CBufferLayoutOfTexels {
+    offset: u64
+    row_bytes: u32
+    rows: u32
+}
+
+@repr(C) @derive(Copy) pub struct CTexelBuffer {
+    layout: CBufferLayoutOfTexels
+    buffer: u64
+}
+
+@repr(C) @derive(Copy) pub struct CTexelTexture {
+    texture: u64
+    mip: u32
+    x: u32
+    y: u32
+    z: u32
+    aspect: u32
+}
+
+@repr(C) @derive(Copy) pub struct CComputePipelineDescriptor {
+    next: u64
+    label: CText
+    layout: u64
+    stage_next: u64
+    module: u64
+    entry: CText
+    constant_count: u64
+    constants: u64
+}
+
+@repr(C) @derive(Copy) pub struct CComputePassDescriptor {
+    next: u64
+    label: CText
+    timestamps: u64
+}
+
+@repr(C) @derive(Copy) pub struct CWindowSource {
+    chain: CChain
+    owner: u64
+    window: u64
+}
+
+@repr(C) @derive(Copy) pub struct CSurfaceCapabilities {
+    next: u64
+    usages: u64
+    format_count: u64
+    formats: u64
+    present_count: u64
+    presents: u64
+    alpha_count: u64
+    alphas: u64
+}
+
+@repr(C) @derive(Copy) pub struct CSurfaceExtras {
+    chain: CChain
+    latency: u32
+}
+
+@repr(C) @derive(Copy) pub struct CSurfaceConfiguration {
+    next: u64
+    device: u64
+    format: u32
+    usage: u64
+    width: u32
+    height: u32
+    view_format_count: u64
+    view_formats: u64
+    alpha: u32
+    present: u32
+}
+
+@repr(C) @derive(Copy) pub struct CSurfaceTexture {
+    next: u64
+    texture: u64
+    status: u32
+}
+
+/// What a linked record is.
+const NO_ERROR: u32 = 1
+const SHADER_SOURCE_SPIRV: u32 = 1
+const SHADER_SOURCE_WGSL: u32 = 2
+const INSTANCE_EXTRAS: u32 = 0x0003_0004
+const SURFACE_EXTRAS: u32 = 0x0003_0008
+const SAMPLER_EXTRAS: u32 = 0x0003_000B
+const PIPELINE_EXTRAS: u32 = 0x0003_FF01
+const WINDOWS_SOURCE: u32 = 5
+const X11_SOURCE: u32 = 6
+const WAYLAND_SOURCE: u32 = 7
+const OCCLUDED: u32 = 0x0003_0001
+const SUCCESS: u32 = 1
+const NO_DEPTH_SLICE: u32 = 0xffff_ffff
+const PENDING: u32 = 2
+const MAPPED: u32 = 3

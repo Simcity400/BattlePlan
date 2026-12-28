@@ -1,0 +1,340 @@
+/// A widget about one country, before anybody has gone through the log of all of them.
+namespace campaign.open
+
+priv const LOST_ON_LAND: facts.kit.Field = facts.kit.COMBAT_LOG_MANPOWER.field("losses_0")
+priv const LOST_ON: facts.kit.Field = facts.kit.COMBAT_LOG_MANPOWER.field("date")
+priv const FIRST_HOUR: i32 = 1_380
+/// March begins at hour 1,416, and the game is loaded in it.
+priv const LOADED_AT: i32 = 1_430
+priv const LAST_HOUR: i32 = 1_450
+priv fn put_row(mut writer: record.write.Writer, at: u64, table: u64, key: record.file.Key, cells: [(facts.kit.Field, i64)]) fails { record.write.NotWritten } {
+    let row = writer.runs[at].states[table].born(key)?
+    for (field, number) in cells { writer.runs[at].states[table].set(row, field.column, .Number(number))? }
+}
+/// Countries 1 and 2 hold the slots 5 and 6 and each has an army that loses men in every hour. The second run goes on from the save of the first one's last hour.
+priv fn write_losses(path: str) needs { record.write.Writing } fails { record.write.NotWritten } {
+    let file = std.sys.Fs.open(path, .ReadWriteCreate) catch { error => fail .File(error) }
+    let writer = record.write.Writer.create(move file, record.write.LIVE_RULES)?
+    defer writer.close()
+    let (slot, group, viewing) = (facts.kit.COUNTRY_LINKS.field("canonical_slot"), facts.kit.ORDERS_GROUPS.field("is_army_group"), facts.kit.COMBAT_LOG_STATE.field("viewing_country_raw"))
+    for (run, first, last) in [(0u32, FIRST_HOUR, LOADED_AT), (1, LOADED_AT, LAST_HOUR)] {
+        let start = record.file.RunStart { first, ..record.file.RunStart.nowhere() }
+        if run == 1 {
+            start.join = .Some(record.file.Parent { run: 0, hour: LOADED_AT, evidence: 0 })
+            start.carried = true
+            start.loaded = .Some(LOADED_AT)
+        }
+        let at = writer.begin_run(run, start)?
+        let clock = declared(mut writer, at, facts.kit.CLOCK, [COUNTER])?
+        let holders = declared(mut writer, at, facts.kit.TAG_HOLDERS, [facts.kit.HOLDING_READS[0]])?
+        let links = declared(mut writer, at, facts.kit.COUNTRY_LINKS, [slot])?
+        let orders = declared(mut writer, at, facts.kit.ORDERS_GROUPS, [group])?
+        let groups = declared(mut writer, at, facts.kit.COMBAT_LOG_GROUPS, [facts.kit.COMBAT_LOG_GROUPS.field("ordinal")])?
+        let men = declared(mut writer, at, facts.kit.COMBAT_LOG_MANPOWER, [LOST_ON, LOST_ON_LAND])?
+        let _ = declared(mut writer, at, facts.kit.PLAYERS, [facts.kit.PLAYERS.field("country")])?
+        let state = declared(mut writer, at, facts.kit.COMBAT_LOG_STATE, [viewing])?
+        for hour in first..last + 1 {
+            put(mut writer, at, clock, 0, [(COUNTER, hour.to_i64() * 3)])?
+            put(mut writer, at, state, 0, [(viewing, 1)])?
+            for country in [1u64, 2] {
+                let handle = ((10 + country) << 32) | 70
+                let holder = writer.runs[at].states[holders].born(record.file.Key { high: country, low: ((4 + country) << 32) | country })?
+                writer.runs[at].states[holders].set(holder, facts.kit.HOLDING_READS[0].column, .Bytes(std.bytes.of_str(if country == 1 { "GER" } else { "ITA" })))?
+                put(mut writer, at, links, country, [(slot, (4 + country).to_i64())])?
+                put(mut writer, at, orders, handle, [(group, 0)])?
+                put_row(mut writer, at, groups, record.file.Key { high: country, low: handle }, [(facts.kit.COMBAT_LOG_GROUPS.field("ordinal"), 0)])?
+                // What was lost in February stays in the log until some hours into March.
+                let lost = (hour - FIRST_HOUR + 1).to_i64() * country.to_i64()
+                let is_march = hour >= 1_416
+                if !is_march || hour < 1_425 { put_row(mut writer, at, men, record.file.Key { high: country, low: (10 + country) << 32 }, [(LOST_ON, 1_400), (LOST_ON_LAND, if is_march { 36 * country.to_i64() } else { lost })])? }
+                if is_march { put_row(mut writer, at, men, record.file.Key { high: country, low: ((10 + country) << 32) | 1 }, [(LOST_ON, 1_416), (LOST_ON_LAND, lost)])? }
+            }
+            writer.end_hour(at, hour)?
+        }
+        writer.finish_run(run, [])?
+    }
+}
+
+/// What is said of rows that were left out stays in an answer, so the lists behind the rows may be others.
+priv fn same_rows(one: facts.kit.Answer, other: facts.kit.Answer) -> bool {
+    if one.keys != other.keys || one.missing != other.missing { return false }
+    for row in 0..one.keys.len() { for column in 0..one.figures.len() { if one.figure(column, row) != other.figure(column, row) { return false } } }
+    true
+}
+
+test "a widget about one country is told by its part alone, over a load, as the whole finding tells it, and nobody else is" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library, facts.kit.Plain(.Ok(12)) } {
+        let written = try write_losses("losses")
+        assert (if written is .Err(why) { why.text() } else { "written" }) == "written"
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let one = record.file.Recording.open_runs("losses", .Today, mut unpacker) catch { why => { assert why.text() == ""; return } }
+        let own = Campaign.of(move one, mut unpacker) catch { why => { assert why.text() == ""; return } }
+        defer own.close()
+        let other = record.file.Recording.open_runs("losses", .Today, mut unpacker) catch { why => { assert why.text() == ""; return } }
+        let whole = Campaign.of(move other, mut unpacker) catch { why => { assert why.text() == ""; return } }
+        defer whole.close()
+        let dataset: facts.all.Dataset = .MenLostMonthTotals { split: .Source }
+        whole.prepare([dataset]) catch { why => { assert why.text() == ""; return } }
+        let line = own.lines.find_index({ held => held.stretches.len() == 2 }) ?? 9
+        assert line < own.lines.len()
+
+        let question = facts.all.Question { dataset, which: facts.kit.Which.countries([5]) }
+        let nobody = facts.all.Question { dataset, which: facts.kit.Which.countries([6]) }
+        assert own.readiness_of_rows(line, question) is .Making
+        let asked = own.parts_of(line, facts.all.Questions { rows: [question.clone()] })
+        assert asked.len() == 1 && own.want_parts(asked) && !own.want_parts(asked)
+        let missing = own.missing()
+        loop {
+            let piece = make(own.recording, mut missing, record.write.Stop.new()) catch { why => { assert why.text() == ""; return } }
+            let .Some(made) = move piece else { break }
+            assert own.take(move made)
+        }
+        // The other country and the dataset as a whole are still to be made.
+        assert own.is_told_in_part(asked[0]) && own.readiness_of_rows(line, question) is .Ready && own.readiness_of_rows(line, nobody) is .Making && !own.is_made(dataset)
+        assert own.missing().parts.is_empty() && !own.want_parts(asked)
+        let (left, right, wrong, most) = (facts.all.Answers.nothing(), facts.all.Answers.nothing(), Vec.new<i32>(), 0u64)
+        for hour in FIRST_HOUR..LAST_HOUR + 1 {
+            own.answers(line, hour, facts.all.Questions { rows: [question.clone()] }, mut left) catch { why => { assert why.text() == ""; return } }
+            whole.answers(line, hour, facts.all.Questions { rows: [question.clone()] }, mut right) catch { why => { assert why.text() == ""; return } }
+            if !same_rows(left.of[0].answer, right.of[0].answer) { wrong.push(hour) }
+            most = std.num.max(most, right.of[0].answer.keys.len())
+        }
+        assert wrong.is_empty()
+        // Three causes in two months.
+        assert most == 6
+        // Once the whole is there it takes its place, with the same rows.
+        own.prepare([dataset]) catch { why => { assert why.text() == ""; return } }
+        assert own.is_made(dataset) && !own.is_told_in_part(asked[0])
+        own.answers(line, LAST_HOUR, facts.all.Questions { rows: [question.clone()] }, mut left) catch { why => { assert why.text() == ""; return } }
+        assert same_rows(left.of[0].answer, right.of[0].answer) && right.of[0].answer.keys.len() == 6
+    }
+}
+test "two widgets of one country that want two datasets of one finding are told together, whichever came first" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library, facts.kit.Plain(.Ok(12)) } {
+        assert (try write_losses("losses")) is .Ok(_)
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let one = record.file.Recording.open_runs("losses", .Today, mut unpacker) catch { why => { assert why.text() == ""; return } }
+        let own = Campaign.of(move one, mut unpacker) catch { why => { assert why.text() == ""; return } }
+        defer own.close()
+        let line = own.lines.find_index({ held => held.stretches.len() == 2 }) ?? 9
+        let first = facts.all.Question { dataset: .MenLostMonthTotals { split: .Source }, which: facts.kit.Which.countries([5]) }
+        let second = facts.all.Question { dataset: .MenLostMonthTotals { split: .ArmyGroup }, which: facts.kit.Which.countries([5]) }
+        let told: Vec<u8> = []
+        for round in 0u32..7 {
+            // The first page has one of them, every later one both.
+            let rows: Vec<facts.all.Question> = if round == 0 { [first.clone()] } else { [first.clone(), second.clone()] }
+            let _ = own.want_parts(own.parts_of(line, facts.all.Questions { rows }))
+            let missing = own.missing()
+            loop {
+                let piece = make(own.recording, mut missing, record.write.Stop.new()) catch { why => { assert why.text() == ""; return } }
+                let .Some(made) = move piece else { break }
+                let _ = own.take(move made)
+            }
+            let (a, b) = (own.readiness_of_rows(line, first) is .Ready, own.readiness_of_rows(line, second) is .Ready)
+            told.push((if a { 1u8 } else { 0u8 }) + (if b { 2u8 } else { 0u8 }))
+        }
+        assert told == [1u8, 3, 3, 3, 3, 3, 3]
+    }
+}
+priv fn lost_by(slot: u32) -> facts.all.Question { facts.all.Question { dataset: .MenLostMonthTotals { split: .Source }, which: facts.kit.Which.countries([slot]) } }
+/// Does whatever is left for the page, and says which jobs that were.
+priv fn all_made(mut own: Campaign) -> Vec<str> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+    let (missing, told) = (own.missing(), Vec.new<str>())
+    loop {
+        let (jobs, done) = (missing.to_fly(own.recording), try missing.here(own.recording, record.write.Stop.new()))
+        for job in jobs {
+            told.push(job.told())
+            let landed = job.fly(own.recording, record.write.Stop.new())
+            if (try missing.land(move landed)) is .Err(why) { assert why.text() == "" }
+        }
+        match move done {
+            .Ok(.Made(made)) => { assert own.take(move made) }
+            .Ok(.Looked) => {}
+            .Ok(.Nothing) => if jobs.is_empty() { break }
+            .Err(why) => { assert why.text() == ""; break }
+        }
+    }
+    told
+}
+test "widgets about two countries are told by one pass, a third asks only for what is missing, and nobody makes the whole for the page before somebody asks for everybody" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library, facts.kit.Plain(.Ok(12)) } {
+        assert (try write_losses("losses")) is .Ok(_)
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let one = record.file.Recording.open_runs("losses", .Today, mut unpacker) catch { why => { assert why.text() == ""; return } }
+        let own = Campaign.of(move one, mut unpacker) catch { why => { assert why.text() == ""; return } }
+        defer own.close()
+        let line = own.lines.find_index({ held => held.stretches.len() == 2 }) ?? 9
+        own.show_line(line)
+        let dataset: facts.all.Dataset = .MenLostMonthTotals { split: .Source }
+        own.want([dataset], [])
+        // Before the page has said whose rows it asks, the whole is only begun because there is nothing else to do, as something that nobody waits for yet: it ends as soon as a part is asked. What nobody makes in part, here who held which slot, waits for no word.
+        let early = own.missing()
+        let looked = try early.here(own.recording, record.write.Stop.new())
+        assert looked is .Ok(_)
+        let begun = early.to_fly(own.recording)
+        assert !early.is_asked && !begun.is_empty() && begun.all({ job => job.is_ahead() || !job.told().starts_with("a sweep of men-lost") })
+        let _ = own.want_newest([])
+        let asked = own.parts_of(line, facts.all.Questions { rows: [lost_by(5), lost_by(6)] })
+        assert asked.len() == 2 && asked.all({ part => part.is_alone }) && own.want_parts(asked)
+        let missing = own.missing()
+        assert missing.parts.len() == 1 && missing.parts[0].focus() == .Slots([5, 6]) && missing.shown.is_empty() && missing.others.len() == 1
+        // What flies for one of them isn't given out again.
+        let both = std.mem.replace(mut missing.parts[0].asks, [asked[0].clone()])
+        assert [job.told() for job in missing.to_fly(own.recording) if job.told().starts_with("the part")].len() == 1
+        missing.parts[0].asks = both
+        assert missing.part_to_fly(missing.parts[0]) is .Some(left) && left.focus() == .Slots([6])
+
+        let jobs = all_made(mut own)
+        assert jobs[0] == "the part of men-lost that is shown" && [job.clone() for job in jobs if job.starts_with("the part")].len() == 1
+        assert asked.all({ part => facts.all.has_part_for(own.found, dataset, part.line, part.focus) })
+        // The whole came behind the page: nobody asks for a part of it any more.
+        assert own.is_made(dataset) && own.parts_of(line, facts.all.Questions { rows: [lost_by(5)] }).is_empty()
+    }
+}
+test "a dataset of which somebody asks everybody is made whole for the page, whoever asks a part of it" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library, facts.kit.Plain(.Ok(12)) } {
+        assert (try write_losses("losses")) is .Ok(_)
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let one = record.file.Recording.open_runs("losses", .Today, mut unpacker) catch { why => { assert why.text() == ""; return } }
+        let own = Campaign.of(move one, mut unpacker) catch { why => { assert why.text() == ""; return } }
+        defer own.close()
+        let line = own.lines.find_index({ held => held.stretches.len() == 2 }) ?? 9
+        own.show_line(line)
+        let dataset: facts.all.Dataset = .MenLostMonthTotals { split: .Source }
+        own.want([dataset], [])
+        let _ = own.want_newest([])
+        let asked = own.parts_of(line, facts.all.Questions { rows: [facts.all.Question { dataset, which: facts.kit.Which.countries([5]) }, facts.all.Question { dataset }] })
+        assert asked.len() == 1 && !asked[0].is_alone && own.want_parts(asked)
+        let missing = own.missing()
+        assert missing.shown == [dataset].to_vec() && missing.parts.len() == 1 && missing.others.is_empty()
+    }
+}
+
+/// How far the part for the page that was left had come when somebody turned to the next one: its job is under way, has landed, its piece is on the way to the campaign, or was taken in.
+enum PartMoment { Flying, Landed, Given, Taken }
+/// Shows one page and then the other, as the crew and the app do it (`crew.lead`, `ask_parts`), and says what of the second went wrong. The whole finding would tell it as well, but behind everything else.
+priv fn turned_while(mut own: Campaign, whole: Campaign, line: u64, before: [facts.all.Question], after: [facts.all.Question], moment: PartMoment) -> str needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+    let stop = record.write.Stop.new()
+    let _ = asked_by(mut own, line, before)
+    let (missing, late, given, is_there) = (own.missing(), Vec.new<Landed>(), Vec.new<Made>(), false)
+    for _ in 0u32..100 {
+        for job in missing.to_fly(own.recording) {
+            let (is_part, landed) = (job.told().starts_with("the part"), job.fly(own.recording, stop))
+            if is_part && moment is .Flying { late.push(move landed); is_there = true; continue }
+            if (try missing.land(move landed)) is .Err(why) { return why.text() }
+            if is_part && moment is .Landed { is_there = true }
+        }
+        if is_there { break }
+        let done = try missing.here(own.recording, stop)
+        match move done {
+            .Ok(.Made(made)) => if made.told() == "the part of a finding that is shown" {
+                is_there = true
+                if moment is .Given { given.push(move made) } else { let _ = own.take(move made) }
+            } else { let _ = own.take(move made) }
+            .Ok(_) => {}
+            .Err(why) => return why.text()
+        }
+        if is_there { break }
+    }
+    if !is_there { return "no part of the first page" }
+
+    let asked = own.parts_of(line, facts.all.Questions { rows: after.to_vec() })
+    if asked_by(mut own, line, after) {
+        let next = own.missing()
+        next.go_on_from(move missing)
+        missing = move next
+    }
+    for made in move given { let _ = own.take(move made) }
+    for _ in 0u32..200 {
+        if asked.all({ part => own.is_told_in_part(part) }) { return other_than(own, whole, line, after) }
+        if asked.any({ part => own.is_made(part.dataset) }) { return "told by the whole alone" }
+        let jobs = missing.to_fly(own.recording)
+        // What was under way for the page that was left comes down behind the first jobs of this one.
+        for landed in move std.mem.replace(mut late, []) { if (try missing.land(move landed)) is .Err(why) { return why.text() } }
+        for job in jobs { if (try missing.land(job.fly(own.recording, stop))) is .Err(why) { return why.text() } }
+        let done = try missing.here(own.recording, stop)
+        match move done {
+            .Ok(.Made(made)) => { let _ = own.take(move made) }
+            .Ok(.Looked) => {}
+            .Ok(.Nothing) => if jobs.is_empty() { return "never told" }
+            .Err(why) => return why.text()
+        }
+    }
+    "no end"
+}
+/// Says what a page asks, in the app's order. True when somebody has to make something for it.
+priv fn asked_by(mut own: Campaign, line: u64, page: [facts.all.Question]) -> bool {
+    let shown: Vec<facts.all.Dataset> = []
+    for question in page { if !shown.contains(question.dataset) { shown.push(question.dataset) } }
+    let is_other = shown != own.wants.shown
+    own.want(shown, [])
+    let has_news = own.want_newest([])
+    own.want_parts(own.parts_of(line, facts.all.Questions { rows: page.to_vec() })) || has_news || is_other
+}
+/// Whether each question is told with the rows of the whole finding.
+priv fn other_than(own: Campaign, whole: Campaign, line: u64, questions: [facts.all.Question]) -> str needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+    let (left, right) = (facts.all.Answers.nothing(), facts.all.Answers.nothing())
+    own.answers(line, LAST_HOUR, facts.all.Questions { rows: questions.to_vec() }, mut left) catch { why => return why.text() }
+    whole.answers(line, LAST_HOUR, facts.all.Questions { rows: questions.to_vec() }, mut right) catch { why => return why.text() }
+    for at in 0..questions.len() { if !same_rows(left.of[at].answer, right.of[at].answer) { return "other rows" } }
+    ""
+}
+/// Pages of one dataset over the countries 5, 6 and 7, of which nobody holds the last: each set of them in one widget, and in a widget for each.
+priv fn pages_of(dataset: facts.all.Dataset) -> Vec<Vec<facts.all.Question>> {
+    let pages: Vec<Vec<facts.all.Question>> = []
+    let sets: Vec<Vec<u32>> = [[5], [6], [7], [5, 6], [5, 7], [6, 7], [5, 6, 7]]
+    for slots in sets {
+        pages.push([facts.all.Question { dataset, which: .Of(slots.clone()) }])
+        if slots.len() > 1 { pages.push([facts.all.Question { dataset, which: .Of([slot]) } for slot in slots]) }
+    }
+    pages
+}
+/// Turns from every page to every other one at each moment, and says which weren't told.
+priv fn turns_that_fail(datasets: [facts.all.Dataset], pages: [Vec<facts.all.Question>]) -> (u64, Vec<str>) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+    let (count, wrong): (u64, Vec<str>) = (0, [])
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let one = record.file.Recording.open_runs("losses", .Today, mut unpacker) catch { why => return (0, [why.text()]) }
+    let whole = Campaign.of(move one, mut unpacker) catch { why => return (0, [why.text()]) }
+    defer whole.close()
+    whole.prepare(datasets) catch { why => return (0, [why.text()]) }
+    for before in pages { for after in pages { for moment in [PartMoment.Flying, .Landed, .Given, .Taken] {
+        let other = record.file.Recording.open_runs("losses", .Today, mut unpacker) catch { why => return (count, [why.text()]) }
+        let own = Campaign.of(move other, mut unpacker) catch { why => return (count, [why.text()]) }
+        let line = own.lines.find_index({ held => held.stretches.len() == 2 }) ?? 9
+        own.show_line(line)
+        let why = turned_while(mut own, whole, line, before, after, moment)
+        own.close()
+        count += 1
+        if !why.is_empty() {
+            let at = match moment { .Flying => "flying", .Landed => "landed", .Given => "given", .Taken => "taken" }
+            wrong.push("${facts.all.Questions { rows: before.clone() }.text()} to ${facts.all.Questions { rows: after.clone() }.text()}, $at: $why")
+        }
+    } } }
+    (count, wrong)
+}
+test "whoever turns to other countries while a part is made is told in part, from any set to any other, in one widget or several, at every moment" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library, facts.kit.Plain(.Ok(12)) } {
+        assert (try write_losses("losses")) is .Ok(_)
+        // Two datasets of one finding as well: a part that was put together for one of them doesn't tell the other.
+        let (source, group): (facts.all.Dataset, facts.all.Dataset) = (.MenLostMonthTotals { split: .Source }, .MenLostMonthTotals { split: .ArmyGroup })
+        let pages = pages_of(source)
+        pages.push([facts.all.Question { dataset: group, which: .Of([5]) }])
+        pages.push([facts.all.Question { dataset: source, which: .Of([5]) }, facts.all.Question { dataset: group, which: .Of([5, 6]) }])
+        let (count, wrong) = turns_that_fail([source, group], pages)
+        assert std.text.join(wrong, "\n") == ""
+        assert count == 676
+    }
+}
+test "the same for a dataset that rests on findings of everybody beside its part" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library, facts.kit.Plain(.Ok(12)) } {
+        assert (try write_losses("losses")) is .Ok(_)
+        let (count, wrong) = turns_that_fail([.CasualtyBreakdown], pages_of(.CasualtyBreakdown))
+        assert std.text.join(wrong, "\n") == ""
+        assert count == 484
+    }
+}

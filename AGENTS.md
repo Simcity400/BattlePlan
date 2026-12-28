@@ -1,6 +1,6 @@
 # Working on BattlePlan
 
-BattlePlan records campaigns and replays them in a Windows app. The recording is the product: if it is wrong or silently incomplete, everything built on it is wrong.
+BattlePlan records campaigns and replays them in a desktop app. The recording is the product: if it is wrong or silently incomplete, everything built on it is wrong.
 
 `docs/adr/` is background. CI, lints and `tools/agent_guard.py` hold every rule a machine can check.
 
@@ -17,7 +17,7 @@ Use these words for these things.
 - **game** is the supported strategy game. **mod stack** is the mods and DLC a recording was made with.
 - **collector** is `collector.dll`, loaded into the game. **recorder** is the tray app (`battleplan-recorder.exe`) that attaches the collector and writes the recording. **recorder CLI** is `battleplan-cli dev record --out DIR`; agents record with it, never the tray app.
 - **spool** is the recoverable file written while recording. **recording** (or **replay**) is the published, indexed `.battleplan` file. **branch** is a continuous stretch of history; a load, a new session or a jump in time starts a new one.
-- **viewer** is the map. **dashboard** is the chart, table and timeline overview; `dashboard-core` is its contract and names no product. **desktop app** is the native program around both (`battleplan.exe`, package `app-shell`).
+- **viewer** is the map. **dashboard** is the chart, table and timeline overview. Its contract names no product. **desktop app** is the native program around both (`apps/battleplan`).
 - **popup** is a window over the page from a widget, the map or a popup; it shows its widget's time, with no time control. **drill-down** changes a widget in place.
 
 ## Ways to hurt yourself
@@ -35,7 +35,7 @@ Use these words for these things.
 - Name offsets for what they are. Read game data from the user's own installation at run time.
 - An unrecognised game build is a warning, never a refusal. Each build-specific part verifies itself.
 - Mods are first-class: read content through the recorded mod stack, hard-code nothing from vanilla, and refuse anything unsupported by name.
-- Game sites are `engine_sites::Rva` keys resolved only through the located image (`engine_sites::at`, `hook`, `which`), never as base + offset.
+- Resolve game sites (`exe.Rva`) through the located image using `exe.sites.at`, `hook` or `which`, never as base + offset.
 
 ## Changing things
 
@@ -47,10 +47,10 @@ Use these words for these things.
 
 ## Proving it works
 
-- Check by running the real thing. End-to-end tests in `crates/app-shell/tests` drive the app and its command line; add a case there when a fixed bug could come back. Unit tests: only where `tools/check-unit-tests.py` allows them.
+- Run the real thing. Add regressions in `e2e/` for the app and CLI, package tests in `*_tests.blood`. Use `python tools/blood.py setup`, then `check FILE` and `test FILE_tests.blood` through that tool. Use `python tools/blood.py asks SURFACE/CASE` or `python tools/blood.py e2e SURFACE/CASE`.
 - Show evidence, not claims: the command and what it printed, a picture from `python tools/dev.py shot`, or the same `battleplan-cli` read before and after.
-- Before review run `python tools/cargo.py clippy --changed`. Just before pushing run `python tools/ci.py check` once. CI runs the suite; merge on green `check` only.
-- Build `--release` only for perf runs or non-UI binaries; ship via Actions. Use Boat only on request or with overflow enabled.
+- Before review run `python tools/blood.py lint PACKAGE` on changed packages. Just before pushing run `python tools/ci.py check` once. CI runs the suite. Merge on green `check` only.
+- Use `--dev` for UI work. Ship via Actions. Use Boat only on request or with overflow enabled.
 - One agent runs the game at a time. Load straight into a save (`-ContinueLastSave`), never through the main menu unless you need a new save.
 
 ## Pull requests

@@ -1,0 +1,153 @@
+/// What the speed of a moving division hangs on besides itself: the state it stands in, its country's modifiers, the rivers on its way, the ships that would carry it, and whether it is in
+/// supply abroad. Five tables, with a row only for what some division on the move needs this hour.
+///
+/// ways.blood finds the divisions that move and the provinces on their ways, terms.blood reads what the tables say of them.
+namespace collector.divisions.speeds
+
+/// K10's watches. `templates` (`collector.designs.templates.TEMPLATES`): which modifiers the battalions of a template ask for, by the template's address. `subunits`
+/// (`collector.designs.subunits.LOCAL_SUBUNITS`): what a country has changed in the battalions themselves, whoever it is; after a touch no template's list stands.
+@derive(Copy)
+pub struct Templates { pub templates: collector.timing.Watch, pub subunits: collector.timing.Watch }
+
+pub struct Speeds {
+    pub withheld: collector.memory.Withheld
+    priv ground: Ground
+    /// The ways of the look `looked`.
+    priv ways: Ways
+    priv demands: Demands
+    priv cache: engine.ship.SpeedCache
+    /// For each division of the census how its battle slows it, as `combat_movement` answers.
+    priv slowed: Vec<(u64, Option<Option<i64>>)>
+    /// What the last look found, or why it found nothing.
+    priv found: Found
+    priv refusal: Option<str>
+    /// The look that `demands` is of, or 0 when nothing vouches for it.
+    priv looked: u32
+    priv world: u64
+    priv states: collector.projection.Rows<record.tables.domains.world.MovementStateTermRow>
+    priv access: collector.projection.Rows<record.tables.domains.world.CoreSupplyAccessRow>
+    priv entries: collector.projection.Rows<record.tables.domains.world.CountryUnitSpeedEntryRow>
+    priv rivers: collector.projection.Rows<record.tables.domains.world.RiverRelationRow>
+    priv transports: collector.projection.Rows<record.tables.domains.world.OwnerTransportSpeedRow>
+}
+priv struct Found {
+    states: Vec<record.tables.domains.world.MovementStateTermRow>
+    access: Vec<record.tables.domains.world.CoreSupplyAccessRow>
+    entries: Vec<record.tables.domains.world.CountryUnitSpeedEntryRow>
+    rivers: Vec<record.tables.domains.world.RiverRelationRow>
+    transports: Vec<record.tables.domains.world.OwnerTransportSpeedRow>
+}
+priv fn Found.nothing() -> Found { Found { states: [], access: [], entries: [], rivers: [], transports: [] } }
+priv const NOT_READ: str = "division speed terms not captured"
+pub struct SpeedsTold {
+    pub states: collector.projection.Told<record.tables.domains.world.MovementStateTermRow>
+    pub access: collector.projection.Told<record.tables.domains.world.CoreSupplyAccessRow>
+    pub entries: collector.projection.Told<record.tables.domains.world.CountryUnitSpeedEntryRow>
+    pub rivers: collector.projection.Told<record.tables.domains.world.RiverRelationRow>
+    pub transports: collector.projection.Told<record.tables.domains.world.OwnerTransportSpeedRow>
+}
+pub fn Speeds.new() -> Speeds {
+    Speeds {
+        withheld: collector.memory.Withheld.nothing(), ground: Ground.new(), ways: Ways.nothing(), demands: Demands.new(), cache: engine.ship.SpeedCache.new(), slowed: [], found: Found.nothing(), refusal: .Some(NOT_READ), looked: 0, world: 0
+        states: collector.projection.Rows.new(), access: collector.projection.Rows.new(), entries: collector.projection.Rows.new(), rivers: collector.projection.Rows.new(), transports: collector.projection.Rows.new()
+    }
+}
+
+/// Behind the closed gate. `sees_buildings`: the family `building_changes` stands, without which nobody can say whether the map is being edited (`world_inputs.is_map_stable`). K17 asks
+/// `why_missing(.BuildingChanges).is_none()`.
+///
+/// **Cost:** nothing for a division that stands still, and for one that goes the way that it went an hour ago only what hangs on more than the way: the steps, the rivers and the seas on it are kept (`Census.others`). For the others their ways, and once for each that is named: who controls a province, the modifiers of a state for a country, how two countries
+/// stand to each other, a battle. Provinces with their states and regions, and what lies between two of them, are read once in a world while the map isn't edited. The entries of a
+/// country are read only when they are new or `countries.COUNTERS` has touched it.
+pub fn Speeds.read(mut speeds: Speeds, at: collector.projection.At, census: collector.divisions.Census, templates: Templates, sees_buildings: bool) needs { collector.core.Reading } {
+    let since: u32 = if speeds.world == at.world { speeds.looked } else { 0 }
+    if speeds.world != at.world { speeds.ground = Ground.new() }
+    speeds.world = at.world
+    speeds.looked = 0
+    speeds.slowed.clear()
+    speeds.found = Found.nothing()
+    speeds.refusal = match census.outcome {
+        .Rows(_) => Option<str>.None
+        .Partial { .. } => .Some("division census truncated")
+        .Unavailable(why) => .Some(why.clone())
+    }
+    if speeds.refusal.is_some() { return }
+
+    // Out of the way, so that each can change while the others are looked at.
+    let withheld = std.mem.replace(mut speeds.withheld, collector.memory.Withheld.nothing())
+    let ground = std.mem.replace(mut speeds.ground, Ground.new())
+    let cache = std.mem.replace(mut speeds.cache, engine.ship.SpeedCache.new())
+    let before = std.mem.replace(mut speeds.ways, Ways.nothing())
+    let countries: Option<engine.country.CountryReader> = .None
+    let ways = withheld.reading(.MovementStateTerms, { =>
+        let is_same_ground = ground.begin(at.game, collector.observe.changes.world_inputs.is_map_stable(sees_buildings))
+        // A division that is what it was goes the same way over the same ground.
+        let stand = if is_same_ground { census.standing(since, 0, census.seeds.len()) } else { [] }
+        let found = ground.ways(census.seeds, at.look, before, stand)
+        if !found.movers.is_empty() {
+            countries = (try engine.country.CountryReader.new(at.game)).ok()
+            ground.decide(mut found, countries, at.game, at.look)
+        }
+        found
+    })
+    withheld.reading(.DivisionStatus, { => slowed_by(census.seeds, ways, mut speeds.slowed) })
+    if !ways.movers.is_empty() {
+        let states = withheld.reading(.MovementStateTerms, { => state_terms(ground, ways, countries) })
+        let access = withheld.reading(.CoreSupplyAccess, { => supply_access(ground, ways, countries, at.game) })
+        let rivers = rivers_on(mut withheld, mut ground, mut ways, before, countries, at)
+        let transports = ships_on(mut withheld, mut ground, mut ways, before, at, mut cache)
+        speeds.found = Found { states: move states, access: move access, entries: [], rivers: move rivers, transports: move transports }
+    }
+    let entries = withheld.reading(.CountryUnitSpeedEntries, { => speeds.demands.entries(ways, countries, templates, since, at.look) })
+    speeds.found.entries = move entries
+    speeds.withheld = move withheld
+    speeds.ground = move ground
+    speeds.ways = move ways
+    speeds.cache = move cache
+    speeds.looked = at.look
+}
+
+/// These two change the ways while they read, so each is a function of its own: what `reading` answers may be lent by all that its closure uses.
+priv fn rivers_on(mut withheld: collector.memory.Withheld, mut ground: Ground, mut ways: Ways, before: Ways, countries: Option<engine.country.CountryReader>, at: collector.projection.At) -> Vec<record.tables.domains.world.RiverRelationRow> needs { engine.memory.Game } {
+    let rows: Vec<record.tables.domains.world.RiverRelationRow> = []
+    withheld.reading(.RiverRelations, { => rows.append_move(river_relations(mut ground, mut ways, before, countries, at.game, at.look)) })
+    rows
+}
+priv fn ships_on(mut withheld: collector.memory.Withheld, mut ground: Ground, mut ways: Ways, before: Ways, at: collector.projection.At, mut cache: engine.ship.SpeedCache) -> Vec<record.tables.domains.world.OwnerTransportSpeedRow> needs { engine.memory.Game } {
+    let rows: Vec<record.tables.domains.world.OwnerTransportSpeedRow> = []
+    withheld.reading(.DivisionTransportSpeeds, { => rows.append_move(transport_speeds(mut ground, mut ways, before, at.game, mut cache)) })
+    rows
+}
+
+/// How the first battle that a division attacks in slows it, for its row in `DivisionStatus`. `position` is its place in the census, where it is found at once. `.None`: it couldn't be read;
+/// `.Some(.None)`: nothing slows it. **Cost:** one comparison, or a look-up when it stands elsewhere.
+pub fn Speeds.combat_movement(speeds: Speeds, position: u64, division: u64) -> Option<Option<i64>> {
+    if position < speeds.slowed.len() && speeds.slowed[position].0 == division { return speeds.slowed[position].1 }
+    let place = speeds.slowed.find_index({ one => one.0 == division })?
+    speeds.slowed[place].1
+}
+
+/// Once the game goes on. **Cost:** the rows are made and compared with those of the hour before. They are small, and as many as the ways of the hour ask for.
+pub fn Speeds.tell(mut speeds: Speeds, at: collector.projection.At, stretch: collector.projection.Stretch) -> SpeedsTold {
+    let Found { states, access, entries, rivers, transports } = std.mem.replace(mut speeds.found, Found.nothing())
+    SpeedsTold {
+        states: told_of(mut speeds.states, stretch.at(.MovementStateTerms, at.hour), speeds.refusal, move states)
+        access: told_of(mut speeds.access, stretch.at(.CoreSupplyAccess, at.hour), speeds.refusal, move access)
+        entries: told_of(mut speeds.entries, stretch.at(.CountryUnitSpeedEntries, at.hour), speeds.refusal, move entries)
+        rivers: told_of(mut speeds.rivers, stretch.at(.RiverRelations, at.hour), speeds.refusal, move rivers)
+        transports: told_of(mut speeds.transports, stretch.at(.DivisionTransportSpeeds, at.hour), speeds.refusal, move transports)
+    }
+}
+priv fn told_of<R: record.rows.Row + std.Eq + std.Clone + std.Storable>(mut kept: collector.projection.Rows<R>, at: collector.projection.Moment, refusal: Option<str>, move rows: Vec<R>) -> collector.projection.Told<R> {
+    let outcome: engine.memory.Outcome = if refusal is .Some(why) { .Unavailable(why.clone()) } else { .Rows(rows.len()) }
+    kept.tell(at, outcome, move rows)
+}
+/// Whether two readers have found the same, for a comparison.
+fn Speeds.is_alike(speeds: Speeds, other: Speeds) -> bool {
+    speeds.refusal == other.refusal && speeds.slowed == other.slowed && speeds.found.states == other.found.states && speeds.found.access == other.found.access && speeds.found.entries == other.found.entries && speeds.found.rivers == other.found.rivers && speeds.found.transports == other.found.transports
+}
+pub fn Speeds.forget(mut speeds: Speeds) {
+    let withheld = std.mem.replace(mut speeds.withheld, collector.memory.Withheld.nothing())
+    speeds = Speeds.new()
+    speeds.withheld = move withheld
+}

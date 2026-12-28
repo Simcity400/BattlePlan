@@ -1,0 +1,903 @@
+/// The theme editor: a window over the app, which stays usable, with the colours of a theme and everything else that it sets. While a colour is chosen in it the app
+/// is darkened but for the places that are drawn in it, and Inspect finds the colour of whatever is pointed at.
+namespace app.pages
+
+const EDIT_THEME: str = "Edit Theme"
+priv const CREATE_THEME: str = "Create Theme"
+priv const DISCARD_CHANGES: str = "Discard Changes"
+priv const REMOVE_IMAGE: str = "Remove Image"
+priv const FILTER: str = "Filter Colours"
+priv const BACK_TO_DERIVED: str = "Back To Derived"
+
+/// A colour that can be chosen: one of the three that the others follow from, one role, or one of the charts by its place.
+@derive(Copy, Eq)
+enum Pick { Background, Accent, Glow, Role(draw.style.ColourRole), Series(u64) }
+priv const INPUTS: [Pick; 3] = [.Background, .Accent, .Glow]
+/// Tells it from the others in a key.
+priv fn Pick.number(pick: Pick) -> u64 {
+    match pick {
+        .Background => 0
+        .Accent => 1
+        .Glow => 2
+        .Role(role) => 100 + role.at()
+        .Series(slot) => 1000 + slot
+    }
+}
+/// `glass-panel-flat` as `Glass Panel Flat`.
+fn role_label(role: draw.style.ColourRole) -> str {
+    let words: Vec<str> = []
+    for word in role.name().split("-") { words.push(if word.is_empty() { "" } else { "${game.text.upper("${word[..1]}")}${word[1..]}" }) }
+    std.text.join(words, " ")
+}
+fn Pick.label(pick: Pick) -> str {
+    match pick {
+        .Background => "Background"
+        .Accent => "Accent"
+        .Glow => "Glow"
+        .Role(role) => role_label(role)
+        .Series(slot) => "Chart Colour ${slot + 1}"
+    }
+}
+/// The roles that are drawn in it itself.
+priv fn Pick.mapped(pick: Pick) -> Vec<draw.style.ColourRole> {
+    match pick {
+        .Background => [.SurfaceCanvas]
+        .Accent => [.Accent]
+        .Glow => [.BackdropGlowA, .BackdropGlowB]
+        .Role(_) | .Series(_) => []
+    }
+}
+
+// What a theme says of a colour.
+
+/// One variant of a theme.
+fn half_held(theme: settings.look.Theme, half: settings.look.Half) -> Option<view settings.look.ThemeHalf> from { theme } { if theme.half(half) is .Some(own) { .Some(own) } else { .None } }
+/// The variant that is edited, or the other one while the theme lacks it: for the turn in which it was removed.
+priv fn half_edited(editing: settings.choices.Editing) -> Option<view settings.look.ThemeHalf> from { editing } { half_held(editing.draft, editing.draft.shown(editing.half)) }
+priv fn written(half: settings.look.ThemeHalf, pick: Pick) -> Option<str> {
+    match pick {
+        .Background => .Some(half.canvas.clone())
+        .Accent => .Some(half.accent.clone())
+        .Glow => .Some(half.glow.clone())
+        .Role(role) => half.colours.get_cloned(role.name())
+        .Series(slot) => half.series.get_cloned(slot)
+    }
+}
+priv fn read_colour(text: Option<str>) -> Option<draw.style.Colour> {
+    let .Some(own) = text else { return .None }
+    let read: Option<draw.style.Colour> = try settings.look.parse_colour(own)
+    read
+}
+/// The colour that the theme sets, or else the one that is drawn.
+priv fn shown_colour(tokens: draw.style.Tokens, half: settings.look.ThemeHalf, pick: Pick) -> Option<draw.style.Colour> {
+    if read_colour(written(half, pick)) is .Some(own) { return .Some(own) }
+    match pick {
+        .Role(role) => .Some(tokens.colour.get(role))
+        .Series(slot) => tokens.series.slot(slot)
+        .Background => .Some(tokens.colour.get(.SurfaceCanvas))
+        .Accent => .Some(tokens.colour.get(.Accent))
+        .Glow => .None
+    }
+}
+/// What is looked for when the uses of a colour are asked: for one of the three also the roles of another one that is the same, and every role that is drawn in it.
+fn roles_asked(tokens: draw.style.Tokens, half: settings.look.ThemeHalf, pick: Pick) -> (Vec<draw.style.ColourRole>, Vec<u64>) {
+    if pick is .Role(role) { return ([role], []) }
+    if pick is .Series(slot) { return ([], [slot]) }
+    let value = read_colour(written(half, pick))
+    let roles: Vec<draw.style.ColourRole> = []
+    for input in INPUTS {
+        let is_same = input == pick || (value is .Some(_) && read_colour(written(half, input)) == value)
+        if is_same { for role in input.mapped() { if !roles.contains(role) { roles.push(role) } } }
+    }
+    if value is .Some(colour) { for role in draw.style.ColourRole.ALL { if tokens.colour.get(role) == colour && !roles.contains(role) { roles.push(role) } } }
+    (roles, [])
+}
+/// The theme with another colour in one variant; nothing takes back what it sets itself. Only a role may let light through, but not the ground of all.
+priv fn with_colour(theme: settings.look.Theme, half: settings.look.Half, pick: Pick, colour: Option<draw.style.Colour>) -> settings.look.Theme {
+    let .Some(held) = half_held(theme, half) else { return theme.clone() }
+    let values = held.to_owned()
+    let is_clear = if pick is .Role(role) { !(role is .SurfaceCanvas) } else { false }
+    let text: Option<str> = if colour is .Some(own) { .Some(settings.look.colour_text(if is_clear { own } else { draw.style.Colour.opaque(own.srgb) })) } else { .None }
+    match pick {
+        .Background => if text is .Some(own) { values.canvas = own }
+        .Accent => if text is .Some(own) { values.accent = own }
+        .Glow => if text is .Some(own) { values.glow = own }
+        .Role(role) => { if text is .Some(own) { values.colours.insert(role.name(), own) } else { let _ = values.colours.remove(role.name()) } }
+        .Series(slot) => { if text is .Some(own) { values.series.insert(slot, own) } else { let _ = values.series.remove(slot) } }
+    }
+    theme.with_half(half, .Some(values))
+}
+/// The theme with the variant that it lacks: that of the app's own theme with the accent and the glow of the other one.
+fn with_new_variant(theme: settings.look.Theme, half: settings.look.Half) -> settings.look.Theme {
+    let usual = settings.look.theme_of(settings.look.reference())
+    let .Some(held) = half_held(usual, half) else { return theme.clone() }
+    let values = held.to_owned()
+    if half_held(theme, half.other()) is .Some(other) {
+        values.accent = other.accent.clone()
+        values.glow = other.glow.clone()
+    }
+    values.colours = std.BTreeMap.new()
+    values.series = std.BTreeMap.new()
+    theme.with_half(half, .Some(values))
+}
+/// How well a role for texts can be read, in words and whether it is enough. Nothing for the other roles.
+priv fn contrast_of(tokens: draw.style.Tokens, role: draw.style.ColourRole) -> Option<(str, bool)> needs { sys.maths.C64 } {
+    if role.group() != "Text" { return .None }
+    let canvas = tokens.colour.get(.SurfaceCanvas)
+    let ground = tokens.colour.get(if role is .TextOnAccent { .Accent } else { .GlassPanelFlat }).over(canvas)
+    let ratio = draw.style.contrast_ratio(tokens.colour.get(role).over(ground).srgb, ground.srgb)
+    .Some(("${game.text.fixed_f32(ratio, 1)}:1", ratio >= draw.style.text_floor()))
+}
+/// How many chart colours are shown at first: as many as a theme of the app sets at most.
+priv fn usual_series() -> u64 {
+    let most: u64 = 0
+    for theme in draw.style.BUILT_IN_THEMES { for half in theme.halves { most = std.num.max(most, half.series.len()) } }
+    most
+}
+
+// The grounds.
+
+/// Behind all of the window, or behind the part beside the bars alone.
+@derive(Copy, Eq)
+priv enum Place { Window, Main }
+@derive(Copy, Eq)
+priv enum GroundKind { Same, Ambient, Solid, Image, Clear }
+priv fn Place.name(place: Place) -> str { if place is .Window { "window" } else { "main" } }
+priv fn Place.image_use(place: Place) -> settings.choices.ImageUse { if place is .Window { .Backdrop } else { .MainBackdrop } }
+priv fn Place.ground(place: Place, theme: settings.look.Theme) -> Option<settings.look.Ground> { if place is .Window { .Some(settings.look.ground(theme)) } else { theme.style.main.clone() } }
+priv fn Place.with(place: Place, theme: settings.look.Theme, ground: Option<settings.look.Ground>) -> settings.look.Theme {
+    let next = theme.clone()
+    if place is .Main { next.style.main = ground.clone() } else if ground is .Some(own) {
+        next.style.backdrop = own.backdrop.clone()
+        next.style.image = own.image
+    }
+    next
+}
+priv fn kind_of(ground: Option<settings.look.Ground>) -> GroundKind {
+    let .Some(own) = ground else { return .Same }
+    match own.backdrop { .Ambient => .Ambient, .Solid => .Solid, .Image(_) => .Image, .Clear => .Clear }
+}
+priv fn GroundKind.label(kind: GroundKind) -> str { match kind { .Same => "Same", .Ambient => "Ambient", .Solid => "Solid", .Image => "Image", .Clear => "Clear" } }
+/// Those that can be chosen. A clear one can't be chosen, but a theme may have it.
+priv fn Place.kinds(place: Place, now: GroundKind) -> Vec<GroundKind> {
+    let out: Vec<GroundKind> = if place is .Main { [.Same, .Ambient, .Solid, .Image] } else { [.Ambient, .Solid, .Image] }
+    if place is .Window && now is .Clear { out.push(.Clear) }
+    out
+}
+
+// The window.
+
+@derive(Copy, Eq)
+priv enum Tab { Colours, Style }
+/// What a control does.
+@derive(Eq)
+priv enum EditAct {
+    Select(Pick), Swatch(Pick), Reset(Pick), Hex(Pick), Opacity(Pick)
+    Mode, Contrast, MoreSeries, Tab(Tab)
+    Ground(Place), Image(Place, str), RemoveImage(str), AddImage(Place), Dim(Place), Blur(Place)
+    Pattern, Panels, Glass, Surface(draw.style.FloatingSurface), EachCorner, CornerScale, Corner(settings.look.CornerRole), Font(settings.look.FontRole)
+    Name, Variant, RemoveVariant, Inspect, Minimise, Leave, Save
+}
+/// What is asked first.
+@derive(Eq)
+priv enum EditQuestion { Discard, RemoveVariant, RemoveImage(str) }
+/// The window is held by its head or its corner. `Not`: the press was on a button in the head, which moves nothing.
+@derive(Copy, Eq)
+priv enum Grip { Not, Head(draw.marks.Point), Corner(draw.marks.Point) }
+struct EditorPanel {
+    acts: app.menus.Acts<EditAct>
+    /// Where it was put, and how large it was pulled, if ever.
+    at: Option<draw.marks.Point> = .None
+    size: Option<(f32, f32)> = .None
+    /// Where it lies now, and in which window; how high it is while it isn't folded.
+    rect: draw.marks.Rect = draw.marks.Rect {}
+    window: draw.marks.Rect = draw.marks.Rect {}
+    full: f32 = 0.0f32
+    grip: Option<Grip> = .None
+    is_minimised: bool = false
+    fold: ui.motion.Tween = ui.motion.Tween {}
+    tab: Tab = .Colours
+    is_advanced: bool = false
+    has_more_series: bool = false
+    has_corners: bool = false
+    selected: Option<Pick> = .None
+    /// The colour whose picker is unfolded.
+    picker: Option<Pick> = .None
+    /// The question that is open with the control that asked it, and its words, nothing or one.
+    question: Option<(EditQuestion, draw.marks.Key)> = .None
+    words: Vec<app.menus.Confirm> = []
+    is_inspecting: bool = false
+    /// Since when the pointer rests where it is.
+    still: Option<(draw.marks.Point, f64)> = .None
+    wait: Option<f32> = .None
+    /// What is asked of others, nothing or one each.
+    usage: Vec<UsageAsk> = []
+    inspect: Vec<InspectAsk> = []
+    /// The places that are lit, how clearly, and what Inspect has found.
+    lights: Vec<Use> = []
+    light: ui.motion.Tween = ui.motion.Tween {}
+    found: Option<(Use, draw.style.ColourRole)> = .None
+    is_open: bool = false
+}
+fn EditorPanel.new() -> EditorPanel { EditorPanel { acts: app.menus.Acts.new<EditAct>() } }
+
+fn editor_key() -> draw.marks.Key { OwnSurface.ThemeEditor.key() }
+priv fn part_key(name: str) -> draw.marks.Key { editor_key().child(name) }
+priv fn pick_key(name: str, pick: Pick) -> draw.marks.Key { editor_key().child((name.clone(), pick.number())) }
+priv fn ground_key(name: str, place: Place) -> draw.marks.Key { editor_key().child((name.clone(), place.name())) }
+priv fn asked_key() -> draw.marks.Key { part_key("question") }
+priv const HEAD_BUTTONS: [str; 3] = ["inspect", "minimise", "close"]
+
+/// How wide the word of a tab was laid out last, 0 before.
+priv fn tab_width(s: app.menus.Surfaces, tab: Tab) -> f32 { if s.whole_place_of(editor_key(), tab_key(tab)) is .Some(rect) { rect.width() } else { 0.0 } }
+/// `tabs`: how wide both words are. The line below them follows where they lay in the build before, so another one comes after a build in which that changed.
+fn EditorPanel.stamp(own: EditorPanel, given: Given, look: app.bars.Look, width: f32, height: Option<f32>, tabs: (f32, f32)) -> draw.marks.Stamp {
+    let d = draw.marks.Digest.new()
+    d.f32(tabs.0)
+    d.f32(tabs.1)
+    d.u64(given.app.changes())
+    d.f32(width)
+    d.f32(height ?? -1.0)
+    d.u64(if own.selected is .Some(pick) { pick.number() + 1 } else { 0 })
+    d.u64(if own.picker is .Some(pick) { pick.number() + 1 } else { 0 })
+    d.u64(given.uses.len())
+    d.u64(given.fonts.len())
+    for on in [own.is_minimised, own.tab is .Style, own.is_advanced, own.has_more_series, own.has_corners, own.is_inspecting, look.tokens.mode is .Dark] { d.u8(if on { 1 } else { 0 }) }
+    d.stamp()
+}
+/// Shows it while a theme is edited, and works out what is asked of others. While nothing is edited it forgets all.
+fn EditorPanel.show(mut own: EditorPanel, mut s: app.menus.Surfaces, given: Given, look: app.bars.Look, router: ui.route.Router, window: draw.marks.Rect, now: f64, dt: f32) needs { draw.text.Measure, sys.maths.C, sys.maths.C64 } {
+    let .Some(editing) = given.app.theme().editing() else {
+        if own.is_open { own = EditorPanel.new() }
+        return
+    }
+    let c = look.c()
+    let motions = look.tokens.motion
+    let is_first = !own.is_open
+    own.is_open = true
+    own.window = window
+    own.fold.aim(if own.is_minimised { 1.0 } else { 0.0 }, motions.control, look.is_reduced || is_first)
+    own.fold.step(dt)
+    let top = window.y0 + c.bar_row_height + c.popover_gap
+    let most = (window.y1 - top - c.builder_margin).max(c.builder_min_height)
+    let pulled = own.size ?? (c.builder_width, 0.0)
+    let width = if own.is_minimised { c.builder_minimised_width } else { pulled.0.max(c.builder_min_width) }
+    let usual = draw.marks.Point { x: window.x1 - width - c.builder_margin, y: top }
+    let wanted = own.at ?? usual
+    let at = draw.marks.Point { x: wanted.x.clamp(window.x0, (window.x1 - width).max(window.x0)), y: wanted.y.clamp(window.y0, (window.y1 - c.builder_header_height).max(window.y0)) }
+    // As high as its content until it was pulled, or while it folds.
+    let folded = own.fold.value()
+    let is_pulled = own.size is .Some(_)
+    let full = (if is_pulled { pulled.1.max(c.builder_min_height) } else { own.full.max(c.builder_header_height) }).min(most)
+    let height: Option<f32> = if folded > 0.0 { .Some(full + (c.builder_header_height - full) * folded) } else if is_pulled { .Some(full) } else { .None }
+    let title = if editing.base is .Some(_) { EDIT_THEME } else { CREATE_THEME }
+    let tabs = (tab_width(s, .Colours), tab_width(s, .Style))
+    let stamp = own.stamp(given, look, width, height, tabs)
+    s.panel(editor_key(), app.menus.Panel { label: title.clone(), at, width, height, most_height: .Some(most) }, stamp, { mut m => own.build(mut m, given, look, title, most, folded) })
+    own.rect = s.rect_of(editor_key()) ?? draw.marks.Rect.from_size(at.x, at.y, width, height ?? c.builder_header_height)
+    if !own.is_minimised && folded <= 0.0 { own.full = own.rect.height() }
+    own.ask(mut s, look)
+    let skip: Vec<draw.marks.Rect> = [own.rect.inset(-c.popover_gap)]
+    own.look_around(mut s, given, look, router, now, skip)
+    own.usage.clear()
+    if own.selected is .Some(pick) && !own.is_minimised {
+        if half_edited(editing) is .Some(values) {
+            let (roles, series) = roles_asked(look.tokens, values, pick)
+            own.usage.push(UsageAsk { roles, series, skip })
+        }
+    }
+    let is_lit = own.selected is .Some(_) && !own.is_inspecting && !own.is_minimised
+    own.light.aim(if is_lit { 1.0 } else { 0.0 }, if is_lit { motions.overlay_in } else { motions.overlay_out }, look.is_reduced || is_first)
+    own.light.step(dt)
+    if is_lit { own.lights = [own_use for own_use in given.uses] } else if own.light.value() <= 0.0 { own.lights.clear() }
+    own.show_lights(mut s, look)
+}
+/// Since when the pointer rests at `at`: from now on if it was elsewhere before.
+priv fn rests_since(still: Option<(draw.marks.Point, f64)>, at: draw.marks.Point, now: f64) -> f64 {
+    let .Some(held) = still else { return now }
+    let (x, y, since) = (held.0.x, held.0.y, held.1)
+    if x == at.x && y == at.y { since } else { now }
+}
+priv fn EditorPanel.rest_at(mut own: EditorPanel, at: draw.marks.Point, now: f64) -> f64 {
+    let since = rests_since(own.still, at, now)
+    own.still = .Some((at, since))
+    since
+}
+/// Whether the pointer is in the window and on none of these.
+priv fn is_beside(skip: [draw.marks.Rect], under: Option<draw.marks.Point>) -> bool {
+    let .Some(place) = under else { return false }
+    for rect in skip { if rect.contains(place) { return false } }
+    true
+}
+/// Inspect: the point under the pointer once it has rested there, and what was found at it.
+priv fn EditorPanel.look_around(mut own: EditorPanel, mut s: app.menus.Surfaces, given: Given, look: app.bars.Look, router: ui.route.Router, now: f64, skip: [draw.marks.Rect]) {
+    own.inspect.clear()
+    own.found = .None
+    own.wait = .None
+    if !own.is_inspecting { return }
+    s.shield(OwnSurface.Inspector.key())
+    let under = router.pointer()
+    if !is_beside(skip, under) {
+        own.still = .None
+        return
+    }
+    let at = under ?? draw.marks.Point {}
+    let since = own.rest_at(at, now)
+    let is_shown = if given.inspected is .Some(inspected) { inspected.found is .Some(_) } else { false }
+    if given.inspected is .Some(inspected) { if inspected.at == at { if inspected.found is .Some(hit) { own.found = .Some((hit.1, hit.0)) } } }
+    let delay = look.c().inspect_hover_delay_ms.to_f64() / 1000.0
+    if is_shown || now - since >= delay { own.inspect.push(InspectAsk { at, skip: [rect for rect in skip] }) } else { own.wait = .Some((delay - (now - since)).max(0.0).to_f32()) }
+}
+fn EditorPanel.next_turn(own: EditorPanel) -> Option<f32> { if own.light.is_moving() || own.fold.is_moving() { .Some(0.0) } else { own.wait } }
+
+fn EditorPanel.build(mut own: EditorPanel, mut m: app.menus.Menu, given: Given, look: app.bars.Look, title: str, most: f32, folded: f32) needs { draw.text.Measure, sys.maths.C64 } {
+    own.acts.clear()
+    let .Some(editing) = given.app.theme().editing() else { return }
+    let .Some(values) = half_edited(editing) else { return }
+    own.head(mut m, given, title)
+    if own.is_minimised && folded >= 1.0 { return }
+    line_across(mut m)
+    let (pad, xs, high) = (m.kit.c.builder_pad_x, m.kit.space(.Xs), m.kit.c.builder_header_height)
+    m.boxed(ui.flex.Style { padding: ui.flex.sides(pad, m.kit.space(.Sm)), ..ui.flex.row(xs) }, { mut m => own.names(mut m, editing) })
+    m.boxed(ui.flex.Style { padding: ui.flex.sides(pad, 0.0), ..ui.flex.column(0.0) }, { mut m => own.tabs(mut m) })
+    m.scroll(part_key("body"), (most - high - high - high - m.kit.c.builder_tab_height).max(0.0)) { mut m =>
+        m.boxed(ui.flex.Style { padding: ui.flex.Edges { left: pad, right: pad, top: 0.0f32, bottom: m.kit.c.builder_section_gap }, ..ui.flex.column(xs) }) { mut m =>
+            if own.tab is .Colours { own.colours(mut m, look, values) } else { own.style(mut m, given, editing.draft) }
+        }
+    }
+    line_across(mut m)
+    m.boxed(ui.flex.Style { height: .Px(high), padding: ui.flex.sides(pad, 0.0), justify: .End, ..ui.flex.row(m.kit.c.button_gap) }) { mut m =>
+        own.acts.on(m.button(part_key("cancel"), app.menus.Button { label: app.bars.CANCEL.clone() }), .Leave)
+        own.acts.on(m.button(part_key("save"), app.menus.Button { label: if editing.base is .Some(_) { "Save Changes" } else { CREATE_THEME }, kind: .Primary }), .Save)
+    }
+    // The corner by which it is pulled larger.
+    let side = draw.controls.icon_button_size(m.kit.c, m.kit.density).hit
+    let inset: ui.flex.Edges<ui.flex.Length> = ui.flex.Edges { left: .Auto, right: .Px(0.0f32), top: .Auto, bottom: .Px(0.0f32) }
+    let _ = m.hit(part_key("resize"), app.menus.Hit { said: ui.spoken.holder(.GenericContainer, ""), sense: ui.route.Sense { drags: true }, cursor: .Some(.ResizeNorthWestSouthEast) }, ui.flex.Style { position: .Loose, inset, ..ui.flex.fixed(side, side) }, { mut m => {} })
+}
+priv fn EditorPanel.head(mut own: EditorPanel, mut m: app.menus.Menu, given: Given, title: str) needs { draw.text.Measure } {
+    let uses = value.format.counted(given.uses.len().to_i64(), "Use", "Uses")
+    let spoken = title.clone()
+    if own.selected is .Some(pick) && !own.is_minimised { spoken = "$title · ${pick.label()} · $uses" }
+    let hit = app.menus.Hit { said: ui.spoken.words(.Label, spoken), sense: ui.route.Sense { drags: true } }
+    let _ = m.hit(part_key("head"), hit, ui.flex.Style { height: .Px(m.kit.c.builder_header_height), padding: ui.flex.sides(m.kit.c.builder_pad_x, 0.0), ..ui.flex.row(m.kit.space(.Sm)) }) { mut m =>
+        m.text(title, .BodyStrong, m.kit.c.overlay_ink)
+        if own.selected is .Some(pick) && !own.is_minimised {
+            m.row(m.kit.space(.Xs)) { mut m =>
+                let quiet = m.kit.c.quiet_ink
+                m.text("${pick.label()} ·", .Label, quiet)
+                m.crossfade(part_key("count"), uses, .Label, quiet)
+            }
+        }
+        m.filler()
+        if !own.is_minimised { own.acts.on(m.icon_button(part_key("inspect"), app.menus.IconButton { icon: .Target, label: "Inspect", is_pressed: .Some(own.is_inspecting) }), .Inspect) }
+        own.acts.on(m.icon_button(part_key("minimise"), app.menus.IconButton { icon: if own.is_minimised { .ChevronDown } else { .Minus }, label: if own.is_minimised { "Restore" } else { "Minimise" } }), .Minimise)
+        own.acts.on(m.icon_button(part_key("close"), app.menus.IconButton { icon: .Close, label: "Close" }), .Leave)
+    }
+}
+priv const VARIANTS: [settings.look.Half; 2] = [.Light, .Dark]
+priv fn half_title(half: settings.look.Half) -> str { if half is .Light { "Light" } else { "Dark" } }
+/// The name, the variant that is edited, and away with it if there is another one.
+priv fn EditorPanel.names(mut own: EditorPanel, mut m: app.menus.Menu, editing: settings.choices.Editing) needs { draw.text.Measure } {
+    own.acts.on(m.field(part_key("name"), app.menus.Field { name: "Name", saved: editing.draft.name.clone(), placeholder: "Name" }), .Name)
+    let (labels, tips): (Vec<str>, Vec<str>) = ([], [])
+    for half in VARIANTS {
+        let has = editing.draft.has(half)
+        labels.push(if has { half_title(half) } else { "Add ${half_title(half)}" })
+        tips.push(if has { "" } else { "Add this variant, starting from the other variant\u{2019}s accent and glow." })
+    }
+    own.acts.on(m.segments(part_key("variant"), app.menus.Segments { name: "Light Or Dark", labels, chosen: at_of(VARIANTS, editing.half), tips }), .Variant)
+    if editing.draft.has(editing.half.other()) { own.acts.on(m.icon_button(part_key("remove variant"), app.menus.IconButton { icon: .Trash, label: remove_words(editing.half), is_danger: true }), .RemoveVariant) }
+}
+priv fn remove_words(half: settings.look.Half) -> str { "Remove ${half_title(half)} Variant" }
+priv fn tab_key(tab: Tab) -> draw.marks.Key { part_key(if tab is .Colours { "tab colours" } else { "tab style" }) }
+/// Two words with a line below the one that counts, which glides from one to the other.
+priv fn EditorPanel.tabs(mut own: EditorPanel, mut m: app.menus.Menu) needs { draw.text.Measure, sys.maths.C64 } {
+    let height = m.kit.c.builder_tab_height
+    let row = part_key("tabs")
+    m.keyed(row, ui.flex.Style { height: .Px(height), position: .Holder, ..ui.flex.row(m.kit.space(.Md)) }) { mut m =>
+        for tab in [Tab.Colours, Tab.Style] { own.acts.on(m.tab(tab_key(tab), if tab is .Colours { "Colours" } else { "Style" }, own.tab == tab, height), .Tab(tab)) }
+        let t = m.toward(row.child("selection"), own.tab is .Style, m.kit.tokens.motion.control)
+        let (whole, first, last) = (m.was(row), m.was(tab_key(.Colours)), m.was(tab_key(.Style)))
+        if whole is .Some(all) && first is .Some(a) && last is .Some(b) {
+            let (x, w) = (a.x0 + (b.x0 - a.x0) * t - all.x0, a.width() + (b.width() - a.width()) * t)
+            let stroke = m.kit.c.builder_tab_stroke
+            let inset: ui.flex.Edges<ui.flex.Length> = ui.flex.Edges { left: .Px(x), right: .Auto, top: .Px(height - stroke), bottom: .Auto }
+            m.add(ui.flex.Style { position: .Loose, inset, ..ui.flex.fixed(w, stroke) }, .Plate(app.menus.Plate { fill: app.menus.tint(m.kit.c.overlay_ink) }))
+        }
+    }
+    line_across(mut m)
+}
+
+// The colours.
+
+/// The fields for a colour as text. The opacity has one of its own, but only where it isn't whole. `beside`: whether other rows have both.
+priv fn EditorPanel.colour_fields(mut own: EditorPanel, mut m: app.menus.Menu, pick: Pick, colour: Option<draw.style.Colour>, beside: bool) needs { draw.text.Measure } {
+    let label = pick.label()
+    let gap = m.kit.space(.Xs)
+    let pad = draw.controls.field_size(m.kit.c, m.kit.density).pad_x
+    let opacity_width = (m.width("100%", m.kit.c.field_font) + pad + pad).ceil()
+    let hex_width = m.kit.c.builder_hex_width
+    let is_whole = if colour is .Some(shown) { shown.alpha >= 1.0 } else { true }
+    m.row(gap) { mut m =>
+        let width = if is_whole && beside { hex_width + gap + opacity_width } else { hex_width }
+        m.boxed(ui.flex.Style { width: .Px(width), ..ui.flex.row(0.0) }, { mut m => own.acts.on(m.field(pick_key("hex", pick), app.menus.Field { name: "$label $HEX", saved: hex_shown(colour) }), .Hex(pick)) })
+        if is_whole { return }
+        if colour is .Some(shown) { m.boxed(ui.flex.Style { width: .Px(opacity_width), ..ui.flex.row(0.0) }, { mut m => own.acts.on(m.field(pick_key("opacity", pick), app.menus.Field { name: "$label Opacity", saved: settings.look.opacity_of(shown) }), .Opacity(pick)) }) }
+    }
+}
+/// A colour with its name, its value and, while it is unfolded, its picker.
+priv fn EditorPanel.colour_row(mut own: EditorPanel, mut m: app.menus.Menu, values: settings.look.ThemeHalf, pick: Pick, usage: str) needs { draw.text.Measure, sys.maths.C64 } {
+    let colour = shown_colour(m.kit.tokens, values, pick)
+    let is_selected = own.selected == .Some(pick)
+    let can_reset = pick is .Role(_) | .Series(_)
+    let edge = m.kit.space(.Sm)
+    let label = pick.label()
+    let margin: ui.flex.Edges<ui.flex.Length> = ui.flex.Edges { left: .Px(-edge), right: .Px(-edge), top: .Px(0.0f32), bottom: .Px(0.0f32) }
+    let plate = if is_selected { app.menus.Plate { fill: app.menus.tint(m.kit.c.row_selected_band), line: app.menus.tint(m.kit.c.focus_line), width: .Some(m.kit.c.control_stroke), radius: m.kit.tokens.radius.get(m.kit.c.control_radius) } } else { app.menus.Plate {} }
+    m.marked(ui.flex.Style { margin, ..ui.flex.column(0.0) }, .Plate(plate)) { mut m =>
+        // The pointer chooses it by its whole row, the keyboard by its name.
+        let whole = app.menus.Hit { said: ui.spoken.holder(.GenericContainer, ""), sense: ui.route.Sense { clicks: true } }
+        let key = m.hit(pick_key("row", pick), whole, ui.flex.Style { height: .Px(m.kit.c.builder_row_height), padding: ui.flex.sides(edge, 0.0), ..ui.flex.row(edge) }) { mut m =>
+            let said = window.access.Node { selected: .Some(is_selected), ..ui.spoken.button(label, .Open) }
+            let tip: Option<app.menus.Tip> = if usage.is_empty() { .None } else { .Some(app.menus.Tip { text: usage.clone(), is_tight: true }) }
+            own.acts.on(m.hit(pick_key("name", pick), app.menus.Hit { said, tip }, app.menus.grow(ui.flex.row(0.0)), { mut m => m.label(label, .Body, if is_selected { m.kit.c.overlay_ink } else { m.kit.c.quiet_ink }) }), .Select(pick))
+            if pick is .Role(role) { if contrast_of(m.kit.tokens, role) is .Some(badge) { m.text(badge.0, .Data, if badge.1 { m.kit.c.positive_ink } else { m.kit.c.error_ink }) } }
+            if can_reset && written(values, pick) is .Some(_) {
+                let dot = m.kit.c.calendar_dot_size
+                m.add(ui.flex.fixed(dot, dot), .Plate(app.menus.Plate { fill: app.menus.tint(m.kit.c.guide_line), radius: dot * 0.5 }))
+                own.acts.on(m.icon_button(pick_key("reset", pick), app.menus.IconButton { icon: .Undo, label: "$BACK_TO_DERIVED: $label" }), .Reset(pick))
+            }
+            own.acts.on(m.colour_button(pick_key("swatch", pick), m.kit.c.builder_swatch_size, rgba_of(colour), "Choose A Colour: $label"), .Swatch(pick))
+            own.colour_fields(mut m, pick, colour, can_reset)
+        }
+        own.acts.on(key, .Select(pick))
+    }
+    let shown = m.toward(pick_key("reveal", pick), own.picker == .Some(pick), m.kit.tokens.motion.control)
+    if shown <= 0.0 { return }
+    let clip = pick_key("clip", pick)
+    let guess = m.kit.c.builder_picker_plane_height + m.kit.c.builder_hue_height + draw.controls.field_size(m.kit.c, m.kit.density).height + draw.controls.button_size(m.kit.c, m.kit.density, .Small).height
+    let full: f32 = if m.scroll_was(clip) is .Some(held) { held.1 } else { guess }
+    // Unfolded it is as high as it comes out: the first build doesn't know that yet, and with less motion there is no second one.
+    m.scroll(clip, if shown >= 1.0 { std.f32.MAX } else { full * shown }, { mut m => colour_picker(mut m, pick_key("picker", pick), colour) })
+}
+priv fn EditorPanel.colours(mut own: EditorPanel, mut m: app.menus.Menu, look: app.bars.Look, values: settings.look.ThemeHalf) needs { draw.text.Measure, sys.maths.C64 } {
+    let (sm, xs) = (m.kit.space(.Sm), m.kit.space(.Xs))
+    m.space(sm)
+    own.acts.on(m.segments(part_key("mode"), app.menus.Segments { name: "Mode", labels: ["Simple", "Advanced"], chosen: .Some(if own.is_advanced { 1 } else { 0 }), is_full: true }), .Mode)
+    m.space(sm)
+    if !own.is_advanced {
+        own.colour_row(mut m, values, .Background, draw.style.ColourRole.usage(.SurfaceCanvas))
+        own.colour_row(mut m, values, .Accent, draw.style.ColourRole.usage(.Accent))
+        own.colour_row(mut m, values, .Glow, draw.style.ColourRole.usage(.BackdropGlowB))
+        own.slider(mut m, "Contrast", "contrast", values.contrast.to_f64(), settings.look.CONTRAST_LEAST.to_f64(), settings.look.CONTRAST_MOST.to_f64(), .Contrast, { x => "${x.round().to_i64()}" })
+        m.space(sm)
+        m.text("Derived", m.kit.c.group_font, m.kit.c.quiet_ink)
+        m.space(xs)
+        let derived: [draw.style.ColourRole; 8] = [.GlassPanelFlat, .TextPrimary, .TextSecondary, .TextTertiary, .HairlineStrong, .Positive, .Negative, .Warning]
+        strip(mut m, [draw.marks.Rgba.from_colour(m.kit.tokens.colour.get(role)) for role in derived])
+        let charts: Vec<draw.marks.Rgba> = []
+        for slot in 0..usual_series() { if m.kit.tokens.series.slot(slot) is .Some(colour) { charts.push(draw.marks.Rgba.from_colour(colour)) } }
+        strip(mut m, charts)
+        return colour_blind_safe(mut m, look, values)
+    }
+    let filter = part_key("filter")
+    let typed = m.text_in(filter)
+    let _ = m.field(filter, app.menus.Field { name: FILTER, saved: typed.clone(), placeholder: FILTER, icon: .Some(.Search) })
+    let query = game.text.lower(game.text.trim(typed).to_owned())
+    let groups: Vec<str> = []
+    for role in draw.style.ColourRole.ALL { let group = role.group(); if !groups.contains(group) { groups.push(group) } }
+    for group in groups {
+        let roles = [role for role in draw.style.ColourRole.ALL if role.group() == group && is_wanted(role, query)]
+        if roles.is_empty() { continue }
+        m.space(sm)
+        m.row(xs) { mut m =>
+            m.text(group, m.kit.c.group_font, m.kit.c.quiet_ink)
+            m.text("${roles.len()}", .Label, m.kit.c.quiet_ink)
+        }
+        for role in roles { own.colour_row(mut m, values, .Role(role), role.usage()) }
+    }
+    if query.is_empty() || "chart colours".contains(query) {
+        m.space(sm)
+        let total = m.kit.tokens.series.len()
+        let shown = if own.has_more_series { total } else { std.num.min(usual_series(), total) }
+        m.row(xs) { mut m =>
+            m.text("Chart Colours", m.kit.c.group_font, m.kit.c.quiet_ink)
+            m.text(parts_count(shown, total), .Label, m.kit.c.quiet_ink)
+            m.filler()
+            if total > usual_series() { own.acts.on(m.button(part_key("more series"), app.menus.Button { label: if own.has_more_series { "Fewer" } else { "More" }, kind: .Quiet }), .MoreSeries) }
+        }
+        for slot in 0..shown { own.colour_row(mut m, values, .Series(slot), "") }
+    }
+    colour_blind_safe(mut m, look, values)
+}
+/// `query`: in small letters.
+priv fn is_wanted(role: draw.style.ColourRole, query: str) -> bool { query.is_empty() || game.text.lower(role_label(role)).contains(query) || game.text.lower(role.group()).contains(query) || game.text.lower(role.usage()).contains(query) }
+priv fn strip(mut m: app.menus.Menu, colours: Vec<draw.marks.Rgba>) {
+    m.add(ui.flex.high(m.kit.c.builder_chip_height), .Samples(colours.clone()))
+    m.space(m.kit.space(.Xs))
+}
+/// Says so when the chart colours of the theme can be told apart by colour-blind people.
+priv fn colour_blind_safe(mut m: app.menus.Menu, look: app.bars.Look, values: settings.look.ThemeHalf) needs { draw.text.Measure, sys.maths.C64 } {
+    let set: Vec<(u64, draw.style.Srgb8)> = []
+    for item in values.series.entries_cloned() {
+        let read: Option<draw.style.Srgb8> = try draw.style.Srgb8.from_hex(game.text.trim(item.1))
+        if read is .Some(srgb) { set.push((item.0, srgb)) }
+    }
+    if !draw.style.Palette.of(look.design, look.tokens.mode, set).is_colour_blind_safe() { return }
+    let gap = m.kit.space(.Xs)
+    m.space(gap)
+    m.row(gap) { mut m =>
+        let words = "Colour-Blind Safe"
+        let hit = app.menus.Hit { said: ui.spoken.words(.Label, words), sense: ui.route.Sense.HOVER, tip: .Some(app.menus.Tip { text: "Neighbouring chart colours stay apart for colour-blind viewers.", is_tight: true }) }
+        let _ = m.hit(part_key("safe"), hit, ui.flex.row(gap)) { mut m =>
+            m.icon(.Check, m.kit.c.popover_small_icon_size, m.kit.c.positive_ink)
+            m.text(words, .Label, m.kit.c.positive_ink)
+        }
+    }
+}
+
+// Everything else.
+
+/// A label on the left and what sets it on the right.
+priv fn editor_line(mut m: app.menus.Menu, label: str, controls: (mut app.menus.Menu) -> ()) needs { draw.text.Measure } {
+    let gap = m.kit.space(.Sm)
+    m.boxed(ui.flex.Style { min_height: .Px(m.kit.c.builder_row_height), ..ui.flex.row(gap) }) { mut m =>
+        m.boxed(ui.flex.Style { width: .Px(m.kit.c.builder_label_width), ..ui.flex.row(0.0) }, { mut m => m.label(label, .Body, m.kit.c.quiet_ink) })
+        m.boxed(app.menus.grow(ui.flex.Style { justify: .End, ..ui.flex.row(gap) }), { mut m => controls(mut m) })
+    }
+}
+/// A label over what sets it.
+priv fn editor_block(mut m: app.menus.Menu, label: str, controls: (mut app.menus.Menu) -> ()) needs { draw.text.Measure } {
+    m.column(m.kit.space(.Xs)) { mut m =>
+        m.label(label, .Body, m.kit.c.quiet_ink)
+        controls(mut m)
+    }
+    m.space(m.kit.space(.Sm))
+}
+priv fn editor_heading(mut m: app.menus.Menu, title: str, trailing: (mut app.menus.Menu) -> ()) needs { draw.text.Measure } {
+    let gap = m.kit.space(.Sm)
+    m.space(m.kit.c.builder_section_gap)
+    m.row(gap) { mut m =>
+        m.text(title, .BodyStrong, m.kit.c.overlay_ink)
+        m.filler()
+        m.row(gap, { mut m => trailing(mut m) })
+    }
+    m.space(m.kit.space(.Xs))
+}
+priv fn EditorPanel.slider(mut own: EditorPanel, mut m: app.menus.Menu, label: str, name: str, number: f64, low: f64, high: f64, act: EditAct, words: (f64) -> str) needs { draw.text.Measure } {
+    editor_line(mut m, label, { mut m => own.acts.on(m.range(part_key(name), app.menus.Range { label: label.clone(), number, low, high, step: 1.0, form: .Wide }, { x => words(x) }), act.clone()) })
+}
+priv const PATTERN_CHOICES: [settings.look.Pattern; 5] = [.None, .Grid, .Grain, .Contours, .Scanlines]
+priv const PANEL_CHOICES: [settings.look.Panels; 3] = [.Glass, .Flat, .Outlined]
+priv fn surface_label(kind: draw.style.FloatingSurface) -> str { match kind { .Menu => "Menus", .Hover => "Hovers", .Popup => "Popups", .Dialog => "Settings & Dialogs" } }
+priv fn EditorPanel.style(mut own: EditorPanel, mut m: app.menus.Menu, given: Given, theme: settings.look.Theme) needs { draw.text.Measure } {
+    own.shapes(mut m, given, theme)
+    own.fonts(mut m, given, theme.style.fonts)
+}
+priv fn EditorPanel.shapes(mut own: EditorPanel, mut m: app.menus.Menu, given: Given, theme: settings.look.Theme) needs { draw.text.Measure } {
+    let s: view settings.look.ThemeStyle = theme.style
+    m.space(m.kit.space(.Sm))
+    editor_block(mut m, "Backdrop", { mut m => own.ground(mut m, given, theme, .Window) })
+    editor_block(mut m, "Main View Backdrop", { mut m => own.ground(mut m, given, theme, .Main) })
+    editor_block(mut m, "Pattern", { mut m => own.acts.on(m.segments(part_key("pattern"), app.menus.Segments { name: "Pattern", labels: ["None", "Grid", "Grain", "Contours", "Scan"], chosen: at_of(PATTERN_CHOICES, s.pattern), is_full: true }), .Pattern) })
+    editor_block(mut m, "Panels", { mut m => own.acts.on(m.segments(part_key("panels"), app.menus.Segments { name: "Panels", labels: ["Glass", "Flat", "Outlined"], chosen: at_of(PANEL_CHOICES, s.panels), is_full: true }), .Panels) })
+    own.slider(mut m, "Widget Glass", "glass", s.glass.to_f64(), settings.look.GLASS_LEAST.to_f64(), settings.look.GLASS_MOST.to_f64(), .Glass, { x => percent_words(x) })
+    editor_heading(mut m, "Opacity", { mut m => {} })
+    for kind in draw.style.FloatingSurface.ALL { own.slider(mut m, surface_label(kind), "opacity ${kind.at()}", s.opacity.get(kind).to_f64(), draw.style.Appearance.OPACITY_MIN.to_f64(), draw.style.Appearance.OPACITY_MAX.to_f64(), .Surface(kind), { x => percent_words(x) }) }
+    editor_heading(mut m, "Corners", { mut m => own.acts.on(m.disclosure_button(part_key("each corner"), "Each Corner", own.has_corners), .EachCorner) })
+    editor_line(mut m, "Scale", { mut m => own.acts.on(m.range(part_key("corner scale"), app.menus.Range { label: "Corners", number: s.corners.scale.to_f64(), low: 0.0, high: settings.look.CORNER_SCALE_MOST.to_f64(), step: 1.0, form: .Wide }, { x => percent_words(x) }), .CornerScale) })
+    if own.has_corners {
+        // One more than the largest stands for round.
+        let round = settings.look.corner_most().to_f64() + 1.0
+        for role in settings.look.CornerRole.ALL {
+            let now: f64 = if s.corners.get(role) is .Points(points) { points.to_f64() } else { round }
+            own.slider(mut m, role.label(), "corner ${role.label()}", now, 0.0, round, .Corner(role), { x => if x.round() >= round { "Round" } else { "${x.round().to_i64()} px" } })
+        }
+    }
+}
+priv fn EditorPanel.fonts(mut own: EditorPanel, mut m: app.menus.Menu, given: Given, fonts: settings.look.ThemeFonts) needs { draw.text.Measure } {
+    editor_heading(mut m, "Fonts", { mut m => {} })
+    let (names, bundled) = font_names(given)
+    for role in settings.look.FontRole.ALL {
+        editor_line(mut m, role.label()) { mut m =>
+            let family = font_shown(fonts, role)
+            let chosen = at_of(names, family)
+            let rules: Vec<u64> = if names.len() > bundled { [bundled - 1] } else { [] }
+            own.acts.on(m.select(part_key("font ${role.label()}"), app.menus.Select { label: role.label(), names: names.clone(), chosen, width: m.kit.c.settings_select_width, shown: .Some(family), find: .Some("Find A Font"), rules }), .Font(role))
+        }
+    }
+}
+priv fn font_shown(fonts: settings.look.ThemeFonts, role: settings.look.FontRole) -> str {
+    let own = fonts.get(role)
+    if game.text.trim(own).is_empty() { settings.look.BUNDLED_FONT } else { own.to_owned() }
+}
+/// The families that come with the app, and how many those are, then those of this computer.
+priv fn font_names(given: Given) -> (Vec<str>, u64) {
+    let seen = std.BTreeSet.new<str>()
+    let names: Vec<str> = []
+    let add: Vec<str> = [settings.look.BUNDLED_FONT.clone()]
+    for face in 0..glyph.fonts.THEME_FACES { add.push(glyph.fonts.theme_family(face)) }
+    for name in add { if seen.insert(name.clone()) { names.push(name.clone()) } }
+    let bundled = names.len()
+    for family in given.fonts { if seen.insert(family.name.clone()) { names.push(family.name.clone()) } }
+    (names, bundled)
+}
+priv fn EditorPanel.ground(mut own: EditorPanel, mut m: app.menus.Menu, given: Given, theme: settings.look.Theme, place: Place) needs { draw.text.Measure } {
+    let ground = place.ground(theme)
+    let now = kind_of(ground)
+    let kinds = place.kinds(now)
+    let labels = [kind.label() for kind in kinds]
+    let tips = [match kind { .Same => "The main view shows the window\u{2019}s backdrop.", .Clear => "Not Available Yet", _ => "" } for kind in kinds]
+    let held = [at for at in 0..kinds.len() if kinds[at] is .Clear]
+    own.acts.on(m.segments(ground_key("ground", place), app.menus.Segments { name: if place is .Window { "Backdrop" } else { "Main View Backdrop" }, labels, chosen: at_of(kinds, now), tips, held, is_full: true }), .Ground(place))
+    let .Some(shown) = ground else { return }
+    let .Image(chosen) = shown.backdrop else { return }
+    m.space(m.kit.space(.Xs))
+    own.images(mut m, given, place, chosen)
+    own.slider(mut m, "Dim", "dim ${place.name()}", shown.image.dim.to_f64(), 0.0, settings.look.DIM_MOST.to_f64(), .Dim(place), { x => percent_words(x) })
+    own.slider(mut m, "Blur", "blur ${place.name()}", shown.image.blur.to_f64(), 0.0, settings.look.BLUR_MOST.to_f64(), .Blur(place), { x => "${x.round().to_i64()} px" })
+}
+/// The pictures that were kept, and a tile that brings another one.
+priv fn EditorPanel.images(mut own: EditorPanel, mut m: app.menus.Menu, given: Given, place: Place, chosen: str) needs { draw.text.Measure } {
+    let gap = m.kit.space(.Sm)
+    let (w, h, stroke) = (m.kit.c.builder_thumb_width, m.kit.c.builder_thumb_height, m.kit.c.control_stroke)
+    let tile = app.menus.centred(ui.flex.Style { width: .Px(w), height: .Px(h), padding: ui.flex.sides(stroke, stroke), ..ui.flex.column(m.kit.space(.Xs)) })
+    m.boxed(ui.flex.Style { wraps: true, align: .Start, gap_y: gap, ..ui.flex.row(gap) }) { mut m =>
+        for image in given.app.settings().value().backdrops {
+            let key = ground_key("image", place).child(image.name)
+            let is_chosen = image.name == chosen
+            m.boxed(ui.flex.Style { width: .Px(w), ..ui.flex.column(0.0) }) { mut m =>
+                let hit = app.menus.Hit { face: .Tile { is_chosen, is_filled: false }, said: ui.spoken.choice("Backdrop Image: ${image.label}", is_chosen, .Open), tip: .Some(app.menus.Tip { text: image.label.clone(), is_tight: true }) }
+                let art = value.Art.of("${app.menus.STORED_IMAGE}${image.name}", image.label)
+                own.acts.on(m.hit(key, hit, tile, { mut m => m.art(art, w - stroke - stroke, h - stroke - stroke, m.kit.tokens.radius.get(m.kit.c.control_radius)) }), .Image(place, image.name.clone()))
+                m.row(0.0) { mut m =>
+                    m.boxed(app.menus.grow(ui.flex.row(0.0)), { mut m => m.label(image.label, .Label, if is_chosen { m.kit.c.overlay_ink } else { m.kit.c.quiet_ink }) })
+                    own.acts.on(m.icon_button(key.child("remove"), app.menus.IconButton { icon: .Trash, label: "$REMOVE_IMAGE: ${image.label}", is_danger: true }), .RemoveImage(image.name.clone()))
+                }
+            }
+        }
+        let add = app.menus.Hit { face: .Tile { is_chosen: false, is_filled: false }, said: ui.spoken.button("Add Image", .Open) }
+        let key = m.hit(ground_key("add image", place), add, tile) { mut m =>
+            let lit = m.kit.c.overlay_ink
+            m.lit(lit) { mut m =>
+                m.icon(.Plus, m.kit.c.popover_small_icon_size, m.kit.c.quiet_ink)
+                m.text("Add Image", .Label, m.kit.c.quiet_ink)
+            }
+        }
+        own.acts.on(key, .AddImage(place))
+    }
+}
+
+// What is done in it.
+
+priv fn EditQuestion.words(question: EditQuestion, editing: settings.choices.Editing) -> app.menus.Confirm {
+    let name = game.text.trim(editing.draft.name).to_owned()
+    let (title, action): (str, str) = match question {
+        .Discard => (if name.is_empty() { "Discard this theme\u{2019}s changes?" } else { "Discard changes to “$name”?" }, DISCARD_CHANGES)
+        .RemoveVariant => ("Remove the ${editing.half.word()} variant? When you save, the theme keeps only its ${editing.half.other().word()} colours.", remove_words(editing.half))
+        .RemoveImage(_) => ("Remove this image from your backdrop images? A theme that shows it keeps it until you choose another.", REMOVE_IMAGE)
+    }
+    app.menus.Confirm { title, action }
+}
+/// Shows the question that is open. Its words were made when it was asked.
+priv fn EditorPanel.ask(mut own: EditorPanel, mut s: app.menus.Surfaces, look: app.bars.Look) needs { draw.text.Measure, sys.maths.C64 } {
+    let .Some(asked) = own.question else { return }
+    if !s.is_open(asked_key()) {
+        own.question = .None
+        return
+    }
+    if !own.words.is_empty() { show_question(mut s, asked_key(), editor_key(), asked.1, own.words[0], look) }
+}
+priv fn EditorPanel.put_question(mut own: EditorPanel, question: EditQuestion, key: draw.marks.Key, editing: settings.choices.Editing, mut s: app.menus.Surfaces) {
+    own.words = [question.words(editing)]
+    own.question = .Some((question.clone(), key))
+    s.open(asked_key(), .Some(key), .Some(editor_key()))
+}
+fn edited(theme: settings.look.Theme) -> app.bars.Wish { app_wish(.Theme(.Edit(theme.clone()))) }
+
+fn EditorPanel.hear(mut own: EditorPanel, mut s: app.menus.Surfaces, given: Given, look: app.bars.Look, router: ui.route.Router, mut wishes: Vec<app.bars.Wish>) {
+    let .Some(editing) = given.app.theme().editing() else { return }
+    for one in s.heard(OwnSurface.Inspector.key()) { if one is .Pressed { .. } { own.take_found(mut s) } }
+    for one in s.heard(asked_key()) {
+        if answered(mut s, asked_key(), one) == .Some(true) { if own.question is .Some(asked) { answer(asked.0, given, editing, mut wishes) } }
+        if one is .Closed(_) { own.question = .None }
+    }
+    for one in s.heard(editor_key()) {
+        if one is .Back {
+            own.step_back()
+            continue
+        }
+        // Escape in a field takes back what was typed, and what it takes back elsewhere as well.
+        if one is .Left { how, .. } { if how is .Escape {
+            own.step_back()
+            continue
+        } }
+        if one is .Gripped { key, at, is_over } { if own.gripped(s, router, look, key, at, is_over) { continue } }
+        if own.picker is .Some(pick) {
+            if half_edited(editing) is .Some(values) {
+                let shown = shown_colour(look.tokens, values, pick)
+                if picked_colour(mut s, editor_key(), pick_key("picker", pick), shown, one) is .Some(next) {
+                    wishes.push(edited(with_colour(editing.draft, editing.half, pick, .Some(next))))
+                    continue
+                }
+            }
+        }
+        let .Some(act) = own.acts.of(one) else { continue }
+        own.take(act.to_owned(), one, mut s, given, look, editing, mut wishes)
+    }
+    // Whoever writes in the field of a colour has chosen it.
+    if router.focused is .Some(key) {
+        if own.acts.of(.Pressed { key, by_keys: false }) is .Some(act) {
+            let of: Option<Pick> = match act { .Hex(pick) => .Some(pick), .Opacity(pick) => .Some(pick), _ => .None }
+            if of is .Some(_) { own.selected = of }
+        }
+    }
+}
+/// Escape: the colour is chosen no more. Inspect ends with it, and then the picker stays open, also for another Escape while no colour is chosen.
+priv fn EditorPanel.step_back(mut own: EditorPanel) {
+    if !own.is_inspecting && own.selected is .Some(_) { own.picker = .None }
+    own.is_inspecting = false
+    own.still = .None
+    own.selected = .None
+}
+/// Chooses the colour that Inspect has found: one of the three simple ones if it is drawn in that, or else its role.
+priv fn EditorPanel.take_found(mut own: EditorPanel, mut s: app.menus.Surfaces) {
+    if own.found is .Some(hit) {
+        let simple: Option<Pick> = .None
+        if !own.is_advanced { for pick in INPUTS { if simple is .None && pick.mapped().contains(hit.1) { simple = .Some(pick) } } }
+        if simple is .Some(_) { own.selected = simple } else {
+            own.selected = .Some(.Role(hit.1))
+            own.is_advanced = true
+            s.set_text(editor_key(), part_key("filter"), "")
+        }
+        own.tab = .Colours
+    }
+    own.is_inspecting = false
+    own.still = .None
+}
+/// The head moves the window and the corner makes it larger. `false`: something else was gripped.
+priv fn EditorPanel.gripped(mut own: EditorPanel, s: app.menus.Surfaces, router: ui.route.Router, look: app.bars.Look, key: draw.marks.Key, at: draw.marks.Point, is_over: bool) -> bool {
+    let is_head = key == part_key("head")
+    if !is_head && key != part_key("resize") { return false }
+    if own.grip is .None {
+        let grip: Grip = if is_head { .Head(draw.marks.Point { x: at.x - own.rect.x0, y: at.y - own.rect.y0 }) } else { .Corner(draw.marks.Point { x: own.rect.x1 - at.x, y: own.rect.y1 - at.y }) }
+        if is_head {
+            // What is pulled from a button on would move the window with it.
+            for name in HEAD_BUTTONS {
+                let on_button = if s.place_of(editor_key(), part_key(name)) is .Some(rect) { rect.contains(at) } else { false }
+                if on_button || router.clicking == .Some(part_key(name)) { grip = .Not }
+            }
+        }
+        own.grip = .Some(grip)
+    }
+    if own.grip is .Some(grip) {
+        match grip {
+            .Not => {}
+            .Head(from) => own.move_to(draw.marks.Point { x: at.x - from.x, y: at.y - from.y })
+            .Corner(rest) => own.pull_to(look, at.x + rest.x - own.rect.x0, at.y + rest.y - own.rect.y0)
+        }
+    }
+    if is_over { own.grip = .None }
+    true
+}
+/// A press that moves nothing leaves the window at the edge that it follows: the sums of its place differ by a last digit.
+priv fn EditorPanel.move_to(mut own: EditorPanel, at: draw.marks.Point) { if (at.x - own.rect.x0).abs() > 0.01 || (at.y - own.rect.y0).abs() > 0.01 { own.at = .Some(at) } }
+priv fn EditorPanel.pull_to(mut own: EditorPanel, look: app.bars.Look, width: f32, height: f32) {
+    let c = look.c()
+    let (left, top) = (own.rect.x0, own.rect.y0)
+    let most_height = (own.window.y1 - top).min((own.window.y1 - own.window.y0 - c.bar_row_height - c.popover_gap - c.builder_margin).max(c.builder_min_height))
+    let size = (width.min(own.window.x1 - left).max(c.builder_min_width), height.min(most_height).max(c.builder_min_height))
+    if size.0 == own.rect.width() && size.1 == own.rect.height() { return }
+    own.at = .Some(draw.marks.Point { x: left, y: top })
+    own.size = .Some(size)
+}
+priv fn answer(question: EditQuestion, given: Given, editing: settings.choices.Editing, mut wishes: Vec<app.bars.Wish>) {
+    match question {
+        .Discard => wishes.push(app_wish(.Theme(.Cancel)))
+        .RemoveVariant => wishes.push(edited(editing.draft.with_half(editing.half, .None)))
+        .RemoveImage(name) => {
+            wishes.push(app_wish(.Settings(given.app.settings().value().without_backdrop(name))))
+            wishes.push(.ForgetImage(name.clone()))
+        }
+    }
+}
+/// The number that a slider stands at, as a small whole one, when it is another than before.
+priv fn moved_to(one: app.menus.Heard, before: u16) -> Option<u16> {
+    let .Moved { number, .. } = one else { return .None }
+    let next = number.round().clamp(0.0, 65535.0).to_u16()
+    if next == before { .None } else { .Some(next) }
+}
+priv fn EditorPanel.take(mut own: EditorPanel, move act: EditAct, one: app.menus.Heard, mut s: app.menus.Surfaces, given: Given, look: app.bars.Look, editing: settings.choices.Editing, mut wishes: Vec<app.bars.Wish>) {
+    let theme: view settings.look.Theme = editing.draft
+    let half = editing.half
+    let .Some(values) = half_edited(editing) else { return }
+    let is_pressed = one is .Pressed { .. }
+    let chosen: Option<u64> = if one is .Chose { at, .. } { .Some(at) } else { .None }
+    let next = theme.to_owned()
+    match move act {
+        .Select(pick) => if is_pressed {
+            let was = own.selected == .Some(pick)
+            own.selected = if was { .None } else { .Some(pick) }
+            if !was && own.picker != .Some(pick) { own.picker = .None }
+        }
+        .Swatch(pick) => if is_pressed {
+            own.selected = .Some(pick)
+            own.picker = if own.picker == .Some(pick) { .None } else { .Some(pick) }
+        }
+        .Reset(pick) => if is_pressed { wishes.push(edited(with_colour(theme, half, pick, .None))) }
+        .Hex(pick) => if one is .Left { text, .. } {
+            let shown = shown_colour(look.tokens, values, pick)
+            if game.text.trim(text) == hex_shown(shown) { return }
+            if settings.look.typed_hex(text, solid_of(shown).alpha) is .Some(colour) { wishes.push(edited(with_colour(theme, half, pick, .Some(colour)))) }
+        }
+        .Opacity(pick) => if one is .Left { text, .. } {
+            let .Some(shown) = shown_colour(look.tokens, values, pick) else { return }
+            if game.text.trim(text) == settings.look.opacity_of(shown) { return }
+            if settings.look.typed_opacity(text, shown) is .Some(colour) { wishes.push(edited(with_colour(theme, half, pick, .Some(colour)))) }
+        }
+        .Mode => if chosen is .Some(at) { own.is_advanced = at == 1 }
+        .Contrast => if moved_to(one, values.contrast.to_u16()) is .Some(contrast) {
+            let own_values = values.to_owned()
+            own_values.contrast = contrast.to_u8()
+            wishes.push(edited(theme.with_half(half, .Some(own_values))))
+        }
+        .MoreSeries => if is_pressed { own.has_more_series = !own.has_more_series }
+        .Tab(tab) => if is_pressed { own.tab = tab }
+        .Ground(place) => if chosen is .Some(at) { take_ground(place, at, given, theme, mut wishes) }
+        .Image(place, name) => if is_pressed {
+            let ground = place.ground(theme) ?? settings.look.ground(theme)
+            if ground.backdrop == .Image(name.clone()) { return }
+            ground.backdrop = .Image(name)
+            wishes.push(edited(place.with(theme, .Some(ground))))
+        }
+        .RemoveImage(name) => if one is .Pressed { key, .. } { own.put_question(.RemoveImage(name), key, editing, mut s) }
+        .AddImage(place) => if is_pressed { wishes.push(.PickImage(place.image_use())) }
+        .Dim(place) => if place.ground(theme) is .Some(ground) { if moved_to(one, ground.image.dim.to_u16()) is .Some(dim) { wishes.push(edited(place.with(theme, .Some(settings.look.Ground { image: settings.look.ImageLook { dim: dim.to_u8(), ..ground.image }, ..ground.clone() })))) } }
+        .Blur(place) => if place.ground(theme) is .Some(ground) { if moved_to(one, ground.image.blur.to_u16()) is .Some(blur) { wishes.push(edited(place.with(theme, .Some(settings.look.Ground { image: settings.look.ImageLook { blur: blur.to_u8(), ..ground.image }, ..ground.clone() })))) } }
+        .Pattern => if chosen is .Some(at) { if at < PATTERN_CHOICES.len() && PATTERN_CHOICES[at] != theme.style.pattern { next.style.pattern = PATTERN_CHOICES[at]; wishes.push(edited(next)) } }
+        .Panels => if chosen is .Some(at) { if at < PANEL_CHOICES.len() && PANEL_CHOICES[at] != theme.style.panels { next.style.panels = PANEL_CHOICES[at]; wishes.push(edited(next)) } }
+        .Glass => if moved_to(one, theme.style.glass.to_u16()) is .Some(glass) { next.style.glass = glass.to_u8(); wishes.push(edited(next)) }
+        .Surface(kind) => if moved_to(one, theme.style.opacity.get(kind).to_u16()) is .Some(opacity) { next.style.opacity = theme.style.opacity.with(kind, opacity.to_u8()); wishes.push(edited(next)) }
+        .EachCorner => if is_pressed { own.has_corners = !own.has_corners }
+        .CornerScale => if moved_to(one, theme.style.corners.scale) is .Some(scale) { next.style.corners.scale = scale; wishes.push(edited(next)) }
+        .Corner(role) => {
+            let round = settings.look.corner_most().to_u16() + 1
+            let now: u16 = if theme.style.corners.get(role) is .Points(points) { points.to_u16() } else { round }
+            if moved_to(one, now) is .Some(points) {
+                next.style.corners = theme.style.corners.with(role, if points >= round { .Round } else { .Points(points.to_u8()) })
+                wishes.push(edited(next))
+            }
+        }
+        .Font(role) => if chosen is .Some(at) {
+            let (names, _) = font_names(given)
+            if at < names.len() { next.style.fonts = theme.style.fonts.with(role, names[at]); wishes.push(edited(next)) }
+        }
+        .Name => if one is .Left { text, .. } { if text != theme.name { next.name = text.clone(); wishes.push(edited(next)) } }
+        .Variant => if chosen is .Some(at) {
+            if at >= VARIANTS.len() || VARIANTS[at] == half { return }
+            if !theme.has(VARIANTS[at]) { wishes.push(edited(with_new_variant(theme, VARIANTS[at]))) }
+            wishes.push(app_wish(.Theme(.Half(VARIANTS[at]))))
+        }
+        .RemoveVariant => if one is .Pressed { key, .. } { own.put_question(.RemoveVariant, key, editing, mut s) }
+        .Inspect => if is_pressed {
+            own.is_inspecting = !own.is_inspecting
+            own.still = .None
+        }
+        .Minimise => if is_pressed { own.is_minimised = !own.is_minimised }
+        .Leave => if one is .Pressed { key, .. } { if given.app.theme().unsaved() is .None { wishes.push(app_wish(.Theme(.Cancel))) } else { own.put_question(.Discard, key, editing, mut s) } }
+        .Save => if is_pressed { wishes.push(app_wish(.Theme(.Save))) }
+    }
+}
+/// Another kind of ground. A picture is the one that was kept last, or the user is asked for one.
+priv fn take_ground(place: Place, at: u64, given: Given, theme: settings.look.Theme, mut wishes: Vec<app.bars.Wish>) {
+    let ground = place.ground(theme)
+    let kinds = place.kinds(kind_of(ground))
+    if at >= kinds.len() || kinds[at] is .Clear || kinds[at] == kind_of(ground) { return }
+    if kinds[at] is .Same { return wishes.push(edited(place.with(theme, .None))) }
+    let image: settings.look.ImageLook = if ground is .Some(own) { own.image } else { settings.look.ImageLook.usual() }
+    let library: view Vec<settings.look.StoredImage> = given.app.settings().value().backdrops
+    if kinds[at] is .Image && library.is_empty() { return wishes.push(.PickImage(place.image_use())) }
+    let backdrop: settings.look.Backdrop = match kinds[at] { .Ambient => .Ambient, .Image => .Image(library[library.len() - 1].name.clone()), _ => .Solid }
+    wishes.push(edited(place.with(theme, .Some(settings.look.Ground { backdrop, image }))))
+}

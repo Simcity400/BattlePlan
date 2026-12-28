@@ -1,0 +1,64 @@
+100 SupplyHealth complete
+  + 3 no_supply=1 strained=1 in_supply=2
+  + 5 no_supply=0 strained=0 in_supply=1
+101 SupplyHealth complete
+  ~ 5 no_supply=1 in_supply=0
+102 SupplyHealth complete
+  ~ 3 strained=2 in_supply=1
+103 SupplyHealth complete
+  ~ 3 strained=1 in_supply=2
+104 SupplyHealth complete
+  ~ 3 no_supply=2 in_supply=1
+105 SupplyHealth complete
+  ~ 3 no_supply=? strained=? in_supply=?
+  ~ 5 no_supply=? strained=? in_supply=?
+106 SupplyHealth complete
+  ~ 3 no_supply=2 strained=1 in_supply=1
+  ~ 5 no_supply=1 strained=0 in_supply=1
+107 SupplyHealth complete
+  ~ 3 no_supply=? strained=? in_supply=?
+  ~ 5 no_supply=? strained=? in_supply=?
+108 SupplyHealth complete
+  ~ 3 no_supply=2 strained=1 in_supply=1
+  ~ 5 no_supply=1 strained=0 in_supply=0
+109 SupplyHealth complete
+  ~ 3 no_supply=? strained=? in_supply=?
+110 SupplyHealth complete
+  ~ 3 no_supply=2 strained=2 in_supply=0
+111 SupplyHealth complete
+  ~ 3 strained=1
+  ~ 5 in_supply=1
+112 SupplyHealth complete
+  ~ 3 strained=0 in_supply=1
+  ~ 5 no_supply=2 in_supply=0
+113 SupplyHealth complete
+  ~ 3 in_supply=0
+  ~ 5 in_supply=1
+114 SupplyHealth complete
+  ~ 5 no_supply=? strained=? in_supply=?
+114 saved 25 4a2849197578cced
+115 SupplyHealth complete
+  ~ 3 no_supply=? strained=? in_supply=?
+116 SupplyHealth complete
+  ~ 3 no_supply=2 strained=0 in_supply=0
+  ~ 5 no_supply=3 strained=0 in_supply=0
+117 SupplyHealth complete
+  - 5
+118 SupplyHealth complete
+  ~ 3 no_supply=? strained=? in_supply=?
+119 SupplyHealth complete
+  + 5 no_supply=3 strained=0 in_supply=0
+  ~ 3 no_supply=2 strained=0 in_supply=0
+120 SupplyHealth unavailable:division status: not available (a test)
+121 SupplyHealth complete
+  ~ 5 no_supply=2 strained=1
+122 SupplyHealth complete
+  ~ 3 no_supply=1 in_supply=1
+123 SupplyHealth unavailable:the recorder stopped working this out: display step value exceeds native range
+300 SupplyHealth complete
+  + 3 no_supply=0 strained=0 in_supply=1
+301 SupplyHealth complete
+  ~ 3 no_supply=? strained=? in_supply=?
+302 SupplyHealth complete
+  ~ 3 no_supply=0 strained=0 in_supply=1
+303 SupplyHealth unavailable:the recorder stopped working this out: uncatalogued absent row field

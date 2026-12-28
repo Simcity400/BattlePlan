@@ -1,0 +1,23 @@
+{
+ "about": "A session that starts from a profile has its settings and pages, and never writes into it; one that starts without has the usual ones; --scheme is the look of that session alone",
+ "from": [],
+ "steps": [
+  [["session", "start", "first", "--keep"], "folder = it.folder"],
+  [["app", "settings", "--set", "typography.size=18", "--session", "first"]],
+  [["app", "page", "--new", "Mine", "--session", "first"]],
+  [["session", "stop", "first", "--keep"], "it.kept == [folder]"],
+  [["session", "start", "second", "--from-profile", "--data", "$(folder)/data"]],
+  [["app", "settings", "--match", "typography.size", "--session", "second"], "it.settings[0][\"value\"] == '18'"],
+  [["app", "state", "--fields", "pages", "--session", "second"], "has(it.pages, title='Mine')"],
+  [["app", "settings", "--set", "typography.size=14", "--session", "second"]],
+  [["session", "stop", "second"]],
+  [["session", "start", "third", "--from-profile", "--data", "$(folder)/data"]],
+  [["app", "settings", "--match", "typography.size", "--session", "third"], "it.settings[0][\"value\"] == '18'"],
+  [["session", "start", "plain"]],
+  [["app", "settings", "--match", "typography.size", "--session", "plain"], "it.settings[0][\"value\"] == '16'"],
+  [["session", "start", "bright", "--scheme", "light"]],
+  [["app", "state", "--debug", "--session", "bright"], "read_json(it.path).themeInUse.mode == 'Light'"],
+  [["session", "start", "dim", "--scheme", "dark"]],
+  [["app", "state", "--debug", "--session", "dim"], "read_json(it.path).themeInUse.mode == 'Dark'"]
+ ]
+}

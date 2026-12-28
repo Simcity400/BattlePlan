@@ -1,0 +1,76 @@
+namespace campaign.content
+
+priv const SEA_THEN: str = "strategic_region = { id = 7 name = MADE_SEA provinces = { 1 } }"
+priv fn refuses<T>(asked: Result<T, content.Refused>, part: str) -> bool { if asked is .Err(refused) { refused.why.contains(part) } else { false } }
+
+/// A mod draws the map of a campaign, and an update of it changes one region or one province.
+test "of a region or a province that an update changed nobody hears whether it is empty, at sea or of which ground" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-places-stand")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        let (game, user, place) = ("$root/steamapps/common/Game", "$root/player", "$root/steamapps/workshop/content/394360/111")
+        std.sys.Fs.make_dir_all("$game/dlc")?
+        lay_file("$game/hoi4.exe", "exe")?
+        lay_file("$game/map/strategicregions/8-land.txt", "strategic_region = { id = 8 name = MADE_LAND provinces = { 3 } }")?
+        lay_file("$game/map/strategicregions/9-empty.txt", "strategic_region = { id = 9 name = MADE_NOTHING provinces = { } }")?
+        lay_file("$game/map/default.map", content.map.MADE_MAP)?
+        lay_file("$game/common/terrain/made.txt", content.map.MADE_TERRAIN)?
+        lay_file("$user/settings.txt", "language=\"l_english\"\n")?
+        lay_file("$user/dlc_load.json", "{\"enabled_mods\":[\"mod/111.mod\"],\"disabled_dlcs\":[]}")?
+        lay_file("$place/descriptor.mod", "name=\"Mod 111\"\nremote_file_id=\"111\"\n")?
+        lay_file("$user/mod/111.mod", "name=\"Mod 111\"\nremote_file_id=\"111\"\npath=\"$place\"\n")?
+        lay_file("$place/map/strategicregions/7-sea.txt", SEA_THEN)?
+        lay_file("$place/map/definition.csv", content.map.MADE_DEFINITIONS)?
+        let (mount, found) = content.layers.gather(content.layers.GatherOptions { game_dir: game.clone(), user_dir: user.clone(), cache_dir: "$root/recorder", dlc_order: .None })?
+        let mods = [record.identity.Mod { id: item.id.clone(), display_name: item.display_name.clone(), declared_version: item.declared_version.clone(), hash: item.hash } for item in found.mods]
+        let identity = record.identity.Identity {
+            game_version: "1", exe_hash: std.crypto.sha256("exe"), exe_size: 3, vanilla_hash: found.vanilla_hash
+            dlc: [], mods, coverage_policy: 1, language: "l_english", recorder_version: "0.2", collector_hash: [3; 32]
+            verification: .Verified { launcher: record.identity.Roster.empty(), memory: record.identity.Roster.empty() }
+        }
+        let written = try content.layers.write_pack(mount, mounted_as(identity), identity.language, [], .Err("no tables"), "no equipment")
+        mount.remember_names("english", content.layers.Stop.new())
+        let _ = mount.close()
+        let bytes = written?
+        let memory = content.layers.Memory.new()
+        let stop = content.layers.Stop.new()
+        for step in ["recorded", "emptied", "drained"] {
+            lay_file("$place/map/strategicregions/7-sea.txt", if step == "emptied" { "strategic_region = { id = 7 name = MADE_SEA provinces = { } }" } else { SEA_THEN })?
+            lay_file("$place/map/definition.csv", if step == "drained" { content.map.MADE_DEFINITIONS.replace("1;1;100;10;sea;true;ocean;1", "1;1;100;10;land;true;plains;1") } else { content.map.MADE_DEFINITIONS })?
+            let places = content.layers.ResolveOptions { game_dir: game.clone(), user_dir: user.clone(), cache_dir: "$root/$step", recorder_dir: "$root/recorder" }
+            let pack = content.layers.Pack.open(.Held(bytes.clone()), bytes.len())?
+            let files = Files.of_pack(.Some(move pack), identity, places, stop, mut memory)
+            // The words of the game's scripts, which the made-up program has not.
+            files.mounts[0].words = content.script.sample_words()
+            let grounds = files.grounds.with { held => held.clone() }
+            grounds.words = content.script.sample_words()
+            let before = std.mem.replace(mut files.grounds, std.sync.Shared.new(grounds))
+            before.release()
+            defer files.close()
+            let own = Content.nothing(files)
+            defer own.close()
+            own.read(files, [.Regions, .Provinces, .ProvinceTerrain], stop)?
+            // What the update left alone stands in every case.
+            assert own.is_region_empty(9)? && !own.is_region_empty(8)?
+            assert own.strategic_region(8)? is .Some(land) && land.sea == .Ok(false) && land.name_key == .Ok("MADE_LAND")
+            assert own.province_terrain(3)? == .Some("forest")
+            let (is_empty, area, ground) = (try own.is_region_empty(7), try own.strategic_region(7), try own.province_terrain(1))
+            match step {
+                "recorded" => {
+                    assert is_empty == .Ok(false) && ground == .Ok(.Some("ocean"))
+                    assert area is .Ok(.Some(sea)) && sea.sea == .Ok(true) && sea.name_key == .Ok("MADE_SEA")
+                }
+                "emptied" => {
+                    assert refuses(is_empty, "7-sea.txt") && refuses(area, "7-sea.txt")
+                    assert ground == .Ok(.Some("ocean"))
+                }
+                _ => {
+                    // The region itself is the campaign's, but its only province is land today.
+                    assert is_empty == .Ok(false)
+                    assert refuses(area, "definition.csv") && refuses(ground, "definition.csv")
+                }
+            }
+        }
+    }
+}

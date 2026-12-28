@@ -1,0 +1,118 @@
+/// The recorder in the tray, as commands ask it. It is a program of its own and answers at a name of its own.
+namespace app.agent
+
+/// Another name for its pipe, which the recorder reads as well: a test gives both the same, so that the person's own recorder is neither asked nor started.
+priv const PIPE_VARIABLE: str = "BATTLEPLAN_RECORDER_PIPE"
+fn recorder_name() -> str needs { Outside } fails { agent.Failure } {
+    provide { std.sys.Env.Fixed(Variables.all()) } {
+        let own = std.sys.Env.var(PIPE_VARIABLE) ?? ""
+        if own.is_empty() { agent.channel.endpoint("recorder", []) catch { broken => fail agent.Failure.failed("recorder.pipe", broken.why) } } else { own }
+    }
+}
+
+/// The campaign that the recorder in the tray is recording now, for whoever would get in its way: `dev record`, the updater. Asks its pipe, at most 30 s.
+pub fn tray_recording() -> Option<str> needs { Outside } {
+    if std.os.target() is .Linux {
+        return provide { std.sys.Env.Fixed(Variables.all()) } {
+            let setup: Option<recorder.proton.Setup> = try tray.linux.setup_of(.None)
+            if setup is .Some(own) { tray.linux.recorded_now(own) } else { .None }
+        }
+    }
+    let name: Option<str> = try recorder_name()
+    let status = agent.request.Request.new(command_of("record status"), game.json.object([]))
+    let answer: Option<std.json.Value> = try ask(name?, status.wire(), .Some(WAIT), Asker {})
+    recorded_now(game.json.copy_at(answer?, "result"))
+}
+/// What `record status` says is being recorded.
+fn recorded_now(status: std.json.Value) -> Option<str> {
+    let phase = game.json.text_at(status, "phase")?
+    if phase != "connecting" && phase != "recording" && phase != "saving" { return .None }
+    .Some(game.json.text_at(game.json.copy_at(status, "recording"), "campaign") ?? "a campaign")
+}
+
+/// `record status`, `start`, `stop` and `settings`. On Windows it asks the tray app through its pipe and starts it when a command needs it, on Linux the native game's recorder, or the same program in the game's Proton prefix.
+fn record(request: agent.request.Request, asker: Asker) -> agent.Reply needs { Outside } {
+    if !(std.os.target() is .Windows) { return record_on_linux(request, asker) }
+    let name = recorder_name() catch { refused => return agent.Reply.failed(refused.clone()) }
+    let command = request.command.name()
+    let wire = request.wire()
+    if request.text("waiting").is_some() { let _ = game.json.put(mut wire, "command", game.json.of_text("record finish")) }
+    let unheard = match (try ask_recorder(name, wire, request, asker)) { .Ok(reply) => return reply, .Err(unheard) => unheard }
+    if unheard.kind != .NotFound { return agent.Reply.failed(unheard_recorder(unheard, command == "record status")) }
+    if not_running(request) is .Some(reply) { return reply }
+    launch_recorder(name, asker) catch { refused => return agent.Reply.failed(refused.clone()) }
+    match (try ask_recorder(name, wire, request, asker)) { .Ok(reply) => reply, .Err(late) => agent.Reply.failed(unheard_recorder(late, command == "record status")) }
+}
+/// The native game's recorder first (`tray.linux`), and when that game is not the one that is played, the Windows recorder in the game's Proton prefix. Nobody can take the command back while
+/// Proton runs it.
+priv fn record_on_linux(request: agent.request.Request, asker: Asker) -> agent.Reply needs { Outside } {
+    let found = provide { std.sys.Env.Fixed(Variables.all()) } { try tray.linux.setup_of(request.data) }
+    let setup = match found { .Ok(own) => own.clone(), .Err(unread) => return agent.Reply.failed(unreachable_recorder(unread.why)) }
+    let native = provide { std.sys.Env.Fixed(Variables.all()) } { tray.linux.record(request, setup, { => asker.is_cancelled() }) }
+    if native is .Some(reply) { return reply }
+    let command = request.command.name()
+    match (try recorded_by_proton(command, flags_of(request), setup)) {
+        .Ok(envelope) => agent.Reply.from_envelope(envelope) ?? agent.Reply.failed(unreachable_recorder("Proton returned an answer that isn't one of the recorder's."))
+        .Err(refused) => {
+            if refused.is_unconfigured() && not_running(request) is .Some(reply) { return reply }
+            agent.Reply.failed(agent.Failure.new(refused.code, if refused.kind is .Usage { .Usage } else { .Unavailable }, refused.why))
+        }
+    }
+}
+priv fn recorded_by_proton(command: str, flags: [str], setup: recorder.proton.Setup) -> std.json.Value needs { Outside } fails { recorder.proton.Refused } {
+    provide { std.sys.Env.Fixed(Variables.all()) } { recorder.proton.record(command, flags, setup)? }
+}
+priv fn ask_recorder(name: str, wire: std.json.Value, request: agent.request.Request, asker: Asker) -> agent.Reply needs { Outside } fails { Unanswered } {
+    let answer = ask(name, wire, .Some(reply_within(request) ?? WAIT), asker)?
+    let reply = agent.Reply { session: .None, ..reply_from(answer, "recorder") }
+    if reply.result is .Err(failure) && failure.code == "command.unknown" {
+        return agent.Reply.failed(agent.Failure.failed("recorder.refused", "The BattlePlan Recorder that is running is from an older build, which can't do this.").with_hint("Close it from the tray and start it again."))
+    }
+    reply
+}
+/// What a command is told that needs no recorder to be started: it isn't running.
+fn not_running(request: agent.request.Request) -> Option<agent.Reply> {
+    match request.command.name() {
+        "record status" => .Some(agent.Reply.ok(game.json.object([("recorder", game.json.of_text("notRunning"))])))
+        "record settings" => if request.get("set").is_none() && request.get("campaign").is_none() {
+            .Some(agent.Reply.failed(agent.Failure.unavailable("recorder.notRunning", "BattlePlan Recorder isn't running, so its settings can't be read. A change starts it.")))
+        } else { .None }
+        "record stop" => if request.text("waiting").is_none() {
+            .Some(agent.Reply.failed(agent.Failure.unavailable("recorder.notRunning", "BattlePlan Recorder isn't running, so nothing is being recorded.")))
+        } else { .None }
+        _ => .None
+    }
+}
+fn unheard_recorder(unheard: Unanswered, is_status: bool) -> agent.Failure {
+    match unheard.kind {
+        .TakenBack => if is_status { cancelled() } else { cancelled().with_hint("BattlePlan Recorder may still carry it out; `record status` says.") }
+        .TimedOut => if is_status { mute_recorder(unheard.why) } else { agent.Failure.timeout("BattlePlan Recorder gave ${unheard.why}.").with_hint("`record status` says what it is doing.") }
+        _ => mute_recorder(unheard.why)
+    }
+}
+priv fn mute_recorder(why: str) -> agent.Failure { unreachable_recorder("BattlePlan Recorder didn't answer: $why.") }
+/// Starts the recorder beside this program and waits until it can be asked.
+priv fn launch_recorder(name: str, asker: Asker) needs { Outside } fails { agent.Failure } {
+    let own = std.sys.Process.self_path() catch { refused => fail agent.Failure.internal(refused.kind.message()) }
+    start_recorder(beside(own, RECORDER), [record.settings.STARTED_WITH_REPLAY])?
+    wait_until_served(name, 20, asker, "BattlePlan Recorder didn't open its control pipe within 20 seconds.")?
+}
+/// The arguments of a request as they stand on a command line, for a program that is started with them: `["--discard", "--timeout", "30"]`. Memory only.
+pub fn flags_of(request: agent.request.Request) -> Vec<str> {
+    let words: Vec<str> = []
+    for arg in agent.registry.COMMANDS[request.command.at].args {
+        let key = arg.key()
+        let flag = "--${arg.name}"
+        match arg.kind {
+            .Switch => if request.flag(key) { words.push(flag) }
+            .Number => if request.number(key) is .Some(number) { words.push(flag); words.push(agent.registry.shown(number)) }
+            .Pairs => for (name, value) in request.pairs(key) { words.push(flag.clone()); words.push("$name=$value") }
+            .Rest => for word in request.list(key) { words.push(word.clone()) }
+            _ => for value in request.list(key) {
+                if !arg.positional { words.push(flag.clone()) }
+                words.push(value.clone())
+            }
+        }
+    }
+    words
+}

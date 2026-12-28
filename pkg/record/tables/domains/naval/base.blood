@@ -1,0 +1,80 @@
+/// Fleets, task forces, ships and naval combats.
+namespace record.tables.domains.naval
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct FleetRow {
+    @record.rows.Row(key_shift: 0) pub id: u64
+    pub owner: u32
+    pub home_base: u32
+    @record.rows.Row(nested: true) pub name: record.rows.Recorded<Option<Vec<u8>>>
+    pub leader: record.rows.Recorded<Option<u64>>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct TaskForceRow {
+    @record.rows.Row(key_shift: 0) pub id: u64
+    pub fleet: u64
+    pub roster_owner: u32
+    pub logical_owner: u32
+    pub expeditionary_owner: u32
+    pub province: u32
+    pub mission: u32
+    pub route_count: i32
+    pub combat_references: i32
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct ShipRow {
+    @record.rows.Row(key_shift: 0) pub id: u64
+    pub task_force: u64
+    pub strength: i64
+    pub organisation: i64
+    @record.rows.Row(step: 1000, rounding: .TowardZero) pub experience: i64
+    pub category: u32
+    pub sunk_convoys: i32
+    pub class_id: i32
+    pub acquired_manpower: record.rows.Recorded<Option<i32>>
+    pub required_manpower: record.rows.Recorded<Option<i32>>
+    @record.rows.Row(nested: true) pub name: record.rows.Recorded<Option<Vec<u8>>>
+    @record.rows.Row(nested: true) pub naming: record.rows.Recorded<Option<ShipNamingOperands>>
+}
+
+@derive(Eq, record.rows.Value)
+pub struct ShipNamingOperands {
+    pub kind: i32
+    pub order: i32
+    pub ordered: u8
+    pub override_name: Vec<u8>
+    pub programmatic: u8
+    pub equipment: Option<u64>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct NavalCombatRow {
+    @record.rows.Row(key_shift: 0) pub id: u64
+    pub province: u32
+    pub attacker_positioning: i64
+    pub defender_positioning: i64
+    pub attacker_anti_air: i64
+    pub defender_anti_air: i64
+    pub registry_ordinal: u32
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 97, check: record.tables.domains.naval.check_naval_combat_participant)
+pub struct NavalCombatParticipantRow {
+    @record.rows.Row(key_shift: 33) pub combat: u64
+    @record.rows.Row(key_shift: 32) pub side: u8
+    @record.rows.Row(key_shift: 0) pub battle_slot: u32
+    pub ship: u64
+    pub owner: u32
+    pub state: u32
+}
+
+priv fn check_naval_combat_participant(row: NavalCombatParticipantRow) fails { record.Invalid } {
+    if row.side > 1 { fail record.Invalid { why: "naval combat participant side exceeds one" } }
+}

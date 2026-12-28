@@ -1,0 +1,30 @@
+namespace facts.land
+
+priv const ARMY: u64 = 77
+priv const NORTH: u64 = 900
+priv fn orders(parent: u64) -> facts.kit.Tables {
+    facts.kit.Tables { hour: 5, held: [facts.kit.made_table([IS_GROUP, PARENT, ORDERS_NAME], .Complete, [(facts.kit.key(0, ARMY), [.Number(0), .Number(parent.to_i64()), .Missing])])] }
+}
+
+test "an army that is gone or stands under a group nobody has seen is known again by an earlier run" {
+    let earlier = ArmyMemory.nothing()
+    earlier.recall([FoundGone { hour: 3, id: NORTH, is_group: true, group: 0, name: .Some(std.bytes.of_str("North")) }, FoundGone { hour: 4, id: 12, is_group: false, group: NORTH, name: .None }], 4)
+    let own = ArmyMemory.nothing()
+    // It stands: what counts is the group above it now, and not the one it had once.
+    let standing = own.part_of(orders(NORTH), ARMY)
+    assert standing == .Unplaced { army: ARMY, parent: NORTH } && earlier.known_again(standing) == .Group { id: NORTH, name: .Some("North") }
+    let elsewhere = own.part_of(orders(901), ARMY)
+    earlier.groups.insert(ARMY, NORTH)
+    assert earlier.known_again(elsewhere) == elsewhere
+    // It is gone.
+    let gone = own.part_of(orders(0), 12)
+    assert gone == .Unplaced { army: 12, parent: 0 } && earlier.known_again(gone) == .Group { id: NORTH, name: .Some("North") }
+    assert own.known_again(gone) == gone
+    assert own.part_of(orders(0), ARMY) == .Independent
+}
+
+test "what was gone later is not remembered yet" {
+    let memory = ArmyMemory.nothing()
+    memory.recall([FoundGone { hour: 3, id: 1, is_group: false, group: NORTH, name: .None }, FoundGone { hour: 9, id: 2, is_group: false, group: NORTH, name: .None }], 8)
+    assert memory.groups.contains(1) && !memory.groups.contains(2)
+}

@@ -1,0 +1,118 @@
+/// A number for each slot, in as few bytes as the largest one needs. Most columns hold small numbers.
+namespace record.columnar.table
+
+@derive(Eq)
+struct Narrow {
+    /// 0, 1, 2, 4 or 8 bytes a number. With 0 every number is 0.
+    width: u8
+    signed: bool
+    bytes: Vec<u8>
+}
+
+fn Narrow.new(signed: bool) -> Narrow { Narrow { width: 0, signed, bytes: [] } }
+
+/// The width that a number needs. One of an unsigned column stands here as its bits.
+@inline
+priv fn width_of(number: i64, signed: bool) -> u8 {
+    if number == 0 { return 0 }
+    if signed {
+        if number.to_i8().to_i64() == number { 1 } else if number.to_i16().to_i64() == number { 2 } else if number.to_i32().to_i64() == number { 4 } else { 8 }
+    } else {
+        let bits = number.to_u64()
+        if bits <= 0xff { 1 } else if bits <= 0xffff { 2 } else if bits <= 0xffff_ffff { 4 } else { 8 }
+    }
+}
+
+/// A slot behind the last number holds 0.
+@inline
+fn Narrow.get(numbers: Narrow, slot: u64) -> i64 {
+    match numbers.width {
+        0 => 0
+        1 => {
+            if slot >= numbers.bytes.len() { return 0 }
+            let byte = numbers.bytes[slot]
+            if numbers.signed { byte.to_i8().to_i64() } else { byte.to_i64() }
+        }
+        2 => {
+            if slot * 2 >= numbers.bytes.len() { return 0 }
+            let half = std.bytes.load_u16_le(numbers.bytes, slot * 2)
+            if numbers.signed { half.to_i16().to_i64() } else { half.to_i64() }
+        }
+        4 => {
+            if slot * 4 >= numbers.bytes.len() { return 0 }
+            let word = std.bytes.load_u32_le(numbers.bytes, slot * 4)
+            if numbers.signed { word.to_i32().to_i64() } else { word.to_i64() }
+        }
+        _ => if slot * 8 >= numbers.bytes.len() { 0 } else { std.bytes.load_u64_le(numbers.bytes, slot * 8).to_i64() }
+    }
+}
+
+/// `slots` is how many the table has: room is made for all of them.
+@inline
+fn Narrow.set(mut numbers: Narrow, slot: u64, number: i64, slots: u64) {
+    let needed = width_of(number, numbers.signed)
+    if needed > numbers.width { numbers.widen(needed) }
+    if numbers.width == 0 { return }
+    if (slot + 1) * numbers.width.to_u64() > numbers.bytes.len() {
+        if number == 0 { return }
+        numbers.reach(slots * numbers.width.to_u64())
+    }
+    numbers.store(slot, number)
+}
+
+@inline
+priv fn Narrow.store(mut numbers: Narrow, slot: u64, number: i64) {
+    match numbers.width {
+        0 => ()
+        1 => numbers.bytes[slot] = number.to_u8()
+        2 => numbers.bytes.put_u16_le(slot * 2, number.to_u16())
+        4 => numbers.bytes.put_u32_le(slot * 4, number.to_u32())
+        _ => numbers.bytes.put_u64_le(slot * 8, number.to_u64())
+    }
+}
+
+@cold
+priv fn Narrow.reach(mut numbers: Narrow, length: u64) {
+    if numbers.bytes.cap() < length { numbers.bytes = regrown_bytes(numbers.bytes, length) }
+    numbers.bytes.resize_u8(length, 0)
+}
+
+/// The same bytes with room for `wanted` and a little more, instead of twice as much.
+fn regrown_bytes(bytes: [u8], wanted: u64) -> Vec<u8> {
+    let grown: Vec<u8> = Vec.with_capacity(wanted + std.num.max(wanted / 16, 64))
+    grown.push_bytes(bytes)
+    grown
+}
+
+/// The same numbers, each in `width` bytes.
+@cold
+priv fn Narrow.widen(mut numbers: Narrow, width: u8) {
+    let count = if numbers.width == 0 { 0u64 } else { numbers.bytes.len() / numbers.width.to_u64() }
+    let wider = Narrow { width, signed: numbers.signed, bytes: Vec.zeroed_u8(count * width.to_u64()) }
+    for slot in 0..count {
+        let number = numbers.get(slot)
+        if number != 0 { wider.store(slot, number) }
+    }
+    numbers = move wider
+}
+
+/// Keeps the first `slots` numbers, in no more bytes than they need.
+fn Narrow.fit(mut numbers: Narrow, slots: u64) {
+    if numbers.width == 0 { return }
+    let count = std.num.min(slots, numbers.bytes.len() / numbers.width.to_u64())
+    let needed: u8 = 0
+    for slot in 0..count {
+        let width = width_of(numbers.get(slot), numbers.signed)
+        if width > needed { needed = width }
+        if needed == numbers.width { break }
+    }
+    if needed < numbers.width {
+        let fitted = Narrow { width: needed, signed: numbers.signed, bytes: Vec.zeroed_u8(count * needed.to_u64()) }
+        for slot in 0..count { fitted.store(slot, numbers.get(slot)) }
+        numbers = move fitted
+        return
+    }
+    let length = count * numbers.width.to_u64()
+    numbers.bytes.truncate(length)
+    if numbers.bytes.cap() > length + length / 16 + 4_096 { numbers.bytes = regrown_bytes(numbers.bytes, length) }
+}

@@ -1,0 +1,58 @@
+/// What the simulator's jobs have made, on its way to the task that draws.
+namespace app.simulator.host
+
+/// The case `Simulated` of `app.turn.Made`. Nobody looks into it: `app.turn.App.take_news` takes it apart.
+pub linear enum News {
+    /// For the state alone.
+    Answer(settings.simulator.SimulatorAnswer)
+    /// The ships are read. The state gets a catalogue of its own, which was copied on the job's task.
+    Read { token: settings.machine.Token, role: Option<settings.campaigns.Role>, bench: Shared<Bench>, catalogue: naval.setup.Catalogue }
+    /// `keys`: which battle each line of the list is.
+    Listed { token: settings.machine.Token, recorded: naval.setup.Recorded, keys: Vec<campaign.navies.BattleKey> }
+    /// A round of battles. `copy`: the same report for the jobs of the window.
+    Fought { token: settings.machine.Token, report: naval.setup.Report, copy: Shared<naval.setup.Report> }
+    /// What the window shows in an hour of this battle, or why it can't be shown.
+    Staged { scene: map.windows.simulated.Scene, made: Result<map.windows.simulated.Shown, map.windows.host.Unshown>, setup: naval.setup.Setup }
+    /// The pictures that a scene waited for, each with none where it can't be read.
+    Pictures { scene: map.windows.simulated.Scene, read: Vec<(map.windows.simulated.PictureAsk, Option<content.image.Rgba>)> }
+}
+/// Throws it away, for `Made.discard`: the program ends and nobody takes it in.
+pub fn News.discard(move news: News) {
+    match move news {
+        .Read { bench, .. } => bench.release()
+        .Fought { copy, .. } => copy.release()
+        .Answer(_) | .Listed { .. } | .Staged { .. } | .Pictures { .. } => {}
+    }
+}
+
+/// The half of it that the host keeps: a lab in any case, all else if the state takes the other half.
+pub linear enum Kept {
+    Nothing
+    Bench(KeptBench)
+    Keys(KeptKeys)
+    Report(Shared<naval.setup.Report>)
+    Staged { scene: map.windows.simulated.Scene, made: Result<map.windows.simulated.Shown, map.windows.host.Unshown>, setup: naval.setup.Setup }
+    Pictures { scene: map.windows.simulated.Scene, read: Vec<(map.windows.simulated.PictureAsk, Option<content.image.Rgba>)> }
+}
+/// The state didn't want it: the battle has changed, another list was asked for.
+pub fn Kept.release(move kept: Kept) {
+    match move kept {
+        .Bench(own) => own.release()
+        .Report(own) => own.release()
+        .Nothing | .Keys(_) | .Staged { .. } | .Pictures { .. } => {}
+    }
+}
+/// What the host keeps before the state hears anything, what the state is to hear, and what the host keeps if the state takes it. The first is a lab: with the very answer that its ships are read the state asks for a
+/// battle, which has to find it. The window's news say nothing to the state. Moves alone, some 0.1 us.
+///
+///     let (first, answer, kept) = news.apart()
+pub fn News.apart(move news: News) -> (Kept, Option<settings.simulator.SimulatorAnswer>, Kept) {
+    match move news {
+        .Answer(answer) => (.Nothing, .Some(answer), .Nothing)
+        .Read { token, role, bench, catalogue } => (.Bench(KeptBench { token, role, bench: move bench }), .Some(.Read { token, result: .Ok(catalogue) }), .Nothing)
+        .Listed { token, recorded, keys } => (.Nothing, .Some(.Listed { token, result: .Ok(recorded) }), .Keys(KeptKeys { token, keys }))
+        .Fought { token, report, copy } => (.Nothing, .Some(.Fought { token, report }), .Report(move copy))
+        .Staged { scene, made, setup } => (.Nothing, .None, .Staged { scene, made, setup })
+        .Pictures { scene, read } => (.Nothing, .None, .Pictures { scene, read })
+    }
+}

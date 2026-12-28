@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Simcity400 <64632025+Simcity400@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 21:20:43 +1100
+Subject: [PATCH 85/85] fix(query): every recorded loan ring goes over the
+ pool, not only a large one
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ compiler/query/wave.blood | 11 +++++------
+ 1 file changed, 5 insertions(+), 6 deletions(-)
+
+diff --git a/compiler/query/wave.blood b/compiler/query/wave.blood
+index 567a9ef0..48a2a7d2 100644
+--- a/compiler/query/wave.blood
++++ b/compiler/query/wave.blood
+@@ -3979,7 +3979,7 @@ priv fn frontier_tasks<S: blood_core.Stage<WaveRecorder>>(mut f: ReadyFrontier,
+                     f.drop_speculative(wave, i)?
+                     continue
+                 }
+-                if p.phase is .Access && ring_parallel(f.solve_width, ring.len()) {
++                if p.phase is .Access && ring.len() > 1 && f.solve_width > 1 {
+                     f.part_ring(f.todo[i].depth, move ring)
+                 } else if ring.len() > 1 {
+                     // Flush any earlier claims before admitting a serial component.
+@@ -4097,11 +4097,10 @@ priv fn speculative_wait_blocked(f: ReadyFrontier, wave: Wave, p: blood_core.Pro
+     false
+ }
+
+-/// Ask every member of a large recorded loan ring again as a claim of its own, all on the pool, as a
+-/// check from an empty store does: their waits then name the ring that is really there, which
+-/// `frontier_stall` solves jointly. The serial solver attempts one member after the other, copies every
+-/// signature each one reaches, and goes round again where it can't solve them jointly: 293 proofs, two
+-/// minutes, for 25 functions that share one large type.
++/// Ask every member of a recorded loan ring again as a claim of its own, all on the pool, as a check from
++/// an empty store does: their waits then name the ring that is really there, which `frontier_stall` solves
++/// jointly. The serial solver would work through all that is woken beneath the ring on this one thread,
++/// however small the ring is: for a ring of three under a changed impl that was most of the app, an hour.
+ priv fn ReadyFrontier.part_ring(mut f: ReadyFrontier, depth: u64, move ring: Vec<blood_core.Product>) {
+     for m in ring {
+         let i = f.enqueue(m, depth)
+--
+2.52.0.windows.1

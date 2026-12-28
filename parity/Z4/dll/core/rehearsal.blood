@@ -1,0 +1,79 @@
+/// The places where a test makes us fail, as in `core.h`. This file takes the place of `core/rehearsal.blood` in the
+/// test's build.
+namespace collector.core
+
+@derive(Copy)
+@repr(u32)
+pub enum Rehearsed { Before, After, Escaped, Read, LockedRead, LockedHook, Write, Thread, Sleep, Runtime, Frame, Gate, Written, Nested, Nobody, Hour, Lowered, Held, Tell, Waits, NoSlot, LongWay, Pass, Help, Told, Witness, Queue, Said, Writer, Asked, Stack, Part, Job }
+
+pub shareable extern service Rehearsal {
+    pub fn reach(place: Rehearsed) -> u32 = "core_reach"
+    priv fn rehearse(place: Rehearsed, what: u32, pass: i64) = "core_rehearse"
+    priv fn leaves_world(world: u64) -> u32 = "core_leaves_world"
+    /// Does to this thread what Blood's runtime does when a trap has nowhere to go.
+    pub fn die(nested: i32) = "blood_cdylib_die"
+}
+pub fn rehearse(place: Rehearsed) needs { Rehearsal } { if Rehearsal.reach(place) != 0 { panic_on_purpose([]) } }
+priv fn rehearses(place: Rehearsed) -> bool needs { Rehearsal } { Rehearsal.reach(place) != 0 }
+/// Whether an hour is left unread though its clock is known: the one that `unread` counts to, and every hour of the world that `world` counts to. The first world is number 1, and each load makes one more.
+pub fn leaves_unread(campaign: [u8], load: i64) -> bool needs { Rehearsal } {
+    let print: u64 = 14_695_981_039_346_656_037 ^ load.to_u64()
+    for byte in campaign { print = (print ^ byte.to_u64()).wrapping_mul(1_099_511_628_211) }
+    Rehearsal.leaves_world(print) != 0 || Rehearsal.reach(.Nobody) != 0
+}
+/// Whether some tables of this hour are told so that the writer has to refuse them.
+pub fn spoils_some() -> bool needs { Rehearsal } { Rehearsal.reach(.Said) != 0 }
+/// Reads past the end of a list, as a mistake of ours would.
+priv fn panic_on_purpose(nothing: [u64]) { assert nothing[nothing.len()] == 0 }
+
+priv const TRAP: u32 = 1
+priv const ALWAYS: u32 = 3
+/// A failure that collector.json asks for (`--alloc-fault PHASE:ORDINAL` of today's recorder). The phases lie in the core.
+priv fn prepare_fault(session: Session) needs { Win, Core, Rehearsal, engine.memory.Memory, collector.slots.Native, std.mem.Arena, std.sys.Clock } fails { Failure } {
+    let .Some(fault) = session.config.alloc_fault else { return }
+    if fault.phase == "look" { look_on(fault.ordinal)? }
+    let place: Rehearsed = match fault.phase {
+        "hook" => .Before
+        "callback" => .Read
+        "spool" => .Write
+        "acquisition" => .Thread
+        "teardown" => .Runtime
+        "hour" => .Hour
+        "unread" => .Nobody
+        "world" => .Queue
+        "refused" => .Said
+        _ => fail Failure { why: "alloc_fault names an unsupported phase" }
+    }
+    Rehearsal.rehearse(place, if fault.phase == "world" { ALWAYS } else { TRAP }, fault.ordinal.to_i64())
+}
+
+/// The game's own bytes at the place of one hook, against those that the site table expects.
+priv fn compare_site(index: u32, name: str, entry: Entry) -> str needs { Win, Core, engine.memory.Memory, collector.slots.Native, std.mem.Arena } fails { Withheld } {
+    let place = place_of_line(index, name, entry)?
+    let live: Vec<u8> = Vec.filled(place.checked, 0)
+    read_into(place.address, mut live) catch { Unreadable {} => fail Withheld { stage: "sentinel", cause: "$name is unreadable" } }
+    if !live.view_of().eq(place.code[..place.checked]) { fail Withheld { stage: "sentinel", cause: "somebody else changed $name" } }
+    "0x${std.text.fmt_hex_u64(place.address - game_base(), 0)}"
+}
+
+/// Looks at the game and changes nothing: the site of every hook, and `times` readings of its clock, 100 ms apart. All of
+/// it goes to `progress`. Then the attach ends, before any hook is made.
+priv fn look_on(times: u64) needs { Win, Core, engine.memory.Memory, collector.slots.Native, std.mem.Arena, std.sys.Clock } fails { Failure } {
+    let entry = NO_ENTRY
+    let wrong: u64 = 0
+    for i in 0..Core.hooks() {
+        let name = name_of(i, mut entry)
+        let said = compare_site(i, name, entry) catch {
+            Withheld { cause, .. } => {
+                wrong += 1
+                "failed: $cause"
+            }
+        }
+        step("look $name $said", .None)
+    }
+    for _ in 0..times {
+        step("clock", if engine.memory.read<i32>(world_now() + collector.capture.HOUR_AT) is .Some(hour) { .Some(hour.to_i64()) } else { .None })
+        pause(100)
+    }
+    fail Failure { why: "looked on only, as asked: $wrong of ${Core.hooks()} sites are not as expected, and no hook was made" }
+}

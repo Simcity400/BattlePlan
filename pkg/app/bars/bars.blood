@@ -1,0 +1,1017 @@
+/// The bars of a window: the sidebar with its library, the top bar, the timeline, and the controls over a map that has the whole screen.
+///
+/// One `Bars` for each window. A turn goes:
+///
+///     bars.put_places(mut below, mut above)                              // as they were drawn last, for `Router.turn`
+///     router.turn(layers, events, now, mut told)
+///     bars.hear(told, given, look, router, now, mut wishes)              // carry the wishes out now: a drag changes the hour here
+///     bars.show(given, look, router, now, dt)                            // what stands where; `bars.page_area()` is the room for the page
+///     bars.build(given, look, router)                                    // the sheets of what changed
+///     bars.send(mut store, card, mut ring, mut frame, text)?
+///     bars.steps(.Below, mut steps); ..the page..; bars.steps(.Above, mut steps); ..menus..
+///     bars.say(mut spoken, given, look, router)
+///
+/// The menus that hang on them are `BarMenus`, and their tips `show_tips`; both stand between `Surfaces.begin` and `finish`, after `show`. While the window is a full
+/// screen, and in the map's window of its own, the same calls show what `overlay.blood` tells.
+///
+/// Everything is laid out again only when something of it changed, and a sheet is built only then. So a turn in which nothing changed
+/// costs some comparisons, and one in which only the hour did builds the timeline, the plate with the date and nothing else. Neither
+/// takes memory: every list is kept and filled again. The times are what a call may cost on 4 cores, by `design-drag.md` 0.04 ms for all
+/// of them together in a drag frame; nobody has measured one.
+namespace app.bars
+
+/// A control where it stands, as the router is told of it. `glows`: it shows by degrees that it is pointed at.
+@derive(Copy)
+struct Stop { act: draw.acts.BarAct, place: ui.route.Place, zone: Zone, glows: bool }
+/// A plane on the card. `drawn`: what it was drawn from last. `pictures`: how far the pictures had come then.
+struct Drawn { sheet: draw.marks.Sheet, id: Option<draw.card.SheetId> = .None, drawn: draw.marks.Stamp = draw.marks.Stamp { bits: 0 }, pictures: (u64, u64) }
+/// Whether it shows this already. It doesn't where a picture has changed since, or one has come while it waits for some: then no part of it is kept either.
+fn Drawn.shows(mut own: Drawn, stamp: draw.marks.Stamp) -> bool needs { draw.icons.Atlas } {
+    let was = std.mem.replace(mut own.pictures, (draw.icons.Atlas.revision(), draw.icons.Atlas.invalidation_revision()))
+    if own.sheet.is_waiting && was.0 != own.pictures.0 || was.1 != own.pictures.1 {
+        own.sheet.out.forget()
+        return false
+    }
+    own.drawn == stamp
+}
+/// What the pointer holds beside the timeline.
+@derive(Copy)
+enum Held { Nothing, Edge, Page { at: u64, y: f32 }, List { is_library: bool, drag: widget.core.RailDrag }, Divider { divider: Divider, y: f32 } }
+
+/// All that a window's bars keep from frame to frame: their layouts and sheets, what is typed, scrolled, pulled and on its way.
+pub struct Bars {
+    priv is_popped: bool
+    // What the user did.
+    priv is_unfolded: bool = false
+    priv is_analytics_open: bool = true
+    priv is_over: bool = false
+    /// The keyboard follows a sidebar that was laid over the page or taken away, once it stands there or is gone.
+    priv wants_focus: bool = false
+    /// The search gets the keyboard, once it is there; so does the name of a page.
+    priv wants_search: bool = false
+    priv wants_name: bool = false
+    priv search: ui.field.Field
+    priv name: ui.field.Field
+    priv is_naming: bool = false
+    /// A button is held down on a widget or the map.
+    priv is_inner_held: bool = false
+    /// The playhead was let go in this turn: it stands where it was left and does not glide there.
+    priv is_let_go: bool = false
+    priv peek_until: Option<f64> = .None
+    priv is_peek_blocked: bool = false
+    priv pulled_width: Option<f32> = .None
+    priv held: Held = .Nothing
+    /// Between which pages the one that is pulled would go, if it went anywhere.
+    priv drop_gap: Option<u64> = .None
+    priv hold: LineHold = LineHold.new()
+    priv zoom: Zoom = Zoom.new()
+    priv pages_scroll: widget.core.PageScroll = widget.core.PageScroll {}
+    priv library_scroll: widget.core.PageScroll = widget.core.PageScroll {}
+    /// The page whose menu was asked for last.
+    priv menu_page: u32 = 0
+    /// Whether the page was opened just now, so that the first Tab goes into it, and which one that is.
+    priv is_fresh: bool = false
+    priv opened_at: settings.app.Location = .Map
+    priv opened_page: settings.pages.PageId = settings.pages.PageId { text: "" }
+    /// The rows of the library that the pointer is among, the file that was renamed last, and whether a key went down since the last turn.
+    priv still: Still = Still {}
+    priv named: Named = Named {}
+    priv has_typed: bool = false
+    /// Whether the search has the keyboard, and at which page of the sidebar it stops.
+    priv has_search_keys: bool = false
+    priv page_stop: Option<u64> = .None
+    priv tips: ui.popup.Tips
+    priv overlay: Overlay = Overlay {}
+    // What is shown.
+    priv modelled: draw.marks.Stamp = draw.marks.Stamp { bits: 0 }
+    priv model: Model = Model {}
+    /// The button that looks for a new version, once it was made.
+    priv update: Vec<app.pages.UpdateButton> = []
+    priv is_update_turning: bool = false
+    /// A row in sight is brought up to date and nobody knows how far that is, so a piece goes to and fro in it.
+    priv is_upgrade_moving: bool = false
+    priv frame: Frame = Frame { width: 0.0f32, height: 0.0f32, has_side: false, side_width: 0.0f32, shown: 0.0f32, float: .Docked, is_narrow: false, is_unfolded: false, is_analytics_open: true, has_tint: false, is_maximised: false }
+    priv fitted: draw.marks.Stamp = draw.marks.Stamp { bits: 0 }
+    priv listed: draw.marks.Stamp = draw.marks.Stamp { bits: 0 }
+    /// The buttons that fade, as they were laid out.
+    priv leaving: Option<PageActions> = .None
+    /// The page that was scrolled into sight, and what the library was searched for.
+    priv revealed: Option<u64> = .None
+    priv queried: draw.marks.Stamp = draw.marks.Stamp { bits: 0 }
+    priv laid: Laid = Laid {}
+    priv revision: u64 = 0
+    priv stops: Vec<Stop> = []
+    /// Of the timeline, and where its plate stands.
+    priv line_places: Vec<ui.route.Place> = []
+    priv knob_at: draw.marks.Rect = draw.marks.Rect {}
+    priv keys: LineKeys = LineKeys { line: draw.marks.Key {}, knob: draw.marks.Key {} }
+    priv now: Playhead = Playhead { position: 0.0, drawn: 0.0, is_on: false }
+    priv motion: Motion = Motion {}
+    priv going: Going = Going {}
+    priv lit: Lit = Lit {}
+    priv edge: f32 = 0.0f32
+    /// After how many seconds the controls over a full screen go.
+    priv hide_after: f64 = 0.0
+    priv pointer: Option<draw.marks.Point> = .None
+    priv dividers: Vec<Divider> = []
+    priv map_ring: Option<MapRing> = .None
+    /// Whether something of them is drawn over the page.
+    priv has_over: bool = false
+    /// The rails of the two lists; the library's is `true`.
+    priv rails: Vec<(bool, widget.core.Rail)> = []
+    priv grab: f32 = 0.0f32
+    priv is_easing: bool = false
+    priv is_glowing: bool = false
+    priv scale: f32 = 1.0f32
+    /// The time of the last `show`.
+    priv now_at: f64 = 0.0
+    priv ruler: Ruler = Ruler.new()
+    priv sheets: Vec<Drawn> = []
+}
+/// The bars of the main window or, with `is_popped`, those of the map's window of its own.
+pub fn Bars.new(is_popped: bool) -> Bars {
+    let bars = Bars { is_popped, search: ui.field.Field.new(""), name: ui.field.Field.new(""), tips: ui.popup.Tips.new(), keys: LineKeys { line: draw.acts.BarAct.Timeline.key(), knob: draw.acts.BarAct.Date.key() } }
+    for _ in 0..PLANES.len() + 1 { bars.sheets.push(Drawn { sheet: draw.marks.Sheet.new(), pictures: (0, 0) }) }
+    bars
+}
+
+// Places.
+
+/// The layer of the bars, and the edges of the window, by which it is made larger.
+const CAPTION: str = "window caption"
+fn edge_key(edge: window.Edge) -> draw.marks.Key { draw.marks.Key.of(("window edge", edge_number(edge))) }
+fn edge_number(edge: window.Edge) -> u8 { match edge { .North => 0, .NorthEast => 1, .East => 2, .SouthEast => 3, .South => 4, .SouthWest => 5, .West => 6, .NorthWest => 7 } }
+fn divider_key(divider: Divider) -> draw.marks.Key { draw.marks.Key.of(("stack divider", divider.owner.number, divider.at)) }
+/// The edges and corners of a window, corners first.
+fn edges_of(width: f32, height: f32, e: f32) -> [(window.Edge, draw.marks.Rect); 8] {
+    [
+        (.NorthWest, draw.marks.Rect.of(0.0, 0.0, e, e)), (.NorthEast, draw.marks.Rect.of(width - e, 0.0, width, e)), (.SouthWest, draw.marks.Rect.of(0.0, height - e, e, height)), (.SouthEast, draw.marks.Rect.of(width - e, height - e, width, height)),
+        (.North, draw.marks.Rect.of(e, 0.0, width - e, e * 0.5)), (.South, draw.marks.Rect.of(e, height - e, width - e, height)), (.West, draw.marks.Rect.of(0.0, e, e, height - e)), (.East, draw.marks.Rect.of(width - e, e, width, height - e)),
+    ]
+}
+fn Divider.strip(divider: Divider, grab: f32) -> draw.marks.Rect { draw.marks.Rect.of(divider.from.x, divider.from.y - grab * 0.5, divider.from.x + divider.width, divider.from.y + grab * 0.5) }
+
+/// Lists the places of the bars, each from the lowest to the highest. `below`: the layer of the docked bars, which the page and the
+/// window's edges share. `above`: that of a sidebar that lies over the page, with its cover; it stays empty when none does.
+///
+/// Whoever calls it has cleared both. Copies some eighty places: 2 us, and no memory once the lists have their room.
+///
+/// An edge of the window, or the line between two views, that the pointer is on lies in `above` as well, with nothing but itself for a cover, so that
+/// it wins over the widget or the map below it. So do the controls over a full screen, for as long as they are there.
+pub fn Bars.put_places(bars: Bars, mut below: ui.route.Layer, mut above: ui.route.Layer) {
+    let is_floating = bars.laid.is_floating() && !bars.laid.is_leaving
+    above.cover = .None
+    if bars.laid.items.is_empty() { return }
+    let c = bars.laid.bar
+    if bars.overlay.mode is .Controls {
+        if !bars.overlay.is_shown { return }
+        above.cover = .Some(c)
+        above.places.push(ui.route.Place { key: draw.marks.Key.of(PLATE), rect: c, sense: ui.route.Sense.HANDLE })
+        return bars.put_stops(mut above, false)
+    }
+    below.places.push(ui.route.Place { key: draw.marks.Key.of(CAPTION), rect: draw.marks.Rect.of(c.x0, c.y0, c.x1, bars.caption_end()), sense: ui.route.Sense.HANDLE })
+    if is_floating { for stop in bars.stops { if stop.zone is .Side { above.places.push(stop.place) } } }
+    bars.put_stops(mut below, is_floating)
+    for own in bars.rails {
+        // It can be taken hold of from the edge of the list on.
+        let place = ui.route.Place { key: draw.marks.Key.of(if own.0 { LIBRARY_RAIL } else { PAGES_RAIL }), rect: own.1.hit(0.0), sense: ui.route.Sense { drags: true } }
+        if is_floating { above.places.push(place) } else { below.places.push(place) }
+    }
+    if is_floating && bars.laid.side is .Some(side) {
+        above.cover = .Some(if bars.laid.float is .Over { draw.marks.Rect.of(0.0, 0.0, bars.frame.width, bars.frame.height) } else { side })
+        return
+    }
+    for divider in bars.dividers {
+        let strip = ui.route.Place { key: divider_key(divider), rect: divider.strip(bars.grab), sense: ui.route.Sense { drags: true } }
+        bars.put_over(strip, mut below, mut above)
+    }
+    if bars.frame.is_maximised || bars.edge <= 0.0 { return }
+    for own in edges_of(bars.frame.width, bars.frame.height, bars.edge) { bars.put_over(ui.route.Place { key: edge_key(own.0), rect: own.1, sense: ui.route.Sense { drags: true } }, mut below, mut above) }
+}
+/// The controls in the order of the keyboard, with the timeline among them, before what stands to the right of it.
+fn Bars.put_stops(bars: Bars, mut layer: ui.route.Layer, is_floating: bool) {
+    let is_line_there = false
+    for stop in bars.stops {
+        if is_floating && stop.zone is .Side { continue }
+        if !is_line_there && bars.is_after_line(stop) {
+            for place in bars.line_places { layer.places.push(place) }
+            is_line_there = true
+        }
+        layer.places.push(stop.place)
+    }
+    if !is_line_there { for place in bars.line_places { layer.places.push(place) } }
+}
+fn Bars.is_after_line(bars: Bars, stop: Stop) -> bool {
+    let .Some(line) = bars.laid.line else { return false }
+    let r = stop.place.rect
+    !(stop.zone is .Side) && draw.marks.midpoint(r.y0, r.y1) >= line.y0 && r.x0 >= line.x1
+}
+fn Bars.put_over(bars: Bars, place: ui.route.Place, mut below: ui.route.Layer, mut above: ui.route.Layer) {
+    if bars.pointer is .Some(at) { if place.rect.contains(at) && above.cover is .None {
+        above.cover = .Some(place.rect)
+        above.places.push(place)
+        return
+    } }
+    below.places.push(place)
+}
+/// How far down the window can be taken hold of: as far below the first button as it lies below the upper edge.
+fn Bars.caption_end(bars: Bars) -> f32 {
+    let bar = bars.laid.bar
+    if bars.laid.find(.Collapse) is .Some(at) { bars.laid.items[at].rect.y1 + (bars.laid.items[at].rect.y0 - bar.y0) } else { bar.y1 }
+}
+
+// What is there.
+
+/// A number for all that the model is made of.
+fn Bars.model_stamp(bars: Bars, given: Given, look: Look) -> draw.marks.Stamp {
+    let d = draw.marks.Digest.new()
+    d.u64(given.app.changes())
+    d.u64(look.cx.look)
+    for on in [bars.is_unfolded, bars.still.is_held, given.is_country_pending, given.has_map] { d.u8(if on { 1 } else { 0 }) }
+    // Its number: another card has another copy of it, and a sheet that names the old one is refused.
+    d.u32(if given.brand is .Some(art) { art.number } else { std.u32.MAX })
+    d.text(bars.search.text)
+    // Play that ends at the last hour is the clock's doing, which `App.changes` does not count.
+    let playback = given.app.playback()
+    let is_playing = if given.app.sample() is .Some(sample) { sample.playing } else { false }
+    for on in [is_playing, playback.can_play(), playback.replays_from() is .Some(_), given.app.sample() is .Some(_)] { d.u8(if on { 1 } else { 0 }) }
+    if given.country is .Some(country) {
+        d.text(country.tag)
+        d.text(country.title)
+        d.text(country.label)
+        d.text(country.no_art)
+        if country.art is .Some(art) { d.text(art) }
+        d.u8(if country.is_gone { 2 } else { 3 })
+    }
+    d.u64(given.flags_version)
+    d.u64(given.flags.len())
+    for own in given.upgrades {
+        d.u16(own.role.number)
+        d.f32(own.progress ?? -1.0)
+    }
+    if given.recorded is .Some(recorded) { d.u64(recorded.mods.len() + 1) }
+    if given.aircraft is .Some(chip) {
+        d.text(chip.title)
+        d.text(chip.spoken)
+        d.text(chip.tip)
+        d.u8(if chip.is_open { 2 } else { 3 })
+        d.u8(if chip.dot is .Some(dot) { match dot { .Busy => 1, .Refused => 2, .Unsaved => 3 } } else { 0 })
+    }
+    if given.agent is .Some(agent) { d.text(agent) }
+    if given.map_cut is .Some(cut) { d.text(cut) }
+    if given.renaming is .Some(path) { d.text(path.text) }
+    d.stamp()
+}
+/// How wide a sidebar may be with letters of this size, and how wide it is.
+fn side_widths(factor: f32) -> (f32, f32) { (settings.choices.SIDEBAR_WIDTH_LEAST.to_f32() * factor.max(1.0), settings.choices.SIDEBAR_WIDTH_MOST.to_f32() * factor.max(1.0)) }
+fn side_width(setting: u16, pulled: Option<f32>, factor: f32, room: f32) -> f32 {
+    let (least, most) = side_widths(factor)
+    (pulled ?? setting.to_f32() * factor.max(1.0)).clamp(least, most).min(room.max(0.0))
+}
+/// Whether a hidden sidebar shows because the pointer went to the edge of the window, and stays while it is on it. Not with a button held, nor right
+/// after the window got another size.
+fn Bars.is_peeking(mut bars: Bars, router: ui.route.Router, width: f32, height: f32, now: f64, is_resized: bool, c: draw.style.ChromeStyle) -> bool {
+    let at = router.pointer()
+    let is_at_edge = if at is .Some(p) { p.x >= 0.0 && p.x <= c.peek_edge && p.y >= 0.0 && p.y <= height } else { false }
+    let is_down = router.clicking is .Some(_) || router.dragging is .Some(_) || bars.is_inner_held
+    if is_resized || bars.peek_until is .None && is_at_edge && is_down {
+        bars.peek_until = .None
+        bars.is_peek_blocked = true
+        return false
+    }
+    if !is_at_edge { bars.is_peek_blocked = false } else if bars.is_peek_blocked { return false }
+    let is_on = if at is .Some(p) { p.x >= 0.0 && p.x <= width && p.y >= 0.0 && p.y <= height } else { false }
+    let stays = if bars.peek_until is .Some(until) { is_on || now < until } else { false }
+    if !is_at_edge && !stays {
+        bars.peek_until = .None
+        return false
+    }
+    if is_at_edge || is_on { bars.peek_until = .Some(now + c.peek_close_ms.to_f64() / 1000.0) }
+    true
+}
+/// Takes over what they show, after the wishes were carried out, and moves on what glides. Lays them out when a text, a button, a width, a
+/// row in sight or how far something is scrolled is another; not for another hour, a hover or a press.
+///
+/// 3 us when nothing changed, since `App.changes` says so for most of it. A new layout may cost 0.15 ms, with the library in sight 0.25;
+/// that library is made of the rows in sight only, however many there are.
+pub fn Bars.show(mut bars: Bars, given: Given, look: Look, router: ui.route.Router, now: f64, dt: f32) needs { draw.text.Measure, sys.maths.C, sys.maths.C64 } {
+    if given.shape.full_screen { return bars.show_alone(given, look, router, now, dt) }
+    bars.set_alone(.No)
+    let state = given.app
+    let c = look.c()
+    let (width, height) = window_size(given, look)
+    bars.note_turn(router, look, now)
+    bars.edge = c.caption_resize_edge
+    for divider in given.dividers { bars.dividers.push(divider) }
+    if bars.opened_at != state.location() || bars.opened_page != state.pages().shown() {
+        bars.opened_at = state.location()
+        bars.opened_page = state.pages().shown().to_owned()
+        bars.is_fresh = true
+    }
+
+    bars.hold_rows(state)
+    let stamp = bars.model_stamp(given, look)
+    let is_new = bars.modelled != stamp
+    if is_new {
+        bars.model = Model.of(given, bars.search.text, bars.is_unfolded, bars.still)
+        bars.update = [app.pages.UpdateButton.of(state.update())]
+        bars.modelled = stamp
+        bars.revision += 1
+        bars.take_name(state)
+    }
+    bars.note_rows(state, is_new)
+
+    // The sidebar.
+    let sidebar = state.settings().value().sidebar
+    let factor = state.settings().value().typography.factor()
+    let is_narrow = width < c.shell_narrow_below || state.is_reviewing_folders()
+    if !is_narrow && sidebar.shown { bars.is_over = false }
+    let is_over = (is_narrow || !sidebar.shown) && bars.is_over
+    let is_resized = bars.frame.width != width || bars.frame.height != height
+    let is_first = bars.frame.width == 0.0
+    let is_peeking = !is_over && !is_narrow && !sidebar.shown && bars.is_peeking(router, side_width(sidebar.width, bars.pulled_width, factor, width), height, now, is_resized && !is_first, c)
+
+    // What glides.
+    let goals = bars.goals(state, if !is_narrow && sidebar.shown { 1.0 } else { 0.0 }, if is_over { 1.0 } else { 0.0 })
+    bars.motion.turn(goals, look, dt)
+    bars.is_let_go = false
+    // After the others: words that begin to fade now are still there as a whole.
+    if is_new && !bars.model.transport.is_empty() { bars.motion.change_speed(bars.model.transport[0].speed.clone(), look) }
+    let float: Float = if is_over || bars.motion.over.value() > 0.0 { .Over } else if is_peeking { .Peek } else if is_narrow { .Over } else { .Docked }
+    let shown = match float { .Docked => bars.motion.side.value(), .Over => bars.motion.over.value(), .Peek => 1.0 }
+    // Another search shows its list from the start, and so does an archive that was away with its sidebar.
+    let query = draw.marks.Digest.new()
+    if bars.is_unfolded && shown > 0.0 { query.text(bars.search.text) }
+    if bars.queried != query.stamp() {
+        bars.queried = query.stamp()
+        bars.library_scroll = widget.core.PageScroll {}
+    }
+
+    // Where everything stands.
+    let has_tint = bars.gliding_page() is .Some(_) && bars.motion.tint is .Some(_)
+    let frame = Frame { width, height, has_side: shown > 0.0 || (match float { .Docked => goals.side > 0.0, .Over => goals.over > 0.0, .Peek => false }), side_width: side_width(sidebar.width, bars.pulled_width, factor, if is_narrow { width } else { width - c.min_content_width }), shown, float, is_narrow, is_unfolded: bars.is_unfolded, is_analytics_open: bars.is_analytics_open, has_tint, is_maximised: given.shape.maximised, has_caps: bars.is_unfolded && bars.search.text.is_empty() && !router.has_keys(draw.acts.BarAct.Search.key()), is_leaving: shown > 0.0 && match float { .Docked => goals.side == 0.0, .Over => goals.over == 0.0, .Peek => false } }
+    bars.fit(frame, look)
+    if bars.revealed != bars.model.current {
+        bars.revealed = bars.model.current
+        if bars.model.current is .Some(at) { bars.reveal_page(at, c) }
+    }
+    bars.scroll(given, look, dt)
+    bars.drop_gap = if bars.held is .Page { at, y } { bars.moved_to(at, y, c) } else { .None }
+    // The arrows took the keyboard to another page, which is the one that Tab stops at from now on.
+    let stop = bars.find_page_stop(router)
+    if bars.page_stop != stop {
+        bars.page_stop = stop
+        bars.list_stops(c)
+    }
+    bars.take_playhead(state, look, dt)
+    bars.light(given, look, router, dt)
+    bars.is_update_turning = !bars.update.is_empty() && bars.update[0].is_turning(look.is_reduced) && bars.laid.room(.Update) is .Some(_)
+    bars.is_upgrade_moving = !look.is_reduced && bars.laid.rows.any({ row => row.is_upgrading && row.progress is .None })
+    bars.wants_name = bars.is_naming && bars.laid.room(.PageName) is .Some(_) && !router.has_keys(draw.acts.BarAct.PageName.key())
+    bars.find_map_ring(given, router)
+}
+/// The page whose plate glides in the sidebar: the one that is shown, while a campaign is open.
+fn Bars.gliding_page(bars: Bars) -> Option<u64> { if bars.model.is_open { bars.model.current } else { .None } }
+/// How large the window is, in points.
+fn window_size(given: Given, look: Look) -> (f32, f32) { (given.shape.size.width.to_f32() / look.scale, given.shape.size.height.to_f32() / look.scale) }
+/// What every turn begins with.
+fn Bars.note_turn(mut bars: Bars, router: ui.route.Router, look: Look, now: f64) {
+    bars.scale = look.scale
+    bars.now_at = now
+    bars.pointer = router.pointer()
+    bars.grab = look.c().stack_grab
+    bars.hide_after = look.c().overlay_hide_ms.to_f64() / 1000.0
+    bars.dividers.clear()
+}
+/// Where everything that glides is to go. `side` and `over`: how much of a docked sidebar is to be there, and of one over the page. Over a full screen the playhead
+/// glides only when a key of its line sent it somewhere.
+fn Bars.goals(bars: Bars, state: settings.app.App, side: f32, over: f32) -> Goals {
+    let sample = state.sample()
+    let is_playing = if sample is .Some(own) { own.playing } else { false }
+    let is_jump = bars.overlay.mode is .Controls && !bars.overlay.is_sought && bars.motion.seek is .None
+    Goals {
+        side, over, page: bars.gliding_page(), is_playing, position: if sample is .Some(own) { .Some(own.position) } else { .None }, is_followed: is_playing || is_jump || bars.is_let_go || state.playback() is .Scrubbing(_), is_editing: bars.model.is_editing
+        level: if bars.model.transport.is_empty() { 0.0 } else { (bars.model.transport[0].level ?? 0).to_f32() }, is_map_speed: state.speed_surface() is .Map, actions: bars.model.actions, expanded: if state.page() is .Analytics { state.expanded() } else { .None }
+    }
+}
+/// The field for a page's name takes what the app holds. Nothing of it is selected when it appears, so what is typed goes on behind it.
+fn Bars.take_name(mut bars: Bars, state: settings.app.App) {
+    if state.pages().task() is .Renaming { label, .. } {
+        if bars.name.text != label { bars.name.set_text(label.clone()) }
+        bars.is_naming = true
+    } else { bars.is_naming = false }
+}
+/// Lays out the bars if they have to be.
+fn Bars.fit(mut bars: Bars, frame: Frame, look: Look) needs { draw.text.Measure } {
+    if bars.fitted.bits == bars.revision && bars.frame == frame && bars.leaving == bars.motion.was_actions { return }
+    bars.frame = frame
+    bars.leaving = bars.motion.was_actions
+    bars.fitted = draw.marks.Stamp { bits: bars.revision }
+    lay_shell(bars.model, frame, bars.motion.was_actions, look, mut bars.laid)
+    bars.listed = draw.marks.Stamp { bits: 0 }
+}
+/// The rows of the lists where they are scrolled to, and the places of everything.
+fn Bars.scroll(mut bars: Bars, given: Given, look: Look, dt: f32) needs { draw.text.Measure, sys.maths.C } {
+    let c = look.c()
+    let (pages_end, library_end) = (bars.list_end(.Pages, c), bars.list_end(.Library, c))
+    move_list(mut bars.pages_scroll, pages_end, look, dt)
+    move_list(mut bars.library_scroll, library_end, look, dt)
+    let stamp = draw.marks.Stamp.of((bars.revision, bars.pages_scroll.at, bars.library_scroll.at, bars.frame.shown))
+    if bars.listed == stamp { return }
+    bars.listed = stamp
+    lay_lists(bars.model, bars.frame, given, bars.pages_scroll.at, bars.library_scroll.at, look, mut bars.laid)
+    bars.revision += 1
+    bars.fitted = draw.marks.Stamp { bits: bars.revision }
+    bars.listed = draw.marks.Stamp.of((bars.revision, bars.pages_scroll.at, bars.library_scroll.at, bars.frame.shown))
+    bars.list_stops(c)
+    bars.rails.clear()
+    for is_library in [false, true] {
+        let list = if is_library { bars.laid.library } else { bars.laid.pages }
+        if list is .Some(own) { if widget.core.Rail.down(own.room, own.offset, (own.extent - own.room.height()).max(0.0), look.styles.frame) is .Some(rail) { bars.rails.push((is_library, rail)) } }
+    }
+}
+/// A list that glides goes on by one frame. One that is not there, folded or with a sidebar that is away, rests where it is until it comes back.
+fn move_list(mut scroll: widget.core.PageScroll, end: Option<f32>, look: Look, dt: f32) needs { sys.maths.C } {
+    let .Some(most) = end else {
+        scroll = widget.core.PageScroll.resting(scroll.at)
+        return
+    }
+    scroll.hold(most)
+    let _ = scroll.tick(dt, most, look.is_reduced, draw.style.scroll_eps(look.scale), look.tokens)
+}
+/// How far a list can be scrolled, while it is there.
+fn Bars.list_end(bars: Bars, area: Region, c: draw.style.ChromeStyle) -> Option<f32> {
+    let .Some(at) = region_at(bars.laid.items, 0, area) else { return .None }
+    let extent = if area is .Pages { pages_extent(bars.model, c) } else { library_extent(bars.model, c) }
+    .Some((extent - bars.laid.items[at].rect.height()).max(0.0))
+}
+/// Scrolls the pages of the sidebar just as far as this one needs to be seen.
+fn Bars.reveal_page(mut bars: Bars, at: u64, c: draw.style.ChromeStyle) {
+    let .Some(i) = region_at(bars.laid.items, 0, .Pages) else { return }
+    let high = bars.laid.items[i].rect.height()
+    let end = bars.list_end(.Pages, c) ?? 0.0
+    let top = c.nav_children_pad_top + at.to_f32() * (c.nav_child_height + c.side_nav_gap)
+    let offset = bars.pages_scroll.at.clamp(0.0, end)
+    let next = if top < offset { top } else if top + c.nav_child_height > offset + high { top + c.nav_child_height - high } else { offset }
+    if next != bars.pages_scroll.at { bars.pages_scroll.jump(next, end) }
+}
+/// What can be done to a control.
+fn Bars.sense_of(bars: Bars, act: draw.acts.BarAct) -> ui.route.Sense {
+    if !bars.model.can(act, bars.now.is_on) { return ui.route.Sense.HOVER }
+    match act {
+        // One stop for all pages: the arrows go on from there.
+        .Page(at) => if bars.page_stop == .Some(at.to_u64()) { ui.route.Sense { clicks: true, drags: true, stops: true, keeps: ui.route.Keeps { down: true } } } else { ui.route.Sense.HANDLE }
+        .Rail => ui.route.Sense.SLIDER
+        .Steps => ui.route.Sense { clicks: true, stops: true, keeps: ui.route.Keeps { across: true } }
+        .Search => ui.route.Sense { keeps: ui.route.Keeps { across: true, down: true, escape: !bars.search.text.is_empty() }, ..ui.route.Sense.FIELD }
+        .PageName => ui.route.Sense { keeps: ui.route.Keeps { across: true, down: true, escape: true }, ..ui.route.Sense.FIELD }
+        .Upgrade(_) => ui.route.Sense.HOVER
+        .Update => if bars.update.is_empty() || bars.update[0].step is .None { ui.route.Sense.HOVER } else { ui.route.Sense.CLICK }
+        .Scrim => ui.route.Sense { clicks: true }
+        .Line(at) => if bars.model.shelf.lines[at.to_u64()] is .Note { reason, .. } { if reason is .None { ui.route.Sense.HOVER } else { ui.route.Sense.CLICK } } else { ui.route.Sense.CLICK }
+        _ => ui.route.Sense.CLICK
+    }
+}
+/// The page of the sidebar at which Tab stops: the one that has the keyboard, else the current one, else the first of those in sight.
+fn Bars.find_page_stop(bars: Bars, router: ui.route.Router) -> Option<u64> {
+    let (first, is_current_there): (Option<u64>, bool) = (.None, false)
+    for i in 0..bars.laid.items.len() {
+        let own: view Placed = bars.laid.items[i]
+        let .Control(act, _) = own.what else { continue }
+        let .Page(at) = act else { continue }
+        if own.seen().height() < 1.0 { continue }
+        if router.has_keys(act.key()) { return .Some(at.to_u64()) }
+        if first is .None { first = .Some(at.to_u64()) }
+        if bars.model.current == .Some(at.to_u64()) { is_current_there = true }
+    }
+    if is_current_there { bars.model.current } else { first }
+}
+/// Tab stops at this page from now on. It is to have the keyboard in this very turn, whose places are looked at once more before the next picture.
+fn Bars.stop_at(mut bars: Bars, at: u64) {
+    bars.page_stop = .Some(at)
+    for i in 0..bars.stops.len() {
+        let act = bars.stops[i].act
+        if act is .Page(_) {
+            let sense = bars.sense_of(act)
+            bars.stops[i].place.sense = sense
+        }
+    }
+}
+/// Lists all controls in the order in which the keyboard goes through them: the sidebar down, the top bar and then the timeline from the left to the right.
+fn Bars.list_stops(mut bars: Bars, c: draw.style.ChromeStyle) {
+    bars.stops.clear()
+    for i in 0..bars.laid.items.len() {
+        let own: view Placed = bars.laid.items[i]
+        let act: Option<draw.acts.BarAct> = match own.what { .Control(act, _) => .Some(act), .Hidden(act) => .Some(act), .Room(room) => if room is .PageName { .Some(.PageName) } else if room is .Update { .Some(.Update) } else { .None }, _ => .None }
+        let .Some(found) = act else { continue }
+        let seen = own.seen()
+        if found is .Timeline || seen.width() < 1.0 || seen.height() < 1.0 || own.zone is .Side && bars.laid.is_leaving { continue }
+        let glows = if own.what is .Control(_, skin) { skin.hover is .Glow | .Fill || skin.button is .Some(_) } else { false }
+        bars.stops.push(Stop { act: found, place: ui.route.Place { key: found.key(), rect: seen, sense: bars.sense_of(found) }, zone: own.zone, glows })
+    }
+    if bars.laid.rail(c.rail_width) is .Some(rail) { bars.stops.push(Stop { act: .Rail, place: ui.route.Place { key: draw.acts.BarAct.Rail.key(), rect: rail, sense: bars.sense_of(.Rail) }, zone: .Side, glows: false }) }
+    let line_top: f32 = if bars.laid.line is .Some(line) { line.y0 } else { std.f32.INFINITY }
+    bars.stops.sort_by { a, b => compare(reading_order(a, line_top), reading_order(b, line_top)) }
+}
+/// The part of the window, and the place in it.
+fn reading_order(stop: Stop, line_top: f32) -> (f32, f32, f32) {
+    let r = stop.place.rect
+    if stop.zone is .Side { return (0.0, if stop.act is .Rail { std.f32.INFINITY } else if stop.act is .Scrim { std.f32.NEG_INFINITY } else { r.y0 }, r.x0) }
+    (if draw.marks.midpoint(r.y0, r.y1) >= line_top { 2.0 } else { 1.0 }, 0.0, r.x0)
+}
+fn compare(a: (f32, f32, f32), b: (f32, f32, f32)) -> std.Ordering {
+    let first = game.number.total_cmp_f32(a.0, b.0)
+    if first != .Equal { return first }
+    let second = game.number.total_cmp_f32(a.1, b.1)
+    if second != .Equal { second } else { game.number.total_cmp_f32(a.2, b.2) }
+}
+/// Takes over the hour, and moves the stretch of the timeline on.
+fn Bars.take_playhead(mut bars: Bars, state: settings.app.App, look: Look, dt: f32) needs { sys.maths.C64 } {
+    bars.is_easing = false
+    bars.line_places.clear()
+    let was_on = bars.now.is_on
+    bars.take_hour(state)
+    if bars.model.line.is_empty() { return }
+    bars.is_easing = bars.zoom.ease(bars.model.line[0], bars.now, dt.to_f64(), look.is_reduced, look.c())
+    if was_on != bars.now.is_on { bars.list_stops(look.c()) }
+    if !bars.is_line_shown() { return }
+    let g = bars.line_geometry(look.c())
+    bars.knob_at = g.knob_box(look.c())
+    bars.hold.put_places(bars.model.line[0], bars.now, g, bars.keys, look.c(), mut bars.line_places)
+}
+/// The hour that counts, and where the playhead stands while it is on its way there.
+fn Bars.take_hour(mut bars: Bars, state: settings.app.App) needs { sys.maths.C64 } {
+    if bars.model.line.is_empty() {
+        bars.now = Playhead { position: 0.0, drawn: 0.0, is_on: false }
+        return
+    }
+    let hours = bars.model.line[0].hours
+    let sample = state.sample()
+    let position = (if sample is .Some(own) { own.position } else { hours.first }).clamp(hours.first, hours.last)
+    bars.now = Playhead { position, drawn: bars.motion.drawn(position).clamp(hours.first, hours.last), is_on: sample is .Some(_) && hours.last > hours.first, is_playing: if sample is .Some(own) { own.playing } else { false }, dim: bars.motion.edit.value() }
+}
+/// Works out what is pointed at, held and has the keyboard, and how far each hover has come.
+fn Bars.light(mut bars: Bars, given: Given, look: Look, router: ui.route.Router, dt: f32) needs { sys.maths.C64 } {
+    let (hovered, pressed, focused): (Option<draw.acts.BarAct>, Option<draw.acts.BarAct>, Option<draw.acts.BarAct>) = (.None, .None, .None)
+    let step: Option<u8> = .None
+    for stop in bars.stops {
+        let key = stop.place.key
+        if router.is_hovered(key) && bars.model.can(stop.act, bars.now.is_on) { hovered = .Some(stop.act) }
+        if router.is_held(key) { pressed = .Some(stop.act) }
+        if router.has_ring(key) || stop.act is .Search && router.has_keys(key) { focused = .Some(stop.act) }
+        if stop.act is .Steps && (router.is_hovered(key) || router.is_held(key)) && router.pointer() is .Some(at) { step = .Some(step_column(look.c(), stop.place.rect, at.x)) }
+    }
+    if router.has_ring(bars.keys.line) { focused = .Some(.Timeline) }
+    if hovered is .None && !(router.is_hovered(bars.keys.line) || router.is_hovered(bars.keys.knob)) && router.pointer() is .Some(at) { hovered = bars.line_under(at) }
+    // The small buttons in a row belong to it.
+    if hovered is .Some(act) { match act { .Close(line) => hovered = .Some(.Line(line)), .Pin(line) => hovered = .Some(.Line(line)), .Upgrade(line) => hovered = .Some(.Line(line)), _ => {} } }
+    if given.popups.is_open(BarMenu.Page(settings.pages.PageId { text: "" }).key()) { hovered = .Some(.Page(bars.menu_page)) }
+
+    let motions = look.tokens.motion
+    let is_same = bars.lit.hovered == hovered
+    let rise = if look.is_reduced || motions.hover.duration_ms == 0 { 1.0f32 } else if is_same { dt / motions.hover.seconds() } else { 0.0f32 }
+    let fall = if look.is_reduced || motions.hover_out.duration_ms == 0 { 1.0f32 } else if is_same { dt / motions.hover_out.seconds() } else { 0.0f32 }
+    bars.is_glowing = false
+    if hovered is .Some(act) && !(bars.lit.glow.any { own => own.0 == act }) { if bars.stops.any({ stop => stop.act == act && stop.glows }) { bars.lit.glow.push((act, 0.0)) } }
+    for i in 0..bars.lit.glow.len() {
+        let own = bars.lit.glow[i]
+        let is_goal = hovered == .Some(own.0)
+        let next = if is_goal { (own.1 + rise).min(1.0) } else { (own.1 - fall).max(0.0) }
+        bars.lit.glow[i].1 = next
+        if is_goal && next < 1.0 || !is_goal && next > 0.0 { bars.is_glowing = true }
+    }
+    bars.lit.glow.retain { own => own.1 > 0.0 || hovered == .Some(own.0) }
+    bars.lit.hovered = hovered
+    bars.lit.pressed = pressed
+    bars.lit.focused = focused
+    bars.lit.step = step
+
+    bars.going.paused = bars.motion.play.value()
+    bars.going.filled = bars.motion.level.value()
+    if bars.going.was_speed != bars.motion.was_speed { bars.going.was_speed = bars.motion.was_speed.clone() }
+    bars.going.speed_left = bars.motion.speed.value()
+    let edit = bars.motion.edit.value()
+    bars.going.actions = if bars.model.is_editing { edit } else { 1.0 - edit }
+    bars.going.line_dim = 1.0 - (1.0 - look.c().line_edit_opacity) * edit
+    bars.going.tint = if bars.frame.has_tint && bars.motion.tint is .Some(tint) { .Some(tint.value()) } else { .None }
+    bars.going.shown = bars.frame.shown
+}
+/// The line of the library at a place, also where its own menu or the field of its name lies over it: the row stays lit there, with its small buttons.
+fn Bars.line_under(bars: Bars, at: draw.marks.Point) -> Option<draw.acts.BarAct> {
+    let .Some(list) = bars.laid.library else { return .None }
+    if !list.seen.contains(at) { return .None }
+    for back in 0..bars.laid.items.len() {
+        let own: view Placed = bars.laid.items[bars.laid.items.len() - 1 - back]
+        let .Control(act, skin) = own.what else { continue }
+        if is_inside(own.rect, skin.radius, at) { return if act is .Line(_) { .Some(act) } else { .None } }
+    }
+    .None
+}
+/// Whether a place is in a box with such round corners.
+fn is_inside(rect: draw.marks.Rect, radius: f32, at: draw.marks.Point) -> bool {
+    let (r, middle) = (radius.min(rect.width().min(rect.height()) * 0.5).max(0.0), rect.centre())
+    let (x, y) = ((at.x - middle.x).abs() - (rect.width() * 0.5 - r), (at.y - middle.y).abs() - (rect.height() * 0.5 - r))
+    x.max(0.0).hypot(y.max(0.0)) + x.max(y).min(0.0) <= r
+}
+/// Which level of speed stands at `x`, from 1.
+fn step_column(c: draw.style.ChromeStyle, group: draw.marks.Rect, x: f32) -> u8 { std.num.clamp(((x - group.x0 - c.speed_group_pad_x) / c.speed_step_column).floor().to_i32() + 1, 1, settings.play.LEVELS.to_i32()).to_u8() }
+fn Bars.is_line_shown(bars: Bars) -> bool { !bars.model.line.is_empty() && bars.laid.line is .Some(_) }
+/// Where things stand on the timeline as it is drawn.
+fn Bars.line_geometry(bars: Bars, c: draw.style.ChromeStyle) -> Geometry {
+    let box = bars.laid.line ?? draw.marks.Rect {}
+    let line: view Line = bars.model.line[0]
+    Geometry.of(box, line, bars.zoom.view(line), bars.now.drawn, c)
+}
+
+// The picture.
+
+/// Builds the sheets that look different now. The seven planes of the Rust app stay apart: a hover in the sidebar builds nothing of the
+/// top bar, and an hour builds the line and its plate alone.
+///
+/// 1 us when nothing changed. In a drag frame 20 us and no memory; all of them for the first time, or in another design, 0.4 ms.
+pub fn Bars.build(mut bars: Bars, given: Given, look: Look, router: ui.route.Router) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    if bars.is_alone() { return bars.build_alone(given, look, router) }
+    bars.build_over_page(look, router)
+    let common = bars.picture_stamp(given, look)
+    // The sheets are taken out while the bars draw on them. An empty list takes no memory, an empty sheet would.
+    let sheets = std.mem.replace(mut bars.sheets, [])
+    for plane in PLANES {
+        let at = plane.at()
+        let stamp = bars.plane_stamp(plane, common, router, given.page_bar)
+        if sheets[at].shows(stamp) { continue }
+        bars.draw_plane(plane, given, look, router, common, mut sheets[at].sheet.out)
+        sheets[at].sheet.settle(draw.marks.Fades.NONE)
+        sheets[at].drawn = stamp
+    }
+    bars.sheets = sheets
+}
+/// A number for what the items of all planes look like.
+fn Bars.picture_stamp(bars: Bars, given: Given, look: Look) -> draw.marks.Digest {
+    let d = draw.marks.Digest.new()
+    d.u64(bars.revision)
+    d.u64(look.cx.look)
+    d.f32(look.scale)
+    d.u8(if look.is_reduced { 1 } else { 0 })
+    d.u64(std.arena.Ordinal.index(bars.laid.float_plane()))
+    d.u8(if given.popups.is_open(BarMenu.Speed.key()) { 1 } else { 0 })
+    d.u8(if bars.now.is_on { 1 } else { 0 })
+    d
+}
+fn Laid.float_plane(laid: Laid) -> Plane { match laid.float { .Docked => .SideBack, .Peek => .SideTint, .Over => .Side } }
+fn feed_act(act: Option<draw.acts.BarAct>, mut d: draw.marks.Digest) { d.u64(if act is .Some(own) { own.key().bits } else { 0 }) }
+/// The same for what is lit and glides on one plane. What belongs to another one is left out.
+fn Bars.items_stamp(bars: Bars, plane: Plane, common: draw.marks.Digest) -> draw.marks.Stamp {
+    let d = common
+    let is_side = plane.is_of_side()
+    for act in [bars.lit.hovered, bars.lit.pressed, bars.lit.focused] { feed_act(if act is .Some(own) { if bars.is_on_side(own) == is_side { act } else { .None } } else { .None }, mut d) }
+    for own in bars.lit.glow { if bars.is_on_side(own.0) == is_side {
+        d.u64(own.0.key().bits)
+        d.f32(own.1)
+    } }
+    if is_side { d.f32(bars.going.shown) } else {
+        d.u8(bars.lit.step ?? 0)
+        for one in [bars.going.paused, bars.going.filled, bars.going.speed_left, bars.going.line_dim] { d.f32(one) }
+        d.text(bars.going.was_speed)
+    }
+    d.stamp()
+}
+fn Bars.is_on_side(bars: Bars, act: draw.acts.BarAct) -> bool {
+    for stop in bars.stops { if stop.act == act { return stop.zone is .Side } }
+    false
+}
+fn Bars.plane_stamp(bars: Bars, plane: Plane, common: draw.marks.Digest, router: ui.route.Router, page_bar: Option<PageBar>) -> draw.marks.Stamp {
+    let d = draw.marks.Digest.new()
+    d.u64(bars.items_stamp(plane, common).bits)
+    if plane is .Bar && page_bar is .Some(bar) { for own in bar.boxes {
+        draw.marks.Keyed.feed(own.0, mut d)
+        d.f32(own.2)
+    } }
+    match plane {
+        .SideTint => d.f32(bars.going.tint ?? -1.0)
+        .Side => {
+            for field in [(draw.acts.BarAct.Search, bars.search.caret, bars.search.anchor, bars.search.shift), (draw.acts.BarAct.PageName, bars.name.caret, bars.name.anchor, bars.name.shift)] {
+                d.u8(if router.has_keys(field.0.key()) { 1 } else { 0 })
+                d.u64(field.1)
+                d.u64(field.2)
+                d.f32(field.3)
+            }
+            d.text(bars.name.text)
+            d.u64(if bars.drop_gap is .Some(gap) { gap + 1 } else { 0 })
+            // A piece that goes to and fro, or around, is drawn anew in every frame.
+            if bars.is_upgrade_moving || bars.is_update_turning { d.u64(bars.now_at.to_bits()) }
+        }
+        .Bar | .BarGlass | .Top => {
+            d.f32(bars.going.actions)
+            // The edge of the sidebar belongs to that, but is drawn on this plane.
+            let rail: Option<draw.acts.BarAct> = .Some(.Rail)
+            if plane is .Bar { d.u8(if bars.lit.focused == rail { 2 } else if bars.lit.hovered == rail || bars.lit.pressed == rail { 1 } else { 0 }) }
+            if bars.is_line_shown() && !(plane is .Top) {
+                let view = bars.zoom.view(bars.model.line[0])
+                for one in [view.from, view.to, bars.now.position, bars.now.drawn] { d.u64(one.to_bits()) }
+                let on = bars.pointer ?? draw.marks.Point { x: -1.0, y: -1.0 }
+                if router.is_hovered(bars.keys.line) || router.is_dragged(bars.keys.line) {
+                    d.f32(on.x)
+                    d.f32(on.y)
+                }
+                for key in [bars.keys.knob, bars.keys.line] { d.u8((if router.is_hovered(key) { 1u8 } else { 0u8 }) | (if router.is_held(key) { 2u8 } else { 0u8 }) | (if router.has_ring(key) { 4u8 } else { 0u8 })) }
+            }
+        }
+        _ => {}
+    }
+    d.stamp()
+}
+fn Bars.draw_plane(mut bars: Bars, plane: Plane, given: Given, look: Look, router: ui.route.Router, common: draw.marks.Digest, mut out: draw.marks.Out) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    let stamp = bars.items_stamp(plane, common)
+    // Not `Bars.scene`, which would hold on to the ruler as well.
+    let scene = Scene { laid: bars.laid, model: bars.model, lit: bars.lit, going: bars.going, look, is_on: bars.now.is_on, brand: given.brand, now: bars.now_at, is_speed_open: given.popups.is_open(BarMenu.Speed.key()), is_settings_open: given.popups.is_open(BarMenu.MapSettings.key()) }
+    if plane is .SideBack { scene.draw_back(mut out); return }
+    if plane is .SideTint { scene.draw_tint(mut out); return }
+    let whole = draw.marks.Digest.new()
+    whole.u64(stamp.bits)
+    if plane is .Side && bars.is_upgrade_moving { whole.u64(bars.now_at.to_bits()) }
+    scene.draw_items(mut out, plane, bars.laid.items, false, whole.stamp())
+    // Buttons that go are pointed at no longer.
+    let nobody = Lit {}
+    let resting = Scene { lit: nobody, ..scene }
+    resting.draw_items(mut out, plane, bars.laid.leaving, true, whole.stamp())
+    if plane is .Side {
+        if bars.drop_gap is .Some(gap) { scene.draw_drop_mark(mut out, gap) }
+        bars.draw_update(mut out, scene)
+        if bars.laid.room(.Search) is .Some(room) {
+            let role = look.c().nav_font
+            let hint: str = if look.cx.width(SEARCH, role) <= room.width() * look.scale { SEARCH } else { "Find" }
+            scene.draw_field(mut out, draw.acts.BarAct.Search.key(), room, bars.search, router.has_keys(draw.acts.BarAct.Search.key()), hint, role)
+        }
+        if bars.laid.room(.PageName) is .Some(room) { scene.draw_field(mut out, draw.acts.BarAct.PageName.key(), room, bars.name, router.has_keys(draw.acts.BarAct.PageName.key()), "", look.c().nav_child_current_font) }
+        return
+    }
+    if !(plane is .Bar | .BarGlass) { return }
+    if plane is .Bar {
+        scene.draw_join(mut out, bars.frame)
+        if given.page_bar is .Some(bar) { scene.draw_page_bar(mut out, bar) }
+    }
+    if bars.laid.line is .Some(box) {
+        if bars.model.line.is_empty() { if plane is .Bar { scene.draw_empty_line(mut out, box) } } else {
+            let line: view Line = bars.model.line[0]
+            let view = bars.zoom.view(line)
+            let seen = bars.hold.look(router, line, bars.now, bars.keys, bars.line_geometry(look.c()), look.c())
+            if plane is .Bar {
+                bars.ruler.draw_track(mut out, line, bars.now, view, seen, box, look, 1.0)
+                // Its words change with the stretch, not with the hour.
+                out.part(part_key("span"), draw.marks.Stamp.of((bars.revision, view.span(), bars.going.line_dim))) { out => scene.draw_span(mut out, view.span()) }
+            } else { bars.ruler.draw_knob(mut out, line, bars.now, view, seen, box, look, 1.0) }
+        }
+    }
+    // Also where no campaign is open and there is no line.
+    if plane is .Bar { scene.draw_grip(mut out) }
+}
+/// All that a picture is drawn from.
+fn Bars.scene(bars: Bars, given: Given, look: Look) -> Scene from { bars, given, look } {
+    Scene { laid: bars.laid, model: bars.model, lit: bars.lit, going: bars.going, look, is_on: bars.now.is_on, brand: given.brand, now: bars.now_at, is_speed_open: given.popups.is_open(BarMenu.Speed.key()), is_settings_open: given.popups.is_open(BarMenu.MapSettings.key()) }
+}
+/// The button for a new version, in a part of its own: its ring turns while one is looked for.
+fn Bars.draw_update(bars: Bars, mut out: draw.marks.Out, scene: Scene) needs { sys.maths.C, sys.maths.C64 } {
+    if bars.update.is_empty() { return }
+    for i in 0..bars.laid.items.len() {
+        let own: view Placed = bars.laid.items[i]
+        if own.what != .Room(.Update) { continue }
+        let act = draw.acts.BarAct.Update
+        let live = draw.controls.Live { hovered: scene.lit.hovered == .Some(act), pressed: scene.lit.pressed == .Some(act), ring: scene.lit.focused == .Some(act) }
+        let rect = scene.r(own.rect)
+        let d = draw.marks.Digest.new()
+        d.u64(bars.revision)
+        d.u64(scene.look.cx.look)
+        for on in [live.hovered, live.pressed, live.ring, scene.look.is_reduced] { d.u8(if on { 1 } else { 0 }) }
+        for one in rect.to_list() { d.f32(one) }
+        if bars.is_update_turning { d.u64(bars.now_at.to_bits()) }
+        out.part(part_key("update"), d.stamp()) { out =>
+            if own.clip is .Some(clip) {
+                let cut = out.clip(scene.r(clip))
+                out.set_clip(cut)
+            }
+            bars.update[0].draw(mut out, act.key(), rect, scene.look, live, 1.0, bars.now_at)
+            out.set_clip(draw.marks.ClipId.SHEET)
+        }
+        return
+    }
+}
+const SEARCH: str = "Find A Campaign"
+
+/// Hands the sheets that changed to the card. A sheet that the card refuses keeps its last picture and is named in the answer, in words for
+/// a notice; the answer takes no memory while it is empty. 5 us in a drag frame, next to nothing when nothing changed.
+pub fn Bars.send(mut bars: Bars, mut store: draw.card.Store, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, text: glyph.Text) -> Vec<str> needs { wgpu.Gpu, std.tasks.Tasks, sys.maths.C, sys.maths.C64 } fails { wgpu.CardFault } {
+    let refused: Vec<str> = []
+    let whole = draw.marks.Rect.of(0.0, 0.0, bars.frame.width * bars.scale, bars.frame.height * bars.scale)
+    // What lies on a sidebar that comes is seen as clearly as everything else that comes, on a ground that stands at once.
+    let side_fade: f32 = if bars.laid.side is .Some(_) && !bars.laid.is_leaving { draw.style.seen_at(bars.frame.shown.clamp(0.0, 1.0)) } else { 1.0 }
+    for at in 0..bars.sheets.len() {
+        let placement = draw.card.Placement { rect: whole, fade: if at == Plane.SideTint.at() || at == Plane.Side.at() || at == Plane.SideGlass.at() { side_fade } else { 1.0 } }
+        if bars.sheets[at].id is .None {
+            let made = try store.add(placement)
+            if made is .Ok(id) { bars.sheets[at].id = .Some(id) }
+            if made is .Err(own) { refused.push(own.why.clone()) }
+        }
+        let .Some(id) = bars.sheets[at].id else { continue }
+        store.place(id, placement)
+        if bars.sheets[at].sheet.is_told() { continue }
+        store.update(card, mut ring, mut frame, id, mut bars.sheets[at].sheet, text) catch {
+            draw.card.Refused { why } => refused.push(why)
+            _ => ?
+        }
+    }
+    refused
+}
+/// `Below`: the docked bars, which lie under the page's popups. `Above`: the lines between views, the ring around the map, a sidebar over the page with what
+/// darkens the page behind it, the controls of the full screen and the bar of the map's own window; all of them under the menus.
+@derive(Copy, Eq)
+pub enum BarPlanes { Below, Above }
+/// Adds their sheets to the steps of the picture, from the lowest to the highest, with the lines that their glass needs. Writes into the
+/// list that is kept.
+pub fn Bars.steps(bars: Bars, planes: BarPlanes, mut steps: Vec<draw.card.Step>) {
+    let is_floating = bars.laid.is_floating()
+    let cut = draw.Area.touched(draw.marks.Rect.of(0.0, 0.0, bars.frame.width * bars.scale, bars.frame.height * bars.scale))
+    let is_alone = bars.is_alone()
+    if planes is .Above && bars.has_over && bars.sheets[Plane.Over.at()].id is .Some(id) {
+        if is_alone { steps.push(.Line) }
+        steps.push(.Sheet { id, cut, behind: if is_alone { .Line } else { .Ground } })
+    }
+    if is_alone || planes is .Above && !is_floating { return }
+    if planes is .Above { steps.push(.Line) }
+    // One that slides away lies over the top bar too, which stands already where it will.
+    let order: [Plane; 7] = if bars.frame.is_leaving { [.Bar, .BarGlass, .Top, .SideBack, .SideTint, .Side, .SideGlass] } else { PLANES }
+    for plane in order {
+        if (plane.is_of_side() && is_floating) != (planes is .Above) { continue }
+        // The raised buttons of the top bar show the bar below them.
+        if plane is .BarGlass { steps.push(.Line) }
+        if bars.sheets[plane.at()].id is .Some(id) { steps.push(.Sheet { id, cut, behind: if plane is .BarGlass | .Top || is_floating { .Line } else { .Ground } }) }
+    }
+}
+/// Whether a field or a button that came in this turn gets the keyboard in the next one (`Bars.give_keys`). What is typed until then would be lost.
+fn Bars.hands_keys_on(bars: Bars) -> bool { bars.wants_name || bars.wants_search && bars.laid.room(.Search) is .Some(_) || bars.wants_focus && bars.is_over == bars.laid.has_scrim() }
+/// In how many seconds they look different by themselves: at once while something glides, a file is brought up to date or the keyboard has to follow, later when a
+/// sidebar goes or the full screen's controls hide, or nothing.
+pub fn Bars.next_turn(bars: Bars) -> Option<f32> {
+    if bars.is_moving() || bars.is_gliding() || !bars.is_alone() && (bars.is_upgrade_moving || bars.is_update_turning || bars.hands_keys_on()) { return .Some(0.0) }
+    if bars.overlay.mode is .Controls { return if bars.overlay.left_at is .Some(since) { .Some((bars.hide_after - (bars.now_at - since)).max(0.0).to_f32()) } else { .None } }
+    if bars.peek_until is .Some(until) { .Some((until - bars.now_at).max(0.0).to_f32()) } else { .None }
+}
+/// The card lost what it held: every sheet goes there again.
+pub fn Bars.lose_card(mut bars: Bars) {
+    for own in mut bars.sheets {
+        own.id = .None
+        own.sheet.resend()
+    }
+}
+
+// What others ask of them. Each is a look at what `show` has left, well under 0.1 us, and takes no memory.
+
+/// The room for the page or the map, in points of the window: all of it on the full screen.
+pub fn Bars.page_area(bars: Bars) -> draw.marks.Rect { bars.laid.main }
+/// Where a control stands now, cut to what is seen of it; nothing when it is not there. What a menu hangs on in every frame while it is open:
+/// `bars.place_of(.Country)`. One that was folded into "More" answers with that button. A control over a full screen is as high as the plate, so that a menu
+/// hangs below that.
+pub fn Bars.place_of(bars: Bars, act: draw.acts.BarAct) -> Option<draw.marks.Rect> {
+    if bars.overlay.mode is .Controls {
+        for stop in bars.stops { if stop.act == act { return .Some(stop.place.rect.with_y(bars.laid.bar.y0, bars.laid.bar.y1)) } }
+        return .None
+    }
+    if act is .Date { return if bars.line_places.is_empty() { .None } else { .Some(bars.knob_at) } }
+    if act is .Timeline { return bars.laid.line }
+    for stop in bars.stops { if stop.act == act { return .Some(stop.place.rect) } }
+    let is_folded = match act { .Tool(tool) => bars.laid.folded.contains(tool), .Aircraft => bars.laid.is_aircraft_folded, _ => false }
+    if !is_folded { return .None }
+    for stop in bars.stops { if stop.act is .More { return .Some(stop.place.rect) } }
+    .None
+}
+/// Room in the sidebar that others fill: the update button, and the field in which a recording gets another name.
+@derive(Copy, Eq)
+pub enum Slot { Update, Rename }
+pub fn Bars.slot(bars: Bars, slot: Slot) -> Option<draw.marks.Rect> { bars.laid.room(if slot is .Update { .Update } else { .Rename }) }
+/// The map's tools that have no room in the top bar, in their order, for the menu behind "More", and whether the aircraft is among them.
+pub fn Bars.folded(bars: Bars) -> ([draw.acts.MapTool], bool) from { bars } { (bars.laid.folded, bars.laid.is_aircraft_folded) }
+/// The hours that the timeline shows once it has come to rest, for `AppEvent.TimelineSpan`.
+pub fn Bars.timeline_span(bars: Bars) -> Option<game.time.Extent> {
+    if bars.model.line.is_empty() { return .None }
+    let goal = bars.zoom.goal(bars.model.line[0])
+    .Some(game.time.Extent { first: goal.from.floor().to_i32(), last: goal.to.ceil().to_i32() })
+}
+/// The widget that has the whole page or is on its way there: `grow` from 0 to 1, `others` is how clearly the rest is seen. With
+/// `Bars.page_area` it makes `dash.page.Expanded`.
+@derive(Copy, Eq)
+pub struct Expansion { pub placement: settings.pages.PlacementId, pub grow: f32, pub others: f32, pub is_leaving: bool = false }
+pub fn Bars.expansion(bars: Bars) -> Option<Expansion> needs { sys.maths.C64 } {
+    let .Some(placement) = bars.motion.expanded else { return .None }
+    .Some(Expansion { placement, grow: bars.motion.grow.value().clamp(0.0, 1.0), others: bars.motion.others.value().clamp(0.0, 1.0), is_leaving: bars.motion.grow.goal() <= 0.0 })
+}
+/// The flag beside the campaign's name, for the map's window of its own.
+pub fn Bars.campaign_flag(bars: Bars) -> Option<view value.Art> from { bars } {
+    if bars.model.campaign.is_empty() { return .None }
+    if bars.model.campaign[0].flag is .Some(art) { .Some(art) } else { .None }
+}
+/// Whether something of them is on its way: a picture for an agent waits for its end.
+pub fn Bars.is_moving(bars: Bars) -> bool { bars.motion.is_moving() || bars.is_easing || bars.is_glowing || bars.overlay.fade.is_moving() || bars.overlay.is_gliding }
+/// The names of what moves, for the mark of a turn.
+pub fn Bars.name_motions(bars: Bars, mut out: Vec<str>) {
+    bars.motion.name(mut out)
+    if bars.is_easing { out.push("bars.timeline") }
+    if bars.is_glowing { out.push("bars.hover") }
+    if bars.overlay.fade.is_moving() || bars.overlay.is_gliding { out.push("bars.overlay") }
+    if bars.is_gliding() { out.push("bars.scroll") }
+    if !bars.is_alone() && (bars.is_upgrade_moving || bars.is_update_turning) { out.push("bars.busy") }
+}
+/// Whether a flag or another picture of theirs isn't there yet, for whoever wants a picture of all.
+pub fn Bars.waits_for_art(bars: Bars) -> bool { bars.sheets.any({ own => own.sheet.is_waiting }) }
+/// Whether a list in the sidebar glides, during which nothing under the pointer is looked up.
+pub fn Bars.is_gliding(bars: Bars) -> bool { !bars.is_alone() && (bars.pages_scroll.is_moving() || bars.library_scroll.is_moving()) }
+/// Where the bars look different with another look, each place with the radius of its corners, in points: `probe` is the look of the window with the asked
+/// colours changed (`Tokens.probing`), `live` the one of the last `build`. Draws every plane once more and holds it against what `build` made, 0.5 ms, so the theme editor
+/// keeps the answer until the window or the question changes.
+pub fn Bars.probed(mut bars: Bars, given: Given, probe: Look, live: Look, router: ui.route.Router) -> Vec<(draw.marks.Rect, f32)> needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    let found: Vec<(draw.marks.Rect, f32)> = []
+    // The letters that the timeline keeps belong to the look of the window.
+    let kept = std.mem.replace(mut bars.ruler, Ruler.new())
+    if bars.is_alone() {
+        let sheet = draw.marks.Sheet.new()
+        if bars.overlay.opacity > 0.0 {
+            let common = bars.alone_stamp(given, probe)
+            bars.draw_alone(mut sheet.out, given, probe, common, common.stamp(), .None)
+        }
+        find_other(bars.sheets[Plane.Over.at()].sheet, mut sheet, live.scale, mut found)
+    } else {
+        let common = bars.picture_stamp(given, probe)
+        for plane in PLANES {
+            let sheet = draw.marks.Sheet.new()
+            bars.draw_plane(plane, given, probe, router, common, mut sheet.out)
+            find_other(bars.sheets[plane.at()].sheet, mut sheet, live.scale, mut found)
+        }
+    }
+    bars.ruler = kept
+    found
+}
+/// Adds the places of what is drawn in other colours in the second sheet.
+fn find_other(live: draw.marks.Sheet, mut probe: draw.marks.Sheet, scale: f32, mut found: Vec<(draw.marks.Rect, f32)>) needs { sys.maths.C } {
+    probe.settle(draw.marks.Fades.NONE)
+    for key in draw.marks.repainted(live.painted(), probe.painted()) {
+        let bounds = probe.painted_bounds(key)
+        let .Some(own) = bounds else { continue }
+        let place = (pixels(own.0, 1.0 / scale), own.1 / scale)
+        if !found.contains(place) { found.push(place) }
+    }
+}
+
+/// The first ink of a visible mark, in pixels. Inspect looks through transparent marks and
+/// picks the smallest box under the pointer, including the right and bottom edges.
+@derive(Copy)
+pub struct InkAt { pub mark: draw.marks.Painted, pub rect: draw.marks.Rect, pub radius: f32 }
+pub fn smallest_ink(painted: [draw.marks.Painted], point: draw.marks.Point, bounds: draw.marks.Key -> Option<(draw.marks.Rect, f32)>) -> Option<InkAt> {
+    let best: Option<InkAt> = .None
+    for mark in painted {
+        if mark.at != 0 || (mark.inks[0] >> 24 == 0 && mark.inks[1] >> 24 == 0) { continue }
+        let .Some((rect, radius)) = bounds(mark.key) else { continue }
+        if point.x < rect.x0 || point.x > rect.x1 || point.y < rect.y0 || point.y > rect.y1 { continue }
+        if best is .Some(held) && held.rect.width() * held.rect.height() <= rect.width() * rect.height() { continue }
+        best = .Some(InkAt { mark, rect, radius })
+    }
+    best
+}
+pub fn ink_on(sheet: draw.marks.Sheet, point: draw.marks.Point) -> Option<InkAt> needs { sys.maths.C } {
+    smallest_ink(sheet.painted(), point, { key => sheet.painted_bounds(key) })
+}
+/// The highest plane in `planes` with a mark under the pointer, matching `Bars.steps` paint order.
+pub fn Bars.ink_at_plane(bars: Bars, planes: BarPlanes, point: draw.marks.Point) -> Option<(Plane, InkAt)> needs { sys.maths.C } {
+    let is_floating = bars.laid.is_floating()
+    let is_alone = bars.is_alone()
+    if !is_alone && (planes is .Below || is_floating) {
+        let order: [Plane; 7] = if bars.frame.is_leaving { [.Bar, .BarGlass, .Top, .SideBack, .SideTint, .Side, .SideGlass] } else { PLANES }
+        for back in 0..order.len() {
+            let plane = order[order.len() - 1 - back]
+            if (plane.is_of_side() && is_floating) != (planes is .Above) { continue }
+            if ink_on(bars.sheets[plane.at()].sheet, point) is .Some(hit) { return .Some((plane, hit)) }
+        }
+    }
+    if planes is .Above && bars.has_over && ink_on(bars.sheets[Plane.Over.at()].sheet, point) is .Some(hit) { return .Some((.Over, hit)) }
+    .None
+}
+/// The highest plane with a mark under the pointer.
+pub fn Bars.ink_at(bars: Bars, point: draw.marks.Point) -> Option<(Plane, InkAt)> needs { sys.maths.C } {
+    if bars.ink_at_plane(.Above, point) is .Some(hit) { return .Some(hit) }
+    bars.ink_at_plane(.Below, point)
+}
+/// Test a role against just the plane containing the mark. Leave the live ruler and sheet in place.
+pub fn Bars.repaints(mut bars: Bars, plane: Plane, key: draw.marks.Key, given: Given, probe: Look, router: ui.route.Router) -> bool needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    let kept = std.mem.replace(mut bars.ruler, Ruler.new())
+    let sheet = draw.marks.Sheet.new()
+    if bars.is_alone() {
+        let common = bars.alone_stamp(given, probe)
+        bars.draw_alone(mut sheet.out, given, probe, common, common.stamp(), .None)
+    } else if plane is .Over {
+        bars.draw_dividers(mut sheet.out, probe, router)
+        bars.draw_map_ring(mut sheet.out, probe)
+    } else {
+        let common = bars.picture_stamp(given, probe)
+        bars.draw_plane(plane, given, probe, router, common, mut sheet.out)
+    }
+    bars.ruler = kept
+    sheet.settle(draw.marks.Fades.NONE)
+    draw.marks.repainted(bars.sheets[plane.at()].sheet.painted(), sheet.painted()).contains(key)
+}

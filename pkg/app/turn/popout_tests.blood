@@ -1,0 +1,202 @@
+namespace app.turn
+
+test "the next screen goes around the end, and a single one has none beside it" {
+    assert next_monitor(3, .Some(0)) == .Some(1) && next_monitor(3, .Some(2)) == .Some(0) && next_monitor(2, .None) == .Some(0)
+    assert next_monitor(1, .Some(0)) is .None && next_monitor(0, .None) is .None
+}
+
+priv fn shape_of(height: u32, is_full: bool) -> window.Shape { window.Shape { full_screen: is_full, ..Shell.of(window.Size { width: 300, height }, 1.0).shape } }
+test "the map in its own window lies below the bar, has a line in the lowest window, and all of it on the full screen" {
+    assert bar_height(43.6, shape_of(200, false)) == 44 && bar_height(43.6, shape_of(200, true)) == 0
+    assert bar_height(43.6, shape_of(20, false)) == 19 && bar_height(-3.0, shape_of(20, false)) == 0
+}
+
+test "in the map's own window the keys that play play, and no other shortcut of the app counts" {
+    assert played_by(.Play) == .Some(.Playback(.Toggle)) && played_by(.SpeedUp) == .Some(.Speeds(.Up)) && played_by(.SpeedDown) == .Some(.Speeds(.Down)) && played_by(.Speed(3)) == .Some(.Speeds(.Level(3)))
+    assert played_by(.Search) is .None && played_by(.FullScreen) is .None
+}
+
+test "the map hears what is meant for it and the keys that go to nobody, unless a menu lies over it" {
+    let key: ui.route.Told = .Key { to: .None, key: .Left, mods: window.input.Mods {}, repeat: false }
+    assert meant_for_map(key, false) is .Some(.Key { key: own, .. }) && own is .Left
+    assert meant_for_map(key, true) is .None && meant_for_map(.Key { to: .Some(map_layer()), key: .Left, mods: window.input.Mods {}, repeat: false }, false) is .None
+    assert meant_for_map(.Into { key: map_layer(), what: .Left }, true) is .Some(.Left) && meant_for_map(.Into { key: draw.marks.Key.of("other"), what: .Left }, false) is .None
+}
+
+test "a key that goes to nobody scrolls the page, but not under a menu" {
+    let key: ui.route.Told = .Key { to: .None, key: .Down, mods: window.input.Mods {}, repeat: false }
+    assert key_for_page(key, false) == .Some(.Down) && key_for_page(key, true) is .None
+    assert key_for_page(.Key { to: .Some(map_layer()), key: .Down, mods: window.input.Mods {}, repeat: false }, false) is .None
+}
+
+test "Escape gives the page back only from a widget that shows its own subject" {
+    let escape: ui.route.Inner = .Key { key: .Escape, mods: window.input.Mods {}, repeat: false }
+    assert leads_out(escape, true, false) && !leads_out(escape, true, true) && !leads_out(escape, false, false)
+    assert !leads_out(.Key { key: .Left, mods: window.input.Mods {}, repeat: false }, true, false)
+}
+
+test "the map's own window says what stands in the way of the map, else what it still loads" {
+    let box = ui.controls.Status { tone: .Quiet, title: "Opening" }
+    assert loading_over(.Status { box, retry: .None }, .Some("Borders")) is .None
+    assert loading_over(.Nothing, .Some("Borders")) is .Some(own) && own.reason == .Some("Borders") && loading_over(.Nothing, .None) is .None
+}
+
+test "maps are counted as the state asks for them: made, brought back, taken away" {
+    let own = MapsCounted {}
+    own.make(false, .None)
+    assert own == MapsCounted { opened: 1 }
+    own.make(false, .Some(true))
+    assert own == MapsCounted { opened: 1, revived: 1 }
+    own.make(false, .Some(false))
+    assert own == MapsCounted { opened: 2, revived: 1, destroyed: 1 }
+    own.make(true, .None)
+    assert own == MapsCounted { opened: 3, revived: 1, destroyed: 2 }
+}
+
+test "a snapshot names the map's place as the Rust app does" {
+    assert place_name(.Page) == "Page" && place_name(.PopOut) == "PopOut" && place_name(.Widget(settings.pages.PlacementId { number: 7 })) == "Widget(PlacementId(7))"
+}
+
+test "a snapshot tells of the land battles and of what the picture lacks in the form of the Rust app" {
+    assert sys.json.text(land_battles_json(1, false)) == "{\"count\":1,\"indexed\":false}"
+    assert sys.json.text(waits_json(["the layers are late"])) == "{\"picture\":[\"the layers are late\"],\"side\":[]}"
+}
+
+test "a snapshot says what a map in the window lacks, also before it draws, and nothing where there is none" {
+    assert unfinished(.None, .None).is_empty() && unfinished(.None, .Some(.PopOut)).is_empty()
+    assert unfinished(.None, .Some(.Page)) == ["the map has no report yet"] && unfinished(.None, .Some(.Widget(settings.pages.PlacementId { number: 7 }))) == ["the map has no report yet"]
+    assert unfinished(.Some(["the layers are late"]), .Some(.PopOut)) == ["the layers are late"] && unfinished(.Some([]), .Some(.Page)).is_empty()
+}
+
+test "a field that has gone without an input is no longer typed in" {
+    assert is_field_over(.Text(.Other(0)), .Chrome) && !is_field_over(.Text(.Other(0)), .Text(.Other(0))) && !is_field_over(.Chrome, .Text(.Search))
+}
+
+test "of two windows that were asked for one after the other only the last answer counts" {
+    let ui = PoppedUi.new()
+    ui.unanswered = 2
+    assert !ui.is_last_answer() && ui.is_last_answer()
+}
+test "a key is traced with whoever has it, whichever way the router tells it" {
+    let place = draw.marks.Key.of("a widget")
+    let mods = window.input.Mods {}
+    assert key_told(.Key { to: .None, key: .Escape, mods, repeat: false }) == .Some((.None, .Escape))
+    assert key_told(.Into { key: place, what: .Key { key: .F10, mods, repeat: false } }) == .Some((.Some(place), .F10))
+    assert key_told(.Into { key: place, what: .Tab { back: false } }) is .None
+}
+test "F6 leads out of a widget, with Shift too, and no other key does" {
+    let (none, shift, ctrl) = (window.input.Mods {}, window.input.Mods { shift: true }, window.input.Mods { ctrl: true })
+    for in_map in [false, true] {
+        assert is_region_key(.Key { key: .F6, mods: none, repeat: false }, in_map) == !in_map
+        assert is_region_key(.Key { key: .F6, mods: shift, repeat: false }, in_map)
+        assert !is_region_key(.Key { key: .F6, mods: ctrl, repeat: false }, in_map)
+        assert !is_region_key(.Key { key: .F5, mods: none, repeat: false }, in_map) && !is_region_key(.Tab { back: false }, in_map)
+    }
+}
+test "without a monitor or the player's files the game's map scale is 1, and it is said why" {
+    let (scale, why) = game_scale_on(.Err("no such file"), [])
+    assert scale == 1.0f32 && why is .Some(_)
+}
+
+test "a press on the map goes there, and one on anything else stays a press" {
+    assert pressed_as(map_layer(), .Click) is .Focus && pressed_as(map_layer(), .Focus) is .Focus && pressed_as(draw.marks.Key.of("other"), .Click) is .Click
+}
+
+test "a released widget stays raised while gliding home until it lands or another is picked up" {
+    provide { sys.maths.C64 } {
+        let (first, second) = (settings.pages.PlacementId { number: 1 }, settings.pages.PlacementId { number: 2 })
+        let boxes = [draw.marks.Rect.of(0.0, 0.0, 200.0, 120.0), draw.marks.Rect.of(220.0, 0.0, 420.0, 120.0)]
+        let motion = draw.style.Motion { duration_ms: 220, easing: .Spring(4.6f32) }
+        let glides: Vec<Glide> = []
+        let (_, moving_drag) = step_glides(mut glides, [first, second], boxes, .Some((first, draw.marks.Point { x: 140.0, y: 0.0 }, false)), 1.0, 0.0, motion, false)
+        assert moving_drag && carried(glides) == .Some(first)
+        // Released at t = 0.1: must stay raised throughout the 220 ms release glide back to its cell.
+        let (_, moving_release) = step_glides(mut glides, [first, second], boxes, .None, 1.0, 0.1, motion, false)
+        assert moving_release && carried(glides) == .Some(first)
+        let (_, moving_mid) = step_glides(mut glides, [first, second], boxes, .None, 1.0, 0.2, motion, false)
+        assert moving_mid && carried(glides) == .Some(first)
+        // Picking up another widget before the first finishes transfers the raise immediately.
+        let (_, moving_other) = step_glides(mut glides, [first, second], boxes, .Some((second, draw.marks.Point { x: 40.0, y: 0.0 }, false)), 1.0, 0.21, motion, false)
+        assert moving_other && carried(glides) == .Some(second)
+        // Once released and settled past 220 ms, neither stays raised.
+        let (_, moving_done) = step_glides(mut glides, [first, second], boxes, .None, 1.0, 0.6, motion, false)
+        let (_, moving_settled) = step_glides(mut glides, [first, second], boxes, .None, 1.0, 0.9, motion, false)
+        assert moving_done && !moving_settled && carried(glides) is .None
+    }
+}
+
+test "Ctrl with the wheel keeps a widget in edit layout and over an embedded map, but yields to popups and details" {
+    let widget_id = settings.pages.PlacementId { number: 3 }
+    let w_key = dash.page.widget_key(widget_id)
+    let box = draw.marks.Rect.of(40.0, 60.0, 440.0, 360.0)
+    let inside = draw.marks.Point { x: 200.0, y: 200.0 }
+    // Embedded map widget: map_layer() sits above the widget place on PAGE_LAYER.
+    let below_map = ui.route.Layer.new(draw.marks.Key.of(PAGE_LAYER))
+    below_map.places.push(ui.route.Place { key: w_key, rect: box, sense: ui.route.Sense.INNER })
+    below_map.places.push(ui.route.Place { key: map_layer(), rect: draw.marks.Rect.of(40.0, 100.0, 440.0, 360.0), sense: ui.route.Sense.INNER })
+    assert zoom_widget_key([below_map], inside, false, .Some(w_key)) == .Some(w_key)
+    // Edit layout: PAGE_LAYER omits widget places and EditLayout sits above it.
+    let below_edit = ui.route.Layer.new(draw.marks.Key.of(PAGE_LAYER))
+    let edit = ui.route.Layer.new(app.dialogs.EditLayout.layer_key())
+    edit.places.push(ui.route.Place { key: draw.marks.Key.of("edit card"), rect: box, sense: ui.route.Sense.BOTH })
+    assert zoom_widget_key([below_edit.clone(), edit.clone()], inside, true, .Some(w_key)) == .Some(w_key)
+    // A popup menu or covering detail window over the pointer must block widget zoom.
+    let popup = ui.route.Layer { key: draw.marks.Key.of("menu"), is_popup: true, cover: .Some(draw.marks.Rect.of(10.0, 10.0, 120.0, 120.0)) }
+    assert zoom_widget_key([below_edit.clone(), edit.clone(), popup], inside, true, .Some(w_key)) is .None
+    let detail = ui.route.Layer { key: draw.marks.Key.of("detail"), cover: .Some(draw.marks.Rect.of(150.0, 150.0, 350.0, 300.0)) }
+    assert zoom_widget_key([below_edit.clone(), detail.clone()], inside, false, .Some(w_key)) is .None
+    assert zoom_widget_key([below_edit, detail], draw.marks.Point { x: 80.0, y: 80.0 }, false, .Some(w_key)) == .Some(w_key)
+}
+
+priv fn app_with(move catalogue: settings.pages.Catalogue) -> settings.app.App {
+    let (app, _) = settings.app.App.new(settings.app.Start {
+        catalogue: move catalogue, pages: .Missing, settings: .Missing, notes: .Missing, simulator: .Missing, updates_off: .None, content_ready: true, launch: .None,
+        session: settings.choices.Folders.none(), set_aside: settings.choices.Folders.none(), paths: .Windows,
+        grid: settings.pages.GridMetrics { row: 24.0f32, gap: 12.0f32, least: 260.0f32 }, channel: .None,
+    })
+    app
+}
+
+test "an empty analytics page gives detail windows all the main room, and one with widgets keeps its page gaps" {
+    let main = draw.marks.Rect.of(232.0, 126.0, 1666.0, 1055.0)
+    let seen = page_view(main, 10.0, 6.0)
+    // Empty analytics page: no widgets, so detail windows take `main` (Rust: empty_analytics in chrome.rs).
+    let empty = app_with(settings.pages.Catalogue.new())
+    let _ = try empty.step(.Go(.Analytics))
+    assert empty.page() is .Analytics && empty.pages().placements().is_empty()
+    assert details_room(empty, seen, main) == main
+    // Populated analytics page keeps its gapped `seen` room; map page takes `main`.
+    let view = settings.pages.ViewRef { kind: "size", view: "race" }
+    let half = settings.pages.Share.new(1, 2)
+    let catalogue = settings.pages.Catalogue {
+        views: [settings.pages.ViewEntry { view: view.clone(), title: "Army Size", category: "Army", least_rows: 4, size: settings.pages.Size { w: half, h: 10 }, options: [], times: [.Follow], totals: .None, is_map: false }],
+        ..settings.pages.Catalogue.new()
+    }
+    let placements: Vec<settings.pages.Placement> = []
+    if catalogue.placement(view, settings.pages.PlacementId { number: 1 }, .Some(settings.pages.Cell { x: settings.pages.Share.new(0, 2), y: 0, w: half, h: 10 })) is .Some(p) { placements.push(p) }
+    catalogue.pages = [settings.pages.DefaultPage { id: settings.pages.PageId { text: "overview" }, label: "Overview", placements }]
+    let populated = app_with(move catalogue)
+    let _ = try populated.step(.Go(.Analytics))
+    assert populated.page() is .Analytics && !populated.pages().placements().is_empty()
+    assert details_room(populated, seen, main) == seen
+    let _ = try populated.step(.Go(.Map))
+    assert details_room(populated, seen, main) == main
+}
+
+test "closing a stacked detail window returns keyboard focus to the detail window behind it" {
+    let (org, career) = (settings.details.DetailId { number: 1 }, settings.details.DetailId { number: 2 })
+    // State-directed focus to a Detail surface must resolve to its Body key for the router.
+    assert surface_key(.Detail(org), .Some(map_layer())) == .Some(draw.acts.DetailAct.Body.key(org.number))
+    assert surface_key(.Widget(settings.pages.PlacementId { number: 4 }), .Some(map_layer())) == .Some(dash.page.widget_key(settings.pages.PlacementId { number: 4 }))
+    assert surface_key(.Map(0), .Some(map_layer())) == .Some(map_layer())
+    // When carry_out closes General Career and state returns focus to Organisation, tell_focus must not clobber it back to Chrome.
+    assert focus_from_router(.Detail(org), .Detail(career), .Chrome) is .None
+    // When state has not moved focus itself, a router focus change still reports to state.
+    assert focus_from_router(.Detail(org), .Detail(org), .Chrome) == .Some(.Chrome)
+    assert focus_from_router(.Detail(org), .Detail(org), .Detail(org)) is .None
+}
+
+test "trial and actual actions convert every undone outcome by the same rule" {
+    assert outcome_of(.Refused { why: "no recording" }) == .Refused("no recording")
+    assert outcome_of(.Stale) == .Nothing && outcome_of(.NotNow) == .Nothing && outcome_of(.Unchanged) == .Nothing
+}

@@ -1,0 +1,62 @@
+/// What a recording says about its own layout: how far it lies where it stays, and what the recorder is just moving there. The writer needs it to go on, and a reader to tell damage from bytes that are being written over.
+namespace record.file
+
+/// The named section that holds it.
+pub const SETTLED_NAME: str = "format.settled"
+
+/// Where a compaction left things that are still to be moved to their place.
+@derive(Copy, Eq)
+pub struct Moving {
+    /// The bytes from `from` on and before `dead` are given up: nothing names them any more.
+    pub from: u64
+    pub dead: u64
+    /// Where the new image begins, and where its lasting sections and then its pieces end.
+    pub image: u64
+    pub finals: u64
+    pub pieces: u64
+}
+
+@derive(Copy, Eq)
+pub struct SettledTo {
+    /// Sections before this place stay where they are. Behind them come pieces, which the next compaction joins with more.
+    pub settled: u64
+    pub pieces: u64
+    /// How many hours the recording had then, and its revision.
+    pub hours: u64
+    pub revision: u64
+    pub moving: Option<Moving>
+}
+
+pub fn SettledTo.decode(body: [u8]) -> SettledTo fails { Refused } {
+    let c = Cursor.over(body)
+    let settled = SettledTo { settled: c.varint()?, pieces: c.varint()?, hours: c.varint()?, revision: c.varint()?, moving: .None }
+    if c.flag()? { settled.moving = .Some(Moving { from: c.varint()?, dead: c.varint()?, image: c.varint()?, finals: c.varint()?, pieces: c.varint()? }) }
+    c.finish("the settled part's record")?
+    settled
+}
+
+fn Container.settled_to(container: Container, mut unpacker: Unpacker) -> Option<SettledTo> needs { Reading } {
+    let said = try container.named(SETTLED_NAME, mut unpacker)
+    let .Ok(.Some(raw)) = said else { return .None }
+    (try SettledTo.decode(raw[1..])).ok()
+}
+
+/// From where on the recorder may still lay the file out anew: what lies before it stays where it is for good. The whole file where no compaction has said so, or where that can't be read.
+pub fn Container.moves_from(container: Container, mut unpacker: Unpacker) -> u64 needs { Reading } {
+    let .Some(settled) = container.settled_to(mut unpacker) else { return HEADER_BYTES }
+    if settled.moving is .Some(moving) { moving.from } else { settled.settled }
+}
+
+/// Whether the recorder is just writing over this section of an older state, or about to. A compaction puts its image behind everything else and ends a newer state with it. Then it copies the image down over what only older states named,
+/// and cuts the file behind it. Until it has cut it the older ones still end where they did, and what they name is no longer there.
+fn Container.is_given_up(container: Container, extent: Extent, mut unpacker: Unpacker) -> bool needs { Reading } {
+    let newest = newest_root(container.fd) catch { _ => return false }
+    if newest.footer.digest == container.digest { return false }
+    let root = Root.decode(newest.root) catch { _ => return false }
+    let .Some(at) = root.named.find_index({ held => held.name == SETTLED_NAME }) else { return false }
+    let raw: Vec<u8> = []
+    unpacker.read(container.fd, newest.footer.end, root.named[at].extent, mut raw) catch { _ => return false }
+    let _ = open_section(.Named, raw) catch { _ => return false }
+    let settled = SettledTo.decode(raw[1..]) catch { _ => return false }
+    settled.moving is .Some(moving) && extent.offset < moving.dead && moving.from < extent.end()
+}

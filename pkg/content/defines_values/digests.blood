@@ -1,0 +1,38 @@
+/// A Lua script can replace a whole section, assign just one field, or compute a field from
+/// another file. Compare the values after the last script, by section and key.
+namespace content.defines_values
+
+fn Defines.marks(defines: Defines) -> content.layers.Definitions {
+    let out = content.layers.Definitions.default()
+    let .Table(root) = defines.global.value else { return out }
+    for section in defines.global.tables.entries(root) {
+        let .Text(group) = section.key else { continue }
+        let .Table(table) = section.value else { continue }
+        let section_name = std.text.from_utf8_lossy(group)
+        for entry in defines.global.tables.entries(table) {
+            let .Text(name) = entry.key else { continue }
+            let key = define_key(section_name, std.text.from_utf8_lossy(name))
+            // Number tables from this value, not from NDefines. Unrelated insertions then don't
+            // change a list's digest. Preserve the order Lua gives the reader, including nested lists.
+            let tables = lua.Tables.new()
+            let known = lua.Copied.new()
+            let .Ok(value) = try tables.take_from(defines.global.tables, entry.value, mut known) else { continue }
+            let held = lua.Global { tables, value, is_own: true }
+            out.add(key, std.hash.xxh64(held.to_bytes(), 0))
+        }
+    }
+    out
+}
+fn define_key(section: str, name: str) -> str { "${section.len()}:$section$name" }
+
+fn Defines.compare(mut defines: Defines, before: content.layers.Definitions, today: content.layers.Definitions) {
+    for key in move before.changed(today) { let _ = defines.changed.insert(key) }
+}
+/// The game reads an absent integer as zero. Also withhold lookups of
+/// missing keys when the original stack's final Lua values are unknown.
+fn Defines.without_index(mut defines: Defines, why: str) {
+    defines.missing_index = .Some(why.clone())
+    let current = defines.marks()
+    for key in move current.keys { let _ = defines.changed.insert(key) }
+}
+pub fn Defines.withheld_count(defines: Defines) -> u64 { defines.changed.len() }

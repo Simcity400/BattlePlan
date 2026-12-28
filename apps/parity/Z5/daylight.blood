@@ -1,0 +1,38 @@
+/// Where the sun stands at an hour of the campaign, in the game's own whole-number arithmetic.
+namespace z5
+
+const HUNDRED_THOUSAND: i64 = 100_000
+const HALF_TURN: i64 = 314_159
+const QUARTER_TURN: i64 = 157_080
+const FULL_TURN: i64 = 628_319
+
+/// The remainder that is never negative.
+priv fn modulo(a: i64, b: i64) -> i64 { (a % b + b) % b }
+
+/// The sine of an angle in hundred-thousandths of a radian, from the first three terms of its series.
+/// Near a quarter turn that overshoots one, so it is held there.
+priv fn whole_sine(radians: i64) -> i64 {
+    let phase = modulo(radians, FULL_TURN)
+    let half = if phase > HALF_TURN { phase - HALF_TURN } else { phase }
+    let x = if half > QUARTER_TURN { 314_160 - half } else { half }
+    let cube = x * x / HUNDRED_THOUSAND * x / HUNDRED_THOUSAND
+    let fifth = cube * x / HUNDRED_THOUSAND * x / HUNDRED_THOUSAND
+    let sine = std.num.min(x - cube / 6 + fifth / 120, HUNDRED_THOUSAND)
+    if phase > HALF_TURN { -sine } else { sine }
+}
+
+/// The sun's height over the year. It turns back on day 172, midsummer, and day 355, midwinter.
+priv fn season(hour: i32) -> i64 {
+    let day = modulo((hour.to_i64() - modulo(hour.to_i64(), 24)) / 24, 365)
+    if day >= 172 && day <= 355 { return -500_000 + 10 * ((day - 172) * HUNDRED_THOUSAND / 183) }
+    10 * (50_000 - (if day < 172 { day + 10 } else { day - 355 }) * HUNDRED_THOUSAND / 182)
+}
+
+/// The hour as a share of the day, then the direction to the sun.
+pub fn hour_and_sun(hour: i32) -> [f32; 4] {
+    let radians = season(hour) * HUNDRED_THOUSAND / 18_000_000 * HALF_TURN / HUNDRED_THOUSAND
+    let y = whole_sine(radians).to_f32() / HUNDRED_THOUSAND.to_f32()
+    let z = whole_sine(radians + QUARTER_TURN).to_f32() / HUNDRED_THOUSAND.to_f32()
+    let length = (0.0 * 0.0 + y * y + z * z).sqrt()
+    [modulo(hour.to_i64(), 24).to_f32() / 24.0, 0.0 / length, y / length, z / length]
+}

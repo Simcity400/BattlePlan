@@ -1,0 +1,154 @@
+/// The rules and upgrades of one faction as a card, with its members at the top.
+namespace views.wars
+
+priv const NO_RULE_NAME: str = "The recording holds no name for this entry"
+priv const NO_BEGIN: str = "When this rule or upgrade began was not recorded"
+/// Stands between the parts of a line of small words.
+const BETWEEN_WORDS: str = " \u{b7} "
+
+/// A name, or in part what an entry without one is called.
+priv fn named_or(name: value.Value<value.Text>, unnamed: str) -> value.Value<value.Text> {
+    if name is .Absent { gap, reason } && gap != .Pending { if (try value.Text.of(unnamed)) is .Ok(text) { return .Part { value: text, reason: reason.clone(), bound: .Partial } } }
+    name.clone()
+}
+/// The exact hour in a column, or nothing.
+priv fn exact_hour(answer: facts.kit.Answer, column: u64, row: u64) -> Option<i32> { if !answer.is_nothing(column, row) && answer.figure(column, row) is .Known(_) { hour_at(answer, column, row) } else { .None } }
+priv fn was_there_before(answer: facts.kit.Answer, row: u64) -> bool { exact_hour(answer, facts.wars.RULES_HELD_BEFORE, row) == .Some(1) }
+/// Since when it stands, or why that is not known. Nothing for one that stood before anybody looked.
+priv fn begin_words(answer: facts.kit.Answer, row: u64) -> Option<value.Value<value.Text>> {
+    let since = exact_hour(answer, facts.wars.RULES_SINCE, row)
+    if since is .Some(hour) { return if was_there_before(answer, row) { .None } else { .Some(words(value.date.format_day(hour))) } }
+    if answer.is_nothing(facts.wars.RULES_SINCE, row) { return .Some(value.not_recorded(value.Reason.of(NO_BEGIN))) }
+    match answer.figure(facts.wars.RULES_SINCE, row) {
+        .Absent { gap, reason } => .Some(.Absent { gap, reason: reason.clone() })
+        .Part { reason, .. } => .Some(value.not_recorded(reason))
+        .Known(_) => .Some(value.not_recorded(value.Reason.of(NO_BEGIN)))
+    }
+}
+priv fn begun(since: Option<value.Value<value.Text>>) -> Option<widget.card.ItemFigure> { if since is .Some(own) { .Some(widget.card.ItemFigure { label: "Since", words: own.clone() }) } else { .None } }
+
+/// The parts of the line below a name on one line. What is missing among them makes the line one in part.
+fn joined_words(parts: [value.Value<value.Text>]) -> Option<value.Value<value.Text>> {
+    let said: Vec<str> = []
+    let missing: Option<value.Reason> = .None
+    for part in parts {
+        if part is .Absent { gap: .Pending, reason } { return .Some(value.pending(reason)) }
+        if part.measured() is .Some(text) { said.push(text.text().to_owned()) }
+        if missing is .None { if part.reason() is .Some(why) { missing = .Some(why.to_owned()) } }
+    }
+    if said.is_empty() { return if missing is .Some(why) { .Some(value.not_recorded(why)) } else { .None } }
+    let line = words(std.text.join(said, BETWEEN_WORDS))
+    if missing is .Some(why) && line is .Known(text) { .Some(.Part { value: text.clone(), reason: why.clone(), bound: .Partial }) } else { .Some(line) }
+}
+/// The parts of such a line when all of them are known.
+priv fn known_parts(parts: [value.Value<value.Text>]) -> Vec<str> {
+    let said: Vec<str> = []
+    for part in parts { if part is .Known(text) { said.push(text.text().to_owned()) } else { return [] } }
+    said
+}
+
+/// An upgrade on the card. What several members brought in alike is one.
+priv struct Upgrade { key: str, title: value.Value<value.Text>, sub: Option<value.Value<value.Text>>, since: Option<value.Value<value.Text>> }
+/// The rows that are one upgrade, by their places in the list. `same`: the name and the group that they share.
+priv struct UpgradeRows { same: Option<(str, u32)>, places: Vec<u64> }
+priv struct RuleRows { answer: view facts.kit.Answer, rows: view [u32], keys: view [str], names: view facts.kit.Names }
+priv fn RuleRows.name(source: RuleRows, place: u64) -> value.Value<value.Text> from {} { views.shared.text_at(source.names, facts.wars.RULES_NAME, place, NO_RULE_NAME) }
+priv fn RuleRows.place_of(source: RuleRows, place: u64) -> Option<facts.wars.RulePlace> from {} { if facts.wars.rule_row(source.answer, source.rows[place].to_u64()) is .Of { place: own, .. } { .Some(own) } else { .None } }
+priv fn RuleRows.upgrades(source: RuleRows, places: [u64]) -> Vec<Upgrade> from {} {
+    let entries: Vec<UpgradeRows> = []
+    for place in places {
+        let same: Option<(str, u32)> = .None
+        if source.place_of(place) is .Some(.Member { group, .. }) && source.name(place) is .Known(name) {
+            if known_parts(source.names.lists[0][place]).len() == 2 { same = .Some((name.text().to_owned(), group)) }
+        }
+        let known: Option<u64> = if same is .None { .None } else { entries.find_index({ own => own.same == same }) }
+        if known is .Some(at) { entries[at].places.push(place) } else { entries.push(UpgradeRows { same, places: [place] }) }
+    }
+    [source.upgrade(own) for own in entries]
+}
+priv fn RuleRows.upgrade(source: RuleRows, own: UpgradeRows) -> Upgrade from {} {
+    let first = own.places[0]
+    let row = source.rows[first].to_u64()
+    let title = named_or(source.name(first), if source.place_of(first) is .Some(.Programme(_)) { "Unnamed Project" } else { "Unnamed Upgrade" })
+    let begin = begin_words(source.answer, row)
+    let .Some(same) = own.same else { return Upgrade { key: source.keys[first].clone(), title, sub: joined_words(source.names.lists[0][first]), since: begin } }
+    let (members, groups): (Vec<str>, Vec<str>) = ([], [])
+    for place in own.places {
+        let parts = known_parts(source.names.lists[0][place])
+        members.push(parts[0].clone())
+        groups.push(parts[1].clone())
+    }
+    let said = std.text.join(members, ", ")
+    if groups.all({ group => group == groups[0] }) && groups[0] != same.0 { said = "$said$BETWEEN_WORDS${groups[0]}" }
+    // Of several that began on different days the first day counts.
+    if own.places.len() > 1 {
+        let earliest: Option<(i32, u64)> = .None
+        for place in own.places {
+            let .Some(hour) = exact_hour(source.answer, facts.wars.RULES_SINCE, source.rows[place].to_u64()) else { continue }
+            if earliest is .Some(held) { if held.0 <= hour { continue } }
+            earliest = .Some((hour, source.rows[place].to_u64()))
+        }
+        if earliest is .Some(held) { begin = if was_there_before(source.answer, held.1) { .None } else { .Some(words(value.date.format_day(held.0))) } }
+    }
+    Upgrade { key: source.keys[first].clone(), title, sub: .Some(words(said)), since: begin }
+}
+
+/// Which rows say why something was not read, and those of the faction: its rules, then its upgrades.
+priv struct FactionRows { rules_unread: Option<u32>, upgrades_unread: Option<u32>, rules: Vec<u32>, upgrades: Vec<u32> }
+priv fn rows_of_faction(answer: facts.kit.Answer, faction: u64) -> FactionRows {
+    let own = FactionRows { rules_unread: .None, upgrades_unread: .None, rules: [], upgrades: [] }
+    for row in 0..answer.keys.len() {
+        match facts.wars.rule_row(answer, row) {
+            .RulesUnread => own.rules_unread = .Some(row.to_u32())
+            .UpgradesUnread => own.upgrades_unread = .Some(row.to_u32())
+            .Of { faction: other, place } => if other == faction { if place is .Rule(_) { own.rules.push(row.to_u32()) } else { own.upgrades.push(row.to_u32()) } }
+        }
+    }
+    own
+}
+priv fn card_section(key: str, title: str, count: Option<u64>) -> widget.card.Row { widget.card.Row { key: value.RowKey.of(key), of: .Section { title: words(title), count: if count is .Some(own) { .Some(words("$own")) } else { .None } } } }
+priv fn unread_list(key: str, why: value.Value<value.Text>) -> widget.card.Row { widget.card.Row { key: value.RowKey.of(key), of: .List { items: [], none: why.clone() } } }
+/// The members of a faction, with their names and flags. Without question 1 nobody is known.
+priv fn member_items(on: views.shared.Ground, faction: u64, mut work: views.shared.Work) -> Vec<widget.card.Row> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let rows = members_of(work.answer(1)?, faction)
+    let names = views.shared.Work.names(on, mut work, 1, rows)?
+    let keys = views.shared.Work.keys(on, mut work, 1, rows)?
+    let items: Vec<widget.card.Row> = []
+    for at in 0..rows.len() { items.push(widget.card.Row { key: value.RowKey.of("member:${keys[at]}"), of: .Item(widget.card.Item { title: views.shared.text_at(names, facts.wars.FACTIONS_NAME, at, NO_RULE_NAME), look: .Mark, flag: names.arts[facts.wars.FACTIONS_FLAG][at].clone() }) }) }
+    items
+}
+priv fn members_of(answer: facts.kit.Answer, faction: u64) -> Vec<u32> { [row.to_u32() for row in 0..answer.keys.len() if answer.keys[row].low == faction] }
+
+fn upgrades_card(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.card.Card needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let faction = own_faction(options, on, mut work)?
+    let own = rows_of_faction(work.answer(0)?, faction.number)
+    let members = member_items(on, faction.number, mut work)?
+    // The rules, the upgrades, and then what could not be read.
+    let asked = own.rules.clone()
+    for row in own.upgrades { asked.push(row) }
+    let unread_from = asked.len()
+    for held in [own.rules_unread, own.upgrades_unread] { if held is .Some(row) { asked.push(row) } }
+    let names = views.shared.Work.names(on, mut work, 0, asked)?
+    let keys = views.shared.Work.keys(on, mut work, 0, asked)?
+    let source = RuleRows { answer: work.answer(0)?, rows: asked.view_of(), keys: keys.view_of(), names }
+
+    let rows: Vec<widget.card.Row> = [widget.card.Row { key: value.RowKey.of("__faction"), of: .Item(widget.card.Item { title: faction.name.clone(), look: .Lead, sub: .Some(words(value.format.counted(members.len().to_i64(), "Member", "Members"))), flag: faction.flag.clone() }) }]
+    for item in members { rows.push(item.clone()) }
+    if own.rules_unread is .Some(_) {
+        rows.push(card_section("__rules", "Rules", .None))
+        rows.push(unread_list("__rules-unread", source.name(unread_from)))
+    } else {
+        rows.push(card_section("__rules", "Rules", .Some(own.rules.len())))
+        for place in 0..own.rules.len() {
+            rows.push(widget.card.Row { key: value.RowKey.of(keys[place]), of: .Item(widget.card.Item { title: named_or(source.name(place), "Unnamed Rule"), figure: begun(begin_words(source.answer, asked[place].to_u64())) }) })
+        }
+    }
+    let places: Vec<u64> = [place for place in own.rules.len()..unread_from]
+    let upgrades = source.upgrades(places)
+    rows.push(card_section("__upgrades", "Upgrades", if own.upgrades_unread is .Some(_) { .None } else { .Some(upgrades.len()) }))
+    for upgrade in upgrades { rows.push(widget.card.Row { key: value.RowKey.of(upgrade.key), of: .Item(widget.card.Item { title: upgrade.title.clone(), sub: upgrade.sub.clone(), figure: begun(upgrade.since) }) }) }
+    if own.upgrades_unread is .Some(_) { rows.push(unread_list("__upgrades-unread", source.name(asked.len() - 1))) }
+
+    let spec = widget.card.Spec { meter: widget.meter.Spec { label: "Since", format: .Integer } }
+    widget.card.Card.of(on.hour(), move spec, (.None, .None, []), move rows) catch { why => fail views.shared.not_built(why.why) }
+}

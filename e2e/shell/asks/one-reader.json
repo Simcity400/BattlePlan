@@ -1,0 +1,19 @@
+{
+ "about": "A recording opens on one reader, shows what it holds at the hour asked for, gives the map its history, and lets go of all of it when it is closed",
+ "from": ["acceptance.rs a_new_format_recording_opens_on_one_reader_shows_what_it_holds_and_releases_it_on_close"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"fixture": "usual"}},
+  {"play": [{"app": {"Load": "$(campaign)"}}, "settle", 1, {"until-snapshot": {"at": "/map/destroyed", "is": 1, "seconds": 60}}, {"app": {"Go": "Analytics"}}, 1, "settle", 1, "settle", 1, {"snapshot": "first"}, {"seek": 0}, 1, "settle", 1, "settle", 1, {"snapshot": "far"}, [{"app": {"Go": "Map"}}], 2, "settle", 1, {"snapshot": "on_map"}, {"app": {"Go": "Analytics"}}, 1, {"app": {"Campaign": [0, "Close"]}}, 2, "settle", 1, {"snapshot": "closed"}],
+   "so": [
+    "first.app.campaigns[0].state == 'open'",
+    "first.resources.readers == 1 and first.resources.recordingReaders == 1",
+    "far.app.playback.hour == 0",
+    "all(any(entry(seen, drawn.placement).view == 'table' and drawn.body == 'picture' and values(seen, drawn.placement) for drawn in seen.dashboard.widgets) for seen in (first, far))",
+    "all(has(seen.countries.list, name='Zedland') for seen in (first, far))",
+    "values(first, 8) != values(far, 8)",
+    "on_map.map.opened == far.map.opened + 1",
+    "len(on_map.map.given.pieces) > 0",
+    "closed.resources.readers == 0 and closed.resources.recordingReaders == 0"]}
+ ]
+}

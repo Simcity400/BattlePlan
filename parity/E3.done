@@ -1,0 +1,65 @@
+commit     05eefa6d49 on blood/E3, with the joined branch at 5cf6bf9262 merged. The comparisons ran at 0d371bca68, with the
+           joined branch at c068015f28 (E2 to E8 in it); what came after it (E10, E13, R2) changes nothing that this unit reads
+reference  19f46a0997; the Rust side is blood/apps/parity/E3/world.rs, built on Boat as an example of trace-replay on blood/Z6-recorder
+compiler   the pin of blood/toolchain/pin.toml, still without our patches, from an empty store (FRESH=1). The patched one accepts the unit
+           and passes its tests
+reader     two independent reviewers, 2026-12-24. The first found rules that no test and no comparison reached. The second found that three
+           walks took memory for what a list only claims, and four rules more without a test. Both are repaired. Nobody has read the
+           second repair yet
+
+python blood/apps/parity/E3/compare.py OUT GAME_FILE TRACE CAPTURES --rust .. --ours .. and:
+    day.trace 25 --short
+        world: 157019 lines, 0 differ
+    day.trace 1 --changed
+        world: 3127425 lines, 0 differ
+    paused.trace 1 --changed
+        world: 3127553 lines, 0 differ
+    day.trace 1 --short --changed --seeds 165 --rate 1000000
+        world: 732668 lines, 0 differ
+    day.trace 1 --short --changed --seeds 165 --rate 30000
+        world: 368209 lines, 0 differ
+    day.trace 1 --short --changed --seeds 165 --rate 3000
+        world: 275620 lines, 0 differ
+    day.trace 1 --short --changed --seeds 165 --rate 100
+        world: 249205 lines, 0 differ
+    paused.trace 1 --short --changed --seeds 165 --rate 100000
+        world: 510238 lines, 0 differ
+    paused.trace 1 --short --changed --seeds 165 --rate 1000
+        world: 256311 lines, 0 differ
+    paused.trace 1 --short --changed --seeds 165 --rate 300
+        world: 252530 lines, 0 differ
+    day.trace 1 --short --changed --claims --seeds 330 --rate 1000000
+        world: 3204637 lines, 0 differ
+    day.trace 1 --short --changed --claims --seeds 330 --rate 10000
+        world: 2503722 lines, 0 differ
+    paused.trace 1 --short --changed --claims --seeds 330 --rate 100
+        world: 938233 lines, 0 differ
+All ran on Boat, both sides as Windows programs. With --short a line stands for 32 rows. --changed adds 28 steps of 11 cases in which the
+memory of the last hour has rules and objects that the recorded run lacks. A seed damages the last hour, and once more one of the cases: one
+word of RATE, and one of 60 in the game's state, in what it points at and in the program's own memory. With --claims it damages only the
+counts of lists: each then claims 0x400000 entries, and the run fails when a table asks for 64 MB more than usual.
+A read of ours that the trace does not hold ends the run, unless Rust failed to read the same bytes.
+Not compared: how far a walk came before it failed. Rust gives a count, we give 0, and the collector does not record it.
+
+python tools/blood.py test pkg/engine/world
+    plain: ok listed=0 picked=142 executed=142 passed=142 failed=0 skipped=0 refused=0
+    scrub: ok listed=0 picked=142 executed=142 passed=142 failed=0 skipped=0 refused=0
+    guard: ok listed=0 picked=142 executed=142 passed=142 failed=0 skipped=0 refused=0
+    generic: ok listed=0 picked=142 executed=142 passed=142 failed=0 skipped=0 refused=0
+    patched: ok listed=0 picked=142 executed=142 passed=142 failed=0 skipped=0 refused=0
+python tools/blood.py test pkg/engine: 1181 of 1181 pass. check of everything: ok. lint of everything: advice only for this unit.
+
+found by the comparison, all repaired: areas of provinces that were taken over kept old labels; the direction of the daylight was read in
+three pieces; and two refusals gave another reason than Rust: of two broken states in a roster the wrong one was named, and a list of
+provinces that cannot be read was called invalid.
+found by the second reviewer, repaired: rows of buildings, working buildings and held provinces took memory for each entry that a header
+claims. They, the category filter, forts, units in their order, areas and units of theatres and the roster of states now grow with what was read.
+wrong values: 31 of 31 in one build found, each by its own rows, two of them by the memory of their table. Nine more in a build for
+the unit tests, all found there. The build with the wrong values stood on 0b0bc569bf, before the last merge.
+reached by unit tests only: GameStateClock.with_campaign_id, GeometryPacket.acquire_province_id and stage_province_ids,
+ProvinceCapture.park_buffers, SnapshotArena.try_new, State.copy_ids. Counted by name.
+refusals: 550 texts. 224 came up in rows that were written whole and 56 more stand in tests. The damaged runs above saw more, but their rows
+are written as sums, so nobody has counted which. The others were read against Rust.
+Rust tests without a port: the five of supply_node, which test engine_native_land.
+catch_unwind: none in the Rust code of this unit.
+speed: not timed.

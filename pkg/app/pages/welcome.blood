@@ -1,0 +1,186 @@
+/// What is shown while no campaign is open, the questions while the app closes, and the dialog that says all that is known of why something failed.
+namespace app.pages
+
+priv fn pitch() -> str { if std.os.target() is .Windows | .Linux { "Record your campaigns and replay every hour of the war." } else { "Replay your campaigns and follow the war hour by hour." } }
+
+/// Which surface the welcome page is now: the one with the folders comes in anew when it gives way to the one with the buttons, and so does the page beside the map.
+pub fn welcome_key(state: settings.app.App) -> draw.marks.Key { OwnSurface.Welcome.key().child((state.is_reviewing_folders(), state.page() is .Map)) }
+priv fn welcome_part(name: str) -> draw.marks.Key { OwnSurface.Welcome.key().child(name) }
+priv fn folder_button(folder: app.bars.FolderWish) -> draw.marks.Key { welcome_part(folder_id(folder)) }
+priv const FOLDERS: [app.bars.FolderWish; 3] = [.Game, .User, .Recordings]
+
+/// The last two parts of a path: `common\Hearts of Iron IV`.
+fn short_path(path: str) -> str {
+    let .Some(parent) = game.text.parent_path(path) else { return path.clone() }
+    let .Some(base) = game.text.parent_path(parent) else { return path.clone() }
+    if !path.starts_with(base) { return path.clone() }
+    let from = base.len()
+    while from < path.len() && (path.byte(from) == '\\' || path.byte(from) == '/') { from += 1 }
+    "${path[from..]}"
+}
+/// A text whose lines stand in the middle. It is laid out word by word and said as one.
+priv fn middle_words(mut m: app.menus.Menu, name: str, text: str, role: draw.style.TypeRole, ink: draw.style.ColourRole) needs { draw.text.Measure } {
+    let hit = app.menus.Hit { said: ui.spoken.words(.Label, text), sense: ui.route.Sense.HOVER }
+    let _ = m.hit(welcome_part(name), hit, ui.flex.Style { wraps: true, justify: .Middle, max_width: .Part(1.0), ..ui.flex.row(0.0) }, { mut m => put_words(mut m, text, role, ink) })
+}
+fn show_welcome(mut s: app.menus.Surfaces, given: Given) needs { draw.text.Measure, sys.maths.C64 } {
+    let area = given.bars.page_area()
+    if area.is_empty() { return }
+    let stamp = draw.marks.Stamp.of((given.app.changes(), area, if given.brand is .Some(brand) { brand.number + 1 } else { 0 }))
+    s.rising_page(welcome_key(given.app), area, stamp, { mut m => build_welcome(mut m, given, area) })
+}
+priv fn build_welcome(mut m: app.menus.Menu, given: Given, area: draw.marks.Rect) needs { draw.text.Measure } {
+    let c = m.kit.c
+    let edge = c.page_pad_x
+    let width = (area.width() - edge - edge).min(c.settings_path_width + c.modal_pad_x + c.modal_pad_x).max(0.0)
+    m.scroll(welcome_part("page"), area.height()) { mut m =>
+        m.boxed(ui.flex.Style { min_height: .Px(area.height()), padding: ui.flex.sides(0.0, c.empty_page_pad_y), align: .Middle, justify: .Middle, ..ui.flex.column(0.0) }) { mut m =>
+            m.boxed(ui.flex.Style { width: .Px(width), align: .Middle, ..ui.flex.column(0.0) }) { mut m =>
+                let tile = c.empty_icon_tile_size
+                if given.brand is .Some(art) { m.add(ui.flex.fixed(tile, tile), .Picture { art, radius: 0.0 }) } else { empty_tile(mut m, tile) }
+                m.space(m.kit.space(.Xl))
+                middle_words(mut m, "title", app.bars.NO_CAMPAIGN, c.empty_title_font, c.overlay_ink)
+                m.space(m.kit.space(.Md))
+                middle_words(mut m, "pitch", pitch(), .Body, c.quiet_ink)
+                m.space(m.kit.space(.Xxl))
+                if given.app.is_reviewing_folders() { put_folders(mut m, given, width) } else { put_actions(mut m) }
+                m.space(m.kit.space(.Lg))
+                middle_words(mut m, "drop", "Or drop a .battleplan file here.", .Label, c.quiet_ink)
+            }
+        }
+    }
+}
+priv fn empty_tile(mut m: app.menus.Menu, size: f32) { m.boxed(ui.flex.fixed(size, size), { mut m => {} }) }
+priv fn put_actions(mut m: app.menus.Menu) needs { draw.text.Measure } {
+    m.row(m.kit.space(.Lg)) { mut m =>
+        let has_recorder = std.os.target() is .Windows | .Linux
+        if has_recorder { let _ = m.button(welcome_part("record"), app.menus.Button { label: app.bars.RECORD_CAMPAIGN, kind: .Primary, size: .Regular, icon: .Some(.Recorder) }) }
+        let _ = m.button(welcome_part("open"), app.menus.Button { label: app.bars.OPEN_REPLAY, kind: if has_recorder { .Secondary } else { .Primary }, size: .Regular, icon: .Some(.FolderOpen) })
+    }
+}
+/// The folders with what was found. `path`: nothing while it is missing, or can't be read.
+priv struct FolderShown { folder: app.bars.FolderWish, path: Option<str>, missing: str, action: str }
+priv fn folder_shown(given: Given, folder: app.bars.FolderWish) -> FolderShown {
+    let used = given.app.folders()
+    let path: Option<str> = if folder_of(used, folder) is .Some(own) { .Some(own.text.clone()) } else { .None }
+    let (missing, find): (str, str) = match folder {
+        .Game => ("Choose a folder to see the map and game artwork.", "Find Game")
+        .User => ("Choose a folder to load your mods.", "Browse")
+        .Recordings => ("Can\u{2019}t read this folder. Choose another one.", "Change")
+    }
+    let is_unread = folder is .Recordings && given.app.library().state() is .Failed { .. }
+    if is_unread { path = .None }
+    let action: str = if path is .Some(_) { "Change" } else { find }
+    FolderShown { folder, path, missing, action }
+}
+priv fn put_folders(mut m: app.menus.Menu, given: Given, width: f32) needs { draw.text.Measure } {
+    let c = m.kit.c
+    let availability = draw.controls.Availability.held_if(given.app.folders_asked() is .Some(_), "Checking folders…")
+    let rows = [folder_shown(given, folder) for folder in FOLDERS]
+    // All buttons are as wide as the widest.
+    let size = draw.controls.button_size(c, m.kit.density, .Small)
+    let widest: f32 = 0.0
+    for row in rows { widest = widest.max(m.width(row.action, c.button_font)) }
+    let (pad, gap) = (m.kit.space(.Lg), m.kit.space(.Md))
+    let glyph = c.empty_icon_size * 0.5
+    // Its edge takes room and has the colour of a line between two rows, also in the dark, where that of the settings has another one.
+    let stroke = c.control_stroke
+    let opacity = if m.kit.tokens.mode is .Light { c.settings_group_light_opacity } else { c.settings_group_dark_opacity }
+    let plate = app.menus.Plate { fill: .Some(app.menus.Tint { role: c.settings_group_band, opacity }), line: app.menus.tint(c.divider_line), width: .Some(stroke), radius: m.kit.tokens.radius.get(c.overlay_radius) }
+    m.marked(ui.flex.Style { width: .Px(width), padding: ui.flex.sides(stroke, stroke), ..ui.flex.column(0.0) }, .Plate(plate)) { mut m =>
+        for at in 0..rows.len() {
+            let row: view FolderShown = rows[at]
+            m.boxed(ui.flex.Style { padding: ui.flex.sides(pad, pad), position: .Holder, ..ui.flex.row(gap) }) { mut m =>
+                // The line lies on the edge and takes no room.
+                let edge: ui.flex.Edges<ui.flex.Length> = ui.flex.Edges { left: .Px(0.0f32), right: .Px(0.0f32), top: .Px(0.0f32), bottom: .Auto }
+                if at > 0 { m.add(ui.flex.Style { position: .Loose, inset: edge, ..ui.flex.high(c.control_stroke) }, .Plate(app.menus.Plate { fill: app.menus.tint(c.divider_line) })) }
+                let is_found = row.path is .Some(_)
+                m.icon(if is_found { .Check } else { .Alert }, glyph, if is_found { c.positive_ink } else { c.warning_ink })
+                m.boxed(app.menus.grow(ui.flex.column(m.kit.space(.Hair)))) { mut m =>
+                    m.label(folder_label(row.folder), .BodyStrong, c.overlay_ink)
+                    if row.path is .Some(path) {
+                        let name = short_path(path)
+                        let hit = app.menus.Hit { said: ui.spoken.words(.Label, name), sense: ui.route.Sense.HOVER, tip: .Some(app.menus.Tip { text: path.clone() }) }
+                        let _ = m.hit(folder_button(row.folder).child("path"), hit, ui.flex.row(0.0), { mut m => m.label(name, .Label, c.quiet_ink) })
+                    } else { m.wrapped(row.missing, .Label, c.quiet_ink) }
+                }
+                m.boxed(ui.flex.Style { width: .Px((widest + size.pad_x + size.pad_x).ceil()), ..ui.flex.column(0.0) }, { mut m => { let _ = m.button(folder_button(row.folder), app.menus.Button { label: row.action.clone(), availability: availability.clone() }) } })
+            }
+        }
+    }
+    if given.app.notices().about(.Fact(settings.app.FOLDER_REFUSED)) is .Some(notice) {
+        m.space(gap)
+        middle_words(mut m, "refused", notice.text, .Label, c.error_ink)
+    }
+    m.space(m.kit.space(.Xxl))
+    let _ = m.button(welcome_part("start"), app.menus.Button { label: "Get Started", kind: .Primary, size: .Regular, availability })
+}
+priv fn folders_reviewed(state: settings.app.App) -> app.bars.Wish { app_wish(app.bars.with_settings(state, { mut next => next.review_folders = false })) }
+fn hear_welcome(mut s: app.menus.Surfaces, given: Given, mut wishes: Vec<app.bars.Wish>) {
+    if !given.is_welcome { return }
+    for one in s.heard(welcome_key(given.app)) {
+        let .Pressed { key, .. } = one else { continue }
+        if key == welcome_part("record") { wishes.push(.OpenRecorder) }
+        if key == welcome_part("open") { wishes.push(.PickRecording { instead_of: .None }) }
+        if key == welcome_part("start") { wishes.push(folders_reviewed(given.app)) }
+        for folder in FOLDERS { if key == folder_button(folder) { wishes.push(.PickFolder(folder)) } }
+    }
+}
+
+// While the app closes.
+
+priv fn leaving_part(name: str) -> draw.marks.Key { OwnSurface.Leaving.key().child(name) }
+/// What is asked before unsaved things are lost, and what is waited for.
+fn show_leaving(mut s: app.menus.Surfaces, given: Given) needs { draw.text.Measure, sys.maths.C64 } {
+    let .Some(prompt) = given.app.prompt() else { return }
+    let is_asking = given.app.leaving() is .Asking { .. }
+    s.small_dialog(OwnSurface.Leaving.key(), prompt.title, draw.marks.Stamp.of((given.app.changes(), is_asking, prompt.detail.clone()))) { mut m =>
+        m.wrapped(prompt.detail, .Label, m.kit.c.quiet_ink)
+        m.buttons { mut m =>
+            let _ = m.button(leaving_part("stay"), app.menus.Button { label: prompt.keep.clone(), size: .Regular })
+            if !is_asking { return }
+            let _ = m.button(leaving_part("discard"), app.menus.Button { label: prompt.discard.clone(), kind: if prompt.loses { .Danger } else { .Primary }, size: .Regular })
+            if prompt.save { let _ = m.button(leaving_part("save"), app.menus.Button { label: "Save", kind: .Primary, size: .Regular }) }
+        }
+    }
+}
+fn hear_leaving(mut s: app.menus.Surfaces, given: Given, mut wishes: Vec<app.bars.Wish>) {
+    if given.app.prompt() is .None { return }
+    for one in s.heard(OwnSurface.Leaving.key()) {
+        let event: Option<settings.app.LeavingEvent> = .None
+        if one is .Closed(_) { event = .Some(.Stay) }
+        if one is .Pressed { key, .. } { event = if key == leaving_part("discard") { .Some(.Discard) } else if key == leaving_part("save") { .Some(.Save) } else if key == leaving_part("stay") { .Some(.Stay) } else { .None } }
+        if event is .Some(own) { wishes.push(app_wish(.Leaving(own))) }
+    }
+}
+
+// Why something failed.
+
+fn failure_part(name: str) -> draw.marks.Key { OwnSurface.Failure.key().child(name) }
+/// Place Details above the dialog that opened it, for both drawing and input.
+pub fn OwnPages.show_failure_dialog(own: OwnPages, mut s: app.menus.Surfaces, look: app.bars.Look, wraps: bool) needs { draw.text.Measure, sys.maths.C64 } {
+    if own.failed.is_empty() { return }
+    let detail = own.failed[0]
+    let c = look.c()
+    let width = s.dialog_room(ui.popup.Extent { width: c.modal_width, height: c.popover_min_size }).width
+    let is_cut = has_more_below(s, OwnSurface.Failure.key(), failure_part("report"))
+    let stamp = draw.marks.Stamp.of((detail.title.clone(), detail.reason.clone(), detail.detail.clone(), (wraps, is_cut)))
+    s.dialog(OwnSurface.Failure.key(), app.menus.Dialog { label: detail.title.clone(), width, radius: .Some(c.overlay_radius) }, stamp) { mut m =>
+        let edge = m.kit.space(.Xl)
+        m.boxed(ui.flex.Style { padding: ui.flex.sides(edge, edge), ..ui.flex.column(m.kit.space(.Lg)) }) { mut m =>
+            let is_warning = detail.tone is .Warning
+            let disc = m.kit.frame.state_icon_disc
+            let icon = disc * c.empty_icon_size / c.empty_icon_tile_size.max(1.0)
+            m.row(m.kit.space(.Md)) { mut m =>
+                let plate = app.menus.Plate { fill: .Some(app.menus.Tint { role: if is_warning { c.notice_band } else { c.error_band }, opacity: c.notice_opacity }), radius: disc * 0.5 }
+                m.marked(app.menus.centred(ui.flex.fixed(disc, disc)), .Plate(plate), { mut m => m.icon(.Alert, icon, if is_warning { c.warning_mark } else { c.negative_ink }) })
+                m.boxed(app.menus.grow(ui.flex.column(m.kit.space(.Hair)))) { mut m =>
+                    m.said(detail.title, .BodyStrong, c.overlay_ink, if is_warning { .Status } else { .Alert })
+                    if detail.reason is .Some(reason) { m.wrapped(reason, .Label, c.overlay_quiet_ink) }
+                }
+            }
+            report(mut m, failure_part("report"), detail.detail, wraps, .None, .Some(app.bars.COPY_DETAILS))
+            m.buttons({ mut m => { let _ = m.button(failure_part("close"), app.menus.Button { label: "Close", kind: .Primary }) } })
+        }
+    }
+}

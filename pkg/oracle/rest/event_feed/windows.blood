@@ -1,0 +1,100 @@
+/// What the game decided about showing the window of an event, for the events that the save still has to be answered.
+namespace oracle.rest.event_feed
+
+priv const WINDOWS: str = "EventFeedHistory window decisions"
+
+/// The decision of the last firing of each event, or why there is none. `unrecorded` says from which hour on the recording has no windows.
+struct Windows { unrecorded: Option<str>, decisions: std.BTreeMap<u32, Decided> }
+priv enum Decided {
+    Known(record.tables.base.WindowVerdict)
+    Missing
+    Unread(str)
+}
+fn Windows.new() -> Windows { Windows { unrecorded: .None, decisions: std.BTreeMap.new() } }
+fn Windows.observe(mut windows: Windows, row: record.tables.domains.events.EventFeedHistoryRow) {
+    let .Some(own) = oracle.read_of(row.windows) else {
+        if windows.unrecorded.is_none() { windows.unrecorded = .Some("hour ${row.read_hour} predates event window capture") }
+        return
+    }
+    let verdicts: std.BTreeMap<u64, record.tables.base.WindowVerdict> = std.BTreeMap.new()
+    let unread: Option<str> = .None
+    match own.verdicts {
+        .Ok(list) => for entry in list { verdicts.insert(entry.sequence, entry.verdict) }
+        .Err(reason) => unread = .Some(oracle.text_of(reason))
+    }
+    for event in row.events.list {
+        if event.source != .ScriptEvent && event.source != .NewsEvent { continue }
+        let .Some(script) = event.script else { continue }
+        let .Some(instance) = script.instance else { continue }
+        let decided: Decided = if unread is .Some(why) { .Unread(why.clone()) } else if verdicts.get_cloned(event.sequence) is .Some(verdict) { .Known(verdict) } else { .Missing }
+        windows.decisions.insert(instance, decided)
+    }
+}
+
+/// The names of the verdicts as Rust writes them, by their code less one.
+priv const VERDICTS: [str; 9] = ["Requested", "AiControlled", "HiddenOrAiControlled", "NotViewingCountry", "SenderExcluded", "PlayerRestrictedNotMajor", "PlayerRestrictedOptionTrigger", "ExistingInstance", "AlreadyOpen"]
+/// Whether the game can have decided so for the country that is played here, or for another one.
+priv fn fits(verdict: record.tables.base.WindowVerdict, is_player: bool) -> bool {
+    if is_player { verdict != .AiControlled && verdict != .NotViewingCountry } else { verdict == .AiControlled || verdict == .HiddenOrAiControlled || verdict == .NotViewingCountry }
+}
+/// `player` is the country that the save says is played.
+fn compare_windows(windows: Windows, pending: [content.save.script_events.Pending], player: Option<Vec<u8>>, mut report: oracle.Report) {
+    if windows.unrecorded is .Some(reason) {
+        report.incomplete(WINDOWS, reason)
+        return
+    }
+    let .Some(own) = oracle.there(player) else {
+        report.incomplete(WINDOWS, "the save names no player")
+        return
+    }
+    for at in 0..pending.len() {
+        let label = "pending_events[$at].window"
+        let recipient = recipient_of(pending[at])
+        let .Some(tag) = oracle.there(recipient) else {
+            report.incomplete(WINDOWS, "$label: the saved pending event names no instance or recipient")
+            continue
+        }
+        let .Some(instance) = pending[at].instance else {
+            report.incomplete(WINDOWS, "$label: the saved pending event names no instance or recipient")
+            continue
+        }
+        let is_player = tag == own
+        let .Some(decided) = windows.decisions.get_view(instance) else {
+            report.limitation("a pending event fired before this branch began, or before the recorder attached, holds no firing in it; a load reopens the player's windows, an attach does not", label)
+            continue
+        }
+        match decided {
+            .Unread(reason) => report.incomplete(WINDOWS, "$label: $reason")
+            .Missing => report.difference(label, "not recorded", "the firing's window decision")
+            .Known(verdict) => if !fits(verdict, is_player) {
+                report.difference(label, VERDICTS[verdict.code().to_u64() - 1], if is_player { "a decision that keeps the player's window possible" } else { "a decision for a country this client does not play" })
+            }
+        }
+    }
+}
+/// The country that has to answer the event.
+priv fn recipient_of(pending: content.save.script_events.Pending) -> Option<Vec<u8>> {
+    let .Some(graph) = oracle.there(pending.r#scope) else { return .None }
+    if graph.nodes.is_empty() { .None } else { graph.nodes[0].country.clone() }
+}
+
+test "only the country that is played can have a window" {
+    assert fits(.Requested, true) && !fits(.AiControlled, true) && !fits(.NotViewingCountry, true) && fits(.HiddenOrAiControlled, true) && fits(.AlreadyOpen, true)
+    assert !fits(.Requested, false) && fits(.AiControlled, false) && fits(.NotViewingCountry, false) && fits(.HiddenOrAiControlled, false) && !fits(.ExistingInstance, false)
+}
+test "each event that waits is held against its last firing" {
+    let node = content.save.script_events.Scope { country: .Some(b"GER".to_vec()), state: .None, random: .None, references: [.None, .None, .None, .None, .None, .None, .None, .None, .None], strategic_region: .None, bindings: [.None, .None, .None], saved_targets: [], extra_keys: [] }
+    let waiting = content.save.script_events.Pending { identity: .None, instance: .Some(5), due: .None, r#scope: .Some(content.save.script_events.ScopeGraph { nodes: [node] }), extra_keys: [] }
+    let windows = Windows.new()
+    let report = oracle.Report.new(.None)
+    compare_windows(windows, [waiting.clone()], .Some(b"GER".to_vec()), mut report)
+    assert report.limitations.len() == 1 && report.differences.is_empty()
+    windows.decisions.insert(5, .Known(.AiControlled))
+    compare_windows(windows, [waiting.clone()], .Some(b"GER".to_vec()), mut report)
+    assert report.differences == ["pending_events[0].window: replay \"AiControlled\", save \"a decision that keeps the player's window possible\""]
+    compare_windows(windows, [waiting.clone()], .Some(b"ITA".to_vec()), mut report)
+    assert report.differences.len() == 1
+    windows.unrecorded = .Some("hour 3 predates event window capture")
+    compare_windows(windows, [waiting.clone()], .None, mut report)
+    assert report.failed_comparisons.get_cloned("EventFeedHistory window decisions") == .Some("hour 3 predates event window capture")
+}

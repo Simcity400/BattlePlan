@@ -1,0 +1,141 @@
+/// Design Comparison: the stats of some designs beside each other. While nobody chose any it shows the two that a country makes most of the
+/// kind of equipment that it makes most.
+namespace views.production
+
+const COMPARISON_KIND: str = "design-comparison"
+const CHOOSE_DESIGNS: str = "Choose Designs"
+priv const DESIGNS_NOT_READ: str = "The equipment designs were not read at this hour"
+priv const NONE_PRODUCED: str = "This country has produced no equipment design yet"
+priv const NO_PAIR: str = "This country has not yet produced two designs of one kind of equipment"
+priv const LEADING_DESIGNS: u64 = 2
+
+/// `COMPARED_DESIGNS`: any designs of all countries.
+fn compared_designs_option() -> views.shared.Offer {
+    let choices = views.shared.Choices { dataset: .EquipmentDesigns, label: "name", art: .Some("flag"), group: .Some("country"), choose: CHOOSE_DESIGNS.clone(), find: "Find A Design", unset: .Follow(views.shared.LeadRule { pick: most_produced }) }
+    views.shared.Offer { name: COMPARED_DESIGNS.clone(), label: "Designs", kind: .Rows(Box.new(choices)) }
+}
+
+/// Question 0: the stats with their index, 1: the designs, 2: the panels of the designer; 3: what the country made, while nobody chose. Then the
+/// designs of all countries are asked, because one made under a licence belongs to another.
+fn ask_comparison(options: views.shared.Options, on: views.shared.Known, mut asks: views.shared.Asks) {
+    let saved = options.rows(COMPARED_DESIGNS)
+    if saved.is_empty() {
+        let _ = asks.rows(.DesignStats)
+        let _ = asks.rows(.EquipmentDesigns)
+        let _ = asks.rows(.StatPanels)
+        let _ = asks.rows_of_country(.ProducedModels, options, on)
+        return
+    }
+    let wanted: Vec<facts.kit.RowKey> = []
+    for key in saved { if design_row(key) is .Some(own) { if !wanted.contains(own) { wanted.push(own) } } }
+    let with_index = wanted.clone()
+    with_index.push(facts.production.STAT_INDEX)
+    wanted.sort()
+    with_index.sort()
+    let _ = asks.rows_of(.DesignStats, .Keys(with_index))
+    let _ = asks.rows_of(.EquipmentDesigns, .Keys(wanted))
+    let _ = asks.rows(.StatPanels)
+}
+/// The row of a design by its key, `GER#1/77309411334`.
+fn design_row(key: str) -> Option<facts.kit.RowKey> {
+    let mark = std.bytes.find_byte(key, 0, key.len(), '#')
+    let end = std.bytes.find_byte(key, 0, key.len(), '/')
+    if mark >= end || end == key.len() { return .None }
+    let slot: Option<u32> = try std.num.parse_u32(key[mark + 1..end])
+    let design: Option<u64> = try std.num.parse_u64(key[end + 1..])
+    if slot is .Some(own_slot) && design is .Some(own_design) { .Some(facts.kit.RowKey { high: own_slot.to_u64() << 32, low: own_design }) } else { .None }
+}
+
+/// The two designs that the country made most of, of the type that it made most of. Only what was built new counts.
+fn most_produced(lead: views.shared.Leading) -> views.shared.Leads {
+    let .Ok(models) = lead.work.answer_or_why(3) else { return .Rows([]) }
+    let designs: view facts.kit.Answer = lead.choices.answer
+    let rows: Map<u64, u32> = Map.new()
+    for row in 0..designs.keys.len() { rows.insert(designs.keys[row].low, row.to_u32()) }
+    // By type: how many of it, and its designs with their numbers and rows.
+    let kinds: std.BTreeMap<u32, KindMade> = std.BTreeMap.new()
+    let counts: [game.model.production_detail.DesignRow; 4] = [game.model.production_detail.DesignRow { purpose: 0, units: 0, inexact_rows: 0, spent: .None, spent_reason: 0 }; 4]
+    for at in 0..models.keys.len() {
+        let .Design(design) = facts.production.model_row(models, at) else { continue }
+        if !lead.slots.any({ slot => slot == facts.production.slot_in(models.keys[at]) }) { continue }
+        let kind = facts.production.model_type(models, at)
+        if kind == 0 || models.figures[facts.production.MODEL_FLAGS].units[at] & facts.production.KNOWN_TYPE == 0 { continue }
+        let .Some(row) = rows.get_cloned(design) else { continue }
+        let units: i64 = 0
+        for next in 0..facts.production.model_counts(models, at, mut counts) { if !is_rework(counts[next].purpose) { units = units.saturating_add(counts[next].units) } }
+        if units <= 0 { continue }
+        let held = kinds.remove(kind) ?? KindMade { units: 0, designs: [] }
+        held.units = held.units.saturating_add(units)
+        held.designs.push((units, row))
+        kinds.insert(kind, held)
+    }
+    if kinds.is_empty() { return .Absent(NONE_PRODUCED.clone()) }
+    let best: Vec<KindMade> = []
+    kinds.for_each { _, own => if own.designs.len() >= LEADING_DESIGNS && (best.is_empty() || own.units > best[0].units) { best = [own.clone()] } }
+    if best.is_empty() { return .Absent(NO_PAIR.clone()) }
+    let made = best[0].designs.clone()
+    made.sort_by({ a, b => b.0.cmp(a.0).then(a.1.cmp(b.1)) })
+    .Rows([made[at].1 for at in 0..LEADING_DESIGNS])
+}
+/// What was made of a type in all, and of each of its designs, with the row of the design.
+priv struct KindMade { units: i64, designs: Vec<(i64, u32)> }
+/// Whether something that exists was made into something else.
+fn is_rework(purpose: u8) -> bool { purpose == game.model.production_detail.PURPOSE_CONVERTED || purpose == game.model.production_detail.PURPOSE_REFIT }
+
+fn design_comparison(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let _ = work.answer(1)?.keys.len()
+    let saved = options.rows(COMPARED_DESIGNS).to_vec()
+    let keys: Vec<str> = if saved.is_empty() { views.shared.picked_rows(on, options, compared_designs_option(), 1, mut work)?.keys } else { saved }
+    let items = compared_items(on, keys, mut work)?
+    let stats = views.shared.compared_stats(on, 2, "equipment/", mut work)?
+    let every: Vec<u32> = rows_of_designs(work.answer(0)?, keys)
+    let spelled = views.shared.Work.keys(on, mut work, 0, every)?
+    let texts = views.shared.Work.names(on, mut work, 0, every)?
+    let index: Option<facts.production.StatIndex> = .None
+    let unpacked: Vec<Option<facts.production.DesignStats>> = [.None for _ in keys]
+    for place in 0..every.len() {
+        let .Some(said) = texts.texts[0][place] else { continue }
+        let .Some(text) = text_of_name(said) else { continue }
+        if work.answer(0)?.keys[every[place].to_u64()] == facts.production.STAT_INDEX { index = .Some(facts.production.StatIndex.of(text)); continue }
+        for item in 0..keys.len() { if keys[item] == spelled[place] { unpacked[item] = facts.production.DesignStats.of(text) } }
+    }
+    let sheet = views.shared.ComparedSheet { option: COMPARED_DESIGNS.clone(), noun: ("Design", "Designs"), choose: CHOOSE_DESIGNS.clone(), items, stats }
+    views.shared.comparison(on, sheet, { item, stat => stat_of(index, unpacked[item], sheet.stats[stat].key) })?
+}
+priv fn stat_of(index: Option<facts.production.StatIndex>, own: Option<facts.production.DesignStats>, stat: str) -> value.Value<value.number.Fixed> {
+    let .Some(places) = index else { return missing_figure(DESIGNS_NOT_READ) }
+    let .Some(stats) = own else { return missing_figure(DESIGNS_NOT_READ) }
+    stats.value(places, stat)
+}
+/// The rows of these designs, and that of the index of their stats.
+priv fn rows_of_designs(answer: facts.kit.Answer, keys: [str]) -> Vec<u32> {
+    let wanted: Vec<facts.kit.RowKey> = [facts.production.STAT_INDEX]
+    for key in keys { if design_row(key) is .Some(own) { wanted.push(own) } }
+    [row.to_u32() for row in 0..answer.keys.len() if wanted.contains(answer.keys[row])]
+}
+/// The compared designs by their keys. One that is not there any more keeps its place and says so.
+priv fn compared_items(on: views.shared.Ground, keys: [str], mut work: views.shared.Work) -> Vec<views.shared.ComparedItem> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let rows: Vec<u32> = rows_of_designs(work.answer(1)?, keys)
+    let spelled = views.shared.Work.keys(on, mut work, 1, rows)?
+    let names = views.shared.Work.names(on, mut work, 1, rows)?
+    work.has_countries(on)
+    let items: Vec<views.shared.ComparedItem> = []
+    for key in keys {
+        let place = spelled.find_index({ own => own == key })
+        let owner: str = "${key[..std.bytes.find_byte(key, 0, key.len(), '/')]}"
+        let tag: str = views.shared.tag_part(owner).to_owned()
+        let item = views.shared.ComparedItem { key: key.clone(), name: missing_words(DESIGNS_NOT_READ), tag: .Some(tag.clone()), country: .Some(tag), is_present: place is .Some(_) }
+        if design_row(key) is .Some(own) {
+            let who = on.world.who(facts.production.slot_in(own))
+            item.flag = who.art.clone()
+            if text_of_name(who.name) is .Some(name) { item.country = .Some(name) }
+        }
+        if place is .Some(at) {
+            item.name = views.shared.text_at(names, facts.production.DESIGN_NAME, at, DESIGNS_NOT_READ)
+            item.art = names.arts[facts.production.DESIGN_ART][at].clone()
+            if item.flag is .None { item.flag = names.arts[facts.production.DESIGN_FLAG][at].clone() }
+        }
+        items.push(item)
+    }
+    items
+}

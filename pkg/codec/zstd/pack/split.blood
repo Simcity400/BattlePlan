@@ -1,0 +1,170 @@
+/// The block splitter: cuts a coded block where parts with tables of their own cost less.
+namespace codec.zstd.pack
+
+/// Counts of one part: 256 literals, then 64 codes each of literal lengths, offsets and match lengths.
+priv const PART: u64 = 1792
+
+/// `c * lg(c)` for small counts, so that estimates need no branch on which symbols are present.
+priv const CLG: [u32; 1024] = {
+    let t = [0u32; 1024]
+    for c: u64 in 2..1024u64 {
+        let k: u64 = 0
+        while (c >> (k + 1)) != 0 { k = k + 1 }
+        t[c] = (c * ((k << 8) + LGF[((c << (8 - (if k > 8 { 8 } else { k }))) >> (if k > 8 { k - 8 } else { 0 })) & 255].to_u64())).to_u32()
+    }
+    t
+}
+@overflow(wrap) @inline(always)
+priv fn clg(c: u64) -> u64 { if c < 1024 { CLG[c].to_u64() } else { c * lg(c) } }
+
+/// Estimated size in 1/256 bit of a block with the counts at `at`: entropy plus tables.
+@overflow(wrap)
+priv fn part_cost(m: [u8], at: u64) -> u64 { counts_cost(m[at..(at + PART)]) }
+@overflow(wrap) @inline(never)
+priv fn counts_cost(m: [u8]) -> u64 {
+    if m.len != PART { return 0 }
+    let n: u64 = 0
+    let live: u64 = 0
+    let last: u64 = 0
+    let sum: u64 = 0
+    for s: u64 in 0..256u64 {
+        let c: u64 = r32(m, s * 4)
+        n = n + c
+        live = live + bit(c != 0)
+        last = pick_fast(c != 0, s, last)
+        sum = sum + clg(c)
+    }
+    let bits: u64 = clg(n) - sum
+    // A tree costs about 2.6 bits a present symbol and half a bit a gap; plain bytes cap the lot.
+    let tree: u64 = live * 666 + (last - live + 1) * 128 + 10_240
+    bits = umin(bits + tree, n * 2048 + 4096)
+    bits + codes_cost(m, 1024, 36) + codes_cost(m, 1280, 32) + codes_cost(m, 1536, 53) + 14_000
+}
+@overflow(wrap) @inline(always)
+priv fn codes_cost(m: [u8], at: u64, most: u64) -> u64 {
+    let t: u64 = 0
+    let kinds: u64 = 0
+    let part: u64 = 0
+    for s: u64 in 0..most {
+        let c: u64 = r32(m, at + s * 4)
+        t = t + c
+        kinds = kinds + bit(c != 0)
+        part = part + clg(c)
+    }
+    if t != 0 { clg(t) - part + kinds * 1100 + 1500 } else { 0 }
+}
+@inline(always) @overflow(wrap)
+priv fn pick_fast(c: bool, a: u64, b: u64) -> u64 { if c { a } else { b } }
+
+@overflow(wrap) @inline(always)
+priv fn part_sum(mut m: [u8], a: u64, b: u64, to: u64) {
+    for i: u64 in 0..56u64 {
+        std.simd.u32x8.store(std.simd.u32x8.load(m, a + i * 32) + std.simd.u32x8.load(m, b + i * 32), mut m, to + i * 32)
+    }
+}
+
+/// Adds the literals `from..to` of the work memory to the counts at `t`, through the spare counters at
+/// `M_HIST` for every other one: equal neighbours then do not wait for each other.
+@overflow(wrap) @inline(always)
+priv fn part_lits(mut m: [u8], t: u64, from: u64, to: u64) {
+    let zero: simd<u8, 32> = std.simd.u8x32.splat(0)
+    for k: u64 in 0..32u64 { std.simd.u8x32.store(zero, mut m, M_HIST + k * 32) }
+    let x: u64 = from
+    while x + 8 <= to {
+        let w: u64 = r64(m, x)
+        let a: u64 = t + (w & 255) * 4; w32(mut m, a, r32(m, a) + 1)
+        let b: u64 = M_HIST + ((w >> 8) & 255) * 4; w32(mut m, b, r32(m, b) + 1)
+        let c: u64 = t + ((w >> 16) & 255) * 4; w32(mut m, c, r32(m, c) + 1)
+        let d: u64 = M_HIST + ((w >> 24) & 255) * 4; w32(mut m, d, r32(m, d) + 1)
+        let e: u64 = t + ((w >> 32) & 255) * 4; w32(mut m, e, r32(m, e) + 1)
+        let f: u64 = M_HIST + ((w >> 40) & 255) * 4; w32(mut m, f, r32(m, f) + 1)
+        let g: u64 = t + ((w >> 48) & 255) * 4; w32(mut m, g, r32(m, g) + 1)
+        let h: u64 = M_HIST + (w >> 56) * 4; w32(mut m, h, r32(m, h) + 1)
+        x = x + 8
+    }
+    while x < to {
+        let a: u64 = t + r8(m, x) * 4
+        w32(mut m, a, r32(m, a) + 1)
+        x = x + 1
+    }
+    for k: u64 in 0..32u64 { std.simd.u32x8.store(std.simd.u32x8.load(m, t + k * 32) + std.simd.u32x8.load(m, M_HIST + k * 32), mut m, t + k * 32) }
+}
+
+/// Cuts the coded block into parts whose separate tables pay for themselves. Part `k`'s counts end
+/// at `l.part + slot * PART`; returns how many slots there are. Slot `k` has a record at
+/// `l.info + k * 16`: raw end, cost, cost with the next part, next live part.
+@overflow(wrap) @inline(never)
+priv fn split(mut m: [u8], l: Lay, size: u64, seqs: u64, lits: u64, merge: u64, grain: u64) -> u64 {
+    if m.len < l.end || seqs > l.seqs || lits > l.cap || size > l.cap { return 0 }
+    // The last slot is for sums of two parts.
+    let spare: u64 = l.part + (l.parts - 1) * PART
+    let n: u64 = 0
+    let raw: u64 = 0
+    let lp: u64 = 0
+    let i: u64 = 0
+    let step: u64 = umax(grain, size / (l.parts - 2))
+    while n < l.parts {
+        let t: u64 = l.part + n * PART
+        for k: u64 in 0..56u64 { std.simd.u8x32.store(std.simd.u8x32.splat(0), mut m, t + k * 32) }
+        let goal: u64 = raw + step
+        let was: u64 = lp
+        while i < seqs && raw < goal {
+            let w: u64 = r64(m, l.seq + i * 16 + 8)
+            seq_count(mut m, t + 1024, w & 0xffff_ffff)
+            raw = raw + ((w >> 32) & 0x3ffff)
+            lp = lp + r32(m, l.run + i * 4)
+            i = i + 1
+        }
+        if i >= seqs {
+            lp = lits
+            raw = size
+        }
+        if lp > lits || lp < was { return 0 }
+        part_lits(mut m, t, l.lit + was, l.lit + lp)
+        w32(mut m, l.info + n * 16, raw)
+        n = n + 1
+        if raw >= size { break }
+    }
+    if n < 2 { return n }
+    // Merge the neighbours that gain most until none does.
+    for k: u64 in 0..n {
+        w32(mut m, l.info + k * 16 + 4, part_cost(m, l.part + k * PART))
+        w32(mut m, l.info + k * 16 + 12, k + 1)
+    }
+    for k: u64 in 0..(n - 1) {
+        part_sum(mut m, l.part + k * PART, l.part + (k + 1) * PART, spare)
+        w32(mut m, l.info + k * 16 + 8, part_cost(m, spare))
+    }
+    loop {
+        let gain: u64 = 0
+        let who: u64 = n
+        let before: u64 = n
+        let prev: u64 = n
+        let k: u64 = 0
+        while k < n {
+            let next: u64 = r32(m, l.info + k * 16 + 12)
+            if next >= n { break }
+            let two: u64 = r32(m, l.info + k * 16 + 4) + r32(m, l.info + next * 16 + 4) + merge
+            let one: u64 = r32(m, l.info + k * 16 + 8)
+            if two > one && two - one > gain { gain = two - one; who = k; before = prev }
+            prev = k
+            k = next
+        }
+        if who >= n { break }
+        let next: u64 = r32(m, l.info + who * 16 + 12)
+        part_sum(mut m, l.part + who * PART, l.part + next * PART, l.part + who * PART)
+        w32(mut m, l.info + who * 16, r32(m, l.info + next * 16))
+        w32(mut m, l.info + who * 16 + 4, r32(m, l.info + who * 16 + 8))
+        let after: u64 = r32(m, l.info + next * 16 + 12)
+        w32(mut m, l.info + who * 16 + 12, after)
+        if after < n {
+            part_sum(mut m, l.part + who * PART, l.part + after * PART, spare)
+            w32(mut m, l.info + who * 16 + 8, part_cost(m, spare))
+        }
+        if before < n {
+            part_sum(mut m, l.part + before * PART, l.part + who * PART, spare)
+            w32(mut m, l.info + before * 16 + 8, part_cost(m, spare))
+        }
+    }
+    n
+}

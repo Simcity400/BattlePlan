@@ -1,0 +1,141 @@
+/// `CombatLogEquipment`: the equipment that every army has lost and recovered, month by month (Rust: `combat_log.rs`).
+///
+/// One country in 24 is read in an hour. Of an army that is gone the game drops the log, and what it said then (`finals`) is told once more with the rows of its country.
+namespace collector.combat.log
+
+/// A row out of a log that the game has dropped. `told`: in which hour. It is kept for a day longer, because everything is told anew when the recording has lost its place.
+@derive(Copy)
+struct Final { row: engine.land.CombatLogManagerRow, told: Option<i32> }
+priv const KEPT_HOURS: i32 = 24
+/// At this hour of the day the game drops the logs of armies that are gone, so all countries that have such a log are read before.
+priv const PRUNE_HOUR: i32 = 23
+/// When a country was read whole and when it was read at all.
+@derive(Copy)
+struct Visit { whole: i32, last: i32 }
+priv const NEVER: i32 = std.i32.MIN
+
+struct Losses {
+    hour: i32
+    /// Every country is read, with all its months. `is_owed`: the recording lacks the last hour of this table, and only a part of it was read.
+    is_whole: bool
+    is_forced: bool
+    is_owed: bool
+    selection: collector.workers.owners.Selection
+    visits: Map<u32, Visit>
+    sealed: engine.land.SealedMonths
+    finals: Vec<Final>
+    rows: Vec<engine.land.CombatLogManagerRow>
+    outcome: engine.memory.Outcome
+    /// A closed month that was found changed in this hour.
+    found: Option<ChangedMonth>
+    keys: collector.projection.Keys
+}
+fn Losses.new() -> Losses {
+    Losses {
+        hour: 0, is_whole: true, is_forced: true, is_owed: false, selection: collector.workers.owners.Selection.staggered(0, true), visits: Map.new(), sealed: engine.land.SealedMonths.new(), finals: [], rows: [], outcome: .Rows(0)
+        found: .None, keys: collector.projection.Keys.new()
+    }
+}
+
+/// Before the hour's events. `is_forced`: everything is read anew. `has_gap`: this hour doesn't follow the last one, or that one was lost.
+fn Losses.begins(mut losses: Losses, hour: i32, is_forced: bool, is_new_world: bool, has_gap: bool) {
+    losses.hour = hour
+    losses.is_forced = is_forced
+    losses.is_whole = is_forced || losses.is_owed
+    if is_new_world { losses.finals.clear() }
+    if has_gap {
+        losses.visits.clear()
+        losses.sealed.clear()
+    }
+    if losses.is_whole { for i in 0..losses.finals.len() { losses.finals[i].told = .None } }
+    losses.finals.retain { one => if one.told is .Some(told) { hour >= told && hour < told.saturating_add(KEPT_HOURS) } else { true } }
+}
+
+/// Whether months may have been closed that nobody has read since: the country was read last before the month before this one.
+priv fn needs_all(last: i32, hour: i32) -> bool { last == NEVER || last > hour || game.time.month_bucket(last) < game.time.month_bucket(hour).saturating_sub(1) }
+
+/// Behind the closed gate, after the hour's events.
+fn Losses.reads(mut losses: Losses, game: u64) needs { engine.memory.Game } {
+    losses.rows.clear()
+    losses.found = .None
+    losses.selection = collector.workers.owners.Selection.staggered(losses.hour, losses.is_whole)
+    for one in losses.finals { if one.told.is_none() { losses.selection.select(one.row.country) } }
+    losses.outcome = .Rows(0)
+    if (try losses.walk(game)) is .Err(refusal) {
+        losses.rows.clear()
+        losses.outcome = .Unavailable(refusal.why.clone())
+        return
+    }
+    for i in 0..losses.finals.len() {
+        if losses.finals[i].told.is_some() { continue }
+        losses.rows.push(losses.finals[i].row)
+        losses.finals[i].told = .Some(losses.hour)
+    }
+    losses.outcome = .Rows(losses.rows.len())
+    // Whoever has rows counts as an owner that was read.
+    let prints = collector.workers.owners.Prints.new()
+    for i in 0..losses.rows.len() { if i == 0 || losses.rows[i].country != losses.rows[i - 1].country { losses.selection.scan(mut prints, losses.rows[i].country, .Some(0)) } }
+}
+priv fn Losses.walk(mut losses: Losses, game: u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let hour = losses.hour
+    if !losses.is_whole && game_hour_of_day(hour) == PRUNE_HOUR { engine.land.CombatLogManager.countries_with_deleted_groups(game) { country => losses.selection.select(country) }? }
+    let (visits, sealed, rows) = (std.mem.take(mut losses.visits), std.mem.replace(mut losses.sealed, engine.land.SealedMonths.new()), std.mem.take(mut losses.rows))
+    let read = try engine.land.CombatLogManager.walk(game, { country =>
+        if losses.selection.contains(country) {
+            let before = visits.lookup(country) ?? Visit { whole: NEVER, last: NEVER }
+            let is_whole = losses.is_forced || needs_all(before.whole, hour)
+            visits.insert(country, Visit { whole: if is_whole { hour } else { before.whole }, last: hour })
+            .Some(is_whole)
+        } else { .None }
+    }, mut sealed, mut rows)
+    // A country whose turn it was and that has no log any more is forgotten.
+    let gone: Vec<u32> = []
+    let (countries, last): ([u32], [Visit]) = (visits.keys_view(), visits.values_view())
+    for i in 0..countries.len() { if last[i].last != hour && losses.selection.contains(countries[i]) { gone.push(countries[i]) } }
+    losses.visits = move visits
+    losses.sealed = move sealed
+    losses.rows = move rows
+    for country in gone {
+        let _ = losses.visits.remove(country)
+        losses.sealed.forget(country)
+    }
+    for one in losses.sealed.take_differences() { losses.found = .Some(ChangedMonth { hour, country: one.country, group: one.group, kind: one.kind, date: one.date }) }
+    if read.is_err() {
+        losses.visits.clear()
+        losses.sealed.clear()
+    }
+    read?
+}
+priv fn game_hour_of_day(hour: i32) -> i32 { game.number.rem_euclid_i32(hour, record.tables.STAGGER_PERIOD) }
+
+/// The rows of the countries that were read, or of all.
+fn Losses.tell(mut losses: Losses, moment: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.economy.CombatLogEquipmentRow> {
+    let why: Option<str> = if losses.outcome is .Unavailable(reason) { .Some(reason.clone()) } else { .None }
+    if why.is_none() && !losses.is_whole && !losses.keys.stands(moment) { why = .Some("combat log equipment is read whole in the next hour") }
+    losses.is_owed = why.is_some()
+    if why is .Some(reason) { return losses.keys.missed(.CombatLogEquipment, moment, true, reason) }
+    let rows: Vec<record.tables.domains.economy.CombatLogEquipmentRow> = Vec.with_capacity(losses.rows.len())
+    for row in losses.rows { rows.push(record.tables.domains.economy.CombatLogEquipmentRow { country: row.country, group: row.group, kind: row.kind, month: row.month, variant: row.variant, date: row.date, amount_raw: row.amount_raw }) }
+    if losses.is_whole { return losses.keys.tell_whole(moment, .Rows(rows.len()), move rows) }
+    let covers: Vec<collector.projection.Range> = []
+    for owner in owners_in(losses.keys.all()) { if losses.selection.contains(owner) { covers.push(collector.projection.Range.from_owner<record.tables.domains.economy.CombatLogEquipmentRow>(owner)) } }
+    for owner in losses.selection.owners() { covers.push(collector.projection.Range.from_owner<record.tables.domains.economy.CombatLogEquipmentRow>(owner)) }
+    losses.keys.tell(moment, covers, move rows)
+}
+/// The countries that have rows. The keys rise, so whole countries are leapt over.
+priv fn owners_in(keys: [uint.U128]) -> Vec<u32> {
+    let owners: Vec<u32> = []
+    let at: u64 = 0
+    while at < keys.len() {
+        let owner = keys[at].shr(88).low_u64().to_u32()
+        owners.push(owner)
+        let end = collector.projection.Range.from_owner<record.tables.domains.economy.CombatLogEquipmentRow>(owner).last
+        let (low, high) = (at + 1, keys.len())
+        while low < high {
+            let middle = low + (high - low) / 2
+            if end.lt(keys[middle]) { high = middle } else { low = middle + 1 }
+        }
+        at = low
+    }
+    owners
+}

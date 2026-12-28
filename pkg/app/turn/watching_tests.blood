@@ -1,0 +1,69 @@
+namespace app.turn
+
+/// Whether the next piece that comes within five seconds says that something in this folder changed.
+priv fn tells_of(inbox: Inbox, folder: str, first: Option<u64> = .None) -> bool needs { std.sys.Fs, wgpu.Gpu, std.sys.Clock } {
+    let end = std.sys.Clock.now() + 5_000_000_000
+    while std.sys.Clock.now() < end {
+        if move inbox.next_made() is .Some(made) {
+            match move made {
+                .WatchBegan(ticket) => return first == .Some(ticket)
+                .Changed { folder: own } => if own == folder { return first.is_none() }
+                other => {
+                    other.discard()
+                    return false
+                }
+            }
+        }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    false
+}
+
+test "a missing folder releases its first list and reports only its own watch" {
+    provide { std.sys.Host, window.changes.Following, wgpu.Calls, wgpu.Memory } {
+        let room = std.r#test.TempDir.with_prefix("a7-absent")?
+        defer std.r#test.TempDir.close_quiet(move room)
+        let inbox = Inbox.new()
+        let stop = Mutex.new<sys.threads.Stop>(sys.threads.Stop.new())
+        watch_folder("${room.path()}/missing", stop, inbox, .Some(7))
+        let began = tells_of(inbox, "", .Some(7))
+        let ended = false
+        if move inbox.next_made() is .Some(made) {
+            match move made {
+                .Unwatched { ticket, why } => ended = ticket == 7 && why.is_none()
+                other => other.discard()
+            }
+        }
+        let _ = Mutex.into_inner(move stop)
+        inbox.close()
+        assert began && ended
+    }
+}
+
+test "a folder is watched until another one is, and that one until the end" {
+    provide { std.tasks.PoolTasks, std.sys.Host, window.changes.Following, wgpu.Calls, wgpu.Memory } {
+        let room = std.r#test.TempDir.with_prefix("a7-watch")?
+        defer std.r#test.TempDir.close_quiet(move room)
+        let (one, other) = ("${room.path()}/one", "${room.path()}/other")
+        std.sys.Fs.make_dir_all(one)?
+        std.sys.Fs.make_dir_all(other)?
+        let (inbox, folders) = (Inbox.new(), std.sync.Channel.unbounded<WatchOrder>())
+        let (first, second) = scope {
+            let watch = fork { keep_watch(folders, inbox) }
+            let _ = folders.send(.Folder(.Some(one.clone()), 1))
+            let armed = tells_of(inbox, one, .Some(1))
+            let _ = try std.sys.write_text("$one/a.battleplan", "a")
+            let first = armed && tells_of(inbox, one)
+            let _ = folders.send(.Folder(.Some(other.clone()), 2))
+            let switched = tells_of(inbox, other, .Some(2))
+            let _ = try std.sys.write_text("$other/b.battleplan", "b")
+            let second = switched && tells_of(inbox, other)
+            let _ = folders.send(.Over)
+            watch.join_ok()
+            (first, second)
+        }
+        folders.release()
+        inbox.close()
+        assert first && second
+    }
+}

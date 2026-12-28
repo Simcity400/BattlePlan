@@ -1,0 +1,85 @@
+/// usage: parity_e11 tables OUT | parity_e11 games GAME_FILE INPUT OUT
+/// INPUT is what `main.rs` has written: the base of the program, then for each game how many stretches of memory and how many
+/// bytes of text, the stretches with address and length before the bytes, and the text: the game's name and a call on each
+/// line.
+namespace parity_e11
+
+struct Failure { text: str }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let is_tables = args.len() == 2 && args[0] == "tables"
+        if !is_tables && (args.len() != 4 || args[0] != "games") {
+            std.sys.Stdio.eprintln("usage: parity_e11 tables OUT | parity_e11 games GAME_FILE INPUT OUT")
+            return 2
+        }
+        try {
+            if is_tables {
+                let out = ""
+                push_tables(mut out)
+                write_all(args[1], out)?
+            } else {
+                provide { std.tasks.PoolTasks, sys.files.Native } { answer_games(args[1], read_file(args[2])?, args[3])? }
+            }
+            0
+        } catch {
+            Failure { text } => {
+                std.sys.Stdio.eprintln(text)
+                1
+            }
+        }
+    }
+}
+
+priv fn read_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Failure } {
+    std.sys.Fs.read(path) catch { std.sys.IoError { .. } => fail Failure { text: "cannot read $path" } }
+}
+priv fn write_all(path: str, out: str) needs { std.sys.Fs } fails { Failure } { std.sys.Fs.write(path, std.bytes.of_str(out)) catch { std.sys.IoError { .. } => fail Failure { text: "cannot write $path" } } }
+
+/// The place in INPUT.
+@derive(Copy)
+priv struct Input { bytes: view Vec<u8>, at: u64 }
+priv fn Input.number(mut input: Input) -> u64 {
+    input.at += 8
+    std.bytes.load_u64_le(input.bytes.view_of(), input.at - 8)
+}
+priv fn Input.take(mut input: Input, length: u64) -> Vec<u8> {
+    let from = input.at
+    input.at += length
+    input.bytes.view_of()[from..input.at].to_vec()
+}
+
+priv fn answer_games(game: str, bytes: Vec<u8>, path: str) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, sys.files.Native } fails { Failure } {
+    let program = read_file(game)?
+    let input = Input { bytes, at: 0 }
+    let base = input.number()
+    let located = exe.sites.Located.from_file(program, exe.build.Identity.of(program).sha256, base) catch { exe.Withheld { reason, .. } => fail Failure { text: "the game was not located: $reason" } }
+    let installed = exe.tables.Tables.from_executable(game) catch { std.sys.IoError { .. } => fail Failure { text: "cannot read the tables of $game" } }
+    let words = installed.tables.fixed_words()
+    let kept = Kept { war: .None, damage: .None }
+    let out = ""
+    while input.at < input.bytes.len() {
+        let count = input.number()
+        let length = input.number()
+        let stretches: Vec<engine.memory.Stretch> = Vec.with_capacity(count)
+        for _ in 0..count {
+            let address = input.number()
+            let size = input.number()
+            stretches.push(engine.memory.Stretch { address, bytes: input.take(size) })
+        }
+        let text = input.take(length).into_str() ?? ""
+        provide { engine.memory.Memory.Recorded(engine.memory.Image.new(move stretches)), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing } {
+            for line in text.split("\n") {
+                if line.len() == 0 { continue }
+                if std.text.starts_with(line, "game ") || std.text.starts_with(line, "hour ") {
+                    out.push(line)
+                    out.push("\n")
+                } else {
+                    answer(line, mut kept, mut out)
+                }
+            }
+        }
+    }
+    write_all(path, out)?
+}

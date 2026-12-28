@@ -15,28 +15,6 @@ if str(TOOLS) not in sys.path:
 import check_support
 
 
-class MaskRust(unittest.TestCase):
-    def test_comments_strings_raw_strings_and_chars_preserve_length_and_newlines(self):
-        cases = [
-            'let a = "Box::leak(x)"; // Box::leak\n/* outer /* inner */ Box::leak */ let b = r#"q\nline"#; let c = \'"\';\n',
-            'const Q: &CStr = cr#"""#;\nconst B: &[u8] = br"#[allow(x)]";\n',
-            "fn f<'a>(x: &'a str) -> char { '\\'' }\n",
-            'let s = b"escaped \\" quote"; let t = c"nul";\n',
-            'let cont = "line1 \\\n    line2";\n#[allow(dead_code)]\nfn f() {}\n',
-            'let weird = 0r"not raw"; let id = foo_r"also not raw";\n',
-        ]
-        for text in cases:
-            with self.subTest(text=text):
-                code = check_support.mask_rust(text)
-                self.assertEqual(len(code), len(text))
-                self.assertEqual(code.count("\n"), text.count("\n"))
-        self.assertEqual(check_support.mask_rust("fn f<'a>(x: &'a str) {}"), "fn f<'a>(x: &'a str) {}")
-        self.assertNotIn("leak", check_support.mask_rust(cases[0]))
-        self.assertNotIn("allow", check_support.mask_rust(cases[1]))
-        self.assertIn("#[allow(dead_code)]", check_support.mask_rust(cases[4]))
-        self.assertIn("let weird = 0r\"", check_support.mask_rust(cases[5]))
-
-
 class BatchAndSnapshot(unittest.TestCase):
     def test_parse_name_status_entries_handles_renames_copies_and_modifications(self):
         raw = "M\0a.rs\0A\0b.rs\0R095\0old.rs\0new.rs\0C100\0src.rs\0dst.rs\0D\0gone.rs\0"

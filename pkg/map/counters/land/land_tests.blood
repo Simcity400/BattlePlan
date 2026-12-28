@@ -1,0 +1,725 @@
+/// The rules of columns and counters on land, without a recording.
+namespace map.counters.land
+
+priv const DEFINES: GroupDefines = GroupDefines { province_height: 100.0f32, state_height: 200.0f32, strategic_height: 300.0f32, huge_state: 50.0f32, huge_area: 80.0f32, passes: 2 }
+
+test "from which height on places are put together" {
+    assert DEFINES.level_at(99.0f32) == .None && DEFINES.level_at(100.0f32) == .Province && DEFINES.level_at(299.0f32) == .State && DEFINES.level_at(300.0f32) == .Strategic
+    assert GroupDefines { passes: 0, ..DEFINES }.level_at(900.0f32) == .None
+}
+
+test "which icon lies over which is asked by map mode and icon" {
+    let row: [i8; 18] = [0; 18]
+    let own = Priorities { rows: [row; 13] }
+    own.rows[1][0] = 7
+    own.rows[12][17] = -3
+    assert own.of(.StrategicAir, .UnitsStack) == 7 && own.of(.Ideology, .Resource) == -3 && own.of(.Default, .UnitsStack) == 0
+}
+
+test "lists that grow side by side" {
+    let chains = Chains.new()
+    let (one, other) = (chains.begin(4), chains.begin(9))
+    chains.add(one, 5)
+    chains.add(other, 8)
+    chains.add(one, 6)
+    let out: Vec<u32> = [1u32]
+    chains.put(one, mut out)
+    chains.put(other, mut out)
+    assert chains.len() == 2 && chains.first_of(other) == 9 && chains.count_of(one) == 3 && out == [1u32, 4, 5, 6, 9, 8]
+    chains.clear()
+    assert chains.len() == 0
+}
+
+fn stand_of(province: u32, state: u32, area: u32, owner: u32) -> Stand {
+    Stand { is_sea: false, owner, province, kind: 0, state, is_state_huge: false, area: .Some(area), is_area_huge: false, middle: .None, at: [province.to_f32(), 0.0f32, 0.0f32], first: 0, count: 1 }
+}
+
+test "places share a column by the height of the camera" {
+    let stands = [stand_of(1, 1, 1, 1), stand_of(2, 1, 1, 1), stand_of(3, 2, 1, 2)]
+    let room = GroupRoom.new()
+    room.group(stands, [Level.None, Level.None, Level.None], [], { _, _ => true })
+    assert room.groups.len() == 3 && room.members == [0u32, 1, 2]
+    room.group(stands, [Level.Province, Level.Province, Level.Province], [], { _, _ => true })
+    assert room.groups.len() == 3
+    room.group(stands, [Level.State, Level.State, Level.State], [], { _, _ => false })
+    assert room.groups.len() == 2 && room.groups[0].count == 2 && room.members == [0u32, 1, 2]
+    // From high up everybody in a region shares, whoever he is.
+    room.group(stands, [Level.Strategic, Level.Strategic, Level.Strategic], [], { _, _ => false })
+    assert room.groups.len() == 1 && room.groups[0].count == 3
+    // Nobody leads the first one, so it stays alone.
+    stands[0].owner = 0
+    room.group(stands, [Level.Strategic, Level.Strategic, Level.Strategic], [], { _, _ => false })
+    assert room.groups.len() == 2 && room.groups[0].count == 1 && room.groups[1].count == 2
+}
+
+test "ships and others never share a column, and a huge region falls back to its states" {
+    let stands = [stand_of(1, 1, 1, 1), stand_of(1, 1, 1, 1), stand_of(2, 1, 1, 1), stand_of(3, 2, 1, 1)]
+    stands[1].is_sea = true
+    let room = GroupRoom.new()
+    let levels = [Level.Strategic, Level.Strategic, Level.Strategic, Level.Strategic]
+    room.group(stands, levels, [], { _, _ => true })
+    assert room.groups.len() == 2 && room.members == [0u32, 2, 3, 1]
+    for at in 0..stands.len() { stands[at].is_area_huge = true }
+    room.group(stands, levels, [], { _, _ => true })
+    assert room.groups.len() == 3 && room.members == [0u32, 2, 1, 3]
+    for at in 0..stands.len() { stands[at].is_state_huge = true }
+    room.group(stands, levels, [], { _, _ => true })
+    assert room.groups.len() == 4
+}
+
+test "places at sea have no state and share a column by their region alone" {
+    let stands = [stand_of(1, 0, 4, 1), stand_of(2, 0, 4, 1), stand_of(3, 5, 4, 1)]
+    let room = GroupRoom.new()
+    room.group(stands, [Level.Province, Level.Province, Level.Province], [], { _, _ => false })
+    assert room.groups.len() == 2 && room.members == [0u32, 1, 2]
+}
+
+test "a place stands in every column that takes it" {
+    let stands = [stand_of(1, 1, 1, 1), stand_of(2, 1, 1, 2), stand_of(3, 1, 1, 3)]
+    let room = GroupRoom.new()
+    room.group(stands, [Level.State, Level.State, Level.State], [], { _, other => other == 3 })
+    assert room.groups.len() == 2 && room.members == [0u32, 2, 1, 2]
+}
+
+test "a column goes by the lowest level in it" {
+    let room = GroupRoom.new()
+    // The second one is there only because both are seen from high up, so one that is seen from lower down cannot come in.
+    let stands = [stand_of(1, 1, 1, 1), stand_of(2, 2, 1, 1), stand_of(3, 1, 1, 1)]
+    room.group(stands, [Level.Strategic, Level.Strategic, Level.State], [], { _, _ => true })
+    assert room.groups.len() == 2 && room.members == [0u32, 1, 2]
+    stands[1].state = 1
+    room.group(stands, [Level.Strategic, Level.Strategic, Level.State], [], { _, _ => true })
+    assert room.groups.len() == 1
+    // A state may lie in two regions. Its column takes whoever is seen from high up as well.
+    let split = [stand_of(1, 1, 1, 1), stand_of(2, 1, 2, 1)]
+    room.group(split, [Level.State, Level.Strategic], [], { _, _ => true })
+    assert room.groups.len() == 1
+    room.group(split, [Level.Strategic, Level.Strategic], [], { _, _ => true })
+    assert room.groups.len() == 2
+}
+
+test "a column stands in the middle of its places, also over the seam" {
+    let stands = [stand_of(98, 1, 1, 1), stand_of(4, 1, 1, 1)]
+    stands[1].at = [4.0f32, 2.0f32, 6.0f32]
+    let room = GroupRoom.new()
+    let levels = [Level.State, Level.State]
+    room.group(stands, levels, [], { _, _ => false })
+    room.settle(stands, levels, [], 100.0f32)
+    assert room.groups.len() == 1 && room.groups[0].at == [1.0f32, 1.0f32, 3.0f32]
+    // From high up it is the middle of the region.
+    for at in 0..stands.len() { stands[at].middle = .Some([40.0f32, 0.0f32, 30.0f32]) }
+    let above = [Level.Strategic, Level.Strategic]
+    room.group(stands, above, [], { _, _ => false })
+    room.settle(stands, above, [], 100.0f32)
+    assert room.groups[0].at == [40.0f32, 0.0f32, 30.0f32]
+}
+
+@budget(max_heap_allocs: 0)
+priv fn group_again(mut room: GroupRoom, stands: [Stand], levels: [Level]) {
+    room.group(stands, levels, [], { _, _ => false })
+    room.settle(stands, levels, [], 1000.0f32)
+}
+test "columns are put together again without new memory" {
+    let (stands, levels): (Vec<Stand>, Vec<Level>) = ([], [])
+    for at in 0u32..300 {
+        stands.push(stand_of(at, at / 5 + 1, at / 50 + 1, at % 3 + 1))
+        levels.push(.State)
+    }
+    let room = GroupRoom.new()
+    room.group(stands, levels, [], { _, _ => false })
+    let count = room.groups.len()
+    group_again(mut room, stands, levels)
+    assert room.groups.len() == count && count == 180
+}
+
+/// Two divisions, 1 and 2, that stand together at 0 in province 1 until hour 107.
+priv struct Parting {
+    /// When 2 follows 1 away.
+    follows: i32
+    /// What happens to 1, and to 2 in that hour: it goes to 10 in another province, or sets out inside the province and is at 3, or is lost, or stays.
+    first: Deed
+    second: Deed
+}
+@derive(Copy, Eq)
+priv enum Deed { Leaves, SetsOut, IsLost, Remains }
+priv struct PartingRow { province: u32, kind: u32, at: f32 }
+/// What the rows of an hour say of a unit.
+priv fn Parting.row(own: Parting, unit: map.base.Unit, hour: i32) -> Option<PartingRow> {
+    let is_first = unit == .Division(1)
+    let deed: Deed = if hour < (if is_first { 107 } else { own.follows }) { .Remains } else if is_first { own.first } else { own.second }
+    match deed {
+        // Who goes later goes elsewhere, or its counter would end in the one that is there already.
+        .Leaves => .Some(PartingRow { province: if is_first || own.follows == 107 { 2 } else { 3 }, kind: 0, at: 10.0 })
+        .SetsOut => .Some(PartingRow { province: 1, kind: 5, at: 3.0 })
+        .IsLost => .None
+        .Remains => .Some(PartingRow { province: 1, kind: 0, at: 0.0 })
+    }
+}
+/// The stands as the layer of an hour has them, the one with 2 in it last.
+priv fn StackRoom.stand_parted(mut room: StackRoom, parting: Parting, hour: i32) {
+    room.clear_stands()
+    for number in 1u64..3 {
+        let .Some(own) = parting.row(.Division(number), hour) else { continue }
+        room.units.push(StackUnit { unit: .Division(number), ..blank_unit(0) })
+        let last = room.stands.len()
+        if last > 0 && room.stands[last - 1].province == own.province && room.stands[last - 1].kind == own.kind {
+            room.stands[last - 1].count += 1
+            continue
+        }
+        room.stands.push(Stand { province: own.province, kind: own.kind, at: [own.at, 0.0, 0.0], first: room.units.len().to_u32() - 1, count: 1, ..stand_of(0, 1, 1, 1) })
+        room.rests.push([own.at, 0.0, 0.0])
+        room.leads.push(.Division(number))
+    }
+}
+
+test "the counter of a stack stays with the units that stay, however late its layer is" {
+    let never = std.i32.MAX
+    let partings = [
+        Parting { follows: never, first: .Leaves, second: .Remains }, Parting { follows: never, first: .SetsOut, second: .Remains }, Parting { follows: never, first: .IsLost, second: .Remains }
+        // Both at once, one behind the other, and one that goes while the other does something else there.
+        Parting { follows: 107, first: .Leaves, second: .Leaves }, Parting { follows: 109, first: .Leaves, second: .Leaves }, Parting { follows: 107, first: .Leaves, second: .SetsOut }
+    ]
+    provide { sys.maths.C } {
+        // At 24 hours a second everything is an hour behind the clock, at 10 it goes with the clock.
+        for own in partings { for (speed, back) in [(24.0f64, 1.0f64), (10.0, 0.0)] { for late in [0i32, 1, 3, 5] {
+            let (room, glides, built, last): (StackRoom, map.reads.routes.Glides, i32, f32) = (StackRoom.new(), map.reads.routes.Glides.new(), 0, 0.0)
+            for tick in 0..100i32 {
+                let (clock, past) = (100.0 + tick.to_f64() * speed / 60.0, 100.0 + std.num.max(tick - late, 0).to_f64() * speed / 60.0)
+                let (hour, of, behind) = (clock.to_i32(), past.to_i32(), std.num.max(clock - back, 100.0))
+                glides.begin(map.reads.routes.GlideFrame {
+                    time: tick.to_f32() / 60.0f32, hour, head: map.reads.routes.Head { hour: behind.to_i32(), fraction: (behind - behind.floor()).to_f32() }, clock_speed: .Some(4), speeds: [1.0, 1.0], still: false, starts: tick == 0
+                })
+                if built != of {
+                    built = of
+                    room.stand_parted(own, of)
+                }
+                room.move_along(hour, mut glides, { units, mut glides =>
+                    for unit in units { if !glides.knows(unit, hour) && own.row(unit, hour) is .Some(told) { glides.follow(unit, hour, told.province, told.kind, .None, [told.at, 0.0, 0.0], .None, .None, 4096.0) } }
+                }, { _ => true }, DEFINES, { province => (province, .Some(province)) })
+                let at = room.stands[room.stands.len() - 1].at[0]
+                // An hour of its way in the pictures of an hour, or in one where all leap at the full hour.
+                let most: f32 = if speed > 15.0 { 4.01 } else { 10.01 }
+                assert at - last >= -0.001f32 && at - last < most
+                if own.second == .Remains { assert at == 0.0f32 } else if own.second == .SetsOut { assert at <= 3.0f32 }
+                last = at
+            }
+            assert last == (if own.second == .Remains { 0.0f32 } else if own.second == .SetsOut { 3.0f32 } else { 10.0f32 })
+        } } }
+        // In a drag all stand where their layer has them.
+        let (room, glides) = (StackRoom.new(), map.reads.routes.Glides.new())
+        room.stand_parted(partings[0], 100)
+        glides.begin(map.reads.routes.GlideFrame { time: 1.0, hour: 107, head: map.reads.routes.Head { hour: 107, fraction: 0.0 }, clock_speed: .Some(4), speeds: [1.0, 1.0], still: true, starts: false })
+        room.move_along(107, mut glides, { units, mut glides => assert units.is_empty() && !glides.are_running() }, { _ => true }, DEFINES, { province => (province, .Some(province)) })
+        assert room.stands.len() == 1 && room.stands[0].at == [0.0f32, 0.0f32, 0.0f32]
+    }
+}
+
+/// Units 1 to 6 that march between provinces, which lie ten apart: who goes, in which hour, and where to. Rising by hour. At first all are in province 1.
+priv struct Marches { steps: Vec<(u64, i32, u32)> }
+/// Where a unit is at an hour, and since when.
+priv fn Marches.at(own: Marches, unit: u64, hour: i32) -> (u32, i32) {
+    let found: (u32, i32) = (1, 0)
+    for (who, since, province) in own.steps { if who == unit && since <= hour { found = (province, since) } }
+    found
+}
+/// Marches by chance from province to province: each stays for four hours at least, so that no picture misses it at 168 hours a second. Nobody comes back while a layer is late.
+priv fn marches_of(seed: u64) -> Marches {
+    let (own, chance): (Marches, u64) = (Marches { steps: [] }, seed)
+    for hour in 101..150i32 {
+        for unit in 1u64..7 {
+            chance = (chance * 1_103_515_245 + 12_345) % 2_147_483_648
+            let (province, since) = own.at(unit, hour)
+            if ((chance >> 16) & 3) != 0 || hour - since < 4 { continue }
+            own.steps.push((unit, hour, province + 1))
+        }
+    }
+    own
+}
+/// The stands as the layer of an hour has them. Who has come last stands last in its province, as in the game.
+priv fn StackRoom.stand_marching(mut room: StackRoom, own: Marches, hour: i32) {
+    room.clear_stands()
+    for province in 1u32..14 {
+        let here: Vec<(i32, u64)> = []
+        for unit in 1u64..7 {
+            let (place, since) = own.at(unit, hour)
+            if place == province { here.push((since, unit)) }
+        }
+        if here.is_empty() { continue }
+        here.sort()
+        let at: [f32; 3] = [province.to_f32() * 10.0f32, 0.0f32, 0.0f32]
+        room.stands.push(Stand { province, at, first: room.units.len().to_u32(), count: here.len().to_u32(), ..stand_of(0, 1, 1, 1) })
+        room.rests.push(at)
+        room.leads.push(.Division(here[0].1))
+        for (_, unit) in here { room.units.push(StackUnit { unit: .Division(unit), ..blank_unit(0) }) }
+    }
+}
+/// Where a unit is that goes evenly between the hours that pictures have shown.
+priv fn Marches.goes(own: Marches, unit: u64, shown: [i32], behind: f64) -> f32 {
+    let (before, next) = (shown[0], shown[shown.len() - 1])
+    for at in 0..shown.len() {
+        if shown[at].to_f64() <= behind { before = shown[at] } else {
+            next = shown[at]
+            break
+        }
+    }
+    let (from_, to) = (own.at(unit, before).0.to_f64() * 10.0, own.at(unit, next).0.to_f64() * 10.0)
+    (if next > before { from_ + (to - from_) * (behind - before.to_f64()) / (next - before).to_f64() } else { from_ }).to_f32()
+}
+/// Plays the marches and holds every counter to the unit that has been in its province the longest of those that are still there. Answers how often the first one of a stand had left while
+/// others stayed.
+priv fn march(own: Marches, speed: f64, late: i32) -> u64 needs { sys.maths.C } {
+    let (room, glides, built, parted): (StackRoom, map.reads.routes.Glides, i32, u64) = (StackRoom.new(), map.reads.routes.Glides.new(), 0, 0)
+    let shown: Vec<i32> = []
+    // Below 15 hours a second everything goes with the clock, else an hour behind it.
+    let back = if speed < 15.0 { 0.0 } else { 1.0 }
+    for tick in 0..(50.0 * 60.0 / speed).to_i32() {
+        let clock = 100.0 + tick.to_f64() * speed / 60.0
+        let (hour, of, behind) = (clock.to_i32(), (100.0 + std.num.max(tick - late, 0).to_f64() * speed / 60.0).to_i32(), std.num.max(clock - back, 100.0))
+        glides.begin(map.reads.routes.GlideFrame {
+            time: tick.to_f32() / 60.0f32, hour, head: map.reads.routes.Head { hour: behind.to_i32(), fraction: (behind - behind.floor()).to_f32() }, clock_speed: .Some(4), speeds: [1.0, 1.0], still: false, starts: tick == 0
+        })
+        if shown.is_empty() || shown[shown.len() - 1] != hour { shown.push(hour) }
+        if built != of {
+            built = of
+            room.stand_marching(own, of)
+        }
+        room.move_along(hour, mut glides, { units, mut glides =>
+            for unit in units {
+                let .Division(number) = unit else { continue }
+                let province = own.at(number, hour).0
+                glides.follow(unit, hour, province, 0, .None, [province.to_f32() * 10.0f32, 0.0, 0.0], .None, .None, 4096.0)
+            }
+        }, { _ => true }, DEFINES, { province => (province, .Some(province)) })
+        for stand in room.stands {
+            let (longest, fits) = (std.i32.MAX, false)
+            for at in stand.first.to_u64()..stand.end() {
+                let .Division(number) = room.units[at].unit else { continue }
+                let (province, since) = own.at(number, hour)
+                if province == stand.province { longest = std.num.min(longest, since) } else if at == stand.first.to_u64() { parted += 1 }
+            }
+            for at in stand.first.to_u64()..stand.end() {
+                let .Division(number) = room.units[at].unit else { continue }
+                let (province, since) = own.at(number, hour)
+                // Where nobody is left the counter goes with one of those that were there.
+                if longest != std.i32.MAX && (province != stand.province || since != longest) { continue }
+                if (own.goes(number, shown, behind) - stand.at[0]).abs() < 0.01f32 { fits = true }
+            }
+            assert fits
+        }
+    }
+    parted
+}
+
+test "a counter never goes back to where a unit was before it came to lead, whoever marches with whom" {
+    provide { sys.maths.C } {
+        let marches: Vec<Marches> = [
+            // 1 and 2 go together, 1 stays there and 2 goes on. Then a stack parts in two halves, one of them joins those that went first, and in the end all go.
+            Marches { steps: [(1, 105, 2), (2, 105, 2), (2, 109, 3), (3, 112, 2), (4, 112, 2), (3, 117, 3), (4, 117, 3), (5, 121, 2), (6, 121, 2), (1, 121, 1), (2, 125, 4), (3, 125, 4), (4, 126, 4)] }
+        ]
+        for seed in 1u64..7 { marches.push(marches_of(seed)) }
+        for own in marches { for speed in [5.0f64, 15.0, 24.0, 60.0, 168.0] { for late in [0i32, 1, 3, 5, 7] {
+            let parted = march(own, speed, late)
+            assert late == 0 || parted > 0
+        } } }
+    }
+}
+
+test "a stand that comes to where another one is shares its column, and the counter says what both are together" {
+    provide { sys.maths.C } {
+        // 1 goes in hour 107 to where 2 and 3 stand, in another state. The owners are strangers and the layer is five pictures late.
+        for level in [Level.None, Level.Province, Level.State] {
+            let (room, glides, built, joined): (StackRoom, map.reads.routes.Glides, i32, u32) = (StackRoom.new(), map.reads.routes.Glides.new(), 0, 0)
+            for tick in 0..40i32 {
+                let (clock, of) = (100.0 + tick.to_f64() * 0.4, (100.0 + std.num.max(tick - 5, 0).to_f64() * 0.4).to_i32())
+                let (hour, behind) = (clock.to_i32(), std.num.max(clock - 1.0, 100.0))
+                glides.begin(map.reads.routes.GlideFrame {
+                    time: tick.to_f32() / 60.0f32, hour, head: map.reads.routes.Head { hour: behind.to_i32(), fraction: (behind - behind.floor()).to_f32() }, clock_speed: .Some(4), speeds: [1.0, 1.0], still: false, starts: tick == 0
+                })
+                if built != of {
+                    built = of
+                    room.clear_stands()
+                    for number in 1u64..4 { room.units.push(StackUnit { unit: .Division(number), ..blank_unit(0) }) }
+                    let both: Vec<(u32, f32, u32, u32)> = if of < 107 { [(1u32, 0.0f32, 0u32, 1u32), (2, 10.0, 1, 2)] } else { [(2u32, 10.0f32, 0u32, 3u32)] }
+                    for (province, at, first, count) in both {
+                        room.stands.push(Stand { province, kind: 0, at: [at, 0.0, 0.0], first, count, ..stand_of(0, province, 1, province) })
+                        room.rests.push([at, 0.0, 0.0])
+                        room.leads.push(.Division(first.to_u64() + 1))
+                    }
+                }
+                room.move_along(hour, mut glides, { units, mut glides =>
+                    for unit in units { if !glides.knows(unit, hour) {
+                        let is_there = unit != .Division(1) || hour >= 107
+                        glides.follow(unit, hour, if is_there { 2 } else { 1 }, 0, .None, [if is_there { 10.0f32 } else { 0.0f32 }, 0.0, 0.0], .None, .None, 4096.0)
+                    } }
+                }, { _ => true }, DEFINES, { province => (province, .Some(province)) })
+                let levels: Vec<Level> = [level for _ in room.stands]
+                room.groups.group(room.stands, levels, room.come, { _, _ => false })
+                let shown: u32 = 0
+                for member in room.groups.groups[room.groups.groups.len() - 1].first.to_u64()..room.groups.groups[room.groups.groups.len() - 1].end() { shown += room.stands[room.groups.members[member].to_u64()].count }
+                // On its way it has a counter of its own, and there the two never lie over each other.
+                assert room.groups.groups.len() == (if behind < 107.0 { 2u64 } else { 1u64 }) && shown == (if behind < 107.0 { 2u32 } else { 3u32 })
+                if room.stands.len() == 2 && room.groups.groups.len() == 1 { joined += 1 }
+            }
+            assert joined > 0
+        }
+        let room = GroupRoom.new()
+        // Who fights on the other side keeps its own.
+        let stands: Vec<Stand> = [Stand { owner: 1, ..stand_of(1, 1, 1, 1) }, Stand { owner: 2, ..stand_of(2, 1, 1, 1) }]
+        room.group(stands, [Level.None, Level.None], [Come { who: 0, whom: 1 }], { _, _ => false })
+        assert room.groups.len() == 2
+        // From high up who has come counts in the region where it is now, behind the one that was there.
+        let middles: Vec<Stand> = [Stand { middle: .Some([40.0f32, 0.0f32, 30.0f32]), ..stand_of(1, 1, 1, 1) }, Stand { middle: .Some([80.0f32, 0.0f32, 30.0f32]), ..stand_of(2, 2, 2, 1) }]
+        let high = [Level.Strategic, Level.Strategic]
+        room.group(middles, high, [Come { who: 0, whom: 1 }], { _, _ => false })
+        room.settle(middles, high, [Come { who: 0, whom: 1 }], 1000.0f32)
+        assert room.groups.len() == 1 && room.members == [1u32, 0] && room.groups[0].at == [80.0f32, 0.0f32, 30.0f32]
+    }
+}
+
+test "two divisions arriving from different regions belong to the same new stack before the layer catches up" {
+    provide { sys.maths.C } { for order in [[1u32, 2], [2, 1]] {
+        let (room, glides) = (StackRoom.new(), map.reads.routes.Glides.new())
+        room.areas.regions = [
+            AreaSize { number: 1, extent: 10.0, middle: [50.0, 0.0, 0.0] }
+            AreaSize { number: 2, extent: 10.0, middle: [200.0, 0.0, 0.0] }
+            AreaSize { number: 3, extent: 10.0, middle: [300.0, 0.0, 0.0] }
+        ]
+        for id in order {
+            let unit = map.base.Unit.Division(id.to_u64())
+            room.units.push(StackUnit { unit, ..blank_unit(0) })
+            let stand = Stand { first: room.stands.len().to_u32(), middle: .Some(room.areas.regions[id.to_u64() - 1].middle), ..stand_of(id, id, id, id) }
+            room.stands.push(stand)
+            room.rests.push(stand.at)
+            room.leads.push(unit)
+        }
+        glides.begin(map.reads.routes.GlideFrame { time: 1.0, hour: 107, head: map.reads.routes.Head { hour: 107, fraction: 0.0 }, clock_speed: .Some(4), speeds: [1.0, 1.0], still: false, starts: false })
+        room.move_along(107, mut glides, { units, mut glides =>
+            for unit in units { glides.follow(unit, 107, 3, 0, .None, [3.0f32, 0.0, 0.0], .None, .None, 4096.0) }
+        }, { _ => true }, DEFINES, { province => (province, .Some(province)) })
+        assert room.stands[0].at == room.stands[1].at && room.come.len() == 1
+        for level in [Level.None, Level.Province, Level.State, Level.Strategic] {
+            room.groups.group(room.stands, [level, level], room.come, { _, _ => false })
+            assert room.groups.groups.len() == 1 && room.groups.members == [0u32, 1]
+            room.groups.settle(room.stands, [level, level], room.come, 4096.0f32)
+            assert room.groups.groups[0].at[0] == (if level == .Strategic { 300.0f32 } else { 3.0f32 })
+        }
+        // A still picture uses the layer's own province and middle again.
+        glides.begin(map.reads.routes.GlideFrame { time: 2.0, hour: 107, head: map.reads.routes.Head { hour: 107, fraction: 0.0 }, clock_speed: .Some(4), speeds: [1.0, 1.0], still: true, starts: false })
+        room.move_along(107, mut glides, { _, mut _glides => () }, { _ => true }, DEFINES, { province => (province, .Some(province)) })
+        room.groups.group(room.stands, [Level.Strategic, Level.Strategic], room.come, { _, _ => false })
+        room.groups.settle(room.stands, [Level.Strategic, Level.Strategic], room.come, 4096.0f32)
+        assert room.groups.groups.len() == 2 && room.come.is_empty()
+        for at in 0..2u64 { assert room.groups.groups[at].at == room.areas.regions[order[at].to_u64() - 1].middle }
+    } }
+}
+
+test "a free camera sees the same two divisions together near the ground with another region in the distance" {
+    let room = GroupRoom.new()
+    let first = stand_of(1, 1, 1, 1)
+    let stands = [first, Stand { at: first.at, ..stand_of(2, 2, 2, 2) }, stand_of(3, 3, 3, 3)]
+    let arrivals = [Come { who: 1, whom: 0, same_stack: true }]
+    for far in [Level.None, Level.State, Level.Strategic] {
+        room.group(stands, [Level.None, Level.None, far], arrivals, { _, _ => false })
+        assert room.groups.len() == 2 && room.groups[0].count == 2 && room.members == [0u32, 1, 2]
+    }
+}
+
+test "a state's column stands still while a stack comes to where another one of the state stands" {
+    // Two places of state 2, and a division of state 1 that has come to the first of them before the layer knows of it.
+    let stands: Vec<Stand> = [Stand { at: [100.0f32, 0.0f32, 0.0f32], ..stand_of(1, 1, 1, 1) }, Stand { at: [100.0f32, 0.0f32, 0.0f32], ..stand_of(2, 2, 1, 1) }, Stand { at: [160.0f32, 0.0f32, 0.0f32], ..stand_of(3, 2, 1, 1) }]
+    let (levels, room) = ([Level.State, Level.State, Level.State], GroupRoom.new())
+    let come = [Come { who: 0, whom: 1 }]
+    room.group(stands, levels, come, { _, _ => false })
+    room.settle(stands, levels, come, 1000.0f32)
+    assert room.groups.len() == 1 && room.members.len() == 3 && room.groups[0].at[0] == 130.0f32
+    // The next layer has one stand of both there: the same place.
+    room.group(stands[1..], levels[1..], [], { _, _ => false })
+    room.settle(stands[1..], levels[1..], [], 1000.0f32)
+    assert room.groups.len() == 1 && room.groups[0].at[0] == 130.0f32
+}
+
+test "how far states and regions reach" {
+    let boxes: Vec<(u32, [f32; 4])> = [(2u32, [0.0f32, 0.0f32, 10.0f32, 5.0f32]), (1u32, [5.0f32, 5.0f32, 6.0f32, 9.0f32]), (2u32, [20.0f32, 1.0f32, 30.0f32, 4.0f32])]
+    let out: Vec<AreaSize> = []
+    measure_boxes(mut boxes, mut out)
+    assert out.len() == 2 && out[0].number == 1 && out[0].extent == 4.0f32 && out[0].middle == [5.5f32, 0.0f32, 7.0f32]
+    assert size_of(out, 2) is .Some(size) && size.extent == 30.0f32 && size.middle == [15.0f32, 0.0f32, 2.5f32]
+    assert size_of(out, 3) is .None && size_of(out, 0) is .None
+}
+
+test "the icon of a battle stands between both sides and points from one to the other" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let own = between(100.0f32, [98.0f32, 0.0f32, 10.0f32], [4.0f32, 2.0f32, 20.0f32])
+        assert own.at == [101.0f32, 1.0f32, 15.0f32] && (own.angle - 2.6011732f32).abs() < 0.0001f32
+        let alone = between(100.0f32, [7.0f32, 1.0f32, 8.0f32], [7.0f32, 1.0f32, 8.0f32])
+        assert alone.at == [7.0f32, 1.0f32, 8.0f32]
+    }
+}
+
+fn supplied(supply: Option<map.reads.counters.SupplyFrame>, transfer: Option<bool>) -> map.reads.counters.Member { map.reads.counters.Member { supply, naval_transfer: transfer, ..map.reads.counters.Member.plain() } }
+
+test "why the sign for little supply is undecided" {
+    assert supply_gap([supplied(.None, .Some(false))]) == .NotRecorded
+    assert supply_gap([supplied(.Some(.Uncertain), .Some(false))]) == .Straddles
+    assert supply_gap([supplied(.Some(.Frame(2)), .None)]) == .Transfer
+    // Those on ships do not count, and behind one that surely is on land nobody is asked.
+    assert supply_gap([supplied(.Some(.Uncertain), .None), supplied(.None, .Some(true))]) == .Straddles
+    assert supply_gap([supplied(.None, .Some(false)), supplied(.Some(.Frame(2)), .Some(false))]) == .Transfer
+}
+
+priv const RULES: JoinRules = JoinRules { is_coarse: false, by_country: false, nato: false, splits_selected: false }
+priv const LOOK: TemplateLook = TemplateLook { template: 7, name: 1, priority: 3, custom_icon: -1, custom_icon_nato: 0 }
+fn division_of(owner: u32, shares: Option<bool>) -> StackUnit { StackUnit { unit: .Division(1), owner, shares, alternate_template: 7, look: .Some(LOOK), alternate_look: .Some(LOOK), is_idle: .Some(true), ..blank_unit(0) } }
+
+test "which divisions share a counter" {
+    let first = division_of(1, .Some(true))
+    assert division_joins(division_of(1, .Some(true)), first, RULES, true) == .Some(true) && division_joins(division_of(1, .Some(true)), first, RULES, false) == .Some(false)
+    // A headquarters stands for itself, but not where whole countries are drawn.
+    let alone = StackUnit { is_alone: true, ..first }
+    assert division_joins(alone, first, RULES, true) == .Some(false) && division_joins(first, alone, RULES, true) == .Some(false)
+    assert division_joins(alone, first, JoinRules { is_coarse: true, ..RULES }, true) == .Some(true)
+    // Of a country that shows us all, only its own divisions join; of another one those that look alike.
+    assert division_joins(division_of(2, .Some(true)), first, RULES, true) == .Some(false) && division_joins(division_of(2, .Some(false)), first, RULES, true) == .Some(true)
+    // Nobody can tell where that is not known and makes a difference.
+    assert division_joins(division_of(2, .None), first, RULES, true) is .None && division_joins(division_of(1, .None), first, RULES, true) == .Some(true)
+}
+
+test "a chosen picture keeps divisions apart where it is shown" {
+    let first = division_of(1, .Some(true))
+    let chosen = StackUnit { look: .Some(TemplateLook { custom_icon: 4, ..LOOK }), ..first }
+    assert division_joins(chosen, first, RULES, true) == .Some(false) && division_joins(chosen, first, JoinRules { nato: true, ..RULES }, true) == .Some(true)
+    let other = StackUnit { look: .Some(TemplateLook { priority: 4, ..LOOK }), ..first }
+    assert division_joins(other, first, RULES, true) == .Some(false)
+    // Templates that the recording lacks are told apart by their numbers.
+    let lost = StackUnit { look: .None, alternate_look: .None, ..first }
+    assert division_joins(lost, lost, RULES, true) == .Some(true) && division_joins(StackUnit { alternate_template: 8, ..lost }, lost, RULES, true) == .Some(false)
+}
+
+test "our own divisions share a counter by what they do and by their orders" {
+    let first = StackUnit { is_own: true, orders_group: 5, parent: .Some(9), is_branch: true, ..division_of(1, .Some(true)) }
+    assert division_joins(first, first, RULES, true) == .Some(true) && division_joins(StackUnit { is_idle: .Some(false), ..first }, first, RULES, true) == .Some(false)
+    assert division_joins(StackUnit { orders_group: 6, ..first }, first, RULES, true) == .Some(true)
+    assert division_joins(StackUnit { orders_group: 6, is_branch: false, ..first }, first, RULES, true) == .Some(false) && division_joins(StackUnit { orders_group: 6, parent: .Some(8), ..first }, first, RULES, true) == .Some(false)
+    // Of others nobody asks for orders.
+    let foreign = division_of(1, .Some(true))
+    assert division_joins(StackUnit { orders_group: 6, is_idle: .Some(false), ..foreign }, foreign, RULES, true) == .Some(true)
+}
+
+fn gun_of(group: u64, sign: u8, own: bool) -> map.layers.counters.GunMember {
+    map.layers.counters.GunMember {
+        id: 1, province: 1, kind: 0, ordinal: 0, owner: 1, logical: .Some(1), flag_owner: 1, sight: .Full, shares: .Some(true), side: .None, own, orders_group: group, hp: 0, supply_ratio: 0, naval_transfer: false, next_edge: .None, placed_kind: .None
+        is_unplaced: false, is_misplaced: .None, stacking_sign: sign, sign: 0, sign_gap: .None, name: 0, combat_role: 0, combat_count: 0, combat_province: 0, target: 0, ordinary: 0, ordinary_length: 0, alternate: 0, alternate_length: 0
+    }
+}
+
+test "which railway guns share a counter" {
+    let first = gun_of(3, 1, true)
+    assert gun_joins(first, first, true, RULES, true) && !gun_joins(first, first, false, RULES, true) && !gun_joins(first, first, true, RULES, false)
+    assert gun_joins(first, first, false, JoinRules { is_coarse: true, ..RULES }, true)
+    // One that stands does not go with one that does something else, but two that do different things do.
+    assert !gun_joins(gun_of(3, 5, true), first, true, RULES, true) && gun_joins(gun_of(3, 5, true), gun_of(3, 6, true), true, RULES, true)
+    assert !gun_joins(gun_of(4, 1, true), first, true, RULES, true) && gun_joins(gun_of(4, 5, false), gun_of(3, 1, false), true, RULES, true)
+}
+
+test "what is selected has counters of its own" {
+    assert selection_joins(false, false, true) && !selection_joins(true, false, false) && !selection_joins(false, true, false)
+    assert selection_joins(true, true, false) && !selection_joins(true, true, true)
+}
+
+/// One column at three hours. Division 1 starts moving, 2 comes under the same parent,
+/// 3 has a custom icon hidden by NATO, 4 is a headquarters, 5 and 6 are selected and 8 is foreign.
+priv fn members_at(hour: u32, height: f32) -> Vec<Vec<u32>> {
+    let made = map.layers.counters.Made {
+        viewer: .None, vision: .None, engagements: .None, countries: .None, relations: .None, pins: .None, counters: .None, guns: .None, land_markers: .None, naval_markers: .None, bases: .None, air_missions: .None
+        naval_forces: .None, installations: .None, naval_missions: .None, naval_results: .None, geography: .None, versions: [0; 14]
+    }
+    let room = StackRoom.new()
+    let rules = JoinRules { is_coarse: height > 300.0f32, by_country: true, nato: hour == 2, splits_selected: height < 100.0f32 }
+    for id in 0..9u32 {
+        let owner: u32 = if id == 8 { 2 } else { 1 }
+        let look = if id == 3 { TemplateLook { template: 8, custom_icon: 2, ..LOOK } } else { LOOK }
+        room.units.push(StackUnit {
+            unit: .Division(id.to_u64()), is_own: owner == 1, is_alone: id == 4, is_selected: id == 5 || id == 6, look: .Some(look)
+            is_idle: .Some(id != 1 || hour == 0), orders_group: if id == 2 { 6 } else { 5 }, parent: .Some(9), is_branch: id != 2 || hour == 2
+            ..division_of(owner, .Some(true))
+        })
+        room.undecided.push(false)
+        room.fit_unit(made, id.to_u64(), rules)
+    }
+    let members: Vec<Vec<u32>> = []
+    for list in 0..room.fitting.len() {
+        let ids: Vec<u32> = []
+        room.fitting.put(list, mut ids)
+        members.push(ids)
+    }
+    members
+}
+
+test "division membership in each counter agrees with the Rust first fit and land join" {
+    let near: Vec<Vec<Vec<u32>>> = [
+        [[0, 1, 7], [2], [3], [4], [5], [6], [8]],
+        [[0, 7], [1], [2], [3], [4], [5], [6], [8]],
+        [[0, 2, 3, 7], [1], [4], [5], [6], [8]]
+    ]
+    let middle: Vec<Vec<Vec<u32>>> = [
+        [[0, 1, 7], [2], [3], [4], [5, 6], [8]],
+        [[0, 7], [1], [2], [3], [4], [5, 6], [8]],
+        [[0, 2, 3, 7], [1], [4], [5, 6], [8]]
+    ]
+    let far: Vec<Vec<u32>> = [[0, 1, 2, 3, 4, 7], [5, 6], [8]]
+    for hour in 0..3u32 {
+        assert members_at(hour, 50.0f32) == near[hour.to_u64()]
+        assert members_at(hour, 100.0f32) == middle[hour.to_u64()]
+        assert members_at(hour, 350.0f32) == far
+    }
+}
+
+test "units of a place stand in the order of the province's list" {
+    let room = StackRoom.new()
+    for ordinal in [9u32, 3, 1, 2, 1] {
+        let at = room.units.len().to_u32()
+        room.units.push(StackUnit { ordinal, ..blank_unit(at) })
+    }
+    // What stands before them belongs to another place. Of two equal ones the first stays first.
+    room.sort_from(1)
+    assert [own.at for own in room.units] == [0u32, 2, 4, 3, 1]
+    assert is_unit_in([map.base.Unit.Division(4), map.base.Unit.RailwayGun(2)], .RailwayGun(2)) && !is_unit_in([map.base.Unit.Division(4)], .Division(3)) && !is_unit_in([], .Division(3))
+}
+
+test "where a column stands on the screen" {
+    assert zoom_lift([20.0f32, 10.0f32], 100.0f32, 50.0f32) == 15.0f32 && zoom_lift([20.0f32, 10.0f32], 100.0f32, 400.0f32) == 0.0f32
+    assert column_origin([50.0f32, 40.0f32], 20.0f32, 31) == [40, 25]
+}
+
+test "one number for many tells their order apart" {
+    let (one, other) = (Mixed.new(), Mixed.new())
+    one.add_two(1, 2)
+    other.add_two(2, 1)
+    assert one != other
+    let (short, long) = (Mixed.new(), Mixed.new())
+    short.add_flags([true])
+    long.add_flags([false, true])
+    assert short != long && answer_of(.None) == 0 && answer_of(.Some(false)) == 1 && answer_of(.Some(true)) == 2
+}
+
+test "the colour of a counter's army group" {
+    let looks = StackLooks.nothing()
+    let red: [f32; 4] = [1.0f32, 0.0f32, 0.0f32, 1.0f32]
+    looks.markers = [(5u64, Option<[f32; 4]>.Some(red)), (9u64, Option<[f32; 4]>.None)]
+    assert looks.marker(0, .None, .Some(false)) == .Without && looks.marker(5, .None, .None) == .Without && looks.marker(5, .None, .Some(false)) == .Colour(red)
+    // A branch wears the colour of the group above it.
+    assert looks.marker(3, .Some(5), .Some(true)) == .Colour(red) && looks.marker(3, .Some(9), .Some(true)) == .Unreadable(9) && looks.marker(3, .None, .Some(true)) == .Without && looks.marker(3, .Some(5), .Some(false)) == .Without
+}
+
+test "the running abilities of a leader" {
+    let looks = StackLooks.nothing()
+    let (first, second, other) = (AbilityLook { leader: 4, country: 1, number: 1, ordinal: 0, token: 0 }, AbilityLook { leader: 4, country: 1, number: 1, ordinal: 1, token: 0 }, AbilityLook { leader: 4, country: 2, number: 2, ordinal: 0, token: 0 })
+    looks.abilities = [first, second, other]
+    assert looks.abilities_of(1, 4) is .None
+    looks.are_abilities_known = true
+    assert looks.abilities_of(1, 4) is .Some(own) && own.len() == 2 && own[1] == second
+    assert looks.abilities_of(2, 4) is .Some(own) && own.len() == 1 && looks.abilities_of(1, 5) is .Some(none) && none.is_empty()
+}
+
+test "a battle is told once for each reason, a country once with its count" {
+    let notes = LandNotes.nothing()
+    notes.tell_battle("no place", 4)
+    notes.tell_battle("no place", 4)
+    notes.tell_battle("no place", 2)
+    assert notes.battles.get_view("no place") is .Some(own) && own.len() == 2
+    count_country(mut notes.colours, 3)
+    count_country(mut notes.colours, 1)
+    count_country(mut notes.colours, 3)
+    assert notes.colours == [(3u32, 2u64), (1u32, 1u64)]
+    notes.clear()
+    assert notes.battles.is_empty() && notes.colours.is_empty()
+}
+
+test "places of counters under the pointer are used again" {
+    let hits = LandHits.nothing()
+    hits.add(.Division, true, [0.0f32, 0.0f32, 10.0f32, 10.0f32], .None, 3, false, false)
+    hits.add_member(8)
+    hits.add_member(9)
+    hits.add_part(.Supply, [1.0f32, 1.0f32, 2.0f32, 2.0f32], map.gui.files.Spot { window: 0, at: 1 })
+    assert hits.counters().len() == 1 && hits.counters()[0].unit.members == [8u64, 9] && hits.all_parts()[0].counter == 0 && hits.all_parts()[0].contains([2.0f32, 2.0f32])
+    hits.clear()
+    assert hits.counters().is_empty() && hits.all_parts().is_empty()
+    hits.add(.RailwayGun, false, [5.0f32, 0.0f32, 1.0f32, 1.0f32], .None, 4, true, true)
+    assert hits.counters().len() == 1 && hits.counters()[0].unit.members.is_empty() && hits.counters()[0].is_coarse && !hits.counters()[0].unit.ours
+}
+
+test "how far an upright bar stands aside" {
+    // (1 + 0.5 * length * fill * 100,000 - 0.5) / 100,000, cut to a whole number.
+    assert half_filled(0.0f32, 20.0f32) == 0.0f32 && half_filled(0.5f32, 20.0f32) == 5.0f32 && half_filled(1.0f32, 20.0f32) == 10.0f32 && half_filled(1.0f32, 21.0f32) == 10.0f32
+    assert bar_shift([4.0f32, 20.0f32], 1.0f32, 1.0f32) == 10.0f32 && bar_shift([20.0f32, 4.0f32], 1.0f32, 1.0f32) == 0.0f32
+}
+
+test "why the sign of an action is not drawn" {
+    let lack: ActionLack = .TooFew { frame: 4, frames: 4 }
+    assert lack.reason("unit_counter", b"GFX_x") == "unit_counter.onmap_action_icon frame 5 exceeds GFX_x's 4 frames" && ActionLack.Missing.reason("unit_counter", b"GFX_x") == "unit_counter.onmap_action_icon sprite GFX_x missing"
+}
+
+test "paths of portraits have single slashes" { assert asset_path("gfx//leaders\\GER/one.dds") == "gfx/leaders/GER/one.dds" && asset_path("/one.dds") == "one.dds" }
+
+test "where an ability stands in its row" {
+    let sheet = map.gui.sprites.Sheet { picture: map.gui.files.PictureId.NONE, frames: 2, size: [24, 11] }
+    let row = AbilityRow { at: [10.0f32, -5.0f32], slot: [10.0f32, 10.0f32], order: 0, rank: 0, item_size: [11.0f32, 11.0f32], icon_at: [1.0f32, 1.0f32], scale: 1.0f32, from_centre: true, is_centred: true }
+    assert row.place(sheet, 1) == [20.0f32, -4.0f32, 12.0f32, 11.0f32] && AbilityRow { from_centre: false, is_centred: false, ..row }.place(sheet, 0) == [11.0f32, -4.0f32, 12.0f32, 11.0f32]
+}
+
+priv const WINDOWS: str = "
+	containerWindowType = {
+		name = unit_counter size = { width = 40 height = 20 }
+		buttonType = { name = count_bg quadTextureSprite = GFX_plate position = { x = 1 y = 2 } }
+		iconType = { name = flag spriteType = GFX_flag position = { x = 3 y = 4 } }
+		instantTextBoxType = { name = count_txt font = small position = { x = 5 y = 6 } maxWidth = 18 maxHeight = 10 }
+		iconType = { name = bar_org spriteType = GFX_bar position = { x = 7 y = 8 } frame = 2 }
+		gridboxType = { name = active_abilities position = { x = 10 y = -5 } size = { width = 30 height = 10 } slotsize = { width = 10 height = 10 } format = UPPER_LEFT max_slots_vertical = 1 add_horizontal = yes }
+		positionType = { name = unit_counter_hq_x_offset position = { x = 9 y = 0 } }
+	}
+	containerWindowType = { name = unit_mapicon size = { width = 40 height = 100 } gridboxType = { name = units_box size = { width = 40 height = 100 } slotsize = { width = 40 height = 20 } } }
+	containerWindowType = { name = active_ability_item size = { width = 10 height = 10 } iconType = { name = active_ability spriteType = GFX_ability position = { x = 1 y = 1 } } }
+	positionType = { name = unit_counter_zoomed_in_offset position = { x = 0 y = -12 } }"
+
+test "the parts of a counter as the game's file has them" {
+    let interface = map.gui.files.sample_interface(WINDOWS)
+    let layouts = Layouts.read(interface.guis())
+    let .Some(land) = layouts.of(false) else { assert false }
+    assert land.size == [40.0f32, 20.0f32] && land.hq_shift == 9.0f32 && land.takes_pointer && land.child(.Plate).at == [1.0f32, 2.0f32] && land.child(.Plate).sprite == b"GFX_plate"
+    // The order of the elements decides what lies above what; the row of abilities has a place in it.
+    assert land.child(.Plate).rank == 0 && land.child(.Flag).rank == 1 && land.count.rank == 2 && land.child(.BarOrg).rank == 3 && land.child(.BarOrg).frame_or(0) == 1 && land.child(.Plate).frame_or(4) == 4
+    // An icon that names no frame has the first one, as the game makes it.
+    assert land.child(.Flag).frame_or(4) == 0
+    assert layouts.abilities is .Some(row) && row.rank == 4 && row.at == [10.0f32, -5.0f32] && row.slot == [10.0f32, 10.0f32]
+    assert land.count.font == .Some("small") && land.count.max_width == 18.0f32
+    // What the file lacks is told, stands at the corner and lies above the rest.
+    assert land.child(.Selected).order == MISSING && land.child(.Selected).rank == 5 && layouts.missing.contains("unit_counter.count_selected") && layouts.missing.contains("unit_counter_railway_gun")
+    assert layouts.of(true) is .None && layouts.gun is .Err(why) && why == "no .gui file declares unit_counter_railway_gun" && layouts.column is .Ok(column) && column == [100.0f32, -12.0f32]
+}
+
+test "the first counter report names undeclared sheets and respects the mod's sprites" {
+    let interface = map.gui.files.sample_interface(WINDOWS)
+    let layouts = Layouts.read(interface.guis())
+    let notes: Vec<str> = []
+    layouts.tell(interface.registry, mut notes)
+    assert notes.contains("GFX_onmap_unit_counter_empty is not drawn on map icons: interface/*.gfx declares no sprite GFX_onmap_unit_counter_empty")
+    assert notes.contains("GFX_leader_unknown is not drawn on recorded counters: interface/*.gfx declares no sprite GFX_leader_unknown")
+    assert notes.contains("GFX_mapicon_rocket_site is not drawn on recorded counters: interface/*.gfx declares no sprite GFX_mapicon_rocket_site")
+    let file = content.gui.native.sprites.read(content.gui.sample_words(), "spriteTypes = { spriteType = { name = GFX_leader_unknown texturefile = \"face.dds\" } spriteType = { name = GFX_plate texturefile = \"plate.dds\" } }", std.BTreeSet.new())
+    let registry = content.gui.native.resources.Registry.from_files([("mod.gfx", file)])
+    notes.clear()
+    layouts.tell(registry, mut notes)
+    assert !notes.any({ line => line.starts_with("GFX_plate ") || line.starts_with("GFX_leader_unknown ") })
+    assert notes.any({ line => line.starts_with("GFX_bar is not drawn on map icons: ") })
+}
+
+test "the number of an element leads back to it" {
+    let interface = map.gui.files.sample_interface(WINDOWS)
+    let .Some(root) = interface.guis().template(LAND_WINDOW) else { assert false }
+    for at in 0..root.children.len() {
+        let .Some(spot) = spot_of(interface, LAND_WINDOW, at) else { assert false }
+        let left = spot.at
+        assert element_at(interface.window(spot.window), mut left) is .Some(element) && element.path == root.children[at].path
+    }
+    assert spot_of(interface, LAND_WINDOW, 99) is .None && spot_of(interface, "nothing", 0) is .None
+}

@@ -1,0 +1,31 @@
+{
+ "about": "A command that can't do what is asked says which part it can't use: no navy, no battle, no hour, no enemy, no ships, no file, no game",
+ "from": ["#2060 naval_simulator.rs a_command_that_cannot_do_what_is_asked_says_which_part_it_cannot_use"],
+ "recordings": {"navy": "navy"},
+ "stack": "navy",
+ "steps": [
+  {"fresh": "profile"},
+  {"settings": "$(changed(defaults.settings, 'folders.game', native(game)))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(user))"}},
+  {"check": [
+    "designs = read_json(repository + '/e2e/naval-simulator/battles/designs.json')",
+    "kinds = [design.name for design in designs]",
+    "fleet = lambda tag, mission, risk, ships: {'nations': [{'tag': tag, 'technologies': ['zz_shipwrights'], 'designs': designs, 'forces': [{'name': tag + ' Line', 'mission': mission, 'risk': risk, 'ships': [{'design': kinds.index(name), 'count': count} for name, count in ships.items()]}]}]}",
+    "battle = lambda own, rival, opening: {'name': '', 'sides': [own, rival], 'conditions': {'terrain': 'zz_deeps', 'month': 6, 'day': 12, 'start_hour': 7, 'sunrise': 5, 'sunset': 20, 'opening': opening}}",
+    "versus = lambda own, rival: battle(fleet('ZZA', 'StrikeForce', 'AlwaysEngage', own), fleet('ZZB', 'StrikeForce', 'AlwaysEngage', rival), 'InBattle')"]},
+  {"write": "$(run)/battles/even.json", "json": "$(versus({'Picket': 1}, {'Picket': 1}))"},
+  {"write": "$(run)/battles/empty.json", "json": "$(versus({}, {'Picket': 1}))"},
+  [["simulator", "setup", "ZZX:1936", "--recording", "$(navy)", "--data", "$(run)/profile"], "fails simulator.navy", "len(error.message) > 0"],
+  [["simulator", "setup", "battle 9", "--recording", "$(navy)", "--data", "$(run)/profile"], "fails simulator.battle", "len(error.message) > 0"],
+  [["simulator", "setup", "battle 0", "--recording", "$(navy)", "--hour", "1900.1.1", "--data", "$(run)/profile"], "fails hour.outside", "len(error.message) > 0"],
+  [["simulator", "search", "$(run)/battles/even.json", "--recording", "$(navy)", "--against", "Zed Nobody", "--data", "$(run)/profile"], "fails simulator.setup", "len(error.message) > 0"],
+  [["simulator", "search", "$(run)/battles/empty.json", "--recording", "$(navy)", "--side", "own", "--data", "$(run)/profile"], "fails simulator.noShips", "len(error.message) > 0"],
+  [["simulator", "catalogue", "--recording", "$(navy).gone", "--data", "$(run)/profile"], "fails recording.notFound", "len(error.message) > 0"],
+  [["simulator", "catalogue", "--hour", "5", "--data", "$(run)/profile"], "fails args.missing", "len(error.message) > 0"],
+  [["simulator", "catalogue", "--fields", "boats", "--data", "$(run)/profile"], "fails args.invalid", "len(error.message) > 0"],
+  [["simulator", "run", "$(run)/battles/even.json", "--battles", "0", "--data", "$(run)/profile"], "fails args.invalid", "len(error.message) > 0"],
+  [["simulator", "search", "$(run)/battles/even.json", "--change", "weather", "--data", "$(run)/profile"], "fails args.invalid", "len(error.message) > 0"],
+  [["simulator", "catalogue", "--data", "$(run)/profile"], "fails simulator.unread", "len(error.message) > 0"],
+  [["simulator", "catalogue", "--data", "$(run)/unset"], "fails simulator.noGame", "error['class'] == 'unavailable'"]
+ ]
+}

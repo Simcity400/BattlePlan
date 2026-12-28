@@ -1,0 +1,148 @@
+/// Plays the commands of a pass, which native/library.c noted call by call, into bgpu. An object that was released in between is
+/// still there, because the pass holds it until this is through.
+namespace bgpu_c.any
+
+/// The noted words: where they are and how many.
+@derive(Copy) struct Noted { at: u64, count: u64 }
+
+fn noted_in(pass: u64) -> Noted needs { Native } {
+    let found: [u64; 2] = [0; 2]
+    Native.noted(pass, mut found)
+    Noted { at: found[0], count: found[1] }
+}
+
+/// Reads them one after another. Nobody writes any more.
+priv struct Words { from: std.ffi.Ptr<u32>, at: u64 = 0 }
+
+@inline priv fn Words.next(mut words: Words) -> u32 needs { std.Unsafe } {
+    words.at += 1
+    words.from.read_at(words.at - 1)
+}
+@inline priv fn Words.long(mut words: Words) -> u64 needs { std.Unsafe } {
+    let low = words.next().to_u64()
+    low | (words.next().to_u64() << 32)
+}
+@inline priv fn Words.float(mut words: Words) -> f32 needs { std.Unsafe } { std.f32.from_bits(words.next()) }
+@inline priv fn Words.id(mut words: Words) -> bgpu_core.RawId needs { std.Unsafe } {
+    let (index, epoch) = (words.next(), words.next())
+    bgpu_core.RawId { index, epoch, device: words.next() }
+}
+/// How many offsets there are, which are put into `offsets`.
+priv fn Words.offsets(mut words: Words, mut offsets: Vec<u32>) needs { std.Unsafe } {
+    offsets.clear()
+    let count = words.next()
+    for _ in 0u32..count { offsets.push(words.next()) }
+}
+
+/// The numbers of native/library.c.
+priv const SET_PIPELINE: u32 = 1
+priv const SET_GROUP: u32 = 2
+priv const SET_VERTEX: u32 = 3
+priv const SET_INDEX: u32 = 4
+priv const DRAW: u32 = 5
+priv const DRAW_INDEXED: u32 = 6
+priv const DRAW_INDIRECT: u32 = 7
+priv const DRAW_INDEXED_INDIRECT: u32 = 8
+priv const SET_BLEND: u32 = 9
+priv const SET_STENCIL: u32 = 10
+priv const SET_SCISSOR: u32 = 11
+priv const SET_VIEWPORT: u32 = 12
+priv const BEGIN_COUNT: u32 = 13
+priv const END_COUNT: u32 = 14
+priv const DISPATCH: u32 = 15
+priv const DISPATCH_INDIRECT: u32 = 16
+
+fn play_render(mut pass: bgpu_core.RenderPass, noted: Noted, mut recorder: Recorder) needs { std.Unsafe } {
+    let (words, offsets): (Words, Vec<u32>) = (Words { from: std.ffi.Ptr.from_raw<u32>(noted.at) }, [])
+    while words.at < noted.count {
+        match words.next() {
+            SET_PIPELINE => pass.set_pipeline(bgpu_core.RenderPipelineId.from_raw(words.id()))
+            SET_GROUP => {
+                let (slot, group) = (words.next(), words.id())
+                words.offsets(mut offsets)
+                pass.set_bind_group(slot, .Some(bgpu_core.BindGroupId.from_raw(group)), offsets)
+            }
+            DRAW => {
+                let (vertices, instances, first) = (words.next(), words.next(), words.next())
+                pass.draw(vertices, instances, first, words.next())
+            }
+            DRAW_INDEXED => {
+                let (indices, instances, first, base) = (words.next(), words.next(), words.next(), words.next())
+                pass.draw_indexed(indices, instances, first, base.to_i32(), words.next())
+            }
+            SET_VERTEX | SET_INDEX | DRAW_INDIRECT | DRAW_INDEXED_INDIRECT => {
+                words.at -= 1
+                play_buffer(mut pass, mut words, mut recorder)
+            }
+            _ => {
+                words.at -= 1
+                play_state(mut pass, mut words)
+            }
+        }
+    }
+}
+
+/// A piece of nothing is a mistake in the caller's code, though bgpu would take it.
+priv fn play_buffer(mut pass: bgpu_core.RenderPass, mut words: Words, mut recorder: Recorder) needs { std.Unsafe } {
+    let (what, word, id) = (words.next(), words.next(), bgpu_core.BufferId.from_raw(words.id()))
+    let (offset, size) = (words.long(), words.long())
+    match what {
+        SET_VERTEX => if size == 0 { recorder.refuse("RenderPass::set_vertex_buffer", "The span is empty") } else { pass.set_vertex_buffer(word, .Some(id), offset, length_of(size)) }
+        SET_INDEX => {
+            let .Some(width) = index_format_of(word) else {
+                recorder.refuse("RenderPass::set_index_buffer", "The width of the indices names nothing")
+                return
+            }
+            if size == 0 { recorder.refuse("RenderPass::set_index_buffer", "The span is empty") } else { pass.set_index_buffer(id, width, offset, length_of(size)) }
+        }
+        DRAW_INDIRECT => pass.draw_indirect(.Draw, id, offset)
+        _ => pass.draw_indirect(.DrawIndexed, id, offset)
+    }
+}
+
+priv fn play_state(mut pass: bgpu_core.RenderPass, mut words: Words) needs { std.Unsafe } {
+    match words.next() {
+        SET_BLEND => {
+            let (r, g, b) = (std.f64.from_bits(words.long()), std.f64.from_bits(words.long()), std.f64.from_bits(words.long()))
+            pass.set_blend_constant(bgpu_types.Color { r, g, b, a: std.f64.from_bits(words.long()) })
+        }
+        SET_STENCIL => pass.set_stencil_reference(words.next())
+        SET_SCISSOR => {
+            let (x, y, width) = (words.next(), words.next(), words.next())
+            pass.set_scissor_rect(x, y, width, words.next())
+        }
+        SET_VIEWPORT => {
+            let (x, y, width, height, least) = (words.float(), words.float(), words.float(), words.float(), words.float())
+            pass.set_viewport(x, y, width, height, least, words.float())
+        }
+        BEGIN_COUNT => pass.begin_occlusion_query(words.next())
+        END_COUNT => pass.end_occlusion_query()
+        // Nothing else is ever noted: the rest could not be read.
+        _ => assert false
+    }
+}
+
+fn play_compute(mut pass: bgpu_core.ComputePass, noted: Noted) needs { std.Unsafe } {
+    let (words, offsets): (Words, Vec<u32>) = (Words { from: std.ffi.Ptr.from_raw<u32>(noted.at) }, [])
+    while words.at < noted.count {
+        match words.next() {
+            SET_PIPELINE => pass.set_pipeline(bgpu_core.ComputePipelineId.from_raw(words.id()))
+            SET_GROUP => {
+                let (slot, group) = (words.next(), words.id())
+                words.offsets(mut offsets)
+                pass.set_bind_group(slot, .Some(bgpu_core.BindGroupId.from_raw(group)), offsets)
+            }
+            DISPATCH => {
+                let (x, y) = (words.next(), words.next())
+                pass.dispatch_workgroups(x, y, words.next())
+            }
+            DISPATCH_INDIRECT => {
+                let _ = words.next()
+                let id = bgpu_core.BufferId.from_raw(words.id())
+                pass.dispatch_workgroups_indirect(id, words.long())
+                let _ = words.long()
+            }
+            _ => assert false
+        }
+    }
+}

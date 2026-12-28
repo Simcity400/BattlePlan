@@ -1,0 +1,27 @@
+{
+ "about": "The catalogue has a card for each widget in its group, is searched, keeps its menu and its search apart under Escape, and adds the view that was chosen",
+ "from": ["acceptance.rs the_catalogue_lists_one_card_per_widget_grouped_and_searchable_and_adds_the_chosen_view"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"fixture": "usual"}},
+  {"play": [{"opened": "$(campaign)"}, {"resize": [1920, 1080]}, 2, {"press": "Edit Layout"}, 2, {"press": "Add Widget"}, 2, {"snapshot": "whole"}, {"shot": "picker"}, {"resize": [860, 650]}, 2, {"press": "Find A Widget"}, 1, {"text": "Factories"}, 4, {"snapshot": "found_it"}, {"press": "Category"}, 3, {"key": "ArrowDown"}, 2, {"snapshot": "category"}, {"key": "Escape"}, 2, {"snapshot": "dismissed"}, {"press": "Category"}, 2, {"resize": [1360, 830]}, 2, {"resize": [860, 650]}, 3, {"snapshot": "narrow"}, {"press": "Factories"}, 1, {"press": "Race"}, 1, {"press": "Add Widget"}, 2, {"snapshot": "added"}, {"press": "Clear Search"}, 1, {"press": "Gallery"}, 2, {"key": "Slash"}, {"text": "/"}, 1, {"text": "Factories"}, 2, {"snapshot": "slashed"}, {"key": "Escape"}, 2, {"snapshot": "cleared"}, {"press": "Done Adding"}, 2],
+   "so": [
+    "asked_for = lambda seen: (node(seen, 'Find A Widget', 'TextInput') or {'value': None})['value'] or ''",
+    "focused(category).label in ('All Widgets', 'On This Page')",
+    "not on(dismissed, 'On This Page') and asked_for(dismissed) == 'Factories'",
+    "not on(narrow, 'On This Page')",
+    "focused(slashed).label == 'Find A Widget' and asked_for(slashed) == 'Factories'",
+    "asked_for(cleared) == '' and on(cleared, 'Done Adding')",
+    "all(on(whole, category_name) for category_name in defaults.categories)",
+    "titles = {defaults.titles[view] for view in defaults.titles}",
+    "listed = lambda seen: len([1 for title in titles if on(seen, title) or on(seen, title + ' · Not In This Recording')])",
+    "0 < listed(found_it) < listed(whole)",
+    "row = box(found_it, 'Factories', 'Button')",
+    "search = box(found_it, 'Find A Widget')",
+    "row[0] <= search[0] and search[2] <= row[2]",
+    "on(found_it, 'Race')",
+    "on(added, 'Done Adding')",
+    "races = lambda seen: len([1 for each in seen.app.page.widgets if (each.kind, each.view) == ('factories', 'race')])",
+    "len(it.app.page.widgets) == len(whole.app.page.widgets) + 1 and races(it) == races(whole) + 1"]}
+ ]
+}

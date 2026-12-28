@@ -1,0 +1,36 @@
+namespace collector.observe.changes.countries
+
+test "what is known of a project stands until the project, its variables or its country is touched" {
+    provide { collector.timing.Marking } {
+        let all = [PROJECT_PARTS, COUNTRY_RESETS, PROJECTS]
+        let look = collector.observe.changes.begin(all)
+        let mine = KnownProject { address: 0x5000, owner: 7 }
+        let other = KnownProject { address: 0x6000, owner: 8 }
+        let variables = collector.observe.changes.countries.CREWS
+        assert collector.timing.Marking.open(variables.number(), 64) != 0
+        look = collector.timing.Marking.look()
+        assert is_project_same(mine, variables, look)
+        let owners: Vec<u64> = []
+        assert touched_owners([mine, other], variables, look, mut owners) && owners == []
+        variables.touch_also(variables_of(other))
+        assert is_project_same(mine, variables, look) && !is_project_same(other, variables, look)
+        assert touched_owners([mine, other], variables, look, mut owners) && owners == [8]
+        PROJECT_PARTS.touch_also(mine.address)
+        assert !is_project_same(mine, variables, look)
+        look = collector.timing.Marking.look()
+        COUNTRY_RESETS.touch_also(8)
+        assert is_project_same(mine, variables, look) && !is_project_same(other, variables, look)
+        // A script wrote a variable of something that nobody knows.
+        variables.touch_every()
+        assert !is_project_same(mine, variables, look) && !touched_owners([mine], variables, look, mut owners)
+        variables.close()
+        collector.observe.changes.end(all)
+    }
+}
+
+test "only a country with states drifts" {
+    let made = collector.observe.changes.Made.new()
+    made.put_32(0x10000 + engine.country.Country.OWNED_STATE_COUNT.offset, 0)
+    made.put_32(0x20000 + engine.country.Country.OWNED_STATE_COUNT.offset, 3)
+    provide { engine.memory.Memory.Recorded(made.image()) } { assert !drifts(0x10000) && drifts(0x20000) && drifts(0x30000) }
+}

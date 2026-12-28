@@ -1,0 +1,123 @@
+/// The tactics of the game's files (Rust: `tactics::Content`).
+namespace map.windows.land_combat
+
+struct TacticBook {
+    phases: Vec<Vec<u8>>
+    tactics: Vec<Tactic>
+    /// Why the list may be shorter than the game's.
+    unsettled: Option<str>
+}
+struct Tactic { id: i32, token: Vec<u8>, rules: Result<TacticRules, str> }
+struct TacticRules {
+    /// Whether every country has it from the start.
+    is_active: bool
+    /// Whether the list shows it among the attacker's.
+    for_attacker: bool
+    trigger: Vec<content.parser.Item>
+    base: Vec<content.parser.Item>
+    phase: i32
+    display_phase: i32
+    effects: TacticEffects
+    /// The name of the tactic that undoes it, empty for none.
+    countered_by: Vec<u8>
+    /// The tag of the one country that sees it, and how the file writes that.
+    only_for: Option<(Vec<u8>, str)>
+    /// The name of its picture in the interface, or why there is none.
+    picture: Result<str, str>
+}
+/// What a tactic does to the width of the battle, to the speed of the attacker, and to the damage of each side and what of it goes to the organisation.
+@derive(Copy, Eq, Default)
+struct TacticEffects { width: i64, movement: i64, attacker: i64, attacker_organisation: i64, defender: i64, defender_organisation: i64 }
+
+/// Stands before the name of a tactic's picture. By itself it names the picture of no tactic.
+const TACTIC_PICTURE: str = "combat_tactic:"
+priv const TACTIC_FOLDER: str = "gfx/interface/landcombat/tactics/"
+
+/// Reads the list of tactics that somebody has read already. What a person should know of it goes to `notes`.
+fn TacticBook.of(database: content.military.combat_tactics.Database, mut notes: Vec<str>) -> TacticBook {
+    for reason in database.unsupported { notes.push("Combat tactics: $reason.") }
+    for reason in database.logged { notes.push("Combat tactics content error: $reason.") }
+    let tactics: Vec<Tactic> = Vec.with_capacity(database.tactics.len())
+    for at in 0..database.tactics.len() {
+        let own: view content.military.combat_tactics.Tactic = database.tactics[at]
+        let rules = (try rules_of(own, mut notes)).map_err({ move refusal => refusal.why })
+        tactics.push(Tactic { id: own.id, token: own.token.clone(), rules })
+    }
+    TacticBook { phases: database.phases.clone(), tactics, unsettled: if database.unsupported.is_empty() { .None } else { .Some(database.unsupported[0].clone()) } }
+}
+priv fn rules_of(own: content.military.combat_tactics.Tactic, mut notes: Vec<str>) -> TacticRules fails { content.Refused } {
+    let name = std.text.from_utf8_lossy(own.token)
+    if own.unproven is .Some(reason) { fail content.Refused { why: "tactic $name's ID or fields cannot be read as the game reads them: $reason" } }
+    let effects = own.effects
+    TacticRules {
+        is_active: flag_of(name, own.fields, "active", true, mut notes), for_attacker: flag_of(name, own.fields, "is_attacker", false, mut notes)
+        trigger: block_of(own.fields, "trigger"), base: block_of(own.fields, "base"), phase: own.phase, display_phase: own.display_phase
+        effects: TacticEffects { width: effects[0], movement: effects[1], attacker: effects[2], attacker_organisation: effects[3], defender: effects[4], defender_organisation: effects[5] }
+        countered_by: if last_field(own.fields, "countered_by") is .Some(at) { content.parser.c_string(own.fields[at].value.scalar() ?? []).to_vec() } else { [] }
+        only_for: if last_field(own.fields, "only_show_for") is .Some(at) { .Some((content.parser.c_string(own.fields[at].value.scalar() ?? []).to_vec(), shown_value(own.fields[at].value))) } else { .None }
+        picture: (try picture_of(name, own.fields)).map_err({ move refusal => refusal.why })
+    }
+}
+/// A yes or no; the last one that can be read counts.
+priv fn flag_of(tactic: str, fields: [content.parser.Item], key: str, default: bool, mut notes: Vec<str>) -> bool {
+    let state = default
+    for field in fields {
+        if !field.keyword_is(key) { continue }
+        let read: Option<bool> = if field.value.scalar() is .Some(text) { content.parser.read_bool(text) } else { .None }
+        if read is .Some(own) { state = own } else {
+            notes.push("Combat tactics: tactic $tactic's $key = ${shown_value(field.value)} is not exactly yes or no; the game logs an error and keeps ${if state { "yes" } else { "no" }}.")
+        }
+    }
+    state
+}
+fn shown_value(value: content.parser.Value) -> str { if value.scalar() is .Some(text) { std.text.from_utf8_lossy(text) } else { "{ ... }" } }
+/// Everything that stands in the blocks of a name.
+priv fn block_of(fields: [content.parser.Item], key: str) -> Vec<content.parser.Item> {
+    let out: Vec<content.parser.Item> = []
+    for field in fields {
+        if !field.keyword_is(key) { continue }
+        if field.value.items() is .Some(items) { for item in items { out.push(item.clone()) } }
+    }
+    out
+}
+/// Where the last field of a name stands: that one counts.
+priv fn last_field(fields: [content.parser.Item], key: str) -> Option<u64> {
+    let found: Option<u64> = .None
+    for at in 0..fields.len() { if fields[at].keyword_is(key) { found = .Some(at) } }
+    found
+}
+priv fn picture_of(tactic: str, fields: [content.parser.Item]) -> str fails { content.Refused } {
+    let .Some(at) = last_field(fields, "picture") else { fail content.Refused { why: "tactic $tactic has no picture field" } }
+    let .Some(text) = fields[at].value.scalar() else { fail content.Refused { why: "tactic $tactic's picture is not a value" } }
+    let name = std.text.from_utf8_slice(content.parser.c_string(text)) catch {
+        std.Malformed { .. } => fail content.Refused { why: "tactic $tactic's picture ${shown_value(fields[at].value)} is not UTF-8 before its first NUL, so its texture path cannot be formed" }
+    }
+    "$TACTIC_PICTURE$name"
+}
+/// The tactic that a recording names by its number and its name.
+fn TacticBook.rules(book: TacticBook, id: i32, token: [u8]) -> view TacticRules from { book } fails { content.Refused } {
+    let name = std.text.from_utf8_lossy(token)
+    if id < 1 { fail content.Refused { why: "recorded tactic $name's id $id is not a content tactic id" } }
+    let at = (id - 1).to_u64()
+    if at >= book.tactics.len() {
+        if book.unsettled is .Some(reason) { fail content.Refused { why: "recorded tactic $name's id $id is past the ${book.tactics.len()} combat tactics read before $reason" } }
+        fail content.Refused { why: "recorded tactic $name's id $id is past the content's ${book.tactics.len()} combat tactics" }
+    }
+    if book.tactics[at].id != id || book.tactics[at].token != token { fail content.Refused { why: "recorded tactic id $id is $name, but the content's tactic $id is ${std.text.from_utf8_lossy(book.tactics[at].token)}" } }
+    book.tactic_at(at).known()?
+}
+priv fn TacticBook.tactic_at(book: TacticBook, at: u64) -> view Tactic from { book } { book.tactics[at] }
+fn Tactic.known(tactic: Tactic) -> view TacticRules from { tactic } fails { content.Refused } { read_of(tactic.rules)? }
+fn TacticBook.effects(book: TacticBook, id: i32, token: [u8]) -> TacticEffects fails { content.Refused } { book.rules(id, token)?.effects }
+fn TacticBook.picture(book: TacticBook, id: i32, token: [u8]) -> str fails { content.Refused } {
+    match book.rules(id, token)?.picture { .Ok(name) => name.clone(), .Err(why) => fail content.Refused { why: why.clone() } }
+}
+/// The number of a tactic by its name, 0 for none of them. The last one counts.
+fn TacticBook.named(book: TacticBook, name: [u8]) -> i32 fails { content.Refused } {
+    if book.unsettled is .Some(why) { fail content.Refused { why: "the tactic name registry is incomplete: $why" } }
+    let found: i32 = 0
+    for tactic in book.tactics { if tactic.token.view_of() == name { found = tactic.id } }
+    found
+}
+/// The file of a tactic's picture by the name that the interface has for it. None: it is no such name.
+fn tactic_file(name: str) -> Option<str> { if name.starts_with(TACTIC_PICTURE) { .Some("$TACTIC_FOLDER${name[TACTIC_PICTURE.len()..]}.dds") } else { .None } }

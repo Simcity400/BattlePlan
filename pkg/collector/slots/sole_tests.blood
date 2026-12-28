@@ -1,0 +1,65 @@
+namespace collector.slots
+
+/// Stands for a writer whose files somebody has to close.
+priv linear struct Writer { lines: Vec<str> }
+priv fn Writer.close(move writer: Writer) -> u64 {
+    let Writer { lines } = move writer
+    lines.len()
+}
+priv const WRITER: Sole<Writer> = Sole.at(.TestWriter)
+
+/// Opens it. A value that isn't taken up has to be ended here. Answers how many lines that one had.
+priv fn refused_lines(move writer: Writer) -> Option<u64> needs { Native } {
+    let .Some(refused) = WRITER.open(move writer) else { return .None }
+    .Some(refused.close())
+}
+priv fn why_gone() -> Option<Gone> needs { Native } {
+    let held = WRITER.take() catch { gone => return .Some(gone) }
+    WRITER.give_back(move held)
+    .None
+}
+/// How many lines it had at its end, or none when there was nothing to end.
+priv fn ended() -> Option<u64> needs { Native } {
+    let .Some(writer) = WRITER.close() else { return .None }
+    .Some(writer.close())
+}
+
+test "a value is taken, given back and ended once, and a second one goes back to whoever brought it" {
+    provide { Native } {
+        assert why_gone() == .Some(.Closed) && ended().is_none()
+        assert refused_lines(Writer { lines: ["a"] }).is_none()
+        for line in ["b", "c"] {
+            let held = WRITER.take()?
+            held.value.lines.push(line.clone())
+            WRITER.give_back(move held)
+        }
+        assert refused_lines(Writer { lines: ["one", "two"] }) == .Some(2)
+        assert why_gone().is_none() && ended() == .Some(3)
+        assert why_gone() == .Some(.Closed) && ended().is_none()
+    }
+}
+
+test "whoever comes while it is taken hears that it is lost, and nobody waits" {
+    provide { Native } {
+        assert refused_lines(Writer { lines: [] }).is_none()
+        let held = WRITER.take()?
+        // So it looks behind a trap, too.
+        assert why_gone() == .Some(.Lost)
+        WRITER.give_back(move held)
+        assert why_gone().is_none() && ended() == .Some(0)
+    }
+}
+
+/// Not `linear`, as what the reader keeps: the compiler may copy it, and once did so without a word.
+priv const KEPT: Sole<Vec<Vec<u64>>> = Sole.at(.TestWriter)
+
+test "a value is moved out of its slot and back, however large, and nothing of it is copied" {
+    provide { Native } {
+        assert KEPT.open([[i; 3].to_vec() for i in 0u64..500]).is_none()
+        let before = std.perf.heap_allocs()
+        let held = KEPT.take()?
+        KEPT.give_back(move held)
+        assert std.perf.heap_allocs() == before
+        assert KEPT.close() is .Some(all) && all.len() == 500 && all[499][2] == 499
+    }
+}

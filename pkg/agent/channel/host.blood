@@ -1,0 +1,443 @@
+/// Serves a listener with one owner for the connection table, one worker per stream, partial-frame hang-up,
+/// oldest-idle eviction, and reserved overflow slots for control commands and immediate busy refusals.
+namespace agent.channel
+
+/// Default deadline for finishing a frame once its first byte has arrived: 5 seconds.
+/// After a complete request a quiet connection may stay open until its place is needed.
+pub const DEFAULT_PARTIAL: u64 = 5_000_000_000
+/// When every command is busy, give each new control one cancellation
+/// interval to start and one to finish. At 32 slots, even 300 half-sent
+/// frames must let session stop through within its two-second deadline.
+pub const OVERFLOW_IDLE: u64 = CANCEL_CHECK_EVERY
+
+/// A blocked worker still counts against the Blood pool's thread ceiling.
+/// Use six eighths for commands, one for control and one for the rest of
+/// the program. More processors also give the host more room.
+priv fn reserved() -> u64 needs { std.tasks.Tasks } {
+    std.num.max(256u64, std.tasks.Tasks.width().saturating_mul(16)) / 8
+}
+pub fn default_limit() -> u64 needs { std.tasks.Tasks } { reserved() * 6 }
+
+@derive(Copy, Eq)
+pub struct Limits {
+    /// May reduce the regular pool for a smaller host. Zero uses the full pool.
+    pub max_connections: u64 = 0
+    /// May reduce the control pool. Zero uses its full share.
+    pub control_slots: u64 = 0
+    /// A newly connected client has the usual 30-second command wait to begin its first frame.
+    pub first_within: u64 = 30_000_000_000
+    /// How long (nanoseconds) a client has to finish a frame once its first byte has arrived.
+    pub partial_within: u64 = DEFAULT_PARTIAL
+    /// How long (nanoseconds) an overflow connection waits for its first frame before the host hangs up.
+    pub overflow_within: u64 = OVERFLOW_IDLE
+}
+
+/// Handles requests on accepted connections. Provided by each host (app session, app window, recorder).
+pub shareable service Handler {
+    /// Handles one frame. `admitted`: `true` on a regular slot, `false` on an overflow slot when all regular slots
+    /// are occupied by active requests (control commands run as usual; other commands should write a busy refusal
+    /// immediately and return `false`). Returns `true` to keep reading more frames on this connection.
+    fn hear(mut stream: Stream, frame: std.json.Value, admitted: bool) -> bool
+}
+
+/// Standard busy refusal envelope for a request that arrived when all regular connection slots were occupied.
+pub fn busy_reply(frame: std.json.Value, code: str, message: str) -> std.json.Value {
+    let command = game.json.text_at(frame, "command") ?? "session"
+    agent.Reply.failed(agent.Failure.busy(code, message).with_hint("Try again in a moment, or close unused connections.")).envelope(command)
+}
+
+@derive(Copy, Eq)
+priv enum ConnState { Idle, Receiving, Working, Evicting, Closing }
+
+@derive(Copy, Eq)
+priv enum OwnerMsg {
+    Incoming
+    AcceptEnded
+    Claim { id: u64 }
+    BeginWork { id: u64 }
+    BackToIdle { id: u64, now: u64 }
+    Left { id: u64 }
+}
+
+priv linear struct WorkerStart { stream: Stream, evict: Stopper, claim_reply: std.sync.Receiver<bool>, inbox: sys.threads.Teller<OwnerMsg> }
+priv fn WorkerStart.close(move start: WorkerStart) needs { System } {
+    let WorkerStart { stream, evict, claim_reply, inbox } = move start
+    stream.close()
+    evict.close()
+    claim_reply.release()
+    inbox.close()
+}
+
+priv linear struct OwnerStart {
+    inbox_heard: sys.threads.Heard<OwnerMsg>
+    inbox_teller: sys.threads.Teller<OwnerMsg>
+    stopper: Stopper
+}
+priv fn OwnerStart.close(move start: OwnerStart) needs { System } {
+    let OwnerStart { inbox_heard, inbox_teller, stopper } = move start
+    inbox_heard.close()
+    inbox_teller.close()
+    stopper.close()
+}
+
+@derive(Copy, Eq)
+priv struct ConnMeta {
+    id: u64
+    state: ConnState
+    is_overflow: bool
+    idle_since: u64
+}
+
+priv linear struct ConnHandles {
+    evict: Stopper
+    claim_reply: std.sync.Channel<bool>
+    task: std.tasks.Task<(), std.tasks.NoError>
+}
+priv fn ConnHandles.finish(move conn: ConnHandles) needs { System, std.tasks.Tasks } {
+    let ConnHandles { evict, claim_reply, task } = move conn
+    std.tasks.Task.join_ok(move task)
+    evict.close()
+    claim_reply.release()
+}
+
+priv fn has_evicting(meta: Vec<ConnMeta>, want_overflow: bool) -> bool {
+    for i in 0..meta.len() {
+        if meta[i].is_overflow == want_overflow && meta[i].state == .Evicting { return true }
+    }
+    false
+}
+
+priv fn oldest_idle_index(meta: Vec<ConnMeta>, want_overflow: bool) -> Option<u64> {
+    let best: Option<(u64, u64, u64)> = .None
+    for i in 0..meta.len() {
+        if meta[i].is_overflow == want_overflow && meta[i].state == .Idle {
+            if best is .Some((_, since, best_id)) {
+                if meta[i].idle_since < since || (meta[i].idle_since == since && meta[i].id < best_id) {
+                    best = .Some((i, meta[i].idle_since, meta[i].id))
+                }
+            } else { best = .Some((i, meta[i].idle_since, meta[i].id)) }
+        }
+    }
+    if best is .Some((at, _, _)) { .Some(at) } else { .None }
+}
+
+/// Handles and metadata are inserted and removed together. Only this owner
+/// changes their order. Looking up a connection never moves a task or a channel.
+priv fn index_of(meta: Vec<ConnMeta>, id: u64) -> Option<u64> {
+    meta.find_index({ own => own.id == id })
+}
+
+priv fn drain_pending(mut pending: Vec<Stream>) needs { System } {
+    loop {
+        let s = pending.pop_linear() catch { std.NotFound {} => break }
+        s.close()
+    }
+}
+
+priv enum Admission { Ready, Stopped, Failed(str) }
+
+priv fn begin_shutdown(mut meta: Vec<ConnMeta>, mut handles: Vec<ConnHandles>, mut pending: Vec<Stream>, admitted: std.sync.Channel<Admission>) needs { Observer, System } {
+    if !pending.is_empty() {
+        drain_pending(mut pending)
+        let _ = admitted.send(.Stopped)
+    }
+    for i in 0..meta.len() {
+        if meta[i].state != .Closing {
+            meta[i].state = .Closing
+            Observer.state(meta[i].id, .Closing)
+        }
+    }
+    for conn in handles { conn.evict.share().stop() }
+}
+
+priv shareable service Observer {
+    fn state(id: u64, state: ConnState)
+}
+priv layer QuietObserver: Observer {
+    fn state(_: u64, _: ConnState) {}
+}
+
+priv fn talk_worker(id: u64, is_overflow: bool, handoff: std.sync.Channel<WorkerStart>, started: std.sync.Channel<bool>, limits: Limits) needs { Handler, System, std.sys.Net, std.sys.Clock } {
+    let got = try handoff.recv()
+    let _ = started.send(true)
+    let start = match move got {
+        .Ok(start) => start
+        .Err(_) => return
+    }
+    let WorkerStart { stream, evict, claim_reply, inbox } = move start
+    let first_within = if is_overflow { limits.overflow_within } else { limits.first_within }
+    let idle_within: Option<u64> = .Some(first_within)
+    let rest_within: u64 = if is_overflow { std.num.min(limits.partial_within, limits.overflow_within) } else { limits.partial_within }
+    loop {
+        let head = read_frame_start(mut stream, idle_within, .Some(evict)) catch { how => {
+            if how is .TimedOut {
+                let refusal = agent.Failure.timeout("The client did not start a request within ${first_within / 1_000_000} ms of connecting.")
+                let _ = try write_reply(stream, agent.Reply.failed(refusal).envelope("session"))
+            }
+            break
+        } }
+        let deadline = std.sys.Clock.now().saturating_add(rest_within)
+        if !inbox.tell(.Claim { id }) { break }
+        let claimed = match (try claim_reply.recv()) { .Ok(ok) => ok, .Err(_) => false }
+        if !claimed { break }
+        let frame = match (try read_frame_rest(mut stream, mut head, deadline, true)) {
+            .Ok(frame) => frame
+            .Err(.TimedOut) => {
+                let refusal = agent.Failure.timeout("The request did not arrive within ${rest_within / 1_000_000} ms of its first byte.")
+                let _ = try write_reply(stream, agent.Reply.failed(refusal).envelope("session"))
+                break
+            }
+            .Err(.Failed(broken)) => {
+                if broken.kind == .Invalid {
+                    let refusal = agent.Failure.usage("args.invalid", broken.why)
+                    let _ = try write_reply(stream, agent.Reply.failed(refusal).envelope("session"))
+                }
+                break
+            }
+            .Err(.Closed) | .Err(.Stopped) => { break }
+        }
+        let _ = inbox.tell(.BeginWork { id })
+        let goes_on = Handler.hear(mut stream, frame, !is_overflow)
+        if !goes_on || is_overflow { break }
+        idle_within = .None
+        let _ = inbox.tell(.BackToIdle { id, now: std.sys.Clock.now() })
+    }
+    stream.close()
+    evict.close()
+    claim_reply.release()
+    let _ = inbox.tell(.Left { id })
+    inbox.close()
+}
+
+priv fn run_owner(
+    owner_handoff: std.sync.Channel<OwnerStart>,
+    incoming: std.sync.Channel<Stream>,
+    admitted: std.sync.Channel<Admission>,
+    limits: Limits,
+) needs { Accepter, Handler, Observer, System, std.sys.Net, std.sys.Clock, std.tasks.Tasks } {
+    let start = match move (try owner_handoff.recv()) {
+        .Ok(start) => start
+        .Err(_) => return
+    }
+    let OwnerStart { inbox_heard, inbox_teller, stopper } = move start
+    let capacity = default_limit()
+    let limit = if limits.max_connections == 0 { capacity } else { std.num.min(capacity, limits.max_connections) }
+    let control = if limits.control_slots == 0 { reserved() } else { std.num.min(reserved(), limits.control_slots) }
+    let handoff = std.sync.Channel.new<WorkerStart>(1)
+    let started = std.sync.Channel.new<bool>(1)
+    scope {
+        let meta: Vec<ConnMeta> = []
+        let handles = Vec.new_linear<ConnHandles>()
+        let pending = Vec.new_linear<Stream>()
+        let (next_id, open, overflow): (u64, u64, u64) = (1, 0, 0)
+        let (shutting_down, accept_ended) = (false, false)
+        loop {
+            if !shutting_down && !pending.is_empty() {
+                if stopper.is_stopped() {
+                    shutting_down = true
+                    begin_shutdown(mut meta, mut handles, mut pending, admitted)
+                } else {
+                    let admit_as: Option<bool> = if open < limit {
+                        .Some(false)
+                    } else if has_evicting(meta, false) {
+                        .None
+                    } else if oldest_idle_index(meta, false) is .Some(at) {
+                        let evict_id = meta[at].id
+                        meta[at].state = .Evicting
+                        handles[at].evict.share().stop()
+                        Observer.state(evict_id, .Evicting)
+                        .None
+                    } else if overflow < control {
+                        .Some(true)
+                    } else if has_evicting(meta, true) {
+                        .None
+                    } else if oldest_idle_index(meta, true) is .Some(at) {
+                        let evict_id = meta[at].id
+                        meta[at].state = .Evicting
+                        handles[at].evict.share().stop()
+                        Observer.state(evict_id, .Evicting)
+                        .None
+                    } else { .None }
+                    if admit_as is .Some(is_overflow) {
+                        match move (try pending.pop_linear()) {
+                            .Ok(stream) => {
+                                match move Accepter.eviction_signal() {
+                                    .Ok(evict) => {
+                                        let id = next_id
+                                        next_id += 1
+                                        let now = std.sys.Clock.now()
+                                        let claim_reply = std.sync.Channel.new<bool>(1)
+                                        let claim_rx = claim_reply.with_receiver { r => r.share() }
+                                        match move handoff.send(WorkerStart { stream, evict: evict.share(), claim_reply: claim_rx, inbox: inbox_teller.share() }) {
+                                            .Ok(_) => {
+                                                if is_overflow { overflow += 1 } else { open += 1 }
+                                                let task = fork { talk_worker(id, is_overflow, handoff, started, limits) }
+                                                let _ = (try started.recv()).ok()
+                                                meta.push(ConnMeta { id, state: .Idle, is_overflow, idle_since: now })
+                                                handles.push_linear(ConnHandles { evict, claim_reply, task })
+                                                Observer.state(id, .Idle)
+                                                let _ = admitted.send(.Ready)
+                                            }
+                                            .Err(.Full { item }) | .Err(.Closed { item }) => {
+                                                item.close()
+                                                evict.close()
+                                                claim_reply.release()
+                                                let _ = admitted.send(.Failed("Couldn't give the connection to its worker."))
+                                            }
+                                        }
+                                    }
+                                    .Err(broken) => {
+                                        stream.close()
+                                        let _ = admitted.send(.Failed(broken.why.clone()))
+                                    }
+                                }
+                            }
+                            .Err(_) => {}
+                        }
+                    }
+                }
+            }
+            if shutting_down && accept_ended && handles.is_empty() { break }
+            let next: Option<OwnerMsg> = if shutting_down {
+                inbox_heard.next(.None)
+            } else {
+                match move next_word(inbox_heard, .None, .Some(stopper)) {
+                    .Said(msg) => .Some(msg)
+                    .Quiet | .Over => .None
+                }
+            }
+            match next {
+                .None => {
+                    if !shutting_down {
+                        shutting_down = true
+                        begin_shutdown(mut meta, mut handles, mut pending, admitted)
+                    } else if accept_ended && handles.is_empty() { break }
+                }
+                .Some(.Incoming) => {
+                    if move incoming.try_recv() is .Ok(stream) {
+                        if shutting_down || stopper.is_stopped() {
+                            stream.close()
+                            let _ = admitted.send(.Stopped)
+                        } else {
+                            pending.push_linear(move stream)
+                        }
+                    } else {
+                        let _ = admitted.send(.Failed("The connection didn't reach its owner."))
+                    }
+                }
+                .Some(.AcceptEnded) => {
+                    accept_ended = true
+                    if !shutting_down {
+                        shutting_down = true
+                        begin_shutdown(mut meta, mut handles, mut pending, admitted)
+                    }
+                }
+                .Some(.Claim { id }) => {
+                    if index_of(meta, id) is .Some(at) {
+                        let allowed = !shutting_down && meta[at].state == .Idle
+                        if allowed {
+                            meta[at].state = .Receiving
+                            Observer.state(id, .Receiving)
+                        }
+                        let _ = handles[at].claim_reply.send(allowed)
+                    }
+                }
+                .Some(.BeginWork { id }) => {
+                    if !shutting_down && index_of(meta, id) is .Some(at) {
+                        meta[at].state = .Working
+                        Observer.state(id, .Working)
+                    }
+                }
+                .Some(.BackToIdle { id, now }) => {
+                    if !shutting_down && index_of(meta, id) is .Some(at) {
+                        meta[at].state = .Idle
+                        meta[at].idle_since = now
+                        Observer.state(id, .Idle)
+                    }
+                }
+                .Some(.Left { id }) => {
+                    if index_of(meta, id) is .Some(at) {
+                        if meta[at].is_overflow { overflow -= 1 } else { open -= 1 }
+                        let _ = try meta.remove(at)
+                        if move (try handles.remove(at)) is .Ok(conn) { conn.finish() }
+                    }
+                }
+            }
+        }
+        for s in move pending { s.close() }
+        for conn in move handles { conn.finish() }
+    }
+    handoff.close_drain { move start => start.close() }
+    started.release()
+    inbox_heard.close()
+    inbox_teller.close()
+    stopper.close()
+}
+
+priv shareable service Accepter {
+    fn next_stream(mut listener: Listener) -> Result<Option<Stream>, Broken>
+    fn eviction_signal() -> Result<Stopper, Broken>
+}
+priv layer LiveAccepter: Accepter needs { System, std.sys.Net } {
+    fn next_stream(mut listener: Listener) -> Result<Option<Stream>, Broken> { try listener.accept() }
+    fn eviction_signal() -> Result<Stopper, Broken> { try Stopper.new() }
+}
+
+/// Accepts and serves connections on `listener` until its `Stopper` stops it or `accept` fails.
+/// Returns `.None` when stopped cleanly, or `.Some(why)` when accepting failed. The caller closes `listener`.
+pub fn serve(mut listener: Listener, limits: Limits) -> Option<str> needs { Handler, System, std.sys.Net, std.sys.Clock, std.tasks.Tasks } {
+    provide { LiveAccepter, QuietObserver } { serve_with_accepter(mut listener, limits) }
+}
+
+priv fn serve_with_accepter(mut listener: Listener, limits: Limits) -> Option<str> needs { Accepter, Handler, Observer, System, std.sys.Net, std.sys.Clock, std.tasks.Tasks } {
+    let (inbox_heard, inbox_teller) = sys.threads.line<OwnerMsg>(0)
+    let incoming = std.sync.Channel.new<Stream>(1)
+    let admitted = std.sync.Channel.new<Admission>(1)
+    let owner_handoff = std.sync.Channel.new<OwnerStart>(1)
+    match move owner_handoff.send(OwnerStart { inbox_heard, inbox_teller: inbox_teller.share(), stopper: listener.stopper() }) {
+        .Ok(_) => {}
+        .Err(.Full { item }) | .Err(.Closed { item }) => {
+            item.close()
+            inbox_teller.close()
+            incoming.close_drain { move s => s.close() }
+            admitted.release()
+            owner_handoff.close_drain { move o => o.close() }
+            return .Some("Couldn't start the connection owner.")
+        }
+    }
+    let lost = scope {
+        let owner = fork { run_owner(owner_handoff, incoming, admitted, limits) }
+        let lost = loop {
+            match move Accepter.next_stream(mut listener) {
+                .Ok(.Some(stream)) => {
+                    match move incoming.send(move stream) {
+                        .Ok(_) => {
+                            if !inbox_teller.tell(.Incoming) { break Option<str>.Some("The connection owner stopped listening.") }
+                            match (try admitted.recv()) {
+                                .Ok(.Ready) => {}
+                                .Ok(.Stopped) => { break Option<str>.None }
+                                .Ok(.Failed(why)) => { break Option<str>.Some(why.clone()) }
+                                .Err(_) => { break Option<str>.Some("The connection owner closed before answering.") }
+                            }
+                        }
+                        .Err(.Full { item }) | .Err(.Closed { item }) => {
+                            item.close()
+                            break Option<str>.Some("Couldn't send the connection to its owner.")
+                        }
+                    }
+                }
+                .Ok(.None) => { break Option<str>.None }
+                .Err(broken) => { break Option<str>.Some(broken.why.clone()) }
+            }
+        }
+        listener.stopper.share().stop()
+        let _ = inbox_teller.tell(.AcceptEnded)
+        inbox_teller.close()
+        std.tasks.Task.join_ok(move owner)
+        lost
+    }
+    incoming.close_drain { move s => s.close() }
+    owner_handoff.close_drain { move o => o.close() }
+    admitted.release()
+    lost
+}

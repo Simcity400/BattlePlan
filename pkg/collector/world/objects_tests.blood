@@ -1,0 +1,109 @@
+namespace collector.world
+
+/// Boxes in a list at `GAME`: each has a number, and where to find more of it.
+priv fn boxes() -> (Made, Vec<u64>) {
+    let made = Made.new(0x100)
+    let all: Vec<u64> = []
+    for i in 0u32..12 {
+        let box = made.alloc(16)
+        let more = made.alloc(8)
+        made.put_32(box, i)
+        made.put_64(box + 8, more)
+        made.put_32(more, i * 100)
+        all.push(box)
+    }
+    made.put_addresses(GAME, all)
+    (made, all)
+}
+priv fn listed_boxes() -> ObjectRead<Vec<u64>> needs { engine.memory.Memory } {
+    provide { engine.memory.Memory.Noting() } {
+        let found: Vec<u64> = []
+        let went = try {
+            let list = engine.memory.List.read(GAME, 8) ?? { fail engine.memory.Refused { why: "no list" } }
+            list.pointers("no box") { _, pointer => found.push(pointer) }?
+        }
+        let answer: Result<Vec<u64>, engine.memory.Refused> = if went is .Err(refused) { .Err(refused.clone()) } else { .Ok(move found) }
+        ObjectRead { went: move answer, log: collector.raw.Noted.taken() }
+    }
+}
+priv fn box_at(address: u64) -> ObjectRead<(u32, u32)> needs { engine.memory.Memory } {
+    provide { engine.memory.Memory.Noting() } {
+        let went = try {
+            let number = engine.memory.read<u32>(address) ?? { fail engine.memory.Refused { why: "no number" } }
+            let more = engine.memory.read<u64>(address + 8) ?? { fail engine.memory.Refused { why: "no way" } }
+            (number, engine.memory.read<u32>(more) ?? { fail engine.memory.Refused { why: "nothing more" } })
+        }
+        ObjectRead { went, log: collector.raw.Noted.taken() }
+    }
+}
+/// An hour, whose frame is staged unless it `is_lost`.
+priv fn hour(mut objects: Objects<(u32, u32)>, made: Made, is_lost: bool) -> Result<(), engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(made.image()) } {
+        objects.each_picture() { mut picture => picture.compare_by_reading() }
+        let went = try objects.look({ => listed_boxes() }, { key => box_at(key) })
+        if is_lost { objects.forget() } else { objects.each_picture() { mut picture => picture.settled() } }
+        went
+    }
+}
+
+test "the rows of kept objects are those of a walk over all, in the order of the list, and only what differs is walked" {
+    let (made, all) = boxes()
+    let objects: Objects<(u32, u32)> = Objects.new("Boxes")
+    assert hour(mut objects, made, false).is_ok()
+    for i in 1u32..300 {
+        // The first one is out of the list at times.
+        let one = all[1 + (i * 7).to_u64() % (all.len() - 1)]
+        let walked: u64 = 1
+        match i % 6 {
+            0 => made.put_32(one, 1000 + i)
+            1 => made.put_32(made.long_at(one + 8), 5000 + i)
+            2 => {
+                // The list has them in another order, and one of them is gone.
+                let last = all.pop() ?? 0
+                let turned: Vec<u64> = [last]
+                for one in all { turned.push(one) }
+                all = move turned
+                made.put_addresses(GAME, if i % 4 == 0 { all[1..] } else { all.view_of() })
+                walked = 0
+            }
+            3 => {
+                let more = made.alloc(8)
+                made.put_32(more, i)
+                made.put_64(one + 8, more)
+            }
+            _ => walked = 0
+        }
+        let number = objects.number()
+        assert hour(mut objects, made, false).is_ok()
+        if i % 6 != 2 { assert objects.picture.cost().walked == walked && (objects.number() == number) == (walked == 0) }
+        let anew: Objects<(u32, u32)> = Objects.new("Boxes")
+        assert hour(mut anew, made, false).is_ok() && anew.rows() == objects.rows()
+        if i % 40 == 0 {
+            assert hour(mut objects, made, true).is_ok() && objects.rows().is_empty()
+            assert hour(mut objects, made, false).is_ok() && anew.rows() == objects.rows()
+        }
+    }
+    // An hour in which nobody asks: the picture is as good as gone, and what has changed meanwhile isn't missed.
+    provide { engine.memory.Memory.Recorded(made.image()) } { objects.each_picture() { mut picture => { picture.compare_by_reading(); picture.settled() } } }
+    made.put_32(all[1], 77)
+    assert hour(mut objects, made, false).is_ok() && objects.rows().any({ row => row.0 == 77 })
+    // One that can't be read refuses all of them by its reason, and nothing is kept.
+    assert hour(mut objects, made.without(all[3] + 8, 8), false) is .Err(refused) && refused.why == "no way" && objects.rows().is_empty()
+    assert hour(mut objects, made, false).is_ok() && !objects.rows().is_empty()
+}
+
+test "a list of nothing is a list: it stands from hour to hour, and whatever comes into it is read" {
+    let (made, all) = boxes()
+    let objects: Objects<(u32, u32)> = Objects.new("Boxes")
+    let nobody: Vec<u64> = []
+    let lists: [[u64]; 7] = [nobody, nobody, nobody, all[2..3], all[2..3], nobody, nobody]
+    for i in 0..lists.len() {
+        let number = objects.number()
+        provide { engine.memory.Memory.Recorded(made.image()) } {
+            objects.each_picture() { mut picture => picture.compare_by_reading() }
+            assert (try objects.look_at(lists[i], { key => box_at(key) })).is_ok()
+            objects.each_picture() { mut picture => picture.settled() }
+        }
+        assert objects.rows().len() == lists[i].len() && (objects.number() == number) == (i != 0 && lists[i] == lists[i - 1])
+    }
+}

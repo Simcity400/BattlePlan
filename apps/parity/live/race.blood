@@ -1,0 +1,151 @@
+/// The recorder writes and compacts at its own pace while an app follows it with one look a second: nothing of what is open may be closed, a sound file is never called damaged, and what an open map holds and remembers at the end is that of a map that is opened then.
+///
+/// `parity_live race JOURNAL_FOLDER NEW.battleplan COMPACTS PACE LOOK`: compacts behind so many hours, milliseconds between two saves and between two looks.
+namespace parity_live
+
+fn wait_ms(ms: i64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.Duration { ns: ms * 1_000_000 }) }
+priv fn write_all(folder: str, path: str, compacts: u64, pace: i64, lent: publish.live.Lent) -> str needs { publish.Outside } fails { publish.Failed } {
+    let start = publish.encode.journal_start(folder, 0)?
+    let orders = publish.live.Orders.everything()
+    if publish.encode.facts_beside(folder, start.campaign) is .Some(file) { orders.facts = .File { path: file.clone() } }
+    orders.rhythm.cadence.hours = 1
+    orders.rhythm.compacts = compacts
+    let opening = publish.live.Opening { path: path.clone(), source: publish.encode.SOURCE.clone(), capture: 0, kept: .Through(.None), is_over: false, rhythm: orders.rhythm }
+    let heard = publish.live.Heard.nothing()
+    let writer = publish.live.LiveWriter.open(opening, lent) catch { why => fail publish.Failed { why: why.text() } }
+    defer writer.close()
+    let journal = record.journal.Journal.open(folder, 0, true)
+    defer journal.close()
+    journal.start(writer.segments()) catch { why => fail publish.Failed { why: why.text() } }
+    let commits: u64 = 0
+    loop {
+        let progress = writer.advance(mut journal, orders, mut heard, lent, { given => !given.commits.is_empty() }) catch { why => fail publish.Failed { why: why.text() } }
+        commits += heard.commits.len()
+        heard.commits.clear()
+        if progress is .Waiting {
+            writer.finish_stopped(mut journal, orders, mut heard, lent, "the journal ends") catch { why => fail publish.Failed { why: why.text() } }
+            commits += heard.commits.len()
+        }
+        if progress is .Waiting | .Finished { break }
+        if pace > 0 { wait_ms(pace) }
+    }
+    let installed: u64 = 0
+    for ended in heard.compactions { if ended is .Installed { .. } { installed += 1 } }
+    "$commits commits, $installed compactions"
+}
+/// `once`: what a single scan says, as the app took it before. `missed`: newer states that could not be opened, `in_a_row`: how many one behind the other at most.
+priv struct Raced { followed: u64 = 0, missed: u64 = 0, in_a_row: u64 = 0, once: u64 = 0, warned: u64 = 0, map_missed: u64 = 0, elsewhere: u64 = 0 }
+/// A window that is open over the map, asked again between the campaign's new state and that of the map. `left`: how often the file left its question open, `again`: how often the map's new hand answered it then, `wrong`: how
+/// often an answer had a refusal in it.
+priv struct Windowed { asked: u64 = 0, left: u64 = 0, again: u64 = 0, wrong: u64 = 0 }
+
+fn race(folder: str, path: str, compacts: u64, pace: i64, look: i64) -> bool needs { publish.Outside, facts.kit.Content } {
+    let (over, never) = (record.write.Stop.new(), record.write.Stop.new())
+    let told = Raced {}
+    let seen = Windowed {}
+    let is_right = true
+    scope {
+        let writing = fork {
+            let own_pace = record.session.Pace.new()
+            let lent = publish.live.Lent { pace: own_pace, beside: .None, installed: content.layers.ResolveOptions { game_dir: "", user_dir: "", cache_dir: "" } }
+            let said = match (try write_all(folder, path, compacts, pace, lent)) { .Ok(own) => own.clone(), .Err(publish.Failed { why }) => "writer: $why" }
+            own_pace.close()
+            over.ask()
+            said
+        }
+        let ask = campaign.open.Opening { path: path.clone(), joins: std.BTreeMap.new() }
+        let open = Vec.new_linear<campaign.open.Campaign>()
+        while open.is_empty() && !over.is_asked() { match move (try campaign.open.Campaign.start(ask, never)) { .Ok(own) => open.push_linear(move own), .Err(_) => wait_ms(5) } }
+        let maps = Vec.new_linear<MapKept>()
+        let row: u64 = 0
+        let sound = record.file.Sound.nothing()
+        while !open.is_empty() && !over.is_asked() {
+            wait_ms(look)
+            let known = open[0].known()
+            if maps.is_empty() && (try MapKept.open(open[0])) is .Ok(own) { maps.push_linear(move own) }
+            if maps.len() == 1 && (try MapKept.open_slowly(open[0])) is .Ok(own) { maps.push_linear(move own) }
+            if !(campaign.open.look(known) is .Saved | .Rewritten | .Damaged { .. }) {
+                // The hours of the state that is open are tried once more.
+                for at in 0..maps.len() { if (try maps[at].go_on(open[0])) is .Err(publish.Failed { why }) { say(why); is_right = false } }
+                continue
+            }
+            match move (try campaign.open.Campaign.start_again(known, never)) {
+                .Err(why) => {
+                    told.missed += 1
+                    row += 1
+                    told.in_a_row = std.num.max(told.in_a_row, row)
+                    say("missed a state behind revision ${known.revision.number}: ${why.text()}")
+                    continue
+                }
+                .Ok(own) => {
+                    told.followed += 1
+                    row = 0
+                    let old = open[0].change_to(move own)
+                    old.close()
+                }
+            }
+            // The campaign is ahead of the map, whose hand is on the state before.
+            let (is_left, had): (bool, u64) = (false, 0)
+            if !maps.is_empty() {
+                had = maps[0].went_on
+                for back in 0i32..2 {
+                    if !maps[0].has_hour(back) { continue }
+                    seen.asked += 1
+                    let says = maps[0].window(back)
+                    if says is .None { is_left = true } else if says is .Some(words) && words.contains("unavailable") {
+                        seen.wrong += 1
+                        say("a refusal taken for an answer, $back hours before the map's last at revision ${maps[0].hand.recording.container.root.revision}: $words")
+                    }
+                }
+                if is_left { seen.left += 1 }
+            }
+            for at in 0..maps.len() {
+                match (try maps[at].go_on(open[0])) {
+                    .Ok(went) => if !went { told.map_missed += 1 }
+                    .Err(publish.Failed { why }) => { say(why); is_right = false }
+                }
+            }
+            if is_left && maps[0].went_on != had && maps[0].window(0) is .Some(words) && !words.contains("unavailable") { seen.again += 1 }
+            let now = open[0].known()
+            if !is_whole_once(now, never) { told.once += 1 }
+            match campaign.open.check(now, never, mut sound, { turns => wait_ms(200); turns < 50 }) {
+                .Some(.Damaged(_) | .Unreadable(_)) => { told.warned += 1 }
+                .Some(.Elsewhere) => told.elsewhere += 1
+                .Some(.Whole) | .None => {}
+            }
+        }
+        if maps.is_empty() { is_right = false }
+        for at in 0..maps.len() { say("${if at == 0 { "the map" } else { "one that is still loading" }}: ${maps[at].told()}") }
+        if !maps.is_empty() && !open.is_empty() {
+            // The writer is over by now.
+            if campaign.open.look(open[0].known()) is .Saved | .Rewritten | .Damaged { .. } && move (try campaign.open.Campaign.start_again(open[0].known(), never)) is .Ok(own) {
+                let old = open[0].change_to(move own)
+                old.close()
+            }
+            for at in 0..maps.len() {
+                for _ in 0..3 {
+                    maps[at].read_rest()
+                    let _ = try maps[at].go_on(open[0])
+                }
+                maps[at].read_rest()
+                match (try maps[at].check_all(open[0])) {
+                    .Ok(all) => say(all)
+                    .Err(publish.Failed { why }) => { say(why); is_right = false }
+                }
+            }
+        }
+        for own in move maps { own.close() }
+        for own in move open { own.close() }
+        let wrote = writing.join_ok()
+        say("followed ${told.followed}, missed ${told.missed} (${told.in_a_row} in a row), the map ${told.map_missed}; a single scan calls ${told.once} damaged, the check ${told.warned}, and ${told.elsewhere} times the file had gone on; $wrote")
+    }
+    say("a window between two states: asked ${seen.asked} times, ${seen.left} times no answer, ${seen.again} of these answered by the map's next hand, ${seen.wrong} refusals taken for an answer")
+    is_right && seen.wrong == 0 && told.warned == 0 && told.followed > 0
+}
+priv fn is_whole_once(known: campaign.open.Known, stop: record.write.Stop) -> bool needs { publish.Outside } {
+    let hand = campaign.open.Hand.open(known, stop) catch { _ => return false }
+    defer hand.close()
+    let unpacker = hand.recording.container.unpacker()
+    defer unpacker.close()
+    (try hand.recording.container.damaged_parts({ => true }, mut unpacker)) is .Ok(.Some(parts)) && parts.is_empty()
+}

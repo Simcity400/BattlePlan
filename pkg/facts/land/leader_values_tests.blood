@@ -1,0 +1,7 @@
+/// The values of commanders' traits and skills, which come with as many decimals as they need.
+namespace facts.land
+
+test "a trait's value has five decimals in its column, however few it is written with" {
+    let units: Vec<game.number.Wide> = [units_with_five(value.number.Fixed.from_i64(25, 3)?), units_with_five(value.number.Fixed.from_i64(-25, 2)?), units_with_five(value.number.Fixed.integer(3)), units_with_five(value.number.Fixed.from_i64(12_345, 5)?)]
+    assert units == [game.number.Wide.from_i64(2_500), game.number.Wide.from_i64(-25_000), game.number.Wide.from_i64(300_000), game.number.Wide.from_i64(12_345)]
+}

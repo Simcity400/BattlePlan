@@ -1,0 +1,19 @@
+{
+ "about": "The command line renders a page in the size asked for, and refuses a size beyond 2160p and a map without the game by their names",
+ "from": ["acceptance.rs the_command_line_renders_a_page_and_refuses_a_size_past_2160p_and_a_map_without_the_game_s_folders_by_name"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"fixture": ["factories/race", "army-size/race"]}},
+  [["render", "$(campaign)", "--target", "page:fixture", "--hour", "20", "--size", "640x360", "--data", "$(run)/data", "--out", "$(run)/page.png"],
+    "same_path(it.path, run + '/page.png') and it.size == [640, 360]",
+    "picture(run + '/page.png').size == [640, 360]"],
+  [["export", "$(campaign)", "--target", "page:fixture", "--from", "10", "--to", "20", "--size", "4096x2160", "--data", "$(run)/data", "--out", "$(run)/uhd.mp4"],
+    "fails *",
+    "exit == 2",
+    "'Sizes go up to 2160p (3840 × 2160)' in out"],
+  {"folder": "$(run)/no-game"},
+  {"settings": "$(changed(defaults.settings, 'folders.game', native(run + '/no-game')))"},
+  [["render", "$(campaign)", "--target", "map", "--hour", "20", "--data", "$(run)/data", "--out", "$(run)/map.png"], "fails *", "exit == 1", "'game folder' in out"],
+  {"check": ["not exists(run + '/uhd.mp4') and not exists(run + '/map.png')"]}
+ ]
+}

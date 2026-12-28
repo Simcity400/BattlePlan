@@ -1,0 +1,9 @@
+namespace engine.parts
+
+@derive(Copy)
+pub struct ScientistSkillEntry {}
+
+pub const ScientistSkillEntry.EXPERIENCE: engine.memory.Field<ScientistSkillEntry, i64> = engine.memory.Field { offset: 0x10 }
+pub const ScientistSkillEntry.LEVEL: engine.memory.Field<ScientistSkillEntry, i32> = engine.memory.Field { offset: 0x18 }
+pub const ScientistSkillEntry.STRIDE: u64 = 0x20
+pub const ScientistSkillEntry.TOKEN: engine.memory.Field<ScientistSkillEntry, u32> = engine.memory.Field { offset: 0x0 }

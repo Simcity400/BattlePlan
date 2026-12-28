@@ -1,0 +1,199 @@
+/// The documents as files. Every folder comes from the caller.
+namespace settings.files
+
+/// Where the four documents lie.
+@derive(Eq)
+pub struct Documents { pub settings: str, pub layouts: str, pub notes: str, pub simulator: str }
+/// In this folder of the app.
+pub fn Documents.under(folder: str) -> Documents { Documents { settings: sys.files.join(folder, "settings.json"), layouts: sys.files.join(folder, "pages.json"), notes: sys.files.join(folder, "campaign-notes.json"), simulator: sys.files.join(folder, "naval-simulator.json") } }
+
+/// The identity of the last complete file actually read or written, before any conversion or session overrides.
+/// A missing, damaged or locked file gives no permission to replace even a perfectly readable document.
+@derive(Copy, Eq)
+pub struct Revision { priv digest: Option<[u8; 32]> = .None, priv was_confirmed: bool = false }
+pub fn Revision.none() -> Revision { Revision {} }
+
+/// Only the revision of the document being saved travels to the worker.
+pub struct Sources { priv documents: Vec<(str, Revision)> = [] }
+pub fn Sources.new() -> Sources { Sources {} }
+pub fn Sources.revision(sources: Sources, name: str) -> Revision {
+    for entry in sources.documents { if entry.0 == name { return entry.1 } }
+    Revision {}
+}
+pub fn Sources.remember(mut sources: Sources, name: str, revision: Revision) {
+    for entry in mut sources.documents {
+        if entry.0 == name { entry.1 = revision; return }
+    }
+    sources.documents.push((name.clone(), revision))
+}
+pub fn Sources.open<T: settings.machine.Document + game.json.Serde>(mut sources: Sources, path: str) -> settings.machine.Restored<T> needs { std.sys.Fs, sys.files.Native } {
+    let revision = Revision {}
+    let restored = load_at<T>(path, mut revision)
+    sources.remember(settings.machine.Document.name<T>(), revision)
+    restored
+}
+
+/// A read-only caller has no need to keep the revision.
+pub fn load<T: settings.machine.Document + game.json.Serde>(path: str) -> settings.machine.Restored<T> needs { std.sys.Fs, sys.files.Native } {
+    let revision = Revision {}
+    load_at<T>(path, mut revision)
+}
+pub fn load_at<T: settings.machine.Document + game.json.Serde>(path: str, mut revision: Revision) -> settings.machine.Restored<T> needs { std.sys.Fs, sys.files.Native } {
+    revision = Revision {}
+    let read = try std.sys.Fs.read(path)
+    match move read {
+        .Ok(bytes) => match move settings.machine.restored<T>(bytes) {
+            .Unreadable(.Damaged(why)) => {
+                let aside = name_aside(path, bytes, "damaged")
+                if settings.machine.salvaged<T>(bytes) is .Some(document) { .Partly { document, why: why.clone(), aside } } else { .Unreadable(.Kept { why: why.clone(), aside }) }
+            }
+            .Unreadable(.UnknownVersion(version)) => .Unreadable(.Foreign(version))
+            whole => {
+                if whole is .Read(_) { revision.digest = .Some(std.hash.blake3(bytes)) }
+                whole
+            }
+        }
+        .Err(refused) => if refused.kind is .NotFound { .Missing } else { .Unreadable(.Unavailable(sys.files.why_unreadable(path) ?? "$refused")) }
+    }
+}
+
+/// The file name under which a damaged document is kept. It tells what the file held, so the next damaged one gets another.
+@overflow(wrap)
+priv fn name_aside(path: str, bytes: [u8], kind: str) -> str {
+    let sum: u64 = 0xcbf2_9ce4_8422_2325
+    for byte in bytes { sum = (sum ^ byte.to_u64()) * 0x0000_0100_0000_01b3 }
+    let (letters, digits) = ("0123456789abcdef", "")
+    for place in 0u32..8 {
+        let at = (sum >> (28 - place * 4)) & 15
+        digits.push(letters[at..at + 1])
+    }
+    let name = if game.text.parent_path(path) is .Some(folder) { path[folder.len() + 1..].clone() } else { path.clone() }
+    let stem = if name.ends_with(".json") { name[..name.len() - 5].clone() } else { name.clone() }
+    "$stem.$kind-$digits.json"
+}
+/// Keep the exact bytes seen under the writer lock for comparison with the file eventually displaced.
+priv fn make_way<T: settings.machine.Document + game.json.Serde>(path: str, revision: Revision, replacement: [u8], mut foreign: bool) -> (Option<Vec<u8>>, Option<str>) needs { std.sys.Fs, sys.places.Native, sys.files.Native } fails { record.settings.Failed } {
+    let read = try std.sys.Fs.read(path)
+    if read is .Err(refused) {
+        if refused.kind is .NotFound { return (.None, .None) }
+        fail refused_with("The file that is there now could not be read, so it was not replaced: ${sys.files.why_unreadable(path) ?? "$refused"}")
+    }
+    let .Ok(bytes) = move read else { fail refused_with("Could not read $path.") }
+    if bytes == replacement || (revision.digest is .Some(sum) && sum == std.hash.blake3(bytes)) { return (.Some(move bytes), .None) }
+    let other = settings.machine.restored<T>(bytes)
+    if other is .Unreadable(.UnknownVersion(version)) {
+        foreign = true
+        fail refused_with("The file is version $version, which this BattlePlan cannot read, so it was not replaced. Update BattlePlan, or rename the file to begin a new one.")
+    }
+    let folder = game.text.parent_path(path) ?? ""
+    let aside = sys.files.join(folder, name_aside(path, bytes, if other is .Read(_) { "previous" } else { "damaged" }))
+    // The short hash is a name, not proof that this is the same file. Never replace an earlier recovery copy.
+    match (try std.sys.Fs.read(aside)) {
+        .Ok(held) => {
+            if held != bytes { fail refused_with("Another file already occupies $aside. Move it before trying again.") }
+            // This might be a retry after a rename whose flush failed.
+            sys.places.sync(aside) catch { refused => fail refused_with(sys.files.system_words(refused.code)) }
+        }
+        .Err(refused) => {
+            if !(refused.kind is .NotFound) { fail refused_with("Could not check the recovery copy at $aside: $refused") }
+            let staged = sys.places.stage_path(aside)
+            record.settings.write_new(staged, bytes)?
+            errdefer remove_quietly(staged)
+            sys.places.sync(staged) catch { fault => fail refused_with(sys.files.system_words(fault.code)) }
+            let kept = sys.places.rename_new(staged, aside) catch { fault => fail refused_with(sys.files.system_words(fault.code)) }
+            if kept.unconfirmed is .Some(fault) { fail refused_with("Could not confirm the recovery copy at $aside: ${sys.files.system_words(fault.code)}") }
+        }
+    }
+    (.Some(move bytes), .Some(aside))
+}
+
+/// A second BattlePlan respects the lock, but a sync program need not.
+/// Never overwrite a new arrival at an empty path. For an occupied path,
+/// only release the displaced file when its bytes match the ones checked.
+priv fn put_document(_receipt: record.settings.Receipt, staged: str, path: str, before: Option<Vec<u8>>, mut kept: Option<str>) -> record.settings.Applied<()> needs { std.sys.Fs, sys.places.Native, sys.files.Native } fails { record.settings.Failed } {
+    let .Some(original) = before else {
+        sys.places.sync(staged) catch { fault => fail refused_with(sys.files.system_words(fault.code)) }
+        let placed = sys.places.rename_new(staged, path) catch { fault => fail refused_with("Could not save $path: ${sys.files.system_words(fault.code)}") }
+        return record.settings.Applied.new((), placed)
+    }
+    let previous = sys.places.previous_path(staged)
+    let placed = sys.places.replace_keeping(staged, path) catch { fault => {
+        if previous != staged && (try std.sys.Fs.read(previous)).is_ok() { kept = .Some(previous.clone()) }
+        fail refused_with("Could not save $path: ${sys.files.system_words(fault.code)}")
+    } }
+    // Check for open writers first. If the last one closed before the check,
+    // this read sees its final edit. Otherwise keep the name for later writes.
+    let changing = sys.places.may_still_change(previous)
+    if (try std.sys.Fs.read(previous)) is .Ok(bytes) && bytes == original && !changing {
+        remove_quietly(previous)
+    } else {
+        kept = .Some(previous)
+    }
+    record.settings.Applied.new((), placed)
+}
+
+/// Why a document isn't on the disk, for the user.
+pub struct NotSaved { pub why: str, pub is_foreign: bool = false }
+/// The first line of a reason is for everybody, what follows for those who ask.
+priv fn not_saved(name: str, why: str) -> NotSaved {
+    let cut: Option<u64> = try why.find("\n")
+    if cut is .Some(at) { NotSaved { why: "${why[..at]}\nCouldn\u{2019}t save the $name: ${why[at + 1..]}" } } else { NotSaved { why: "$why\nCouldn\u{2019}t save the $name." } }
+}
+priv fn remove_quietly(path: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove(path) }
+priv fn refused_with(why: str) -> record.settings.Failed { record.settings.Failed { kind: .Invalid, why: why.clone() } }
+/// Writes a document, whole or not at all, while no other BattlePlan writes it. The answer is a warning, if there is one.
+///
+/// `judge` says why this path must not be written, if it must not: BattlePlan never writes into the game's folder, the Paradox user
+/// folder or over a recording. It is asked before anything is made and again when the new file is ready, so whoever calls can stop a
+/// write there as well. `explain` puts a refusal of the system into words, first the line for everybody.
+pub fn save<T: settings.machine.Document + game.json.Serde + std.Clone>(
+    exit: record.settings.Exit, path: str, document: T, judge: str -> Option<str>, explain: record.settings.Failed -> str,
+) -> Option<str> needs { std.sys.Fs, sys.places.Native, sys.files.Native } fails { NotSaved } {
+    let revision = Revision {}
+    let kept: Option<str> = .None
+    let warning = save_at<T>(exit, path, document, mut revision, mut kept, judge, explain)?
+    if warning.is_some() { warning } else { kept }
+}
+/// A successful write supplies the next comparison point, including a write followed immediately by a queued edit.
+pub fn save_at<T: settings.machine.Document + game.json.Serde + std.Clone>(
+    exit: record.settings.Exit, path: str, document: T, mut revision: Revision, mut kept: Option<str>, judge: str -> Option<str>, explain: record.settings.Failed -> str,
+) -> Option<str> needs { std.sys.Fs, sys.places.Native, sys.files.Native } fails { NotSaved } {
+    let name = settings.machine.Document.name<T>()
+    if judge(path) is .Some(why) { fail not_saved(name, why) }
+    let text = settings.machine.written<T>(document)
+    let digest = std.hash.blake3(text)
+    let lock = settings.paths.Path.of(path).with_ending("lock").text
+    // On Linux a successful exchange can leave a user's document at this name.
+    let stage = sys.places.stage_path(path)
+    let staged = if std.os.target() is .Windows { stage } else { "$stage.previous.json" }
+    let foreign = false
+    let applied = exit.under_lock<record.settings.Applied<()>>(lock, .Change, { receipt =>
+        // Another part of this save may still be due. Skip a confirmed replacement
+        // only while its exact bytes are still here, under the same writer lock.
+        if revision.was_confirmed && revision.digest == .Some(digest) {
+            if (try std.sys.Fs.read(path)) is .Ok(bytes) && bytes == std.bytes.of_str(text) {
+                kept = .None
+                return .Ok(record.settings.Applied { value: (), warning: .None })
+            }
+        }
+        try {
+            record.settings.write_new(staged, text)?
+            errdefer remove_quietly(staged)
+            if judge(path) is .Some(why) { fail refused_with(why) }
+            let (before, copy) = make_way<T>(path, revision, text, mut foreign)?
+            kept = copy
+            put_document(receipt, staged, path, before, mut kept)?
+        }
+    }) catch { refused => fail NotSaved { is_foreign: foreign, ..not_saved(name, explain(refused)) } }
+    revision.digest = .Some(digest)
+    revision.was_confirmed = applied.warning.is_none()
+    applied.warning
+}
+
+/// The folders that the app and the recorder share, as the app has them. The game's folder is the app's own.
+pub fn shared_folders(shared: record.settings.SharedFolders) -> settings.choices.Folders {
+    let folders = settings.choices.Folders.none()
+    if shared.user is .Some(user) { folders.user = .Some(settings.paths.Path.of(user)) }
+    if shared.recordings is .Some(recordings) { folders.recordings = .Some(settings.paths.Path.of(recordings)) }
+    folders
+}

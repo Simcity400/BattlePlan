@@ -1,0 +1,22 @@
+{
+ "about": "A map that loads says so once, in the middle of its place and not in the bar, names what still loads only under the pointer, does the same in full screen, and is silent once it is there",
+ "from": [],
+ "folders": {"world": "map-world"},
+ "steps": [
+  {"play": [{"app": {"Load": "$(world)/map.battleplan"}}, "settle", {"hold-map": "layers"}, {"app": {"Go": "Map"}}, {"until-map": {"held": "layers", "seen": "reached", "seconds": 60.0}}, 40, {"snapshot": "loading"}, {"full-screen": true}, 40, {"snapshot": "whole"}, {"full-screen": false}, 40, {"release-map": "layers"}, "settle", 40], "size": "1280x720", "points": true, "with": ["--game", "$(world)/game", "--user", "$(world)/user"],
+   "so": [
+    "plates = lambda seen: [part.bounds for part in seen.accessibility if part.label == 'Loading Map' and part.bounds]",
+    "all_of = lambda seen: set([text for part in seen.accessibility for text in (part.label, part['value']) if text])",
+    "node(loading, 'Loading Map', 'ProgressIndicator') is not None and node(whole, 'Loading Map', 'ProgressIndicator') is not None",
+    "all(place[1] >= box(loading, 'Full Screen')[3] for place in plates(loading))",
+    "spot = middle(node(loading, 'Loading Map', 'ProgressIndicator').bounds)",
+    "alone = middle(node(whole, 'Loading Map', 'ProgressIndicator').bounds)",
+    "abs(alone[1] - 360) <= 1 and 0 <= alone[0] - 640 <= 24",
+    "not on(it, 'Loading Map')"]},
+  {"fresh": "pointed"},
+  {"play": [{"app": {"Load": "$(world)/map.battleplan"}}, "settle", {"hold-map": "layers"}, {"app": {"Go": "Map"}}, {"until-map": {"held": "layers", "seen": "reached", "seconds": 60.0}}, 40, {"snapshot": "before"}, {"move": "$(spot)"}, 2, {"move": ["$(spot[0] + 1)", "$(spot[1])"]}, 40, {"snapshot": "pointed"}, {"move": [4, 700]}, {"release-map": "layers"}, "settle", 40], "size": "1280x720", "points": true, "with": ["--game", "$(world)/game", "--user", "$(world)/user"],
+   "so": [
+    "len(all_of(pointed) - all_of(before)) > 0 and on(pointed, 'Loading Map')",
+    "not on(it, 'Loading Map')"]}
+ ]
+}

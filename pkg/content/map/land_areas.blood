@@ -1,0 +1,140 @@
+/// Counts the land pixels of each province while `provinces.bmp` arrives piece by piece, so that nobody holds
+/// the whole picture.
+namespace content.map.land_areas
+
+priv const RECORDS: u64 = 65_536
+
+pub struct LandAreas {
+    priv numbers: Map<u32, u32>
+    priv land: Vec<bool>
+    priv count: u32
+    priv head: Vec<u8>
+    priv layout: Option<content.map.province_geometry.RasterLayout>
+    priv received: u64
+    /// Bytes of the rows that are not counted yet, from `base` on.
+    priv window: Vec<u8>
+    priv base: u64
+    priv decoded: u64
+    priv row: u64
+    priv cells: Vec<u32>
+    priv runs: Vec<u32>
+    /// Provinces with a run that does not become empty in the game's 16 bits.
+    priv kept: Vec<bool>
+    priv highest: u32
+}
+
+pub fn LandAreas.new(definitions: [u8]) -> LandAreas fails { content.Failure } {
+    let rows = content.map.definition_rows(definitions)?
+    let land: Vec<bool> = Vec.filled(RECORDS, false)
+    let numbers: Map<u32, u32> = Map.with_capacity(rows.len())
+    for at in 0..rows.len() { if rows[at].id.to_u64() != at { fail content.Failure.content("definition.csv: map area requires province ids matching native record positions") } }
+    for at in 0..rows.len() {
+        if at == 0 { continue }
+        if rows[at].kind() == .Some(.Land) { land[at] = true }
+        let rgb = rows[at].rgb
+        numbers.insert(rgb[0].to_u32() << 16 | rgb[1].to_u32() << 8 | rgb[2].to_u32(), at.to_u32())
+    }
+    LandAreas { numbers, land, count: rows.len().to_u32(), head: Vec.with_capacity(54), layout: .None, received: 0, window: [], base: 0, decoded: 0, row: 0, cells: Vec.filled(RECORDS, 0u32), runs: Vec.filled(RECORDS, 0u32), kept: Vec.filled(RECORDS, false), highest: 0 }
+}
+
+/// Takes the next bytes of the file.
+pub fn LandAreas.piece(mut areas: LandAreas, bytes: [u8]) fails { content.Failure } {
+    let from: u64 = 0
+    if areas.layout is .None {
+        from = std.num.min(54 - areas.head.len(), bytes.len())
+        areas.head.push_bytes(bytes[..from])
+        if areas.head.len() < 54 { return }
+        areas.layout = .Some(content.map.province_geometry.RasterLayout.read(areas.head)?)
+        let head = std.mem.replace(mut areas.head, [])
+        areas.feed(head)?
+    }
+    areas.feed(bytes[from..])?
+}
+priv fn LandAreas.feed(mut areas: LandAreas, bytes: [u8]) fails { content.Failure } {
+    let .Some(layout) = areas.layout else { return }
+    let at: u64 = 0
+    while at < bytes.len() {
+        let left = bytes.len() - at
+        if areas.received < layout.pixels {
+            let skip = std.num.min(layout.pixels - areas.received, left)
+            areas.received += skip
+            at += skip
+            continue
+        }
+        let offset = areas.received - layout.pixels
+        if layout.padded == 0 || offset / layout.padded >= layout.height {
+            areas.received += left
+            break
+        }
+        let (row, within) = (offset / layout.padded, offset % layout.padded)
+        let kept = if row + 1 < layout.height { layout.pitch } else { layout.padded }
+        let step = std.num.min(layout.padded - within, left)
+        if within < kept {
+            let taken = std.num.min(kept - within, step)
+            areas.window.push_bytes(bytes[at..at + taken])
+            areas.decoded += taken
+        }
+        areas.received += step
+        at += step
+        areas.resolve(layout, false)?
+    }
+}
+/// Counts every row whose bytes have come.
+priv fn LandAreas.resolve(mut areas: LandAreas, layout: content.map.province_geometry.RasterLayout, last: bool) fails { content.Failure } {
+    while areas.row < layout.height {
+        let start = areas.row * layout.pitch
+        if areas.decoded < start + (layout.width - 1) * layout.components + 3 {
+            if last { fail content.Failure.content("native province colour reads unwritten BMP storage") }
+            return
+        }
+        let (held, since): (u32, u64) = (0, 0)
+        for x in 0..layout.width {
+            let id = areas.number(std.bytes.load_u24_le(areas.window, start + x * layout.components - areas.base))?
+            areas.cells[id.to_u64()] += 1
+            if id > areas.highest { areas.highest = id }
+            if x > 0 && held != id {
+                areas.run(held, x - since)
+                since = x
+            }
+            held = id
+        }
+        areas.run(held, layout.width - since)
+        areas.row += 1
+        let next = std.num.min(areas.row * layout.pitch, areas.decoded)
+        let gone = std.num.min(next - areas.base, areas.window.len())
+        areas.window.drop_front(gone)
+        areas.base += gone
+    }
+}
+priv fn LandAreas.run(mut areas: LandAreas, id: u32, length: u64) {
+    areas.runs[id.to_u64()] += 1
+    if length.to_u16() != 0 { areas.kept[id.to_u64()] = true }
+}
+/// The province of a colour. A new colour is a new province, counted in the game's 16 bits; one that gets 0
+/// that way is new again the next time.
+priv fn LandAreas.number(mut areas: LandAreas, colour: u32) -> u32 fails { content.Failure } {
+    if areas.numbers.get_cloned(colour) is .Some(id) && id != 0 { return id }
+    let made = areas.count.to_u16().to_u32()
+    if areas.count == std.u32.MAX { fail content.Failure.content("native invented province count exceeds u32") }
+    areas.count += 1
+    areas.land[made.to_u64()] = true
+    areas.numbers.insert(colour, made)
+    made
+}
+
+/// The land pixels of each province by its number, 0 for one that is sea or a lake.
+pub fn LandAreas.finish(move areas: LandAreas) -> Vec<i64> fails { content.Failure } {
+    let .Some(layout) = areas.layout else {
+        let _ = content.map.province_geometry.RasterLayout.read(areas.head)?
+        return []
+    }
+    if areas.received < layout.file_end()? { fail content.Failure.content("provinces.bmp is short of its native decoded rows") }
+    areas.resolve(layout, true)?
+    if areas.highest >= areas.count { fail content.Failure.content("provinces.bmp carries province ${areas.highest} outside the ${areas.count} native records") }
+    for id in 0..RECORDS { if areas.runs[id] != 0 && !areas.kept[id] { fail content.Failure.content("all ${areas.runs[id]} raster runs of province $id narrow to zero length") } }
+    if areas.count > std.i32.MAX.to_u32() { fail content.Failure.content("province record count exceeds native signed map index domain") }
+    let records = if areas.count > 1 { areas.count.to_u64() } else { 0 }
+    let land: Vec<i64> = Vec.filled(records, 0i64)
+    for id in 0..std.num.min(records, RECORDS) { if areas.land[id] { land[id] = areas.cells[id].to_i64() } }
+    land
+}

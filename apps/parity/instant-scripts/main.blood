@@ -1,0 +1,259 @@
+/// `parity_instant_scripts GAME USER CACHE OUT DXC RECORDING SEED COUNT COUNTRIES [STEPS [follow]]`
+///
+/// Works out the raids that could be started at COUNT chance hours, for COUNTRIES chance countries each, and at the STEPS hours behind each. OUT gets every offer with its targets, kinds, sign, place and
+/// reasons, one a line, so that the files of two programs can be laid side by side; what each stage took goes to standard error. The first country of an hour is asked with nothing in hand but
+/// what stays from hour to hour, as behind a jump. `follow` behind STEPS: one country for all steps of an hour, and what a room says that has gone through them is held against one that knows nothing.
+/// IS_STATE=1: with the state of the hour that the map keeps in the memory (`record.hour.StateShelf`), as behind a jump in the app.
+/// With COUNTRIES 0 it reads each table of the scripts by itself at every hour instead, to tell which of them are dear.
+namespace parity_instant_scripts
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() < 9 {
+        std.sys.Stdio.eprintln("usage: GAME USER CACHE OUT DXC RECORDING SEED COUNT COUNTRIES [STEPS]")
+        return 2
+    }
+    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.maths.C64, sys.files.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, shade.Loader, std.Unsafe } { provide { shade.Com } { provide { map.world.PartReader.Own } {
+        if (try run(args)) is .Err(broken) {
+            std.sys.Stdio.eprintln("refused: ${broken.why}")
+            return 1
+        }
+        0
+    } } }
+}
+
+struct Broken { why: str }
+bundle All = { map.world.Loading, map.world.PartReader, sys.maths.C64, sys.process.Native, std.sys.Stdio, std.sys.Env }
+
+/// When a stage began: the clock, and the cycles of this thread.
+struct Watch { at: u64, cycles: u64 }
+fn Watch.new() -> Watch needs { sys.process.Native } { Watch { at: std.perf.now_ns(), cycles: sys.process.Native.thread_cycles() } }
+fn Watch.lap(mut own: Watch) -> str needs { sys.process.Native } {
+    let (now, cycles) = (std.perf.now_ns(), sys.process.Native.thread_cycles())
+    let told = "${(now - own.at) / 1000} us ${(cycles - own.cycles) / 1000} kc"
+    own.at = now
+    own.cycles = cycles
+    told
+}
+
+/// Numbers that look like chance and are the same for the same seed.
+struct Chance { state: u64 }
+@overflow(wrap)
+fn Chance.next(mut own: Chance, below: u64) -> u64 {
+    own.state = own.state * 6364136223846793005 + 1442695040888963407
+    if below == 0 { 0 } else { (own.state >> 33) % below }
+}
+
+priv fn number_of(text: str) -> u64 { (content.parser.scan_i64(std.bytes.of_str(text)).stored() ?? 0).to_u64() }
+
+priv fn run(args: Vec<str>) needs { All } fails { Broken } {
+    let tables = exe.tables.Tables.from_game(args[0]) catch { std.sys.IoError { path, .. } => fail Broken { why: "cannot read $path" } }
+    let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: args[0].clone(), user_dir: args[1].clone(), cache_dir: args[2].clone(), dlc_order: .None }) catch { content.Failure { why, .. } => fail Broken { why } }
+    mount.words = content.script.Vocabulary.of(tables.tables)
+    let graphics = content.settings.map_display.MapGraphics.default()
+    let options = map.layers.run.MapOptions {
+        mode: .Stock(.Default), country: .Recorded, fog: true, graphics, sound: false, audio: content.settings.map_display.MapAudio.default(), overlay: map.layers.run.Overlay.shown(graphics, .None), player_counters: false, selected: .None
+    }
+    let ask = map.world.LoadAsk { user_dir: args[1].clone(), language: "english", game_version: "", program: "parity", texture_quality: 0, cache: .None, opening: map.world.Opening { options, placement: .None, viewport: [1280, 720], interface: true } }
+    let shaders = shade.Store.open(args[4], .Some("${args[2]}/shaders"))
+    let stop = content.layers.Stop.new()
+    let read = try load_basis(move mount, ask, shaders, stop)
+    match move read {
+        .Err(broken) => {
+            shaders.close()
+            fail broken
+        }
+        .Ok(basis) => {
+            let done = try with_card(args, tables, basis, ask, shaders)
+            basis.close()
+            shaders.close()
+            if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+        }
+    }
+}
+priv fn load_basis(move mount: content.layers.Mount, ask: map.world.LoadAsk, shaders: shade.Store, stop: content.layers.Stop) -> map.world.Basis needs { All } fails { Broken } {
+    map.world.Basis.load(move mount, ask, shaders, stop) catch {
+        content.Failure { why, .. } => fail Broken { why }
+        map.world.Changed { why } => fail Broken { why }
+    }
+}
+priv fn with_card(args: Vec<str>, installed: exe.tables.Installed, basis: map.world.Basis, ask: map.world.LoadAsk, shaders: shade.Store) needs { All } fails { Broken } {
+    let card = wgpu.Card.open(wgpu.CardAsk.told(std.sys.Env.var("WGPU_ADAPTER_NAME"), std.sys.Env.var("WGPU_BACKEND"), .None)) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+    let parts = map.world.Parts.nothing()
+    let arrivals: std.sync.Channel<map.world.Arrival> = std.sync.Channel.new(0)
+    let read = try map.world.read_parts(map.world.LoadGiven { basis, card, shaders, ask }, [.UnitRules, .Raids], arrivals)
+    let fault: Option<str> = if read is .Err(changed) { .Some(changed.why.clone()) } else { .None }
+    std.sync.Channel.close_drain(move arrivals) { move arrival =>
+        parts.arrive(mut card, move arrival) catch {
+            content.Failure { why, .. } => fault = .Some(why)
+            wgpu.CardFault { why, .. } => fault = .Some(why)
+        }
+    }
+    let done: Result<(), Broken> = if fault is .Some(why) { .Err(Broken { why: why.clone() }) } else { try with_recording(args, installed, basis, parts.world(basis)) }
+    parts.release()
+    card.close()
+    if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+}
+priv fn rules_of(installed: exe.tables.Installed) -> Result<Vec<exe.auxiliary.Rule>, content.Refused> {
+    match (try installed.tables.auxiliary.get_view()) {
+        .Ok(own) => match (try own.rules.get_view()) { .Ok(list) => .Ok(list.to_owned()), .Err(withheld) => .Err(content.Refused { why: "$withheld" }) }
+        .Err(withheld) => .Err(content.Refused { why: "$withheld" })
+    }
+}
+priv fn with_recording(args: Vec<str>, installed: exe.tables.Installed, basis: map.world.Basis, world: map.world.World) needs { All } fails { Broken } {
+    let rules = rules_of(installed)
+    let facts = script.triggers.Facts.read(basis.layers(), script.triggers.ReadBefore { defines: .Some(basis.rules), names: .Some(basis.names), states: .Some(basis.states) }, rules) catch { content.Failure { why, .. } => fail Broken { why } }
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let opened = try record.file.Recording.open_runs(args[5], .Today, mut unpacker)
+    match move opened {
+        .Err(_) => fail Broken { why: "cannot open ${args[5]}" }
+        .Ok(on) => {
+            on.hold_epochs()
+            let told = every_hour(args, on, basis, world, facts)
+            on.close()
+            if (try std.sys.Fs.write(args[3], std.bytes.of_str(told))) is .Err(_) { fail Broken { why: "cannot write ${args[3]}" } }
+        }
+    }
+}
+
+priv fn every_hour(args: Vec<str>, on: record.file.Recording, basis: map.world.Basis, still: map.world.World, facts: script.triggers.Facts) -> str needs { All } {
+    let (chance, count, countries) = (Chance { state: number_of(args[6]) }, number_of(args[7]), number_of(args[8]))
+    let steps: u64 = if args.len() > 9 { number_of(args[9]) } else { 0 }
+    let (kept, code, room) = (record.hour.Kept.nothing(), script.triggers.Code.new(.Caller), map.raids.OfferRoom.new())
+    let stop = content.layers.Stop.new()
+    let world = script.triggers.World.nothing(0)
+    let out: Vec<str> = []
+    let has_state = (std.sys.Env.var("IS_STATE") ?? "") != ""
+    let shelves = Vec.new_linear<record.hour.StateShelf>()
+    shelves.push_linear(record.hour.StateShelf.new(map.input.state_wishes()))
+    for _ in 0..count {
+        let run = on.runs[chance.next(on.runs.len())].directory.run
+        let .Some(own) = on.run(run) else { continue }
+        let (first, last) = (own.directory.first, own.directory.through)
+        let begin = first + chance.next((last - first).to_u64() + 1).to_i32()
+        if args.len() > 10 {
+            follow(on, basis, still, facts, record.file.RunHour { run, hour: begin }, first, last, steps, mut chance)
+            continue
+        }
+        for step in 0..steps + 1 {
+            let at = record.file.RunHour { run, hour: begin + step.to_i32() }
+            if at.hour > last { break }
+            let before = std.mem.replace(mut world, script.triggers.World.nothing(at.hour))
+            world = script.triggers.World.after(move before, on, kept, at, first, script.triggers.TableSet.of([.Countries]))
+            let spent = ""
+            if countries == 0 {
+                readings(on, own, at.hour, first)
+                for own in script.triggers.TableSet.ALL.each() {
+                    let watch = Watch.new()
+                    let alone = script.triggers.World.after(script.triggers.World.nothing(at.hour), on, kept, at, first, own.1)
+                    std.sys.Stdio.eprintln("table ${watch.lap()} ${own.0} ${alone.has_read(own.1)}")
+                }
+                for reads in [LAUNCH_READS.to_vec(), map.reads.moves.MOVE_READS.to_vec()] {
+                    for own in record.derive.gathered(reads) {
+                        let watch = Watch.new()
+                        let (frame, _) = record.derive.read_frame(on, kept, [record.derive.Reads { table: own.table, columns: "" }], at)
+                        let empty = watch.lap()
+                        let planes = record.hour.read(on, kept, [own.wish()], [at])
+                        std.sys.Stdio.eprintln("rows ${watch.lap()} ${own.table.name()} ${planes[0].len()}, only its keys $empty ${frame.hour}")
+                    }
+                }
+            }
+            let slots = [row.canonical_slot for row in world.rows.countries]
+            if has_state { let _ = shelves[0].look(on, at, true) { state => state.state_bytes() } }
+            for which in 0..countries {
+                if slots.is_empty() { break }
+                // The great powers stand at the head of the list; every second time one of them.
+                let ours = slots[chance.next(if which % 2 == 0 { std.num.min(slots.len(), 8) } else { slots.len() })]
+                let watch = Watch.new()
+                let found = if has_state { shelves[0].look(on, at, true) { state => room.work(map.raids.OffersGiven { on, kept: state, at, floor: first, world: still, facts, code }, ours, stop) } } else { room.work(map.raids.OffersGiven { on, kept, at, floor: first, world: still, facts, code }, ours, stop) }
+                let parts = std.text.join(["${own.0} ${own.1}" for own in room.took], ", ")
+                spent = "$spent | for $ours ${watch.lap()} ($parts)"
+                if found is .Some(offers) {
+                    spent = "$spent ${offers.provinces.len()} offers"
+                    tell(offers, at, mut out)
+                }
+            }
+            std.sys.Stdio.eprintln("run $run hour ${at.hour}: $spent")
+        }
+    }
+    shelves.drain_with { move one => one.close() }
+    std.text.join(out, "\n")
+}
+
+/// A country through some hours, one behind the other: with a room that stays and with a new one for each.
+priv fn follow(on: record.file.Recording, basis: map.world.Basis, still: map.world.World, facts: script.triggers.Facts, begin: record.file.RunHour, floor: i32, last: i32, steps: u64, mut chance: Chance) needs { All } {
+    let (kept, code, room, stop) = (record.hour.Kept.nothing(), script.triggers.Code.new(.Caller), map.raids.OfferRoom.new(), content.layers.Stop.new())
+    let world = script.triggers.World.after(script.triggers.World.nothing(begin.hour), on, kept, begin, floor, script.triggers.TableSet.of([.Countries]))
+    let slots = [row.canonical_slot for row in world.rows.countries]
+    if slots.is_empty() { return }
+    let ours = slots[chance.next(std.num.min(slots.len(), 8))]
+    let (wrong, stayed, took): (u64, u64, Vec<u64>) = (0, 0, [])
+    for step in 0..steps + 1 {
+        let at = record.file.RunHour { hour: begin.hour + step.to_i32(), ..begin }
+        if at.hour > last { break }
+        let given = map.raids.OffersGiven { on, kept, at, floor, world: still, facts, code }
+        let watch = std.perf.now_ns()
+        let own = room.work(given, ours, stop)
+        took.push((std.perf.now_ns() - watch) / 1000)
+        if !room.took.any({ part => part.0 == "judged" }) { stayed += 1 }
+        let fresh = map.raids.OfferRoom.new()
+        let other = fresh.work(given, ours, stop)
+        let (a, b): (Vec<str>, Vec<str>) = ([], [])
+        if own is .Some(offers) { tell(offers, at, mut a) }
+        if other is .Some(offers) { tell(offers, at, mut b) }
+        if a.is_empty() || a != b { wrong += 1 }
+    }
+    let times = std.text.join(["$own" for own in took], " ")
+    std.sys.Stdio.eprintln("run ${begin.run} from hour ${begin.hour} country $ours: $wrong of ${took.len()} WRONG, what may be struck stayed $stayed times, us: $times")
+}
+
+/// When each table was read last: out of all notes of the run, and out of the blocks that decide it.
+priv fn readings(on: record.file.Recording, run: record.file.Run, hour: i32, floor: i32) needs { All } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let watch = Watch.new()
+    let read = try on.read_marks(run, mut unpacker)
+    let .Ok(all) = read else { return }
+    let whole = watch.lap()
+    let (wrong, slowest): (u64, u64) = (0, 0)
+    for table in run.directory.tables {
+        let began = std.perf.now_ns()
+        let reads = record.hour.LastReads.nothing()
+        for at in [hour, std.num.max(hour - 700, floor), hour] {
+            let near = try reads.last_read(on, run, table.table, at, floor)
+            if !(near is .Ok(last) && last == record.hour.sampling(table, all, at, floor).last) { wrong += 1 }
+        }
+        slowest = std.num.max(slowest, (std.perf.now_ns() - began) / 1000)
+    }
+    std.sys.Stdio.eprintln("notes of the run: all $whole, three readings of a table out of those that decide at most $slowest us, $wrong of ${3 * run.directory.tables.len()} WRONG")
+}
+
+/// What a launch reads besides the scripts (`map.raids`), for the time of each table alone.
+priv const LAUNCH_READS: [record.derive.Reads; 21] = [
+    record.derive.Reads { table: .RaidCooldowns, columns: "*" }, record.derive.Reads { table: .RaidPathDistances, columns: "distance ok" }, record.derive.Reads { table: .NavalBases, columns: "country" }
+    record.derive.Reads { table: .StockpileArchetypes, columns: "units" }, record.derive.Reads { table: .CountryCommandPower, columns: "*" }, record.derive.Reads { table: .AirBases, columns: "state province host kind" }
+    record.derive.Reads { table: .AirWings, columns: "*" }, record.derive.Reads { table: .AceRangeInputs, columns: "*" }, record.derive.Reads { table: .RaidCountryInputs, columns: "*" }
+    record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }, record.derive.Reads { table: .WingEquipment, columns: "variant amount_raw" }, record.derive.Reads { table: .DivisionEquipment, columns: "variant_handle amount_raw" }
+    record.derive.Reads { table: .VariantDefinitions, columns: "archetype_token classifier_flags" }, record.derive.Reads { table: .VariantModules, columns: "definition_token" }, record.derive.Reads { table: .VariantStats, columns: "values[0]" }
+    record.derive.Reads { table: .Stockpiles, columns: "variant_handle amount_raw" }, record.derive.Reads { table: .TaskForces, columns: "province roster_owner" }, record.derive.Reads { table: .Ships, columns: "task_force" }
+    record.derive.Reads { table: .RaidAirSites, columns: "*" }, record.derive.Reads { table: .StateFlags, columns: "demilitarized" }, record.derive.Reads { table: .VolunteerHosts, columns: "host" }
+]
+
+/// Everything that an answer says, but for its version.
+priv fn tell(offers: map.raids.RaidOffers, at: record.file.RunHour, mut out: Vec<str>) {
+    let head = "${at.run}/${at.hour}/${offers.country}"
+    out.push("$head: ${offers.provinces.len()} provinces, ${offers.unresolved} unresolved, ${offers.wrapped} wrapped, withheld: ${std.text.join(offers.withheld, " / ")}")
+    offers.reasons.for_each { reason, count => out.push("$head reason $count: $reason") }
+    for own in offers.provinces {
+        let tint = match own.launchable { .Yes => "yes", .No => "no", .Unknown => "unknown" }
+        let words = std.text.join(offers.words.view_of()[own.notes.from.to_u64()..own.notes.to.to_u64()].to_vec(), " / ")
+        let targets: Vec<str> = []
+        for target in offers.targets_in(own.province, map.raids.OffersFor { at, country: offers.country }) ?? [] {
+            let s = target.scope
+            let kinds = std.text.join(["$kind" for kind in target.kinds], ",")
+            targets.push("${s.province}.${s.state}.${s.leader_reference}.${s.leader_province}.${s.building_type}.${s.building_location}.${s.building_flags}.${s.building_country}.${s.leader_country ?? -1}:$kinds")
+        }
+        out.push("$head ${own.province}: $tint withheld ${own.is_withheld} over ${own.anchor} ${own.is_anchor_known} sign ${own.glyph} plus ${own.has_plus} [${std.text.join(targets, " ")}] $words")
+    }
+}

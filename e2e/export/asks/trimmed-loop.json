@@ -1,0 +1,45 @@
+{
+ "about": "Drag the end of a film at both widths. The saved loop agrees through its last frame with a command ending at the displayed hour. Escape abandons typing in the length and speed fields.",
+ "from": [],
+ "recordings": {"campaign": "two-days"},
+ "drawn": true,
+ "steps": [
+  {"pages": {"fixture": ["factories/race"]}},
+  {"check": [
+    "job = {'from': 0, 'to': 47, 'hours_per_second': 15, 'skip_gaps': False, 'cut_card_seconds': 1, 'width': 640, 'height': 360, 'fps': 'Thirty', 'quality': 'High', 'date_stamp': True, 'audio': False, 'output': {'Loop': 'Gif'}, 'at': 20, 'loop_fps': 15}",
+    "edit = {'app': {'Export': {'Edit': job}}}",
+    "settings = lambda size: [{'press': 'Settings'}, 6] if size == '760x600' else []",
+    "configure = [2, {'app': {'ExportOf': {'Page': 'fixture'}}}, 3, edit, 4, 'settle', edit, 4, 'settle', 20]"]},
+  {"for": "width", "in": ["1280x820", "760x600"], "do": [
+    {"play": [{"opened": "$(campaign)"}, {"resize": "$([int(side) for side in width.split('x')])"}, "$(configure)", {"snapshot": "timeline"}, "$(settings(width))", {"snapshot": "fields"}], "points": true,
+     "so": [
+      "pos = middle(box(timeline, 'End', 'Slider'))",
+      "inputs = {name: middle(box(fields, name, 'TextInput')) for name in ('Length', 'Speed')}",
+      "last = it.exportPreview.to",
+      "last == 47 and it.exportPreview.size == [640, 360]",
+      "dest = run + '/' + width"]},
+    {"play": [{"resize": "$([int(side) for side in width.split('x')])"}, "$(configure)", {"down": "$(pos)"}, 4, {"snapshot": "pressed"}, {"shot": "$(dest)-pressed.png"},
+      {"move": "$([pos[0] - 80, pos[1]])"}, 8, {"up": "$([pos[0] - 80, pos[1]])"}, 5, "settle",
+      {"snapshot": "trimmed"}, {"shot": "$(dest)-trimmed.png"},
+      {"app": {"Export": {"Destination": "$(dest).gif"}}}, {"app": {"Export": "Start"}}, 1, "settle", 3],
+     "points": true, "with": ["--recording", "$(campaign)"],
+     "so": [
+      "endpoint = trimmed.exportPreview.to",
+      "pressed.exportPreview.to == last and pressed.exportPreview.shownHour == last",
+      "endpoint == (42 if width == '1280x820' else 41) and trimmed.exportPreview.shownHour == endpoint",
+      "node(trimmed, 'End', 'Slider')['value'] == 'Hour ' + str(endpoint)",
+      "it.app.export.state == 'done'"]},
+    [["export", "$(campaign)", "--target", "page:fixture", "--from", "0", "--to", "$(endpoint)", "--fps", "15", "--speed", "15", "--linear", "--size", "640x360", "--data", "$(run)/data", "--out", "$(dest)-command.gif"],
+      "it.frames == endpoint + 1", "raw(dest + '.gif') == raw(dest + '-command.gif')"],
+    {"for": "field", "in": [["Length", "0:02"], ["Speed", "7"]], "do": [
+      {"play": [{"resize": "$([int(side) for side in width.split('x')])"}, "$(configure)", "$(settings(width))",
+        {"click": "$(inputs[field[0]])"}, 3, {"key": "ctrl+A"}, {"text": "$(field[1])"}, 3, {"snapshot": "typed"}, {"shot": "$(dest)-$(field[0]).png"},
+        {"key": "Escape"}, 12],
+       "points": true, "with": ["--recording", "$(campaign)"],
+       "so": [
+        "typed.app.export.state == 'configuring' and typed.exportPreview.to == last",
+        "active = node(typed, field[0], 'TextInput')",
+        "active.focused and active['value'] == field[1]",
+        "it.app.export.state == 'idle'"]}]}]}
+ ]
+}

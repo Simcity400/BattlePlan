@@ -1,0 +1,103 @@
+/// The examples of the signatures, as the program, the commands and NS12 write them. They are never run, because the bodies are missing: the compiler looks into a signature only once somebody
+/// calls it.
+namespace app.turn
+
+/// An answer that an example would look at. No `assert`: that is a way out on which the app would have to be closed.
+priv fn look_at(_answer: bool) {}
+
+/// The task that draws in a window, from its first turn to its last.
+priv fn window_task(move ready: Ready, desk: app.agent.Desk, door: app.agent.instance.Door, inbox: Inbox, closing: Closing) -> Vec<str> needs { Drawing } {
+    let own = App.open(move ready, true)
+    let map = MapStill.none()
+    let around = Around { inbox, desk, door, closing }
+    // The loop as it stands in `App.turns`, spelt out.
+    let shown = own.turns(around, map)
+    loop {
+        pace_free(inbox.wait(shown.next))
+        let brought = door.waiting()
+        while desk.next(if desk.is_held() { app.agent.FRAME } else { 0 }) is .Some(want) { own.serve(around, move want, map) }
+        own.make_room()
+        let turn = own.take_in(inbox, map)
+        shown = own.turn(move turn, map)
+        closing.follow(mut own)
+        if shown.exits { break }
+        own.follow_going(desk)
+        own.answer_door(around, brought)
+        own.after(inbox, map)
+    }
+    closing.leave()
+    let wrong = own.finish(inbox, settings.app.FINISH_SECONDS)
+    own.close()
+    wrong
+}
+/// Where `pace.wait` and `pace.mark` stand once T4 measures.
+priv fn pace_free(_came: bool) {}
+
+/// The tasks beside it. Every one returns by itself once it was told to stop.
+priv fn other_tasks(inbox: Inbox, beside: Beside, given: WorkGiven, installed: std.sync.Channel<InstalledWork>, cards: std.sync.Channel<CardOrder>, folders: std.sync.Channel<WatchOrder>, folder: str, move ask: OpeningAsk, closing: Closing, ends: content.layers.Stop) needs { Working, std.sys.Env } {
+    scope {
+        let hands_out = fork { beside.run(inbox, given) }
+        let game = fork { keep_installed(installed, inbox, app.base.Installed.new(given.places, "1"), given.shades, given.simulator, ends) }
+        let watch = fork { keep_watch(folders, inbox) }
+        let closer = fork { closing.serve(inbox) }
+        let card = fork { keep_cards(wgpu.CardAsk {}, [], given.shades.artwork, cards, inbox) }
+        let _ = cards.send(.Open(.None))
+        let _ = folders.send(.Folder(.Some(folder.clone()), 1))
+        beside.send(.Campaign(Box.new(ask)))
+        beside.send(.Library(.List(settings.library.ListFolder { token: settings.machine.Token { number: 1 }, folder: settings.paths.Path.of(folder), names_first: true, elsewhere: std.BTreeSet.new() })))
+        beside.send(.AskFolder(folder.clone()))
+        look_at(beside.running() == (0, 0))
+        ends.request()
+        let _ = cards.send(.Over)
+        let _ = folders.send(.Over)
+        beside.shut()
+        closing.stop()
+        hands_out.join_ok()
+        game.join_ok()
+        watch.join_ok()
+        closer.join_ok()
+        card.join_ok()
+    }
+}
+
+/// What others do to the app, and ask of it.
+priv fn others(mut own: App, inbox: Inbox, move film: std.sync.Sink<Apart>, move wants: Vec<campaign.art.Want>) needs { Drawing } {
+    // An agent asks first, then does it; NS12 hears whether a share code was refused.
+    if own.trial(.Go(.Map)) is .Refused(why) { own.post(.Fact(app.bars.ABOUT_REFUSED), why, .ByUser) }
+    look_at(own.act(.Go(.Map)).why() is .None)
+    let wishes: Vec<app.bars.Wish> = [.Announce("Moved")]
+    own.carry_out(mut wishes)
+    own.pick(window.dialog.Pick { what: .Folder, title: "Game Folder" }, .Folder(.Game))
+    look_at(own.take_file("C:/a.battleplan"))
+    let role = settings.campaigns.Role { number: 0 }
+    if own.held(role) is .Some(held) { look_at(held.names.is_empty()) }
+    own.ask_keeper(role, .Pictures { wants, data: own.places.data.clone() })
+    look_at(own.lend_out(role, move film))
+    own.give_up_opening(.Some(role))
+    own.change_content()
+    // T4 and scripts.
+    look_at((try own.measure("map_drag_cold", .Null, MapStill.none())).is_err())
+    look_at(own.holds().by_owner.is_empty() && own.is_moving() && own.is_settled())
+    own.settle(inbox, MapStill.none())
+    own.lose_card()
+    look_at(own.told() == "")
+    look_at((try own.shoot(app.agent.Shoot {}, MapStill.none())).is_err())
+    let _ = own.spoken()
+    let one = own.turn(Turn { events: [.Go(.Map)], seconds: 1.0 / 60.0 }, MapStill.none())
+    look_at(one.stamp is .None)
+}
+
+/// The surface of a window.
+priv fn surfaces(mut health: SurfaceHealth) {
+    match health.after(.Ok(.Occluded), 1.0) {
+        .Draw | .DrawThenAnew | .Skip => health.is_well()
+        .Anew | .Reopen => look_at(health.refused("not now", 2.0) is .Reopen)
+        .End(why) => look_at(why.is_empty())
+    }
+}
+
+/// A recording without a window.
+priv fn alone(ask: OpeningAsk) needs { Outside } fails { campaign.open.NotStarted, content.Failure } {
+    let held = open_alone(ask, Stops.new())?
+    held.close()
+}

@@ -1,0 +1,239 @@
+/// A surface as it is kept from turn to turn: its body, where it stands, how clearly it is seen, and its sheet.
+namespace app.menus
+
+@derive(Copy, Eq)
+/// `Inlay`: controls of ours in a room that the bars leave for them, without a ground of their own. `Shield`: nothing but the pointer over all that is below it.
+enum Sort { Page, Overlay, Inlay, Note, Shield, Panel, Menu, Dialog, Toast, Tip, Card }
+/// From the lowest to the highest, as egui's layers are in the Rust app.
+fn Sort.height(sort: Sort) -> u64 { match sort { .Page => 0, .Overlay | .Inlay => 1, .Note => 2, .Shield => 3, .Panel => 4, .Menu | .Dialog => 5, .Toast => 6, .Tip | .Card => 7 } }
+fn Sort.is_popup(sort: Sort) -> bool { sort is .Menu | .Dialog }
+fn Sort.has_ground(sort: Sort) -> bool { !(sort is .Page | .Overlay | .Inlay | .Shield) }
+
+/// How a surface is laid out and drawn. `kit`: a place in `Surfaces.kits`.
+struct How {
+    sort: Sort
+    kit: u64
+    label: str = ""
+    pad_x: f32 = 0.0f32
+    pad_y: f32 = 0.0f32
+    width: Option<f32> = .None
+    least: f32 = 0.0f32
+    most_height: Option<f32> = .None
+    radius: Option<draw.style.RadiusRole> = .None
+    glass: draw.style.FloatingSurface = .Menu
+    elevation: Option<draw.style.ElevationRole> = .None
+}
+
+/// `corner`: where it lies when it has come to rest; `rise`: how far below that it is drawn now. `anchor`: what a menu hangs on. `left`: how much of its way in is
+/// left. `is_fresh`: it opened in this turn. `is_inner`: a tip of a control of ours, which `build` shows and takes away. `within`: the surface it was opened from.
+/// `answers`: the surface and the control whose list it is. `asks`: which entry of a list of things to do is asked about, from 1.
+struct Held {
+    key: draw.marks.Key
+    sort: Sort
+    kit: u64
+    label: str
+    body: Body
+    corner: draw.marks.Point = draw.marks.Point {}
+    rise: f32 = 0.0f32
+    opacity: f32 = 0.0f32
+    left: f32 = 1.0f32
+    radius: Option<draw.style.RadiusRole> = .None
+    glass: draw.style.FloatingSurface = .Menu
+    elevation: Option<draw.style.ElevationRole> = .None
+    anchor: draw.marks.Rect = draw.marks.Rect {}
+    kept: Option<ui.popup.Kept> = .None
+    within: Option<draw.marks.Key> = .None
+    answers: Option<(draw.marks.Key, draw.marks.Key)> = .None
+    goes_back: bool = false
+    asks: u64 = 0
+    is_said: bool = true
+    /// Kept as it is without being shown (`Surfaces.rest`).
+    is_resting: bool = false
+    is_fresh: bool = true
+    is_inner: bool = false
+    /// A box in the place of what the page has nothing to show of, so windows and bars lie over it.
+    is_low: bool = false
+    /// A page that comes in from below.
+    rises: bool = false
+    rank: u64 = 0
+    fade: ui.motion.Tween
+    since: f64 = 0.0f64
+    notice: Option<ui.popup.Notice> = .None
+    rests_for: Option<f64> = .None
+    is_over: bool = false
+    rail: Option<ui.form.RailHeld> = .None
+    /// The only thing on an overlay of ours: the light behind an entry of a legend.
+    plate: Option<draw.marks.Rect> = .None
+    /// All of the window: what an overlay covers and a dialog darkens.
+    window: draw.marks.Rect = draw.marks.Rect {}
+    stamp: draw.marks.Stamp = draw.marks.Stamp { bits: 0 }
+    layer: ui.route.Layer
+    layered: Option<u64> = .None
+    sheet: draw.marks.Sheet
+    id: Option<draw.card.SheetId> = .None
+    seen: Option<u64> = .None
+    /// `Atlas.revision` and `invalidation_revision` when it was drawn, and whether a picture was missing then.
+    pictures: (u64, u64)
+    is_waiting: bool = false
+}
+fn Held.new(key: draw.marks.Key, how: How, now: f64) -> Held {
+    Held { key, sort: how.sort, kit: how.kit, label: how.label.clone(), body: Body.new(), fade: ui.motion.Tween.at(0.0), since: now, layer: ui.route.Layer.new(key), sheet: draw.marks.Sheet.new(), pictures: (0, 0) }
+}
+fn Held.at(h: Held) -> draw.marks.Point { draw.marks.Point { x: h.corner.x, y: h.corner.y + h.rise } }
+/// Where it is drawn now.
+fn Held.rect(h: Held) -> draw.marks.Rect {
+    if h.sort is .Overlay | .Shield { return h.window }
+    let (at, size) = (h.at(), h.body.form.size())
+    draw.marks.Rect.from_size(at.x, at.y, size.0, size.1)
+}
+fn Held.extent(h: Held) -> ui.popup.Extent {
+    let size = h.body.form.size()
+    ui.popup.Extent { width: size.0, height: size.1 }
+}
+/// Where a box of it stands in the window: what is seen of it, or all of it.
+fn Held.place(h: Held, key: draw.marks.Key, is_whole: bool) -> Option<draw.marks.Rect> {
+    let .Some(i) = h.body.form.find(key) else { return .None }
+    let at = h.at()
+    .Some((if is_whole { h.body.form.rect(i) } else { h.body.form.shown(i) }).moved(at.x, at.y))
+}
+/// What a place of it takes, as it was listed last.
+fn Held.sense_of(h: Held, key: draw.marks.Key) -> ui.route.Sense {
+    for place in h.layer.places { if place.key == key { return place.sense } }
+    ui.route.Sense.HOVER
+}
+/// Lists its places again when one of them may have moved.
+fn Held.list_places(mut h: Held, f: draw.style.FrameStyle) {
+    let d = draw.marks.Digest.new()
+    d.u64(h.body.builds)
+    d.u64(h.body.form.revision)
+    let whole = h.rect()
+    draw.marks.Keyed.feed(whole, mut d)
+    let now = d.finish()
+    if h.layered == .Some(now) { return }
+    h.layered = .Some(now)
+    h.layer.clear()
+    h.layer.cover = .Some(whole)
+    h.layer.holds_tab = h.sort is .Menu
+    h.layer.is_popup = h.sort.is_popup()
+    h.layer.is_modal = h.sort is .Dialog
+    let at = h.at()
+    h.body.form.put_places(at, mut h.layer.places)
+    // A line that is cut off shows all of itself where the pointer rests.
+    for node in h.body.cut {
+        let i = node.to_u64()
+        h.layer.places.push(ui.route.Place { key: h.body.form.key(i), rect: h.body.form.shown(i).moved(at.x, at.y), sense: ui.route.Sense.HOVER })
+    }
+    h.body.form.put_rails(at, f, mut h.layer.places)
+    for key in h.body.walk { h.layer.walk.push(key) }
+    for row in h.body.rows {
+        let keys = [own.0 for own in row.open]
+        h.layer.choices.push(ui.route.Choice { keys, chosen: if row.chosen is .Some(at) { .Some(row.key.child(at)) } else { .None } })
+    }
+}
+
+// Its picture.
+
+/// Draws it when something of it looks different. `own`: `Surfaces.build`.
+fn Held.draw(mut h: Held, look: app.bars.Look, router: ui.route.Router, own: (Room, mut draw.marks.Out) -> ()) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    if h.sort is .Shield || h.is_resting { return }
+    let pictures = (draw.icons.Atlas.revision(), draw.icons.Atlas.invalidation_revision())
+    if h.is_waiting && pictures.0 != h.pictures.0 || pictures.1 != h.pictures.1 {
+        h.sheet.out.forget()
+        h.seen = .None
+    }
+    let now = h.picture_of(look, router)
+    if h.seen == .Some(now) { return }
+    h.seen = .Some(now)
+    h.pictures = pictures
+    h.paint(look, router, { room, mut out => own(room, mut out) })
+    h.is_waiting = h.sheet.out.is_waiting
+    h.sheet.settle(draw.marks.Fades.NONE)
+}
+fn Held.paint(mut h: Held, look: app.bars.Look, router: ui.route.Router, own: (Room, mut draw.marks.Out) -> ()) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    if h.sort is .Dialog { h.draw_scrim(look) }
+    if h.sort is .Overlay {
+        if h.plate is .Some(rect) { h.draw_light(look, rect) } else { own(Room { surface: h.key, key: h.key, rect: h.window, clip: h.window, opacity: 1.0 }, mut h.sheet.out) }
+    }
+    if h.sort.has_ground() { h.draw_ground(look) }
+    h.draw_body(look, router, { room, mut out => own(room, mut out) })
+    h.draw_rails(Brush { look, origin: h.at(), opacity: h.opacity })
+}
+/// A digest of what every part of it depends on.
+priv fn Held.digest(h: Held, look: app.bars.Look) -> draw.marks.Digest {
+    let d = draw.marks.Digest.new()
+    d.u64(look.cx.look)
+    d.f32(h.opacity)
+    d
+}
+/// The shade over the window, below a dialog.
+priv fn Held.draw_scrim(mut h: Held, look: app.bars.Look) {
+    let s = look.scale
+    let window = draw.marks.Rect { x0: h.window.x0 * s, y0: h.window.y0 * s, x1: h.window.x1 * s, y1: h.window.y1 * s }
+    let ink = Brush { look, origin: h.at(), opacity: h.opacity }.ink(look.styles.chrome.scrim_light_band)
+    let d = h.digest(look)
+    draw.marks.Keyed.feed(window, mut d)
+    h.sheet.out.part(draw.marks.Key.of("menu scrim"), d.stamp()) { out => out.rect(draw.marks.Key.of("menu scrim"), window, draw.marks.RectStyle.filled(ink)) }
+}
+/// The light of an overlay that marks a place.
+priv fn Held.draw_light(mut h: Held, look: app.bars.Look, rect: draw.marks.Rect) {
+    let brush = Brush { look, origin: h.at(), opacity: h.opacity }
+    let (place, ink, radius) = (brush.box(rect), brush.ink(look.styles.chrome.row_hover_band), look.cx.radius(look.styles.chrome.chip_radius))
+    let d = h.digest(look)
+    draw.marks.Keyed.feed(place, mut d)
+    h.sheet.out.part(draw.marks.Key.of("menu light"), d.stamp()) { out => out.rect(draw.marks.Key.of("menu light"), place, draw.marks.RectStyle.filled(ink).with_radius(radius)) }
+}
+/// The plate itself.
+priv fn Held.draw_ground(mut h: Held, look: app.bars.Look) {
+    let brush = Brush { look, origin: h.at(), opacity: h.opacity }
+    let size = h.body.form.size()
+    let rect = brush.box(draw.marks.Rect.from_size(0.0, 0.0, size.0, size.1))
+    let radius = if h.radius is .Some(role) { look.cx.radius(role) } else { 0.0 }
+    let d = h.digest(look)
+    draw.marks.Keyed.feed(rect, mut d)
+    d.f32(radius)
+    let (glass, elevation) = (h.glass, h.elevation)
+    h.sheet.out.part(draw.marks.Key.of("menu surface"), d.stamp()) { out => draw.controls.floating_surface(mut out, brush.paint(), draw.marks.Key.of("menu surface"), rect, glass, radius, elevation) }
+}
+priv fn Held.draw_body(mut h: Held, look: app.bars.Look, router: ui.route.Router, own: (Room, mut draw.marks.Out) -> ()) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    let scene = Scene { brush: Brush { look, origin: h.at(), opacity: h.opacity }, surface: h.key, is_reduced: look.is_reduced }
+    h.body.paint(mut h.sheet.out, scene, router, { room, mut out => own(room, mut out) })
+}
+/// A number for all that its picture depends on, but for the pictures in it.
+fn Held.picture_of(h: Held, look: app.bars.Look, router: ui.route.Router) -> u64 {
+    let d = draw.marks.Digest.new()
+    d.u64(h.body.builds)
+    d.u64(h.body.form.revision)
+    d.u64(h.body.strokes)
+    d.u64(h.stamp.bits)
+    d.u64(look.cx.look)
+    d.f32(look.scale)
+    d.f32(h.opacity)
+    draw.marks.Keyed.feed(h.rect(), mut d)
+    draw.marks.Keyed.feed(h.window, mut d)
+    draw.marks.Keyed.feed(h.plate, mut d)
+    for p in h.body.phases { d.u64(p.key.bits); d.f32(p.at) }
+    for key in [router.clicking, router.dragging, router.focused] {
+        let is_ours = if key is .Some(own) { h.body.act(own) is .Some(_) } else { false }
+        if is_ours && key is .Some(own) {
+            d.u64(own.bits)
+            d.u8(if router.has_ring(own) { 2 } else { 1 })
+        } else { d.u8(0) }
+    }
+    d.finish()
+}
+fn Held.draw_rails(mut h: Held, brush: Brush) {
+    let f = brush.look.styles.frame
+    let radius = draw.marks.midpoint(f.rail_width, 0.0) * brush.look.scale
+    let (below, above) = (brush.ink(f.rail_track), brush.ink(f.rail_mark))
+    for k in 0..h.body.form.scrolled().len() {
+        for is_across in [false, true] {
+            let .Some(rail) = h.body.form.rail(k, is_across, f) else { continue }
+            let (track, thumb) = (brush.box(rail.track), brush.box(rail.thumb))
+            let key = draw.marks.Key.of(("menu rail", (k, is_across)))
+            h.sheet.out.part(key, draw.marks.Stamp.of((track, thumb, below, above))) { out =>
+                out.rect(key, track, draw.marks.RectStyle.filled(below).with_radius(radius))
+                out.rect(key.child("thumb"), thumb, draw.marks.RectStyle.filled(above).with_radius(radius))
+            }
+        }
+    }
+}

@@ -1,0 +1,178 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Simcity400 <64632025+Simcity400@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 17:29:03 +1100
+Subject: [PATCH 68/85] test: type pages, on the store, in a sweep and warm
+ beside cold
+
+---
+ compiler/query/stage/type_page_tests.blood | 123 +++++++++++++++++++++
+ compiler/store_v2/store_tests.blood        |  27 +++++
+ 2 files changed, 150 insertions(+)
+ create mode 100644 compiler/query/stage/type_page_tests.blood
+
+diff --git a/compiler/query/stage/type_page_tests.blood b/compiler/query/stage/type_page_tests.blood
+new file mode 100644
+index 00000000..73a474cf
+--- /dev/null
++++ b/compiler/query/stage/type_page_tests.blood
+@@ -0,0 +1,123 @@
++namespace blood.query;
++
++/// One look a type, whatever the number of traits: the page of each type this workspace declares,
++/// each trait's blanket impls, and nothing asked pair by pair.
++test "a sweep asks each own type one question and takes the impls of the traits it reaches" {
++    let (fence, probe) = spine_probe()
++    let r = WaveRecorder { at: fence.head, product: probe.product }
++    let wanted: Vec<blood_core.DefId> = []
++    let listed: Vec<blood_core.DefId> = []
++    let v = SigsView { dispatch_names: false }
++    for t in 0u64..3 {
++        let id = blood_core.DefId { hi: 97, lo: 100 + t }
++        let origin = blood.NominalOrigin { a: 97, b: 100 + t }
++        sp_put_trait(mut r, id, blood.store_v2.named("app", "demo", "T$t"), origin)
++        sp_put_absent_bucket(mut r, CandidateBucket.Impl { trait_origin: origin, head: qt_head_digest(.Wildcard) })
++        let _ = SigsView.row(mut v, mut r, id)?
++    }
++    for s in 0u64..5 {
++        let id = blood_core.DefId { hi: 97, lo: 200 + s }
++        let origin = blood.NominalOrigin { a: 97, b: 200 + s }
++        sp_put_struct(mut r, id, blood.store_v2.named("app", "demo", "S$s"), origin)
++        let _ = SigsView.row(mut v, mut r, id)?
++        // S1 has T0 and T2, S3 a trait that nothing here reaches: its impl stays unread.
++        let page: Vec<blood.store_v2.PageEntry> = []
++        if s == 1 {
++            for t in [0u64, 2] {
++                let one = blood_core.DefId { hi: 97, lo: 300 + t }
++                sp_put_impl(mut r, one, blood_core.DefId { hi: 97, lo: 100 + t })
++                page.push(blood.store_v2.PageEntry { id: one, a: 97, b: 100 + t })
++                wanted.push(one)
++            }
++        }
++        if s == 3 { page.push(blood.store_v2.PageEntry { id: blood_core.DefId { hi: 97, lo: 399 }, a: 97, b: 999 }) }
++        let bytes: Option<Vec<u8>> = if page.len() == 0 { .None } else { .Some(blood_core.packed(page)) }
++        let key = CandidateBucket.Page { head: qt_head_digest(ImplHead.from_origin(origin)) }.key()
++        r.inputs.insert(key, blood.store_v2.InputValue { bytes, stability: .Sealed })
++    }
++    let before = r.reads.len()
++    let w = QtClosure {}
++    let cursor: u64 = 0
++    qt_sweep(mut v, mut r, mut cursor, mut w)?
++    let looks: u64 = 0
++    for i in before..r.reads.len() { if r.reads[i].selector is .Input(k) && k.kind is .Candidates { looks += 1 } }
++    assert looks == 5 + 3
++    for row in w.tail { if qt_lineage(v.env.lineages[row]) is .Some(lin) { listed.push(as_id(lin)) } }
++    assert listed == wanted
++}
++
++/// A type of the library is asked trait by trait: its page would change with every impl anybody
++/// writes for it.
++test "a sweep never asks the page of a library type" {
++    let (fence, probe) = spine_probe()
++    let r = WaveRecorder { at: fence.head, product: probe.product }
++    let trait_id = blood_core.DefId { hi: 97, lo: 1 }
++    let origin = blood.NominalOrigin { a: 97, b: 1 }
++    let id = blood_core.DefId { hi: LIBRARY_WRITER, lo: 9 }
++    let own = blood.NominalOrigin { a: 97, b: 2 }
++    sp_put_trait(mut r, trait_id, blood.store_v2.named("app", "demo", "T"), origin)
++    sp_put_struct(mut r, id, blood.store_v2.named("std", "std", "S"), own)
++    let pair = CandidateBucket.Impl { trait_origin: origin, head: qt_head_digest(ImplHead.from_origin(own)) }
++    sp_put_absent_bucket(mut r, pair)
++    sp_put_absent_bucket(mut r, CandidateBucket.Impl { trait_origin: origin, head: qt_head_digest(.Wildcard) })
++    let v = SigsView { dispatch_names: false }
++    let _ = SigsView.row(mut v, mut r, trait_id)?
++    let _ = SigsView.row(mut v, mut r, id)?
++    let w = QtClosure {}
++    let cursor: u64 = 0
++    qt_sweep(mut v, mut r, mut cursor, mut w)?
++    assert for read in r.reads { if read.selector is .Input(k) && k == pair.key() { break true } } else { false }
++}
++
++/// Every way an impl can come, go or move, warm beside cold: a reader that no longer asks for a
++/// pair by name must still wake for it.
++test "impls that come, go, move and turn general wake their readers" {
++    let base = "struct Pt {}\nstruct Qt {}\nstruct Bx<T> { v: T }\nstruct Deep { b: Mid }\nstruct Mid { p: Pt }\ntrait A { fn a(x: Self) -> u8 }\ntrait B { fn b(x: Self) -> u8 }\nfn needs<T: A>(x: T) -> u8 { x.a() }\nfn use_pt(p: Pt) -> u8 { needs(p) }"
++    let a_pt = "impl A for Pt { fn a(x: Self) -> u8 { 1 } }"
++    let b_pt = "impl B for Pt { fn b(x: Self) -> u8 { 2 } }"
++    let a_qt = "impl A for Qt { fn a(x: Self) -> u8 { 3 } }"
++    let boxed = "fn use_box(b: Bx<Pt>) -> u8 { needs(b) }"
++    let some = "impl A for Bx<Pt> { fn a(x: Self) -> u8 { 4 } }"
++    let every = "impl<T> A for Bx<T> { fn a(x: Self) -> u8 { 5 } }"
++    let bound = "impl<T: B> A for Bx<T> { fn a(x: Self) -> u8 { 6 } }"
++    let deep = "fn use_deep(d: Deep) -> u8 { d.b.p.b() }"
++    let edits: Vec<(str, Option<blood.Code>)> = [
++        ("$base\n$a_pt", .None)
++        // Gone: the reader that found it is refused, with nothing of its own changed.
++        ("$base\n$b_pt", .Some(blood.Code.TraitImpl))
++        ("$base\n$a_qt", .Some(blood.Code.TraitImpl))
++        ("$base\n$a_pt\n$b_pt\n$a_qt", .None)
++        // A second trait with the same type, a reader three fields away.
++        ("$base\n$a_pt\n$b_pt\n$deep", .None)
++        ("$base\n$a_pt\n$deep", .Some(blood.Code.TraitImpl))
++        ("$base\n$a_pt\n$b_pt\n$deep", .None)
++        // One application, then all of them, then only where a bound holds.
++        ("$base\n$a_pt\n$boxed", .Some(blood.Code.TraitImpl))
++        ("$base\n$a_pt\n$boxed\n$some", .None)
++        ("$base\n$a_pt\n$boxed\n$every", .None)
++        ("$base\n$a_pt\n$boxed\n$bound", .Some(blood.Code.TraitImpl))
++        ("$base\n$a_pt\n$b_pt\n$boxed\n$bound", .None)
++        // Two that overlap are refused, and one of them alone is right again.
++        ("$base\n$a_pt\n$boxed\n$some\n$every", .Some(blood.Code.OverlappingImpl))
++        ("$base\n$a_pt\n$boxed\n$every", .None)
++    ]
++    let cold = replay_spelling_obs(edits, .Cold)?
++    let warm = replay_spelling_obs(edits, .Incremental)?
++    for i in 0..cold.len() { assert warm[i] == cold[i] }
++}
++
++/// The other side of a page: who doesn't reach the type stays asleep.
++test "an impl for one type wakes no reader of another" {
++    provide { std.sim.SimDisk } {
++        provide { std.sys.SimFs, std.sys.Process.Test } {
++            std.sys.Fs.make_dir_all("/cache")?
++            let cuts = blood.store_v2.Cuts {}
++            blood.store_v2.initialize("/store", 7, "app", mut cuts)?
++            let req = cutoff_request()
++            let src = "struct Key { n: u64 }\nstruct Other { n: u64 }\ntrait Value { fn value(x: Self) -> u64 }\ntrait More { fn more(x: Self) -> u64 }\nimpl Value for Key { fn value(x: Self) -> u64 { x.n } }\nfn of<T: Value>(x: T) -> u64 { x.value() }\nfn read(k: Key) -> u64 { of(k) }"
++            assert real_check(src, req)?.is_clean()
++            let other = real_check("$src\nimpl More for Other { fn more(x: Self) -> u64 { x.n } }", req)?
++            assert other.is_clean() && other.result.stats.checks == 1
++        }
++    }
++}
+diff --git a/compiler/store_v2/store_tests.blood b/compiler/store_v2/store_tests.blood
+index 8bac4a55..8b3667bb 100644
+--- a/compiler/store_v2/store_tests.blood
++++ b/compiler/store_v2/store_tests.blood
+@@ -988,3 +988,30 @@ test "materialize rejects retiring a live definition even when the plan keeps it
+     let after_drop = materialize(mut store.pages, base, drop_live, .One(base.id()))?
+     assert store.pages.definition(after_drop, id)? is .None
+ }
++
++/// A page says which trait each impl answers, so an impl that changes its trait and keeps its id
++/// changes the page: a reader that asked only the page wakes.
++test "a type's page lists its impls with their traits and changes when one takes another trait" {
++    let store = Store.new(9, "pages")
++    let base = store.head()
++    let head = blood_core.input_digest(b"type")
++    let form = indexed_form(b"one", [page_row(head, 1, 2)])?
++    let two = indexed_form(b"two", [page_row(head, 1, 2), blood_core.input_digest(b"method")])?
++    let .Ok(at) = blood_core.BloodStore.commit_batch(mut store, base, [k2_create(1, "one", form, []), k2_create(2, "two", two, [])]) else { fail damaged() }
++    let rows = blood_core.Catalog.definitions(store, at)?
++    let (one, other) = if rows[0].name.label == "one" { (rows[0].id, rows[1].id) } else { (rows[1].id, rows[0].id) }
++    let key = bucket_key(page_id(head))
++    assert bucket_key(page_row(head, 1, 2)) == key && bucket_key(page_row(head, 8, 9)) == key
++    let entries = k2_fetch<Vec<PageEntry>>(store, at.id(), key)? ?? []
++    assert entries.len() == 2 && entries.contains(PageEntry { id: one, a: 1, b: 2 }) && entries.contains(PageEntry { id: other, a: 1, b: 2 })
++    let moved = k2_update(one, indexed_form(b"one", [page_row(head, 3, 4)])?)
++    let .Ok(next) = blood_core.BloodStore.commit_batch(mut store, at, [moved]) else { fail damaged() }
++    let .Changes { touched, .. } = blood_core.SnapshotSource.pin(store, .Some(at.id()))?.delta else { fail damaged() }
++    assert touched.contains(key)
++    let now = k2_fetch<Vec<PageEntry>>(store, next.id(), key)? ?? []
++    assert now.len() == 2 && now.contains(PageEntry { id: one, a: 3, b: 4 }) && now.contains(PageEntry { id: other, a: 1, b: 2 })
++    let raw = blood_core.packed(now)
++    assert (bucket_ids(raw.view_of()) ?? []).len() == 2 && bucket_ids(blood_core.packed([one, other]).view_of()) == .Some([one, other])
++    let .Ok(last) = blood_core.BloodStore.commit_batch(mut store, next, [.DeleteDef(one), .DeleteDef(other)]) else { fail damaged() }
++    assert k2_fetch<Vec<PageEntry>>(store, last.id(), key)? is .None
++}
+--
+2.52.0.windows.1

@@ -1,0 +1,61 @@
+/// How a division has got used to cold or heat: which camouflage its model wears and how much the weather slows it.
+namespace engine.army
+
+/// The kind of climate by the token of its name, `.None` for a division in its ordinary colours.
+@derive(Copy, Eq)
+pub struct ArmyCamouflage { pub category: Option<u32> }
+
+/// What a pass has read of the kinds of climate.
+priv struct ClimateMemo {
+    show_at: Option<Result<i64, engine.memory.Refused>>
+    categories: engine.world.AcclimatizationCategoryCategories
+    loaded: Option<Result<(), engine.memory.Refused>>
+    factors: Map<u64, i64>
+}
+priv fn new_climate_memo() -> ClimateMemo { ClimateMemo { show_at: .None, categories: engine.world.AcclimatizationCategoryCategories.new(), loaded: .None, factors: Map.new() } }
+
+/// The climate that a division has got used to most, and how much.
+@derive(Copy)
+priv struct Climate { category: u64, weight: i64, active: u64, maximum: i64 }
+
+priv fn climate_of(seed: DivisionSeed) -> Climate needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let data = known(seed.acclimatization, PRESENTATION)?
+    if exe.sites.at(engine.parts.AcclimatizationData.VTABLE_RVA) != .Some(std.bytes.load_u64_le(data, 0)) { return refused("division acclimatization identity mismatch")? }
+    let stride = engine.parts.AcclimatizationEntry.STRIDE
+    let .Some(entries) = engine.memory.List.from_header(data[engine.parts.AcclimatizationData.DATA.offset..], stride) else { return refused("division acclimatization entries invalid")? }
+    let strongest = game.land.Strongest.new<u64>()
+    let bytes: [u8; 512] = [0; 512]
+    let first: u32 = 0
+    while first < entries.count {
+        let some = std.num.min(entries.count - first, 32).to_u64()
+        if !engine.memory.read_bytes(entries.element(first, stride) ?? 0, mut bytes[..some * stride]) { return refused("division acclimatization entries unreadable")? }
+        for i in 0..some { strongest.offer(std.bytes.load_u64_le(bytes, i * stride + engine.parts.AcclimatizationEntry.CATEGORY.offset), std.bytes.load_i64_le(bytes, i * stride + engine.parts.AcclimatizationEntry.WEIGHT.offset)) }
+        first += some.to_u32()
+    }
+    let (category, weight) = strongest.winner() ?? (0, 0)
+    Climate { category, weight, active: std.bytes.load_u64_le(data, engine.parts.AcclimatizationData.ACTIVE.offset), maximum: std.bytes.load_i64_le(data, engine.parts.AcclimatizationData.MAXIMUM.offset) }
+}
+
+priv fn camouflage_of(climate: Climate, mut memo: ClimateMemo) -> ArmyCamouflage needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if climate.category == 0 { return ArmyCamouflage { category: .None } }
+    if memo.show_at.is_none() { memo.show_at = .Some(try rule<i64>(engine.parts.AcclimatizationData.CAMO_SHOW_AT_RVA)) }
+    if !game.land.shows(climate.weight, climate.maximum, settled(memo.show_at.clone() ?? .Ok(0))?) { return ArmyCamouflage { category: .None } }
+    if memo.loaded.is_none() { memo.loaded = .Some(try memo.categories.load()) }
+    settled(memo.loaded.clone() ?? .Ok(()))?
+    let .Some(token) = memo.categories.token(climate.category) else { return refused("division acclimatization category is not registered")? }
+    ArmyCamouflage { category: .Some(token) }
+}
+
+/// 100,000 is the ordinary speed.
+priv fn weather_factor_of(climate: Climate, mut memo: ClimateMemo) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if climate.active == 0 || climate.category != climate.active { return 100_000 }
+    let kept = memo.factors.lookup(climate.category)
+    let factor: i64 = 0
+    if kept is .Some(found) { factor = found }
+    else {
+        let .Some(read) = engine.memory.read<i64>(climate.category.wrapping_add(engine.parts.AcclimatizationData.CATEGORY_FACTOR.offset)) else { return refused("division acclimatization category factor unreadable")? }
+        memo.factors.insert(climate.category, read)
+        factor = read
+    }
+    game.land.movement_factor(climate.weight, climate.maximum, factor)
+}

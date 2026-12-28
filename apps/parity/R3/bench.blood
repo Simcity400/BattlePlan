@@ -1,0 +1,129 @@
+/// Times what a page or the map asks of a recording, inside one process: experiment 1 of the data design. It gives figures
+/// only on a computer that is quiet; how to run it is said in parity/R3/bench.py.
+namespace parity_r3
+
+priv struct Stage {
+    what: str
+    /// Milliseconds of each round.
+    times: Vec<f64>
+}
+
+priv fn Stage.new(what: str) -> Stage { Stage { what: what.clone(), times: [] } }
+
+/// Reads the columns of the file `columns`, a line `TABLE FIELD` for each, at the hours of the file `hours`, a line `RUN HOUR`
+/// for each. Prints the times, and counts that show that another reader did the same work.
+pub fn bench_reads(path: str, hours: str, columns: str, rounds: u64) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    let opening = Stage.new("open the recording")
+    let paging = Stage.new("read the pages of all epochs")
+    let direct = Stage.new("read at an hour, straight from the file")
+    let keeping = Stage.new("unpack every section of the columns, over the whole campaign")
+    let kept_reads = Stage.new("read at an hour, from kept sections")
+    let asked = read_hours_file(hours)?
+    let wishes = read_columns_file(columns)?
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let nothing = record.hour.Kept.nothing()
+    let (values, kept_bytes) = (0u64, 0u64)
+    for _ in 0..rounds {
+        let started = std.perf.now_ns()
+        let recording = record.file.Recording.open_runs(path, .Today, mut unpacker) catch { refused => fail Failed { message: refused.text() } }
+        defer recording.close()
+        let opened = opening.stop(started)
+        recording.hold_epochs()
+        let _ = paging.stop(opened)
+        for at in asked {
+            let begun = std.perf.now_ns()
+            let planes = record.hour.read(recording, nothing, wishes, [at])
+            let _ = direct.stop(begun)
+            values += values_in(planes)
+        }
+        let begun = std.perf.now_ns()
+        let kept = record.hour.Kept.nothing()
+        kept.keep(recording, columns_of(wishes))
+        let _ = keeping.stop(begun)
+        kept_bytes = kept.bytes()
+        for at in asked {
+            let begun = std.perf.now_ns()
+            let planes = record.hour.read(recording, kept, wishes, [at])
+            let _ = kept_reads.stop(begun)
+            values += values_in(planes)
+        }
+    }
+    let out = std.bytes.Bytes.new()
+    for stage in [opening, paging, direct, keeping, kept_reads] { out.push_str(stage.told()) }
+    out.push_str("$values values in ${asked.len()} hours, $kept_bytes bytes kept, a pool of ${std.tasks.Tasks.width()}\n")
+    out
+}
+
+/// The run and the hour of each line of an hours file.
+fn read_hours_file(path: str) -> Vec<record.file.RunHour> needs { std.sys.Fs } fails { Failed } {
+    [record.file.RunHour { run: line.0.to_u32(), hour: line.1.to_i32() } for line in read_pairs(path)?]
+}
+
+/// One wish for each table of a file that names a table and a field in each line.
+fn read_columns_file(path: str) -> Vec<record.hour.Wish> needs { std.sys.Fs } fails { Failed } {
+    let wishes: Vec<record.hour.Wish> = []
+    for (table, field) in read_pairs(path)? {
+        let id = record.file.TableId.Recorded(table.to_u16())
+        if wishes.find_index({ wish => wish.table == id }) is .Some(at) {
+            wishes[at].fields.push(.Value(field.to_u16()))
+        } else {
+            wishes.push(record.hour.Wish { table: id, fields: [.Value(field.to_u16())], rows: .All })
+        }
+    }
+    wishes
+}
+
+priv fn read_pairs(path: str) -> Vec<(i64, i64)> needs { std.sys.Fs } fails { Failed } {
+    let text = std.sys.Fs.read_text(path) catch { _ => fail Failed { message: "$path cannot be read" } }
+    let pairs: Vec<(i64, i64)> = []
+    for line in text.split("\n") {
+        if line.is_empty() { continue }
+        let words = line.split(" ")
+        if words.len() != 2 { fail Failed { message: "$path holds a line that is no pair of numbers: $line" } }
+        pairs.push((parsed(words[0])?, parsed(words[1])?))
+    }
+    pairs
+}
+
+priv fn parsed(word: str) -> i64 fails { Failed } { std.num.parse_i64(word) catch { _ => fail Failed { message: "$word is not a number" } } }
+
+fn columns_of(wishes: [record.hour.Wish]) -> Vec<record.file.Column> {
+    let columns: Vec<record.file.Column> = []
+    for wish in wishes {
+        for field in wish.fields { columns.push(record.file.Column { table: wish.table, field }) }
+    }
+    columns
+}
+
+/// Ends a round of this stage and returns when, for the stage after it.
+priv fn Stage.stop(mut stage: Stage, started: u64) -> u64 {
+    let now = std.perf.now_ns()
+    stage.times.push((now - started).to_f64() / 1_000_000.0)
+    now
+}
+
+priv fn Stage.told(stage: Stage) -> str {
+    let times = stage.times.clone()
+    times.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    let last = times.len() - 1
+    "${stage.what}: median ${two_decimals(times[last / 2])} ms, 95th ${two_decimals(times[last * 95 / 100])} ms, least ${two_decimals(times[0])} ms\n"
+}
+
+priv fn two_decimals(value: f64) -> str {
+    let text: str = ""
+    text.push_f64(value, 2)
+    text
+}
+
+priv fn values_in(planes: [record.hour.Planes]) -> u64 {
+    let values: u64 = 0
+    for held in planes {
+        for column in held.columns {
+            for state in column.states {
+                if state == .Value { values += 1 }
+            }
+        }
+    }
+    values
+}

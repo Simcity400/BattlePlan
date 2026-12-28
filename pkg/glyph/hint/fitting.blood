@@ -1,0 +1,609 @@
+/// Puts the edges of a glyph's strokes on the pixels, or on the heights that the letters of its script share, and moves its points
+/// with them.
+namespace glyph.hint
+
+/// To the nearest pixel, in 1/64 of one.
+@inline @overflow(wrap) fn pixel(a: i32) -> i32 { (a + 32) & -64 }
+
+/// A height at one size: where the edges at it go, and where those of round letters go. Heights that lie too far apart to be one
+/// are not active.
+@derive(Copy)
+struct Level { from: Blue, at: i32, beyond: i32, active: bool }
+
+/// A style at one size. Up and down the scale may differ from the one asked for, so that small letters end on a pixel.
+struct Scaled { x: i32, y: i32, levels: Vec<Level> }
+
+@overflow(wrap)
+fn Known.scaled(known: Known, group: Group, units_per_em: i32, scale: i32) -> Scaled {
+    let into = Scaled { x: scale, y: scale, levels: [] }
+    if group == .Usual {
+        for blue in known.blues {
+            if blue.zones & ZONE_ADJUSTS == 0 { continue }
+            let here = glyph.outline.fixed_mul(scale, blue.beyond)
+            let fitted = (here + 40) & -64
+            if here != fitted {
+                let other = glyph.outline.mul_div(scale, fitted, here)
+                let highest = units_per_em
+                for b in known.blues { highest = std.num.max(std.num.max(highest, b.ascender), 0 - b.descender) }
+                // Not when a letter would grow or shrink by two pixels.
+                if size_of(glyph.outline.fixed_mul(highest, other - scale)) & -128 == 0 { into.y = other }
+            }
+            break
+        }
+    }
+    for blue in known.blues {
+        let level = Level { from: blue, at: glyph.outline.fixed_mul(blue.at, into.y), beyond: glyph.outline.fixed_mul(blue.beyond, into.y), active: false }
+        let apart = glyph.outline.fixed_mul(blue.at - blue.beyond, into.y)
+        if apart >= -48 && apart <= 48 {
+            level.active = true
+            level.at = pixel(level.at)
+            if group == .Usual {
+                let by = size_of(apart)
+                by = if by < 32 { 0 } else if by < 48 { 32 } else { 64 }
+                level.beyond = level.at - (if apart < 0 { 0 - by } else { by })
+            } else {
+                let off = glyph.outline.fixed_div(level.at, into.y) - blue.beyond
+                let by = glyph.outline.fixed_mul(size_of(off), into.y)
+                by = if by < 32 { 0 } else { pixel(by) }
+                level.beyond = level.at - (if off < 0 { 0 - by } else { by })
+            }
+        }
+        into.levels.push(level)
+    }
+    if group == .Usual {
+        for i in 0..into.levels.len() {
+            let level = into.levels[i]
+            if level.from.zones & ZONE_BELOW_TOP == 0 || !level.active { continue }
+            for other in into.levels {
+                if other.from.zones & ZONE_BELOW_TOP == 0 && other.active && other.at <= level.beyond && other.beyond >= level.at {
+                    into.levels[i].active = false
+                    break
+                }
+            }
+        }
+    }
+    into
+}
+
+fn Axis.insert(mut axis: Axis, edge: Edge, downwards: bool) {
+    axis.edges.push(edge)
+    let i = axis.edges.len() - 1
+    while i > 0 {
+        let before = axis.edges[i - 1]
+        if if downwards { before.at > edge.at } else { before.at < edge.at } { break }
+        if before.at == edge.at && edge.way == axis.major { break }
+        axis.edges[i] = before
+        i -= 1
+    }
+    axis.edges[i] = edge
+}
+fn Axis.append(mut axis: Axis, segment: u64, edge: u64) {
+    let (first, last) = (axis.edges[edge].first, axis.edges[edge].last)
+    axis.edges[edge].last = segment.to_u32()
+    axis.segments[segment].next = .Some(first)
+    axis.segments[last.to_u64()].next = .Some(segment.to_u32())
+}
+fn Axis.linked(axis: Axis, segment: Segment) -> Option<Segment> { if segment.link is .Some(link) { .Some(axis.segments[link.to_u64()]) } else { .None } }
+
+/// Joins segments that lie near each other to edges. `apart` is how far they may.
+@overflow(wrap)
+fn Axis.find_edges(mut axis: Axis, group: Group, downwards: bool, scale: i32, apart: i32) {
+    axis.edges.clear()
+    let usual = group == .Usual
+    let widest = glyph.outline.fixed_div(32, scale)
+    let scaled = glyph.outline.fixed_mul(apart, scale)
+    let near = if usual { glyph.outline.fixed_div(std.num.min(scaled, 16), scale) } else if scaled > 16 { glyph.outline.fixed_div(16, scale) } else { apart }
+    for i in 0..axis.segments.len() {
+        let segment = axis.segments[i]
+        if usual && (segment.height < 0 || segment.half > widest || segment.way == .Nowhere) { continue }
+        let best: Option<u64> = .None
+        let nearest: i32 = 0x7fff_ffff
+        for k in 0..axis.edges.len() {
+            let edge = axis.edges[k]
+            let away = size_of(segment.at - edge.at)
+            if away >= near || edge.way != segment.way || away >= nearest { continue }
+            if usual {
+                best = .Some(k)
+                break
+            }
+            // The other sides of the strokes must be one edge as well.
+            if axis.linked(segment) is .Some(link) && axis.farthest_link(edge.first, link.at, near) >= near { continue }
+            nearest = away
+            best = .Some(k)
+        }
+        if best is .Some(k) { axis.append(i, k) }
+        else {
+            let at = glyph.outline.fixed_mul(segment.at, scale)
+            axis.insert(Edge { at: segment.at, scaled: at, to: at, way: segment.way, first: i.to_u32(), last: i.to_u32() }, downwards && usual && !axis.x)
+            axis.segments[i].next = .Some(i.to_u32())
+        }
+    }
+    if usual {
+        for i in 0..axis.segments.len() {
+            let segment = axis.segments[i]
+            if segment.way != .Nowhere { continue }
+            for k in 0..axis.edges.len() {
+                if size_of(segment.at - axis.edges[k].at) < near {
+                    axis.append(i, k)
+                    break
+                }
+            }
+        }
+    }
+    for k in 0..axis.edges.len() {
+        let (i, last) = (axis.edges[k].first, axis.edges[k].last)
+        loop {
+            axis.segments[i.to_u64()].edge = .Some(k.to_u32())
+            if i == last { break }
+            i = axis.segments[i.to_u64()].next ?? last
+        }
+    }
+    for k in 0..axis.edges.len() { axis.describe(k) }
+}
+/// How far the other sides of an edge's strokes lie from a place, up to the first that is `enough`.
+@overflow(wrap)
+fn Axis.farthest_link(axis: Axis, first: u32, at: i32, enough: i32) -> i32 {
+    let away: i32 = 0
+    let i = first
+    loop {
+        let segment = axis.segments[i.to_u64()]
+        if axis.linked(segment) is .Some(link) {
+            away = size_of(at - link.at)
+            if away >= enough { return away }
+        }
+        if segment.next == .Some(first) { return away }
+        i = segment.next ?? { return away }
+    }
+}
+/// Whether an edge is round, and which edge is its other side or the one it is a serif of.
+@overflow(wrap)
+fn Axis.describe(mut axis: Axis, k: u64) {
+    let (round, straight) = (0u32, 0u32)
+    let edge = axis.edges[k]
+    let i = edge.first
+    loop {
+        let segment = axis.segments[i.to_u64()]
+        if segment.flags & ROUND != 0 { round += 1 } else { straight += 1 }
+        let serif: Option<u32> = if segment.serif is .Some(s) { axis.segments[s.to_u64()].edge } else { .None }
+        let is_serif = serif is .Some(e) && e.to_u64() != k
+        let link: Option<u32> = if axis.linked(segment) is .Some(l) { l.edge } else { .None }
+        if is_serif || link is .Some(_) {
+            let (known, other) = if is_serif { (axis.edges[k].serif, segment.serif) } else { (axis.edges[k].link, segment.link) }
+            let there = axis.segments[(other ?? 0).to_u64()]
+            let to = if known is .Some(e) && size_of(segment.at - there.at) >= size_of(edge.at - axis.edges[e.to_u64()].at) { known } else { there.edge }
+            if is_serif { axis.edges[k].serif = to } else { axis.edges[k].link = to }
+        }
+        if i == edge.last { break }
+        i = segment.next ?? edge.last
+    }
+    axis.edges[k].flags = if round > 0 && round >= straight { ROUND } else { 0 }
+    if axis.edges[k].link is .Some(_) { axis.edges[k].serif = .None }
+}
+
+/// Finds the height that each edge belongs to.
+@overflow(wrap)
+fn Axis.find_levels(mut axis: Axis, group: Group, units_per_em: i32, scaled: Scaled) {
+    let scale = scaled.y
+    for edge in mut axis.edges {
+        let nearest = std.num.min(glyph.outline.fixed_mul(units_per_em / 40, scale), 32)
+        let neutral = false
+        for level in scaled.levels {
+            if !level.active { continue }
+            let blue = level.from
+            let is_neutral = blue.zones & ZONE_NEUTRAL != 0
+            if blue.is_top() == (edge.way == axis.major) && !is_neutral { continue }
+            let beyond = group != .Usual && size_of(edge.at - blue.at) > size_of(edge.at - blue.beyond)
+            let away = glyph.outline.fixed_mul(size_of(edge.at - (if beyond { blue.beyond } else { blue.at })), scale)
+            if away < nearest {
+                nearest = away
+                edge.blue = .Some(if beyond { level.beyond } else { level.at })
+                neutral = is_neutral
+            }
+            if group == .Usual && edge.flags & ROUND != 0 && away != 0 && !is_neutral && blue.is_top() != (edge.at < blue.at) {
+                let away = glyph.outline.fixed_mul(size_of(edge.at - blue.beyond), scale)
+                if away < nearest {
+                    nearest = away
+                    edge.blue = .Some(level.beyond)
+                    neutral = is_neutral
+                }
+            }
+        }
+        if neutral { edge.flags = edge.flags | NEUTRAL }
+    }
+}
+
+fn Axis.is_done(axis: Axis, k: u64) -> bool { axis.edges[k].flags & DONE != 0 }
+fn Axis.done(mut axis: Axis, k: u64) { axis.edges[k].flags = axis.edges[k].flags | DONE }
+/// Puts an edge as far from another as it is in the font.
+@overflow(wrap)
+fn Axis.follow(mut axis: Axis, base: u64, k: u64) { axis.edges[k].to = axis.edges[base].to + (axis.edges[k].scaled - axis.edges[base].scaled) }
+
+/// Puts the edges in their places: first those at a height, then both sides of the other strokes, then what is left.
+fn Axis.fit(mut axis: Axis, group: Group, downwards: bool) {
+    let downwards = downwards && !axis.x
+    let anchor = axis.fit_levels()
+    let (left, anchor) = if group == .Usual { axis.fit_strokes(downwards, anchor) } else { axis.fit_close_strokes(anchor) }
+    if axis.x { axis.even_out_m() }
+    if left > 0 || anchor is .None { if group == .Usual { axis.fit_rest(downwards, anchor) } else { axis.fit_close_rest(left) } }
+}
+
+fn Axis.fit_levels(mut axis: Axis) -> Option<u64> {
+    let anchor: Option<u64> = .None
+    for k in 0..axis.edges.len() {
+        if axis.is_done(k) { continue }
+        let other: Option<u64> = if axis.edges[k].link is .Some(link) { .Some(link.to_u64()) } else { .None }
+        if other is .Some(o) && axis.edges[k].blue is .Some(_) && axis.edges[o].blue is .Some(_) {
+            // Of two sides at heights a neutral one gives way.
+            let passed: Option<u64> = if axis.edges[o].flags & NEUTRAL != 0 { .Some(o) } else if axis.edges[k].flags & NEUTRAL != 0 { .Some(k) } else { .None }
+            if passed is .Some(p) {
+                axis.edges[p].blue = .None
+                axis.edges[p].flags = axis.edges[p].flags & ~NEUTRAL
+            }
+        }
+        let (at, base, stem): (i32, u64, Option<u64>) = if axis.edges[k].blue is .Some(blue) { (blue, k, other) }
+            else if other is .Some(o) { if axis.edges[o].blue is .Some(blue) { (blue, o, .Some(k)) } else { continue } }
+            else { continue }
+        if axis.is_done(base) { continue }
+        axis.edges[base].to = at
+        axis.done(base)
+        if stem is .Some(s) && axis.edges[s].blue is .None {
+            axis.done(s)
+            axis.follow(base, s)
+        }
+        if anchor is .None { anchor = .Some(k) }
+    }
+    anchor
+}
+
+/// Puts the middle of a thin stroke on a pixel's middle or edge, whichever is nearer.
+@overflow(wrap)
+fn middle_of(center: i32, len: i32) -> i32 {
+    let at = pixel(center)
+    let (up, down): (i32, i32) = if len <= 64 { (32, 32) } else { (38, 26) }
+    if size_of(center - (at - up)) < size_of(center - (at + down)) { at - up } else { at + down }
+}
+
+@overflow(wrap)
+fn Axis.fit_strokes(mut axis: Axis, downwards: bool, anchor: Option<u64>) -> (u64, Option<u64>) {
+    let left: u64 = 0
+    let anchor = anchor
+    for k in 0..axis.edges.len() {
+        if axis.is_done(k) { continue }
+        let .Some(link) = axis.edges[k].link else {
+            left += 1
+            continue
+        }
+        let o = link.to_u64()
+        if axis.edges[o].blue is .Some(_) {
+            axis.follow(o, k)
+            axis.done(k)
+            continue
+        }
+        let (edge, other) = (axis.edges[k], axis.edges[o])
+        let len = other.scaled - edge.scaled
+        if anchor is .Some(a) {
+            let at = axis.edges[a].to + (edge.scaled - axis.edges[a].scaled)
+            let center = at + (len >> 1)
+            if axis.is_done(o) { axis.edges[k].to = other.to - len }
+            else if len < 96 {
+                let middle = middle_of(center, len)
+                axis.edges[k].to = middle - len / 2
+                axis.edges[o].to = middle + len / 2
+            } else {
+                let first = pixel(at)
+                let second = pixel(at + len) - len
+                let to = if size_of(first + (len >> 1) - center) < size_of(second + (len >> 1) - center) { first } else { second }
+                axis.edges[k].to = to
+                axis.edges[o].to = to + len
+            }
+            axis.done(k)
+            axis.done(o)
+            if k > 0 { axis.keep_order(k, false, downwards) }
+        } else {
+            axis.edges[k].to = if len < 96 { middle_of(edge.scaled + (len >> 1), len) - len / 2 } else { pixel(edge.scaled) }
+            axis.done(k)
+            axis.follow(k, o)
+            anchor = .Some(k)
+        }
+    }
+    (left, anchor)
+}
+
+/// An edge that went past its neighbour goes back to it, unless the stroke would nearly vanish.
+@overflow(wrap)
+fn Axis.keep_order(mut axis: Axis, k: u64, ahead: bool, downwards: bool) {
+    if k == 0 { return }
+    let before = axis.edges[k - 1].to
+    let there = before
+    if ahead {
+        if k + 1 >= axis.edges.len() || !axis.is_done(k + 1) { return }
+        there = axis.edges[k + 1].to
+    }
+    let here = axis.edges[k].to
+    if !(if ahead == downwards { here < there } else { here > there }) { return }
+    let .Some(link) = axis.edges[k].link else { return }
+    if size_of(axis.edges[link.to_u64()].to - before) > 16 { axis.edges[k].to = there }
+}
+
+@overflow(wrap)
+fn Axis.fit_close_strokes(mut axis: Axis, anchor: Option<u64>) -> (u64, Option<u64>) {
+    let left: u64 = 0
+    let anchor = anchor
+    let last: Option<i32> = .None
+    let by: i32 = 0
+    for k in 0..axis.edges.len() {
+        if axis.is_done(k) { continue }
+        let .Some(link) = axis.edges[k].link else {
+            left += 1
+            continue
+        }
+        let o = link.to_u64()
+        let here = axis.edges[k].to
+        if last is .Some(l) && (here < l + 64 || axis.edges[o].to < l + 64) {
+            left += 1
+            continue
+        }
+        if axis.edges[o].blue is .Some(_) {
+            axis.follow(o, k)
+            axis.done(k)
+            continue
+        }
+        if o < k {
+            last = .Some(here)
+            axis.done(k)
+            axis.follow(o, k)
+            continue
+        }
+        let moved = axis.fit_close_stroke(k, o, by)
+        if axis.x && anchor is .None { by = moved }
+        anchor = .Some(k)
+        axis.done(k)
+        axis.done(o)
+        last = .Some(axis.edges[o].to)
+    }
+    (left, anchor)
+}
+
+/// Moves a stroke by at most 14/64 of a pixel so that it covers fewer of them.
+@overflow(wrap)
+fn Axis.fit_close_stroke(mut axis: Axis, k: u64, o: u64, by: i32) -> i32 {
+    let (edge, other) = (axis.edges[k], axis.edges[o])
+    let slack: i32 = if axis.x { 15 } else { 9 }
+    if edge.flags & other.flags & ROUND == 0 { slack = slack / 3 }
+    let len = other.scaled - edge.scaled
+    let first = (edge.scaled + other.scaled) / 2 + by - len / 2
+    let moved = std.num.max(std.num.min(closer(first, first + len, len, 64 - slack), 14), -14)
+    let to = first + moved
+    if edge.scaled < other.scaled {
+        axis.edges[k].to = to
+        axis.edges[o].to = to + len
+    } else {
+        axis.edges[o].to = to
+        axis.edges[k].to = to + len
+    }
+    moved
+}
+@overflow(wrap)
+fn closer(first: i32, second: i32, len: i32, most: i32) -> i32 {
+    let (down1, down2) = (first & 63, second & 63)
+    if down1 == 0 || down2 == 0 { return 0 }
+    let (up1, up2) = (64 - down1, 64 - down2)
+    if len <= most { return if down2 >= len { 0 } else if up1 <= down2 { up1 } else { 0 - down2 } }
+    if most < 64 && (down1 >= most || up1 >= most || down2 >= most || up2 >= most) { return 0 }
+    let offset = len & 63
+    if offset < 32 { if up1 <= offset || down2 <= offset { return 0 } } else { offset = 64 - most }
+    down1 = most - up1
+    up1 -= offset
+    up2 = most - down2
+    down2 -= offset
+    if down1 <= up1 { up1 = 0 - down1 }
+    if down2 <= up2 { up2 = 0 - down2 }
+    if size_of(up1) <= size_of(up2) { up1 } else { up2 }
+}
+
+/// Three strokes side by side, as in an m, keep even gaps.
+@overflow(wrap)
+fn Axis.even_out_m(mut axis: Axis) {
+    let count = axis.edges.len()
+    if count != 6 && count != 12 { return }
+    let (a, b, c): (u64, u64, u64) = if count == 6 { (0, 2, 4) } else { (1, 5, 9) }
+    for k in [a, b, c] { if axis.edges[k].link != .Some(k.to_u32() + 1) { return } }
+    let (one, two, three) = (axis.edges[a], axis.edges[b], axis.edges[c])
+    if size_of((two.scaled - one.scaled) - (three.scaled - two.scaled)) >= 8 { return }
+    let by = three.to - (2 * two.to - one.to)
+    for k in [c, c + 1] {
+        axis.edges[k].to -= by
+        axis.done(k)
+    }
+    if count == 12 { for k in [8u64, 11] { axis.edges[k].to -= by } }
+}
+
+/// The nearest edges before and after one that are in their places.
+fn Axis.neighbours(axis: Axis, k: u64) -> (Option<u64>, Option<u64>) {
+    let (before, after): (Option<u64>, Option<u64>) = (.None, .None)
+    for back in 1..k + 1 {
+        if axis.is_done(k - back) {
+            before = .Some(k - back)
+            break
+        }
+    }
+    for i in k + 1..axis.edges.len() {
+        if axis.is_done(i) {
+            after = .Some(i)
+            break
+        }
+    }
+    (before, after)
+}
+
+@overflow(wrap)
+fn Axis.fit_rest(mut axis: Axis, downwards: bool, anchor: Option<u64>) {
+    let anchor = anchor
+    for k in 0..axis.edges.len() {
+        if axis.is_done(k) { continue }
+        let edge = axis.edges[k]
+        let serif: Option<u64> = if edge.serif is .Some(s) { if size_of(axis.edges[s.to_u64()].scaled - edge.scaled) < 80 { .Some(s.to_u64()) } else { .None } } else { .None }
+        if serif is .Some(s) { axis.follow(s, k) }
+        else if anchor is .Some(a) {
+            let (before, after) = axis.neighbours(k)
+            axis.edges[k].to = if before is .Some(b) && after is .Some(c) {
+                let (low, high) = (axis.edges[b], axis.edges[c])
+                if high.scaled == low.scaled { low.to } else { low.to + glyph.outline.mul_div(edge.scaled - low.scaled, high.to - low.to, high.scaled - low.scaled) }
+            } else { axis.edges[a].to + ((edge.scaled - axis.edges[a].scaled + 16) & -32) }
+        } else {
+            anchor = .Some(k)
+            axis.edges[k].to = pixel(edge.scaled)
+        }
+        axis.done(k)
+        axis.keep_order(k, false, downwards)
+        axis.keep_order(k, true, downwards)
+    }
+}
+
+@overflow(wrap)
+fn Axis.fit_close_rest(mut axis: Axis, left: u64) {
+    let left = left
+    for k in 0..axis.edges.len() {
+        if axis.is_done(k) { continue }
+        if axis.edges[k].serif is .Some(s) {
+            axis.done(k)
+            axis.follow(s.to_u64(), k)
+            left = left.saturating_sub(1)
+        }
+    }
+    if left == 0 { return }
+    for k in 0..axis.edges.len() {
+        if axis.is_done(k) { continue }
+        let (before, after) = axis.neighbours(k)
+        if before is .Some(b) {
+            if after is .Some(c) {
+                let (low, high) = (axis.edges[b], axis.edges[c])
+                axis.edges[k].to = if high.at == low.at { low.to } else { low.to + glyph.outline.mul_div(axis.edges[k].at - low.at, high.to - low.to, high.at - low.at) }
+            } else { axis.follow(b, k) }
+        } else if after is .Some(c) { axis.follow(c, k) }
+    }
+}
+
+/// Moves the points on edges, then those that show the glyph's form, then all between them.
+@overflow(wrap)
+fn Shape.follow(mut shape: Shape, mut axis: Axis, usual: bool) {
+    let x = axis.x
+    let touched: u8 = if x { TOUCHED_X } else { TOUCHED_Y }
+    for segment in axis.segments {
+        let .Some(k) = segment.edge else { continue }
+        let edge = axis.edges[k.to_u64()]
+        let i = segment.first.to_u64()
+        loop {
+            let to = if usual { edge.to } else { (if x { shape.marks[i].to.x } else { shape.marks[i].to.y }) + (edge.to - edge.scaled) }
+            shape.marks[i].put(x, to)
+            if i == segment.last.to_u64() { break }
+            i = shape.marks[i].next.to_u64()
+        }
+    }
+    if axis.edges.len() > 0 {
+        for mark in mut shape.marks {
+            if mark.flags & (touched | WEAK) != 0 { continue }
+            let (at, scaled) = if x { (mark.from.x, mark.scaled.x) } else { (mark.from.y, mark.scaled.y) }
+            if axis.place_of(at, scaled) is .Some(to) { mark.put(x, to) }
+        }
+    }
+    for mark in mut shape.marks {
+        mark.u = if x { mark.to.x } else { mark.to.y }
+        mark.v = if x { mark.scaled.x } else { mark.scaled.y }
+    }
+    for ring in shape.rings { fill_between(mut shape.marks[ring.first.to_u64()..ring.last.to_u64() + 1], touched) }
+    for mark in mut shape.marks { if x { mark.to.x = mark.u } else { mark.to.y = mark.u } }
+}
+fn Mark.put(mut mark: Mark, x: bool, to: i32) {
+    if x { mark.to.x = to } else { mark.to.y = to }
+    mark.flags = mark.flags | (if x { TOUCHED_X } else { TOUCHED_Y })
+}
+
+/// Where a point between edges goes. `.None` when edges run downwards and it lies between none.
+@overflow(wrap)
+fn Axis.place_of(mut axis: Axis, at: i32, scaled: i32) -> Option<i32> {
+    let count = axis.edges.len()
+    let (first, last) = (axis.edges[0], axis.edges[count - 1])
+    if first.at - at >= 0 { return .Some(first.to - (first.scaled - scaled)) }
+    if at - last.at >= 0 { return .Some(last.to + (scaled - last.scaled)) }
+    let behind: u64 = 0
+    if count <= 8 {
+        for k in 0..count {
+            if axis.edges[k].at >= at {
+                if axis.edges[k].at == at { return .Some(axis.edges[k].to) }
+                behind = k
+                break
+            }
+        }
+    } else {
+        let high = count
+        while behind < high {
+            let k = (behind + high) >> 1
+            let edge = axis.edges[k]
+            if edge.at == at { return .Some(edge.to) }
+            if at < edge.at { high = k } else { behind = k + 1 }
+        }
+    }
+    if behind == 0 { return .None }
+    let before = axis.edges[behind - 1]
+    if before.scale == 0 {
+        if behind >= count { return .None }
+        before.scale = glyph.outline.fixed_div(axis.edges[behind].to - before.to, axis.edges[behind].at - before.at)
+        axis.edges[behind - 1].scale = before.scale
+    }
+    .Some(before.to + glyph.outline.fixed_mul(at - before.at, before.scale))
+}
+
+/// Moves the points of one contour that nothing has moved yet.
+fn fill_between(mut marks: [Mark], touched: u8) {
+    let count = marks.len()
+    let places = [i for i in 0..count if marks[i].flags & touched != 0]
+    if places.len() == 0 { return }
+    if places.len() == 1 {
+        let one = marks[places[0]]
+        let by = one.u.wrapping_sub(one.v)
+        for i in 0..count { if i != places[0] && by != 0 { marks[i].u = marks[i].v.wrapping_add(by) } }
+        return
+    }
+    for n in 1..places.len() { between(mut marks, places[n - 1] + 1, places[n], places[n - 1], places[n]) }
+    let (first, last) = (places[0], places[places.len() - 1])
+    between(mut marks, last + 1, count, last, first)
+    between(mut marks, 0, first, last, first)
+}
+@overflow(wrap)
+fn between(mut marks: [Mark], from: u64, end: u64, a: u64, b: u64) {
+    if from >= end { return }
+    let (low, high) = if marks[a].v > marks[b].v { (marks[b], marks[a]) } else { (marks[a], marks[b]) }
+    let still = low.u == high.u || low.v == high.v
+    let scale: i32 = if still { 0 } else { glyph.outline.fixed_div(high.u - low.u, high.v - low.v) }
+    for i in from..end {
+        let v = marks[i].v
+        marks[i].u = if v <= low.v { v + (low.u - low.v) } else if v >= high.v { v + (high.u - high.v) } else { low.u + glyph.outline.fixed_mul(v - low.v, scale) }
+    }
+}
+
+/// Fits a glyph's shape at a scale. `rides` says that it is a sign on other letters, which keeps to no height.
+@overflow(wrap)
+fn Shape.fit(mut shape: Shape, known: Known, style: u16, rides: bool, scale: i32) {
+    let script = SCRIPTS[STYLES[style.to_u64()].script.to_u64()]
+    let (group, units) = (script.group, shape.units_per_em)
+    let scaled = known.scaled(group, units, scale)
+    for mark in mut shape.marks {
+        mark.scaled = Spot { x: glyph.outline.fixed_mul(mark.from.x, scaled.x), y: glyph.outline.fixed_mul(mark.from.y, scaled.y) }
+        mark.to = mark.scaled
+    }
+    let usual = group == .Usual
+    if usual && scaled.levels.len() == 0 { return }
+    for x in [true, false] {
+        if usual && x { continue }
+        let i: u64 = if x { 0 } else { 1 }
+        let along = if x { scaled.x } else { scaled.y }
+        let axis = axis_of(shape, x)
+        axis.find_segments(mut shape)
+        if usual { axis.link(units, known.widest[i]) } else { axis.link_close(units, along) }
+        axis.find_edges(group, script.downwards, along, known.apart[i])
+        if !x && !(usual && rides) { axis.find_levels(group, units, scaled) }
+        axis.fit(group, script.downwards)
+        shape.follow(mut axis, usual)
+    }
+}

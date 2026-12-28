@@ -1,0 +1,27 @@
+/// What a program asks of the desktop or tells it that belongs to no window.
+namespace window.system
+
+priv const CLIENT_AREA_ANIMATION: u32 = 0x1042
+/// Whether the user wants things in a window to move. True where the desktop doesn't say, as on Linux.
+pub fn has_animations() -> bool needs { window.win32.Win32 } {
+    if !(std.os.target() is .Windows) { return true }
+    let on: i32 = 1
+    window.win32.Win32.system_parameter(CLIENT_AREA_ANIMATION, 0, mut on, 0) == 0 || on != 0
+}
+
+/// Opens a page of the web, a file or a folder with the program that the desktop has for it. Answers why it can't, if it can't. It waits for the desktop, some ms up to half a
+/// second, so never in a frame.
+pub fn open_outside(address: str) -> Option<str> needs { window.sdl.Sdl } {
+    provide { std.mem.Arena } { if window.sdl.Sdl.open_outside(window.sdl.text(address)) { .None } else { .Some(window.sdl.why()) } }
+}
+
+/// Another value for a variable of this program's environment, for libraries of its own and programs that it starts. Only before other tasks begin: C reads them without a lock.
+/// False: it is as it was.
+pub fn set_variable(name: str, value: str) -> bool needs { window.win32.Win32, window.sdl.Sdl } {
+    // SDL hands Windows the value in the letters of the computer's own code page, which has not all that a path may hold.
+    if std.os.target() is .Windows { return window.win32.Win32.set_variable(window.win32.wide(name), .Some(window.win32.wide(value))) != 0 }
+    provide { std.mem.Arena } { window.sdl.Sdl.set_variable(window.sdl.text(name), window.sdl.text(value), 1) == 0 }
+}
+pub fn clear_variable(name: str) needs { window.win32.Win32, window.sdl.Sdl } {
+    if std.os.target() is .Windows { let _ = window.win32.Win32.set_variable(window.win32.wide(name), .None) } else { provide { std.mem.Arena } { let _ = window.sdl.Sdl.clear_variable(window.sdl.text(name)) } }
+}

@@ -1,0 +1,7 @@
+/// `battleplan-release-signer`: signs the packages of a release.
+Package {
+    name: "battleplan_release_signer"
+    entry: "battleplan_release_signer.main"
+    caps: [.Clock, .Env, .Fs, .Stdio]
+    deps: [Dep { name: "signer", caps: [.Clock, .Env, .Fs, .Stdio], allow_ffi: true }]
+}

@@ -1,0 +1,225 @@
+/// What the hooks see of the game's combat log, on the game's threads (Rust: `history_events.rs`, `combat_log_prune.rs`).
+///
+/// Each says in facts (`engine.land.CombatLogEvents`) what the game has just written. A fact that comes alone fits an event's six numbers; the many of an enemy's month or of a battle go into a note. What
+/// couldn't be read is told as lost, and then the history is read anew. All of these hooks wait at the gate, so nobody is halfway through a change while a capture reads.
+namespace collector.combat.log
+
+/// The kinds of events, in the lowest byte of the first number. Below them stand the kinds of facts.
+///
+/// Several facts: the note, how many, and whose they are.
+const FACTS: u64 = 0x40
+/// What an army's log says of its losses, just before the game drops it: the note and how many rows.
+const LAST_ROWS: u64 = 0x41
+/// The second byte says why (`LOSSES`); then the note that was begun, if any.
+const LOST: u64 = 0x42
+const LAST_ROWS_LOST: u64 = 0x43
+
+const UNFOLLOWED: u64 = 0
+const NO_FEATURE: u64 = 1
+const NO_NOTE: u64 = 2
+const WAS_RESET: u64 = 3
+const WAS_LOADED: u64 = 4
+/// Rust's words for `status.json`.
+const LOSSES: [str; 5] = [
+    "combat log entries could not be followed in the game"
+    "combat log equipment feature unreadable"
+    "combat log event allocation failed"
+    "combat log pool reset invalidated history baseline"
+    "combat log load invalidated history baseline"
+]
+
+priv fn tell(fields: [u64; 6]) needs { collector.observe.events.notes.Telling } { collector.observe.events.notes.Telling.tell(fields) }
+fn lose(why: u64) needs { collector.observe.events.notes.Telling } { tell([LOST | why << 8, 0, 0, 0, 0, 0]) }
+
+/// Which value of a fact takes 64 bits, 5 for none. The others are the game's 32 bit numbers and flags.
+priv fn wide_of(kind: u64) -> u64 { if kind == engine.land.CombatLogEvents.TEMPLATE { 0 } else if kind == engine.land.CombatLogEvents.GROUP { 1 } else { 5 } }
+/// A fact that comes alone as the numbers of an event, and back.
+fn pack(fact: engine.land.CombatLogEventsFact) -> [u64; 6] {
+    let wide: u64 = 0
+    let halves: [u64; 5] = [0; 5]
+    let at: u64 = 0
+    for i in 0u64..5 {
+        if i == wide_of(fact.kind) { wide = fact.values[i] }
+        else {
+            halves[at] = fact.values[i] & 0xffff_ffff
+            at += 1
+        }
+    }
+    [fact.kind | halves[4] << 32, fact.root, fact.item, wide, halves[0] | halves[1] << 32, halves[2] | halves[3] << 32]
+}
+fn unpack(fields: [u64; 6]) -> engine.land.CombatLogEventsFact {
+    let kind = fields[0] & 0xff
+    let halves: [u64; 5] = [fields[4] & 0xffff_ffff, fields[4] >> 32, fields[5] & 0xffff_ffff, fields[5] >> 32, fields[0] >> 32]
+    let values: [u64; 5] = [0; 5]
+    let at: u64 = 0
+    for i in 0u64..5 {
+        if i == wide_of(kind) { values[i] = fields[3] }
+        else {
+            values[i] = halves[at]
+            at += 1
+        }
+    }
+    engine.land.CombatLogEventsFact { kind, root: fields[1], item: fields[2], values }
+}
+priv fn put(kind: u64, root: u64, item: u64, values: [u64; 5]) needs { collector.observe.events.notes.Telling } { tell(pack(engine.land.CombatLogEventsFact { kind, root, item, values })) }
+
+/// Several facts of one owner. Its address stands in the event and not with each of them.
+priv struct Several { note: collector.observe.events.notes.Note, count: u64 }
+priv fn Several.new() -> Several { Several { note: collector.observe.events.notes.Note.new(), count: 0 } }
+priv fn Several.add(mut several: Several, fact: engine.land.CombatLogEventsFact) needs { collector.memory.Keeping } {
+    several.note.byte(fact.kind.to_u8())
+    several.note.long(fact.item)
+    for value in fact.values { several.note.long(value) }
+    several.count += 1
+}
+priv fn Several.end(mut several: Several, root: u64, is_whole: bool) needs { collector.observe.changes.Seeing } {
+    let text = several.note.close() ?? 0
+    if !is_whole { return tell([LOST | UNFOLLOWED << 8, text, 0, 0, 0, 0]) }
+    if text == 0 { return lose(NO_NOTE) }
+    tell([FACTS, text, several.count, root, 0, 0])
+}
+fn take_fact(root: u64, mut note: collector.observe.events.notes.Written) -> engine.land.CombatLogEventsFact {
+    let kind = note.byte().to_u64()
+    let item = note.long()
+    let values: [u64; 5] = [0; 5]
+    for i in 0u64..5 { values[i] = note.long() }
+    engine.land.CombatLogEventsFact { kind, root, item, values }
+}
+
+/// The game keeps books on equipment only when the player has the DLC for it. A log without it has no months of equipment but those of what was recovered.
+priv fn counts_equipment() -> bool needs { collector.observe.changes.Seeing } {
+    let flags: Option<u32> = .None
+    if exe.sites.at(engine.world.ModifierDefinition.TRADE_FEATURE_FLAGS_RVA) is .Some(address) { flags = engine.memory.read(address) }
+    if flags is .Some(on) { return on & game.values.native.dlc_feature.EQUIPMENT_LOSSES_MASK != 0 }
+    lose(NO_FEATURE)
+    false
+}
+const RECOVERED_KIND: u8 = 4
+const ENEMY_KIND: u8 = 5
+
+/// An army has got a log: `array` is the list of the country's logs, whose last element now lies at `element`.
+fn group_created(array: u64, element: u64) needs { collector.observe.changes.Seeing } { if (try put_group(array, element)).is_err() { lose(UNFOLLOWED) } }
+priv fn not_followed<T>() -> T fails { engine.memory.Refused } { fail engine.memory.Refused { why: LOSSES[UNFOLLOWED].clone() } }
+priv fn put_group(array: u64, element: u64) needs { collector.observe.changes.Seeing } fails { engine.memory.Refused } {
+    if array < engine.land.CombatLogManager.GROUPS.offset { return not_followed()? }
+    let manager = array - engine.land.CombatLogManager.GROUPS.offset
+    let .Some(group) = engine.memory.read<u64>(element) else { return not_followed()? }
+    let is_one = engine.memory.read<u64>(manager) == exe.sites.at(engine.land.CombatLogManager.VTABLE_RVA) && engine.memory.read<u64>(group) == exe.sites.at(engine.land.CombatLogOrdersGroups.VTABLE_RVA)
+    let country = engine.memory.read<u32>(manager.wrapping_add(engine.land.CombatLogManager.COUNTRY.offset))
+    let reference = engine.memory.read<u64>(group.wrapping_add(engine.land.CombatLogOrdersGroups.GROUP.offset))
+    let count = engine.memory.read<u32>(array.wrapping_add(engine.memory.List.COUNT.offset))
+    if is_one && country is .Some(owner) && reference is .Some(handle) && count is .Some(all) && all > 0 {
+        return put(engine.land.CombatLogEvents.GROUP, group, 0, [owner.to_u64(), handle, all.to_u64() - 1, 0, 0])
+    }
+    not_followed()?
+}
+/// The game has added to the last month of one of an army's lists.
+fn month_written(owner: u64, kind: u8) needs { collector.observe.changes.Seeing } {
+    if kind != RECOVERED_KIND && !counts_equipment() { return }
+    if kind == ENEMY_KIND {
+        let several = Several.new()
+        let read = try engine.land.CombatLogEvents.last_month(owner, kind, { fact => several.add(fact) })
+        if read.is_ok() && several.count == 0 { return }
+        return several.end(owner, read.is_ok())
+    }
+    if (try engine.land.CombatLogEvents.last_month(owner, kind, { fact => tell(pack(fact)) })).is_err() { lose(UNFOLLOWED) }
+}
+fn manpower_written(owner: u64) needs { collector.observe.changes.Seeing } { if (try engine.land.CombatLogEvents.last_manpower(owner, { fact => tell(pack(fact)) })).is_err() { lose(UNFOLLOWED) } }
+/// The game is about to count a battle for a design, in the middle of `result_written`.
+fn template_counted(owner: u64, entry: u64) needs { collector.observe.changes.Seeing } { if (try engine.land.CombatLogEvents.template(owner, entry, true, { fact => tell(pack(fact)) })).is_err() { lose(UNFOLLOWED) } }
+/// A battle was added to an army's log. `activity`: what the army has done in it, 0 for nothing.
+fn result_written(owner: u64, activity: u64, battle: u32) needs { collector.observe.changes.Seeing } {
+    if (try engine.land.CombatLogEvents.last_reference(owner, { fact => tell(pack(fact)) })).is_err() { lose(UNFOLLOWED) }
+    put(engine.land.CombatLogEvents.COUNT, battle.to_u64(), 0, [0; 5])
+    month_written(owner, if activity != 0 { ENEMY_KIND } else { 0 })
+}
+
+/// How long the nine lists of an army's log are, in the 128 bits that a call may keep: eight of 12 bits and that of its battles. `UNCOUNTED` when they can't be read or one doesn't fit; then the
+/// history is read anew.
+const UNCOUNTED: [u64; 2] = [std.u64.MAX, std.u64.MAX]
+priv const LONGEST: u32 = 4095
+fn lists_counted(owner: u64) -> [u64; 2] needs { collector.observe.changes.Seeing } {
+    let read = try engine.land.CombatLogEvents.counts(owner)
+    let .Ok(counts) = read else { return UNCOUNTED }
+    fold(counts)
+}
+fn fold(counts: [u32; 9]) -> [u64; 2] {
+    let kept: [u64; 2] = [0, counts[8].to_u64()]
+    if counts[8] > std.u32.MAX >> 4 { return UNCOUNTED }
+    for i in 0u64..8 {
+        if counts[i] >= LONGEST { return UNCOUNTED }
+        if i < 5 { kept[0] |= counts[i].to_u64() << (i * 12) } else { kept[1] |= counts[i].to_u64() << (28 + (i - 5) * 12) }
+    }
+    kept
+}
+fn unfold(kept: [u64; 2]) -> [u32; 9] {
+    let counts: [u32; 9] = [0; 9]
+    for i in 0u64..8 { counts[i] = ((if i < 5 { kept[0] >> (i * 12) } else { kept[1] >> (28 + (i - 5) * 12) }) & 0xfff).to_u32() }
+    counts[8] = (kept[1] & 0xfff_ffff).to_u32()
+    counts
+}
+/// The game has dropped what is too old out of an army's log: the first so many of each list.
+fn lists_pruned(owner: u64, kept: [u64; 2]) needs { collector.observe.changes.Seeing } {
+    if kept == UNCOUNTED { return lose(UNFOLLOWED) }
+    let read = try engine.land.CombatLogEvents.counts(owner)
+    let .Ok(after) = read else { return lose(UNFOLLOWED) }
+    let before = unfold(kept)
+    for kind in 0u64..9 {
+        if after[kind] > before[kind] { return lose(UNFOLLOWED) }
+        if after[kind] < before[kind] { put(engine.land.CombatLogEvents.PREFIX_REMOVED, owner, kind, [(before[kind] - after[kind]).to_u64(), 0, 0, 0, 0]) }
+    }
+}
+
+/// A battle that is over gets a place in the game's list of battles. Until the place is known (`battle_placed`) the reader knows it by the thread.
+fn battle_kept(source: u64) needs { collector.observe.changes.Seeing } {
+    let several = Several.new()
+    let read = try engine.land.CombatLogEvents.battle(source, 0, { fact => several.add(fact) })
+    several.end(0, read.is_ok())
+}
+fn battle_placed(battle: u32) needs { collector.observe.events.notes.Telling } { put(engine.land.CombatLogEvents.SLOT, 0, battle.to_u64(), [0; 5]) }
+fn battle_released(battle: u32) needs { collector.observe.events.notes.Telling } { put(engine.land.CombatLogEvents.RELEASE, battle.to_u64(), 0, [0; 5]) }
+
+/// The game goes through a country's log for armies that are gone. Answers what stood in the thread's slot before.
+///
+/// While the hooks of the history stand, each log is copied when the game destroys it. Otherwise all that are gone are looked for here, as in Rust.
+fn pruning_begins(manager: u64) -> u64 needs { collector.observe.changes.Seeing } {
+    let before = collector.slots.Local.CombatLogPruning.load()
+    if collector.slots.Slot.CombatLogWriters.load() != 0 { collector.slots.Local.CombatLogPruning.store(manager) }
+    else {
+        let rows: Vec<engine.land.CombatLogManagerRow> = []
+        let read = try engine.land.CombatLogManager.deleted_logs(manager, mut rows)
+        tell_last_rows(rows, read.is_ok())
+    }
+    before
+}
+fn pruning_ends(before: u64) needs { collector.slots.Native } { collector.slots.Local.CombatLogPruning.store(before) }
+/// An army's log is about to be destroyed. Outside of a pruning that is no news for the losses: then the country itself goes, or the world.
+fn group_destroyed(owner: u64) needs { collector.observe.changes.Seeing } {
+    let manager = collector.slots.Local.CombatLogPruning.load()
+    if manager != 0 {
+        let rows: Vec<engine.land.CombatLogManagerRow> = []
+        let read = try engine.land.CombatLogManager.deleted_group(manager, owner, mut rows)
+        tell_last_rows(rows, read.is_ok())
+    }
+    put(engine.land.CombatLogEvents.GROUP_REMOVED, owner, 0, [0; 5])
+}
+priv fn tell_last_rows(rows: [engine.land.CombatLogManagerRow], is_whole: bool) needs { collector.observe.changes.Seeing } {
+    if !is_whole { return tell([LAST_ROWS_LOST, 0, 0, 0, 0, 0]) }
+    if rows.is_empty() { return }
+    let note = collector.observe.events.notes.Note.new()
+    for row in rows {
+        note.long(row.country.to_u64() | row.group.to_u64() << 32)
+        note.long(row.kind.to_u64() | row.month.to_u64() << 16 | row.variant.to_u64() << 32)
+        note.int(row.date)
+        note.long(row.amount_raw.to_u64())
+    }
+    let text = note.close() ?? 0
+    if text == 0 { return tell([LAST_ROWS_LOST, 0, 0, 0, 0, 0]) }
+    tell([LAST_ROWS, text, rows.len(), 0, 0, 0])
+}
+fn take_last_row(mut note: collector.observe.events.notes.Written) -> engine.land.CombatLogManagerRow {
+    let first = note.long()
+    let second = note.long()
+    let date = note.int()
+    engine.land.CombatLogManagerRow { country: first.to_u32(), group: (first >> 32).to_u32(), kind: second.to_u8(), month: (second >> 16).to_u16(), variant: (second >> 32).to_u32(), date, amount_raw: note.long().to_i64() }
+}

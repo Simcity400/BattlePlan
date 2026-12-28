@@ -1,0 +1,840 @@
+/// Whole turns of the bars and their menus: an app with a campaign in it, a pointer and a keyboard, in the order in which whoever runs the window calls them.
+namespace app.bars
+
+priv fn window_shape(is_full: bool) -> window.Shape {
+    window.Shape { size: window.Size { width: 1600, height: 900 }, scale: 1.0, at: window.Place { x: 0, y: 0 }, minimised: false, maximised: false, full_screen: is_full, covered: false, focused: true, screen: .None, placeable: true }
+}
+priv const WHOLE_WINDOW: draw.marks.Rect = draw.marks.Rect { x0: 0.0f32, y0: 0.0f32, x1: 1600.0f32, y1: 900.0f32 }
+priv fn do_to(mut state: settings.app.App, event: settings.app.AppEvent) { if (try state.step(event)) is .Err(.Refused { .. }) { assert false } }
+/// Nothing is open, and the folder has three recordings.
+priv fn empty_app() -> settings.app.App {
+    let (state, effects) = settings.app.App.new(settings.app.Start {
+        catalogue: settings.pages.Catalogue.new(), pages: .Missing, settings: .Missing, notes: .Missing, simulator: .Missing, updates_off: .None, content_ready: true, launch: .None
+        session: settings.choices.Folders { recordings: .Some(settings.paths.Path.of("C:/r")), ..settings.choices.Folders.none() }, set_aside: settings.choices.Folders.none(), paths: .Windows
+        grid: settings.pages.GridMetrics { row: 24.0f32, gap: 12.0f32, least: 260.0f32 }, channel: .None
+    })
+    for effect in effects { if effect is .Library(work) { if work is .List(job) { if (try state.listed(job.listed([entry("alpha"), entry("bravo"), entry("zulu")], []))) is .Err(_) { assert false } } } }
+    state
+}
+test "a failed simulator save is visible and its button retries that shelf" {
+    let state = empty_app()
+    let _ = state.step(.Simulator(.Save("A fleet")))?
+    let .Some(token) = state.simulator().shelf().awaited() else { assert false; return }
+    let _ = state.step(.Simulator(.Write(.NotWritten(token, "locked"))))?
+    let saves = failed_saves(state)
+    assert saves.len() == 1 && saves[0].box.tone is .Error
+    assert notice_lines(state).any({ line => line.act == .Some(settings.app.AppEvent.Simulator(.Write(.Retry))) })
+    let _ = state.step(saves[0].retry)?
+    assert state.simulator().shelf().is_retrying()
+}
+/// The same with a campaign of two histories that is open at its last hour.
+priv fn opened_app() -> settings.app.App { opened_with([]) }
+/// `doubts`: hours of the first history that were read late.
+priv fn opened_with(doubts: [record.records.Doubt]) -> settings.app.App {
+    let state = empty_app()
+    let token = settings.machine.Token { number: 1 }
+    let path = settings.paths.Path.of("C:/r/shown.battleplan")
+    let first = settings.campaigns.Branch { id: 1, player_slot: .None, extent: game.time.Extent { first: START, last: START + 17520 }, gaps: [], fork: .None, joins: [], main: true, doubts: doubts.to_vec() }
+    let second = settings.campaigns.Branch { id: 2, fork: .Some(START + 5000), main: false, doubts: [], ..first.clone() }
+    let recording = settings.campaigns.Recording { id: settings.campaigns.RecordingId { text: "shown" }, origin: "o", revision: "v1", path: path.clone(), name: "shown", branches: [first, second], notices: [], map_levels: .Unread }
+    do_to(mut state, .Load(path))
+    do_to(mut state, .Campaign(settings.campaigns.Role { number: 0 }, .Opened(settings.campaigns.OpenedAs { token, recording })))
+    state
+}
+/// `asked`: what was wanted of the window last. `taken`: how often the bars took memory in the last turn.
+priv struct Stage { bars: Bars, menus: app.menus.Menus, bar_menus: BarMenus, s: app.menus.Surfaces, router: ui.route.Router, spoken: ui.spoken.Page, wishes: Vec<Wish> = [], now: f64 = 0.0f64, asked: Option<WindowWish> = .None, taken: u64 = 0, changes: draw.marks.Changes = draw.marks.Changes {} }
+priv fn Stage.new() -> Stage {
+    let spoken = ui.spoken.Page.new()
+    spoken.begin("BattlePlan", 1600.0, 900.0, 1.0)
+    Stage { bars: Bars.new(false), menus: app.menus.Menus.new(), bar_menus: BarMenus.new(), s: app.menus.Surfaces.new(), router: ui.route.Router.new(), spoken }
+}
+priv fn given_in(state: settings.app.App, s: app.menus.Surfaces, is_full: bool, none: Nothing) -> Given from { state, s, none } {
+    Given { app: state, popups: s.popups, shape: window_shape(is_full), has_map: true, flags: none.flags, upgrades: none.upgrades, dividers: none.dividers }
+}
+/// One turn in which this happens. What the bars want is done to the app at once, as in the app.
+priv fn Stage.turn(mut g: Stage, mut state: settings.app.App, look: Look, is_full: bool, move event: window.input.Event) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    g.now += 0.1
+    let (none, game_settings) = (Nothing {}, app.pages.GameSettings.unread())
+    let (below, above) = (ui.route.Layer { key: draw.marks.Key.of("bars") }, ui.route.Layer { key: above_key() })
+    g.bars.put_places(mut below, mut above)
+    let layers: Vec<ui.route.Layer> = [below, above]
+    g.s.put_layers(.Over, mut layers)
+    let told: Vec<ui.route.Told> = []
+    g.router.turn(layers, [move event], g.now, mut told)
+    g.s.hear(told, layers, mut g.router, g.now)
+
+    g.wishes.clear()
+    let before = std.perf.heap_allocs()
+    g.bars.hear(told, given_in(state, g.s, is_full, none), look, g.router, g.now, mut g.wishes)
+    let taken = std.perf.heap_allocs() - before
+    g.menus.hear(mut g.s, app.menus.Given { app: state, bars: g.bars, countries: [] }, mut g.wishes)
+    g.bar_menus.hear(mut g.s, MenuGiven { app: state, bars: g.bars, game: game_settings, countries: [] }, mut g.wishes)
+    for wish in g.wishes {
+        match wish {
+            .Playback(what) => do_to(mut state, .Playback(what))
+            .App(what) => do_to(mut state, what.view())
+            .Window(what) => g.asked = .Some(what)
+            .Focus(to) => g.router.focus(layers, to, mut told)
+            .Toggle { menu, opener, anchor } => if !g.menus.toggle(mut g.s, menu, opener, anchor, state) { let _ = g.s.toggle(menu.key(), .Some(opener), .None) }
+            _ => {}
+        }
+    }
+    // As `App.hear`: where the keyboard went is looked at once more among the places as they are.
+    let (low, high) = (ui.route.Layer { key: draw.marks.Key.of("bars") }, ui.route.Layer { key: above_key() })
+    g.bars.put_places(mut low, mut high)
+    layers = [low, high]
+    g.s.put_layers(.Over, mut layers)
+    g.router.turn(layers, [], g.now, mut told)
+
+    let again = std.perf.heap_allocs()
+    g.bars.show(given_in(state, g.s, is_full, none), look, g.router, g.now, 0.1)
+    taken += std.perf.heap_allocs() - again
+    g.s.begin(look, WHOLE_WINDOW, g.now, 0.1)
+    g.menus.show(mut g.s, app.menus.Given { app: state, bars: g.bars, countries: [] })
+    g.bar_menus.show(mut g.s, MenuGiven { app: state, bars: g.bars, game: game_settings, countries: [] }, look)
+    g.bars.show_tips(mut g.s, state, look, g.router)
+    g.s.finish(layers, mut g.router, mut told)
+    let drawing = std.perf.heap_allocs()
+    g.bars.build(given_in(state, g.s, is_full, none), look, g.router)
+    g.taken = taken + (std.perf.heap_allocs() - drawing)
+    // What the card takes after each turn. Left there, the list of what changed would grow for as long as the test goes on.
+    for at in 0..g.bars.sheets.len() { g.bars.sheets[at].sheet.take_changes(mut g.changes) }
+    g.spoken.begin("BattlePlan", 1600.0, 900.0, 1.0)
+    g.bars.say(mut g.spoken, given_in(state, g.s, is_full, none), look, g.router)
+}
+priv fn at_point(at: draw.marks.Point) -> window.input.Point { window.input.Point { x: at.x, y: at.y } }
+/// The first button goes down in one turn and up in the next.
+priv fn Stage.press_at(mut g: Stage, mut state: settings.app.App, look: Look, is_full: bool, at: draw.marks.Point) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    for pressed in [true, false] { g.turn(mut state, look, is_full, .Button { at: at_point(at), button: .Primary, pressed, mods: window.input.Mods {} }) }
+}
+priv fn Stage.click(mut g: Stage, mut state: settings.app.App, look: Look, is_full: bool, act: draw.acts.BarAct) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    let place = g.bars.place_of(act)
+    let .Some(rect) = place else { assert false; return }
+    g.press_at(mut state, look, is_full, rect.centre())
+}
+priv fn key_down(key: window.input.Key) -> window.input.Event { .Key { key, physical: .None, pad: false, pressed: true, repeat: false, mods: window.input.Mods {} } }
+priv fn top_of(bars: Bars, act: draw.acts.BarAct) -> f32 { (bars.place_of(act) ?? draw.marks.Rect {}).y0 }
+fn Kit.quiet(kit: Kit) -> Look { Look { is_reduced: true, ..kit.look() } }
+
+test "the simulator stands between the map and the pages, and a click goes there" {
+    provide { sys.maths.C, sys.maths.C64, draw.icons.Atlas.Empty(), Halves } {
+        let kit = Kit.new()
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.tokens)) } {
+            let state = opened_app()
+            let look = kit.quiet()
+            let g = Stage.new()
+            for _ in 0..3 { g.turn(mut state, look, false, .Left) }
+            assert top_of(g.bars, .Map) > 0.0 && top_of(g.bars, .Map) < top_of(g.bars, .Simulator) && top_of(g.bars, .Simulator) < top_of(g.bars, .Analytics)
+            g.click(mut state, look, false, .Simulator)
+            assert state.location() is .Simulator
+            g.click(mut state, look, false, .Map)
+            assert state.location() is .Map && g.bars.page_area().x0 > 0.0 && g.bars.page_area().y0 > 0.0
+        }
+    }
+}
+test "a page of the sidebar that is clicked, or reached by an arrow, keeps the keyboard" {
+    provide { sys.maths.C, sys.maths.C64, draw.icons.Atlas.Empty(), Halves } {
+        let kit = Kit.new()
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.tokens)) } {
+            let state = opened_app()
+            do_to(mut state, .Pages(.AddPage))
+            do_to(mut state, .Pages(.Back))
+            let look = kit.quiet()
+            let g = Stage.new()
+            for _ in 0..3 { g.turn(mut state, look, false, .Left) }
+            assert g.bars.model.pages.len() == 2 && g.bars.model.current != .Some(0)
+            g.click(mut state, look, false, .Page(0))
+            assert g.router.has_keys(draw.acts.BarAct.Page(0).key())
+            assert g.bars.model.current == .Some(0)
+            for (key, next) in [(window.input.Key.Down, 1u32), (window.input.Key.Up, 0u32)] {
+                g.turn(mut state, look, false, key_down(key))
+                assert g.router.has_keys(draw.acts.BarAct.Page(next).key())
+            }
+            g.wishes.clear()
+            g.turn(mut state, look, false, .Key { key: .F10, physical: .None, pad: false, pressed: true, repeat: false, mods: window.input.Mods { shift: true } })
+            assert g.wishes.any({ wish => wish is .Toggle { .. } })
+        }
+    }
+}
+/// Where each control of the top bar and of the timeline stands.
+priv fn top_bar(bars: Bars) -> Vec<(draw.acts.BarAct, draw.marks.Rect)> {
+    let out: Vec<(draw.acts.BarAct, draw.marks.Rect)> = []
+    for item in bars.laid.items { if !(item.zone is .Side) { if item.what is .Control(act, _) { out.push((act, item.rect)) } } }
+    out
+}
+/// How many boxes with something in them the sidebar has.
+priv fn rows_of(bars: Bars) -> u64 {
+    let count: u64 = 0
+    for item in bars.laid.items { if item.zone is .Side && !(item.what is .Box) && item.rect.width() > 0.0 && item.rect.height() > 0.0 { count += 1 } }
+    count
+}
+test "a sidebar that comes is there with all of its rows in its first picture, one that goes can't be pressed any more, and the page stands beside both as at the end" {
+    provide { sys.maths.C, sys.maths.C64, draw.icons.Atlas.Empty(), Halves } {
+        let kit = Kit.new()
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.tokens)) } {
+            let state = opened_app()
+            let look = Look { is_reduced: false, ..kit.look() }
+            let g = Stage.new()
+            for _ in 0..6 { g.turn(mut state, look, false, .Left) }
+            let whole = rows_of(g.bars)
+            for is_shown in [false, true] {
+                do_to(mut state, with_settings(state, { mut own => own.sidebar.shown = is_shown }))
+                g.turn(mut state, look, false, .Left)
+                let (first, moves, line, top) = (g.bars.page_area(), g.bars.is_moving(), g.bars.laid.line, top_bar(g.bars))
+                // What lies on it is there at once, with all of its rows.
+                let (entry, rows, stops) = (g.bars.place_of(.Map), rows_of(g.bars), [stop.act for stop in g.bars.stops if stop.zone is .Side])
+                g.turn(mut state, look, false, .Left)
+                let second = g.bars.page_area()
+                for _ in 0..6 { g.turn(mut state, look, false, .Left) }
+                let last = g.bars.page_area()
+                assert moves && !g.bars.is_moving()
+                assert first == last && second == last && line == g.bars.laid.line && !top.is_empty() && top == top_bar(g.bars)
+                assert if is_shown { last.x0 > 0.0 } else { last.x0 == 0.0 }
+                if is_shown {
+                    whole = rows_of(g.bars)
+                    // Some points from its place, and not cut.
+                    assert g.bars.place_of(.Map) is .Some(at_rest) && entry is .Some(own) && own.x1 < at_rest.x1 && own.x1 + draw.style.GLIDES_IN >= at_rest.x1 && own.width() == at_rest.width()
+                    assert stops == [stop.act for stop in g.bars.stops if stop.zone is .Side] && stops.len() > 5
+                } else { assert entry is .None && stops.is_empty() }
+                assert rows == whole && whole > 5
+            }
+        }
+    }
+}
+test "a sidebar that comes over the page is there with all of its rows in the click's own picture" {
+    provide { sys.maths.C, sys.maths.C64, draw.icons.Atlas.Empty(), Halves } {
+        let kit = Kit.new()
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.tokens)) } {
+            let state = opened_app()
+            let look = Look { is_reduced: false, ..kit.look() }
+            let g = Stage.new()
+            do_to(mut state, with_settings(state, { mut own => own.sidebar.shown = false }))
+            for _ in 0..6 { g.turn(mut state, look, false, .Left) }
+            let page = g.bars.page_area()
+            assert rows_of(g.bars) == 0
+            g.bars.set_over(true)
+            g.turn(mut state, look, false, .Left)
+            let (rows, entry, moves) = (rows_of(g.bars), g.bars.place_of(.Map), g.bars.is_moving())
+            for _ in 0..6 { g.turn(mut state, look, false, .Left) }
+            assert moves && !g.bars.is_moving() && rows == rows_of(g.bars) && rows > 5
+            assert g.bars.place_of(.Map) is .Some(at_rest) && entry is .Some(own) && own.x1 + draw.style.GLIDES_IN >= at_rest.x1 && own.width() == at_rest.width()
+            // It lies over the page, which stays where it is.
+            assert g.bars.page_area() == page
+        }
+    }
+}
+/// Whether the bars show the app's own picture under this number and no other.
+priv fn Stage.shows_brand(mut g: Stage, state: settings.app.App, look: Look, number: u32) -> bool needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    let none = Nothing {}
+    let given = Given { brand: .Some(draw.marks.ArtId { number }), ..given_in(state, g.s, false, none) }
+    g.bars.show(given, look, g.router, g.now, 0.1)
+    g.bars.build(given, look, g.router)
+    let count: u64 = 0
+    for own in g.bars.sheets {
+        for place in 0..own.sheet.marks().len() {
+            let mark = own.sheet.marks()[place]
+            if !own.sheet.is_in_use(place.to_u32()) || mark.kind != draw.marks.ART { continue }
+            if mark.color2 != number { return false }
+            count += 1
+        }
+    }
+    count == 1
+}
+test "when the card takes over, the bars show its copy of the app's picture and no longer that of the paper" {
+    provide { sys.maths.C, sys.maths.C64, draw.icons.Atlas.Empty(), Halves } {
+        let kit = Kit.new()
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.tokens)) } {
+            let state = empty_app()
+            let look = kit.quiet()
+            let g = Stage.new()
+            for _ in 0..3 { g.turn(mut state, look, false, .Left) }
+            assert g.shows_brand(state, look, 1)
+            g.bars.lose_card()
+            assert g.shows_brand(state, look, 2)
+        }
+    }
+}
+test "a branch is chosen in the menu of its button, which closes" {
+    provide { sys.maths.C, sys.maths.C64, draw.icons.Atlas.Empty(), Halves } {
+        let kit = Kit.new()
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.tokens)) } {
+            let state = opened_app()
+            let look = kit.quiet()
+            let (g, menu) = (Stage.new(), BarMenu.Branches.key())
+            for _ in 0..3 { g.turn(mut state, look, false, .Left) }
+            g.click(mut state, look, false, .History)
+            assert g.s.is_open(menu)
+            let row = g.s.place_of(menu, branch_key(menu, 2))
+            let .Some(rect) = row else { assert false; return }
+            g.press_at(mut state, look, false, rect.centre())
+            assert state.campaigns().shown() is .Some(shown) && shown.branch.id == 2
+            assert !g.s.is_open(menu)
+            // Two menus are never open at once.
+            g.click(mut state, look, false, .Campaign)
+            g.click(mut state, look, false, .Speed)
+            assert g.s.is_open(BarMenu.Speed.key()) && !g.s.is_open(BarMenu.Details.key())
+        }
+    }
+}
+test "Enter opens the one recording that a search finds" {
+    provide { sys.maths.C, sys.maths.C64, draw.icons.Atlas.Empty(), Halves } {
+        let kit = Kit.new()
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.tokens)) } {
+            let state = opened_app()
+            let look = kit.quiet()
+            let (g, none) = (Stage.new(), Nothing {})
+            g.turn(mut state, look, false, .Left)
+            g.bars.find_campaign(given_in(state, g.s, false, none), mut g.wishes)
+            for _ in 0..3 { g.turn(mut state, look, false, .Left) }
+            assert g.bars.typing(g.router) is .Some(.Search)
+            g.turn(mut state, look, false, .Text("zul"))
+            g.turn(mut state, look, false, .Left)
+            assert g.bars.model.shelf.sole is .Some(_)
+            g.turn(mut state, look, false, key_down(.Enter))
+            let wanted = entry("zulu").path
+            assert state.campaigns().roles().any({ role => path_in(state.campaigns(), role) == wanted })
+            g.turn(mut state, look, false, .Left)
+            assert !g.bars.is_unfolded && g.bars.typing(g.router) is .None
+        }
+    }
+}
+test "a reader hears the letters of the search and its placeholder, and marks some of them" {
+    provide { sys.maths.C, sys.maths.C64, draw.icons.Atlas.Empty(), Halves } {
+        let kit = Kit.new()
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.tokens)) } {
+            let state = opened_app()
+            let look = kit.quiet()
+            let (g, none) = (Stage.new(), Nothing {})
+            g.turn(mut state, look, false, .Left)
+            g.bars.find_campaign(given_in(state, g.s, false, none), mut g.wishes)
+            for _ in 0..3 { g.turn(mut state, look, false, .Left) }
+            g.turn(mut state, look, false, .Text("zul"))
+            let search = draw.acts.BarAct.Search.key()
+            let tree = g.spoken.whole()
+            let .Some(field) = tree.nodes.find_index({ node => node.role is .TextInput && node.label == SEARCH }) else { assert false; return }
+            let .Some(run) = tree.nodes.find_index({ node => node.role is .TextRun && node.value == .Some("zul") }) else { assert false; return }
+            let end = window.access.TextPosition { node: tree.nodes[run].id, character_index: 3 }
+            assert tree.nodes[field].id == (g.spoken.node_of(search) ?? tree.root) && tree.nodes[field].children == [tree.nodes[run].id]
+            assert tree.nodes[field].placeholder == SEARCH && tree.nodes[field].text_selection == .Some(window.access.TextSelection { anchor: end, focus: end })
+            let asked = window.access.TextSelection { anchor: window.access.TextPosition { character_index: 1, ..end }, focus: end }
+            g.wishes.clear()
+            assert g.bars.mark_in(search, asked, mut g.wishes) && g.wishes.any({ wish => wish is .Focus(to) && to == .Some(search) })
+            assert !g.bars.mark_in(draw.acts.BarAct.Map.key(), asked, mut g.wishes)
+            g.turn(mut state, look, false, .Text("e"))
+            assert g.bars.search.text == "ze"
+        }
+    }
+}
+test "F6 goes from the page to the sidebar, with Shift to the top bar" {
+    provide { sys.maths.C, sys.maths.C64, draw.icons.Atlas.Empty(), Halves } {
+        let kit = Kit.new()
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.tokens)) } {
+            let state = opened_app()
+            let look = kit.quiet()
+            let g = Stage.new()
+            for _ in 0..3 { g.turn(mut state, look, false, .Left) }
+            for is_back in [false, true] {
+                let wishes: Vec<Wish> = []
+                g.bars.next_region(.Some(draw.marks.Key.of("a widget")), is_back, state, mut wishes)
+                assert wishes.len() == 1
+                let .Focus(to) = wishes[0] else { assert false; return }
+                let .Some(at) = g.bars.stops.find_index({ stop => to == .Some(stop.place.key) }) else { assert false; return }
+                assert (g.bars.stops[at].zone is .Side) != is_back
+            }
+        }
+    }
+}
+test "an archive that opens asks for one more turn, in which its search gets the keyboard" {
+    provide { sys.maths.C, sys.maths.C64, draw.icons.Atlas.Empty(), Halves } {
+        let kit = Kit.new()
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.tokens)) } {
+            let state = opened_app()
+            let look = kit.quiet()
+            let g = Stage.new()
+            for _ in 0..3 { g.turn(mut state, look, false, .Left) }
+            assert g.bars.next_turn() is .None
+            g.click(mut state, look, false, .Archive)
+            assert g.bars.is_unfolded && g.bars.typing(g.router) is .None && g.bars.next_turn() == .Some(0.0)
+            // Nothing else happens in it.
+            g.turn(mut state, look, false, .Left)
+            assert g.bars.typing(g.router) is .Some(.Search) && !g.bars.hands_keys_on()
+        }
+    }
+}
+test "without a campaign the page that will be there is marked, and nothing glides to it" {
+    provide { sys.maths.C, sys.maths.C64, draw.icons.Atlas.Empty(), Halves } {
+        let kit = Kit.new()
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.tokens)) } {
+            let state = empty_app()
+            do_to(mut state, .Go(.Analytics))
+            let look = kit.quiet()
+            let g = Stage.new()
+            for _ in 0..3 { g.turn(mut state, look, false, .Left) }
+            assert !g.bars.model.is_open && g.bars.model.current is .Some(_) && g.bars.gliding_page() is .None && !g.bars.frame.has_tint
+        }
+    }
+}
+test "the edge of the sidebar shows that it is pointed at" {
+    provide { sys.maths.C, sys.maths.C64, draw.icons.Atlas.Empty(), Halves } {
+        let kit = Kit.new()
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.tokens)) } {
+            let state = opened_app()
+            let look = kit.quiet()
+            let g = Stage.new()
+            for _ in 0..3 { g.turn(mut state, look, false, .Left) }
+            let place = g.bars.place_of(.Rail)
+            let .Some(rail) = place else { assert false; return }
+            let before = g.bars.sheets[Plane.Bar.at()].drawn
+            g.turn(mut state, look, false, .Moved(at_point(rail.centre())))
+            assert g.bars.lit.hovered == .Some(.Rail) && g.bars.sheets[Plane.Bar.at()].drawn != before
+        }
+    }
+}
+test "a playhead that is let go stands where it was left" {
+    provide { sys.maths.C, sys.maths.C64, draw.icons.Atlas.Empty(), Halves } {
+        let kit = Kit.new()
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.tokens)) } {
+            let state = opened_app()
+            let look = kit.look()
+            let g = Stage.new()
+            for _ in 0..10 { g.turn(mut state, look, false, .Left) }
+            let place = g.bars.place_of(.Date)
+            let .Some(knob) = place else { assert false; return }
+            let from = knob.centre()
+            g.turn(mut state, look, false, .Button { at: at_point(from), button: .Primary, pressed: true, mods: window.input.Mods {} })
+            g.turn(mut state, look, false, .Moved(at_point(on(from.x - 100.0, from.y))))
+            // The button goes up elsewhere than where the pointer was told last.
+            g.turn(mut state, look, false, .Button { at: at_point(on(from.x - 300.0, from.y)), button: .Primary, pressed: false, mods: window.input.Mods {} })
+            assert !(state.playback() is .Scrubbing(_)) && g.bars.motion.seek is .None && g.bars.now.drawn == g.bars.now.position
+        }
+    }
+}
+test "neither a turn in which nothing happens nor one in which the hour is pulled takes memory" {
+    provide { sys.maths.C, sys.maths.C64, draw.icons.Atlas.Empty(), Halves } {
+        let kit = Kit.new()
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.tokens)) } {
+            let state = opened_app()
+            let look = kit.quiet()
+            let g = Stage.new()
+            for _ in 0..10 { g.turn(mut state, look, false, .Moved(at_point(on(900.0, 600.0)))) }
+            assert g.taken == 0
+            let place = g.bars.place_of(.Date)
+            let .Some(knob) = place else { assert false; return }
+            let (from, last) = (knob.centre(), START + 17520)
+            g.turn(mut state, look, false, .Button { at: at_point(from), button: .Primary, pressed: true, mods: window.input.Mods {} })
+            // The first time over these months makes room for all that a date and its line need; the second time takes no memory.
+            for is_again in [false, true] {
+                for step in 1..60i32 {
+                    g.turn(mut state, look, false, .Moved(at_point(on(from.x - step.to_f32() * 4.0, from.y))))
+                    assert !is_again || g.taken == 0
+                }
+            }
+            assert state.playback() is .Scrubbing(_) && state.sample() is .Some(held) && held.hour() < last - 1000
+            g.turn(mut state, look, false, .Button { at: at_point(on(from.x - 240.0, from.y)), button: .Primary, pressed: false, mods: window.input.Mods {} })
+            assert !(state.playback() is .Scrubbing(_)) && state.sample() is .Some(rests) && rests.hour() < last - 1000
+        }
+    }
+}
+test "over a full screen the controls come to the pointer, and their last button leads out" {
+    provide { sys.maths.C, sys.maths.C64, draw.icons.Atlas.Empty(), Halves } {
+        let kit = Kit.new()
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.tokens)) } {
+            let state = opened_app()
+            let look = kit.quiet()
+            let g = Stage.new()
+            g.turn(mut state, look, true, .Moved(at_point(on(800.0, 500.0))))
+            assert g.bars.place_of(.Play) is .None && g.bars.page_area() == WHOLE_WINDOW
+            for _ in 0..2 { g.turn(mut state, look, true, .Moved(at_point(on(800.0, 0.0)))) }
+            assert g.bars.place_of(.Play) is .Some(_) && g.bars.place_of(.Country) is .None
+            g.click(mut state, look, true, .Tool(.FullScreen))
+            assert g.asked == .Some(WindowWish.FullScreen(false))
+        }
+    }
+}
+priv fn hears(g: Stage, text: str) -> bool { g.spoken.whole().nodes.any({ node => node.role is .ListItem && node.label == text }) }
+test "both lines of time paint, explain and speak a marked hour" {
+    provide { sys.maths.C, sys.maths.C64, draw.icons.Atlas.Empty(), Halves } {
+        let kit = Kit.new()
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.tokens)) } {
+            let look = kit.quiet()
+            let (late, painted) = (START + 8000, Plane.Over.at())
+            let text = mark_text(late, late, .HalfDone)
+            let counts: Vec<u64> = []
+            let both: Vec<Vec<record.records.Doubt>> = [[], [record.records.Doubt { branch: 1, first: late, last: late, how: .HalfDone }]]
+            for doubts in both {
+                let (state, wide, full) = (opened_with(doubts), Stage.new(), Stage.new())
+                let is_marked = !doubts.is_empty()
+                for _ in 0..3 { wide.turn(mut state, look, false, .Left) }
+                assert hears(wide, text) == is_marked
+                for _ in 0..3 { full.turn(mut state, look, true, .Moved(at_point(on(800.0, 0.0)))) }
+                assert hears(full, text) == is_marked
+                counts.push(full.bars.sheets[painted].sheet.mark_count())
+                let g = full.bars.scrubber_geometry(look.c())
+                let at = on(g.box.x0 + g.x_of(late.to_f64()) + 0.5, g.box.centre().y)
+                full.turn(mut state, look, true, .Moved(at_point(at)))
+                assert (full.bars.scrubber_tip(at.x, look.c()).0 == text) == is_marked
+                // The playhead in that hour, and in the one before it.
+                for (hour, is_late) in [(late, is_marked), (late - 1, false)] {
+                    do_to(mut state, .Playback(.Seek(hour)))
+                    full.turn(mut state, look, true, .Moved(at_point(at)))
+                    assert full.spoken.whole().nodes.any({ node => node.label == TIMELINE && node.value == .Some(if is_late { text } else { day_said(hour) }) })
+                }
+            }
+            assert counts[1] == counts[0] + 1
+        }
+    }
+}
+test "the map's own window has a bar, and its button asks for the next screen" {
+    provide { sys.maths.C, sys.maths.C64, draw.icons.Atlas.Empty(), Halves } {
+        let kit = Kit.new()
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.tokens)) } {
+            let state = opened_app()
+            let (look, bars, router, popups) = (kit.quiet(), Bars.new(true), ui.route.Router.new(), ui.popup.Popups.new())
+            let given = PoppedGiven { app: state, popups, shape: window_shape(false) }
+            bars.show_popped(given, look, router, 0.1, 0.1)
+            assert bars.page_area().y0 > 0.0 && bars.page_area().x0 == 0.0 && bars.place_of(.CloseWindow) is .Some(_) && bars.place_of(.Country) is .None
+            let wishes: Vec<Wish> = []
+            let told: Vec<ui.route.Told> = [.Clicked { key: draw.acts.BarAct.Monitor.key(), count: 1, at: on(0.0, 0.0), mods: window.input.Mods {}, by_keys: true }]
+            bars.hear_popped(told, given, look, router, 0.2, mut wishes)
+            assert wishes.len() == 1 && wishes[0] is .App(event) && event.view() == settings.app.AppEvent.PopOut(.NextMonitor)
+            bars.build_popped(given, look, router)
+            let spoken = ui.spoken.Page.new()
+            spoken.begin("Map", 1600.0, 900.0, 1.0)
+            bars.say_popped(mut spoken, given, look, ui.route.Router.new())
+            assert spoken.finish(.None) is .Some(_)
+        }
+    }
+}
+test "the full screen map over the simulator opens its own speed and map settings menus" {
+    provide { sys.maths.C, sys.maths.C64, draw.icons.Atlas.Empty(), Halves } {
+        let kit = Kit.new()
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.tokens)) } {
+            let state = opened_app()
+            do_to(mut state, .Go(.Simulator))
+            let (look, game_settings) = (kit.quiet(), app.pages.GameSettings.unread())
+            for menu in [BarMenu.Speed, BarMenu.MapSettings] {
+                let (bars, s, router) = (Bars.new(true), app.menus.Surfaces.new(), ui.route.Router.new())
+                let key = menu.key()
+                let told: Vec<ui.route.Told> = []
+                router.turn([], [.Moved(at_point(on(800.0, 0.0)))], 0.1, mut told)
+                let (speed, settings_menu) = (app.menus.Menus.new(), BarMenus.new())
+                s.open(key, .None, .None)
+                for now in [0.2f64, 0.3f64] {
+                    bars.show_popped(PoppedGiven { app: state, popups: s.popups, shape: window_shape(true) }, look, router, now, 0.1)
+                    s.begin(look, WHOLE_WINDOW, now, 0.1)
+                    speed.show_on_map(mut s, app.menus.Given { app: state, bars, countries: [] })
+                    settings_menu.show_on_map(mut s, MenuGiven { app: state, bars, game: game_settings, countries: [] }, look)
+                    s.finish([], mut router, mut told)
+                }
+                assert s.is_open(key) && bars.holds_escape(s.popups) && state.location() is .Simulator
+                assert s.place_of(BarMenu.Speed.key(), BarMenu.Speed.key().child("custom")).is_some() == (menu is .Speed)
+                assert s.place_of(BarMenu.MapSettings.key(), BarMenu.MapSettings.key().child("all")).is_some() == (menu is .MapSettings)
+            }
+        }
+    }
+}
+test "what others ask of bars at rest" {
+    provide { sys.maths.C, sys.maths.C64, draw.icons.Atlas.Empty(), Halves } {
+        let kit = Kit.new()
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.tokens)) } {
+            let state = opened_app()
+            let look = kit.quiet()
+            let (g, none) = (Stage.new(), Nothing {})
+            for _ in 0..3 { g.turn(mut state, look, false, .Left) }
+            let given = given_in(state, g.s, false, none)
+            assert g.bars.timeline_span() == .Some(game.time.Extent { first: START, last: START + 17520 })
+            assert g.bars.has_speed_keys(given, g.router) && !g.bars.holds_escape(g.s.popups) && !g.bars.is_moving() && !g.bars.is_gliding()
+            assert g.bars.next_turn() is .None && g.bars.expansion() is .None && g.bars.cursor(g.router, look) is .None && g.bars.slot(.Rename) is .None
+            // The same look is nowhere another one.
+            assert g.bars.probed(given, look, look, g.router).is_empty()
+            let .Some(date) = g.bars.place_of(.Date) else { assert false; return }
+            let .Some((plane, hit)) = g.bars.ink_at(date.centre()) else { assert false; return }
+            assert !g.bars.repaints(plane, hit.mark.key, given, look, g.router)
+            let wishes: Vec<Wish> = []
+            assert g.bars.adjust(draw.acts.BarAct.Timeline.key(), -1, given, look, mut wishes) && !g.bars.adjust(draw.acts.BarAct.Map.key(), 1, given, look, mut wishes)
+            assert wishes.len() == 1 && wishes[0] is .Playback(back) && back == settings.play.PlaybackEvent.Step(.HourBack)
+        }
+    }
+}
+/// An atlas that has every picture, larger than it is drawn anywhere.
+priv layer HasAll: draw.icons.Atlas {
+    fn sprite(handle: str, size: [u32; 2]) -> Option<draw.marks.ArtId> { .Some(draw.marks.ArtId { number: 1 }) }
+    fn is_coming(handle: str, size: [u32; 2]) -> bool { false }
+    fn is_placeholder(sprite: draw.marks.ArtId) -> bool { false }
+    fn look(sprite: draw.marks.ArtId) -> Option<draw.icons.ArtLook> { .Some(draw.icons.ArtLook { size: [600, 400], luminance: 0.9, opaque: true, content: [0, 0, 600, 400] }) }
+    fn revision() -> u64 { 1 }
+    fn invalidation_revision() -> u64 { 0 }
+}
+test "bars whose flag has not come say so, and no longer once it is there" {
+    provide { sys.maths.C, sys.maths.C64, Halves } {
+        let kit = Kit.new()
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.tokens)) } {
+            let state = opened_app()
+            let look = kit.quiet()
+            let (g, none) = (Stage.new(), Nothing {})
+            let country = HeadCountry { tag: "SPR", title: "Spain", label: "Spain", art: .Some("flag-chain/1/a.tga") }
+            provide { draw.icons.Atlas.Empty() } {
+                g.turn(mut state, look, false, .Left)
+                assert !g.bars.waits_for_art()
+                let given = Given { country: .Some(country), ..given_in(state, g.s, false, none) }
+                g.bars.show(given, look, g.router, g.now, 0.1)
+                g.bars.build(given, look, g.router)
+                assert g.bars.waits_for_art()
+            }
+            provide { HasAll } {
+                g.bars.build(Given { country: .Some(country), ..given_in(state, g.s, false, none) }, look, g.router)
+                assert !g.bars.waits_for_art()
+            }
+        }
+    }
+}
+test "a page that comes back is where it was left, and no further down than it is long" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let kit = Kit.new()
+        let (look, scrolls) = (kit.quiet(), PageScrolls.new())
+        let (one, two) = (settings.pages.PageId { text: "one" }, settings.pages.PageId { text: "two" })
+        scrolls.jump(one, 300.0, 1000.0)
+        assert scrolls.step(two, 0.1, 500.0, look) == (0.0f32, false) && scrolls.step(one, 0.1, 1000.0, look) == (300.0f32, false)
+        scrolls.wheel(one, 0.0, 50.0, 1000.0)
+        assert scrolls.step(one, 0.1, 1000.0, look) == (350.0f32, false)
+        assert scrolls.step(one, 0.1, 100.0, look) == (100.0f32, false)
+    }
+}
+
+test "the page's bar is seen without the pointer, four points wide, and as wide as the gap under it" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let kit = Kit.new()
+        let own = kit.quiet()
+        let look = ui.controls.Look { c: own.styles.chrome, frame: own.styles.frame, tokens: own.tokens, drawings: kit.drawings, scale: 2.0 }
+        let seen = draw.marks.Rect.of(0.0, 10.0, 100.0, 110.0)
+        assert page_way(seen, 0.0, 0.0, 10.0, look) is .None
+        // Half of the page is seen, and that is its lower half.
+        let .Some(way) = page_way(seen, 200.0, 200.0, 10.0, look) else { assert false; return }
+        let rest = PageBar.of(ui.controls.Bar {}, way, look).boxes
+        assert rest[1].0 == draw.marks.Rect.of(192.0, 120.0, 200.0, 220.0) && rest[1].2 == look.c.scroll_bar_opacity && rest[0].2 == 0.0
+        let under = PageBar.of(ui.controls.Bar { over: 1.0, near: 1.0, is_over: true, is_near: true }, way, look).boxes
+        assert under[1].0.x0 == 180.0 && under[1].2 == look.c.scroll_bar_held_opacity && under[0].0 == draw.marks.Rect.of(180.0, 20.0, 200.0, 220.0) && under[0].2 > 0.0
+        let .Some(long) = page_way(seen, 0.0, 600.0, 10.0, look) else { assert false; return }
+        // A press in the middle: the handle is there already, or it comes there.
+        assert way.middle() == 100.0 && long.middle() == 150.0
+    }
+}
+
+test "Inspect takes the smallest visible first mark even at its last pixel" {
+    let large = draw.marks.Painted { key: draw.marks.Key.of("large"), at: 0, inks: [0xff000000, 0] }
+    let small = draw.marks.Painted { key: draw.marks.Key.of("small"), at: 0, inks: [0, 0xff112233] }
+    let marks = [large, draw.marks.Painted { inks: [0, 0], ..large }, draw.marks.Painted { at: 1, ..small }, small]
+    let point = draw.marks.Point { x: 10.0, y: 10.0 }
+    let hit = smallest_ink(marks, point, { key => .Some((draw.marks.Rect.of(0.0, 0.0, if key == large.key { 20.0 } else { 10.0 }, 10.0), 2.0)) })
+    assert hit is .Some(own) && own.mark == small && own.radius == 2.0
+    assert smallest_ink([marks[1], marks[2]], point, { key => .Some((WHOLE_WINDOW, 0.0)) }).is_none()
+}
+
+test "the theme inspector names a docked sidebar's frame colour on the Dark theme" {
+    provide { sys.maths.C, sys.maths.C64, draw.icons.Atlas.Empty(), Halves } {
+        let kit = Kit.new()
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.tokens)) } {
+            let state = opened_app()
+            let look = kit.quiet()
+            let (g, none) = (Stage.new(), Nothing {})
+            g.turn(mut state, look, false, .Left)
+            let .Some((rect, _)) = g.bars.sheets[Plane.SideBack.at()].sheet.painted_bounds(draw.marks.Key.of("sidebar")) else { assert false; return }
+            let pt = draw.marks.Point { x: rect.x0 + 4.0, y: rect.y1 - 4.0 }
+            let .Some((plane, hit)) = g.bars.ink_at(pt) else { assert false; return }
+            assert g.bars.ink_at_plane(.Below, pt) is .Some((p_below, _)) && p_below == plane
+            assert g.bars.ink_at_plane(.Above, pt) is .None
+            let roles = draw.controls.roles_drawing(look.tokens, hit.mark.inks)
+            assert roles.contains(.GlassChromeFlat)
+            let probe_tokens = look.tokens.probing([.GlassChromeFlat], [])
+            let probe = Look { tokens: probe_tokens, cx: widget.core.Cx { tokens: probe_tokens, ..look.cx }, ..look }
+            assert g.bars.repaints(plane, hit.mark.key, given_in(state, g.s, false, none), probe, g.router)
+            // When the sidebar floats over the page, its ink belongs to BarPlanes.Above rather than Below.
+            do_to(mut state, with_settings(state, { mut own => own.sidebar.shown = false }))
+            g.bars.is_over = true
+            for _ in 0..3 { g.turn(mut state, look, false, .Left) }
+            assert g.bars.ink_at_plane(.Above, pt) is .Some((p_above, _)) && p_above.is_of_side()
+            assert g.bars.ink_at_plane(.Below, pt) is .None
+        }
+    }
+}
+
+test "the bars tell where the caret stands in their search while it has the keyboard" {
+    provide { sys.maths.C, sys.maths.C64, draw.icons.Atlas.Empty(), Halves } {
+        let kit = Kit.new()
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.tokens)) } {
+            let state = opened_app()
+            let look = kit.quiet()
+            let (g, none) = (Stage.new(), Nothing {})
+            g.turn(mut state, look, false, .Left)
+            assert g.bars.caret(look, g.router) is .None
+            g.bars.find_campaign(given_in(state, g.s, false, none), mut g.wishes)
+            for _ in 0..3 { g.turn(mut state, look, false, .Left) }
+            let .Some(empty) = g.bars.caret(look, g.router) else { assert false; return }
+            assert empty.x0 == empty.x1 && empty.y1 > empty.y0
+            g.turn(mut state, look, false, .Text("abc"))
+            let .Some(after) = g.bars.caret(look, g.router) else { assert false; return }
+            assert after.x0 == after.x1 && after.x0 > empty.x0 && after.y1 > after.y0
+            // It is drawn as high as the letters, a point and a half beyond them on both sides, and not as high as a line of text.
+            let side: view draw.marks.Sheet = g.bars.sheets[Plane.Side.at()].sheet
+            let heights: Vec<f32> = []
+            for at in 0..side.marks().len() {
+                let mark = side.marks()[at]
+                if side.is_in_use(at.to_u32()) && mark.kind == draw.marks.CAPSULE && mark.a[0] == mark.a[2] && (mark.a[0] - after.x0 * look.scale).abs() < 0.5 { heights.push(mark.a[3] - mark.a[1]) }
+            }
+            assert heights.len() == 1 && (heights[0] - look.cx.letters(look.c().nav_font).size - 3.0).abs() < 0.01
+            g.turn(mut state, look, false, key_down(.Home))
+            let .Some(start) = g.bars.caret(look, g.router) else { assert false; return }
+            assert start.x0 == empty.x0 && start.x1 == empty.x0 && start.y0 == after.y0 && start.y1 == after.y1
+        }
+    }
+}
+
+priv fn Stage.ask_reader(mut g: Stage, mut state: settings.app.App, look: Look, width: u32, country: Option<view HeadCountry>, ask: Option<(draw.acts.BarAct, window.access.Action)>) -> Option<window.access.Tree> needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    g.now += 0.1
+    let (none, game_settings) = (Nothing {}, app.pages.GameSettings.unread())
+    let shape = window.Shape { size: window.Size { width, height: 900 }, ..window_shape(false) }
+    let (below, above) = (ui.route.Layer { key: draw.marks.Key.of("bars") }, ui.route.Layer { key: above_key() })
+    g.bars.put_places(mut below, mut above)
+    let layers: Vec<ui.route.Layer> = [below, above]
+    g.s.put_layers(.Over, mut layers)
+    let told: Vec<ui.route.Told> = []
+    if ask is .Some((act, action)) {
+        let .Some(id) = g.spoken.node_of(act.key()) else { assert false; return .None }
+        assert g.router.asked(layers, act.key(), action, mut told, g.spoken.expanded(id))
+    } else {
+        g.router.turn(layers, [.Left], g.now, mut told)
+    }
+    g.s.hear(told, layers, mut g.router, g.now)
+    g.wishes.clear()
+    g.bars.hear(told, Given { app: state, popups: g.s.popups, shape, has_map: true, country, flags: none.flags, upgrades: none.upgrades, dividers: none.dividers }, look, g.router, g.now, mut g.wishes)
+    g.menus.hear(mut g.s, app.menus.Given { app: state, bars: g.bars, countries: [] }, mut g.wishes)
+    g.bar_menus.hear(mut g.s, MenuGiven { app: state, bars: g.bars, game: game_settings, country, countries: [] }, mut g.wishes)
+    for wish in g.wishes {
+        match wish {
+            .Playback(what) => do_to(mut state, .Playback(what))
+            .App(what) => do_to(mut state, what.view())
+            .Focus(to) => g.router.focus(layers, to, mut told)
+            .Toggle { menu, opener, anchor } => if !g.menus.toggle(mut g.s, menu, opener, anchor, state) { let _ = g.s.toggle(menu.key(), .Some(opener), .None) }
+            _ => {}
+        }
+    }
+    let after = Given { app: state, popups: g.s.popups, shape, has_map: true, country, flags: none.flags, upgrades: none.upgrades, dividers: none.dividers }
+    g.bars.show(after, look, g.router, g.now, 0.1)
+    g.s.begin(look, draw.marks.Rect.from_size(0.0, 0.0, width.to_f32(), 900.0), g.now, 0.1)
+    g.menus.show(mut g.s, app.menus.Given { app: state, bars: g.bars, countries: [] })
+    g.bar_menus.show(mut g.s, MenuGiven { app: state, bars: g.bars, game: game_settings, country, countries: [] }, look)
+    g.s.finish(layers, mut g.router, mut told)
+    let end = Given { app: state, popups: g.s.popups, shape, has_map: true, country, flags: none.flags, upgrades: none.upgrades, dividers: none.dividers }
+    g.spoken.begin("BattlePlan", width.to_f32(), 900.0, 1.0)
+    g.bars.say(mut g.spoken, end, look, g.router)
+    g.spoken.finish(g.router.focused)
+}
+priv fn spoken_expanded(spoken: ui.spoken.Page, act: draw.acts.BarAct) -> Option<bool> {
+    let .Some(id) = spoken.node_of(act.key()) else { return .None }
+    for node in spoken.whole().nodes { if node.id == id { return node.expanded } }
+    .None
+}
+priv fn round_trip_expanded(mut g: Stage, mut state: settings.app.App, look: Look, width: u32, country: Option<view HeadCountry>, act: draw.acts.BarAct, starts_open: bool) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    assert spoken_expanded(g.spoken, act) == .Some(starts_open)
+    let first: window.access.Action = if starts_open { .Collapse } else { .Expand }
+    let second: window.access.Action = if starts_open { .Expand } else { .Collapse }
+    // The word for the state it is already in must not flip it.
+    let _ = g.ask_reader(mut state, look, width, country, .Some((act, second)))
+    assert spoken_expanded(g.spoken, act) == .Some(starts_open)
+    // Open (or close) and check the spoken update.
+    let changed = g.ask_reader(mut state, look, width, country, .Some((act, first)))
+    assert changed.is_some() && spoken_expanded(g.spoken, act) == .Some(!starts_open)
+    // Repeating that word must keep the new state.
+    let _ = g.ask_reader(mut state, look, width, country, .Some((act, first)))
+    assert spoken_expanded(g.spoken, act) == .Some(!starts_open)
+    // Reverse word restores the initial state and emits an update.
+    let back = g.ask_reader(mut state, look, width, country, .Some((act, second)))
+    assert back.is_some() && spoken_expanded(g.spoken, act) == .Some(starts_open)
+}
+
+test "every disclosure and combo of the bars tells its open state and obeys Expand and Collapse in both states" {
+    provide { sys.maths.C, sys.maths.C64, draw.icons.Atlas.Empty(), Halves } {
+        let kit = Kit.new()
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.tokens)) } {
+            let state = opened_app()
+            // Add one notice so Notices appears in the top bar.
+            do_to(mut state, .Simulator(.Save("A fleet")))
+            if state.simulator().shelf().awaited() is .Some(token) { do_to(mut state, .Simulator(.Write(.NotWritten(token, "locked")))) }
+            let country = HeadCountry { tag: "SPR", title: "Spain", label: "Spain", art: .None }
+            let look = kit.quiet()
+            let g = Stage.new()
+            for _ in 0..3 { let _ = g.ask_reader(mut state, look, 1600, .Some(country), .None) }
+            // Details, Branches, Archive, Country, Speed, Notices start collapsed; Analytics starts expanded.
+            for act in [draw.acts.BarAct.Campaign, .History, .Archive, .Country, .Speed, .Notices] {
+                round_trip_expanded(mut g, mut state, look, 1600, .Some(country), act, false)
+            }
+            round_trip_expanded(mut g, mut state, look, 1600, .Some(country), .Analytics, true)
+            // Save Options appears while editing a dashboard page.
+            do_to(mut state, .Go(.Analytics))
+            do_to(mut state, .Pages(.Edit))
+            for _ in 0..2 { let _ = g.ask_reader(mut state, look, 1600, .Some(country), .None) }
+            round_trip_expanded(mut g, mut state, look, 1600, .Some(country), .DoneMenu, false)
+            do_to(mut state, .Pages(.Discard))
+            // More Tools appears on the Map when the map is ready and the top bar is narrow enough to fold tools.
+            if (try state.step(.Go(.Map))) is .Ok(effects) {
+                for effect in effects { if effect is .Map(surface, .Create { token, .. }) { do_to(mut state, .Map(surface, .Created(settings.map.Answer { token }))) } }
+            }
+            for _ in 0..3 { let _ = g.ask_reader(mut state, look, 760, .Some(country), .None) }
+            assert !g.bars.folded().0.is_empty()
+            round_trip_expanded(mut g, mut state, look, 760, .Some(country), .More, false)
+        }
+    }
+}
+
+test "a failed map with missing CLI folders offers Set up map rather than Try Again" {
+    let (state, _) = settings.app.App.new(settings.app.Start {
+        catalogue: settings.pages.Catalogue.new(), pages: .Missing, settings: .Missing, notes: .Missing, simulator: .Missing, updates_off: .None, content_ready: true, launch: .None
+        session: settings.choices.Folders { game: .Some(settings.paths.Path.of("C:/no-game")), user: .Some(settings.paths.Path.of("C:/no-user")), recordings: .None }
+        set_aside: settings.choices.Folders.none(), paths: .Windows
+        grid: settings.pages.GridMetrics { row: 24.0f32, gap: 12.0f32, least: 260.0f32 }, channel: .None
+    })
+    assert map_failed(state, "$NO_GAME.") is .Status { box, .. } && box.action == .Some(SET_UP_MAP)
+    assert map_failed(state, NO_USER) is .Status { box, .. } && box.action == .Some(SET_UP_MAP)
+    assert map_failed(state, "some other error") is .Status { box, .. } && box.action == .Some(TRY_AGAIN)
+}
+
+test "E274: Bars.mark_in on an unfocused Find A Campaign field focuses it, publishes selection, and replaces on the next keystroke" {
+    provide { sys.maths.C, sys.maths.C64, draw.icons.Atlas.Empty(), Halves } {
+        let kit = Kit.new()
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.tokens)) } {
+            let state = opened_app()
+            let look = kit.quiet()
+            let (g, none) = (Stage.new(), Nothing {})
+            g.turn(mut state, look, false, .Left)
+            g.bars.find_campaign(given_in(state, g.s, false, none), mut g.wishes)
+            for _ in 0..3 { g.turn(mut state, look, false, .Left) }
+            g.turn(mut state, look, false, .Text("east west"))
+            // Move focus away to Settings so Find A Campaign is unfocused.
+            let search = draw.acts.BarAct.Search.key()
+            let (below, above) = (ui.route.Layer { key: draw.marks.Key.of("bars") }, ui.route.Layer { key: above_key() })
+            g.bars.put_places(mut below, mut above)
+            let layers: Vec<ui.route.Layer> = [below, above]
+            let told: Vec<ui.route.Told> = []
+            g.router.focus(layers, .Some(draw.acts.BarAct.Settings.key()), mut told)
+            g.turn(mut state, look, false, .Left)
+            assert g.bars.typing(g.router) is .None
+            let before = g.spoken.whole()
+            let .Some(field) = before.nodes.find_index({ node => node.role is .TextInput && node.label == SEARCH }) else { assert false; return }
+            let .Some(run) = before.nodes.find_index({ node => node.role is .TextRun && node.value == .Some("east west") }) else { assert false; return }
+            assert before.nodes[field].text_selection is .None
+            let asked = window.access.TextSelection {
+                anchor: window.access.TextPosition { node: before.nodes[run].id, character_index: 1 }
+                focus: window.access.TextPosition { node: before.nodes[run].id, character_index: 5 }
+            }
+            g.wishes.clear()
+            assert g.bars.mark_in(search, asked, mut g.wishes) && g.wishes.any({ wish => wish is .Focus(to) && to == .Some(search) })
+            g.router.focus(layers, .Some(search), mut told)
+            g.turn(mut state, look, false, .Left)
+            assert g.bars.typing(g.router) is .Some(.Search)
+            let after = g.spoken.whole()
+            assert after.nodes.any({ node => node.role is .TextInput && node.label == SEARCH && node.text_selection == .Some(asked) })
+            g.turn(mut state, look, false, .Text("X"))
+            assert g.bars.search.text == "eXwest"
+        }
+    }
+}

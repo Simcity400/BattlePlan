@@ -1,0 +1,394 @@
+/// What an export says of itself, and the rules of its dialog that hold without a surface. What fits into a file is `app.film`, so its test comes with that.
+namespace app.dialogs
+
+priv const HOURS: game.time.Extent = game.time.Extent { first: 0, last: 8760 }
+priv fn job_of_map() -> settings.export.Job {
+    let framed = settings.export.Framed.new()
+    framed.board = settings.export.Board.of_map()
+    settings.export.Job { recording: settings.campaigns.RecordingId { text: "one" }, branch: 0, extent: HOURS, target: .Map, config: settings.export.ExportConfig.new(HOURS), destination: .None, framed }
+}
+
+test "the bar says how far an export is" {
+    let progress = settings.export.Progress { frame: 1200, frames: 3600, hour: 24, phase: .Rendering }
+    assert chip_text(progress) == "Exporting 33%"
+    assert fraction(progress) is .Some(_)
+    assert fraction(settings.export.Progress { phase: .Preparing, ..progress }).is_none()
+    assert progress_text(progress) == ("Rendering", "1,200 of 3,600 frames")
+}
+test "a map with sound is refused, one without is not" {
+    let job = job_of_map()
+    assert refused(job).is_none()
+    job.config.audio = true
+    assert refused(job) == .Some(NO_MAP_AUDIO)
+}
+test "a loop that goes back has almost twice the frames" { assert loop_frames(90, .PingPong) == 178 && loop_frames(90, .StartEqualsEnd) == 90 }
+
+priv fn some_config() -> settings.export.ExportConfig { settings.export.ExportConfig.new(HOURS) }
+test "an estimate says its size, its rate and how good it is" {
+    let film = Estimate { size: [1920, 1080], bytes: 19_440_000.0, level: .Good, is_too_long: false, limit: 20.0, fps: 30, video_bps: 4_120_000.0 }
+    assert film.label() == "19.4 MB · 1080p30 · Good" && film.hover() == "1920 × 1080 · 30 fps · Video 4.12 Mbps" && !film.wants_help()
+    assert Estimate { audio_bps: 192_000.0, ..film }.hover() == "1920 × 1080 · 30 fps · Video 4.12 Mbps · Audio 0.19 Mbps"
+    let loop_ = Estimate { size: [480, 270], level: .Fair, fps: 15, packing: .Some(Packing { format: .Gif, colours: .Some(64), smallest: [480, 270] }), ..film }
+    assert loop_.label() == "19.4 MB · 480 × 270 · Fair" && loop_.hover() == loop_.label() && loop_.wants_help()
+    let long = Estimate { is_too_long: true, ..loop_ }
+    assert long.label() == TOO_LONG && long.hover() == "This loop is over 20 MB as a GIF at 480 × 270"
+}
+test "seconds that are not full do not count for what fits" { assert full_clock(59.9) == "0:59" && full_clock(125.0) == "2:05" && full_clock(-3.0) == "0:00" }
+test "the need is that of what is made" {
+    let need = Need { h264: .Some(0.1), gif: .Some(2.0) }
+    assert need.of(.Video) == .Some(0.1) && need.of(.Loop(.Gif)) == .Some(2.0) && need.of(.Loop(.Webp)).is_none() && need.of(.Picture).is_none()
+}
+test "a loop may have the sizes of its shape, the largest first, or the one that was chosen" {
+    let config = settings.export.ExportConfig { output: .Loop(.Gif), auto_size: true, ..some_config() }
+    assert loop_sizes(config) == [[960, 540], [640, 360], [480, 270]] && probe_size(config) == [960, 540] && probe_fps(config) == config.loop_fps
+    assert loop_sizes(settings.export.ExportConfig { auto_size: false, ..config }) == [[1920, 1080]] && loop_sizes(settings.export.ExportConfig { shape: .View, ..config }) == [[1920, 1080]]
+}
+test "a file has no letters in its name that a disk refuses" {
+    let pages = settings.pages.Pages.new(settings.pages.Catalogue.new(), .None)
+    assert file_name(pages, job_of_map()) == "Campaign Map.mp4" && crumbs(pages, job_of_map()) == ["Campaign Map"]
+    let job = settings.export.Job { target: .Widget(settings.pages.PageId { text: "gone" }, settings.pages.PlacementId { number: 3 }), ..job_of_map() }
+    assert file_name(pages, job) == "Missing - Missing.mp4"
+    job.framed.drill = .Some(settings.export.Drill { path: [], title: " A: B/C? ", drawn: .None })
+    assert file_name(pages, job) == "Missing -  A BC.mp4"
+}
+test "the framed view is that of the widget, all the room for a page or the map, and none for a widget that is not there" {
+    let (main, id) = (draw.marks.Rect.of(0.0, 0.0, 800.0, 600.0), settings.pages.PlacementId { number: 3 })
+    let page = settings.pages.PageId { text: "a" }
+    let widgets = [dash.page.WidgetAt { placement: id, title: "Factories", name: "Factories", rect: draw.marks.Rect.of(10.0, 10.0, 160.0, 85.0) }]
+    assert viewport_of(.Widget(page.clone(), id), main, widgets, 1.5) == .Some([150, 75])
+    assert viewport_of(.Map, main, widgets, 1.5) == .Some([1200, 900]) && viewport_of(.Page(page.clone()), main, widgets, 1.0) == .Some([800, 600])
+    // One that is not there has no size, and never that of the page.
+    assert viewport_of(.Widget(page, settings.pages.PlacementId { number: 4 }), main, widgets, 1.5) is .None
+}
+test "numbers and speeds are written as short as they can be" {
+    assert trimmed(1.5) == "1.5" && trimmed(24.0) == "24" && trimmed(0.333) == "0.33" && trimmed(100.0) == "100"
+    assert speed_text(48.0) == ("2", "days/s") && speed_text(6.5) == ("6.5", "hours/s")
+}
+test "another shape brings its usual size and as much of the view as fits" {
+    let job = job_of_map()
+    let tall = shaped(job, .Tall)
+    assert tall.width == 1080 && tall.height == 1920 && tall.crop.is_full()
+    job.config.crop = settings.export.Crop { x: 0.1f32, y: 0.1f32, width: 0.5f32, height: 0.5f32 }
+    assert shaped(job, .Square).crop == settings.export.Crop.fit(job.source(), [1080, 1080]) && shaped(job, .View).width == job.config.width
+}
+test "what is pressed keeps the number that was typed before it" {
+    let was = settings.export.ExportConfig { hours_per_second: 24.0, ..some_config() }
+    let typed = settings.export.ExportConfig { hours_per_second: 36.0, ..was }
+    let pressed = keeping(typed, was, settings.export.ExportConfig { audio: true, ..was })
+    assert pressed.audio && pressed.hours_per_second == 36.0
+    // It sets the same number, or another shape: then it counts and not what was typed.
+    assert keeping(typed, was, settings.export.ExportConfig { hours_per_second: 48.0, ..was }).hours_per_second == 48.0
+    let wide = settings.export.ExportConfig { width: 1280, ..was }
+    assert keeping(wide, was, settings.export.ExportConfig { audio: true, ..was }).width == 1280
+    assert keeping(wide, was, shaped(job_of_map(), .Tall)).width == 1080
+    // No export can have an uneven side, so it is not taken along.
+    assert keeping(settings.export.ExportConfig { width: 1281, ..was }, was, settings.export.ExportConfig { audio: true, ..was }).width == was.width
+}
+test "the keys of a slider stay between its ends" {
+    assert stepped_to(.Right, 10, 0, 100) == 11 && stepped_to(.PageUp, 90, 0, 100) == 100 && stepped_to(.PageDown, 10, 0, 100) == 0 && stepped_to(.Home, 50, 3, 100) == 3 && stepped_to(.A, 50, 0, 100) == 50
+}
+test "the edges of a widget are taken hold of beside its corners" {
+    let box = draw.marks.Rect.of(100.0, 100.0, 300.0, 200.0)
+    assert handle_box(box, settings.export.Edges { left: true }, 16.0) == draw.marks.Rect.of(92.0, 108.0, 108.0, 192.0)
+    assert handle_box(box, settings.export.Edges { right: true, bottom: true }, 16.0) == draw.marks.Rect.of(292.0, 192.0, 308.0, 208.0)
+    assert cursor_of(settings.export.Edges { left: true, top: true }) == .ResizeNorthWestSouthEast && cursor_of(settings.export.Edges { right: true, top: true }) == .ResizeNorthEastSouthWest && cursor_of(settings.export.Edges { top: true }) == .ResizeVertical
+}
+test "places that were listed last go where they belong" {
+    let places: Vec<ui.route.Place> = [ui.route.Place { key: draw.marks.Key { bits: n }, rect: draw.marks.Rect {}, sense: ui.route.Sense.CLICK } for n in 0..6u64]
+    bring_forward(mut places, 1, 4)
+    assert [place.key.bits for place in places] == [0, 4, 5, 1, 2, 3]
+    bring_forward(mut places, 1, 6)
+    assert [place.key.bits for place in places] == [0, 4, 5, 1, 2, 3]
+}
+test "a camera that follows is asked for what it lacks" {
+    let camera = settings.export.CameraSpec.new()
+    assert needed(camera).is_none()
+    camera.mode = .Follow
+    assert needed(camera) is .Some(own) && own.menu == .Country
+    camera.follow = .Unit
+    assert needed(camera) is .Some(own) && own.menu == .Unit
+    camera.unit = .Some(.Army(4))
+    assert needed(camera).is_none() && unit_text(.Army(4)) == "army:4"
+}
+
+priv fn with_export(work: (mut settings.app.App, Shelf, FilmGiven, app.bars.Look) -> ()) needs { sys.maths.C64 } {
+    let design = draw.style.Design.built_in()
+    let theme = design.theme(.Dark)
+    let tokens = draw.style.Tokens.resolved(design, theme, draw.style.Scale.ONE)
+    let styles = tokens.styles(design)
+    let drawings = draw.icons.Drawings.new()
+    let look = app.bars.Look { design, tokens, styles, cx: widget.core.Cx { tokens, styles, drawings }, scale: 1.0, tier: .Flat, is_reduced: true }
+    let bounds = app.menus.Bounds { first: 0, last: 100, loads: [50] }
+    let preview = PreviewPicture { art: draw.marks.ArtId { number: 7 }, size: [960, 540], hour: 37 }
+    let film = FilmGiven { theme, bounds, preview: .Some(preview), countries: [], units: [], bands: [], thumbs: [] }
+    let state = started()
+    let _ = try state.step(.ExportOf(.Map))
+    assert state.export().configuring().is_some()
+    work(mut state, some_shelf(some_catalogue()), film, look)
+}
+
+test "a dismissed custom limit returns with its exact text but only Enter applies it" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        with_export { mut state, shelf, film, look =>
+            let given = Given { app: state, shelf, unavailable: [], film: .Some(film) }
+            let .Some(fm) = Form.of(given) else { assert false; return }
+            let (e, s) = (ExportHeld.new(), app.menus.Surfaces.new())
+            let wishes: Vec<app.bars.Wish> = []
+            let key = ExportMenu.Limit.key().child("custom")
+            e.is_open = true
+            assert !e.do_in_menu(.Limit, .TypedLimit, .Wrote { key, text: "12.50" }, mut s, fm, mut wishes)
+            assert !e.do_in_menu(.Limit, .TypedLimit, .Left { key, text: "12.50", how: .Escape }, mut s, fm, mut wishes)
+            assert wishes.is_empty()
+            e.rest()
+            s.begin(look, WINDOW, 1.0, 1.0)
+            s.small_dialog(ExportMenu.Limit.key(), "Size", draw.marks.Stamp.of(1u64), { mut m => e.limits(mut m, fm) })
+            let .Some(text) = s.text_in(ExportMenu.Limit.key(), key) else { assert false; return }
+            assert text == "12.50"
+            assert e.do_in_menu(.Limit, .TypedLimit, .Left { key, text: "12.50", how: .Enter }, mut s, fm, mut wishes)
+            assert wishes.len() == 1 && edited_by(wishes[0]) is .Some(next) && next.size_limit == .Some(12.5)
+        }
+    }
+}
+
+test "the narrow preview keeps progress and a failure below its switches" {
+    provide { Ruled, Unmet, sys.maths.C, sys.maths.C64 } {
+        for flat in [false, true] { with_export { mut state, shelf, film, look =>
+            let (e, s, router) = (ExportHeld.new(), app.menus.Surfaces.new(), ui.route.Router.new())
+            let box = if flat { draw.marks.Rect.of(0.0, 0.0, 600.0, 410.0) } else { draw.marks.Rect.of(0.0, 0.0, 420.0, 320.0) }
+            if flat {
+                let .Some(before) = state.export().configuring() else { assert false; return }
+                let config = settings.export.ExportConfig { width: 1920, height: 120, ..before.job.config }
+                let _ = try state.step(.Export(.Edit(config)))
+            }
+            let _ = try state.step(.Export(.Preview))
+            let .Some(open) = state.export().configuring() else { assert false; return }
+            let .Rendering(token) = open.preview else { assert false; return }
+            let absent = FilmGiven { preview: .None, ..film }
+            for failed in [false, true] {
+                if failed {
+                    let why = "The game folder has no map files for this recording. Select the folder in which the game is installed and try again."
+                    let _ = try state.step(.Export(.PreviewFailed(settings.campaigns.Failed { token, why })))
+                }
+                let given = Given { app: state, shelf, unavailable: [], film: .Some(absent) }
+                let .Some(fm) = Form.of(given) else { assert false; return }
+                let now = if failed { 4.0f64 } else { 3.0f64 }
+                s.begin(look, box, now, 1.0)
+                e.show(mut s, fm, look, router, box, now, 1.0)
+                let dialog = DialogSurface.Export.key()
+                let .Some(tabs) = s.place_of(dialog, export_key("panes").child("track")) else { assert false; return }
+                // The flat frame can hold the spinner. Its failure has a second row of controls.
+                if flat && !failed { continue }
+                let key = if failed { failed_key() } else { export_key("preparing") }
+                let .Some(title) = s.place_of(dialog, key.child("title")) else { assert false; return }
+                assert tabs.y1 <= title.y0 && !title.is_empty() && title.y1 <= box.y1
+                if failed {
+                    let .Some(retry) = s.place_of(dialog, ui.controls.action_key(key)) else { assert false; return }
+                    assert title.y1 <= retry.y0 && !retry.is_empty() && retry.y1 <= box.y1
+                    if flat {
+                        assert fm.job.size() == [1920, 120]
+                        let .Some(line) = s.place_of(dialog, line_key()) else { assert false; return }
+                        assert retry.y1 <= line.y0
+                    }
+                }
+            }
+        } }
+    }
+}
+
+test "a narrow export stops playing when the form replaces the preview" {
+    provide { Ruled, Unmet, sys.maths.C, sys.maths.C64 } {
+        with_export { mut state, shelf, film, look =>
+            let (e, s, router) = (ExportHeld.new(), app.menus.Surfaces.new(), ui.route.Router.new())
+            let box = draw.marks.Rect.of(0.0, 0.0, 600.0, 800.0)
+            e.shows_form = true
+            e.line.plays_since = .Some(1.0)
+            s.begin(look, box, 2.0, 1.0)
+            let given = Given { app: state, shelf, unavailable: [], film: .Some(film) }
+            let .Some(fm) = Form.of(given) else { assert false; return }
+            e.show(mut s, fm, look, router, box, 2.0, 1.0)
+            assert e.is_narrow && e.line.box.is_empty() && e.line.plays_since.is_none()
+        }
+    }
+}
+
+test "a preview that plays says so, for it goes on only when the dialogs hear" {
+    provide { Ruled, Unmet, sys.maths.C, sys.maths.C64 } {
+        with_export { mut state, shelf, film, look =>
+            let (d, s, router) = (Dialogs.new(), app.menus.Surfaces.new(), ui.route.Router.new())
+            let given = Given { app: state, shelf, unavailable: [], film: .Some(film) }
+            let .Some(fm) = Form.of(given) else { assert false; return }
+            let wishes: Vec<app.bars.Wish> = []
+            s.begin(look, WINDOW, 1.0, 1.0)
+            d.show(mut s, given, look, router, WINDOW, 1.0, 1.0)
+            assert !d.is_playing()
+            d.export.line.toggle_play(fm, mut wishes)
+            d.hear(mut s, [], given, look, router, 1.0, mut wishes)
+            assert d.is_playing()
+            d.export.line.stop()
+            assert !d.is_playing()
+        }
+    }
+}
+
+test "renaming a page changes the export heading without a new job" {
+    provide { sys.maths.C64 } {
+        with_export { mut state, shelf, film, look =>
+            let page = state.pages().shown().to_owned()
+            let _ = try state.step(.ExportOf(.Page(page.clone())))
+            let e = ExportHeld.new()
+            let before_rename = Given { app: state, shelf, unavailable: [], film: .Some(film) }
+            let .Some(initial) = Form.of(before_rename) else { assert false; return }
+            e.take(initial, look)
+            e.is_open = true
+            assert e.crumbs == ["Overview"]
+            let before = e.stamp(initial, look)
+            for one in [settings.pages.PagesEvent.BeginRename(page), settings.pages.PagesEvent.Name("Fronts"), settings.pages.PagesEvent.Confirm] {
+                let _ = try state.step(.Pages(one.clone()))
+            }
+            let given = Given { app: state, shelf, unavailable: [], film: .Some(film) }
+            let .Some(fm) = Form.of(given) else { assert false; return }
+            assert crumbs(state.pages(), fm.job) == ["Fronts"]
+            e.take(fm, look)
+            assert e.crumbs == ["Fronts"] && e.stamp(fm, look) != before
+        }
+    }
+}
+
+test "a trim commits the last displayed hour on release outside and on Escape" {
+    provide { sys.maths.C64 } {
+        with_export { mut state, shelf, film, look =>
+            let given = Given { app: state, shelf, unavailable: [], film: .Some(film) }
+            let .Some(fm) = Form.of(given) else { assert false; return }
+            let s = app.menus.Surfaces.new()
+            for end in [false, true] {
+                for lost in [false, true] {
+                    let line = LineHeld.new()
+                    line.show(fm, look, 0.0, 1.0, true)
+                    line.box = draw.marks.Rect.of(0.0, 0.0, 1000.0, 80.0)
+                    let wishes: Vec<app.bars.Wish> = []
+                    let key = line_keys().grip(end)
+                    let at = line.box.centre()
+                    line.hear(.DragBegan { key, button: .Primary, from: at, at }, mut s, fm, look, 1.0, mut wishes)
+                    let .Some(held) = line.trim else { assert false; return }
+                    assert held.0 == end && held.1 > 0 && held.1 < 100
+                    line.hear(.DragEnded { key, at: draw.marks.Point { x: -100.0, y: -100.0 }, is_lost: lost }, mut s, fm, look, 2.0, mut wishes)
+                    assert line.trim.is_none()
+                    let .Some(config) = edited_by(wishes[wishes.len() - 1]) else { assert false; return }
+                    assert (if end { config.to } else { config.from }) == held.1
+                }
+            }
+        }
+    }
+}
+
+test "Escape in an export field closes the dialog even with the map selected" {
+    provide { Ruled, Unmet, sys.maths.C, sys.maths.C64 } {
+        with_export { mut state, shelf, film, look =>
+            let _ = try state.step(.Export(.Select(.Some(settings.export.MAP_TILE))))
+            let _ = try state.step(.Input(.Focus(.Text(.Other(0)))))
+            assert state.input().is_typing() && state.export().selected().is_some()
+            let (e, s, router) = (ExportHeld.new(), app.menus.Surfaces.new(), ui.route.Router.new())
+            let told: Vec<ui.route.Told> = []
+            let layers: Vec<ui.route.Layer> = []
+            let given = Given { app: state, shelf, unavailable: [], film: .Some(film) }
+            let .Some(fm) = Form.of(given) else { assert false; return }
+            s.begin(look, WINDOW, 1.0, 1.0)
+            e.show(mut s, fm, look, router, WINDOW, 1.0, 1.0)
+            s.finish(layers, mut router, mut told)
+            s.put_layers(.Over, mut layers)
+            told.clear()
+            router.turn(layers, [.Key { key: .Escape, physical: .None, pad: false, pressed: true, repeat: false, mods: window.input.Mods {} }], 1.1, mut told)
+            s.hear(told, layers, mut router, 1.1)
+            assert s.heard(DialogSurface.Export.key()).contains(app.menus.Heard.Closed(.Escape))
+        }
+    }
+}
+
+test "closing the export keeps its drawing until the dialog has faded" {
+    provide { Ruled, Unmet, sys.maths.C, sys.maths.C64 } {
+        with_export { mut state, shelf, film, look =>
+            let (dialogs, s, router) = (Dialogs.new(), app.menus.Surfaces.new(), ui.route.Router.new())
+            let told: Vec<ui.route.Told> = []
+            let layers: Vec<ui.route.Layer> = []
+            let none: Vec<(settings.pages.ViewRef, str)> = []
+            let given = Given { app: state, shelf, unavailable: [], film: .Some(film) }
+            let .Some(fm) = Form.of(given) else { assert false; return }
+            for now in [1.0f64, 2.0f64] {
+                s.begin(look, WINDOW, now, 1.0)
+                dialogs.export.show(mut s, fm, look, router, WINDOW, now, 1.0)
+                s.finish(layers, mut router, mut told)
+            }
+            assert s.opacity_of(DialogSurface.Export.key()) > 0.0
+            s.begin(look, WINDOW, 2.01, 0.01)
+            dialogs.show(mut s, given_of(state, shelf, none), look, router, WINDOW, 2.01, 0.01)
+            assert !dialogs.export.is_open && !dialogs.export.seen.is_empty() && !dialogs.export.laid.is_empty()
+            assert dialogs.export.seen[0].picture == film.preview && !dialogs.export.line.line.is_empty()
+            s.finish(layers, mut router, mut told)
+            // After the last open frame the popup aims the fade, then steps it.
+            for now in [3.0f64, 4.0f64] {
+                s.begin(look, WINDOW, now, 1.0)
+                dialogs.show(mut s, given_of(state, shelf, none), look, router, WINDOW, now, 1.0)
+                s.finish(layers, mut router, mut told)
+            }
+            assert s.opacity_of(DialogSurface.Export.key()) == 0.0
+            s.begin(look, WINDOW, 5.0, 1.0)
+            dialogs.show(mut s, given_of(state, shelf, none), look, router, WINDOW, 5.0, 1.0)
+            assert dialogs.export.seen.is_empty() && dialogs.export.laid.is_empty()
+        }
+    }
+}
+
+test "a framing snaps before a save and a menu takes the wheel from the export line" {
+    provide { sys.maths.C64 } {
+        with_export { mut state, shelf, film, look =>
+            let given = Given { app: state, shelf, unavailable: [], film: .Some(film) }
+            let .Some(fm) = Form.of(given) else { assert false; return }
+            let (line, s) = (LineHeld.new(), app.menus.Surfaces.new())
+            let wishes: Vec<app.bars.Wish> = []
+            line.show(fm, look, 0.0, 1.0, true)
+            line.box = draw.marks.Rect.of(0.0, 0.0, 600.0, 80.0)
+            let geometry = line.geometry(look.c())
+            assert line.near(50.01, geometry, look.c()) == 50.0
+            line.line[0].framings = [50.02]
+            assert line.near(50.01, geometry, look.c()) == 50.02
+            let span = line.zoom.goal(line.line[0]).span()
+            for over in [ExportMenu.Limit.key(), DialogSurface.Export.key()] {
+                let wheel = ui.route.Told.Wheel { layer: .Some(over), at: line.box.centre(), by: draw.marks.Point { y: 3.0 }, unit: .Lines, mods: window.input.Mods {} }
+                line.hear(wheel, mut s, fm, look, 1.0, mut wishes)
+                assert (line.zoom.goal(line.line[0]).span() < span) == (over == DialogSurface.Export.key())
+            }
+        }
+    }
+}
+
+test "Escape during a trim remembers that hour on the next export" {
+    provide { Ruled, Unmet, sys.maths.C, sys.maths.C64 } {
+        with_export { mut state, shelf, film, look =>
+            let (e, s, router) = (ExportHeld.new(), app.menus.Surfaces.new(), ui.route.Router.new())
+            let told: Vec<ui.route.Told> = []
+            let layers: Vec<ui.route.Layer> = []
+            let wishes: Vec<app.bars.Wish> = []
+            let given = Given { app: state, shelf, unavailable: [], film: .Some(film) }
+            let .Some(fm) = Form.of(given) else { assert false; return }
+            s.begin(look, WINDOW, 1.0, 1.0)
+            e.show(mut s, fm, look, router, WINDOW, 1.0, 1.0)
+            s.finish(layers, mut router, mut told)
+            let at = e.line.box.centre()
+            let key = line_keys().grip(true)
+            e.line.hear(.DragBegan { key, button: .Primary, from: at, at }, mut s, fm, look, 1.1, mut wishes)
+            let .Some((_, hour)) = e.line.trim else { assert false; return }
+            assert hour > 0 && hour < fm.job.config.to
+            s.put_layers(.Over, mut layers)
+            let ending = [
+                ui.route.Told.Key { to: .Some(key), key: .Escape, mods: window.input.Mods {}, repeat: false }
+                ui.route.Told.DragEnded { key, at, is_lost: true }
+            ]
+            s.hear(ending, layers, mut router, 1.2)
+            e.hear(mut s, ending, given, look, router, 1.2, mut wishes)
+            for wish in wishes { if wish is .App(event) { let _ = try state.step(event.view().clone()) } }
+            assert state.export().state() is .Idle
+            let _ = try state.step(.ExportOf(.Map))
+            assert state.export().configuring() is .Some(next) && next.job.config.to == hour
+        }
+    }
+}

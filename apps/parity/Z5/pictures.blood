@@ -1,0 +1,96 @@
+/// The terrain's textures, made from the game's own files the way the Rust viewer makes them.
+namespace z5
+
+@derive(Copy, Eq)
+pub enum Light {
+    Linear
+    Srgb
+}
+
+/// A picture and its texels, ready for the card.
+pub struct Picture {
+    size: [u32; 2]
+    mips: u32
+    format: str
+    texels: Vec<u8>
+}
+
+const DXT5: u32 = 0x3554_5844
+const DDS_HEADER: u64 = 128
+
+priv fn named(format: str, light: Light) -> str { if light is .Srgb { "$format-srgb" } else { format.clone() } }
+
+/// Blue, green, red, alpha in the file; red, green, blue, alpha on the card.
+priv fn red_first(texels: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(texels.len())
+    for at in 0..texels.len() / 4 {
+        for part in [2u64, 1, 0, 3] { out.push_byte(texels[at * 4 + part]) }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn Picture.from_dds(file: [u8], light: Light) -> Picture fails { BadFile } {
+    if file.len() < DDS_HEADER || std.bytes.load_u32_le(file, 0) != 0x2053_4444 { fail BadFile { what: "not a DDS file" } }
+    let size = [std.bytes.load_u32_le(file, 16), std.bytes.load_u32_le(file, 12)]
+    let mips = std.num.max(std.bytes.load_u32_le(file, 28), 1)
+    let (code, bits, red) = (std.bytes.load_u32_le(file, 84), std.bytes.load_u32_le(file, 88), std.bytes.load_u32_le(file, 92))
+    let compressed = code == DXT5
+    if !compressed && !(code == 0 && bits == 32 && red == 0x00ff_0000 && mips == 1) { fail BadFile { what: "a DDS layout the terrain does not use" } }
+    let bytes: u64 = 0
+    for mip in 0..mips {
+        let (width, height) = (mip_side(size[0], mip), mip_side(size[1], mip))
+        bytes += if compressed { blocks_along(width, 4).to_u64() * blocks_along(height, 4).to_u64() * 16 } else { width.to_u64() * height.to_u64() * 4 }
+    }
+    if DDS_HEADER + bytes > file.len() { fail BadFile { what: "a DDS file cut short" } }
+    let texels = file[DDS_HEADER..DDS_HEADER + bytes]
+    if compressed { return Picture { size, mips, format: named("bc3-rgba-unorm", light), texels: texels.to_vec() } }
+    Picture { size, mips, format: named("rgba8unorm", light), texels: red_first(texels) }
+}
+
+/// Which atlas tile each palette index of `map/terrain.bmp` draws, from the `terrain` list of
+/// `common/terrain`. An index the list does not name draws tile 0.
+pub fn atlas_tiles(definitions: str) -> Vec<u8> fails { BadFile, NotFound } {
+    let tiles = Vec.filled(256, 0u8)
+    let list: view str = definitions[definitions.find("\nterrain =")?..]
+    for line in list.lines() {
+        let line = line.split("#")[0].clone()
+        if !line.contains("texture") || !line.contains("color") { continue }
+        tiles[whole_after(line, "color")?.to_u64()] = whole_after(line, "texture")?.to_u8()
+    }
+    tiles
+}
+
+/// The first whole number after a word.
+priv fn whole_after(line: str, word: str) -> u32 fails { BadFile, NotFound } {
+    let digits = ""
+    for c in line[line.find(word)? + word.len()..].chars() {
+        if c >= '0' && c <= '9' { digits.push_u64((c - '0').to_u64()) } else if !digits.is_empty() { break }
+    }
+    (std.num.parse_u64(digits) catch { _ => fail BadFile { what: "no number after $word" } }).to_u32()
+}
+
+/// For each map pixel, bottom row first: the tiles north, east, here and north-east of it. "Here" is a
+/// hundred higher when all four are alike, which tells the shader it need not blend.
+@overflow(wrap)
+pub fn terrain_ids(terrain: Bitmap, tiles: Vec<u8>) -> Picture {
+    let texels = std.bytes.Bytes.with_capacity(terrain.indices.len() * 4)
+    let east_edge = terrain.width - 1
+    for z in 0..terrain.height {
+        for x in 0..terrain.width {
+            let next = std.num.min(x + 1, east_edge)
+            let here = tiles[terrain.at(x, z).to_u64()]
+            let east = tiles[terrain.at(next, z).to_u64()]
+            let north = tiles[terrain.at(x, z + 1).to_u64()]
+            let beyond = tiles[terrain.at(next, z + 1).to_u64()]
+            let alike = here == east && here == north && here == beyond
+            texels.push_byte(north)
+            texels.push_byte(east)
+            texels.push_byte(if alike { here + 100 } else { here })
+            texels.push_byte(beyond)
+        }
+    }
+    Picture { size: [terrain.width, terrain.height], mips: 1, format: "rgba8unorm", texels: std.bytes.Bytes.into_vec(move texels) }
+}
+
+/// One texel in every direction, for a layer the scene leaves out.
+pub fn plain_picture(format: str, texel: [u8; 4]) -> Picture { Picture { size: [1, 1], mips: 1, format: format.clone(), texels: texel.to_vec() } }

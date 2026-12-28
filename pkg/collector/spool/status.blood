@@ -1,0 +1,136 @@
+/// What the writer has to say: to the reader, which tables and hours were refused, and for `status.json` how the writing goes. The writer puts it here behind every hour, so that
+/// nobody who asks has to wait for the disk.
+namespace collector.spool
+
+priv const SAID: collector.slots.Root<Said> = collector.slots.Root.at(.SpoolSaid)
+
+struct Said { begins_anew: bool, refused: Vec<record.tables.Table>, progress: Progress }
+
+fn Said.new() -> Said { Said { begins_anew: false, refused: [], progress: Progress.new(0) } }
+
+/// For the reader. Each table is named once, however often it was refused since he last heard.
+fn Said.add(mut said: Said, begins_anew: bool, refused: [record.tables.Table]) {
+    said.begins_anew = said.begins_anew || begins_anew
+    for table in refused { if !said.refused.contains(table) { said.refused.push(table) } }
+}
+fn Said.take(mut said: Said) -> Heard {
+    let heard = Heard { begins_anew: said.begins_anew, refused: std.mem.take(mut said.refused) }
+    said.begins_anew = false
+    heard
+}
+
+/// Once a capture, before the first `Stretch.at`. What was heard isn't said again.
+pub fn heard() -> Heard needs { collector.slots.Native } {
+    let nothing = Heard { begins_anew: false, refused: [] }
+    if collector.slots.Slot.SpoolNews.load() == 0 { return nothing }
+    // Whatever the writer says from here on is there the next time.
+    let _ = collector.slots.Slot.SpoolNews.swap(0)
+    SAID.with({ mut said => said.take() }) ?? nothing
+}
+
+/// The hour that was written last, by which the next one's distance is known.
+@derive(Copy)
+struct Previous { branch: u64, hour: i32, qpc: u64 }
+
+/// How the writing goes, as of the last hour.
+struct Progress {
+    campaign: Option<str>
+    first_hour: Option<i32>
+    last_hour: Option<i32>
+    player: Option<record.tables.country.FlagOperands>
+    previous: Option<Previous>
+    /// Hours that followed each other, and how long that took by the computer's clock, which has `frequency` ticks a second.
+    interval_hours: u64
+    interval_qpc: u64
+    frequency: u64
+    truncated_hours: u64
+    truncated_tables: Vec<(record.tables.Table, u64)>
+    errors: u64
+    /// The first one.
+    last_error: Option<str>
+    spool_bytes: u64
+    books: Vec<BookReport>
+    commands: Option<collector.workers.commands.CommandStatus>
+}
+
+fn Progress.new(frequency: u64) -> Progress {
+    Progress {
+        campaign: .None, first_hour: .None, last_hour: .None, player: .None, previous: .None, interval_hours: 0, interval_qpc: 0, frequency, truncated_hours: 0, truncated_tables: [], errors: 0, last_error: .None
+        spool_bytes: 0, books: [], commands: .None
+    }
+}
+
+fn Progress.failed(mut progress: Progress, trouble: Trouble) {
+    progress.errors += 1
+    if progress.last_error.is_none() { progress.last_error = .Some(trouble.text()) }
+}
+
+/// An hour is in the recording.
+fn Progress.wrote(mut progress: Progress, campaign: str, first_hour: Option<i32>, now: Previous, truncated: [record.tables.Table]) {
+    let is_same = progress.campaign is .Some(before) && before == campaign
+    if is_same && progress.previous is .Some(before) && before.branch == now.branch && before.hour.to_i64() + 1 == now.hour.to_i64() && now.qpc > before.qpc {
+        progress.interval_hours += 1
+        progress.interval_qpc += now.qpc - before.qpc
+    }
+    if !is_same { progress.campaign = .Some(campaign.clone()) }
+    progress.previous = .Some(now)
+    progress.first_hour = first_hour
+    progress.last_hour = .Some(now.hour)
+    if !truncated.is_empty() { progress.truncated_hours += 1 }
+    for table in truncated {
+        let place = progress.truncated_tables.find_index({ one => one.0 == table })
+        if place is .Some(at) { progress.truncated_tables[at].1 += 1 } else { progress.truncated_tables.push((table, 1)) }
+    }
+}
+
+priv fn Progress.hours_per_second(progress: Progress) -> f64 { if progress.interval_qpc == 0 { 0.0 } else { progress.interval_hours.to_f64() * progress.frequency.to_f64() / progress.interval_qpc.to_f64() } }
+
+@derive(std.Json)
+priv struct ViewedCountry { tag: str, cosmetic: str, original: Option<str>, group: str }
+@derive(std.Json)
+priv struct SpoolWork { columnar: Vec<BookReport>, columnar_finished: Vec<BookReport> }
+/// The recorder tells by `in_flight` whether the disk keeps up. `steady` is how many it takes for ordinary: the buffers of the Rust collector.
+@derive(std.Json)
+priv struct WaitingFrames { in_flight: u64, steady: u64 }
+@derive(std.Json)
+priv struct AcquisitionWork { frames: WaitingFrames }
+priv const STEADY_FRAMES: u64 = 3
+
+/// The names and what they mean are Rust's: the recorder reads them.
+@derive(std.Json)
+priv struct StatusFields {
+    campaign: Option<str>
+    first_hour: Option<i32>
+    last_hour: Option<i32>
+    player: Option<ViewedCountry>
+    hours_per_second: f64
+    truncated_hours: u64
+    truncated_table_hours: sys.json.Sorted<str, u64>
+    write_errors: u64
+    last_error: Option<str>
+    spool_bytes: u64
+    spool_work: SpoolWork
+    acquisition_work: AcquisitionWork
+    player_commands: Option<collector.workers.commands.CommandStatus>
+}
+
+priv fn Progress.fields(progress: Progress, waiting: u64) -> StatusFields {
+    let viewed: Option<ViewedCountry> = if progress.player is .Some(flag) { .Some(ViewedCountry { tag: flag.tag.clone(), cosmetic: flag.cosmetic.clone(), original: flag.original.clone(), group: flag.group.clone() }) } else { .None }
+    let truncated: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for one in progress.truncated_tables { truncated.insert(one.0.name(), one.1) }
+    StatusFields {
+        campaign: progress.campaign.clone(), first_hour: progress.first_hour, last_hour: progress.last_hour, player: viewed, hours_per_second: progress.hours_per_second()
+        truncated_hours: progress.truncated_hours, truncated_table_hours: sys.json.Sorted { map: move truncated }, write_errors: progress.errors, last_error: progress.last_error.clone(), spool_bytes: progress.spool_bytes
+        spool_work: SpoolWork { columnar: [book.clone() for book in progress.books if !book.finished], columnar_finished: [book.clone() for book in progress.books if book.finished] }
+        acquisition_work: AcquisitionWork { frames: WaitingFrames { in_flight: waiting, steady: STEADY_FRAMES } }, player_commands: progress.commands.clone()
+    }
+}
+
+/// The fields of `status.json` that tell how the writing goes, without the braces. They are as of the last hour that was written. Empty when no recording is open.
+pub fn status_fields() -> str needs { collector.slots.Native } {
+    let known = SAID.with({ mut said => said.progress.clone() })
+    let .Some(progress) = known else { return "" }
+    let waiting = QUEUE.with({ mut queue => queue.hours.len() }) ?? 0
+    let text = std.json.encode(progress.fields(waiting))
+    "${text[1..text.len() - 1]}"
+}

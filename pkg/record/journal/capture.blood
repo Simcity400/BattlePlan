@@ -1,0 +1,91 @@
+/// What a capture says of itself in its first record, and how it ended.
+namespace record.journal
+
+/// Where a capture stopped before the game did.
+@derive(Eq)
+pub struct JournalStop { pub branch: u64, pub last_hour: Option<i32>, pub reason: str }
+
+fn JournalStop.put(stop: Option<JournalStop>, mut out: std.bytes.Bytes) {
+    let .Some(stop) = stop else { return out.push_byte(0) }
+    out.push_byte(1)
+    record.codec.push_varint_u64(mut out, stop.branch)
+    record.codec.push_varint_u64(mut out, if stop.last_hour is .Some(hour) { hour.to_u32().to_u64() + 1 } else { 0 })
+    put_field(mut out, std.bytes.of_str(stop.reason))
+}
+
+/// `why` is the refusal for a mark that says neither yes nor no.
+fn JournalStop.take(bytes: [u8], mut at: u64, why: str) -> Option<JournalStop> fails { record.Invalid } {
+    let mark = record.columnar.leaf.take_byte(bytes, mut at)?
+    if mark > 1 { fail record.Invalid { why: why.clone() } }
+    if mark == 0 { return .None }
+    let branch = record.columnar.leaf.take_varint(bytes, mut at)?
+    let hour = record.columnar.leaf.take_varint(bytes, mut at)?
+    if hour > std.u32.MAX.to_u64() + 1 { fail record.Invalid { why: "A stop's hour passes 2^32" } }
+    let reason = take_field(bytes, mut at)?.to_vec()
+    let last_hour: Option<i32> = if hour == 0 { .None } else { .Some((hour - 1).to_u32().to_i32()) }
+    .Some(JournalStop { branch, last_hour, reason: std.text.from_utf8(reason) catch { _ => fail record.Invalid { why: "A stop's reason is not UTF-8" } } })
+}
+
+@derive(Eq)
+pub struct Capture {
+    pub campaign: Vec<u8>
+    /// The game and what it had loaded, as `record.records.put_identity` writes it.
+    pub content: Vec<u8>
+    pub capture_mode: u8
+    /// The session as `record.records.Session.put` writes it. A capture that begins has one.
+    pub sessions: Vec<Vec<u8>>
+    /// The session of each run.
+    pub run_sessions: Vec<u32>
+    pub stop: Option<JournalStop>
+    /// The version of the rows' columns.
+    pub format: u16
+    pub journaled: u32
+    pub controls: Vec<Vec<u8>>
+}
+
+priv const VERSION: u64 = 1
+
+/// Writes the capture with these controls in the place of its own.
+pub fn Capture.put(capture: Capture, controls: [Vec<u8>], mut out: std.bytes.Bytes) {
+    record.codec.push_varint_u64(mut out, VERSION)
+    put_field(mut out, capture.campaign)
+    put_field(mut out, capture.content)
+    record.codec.push_varint_u64(mut out, capture.capture_mode.to_u64())
+    record.codec.push_varint_u64(mut out, capture.sessions.len())
+    for session in capture.sessions { put_field(mut out, session) }
+    record.codec.push_varint_u64(mut out, capture.run_sessions.len())
+    for session in capture.run_sessions { record.codec.push_varint_u64(mut out, session.to_u64()) }
+    JournalStop.put(capture.stop, mut out)
+    record.codec.push_varint_u64(mut out, capture.format.to_u64())
+    record.codec.push_varint_u64(mut out, capture.journaled.to_u64())
+    record.codec.push_varint_u64(mut out, controls.len())
+    for control in controls { put_field(mut out, control) }
+}
+
+priv fn take_small(bytes: [u8], mut at: u64, most: u64, why: str) -> u64 fails { record.Invalid } {
+    let value = record.columnar.leaf.take_varint(bytes, mut at)?
+    if value > most { fail record.Invalid { why: why.clone() } }
+    value
+}
+
+pub fn Capture.read(bytes: [u8]) -> Capture fails { record.Invalid } {
+    let at: u64 = 0
+    if record.columnar.leaf.take_varint(bytes, mut at)? != VERSION { fail record.Invalid { why: "Unknown capture record version" } }
+    let campaign = take_field(bytes, mut at)?.to_vec()
+    let content = take_field(bytes, mut at)?.to_vec()
+    let capture_mode = take_small(bytes, mut at, 255, "A capture mode passes a byte")?.to_u8()
+    let sessions = take_fields(bytes, mut at, "A capture count passes its record")?
+    let runs = take_small(bytes, mut at, bytes.len(), "A capture count passes its record")?
+    let run_sessions: Vec<u32> = []
+    for _ in 0..runs {
+        let session = take_small(bytes, mut at, std.u32.MAX.to_u64(), "A run's session passes 2^32")?
+        if session >= sessions.len() { fail record.Invalid { why: "A run names no session of the capture" } }
+        run_sessions.push(session.to_u32())
+    }
+    let stop = JournalStop.take(bytes, mut at, "Unknown capture stop marker")?
+    let format = take_small(bytes, mut at, 65_535, "A capture's format passes 2^16")?.to_u16()
+    let journaled = take_small(bytes, mut at, std.u32.MAX.to_u64(), "A capture's journal passes 2^32 segments")?.to_u32()
+    let controls = take_fields(bytes, mut at, "A control count passes its record")?
+    record.columnar.leaf.finish(bytes, at)?
+    Capture { campaign, content, capture_mode, sessions, run_sessions, stop, format, journaled, controls }
+}

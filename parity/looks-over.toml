@@ -1,0 +1,36 @@
+unit = "looks-over"
+folders = ["pkg/record/looks", "pkg/record/file", "pkg/record/held", "pkg/map/hour"]
+build = "python tools/blood.py build parity_looks_over.main --final -o BIN/lo.exe"
+blood = ["lo.exe looks RECORDING SEED COUNT", "lo.exe walk RECORDING +COLUMNS SEED COUNT", "lo.exe drag RECORDING +COLUMNS 4 1|24 180", "lo.exe cost RECORDING +COLUMNS 4", "lo.exe first RECORDING +COLUMNS TIMES"]
+places = "COLUMNS is a file of `TABLE FIELD` pairs; the figures below are for the 359 columns that the Rust app reads near the ground, with `+` the five looks as well"
+
+[[case]]
+kind = "cells"
+part = "looks of a stretch"
+what = "looks: random stretches of every run, single hours, stretches that end anywhere and such that go as far as `reach` says, every cell and every change of all five looks against those of the whole run, which `parity_p2 looks` holds against the Rust app"
+
+[[case]]
+kind = "cells"
+part = "from the first picture on"
+what = "walk: every cell of forty hours behind random first pictures, one way and the other, by hours and by days, while the history is read ahead for, follows and is filled, against a fresh reading of the file; and in each of these hours all five looks, by the keys of their rows, against those of the whole run. Two of every four walks have many chapters. On the joined state, five recordings: 920 hours, 780 million cells and 5.3 million of looks, 1.8 million of these while a plan filled, up to 257 chapters, none wrong. Two wrong values in what a plan does with looks, one look for another and one without its chapter's rows, are found (loads8, uk8)"
+
+[[case]]
+kind = "digests"
+part = "every hour's looks"
+what = "p2.exe looks RECORDING worked|odd of this state against the same program from before the unit, whose looks were held against the Rust app's own functions (P2): fixture8, loads8, long8, uk8 and four made-up recordings, 400,188 lines, none differs. It tells four looks. The fifth, whether a railway was read, was not held against its recorded column again (parity_m3 looks does that)"
+
+[[cost]]
+what = "a drag from the first picture on, a picture every 16 ms for three seconds, 359 columns with the looks; three rounds each on 14 threads of a crowded computer"
+long8 = "an hour and a day a picture: no hour from the file; middle of the first 0.1 s 0.14 to 1.1 ms; 14 of 1,080 hours above 4 ms, at most 28. Before, with the map's own columns: 13 hours of 52 to 173 ms and 33 of 57 to 577, each worked out in the turn that draws"
+uk8 = "no hour from the file; middle of the first 0.1 s 0.12 to 1.5 ms; 22 of 1,080 hours above 4 ms, at most 29"
+open = "NOT every hour is under 4 ms. The hours above it came from memory; whether they wait for a thread that fills the history was not looked into"
+[[cost]]
+what = "the looks of the longest run of long8"
+long8 = "0.54 s of all threads, 0.11 s passed at best. Before, about 6 to 7 s of all threads: a plan with the looks took 10.2 s and one without them 2.5 to 3.5"
+[[cost]]
+what = "from the start of the opening to the first exact hour near the ground, recorded columns alone, ours against Rust in turn, five rounds on 14 threads"
+long8 = "44 against 33 ms; the hour alone 33 against 25, one of five faster. STILL SLOWER THAN RUST. With the looks, which Rust does not read here, 34 to 40. The joined state, seven rounds: the hour alone 43 against 23 ms on 16 threads and 67 against 36 on 4, slower in all fourteen, with 203 and 156 ms of all threads against 109 and 62. The lead, 26 December, 14:20: it holds nothing back and stays open for map-memory:4"
+uk8 = "85 against 105 ms; the hour alone 75 against 102, faster in all five. On 4 threads 85 against 177"
+[[cost]]
+what = "filling all 359 columns, one thread, before and after in turn, three rounds"
+long8 = "unpacked, walked and laid out: 4.8, 4.6 and 3.7 s before, 6.1, 4.2 and 3.7 after. NO GAIN THAT SHOWS, and the goal of 1.1 s of processor is not reached"

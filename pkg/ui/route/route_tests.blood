@@ -1,0 +1,381 @@
+namespace ui.route
+
+priv const PLAIN: window.input.Mods = window.input.Mods {}
+priv fn key(name: str) -> draw.marks.Key { draw.marks.Key.of(name) }
+priv fn place(name: str, x: f32, y: f32, sense: Sense) -> Place { Place { key: key(name), rect: draw.marks.Rect.from_size(x, y, 20.0, 10.0), sense } }
+priv fn point(x: f32, y: f32) -> window.input.Point { window.input.Point { x, y } }
+priv fn button(x: f32, y: f32, pressed: bool) -> window.input.Event { .Button { at: point(x, y), button: .Primary, pressed, mods: PLAIN } }
+priv fn press(own: window.input.Key, shift: bool) -> window.input.Event { .Key { key: own, physical: .None, pad: false, pressed: true, repeat: false, mods: window.input.Mods { shift } } }
+priv fn after(mut r: Router, layers: [Layer], events: [window.input.Event], now: f64) -> Vec<Told> {
+    let told: Vec<Told> = []
+    r.turn(layers, events, now, mut told)
+    told
+}
+priv fn has_click(told: Vec<Told>, name: str, times: u32) -> bool {
+    for one in told { if one is .Clicked { key: on, count, .. } { if on == key(name) && count == times { return true } } }
+    false
+}
+priv fn page() -> Vec<Layer> {
+    let bar = Layer.new(key("bar"))
+    bar.places = [place("a", 0.0, 0.0, Sense.CLICK), place("slider", 40.0, 0.0, Sense.SLIDER), place("name", 80.0, 0.0, Sense.FIELD), place("widget", 0.0, 50.0, Sense.INNER), place("last", 80.0, 50.0, Sense.CLICK)]
+    [bar]
+}
+priv fn menu() -> Layer {
+    let own = Layer { cover: .Some(draw.marks.Rect.of(0.0, 40.0, 60.0, 80.0)), holds_tab: true, is_popup: true, ..Layer.new(key("menu")) }
+    own.places = [place("one", 0.0, 40.0, Sense.CLICK), place("two", 0.0, 52.0, Sense.CLICK)]
+    own.walk = [key("one"), key("two")]
+    own
+}
+
+test "a click is short and near, the second one soon after counts two, and a finger's long press is the other button" {
+    let (r, layers) = (Router.new(), page())
+    assert next_turn([.Moved(point(1.0, 1.0)), button(5.0, 5.0, true), button(5.0, 5.0, false)]) == 2
+    let _ = after(mut r, layers, [button(5.0, 5.0, true)], 1.0)
+    assert r.is_held(key("a")) && (r.due(1.1) ?? 0.0) > 0.69
+    assert has_click(after(mut r, layers, [button(7.0, 5.0, false)], 1.1), "a", 1)
+    let _ = after(mut r, layers, [button(5.0, 5.0, true)], 1.2)
+    assert has_click(after(mut r, layers, [button(5.0, 5.0, false)], 1.25), "a", 2)
+    let _ = after(mut r, layers, [button(5.0, 5.0, true)], 3.0)
+    assert !has_click(after(mut r, layers, [button(5.0, 5.0, false)], 3.9), "a", 1)
+    let _ = after(mut r, layers, [.Finger { finger: 7, touch: .Down, at: point(5.0, 5.0) }, .Moved(point(5.0, 5.0)), button(5.0, 5.0, true)], 5.0)
+    let told = after(mut r, layers, [], 5.9)
+    assert r.has_touch && told.any { one => one is .OtherClicked { button: .Secondary, .. } } && !(told.any { one => one is .Clicked { .. } })
+}
+test "a drag begins where it was pressed and is lost when the system takes the pointer away" {
+    let (r, layers) = (Router.new(), page())
+    let _ = after(mut r, layers, [button(50.0, 5.0, true)], 1.0)
+    let told = after(mut r, layers, [.Moved(point(65.0, 5.0))], 1.1)
+    assert r.is_dragged(key("slider")) && told.any { one => if one is .DragBegan { from, button, .. } { from.x == 50.0 && button == .Primary } else { false } } && told.any { one => one is .Dragged { .. } }
+    let lost = after(mut r, layers, [.Focused(false)], 1.2)
+    assert !r.is_dragged(key("slider")) && lost.any { one => if one is .DragEnded { is_lost, .. } { is_lost } else { false } }
+}
+test "a finger drags in a field only once the field has the keyboard" {
+    for (sense, drags) in [(Sense.TAPPED_FIELD, false), (Sense.FIELD, true)] {
+        let r = Router.new()
+        let bar = Layer.new(key("bar"))
+        bar.places = [place("name", 0.0, 0.0, sense)]
+        let layers = [bar]
+        let told: Vec<Told> = []
+        if drags { r.focus(layers, .Some(key("name")), mut told) }
+        let _ = after(mut r, layers, [.Finger { finger: 7, touch: .Down, at: point(5.0, 5.0) }, .Moved(point(5.0, 5.0)), button(5.0, 5.0, true)], 1.0)
+        let _ = after(mut r, layers, [.Moved(point(18.0, 5.0))], 1.1)
+        assert r.is_dragged(key("name")) == drags && r.has_keys(key("name")) == drags
+    }
+}
+test "the first finger of all gives a field the keyboard when it is lifted, not when it comes down" {
+    let (r, layers) = (Router.new(), page())
+    let _ = after(mut r, layers, [.Finger { finger: 7, touch: .Down, at: point(85.0, 5.0) }, .Moved(point(85.0, 5.0)), button(85.0, 5.0, true)], 1.0)
+    assert r.focused is .None
+    let _ = after(mut r, layers, [.Finger { finger: 7, touch: .Up, at: point(85.0, 5.0) }, button(85.0, 5.0, false)], 1.1)
+    assert r.has_keys(key("name"))
+}
+test "what lies in a widget goes to the widget, until something lies over it" {
+    let (r, layers) = (Router.new(), page())
+    let told = after(mut r, layers, [.Moved(point(5.0, 55.0)), button(5.0, 55.0, true)], 1.0)
+    assert r.focused == .Some(key("widget")) && told.any { one => one is .Into { what: .Pressed { .. }, .. } }
+    let _ = after(mut r, layers, [button(300.0, 300.0, false)], 1.1)
+    assert after(mut r, layers, [press(.Down, false), .Text("x")], 1.2).len() == 2
+    layers.push(menu())
+    assert !(after(mut r, layers, [press(.Down, false), .Moved(point(5.0, 55.0))], 1.3).any { one => one is .Into { what: .Key { .. }, .. } })
+    assert r.focused != .Some(key("widget")) && r.is_hovered(key("two"))
+}
+test "a widget covered by an expansion loses its press and takes the first click after Restore" {
+    let (r, layers) = (Router.new(), page())
+    let expanded = Layer.new(key("page"))
+    expanded.places = [place("expanded", 0.0, 50.0, Sense.INNER)]
+    let _ = after(mut r, layers, [button(5.0, 55.0, true)], 0.0)
+    let covered = after(mut r, [expanded], [button(5.0, 55.0, false)], 0.01)
+    assert covered.any { one => one is .Into { key: on, what: .Left } && on == key("widget") }
+    assert !covered.any({ one => one is .Into { what: .Released { .. }, .. } })
+    let pressed = after(mut r, layers, [button(5.0, 55.0, true)], 0.02)
+    let released = after(mut r, layers, [button(5.0, 55.0, false)], 0.03)
+    assert pressed.any { one => one is .Into { key: on, what: .Pressed { .. } } && on == key("widget") }
+    assert released.any { one => one is .Into { key: on, what: .Released { .. } } && on == key("widget") }
+}
+test "under a pointer that rests lies what the page shows now, not what it showed when the pointer moved" {
+    let (r, layers) = (Router.new(), page())
+    assert r.inner_beneath(layers) is .None
+    let _ = after(mut r, layers, [.Moved(point(5.0, 55.0))], 0.0)
+    assert r.inner_beneath(layers) == .Some(key("widget"))
+    let other = Layer.new(key("other page"))
+    other.places = [place("another widget", 0.0, 50.0, Sense.INNER)]
+    let turned: Vec<Layer> = [other]
+    assert r.inner == .Some(key("widget")) && r.inner_beneath(turned) == .Some(key("another widget"))
+    turned.push(menu())
+    assert r.inner_beneath(turned) is .None
+}
+test "what lies over a widget hides it, also when no menu is open, and the third click may come a little later than the second" {
+    let (r, layers) = (Router.new(), page())
+    let notice = Layer { cover: .Some(draw.marks.Rect.of(0.0, 50.0, 10.0, 60.0)), ..Layer.new(key("notice")) }
+    layers.push(notice)
+    let _ = after(mut r, layers, [.Moved(point(5.0, 55.0))], 1.0)
+    assert r.inner is .None && r.is_hovered(key("notice"))
+    let _ = after(mut r, layers, [.Moved(point(15.0, 55.0))], 1.1)
+    assert r.inner == .Some(key("widget"))
+    for (at, count) in [(2.0f64, 1u32), (2.25, 2), (2.5, 3), (3.0, 1)] {
+        let _ = after(mut r, layers, [button(5.0, 5.0, true)], at)
+        assert has_click(after(mut r, layers, [button(5.0, 5.0, false)], at + 0.02), "a", count)
+    }
+}
+test "a pointer that rests leaves a widget that something is laid over, and comes back with its next move" {
+    let (r, layers) = (Router.new(), page())
+    let _ = after(mut r, layers, [.Moved(point(5.0, 55.0))], 1.0)
+    let window = Layer { cover: .Some(draw.marks.Rect.of(0.0, 40.0, 60.0, 80.0)), ..Layer.new(key("window")) }
+    layers.push(window)
+    assert after(mut r, layers, [], 1.1).any { one => one is .Into { what: .Left, .. } } && r.inner is .None
+    assert after(mut r, layers, [], 1.2).is_empty()
+    let _ = layers.pop()?
+    assert after(mut r, layers, [], 1.3).is_empty() && r.inner is .None
+    let _ = after(mut r, layers, [.Moved(point(6.0, 55.0))], 1.3)
+    assert r.inner == .Some(key("widget"))
+    // Nobody takes a widget away from a button that is held.
+    let _ = after(mut r, layers, [button(5.0, 55.0, true)], 1.4)
+    layers.push(Layer { cover: .Some(draw.marks.Rect.of(0.0, 40.0, 60.0, 80.0)), ..Layer.new(key("window")) })
+    assert after(mut r, layers, [], 1.5).is_empty() && r.inner == .Some(key("widget"))
+}
+test "the keyboard goes around, stays in a menu, and Tab from outside closes the menu" {
+    let (r, layers) = (Router.new(), page())
+    for name in ["a", "slider", "name"] {
+        let _ = after(mut r, layers, [press(.Tab, false)], 1.0)
+        assert r.has_keys(key(name)) && r.has_ring(key(name))
+    }
+    assert after(mut r, layers, [.Text("x")], 1.0).any { one => one is .Typed { .. } }
+    let told = after(mut r, layers, [press(.Tab, false)], 1.0)
+    assert r.has_keys(key("widget")) && told.any { one => one is .Into { what: .Tab { .. }, .. } }
+    let out: Vec<Told> = []
+    r.leave(layers, false, mut out)
+    assert r.has_keys(key("last"))
+    layers.push(menu())
+    assert after(mut r, layers, [press(.Tab, false)], 1.1).any { one => if one is .TabbedAway(on) { on == key("menu") } else { false } }
+    r.focus_quietly(layers, key("one"), mut out)
+    assert !r.has_ring(key("one"))
+    let _ = after(mut r, layers, [press(.Up, false)], 1.2)
+    assert r.has_ring(key("two"))
+    let _ = after(mut r, layers, [press(.Tab, false)], 1.2)
+    assert r.has_keys(key("one"))
+    assert has_click(after(mut r, layers, [press(.Enter, false)], 1.3), "one", 1)
+    let _ = after(mut r, layers, [press(.Escape, false)], 1.4)
+    assert r.focused is .None
+}
+test "the arrows choose in a row of choices, and a reader asks for a click or the keyboard" {
+    let (r, layers) = (Router.new(), page())
+    layers[0].choices = [Choice { keys: [key("a"), key("last")], chosen: .Some(key("a")) }]
+    let out: Vec<Told> = []
+    assert r.asked(layers, key("a"), .Focus, mut out) && r.asked(layers, key("a"), .Click, mut out) && !r.asked(layers, key("a"), .Increment, mut out) && !r.asked(layers, key("nobody"), .Click, mut out)
+    assert has_click(out, "a", 1)
+    assert after(mut r, layers, [press(.Right, false)], 1.0).any { one => if one is .Chosen(on) { on == key("last") } else { false } }
+    assert after(mut r, layers, [press(.Up, false)], 1.0).any { one => one is .Chosen(_) } == false && r.has_keys(key("a"))
+    layers[0].clear()
+    let _ = after(mut r, layers, [], 1.1)
+    assert r.focused is .None
+}
+test "a button that moves away from under a pointer that rests is asked for again, once" {
+    let (r, layers) = (Router.new(), page())
+    let told: Vec<Told> = []
+    assert !r.is_beside(layers)
+    let _ = after(mut r, layers, [.Moved(point(5.0, 5.0))], 0.0)
+    assert r.is_hovered(key("a")) && !r.is_beside(layers)
+    // The bar was laid anew: "a" went to the left and "b" came in its place.
+    let bar = Layer.new(key("page"))
+    bar.places = [place("a", 200.0, 0.0, Sense.CLICK), place("b", 0.0, 0.0, Sense.CLICK)]
+    let laid: Vec<Layer> = [bar]
+    assert r.is_beside(laid) && r.is_hovered(key("a"))
+    r.turn(laid, [], 0.1, mut told)
+    assert r.is_hovered(key("b")) && !r.is_hovered(key("a")) && !r.is_beside(laid)
+    // Nothing is under it, and while a button is down what it holds stays lit.
+    let empty = Layer.new(key("page"))
+    empty.places = [place("a", 200.0, 0.0, Sense.CLICK)]
+    let bare: Vec<Layer> = [empty]
+    assert r.is_beside(bare)
+    let _ = after(mut r, laid, [button(5.0, 5.0, true)], 0.2)
+    assert !r.is_beside(bare)
+}
+test "a turn in which nothing happened takes no memory" {
+    let (r, layers) = (Router.new(), page())
+    let told: Vec<Told> = []
+    r.turn(layers, [.Moved(point(5.0, 5.0))], 1.0, mut told)
+    r.turn(layers, [], 1.1, mut told)
+    let before = std.perf.heap_allocs()
+    for _ in 0u64..50 { r.turn(layers, [], 1.2, mut told) }
+    assert std.perf.heap_allocs() == before && r.is_hovered(key("a"))
+}
+priv fn into_widget(told: Vec<Told>) -> bool { told.any { one => one is .Into { what: .Key { .. }, .. } } }
+test "a press on what lies over a widget takes the keyboard from it, whether it clicks or drags" {
+    for x in [5.0f32, 15.0f32] {
+        let (r, layers) = (Router.new(), page())
+        let _ = after(mut r, layers, [.Moved(point(5.0, 55.0)), button(5.0, 55.0, true)], 1.0)
+        let _ = after(mut r, layers, [button(5.0, 55.0, false)], 1.1)
+        assert r.has_keys(key("widget")) && into_widget(after(mut r, layers, [press(.Down, false)], 1.2))
+        // A row that is clicked, or a slider that is dragged.
+        let over = menu()
+        if x > 5.0 { over.places = [place("slider in it", 0.0, 40.0, Sense.SLIDER)] }
+        layers.push(over)
+        let told = after(mut r, layers, [.Moved(point(5.0, 45.0)), button(5.0, 45.0, true)], 2.0)
+        assert r.focused is .None && told.any { one => one is .Into { what: .Focused(false), .. } }
+        let _ = after(mut r, layers, [.Moved(point(x, 45.0))], 2.1)
+        let _ = after(mut r, layers, [button(x, 45.0, false)], 2.2)
+        let _ = layers.try_pop()
+        assert !into_widget(after(mut r, layers, [press(.Down, false)], 3.0))
+    }
+}
+priv fn right(x: f32, pressed: bool) -> window.input.Event { .Button { at: point(x, 5.0), button: .Secondary, pressed, mods: PLAIN } }
+test "the other buttons click and drag by another name" {
+    let (r, layers) = (Router.new(), page())
+    let _ = after(mut r, layers, [right(5.0, true)], 1.0)
+    let told = after(mut r, layers, [right(5.0, false)], 1.1)
+    assert told.any { one => one is .OtherClicked { button: .Secondary, .. } } && !has_click(told, "a", 1)
+    let _ = after(mut r, layers, [right(45.0, true)], 2.0)
+    assert after(mut r, layers, [.Moved(point(58.0, 5.0))], 2.1).any { one => one is .DragBegan { button: .Secondary, .. } }
+}
+test "a press on the edge that a field shares with a button gives the field the keyboard until it is let go" {
+    let (r, bar) = (Router.new(), Layer.new(key("bar")))
+    bar.places = [place("name", 0.0, 0.0, Sense.FIELD), place("below", 0.0, 10.0, Sense.CLICK)]
+    let layers = [bar]
+    let _ = after(mut r, layers, [.Moved(point(5.0, 10.0)), button(5.0, 10.0, true)], 1.0)
+    assert r.has_keys(key("name")) && r.clicking == .Some(key("below"))
+    assert has_click(after(mut r, layers, [button(5.0, 10.0, false)], 1.1), "below", 1) && r.focused is .None
+}
+test "a wheel glides by notches, a touchpad moves at once, Shift goes to the side and Ctrl nowhere" {
+    let (by, none) = (draw.marks.Point { x: 1.0, y: -2.0 }, draw.marks.Point {})
+    assert split_wheel(by, .Lines, PLAIN, 20.0) == (draw.marks.Point { x: 20.0, y: -40.0 }, none)
+    assert split_wheel(by, .Points, PLAIN, 20.0) == (none, by)
+    assert split_wheel(by, .Points, window.input.Mods { shift: true }, 20.0) == (none, draw.marks.Point { x: -1.0 })
+    assert split_wheel(by, .Lines, window.input.Mods { ctrl: true }, 20.0) == (none, none)
+}
+test "a press on a menu over a focused widget takes the keyboard away from the widget" {
+    let (r, layers) = (Router.new(), page())
+    let _ = after(mut r, layers, [.Moved(point(5.0, 55.0)), button(5.0, 55.0, true)], 1.0)
+    let _ = after(mut r, layers, [button(5.0, 55.0, false)], 1.1)
+    assert r.has_keys(key("widget"))
+    layers.push(menu())
+    let _ = after(mut r, layers, [.Moved(point(5.0, 45.0)), button(5.0, 45.0, true)], 1.2)
+    assert r.focused is .None
+}
+test "a pointer at the exact floating-point reach edge is not rejected by the quick check" {
+    let r = Router.new()
+    let layer = Layer.new(key("bar"))
+    layer.places = [
+        Place { key: key("edge_x1"), rect: draw.marks.Rect.of(0.0, 0.0, 1.4, 10.0), sense: Sense.CLICK }
+        Place { key: key("edge_y1"), rect: draw.marks.Rect.of(50.0, 0.0, 60.0, 1.4), sense: Sense.CLICK }
+    ]
+    let layers = [layer]
+    let _ = after(mut r, layers, [.Moved(point(6.4, 5.0))], 1.0)
+    assert r.is_hovered(key("edge_x1"))
+    let _ = after(mut r, layers, [.Moved(point(55.0, 6.4))], 1.1)
+    assert r.is_hovered(key("edge_y1"))
+}
+priv fn has_left(told: [Told]) -> bool { std.slice.any(told, { one => one is .TabbedAway(_) }) }
+test "Tab goes from the place that a card hangs on through the card's links and on, and back" {
+    let (r, bar) = (Router.new(), Layer.new(key("bar")))
+    bar.places = [place("before", 0.0, 0.0, Sense.CLICK), place("update", 40.0, 0.0, Sense.CLICK), place("behind", 80.0, 0.0, Sense.CLICK)]
+    let card = Layer { cover: .Some(draw.marks.Rect.of(120.0, 0.0, 200.0, 60.0)), holds_tab: true, is_popup: true, opener: .Some(key("update")), ..Layer.new(key("card")) }
+    card.places = [place("link 1", 125.0, 10.0, Sense.CLICK), place("link 2", 125.0, 30.0, Sense.CLICK)]
+    let layers = [bar.clone(), card.clone()]
+    let out: Vec<Told> = []
+    r.focus(layers, .Some(key("update")), mut out)
+    for name in ["link 1", "link 2"] {
+        let told = after(mut r, layers, [press(.Tab, false)], 1.0)
+        assert r.has_keys(key(name)) && !has_left(told)
+    }
+    for name in ["link 1", "update"] {
+        let told = after(mut r, layers, [press(.Tab, true)], 1.0)
+        assert r.has_keys(key(name)) && !has_left(told)
+    }
+    let told = after(mut r, layers, [press(.Tab, true)], 1.0)
+    assert r.has_keys(key("before")) && has_left(told)
+    r.focus(layers, .Some(key("link 2")), mut out)
+    let on = after(mut r, layers, [press(.Tab, false)], 1.0)
+    assert r.has_keys(key("behind")) && has_left(on)
+    // What it hung on is gone: the keyboard goes nowhere that isn't there.
+    card.opener = .Some(key("gone"))
+    let orphans = [bar, card]
+    r.focus(orphans, .Some(key("link 1")), mut out)
+    let lost = after(mut r, orphans, [press(.Tab, true)], 1.0)
+    assert r.has_keys(key("behind")) && has_left(lost)
+}
+
+test "clipping a detail row limits both ends of a click but leaves the row in keyboard order" {
+    let (r, layer) = (Router.new(), Layer.new(key("facts")))
+    let clip = draw.marks.Rect.of(4.0, 40.0, 16.0, 50.0)
+    layer.places = [
+        place("above", 0.0, 10.0, Sense.CLICK)
+        Place { clip: .Some(clip), exact: true, ..place("row", 0.0, 40.0, Sense.CLICK) }
+        Place { clip: .Some(clip), exact: true, ..place("below", 0.0, 50.0, Sense.CLICK) }
+    ]
+    let layers = [layer]
+    for point_x in [3.0f32, 16.0f32, 20.0f32] {
+        let _ = after(mut r, layers, [button(point_x, 45.0, true)], 1.0)
+        assert r.clicking.is_none()
+        let _ = after(mut r, layers, [button(point_x, 45.0, false)], 1.1)
+    }
+    let _ = after(mut r, layers, [button(4.0, 45.0, true)], 2.0)
+    assert r.clicking == .Some(key("row"))
+    let released = after(mut r, layers, [button(3.0, 45.0, false)], 2.1)
+    assert !released.any({ one => one is .Clicked { .. } })
+    let _ = after(mut r, layers, [press(.Tab, false), press(.Tab, false), press(.Tab, false)], 3.0)
+    assert r.has_keys(key("below"))
+    // Ordinary controls still have the usual five points of reach.
+    let _ = after(mut r, layers, [button(25.0, 15.0, true)], 4.0)
+    assert r.clicking == .Some(key("above"))
+}
+
+test "a screen reader expanding or collapsing a control obeys its state in both directions" {
+    let (r, layers) = (Router.new(), page())
+    // Collapsed: Expand clicks, Collapse is a handled no-op.
+    let told: Vec<Told> = []
+    assert r.asked(layers, key("a"), .Expand, mut told, .Some(false))
+    assert told.any({ one => one is .Clicked { key: on, count: 1, by_keys: true, .. } && on == key("a") })
+    let noop_close: Vec<Told> = []
+    assert r.asked(layers, key("a"), .Collapse, mut noop_close, .Some(false)) && noop_close.is_empty()
+    // Expanded: Collapse clicks, Expand is a handled no-op.
+    let closing: Vec<Told> = []
+    assert r.asked(layers, key("a"), .Collapse, mut closing, .Some(true))
+    assert closing.any({ one => one is .Clicked { key: on, count: 1, by_keys: true, .. } && on == key("a") })
+    let noop_open: Vec<Told> = []
+    assert r.asked(layers, key("a"), .Expand, mut noop_open, .Some(true)) && noop_open.is_empty()
+    // Non-expandable or non-clickable controls refuse both actions.
+    for action in [window.access.Action.Expand, window.access.Action.Collapse] {
+        let refused: Vec<Told> = []
+        assert !r.asked(layers, key("a"), action, mut refused, .None) && refused.is_empty()
+        assert !r.asked(layers, key("widget"), action, mut refused, .Some(false)) && refused.is_empty()
+    }
+}
+
+test "leaving the window or letting go releases a pressed inner widget" {
+    let (r, layers) = (Router.new(), page())
+    let _ = after(mut r, layers, [button(5.0, 55.0, true)], 1.0)
+    let left = after(mut r, layers, [.Left], 1.1)
+    assert left.any { one => one is .Into { key: on, what: .Released { button: .Primary, .. } } && on == key("widget") }
+    assert r.inner is .None && r.holder is .None && !r.down[0]
+    let _ = after(mut r, layers, [button(5.0, 55.0, true)], 2.0)
+    let lost: Vec<Told> = []
+    r.let_go(mut lost)
+    assert lost.any { one => one is .Into { key: on, what: .Released { button: .Primary, .. } } && on == key("widget") }
+    assert r.inner is .None && r.holder is .None && !r.down[0]
+}
+
+test "drop_gone_focus clears focus when a control leaves the screen and keeps focus while it stays" {
+    let (r, sidebar, modal) = (Router.new(), Layer.new(key("sidebar")), Layer { is_modal: true, is_popup: true, ..Layer.new(key("settings")) })
+    sidebar.places = [place("sidebar search", 0.0, 0.0, Sense.FIELD)]
+    modal.places = [place("find key", 100.0, 20.0, Sense.FIELD)]
+    let with_find = [sidebar.clone(), modal.clone()]
+    let told: Vec<Told> = []
+    r.focus(with_find, .Some(key("find key")), mut told)
+    assert r.focused == .Some(key("find key"))
+    // Still present on screen: stays focused.
+    r.drop_gone_focus(with_find, mut told)
+    assert r.focused == .Some(key("find key"))
+    // Section switches without input: find key is no longer in layers, so focus clears.
+    let without_find = [sidebar.clone(), Layer { is_modal: true, is_popup: true, ..Layer.new(key("settings")) }]
+    let dropped: Vec<Told> = []
+    r.drop_gone_focus(without_find, mut dropped)
+    assert r.focused is .None && dropped.any({ one => one is .Focused { from: .Some(_), to: .None } })
+    // Returning to the section does not restore focus.
+    r.drop_gone_focus(with_find, mut dropped)
+    assert r.focused is .None
+    // A control that is still on screen (e.g. reader focus in the docked sidebar under a modal) is not disturbed.
+    let kept: Vec<Told> = []
+    r.focus(with_find, .Some(key("sidebar search")), mut kept)
+    r.drop_gone_focus(with_find, mut kept)
+    assert r.focused == .Some(key("sidebar search"))
+}

@@ -1,0 +1,109 @@
+namespace sys.files
+
+priv shareable extern service Gated { @c_symbol("sys_files_test_gated") fn work() -> std.ffi.CFn<fn(u64) -> u64> }
+
+/// A call that hangs on its drive until the gate opens, and then answers with its number. The gate is boxed.
+priv linear struct Hanging { number: u64, is_told: bool, started: std.sync.Sink<bool>, gate: u64, reply: std.sync.Sink<u64>, turn: Turn }
+@c_fn("sys_files_test_gated")
+fn hang(given: u64) -> u64 {
+    let Hanging { number, is_told, started, gate, reply, turn } = std.hot.box_into_inner<Hanging>(given)
+    let _ = started.send(true)
+    started.release()
+    let own = std.hot.box_into_inner<std.sync.Channel<bool>>(gate)
+    let _ = try own.recv()
+    own.release()
+    let _ = reply.send(number)
+    reply.release()
+    provide { Native } { turn.end(is_told) }
+    0
+}
+priv fn held(number: u64, is_told: bool, started: std.sync.Channel<bool>, gate: u64, move reply: std.sync.Sink<u64>, move turn: Turn) -> Option<u64> {
+    match move std.hot.try_box_new_shared<Hanging>(Hanging { number, is_told, started: started.sink(), gate, reply, turn }) {
+        .Ok(own) => .Some(own)
+        .Err(back) => {
+            let Hanging { started: other, reply: left, turn: with_it, .. } = move back
+            other.release()
+            left.release()
+            with_it.drop_unsent()
+            .None
+        }
+    }
+}
+/// Asks with a call that hangs until `gate` gets something.
+priv fn asked(drive: Drive, number: u64, is_told: bool, wait_ns: u64, started: std.sync.Channel<bool>, gate: u64) -> u64 needs { Native, Gated } fails { std.sys.IoError } {
+    answer_of<u64>(drive, "x", wait_ns, Gated.work(), { move reply, move turn => held(number, is_told, started, gate, move reply, move turn) }, { move _ => () })?
+}
+
+priv fn a_gate(is_open: bool) -> (u64, std.sync.Sink<bool>) {
+    let gate = std.sync.Channel.unbounded<bool>()
+    let opener = gate.sink()
+    if is_open { let _ = opener.send(true) }
+    let key: u64 = match move std.hot.try_box_new_shared<std.sync.Channel<bool>>(move gate) { .Ok(own) => own, .Err(back) => { back.release(); 0 } }
+    (key, move opener)
+}
+
+test "a call that hangs lets the first asker go in time and refuses all others at once, and its late answer reaches nobody" {
+    provide { std.sys.Host, Native, Gated } {
+        let drive = Drive { kind: .Shared, name: "\\\\test\\hangs" }
+        for is_told in [false, true] {
+            let started = std.sync.Channel.unbounded<bool>()
+            defer started.release()
+            // A channel ends with its last sender.
+            let stays = started.sink()
+            defer stays.release()
+            let (gate, opener) = a_gate(false)
+            defer opener.release()
+            assert (try asked(drive, 1, is_told, 20_000_000, started, gate)) is .Err(why) && why.kind is .TimedOut
+            assert started.recv_timeout(10_000_000_000).is_ok()
+            // While it hangs no other call is even sent.
+            for _ in 0..50 { assert (try asked(drive, 2, is_told, 60_000_000_000, started, 0)) is .Err(why) && why.kind is .TimedOut }
+            assert started.try_recv().is_err()
+            // Another drive has nothing to do with it.
+            let (open, by) = a_gate(true)
+            by.release()
+            assert asked(Drive { kind: .Shared, name: "\\\\test\\answers" }, 3, true, 10_000_000_000, started, open)? == 3
+            assert started.recv_timeout(10_000_000_000).is_ok()
+            assert opener.send(true).is_ok()
+            let clock = std.sync.Channel.unbounded<bool>()
+            defer clock.release()
+            for _ in 0..10_000 { if Native.hanging(drive.name, 0) > 1 { let _ = clock.recv_timeout(1_000_000) } }
+            // A late answer gives the drive its time back; a late refusal of the way there doesn't.
+            assert Native.hanging(drive.name, 0) == if is_told { 0 } else { 1 }
+            let (next, other) = a_gate(true)
+            other.release()
+            assert asked(drive, 4, true, 10_000_000_000, started, next)? == 4
+            assert Native.hanging(drive.name, 0) == 0
+        }
+    }
+}
+
+test "a path tells its drive without anybody asking the drive" {
+    provide { std.sys.Host, Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-drive")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        assert Drive.of(folder.join("nothing/there.battleplan")?).is_kept() && Drive.of("there.battleplan") == Drive.of(".")
+        if std.os.target() is .Windows {
+            for path in ["\\\\192.0.2.1\\Share\\a.battleplan", "//192.0.2.1/share/deep/a.battleplan", "\\\\?\\UNC\\192.0.2.1\\share\\a.battleplan", "\\\\?\\unc/192.0.2.1/share"] {
+                assert Drive.of(path) == Drive { kind: .Shared, name: "\\\\192.0.2.1\\share" }
+            }
+            assert Drive.of("\\\\?\\C:\\a") == Drive.of("c:/b") && Drive.of("C:\\a").name == "c:"
+        } else {
+            assert Drive.of("/proc/self/../../proc/1").is_kept() && Drive.of("/proc/1").name == "/proc"
+        }
+    }
+}
+test "a folder that is a link counts as another drive, and is read like any" {
+    if std.os.target() is .Windows { return }
+    provide { std.sys.Host, Native, std.os.Libc } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-link")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (own, link) = (folder.join("own")?, folder.join("link")?)
+        std.sys.Fs.make_dir_all(own)?
+        std.sys.Fs.write_atomic("$own/a.battleplan", SAMPLE)?
+        std.os.symlink(own, link)?
+        assert Drive.of_recording("$own/a.battleplan").is_kept() && !Drive.of_recording("$link/a.battleplan").is_kept() && !Drive.of_recording(link).is_kept()
+        assert listing_of_recordings(link)?.glanced() == listing(own)?.glanced()
+        assert (try listing_of_recordings("$link/none")) is .Err(why) && why.kind is .NotFound
+        assert why_unreadable("$link/a.battleplan") is .None && why_unreadable("$link/none").is_some()
+    }
+}

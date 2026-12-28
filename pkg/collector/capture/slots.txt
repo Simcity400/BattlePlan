@@ -1,0 +1,6 @@
+CaptureReader what the reader's thread keeps from hour to hour: the units, the stretch of hours, and what they cost
+CaptureRoster the DLC, mods and folders that the game was started with, until somebody has compared them
+CaptureRosterRead whether these were read: 0 nobody, 1 somebody is at it, 2 yes
+CaptureStatusAsked whether somebody has asked for the numbers of the next hour
+CaptureWord what the last captures cost, for whoever writes the status
+CaptureShown what was shown of that last, on the collector's own thread

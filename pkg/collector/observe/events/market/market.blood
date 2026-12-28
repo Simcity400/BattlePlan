@@ -1,0 +1,171 @@
+/// The tables `CountryMarket`, `MarketContractTerms`, `LendLeaseAgreements` and `MarketEvents`: what countries offer each other, what they have agreed on, and everything that
+/// happened with it since the hour before.
+///
+///     let market = Market.new(last_id)?                                 // when the recording is opened
+///     let tables = market.look(at, events, stretch, hooks, variables)   // behind the closed gate
+///     ..                                                                // the frame with the tables is staged
+///     market.settled()                                                  // and only then
+///
+/// **What it costs.** In the first hour everything is read. After that an hour without events reads the list of the countries and that of the contracts, and nothing else.
+///
+/// **What can go wrong costs one hour.** A country that can't be read is read again in the next hour, and so are all contracts or all agreements when one of them
+/// couldn't be followed. When events are missing (`collector.observe.events.interval`), all three tables are read anew and told whole in that same hour, and only
+/// `MarketEvents` is unavailable.
+namespace collector.observe.events.market
+
+/// The family whose events the market plays. Politics tells a country that is made anew with `country_reset`, by a hook of ours.
+pub const HEARS: [collector.timing.Family; 1] = [.MarketChanges]
+
+/// Which hooks stand. `market`: why ours don't, if so. `resets`: that of politics which calls `country_reset`. `variables`: those of the scripts' variables, behind the watch
+/// that `look` is given.
+pub struct Hooks { pub market: Option<str>, pub resets: bool, pub variables: bool }
+
+
+pub struct Tables {
+    pub countries: collector.projection.Told<record.tables.domains.economy.CountryMarketRow>
+    pub contracts: collector.projection.Told<record.tables.domains.economy.MarketContractTermsRow>
+    pub agreements: collector.projection.Told<record.tables.domains.economy.LendLeaseAgreementRow>
+    pub events: collector.projection.Told<record.tables.domains.economy.MarketEventRow>
+}
+
+pub struct Market {
+    priv books: Books
+    priv world: World
+    /// Whether the books say how the market stood an hour ago.
+    priv is_known: bool
+    priv interval: collector.observe.events.interval.Interval
+    priv counter: Counter
+    /// The highest number that a row of `MarketEvents` has, and the highest of an event that was heard.
+    priv next_row: u64
+    priv heard: Option<u64>
+    /// The pages of the notes that were read since the last frame was staged.
+    priv pages: Vec<u64>
+    priv keys: [collector.projection.Keys; 3]
+    /// The tables that this build of the game withholds something from.
+    pub withheld: collector.memory.Withheld
+}
+
+/// `last` is the highest number of a row of `MarketEvents` in the recording.
+pub fn Market.new(last: Option<u64>) -> Market fails { engine.memory.Refused } {
+    let counter = Counter.new(last)?
+    let next_row = counter.next
+    Market {
+        books: Books.new(), world: World.new(), is_known: false, interval: collector.observe.events.interval.Interval.new(), counter, next_row, heard: .None, pages: []
+        keys: [collector.projection.Keys.new(), collector.projection.Keys.new(), collector.projection.Keys.new()], withheld: collector.memory.Withheld.nothing()
+    }
+}
+
+priv const NO_COVERAGE: str = "market writer coverage incomplete (see market_changes status)"
+priv const NO_WATCH: [str; 2] = ["market writer certificate unavailable", "market contract variable coverage unavailable"]
+
+/// The tables of the hour. `events` are all that the core hands out, of any unit. `variables` hears of every store of variables that a script writes, by its address.
+pub fn Market.look(mut market: Market, at: collector.projection.At, events: [collector.core.Event], stretch: collector.projection.Stretch, hooks: Hooks, variables: collector.timing.Watch) -> Tables needs { collector.core.Reading } {
+    let why = market.interval.begin(at.world, stretch.at(.MarketEvents, at.hour).branch, at.hour)
+    // The events of a frame that was lost are handed out again, and their pages with them.
+    market.pages.clear()
+    // A function that delivers is over before a capture reads.
+    market.counter.deliveries.clear()
+    let steps: Vec<Step> = []
+    for event in events {
+        if !event.is_of(HEARS) { continue }
+        let (root, heard) = hear(event.fields, mut market.pages)
+        if market.heard is .Some(last) { if event.number <= last { continue } }
+        market.heard = .Some(event.number)
+        let step = market.counter.step(event.thread, root, move heard)
+        if step.heard is .Refused(reason) { if why.is_none() { why = .Some(reason.clone()) } }
+        steps.push(move step)
+    }
+    if hooks.market is .Some(_) { return market.without(at, stretch, NO_CENSUS, .Err(engine.memory.Refused { why: NO_COVERAGE })) }
+    let has_all = hooks.resets && hooks.variables
+    if !has_all { why = .Some(NO_COVERAGE) }
+    if why is .Some(_) { market.is_known = false }
+    let rows: Vec<record.tables.domains.economy.MarketEventRow> = []
+    market.world.look(at.game) catch { engine.memory.Refused { .. } => {
+        push_without_books(steps, mut rows)
+        let reason = if market.is_known && !at.is_forced { "market bootstrap census incomplete" } else { NO_CENSUS }
+        return market.without(at, stretch, reason, if why is .Some(reason) { .Err(engine.memory.Refused { why: reason }) } else { .Ok(move rows) })
+    } }
+    let is_followed = market.is_known
+    if is_followed {
+        market.books.begin(at.hour)
+        if (try market.books.discover(market.world, market.counter.next, mut market.withheld)) is .Err(refusal) {
+            push_without_books(steps, mut rows)
+            return market.without(at, stretch, refusal.why, .Ok(move rows))
+        }
+        let given_up = market.books.refusals.clone()
+        for step in steps { market.books.play(step, mut rows) }
+        market.books.capture(market.world, market.counter.next, at.look, variables, mut market.withheld, mut rows)
+        // One that couldn't be read before is there again as soon as it can be.
+        for table in [CONTRACTS, AGREEMENTS] { if given_up[table].is_some() { market.books.renew(table, market.world, market.counter.next, at.look, mut market.withheld) } }
+    } else if why.is_none() { push_without_books(steps, mut rows) }
+    let refusals = market.books.refusals.clone()
+    let has_census = !is_followed || at.is_forced
+    if has_census {
+        for keys in mut market.keys { keys.forget() }
+        if (try market.books.census(market.world, market.counter.next, at.look, mut market.withheld)) is .Err(refusal) {
+            return market.without(at, stretch, refusal.why, if why is .Some(reason) { .Err(engine.memory.Refused { why: reason }) } else { .Ok(move rows) })
+        }
+        market.books.fuel_hour = .Some(at.hour)
+        market.is_known = has_all
+        refusals = market.books.refusals.clone()
+        if !has_all { for table in 0u64..2 { refusals[table] = .Some(NO_WATCH[table]) } }
+    }
+    let tables = Tables {
+        countries: table_of(mut market.keys[COUNTRIES], .CountryMarket, at, stretch, refusals[COUNTRIES], market.books.countries, market.books.changed[COUNTRIES]) { held => held.row.clone() }
+        contracts: table_of(mut market.keys[CONTRACTS], .MarketContractTerms, at, stretch, refusals[CONTRACTS], market.books.contracts, market.books.changed[CONTRACTS]) { held => held.row.clone() }
+        agreements: table_of(mut market.keys[AGREEMENTS], .LendLeaseAgreements, at, stretch, refusals[AGREEMENTS], market.books.agreements, market.books.changed[AGREEMENTS]) { held => held.row.clone() }
+        events: market.tell_events(at, if why is .Some(reason) { .Err(engine.memory.Refused { why: reason }) } else { .Ok(move rows) })
+    }
+    for table in 0u64..3 { market.books.changed[table].clear() }
+    // What couldn't be followed in this hour is read anew right away, so that the next hour stands on something.
+    if !has_census { for table in [CONTRACTS, AGREEMENTS] { if refusals[table].is_some() { market.books.renew(table, market.world, market.counter.next, at.look, mut market.withheld) } } }
+    tables
+}
+
+/// Everything is read anew in the next hour.
+priv fn Market.without(mut market: Market, at: collector.projection.At, stretch: collector.projection.Stretch, why: str, move events: Result<Vec<record.tables.domains.economy.MarketEventRow>, engine.memory.Refused>) -> Tables {
+    market.is_known = false
+    Tables {
+        countries: market.keys[COUNTRIES].missed(.CountryMarket, stretch.at(.CountryMarket, at.hour), at.is_forced, why)
+        contracts: market.keys[CONTRACTS].missed(.MarketContractTerms, stretch.at(.MarketContractTerms, at.hour), at.is_forced, why)
+        agreements: market.keys[AGREEMENTS].missed(.LendLeaseAgreements, stretch.at(.LendLeaseAgreements, at.hour), at.is_forced, why)
+        events: market.tell_events(at, move events)
+    }
+}
+/// Gives the rows their numbers: rising, over the whole recording, and never below that of what happened.
+priv fn Market.tell_events(mut market: Market, at: collector.projection.At, move events: Result<Vec<record.tables.domains.economy.MarketEventRow>, engine.memory.Refused>) -> collector.projection.Told<record.tables.domains.economy.MarketEventRow> {
+    match move events {
+        .Err(refusal) => collector.projection.whole_missed(.MarketEvents, at.hour, at.is_forced, refusal.why)
+        .Ok(rows) => {
+            for row in mut rows {
+                row.id = std.num.max(market.next_row, row.occurrence)
+                market.next_row = row.id + 1
+            }
+            collector.projection.whole(.Rows(rows.len()), move rows)
+        }
+    }
+}
+/// The whole table, or the rows that are new, other or gone.
+priv fn table_of<T, R: record.rows.Row>(mut keys: collector.projection.Keys, table: record.tables.Table, at: collector.projection.At, stretch: collector.projection.Stretch, refusal: Option<str>, shelf: Shelf<T>, changed: [uint.U128], row: (T) -> R) -> collector.projection.Told<R> {
+    let moment = stretch.at(table, at.hour)
+    if refusal is .Some(why) { return keys.missed(table, moment, at.is_forced, why) }
+    if !keys.stands(moment) {
+        let all: Vec<R> = Vec.with_capacity(shelf.all.len())
+        for one in shelf.all { all.push(row(one)) }
+        return keys.tell_whole(moment, .Rows(all.len()), move all)
+    }
+    let touched = changed.to_vec()
+    touched.sort_by { a, b => a.cmp(b) }
+    touched.dedup()
+    let rows: Vec<R> = []
+    for key in touched { if shelf.place(key) is .Some(place) { rows.push(row(shelf.all[place])) } }
+    let covers: Vec<collector.projection.Range> = [collector.projection.Range.one(key) for key in touched]
+    keys.tell(moment, covers, move rows)
+}
+
+/// The frame with the last tables is staged.
+pub fn Market.settled(mut market: Market) needs { collector.memory.Keeping } {
+    market.interval.settled()
+    for page in market.pages { collector.memory.let_go(page) }
+    market.pages.clear()
+}

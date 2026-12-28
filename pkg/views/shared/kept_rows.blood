@@ -1,0 +1,80 @@
+/// Rows of a table that stay from hour to hour. A table over all countries has thousands of them, and an hour changes a few: only those are named and written anew.
+///
+///     table.sort(..)                                                            // behind the last column
+///     let stamps = views.shared.begin_rows(on, options, [0], mut work, mut table)?
+///     for row in .. {
+///         let into = stamps.row()
+///         stamps.of[0].feed(work.answer(0)?, row, mut into)                       // everything that the row is made of
+///         if table.has_same(key, into.finish()) { .. push_same .. } else { .. push a new one with `line.stamp` .. }
+///     }
+///
+/// The names are the dear part, so a view goes through its rows twice: once to see which have changed, then `Work.names` for these alone, and once to put all in.
+namespace views.shared
+
+/// What stands for one answer's rows. `words`, `sayings`: a number for each text that its rows point at, because an answer an hour later may have them at other places.
+pub struct RowStamps { words: Vec<u64>, sayings: Vec<u64> }
+/// `all`: what all rows of the table rest on, `of`: by question of the view.
+pub struct TableStamps { all: draw.marks.Digest, pub of: Vec<RowStamps> }
+
+/// Gives the table the rows of an older one of the same widget. `asks`: the questions whose rows and names are shown. What the whole table rests on goes into every row's number: the options, where the
+/// names come from, what countries are called, and in which hours the names are right. Not for a dataset with names that are right for one hour only (`facts.kit.Names.only_now`): that is not known before they are made.
+pub fn begin_rows(on: Ground, options: Options, asks: [u64], mut work: Work, mut table: widget.table.Builder) -> TableStamps needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } {
+    let all = draw.marks.Digest.new()
+    all.u64(options.stamp().bits)
+    all.u64(on.naming.bits)
+    all.u32(on.at.run)
+    draw.marks.Keyed.feed(on.world.held().from, mut all)
+    let stamps = TableStamps { all, of: [] }
+    for ask in asks {
+        let names = Work.names(on, mut work, ask, [])?
+        draw.marks.Keyed.feed(names.held.from, mut stamps.all)
+        stamps.of.push(RowStamps.of(work.given(ask).answer))
+    }
+    if move work.memory.tables.try_pop() is .Some(older) { table.go_on_from(older) }
+    stamps
+}
+/// The number of a row, to be fed with what it is made of.
+pub fn TableStamps.row(stamps: TableStamps) -> draw.marks.Digest { stamps.all }
+/// Something else that all rows rest on.
+pub fn TableStamps.add(mut stamps: TableStamps, text: str) { stamps.all.text(text) }
+
+priv fn number_of(text: str, kind: u64) -> u64 {
+    let own = draw.marks.Digest.new()
+    own.u64(kind)
+    own.text(text)
+    own.finish()
+}
+pub fn RowStamps.of(answer: facts.kit.Answer) -> RowStamps {
+    RowStamps { words: [number_of(word, 0) for word in answer.words], sayings: [number_of(saying.reason.text(), std.arena.Ordinal.index(saying.remark) + 1) for saying in answer.sayings] }
+}
+/// Everything that the answer says of a row: its key, its figures and what its names are made from.
+pub fn RowStamps.feed(stamps: RowStamps, answer: facts.kit.Answer, row: u64, mut into: draw.marks.Digest) {
+    into.u64(answer.keys[row].high)
+    into.u64(answer.keys[row].low)
+    for column in 0..answer.figures.len() { stamps.figure(answer, column, row, mut into) }
+    let ids = answer.ids.len() / answer.keys.len()
+    for at in row * ids..(row + 1) * ids {
+        match answer.ids[at] {
+            .Nothing => into.u64(0)
+            .Number(number) => { into.u64(1); into.u64(number) }
+            .Word(word) => { into.u64(2); into.u64(stamps.words[word.to_u64()]) }
+            .Said(said) => { into.u64(3); into.u64(stamps.sayings[said.to_u64() - 1]) }
+        }
+    }
+    let first = answer.loose.view_of().partition_point({ own => own.row.to_u64() < row })
+    for at in first..answer.loose.len() {
+        let own = answer.loose[at]
+        if own.row.to_u64() != row { break }
+        into.u16(own.column)
+        match own.holds { .Figure(units) => draw.marks.Keyed.feed(units, mut into), .Text(text) => into.u32(text), .Said(said) => into.u64(stamps.sayings[said.to_u64() - 1]) }
+    }
+}
+/// One figure of a row.
+pub fn RowStamps.figure(stamps: RowStamps, answer: facts.kit.Answer, column: u64, row: u64, mut into: draw.marks.Digest) {
+    let own: view facts.kit.Figures = answer.figures[column]
+    let said = own.said[row]
+    draw.marks.Keyed.feed(own.units[row], mut into)
+    into.u64(if said == 0 || said == facts.kit.NOTHING { said.to_u64() } else { stamps.sayings[said.to_u64() - 1] })
+    // The units of such a figure are only the nearest number that has room there.
+    if !own.large.is_empty() { into.text("${own.fixed(row)}") }
+}

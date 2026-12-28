@@ -1,0 +1,319 @@
+/// What a patrol or a convoy raider has to find somebody with, out of the rows of a `Frame` (hover/patrol.rs and `read` in hover/convoy.rs). The
+/// arithmetic stands in spotting.blood.
+///
+/// The app reads the decks and the modifiers of a task force twice, once for ships and once for submarines, and keeps what both gave. Here each is
+/// read once for both.
+namespace map.counters.naval
+
+/// What `CardMissions.chance`, `hidden_forces` and `CardMissions.hunt` look at besides `GATHER_READS` and those of `add_spotting_reads`.
+const SPOTTING_READS: [record.derive.Reads; 9] = [
+    record.derive.Reads { table: .NavalPatrolMissionInputs, columns: "*" }, record.derive.Reads { table: .TaskForceCounterInputs, columns: "name received_supply_ratio" }, record.derive.Reads { table: .ShipModels, columns: "counter" }
+    record.derive.Reads { table: .AirBaseRegistrations, columns: "wings" }, record.derive.Reads { table: .RadarCoverage, columns: "provinces" }, record.derive.Reads { table: .ProvinceUnitOrder, columns: "naval" }
+    record.derive.Reads { table: .UnitIntel, columns: "*" }, record.derive.Reads { table: .CountryIntel, columns: "navy" }, record.derive.Reads { table: .CountryCounterInputs, columns: "owned_state_count" }
+]
+fn add_spotting_reads(mut reads: Vec<record.derive.Reads>) {
+    add_reads(mut reads, SPOTTING_READS)
+    add_reads(mut reads, AIR_SEARCH_READS)
+    add_reads(mut reads, map.reads.air.DETECTION_READS)
+    add_reads(mut reads, map.reads.air.RANGE_READS)
+    add_reads(mut reads, record.derive.naval.CONTROL_READS)
+    add_reads(mut reads, record.derive.wars.READS)
+    add_reads(mut reads, record.derive.visibility.FAMILY_READS)
+    reads.push(record.derive.visibility.WAR_READS.clone())
+}
+
+fn card_spotting(given: CardGiven) -> view SpottingRules from { given } fails { record.Invalid } {
+    let parts = given.world.naval_counters() catch { refused => fail withheld_rows(refused) }
+    parts.spotting_rules()?
+}
+fn card_still(given: CardGiven) -> view map.counters.base.Counters from { given } fails { record.Invalid } { given.world.counters() catch { refused => fail withheld_rows(refused) } }
+
+/// The orders of a task force as the recording has them, from the table of missions or that of ranges.
+fn orders_row(frame: record.derive.Frame, force: u64) -> record.tables.domains.naval.NavalMissionTaskForceRow fails { record.Invalid } {
+    for table in [record.tables.Table.NavalMissionTaskForces, .NavalDominanceTaskForceRanges] {
+        frame.check_complete(table)?
+        let .Some(held) = frame.table(table) else { continue }
+        let found: Option<record.tables.domains.naval.NavalMissionTaskForceRow> = held.find(frame.hour, key_of(force))?
+        if move found is .Some(own) { return own }
+    }
+    // The task force stands in neither.
+    fail record.Invalid { why: "task force ${record.derive.hex(force)} has no naval dominance range operands" }
+}
+
+/// What the detection modifier of a patrol comes to: from its orders where it has some, else from what its patrol tells.
+fn CardMissions.detection(mut missions: CardMissions, given: CardGiven, at: u64) -> i64 fails { record.Invalid } {
+    let force = missions.facts.forces[at]
+    let packet = patrol_of(given.frame, force.id)?
+    let ground = card_ground(given, missions.bonds)?
+    let told = try missions.facts.orders_of(at)
+    if told is .Ok(own) { return missions.facts.combine_with(at, DETECTION, own, ground)? }
+    if !packet.headquarters_known { fail record.Invalid { why: "patrol headquarters references are unavailable" } }
+    if force.province != 0 && (!packet.local_detection_known || !packet.weather_detection_known) { fail record.Invalid { why: "patrol local or regional weather detection entry is unavailable" } }
+    let from_ = missions.facts.headquarters.len().to_u32()
+    for own in packet.headquarters { missions.facts.headquarters.push(own) }
+    let orders = MissionOrders.of_staff(packet.leader, map.gui.files.Span { from: from_, to: missions.facts.headquarters.len().to_u32() })
+    orders.local[DETECTION] = packet.local_detection
+    orders.weather[DETECTION] = packet.weather_detection
+    missions.facts.combine_with(at, DETECTION, orders, ground)?
+}
+
+/// How full the decks of a task force are, added up over its carriers.
+fn CardMissions.decks(missions: CardMissions, frame: record.derive.Frame, at: u64) -> i64 fails { record.Invalid } {
+    let sum: i64 = 0
+    frame.check_complete(.ShipModels)?
+    for ship in missions.facts.ships_of(at)? {
+        let row: Option<record.tables.domains.presentation.ShipModelRow> = frame.find_by(ship.id)?
+        let .Some(model) = row else { fail record.Invalid { why: "patrol carrier classification is unavailable" } }
+        if !needed(map.reads.counters.is_carrier(model), "patrol carrier classification inputs are unavailable")? { continue }
+        let .Some(counter) = model.counter else { fail record.Invalid { why: "patrol carrier base reference is unavailable" } }
+        if counter.carrier_air_base != 0 { sum = sum.wrapping_add(deck_share(frame, counter.carrier_air_base)?) }
+    }
+    sum
+}
+/// How full one deck is.
+priv fn deck_share(frame: record.derive.Frame, base: u64) -> i64 fails { record.Invalid } {
+    let row: Option<record.tables.domains.air.AirBaseRow> = frame.find_by(base)?
+    let .Some(deck) = row else { fail record.Invalid { why: "patrol carrier air base is unavailable" } }
+    let unordered = "patrol carrier dense country order is unavailable"
+    let .Some(inputs) = deck.carrier.require("AirBases.carrier")? else { fail record.Invalid { why: unordered } }
+    let .Some(countries) = inputs.registered_countries else { fail record.Invalid { why: unordered } }
+    if deck.capacity == 0 { return 0 }
+    let planes: i32 = 0
+    for country in countries {
+        let listed: Option<record.tables.domains.air.AirBaseRegistrationRow> = frame.find(pair_key(base, country.slot))?
+        let .Some(registration) = listed else { fail record.Invalid { why: "patrol carrier country registration is unavailable" } }
+        for id in registration.wings {
+            let found: Option<record.tables.domains.air.AirWingRow> = frame.find_by(id)?
+            let .Some(wing) = found else { fail record.Invalid { why: "patrol carrier registered wing is unavailable" } }
+            planes = planes.wrapping_add(wing.planes)
+        }
+    }
+    std.num.clamp(quotient(planes.to_i64().wrapping_mul(100_000), deck.capacity.to_i64().wrapping_mul(100_000)), 0, 100_000)
+}
+
+/// How densely the task forces that are registered for a region search it, for what is seen so well: ships, then submarines. `with_submarines` says
+/// whether submarines are looked for at all.
+priv fn CardMissions.navy_density(mut missions: CardMissions, given: CardGiven, registered: Vec<u64>, visibility: [i64; 2], with_submarines: bool, factor: i64) -> i64 fails { record.Invalid } {
+    let found: [i64; 2] = [0, 0]
+    for id in registered {
+        let packet = patrol_of(given.frame, id)?
+        let ships = needed(packet.surface_detection, "patrol surface detection statistic is unavailable")?
+        let ships_by_air = needed(packet.carrier_detection, "patrol carrier detection statistic is unavailable")?
+        let at = missions.facts.place(id)?
+        let decks = missions.decks(given.frame, at)?
+        let modifier = missions.detection(given, at)?.wrapping_add(100_000)
+        found[0] = found[0].wrapping_add(std.num.max(times(ships.wrapping_add(times(decks, ships_by_air)), modifier), 0))
+        if !with_submarines { continue }
+        let submarines = needed(packet.submarine_detection, "patrol submarine detection statistic is unavailable")?
+        let submarines_by_air = needed(packet.carrier_submarine_detection, "patrol carrier submarine detection statistic is unavailable")?
+        found[1] = found[1].wrapping_add(std.num.max(times(submarines.wrapping_add(times(decks, submarines_by_air)), modifier), 0))
+    }
+    times(times(visibility[0], found[0]).wrapping_add(times(visibility[1], found[1])), factor)
+}
+
+/// Which part of a region's provinces our radars cover. A province counts once for each radar.
+priv fn radar_share(given: CardGiven, still: map.counters.base.Counters, area: u32) -> i64 fails { record.Invalid } {
+    let count: i32 = 0
+    let rows: Vec<record.tables.domains.presentation.RadarCoverageRow> = given.frame.complete()?
+    for row in rows {
+        let .Some(owner) = given.links.slot(row.country) else { fail record.Invalid { why: "patrol radar country ${row.country} has no canonical country link" } }
+        if owner != given.vision.seen.ours { continue }
+        for province in row.provinces {
+            let own = needed(still.region(province), "patrol radar province strategic region is unavailable")?
+            if own == area { count = count.wrapping_add(1) }
+        }
+    }
+    quotient(count.to_i64().wrapping_mul(100_000), still.region_provinces(area).len().to_i32().to_i64().wrapping_mul(100_000))
+}
+
+/// What the weather of a region leaves of every search.
+fn CardMissions.weather(missions: CardMissions, frame: record.derive.Frame, area: u32) -> i64 fails { record.Invalid } {
+    let row: Option<record.tables.domains.weather.WeatherRegionRow> = frame.find_by(area.to_u64())?
+    let .Some(own) = row else { return 100_000 }
+    if own.map_modifiers_known != .Value(true) { fail record.Invalid { why: "patrol regional weather modifier census is unavailable" } }
+    let raw = raw_told(own.naval_detection, "naval_detection")?
+    std.num.max(missions.facts.effective(DETECTION, raw)?.wrapping_add(100_000), 0)
+}
+
+/// Whether the country that looks controls a sea region. Needs that the frame says when NavalSupremacy was read (`record.derive.note_sampled`).
+priv fn dominates(given: CardGiven, area: u32, ratio: i64) -> bool fails { record.Invalid } {
+    let basis = given.world.basis()
+    let least = basis.terrain.categories[sea_terrain(basis, .Some(area))?].minimum_seazone_dominance
+    let world = record.derive.naval.NavalWorld.read(given.frame, given.links)?
+    let own = record.derive.naval.ControlSnapshot.read(world, given.frame, given.vision.seen.ours, area, least)?
+    own.control(least, ratio)? == 1
+}
+
+/// The chance to find somebody in a region who is seen so well (ships, then submarines), with `registered` on patrol there. A raider looks for ships
+/// alone, and dominance does not help it.
+fn CardMissions.chance(mut missions: CardMissions, given: CardGiven, area: u32, registered: Vec<u64>, visibility: [i64; 2], decryption: i64, is_raid: bool) -> SpottingChance fails { record.Invalid } {
+    let rules = card_spotting(given)?
+    let still = card_still(given)?
+    let rules_there = if is_raid { false } else { dominates(given, area, rules.patrol.control_ratio)? }
+    let navy_density = missions.navy_density(given, registered, visibility, !is_raid, rules.patrol.navy_factor)?
+    let by_air: i64 = air_density(given, still, rules.air, area, visibility)? ?? 0
+    let radar = times(radar_share(given, still, area)?, rules.patrol.radar)
+    let weather = missions.weather(given.frame, area)?
+    rules.patrol.chance(SpottingParts { dominates: rules_there, navy_density, air_density: by_air, radar, decryption, weather })
+}
+
+/// How many enemy task forces sail a region of which the country that looks knows nothing.
+fn hidden_forces(given: CardGiven, area: u32) -> i32 fails { record.Invalid } {
+    let (frame, ours, still) = (given.frame, given.vision.seen.ours, card_still(given)?)
+    frame.check_complete(.ProvinceUnitOrder)?
+    frame.check_complete(.UnitIntel)?
+    let relations = record.derive.visibility.Relations.read(frame, given.links)?
+    let owners = record.derive.wars.Owners.read(frame)?
+    // Whether each country fights us: a fleet has many task forces.
+    let fights: Vec<(u32, bool)> = []
+    let count: i32 = 0
+    for province in still.region_provinces(area) {
+        if still.province_kind(province) != .Some(.Sea) { continue }
+        let order: Option<record.tables.domains.presentation.ProvinceUnitOrderRow> = frame.find_by(province.to_u64())?
+        let .Some(units) = order else { fail record.Invalid { why: "patrol sea-province naval occurrence order is unavailable" } }
+        for id in units.naval {
+            let force = force_row(frame, id)?
+            let known = fights.find_index({ own => own.0 == force.roster_owner }) ?? fights.len()
+            if known == fights.len() { fights.push((force.roster_owner, owners.owner(frame, force.roster_owner)?.pointer_active(ours)?)) }
+            if !fights[known].1 { continue }
+            let .Some(owner) = given.links.slot(force.roster_owner) else { fail record.Invalid { why: "patrol task-force country ${force.roster_owner} has no canonical country link" } }
+            if !relations.shared(owner, ours) && !is_known(frame, id, ours)? { count = count.wrapping_add(1) }
+        }
+    }
+    count
+}
+fn force_row(frame: record.derive.Frame, id: u64) -> record.tables.domains.naval.TaskForceRow fails { record.Invalid } {
+    let row: Option<record.tables.domains.naval.TaskForceRow> = frame.find_by(id)?
+    needed(row, "naval mission task force ${record.derive.hex(id)} is absent")?
+}
+/// Whether a country knows anything of a unit: its first row about it says how much.
+fn is_known(frame: record.derive.Frame, unit: u64, ours: u32) -> bool fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.intelligence.UnitIntelRow> = frame.between(pair_key(unit, 0), pair_key(unit, 0xffff_ffff))?
+    for own in rows { if own.viewer == ours { return own.level != 0 } }
+    false
+}
+
+/// What the sea does to the speed of a task force: for one kind of ships, or for all that it has where `class` is below 0.
+priv fn CardMissions.sea_speed(mut missions: CardMissions, given: CardGiven, at: u64, class: i32) -> i64 fails { record.Invalid } {
+    let force = missions.facts.forces[at]
+    if force.province == 0 { return 0 }
+    let still = card_still(given)?
+    let basis = given.world.basis()
+    let area = needed(still.region(force.province), "convoy spotting source strategic region is unavailable")?
+    let .Ok(place) = try sea_terrain(basis, .Some(area)) else { return 0 }
+    let terrain: view content.script.terrain.TerrainCategory = basis.terrain.categories[place]
+    if class >= 0 {
+        missions.learn_word(given.frame, class.to_u32())?
+        return missions.facts.class_speed(terrain, class, still)?
+    }
+    let classes: Vec<(i32, i32)> = []
+    for ship in missions.facts.ships_of(at)? { if classes.find_index({ own => own.0 == ship.class }) is .Some(known) { classes[known].1 += 1 } else { classes.push((ship.class, 1i32)) } }
+    let terms: Vec<(i32, i64)> = []
+    for own in classes { terms.push((own.1, missions.facts.class_speed(terrain, own.0, still)?)) }
+    record.derive.naval.terrain_mean(terms)
+}
+/// The same for one kind of ships in a kind of sea.
+priv fn MissionFacts.class_speed(facts: MissionFacts, terrain: content.script.terrain.TerrainCategory, class: i32, still: map.counters.base.Counters) -> i64 fails { record.Invalid } {
+    let common = terrain.common_adjuster.movement
+    if terrain.classes.is_empty() { return common }
+    let name = ""
+    match facts.word(class.to_u32()) {
+        .Ok(word) => { name = word }
+        .Err(refused) => match refused {
+            .Rejected | .Absent(_) => return common
+            _ => fail record.Invalid { why: refused.text() }
+        }
+    }
+    let .Some(at) = terrain.classes.find_index({ own => content.parser.same_word(own.0, std.bytes.of_str(name)) }) else { return common }
+    if !is_unit_name(still, name)? { return common }
+    if at >= terrain.class_adjusters.len() { fail record.Invalid { why: "convoy spotting terrain class adjustment is unavailable" } }
+    common.wrapping_add(terrain.class_adjusters[at].movement)
+}
+
+/// What the country that raids knows more of the navy of the other than that one of it, as a bonus.
+fn CardMissions.decryption(missions: CardMissions, given: CardGiven, owner: u32, target: u32) -> i64 fails { record.Invalid } {
+    let rules = card_spotting(given)?.convoys
+    let own = mission_country(missions.bonds, owner) catch { record.Invalid { why } => fail record.Invalid { why: "convoy decryption owner country is unresolved: $why" } }
+    if target.to_i32() <= 0 { return rules.decryption(0) }
+    let other = mission_country(missions.bonds, target) catch { record.Invalid { why } => fail record.Invalid { why: "convoy decryption target country is unresolved: $why" } }
+    let row: Option<record.tables.domains.presentation.CountryCounterInputRow> = given.frame.find_by(other.to_u64())?
+    let .Some(counters) = row else { fail record.Invalid { why: "convoy decryption target country $other owned-state count is unavailable" } }
+    if counters.owned_state_count <= 0 { return rules.decryption(0) }
+    let own_slot = needed(given.links.slot(owner), "convoy spotting owner country link is unavailable")?
+    let other_slot = needed(given.links.slot(target), "convoy spotting target country link is unavailable")?
+    given.frame.check_complete(.CountryIntel)?
+    rules.decryption(navy_known(given.frame, own, other_slot)?.wrapping_sub(navy_known(given.frame, other, own_slot)?))
+}
+/// How much a country, by its number, knows of the navy of the one in a slot.
+fn navy_known(frame: record.derive.Frame, country: u32, slot: u32) -> i64 fails { record.Invalid } {
+    if country == 0 { return 0 }
+    let row: Option<record.tables.domains.intelligence.CountryIntelRow> = frame.find(record.derive.pair_key(country, slot))?
+    if row is .Some(own) { own.navy } else { 0 }
+}
+
+/// Why nobody can tell how dark it is where a raider is.
+priv const HUNT_CLOCK: [str; 3] = ["convoy spotting source day/night record is unavailable", "convoy spotting source centroid is unavailable", "convoy spotting source day/night clock was not recorded"]
+/// A raider on the trail of convoys, and what it hunts. `at` is its place among the forces, `row` its orders.
+fn CardMissions.hunt(mut missions: CardMissions, given: CardGiven, at: u64, row: record.tables.domains.naval.NavalMissionTaskForceRow) -> ConvoyHunt fails { record.Invalid } {
+    let (frame, rules) = (given.frame, card_spotting(given)?)
+    let kind = target_kind(row)?
+    let variant = needed(row.raiding_convoy_variant, "convoy spotting target design roster is unavailable")?
+    if variant == 0 { return ConvoyHunt.without_design(kind) }
+    let hunt = ConvoyHunt.without_design(kind)
+    hunt.design = .Some([
+        needed(row.raiding_convoy_visibility, "convoy spotting target design visibility is unavailable")?, needed(row.raiding_convoy_surface_detection, "convoy spotting target design surface detection is unavailable")?
+        needed(row.raiding_convoy_sub_detection, "convoy spotting target design submarine detection is unavailable")?, needed(row.raiding_convoy_maximum_speed, "convoy spotting target design speed is unavailable")?
+    ])
+    let force = missions.facts.forces[at]
+    let packet = patrol_of(frame, force.id)?
+    let told: Option<record.tables.domains.presentation.TaskForceCounterInputRow> = frame.find_available(force.id)?
+    let .Some(counter) = told else { fail record.Invalid { why: "convoy spotting source activation and supply are unavailable" } }
+    let decks = missions.decks(frame, at)?
+    let ships = needed(packet.surface_detection, "convoy spotting source surface detection is unavailable")?
+    let by_air = needed(packet.carrier_detection, "convoy spotting source carrier detection is unavailable")?
+    hunt.detection = std.num.max(times(ships.wrapping_add(times(decks, by_air)), missions.detection(given, at)?.wrapping_add(100_000)), 0)
+    let class = needed(row.raiding_source_terrain_class, "convoy spotting source terrain class is unavailable")?
+    let base = needed(row.raiding_source_speed, "convoy spotting source base speed is unavailable")?
+    let empty = 100_000i64.wrapping_sub(record.derive.naval.fuel_fraction(row.fuel, row.fuel_requested))
+    let faster = missions.term(given, at, SPEED)?
+    faster = faster.wrapping_add(missions.sea_speed(given, at, class)?).wrapping_add(times(empty, rules.convoys.out_of_fuel))
+    hunt.speed = times(times(base, std.num.max(faster.wrapping_add(100_000), 10_000)), rules.convoys.naval_speed)
+    hunt.convoys = needed(row.raiding_target_convoys, "convoy spotting target convoy count is unavailable")?
+    hunt.radar = needed(packet.radar_cache, "convoy spotting retained radar input is unavailable")?
+    hunt.air_superiority = needed(packet.air_cache, "convoy spotting retained Air-superiority input is unavailable")?
+    hunt.supply = if counter.is_in_regions != 0 { .Some(counter.received_supply_ratio) } else { .None }
+    hunt.visibility[0] = needed(packet.surface_visibility, "convoy spotting source surface visibility is unavailable")?
+    hunt.visibility[1] = needed(packet.submarine_visibility, "convoy spotting source submarine visibility is unavailable")?
+    hunt.visibility_modifier = missions.term(given, at, VISIBILITY)?
+    hunt.is_repairing = needed(packet.formation_class, "convoy spotting source formation state is unavailable")? == 1
+    hunt.coordination = missions.term(given, at, COORDINATION)?
+    // The rest only counts for one that comes closer.
+    if rules.convoys.speed(hunt).value <= 0 { return hunt }
+    hunt.spotting_modifier = missions.term(given, at, SPOTTING)?
+    if !packet.targeted_spotting_known { fail record.Invalid { why: "convoy spotting current relation modifier is unavailable" } }
+    hunt.relation_modifier = relation_term(frame, packet.targeted_spotting)?
+    let (clock, _) = province_clock(given, force.province, rules.air.day_night, HUNT_CLOCK)?
+    hunt.is_night = clock.night_factor > 80_000
+    if hunt.is_night { hunt.night_modifier = missions.term(given, at, NIGHT_SPOTTING)? }
+    hunt
+}
+/// 0 for convoys, 1 for transports, 2 for a landing.
+fn target_kind(row: record.tables.domains.naval.NavalMissionTaskForceRow) -> u64 fails { record.Invalid } {
+    let .Some(live) = row.raiding_targets else { fail record.Invalid { why: "convoy spotting target lifetimes are unavailable" } }
+    if needed(live[0], "convoy spotting trade-target lifetime is unavailable")? { return 0 }
+    if !needed(live[1], "convoy spotting transport-target lifetime is unavailable")? { fail record.Invalid { why: "convoy spotting has no live target" } }
+    if needed(row.raiding_transport_invasion, "convoy spotting transport invasion flag is unavailable")? != 0 { 2 } else { 1 }
+}
+/// What a modifier of a task force comes to.
+fn CardMissions.term(mut missions: CardMissions, given: CardGiven, at: u64, term: u64) -> i64 fails { record.Invalid } {
+    let ground = card_ground(given, missions.bonds)?
+    missions.facts.combined(at, term, ground)?
+}
+/// What a country has against the ships of the other. This modifier is none of those of missions.
+priv fn relation_term(frame: record.derive.Frame, raw: Option<i64>) -> i64 fails { record.Invalid } {
+    if raw is .None { return 0 }
+    let key = game.values.modifier_keys.SPOTTING_CHANCE_AGAINST
+    let row: Option<record.tables.domains.politics.ModifierDefinitionRow> = frame.find_by(key.to_u64())?
+    let .Some(definition) = row else { fail record.Invalid { why: "naval mission modifier ${record.derive.hex(key.to_u64())} has no recorded definition" } }
+    record.derive.modifiers.effective(definition, record.derive.modifiers.features_of(frame), raw)?
+}

@@ -1,0 +1,21 @@
+unit = "drive_gone"
+folders = ["pkg/record/drives", "pkg/sys/files"]
+build = "python tools/blood.py build parity_drive_gone.main -o drive_gone.exe"
+compare = "python3 parity/drive_gone/run.py stall PROGRAM RECORDING"
+note = "The Rust app waits as long as the drive does, so there is nothing of it to hold ours against: each answer is held against the time it may take, the kind of its refusal, and what the same question gave before the drive went. `bench` times `dev sizes` beside the Rust app's."
+
+[[case]]
+kind = "stall"
+what = "a drive of our own (stalling_share.py, through /dev/fuse) that stops answering while a recording is opened, read, listed, looked at, closed, and while the program ends; that fails every question; that is unmounted and mounted again under an open recording"
+
+[[case]]
+kind = "opening"
+what = "the same drive pauses once before the Nth question of `Campaign.start`, for every N until the opening is over (long8.battleplan has loads whose hour is read again): the histories, their joins and the player's country are the right ones, or the opening is refused and right at the next try"
+
+[[case]]
+kind = "share"
+what = "Windows: a share under a letter of its own that is taken away and given back under an open recording"
+
+[[case]]
+kind = "relay"
+what = "Windows: the same behind a relay of our own that stops passing bytes on: the true name of a folder, making it and listing it are each the first question to a share that hangs"

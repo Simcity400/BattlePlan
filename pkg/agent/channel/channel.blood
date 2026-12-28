@@ -1,0 +1,325 @@
+/// How one process asks another: JSON texts, each behind its length in four bytes, over a named pipe on Windows and over a
+/// socket on Linux. Only processes of the same user get in.
+namespace agent.channel
+
+/// The longest message that is sent or taken.
+pub const LONGEST_FRAME: u64 = 268_435_456
+
+@derive(Copy, Eq)
+pub enum Kind {
+    /// Nobody serves the name.
+    NotFound
+    Denied
+    /// Somebody else serves the name.
+    InUse
+    /// The other end has gone.
+    Ended
+    /// What came is no message.
+    Invalid
+    Other
+}
+/// Why a message did not get through. `code` is the system's number, 0 where the reason is our own.
+@derive(Eq)
+pub struct Broken { pub kind: Kind, pub code: u32 = 0, pub why: str }
+
+/// Internal outcome of a bounded read so callers distinguish EOF, stop and idle timeout without matching strings.
+priv enum ReadEnd { Closed, Stopped, TimedOut, Failed(Broken) }
+
+/// One conversation: a pipe on Windows, a socket on Linux. It belongs to one task, which gives its place in the pool away while
+/// it waits. One that a listener gave out ends with the listener's `Stopper`.
+pub linear struct Stream { priv pipe: Option<sys.pipes.End>, priv socket: Option<std.os.Fd>, priv stopper: Option<Stopper> }
+
+/// What the system gives this package. `main` provides it.
+pub bundle System = { Windows, Linux, Callbacks, sys.pipes.Native, sys.threads.Native, sys.threads.Handles, sys.errors.Native, std.os.Libc }
+
+pub fn Stream.close(move stream: Stream) needs { System } {
+    let Stream { pipe, socket, stopper } = move stream
+    if move pipe is .Some(pipe) { pipe.close() }
+    if move socket is .Some(socket) { std.os.close_quiet(move socket) }
+    if move stopper is .Some(stopper) { stopper.close() }
+}
+fn Stream.ends(stream: Stream) -> Option<view Stopper> from { stream } { if stream.stopper is .Some(stopper) { Option<view Stopper>.Some(stopper) } else { Option<view Stopper>.None } }
+/// Whether the host has asked every conversation to end. A continuous
+/// stream of notes must also check between writes when the pipe stays writable.
+pub fn Stream.is_stopped(stream: Stream) -> bool { if stream.stopper is .Some(stopper) { stopper.is_stopped() } else { false } }
+/// What a wait on a pipe or socket watches besides.
+priv fn Stream.event(stream: Stream) -> Option<u64> { if stream.stopper is .Some(stopper) { .Some(stopper.event()) } else { .None } }
+
+/// Appends exactly so many bytes. Nothing more is read once it was stopped, also what is there already: a client that goes on
+/// talking would keep a session that ends.
+pub fn Stream.read(mut stream: Stream, mut into: Vec<u8>, length: u64) needs { System, std.sys.Net } fails { Broken } {
+    stream.read_exact(mut into, length, true, stream.event(), .None) catch { how => fail broken_of(how) }
+}
+priv fn broken_of(how: ReadEnd) -> Broken {
+    match how {
+        .Closed => Broken { kind: .Ended, why: "failed to fill whole buffer" }
+        .Stopped => stopped()
+        .TimedOut => timed_out()
+        .Failed(broken) => broken.clone()
+    }
+}
+priv fn Stream.read_part(mut stream: Stream, most: u64, check_stopped: bool, stop_event: Option<u64>, evict_event: Option<u64>, within_ms: Option<u32>) -> Vec<u8> needs { System, std.sys.Net } fails { ReadEnd } {
+    if check_stopped && stream.is_stopped() { fail .Stopped }
+    let came = if stream.pipe is .Some(pipe) {
+        take_part(pipe, most, stop_event, evict_event, within_ms)?
+    } else if stream.socket is .Some(socket) {
+        receive_part(socket, most, stop_event, evict_event, within_ms)?
+    } else { [] }
+    if check_stopped && stream.is_stopped() { fail .Stopped }
+    if came.is_empty() { fail .Closed }
+    came
+}
+priv fn Stream.read_exact(mut stream: Stream, mut into: Vec<u8>, length: u64, check_stopped: bool, stop_event: Option<u64>, evict_event: Option<u64>) needs { System, std.sys.Net } fails { ReadEnd } {
+    let left = length
+    while left > 0 {
+        let came = stream.read_part(left, check_stopped, stop_event, evict_event, .None)?
+        into.append_copy(came)
+        left -= came.len()
+    }
+}
+priv fn remaining_ms(deadline: u64) -> u32 needs { std.sys.Clock } fails { ReadEnd } {
+    let now = std.sys.Clock.now()
+    if now >= deadline { fail .TimedOut }
+    std.num.clamp((deadline - now - 1) / 1_000_000 + 1, 1, 0x7fff_ffff).to_u32()
+}
+priv fn Stream.read_until_deadline(mut stream: Stream, mut into: Vec<u8>, length: u64, check_stopped: bool, stop_event: Option<u64>, evict_event: Option<u64>, deadline: u64) needs { System, std.sys.Net, std.sys.Clock } fails { ReadEnd } {
+    let left = length
+    while left > 0 {
+        let ms = remaining_ms(deadline)?
+        let came = stream.read_part(left, check_stopped, stop_event, evict_event, .Some(ms))?
+        into.append_copy(came)
+        left -= came.len()
+    }
+}
+fn Stream.write(stream: Stream, bytes: [u8]) needs { System, std.sys.Net } fails { Broken } {
+    if stream.pipe is .Some(pipe) { give(pipe, bytes, stream.ends())? } else if stream.socket is .Some(socket) { deliver(socket, bytes, stream.ends())? }
+}
+/// A frame, including its length, has one deadline. Stop can shorten it once.
+/// After writing any prefix, abandoning the rest would turn the next reply
+/// into the body of the previous message.
+priv struct WriteLimit { until: u64, grace: u64 }
+fn write_wait(mut limit: WriteLimit, stopping: bool) -> u32 needs { std.sys.Clock } fails { Broken } {
+    let now = std.sys.Clock.now()
+    if stopping { limit.until = std.num.min(limit.until, now.saturating_add(limit.grace)) }
+    if now >= limit.until { fail if stopping { stopped() } else { timed_out() } }
+    std.num.min((limit.until - now - 1) / 1_000_000 + 1, 0x7fff_ffff).to_u32()
+}
+priv fn Stream.write_bounded(stream: Stream, bytes: [u8], mut limit: WriteLimit) needs { System, std.sys.Net, std.sys.Clock } fails { Broken } {
+    if stream.pipe is .Some(pipe) { give_bounded(pipe, bytes, stream.ends(), mut limit)? }
+    else if stream.socket is .Some(socket) { deliver_bounded(socket, bytes, stream.ends(), mut limit)? }
+}
+
+/// Sends one message.
+pub fn write_frame(stream: Stream, value: std.json.Value) needs { System, std.sys.Net } fails { Broken } {
+    let text = sys.json.text(value)
+    if text.len() > LONGEST_FRAME { fail Broken { kind: .Invalid, why: "a message larger than any frame" } }
+    let length = std.bytes.Writer.with_capacity(4)
+    length.push_u32_le(text.len().to_u32())
+    stream.write(length.view_of())?
+    stream.write(std.bytes.of_str(text))?
+}
+priv fn write_text(stream: Stream, text: str, mut limit: WriteLimit) needs { System, std.sys.Net, std.sys.Clock } fails { Broken } {
+    if text.len() > LONGEST_FRAME { fail Broken { kind: .Invalid, why: "a message larger than any frame" } }
+    let length = std.bytes.Writer.with_capacity(4)
+    length.push_u32_le(text.len().to_u32())
+    stream.write_bounded(length.view_of(), mut limit)?
+    stream.write_bounded(std.bytes.of_str(text), mut limit)?
+}
+priv fn write_frame_deadline(stream: Stream, value: std.json.Value, deadline: u64) needs { System, std.sys.Net, std.sys.Clock } fails { Broken } {
+    let limit = WriteLimit { until: deadline, grace: FINAL_REPLY_WAIT }
+    write_text(stream, sys.json.text(value), mut limit)?
+}
+/// An agent has 30 seconds to read a reply. Once shutdown begins, the
+/// remaining bytes of the current frame have at most two seconds.
+pub fn write_reply(stream: Stream, value: std.json.Value) needs { System, std.sys.Net, std.sys.Clock } fails { Broken } {
+    write_reply_within(stream, value, FINAL_REPLY_WAIT)?
+}
+priv fn write_reply_within(stream: Stream, value: std.json.Value, stop_grace: u64) needs { System, std.sys.Net, std.sys.Clock } fails { Broken } {
+    let text = sys.json.text(value)
+    if text.len() > LONGEST_FRAME {
+        let refusal = agent.Reply { session: game.json.text_at(value, "session"), ..agent.Reply.failed(agent.reply_too_large()) }
+        text = sys.json.text(refusal.envelope(game.json.text_at(value, "command") ?? "session"))
+    }
+    let limit = WriteLimit { until: std.sys.Clock.now().saturating_add(PROGRESS_REPLY_WAIT), grace: stop_grace }
+    write_text(stream, text, mut limit)?
+}
+
+priv fn decode_frame(bytes: [u8]) -> std.json.Value fails { Broken } {
+    game.json.read(bytes) catch { unread => fail Broken { kind: if unread.why.starts_with("EOF") { .Ended } else { .Invalid }, why: unread.text() } }
+}
+
+/// The next message, or `.None` when the other end has closed.
+pub fn read_frame(mut stream: Stream) -> Option<std.json.Value> needs { System, std.sys.Net } fails { Broken } {
+    let head: Vec<u8> = []
+    match (try stream.read_exact(mut head, 4, true, stream.event(), .None)) {
+        .Ok(_) => {}
+        .Err(.Closed) | .Err(.Stopped) => return .None
+        .Err(.TimedOut) => fail timed_out()
+        .Err(.Failed(broken)) => { if broken.kind == .Ended { return .None }; fail broken }
+    }
+    let length = std.bytes.load_u32_le(head, 0).to_u64()
+    if length > LONGEST_FRAME { fail Broken { kind: .Invalid, why: "a frame longer than any BattlePlan sends" } }
+    let bytes: Vec<u8> = []
+    stream.read_exact(mut bytes, length, true, stream.event(), .None) catch { how => fail broken_of(how) }
+    .Some(decode_frame(bytes)?)
+}
+/// The next message under one single `within`-nanosecond deadline. Returns `.None` on clean EOF or stop; fails on timeout or malformed input.
+pub fn read_frame_within(mut stream: Stream, within: u64) -> Option<std.json.Value> needs { System, std.sys.Net, std.sys.Clock } fails { Broken } {
+    let deadline = std.sys.Clock.now().saturating_add(within)
+    read_frame_deadline(mut stream, true, deadline) catch { how => fail broken_of(how) }
+}
+/// Waits for the first chunk (1..=4 bytes) of a frame while idle, watching both `stream`'s stopper and `evict`.
+fn read_frame_start(mut stream: Stream, idle_within: Option<u64>, evict: Option<view Stopper>) -> Vec<u8> needs { System, std.sys.Net } fails { ReadEnd } {
+    if evict is .Some(evict) && evict.is_stopped() { fail .Stopped }
+    let evict_event: Option<u64> = if evict is .Some(evict) { .Some(evict.event()) } else { .None }
+    let first_ms: Option<u32> = if idle_within is .Some(within) {
+        .Some(if within == 0 { 0 } else { std.num.clamp((within - 1) / 1_000_000 + 1, 1, 0x7fff_ffff).to_u32() })
+    } else { .None }
+    stream.read_part(4, true, stream.event(), evict_event, first_ms)?
+}
+/// The first read may have yielded only part of the length. Header and body
+/// share a deadline, including the time spent claiming a place at the host.
+priv fn read_frame_rest(mut stream: Stream, mut head: Vec<u8>, deadline: u64, watch_stop: bool) -> std.json.Value needs { System, std.sys.Net, std.sys.Clock } fails { ReadEnd } {
+    let stop: Option<u64> = if watch_stop { stream.event() } else { .None }
+    let missing = 4 - head.len()
+    stream.read_until_deadline(mut head, missing, watch_stop, stop, .None, deadline)?
+    let length = std.bytes.load_u32_le(head, 0).to_u64()
+    if length > LONGEST_FRAME {
+        fail .Failed(Broken { kind: .Invalid, why: "A BattlePlan message can contain at most $LONGEST_FRAME bytes." })
+    }
+    let bytes: Vec<u8> = []
+    stream.read_until_deadline(mut bytes, length, watch_stop, stop, .None, deadline)?
+    decode_frame(bytes) catch { broken => fail .Failed(broken.clone()) }
+}
+/// Drains one pending frame (such as an in-flight `cancelCheck` reply) after `stop` under one single `within`-nanosecond deadline.
+fn drain_frame(mut stream: Stream, within: u64) needs { System, std.sys.Net, std.sys.Clock } {
+    let deadline = std.sys.Clock.now().saturating_add(within)
+    let _ = try read_frame_deadline(mut stream, false, deadline)
+}
+fn read_frame_deadline(mut stream: Stream, watch_stop: bool, deadline: u64) -> Option<std.json.Value> needs { System, std.sys.Net, std.sys.Clock } fails { ReadEnd } {
+    let head: Vec<u8> = []
+    let stop: Option<u64> = if watch_stop { stream.event() } else { .None }
+    match (try stream.read_until_deadline(mut head, 4, watch_stop, stop, .None, deadline)) {
+        .Ok(_) => {}
+        .Err(.Closed) | .Err(.Stopped) => return .None
+        .Err(how) => fail how
+    }
+    let frame = read_frame_rest(mut stream, mut head, deadline, watch_stop)?
+    .Some(frame)
+}
+
+/// A name of 32 letters for these parts, the same on every run.
+pub fn digest(parts: [Vec<u8>]) -> str {
+    let all: Vec<u8> = []
+    for part in parts {
+        for i in 0..8u64 { all.push(((part.len() >> (i * 8)) & 255).to_u8()) }
+        all.append_copy(part)
+    }
+    let digits: str = ""
+    for byte in std.hash.blake3(all) { std.text.push_hex_u64(mut digits, byte.to_u64(), 2) }
+    "${digits[..32]}"
+}
+
+/// A text as a part of a name.
+pub fn part(text: str) -> Vec<u8> {
+    let bytes: Vec<u8> = []
+    bytes.append_copy(std.bytes.of_str(text))
+    bytes
+}
+
+/// Where this user's processes find each other for a purpose: the name of a pipe, or the path of a socket.
+pub fn endpoint(kind: str, parts: [Vec<u8>]) -> str needs { System, std.sys.Env, std.sys.Fs } fails { Broken } {
+    if std.os.target() is .Windows { pipe_name(kind, parts)? } else { socket_path(kind, parts)? }
+}
+
+/// Serves a name. One task accepts, as many as like talk.
+pub linear struct Listener {
+    priv name: str
+    priv pipe: Option<sys.pipes.End>
+    priv socket: Option<std.os.Fd>
+    priv stopper: Stopper
+    /// Linux: the file that the name led to when it was bound.
+    priv made: Option<(u64, u64)>
+}
+
+/// What ends `accept` and every stream that came of it. A task for each of them can only be joined after that.
+pub fn Listener.stopper(listener: Listener) -> Stopper { listener.stopper.share() }
+
+pub fn Listener.bind(name: str) -> Listener needs { System, std.sys.Fs } fails { Broken } {
+    let stopper = Stopper.new()?
+    let served = if std.os.target() is .Windows { try bind_pipe(name, stopper) } else { try bind_socket(name, stopper) }
+    match move served {
+        .Ok(Stream { pipe, socket, stopper: own }) => {
+            if move own is .Some(own) { own.close() }
+            Listener { made: socket_file(name), name: name.clone(), pipe, socket, stopper }
+        }
+        .Err(broken) => { stopper.close(); fail broken }
+    }
+}
+/// Waits for somebody to call. `.None` once it was stopped.
+pub fn Listener.accept(mut listener: Listener) -> Option<Stream> needs { System, std.sys.Net } fails { Broken } {
+    if listener.stopper.is_stopped() { return .None }
+    let came = if std.os.target() is .Windows { try accept_pipe(mut listener) } else { try accept_socket(listener) }
+    let stopped = listener.stopper.is_stopped()
+    match move came {
+        .Ok(stream) => {
+            if stopped { stream.close(); return .None }
+            .Some(stream)
+        }
+        .Err(broken) => { if stopped { return .None }; fail broken }
+    }
+}
+pub fn Listener.close(move listener: Listener) needs { System } {
+    let Listener { name, pipe, socket, stopper, made } = move listener
+    take_name_away(name, made)
+    Stream { pipe: move pipe, socket: move socket, stopper: .Some(stopper) }.close()
+}
+
+/// Calls a name. While all its lines are busy, for up to `within` nanoseconds. `stopper` ends this and the whole conversation.
+pub fn connect(name: str, within: u64, stopper: Option<view Stopper>) -> Stream needs { System, std.sys.Net, std.sys.Clock } fails { Broken } {
+    if stopper is .Some(stopper) && stopper.is_stopped() { fail stopped() }
+    if std.os.target() is .Windows { connect_pipe(name, within, stopper)? } else { connect_socket(name, stopper)? }
+}
+
+pub shareable extern service Callbacks { @c_symbol("agent_waits") fn waits() -> std.ffi.CFn<fn(u64) -> u32> }
+
+/// What only a call of the system can wait for.
+priv enum Wait {
+    /// Windows: one of a pipe's lines is free, or time is up.
+    Line { name: str, milliseconds: u32 }
+    /// Linux: whoever serves a socket has room for us. Answers the number of the connection.
+    Room { name: str }
+    /// Linux: polls a socket beside optional stop/evict eventfds.
+    Poll { socket: i32, events: i16, stop_fd: i32, evict_fd: i32, milliseconds: i32 }
+}
+priv struct Waiting { wait: Wait, teller: sys.threads.Teller<Result<i32, i32>> }
+
+/// Waits on a thread of its own, so that others get this task's place meanwhile. Fails with the system's number. Stopped, it leaves
+/// the thread to itself.
+priv fn wait_for(wait: Wait, stopper: Option<view Stopper>) -> i32 needs { Callbacks, sys.threads.Native } fails { std.os.Errno } {
+    let (heard, teller) = sys.threads.line<Result<i32, i32>>(0)
+    if move sys.threads.alone(Callbacks.waits(), Waiting { wait: wait.clone(), teller }) is .Some(waiting) {
+        let Waiting { teller, .. } = move waiting
+        teller.close()
+    }
+    let said = next_word(heard, .None, stopper)
+    heard.close()
+    // `EAGAIN`: without a thread to wait on there is only what is so now.
+    match said { .Said(.Ok(number)) => number, .Said(.Err(code)) => fail std.os.Errno { code }, .Quiet | .Over => fail std.os.Errno { code: 11 } }
+}
+@c_fn("agent_waits")
+pub fn waits(key: u64) -> u32 {
+    let Waiting { wait, teller } = std.hot.box_into_inner<Waiting>(key)
+    let said: Result<i32, i32> = provide { Windows, Linux, std.os.Libc, std.sys.Host } { match (try wait.done()) { .Ok(number) => .Ok(number), .Err(std.os.Errno { code }) => .Err(code) } }
+    // A connection that nobody waits for any more.
+    if !teller.tell(said) && wait is .Room { .. } && said is .Ok(number) && std.os.target() is .Linux { provide { std.os.Libc } { std.os.close_quiet(std.os.from_raw(number)) } }
+    teller.close()
+    1
+}
+priv fn Wait.done(wait: Wait) -> i32 needs { Windows, Linux, std.os.Libc, std.sys.Clock } fails { std.os.Errno } {
+    match wait {
+        .Line { name, milliseconds } => { if std.os.target() is .Windows { let _ = Windows.wait(wide(name), milliseconds) }; 0 }
+        .Room { name } => std.os.into_raw(std.os.unix_connect(name)?)
+        .Poll { socket, events, stop_fd, evict_fd, milliseconds } => poll_socket(socket, events, stop_fd, evict_fd, milliseconds)?
+    }
+}

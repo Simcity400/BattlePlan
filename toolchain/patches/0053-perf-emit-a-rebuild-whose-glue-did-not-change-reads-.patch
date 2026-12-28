@@ -1,0 +1,149 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Simcity400 <64632025+Simcity400@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 11:29:44 +1100
+Subject: [PATCH 53/85] perf(emit): a rebuild whose glue did not change reads
+ no glue
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ compiler/emit/direct/receipt.blood | 102 +++++++++++++++++++++++++++++
+ 1 file changed, 102 insertions(+)
+
+diff --git a/compiler/emit/direct/receipt.blood b/compiler/emit/direct/receipt.blood
+index 47c0ef96..c4748383 100644
+--- a/compiler/emit/direct/receipt.blood
++++ b/compiler/emit/direct/receipt.blood
+@@ -797,6 +797,43 @@ priv fn emit_attach_missed_sources(
+     }
+ }
+
++/// The glue shards' receipt keys of a program's last build, and what they came of ([[emit_glue_keys_of]]).
++@derive(bind.Pack)
++priv struct GlueKeys {
++    priv of: blood.Hash
++    priv keys: Vec<(u8, blood.Hash)>
++}
++
++priv const EMIT_GLUE_KEYS_MAGIC: [u8; 4] = [0x45u8, 0x47u8, 0x4bu8, 0x31u8]
++priv const EMIT_GLUE_KEYS_DOMAIN: str = "k2.emit.glue-keys.v1"
++/// The most function shards a build lowers before it knows whether the kept glue keys hold.
++priv const EMIT_GLUE_KEYS_MAX_LOWERED: u64 = 16u64
++
++priv fn emit_glue_keys_path(objs_dir: str, scope: blood.Hash, roots: blood.query.RootSpec) -> str {
++    let program = blood.digest(EMIT_GLUE_KEYS_DOMAIN, blood.codec.pack(roots).view_of())
++    "$objs_dir/glue-keys-${compiler.hash_hex(blood.Hash.def(scope), 16)}-${compiler.hash_hex(blood.Hash.def(program), 16)}.v1"
++}
++
++/// The digest of all that [[emit_receipt_glue_specs]] reads: the bundle of each function shard, by its key and in the order of the plan
++/// (`glue_of` for one that stood, sealed from `lowered` for one that was lowered now), and the target, emitter and locate mode.
++priv fn emit_glue_keys_of(prefix: Vec<u8>, shards: Vec<ShardSpec>, glue_of: Vec<Option<blood.Hash>>, lowered: Vec<DirectBuiltShard>) -> blood.Hash {
++    let buf = prefix.clone()
++    for i: u64 in 0..shards.len() {
++        let ShardKind.FnShard { bucket } = shards[i].kind else { continue }
++        bind.Pack.pack(bucket, mut buf.items)
++        let key = glue_of[i]
++        for one in lowered {
++            if one.bucket != bucket { continue }
++            key = match emit_receipt_seal_one(ObjShardGlue { refs: one.glue_refs.clone(), defs: one.glue_defs.clone(), support: one.glue_support.clone() }) {
++                Option.Some { value: sealed } => Option.Some { value: sealed.0 }
++                Option.None => Option<blood.Hash>.None
++            }
++        }
++        bind.Pack.pack(key, mut buf.items)
++    }
++    blood.digest(EMIT_GLUE_KEYS_DOMAIN, buf.view_of())
++}
++
+ priv fn emit_receipt_prepare_partial_with(
+     folded: ShardPlan,
+     mut inp: DirectEmitInput,
+@@ -840,6 +877,60 @@ priv fn emit_receipt_prepare_partial_with(
+         return Option.None
+     }
+
++    // One changed function seldom changes what glue the program needs. Then the glue shards' keys are those of the last build, and
++    // nobody has to read every shard's bodies (gigabytes in a large program) to work them out again.
++    let glue_of: Vec<Option<blood.Hash>> = [match a { Option.Some { value: hit } => hit.0.glue_blob, Option.None => Option<blood.Hash>.None } for a in answered]
++    let early: Vec<u64> = [i for i: u64 in 0..n if answered[i] is Option.None && folded.shards[i].kind is ShardKind.FnShard { .. }]
++    let glue_path = emit_glue_keys_path(inp.objs_dir, scope, folded.roots)
++    let glue_prefix = obj_receipt_glue_prefix(folded.target, inp.table.emitter, inp.locate)
++    let glue_secret: Option<[u8; 32]> = if pgo_use || early.len() > EMIT_GLUE_KEYS_MAX_LOWERED || !emit_shards_have_glue(folded.shards) { Option.None } else { emit_plan_cache_secret(false) }
++    let early_built: Option<Vec<DirectBuiltShard>> = Option.None
++    if glue_secret is Option.Some { value: secret } {
++        if emit_plan_cache_load<GlueKeys>(glue_path, EMIT_GLUE_KEYS_MAGIC, EMIT_GLUE_KEYS_DOMAIN, secret) is Option.Some { value: kept } {
++            let lowered: Vec<DirectBuiltShard> = if early.len() == 0u64 { [] } else {
++                emit_attach_missed_sources(folded.shards, early, mut inp.fn_units, mut release_leaves, sources)
++                emit_direct_run_fn_specs_borrowed(inp.table, folded.shards, early, inp.fn_units, release_leaves, inp.locate, inp.sanitizer, direct_emit_is_optimized(inp.cc), inp.workers)?
++            }
++            if emit_glue_keys_of(glue_prefix, folded.shards, glue_of, lowered) == kept.of {
++                let asks: Vec<(ShardKind, blood.Hash)> = []
++                let ask_at: Vec<u64> = []
++                for i: u64 in 0..n {
++                    if folded.shards[i].kind is ShardKind.GlueShard { bucket } {
++                        for (b, key) in kept.keys { if b == bucket { asks.push((folded.shards[i].kind, key)); ask_at.push(i) } }
++                    }
++                }
++                let got = emit_receipt_ask_many_tiered(receipts, inp.objs_dir, host, scope, asks, eff_backing, pgo_use, mut pgo_notes, mut host_corrupt)
++                let wanted: u64 = 0u64
++                for s in folded.shards { if s.kind is ShardKind.GlueShard { .. } { wanted += 1u64 } }
++                let stand: u64 = 0u64
++                for g in got { if g is Option.Some { .. } { stand += 1u64 } }
++                if stand == wanted {
++                    let _ = emit_receipt_apply_answers(move got, ask_at, mut answered)
++                    for i: u64 in 0..n {
++                        if folded.shards[i].kind is ShardKind.FnShard { .. } && std.mem.replace<Option<(ObjReceipt, str)>>(mut answered[i], Option.None) is Option.Some { value: hit } {
++                            let (r, path) = move hit
++                            answered[i] = Option.Some { value: (emit_receipt_fence_stub(r), path) }
++                        }
++                    }
++                    let built_at = Map.new<u8, u64>()
++                    for i: u64 in 0..lowered.len() { built_at.insert(lowered[i].bucket, i) }
++                    let t_known = std.rt.monotonic_ns()
++                    bd.ir_ns += blood.drive_core.profile_since_ns(t_after_ask, t_known)
++                    let no_specs = Map.new<u8, (blood.Hash, Vec<ParGlueRef>)>()
++                    let no_pool = GluePool {}
++                    if emit_receipt_render_missed(folded, inp, answered, built_at, mut lowered, no_specs, mut no_pool)? is Option.Some { value: missed } {
++                        let t_rendered = std.rt.monotonic_ns()
++                        bd.render_ns += blood.drive_core.profile_since_ns(t_known, t_rendered)
++                        let state = ReceiptAssembleState { missed: move missed, answered: move answered, built: move lowered, built_at: move built_at, verified_glue: Map.new(), pgo_use, pgo_notes }
++                        return emit_receipt_assemble_partial_plan(folded.target, inp, eff_backing.clone(), move state, host_corrupt, t_rendered, mut bd)
++                    }
++                    return Option.None
++                }
++            }
++            early_built = Option.Some { value: move lowered }
++        }
++    }
++
+     // Merge hitting function shards' glue first so a receipt disagreement falls back cold before
+     // lowering misses, and strip each hit receipt's glue key right after merging (the fence only
+     // checks `obj_name` and `obj_len`). A hit whose glue bundle is missing, truncated or damaged
+@@ -873,8 +964,11 @@ priv fn emit_receipt_prepare_partial_with(
+
+     // Lower only the function buckets whose shards missed, in one shared-context wave whose lanes
+     // clone only the bucket they claim; `inp` stays intact in case a later check returns `Option.None`.
++    let was_lowered = early_built is Option.Some { .. } && miss_fn_idxs.eq(early)
+     let built: Vec<DirectBuiltShard> = if miss_fn_idxs.len() == 0u64 {
+         Vec.new<DirectBuiltShard>()
++    } else if was_lowered {
++        early_built ?? Vec.new<DirectBuiltShard>()
+     } else {
+         emit_attach_missed_sources(folded.shards, miss_fn_idxs, mut inp.fn_units, mut release_leaves, sources)
+         emit_direct_run_fn_specs_borrowed(inp.table, folded.shards, miss_fn_idxs, inp.fn_units, release_leaves, inp.locate, inp.sanitizer, direct_emit_is_optimized(inp.cc), inp.workers)?
+@@ -898,6 +992,14 @@ priv fn emit_receipt_prepare_partial_with(
+         }
+         return Option.None
+     }
++    if glue_secret is Option.Some { value: secret } && !(inp.host_cache_access is HostCacheAccess.ReadOnly) {
++        // A shard whose bundle was gone counts by the one that was lowered in its place.
++        for mi in miss_fn_idxs { glue_of[mi] = Option.None }
++        let keys: Vec<(u8, blood.Hash)> = []
++        for s in folded.shards { if s.kind is ShardKind.GlueShard { bucket } && glue_specs.get_view(bucket) is Option.Some { value: spec } { keys.push((bucket, spec.0)) } }
++        let kept = GlueKeys { of: emit_glue_keys_of(glue_prefix, folded.shards, glue_of, built), keys: move keys }
++        let _ = emit_plan_cache_save<GlueKeys>(inp.objs_dir, glue_path, EMIT_GLUE_KEYS_MAGIC, EMIT_GLUE_KEYS_DOMAIN, secret, 4096u64, move kept)
++    }
+     let t_render = std.rt.monotonic_ns()
+     bd.glue_ns += blood.drive_core.profile_since_ns(t_glue, t_render)
+
+--
+2.52.0.windows.1

@@ -77,38 +77,36 @@
       "path": "battleplan.exe",
       "location": "install_dir",
       "type": "file",
-      "origin": "cargo",
-      "cargo_package": "app-shell",
-      "cargo_target": "battleplan",
-      "cargo_kind": "bin",
+      "origin": "blood",
+      "program": "battleplan",
       "display_name": "BattlePlan",
       "startable": true,
       "pe": true,
       "expected_machine": "x86_64",
-      "has_embedded_resources": true
+      "subsystem": "gui"
     },
     {
       "id": "W2",
       "path": "battleplan-recorder.exe",
       "location": "install_dir",
       "type": "file",
-      "origin": "cargo",
-      "cargo_package": "recorder-app",
-      "cargo_target": "battleplan-recorder",
-      "cargo_kind": "bin",
+      "origin": "blood",
+      "program": "recorder",
+      "display_name": "BattlePlan Recorder",
+      "product_name": "BattlePlan Recorder",
       "startable": true,
       "pe": true,
-      "expected_machine": "x86_64"
+      "expected_machine": "x86_64",
+      "subsystem": "gui"
     },
     {
       "id": "W3",
       "path": "collector.dll",
       "location": "install_dir",
       "type": "file",
-      "origin": "cargo",
-      "cargo_package": "collector",
-      "cargo_target": "collector",
-      "cargo_kind": "cdylib",
+      "origin": "blood",
+      "program": "collector",
+      "display_name": "BattlePlan Collector",
       "startable": false,
       "pe": true,
       "expected_machine": "x86_64"
@@ -116,6 +114,7 @@
     {
       "id": "W4",
       "path": "dxcompiler.dll",
+      "sha256": "9a5100511e127c6a2fc78edf984f95074a76d35b90c90c4d342430a5ae160e9b",
       "location": "install_dir",
       "type": "file",
       "origin": "dxc_archive",
@@ -128,6 +127,7 @@
     {
       "id": "W5",
       "path": "dxil.dll",
+      "sha256": "feb57253eff0a622561e29b44cedbe86b89fc9a5bc8dc00fa2f98fafd712c2d8",
       "location": "install_dir",
       "type": "file",
       "origin": "dxc_archive",
@@ -191,10 +191,8 @@
       "path": "battleplan-cli.exe",
       "location": "install_dir",
       "type": "file",
-      "origin": "cargo",
-      "cargo_package": "battleplan-cli",
-      "cargo_target": "battleplan-cli",
-      "cargo_kind": "bin",
+      "origin": "blood",
+      "program": "cli",
       "display_name": "BattlePlan CLI",
       "startable": true,
       "pe": true,
@@ -220,140 +218,33 @@
       "target": "battleplan-recorder.exe",
       "startable": false,
       "pe": false
+    },
+    {
+      "id": "W14",
+      "path": "SDL3.dll",
+      "sha256": "6cffcf8abea2d0368ac7685e1e9bdf02a4f8d02bc33f623801f5898de70c9aa1",
+      "location": "install_dir",
+      "type": "file",
+      "origin": "library",
+      "startable": false,
+      "pe": true,
+      "expected_machine": "x86_64"
+    },
+    {
+      "id": "W15",
+      "path": "wgpu_native.dll",
+      "source_build": "bfbfada301ab9c433c4fb49c6a94175e97b48cc18f13a687ec55a5c9e648a697",
+      "sha256": "183131d14ee86b01c0adc9cc1b42c309181f10f8d0f433f7372483dc6a2a3e5a",
+      "location": "install_dir",
+      "type": "file",
+      "origin": "library",
+      "startable": false,
+      "pe": true,
+      "expected_machine": "x86_64"
     }
   ],
   "notices": {
     "file": "THIRD-PARTY-NOTICES.txt",
-    "components": [
-      {
-        "name": "Microsoft DirectX Shader Compiler",
-        "use": "Compiles the map's shaders. dxcompiler.dll and dxil.dll, shipped unmodified.",
-        "files": [
-          "LICENSES/DirectXShaderCompiler-LICENSE-MS.txt",
-          "LICENSES/DirectXShaderCompiler-LICENSE-MIT.txt",
-          "LICENSES/DirectXShaderCompiler-LICENSE-LLVM.txt"
-        ]
-      },
-      {
-        "name": "Independent JPEG Group's libjpeg 9a",
-        "use": "The JPEG texture reader is a modified Rust adaptation. This software is based in part on the work of the Independent JPEG Group.",
-        "files": [
-          "LICENSES/IJG-libjpeg-README.txt"
-        ]
-      },
-      {
-        "name": "PhysicsFS",
-        "use": "The archive reader is a modified Rust adaptation.",
-        "files": [
-          "LICENSES/PhysFS-LICENSE.txt"
-        ]
-      },
-      {
-        "name": "SDL 2.0.20",
-        "use": "The map audio's sample conversion is altered from SDL's and rewritten in Rust.",
-        "files": [
-          "LICENSES/SDL-LICENSE.txt"
-        ]
-      },
-      {
-        "name": "image (Rust library)",
-        "use": "Decodes BMP, ICO, PNG and fallback Targa textures.",
-        "files": [
-          "LICENSES/image-LICENSE-MIT.txt"
-        ]
-      },
-      {
-        "name": "gif (Rust library)",
-        "use": "Writes exported GIF loops.",
-        "files": [
-          "LICENSES/gif-LICENSE-MIT.txt"
-        ]
-      },
-      {
-        "name": "color_quant",
-        "use": "Chooses each exported GIF frame's palette.",
-        "files": [
-          "LICENSES/color_quant-LICENSE-MIT.txt"
-        ]
-      },
-      {
-        "name": "libwebp",
-        "use": "Encodes exported WebP loops.",
-        "files": [
-          "LICENSES/libwebp-COPYING.txt",
-          "LICENSES/libwebp-PATENTS.txt"
-        ]
-      },
-      {
-        "name": "libwebp-sys2",
-        "use": "Builds and binds libwebp for exported WebP loops.",
-        "files": [
-          "LICENSES/libwebp-sys2-LICENSE.txt"
-        ]
-      },
-      {
-        "name": "webp-animation",
-        "use": "Writes exported WebP loops through libwebp's animation encoder.",
-        "files": [
-          "LICENSES/webp-animation-LICENSE-MIT.txt"
-        ]
-      },
-      {
-        "name": "byteorder-lite",
-        "use": "Byte-order reading, used by the image library.",
-        "files": [
-          "LICENSES/byteorder-lite-LICENSE-MIT.txt"
-        ]
-      },
-      {
-        "name": "moxcms",
-        "use": "Colour management, used by the image library.",
-        "files": [
-          "LICENSES/moxcms-LICENSE-BSD.txt"
-        ]
-      },
-      {
-        "name": "pxfm",
-        "use": "Mathematical functions, used by moxcms.",
-        "files": [
-          "LICENSES/pxfm-LICENSE-BSD.txt"
-        ]
-      },
-      {
-        "name": "eframe 0.36.2",
-        "use": "The map window's framework, included in modified form.",
-        "files": [
-          "LICENSES/eframe-LICENSE-MIT.txt",
-          "LICENSES/eframe-LICENSE-APACHE.txt"
-        ]
-      },
-      {
-        "name": "Inter font",
-        "use": "Embedded native interface typeface.",
-        "files": [
-          "crates/scene-text/fonts/LICENSE-Inter.txt"
-        ]
-      },
-      {
-        "name": "Theme fonts: Fraunces, Source Serif 4, IBM Plex Mono, IBM Plex Sans Condensed, Space Grotesk, Space Mono and Manrope",
-        "use": "Embedded typefaces of the signature themes, subset to Latin, under the SIL Open Font License 1.1.",
-        "files": [
-          "crates/scene-text/fonts/theme/LICENSE-Fraunces.txt",
-          "crates/scene-text/fonts/theme/LICENSE-SourceSerif4.txt",
-          "crates/scene-text/fonts/theme/LICENSE-IBMPlexMono.txt",
-          "crates/scene-text/fonts/theme/LICENSE-IBMPlexSansCondensed.txt",
-          "crates/scene-text/fonts/theme/LICENSE-SpaceGrotesk.txt",
-          "crates/scene-text/fonts/theme/LICENSE-SpaceMono.txt",
-          "crates/scene-text/fonts/theme/LICENSE-Manrope.txt"
-        ]
-      },
-      {
-        "name": "Lucide",
-        "use": "The refresh icon follows Lucide's refresh-cw design.",
-        "files": [
-          "LICENSES/Lucide-LICENSE.txt"
-        ]
-      }
-    ]
+    "source": "packaging/notices.json"
   }
 }

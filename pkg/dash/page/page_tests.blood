@@ -1,0 +1,1160 @@
+/// What a page decides without a recording: hours, boxes, options by time, chips of the header, keys and wheels, and what stays when a page is
+/// arranged anew. What it asks and draws is compared with the Rust app.
+namespace dash.page
+
+test "an hour is the one before the position, and the next one only while time goes slower than the frames" {
+    assert Moment.resting(-5).hour() == -5
+    assert Moment { position: 10.75 }.hour() == 10
+    assert Moment { position: -0.25 }.hour() == -1
+    assert Moment { position: 1.0e18 }.hour() == std.i32.MAX
+    let slow = Moment { position: 10.25, hours_per_second: 24.0, is_playing: true }
+    assert slow.next() == .Some(11)
+    assert slow.fraction() == 0.25
+    assert Moment { is_playing: false, ..slow }.next() is .None
+    assert Moment { is_playing: false, ..slow }.fraction() == 0.0
+    // A frame for every hour or fewer: nothing moves between two of them.
+    assert Moment { hours_per_second: 60.0, ..slow }.next() is .None
+    assert slow.interval() > 0.0416 && slow.interval() < 0.0417
+    assert Moment.resting(3).interval() == std.f32.INFINITY
+}
+
+test "boxes lie on whole pixels, each edge rounded for itself" {
+    let own = settings.pages.Arrangement { derived: false, widgets: [settings.pages.Arranged { id: settings.pages.PlacementId { number: 1 }, cell: a_cell(), rect: settings.pages.Rect { x: 0.0, y: 0.0, w: 100.3, h: 50.2 } }, settings.pages.Arranged { id: settings.pages.PlacementId { number: 2 }, cell: a_cell(), rect: settings.pages.Rect { x: 110.3, y: 0.0, w: 100.3, h: 50.2 } }], height: 50.2 }
+    let all = boxes(own, draw.marks.Point { x: 8.0, y: 40.0 }, 1.5)
+    assert all[0] == draw.marks.Rect.of(8.0, 40.0, 158.0, 115.0)
+    assert all[1] == draw.marks.Rect.of(173.0, 40.0, 324.0, 115.0)
+}
+priv fn a_cell() -> settings.pages.Cell { settings.pages.Cell { x: settings.pages.Share.ZERO, y: 0, w: settings.pages.Share.WHOLE, h: 4 } }
+
+priv fn one(name: str, move held: settings.widgets.OptionValue) -> std.BTreeMap<str, settings.widgets.OptionValue> {
+    let out = std.BTreeMap.new<str, settings.widgets.OptionValue>()
+    out.insert(name.clone(), move held)
+    out
+}
+test "what flows is a rate at an hour and a sum over hours" {
+    // At an hour nothing is said unless the view says it itself.
+    assert options_in_time(std.BTreeMap.new(), .Follow, 900).is_empty()
+    let at_hour = options_in_time(one(views.shared.PERIOD, .Choice("total")), .Pin(5), 900)
+    assert at_hour.get_cloned(views.shared.PERIOD) == .Some(.Choice("rate"))
+    assert at_hour.get_cloned(views.shared.SINCE) == .Some(.Number(.None))
+    let whole = options_in_time(std.BTreeMap.new(), .Campaign, 900)
+    assert whole.get_cloned(views.shared.PERIOD) == .Some(.Choice("total"))
+    assert whole.get_cloned(views.shared.SINCE) == .Some(.Number(.None))
+    assert whole.get_cloned(views.shared.UNTIL) == .Some(.Number(.Some(900)))
+    // A range ends with the history at the latest.
+    let range = options_in_time(std.BTreeMap.new(), .Range(settings.pages.Hours { from: 100, to: 5000 }), 900)
+    assert range.get_cloned(views.shared.SINCE) == .Some(.Number(.Some(100)))
+    assert range.get_cloned(views.shared.UNTIL) == .Some(.Number(.Some(900)))
+}
+test "a chart shows the last months only while it follows the page" {
+    assert options_in_time(one(views.shared.WINDOW, .Choice("year")), .Follow, 900).get_cloned(views.shared.WINDOW) == .Some(.Choice("year"))
+    assert options_in_time(one(views.shared.WINDOW, .Choice("year")), .Pin(5), 900).get_cloned(views.shared.WINDOW) == .Some(.Choice(views.shared.WHOLE_TIME))
+}
+
+test "a chart is asked for the nearest power of two" {
+    assert points_across(0.0) == 1
+    assert points_across(256.0) == 256
+    assert points_across(360.0) == 256
+    assert points_across(363.0) == 512
+    assert points_across(700.0) == 512
+}
+test "a range holds a zoom inside it" {
+    let range: settings.pages.TimeMode = .Range(settings.pages.Hours { from: 100, to: 500 })
+    assert zoom_in(range, .None) == .Some((100, 500))
+    assert zoom_in(range, .Some((50, 300))) == .Some((100, 300))
+    assert zoom_in(.Follow, .Some((50, 300))) == .Some((50, 300))
+    assert zoom_in(.Campaign, .None) is .None
+}
+
+test "a wheel goes by rows of a table, a touchpad by pixels" {
+    let (far, step) = wheel_of(draw.marks.Point { x: 0.0, y: -2.0 }, .Lines, 24.0, 1.5)
+    assert far.y == 48.0
+    assert step == .Notches(2)
+    let (near, free) = wheel_of(draw.marks.Point { x: 3.0, y: -7.5 }, .Points, 24.0, 1.0)
+    assert near.x == -3.0 && near.y == 7.5
+    let (large, _) = wheel_of(draw.marks.Point { x: 3.0, y: -7.5 }, .Points, 24.0, 2.0)
+    assert large.x == -6.0 && large.y == 15.0
+    assert free == .Free
+    // Half a notch is no whole step.
+    assert wheel_of(draw.marks.Point { x: 0.0, y: -0.5 }, .Lines, 24.0, 1.5).1 == .Free
+}
+test "keys mean the same in every widget" {
+    assert nav_of(.Enter) == .Some(.Activate)
+    assert nav_of(.Space) == .Some(.Activate)
+    assert nav_of(.S) == .Some(.Char(std.text.Char(0x73)))
+    assert nav_of(.Num7) == .Some(.Char(std.text.Char(0x37)))
+    assert nav_of(.F5) is .None
+    assert nav_of(.Tab) is .None
+}
+test "a letter that comes as a key and as text counts once" {
+    let page = Page.new()
+    let key = page.read_input(.Key { key: .S, mods: window.input.Mods {}, repeat: false }, 1, 24.0)
+    assert key.len() == 1
+    assert page.read_input(.Typed(.Text("S")), 2, 24.0).is_empty()
+    // The next one was not told as a key: an input method wrote it.
+    assert page.read_input(.Typed(.Text("s")), 3, 24.0).len() == 1
+    let _ = page.read_input(.Key { key: .C, mods: window.input.Mods { ctrl: true }, repeat: false }, 4, 24.0)
+    assert page.read_input(.Typed(.Copy), 5, 24.0).is_empty()
+    assert page.read_input(.Typed(.Copy), 6, 24.0).len() == 1
+}
+
+priv fn said_of(bound: settings.pages.BoundCountry, is_there: bool) -> (str, bool) {
+    let chip = country_chip(dash.kinds.Kinds.of([]), settings.pages.Catalogue.new(), a_widget(1), .Some(bound.clone()), .None, { tag => Named { name: if is_there { "Germany" } else { tag.clone() }, is_there } })
+    if chip is .Some(own) { (own.label.clone(), own.pinned) } else { ("", false) }
+}
+test "a country is named, pinned, or said to be gone" {
+    assert said_of(.Following("GER"), true) == ("Germany", false)
+    assert said_of(.Pinned("GER"), true) == ("Germany · Pinned", true)
+    assert said_of(.Pinned("GER"), false) == ("GER · Not at this date", false)
+    assert said_of(.Gone("GER"), true) == ("GER · Not at this date", false)
+    assert said_of(.Unset, true) == ("Choose Country", false)
+    assert said_of(.Every, true) == (EVERY_COUNTRY, false)
+}
+priv fn a_widget(number: u32) -> settings.pages.Placement {
+    settings.pages.Placement {
+        id: settings.pages.PlacementId { number }, view: settings.pages.ViewRef { kind: "nothing", view: "default" }, options: std.BTreeMap.new(), aside: std.BTreeMap.new(), cell: a_cell(), title: .None, preset: .None, zoom: 100
+        countries: .Follow, time: .Follow, reads: .Shown, table: settings.widgets.TableChoices.new(), root: [], folded: [], stack: []
+    }
+}
+
+priv fn tile_of(number: u32) -> Tile {
+    let (kinds, catalogue, icons) = (dash.kinds.Kinds.of([]), settings.pages.Catalogue.new(), std.BTreeMap.new<str, settings.look.IconStyle>())
+    Tile.new(a_widget(number), Placing { kinds, catalogue, icons, role: settings.campaigns.Role { number: 0 } })
+}
+test "a widget of a kind that is not there says so and asks nothing" {
+    let tile = tile_of(7)
+    assert tile.lone is .Some(.Unavailable { .. })
+    tile.settle(dash.kinds.Kinds.of([]))
+    assert !tile.is_asking
+    assert tile.key() == 7
+    assert tile.exact_key() != tile.key()
+}
+test "a new chart has no completed lookup left from the previous chart" {
+    let tile = tile_of(7)
+    tile.exact = .Given(120)
+    assert tile.exact.hour() == .Some(120)
+    tile.begin_anew(dash.kinds.Kinds.of([]), settings.pages.Catalogue.new())
+    assert tile.exact == .Idle && tile.exact.hour() is .None
+    tile.exact = .Pending(120)
+    assert tile.exact.hour() == .Some(120)
+    let mind = tile.think()
+    assert mind.exact == .Pending(120)
+    mind.exact = .Given(120)
+    tile.come_home(move mind)
+    assert tile.exact == .Given(120)
+    tile.name_anew()
+    assert tile.exact == .Idle
+}
+test "a header says only what is known of a widget that can't be asked" {
+    let tile = tile_of(7)
+    tile.country = .Some(widget.core.CountryChip { label: "Germany" })
+    tile.compose(HeadOf {})
+    assert tile.given.frame.country is .None
+    assert tile.given.frame.expand == .Some(.Expand)
+    tile.compose(HeadOf { is_editing: true })
+    assert tile.given.frame.expand is .None && tile.given.frame.editing
+}
+test "steps lead in and back out, one at a time or all at once" {
+    let tile = tile_of(7)
+    for name in ["Army", "Infantry"] { tile.enter(widget.core.Into { ids: [name.clone()], name: name.clone(), title: name.clone() }) }
+    assert tile.sibling() is .None
+    assert tile.go_back(.None)
+    assert tile.drilling.steps.len() == 1
+    tile.enter(widget.core.Into { ids: ["over"], name: "Over Time", title: "Over Time", sibling: .Some(widget.core.Sibling { view: "over-time", options: [] }) })
+    assert tile.sibling() is .Some(_)
+    assert tile.go_back(.Some(0))
+    assert tile.drilling.steps.is_empty()
+    // At its beginning there is no way back.
+    assert !tile.go_back(.None)
+}
+
+test "a completed table with no rows still has its picture" {
+    let bodies = Bodies.new([])
+    let table = widget.table.Table.new()
+    let source = widget.table.Source.nothing()
+    source.model.spec.empty = .Some(widget.table.NoRows { message: "No Ships Produced" })
+    table.show(move source)
+    bodies.tables.push(move table)
+    assert bodies.refused() is .None
+}
+test "lanes that show the same go along with the hour and glide to the next one" {
+    let bodies = Bodies.new([])
+    let spec = widget.lanes.Spec { scale: widget.heat.Scale { format: .Integer }, start: 0, end: 900 }
+    bodies.lanes.push(LanesHeld { given: widget.lanes.Given { now: widget.lanes.Lanes { hour: 5, spec, lanes: [] }, stamp: draw.marks.Stamp { bits: 0 } } })
+    bodies.set_stamp(draw.marks.Stamp { bits: 77 })
+    let first = bodies.stamp()
+    assert !bodies.glide(.None) && bodies.stamp() == first
+    bodies.go_to(6)
+    assert bodies.glide(.Some(7))
+    assert bodies.lanes[0].given.now.hour == 6 && bodies.lanes[0].given.next.len() == 1 && bodies.lanes[0].given.next[0].hour == 7
+    assert bodies.stamp() != first
+    bodies.go_to(7)
+    assert bodies.glide(.Some(8)) && bodies.lanes[0].given.next.len() == 1 && bodies.lanes[0].given.next[0].hour == 8
+    // Time stands still: nothing lies ahead any more.
+    assert !bodies.glide(.None) && bodies.lanes[0].given.next.is_empty()
+}
+test "whatever stands beside a picture has it drawn anew each time that changes" {
+    let bodies = Bodies.new([])
+    bodies.bars.push(BarsHeld { given: widget.bars.Given { now: widget.bars.Bars { hour: 5, spec: widget.bars.Spec { form: .Race }, rows: [] }, stamp: draw.marks.Stamp { bits: 0 } } })
+    let seen: Vec<draw.marks.Stamp> = []
+    for window in ["division", "ship", "ace"] {
+        let around = widget.family.Around { withheld: [window.clone()] }
+        bodies.set_beside(Beside { around, history: .None })
+        bodies.set_stamp(draw.marks.Stamp { bits: 77 })
+        assert !seen.contains(bodies.stamp())
+        seen.push(bodies.stamp())
+        // The same once more is no other picture.
+        bodies.set_beside(Beside { around, history: .None })
+        bodies.set_stamp(draw.marks.Stamp { bits: 77 })
+        assert seen.contains(bodies.stamp())
+    }
+}
+test "a missing country reading belongs to the widget that drew it" {
+    provide { sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Gathering } {
+        let kit = widget.family.Kit.new()
+        let bodies = Bodies.new([])
+        let why = "The recording holds no reading for this country at this hour."
+        let rows: Vec<widget.bars.BarRow> = [
+            widget.bars.BarRow { key: value.RowKey.of("A"), name: widget.family.named("A"), figure: .Some(widget.family.counted(10)) }
+            widget.bars.BarRow { key: value.RowKey.of("B"), name: widget.family.named("B"), figure: .Some(value.not_recorded(value.Reason.of(why))) }
+        ]
+        let now = widget.bars.Bars { hour: 100, spec: widget.bars.Spec { form: .Race, label: "Ships" }, rows }
+        bodies.bars.push(BarsHeld { given: widget.bars.Given { now, stamp: draw.marks.Stamp { bits: 1 } } })
+        let given = widget.family.framed(500.0, 400.0, bodies.stamp())
+        given.frame.title = "Ships Produced"
+        bodies.build(given, draw.marks.Fades.NONE, kit.cx(), kit.design)
+        let met = value.missing.Gathered.taken()
+        assert met.groups().any({ group => group.reason == why && group.data.any({ datum => datum.data == "Ships Produced" }) })
+        assert value.missing.Met.subject().is_empty()
+    }
+}
+
+test "a resting widget reports missing figures at the shown hour before any input" {
+    provide { sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Gathering } {
+        let kit = widget.family.Kit.new()
+        let bodies = Bodies.new([])
+        let rows: Vec<widget.bars.BarRow> = [widget.bars.BarRow { key: value.RowKey.of("k"), name: widget.family.named("A"), figure: .Some(widget.family.counted(10)) }]
+        let now = widget.bars.Bars { hour: 100, spec: widget.bars.Spec { form: .Race, label: "Factories", warnings: ["Incomplete ranking"] }, rows }
+        bodies.bars.push(BarsHeld { given: widget.bars.Given { now, stamp: draw.marks.Stamp { bits: 1 } } })
+        let given = widget.family.framed(500.0, 400.0, bodies.stamp())
+        given.frame.title = "Factories"
+        assert !bodies.keep(given, 100, kit.cx())
+        let laid: Option<widget.bars.Layout> = .None
+        widget.bars.build_bars(mut bodies.widget, given, bodies.bars[0].given, mut laid, draw.marks.Fades.NONE, kit.cx(), kit.design)
+        let first = value.missing.Gathered.taken()
+        assert first.len() == 1 && first.groups()[0].data[0].first_hour == .Some(100)
+        assert first.groups()[0].data[0].data == "Factories"
+        bodies.go_to(90)
+        assert bodies.keep(given, 90, kit.cx())
+        let earlier = value.missing.Gathered.taken()
+        assert earlier.len() == 1 && earlier.groups()[0].data[0].first_hour == .Some(90)
+        assert earlier.groups()[0].data[0].data == "Factories"
+        assert bodies.keep(given, 90, kit.cx()) && value.missing.Gathered.taken().is_empty()
+    }
+}
+test "other names have every widget of the campaign made once more, and no other campaign's" {
+    let (kinds, catalogue) = (dash.kinds.Kinds.of([]), settings.pages.Catalogue.new())
+    let follow: dash.countries.Follow = .Player
+    let (own, other) = (settings.campaigns.Role { number: 0 }, settings.campaigns.Role { number: 1 })
+    let track = Track { kinds, catalogue, role: own, era: 3, line: 0, branch: 0, extent: game.time.Extent { first: 0, last: 900 }, follow, groups: [] }
+    let page = Page.new()
+    page.leaves.push(Leaf { place: settings.pages.ShownPage { page: settings.pages.PageId { text: "a" }, layout: settings.pages.LayoutId { number: 1 }, era: 0 }, icons: std.BTreeMap.new(), widgets: catalogue.widgets, presets: 0, role: own })
+    for role in [own, other] {
+        let tile = tile_of(role.number.to_u32() + 1)
+        tile.role = .Some(role)
+        tile.is_ask_due = false
+        tile.is_make_due = false
+        page.leaves[0].tiles.push(move tile)
+        for of in [StandOf.Page, StandOf.Own(5)] { page.stands.push(Stand { role, era: 3, line: 0, of, world: views.shared.World.nobody(), tables: facts.kit.Tables.none() }) }
+    }
+    let _ = page.field_of(track)
+    assert page.stands.len() == 4 && !page.leaves[0].tiles[0].is_make_due
+    let before = track.names()
+    let named = Track { naming: 1, ..track }
+    // Rows that a table keeps from hour to hour are not those of other names, nor of a campaign or a history that took this one's place.
+    assert named.names() != before
+    let others: [(u64, u64); 2] = [(4, 0), (3, 1)]
+    for (era, line) in others {
+        named.naming = 0
+        named.era = era
+        named.line = line
+        assert named.names() != before
+    }
+    named.naming = 1
+    named.era = 3
+    named.line = 0
+    let _ = page.field_of(named)
+    assert page.stands.len() == 2 && page.stands.all({ stand => stand.role == other })
+    assert page.leaves[0].tiles[0].is_make_due && page.leaves[0].tiles[0].is_ask_due && !page.leaves[0].tiles[1].is_make_due
+    page.leaves[0].tiles[0].is_make_due = false
+    let _ = page.field_of(named)
+    assert !page.leaves[0].tiles[0].is_make_due && page.leaves[0].fields.len() == 1
+}
+test "a widget with other options begins anew, one with something hidden goes on" {
+    let (kinds, catalogue) = (dash.kinds.Kinds.of([]), settings.pages.Catalogue.new())
+    let follow: dash.countries.Follow = .Player
+    let track = Track { kinds, catalogue, role: settings.campaigns.Role { number: 0 }, era: 0, line: 0, branch: 0, extent: game.time.Extent { first: 0, last: 900 }, follow, groups: [] }
+    let tile = tile_of(7)
+    let options = views.shared.Options.defaults([views.shared.top_option(), views.shared.hidden_option()])
+    tile.choose(options.clone(), track)
+    tile.enter(widget.core.Into { ids: ["a"], name: "Army", title: "Army" })
+    tile.after_step()
+    tile.bodies.chart.year = .Some(1940)
+    tile.choose(options.with_row(views.shared.HIDDEN, "GER"), track)
+    assert tile.drilling.steps.len() == 1 && tile.bodies.chart.year == .Some(1940)
+    tile.choose(options.unranked(), track)
+    assert tile.drilling.steps.is_empty() && tile.bodies.chart.year is .None
+}
+test "zoom, scroll and steps follow the resolved countries and range" {
+    let (kinds, catalogue) = (dash.kinds.Kinds.of([]), settings.pages.Catalogue.new())
+    let follow: dash.countries.Follow = .Player
+    let track = Track { kinds, catalogue, role: settings.campaigns.Role { number: 0 }, era: 0, line: 0, branch: 0, extent: game.time.Extent { first: 0, last: 900 }, follow, groups: [] }
+    let sheet = views.shared.Sheet {
+        kind: "flow", view: "matrix", title: "Flow", label: "Matrix", family: .Matrix
+        offers: [views.shared.countries_option(), views.shared.period_option(), views.shared.since_option(), views.shared.until_option()]
+    }
+    let tile = tile_of(7)
+    let range: settings.pages.TimeMode = .Range(settings.pages.Hours { from: 10, to: 900 })
+    // Advancing the end of the recording only affects the effective range until the chosen end is reached.
+    for (last, added, resets) in [(800i32, false, false), (900, false, true), (950, false, false), (950, true, true)] {
+        let members: Vec<str> = if added { ["GER", "ITA"] } else { ["GER"] }
+        let chosen = options_in_time(one(views.shared.COUNTRIES, .Countries(members)), range, last)
+        let .Ok(options) = try views.shared.Options.of(sheet, chosen) else { assert false; return }
+        tile.choose(move options, track)
+        if last != 800 {
+            assert tile.drilling.steps.is_empty() == resets
+            assert (tile.bodies.zoom() is .None) == resets
+            assert (tile.bodies.widget.list.scroll.at() == 0.0) == resets
+        }
+        if tile.drilling.steps.is_empty() {
+            tile.enter(widget.core.Into { ids: ["a"], name: "Army", title: "Army" })
+            tile.after_step()
+            tile.bodies.chart.zoom = .Some(.Window(200, 400))
+            tile.bodies.widget.list.scroll = widget.core.Scroll.resting(80.0)
+        }
+    }
+}
+test "an answer for another part of a log is asked for once it is scrolled to" {
+    let tile = tile_of(7)
+    assert tile.bodies.page_from() == 0 && !tile.is_behind()
+    // Only a widget that asks at all can be behind with its questions.
+    tile.is_asking = true
+    tile.page_from = 64
+    assert tile.is_behind()
+}
+
+priv struct Kit { tokens: draw.style.Tokens, styles: draw.style.FamilyStyles, drawings: draw.icons.Drawings }
+priv fn Kit.new() -> Kit needs { sys.maths.C64 } { Kit.at(1.0) }
+priv fn Kit.at(scale: f32) -> Kit needs { sys.maths.C64 } {
+    let design = draw.style.Design.built_in()
+    let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.from_factor(scale) ?? draw.style.Scale.ONE)
+    let styles = tokens.styles(design)
+    Kit { tokens, styles, drawings: draw.icons.Drawings.new() }
+}
+priv fn Kit.cx(kit: Kit) -> widget.core.Cx { widget.core.Cx { tokens: kit.tokens, styles: kit.styles, drawings: kit.drawings } }
+priv fn place_named(name: str) -> settings.pages.ShownPage { settings.pages.ShownPage { page: settings.pages.PageId { text: name.clone() }, layout: settings.pages.LayoutId { number: 1 }, era: 0 } }
+test "a page that comes back as it was left has its own widgets" {
+    provide { sys.maths.C64 } {
+        let kit = Kit.new()
+        let (kinds, catalogue, icons, around) = (dash.kinds.Kinds.of([]), settings.pages.Catalogue.new(), std.BTreeMap.new<str, settings.look.IconStyle>(), widget.family.Around {})
+        let (role, area) = (settings.campaigns.Role { number: 0 }, draw.marks.Rect.of(0.0, 0.0, 800.0, 600.0))
+        let (one, many) = (place_named("one"), place_named("many"))
+        let (own, others) = ([a_widget(1)], [a_widget(2), a_widget(3), a_widget(4)])
+        let boxes: Vec<draw.marks.Rect> = [draw.marks.Rect.of(0.0, 0.0, 100.0, 100.0), draw.marks.Rect.of(110.0, 0.0, 210.0, 100.0), draw.marks.Rect.of(220.0, 0.0, 320.0, 100.0)]
+        let page = Page.new()
+        for _ in 0..2 {
+            page.show(Shown { kinds, place: one, catalogue, role, placements: own, rects: boxes[..1], area, height: 100.0, icons, around, previews: [] }, kit.cx())
+            assert [held.placement.number for held in page.widgets()] == [1]
+            page.show(Shown { kinds, place: many, catalogue, role, placements: others, rects: boxes, area, height: 100.0, icons, around, previews: [] }, kit.cx())
+            assert [held.placement.number for held in page.widgets()] == [2, 3, 4] && page.leaves.len() == 2
+        }
+    }
+}
+test "behind a widget that takes the page the others can't be used from its first picture on, and again from the first in which it goes back" {
+    provide { sys.maths.C64 } {
+        let kit = Kit.new()
+        let (kinds, catalogue, icons, around) = (dash.kinds.Kinds.of([]), settings.pages.Catalogue.new(), std.BTreeMap.new<str, settings.look.IconStyle>(), widget.family.Around {})
+        let (role, area) = (settings.campaigns.Role { number: 0 }, draw.marks.Rect.of(0.0, 0.0, 800.0, 600.0))
+        let (place, both) = (place_named("one"), [a_widget(1), a_widget(2)])
+        let boxes: Vec<draw.marks.Rect> = [draw.marks.Rect.of(0.0, 0.0, 100.0, 100.0), draw.marks.Rect.of(110.0, 0.0, 210.0, 100.0)]
+        let page = Page.new()
+        let used: Vec<u64> = []
+        let placements: Vec<u64> = []
+        // At rest, setting out while the other is still seen, all over the page, and on its way back.
+        let stands: [(bool, f32, f32, bool); 4] = [(false, 0.0f32, 1.0f32, false), (true, 0.0f32, 1.0f32, false), (true, 1.0f32, 0.0f32, false), (true, 0.9f32, 0.6f32, true)]
+        for (is_expanded, grow, others, is_leaving) in stands {
+            let expanded: Option<Expanded> = if is_expanded { .Some(Expanded { placement: both[0].id, grow, others, is_leaving, full: area }) } else { .None }
+            page.show(Shown { kinds, place, catalogue, role, placements: both, rects: boxes, area, height: 100.0, icons, around, previews: [], expanded }, kit.cx())
+            let layer = ui.route.Layer.new(draw.marks.Key.of("page"))
+            page.places(mut layer)
+            used.push(layer.places.len())
+            placements.push(page.counts().placed)
+            assert page.widgets()[1].is_excluded == (layer.places.len() == 1)
+        }
+        assert used == [2, 1, 1, 2]
+        assert placements == [0, 1, 1, 2]
+    }
+}
+test "dragging the divider moves the second pane but leaves the whole widget in its box" {
+    provide { sys.maths.C64 } {
+        let kit = Kit.new()
+        let kinds = dash.kinds.Kinds.new()
+        let catalogue = kinds.built()
+        let (icons, around) = (std.BTreeMap.new<str, settings.look.IconStyle>(), widget.family.Around {})
+        let (place, role) = (place_named("one"), settings.campaigns.Role { number: 0 })
+        let area = draw.marks.Rect.of(0.0, 0.0, 800.0, 600.0)
+        let .Some(own) = catalogue.placement(settings.pages.ViewRef { kind: "factories", view: "race" }, settings.pages.PlacementId { number: 1 }, .None) else { assert false; return }
+        let page = Page.new()
+        for weight in [50u16, 60, 60] {
+            own.stack = [settings.pages.Stacked { view: "race", weight }, settings.pages.Stacked { view: "lines", weight: 100 - weight }]
+            page.show(Shown { kinds, place, catalogue, role, placements: [own.clone()], rects: [area], area, height: 600.0, icons, around, previews: [] }, kit.cx())
+            assert page.widgets().len() == 2 && page.widgets()[0].rect == area
+            assert page.counts().placed == (if weight == 50 { 0 } else { 1 })
+        }
+    }
+}
+test "a widget that takes the page, or goes back, is laid out for the box it goes to and stands there whole in its first picture" {
+    provide { sys.maths.C64 } {
+        let kit = Kit.new()
+        let (kinds, catalogue, icons, around) = (dash.kinds.Kinds.of([]), settings.pages.Catalogue.new(), std.BTreeMap.new<str, settings.look.IconStyle>(), widget.family.Around {})
+        let (role, area) = (settings.campaigns.Role { number: 0 }, draw.marks.Rect.of(0.0, 0.0, 800.0, 600.0))
+        let (place, both) = (place_named("one"), [a_widget(1), a_widget(2)])
+        // One on each side of the page.
+        let boxes: Vec<draw.marks.Rect> = [draw.marks.Rect.of(20.0, 0.0, 320.0, 100.0), draw.marks.Rect.of(480.0, 0.0, 780.0, 100.0)]
+        let full = draw.marks.Rect.of(20.0, 0.0, 780.0, 600.0)
+        for at in 0..2 {
+            let page = Page.new()
+            for (is_leaving, goal) in [(false, full), (true, boxes[at])] {
+                let seen: Vec<(draw.marks.Rect, f32)> = []
+                for come in [0.0f32, 0.5, 1.0] {
+                    let expanded = Expanded { placement: both[at].id, grow: if is_leaving { 1.0 - come } else { come }, others: 1.0, is_leaving, full }
+                    page.show(Shown { kinds, place, catalogue, role, placements: both, rects: boxes, area, height: 100.0, icons, around, previews: [], expanded: .Some(expanded) }, kit.cx())
+                    let (spot, clip, opacity, size, has_page) = (page.leaves[0].tiles[at].spot, page.leaves[0].tiles[at].clip, page.leaves[0].tiles[at].opacity, (page.leaves[0].tiles[at].given.width, page.leaves[0].tiles[at].given.height), page.leaves[0].tiles[at].has_page())
+                    assert clip is .None && size == (goal.width(), goal.height()) && has_page == !is_leaving
+                    assert spot.x0 >= area.x0 && spot.x1 <= area.x1
+                    seen.push((spot, opacity))
+                }
+                assert seen[0].1 == draw.style.SEEN_FROM && seen[2] == (goal, 1.0f32) && seen[1].1 > seen[0].1
+                // From the side on which it was.
+                let by = seen[0].0.x0 - goal.x0
+                assert by.abs() > 0.0 && by.abs() <= draw.style.GLIDES_IN * kit.tokens.scale.factor() && (by < 0.0) == ((at == 0) != is_leaving)
+            }
+        }
+    }
+}
+test "a page that is left lets go of the tables behind its answers" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { sys.maths.C64, std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r.battleplan", file)?
+        let own = campaign.open.Campaign.start(campaign.open.Opening { path: "r.battleplan", joins: std.BTreeMap.new() }, record.write.Stop.new())?
+        defer own.close()
+        own.want([.Factories], [])
+        let missing = own.missing()
+        loop {
+            let next = try campaign.open.make(own.recording, mut missing, record.write.Stop.new())
+            let .Ok(.Some(made)) = move next else { break }
+            assert own.take(move made)
+        }
+        let kit = Kit.new()
+        let (kinds, catalogue, icons, around) = (dash.kinds.Kinds.of([]), settings.pages.Catalogue.new(), std.BTreeMap.new<str, settings.look.IconStyle>(), widget.family.Around {})
+        let (role, area) = (settings.campaigns.Role { number: 0 }, draw.marks.Rect.of(0.0, 0.0, 800.0, 600.0))
+        let (one, two, boxes) = (place_named("one"), place_named("two"), [draw.marks.Rect.of(0.0, 0.0, 100.0, 100.0)])
+        let page = Page.new()
+        page.show(Shown { kinds, place: one, catalogue, role, placements: [a_widget(1)], rects: boxes, area, height: 100.0, icons, around, previews: [] }, kit.cx())
+        page.leaves[0].fields.push(Field.new(role, 1, 0))
+        page.leaves[0].fields[0].board.ask([campaign.open.WidgetAsk { key: 1, time: .Follow, questions: facts.all.Questions.of([facts.all.Dataset.Factories]) }])
+        let hour = own.lines[0].stretches[0].first
+        assert own.turn(0, campaign.open.PageHour { hour }, mut page.leaves[0].fields[0].board) == .Answered && page.leaves[0].fields[0].board.tables_held() > 0
+        page.show(Shown { kinds, place: two, catalogue, role, placements: [a_widget(2)], rects: boxes, area, height: 100.0, icons, around, previews: [] }, kit.cx())
+        assert page.leaves.len() == 2 && page.leaves[0].fields[0].board.tables_held() == 0
+    }
+}
+test "three quick page switches restore a saved Trade Flows cell and allow leaving an unpinned chart year" {
+    provide { sys.maths.C64 } {
+        let kit = Kit.new()
+        let kinds = dash.kinds.Kinds.new()
+        let catalogue = kinds.built()
+        let (icons, around) = (std.BTreeMap.new<str, settings.look.IconStyle>(), widget.family.Around {})
+        let role = settings.campaigns.Role { number: 0 }
+        let area = draw.marks.Rect.of(0.0, 0.0, 800.0, 300.0)
+        let (a, b, c) = (place_named("cell"), place_named("all"), place_named("chart"))
+        let view = settings.pages.ViewRef { kind: "trade-flows", view: "matrix" }
+        let .Some(matrix) = catalogue.placement(view, settings.pages.PlacementId { number: 2 }, .None) else { assert false; return }
+        let cell = settings.pages.Placement { root: ["r:one", "c:two", "n:One to Two"], ..matrix.clone() }
+        let .Some(chart) = catalogue.placement(settings.pages.ViewRef { kind: "army-losses-by-month", view: "default" }, settings.pages.PlacementId { number: 1 }, .None) else { assert false; return }
+        let year = settings.pages.Placement { root: ["y:1939", "n:1939"], ..chart.clone() }
+        let (saved, full, alone) = ([year, cell], [chart.clone(), matrix], [chart])
+        let rects = [draw.marks.Rect.of(0.0, 0.0, 400.0, 300.0), draw.marks.Rect.of(400.0, 0.0, 800.0, 300.0)]
+        let first = Shown { kinds, place: a, catalogue, role, placements: saved, rects, area, height: 300.0, icons, around, previews: [] }
+        let second = Shown { kinds, place: b, catalogue, role, placements: full, rects, area, height: 300.0, icons, around, previews: [] }
+        let third = Shown { kinds, place: c, catalogue, role, placements: alone, rects: [area], area, height: 300.0, icons, around, previews: [] }
+        let page = Page.new()
+        for round in 0..2u64 {
+            page.show(first, kit.cx())
+            assert page.counts().generation == 1 && page.counts().arranged == 3 * round
+            assert page.leaves[0].tiles[0].bodies.chart.root == .Some(1939)
+            assert page.leaves[0].tiles[1].bodies.matrix.is_root
+            assert page.leaves[0].tiles[1].bodies.matrix.opened == .Some(("one", "two"))
+            page.leaves[0].tiles[1].bodies.widget.list.scroll = widget.core.Scroll.resting(40.0)
+            page.show(second, kit.cx())
+            let tile: view Tile = page.leaves[1].tiles[1]
+            assert tile.saved.root.is_empty() && !tile.bodies.matrix.is_root && tile.bodies.matrix.opened is .None
+            assert tile.bodies.widget.list.scroll.at() == 0.0
+            // Removing the root retains the shared chart's open year until Back.
+            assert page.leaves[1].tiles[0].bodies.chart.root is .None && page.leaves[1].tiles[0].bodies.chart.year == .Some(1939)
+            assert page.counts().arranged == 3 * round + 1
+            page.show(third, kit.cx())
+            assert page.counts().arranged == 3 * round + 2 && page.widgets().len() == 1
+            assert page.widgets()[0].rect == area && page.leaves[2].tiles[0].bodies.chart.year == .Some(1939)
+            page.leaves[2].tiles[0].bodies.chart.leave()
+            assert page.leaves[2].tiles[0].bodies.chart.year is .None
+        }
+    }
+}
+test "another page stands in the picture of the turn that shows it, also while nothing of it is there yet" {
+    provide { sys.maths.C64 } {
+        let kit = Kit.new()
+        let (kinds, catalogue, icons, around) = (dash.kinds.Kinds.of([]), settings.pages.Catalogue.new(), std.BTreeMap.new<str, settings.look.IconStyle>(), widget.family.Around {})
+        let (role, area) = (settings.campaigns.Role { number: 0 }, draw.marks.Rect.of(0.0, 0.0, 800.0, 300.0))
+        let (a, b) = (place_named("ready"), place_named("waiting"))
+        let (old, new, rects) = ([a_widget(1)], [a_widget(2)], [area])
+        let first = Shown { kinds, place: a, catalogue, role, placements: old, rects, area, height: 300.0, icons, around, previews: [] }
+        let second = Shown { kinds, place: b, catalogue, role, placements: new, rects, area, height: 300.0, icons, around, previews: [] }
+        let page = Page.new()
+        for _ in 0..3 {
+            for own in [0u64, 1] {
+                if own == 0 { page.show(first, kit.cx()) } else { page.show(second, kit.cx()) }
+                page.leaves[own].tiles[0].given.body = .Waiting
+                assert page.leaves[own].tiles[0].placement().fade == 1.0 && page.next_turn() is .None
+                assert page.at == own && [listed.placement.number.to_u64() for listed in page.listed] == [own + 1]
+            }
+        }
+    }
+}
+test "turning pages keeps the shared widget and retires the one with different options" {
+    provide { sys.maths.C64 } {
+        let kit = Kit.new()
+        let kinds = dash.kinds.Kinds.new()
+        let catalogue = kinds.built()
+        let (icons, around) = (std.BTreeMap.new<str, settings.look.IconStyle>(), widget.family.Around {})
+        let role = settings.campaigns.Role { number: 0 }
+        let area = draw.marks.Rect.of(0.0, 0.0, 800.0, 600.0)
+        let (a, b) = (place_named("first"), place_named("second"))
+        let view = settings.pages.ViewRef { kind: "factories", view: "race" }
+        let .Some(shared) = catalogue.placement(view, settings.pages.PlacementId { number: 1 }, .None) else { assert false; return }
+        let other = settings.pages.Placement { id: settings.pages.PlacementId { number: 2 }, ..shared.clone() }
+        let old = [shared.clone(), other.clone()]
+        other.options.insert("top", .Count(.Some(17)))
+        let new = [other, shared]
+        let rects = [draw.marks.Rect.of(0.0, 0.0, 400.0, 300.0), draw.marks.Rect.of(400.0, 0.0, 800.0, 300.0)]
+        let first = Shown { kinds, place: a, catalogue, role, placements: old, rects, area, height: 300.0, icons, around, previews: [] }
+        let second = Shown { kinds, place: b, catalogue, role, placements: new, rects, area, height: 300.0, icons, around, previews: [] }
+        let page = Page.new()
+        page.show(first, kit.cx())
+        assert page.counts().placed == 0
+        page.leaves[0].tiles[0].bodies.widget.list.scroll = widget.core.Scroll.resting(40.0)
+        let key = widget_key(old[0].id)
+        page.show(second, kit.cx())
+        assert page.leaves[0].tiles.len() == 1 && page.leaves[0].tiles[0].id.number == 2
+        assert page.leaves[1].tiles[1].bodies.widget.list.scroll.at() == 40.0 && page.leaves[1].tiles[1].spot == rects[1]
+        assert page.leaves[1].tiles[1].placement().fade == 1.0 && page.at_key(key) == .Some(1)
+        let there = ui.route.Layer.new(draw.marks.Key.of("page"))
+        page.places(mut there)
+        assert [place.rect for place in there.places if place.key == key] == [rects[1]]
+        // One leaves, one comes, and the one that both have makes it the same page, arranged once more.
+        assert page.counts().generation == 1 && page.counts().arranged == 1 && page.counts().placed == 1
+        page.show(first, kit.cx())
+        assert page.counts().placed == 2
+        assert page.leaves[0].tiles.len() == 2 && page.leaves[0].tiles[0].bodies.widget.list.scroll.at() == 40.0
+        assert page.leaves[0].tiles[0].spot == rects[0] && page.leaves[1].tiles.len() == 1
+        assert page.leaves[0].tiles[0].placement().fade == 1.0 && page.at_key(key) == .Some(0)
+        let back = ui.route.Layer.new(draw.marks.Key.of("page"))
+        page.places(mut back)
+        assert [place.rect for place in back.places if place.key == key] == [rects[0]]
+    }
+}
+test "at 150 percent a widget is met, said and pressed where it is drawn" {
+    provide { sys.maths.C64, sys.maths.C, value.missing.Met.Nowhere } {
+        let kit = Kit.at(1.5)
+        let (kinds, catalogue, icons, around) = (dash.kinds.Kinds.of([]), settings.pages.Catalogue.new(), std.BTreeMap.new<str, settings.look.IconStyle>(), widget.family.Around {})
+        let (place, own) = (place_named("one"), [a_widget(1)])
+        // 300 to 600 pixels are 200 to 400 points.
+        let (box, area) = (draw.marks.Rect.of(300.0, 0.0, 600.0, 300.0), draw.marks.Rect.of(150.0, 0.0, 1200.0, 900.0))
+        let page = Page.new()
+        page.show(Shown { kinds, place, catalogue, role: settings.campaigns.Role { number: 0 }, placements: own, rects: [box], area, height: 300.0, icons, around, previews: [] }, kit.cx())
+        let layer = ui.route.Layer.new(draw.marks.Key.of("page"))
+        page.places(mut layer)
+        assert layer.places.len() == 1 && layer.places[0].rect == draw.marks.Rect.of(200.0, 0.0, 400.0, 200.0)
+        assert layer.places[0].clip == .Some(draw.marks.Rect.of(100.0, 0.0, 800.0, 600.0))
+        let spoken = ui.spoken.Page.new()
+        spoken.begin("", 800.0, 600.0, 1.5)
+        // The part of the window that holds them is said with the gaps around them.
+        page.say(kinds, draw.marks.Rect.of(90.0, 0.0, 800.0, 600.0), mut spoken)
+        let tree = spoken.finish(.None) ?? { assert false; return }
+        assert tree.nodes.any({ node => node.role is .Region && node.label == REGION && node.bounds == .Some(window.access.Box { left: 135.0, top: 0.0, right: 1200.0, bottom: 900.0 }) })
+        assert tree.nodes.any({ node => node.role is .Group && node.bounds == .Some(window.access.Box { left: 300.0, top: 0.0, right: 600.0, bottom: 300.0 }) })
+        assert page.input(0, .Pressed { at: draw.marks.Point { x: 390.0, y: 100.0 }, button: .Primary, mods: window.input.Mods {} }, 0, kit.cx()).is_used
+        assert !page.input(0, .Pressed { at: draw.marks.Point { x: 410.0, y: 100.0 }, button: .Primary, mods: window.input.Mods {} }, 1000, kit.cx()).is_used
+        assert page.under(draw.marks.Point { x: 390.0, y: 100.0 }) == .Some(0) && page.under(draw.marks.Point { x: 450.0, y: 100.0 }) is .None
+    }
+}
+test "a widget below the edge of the window has a place and a name, and the keyboard stops at it" {
+    provide { sys.maths.C64, sys.maths.C, value.missing.Met.Nowhere, widget.family.Halves, widget.family.Shown1, std.tasks.Tasks.Deterministic, std.sys.Clock.Test } {
+        let kit = widget.family.Kit.new()
+        let (kinds, catalogue, icons, around) = (dash.kinds.Kinds.of([]), settings.pages.Catalogue.new(), std.BTreeMap.new<str, settings.look.IconStyle>(), widget.family.Around {})
+        let (place, own) = (place_named("one"), [a_widget(1), a_widget(2), a_widget(3)])
+        let boxes: Vec<draw.marks.Rect> = [draw.marks.Rect.of(0.0, 0.0, 400.0, 300.0), draw.marks.Rect.of(0.0, 900.0, 400.0, 1200.0), draw.marks.Rect.of(0.0, 1210.0, 400.0, 1500.0)]
+        let page = Page.new()
+        for (offset, seen) in [(0.0f32, [true, false, false]), (900.0f32, [false, true, true])] {
+            page.scroll_to(offset)
+            page.show(Shown { kinds, place, catalogue, role: settings.campaigns.Role { number: 0 }, placements: own, rects: boxes, area: draw.marks.Rect.of(0.0, 0.0, 800.0, 600.0), height: 1500.0, icons, around, previews: [] }, kit.cx())
+            assert [!held.is_hidden for held in page.widgets()] == seen
+            assert page.counts().placed == 0
+            let _ = page.build(Moment.resting(0), draw.marks.Fades.NONE, kit.cx(), kit.design)
+            // Even before it scrolls into view a saved, unknown widget explains itself.
+            let marks = page.marks_said(2)
+            assert marks.any({ mark => mark.said.role is .Status && mark.said.name == NOT_BUILT })
+            let layer = ui.route.Layer.new(draw.marks.Key.of("page"))
+            page.places(mut layer)
+            assert [spot.key for spot in layer.places] == [widget_key(settings.pages.PlacementId { number }) for number in [1u32, 2, 3]]
+            assert layer.places.all({ spot => spot.sense.stops })
+            let spoken = ui.spoken.Page.new()
+            spoken.begin("", 800.0, 600.0, 1.0)
+            page.say(kinds, draw.marks.Rect.of(0.0, 0.0, 800.0, 600.0), mut spoken)
+            let tree = spoken.finish(.Some(widget_key(settings.pages.PlacementId { number: 3 }))) ?? { assert false; return }
+            for held in page.widgets() {
+                let own = tree.nodes.find_index({ node => node.id.number == widget_key(held.placement).bits }) ?? { assert false; return }
+                assert tree.nodes[own].role is .Group && tree.nodes[own].label == held.name && tree.nodes[own].children.len() == 1
+                // What it shows hangs on a group with its title.
+                let titled = tree.nodes.find_index({ node => node.id == tree.nodes[own].children[0] }) ?? { assert false; return }
+                assert tree.nodes[titled].role is .Group && tree.nodes[titled].label == held.title && tree.nodes[titled].actions.is_empty() && tree.nodes[titled].bounds is .Some(_)
+            }
+            for place in layer.places {
+                let bounds = window.access.Box { left: place.rect.x0.to_f64(), top: place.rect.y0.to_f64(), right: place.rect.x1.to_f64(), bottom: place.rect.y1.to_f64() }
+                assert tree.nodes.any({ node => node.id.number == place.key.bits && node.bounds == .Some(bounds) && node.actions.contains(.Focus) })
+            }
+            assert tree.nodes.any({ node => node.role is .Region && node.label == "Dashboard" && node.children == [window.access.NodeId { number: spot.key.bits } for spot in layer.places] })
+            assert tree.focus.number == widget_key(settings.pages.PlacementId { number: 3 }).bits
+        }
+        // It is met before it was ever drawn: the keyboard stays on the widget itself until the page has come to it.
+        page.scroll_to(0.0)
+        let _ = page.input(2, .Focused(true), 0, kit.cx())
+        let _ = page.input(2, .Tab { back: false }, 0, kit.cx())
+        assert page.has_keyboard(2)
+        assert !page.is_drilled(0) && !page.is_drilled(3)
+        page.leaves[page.at].tiles[0].enter(widget.core.Into { ids: ["Army"], name: "Army", title: "Army" })
+        assert page.is_drilled(0) && !page.is_drilled(1)
+    }
+}
+test "a later change of the same thing takes the place of the one before" {
+    let changes: Vec<settings.app.WidgetChange> = []
+    let id = settings.pages.PlacementId { number: 3 }
+    note(mut changes, settings.app.WidgetChange { placement: id, change: .Folded(["a"]) })
+    note(mut changes, settings.app.WidgetChange { placement: id, change: .Table(settings.widgets.TableChoices.new()) })
+    note(mut changes, settings.app.WidgetChange { placement: id, change: .Folded(["a", "b"]) })
+    assert changes.len() == 2
+    assert changes[1].change == .Folded(["a", "b"])
+}
+test "a page without widgets answers every question" {
+    let page = Page.new()
+    assert page.widgets().is_empty()
+    assert page.next_turn() is .None
+    assert page.map_spot() is .None
+    assert page.waiting().is_empty() && page.waiting_for_art().is_empty() && page.absent(5).is_empty()
+    assert !page.is_gliding()
+    assert page.under(draw.marks.Point { x: 1.0, y: 1.0 }) is .None
+    page.clear()
+    assert page.take_changes().is_empty()
+}
+test "a widget is found again by the key of its place" {
+    let page = Page.new()
+    page.listed.push(WidgetAt { placement: settings.pages.PlacementId { number: 4 }, title: "a", name: "a", rect: draw.marks.Rect {} })
+    page.listed.push(WidgetAt { placement: settings.pages.PlacementId { number: 9 }, title: "b", name: "b", rect: draw.marks.Rect {} })
+    assert page.at_key(widget_key(settings.pages.PlacementId { number: 9 })) == .Some(1)
+    assert page.at_key(widget_key(settings.pages.PlacementId { number: 5 })) is .None
+    assert page.at(settings.pages.PlacementId { number: 4 }) == .Some(0)
+}
+test "a widget tells what it asked, and nothing of a campaign that is not open" {
+    provide { sys.maths.C64 } {
+        let kit = Kit.new()
+        let (kinds, catalogue, icons, around) = (dash.kinds.Kinds.of([]), settings.pages.Catalogue.new(), std.BTreeMap.new<str, settings.look.IconStyle>(), widget.family.Around {})
+        let (role, area) = (settings.campaigns.Role { number: 0 }, draw.marks.Rect.of(0.0, 0.0, 800.0, 600.0))
+        let (place, own, boxes) = (place_named("one"), [a_widget(1)], [draw.marks.Rect.of(0.0, 0.0, 100.0, 100.0)])
+        let page = Page.new()
+        assert page.read_counts(0) == (ReadCounts {}) && page.turned() == (0u64, 0u64)
+        page.show(Shown { kinds, place, catalogue, role, placements: own, rects: boxes, area, height: 100.0, icons, around, previews: [] }, kit.cx())
+        page.leaves[0].tiles[0].role = .Some(role)
+        page.leaves[0].tiles[0].changed = 3
+        page.leaves[0].tiles[0].is_asking = true
+        page.leaves[0].tiles[0].questions = facts.all.Questions.of([facts.all.Dataset.ProductionLines])
+        page.leaves[0].fields.push(Field.new(role, 1, 0))
+        page.leaves[0].fields[0].did = campaign.open.Did { asked: 5, made: 2 }
+        assert page.read_counts(0) == (ReadCounts { changed: 3 }) && page.turned() == (0u64, 0u64)
+        page.leaves[0].fields[0].is_open = true
+        assert page.read_counts(0) == (ReadCounts { asked: .Some(0), changed: 3, source: .Some("production.lines") }) && page.turned() == (5u64, 2u64)
+    }
+}
+
+test "the menu of views names the ring that is drawn, also where it stands behind bars and tables" {
+    let kinds = dash.kinds.Kinds.new()
+    let ring = settings.pages.ViewRef { kind: "equipment-produced", view: "ring" }
+    let .Some(at) = kinds.at(ring) else { assert false; return }
+    let .Some(menu) = kinds.switch(ring, "Equipment Produced") else { assert false; return }
+    let place = forms_of(kinds, at).find_index({ form => form == .Some(.Ring) })
+    assert place == .Some(menu.current) && menu.choices[menu.current] == "Ring" && menu.current > 0
+    let .Some(mix) = kinds.at(settings.pages.ViewRef { kind: "equipment-produced", view: "mix" }) else { assert false; return }
+    assert forms_of(kinds, mix).is_empty()
+}
+test "opening a detail window takes the pointer off the row even when the window opens elsewhere" {
+    provide { sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
+        let (kit, page) = (widget.family.Kit.new(), Page.new())
+        let (kinds, catalogue, icons, around) = (dash.kinds.Kinds.of([]), settings.pages.Catalogue.new(), std.BTreeMap.new<str, settings.look.IconStyle>(), widget.family.Around {})
+        let (place, box) = (place_named("one"), draw.marks.Rect.of(0.0, 0.0, 420.0, 300.0))
+        page.show(Shown { kinds, place, catalogue, role: settings.campaigns.Role { number: 0 }, placements: [a_widget(1)], rects: [box], area: box, height: 300.0, icons, around, previews: [] }, kit.cx())
+        let row = widget.bars.BarRow { key: value.RowKey.of("one"), name: widget.family.named("First"), figure: .Some(widget.family.counted(10)), action: .Some("details") }
+        let now = widget.bars.Bars { hour: 100, spec: widget.bars.Spec { form: .Race, label: "Ships" }, rows: [row] }
+        let tile = tile_of(1)
+        tile.bodies.bars.push(BarsHeld { given: widget.bars.Given { now, stamp: draw.marks.Stamp { bits: 1 } } })
+        tile.shown_hour = .Some(100)
+        tile.given = widget.family.framed(420.0, 300.0, tile.bodies.stamp())
+        tile.size(box, box, .None, 1.0, true)
+        let (did, changes): (Did, Vec<settings.app.WidgetChange>) = (Did {}, [])
+        let time = widget.core.FrameTime { dt: 0.0, fraction: 0.0, interval: 0.0, playing: false, reduced: true, reset: true }
+        tile.renew(time, draw.marks.Fades.NONE, kit.cx(), kit.design, mut did, mut changes)
+        let key = widget.bars.Target.Row(value.RowKey.of("one")).key()
+        let .Some(rect) = tile.bodies.widget.place_of(key) else { assert false; return }
+        page.leaves[0].tiles[0] = move tile
+        let at = rect.centre()
+        let _ = page.input(0, .Moved(at), 0, kit.cx())
+        assert page.leaves[0].tiles[0].bodies.widget.list.hover == .Some(key)
+        let _ = page.input(0, .Pressed { at, button: .Primary, mods: window.input.Mods {} }, 1, kit.cx())
+        let opened = page.input(0, .Released { at, button: .Primary, mods: window.input.Mods {} }, 2, kit.cx())
+        assert opened.asked.any({ own => own is .Body(.OpenDetail(_)) })
+        assert page.hovered is .None && page.leaves[0].tiles[0].bodies.widget.list.hover is .None
+    }
+}
+test "a widget that gets the whole page is laid out by the page's measure in its first picture" {
+    provide { sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
+        let (kit, tile) = (widget.family.Kit.new(), tile_of(1))
+        let rows: Vec<widget.bars.BarRow> = [widget.bars.BarRow { key: value.RowKey.of(name), name: widget.family.named(name), figure: .Some(widget.family.counted(10)) } for name in ["A", "B", "C"]]
+        let now = widget.bars.Bars { hour: 100, spec: widget.bars.Spec { form: .Race, label: "Factories" }, rows }
+        tile.bodies.bars.push(BarsHeld { given: widget.bars.Given { now, stamp: draw.marks.Stamp { bits: 1 } } })
+        tile.shown_hour = .Some(100)
+        let small = draw.marks.Rect.of(0.0, 0.0, 420.0, 300.0)
+        tile.given = widget.family.framed(420.0, 300.0, tile.bodies.stamp())
+        let (did, changes): (Did, Vec<settings.app.WidgetChange>) = (Did {}, [])
+        let time = widget.core.FrameTime { dt: 0.0, fraction: 0.0, interval: 0.0, playing: false, reduced: true, reset: true }
+        tile.renew(time, draw.marks.Fades.NONE, kit.cx(), kit.design, mut did, mut changes)
+        // As a tile it needs less than there is. With all of the page its bars take whatever width they get.
+        assert tile.bodies.own().growth.natural is .Some(own) && own.width is .Some(_)
+        tile.size(small, draw.marks.Rect.of(0.0, 0.0, 1400.0, 800.0), .None, 1.0, true)
+        tile.spread_out(.Unmeasured)
+        tile.renew(time, draw.marks.Fades.NONE, kit.cx(), kit.design, mut did, mut changes)
+        assert tile.spread == Spread.On(.Whole) && tile.given.is_expanded && tile.given.column is .None
+        let built = did.built
+        tile.renew(time, draw.marks.Fades.NONE, kit.cx(), kit.design, mut did, mut changes)
+        assert did.built == built
+        tile.size(small, small, .None, 1.0, true)
+        tile.spread_out(.Tile)
+        tile.renew(time, draw.marks.Fades.NONE, kit.cx(), kit.design, mut did, mut changes)
+        assert !tile.given.is_expanded && tile.bodies.own().growth.grow == 1.0
+    }
+}
+test "a widget that is carried lies above all others, until it is let go" {
+    provide { sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere, std.tasks.Tasks.Deterministic } {
+        let kit = widget.family.Kit.new()
+        let (kinds, catalogue, icons, around) = (dash.kinds.Kinds.of([]), settings.pages.Catalogue.new(), std.BTreeMap.new<str, settings.look.IconStyle>(), widget.family.Around {})
+        let (place, own) = (place_named("one"), [a_widget(1), a_widget(2)])
+        let rects: Vec<draw.marks.Rect> = [draw.marks.Rect.of(0.0, 0.0, 400.0, 300.0), draw.marks.Rect.of(410.0, 0.0, 800.0, 300.0)]
+        let page = Page.new()
+        for held in [Option<settings.pages.PlacementId>.None, .Some(own[0].id), .None] {
+            page.show(Shown { kinds, place, catalogue, role: settings.campaigns.Role { number: 0 }, placements: own, rects, area: draw.marks.Rect.of(0.0, 0.0, 800.0, 600.0), height: 300.0, icons, around, previews: [], is_editing: true, held }, kit.cx())
+            let leaf: view Leaf = page.leaves[0]
+            assert leaf.is_raised(leaf.tiles[0]) == (held is .Some(_)) && !leaf.is_raised(leaf.tiles[1])
+        }
+    }
+}
+test "only the active map has the caption, and its first frame has the new height" {
+    provide { sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere, std.tasks.Tasks.Deterministic, std.sys.Clock.Test } {
+        let kit = widget.family.Kit.new()
+        let (kinds, catalogue, icons, around) = (dash.kinds.Kinds.of([]), settings.pages.Catalogue.new(), std.BTreeMap.new<str, settings.look.IconStyle>(), widget.family.Around {})
+        let (place, own) = (place_named("one"), [settings.pages.Placement { view: dash.kinds.map_view(), ..a_widget(id) } for id in [1u32, 2]])
+        let rects: Vec<draw.marks.Rect> = [draw.marks.Rect.of(0.0, 0.0, 400.0, 300.0), draw.marks.Rect.of(410.0, 0.0, 800.0, 300.0)]
+        let foot: Vec<widget.core.Phrase> = [.Words("Algerian Desert"), .Words("Expand To Inspect")]
+        let page = Page.new()
+        page.set_map_body(.Picture)
+        let heights: Vec<f32> = []
+        for (at, cut) in [(0u64, false), (0, true), (1, true), (1, false), (0, false)] {
+            let said: Option<Vec<widget.core.Phrase>> = if cut { .Some(foot.clone()) } else { .None }
+            let active = MapWidget { placement: own[at].id, foot: said.clone(), elsewhere: .Choose(.Row { prompt: .Some("In Another Tile"), action: "Show Map Here" }) }
+            page.show(Shown { kinds, place, catalogue, role: settings.campaigns.Role { number: 0 }, placements: own, rects, area: draw.marks.Rect.of(0.0, 0.0, 800.0, 600.0), height: 300.0, icons, around, previews: [], map_widget: .Some(active) }, kit.cx())
+            let _ = page.prepare_map(draw.marks.Fades.NONE, kit.cx(), kit.design)
+            let .Some(first) = page.map_spot() else { assert false; return }
+            let _ = page.build(Moment.resting(0), draw.marks.Fades.NONE, kit.cx(), kit.design)
+            assert first.placement == own[at].id && page.map_spot() == .Some(first)
+            assert page.read_counts(1 - at).counted is .None && page.leaves[0].tiles[1 - at].bodies.own().foot.scope is .None
+            assert page.read_counts(at).counted == (if cut { .Some("Algerian Desert \u{b7} Expand To Inspect") } else { .None })
+            assert page.leaves[0].tiles[at].bodies.own().foot.scope == said
+            assert page.leaves[0].tiles[1 - at].given.body is .Choose(.Row { .. })
+            heights.push(first.picture.height())
+        }
+        assert heights[1] < heights[0] && heights[2] == heights[1] && heights[3] == heights[0] && heights[4] == heights[0]
+    }
+}
+
+test "a picture outside the session reads only widgets that follow the shown recording" {
+    let kit = provide { sys.maths.C64 } { Kit.new() }
+    let (kinds, role) = (dash.kinds.Kinds.new(), settings.campaigns.Role { number: 0 })
+    let (catalogue, icons, around) = (kinds.built(), std.BTreeMap.new<str, settings.look.IconStyle>(), widget.family.Around {})
+    let (place, area) = (place_named("one"), draw.marks.Rect.of(0.0, 0.0, 800.0, 600.0))
+    let page = Page.new()
+    for view in [dash.kinds.map_view(), settings.pages.ViewRef { kind: "equipment-produced", view: "ring" }] {
+        let .Some(tile) = catalogue.placement(view, settings.pages.PlacementId { number: 1 }, .None) else { assert false; return }
+        let pinned = settings.pages.Placement { id: settings.pages.PlacementId { number: 2 }, reads: .Role(role), ..tile.clone() }
+        let placements = [tile, pinned]
+        let rects = [area, area]
+        for has_role in [true, false, true] {
+            let picture = Pictured { exported: widget.core.Exported { title: true, country: true }, last_hour: 1, has_role }
+            page.show(Shown { kinds, place, catalogue, role, placements, rects, area, height: 600.0, icons, around, previews: [], pictured: .Some(picture) }, kit.cx())
+            let tiles: view Vec<Tile> = page.leaves[0].tiles
+            assert tiles[0].lone is .None
+            if has_role { assert tiles[1].lone is .None } else {
+                assert tiles[1].role is .None
+                assert tiles[1].lone is .Some(.Unavailable { message }) && message == ASSIGNED
+            }
+        }
+    }
+}
+
+test "choices while a picture is held compare with the one on screen until the answer arrives" {
+    let kinds = dash.kinds.Kinds.new()
+    let catalogue = kinds.built()
+    let icons = std.BTreeMap.new<str, settings.look.IconStyle>()
+    let by = Placing { kinds, catalogue, icons, role: settings.campaigns.Role { number: 0 } }
+    let view = settings.pages.ViewRef { kind: "equipment-produced", view: "ring" }
+    let .Some(first) = catalogue.placement(view, settings.pages.PlacementId { number: 2 }, .None) else { assert false; return }
+    let tile = Tile.new(first, by)
+    tile.shown_hour = .Some(7)
+    tile.say_body(.Picture)
+    tile.country = .Some(widget.core.CountryChip { label: "AAA" })
+    tile.compose(HeadOf {})
+    let next = first.clone()
+    next.view.view = "mix"
+    for tag in ["BBB", "CCC"] {
+        tile.keep_showing()
+        tile.country = .Some(widget.core.CountryChip { label: tag.clone() })
+        let head = plain_frame(kinds, catalogue, next, icons)
+        let changes = changes_on(tile.before[0], next, head, tile.country, .None, kinds, catalogue)
+        assert changes[0] == widget.core.Changing { control: .ViewMenu, text: "Ring, changing to Mix" }
+        assert changes[1] == widget.core.Changing { control: .Country, text: "AAA, changing to $tag" }
+        tile.before[0].changes = move changes
+        tile.absent = .Some(.Loading { label: .Reading, label_shown: false })
+        tile.say_body(.Held { since: 7 })
+        tile.compose(HeadOf {})
+        tile.absent = .None
+        assert tile.given.frame.country is .Some(chip) && chip.label == "AAA"
+    }
+    tile.say_body(.Picture)
+    tile.compose(HeadOf {})
+    assert tile.given.frame.country is .Some(chip) && chip.label == "CCC" && tile.given.frame.changing.is_empty()
+}
+
+test "the faction in the header follows a page country even though that country has no chip" {
+    let kinds = dash.kinds.Kinds.new()
+    let catalogue = kinds.built()
+    let icons = std.BTreeMap.new<str, settings.look.IconStyle>()
+    let view = settings.pages.ViewRef { kind: "faction-goals", view: "default" }
+    let .Some(first) = catalogue.placement(view, settings.pages.PlacementId { number: 3 }, .None) else { assert false; return }
+    let head = plain_frame(kinds, catalogue, first, icons)
+    head.measure = .Some("North")
+    let was = Showing { placement: first.clone(), frame: head.clone(), followed: .Some("AAA") }
+    head.measure = .Some("South")
+    let changes = changes_on(was, first, head, .None, .Some("BBB"), kinds, catalogue)
+    assert changes == [widget.core.Changing { control: .Measure, text: "North, changing to South" }]
+}
+
+test "a held widget shows the busy sign in its header once the hold delay has passed" {
+    provide { sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
+        let (kit, tile) = (widget.family.Kit.new(), tile_of(1))
+        let rows: Vec<widget.bars.BarRow> = [widget.bars.BarRow { key: value.RowKey.of("GER"), name: widget.family.named("Germany"), figure: .Some(widget.family.counted(10)) }]
+        let now = widget.bars.Bars { hour: 100, spec: widget.bars.Spec { form: .Race, label: "Factories" }, rows }
+        tile.bodies.bars.push(BarsHeld { given: widget.bars.Given { now, stamp: draw.marks.Stamp { bits: 1 } } })
+        tile.shown_hour = .Some(100)
+        tile.given = widget.family.framed(420.0, 300.0, tile.bodies.stamp())
+        tile.say_time(.Some(.Live { playing: false }))
+        tile.compose(HeadOf {})
+        let (did, changes): (Did, Vec<settings.app.WidgetChange>) = (Did {}, [])
+        let idle = widget.core.FrameTime { dt: 0.0, fraction: 0.0, interval: 0.0, playing: false, reduced: true, reset: true }
+        tile.renew(idle, draw.marks.Fades.NONE, kit.cx(), kit.design, mut did, mut changes)
+        assert tile.bodies.own().header_choice(tile.given.frame, .Time) == .Some("Live")
+        tile.say_body(.Held { since: 100 })
+        tile.compose(HeadOf {})
+        tile.renew(idle, draw.marks.Fades.NONE, kit.cx(), kit.design, mut did, mut changes)
+        assert tile.bodies.own().header_choice(tile.given.frame, .Time) == .Some("Live")
+        let waited = widget.core.FrameTime { dt: 1.0, fraction: 0.0, interval: 0.0, playing: false, reduced: true, reset: false }
+        tile.renew(waited, draw.marks.Fades.NONE, kit.cx(), kit.design, mut did, mut changes)
+        tile.renew(idle, draw.marks.Fades.NONE, kit.cx(), kit.design, mut did, mut changes)
+        assert tile.bodies.own().header_choice(tile.given.frame, .Time) == .Some("Live, reading")
+    }
+}
+priv fn finished_campaign() -> campaign.open.Campaign needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { campaign.open.NotOpened } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_newest("r", mut unpacker) catch { why => fail campaign.open.NotOpened.File(why) }
+    for run in mut on.runs { run.directory.finished = true }
+    let own = campaign.open.Campaign.of(move on, mut unpacker)?
+    own.want([.FeedMoments], [])
+    own.prepare([.FeedMoments]) catch { why => { own.close(); fail why } }
+    own
+}
+test "an event feed counts once on its worker during playback and does not recount when its board already has counts" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { sys.maths.C64, value.missing.Met.Nowhere, std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)), std.sys.Clock.Test } {
+        std.sys.Fs.write("r", file)?
+        let own = finished_campaign()?
+        defer own.close()
+        let kit = Kit.new()
+        let (kinds, catalogue, icons, around) = (dash.kinds.Kinds.of([]), settings.pages.Catalogue.new(), std.BTreeMap.new<str, settings.look.IconStyle>(), widget.family.Around {})
+        let (role, area) = (settings.campaigns.Role { number: 0 }, draw.marks.Rect.of(0.0, 0.0, 800.0, 600.0))
+        let feed = settings.pages.Placement { view: settings.pages.ViewRef { kind: "event-feed", view: "default" }, ..a_widget(1) }
+        let page = Page.new()
+        page.show(Shown { kinds, place: place_named("one"), catalogue, role, placements: [feed], rects: [draw.marks.Rect.of(0.0, 0.0, 400.0, 300.0)], area, height: 300.0, icons, around, previews: [] }, kit.cx())
+        page.leaves[0].tiles[0].role = .Some(role)
+        page.leaves[0].tiles[0].bodies.tables.push(widget.table.Table.new())
+        page.leaves[0].fields.push(Field.new(role, 2, 0))
+        let ask = facts.kit.PageAsk { limit: 20, moments: .Some(facts.politics.FeedKinds.usual().bits) }
+        page.leaves[0].fields[0].board.ask([campaign.open.WidgetAsk { key: 1, time: .Follow, questions: facts.all.Questions { pages: [facts.all.PageQuestion { dataset: .FeedMoments, ask }] } }])
+        let hour = own.lines[0].stretches[0].first
+        let _ = own.turn(0, campaign.open.PageHour { hour, is_playing: true }, mut page.leaves[0].fields[0].board)
+        page.leaves[0].fields[0].board.search_beside()
+        let _ = own.turn(0, campaign.open.PageHour { hour: hour + 1, is_playing: true }, mut page.leaves[0].fields[0].board)
+        assert page.facts(kinds, 0).table is .Some(before) && before.counts.is_empty() && page.search_job(role, own, 1, true) is .None
+        page.want_feed_counts(role, true)
+        let first = page.search_job(role, own, 1, false)
+        assert first is .Some((job, _)) && job.is_counts() && page.search_job(role, own, 2, true) is .None
+        // Replace the names while the old answer is still in flight.
+        page.leaves[0].fields[0].name_anew(1)
+        assert page.search_job(role, own, 2, false) is .Some(_)
+        page.leaves[0].fields[0].rest()
+        if move first is .Some((job, searcher)) {
+            let found = searcher.search(own.recording, move job, record.write.Stop.new(), { => true })?
+            page.searched(role, 1, own, .Some((move found, move searcher)))
+        }
+        assert page.leaves[0].fields[0].search is .Busy(held) && held == 2
+        // Playback has taken the board away. Its replacement must keep this answer for the board's return.
+        let follow: dash.countries.Follow = .Player
+        let extent = game.time.Extent { first: hour, last: own.lines[0].through() }
+        let track = Track { kinds, catalogue, role, era: 2, naming: 1, line: 0, branch: 0, extent, follow, groups: [] }
+        let moment = Moment { position: hour.to_f64(), hours_per_second: 1.0, is_playing: true }
+        let .Some(play) = page.play(track, moment, 7) else { assert false; return }
+        page.searched(role, 2, own, .None)
+        assert page.leaves[0].fields[0].late.len() == 1
+        let _ = page.played(move play, own, moment)
+        assert page.leaves[0].fields[0].search is .Empty
+        let retry = page.search_job(role, own, 3, false)
+        let .Some((again, worker)) = move retry else { assert false; return }
+        let answer = worker.search(own.recording, move again, record.write.Stop.new(), { => true })?
+        page.searched(role, 3, own, .Some((move answer, move worker)))
+        page.leaves[0].fields[0].rest()
+        assert page.leaves[0].fields[0].search is .Ready(_)
+        assert page.facts(kinds, 0).table is .Some(after) && after.counts.is_empty()
+        for step in [2i32, 3] {
+            let _ = own.turn(0, campaign.open.PageHour { hour: hour + step, is_playing: true }, mut page.leaves[0].fields[0].board)
+            assert page.search_job(role, own, 2, true) is .None
+        }
+    }
+}
+test "an event feed drops stale counts and recounts when live follow changes the campaign state" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { sys.maths.C64, value.missing.Met.Nowhere, std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let own = finished_campaign()?
+        defer own.close()
+        let kit = Kit.new()
+        let (kinds, catalogue, icons, around) = (dash.kinds.Kinds.of([]), settings.pages.Catalogue.new(), std.BTreeMap.new<str, settings.look.IconStyle>(), widget.family.Around {})
+        let (role, area) = (settings.campaigns.Role { number: 0 }, draw.marks.Rect.of(0.0, 0.0, 800.0, 600.0))
+        let feed = settings.pages.Placement { view: settings.pages.ViewRef { kind: "event-feed", view: "default" }, ..a_widget(1) }
+        let page = Page.new()
+        page.show(Shown { kinds, place: place_named("one"), catalogue, role, placements: [feed], rects: [draw.marks.Rect.of(0.0, 0.0, 400.0, 300.0)], area, height: 300.0, icons, around, previews: [] }, kit.cx())
+        page.leaves[0].tiles[0].role = .Some(role)
+        page.leaves[0].tiles[0].bodies.tables.push(widget.table.Table.new())
+        page.leaves[0].fields.push(Field.new(role, 2, 0))
+        page.leaves[0].fields[0].board.search_beside()
+        let ask = facts.kit.PageAsk { limit: 20, moments: .Some(facts.politics.FeedKinds.usual().bits) }
+        page.leaves[0].fields[0].board.ask([campaign.open.WidgetAsk { key: 1, time: .Follow, questions: facts.all.Questions { pages: [facts.all.PageQuestion { dataset: .FeedMoments, ask }] } }])
+        let hour = own.lines[0].stretches[0].first
+        let _ = own.turn(0, campaign.open.PageHour { hour, is_playing: true }, mut page.leaves[0].fields[0].board)
+        page.want_feed_counts(role, true)
+        if move page.search_job(role, own, 1, false) is .Some((job, searcher)) {
+            let found = searcher.search(own.recording, move job, record.write.Stop.new(), { => true })?
+            page.searched(role, 1, own, .Some((move found, move searcher)))
+        }
+        let _ = own.turn(0, campaign.open.PageHour { hour, is_playing: true }, mut page.leaves[0].fields[0].board)
+        assert page.search_job(role, own, 2, true) is .None
+        let newer = finished_campaign()?
+        own.renew()
+        let old = own.change_to(move newer)
+        defer old.close()
+        own.prepare([.FeedMoments])?
+        let _ = own.turn(0, campaign.open.PageHour { hour, is_playing: true }, mut page.leaves[0].fields[0].board)
+        assert page.facts(kinds, 0).table is .Some(after) && after.counts.is_empty()
+        let refreshed = page.search_job(role, own, 2, false)
+        assert refreshed is .Some(_)
+        if move refreshed is .Some((job, searcher)) {
+            let found = searcher.search(own.recording, move job, record.write.Stop.new(), { => true })?
+            page.searched(role, 2, own, .Some((move found, move searcher)))
+        }
+        let _ = own.turn(0, campaign.open.PageHour { hour, is_playing: true }, mut page.leaves[0].fields[0].board)
+        assert page.search_job(role, own, 3, true) is .None
+    }
+}
+test "a dragged column border keeps its resize cursor even when the pointer leaves the widget" {
+    provide { sys.maths.C64, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let (kinds, catalogue, icons, around) = (dash.kinds.Kinds.of([]), settings.pages.Catalogue.new(), std.BTreeMap.new<str, settings.look.IconStyle>(), widget.family.Around {})
+        let page = Page.new()
+        page.show(Shown { kinds, place: place_named("one"), catalogue, role: settings.campaigns.Role { number: 0 }, placements: [a_widget(1)], rects: [draw.marks.Rect.of(0.0, 0.0, 400.0, 300.0)], area: draw.marks.Rect.of(0.0, 0.0, 800.0, 600.0), height: 300.0, icons, around, previews: [] }, kit.cx())
+        page.leaves[0].tiles[0].bodies.tables.push(widget.table.Table.new())
+        assert !page.is_resizing_column()
+        page.leaves[0].tiles[0].bodies.tables[0].state.resizing = .Some(widget.table.Resize { column: "name", from: 100.0, width: 80.0, before: widget.table.Choices {} })
+        page.hovered = .None
+        assert page.is_resizing_column()
+    }
+}
+test "the theme inspector probes a settled widget even when probe and live share a look stamp" {
+    provide { sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere, std.tasks.Tasks.Deterministic, std.sys.Clock.Test } {
+        let kit = widget.family.Kit.new()
+        let (kinds, catalogue, icons, around) = (dash.kinds.Kinds.of([]), settings.pages.Catalogue.new(), std.BTreeMap.new<str, settings.look.IconStyle>(), widget.family.Around {})
+        let page = Page.new()
+        page.show(Shown { kinds, place: place_named("one"), catalogue, role: settings.campaigns.Role { number: 0 }, placements: [a_widget(1)], rects: [draw.marks.Rect.of(0.0, 0.0, 420.0, 300.0)], area: draw.marks.Rect.of(0.0, 0.0, 800.0, 600.0), height: 300.0, icons, around, previews: [] }, kit.cx())
+        let rows: Vec<widget.bars.BarRow> = [widget.bars.BarRow { key: value.RowKey.of("GER"), name: widget.family.named("Germany"), figure: .Some(widget.family.counted(10)) }]
+        let now = widget.bars.Bars { hour: 100, spec: widget.bars.Spec { form: .Race, label: "Factories" }, rows }
+        page.leaves[0].tiles[0].bodies.bars.push(BarsHeld { given: widget.bars.Given { now, stamp: draw.marks.Stamp { bits: 1 } } })
+        page.leaves[0].tiles[0].shown_hour = .Some(100)
+        page.leaves[0].tiles[0].is_make_due = true
+        let live = kit.cx()
+        let _ = page.build(Moment.resting(100), draw.marks.Fades.NONE, live, kit.design)
+        let _ = page.build(Moment.resting(100), draw.marks.Fades.NONE, live, kit.design)
+        let probe_tokens = kit.tokens.probing([.GlassPanel, .GlassPanelFlat], [])
+        let probe = widget.core.Cx { tokens: probe_tokens, ..live }
+        assert !page.probed(0, probe, live, kit.design).is_empty()
+    }
+}
+
+test "a reader hears the picture that takes the place of a held one, however often each was drawn" {
+    provide { sys.maths.C64, sys.maths.C, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let kinds = dash.kinds.Kinds.new()
+        let catalogue = kinds.built()
+        let (icons, around) = (std.BTreeMap.new<str, settings.look.IconStyle>(), widget.family.Around {})
+        let area = draw.marks.Rect.of(0.0, 0.0, 800.0, 600.0)
+        let .Some(feed) = catalogue.placement(settings.pages.ViewRef { kind: "event-feed", view: "default" }, settings.pages.PlacementId { number: 1 }, .None) else { assert false; return }
+        let page = Page.new()
+        page.show(Shown { kinds, place: place_named("one"), catalogue, role: settings.campaigns.Role { number: 0 }, placements: [feed], rects: [area], area, height: 600.0, icons, around, previews: [] }, kit.cx())
+        let spoken = ui.spoken.Page.new()
+        // Two bodies whose sheets have been built equally often, one behind the other.
+        let heard: Vec<bool> = []
+        for word in ["Old Event", "New Event"] {
+            for tile in mut page.leaves[0].tiles {
+                if word == "New Event" {
+                    tile.shown_hour = .Some(7)
+                    tile.say_body(.Picture)
+                    tile.keep_showing()
+                    tile.begin_anew(kinds, catalogue)
+                    tile.use_chosen()
+                }
+                for table in mut tile.bodies.tables {
+                    let _ = table.widget.kept.sheet.out.say(draw.acts.Said { key: draw.marks.Key.of("row"), role: .Row, bounds: area, name: word.clone() })
+                    table.widget.kept.sheet.settle(draw.marks.Fades.NONE)
+                }
+            }
+            spoken.begin("", 800.0, 600.0, 1.0)
+            page.say(kinds, draw.marks.Rect.of(0.0, 0.0, 800.0, 600.0), mut spoken)
+            let _ = spoken.finish(.None)
+            heard.push(spoken.whole().nodes.any({ node => node.label == word || node.value == .Some(word.clone()) }))
+        }
+        assert heard == [true, true]
+    }
+}
+
+test "a page is saved with the cards of what was not recorded, and not when a widget failed or its view refuses" {
+    provide { sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere, std.tasks.Tasks.Deterministic } {
+        let kit = widget.family.Kit.new()
+        let kinds = dash.kinds.Kinds.new()
+        let catalogue = kinds.built()
+        let (icons, around) = (std.BTreeMap.new<str, settings.look.IconStyle>(), widget.family.Around {})
+        let own = [catalogue.placement(settings.pages.ViewRef { kind: "factories", view: "race" }, settings.pages.PlacementId { number: n }, .None) ?? a_widget(n) for n in [1u32, 2, 3, 4, 5]]
+        own.push(settings.pages.Placement { view: dash.kinds.map_view(), ..a_widget(6) })
+        let place = place_named("one")
+        let rect = draw.marks.Rect.of(0.0, 0.0, 200.0, 200.0)
+        let page = Page.new()
+        page.show(Shown { kinds, place, catalogue, role: settings.campaigns.Role { number: 0 }, placements: own, rects: [rect, rect, rect, rect, rect, rect], area: draw.marks.Rect.of(0.0, 0.0, 800.0, 600.0), height: 300.0, icons, around, previews: [] }, kit.cx())
+        // A view that refuses what was read
+        page.leaves[0].tiles[0].blocked = .Some(.NotRecorded { reason: .Some(value.missing.Missing.whole("Political power spending is not available at this hour")), span: .None })
+        page.leaves[0].tiles[0].given.body = page.leaves[0].tiles[0].blocked.clone() ?? .Picture
+        // Recording gap stays a card
+        page.leaves[0].tiles[1].given.body = .NotRecorded { reason: .None, span: .Some(value.body.Span { first: 1, last: 5 }) }
+        // Widget failure
+        page.leaves[0].tiles[2].given.body = .Failed { failure: value.body.Failure { reason: .Some("boom"), detail: "raw" }, retry: .Local }
+        // Next-hour projection refusal fails even when current body is a picture
+        page.leaves[0].tiles[3].given.body = .Picture
+        page.leaves[0].tiles[3].blocked_next = .Some(.NotRecorded { reason: .Some(value.missing.Missing.whole("next hour refused")), span: .None })
+        // What the recording holds nothing of at this hour stays a card
+        page.leaves[0].tiles[4].given.body = .NotRecorded { reason: .Some(value.missing.Missing.whole("Player commands were not recorded in this recording.")), span: .None }
+        // Map failure is handled by map export, not Page.failed
+        page.leaves[0].tiles[5].given.body = .Failed { failure: value.body.Failure { reason: .Some("ignored map"), detail: "raw" }, retry: .Local }
+        assert page.failed() == ["Political power spending is not available at this hour", "boom", "next hour refused"]
+        page.leaves[0].tiles[0].is_hidden = true
+        assert page.failed() == ["boom", "next hour refused"]
+    }
+}
+
+test "a widget pinned beyond a shorter campaign stays an absence card and does not fail export" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { sys.maths.C, sys.maths.C64, std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)), std.sys.Clock.Test, value.missing.Met.Nowhere, widget.family.Halves, widget.family.Shown1 } {
+        std.sys.Fs.write("r.battleplan", file)?
+        let own = campaign.open.Campaign.start(campaign.open.Opening { path: "r.battleplan", joins: std.BTreeMap.new() }, record.write.Stop.new())?
+        defer own.close()
+        let kinds = dash.kinds.Kinds.new()
+        let catalogue = kinds.built()
+        let .Some(base) = catalogue.placement(settings.pages.ViewRef { kind: "factories", view: "race" }, settings.pages.PlacementId { number: 1 }, .None) else { assert false; return }
+        let extent = game.time.Extent { first: own.lines[0].stretches[0].first, last: own.lines[0].through() }
+        let pinned = settings.pages.Placement { time: .Pin(extent.last + 1_000), ..base }
+        let kit = Kit.new()
+        let (role, area) = (settings.campaigns.Role { number: 0 }, draw.marks.Rect.of(0.0, 0.0, 800.0, 600.0))
+        let (icons, around) = (std.BTreeMap.new<str, settings.look.IconStyle>(), widget.family.Around {})
+        let page = Page.new()
+        page.show(Shown { kinds, place: place_named("pinned"), catalogue, role, placements: [pinned], rects: [area], area, height: 600.0, icons, around, previews: [] }, kit.cx())
+        let follow: dash.countries.Follow = .Player
+        let track = Track { kinds, catalogue, role, era: 1, line: 0, branch: 0, extent, follow, groups: [] }
+        let _ = page.read(track, own, Moment.resting(extent.first))
+        assert page.leaves[0].tiles[0].given.body is .NotRecorded { reason: .Some(why), span: .None } && why.why == "The pinned moment is not in this campaign"
+        assert page.failed().is_empty()
+    }
+}
+test "what can be chosen is that of the hour of the menu, also for a widget that shows nothing before the choice" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { sys.maths.C, sys.maths.C64, std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)), std.sys.Clock.Test, value.missing.Met.Nowhere, widget.family.Halves, widget.family.Shown1 } {
+        std.sys.Fs.write("r.battleplan", file)?
+        let own = campaign.open.Campaign.start(campaign.open.Opening { path: "r.battleplan", joins: std.BTreeMap.new() }, record.write.Stop.new())?
+        defer own.close()
+        let kinds = dash.kinds.Kinds.new()
+        let catalogue = kinds.built()
+        let .Some(goals) = catalogue.placement(settings.pages.ViewRef { kind: "faction-goals", view: "default" }, settings.pages.PlacementId { number: 1 }, .None) else { assert false; return }
+        let extent = game.time.Extent { first: own.lines[0].stretches[0].first, last: own.lines[0].through() }
+        let kit = Kit.new()
+        let (role, area) = (settings.campaigns.Role { number: 0 }, draw.marks.Rect.of(0.0, 0.0, 800.0, 600.0))
+        let (icons, around) = (std.BTreeMap.new<str, settings.look.IconStyle>(), widget.family.Around {})
+        let page = Page.new()
+        page.show(Shown { kinds, place: place_named("goals"), catalogue, role, placements: [goals], rects: [area], area, height: 600.0, icons, around, previews: [] }, kit.cx())
+        let follow: dash.countries.Follow = .Player
+        let track = Track { kinds, catalogue, role, era: 1, line: 0, branch: 0, extent, follow, groups: [] }
+        let _ = page.read(track, own, Moment.resting(extent.first))
+        assert extent.first < extent.last
+        for hour in [extent.first, extent.last] {
+            let _ = page.offers(0, "faction", hour, track, own)?
+            let .Some(stand) = page.stands.find_index({ held => held.of is .Offered }) else { assert false; return }
+            assert page.stands[stand].at is .Some(at) && at.hour == hour
+        }
+    }
+}

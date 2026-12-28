@@ -1,0 +1,94 @@
+namespace views.players
+
+test "each of these views is declared as the page can use it" {
+    let known: Vec<str> = []
+    for view in PLAYERS_VIEWS {
+        let sheet = view.sheet()
+        assert sheet.fault() is .None
+        known.push("${sheet.kind}/${sheet.view}")
+    }
+    known.sort()
+    known.dedup()
+    assert known.len() == PLAYERS_VIEWS.len()
+}
+
+test "point 115: players table groups shared-slot rows into unattributed per player and drops all-zero ones" {
+    let at = record.file.RunHour { run: 0, hour: 100 }
+    let holders = facts.kit.made_table([facts.kit.HOLDING_READS[0]], .Complete, [
+        (facts.kit.holder(1, 5, 11), [facts.kit.text("GER")])
+        (facts.kit.holder(2, 6, 12), [facts.kit.text("ITA")])
+        (facts.kit.holder(3, 6, 13), [facts.kit.text("RSI")])
+    ])
+    let links = facts.kit.made_table([facts.kit.COUNTRY_READS[0]], .Complete, [(facts.kit.key(0, 11), [.Number(5)]), (facts.kit.key(0, 12), [.Number(6)]), (facts.kit.key(0, 13), [.Number(6)])])
+    let countries = facts.kit.made_table([facts.kit.COUNTRY_READS[1]], .Complete, [(facts.kit.key(0, 11), [.Number(9)]), (facts.kit.key(0, 12), [.Number(9)]), (facts.kit.key(0, 13), [.Number(9)])])
+    let cap = facts.kit.made_table([facts.kit.COUNTRY_READS[2]], .Complete, [(facts.kit.key(0, 0), [.Number(300)])])
+    let fields = facts.shared.desk_reads([.Holding, .Vacant])
+    let tables = facts.kit.standing(100, fields, [holders, links, countries, cap])
+    let desk = facts.shared.Desk.of(tables, [.Holding, .Vacant], at)
+    let world = provide { facts.kit.Plain(.Ok(12)) } { views.shared.World.from_desk(desk, at) }
+    let answer = facts.kit.Answer.new(at, [3, 0, 0, 0])
+    // Row 0: shared slot 6, player 1, non-zero orders -> becomes unattributed:1.
+    answer.keys.push(facts.kit.RowKey { high: 6, low: 1 })
+    for col in 0..4u64 { answer.push(col, .Known(if col == 1 { 50 } else { 10 })) }
+    // Row 1: shared slot 6, player 2, all-zero -> dropped.
+    answer.keys.push(facts.kit.RowKey { high: 6, low: 2 })
+    for col in 0..4u64 { answer.push(col, .Known(0)) }
+    let names = facts.kit.Names.of(1, 0)
+    names.texts[0].push(.Some(value.text_or(.Some("Alice"), value.Reason.of(""))))
+    names.texts[0].push(.Some(value.text_or(.Some("Bob"), value.Reason.of(""))))
+    let table = widget.table.Builder.new(100)
+    let country = table.names("country", "Country")
+    let player = table.words("player", "Player")
+    let figures: [(u64, widget.table.Col<widget.table.Figure>); 4] = [
+        (0, table.figures("eapm", "eAPM", .Decimal1)), (1, table.figures("orders", "Actions", .Integer))
+        (2, table.figures("paused", "Paused", .Integer)), (3, table.figures("played", "Played", .ClockSeconds))
+    ]
+    let pushed = push_player_rows(world, answer, names, 0, [0u32, 1u32], country, player, figures, { slot => let who = world.who(slot); widget.table.Who { name: who.name.clone(), paint: who.paint, art: who.art.clone() } }, mut table)
+    let built = views.shared.built(move table)?
+    assert pushed == 1 && built.rows.len() == 1 && built.rows[0].key == "unattributed:1"
+}
+
+/// The desk of an hour in which country 11 stands in slot 5 as GER, and 12 and 13 together in slot 6.
+priv fn made_desk(at: record.file.RunHour) -> facts.shared.Desk {
+    let holders = facts.kit.made_table([facts.kit.HOLDING_READS[0]], .Complete, [
+        (facts.kit.holder(1, 5, 11), [facts.kit.text("GER")]), (facts.kit.holder(2, 6, 12), [facts.kit.text("ITA")]), (facts.kit.holder(3, 6, 13), [facts.kit.text("RSI")])
+        (facts.kit.holder(4, 7, 14), [facts.kit.text("ENG")])
+    ])
+    let links = facts.kit.made_table([facts.kit.COUNTRY_READS[0]], .Complete, [(facts.kit.key(0, 11), [.Number(5)]), (facts.kit.key(0, 12), [.Number(6)]), (facts.kit.key(0, 13), [.Number(6)]), (facts.kit.key(0, 14), [.Number(7)])])
+    let countries = facts.kit.made_table([facts.kit.COUNTRY_READS[1]], .Complete, [(facts.kit.key(0, 11), [.Number(9)]), (facts.kit.key(0, 12), [.Number(9)]), (facts.kit.key(0, 13), [.Number(9)]), (facts.kit.key(0, 14), [.Number(9)])])
+    let cap = facts.kit.made_table([facts.kit.COUNTRY_READS[2]], .Complete, [(facts.kit.key(0, 0), [.Number(300)])])
+    let tables = facts.kit.standing(at.hour, facts.shared.desk_reads([.Holding, .Vacant]), [holders, links, countries, cap])
+    facts.shared.Desk.of(tables, [.Holding, .Vacant], at)
+}
+
+test "point 115c: the table of players has one row for each player whose country shares its slot" {
+    let at = record.file.RunHour { run: 0, hour: 100 }
+    let answer = facts.kit.Answer.new(at, facts.all.Dataset.PlayerApm { paused: .LeftOut }.decimals())
+    for (slot, player, orders) in [(5u64, 1u64, 30i64), (6, 2, 50), (6, 3, 0)] {
+        answer.keys.push(facts.kit.RowKey { high: slot, low: player })
+        let word = answer.word("Player $player")
+        answer.ids.push(word)
+        for figure in 0..answer.figures.len() { answer.push(figure, .Known(orders)) }
+    }
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let recording = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer recording.close()
+        let kept = record.hour.Kept.nothing()
+        let none: Vec<facts.all.Found> = []
+        let (world, tenures) = (views.shared.World.from_desk(made_desk(at), at), facts.shared.Tenures.none("not recorded"))
+        let on = views.shared.Ground { recording, kept, found: none.view_of(), world, tenures, at, began: 0, own_hours: record.hour.Held.EVER, naming: draw.marks.Stamp { bits: 0 } }
+        let work = views.shared.Work.nothing()
+        work.answers = facts.all.Answers.made_of([(.PlayerApm { paused: .LeftOut }, answer)])
+        work.stand_at(facts.all.Places { rows: [0] })
+        let options = views.shared.Options.of(PlayersView.ApmPlayers.sheet(), std.BTreeMap.new())?
+        let picture = try PlayersView.ApmPlayers.make(options, on, mut work)
+        let .Ok(.Table(table)) = picture else { assert false; return }
+        let keys: Vec<str> = [row.key.clone() for row in table.view().rows]
+        keys.sort()
+        assert keys == ["GER#5:1", "unattributed:2"]
+    }
+}

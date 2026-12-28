@@ -1,0 +1,7 @@
+FAMILY(portrait_changes, "portrait_changes", OPTIONAL)
+HOOK(portrait_assign, portrait_changes, NO_MARKS, LOOKS, BOTH, 0x143aa50, u64, 4, (u64, u64, u64, u64))
+HOOK(portrait_copy, portrait_changes, NO_MARKS, LOOKS, BOTH, 0x10238a0, u64, 4, (u64, u64, u64, u64))
+HOOK(portrait_construct, portrait_changes, NO_MARKS, LOOKS, BEFORE, 0x1439f20, u64, 4, (u64, u64, u64, u64))
+HOOK(portrait_copy_construct, portrait_changes, NO_MARKS, LOOKS, BEFORE, 0x345070, u64, 4, (u64, u64, u64, u64))
+HOOK(portrait_destroy, portrait_changes, NO_MARKS, LOOKS, BOTH, 0x1439f50, u64, 4, (u64, u64, u64, u64))
+HOOK(portrait_insert, portrait_changes, NO_MARKS, LOOKS, BOTH, 0x3bdd40, u64, 4, (u64, u64, u64, u64))

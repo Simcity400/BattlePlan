@@ -1,0 +1,43 @@
+/// What had to be worked out of a recording is there when the app opens it again.
+namespace app.turn
+
+/// following.recording at its newest state, for the game was never saved in it, with one of its tables under the number of `field`: what is worked out of that one has something to find.
+priv fn opened_for(field: facts.kit.Field, mut unpacker: record.file.Unpacker) -> campaign.open.Campaign needs { record.file.Reading, std.tasks.Tasks } fails { record.file.NotOpened, campaign.open.NotOpened } {
+    let on = record.file.Recording.open_newest("r.battleplan", mut unpacker)?
+    for run in mut on.runs {
+        for table in mut run.directory.tables {
+            if table.table != .Recorded(200) { continue }
+            table.table = .Recorded(field.table)
+            for column in mut table.columns {
+                if column.field == .Value(field.column) { column.field = .Value(9) } else if column.field == .Value(0) { column.field = .Value(field.column) }
+            }
+        }
+    }
+    campaign.open.Campaign.of(move on, mut unpacker)?
+}
+
+test "a recording that was closed beside the frames finds what was worked out of it when it is opened again" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)), wgpu.Calls, wgpu.Memory, sys.process.Native } {
+        std.sys.Fs.write("r.battleplan", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let findings = campaign.open.SessionFindings.nothing()
+        defer findings.close()
+        let own = opened_for(facts.kit.CAMPAIGN_START, mut unpacker)?
+        own.want([.EquipmentLossesMonths { ledger: facts.land.Ledger.Combat, stack: facts.land.Stack.Type }], [])
+        let missing = own.missing()
+        assert missing.left() > 0
+        loop {
+            let next = try campaign.open.make(own.recording, mut missing, record.write.Stop.new())
+            let .Ok(.Some(made)) = move next else { break }
+            assert own.take(move made)
+        }
+        Old.Campaign(move own).close_keeping(findings)
+        assert findings.bytes() > 0
+        let again = opened_for(facts.kit.CAMPAIGN_START, mut unpacker)?
+        defer again.close()
+        assert findings.give(mut again) && findings.bytes() == 0
+        assert again.found.all({ found => found.has(.EquipmentLosses) })
+    }
+}

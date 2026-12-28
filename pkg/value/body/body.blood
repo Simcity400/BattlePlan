@@ -1,0 +1,145 @@
+/// What the body of a widget or a window shows: its picture, or why there is none and what can be done about it.
+namespace value.body
+
+pub const OUTSIDE_MESSAGE: str = "Outside Recording"
+pub const NOTHING_SHOWN: str = "No Data At This Date"
+pub const NOTHING_RANKED: str = "No Country Above Zero"
+/// More templates than these cannot be compared side by side.
+pub const TEMPLATE_COMPARISON_LIMIT: u64 = 6
+
+/// Hours, both included.
+@derive(Copy, Eq)
+pub struct Span { pub first: i32, pub last: i32 }
+/// `reason` is for people, `detail` for whoever has to find the fault.
+@derive(Eq)
+pub struct Failure { pub reason: Option<str>, pub detail: str }
+/// Data that this recording cannot give.
+@derive(Eq)
+pub struct Refusal { pub subject: Option<str>, pub cause: Option<value.missing.Cause>, pub reason: value.missing.Missing, pub detail: str }
+
+/// What a second try would do again.
+@derive(Copy, Eq)
+pub enum Retry { Render, Gate, Stream, Local }
+/// Whether an answer failed on its way or here.
+@derive(Copy, Eq)
+pub enum Origin { Stream, Local }
+
+/// Why a group has no members to show.
+@derive(Copy, Eq)
+pub enum NoMembers { Ever, Hour, Date, Yet, Span }
+pub fn NoMembers.message(none: NoMembers) -> str { if none is .Yet { "No Group Members Yet" } else { "No Group Members" } }
+@derive(Eq)
+pub enum EmptyReason { Unbound { message: str }, Nothing { message: Option<str> }, NoMembers(NoMembers) }
+
+/// A choice that a click makes: the option, what it becomes and the words on the control.
+@derive(Eq)
+pub struct Pick { pub option: str, pub set: Set, pub label: str }
+@derive(Eq)
+pub enum Set { Choice(str), Toggle(bool), Every }
+pub fn Pick.choice(option: str, choice: str, label: str) -> Pick { Pick { option: option.clone(), set: .Choice(choice.clone()), label: label.clone() } }
+pub fn Pick.toggle(option: str, on: bool, label: str) -> Pick { Pick { option: option.clone(), set: .Toggle(on), label: label.clone() } }
+pub fn Pick.every(option: str, label: str) -> Pick { Pick { option: option.clone(), set: .Every, label: label.clone() } }
+/// A row of a list to choose from.
+@derive(Eq)
+pub struct PickRow { pub pick: Pick, pub flags: (Option<value.Art>, Option<value.Art>), pub detail: str, pub active: bool }
+
+/// What a widget asks for before it can show anything.
+@derive(Eq, Default)
+pub struct Ask { pub title: Option<str>, pub control: Option<Action>, pub rows: Vec<PickRow> }
+@derive(Copy, Eq, Ord)
+pub enum Block { Choose, Gone, NoMatch, NotHere }
+/// Why a dataset has no answer: the recording lacks it, or somebody has to choose first.
+@derive(Eq)
+pub enum Blocked { NotRecorded(value.missing.Missing), Asking { block: Block, ask: Ask } }
+pub fn Blocked.not_recorded(reason: str) -> Blocked { .NotRecorded(value.missing.Missing.whole(reason)) }
+pub fn Blocked.body(blocked: Blocked) -> Body {
+    match blocked {
+        .NotRecorded(reason) => .NotRecorded { reason: .Some(reason.clone()), span: .None }
+        .Asking { block, ask } => .Blocked { block, ask: ask.clone() }
+    }
+}
+impl std.Show for Blocked {
+    fn show(blocked: Blocked, mut out: str) {
+        match blocked {
+            .NotRecorded(reason) => out.push(reason.why)
+            .Asking { ask, .. } => {
+                if ask.title is .Some(title) { out.push(title) }
+                if ask.title is .Some(_) && ask.control is .Some(_) { out.push(" · ") }
+                if ask.control is .Some(control) { out.push(control.label()) }
+            }
+        }
+    }
+}
+
+/// A list without rows, and the choice that would fill it.
+@derive(Eq)
+pub struct Empty { pub label: str, pub pick: Option<Pick> = .None }
+
+@derive(Eq)
+pub enum Choice { Country { prompt: Option<str> }, Row { prompt: Option<str>, action: str } }
+@derive(Copy, Eq)
+pub enum LoadingLabel { Loading, Reading }
+
+@derive(Eq)
+pub enum Body {
+    Loading { label: LoadingLabel, label_shown: bool }
+    /// The picture of before, marked as waiting.
+    Waiting
+    OutsideRecording { covers: Option<Span> }
+    NotRecorded { reason: Option<value.missing.Missing>, span: Option<Span> }
+    NotApplicable { reason: str }
+    Unavailable { message: str }
+    NotOverTime { detail: str }
+    NotShown { detail: str }
+    NotUpToDate { reason: str }
+    UpdatingAnalytics { progress: Option<str>, reason: str, quiet: bool }
+    Refused(Refusal)
+    Failed { failure: Failure, retry: Retry }
+    Empty(EmptyReason)
+    Choose(Choice)
+    Blocked { block: Block, ask: Ask }
+    Picture
+    /// The picture of an earlier hour, because this one is missing.
+    Held { since: i32 }
+}
+
+/// The names under which replies and scripts know the states.
+@derive(Copy, Eq, Ord, Hash, std.arena.Ordinal)
+pub enum Kind { Loading, LoadingLabelled, Waiting, OutsideRecording, NotRecorded, NotApplicable, Unavailable, NotUpToDate, UpdatingAnalytics, Refused, FailedRetry, Empty, Choose, Gone, NoMatch, NotHere, Picture, Held }
+priv const NAMES: [str; 18] = ["loading", "loading-labelled", "waiting", "outside-recording", "not-recorded", "not-applicable", "unavailable", "not-up-to-date", "updating-analytics", "refused", "failed-retry", "empty", "choose", "gone", "no-match", "not-here", "picture", "held"]
+pub fn Kind.name(kind: Kind) -> str { NAMES[std.arena.Ordinal.index(kind)].clone() }
+
+pub fn Body.kind(body: Body) -> Kind {
+    match body {
+        .Loading { label_shown, .. } => if label_shown { .LoadingLabelled } else { .Loading }
+        .Waiting => .Waiting
+        .OutsideRecording { .. } => .OutsideRecording
+        .NotRecorded { .. } => .NotRecorded
+        .NotApplicable { .. } => .NotApplicable
+        .Unavailable { .. } | .NotOverTime { .. } | .NotShown { .. } => .Unavailable
+        .NotUpToDate { .. } => .NotUpToDate
+        .UpdatingAnalytics { .. } => .UpdatingAnalytics
+        .Refused(_) => .Refused
+        .Failed { .. } => .FailedRetry
+        .Empty(_) => .Empty
+        .Choose(_) => .Choose
+        .Blocked { block, .. } => match block { .Choose => .Choose, .Gone => .Gone, .NoMatch => .NoMatch, .NotHere => .NotHere }
+        .Picture => .Picture
+        .Held { .. } => .Held
+    }
+}
+pub fn Body.shows_picture(body: Body) -> bool { body is .Picture | .Waiting | .Held { .. } }
+/// The reason that replies give.
+pub fn Body.reason(body: Body) -> Option<str> {
+    match body {
+        .NotApplicable { reason } => .Some(reason.clone())
+        .NotUpToDate { reason } => .Some(reason.clone())
+        .UpdatingAnalytics { reason, .. } => .Some(reason.clone())
+        .Unavailable { message } => .Some(message.clone())
+        .NotOverTime { detail } => .Some(detail.clone())
+        .NotShown { detail } => .Some(detail.clone())
+        .NotRecorded { reason, .. } => if reason is .Some(missing) { .Some(missing.why.clone()) } else { .None }
+        _ => .None
+    }
+}
+pub fn Body.retry(body: Body) -> Option<Retry> { if body is .Failed { retry, .. } { .Some(retry) } else { .None } }

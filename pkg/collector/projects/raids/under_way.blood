@@ -1,0 +1,111 @@
+/// The raids of all countries, and the numbers in the tooltips of those that haven't ended.
+namespace collector.projects.raids
+
+/// Every raid with how far it is: a kept picture of one piece. Those who need it have one each, and nobody has to go through the countries besides.
+struct RaidList { picture: collector.raw.Picture, priv game: u64, raids: Vec<engine.air.RaidSpeedInputsRaid>, end: Result<(), engine.memory.Refused> }
+fn RaidList.new(name: str) -> RaidList { RaidList { picture: collector.raw.Picture.new(name), game: 0, raids: [], end: .Ok(()) } }
+fn RaidList.look(mut list: RaidList, game: u64) -> collector.raw.Seen needs { engine.memory.Game } {
+    if list.game != game { list.picture.forget() }
+    list.game = game
+    look_at_raids(mut list.picture, game, mut list.raids, mut list.end)
+}
+priv fn look_at_raids(mut picture: collector.raw.Picture, game: u64, mut raids: Vec<engine.air.RaidSpeedInputsRaid>, mut end: Result<(), engine.memory.Refused>) -> collector.raw.Seen needs { engine.memory.Game } {
+    picture.piece(1) { mut log =>
+        raids.clear()
+        end = .Ok(())
+        provide { engine.memory.Memory.Noting() } {
+            match (try engine.air.RaidSpeedInputs.listed(game)) {
+                .Ok(found) => raids.append_copy(found.clone())
+                .Err(refused) => end = .Err(refused.clone())
+            }
+            collector.projects.keep_noted(mut log, collector.raw.Noted.taken())
+        }
+        if end.is_err() { log.fail_tables(1) }
+    }
+}
+/// The raids, or why they aren't known.
+fn known(raids: [engine.air.RaidSpeedInputsRaid], end: Result<(), engine.memory.Refused>) -> [engine.air.RaidSpeedInputsRaid] from { raids } fails { engine.memory.Refused } {
+    if end is .Err(refused) { fail engine.memory.Refused { why: refused.why.clone() } }
+    raids
+}
+
+/// The table `RaidTooltipOperands`: a kept picture. What the kinds of raid need is one piece, and each raid that hasn't ended is another.
+struct Tips {
+    priv roster: collector.economy.Roster
+    priv list: RaidList
+    priv picture: collector.raw.Picture
+    priv kinds: Result<Vec<engine.air.RaidTooltipOperandsRow>, engine.memory.Refused>
+    /// By the address of the raid.
+    priv raids: Map<u64, Vec<engine.air.RaidTooltipOperandsRow>>
+    /// Counts the hours in which anything was another.
+    priv changes: u64
+    priv is_read: bool
+    priv held: collector.projection.Rows<record.tables.domains.projects.RaidTooltipOperandRow>
+}
+fn Tips.new() -> Tips { Tips { roster: collector.economy.Roster.nobody(), list: RaidList.new("RaidTooltipOperands"), picture: collector.raw.Picture.new("RaidTooltipOperands"), kinds: .Ok([]), raids: Map.new(), changes: 0, is_read: false, held: collector.projection.Rows.new() } }
+fn Tips.each_picture(mut tips: Tips, visit: (mut collector.raw.Picture) -> ()) {
+    visit(mut tips.list.picture)
+    visit(mut tips.picture)
+}
+fn Tips.forget(mut tips: Tips) {
+    tips.held.forget()
+    tips.drop_all()
+}
+priv fn Tips.drop_all(mut tips: Tips) {
+    tips.list.picture.forget()
+    tips.picture.forget()
+    tips.raids.clear()
+    tips.is_read = false
+}
+priv const NEEDS_OF_KINDS: u64 = 1
+fn Tips.read(mut tips: Tips, at: collector.projection.At) needs { engine.memory.Game } {
+    let table: record.tables.Table = .RaidTooltipOperands
+    if !table.should_walk(at.hour, at.is_forced) { return tips.drop_all() }
+    tips.is_read = true
+    let is_other = collector.projects.is_other(mut tips.roster, at.game)
+    if tips.list.look(at.game) != .Same || is_other {
+        // Another raid may lie where one lay.
+        tips.picture.forget()
+        tips.raids.clear()
+        tips.changes += 1
+    }
+    if look_at_kinds(mut tips.picture, mut tips.kinds) != .Same { tips.changes += 1 }
+    for raid in tips.list.raids {
+        if !engine.air.RaidTooltipOperands.is_told(raid) { continue }
+        if look_at_raid(mut tips.picture, raid, at.game, mut tips.raids) != .Same { tips.changes += 1 }
+    }
+}
+priv fn look_at_kinds(mut picture: collector.raw.Picture, mut kinds: Result<Vec<engine.air.RaidTooltipOperandsRow>, engine.memory.Refused>) -> collector.raw.Seen needs { engine.memory.Game } {
+    picture.piece(NEEDS_OF_KINDS) { mut log =>
+        provide { engine.memory.Memory.Noting() } {
+            kinds = try engine.air.RaidTooltipOperands.of_kinds()
+            collector.projects.keep_noted(mut log, collector.raw.Noted.taken())
+        }
+        if kinds.is_err() { log.fail_tables(1) }
+    }
+}
+priv fn look_at_raid(mut picture: collector.raw.Picture, raid: engine.air.RaidSpeedInputsRaid, game: u64, mut raids: Map<u64, Vec<engine.air.RaidTooltipOperandsRow>>) -> collector.raw.Seen needs { engine.memory.Game } {
+    picture.piece(raid.pointer) { mut log =>
+        provide { engine.memory.Memory.Noting() } {
+            raids.insert(raid.pointer, engine.air.RaidTooltipOperands.of_raid(raid, game))
+            collector.projects.keep_noted(mut log, collector.raw.Noted.taken())
+        }
+    }
+}
+fn Tips.tell(mut tips: Tips, at: collector.projection.At, stretch: collector.projection.Stretch) -> collector.projection.Told<record.tables.domains.projects.RaidTooltipOperandRow> {
+    if !std.mem.replace(mut tips.is_read, false) { return .NotRead }
+    let rows: Vec<engine.air.RaidTooltipOperandsRow> = []
+    let put = try tips.push_rows(mut rows)
+    let end: engine.memory.Outcome = if put is .Err(refused) { .Unavailable(refused.why.clone()) } else { .Rows(rows.len()) }
+    collector.projects.tell_kept(mut tips.held, tips.changes, .RaidTooltipOperands, at, stretch, end, rows) { one => record.tables.domains.projects.RaidTooltipOperandRow { raid: one.raid, ordinal: one.ordinal, kind: one.kind, key: one.key, raw: one.raw } }
+}
+priv fn Tips.push_rows(tips: Tips, mut rows: Vec<engine.air.RaidTooltipOperandsRow>) fails { engine.memory.Refused } {
+    match tips.kinds {
+        .Ok(kinds) => rows.append_copy(kinds.clone())
+        .Err(refused) => fail engine.memory.Refused { why: refused.why.clone() }
+    }
+    for raid in known(tips.list.raids, tips.list.end)? {
+        if !engine.air.RaidTooltipOperands.is_told(raid) { continue }
+        if tips.raids.get_view(raid.pointer) is .Some(own) { rows.append_copy(own.clone()) } else { fail engine.memory.Refused { why: "RaidTooltipOperands: nobody has kept 0x${std.text.fmt_hex_u64(raid.pointer, 0)}" } }
+    }
+}

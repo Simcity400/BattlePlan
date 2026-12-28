@@ -1,0 +1,244 @@
+/// Which epoch answers for an hour. Finished years keep their epochs in pages of their own; whoever asks often reads all of
+/// them once, and then no question reads a page any more.
+namespace record.file
+
+/// An epoch, and where its parts are.
+pub struct EpochPlace {
+    pub entry: EpochEntry
+    pub parts: Vec<EpochPart>
+}
+
+/// What the page of a finished year holds, or why it cannot be read: a page that is damaged refuses only its own column.
+pub enum HeldPage {
+    Epochs(EpochList)
+    Refused(Refused)
+}
+
+/// The epochs that start in one year of a run: those of the year's page, then the ones that are in no page yet.
+@derive(Copy)
+struct YearEpochs {
+    page: [EpochEntry]
+    recent: [EpochEntry]
+}
+
+priv fn YearEpochs.len(year: YearEpochs) -> u64 { year.page.len() + year.recent.len() }
+
+@inline
+priv fn YearEpochs.entry(year: YearEpochs, at: u64) -> EpochEntry { if at < year.page.len() { year.page[at] } else { year.recent[at - year.page.len()] } }
+
+/// How many of the epochs start before `hour`.
+priv fn YearEpochs.started_before(year: YearEpochs, hour: i32) -> u64 {
+    let low: u64 = 0
+    let high = year.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if year.entry(middle).first < hour { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+
+enum Found {
+    Place(EpochPlace)
+    /// The last epoch before the hour ends before it, so no earlier year can hold it either.
+    Nowhere
+    Earlier
+}
+
+/// The epoch of a year that holds `hour`. Where one closes and the next opens, it is the one that closes.
+fn find_in(page: YearPage, recent: EpochList, run_first: i32, year: u32, hour: i32) -> Found {
+    let (from, to) = recent.range_of_year(run_first, year)
+    let epochs = YearEpochs { page: page.entries, recent: recent.entries.view_of()[from..to] }
+    let before = epochs.started_before(hour)
+    let at = if before > 0 && epochs.entry(before - 1).last >= hour {
+        before - 1
+    } else if before < epochs.len() && epochs.entry(before).first == hour {
+        before
+    } else {
+        return if before > 0 { .Nowhere } else { .Earlier }
+    }
+    let entry = epochs.entry(at)
+    .Place(EpochPlace { entry, parts: if at < page.entries.len() { page.parts_of(entry).to_vec() } else { recent.parts_of(entry).to_vec() } })
+}
+
+/// Where the epochs that start in `year` lie in this list.
+fn EpochList.range_of_year(list: EpochList, run_first: i32, year: u32) -> (u64, u64) {
+    let from: u64 = 0
+    while from < list.entries.len() && year_of(run_first, list.entries[from].first) < year { from += 1 }
+    let to = from
+    while to < list.entries.len() && year_of(run_first, list.entries[to].first) == year { to += 1 }
+    (from, to)
+}
+
+/// The epoch of a column that answers for `hour`, looked for from the hour's own year back. Epochs don't overlap, so one of an earlier year
+/// that holds the hour is the one that answers, also when the page of a later year is damaged. Without one the damage is told.
+pub fn Container.epoch_at(container: Container, column: ColumnDirectory, run_first: i32, hour: i32, mut unpacker: Unpacker) -> Option<EpochPlace> needs { Reading } fails { Refused } {
+    let year = year_of(run_first, hour)
+    let hidden: Option<Refused> = .None
+    loop {
+        let found = try container.find_in_year(column, run_first, year, hour, mut unpacker)
+        match move found {
+            .Ok(.Place(place)) => return .Some(place)
+            .Ok(.Nowhere) => break
+            .Ok(.Earlier) => ()
+            .Err(why) => if !why.is_damage() { fail why } else if hidden is .None { hidden = .Some(why) }
+        }
+        if year == 0 { break }
+        year -= 1
+    }
+    if hidden is .Some(why) { fail why.clone() }
+    .None
+}
+
+priv fn Container.find_in_year(container: Container, column: ColumnDirectory, run_first: i32, year: u32, hour: i32, mut unpacker: Unpacker) -> Found needs { Reading } fails { Refused } {
+    let at = year.to_u64()
+    match move container.look_at_page(column, at, { page => find_in(page, column.recent, run_first, year, hour) }) {
+        .There(found) => return move found
+        // Only damage is ever held: a drive that was away is asked again.
+        .Damaged(refused) => fail refused
+        .Unheld => {}
+    }
+    let page = container.epochs_written(column, at, std.u64.MAX, mut unpacker)?
+    find_in(page.page(), column.recent, run_first, year, hour)
+}
+
+/// All epochs of a column that hold hours from `from` to `through`, in order. An empty list when some hour has none.
+pub fn Container.epochs_between(container: Container, column: ColumnDirectory, run_first: i32, from: i32, through: i32, mut unpacker: Unpacker) -> Vec<EpochPlace> needs { Reading } fails { Refused } {
+    let .Some(first) = container.epoch_at(column, run_first, from, mut unpacker)? else { return [] }
+    let last = first.entry.last
+    let places: Vec<EpochPlace> = [first]
+    while last < through {
+        // The next one opens in the hour in which this one closes, or right behind it.
+        let .Some(next) = container.epoch_at(column, run_first, last.saturating_add(1), mut unpacker)? else { return [] }
+        last = next.entry.last
+        places.push(next)
+    }
+    places
+}
+
+/// Puts the epochs together whose first parts lie in one section, by their places in the list, those with the most to read first. So each
+/// section is unpacked once, and threads that take one group after the other end at about the same time.
+pub fn by_section(places: [EpochPlace]) -> Vec<Vec<u32>> {
+    let order: Vec<u32> = Vec.from_fn(places.len()) { at => at.to_u32() }
+    order.sort_by { a, b => places[a.to_u64()].parts[0].section.extent.offset.cmp(places[b.to_u64()].parts[0].section.extent.offset).then(a.cmp(b)) }
+    let groups: Vec<(u64, Vec<u32>)> = []
+    let offset: Option<u64> = .None
+    for at in order {
+        let place: view EpochPlace = places[at.to_u64()]
+        if offset != .Some(place.parts[0].section.extent.offset) {
+            offset = .Some(place.parts[0].section.extent.offset)
+            groups.push((0, []))
+        }
+        let last = groups.len() - 1
+        groups[last].0 += place.entry.changes.to_u64() + place.entry.keys.to_u64()
+        groups[last].1.push(at)
+    }
+    groups.sort_by { a, b => b.0.cmp(a.0) }
+    let out: Vec<Vec<u32>> = []
+    for (_, group) in move groups { out.push(group) }
+    out
+}
+
+/// The epoch as far as whoever needs no hour behind `hour` has to read it: without the parts that only later hours need. The recorder adds one with each save, and those are the ones that it still moves.
+pub fn EpochPlace.up_to(place: EpochPlace, hour: i32) -> EpochPlace {
+    let due = parts_due(place.parts, hour)
+    if due.len() == place.parts.len() { return place.clone() }
+    let changes: u32 = 0
+    for part in due { changes = changes.wrapping_add(part.changes) }
+    EpochPlace { entry: EpochEntry.new(place.entry.first, due[due.len() - 1].through, true, place.entry.keys, changes), parts: due.to_vec() }
+}
+
+/// The first hour for which something is needed that lies at `offset` of the file or behind it, or none.
+pub fn EpochPlace.lies_behind(place: EpochPlace, offset: u64) -> Option<i32> {
+    for at in 0..place.parts.len() { if place.parts[at].section.extent.offset >= offset { return .Some(if at == 0 { place.entry.first } else { place.parts[at].after.saturating_add(1) }) } }
+    .None
+}
+
+/// The same for so many threads that somebody waits for: a group that holds more than one thread's share of the work is cut into several. Its section is
+/// unpacked once for each of them then, which takes a small part of what its columns take.
+pub fn by_share(places: [EpochPlace], threads: u64) -> Vec<Vec<u32>> {
+    let groups = by_section(places)
+    let all: u64 = 0
+    for place in places { all += place.entry.weight() }
+    let share = all / std.num.max(threads, 1) + 1
+    let out: Vec<(u64, Vec<u32>)> = []
+    for group in groups {
+        let own: u64 = 0
+        for at in group { own += places[at.to_u64()].entry.weight() }
+        // As many parts as it has shares, each with about as much to do.
+        let part = own / (own / share + 1) + 1
+        let (held, taken): (u64, Vec<u32>) = (0, [])
+        for at in group {
+            taken.push(at)
+            held += places[at.to_u64()].entry.weight()
+            if held < part { continue }
+            out.push((held, std.mem.replace(mut taken, [])))
+            held = 0
+        }
+        if !taken.is_empty() { out.push((held, taken)) }
+    }
+    out.sort_by { a, b => b.0.cmp(a.0) }
+    let jobs: Vec<Vec<u32>> = []
+    for (_, job) in move out { jobs.push(job) }
+    jobs
+}
+
+priv fn EpochEntry.weight(entry: EpochEntry) -> u64 { entry.changes.to_u64() + entry.keys.to_u64() }
+
+/// A page of a finished year that a run lacks.
+@derive(Copy)
+priv struct LastPage { table: u32, column: u32, coding: Coding, extent: Extent }
+
+/// Whether the page of a year was read before and is whole.
+priv fn ColumnDirectory.is_at_hand(column: ColumnDirectory, year: u32) -> bool { year.to_u64() < column.held.len() && column.held[year.to_u64()] is .Some(.Epochs(_)) }
+/// Whether an epoch is at hand that began by an hour.
+priv fn ColumnDirectory.is_answered(column: ColumnDirectory, hour: i32) -> bool {
+    if column.recent.entries.any({ entry => entry.first <= hour }) { return true }
+    for own in column.held { if own is .Some(.Epochs(list)) { if list.entries.any({ entry => entry.first <= hour }) { return true } } }
+    false
+}
+/// The pages of a year that are not at hand, in the order of the file. `unanswered`: only those of columns that lack the epoch that answers for this hour.
+priv fn last_pages_due(run: Run, year: u32, unanswered: Option<i32>) -> Vec<LastPage> {
+    let due: Vec<LastPage> = []
+    let at: u32 = 0
+    for table in run.directory.tables {
+        let number: u32 = 0
+        for column in table.columns {
+            let is_done = column.is_at_hand(year) || (unanswered is .Some(hour) && column.is_answered(hour))
+            if !is_done && year.to_u64() < column.years.len() && column.years[year.to_u64()] is .Some(extent) { due.push(LastPage { table: at, column: number, coding: column.coding, extent }) }
+            number += 1
+        }
+        at += 1
+    }
+    due.sort_by { a, b => a.extent.offset.cmp(b.extent.offset) }
+    due
+}
+/// Reads the pages of a run's columns that tell of its hours from `from` to `until`, and no others: back from the last year until every column has the epoch
+/// that answers for the first hour. For whoever reads the end of a run and holds no pages; `run` has only the columns that he looks at.
+pub fn Container.hold_last_epochs(container: Container, mut run: Run, from: i32, until: i32, mut unpacker: Unpacker) needs { Reading } {
+    let began = run.directory.first
+    let year = year_of(began, until) + 1
+    let room: Vec<u8> = []
+    while year > 0 {
+        year -= 1
+        let due = last_pages_due(run, year, if year < year_of(began, from) { .Some(from) } else { .None })
+        if due.is_empty() { continue }
+        let sections = [page.extent for page in due]
+        for own in stretches_of(sections) {
+            container.read_ahead(own.from, own.until, mut unpacker)
+            for place in own.first..own.last {
+                let one = due[place]
+                let page = try container.page_of(one.extent, one.coding, mut unpacker, mut room)
+                let told: HeldPage = match move page { .Ok(list) => .Epochs(list), .Err(refused) => .Refused(refused) }
+                let held = std.mem.replace(mut run.directory.tables[one.table.to_u64()].columns[one.column.to_u64()].held, [])
+                while held.len() <= year.to_u64() { held.push(.None) }
+                held[year.to_u64()] = .Some(move told)
+                run.directory.tables[one.table.to_u64()].columns[one.column.to_u64()].held = move held
+            }
+        }
+    }
+}
+
+fn Container.page_of(container: Container, extent: Extent, coding: Coding, mut unpacker: Unpacker, mut room: Vec<u8>) -> EpochList needs { Reading } fails { Refused } {
+    container.section_into(extent, mut unpacker, mut room)?
+    decode_year_page(room.view_of()[..extent.raw.to_u64()], coding)?
+}

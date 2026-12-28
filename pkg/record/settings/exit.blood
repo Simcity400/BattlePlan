@@ -1,0 +1,187 @@
+/// What the program still has to finish before it may end, and who may change something while it closes or updates itself.
+namespace record.settings
+
+pub const CLOSED: str = "BattlePlan is closing, so it starts nothing more."
+pub const UPDATING: str = "An update is starting, so nothing more is changed until it starts or fails."
+pub const BUSY: str = "Changes are still being saved. Restart to update once they have saved."
+
+/// Why something was not done, in words for people.
+pub struct Failed { pub kind: FailedKind, pub why: str }
+@derive(Copy, Eq)
+pub enum FailedKind {
+    /// The program is closing.
+    Closed
+    /// An update is about to start, or has to wait.
+    Busy
+    /// Something stands there already.
+    Taken
+    Missing
+    /// The system refused for another reason.
+    System(u32)
+    /// The file does not hold what it should, or what was asked can't be.
+    Invalid
+}
+fn refused_by(refused: sys.places.Refused) -> Failed needs { sys.files.Native } {
+    Failed { kind: if refused.is_taken() { .Taken } else if refused.is_missing() { .Missing } else { .System(refused.code) }, why: sys.files.system_words(refused.code) }
+}
+fn invalid(why: str) -> Failed { Failed { kind: .Invalid, why: why.clone() } }
+
+/// What somebody is at.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum What { Change, Export, Install, Recording, WaitingRecording, Recovery }
+/// An update can't start while this goes on, nor this once an update starts.
+priv fn What.excludes_install(what: What) -> bool { what != .Export && what != .Install }
+
+/// Something that was done, with a warning when the system did not confirm that it reached the disk.
+pub struct Applied<V> { pub value: V, pub warning: Option<str> }
+pub fn Applied.new<V>(move value: V, placed: sys.places.Placed) -> Applied<V> needs { sys.files.Native } {
+    let .Some(refused) = placed.unconfirmed else { return Applied { value: move value, warning: .None } }
+    Applied { value: move value, warning: .Some(unconfirmed(sys.files.system_words(refused.code))) }
+}
+/// The sentence for a change that may not have reached the disk.
+pub fn unconfirmed(why: str) -> str { "the change was made, but ${if std.os.target() is .Windows { "Windows" } else { "the system" }} didn\u{2019}t confirm it reached the disk: $why" }
+
+priv struct State {
+    sealed: bool = false
+    counts: [u64; 6] = [0; 6]
+    notices: Vec<str> = []
+    sealed_waiters: Vec<std.sync.Sink<bool>> = []
+    empty_waiters: Vec<std.sync.Sink<bool>> = []
+}
+priv fn State.is_empty(state: State) -> bool {
+    for count in state.counts { if count > 0 { return false } }
+    true
+}
+priv fn tell(mut waiters: Vec<std.sync.Sink<bool>>) {
+    while (try waiters.pop()).ok() is .Some(sink) {
+        let _ = sink.try_send(true)
+        sink.release()
+    }
+}
+
+/// One for the whole program, made in `main` and lent to every thread. It has to be closed, but isn't marked
+/// `linear`: the compiler lends no value with that mark to a task.
+pub struct Exit { state: Mutex<State> }
+pub fn Exit.new() -> Exit { Exit { state: Mutex.new(State {}) } }
+pub fn Exit.close(move exit: Exit) {
+    let Exit { state } = move exit
+    let State { sealed_waiters, empty_waiters, .. } = Mutex.into_inner(move state)
+    sealed_waiters.drain_with({ move sink => sink.release() })
+    empty_waiters.drain_with({ move sink => sink.release() })
+}
+
+/// Somebody's leave to do something. The program waits for it when it closes.
+pub linear struct Receipt { pub what: What }
+
+pub fn Exit.admit(exit: Exit, what: What) -> Receipt fails { Failed } {
+    let refusal: Option<Failed> = exit.state.with { mut state =>
+        if state.sealed { return .Some(Failed { kind: .Closed, why: CLOSED }) }
+        let installs = state.counts[std.arena.Ordinal.index(What.Install)] > 0
+        if what.excludes_install() && installs { return .Some(Failed { kind: .Busy, why: UPDATING }) }
+        if what == .Install {
+            for other in [What.Change, .Recording, .WaitingRecording, .Recovery] { if state.counts[std.arena.Ordinal.index(other)] > 0 { return .Some(Failed { kind: .Busy, why: BUSY }) } }
+        }
+        state.counts[std.arena.Ordinal.index(what)] += 1
+        .None
+    }
+    if refusal is .Some(refused) { fail Failed { kind: refused.kind, why: refused.why.clone() } }
+    Receipt { what }
+}
+/// A second receipt for the same work, for another thread. It is given also while the program closes.
+pub fn Exit.split(exit: Exit, receipt: Receipt) -> Receipt {
+    let what = receipt.what
+    exit.state.with { mut state => state.counts[std.arena.Ordinal.index(what)] += 1 }
+    Receipt { what }
+}
+pub fn Exit.finish(exit: Exit, move receipt: Receipt) {
+    let Receipt { what } = move receipt
+    exit.state.with { mut state =>
+        state.counts[std.arena.Ordinal.index(what)] -= 1
+        if state.is_empty() { tell(mut state.empty_waiters) }
+    }
+}
+
+/// Does something while nobody else, in this program or another, changes the same files.
+pub fn Exit.under_lock<T>(exit: Exit, lock: str, what: What, work: Receipt -> Result<T, Failed>) -> T needs { std.sys.Fs, sys.places.Native, sys.files.Native } fails { Failed } {
+    let held = lock_file(lock)?
+    defer held.release()
+    let receipt = exit.admit(what)?
+    let done = work(receipt)
+    exit.finish(move receipt)
+    match move done {
+        .Ok(value) => value
+        .Err(refused) => fail Failed { kind: refused.kind, why: refused.why.clone() }
+    }
+}
+fn make_folder_of(path: str) needs { std.sys.Fs, sys.files.Native } fails { Failed } {
+    let .Some(folder) = game.text.parent_path(path) else { return }
+    if folder.is_empty() { return }
+    std.sys.Fs.make_dir_all(folder) catch { refused => fail told_by(folder, refused) }
+}
+fn lock_file(lock: str) -> sys.places.Lock needs { std.sys.Fs, sys.places.Native, sys.files.Native } fails { Failed } {
+    make_folder_of(lock)?
+    sys.places.Lock.wait(lock, false) catch { refused => fail refused_by(refused) }
+}
+/// A refusal of the standard library, whose errors only tell a kind.
+fn told_by(path: str, refused: std.sys.IoError) -> Failed needs { sys.files.Native } {
+    let kind: FailedKind = match refused.kind {
+        .NotFound => .Missing
+        .Exists => .Taken
+        _ => .System(0)
+    }
+    Failed { kind, why: sys.files.why_unreadable(path) ?? "$refused" }
+}
+
+/// From now on nothing starts any more. True for whoever said it first.
+pub fn Exit.seal(exit: Exit, notices: [str]) -> bool {
+    exit.state.with { mut state =>
+        for notice in notices { state.notices.push(notice.clone()) }
+        let first = !state.sealed
+        state.sealed = true
+        tell(mut state.sealed_waiters)
+        first
+    }
+}
+pub fn Exit.is_sealed(exit: Exit) -> bool { exit.state.with { mut state => state.sealed } }
+pub fn Exit.count(exit: Exit, what: What) -> u64 { exit.state.with { mut state => state.counts[std.arena.Ordinal.index(what)] } }
+/// What people are told is still going on.
+pub fn Exit.held(exit: Exit) -> Option<What> {
+    exit.state.with { mut state =>
+        for what in [What.Install, .Recording, .WaitingRecording, .Recovery, .Export, .Change] { if state.counts[std.arena.Ordinal.index(what)] > 0 { return .Some(what) } }
+        .None
+    }
+}
+pub fn Exit.notices(exit: Exit) -> Vec<str> { exit.state.with { mut state => state.notices.clone() } }
+
+/// Waits until the program is told to close. Like every wait here it holds its thread: call it from one of its own
+/// (`sys.threads`), never from a task.
+pub fn Exit.wait_sealed(exit: Exit) {
+    let changed: std.sync.Channel<bool> = std.sync.Channel.new(1)
+    let sink = changed.sink()
+    let sealed: bool = exit.state.with { mut state =>
+        if !state.sealed { state.sealed_waiters.push(sink.share()) }
+        state.sealed
+    }
+    if !sealed { let _ = try changed.recv() }
+    sink.release()
+    changed.release()
+}
+/// Waits until nothing goes on, at most so many nanoseconds. Whether that is so when it returns.
+pub fn Exit.empty_within(exit: Exit, limit: u64) -> bool needs { std.sys.Clock } {
+    let until = std.sys.Clock.now().saturating_add(limit)
+    let changed: std.sync.Channel<bool> = std.sync.Channel.new(1)
+    let sink = changed.sink()
+    let empty = false
+    loop {
+        empty = exit.state.with { mut state =>
+            let now = state.is_empty()
+            if !now { state.empty_waiters.push(sink.share()) }
+            now
+        }
+        // Something new may have begun before this thread came to look.
+        if empty || !(changed.recv_timeout(until.saturating_sub(std.sys.Clock.now())) is .Ok(_)) { break }
+    }
+    sink.release()
+    changed.release()
+    empty || exit.state.with { mut state => state.is_empty() }
+}

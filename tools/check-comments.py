@@ -1,3 +1,10 @@
+"""Ban new comments in the languages of our tools, C sources and settings (Python 3.11+).
+
+usage: python tools/check-comments.py --against REF | --count | --list [PATH...]
+
+A name says what code does, a test what it must do and an ADR why it is so. Blood's own `///` and `//` are not read here: what a
+Blood file says of itself stands beside the code that the compiler reads with it.
+"""
 import argparse
 from bisect import bisect_right
 from collections import Counter, defaultdict
@@ -29,37 +36,24 @@ LANGUAGES = {
     ".css": "css", ".htm": "html", ".html": "html", ".svg": "html", ".js": "javascript",
     ".cjs": "javascript", ".mjs": "javascript", ".json": "json",
     ".jsonc": "json", ".nsh": "nsis", ".nsi": "nsis", ".ps1": "powershell", ".psm1": "powershell",
-    ".py": "python", ".pyi": "python", ".rs": "rust", ".sh": "bash", ".bash": "bash",
+    ".py": "python", ".pyi": "python", ".sh": "bash", ".bash": "bash",
     ".toml": "toml", ".wgsl": "wgsl", ".yaml": "yaml", ".yml": "yaml",
     ".gitignore": "hash", ".gitattributes": "hash", ".allow": "hash",
 }
-GENERATED = {
-    "Cargo.lock",
-    "crates/engine-sites/src/generated.rs", "crates/scene-style/src/generated.rs",
-    "crates/engine-executable/src/executable_tables/registries/pinned.rs",
-    "crates/test-unify/Cargo.toml", "crates/test-unify/src/lib.rs",
-    "crates/test-unify/host-windows/Cargo.toml", "crates/test-unify/host-linux/Cargo.toml",
-}
-CARGO_FEATURE_UNION = frozenset({
-    b"# Dev-only feature union, kept by hand: features set alike across the collector and engine",
-    b"# crates, so their `cargo test -p` builds share more work.",
-})
 COMMENT_NODES = {
     "asm": "(line_comment) @comment (block_comment) @comment",
-    "rust": "(line_comment) @comment (block_comment) @comment",
     "wgsl": "(line_comment) @comment (block_comment) @comment",
     "javascript": "(comment) @comment (html_comment) @comment",
 }
+PREPROCESSOR = re.compile(rb"#[ \t]*(?:include|define|undef|if|ifdef|ifndef|elif|else|endif|error)\b")
 HASH_COMMENT = re.compile(rb"^[ \t]*(#[^\r\n]*)", re.MULTILINE)
 NSIS_TOKEN = re.compile(rb'''"(?:\$\\.|[^"\r\n])*"|'(?:\$\\.|[^'\r\n])*'|`(?:\$\\.|[^`\r\n])*`|(/\*[\s\S]*?\*/|[;#][^\r\n]*)''')
 SHELLS = {b"bash": "bash", b"sh": "bash", b"pwsh": "powershell", b"powershell": "powershell", b"python": "python"}
 
 
 def language_of(name):
-    if name.startswith(("vendor/", "LICENSES/")) or name in GENERATED:
+    if name.startswith("LICENSES/"):
         return None
-    if name == "crates/collector/src/hook_constructor_routes.txt":
-        return "hash"
     path = Path(name)
     return LANGUAGES.get(path.suffix.lower() or path.name)
 
@@ -87,7 +81,7 @@ def captures(language, pattern, root, name):
 
 def has_possible_comment(language, source):
     """Cheap byte check that rejects files syntactically unable to contain a comment."""
-    if language in ("rust", "c", "cpp", "wgsl", "json"):
+    if language in ("c", "cpp", "wgsl", "json"):
         return b"//" in source or b"/*" in source
     if language == "javascript":
         return b"//" in source or b"/*" in source or b"<!--" in source or b"-->" in source or b"#!" in source
@@ -195,312 +189,15 @@ def exempt(name, start, comment, source=b""):
         return True
     if start == 0 and name.endswith(".ps1") and re.match(rb"<#[ \t]*\n[ \t]*\.SYNOPSIS[ \t]*\n", comment, re.I):
         return True
-    if (name.endswith("/Cargo.toml") or name == "Cargo.toml") and comment in CARGO_FEATURE_UNION:
+    if name.endswith(".S") and PREPROCESSOR.match(comment):
         return True
     if re.fullmatch(rb"// quarantine: #[1-9][0-9]* \S.*", comment):
-        if name.endswith(".rs"):
-            return True
         following = source[start + len(comment):].lstrip(b"\r\n").split(b"\n", 1)[0]
         return bool(re.search(r"\.test\.[cm]?js$", name)) and b"test.skip(" in following
     if name.startswith(".github/workflows/") and re.fullmatch(rb"# v\d+(?:\.\d+)*", comment):
         line = source[source.rfind(b"\n", 0, start) + 1:start]
         return bool(re.fullmatch(rb"\s*(?:- )?uses: [\w.-]+/[\w./-]+@[0-9a-f]{40}\s+", line))
     return bool(re.fullmatch(rb"(?:#|//|/\*)\s*SPDX-License-Identifier: [\w.+() -]+(?:\*/)?", comment))
-
-
-SAFETY_COMMENT = re.compile(rb"// SAFETY: \S")
-SAFETY_HEADING = re.compile(rb" {0,3}#[ \t]+Safety[ \t]*#*[ \t]*")
-UNSAFE_ATTRIBUTE = re.compile(rb"#?\[\s*unsafe\s*\(")
-FENCE = re.compile(rb" {0,3}(`{3,}|~{3,})(.*)")
-NOT_UNSAFE_SITES = {"function_item", "function_signature_item", "mod_item", "struct_item", "enum_item",
-                    "union_item", "trait_item", "macro_definition"}
-UNSAFE_ITEMS = {"function_item", "function_signature_item", "trait_item", "impl_item"}
-TOKEN_QUALIFIERS = {b"pub", b"const", b"async", b"unsafe", b"extern", b"default"}
-TOKEN_ITEMS = {b"fn", b"mod", b"struct", b"enum", b"union", b"trait", b"impl", b"type", b"macro_rules"}
-CONTINUATIONS = {b"else", b".", b"?", b"as", b"=", b"=>", b"+", b"-", b"*", b"/", b"%", b"==", b"!=", b"<", b">", b"<=",
-                 b">=", b"&&", b"||", b"&", b"|", b"^", b".."}
-
-
-def comment_run(node, kind):
-    run = [node]
-    while (after := run[-1].next_sibling) is not None and kind(after) and after.start_point[0] == run[-1].start_point[0] + 1:
-        run.append(after)
-    return run
-
-
-def adjacent_code(last, past=None):
-    """The code on the line after the comment `last`, past attributes on the lines that follow (or on
-    the attribute's own line); None when a blank line or another comment comes first. `past` names
-    the other kind of safety contract that may sit between: "safety" passes a `// SAFETY:` run (for
-    one on an unsafe attribute), "docs" passes a `///` run."""
-    rows, node, in_safety = (last.start_point[0] + 1,), last.next_sibling, False
-    while node is not None and node.start_point[0] in rows:
-        attribute = node.next_sibling if node.type == "#" else None
-        plain = node.type == "line_comment" and not node.text.startswith((b"///", b"//!"))
-        if node.type == "attribute_item":
-            end, in_safety = node.end_point[0], False
-        elif attribute is not None and attribute.type == "token_tree" and attribute.text.startswith(b"["):
-            end, node, in_safety = attribute.end_point[0], attribute, False
-        elif past == "safety" and plain and (in_safety or SAFETY_COMMENT.match(node.text)):
-            end, in_safety = node.start_point[0], True
-        elif past == "docs" and node.type == "line_comment" and node.text.startswith(b"///"):
-            end = node.start_point[0]
-        elif node.type in ("line_comment", "block_comment"):
-            return None
-        else:
-            return node
-        rows, node = (end, end + 1), node.next_sibling
-    return None
-
-
-def has_unsafe(node):
-    """Whether `node` holds an unsafe operation, block or item; `unsafe fn` types and pointers are not."""
-    if node.type == "function_type":
-        return False
-    if node.type == "unsafe":
-        following = node.next_sibling
-        if in_macro(node) and following is not None and following.text == b"extern":
-            following = following.next_sibling
-            if following is not None and following.type == "string_literal":
-                following = following.next_sibling
-        return not (in_macro(node) and following is not None and following.text == b"fn")
-    return node.type == "unsafe_block" or any(has_unsafe(child) for child in node.children)
-
-
-def unsafe_attribute(last, code):
-    """Whether an `#[unsafe(...)]` attribute sits between the comment `last` and `code`."""
-    node = last.next_sibling
-    while node is not None and node.start_byte < code.start_byte:
-        if node.type in ("attribute_item", "token_tree") and UNSAFE_ATTRIBUTE.match(node.text):
-            return True
-        node = node.next_sibling
-    return False
-
-
-def in_macro(node):
-    return node.parent is not None and node.parent.type in ("token_tree", "token_repetition")
-
-
-def braces(node):
-    return node.type == "token_tree" and node.text.startswith(b"{")
-
-
-def token_item(node):
-    """For tokens in a macro body: the item keyword the tokens at `node` declare, and whether
-    `unsafe` qualifies it; (None, False) when they begin no item. A metavariable directly before a
-    qualifier or item keyword, such as `$vis`, can only be a visibility."""
-    qualified = False
-    while node is not None and (node.text in TOKEN_QUALIFIERS or node.type == "string_literal"
-                                or node.type == "token_tree" and node.prev_sibling is not None and node.prev_sibling.text == b"pub"
-                                or node.type == "metavariable" and node.next_sibling is not None
-                                and node.next_sibling.text in TOKEN_QUALIFIERS | TOKEN_ITEMS):
-        qualified = qualified or node.text == b"unsafe"
-        node = node.next_sibling
-    return (node.text.decode(), qualified) if node is not None and node.text in TOKEN_ITEMS else (None, False)
-
-
-def foreign_block(tree):
-    """Whether the macro-body token tree `tree` is the braces of an `unsafe extern "ABI" { ... }`
-    block, whose functions are unsafe to call unless declared `safe fn`."""
-    before = tree.prev_sibling if braces(tree) else None
-    if before is not None and before.type == "string_literal":
-        before = before.prev_sibling
-    return before is not None and before.text == b"extern" and before.prev_sibling is not None and before.prev_sibling.text == b"unsafe"
-
-
-def inside_unsafe(node):
-    """Whether `node` sits in an `unsafe` block, short of an enclosing function or closure."""
-    node = node.parent
-    while node is not None and node.type not in ("function_item", "closure_expression"):
-        if node.type == "unsafe_block":
-            return True
-        node = node.parent
-    return False
-
-
-def unsafe_operation(node):
-    """Whether `node` dereferences or calls, the two kinds of operation an `unsafe` block's statement
-    can owe its contract to. Without types, a raw pointer can't be told from a reference."""
-    if node.type == "unary_expression" and node.child_count == 2 and node.children[0].type == "*":
-        return True
-    return node.type == "call_expression" or any(unsafe_operation(child) for child in node.children)
-
-
-DEREFERENCE_AFTER = {b"=", b"(", b",", b";", b"{", b"&", b"!", b"*", b"=>", b"return", b"mut"}
-
-
-def unsafe_tokens(node):
-    """Whether macro tokens at `node` sit in an `unsafe { ... }` token tree."""
-    tree = node.parent
-    while tree is not None and tree.type in ("token_tree", "token_repetition"):
-        if braces(tree) and tree.prev_sibling is not None and tree.prev_sibling.text == b"unsafe":
-            return True
-        tree = tree.parent
-    return False
-
-
-TYPE_TOKENS = {b"*", b"const", b"mut", b"::", b"<", b">", b"&", b"dyn", b"()"}
-
-
-def token_operation(node):
-    """Whether the macro statement starting at `node` dereferences or calls, up to the `;` or `,`
-    that ends it, or the `{...}` body that closes it. A `let` pattern and a cast's type are
-    skipped, since `Some(value)` and `*mut T` there are neither calls nor dereferences."""
-    unit, pattern, cast = node, node.text == b"let", False
-    while unit is not None and unit.type not in (";", ","):
-        text = unit.text
-        if text == b"let":
-            pattern = True
-        elif pattern:
-            pattern = text != b"="
-        elif cast and (text in TYPE_TOKENS or unit.type in ("identifier", "primitive_type")):
-            pass
-        elif text == b"as":
-            cast = True
-        else:
-            cast = False
-            if tokens_operate(unit):
-                return True
-            if braces(unit) and (unit.next_sibling is None or unit.next_sibling.text not in CONTINUATIONS):
-                return False
-        unit = unit.next_sibling
-    return False
-
-
-def tokens_operate(unit):
-    """Whether the token `unit` is a dereferencing `*` or a call's `(` group, or, as a group, holds one."""
-    previous = unit.prev_sibling
-    if unit.text == b"*":
-        if previous is None or previous.type in ("line_comment", "block_comment"):
-            return True
-        if previous.text == b"mut":
-            return previous.prev_sibling is not None and previous.prev_sibling.text == b"&"
-        return previous.text in DEREFERENCE_AFTER
-    if unit.type == "token_tree":
-        if unit.text.startswith(b"(") and previous is not None and previous.type in ("identifier", "metavariable", ">"):
-            return True
-        children = unit.children[1:-1]
-        if not (braces(unit) and any(child.text == b"=>" for child in children)):
-            return any(tokens_operate(child) for child in children)
-        pattern = True
-        for child in children:
-            if pattern:
-                pattern = child.text not in (b"=>", b"if")
-            elif child.text == b",":
-                pattern = True
-            elif tokens_operate(child):
-                return True
-            elif braces(child):
-                pattern = True
-        return False
-    return False
-
-
-def unsafe_site(node):
-    if node.type == "." and node.parent.type == "field_expression":
-        call = node.parent.parent
-        if call is not None and call.type == "generic_function":
-            call = call.parent
-        if call is not None and call.type == "call_expression":
-            arguments = call.child_by_field_name("arguments")
-            return arguments is not None and has_unsafe(arguments) or inside_unsafe(call)
-    if node.type in NOT_UNSAFE_SITES:
-        return False
-    if node.type == "impl_item":
-        return unsafe_item(node)
-    if node.is_named and not in_macro(node) and inside_unsafe(node) and unsafe_operation(node):
-        return True
-    if node.is_named and not in_macro(node):
-        return has_unsafe(node)
-    if in_macro(node):
-        item, qualified = token_item(node)
-        if item is not None:
-            return item == "impl" and qualified
-        if unsafe_tokens(node) and token_operation(node):
-            return True
-    unit, generics, in_type = node, 0, False
-    while unit is not None and unit.type != ";" and (unit.type != "," or generics):
-        if has_unsafe(unit):
-            return True
-        if unit.text == b"->" or unit.text == b":" and node.text == b"let":
-            in_type = True
-        elif unit.text == b"=" and not generics:
-            in_type = False
-        if unit.text == b"<" and unit.prev_sibling is not None and (unit.prev_sibling.text == b"::" or generics or in_type):
-            generics += 1
-        elif unit.text in (b">", b">>") and generics:
-            generics = max(0, generics - len(unit.text))
-        elif braces(unit) and (unit.next_sibling is None or unit.next_sibling.text not in CONTINUATIONS):
-            return False
-        unit = unit.next_sibling
-    return False
-
-
-def unsafe_item(node):
-    if node is None:
-        return False
-    if in_macro(node):
-        item, qualified = token_item(node)
-        tree = node.parent.parent if node.parent.type == "token_repetition" else node.parent
-        return item in ("fn", "trait", "impl") and (qualified or item == "fn" and foreign_block(tree))
-    if node.type == "function_signature_item" and node.parent.parent is not None and node.parent.parent.type == "foreign_mod_item":
-        return not any(child.type == "ERROR" and child.text == b"safe" for child in node.children)
-    return node.type in UNSAFE_ITEMS and any(
-        child.type == "unsafe" or child.type == "function_modifiers" and has_unsafe(child) for child in node.children
-    )
-
-
-def safety_heading(run):
-    """Whether the doc run has a `# Safety` heading outside Markdown code (not in a fenced block and
-    not indented as code) with a contract under it, before the next heading or the run's end."""
-    fence, section = None, False
-    for comment in run:
-        text = comment.text[3:].rstrip(b"\r\n")
-        text = text[1:] if text.startswith(b" ") else text
-        opening = FENCE.fullmatch(text)
-        if fence is not None:
-            if opening and opening[1][0] == fence[0] and len(opening[1]) >= len(fence) and not opening[2].strip():
-                fence = None
-            elif section:
-                return True
-        elif opening:
-            fence = opening[1]
-            if section:
-                return True
-        elif SAFETY_HEADING.fullmatch(text):
-            section = True
-        elif section and re.match(rb" {0,3}#", text):
-            section = False
-        elif section and text.strip():
-            return True
-    return False
-
-
-def safety_contracts(source, root=None):
-    """Comment spans exempt as safety contracts: a `// SAFETY:` run directly before code that
-    contains an `unsafe` block, keyword or impl, and a `///` run with a `# Safety` heading directly
-    on an unsafe function, trait or impl."""
-    if b"SAFETY" not in source and b"Safety" not in source:
-        return set()
-    plain = lambda node: node.type == "line_comment" and not node.text.startswith((b"///", b"//!"))
-    outer = lambda node: node.type == "line_comment" and node.text.startswith(b"///") and not node.text.startswith(b"////")
-    exempt_spans = set()
-    if root is None:
-        root = parser_for("rust").parse(source).root_node
-    for node in captures("rust", "(line_comment) @comment", root, "comment"):
-        previous = node.prev_sibling
-        if plain(node) and SAFETY_COMMENT.match(node.text):
-            if source[source.rfind(b"\n", 0, node.start_byte) + 1:node.start_byte].strip():
-                continue
-            run = comment_run(node, lambda after: plain(after) and not SAFETY_COMMENT.match(after.text))
-            code = adjacent_code(run[-1], past="docs")
-            if code is not None and (unsafe_site(code) or unsafe_attribute(run[-1], code)):
-                exempt_spans.update((comment.start_byte, comment.end_byte) for comment in run)
-        elif outer(node) and not (previous is not None and outer(previous) and previous.start_point[0] == node.start_point[0] - 1):
-            run = comment_run(node, outer)
-            if safety_heading(run) and unsafe_item(adjacent_code(run[-1], past="safety")):
-                exempt_spans.update((comment.start_byte, comment.end_byte) for comment in run)
-    return exempt_spans
 
 
 def _raw_comment_spans(language, source, workflow=False):
@@ -510,12 +207,7 @@ def _raw_comment_spans(language, source, workflow=False):
         pattern = HASH_COMMENT if language == "hash" else NSIS_TOKEN
         return [match.span(1) for match in pattern.finditer(source) if match[1] is not None]
     root = parser_for(language).parse(source).root_node
-    spans = _comment_spans_from_root(language, source, root, workflow=workflow)
-    if language == "rust" and spans and (b"SAFETY" in source or b"Safety" in source):
-        contracts = safety_contracts(source, root=root)
-        if contracts:
-            spans = [span for span in spans if span not in contracts]
-    return spans
+    return _comment_spans_from_root(language, source, root, workflow=workflow)
 
 
 def comments(name, source):

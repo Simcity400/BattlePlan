@@ -1,0 +1,71 @@
+namespace exe.linux
+
+priv const FEATURES: u32 = 0x5010
+
+/// The function that fills the word as 1.20.2.1 has it: names and bits by turns, the last bit by way of a register, and `free` for everybody.
+priv fn filled_by(dlcs: [(str, u32)], free: u8) -> bool fails { exe.Invalid } {
+    let image = exe.synthetic_elf.Synthetic.new()
+    let code = exe.synthetic_program.Code.new(0x1000)
+    for n in 0..dlcs.len() {
+        let (name, bit) = dlcs[n]
+        let text = exe.synthetic_elf.TEXTS + (n * 32).to_u32()
+        image.words(text, name)
+        // The names of up to fifteen letters are in the code: `mov rcx, ..`. The others: `movups xmm0, [rip+..]`.
+        if name.len() < 16 {
+            code.raw([0x48, 0xb9])
+            code.raw(std.bytes.of_str(name)[..8])
+        } else { code.rip([0x0f, 0x10, 0x05], text) }
+        if n + 1 == dlcs.len() {
+            // mov ecx, [rip+..]; or ecx, imm32
+            code.rip([0x8b, 0x0d], FEATURES)
+            code.raw([0x81, 0xc9, (bit & 0xff).to_u8(), (bit >> 8 & 0xff).to_u8(), (bit >> 16 & 0xff).to_u8(), 0])
+        } else {
+            // or byte ptr [rip+..], imm8
+            let byte: u32 = if bit < 0x100 { 0 } else if bit < 0x1_0000 { 1 } else { 2 }
+            code.rip([0x80, 0x0d], FEATURES + byte - 1)
+            code.raw([(bit >> (byte * 8) & 0xff).to_u8()])
+        }
+    }
+    // or ecx, imm8; mov [rip+..], ecx
+    code.raw([0x83, 0xc9, free])
+    code.rip([0x89, 0x0d], FEATURES)
+    code.ret()
+    image.function(code)
+    let file = image.read()?
+    keeps_dlc_bits(file.program, FEATURES)
+}
+
+test "the DLC word keeps its meaning while every known DLC has its bit" {
+    let today: Vec<(str, u32)> = [(name.clone(), bit) for (name, bit) in DLC_BITS]
+    assert filled_by(today, 0x1e)?
+    // A new DLC comes at the end, or anywhere.
+    for at in [today.len(), 4] {
+        let more = today.clone()
+        more.insert(at, ("Something Nobody Knows", 0x8_0000))?
+        assert filled_by(more, 0x1e)?
+    }
+    // La Resistance becomes a part of the game.
+    let fewer = today.clone()
+    let _ = fewer.remove(1)?
+    assert filled_by(fewer, 0x3e)? && !filled_by(fewer, 0x1e)?
+    // Two have exchanged their bits, one has a new one, and one that everybody had is gone.
+    let exchanged = today.clone()
+    exchanged[3] = (exchanged[3].0.clone(), 0x100)
+    exchanged[4] = (exchanged[4].0.clone(), 0x80)
+    let renumbered = today.clone()
+    renumbered[12] = (renumbered[12].0.clone(), 0x8_0000)
+    assert !filled_by(exchanged, 0x1e)? && !filled_by(renumbered, 0x1e)? && !filled_by(today, 0xe)?
+}
+test "without the meaning of its bits the DLC word is withheld by name wherever it is read" {
+    let (inputs, _) = inventory(std.bytes.of_str(READERS))
+    let users: Vec<u64> = [i for i in 0..inputs.len() if inputs[i].site == exe.DLC_FEATURES.at]
+    assert !users.is_empty()
+    let (file, _) = class_file("5CTest", 0x1000, 0x5010, [[0xc3]])?
+    let sites = exe.sites.NativeSites { places: [exe.sites.NativePlace { key: exe.DLC_FEATURES.at.to_u32(), at: FEATURES, start: 0, end: 0 }], missing: [], merged: [], objects: .Known }
+    let located = exe.sites.Located.of_native(file, sites, [9u8; 32], 0)
+    let changed: Set<u64> = Set.new()
+    let proofs = empty_proofs()
+    for i in users { assert (check_input(inputs[i], file, located, no_evidence(), changed, proofs) ?? "").contains("DLC") }
+    proofs.has_dlc_bits = true
+    for i in users { assert check_input(inputs[i], file, located, no_evidence(), changed, proofs).is_none() }
+}

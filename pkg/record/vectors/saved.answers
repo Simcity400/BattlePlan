@@ -1,0 +1,84 @@
+saved	419	whole	saved	The recording holds no saved revision yet
+saved	419	whole	newest	revision 1 length 419 damaged 0 hours Some((0, 11))
+saved	419	longer	saved	The recording holds no saved revision yet
+saved	419	longer	newest	revision 1 length 419 damaged 0 hours Some((0, 11))
+saved	419	hurt	saved	The recording is damaged: every completed revision failed its integrity check
+saved	419	hurt	newest	The recording is damaged: every completed revision failed its integrity check
+saved	661	whole	saved	revision 2 length 661 damaged 0 hours Some((0, 23))
+saved	661	whole	newest	revision 2 length 661 damaged 0 hours Some((0, 23))
+saved	661	longer	saved	revision 2 length 661 damaged 0 hours Some((0, 23))
+saved	661	longer	newest	revision 2 length 661 damaged 0 hours Some((0, 23))
+saved	661	hurt	saved	The recording holds no saved revision yet
+saved	661	hurt	newest	revision 1 length 419 damaged 1 hours Some((0, 11))
+saved	938	whole	saved	revision 2 length 661 damaged 0 hours Some((0, 23))
+saved	938	whole	newest	revision 3 length 938 damaged 0 hours Some((0, 35))
+saved	938	longer	saved	revision 2 length 661 damaged 0 hours Some((0, 23))
+saved	938	longer	newest	revision 3 length 938 damaged 0 hours Some((0, 35))
+saved	938	hurt	saved	revision 2 length 661 damaged 1 hours Some((0, 23))
+saved	938	hurt	newest	revision 2 length 661 damaged 1 hours Some((0, 23))
+saved	1215	whole	saved	revision 2 length 661 damaged 0 hours Some((0, 23))
+saved	1215	whole	newest	revision 4 length 1215 damaged 0 hours Some((0, 47))
+saved	1215	longer	saved	revision 2 length 661 damaged 0 hours Some((0, 23))
+saved	1215	longer	newest	revision 4 length 1215 damaged 0 hours Some((0, 47))
+saved	1215	hurt	saved	revision 2 length 661 damaged 1 hours Some((0, 23))
+saved	1215	hurt	newest	revision 3 length 938 damaged 1 hours Some((0, 35))
+saved	1470	whole	saved	revision 5 length 1470 damaged 0 hours Some((0, 59))
+saved	1470	whole	newest	revision 5 length 1470 damaged 0 hours Some((0, 59))
+saved	1470	longer	saved	revision 5 length 1470 damaged 0 hours Some((0, 59))
+saved	1470	longer	newest	revision 5 length 1470 damaged 0 hours Some((0, 59))
+saved	1470	hurt	saved	revision 2 length 661 damaged 1 hours Some((0, 23))
+saved	1470	hurt	newest	revision 4 length 1215 damaged 1 hours Some((0, 47))
+saved	1750	whole	saved	revision 5 length 1470 damaged 0 hours Some((0, 59))
+saved	1750	whole	newest	revision 6 length 1750 damaged 0 hours Some((0, 71))
+saved	1750	longer	saved	revision 5 length 1470 damaged 0 hours Some((0, 59))
+saved	1750	longer	newest	revision 6 length 1750 damaged 0 hours Some((0, 71))
+saved	1750	hurt	saved	revision 5 length 1470 damaged 1 hours Some((0, 59))
+saved	1750	hurt	newest	revision 5 length 1470 damaged 1 hours Some((0, 59))
+saved-wrong	419	whole	saved	revision 1 length 419 damaged 0 hours Some((0, 11))
+saved-wrong	419	whole	newest	revision 1 length 419 damaged 0 hours Some((0, 11))
+saved-wrong	419	longer	saved	revision 1 length 419 damaged 0 hours Some((0, 11))
+saved-wrong	419	longer	newest	revision 1 length 419 damaged 0 hours Some((0, 11))
+saved-wrong	419	hurt	saved	The recording is damaged: every completed revision failed its integrity check
+saved-wrong	419	hurt	newest	The recording is damaged: every completed revision failed its integrity check
+saved-wrong	668	whole	saved	the recording changed while it was opened
+saved-wrong	668	whole	newest	revision 2 length 668 damaged 0 hours Some((0, 23))
+saved-wrong	668	longer	saved	the recording changed while it was opened
+saved-wrong	668	longer	newest	revision 2 length 668 damaged 0 hours Some((0, 23))
+saved-wrong	668	hurt	saved	revision 1 length 419 damaged 1 hours Some((0, 11))
+saved-wrong	668	hurt	newest	revision 1 length 419 damaged 1 hours Some((0, 11))
+saved-number	419	whole	saved	revision 1 length 419 damaged 0 hours Some((0, 11))
+saved-number	419	whole	newest	revision 1 length 419 damaged 0 hours Some((0, 11))
+saved-number	419	longer	saved	revision 1 length 419 damaged 0 hours Some((0, 11))
+saved-number	419	longer	newest	revision 1 length 419 damaged 0 hours Some((0, 11))
+saved-number	419	hurt	saved	The recording is damaged: every completed revision failed its integrity check
+saved-number	419	hurt	newest	The recording is damaged: every completed revision failed its integrity check
+saved-number	683	whole	saved	the recording changed while it was opened
+saved-number	683	whole	newest	revision 2 length 683 damaged 0 hours Some((0, 23))
+saved-number	683	longer	saved	the recording changed while it was opened
+saved-number	683	longer	newest	revision 2 length 683 damaged 0 hours Some((0, 23))
+saved-number	683	hurt	saved	revision 1 length 419 damaged 1 hours Some((0, 11))
+saved-number	683	hurt	newest	revision 1 length 419 damaged 1 hours Some((0, 11))
+saved-short	419	whole	saved	revision 1 length 419 damaged 0 hours Some((0, 11))
+saved-short	419	whole	newest	revision 1 length 419 damaged 0 hours Some((0, 11))
+saved-short	419	longer	saved	revision 1 length 419 damaged 0 hours Some((0, 11))
+saved-short	419	longer	newest	revision 1 length 419 damaged 0 hours Some((0, 11))
+saved-short	419	hurt	saved	The recording is damaged: every completed revision failed its integrity check
+saved-short	419	hurt	newest	The recording is damaged: every completed revision failed its integrity check
+saved-short	682	whole	saved	no whole revision: The recording holds no whole revision: it was cut short before its first commit
+saved-short	682	whole	newest	revision 2 length 682 damaged 0 hours Some((0, 23))
+saved-short	682	longer	saved	no whole revision: The recording holds no whole revision: it was cut short before its first commit
+saved-short	682	longer	newest	revision 2 length 682 damaged 0 hours Some((0, 23))
+saved-short	682	hurt	saved	revision 1 length 419 damaged 1 hours Some((0, 11))
+saved-short	682	hurt	newest	revision 1 length 419 damaged 1 hours Some((0, 11))
+saved-long	419	whole	saved	revision 1 length 419 damaged 0 hours Some((0, 11))
+saved-long	419	whole	newest	revision 1 length 419 damaged 0 hours Some((0, 11))
+saved-long	419	longer	saved	revision 1 length 419 damaged 0 hours Some((0, 11))
+saved-long	419	longer	newest	revision 1 length 419 damaged 0 hours Some((0, 11))
+saved-long	419	hurt	saved	The recording is damaged: every completed revision failed its integrity check
+saved-long	419	hurt	newest	The recording is damaged: every completed revision failed its integrity check
+saved-long	685	whole	saved	The recording could not be read: unexpected end of file
+saved-long	685	whole	newest	revision 2 length 685 damaged 0 hours Some((0, 23))
+saved-long	685	longer	saved	The recording could not be read: unexpected end of file
+saved-long	685	longer	newest	revision 2 length 685 damaged 0 hours Some((0, 23))
+saved-long	685	hurt	saved	revision 1 length 419 damaged 1 hours Some((0, 11))
+saved-long	685	hurt	newest	revision 1 length 419 damaged 1 hours Some((0, 11))

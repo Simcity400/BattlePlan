@@ -1,0 +1,30 @@
+{
+ "about": "An admiral who gives no bonuses, new to the fleet and over the limit, still holds the enemy and brings more ships at once through a trait",
+ "from": ["#2060 naval_simulator.rs an_admiral_new_to_the_fleet_or_over_the_limit_still_holds_the_enemy_and_brings_more_ships_at_once"],
+ "recordings": {"navy": "navy"},
+ "stack": "navy",
+ "steps": [
+  {"fresh": "profile"},
+  {"settings": "$(changed(defaults.settings, 'folders.game', native(game)))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(user))"}},
+  {"check": [
+    "designs = read_json(repository + '/e2e/naval-simulator/battles/designs.json')",
+    "kinds = [design.name for design in designs]",
+    "fleet = lambda tag, mission, risk, ships: {'nations': [{'tag': tag, 'technologies': ['zz_shipwrights'], 'designs': designs, 'forces': [{'name': tag + ' Line', 'mission': mission, 'risk': risk, 'ships': [{'design': kinds.index(name), 'count': count} for name, count in ships.items()]}]}]}",
+    "battle = lambda own, rival, opening: {'name': '', 'sides': [own, rival], 'conditions': {'terrain': 'zz_deeps', 'month': 6, 'day': 12, 'start_hour': 7, 'sunrise': 5, 'sunset': 20, 'opening': opening}}",
+    "many = battle(fleet('ZZA', 'Patrol', 'AlwaysEngage', {'Rover': 12}), fleet('ZZB', 'StrikeForce', 'Low', {'Rover': 3}), 'InBattle')",
+    "traits = {'plain': [], 'held': ['zz_iron_grip']}",
+    "fights = {}"]},
+  {"for": "case", "in": "$(list(traits))", "do": [
+    {"write": "$(run)/battles/$(case).json", "json": "$(changed(many, 'sides.0.commander', {'name': 'Grapp', 'level': 1, 'attack': 1, 'defence': 1, 'maneuvering': 1, 'coordination': 1, 'traits': traits[case], 'rests': 9000, 'fleet_task_forces': 40}))"},
+    [["simulator", "run", "$(run)/battles/$(case).json", "--full", "--recording", "$(navy)", "--data", "$(run)/profile"],
+      "it.report.problems == []",
+      "fights = {**fights, case: it.report}"]]},
+  {"check": [
+    "standing = lambda hour, side, wanted: len([token for token in hour.sides[side].tokens if token.standing == wanted])",
+    "late = lambda case: standing(fights[case].hours[0], 0, 'arriving')",
+    "late('plain') > 0 and late('held') == 0",
+    "breaks_off = lambda case: any([standing(hour, 1, 'escaping') > 0 for hour in fights[case].hours])",
+    "breaks_off('plain') and not breaks_off('held')"]}
+ ]
+}

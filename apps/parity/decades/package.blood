@@ -1,0 +1,10 @@
+/// Makes campaigns of decades out of a real one of some years (parity/decades.toml).
+Package {
+    name: "parity_decades"
+    entry: "parity_decades.main"
+    caps: [.Clock, .Env, .Fs, .Stdio, .Scheduler]
+    deps: [
+        Dep { name: "uint", source: .Blood }, Dep { name: "game" }, Dep { name: "sys", allow_ffi: true }, Dep { name: "codec", allow_ffi: true }
+        Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }
+    ]
+}

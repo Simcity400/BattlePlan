@@ -1,0 +1,210 @@
+/// What the bars are told by whoever runs the turn, and what they ask of him.
+namespace app.bars
+
+/// What the bars are laid out and drawn with. `tokens` and `styles` are those at the scale 1, in points; `cx` is the window's, in pixels, and
+/// `scale` the pixels of a point. `design`: what all of them were made of. `tier`: what the card can draw of glass. Copied, a handful of
+/// addresses.
+@derive(Copy)
+pub struct Look { pub design: view draw.style.Design, pub tokens: view draw.style.Tokens, pub styles: view draw.style.FamilyStyles, pub cx: widget.core.Cx, pub scale: f32, pub tier: draw.style.GlassTier, pub is_reduced: bool = false }
+/// The sizes of the bars, in points.
+pub fn Look.c(look: Look) -> view draw.style.ChromeStyle from { look } { look.styles.chrome }
+/// What the controls on them are drawn with, in pixels.
+fn Look.paint(look: Look, opacity: f32) -> draw.controls.Paint from { look } { draw.controls.Paint { c: look.styles.chrome, tokens: look.cx.tokens, scale: look.scale, opacity } }
+
+/// The country in the header at the hour that is shown. `title` and `label` are those of `dash.countries.Country`, `art` its flag and
+/// `no_art` why there is none. `is_gone`: nobody holds its slot at this hour, `tag` was its last. `slot`: to find it in the list of all countries.
+@derive(Eq)
+pub struct HeadCountry { pub tag: str, pub title: str, pub label: str, pub art: Option<str> = .None, pub no_art: str = "", pub is_gone: bool = false, pub slot: Option<u32> = .None }
+/// The flag that a country has now, for recordings whose user chose one: `Flag { tag: "GER", art: "flag-chain/1/.." }`.
+@derive(Eq)
+pub struct Flag { pub tag: str, pub art: str }
+/// A recording whose file is being brought up to date, and how far that is from 0 to 1 if anybody knows.
+@derive(Copy, Eq)
+pub struct Upgrading { pub role: settings.campaigns.Role, pub progress: Option<f32> = .None }
+/// What an open recording was made with, and what it does not hold. All but `unheld` is `campaign.open.Campaign.recorded_with`.
+@derive(Eq)
+pub struct Recorded { pub game_version: str, pub format: Option<u32>, pub recorder: Option<str>, pub mods: Vec<str>, pub dlc: Vec<str>, pub histories: u64, pub unheld: Vec<game.values.unheld.Group> = [] }
+@derive(Copy, Eq)
+pub enum Dot { Busy, Refused, Unsaved }
+/// The button with the aircraft that is flown.
+@derive(Eq)
+pub struct AircraftChip { pub title: str, pub spoken: str, pub tip: str, pub is_open: bool, pub dot: Option<Dot> = .None }
+/// The line between two views of a widget that shows several, below each other: whose it is, which one from the top, and where in the
+/// window, in points (`dash.stack.Laid.dividers` has pixels).
+@derive(Copy, Eq)
+pub struct Divider { pub owner: settings.pages.PlacementId, pub at: u64, pub from: draw.marks.Point, pub width: f32 }
+
+/// What the bars of the main window show beside the state of the app. All of it is lent, so filling it takes no memory. A list that is lent can't have a default: say
+/// `[]` where there is nothing.
+///
+/// `popups`: what is open over the window, for the buttons that opened it. `shape`: the window. `brand`: the app's own picture. `country`:
+/// nothing as long as none was chosen; `is_country_pending`: it is still looked up. `flags`: for the tags of `app.edits()`. `agent`: who
+/// controls the window. `map_cut`: why the map can't be whole on the full screen. `has_map`: the page shows the map or its plate now.
+/// `dividers`: nothing while a page is laid out anew. `renaming`: the recording whose name is being typed (`app.menus.Menus.renaming`), whose
+/// row makes room for the field. `map_tile`: where the widget with the map lies, if one has it; `ring`: the control of the map that has the keyboard, for the
+/// ring around it. Both in points of the window.
+pub struct Given {
+    pub app: view settings.app.App
+    pub popups: view ui.popup.Popups
+    pub shape: window.Shape
+    pub brand: Option<draw.marks.ArtId> = .None
+    pub page_bar: Option<PageBar> = .None
+    pub country: Option<view HeadCountry> = .None
+    pub is_country_pending: bool = false
+    pub flags: [Flag]
+    /// A digest of `flags`, or another number whenever they are others: there is one for each country of the hour, and nobody looks through them in every picture.
+    pub flags_version: u64 = 0
+    pub upgrades: [Upgrading]
+    pub recorded: Option<view Recorded> = .None
+    pub aircraft: Option<view AircraftChip> = .None
+    pub agent: Option<view str> = .None
+    pub map_cut: Option<view str> = .None
+    pub has_map: bool = false
+    pub dividers: [Divider]
+    pub renaming: Option<view settings.paths.Path> = .None
+    pub map_tile: Option<draw.marks.Rect> = .None
+    pub ring: Option<draw.marks.Rect> = .None
+}
+/// The same for the map's window of its own. `flag`: that of the campaign (`Bars.campaign_flag`).
+pub struct PoppedGiven {
+    pub app: view settings.app.App
+    pub popups: view ui.popup.Popups
+    pub shape: window.Shape
+    pub flag: Option<view value.Art> = .None
+    pub map_cut: Option<view str> = .None
+    pub ring: Option<draw.marks.Rect> = .None
+}
+/// The lists that this window has nothing in. They are lent, so somebody has to hold them; empty they take no memory.
+struct Nothing { flags: Vec<Flag> = [], upgrades: Vec<Upgrading> = [], dividers: Vec<Divider> = [] }
+/// What it has in common with the main window's.
+fn PoppedGiven.whole(given: PoppedGiven, none: Nothing) -> Given from { given, none } { Given { app: given.app, popups: given.popups, shape: given.shape, map_cut: given.map_cut, has_map: true, ring: given.ring, flags: none.flags, upgrades: none.upgrades, dividers: none.dividers } }
+
+/// A menu that hangs on a button of the bars. `Page`: what can be done with this page. `Icon`: the icon of an entry of the sidebar, by its
+/// name in the settings (`map`, `simulator`, `analytics`, `library`). `Recording`: what can be done with a recording of the library.
+///
+/// `Speed`, `Date`, `Page`, `Icon` and `Recording` are written in `app.menus`, the others here (`BarMenus`).
+@derive(Eq)
+pub enum BarMenu { Details, Country, Branches, Speed, Date, SaveOptions, MoreTools, MapSettings, Notices, Page(settings.pages.PageId), Icon(str), Recording(settings.paths.Path) }
+/// Its key among the popups. One for each kind: another page's menu takes the place of the first.
+pub fn BarMenu.key(menu: BarMenu) -> draw.marks.Key {
+    let number: u8 = match menu {
+        .Details => 0
+        .Country => 1
+        .Branches => 2
+        .Speed => 3
+        .Date => 4
+        .SaveOptions => 5
+        .MoreTools => 6
+        .MapSettings => 7
+        .Notices => 8
+        .Page(_) => 9
+        .Icon(_) => 10
+        .Recording(_) => 11
+    }
+    draw.marks.Key.of(("bar menu", number))
+}
+/// Its name for screen readers: `Save Options`.
+pub fn BarMenu.title(menu: BarMenu) -> str {
+    match menu {
+        .Details => RECORDING_DETAILS
+        .Country => COUNTRIES
+        .Branches => BRANCHES
+        .Speed => SPEED
+        .Date => GO_TO_DATE
+        .SaveOptions => SAVE_OPTIONS
+        .MoreTools => MORE_TOOLS
+        .MapSettings => MAP_SETTINGS
+        .Notices => NOTICES
+        .Page(_) => PAGE_ACTIONS
+        .Icon(_) => "Icon"
+        .Recording(_) => "Campaign Actions"
+    }
+}
+/// Which edge of its button it stands at.
+pub fn BarMenu.align(menu: BarMenu) -> ui.popup.Align {
+    match menu {
+        .Details | .Country | .Branches | .Page(_) | .Icon(_) | .Recording(_) => .Start
+        .Speed | .Date => .Middle
+        .SaveOptions | .MoreTools | .MapSettings | .Notices => .End
+    }
+}
+
+/// What the user asked of a window with its own title bar.
+@derive(Copy, Eq)
+pub enum WindowWish { Minimise, Maximise, Restore, Drag, DragEdge(window.Edge), FullScreen(bool) }
+/// Why something failed, for the dialog with its details. `reason`: in a few plain words, if there are any; `detail`: all that is known.
+@derive(Eq)
+pub struct FailureDetail { pub tone: ui.controls.Tone, pub title: str, pub reason: Option<str>, pub detail: str }
+/// The details of a status box, if it has some.
+pub fn FailureDetail.of(status: ui.controls.Status) -> Option<FailureDetail> {
+    let .Some(detail) = status.details else { return .None }
+    .Some(FailureDetail { tone: status.tone, title: status.title.clone(), reason: status.reason.clone(), detail: detail.clone() })
+}
+/// Made of what the system says: the reason is its first sentence, if that reads as one.
+pub fn FailureDetail.technical(tone: ui.controls.Tone, title: str, technical: str) -> FailureDetail {
+    let reason = ui.controls.short_reason(technical)
+    // All of it is in the details already.
+    if reason is .Some(words) { if words == game.text.trim(technical) { reason = .None } }
+    FailureDetail { tone, title: title.clone(), reason, detail: technical.clone() }
+}
+
+/// A folder that the user is asked for.
+@derive(Copy, Eq)
+pub enum FolderWish { Game, User, Recordings }
+
+/// What the bars ask for, in the order in which it was done. Whoever runs the turn carries it out before he reads anything for the picture,
+/// so that a drag shows the hour that it asked for.
+pub enum Wish {
+    /// For `App.step`, as the event of that name. Without a box, because a drag says one in every frame.
+    Playback(settings.play.PlaybackEvent)
+    /// Every other event for `App.step`. In a box, because one can hold all settings.
+    App(Box<settings.app.AppEvent>)
+    Window(WindowWish)
+    /// Opens this menu at a place of the window, or closes it when it is open. `opener` gets the keyboard back.
+    Toggle { menu: BarMenu, opener: draw.marks.Key, anchor: draw.marks.Rect }
+    Close(BarMenu)
+    /// The keyboard goes to this place, or to none: `Router.focus`.
+    Focus(Option<draw.marks.Key>)
+    /// The keyboard goes into a widget or the map, `back` to its last stop.
+    KeysInto { into: settings.app.Surface, back: bool }
+    /// The system's window for files and folders. `instead_of`: for the slot of a recording that didn't open.
+    PickRecording { instead_of: Option<settings.campaigns.Role> }
+    PickFolder(FolderWish)
+    PickImage(settings.choices.ImageUse)
+    PickTheme
+    /// Where a theme is to be written.
+    PickExport(Box<settings.look.Theme>)
+    PickEncoder
+    /// Looks for the folders of the game by itself.
+    DetectFolders
+    /// A picture that no setting names any more goes from the disk.
+    ForgetImage(str)
+    RefreshMods
+    CopyReport
+    OpenLink(str)
+    /// The page is scrolled until this widget is seen.
+    Reveal(settings.pages.PlacementId)
+    /// Another hour of the export's preview. Without a box, as a drag says one in every frame.
+    SeekExport(i32)
+    /// A screen reader says this now.
+    Announce(str)
+    /// What the button of a recording that didn't open says: try again, look for it, get the update.
+    Recover(settings.campaigns.Role)
+    /// Installs the update that can read this recording, and opens it again afterwards.
+    UpdateAndReopen(settings.campaigns.Role)
+    /// The map, or the countries of the campaign, are read once more.
+    RetryMap
+    RetryCountries
+    ShowDetail(FailureDetail)
+    /// The field for another name of this recording opens in its row: `app.menus.Menus.rename`.
+    Rename(settings.paths.Path)
+    CopyText(str)
+    /// A line between two views was let go at this height of the window: `dash.stack.resized`.
+    MoveDivider { divider: Divider, to: f32 }
+    /// The list of aircraft opens or closes; and what was done in it.
+    ToggleAircraft
+    Aircraft(app.pages.AircraftAct)
+    OpenRecorder
+    StopAgent
+}
+fn app_wish(move event: settings.app.AppEvent) -> Wish { .App(Box.new(move event)) }

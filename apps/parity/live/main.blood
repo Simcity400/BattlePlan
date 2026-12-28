@@ -1,0 +1,176 @@
+/// parity_live JOURNAL_FOLDER NEW.battleplan HOURS_PER_SAVE
+/// Like Q5 encode, pausing after each save. Keep a board across saves and compare every answer
+/// with an independent opening at the hour the writer just reported, and the hours that an open map
+/// holds with the file. `race`: see race.blood. `grow`, `watch`, `resave`, `jump`: see there.
+namespace parity_live
+
+layer WithoutFiles: facts.kit.Content {}
+fn say(message: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out(std.bytes.of_str("$message\n")) }
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env } {
+    let args = std.os.args()
+    if args.len() == 6 && args[0] == "race" {
+        let numbers = [std.num.parse_u64(args[i]) ?? 0 for i in 3..6]
+        if numbers.contains(0) || (std.sys.Fs.exists(args[2]) ?? true) || !record.settings.is_recording(args[2]) { return 2 }
+        provide { std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native, WithoutFiles } {
+            return if race(args[1], args[2], numbers[0], numbers[1].to_i64(), numbers[2].to_i64()) { 0 } else { 1 }
+        }
+    }
+    if args.len() == 2 && args[0] == "grow" {
+        provide { std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native, WithoutFiles } {
+            if (try grow(args[1])) is .Err(publish.Failed { why }) { say(why); return 1 }
+        }
+        return 0
+    }
+    if args.len() == 3 && args[0] == "watch" {
+        provide { std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native, WithoutFiles } {
+            if (try watch(args[1], std.num.parse_i64(args[2]) ?? 60)) is .Err(publish.Failed { why }) { say(why); return 1 }
+        }
+        return 0
+    }
+    if args.len() == 4 && args[0] == "jump" {
+        let percents = [std.num.parse_i64(own) ?? -1 for own in args[3].split(",")]
+        if percents.any({ own => own < 0 || own > 100 }) || (std.sys.Fs.exists(args[2]) ?? true) || !record.settings.is_recording(args[2]) { return 2 }
+        provide { std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native, WithoutFiles } {
+            if (try jump(args[1], args[2], percents)) is .Err(publish.Failed { why }) { say(why); return 1 }
+        }
+        return 0
+    }
+    if args.len() == 4 && args[0] == "resave" {
+        provide { std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native, WithoutFiles } {
+            if (try resave(args[1], std.num.parse_u64(args[2]) ?? 0, std.num.parse_i64(args[3]) ?? 7_000)) is .Err(publish.Failed { why }) { say(why); return 1 }
+        }
+        return 0
+    }
+    if args.len() != 3 { return 2 }
+    let hours = std.num.parse_i32(args[2]) ?? 0
+    if hours <= 0 || (std.sys.Fs.exists(args[1]) ?? true) || !record.settings.is_recording(args[1]) { return 2 }
+    provide { std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native, WithoutFiles } {
+        let pace = record.session.Pace.new()
+        defer pace.close()
+        let installed = content.layers.ResolveOptions { game_dir: "", user_dir: "", cache_dir: "" }
+        let lent = publish.live.Lent { pace, beside: .None, installed }
+        if (try replay(args[0], args[1], hours, lent)) is .Err(publish.Failed { why }) {
+            say(why)
+            return 1
+        }
+        if (try check_damage(args[1])) is .Err(publish.Failed { why }) {
+            say(why)
+            return 1
+        }
+    }
+    0
+}
+
+priv fn replay(folder: str, path: str, hours: i32, lent: publish.live.Lent) needs { publish.Outside, facts.kit.Content } fails { publish.Failed } {
+    let start = publish.encode.journal_start(folder, 0)?
+    let orders = publish.live.Orders.everything()
+    if publish.encode.facts_beside(folder, start.campaign) is .Some(file) { orders.facts = .File { path: file.clone() } }
+    orders.rhythm.cadence.hours = hours
+    orders.rhythm.compacts = hours.to_u64() * 4
+    let opening = publish.live.Opening { path: path.clone(), source: publish.encode.SOURCE.clone(), capture: 0, kept: .Through(.None), is_over: false, rhythm: orders.rhythm }
+    let heard = publish.live.Heard.nothing()
+    let open = Vec.new_linear<campaign.open.Campaign>()
+    defer { for own in move open { own.close() } }
+    let board = campaign.open.Board.nothing()
+    let maps = Vec.new_linear<MapKept>()
+    defer { for own in move maps { own.close() } }
+    let cells: u64 = 0
+    let count = 0u64
+    let stop = record.write.Stop.new()
+    let ask = campaign.open.Opening { path: path.clone(), joins: std.BTreeMap.new() }
+    // Close the writer and its journal after the first save, then resume from the saved cursor.
+    let finished = false
+    while !finished {
+        let writer = publish.live.LiveWriter.open(opening, lent) catch { why => fail publish.Failed { why: why.text() } }
+        defer writer.close()
+        let journal = record.journal.Journal.open(folder, 0, true)
+        defer journal.close()
+        journal.start(writer.segments()) catch { why => fail publish.Failed { why: why.text() } }
+        loop {
+            let progress = writer.advance(mut journal, orders, mut heard, lent, { given => !given.commits.is_empty() }) catch { why => fail publish.Failed { why: why.text() } }
+            if progress is .Waiting {
+                writer.finish_stopped(mut journal, orders, mut heard, lent, "the journal ends") catch { why => fail publish.Failed { why: why.text() } }
+            }
+            if progress is .Undecided(_) | .AwaitsFacts { fail publish.Failed { why: "unexpected pause" } }
+            if !heard.commits.is_empty() && heard.latest is .Some(latest) {
+                let committed = heard.commits[heard.commits.len() - 1]
+                if open.is_empty() {
+                    let own = campaign.open.Campaign.start(ask, stop) catch { why => fail publish.Failed { why: why.text() } }
+                    open.push_linear(move own)
+                } else {
+                    let known = open[0].known()
+                    let news = campaign.open.look(known)
+                    if !(news is .Saved | .Rewritten) { fail publish.Failed { why: "missed save after $count" } }
+                    let next = campaign.open.Campaign.start_again(known, stop) catch { why => fail publish.Failed { why: why.text() } }
+                    if count % 2 == 1 { open[0].release(true) }
+                    let old = open[0].change_to(move next)
+                    old.close()
+                }
+                // The writer may lay the file out for good after telling us of the last commit.
+                let newest = record.session.Newest.of(path) catch { why => fail publish.Failed { why: why.text() } }
+                if newest.saved != .Some(open[0].recording.container.revision()) || (!committed.is_finished && newest.revision != committed.revision) {
+                    fail publish.Failed { why: "wrong revision" }
+                }
+                compare(mut open[0], mut board, ask, latest.0, latest.1, stop)?
+                if maps.is_empty() { maps.push_linear(MapKept.open(open[0])?) } else if !maps[0].go_on(open[0])? { fail publish.Failed { why: "the map could not go on" } }
+                cells += maps[0].check(open[0])?
+                count += 1
+            }
+            heard.commits.clear()
+            finished = progress is .Waiting | .Finished
+            if finished || count == 1 { break }
+        }
+    }
+    let installed = 0u64
+    for ended in heard.compactions {
+        if ended is .Failed { .. } { fail publish.Failed { why: ended.text() } }
+        if ended is .Installed { .. } { installed += 1 }
+    }
+    say("$count saves, ${heard.written.count} hours, ${heard.loads.len()} loads, $installed compactions")
+    if !maps.is_empty() { say("the map: ${maps[0].told()}, $cells cells as in the file") }
+    if count < 2 { fail publish.Failed { why: "no live transition" } }
+}
+
+priv fn compare(mut own: campaign.open.Campaign, mut board: campaign.open.Board, ask: campaign.open.Opening, branch: u64, hour: i32, stop: record.write.Stop) needs { publish.Outside, facts.kit.Content } fails { publish.Failed } {
+    let fresh = campaign.open.Campaign.start(ask, stop) catch { why => fail publish.Failed { why: why.text() } }
+    defer fresh.close()
+    let .Some(campaign.open.LineIndex { index: line }) = fresh.main_line() else { fail publish.Failed { why: "no history" } }
+    let told = campaign.open.ToldByContent {}
+    let tip = fresh.lines[line].branch.id
+    let is_latest = fresh.histories.runs.any({ run => run.run.to_u64() == tip && run.branch == .Some(branch) })
+    if !is_latest || own.about(told) != fresh.about(told) || own.main_line() != .Some(campaign.open.LineIndex { index: line }) || own.lines[line].through() != hour {
+        fail publish.Failed { why: "wrong history or time at $hour" }
+    }
+    let datasets: Vec<facts.all.Dataset> = [.CampaignClock, .PlayerApm { paused: .LeftOut }, .WeatherTemperature, .Factories]
+    let asks = [campaign.open.WidgetAsk { key: i, time: .Follow, questions: facts.all.Questions.of([datasets[i]]) } for i in 0..datasets.len()]
+    if board.given.of.is_empty() { board.ask(asks) }
+    own.show_line(line)
+    own.want(datasets, [])
+    let missing = own.missing()
+    let now = campaign.open.PageHour { hour }
+    loop {
+        if own.turn(line, now, mut board) == .Rewritten { fail publish.Failed { why: "lost revision at $hour" } }
+        let piece = campaign.open.make(own.recording, mut missing, stop) catch { why => fail publish.Failed { why: why.text() } }
+        let .Some(made) = move piece else { break }
+        if !own.take(move made) { fail publish.Failed { why: "lost work at $hour" } }
+    }
+    fresh.show_line(line)
+    fresh.prepare(datasets) catch { why => fail publish.Failed { why: why.text() } }
+    let expected = campaign.open.Board.nothing()
+    expected.ask(asks)
+    let _ = fresh.turn(line, now, mut expected)
+    let rows: Vec<u64> = []
+    for key in 0..datasets.len() {
+        let a = board.given.of.find_index({ answer => answer.dataset == datasets[key] })
+        let b = expected.given.of.find_index({ answer => answer.dataset == datasets[key] })
+        let (.Some(at), .Some(other)) = (a, b) else { fail publish.Failed { why: "missing widget $key at $hour" } }
+        let got: view facts.kit.Answer = board.given.of[at].answer
+        let wanted: view facts.kit.Answer = expected.given.of[other].answer
+        if board.shown(key).body != expected.shown(key).body || got.at != wanted.at || !got.shows_the_same(wanted) {
+            fail publish.Failed { why: "widget $key differs at $hour" }
+        }
+        rows.push(got.keys.len())
+    }
+    say("revision ${own.recording.container.revision().number} branch ${own.lines[line].branch.id} of ${own.lines.len()} hour $hour rows ${std.json.encode(rows)}")
+}

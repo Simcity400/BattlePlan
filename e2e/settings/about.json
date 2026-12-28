@@ -1,0 +1,22 @@
+{
+ "about": "About & Data with the support report shown, and the question before every page is reset, which a page's menu asks once the pages are no longer the first ones",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "60801000", "--timeout", "600"],
+  ["app", "show", "settings:about"],
+  {"keep": "about"},
+  ["app", "click", "Show Report"],
+  {"keep": "report"},
+  ["app", "click", "Close Settings"],
+  ["app", "page", "--new", "Mine", "--no-settle"],
+  ["app", "show", "page:economy", "--timeout", "120"],
+  ["app", "click", "Economy", "--role", "button", "--button", "secondary"],
+  {"keep": "page-menu"},
+  ["app", "click", "Reset All Pages"],
+  {"keep": "reset-pages"},
+  ["app", "key", "Escape"],
+  {"keep": "cancelled", "against": "reset-pages"}
+ ]
+}

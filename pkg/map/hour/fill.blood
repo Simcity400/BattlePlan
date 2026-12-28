@@ -1,0 +1,924 @@
+/// Fills a history piece by piece beside the pictures: what the shown page and the camera read first, around the asked hour and on in the direction of
+/// the drag, and everything else behind it. Every hour is exact all the while: what is not held yet the view reads from the file.
+///
+/// ```blood
+/// let plan = history.plan_fill(on, [Need { wanted: shown, share: FAR_SHARE }, Need { wanted: all, share: NEAR_SHARE }], asked, 1)   // beside
+/// let is_right = history.begin_fill(mut plan)                          // between two pictures
+/// while !plan.is_done() {
+///     let piece = plan.next_piece(history, on, stop)                   // beside, `stop` when a picture had to read the file
+///     let _ = history.take_piece(mut plan, move piece)                 // between two pictures
+///     plan.turn_to(asked, direction)
+/// }
+/// ```
+///
+/// Somebody who needs other columns meanwhile (another map mode, a camera that comes near) says so with `next_piece_for`: those come before all others. What no plan has yet gets one of its own beside those that
+/// are under way, by the same three calls. `FillPlan.comes` says whose piece is more urgent.
+///
+/// **Of a recording that is still being written** the end of the file comes early (`Container.moves_from`): behind the hours around the hand, and before everything else. There the recorder lays the file out anew every
+/// minute or so, and a plan that still has to read something of it then can't go on. What lies before it stays where it is for good, so a plan that has the end gets to its own end, however long the campaign is.
+namespace map.hour
+
+/// Columns to hold, and how much changes may weigh before the next full state (`FAR_SHARE`, `NEAR_SHARE`).
+pub struct Need {
+    pub wanted: Wanted
+    pub share: u64
+}
+
+/// An epoch to read, and where its eras belong. Lanes and tables count as in the plan.
+priv struct FillItem {
+    run: u64
+    lane: u64
+    uses: Vec<Use>
+    wanted: record.held.Wanted
+}
+
+/// In which order the columns of a plan come: `first` before all others, then by the needs.
+priv struct FillOrder {
+    first: Wanted
+    /// For each lane 0, or one more than the number of the need that names it.
+    lanes: Vec<u64>
+    /// For each section the lowest one of its lanes.
+    sections: Vec<u64>
+}
+
+/// The epochs that begin in one section of the file. It is unpacked once for all of them.
+@derive(Copy)
+priv struct FillSection {
+    /// Its items: from the first up to the last, which is not one of them.
+    from: u64
+    to: u64
+    run: u32
+    /// The hours that its epochs hold.
+    first: i32
+    last: i32
+    raw: u64
+    /// Whether the first picture's epochs are the same ones. They answer until the plan is done.
+    is_seeded: bool
+    /// Whether something of it lies where the recorder may still lay the file out anew.
+    may_move: bool
+}
+
+pub struct FillPlan {
+    /// The state of the history that it was made for, or none when that does not fit the recording.
+    made_for: Option<u64>
+    /// Where the first of its lanes is in the history.
+    first_lane: u64
+    tables: Vec<record.file.TableId>
+    lanes: Vec<Lane>
+    /// For each lane the need that names it, and the hours that two of its epochs hold (`History.owed`).
+    needs: Vec<u64>
+    order: FillOrder
+    owed: Vec<Vec<record.file.RunHour>>
+    /// For each lane the hours that its epochs reach (`History.named`).
+    named: Vec<Vec<NamedHours>>
+    /// By run, how its tables stand and which lanes it lacks.
+    runs: Vec<(Vec<RunTable>, Vec<bool>)>
+    rows: Vec<RowsOfTable>
+    unknown: Wanted
+    rules: Option<record.looks.Rules>
+    unheld: Vec<Unheld>
+    lists: RowLists
+    items: Vec<FillItem>
+    sections: Vec<FillSection>
+    /// The sections that are left, the next one last, and whether they stand by the asked hour.
+    left: Vec<u32>
+    is_sorted: bool
+    /// The seed, once nobody reads it any more: it takes a while to drop, so the plan should go on a task that nobody waits for.
+    gone: Seed
+    /// The hours whose looks are left, and the keys that all of them are worked out with.
+    looks: Vec<LookHours>
+    keys: record.hour.Kept
+    /// How many hours the next piece of looks has, or more.
+    look_hours: i32
+    asked: record.file.RunHour
+    direction: i32
+    pace: FillPace
+    /// Whether the history has begun with it and waits for it.
+    is_open: bool = false
+}
+
+/// Hours of a run for which no look is held yet.
+@derive(Copy, Eq)
+struct LookHours {
+    run: u64
+    first: i32
+    last: i32
+    /// Whether the seed has them.
+    is_seeded: bool
+    /// Whether something that they are made of lies where the recorder may still lay the file out anew.
+    may_move: bool = false
+    /// Raw bytes of a saved map-looks section for this run, if any.
+    held_raw: u64 = 0
+}
+
+/// What was read of a plan, to be taken in between two pictures.
+pub struct FillPiece {
+    made_for: u64
+    lanes: Vec<LaneNews>
+    /// Tables of a run that are left to the file, and why. Lanes and tables count as in the history.
+    given_up: Vec<(u64, u64, str)>
+    /// Looks of a run that cannot be told.
+    untold: Vec<(u64, u64)>
+    unheld: Vec<Unheld>
+    /// What the plan has left behind it, by the hour that was asked when it was read, and what was learnt about the disk.
+    left: Vec<u32>
+    looks: Vec<LookHours>
+    look_hours: i32
+    asked: record.file.RunHour
+    direction: i32
+    /// The order of the plan from this piece on, if that is another one.
+    order: Option<FillOrder>
+    pace: FillPace
+    /// How many epochs were read for it.
+    pub epochs: u64
+    /// Whether reading paused mid-piece for want of memory.
+    pub is_put_off: bool = false
+}
+
+/// New eras of a lane in a chapter, and how it stands with them.
+priv struct LaneNews {
+    chapter: u64
+    lane: u64
+    eras: Vec<record.held.Era>
+    order: Vec<u32>
+    marks: Vec<Mark>
+    /// The hour in which two of them do not agree.
+    broken: Option<i32>
+}
+
+/// How many bytes `plan_fill_if` needs for unknown table keys, epoch indices, and uncached look keys.
+pub fn History.plan_bytes(history: History, on: record.file.Recording, needs: [Need]) -> u64 {
+    let (rows_bytes, items_bytes, looks_keys_bytes) = history.plan_parts_bytes(on, needs)
+    rows_bytes + items_bytes + looks_keys_bytes
+}
+priv fn History.plan_parts_bytes(history: History, on: record.file.Recording, needs: [Need]) -> (u64, u64, u64) {
+    let (seen_tables, seen_columns): (Vec<record.file.TableId>, Vec<record.file.Column>) = ([], [])
+    let (rows_bytes, items_bytes, looks_keys_bytes): (u64, u64, u64) = (0, 0, 0)
+    let has_looks = false
+    for need in needs {
+        for wanted in need.wanted.tables {
+            if !history.rows.has(wanted.table) && !seen_tables.contains(wanted.table) {
+                seen_tables.push(wanted.table)
+                for run in on.runs {
+                    if run.directory.table(wanted.table) is .Some(table) {
+                        for block in table.key_blocks { rows_bytes += block.section.extent.raw.to_u64() }
+                        rows_bytes += table.rows() * 8
+                    }
+                }
+            }
+            let fields: Vec<record.file.Field> = [.Alive, .Read]
+            for field in wanted.fields { fields.push(field) }
+            for field in fields {
+                let column = record.file.Column { table: wanted.table, field }
+                if history.holds(column) || seen_columns.contains(column) { continue }
+                seen_columns.push(column)
+                if record.looks.Look.of(column) is .Some(_) {
+                    has_looks = true
+                    continue
+                }
+                for run in on.runs {
+                    if run.directory.table(wanted.table) is .Some(table) && table.column(field) is .Some(col) {
+                        for year in col.years { if year is .Some(ext) { items_bytes += ext.raw.to_u64() } }
+                        items_bytes += col.recent.entries.len() * 64 + 256
+                    }
+                }
+            }
+        }
+    }
+    if has_looks {
+        for table_id in record.looks.keyed_tables() {
+            for at in 0..on.runs.len() {
+                if record.looks.lie_in(on, at) { continue }
+                if on.runs[at].directory.table(table_id) is .Some(table) {
+                    for block in table.key_blocks { looks_keys_bytes += block.section.extent.raw.to_u64() }
+                    looks_keys_bytes += table.rows() * 8
+                }
+            }
+        }
+    }
+    (rows_bytes, items_bytes, looks_keys_bytes)
+}
+
+/// Finds what has to be read for the needs, the most urgent first. A column that several name belongs to the first of them. `on` should hold its
+/// epochs, and the history has to have followed it (`FillPlan.fits`). While others fill the history the plan has what none of them has.
+pub fn History.plan_fill(history: History, on: record.file.Recording, needs: [Need], asked: record.file.RunHour, direction: i32) -> FillPlan needs { record.file.Reading, std.tasks.Tasks } { history.plan_fill_if(on, needs, asked, direction, { _ => true }).0 }
+
+/// The same, checking `fits` before reading table keys and epoch indices. Returns `(plan, true)` when refused.
+pub fn History.plan_fill_if(history: History, on: record.file.Recording, needs: [Need], asked: record.file.RunHour, direction: i32, fits: |u64| -> bool) -> (FillPlan, bool) needs { record.file.Reading, std.tasks.Tasks } {
+    let plan = FillPlan {
+        made_for: .None, first_lane: history.lanes.len(), tables: [], lanes: [], needs: [], order: FillOrder { first: Wanted.nothing(), lanes: [], sections: [] }, owed: [], named: [], runs: [], rows: [], unknown: Wanted.nothing(), rules: history.looks, unheld: []
+        lists: RowLists { lists: [], places: [], chapters: history.chapters.len() }, items: [], sections: [], left: [], is_sorted: false, gone: Seed.nothing(), looks: [], keys: record.hour.Kept.nothing(), look_hours: FIRST_LOOK_HOURS, asked, direction
+        pace: FillPace.of(record.file.readers_for(FIRST_BYTES, std.u64.MAX), std.tasks.Tasks.width())
+    }
+    if history.runs.len() != on.runs.len() { return (plan, false) }
+    for at in 0..on.runs.len() { if !history.runs[at].is_planned || history.runs[at].place != .Some(on.container.runs[at].clone()) { return (plan, false) } }
+    let (rows_bytes, items_bytes, looks_keys_bytes) = history.plan_parts_bytes(on, needs)
+    plan.made_for = .Some(history.stamp)
+    for number in 0..needs.len() { plan.name_lanes(history, needs[number], number) }
+    for at in 0..on.runs.len() { plan.begin_run(history, on, at) }
+    if rows_bytes > 0 && !fits(rows_bytes) { return (plan, true) }
+    plan.name_rows(history, on)
+    if items_bytes > 0 && !fits(items_bytes) { return (plan, true) }
+    plan.name_items(history, on)
+    let unpacker = on.container.unpacker()
+    let moves_from = on.container.moves_from(mut unpacker)
+    unpacker.close()
+    plan.name_sections(history, on, moves_from)
+    plan.order = plan.order_for(Wanted.nothing())
+    if plan.rules is .Some(_) && plan.lanes.any({ lane => record.looks.Look.of(lane.column) is .Some(_) }) {
+        if looks_keys_bytes > 0 && !fits(looks_keys_bytes) { return (plan, true) }
+        plan.name_looks(history, on, moves_from)
+    }
+    (plan, false)
+}
+
+/// The hours whose looks are to be worked out. The keys that every one of them needs are read now: the recorder lays them out anew again and again, so later no look could be worked out, of whatever hour.
+priv fn FillPlan.name_looks(mut plan: FillPlan, history: History, on: record.file.Recording, moves_from: u64) needs { record.file.Reading, std.tasks.Tasks } {
+    let worked_out: Vec<u32> = []
+    for at in 0..on.runs.len() {
+        if history.runs[at].chapters.0 == history.runs[at].chapters.1 { continue }
+        let moves = record.looks.moves_since(on, at, moves_from)
+        let held_raw = record.looks.held_bytes(on, at)
+        for one in history.look_hours_of(at) {
+            for own in one.by_whether_they_move(moves) { plan.looks.push(LookHours { held_raw, ..own }) }
+        }
+        if !record.looks.lie_in(on, at) { worked_out.push(on.runs[at].directory.run) }
+    }
+    plan.keys = record.hour.Kept.of_keys(on, record.looks.keyed_tables(), worked_out)
+    for lane in 0..plan.lanes.len() { if record.looks.Look.of(plan.lanes[lane].column) is .Some(_) { for one in plan.looks { plan.named[lane].push(NamedHours { run: history.runs[one.run].run, first: one.first, last: one.last }) } } }
+}
+
+/// The hours before the first one that may still move, and those from it on.
+fn LookHours.by_whether_they_move(own: LookHours, moves: Option<i32>) -> Vec<LookHours> {
+    let .Some(hour) = moves else { return [own] }
+    if own.last < hour { return [own] }
+    if hour <= own.first { return [LookHours { may_move: true, ..own }] }
+    [LookHours { last: hour - 1, ..own }, LookHours { first: hour, may_move: true, ..own }]
+}
+
+/// The hours of a run by whether the seed has their looks.
+priv fn History.look_hours_of(history: History, at: u64) -> Vec<LookHours> {
+    let (from, to) = history.runs[at].chapters
+    let whole = LookHours { run: at, first: history.chapters[from].first, last: history.chapters[to - 1].through, is_seeded: false }
+    if history.seed.run != history.runs[at].run { return [whole] }
+    let .Some((first, last)) = history.seed.look_hours() else { return [whole] }
+    let out: Vec<LookHours> = []
+    if last < whole.first || whole.last < first { return [whole] }
+    if whole.first < first { out.push(LookHours { last: first - 1, ..whole }) }
+    out.push(LookHours { first: std.num.max(first, whole.first), last: std.num.min(last, whole.last), is_seeded: true, ..whole })
+    if last < whole.last { out.push(LookHours { first: last + 1, ..whole }) }
+    out
+}
+
+priv fn FillPlan.name_lanes(mut plan: FillPlan, history: History, need: Need, number: u64) {
+    if plan.rules is .None { plan.rules = need.wanted.rules }
+    for wanted in need.wanted.tables {
+        if !history.rows.has(wanted.table) && !plan.unknown.tables.any({ held => held.table == wanted.table }) { plan.unknown.tables.push(WantedTable { table: wanted.table, fields: [] }) }
+        let fields: Vec<record.file.Field> = [.Alive, .Read]
+        for field in wanted.fields { fields.push(field) }
+        for field in fields {
+            let column = record.file.Column { table: wanted.table, field }
+            if history.holds(column) || plan.lanes.any({ lane => lane.column == column }) { continue }
+            let table = plan.tables.find_index({ held => held == wanted.table }) ?? plan.tables.len()
+            if table == plan.tables.len() { plan.tables.push(wanted.table) }
+            plan.lanes.push(Lane { column, table, share: need.share })
+            plan.needs.push(number)
+            plan.owed.push([])
+            plan.named.push([])
+        }
+    }
+}
+
+/// How the tables stand in a run. One that the history has given up stays with the file.
+priv fn FillPlan.begin_run(mut plan: FillPlan, history: History, on: record.file.Recording, at: u64) {
+    let names = History.nothing()
+    names.tables = plan.tables.clone()
+    names.lanes = plan.lanes.clone()
+    let unheld: Vec<Unheld> = []
+    let RunHistory { tables, lacking, .. } = names.begin_run(on, on.runs[at], on.container.runs[at].clone(), .Ok(.None), mut unheld)
+    for table in 0..plan.tables.len() {
+        let known = history.tables.find_index({ held => held == plan.tables[table] })
+        if known is .Some(place) && history.runs[at].tables[place].source == .File { tables[table].source = .File }
+    }
+    plan.unheld.append_move(unheld)
+    plan.runs.push((tables, lacking))
+}
+
+/// The rows of tables that the history does not know, which have all of them in every chapter, and the lists of the others.
+priv fn FillPlan.name_rows(mut plan: FillPlan, history: History, on: record.file.Recording) needs { record.file.Reading, std.tasks.Tasks } {
+    let order: Vec<ChapterFrom> = [ChapterFrom.New(at) for at in 0..history.chapters.len()]
+    let unknown: view Vec<WantedTable> = plan.unknown.tables
+    let read = std.tasks.par_map_dynamic(unknown, 1) { wanted =>
+        let rows = RowsOfTable.nothing(wanted.table)
+        let keys = rows.follow(on, on.runs)
+        for held in history.chapters { keys.add_chapter(rows, history.runs[held.run].run, .None) }
+        rows.take(move keys, order)
+        rows
+    }
+    plan.rows = read
+    for table in plan.tables {
+        let known = history.rows.tables.find_index({ held => held.table == table })
+        for at in 0..history.chapters.len() { RowLists.add(mut plan.lists, if known is .Some(place) { history.rows.tables[place].listed(at, history.runs[history.chapters[at].run].run) } else { .None }) }
+    }
+}
+
+priv fn FillPlan.name_items(mut plan: FillPlan, history: History, on: record.file.Recording) needs { record.file.Reading, std.tasks.Tasks } {
+    let asked: Vec<LaneOfRun> = []
+    for run in 0..on.runs.len() {
+        for lane in 0..plan.lanes.len() {
+            if plan.runs[run].0[plan.lanes[lane].table].source != .Held { continue }
+            // Until a look is worked out the file is asked, not told that there is none.
+            if record.looks.Look.of(plan.lanes[lane].column) is .Some(_) { plan.runs[run].1[lane] = plan.rules is .None } else { asked.push(LaneOfRun { run, lane }) }
+        }
+    }
+    let lanes: view Vec<Lane> = plan.lanes
+    let found = std.tasks.par_map_dynamic(asked, 16) { one => epochs_of(on, on.runs[one.run], lanes[one.lane].column) }
+    let next: u64 = 0
+    for epochs in move found {
+        let LaneOfRun { run, lane } = asked[next]
+        next += 1
+        match move epochs {
+            .Err(why) => {
+                let table = plan.lanes[lane].table
+                if plan.runs[run].0[table].source == .File { continue }
+                plan.runs[run].0[table].source = .File
+                plan.unheld.push(Unheld { run: history.runs[run].run, table: name_of(plan.tables[table]), why })
+            }
+            .Ok(places) => plan.name_pieces(history, on.runs[run], run, lane, places)
+        }
+    }
+    // Of a table that is left to the file nothing is held.
+    let runs: view Vec<(Vec<RunTable>, Vec<bool>)> = plan.runs
+    let named: view Vec<Lane> = plan.lanes
+    plan.items.retain { item => runs[item.run].0[named[item.lane].table].source == .Held }
+}
+
+priv fn FillPlan.name_pieces(mut plan: FillPlan, history: History, run: record.file.Run, at: u64, lane: u64, places: Vec<record.file.EpochPlace>) {
+    let (from, to) = history.runs[at].chapters
+    if from == to || places.is_empty() { return }
+    plan.runs[at].1[lane] = false
+    let firsts: Vec<i32> = [history.chapters[chapter].first for chapter in from..to]
+    let through = history.chapters[to - 1].through
+    let rows = rows_of(run, plan.lanes[lane].column.table)
+    for epoch in 0..places.len() {
+        let next: Option<i32> = if epoch + 1 < places.len() { .Some(places[epoch + 1].entry.first) } else { .None }
+        // Where a chapter begins with an epoch, that one alone has the hour (`pieces_of`).
+        if next is .Some(hour) && hour <= places[epoch].entry.last && hour > places[epoch].entry.first && !firsts.contains(hour) { plan.owed[lane].push(record.file.RunHour { run: history.runs[at].run, hour }) }
+        plan.named[lane].push(NamedHours { run: history.runs[at].run, first: places[epoch].entry.first, last: places[epoch].entry.last })
+        let (uses, pieces): (Vec<Use>, Vec<record.held.Piece>) = ([], [])
+        for (chapter, piece) in pieces_of(places[epoch].entry, next, firsts, through) {
+            uses.push(Use { lane, chapter: from + chapter })
+            pieces.push(record.held.Piece { list: RowLists.of(plan.lists, plan.lanes[lane].table, from + chapter), ..piece })
+        }
+        if !pieces.is_empty() { plan.items.push(FillItem { run: at, lane, uses, wanted: record.held.Wanted { place: places[epoch].clone(), rows, share: plan.lanes[lane].share, pieces } }) }
+    }
+}
+
+priv fn FillItem.section(item: FillItem) -> record.file.Extent { item.wanted.place.parts[0].section.extent }
+
+/// Puts the items together that begin in one section.
+priv fn FillPlan.name_sections(mut plan: FillPlan, history: History, on: record.file.Recording, moves_from: u64) {
+    plan.items.sort_by { a, b => a.section().offset.cmp(b.section().offset).then(a.lane.cmp(b.lane)) }
+    for at in 0..plan.items.len() {
+        let entry = plan.items[at].wanted.place.entry
+        let run = on.runs[plan.items[at].run].directory.run
+        let is_seeded = history.seed.has_epoch(run, plan.lanes[plan.items[at].lane].column, entry)
+        let may_move = plan.items[at].wanted.place.parts.any({ part => part.section.extent.offset >= moves_from })
+        let last = plan.sections.len()
+        if last > 0 && plan.items[at].section().offset == plan.items[at - 1].section().offset {
+            plan.sections[last - 1].to = at + 1
+            plan.sections[last - 1].first = std.num.min(plan.sections[last - 1].first, entry.first)
+            plan.sections[last - 1].last = std.num.max(plan.sections[last - 1].last, entry.last)
+            plan.sections[last - 1].is_seeded = plan.sections[last - 1].is_seeded && is_seeded
+            plan.sections[last - 1].may_move = plan.sections[last - 1].may_move || may_move
+            continue
+        }
+        plan.sections.push(FillSection { from: at, to: at + 1, run, first: entry.first, last: entry.last, raw: plan.items[at].section().raw.to_u64(), is_seeded, may_move })
+        plan.left.push(last.to_u32())
+    }
+    for section in mut plan.sections {
+        let extents: Vec<record.file.Extent> = []
+        for item in section.from..section.to {
+            for part in plan.items[item].wanted.place.parts { extents.push(part.section.extent) }
+        }
+        section.raw = record.file.raw_bytes_of(extents)
+    }
+}
+
+/// Whether it was made for the recording as the history knows it: then `begin_fill` takes it.
+pub fn FillPlan.fits(plan: FillPlan) -> bool { plan.made_for is .Some(_) }
+
+fn FillPlan.order_for(plan: FillPlan, first: Wanted) -> FillOrder {
+    let lanes: Vec<u64> = Vec.with_capacity(plan.lanes.len())
+    for lane in 0..plan.lanes.len() { lanes.push(if first.holds(plan.lanes[lane].column) { 0 } else { plan.needs[lane] + 1 }) }
+    let sections: Vec<u64> = Vec.with_capacity(plan.sections.len())
+    for one in plan.sections {
+        let need = std.u64.MAX
+        for item in one.from..one.to { need = std.num.min(need, lanes[plan.items[item].lane]) }
+        sections.push(need)
+    }
+    FillOrder { first: first.clone(), lanes, sections }
+}
+
+/// Lends the order that counts from now on.
+priv fn FillPlan.order_now(plan: FillPlan, turned: Option<FillOrder>) -> view FillOrder from { plan, turned } {
+    if turned is .Some(own) { return own }
+    plan.order
+}
+
+/// How urgent its next piece is when `first` comes before everything else: the lower the sooner. A plan that is done comes last.
+pub fn FillPlan.comes(plan: FillPlan, history: History, first: Wanted) -> u64 {
+    if plan.is_done() { return std.u64.MAX }
+    let turned: Option<FillOrder> = if plan.order.first == first { .None } else { .Some(plan.order_for(first)) }
+    let order = plan.order_now(turned)
+    let best = std.u64.MAX
+    for at in plan.left { best = std.num.min(best, plan.waits(order, at) >> 32) }
+    let need = plan.need_of_looks(order)
+    for one in plan.looks { best = std.num.min(best, plan.waits_for_looks(history, need, one) >> 32) }
+    best
+}
+
+/// Every piece costs a round of whoever draws besides, so while nobody moves the hour one has so many times as much. Whoever waits for something else ends it at the next section (`stop`).
+const AT_REST: u64 = 4
+/// How many raw bytes the next piece has. `left`: the next section last. What lies around the hand comes in short pieces also at rest, for somebody may be waiting for just that.
+fn FillPlan.bytes_for(plan: FillPlan, order: FillOrder, left: [u32], rests: bool) -> u64 {
+    if !rests || left.is_empty() { return plan.pace.bytes }
+    let next = plan.waits(order, left[left.len() - 1]) & (STAYS - 1)
+    if next >> 32 < AROUND_HAND { plan.pace.bytes } else { plan.pace.bytes.saturating_mul(AT_REST) }
+}
+
+/// How many raw bytes its next piece reads when `first` comes before everything else, bounded by what remains in the plan. `rests`: as for `next_piece_for`.
+pub fn FillPlan.next_bytes(plan: FillPlan, first: Wanted, rests: bool = false) -> u64 {
+    if plan.is_done() { return 0 }
+    if plan.left.is_empty() {
+        let held: u64 = 0
+        for one in plan.looks { held = std.num.max(held, one.held_raw) }
+        return std.num.max(held, plan.look_hours.to_u64() * LOOK_HOUR_BYTES)
+    }
+    let turned: Option<FillOrder> = if plan.order.first == first { .None } else { .Some(plan.order_for(first)) }
+    let order = plan.order_now(turned)
+    let (best, raw, total, largest, count): (u64, u64, u64, u64, u64) = (std.u64.MAX, 0, 0, 0, 0)
+    for at in plan.left {
+        let own = plan.sections[at.to_u64()].raw
+        total += own
+        largest = std.num.max(largest, own)
+        let waits = plan.waits(order, at) >> 32
+        if waits > best || waits == best && count >= plan.pace.readers { continue }
+        if waits < best {
+            best = waits
+            raw = 0
+            count = 0
+        }
+        raw += own
+        count += 1
+    }
+    std.num.min(total, std.num.max(std.num.max(raw, largest), if rests { plan.pace.bytes.saturating_mul(AT_REST) } else { plan.pace.bytes }))
+}
+/// Has the next piece read half as much: there was no memory for it.
+pub fn FillPlan.halve(mut plan: FillPlan) {
+    plan.pace.bytes = std.num.max(plan.pace.bytes / 2, LEAST_BYTES)
+    plan.pace.readers = std.num.max(plan.pace.readers / 2, 1)
+    plan.look_hours = std.num.max(plan.look_hours / 2, LEAST_LOOK_HOURS)
+}
+
+/// Current target raw bytes and look-hour window of the next piece.
+pub fn FillPlan.piece_limits(plan: FillPlan) -> (u64, i32) { (plan.pace.bytes, plan.look_hours) }
+
+/// From now on what this hour needs comes first. `direction` is above zero in a drag to later hours and below it in one back.
+pub fn FillPlan.turn_to(mut plan: FillPlan, asked: record.file.RunHour, direction: i32) {
+    if plan.asked == asked && (plan.direction >= 0) == (direction >= 0) { return }
+    plan.asked = asked
+    plan.direction = direction
+    plan.is_sorted = false
+}
+
+/// Whether nothing of it is left to read. A plan that does not fit its history has nothing: `begin_fill` says so.
+pub fn FillPlan.is_done(plan: FillPlan) -> bool { plan.left.is_empty() && plan.looks.is_empty() }
+
+/// Hours against the drag are worth as much as this many times as far ahead.
+const BEHIND: u64 = 4
+priv const FARTHEST: u64 = 0xf_ffff
+priv const LAST_NEED: u64 = 0x3ff
+
+/// What lies where the recorder moves nothing can wait for everything else.
+priv const STAYS: u64 = 1 << 63
+
+/// But not the hour that somebody waits for, nor so many behind it, counted as the way there: a picture may be waiting for them, and a drag or a clock that plays comes there next. However long the campaign is, these are a few
+/// pieces, so what may move has to wait only for a moment.
+const AROUND_HAND: u64 = 1_024
+
+/// How long a section can wait: whether it lies where it is for good and nobody is near, then by need, by the asked run, and by how far the drag has to go to its hours. What the first picture's epochs answer comes
+/// behind everything else. The place of the section is in the lowest bits.
+fn FillPlan.waits(plan: FillPlan, order: FillOrder, at: u32) -> u64 {
+    let one = plan.sections[at.to_u64()]
+    held_back(plan.wait_for(order.sections[at.to_u64()], one.is_seeded, one.run, one.first, one.last), one.may_move) | at.to_u64()
+}
+/// The same for hours whose looks are left. They are worked out of the columns.
+priv fn FillPlan.waits_for_looks(plan: FillPlan, history: History, need: u64, one: LookHours) -> u64 {
+    held_back(plan.wait_for(need, one.is_seeded, history.runs[one.run].run, one.first, one.last), one.may_move)
+}
+/// `own` of `wait_for` is as low as this only for the columns of `FillOrder.first`, in the asked run.
+priv fn held_back(own: u64, may_move: bool) -> u64 { if may_move || own < (AROUND_HAND << 32) { own } else { own | STAYS } }
+
+priv fn FillPlan.wait_for(plan: FillPlan, need: u64, is_seeded: bool, run: u32, first: i32, last: i32) -> u64 {
+    let hour = plan.asked.hour.to_i64()
+    let (ahead, back) = (std.num.max(first.to_i64() - hour, 0).to_u64(), std.num.max(hour - last.to_i64(), 0).to_u64())
+    let far = if plan.direction >= 0 { ahead + BEHIND * back } else { BEHIND * ahead + back }
+    let is_elsewhere: u64 = if run == plan.asked.run { 0 } else { 1 }
+    let own = if is_seeded { LAST_NEED } else { std.num.min(need, LAST_NEED - 1) }
+    (own << 53) | (is_elsewhere << 52) | (std.num.min(far, FARTHEST) << 32)
+}
+
+/// Reads the next piece. How large it is and with how many readers follows what the pieces before it took on this computer and this disk. When `stop` is
+/// raised it ends with the sections at hand. The plan is as before until `take_piece`. `opened`: what is taken in before this piece, whose hours stay open here too.
+pub fn FillPlan.next_piece(plan: FillPlan, history: History, on: record.file.Recording, stop: std.sync.Atomic<bool>, opened: Option<view OpenNews> = .None) -> FillPiece needs { record.file.Reading, std.tasks.Tasks } { plan.next_piece_for(history, on, stop, plan.order.first, opened) }
+
+/// The same, and the columns of `first` come before all others from now on, whichever need names them. `rests`: nobody moves the hour, so a piece that brings nothing to the hours around it may be longer (`AT_REST`).
+pub fn FillPlan.next_piece_for(plan: FillPlan, history: History, on: record.file.Recording, stop: std.sync.Atomic<bool>, first: Wanted, opened: Option<view OpenNews> = .None, rests: bool = false) -> FillPiece needs { record.file.Reading, std.tasks.Tasks } { plan.next_piece_if(history, on, stop, first, opened, rests, { _ => true }) }
+
+priv fn FillPlan.sorted_left(plan: FillPlan, order: FillOrder) -> Vec<u32> {
+    let keys: Vec<u64> = [plan.waits(order, at) for at in plan.left]
+    keys.sort_by { a, b => b.cmp(a) }
+    [(key & 0xffff_ffff).to_u32() for key in keys]
+}
+
+/// The same, checking `fits` before each wave of sections or looks. When refused mid-piece, unread sections stay in `piece.left` and `piece.is_put_off` is raised.
+pub fn FillPlan.next_piece_if(plan: FillPlan, history: History, on: record.file.Recording, stop: std.sync.Atomic<bool>, first: Wanted, opened: Option<view OpenNews>, rests: bool, fits: |u64| -> bool) -> FillPiece needs { record.file.Reading, std.tasks.Tasks } {
+    let turned: Option<FillOrder> = if plan.order.first == first { .None } else { .Some(plan.order_for(first)) }
+    let order = plan.order_now(turned)
+    let left: Vec<u32> = if plan.is_sorted && turned is .None { plan.left.clone() } else { plan.sorted_left(order) }
+    let piece = FillPiece { made_for: history.stamp, lanes: [], given_up: [], untold: [], unheld: [], left, looks: plan.looks.clone(), look_hours: plan.look_hours, asked: plan.asked, direction: plan.direction, order: .None, pace: plan.pace, epochs: 0 }
+    if plan.is_done() { return piece }
+    let found: Vec<(Use, record.held.Era)> = if plan.looks_next(order, history, piece.left) is .Some(at) { plan.read_looks(history, on, at, mut piece, fits) } else { plan.read_sections(order, history, on, stop, rests, mut piece, fits) }
+    found.sort_by { a, b => a.0.chapter.cmp(b.0.chapter).then(a.0.lane.cmp(b.0.lane)) }
+    // How many eras each lane of a chapter gets: most get one, there are tens of thousands of them, and a list that grows begins with room for four.
+    let counts: Vec<u64> = []
+    for at in 0..found.len() { if at > 0 && found[at].0.chapter == found[at - 1].0.chapter && found[at].0.lane == found[at - 1].0.lane { counts[counts.len() - 1] += 1 } else { counts.push(1) } }
+    for (use_, era) in move found {
+        let lane = plan.first_lane + use_.lane
+        let last = piece.lanes.len()
+        if last == 0 || piece.lanes[last - 1].chapter != use_.chapter || piece.lanes[last - 1].lane != lane { piece.lanes.push(LaneNews { chapter: use_.chapter, lane, eras: Vec.with_capacity(counts[last]), order: [], marks: [], broken: .None }) }
+        let at = piece.lanes.len() - 1
+        piece.lanes[at].eras.push(era)
+    }
+    let lanes: view Vec<LaneNews> = piece.lanes
+    let settled = std.tasks.par_map_dynamic(Vec.from_fn(lanes.len()) { at => at }, 16) { at => history.settle_lane(lanes[at]) }
+    let next: u64 = 0
+    for (order, marks, broken) in move settled {
+        piece.lanes[next].order = order
+        piece.lanes[next].marks = marks
+        piece.lanes[next].broken = broken
+        next += 1
+    }
+    // What is new is packed as soon as it was compared with what is beside it, so that a campaign does not lie open as a whole. Near the hand that waits until the hand has left it.
+    let reach: Option<Around> = if opened is .Some(own) { .Some(own.reach) } else { history.reach }
+    std.tasks.par_for_chunks_mut(mut piece.lanes, 8) { _, mut part =>
+        let folder = record.held.Folder.open(history.packs_from, history.stretches_of) catch { _ => return }
+        for own in mut part {
+            let run = history.runs[history.chapters[own.chapter].run].run
+            for era in mut own.eras { pack_one(mut era, run, reach, mut folder) }
+        }
+        folder.close()
+    }
+    piece.order = turned
+    piece
+}
+
+/// Which of the looks that are left come next, or none when a section does. The seed answers for recorded columns meanwhile, but a look that is not held
+/// has to be worked out for each hour that is shown, which costs more than all columns together: of what is as near they come first.
+fn FillPlan.looks_next(plan: FillPlan, order: FillOrder, history: History, left: [u32]) -> Option<u64> {
+    let need = plan.need_of_looks(order)
+    let (best, chosen): (u64, Option<u64>) = (std.u64.MAX, .None)
+    for at in 0..plan.looks.len() {
+        let one = plan.looks[at]
+        let waits = plan.waits_for_looks(history, need, one)
+        if chosen is .None || waits < best {
+            best = waits
+            chosen = .Some(at)
+        }
+    }
+    if left.is_empty() || best >> 32 <= plan.waits(order, left[left.len() - 1]) >> 32 { chosen } else { .None }
+}
+
+priv fn FillPlan.need_of_looks(plan: FillPlan, order: FillOrder) -> u64 {
+    let need = LAST_NEED - 1
+    for lane in 0..plan.lanes.len() { if record.looks.Look.of(plan.lanes[lane].column) is .Some(_) { need = std.num.min(need, order.lanes[lane]) } }
+    need
+}
+
+/// Multiple of raw section bytes checked against memory before unpacking a wave of eras.
+const ERA_ROOM_TIMES: u64 = 4
+
+/// Total raw bytes of every distinct file section referenced by `wanted[from..to]`.
+fn wave_section_bytes(wanted: [record.held.Wanted], from: u64, to: u64) -> u64 {
+    let extents: Vec<record.file.Extent> = []
+    for i in from..to {
+        for part in wanted[i].place.parts { extents.push(part.section.extent) }
+    }
+    record.file.raw_bytes_of(extents)
+}
+
+priv fn FillPlan.read_sections(plan: FillPlan, order: FillOrder, history: History, on: record.file.Recording, stop: std.sync.Atomic<bool>, rests: bool, mut piece: FillPiece, fits: |u64| -> bool) -> Vec<(Use, record.held.Era)> needs { record.file.Reading, std.tasks.Tasks } {
+    let (taken, raw): (Vec<u32>, u64) = ([], 0)
+    let most = plan.bytes_for(order, piece.left, rests)
+    while !piece.left.is_empty() {
+        let at = piece.left[piece.left.len() - 1]
+        // What the asked hour lacks comes in one piece, as far as there are readers for it: one behind the other a few long columns would keep the picture waiting as long as all of them take together.
+        let is_as_urgent = !taken.is_empty() && taken.len() < plan.pace.readers && plan.waits(order, at) >> 32 == plan.waits(order, taken[0]) >> 32
+        if !taken.is_empty() && raw >= most && !is_as_urgent { break }
+        piece.left.truncate(piece.left.len() - 1)
+        taken.push(at)
+        raw += plan.sections[at.to_u64()].raw
+    }
+    let out: Vec<(Use, record.held.Era)> = []
+    let missed: Vec<u32> = []
+    let wave_limit = std.num.max(plan.pace.readers, 1)
+    let began = std.perf.now_ns()
+    let (wave_from, read_raw): (u64, u64) = (0, 0)
+    while wave_from < taken.len() {
+        let (wave_to, wave_sum): (u64, u64) = (wave_from, 0)
+        while wave_to < taken.len() && wave_to - wave_from < wave_limit {
+            let next_raw = plan.sections[taken[wave_to].to_u64()].raw
+            if wave_to > wave_from && wave_sum + next_raw > plan.pace.bytes { break }
+            wave_sum += next_raw
+            wave_to += 1
+        }
+        let (chosen, wanted): (Vec<u64>, Vec<record.held.Wanted>) = ([], [])
+        for i in wave_from..wave_to {
+            let own = plan.sections[taken[i].to_u64()]
+            for item in own.from..own.to {
+                chosen.push(item)
+                wanted.push(plan.items[item].wanted.clone())
+            }
+        }
+        let wave_raw = wave_section_bytes(wanted.view_of(), 0, wanted.len())
+        if wave_raw > 0 && !fits(wave_raw * ERA_ROOM_TIMES) {
+            piece.is_put_off = true
+            for i in wave_from..taken.len() { missed.push(taken[i]) }
+            break
+        }
+        let made = record.held.eras_until(on, wanted, plan.lists.lists, plan.pace.readers, stop)
+        let is_read = [one is .Some(_) for one in made]
+        // A section is read as a whole or not at all. Those that are left stay the next ones.
+        let (place, stopped): (u64, bool) = (0, false)
+        for i in wave_from..wave_to {
+            let at = taken[i]
+            let own = plan.sections[at.to_u64()]
+            if !is_read[place] {
+                missed.push(at)
+                stopped = true
+            } else { read_raw += own.raw }
+            place += own.to - own.from
+        }
+        let next: u64 = 0
+        for one in move made {
+            let item: view FillItem = plan.items[chosen[next]]
+            next += 1
+            let .Some(eras) = move one else { continue }
+            piece.epochs += 1
+            match move eras {
+                .Err(why) => piece.given_up.push((item.run, plan.lanes[item.lane].table, why.text()))
+                .Ok(own) => for era in move own { if use_of(history, item.uses, era) is .Some(use_) { out.push((use_, era)) } }
+            }
+        }
+        if stopped || stop.load(.Acquire) {
+            for i in wave_to..taken.len() { missed.push(taken[i]) }
+            break
+        }
+        wave_from = wave_to
+    }
+    let took = std.perf.now_ns() - began
+    if missed.is_empty() && !piece.is_put_off { piece.pace.learn(read_raw, took) }
+    missed.reverse()
+    piece.left.append_copy(missed)
+    remap_given_up(history, plan, mut piece.given_up)
+    out
+}
+
+priv fn remap_given_up(history: History, plan: FillPlan, mut given_up: Vec<(u64, u64, str)>) {
+    for at in 0..given_up.len() { given_up[at].1 = history.tables.find_index({ held => held == plan.tables[given_up[at].1] }) ?? std.u64.MAX }
+}
+
+/// The chapter that holds the hours of an era.
+priv fn use_of(history: History, uses: [Use], era: record.held.Era) -> Option<Use> {
+    for one in uses { if era.first <= history.chapters[one.chapter].through { return .Some(one) } }
+    .None
+}
+
+/// The first piece of looks has so many hours, and each one behind it twice as many as long as that is done soon: what a stretch reads for the hours at its
+/// ends weighs less the longer it is.
+priv const FIRST_LOOK_HOURS: i32 = 1_024
+priv const LEAST_LOOK_HOURS: i32 = 32
+priv const LOOK_HOUR_BYTES: u64 = 512
+priv const LOOKS_NS: u64 = 100_000_000
+
+/// The part of a stretch that comes next: from the asked hour on in the direction of the drag, or from the end that is nearest to it.
+priv fn FillPlan.part_of(plan: FillPlan, history: History, one: LookHours) -> (i32, i32) {
+    let length = plan.look_hours.to_i64() - 1
+    let (first, last) = (one.first.to_i64(), one.last.to_i64())
+    let is_asked = history.runs[one.run].run == plan.asked.run
+    let hour = std.num.min(std.num.max(if is_asked { plan.asked.hour.to_i64() } else { first }, first), last)
+    if hour == last && hour > first { return (std.num.max(first, last - length).to_i32(), one.last) }
+    if plan.direction < 0 && hour > first { return (std.num.max(first, hour - length).to_i32(), hour.to_i32()) }
+    (hour.to_i32(), std.num.min(last, hour + length).to_i32())
+}
+
+/// The looks of the next hours of a stretch. Those that lie in the recording come as a whole.
+priv fn FillPlan.read_looks(plan: FillPlan, history: History, on: record.file.Recording, chosen: u64, mut piece: FillPiece, fits: |u64| -> bool) -> Vec<(Use, record.held.Era)> needs { record.file.Reading, std.tasks.Tasks } {
+    let out: Vec<(Use, record.held.Era)> = []
+    let one = plan.looks[chosen]
+    let run = one.run
+    let .Some(rules) = plan.rules else {
+        piece.looks = []
+        return out
+    }
+    let (from, to) = history.runs[run].chapters
+    let firsts: Vec<i32> = [history.chapters[chapter].first for chapter in from..to]
+    let through = history.chapters[to - 1].through
+    let began = std.perf.now_ns()
+    let asked = plan.part_of(history, one)
+    let (low, high) = record.looks.reach(on, run, asked.0, asked.1)
+    let (begins, ends) = (std.num.max(low, one.first), std.num.min(high, one.last))
+    let unpacker = on.container.unpacker()
+    let read = try record.looks.of_hours_if(on, run, begins, ends, rules, record.write.Stop.new(), mut unpacker, .Some(plan.keys), fits)
+    unpacker.close()
+    let told: Result<record.looks.Looks, record.write.NotWritten> = match move read {
+        .Ok(.None) => {
+            piece.is_put_off = true
+            return out
+        }
+        .Ok(.Some(own)) => .Ok(own)
+        .Err(why) => .Err(why)
+    }
+    let is_every = if told is .Ok(looks) { looks.first < begins || ends < looks.through } else { true }
+    piece.looks = []
+    for at in 0..plan.looks.len() {
+        let other = plan.looks[at]
+        if other.run != run || (at != chosen && !is_every) { piece.looks.push(other) } else if at == chosen && !is_every {
+            if other.first < begins { piece.looks.push(LookHours { last: begins - 1, ..other }) }
+            if ends < other.last { piece.looks.push(LookHours { first: ends + 1, ..other }) }
+        }
+    }
+    if std.perf.now_ns() - began < LOOKS_NS { piece.look_hours = std.num.min(plan.look_hours, std.i32.MAX / 2) * 2 }
+    let press = record.held.Press.new()
+    for lane in 0..plan.lanes.len() {
+        let .Some(look) = record.looks.Look.of(plan.lanes[lane].column) else { continue }
+        let table = plan.lanes[lane].table
+        if plan.runs[run].0[table].source != .Held { continue }
+        // As in `Followed.take_looks`: without it the look counts as not recorded, and the table is none the worse for that.
+        let .Ok(looks) = told else {
+            piece.untold.push((run, plan.first_lane + lane))
+            continue
+        }
+        if looks.unread(look).len() > 0 {
+            piece.untold.push((run, plan.first_lane + lane))
+            piece.unheld.push(Unheld { run: looks.run, table: look.name(), why: looks.unread(look)[0].why.clone() })
+            continue
+        }
+        let trace = looks.trace(look)
+        let (uses, pieces): (Vec<Use>, Vec<record.held.Piece>) = ([], [])
+        for (chapter, own) in pieces_of(record.file.EpochEntry.new(trace.first, trace.last, true, 0, 0), .None, firsts, through) {
+            uses.push(Use { lane, chapter: from + chapter })
+            pieces.push(record.held.Piece { list: RowLists.of(plan.lists, table, from + chapter), ..own })
+        }
+        for era in move press.pieces(trace, origin_of_look(trace), plan.lanes[lane].share, pieces, plan.lists.lists) { if use_of(history, uses, era) is .Some(use_) { out.push((use_, era)) } }
+    }
+    out
+}
+
+/// How a lane stands with its new eras: their order, its marks, and the first hour in which one of the new ones does not agree with its neighbour.
+priv fn History.settle_lane(history: History, news: LaneNews) -> (Vec<u32>, Vec<Mark>, Option<i32>) needs { record.file.Reading } {
+    let chapter: view Chapter = history.chapters[news.chapter]
+    let (old, new) = (chapter.lanes[news.lane].view_of(), news.eras.view_of())
+    let known = old.len()
+    let order: Vec<u32> = if chapter.order[news.lane].is_empty() { Vec.from_fn(known) { at => at.to_u32() } } else { chapter.order[news.lane].clone() }
+    for at in 0..new.len() { order.push((known + at).to_u32()) }
+    order.sort_by { a, b => era_of(old, new, a).first.cmp(era_of(old, new, b).first).then(era_of(old, new, a).last.cmp(era_of(old, new, b).last)) }
+    let (broken, is_rising): (Option<i32>, bool) = (.None, true)
+    for at in 1..order.len() {
+        if order[at] < order[at - 1] { is_rising = false }
+        if broken is .Some(_) || std.num.max(order[at], order[at - 1]).to_u64() < known { continue }
+        if !record.held.joins(era_of(old, new, order[at - 1]), era_of(old, new, order[at])) { broken = .Some(era_of(old, new, order[at]).first) }
+    }
+    let marks: Vec<Mark> = Vec.with_capacity(chapter.mark_count())
+    let (place, block): (u64, u64) = (0, 0)
+    for at in 0..chapter.mark_count() {
+        let hour = chapter.first + at.to_i32() * MARK_HOURS
+        while place + 1 < order.len() && era_of(old, new, order[place + 1]).first < hour {
+            place += 1
+            block = 0
+        }
+        block = era_of(old, new, order[place]).block_at(hour, block)
+        marks.push(Mark { era: place.to_u32(), block: block.to_u32() })
+    }
+    if is_rising { order.clear() }
+    (order, marks, broken)
+}
+
+/// The era with this number, which counts on from the old ones to the new.
+@inline
+priv fn era_of(old: [record.held.Era], new: [record.held.Era], at: u32) -> view record.held.Era from { old, new } {
+    if at.to_u64() < old.len() { return old[at.to_u64()] }
+    new[at.to_u64() - old.len()]
+}
+
+/// Makes room for the columns of the plan, beside those that others are filling. No file is read, so it fits between two pictures. Says no, and changes nothing, when the history is another
+/// one by now, has got other columns since or has not followed the recording: then make a new plan.
+pub fn History.begin_fill(mut history: History, mut plan: FillPlan) -> bool {
+    if plan.made_for != .Some(history.stamp) || plan.first_lane != history.lanes.len() { return false }
+    if plan.lanes.is_empty() { return true }
+    if history.looks is .None { history.looks = plan.rules }
+    history.every.add_all(plan.unknown)
+    let known = history.tables.len()
+    let places: Vec<u64> = []
+    for table in plan.tables {
+        let place = history.tables.find_index({ held => held == table }) ?? history.tables.len()
+        if place == history.tables.len() { history.tables.push(table) }
+        places.push(place)
+    }
+    for lane in plan.lanes { history.lanes.push(Lane { column: lane.column, table: places[lane.table], share: lane.share }) }
+    for run in 0..history.runs.len() {
+        for table in 0..places.len() {
+            let own: view RunTable = plan.runs[run].0[table]
+            if places[table] >= known { history.runs[run].tables.push(RunTable { source: own.source.clone(), stands: own.stands.clone(), truncatable: own.truncatable }) } else if own.source == .File { history.runs[run].tables[places[table]].source = .File }
+        }
+        history.runs[run].lacking.append_copy(plan.runs[run].1)
+    }
+    for chapter in mut history.chapters { chapter.widen(plan.lanes.len()) }
+    history.rows.tables.append_move(std.mem.replace(mut plan.rows, []))
+    for one in std.mem.replace(mut plan.unheld, []) { history.note_unheld(one) }
+    if history.filling is .None { history.filling = .Some(plan.first_lane) }
+    history.owed.append_move(std.mem.replace(mut plan.owed, []))
+    history.named.append_move(std.mem.replace(mut plan.named, []))
+    history.plans += 1
+    plan.is_open = true
+    if plan.is_done() { history.end_fill(mut plan) }
+    true
+}
+
+/// Room for more lanes, of which no era is there yet.
+priv fn Chapter.widen(mut chapter: Chapter, more: u64) {
+    let (before, count) = (chapter.lanes.len(), chapter.mark_count())
+    for _ in 0..more { chapter.lanes.push([]) }
+    // The lanes that another plan is filling keep theirs.
+    while chapter.order.len() < chapter.lanes.len() { chapter.order.push([]) }
+    let marks: Vec<Mark> = Vec.with_capacity(count * chapter.lanes.len())
+    for at in 0..count {
+        for lane in 0..before { marks.push(chapter.marks[at * before + lane]) }
+        for _ in 0..more { marks.push(Mark { era: 0, block: 0 }) }
+    }
+    chapter.marks = move marks
+}
+
+priv fn History.note_unheld(mut history: History, one: Unheld) { if !history.unheld.any({ held => held.run == one.run && held.table == one.table }) { history.unheld.push(one.clone()) } }
+
+/// Leaves a table of a run to the file.
+priv fn History.give_up(mut history: History, run: u64, table: u64, why: str) {
+    if history.runs[run].tables[table].source == .File { return }
+    history.runs[run].tables[table].source = .File
+    history.note_unheld(Unheld { run: history.runs[run].run, table: name_of(history.tables[table]), why: why.clone() })
+}
+
+/// Takes in what a piece of the plan has read. No file is read and no cell is copied, so it fits between two pictures. A view goes on as it was. Says
+/// no, and changes nothing, when the history is not the one that the piece was read for.
+pub fn History.take_piece(mut history: History, mut plan: FillPlan, move piece: FillPiece) -> bool {
+    if history.filling is .None || piece.made_for != history.stamp { return false }
+    let FillPiece { lanes, given_up, untold, unheld, left, looks, look_hours, asked, direction, order: turned, pace, .. } = move piece
+    if move turned is .Some(own) { plan.order = own }
+    plan.left = left
+    plan.looks = looks
+    plan.look_hours = look_hours
+    plan.pace = pace
+    plan.is_sorted = plan.asked == asked && (plan.direction >= 0) == (direction >= 0)
+    let width = history.lanes.len()
+    for news in move lanes {
+        let LaneNews { chapter, lane, eras, order, marks, broken } = move news
+        history.chapters[chapter].lanes[lane].append_move(eras)
+        history.chapters[chapter].order[lane] = order
+        for at in 0..marks.len() { history.chapters[chapter].marks[at * width + lane] = marks[at] }
+        if broken is .Some(hour) { history.give_up(history.chapters[chapter].run, history.lanes[lane].table, "its changes do not lead to the state that the file has at hour $hour") }
+    }
+    for (run, table, why) in given_up { history.give_up(run, table, why) }
+    for (run, lane) in untold { history.runs[run].lacking[lane] = true }
+    for one in unheld { history.note_unheld(one) }
+    if plan.is_done() { history.end_fill(mut plan) }
+    true
+}
+
+/// A plan has nothing left. Behind the last one the eras of every lane are put in the order of their hours, by which the marks count already.
+priv fn History.end_fill(mut history: History, mut plan: FillPlan) {
+    if !plan.is_open { return }
+    plan.is_open = false
+    history.plans -= 1
+    if history.plans > 0 { return }
+    for chapter in mut history.chapters {
+        for lane in 0..chapter.lanes.len() { if !chapter.order[lane].is_empty() { chapter.lanes[lane].sort_by { a, b => a.first.cmp(b.first).then(a.last.cmp(b.last)) } } }
+        chapter.order = []
+    }
+    history.filling = .None
+    history.owed = []
+    history.named = []
+    // The eras have other numbers now.
+    history.stamp = stamped(history.stamp, history.lanes.len())
+    if history.holds_seed() { plan.gone = std.mem.replace(mut history.seed, Seed.nothing()) }
+}

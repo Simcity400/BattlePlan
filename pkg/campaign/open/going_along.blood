@@ -1,0 +1,72 @@
+/// The weight of an open campaign goes to somebody beside the frames, who answers the questions of a page at an hour, and comes back: what was found in its runs, what the runs bring along, the columns near the shown
+/// hour. With 22 years that is more than a gigabyte, so nobody copies it, and nothing is locked: it is with the one or with the other.
+///
+///     let companion = campaign.companion(move hand)?          // once, when the campaign begins to play: a hand on the file of its own, and the histories
+///     campaign.go_along(mut companion)                        // the task that draws, between two turns: some comparisons
+///     sends companion .. comes back
+///     campaign.come_back(mut companion)
+///
+/// While it is away the campaign knows its histories, its records, who held which slot and which state it is in, and nothing else: whoever asks it for a figure or a finding, or hands it a new one, has to wait.
+namespace campaign.open
+
+/// `hand`: opened beside the frames at the state that this campaign has; it refuses one of another state.
+pub fn Campaign.companion(campaign: Campaign, move hand: Hand) -> Campaign needs { std.sys.Fs } fails { NotStarted } {
+    if hand.recording.container.revision() != campaign.recording.container.revision() {
+        hand.close()
+        fail NotStarted.Changed
+    }
+    let Hand { recording } = move hand
+    let own = Campaign.new(move recording, campaign.histories.clone(), campaign.lines.clone())
+    own.told = campaign.told.clone()
+    // The first `go_along` brings it all.
+    own.state = 0
+    own
+}
+/// Whether it reads the file as the campaign does by now.
+pub fn Campaign.is_companion_of(own: Campaign, campaign: Campaign) -> bool { own.recording.container.revision() == campaign.recording.container.revision() }
+/// Nobody plays any more: its hand is what is left to be closed. The shelf of its pages goes here, or every pause and every save during a play would keep one state's pages until the program ends.
+pub fn Campaign.into_hand(move companion: Campaign) -> Hand {
+    let Campaign { recording, pages, .. } = move companion
+    pages.close()
+    Hand { recording }
+}
+
+/// What questions go through, from the one to the other.
+priv fn swap_weight(mut one: Campaign, mut other: Campaign) {
+    std.mem.swap(mut one.found, mut other.found)
+    std.mem.swap(mut one.kept, mut other.kept)
+    std.mem.swap(mut one.entries, mut other.entries)
+    std.mem.swap(mut one.places, mut other.places)
+    std.mem.swap(mut one.histories_over, mut other.histories_over)
+    for at in 0..std.num.min(one.of_lines.len(), other.of_lines.len()) { std.mem.swap(mut one.of_lines[at].played, mut other.of_lines[at].played) }
+}
+pub fn Campaign.go_along(mut campaign: Campaign, mut companion: Campaign) {
+    let is_other = companion.state != campaign.state
+    if is_other {
+        companion.lines = campaign.lines.clone()
+        companion.histories = campaign.histories.clone()
+        companion.choices = campaign.choices.clone()
+        companion.renewals = campaign.renewals.clone()
+        companion.orders_anew_from = campaign.orders_anew_from.clone()
+    }
+    if is_other || companion.has_tenures != campaign.has_tenures || companion.of_lines.len() != campaign.of_lines.len() {
+        companion.of_lines = []
+        for own in campaign.of_lines { companion.of_lines.push(facts.all.LineFacts { tenures: own.tenures.clone(), ..nothing_of_a_line() }) }
+    }
+    companion.has_tenures = campaign.has_tenures
+    companion.unsure = campaign.unsure.clone()
+    // Which they are goes along with what was read of them (`LineFacts.played`), or everything that goes by them is awaited for ever.
+    companion.orders = campaign.orders.clone()
+    companion.wants = campaign.wants.clone()
+    companion.state = campaign.state
+    companion.recorded = campaign.recorded
+    companion.renewed = campaign.renewed
+    companion.taken = campaign.taken
+    companion.named = campaign.named
+    companion.called = campaign.called
+    companion.moves = campaign.moves
+    companion.came_from = campaign.came_from
+    companion.anew_from = campaign.anew_from
+    swap_weight(mut campaign, mut companion)
+}
+pub fn Campaign.come_back(mut campaign: Campaign, mut companion: Campaign) { swap_weight(mut campaign, mut companion) }

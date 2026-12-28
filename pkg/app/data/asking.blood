@@ -1,0 +1,122 @@
+/// What of a dataset is wanted: hours, columns, rows, their order, and how many of them.
+namespace app.data
+
+/// `every`: the hours from one reading to the next. `limit`: so many rows, 0 for all of them, behind the first `after`.
+struct Ask { from_: i32, to: i32, every: u32 = 1, columns: Vec<str> = [], keys: Vec<str> = [], sort: Option<str> = .None, descending: bool = false, limit: u64 = 0, after: u64 = 0 }
+
+/// The hours that are read. The last one is always among them.
+fn Ask.hours(ask: Ask) -> Vec<i32> {
+    let step = std.num.max(ask.every, 1).to_i64()
+    let hours: Vec<i32> = []
+    let hour = ask.from_.to_i64()
+    while hour <= ask.to.to_i64() {
+        hours.push(hour.to_i32())
+        hour += step
+    }
+    if hours.is_empty() || hours[hours.len() - 1] != ask.to { hours.push(ask.to) }
+    hours
+}
+fn Ask.keeps_column(ask: Ask, key: str) -> bool { ask.columns.is_empty() || ask.columns.any({ wanted => wanted == key }) }
+/// Whether a row is among those of `--keys`: `GER` means `GER#1` and `GER#1:army` as well. `found`: by the place of the wanted key, whether any row had it.
+fn Ask.keeps_key(ask: Ask, key: str, mut found: Vec<bool>) -> bool {
+    if ask.keys.is_empty() { return true }
+    while found.len() < ask.keys.len() { found.push(false) }
+    let is_kept = false
+    for at in 0..ask.keys.len() {
+        let wanted: view str = ask.keys[at]
+        if key != wanted && !(key.starts_with(wanted) && (key[wanted.len()..].starts_with("#") || key[wanted.len()..].starts_with(":"))) { continue }
+        found[at] = true
+        is_kept = true
+    }
+    is_kept
+}
+/// The wanted keys that no row had. Nothing is said of them while there are rows that nobody has read.
+fn Ask.unmatched(ask: Ask, found: [bool], is_cut: bool) -> Vec<str> { if is_cut { [] } else { [ask.keys[at].clone() for at in 0..ask.keys.len() if at >= found.len() || !found[at]] } }
+/// The place behind the last row of the reply, where the next one goes on.
+fn Ask.end(ask: Ask) -> u64 { if ask.limit == 0 { std.u64.MAX } else { ask.after.saturating_add(ask.limit) } }
+
+/// The columns of a reading, in their order. The name stands before them, in each row.
+fn told_columns(descriptor: facts.all.Descriptor) -> Vec<facts.all.Column> {
+    if descriptor.shape != .Series { return [column.clone() for column in descriptor.columns if column.key != NAME] }
+    let all: Vec<facts.all.Column> = [facts.all.Column { key: PAINT.clone(), label: PAINT.clone(), kind: .Paint }, facts.all.Column { key: ART.clone(), label: ART.clone(), kind: .Art }]
+    for column in descriptor.columns { all.push(column.clone()) }
+    for (key, label) in [(SLOT, "Slot"), (PART, "Part"), (KEY, "Key")] { all.push(facts.all.Column { key: key.clone(), label: label.clone(), kind: .Figure }) }
+    all
+}
+const NAME: str = "name"
+const PAINT: str = "paint"
+const ART: str = "art"
+const SLOT: str = "slot"
+const PART: str = "part"
+const KEY: str = "key"
+
+/// `column.unknown` for a column that the dataset doesn't have, `args.invalid` for what a log can't do.
+fn check_selection(descriptor: facts.all.Descriptor, ask: Ask) fails { agent.Failure } {
+    let columns = told_columns(descriptor)
+    for wanted in ask.columns {
+        if has_column(columns, wanted) { continue }
+        let keys: Vec<str> = [column.key.clone() for column in columns]
+        fail agent.Failure.usage("column.unknown", "${descriptor.name} has no column $wanted.").with_hint("Its columns: ${std.text.join(keys, ", ")}.")
+    }
+    if ask.sort is .Some(sort) && !has_column(columns, sort) { fail agent.Failure.usage("column.unknown", "--sort names $sort, which ${descriptor.name} doesn't have.") }
+    if descriptor.shape == .Log && (!ask.keys.is_empty() || ask.sort.is_some() || ask.descending) {
+        fail agent.Failure.usage("args.invalid", "${descriptor.name} is a log. Logs return occurrences in recorded order and don't support --keys, --sort or --desc.")
+    }
+}
+priv fn has_column(columns: [facts.all.Column], wanted: str) -> bool { columns.any({ column => column.key == wanted || (column.is_family && wanted.starts_with(column.key)) }) }
+
+/// Which rows of table after table belong to a reply. `seen`: the rows of those before. `is_cut`: there are more behind it.
+struct Paging { after: u64, end: u64, seen: u64, is_cut: bool }
+fn Paging.of(ask: Ask) -> Paging { Paging { after: ask.after, end: ask.end(), seen: 0, is_cut: false } }
+/// Which of the next table's `count` rows belong to it, from place to place, or nothing when the table doesn't.
+fn Paging.rows(mut paging: Paging, count: u64) -> Option<(u64, u64)> {
+    let first = paging.seen
+    paging.seen += count
+    if first < paging.after && paging.seen <= paging.after { return .None }
+    if first >= paging.end {
+        paging.is_cut = true
+        return .None
+    }
+    paging.is_cut = paging.seen > paging.end
+    .Some((paging.after.saturating_sub(first), std.num.min(paging.end - first, count)))
+}
+
+/// What `data read` and `data export` were asked for. `names`: the dataset that names the rows, one or none. `out`: the file to write, `""` for a reply. `data`: the folder of `--data`, whose
+/// settings say where the game lies.
+struct Prepared { path: str, branch: Option<u64>, joins: std.BTreeMap<str, str>, is_all_shown: bool, dataset: Chosen, names: Vec<Chosen>, ask: Ask, is_csv: bool, out: str, data: Option<str> = .None }
+/// Everything that can be refused before the recording is opened. Looks at the disk, not into the recording.
+fn prepared(request: agent.request.Request, asker: app.agent.Asker) -> Prepared needs { app.agent.Outside } fails { agent.Failure } {
+    let path = app.agent.recording_of(request)?
+    let dataset = chosen(request.text("dataset") ?? "", request.pairs("param"))?
+    let (from_, to) = hours_of(request)?
+    let every: u32 = if request.whole("every") is .Some(hours) { narrow(hours) } else { 1 }
+    let ask = Ask { from_, to, every, columns: request.list("columns"), keys: request.list("keys"), sort: request.text("sort"), descending: request.flag("desc") }
+    check_selection(dataset.descriptor, ask)?
+    let is_export = request.command.name() == "data export"
+    let out: str = if is_export { app.agent.output_of_request(request, ["json", "csv"], path, asker)? } else { "" }
+    let is_csv = if is_export { game.text.lower(out).ends_with(".csv") } else { request.text("format") == .Some("csv") }
+    // A file has all rows.
+    if !is_export {
+        ask.limit = app.agent.limit_of(request, if is_csv { 0 } else { 200 })
+        ask.after = cursor(request.text("after"))?
+    }
+    let branch: Option<u64> = if request.whole("branch") is .Some(number) { .Some(if number < 0 { std.u64.MAX } else { number.to_u64() }) } else { .None }
+    Prepared { path, branch, joins: joins(request.list("join"))?, is_all_shown: request.flag("showHidden"), names: names_for(dataset.descriptor), dataset, ask, is_csv, out, data: request.data.clone() }
+}
+priv fn narrow(hours: i64) -> u32 { if hours < 0 || hours > std.u32.MAX.to_i64() { std.u32.MAX } else { hours.to_u32() } }
+/// `--hour`, or `--from` and `--to`.
+priv fn hours_of(request: agent.request.Request) -> (i32, i32) fails { agent.Failure } {
+    let (hour, from_, to) = (app.agent.hour_of(request, "hour")?, app.agent.hour_of(request, "from")?, app.agent.hour_of(request, "to")?)
+    if hour is .Some(only) && from_ is .None && to is .None { return (only, only) }
+    if hour is .None && from_ is .Some(first) && to is .Some(last) {
+        if first > last { fail agent.Failure.usage("args.invalid", "--from $first comes after --to $last.") }
+        return (first, last)
+    }
+    fail agent.Failure.usage("args.missing", "Give either --hour, or both --from and --to.").with_hint("Example: `${app.agent.CLI_NAME} ${request.command.example()}`.")
+}
+/// The dataset that says who a slot or a faction is, for one whose rows are called by their numbers. One that this program doesn't have is none.
+fn names_for(descriptor: facts.all.Descriptor) -> Vec<Chosen> {
+    if descriptor.shape != .Series && !descriptor.columns.any({ column => column.key == SLOT && column.kind == .Figure }) { return [] }
+    let own: Result<Chosen, agent.Failure> = try chosen(if descriptor.name == FACTION_STRENGTH { FACTION_NAMES } else { HOLDERS }, [])
+    match move own { .Ok(names) => [names], .Err(_) => [] }
+}

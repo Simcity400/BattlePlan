@@ -1,0 +1,290 @@
+/// A page while the campaign plays: how far each widget is behind the clock, how long a turn of the task that draws is, and how many pictures of the screen are dropped for it.
+///
+///     RECORDING GAME USER CACHE HOUR plays SPEEDS SECONDS [PAGE ..]
+///
+///     PLAYS|page|hours a second|turns|dropped|the most hours that a widget was behind|which|longest turn ms|95 of 100|middle|the same three of its own thread's time, ms|widgets asked anew, made anew, built anew|the same three of reading alone, ms|the longest time, ms, that a widget which was behind had no new hour|which|widgets that had none for a second and more
+///     LATE|page|hours a second|widget|the most hours that it was behind|on the average|turns in which it was more than one picture behind|the longest time without a new hour, ms
+///     ORDER|page|hour|widget        the same words are read out in another order
+///     DIFFERS|page|hour|widget|words that only the played page has|words that only the resting one has|the first of each
+///
+/// SPEEDS: hours a second with commas between them. The campaign plays SECONDS long up to HOUR. The clock is made up: it goes on by a picture of a 60 Hz screen with each turn, and by as many as the
+/// turn really took. What is worked out beside the frames takes as long as it really took and comes to the page no sooner than the made-up clock says. As in the app somebody of his own draws the charts, another
+/// one looks for pages of logs, and a third does all else. So a figure hangs on this program alone and not on how
+/// a computer shares out its processors, and the hours of a play are the same in every program that is as fast.
+///
+/// The widgets are answered and their pictures made by another one yet (`dash.page.Page.play`), who begins when the turn that sent him the job is over; with `reads` in place of `plays` the turn does it, as where
+/// nobody is there for it. How long his jobs take: JOB|page|hours a second|jobs|longest ms|95 of 100|middle.
+///
+/// A turn is taking in, laying in and building; sending to the card is not in it. At the end the clock stands: every word of every widget is held against a page that was made from nothing at that hour, and once while it
+/// played (at half the time) against one that rests at the hour that the widget says it shows. It ends with 1 where a word differs or where a widget is more than one picture behind.
+namespace parity_spain_pages
+
+const FRAME: u64 = 16_666_667
+priv const MOST_BEHIND: i32 = 1
+/// A turn that is told of by itself, in nanoseconds: LONG|page|hours a second|hour|ms|taking back|giving out charts and pages of logs|laying in and giving out|building|sheets built|the dearest of them|ms.
+priv const LONG: u64 = 8_000_000
+
+priv struct Play { speed: f64, frames: u64, late: Vec<u64>, own: Vec<u64> = [], reads: Vec<u64> = [], dropped: u64 = 0, behind: i32 = 0, which: str = "", asked: u64 = 0, made: u64 = 0, built: u64 = 0, tiles: Vec<Late> = [] }
+/// How far one widget was behind.
+@derive(Copy)
+priv struct Late { none: u64 = 0, none_run: u64 = 0, none_most: u64 = 0, most: i32 = 0, sum: i64 = 0, turns: u64 = 0, hour: Option<i32> = .None, since: u64 = 0, stood: u64 = 0 }
+/// So long without a new hour somebody sees a widget that stands still, in nanoseconds.
+priv const STANDS_STILL: u64 = 1_000_000_000
+
+/// What somebody beside the frames is done with at `at` of the made-up clock.
+struct ChartsDone { at: u64, ticket: u64, charts: Vec<campaign.open.DrawnLines> }
+struct PageDone { at: u64, ticket: u64, found: Vec<(campaign.open.Searched, campaign.open.Searcher)> }
+struct JobDone { at: u64, job: dash.page.PlayJob }
+struct Lanes { charts: Vec<ChartsDone> = [], pages: Vec<PageDone> = [], asked: u64 = 0, jobs: Vec<JobDone> = [], took: Vec<u64> = [], stop: record.write.Stop }
+/// Makes the pictures of a job. `from`: when the turn that sent it was over.
+fn Lanes.make(mut lanes: Lanes, move job: dash.page.PlayJob, own: campaign.open.Campaign, known: campaign.content.Content, beside: Beside, from: u64) needs { Reads } {
+    let (due, clock) = (job, std.time.Timer.start())
+    provide { value.missing.Met.Nowhere, campaign.content.Recorded(known, beside.countries, beside.telling, own.recording, own.lines[beside.given.line], false) } { due.run(beside.given.kinds, own) }
+    let took = clock.elapsed_ns()
+    lanes.took.push(took / 1_000)
+    lanes.jobs.push(JobDone { at: from + took, job: due })
+}
+/// Gives the page back what is made by now.
+fn Lanes.give_back(mut lanes: Lanes, mut page: dash.page.Page, own: campaign.open.Campaign, moment: dash.page.Moment, now: u64) {
+    if lanes.jobs.is_empty() || lanes.jobs[0].at > now { return }
+    for done in move std.mem.replace(mut lanes.jobs, []) { let _ = page.played(move done.job, own, moment) }
+}
+/// Hands the page what is done by now.
+fn Lanes.bring(mut lanes: Lanes, mut page: dash.page.Page, own: campaign.open.Campaign, mut tally: Tally, now: u64) needs { Reads } {
+    if !lanes.charts.is_empty() && lanes.charts[0].at <= now {
+        for done in move std.mem.replace(mut lanes.charts, []) { let ChartsDone { ticket, charts, .. } = move done; for chart in move charts { tally.charts += 1; page.drew(ROLE, ticket, own, .Some(move chart)) } }
+    }
+    if !lanes.pages.is_empty() && lanes.pages[0].at <= now {
+        for done in move std.mem.replace(mut lanes.pages, []) { let PageDone { ticket, found, .. } = move done; for one in move found { tally.logs += 1; page.searched(ROLE, ticket, own, .Some(move one)) } }
+    }
+}
+/// Gives out what the page wants next.
+fn Lanes.send(mut lanes: Lanes, mut page: dash.page.Page, own: campaign.open.Campaign, known: campaign.content.Content, beside: Beside, mut tally: Tally, now: u64) needs { Reads } fails { Failed } {
+    let line = own.lines[beside.given.line].clone()
+    lanes.asked = 0
+    let done: Result<(), Failed> = provide { campaign.content.Recorded(known, beside.countries, beside.telling, beside.on, line, false) } {
+        try {
+            if lanes.charts.is_empty() {
+                tally.ticket += 1
+                let asking = std.time.Timer.start()
+                let wanted = page.lines_job(ROLE, own, tally.ticket)
+                lanes.asked += asking.elapsed_ns()
+                if move wanted is .Some(sent) {
+                    let (job, drawn, clock, charts) = (sent, std.sync.Channel.unbounded<facts.all.DrawnChart>(), std.time.Timer.start(), Vec.new<campaign.open.DrawnLines>())
+                    let ended = try job.draw(beside.on, lanes.stop, drawn)
+                    while move drawn.try_recv() is .Ok(chart) { charts.push(campaign.open.DrawnLines.of(job.of_state(), move chart)) }
+                    drawn.release()
+                    if ended is .Err(why) { fail failed(why.text()) }
+                    lanes.charts.push(ChartsDone { at: now + clock.elapsed_ns(), ticket: tally.ticket, charts })
+                    if clock.elapsed_ms() >= 100 { say("WORK|${tally.name}|charts|${clock.elapsed_ms()}")? }
+                }
+            }
+            if lanes.pages.is_empty() {
+                tally.ticket += 1
+                let asking = std.time.Timer.start()
+                let wanted = page.search_job(ROLE, own, tally.ticket, false)
+                lanes.asked += asking.elapsed_ns()
+                if move wanted is .Some((job, held)) {
+                    let (searcher, clock) = (held, std.time.Timer.start())
+                    let found = searcher.search(beside.on, move job, lanes.stop, { => true }) catch { why => fail failed(why.text()) }
+                    lanes.pages.push(PageDone { at: now + clock.elapsed_ns(), ticket: tally.ticket, found: [(move found, move searcher)] })
+                    if clock.elapsed_ms() >= 100 { say("WORK|${tally.name}|a page of a log|${clock.elapsed_ms()}")? }
+                }
+            }
+        }
+    }
+    done?
+}
+fn played(is_beside: bool, mut own: campaign.open.Campaign, mut known: campaign.content.Content, countries: campaign.content.Countries, on: record.file.Recording, given: Given, hour: i32, speeds: [f64], seconds: u64, names: [str]) needs { Reads } fails { Failed } {
+    let anchor = sys.process.Anchor.now()
+    let (telling, drawing) = (campaign.content.Telling.new(), campaign.content.Telling.beside())
+    defer telling.close()
+    defer drawing.close()
+    let _ = made(mut own, known, countries, telling, on, given.line, "countries", [], [])?
+    let listed = dash.countries.Countries.of(countries.spans(own.of_line(given.line).tenures), campaign.content.without_states(on, own.held_columns(), own.lines[given.line]) catch { why => fail failed(why.text()) })
+    let beside = Beside { on, telling, drawing, countries, listed, given, meter: anchor.meter() }
+    let design = draw.style.Design.built_in()
+    let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE)
+    let (styles, drawings) = (tokens.styles(design), draw.icons.Drawings.new())
+    let (icons, around) = (std.BTreeMap.new<str, settings.look.IconStyle>(), widget.family.Around {})
+    let (is_wrong, ticket) = (false, 0u64)
+    for own_page in given.catalogue.pages {
+        let name = own_page.id.text.clone()
+        if !names.is_empty() && !std.slice.any(names, { wanted => wanted == name }) { continue }
+        let placements: [settings.pages.Placement] = own_page.placements.view_of()
+        let rects: Vec<draw.marks.Rect> = [draw.marks.Rect.of((at % 2).to_f32() * 720.0, (at / 2).to_f32() * 420.0, (at % 2).to_f32() * 720.0 + 700.0, (at / 2).to_f32() * 420.0 + 400.0) for at in 0..placements.len()]
+        let height = (placements.len() / 2 + 1).to_f32() * 420.0
+        let place = settings.pages.ShownPage { page: own_page.id.clone(), layout: settings.pages.LayoutId { number: 1 }, era: 0 }
+        let shown = dash.page.Shown { kinds: given.kinds, place, catalogue: given.catalogue, role: ROLE, placements, rects, area: draw.marks.Rect.of(0.0, 0.0, 1440.0, height), height, icons, around, previews: [] }
+        let cx = widget.core.Cx { tokens, styles, drawings }
+        let datasets = dash.page.datasets_of(given.kinds, given.catalogue, placements, ROLE, ROLE)
+        known.read(given.files, campaign.content.parts_of(datasets), given.stop) catch { failure => fail failed(failure.why) }
+        own.want(datasets, [])
+        for speed in speeds {
+            let page = dash.page.Page.new()
+            page.show(shown, cx)
+            let tally = Tally { name: name.clone(), ticket }
+            tally.sent = [own.missing()]
+            let hours = (seconds.to_f64() * speed).to_i32()
+            let from = std.num.max(hour - hours, given.branch.extent.first)
+            let clock = std.time.Timer.start()
+            let _ = settled(mut page, mut own, mut known, beside, mut tally, from, clock, "before it plays")?
+            build_page(mut page, dash.page.Moment.resting(from), cx, design)
+            let play = Play { speed, frames: 0, late: [] }
+            let is_half = false
+            let now: u64 = 0
+            let free_at: u64 = 0
+            let lanes = Lanes { stop: record.write.Stop.new() }
+            let whole = std.num.min(seconds * 1_000_000_000, ((hour - from).to_f64() / speed * 1.0e9).to_u64())
+            while now < whole {
+                let position = std.num.min((from.to_f64() + now.to_f64() * speed / 1.0e9), hour.to_f64())
+                let moment = dash.page.Moment { position, hours_per_second: speed, frame_rate: 60.0, is_playing: true, dt: 0.016666667f32 }
+                let (first, cpu) = (std.time.Timer.start(), beside.meter.thread_ns())
+                lanes.give_back(mut page, own, moment, now)
+                let took = first.elapsed_ns()
+                // What is given out here is asked for in the app behind the answers of a turn, which has the whole page then.
+                let back = took
+                lanes.asked = 0
+                if !page.is_played_beside(ROLE) { lanes.send(mut page, own, known, beside, mut tally, now)? }
+                took += lanes.asked
+                let turn = std.time.Timer.start()
+                let job: Option<dash.page.PlayJob> = .None
+                if is_beside {
+                    tally.ticket += 1
+                    job = page.play(track_of(beside, tally, .Player), moment, tally.ticket)
+                } else { let _ = turn_of(mut page, own, known, beside, mut tally, moment, "while it plays")? }
+                play.reads.push((took + turn.elapsed_ns()) / 1_000)
+                let laid = turn.elapsed_ns()
+                let did = build_page(mut page, moment, cx, design)
+                took += turn.elapsed_ns()
+                if is_beside && took >= LONG {
+                    let dearest = page.dearest()
+                    say("LONG|$name|$speed|${moment.hour()}|${told(took / 1_000)}|${told(back / 1_000)}|${told(lanes.asked / 1_000)}|${told(laid / 1_000)}|${told((turn.elapsed_ns() - laid) / 1_000)}|${did.built}|${dearest.0}|${told(dearest.1 / 1_000)}")?
+                }
+                play.own.push((beside.meter.thread_ns() - cpu) / 1_000)
+                if move job is .Some(due) { lanes.make(move due, own, known, beside, now + took) }
+                play.count(page, moment.hour(), took, did, now)
+                let frames = std.num.max((took + FRAME - 1) / FRAME, 1)
+                play.dropped += frames - 1
+                now += frames * FRAME
+                lanes.bring(mut page, own, mut tally, now)
+                // He takes the next work when the clock says that he is done with the last.
+                if now >= free_at {
+                    let work = std.time.Timer.start()
+                    if work_with(mut page, mut own, mut known, beside, mut tally, false)? { free_at = now + work.elapsed_ns() }
+                }
+                if !is_half && now * 2 > whole {
+                    is_half = true
+                    if !same_as_at_rest(mut page, mut own, mut known, beside, mut tally, shown, cx, design, name, "half way")? { is_wrong = true }
+                }
+            }
+            lanes.bring(mut page, own, mut tally, std.u64.MAX)
+            lanes.give_back(mut page, own, dash.page.Moment.resting(hour), std.u64.MAX)
+            if is_beside {
+                lanes.took.sort()
+                say("JOB|$name|$speed|${lanes.took.len()}|${told(share_of(lanes.took, 100))}|${told(share_of(lanes.took, 95))}|${told(share_of(lanes.took, 50))}")?
+            }
+            play.tell(name, page)?
+            for at in 0..play.tiles.len() { if play.tiles[at].turns > 0 { say("LATE|$name|$speed|${page.widgets()[at].title}|${play.tiles[at].most}|${play.tiles[at].sum / play.frames.to_i64()}|${play.tiles[at].turns}|${play.tiles[at].stood / 1_000_000}")? } }
+            for at in 0..play.tiles.len() { if play.tiles[at].none > 0 { say("EMPTY|$name|$speed|${page.widgets()[at].title}|${play.tiles[at].none}|${play.tiles[at].none_most}|${page.widgets()[at].is_hidden}")? } }
+            if play.is_behind() { is_wrong = true }
+            let _ = settled(mut page, mut own, mut known, beside, mut tally, hour, clock, "after it played")?
+            build_page(mut page, dash.page.Moment.resting(hour), cx, design)
+            if !stands_at(page, name, hour)? { is_wrong = true }
+            if !same_as_at_rest(mut page, mut own, mut known, beside, mut tally, shown, cx, design, name, "at the end")? { is_wrong = true }
+            ticket = tally.ticket
+        }
+    }
+    if is_wrong { fail failed("a widget is behind the clock, or says something else while it plays than at rest") }
+}
+/// Whether every widget that goes with the page has its hour, once everything is done.
+fn stands_at(page: dash.page.Page, name: str, hour: i32) -> bool needs { Reads } fails { Failed } {
+    let is_right = true
+    for at in 0..page.widgets().len() {
+        if page.widgets()[at].is_hidden || !page.follows(at) { continue }
+        if page.hour_of(at) is .Some(shown) && shown != hour { is_right = false; say("OLDHOUR|$name|$hour|${page.widgets()[at].title}|$shown")? }
+    }
+    is_right
+}
+fn build_page(mut page: dash.page.Page, moment: dash.page.Moment, cx: widget.core.Cx, design: draw.style.Design) -> dash.page.Did needs { Reads } {
+    provide { value.missing.Met.Nowhere, draw.text.Plain.Sevens(), draw.icons.Atlas.Empty() } { page.build(moment, draw.marks.Fades.NONE, cx, design) }
+}
+priv fn Play.count(mut play: Play, page: dash.page.Page, hour: i32, took: u64, did: dash.page.Did, now: u64) {
+    play.frames += 1
+    play.late.push(took / 1_000)
+    let (asked, made) = page.turned()
+    play.asked += asked
+    play.made += made
+    play.built += did.built.to_u64()
+    for at in 0..page.widgets().len() {
+        while play.tiles.len() <= at { play.tiles.push(Late {}) }
+        let .Some(shown) = page.hour_of(at) else {
+            if !page.widgets()[at].is_hidden { play.tiles[at].none += 1; play.tiles[at].none_run += 1; play.tiles[at].none_most = std.num.max(play.tiles[at].none_most, play.tiles[at].none_run) }
+            continue
+        }
+        play.tiles[at].none_run = 0
+        // A widget with an hour of its own stands behind the clock for good.
+        if page.widgets()[at].is_hidden || !page.follows(at) { continue }
+        let late = hour - shown
+        play.tiles[at].most = std.num.max(play.tiles[at].most, late)
+        play.tiles[at].sum += late.to_i64()
+        if late > play.one_picture() { play.tiles[at].turns += 1 }
+        if play.tiles[at].hour != .Some(shown) || late <= play.one_picture() { play.tiles[at].hour = .Some(shown); play.tiles[at].since = now } else { play.tiles[at].stood = std.num.max(play.tiles[at].stood, now - play.tiles[at].since) }
+        if late > play.behind { play.behind = late; play.which = page.widgets()[at].title.clone() }
+    }
+}
+/// A picture is so many hours long, and a widget may be one picture behind.
+priv fn Play.one_picture(play: Play) -> i32 { (play.speed / 60.0).ceil().to_i32() * MOST_BEHIND }
+priv fn Play.is_behind(play: Play) -> bool { play.behind > play.one_picture() }
+priv fn share_of(sorted: [u64], of_100: u64) -> u64 { if sorted.is_empty() { 0 } else { sorted[std.num.min(sorted.len() * of_100 / 100, sorted.len() - 1)] } }
+priv fn Play.tell(play: Play, name: str, page: dash.page.Page) needs { Reads } fails { Failed } {
+    let all = play.late.clone()
+    all.sort()
+    let own = play.own.clone()
+    own.sort()
+    let reads = play.reads.clone()
+    reads.sort()
+    let (stood, which, still): (u64, str, u64) = (0, "", 0)
+    for at in 0..play.tiles.len() {
+        if play.tiles[at].stood > stood { stood = play.tiles[at].stood; which = page.widgets()[at].title.clone() }
+        if play.tiles[at].stood >= STANDS_STILL { still += 1 }
+    }
+    say("PLAYS|$name|${play.speed}|${play.frames}|${play.dropped}|${play.behind}|${play.which}|${told(share_of(all, 100))}|${told(share_of(all, 95))}|${told(share_of(all, 50))}|${told(share_of(own, 100))} ${told(share_of(own, 95))} ${told(share_of(own, 50))}|${play.asked}, ${play.made}, ${play.built}|${told(share_of(reads, 100))} ${told(share_of(reads, 95))} ${told(share_of(reads, 50))}|${stood / 1_000_000}|$which|$still")?
+}
+/// Holds what each widget says now against a page that was made from nothing and rests at the hour that the widget shows.
+fn same_as_at_rest(mut page: dash.page.Page, mut own: campaign.open.Campaign, mut known: campaign.content.Content, beside: Beside, mut tally: Tally, shown: dash.page.Shown, cx: widget.core.Cx, design: draw.style.Design, name: str, when: str) -> bool needs { Reads } fails { Failed } {
+    let hours: Vec<i32> = []
+    for at in 0..page.widgets().len() { if page.hour_of(at) is .Some(hour) && !hours.contains(hour) { hours.push(hour) } }
+    // No widget shows an hour: nothing would be compared, and that is no agreement.
+    if hours.is_empty() { say("NOTHING|$name|$when")? }
+    let is_same = !hours.is_empty()
+    for hour in hours {
+        let other = dash.page.Page.new()
+        other.show(shown, cx)
+        let _ = settled(mut other, mut own, mut known, beside, mut tally, hour, std.time.Timer.start(), "from nothing")?
+        build_page(mut other, dash.page.Moment.resting(hour), cx, design)
+        for at in 0..std.num.min(page.widgets().len(), other.widgets().len()) {
+            if page.hour_of(at) is .None && hour == hours[0] {
+                let (here, there) = (words_in(mut page, at), words_in(mut other, at))
+                if other.hour_of(at) is .Some(_) || here != there { say("MISSES|$name|$hour $when|${page.widgets()[at].title}|${std.text.join(here.slice(0, std.num.min(here.len(), 6)), " ~ ")}|${std.text.join(there.slice(0, std.num.min(there.len(), 6)), " ~ ")}")? }
+                continue
+            }
+            if page.hour_of(at) == .Some(hour) && other.hour_of(at) != .Some(hour) { say("OTHER|$name|$hour $when|${page.widgets()[at].title}|${other.hour_of(at) is .None}")? }
+            if page.hour_of(at) != .Some(hour) || other.hour_of(at) != .Some(hour) { continue }
+            // The first word is the state: a widget that is held keeps its picture, and only that is compared.
+            let (here, there) = (words_in(mut page, at), words_in(mut other, at))
+            here[0] = ""
+            there[0] = ""
+            if here == there { continue }
+            let (sorted, other_sorted) = (here.clone(), there.clone())
+            sorted.sort()
+            other_sorted.sort()
+            if sorted == other_sorted { say("ORDER|$name|$hour $when|${page.widgets()[at].title}|the same words in another order")?; continue }
+            is_same = false
+            let gone: Vec<str> = [word.clone() for word in here if !there.contains(word)]
+            let come: Vec<str> = [word.clone() for word in there if !here.contains(word)]
+            say("DIFFERS|$name|$hour $when|${page.widgets()[at].title}|${gone.len()} of ${here.len()}|${come.len()} of ${there.len()}|${std.text.join(gone.slice(0, std.num.min(gone.len(), 4)), " ~ ")}|${std.text.join(come.slice(0, std.num.min(come.len(), 4)), " ~ ")}")?
+        }
+    }
+    is_same
+}

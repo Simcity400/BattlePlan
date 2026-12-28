@@ -1,0 +1,81 @@
+/// Where a widget goes on a page that is laid out.
+namespace app.dialogs
+
+priv fn share(n: u32, d: u32) -> settings.pages.Share { settings.pages.Share.new(n, d) }
+priv fn cell(x: settings.pages.Share, y: u16, w: settings.pages.Share, h: u16) -> settings.pages.Cell { settings.pages.Cell { x, y, w, h } }
+priv const METRICS: settings.pages.GridMetrics = settings.pages.GridMetrics { row: 24.0f32, gap: 12.0f32, least: 260.0f32 }
+priv fn page_grid() -> PageGrid { PageGrid { room: settings.pages.Room.new(1200.0, METRICS), origin: draw.marks.Point { x: 100.0, y: 50.0 } } }
+/// Two widgets side by side, each as wide as half of the page and ten rows high.
+priv fn some_pages() -> settings.pages.Pages {
+    let own = settings.pages.ViewRef { kind: "size", view: "race" }
+    let catalogue = settings.pages.Catalogue {
+        views: [settings.pages.ViewEntry { view: own.clone(), title: "Army Size", category: "Army", least_rows: 4, size: settings.pages.Size { w: share(1, 2), h: 10 }, options: [], times: [.Follow], totals: .None, is_map: false }],
+        ..settings.pages.Catalogue.new()
+    }
+    let placements: Vec<settings.pages.Placement> = []
+    for n in 0..2u32 { if catalogue.placement(own, settings.pages.PlacementId { number: n + 1 }, .Some(cell(share(n, 2), 0, share(1, 2), 10))) is .Some(placement) { placements.push(placement) } }
+    catalogue.pages = [settings.pages.DefaultPage { id: settings.pages.PageId { text: "overview" }, label: "Overview", placements }]
+    settings.pages.Pages.new(catalogue, .None)
+}
+
+test "a cell is said as people count" {
+    let own = cell(share(1, 2), 2, share(1, 3), 8)
+    assert placed_at(own) == "1/2 across, row 3, 1/3 wide by 8 rows" && moved_to(own) == "Moved to 1/2 across, row 3" && now_sized(own) == "Now 1/3 wide by 8 rows"
+    assert no_step("Army", .Move(.Up), 4) == "“Army” is at the top" && no_step("Army", .Resize(.Up), 4) == "“Army” is at its shortest, 4 rows"
+}
+test "an arrow moves a widget, and with Shift it makes it larger" {
+    assert step_of(.Left, false) == .Some(.Move(.Left)) && step_of(.Down, true) == .Some(.Resize(.Down)) && step_of(.Home, true) == .Some(.Start) && step_of(.A, false).is_none()
+}
+test "a step goes to the next place that changes something" {
+    let pages = some_pages()
+    let room = page_grid().room
+    let cells: Vec<settings.pages.Cell> = [own.cell for own in pages.placements()]
+    let stops = room.stops(cells)
+    let g = Ground { pages, room, visible: pages.placements(), stops }
+    let (left, right) = (pages.placements()[0].clone(), pages.placements()[1].clone())
+    assert g.step(left, .Move(.Left)).is_none() && g.step(left, .Start).is_none() && g.step(left, .Move(.Up)).is_none() && g.step(right, .End).is_none() && g.step(right, .Move(.Right)).is_none()
+    let moved = g.step(right, .Start)
+    assert moved is .Some(own) && own.0 == cell(settings.pages.Share.ZERO, 0, share(1, 2), 10)
+    let wider = g.step(left, .Resize(.Right))
+    assert wider is .Some(own) && own.0.w > share(1, 2) && own.0.x == settings.pages.Share.ZERO
+    let higher = g.step(left, .Resize(.Down))
+    assert higher is .Some(own) && own.0.h == 11
+}
+test "a widget that is pulled stays on the page and does not tremble between two cells" {
+    let grid = page_grid()
+    let own = cell(settings.pages.Share.ZERO, 0, share(1, 2), 10)
+    let cells = [own]
+    let (away, still) = grid.pulled(cells, own, own, draw.marks.Point { x: -500.0, y: -500.0 }, false, 4)
+    assert away == draw.marks.Point { x: 0.0, y: 0.0 } && still == own
+    // Half a row and the gap further down it is still in its row; two rows further it is not.
+    assert grid.pulled(cells, own, own, draw.marks.Point { x: 0.0, y: 20.0 }, false, 4).1 == own
+    assert grid.pulled(cells, own, own, draw.marks.Point { x: 0.0, y: 72.0 }, false, 4).1.y == 2
+    // No smaller than it can be read.
+    let small = grid.pulled(cells, own, own, draw.marks.Point { x: -5000.0, y: -5000.0 }, true, 4).1
+    assert small.h == 4 && grid.room.holds(small.w)
+}
+test "two widgets of one size change places when one lies over the other" {
+    let grid = page_grid()
+    let (left, right) = (cell(settings.pages.Share.ZERO, 0, share(1, 2), 10), cell(share(1, 2), 0, share(1, 2), 10))
+    let over = grid.box_of(right).x0 - grid.box_of(left).x0
+    assert grid.pulled([left, right], left, left, draw.marks.Point { x: over - 30.0, y: 40.0 }, false, 4).1 == right
+}
+test "a page scrolls faster the nearer the pointer is to its edge" {
+    let area = draw.marks.Rect.of(0.0, 0.0, 100.0, 500.0)
+    let near = scroll_speed(draw.marks.Point { x: 50.0, y: 10.0 }, area, 40.0, 100.0)
+    let nearer = scroll_speed(draw.marks.Point { x: 50.0, y: 0.0 }, area, 40.0, 100.0)
+    assert nearer == 100.0 && near > 0.0 && near < nearer && scroll_speed(draw.marks.Point { x: 50.0, y: 250.0 }, area, 40.0, 100.0) == 0.0
+    assert scroll_speed(draw.marks.Point { x: 50.0, y: 500.0 }, area, 40.0, 100.0) == -100.0
+}
+test "the edit layout step cut keeps the top focus ring band above the first widget" {
+    let e = EditLayout.new()
+    e.is_shown = true
+    e.grid = .Some(page_grid())
+    e.area = draw.marks.Rect.of(100.0, 50.0, 1300.0, 700.0)
+    e.scale = 1.5f32
+    let cut = e.step_cut()
+    let seen = draw.Area.touched(e.seen_area())
+    assert cut == seen
+    assert cut.y0 == ((50.0f32 - METRICS.gap) * 1.5f32).floor().to_u32()
+    assert cut.y1 == ((700.0f32 + METRICS.gap) * 1.5f32).ceil().to_u32()
+}

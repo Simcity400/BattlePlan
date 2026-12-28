@@ -1,0 +1,71 @@
+namespace facts.sweep
+
+/// Notes every hour that it is called for, and all of its one column then.
+priv struct Follower { field: facts.kit.Field, having: Option<Having>, hours: Vec<i32>, seen: Vec<str>, through: i32 }
+priv fn Follower.of(field: facts.kit.Field, having: Option<Having>) -> Follower { Follower { field, having: having.clone(), hours: [], seen: [], through: 0 } }
+impl Sweep for Follower {
+    fn reads(sweep: Follower) -> Vec<facts.kit.Field> { [sweep.field] }
+    fn looks_for(sweep: Follower) -> Option<Having> { sweep.having.clone() }
+    fn hour(mut sweep: Follower, mut past: Past) {
+        let table: view facts.kit.TableAt = past.tables.held[0]
+        let told: str = ""
+        if table.complete() {
+            for row in if sweep.having is .Some(_) { table.named_rows() } else { table.rows() } {
+                told.push("${table.key(row).low}=${if sweep.field.letter == 'b' { std.text.from_utf8_lossy(table.bytes(sweep.field, row) ?? []) } else { "${table.number(sweep.field, row) ?? -1}" }};")
+            }
+        }
+        sweep.hours.push(past.hour)
+        sweep.seen.push(told)
+    }
+    fn wake(sweep: Follower) -> i32 { let _ = sweep.through; std.i32.MAX }
+    fn remembers(sweep: Follower) -> i32 { let _ = sweep.through; std.i32.MAX }
+    fn end(mut sweep: Follower, through: i32) { sweep.through = through }
+}
+
+test "each of many sweeps is called for the hours of its own columns, and sees what it sees alone" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        let together: Vec<Follower> = [Follower.of(STOCK, .None), Follower.of(STOCK_NAME, .None), Follower.of(LATER, .None)]
+        assert sweep(on, on.runs[0], mut together, record.write.Stop.new(), mut unpacker)?
+        for own in together {
+            let alone: Vec<Follower> = [Follower.of(own.field, .None)]
+            assert sweep(on, on.runs[0], mut alone, record.write.Stop.new(), mut unpacker)?
+            assert alone[0].hours == own.hours && alone[0].seen == own.seen && own.through == on.runs[0].directory.through
+            for at in 1..own.hours.len() { assert own.hours[at - 1] < own.hours[at] }
+        }
+        // Something moves in one of the two tables while the other one rests.
+        assert together[0].hours.any({ hour => !together[2].hours.contains(hour) })
+    }
+}
+
+test "a sweep that looks for a number sees the rows that ever have it" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        let run: view record.file.Run = on.runs[0]
+        let .Some(told) = values_in(on.container, run, (run.directory.first, run.directory.through), STOCK, mut unpacker)? else { assert false; return }
+        let number = told[0].1
+        let rows: Set<u32> = Set.new()
+        for one in told { if one.1 == number { let _ = rows.insert(one.0) } }
+        let few: Vec<Follower> = [Follower.of(STOCK, .Some(Having { field: STOCK, numbers: [number] }))]
+        let none: Vec<Follower> = [Follower.of(STOCK, .Some(Having { field: STOCK, numbers: [-77] }))]
+        assert sweep(on, run, mut few, record.write.Stop.new(), mut unpacker)? && sweep(on, run, mut none, record.write.Stop.new(), mut unpacker)?
+        let most: u64 = 0
+        for seen in few[0].seen { let parts: Vec<str> = std.text.split(seen, ";"); most = std.num.max(most, parts.len() - 1) }
+        assert most > 0 && most <= rows.len() && none[0].seen.all({ seen => seen.is_empty() })
+        // Reading the full table beside both selections must not widen either selection.
+        let mixed: Vec<Follower> = [Follower.of(STOCK, .None), Follower.of(STOCK, few[0].having), Follower.of(STOCK, none[0].having)]
+        assert sweep(on, run, mut mixed, record.write.Stop.new(), mut unpacker)?
+        assert mixed[1].hours == few[0].hours && mixed[1].seen == few[0].seen
+        assert mixed[2].hours == none[0].hours && mixed[2].seen == none[0].seen
+    }
+}

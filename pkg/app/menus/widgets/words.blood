@@ -1,0 +1,232 @@
+/// The words of the menus of widgets, and small rules about options that hang on no menu.
+namespace app.menus.widgets
+
+const CLOSE_SETTINGS: str = "Close Settings"
+const RESET_WIDGET: str = "Reset Widget"
+const ADD_AS_WIDGET: str = "Add As Widget"
+const TITLE: str = "Title"
+const ZOOM: str = "Zoom"
+const TEXT_SIZE: str = "Text Size"
+const CHOICES: str = "Choices"
+const CHOSEN: str = "Chosen"
+const AUTOMATIC: str = "Automatic"
+const LOADING_CHOICES: str = "Loading Choices"
+const CHOICES_UNAVAILABLE: str = "Choices Unavailable"
+const NOTHING_TO_CHOOSE: str = "No Choices At This Hour"
+const NO_COUNTRY_CHOICE: str = "This view has no country choice."
+const FOLLOW_HEADER: str = "Follow Header Country"
+const CLEAR_COUNTRY: str = "Clear"
+const EVERY_COUNTRY: str = "Every Country"
+const ALL_SHOWN: str = "All Countries Shown"
+const ADD_COUNTRY: str = "Add Country"
+const ADD_REGION: str = "Add Region"
+const CHOOSE_BY: str = "Choose Countries By"
+const MEMBERS: str = "Members"
+const TOP_COUNTRIES: str = "Top"
+const CHOOSE_COUNTRIES: str = "Choose"
+const GROUPS: str = "Groups"
+const GROUPS_UNAVAILABLE: str = "Groups Unavailable"
+const LOADING_GROUPS: str = "Loading Groups"
+const ALL_COUNTRIES: str = "All"
+const SELECTED_COUNTRY: str = "Selected Country"
+const NO_COUNTRY_SELECTED: str = "No Country Selected"
+const NONE: str = "None"
+const NOT_AT_THIS_HOUR: str = "Not at this hour"
+const USE_DEFAULT: str = "Use Default"
+const NUMBER_UNSET: str = "Auto"
+const MOVE_VIEW: str = "Move"
+const FOLLOWS_VIDEO: str = "Follows The Video"
+
+const LIVE: str = "Live"
+const FIXED: str = "Fixed"
+const PIN_TO_A_DATE: str = "Pin To A Date"
+const UP_TO_A_DATE: str = "Up To A Date"
+const DATE_RANGE: str = "Date Range"
+const PIN_TO_NOW: str = "Pin To Now"
+const CANT_PIN_NOW: str = "Can’t Pin Now"
+const PINNED_OUTSIDE: str = "The pinned moment is not in this campaign"
+const LOAD_TO_PIN: str = "Load this campaign to pin a new moment"
+const APPLY: str = "Apply"
+
+const CAMPAIGN: str = "Campaign"
+const THIS_CAMPAIGN: str = "This Campaign"
+const CURRENT_CAMPAIGN: str = "Current Campaign"
+const OPEN_CAMPAIGNS: str = "Open"
+const OPEN_ANOTHER: str = "Open Another Recording"
+const FIND_RECORDING: str = "Find A Recording"
+const ALL_OPEN: str = "All Recordings Open"
+const READING_FOLDER: str = "Reading your recordings folder…"
+const CHOOSE_CAMPAIGN: str = "Choose the Widget’s Campaign"
+
+const COLUMNS: str = "Columns"
+const MEASURES: str = "Measures"
+const DRAG: str = "Drag To Reorder"
+const RESET_ORDER: str = "Reset Order"
+const RESET_WIDTHS: str = "Reset Widths"
+const ROW_HEIGHT: str = "Row Height"
+const BARS: str = "Bars Behind Figures"
+const RANK_CHANGES: str = "Rank Changes"
+const ALWAYS: str = "Always Shown"
+const NAMES: str = "Names"
+
+/// `Settings`, `Countries`, `Time`, `View` or `Measure`, as scripts name them.
+pub fn popover_name(popover: settings.app.Popover) -> str {
+    match popover {
+        .Settings => app.menus.WIDGET_SETTINGS
+        .Countries => app.bars.COUNTRIES
+        .Time => "Time"
+        .View => "View"
+        .Measure => views.shared.MEASURE_LABEL
+    }
+}
+/// What the control is called that opens it: rows that stand in the header in the place of a measure have a name of their own.
+fn control_name(kinds: dash.kinds.Kinds, view_ref: settings.pages.ViewRef, popover: settings.app.Popover) -> str {
+    if popover is .Measure && kinds.measure(view_ref) is .None { if kinds.header_rows(view_ref) is .Some(rows) { return label_of(kinds, view_ref, rows.option) } }
+    popover_name(popover)
+}
+/// The label of an option as its view has it.
+fn label_of(kinds: dash.kinds.Kinds, view_ref: settings.pages.ViewRef, option: str) -> str {
+    let .Some(at) = kinds.at(view_ref) else { return option.clone() }
+    if kinds.sheet(at).offer(option) is .Some(offer) { offer.label.clone() } else { option.clone() }
+}
+/// What rows an option chooses from.
+fn choices_in(kinds: dash.kinds.Kinds, view_ref: settings.pages.ViewRef, option: str) -> Option<views.shared.Choices> {
+    let .Some(at) = kinds.at(view_ref) else { return .None }
+    if kinds.sheet(at).offer(option) is .Some(offer) { offer.choices() } else { .None }
+}
+fn family_of(kinds: dash.kinds.Kinds, view_ref: settings.pages.ViewRef) -> Option<views.shared.Family> { if kinds.at(view_ref) is .Some(at) { .Some(kinds.sheet(at).family) } else { .None } }
+
+/// The campaign that a widget reads: `This Campaign`, the name of the recording, or that it is not loaded. `campaign_control` is what a reader hears of its button.
+pub fn campaign_label(app: settings.app.App, reads: settings.pages.Reads) -> str {
+    let .Role(role) = reads else { return THIS_CAMPAIGN }
+    if app.campaigns().slot(role) is .Some(slot) { if slot.open_now() is .Some(open) { return app.notes().value().name_of(open.recording).to_owned() } }
+    "$CAMPAIGN ${role.number} (not loaded)"
+}
+pub fn campaign_control(label: str) -> str { "Widget campaign: $label" }
+
+/// `On` or `Off`.
+fn switch_label(is_on: bool) -> str { settings.widgets.Key.Highlight.value_label(if is_on { "on" } else { "off" }) }
+/// The name of a value of an option, as its menu has it: `Every Column`; for the defaults in the settings.
+pub fn value_label(kinds: dash.kinds.Kinds, view_ref: settings.pages.ViewRef, option: settings.widgets.OptionEntry, value: settings.widgets.OptionValue) -> str {
+    match value {
+        .Choice(choice) => kinds.choice_label(view_ref, option.name, choice) ?? choice.clone()
+        .Toggle(is_on) => switch_label(is_on)
+        .Count(count) => if count is .Some(most) { "$most" } else { ALL_COUNTRIES }
+        .Country(tag) => if tag is .Some(own) { own.clone() } else { SELECTED_COUNTRY }
+        .NoCountry => NONE
+        .Text(text) => text.clone()
+        .Number(_) | .Countries(_) | .Row(_) | .Rows(_) => ""
+    }
+}
+/// What is said of the button that takes a value back: `Use Default (On)`.
+fn use_default(label: str) -> str { "$USE_DEFAULT ($label)" }
+fn percent(x: f64) -> str { "${x.round().to_i64()}%" }
+fn whole(x: f64) -> str { "${x.round().to_u32()}" }
+/// What stands for no choice of rows.
+fn unset_summary(unset: settings.widgets.Unset, label: str) -> str { match unset { .Follow => "$FOLLOW_HEADER’s $label", .Choose => NONE, .Every => "All" } }
+
+/// A row as a picker names it, with what it belongs to.
+fn named(row: dash.kinds.Offered) -> str { if row.group is .Some(group) { "${row.label} · $group" } else { row.label.clone() } }
+
+/// The option for the designs of divisions, which stand in the order in which they were chosen.
+const TEMPLATES: str = "templates"
+/// Options that some other control of the widget has: its header, its legend, its menu of countries or of time.
+priv const ELSEWHERE: [str; 6] = [views.shared.TOP, views.shared.WINDOW, views.shared.HIDDEN, views.shared.PERIOD, views.shared.SINCE, views.shared.UNTIL]
+fn is_in_settings(kinds: dash.kinds.Kinds, view_ref: settings.pages.ViewRef, option: settings.widgets.OptionEntry) -> bool {
+    if option.kind is .Country | .Countries { return false }
+    !dash.page.is_in_header(kinds, view_ref, option.name) && !ELSEWHERE.any({ own => own == option.name })
+}
+/// The places of the options that the menu of countries has now, in their order.
+fn country_options(kinds: dash.kinds.Kinds, entry: settings.pages.ViewEntry, placement: settings.pages.Placement) -> Vec<u64> {
+    let offered = entry.offered(placement.options)
+    [at for at in 0..entry.options.len() if offered[at] && dash.page.is_of_countries(kinds, placement.view, entry.options[at])]
+}
+
+/// The options whose rows this menu needs, by their names. Whoever runs the turn reads them with `dash.page.Page.offers` when the menu opens and when the hour leaves what they hold
+/// for. Empty for most.
+///
+///     wanted_lists(kinds, app.pages().catalogue(), placement, .Measure)    // ["faction"]
+pub fn wanted_lists(kinds: dash.kinds.Kinds, catalogue: settings.pages.Catalogue, placement: settings.pages.Placement, popover: settings.app.Popover) -> Vec<str> {
+    let .Some(entry) = catalogue.entry(placement.view) else { return [] }
+    let headed: Vec<str> = if kinds.measure(placement.view) is .None && kinds.header_rows(placement.view) is .Some(rows) { [rows.option.clone()] } else { [] }
+    match popover {
+        .Measure => headed
+        .Countries => [entry.options[at].name.clone() for at in country_options(kinds, entry, placement) if entry.options[at].kind is .Row { .. } | .Rows { .. }]
+        .Settings => {
+            // What the header would say of its rows stands here when the header has no room for it.
+            let out = headed
+            for option in entry.options { if (option.kind is .Row { .. } | .Rows { .. }) && is_in_settings(kinds, placement.view, option) { out.push(option.name.clone()) } }
+            out
+        }
+        .Time | .View => []
+    }
+}
+/// The same for a widget of the export dialog, which has all of them in one place.
+pub fn wanted_by_tile(kinds: dash.kinds.Kinds, catalogue: settings.pages.Catalogue, placement: settings.pages.Placement) -> Vec<str> {
+    let out: Vec<str> = []
+    for popover in [settings.app.Popover.Measure, .Countries, .Settings] { for name in wanted_lists(kinds, catalogue, placement, popover) { if !out.contains(name) { out.push(name.clone()) } } }
+    out
+}
+/// Whether it needs `Lists.factions`. For a widget of the export dialog ask it with `.Countries`.
+pub fn wants_factions(kinds: dash.kinds.Kinds, catalogue: settings.pages.Catalogue, placement: settings.pages.Placement, popover: settings.app.Popover) -> bool {
+    if !(popover is .Countries) { return false }
+    let .Some(entry) = catalogue.entry(placement.view) else { return false }
+    country_options(kinds, entry, placement).any({ at => entry.options[at].kind is .Countries })
+}
+
+// What a widget holds.
+
+/// The keys of rows that an option holds.
+fn chosen_rows(options: std.BTreeMap<str, settings.widgets.OptionValue>, option: str) -> Vec<str> {
+    let .Some(held) = options.get_view(option) else { return [] }
+    match held {
+        .Rows(keys) => keys.clone()
+        .Row(key) => if key is .Some(own) { [own.clone()] } else { [] }
+        _ => []
+    }
+}
+fn chosen_countries(options: std.BTreeMap<str, settings.widgets.OptionValue>, option: str) -> Vec<str> {
+    let .Some(held) = options.get_view(option) else { return [] }
+    match held {
+        .Countries(tags) => tags.clone()
+        .Country(tag) => if tag is .Some(own) { [own.clone()] } else { [] }
+        _ => []
+    }
+}
+/// With this one if it was not there, and without it if it was.
+fn toggled(chosen: [str], key: str) -> Vec<str> {
+    let out = [own.clone() for own in chosen if own != key]
+    if out.len() == chosen.len() { out.push(key.clone()) }
+    out
+}
+fn without(chosen: [str], key: str) -> Vec<str> { [own.clone() for own in chosen if own != key] }
+/// A name as it is kept: nothing for one of spaces.
+fn given_name(text: str) -> Option<str> {
+    let own: str = "${game.text.trim(text)}"
+    if own.is_empty() { .None } else { .Some(own) }
+}
+/// A number that was typed: `.Some(.None)` for an empty field, nothing for what is none or lies outside.
+fn typed_number(text: str, least: i64, most: i64) -> Option<Option<i64>> {
+    let own: str = "${game.text.trim(text)}"
+    if own.is_empty() { return .Some(.None) }
+    let number: Option<i64> = try std.num.parse_i64(own)
+    if number is .Some(n) && n >= least && n <= most { .Some(.Some(n)) } else { .None }
+}
+/// Its first letters.
+fn cut_to(text: str, most: u16) -> str {
+    let (out, left): (str, u64) = ("", most.to_u64())
+    for letter in text.chars() {
+        if left == 0 { break }
+        left -= 1
+        out.push_char(letter)
+    }
+    out
+}
+/// A stretch in the place of what was shown: one that is there already, up to the hour that was pinned, or all of it.
+fn carried_range(time: settings.pages.TimeMode, first: i32, last: i32) -> settings.pages.Hours {
+    match time {
+        .Range(hours) => hours
+        .Pin(hour) => if hour >= first && hour <= last { settings.pages.Hours { from: first, to: hour } } else { settings.pages.Hours { from: first, to: std.num.max(first, last) } }
+        _ => settings.pages.Hours { from: first, to: std.num.max(first, last) }
+    }
+}

@@ -1,0 +1,19 @@
+Unit map-windows: pkg/map/windows and pkg/map/raids, all windows over the map in one tree
+commit       6dcab724d39914b6f58019b75d5078bcffebb105 on blood/map-windows, with blood/map-whole 0d0ca4e40d and blood/M23 0ffcb70a8d in it
+reference    5cab099c3a with blood/apps/parity/map-windows/reference laid in
+recording    long8, hour 60792793 (results: 60821360)
+
+COMPARED (the commands are in map-windows.toml): every value, hover, place, vertex, constant and picture name, bit for bit
+land, tactics, land2: EQUAL (293, 1527 and 232 sprites)
+naval, naval2: EQUAL (268 and 220 sprites)
+result, result2: EQUAL (187 and 143 sprites)
+air, air2: EQUAL (46 sprites each)
+sea: EQUAL (33 sprites)
+controls (bar, small map, search): EQUAL (110 sprites, 15 hovers)
+state, state2: equal but for one line of the report each: buildings under construction, [[allowed]], not approved yet
+sea2 (a battle is fought in it): the battle's picture, its hover and its line of the report, [[allowed]], approved
+Nine wrong values, one for each kind of window, planted in one build: 9 found.
+
+NOT COMPARED
+raids (icons, details), border wars, event, organisation, designers of ships, planes and tanks, simulated battle; other hours, a battle over its whole life, a second recording.
+raid_instance_view and raid_feedback_view exist in neither app.

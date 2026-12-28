@@ -1,0 +1,268 @@
+/// The land battles of an hour as they are heard: where they are, how large, and which kinds of units fight in them.
+namespace media.sound
+
+/// How high above the map a battle sounds.
+const BATTLE_HEIGHT: f32 = 9.5
+
+@derive(Copy, Eq)
+pub struct Battle {
+    /// The same from hour to hour while it lasts.
+    pub key: u64
+    pub center: [f32; 2]
+    pub radius: f32
+    /// How many units fight in it.
+    pub divisions: u64
+}
+
+/// The battles of one hour, for `Line.picture`.
+@derive(Eq)
+pub struct Battles {
+    pub rows: Vec<Battle>
+    /// For each battle one number for each of `Cues.kinds`: how many units of that kind fight in it.
+    pub counts: Vec<u64>
+    /// Divisions whose makeup was not recorded, once for each battle that they stand in.
+    pub unknown: u64
+    /// What of it cannot be known. Begins with what the tables lack; `finish` adds the unknown divisions.
+    pub refusals: Vec<str>
+}
+pub fn Battles.new() -> Battles { Battles { rows: [], counts: [], unknown: 0, refusals: [] } }
+/// Begins another hour in the room that is there.
+pub fn Battles.begin(mut battles: Battles) {
+    battles.rows.clear()
+    battles.counts.clear()
+    battles.unknown = 0
+    battles.refusals.clear()
+}
+
+/// What fights in each province that has a land combat.
+pub struct Fronts {
+    kinds: u64
+    /// Where a province stands in the lists below.
+    places: Map<u32, u64>
+    units: Vec<u64>
+    unknown: Vec<u64>
+    /// For each province one number for each kind.
+    counts: Vec<u64>
+    /// The kinds of the combat that is taken in now.
+    now: Vec<u64>
+}
+pub fn Fronts.new(cues: Cues) -> Fronts { Fronts { kinds: cues.kinds(), places: Map.new(), units: [], unknown: [], counts: [], now: [] } }
+/// Begins another hour in the room that is there. `cues` may be another map's.
+pub fn Fronts.begin(mut fronts: Fronts, cues: Cues) {
+    fronts.kinds = cues.kinds()
+    fronts.places.clear()
+    fronts.units.clear()
+    fronts.unknown.clear()
+    fronts.counts.clear()
+}
+
+/// Takes in a land combat with so many units on both sides. `divisions` are those of `divisions_of`, none when `has_battle_layers` is
+/// false; `makeup` adds the units of one of them to the numbers by kind, or answers false when nobody recorded them.
+pub fn Fronts.add(mut fronts: Fronts, province: u32, units: u64, divisions: [u64], makeup: (u64, mut Vec<u64>) -> bool) {
+    let at = fronts.places.get_cloned(province) ?? fronts.units.len()
+    if at == fronts.units.len() {
+        fronts.places.insert(province, at)
+        fronts.units.push(0)
+        fronts.unknown.push(0)
+        for _ in 0..fronts.kinds { fronts.counts.push(0) }
+    }
+    fronts.units[at] += units
+    if divisions.len() == 0 { return }
+    fronts.now.clear()
+    for _ in 0..fronts.kinds { fronts.now.push(0) }
+    for division in divisions { if !makeup(division, mut fronts.now) { fronts.unknown[at] += 1 } }
+    for kind in 0..std.num.min(fronts.kinds, fronts.now.len()) { fronts.counts[at * fronts.kinds + kind] += fronts.now[kind] }
+}
+
+/// How many kinds of units have a sound of their own.
+pub fn Cues.kinds(cues: Cues) -> u64 { cues.layers.slots.len() }
+
+/// The divisions among the fighting units: railway guns and the like have no makeup.
+pub fn divisions_of(attackers: [u64], attacker_classes: [u32], defenders: [u64], defender_classes: [u32]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for at in 0..std.num.min(attackers.len(), attacker_classes.len()) { if attacker_classes[at] == game.values.native.land_combat.DIVISION_CLASS { out.push(attackers[at]) } }
+    for at in 0..std.num.min(defenders.len(), defender_classes.len()) { if defender_classes[at] == game.values.native.land_combat.DIVISION_CLASS { out.push(defenders[at]) } }
+    out
+}
+
+/// How many units of each kind a division of this template has. `name_of` gives the recorded name behind a number; without one of the names
+/// the makeup is unknown.
+pub fn Cues.makeup(cues: Cues, grids: record.tables.base.TemplateGrids, name_of: (u32) -> Option<str>) -> Option<Vec<u64>> {
+    let kinds: Vec<u64> = Vec.from_fn(cues.kinds()) { _ => 0u64 }
+    for unit in grids.ambience_slots() {
+        let .Some(name) = name_of(unit.token) else { return .None }
+        for at in 0..cues.layers.slots.len() { if cues.layers.slots[at].0 == name { kinds[at] += if unit.count > 0 { unit.count.to_u64() } else { 0 } } }
+    }
+    .Some(kinds)
+}
+
+/// Adds a battle over these provinces.
+pub fn Battles.add(mut battles: Battles, fronts: Fronts, key: u64, center: [f32; 2], radius: f32, provinces: [u32]) {
+    let from = battles.counts.len()
+    for _ in 0..fronts.kinds { battles.counts.push(0) }
+    let units: u64 = 0
+    for province in provinces {
+        let .Some(at) = fronts.places.get_cloned(province) else { continue }
+        units += fronts.units[at]
+        battles.unknown += fronts.unknown[at]
+        for kind in 0..fronts.kinds { battles.counts[from + kind] += fronts.counts[at * fronts.kinds + kind] }
+    }
+    battles.rows.push(Battle { key, center, radius, divisions: units })
+}
+/// Call it once behind the last battle.
+pub fn Battles.finish(mut battles: Battles) {
+    if battles.unknown > 0 { battles.refusals.push("${battles.unknown} combat divisions have no recorded template composition or sub-unit name, so their sub-units do not count toward battle layers") }
+}
+
+/// The names of the effects that a battle plays: the distant rumble first, then a layer for each of the game's battle sounds.
+pub fn Cues.battle_effects(cues: Cues) -> Vec<str> {
+    let out: Vec<str> = []
+    if cues.battle is .Some(battle) {
+        out.push(battle.effect.clone())
+        for sound in cues.layers.sounds { out.push(sound.effect.clone()) }
+    }
+    out
+}
+
+/// Tells what is heard from this place of the battles that are large and near enough: each its distant rumble, and a layer for each kind of
+/// unit that fights in it in the right number. `each` gets the place of the effect in `battle_effects`.
+pub fn Battles.heard(battles: Battles, cues: Cues, listener: [f32; 3], each: (u64, Maker, [f32; 3]) -> ()) {
+    let .Some(battle) = cues.battle else { return }
+    let .Some(hearing) = cues.hearing else { return }
+    let kinds = cues.kinds()
+    for at in 0..battles.rows.len() {
+        let row = battles.rows[at]
+        let (dx, dz) = (listener[0] - row.center[0], listener[2] - row.center[1])
+        let reach = hearing + row.radius
+        if reach * reach < dx * dx + dz * dz || std.num.min(row.divisions, std.i64.MAX.to_u64()).to_i64() < battle.min_unit_count.to_i64() { continue }
+        let position: [f32; 3] = [row.center[0], BATTLE_HEIGHT, row.center[1]]
+        each(0, Maker.Battle { battle: row.key, kind: std.u32.MAX, sound: std.u32.MAX }, position)
+        for kind in 0..kinds {
+            let count = battles.counts[at * kinds + kind]
+            for sound in cues.layers.slots[kind].1 {
+                if cues.layers.sounds[sound].sounds(count) { each(1 + sound, Maker.Battle { battle: row.key, kind: kind.to_u32(), sound: sound.to_u32() }, position) }
+            }
+        }
+    }
+}
+
+/// The columns that `read_battles` needs, and those it needs besides when `has_battle_layers`.
+pub const BATTLE_READS: [record.derive.Reads; 2] = [
+    record.derive.Reads { table: .BattleSounds, columns: "center_x center_z radius provinces object" }
+    record.derive.Reads { table: .LandCombats, columns: "province attackers defenders attacker_classes defender_classes" }
+]
+pub const BATTLE_LAYER_READS: [record.derive.Reads; 3] = [
+    record.derive.Reads { table: .Divisions, columns: "template" }
+    record.derive.Reads { table: .DivisionTemplateIcons, columns: "model_unreadable grids" }
+    record.derive.Reads { table: .LexicalTokens, columns: "literal" }
+]
+priv const BATTLE_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(BATTLE_READS)
+priv const BATTLE_LAYER_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(BATTLE_LAYER_READS)
+
+/// The battles out of a frame. `.None` when the game has no sound for them. What its tables lack stands in `refusals`.
+pub fn read_battles(frame: record.derive.Frame, cues: Cues) -> Option<Battles> fails { record.Invalid } {
+    if !cues.has_battles() { return .None }
+    frame.check_reads(BATTLE_NEEDS)?
+    let battles = Battles.new()
+    let recorded: Vec<record.tables.domains.presentation.BattleSoundRow> = rows_of(frame, mut battles.refusals)
+    let combats: Vec<record.tables.domains.land.LandCombatRow> = rows_of(frame, mut battles.refusals)
+    let layered = cues.has_battle_layers()
+    if layered {
+        frame.check_reads(BATTLE_LAYER_NEEDS)?
+        note_stand(frame, .Divisions, mut battles.refusals)
+        note_stand(frame, .DivisionTemplateIcons, mut battles.refusals)
+        note_stand(frame, .LexicalTokens, mut battles.refusals)
+    }
+    let makeups = Makeups { templates: Map.new(), units: [], names: Map.new(), faults: [] }
+    let fronts = Fronts.new(cues)
+    for combat in combats {
+        let divisions = if layered { divisions_of(combat.attackers, combat.attacker_classes, combat.defenders, combat.defender_classes) } else { [] }
+        fronts.add(combat.province, combat.attackers.len() + combat.defenders.len(), divisions, { division, mut own => makeups.add(frame, cues, division, mut own) })
+    }
+    for row in recorded { battles.add(fronts, row.object, [std.f32.from_bits(row.center_x), std.f32.from_bits(row.center_z)], std.f32.from_bits(row.radius), row.provinces) }
+    for fault in makeups.faults { battles.refusals.push(fault.clone()) }
+    battles.finish()
+    .Some(battles)
+}
+
+/// What was looked up so far: only the divisions that fight, each template once and each name once.
+priv struct Makeups {
+    /// Where a template's units stand in `units`.
+    templates: Map<u64, u64>
+    /// The units by kind; `.None` for a template whose units nobody knows.
+    units: Vec<Option<Vec<u64>>>
+    names: Map<u32, Option<str>>
+    /// Rows that can't be read, each reason once.
+    faults: Vec<str>
+}
+priv fn Makeups.add(mut makeups: Makeups, frame: record.derive.Frame, cues: Cues, division: u64, mut kinds: Vec<u64>) -> bool {
+    let row = try frame.find_available<record.tables.domains.land.DivisionRow>(division)
+    let .Some(found) = makeups.sound(.Divisions, move row) else { return false }
+    let template = found.template
+    if template == 0 { return true }
+    let at = makeups.templates.get_cloned(template) ?? makeups.units.len()
+    if at == makeups.units.len() {
+        let units = makeups.read_template(frame, cues, template)
+        makeups.units.push(units)
+        makeups.templates.insert(template, at)
+    }
+    let .Some(units) = makeups.units[at] else { return false }
+    for kind in 0..std.num.min(kinds.len(), units.len()) { kinds[kind] += units[kind] }
+    true
+}
+priv fn Makeups.read_template(mut makeups: Makeups, frame: record.derive.Frame, cues: Cues, template: u64) -> Option<Vec<u64>> {
+    let row = try frame.find_available<record.tables.domains.presentation.DivisionTemplateIconRow>(template)
+    let .Some(icon) = makeups.sound(.DivisionTemplateIcons, move row) else { return .None }
+    if icon.model_unreadable != 0 { return .None }
+    let .Value(grids) = icon.grids else { return .None }
+    for unit in grids.ambience_slots() {
+        if makeups.names.contains(unit.token) { continue }
+        let token = try frame.find_available<record.tables.domains.politics.LexicalTokenRow>(unit.token.to_u64())
+        let name: Option<str> = if makeups.sound(.LexicalTokens, move token) is .Some(own) { .Some(std.text.from_utf8_lossy(own.literal)) } else { .None }
+        makeups.names.insert(unit.token, name)
+    }
+    cues.makeup(grids, { token => makeups.names.get_cloned(token) ?? .None })
+}
+/// The row, unless there is none or it can't be read, which is noted.
+priv fn Makeups.sound<T>(mut makeups: Makeups, table: record.tables.Table, move row: Result<Option<T>, record.Invalid>) -> Option<T> {
+    match move row {
+        .Ok(row) => row
+        .Err(refused) => {
+            let why = "the recorded ${table.name()} table is unavailable (${refused.why})"
+            if !makeups.faults.contains(why) { makeups.faults.push(why) }
+            .None
+        }
+    }
+}
+
+/// A refusal in the app's words when a table is not all there.
+priv fn note_stand(frame: record.derive.Frame, table: record.tables.Table, mut refusals: Vec<str>) {
+    let .Some(held) = frame.table(table) else { return }
+    let name = table.name()
+    match held.stand {
+        .Complete => {}
+        .Truncated { .. } => refusals.push("the recorded $name table is incomplete")
+        .Unavailable { reason } => refusals.push("the recorded $name table is unavailable ($reason)")
+        .NotRecorded { capture } => refusals.push("the recorded $name table is unavailable (not recorded in a ${if capture == .Full { "full" } else { "map" }} recording)")
+    }
+}
+/// The rows that are there, and a refusal when that is not all of them.
+priv fn rows_of<T: record.rows.Row + record.derive.Tabled>(frame: record.derive.Frame, mut refusals: Vec<str>) -> Vec<T> from {} {
+    let table = record.derive.Tabled.table<T>()
+    note_stand(frame, table, mut refusals)
+    let read = try frame.available<T>()
+    match move read {
+        .Ok(record.derive.Available { rows, .. }) => rows
+        .Err(refused) => {
+            refusals.push("the recorded ${table.name()} table is unavailable (${refused.why})")
+            []
+        }
+    }
+}
+
+/// Why no battle plays at all, if so.
+pub fn Cues.silence(cues: Cues) -> Option<str> {
+    let .Some(battle) = cues.battle else { return .Some("the NSound battle sound defines are unreadable, so no battle plays") }
+    if cues.hearing is .Some(_) { return .None }
+    .Some("the battle sound effect ${battle.effect} is not declared, so no battle plays (the game skips its whole battle-sound update)")
+}

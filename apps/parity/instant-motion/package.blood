@@ -1,0 +1,11 @@
+/// How a picture gets to the screen: what each way of presenting makes the task that draws wait for, and how long a click waits while something moves.
+Package {
+    name: "instant_motion"
+    entry: "instant_motion.main"
+    caps: [.Clock, .Env, .Stdio, .Scheduler]
+    ffi: Ffi {
+        symbols: ["CreateWindowExW", "ShowWindow", "DestroyWindow", "GetModuleHandleW", "PeekMessageW", "DispatchMessageW", "DwmGetCompositionTimingInfo", "QueryPerformanceCounter", "timeBeginPeriod"]
+        windows: Link { libs: ["user32", "kernel32", "dwmapi", "winmm"] }
+    }
+    deps: [Dep { name: "wgpu", allow_ffi: true }]
+}
